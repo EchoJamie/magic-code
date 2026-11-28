@@ -231,7 +231,29 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   const applyModel = (selection: AgentModelConfig): ModelSwitchResult =>
     commitModel((modelsOf() === undefined ? undefined : selectModel({ providers: modelSource.providers, modelInfoOf: modelSource.knownModel }, selection)) ?? { ok: false, reason: NO_REGISTRY })
 
-  const listModels = async (note?: string, saved?: boolean): Promise<void> => {
+  
+/**
+ * **无束信封**（三期 · 预热执行者的控制回执）——`forwardStamper` 要会话链才在
+ * （无链即抛），而落库按信封分束：session 空的行会凭空造出空会话行。
+ * 这里铸**广播专用**信封（session 空、不落库），供无会话执行者的只读回执使用。
+ */
+function sessionlessStamp<K extends import('@magic/contracts').EventKind>(
+  at: number, kind: K, data: import('@magic/contracts').EventDataOf[K],
+): import('@magic/contracts').KernelEvent {
+  return { id: 0, session: '', turn: null, step: null, at, kind, data } as import('@magic/contracts').KernelEvent
+}
+
+const listModels = async (note?: string, saved?: boolean): Promise<void> => {
+    if (deps.chain() === undefined) {
+      // **无会话不建会话**（三期）：预热执行者的模型目录是**纯读数**——此前这里的
+      // `ensureSession` 会凭空开一条会话行，/resume 列表多出一条空白会话（按时间
+      // 排序还排在最前），接回的用户一选就是空历史。回执走**无束信封**（广播专用）。
+      sink.emit(sessionlessStamp(deps.now(), 'model.catalog', {
+        ...catalogOf(modelsOf()), stamp: modelSource.stamp,
+        ...(note === undefined ? {} : { note }), ...(saved === undefined ? {} : { saved })
+      }) as import('@magic/contracts').KernelEvent)
+      return
+    }
     await deps.ensureSession()
     const catalog = catalogOf(modelsOf())
     sink.emit(deps.requireActiveStamper().stamp('model.catalog', {
@@ -261,6 +283,11 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   const providerCatalogOf = (note?: string): EventDataOf['provider.catalog'] => providerCatalog(catalogReader(modelsOf()), note)
 
   const listProviders = async (note?: string, saved?: boolean): Promise<void> => {
+    if (deps.chain() === undefined) {
+      // 同 listModels：预热执行者的供应商目录纯读数，不凭空建会话。
+      sink.emit(sessionlessStamp(deps.now(), 'provider.catalog', { ...providerCatalogOf(note), stamp: modelSource.stamp, ...(saved === undefined ? {} : { saved }) }) as import('@magic/contracts').KernelEvent)
+      return
+    }
     await deps.ensureSession()
     sink.emit(deps.requireActiveStamper().stamp('provider.catalog', { ...providerCatalogOf(note), stamp: modelSource.stamp, ...(saved === undefined ? {} : { saved }) }))
   }
@@ -297,6 +324,16 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   }
 
   const listWeb = async (): Promise<void> => {
+    if (deps.chain() === undefined) {
+      // 同 listModels：预热执行者的网页配置读数不建会话。
+      const config = loadConfig({ path: loaded.path, magic }).config
+      sink.emit(sessionlessStamp(deps.now(), 'web.state', {
+        ...(config.web === undefined ? {} : { provider: config.web.provider }),
+        ...(config.models?.cantrip === undefined ? {} : { cantrip: config.models.cantrip }),
+        note: '读的是已保存的配置；浏览不发起网页或模型调用',
+      }) as import('@magic/contracts').KernelEvent)
+      return
+    }
     await deps.ensureSession()
     emitWebState('读的是已保存的配置；浏览不发起网页或模型调用')
   }

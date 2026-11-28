@@ -320,7 +320,10 @@ export function installCommands(ctx: ManagerContext): void {
       return
     }
 
-    if (conn.target === undefined && ['model.list', 'provider.list', 'skills.list', 'paths.list', 'mcp.list'].includes(command.type)) {
+    // 观察面在**没有活跃工作目标**时由管理者自答（不造会话）。**预热件也算没有**（三期）：
+    // 它还没有会话，把这些读面命令 deliver 过去只会触发 model/skills 域的「没有会话先
+    // 开一条」——凭空造出一条空白会话行，/resume 列表上排最前，接回的用户一选就是空历史。
+    if ((conn.target === undefined || conn.target.run.session === null) && ['model.list', 'provider.list', 'skills.list', 'paths.list', 'mcp.list'].includes(command.type)) {
       const session = conn.selectedSession
       void observe(command, {
         magic: options.magic, cwd: conn.cwd, store, session, mcp: mcpCatalog, now,
