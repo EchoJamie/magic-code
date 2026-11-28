@@ -480,7 +480,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         trackOperation(assembly.tidyMemory(session, message.request, controller.signal).then(
           state => link.send({ t: 'memory.tidy.result', requestId: message.request.requestId, state }),
           error => link.send({ t: 'memory.tidy.result', requestId: message.request.requestId, state: { requestId: message.request.requestId, ...(message.request.focus === undefined ? {} : { focus: message.request.focus }), state: 'failed', reason: String(error) } }),
-        ).finally(() => { tidyControllers.delete(message.request.requestId); considerShrink() }))
+        ).finally(() => { tidyControllers.delete(message.request.requestId) }))
         return
       }
 
