@@ -386,17 +386,19 @@ describe('独占与代次', () => {
         socket: socketHandlers(),
       })
       const link = linkOf(socket as never)
+      const switched: unknown[] = []
       const lines: string[] = []
       link.onMessage((message) => {
-        if ((message as { t: string }).t === 'line') lines.push((message as { text: string }).text)
+        const m = message as { t: string }
+        if (m.t === 'line') lines.push((message as { text: string }).text)
+        if (m.t === 'ev' && (m as unknown as { event: { kind: string } }).event.kind === 'model.switched') switched.push(m)
       })
       link.send({ t: 'hello', role: 'client', protocol: manager.identity.protocol, version: manager.identity.version, source: manager.identity.source, cwd: g.ws, label: '旧窗口' })
       link.send({ t: 'cmd', gen: 42, cmd: { type: 'model.switch', choice: 'cantrip' } })
-      await waitFor('旧号的命令被拒', () => lines.length > 0)
-      // **执行者常驻**（三期）：hello 预热的执行者还在（gen 1），旧号 42 相形「已过去」——
-      // 闸照样拒，只是文案从「已经不在了」变成「已过去」；执行者不再清零。
-      expect(lines[0]).toContain('已经过去了')
-      expect(manager.executors().length).toBe(1)
+      // **透明接管**（三期）：旧视图的换模落在当前这条工作上（号落后不改变用户意图），
+      // 命令真送到预热件的执行者——不再有「已经过去了」的拒绝。
+      await waitFor('换模送达活实例', () => switched.length > 0)
+      expect(lines).toEqual([]) // 无拒绝文案：命令生效，而不是念内部状态
 
       link.close()
     } finally {

@@ -314,14 +314,26 @@ export function installCommands(ctx: ManagerContext): void {
     // 闸继续保护**其余命令**：那些是交互语境里的动作（对着某一代的提示作答、换目标、
     // 停止）——旧视图下执行才会真的误操作新运行（设计 · 状态可信度、独占与重新连接 ①）。
     // 拒绝是有回声的（一句 `line`）：静默丢弃会让窗口对着一个不动的屏发呆。
+    // 闸继续保护**其余命令**：那些是交互语境里的动作（对着某一代的提示作答、换目标、
+    // 停止）——旧视图下执行才会真的误操作新运行（设计 · 状态可信度、独占与重新连接 ①）。
+    // **透明接管**（三期）：没有活目标时不再拒绝——重新配对让命令落到新实例上；
+    // 有活目标但号旧（窗口视图落后）时，按当前实例执行——命令语义指向的就是这条工作。
     const statement = command.type === 'input.submit' || command.type === 'collaboration.input' || command.type === 'input.manage'
-    if (!statement && gen !== null && (conn.target === undefined || gen !== conn.target.gen)) {
+    const staleView = !statement && gen !== null && (conn.target === undefined || gen !== conn.target.gen)
+    if (staleView && command.type === 'model.switch') {
+      // 换模落在**当前这条工作**上——窗口号落后不改变用户意图，直接按活实例执行
+      const live = conn.target ?? ctx.liveOf(conn.selectedSession ?? '')
+      if (live !== undefined) {
+        // 预热件可能还在装配——ready 闸会丢帧，等它就位再送（同首条配对的处理）。
+        if (!live.run.ready) await ctx.control.waitUntilReady(live).catch(() => undefined)
+        ctx.deliver(live, command)
+        return
+      }
+    }
+    if (staleView && conn.target !== undefined && gen !== conn.target.gen) {
       conn.link.send({
         t: 'line',
-        text:
-          conn.target === undefined
-            ? '这一代已经不在了——它那条命令没生效（接着敲就是，会给你起新的一代）'
-            : `这一代已经过去了（那是第 ${gen} 代，现在是第 ${conn.target.gen} 代）——它那条命令没生效`,
+        text: '这条会话的执行者已更替，刚才那条操作没有生效——请基于当前界面的状态重试。',
       })
       return
     }
