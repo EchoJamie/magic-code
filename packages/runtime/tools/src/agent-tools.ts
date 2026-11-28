@@ -1,9 +1,11 @@
 import type { CollaborationClient, CollaborationRequest, MessagePart } from '@magic/contracts'
-import { defineTool, type ToolDefinition } from './registry.ts'
+import { receivedKeysOf } from './args.ts'
+import { defineTool, type ToolDefinition, type ToolRunContext } from './registry.ts'
 import { agentFailedOutput } from './messages.ts'
 
 export const AGENT_TOOL_NAMES = ['agent_list', 'agent_spawn', 'agent_message', 'agent_control', 'consult_arcane'] as const
 const text = { type: 'string', minLength: 1 } as const
+const operationIdSchema = { ...text, description: '可选幂等键；省略时自动生成，仅重试同一笔结果不明的调用时传入上次的 operationId' } as const
 const strings = { type: 'array', items: text } as const
 const bodySchema = { type: 'array', minItems: 1, items: {
   type: 'object', properties: { kind: { enum: ['text', 'entry'] }, text,
@@ -17,20 +19,20 @@ const modelSchema = { type: 'object', properties: { choice: { enum: ['cantrip', 
 /** 工具只呈现模型入口；sender、工作区、授权与当前委派由宿主绑定。 */
 export function defineAgentTools(client: CollaborationClient): readonly ToolDefinition[] {
   return [
-    tool('consult_arcane', '就具体问题请 Arcane 在后台只读查证并给建议。仅提交相关材料或原始引用；立即返回受理标识，可继续独立步骤；顾问的交付会作为消息送达并自动唤醒你，无需等待工具。撤回复用 agent_control。重试复用 operationId。',
-      { operationId: text, question: text, body: bodySchema, reasoning: modelSchema.properties.reasoning }, ['operationId', 'question'], args => ({
-        action: 'consult', operationId: required(args, 'operationId'), question: required(args, 'question'),
+    tool('consult_arcane', '就具体问题请 Arcane 在后台只读查证并给建议。仅提交相关材料或原始引用；立即返回受理标识，可继续独立步骤；顾问的交付会作为消息送达并自动唤醒你，无需等待工具。撤回复用 agent_control。重试可传原 operationId。',
+      { operationId: operationIdSchema, question: text, body: bodySchema, reasoning: modelSchema.properties.reasoning }, ['question'], args => ({
+        action: 'consult', operationId: optional(args, 'operationId') ?? '', question: required(args, 'question'),
         ...(args.body === undefined ? {} : { body: body(args.body) }),
         ...(args.reasoning === undefined ? {} : { reasoning: reasoning(args.reasoning) }),
       })),
     tool('agent_list', '查看本次协作的成员、明确委派和等待；不创建成员、不启动查看对象。', {}, [], () => ({ action: 'list' })),
-    tool('agent_spawn', '分出需要独立上下文的一份工作。说明职责、修改范围、结果和约束；成员继承本工作区，先接受再执行。重试复用 operationId。',
-      { operationId: text, name: text, role: text, responsibility: text, scope: text, body: bodySchema, model: modelSchema, modelReason: text },
-      ['operationId', 'name', 'responsibility', 'scope', 'body'], args => {
+    tool('agent_spawn', '分出需要独立上下文的一份工作。说明职责、修改范围、结果和约束；成员继承本工作区，先接受再执行。重试可传原 operationId。',
+      { operationId: operationIdSchema, name: text, role: { ...text, description: '可选：仅填系统已配置的预定义角色名；无匹配角色请省略，勿将任务描述填在此处' }, responsibility: text, scope: text, body: bodySchema, model: modelSchema, modelReason: text },
+      ['name', 'responsibility', 'scope', 'body'], args => {
         const model = args.model
         if (model !== undefined && (!object(model) || Object.keys(model).some(key => !['choice', 'reasoning'].includes(key)) || (model.choice !== undefined && !['cantrip', 'spell', 'arcane'].includes(String(model.choice))))) throw new Error('model 只接受模型档位（cantrip / spell / arcane）与独立思考设置')
         if (object(model) && model.choice !== undefined && optional(args, 'modelReason') === undefined) throw new Error('选择模型档位须说明与任务相关的 modelReason')
-        return { action: 'spawn', operationId: required(args, 'operationId'), name: required(args, 'name'), responsibility: required(args, 'responsibility'), scope: required(args, 'scope'), body: body(args.body),
+        return { action: 'spawn', operationId: optional(args, 'operationId') ?? '', name: required(args, 'name'), responsibility: required(args, 'responsibility'), scope: required(args, 'scope'), body: body(args.body),
           ...(optional(args, 'role') === undefined ? {} : { role: optional(args, 'role')! }),
           ...(optional(args, 'modelReason') === undefined ? {} : { modelReason: optional(args, 'modelReason') }),
           ...(model === undefined ? {} : { model: { ...(model.choice === undefined ? {} : { choice: model.choice }),
@@ -38,7 +40,7 @@ export function defineAgentTools(client: CollaborationClient): readonly ToolDefi
         } as CollaborationRequest
       }),
     tool('agent_message', '同工作成员的通信：已有discussionRoot可省recipients，默认送该讨论参与者；新问题明确点名，不广播全体。询问/告知不抢占工作；委派需明确接受；结果包含结论、产物、验证及未解决项。已接收不等于已纳入请求或接受。',
-      { action: { enum: ['send', 'delegate', 'respond', 'deliver', 'receive', 'read'] }, operationId: text, recipients: strings, recipient: text,
+      { action: { enum: ['send', 'delegate', 'respond', 'deliver', 'receive', 'read'] }, operationId: operationIdSchema, recipients: strings, recipient: text,
         purpose: { enum: ['inform', 'question', 'reply', 'decision'] }, body: bodySchema,
         replyTo: { type: 'integer' }, discussionRoot: { type: 'integer' }, startDiscussion: { type: 'boolean' }, scope: text,
         delegation: { type: 'integer' }, response: { enum: ['accept', 'reject', 'clarify'] }, reason: text,
@@ -55,16 +57,21 @@ export function defineAgentTools(client: CollaborationClient): readonly ToolDefi
   function tool(name: string, summary: string, properties: Record<string, unknown>, requiredFields: readonly string[], parse: (args: Readonly<Record<string, unknown>>) => CollaborationRequest): ToolDefinition {
     return defineTool({ spec: { name, summary, parameters: { type: 'object', properties, required: requiredFields, additionalProperties: false }, danger: { level: 'light' } },
       prepare(args) {
-        if (Object.keys(args).some(key => !Object.hasOwn(properties, key))) throw new Error('包含未声明参数；身份、授权和工作区不能由消息指定')
+        const unknown = Object.keys(args).filter(key => !Object.hasOwn(properties, key))
+        if (unknown.length > 0) {
+          const allowed = Object.keys(properties)
+          throw new Error(`参数错误（${name}）：包含未声明参数 ${unknown.join('、')}（身份、授权和工作区不能由消息指定）；可用字段：${allowed.length === 0 ? '无' : allowed.join('、')}`)
+        }
         for (const key of ['startDiscussion', 'discussion']) {
           if (args[key] !== undefined && typeof args[key] !== 'boolean') throw new Error(`${key} 须是布尔值`)
         }
         return parse(args)
       },
       async run(request, context) {
+        const resolved = withOperationId(request, context.entry)
         try {
-          const reply = await client.request({ ...request, ...(context.entry === undefined ? {} : { generatedFrom: context.entry }) })
-          return reply.ok ? { ok: true, output: (request.action === 'consult' ? '咨询受理回执（不表示顾问已完成）：\n' : '') + JSON.stringify(reply.value),
+          const reply = await client.request({ ...resolved, ...(context.entry === undefined ? {} : { generatedFrom: context.entry }) })
+          return reply.ok ? { ok: true, output: (resolved.action === 'consult' ? '咨询受理回执（不表示顾问已完成）：\n' : '') + JSON.stringify(reply.value),
             ...(reply.knowledge === undefined ? {} : { knowledge: reply.knowledge }),
           } : { ok: false, output: agentFailedOutput(reply.reason) }
         } catch (error) { return { ok: false, output: agentFailedOutput(error instanceof Error ? error.message : String(error)) } }
@@ -73,26 +80,32 @@ export function defineAgentTools(client: CollaborationClient): readonly ToolDefi
   }
 }
 
+function withOperationId(request: CollaborationRequest, entry: ToolRunContext['entry']): CollaborationRequest {
+  if (!('operationId' in request) || request.operationId !== '') return request
+  const generated = entry === undefined ? crypto.randomUUID() : `entry-${entry.sessionId}-${entry.entryId}`
+  return { ...request, operationId: generated }
+}
+
 function messageRequest(args: Readonly<Record<string, unknown>>): CollaborationRequest {
   switch (args.action) {
     case 'send': {
       const purpose = args.purpose
       if (purpose !== 'inform' && purpose !== 'question' && purpose !== 'reply' && purpose !== 'decision') throw new Error('通信 purpose 无效')
-      return { action: 'send', operationId: required(args, 'operationId'), recipients: args.recipients === undefined && args.discussionRoot !== undefined ? [] : list(args, 'recipients'), purpose, body: body(args.body),
+      return { action: 'send', operationId: optional(args, 'operationId') ?? '', recipients: args.recipients === undefined && args.discussionRoot !== undefined ? [] : list(args, 'recipients'), purpose, body: body(args.body),
         ...(args.replyTo === undefined ? {} : { replyTo: number(args, 'replyTo') }),
         ...(args.discussionRoot === undefined ? {} : { discussionRoot: number(args, 'discussionRoot') }),
         ...(args.startDiscussion === true ? { startDiscussion: true } : {}),
       }
     }
-    case 'delegate': return { action: 'delegate', operationId: required(args, 'operationId'), recipient: required(args, 'recipient'), scope: required(args, 'scope'), body: body(args.body) }
+    case 'delegate': return { action: 'delegate', operationId: optional(args, 'operationId') ?? '', recipient: required(args, 'recipient'), scope: required(args, 'scope'), body: body(args.body) }
     case 'respond': {
       const response = args.response
       if (response !== 'accept' && response !== 'reject' && response !== 'clarify') throw new Error('response 须是 accept/reject/clarify')
-      return { action: 'respond', operationId: required(args, 'operationId'), delegation: number(args, 'delegation'), response,
+      return { action: 'respond', operationId: optional(args, 'operationId') ?? '', delegation: number(args, 'delegation'), response,
         ...(optional(args, 'reason') === undefined ? {} : { reason: optional(args, 'reason')! }),
       }
     }
-    case 'deliver': return { action: 'deliver', operationId: required(args, 'operationId'), delegation: number(args, 'delegation'), conclusion: required(args, 'conclusion'), artifacts: list(args, 'artifacts'), verified: list(args, 'verified'), unresolved: list(args, 'unresolved') }
+    case 'deliver': return { action: 'deliver', operationId: optional(args, 'operationId') ?? '', delegation: number(args, 'delegation'), conclusion: required(args, 'conclusion'), artifacts: list(args, 'artifacts'), verified: list(args, 'verified'), unresolved: list(args, 'unresolved') }
     case 'receive': return { action: 'receive', delegation: number(args, 'delegation') }
     case 'read': return { action: 'read', message: number(args, 'message'), ...(args.discussion === true ? { discussion: true } : {}) }
     default: throw new Error('未知的成员通信动作')
@@ -101,6 +114,11 @@ function messageRequest(args: Readonly<Record<string, unknown>>): CollaborationR
 function object(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
 function required(args: Readonly<Record<string, unknown>>, key: string): string {
   const value = args[key]
+  if (value === undefined) {
+    const received = receivedKeysOf(args)
+    const hint = received.length === 0 ? '本次没有收到任何参数' : `本次收到的键：${received.join('、')}`
+    throw new Error(`${key} 须是非空文本（缺少必填字段 ${key}；${hint}）`)
+  }
   if (typeof value !== 'string' || value.trim() === '') throw new Error(`${key} 须是非空文本`)
   return value
 }

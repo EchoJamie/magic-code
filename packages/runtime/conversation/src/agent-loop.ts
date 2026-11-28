@@ -290,9 +290,14 @@ async function runTurn(
 
     // 执行互不影响；落账按发起序串起来（结果条目、计划通报都在这之后）
     //
-    // **只对整批都是 `exec` 的并发**：命令互不影响，等四遍才是浪费；而业务工具
-    // （写文件、改知识、计划）之间**有先后语义**（读后写、按序改），并发会把它们的意思改掉。
-    const parallel = begun.length > 1 && begun.every(one => one.call.name === 'exec')
+    // **对整批 `exec` 或纯只读（`read`/`grep`/`glob`/`ls`）并发**：只读工具无副作用且互不影响，
+    // 等多遍只会把模型推向 `exec` 打包；写操作（`write`/`edit`/`plan_update`/协作写）之间
+    // **有先后语义**，保持串行。
+    const READ_ONLY_PARALLEL_TOOLS = new Set(['read', 'grep', 'glob', 'ls'])
+    const parallel =
+      begun.length > 1 &&
+      (begun.every(one => one.call.name === 'exec') ||
+        begun.every(one => READ_ONLY_PARALLEL_TOOLS.has(one.call.name)))
     if (parallel) {
       const outcomes = await Promise.all(begun.map(one => executeToolCall(runtime, one, signal, announce, watch)))
       for (const [index, one] of begun.entries()) {

@@ -495,4 +495,46 @@ describe('主循环 · D6（空 assistant 条目）', () => {
     // （锚一旦被 D6 误删，这里会退化成只有 system ＋ user）
     expect(rolesOf(stage, 1)).toEqual(['system', 'user', 'assistant', 'tool'])
   })
+
+  test('纯只读工具批（read + grep）并发执行、按发起序落账', async () => {
+    let active = 0
+    let maxConcurrent = 0
+    let releaseBoth!: () => void
+    const bothEntered = new Promise<void>((resolve) => { releaseBoth = resolve })
+    const raceTimeout = () => Promise.race([bothEntered, new Promise<void>((resolve) => setTimeout(resolve, 100))])
+
+    const stage = makeStage({
+      turns: [
+        { toolCalls: [{ name: 'read', args: { path: 'a.ts' } }, { name: 'grep', args: { pattern: 'x' } }] },
+        { text: '读完了' },
+      ],
+      definitions: [
+        { name: 'read', summary: '读', parameters: {}, danger: { level: 'light' } },
+        { name: 'grep', summary: '搜', parameters: {}, danger: { level: 'light' } },
+      ],
+      handlers: {
+        read: async () => {
+          active += 1
+          maxConcurrent = Math.max(maxConcurrent, active)
+          if (active === 2) releaseBoth()
+          await raceTimeout()
+          active -= 1
+          return { ok: true, output: 'read-ok' }
+        },
+        grep: async () => {
+          active += 1
+          maxConcurrent = Math.max(maxConcurrent, active)
+          if (active === 2) releaseBoth()
+          await raceTimeout()
+          active -= 1
+          return { ok: true, output: 'grep-ok' }
+        },
+      },
+    })
+
+    expect(await run(makeLoopRuntime(stage), '同时读和搜')).toBe('settled')
+    expect(maxConcurrent).toBe(2)
+    const results = stage.records.entries.filter((entry) => entry.kind === 'tool-result')
+    expect(results.map((entry) => (entry.content as { text?: string })?.text)).toEqual(['read-ok', 'grep-ok'])
+  })
 })

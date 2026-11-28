@@ -17,7 +17,7 @@
 import type { MatchHit, MatchOptions } from '@magic/contracts'
 import type { Dirent } from 'node:fs'
 import { readdir, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { readText } from './files.ts'
 import { assertIdentity, assertTarget, inspectTarget } from './workspace.ts'
 
@@ -43,11 +43,21 @@ export async function matchIn(
 ): Promise<readonly MatchHit[]> {
   const limit = positiveOr(opts.maxResults, DEFAULT_MAX_RESULTS)
 
-  await assertDirectory(start, pattern)
+  if (opts.mode === 'glob') {
+    await assertDirectory(start, pattern)
+    return globIn(start, pattern, limit, opts.signal)
+  }
 
-  return opts.mode === 'glob'
-    ? globIn(start, pattern, limit, opts.signal)
-    : grepIn(start, pattern, limit, opts.signal)
+  let info: Awaited<ReturnType<typeof stat>>
+  try {
+    info = await stat(start)
+  } catch {
+    throw new Error(`搜索失败（${start}）：路径不存在——模式 ${pattern}`)
+  }
+
+  if (info.isFile()) return grepIn(start, true, pattern, limit, opts)
+  if (info.isDirectory()) return grepIn(start, false, pattern, limit, opts)
+  throw new Error(`搜索失败（${start}）：既不是文件也不是目录——模式 ${pattern}`)
 }
 
 /**
@@ -76,9 +86,10 @@ function positiveOr(value: number | undefined, fallback: number): number {
 
 async function grepIn(
   start: string,
+  singleFile: boolean,
   pattern: string,
   limit: number,
-  signal: AbortSignal | undefined,
+  opts: MatchOptions,
 ): Promise<readonly MatchHit[]> {
   let regex: RegExp
 
@@ -90,22 +101,83 @@ async function grepIn(
     )
   }
 
-  const hits: MatchHit[] = []
+  let includeGlob: Bun.Glob | undefined
+  if (opts.include !== undefined) {
+    try {
+      includeGlob = new Bun.Glob(opts.include)
+    } catch (error) {
+      throw new Error(
+        `包含模式无效（${opts.include}）：${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
 
-  for await (const file of walkFiles(start, signal)) {
+  const matchesInclude = (file: string): boolean => {
+    if (includeGlob === undefined) return true
+    if (singleFile) return includeGlob.match(basename(file))
+    const rel = file.slice(start.length + 1)
+    return includeGlob.match(rel) || (!opts.include!.includes('/') && includeGlob.match(basename(file)))
+  }
+
+  const ctx = opts.context !== undefined && Number.isSafeInteger(opts.context) && opts.context > 0 ? opts.context : 0
+  const hits: MatchHit[] = []
+  let matchCount = 0
+
+  const files: AsyncIterable<string> | readonly string[] = singleFile
+    ? (opts.signal?.aborted ? [] : [start])
+    : walkFiles(start, opts.signal)
+
+  for await (const file of files) {
+    if (opts.signal?.aborted) break
+    if (!matchesInclude(file)) continue
     const text = await candidateText(file)
     if (text === undefined) continue
 
     const lines = text.split('\n')
+    if (ctx === 0) {
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = stripCarriageReturn(lines[index] ?? '')
+        // 逐行 `exec`（无 `g` 标志——不带 lastIndex 状态，逐行独立判定）
+        const found = regex.exec(line)
+        if (found === null) continue
+
+        hits.push({ path: file, line: index + 1, column: found.index + 1, text: line })
+        matchCount += 1
+        if (matchCount >= limit) return hits
+      }
+      continue
+    }
+
+    const matched: Array<{ index: number; column: number }> = []
     for (let index = 0; index < lines.length; index += 1) {
       const line = stripCarriageReturn(lines[index] ?? '')
-      // 逐行 `exec`（无 `g` 标志——不带 lastIndex 状态，逐行独立判定）
       const found = regex.exec(line)
       if (found === null) continue
-
-      hits.push({ path: file, line: index + 1, column: found.index + 1, text: line })
-      if (hits.length >= limit) return hits
+      matched.push({ index, column: found.index + 1 })
+      if (matchCount + matched.length >= limit) break
     }
+    if (matched.length === 0) continue
+
+    const matchByIndex = new Map(matched.map((item) => [item.index, item.column]))
+    const visibleIndices = new Set<number>()
+    for (const item of matched) {
+      const from = Math.max(0, item.index - ctx)
+      const through = Math.min(lines.length - 1, item.index + ctx)
+      for (let idx = from; idx <= through; idx += 1) visibleIndices.add(idx)
+    }
+
+    for (const idx of [...visibleIndices].sort((a, b) => a - b)) {
+      const lineText = stripCarriageReturn(lines[idx] ?? '')
+      const col = matchByIndex.get(idx)
+      if (col !== undefined) {
+        hits.push({ path: file, line: idx + 1, column: col, text: lineText })
+      } else {
+        hits.push({ path: file, line: idx + 1, text: lineText, context: true })
+      }
+    }
+
+    matchCount += matched.length
+    if (matchCount >= limit) return hits
   }
 
   return hits

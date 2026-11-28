@@ -11,11 +11,12 @@
  */
 
 import type { ListEntry, MatchHit } from '@magic/contracts'
-import { isText } from './args.ts'
+import { isText, receivedKeysOf } from './args.ts'
 import { byteLength } from './blobs.ts'
 import {
   cappedOutput,
   grepFailedOutput,
+  missingRequiredFieldOutput,
   OUTPUT_EMPTY_DIR,
   OUTPUT_NO_MATCH,
   OUTPUT_PATH_REQUIRED,
@@ -60,13 +61,23 @@ const GREP_PARAMETERS = {
    * 正确形状 `grep(pattern, path?)`。描述与失败文案说同一句话，免得两处口径不一。
    */
   description:
-    '按正则搜索文件内容（逐行匹配，命中给「路径:行号: 该行原文」）。递归搜索；跳过 .git 与 node_modules；命中数有上限。' +
-    '参数形状：grep(pattern, path?)——pattern 是正则，path 是可选目录。',
+    '按正则搜索文件内容（逐行匹配，命中给「路径:行号: 该行原文」，上下文行给「路径-行号- 原文」）。' +
+    'path 可为文件或目录（目录递归搜索，跳过 .git 与 node_modules）；命中数有上限。' +
+    '参数形状：grep(pattern, path?, include?, context?)。',
   properties: {
     pattern: { ...PATTERN_KEY, description: 'JavaScript 正则（不是路径，也不是 glob 模式）' },
     path: {
       ...SCOPE_KEY,
-      description: '可选目录——搜索起点；相对按工作区默认根，工作区外目标需明确授权；缺省＝工作区根',
+      description: '可选文件或目录——搜索起点；相对按工作区默认根，工作区外目标需明确授权；缺省＝工作区根',
+    },
+    include: {
+      type: 'string',
+      description: '可选文件名 glob 过滤（如 *.ts 或 src/**/*.ts），用于目录搜索时缩小范围',
+    },
+    context: {
+      type: 'integer',
+      minimum: 0,
+      description: '可选上下文行数（类似 rg -C，返回每条命中前后各 N 行）',
     },
   },
   required: ['pattern'],
@@ -114,7 +125,11 @@ function composeHits(hits: readonly MatchHit[], limit: number): string {
   let used = 0
   let cut = false
   for (const hit of hits) {
-    const line = hit.line === undefined ? hit.path : `${hit.path}:${hit.line}: ${hit.text ?? ''}`
+    const line = hit.line === undefined
+      ? hit.path
+      : hit.context === true
+        ? `${hit.path}-${hit.line}- ${hit.text ?? ''}`
+        : `${hit.path}:${hit.line}: ${hit.text ?? ''}`
     // 已用字节不含行间分隔；加下一条时把分隔那一字节也算进来。
     const room = SEARCH_MAX_OUTPUT_BYTES - used - (lines.length === 0 ? 0 : 1)
     if (room <= 0) { cut = true; break }
@@ -130,8 +145,9 @@ function composeHits(hits: readonly MatchHit[], limit: number): string {
     used += bytes + (lines.length === 1 ? 0 : 1)
   }
 
+  const matchCount = hits.filter((hit) => hit.context !== true).length
   const notes = [
-    ...(hits.length >= limit ? [cappedOutput(limit)] : []),
+    ...(matchCount >= limit ? [cappedOutput(limit)] : []),
     ...(cut ? [outputBytesTruncated(SEARCH_MAX_OUTPUT_BYTES)] : []),
   ]
   const body = lines.join('\n')
@@ -172,17 +188,24 @@ function composeLs(entries: readonly ListEntry[]): string {
 
 /** `grep` / `glob` 的执行体只差一个判别式——同一条路。 */
 async function runSearch(
-  args: { readonly pattern: string; readonly path: string | undefined },
+  args: {
+    readonly pattern: string
+    readonly path: string | undefined
+    readonly include?: string
+    readonly context?: number
+  },
   ctx: ToolRunContext,
   mode: 'grep' | 'glob',
 ): Promise<ToolRunResult> {
-  const { pattern, path: scope } = args
+  const { pattern, path: scope, include, context } = args
 
   try {
     const hits = await ctx.sandbox.match(pattern, {
       mode,
       path: scope,
       maxResults: SEARCH_MAX_RESULTS,
+      ...(include === undefined ? {} : { include }),
+      ...(context === undefined ? {} : { context }),
       signal: ctx.signal,
     })
     return { ok: true, output: composeHits(hits, SEARCH_MAX_RESULTS) }
@@ -193,8 +216,12 @@ async function runSearch(
   }
 }
 
-function prepareSearch(args: Readonly<Record<string, unknown>>) {
+function prepareSearch(tool: 'grep' | 'glob', args: Readonly<Record<string, unknown>>) {
+  const required = tool === 'grep' ? GREP_PARAMETERS.required : GLOB_PARAMETERS.required
   const pattern = args['pattern']
+  if (pattern === undefined) {
+    throw new Error(missingRequiredFieldOutput(tool, 'pattern', receivedKeysOf(args), required))
+  }
   if (!isText(pattern)) throw new Error(OUTPUT_PATTERN_REQUIRED)
 
   const scope = args['path']
@@ -210,9 +237,22 @@ export function defineGrepTool(): ToolDefinition {
   return defineTool({
     spec: { name: row.name, summary: row.summary, parameters: GREP_PARAMETERS, danger: row.danger },
     prepare(args) {
-      const parsed = prepareSearch(args)
+      const parsed = prepareSearch('grep', args)
       try { new RegExp(parsed.pattern) } catch { throw new Error('参数错误：pattern 须为有效的 JavaScript 正则') }
-      return parsed
+
+      const include = args['include']
+      if (include !== undefined && !isText(include)) throw new Error('参数错误：include 须为非空字符串')
+
+      const context = args['context']
+      if (context !== undefined && (!Number.isSafeInteger(context) || (context as number) < 0)) {
+        throw new Error('参数错误：context 须为非负整数')
+      }
+
+      return {
+        ...parsed,
+        ...(include === undefined ? {} : { include }),
+        ...(context === undefined ? {} : { context: context as number }),
+      }
     },
     run: (args, ctx) => runSearch(args, ctx, 'grep'),
   })
@@ -224,7 +264,7 @@ export function defineGlobTool(): ToolDefinition {
 
   return defineTool({
     spec: { name: row.name, summary: row.summary, parameters: GLOB_PARAMETERS, danger: row.danger },
-    prepare: prepareSearch,
+    prepare: (args) => prepareSearch('glob', args),
     run: (args, ctx) => runSearch(args, ctx, 'glob'),
   })
 }

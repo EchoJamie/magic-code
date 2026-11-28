@@ -271,7 +271,14 @@ export async function gateToolBatch(
   signal: AbortSignal,
   knowledge: readonly import('@magic/contracts').KnowledgeReference[],
 ): Promise<{ readonly begun: readonly ToolBatchCall[]; readonly aborted: boolean }> {
-  const check = (await runtime.rules?.preflight(calls, signal)) ?? { kind: 'pass' as const }
+  const validForPreflight =
+    runtime.tools.validate === undefined
+      ? calls
+      : calls.filter((call) => runtime.tools.validate!(call) === undefined)
+  const check =
+    validForPreflight.length === 0
+      ? { kind: 'pass' as const }
+      : (await runtime.rules?.preflight(validForPreflight, signal)) ?? { kind: 'pass' as const }
   const heldText =
     check.kind === 'review'
       ? needsReviewText(check.blocking)
@@ -300,7 +307,7 @@ export async function gateToolBatch(
       withhold(runtime, call, refusal ?? '收到新的协作交代，本次尚未执行的调用已暂停；先重新判断。', knowledge)
       continue
     }
-    if (heldText !== undefined) {
+    if (heldText !== undefined && runtime.tools.validate?.(call) === undefined) {
       withhold(runtime, call, heldText, knowledge)
       continue
     }

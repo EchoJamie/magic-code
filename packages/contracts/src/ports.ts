@@ -138,6 +138,8 @@ export interface ModelGateway {
 /** 对话域 → 工具域。闸门在 `invoke` 路径内（不可绕过）。 */
 export interface ToolRuntime {
   definitions(): readonly ToolSpec[]
+  /** 纯参数预校验（无副作用、不触碰闸门与沙箱）；不合法返回错误文本，合法返回 undefined。 */
+  validate?(call: ToolCall): string | undefined
   invoke(
     call: ToolCall,
     opts: { signal?: AbortSignal; onOutput?: (d: OutputDelta) => void; entry?: import('./conversation/collaboration.ts').EntryReference },
@@ -1810,6 +1812,8 @@ export type MatchHit = {
   readonly column?: number
   /** 命中行原文（不含行尾换行）。 */
   readonly text?: string
+  /** 为 true 表示这是匹配行前后的上下文行（非命中行本身）。 */
+  readonly context?: true
 }
 
 /** 匹配模式——`grep`（内容搜索）/ `glob`（文件名匹配）**共用一条底**（技术方案 · 执行）。 */
@@ -1822,12 +1826,18 @@ export type MatchMode = 'grep' | 'glob'
  * - `path` —— 搜索起点；缺省＝**默认根**（相对按默认根 · 绝对须落根内——与执行域同一判据）；
  * - `maxResults` —— 命中数**上限**，至多返回这么多条（`grep` 的「输出截断」据此：
  *   取满即**可能**还有更多——消费方按此措辞，不当作「恰好这么多」）；缺省＝实现级常量；
+ * - `include` —— 仅 `grep` 模式生效：按文件名 glob 过滤（如 `*.ts` 或 `*.test.ts`）；
+ * - `context` —— 仅 `grep` 模式生效：返回每条匹配行前后各 N 行上下文（非负整数）；
  * - `signal` —— 取消：中止在途，**返回已收到的**（不抛——与 `exec` 的取消同一姿态）。
  */
 export type MatchOptions = {
   readonly mode: MatchMode
   readonly path?: string
   readonly maxResults?: number
+  /** 仅 grep 模式生效：按文件名 glob 过滤（如 `*.ts` 或 `*.test.ts`）。 */
+  readonly include?: string
+  /** 仅 grep 模式生效：返回每条匹配行前后各 N 行上下文（非负整数）。 */
+  readonly context?: number
   readonly signal?: AbortSignal
 }
 

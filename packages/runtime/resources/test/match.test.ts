@@ -171,12 +171,35 @@ describe('match(grep) —— 内容搜索', () => {
     expect(hits[0]?.text).toBe('alpha')
   })
 
-  test('起点不存在 / 不是目录 → 抛（不明知是空目录还搜一遍）', async () => {
+  test('起点不存在 → 抛；单文件起点 → 直接搜该文件；非文件非目录（或 glob 传文件）→ 抛', async () => {
     const { box, root } = freshSandbox()
-    seed(root, 'afile.txt', 'x')
+    seed(root, 'afile.txt', 'x\nneedle here\n')
 
-    await expect(box.match('x', { mode: 'grep', path: 'no-such' })).rejects.toThrow(/目录不存在/)
-    await expect(box.match('x', { mode: 'grep', path: 'afile.txt' })).rejects.toThrow(/不是目录/)
+    await expect(box.match('x', { mode: 'grep', path: 'no-such' })).rejects.toThrow(/不存在/)
+    expect(await box.match('needle', { mode: 'grep', path: 'afile.txt' })).toEqual([
+      { path: join(root, 'afile.txt'), line: 2, column: 1, text: 'needle here' },
+    ])
+  })
+
+  test('grep 支持 include 文件过滤与 context 上下文行（重叠窗口去重）', async () => {
+    const { box, root } = freshSandbox()
+    seed(root, 'src/a.ts', 'line1\nhitA\nline3\nhitB\nline5\n')
+    seed(root, 'src/b.md', 'hitA in markdown\n')
+
+    const filtered = await box.match('hitA', { mode: 'grep', include: '*.ts' })
+    expect(filtered.map(h => h.path)).toEqual([join(root, 'src/a.ts')])
+
+    const nestedFiltered = await box.match('hitA', { mode: 'grep', include: 'src/**/*.ts' })
+    expect(nestedFiltered.map(h => h.path)).toEqual([join(root, 'src/a.ts')])
+
+    const withCtx = await box.match('hit', { mode: 'grep', path: 'src/a.ts', context: 1 })
+    expect(withCtx).toEqual([
+      { path: join(root, 'src/a.ts'), line: 1, text: 'line1', context: true },
+      { path: join(root, 'src/a.ts'), line: 2, column: 1, text: 'hitA' },
+      { path: join(root, 'src/a.ts'), line: 3, text: 'line3', context: true },
+      { path: join(root, 'src/a.ts'), line: 4, column: 1, text: 'hitB' },
+      { path: join(root, 'src/a.ts'), line: 5, text: 'line5', context: true },
+    ])
   })
 
   test('取消：中止在途 → 返回已收到的（不抛）且不超上限', async () => {
@@ -254,11 +277,15 @@ describe('match(glob) —— 文件名匹配', () => {
     expect(hits).toEqual([])
   })
 
-  test('起点不存在作为实际 I/O 失败返回', async () => {
-    const { box } = freshSandbox()
+  test('起点不存在或不是目录作为实际 I/O 失败返回', async () => {
+    const { box, root } = freshSandbox()
+    seed(root, 'afile.txt', 'x')
 
     await expect(box.match('**/*.ts', { mode: 'glob', path: 'no-such' })).rejects.toThrow(
       /目录不存在/,
+    )
+    await expect(box.match('**/*.ts', { mode: 'glob', path: 'afile.txt' })).rejects.toThrow(
+      /不是目录/,
     )
   })
 })

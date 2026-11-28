@@ -226,6 +226,27 @@ export const OUTPUT_EXEC_BACKGROUND_WITH_TIMEOUT =
 
 // —— 参数错误（工具集 v1 六件；键名见契约「参数键」）——
 
+/**
+ * 必填字段缺席（`args[field] === undefined`）——与「给了空串 / 非串」分开说。
+ *
+ * 由头（2026-11-29 实测）：保留「只校必填，不校多给」后，模型按别的工具习惯写错键名
+ * （如 `edit` 传 `old_string` / `new_string`）时，若只回「old 须为非空字符串」，模型会误以为
+ * 自己传的值被吞或工具损坏，原地重试同一错键并最终整会话弃用工具。
+ * 把「缺哪个键 ＋ 本次收到的键 ＋ 需要字段」一次交清，保留放行多余键的好处，同时让错键单轮自纠。
+ */
+export const missingRequiredFieldOutput = (
+  tool: string,
+  field: string,
+  receivedKeys: readonly string[],
+  requiredKeys: readonly string[],
+): string => {
+  const received =
+    receivedKeys.length === 0
+      ? '本次没有收到任何参数'
+      : `本次收到的键：${receivedKeys.join('、')}`
+  return `参数错误（${tool}）：缺少必填字段 ${field}；${received}；需要字段：${requiredKeys.join('、')}`
+}
+
 /** `read` / `ls` / `grep` / `glob` 的路径取不到。 */
 export const OUTPUT_PATH_REQUIRED = '参数错误：path 须为非空字符串'
 
@@ -343,7 +364,7 @@ export const searchFailedOutput = (reason: string): string =>
  */
 export const grepFailedOutput = (reason: string): string =>
   `${reason.startsWith('搜索失败') ? reason : `搜索失败：${reason}`}；` +
-  'pattern 是正则，path 是可选目录（须为目录；缺省＝工作区根）；正确调用：grep(pattern, path?)'
+  'pattern 是正则，path 是可选文件或目录（缺省＝工作区根）；正确调用：grep(pattern, path?)'
 
 // —— 外部工具（MCP · U38）——
 //

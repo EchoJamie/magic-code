@@ -414,4 +414,14 @@ describe('D58 · 无效调用不产生授权与执行', () => {
     expect(deps.gate.requests).toHaveLength(0)
     expect(ran).toBe(false)
   })
+
+  test('validate 纯参数预校验：合法返回 undefined，不合法返回报错且不碰闸门与沙箱', () => {
+    const deps = makeToolDeps()
+    expect(deps.runtime.validate?.({ id: 'c1', name: 'edit', args: { path: 'a.ts', old: 'a', new: 'b' } })).toBeUndefined()
+    expect(deps.runtime.validate?.({ id: 'c2', name: 'edit', args: { path: 'a.ts', old_string: 'a', new_string: 'b' } })).toContain('缺少必填字段 old')
+    expect(deps.runtime.validate?.({ id: 'c3', name: 'nope', args: {} })).toContain('未注册的工具')
+    expect(deps.runtime.validate?.({ id: 'c4', name: 'exec', args: {}, invalid: true })).toContain('参数解析不出')
+    expect(deps.gate.requests).toHaveLength(0)
+    expect(deps.sandbox.execs).toHaveLength(0)
+  })
 })

@@ -259,6 +259,20 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
     // **现取**（见 `registryOf`）——工具表随连接实况走，不停在装配那一刻
     definitions: () => registryOf().definitions,
 
+    validate(call: ToolCall): string | undefined {
+      const definition = registryOf().get(call.name)
+      if (definition === undefined) return unknownToolOutput(call.name)
+      if (call.invalid === true || typeof call.args !== 'object' || call.args === null || Array.isArray(call.args)) {
+        return OUTPUT_INVALID_ARGS
+      }
+      try {
+        definition.prepare(structuredClone(call.args))
+        return undefined
+      } catch (error) {
+        return reasonOf(error)
+      }
+    },
+
     async invoke(call: ToolCall, opts: ToolInvokeOptions): Promise<ToolResult> {
       // ① 请求——链引用的来处（信封归产出方铸：派生的 id 当场就要用）
       const callEvent = toolCallEvent(options.stamper, call)
