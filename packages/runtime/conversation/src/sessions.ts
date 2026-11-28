@@ -156,6 +156,8 @@ export type SessionHost = Omit<ConversationService, 'rebuild'> & {
    * 而测试与调用方拿得到「跑完了」这个把手。不给的话，用例只能靠轮询猜，那是测试的噪声。
    */
   handle(command: SessionCommand): Promise<void>
+  /** /goal 命令——落到活跃会话（goal 持久面在会话那侧的记录域）。 */
+  goal(command: import('@magic/contracts').GoalCommand): void
   /** 当前活跃会话（单活跃）——**`undefined` ＝ 还没有会话**（首条消息才开张）。 */
   active(): SessionId | undefined
   /**
@@ -513,6 +515,12 @@ export function createConversationService(deps: SessionHostDeps): SessionHost {
           current().stamper.stamp('error', { message: `会话面异常：${messageOf(error)}` }),
         )
       })
+    },
+
+    goal(command: import('@magic/contracts').GoalCommand): void {
+      // 目标落活跃会话的持久面（goal.set / goal.clear）；判决轨迹随语义清空。
+      // /goal 不创建会话（开张是交代的动作）——空手时的拒绝由装配的接线说清。
+      active?.service.setGoal(command.type === 'goal.set' ? { action: 'set', text: command.text } : { action: 'clear' })
     },
 
     // **可缺**：空手打开时还没有会话（首条消息才开张）

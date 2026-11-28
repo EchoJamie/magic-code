@@ -70,6 +70,8 @@ export type AgentSession = {
   readonly gate: ReturnType<typeof createPermissionGate>
   readonly tools: ToolRuntime
   readonly service: ConversationSession
+  /** /goal 命令的写面（持久面在会话侧的记录域）。 */
+  readonly setGoal: ConversationSession['setGoal']
   readonly roleRules: ProjectRules
   readonly stamper: EventStamper
   readonly background: ReturnType<typeof createBackgroundSession> | undefined
@@ -100,6 +102,8 @@ export function createAgentSession(input: {
   skills: Skills
   /** AI 标题写面（可选）——生产入口接 `recordsStore.setSessionTitle`；不接＝不做（既有用例不受影响）。 */
   setTitle: ((session: SessionId, title: string, at: Timestamp) => void) | undefined
+  /** /goal 持久面（可选）——生产入口接 `recordsStore.goal`；不接＝这条会话不做 /goal。 */
+  goal: import('@magic/contracts').GoalStore | undefined
   materials: Materials
   mcpTools: () => readonly ToolDefinition[]
   model: {
@@ -116,7 +120,7 @@ export function createAgentSession(input: {
     collaboration, collaborationChanged, loaded, recordsStore, workspace,
     sudoAuth, sink, now,
     signal, network, executionId, backgroundRuns,
-    sandbox, projectRules, skills, materials, mcpTools, model,
+    sandbox, projectRules, skills, materials, mcpTools, model, goal,
   } = input
   const identity = recordsStore.collaboration.agentForSession(session)
   if (identity !== undefined) {
@@ -400,9 +404,11 @@ export function createAgentSession(input: {
     ...(backgroundRuns === undefined ? {} : { background: () => background?.port.running() ?? [] }),
     // AI 标题写面——与改名同一份落点（docs/会话标题方案.md）；入口不接＝不做，见 ConversationDeps
     ...(input.setTitle === undefined ? {} : { setTitle: input.setTitle }),
+    // /goal 持久面（外部观测监工）——入口接了才做（旧装配/用例不受影响）
+    ...(goal === undefined ? {} : { goal }),
   })
 
-  const opened: AgentSession = { background, session, records, gate, tools, service, stamper, roleRules, models: sessionModels }
+  const opened: AgentSession = { background, session, records, gate, tools, service, stamper, roleRules, models: sessionModels, setGoal: service.setGoal }
   return opened
 }
 

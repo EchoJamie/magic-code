@@ -51,7 +51,9 @@ import type { LoopRuntime } from './loop-runtime.ts'
 import type { CollaborationBoundary } from './collaboration.ts'
 import { agentLoop } from './agent-loop.ts'
 import { assembleContext } from './context.ts'
+import type { GoalStore } from '@magic/contracts'
 import { messageOf, prepareInput } from './input-intake.ts'
+import { createGoalGate } from './goal.ts'
 import { acceptInput, manageInput, type QueueItem } from './input-ledger.ts'
 import { createCompactor } from './compact.ts'
 import { tidyWorkingMemory } from './memory-tidy.ts'
@@ -165,6 +167,11 @@ export type ConversationDeps = {
    * 缺省＝这条会话**不做 AI 标题**（行为与加它之前一字不动——既有用例的脚本对齐不受影响）。
    */
   readonly setTitle?: ((session: SessionId, title: string, at: Timestamp) => void) | undefined
+  /**
+   * /goal 外部观测监工的持久面（锚定 v1.6）——装配接 `recordsStore.goal`（独立两表）。
+   * 缺省＝这条会话不做 /goal（行为与加它之前一字不动）。
+   */
+  readonly goal?: GoalStore | undefined
 }
 
 /**
@@ -202,7 +209,8 @@ export type ConversationSession = {
   /** 同一压缩链；忙时等待完整交互边界，空闲时不启动业务循环。 */
   compact(request: { requestId: string; focus?: string }, signal: AbortSignal, started: () => void): Promise<CompactState>
   /** 显式整理精简工作笔记 MEMORY.md；不修改上下文覆盖边界。 */
-  tidyMemory(request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>
+  tidyMemory(request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>  /** /goal 命令的写面（目标设定与解除；见 goalGate）。 */
+  setGoal(request: { action: 'set'; text: string } | { action: 'clear' }): void
   /** 收件唤起，不伪造用户消息。 */
   wake(): void
   supplement(input: UserInput, shared: boolean): Promise<void>
@@ -310,6 +318,16 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
   const titles = deps.setTitle === undefined ? undefined : createSessionTitleService({
     session: deps.session, gateway: deps.continuationGateway ?? deps.gateway,
     records: deps.records, setTitle: deps.setTitle, now: deps.now ?? Date.now,
+  })
+
+  /**
+   * /goal 外部观测监工（锚定 v1.6）——持久面接了才造（缺省＝不做，行为与加它之前
+   * 一字不动）。网关与压缩摘要同路（`continuationGateway ?? gateway`——旁路调用
+   * 不走协作包装：不登记执行、不参与停点核销，见 `session-title.ts` 头注三条护栏）。
+   */
+  const goalGate = deps.goal === undefined ? undefined : createGoalGate({
+    session: deps.session, gateway: deps.continuationGateway ?? deps.gateway,
+    goal: deps.goal, records: deps.records, now: deps.now ?? Date.now,
   })
 
   /**
@@ -536,6 +554,19 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
           break
         }
 
+        // /goal 轮末判决（外部观测监工）——队列空（即将回到等待输入）才判：
+        // 用户/排队输入在先，用户在场时不代跑。判「继续」→ 以判决注记合成一条
+        // 通知输入续跑（到达模型、不触发开场白语义）；判「结束」→ goal.changed
+        // 事件带 lastVerdict（done / needs-you 已在轨迹账），回到等待输入。
+        if (pending.length === 0 && goalGate !== undefined) {
+          const verdict = await goalGate.onTurnSettled()
+          if (verdict !== undefined && verdict.verdict === 'continue') {
+            pending.unshift({ input: { text: `（/goal 判决：继续——${verdict.reason}）`, notice: true as const }, shared: false })
+            continue
+          }
+          if (verdict !== undefined) sink.emit(stamper.stamp('goal.changed', { goal: goalGate.current(), lastVerdict: verdict }))
+        }
+
       }
     } catch (error) {
       // 兜底（保险 · 正常不可达：循环各处已各自兜底）——走到这里＝扇出 / 铸造器本身炸了。
@@ -597,6 +628,16 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         stamper,
         now: deps.now ?? Date.now,
       }, { requestId: request.requestId, focus: request.focus, signal })
+    },
+    /**
+     * /goal 命令的写面（三态中的两态；外壳负责裸命令的用法提示）——
+     * 持久面落账（goal.set / goal.clear），判决轨迹随语义清空，并广播 goal.changed。
+     */
+    setGoal(request: { action: 'set'; text: string } | { action: 'clear' }): void {
+      if (goalGate === undefined || state.closed) return
+      if (request.action === 'clear') goalGate.clearGoal()
+      else goalGate.setGoal(request.text)
+      sink.emit(stamper.stamp('goal.changed', { goal: goalGate.current() }))
     },
     supplement(input, shared) {
       return new Promise(resolve => acceptInput(bundle, input, shared, resolve))
