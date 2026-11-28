@@ -165,7 +165,9 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
       //    先广播后落库：反过来的话，落库一炸（载荷非 JSON 等）就是外壳**静默**漏事件
       //    ——比如一条裁决询问没显示出来，用户永远等不到提示。丢持久可查、丢渲染会挂。
       hub.emit(event)
-      if (!TRANSIENT.has(event.kind)) recordsStore.appendEvent(event)
+      // 无束信封（session 空——预热执行者的控制回执）**只广播不落库**：落库按信封分束，
+      // 空会话会凭空造一条空会话行；这类回执此刻本就没有会话可记。
+      if (event.session !== '' && !TRANSIENT.has(event.kind)) recordsStore.appendEvent(event)
     },
   }
 

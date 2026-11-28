@@ -138,28 +138,29 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   const commitModel = (checked: ModelSwitchResult): ModelSwitchResult => {
     const models = modelsOf()
     const session = deps.chain()
-    if (session === undefined) {
-      if (models === undefined) return { ok: false, reason: NO_REGISTRY }
-      if (!checked.ok) return checked
-      try {
-        initialModels = modelSource.registry(checked.selection, forwardStamper)
-        return checked
-      } catch (error) {
-        return { ok: false, reason: error instanceof Error ? error.message : String(error) }
-      }
-    }
-
-    // 注册表缺席（注入了替身网关）＝如实报「这批装配换不了模型」——同样是一条**切换结果**
-    if (models === undefined) {
-      const missing: ModelSwitchResult = { ok: false, reason: NO_REGISTRY }
-      sink.emit(forwardStamper.stamp('model.switched', missing))
-      return missing
-    }
-
     let result: ModelSwitchResult
-    if (recordsStore.collaboration.agentForSession(session.session)?.purpose === 'consultation') result = { ok: false, reason: '咨询固定使用启动时解析的 Arcane，不开放成员换模' }
-    else if (!checked.ok) result = checked
-    else {
+    if (session === undefined) {
+      // **无会话也发回执**（三期）：预热执行者还没有会话链，换模落到开局档位上——
+      // 回执契约（成败都发 `model.switched`）不分有没有会话；此前这里静默成功，
+      // 发起方永远等不到确认。
+      if (models === undefined) result = { ok: false, reason: NO_REGISTRY }
+      else if (!checked.ok) result = checked
+      else {
+        try {
+          initialModels = modelSource.registry(checked.selection, forwardStamper)
+          result = checked
+        } catch (error) {
+          result = { ok: false, reason: error instanceof Error ? error.message : String(error) }
+        }
+      }
+    } else if (models === undefined) {
+      // 注册表缺席（注入了替身网关）＝如实报「这批装配换不了模型」——同样是一条**切换结果**
+      result = { ok: false, reason: NO_REGISTRY }
+    } else if (recordsStore.collaboration.agentForSession(session.session)?.purpose === 'consultation') {
+      result = { ok: false, reason: '咨询固定使用启动时解析的 Arcane，不开放成员换模' }
+    } else if (!checked.ok) {
+      result = checked
+    } else {
       try {
         const candidate = modelSource.registry(checked.selection, session.stamper)
         const identity = recordsStore.collaboration.agentForSession(session.session)
@@ -173,25 +174,34 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     }
 
     const budget = result.ok
-      ? session.models?.capacityOf(result.selection.provider, result.selection.model)?.inputBudget
+      ? modelsOf()?.capacityOf(result.selection.provider, result.selection.model)?.inputBudget
       : undefined
 
-    sink.emit(
-      result.ok
-        ? forwardStamper.stamp('model.switched', {
-          ok: true,
-          choice: result.selection.choice,
-          ...(result.selection.reasoning === undefined ? {} : { reasoning: result.selection.reasoning }),
-          provider: result.selection.provider,
-          model: result.selection.model,
-          protocol: result.selection.protocol,
-          endpoint: result.selection.endpoint,
-          ...(budget === undefined ? {} : { inputBudget: budget }),
-        })
-        : forwardStamper.stamp('model.switched', { ok: false, reason: result.reason }),
-    )
+    const switchedData = result.ok
+      ? {
+        ok: true,
+        choice: result.selection.choice,
+        ...(result.selection.reasoning === undefined ? {} : { reasoning: result.selection.reasoning }),
+        provider: result.selection.provider,
+        model: result.selection.model,
+        protocol: result.selection.protocol,
+        endpoint: result.selection.endpoint,
+        ...(budget === undefined ? {} : { inputBudget: budget }),
+      }
+      : { ok: false, reason: result.reason }
 
-    if (result.ok) {
+    if (session === undefined) {
+      // **无束信封**（三期）：`forwardStamper` 要会话链才在（无链即抛——装配次序护栏），
+      // 而落库按信封分束，空会话会凭空造一条空会话行。故这里铸**广播专用**信封
+      // （session 空、不落库）：控制广播照走——发起方等的就是它；记录无从谈起，
+      // 切档结果已落在开局档位上，会话开起来那一刻自然生效。
+      sink.emit({ id: 0, session: '', turn: null, step: null, at: now(), kind: 'model.switched', data: switchedData } as import('@magic/contracts').KernelEvent)
+      return result
+    }
+
+    sink.emit(forwardStamper.stamp('model.switched', switchedData))
+
+    if (result.ok && session !== undefined) {
       // 主会话切档成功 ⇒ 开局档位记录跟着走（新会话从这次的选择继续）；成员不写记录。
       // 落笔失败不动摇已完成的切换——如实报一声，不吞掉。信封**同步预铸**：
       // 写回是异步的，回调时链条可能已收摊，那时再铸会炸。
