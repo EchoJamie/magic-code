@@ -55,23 +55,24 @@ test('空白首消息由引擎受理建会话并显式携带；同代不重取�
   let executor: ReturnType<typeof linkOf> | undefined
   try {
     expect(await store.listSessions()).toHaveLength(0)
-    expect(manager.executors()).toHaveLength(0)
-    connection.client.send({ type: 'input.submit', text: '空白页第一次明确输入' })
-    await waitFor(() => launches.length === 1 && targets.length === 1)
-    // T1.1b：受理先行——引擎生成会话并显式携带给 spawn，session-null 形态对输入退役。
-    const first = launches[0]!.request.session
-    expect(first).not.toBeNull()
-    if (first === null) throw new Error('unreachable')
-    expect((await store.listSessions()).map((session) => session.id)).toEqual([first])
-    const gen = launches[0]!.request.gen
-    expect(targets).toEqual([{ session: first, gen }])
+    // 预热件已配对（三期）：连接那一刻就起，等首条消息
+    expect(manager.executors().every(one => one.session === null)).toBe(true)
     executor = launches[0]!.link
     const requests: Wire[] = []
     executor.onMessage((message) => requests.push(message))
-    // 未落账的临时身份不被认领（守卫仍在）：bound 只认 store 里已存在的会话。
-    executor.send({ t: 'assembled', session: first!, workspace: [g.root] })
-    executor.send({ t: 'bound', session: 'empty-session' })
+    connection.client.send({ type: 'input.submit', text: '空白页第一次明确输入' })
+    // **配对契约**（三期）：首条消息不再「spawn 显式携带会话」——engine 建好会话后，
+    // 给预热件先送 `session.open`（会话归它），再送交代；预热件未 ready 前管理者等它。
+    // 预热件自己的启动序列照旧：assembled（此刻还没有会话）→ ready → 收到配对帧。
+    executor.send({ t: 'assembled', session: null, workspace: [g.root] })
     executor.send({ t: 'ready' })
+    await waitFor(() => requests.some((message) => message.t === 'cmd' && (message as { cmd: { type: string } }).cmd.type === 'session.open'))
+    const openFrame = requests.find((message) => message.t === 'cmd' && (message as { cmd: { type: string } }).cmd.type === 'session.open') as (Wire & { cmd: { session: string } }) | undefined
+    if (openFrame === undefined) throw new Error('配对帧不在')
+    const first = openFrame.cmd.session
+    expect((await store.listSessions()).map((session) => session.id)).toEqual([first])
+    const gen = launches[0]!.request.gen
+    executor.send({ t: 'bound', session: first! })
     await waitFor(() => requests.some((message) => message.t === 'snapshot'))
     executor.send({ t: 'ev', event: { id: 1, session: first!, turn: null, at: 1, kind: 'agent.state', data: { state: 'waiting' } } })
     const snapshotRequest = requests.find((message) => message.t === 'snapshot')!
@@ -79,7 +80,8 @@ test('空白首消息由引擎受理建会话并显式携带；同代不重取�
     executor.send({ t: 'snapshot', seq: snapshotRequest.seq, snapshot })
     await waitFor(() => resumed.length === 1)
     // 快照回执是处理屏障；旧实现红在实际 target 值，不靠等 target 超时。
-    expect(targets).toEqual([{ session: first, gen }]) // 临时身份不能改写 target
+    // target 序列（三期）：预热配对那拍（gen, null）→ 首条并入采纳会话那拍（gen, first）。
+    expect(targets).toEqual([{ session: null, gen }, { session: first, gen }])
     expect(requests.filter((message) => message.t === 'snapshot')).toHaveLength(1) // 同代不重取
     expect(resumed).toEqual([snapshot])
     expect(launches).toHaveLength(1)

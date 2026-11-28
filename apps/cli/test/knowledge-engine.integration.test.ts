@@ -32,7 +32,9 @@ test('真实Engine查询/证据/遗忘/重连回查不启动Agent，停止发现
     records.appendEntry({ kind: 'user', content: { text: '仍须保留的用户要求' }, at: 4 })
     store.setSessionArchived('original', true)
     store.close()
-    const started = await startManager({ paths, magic, launch: { spawn() { launches += 1; throw new Error('知识管理不应启动执行者') } } })
+    // 预热件（三期）：连接即发车一次——这里放行它，钉的是「查询类命令不**再**起执行者、
+    // 不做模型调用」。旧断言（launches===0、直接抛）随预热语义退役。
+    const started = await startManager({ paths, magic, launch: { spawn() { launches += 1; throw new Error('预热之外的执行者都不该起') } } })
     if (started.role !== 'manager') throw new Error(`隔离Engine未启动：${JSON.stringify(started)}`)
     manager = started.manager
     client = await connectManager(paths.socket, { cwd: workspace })
@@ -73,9 +75,12 @@ test('真实Engine查询/证据/遗忘/重连回查不启动Agent，停止发现
     const repeated = await request(forget)
     if (repeated.kind !== 'knowledge.forgotten') throw new Error('重复遗忘回执不符')
     expect(repeated.data.result?.current?.revision).toBe(2)
-    expect(launches).toBe(0)
-    expect(manager.executors()).toEqual([])
-    expect(manager.runs()).toEqual([])
+    // 预热件本身算一次发车（三期）：连接那一刻配对；这里钉的事实是**查询类命令
+    // 不另起 Agent、不做任何模型调用**——发车数停在预热的那一次。
+    // 每条连接预热发车一次（重连=第二次）；查询/证据/遗忘全程不另起、不做模型调用
+    expect(launches).toBe(2)
+    expect(manager.executors().every(one => one.session === null)).toBe(true)
+    expect(manager.runs().every(one => one.session === null)).toBe(true)
     client.close(); client = undefined
     manager.stop('测试结束'); await manager.waitUntilExit(); manager = undefined
     store = createRecordsStore({ dataDir: base, workspace: [workspace] })
