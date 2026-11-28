@@ -19,6 +19,15 @@ import { join } from 'node:path'
 import { readDatabase } from './support.ts'
 import { startResidentHost } from './resident-host-fixture.ts'
 
+/** 诊断落盘是异步 pump——判据读日志的断言一律走有界等待（同 run-host-active 的注释）。 */
+async function waitFor(what: string, ok: () => boolean, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!ok()) {
+    if (Date.now() > deadline) throw new Error(`等不到：${what}`)
+    await Bun.sleep(50)
+  }
+}
+
 describe('接回（真窗口）', () => {
   test('另一扇窗接回同一条在跑的会话——**只有一个执行者**，且在飞的那一段补齐了', async () => {
     const runs = tempDir('magic-u49-resume-runs-')
@@ -34,7 +43,7 @@ describe('接回（真窗口）', () => {
       const mine = await createUiSession({ label: '甲窗', artifacts: runs, sandbox, fixture })
       windows.push(mine)
       // **连接即预热**（三期）：甲窗连接即配对执行者（无会话形态），模型调用仍为零
-      expect(host.executorStarts()).toBe(1)
+      await waitFor('预热件登记落盘', () => host.executorStarts() === 1)
 
       // **先等字打进去再回车**（`send` 只写一次、不重放；不等的话回车可能抢在它前头）
       await mine.send('说一句长话', { until: { text: '说一句长话' }, timeoutMs: 10_000 })
@@ -48,12 +57,12 @@ describe('接回（真窗口）', () => {
       try { session = db.sessions[0]!.id } finally { db.close() }
       const other = await createUiSession({ label: '乙窗', artifacts: runs, sandbox, fixture, argv: ['resume', session] })
       windows.push(other)
-      expect(host.executorStarts()).toBe(1)
+      await waitFor('仍只有一个执行者', () => host.executorStarts() === 1)
       expect(fixture.requests().length).toBe(1)
 
       // 接回来的那一份「此刻」：这一句的**头**（离开期间已经吐出去的那一段）就在屏上
       await other.wait({ text: '一二三' }, { timeoutMs: 20_000 })
-      expect(host.executorStarts()).toBe(1)
+      await waitFor('仍只有一个执行者', () => host.executorStarts() === 1)
 
       const resumed = await other.capture({ label: '02-接回之后' })
       expect(resumed.text).toContain('一二三')
@@ -162,7 +171,7 @@ describe('接回（真窗口）', () => {
 
       // ……而**模型一次都没被再问过**——「查看不触发重新执行」的物证是调用数，不是屏
       // （executorStarts＝甲窗预热件 ＋ 乙窗预热件两笔；查看不重新执行看 requests）
-      expect(host.executorStarts()).toBe(2)
+      await waitFor('两扇窗各一笔预热件', () => host.executorStarts() === 2)
       expect(fixture.requests().length).toBe(1)
     } finally {
       for (const window of windows) await window.close().catch(() => {})

@@ -173,7 +173,8 @@ describe('终端是客户端', () => {
       window = await createUiSession({ label: '预检', artifacts: runs, sandbox, fixture })
 
       // **连接即预热**（三期）：预检窗口也配对执行者；「不启动」的判据看模型调用
-      expect(host.executorStarts()).toBe(1)
+      // （诊断落盘是异步 pump——判据读日志，等它出现再比）
+      await waitFor('预热件登记落盘', () => host.executorStarts() === 1)
       expect(fixture.requests()).toHaveLength(0)
       const db = readDatabase(join(sandbox.dataDir, 'records.db'))
       try {
