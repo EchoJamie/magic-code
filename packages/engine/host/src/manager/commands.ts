@@ -282,6 +282,17 @@ export function installCommands(ctx: ManagerContext): void {
       return
     }
     if (command.type === 'background.list' || command.type === 'background.stop') { ctx.backgroundCommand(conn, command); return }
+    // **/goal 外部观测监工**——目标设定与解除（engine 直写 goal 持久面，不经执行器；
+    // 目标不注入执行者上下文，判决器轮末由 runtime 读 goal 持久面）。
+    if (command.type === 'goal.set' || command.type === 'goal.clear') {
+      const session = command.session
+      if (command.type === 'goal.clear') store.goal.clearGoal(session)
+      else store.goal.setGoal(session, { text: command.text, setAt: now() })
+      const goal = store.goal.getGoal(session)
+      conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session, kind: 'goal.changed', data: { goal } } })
+      return
+    }
+
     if (command.type === 'session.archive' || command.type === 'session.restore' || command.type === 'session.rename') {
       const result = manageSession({ session: command.session, action: command.type === 'session.archive' ? 'archive' : command.type === 'session.restore' ? 'restore' : 'rename', ...('title' in command ? { title: command.title } : {}) })
       conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: result.session, kind: 'session.managed', data: result } })
