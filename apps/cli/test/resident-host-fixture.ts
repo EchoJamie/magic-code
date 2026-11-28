@@ -59,8 +59,12 @@ export async function startResidentHost(sandbox: Sandbox, evidence = join(sandbo
     // 数「本宿主起来之后新增的执行者日志」：宿主复用同一数据目录时，只数增量。
     const knownAtStart = new Set(readdirSync(logs))
     return { pid: child.pid, discovery, evidence, close,
-      executorStarts: () => readdirSync(logs).filter(name => name.startsWith('executor-') && !knownAtStart.has(name)).reduce((sum, name) =>
-        sum + readFileSync(join(logs, name), 'utf8').split('\n').filter(line => line.includes('"event":"executor.started"')).length, 0),
+      // 日志可能正被轮转/清理（10MiB 上限）——读的瞬间文件消失不算数，跳过即可。
+      executorStarts: () => readdirSync(logs).filter(name => name.startsWith('executor-') && !knownAtStart.has(name)).reduce((sum, name) => {
+        try {
+          return sum + readFileSync(join(logs, name), 'utf8').split('\n').filter(line => line.includes('"event":"executor.started"')).length
+        } catch { return sum }
+      }, 0),
     }
   } catch (error) { try { await close() } catch {} throw error }
 }
