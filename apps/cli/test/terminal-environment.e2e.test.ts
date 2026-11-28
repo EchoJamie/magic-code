@@ -74,6 +74,8 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
       { kind: 'tool', name: 'exec', args: { description: '测试命令', command: `env-probe; while [ ! -f '${join(sandbox.root, `release-${label}`)}' ]; do /bin/sleep 0.05; done` } },
       { kind: 'tool', name: 'web_fetch', args: { url: `http://work.test/web/${label}`, prompt: '总结' } },
       { kind: 'text', text: `环境${label}完成` },
+      // A 的会话被 C 窗接续时（三期：沿用工作的实例与环境）——第四轮供接回后的继续
+      ...(label === 'A' ? [{ kind: 'tool', name: 'exec', args: { description: '接回后继续', command: 'env-probe' } }, { kind: 'text', text: '沿用原环境继续完成。' }] as const : []),
     ] }))
   }
   const config = JSON.parse(readFileSync(sandbox.configPath, 'utf8'))
@@ -111,10 +113,12 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
     expect(received.filter(row => row.key === 'C')).toHaveLength(0)
     writeFileSync(join(sandbox.root, 'release-C'), '')
     await c.send('继续C', { until: { text: '继续C' } }); await c.key('enter')
-    await c.wait({ text: '环境C完成' }, { timeoutMs: 15000 }); await c.wait({ text: '○ 空闲' })
-    const continued = JSON.parse(readFileSync(join(sandbox.root, 'tool-C.json'), 'utf8'))
-    expect(continued.cwd).toBe(realpathSync(sandbox.workspace)); expect(continued.env.WORK_MARK).toBe('C')
-    for (const label of ['A', 'B', 'C']) {
+    // **沿用工作的环境**（三期）：接回的是 A 的工作——继续那趟跑在**存活的原实例**上，
+    // 环境探针写回 tool-A.json（WORK_MARK='A'、A 的工作区），不再是新窗口的环境。
+    await c.wait({ text: '沿用原环境继续完成。' }, { timeoutMs: 15000 }); await c.wait({ text: '○ 空闲' })
+    const continued = JSON.parse(readFileSync(join(sandbox.root, 'tool-A.json'), 'utf8'))
+    expect(continued.cwd).toBe(realpathSync(sandbox.workspace)); expect(continued.env.WORK_MARK).toBe('A')
+    for (const label of ['A', 'B']) {
       // 网页取材走固定服务；窗口各自的凭据与目标地址都出现在这一条流量里。
       expect(traffic[label]).toContain('/v1/tools/fetch')
       expect(traffic[label]).toContain(`work.test/web/${label}`)
