@@ -85,6 +85,9 @@ test('运行登记遇到短暂写锁时等待释放，用户提交仍可完成',
     let completed = false
     client!.onEvent(event => { if (event.kind === 'turn.end' && event.data.reason === 'settled') completed = true })
     db = new Database(join(f.input.home, '.magic', 'records.db'))
+    // 与产品侧对齐写等待（manager/executor 均 5s）：并行高峰下引擎启动期的短写入
+    // 可能正占锁，制造锁的 BEGIN IMMEDIATE 得等它过去，而不是立刻报忙。
+    db.exec('PRAGMA busy_timeout = 4000')
     db.exec('BEGIN IMMEDIATE'); locked = true
     client!.send({ type: 'input.submit', text: '等待写锁释放后执行' })
     await Bun.sleep(300)

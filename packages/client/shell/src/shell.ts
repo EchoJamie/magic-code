@@ -1149,7 +1149,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
           && (prior.collaboration.originSession === event.data.active
             || prior.collaboration.members.some(one => one.agent.sessionId === event.data.active))
         inputContexts.clear()
-        const createdFromBlank=before===null&&turn===null&&((lastSubmit!==null&&lastSubmit.local!==true)||view.queued.length>0||view.rows.length>0)
+        const createdFromBlank=before===null&&turn===null&&((lastSubmit!==null&&lastSubmit.local!==true)||view.queued.length>0)
         const saved=workContexts.get(event.data.active||null)??(before===null&&(lastSubmit!==null||turn===null)?workContexts.get(null):undefined)
         if(saved!==undefined)for(const [member,context] of saved.members)inputContexts.set(member,context)
         history=saved?.current.history??[];historyAt=saved?.current.historyAt??-1;browsing=saved?.current.browsing??null;lastSubmit=saved?.current.lastSubmit??null

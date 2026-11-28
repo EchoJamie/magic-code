@@ -99,7 +99,8 @@ test('空闲会话主动压缩：断开继续，重连同请求不重放，摘�
     // 断开后：预热件（无连接无工作）宽限回收；会话执行者继续压完
     await waitFor('预热件宽限回收', () => manager!.executors().every(one => one.session !== null))
     expect(manager.executors()).toHaveLength(1)
-    expect((await states()).at(-1)?.data.state).toBe('running')
+    const lastState = (await states()).at(-1)!.data
+    if (lastState.state !== 'running') throw new Error(`压缩未在跑（${lastState.state}${'reason' in lastState ? `：${lastState.reason}` : ''}）`)
     releaseSummary()
     await waitFor('无客户端时摘要完成', async () => (await states()).at(-1)?.data.state === 'completed')
     expect(manager.clients()).toBe(0)

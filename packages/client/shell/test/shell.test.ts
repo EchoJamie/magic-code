@@ -788,6 +788,27 @@ describe('重建（`session.history` 分块）', () => {
 
     expect(app.rows().find(row => row.kind === 'assistant')).toMatchObject({ text: '收到，我在。' })
   })
+
+  test('接回快照先铺了行再落 session.state（满载下的到达顺序）：history.read 不被误判省掉', async () => {
+    let resumeHandler: ((gen: number, snapshot: import('@magic/contracts').RunSnapshot) => void) | undefined
+    const app = live({
+      resumed: { subscribe(listener) { resumeHandler = listener; return () => { resumeHandler = undefined } } },
+    })
+
+    // **另一扇窗接回**：resumed 快照先到手（300ms settle 后落屏），此刻本窗没提交过任何
+    // 输入（lastSubmit 空、队列为空）——历史得照常读，不能把快照行误认成「空白页首输」。
+    resumeHandler?.(1, {
+      watermark: 4,
+      turnOpen: false,
+      text: '离开前那一句的尾巴',
+      tools: [],
+      thinking: '',
+    } as import('@magic/contracts').RunSnapshot)
+    await Bun.sleep(360)
+
+    app.spy.emit(state1('s-resume'))
+    expect(app.commands().some(cmd => cmd.type === 'history.read')).toBe(true)
+  })
 })
 
 function state1(active: string) {
