@@ -168,6 +168,10 @@ export function startFixture(options: FixtureOptions): Fixture {
   const server = Bun.serve({
     // 端口自动分配——**两个实例并行**时端口不串（判据 6）；绑环回地址 ⇒ 不出网
     port: 0,
+    // ⚠️ idleTimeout 拉满（Bun.serve 缺省 10s）：满载下「客户端断开 → 预热件宽限回收」
+    //    等编排可能超过 10s，摘要流在 `beforeChunk` 闸上挂起的那段没有数据——到点
+    //    就被服务端掐 socket（`other side closed`），压缩当场 failed。夹具不是被测面。
+    idleTimeout: 255,
     hostname: '127.0.0.1',
     fetch: async (req) => {
       const body = await readBody(req)
