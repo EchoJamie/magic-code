@@ -25,6 +25,7 @@ import { installProjection } from './manager/projection.ts'
 import { installPlacement } from './manager/placement.ts'
 import { installCommands } from './manager/commands.ts'
 import { installLifecycle } from './manager/lifecycle.ts'
+import { installKeepAlive } from './manager/keep-alive.ts'
 
 export type { Manager, ManagerOptions, StartResult } from './manager/context.ts'
 export type { ExecutorLauncher, ExecutorSpawn, ExecutorSpawned } from './launch.ts'
@@ -68,6 +69,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   const probeIntervalMs = options.probeIntervalMs ?? PROBE_INTERVAL_MS
   const stopGraceMs = options.stopGraceMs ?? STOP_GRACE_MS
   const stopKillMs = options.stopKillMs ?? STOP_KILL_MS
+  // 组级保活宽限（三期）：主+子全部空闲且无连接后，再留这一段才回收执行者。缺省 30 分钟。
+  const keepAliveMs = options.keepAliveMs ?? 30 * 60_000
   // T1.2 对账器时限（§附：心跳 5s < 假死 15s < 慢消费者 30s，无冲突）。
   const HEARTBEAT_TIMEOUT_MS = 15_000
   const RECONCILE_INTERVAL_MS = 1_000
@@ -81,6 +84,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   ctx.probeIntervalMs = probeIntervalMs
   ctx.stopGraceMs = stopGraceMs
   ctx.stopKillMs = stopKillMs
+  ctx.keepAliveMs = keepAliveMs
 
   const connections = createClientConnections(() => ctx.native.changed(), options.log, (executor) => {
     for (const [requestId, request] of ctx.sudoRequests) {
@@ -285,6 +289,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   installProjection(ctx)
   installPlacement(ctx)
+  installKeepAlive(ctx)
   installNotices(ctx)
   installLifecycle(ctx)
   installCommands(ctx)
@@ -404,6 +409,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   // 核对工具归属与可释放环境，刷新投影；静默不代表执行结束。
   const probe = setInterval(() => {
     for (const executor of executors) executor.ledger.list()
+    ctx.keepAliveSweep()
     ctx.releaseEnvironments()
     ctx.pushRuns()
   }, probeIntervalMs)

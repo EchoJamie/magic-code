@@ -159,23 +159,25 @@ describe('会话身份与启动失败回归', () => {
     try {
       client.send({ type: 'session.new' })
       await waitFor('新对话回执', () => states.at(-1) === '')
-      expect(manager.executors()).toHaveLength(0)
+      // **连接即预热**（三期）：连接建立那一刻空白执行者已经配对
+      expect(manager.executors()).toHaveLength(1)
       expect(await records.listSessions()).toHaveLength(0)
       expect(g.fixture.requests()).toHaveLength(0)
-      await submitAndWait(client, '第一条', '首轮完成并退出', () => completed === 1 && manager.executors().length === 0)
+      await submitAndWait(client, '第一条', '首轮完成', () => completed === 1)
       const first = targets.at(-1)
       expect(first).toBeString()
       expect((await records.listSessions()).map(session => session.id)).toEqual([first!])
-      await submitAndWait(client, '继续原会话', '第二轮完成并退出', () => completed === 2 && manager.executors().length === 0)
+      await submitAndWait(client, '继续原会话', '第二轮完成', () => completed === 2)
       expect(targets.at(-1)).toBe(first)
       expect(await records.listSessions()).toHaveLength(1)
       states.length = 0
       client.send({ type: 'session.new' })
       await waitFor('清空回执', () => states.at(-1) === '')
       expect(targets.at(-1)).toBeNull()
-      expect(manager.executors()).toHaveLength(0)
+      // 执行者常驻：旧一代未结束不核销（管理者保活）——这里一代仍在
+      expect(manager.executors()).toHaveLength(1)
       expect(await records.listSessions()).toHaveLength(1)
-      await submitAndWait(client, '新对话首条', '新对话完成并退出', () => completed === 3 && manager.executors().length === 0)
+      await submitAndWait(client, '新对话首条', '新对话完成', () => completed === 3)
       expect(targets.at(-1)).not.toBe(first)
       expect(await records.listSessions()).toHaveLength(2)
       expect(g.fixture.requests().filter(request => request.path.endsWith('/chat/completions'))).toHaveLength(3)
@@ -188,6 +190,9 @@ describe('会话身份与启动失败回归', () => {
   test('装配失败向所属窗口返回具体原因，不创建不可恢复的会话', async () => {
     const g = ground('assembly-failure', 'settled')
     const manager = await standUp(g)
+    // **预热件装配失败也走同一条失败路径**（三期）：配置在连接之前就写坏——
+    // 预热那一刻装配就成不了，失败原因与 detached 回执照发。
+    writeFileSync(join(g.magic.base, 'config.json'), '{ invalid config')
     const client = await open(g, manager, 'failure')
     const records = createRecordsStore({ dataDir: g.dataDir, workspace: [g.ws] })
     const lines: string[] = []
@@ -195,7 +200,6 @@ describe('会话身份与启动失败回归', () => {
     client.onLine(line => lines.push(line))
     client.onDetached(() => { detached = true })
     try {
-      writeFileSync(join(g.magic.base, 'config.json'), '{ invalid config')
       client.send({ type: 'input.submit', text: '不能丢掉的输入', ref: 'first' })
       await waitFor('失败原因与退出回执', () => detached && lines.some(line => line.includes('装配没成：')))
       expect(lines.find(line => line.includes('装配没成：'))).not.toBe('装配没成：')
@@ -389,8 +393,10 @@ describe('独占与代次', () => {
       link.send({ t: 'hello', role: 'client', protocol: manager.identity.protocol, version: manager.identity.version, source: manager.identity.source, cwd: g.ws, label: '旧窗口' })
       link.send({ t: 'cmd', gen: 42, cmd: { type: 'model.switch', choice: 'cantrip' } })
       await waitFor('旧号的命令被拒', () => lines.length > 0)
-      expect(lines[0]).toContain('已经不在了')
-      expect(manager.executors().length).toBe(0)
+      // **执行者常驻**（三期）：hello 预热的执行者还在（gen 1），旧号 42 相形「已过去」——
+      // 闸照样拒，只是文案从「已经不在了」变成「已过去」；执行者不再清零。
+      expect(lines[0]).toContain('已经过去了')
+      expect(manager.executors().length).toBe(1)
 
       link.close()
     } finally {
@@ -468,7 +474,8 @@ describe('收缩与异常', () => {
       expect(JSON.stringify(tools[0]?.data.output)).toContain(marker)
       expect(gen).toBeDefined()
 
-      await waitFor('最终事项送达绑定终端并释放执行者', () => observations.length === 2 && terminalNotices.length === 1 && manager.executors().length === 0 && client.gen() === null)
+      // **执行者常驻**（三期）：事项照送，但连接在 ⇒ 执行者不释放
+      await waitFor('最终事项送达绑定终端', () => observations.length === 2 && terminalNotices.length === 1)
       expect(observations.map((one) => one.event.data)).toEqual([
         { reason: 'settled', continues: true }, { reason: 'settled' },
       ])
@@ -482,11 +489,12 @@ describe('收缩与异常', () => {
       })
       expect(terminalNotices).toEqual([...attention])
       expect(client.closed).toBe(false)
-      expect(client.gen()).toBeNull()
+      expect(client.gen()).not.toBeNull()
       const requests = g.fixture.requests().filter((one) => one.path.endsWith('/chat/completions'))
       expect(requests).toHaveLength(2)
       expect(JSON.stringify(requests[1]?.body.messages)).toContain(marker)
-      expect(manager.executors().some(one => one.gen === gen)).toBe(false)
+      // **连接在 ⇒ 执行者保持**（docker 化）
+      expect(manager.executors().some(one => one.gen === gen)).toBe(true)
     } finally {
       client.close()
       manager.stop('测试宿主退出')
@@ -495,35 +503,41 @@ describe('收缩与异常', () => {
     }
   }, 60_000)
 
-  test('窗口仍连着但无工作责任 ⇒ 执行者释放；同 Session 下一次输入才起新代，管理者等宿主退出', async () => {
+  test('窗口连着 ⇒ 执行者保持；断开且宽限到期 ⇒ 释放；下一次输入同代继续', async () => {
     const g = ground('shrink', 'settled')
-    const manager = await standUp(g)
+    // 宽限注入为短值（800ms），让「断开回收」在测试里可观察
+    const manager = await standUp(g, { keepAliveMs: 800 })
 
     try {
       const client = await open(g, manager, 'a')
-      client.send({ type: 'input.submit', text: '受控完成后释放' })
+      client.send({ type: 'input.submit', text: '受控完成后保持' })
       await waitFor('执行者起来', () => manager.executors().length === 1)
       const gen = manager.executors()[0]!.gen
 
       await waitFor('回合完成', () => manager.runs().some((row) => row.state === 'idle'))
       const session = manager.runs().find((row) => row.state === 'idle')!.session
 
-      // ① 窗口仍连接：执行者自己收摊（不是管理者去杀它）
-      await waitFor('执行者被释放', () => manager.executors().length === 0, 8_000)
+      // ① 窗口仍连接：执行者**保持**（docker 化——不再闲半秒自杀）
+      await Bun.sleep(1_200)
+      expect(manager.executors().some(one => one.gen === gen)).toBe(true)
 
       expect(client.closed).toBe(false)
-      expect(client.gen()).toBeNull()
+      expect(client.gen()).not.toBeNull()
+      // ② 连接在，同一代继续接活
       client.send({ type: 'input.submit', text: '沿原会话继续' })
-      await waitFor('原会话下一代开始', () => manager.executors().some((one) => one.session === session && one.gen !== gen))
-      await waitFor('第二轮也释放', () => manager.executors().length === 0, 8_000)
-      expect(manager.runs().map((row) => row.session)).toEqual([session])
-      expect(g.fixture.requests().filter((one) => one.path.endsWith('/chat/completions'))).toHaveLength(2)
+      await waitFor('原会话同一代继续', () => manager.executors().some(one => one.session === session && one.gen === gen)
+        && g.fixture.requests().filter(one => one.path.endsWith('/chat/completions')).length === 2)
+      expect(manager.executors().some(one => one.session === session && one.gen === gen)).toBe(true)
       client.close()
 
-      // 空闲仍能接入，直到宿主显式退出。
+      // ③ 断开且宽限到期 ⇒ 管理者回收
+      // 宽限 800ms ＋ 巡检周期 5s —— 回收最迟在下一拍，给足一倍余量
+      await waitFor('宽限到期释放', () => manager.executors().length === 0, 15_000)
+
+      // 空闲仍能接入，直到宿主显式退出。新连接照样**预热配对**（三期）。
       const observer = await open(g, manager, '空闲观察')
       expect(observer.closed).toBe(false)
-      expect(manager.executors()).toHaveLength(0)
+      expect(manager.executors().some(one => one.session === null)).toBe(true)
       observer.close()
       manager.stop('宿主退出')
       await manager.waitUntilExit()
@@ -553,7 +567,9 @@ describe('收缩与异常', () => {
       expect(g.fixture.requests().filter((one) => one.path.endsWith('/chat/completions'))).toHaveLength(2)
       expect(manager.executors()[0]?.gen).toBeDefined()
       await waitFor('后台责任归零', () => manager.runs().find((row) => row.session === session)?.state === 'idle')
-      await waitFor('无责任执行者真实退出', () => manager.executors().length === 0)
+      // **执行者常驻**（三期）：连接在 ⇒ 命令收束后也不释放
+      await Bun.sleep(1_200)
+      expect(manager.executors().length).toBe(1)
       expect(client.closed).toBe(false)
       expect(manager.runs().find((row) => row.session === session)?.holds).toBe(false)
       // 后台结束的 notice 按既有业务进入同一会话，额外一轮是结束回执，不是历史重跑。
@@ -733,7 +749,7 @@ test('D57 · 客户端整项停止覆盖主命令退出后的管道等待，队�
 }, 15_000)
 
 describe('执行者进程隔离', () => {
-  test('子进程连回管理者跑完整一轮后自退；接续照旧，停止时一并收场', async () => {
+  test('子进程连回管理者跑完整一轮后常驻；接续照旧，停止时一并收场', async () => {
     const complete = { kind: 'text' as const, text: '完成', chunks: 1, chunkDelayMs: 0 }
     const g = ground('process-isolation', 'settled', [complete, complete])
     // 执行者环境可来自窗口，临时目录不同也必须连接管理者实际监听的地址。
@@ -745,9 +761,11 @@ describe('执行者进程隔离', () => {
     client.onEvent(event => { if (event.kind === 'turn.end' && event.data.reason === 'settled') completed++ })
     try {
       client.send({ type: 'session.new' })
-      await submitAndWait(client, '进程隔离首轮', '首轮经子进程收束且执行者已退', () => completed === 1 && manager.executors().length === 0)
+      await submitAndWait(client, '进程隔离首轮', '首轮经子进程收束', () => completed === 1)
       expect(g.fixture.requests().filter(request => request.path.endsWith('/chat/completions'))).toHaveLength(1)
-      await submitAndWait(client, '继续原会话', '第二轮照旧经子进程收束', () => completed === 2 && manager.executors().length === 0)
+      // 常驻：同一代继续接下一轮
+      expect(manager.executors()).toHaveLength(1)
+      await submitAndWait(client, '继续原会话', '第二轮照旧经子进程收束', () => completed === 2)
       expect((await records.listSessions()).map(session => session.id)).toHaveLength(1)
     } finally {
       client.close(); manager.stop('测试结束'); await manager.waitUntilExit()

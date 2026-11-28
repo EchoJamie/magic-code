@@ -25,12 +25,10 @@ import type { ExecutorToManager, Link, ManagerToExecutor } from '@magic/host'
 const TRANSIENT: ReadonlySet<EventKind> = new Set(TRANSIENT_EVENT_KINDS)
 
 /**
- * 收缩前那一段余量（毫秒）——见 `considerShrink` 的注。
- *
- * 半秒：够一次「窗口走了、另一个窗口立刻接上」的往返（本机 socket，实际是毫秒级），
- * 又不至于让一个真没人要的进程白占着机器。
+ * **执行者常驻**（三期 · docker 化）：进程的生命周期归**管理者**——连接在、运行中、
+ * 或组级保活宽限未到，就活着；收尾由管理者的 `bye` / SIGKILL 兜底驱动（见
+ * `manager.ts` 的保活规则与 `stopping.ts` 的升级链）。本进程不再「闲半秒自杀」。
  */
-const SHRINK_SETTLE_MS = 400
 
 /**
  * **接回快照里那份流式正文带多大**（字符）——见 `liveOf` 的注。
@@ -208,9 +206,6 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     workspace: assembly.workspaceRoots,
   })
 
-  // 收缩只认执行责任：在途轮次、sudo 认证和后台命令；观察连接不保活。
-  let busy = false
-
   /**
    * **此刻这一轮长什么样**（U49）——**接回快照**的取材（设计 · 状态可信度、独占与重新连接 ③）。
    *
@@ -307,7 +302,6 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
 
     switch (event.kind) {
       case 'agent.state':
-        busy = event.data.state !== 'waiting'
         return
 
       // —— 这一轮那几件（快照的取材）——
@@ -374,12 +368,8 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     }
   }
 
-  /** 收缩的等待器——只留一个（重新判一次就够，不必每个事件都排一个）。 */
-  let shrinkTimer: ReturnType<typeof setTimeout> | undefined
-
   /**
-   * **心跳**——ready 之后起、收尾即停。**与业务事件解耦**：不挂在 track / considerShrink
-   * 上（那些是业务路径，被收尾与冷却左右），一个独立 interval，活着就发。
+   * **心跳**——ready 之后起、收尾即停。**与业务事件解耦**：独立 interval，活着就发。
    * 收尾路径（`closeOnce`）里清——closing 之后不再发（租约由 engine 的对账兜底收场）。
    */
   let heartbeat: ReturnType<typeof setInterval> | undefined
@@ -388,37 +378,6 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       if (closing) return
       link.send({ t: 'heartbeat', watermark: live.lastId, settled: live.settled })
     }, HEARTBEAT_MS)
-  }
-
-  /** **圈尾闸 · 进程层**（边界方案 §七 C）：还有没有任何「干活的理由」——在途轮次、
-   * 待办（本地队列或账本）、在答责任、后台命令。全空 ⇒ 排收缩退场；与
-   * `service.drain` 的轮队列层闸是同一判据的两个实例（轮内一拍 / 进程一拍）。 */
-  function workOpen(): boolean {
-    return busy || assembly.hasPendingInput() || assembly.hasPendingLedgerInput() || live.turnOpen
-      || (assembly.background?.running().length ?? 0) > 0
-  }
-
-  /** 合并相邻事件后再确认无责任，避免当前调用链尚未派完就释放进程。 */
-  function considerShrink(): void {
-    if (closing) return
-    if (workOpen()) {
-      if (shrinkTimer !== undefined) {
-        clearTimeout(shrinkTimer)
-        shrinkTimer = undefined
-      }
-      return
-    }
-    if (shrinkTimer !== undefined) return
-
-    shrinkTimer = setTimeout(() => {
-      shrinkTimer = undefined
-      if (closing || workOpen()) return
-
-      // **持久化状态后释放**（设计 · 收缩）：收尾那两跳里就有「把没落完的落完」
-      // ——故它是释放，不是丢下。
-      link.send({ t: 'done', why: '没有在途调用、后台命令或待答项' })
-      void closeOut('当前工作已结束')
-    }, SHRINK_SETTLE_MS)
   }
 
   /** 收摊只走一遍——断开来一次、`bye` 来一次，两条路汇到这儿。 */
@@ -441,7 +400,6 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
   const closeOnce = async (why: string): Promise<void> => {
     closing = true
     lifetime.abort()
-    if (shrinkTimer !== undefined) clearTimeout(shrinkTimer)
     if (heartbeat !== undefined) { clearInterval(heartbeat); heartbeat = undefined }
     options.log?.(`执行者收摊（${why}）`)
 
@@ -495,7 +453,6 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     diagnosticLog?.write('trace', `control.${message.t}`)
     // **有动静就不收缩**：管理者的消息（哪怕只是送达一条输入）先重置收缩计时——
     // 否则恢复后的空闲收缩会与送达赛跑，输入落进收尾的 hold 里变成幽灵（真帧量到过）。
-    if (shrinkTimer !== undefined) { clearTimeout(shrinkTimer); shrinkTimer = undefined }
     try { switch (message.t) {
       case 'compact': {
         if (compactControllers.has(message.request.requestId)) return
@@ -506,7 +463,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         trackOperation(assembly.compact(session, message.request, controller.signal, () => link.send({ t: 'compact.started', requestId: message.request.requestId })).then(
           state => link.send({ t: 'compact.result', requestId: message.request.requestId, state }),
           error => link.send({ t: 'compact.result', requestId: message.request.requestId, state: { requestId: message.request.requestId, state: 'failed', reason: String(error) } }),
-        ).finally(() => { compactControllers.delete(message.request.requestId); considerShrink() }))
+        ).finally(() => { compactControllers.delete(message.request.requestId) }))
         return
       }
       case 'compact.cancel': compactControllers.get(message.requestId)?.abort(); return
@@ -597,7 +554,6 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       off = assembly.shell.subscribe((event: KernelEvent) => {
         track(event)
         link.send({ t: 'ev', event })
-        considerShrink()
       })
       await assembly.boot()
       if (closing) return
@@ -605,7 +561,6 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       link.send({ t: 'ready' } satisfies ExecutorToManager)
       // 心跳在 ready 之后起（此前 engine 还没把这一代登记为可判活的对象）
       startHeartbeat()
-      considerShrink()
     })()
     try { await initialization }
     catch (error) {

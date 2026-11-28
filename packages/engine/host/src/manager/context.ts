@@ -73,6 +73,8 @@ export type ManagerOptions = {
   readonly stopGraceMs?: number | undefined
   /** 停止时 TERM 之后再等多久才 KILL（毫秒）——缺省三秒；见 `STOP_KILL_MS`。 */
   readonly stopKillMs?: number | undefined
+  /** **组级保活宽限**（三期）：主+子全部空闲且无连接后，再留这一段才回收执行者。缺省 30 分钟。 */
+  readonly keepAliveMs?: number | undefined
   /** 诊断——缺省不打印（**这条线上不写业务日志**）。 */
   readonly log?: ((line: string) => void) | undefined
 }
@@ -142,6 +144,9 @@ export type ManagerContext = {
   probeIntervalMs: number
   stopGraceMs: number
   stopKillMs: number
+  keepAliveMs: number
+  /** 保活巡检（keep-alive.ts 装）——probe 每 5 秒调一次。 */
+  keepAliveSweep: () => void
 
   // —— 连接、执行者与运行事实 ——
   connections: Connections

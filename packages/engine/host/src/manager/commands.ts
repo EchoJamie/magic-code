@@ -6,7 +6,7 @@ import type {
   Wire,
 } from '@magic/contracts'
 import { loadConfig, setPrefs } from '@magic/state'
-import { ARCHIVED_NOTE, backgroundOf, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh } from '@magic/host'
+import { ARCHIVED_NOTE, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh } from '@magic/host'
 import { bindSessionReferences } from '@magic/conversation'
 import { installInputCommands } from './commands-input.ts'
 import type { Socket } from 'bun'
@@ -136,6 +136,15 @@ export function installCommands(ctx: ManagerContext): void {
               void ctx.catalog(conn).then(() => ctx.readHistory(conn, message.session!))
               ctx.native.changed()
             } else ctx.retarget(conn, message.session)
+            return
+          }
+
+          // **连接即预热**（三期 · docker 化）：连接上没有会话也要有执行者配对——
+          // 空白执行者（session=null）先起好，首条消息由它接手（会话由 engine 建好后
+          // 通过 session.open 配给它）。已在运行的会话不受影响；预热件空闲由保活规则收。
+          if (conn.target === undefined && !ctx.stopped) {
+            const warmed = ctx.spawnFresh(conn)
+            if (warmed !== undefined) diagnosticLog.write('info', 'executor.prewarm', { ...identity, conn: conn.id })
           }
           return
         }
@@ -358,35 +367,6 @@ export function installCommands(ctx: ManagerContext): void {
       return
     }
 
-    // 已完成工作的短暂收缩余量不属于执行责任；下一次明确输入先收妥旧实例，
-    // 再按发起终端的环境建立下一代。后台工具、队列及协作责任仍沿用原环境。
-    const previous = conn.target
-    if (command.type === 'input.submit' && previous?.run.session != null && activeCollaboration === undefined &&
-      previous.run.lastTurn !== undefined && !previous.run.busy && !previous.run.turnActive &&
-      !compactions.active(previous.run.session) &&
-      backgroundOf(previous.run) === 0 &&
-      !store.serviceFor(previous.run.session).inputs.list().some(input => input.state === 'pending')) {
-      const selected = conn.selectedSession
-      // 该输入由管理者等待接续，不属于旧 Agent；旧实例释放不能给它发送拒收回执。
-      connections.unbind(conn)
-      const closed = new Promise<boolean>(resolve => {
-        const timer = setTimeout(() => resolve(false), 15000)
-        previous.spawned.onExit(() => { clearTimeout(timer); resolve(true) })
-      })
-      send(previous, { t: 'bye', why: '已完成工作，释放旧环境后继续' })
-      if (!await closed || ctx.stopped || conn.selectedSession !== selected) {
-        conn.link.send({
-          t: 'ev', gen: null, event: {
-            id: 0, session: selected ?? '', turn: null, at: now(),
-            kind: 'input.settled', data: { ok: false, ref: command.ref, reason: '旧工作收尾未确认或入口已改变，未受理新输入' }
-          }
-        })
-        return
-      }
-      await onCommand(conn, null, command)
-      return
-    }
-
     // **换目标的只有这两条**（见文件头注）
     if (command.type === 'session.open' || command.type === 'session.new') {
       if (command.type === 'session.open' && conn.target !== undefined && conn.target.run.busy) {
@@ -452,10 +432,20 @@ export function installCommands(ctx: ManagerContext): void {
     }
 
     if (command.type === 'input.submit') {
-      // T1.1b：会话 id 生成移到引擎——建会话行 → 受理落账 → spawn 带显式 session
-      //（spawnFresh 的 session-null 形态对输入退役；执行者 session=null 分支休眠不删）。
+      // T1.1b：会话 id 生成移到引擎——建会话行 → 受理落账 → 交给执行者。
       const accepted = inputCommands.acceptInput(conn, command)
       if (accepted === undefined) return
+      // **预热配对**（三期）：连接上挂着的空白执行者收编——会话已由 engine 建好，
+      // 让它打开后接着处理，不再另起一代。
+      const warm = conn.target
+      if (warm !== undefined && warm.run.session === null && !warm.run.stopping) {
+        // 预热件可能还在装配——ready 闸会丢帧，等它就位再送（30s 启动超时兜底）。
+        if (!warm.run.ready) await ctx.control.waitUntilReady(warm).catch(() => undefined)
+        ctx.deliver(warm, { type: 'session.open', session: accepted.session })
+        ctx.deliver(warm, accepted.command)
+        ctx.deliver(warm, { type: 'session.list' })
+        return
+      }
       const choice = accepted.command.type === 'input.submit' ? accepted.command.model : undefined
       const picked = choice ?? conn.switch
       const spawned = ctx.spawn({
