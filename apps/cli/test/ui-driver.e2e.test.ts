@@ -33,6 +33,16 @@ function plain(bytes: string): string {
     .replace(/\u001b\[[0-9:;<=>?]*[@-~]/g, '')
 }
 
+
+/** 诊断落盘是异步 pump——判据读日志的断言一律走有界等待（同 run-host-active 的注释）。 */
+async function waitFor(what: string, ok: () => boolean, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!ok()) {
+    if (Date.now() > deadline) throw new Error(`等不到：${what}`)
+    await Bun.sleep(50)
+  }
+}
+
 describe('工具自证', () => {
   test('按键经真 PTY 到 CLI：敲进去的字，既能上屏、也能到模型请求里', async () => {
     const session = await createUiSession({ artifacts, label: '自证-按键经PTY', turns: HELLO })
@@ -237,7 +247,7 @@ describe('常驻测试宿主的归属', () => {
       expect(stepsOf(window.runDir).some((step) => step['action'] === 'host-acquired')).toBe(false)
       expect(existsSync(join(window.runDir, 'host'))).toBe(false)
       // **连接即预热**（三期）：借用宿主的窗口连接也配对执行者（不替代 owner 停宿主的判据）
-      expect(host.executorStarts()).toBe(1)
+      await waitFor('预热件登记落盘', () => host.executorStarts() === 1)
       await window.close()
       window = undefined
       expect(() => process.kill(host.pid, 0)).not.toThrow()

@@ -317,7 +317,7 @@ describe('终端是客户端', () => {
         await window.wait({ text: 'MODEL_BEFORE_DROP_A_' }, { timeoutMs: 20_000 })
         await window.capture({ label: '模型在途，尚未关窗' })
         const before = { facts: facts(), processes: await straysIn(sandbox) }
-        expect(host.executorStarts()).toBe(1)
+        await waitFor('预热件登记落盘', () => host.executorStarts() === 1)
         expect(before.facts.events.filter((event) => event.kind === 'turn.end')).toHaveLength(0)
         const pid = window.pid
         const at = Date.now()
@@ -330,7 +330,7 @@ describe('终端是客户端', () => {
         writeFileSync(join(runs, 'departure.json'), JSON.stringify({ leave, pid, elapsedMs: Date.now() - at, exit: closed.exit, before, after }, null, 2))
         expect(closed.exit).toEqual({ code: 0, signal: null, by: 'app' })
         expect(after.facts.events.filter((event) => event.kind === 'turn.end')).toHaveLength(0)
-        expect(host.executorStarts()).toBe(1)
+        expect(host.executorStarts()).toBe(1) // 关窗后仍是唯一那一代（此处非首个，登记早已落）
         expect(existsSync(pathsOf(sandbox).socket)).toBe(true)
         tail.resolve()
         await waitFor('关窗后原请求完整落账', () => facts().events.some((event) => event.kind === 'turn.end'), 20_000)
