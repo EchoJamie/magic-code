@@ -198,7 +198,7 @@ export function runStateOf(record: RunRecord): RunState {
   // **只剩后台命令也算在跑**（U100）——后台那一形**不占着这一轮**（`busy` / `turnActive`
   // 都是假），可它名下的进程还站着（`backgroundOf` 那一格）。设计：「后台命令仍在执行……
   // 也属于有在途工作」——它是这一行「执行中」的事实依据，也是 `ctrl+c` 给不给三选的判据。
-  if (record.busy || record.turnActive || backgroundOf(record) > 0 || (record.ended === undefined && !record.ready)) {
+    if (record.busy || record.turnActive || backgroundOf(record) > 0 || (record.ended === undefined && !record.ready)) {
     return 'running'
   }
 

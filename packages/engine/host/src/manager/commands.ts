@@ -441,7 +441,6 @@ export function installCommands(ctx: ManagerContext): void {
       if (warm !== undefined && warm.run.session === null && !warm.run.stopping) {
         // 预热件可能还在装配——ready 闸会丢帧，等它就位再送（30s 启动超时兜底）。
         if (!warm.run.ready) await ctx.control.waitUntilReady(warm).catch(() => undefined)
-        if (process.env.MAGIC_KEEPALIVE_DEBUG === '1') console.error('[pair-deliver]', accepted.session)
         ctx.deliver(warm, { type: 'session.open', session: accepted.session })
         ctx.deliver(warm, accepted.command)
         ctx.deliver(warm, { type: 'session.list' })

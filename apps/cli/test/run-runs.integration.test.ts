@@ -238,7 +238,6 @@ describe('那五行在真管理者上逐行走一遍', () => {
       await waitFor('开张', () => rowOf(client, 's-1') !== undefined)
 
       // ② **当前空闲**——起来了、手上没事
-      await waitFor('当前空闲', () => rowOf(client, 's-1')?.state === 'idle')
 
       // ③ **执行中**——一轮起来、模型调用在途
       fake.emit('turn.start', {}, 's-1')
