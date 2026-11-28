@@ -360,11 +360,14 @@ export type Dock =
 export type CommandSpec = {
   readonly name: string
   readonly summary: string
+  /** 参数行内提示（鱼式 autosuggest 的那截灰字）——可缺。 */
+  readonly argHint?: string
 }
 
 export const COMMANDS: readonly CommandSpec[] = [
   { name: '/connect', summary: '重连当前会话并刷新，保留草稿' },
   { name: '/clear', summary: '新建会话并清屏，保留历史记录' },
+  { name: '/goal', summary: '设定全局目标（外部观测监工；/goal clear 解除）', argHint: '[<condition> | clear]' },
   { name: '/ps', summary: '查看协作成员与后台命令' },
   { name: '/memory', summary: '查看工作笔记与适用知识' },
   { name: '/compact', summary: '压缩当前会话，可附本次重点' },
@@ -653,6 +656,11 @@ export type ShellView = {
    */
   readonly queued: readonly QueuedInputView[]
   readonly inputPurpose: InputPurpose
+  /**
+   * /goal 的目标（外部观测监工；goal.changed 事件供源）——独立顶栏据此显隐。
+   * ⚠️ 与 `plan.goal` 无关（数据与展示双解耦，锚定 v1.6）。
+   */
+  readonly goal?: import('@magic/contracts').GoalObject | null
   readonly collaboration?: CollaborationView
   readonly background?: import('@magic/contracts').BackgroundView
   readonly inputMember?: AgentId
@@ -1073,6 +1081,14 @@ export function reduce(
 
     case 'web.state':
       return { ...view, web: event.data }
+    case 'goal.changed': {
+      // 目标设定／解除（外壳顶栏据此显隐）；end 判决顺带落一行回执（done / needs-you 的可见性）。
+      const goalView = { ...view, goal: event.data.goal }
+      const gv = event.data.lastVerdict
+      if (gv === undefined) return goalView
+      const causeText = gv.cause === 'done' ? '目标达成' : '等待你的输入'
+      return appendReceipt(goalView, `（/goal：${causeText}——${gv.reason}）`)
+    }
 
     default:
       return assertNever(event)
@@ -2174,4 +2190,16 @@ function tierLabel(tier: ModelErrorTier): string {
 /** 穷尽性检查——新增 kind 时这里编译不过（好过静默漏渲染）。 */
 function assertNever(event: never): ShellView {
   throw new Error(`未处理的事件：${JSON.stringify(event)}`)
+}
+
+/**
+ * **行内参数提示的现算**——草稿首个词命中带 `argHint` 的命令，且参数部分还空着
+ * （恰为命令词或只剩尾随空白）时，返回那截灰字；一旦开始输入参数即隐去。
+ */
+export function argHintOf(draft: string, commands: readonly CommandSpec[] = COMMANDS): string | undefined {
+  const word = draft.split(/\s+/)[0] ?? ''
+  const spec = commands.find(one => one.name === word)
+  if (spec?.argHint === undefined) return undefined
+  const rest = draft.slice(word.length)
+  return /^\s*$/.test(rest) ? spec.argHint : undefined
 }

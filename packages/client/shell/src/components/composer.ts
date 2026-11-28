@@ -79,6 +79,11 @@ export type ComposerProps = {
    * 缺省不给＝照旧画（标本 / 几何用例一字不动）：那时引用与普通文字同色。
    */
   readonly refs?: readonly { readonly start: number; readonly end: number }[] | undefined
+  /**
+   * **行内参数提示**（鱼式 autosuggest 的那截灰字）——附在草稿最后一行行尾，
+   * 显示不进草稿、不影响插入点。缺省＝不画。
+   */
+  readonly hint?: string | undefined
   readonly tone: ComposerTone
   /**
    * 输入区最多占几行（**半屏**）——超了就收起并如实报行数。
@@ -202,6 +207,8 @@ type ComposerRow = {
   readonly text: string
   /** 这一行是不是「上面 / 下面还有 N 行」那种**如实报行数**的提示行。 */
   readonly notice: boolean
+  /** 行内参数提示（显示专用）——渲染成行尾的灰字。 */
+  readonly hint?: string
   /**
    * 这一行里属于**引用**的那几段（`text` 里的下标，UTF-16 码元）——画的时候上另一种颜色。
    *
@@ -241,6 +248,8 @@ export function composerLayout(
    * 参数放在最后、可以不给：不给＝照旧画（标本与纯几何用例一字不动）。
    */
   refs: readonly { readonly start: number; readonly end: number }[] = [],
+  /** **行内参数提示**（显示专用）——附在草稿最后一行行尾的灰字。 */
+  hint?: string | undefined,
 ): ComposerLayout {
   const width = contentWidthOf(columns)
 
@@ -325,6 +334,12 @@ export function composerLayout(
       // 下一条逻辑行的起点（引用区间是**草稿坐标**，逐行换算、见 `refSpansOf`）
       lineStart += line.length + 1
     })
+  }
+
+  // **行内参数提示**——附在草稿最后一行行尾（显示专用，不进插入点账）。接了提示才挂。
+  if (hint !== undefined && rows.length > 0) {
+    const last = rows[rows.length - 1]
+    if (last !== undefined) rows[rows.length - 1] = { ...last, hint }
   }
 
   // —— 折叠：插入点必须看得见（它在哪，窗口就跟着移到哪）——
@@ -587,6 +602,7 @@ export function Composer({
   maxLines = Number.POSITIVE_INFINITY,
   columns,
   placeholder,
+  hint,
 }: ComposerProps): ReactElement {
   const promptColor = tone === 'idle' ? PALETTE.user : PALETTE.dim
   const box = useRef(null)
@@ -605,7 +621,7 @@ export function Composer({
     )
   })
 
-  const layout = composerLayout(draft, caret, columns, maxLines, refs)
+  const layout = composerLayout(draft, caret, columns, maxLines, refs, hint)
 
   // 摆真光标——**在渲染里调**（理由见文件头注）。没有插入点（接管态）就藏回去。
   const spot =
@@ -637,6 +653,7 @@ export function Composer({
                   ? (placeholder ?? placeholderOf(tone))
                   : ' '
                 : refPieces(row.text, row.spans),
+              ...(row.hint === undefined ? [] : [h(Text, { key: 'hint', color: PALETTE.ghost }, row.hint)]),
             ),
           ),
     ),
