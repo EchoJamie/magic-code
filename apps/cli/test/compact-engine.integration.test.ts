@@ -12,7 +12,8 @@ import { startFixture, type Fixture, type FixtureTurn } from './ui/fixture.ts'
 import { FAKE_API_KEY } from './ui/sandbox.ts'
 
 async function waitFor(label: string, check: () => boolean | Promise<boolean>): Promise<void> {
-  const deadline = Date.now() + 5_000
+  // 保活宽限（800ms）＋ 巡检周期（5s）——回收最迟在下一拍，等待给足余量
+  const deadline = Date.now() + 15_000
   while (!await check()) {
     if (Date.now() >= deadline) throw new Error(`等待${label}超时`)
     await Bun.sleep(5)
@@ -59,7 +60,7 @@ test('空闲会话主动压缩：断开继续，重连同请求不重放，摘�
       model: { protocol: 'chat-completions', endpoint: fixture.baseURL, choice: 'cantrip', provider: 'local', model }, at: 1,
     })
     const launcher = createAgentLauncher()
-    const started = await startManager({ paths, magic, stopGraceMs: 1_000, stopKillMs: 1_000, launch: {
+    const started = await startManager({ paths, magic, stopGraceMs: 1_000, stopKillMs: 1_000, keepAliveMs: 800, launch: {
       spawn(request) {
         starts.push(request.gen)
         const child = launcher.spawn(request)
@@ -72,8 +73,10 @@ test('空闲会话主动压缩：断开继续，重连同请求不重放，摘�
     client = await connectManager(paths.socket, { cwd: workspace, environment, expectedIdentity: manager.identity })
     if (!client) throw new Error('连接隔离 Engine 失败')
     client.onEvent(event => events.push(event))
-    expect(manager.executors()).toEqual([])
-    expect(starts).toEqual([])
+    // 预热件已配对（三期）：连接即起（无会话形态）
+    expect(manager.executors().every(one => one.session === null)).toBe(true)
+    // 预热件本身算一次发车（三期）
+    expect(starts).toEqual([expect.any(Number)])
     expect(fixture.requests().filter(request => request.path.endsWith('/chat/completions'))).toEqual([])
     const states = async () => (await Array.fromAsync(records.readEvents(session)))
       .filter((event): event is Extract<KernelEvent, { kind: 'compact.state' }> => event.kind === 'compact.state' && event.data.requestId === requestId)
@@ -83,8 +86,9 @@ test('空闲会话主动压缩：断开继续，重连同请求不重放，摘�
     client.send({ type: 'compact.request', session, requestId })
     await waitFor('真实摘要 HTTP 请求', () => summaryReached)
     await waitFor('压缩运行事实落库', async () => (await states()).at(-1)?.data.state === 'running')
-    expect(starts).toHaveLength(1)
-    expect(manager.executors()).toEqual([{ session, gen: starts[0]! }])
+    // 发车两次（三期）：预热件一次 ＋ 压缩发车的那一次（后者 session 落位）
+    expect(starts).toHaveLength(2)
+    expect(manager.executors().filter(one => one.session === session)).toEqual([{ session, gen: starts[1]! }])
     expect(records.coverage.read().summary).toBeNull()
     expect(chats()).toHaveLength(1)
     expect(JSON.stringify(chats()[0]!.body['messages'])).toContain('你是这次交接的记录者')
@@ -92,6 +96,8 @@ test('空闲会话主动压缩：断开继续，重连同请求不重放，摘�
 
     client.close(); client = undefined
     await waitFor('客户端断开', () => manager!.clients() === 0)
+    // 断开后：预热件（无连接无工作）宽限回收；会话执行者继续压完
+    await waitFor('预热件宽限回收', () => manager!.executors().every(one => one.session !== null))
     expect(manager.executors()).toHaveLength(1)
     expect((await states()).at(-1)?.data.state).toBe('running')
     releaseSummary()
@@ -118,8 +124,11 @@ test('空闲会话主动压缩：断开继续，重连同请求不重放，摘�
     expect(completed.notesSaved).toBe(true)
     expect(entries.filter(entry => entry.kind !== 'summary' && entry.id !== handoff.id).map(entry => entry.id)).toEqual(originalIds)
     expect((await states()).map(event => event.data.state)).toEqual(['pending', 'running', 'completed'])
-    await waitFor('执行责任正常释放', () => manager!.executors().length === 0 && manager!.runs().every(run => !run.holds) && exits.length === 1)
-    expect(exits).toEqual([{ gen: starts[0]!, reason: '执行实例已释放' }])
+    // 断开＋组空闲 ⇒ 宽限（800ms）到期回收（三期）
+    // 预热件先回收、会话执行者随宽限回收——两笔退场都要有
+    await waitFor('执行责任正常释放', () => manager!.executors().length === 0 && manager!.runs().every(run => !run.holds)
+      && exits.some(one => one.gen === starts[1]!))
+    expect(exits.filter(one => one.gen === starts[1]!)).toEqual([{ gen: starts[1]!, reason: '执行实例已释放' }])
 
     client = await connectManager(paths.socket, { cwd: workspace, environment, expectedIdentity: manager.identity })
     if (!client) throw new Error('重连隔离 Engine 失败')
@@ -138,8 +147,9 @@ test('空闲会话主动压缩：断开继续，重连同请求不重放，摘�
     expect(await requestState({ type: 'compact.query', session, requestId })).toEqual(completed)
     expect(await requestState({ type: 'compact.request', session, requestId })).toEqual(completed)
     expect(chats()).toHaveLength(1)
-    expect(starts).toHaveLength(1)
-    expect(manager.executors()).toEqual([])
+    // 发车数（三期）：两个预热 ＋ 压缩那一次；重连又预热一次——共四次；重放不重复执行
+    expect(starts).toHaveLength(3) // 两个预热（重连让位的也算）＋ 压缩那一次
+    expect(manager.executors().every(one => one.session === null)).toBe(true)
     expect(manager.runs().every(run => !run.holds)).toBe(true)
     expect(await states()).toHaveLength(3)
     expect(records.coverage.read()).toEqual(memory)

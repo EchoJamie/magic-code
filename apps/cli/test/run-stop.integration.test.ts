@@ -286,8 +286,9 @@ describe('停止：整体那一档', () => {
     try {
       client.send({ type: 'session.open', session: 's-1' })
       client.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('发车', () => b.requests.length === 1)
-      const fake = await b.attach(0)
+      // 预热件让位后按会话发车（三期）：attach 指向会话那一代
+      await waitFor('发车', () => b.requests.some(one => one.request.session === 's-1'))
+      const fake = await b.attach(b.requests.length - 1)
       fake.ready('s-1')
       await waitFor('开张', () => rowOf(client, 's-1') !== undefined)
 
@@ -329,8 +330,9 @@ describe('停止：整体那一档', () => {
     try {
       client.send({ type: 'session.open', session: 's-2' })
       client.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('发车', () => b.requests.length === 1)
-      const fake = await b.attach(0)
+      // 预热件让位后按会话发车（三期）：attach 指向会话那一代
+      await waitFor('发车', () => b.requests.some(one => one.request.session === 's-2'))
+      const fake = await b.attach(b.requests.length - 1)
       fake.ready('s-2')
       fake.stubborn = true // 已取消，但在途责任尚未释放
       await waitFor('开张', () => rowOf(client, 's-2') !== undefined)
@@ -363,8 +365,9 @@ describe('停止：整体那一档', () => {
     try {
       client.send({ type: 'session.open', session: 's-4' })
       client.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('发车', () => b.requests.length === 1)
-      const fake = await b.attach(0)
+      // 预热件让位后按会话发车（三期）：attach 指向会话那一代
+      await waitFor('发车', () => b.requests.some(one => one.request.session === 's-4'))
+      const fake = await b.attach(b.requests.length - 1)
       fake.ready('s-4')
       fake.stubborn = true // TERM 白按——正是「执行者不理会」那一档
       fake.killable = true // 进程隔离：有 SIGKILL 这一档
@@ -394,8 +397,9 @@ describe('停止：整体那一档', () => {
     try {
       client.send({ type: 'session.open', session: 's-3' })
       client.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('发车', () => b.requests.length === 1)
-      const fake = await b.attach(0)
+      // 预热件让位后按会话发车（三期）：attach 指向会话那一代
+      await waitFor('发车', () => b.requests.some(one => one.request.session === 's-3'))
+      const fake = await b.attach(b.requests.length - 1)
       fake.ready('s-3')
       await waitFor('开张', () => rowOf(client, 's-3') !== undefined)
 
@@ -435,8 +439,9 @@ describe('停止：局部那一档', () => {
     try {
       client.send({ type: 'session.open', session: 's-4' })
       client.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('发车', () => b.requests.length === 1)
-      const fake = await b.attach(0)
+      // 预热件让位后按会话发车（三期）：attach 指向会话那一代
+      await waitFor('发车', () => b.requests.some(one => one.request.session === 's-4'))
+      const fake = await b.attach(b.requests.length - 1)
       fake.ready('s-4')
       await waitFor('开张', () => rowOf(client, 's-4') !== undefined)
 
@@ -484,8 +489,9 @@ describe('崩溃与收回自有进程组', () => {
 
       client.send({ type: 'session.open', session: 's-5' })
       client.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('发车', () => b.requests.length === 1)
-      const fake = await b.attach(0)
+      // 预热件让位后按会话发车（三期）：attach 指向会话那一代
+      await waitFor('发车', () => b.requests.some(one => one.request.session === 's-5'))
+      const fake = await b.attach(b.requests.length - 1)
       fake.ready('s-5')
       await waitFor('开张', () => rowOf(client, 's-5') !== undefined)
 
@@ -531,8 +537,9 @@ describe('崩溃与收回自有进程组', () => {
 
       client.send({ type: 'session.open', session: 's-6' })
       client.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('发车', () => b.requests.length === 1)
-      const fake = await b.attach(0)
+      // 预热件让位后按会话发车（三期）：attach 指向会话那一代
+      await waitFor('发车', () => b.requests.some(one => one.request.session === 's-6'))
+      const fake = await b.attach(b.requests.length - 1)
       fake.ready('s-6')
       await waitFor('开张', () => rowOf(client, 's-6') !== undefined)
 
@@ -596,8 +603,8 @@ describe('通知', () => {
     try {
       one.send({ type: 'session.open', session: 's-7' })
       one.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('发车', () => b.requests.length === 1)
-      const fake = await b.attach(0)
+      await waitFor('发车', () => b.requests.some(one => one.request.session === 's-7'))
+      const fake = await b.attach(b.requests.length - 1)
       fake.ready('s-7')
       two.send({ type: 'session.open', session: 's-7' })
       await waitFor('两窗接同一代', () => two.gen() === one.gen() && one.gen() !== null)
@@ -669,8 +676,8 @@ describe('通知', () => {
       aPage.onNotice((notice) => got.push(notice))
       aPage.send({ type: 'session.open', session: 's-a' })
       aPage.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('A 发车', () => b.requests.length === 1)
-      const fakeA = await b.attach(0)
+      await waitFor('A 发车', () => b.requests.some(one => one.request.session === 's-a'))
+      const fakeA = await b.attach(b.requests.length - 1)
       fakeA.ready('s-a')
       await waitFor('A 开张', () => rowOf(aPage, 's-a') !== undefined)
 
@@ -678,8 +685,8 @@ describe('通知', () => {
       const bPage = await open(g, b.manager)
       bPage.send({ type: 'session.open', session: 's-b' })
       bPage.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('B 发车', () => b.requests.length === 2)
-      const fakeB = await b.attach(1)
+      await waitFor('B 发车', () => b.requests.some(one => one.request.session === 's-b'))
+      const fakeB = await b.attach(b.requests.length - 1)
       fakeB.ready('s-b')
       await waitFor('B 开张', () => rowOf(aPage, 's-b') !== undefined)
       bPage.close()
@@ -717,8 +724,8 @@ describe('通知', () => {
       const first = await open(g, b.manager)
       first.send({ type: 'session.open', session: 's-8' })
       first.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('发车', () => b.requests.length === 1)
-      const fake = await b.attach(0)
+      await waitFor('发车', () => b.requests.some(one => one.request.session === 's-8'))
+      const fake = await b.attach(b.requests.length - 1)
       fake.ready('s-8')
       await waitFor('开张', () => rowOf(first, 's-8') !== undefined)
       first.close()
@@ -778,8 +785,8 @@ describe('通知：失败事项使用相同事项规则', () => {
       aPage.onNotice((notice) => got.push(notice))
       aPage.send({ type: 'session.open', session: 's-a' })
       aPage.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('A 发车', () => b.requests.length === 1)
-      const fakeA = await b.attach(0)
+      await waitFor('A 发车', () => b.requests.some(one => one.request.session === 's-a'))
+      const fakeA = await b.attach(b.requests.length - 1)
       fakeA.ready('s-a')
       await waitFor('A 开张', () => rowOf(aPage, 's-a') !== undefined)
 
@@ -787,8 +794,8 @@ describe('通知：失败事项使用相同事项规则', () => {
       const bPage = await open(g, b.manager)
       bPage.send({ type: 'session.open', session: 's-b' })
       bPage.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('B 发车', () => b.requests.length === 2)
-      const fakeB = await b.attach(1)
+      await waitFor('B 发车', () => b.requests.some(one => one.request.session === 's-b'))
+      const fakeB = await b.attach(b.requests.length - 1)
       fakeB.ready('s-b')
       await waitFor('B 开张', () => rowOf(aPage, 's-b') !== undefined)
       bPage.close()

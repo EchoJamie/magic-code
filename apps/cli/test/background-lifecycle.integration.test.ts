@@ -230,7 +230,7 @@ test('整件工作跨深层成员平铺，同名成员及三个 bg-1 仍按执�
   } finally { await f.close() }
 }, 30000)
 
-test('执行实例已空闲退出后，旧详情停止仍从持久终态回已经结束，不重启执行者', async () => {
+test('陈旧详情停止仍从持久终态回已经结束，不重启执行者（三期：实例常驻）', async () => {
   const f = await collaborationRuntime('u124-ended-target', call => call.index === 0
     ? { tool: 'exec', args: { description: '测试命令', command: `while [ ! -f ${quote(join(f.workspace, 'finished'))} ]; do sleep 0.02; done`, background: true } }
     : call.index === 1 ? { tool: 'background_wait', args: { ids: ['bg-1'] } } : { text: '完成已处理。' })
@@ -239,10 +239,12 @@ test('执行实例已空闲退出后，旧详情停止仍从持久终态回已�
     await f.wait('已等待', () => f.shell.getView().background?.waiting.length === 1)
     const target = f.shell.getView().background!.commands[0]!
     writeFileSync(join(f.workspace, 'finished'), '')
-    await f.wait('完成接续后执行实例释放', () => f.calls.length === 3 && f.manager.executors().length === 0)
+    // **执行者常驻**（三期）：连接在、后台命令已收束 ⇒ 事项照交，但实例不释放；
+    // 陈旧停止对着活执行者发——它从自己的后台账上回持久终态（already）。
+    await f.wait('完成接续', () => f.calls.length === 3)
     f.client.send({ type: 'background.stop', target })
     await f.wait('持久事实答复', () => f.events.some(event => event.kind === 'background.state' && event.data.result?.outcome.ok && event.data.result.outcome.already))
-    expect(f.manager.executors()).toHaveLength(0)
+    expect(f.manager.executors().length).toBeGreaterThan(0)
     expect(f.calls).toHaveLength(3)
   } finally { await f.close() }
 }, 30000)

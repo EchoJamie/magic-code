@@ -327,7 +327,9 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       if (idleOnly) {
         const sessions = await store.listSessions()
         const groups = captureCollaborationNative(store.collaboration, sessions.map(session => session.id))
-        if (executors.size > 0 || [...lastRuns.values()].some(run => run.owned.length > 0 || run.ended === undefined) || mergeCollaborationNative([], groups).some(work => work.affected)) throw new Error('仍有所属工作责任，不能切换基础路径')
+        // **空白预热件不算工作责任**（三期）：无会话、无在途的预热执行者随本次停止回收
+        const working = [...executors].some(one => one.run.session !== null || one.run.busy || one.run.turnActive)
+        if (working || [...lastRuns.values()].some(run => run.owned.length > 0 || run.ended === undefined) || mergeCollaborationNative([], groups).some(work => work.affected)) throw new Error('仍有所属工作责任，不能切换基础路径')
       }
       const completion = ctx.beginStop('停止 Magic Engine')
       return (async () => {

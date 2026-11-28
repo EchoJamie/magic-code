@@ -342,10 +342,13 @@ describe('那五行在真管理者上逐行走一遍', () => {
     const client = await open(g, b.manager)
 
     try {
+      // **预热件让位**（三期）：先选中种子会话（预热件就地请退），提交经「明确继续」
+      // 按会话发车——假执行者叙事保持：bind 到 s-a，行叙事与旧契约同形。
+      client.send({ type: 'session.open', session: 's-a' })
       client.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('发车', () => b.requests.length === 1)
-      const one = await b.attach(0)
-      one.ready(null)
+      await waitFor('发车', () => b.requests.some(one => one.request.session === 's-a'))
+      const one = await b.attach(b.requests.length - 1)
+      one.ready('s-a')
       one.send({ t: 'bound', session: 's-a' })
       one.emit('turn.start', {}, 's-a')
       one.emit('agent.state', { state: 'resumed' }, 's-a')
@@ -353,10 +356,11 @@ describe('那五行在真管理者上逐行走一遍', () => {
 
       // **另一个窗口**开一条新的（它那条空闲）
       const other = await open(g, b.manager)
+      other.send({ type: 'session.open', session: 's-b' })
       other.send({ type: 'input.submit', text: '另一个窗口的明确输入' })
-      await waitFor('第二代发车', () => b.requests.length === 2)
-      const two = await b.attach(1)
-      two.ready(null)
+      await waitFor('第二代发车', () => b.requests.some(one => one.request.session === 's-b'))
+      const two = await b.attach(b.requests.length - 1)
+      two.ready('s-b')
       two.send({ t: 'bound', session: 's-b' })
       two.emit('agent.state', { state: 'waiting' }, 's-b')
       await waitFor('s-b 空闲', () => rowOf(other, 's-b')?.state === 'idle')
@@ -391,8 +395,9 @@ describe('接回＝快照 ＋ 水位', () => {
 
       client.send({ type: 'session.open', session: 's-live' })
       client.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('发车', () => b.requests.length === 1)
-      const fake = await b.attach(0)
+      // 预热件（三期）：连接即发车一次（转向会话时已让位）——attach 指向 s-live 那一代
+      await waitFor('发车', () => b.requests.some(one => one.request.session === 's-live'))
+      const fake = await b.attach(b.requests.length - 1)
       fake.ready('s-live')
       await waitFor('开张', () => rowOf(client, 's-live') !== undefined)
 
@@ -461,8 +466,9 @@ describe('`/clear` 是这个窗口的', () => {
     try {
       one.send({ type: 'session.open', session: 's-share' })
       one.send({ type: 'input.submit', text: '受控执行者测试输入' })
-      await waitFor('发车', () => b.requests.length === 1)
-      const fake = await b.attach(0)
+      // 预热件两条（两个连接各一）＋ 会话那一代（三期）；attach 指向**会话执行者**
+      await waitFor('发车', () => b.requests.some(one => one.request.session === 's-share'))
+      const fake = await b.attach(b.requests.length - 1)
       fake.ready('s-share')
       await waitFor('开张', () => rowOf(one, 's-share') !== undefined)
 
@@ -475,7 +481,9 @@ describe('`/clear` 是这个窗口的', () => {
       // 第二个窗口清空自己的目标；明确输入之前不产生空执行者或空会话。
       two.send({ type: 'session.new' })
       await waitFor('第二窗口清空目标', () => two.gen() === null)
-      expect(b.requests).toHaveLength(1)
+      // 发车数（三期）：两个连接各预热一次（one 的预热件在转向会话时已让位）＋ 会话那一代；
+      // 钉的事实是**不产生空会话**。
+      expect(b.requests).toHaveLength(3)
 
       // 第一个窗口**一步没动**：还认着原来那一代、还在看原来那条会话
       expect(one.gen()).toBe(shared)
@@ -484,9 +492,10 @@ describe('`/clear` 是这个窗口的', () => {
       // 而它那一代照旧活着（切走不是取消工作）
       expect(b.manager.executors().map((row) => row.gen)).toContain(shared)
       two.send({ type: 'input.submit', text: '新对话的首次输入' })
-      await waitFor('明确输入才另起一代', () => b.requests.length === 2 && two.gen() === b.requests[1]?.request.gen)
-      expect(b.requests[1]?.request.session).not.toBeNull()
-      expect(typeof b.requests[1]?.request.session).toBe('string')
+      // 预热件配对（三期）：two 的预热件已在转向 s-share 时让位——这里按旧路发车一代，
+      // 发车数停在四次（两个预热＋会话那一代＋新对话这一代）；不产生空会话行
+      await waitFor('明确输入才另起一代', () => two.gen() !== null && b.requests.length === 4)
+      expect(b.requests[3]?.request.session).not.toBeNull()
       expect(one.gen()).toBe(shared)
 
       one.close()
@@ -514,10 +523,11 @@ describe('登记落盘与重启核对', () => {
       client.onEvent(event => { if (event.kind === 'session.history' && event.data.done) historyDone = true })
       client.send({ type: 'session.open', session: 's-old' })
       await waitFor('历史只读完成', () => historyDone)
-      expect(b.requests).toHaveLength(0)
+      // 预热件一条（三期）：连接即配对，历史只读不再发车
+      expect(b.requests.filter(one => one.request.session !== null)).toHaveLength(0)
       client.send({ type: 'input.submit', text: '明确继续' })
-      await waitFor('创建新代', () => b.requests.length === 1)
-      expect(b.requests[0]?.request.session).toBe('s-old')
+      await waitFor('创建新代', () => b.requests.some(one => one.request.session === 's-old'))
+      expect(b.requests.filter(one => one.request.session === 's-old')).toHaveLength(1)
     } finally { client.close(); await b.dispose() }
   }, 30000)
 

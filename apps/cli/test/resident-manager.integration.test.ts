@@ -188,6 +188,12 @@ test('原生停止绑定当前输入代次，旧菜单不误停下一轮，同�
     executor.onMessage((one) => {
       messages.push(one)
       // 与真实执行者同构（T1 消费流）：wake 后读共享账本 pending，请求 dequeue 并消费落账。
+      // **同代继续**（三期）：直接送达的交代也走同一消费流（真实执行者由 conversation 消费）
+      if (one.t === 'cmd' && (one.cmd as { type: string }).type === 'input.submit') {
+        const records = store.serviceFor('work')
+        const refs = records.inputs.list().filter((row) => row.state === 'pending').map((row) => row.ref)
+        executor?.send({ t: 'collaboration.request', requestId: `rm-pair-${refs.join()}`, request: { action: 'dequeue', operationId: `op:pair-${refs.join()}`, refs, at: Date.now() } })
+      }
       if (one.t === 'collaboration.wake') {
         const records = store.serviceFor('work')
         const refs = records.inputs.list().filter((row) => row.state === 'pending').map((row) => row.ref)

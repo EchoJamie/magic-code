@@ -26,6 +26,8 @@ export function installKeepAlive(ctx: ManagerContext): void {
     if (run.busy || run.turnActive) return true
     if (run.backgroundView !== undefined && run.backgroundView.commands.some(one => one.state === 'running')) return true
     if (run.session !== null) {
+      // **压缩也是运行**（三期）：摘要落库期间执行者持责任，不回收
+      if (ctx.compactions.active(run.session)) return true
       const rows = store.serviceFor(run.session).inputs.list()
       if (rows.some(one => one.state === 'pending' || one.state === 'executing')) return true
     }

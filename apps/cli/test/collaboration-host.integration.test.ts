@@ -52,9 +52,9 @@ test('真实宿主退出再开：target 接回原工作，只读不执行；明�
     const work = f.collaboration()!
     const member = f.member()!
     // 实际 HTTP 与持久 wait 已建立；不靠等 target 超时掩盖首次受理。
-    // T1.1b：引擎受理建会话后显式携带 spawn——首跳 target 即真实会话、一代到位，
-    // null 认领跳对输入退役。
-    expect(targets).toEqual([{ session: origin, gen: expect.any(Number) }])
+    // T1.1b：引擎受理建会话——target 序列（三期）：预热配对那拍（gen, null）→
+    // 首条并入采纳会话那拍（gen, origin）。
+    expect(targets).toEqual([{ session: null, gen: expect.any(Number) }, { session: origin, gen: expect.any(Number) }])
     f.manager.stop('用户退出宿主')
     await f.manager.waitUntilExit()
     await f.wait('旧客户端收到宿主关闭', () => client.closed)
@@ -101,8 +101,9 @@ test('真实宿主退出再开：target 接回原工作，只读不执行；明�
     await f.wait('接回后的明确输入返回原窗口接收回执', () => events.some(event => event.kind === 'input.settled' && event.data.ref === 'reopen-input'))
     const accepted = events.find(event => event.kind === 'input.settled' && event.data.ref === 'reopen-input')!
     expect(accepted).toMatchObject({ session: origin, data: { ref: 'reopen-input', ok: true } })
-    // **新一代只有一趟**（resume 不再启动运行）：明确输入触发的第 3 次请求 + 一次真实退出
-    await f.wait('原入口新一代请求完成并真实退出', () => f.requests().length === 3 && exits.length === 1 && reopened!.executors().length === 0)
+    // **新一代只有一趟**（resume 不再启动运行）；明确输入触发的第 3 次请求。
+    // 执行者常驻（三期）：重开的连接活着 ⇒ 第 3 趟跑完也不退出，由保活规则持有。
+    await f.wait('原入口新一代请求完成', () => f.requests().length === 3 && reopened!.executors().length === 1)
     expect(requestText(f.requests()[2])).toContain(input)
     expect(requestText(f.requests()[2])).toContain('派出核对后等待成员结果。')
     const entries = await Array.fromAsync(f.store.readEntries(origin))
@@ -111,7 +112,8 @@ test('真实宿主退出再开：target 接回原工作，只读不执行；明�
     expect((await f.store.listSessions()).map(session => session.id).sort()).toEqual([origin, member.sessionId].sort())
     expect(f.store.collaboration.collaborationForSession(origin)?.collaborationId).toBe(work.collaborationId)
     expect(f.requests('member-model')).toHaveLength(2)
-    expect(new Set(exits.map(exit => exit.gen)).size).toBe(1)
+    // 常驻：重开后的管理者在测试期内不发生执行者退场（退出由收尾统一收）
+    expect(exits).toEqual([])
     expect(f.errors).toEqual([])
     const evidence = process.env['MAGIC_COLLAB_RUN_EVIDENCE']
     if (evidence) { const dir = resolve(evidence); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'host-reopen-result.json'), JSON.stringify({

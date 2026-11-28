@@ -33,7 +33,8 @@ describe('接回（真窗口）', () => {
     try {
       const mine = await createUiSession({ label: '甲窗', artifacts: runs, sandbox, fixture })
       windows.push(mine)
-      expect(host.executorStarts()).toBe(0)
+      // **连接即预热**（三期）：甲窗连接即配对执行者（无会话形态），模型调用仍为零
+      expect(host.executorStarts()).toBe(1)
 
       // **先等字打进去再回车**（`send` 只写一次、不重放；不等的话回车可能抢在它前头）
       await mine.send('说一句长话', { until: { text: '说一句长话' }, timeoutMs: 10_000 })
@@ -160,7 +161,8 @@ describe('接回（真窗口）', () => {
       await looker.wait({ text: '这一句只说一次' }, { timeoutMs: 20_000 })
 
       // ……而**模型一次都没被再问过**——「查看不触发重新执行」的物证是调用数，不是屏
-      expect(host.executorStarts()).toBe(1) // 不能等误起的空白执行者释放后假绿
+      // （executorStarts＝甲窗预热件 ＋ 乙窗预热件两笔；查看不重新执行看 requests）
+      expect(host.executorStarts()).toBe(2)
       expect(fixture.requests().length).toBe(1)
     } finally {
       for (const window of windows) await window.close().catch(() => {})

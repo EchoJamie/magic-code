@@ -53,6 +53,11 @@ export type ClientToManager =
       readonly reattach?: boolean
       readonly session?: string
       /**
+       * **连接的环境**（三期）——执行者预热件在 hello 那一刻就发车，环境必须此时就位
+       * （PATH 里的本机工具、代理变量都在这里）。缺省 ＝ 管理者补进程环境。
+       */
+      readonly environment?: Readonly<Record<string, string>>
+      /**
        * **开局的换模型请求**（`--model`）。
        *
        * 为什么由窗口在这一跳说、而不是随后发一条 `model.switch`：选中要**落在第一轮之前**

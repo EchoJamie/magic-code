@@ -28,7 +28,7 @@ test('原生保存后新成员采用新档位与独立思考，入口和已有�
   try {
     link.send({ t: 'hello', role: 'observer', protocol: identity.protocol, version: identity.version, source: identity.source, base: identity.base })
     await f.wait('观察握手', () => responses.some(v => v.t === 'native.welcome'))
-    expect((await request()).snapshot).toBeDefined(); expect(f.manager.executors()).toEqual([])
+    expect((await request()).snapshot).toBeDefined(); expect(f.manager.executors().every(one => one.session === null)).toBe(true)
     f.client.send({ type: 'input.submit', text: '先委派一个独立成员。' })
     await f.wait('原成员正在调用', () => f.requests('member-model').length === 1 && f.member() !== undefined)
     const oldMember = f.member()!

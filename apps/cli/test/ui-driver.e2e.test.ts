@@ -236,7 +236,8 @@ describe('常驻测试宿主的归属', () => {
       expect(readFileSync(hostDiscoveryPath(sandbox.home), 'utf8')).toBe(discovery)
       expect(stepsOf(window.runDir).some((step) => step['action'] === 'host-acquired')).toBe(false)
       expect(existsSync(join(window.runDir, 'host'))).toBe(false)
-      expect(host.executorStarts()).toBe(0)
+      // **连接即预热**（三期）：借用宿主的窗口连接也配对执行者（不替代 owner 停宿主的判据）
+      expect(host.executorStarts()).toBe(1)
       await window.close()
       window = undefined
       expect(() => process.kill(host.pid, 0)).not.toThrow()

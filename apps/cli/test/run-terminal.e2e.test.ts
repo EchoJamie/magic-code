@@ -172,7 +172,8 @@ describe('终端是客户端', () => {
     try {
       window = await createUiSession({ label: '预检', artifacts: runs, sandbox, fixture })
 
-      expect(host.executorStarts()).toBe(0)
+      // **连接即预热**（三期）：预检窗口也配对执行者；「不启动」的判据看模型调用
+      expect(host.executorStarts()).toBe(1)
       expect(fixture.requests()).toHaveLength(0)
       const db = readDatabase(join(sandbox.dataDir, 'records.db'))
       try {

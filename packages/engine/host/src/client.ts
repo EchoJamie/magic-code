@@ -195,6 +195,10 @@ export async function connectManager(socketPath: string, options: ConnectOptions
       ...(options.openRequest === undefined ? {} : { openRequest: options.openRequest }),
       ...(options.label === undefined ? {} : { label: options.label }),
       ...(options.session === undefined ? {} : { session: options.session }),
+      // **连接的环境随 hello 走**（三期）：预热件在 hello 那一刻发车，环境不能等
+      // 第一条 establishesWork 命令才到——**只在没有显式接续会话时**（预热情形）；
+      // 带会话的接回不预热，环境仍随第一条建立工作的命令走（隐私原样保留）。
+      ...(options.session === undefined && options.environment !== undefined ? { environment } : {}),
       ...(options.reattach === true ? { reattach: true } : {}),
       ...(options.switch === undefined ? {} : { switch: options.switch }),
     }, options.timeoutMs ?? 30_000)

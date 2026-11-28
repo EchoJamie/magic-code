@@ -517,6 +517,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       }
       case 'cmd':
         if (closing) return
+        if (process.env.MAGIC_KEEPALIVE_DEBUG === '1') console.error('[cmd]', JSON.stringify(message.cmd).slice(0, 100))
         assembly.shell.send(message.cmd)
         return
       /**

@@ -235,7 +235,7 @@ test('两个根 TUI：成员材料拒收只回原窗口；第二读者写入被�
 }, 30000)
 
 for (const response of ['clarify', 'reject'] as const) {
-  test(`无 TUI 且入口进程已退出：成员 ${response} 经同一宿主唤回新代入口`, async () => {
+  test(`无 TUI 且入口进程已退出：成员 ${response} 经同一宿主由常驻入口承接`, async () => {
     const memberReply = latch()
     const rootReply = latch()
     const reason = `NO_TUI_${response}_REASON：需要入口核对当前委派。`
@@ -265,25 +265,27 @@ for (const response of ['clarify', 'reject'] as const) {
       const original = f.manager.executors().find(one => one.session === work.originSessionId)!
       expect(original.gen).toBeDefined()
       f.closeWindows()
-      await f.wait('全部窗口关闭且入口真实 onExit 后已无 executor', () => f.manager.clients() === 0 &&
-        f.agentExits.some(one => one.gen === original.gen) && !f.manager.executors().some(one => one.session === work.originSessionId))
+      // **执行者常驻**（三期）：组内成员还在跑（latch 挂着）——入口执行者不释放，
+      // 成员的明确回应由**同代入口**承接（不再唤回新代）。
+      await f.wait('全部窗口关闭且入口执行者保持', () => f.manager.clients() === 0 &&
+        !f.agentExits.some(one => one.gen === original.gen) &&
+        f.manager.executors().some(one => one.session === work.originSessionId))
       await Bun.sleep(350)
       expect(f.requests()).toHaveLength(2)
       expect(f.manager.clients()).toBe(0)
 
       memberReply.release()
-      await f.wait('无窗口的同一宿主启动新代入口 HTTP', () => f.requests().length >= 3)
+      await f.wait('成员回应由同代入口承接 HTTP', () => f.requests().length >= 3)
       const resumed = f.manager.executors().find(one => one.session === work.originSessionId)!
-      expect(resumed.gen).not.toBe(original.gen)
-      expect(resumed.gen).toBeDefined()
-      expect(resumed.gen).not.toBe(original.gen)
+      expect(resumed.gen).toBe(original.gen)
       expect(f.manager.identity).toEqual(identity)
       expect(f.manager.clients()).toBe(0)
       expect(requestText(f.requests()[2])).toContain(reason)
       rootReply.release()
-      await f.wait('新代入口最终正文持久化', async () => (await Array.fromAsync(f.store.readEntries(work.originSessionId)))
+      await f.wait('同代入口最终正文持久化', async () => (await Array.fromAsync(f.store.readEntries(work.originSessionId)))
         .some(one => one.kind === 'assistant' && 'text' in one.content && one.content.text === finalText))
-      await f.wait('新代入口结束后也实际释放', () => f.agentExits.some(one => one.gen === resumed.gen) &&
+      // 组全部空闲且无连接 ⇒ 宽限（fixture 800ms）到期回收
+      await f.wait('同代入口结束后宽限回收', () => f.agentExits.some(one => one.gen === resumed.gen) &&
         !f.manager.executors().some(one => one.session === work.originSessionId))
       expect(f.requests()).toHaveLength(3)
       expect(f.manager.clients()).toBe(0)
@@ -340,23 +342,23 @@ test('生产 shell.hangUp 关窗不停止协作：持久 wait 保留，成员回
     // 「离开只脱离、不中断工作」这条判据改由**真实关窗**来验；不冒充 PTY SIGHUP 或 App 包关窗。
     f.closeWindows()
     closingReply.release()
-    await f.wait('窗口关闭且原入口真实退出后无 executor', () => f.manager.clients() === 0 && f.agentExits.some(one => one.gen === original.gen)
-      && !f.manager.executors().some(one => one.session === work.originSessionId))
+    // **执行者常驻**（三期）：组内成员仍在途——入口执行者保持，成员回应由同代承接
+    await f.wait('窗口关闭且入口执行者保持', () => f.manager.clients() === 0
+      && !f.agentExits.some(one => one.gen === original.gen)
+      && f.manager.executors().some(one => one.session === work.originSessionId))
     expect({ commands: f.commands.slice(before), collaboration: f.collaboration()?.state })
       .toEqual({ commands: [], collaboration: 'open' })
     expect(f.requests()).toHaveLength(3)
 
     memberReply.release()
-    await f.wait('成员回应使无窗口入口发起新代 HTTP', () => f.requests().length >= 4)
+    await f.wait('成员回应由常驻入口承接 HTTP', () => f.requests().length >= 4)
     const resumed = f.manager.executors().find(one => one.session === work.originSessionId)!
-    expect(resumed.gen).not.toBe(original.gen)
-    expect(resumed.gen).toBeDefined()
-    expect(resumed.gen).not.toBe(original.gen)
+    expect(resumed.gen).toBe(original.gen)
     expect(f.manager.identity).toEqual(identity)
     expect(f.manager.clients()).toBe(0)
     expect(requestText(f.requests()[3])).toContain(reason)
     resumedReply.release()
-    await f.wait('新代入口正文落库且真实释放', async () => f.agentExits.some(one => one.gen === resumed.gen)
+    await f.wait('常驻入口正文落库，组收束后宽限回收', async () => f.agentExits.some(one => one.gen === resumed.gen)
       && !f.manager.executors().some(one => one.session === work.originSessionId)
       && (await Array.fromAsync(f.store.readEntries(work.originSessionId))).some(one => one.kind === 'assistant' && 'text' in one.content && one.content.text === finalText))
     expect(f.requests()).toHaveLength(4)

@@ -41,8 +41,12 @@ export async function connectApp(options: AppConnectionOptions = {}): Promise<Ap
   const attach = async (discovery: HostDiscovery): Promise<AppConnection | undefined> => {
     if (options.expectedInstance && normalizeDataDir(options.expectedInstance.base) !== normalizeDataDir(discovery.base)) throw new Error('数据实例已改变，请明确切回原实例后重连')
     const config = selectedHostConfig(discovery, { home: location.home, cwd, env })
+    // **观察接入不带环境**（三期）：环境随 hello 只在工作连接（intent=open）上走——
+    // 预热件发车需要它；观察连接不预热、不执行，不携带。
+    // 只有**工作连接**（intent=open）随 hello 带环境；观察/设置连接不预热、不带
+    const attachEnv = options.intent === 'open' ? executionEnvironment(env) : undefined
     const client = await connectManager(discovery.socket, { ...options.connect, expectedIdentity: discovery,
-      environment: executionEnvironment(env), timeoutMs: options.timeoutMs ?? 1500 })
+      environment: attachEnv, timeoutMs: options.timeoutMs ?? 1500 })
     if (!client) return undefined
     if (options.diagnostics) {
       try { process.stderr.write(`${await applyHostDiagnostics(discovery, options.diagnostics, location.home)}\n`) }

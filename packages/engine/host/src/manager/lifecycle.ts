@@ -304,6 +304,12 @@ export function installLifecycle(ctx: ManagerContext): void {
     } else if (run.session === null && event.session !== '' && store.hasSession(event.session)) {
       run.session = event.session
     }
+    // **会话落位即锚定工作区**（三期）：预热件采纳会话的那一拍，它 boot 时报过的
+    // 实际根就是这条会话的根——否则会话行的 workspace 一直是 NULL（T1.1b 受理建行留空）。
+    if (run.session !== null && executor.run.workspace.length > 0) {
+      const anchored = (store as unknown as { anchorSessionWorkspace?: (session: string, workspace: readonly string[]) => void }).anchorSessionWorkspace
+      anchored?.call(store, run.session, executor.run.workspace)
+    }
     connections.syncTarget(executor)
     ctx.bindEnvironment(executor, run.session)
 

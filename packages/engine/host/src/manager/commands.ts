@@ -139,6 +139,8 @@ export function installCommands(ctx: ManagerContext): void {
             return
           }
 
+          // **连接的环境随 hello 走**（三期）：预热件这一刻就发车，环境不能等首条命令才到。
+          if (message.environment !== undefined) connections.updateEnvironment(conn, message.environment)
           // **连接即预热**（三期 · docker 化）：连接上没有会话也要有执行者配对——
           // 空白执行者（session=null）先起好，首条消息由它接手（会话由 engine 建好后
           // 通过 session.open 配给它）。已在运行的会话不受影响；预热件空闲由保活规则收。
@@ -153,7 +155,7 @@ export function installCommands(ctx: ManagerContext): void {
           if (ctx.stopped) { link.send({ t: 'line', text: 'Magic Code 正在退出' }); return }
           if (message.t === 'read') { store.attention.markRead(message.ids); ctx.native.changed() }
           if (message.t === 'cmd' && 'gen' in message) {
-            if (message.environment !== undefined) connections.updateEnvironment(client, message.environment)
+  
             void ctx.onCommand(client, message.gen, message.cmd)
           }
           if (message.t === 'stop') ctx.stopRun(client, message.session, message.scope)
@@ -437,6 +439,11 @@ export function installCommands(ctx: ManagerContext): void {
       if (accepted === undefined) return
       // **预热配对**（三期）：连接上挂着的空白执行者收编——会话已由 engine 建好，
       // 让它打开后接着处理，不再另起一代。
+      // **同代继续**（三期）：连接上的执行者正看着这条会话——直接送，不再绕 spawn/重复唤醒
+      if (conn.target?.run.session === accepted.session && !conn.target.run.stopping) {
+        ctx.deliver(conn.target, accepted.command)
+        return
+      }
       const warm = conn.target
       if (warm !== undefined && warm.run.session === null && !warm.run.stopping) {
         // 预热件可能还在装配——ready 闸会丢帧，等它就位再送（30s 启动超时兜底）。

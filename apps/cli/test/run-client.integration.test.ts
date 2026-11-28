@@ -149,7 +149,8 @@ describe('resident-cli 客户端握手与纯观察', () => {
     try {
       expect(executionEnvironment(env)).toEqual({ PATH: '/work/bin', SHELL: '/bin/zsh', LANG: 'zh_CN.UTF-8', LC_CTYPE: 'UTF-8', LC_SECRET: 'secret', API_KEY: 'secret', HOME: '/private-home' })
       g.publish()
-      const passive = await connectApp({ home: g.home, env, connect: { environment: env } })
+      // 观察接入不带 environment（三期契约照旧）——connect 不再传
+      const passive = await connectApp({ home: g.home, env })
       const options = (await terminalOptions({ client: passive.client, loaded: passive.loaded, magic: passive.magic, cwd: g.root }))
       expect(options.receipts?.join(' ')).toContain('1')
       const configured = (await terminalOptions({ client: passive.client, loaded: { ...passive.loaded, config: { ...passive.loaded.config, motion: { reduced: true }, statusLine: { cells: [], color: false } } }, magic: passive.magic, cwd: g.root }))
@@ -164,11 +165,13 @@ describe('resident-cli 客户端握手与纯观察', () => {
 
       const active = await connectApp({ home: g.home, env, intent: 'open' })
       const hello = server.messages.filter((message) => message.t === 'hello').at(-1)!
-      expect(hello).not.toHaveProperty('environment')
+      // **环境随 hello 走**（三期）：工作连接在握手时就带——预热件此刻发车
+      expect(hello).toHaveProperty('environment')
       active.client.send({ type: 'input.submit', text: '明确发起工作' })
       await waitFor(() => server.messages.some(message => message.t === 'cmd'))
       expect(server.messages.find(message => message.t === 'cmd')).toMatchObject({ environment: executionEnvironment(env) })
-      expect(JSON.stringify(hello)).not.toContain('secret')
+      // hello 上的环境＝同一份执行环境（三期：预热件发车即需要）；不多带（数据目录/Home 之外不私带）
+      expect(hello.environment).toEqual(executionEnvironment(env))
       active.client.close()
     } finally { server.close(); g.close() }
   })

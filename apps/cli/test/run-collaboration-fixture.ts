@@ -59,6 +59,8 @@ export async function collaborationRuntime(
     readonly launch?: ExecutorLauncher
     /** 四个档位各指哪一条（缺省＝夹具通常的默认组合）；窗口带过来的选择就按它解析。 */
     readonly models?: Record<string, { readonly provider: string; readonly model: string }>
+    /** 组级保活宽限（三期）——缺省给短值 800ms，让「挂后台回收」在测试里可观察。 */
+    readonly keepAliveMs?: number
   } = {},
 ) {
   const root = realpathSync(tempDir('magic-collab-run-'))
@@ -134,7 +136,7 @@ export async function collaborationRuntime(
     child.onExit(reason => agentExits.push({ gen: request.gen, at: Date.now(), reason }))
     return child
   } },
-    stopGraceMs: 1000, stopKillMs: 1000 })
+    stopGraceMs: 1000, stopKillMs: 1000, keepAliveMs: options.keepAliveMs ?? 800 })
   if (started.role !== 'manager') { server.stop(true); removeDir(root); throw new Error(`管理者未启动：${started.role}`) }
   const manager = started.manager
   const store = createRecordsStore({ dataDir, workspace: [workspace] })
