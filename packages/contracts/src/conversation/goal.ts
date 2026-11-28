@@ -13,6 +13,8 @@
  * 强绑。DAG worker 的交付质量防线是 deliver 后的独立无上下文核验（另行定义，不复用
  * 本文件的判决语义）。
  */
+import type { SessionId } from '../shared/ids.ts'
+
 export type GoalObject = {
   /**
    * **目标文本**——判决器判「反馈与目标的差距」的唯一依据。
@@ -65,3 +67,15 @@ export type GoalVerdict = {
  *   轮末闸随之停止（无 goal 不判）。
  */
 export type GoalAction = 'set' | 'clear'
+
+/**
+ * **goal 持久面**（engine/data 实现为 `goal_state` / `goal_verdicts` 两表；
+ * 运行时与装配经此端口读写，不碰对话条目流）。
+ */
+export type GoalStore = {
+  getGoal(session: SessionId): GoalObject | null
+  setGoal(session: SessionId, goal: GoalObject): void
+  clearGoal(session: SessionId): void
+  appendVerdict(session: SessionId, verdict: GoalVerdict): void
+  verdictsSince(session: SessionId, sinceAt: number): readonly GoalVerdict[]
+}

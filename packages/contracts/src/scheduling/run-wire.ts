@@ -292,6 +292,8 @@ export type ManagerToExecutor =
   | { readonly t: 'compact'; readonly request: { readonly requestId: string; readonly focus?: string } }
   | { readonly t: 'compact.cancel'; readonly requestId: string }
   | { readonly t: 'memory.tidy'; readonly request: { readonly requestId: string; readonly focus?: string } }
+  | { readonly t: 'goal.set'; readonly request: { readonly text: string } }
+  | { readonly t: 'goal.clear'; readonly request: Record<string, never> }
   | { readonly t: 'settings.inspect'; readonly request: string }
   | { readonly t: 'diagnostics.sync'; readonly request: string; readonly value: Diagnostics }
   | { readonly t: 'settings.sync'; readonly request: string }

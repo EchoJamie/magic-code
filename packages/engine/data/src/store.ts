@@ -1,4 +1,5 @@
 import { createCoverageRecords } from './coverage.ts'
+import { createGoalRecords, type GoalRecords } from './goal.ts'
 import { createKnowledgeRecords } from './knowledge.ts'
 import { initKnowledgeSchema } from './knowledge-schema.ts'
 import {initInputSchema,createInputRecords} from './inputs.ts'
@@ -297,6 +298,8 @@ export type RecordsStore = {
    * 用它建行（用户明确命名了一条会话，那一下就是它头一次落地）。
    */
   setSessionTitle(session: SessionId, title: string, at: Timestamp): void
+  /** /goal 外部观测监工的持久面——目标状态与判决轨迹（会话级；见 goal.ts）。 */
+  goal: GoalRecords
   /**
    * **恢复查询面**（技术方案 · 领域划分：在途识别由本域提供）——一次扫描说全
    * 「要处置什么」：在途调用（有 `tool.call` 无 `tool.result`）· 中断的轮 · 轮号水位。
@@ -787,6 +790,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   return {
     paths: { database: databasePath, blobs: blobsDir },
     knowledge: createKnowledgeRecords(db, workspace),
+    goal: createGoalRecords(db),
     attention,
     collaboration,
     ledger,

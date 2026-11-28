@@ -136,6 +136,8 @@ export type EventKind =
   // 控制 · 输入——**本次交代里引用了、却没被读过的材料**（U63）；**不落库**
   | 'input.unread'
   | 'plan.changed'
+  // goal——**外部观测监工的目标状态变化**（/goal 三态）；**不落库**（goal 持久面两表为准）
+  | 'goal.changed'
   // 控制 · 模型——**读侧命令（`model.list`）的答复**：连接与模型信息缓存的一屏；**不落库**
   | 'model.catalog'
   // 控制 · 模型——**Models.dev 检索的答复**（手动对位用）；**不落库**
@@ -767,6 +769,12 @@ export type EventDataOf = {
    *
    * `entry: null` 只出现在读侧答复「还没建立过计划」时（实时通报总有落账记录）。
    */
+  'goal.changed': {
+    // 目标清除后为 null（顶栏随之消失）。
+    readonly goal: import('./goal.ts').GoalObject | null
+    // 最近一次判决（有则外壳顺带呈现一行——done / needs-you 的可见性来自它）。
+    readonly lastVerdict?: import('./goal.ts').GoalVerdict
+  }
   'plan.changed': {
     readonly requestId?: string
     readonly entry: RecordId | null

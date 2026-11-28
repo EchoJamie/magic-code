@@ -1892,6 +1892,13 @@ export type CommandRoutes = {
    */
   onPlanRead?(session?: SessionId, requestId?: string): void
   /**
+   * **goal 命令 → 对话域**（外部观测监工的目标设定与解除；目标不注入执行者上下文）。
+   *
+   * 控制域**原样转手**（同 `onSession` 的姿势）——它不认识 goal 持久面；
+   * 落账与判决记录归执行器（独立两表），答复走事件（`goal.changed`，不落库）。
+   */
+  onGoal?(command: import('./conversation/control.ts').GoalCommand): void
+  /**
    * 模型条目表 → **装配**（它握着注册表——技术方案 · 装配视图 4）。
    *
    * 控制域**原样转手**（同 `onModelSwitch` 的姿势）——它不认识注册表，也不知道有哪些条目；

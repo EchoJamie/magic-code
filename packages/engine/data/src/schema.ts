@@ -35,6 +35,8 @@ export const META_TABLE = 'records_meta'
 export const ATTENTION_TABLE = 'attention_items'
 export const RUNS_TABLE = 'runs'
 export const RUN_JOURNAL_TABLE = 'run_journal'
+export const GOAL_TABLE = 'goal_state'
+export const GOAL_VERDICTS_TABLE = 'goal_verdicts'
 
 /**
  * 会话工作区列——**建立时锚定的那组根**（JSON 一列）。
@@ -178,6 +180,23 @@ CREATE TABLE IF NOT EXISTS ${RUN_JOURNAL_TABLE} (
   UNIQUE(run, seq)
 );
 CREATE INDEX IF NOT EXISTS journal_by_run ON ${RUN_JOURNAL_TABLE} (run, seq);
+
+-- /goal 外部观测监工：目标状态与判决轨迹（会话级，独立于对话条目流——目标不进执行者上下文）。
+CREATE TABLE IF NOT EXISTS goal_state (
+  session TEXT PRIMARY KEY,
+  text    TEXT    NOT NULL,
+  set_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS goal_verdicts (
+  id      INTEGER PRIMARY KEY,
+  session TEXT    NOT NULL,
+  at      INTEGER NOT NULL,
+  verdict TEXT    NOT NULL CHECK (verdict IN ('continue', 'end')),
+  cause   TEXT,
+  reason  TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS goal_verdicts_by_session ON goal_verdicts (session, id);
 
 -- 协作账本：独立记录流；成员会话用自己的记录流引用账本条目。
 CREATE TABLE IF NOT EXISTS ledgers (
