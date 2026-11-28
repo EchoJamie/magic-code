@@ -129,35 +129,43 @@ export function installReadCommands(ctx: ManagerContext): {
       const work = agent === undefined ? undefined : store.collaboration.collaborationForSession(session)
       const messages = agent === undefined || work === undefined || agent.agentId === work.coordinatorId
         ? [] : store.collaboration.listMessages(agent.agentId)
-      const send = (done: boolean): void => {
-        // 末包元数据的条数上限——timing 随 turn 数线性增长，messages 来自无 LIMIT 的协作
-        // 消息列表（2026-11-21 审计）。字节预算只管**会话历史条目**（2026-11-24 收权）。
-        const meta = done ? {
-          timing: timing.slice(-HISTORY_META_TIMING),
-          compactions: compactEvents.slice(-HISTORY_META_COMPACTIONS),
-          ...(usage === undefined ? {} : { usage }),
-          ...(messages.length === 0 ? {} : { messages: messages.slice(-HISTORY_META_MESSAGES) }),
-          ...(timing.length > HISTORY_META_TIMING
-            || compactEvents.length > HISTORY_META_COMPACTIONS
-            || messages.length > HISTORY_META_MESSAGES
-            ? { truncated: true as const }
-            : {}),
-        } : {}
-        conn.link.send({
-          t: 'ev', gen: null, event: {
-            id: 0, turn: null, at: now(), session, kind: 'session.history',
-            data: { session, entries, done, ...meta },
-          }
-        })
+      /**
+       * 历史分块的**必达发送**——连接层在欠账超限时拒发（backpressure，「产生侧下次
+       * 重试或降级」）；历史是重建的**必达面**：丢一帧＝外壳重建永远挂起（接回只见
+       * 「已切到」不见记录）。故这里退避重试，等对端把欠账读走；连接已关才放弃。
+       */
+      const send = async (done: boolean): Promise<void> => {
+        for (let attempt = 0; ; attempt += 1) {
+          if (conn.link.closed) return
+          const delivered = conn.link.send({
+            t: 'ev', gen: null, event: {
+              id: 0, turn: null, at: now(), session, kind: 'session.history',
+              data: { session, entries, done, ...(done ? {
+                timing: timing.slice(-HISTORY_META_TIMING),
+                compactions: compactEvents.slice(-HISTORY_META_COMPACTIONS),
+                ...(usage === undefined ? {} : { usage }),
+                ...(messages.length === 0 ? {} : { messages: messages.slice(-HISTORY_META_MESSAGES) }),
+                ...(timing.length > HISTORY_META_TIMING
+                  || compactEvents.length > HISTORY_META_COMPACTIONS
+                  || messages.length > HISTORY_META_MESSAGES
+                  ? { truncated: true as const }
+                  : {}),
+              } : {}) },
+            }
+          })
+          if (delivered) break
+          if (attempt >= 100) return // ~3s 仍积压：放弃（连接保持，别陪葬）
+          await Bun.sleep(30)
+        }
         entries = []
         batchBytes = 0
       }
       /** 一条（已裁好的）条目装进当前批——装不下就先发一批。 */
-      const admit = (entry: Entry, bytes: number): void => {
-        if (entries.length > 0 && batchBytes + bytes > HISTORY_BATCH_BYTES) send(false)
+      const admit = async (entry: Entry, bytes: number): Promise<void> => {
+        if (entries.length > 0 && batchBytes + bytes > HISTORY_BATCH_BYTES) await send(false)
         entries.push(entry)
         batchBytes += bytes
-        if (entries.length === 50) send(false)
+        if (entries.length === 50) await send(false)
       }
       /** 单条过预算管线：先裁全部字段，仍装不下一批再降档，别让门面来砍。 */
       const fit = (raw: Entry): { readonly entry: Entry; readonly bytes: number } => {
@@ -182,21 +190,21 @@ export function installReadCommands(ctx: ManagerContext): {
       })).sort((a, b) => a.id - b.id)
       const wove = woven[Symbol.iterator]()
       let nextInput = wove.next()
-      const admitFitted = (raw: Entry): void => {
+      const admitFitted = async (raw: Entry): Promise<void> => {
         const fitted = fit(raw)
-        admit(fitted.entry, fitted.bytes)
+        await admit(fitted.entry, fitted.bytes)
       }
       for await (const raw of readSessionDisplayHistory(store, session)) {
         if (!connections.historyCurrent(conn, revision)) return
-        while (nextInput.done === false && nextInput.value.id < raw.id) { admitFitted(nextInput.value); nextInput = wove.next() }
-        admitFitted(raw)
+        while (nextInput.done === false && nextInput.value.id < raw.id) { await admitFitted(nextInput.value); nextInput = wove.next() }
+        await admitFitted(raw)
       }
-      while (nextInput.done === false) { admitFitted(nextInput.value); nextInput = wove.next() }
+      while (nextInput.done === false) { await admitFitted(nextInput.value); nextInput = wove.next() }
       if (connections.historyCurrent(conn, revision)) {
         // 条目与 meta 分开：先发最后一批 entries，再发空条目的 done 帧——
         // 末包再大也不会把「读完了」这件事挤掉。
-        if (entries.length > 0) send(false)
-        send(true)
+        if (entries.length > 0) await send(false)
+        await send(true)
         const notice = ctx.reconcileNotice(workRoot(session))
         if (conn.selectedSession === session && notice?.unread) conn.link.send({ t: 'notice', notice })
       }
