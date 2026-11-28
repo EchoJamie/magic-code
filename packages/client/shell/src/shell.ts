@@ -943,6 +943,22 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
     if (event.kind === 'paths.catalog' && view.dock.kind === 'picker' && view.dock.picker.source === 'paths' && event.data.query !== view.dock.picker.filter) return
     if (memory.receive(event)) return
+    if (event.kind === 'memory.tidy.state') {
+      if (view.sessionId !== event.session) return
+      if (event.data.state === 'running') {
+        commit({ ...view, flash: '正在整理工作笔记 MEMORY.md…' })
+        return
+      }
+      const cleared = { ...view, flash: null }
+      if (event.data.state === 'completed') {
+        commit(noteResult(cleared, '已整理工作笔记 MEMORY.md'))
+      } else if (event.data.state === 'no-material') {
+        commit(noteResult(cleared, event.data.reason ?? '当前会话尚无工作笔记或记录可整理'))
+      } else {
+        commit(noteResult(cleared, `整理工作笔记失败：${event.data.reason ?? '未知原因'}`))
+      }
+      return
+    }
     if (event.kind === 'compact.state') {
       const pending = compactDrafts.get(event.data.requestId)
       if (pending?.session === event.session && (event.data.accepted === true || ['pending', 'running', 'completed'].includes(event.data.state))) {
@@ -1008,7 +1024,17 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }
     if(lastSubmit?.local===true && (('ok' in event.data&&event.data.ok===false)||(event.kind==='session.state'&&event.data.note!==undefined)))settleDraft(lastSubmit.ref,true)
 
-    if(event.kind==='input.pending'){const target=view.inputMember===undefined?view.sessionId:view.collaboration?.members.find(one=>one.agent.agentId===view.inputMember)?.agent.sessionId;if(target!=null&&event.session!==target)return;commit({...view,pendingInputs:event.data.inputs});if(view.dock.kind==='picker'&&view.dock.picker.source==='input-pending')openPendingInputs();if(event.data.note!==undefined)commit(appendReceipt(view,event.data.note));return}
+    if(event.kind==='input.pending'){
+      const target=view.inputMember===undefined?view.sessionId:view.collaboration?.members.find(one=>one.agent.agentId===view.inputMember)?.agent.sessionId
+      if(target!=null&&event.session!==target)return
+      const shown=new Set([...view.settled,...view.rows].filter((row):row is Extract<import('./view.ts').LogRow,{kind:'user'}>=>row.kind==='user'&&row.entry!==undefined).map(row=>row.entry!))
+      const doneRefs=new Set(event.data.inputs.filter(one=>one.entry!==undefined&&shown.has(one.entry)).map(one=>one.ref))
+      const queued=doneRefs.size===0?view.queued:view.queued.filter(one=>!doneRefs.has(one.ref))
+      commit({...view,pendingInputs:event.data.inputs,queued})
+      if(view.dock.kind==='picker'&&view.dock.picker.source==='input-pending')openPendingInputs()
+      if(event.data.note!==undefined)commit(appendReceipt(view,event.data.note))
+      return
+    }
     if (event.kind === 'background.state') {
       if (view.sessionId !== null && event.session !== view.sessionId) return
       const picker = view.dock.kind === 'picker' ? view.dock.picker : undefined
@@ -1123,11 +1149,12 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
           && (prior.collaboration.originSession === event.data.active
             || prior.collaboration.members.some(one => one.agent.sessionId === event.data.active))
         inputContexts.clear()
+        const createdFromBlank=before===null&&turn===null&&((lastSubmit!==null&&lastSubmit.local!==true)||view.queued.length>0||view.rows.length>0)
         const saved=workContexts.get(event.data.active||null)??(before===null&&(lastSubmit!==null||turn===null)?workContexts.get(null):undefined)
         if(saved!==undefined)for(const [member,context] of saved.members)inputContexts.set(member,context)
         history=saved?.current.history??[];historyAt=saved?.current.historyAt??-1;browsing=saved?.current.browsing??null;lastSubmit=saved?.current.lastSubmit??null
         commit({...view,background:undefined,collaboration:sameCollaboration ? prior.collaboration : undefined,messages:undefined,inputMember:saved?.member,inputPurpose:saved?.purpose??'current',draft:saved?.current.draft??'',refs:saved?.current.refs??[],caret:saved?.current.caret??0,escapes:(view.escapes??[]).filter(one => one.session !== event.data.active)})
-        if (event.data.active !== '') readHistory(event.data.active)
+        if (event.data.active !== '' && !createdFromBlank) readHistory(event.data.active)
       }
       if (waiting === 'session') {
         waiting = null
@@ -3280,10 +3307,23 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }
 
     if (text.startsWith('/memory ') || text.trim() === '/memory') {
-      if (text.trim() !== '/memory') { commit(noteResult(view, '用法：/memory ')); return NONE }
-      rememberInput(text, placed)
-      draft({ ...view, draft: '', caret: 0, refs: [], completion: null })
-      memory.open(); return NONE
+      const trimmed = text.trim()
+      if (trimmed === '/memory') {
+        rememberInput(text, placed)
+        draft({ ...view, draft: '', caret: 0, refs: [], completion: null })
+        memory.open(); return NONE
+      }
+      if (trimmed === '/memory tidy' || trimmed.startsWith('/memory tidy ')) {
+        if (view.sessionId === null) { commit(noteResult(view, '还没有会话可整理笔记；未建立新会话。')); return NONE }
+        if (!connected) { commit(noteResult(view, '连接已断开；请重连后再执行 /memory tidy。')); return NONE }
+        const focus = trimmed.slice('/memory tidy'.length).trim()
+        rememberInput(text, placed)
+        draft({ ...view, draft: '', caret: 0, refs: [], completion: null })
+        commit({ ...view, flash: '正在整理工作笔记 MEMORY.md…' })
+        send({ type: 'memory.tidy', requestId: crypto.randomUUID(), session: view.sessionId, ...(focus ? { focus } : {}) })
+        return NONE
+      }
+      commit(noteResult(view, '用法：/memory 或 /memory tidy [重点]')); return NONE
     }
 
 

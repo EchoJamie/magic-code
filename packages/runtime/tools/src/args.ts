@@ -15,3 +15,8 @@
 export function isText(value: unknown): value is string {
   return typeof value === 'string' && value.trim() !== ''
 }
+
+/** 本次实际收到的键（排除值为 `undefined` 的槽位，供缺必填字段报错回显）。 */
+export function receivedKeysOf(args: Readonly<Record<string, unknown>>): readonly string[] {
+  return Object.keys(args).filter((key) => args[key] !== undefined)
+}

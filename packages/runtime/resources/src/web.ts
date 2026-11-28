@@ -164,9 +164,9 @@ function serviceErrorOf(status: number): string {
   if (status === 401) return '网页服务认证失败（HTTP 401）——请检查这条连接的密钥'
   if (status === 402) return '网页服务余额不足（HTTP 402）——请检查 DeepSeek 账户'
   if (status === 403) return '网页服务拒绝了这次请求（HTTP 403）——可能是权限或配额限制'
-  if (status === 404) return '网页服务没有取到可用正文（HTTP 404）——这不代表原页面不存在'
+  if (status === 404) return '网页服务没有取到可用正文（HTTP 404）——这不代表原页面不存在；可核对地址或改用 exec 跑 curl 获取原文'
   if (status === 429) return '网页服务限流（HTTP 429）——请稍后再试'
-  if (status >= 500) return `网页服务暂时不可用（HTTP ${status}）——请稍后再试`
+  if (status >= 500) return `网页服务暂时不可用（HTTP ${status}）——请稍后再试，或按需改用 exec 跑 curl`
   return `网页服务返回失败（HTTP ${status}）`
 }
 

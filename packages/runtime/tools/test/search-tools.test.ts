@@ -125,11 +125,14 @@ describe('grep', () => {
     expect(gate.requests).toHaveLength(0)
   })
 
-  test('参数错误：pattern 与 path 各有说法，都不碰沙箱', async () => {
+  test('参数错误：pattern 缺键回显收到的键 / 空串报值错误，都不碰沙箱', async () => {
     const { runtime, sandbox } = makeToolDeps()
 
     const noPattern = await runtime.invoke({ id: 'c1', name: 'grep', args: { path: 'src' } }, {})
-    expect(noPattern.output).toBe('参数错误：pattern 须为非空字符串')
+    expect(noPattern.output).toBe('参数错误（grep）：缺少必填字段 pattern；本次收到的键：path；需要字段：pattern')
+
+    const emptyPattern = await runtime.invoke({ id: 'c1b', name: 'grep', args: { pattern: '' } }, {})
+    expect(emptyPattern.output).toBe('参数错误：pattern 须为非空字符串')
 
     const badPath = await runtime.invoke(
       { id: 'c2', name: 'grep', args: { pattern: 'x', path: '' } },
@@ -158,8 +161,7 @@ describe('grep', () => {
 
       expect(result.ok).toBe(false)
       expect(result.output).toContain('pattern 是正则')
-      expect(result.output).toContain('path 是可选目录')
-      expect(result.output).toContain('须为目录')
+      expect(result.output).toContain('path 是可选文件或目录')
       expect(result.output).toContain('grep(pattern, path?)')
       expect(result.output.split('搜索失败').length - 1).toBe(1)
       // 两个键都是串 ⇒ 先走既有权限判定；失败发生在裁决之后（权限路径不变）
@@ -167,7 +169,7 @@ describe('grep', () => {
     }
   })
 
-  test('描述写清 pattern 是正则、path 是可选目录（D64）', () => {
+  test('描述写清 pattern 是正则、path 是可选文件或目录（D64）', () => {
     const { runtime } = makeToolDeps()
     const spec = runtime.definitions().find((definition) => definition.name === 'grep')
     const parameters = spec?.parameters as {
@@ -176,7 +178,39 @@ describe('grep', () => {
 
     expect(parameters?.properties?.['pattern']?.description).toContain('正则')
     expect(parameters?.properties?.['pattern']?.description).toContain('不是路径')
-    expect(parameters?.properties?.['path']?.description).toContain('可选目录')
+    expect(parameters?.properties?.['path']?.description).toContain('可选文件或目录')
+  })
+
+  test('include 与 context 透传给沙箱，上下文行用 -行号- 格式化，非法参数在审批前报', async () => {
+    const { runtime, sandbox, gate } = makeToolDeps({
+      sandbox: makeFauxSandbox({
+        hits: [
+          { path: '/work/proj/src/a.ts', line: 2, text: 'before', context: true },
+          hit({ line: 3, text: 'const a = 1' }),
+          { path: '/work/proj/src/a.ts', line: 4, text: 'after', context: true },
+        ],
+      }),
+    })
+
+    const result = await runtime.invoke(
+      { id: 'c1', name: 'grep', args: { pattern: 'const', path: 'src', include: '*.ts', context: 1 } },
+      {},
+    )
+    expect(result.ok).toBe(true)
+    expect(sandbox.matches[0]?.opts.include).toBe('*.ts')
+    expect(sandbox.matches[0]?.opts.context).toBe(1)
+    expect(result.output).toBe(
+      '/work/proj/src/a.ts-2- before\n/work/proj/src/a.ts:3: const a = 1\n/work/proj/src/a.ts-4- after',
+    )
+
+    const badInclude = await runtime.invoke({ id: 'c2', name: 'grep', args: { pattern: 'x', include: '' } }, {})
+    expect(badInclude.ok).toBe(false)
+    expect(badInclude.output).toContain('include 须为非空字符串')
+
+    const badCtx = await runtime.invoke({ id: 'c3', name: 'grep', args: { pattern: 'x', context: -1 } }, {})
+    expect(badCtx.ok).toBe(false)
+    expect(badCtx.output).toContain('context 须为非负整数')
+    expect(gate.requests).toHaveLength(1)
   })
 
   test('有效调用照旧只经过既有权限判定一次（D64 只改错误文案）', async () => {
@@ -227,12 +261,15 @@ describe('glob', () => {
     expect(result.output).toBe('[无命中]')
   })
 
-  test('参数错误：pattern 取不到', async () => {
+  test('参数错误：pattern 取不到时回显收到的键', async () => {
     const { runtime, sandbox } = makeToolDeps()
 
-    const result = await runtime.invoke({ id: 'c1', name: 'glob', args: {} }, {})
+    const empty = await runtime.invoke({ id: 'c1', name: 'glob', args: {} }, {})
+    expect(empty.output).toBe('参数错误（glob）：缺少必填字段 pattern；本次没有收到任何参数；需要字段：pattern')
 
-    expect(result.output).toBe('参数错误：pattern 须为非空字符串')
+    const misnamed = await runtime.invoke({ id: 'c2', name: 'glob', args: { query: '*.ts' } }, {})
+    expect(misnamed.output).toBe('参数错误（glob）：缺少必填字段 pattern；本次收到的键：query；需要字段：pattern')
+
     expect(sandbox.matches).toEqual([])
   })
 

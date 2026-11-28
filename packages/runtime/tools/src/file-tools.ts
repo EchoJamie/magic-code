@@ -20,12 +20,13 @@
  */
 
 import type { ReadResult } from '@magic/contracts'
-import { isText } from './args.ts'
+import { isText, receivedKeysOf } from './args.ts'
 import { byteLength } from './blobs.ts'
 import {
   editAmbiguousOutput,
   editDoneOutput,
   editTooLargeOutput,
+  missingRequiredFieldOutput,
   OUTPUT_CONTENT_REQUIRED,
   OUTPUT_EDIT_NOT_FOUND,
   OUTPUT_EDIT_SAME,
@@ -117,8 +118,7 @@ export function defineReadTool(): ToolDefinition {
     spec: { name: row.name, summary: row.summary, parameters: READ_PARAMETERS, danger: row.danger },
 
     prepare(args) {
-      const path = args['path']
-      if (!isText(path)) throw new Error(OUTPUT_PATH_REQUIRED)
+      const path = requireText('read', 'path', args, READ_PARAMETERS.required, OUTPUT_PATH_REQUIRED)
 
       const from = args['from'], lines = args['lines']
       if (from !== undefined && (!Number.isSafeInteger(from) || (from as number) < 1)) throw new Error('参数错误：from 须为从 1 起的正整数')
@@ -173,12 +173,9 @@ export function defineWriteTool(): ToolDefinition {
     spec: { name: row.name, summary: row.summary, parameters: WRITE_PARAMETERS, danger: row.danger },
 
     prepare(args) {
-      const path = args['path']
-      if (!isText(path)) throw new Error(OUTPUT_PATH_REQUIRED)
-
-      const content = args['content']
+      const path = requireText('write', 'path', args, WRITE_PARAMETERS.required, OUTPUT_PATH_REQUIRED)
       // 空串合法（写空文件）——故判据是「是不是字符串」，不是「非空」
-      if (typeof content !== 'string') throw new Error(OUTPUT_CONTENT_REQUIRED)
+      const content = requireString('write', 'content', args, WRITE_PARAMETERS.required, OUTPUT_CONTENT_REQUIRED)
 
       return { path, content }
     },
@@ -247,6 +244,34 @@ function replaceOnce(text: string, needle: string, replacement: string, index: n
   return text.slice(0, index) + replacement + text.slice(index + needle.length)
 }
 
+/** 必填非空文本字段提取——区分「未提供键（回显收到的键）」与「给了空串/非串」。 */
+function requireText(
+  tool: string,
+  field: string,
+  args: Readonly<Record<string, unknown>>,
+  required: readonly string[],
+  valueMessage: string,
+): string {
+  const value = args[field]
+  if (value === undefined) throw new Error(missingRequiredFieldOutput(tool, field, receivedKeysOf(args), required))
+  if (!isText(value)) throw new Error(valueMessage)
+  return value
+}
+
+/** 必填字符串字段提取（允许空串，如 `write.content` / `edit.new`）——区分「未提供键」与「非字符串」。 */
+function requireString(
+  tool: string,
+  field: string,
+  args: Readonly<Record<string, unknown>>,
+  required: readonly string[],
+  valueMessage: string,
+): string {
+  const value = args[field]
+  if (value === undefined) throw new Error(missingRequiredFieldOutput(tool, field, receivedKeysOf(args), required))
+  if (typeof value !== 'string') throw new Error(valueMessage)
+  return value
+}
+
 /** 造 `edit` 的工具定义。 */
 export function defineEditTool(): ToolDefinition {
   const row = rowOf('edit')
@@ -255,14 +280,9 @@ export function defineEditTool(): ToolDefinition {
     spec: { name: row.name, summary: row.summary, parameters: EDIT_PARAMETERS, danger: row.danger },
 
     prepare(args) {
-      const path = args['path']
-      if (!isText(path)) throw new Error(OUTPUT_PATH_REQUIRED)
-
-      const old = args['old']
-      if (!isText(old)) throw new Error(OUTPUT_OLD_REQUIRED)
-
-      const replacement = args['new']
-      if (typeof replacement !== 'string') throw new Error(OUTPUT_NEW_REQUIRED)
+      const path = requireText('edit', 'path', args, EDIT_PARAMETERS.required, OUTPUT_PATH_REQUIRED)
+      const old = requireText('edit', 'old', args, EDIT_PARAMETERS.required, OUTPUT_OLD_REQUIRED)
+      const replacement = requireString('edit', 'new', args, EDIT_PARAMETERS.required, OUTPUT_NEW_REQUIRED)
       if (replacement === old) throw new Error(OUTPUT_EDIT_SAME)
 
       return { path, old, new: replacement }

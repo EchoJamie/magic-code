@@ -777,4 +777,38 @@ describe('预查不妨碍既有的控制流', () => {
     expect(kindsOf(stage)).toEqual(['user', 'assistant', 'tool-call', 'tool-result', 'assistant'])
     expect(systemOf(stage, 0)).not.toContain(PROJECT_RULES_HEADING)
   })
+
+  test('**参数校验先于规约预检**：无效调用不被规约拦截，直接返回参数错', async () => {
+    const answer = (targets: readonly string[]): RulesLoad =>
+      targets.includes('src/a.ts') ? load([doc('src/AGENTS.md', 'src 的约定')]) : load([])
+
+    const stage = makeStage({
+      turns: [{ toolCalls: [{ name: 'write', args: { path: 'src/a.ts' } }] }, { text: '已改' }],
+      definitions: [WRITE_SPEC],
+      handlers: {
+        write: (call) => call.args['content'] === undefined
+          ? { ok: false, output: '参数错误（write）：缺少必填字段 content' }
+          : { ok: true, output: 'ok' },
+      },
+    })
+
+    const base = makeLoopRuntime(stage, {
+      rules: createRulesDelivery(stubRules(answer)),
+    })
+    const runtime: LoopRuntime = {
+      ...base,
+      tools: {
+        ...base.tools,
+        validate: (call) => call.args['content'] === undefined ? '参数错误（write）：缺少必填字段 content' : undefined,
+      },
+    }
+
+    await run(runtime, '写一个')
+
+    const results = stage.sink.byKind('tool.result')
+    expect(results).toHaveLength(1)
+    expect(results[0]?.data.ok).toBe(false)
+    expect(results[0]?.data.output).toEqual({ text: '参数错误（write）：缺少必填字段 content' })
+    expect((results[0]?.data as { notExecuted?: true }).notExecuted).toBeUndefined()
+  })
 })

@@ -167,7 +167,12 @@ export function createWorkingNotes(dataDir: string, session: string, pageLimit =
           if (before.text !== expectedContent) throw new Error('笔记内容已改变，未覆盖；请重新读取')
         } else {
           const seen = receipts.get(path)
-          if (!seen?.complete || seen.fingerprint !== before.fingerprint) throw new Error('覆盖前须完整读取当前笔记；未读或内容已改变，未覆盖')
+          if (!seen?.complete || seen.fingerprint !== before.fingerprint) {
+            throw new Error(
+              '覆盖前须完整读取当前笔记；未读或内容已改变，未覆盖\n' +
+              '模型可做：先 read 该笔记至末尾后再 write，或改用 edit 局部修改',
+            )
+          }
         }
       } else if (expectedContent !== undefined || target.identity != null) throw new Error('笔记已不存在，未创建替代内容')
       await mkdir(dirname(absolute), { recursive: true })
@@ -245,8 +250,12 @@ export function createWorkingNotes(dataDir: string, session: string, pageLimit =
           const current = await content(key)
           if (!current) throw new Error(`笔记不存在：${key}`)
           const start = current.text.indexOf(old)
-          if (!old || start < 0) throw new Error('未找到待替换原文，笔记未改')
-          if (current.text.indexOf(old, start + old.length) >= 0) throw new Error('原文匹配不唯一，笔记未改')
+          if (!old || start < 0) {
+            throw new Error('未找到待替换原文，笔记未改\n模型可做：先 read 确认原文，再照原文给 old')
+          }
+          if (current.text.indexOf(old, start + old.length) >= 0) {
+            throw new Error('原文匹配不唯一，笔记未改\n模型可做：给足上下文（含前后文）让 old 唯一，或逐处分次改')
+          }
           await save(target, current.text.slice(0, start) + replacement + current.text.slice(start + old.length), current.text, signal)
         },
         async list(path) { same(path); await checkPath(path); assertIdentity(target); return listDir(path).catch(error => { if (target.identity === null) return []; throw error }) },

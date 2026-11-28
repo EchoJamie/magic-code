@@ -59,7 +59,7 @@ describe('定义与注册', () => {
       properties: ['path', 'old', 'new'],
       required: ['path', 'old', 'new'],
     })
-    expect(keysOf('grep')).toEqual({ properties: ['pattern', 'path'], required: ['pattern'] })
+    expect(keysOf('grep')).toEqual({ properties: ['pattern', 'path', 'include', 'context'], required: ['pattern'] })
     expect(keysOf('glob')).toEqual({ properties: ['pattern', 'path'], required: ['pattern'] })
     expect(keysOf('ls')).toEqual({ properties: ['path'], required: [] })
   })

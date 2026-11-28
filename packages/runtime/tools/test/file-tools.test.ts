@@ -140,19 +140,23 @@ describe('read', () => {
     expect(sink.events.map((event) => event.kind)).toEqual(['tool.call', 'tool.result'])
   })
 
-  test('参数错误：缺键 / 非串 / 空串——一律不碰沙箱（键名不被猜中）', async () => {
+  test('参数错误：缺键回显收到的键 / 非串或空串报值错误——一律不碰沙箱', async () => {
     const { runtime, sandbox } = makeToolDeps()
 
-    for (const args of [{}, { path: 42 }, { path: '' }]) {
+    const empty = await runtime.invoke({ id: 'c0', name: 'read', args: {} }, {})
+    expect(empty.ok).toBe(false)
+    expect(empty.output).toBe('参数错误（read）：缺少必填字段 path；本次没有收到任何参数；需要字段：path')
+
+    for (const args of [{ path: 42 }, { path: '' }]) {
       const result = await runtime.invoke({ id: 'c1', name: 'read', args }, {})
       expect(result.ok).toBe(false)
       expect(result.output).toBe('参数错误：path 须为非空字符串')
     }
 
-    // 键名写错 ⇒ 必填那一位还是没给（用户 2026-11-20 定：只校必填，不校多给）
+    // 键名写错 ⇒ 必填那一位没给（用户 2026-11-20 定：只校必填，不校多给），回显收到的键供单轮修正
     const misnamed = await runtime.invoke({ id: 'c2', name: 'read', args: { file: 'a.txt' } }, {})
     expect(misnamed.ok).toBe(false)
-    expect(misnamed.output).toBe('参数错误：path 须为非空字符串')
+    expect(misnamed.output).toBe('参数错误（read）：缺少必填字段 path；本次收到的键：file；需要字段：path')
 
     expect(sandbox.reads).toEqual([])
   })
@@ -263,17 +267,17 @@ describe('write', () => {
     expect(result.output.split('写入失败').length - 1).toBe(1)
   })
 
-  test('参数错误：path 与 content 各有说法，都不碰沙箱', async () => {
+  test('参数错误：path 与 content 缺键回显收到的键、值错各有说法，都不碰沙箱', async () => {
     const { runtime, sandbox } = makeToolDeps()
 
     const noPath = await runtime.invoke({ id: 'c1', name: 'write', args: { content: 'x' } }, {})
-    expect(noPath.output).toBe('参数错误：path 须为非空字符串')
+    expect(noPath.output).toBe('参数错误（write）：缺少必填字段 path；本次收到的键：content；需要字段：path、content')
 
     const noContent = await runtime.invoke(
       { id: 'c2', name: 'write', args: { path: 'a.txt' } },
       {},
     )
-    expect(noContent.output).toBe('参数错误：content 须为字符串')
+    expect(noContent.output).toBe('参数错误（write）：缺少必填字段 content；本次收到的键：path；需要字段：path、content')
 
     const badContent = await runtime.invoke(
       { id: 'c3', name: 'write', args: { path: 'a.txt', content: 1 } },
@@ -443,8 +447,10 @@ describe('edit —— 唯一定位 · 失配即报', () => {
     expect(result.output.split('失败').length - 1).toBe(1)
   })
 
-  test('参数错误：old 空串 / new 非串，各有说法且不碰沙箱', async () => {
-    const { runtime, sandbox } = makeToolDeps()
+  test('参数错误：old 空串 / new 非串 / 缺键回显收到的键（如误传 old_string/new_string），且不碰沙箱', async () => {
+    const { runtime, sandbox, gate } = makeToolDeps({
+      sandbox: makeFauxSandbox({ files: { '/work/proj/a.ts': ORIGINAL } }),
+    })
 
     const noOld = await runtime.invoke(
       { id: 'c1', name: 'edit', args: { path: '/work/proj/a.ts', old: '', new: 'y' } },
@@ -456,10 +462,42 @@ describe('edit —— 唯一定位 · 失配即报', () => {
       { id: 'c2', name: 'edit', args: { path: '/work/proj/a.ts', old: 'x' } },
       {},
     )
-    expect(noNew.output).toBe('参数错误：new 须为字符串')
+    expect(noNew.output).toBe('参数错误（edit）：缺少必填字段 new；本次收到的键：path、old；需要字段：path、old、new')
+
+    const badNew = await runtime.invoke(
+      { id: 'c3', name: 'edit', args: { path: '/work/proj/a.ts', old: 'x', new: 123 } },
+      {},
+    )
+    expect(badNew.output).toBe('参数错误：new 须为字符串')
+
+    const misnamed = await runtime.invoke(
+      { id: 'c4', name: 'edit', args: { path: '/work/proj/a.ts', old_string: 'const a = 1', new_string: 'const a = 2' } },
+      {},
+    )
+    expect(misnamed.ok).toBe(false)
+    expect(misnamed.output).toBe(
+      '参数错误（edit）：缺少必填字段 old；本次收到的键：path、old_string、new_string；需要字段：path、old、new',
+    )
 
     expect(sandbox.reads).toEqual([])
     expect(sandbox.writes).toEqual([])
+    expect(gate.requests).toEqual([])
+  })
+
+  test('多给的键不拦——只校必填（必填全齐时照常编辑）', async () => {
+    const { runtime, sandbox } = makeToolDeps({
+      sandbox: makeFauxSandbox({ files: { '/work/proj/a.ts': ORIGINAL } }),
+    })
+
+    const result = await runtime.invoke(
+      { id: 'c1', name: 'edit', args: { path: '/work/proj/a.ts', old: 'const b = 2', new: 'const b = 22', extra: true } },
+      {},
+    )
+
+    expect(result.ok).toBe(true)
+    expect(sandbox.writes).toEqual([
+      { path: '/work/proj/a.ts', data: { text: 'const a = 1\nconst b = 22\nconst c = 3\n' } },
+    ])
   })
 
   test('危险归类＝轻（diff 可审）', async () => {
