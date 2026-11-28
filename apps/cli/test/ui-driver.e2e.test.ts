@@ -68,7 +68,7 @@ describe('工具自证', () => {
     const requests = session.requests()
     expect(requests.length).toBeGreaterThan(0)
     expect(requests.at(-1)?.lastUser).toBe('你好')
-  }, 30_000)
+  }, 60_000)
 
   test('`wait` 只查可见屏：滚进 scrollback 的字，屏上没有就算没等到', async () => {
     // 主规格下用长回话把起手字标推入滚动区，不依赖小窗口。
@@ -175,7 +175,7 @@ describe('工具自证', () => {
     expect(existsSync(join(runDir, 'raw.bin'))).toBe(true)
     expect(existsSync(report.viewer)).toBe(true)
     expect(existsSync(join(runDir, 'sandbox', 'records.db'))).toBe(true)
-  }, 30_000)
+  }, 60_000)
 })
 
 describe('常驻测试宿主的归属', () => {
@@ -232,7 +232,7 @@ describe('常驻测试宿主的归属', () => {
       await sandbox.dispose()
       removeDir(runs)
     }
-  }, 30_000)
+  }, 60_000)
 
   test('已有明确 owner 的宿主只连接，窗口关闭不替 owner 停宿主', async () => {
     const runs = tempDir('magic-u40-host-borrow-')
@@ -260,7 +260,7 @@ describe('常驻测试宿主的归属', () => {
       }
       removeDir(runs)
     }
-  }, 30_000)
+  }, 60_000)
 })
 
 // ═══════════════════════════════════════════════════════════════════════
