@@ -106,7 +106,11 @@ export function createAgentSession(input: {
   /** /goal 持久面（可选）——生产入口接 `recordsStore.goal`；不接＝这条会话不做 /goal。 */
   goal: import('@magic/contracts').GoalStore | undefined
   /** 工作图绑定查询（可选）——生产入口接 `recordsStore.workGraph`；停轮轻协议的适用判据。 */
-  workGraph?: { readonly nodeByAgent: (agentId: string) => { readonly nodeId: string } | undefined } | undefined
+  /** 工作图最小面（可选）——生产入口接 `recordsStore.workGraph`；停轮轻协议判据＋/goal 图进度标签。 */
+  workGraph?: {
+    readonly nodeByAgent: (agentId: string) => { readonly nodeId: string } | undefined
+    readonly listNodes: (collaborationId: string) => readonly { readonly state: string }[]
+  } | undefined
   materials: Materials
   mcpTools: () => readonly ToolDefinition[]
   model: {

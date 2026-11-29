@@ -173,10 +173,13 @@ export type ConversationDeps = {
    */
   readonly goal?: GoalStore | undefined
   /**
-   * 工作图绑定查询（停轮轻协议的适用判据：会话身份是否绑定图上节点）。
+   * 工作图最小面（停轮轻协议的适用判据＋/goal 图进度标签的数据源）。
    * 结构化最小面——运行时域不依赖 @magic/data，只认这个形状。
    */
-  readonly workGraph?: { readonly nodeByAgent: (agentId: string) => { readonly nodeId: string } | undefined } | undefined
+  readonly workGraph?: {
+    readonly nodeByAgent: (agentId: string) => { readonly nodeId: string } | undefined
+    readonly listNodes: (collaborationId: string) => readonly { readonly state: string }[]
+  } | undefined
 }
 
 /**
@@ -333,6 +336,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
   const goalGate = deps.goal === undefined ? undefined : createGoalGate({
     session: deps.session, gateway: deps.continuationGateway ?? deps.gateway,
     goal: deps.goal, records: deps.records, now: deps.now ?? Date.now,
+    ...(deps.workGraph === undefined ? {} : { workGraph: deps.workGraph }),
   })
 
   /**

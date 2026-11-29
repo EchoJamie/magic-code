@@ -125,8 +125,12 @@ async function feedbackOf(records: RecordsService, session: SessionId): Promise<
   }
 }
 
-/** 薄事实标签（v1）——工具调用一行摘要＋图状态。事实由记录域观测，非被判定方自报。 */
-function thinLabelsOf(records: RecordsService, session: SessionId): readonly string[] {
+/** 薄事实标签（v1）——工具调用一行摘要＋图进度（正交组合：图存在时报 n/m 通过）。事实由记录域观测，非被判定方自报。 */
+function thinLabelsOf(
+  records: RecordsService,
+  session: SessionId,
+  workGraph: { readonly listNodes: (collaborationId: string) => readonly { readonly state: string }[] } | undefined,
+): readonly string[] {
   const names: string[] = []
   let before: number | undefined
   scan: for (;;) {
@@ -142,7 +146,12 @@ function thinLabelsOf(records: RecordsService, session: SessionId): readonly str
     if (entries.length < 256) break
     before = entries[0]!.id
   }
-  return ['工作图：未展开', ...(names.length === 0 ? [] : [`工具：${names.join('、')}`])]
+  // 图进度（正交组合 · T6）：协作存在且图有节点 → 报通过比例；否则「未展开」。
+  const work = records.collaboration.collaborationForSession(session)
+  const nodes = work === undefined || workGraph === undefined ? [] : workGraph.listNodes(work.collaborationId)
+  const graphLabel = nodes.length === 0 ? '工作图：未展开'
+    : `工作图：${nodes.filter(n => n.state === 'pass').length}/${nodes.length} 通过`
+  return [graphLabel, ...(names.length === 0 ? [] : [`工具：${names.join('、')}`])]
 }
 
 /** /goal 的持久面读写与轮末判决（接了 goal 持久面才生效；缺省＝不做，行为一字不动）。 */
@@ -165,6 +174,8 @@ export function createGoalGate(deps: {
   readonly gateway: ModelGateway
   readonly goal: GoalStore
   readonly records: RecordsService
+  /** 图进度标签的数据源（正交组合；未接＝标签恒「未展开」，行为与此前一致）。 */
+  readonly workGraph?: { readonly listNodes: (collaborationId: string) => readonly { readonly state: string }[] } | undefined
   readonly now: () => number
 }): GoalGate {
   /** 轨迹判时的收尾材料——自述不可信，用判决轨迹摘要＋目标差距说话。 */
@@ -236,7 +247,7 @@ export function createGoalGate(deps: {
       const goal = deps.goal.getGoal(deps.session)
       if (goal === null) return undefined
 
-      const labels = thinLabelsOf(deps.records, deps.session)
+      const labels = thinLabelsOf(deps.records, deps.session, deps.workGraph)
       const verdict = await ask(goal, await feedbackOf(deps.records, deps.session), labels)
       deps.goal.appendVerdict(deps.session, verdict)
 
