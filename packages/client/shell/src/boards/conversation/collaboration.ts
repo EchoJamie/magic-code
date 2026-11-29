@@ -210,6 +210,35 @@ export function memberForSession(snapshot: CollaborationView | undefined, sessio
 }
 
 /**
+ * **工作图区**（阶段一b · 两区视图的上区）——节点事实的纯派生呈现。
+ *
+ * 节点两态 working/pass；就绪＝working ∧ 上游全 pass；未绑定＝待实例化
+ * （机制在图经用户核对后自动创建，不经协调者分派）。记号沿用成员区的额定语义位：
+ * pass=✓、执行中=●、就绪待实例化=◊（等机制/等核对，语义近「要你定夺」的等待位）、
+ * 待上游=○。
+ */
+export function graphRows(snapshot: CollaborationView): readonly PickerRow[] {
+  const nodes = snapshot.workGraph ?? []
+  if (nodes.length === 0) return []
+  const passed = new Set(nodes.filter(one => one.state === 'pass').map(one => one.nodeId))
+  const rows = nodes.map((node) => {
+    const deps = node.dependsOn.filter(dep => !passed.has(dep))
+    const mark = node.state === 'pass' ? MARKS.ok
+      : deps.length > 0 ? MARKS.idle
+      : node.assignee === undefined ? MARKS.ring : MARKS.dot
+    const tone = node.state === 'pass' ? 'idle' as const
+      : deps.length > 0 ? 'idle' as const
+      : node.assignee === undefined ? 'wait' as const : 'run' as const
+    const content = node.state === 'pass' ? node.scope
+      : deps.length > 0 ? `${node.scope}（待上游：${deps.join('、')}）`
+      : node.assignee === undefined ? `${node.scope}（就绪——图经核对后自动实例化）`
+      : `${node.scope}（执行中）`
+    return { ...collaborationRow(node.nodeId, `${node.nodeId} · ${content}`, '', tone), group: '工作图', mark, current: false, oneLine: true }
+  })
+  return rows
+}
+
+/**
  * 协作视图里的平铺列表。
  *
  * 当前会话**不在列表里**（D68）：主会话时不列主会话，子会话时不列当前子会话；

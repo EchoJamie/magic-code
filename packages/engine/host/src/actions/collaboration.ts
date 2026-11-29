@@ -16,6 +16,10 @@ const HOST_BOUNDARY_ACTIONS = new Set<CollaborationRequest['action']>([
 export type CollaborationActionsDeps = {
   readonly modelChoices?: (session: string) => Promise<unknown>
   readonly records: CollaborationRecords
+  /** 工作图持久面（engine/data 唯一写者的组成）——graph.* 动作的事实读写；未接＝不提供图操作。 */
+  readonly workGraph?: import('@magic/data').WorkGraphRecords
+  /** 图事实变化后的机制侧动作（就绪计算→自动实例化；host 侧注入，不经协调者轮次）。 */
+  readonly onGraphChanged?: (collaborationId: string) => void
   readonly now: () => number
   readonly origin: (agent: AgentIdentity) => Promise<EntryReference>
   readonly resolveModel: (input: { readonly session: string; readonly defaults: AgentModelConfig; readonly role?: string; readonly model?: ModelSwitchRequest }) => Promise<AgentModelConfig>
@@ -199,6 +203,51 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
             break
           }
           case 'receive': value = records.receiveDelivery(actorId, request.delegation, at); break
+          // —— 工作图（阶段一b）——编辑权归协调者唯一；read 全员可读（图位材料）。
+          case 'graph.create': case 'graph.edit': case 'graph.pass': case 'graph.reopen': {
+            const workGraph = deps.workGraph
+            if (workGraph === undefined) throw new Error('当前部署未接入工作图持久面')
+            if (actorId !== collaboration.coordinatorId) throw new Error('图编辑权归协调者唯一')
+            if (request.action === 'graph.create') {
+              workGraph.addNodes(id, request.nodes)
+              value = { created: request.nodes.map(node => node.nodeId) }
+            } else if (request.action === 'graph.edit') {
+              const node = workGraph.getNode(request.nodeId)
+              if (node === undefined || node.collaborationId !== id) throw new Error('节点不属于当前工作图')
+              if (node.state === 'pass') throw new Error('pass 节点冻结——重开是显式动作（graph.reopen），不直接编辑')
+              const fields: Parameters<typeof workGraph.editNode>[1] = {}
+              if (request.scope !== undefined) fields.scope = request.scope
+              if (request.expects !== undefined) fields.expects = request.expects
+              if (request.dependsOn !== undefined) fields.dependsOn = request.dependsOn
+              if (request.tools !== undefined) fields.tools = request.tools
+              workGraph.editNode(request.nodeId, fields)
+              value = workGraph.getNode(request.nodeId)
+            } else if (request.action === 'graph.pass') {
+              const node = workGraph.getNode(request.nodeId)
+              if (node === undefined || node.collaborationId !== id) throw new Error('节点不属于当前工作图')
+              if (node.state !== 'pass') {
+                // 联动认收（认收事件是事实来源，工具是编辑入口）：绑定委派已交付未收 → 代收。
+                const delegationId = node.assignee?.delegationId
+                const delegation = delegationId === undefined ? undefined : records.getDelegation(delegationId as import('@magic/contracts').DelegationId)
+                if (delegation !== undefined && delegation.state === 'delivered') {
+                  records.receiveDelivery(actorId, delegation.delegationId, at, 'auto')
+                }
+                workGraph.flipPass(request.nodeId)
+              }
+              value = workGraph.getNode(request.nodeId)
+            } else {
+              const node = workGraph.getNode(request.nodeId)
+              if (node === undefined || node.collaborationId !== id) throw new Error('节点不属于当前工作图')
+              workGraph.reopen(request.nodeId)
+              value = workGraph.getNode(request.nodeId)
+            }
+            deps.onGraphChanged?.(id)
+            break
+          }
+          case 'graph.read': {
+            value = { collaborationId: id, nodes: (deps.workGraph?.listNodes(id) ?? []), allPassed: deps.workGraph?.allPassed(id) ?? false }
+            break
+          }
           case 'read': {
             const messages = request.discussion === true ? records.listDiscussion(actorId, request.message)
               : [records.readMessage(actorId, request.message)].filter((message): message is import('@magic/contracts').AgentMessage => message !== undefined)

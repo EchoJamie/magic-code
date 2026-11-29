@@ -172,6 +172,11 @@ export type ConversationDeps = {
    * 缺省＝这条会话不做 /goal（行为与加它之前一字不动）。
    */
   readonly goal?: GoalStore | undefined
+  /**
+   * 工作图绑定查询（停轮轻协议的适用判据：会话身份是否绑定图上节点）。
+   * 结构化最小面——运行时域不依赖 @magic/data，只认这个形状。
+   */
+  readonly workGraph?: { readonly nodeByAgent: (agentId: string) => { readonly nodeId: string } | undefined } | undefined
 }
 
 /**
@@ -565,6 +570,27 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
             continue
           }
           if (verdict !== undefined) sink.emit(stamper.stamp('goal.changed', { goal: goalGate.current(), lastVerdict: verdict }))
+        }
+
+        // **worker 停轮轻协议**（T4 · A10）：**绑定工作图的成员**（非协调者）停轮时，
+        // 本轮既未交付（agent_message deliver）也未上抛求助（agent_message 其他用途）→
+        // 机械轻提示续跑（判据是账本工具事实，不是模型自评）。未绑图的协作成员与普通
+        // 会话不适用（各自原有收轮语义不变）；与 /goal 判决相互独立（都判时 goal 在前）。
+        if (pending.length === 0) {
+          const work = deps.records.collaboration.collaborationForSession(deps.session)
+          const member = work === undefined ? undefined : deps.records.collaboration.agentForSession(deps.session)
+          if (work !== undefined && member !== undefined && member.agentId !== work.coordinatorId
+            && deps.workGraph?.nodeByAgent(member.agentId) !== undefined) {
+            let exited = false
+            for (const entry of deps.records.readEntriesBack(deps.session, undefined, 60)) {
+              if (runtime.turn !== null && entry.turn !== runtime.turn) continue
+              if (entry.kind === 'tool-call' && (entry.payload as { name?: string }).name === 'agent_message') { exited = true; break }
+            }
+            if (!exited) {
+              pending.unshift({ input: { text: '（工作图纪律：本轮既未交付也未上抛——份内工作完成就 deliver；受阻或需要改图就用 agent_message 说明卡在哪。不要空转。）', notice: true as const }, shared: false })
+              continue
+            }
+          }
         }
 
       }

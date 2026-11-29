@@ -138,6 +138,7 @@ export type EventKind =
   | 'plan.changed'
   // goal——**外部观测监工的目标状态变化**（/goal 三态）；**不落库**（goal 持久面两表为准）
   | 'goal.changed'
+  | 'deliver.verified'
   // 控制 · 模型——**读侧命令（`model.list`）的答复**：连接与模型信息缓存的一屏；**不落库**
   | 'model.catalog'
   // 控制 · 模型——**Models.dev 检索的答复**（手动对位用）；**不落库**
@@ -774,6 +775,11 @@ export type EventDataOf = {
     readonly goal: import('./goal.ts').GoalObject | null
     // 最近一次判决（有则外壳顺带呈现一行——done / needs-you 的可见性来自它）。
     readonly lastVerdict?: import('./goal.ts').GoalVerdict
+  }
+  // 交付核验（T4 轻档）完成——独立无上下文核验的客观差距清单；不翻 pass、不打回，
+  // 呈现给协调者作验收证据。**不落对话条目流**（记录在 work_verifications 表）。
+  'deliver.verified': {
+    readonly verification: import('./work-node.ts').DeliveryVerification
   }
   'plan.changed': {
     readonly requestId?: string

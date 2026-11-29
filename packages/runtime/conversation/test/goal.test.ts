@@ -5,7 +5,7 @@ import type { GoalObject, GoalVerdict } from '@magic/contracts'
 type FakeJudge = (goal: GoalObject, feedback: string, labels: readonly string[]) => GoalVerdict
 
 function fakeJudge(table: readonly { readonly hint: string; readonly verdict: GoalVerdict }[]): FakeJudge {
-  return (goal, feedback) => {
+  return (_goal, feedback) => {
     for (const row of table) { if (feedback.includes(row.hint)) return { ...row.verdict, at: 1000 } }
     return { at: 100, verdict: 'end', cause: 'needs-you', reason: '（兜底）' }
   }

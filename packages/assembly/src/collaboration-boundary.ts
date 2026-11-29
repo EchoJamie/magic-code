@@ -45,7 +45,7 @@ export function createCollaborationBoundary(input: {
   readonly write?: (request: import('@magic/contracts').CollaborationRequest) => Promise<import('@magic/contracts').CollaborationReply>
 }) {
   const resourceControl = (name: string) => name === 'background_stop' || name === 'background_wait'
-  const coordinating = (call?: ToolCall) => call === undefined || call.name.startsWith('agent_') || ['plan_read', 'plan_update', 'history_read', 'source_read'].includes(call.name) || input.ownNoteCall?.(call) === true || resourceControl(call.name)
+  const coordinating = (call?: ToolCall) => call === undefined || call.name.startsWith('agent_') || call.name === 'work_graph' || ['plan_read', 'plan_update', 'history_read', 'source_read'].includes(call.name) || input.ownNoteCall?.(call) === true || resourceControl(call.name)
   const records = input.records
   /** 经帧的账本写；没接帧＝直写（单机形态）。失败原样抛——调用方按各自语义处置。 */
   const writeViaFrame = async (request: import('@magic/contracts').CollaborationRequest): Promise<import('@magic/contracts').CollaborationReply | undefined> => {

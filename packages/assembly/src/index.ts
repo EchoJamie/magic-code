@@ -283,6 +283,7 @@ export function assemble(options: AssembleOptions): Assembly {
       signal, network, executionId, backgroundRuns,
       sandbox, projectRules, skills, materials, mcpTools,
       goal: recordsStore.goal,
+      workGraph: recordsStore.workGraph,
       setTitle: options.aiTitle === true
         ? (session, title, at) => {
           recordsStore.setSessionTitle(session, title, at)

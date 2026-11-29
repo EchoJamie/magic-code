@@ -42,6 +42,7 @@ export type * from './conversation/collaboration-control.ts'
 
 export * from './conversation/input.ts'
 export * from './conversation/goal.ts'
+export * from './conversation/work-node.ts'
 export * from './conversation/state.ts'
 
 export * from "./shared/settings.ts"

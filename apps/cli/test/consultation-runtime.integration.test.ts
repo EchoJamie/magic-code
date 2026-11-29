@@ -50,7 +50,7 @@ test('同批立即受理与独立写入、定向种子、自行取证、幂等�
   } finally { advisor.release(); final.release(); await f.close() }
 }, 20000)
 
-for (const name of ['write', 'edit', 'exec', 'plan_update', 'agent_spawn', 'consult_arcane', 'mcp__fake__read']) {
+for (const name of ['write', 'edit', 'exec', 'plan_update', 'create_agent', 'consult_arcane', 'mcp__fake__read']) {
   test(`顾问伪造 ${name} 实际分发拒绝，合法 read 继续`, async () => {
     const f = await collaborationRuntime(`u115-deny-${name}`, call => {
       if (call.kind === 'agent') return call.index === 0 ? consult : { text: '原执行者保留责任。' }

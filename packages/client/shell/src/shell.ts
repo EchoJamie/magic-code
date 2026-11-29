@@ -34,6 +34,7 @@ import {
   collaborationRow,
   currentMember,
   memberForSession,
+  graphRows,
   memberRows,
   memberState,
   messageRows,
@@ -2035,6 +2036,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     const workRow = (value: string, label: string, meta = '', tone?: 'run' | 'wait' | 'danger' | 'idle') =>
       ({ ...collaborationRow(value, label, meta, tone), group: '工作级' })
     const rows = [
+      ...(snapshot?.collaboration ? graphRows(snapshot) : []),
       ...(snapshot?.collaboration ? memberRows(snapshot, view.sessionId) : []),
       ...(snapshot?.collaboration ? [workRow('whole', '回到主会话', '恢复入口草稿；输入只发给入口自己'),
         workRow('broadcast', '向所有成员补充', '共同要求送达相关成员'),

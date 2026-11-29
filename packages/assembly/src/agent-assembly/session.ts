@@ -47,6 +47,7 @@ import { join } from 'node:path'
 import type { bindModelChoice } from '@magic/host'
 import { createBackgroundSession } from '../background-session.ts'
 import { createCollaborationBoundary } from '../collaboration-boundary.ts'
+import { verifyDelivery } from '../delivery-verify.ts'
 import type { LoadedConfig } from '@magic/state'
 import { noModelRefusal } from '@magic/host'
 import type { WorkEnvironment } from '@magic/host'
@@ -104,6 +105,8 @@ export function createAgentSession(input: {
   setTitle: ((session: SessionId, title: string, at: Timestamp) => void) | undefined
   /** /goal 持久面（可选）——生产入口接 `recordsStore.goal`；不接＝这条会话不做 /goal。 */
   goal: import('@magic/contracts').GoalStore | undefined
+  /** 工作图绑定查询（可选）——生产入口接 `recordsStore.workGraph`；停轮轻协议的适用判据。 */
+  workGraph?: { readonly nodeByAgent: (agentId: string) => { readonly nodeId: string } | undefined } | undefined
   materials: Materials
   mcpTools: () => readonly ToolDefinition[]
   model: {
@@ -220,6 +223,16 @@ export function createAgentSession(input: {
       return accepted
     },
   })
+  /** 薄证据核对：`sessionId#entryId` 形制的引用在账上是否存在（核验器无工具，核对在装配侧）。 */
+  const entryExists = async (ref: string): Promise<boolean> => {
+    const match = /^(.+)#(\d+)$/.exec(ref)
+    if (match === null) return false
+    const [, refSession, refEntry] = match
+    for await (const entry of records.readEntries(refSession as import('@magic/contracts').SessionId, { from: Number(refEntry), to: Number(refEntry) })) {
+      if (entry.id === Number(refEntry)) return true
+    }
+    return false
+  }
   const agentTools = consulting || collaboration === undefined ? [] : defineAgentTools({
     request: async (request) => {
       if (request.action === 'deliver' && (background?.waiting() || records.inputs.list().some(
@@ -229,7 +242,26 @@ export function createAgentSession(input: {
       }
       coordination?.actor()
       const reply = await collaboration!(session, request)
-      return coordination === undefined ? reply : coordination.projectReply(request, reply)
+      const projected = coordination === undefined ? reply : await coordination.projectReply(request, reply)
+      // **交付核验（T4 轻档）**——deliver 成功后、协调者验收前，由独立无上下文核验器
+      // 整理客观差距清单：输入只有（节点 expects＋交付包＋薄证据引用核对），**不含双方
+      // 聊天历史**。核验不翻 pass、不打回（决定在协调者）；记录落 work_verifications，
+      // 与 /goal 判决记录分开存储。
+      if (request.action === 'deliver' && projected.ok) {
+        try {
+          const node = recordsStore.workGraph.nodeByDelegation(String(request.delegation))
+          if (node !== undefined) {
+            const verification = await verifyDelivery({
+              gateway: fixed, node, pack: request,
+              evidenceExists: ref => entryExists(ref),
+              now,
+            })
+            recordsStore.workGraph.appendVerification(verification)
+            sink.emit(stamper.stamp('deliver.verified', { verification }))
+          }
+        } catch { /* 核验失败不拦交付本身——验收证据缺一张，协调者按无核验记录处置 */ }
+      }
+      return projected
     },
   })
 
@@ -242,6 +274,7 @@ export function createAgentSession(input: {
     return allowed === undefined || allowed.includes(name)
       || ((name === 'background_stop' || name === 'background_wait') && allowed.includes('exec'))
       || (name.startsWith('agent_') && agentTools.some(tool => tool.spec.name === name))
+      || (name === 'work_graph' && agentTools.some(tool => tool.spec.name === name))
   }
   const sourceTool = defineSourceTool(source => {
     const references = records.inputs.list().filter(row => row.state === 'consumed' || row.state === 'included').flatMap(row => row.input.refs?.filter((ref): ref is Extract<import('@magic/contracts').InputRef, { kind: 'session' }> => ref.kind === 'session') ?? [])
@@ -406,6 +439,8 @@ export function createAgentSession(input: {
     ...(input.setTitle === undefined ? {} : { setTitle: input.setTitle }),
     // /goal 持久面（外部观测监工）——入口接了才做（旧装配/用例不受影响）
     ...(goal === undefined ? {} : { goal }),
+    // 工作图绑定查询——worker 停轮轻协议的适用判据（未接＝不做纪律检查）
+    ...(input.workGraph === undefined ? {} : { workGraph: input.workGraph }),
   })
 
   const opened: AgentSession = { background, session, records, gate, tools, service, stamper, roleRules, models: sessionModels, setGoal: service.setGoal }

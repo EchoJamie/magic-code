@@ -132,7 +132,7 @@ test('实际系统请求中的职责/委派范围/等待描述保留，身份与
   let app: ReturnType<typeof f.stage.assemble> | undefined
   let shell: ReturnType<typeof attachShell> | undefined
   try {
-    const entryId = f.service.appendEntry({ kind: 'tool-call', content: { text: '' }, payload: { id: 'call-fixture-1', name: 'agent_spawn', args: { responsibility: OLD, scope: OLD }, knowledge: [{ id: 'K', revision: 1 }] }, at: 10 })
+    const entryId = f.service.appendEntry({ kind: 'tool-call', content: { text: '' }, payload: { id: 'call-fixture-1', name: 'create_agent', args: { responsibility: OLD, scope: OLD }, knowledge: [{ id: 'K', revision: 1 }] }, at: 10 })
     const child = f.spawn('child', { sessionId: 'origin', entryId })
     expect(f.store.knowledge.write([{ ...f.change, id: 'local', topic: '下一步', conclusion: '独立当前认识' }]).ok).toBe(true)
     const own = f.store.serviceFor('child')

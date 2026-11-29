@@ -1,5 +1,6 @@
 import { createCoverageRecords } from './coverage.ts'
 import { createGoalRecords, type GoalRecords } from './goal.ts'
+import { createWorkGraphRecords, type WorkGraphRecords } from './work-graph.ts'
 import { createKnowledgeRecords } from './knowledge.ts'
 import { initKnowledgeSchema } from './knowledge-schema.ts'
 import {initInputSchema,createInputRecords} from './inputs.ts'
@@ -300,6 +301,8 @@ export type RecordsStore = {
   setSessionTitle(session: SessionId, title: string, at: Timestamp): void
   /** /goal 外部观测监工的持久面——目标状态与判决轨迹（会话级；见 goal.ts）。 */
   goal: GoalRecords
+  /** 工作图持久面——节点事实、就绪计算与交付核验记录（见 work-graph.ts）。 */
+  workGraph: WorkGraphRecords
   /**
    * **恢复查询面**（技术方案 · 领域划分：在途识别由本域提供）——一次扫描说全
    * 「要处置什么」：在途调用（有 `tool.call` 无 `tool.result`）· 中断的轮 · 轮号水位。
@@ -791,6 +794,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     paths: { database: databasePath, blobs: blobsDir },
     knowledge: createKnowledgeRecords(db, workspace),
     goal: createGoalRecords(db),
+    workGraph: createWorkGraphRecords(db),
     attention,
     collaboration,
     ledger,

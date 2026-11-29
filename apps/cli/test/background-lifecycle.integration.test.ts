@@ -204,7 +204,7 @@ test('整件工作跨深层成员平铺，同名成员及三个 bg-1 仍按执�
     }
     if (call.index === 0) return { tool: 'agent_message', args: { action: 'respond', operationId: 'accept', delegation: delegation?.delegationId, response: 'accept' } }
     if (call.index === 1) return service
-    if (call.model === 'member-model' && call.index === 2) return { tool: 'agent_spawn', args: {
+    if (call.model === 'member-model' && call.index === 2) return { tool: 'create_agent', args: {
       operationId: 'deep', name: '实现', responsibility: '深层检查', scope: '深层后台服务', body: [{ kind: 'text', text: '启动自身服务' }], model: { choice: 'arcane' }, modelReason: '深层检查',
     } }
     return call.index > 3 ? { text: '尊重用户停止，不重启。' } : wait

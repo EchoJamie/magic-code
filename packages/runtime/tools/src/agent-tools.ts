@@ -3,7 +3,7 @@ import { receivedKeysOf } from './args.ts'
 import { defineTool, type ToolDefinition, type ToolRunContext } from './registry.ts'
 import { agentFailedOutput } from './messages.ts'
 
-export const AGENT_TOOL_NAMES = ['agent_list', 'agent_spawn', 'agent_message', 'agent_control', 'consult_arcane'] as const
+export const AGENT_TOOL_NAMES = ['agent_list', 'create_agent', 'agent_message', 'agent_control', 'consult_arcane', 'work_graph'] as const
 const text = { type: 'string', minLength: 1 } as const
 const operationIdSchema = { ...text, description: '可选幂等键；省略时自动生成，仅重试同一笔结果不明的调用时传入上次的 operationId' } as const
 const strings = { type: 'array', items: text } as const
@@ -26,7 +26,7 @@ export function defineAgentTools(client: CollaborationClient): readonly ToolDefi
         ...(args.reasoning === undefined ? {} : { reasoning: reasoning(args.reasoning) }),
       })),
     tool('agent_list', '查看本次协作的成员、明确委派和等待；不创建成员、不启动查看对象。', {}, [], () => ({ action: 'list' })),
-    tool('agent_spawn', '分出需要独立上下文的一份工作。说明职责、修改范围、结果和约束；成员继承本工作区，先接受再执行。重试可传原 operationId。',
+    tool('create_agent', '分出需要独立上下文的一份工作。说明职责、修改范围、结果和约束；成员继承本工作区，先接受再执行。重试可传原 operationId。',
       { operationId: operationIdSchema, name: text, role: { ...text, description: '可选：仅填系统已配置的预定义角色名；无匹配角色请省略，勿将任务描述填在此处' }, responsibility: text, scope: text, body: bodySchema, model: modelSchema, modelReason: text },
       ['name', 'responsibility', 'scope', 'body'], args => {
         const model = args.model
@@ -52,6 +52,14 @@ export function defineAgentTools(client: CollaborationClient): readonly ToolDefi
         if (args.action !== 'stop') throw new Error('action 须是 stop 或 close')
         return { action: 'stop', reason: required(args, 'reason'), ...(args.delegation === undefined ? {} : { delegation: number(args, 'delegation') }) }
       }),
+    tool('work_graph', '工作图编辑（仅协调者）：立骨架（批量建节点，含验收标准 expects 与上游依赖 dependsOn）、编辑节点、pass 翻转（验收）、重开、读图。节点两态 working/pass；pass 冻结（重开是显式动作，不级联下游）。下游就绪后机制自动创建 worker，不需要你分派——你只画图、验收（pass）。',
+      { op: { enum: ['create', 'edit', 'pass', 'reopen', 'read'] },
+        nodes: { type: 'array', items: { type: 'object', properties: {
+          nodeId: text, scope: text, expects: { ...text, description: '验收标准——派发门票：无它不实例化' }, dependsOn: strings,
+          tools: { ...strings, description: '节点级工具清单' } },
+          required: ['nodeId', 'scope', 'expects'], additionalProperties: false } },
+        nodeId: text, scope: text, expects: text, dependsOn: strings, tools: strings },
+      ['op'], args => graphRequest(args)),
   ]
 
   function tool(name: string, summary: string, properties: Record<string, unknown>, requiredFields: readonly string[], parse: (args: Readonly<Record<string, unknown>>) => CollaborationRequest): ToolDefinition {
@@ -77,6 +85,36 @@ export function defineAgentTools(client: CollaborationClient): readonly ToolDefi
         } catch (error) { return { ok: false, output: agentFailedOutput(error instanceof Error ? error.message : String(error)) } }
       },
     })
+  }
+}
+
+function graphRequest(args: Readonly<Record<string, unknown>>): CollaborationRequest {
+  const op = args.op
+  const operationId = optional(args, 'operationId') ?? ''
+  switch (op) {
+    case 'create': {
+      const nodes = args.nodes
+      if (!Array.isArray(nodes) || nodes.length === 0) throw new Error('create 须给出非空 nodes 数组')
+      return { action: 'graph.create', operationId, nodes: nodes.map(raw => {
+        if (!object(raw)) throw new Error('节点项须是对象')
+        const dependsOn = raw.dependsOn === undefined ? [] : list(raw, 'dependsOn')
+        return { nodeId: required(raw, 'nodeId'), scope: required(raw, 'scope'), expects: required(raw, 'expects'),
+          dependsOn, ...(raw.tools === undefined ? { tools: [] } : { tools: list(raw, 'tools') }) }
+      }) }
+    }
+    case 'edit': {
+      const fields: { scope?: string; expects?: string; dependsOn?: readonly string[]; tools?: readonly string[] } = {}
+      if (args.scope !== undefined) fields.scope = required(args, 'scope')
+      if (args.expects !== undefined) fields.expects = required(args, 'expects')
+      if (args.dependsOn !== undefined) fields.dependsOn = list(args, 'dependsOn')
+      if (args.tools !== undefined) fields.tools = list(args, 'tools')
+      if (Object.keys(fields).length === 0) throw new Error('edit 至少给出 scope/expects/dependsOn/tools 之一')
+      return { action: 'graph.edit', operationId, nodeId: required(args, 'nodeId'), ...fields }
+    }
+    case 'pass': return { action: 'graph.pass', operationId, nodeId: required(args, 'nodeId') }
+    case 'reopen': return { action: 'graph.reopen', operationId, nodeId: required(args, 'nodeId') }
+    case 'read': return { action: 'graph.read' }
+    default: throw new Error('op 须是 create/edit/pass/reopen/read')
   }
 }
 

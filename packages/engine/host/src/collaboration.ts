@@ -33,6 +33,8 @@ export function createManagedCollaboration(host: CollaborationHost) {
   const finishing = new Set<string>()
   const actions = createCollaborationActions({
     records, now: host.now,
+    workGraph: host.store.workGraph,
+    onGraphChanged: collaborationId => { void instantiateReady(collaborationId) },
     escapeAttention: (sessionId, item) => {
       host.store.attention.put({ id: item.id, session: sessionId, kind: item.kind, fact: item.fact, at: host.now(), unread: true, delivered: false, ...(item.detail === undefined ? {} : { detail: item.detail }) })
       host.notify?.(sessionId, item.fact)
@@ -79,6 +81,93 @@ export function createManagedCollaboration(host: CollaborationHost) {
   /** 交付了结（认收/放弃/自动认收）后撤下逃逸口提醒（P27 读面与账本对齐）。 */
   function markDeliverAttention(delegationId: import('@magic/contracts').DelegationId): void {
     host.store.attention.markRead([`collab-deliver:${delegationId}`])
+  }
+
+  // ── 工作图自动实例化（阶段一b · T2）──
+  // 下游就绪 → 机制按节点规格创建 worker 并直投上游交付包——不经协调者二次分派，
+  // 不消耗协调者轮次。开工确认闸（A7）：图建立之后 origin 会话还没有真实用户回话
+  // → 不实例化任何 worker（唯一实例化闸；用户回话即核对记录，无审批状态机）。
+  const instantiating = new Set<string>()
+  const instantiateBlocked = new Map<string, string>()
+  async function instantiateReady(collaborationId: import('@magic/contracts').CollaborationId): Promise<void> {
+    const work = records.getCollaboration(collaborationId)
+    if (work === undefined || work.state !== 'open' || closing) return
+    const ready = host.store.workGraph.readyNodes(collaborationId)
+    if (ready.length === 0) return
+    // 开工确认闸＝派生事实：origin 会话在最近一次图编辑之后存在真实用户条目。
+    const graphAt = host.store.workGraph.latestGraphAt(collaborationId) ?? 0
+    let confirmed = false
+    for await (const entry of host.store.readEntries(work.originSessionId)) {
+      const notice = (entry.payload as { notice?: boolean } | undefined)?.notice === true
+      if (entry.kind === 'user' && !notice && entry.at > graphAt) { confirmed = true; break }
+    }
+    if (!confirmed) return
+    for (const node of ready) {
+      if (instantiating.has(node.nodeId)) continue
+      instantiating.add(node.nodeId)
+      try {
+        await instantiateNode(work, node)
+        instantiateBlocked.delete(node.nodeId)
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        if (instantiateBlocked.get(node.nodeId) !== reason) {
+          instantiateBlocked.set(node.nodeId, reason)
+          const fact = `节点 ${node.nodeId} 实例化受阻：${reason}（节点保持 working；图事实变化或再次输入后自动重试）`
+          host.store.attention.put({ id: `graph-instantiate:${node.nodeId}`, session: work.originSessionId, kind: 'needs-you', fact, at: host.now(), unread: true, delivered: false })
+          host.notify?.(work.originSessionId, fact)
+        }
+      } finally { instantiating.delete(node.nodeId) }
+    }
+    changed()
+  }
+  /** 按节点规格创建 worker：开轮材料＝图位＋scope＋expects＋直接上游交付＋原交代引用。 */
+  async function instantiateNode(work: import('@magic/contracts').Collaboration, node: import('@magic/contracts').WorkNode): Promise<void> {
+    if (node.expects.trim() === '') throw new Error('节点缺少验收标准（expects）——无派发门票，不实例化')
+    const upstream: string[] = []
+    for (const dep of node.dependsOn) {
+      const depNode = host.store.workGraph.getNode(dep)
+      const pack = depNode?.assignee?.delegationId === undefined ? undefined : deliveryPackOf(dep, depNode)
+      upstream.push(pack === undefined
+        ? `【上游 ${dep}】已通过（pass）`
+        : `【上游 ${dep} 交付】结论：${pack.conclusion}\n产物：${pack.artifacts.join('、') || '无'}${pack.unresolved === undefined || pack.unresolved.length === 0 ? '' : `\n未决：${pack.unresolved.join('、')}`}`)
+    }
+    const body: import('@magic/contracts').MessagePart[] = [
+      { kind: 'text', text: [
+        `【工作图节点 ${node.nodeId}】`,
+        `职责（scope）：${node.scope}`,
+        `验收标准（expects）：${node.expects}`,
+        `上游：${node.dependsOn.length === 0 ? '无——起始节点' : node.dependsOn.join('、')}`,
+        ...(upstream.length === 0 ? [] : ['', ...upstream]),
+        '',
+        '完成份内工作后用 deliver 交付（结论＋产物引用＋已核验项＋未决项）；受阻或需要改图时用 agent_message 向协调者上抛。',
+      ].join('\n') },
+      { kind: 'entry', ref: work.origin, label: '原交代' },
+    ]
+    const model = await resolveManagedModel({ magic: host.magic, environment: host.environment(work.originSessionId), defaults: work.defaultModel })
+    const spawned = records.spawn(work.coordinatorId, {
+      operationId: `graph:${node.nodeId}:${node.at}`, at: host.now(),
+      sessionId: crypto.randomUUID() as import('@magic/contracts').SessionId,
+      name: `worker:${node.nodeId}`, role: '', responsibility: node.scope, scope: node.scope,
+      body, model, source: work.origin, authorization: [work.origin],
+    })
+    host.store.workGraph.bindNode(node.nodeId, spawned.agent.agentId, spawned.delegation.delegationId)
+    await host.start(spawned.agent)
+    wake(spawned.agent.agentId)
+  }
+  /** 上游交付包——绑定委派的交付消息正文（deliver 动作落的结构化 JSON）。 */
+  function deliveryPackOf(dep: string, depNode: import('@magic/contracts').WorkNode): import('@magic/contracts').DeliveryPack | undefined {
+    const delegationId = depNode.assignee?.delegationId
+    if (delegationId === undefined) return undefined
+    const message = records.readMessage(depNode.assignee!.agentId, Number(delegationId))
+    if (message === undefined) return undefined
+    for (const part of message.body) {
+      if (part.kind !== 'text') continue
+      try {
+        const raw = JSON.parse(part.text) as { conclusion?: string; artifacts?: string[]; unresolved?: string[] }
+        return { nodeId: dep, conclusion: raw.conclusion ?? '', artifacts: raw.artifacts ?? [], ...(raw.unresolved === undefined ? {} : { unresolved: raw.unresolved }) }
+      } catch { /* 非结构化交付正文——按无包处理 */ }
+    }
+    return undefined
   }
   async function completeConsultation(session: string, reason?: string, turn?: number): Promise<void> {
     const agent = records.agentForSession(session)
@@ -223,6 +312,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
         }
       }), delegations,
       constraints: records.listConstraints(id).filter(c => c.active).map(c => ({ messageId: c.messageId, states: records.constraintStatus(c.messageId) })),
+      workGraph: host.store.workGraph.listNodes(id),
       ...(messages.length === 0 ? {} : { messages }),
       ...(note === undefined ? {} : { note }),
       ...(requestId === undefined ? {} : { requestId }),
@@ -291,6 +381,9 @@ export function createManagedCollaboration(host: CollaborationHost) {
           clearCollabFail(receiver)
           await host.start(receiver)
           host.input(receiver.sessionId, command.input, shared)
+          // 用户回话即核对记录（开工确认闸的开启点）：真实输入落在图上之后 → 闸开 →
+          // 机制按就绪节点自动实例化（不经协调者轮次）。
+          if (command.input.notice !== true) void instantiateReady(collaboration.collaborationId)
           break
         }
         case 'collaboration.stop': {
@@ -311,8 +404,13 @@ export function createManagedCollaboration(host: CollaborationHost) {
           // coordinator 才是收/放的主体；closing/stopped 下仍可用（收敛动作）。
           const d = records.getDelegation(command.delegation)
           if (d?.collaborationId !== collaboration.collaborationId || d.delegatorId !== collaboration.coordinatorId) throw new Error('委派不属于当前工作')
-          if (command.type === 'collaboration.receive') records.receiveDelivery(collaboration.coordinatorId, command.delegation, host.now(), 'manual')
-          else records.abandonDelivery(collaboration.coordinatorId, command.delegation, host.now())
+          if (command.type === 'collaboration.receive') {
+            records.receiveDelivery(collaboration.coordinatorId, command.delegation, host.now(), 'manual')
+            // 联动 pass 翻转（认收事件是事实来源）：绑定此委派的节点 → pass → 就绪计算 → 自动实例化下游。
+            const node = host.store.workGraph.nodeByDelegation(String(command.delegation))
+            if (node !== undefined && node.state !== 'pass') host.store.workGraph.flipPass(node.nodeId)
+            void instantiateReady(collaboration.collaborationId)
+          } else records.abandonDelivery(collaboration.coordinatorId, command.delegation, host.now())
           markDeliverAttention(command.delegation)
           awaitRequestId = command.requestId
           break

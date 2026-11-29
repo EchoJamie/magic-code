@@ -1090,6 +1090,17 @@ export function reduce(
       return appendReceipt(goalView, `（/goal：${causeText}——${gv.reason}）`)
     }
 
+    case 'deliver.verified': {
+      // 交付核验轻档（T4）：客观差距清单的一行回执——不翻状态，证据供验收。
+      const v = event.data.verification
+      const parts = [
+        v.satisfied.length > 0 ? `满足 ${v.satisfied.length}` : '',
+        v.missing.length > 0 ? `缺项 ${v.missing.length}` : '',
+        v.uncertain.length > 0 ? `存疑 ${v.uncertain.length}` : '',
+      ].filter(Boolean)
+      return appendReceipt(view, `（交付核验 · ${v.nodeId}：${parts.join(' · ') || '无差异'}）`)
+    }
+
     default:
       return assertNever(event)
   }

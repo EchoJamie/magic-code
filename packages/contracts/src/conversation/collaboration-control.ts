@@ -49,6 +49,17 @@ type CollaborationOperation =
    * dequeue 只由执行者在准入通过后请求；回执按 operationId 走 collaboration.reply。
    */
   | { readonly action: 'dequeue'; readonly operationId: OperationId; readonly refs: readonly string[]; readonly at: Timestamp }
+  // —— 工作图（阶段一b · 图编辑权归协调者唯一）——
+  /** 立骨架：批量建节点（scope/expects/dependsOn/实例化规格）。仅协调者。 */
+  | { readonly action: 'graph.create'; readonly operationId: OperationId; readonly nodes: readonly { readonly nodeId: string; readonly scope: string; readonly expects: string; readonly dependsOn: readonly string[]; readonly tools: readonly string[] }[] }
+  /** 编辑节点：改 scope/expects/dependsOn/规格（working 节点 status 外的一切；未到达节点可编辑）。仅协调者。 */
+  | { readonly action: 'graph.edit'; readonly operationId: OperationId; readonly nodeId: string; readonly scope?: string; readonly expects?: string; readonly dependsOn?: readonly string[]; readonly tools?: readonly string[] }
+  /** pass 翻转（验收记录形式；联动认收：绑定委派 delivered 未收 → 自动认收）。仅协调者。 */
+  | { readonly action: 'graph.pass'; readonly operationId: OperationId; readonly nodeId: string }
+  /** 重开 pass 节点（显式例外动作；不级联下游）。仅协调者。 */
+  | { readonly action: 'graph.reopen'; readonly operationId: OperationId; readonly nodeId: string }
+  /** 读工作图（全部成员可读——图位注入 context 的材料）。 */
+  | { readonly action: 'graph.read' }
 
 export type CollaborationReply = { readonly ok: true; readonly value: unknown; readonly knowledge?: readonly import('./knowledge.ts').KnowledgeReference[] } | { readonly ok: false; readonly reason: string }
 export type CollaborationClient = { request(input: CollaborationRequest): Promise<CollaborationReply> }
@@ -72,6 +83,8 @@ export type CollaborationView = {
   readonly members: readonly CollaborationMemberView[]
   readonly delegations: readonly Delegation[]
   readonly constraints: readonly { readonly messageId: MessageId; readonly states: readonly { readonly agentId: AgentId; readonly state: 'pending' | 'consumed' | 'included' }[] }[]
+  /** 工作图节点事实（阶段一b）——两区视图的图区数据源；纯事实，显示态由客户端派生。 */
+  readonly workGraph?: readonly import('./work-node.ts').WorkNode[]
   readonly selectedMember?: AgentId
   readonly entries?: readonly Entry[]
   readonly messages?: readonly AgentMessage[]

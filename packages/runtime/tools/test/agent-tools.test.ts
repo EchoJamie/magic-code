@@ -26,7 +26,7 @@ test('agent 工具省略 operationId 时自动生成并填入请求，显式传�
   const context = { sandbox: makeFauxSandbox(), signal: undefined, onOutput: undefined, entry: { sessionId: 's1', entryId: 42 } }
 
   await byName('consult_arcane').run(byName('consult_arcane').prepare({ question: '查一下' }), context)
-  await byName('agent_spawn').run(byName('agent_spawn').prepare({
+  await byName('create_agent').run(byName('create_agent').prepare({
     name: 'worker-1', responsibility: '写测试', scope: 'test/', body: [{ kind: 'text', text: '去写' }],
   }), context)
   await byName('agent_message').run(byName('agent_message').prepare({

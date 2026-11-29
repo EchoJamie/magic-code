@@ -27,6 +27,8 @@
 export { blocksClose } from './collaboration.ts'
 export { createRecordsStore, prepareRecordsDir, readSessionSummary, DATABASE_FILE } from './store.ts'
 export type { RecordsStore, RecordsStoreOptions } from './store.ts'
+export { createWorkGraphRecords } from './work-graph.ts'
+export type { WorkGraphRecords } from './work-graph.ts'
 export type { AttentionStore } from './attention.ts'
 export { createRunRecords } from './runs.ts'
 export type { RunRecord, RunRecords, RunJournalEntry, RunState } from './runs.ts'
