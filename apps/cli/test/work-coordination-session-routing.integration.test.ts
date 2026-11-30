@@ -4,7 +4,7 @@ import { collaborationRuntime, requestText, spawnMember } from './run-work-coord
 test('读取旧协作与clear并发：迟到快照不能把新工作接回旧协作', async () => {
   const f = await collaborationRuntime('clear-query-race', call => {
     if (call.model === 'entry-model') return call.index === 0 ? spawnMember : { text: '本轮交代已处理' }
-    if (call.index === 0) return { tool: 'agent_message', args: { action: 'respond', operationId: 'accept',
+    if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'accept',
       delegation: f.delegation()!.delegationId, response: 'accept' } }
     return { text: '成员独立推进' }
   })

@@ -32,6 +32,7 @@ import { createPermissionGate } from '@magic/tools'
 import type { RecordsStore } from '@magic/data'
 import type { ToolDefinition } from '@magic/tools'
 import {
+  AGENT_TOOL_NAMES,
   createToolRuntime,
   defineAgentTools,
   defineBackgroundTools,
@@ -119,6 +120,7 @@ export function createAgentSession(input: {
     create: (selection: AgentModelConfig | undefined, stamper: EventStamper) => ModelRegistry | undefined
     cantrip: (stamper: EventStamper) => ReturnType<typeof bindModelChoice>
     canDistill: () => boolean
+    canConsult?: () => boolean
     connections: () => number
     /** 网页服务读数（U94）——每次工具调用现取；未配置 / 缺凭据给一句可处置的话。 */
     webSource: () => WebServiceRef
@@ -188,6 +190,10 @@ export function createAgentSession(input: {
   })
   const planTools = definePlanTools(sourceReader).filter(tool => !consulting || tool.spec.name !== 'plan_update')
   const knowledge = recordsStore.knowledge
+  let knowledgeActive = false
+  const hasKnowledge = (): boolean => knowledgeActive || (knowledgeActive =
+    knowledge.search({ limit: 1 }).items.length > 0
+    || records.inputs.list().some(row => row.input.refs?.some(ref => ref.kind === 'memory')))
   const knowledgeMaterial = (source: import('@magic/contracts').MemorySource & { readonly limit?: number }, evidence?: readonly import('@magic/contracts').MemorySource[]) => {
     const references = records.inputs.list().filter(row => row.state === 'consumed' || row.state === 'included')
       .flatMap(row => row.input.refs?.filter((ref): ref is Extract<import('@magic/contracts').InputRef, { kind: 'session' }> => ref.kind === 'session') ?? [])
@@ -302,10 +308,15 @@ export function createAgentSession(input: {
       }
       return projected
     },
+  }, {
+    graphReadOnly: initialProfile.kind === 'dag-worker',
+    ...(model.canConsult === undefined
+      ? {}
+      : { consultUnavailable: () => model.canConsult!() ? undefined : 'Arcane 尚未配置——去 /model → 模型档位设置' }),
   })
 
   const isKnowledgeTool = (name: string) => (KNOWLEDGE_TOOL_NAMES as readonly string[]).includes(name)
-  const isAgentTool = (name: string) => (name.startsWith('agent_') || name === 'create_agent' || name === 'work_graph')
+  const isAgentTool = (name: string) => (AGENT_TOOL_NAMES as readonly string[]).includes(name)
     && agentTools.some(tool => tool.spec.name === name)
   const businessToolVisible = (name: string): boolean => profileOf().toolVisible(name, {
     isAgentTool: isAgentTool(name),
@@ -315,7 +326,7 @@ export function createAgentSession(input: {
   const sourceTool = defineSourceTool(source => {
     const references = records.inputs.list().filter(row => row.state === 'consumed' || row.state === 'included').flatMap(row => row.input.refs?.filter((ref): ref is Extract<import('@magic/contracts').InputRef, { kind: 'session' }> => ref.kind === 'session') ?? [])
     return createMaterialReader({ records, session, references })(source)
-  })
+  }, { defaultSession: session })
   const toolVisible = (name: string) => noteToolNames.includes(name) || businessToolVisible(name)
   const businessAllowed = (call: import('@magic/contracts').ToolCall) => ownNoteCall(call) || businessToolVisible(call.name)
   const skillTool = defineSkillTool(skills)
@@ -337,9 +348,12 @@ export function createAgentSession(input: {
     stamper,
     // 大块转存经记录域公开面（blob 写权唯一归它）
     blobs: records.blobs,
-    tools: () => consulting ? [sourceTool, ...knowledgeTools, ...planTools, webFetchTool]
-      // 咨询只保留 Fetch——新增 Search 不自动扩大咨询的授权面；DAG worker 不注册 background 工具（D8）
-      : [skillTool, sourceTool, ...knowledgeTools, ...planTools, webFetchTool, webSearchTool, ...mcpTools(), ...agentTools, ...(initialProfile.enableBackground ? defineBackgroundTools() : [])],
+    tools: () => {
+      const visibleKnowledge = hasKnowledge() ? knowledgeTools : []
+      return consulting ? [sourceTool, ...visibleKnowledge, ...planTools, webFetchTool]
+        // 咨询只保留 Fetch——新增 Search 不自动扩大咨询的授权面；DAG worker 不注册 background 工具（D8）
+        : [skillTool, sourceTool, ...visibleKnowledge, ...planTools, webFetchTool, webSearchTool, ...mcpTools(), ...agentTools, ...(initialProfile.enableBackground ? defineBackgroundTools() : [])]
+    },
 
     trashAvailable: commandOnPath('trash', network.env),
 
@@ -348,10 +362,14 @@ export function createAgentSession(input: {
   })
   const validateRoleTools = (): void => {
     const known = new Set(rawTools.definitions().map(tool => tool.name))
-    // 网页工具按配置可能暂时 `unavailable`（未配置 / 缺凭据）——角色里点名它们
-    // 不该把整条会话变成「未知工具」错误：它们仍在注册表里，只是此刻不送模型。
+    // 网页工具 / Arcane 咨询 / 知识库 / 后台工具按配置、数据存量或 Profile 可能未注册——角色里点名它们
+    // 不该把整条会话变成「未知工具」错误：它们是已知内置名，只是对当前 Profile/时刻不暴露。
     known.add('web_fetch')
     known.add('web_search')
+    known.add('consult_arcane')
+    known.add('background_stop')
+    known.add('background_wait')
+    for (const name of KNOWLEDGE_TOOL_NAMES) known.add(name)
     for (const name of currentRole()?.tools ?? []) {
       if (!known.has(name)) throw new Error(`角色引用未知或不可用工具「${name}」`)
     }
@@ -444,7 +462,7 @@ export function createAgentSession(input: {
     onInput: () => background?.cancelWait(),
     collaboration: coordination?.boundary,
     purpose: identity?.purpose,
-    consultationAvailable: agentTools.length > 0 && toolVisible('consult_arcane'),
+    consultationAvailable: agentTools.some(tool => tool.spec.name === 'consult_arcane' && tool.unavailable === undefined) && toolVisible('consult_arcane'),
     session,
     notes,
     continuationGateway: { stream: (request, options) => (opened.models ?? fixed).stream(request, options) },

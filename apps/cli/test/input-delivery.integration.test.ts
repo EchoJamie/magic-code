@@ -7,7 +7,7 @@ test('下一件等待真实委派结束，保留当前消费意图，结束事�
     if (call.model === 'entry-model') return call.index === 0 ? spawnMember : {text:'入口当前回合已完成'}
     if (call.index === 0) {
       await memberReply.promise
-      return {tool:'agent_message',args:{action:'respond',operationId:'reject-remaining',delegation:f.delegation()!.delegationId,response:'reject',reason:'受控结束前项委派'}}
+      return {tool:'respond_task',args:{operationId:'reject-remaining',delegation:f.delegation()!.delegationId,response:'reject',reason:'受控结束前项委派'}}
     }
     return {text:'成员委派已结束'}
   })

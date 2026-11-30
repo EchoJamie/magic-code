@@ -194,6 +194,14 @@ test('节点读写路径持久化与即时预检（create / edit / read / valida
     expect(valRes.ok).toBe(true)
     expect((valRes as { ok: true; value: { validation: { ok: boolean } } }).value.validation.ok).toBe(false)
 
+    // agent_list 携带轻量工作图节点索引（无会话正文）
+    const listRes = await actions.request(actor.agentId, { action: 'list' })
+    expect(listRes.ok).toBe(true)
+    expect((listRes as { ok: true; value: { nodes: { nodeId: string; state: string; dependsOn: string[]; hasPendingDelivery: boolean }[] } }).value.nodes).toEqual([
+      { nodeId: 'n1', state: 'working', dependsOn: [], hasPendingDelivery: false },
+      { nodeId: 'n2', state: 'working', dependsOn: [], hasPendingDelivery: false },
+    ])
+
     // edit 补充 dependsOn 后立即消除并行冲突且持久化 readPaths/writePaths
     const edited = await actions.request(actor.agentId, {
       action: 'graph.edit', operationId: 'g-rw-edit', nodeId: 'n2', dependsOn: ['n1'],

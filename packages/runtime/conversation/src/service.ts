@@ -625,6 +625,8 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
               if (entry.id <= floorId) return false
               if (entry.kind !== 'tool-call') continue
               const payload = entry.payload as { name?: string; args?: { action?: string; response?: string } } | undefined
+              if (payload?.name === 'deliver_work' || payload?.name === 'send_message') return true
+              if (payload?.name === 'respond_task' && payload.args?.response !== 'accept') return true
               if (payload?.name !== 'agent_message') continue
               const action = payload.args?.action
               if (action === 'deliver' || action === 'send' || (action === 'respond' && payload.args?.response !== 'accept')) {
@@ -637,7 +639,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         }
 
         // **worker 停轮轻协议**（T4 · A10）：**绑定工作图的成员**（非协调者）停轮时，
-        // 本轮既未交付（agent_message deliver）也未上抛求助（agent_message send / clarify / reject）→
+        // 本轮既未交付（deliver_work）也未上抛求助（send_message / respond_task clarify|reject）→
         // 机械轻提示续跑（判据是账本工具事实，不是模型自评）。未绑图的协作成员与普通
         // 会话不适用（各自原有收轮语义不变）；与 /goal 判决相互独立。
         if (pending.length === 0) {
@@ -650,7 +652,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
             const settledByState = delegations.length > 0
               && delegations.every(one => ['delivered', 'received', 'rejected', 'cancelled'].includes(one.state))
             if (!settledByState && !hasAgentMessageExitSince(beforeTurnEntryId)) {
-              pending.unshift({ input: { text: '（工作图纪律：本轮既未交付也未上抛——份内工作完成就 deliver；受阻或需要改图就用 agent_message 说明卡在哪。不要空转。）', notice: true as const }, shared: false })
+              pending.unshift({ input: { text: '（工作图纪律：本轮既未交付也未上抛——份内工作完成就用 deliver_work 交付；受阻或需要改图就用 send_message 说明卡在哪。不要空转。）', notice: true as const }, shared: false })
               continue
             }
           }

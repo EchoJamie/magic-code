@@ -36,7 +36,7 @@ test('同批立即受理与独立写入、定向种子、自行取证、幂等�
     expect(requestText(first)).not.toContain('关键证据-实际读取-8391')
     expect(requestText(first)).toContain('相关约束：保持只读')
     expect(requestText(first)).not.toContain('维护计划笔记')
-    expect((first.body.tools as { function: { name: string } }[]).map(one => one.function.name).sort()).toEqual([...CONSULTATION_TOOL_NAMES, 'write', 'edit', 'source_read', 'knowledge_search', 'knowledge_read', 'knowledge_source'].sort())
+    expect((first.body.tools as { function: { name: string } }[]).map(one => one.function.name).sort()).toEqual([...CONSULTATION_TOOL_NAMES, 'write', 'edit', 'source_read'].sort())
     expect(f.members()).toHaveLength(2)
     advisor.release()
     await f.wait('结果带入主模型与顾问进程退出', () => f.requests().length >= 4 && f.member()!.reachability === 'historical' && !f.manager.executors().some(one => one.session === f.member()!.sessionId))

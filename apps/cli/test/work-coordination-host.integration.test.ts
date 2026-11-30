@@ -24,7 +24,7 @@ test('真实宿主退出再开：target 接回原工作，只读不执行；明�
     }
     if (call.model === 'member-model') {
       // accept 直接返回：工具结果即成员对委派的响应终态（挂住 = accept 不生效，见 2026-11-24 行为）
-      if (call.index === 0) return { tool: 'agent_message', args: { action: 'respond', operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
+      if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
       await lateMember.promise
       return { text: 'OLD_HTTP：停止之后才返回，不能重新推进。' }
     }

@@ -3,7 +3,21 @@ import { receivedKeysOf } from './args.ts'
 import { defineTool, type ToolDefinition, type ToolRunContext } from './registry.ts'
 import { agentFailedOutput } from './messages.ts'
 
-export const AGENT_TOOL_NAMES = ['agent_list', 'agent_output', 'create_agent', 'agent_message', 'agent_control', 'consult_arcane', 'work_graph'] as const
+export const AGENT_TOOL_NAMES = [
+  'agent_list',
+  'agent_output',
+  'create_agent',
+  'send_message',
+  'deliver_work',
+  'respond_task',
+  'stop_agent',
+  'consult_arcane',
+  'work_graph',
+] as const
+export type AgentToolsOptions = {
+  readonly graphReadOnly?: boolean
+  readonly consultUnavailable?: () => string | undefined
+}
 const text = { type: 'string', minLength: 1 } as const
 const operationIdSchema = { ...text, description: '可选幂等键；省略时自动生成，仅重试同一笔结果不明的调用时传入上次的 operationId' } as const
 const strings = { type: 'array', items: text } as const
@@ -17,15 +31,44 @@ const modelSchema = { type: 'object', properties: { choice: { enum: ['cantrip', 
 }, additionalProperties: false } as const
 
 /** 工具只呈现模型入口；sender、工作区、授权与当前委派由宿主绑定。 */
-export function defineAgentTools(client: CollaborationClient): readonly ToolDefinition[] {
+export function defineAgentTools(client: CollaborationClient, options?: AgentToolsOptions): readonly ToolDefinition[] {
+  const consultTool = tool('consult_arcane', '就具体问题请 Arcane 在后台只读查证并给建议。仅提交相关材料或原始引用；立即返回受理标识，可继续独立步骤；顾问的交付会作为消息送达并自动唤醒你，无需等待工具。撤回复用 stop_agent。重试可传原 operationId。',
+    { operationId: operationIdSchema, question: text, body: bodySchema, reasoning: modelSchema.properties.reasoning }, ['question'], args => ({
+      action: 'consult', operationId: optional(args, 'operationId') ?? '', question: required(args, 'question'),
+      ...(args.body === undefined ? {} : { body: body(args.body) }),
+      ...(args.reasoning === undefined ? {} : { reasoning: reasoning(args.reasoning) }),
+    }))
+  const consultWithAvailability: ToolDefinition = options?.consultUnavailable === undefined
+    ? consultTool
+    : {
+        ...consultTool,
+        get unavailable() {
+          return options.consultUnavailable!()
+        },
+      }
+
+  const graphTool = options?.graphReadOnly === true
+    ? tool('work_graph', '只读查看当前工作图结构、各节点状态与预检结果。',
+        { op: { enum: ['read'], description: '只读查图（可省略）' } }, [], args => {
+          if (args.op !== undefined && args.op !== 'read') throw new Error('worker 仅可只读查看工作图（op 只能为 read 或省略）')
+          return { action: 'graph.read' }
+        })
+    : tool('work_graph', '工作图编辑（仅协调者）：立骨架（批量建节点，含验收标准 expects、上游依赖 dependsOn、声明读写范围 readPaths/writePaths 与可选验证命令 verify）、编辑节点、pass 翻转（验收）、重开、清空（仅未授权画图阶段可用）、读图。节点两态 working/pass；pass 冻结（重开是显式动作，不级联下游）。读图（read）与建/改回执均自带 validation 预检结果，并行节点存在写-写或读-写重叠时请补 dependsOn 或拆清路径。下游就绪后机制按节点规格自动实例化 worker，不需要你再用 create_agent 分派——你只画图、验收（pass）。节点 tools 省略时继承常规 worker 工具集（自动屏蔽 background 类与造/控权工具）。',
+        { op: { enum: ['create', 'edit', 'pass', 'reopen', 'clear', 'read'] },
+          operationId: operationIdSchema,
+          nodes: { type: 'array', items: { type: 'object', properties: {
+            nodeId: text, scope: text, expects: { ...text, description: '验收标准——派发门票：无它不实例化' }, dependsOn: strings,
+            tools: { ...strings, description: '节点级工具清单' },
+            verify: { ...strings, description: '可选机械验证命令清单（deliver 后由宿主自动执行并喂给独立核验器）' },
+            readPaths: { ...strings, description: '可选声明读取路径清单（用于并行读-写冲突检测与开轮提示）' },
+            writePaths: { ...strings, description: '可选声明写入路径清单（用于并行写-写/读-写冲突检测与开轮提示）' } },
+            required: ['nodeId', 'scope', 'expects'], additionalProperties: false } },
+          nodeId: text, scope: text, expects: text, dependsOn: strings, tools: strings, verify: strings, readPaths: strings, writePaths: strings },
+        ['op'], args => graphRequest(args))
+
   return [
-    tool('consult_arcane', '就具体问题请 Arcane 在后台只读查证并给建议。仅提交相关材料或原始引用；立即返回受理标识，可继续独立步骤；顾问的交付会作为消息送达并自动唤醒你，无需等待工具。撤回复用 agent_control。重试可传原 operationId。',
-      { operationId: operationIdSchema, question: text, body: bodySchema, reasoning: modelSchema.properties.reasoning }, ['question'], args => ({
-        action: 'consult', operationId: optional(args, 'operationId') ?? '', question: required(args, 'question'),
-        ...(args.body === undefined ? {} : { body: body(args.body) }),
-        ...(args.reasoning === undefined ? {} : { reasoning: reasoning(args.reasoning) }),
-      })),
-    tool('agent_list', '查看本次协作的成员名册、角色与委派状态；不创建成员、不读取会话正文。', {}, [], () => ({ action: 'list' })),
+    consultWithAvailability,
+    tool('agent_list', '查看本次协作的成员名册、角色、委派与工作图节点轻量状态索引；不创建成员、不读取会话正文。', {}, [], () => ({ action: 'list' })),
     tool('agent_output', '按需单点读取指定成员的最近输出（裁剪思考与工具执行过程，不广播、不启动成员）。已 pass/退役成员的结论已在交付与验收记录中，无需重复读取。',
       { member: text, mode: { enum: ['lastRun', 'recent'] }, limit: { type: 'integer', minimum: 1, maximum: 20 } },
       ['member'], args => ({
@@ -47,30 +90,53 @@ export function defineAgentTools(client: CollaborationClient): readonly ToolDefi
             ...(model.reasoning === undefined ? {} : { reasoning: reasoning(model.reasoning) }) } }),
         } as CollaborationRequest
       }),
-    tool('agent_message', '同工作成员的通信：已有discussionRoot可省recipients，默认送该讨论参与者；新问题明确点名，不广播全体。询问/告知不抢占工作；委派需明确接受；结果包含结论、产物、验证及未解决项。已接收不等于已纳入请求或接受。',
-      { action: { enum: ['send', 'delegate', 'respond', 'deliver', 'receive', 'read'] }, operationId: operationIdSchema, recipients: strings, recipient: text,
-        purpose: { enum: ['inform', 'question', 'reply', 'decision'] }, body: bodySchema,
-        replyTo: { type: 'integer' }, discussionRoot: { type: 'integer' }, startDiscussion: { type: 'boolean' }, scope: text,
-        delegation: { type: 'integer' }, response: { enum: ['accept', 'reject', 'clarify'] }, reason: text,
-        conclusion: text, artifacts: strings, verified: strings, unresolved: strings, message: { type: 'integer' }, discussion: { type: 'boolean' } },
-      ['action'], args => messageRequest(args)),
-    tool('agent_control', '撤回指定委派及其继续分发，或由协调者整体停止/收尾。收尾须核验结果，回复结束不代表已交付。',
-      { action: { enum: ['stop', 'close'] }, delegation: { type: 'integer' }, reason: text }, ['action'], args => {
-        if (args.action === 'close') return { action: 'close' }
-        if (args.action !== 'stop') throw new Error('action 须是 stop 或 close')
+    tool('send_message', '向同工作成员发消息或发起讨论（纯通信，不触发交付或验收）：已有 discussionRoot 可省 recipients，默认送该讨论参与者；新问题明确点名，不广播全体。',
+      { operationId: operationIdSchema, recipients: strings, purpose: { enum: ['inform', 'question', 'reply', 'decision'] }, body: bodySchema,
+        replyTo: { type: 'integer' }, discussionRoot: { type: 'integer' }, startDiscussion: { type: 'boolean' } },
+      ['purpose', 'body'], args => {
+        const purpose = args.purpose
+        if (purpose !== 'inform' && purpose !== 'question' && purpose !== 'reply' && purpose !== 'decision') throw new Error('通信 purpose 无效')
+        return { action: 'send', operationId: optional(args, 'operationId') ?? '', recipients: args.recipients === undefined && args.discussionRoot !== undefined ? [] : list(args, 'recipients'), purpose, body: body(args.body),
+          ...(args.replyTo === undefined ? {} : { replyTo: number(args, 'replyTo') }),
+          ...(args.discussionRoot === undefined ? {} : { discussionRoot: number(args, 'discussionRoot') }),
+          ...(args.startDiscussion === true ? { startDiscussion: true } : {}),
+        }
+      }),
+    tool('deliver_work', '正式提交当前委派/节点的最终交付结果（含结论、产物引用、已核验项与未决项），触发独立核验并唤醒协调者验收。',
+      { operationId: operationIdSchema, delegation: { type: 'integer' }, conclusion: text, artifacts: strings, verified: strings, unresolved: strings },
+      ['delegation', 'conclusion', 'artifacts', 'verified', 'unresolved'], args => ({
+        action: 'deliver',
+        operationId: optional(args, 'operationId') ?? '',
+        delegation: number(args, 'delegation'),
+        conclusion: required(args, 'conclusion'),
+        artifacts: list(args, 'artifacts'),
+        verified: list(args, 'verified'),
+        unresolved: list(args, 'unresolved'),
+      })),
+    tool('respond_task', '回应分派给自己的任务（accept 接受 / reject 拒绝 / clarify 澄清）。',
+      { operationId: operationIdSchema, delegation: { type: 'integer' }, response: { enum: ['accept', 'reject', 'clarify'] }, reason: text },
+      ['delegation', 'response'], args => {
+        const response = args.response
+        if (response !== 'accept' && response !== 'reject' && response !== 'clarify') throw new Error('response 须是 accept/reject/clarify')
+        return {
+          action: 'respond',
+          operationId: optional(args, 'operationId') ?? '',
+          delegation: number(args, 'delegation'),
+          response,
+          ...(optional(args, 'reason') === undefined ? {} : { reason: optional(args, 'reason')! }),
+        }
+      }),
+    tool('stop_agent', '停止或撤回正在执行的指定委派、子智能体或咨询（consult_arcane）；省略 delegation 时由协调者整体停止全部执行中成员。仅非 DAG 单件委托全部完成后可传 mode="close" 结束协作。',
+      { delegation: { type: 'integer', description: '可选：要停止的委派或咨询编号；省略时整体停止' },
+        reason: { ...text, description: '停止原因（mode="stop" 时必填）' },
+        mode: { enum: ['stop', 'close'], description: '默认 stop；仅非 DAG 单件委托全部完成后用 close 触发收尾' } },
+      [], args => {
+        const mode = args.mode ?? 'stop'
+        if (mode === 'close') return { action: 'close' }
+        if (mode !== 'stop') throw new Error('mode 须是 stop 或 close')
         return { action: 'stop', reason: required(args, 'reason'), ...(args.delegation === undefined ? {} : { delegation: number(args, 'delegation') }) }
       }),
-    tool('work_graph', '工作图编辑（仅协调者）：立骨架（批量建节点，含验收标准 expects、上游依赖 dependsOn、声明读写范围 readPaths/writePaths 与可选验证命令 verify）、编辑节点、pass 翻转（验收）、重开、清空（仅未授权画图阶段可用）、读图、预检（validate）。节点两态 working/pass；pass 冻结（重开是显式动作，不级联下游）。建/改回执自带 validation 预检结果，并行节点存在写-写或读-写重叠时请补 dependsOn 或拆清路径。下游就绪后机制按节点规格自动实例化 worker，不需要你再用 create_agent 分派——你只画图、验收（pass）。节点 tools 省略时继承常规 worker 工具集（自动屏蔽 background 类与造/控权工具）。',
-      { op: { enum: ['create', 'edit', 'pass', 'reopen', 'clear', 'read', 'validate'] },
-        nodes: { type: 'array', items: { type: 'object', properties: {
-          nodeId: text, scope: text, expects: { ...text, description: '验收标准——派发门票：无它不实例化' }, dependsOn: strings,
-          tools: { ...strings, description: '节点级工具清单' },
-          verify: { ...strings, description: '可选机械验证命令清单（deliver 后由宿主自动执行并喂给独立核验器）' },
-          readPaths: { ...strings, description: '可选声明读取路径清单（用于并行读-写冲突检测与开轮提示）' },
-          writePaths: { ...strings, description: '可选声明写入路径清单（用于并行写-写/读-写冲突检测与开轮提示）' } },
-          required: ['nodeId', 'scope', 'expects'], additionalProperties: false } },
-        nodeId: text, scope: text, expects: text, dependsOn: strings, tools: strings, verify: strings, readPaths: strings, writePaths: strings },
-      ['op'], args => graphRequest(args)),
+    graphTool,
   ]
 
   function tool(name: string, summary: string, properties: Record<string, unknown>, requiredFields: readonly string[], parse: (args: Readonly<Record<string, unknown>>) => CollaborationRequest): ToolDefinition {
@@ -132,8 +198,7 @@ function graphRequest(args: Readonly<Record<string, unknown>>): CollaborationReq
     case 'reopen': return { action: 'graph.reopen', operationId, nodeId: required(args, 'nodeId') }
     case 'clear': return { action: 'graph.clear', operationId }
     case 'read': return { action: 'graph.read' }
-    case 'validate': return { action: 'graph.validate' }
-    default: throw new Error('op 须是 create/edit/pass/reopen/clear/read/validate')
+    default: throw new Error('op 须是 create/edit/pass/reopen/clear/read')
   }
 }
 
@@ -143,31 +208,6 @@ function withOperationId(request: CollaborationRequest, entry: ToolRunContext['e
   return { ...request, operationId: generated }
 }
 
-function messageRequest(args: Readonly<Record<string, unknown>>): CollaborationRequest {
-  switch (args.action) {
-    case 'send': {
-      const purpose = args.purpose
-      if (purpose !== 'inform' && purpose !== 'question' && purpose !== 'reply' && purpose !== 'decision') throw new Error('通信 purpose 无效')
-      return { action: 'send', operationId: optional(args, 'operationId') ?? '', recipients: args.recipients === undefined && args.discussionRoot !== undefined ? [] : list(args, 'recipients'), purpose, body: body(args.body),
-        ...(args.replyTo === undefined ? {} : { replyTo: number(args, 'replyTo') }),
-        ...(args.discussionRoot === undefined ? {} : { discussionRoot: number(args, 'discussionRoot') }),
-        ...(args.startDiscussion === true ? { startDiscussion: true } : {}),
-      }
-    }
-    case 'delegate': return { action: 'delegate', operationId: optional(args, 'operationId') ?? '', recipient: required(args, 'recipient'), scope: required(args, 'scope'), body: body(args.body) }
-    case 'respond': {
-      const response = args.response
-      if (response !== 'accept' && response !== 'reject' && response !== 'clarify') throw new Error('response 须是 accept/reject/clarify')
-      return { action: 'respond', operationId: optional(args, 'operationId') ?? '', delegation: number(args, 'delegation'), response,
-        ...(optional(args, 'reason') === undefined ? {} : { reason: optional(args, 'reason')! }),
-      }
-    }
-    case 'deliver': return { action: 'deliver', operationId: optional(args, 'operationId') ?? '', delegation: number(args, 'delegation'), conclusion: required(args, 'conclusion'), artifacts: list(args, 'artifacts'), verified: list(args, 'verified'), unresolved: list(args, 'unresolved') }
-    case 'receive': return { action: 'receive', delegation: number(args, 'delegation') }
-    case 'read': return { action: 'read', message: number(args, 'message'), ...(args.discussion === true ? { discussion: true } : {}) }
-    default: throw new Error('未知的成员通信动作')
-  }
-}
 function object(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
 function required(args: Readonly<Record<string, unknown>>, key: string): string {
   const value = args[key]
@@ -182,11 +222,21 @@ function required(args: Readonly<Record<string, unknown>>, key: string): string 
 function optional(args: Readonly<Record<string, unknown>>, key: string): string | undefined { return args[key] === undefined ? undefined : required(args, key) }
 function number(args: Readonly<Record<string, unknown>>, key: string): number {
   const value = args[key]
+  if (value === undefined) {
+    const received = receivedKeysOf(args)
+    const hint = received.length === 0 ? '本次没有收到任何参数' : `本次收到的键：${received.join('、')}`
+    throw new Error(`${key} 须是正整数（缺少必填字段 ${key}；${hint}）`)
+  }
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) throw new Error(`${key} 须是正整数`)
   return value
 }
 function list(args: Readonly<Record<string, unknown>>, key: string): readonly string[] {
   const value = args[key]
+  if (value === undefined) {
+    const received = receivedKeysOf(args)
+    const hint = received.length === 0 ? '本次没有收到任何参数' : `本次收到的键：${received.join('、')}`
+    throw new Error(`${key} 须是文本数组（缺少必填字段 ${key}；${hint}）`)
+  }
   if (!Array.isArray(value) || value.some(item => typeof item !== 'string' || item.trim() === '')) throw new Error(`${key} 须是文本数组`)
   return value as string[]
 }

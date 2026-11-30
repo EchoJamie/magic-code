@@ -68,11 +68,30 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
         let initialModel: AgentModelConfig | undefined
         if (request.action === 'list') {
           const choices = await deps.modelChoices?.(actor.sessionId)
-          return { ok: true, value: collaboration === undefined ? { self: actor, members: [], choices } : {
+          if (collaboration === undefined) {
+            return { ok: true, value: { self: actor, members: [], choices } }
+          }
+          const delegations = records.listDelegations(collaboration.collaborationId)
+          const graphNodes = deps.workGraph?.listNodes(collaboration.collaborationId) ?? []
+          return { ok: true, value: {
             self: actor, choices,
             collaboration,
             members: records.listMembers(collaboration.collaborationId),
-            delegations: records.listDelegations(collaboration.collaborationId),
+            delegations,
+            ...(graphNodes.length === 0 ? {} : {
+              nodes: graphNodes.map(node => {
+                const delegation = node.assignee?.delegationId === undefined
+                  ? undefined
+                  : delegations.find(d => d.delegationId === node.assignee!.delegationId)
+                return {
+                  nodeId: node.nodeId,
+                  state: node.state,
+                  dependsOn: node.dependsOn,
+                  ...(node.assignee === undefined ? {} : { assigneeAgentId: node.assignee.agentId, delegationId: node.assignee.delegationId }),
+                  hasPendingDelivery: delegation?.state === 'delivered',
+                }
+              }),
+            }),
           } }
         }
         if (request.action === 'output') {
@@ -324,12 +343,21 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
             value = stopped
             break
           }
-          case 'close':
+          case 'close': {
             if (actorId !== collaboration.coordinatorId) throw new Error('整体收尾由原入口承接')
+            const received: number[] = []
+            for (const d of records.listDelegations(id)) {
+              if (d.state === 'delivered') {
+                records.receiveDelivery(actorId, d.delegationId, at, 'auto')
+                received.push(d.delegationId)
+              }
+            }
             records.beginClosing(id, at)
             value = { closing: true, note: '已停止新派生；说明整合结果后结束本轮，宿主将按已收下结果和实际在途事实核销。',
+              ...(received.length === 0 ? {} : { received }),
               pending: records.listDelegations(id).filter(d => !['received', 'rejected', 'cancelled'].includes(d.state)) }
             break
+          }
           // —— 执行宿主边界的账本写（T1.1 增补 · registry 段）——
           // 身份由宿主按连接绑定（actorId 来自 session 解析），载荷不自报；回执按 operationId 走 collaboration.reply。
           case 'consumeInbox':

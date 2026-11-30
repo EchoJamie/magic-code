@@ -1,10 +1,7 @@
 import { expect, test } from 'bun:test'
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { RecordsStore } from '@magic/data'
-import { type ExecutorLauncher, type ExecutorToManager, type Link } from '@magic/host'
-import { createAgentLauncher } from './executor-test-channel.ts'
-import { collaborationRuntime, latch, requestText, spawnMember } from './run-work-coordination-fixture.ts'
+import { collaborationRuntime, requestText, spawnMember } from './run-work-coordination-fixture.ts'
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 
@@ -110,122 +107,37 @@ test('Engine 整体停止先取消接续资格，迟到终态只记录，不唤�
 }, 30000)
 
 
-test('成员已交付仍持有服务；无 TUI 时异常结束在原成员协调回报，closing 不抢先释放待消费责任', async () => {
-  const preparing = latch()
-  const continueRead = latch()
-  const launcher = createAgentLauncher()
-  const launch: ExecutorLauncher = { spawn(request) {
-    const isMember = request.session !== null && request.session === f.member()?.sessionId
-    let turn: number | null = null
-    let paused = false
-    // 主 Agent 到 waiting 的那一跳在管理者侧观察（执行者 → 管理者的方向）。
-    const link: Link<ExecutorToManager> = {
-      get closed() { return inner.link.closed },
-      close: () => inner.link.close(), onClose: listener => inner.link.onClose(listener),
-      onMessage: listener => inner.link.onMessage(message => {
-        const event = message.t === 'ev' ? message.event : undefined
-        if (event?.kind === 'turn.start') turn = event.turn
-        listener(message)
-        // 等管理者真正处理主 Agent 的 waiting，才释放成员尚未完成的上下文读取。
-        if (!isMember && event?.kind === 'agent.state' && event.data.state === 'waiting' && f.requests().length === 6) {
-          continueRead.release()
-        }
-      }),
-      send(message) { return inner.link.send(message) },
-    }
-    const withPausedRead = (records: RecordsStore): RecordsStore => ({
-      ...records,
-      forWorkspace: roots => withPausedRead(records.forWorkspace(roots)),
-      serviceFor(session) {
-        const service = records.serviceFor(session)
-        return { ...service, async *readEntries(id, range) {
-          // 第六次请求产生 inform；第七轮已启动，但尚未登记新的模型 execution。
-          if (turn === 7 && !paused) {
-            paused = true
-            preparing.release()
-            await continueRead.promise
-          }
-          yield* service.readEntries(id, range)
-        } }
-      },
-    })
-    const inner = launcher.spawn({ ...request, records: isMember ? withPausedRead(request.records) : request.records })
-    return { link, onExit: inner.onExit, cancel: inner.cancel }
-  } }
-  const f = await collaborationRuntime('u124-member-finish', async call => {
+test('主会话可托管独立后台任务并派生 delegate 成员；成员无法启停后台、造人或看图，主后台仍可单独停止', async () => {
+  const f = await collaborationRuntime('u124-main-only-background', async call => {
     const delegation = f.delegation()?.delegationId
     if (call.model === 'entry-model') {
-      if (call.index === 0) return spawnMember
-      if (call.index === 1) return { text: '已派出并等待成员交付，交付会自动唤醒我。' }
-      if (call.index === 2) return { tool: 'agent_message', args: { action: 'receive', delegation } }
-      if (call.index === 3) return { tool: 'agent_control', args: { action: 'close' } }
-      if (call.index === 5) await preparing.promise
-      return { text: call.index === 4 ? '已收下结果，服务继续托管。' : '已处理成员的服务退出回报。' }
-    }
-    if (call.index === 0) return { tool: 'agent_message', args: { action: 'respond', operationId: 'accept', delegation, response: 'accept' } }
-    if (call.index === 1) return { tool: 'exec', args: { description: '测试命令', command: `while [ ! -f ${quote(join(f.workspace, 'finish-member'))} ]; do sleep 0.02; done; exit 7`, background: true } }
-    if (call.index === 2) return { tool: 'agent_message', args: { action: 'deliver', operationId: 'delivered', delegation, conclusion: '服务已经启动', artifacts: [], verified: ['启动受理'], unresolved: [] } }
-    if (call.index === 3) return { text: '服务继续由本会话托管。' }
-    if (call.index === 4) return { tool: 'background_stop', args: { id: 'bg-1' } }
-    if (call.index === 5) return { tool: 'agent_message', args: { action: 'send', operationId: 'service-exit', recipients: [f.collaboration()!.coordinatorId], purpose: 'inform', body: [{ kind: 'text', text: 'SERVICE_EXIT_7：原服务退出，请协调处理。' }] } }
-    return { text: '已回报退出事实，不重开委派。' }
-  }, { launch })
-  try {
-    f.client.send({ type: 'input.submit', text: '委派启动服务，交付后继续托管' })
-    await f.wait('已收下交付且服务仍在', () => f.delegation()?.state === 'received' && f.requests().length === 5 && f.requests('member-model').length === 4)
-    const root = f.session()!, member = f.member()!
-    expect(f.collaboration()?.state).toBe('closing')
-    const snapshot = f.shell.getView().background!
-    expect(snapshot.commands).toHaveLength(1)
-    expect(snapshot.commands[0]).toMatchObject({ session: member.sessionId, member: member.name, agent: member.agentId, id: 'bg-1' })
-    f.closeWindows()
-    writeFileSync(join(f.workspace, 'finish-member'), '')
-    await f.wait('收尾先收资源，不等成员读完消息', () => f.store.collaboration.collaborationForSession(root)?.state === 'closed')
-    // 收尾是发起会话的决定：成员不必再跑完停止/回报那两轮。
-    expect(f.requests('member-model').length).toBeLessThan(7)
-    expect(f.requests().some(request => requestText(request).includes('SERVICE_EXIT_7'))).toBe(false)
-    expect(f.delegation()?.state).toBe('received')
-    expect(f.store.serviceFor(member.sessionId).inputs.list().filter(one => one.input.background !== undefined)).toHaveLength(1)
-    expect(f.store.serviceFor(root).inputs.list().filter(one => one.input.background !== undefined)).toHaveLength(0)
-    expect(f.errors).toEqual([])
-  } finally { preparing.release(); continueRead.release(); await f.close() }
-}, 30000)
-
-test('整件工作跨深层成员平铺，同名成员及三个 bg-1 仍按执行身份单项停止', async () => {
-  const f = await collaborationRuntime('u124-deep', call => {
-    const actor = f.members().find(one => one.model.model === call.model)
-    const delegation = f.collaboration() && f.store.collaboration.listDelegations(f.collaboration()!.collaborationId).find(one => one.assigneeId === actor?.agentId)
-    const service = { tool: 'exec', args: { description: '测试命令', command: 'sleep 60', background: true } } as const
-    const wait = { tool: 'background_wait', args: { ids: ['bg-1'] } } as const
-    if (call.model === 'entry-model') {
-      if (call.index === 0) return service
+      if (call.index === 0) return { tool: 'exec', args: { description: '测试命令', command: 'sleep 60', background: true } }
       if (call.index === 1) return spawnMember
-      return wait
+      if (call.index === 2) return { text: '主后台已启动，等待成员检查完成。' }
+      if (call.index === 3) return { tool: 'background_wait', args: { ids: ['bg-1'] } }
+      return { text: '尊重用户停止，后台任务已收尾。' }
     }
-    if (call.index === 0) return { tool: 'agent_message', args: { action: 'respond', operationId: 'accept', delegation: delegation?.delegationId, response: 'accept' } }
-    if (call.index === 1) return service
-    if (call.model === 'member-model' && call.index === 2) return { tool: 'create_agent', args: {
-      operationId: 'deep', name: '实现', responsibility: '深层检查', scope: '深层后台服务', body: [{ kind: 'text', text: '启动自身服务' }], model: { choice: 'arcane' }, modelReason: '深层检查',
-    } }
-    return call.index > 3 ? { text: '尊重用户停止，不重启。' } : wait
+    if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'accept', delegation, response: 'accept' } }
+    if (call.index === 1) return { tool: 'exec', args: { description: '成员尝试后台', command: 'echo no-bg', background: true } }
+    if (call.index === 2) return { tool: 'deliver_work', args: { operationId: 'delivered', delegation, conclusion: '成员不能启后台，已前台完成', artifacts: [], verified: ['核对通过'], unresolved: [] } }
+    return { text: '成员交付完成。' }
   })
   try {
-    f.client.send({ type: 'input.submit', text: '主与深层成员分别托管服务' })
-    await f.wait('三个原生身份均已等待', () => f.shell.getView().background?.commands.length === 3 && f.shell.getView().background?.waiting.length === 3)
+    f.client.send({ type: 'input.submit', text: '主起后台，成员独立核对' })
+    await f.wait('主进入后台等待且成员已交付', () => f.delegation()?.state === 'delivered' && f.shell.getView().background?.waiting.length === 1)
+    const memberReq = f.requests('member-model')[0]!
+    const memberTools = (memberReq.body['tools'] as { function: { name: string } }[]).map(tool => tool.function.name)
+    for (const forbidden of ['background_stop', 'background_wait', 'create_agent', 'stop_agent', 'work_graph']) {
+      expect(memberTools).not.toContain(forbidden)
+    }
+    const memberEntries = await Array.fromAsync(f.store.readEntries(f.member()!.sessionId))
+    const bgRefusal = memberEntries.find(entry => entry.kind === 'tool-result' && entry.payload && 'output' in entry.payload && JSON.stringify(entry.payload.output).includes('没有接后台能力'))
+    expect(bgRefusal).toBeDefined()
     const commands = f.shell.getView().background!.commands
-    expect(commands.map(one => one.id)).toEqual(['bg-1', 'bg-1', 'bg-1'])
-    expect(new Set(commands.map(one => one.outputPath)).size).toBe(3)
-    expect(commands.filter(one => one.member === undefined)).toHaveLength(1)
-    expect(commands.filter(one => one.member === '实现')).toHaveLength(2)
-    const target = commands.find(one => one.agent === f.member()!.agentId)!
-    f.client.send({ type: 'background.stop', target })
-    await f.wait('仅中层后台停止', () => f.shell.getView().background?.commands.length === 2)
-    expect(f.shell.getView().background?.commands.every(one => one.execution !== target.execution)).toBe(true)
-    expect(f.shell.getView().background?.commands.some(one => one.session === f.session())).toBe(true)
-    expect(f.manager.runs().reduce((sum, one) => sum + (one.background ?? 0), 0)).toBe(2)
-    const second = await f.openWindow()
-    await f.wait('重连同一列表', () => second.shell.getView().background?.commands.length === 2)
-    expect(second.shell.getView().background?.commands).toEqual(f.shell.getView().background?.commands)
+    expect(commands).toHaveLength(1)
+    expect(commands[0]).toMatchObject({ id: 'bg-1', session: f.session() })
+    f.client.send({ type: 'background.stop', target: commands[0]! })
+    await f.wait('主后台命令已停止', () => f.shell.getView().background?.commands.length === 0)
     expect(f.errors).toEqual([])
   } finally { await f.close() }
 }, 30000)

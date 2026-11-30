@@ -228,21 +228,31 @@ describe('ConversationSession：/goal 机制性等待让出豁免 & worker 停�
     const stamper = makeTestStamper()
     const stage = makeStage({
       turns: [
-        // Turn 1: worker 只调用了 accept 但紧接着纯文本收轮（未 deliver 也未 send）
-        { toolCalls: [{ name: 'agent_message', args: { action: 'respond', delegation: 1, response: 'accept' } }] },
+        // Turn 1: worker 只调用了 accept 但紧接着纯文本收轮（未 deliver_work 也未 send_message）
+        { toolCalls: [{ name: 'respond_task', args: { delegation: 1, response: 'accept' } }] },
         { text: '我先写一段纯文本总结' },
-        // Turn 2 (被轻提示唤醒后): worker 调用 deliver 并收尾
-        { toolCalls: [{ name: 'agent_message', args: { action: 'deliver', delegation: 1, conclusion: '搞定' } }] },
+        // Turn 2 (被轻提示唤醒后): worker 调用 deliver_work 并收尾
+        { toolCalls: [{ name: 'deliver_work', args: { delegation: 1, conclusion: '搞定' } }] },
         { text: '已正式交付' },
       ],
       handlers: {
-        agent_message: () => ({ ok: true, output: 'ok' }),
+        respond_task: () => ({ ok: true, output: 'ok' }),
+        deliver_work: () => ({ ok: true, output: 'ok' }),
       },
-      definitions: [{ name: 'agent_message', summary: '协作通信', parameters: {}, danger: { level: 'light' } }],
+      definitions: [
+        { name: 'respond_task', summary: '回应任务', parameters: {}, danger: { level: 'light' } },
+        { name: 'deliver_work', summary: '交付结果', parameters: {}, danger: { level: 'light' } },
+      ],
     })
     const fauxTools = makeFauxToolRuntime({
-      definitions: [{ name: 'agent_message', summary: '协作通信', parameters: {}, danger: { level: 'light' } }],
-      handlers: { agent_message: () => ({ ok: true, output: 'ok' }) },
+      definitions: [
+        { name: 'respond_task', summary: '回应任务', parameters: {}, danger: { level: 'light' } },
+        { name: 'deliver_work', summary: '交付结果', parameters: {}, danger: { level: 'light' } },
+      ],
+      handlers: {
+        respond_task: () => ({ ok: true, output: 'ok' }),
+        deliver_work: () => ({ ok: true, output: 'ok' }),
+      },
     })
     void fauxTools
     void stamper
@@ -277,17 +287,17 @@ describe('ConversationSession：/goal 机制性等待让出豁免 & worker 停�
     // 刚好请求了 4 次模型（Turn1 accept -> Turn1 text -> 被轻提示续跑 -> Turn2 deliver -> Turn2 text），没有死循环
     expect(stage.gateway.requests).toHaveLength(4)
     expect(JSON.stringify(stage.gateway.requests[2])).toContain('工作图纪律')
-    expect(stage.tools.calls.map(c => c.args.action)).toEqual(['respond', 'deliver'])
+    expect(stage.tools.calls.map(c => c.name)).toEqual(['respond_task', 'deliver_work'])
   })
 
-  test('worker 直接调用 agent_message(deliver) 后收轮不触发轻提示（修复 runtime.turn===undefined 死循环）', async () => {
+  test('worker 直接调用 deliver_work 后收轮不触发轻提示（修复 runtime.turn===undefined 死循环）', async () => {
     const stage = makeStage({
       turns: [
-        { toolCalls: [{ name: 'agent_message', args: { action: 'deliver', delegation: 1, conclusion: '完成' } }] },
+        { toolCalls: [{ name: 'deliver_work', args: { delegation: 1, conclusion: '完成' } }] },
         { text: '已交付给协调者' },
       ],
-      handlers: { agent_message: () => ({ ok: true, output: 'ok' }) },
-      definitions: [{ name: 'agent_message', summary: '协作通信', parameters: {}, danger: { level: 'light' } }],
+      handlers: { deliver_work: () => ({ ok: true, output: 'ok' }) },
+      definitions: [{ name: 'deliver_work', summary: '交付结果', parameters: {}, danger: { level: 'light' } }],
     })
     const records = {
       ...stage.records,

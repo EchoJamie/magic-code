@@ -303,6 +303,7 @@ export function assemble(options: AssembleOptions): Assembly {
         },
         cantrip: modelDomain.source.cantrip,
         canDistill: () => { modelDomain.source.sync(); return modelDomain.source.configured?.cantrip !== undefined },
+        canConsult: () => { modelDomain.source.sync(); return modelDomain.source.configured?.arcane !== undefined },
         connections: () => Object.keys(modelDomain.source.providers).length,
         webSource: modelDomain.source.webSource,
       },

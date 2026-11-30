@@ -27,7 +27,7 @@ export type PrunableToolItem = {
 }
 
 export function prunedToolPlaceholder(toolName: string, chars: number, entryId: RecordId): string {
-  return `【较早工具结果已折叠 · ${toolName} · ${chars} 字符 · 会话记录#${entryId}（需原文可用 source_read 回查）】`
+  return `【较早工具结果已折叠 · ${toolName} · ${chars} 字符 · 会话记录#${entryId}（需原文可用 source_read(entry=${entryId}) 回查）】`
 }
 
 /**

@@ -13,7 +13,7 @@ import { attachShell } from '../src/shell.ts'
 import { magicAt, tempDir, removeDir } from './tmp.ts'
 
 type Wire = { route: string; body: Record<string, unknown> }
-const readerTools = ['read', 'write', 'edit', 'grep', 'glob', 'ls', 'source_read', 'knowledge_search', 'knowledge_read', 'knowledge_source', 'knowledge_update', 'plan_update', 'plan_read']
+const readerTools = ['read', 'write', 'edit', 'grep', 'glob', 'ls', 'source_read', 'plan_update', 'plan_read']
 function setup(rolePatch: Partial<AgentRoleConfig> = {}, image?: boolean) {
   const root = tempDir('magic-collaboration-models-')
   const magic = magicAt(root)
@@ -138,7 +138,7 @@ describe('成员主机装配', () => {
       expect(texts(f.seen.at(-1))).not.toContain('CHANGED_FILE')
       const tools = f.seen[0]?.body['tools'] as { function: { name: string } }[]
       expect(tools.some(tool => tool.function.name === 'read')).toBe(true)
-      expect(tools.filter(tool => !tool.function.name.startsWith('agent_') && tool.function.name !== 'create_agent' && tool.function.name !== 'work_graph').map(tool => tool.function.name)).toEqual(readerTools)
+      expect(tools.filter(tool => !['agent_list', 'agent_output', 'create_agent', 'send_message', 'deliver_work', 'respond_task', 'stop_agent', 'consult_arcane', 'work_graph'].includes(tool.function.name)).map(tool => tool.function.name)).toEqual(readerTools)
       writeFileSync(f.guide, 'GUIDANCE_CURRENT_B')
       writeFileSync(join(f.skillDir, 'SKILL.md'), '---\nname: review\ndescription: review things\n---\nREQUIRED_SKILL_CURRENT_B')
       await shell.submit('再检查一次', 3000)
@@ -456,69 +456,29 @@ describe('成员主机装配', () => {
     } finally { shell.dispose(); app.close(); f.close() }
   })
 
-  test('后台进程真正退出前持有委派准入，不能关闭协作或接下另一委派', async () => {
+  test('delegate 成员不装配后台能力与图/造控工具，exec(background:true) 明确拒绝且不阻塞正常收尾', async () => {
     const f = setup({ tools: ['exec'] })
     const app = f.open()
     const shell = attachShell(app.shell)
-    const releaseFile = join(f.workspace, 'release-background')
     try {
       await app.ready(); await app.boot()
-      f.tool('exec', { description: '测试命令',  command: 'while test ! -f release-background; do sleep 0.02; done', background: true })
-      await shell.submit('运行受控后台任务', 3000)
-      expect(app.background?.running()).toHaveLength(1)
-      const records = f.store.collaboration
-      const running = records.listExecutions(f.collaboration.collaborationId).filter(one => one.state !== 'finished')
-      expect(running).toHaveLength(1)
-      expect(running[0]).toMatchObject({ agentId: f.agent.agentId, delegationId: f.delegation.delegationId, kind: 'tool', mode: 'work' })
-      records.deliver(f.agent.agentId, { operationId: 'early-report', delegationId: f.delegation.delegationId, body: [{ kind: 'text', text: '已交付但后台仍未退' }], at: 10 })
-      records.receiveDelivery(f.coordinator.agentId, f.delegation.delegationId, 11)
-      const next = records.delegate(f.coordinator.agentId, { operationId: 'next-work', assigneeId: f.agent.agentId,
-        scope: '另一份工作', body: [{ kind: 'text', text: '继续下一份' }], source: f.collaboration.origin,
-        authorization: [f.collaboration.origin], at: 12 })
-      expect(records.respondToDelegation(f.agent.agentId, { operationId: 'try-accept-busy', delegationId: next.delegationId, response: 'accept', at: 13 }).accepted).toBe(false)
-      const closing = records.closeCollaboration(f.collaboration.collaborationId, 14)
-      expect(closing.closed).toBe(false)
-      expect(closing.blockers.some(one => one.includes(`execution ${running[0]!.operationId}`))).toBe(true)
-      const idle = shell.until(event => event.kind === 'agent.state' && event.data.state === 'waiting', 3000)
-      writeFileSync(releaseFile, '退出')
-      await idle
+      f.tool('exec', { description: '测试命令', command: 'echo never-background', background: true })
+      await shell.submit('尝试启动后台任务', 3000)
       expect(app.background?.running()).toEqual([])
+      const tools = f.seen[0]?.body['tools'] as { function: { name: string } }[]
+      const toolNames = tools.map(tool => tool.function.name)
+      for (const forbidden of ['background_stop', 'background_wait', 'create_agent', 'stop_agent', 'work_graph']) {
+        expect(toolNames).not.toContain(forbidden)
+      }
+      const refused = shell.events.find(event => event.kind === 'tool.result' && !event.data.ok)
+      expect(refused).toBeDefined()
+      expect(JSON.stringify(refused)).toContain('没有接后台能力')
+      const records = f.store.collaboration
       expect(records.listExecutions(f.collaboration.collaborationId).every(one => one.state === 'finished')).toBe(true)
-      // 归档未成＝未发生：被阻塞的收尾不留状态残留，成员照常接下一份委派。
-      expect(records.respondToDelegation(f.agent.agentId, { operationId: 'accept-after-exit', delegationId: next.delegationId, response: 'accept', at: 16 }).accepted).toBe(true)
-      records.deliver(f.agent.agentId, { operationId: 'next-report', delegationId: next.delegationId, body: [{ kind: 'text', text: '下一份完成' }], at: 17 })
-      records.receiveDelivery(f.coordinator.agentId, next.delegationId, 18)
-      expect(records.closeCollaboration(f.collaboration.collaborationId, 19).closed).toBe(true)
-      const evidence = process.env['MAGIC_BACKGROUND_EVIDENCE']
-      if (evidence) writeFileSync(evidence, JSON.stringify({ kind: 'real-local-background-lifecycle', running, closing,
-        finished: records.listExecutions(f.collaboration.collaborationId),
-        exits: shell.events.filter(event => event.kind === 'exec.background.done') }, null, 2))
-    } finally {
-      for (const run of app.background?.running() ?? []) await app.background?.stop(run.id)
-      shell.dispose(); app.close(); f.close()
-    }
-  })
-
-  test('后台启动返回失败或抛错时立即释放额外准入', async () => {
-    for (const throws of [false, true]) {
-      const f = setup({ tools: ['exec'] })
-      const app = f.open()
-      const shell = attachShell(app.shell)
-      try {
-        await app.ready(); await app.boot()
-        if (app.background === undefined) throw new Error('应装配后台进程')
-        app.background.start = async () => {
-          if (throws) throw new Error('模拟启动异常')
-          return { ok: false, reason: '模拟启动失败' }
-        }
-        f.tool('exec', { description: '测试命令',  command: 'echo never-started', background: true })
-        await shell.submit('失败的后台启动', 3000)
-        const executions = f.store.collaboration.listExecutions(f.collaboration.collaborationId)
-        expect(executions.filter(one => one.kind === 'tool')).toHaveLength(2)
-        expect(executions.every(one => one.state === 'finished')).toBe(true)
-        expect(shell.events.some(event => event.kind === 'tool.result' && !event.data.ok)).toBe(true)
-      } finally { shell.dispose(); app.close(); f.close() }
-    }
+      records.deliver(f.agent.agentId, { operationId: 'report', delegationId: f.delegation.delegationId, body: [{ kind: 'text', text: '仅前台完成' }], at: 10 })
+      records.receiveDelivery(f.coordinator.agentId, f.delegation.delegationId, 11)
+      expect(records.closeCollaboration(f.collaboration.collaborationId, 12).closed).toBe(true)
+    } finally { shell.dispose(); app.close(); f.close() }
   })
 
   test('共享约束中的其他会话图片参与成员能力检查，支持时才进入实际请求', async () => {
