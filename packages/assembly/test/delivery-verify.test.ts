@@ -59,4 +59,48 @@ describe('A11 · 交付核验轻档（独立无上下文）', () => {
     })
     expect(verification.satisfied).toEqual(['x'])
   })
+
+  test('阶段二重档（D6 方案 A）：产物文件核查 + verify 命令机械执行 + diff + 核验用量归集', async () => {
+    const prompts: string[] = []
+    const heavyGateway: ModelGateway = {
+      stream(req) {
+        const msg = req.messages[1]!
+        prompts.push('content' in msg ? String(msg.content) : '')
+        return {
+          events: (async function* () {
+            yield { kind: 'model.delta', data: { channel: 'text', text: '{"satisfied":["接口文件已生成"],"missing":[],"uncertain":[]}' } } as KernelEvent
+            yield { kind: 'model.usage', data: { inputTokens: 120, outputTokens: 30, totalTokens: 150 } } as KernelEvent
+          })(),
+          result: Promise.resolve({ finishReason: 'stop', complete: true }),
+        }
+      },
+    }
+    const heavyNode: WorkNode = {
+      ...node,
+      instantiateSpec: { tools: ['read', 'exec'], verify: ['bun test a.test.ts', 'bun run lint'] },
+    }
+    const verification = await verifyDelivery({
+      gateway: heavyGateway,
+      node: heavyNode,
+      pack: { conclusion: '实现与单测已补齐', artifacts: ['src/a.ts', 'src/missing.ts'], verified: [], unresolved: [] },
+      evidenceExists: async () => true,
+      checkFile: async path => path === 'src/a.ts' ? { exists: true, snippet: 'export const ok = true' } : { exists: false },
+      runCommand: async cmd => cmd.includes('lint')
+        ? { exitCode: 1, output: 'Lint error on line 3' }
+        : { exitCode: 0, output: '1 pass, 0 fail' },
+      workspaceDiff: async () => ' M src/a.ts',
+      now: () => 200,
+    })
+    expect(verification.commandChecks).toEqual([
+      { command: 'bun test a.test.ts', exitCode: 0, output: '1 pass, 0 fail' },
+      { command: 'bun run lint', exitCode: 1, output: 'Lint error on line 3' },
+    ])
+    // 即使小模型没主动把 exitCode!=0 放进 missing，机械重档也会确定性补入 missing
+    expect(verification.missing).toContain('产物文件「src/missing.ts」在工作区不存在')
+    expect(verification.missing).toContain('验证命令未通过（exit 1）：bun run lint')
+    expect(verification.usage).toEqual({ inputTokens: 120, outputTokens: 30, totalTokens: 150 })
+    expect(prompts[0]).toContain('<workspace-diff>\nM src/a.ts\n</workspace-diff>')
+    expect(prompts[0]).toContain('<command-checks>')
+    expect(prompts[0]).toContain('export const ok = true')
+  })
 })

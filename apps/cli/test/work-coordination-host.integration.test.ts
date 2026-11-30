@@ -8,7 +8,7 @@ import { createAgentLauncher } from './executor-test-channel.ts'
 import { connectManager } from '@magic/host'
 import { runPathsOf } from '@magic/host'
 import { terminalConnection } from '../src/run/terminal.ts'
-import { collaborationRuntime, latch, requestText, spawnMember } from './run-collaboration-fixture.ts'
+import { collaborationRuntime, latch, requestText, spawnMember } from './run-work-coordination-fixture.ts'
 
 
 test('真实宿主退出再开：target 接回原工作，只读不执行；明确继续及新输入只归原入口', async () => {

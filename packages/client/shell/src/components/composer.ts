@@ -339,7 +339,10 @@ export function composerLayout(
   // **行内参数提示**——附在草稿最后一行行尾（显示专用，不进插入点账）。接了提示才挂。
   if (hint !== undefined && rows.length > 0) {
     const last = rows[rows.length - 1]
-    if (last !== undefined) rows[rows.length - 1] = { ...last, hint }
+    if (last !== undefined) {
+      const displayHint = last.text === '' || last.text.endsWith(' ') ? hint : ` ${hint}`
+      rows[rows.length - 1] = { ...last, hint: displayHint }
+    }
   }
 
   // —— 折叠：插入点必须看得见（它在哪，窗口就跟着移到哪）——
@@ -412,9 +415,10 @@ export function draftHeight(
   caret: number | null,
   columns: number,
   maxLines: number = Number.POSITIVE_INFINITY,
+  hint?: string,
 ): number {
   // 高度与引用无关（引用只是正文里的一段字符，不占额外的行）——故不传那一位
-  return composerLayout(draft, caret, columns, maxLines).rows.length
+  return composerLayout(draft, caret, columns, maxLines, [], hint).rows.length
 }
 
 /**

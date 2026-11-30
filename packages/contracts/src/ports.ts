@@ -1,5 +1,5 @@
 import type { InputRecords, InputManage } from './conversation/input.ts'
-import type { CollaborationRecords } from './conversation/collaboration.ts'
+import type { CollaborationRecords } from './conversation/work-coordination.ts'
 /**
  * 跨域端口（九签名 ＋ 端口内类型）——已冻结 v0。
  * **阶段 3 加第十条**：`ProjectRules`（项目规约的来源面，U32）——源头是只读文件树，
@@ -142,7 +142,7 @@ export interface ToolRuntime {
   validate?(call: ToolCall): string | undefined
   invoke(
     call: ToolCall,
-    opts: { signal?: AbortSignal; onOutput?: (d: OutputDelta) => void; entry?: import('./conversation/collaboration.ts').EntryReference },
+    opts: { signal?: AbortSignal; onOutput?: (d: OutputDelta) => void; entry?: import('./conversation/work-coordination.ts').EntryReference },
   ): Promise<ToolResult>
 }
 

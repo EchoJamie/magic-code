@@ -9,7 +9,7 @@
 import type { AgentId, Command, KernelEvent } from '@magic/contracts'
 import { reasoningText } from './boards/capabilities/models.ts'
 import { createModelSettings } from './boards/capabilities/model-settings.ts'
-import { currentMember, workTabs } from './boards/conversation/collaboration.ts'
+import { currentMember, workTabs } from './boards/conversation/work-graph.ts'
 import type { DraftRef } from './components/inline.ts'
 import { STATUS_TITLE, statusLines } from './shell-status.ts'
 import { COMMANDS, appendOutput, appendReceipt, openPicker, type PageTurn, type ShellView } from './view.ts'

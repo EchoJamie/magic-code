@@ -17,7 +17,7 @@ import type {
   UserInput,
 } from '@magic/contracts'
 import type { Compactor } from './compact.ts'
-import type { CollaborationBoundary } from './collaboration.ts'
+import type { CollaborationBoundary } from './work-coordination.ts'
 import type { EntryLog } from './entries.ts'
 import type { RefDelivery } from './refs.ts'
 import type { RulesDelivery } from './rules.ts'

@@ -262,7 +262,7 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
           'knowledge_search_docsize', 'knowledge_search_idx',
           'ledger_deliveries', 'ledger_entries', 'ledger_members', 'ledger_operations', 'ledger_refs', 'ledgers',
           'records_meta', 'run_journal', 'runs', 'sessions', 'steps', 'turns',
-          'work_nodes', 'work_verifications',
+          'work_graph_meta', 'work_nodes', 'work_verifications',
         ])
         expect(db.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()).toEqual({
           value: SCHEMA_VERSION,

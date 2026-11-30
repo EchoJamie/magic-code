@@ -2,6 +2,7 @@ import type {
   AgentId, AgentIdentity, AgentModelConfig, CollaborationRecords, CollaborationReply,
   CollaborationRequest, ModelSwitchRequest, EntryReference, MessagePart, StopResult,
 } from '@magic/contracts'
+import { validateWorkGraph } from '@magic/contracts'
 
 /** 用例编排；持久裁决留在 records，运行归宿主，不复制 AgentLoop。 */
 
@@ -20,6 +21,8 @@ export type CollaborationActionsDeps = {
   readonly workGraph?: import('@magic/data').WorkGraphRecords
   /** 图事实变化后的机制侧动作（就绪计算→自动实例化；host 侧注入，不经协调者轮次）。 */
   readonly onGraphChanged?: (collaborationId: string) => void
+  /** 成员最近输出读面（A15：lastRun 去思考 / 最近 n 条裁剪 tool 与思考）。 */
+  readonly readMemberOutput?: (sessionId: import('@magic/contracts').SessionId, mode: 'lastRun' | 'recent', limit: number) => Promise<readonly { readonly entryId: number; readonly at: number; readonly text: string }[]>
   readonly now: () => number
   readonly origin: (agent: AgentIdentity) => Promise<EntryReference>
   readonly resolveModel: (input: { readonly session: string; readonly defaults: AgentModelConfig; readonly role?: string; readonly model?: ModelSwitchRequest }) => Promise<AgentModelConfig>
@@ -72,15 +75,38 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
             delegations: records.listDelegations(collaboration.collaborationId),
           } }
         }
+        if (request.action === 'output') {
+          if (collaboration === undefined) throw new Error('这条会话尚未展开协作')
+          const memberQuery = request.member
+          const members = records.listMembers(collaboration.collaborationId)
+          const target = members.find(m => m.agentId === memberQuery || m.name === memberQuery)
+          if (target === undefined) throw new Error(`未找到协作成员「${memberQuery}」`)
+          const mode = request.mode ?? 'lastRun'
+          const limit = Math.min(20, Math.max(1, request.limit ?? 5))
+          const output = await deps.readMemberOutput?.(target.sessionId, mode, limit) ?? []
+          const workNode = deps.workGraph?.nodeByAgent(target.agentId)
+          const verifications = workNode?.assignee?.delegationId === undefined
+            ? undefined
+            : deps.workGraph?.verificationsFor(String(workNode.assignee.delegationId))
+          return { ok: true, value: {
+            member: target,
+            mode,
+            output,
+            ...(workNode === undefined ? {} : { workNode }),
+            ...(verifications === undefined || verifications.length === 0 ? {} : { verifications }),
+          } }
+        }
         if (collaboration === undefined) {
-          if (request.action !== 'spawn' && request.action !== 'consult') throw new Error('这条会话尚未展开协作')
-          // 配置未通过时尚无实际派生，原会话仍保持普通工作。
-          initialModel = await deps.resolveModel({ session: actor.sessionId, defaults: actor.model,
-            ...(request.action === 'consult' ? { model: { choice: 'arcane', reasoning: request.reasoning ?? { mode: 'default' } } as ModelSwitchRequest } : {
-              ...(request.role === undefined ? {} : { role: request.role }),
-              ...(request.model === undefined ? {} : { model: request.model }),
-            }),
-          })
+          if (request.action !== 'spawn' && request.action !== 'consult' && request.action !== 'graph.create') throw new Error('这条会话尚未展开协作')
+          // 配置未通过时尚无实际派生，原会话仍保持普通工作；首次 graph.create 直接展开协作。
+          if (request.action === 'spawn' || request.action === 'consult') {
+            initialModel = await deps.resolveModel({ session: actor.sessionId, defaults: actor.model,
+              ...(request.action === 'consult' ? { model: { choice: 'arcane', reasoning: request.reasoning ?? { mode: 'default' } } as ModelSwitchRequest } : {
+                ...(request.role === undefined ? {} : { role: request.role }),
+                ...(request.model === undefined ? {} : { model: request.model }),
+              }),
+            })
+          }
           collaboration = records.openCollaboration(actorId, {
             operationId: `collaboration:${actorId}`, at, origin: await deps.origin(actor),
           })
@@ -203,14 +229,17 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
             break
           }
           case 'receive': value = records.receiveDelivery(actorId, request.delegation, at); break
-          // —— 工作图（阶段一b）——编辑权归协调者唯一；read 全员可读（图位材料）。
-          case 'graph.create': case 'graph.edit': case 'graph.pass': case 'graph.reopen': {
+          // —— 工作图（阶段一b）——编辑权归协调者唯一；read/validate 全员可读（图位材料/自检）。
+          case 'graph.create': case 'graph.edit': case 'graph.pass': case 'graph.reopen': case 'graph.clear': {
             const workGraph = deps.workGraph
             if (workGraph === undefined) throw new Error('当前部署未接入工作图持久面')
             if (actorId !== collaboration.coordinatorId) throw new Error('图编辑权归协调者唯一')
             if (request.action === 'graph.create') {
               workGraph.addNodes(id, request.nodes)
-              value = { created: request.nodes.map(node => node.nodeId) }
+              value = {
+                created: request.nodes.map(node => node.nodeId),
+                validation: validateWorkGraph(workGraph.listNodes(id)),
+              }
             } else if (request.action === 'graph.edit') {
               const node = workGraph.getNode(request.nodeId)
               if (node === undefined || node.collaborationId !== id) throw new Error('节点不属于当前工作图')
@@ -220,8 +249,14 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
               if (request.expects !== undefined) fields.expects = request.expects
               if (request.dependsOn !== undefined) fields.dependsOn = request.dependsOn
               if (request.tools !== undefined) fields.tools = request.tools
+              if (request.verify !== undefined) fields.verify = request.verify
+              if (request.readPaths !== undefined) fields.readPaths = request.readPaths
+              if (request.writePaths !== undefined) fields.writePaths = request.writePaths
               workGraph.editNode(request.nodeId, fields)
-              value = workGraph.getNode(request.nodeId)
+              value = {
+                node: workGraph.getNode(request.nodeId),
+                validation: validateWorkGraph(workGraph.listNodes(id)),
+              }
             } else if (request.action === 'graph.pass') {
               const node = workGraph.getNode(request.nodeId)
               if (node === undefined || node.collaborationId !== id) throw new Error('节点不属于当前工作图')
@@ -235,17 +270,35 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
                 workGraph.flipPass(request.nodeId)
               }
               value = workGraph.getNode(request.nodeId)
-            } else {
+            } else if (request.action === 'graph.reopen') {
               const node = workGraph.getNode(request.nodeId)
               if (node === undefined || node.collaborationId !== id) throw new Error('节点不属于当前工作图')
               workGraph.reopen(request.nodeId)
-              value = workGraph.getNode(request.nodeId)
+              value = {
+                node: workGraph.getNode(request.nodeId),
+                validation: validateWorkGraph(workGraph.listNodes(id)),
+              }
+            } else {
+              if (workGraph.isAuthorized(id)) throw new Error('工作图已进入执行阶段，不允许整体清空')
+              workGraph.clearNodes(id)
+              value = { cleared: true }
             }
             deps.onGraphChanged?.(id)
             break
           }
           case 'graph.read': {
-            value = { collaborationId: id, nodes: (deps.workGraph?.listNodes(id) ?? []), allPassed: deps.workGraph?.allPassed(id) ?? false }
+            const nodes = deps.workGraph?.listNodes(id) ?? []
+            value = {
+              collaborationId: id,
+              nodes,
+              allPassed: deps.workGraph?.allPassed(id) ?? false,
+              validation: validateWorkGraph(nodes),
+            }
+            break
+          }
+          case 'graph.validate': {
+            const nodes = deps.workGraph?.listNodes(id) ?? []
+            value = { collaborationId: id, validation: validateWorkGraph(nodes) }
             break
           }
           case 'read': {

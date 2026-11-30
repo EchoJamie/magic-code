@@ -5,12 +5,12 @@ import type { CollaborationView } from '@magic/contracts'
 import { createShell, type Shell, type ShellOptions } from '../src/shell.ts'
 import { AppView, dockHeightOf } from '../src/components/app.ts'
 import { logLines } from '../src/components/log.ts'
-import { collaborationSummary, currentMember, memberRows, memberState, workTabs } from '../src/boards/conversation/collaboration.ts'
+import { collaborationSummary, currentMember, graphRows, memberRows, memberState, workTabs } from '../src/boards/conversation/work-graph.ts'
 import { displayWidth } from '../src/components/lines.ts'
 import { createSpyTransport } from './fakes.ts'
 import { event } from './events.ts'
 import { plain, show } from './screen.ts'
-import { collaborationFixture, memberEntries, memberMessages, memberSessionView, nestedFixture, originEntries } from './collaboration-fixture.ts'
+import { collaborationFixture, memberEntries, memberMessages, memberSessionView, nestedFixture, originEntries } from './work-graph-fixture.ts'
 
 const shells: Shell[] = []
 afterEach(() => { for (const shell of shells.splice(0)) shell.dispose() })
@@ -526,5 +526,76 @@ describe('归并后的成员格（T1.4 · merged 唯一归并语义）', () => {
 
   test('merged 缺席（旧快照）：原推导链一字不变', () => {
     expect(memberState(base)).toBe(memberState({ ...base, merged: undefined }))
+  })
+})
+
+describe('A3 · 工作图画图阶段顶栏摘要与退役成员分组', () => {
+  test('仅立骨架尚未派发任何 worker 时，顶栏仍呈现待确认开工状态与图区行', () => {
+    const drawing: CollaborationView = {
+      originSession: 'origin',
+      collaboration: collaborationFixture.collaboration!,
+      members: [collaborationFixture.members[0]!],
+      delegations: [],
+      constraints: [],
+      workGraphAuthorized: false,
+      workGraph: [{
+        nodeId: 'n1', collaborationId: collaborationFixture.collaboration!.collaborationId,
+        scope: '设计接口', expects: '接口过测', state: 'working', dependsOn: [],
+        at: 100, instantiateSpec: { tools: [] },
+      }],
+    }
+    expect(collaborationSummary(drawing)).toContain('工作图 1 个节点待确认开工')
+    const rows = graphRows(drawing)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.label).toContain('待确认开工')
+  })
+
+  test('节点 pass 后对应空闲 worker 投影进「已退役」分组；reachability 保持 active', () => {
+    const retiredView: CollaborationView = {
+      ...collaborationFixture,
+      workGraphAuthorized: true,
+      workGraph: [{
+        nodeId: 'n1', collaborationId: collaborationFixture.collaboration!.collaborationId,
+        scope: '回调校验', expects: '通过', state: 'pass', dependsOn: [],
+        assignee: { agentId: 'worker', agentSession: 'member', delegationId: 10 },
+        at: 100, passedAt: 200, instantiateSpec: { tools: [] },
+      }],
+      members: [
+        collaborationFixture.members[0]!,
+        {
+          ...collaborationFixture.members[1]!,
+          runtime: { ...collaborationFixture.members[1]!.runtime!, state: 'idle' },
+          merged: { state: 'idle' },
+          delegation: { ...collaborationFixture.members[1]!.delegation!, state: 'received' },
+        },
+      ],
+    }
+    expect(collaborationSummary(retiredView)).toContain('工作图 1/1 已通过')
+    const rows = memberRows(retiredView, 'origin')
+    const retiredRow = rows.find(r => r.value === 'worker')
+    expect(retiredRow?.group).toBe('已退役')
+    expect(retiredRow?.tone).toBe('idle')
+    expect(retiredRow?.mark).toBe('✓')
+    expect(retiredView.members[1]!.agent.reachability).toBe('active')
+  })
+
+  test('§8.3 · graphRows 与 collaborationSummary 渲染按节点与整图归集的 token 消耗', () => {
+    const withUsage: CollaborationView = {
+      ...collaborationFixture,
+      workGraphAuthorized: true,
+      usage: { calls: 3, reportedCalls: 3, inputTokens: 2000, outputTokens: 1000, totalTokens: 3000 },
+      nodeUsage: {
+        n1: { calls: 2, reportedCalls: 2, inputTokens: 1000, outputTokens: 500, totalTokens: 1500 },
+      },
+      workGraph: [{
+        nodeId: 'n1', collaborationId: collaborationFixture.collaboration!.collaborationId,
+        scope: '写接口', expects: '通过', state: 'pass', dependsOn: [],
+        assignee: { agentId: 'worker', agentSession: 'member', delegationId: 10 },
+        at: 100, passedAt: 200, instantiateSpec: { tools: [] },
+      }],
+    }
+    expect(collaborationSummary(withUsage)).toContain('3k tok')
+    const rows = graphRows(withUsage)
+    expect(rows[0]!.label).toContain('· 1.5k tok')
   })
 })

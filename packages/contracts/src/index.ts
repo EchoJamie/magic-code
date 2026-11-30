@@ -37,12 +37,13 @@ export * from './ports.ts'
 export * from './conversation/native.ts'
 export * from './scheduling/run-wire.ts'
 export { decodeNativeMessage, decodeHostDiscovery } from './conversation/native-codec.ts'
-export * from './conversation/collaboration.ts'
-export type * from './conversation/collaboration-control.ts'
+export * from './conversation/work-coordination.ts'
+export type * from './conversation/work-coordination-control.ts'
 
 export * from './conversation/input.ts'
 export * from './conversation/goal.ts'
 export * from './conversation/work-node.ts'
+export * from './conversation/question.ts'
 export * from './conversation/state.ts'
 
 export * from "./shared/settings.ts"

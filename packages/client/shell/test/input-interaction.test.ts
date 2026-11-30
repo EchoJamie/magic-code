@@ -64,7 +64,7 @@ test('路径原位查询取消，完整原稿及插入点恢复',()=>{
 import {pickerLayout,pickerBudget} from '../src/components/picker.ts'
 import {createShell} from '../src/shell.ts'
 import {createSpyTransport} from './fakes.ts'
-import {collaborationDetail,collaborationFixture} from './collaboration-fixture.ts'
+import {collaborationDetail,collaborationFixture} from './work-graph-fixture.ts'
 function collaborationStage(consultation=false){
  const view=(data:typeof collaborationFixture)=>({...data,members:data.members.map(one=>one.agent.agentId==='worker'&&consultation?{...one,agent:{...one.agent,purpose:'consultation' as const}}:one)})
  const spy=createSpyTransport(); const shell=createShell({...spy.transport,send(command){spy.transport.send(command);if(command.type==='collaboration.read')spy.emit(event('collaboration.view',view(collaborationDetail(command.member))))}}, { magicBase: '/test/.magic' })

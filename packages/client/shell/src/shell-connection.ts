@@ -138,7 +138,7 @@ export function createConnectionControl(host: ConnectionHost): {
     host.memoryDisconnected()
     let view = host.getView()
     view = { ...view, compactions: view.compactions.map(one => ['pending', 'running'].includes(one.state.state) ? { ...one, state: { ...one.state, state: 'unknown' } } : one) }
-    view = { ...view, background: { commands: view.background?.commands ?? [], waiting: [], unknown: true }, sudo: null }
+    view = { ...view, background: { commands: view.background?.commands ?? [], waiting: [], unknown: true }, question: view.question?.kind === 'secret-auth' ? null : view.question }
     host.clearSudoPassword()
     const unconfirmed = new Set([...view.settled, ...view.rows].filter(row => row.kind === 'user' && row.inputState === '提交中').map(row => row.kind === 'user' ? row.inputRef : undefined))
     const submittedRef = host.lastSubmitRef()

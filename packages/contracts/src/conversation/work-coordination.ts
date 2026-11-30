@@ -21,7 +21,7 @@ export type AgentIdentity = {
   readonly reachability: AgentReachability
   readonly at: Timestamp
 }
-export type Collaboration = {
+export type WorkCoordination = {
   readonly collaborationId: CollaborationId
   readonly originSessionId: SessionId
   readonly origin: EntryReference
@@ -31,6 +31,7 @@ export type Collaboration = {
   readonly state: 'open' | 'closing' | 'closed'
   readonly at: Timestamp
 }
+export type Collaboration = WorkCoordination
 export type MessagePart =
   | { readonly kind: 'text'; readonly text: string }
   | { readonly kind: 'blob'; readonly blob: string }
@@ -64,7 +65,7 @@ export type InboxItem = {
   readonly consumedAt?: Timestamp
   readonly includedAt?: Timestamp
 }
-export type Delegation = {
+export type Assignment = {
   readonly reasonFrom?: EntryReference
   /** 初始委派消息的 id，同时是委派身份。 */
   readonly delegationId: DelegationId
@@ -85,6 +86,7 @@ export type Delegation = {
   readonly reason?: string
   readonly at: Timestamp
 }
+export type Delegation = Assignment
 export type SharedConstraint = {
   readonly messageId: MessageId
   readonly collaborationId: CollaborationId
@@ -163,27 +165,27 @@ export type SpawnAgentInput = Omit<DelegateInput, 'assigneeId'> & {
  * 稳定 operationId 在整个记录库唯一；重试返回原受理结果，不代表允许重放副作用。
  * 错误抛出 Error；并发可预期裁决（接受、等待、准入、编辑）用显式结果返回。
  */
-export interface CollaborationRecords {
+export interface WorkCoordinationRecords {
   registerAgent(input: RegisterAgentInput): AgentIdentity
   getAgent(agentId: AgentId): AgentIdentity | undefined
   agentForSession(sessionId: SessionId): AgentIdentity | undefined
   updateAgent(agentId: AgentId, patch: { readonly name?: string; readonly role?: string; readonly responsibility?: string; readonly model?: AgentModelConfig }): AgentIdentity
   setReachability(agentId: AgentId, state: AgentReachability): void
-  openCollaboration(actor: AgentId, input: OperationInput & { readonly origin: EntryReference }): Collaboration
-  updateDefaultModel(collaborationId: CollaborationId, config: AgentModelConfig): Collaboration
-  getCollaboration(collaborationId: CollaborationId): Collaboration | undefined
-  collaborationForSession(sessionId: SessionId): Collaboration | undefined
+  openCollaboration(actor: AgentId, input: OperationInput & { readonly origin: EntryReference }): WorkCoordination
+  updateDefaultModel(collaborationId: CollaborationId, config: AgentModelConfig): WorkCoordination
+  getCollaboration(collaborationId: CollaborationId): WorkCoordination | undefined
+  collaborationForSession(sessionId: SessionId): WorkCoordination | undefined
   listMembers(collaborationId: CollaborationId): readonly AgentIdentity[]
-  spawn(actor: AgentId, input: SpawnAgentInput): { readonly agent: AgentIdentity; readonly delegation: Delegation }
-  delegate(actor: AgentId, input: DelegateInput): Delegation
-  getDelegation(delegationId: DelegationId): Delegation | undefined
-  listDelegations(collaborationId: CollaborationId): readonly Delegation[]
-  respondToDelegation(actor: AgentId, input: OperationInput & { readonly delegationId: DelegationId; readonly response: 'accept' | 'reject' | 'clarify'; readonly body?: readonly MessagePart[]; readonly reason?: string }): { readonly delegation: Delegation; readonly accepted: boolean; readonly reason?: string }
+  spawn(actor: AgentId, input: SpawnAgentInput): { readonly agent: AgentIdentity; readonly delegation: Assignment }
+  delegate(actor: AgentId, input: DelegateInput): Assignment
+  getDelegation(delegationId: DelegationId): Assignment | undefined
+  listDelegations(collaborationId: CollaborationId): readonly Assignment[]
+  respondToDelegation(actor: AgentId, input: OperationInput & { readonly delegationId: DelegationId; readonly response: 'accept' | 'reject' | 'clarify'; readonly body?: readonly MessagePart[]; readonly reason?: string }): { readonly delegation: Assignment; readonly accepted: boolean; readonly reason?: string }
   deliver(actor: AgentId, input: OperationInput & { readonly delegationId: DelegationId; readonly body: readonly MessagePart[]; readonly reason?: string }): AgentMessage
   /** 主会话认收交付（N9：手动/入口结束自动——via 标「自动认收」）。 */
-  receiveDelivery(actor: AgentId, delegationId: DelegationId, at: Timestamp, via?: 'manual' | 'auto'): Delegation
+  receiveDelivery(actor: AgentId, delegationId: DelegationId, at: Timestamp, via?: 'manual' | 'auto'): Assignment
   /** 放弃交付（N9：不认收、记未完成——received + reason='放弃认收'，不再等待）。 */
-  abandonDelivery(actor: AgentId, delegationId: DelegationId, at: Timestamp): Delegation
+  abandonDelivery(actor: AgentId, delegationId: DelegationId, at: Timestamp): Assignment
   send(actor: AgentId, input: SendMessageInput): AgentMessage
   readMessage(actor: AgentId, messageId: MessageId): AgentMessage | undefined
   /** 本成员有权读取的发出、收件、共同约束及关联讨论；不扩大到全协作日志。 */
@@ -211,3 +213,4 @@ export interface CollaborationRecords {
   closeCollaboration(collaborationId: CollaborationId, at: Timestamp): { readonly closed: boolean; readonly blockers: readonly string[] }
   operation(operationId: OperationId): OperationResult | undefined
 }
+export type CollaborationRecords = WorkCoordinationRecords

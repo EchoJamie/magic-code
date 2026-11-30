@@ -147,9 +147,9 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
     // **刚刚发生了一件事**（U50）——完成 / 失败 / 需要你；三类之外管理者一个都不发
     markRead: (ids) => client.markRead(ids),
     notices: (listener) => client.onNotice((notice) => listener(notice)),
-    sudo: {
-      subscribe: (listener) => client.onSudo(listener),
-      answer: (requestId, password) => client.answerSudo(requestId, password),
+    question: {
+      subscribe: (listener) => client.onQuestion(listener),
+      answer: (answer) => client.answerQuestion(answer),
     },
     // **语音**（U135）——录一句、给一句文字；采音与转写在本机那条 Swift 助手里。
     // 助手落在**数据目录**里（`<magic.base>/voice/`），与配置、记录、组件同一处。
@@ -423,14 +423,14 @@ export function terminalConnection(
     onStopped: feed((client, listener) => client.onStopped(listener)),
     onNotice: feed((client, listener) => client.onNotice(listener)),
     onLine: feed((client, listener) => client.onLine(listener)),
-    onSudo: feed((client, listener) => client.onSudo(listener)),
+    onQuestion: feed((client, listener) => client.onQuestion(listener)),
     onClose: feed((client, listener) => client.onClose(listener), true),
     send: (command) => current.send(command),
     stop: (session, scope) => current.stop(session, scope),
     confirmStop: (session) => current.confirmStop(session),
     get evidencePaths() { return current.evidencePaths },
     markRead: (ids) => current.markRead(ids),
-    answerSudo: (requestId, password) => current.answerSudo(requestId, password),
+    answerQuestion: (answer) => current.answerQuestion(answer),
     close: () => { closed = true; current.close() },
   }
   return {

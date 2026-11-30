@@ -22,7 +22,7 @@ import { openFocusReport } from './focus.ts'
 import { TuiApp } from './components/app.ts'
 import { createSessionTitleTab } from './session-title-tab.ts'
 import type { ControlTransport, ModelChoice, RunNotice, SessionId, StopScope } from '@magic/contracts'
-import type { RunFeed, ResumeFeed, StopReport, SudoFeed } from './shell.ts'
+import type { RunFeed, ResumeFeed, StopReport, QuestionFeed } from './shell.ts'
 
 /** 启动入参——传输由装配注入；`boot` 是「订阅之后、放开输入之前」那一跳。 */
 export type RunTuiOptions = {
@@ -127,8 +127,8 @@ export type RunTuiOptions = {
   /** **刚刚发生了一件事**（U50）——完成 / 失败 / 需要你。见 `ShellOptions.notices`。 */
   readonly markRead?: ((ids: readonly string[]) => void) | undefined
   readonly notices?: ((listener: (notice: RunNotice) => void) => void) | undefined
-  /** **sudo 密码组件**（U129）——密码只经这条瞬时通道到 Engine。 */
-  readonly sudo?: SudoFeed | undefined
+  /** **统一 question 交互通道**（D7 · 并入原 sudoAuth）——请求与答复走 UI↔Engine 瞬时通道。 */
+  readonly question?: QuestionFeed | undefined
   /** **语音输入**（U135）——装配把本机能力递进来；不给＝这台机器上没有语音入口。 */
   readonly voice?: ShellOptions['voice'] | undefined
   /** **实验性 · 语音输入开着没有**（D75）——缺省关，此后随 `prefs.state` 走。 */
@@ -181,7 +181,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     evidencePaths: options.evidencePaths,
     lines: options.lines,
     notices: options.notices,
-    sudo: options.sudo,
+    question: options.question,
     markRead: options.markRead,
     ...(sessionTitleTab === undefined ? {} : { sessionTitleTab }),
     // **「放开输入」以 `boot` 完成为界**（技术方案 · 装配视图第 5 步 · U25 收敛）——

@@ -17,7 +17,7 @@ import type { ManagerContext } from './context.ts'
 
 /** 客户端命令的受理、路由与回执。 */
 export function installCommands(ctx: ManagerContext): void {
-  const { options, now, store, lastRuns, connections, sessions, mcpCatalog, compactions, control, collaboration, environments, collaborationInputs, sudoRequests, diagnosticLog, identity } = ctx
+  const { options, now, store, lastRuns, connections, sessions, mcpCatalog, compactions, control, collaboration, environments, collaborationInputs, questionRequests, diagnosticLog, identity } = ctx
   const { clients } = connections
   const { workRoot, isArchived, manageSession } = sessions
   const read = installReadCommands(ctx)
@@ -149,7 +149,7 @@ export function installCommands(ctx: ManagerContext): void {
           }
           if (message.t === 'stop') ctx.stopRun(client, message.session, message.scope)
           if (message.t === 'stop.confirm') ctx.confirmStop(client, message.session)
-          if (message.t === 'sudo.answer') ctx.answerSudo(client, message)
+          if (message.t === 'question.answer') ctx.answerQuestion(client, message)
           if (message.t === 'bye') ctx.dropConnection(client.id)
           return
         }
@@ -611,34 +611,151 @@ export function installCommands(ctx: ManagerContext): void {
     ctx.runStops.stopExecution(conn, session, scope)
   }
 
-  /** 一个窗口走了：把它占着、而再没人看着的 sudo 认证收掉。 */
+  /** 一个窗口走了：仅收掉再没人看着的 secret-auth 请求；choice-input 留在会话上不销毁。 */
   function dropConnection(id: number): void {
     connections.dropClient(id)
-    for (const [requestId, request] of sudoRequests) {
-      if (connections.watching(request.executor).length === 0) cancelSudo(requestId, request.executor)
+    for (const [requestId, pending] of questionRequests) {
+      if (pending.kind === 'secret-auth' && connections.watching(pending.executor).length === 0) {
+        cancelQuestion(requestId, pending.executor)
+      }
     }
   }
 
-  /** sudo 认证落定：转给执行者，并让其余窗口撤掉组件。密码不在这里留痕。 */
-  function answerSudo(conn: ClientConn, message: Extract<ClientToManager, { t: 'sudo.answer' }>): void {
-    const request = sudoRequests.get(message.requestId)
-    if (request === undefined || conn.target !== request.executor) return
-    const executor = request.executor
-    sudoRequests.delete(message.requestId)
-    send(executor, message.cancelled === true
-      ? { t: 'sudo.answer', requestId: message.requestId, cancelled: true }
-      : { t: 'sudo.answer', requestId: message.requestId, password: message.password ?? '' })
-    for (const watcher of connections.watching(executor)) {
-      watcher.link.send({ t: 'sudo.settled', requestId: message.requestId })
+  /** 统一 question 答复路由：secret-auth 直转执行者；choice-input 落授权或把反馈送回协调者。 */
+  function answerQuestion(conn: ClientConn, message: Extract<ClientToManager, { t: 'question.answer' }>): void {
+    const { answer } = message
+    const pending = questionRequests.get(answer.requestId)
+    if (pending === undefined) return
+    if (pending.kind === 'secret-auth') {
+      if (answer.kind !== 'secret-auth' || conn.target !== pending.executor) return
+      questionRequests.delete(answer.requestId)
+      const root = workRoot(pending.executor.run.session ?? '')
+      if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
+        store.attention.clear(root)
+      }
+      send(pending.executor, { t: 'question.answer', answer })
+      for (const watcher of connections.watching(pending.executor)) {
+        watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
+      }
+      ctx.native.changed()
+      ctx.pushRuns(true)
+      return
+    }
+    if (answer.kind !== 'choice-input' || conn.selectedSession !== pending.session || conn.readonlyObserver === true) return
+    questionRequests.delete(answer.requestId)
+    const root = workRoot(pending.session)
+    if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
+      store.attention.clear(root)
+    }
+    for (const watcher of clients.values()) {
+      if (watcher.selectedSession === pending.session) watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
+    }
+    if (answer.action === 'approve') {
+      collaboration.authorizeGraph(pending.collaborationId)
+    } else {
+      const text = answer.text.trim()
+      if (text !== '') {
+        void collaborationCommand(conn, { type: 'collaboration.input', input: { text } })
+      }
+    }
+    ctx.native.changed()
+    ctx.pushRuns(true)
+  }
+
+  function cancelQuestion(requestId: string, executor?: Executor): void {
+    const pending = questionRequests.get(requestId)
+    if (pending === undefined) return
+    questionRequests.delete(requestId)
+    if (pending.kind === 'secret-auth') {
+      const target = executor ?? pending.executor
+      const root = workRoot(target.run.session ?? '')
+      if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${requestId}`) {
+        store.attention.clear(root)
+      }
+      send(target, { t: 'question.answer', answer: { kind: 'secret-auth', requestId, cancelled: true } })
+      for (const watcher of connections.watching(target)) {
+        watcher.link.send({ t: 'question.settled', requestId })
+      }
+      ctx.native.changed()
+      ctx.pushRuns(true)
+      return
+    }
+    const root = workRoot(pending.session)
+    if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${requestId}`) {
+      store.attention.clear(root)
+    }
+    for (const watcher of clients.values()) {
+      if (watcher.selectedSession === pending.session) watcher.link.send({ t: 'question.settled', requestId })
+    }
+    ctx.native.changed()
+    ctx.pushRuns(true)
+  }
+
+  function ensureGraphQuestion(session: string): void {
+    const pending = collaboration.pendingGraphConfirm(session)
+    if (pending === undefined) return
+    if (!pending.validation.ok) {
+      ctx.notify(
+        session,
+        'needs-you',
+        `graph-preflight:${pending.collaborationId}`,
+        `工作图预检未通过（${pending.validation.issues.length} 项），请修正后再确认开工：${pending.validation.issues[0]?.detail ?? ''}`,
+      )
+      ctx.pushRuns(true)
+      return
+    }
+    for (const existing of questionRequests.values()) {
+      if (existing.kind === 'choice-input' && existing.collaborationId === pending.collaborationId) return
+    }
+    const requestId = `graph-confirm:${pending.collaborationId}:${crypto.randomUUID()}`
+    const question = {
+      kind: 'choice-input' as const,
+      requestId,
+      session,
+      title: `开工确认（工作图 · ${pending.nodes.length} 个节点）`,
+      summary: pending.nodes.map(n => `${n.nodeId} · ${n.scope}（验收：${n.expects}）`),
+      approveLabel: '同意并开始执行',
+      feedbackLabel: '提出调整建议',
+    }
+    questionRequests.set(requestId, { kind: 'choice-input', collaborationId: pending.collaborationId, session, question })
+    for (const watcher of clients.values()) {
+      if (watcher.selectedSession === session) watcher.link.send({ t: 'question.request', question })
+    }
+    ctx.notify(session, 'needs-you', `question:${requestId}`, `工作图已就绪（${pending.nodes.length} 个节点），等待确认开工`)
+    ctx.pushRuns(true)
+  }
+
+  function clearSessionQuestion(session: string): void {
+    for (const [requestId, pending] of questionRequests) {
+      if (pending.kind !== 'choice-input' || pending.session !== session) continue
+      questionRequests.delete(requestId)
+      const root = workRoot(session)
+      if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${requestId}`) {
+        store.attention.clear(root)
+      }
+      for (const watcher of clients.values()) {
+        if (watcher.selectedSession === session) watcher.link.send({ t: 'question.settled', requestId })
+      }
     }
   }
 
-  function cancelSudo(requestId: string, executor: Executor): void {
-    if (!sudoRequests.delete(requestId)) return
-    send(executor, { t: 'sudo.answer', requestId, cancelled: true })
-    for (const watcher of connections.watching(executor)) {
-      watcher.link.send({ t: 'sudo.settled', requestId })
+  function replayQuestions(conn: ClientConn, session: string | null, executor?: Executor): void {
+    if (executor !== undefined) {
+      for (const pending of questionRequests.values()) {
+        if (pending.kind === 'secret-auth' && pending.executor === executor) {
+          conn.link.send({ t: 'question.request', question: pending.question })
+        }
+      }
     }
+    if (session === null) return
+    let hasChoice = false
+    for (const pending of questionRequests.values()) {
+      if (pending.kind === 'choice-input' && pending.session === session) {
+        hasChoice = true
+        conn.link.send({ t: 'question.request', question: pending.question })
+      }
+    }
+    if (!hasChoice) ensureGraphQuestion(session)
   }
 
   ctx.accept = accept
@@ -650,6 +767,9 @@ export function installCommands(ctx: ManagerContext): void {
   ctx.stopRun = stopRun
   ctx.confirmStop = confirmStop
   ctx.dropConnection = dropConnection
-  ctx.answerSudo = answerSudo
-  ctx.cancelSudo = cancelSudo
+  ctx.answerQuestion = answerQuestion
+  ctx.cancelQuestion = cancelQuestion
+  ctx.ensureGraphQuestion = ensureGraphQuestion
+  ctx.clearSessionQuestion = clearSessionQuestion
+  ctx.replayQuestions = replayQuestions
 }

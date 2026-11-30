@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { collaborationRuntime, requestText, spawnMember } from './run-collaboration-fixture.ts'
+import { collaborationRuntime, requestText, spawnMember } from './run-work-coordination-fixture.ts'
 
 test('读取旧协作与clear并发：迟到快照不能把新工作接回旧协作', async () => {
   const f = await collaborationRuntime('clear-query-race', call => {

@@ -5,7 +5,7 @@ import { createKnowledgeRecords } from './knowledge.ts'
 import { initKnowledgeSchema } from './knowledge-schema.ts'
 import {initInputSchema,createInputRecords} from './inputs.ts'
 import type { CollaborationRecords } from '@magic/contracts'
-import { createCollaborationRecords } from './collaboration.ts'
+import { createCollaborationRecords } from './work-coordination.ts'
 /**
  * 记录库——`RecordsService` 的实现（判据 1–6 的落点）。
  *

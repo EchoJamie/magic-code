@@ -13,8 +13,8 @@ import { createClientConnections, type ClientConn } from './connections.ts'
 import { createExecutorControl, sendToExecutor as send, type Executor } from './executor-control.ts'
 import { createSessionManagement } from './session-management.ts'
 import { createCompactController } from './compact.ts'
-import { createManagedCollaboration } from './collaboration.ts'
-import { captureCollaborationNative, mergeCollaborationNative } from './collaboration-native.ts'
+import { createManagedCollaboration } from './work-coordination.ts'
+import { captureCollaborationNative, mergeCollaborationNative } from './work-coordination-native.ts'
 import { createNativeServer } from './native-server.ts'
 import { socketHandlers } from './wire.ts'
 import { softwareSource } from './runtime-launch.ts'
@@ -83,9 +83,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   ctx.stopKillMs = stopKillMs
 
   const connections = createClientConnections(() => ctx.native.changed(), options.log, (executor) => {
-    for (const [requestId, request] of ctx.sudoRequests) {
-      if (request.executor !== executor) continue
-      for (const conn of ctx.connections.watching(executor)) conn.link.send({ t: 'sudo.request', requestId, command: request.command })
+    for (const conn of ctx.connections.watching(executor)) {
+      ctx.replayQuestions(conn, executor.run.session, executor)
     }
   })
   ctx.connections = connections
@@ -186,13 +185,13 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   const collaborationInputs = new Map<string, { conn: ClientConn; session: string; target: string; ref?: string }>()
   /**
-   * 在途 sudo 认证（U129）——`requestId → 发起它的执行者`。
-   *
-   * 密码不在这里留：`sudo.answer` 一进来就原样转给执行者，表里删掉这一条。
+   * 统一在途 question 请求（D7）：
+   * - `secret-auth`（原 sudo 认证）：`requestId → 发起它的执行者`，密码不在这里留痕；
+   * - `choice-input`（如开工确认）：`requestId → 关联协作与会话`，切换会话/重连可重放恢复。
    */
-  const sudoRequests = new Map<string, { readonly executor: Executor; readonly command: string }>()
+  const questionRequests: ManagerContext['questionRequests'] = new Map()
   ctx.collaborationInputs = collaborationInputs
-  ctx.sudoRequests = sudoRequests
+  ctx.questionRequests = questionRequests
 
   const sessions = createSessionManagement({
     store, now, liveOf: session => ctx.liveOf(session), lastRuns, accepting: () => !ctx.stopped,
@@ -342,11 +341,17 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       if (summary === undefined) return undefined
       const notice = ctx.reconcileNotice(root)
       const run = ctx.liveOf(root)?.run ?? lastRuns.get(root)
+      const pendingQ = [...questionRequests.values()].find(q => {
+        const s = q.kind === 'secret-auth' ? q.executor.run.session : q.session
+        return s != null && sessions.workRoot(s) === root
+      })
+      const action = pendingQ === undefined ? undefined : pendingQ.kind === 'secret-auth' ? '等待 sudo 认证' : '等待确认开工'
       return {
         session: root, title: summary.title ?? '未命名工作', workspace: summary.workspace ?? [],
         archived: summary.archived, canArchive: summary.canArchive, terminalOpen: summary.terminalOpen,
         state: summary.state, since: run?.since ?? summary.at, gen: ctx.workStopGeneration(root),
         affected: !summary.archived && !summary.canArchive,
+        ...(action === undefined ? {} : { action }),
         ...(summary.reason === undefined ? {} : { reason: summary.reason }),
         ...(notice === undefined ? {} : { currentNotice: notice }),
       }

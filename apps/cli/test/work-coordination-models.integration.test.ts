@@ -138,7 +138,7 @@ describe('成员主机装配', () => {
       expect(texts(f.seen.at(-1))).not.toContain('CHANGED_FILE')
       const tools = f.seen[0]?.body['tools'] as { function: { name: string } }[]
       expect(tools.some(tool => tool.function.name === 'read')).toBe(true)
-      expect(tools.filter(tool => !tool.function.name.startsWith('agent_')).map(tool => tool.function.name)).toEqual(readerTools)
+      expect(tools.filter(tool => !tool.function.name.startsWith('agent_') && tool.function.name !== 'create_agent' && tool.function.name !== 'work_graph').map(tool => tool.function.name)).toEqual(readerTools)
       writeFileSync(f.guide, 'GUIDANCE_CURRENT_B')
       writeFileSync(join(f.skillDir, 'SKILL.md'), '---\nname: review\ndescription: review things\n---\nREQUIRED_SKILL_CURRENT_B')
       await shell.submit('再检查一次', 3000)

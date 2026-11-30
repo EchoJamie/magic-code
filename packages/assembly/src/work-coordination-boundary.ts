@@ -1,5 +1,6 @@
 import type { AgentIdentity, AgentModelConfig, Collaboration, CollaborationRecords, CollaborationReply, CollaborationRequest, Delegation, EntryReference, KnowledgeRecords, KnowledgeReference, RecordsService, StopResult, ToolCall } from '@magic/contracts'
 import type { CollaborationBoundary } from '@magic/conversation'
+import { validateWorkGraph } from '@magic/contracts'
 
 /**
  * **准入拒绝理由 → 面向模型/用户的文案**（T2.2 · N14）。
@@ -26,6 +27,11 @@ function admissionRefusalOf(reason: string): string {
 /** 每个执行实例只认自己的持久身份。模型参数没有重绑身份/委派的入口。 */
 export function createCollaborationBoundary(input: {
   readonly records: CollaborationRecords
+  readonly workGraph?: {
+    readonly listNodes: (collaborationId: string) => readonly import('@magic/contracts').WorkNode[]
+    readonly nodeByAgent: (agentId: string) => import('@magic/contracts').WorkNode | undefined
+    readonly verificationsFor?: (delegationId: string) => readonly import('@magic/contracts').DeliveryVerification[]
+  } | undefined
   readonly ownNoteCall?: (call: ToolCall) => boolean
   readonly materials?: Pick<RecordsService, 'readEntries'>
   readonly knowledge?: KnowledgeRecords
@@ -113,12 +119,59 @@ export function createCollaborationBoundary(input: {
         (c.affectedAgents === undefined || c.affectedAgents.includes(self.agentId)))
       const displayedSelf = await projectAgent(self, provided)
       const current = assignments.find(item => item.delegationId === delegation?.delegationId)
+      const graphLine = (() => {
+        if (input.workGraph === undefined) return undefined
+        const nodes = input.workGraph.listNodes(collaboration.collaborationId)
+        if (nodes.length === 0) return undefined
+        const passedIds = new Set(nodes.filter(n => n.state === 'pass').map(n => n.nodeId))
+        if (self.agentId === collaboration.coordinatorId) {
+          const passed = nodes.filter(n => n.state === 'pass').map(n => n.nodeId)
+          const ready = nodes.filter(n => n.state === 'working' && n.assignee === undefined && n.dependsOn.every(d => passedIds.has(d))).map(n => n.nodeId)
+          const running = nodes.filter(n => n.state === 'working' && n.assignee !== undefined).map(n => n.nodeId)
+          const blocked = nodes.filter(n => n.state === 'working' && !n.dependsOn.every(d => passedIds.has(d))).map(n => n.nodeId)
+          const lines = [`工作图态势：共 ${nodes.length} 节点（已通过 ${passed.length}：${passed.join('、') || '无'}；就绪待实例化：${ready.join('、') || '无'}；执行中：${running.join('、') || '无'}；待上游：${blocked.join('、') || '无'}）`]
+          // 验收点聚合（§6.3）：交付包 + 核验差距清单 + 节点验收标准
+          const pendingAccept = nodes.filter(n => n.state === 'working' && n.assignee?.delegationId !== undefined).flatMap(node => {
+            const del = allDelegations.find(d => d.delegationId === node.assignee!.delegationId && d.state === 'delivered')
+            if (del === undefined) return []
+            const msg = del.deliveryMessageId === undefined ? undefined : records.readMessage(self.agentId, del.deliveryMessageId)
+            const packText = msg?.body.find(p => p.kind === 'text')?.text
+            let packSummary = packText ?? '无交付摘要'
+            if (packText !== undefined) {
+              try {
+                const raw = JSON.parse(packText) as { conclusion?: string; artifacts?: string[]; unresolved?: string[] }
+                packSummary = `结论：${raw.conclusion ?? '无'}；产物：${raw.artifacts?.join('、') || '无'}${raw.unresolved?.length ? `；未决：${raw.unresolved.join('、')}` : ''}`
+              } catch { /* 非 JSON 正文保留原文 */ }
+            }
+            const verification = input.workGraph?.verificationsFor?.(String(del.delegationId)).at(-1)
+            const checksSummary = verification?.commandChecks?.length
+              ? `；验证命令：${verification.commandChecks.filter(c => c.exitCode === 0).length}/${verification.commandChecks.length} 通过`
+              : ''
+            const verifySummary = verification === undefined
+              ? '核验记录：无'
+              : `核验：满足[${verification.satisfied.join('；') || '无'}]，缺项[${verification.missing.join('；') || '无'}]，存疑[${verification.uncertain.join('；') || '无'}]${checksSummary}`
+            return [`待验收聚合[${node.nodeId}]：验收标准=${node.expects}｜${packSummary}｜${verifySummary}`]
+          })
+          const validation = validateWorkGraph(nodes)
+          const preflightLine = validation.ok ? [] : [`工作图预检未通过（${validation.issues.length} 项）：${validation.issues.map(i => i.detail).join('；')}`]
+          return [...lines, ...preflightLine, ...pendingAccept].join('\n')
+        }
+        const myNode = input.workGraph.nodeByAgent(self.agentId)
+        if (myNode === undefined) return undefined
+        const upstream = myNode.dependsOn.map(depId => {
+          const dep = nodes.find(n => n.nodeId === depId)
+          return `${depId}(${dep?.state ?? '未知'})`
+        }).join('、') || '无'
+        const downstream = nodes.filter(n => n.dependsOn.includes(myNode.nodeId)).map(n => n.nodeId).join('、') || '无'
+        return `我的图位：节点 ${myNode.nodeId}（${myNode.state}）｜范围：${myNode.scope}｜验收：${myNode.expects}｜上游：${upstream}｜下游等待：${downstream}`
+      })()
       return `身份：${self.name}（${self.agentId}）。协调者：${collaboration.coordinatorId}。\n` +
         `原交代：${collaboration.origin.sessionId}#${collaboration.origin.entryId}\n` +
         `职责：${displayedSelf.responsibility ?? self.role}\n` +
         `当前委派：${delegation === undefined ? self.agentId === collaboration.coordinatorId ? '原入口负责推进、核验与整合，可自行执行原交代范围内的工作' : '尚无已接受委派；只能判断和澄清，不执行工作操作' : `${delegation.delegationId} · ${current?.scope}`}\n` +
         `未结束请求：${JSON.stringify(assignments)}\n` +
-        `共同约束消息：${constraints.map(c => c.messageId).join('、') || '无'}`
+        `共同约束消息：${constraints.map(c => c.messageId).join('、') || '无'}` +
+        (graphLine === undefined ? '' : `\n${graphLine}`)
     },
     admit(call) {
       const state = binding()
@@ -182,6 +235,9 @@ export function createCollaborationBoundary(input: {
         const list = value as { self: AgentIdentity; members: readonly AgentIdentity[]; collaboration?: Collaboration; delegations?: readonly Delegation[] }
         value = { ...list, self: await projectAgent(list.self, provided), members: await Promise.all(list.members.map(agent => projectAgent(agent, provided))),
           ...(list.delegations === undefined ? {} : { delegations: await Promise.all(list.delegations.map(d => projectDelegation(d, provided))) }) }
+      } else if (request.action === 'output') {
+        const output = value as { member: AgentIdentity }
+        value = { ...output, member: await projectAgent(output.member, provided) }
       } else if (request.action === 'spawn') {
         const spawned = value as { agent: AgentIdentity; delegation: Delegation }
         value = { ...spawned, agent: await projectAgent(spawned.agent, provided), delegation: await projectDelegation(spawned.delegation, provided) }

@@ -15,6 +15,7 @@ import type {
   NativeSession,
   NativeWork,
   NoticeKind,
+  QuestionRequest,
   RunRow,
   ServiceIdentity,
   StopPhase,
@@ -32,7 +33,7 @@ type Connections = ReturnType<typeof import('../connections.ts').createClientCon
 type Sessions = ReturnType<typeof import('../session-management.ts').createSessionManagement>
 type Compactions = ReturnType<typeof import('../compact.ts').createCompactController>
 type Control = ReturnType<typeof import('../executor-control.ts').createExecutorControl>
-type Collaboration = ReturnType<typeof import('../collaboration.ts').createManagedCollaboration>
+type Collaboration = ReturnType<typeof import('../work-coordination.ts').createManagedCollaboration>
 type Native = ReturnType<typeof import('../native-server.ts').createNativeServer>
 type RunStops = ReturnType<typeof import('../stopping.ts').createRunStops>
 type Store = ReturnType<typeof import('@magic/data').createRecordsStore>
@@ -171,7 +172,11 @@ export type ManagerContext = {
 
   // —— 协作与执行者控制 ——
   collaborationInputs: Map<string, { conn: ClientConn; session: string; target: string; ref?: string }>
-  sudoRequests: Map<string, { readonly executor: Executor; readonly command: string }>
+  questionRequests: Map<
+    string,
+    | { readonly kind: 'secret-auth'; readonly executor: Executor; readonly question: Extract<QuestionRequest, { kind: 'secret-auth' }> }
+    | { readonly kind: 'choice-input'; readonly collaborationId: import('@magic/contracts').CollaborationId; readonly session: import('@magic/contracts').SessionId; readonly question: Extract<QuestionRequest, { kind: 'choice-input' }> }
+  >
   control: Control
   collaboration: Collaboration
 
@@ -249,8 +254,11 @@ export type ManagerContext = {
   bindEnvironment(executor: Executor, session: string | null): void
   deliver(executor: Executor, command: Command): void
   dropConnection(id: number): void
-  answerSudo(conn: ClientConn, message: Extract<ClientToManager, { t: 'sudo.answer' }>): void
-  cancelSudo(requestId: string, executor: Executor): void
+  answerQuestion(conn: ClientConn, message: Extract<ClientToManager, { t: 'question.answer' }>): void
+  cancelQuestion(requestId: string, executor?: Executor): void
+  ensureGraphQuestion(session: string): void
+  clearSessionQuestion(session: string): void
+  replayQuestions(conn: ClientConn, session: string | null, executor?: Executor): void
 
   // —— 执行者交接与收尾 ——
   onExecutorMessage(executor: Executor, message: ExecutorToManager): void

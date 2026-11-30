@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CONSULTATION_TOOL_NAMES } from '@magic/contracts'
-import { collaborationRuntime, latch, requestText, type ModelReply } from './run-collaboration-fixture.ts'
+import { collaborationRuntime, latch, requestText, type ModelReply } from './run-work-coordination-fixture.ts'
 
 const consult: ModelReply = { tool: 'consult_arcane', args: { operationId: 'consult-1', question: '查 workspace 中的关键证据，判断启动失败原因；只给建议。', body: [{ kind: 'text', text: '相关约束：保持只读。' }] } }
 const usage = { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 }

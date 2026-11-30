@@ -41,6 +41,9 @@ export function createSessionManagement(input: {
       if (group.executions.some(e => e.state !== 'finished')) return false
       if (group.collaboration.state === 'open' || group.collaboration.state === 'closing') {
         if (group.collaboration.state === 'closing') return false
+        const nodes = store.workGraph.listNodes(group.collaboration.collaborationId)
+        if (nodes.length > 0 && store.workGraph.isAuthorized(group.collaboration.collaborationId)
+          && !store.workGraph.allPassed(group.collaboration.collaborationId)) return false
         if (group.delegations.some(d => !['received', 'rejected', 'cancelled'].includes(d.state) || (d.deliveryMessageId !== undefined && d.receivedAt === undefined))) return false
         // 未读信件只挡「还有活委派的成员」（他们可能回来消费）；委派已作废的成员不会再
         // 有读者——停止后死工作的未读信件不挡归档（终局资格由账面待办判，不看读指针）。

@@ -9,7 +9,7 @@
  * 段的**边界**＝标题行（`sectionHeading`）：装配产物里段以此为起点，段齐 / 段界断言据此定位。
  */
 
-import { COLLABORATION_HINT } from '../collaboration.ts'
+import { COLLABORATION_HINT } from '../work-coordination.ts'
 import { PROMPT_SECTIONS } from './structure.ts'
 import type { PromptSectionId } from './structure.ts'
 

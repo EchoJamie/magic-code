@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { collaborationRuntime } from './run-collaboration-fixture.ts'
+import { collaborationRuntime } from './run-work-coordination-fixture.ts'
 
 /**
  * 窗口自己的模型选择（用户 2026-11-19 定：连接是核心、会话懒建立）。

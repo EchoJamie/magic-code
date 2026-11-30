@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { collaborationRuntime, latch, requestText, spawnMember } from './run-collaboration-fixture.ts'
+import { collaborationRuntime, latch, requestText, spawnMember } from './run-work-coordination-fixture.ts'
 
 for (const response of ['clarify', 'reject', 'accept'] as const) {
   test(`真实 manager/socket/executor：入口让出后 ${response} 的唤起语义`, async () => {

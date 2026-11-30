@@ -19,8 +19,8 @@ import type { Content, Entry, PlanNote, SessionSummary, UsedSkill } from './entr
 import type { BlobRef, DelegationId, RecordId, SessionId, StepId, Timestamp, TurnId } from '../shared/ids.ts'
 // 模型面的两格（U41）——连线与缓存读数自 `model.ts`（两边都是 `import type`，编译期擦除）
 import type { ModelInfoRead, ReasoningSetting, VendorInfo } from '../shared/model.ts'
-import type { CollaborationView } from './collaboration-control.ts'
-import type { AgentMessage } from './collaboration.ts'
+import type { CollaborationView } from './work-coordination-control.ts'
+import type { AgentMessage } from './work-coordination.ts'
 
 // —— 标量与枚举 ——
 
@@ -428,6 +428,8 @@ export type EventDataOf = {
   'model.usage': {
     /** 宿主在本次请求开始时绑定的委派；缺省表示当时没有已接受的委派。 */
     readonly delegationId?: DelegationId
+    /** 阶段二成本归集（§8.3）：本次调用所属的工作图节点；缺省表示主会话或非图节点调用。 */
+    readonly nodeId?: string
     /**
      * 本次**完整**输入消耗（**含**已计入输入的缓存部分）。
      * **未上报＝不给这一位**——不补零（服务端明说 0 才是 0，见 `ModelUsage`）。

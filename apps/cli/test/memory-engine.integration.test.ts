@@ -89,7 +89,7 @@ test('真实 TUI→Engine→记录读取/来源链不启动执行者，纠正绑
 })
 
 test('真实shell到Engine执行器：会话引用落盘并送达模型，召回守住上界，普通纠正读取目标当前正文', async () => {
-  const { collaborationRuntime } = await import('./run-collaboration-fixture.ts')
+  const { collaborationRuntime } = await import('./run-work-coordination-fixture.ts')
   const f = await collaborationRuntime('memory-reference-delivery', () => ({ text: '引用与纠正对象已收到' }))
   const type = (text: string) => { for (const char of text) f.shell.key({ kind: 'char', char }) }
   const idle = () => f.manager.runs().some(run => run.session === f.session() && run.state === 'idle')

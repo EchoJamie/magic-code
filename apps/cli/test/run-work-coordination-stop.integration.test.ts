@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { OwnedProcess } from '@magic/contracts'
-import { latch, spawnMember, type ModelReply } from './run-collaboration-fixture.ts'
-import { alive, stopRuntime, type StopRuntime } from './run-collaboration-stop-fixture.ts'
+import { latch, spawnMember, type ModelReply } from './run-work-coordination-fixture.ts'
+import { alive, stopRuntime, type StopRuntime } from './run-work-coordination-stop-fixture.ts'
 
 const delivery = { conclusion: 'LATE_DELIVERY_ORIGINAL_CONCLUSION', artifacts: ['local-result.txt'], verified: ['受控本地验证'], unresolved: ['待入口复核'] }
 const spawnDescendant: ModelReply = { tool: 'create_agent', args: { operationId: 'spawn-descendant', name: '后代 B', responsibility: '独立核对细节', scope: '回调细节', body: [{ kind: 'text', text: '核对细节后回报 A' }], model: { choice: 'arcane' }, modelReason: '复杂细节需要独立核对' } }

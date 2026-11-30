@@ -1,7 +1,7 @@
 import type { InputPurpose, MagicConfig, StoredInput } from '@magic/contracts'
 import { isTurnTimingEvent, type TurnTimingEvent } from '@magic/contracts'
 import { foldRound, type RoundTiming } from './boards/conversation/round.ts'
-import { messageRows } from './boards/conversation/collaboration.ts'
+import { messageRows } from './boards/conversation/work-graph.ts'
 import type { McpCatalog } from './boards/capabilities/mcp.ts'
 import { modelLabel } from './boards/capabilities/models.ts'
 
@@ -625,16 +625,31 @@ export type Stashed = {
 
 /** 一屏的全部状态（记录区 ＋ 左下交互区 ＋ 状态行）。 */
 /**
- * **sudo 密码组件**（U129）——只存展示用的那一格，**不存密码本身**。
- * `masked` 是已输入的位数（屏上按它画点），密码在 shell 的闭包里。
+ * **统一 question 交互组件**（D7 · 并入原 sudoAuth）。
+ * - `secret-auth`：只存已输入位数 `masked`，密钥只在 shell 闭包里；
+ * - `choice-input`：选项卡＋自由输入（无单纯拒绝项）。
  */
-export type SudoPrompt = {
-  readonly requestId: string
-  readonly command: string
-  readonly masked: number
-  readonly busy?: true
-  readonly error?: string
-}
+export type QuestionPrompt =
+  | {
+      readonly kind: 'secret-auth'
+      readonly requestId: string
+      readonly command: string
+      readonly masked: number
+      readonly busy?: true
+      readonly error?: string
+    }
+  | {
+      readonly kind: 'choice-input'
+      readonly requestId: string
+      readonly session: SessionId
+      readonly title: string
+      readonly summary: readonly string[]
+      readonly approveLabel: string
+      readonly feedbackLabel: string
+      readonly selected: 0 | 1
+      readonly feedback: string
+      readonly note?: string
+    }
 
 export type ShellView = {
   /** Engine 当前提醒的来源；只用于确认对应内容已呈现。 */
@@ -645,8 +660,8 @@ export type ShellView = {
    * 呈现半边不变。
    */
   readonly escapes?: readonly RunNotice[]
-  /** sudo 密码组件（U129）——开着时占住输入区。 */
-  readonly sudo?: SudoPrompt | null
+  /** 统一 question 交互组件（D7）——开着时占住交互底栏。 */
+  readonly question?: QuestionPrompt | null
   readonly round: RoundTiming | null
   readonly pendingInputs: readonly StoredInput[]
   /**
@@ -812,7 +827,7 @@ export function createView(input: CreateViewInput = {}): ShellView {
     refs: [],
     stashed: null,
     flash: null,
-    sudo: null,
+    question: null,
 
     exitArmed: false,
 

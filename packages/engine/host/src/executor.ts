@@ -117,7 +117,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       done?.(message.reply)
       return
     }
-    if (message.t === 'sudo.answer') sudo.answer(message)
+    if (message.t === 'question.answer') sudo.answer(message)
   })
   link.onClose(() => {
     for (const done of requests.values()) done({ ok: false, reason: '管理者连接已断开；请求结果可按原 operationId 查询，不自动重做' })

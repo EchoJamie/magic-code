@@ -121,3 +121,87 @@ test('graph.read 的请求不经 operationId 配对也能过；成员 graph.read
     expect(String((read as { ok: false; reason: string }).reason)).toContain('尚未展开协作')
   } finally { store.close(); removeDir(dir) }
 })
+
+test('首次 graph.create 自动展开协作——无需先 spawn 成员即可立骨架', async () => {
+  const dir = tempDir('magic-graph-open-')
+  const store = createRecordsStore({ dataDir: dir, workspace: [dir] })
+  const records = store.collaboration
+  const sessionId = 'origin'
+  const entryId = store.serviceFor(sessionId).appendEntry({ kind: 'user', content: { text: '直接建图' }, at: 1 })
+  const model = { protocol: 'chat-completions' as const, endpoint: 'https://models.example/v1', choice: 'cantrip' as const, provider: 'test', model: 'entry' }
+  const actor = records.registerAgent({ operationId: 'identity', sessionId, name: '入口', role: '', model, at: 2 })
+  const actions = createCollaborationActions({ records, now: Date.now, workGraph: store.workGraph,
+    origin: async () => ({ sessionId, entryId }), resolveModel: async () => model,
+    start: async () => undefined, wake: () => undefined, cancel: async () => undefined, changed: () => undefined })
+  try {
+    expect(records.collaborationForSession(sessionId)).toBeUndefined()
+    const res = await actions.request(actor.agentId, {
+      action: 'graph.create',
+      operationId: 'g-init',
+      nodes: [{ nodeId: 'n1', scope: '首节点', expects: '通过单测', dependsOn: [], tools: ['read'] }],
+    })
+    expect(res.ok).toBe(true)
+    const work = records.collaborationForSession(sessionId)
+    expect(work).toBeDefined()
+    expect(work!.coordinatorId).toBe(actor.agentId)
+    expect(store.workGraph.listNodes(work!.collaborationId)).toHaveLength(1)
+
+    // 画图阶段未授权时允许 graph.clear；授权进入执行阶段后禁止整体清空
+    const cleared = await actions.request(actor.agentId, { action: 'graph.clear', operationId: 'g-clear-1' })
+    expect(cleared.ok).toBe(true)
+    expect(store.workGraph.listNodes(work!.collaborationId)).toHaveLength(0)
+
+    await actions.request(actor.agentId, {
+      action: 'graph.create',
+      operationId: 'g-init-2',
+      nodes: [{ nodeId: 'n1', scope: '首节点', expects: '通过单测', dependsOn: [], tools: ['read'] }],
+    })
+    store.workGraph.authorize(work!.collaborationId, 999)
+    const deniedClear = await actions.request(actor.agentId, { action: 'graph.clear', operationId: 'g-clear-2' })
+    expect(deniedClear.ok).toBe(false)
+    expect(String((deniedClear as { ok: false; reason: string }).reason)).toContain('已进入执行阶段')
+  } finally { store.close(); removeDir(dir) }
+})
+
+test('节点读写路径持久化与即时预检（create / edit / read / validate）', async () => {
+  const dir = tempDir('magic-graph-rw-paths-')
+  const store = createRecordsStore({ dataDir: dir, workspace: [dir] })
+  const records = store.collaboration
+  const sessionId = 'origin'
+  const entryId = store.serviceFor(sessionId).appendEntry({ kind: 'user', content: { text: '读写路径测试' }, at: 1 })
+  const model = { protocol: 'chat-completions' as const, endpoint: 'https://models.example/v1', choice: 'cantrip' as const, provider: 'test', model: 'entry' }
+  const actor = records.registerAgent({ operationId: 'identity', sessionId, name: '入口', role: '', model, at: 2 })
+  const actions = createCollaborationActions({ records, now: Date.now, workGraph: store.workGraph,
+    origin: async () => ({ sessionId, entryId }), resolveModel: async () => model,
+    start: async () => undefined, wake: () => undefined, cancel: async () => undefined, changed: () => undefined })
+  try {
+    // 建图时并行节点 n1/n2 声明写-写冲突：允许入库，但回执立即带 validation.ok=false
+    const created = await actions.request(actor.agentId, {
+      action: 'graph.create',
+      operationId: 'g-rw-1',
+      nodes: [
+        { nodeId: 'n1', scope: '改认证', expects: '通过', dependsOn: [], tools: ['read', 'write'], readPaths: ['src/types.ts'], writePaths: ['src/auth/'] },
+        { nodeId: 'n2', scope: '修登录', expects: '通过', dependsOn: [], tools: ['read', 'write'], writePaths: ['src/auth/login.ts'] },
+      ],
+    })
+    expect(created.ok).toBe(true)
+    const cVal = (created as { ok: true; value: { validation: { ok: boolean; issues: { kind: string }[] } } }).value
+    expect(cVal.validation.ok).toBe(false)
+    expect(cVal.validation.issues[0]?.kind).toBe('path-conflict')
+
+    // graph.validate 不需要 operationId，只读返回同源预检结论
+    const valRes = await actions.request(actor.agentId, { action: 'graph.validate' })
+    expect(valRes.ok).toBe(true)
+    expect((valRes as { ok: true; value: { validation: { ok: boolean } } }).value.validation.ok).toBe(false)
+
+    // edit 补充 dependsOn 后立即消除并行冲突且持久化 readPaths/writePaths
+    const edited = await actions.request(actor.agentId, {
+      action: 'graph.edit', operationId: 'g-rw-edit', nodeId: 'n2', dependsOn: ['n1'],
+    })
+    expect(edited.ok).toBe(true)
+    expect((edited as { ok: true; value: { validation: { ok: boolean } } }).value.validation.ok).toBe(true)
+    expect(store.workGraph.getNode('n1')!.instantiateSpec.readPaths).toEqual(['src/types.ts'])
+    expect(store.workGraph.getNode('n1')!.instantiateSpec.writePaths).toEqual(['src/auth/'])
+    expect(store.workGraph.getNode('n2')!.instantiateSpec.writePaths).toEqual(['src/auth/login.ts'])
+  } finally { store.close(); removeDir(dir) }
+})

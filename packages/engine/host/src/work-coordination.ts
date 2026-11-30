@@ -2,7 +2,8 @@ import type {
   AgentIdentity, AgentModelConfig, CollaborationCommand, CollaborationReply, CollaborationRequest,
   CollaborationView, CollaborationUsage, MagicHome, ModelUsage, RunRow, StopResult, UserInput,
 } from '@magic/contracts'
-import { mergeMemberState } from './collaboration-native.ts'
+import { validateWorkGraph } from '@magic/contracts'
+import { mergeMemberState } from './work-coordination-native.ts'
 import { createCollaborationActions } from '@magic/host'
 import { blocksClose, type RecordsStore } from '@magic/data'
 import { managedModelChoices, resolveManagedModel } from '@magic/host'
@@ -35,6 +36,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
     records, now: host.now,
     workGraph: host.store.workGraph,
     onGraphChanged: collaborationId => { void instantiateReady(collaborationId) },
+    readMemberOutput,
     escapeAttention: (sessionId, item) => {
       host.store.attention.put({ id: item.id, session: sessionId, kind: item.kind, fact: item.fact, at: host.now(), unread: true, delivered: false, ...(item.detail === undefined ? {} : { detail: item.detail }) })
       host.notify?.(sessionId, item.fact)
@@ -83,25 +85,71 @@ export function createManagedCollaboration(host: CollaborationHost) {
     host.store.attention.markRead([`collab-deliver:${delegationId}`])
   }
 
+  /** 成员最近输出读面（A15）：仅取非空 assistant 正文（剥离思考与 tool 调用），不做事件广播。 */
+  async function readMemberOutput(
+    sessionId: import('@magic/contracts').SessionId,
+    mode: 'lastRun' | 'recent',
+    limit: number,
+  ): Promise<readonly { readonly entryId: number; readonly at: number; readonly text: string }[]> {
+    const entries = host.store.serviceFor(sessionId).readEntriesBack(sessionId, undefined, 200)
+    const collected: { readonly entryId: number; readonly at: number; readonly text: string }[] = []
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i]!
+      if (mode === 'lastRun' && entry.kind === 'user') break
+      if (entry.kind !== 'assistant') continue
+      const raw = 'text' in entry.content
+        ? entry.content.text
+        : new TextDecoder().decode(await host.store.blobs.get(entry.content.blob))
+      const trimmed = raw.trim()
+      if (trimmed === '') continue
+      const text = trimmed.length > 2000 ? `${trimmed.slice(0, 2000)}…（已截断，完整内容共 ${trimmed.length} 字符）` : trimmed
+      collected.push({ entryId: entry.id, at: entry.at, text })
+      if (collected.length >= limit) break
+    }
+    return collected.reverse()
+  }
+
   // ── 工作图自动实例化（阶段一b · T2）──
-  // 下游就绪 → 机制按节点规格创建 worker 并直投上游交付包——不经协调者二次分派，
-  // 不消耗协调者轮次。开工确认闸（A7）：图建立之后 origin 会话还没有真实用户回话
-  // → 不实例化任何 worker（唯一实例化闸；用户回话即核对记录，无审批状态机）。
+  // 图级两态：画图阶段（!isAuthorized）→ 执行阶段（isAuthorized）。
+  // 只有进入执行阶段后，就绪计算与机制自动实例化才生效；普通用户聊天不误触执行。
   const instantiating = new Set<string>()
   const instantiateBlocked = new Map<string, string>()
+  const announcedAllPassed = new Map<string, number>()
   async function instantiateReady(collaborationId: import('@magic/contracts').CollaborationId): Promise<void> {
     const work = records.getCollaboration(collaborationId)
     if (work === undefined || work.state !== 'open' || closing) return
+    if (!host.store.workGraph.isAuthorized(collaborationId)) return
+    if (host.store.workGraph.allPassed(collaborationId)) {
+      const nodes = host.store.workGraph.listNodes(collaborationId)
+      const latestPass = nodes.reduce((max, n) => Math.max(max, n.passedAt ?? 0), 0)
+      if (announcedAllPassed.get(collaborationId) !== latestPass) {
+        announcedAllPassed.set(collaborationId, latestPass)
+        const fact = '工作图全部节点已通过（编排工作已完成），待协调者分析验证并收束汇报'
+        host.store.attention.put({
+          id: `graph-all-passed:${collaborationId}`,
+          session: work.originSessionId,
+          kind: 'done',
+          fact,
+          at: host.now(),
+          unread: true,
+          delivered: false,
+        })
+        host.notify?.(work.originSessionId, '工作图全部节点已通过（编排工作已完成）')
+        const coordinator = records.getAgent(work.coordinatorId)
+        if (coordinator !== undefined) {
+          await host.start(coordinator)
+          host.input(work.originSessionId, {
+            text: '〔工作图全部节点已通过〕所有节点均已 pass，编排工作已完成；请核对各节点交付、完成材料分析/验证并向用户汇报收束。',
+            notice: true,
+          }, false)
+        }
+        changed()
+      }
+      return
+    }
+    announcedAllPassed.delete(collaborationId)
     const ready = host.store.workGraph.readyNodes(collaborationId)
     if (ready.length === 0) return
-    // 开工确认闸＝派生事实：origin 会话在最近一次图编辑之后存在真实用户条目。
-    const graphAt = host.store.workGraph.latestGraphAt(collaborationId) ?? 0
-    let confirmed = false
-    for await (const entry of host.store.readEntries(work.originSessionId)) {
-      const notice = (entry.payload as { notice?: boolean } | undefined)?.notice === true
-      if (entry.kind === 'user' && !notice && entry.at > graphAt) { confirmed = true; break }
-    }
-    if (!confirmed) return
     for (const node of ready) {
       if (instantiating.has(node.nodeId)) continue
       instantiating.add(node.nodeId)
@@ -137,6 +185,8 @@ export function createManagedCollaboration(host: CollaborationHost) {
         `职责（scope）：${node.scope}`,
         `验收标准（expects）：${node.expects}`,
         `上游：${node.dependsOn.length === 0 ? '无——起始节点' : node.dependsOn.join('、')}`,
+        ...(node.instantiateSpec.readPaths?.length ? [`声明读取范围：${node.instantiateSpec.readPaths.join('、')}`] : []),
+        ...(node.instantiateSpec.writePaths?.length ? [`声明写入范围：${node.instantiateSpec.writePaths.join('、')}`] : []),
         ...(upstream.length === 0 ? [] : ['', ...upstream]),
         '',
         '完成份内工作后用 deliver 交付（结论＋产物引用＋已核验项＋未决项）；受阻或需要改图时用 agent_message 向协调者上抛。',
@@ -158,7 +208,9 @@ export function createManagedCollaboration(host: CollaborationHost) {
   function deliveryPackOf(dep: string, depNode: import('@magic/contracts').WorkNode): import('@magic/contracts').DeliveryPack | undefined {
     const delegationId = depNode.assignee?.delegationId
     if (delegationId === undefined) return undefined
-    const message = records.readMessage(depNode.assignee!.agentId, Number(delegationId))
+    const delegation = records.getDelegation(delegationId)
+    if (delegation?.deliveryMessageId === undefined) return undefined
+    const message = records.readMessage(depNode.assignee!.agentId, delegation.deliveryMessageId)
     if (message === undefined) return undefined
     for (const part of message.body) {
       if (part.kind !== 'text') continue
@@ -275,15 +327,35 @@ export function createManagedCollaboration(host: CollaborationHost) {
     if (collaboration === undefined) return { originSession: session, members: [], delegations: [], constraints: [], ...(note === undefined ? {} : { note }) }
     const id = collaboration.collaborationId
     const members = records.listMembers(id)
+    const workNodes = host.store.workGraph.listNodes(id)
+    const boundNodeByAgent = new Map(workNodes.filter(n => n.assignee !== undefined).map(n => [n.assignee!.agentId, n.nodeId] as const))
+    const nodeReports = new Map<string, ModelUsage[]>()
+    const nodeCalls = new Map<string, number>()
     const usage = await Promise.all(members.map(async agent => {
       let calls = 0
       const reports: ModelUsage[] = []
+      const fallbackNode = boundNodeByAgent.get(agent.agentId)
       for await (const event of host.store.serviceFor(agent.sessionId).readEvents(agent.sessionId)) {
-        if (event.kind === 'model.call.start') calls++
-        if (event.kind === 'model.usage') reports.push(event.data)
+        if (event.kind === 'model.call.start') {
+          calls++
+          if (fallbackNode !== undefined) nodeCalls.set(fallbackNode, (nodeCalls.get(fallbackNode) ?? 0) + 1)
+        }
+        if (event.kind === 'model.usage') {
+          reports.push(event.data)
+          const nodeId = event.data.nodeId ?? fallbackNode
+          if (nodeId !== undefined) {
+            const list = nodeReports.get(nodeId) ?? []
+            list.push(event.data)
+            nodeReports.set(nodeId, list)
+          }
+        }
       }
       return usageOf(reports, calls)
     }))
+    const nodeUsage: Record<string, CollaborationUsage> = {}
+    for (const [nodeId, list] of nodeReports) {
+      nodeUsage[nodeId] = usageOf(list, Math.max(list.length, nodeCalls.get(nodeId) ?? 0))
+    }
     const delegations = records.listDelegations(id)
     const memberDelegation = (agent: string) => delegations.find(d => d.assigneeId === agent && d.state === 'accepted')
       ?? delegations.filter(d => d.assigneeId === agent).at(-1)
@@ -312,7 +384,9 @@ export function createManagedCollaboration(host: CollaborationHost) {
         }
       }), delegations,
       constraints: records.listConstraints(id).filter(c => c.active).map(c => ({ messageId: c.messageId, states: records.constraintStatus(c.messageId) })),
-      workGraph: host.store.workGraph.listNodes(id),
+      workGraph: workNodes,
+      workGraphAuthorized: host.store.workGraph.isAuthorized(id),
+      ...(Object.keys(nodeUsage).length === 0 ? {} : { nodeUsage }),
       ...(messages.length === 0 ? {} : { messages }),
       ...(note === undefined ? {} : { note }),
       ...(requestId === undefined ? {} : { requestId }),
@@ -381,9 +455,6 @@ export function createManagedCollaboration(host: CollaborationHost) {
           clearCollabFail(receiver)
           await host.start(receiver)
           host.input(receiver.sessionId, command.input, shared)
-          // 用户回话即核对记录（开工确认闸的开启点）：真实输入落在图上之后 → 闸开 →
-          // 机制按就绪节点自动实例化（不经协调者轮次）。
-          if (command.input.notice !== true) void instantiateReady(collaboration.collaborationId)
           break
         }
         case 'collaboration.stop': {
@@ -428,6 +499,25 @@ export function createManagedCollaboration(host: CollaborationHost) {
       changed()
       // 从子会话发来的命令要回给这条子会话（它的正文消息只属于它自己）。
       return view(session, undefined, undefined, awaitRequestId)
+    },
+    /** 落工作图执行阶段授权（一次性单向切换），并立即启动首批就绪节点实例化。 */
+    authorizeGraph(collaborationId: import('@magic/contracts').CollaborationId) {
+      const validation = validateWorkGraph(host.store.workGraph.listNodes(collaborationId))
+      if (!validation.ok) {
+        throw new Error(`工作图预检未通过，拒绝授权开工：${validation.issues.map(i => i.detail).join('；')}`)
+      }
+      host.store.workGraph.authorize(collaborationId, host.now())
+      void instantiateReady(collaborationId)
+      changed()
+    },
+    /** L3 确认时机判据：该会话是协调者 origin ∧ 图非空 ∧ 仍处画图阶段（未授权）；附带同源预检结论。 */
+    pendingGraphConfirm(session: import('@magic/contracts').SessionId) {
+      const work = records.collaborationForSession(session)
+      if (work === undefined || work.originSessionId !== session || work.state !== 'open') return undefined
+      if (host.store.workGraph.isAuthorized(work.collaborationId)) return undefined
+      const nodes = host.store.workGraph.listNodes(work.collaborationId)
+      if (nodes.length === 0) return undefined
+      return { collaborationId: work.collaborationId, nodes, validation: validateWorkGraph(nodes) }
     },
     /** 宿主停止受理时同步关闭持久准入，随后由管理者核销实际执行者。 */
     shutdown(reason: string) {

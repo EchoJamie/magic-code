@@ -160,7 +160,7 @@ test('空闲会话主动压缩：断开继续，重连同请求不重放，摘�
 }, 30_000)
 
 test('成员忙时主动压缩固定提交目标，切回整体后查询和取消不打断成员业务', async () => {
-  const { collaborationRuntime, latch } = await import('./run-collaboration-fixture.ts')
+  const { collaborationRuntime, latch } = await import('./run-work-coordination-fixture.ts')
   const gate = latch()
   const f = await collaborationRuntime('compact-member-boundary', async call => {
     if (call.kind === 'agent') { await gate.promise; return { text: '成员原业务正常结束' } }

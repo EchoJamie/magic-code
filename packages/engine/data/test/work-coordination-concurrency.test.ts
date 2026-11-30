@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { CollaborationRecords, InboxItem } from '@magic/contracts'
-import { fixture, body, model } from './collaboration-fixture.ts'
+import { fixture, body, model } from './work-coordination-fixture.ts'
 
 type Call = { method: keyof CollaborationRecords; args: unknown[] }
 type Outcome = { ok: true; value: any } | { ok: false; error: string }

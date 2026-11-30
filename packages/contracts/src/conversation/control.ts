@@ -14,7 +14,7 @@ import type { StatusLineConfig } from '../shared/config.ts'
 import type { InputRefPlace } from './entries.ts'
 import type { BlobRef, RecordId, SessionId } from '../shared/ids.ts'
 import type { ModelChoice, ReasoningSetting } from '../shared/model.ts'
-import type { CollaborationCommand } from './collaboration-control.ts'
+import type { CollaborationCommand } from './work-coordination-control.ts'
 
 /**
  * **草稿里绑定的技能引用**（U33）——**只带身份，不带正文**。

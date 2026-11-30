@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { collaborationRuntime, latch, requestText, spawnMember } from './run-collaboration-fixture.ts'
+import { collaborationRuntime, latch, requestText, spawnMember } from './run-work-coordination-fixture.ts'
 
 test('下一件等待真实委派结束，保留当前消费意图，结束事件后实际请求带入', async () => {
   const memberReply = latch()

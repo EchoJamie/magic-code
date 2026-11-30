@@ -40,6 +40,14 @@ test('agent 工具省略 operationId 时自动生成并填入请求，显式传�
   expect(calls[1]?.['operationId']).toBe('entry-s1-42')
   expect(calls[2]?.['operationId']).toBe('entry-s1-42')
   expect(calls[3]?.['operationId']).toBe('explicit-id')
+
+  // agent_list 保持无参纯花名册；agent_output 独立按需单点读取成员输出；work_graph 支持 clear
+  await byName('agent_list').run(byName('agent_list').prepare({}), context)
+  await byName('agent_output').run(byName('agent_output').prepare({ member: 'worker-1', mode: 'recent', limit: 3 }), context)
+  await byName('work_graph').run(byName('work_graph').prepare({ op: 'clear' }), context)
+  expect(calls[4]).toMatchObject({ action: 'list' })
+  expect(calls[5]).toMatchObject({ action: 'output', member: 'worker-1', mode: 'recent', limit: 3 })
+  expect(calls[6]).toMatchObject({ action: 'graph.clear' })
 })
 
 test('source_read 校验必填字段并回显收到的键', async () => {

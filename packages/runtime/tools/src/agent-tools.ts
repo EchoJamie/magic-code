@@ -3,7 +3,7 @@ import { receivedKeysOf } from './args.ts'
 import { defineTool, type ToolDefinition, type ToolRunContext } from './registry.ts'
 import { agentFailedOutput } from './messages.ts'
 
-export const AGENT_TOOL_NAMES = ['agent_list', 'create_agent', 'agent_message', 'agent_control', 'consult_arcane', 'work_graph'] as const
+export const AGENT_TOOL_NAMES = ['agent_list', 'agent_output', 'create_agent', 'agent_message', 'agent_control', 'consult_arcane', 'work_graph'] as const
 const text = { type: 'string', minLength: 1 } as const
 const operationIdSchema = { ...text, description: '可选幂等键；省略时自动生成，仅重试同一笔结果不明的调用时传入上次的 operationId' } as const
 const strings = { type: 'array', items: text } as const
@@ -25,8 +25,16 @@ export function defineAgentTools(client: CollaborationClient): readonly ToolDefi
         ...(args.body === undefined ? {} : { body: body(args.body) }),
         ...(args.reasoning === undefined ? {} : { reasoning: reasoning(args.reasoning) }),
       })),
-    tool('agent_list', '查看本次协作的成员、明确委派和等待；不创建成员、不启动查看对象。', {}, [], () => ({ action: 'list' })),
-    tool('create_agent', '分出需要独立上下文的一份工作。说明职责、修改范围、结果和约束；成员继承本工作区，先接受再执行。重试可传原 operationId。',
+    tool('agent_list', '查看本次协作的成员名册、角色与委派状态；不创建成员、不读取会话正文。', {}, [], () => ({ action: 'list' })),
+    tool('agent_output', '按需单点读取指定成员的最近输出（裁剪思考与工具执行过程，不广播、不启动成员）。已 pass/退役成员的结论已在交付与验收记录中，无需重复读取。',
+      { member: text, mode: { enum: ['lastRun', 'recent'] }, limit: { type: 'integer', minimum: 1, maximum: 20 } },
+      ['member'], args => ({
+        action: 'output',
+        member: required(args, 'member'),
+        ...(args.mode === undefined ? {} : { mode: args.mode === 'recent' ? 'recent' as const : 'lastRun' as const }),
+        ...(args.limit === undefined ? {} : { limit: number(args, 'limit') }),
+      })),
+    tool('create_agent', '主会话就单件事务委托一个独立子智能体（与工作图 DAG 无关，可与工作图并存）。有依赖关系的多步复杂任务请用 work_graph。说明职责、修改范围、结果和约束；成员继承本工作区，先接受再执行。重试可传原 operationId。',
       { operationId: operationIdSchema, name: text, role: { ...text, description: '可选：仅填系统已配置的预定义角色名；无匹配角色请省略，勿将任务描述填在此处' }, responsibility: text, scope: text, body: bodySchema, model: modelSchema, modelReason: text },
       ['name', 'responsibility', 'scope', 'body'], args => {
         const model = args.model
@@ -52,13 +60,16 @@ export function defineAgentTools(client: CollaborationClient): readonly ToolDefi
         if (args.action !== 'stop') throw new Error('action 须是 stop 或 close')
         return { action: 'stop', reason: required(args, 'reason'), ...(args.delegation === undefined ? {} : { delegation: number(args, 'delegation') }) }
       }),
-    tool('work_graph', '工作图编辑（仅协调者）：立骨架（批量建节点，含验收标准 expects 与上游依赖 dependsOn）、编辑节点、pass 翻转（验收）、重开、读图。节点两态 working/pass；pass 冻结（重开是显式动作，不级联下游）。下游就绪后机制自动创建 worker，不需要你分派——你只画图、验收（pass）。',
-      { op: { enum: ['create', 'edit', 'pass', 'reopen', 'read'] },
+    tool('work_graph', '工作图编辑（仅协调者）：立骨架（批量建节点，含验收标准 expects、上游依赖 dependsOn、声明读写范围 readPaths/writePaths 与可选验证命令 verify）、编辑节点、pass 翻转（验收）、重开、清空（仅未授权画图阶段可用）、读图、预检（validate）。节点两态 working/pass；pass 冻结（重开是显式动作，不级联下游）。建/改回执自带 validation 预检结果，并行节点存在写-写或读-写重叠时请补 dependsOn 或拆清路径。下游就绪后机制按节点规格自动实例化 worker，不需要你再用 create_agent 分派——你只画图、验收（pass）。节点 tools 省略时继承常规 worker 工具集（自动屏蔽 background 类与造/控权工具）。',
+      { op: { enum: ['create', 'edit', 'pass', 'reopen', 'clear', 'read', 'validate'] },
         nodes: { type: 'array', items: { type: 'object', properties: {
           nodeId: text, scope: text, expects: { ...text, description: '验收标准——派发门票：无它不实例化' }, dependsOn: strings,
-          tools: { ...strings, description: '节点级工具清单' } },
+          tools: { ...strings, description: '节点级工具清单' },
+          verify: { ...strings, description: '可选机械验证命令清单（deliver 后由宿主自动执行并喂给独立核验器）' },
+          readPaths: { ...strings, description: '可选声明读取路径清单（用于并行读-写冲突检测与开轮提示）' },
+          writePaths: { ...strings, description: '可选声明写入路径清单（用于并行写-写/读-写冲突检测与开轮提示）' } },
           required: ['nodeId', 'scope', 'expects'], additionalProperties: false } },
-        nodeId: text, scope: text, expects: text, dependsOn: strings, tools: strings },
+        nodeId: text, scope: text, expects: text, dependsOn: strings, tools: strings, verify: strings, readPaths: strings, writePaths: strings },
       ['op'], args => graphRequest(args)),
   ]
 
@@ -99,22 +110,30 @@ function graphRequest(args: Readonly<Record<string, unknown>>): CollaborationReq
         if (!object(raw)) throw new Error('节点项须是对象')
         const dependsOn = raw.dependsOn === undefined ? [] : list(raw, 'dependsOn')
         return { nodeId: required(raw, 'nodeId'), scope: required(raw, 'scope'), expects: required(raw, 'expects'),
-          dependsOn, ...(raw.tools === undefined ? { tools: [] } : { tools: list(raw, 'tools') }) }
+          dependsOn, ...(raw.tools === undefined ? { tools: [] } : { tools: list(raw, 'tools') }),
+          ...(raw.verify === undefined ? {} : { verify: list(raw, 'verify') }),
+          ...(raw.readPaths === undefined ? {} : { readPaths: list(raw, 'readPaths') }),
+          ...(raw.writePaths === undefined ? {} : { writePaths: list(raw, 'writePaths') }) }
       }) }
     }
     case 'edit': {
-      const fields: { scope?: string; expects?: string; dependsOn?: readonly string[]; tools?: readonly string[] } = {}
+      const fields: { scope?: string; expects?: string; dependsOn?: readonly string[]; tools?: readonly string[]; verify?: readonly string[]; readPaths?: readonly string[]; writePaths?: readonly string[] } = {}
       if (args.scope !== undefined) fields.scope = required(args, 'scope')
       if (args.expects !== undefined) fields.expects = required(args, 'expects')
       if (args.dependsOn !== undefined) fields.dependsOn = list(args, 'dependsOn')
       if (args.tools !== undefined) fields.tools = list(args, 'tools')
-      if (Object.keys(fields).length === 0) throw new Error('edit 至少给出 scope/expects/dependsOn/tools 之一')
+      if (args.verify !== undefined) fields.verify = list(args, 'verify')
+      if (args.readPaths !== undefined) fields.readPaths = list(args, 'readPaths')
+      if (args.writePaths !== undefined) fields.writePaths = list(args, 'writePaths')
+      if (Object.keys(fields).length === 0) throw new Error('edit 至少给出 scope/expects/dependsOn/tools/verify/readPaths/writePaths 之一')
       return { action: 'graph.edit', operationId, nodeId: required(args, 'nodeId'), ...fields }
     }
     case 'pass': return { action: 'graph.pass', operationId, nodeId: required(args, 'nodeId') }
     case 'reopen': return { action: 'graph.reopen', operationId, nodeId: required(args, 'nodeId') }
+    case 'clear': return { action: 'graph.clear', operationId }
     case 'read': return { action: 'graph.read' }
-    default: throw new Error('op 须是 create/edit/pass/reopen/read')
+    case 'validate': return { action: 'graph.validate' }
+    default: throw new Error('op 须是 create/edit/pass/reopen/clear/read/validate')
   }
 }
 

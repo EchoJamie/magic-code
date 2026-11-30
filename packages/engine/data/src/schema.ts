@@ -38,6 +38,7 @@ export const RUN_JOURNAL_TABLE = 'run_journal'
 export const GOAL_TABLE = 'goal_state'
 export const GOAL_VERDICTS_TABLE = 'goal_verdicts'
 export const WORK_NODES_TABLE = 'work_nodes'
+export const WORK_GRAPH_META_TABLE = 'work_graph_meta'
 export const WORK_VERIFICATIONS_TABLE = 'work_verifications'
 
 /**
@@ -216,6 +217,12 @@ CREATE TABLE IF NOT EXISTS work_nodes (
 );
 CREATE INDEX IF NOT EXISTS work_nodes_by_collab ON work_nodes (collab_id);
 CREATE INDEX IF NOT EXISTS work_nodes_by_delegation ON work_nodes (delegation_id);
+
+-- 工作图元状态（图级阶段：authorized_at NULL＝画图阶段，非空＝执行阶段；一次性单向切入）。
+CREATE TABLE IF NOT EXISTS work_graph_meta (
+  collab_id     TEXT PRIMARY KEY,
+  authorized_at INTEGER
+);
 
 -- 交付核验轻档记录（T4）——独立无上下文核验的输出；与 goal 判决记录分开存储。
 CREATE TABLE IF NOT EXISTS work_verifications (

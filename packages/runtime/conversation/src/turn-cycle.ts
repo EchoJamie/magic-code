@@ -11,7 +11,7 @@
 import type { ModelErrorTier, RecordId, ToolCall } from '@magic/contracts'
 import { pendingViews } from '@magic/contracts'
 import { assembleContext, rawTextOf, type BudgetPressure } from './context.ts'
-import { collaborationPrompt } from './collaboration.ts'
+import { collaborationPrompt } from './work-coordination.ts'
 import { KNOWLEDGE_MATERIAL_TOOLS, knowledgeOutputReferences } from './knowledge-material.ts'
 import { appendToolCallEntry, appendToolResultEntry } from './entries.ts'
 import { withBackgroundRuns } from './prompt/background.ts'

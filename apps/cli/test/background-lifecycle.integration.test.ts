@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { RecordsStore } from '@magic/data'
 import { type ExecutorLauncher, type ExecutorToManager, type Link } from '@magic/host'
 import { createAgentLauncher } from './executor-test-channel.ts'
-import { collaborationRuntime, latch, requestText, spawnMember } from './run-collaboration-fixture.ts'
+import { collaborationRuntime, latch, requestText, spawnMember } from './run-work-coordination-fixture.ts'
 
 const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
 
