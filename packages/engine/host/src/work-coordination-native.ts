@@ -165,6 +165,7 @@ function mergeGroup(group: CollaborationNativeGroup, bySession: ReadonlyMap<Sess
     workspace: rootWork?.workspace ?? coordinator?.workspace ?? [],
     // 成员代次从不冒充整项工作；manager 用此前同拍捕获的整项版本覆盖这一格。
     gen: rootWork?.gen ?? null, ...status,
+    ...(rootWork?.git === undefined ? {} : { git: rootWork.git }),
     members: members.map(member => {
       const row = bySession.get(member.sessionId)
       const execution = active.find(one => one.agentId === member.agentId)

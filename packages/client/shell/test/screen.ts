@@ -24,7 +24,7 @@
 
 import chalk from 'chalk'
 import { createElement as h } from 'react'
-import type { Command, KernelEvent, RunRow, RunSnapshot, SessionId, StatusLineConfig, StopScope } from '@magic/contracts'
+import type { Command, GitStateEventData, KernelEvent, RunRow, RunSnapshot, SessionId, StatusLineConfig, StopScope } from '@magic/contracts'
 import { event } from './events.ts'
 import { bannerOf } from '../src/banner.ts'
 import { AppView } from '../src/components/app.ts'
@@ -357,6 +357,8 @@ export type StageOptions = {
   readonly statusLine?: StatusLineConfig | undefined
   /** **减少动效**（U112 · `MagicConfig.motion.reduced`）——不给＝没开。 */
   readonly reducedMotion?: boolean
+  readonly gitState?: GitStateEventData | null | undefined
+  readonly readGit?: ((dir?: string) => GitStateEventData | null) | undefined
 }
 
 export type Stage = {
@@ -403,6 +405,8 @@ export function createStage(options: StageOptions = {}): Stage {
     magicBase: options.magicBase ?? '/test/.magic',
     statusLine: options.statusLine,
     reducedMotion: options.reducedMotion,
+    ...(options.gitState === undefined ? {} : { gitState: options.gitState }),
+    ...(options.readGit === undefined ? {} : { readGit: options.readGit }),
     ...(options.inputReady === undefined ? {} : { inputReady: options.inputReady }),
     ...(options.runsFeed !== undefined
       ? { runs: options.runsFeed }

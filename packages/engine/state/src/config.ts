@@ -555,7 +555,7 @@ function asModels(value: unknown, path: string, providers: MagicConfig['provider
 function asStatusLine(value: unknown, path: string): StatusLineConfig {
   const raw = asObject(value, path, 'statusLine')
   const cells = raw['cells']
-  if (!Array.isArray(cells) || cells.some(cell => !['session', 'model', 'reasoning', 'context', 'workspace'].includes(cell))) {
+  if (!Array.isArray(cells) || cells.some(cell => !['session', 'model', 'reasoning', 'context', 'workspace', 'branch'].includes(cell))) {
     throw new ConfigError(path, 'statusLine.cells 须是状态行字段数组')
   }
   if (raw['color'] !== undefined && typeof raw['color'] !== 'boolean') {

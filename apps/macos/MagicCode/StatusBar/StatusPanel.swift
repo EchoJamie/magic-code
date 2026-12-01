@@ -186,6 +186,9 @@ struct StatusPanel: View {
                     HStack(spacing: 4) {
                         Image(systemName: "folder")
                         Text(work.project).lineLimit(1)
+                        if let gitLabel = work.git?.displayLabel {
+                            Text("· \(gitLabel)").lineLimit(1)
+                        }
                         if work.terminalOpen { Text("· 终端已打开") }
                     }.font(.system(size: 11)).foregroundStyle(.secondary)
                     if work.currentNotice?.kind == .failed && work.currentNotice?.unread == true {

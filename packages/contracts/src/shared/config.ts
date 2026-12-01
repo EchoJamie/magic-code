@@ -316,13 +316,14 @@ export type MagicConfig = {
  * | `reasoning` | 思考档 | 那个模型没声明推理能力 ⇒ 整格省掉 |
  * | `context` | 上下文占用（`12.4k/200k`） | 还没有用量读数 ⇒ 整格省掉 |
  * | `workspace` | 工作区 | 不知道自己在哪儿 ⇒ 整格省掉 |
+ * | `branch` | 分支 | 工作区不是 Git 仓且未挂载 worktree ⇒ 整格省掉 |
  *
  * ⚠️ **两格不在这一列里，它们是这一行的轴**（设计既有硬规矩管着，本单不翻案）：
  * **① 运行状态**（五态固定词，「① 状态永不省」——规划侧 2026-10-01 裁定：它是这一行的锚，
  * 永远是第一位、不可去，可配的是它**后面**那几格）与 **全放行那一格**
  * （「看不见的裸奔是最坏的一形」——它**只在全放行时存在**，且**不可配掉**）。
  */
-export type StatusLineCell = 'session' | 'model' | 'reasoning' | 'context' | 'workspace'
+export type StatusLineCell = 'session' | 'model' | 'reasoning' | 'context' | 'workspace' | 'branch'
 
 /**
  * 状态行那一行怎么摆（`MagicConfig.statusLine`）。

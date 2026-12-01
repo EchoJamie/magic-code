@@ -19,6 +19,7 @@ import {
 } from '@magic/contracts'
 import { clipEntryForWire, clipTextBytes, wireBytesOf } from '../wire-view.ts'
 import { loadConfig } from '@magic/state'
+import { readGitContext } from '@magic/resources'
 import { createPlanReader, readSessionDisplayHistory } from '@magic/conversation'
 import {
   memoryWorkspace,
@@ -64,7 +65,7 @@ export const READONLY_COMMANDS = new Set([
   'session.list', 'session.open', 'session.new', 'session.references', 'history.read', 'plan.read',
   'model.list', 'model.refresh', 'models.search', 'provider.list', 'skills.list',
   'paths.list', 'paths.identify', 'mcp.list', 'knowledge.query', 'knowledge.read',
-  'memory.read', 'memory.source', 'collaboration.read', 'compact.query',
+  'memory.read', 'memory.source', 'collaboration.read', 'compact.query', 'git.refresh',
 ])
 
 export function installReadCommands(ctx: ManagerContext): {
@@ -263,6 +264,23 @@ export function installReadCommands(ctx: ManagerContext): {
       return true
     }
     if (command.type === 'session.list') { void catalog(conn, command.archived ?? false); return true }
+    if (command.type === 'git.refresh' && conn.target === undefined) {
+      let dir = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots()[0] ?? conn.cwd
+      if (conn.selectedSession !== null) {
+        const [row] = await store.listSessions({ ids: [conn.selectedSession] })
+        if (row?.workspace !== undefined && row.workspace.length > 0) dir = row.workspace[0]!
+      }
+      const git = readGitContext(dir)
+      if (!conn.link.closed) {
+        conn.link.send({
+          t: 'ev', gen: null, event: {
+            id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'git.state',
+            data: { primaryRoot: dir, activeRoot: dir, git, primaryIsGit: git !== null },
+          },
+        })
+      }
+      return true
+    }
     return false
   }
 

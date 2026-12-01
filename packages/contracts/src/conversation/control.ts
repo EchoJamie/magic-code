@@ -554,6 +554,8 @@ export type PrefsSetRequest = {
   readonly voice?: boolean
 }
 
+export type GitRefresh = { readonly type: 'git.refresh' }
+
 export type Command = import('./background.ts').BackgroundCommandRequest
   | CollaborationCommand
   | InputSubmit
@@ -588,3 +590,4 @@ export type Command = import('./background.ts').BackgroundCommandRequest
   | InputPaste
   | ImageExport
   | PrefsSet
+  | GitRefresh

@@ -18,8 +18,8 @@ struct TerminalPreferencesEditor: View {
     let drafts: SettingsDrafts
     @ObservedObject var draft: SettingsDraft
     @State private var columns = 80
-    private let fields = ["session", "model", "reasoning", "context", "workspace"]
-    private let labels = ["session": "会话名", "model": "模型", "reasoning": "思考", "context": "上下文", "workspace": "工作区"]
+    private let fields = ["session", "branch", "model", "reasoning", "context", "workspace"]
+    private let labels = ["session": "会话名", "branch": "分支", "model": "模型", "reasoning": "思考", "context": "上下文", "workspace": "工作区"]
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             SettingsCard(title: "状态行预览") {

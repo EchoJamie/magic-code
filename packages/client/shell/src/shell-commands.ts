@@ -120,6 +120,7 @@ export type SlashHost = {
   readonly offlineCommands: () => readonly string[] | undefined
   readonly getView: () => ShellView
   readonly workspaceRoots: readonly string[] | undefined
+  readonly refreshGitState?: ((from: ShellView) => ShellView) | undefined
   readonly setWaiting: (waiting: PendingPicker | null) => void
   readonly setSkillSeed: (seed: string) => void
   readonly setConfigPending: (pending: ReadonlySet<KernelEvent['kind']>) => void
@@ -184,7 +185,13 @@ export function createSlashRouter(host: SlashHost): (
 
     // —— 本地结果进记录区，原文已按用户输入回显 ——
     if (word === '/help') return only(appendOutput(cleared, HELP_TITLE, HELP_LINES))
-    if (word === '/status') return only(appendOutput(cleared, STATUS_TITLE, statusLines(from, host.workspaceRoots)))
+    if (word === '/status') {
+      const refreshed = host.refreshGitState ? host.refreshGitState(cleared) : cleared
+      return only(
+        appendOutput(refreshed, STATUS_TITLE, statusLines(refreshed, host.workspaceRoots)),
+        ...(host.isConnected() ? [{ type: 'git.refresh' } satisfies Command] : []),
+      )
+    }
 
     if (word === '/clear') {
       // 开一条新的——**清屏由内核那一声答复触发**（页号一变，渲染层就翻页，见

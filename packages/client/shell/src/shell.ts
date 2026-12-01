@@ -17,6 +17,7 @@ import type {
   ControlTransport,
   Entry,
   EventKind,
+  GitStateEventData,
   KernelEvent,
   ModelChoice,
   RecordId,
@@ -182,6 +183,10 @@ export type ShellOptions = {
   readonly modelChoice?: ModelChoice | undefined
 
   readonly workspaceRoots?: readonly string[] | undefined
+  /** 启动期按需现读到的 Git 分支上下文；缺省＝null。 */
+  readonly gitState?: GitStateEventData | null | undefined
+  /** 按需现读当前目录 Git 上下文（不设后台监听/轮询），供 `/status` 同步最新读数。 */
+  readonly readGit?: ((dir?: string) => GitStateEventData | null) | undefined
   /** 基础目录派生的实际数据目录，仅用于设置回显。 */
   readonly dataDir?: string | undefined
   /** 系统家目录，只用于将显示路径缩成 ~/…，不参与位置选择。 */
@@ -370,6 +375,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
           voiceEnabled: options.voiceEnabled,
           turnDuration: options.turnDuration,
           workspace: workspaceLabelOf(options.workspaceRoots),
+          gitState: options.gitState ?? null,
         }),
         openedWindow,
       ),
@@ -3518,6 +3524,12 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     offlineCommands: () => transport.offlineCommands,
     getView: () => view,
     workspaceRoots: options.workspaceRoots,
+    refreshGitState: (from) => {
+      if (options.readGit === undefined) return from
+      const active = from.catalog.find(one => one.id === from.sessionId)
+      const dir = from.gitState?.activeRoot ?? active?.workspace?.[0] ?? options.workspaceRoots?.[0]
+      return { ...from, gitState: options.readGit(dir) }
+    },
     setWaiting: (value) => { waiting = value },
     setSkillSeed: (seed) => { skillSeed = seed },
     setConfigPending: (pending) => { configPending = new Set(pending) },

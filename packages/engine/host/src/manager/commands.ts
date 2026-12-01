@@ -229,6 +229,10 @@ export function installCommands(ctx: ManagerContext): void {
   async function acceptCommand(conn: ClientConn, gen: number | null, command: Command): Promise<void> {
     // **读面先走**（T1.7）：纯读分发/目录/历史在 commands-read.ts——归不了读面才进写面。
     if (await read.handleReadCommand(conn, command)) return
+    if (command.type === 'git.refresh' && conn.target !== undefined) {
+      send(conn.target, { t: 'cmd', cmd: command })
+      return
+    }
     if (command.type === 'compact.request' || command.type === 'compact.query' || command.type === 'compact.cancel') {
       const request = command
       const state = request.type === 'compact.query' ? await compactions.query(request.session, request.requestId)

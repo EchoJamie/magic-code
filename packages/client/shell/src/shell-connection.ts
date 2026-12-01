@@ -124,6 +124,7 @@ export function createConnectionControl(host: ConnectionHost): {
       const view = host.getView()
       host.commit(appendReceipt(withRunFacts(patchStatus({ ...view, flash: null }, { state: 'idle', amount: null, hint: HINT_IDLE }), host.options.runs?.current() ?? view.runs), 'Magic Code 已连接，正在刷新当前会话。草稿未发送。'))
       host.readHistory()
+      host.send({ type: 'git.refresh' })
       host.memoryReconnected()
       for (const one of view.compactions) if (['pending', 'running', 'unknown'].includes(one.state.state)) host.send({ type: 'compact.query', session: one.session, requestId: one.state.requestId })
     }, error => {

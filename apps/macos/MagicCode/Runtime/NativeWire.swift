@@ -82,6 +82,34 @@ struct NativeMember: Codable, Equatable, Identifiable {
         reason = try c.decodeOptional(String.self, forKey: .reason)
     }
 }
+struct NativeGitContext: Codable, Equatable {
+    let branch: String?
+    let shortSha: String?
+    let repoName: String
+    let isWorktree: Bool
+    let path: String
+    private enum Keys: String, CodingKey { case branch, shortSha, repoName, isWorktree, path }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        branch = try c.decode(String?.self, forKey: .branch)
+        shortSha = try c.decodeOptional(String.self, forKey: .shortSha)
+        repoName = try c.decode(String.self, forKey: .repoName)
+        isWorktree = try c.decode(Bool.self, forKey: .isWorktree)
+        path = try c.decode(String.self, forKey: .path)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(branch, forKey: .branch)
+        try c.encodeIfPresent(shortSha, forKey: .shortSha)
+        try c.encode(repoName, forKey: .repoName)
+        try c.encode(isWorktree, forKey: .isWorktree)
+        try c.encode(path, forKey: .path)
+    }
+    var displayLabel: String? {
+        guard let ref = branch ?? shortSha.map({ "@\($0)" }) else { return nil }
+        return isWorktree ? "⑂ \(repoName) · \(ref)" : "⎇ \(ref)"
+    }
+}
 struct NativeWork: Codable, Equatable, Identifiable {
     let background: Int?
     let session: String
@@ -98,7 +126,8 @@ struct NativeWork: Codable, Equatable, Identifiable {
     let terminalOpen: Bool
     let currentNotice: AttentionItem?
     let members: [NativeMember]?
-    private enum Keys: String, CodingKey { case background, session, title, workspace, state, action, reason, since, gen, affected, archived, canArchive, terminalOpen, currentNotice, members }
+    let git: NativeGitContext?
+    private enum Keys: String, CodingKey { case background, session, title, workspace, state, action, reason, since, gen, affected, archived, canArchive, terminalOpen, currentNotice, members, git }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         background = try c.decodeOptional(Int.self, forKey: .background)
@@ -117,6 +146,7 @@ struct NativeWork: Codable, Equatable, Identifiable {
         terminalOpen = try c.decode(Bool.self, forKey: .terminalOpen)
         currentNotice = try c.decodeOptional(AttentionItem.self, forKey: .currentNotice)
         members = try c.decodeOptional([NativeMember].self, forKey: .members)
+        git = try c.decodeOptional(NativeGitContext.self, forKey: .git)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
@@ -135,6 +165,7 @@ struct NativeWork: Codable, Equatable, Identifiable {
         try c.encode(terminalOpen, forKey: .terminalOpen)
         try c.encodeIfPresent(currentNotice, forKey: .currentNotice)
         try c.encodeIfPresent(members, forKey: .members)
+        try c.encodeIfPresent(git, forKey: .git)
     }
     var backgroundText: String? { background.map { $0 > 0 ? "\($0) 个后台命令运行中" : nil } ?? "后台命令数量待确认" }
     var id: String { session }

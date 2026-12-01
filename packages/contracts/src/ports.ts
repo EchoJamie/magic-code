@@ -1898,6 +1898,8 @@ export type CommandRoutes = {
    * 落账与判决记录归执行器（独立两表），答复走事件（`goal.changed`，不落库）。
    */
   onGoal?(command: import('./conversation/control.ts').GoalCommand): void
+  /** 按需现读当前 Git 上下文（不设后台监听/轮询），读数走瞬时事件 `git.state`。 */
+  onGitRefresh?(): void | Promise<void>
   /**
    * 模型条目表 → **装配**（它握着注册表——技术方案 · 装配视图 4）。
    *

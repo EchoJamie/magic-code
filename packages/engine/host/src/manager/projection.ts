@@ -2,10 +2,11 @@ import { captureCollaborationNative, mergeCollaborationNative, projectWorks, run
 import { STORED_RUNS_LIMIT } from '@magic/host'
 import { readSessionCatalog } from '@magic/conversation'
 import { loadConfig } from '@magic/state'
+import { readGitContext } from '@magic/resources'
 import { CONTROL_PREVIEW_TEXT_BYTES } from '@magic/contracts'
 import { clipTextBytes } from '../wire-view.ts'
 import type { StoredRun } from '@magic/host'
-import type { RunRow } from '@magic/contracts'
+import type { NativeGitContext, RunRow } from '@magic/contracts'
 import type { NativeSession, NativeWork } from '@magic/contracts'
 import type { ClientConn } from '../connections.ts'
 import { writeRuns } from '../run-store.ts'
@@ -164,8 +165,24 @@ export function installProjection(ctx: ManagerContext): void {
     ])]
     const snapshot = captureCollaborationNative(store.collaboration, candidates)
     const generations = new Map(snapshot.sessions.map(session => [session, ctx.workStopGeneration(workRoot(session))]))
+    const liveBySession = new Map([...executors].flatMap(ex => ex.run.session === null ? [] : [[ex.run.session, ex] as const]))
+    const resolveGit = (session: string, workspace: readonly string[]): NativeGitContext | null | undefined => {
+      const live = liveBySession.get(session)
+      const dir = live?.run.git?.path ?? workspace[0]
+      if (dir === undefined) return null
+      const read = readGitContext(dir)
+      const mapped: NativeGitContext | null = read === null ? null : {
+        branch: read.branch,
+        ...(read.shortSha === undefined ? {} : { shortSha: read.shortSha }),
+        repoName: read.repoName,
+        isWorktree: read.isWorktree,
+        path: dir,
+      }
+      if (live !== undefined) live.run.git = mapped
+      return mapped
+    }
     const works = await projectWorks(store, runs, session => generations.get(session) ?? null, {
-      candidates: snapshot.sessions, terminalOpen: session => terminalClients(session).length > 0, canArchive,
+      candidates: snapshot.sessions, terminalOpen: session => terminalClients(session).length > 0, canArchive, git: resolveGit,
     })
     const affected = await (options.lifecycle?.affected() ?? Promise.resolve([]))
     return [...mergeCollaborationNative(works, snapshot).map(work => {

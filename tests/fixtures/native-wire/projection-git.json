@@ -1,0 +1,57 @@
+{
+  "family": "NativeResponse",
+  "valid": true,
+  "message": {
+    "t": "native.projection",
+    "projection": {
+      "serviceInstance": "service-one",
+      "revision": 2,
+      "accepting": true,
+      "works": [
+        {
+          "session": "session-main",
+          "title": "主仓分支会话",
+          "workspace": [
+            "/tmp/magic-code"
+          ],
+          "state": "idle",
+          "since": 1790400000000,
+          "gen": null,
+          "affected": false,
+          "archived": false,
+          "canArchive": true,
+          "terminalOpen": true,
+          "background": 0,
+          "git": {
+            "branch": "feat/worktree",
+            "repoName": "magic-code",
+            "isWorktree": false,
+            "path": "/tmp/magic-code"
+          }
+        },
+        {
+          "session": "session-wt",
+          "title": "Worktree 分离头会话",
+          "workspace": [
+            "/tmp/magic-code"
+          ],
+          "state": "running",
+          "since": 1790400005000,
+          "gen": 1,
+          "affected": true,
+          "archived": false,
+          "canArchive": false,
+          "terminalOpen": false,
+          "background": 0,
+          "git": {
+            "branch": null,
+            "shortSha": "4e493ff",
+            "repoName": "magic-code",
+            "isWorktree": true,
+            "path": "/tmp/.magic/worktrees/magic-code-12345678/hotfix"
+          }
+        }
+      ]
+    }
+  }
+}

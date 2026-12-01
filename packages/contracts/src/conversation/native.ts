@@ -28,6 +28,15 @@ export type NativeMember = {
   readonly reason?: string
 }
 
+/** 原生状态栏展示的 Git 分支摘要（同源于 `GitContext`）。 */
+export type NativeGitContext = {
+  readonly branch: string | null
+  readonly shortSha?: string
+  readonly repoName: string
+  readonly isWorktree: boolean
+  readonly path: string
+}
+
 /** 服务生成完整投影；UI 只按身份呈现，不从事件重建领域状态。 */
 export type NativeWork = {
   /** 缺席表示运行快照无效，不能以零代替。 */
@@ -47,6 +56,7 @@ export type NativeWork = {
   readonly terminalOpen: boolean
   readonly currentNotice?: AttentionItem
   readonly members?: readonly NativeMember[]
+  readonly git?: NativeGitContext
 }
 
 export type NativeProjection = {

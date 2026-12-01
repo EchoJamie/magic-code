@@ -43,6 +43,7 @@ import type { CompletionState, LogRow, ShellView } from '../view.ts'
 import {
   HINT_EXIT_ARMED,
   argHintOf,
+  branchLabelOf,
   hasRunningTool,
   presentedNoticeOf,
 } from '../view.ts'
@@ -268,6 +269,7 @@ export function AppView({ view, columns, rows, now = null, pulseAt = null }: App
       cells: statusLineCellsOf(view.statusLine),
       color: statusLineColorOf(view.statusLine),
       workspace: view.workspace,
+      branch: branchLabelOf(view.gitState),
       // **在等你那一次脉冲**：起算时刻由活壳给；减少动效时它一并停（`TuiApp` 不给）
       pulseAt,
       now: motionNow,

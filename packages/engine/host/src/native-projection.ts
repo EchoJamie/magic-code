@@ -1,13 +1,27 @@
-import type { NativeWork, RunRow } from '@magic/contracts'
+import type { NativeGitContext, NativeWork, RunRow } from '@magic/contracts'
 import { CONTROL_DIRECTORY_LIMIT, CONTROL_PREVIEW_TEXT_BYTES } from '@magic/contracts'
 import { readSessionCatalog } from '@magic/conversation'
 import type { RecordsStore } from '@magic/data'
+import { readGitContext } from '@magic/resources'
 import { clipTextBytes } from './wire-view.ts'
 
 export type ProjectionOptions = {
   readonly candidates: readonly string[]
   readonly terminalOpen: (session: string) => boolean
   readonly canArchive: (session: string) => boolean
+  readonly git?: (session: string, workspace: readonly string[]) => NativeGitContext | null | undefined
+}
+
+function toNativeGit(dir: string): NativeGitContext | undefined {
+  const ctx = readGitContext(dir)
+  if (ctx === null) return undefined
+  return {
+    branch: ctx.branch,
+    ...(ctx.shortSha === undefined ? {} : { shortSha: ctx.shortSha }),
+    repoName: ctx.repoName,
+    isWorktree: ctx.isWorktree,
+    path: dir,
+  }
 }
 
 /** 先按 Engine 候选筛元数据，再读摘要；目录预览不会制造交互入口。 */
@@ -31,11 +45,14 @@ export async function projectWorks(
     const run = bySession.get(session.id)
     const state = facts.get(session.id)!
     const notice = notices.get(session.id)
+    const workspace = session.workspace ?? run?.workspace ?? []
+    const provided = options?.git?.(session.id, workspace)
+    const git = provided !== undefined ? (provided ?? undefined) : (workspace[0] === undefined ? undefined : toNativeGit(workspace[0]))
     return {
       session: session.id,
       background: run?.backgroundUnknown ? undefined : run?.background ?? 0,
       title: session.title || '未命名工作',
-      workspace: session.workspace ?? run?.workspace ?? [],
+      workspace,
       state: run?.state ?? 'idle',
       since: run?.since ?? session.at,
       ...state,
@@ -48,6 +65,7 @@ export async function projectWorks(
           ...notice, detail: clipTextBytes(notice.detail, CONTROL_PREVIEW_TEXT_BYTES),
         },
       }),
+      ...(git === undefined ? {} : { git }),
     }
   })
 }

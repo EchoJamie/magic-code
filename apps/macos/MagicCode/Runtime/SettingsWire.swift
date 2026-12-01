@@ -117,7 +117,7 @@ extension SettingsValue {
             if let reduced = v["reducedMotion"], reduced != .bool(true) && reduced != .bool(false) { return false }
             if let status = v["statusLine"] {
                 guard case .object = status, case .array(let cells) = status["cells"], Set(cells).count == cells.count,
-                      cells.allSatisfy({ ["session", "model", "reasoning", "context", "workspace"].contains($0.text) }) else { return false }
+                      cells.allSatisfy({ ["session", "model", "reasoning", "context", "workspace", "branch"].contains($0.text) }) else { return false }
                 if let color = status.object["color"], color != .bool(true) && color != .bool(false) { return false }
             }
             return true

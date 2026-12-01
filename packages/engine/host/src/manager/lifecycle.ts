@@ -369,6 +369,17 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'tool.output.delta':
         run.output = { at, sample: tailOf(run.output?.sample, event.data.text) }
         break
+      case 'git.state': {
+        const g = event.data.git
+        run.git = g === null ? null : {
+          branch: g.branch,
+          ...(g.shortSha === undefined ? {} : { shortSha: g.shortSha }),
+          repoName: g.repoName,
+          isWorktree: g.isWorktree,
+          path: event.data.activeRoot,
+        }
+        break
+      }
       default:
         break
     }

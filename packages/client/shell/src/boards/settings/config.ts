@@ -293,6 +293,7 @@ const STATUS_LINE_CELLS: readonly {
   readonly hint: string
 }[] = [
     { key: 'session', name: '会话名', hint: '总有（还没有会话时写「新会话」）' },
+    { key: 'branch', name: '分支', hint: '工作区不是 Git 仓库且未挂载 worktree 时省掉' },
     { key: 'model', name: '模型', hint: '还没跑过任何一次调用就省掉' },
     { key: 'reasoning', name: '思考档', hint: '那个模型没声明推理能力就省掉' },
     { key: 'context', name: '上下文占用', hint: '还没有用量读数就省掉' },
@@ -302,14 +303,14 @@ const STATUS_LINE_CELLS: readonly {
 /**
  * **没配过时那一条**（设计：「默认给一条（不配也能用）」）。
  *
- * 三格：**会话名 ＋ 模型 ＋ 上下文占用**。
+ * 四格：**会话名 ＋ 分支 ＋ 模型 ＋ 上下文占用**（非 Git 仓且未挂载 worktree 时分支格自动整格省掉）。
  *
  * ⚠️ **模型这一格改过口径**（2026-11-21 用户明示）：原规「默认那条不放配置回显（用哪个
  * 模型），用户自己勾才算他要的」**随之作废**——理由是**新开一条会话时状态行得说清「用谁在
  * 干活」**：那两格（会话名、上下文占用）都是「这一条会话的实况」，只有模型没写时，换会话
  * 与清屏在屏上长得一模一样。用户仍可在 `/config` 里把它挑掉（`cells` 照旧可配）。
  */
-export const STATUS_LINE_DEFAULT: readonly StatusLineCell[] = ['session', 'model', 'context']
+export const STATUS_LINE_DEFAULT: readonly StatusLineCell[] = ['session', 'branch', 'model', 'context']
 
 /** 那一行要摆哪几格——**没配过就是默认那条**（`cells: []` 是合法值，会**原样保留**）。 */
 export function statusLineCellsOf(config: StatusLineConfig | undefined): readonly StatusLineCell[] {

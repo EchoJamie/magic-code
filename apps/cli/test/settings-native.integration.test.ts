@@ -165,7 +165,7 @@ test('两端对规范化目录别名使用同一把锁；任一端持锁时另�
 test('原生状态行预览与 TUI 的列宽、排序、截断和颜色样本一致', async () => {
   const g = ground()
   try {
-    for (const columns of [20, 34, 65, 90]) for (const cells of [[], ['session', 'context'], ['workspace', 'model', 'reasoning', 'context', 'session']] as const) {
+    for (const columns of [20, 34, 65, 90]) for (const cells of [[], ['session', 'context'], ['session', 'branch', 'model', 'context'], ['workspace', 'model', 'reasoning', 'context', 'session']] as const) {
       for (const color of [false, true]) {
         const preview = { columns, statusLine: { cells, color }, reducedMotion: columns % 2 === 0 }
         const result = await runNativeSettings({ ...g, preview })

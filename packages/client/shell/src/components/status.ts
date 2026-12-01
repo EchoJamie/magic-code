@@ -51,6 +51,8 @@ export type StatusLineProps = {
   readonly color: boolean
   /** 「工作区」那一格的字；`null` ＝ 不知道 ⇒ 那一格整格省掉。 */
   readonly workspace: string | null
+  /** 「分支」那一格的字；`null` ＝ 非 Git 仓且未挂 worktree ⇒ 整格省掉。 */
+  readonly branch?: string | null
   /**
    * **「在等你」那一次脉冲的起算时刻**（毫秒）——`null` ＝ 不动。
    *
@@ -78,13 +80,14 @@ export function StatusLine({
   cells,
   color,
   workspace,
+  branch = null,
   pulseAt = null,
   now = null,
 }: StatusLineProps) {
   // **上色开关**那一处出口——关掉时不传色（`undefined` ＝ 继承终端前景色）。
   const tint = (value: string | undefined): string | undefined => (color ? value : undefined)
 
-  const { fixed, left, hint, base } = statusLineLayout({ status, activity, columns, cells, workspace })
+  const { fixed, left, hint, base } = statusLineLayout({ status, activity, columns, cells, workspace, branch })
   const activityStatus: ShellStatus = activity === undefined ? status : { ...status, state: 'working' }
 
   return h(
@@ -109,12 +112,12 @@ export function StatusLine({
 }
 
 /** 原生示例与真正终端共享字段、省略及列宽规则。 */
-function statusLineLayout({ status, activity, columns, cells, workspace }: Pick<StatusLineProps, 'status' | 'activity' | 'columns' | 'cells' | 'workspace'>) {
+function statusLineLayout({ status, activity, columns, cells, workspace, branch = null }: Pick<StatusLineProps, 'status' | 'activity' | 'columns' | 'cells' | 'workspace' | 'branch'>) {
   // U129 起没有「全放行」那一格；`fixed` 这一跳留给将来同样不参与让位的东西。
   const fixed: readonly string[] = []
   const stateWidth = displayWidth(`${stateMark(activity === undefined ? status.state : 'working')} ${activity ?? stateText(status.state)}${status.amount === null ? '' : ` ${status.amount}`}`)
   const base = columns - 2 - stateWidth
-  const texts = cellTexts(status, cells, workspace)
+  const texts = cellTexts(status, cells, workspace, branch)
   const hint = fits([...fixed, ...texts.slice(0, 1)], base, status.hint) ? status.hint : ''
   const left = degrade(texts, base, hint, fixed)
 
@@ -122,7 +125,7 @@ function statusLineLayout({ status, activity, columns, cells, workspace }: Pick<
 }
 export function statusLinePreview(config: { cells: readonly StatusLineCell[]; color?: boolean }, columns: number, reduced: boolean) {
   const status: ShellStatus = { state: 'working', amount: '8s', session: '设置示例', model: 'Spell', reasoning: reasoningText({ mode: 'default' }), usage: 12400, window: 200000, hint: '' }
-  const layout = statusLineLayout({ status, columns, cells: config.cells, workspace: '/示例/项目' })
+  const layout = statusLineLayout({ status, columns, cells: config.cells, workspace: '/示例/项目', branch: '⎇ main' })
   const text = `${stateMark(status.state)} ${stateText(status.state)} ${status.amount}${[...layout.fixed, ...layout.left].map(value => `${SEP}${value}`).join('')}`
   const color = (value: string) => config.color === false ? null : value
   const segments = [
@@ -177,10 +180,12 @@ function cellTexts(
   status: ShellStatus,
   cells: readonly StatusLineCell[],
   workspace: string | null,
+  branch: string | null,
 ): readonly string[] {
   return cells
     .map((cell) => {
       if (cell === 'session') return status.session ?? '新会话'
+      if (cell === 'branch') return branch
       if (cell === 'model') return status.model
       if (cell === 'reasoning') return status.reasoning
       if (cell === 'workspace') return workspace

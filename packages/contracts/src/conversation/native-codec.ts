@@ -30,11 +30,16 @@ function member(v: unknown): boolean {
     ['running', 'waiting', 'stopping', 'stopped', 'idle', 'unknown'].includes(String(v.state)) &&
     optional(v.action, string) && optional(v.reason, string)
 }
+function gitContext(v: unknown): boolean {
+  return object(v) && (v.branch === null || string(v.branch)) && optional(v.shortSha, string) &&
+    string(v.repoName) && typeof v.isWorktree === 'boolean' && string(v.path)
+}
 function work(v: unknown): boolean {
   return object(v) && optional(v.background,background) && string(v.session) && string(v.title) && strings(v.workspace) &&
     ['running', 'waiting', 'stopping', 'stopped', 'idle', 'unknown'].includes(String(v.state)) &&
     optional(v.action, string) && optional(v.reason, string) && number(v.since) && (v.gen === null || integer(v.gen)) &&
-    typeof v.affected === 'boolean' && typeof v.archived === 'boolean' && typeof v.canArchive === 'boolean' && typeof v.terminalOpen === 'boolean' && optional(v.currentNotice, attention) && optional(v.members, v => Array.isArray(v) && v.every(member))
+    typeof v.affected === 'boolean' && typeof v.archived === 'boolean' && typeof v.canArchive === 'boolean' && typeof v.terminalOpen === 'boolean' && optional(v.currentNotice, attention) && optional(v.members, v => Array.isArray(v) && v.every(member)) &&
+    optional(v.git, gitContext)
 }
 function projection(v: unknown): boolean {
   return object(v) && string(v.serviceInstance) && integer(v.revision) && typeof v.accepting === 'boolean' &&

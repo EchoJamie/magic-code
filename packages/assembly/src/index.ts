@@ -20,6 +20,8 @@ import type {
   ControlTransport,
   EventDataOf,
   EventStamper,
+  GitStateEventData,
+  KernelEvent,
   MagicHome,
   McpConnectionState,
   McpToolRejection,
@@ -41,6 +43,7 @@ import {
   type BackgroundRegistry,
   createWorkspaceService,
   imageBytesOf,
+  readGitContext,
   reapOwned,
 } from '@magic/resources'
 import { readClipboardImage } from '@magic/client'
@@ -215,6 +218,18 @@ export function assemble(options: AssembleOptions): Assembly {
     : createWorkspaceService({ roots: savedAgent.workspace })
 
   // 共享资源构造归编排域（shared-resources.ts）；这里只交入参与收把手。
+  let lastGitKey: string | undefined
+  const execCallIds = new Set<number>()
+  const handleAfterEmit = (event: KernelEvent): void => {
+    if (event.kind === 'tool.call' && event.data.name === 'exec') execCallIds.add(event.id)
+    if (event.kind === 'turn.start' || event.kind === 'turn.end') {
+      emitGitState(false)
+      return
+    }
+    if (event.kind === 'tool.result' && (execCallIds.delete(event.data.call) || event.data.cwd !== undefined)) {
+      emitGitState(false)
+    }
+  }
   const resources = createSharedResources({
     options: {
       ledger: options.ledger, environment: options.environment, network: options.network,
@@ -223,9 +238,33 @@ export function assemble(options: AssembleOptions): Assembly {
     },
     magic, loaded, workspace, savedAgent,
     onHubError: onHubErrorOf,
+    onAfterEmit: handleAfterEmit,
   })
   const { network, environment, fetch, lifetime, signal, ledger, backgroundRuns, sandbox, mcp, mcpTools, projectRules, skills, materials, recordsStore, hub, sink } = resources
   const executionId = options.executionId ?? crypto.randomUUID()
+
+  const readCurrentGitState = (): GitStateEventData => {
+    const primaryRoot = workspace.defaultRoot()
+    const activeRoot = (sandbox as { activeRoot?: () => string }).activeRoot?.() ?? primaryRoot
+    const git = readGitContext(activeRoot)
+    const primaryIsGit = activeRoot === primaryRoot ? git !== null : readGitContext(primaryRoot) !== null
+    return { primaryRoot, activeRoot, git, primaryIsGit }
+  }
+
+  const emitGitState = (force = false): void => {
+    if (chain === undefined) return
+    const data = readCurrentGitState()
+    const key = JSON.stringify(data)
+    if (!force) {
+      if (lastGitKey === undefined && data.git === null) {
+        lastGitKey = key
+        return
+      }
+      if (key === lastGitKey) return
+    }
+    lastGitKey = key
+    sink.emit(chain.stamper.stamp('git.state', data))
+  }
 
   /** 当前展示会话的控制面事件使用转发铸造器；执行链使用自己的铸造器。 */
   const forwardStamper: EventStamper = {
@@ -310,6 +349,7 @@ export function assemble(options: AssembleOptions): Assembly {
     })
     chains.set(session, opened)
     chain = opened
+    lastGitKey = undefined
     if (pendingWake) { pendingWake = false; opened.service.wake() }
     sink.emit(opened.stamper.stamp('background.state', opened.background?.view() ?? { commands: [], waiting: [] }))
     return opened
@@ -531,6 +571,7 @@ export function assemble(options: AssembleOptions): Assembly {
     // `model.list` 之于注册表）；答复走事件（`mcp.catalog`，不落库）
     onMcpList: () => listMcp(),
     onMcpReconnect: async (server) => { const note = await reconnectMcp(server); await listMcp(note) },
+    onGitRefresh: () => emitGitState(true),
   })
 
   const { kernel, shell } = createInProcessTransportPair()
@@ -708,6 +749,7 @@ export function assemble(options: AssembleOptions): Assembly {
     workspaceRoots: workspace.roots(),
     boot: async () => {
       if (startup !== undefined) await actions.recover(actionPorts())
+      emitGitState(false)
     },
     close: () => {
       modelDomain.suspend()

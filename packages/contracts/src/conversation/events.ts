@@ -175,6 +175,8 @@ export type EventKind =
   | 'prefs.state'
   // 控制 · 网页服务——**`web.list` / `web.configure` 的答复**（U94）；**不落库**
   | 'web.state'
+  // Git / Worktree——按需现读的分支上下文；**不落库**
+  | 'git.state'
   // 兜底——内核自身异常（非模型 / 工具域；产生方就近）
   | 'error'
   // 预留——压缩（阶段 3 留位）
@@ -1090,6 +1092,7 @@ export type EventDataOf = {
     /** 一句话说明——写没写成、为什么没写成，或“浏览不等于已连通”。 */
     readonly note?: string
   }
+  'git.state': import('../worktree/types.ts').GitStateEventData
   // 兜底——内核自身异常（非模型 / 工具域）
   error: { readonly message: string }
   // 预留——压缩（阶段 3 留位）
@@ -1235,6 +1238,9 @@ export const TRANSIENT_EVENT_KINDS: readonly EventKind[] = [
   // 网页服务读数同列的理由（U94）：与 `prefs.state` 同一条——痕在配置文件里
   // （`web.provider`），落库＝把同一份读数存第二遍。
   'web.state',
+  // Git / Worktree 状态同列的理由：它是磁盘与仓库状态的此刻快照（按需现读），
+  // 不属对话过程事实，落库会在重放或恢复时与当下实际分支打架。
+  'git.state',
 ]
 
 /** 整轮耗时所需的原始事实；显示侧与记录读取共用这一边界。 */

@@ -64,6 +64,8 @@ export type SharedResourcesDeps = {
   readonly savedAgent?: { readonly purpose?: 'consultation' } | undefined
   /** 控制广播出错的上抛口——由 index 接线（要引用会话链域的 chain 与 sink）。 */
   readonly onHubError: (error: unknown) => void
+  /** 广播与落库之后的旁路钩子（用于外循环边界按需刷新 git.state 等）。 */
+  readonly onAfterEmit?: ((event: import('@magic/contracts').KernelEvent) => void) | undefined
 }
 
 export type SharedResources = {
@@ -166,6 +168,7 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
       //    ——比如一条裁决询问没显示出来，用户永远等不到提示。丢持久可查、丢渲染会挂。
       hub.emit(event)
       if (!TRANSIENT.has(event.kind)) recordsStore.appendEvent(event)
+      if (event.kind !== 'git.state') deps.onAfterEmit?.(event)
     },
   }
 

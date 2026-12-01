@@ -133,6 +133,8 @@ export type RunTuiOptions = {
   readonly voice?: ShellOptions['voice'] | undefined
   /** **实验性 · 语音输入开着没有**（D75）——缺省关，此后随 `prefs.state` 走。 */
   readonly voiceEnabled?: boolean | undefined
+  readonly gitState?: ShellOptions['gitState'] | undefined
+  readonly readGit?: ShellOptions['readGit'] | undefined
 }
 
 /** 挂上终端之后的把手。 */
@@ -164,6 +166,8 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     contextWindow: options.contextWindow ?? null,
     modelChoice: options.modelChoice,
     workspaceRoots: options.workspaceRoots,
+    gitState: options.gitState,
+    readGit: options.readGit,
     dataDir: options.dataDir,
     home: options.home,
     magicBase: options.magicBase,

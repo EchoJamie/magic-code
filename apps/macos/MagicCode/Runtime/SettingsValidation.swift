@@ -135,7 +135,7 @@ enum SettingsValidation {
         }
         if let status = raw.object["statusLine"] {
             try object(status, "statusLine")
-            try require(status["cells"].isArray && status["cells"].array.allSatisfy { ["session", "model", "reasoning", "context", "workspace"].contains($0.text) }, "statusLine.cells")
+            try require(status["cells"].isArray && status["cells"].array.allSatisfy { ["session", "model", "reasoning", "context", "workspace", "branch"].contains($0.text) }, "statusLine.cells")
             if let color = status.object["color"] { try require(color.isBool, "statusLine.color") }
         }
         if let motion = raw["motion"].object["reduced"] { try require(motion.isBool, "motion.reduced") }

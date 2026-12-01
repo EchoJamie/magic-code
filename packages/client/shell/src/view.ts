@@ -14,6 +14,7 @@ import type {
   CollaborationView,
   Entry,
   EventDataOf,
+  GitStateEventData,
   InputRefEntry,
   KernelEvent,
   ModelCatalogRow,
@@ -789,6 +790,7 @@ export type ShellView = {
   readonly voiceEnabled: boolean
 
   readonly workspace: string | null
+  readonly gitState: GitStateEventData | null
 }
 
 /** 空视图。 */
@@ -799,6 +801,7 @@ export type CreateViewInput = {
   readonly reducedMotion?: boolean | undefined
   readonly voiceEnabled?: boolean | undefined
   readonly workspace?: string | null | undefined
+  readonly gitState?: GitStateEventData | null | undefined
 }
 
 export function createView(input: CreateViewInput = {}): ShellView {
@@ -859,7 +862,17 @@ export function createView(input: CreateViewInput = {}): ShellView {
     reducedMotion: input.reducedMotion === true,
     voiceEnabled: input.voiceEnabled === true,
     workspace: input.workspace ?? null,
+    gitState: input.gitState ?? null,
   }
+}
+
+export function branchLabelOf(gitState: GitStateEventData | null): string | null {
+  const git = gitState?.git
+  if (git == null) return null
+  const ref = git.branch ?? (git.shortSha !== undefined ? `@${git.shortSha}` : null)
+  if (ref === null) return null
+  if (!git.isWorktree) return `⎇ ${ref}`
+  return gitState?.primaryIsGit === false ? `⑂ ${git.repoName}:${ref}` : `⑂ ${ref}`
 }
 
 export function workspaceLabelOf(roots: readonly string[] | undefined): string | null {
@@ -1096,6 +1109,8 @@ export function reduce(
 
     case 'web.state':
       return { ...view, web: event.data }
+    case 'git.state':
+      return { ...view, gitState: event.data }
     case 'goal.changed': {
       // 目标设定／解除（外壳顶栏据此显隐）；end 判决顺带落一行回执（done / needs-you 的可见性）。
       const goalView = { ...view, goal: event.data.goal }

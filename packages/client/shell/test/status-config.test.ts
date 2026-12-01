@@ -101,7 +101,7 @@ describe('状态行可配 · 入口走 /config', () => {
       '语音输入',
     ])
     // **明写「默认」**：「你没配」与「你配的正好等于默认」在这一格上分得开
-    expect(rowsOf(stage).find((row) => row.label.trim() === '状态行')?.meta).toBe('默认 · 会话名 · 模型 · 上下文占用 · Enter 进入')
+    expect(rowsOf(stage).find((row) => row.label.trim() === '状态行')?.meta).toBe('默认 · 会话名 · 分支 · 模型 · 上下文占用 · Enter 进入')
     expect(rowsOf(stage).find((row) => row.label.trim() === '减少动效')?.meta).toBe('已关 · Enter 切换')
   })
 
@@ -135,20 +135,21 @@ describe('状态行可配 · 入口走 /config', () => {
     expect(stage.shell.getView().voiceEnabled).toBe(false)
   })
 
-  test('选定「状态行」⇒ 进它自己那一屏：五格 ＋ 上色开关；**锚不在这张表里**', () => {
+  test('选定「状态行」⇒ 进它自己那一屏：六格 ＋ 上色开关；**锚不在这张表里**', () => {
     const stage = openConfig()
     enter(stage, '状态行')
 
     const rows = rowsOf(stage)
 
-    expect(rows.map((row) => row.label.trim())).toEqual(['会话名', '模型', '思考档', '上下文占用', '工作区', '颜色'])
+    expect(rows.map((row) => row.label.trim())).toEqual(['会话名', '分支', '模型', '思考档', '上下文占用', '工作区', '颜色'])
     // **锚那两格不在这一屏**（运行状态 · 全放行）——挑不了的东西摆进可选项清单就是骗人
     expect(rows.some((row) => row.label.includes('工作中'))).toBe(false)
     expect(rows.some((row) => row.label.includes('全放行'))).toBe(false)
     // 默认那条在屏上标着「已放上 · 第 N 格」（顺序＝挑的先后）
     expect(rows.find((row) => row.label.trim() === '会话名')?.meta).toBe('已放上 · 第 1 格')
-    expect(rows.find((row) => row.label.trim() === '模型')?.meta).toBe('已放上 · 第 2 格')
-    expect(rows.find((row) => row.label.trim() === '上下文占用')?.meta).toBe('已放上 · 第 3 格')
+    expect(rows.find((row) => row.label.trim() === '分支')?.meta).toBe('已放上 · 第 2 格')
+    expect(rows.find((row) => row.label.trim() === '模型')?.meta).toBe('已放上 · 第 3 格')
+    expect(rows.find((row) => row.label.trim() === '上下文占用')?.meta).toBe('已放上 · 第 4 格')
     expect(rows.find((row) => row.label.trim() === '思考档')?.meta).toBe('未放上')
   })
 
@@ -157,16 +158,16 @@ describe('状态行可配 · 入口走 /config', () => {
     enter(stage, '状态行')
 
     enter(stage, '工作区')
-    expect(sent(stage)?.statusLine?.cells).toEqual(['session', 'model', 'context', 'workspace'])
-    expect(rowsOf(stage).find((row) => row.label.trim() === '工作区')?.meta).not.toBe('已放上 · 第 4 格')
+    expect(sent(stage)?.statusLine?.cells).toEqual(['session', 'branch', 'model', 'context', 'workspace'])
+    expect(rowsOf(stage).find((row) => row.label.trim() === '工作区')?.meta).not.toBe('已放上 · 第 5 格')
     stage.feed([event('prefs.state', { statusLine: sent(stage)!.statusLine!, reducedMotion: false })])
-    expect(rowsOf(stage).find((row) => row.label.trim() === '工作区')?.meta).toBe('已放上 · 第 4 格')
+    expect(rowsOf(stage).find((row) => row.label.trim() === '工作区')?.meta).toBe('已放上 · 第 5 格')
 
     enter(stage, '上下文占用')
-    expect(sent(stage)?.statusLine?.cells).toEqual(['session', 'model', 'workspace'])
+    expect(sent(stage)?.statusLine?.cells).toEqual(['session', 'branch', 'model', 'workspace'])
     stage.feed([event('prefs.state', { statusLine: sent(stage)!.statusLine!, reducedMotion: false })])
     // 拿掉一格 ⇒ 后面那几格**跟着前移**
-    expect(rowsOf(stage).find((row) => row.label.trim() === '工作区')?.meta).toBe('已放上 · 第 3 格')
+    expect(rowsOf(stage).find((row) => row.label.trim() === '工作区')?.meta).toBe('已放上 · 第 4 格')
     // **抽屉不关**（连勾几格是常态）
     expect(stage.shell.getView().dock.kind).toBe('picker')
   })
