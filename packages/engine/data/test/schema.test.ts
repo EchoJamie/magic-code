@@ -257,11 +257,12 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
 
         expect(tables).toEqual([
           'attention_items',
-          'entries', 'events', 'inputs', 'knowledge', 'knowledge_forgetting',
+          'entries', 'events', 'goal_state', 'goal_verdicts', 'inputs', 'knowledge', 'knowledge_forgetting',
           'knowledge_search', 'knowledge_search_config', 'knowledge_search_content', 'knowledge_search_data',
           'knowledge_search_docsize', 'knowledge_search_idx',
           'ledger_deliveries', 'ledger_entries', 'ledger_members', 'ledger_operations', 'ledger_refs', 'ledgers',
           'records_meta', 'run_journal', 'runs', 'sessions', 'steps', 'turns',
+          'work_graph_meta', 'work_nodes', 'work_verifications',
         ])
         expect(db.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()).toEqual({
           value: SCHEMA_VERSION,

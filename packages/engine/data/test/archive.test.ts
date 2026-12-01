@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRecordsStore, readSessionSummary } from '../src/index.ts'
-import { fixture } from './collaboration-fixture.ts'
+import { fixture } from './work-coordination-fixture.ts'
 import { databasePathOf, removeDataDir, tempDataDir } from './tmp.ts'
 
 test('归档/恢复持久化且不改内容时间、正文、标题和工作区', async () => {

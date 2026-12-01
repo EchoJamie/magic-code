@@ -127,6 +127,7 @@ export type McpServerView = {
 export type Assembly = {
   compact(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal, started: () => void): Promise<import('@magic/contracts').CompactState>
   tidyMemory(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>
+  setGoal(session: string, request: { action: 'set'; text: string } | { action: 'clear' }): void
   refreshSettings(): void
   reconnectMcp(server: string): Promise<string>
   /** 当前执行实例仍有明确输入消费意图；遗留持久输入不算自动继续授权。 */
@@ -281,6 +282,8 @@ export function assemble(options: AssembleOptions): Assembly {
       loaded, recordsStore, workspace, sudoAuth: options.sudoAuth, sink, now,
       signal, network, executionId, backgroundRuns,
       sandbox, projectRules, skills, materials, mcpTools,
+      goal: recordsStore.goal,
+      workGraph: recordsStore.workGraph,
       setTitle: options.aiTitle === true
         ? (session, title, at) => {
           recordsStore.setSessionTitle(session, title, at)
@@ -300,6 +303,7 @@ export function assemble(options: AssembleOptions): Assembly {
         },
         cantrip: modelDomain.source.cantrip,
         canDistill: () => { modelDomain.source.sync(); return modelDomain.source.configured?.cantrip !== undefined },
+        canConsult: () => { modelDomain.source.sync(); return modelDomain.source.configured?.arcane !== undefined },
         connections: () => Object.keys(modelDomain.source.providers).length,
         webSource: modelDomain.source.webSource,
       },
@@ -495,6 +499,8 @@ export function assemble(options: AssembleOptions): Assembly {
     // 换模型（阶段 2）——**判别式处置**（技术方案 · 领域划分：「切不动就不动」）
     onModelSwitch: (request) => modelDomain.switchModel(request),
     onSession: (command) => conversation.handle(command),
+    // goal——外部观测监工的目标设定（落活跃会话的持久面；目标不进执行者上下文）
+    onGoal: (command) => { void conversation.goal(command) },
     // 读侧命令——**原样转手**给对话域（会话与条目归它）；答复走事件（`session.history`）
     onHistoryRead: (session) => conversation.readHistory(session),
     // 当前计划读侧（`plan.read`）——同一条姿势；答复走事件（`plan.changed`，带 `requestId`）
@@ -542,6 +548,12 @@ export function assemble(options: AssembleOptions): Assembly {
       const target = chains.get(session)
       if (target === undefined) return Promise.resolve({ requestId: request.requestId, ...(request.focus === undefined ? {} : { focus: request.focus }), state: 'failed', reason: '目标会话未装配，未整理笔记' })
       return target.service.tidyMemory(request, signal)
+    },
+    setGoal: (session, request) => {
+      const target = chains.get(session)
+      if (target === undefined) return Promise.resolve()
+      target.service.setGoal(request)
+      return Promise.resolve()
     },
     hasPendingInput: () => [...chains.values()].some(one => one.service.busy()),
     hasPendingLedgerInput: () => [...chains.values()].some(one => one.records.inputs.list().some(row => row.state === 'pending')),
@@ -706,5 +718,5 @@ export function assemble(options: AssembleOptions): Assembly {
 }
 
 export * from './background-session.ts'
-export * from './collaboration-boundary.ts'
+export * from './work-coordination-boundary.ts'
 export * from './image-file.ts'

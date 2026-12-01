@@ -14,7 +14,7 @@ import type { StatusLineConfig } from '../shared/config.ts'
 import type { InputRefPlace } from './entries.ts'
 import type { BlobRef, RecordId, SessionId } from '../shared/ids.ts'
 import type { ModelChoice, ReasoningSetting } from '../shared/model.ts'
-import type { CollaborationCommand } from './collaboration-control.ts'
+import type { CollaborationCommand } from './work-coordination-control.ts'
 
 /**
  * **草稿里绑定的技能引用**（U33）——**只带身份，不带正文**。
@@ -259,6 +259,16 @@ export type SessionRename = {
   readonly title: string
 }
 
+/**
+ * `goal.set` / `goal.clear`——**外部观测监工的目标设定**（slash 指令）。
+ *
+ * `text` 为用户给出的原文（截断归对话域）。目标**不注入执行者上下文**——
+ * 命令到执行器后落 goal 持久面（独立两表），判决器轮末读取；外壳据
+ * `goal.changed` 事件刷新独立顶栏。
+ */
+export type GoalSet = { readonly type: 'goal.set'; readonly session: SessionId; readonly text: string }
+export type GoalClear = { readonly type: 'goal.clear'; readonly session: SessionId }
+export type GoalCommand = GoalSet | GoalClear
 /** 会话命令四支——控制域**原样转手**给对话域（它不认识会话）。 */
 export type SessionArchive = { readonly type: 'session.archive' | 'session.restore'; readonly session: SessionId }
 export type SessionCommand = SessionList | SessionNew | SessionOpen | SessionRename | SessionArchive
@@ -551,6 +561,7 @@ export type Command = import('./background.ts').BackgroundCommandRequest
   | TurnInterrupt
   | ModelSwitch
   | SessionCommand
+  | GoalCommand
   | SessionReferenceList
   | MemoryRead
   | MemoryTidy

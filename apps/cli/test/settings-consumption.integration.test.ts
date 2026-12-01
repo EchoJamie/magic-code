@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import type { NativeResponse, SettingsAction } from '@magic/contracts'
 import { linkOf, socketHandlers } from '@magic/host'
-import { collaborationRuntime, latch, spawnMember } from './run-collaboration-fixture.ts'
+import { collaborationRuntime, latch, spawnMember } from './run-work-coordination-fixture.ts'
 
 // 保存走真实原生入口；消费走真实 manager / executor / 成员创建和本地 HTTP。
 test('原生保存后新成员采用新档位与独立思考，入口和已有成员保留；真实执行责任阻止实例切换', async () => {
@@ -12,7 +12,7 @@ test('原生保存后新成员采用新档位与独立思考，入口和已有�
     if (call.model === 'member-model') { await held.promise; return { text: '原成员保留原组合' } }
     if (call.model === 'descendant-model') { await newHeld.promise; return { text: '新角色采用已保存档位' } }
     if (call.index === 0) return spawnMember
-    if (call.index === 2) return { tool: 'agent_spawn', args: { operationId: 'u116-new-member', name: '新审查者', role: 'reviewer', responsibility: '检查新配置的实际消费', scope: '只读设置事实', body: [{ kind: 'text', text: '依据当前配置独立检查' }] } }
+    if (call.index === 2) return { tool: 'create_agent', args: { operationId: 'u116-new-member', name: '新审查者', role: 'reviewer', responsibility: '检查新配置的实际消费', scope: '只读设置事实', body: [{ kind: 'text', text: '依据当前配置独立检查' }] } }
     return { text: '入口仍保持 entry-model' }
   })
   const identity = f.manager.identity
@@ -51,7 +51,7 @@ test('原生保存后新成员采用新档位与独立思考，入口和已有�
     const body = f.requests('descendant-model')[0]!.body
     expect(body.reasoning_effort).toBe('none')
     const toolNames = (body.tools as { function: { name: string } }[]).map(tool => tool.function.name)
-    expect(toolNames).toEqual(['read', 'write', 'edit', 'grep', 'glob', 'ls', 'source_read', 'knowledge_search', 'knowledge_read', 'knowledge_source', 'knowledge_update', 'plan_update', 'plan_read', 'agent_list', 'agent_spawn', 'agent_message', 'agent_control']) // 自身笔记和计划可用；业务执行仍按角色限制。
+    expect(toolNames).toEqual(['read', 'write', 'edit', 'grep', 'glob', 'ls', 'source_read', 'plan_update', 'plan_read', 'consult_arcane', 'agent_list', 'agent_output', 'send_message', 'deliver_work', 'respond_task']) // delegate 对齐子执行者：屏蔽 create_agent / stop_agent / work_graph / background_* 及空知识库时的 knowledge_*；自身笔记和计划可用。
     expect(f.requests('member-model')).toHaveLength(1); expect(f.requests('entry-model').length).toBeGreaterThanOrEqual(3)
     expect(f.store.collaboration.getAgent(f.collaboration()!.coordinatorId)?.model.model).toBe('entry-model')
     const evidence = process.env['MAGIC_SETTINGS_EVIDENCE']

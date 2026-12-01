@@ -34,11 +34,12 @@ import {
   collaborationRow,
   currentMember,
   memberForSession,
+  graphRows,
   memberRows,
   memberState,
   messageRows,
   workTabs,
-} from './boards/conversation/collaboration.ts'
+} from './boards/conversation/work-graph.ts'
 import { lineSpan, stepLeft, stepRight } from './components/composer.ts'
 import type { DraftRef } from './components/inline.ts'
 import {
@@ -239,8 +240,8 @@ export type ShellOptions = {
 
   readonly markRead?: ((ids: readonly string[]) => void) | undefined
   readonly notices?: ((listener: (notice: RunNotice) => void) => void) | undefined
-  /** **sudo 密码组件**（U129）——请求与答复都走 UI→Engine 的瞬时通道。 */
-  readonly sudo?: SudoFeed | undefined
+  /** **统一 question 交互组件**（D7 · 并入原 sudoAuth）——请求与答复都走 UI↔Engine 的瞬时通道。 */
+  readonly question?: QuestionFeed | undefined
   /**
    * **输入提交的缺省方式**（一期）：`queue`（缺省）＝运行中的新话排队；
    * `insert`＝下一个请求边界并入。此后随 `prefs.state` 更新。
@@ -274,15 +275,14 @@ export type VoiceInput = {
   listen(onTap: (phase: 'down' | 'up') => void): () => void
 }
 
-/** sudo 密码通道（U129）——**只传密码，不落任何事件 / 记录**。 */
-export type SudoFeed = {
-  subscribe(listener: (event: SudoFeedEvent) => void): void
-  /** `password: null` ＝ 取消。 */
-  answer(requestId: string, password: string | null): void
+/** 统一 question 交互通道（D7 · 并入原 sudoAuth）——`secret-auth` 密钥不落事件/记录。 */
+export type QuestionFeed = {
+  subscribe(listener: (event: QuestionFeedEvent) => void): void
+  answer(answer: import('@magic/contracts').QuestionAnswer): void
 }
 
-type SudoFeedEvent =
-  | { readonly kind: 'request'; readonly requestId: string; readonly command: string }
+type QuestionFeedEvent =
+  | { readonly kind: 'request'; readonly question: import('@magic/contracts').QuestionRequest }
   | { readonly kind: 'settled'; readonly requestId: string }
 
 export type StopReport = {
@@ -914,16 +914,20 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     transport.send(command.type==='input.manage'&&view.inputMember!==undefined?{...command,member:view.inputMember}:command)
   }
 
-  options.sudo?.subscribe((event) => {
+  options.question?.subscribe((event) => {
     if (disposed) return
     if (event.kind === 'request') {
-      sudoPassword = ''
-      commit({ ...view, sudo: { requestId: event.requestId, command: event.command, masked: 0 } })
+      if (event.question.kind === 'secret-auth') {
+        sudoPassword = ''
+        commit({ ...view, question: { ...event.question, masked: 0 } })
+      } else if (view.sessionId === null || view.sessionId === event.question.session) {
+        commit({ ...view, question: { ...event.question, selected: 0, feedback: '' } })
+      }
       return
     }
-    if (view.sudo?.requestId === event.requestId) {
+    if (view.question?.requestId === event.requestId) {
       sudoPassword = ''
-      commit({ ...view, sudo: null })
+      commit({ ...view, question: null })
     }
   })
 
@@ -1093,11 +1097,16 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
     const before = view.sessionId
     const prior = view
-    if(event.kind==='session.state'&&event.data.active!==before)workContexts.set(before,{member:view.inputMember,current:currentInput(view),members:new Map(inputContexts),purpose:view.inputPurpose})
+    if (event.kind === 'session.state' && event.data.active !== before) {
+      workContexts.set(before, { member: view.inputMember, current: currentInput(view), members: new Map(inputContexts), purpose: view.inputPurpose })
+    }
 
     let reduced = reduce(view, event, { turn: turn?.kind ?? null })
+    if (event.kind === 'session.state' && event.data.active !== before && reduced.question?.kind === 'choice-input' && reduced.question.session !== event.data.active) {
+      reduced = { ...reduced, question: null }
+    }
     commit(reduced, STREAMING.has(event.kind))
-    if (event.kind === 'turn.end' && view.sudo != null) { sudoPassword = ''; commit({ ...view, sudo: null }) }
+    if (event.kind === 'turn.end' && view.question?.kind === 'secret-auth') { sudoPassword = ''; commit({ ...view, question: null }) }
 
     const reasoning = configReasoningOf(view.modelCurrent)
     // 「跟默认走」要能解析成**具体档位**（供应商声明过 defaultLevel 的话）——
@@ -2035,6 +2044,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     const workRow = (value: string, label: string, meta = '', tone?: 'run' | 'wait' | 'danger' | 'idle') =>
       ({ ...collaborationRow(value, label, meta, tone), group: '工作级' })
     const rows = [
+      ...(snapshot?.collaboration ? graphRows(snapshot) : []),
       ...(snapshot?.collaboration ? memberRows(snapshot, view.sessionId) : []),
       ...(snapshot?.collaboration ? [workRow('whole', '回到主会话', '恢复入口草稿；输入只发给入口自己'),
         workRow('broadcast', '向所有成员补充', '共同要求送达相关成员'),
@@ -2565,32 +2575,78 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
 
   let verticalColumn:number|null=null
-  /** sudo 组件开着时，所有键归它——密码不进草稿、不回显、不静默吞。 */
-  const sudoKey = (input: ShellKey): ShellEffect | undefined => {
-    const sudo = view.sudo
-    if (sudo == null) return undefined
-    if (sudo.busy === true) return NONE
+  /** 统一 question 组件按键路由：`secret-auth` 独占键盘（密码不回显）；`choice-input` 支持回车同意、直接打字提建议、切面板/滚屏不阻塞。 */
+  const questionKey = (input: ShellKey): ShellEffect | undefined => {
+    const question = view.question
+    if (question == null) return undefined
+    if (question.kind === 'secret-auth') {
+      if (question.busy === true) return NONE
+      if (input.kind === 'char') {
+        sudoPassword += input.char
+        commit({ ...view, question: { ...question, masked: sudoPassword.length, error: undefined } })
+        return NONE
+      }
+      if (input.kind === 'backspace') {
+        sudoPassword = [...sudoPassword].slice(0, -1).join('')
+        commit({ ...view, question: { ...question, masked: sudoPassword.length, error: undefined } })
+        return NONE
+      }
+      if (input.kind === 'enter') {
+        const secret = sudoPassword
+        sudoPassword = ''
+        options.question?.answer({ kind: 'secret-auth', requestId: question.requestId, secret })
+        commit({ ...view, question: { ...question, masked: 0, busy: true, error: undefined } })
+        return NONE
+      }
+      if (input.kind === 'escape' || input.kind === 'ctrl+c') {
+        sudoPassword = ''
+        options.question?.answer({ kind: 'secret-auth', requestId: question.requestId, cancelled: true })
+        commit({ ...view, question: null })
+        return NONE
+      }
+      return NONE
+    }
+    if (view.dock.kind !== 'input') return undefined
+    if (['ctrl+c', 'ctrl+o', 'ctrl+t', 'planTop', 'readerTop', 'voice', 'ctrl+r'].includes(input.kind)) return undefined
+    if (input.kind === 'up' || input.kind === 'down') {
+      commit({ ...view, question: { ...question, selected: question.selected === 0 ? 1 : 0, note: undefined } })
+      return NONE
+    }
     if (input.kind === 'char') {
-      sudoPassword += input.char
-      commit({ ...view, sudo: { ...sudo, masked: sudoPassword.length, error: undefined } })
+      commit({ ...view, question: { ...question, selected: 1, feedback: question.feedback + input.char, note: undefined } })
+      return NONE
+    }
+    if (input.kind === 'paste') {
+      const cleaned = input.text.replace(/[\r\n]+/g, ' ')
+      if (cleaned !== '') {
+        commit({ ...view, question: { ...question, selected: 1, feedback: question.feedback + cleaned, note: undefined } })
+      }
       return NONE
     }
     if (input.kind === 'backspace') {
-      sudoPassword = [...sudoPassword].slice(0, -1).join('')
-      commit({ ...view, sudo: { ...sudo, masked: sudoPassword.length, error: undefined } })
+      const next = [...question.feedback].slice(0, -1).join('')
+      commit({ ...view, question: { ...question, feedback: next, note: undefined } })
+      return NONE
+    }
+    if (input.kind === 'escape') {
+      if (question.feedback !== '' || question.selected === 1 || question.note !== undefined) {
+        commit({ ...view, question: { ...question, selected: 0, feedback: '', note: undefined } })
+      }
       return NONE
     }
     if (input.kind === 'enter') {
-      const password = sudoPassword
-      sudoPassword = ''
-      options.sudo?.answer(sudo.requestId, password)
-      commit({ ...view, sudo: { ...sudo, masked: 0, busy: true, error: undefined } })
-      return NONE
-    }
-    if (input.kind === 'escape' || input.kind === 'ctrl+c') {
-      sudoPassword = ''
-      options.sudo?.answer(sudo.requestId, null)
-      commit({ ...view, sudo: null })
+      const text = question.feedback.trim()
+      if (question.selected === 0 && text === '') {
+        options.question?.answer({ kind: 'choice-input', requestId: question.requestId, action: 'approve' })
+        commit({ ...view, question: null })
+        return NONE
+      }
+      if (text !== '') {
+        options.question?.answer({ kind: 'choice-input', requestId: question.requestId, action: 'feedback', text })
+        commit({ ...view, question: null })
+        return NONE
+      }
+      commit({ ...view, question: { ...question, note: '请输入调整建议，或按 ↑ 选择同意开始执行' } })
       return NONE
     }
     return NONE
@@ -2664,8 +2720,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
 
   const key = (input: ShellKey): ShellEffect => {
-    const sudo = sudoKey(input)
-    if (sudo !== undefined) return sudo
+    const q = questionKey(input)
+    if (q !== undefined) return q
     if(input.kind!=='up'&&input.kind!=='down')verticalColumn=null
     if (disposed) return NONE
     // **语音那一路**（U135）——放在最前面：它是「又一个输入源」，不该被下面

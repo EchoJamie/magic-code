@@ -53,7 +53,11 @@ export function statusLines(view: ShellView, launchRoots?: readonly string[]): r
     round === null ? undefined : `本轮 ${durationText(round)}`,
   ].filter(one => one !== undefined).join(' · ')
 
+  const goal = view.goal === undefined || view.goal === null
+    ? undefined
+    : `goal · ${view.goal.text} · 运行 ${durationText(Date.now() - view.goal.setAt)}`
   return [
+    ...(goal === undefined ? [] : [goal]),
     ...identity,
     workspace,
     model,

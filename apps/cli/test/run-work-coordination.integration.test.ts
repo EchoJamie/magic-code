@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { collaborationRuntime, latch, requestText, spawnMember } from './run-collaboration-fixture.ts'
+import { collaborationRuntime, latch, requestText, spawnMember } from './run-work-coordination-fixture.ts'
 
 for (const response of ['clarify', 'reject', 'accept'] as const) {
   test(`真实 manager/socket/executor：入口让出后 ${response} 的唤起语义`, async () => {
@@ -13,7 +13,7 @@ for (const response of ['clarify', 'reject', 'accept'] as const) {
       }
       if (call.index === 0) {
         await memberReply.promise
-        return { tool: 'agent_message', args: { action: 'respond', operationId: `response-${response}`, delegation: f.delegation()!.delegationId, response,
+        return { tool: 'respond_task', args: { operationId: `response-${response}`, delegation: f.delegation()!.delegationId, response,
           reason: `MEMBER_${response}_REASON` } }
       }
       return { text: `成员已 ${response}` }
@@ -57,7 +57,7 @@ for (const response of ['clarify', 'reject', 'accept'] as const) {
       }
       if (call.index === 0) {
         await memberReply.promise
-        return { tool: 'agent_message', args: { action: 'respond', operationId: `response-${response}`, delegation: f.delegation()!.delegationId, response,
+        return { tool: 'respond_task', args: { operationId: `response-${response}`, delegation: f.delegation()!.delegationId, response,
           ...(response === 'accept' ? {} : { reason }) } }
       }
       return { text: `成员已 ${response}` }
@@ -106,16 +106,15 @@ test('显式正常收尾：收下成员交付后仍能写最终正文，资源�
     if (call.model === 'entry-model') {
       if (call.index === 0) return spawnMember
       if (call.index === 1) return { text: '已派出，等成员交付后唤醒我。' }
-      if (call.index === 2) return { tool: 'agent_message', args: { action: 'receive', delegation: f.delegation()!.delegationId } }
-      if (call.index === 3) return { tool: 'agent_control', args: { action: 'close' } }
-      if (call.index === 4) { await finalReply.promise; return { text: finalText } }
+      if (call.index === 2) return { tool: 'stop_agent', args: { mode: 'close' } }
+      if (call.index === 3) { await finalReply.promise; return { text: finalText } }
       throw new Error(`入口收尾后不应继续请求模型：${call.index}`)
     }
     if (call.index === 0) {
       await memberReply.promise
-      return { tool: 'agent_message', args: { action: 'respond', operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
+      return { tool: 'respond_task', args: { operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
     }
-    if (call.index === 1) return { tool: 'agent_message', args: { action: 'deliver', operationId: 'deliver', delegation: f.delegation()!.delegationId,
+    if (call.index === 1) return { tool: 'deliver_work', args: { operationId: 'deliver', delegation: f.delegation()!.delegationId,
       conclusion, artifacts: ['callback-review.txt'], verified: ['DELIVERY_VERIFIED：核对回调参数与返回值'], unresolved: [] } }
     if (call.index === 2) return { text: memberFinal }
     throw new Error(`成员交付后不应继续请求模型：${call.index}`)
@@ -129,12 +128,11 @@ test('显式正常收尾：收下成员交付后仍能写最终正文，资源�
     const pids = f.manager.executors().map(one => one.gen)
     expect(pids).toHaveLength(2)
     memberReply.release()
-    await f.wait('close 后入口实际请求最终正文', () => f.requests().length === 5)
+    await f.wait('close 后入口实际请求最终正文', () => f.requests().length === 4)
     await f.wait('成员完成交付正文', () => f.manager.runs().find(one => one.session === member.sessionId)?.state === 'idle')
     expect(requestText(f.requests()[2])).toContain(conclusion)
     expect(requestText(f.requests()[2])).toContain('DELIVERY_VERIFIED')
-    expect(requestText(f.requests()[3])).toContain('received')
-    expect(requestText(f.requests()[4])).toContain('已停止新派生')
+    expect(requestText(f.requests()[3])).toContain('已停止新派生')
     expect(f.delegation()?.state).toBe('received')
     expect(f.delegation()?.receivedAt).toBeDefined()
     expect(f.collaboration()?.state).toBe('closing')
@@ -151,7 +149,7 @@ test('显式正常收尾：收下成员交付后仍能写最终正文，资源�
     const memberEntries = await Array.fromAsync(f.store.readEntries(member.sessionId))
     expect(originEntries.filter(one => one.kind === 'assistant').at(-1)?.content).toEqual({ text: finalText })
     expect(memberEntries.filter(one => one.kind === 'assistant').at(-1)?.content).toEqual({ text: memberFinal })
-    expect(originEntries.filter(one => one.kind === 'tool-call').map(one => one.payload)).toContainEqual({ id: expect.any(String), name: 'agent_control', args: { action: 'close' } })
+    expect(originEntries.filter(one => one.kind === 'tool-call').map(one => one.payload)).toContainEqual({ id: expect.any(String), name: 'stop_agent', args: { mode: 'close' } })
     expect(memberEntries.filter(one => one.kind === 'tool-result').map(one => one.payload)).toMatchObject([{ ok: true }, { ok: true }])
 
     // 关闭后仍可进入这条子会话查看完整正文；只读不重建执行者。
@@ -164,7 +162,7 @@ test('显式正常收尾：收下成员交付后仍能写最终正文，资源�
     expect(transcript.some(one => one.key.startsWith('am:'))).toBe(true)
     expect(JSON.stringify(memberView.messages)).toContain(conclusion)
     expect(f.manager.executors()).toEqual([])
-    expect(f.requests()).toHaveLength(5)
+    expect(f.requests()).toHaveLength(4)
     expect(f.requests('member-model')).toHaveLength(3)
     expect(f.errors).toEqual([])
     expect(f.events.filter(one => one.kind === 'error')).toEqual([])
@@ -249,7 +247,7 @@ for (const response of ['clarify', 'reject'] as const) {
       }
       if (call.index === 0) {
         await memberReply.promise
-        return { tool: 'agent_message', args: { action: 'respond', operationId: `response-${response}`, delegation: f.delegation()!.delegationId, response, reason } }
+        return { tool: 'respond_task', args: { operationId: `response-${response}`, delegation: f.delegation()!.delegationId, response, reason } }
       }
       return { text: `成员已 ${response}` }
     // 本例只运行受控协作工具，显式采用生产全放行开关；关闭窗口后没有隐藏审批客户端。
@@ -311,12 +309,12 @@ test('生产 shell.hangUp 关窗不停止协作：持久 wait 保留，成员回
     }
     if (call.index === 0) {
       await informReply.promise
-      return { tool: 'agent_message', args: { action: 'send', operationId: 'inform-entry', recipients: [f.collaboration()!.coordinatorId],
+      return { tool: 'send_message', args: { operationId: 'inform-entry', recipients: [f.collaboration()!.coordinatorId],
         purpose: 'inform', body: [{ kind: 'text', text: inform }] } }
     }
     if (call.index === 1) {
       await memberReply.promise
-      return { tool: 'agent_message', args: { action: 'respond', operationId: 'clarify-after-window-close', delegation: f.delegation()!.delegationId,
+      return { tool: 'respond_task', args: { operationId: 'clarify-after-window-close', delegation: f.delegation()!.delegationId,
         response: 'clarify', reason } }
     }
     return { text: '成员已向无窗口入口提出澄清。' }
@@ -368,7 +366,7 @@ test('生产 shell.hangUp 关窗不停止协作：持久 wait 保留，成员回
 test('共同补充的原文、文件引用与图片字节进入入口和成员下一次实际 HTTP 请求', async () => {
   const f = await collaborationRuntime('shared-input-refs', call => {
     if (call.model === 'entry-model' && call.index === 0) return spawnMember
-    if (call.model === 'member-model' && call.index === 0) return { tool: 'agent_message', args: { action: 'respond', operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
+    if (call.model === 'member-model' && call.index === 0) return { tool: 'respond_task', args: { operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
     return { text: '已核对当前要求。' }
   })
   const path = join(f.workspace, 'shared.txt')
@@ -416,7 +414,7 @@ test('U130：成员运行中切进子会话，正文实时追加；返回入口�
     if (call.model === 'entry-model') return call.index === 0 ? spawnMember : { text: '入口本轮结束。' }
     if (call.index === 0) {
       await memberReply.promise
-      return { tool: 'agent_message', args: { action: 'respond', operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
+      return { tool: 'respond_task', args: { operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
     }
     return { text: '成员正在检查回调。' }
   })
@@ -461,7 +459,7 @@ test('D68：入口与子会话往返不重连、不复用当前会话当成员�
     if (call.model === 'entry-model') return call.index === 0 ? spawnMember : { text: '入口本轮结束。' }
     if (call.index === 0) {
       await memberReply.promise
-      return { tool: 'agent_message', args: { action: 'respond', operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
+      return { tool: 'respond_task', args: { operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
     }
     return { text: '成员结果。' }
   })
@@ -512,7 +510,7 @@ test('D68：入口与子会话往返不重连、不复用当前会话当成员�
 test('U130：子会话里的模型入口只改该成员的身份与执行者', async () => {
   const f = await collaborationRuntime('subsession-model', call => {
     if (call.model === 'entry-model') return call.index === 0 ? spawnMember : { text: '入口本轮结束。' }
-    if (call.index === 0) return { tool: 'agent_message', args: { action: 'respond', operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
+    if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
     return { text: '成员已完成。' }
   })
   try {
@@ -549,7 +547,7 @@ test('U130：子会话的标准停止只停这份委派及其派生闭包，整�
   const memberReply = latch()
   const f = await collaborationRuntime('subsession-stop', async call => {
     if (call.model === 'entry-model') return call.index === 0 ? spawnMember : { text: '入口本轮结束。' }
-    if (call.index === 0) return { tool: 'agent_message', args: { action: 'respond', operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
+    if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
     if (call.index === 1) { await memberReply.promise; return { text: '成员这一步不该跑完。' } }
     return { text: '成员后续。' }
   })
@@ -584,7 +582,7 @@ test('D68：成员长历史不进协作视图，切会话不重发全量', async
   const huge = 'LARGE_BODY_'.repeat(120_000)
   const f = await collaborationRuntime('d68-large-history', call => {
     if (call.model === 'entry-model') return call.index === 0 ? spawnMember : { text: '入口本轮结束。' }
-    if (call.index === 0) return { tool: 'agent_message', args: { action: 'respond', operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
+    if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
     return { text: huge }
   })
   try {

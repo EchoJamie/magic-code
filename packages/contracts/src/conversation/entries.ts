@@ -5,7 +5,7 @@
  * **内容流**——对话、工具调用与结果的持久形态（append-only）；恢复＝由条目重建现场。
  */
 
-import type { AgentMessagePayload } from './collaboration.ts'
+import type { AgentMessagePayload } from './work-coordination.ts'
 import type { BlobRef, RecordId, SessionId, Timestamp, TurnId } from '../shared/ids.ts'
 
 /** 内容承载——正文内联，或大负载转 blob 引用。 */

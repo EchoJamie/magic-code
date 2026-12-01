@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { CollaborationRecords } from '@magic/contracts'
 import { createRecordsStore } from '../src/index.ts'
-import { body, fixture } from './collaboration-fixture.ts'
+import { body, fixture } from './work-coordination-fixture.ts'
 
 describe('协作记录 · 拒绝是需要处理的决定', () => {
   test('reject 保留 decision 收件且重试不重复', () => {

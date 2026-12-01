@@ -42,6 +42,7 @@ export { toShellKeys } from '../input.ts'
 import type { CompletionState, LogRow, ShellView } from '../view.ts'
 import {
   HINT_EXIT_ARMED,
+  argHintOf,
   hasRunningTool,
   presentedNoticeOf,
 } from '../view.ts'
@@ -56,7 +57,7 @@ import { PickerList, hintLines, pickerBudget, pickerLayout, tabLines, titleLines
 import { PlanList } from './plan.ts'
 import { PromptLine } from './prompt.ts'
 import { StatusLine } from './status.ts'
-import { collaborationHeader, collaborationStatus } from '../boards/conversation/collaboration.ts'
+import { collaborationHeader, collaborationStatus } from '../boards/conversation/work-graph.ts'
 import { runScreen } from '../screen.ts'
 import { readerLayout, RecordReader } from './reader.ts'
 
@@ -637,7 +638,9 @@ function dockContentOf(view: ShellView, columns: number, rows: number, now: numb
   // ⚠️ **待确认的那一行不在这里**（U68 挪到状态行之下了，见 `AppView` 末尾与
   //    `exitArmedLine`）——交互区这一块只剩「输入行 ↔ 状态行」那一对之间的东西。
 
-  if (view.sudo != null) return [...sudoLinesOf(view.sudo, columns), ...flash]
+  if (view.question != null && (view.question.kind === 'secret-auth' || view.dock.kind === 'input')) {
+    return [...questionLinesOf(view.question, columns), ...flash]
+  }
 
   if (view.dock.kind === 'prompt') {
     return [
@@ -696,6 +699,7 @@ function dockContentOf(view: ShellView, columns: number, rows: number, now: numb
       refs: view.refs,
       tone: toneOf(view),
       placeholder: placeholderFor(view),
+      hint: argHintOf(view.draft),
       maxLines: maxDraftLines(rows),
       columns,
     }),
@@ -780,16 +784,34 @@ function maxDraftLines(rows: number): number {
   return Math.max(1, Math.floor(rows / 2))
 }
 
-/** sudo 密码组件（U129）——密码只画点，**不回显内容**；认证中与失败各有话说。 */
-function sudoLinesOf(sudo: import('../view.ts').SudoPrompt, columns: number): readonly ReactElement[] {
-  const mask = '•'.repeat(Math.min(sudo.masked, 64))
+/** 统一 question 交互组件（D7）：密钥认证不回显内容；选项卡＋自由输入呈现工作图概要与直接反馈入口。 */
+function questionLinesOf(question: import('../view.ts').QuestionPrompt, columns: number): readonly ReactElement[] {
+  const width = Math.max(1, columns)
+  if (question.kind === 'secret-auth') {
+    const mask = '•'.repeat(Math.min(question.masked, 64))
+    return [
+      h(Text, { key: 'question:title', color: PALETTE.warn }, clip(`sudo 认证 · ${question.command}`, width)),
+      h(Text, { key: 'question:input', color: PALETTE.warn }, `密码 ${mask}${question.busy === true ? '（认证中…）' : ''}`),
+      h(Text, { key: 'question:hint', color: PALETTE.dim }, clip(
+        question.error ?? 'Enter 认证 · Esc 取消 · 密码不回显；认证成功后系统 sudo 时间戳内其它 sudo 命令复用该凭据',
+        width,
+      )),
+    ]
+  }
   return [
-    h(Text, { key: 'sudo:title', color: PALETTE.warn }, clip(`sudo 认证 · ${sudo.command}`, Math.max(1, columns))),
-    h(Text, { key: 'sudo:input', color: PALETTE.warn }, `密码 ${mask}${sudo.busy === true ? '（认证中…）' : ''}`),
-    h(Text, { key: 'sudo:hint', color: PALETTE.dim }, clip(
-      sudo.error ?? 'Enter 认证 · Esc 取消 · 密码不回显；认证成功后系统 sudo 时间戳内其它 sudo 命令复用该凭据',
-      Math.max(1, columns),
-    )),
+    h(Text, { key: 'question:title', color: PALETTE.user }, clip(`◇ ${question.title}`, width)),
+    ...question.summary.slice(0, 6).map((line, index) =>
+      h(Text, { key: `question:sum:${index}`, color: PALETTE.dim }, clip(`  ${line}`, width)),
+    ),
+    ...(question.summary.length > 6
+      ? [h(Text, { key: 'question:more', color: PALETTE.dim }, `  …共 ${question.summary.length} 个节点`)]
+      : []),
+    h(Text, { key: 'question:opt0', color: question.selected === 0 ? PALETTE.user : PALETTE.fg },
+      clip(`${question.selected === 0 ? '❯' : ' '} 1. ${question.approveLabel}`, width)),
+    h(Text, { key: 'question:opt1', color: question.selected === 1 ? PALETTE.user : PALETTE.fg },
+      clip(`${question.selected === 1 ? '❯' : ' '} 2. ${question.feedbackLabel}：${question.feedback === '' ? '（直接打字提出调整建议）' : question.feedback}`, width)),
+    h(Text, { key: 'question:hint', color: question.note === undefined ? PALETTE.dim : PALETTE.warn },
+      clip(question.note ?? 'Enter 确认/发送 · 直接打字提建议 · ↑↓ 切换 · PgUp/PgDn 翻日志 · Esc 清空建议', width)),
   ]
 }
 
@@ -806,7 +828,9 @@ function dockContentHeightOf(view: ShellView, columns: number, rows: number): nu
   //    ——它的那一行归 `chromeHeightOf`（那才是「活动区之外的全部固定行」那一笔）。
   const completing = completionLines(view, rows)
   if (view.archived && view.dock.kind === 'input') return 1 + flash
-  if (view.sudo != null) return sudoLinesOf(view.sudo, columns).length + flash
+  if (view.question != null && (view.question.kind === 'secret-auth' || view.dock.kind === 'input')) {
+    return questionLinesOf(view.question, columns).length + flash
+  }
 
   if (view.dock.kind === 'prompt') {
     // 标签那一行 ＋ 输入行那一片（与草稿同取 `draftHeight`）＋ 说明（按实际折几行算）＋ 闪一句
@@ -859,7 +883,7 @@ function dockContentHeightOf(view: ShellView, columns: number, rows: number): nu
   //    那两行都算在内；各算一套迟早对不上（D11 那条「行高与实际不符」就是这么来的）。
   // ⚠️ **U36 起没有「草稿材料」那一行**（U33 的 `SkillLine` 已删，账里那一格随之去掉）：
   //    引用就长在草稿那几行里，不另占一行。
-  return draftHeight(view.draft, view.caret, columns, maxDraftLines(rows)) + completing + flash + (view.inputPurpose==='next'?1:0)
+  return draftHeight(view.draft, view.caret, columns, maxDraftLines(rows), argHintOf(view.draft)) + completing + flash + (view.inputPurpose==='next'?1:0)
 }
 
 /**

@@ -162,6 +162,7 @@ export function installPlacement(ctx: ManagerContext): void {
     }
 
     connections.selectSession(conn, session)
+    ctx.replayQuestions(conn, session)
     void ctx.catalog(conn).then(() => ctx.readHistory(conn, session)).then(() => ctx.publishCollaboration(conn))
   }
 

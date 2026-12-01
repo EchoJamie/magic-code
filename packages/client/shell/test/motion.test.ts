@@ -27,7 +27,7 @@ import { BREATH_MS, PULSE_MS, breathColor, breathOf, pulseOf } from '../src/moti
 import { event } from './events.ts'
 import { createStage } from './screen.ts'
 import type { Frame } from './screen.ts'
-import { collaborationFixture } from './collaboration-fixture.ts'
+import { collaborationFixture } from './work-graph-fixture.ts'
 
 const AT = 1_700_000_000_000
 

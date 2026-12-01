@@ -9,7 +9,7 @@
 import type { AgentId, Command, KernelEvent } from '@magic/contracts'
 import { reasoningText } from './boards/capabilities/models.ts'
 import { createModelSettings } from './boards/capabilities/model-settings.ts'
-import { currentMember, workTabs } from './boards/conversation/collaboration.ts'
+import { currentMember, workTabs } from './boards/conversation/work-graph.ts'
 import type { DraftRef } from './components/inline.ts'
 import { STATUS_TITLE, statusLines } from './shell-status.ts'
 import { COMMANDS, appendOutput, appendReceipt, openPicker, type PageTurn, type ShellView } from './view.ts'
@@ -176,6 +176,7 @@ export function createSlashRouter(host: SlashHost): (
             : word === '/skills' ? ['skills.list']
               : word === '/config' ? ['model.list', 'mcp.list', 'web.list']
                 : word === '/mcp' ? ['mcp.list']
+                : word === '/goal' ? ['goal.set', 'goal.clear']
                   : []
     const offline = (): { next: ShellView; commands: readonly Command[]; leaving: boolean } =>
       only(appendReceipt(cleared, `Engine 未连接，${word} 需要连接后使用；草稿保留`))
@@ -229,6 +230,19 @@ export function createSlashRouter(host: SlashHost): (
         return only(appendReceipt(cleared, '还没有会话可改名——先交代一句开张'))
       }
       return only(cleared, { type: 'session.rename', session: from.sessionId, title })
+    }
+
+    if (word === '/goal') {
+      // 三态：`/goal <目标>` 设置（计时起点=设置时刻）／`/goal clear` 解除／裸命令=本地用法提示。
+      // 目标不注入执行者上下文——命令到执行器落 goal 持久面（独立两表），判决器轮末读取；
+      // 外壳据 `goal.changed` 事件刷新独立顶栏。
+      if (arg === 'clear') {
+        if (from.sessionId === null) return only(appendReceipt(cleared, '还没有会话——先交代一句开张'))
+        return only(cleared, { type: 'goal.clear', session: from.sessionId })
+      }
+      if (arg === '') return only(appendReceipt(cleared, '认得的用法：/goal <目标> · /goal clear'))
+      if (from.sessionId === null) return only(appendReceipt(cleared, '还没有会话——先交代一句开张'))
+      return only(cleared, { type: 'goal.set', session: from.sessionId, text: arg })
     }
 
     if (word === '/exit') {

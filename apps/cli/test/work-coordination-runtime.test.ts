@@ -246,8 +246,8 @@ test('有效等待期间收到新交代，协调者仍可执行点名停止', as
   f.records.respondToDelegation(child.agent.agentId, { operationId: 'accept', at: 5,
     delegationId: child.delegation.delegationId, response: 'accept' })
   let stops = 0
-  const stage = makeStage({ turns: [{ toolCalls: [{ name: 'agent_control', args: { action: 'stop', delegation: child.delegation.delegationId, reason: '依赖变更' } }] }, { text: '已撤回并保留结果' }],
-    handlers: { agent_control: () => { stops++; f.records.stop({ kind: 'delegation', delegationId: child.delegation.delegationId }, '依赖变更', 7); return { ok: true, output: '停止已受理' } } } })
+  const stage = makeStage({ turns: [{ toolCalls: [{ name: 'stop_agent', args: { delegation: child.delegation.delegationId, reason: '依赖变更' } }] }, { text: '已撤回并保留结果' }],
+    handlers: { stop_agent: () => { stops++; f.records.stop({ kind: 'delegation', delegationId: child.delegation.delegationId }, '依赖变更', 7); return { ok: true, output: '停止已受理' } } } })
   const root = createConversationSession({ session: 'origin',  prompt: stage.promptVars,
     gateway: stage.gateway, tools: stage.toolDomain, records: f.store.serviceFor('origin'), sink: stage.sink, stamper: stage.stamper,
     collaboration: createCollaborationBoundary({ records: f.records, session: 'origin', runId: 'control-run',

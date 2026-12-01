@@ -1,4 +1,5 @@
 import type { AttentionItem, BackgroundView, CollaborationView, Command, KernelEvent, NoticeKind } from '@magic/contracts'
+import { validateWorkGraph } from '@magic/contracts'
 import { noticeKey } from '@magic/host'
 import { readSessionDisplayHistory } from '@magic/conversation'
 import type { ClientConn } from '../connections.ts'
@@ -97,9 +98,26 @@ export function installNotices(ctx: ManagerContext): void {
     const event = source?.event === undefined ? undefined : store.readEvent(source.session, source.event)
     const boundary = source === undefined ? undefined : store.latestEvent(source.session, ['turn.start', 'turn.end', 'message.user'])
     let valid = !isArchived(root) && source !== undefined && workRoot(source.session) === root
-    // U129 起「需要你」不再由逐次授权产生；旧的这一类提醒一律失效。
-    if (notice.kind === 'needs-you') valid = false
-    else if (notice.kind === 'done') valid &&= event?.kind === 'turn.end' && event.data.reason === 'settled' && !event.data.continues && boundary?.id === event.id && canArchive(root)
+    // `needs-you` 只保留仍有实据支持的在途请求：question 挂起、/goal(needs-you)、预检阻塞、或就绪受阻；
+    // 旧代遗留的无实据 `needs-you`（如 legacy U129）照旧判定失效并清除。
+    if (notice.kind === 'needs-you') {
+      if (notice.fact.startsWith('question:')) {
+        valid = !isArchived(root) && ctx.questionRequests.has(notice.fact.slice('question:'.length))
+      } else if (notice.fact.startsWith('goal:needs-you:')) {
+        valid &&= event?.kind === 'goal.changed' && store.goal.getGoal(root) !== null
+          && (boundary === undefined || (boundary.kind !== 'turn.start' && boundary.kind !== 'message.user') || boundary.id <= event.id)
+      } else if (notice.fact.startsWith('graph-preflight:')) {
+        const collabId = notice.fact.slice('graph-preflight:'.length)
+        const nodes = store.workGraph.listNodes(collabId)
+        valid = !isArchived(root) && nodes.length > 0 && !store.workGraph.isAuthorized(collabId) && !validateWorkGraph(nodes).ok
+      } else if (notice.fact.startsWith('graph-instantiate:')) {
+        const nodeId = notice.fact.slice('graph-instantiate:'.length)
+        const node = store.workGraph.getNode(nodeId)
+        valid = !isArchived(root) && node !== undefined && node.state === 'working' && node.assignee === undefined
+      } else {
+        valid = false
+      }
+    } else if (notice.kind === 'done') valid &&= event?.kind === 'turn.end' && event.data.reason === 'settled' && !event.data.continues && boundary?.id === event.id && canArchive(root)
     else if (event !== undefined) valid &&= (event.kind === 'error' || event.kind === 'model.error' || event.kind === 'turn.end') && boundary?.kind === 'turn.end' && boundary.data.reason === 'error' && (event.turn === boundary.turn || event.id === boundary.id)
     else {
       const run = lastRuns.get(source?.session ?? root) ?? ctx.liveOf(root)?.run
@@ -153,6 +171,8 @@ export function installNotices(ctx: ManagerContext): void {
       }
     }
     if (ctx.stopContent.get(run) !== content || run.lastTurnAt !== at || run.turnActive || run.busy || run.backgroundView?.waiting.length || isArchived(session)) return
+    const existing = store.attention.list({ sessions: [workRoot(session)] })[0]
+    if (kind === 'done' && existing?.kind === 'needs-you' && reconcileNotice(session) !== undefined) return
     const group = store.collaboration.collaborationForSession(session)
     if (group !== undefined && kind === 'done' && (group.originSessionId !== session
       || store.collaboration.listDelegations(group.collaborationId).some(one => !['received', 'rejected', 'cancelled'].includes(one.state))

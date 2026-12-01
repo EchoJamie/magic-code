@@ -1,9 +1,16 @@
-import type { AgentMessage, CollaborationMemberView, CollaborationView, Delegation, SessionId } from '@magic/contracts'
+import type { AgentMessage, CollaborationMemberView, CollaborationUsage, CollaborationView, Delegation, SessionId } from '@magic/contracts'
 import { sanitizeForDisplay } from '@magic/contracts'
 import { MARKS } from './marks.ts'
+import { durationText } from './round.ts'
 import type { PickerRow, ShellStatus, ShellView } from '../../view.ts'
 
 const clean = (text: string): string => sanitizeForDisplay(text).replace(/\s+/g, ' ').trim()
+function tokLabel(usage?: CollaborationUsage): string | undefined {
+  if (usage === undefined || usage.reportedCalls === 0) return undefined
+  const total = usage.totalTokens ?? ((usage.inputTokens ?? 0) + (usage.outputTokens ?? 0))
+  if (!Number.isFinite(total) || total <= 0) return undefined
+  return total >= 1000 ? `${(total / 1000).toFixed(1).replace(/\.0$/, '')}k tok` : `${total} tok`
+}
 export const collaborationRow = (value: string, label: string, meta = '', tone?: PickerRow['tone']): PickerRow => ({
   value, label: clean(label), meta: clean(meta), current: false, oneLine: true,
   ...(tone === undefined ? {} : { tone }),
@@ -123,7 +130,8 @@ function memberTone(member: CollaborationMemberView): 'run' | 'wait' | 'danger' 
 
 export function collaborationSummary(snapshot: CollaborationView | undefined): string | undefined {
   if (snapshot?.collaboration === undefined) return undefined
-  if (snapshot.members.length <= 1 && snapshot.delegations.length === 0) return undefined
+  const nodes = snapshot.workGraph ?? []
+  if (snapshot.members.length <= 1 && snapshot.delegations.length === 0 && nodes.length === 0) return undefined
   const consultationOnly = snapshot.members.filter(one => one.agent.agentId !== snapshot.collaboration?.coordinatorId).every(one => one.agent.purpose === 'consultation')
   const label = consultationOnly ? '咨询 Arcane' : '协作'
   const state = snapshot.collaboration.state
@@ -136,7 +144,12 @@ export function collaborationSummary(snapshot: CollaborationView | undefined): s
   const blocked = members.filter((one) => one.runtime?.state === 'unknown' || one.runtime?.lastTurn === 'error' || one.delegation?.state === 'rejected')
   const coordinator = members.find((one) => one.agent.agentId === snapshot.collaboration?.coordinatorId)
   const interrupted = coordinator === undefined || coordinator.agent.reachability !== 'active' || coordinator.runtime?.state === 'stopped' || coordinator.runtime?.state === 'unknown' || coordinator.runtime?.lastTurn === 'error'
+  const tok = nodes.length === 0 ? undefined : tokLabel(snapshot.usage)
+  const graphFact = nodes.length === 0 ? ''
+    : snapshot.workGraphAuthorized !== true ? `工作图 ${nodes.length} 个节点待确认开工`
+    : `工作图 ${nodes.filter(n => n.state === 'pass').length}/${nodes.length} 已通过${tok === undefined ? '' : `（${tok}）`}`
   const facts = [
+    graphFact,
     needs.length ? `需要你：${needs.map((one) => `${one.agent.name}（${memberState(one).replace(/^需要你：|^需要澄清：/, '')}）`).join('、')}` : '',
     blocked.length ? `受阻：${blocked.map((one) => `${one.agent.name}（${memberState(one)}）`).join('、')}` : '',
     interrupted && state === 'open' ? '协调承接待核实' : '',
@@ -153,9 +166,10 @@ const workState: Record<'open' | 'closing' | 'stopped' | 'closed', string> = {
 }
 
 export function collaborationHeader(view: ShellView): readonly string[] {
+  const goalLine = view.goal == null ? [] : [clean(`goal · ${view.goal.text} · 运行 ${durationText(Date.now() - view.goal.setAt)}`)]
   const summary = collaborationSummary(view.collaboration)
   const background = view.background?.unknown ? ['后台命令数量待确认 · /ps'] : view.background?.commands.length ? [`${view.background.commands.length} 个后台命令运行中 · /ps`] : []
-  if (summary === undefined) return background
+  if (summary === undefined) return [...goalLine, ...background]
   const snapshot = view.collaboration!
   const tabHint = view.dock.kind === 'input' ? ' · Tab 查看工作详情' : ''
   const member = currentMember(view)
@@ -164,6 +178,7 @@ export function collaborationHeader(view: ShellView): readonly string[] {
     const delegation = member.delegation === undefined ? '' : ` · 委派：${member.delegation.scope}（${delegationState[member.delegation.state]}）`
     const state = snapshot.collaboration === undefined ? '' : ` · 整件：${workState[snapshot.collaboration.state]}`
     return [
+      ...goalLine,
       ...background,
       clean(`子会话 · 由 ${parent ?? '主会话'} 派生 · ${member.agent.name}（${member.agent.role}）· 模型 ${member.agent.model.provider}/${member.agent.model.model}`),
       clean(`${delegation.replace(/^ · /, '')} · 运行：${memberState(member)}${state}`),
@@ -171,7 +186,7 @@ export function collaborationHeader(view: ShellView): readonly string[] {
       clean(`输入给：${member.agent.name}（由 ${parent ?? '主会话'} 派生）${tabHint}`),
     ]
   }
-  return [...background, summary, clean(`输入给：当前会话${tabHint}`)]
+  return [...goalLine, ...background, summary, clean(`输入给：当前会话${tabHint}`)]
 }
 
 /** 仅投影屏上的整体状态；控制范围仍由明确命令决定。 */
@@ -210,31 +225,71 @@ export function memberForSession(snapshot: CollaborationView | undefined, sessio
 }
 
 /**
- * 协作视图里的平铺列表。
+ * **工作图区**（阶段一b · 两区视图的上区）——节点事实的纯派生呈现。
  *
- * 当前会话**不在列表里**（D68）：主会话时不列主会话，子会话时不列当前子会话；
- * 当前会话用 `Ctrl+O` 看。派生关系只用「由 xx 派生」写在副文案里，不缩进。
+ * 节点两态 working/pass；就绪＝working ∧ 上游全 pass；未绑定＝待实例化
+ * （机制在图经用户核对后自动创建，不经协调者分派）。记号沿用成员区的额定语义位：
+ * pass=✓、执行中=●、就绪待实例化=◊（等机制/等核对，语义近「要你定夺」的等待位）、
+ * 待上游=○。
  */
-/**
- * 成员行——**Claude 式左流**：记号（色随状态）＋ 名字 ＋ 一段**内容**。
- *
- * 内容 ＝ 动作 / 原因 / 范围 / 数量——**不含状态词**：状态由记号与色说（●在跑
- * ◊要你 ▲坏了 !没跑成 ✓成了 ×没成 ○没活），行文不重复记号已经说过的话
- * （2026-11-22 用户裁定：尽量少用状态词汇，不要文字状态描述）。
- */
+export function graphRows(snapshot: CollaborationView): readonly PickerRow[] {
+  const nodes = snapshot.workGraph ?? []
+  if (nodes.length === 0) return []
+  const passed = new Set(nodes.filter(one => one.state === 'pass').map(one => one.nodeId))
+  const authorized = snapshot.workGraphAuthorized === true
+  const rows = nodes.map((node) => {
+    const deps = node.dependsOn.filter(dep => !passed.has(dep))
+    const mark = node.state === 'pass' ? MARKS.ok
+      : deps.length > 0 ? MARKS.idle
+      : node.assignee === undefined ? MARKS.ring : MARKS.dot
+    const tone = node.state === 'pass' ? 'idle' as const
+      : deps.length > 0 ? 'idle' as const
+      : node.assignee === undefined ? 'wait' as const : 'run' as const
+    const nodeTok = tokLabel(snapshot.nodeUsage?.[node.nodeId])
+    const baseContent = node.state === 'pass' ? node.scope
+      : deps.length > 0 ? `${node.scope}（待上游：${deps.join('、')}）`
+      : node.assignee === undefined ? `${node.scope}（${authorized ? '就绪待派发' : '待确认开工'}）`
+      : `${node.scope}（执行中）`
+    const content = nodeTok === undefined ? baseContent : `${baseContent} · ${nodeTok}`
+    return { ...collaborationRow(node.nodeId, `${node.nodeId} · ${content}`, '', tone), group: '工作图', mark, current: false, oneLine: true }
+  })
+  return rows
+}
+
+/** 从图节点 pass 事实与当前运行态纯派生是否已退役（退出调度但不翻 historical）。 */
+function isRetiredMember(member: CollaborationMemberView, passedAgents: ReadonlySet<string>): boolean {
+  if (!passedAgents.has(member.agent.agentId)) return false
+  if (consultationEnded(member) || member.pendingDecisions > 0 || member.delegation?.state === 'clarification') return false
+  const merged = member.merged?.state
+  if (merged !== undefined) return merged === 'idle' || merged === 'stopped'
+  return member.runtime?.state !== 'running' && !member.runtime?.backgroundWaiting
+}
+
 export function memberRows(snapshot: CollaborationView, currentSession?: SessionId | null): readonly PickerRow[] {
-  const priority = (member: CollaborationMemberView): number => member.pendingDecisions > 0 ? 0 : member.delegation?.state === 'clarification' ? 1 : 2
-  return [...snapshot.members]
-    .filter((one) => currentSession == null || one.agent.sessionId !== currentSession)
+  // **协作视图里的平铺列表**（D68：当前会话不在列表里；存在已退役 worker 时分组呈现在「已退役」，仅退调度不翻 historical）。
+  const passedAgents = new Set(
+    (snapshot.workGraph ?? [])
+      .filter(node => node.state === 'pass' && node.assignee !== undefined)
+      .map(node => node.assignee!.agentId),
+  )
+  const priority = (member: CollaborationMemberView): number =>
+    member.pendingDecisions > 0 ? 0
+    : member.delegation?.state === 'clarification' ? 1
+    : isRetiredMember(member, passedAgents) ? 3 : 2
+  const visible = snapshot.members.filter((one) => currentSession == null || one.agent.sessionId !== currentSession)
+  const hasRetired = visible.some(one => isRetiredMember(one, passedAgents))
+  return [...visible]
     .sort((a, b) => priority(a) - priority(b))
     .map((one) => {
-      const mark = memberMark(one)
+      const retired = isRetiredMember(one, passedAgents)
+      const mark = retired ? MARKS.ok : memberMark(one)
       const content = memberContent(one)
       return {
         value: one.agent.agentId,
         label: content === '' ? one.agent.name : `${one.agent.name} · ${content}`,
         meta: '', current: false, oneLine: true,
-        mark, tone: memberTone(one),
+        mark, tone: retired ? 'idle' : memberTone(one),
+        ...(hasRetired ? { group: retired ? '已退役' : '成员' } : {}),
       }
     })
 }

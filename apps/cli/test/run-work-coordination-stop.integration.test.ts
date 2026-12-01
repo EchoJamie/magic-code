@@ -1,24 +1,24 @@
 import { expect, test } from 'bun:test'
 import type { OwnedProcess } from '@magic/contracts'
-import { latch, spawnMember, type ModelReply } from './run-collaboration-fixture.ts'
-import { alive, stopRuntime, type StopRuntime } from './run-collaboration-stop-fixture.ts'
+import { latch, spawnMember, type ModelReply } from './run-work-coordination-fixture.ts'
+import { alive, stopRuntime, type StopRuntime } from './run-work-coordination-stop-fixture.ts'
 
 const delivery = { conclusion: 'LATE_DELIVERY_ORIGINAL_CONCLUSION', artifacts: ['local-result.txt'], verified: ['受控本地验证'], unresolved: ['待入口复核'] }
-const spawnDescendant: ModelReply = { tool: 'agent_spawn', args: { operationId: 'spawn-descendant', name: '后代 B', responsibility: '独立核对细节', scope: '回调细节', body: [{ kind: 'text', text: '核对细节后回报 A' }], model: { choice: 'arcane' }, modelReason: '复杂细节需要独立核对' } }
+const spawnDescendant: ModelReply = { tool: 'create_agent', args: { operationId: 'spawn-descendant', name: '成员 B', responsibility: '独立核对细节', scope: '回调细节', body: [{ kind: 'text', text: '核对细节后回报入口' }], model: { choice: 'arcane' }, modelReason: '复杂细节需要独立核对' } }
 const memberOf = (f: StopRuntime) => f.members().find(one => one.model.model === 'member-model')!
 const delegationOf = (f: StopRuntime) => f.delegations().find(one => one.assigneeId === memberOf(f)?.agentId)!
-/** 每案经真实工具先 accept，再起一组可证明归属的后台进程，第三个响应才抵达屏障。 */
+/** 每案由入口持有真实后台进程组，成员先 accept 再在第二个请求抵达屏障。 */
 async function scenario(name: string, reply: (f: StopRuntime) => ModelReply | Promise<ModelReply>, gate = false) {
   const f = await stopRuntime(name, async call => {
     if (call.model === 'entry-model') {
-      if (call.index === 0) return spawnMember
-      if (call.index === 1) return { text: '已派出，成员交付会自动唤醒我；交付前保持等待。' }
+      if (call.index === 0) return { tool: 'exec', args: { description: '测试命令', command: 'sleep 30', background: true } }
+      if (call.index === 1) return spawnMember
+      if (call.index === 2) return { text: '已派出，成员交付会自动唤醒我；交付前保持等待。' }
       return { text: 'UNEXPECTED_ENTRY_REAWAKEN' }
     }
     if (call.model === 'member-model') {
-      if (call.index === 0) return { tool: 'agent_message', args: { action: 'respond', operationId: 'stop-accept', delegation: delegationOf(f).delegationId, response: 'accept' } }
-      if (call.index === 1) return { tool: 'exec', args: { description: '测试命令', command: 'sleep 30', background: true } }
-      if (call.index === 2) return reply(f)
+      if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'stop-accept', delegation: delegationOf(f).delegationId, response: 'accept' } }
+      if (call.index === 1) return reply(f)
     }
     return { text: 'UNEXPECTED_WORK_AFTER_BARRIER' }
   }, gate)
@@ -26,16 +26,16 @@ async function scenario(name: string, reply: (f: StopRuntime) => ModelReply | Pr
 }
 
 async function ready(f: StopRuntime): Promise<readonly OwnedProcess[]> {
-  f.shell.key({ kind: 'paste', text: '委派独立核对，允许成员继续派生，并等待交付。' }); f.shell.key({ kind: 'enter' })
-  await f.wait('成员接受、后台进程已登记、第三个 HTTP 暂停，入口已持久等待', () => {
+  f.shell.key({ kind: 'paste', text: '主托管后台进程并委派成员独立核对，等待交付。' }); f.shell.key({ kind: 'enter' })
+  await f.wait('入口后台进程已登记且闲等，成员已接受并在第二个 HTTP 暂停', () => {
     const work = f.collaboration()
     return work !== undefined && delegationOf(f)?.state === 'accepted' &&
-      f.calls.filter(one => one.model === 'member-model').length === 3 &&
-      f.launches.some(one => one.session === memberOf(f)?.sessionId && one.owned.length > 0) &&
-            f.manager.runs().find(one => one.session === work.originSessionId)?.state === 'idle'
+      f.calls.filter(one => one.model === 'member-model').length === 2 &&
+      f.launches.some(one => one.session === work.originSessionId && one.owned.length > 0) &&
+            f.manager.runs().find(one => one.session === work.originSessionId)?.lastTurn === 'settled'
   })
-  const member = memberOf(f)
-  const owned = f.launches.find(one => one.session === member.sessionId)!.owned.map(one => ({ ...one }))
+  const work = f.collaboration()!
+  const owned = f.launches.find(one => one.session === work.originSessionId)!.owned.map(one => ({ ...one }))
   expect(owned.length).toBeGreaterThan(0)
   for (const process of owned) {
     expect(process.startedAt).toBeDefined()
@@ -138,67 +138,95 @@ async function reclaimed(f: StopRuntime, owned: readonly OwnedProcess[], atStop:
   f.mark('stop-verified-before-cleanup', { ownedGone: owned.map(one => ({ ...one, leaderAlive: alive(one.pgid), groupAlive: alive(-one.pgid) })), snapshot: await f.snapshot() })
 }
 
-test('整体停止与成员后代派生竞争：按持久准入结果回收全部真实执行者及自有资源', async () => {
-  const response = latch()
-  const f = await scenario('stop-spawn-race', async () => {
-    await response.promise
-    return spawnDescendant
-  })
-  try {
-    const owned = await ready(f)
-    response.release(); f.pick('stop')
-    const stop = await stopped(f)
-    const descendant = f.members().find(one => one.model.model === 'descendant-model')
-    if (descendant !== undefined) {
-      const parent = delegationOf(f)
-      expect(f.delegations().find(one => one.assigneeId === descendant.agentId)?.parentDelegationId).toBe(parent.delegationId)
-      expect(f.delegations().find(one => one.assigneeId === descendant.agentId)?.state).toBe('cancelled')
+test('整体停止与入口派生竞争：按持久准入结果回收全部真实执行者及自有资源', async () => {
+  const spawnGate = latch(), memberGate = latch()
+  const f = await stopRuntime('stop-spawn-race', async call => {
+    if (call.kind === 'agent' && call.model === 'entry-model') {
+      if (call.index === 0) return { tool: 'exec', args: { description: '测试命令', command: 'sleep 30', background: true } }
+      if (call.index === 1) return spawnMember
+      if (call.index === 2) { await spawnGate.promise; return spawnDescendant }
+      return { text: 'UNEXPECTED_ENTRY_AFTER_RACE' }
     }
-    f.mark('spawn-race-outcome', { outcome: descendant ? 'descendant-admitted-before-stop' : 'stop-before-descendant-admission', descendant })
-    await reclaimed(f, owned, stop)
-    expect(f.members().filter(one => one.model.model === 'descendant-model')).toHaveLength(descendant ? 1 : 0)
-    expect(f.launches.filter(one => one.session === descendant?.sessionId).every(one => one.exited !== undefined)).toBe(true)
-  } finally { response.release(); await f.close() }
-}, 30000)
-
-test('后代已登记、真实启动并持有后台进程后整体 stop：入口及 A/B 全部核销', async () => {
-  const spawn = latch(), descendantResponse = latch()
-  const descendantOf = () => f.members().find(one => one.model.model === 'descendant-model')
-  const childDelegation = () => f.delegations().find(one => one.assigneeId === descendantOf()?.agentId)
-  const f = await stopRuntime('stop-after-descendant-started', async call => {
-    if (call.model === 'entry-model') {
-      if (call.index === 0) return spawnMember
-      if (call.index === 1) return { text: '已派出，成员交付会自动唤醒我；交付前保持等待。' }
+    if (call.kind === 'agent' && call.model === 'member-model') {
+      if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'stop-accept', delegation: delegationOf(f).delegationId, response: 'accept' } }
+      if (call.index === 1) { await memberGate.promise; return { text: '成员响应。' } }
     }
-    if (call.model === 'member-model') {
-      if (call.index === 0) return { tool: 'agent_message', args: { action: 'respond', operationId: 'stop-accept', delegation: delegationOf(f).delegationId, response: 'accept' } }
-      if (call.index === 1) return { tool: 'exec', args: { description: '测试命令', command: 'sleep 30', background: true } }
-      if (call.index === 2) { await spawn.promise; return spawnDescendant }
-      if (call.index === 3) return { text: 'A 已派生 B，等待核对。' }
-    }
-    if (call.model === 'descendant-model') {
-      if (call.index === 0) return { tool: 'agent_message', args: { action: 'respond', operationId: 'descendant-accept', delegation: childDelegation()!.delegationId, response: 'accept' } }
-      if (call.index === 1) return { tool: 'exec', args: { description: '测试命令', command: 'sleep 30', background: true } }
-      if (call.index === 2) { await descendantResponse.promise; return { text: 'B 的旧响应。' } }
-    }
+    if (call.kind !== 'agent') return { text: '标题' }
     return { text: 'UNEXPECTED_WORK_AFTER_BARRIER' }
   })
   try {
-    const ownedA = await ready(f)
+    f.shell.key({ kind: 'paste', text: '主托管后台进程并分出成员检查。' }); f.shell.key({ kind: 'enter' })
+    await f.wait('入口后台进程就位并在第二次派生调用暂停，成员 A 已接受', () => {
+      const work = f.collaboration()
+      return work !== undefined && delegationOf(f)?.state === 'accepted' &&
+        f.calls.filter(one => one.kind === 'agent' && one.model === 'entry-model').length === 3 &&
+        f.calls.filter(one => one.kind === 'agent' && one.model === 'member-model').length === 2 &&
+        f.launches.some(one => one.session === work.originSessionId && one.owned.length > 0)
+    })
+    const work = f.collaboration()!
+    const owned = f.launches.find(one => one.session === work.originSessionId)!.owned.map(one => ({ ...one }))
+    expect(owned.length).toBeGreaterThan(0)
+    await f.openStop()
+    spawnGate.release(); f.pick('stop')
+    const stop = await stopped(f)
+    const descendant = f.members().find(one => one.model.model === 'descendant-model')
+    if (descendant !== undefined) {
+      expect(f.delegations().find(one => one.assigneeId === descendant.agentId)?.state).toBe('cancelled')
+    }
+    f.mark('spawn-race-outcome', { outcome: descendant ? 'descendant-admitted-before-stop' : 'stop-before-descendant-admission', descendant })
+    memberGate.release()
+    await reclaimed(f, owned, stop)
+    expect(f.members().filter(one => one.model.model === 'descendant-model')).toHaveLength(descendant ? 1 : 0)
+    expect(f.launches.filter(one => one.session === descendant?.sessionId).every(one => one.exited !== undefined)).toBe(true)
+  } finally { spawnGate.release(); memberGate.release(); await f.close() }
+}, 30000)
+
+test('多成员已登记、真实启动且主会话持有后台进程后整体 stop：入口及 A/B 全部核销', async () => {
+  const spawn = latch(), memberResponse = latch(), descendantResponse = latch()
+  const descendantOf = () => f.members().find(one => one.model.model === 'descendant-model')
+  const childDelegation = () => f.delegations().find(one => one.assigneeId === descendantOf()?.agentId)
+  const f = await stopRuntime('stop-after-descendant-started', async call => {
+    if (call.kind === 'agent' && call.model === 'entry-model') {
+      if (call.index === 0) return { tool: 'exec', args: { description: '测试命令', command: 'sleep 30', background: true } }
+      if (call.index === 1) return spawnMember
+      if (call.index === 2) { await spawn.promise; return spawnDescendant }
+      if (call.index === 3) return { text: '入口已分派 A 与 B，等待核对。' }
+    }
+    if (call.kind === 'agent' && call.model === 'member-model') {
+      if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'stop-accept', delegation: delegationOf(f).delegationId, response: 'accept' } }
+      if (call.index === 1) { await memberResponse.promise; return { text: 'A 的旧响应。' } }
+    }
+    if (call.kind === 'agent' && call.model === 'descendant-model') {
+      if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'descendant-accept', delegation: childDelegation()!.delegationId, response: 'accept' } }
+      if (call.index === 1) { await descendantResponse.promise; return { text: 'B 的旧响应。' } }
+    }
+    if (call.kind !== 'agent') return { text: '标题' }
+    return { text: 'UNEXPECTED_WORK_AFTER_BARRIER' }
+  })
+  try {
+    f.shell.key({ kind: 'paste', text: '主托管后台进程并分出成员 A 与 B。' }); f.shell.key({ kind: 'enter' })
+    await f.wait('入口后台就位且成员 A 已接受并在调用暂停', () => {
+      const work = f.collaboration()
+      return work !== undefined && delegationOf(f)?.state === 'accepted' &&
+        f.calls.filter(one => one.kind === 'agent' && one.model === 'entry-model').length === 3 &&
+        f.calls.filter(one => one.kind === 'agent' && one.model === 'member-model').length === 2 &&
+        f.launches.some(one => one.session === work.originSessionId && one.owned.length > 0)
+    })
     spawn.release()
-    await f.wait('B 已接受派生委派、真实请求在途且自有进程组已登记', () => childDelegation()?.state === 'accepted' &&
-      f.calls.filter(one => one.model === 'descendant-model').length === 3 &&
-      f.calls.filter(one => one.model === 'member-model').length === 4 &&
-      f.launches.some(one => one.session === descendantOf()?.sessionId && one.owned.length > 0))
+    await f.wait('成员 B 已接受委派、真实请求在途且入口已让出', () => childDelegation()?.state === 'accepted' &&
+      f.calls.filter(one => one.kind === 'agent' && one.model === 'descendant-model').length === 2 &&
+      f.calls.filter(one => one.kind === 'agent' && one.model === 'entry-model').length === 4 &&
+      f.manager.runs().find(one => one.session === f.collaboration()?.originSessionId)?.lastTurn === 'settled')
+    const work = f.collaboration()!
     const descendant = descendantOf()!
     const launched = f.launches.find(one => one.session === descendant.sessionId)!
-    expect(childDelegation()?.parentDelegationId).toBe(delegationOf(f).delegationId)
-    expect(descendant.createdBy).toBe(memberOf(f).agentId)
-    expect(f.collaboration()?.state).toBe('open')
+    expect(descendant.createdBy).toBe(work.coordinatorId)
+    expect(work.state).toBe('open')
     expect(f.launches).toHaveLength(3)
     expect(new Set(f.launches.map(one => one.gen)).size).toBe(3)
     expect(launched.exited).toBeUndefined()
-    const owned = [...ownedA, ...launched.owned.map(one => ({ ...one }))]
+    const owned = f.launches.find(one => one.session === work.originSessionId)!.owned.map(one => ({ ...one }))
+    expect(owned.length).toBeGreaterThan(0)
     for (const one of owned) {
       expect(one.startedAt).toBeDefined()
       expect(alive(one.pgid)).toBe(true)
@@ -206,22 +234,24 @@ test('后代已登记、真实启动并持有后台进程后整体 stop：入口
     }
     const beforeStop = f.mark('descendant-started-before-stop', { descendant, delegation: childDelegation(), launch: { ...launched }, owned })
     expect(f.stops).toEqual([])
+    await f.openStop()
     f.pick('stop')
     const stop = await stopped(f)
     expect(beforeStop).toBeLessThan(stop.order)
+    memberResponse.release()
     descendantResponse.release()
     await reclaimed(f, owned, stop)
     expect(f.members()).toHaveLength(3)
     expect(f.delegations()).toHaveLength(2)
     expect(launched.exited!.order).toBeGreaterThan(beforeStop)
-  } finally { spawn.release(); descendantResponse.release(); await f.close() }
+  } finally { spawn.release(); memberResponse.release(); descendantResponse.release(); await f.close() }
 }, 30000)
 
 test('整体 stop 已持久生效后返回旧 HTTP deliver 响应：不继续执行、不复活、不重放', async () => {
   const response = latch()
   const f = await scenario('stop-old-http', async f => {
     await response.promise
-    return { tool: 'agent_message', args: { action: 'deliver', operationId: 'old-http-delivery', delegation: delegationOf(f).delegationId, ...delivery } }
+    return { tool: 'deliver_work', args: { operationId: 'old-http-delivery', delegation: delegationOf(f).delegationId, ...delivery } }
   })
   try {
     const owned = await ready(f)
@@ -242,7 +272,7 @@ test('executor 已发出的交付 RPC 在 stop 后经原通道处理：保存原
   const response = latch()
   const f = await scenario('stop-inflight-rpc', async f => {
     await response.promise
-    return { tool: 'agent_message', args: { action: 'deliver', operationId: 'inflight-delivery', delegation: delegationOf(f).delegationId, ...delivery } }
+    return { tool: 'deliver_work', args: { operationId: 'inflight-delivery', delegation: delegationOf(f).delegationId, ...delivery } }
   }, true)
   try {
     const owned = await ready(f)
@@ -260,9 +290,10 @@ test('executor 已发出的交付 RPC 在 stop 后经原通道处理：保存原
     expect(owner.exited).toBeUndefined()
     expect(generatedFrom).toBeDefined()
     const source = (await Array.fromAsync(f.store.readEntries(generatedFrom!.sessionId, { from: generatedFrom!.entryId })))[0]
-    expect(source).toMatchObject({ kind: 'tool-call', payload: { name: 'agent_message' } })
+    expect(source).toMatchObject({ kind: 'tool-call', payload: { name: 'deliver_work' } })
     expect(generatedFrom).toEqual({ sessionId: memberOf(f).sessionId, entryId: source!.id })
-    expect(source?.payload && 'args' in source.payload ? source.payload.args : undefined).toEqual(request)
+    const { action: _, ...expectedArgs } = request
+    expect(source?.payload && 'args' in source.payload ? source.payload.args : undefined).toEqual(expectedArgs)
     f.pick('stop')
     const stop = await stopped(f)
     expect(packet.order).toBeLessThan(stop.order)

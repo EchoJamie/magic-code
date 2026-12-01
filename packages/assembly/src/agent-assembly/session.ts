@@ -23,7 +23,6 @@ import type {
   WebSource,
   WorkspaceService,
 } from '@magic/contracts'
-import { CONSULTATION_TOOL_NAMES } from '@magic/contracts'
 import type { ContextPolicy, ConversationSession, PromptVars } from '@magic/conversation'
 import { createConversationSession, createPlanReader } from '@magic/conversation'
 import { createProjectRules, createWorkingNotes, type BackgroundRegistry } from '@magic/resources'
@@ -33,6 +32,7 @@ import { createPermissionGate } from '@magic/tools'
 import type { RecordsStore } from '@magic/data'
 import type { ToolDefinition } from '@magic/tools'
 import {
+  AGENT_TOOL_NAMES,
   createToolRuntime,
   defineAgentTools,
   defineBackgroundTools,
@@ -46,11 +46,14 @@ import { accessSync, constants } from 'node:fs'
 import { join } from 'node:path'
 import type { bindModelChoice } from '@magic/host'
 import { createBackgroundSession } from '../background-session.ts'
-import { createCollaborationBoundary } from '../collaboration-boundary.ts'
+import { createCollaborationBoundary } from '../work-coordination-boundary.ts'
+import { verifyDelivery } from '../delivery-verify.ts'
+import { validateWorkGraph } from '@magic/contracts'
 import type { LoadedConfig } from '@magic/state'
 import { noModelRefusal } from '@magic/host'
 import type { WorkEnvironment } from '@magic/host'
 import { createStamper } from './events.ts'
+import { resolveAgentProfile } from './factory.ts'
 
 /** 提示词注入项的环境来源——只放**环境**；`cwd` 是工作区默认根，两处必须同一个值。 */
 export type EnvironmentVars = {
@@ -70,6 +73,8 @@ export type AgentSession = {
   readonly gate: ReturnType<typeof createPermissionGate>
   readonly tools: ToolRuntime
   readonly service: ConversationSession
+  /** /goal 命令的写面（持久面在会话侧的记录域）。 */
+  readonly setGoal: ConversationSession['setGoal']
   readonly roleRules: ProjectRules
   readonly stamper: EventStamper
   readonly background: ReturnType<typeof createBackgroundSession> | undefined
@@ -100,12 +105,22 @@ export function createAgentSession(input: {
   skills: Skills
   /** AI 标题写面（可选）——生产入口接 `recordsStore.setSessionTitle`；不接＝不做（既有用例不受影响）。 */
   setTitle: ((session: SessionId, title: string, at: Timestamp) => void) | undefined
+  /** /goal 持久面（可选）——生产入口接 `recordsStore.goal`；不接＝这条会话不做 /goal。 */
+  goal: import('@magic/contracts').GoalStore | undefined
+  /** 工作图最小面（可选）——生产入口接 `recordsStore.workGraph`；停轮轻协议判据＋/goal 图进度标签＋factory 模板。 */
+  workGraph?: {
+    readonly nodeByAgent: (agentId: string) => import('@magic/contracts').WorkNode | undefined
+    readonly listNodes: (collaborationId: string) => readonly import('@magic/contracts').WorkNode[]
+    readonly isAuthorized?: (collaborationId: string) => boolean
+    readonly verificationsFor?: (delegationId: string) => readonly import('@magic/contracts').DeliveryVerification[]
+  } | undefined
   materials: Materials
   mcpTools: () => readonly ToolDefinition[]
   model: {
     create: (selection: AgentModelConfig | undefined, stamper: EventStamper) => ModelRegistry | undefined
     cantrip: (stamper: EventStamper) => ReturnType<typeof bindModelChoice>
     canDistill: () => boolean
+    canConsult?: () => boolean
     connections: () => number
     /** 网页服务读数（U94）——每次工具调用现取；未配置 / 缺凭据给一句可处置的话。 */
     webSource: () => WebServiceRef
@@ -116,7 +131,7 @@ export function createAgentSession(input: {
     collaboration, collaborationChanged, loaded, recordsStore, workspace,
     sudoAuth, sink, now,
     signal, network, executionId, backgroundRuns,
-    sandbox, projectRules, skills, materials, mcpTools, model,
+    sandbox, projectRules, skills, materials, mcpTools, model, goal,
   } = input
   const identity = recordsStore.collaboration.agentForSession(session)
   if (identity !== undefined) {
@@ -175,6 +190,10 @@ export function createAgentSession(input: {
   })
   const planTools = definePlanTools(sourceReader).filter(tool => !consulting || tool.spec.name !== 'plan_update')
   const knowledge = recordsStore.knowledge
+  let knowledgeActive = false
+  const hasKnowledge = (): boolean => knowledgeActive || (knowledgeActive =
+    knowledge.search({ limit: 1 }).items.length > 0
+    || records.inputs.list().some(row => row.input.refs?.some(ref => ref.kind === 'memory')))
   const knowledgeMaterial = (source: import('@magic/contracts').MemorySource & { readonly limit?: number }, evidence?: readonly import('@magic/contracts').MemorySource[]) => {
     const references = records.inputs.list().filter(row => row.state === 'consumed' || row.state === 'included')
       .flatMap(row => row.input.refs?.filter((ref): ref is Extract<import('@magic/contracts').InputRef, { kind: 'session' }> => ref.kind === 'session') ?? [])
@@ -188,8 +207,15 @@ export function createAgentSession(input: {
     if (role === undefined) throw new Error(`未知角色「${actor.role}」`)
     return role
   }
+  const boundWorkNode = identity === undefined ? undefined : (input.workGraph ?? recordsStore.workGraph)?.nodeByAgent(identity.agentId)
+  const initialProfile = resolveAgentProfile({
+    identity, workNode: boundWorkNode, consulting, originRoleTools: originRole?.tools,
+  })
+  const profileOf = () => resolveAgentProfile({
+    identity, workNode: boundWorkNode, consulting, roleTools: currentRole()?.tools, originRoleTools: originRole?.tools,
+  })
   const coordination = collaboration === undefined ? undefined : createCollaborationBoundary({
-    records: recordsStore.collaboration, session, runId: executionId,
+    records: recordsStore.collaboration, workGraph: input.workGraph ?? recordsStore.workGraph, session, runId: executionId,
     materials: records, knowledge: recordsStore.knowledge, ownNoteCall,
     model: () => opened.models?.current() as AgentModelConfig | undefined,
     tools: () => tools.definitions().map(tool => tool.name),
@@ -198,7 +224,7 @@ export function createAgentSession(input: {
     // 直写留给单机 cli 形态（engine 与执行者同体）。
     ...(collaboration === undefined ? {} : { write: request => collaboration(session, request) }),
   })
-  const background = backgroundRuns === undefined ? undefined : createBackgroundSession({
+  const background = !initialProfile.enableBackground || backgroundRuns === undefined ? undefined : createBackgroundSession({
     runs: backgroundRuns, session, execution: executionId,
     begin: () => coordination?.begin({ id: crypto.randomUUID(), name: 'exec', args: { background: true } }) ?? (() => undefined),
     stopped: () => signal.aborted || coordination?.boundary.admit() !== undefined,
@@ -216,6 +242,16 @@ export function createAgentSession(input: {
       return accepted
     },
   })
+  /** 薄证据核对：`sessionId#entryId` 形制的引用在账上是否存在（核验器无工具，核对在装配侧）。 */
+  const entryExists = async (ref: string): Promise<boolean> => {
+    const match = /^(.+)#(\d+)$/.exec(ref)
+    if (match === null) return false
+    const [, refSession, refEntry] = match
+    for await (const entry of records.readEntries(refSession as import('@magic/contracts').SessionId, { from: Number(refEntry), to: Number(refEntry) })) {
+      if (entry.id === Number(refEntry)) return true
+    }
+    return false
+  }
   const agentTools = consulting || collaboration === undefined ? [] : defineAgentTools({
     request: async (request) => {
       if (request.action === 'deliver' && (background?.waiting() || records.inputs.list().some(
@@ -225,31 +261,79 @@ export function createAgentSession(input: {
       }
       coordination?.actor()
       const reply = await collaboration!(session, request)
-      return coordination === undefined ? reply : coordination.projectReply(request, reply)
+      const projected = coordination === undefined ? reply : await coordination.projectReply(request, reply)
+      // **交付核验（T4 轻档 ＋ 阶段二重档方案 A）**——deliver 成功后、协调者验收前，由独立无上下文核验器
+      // 整理客观差距清单：输入只有（节点 expects＋交付包＋产物存在性/verify 命令结果），**不含双方
+      // 聊天历史**。核验不翻 pass、不打回（决定在协调者）；记录落 work_verifications，
+      // 并将核验调用用量归集到对应 nodeId（§8.3）。
+      if (request.action === 'deliver' && projected.ok) {
+        try {
+          const node = recordsStore.workGraph.nodeByDelegation(String(request.delegation))
+          if (node !== undefined) {
+            const rootCwd = workspace.roots()[0]
+            const verification = await verifyDelivery({
+              gateway: fixed, node, pack: request,
+              evidenceExists: ref => entryExists(ref),
+              checkFile: async (path) => {
+                try {
+                  const res = await sandbox.read(path, { lines: 30, maxBytes: 4096 })
+                  return { exists: true, snippet: res.content }
+                } catch {
+                  return { exists: false }
+                }
+              },
+              runCommand: async (command) => {
+                const res = await sandbox.exec(command, { ...(rootCwd === undefined ? {} : { cwd: rootCwd }), timeoutMs: 30_000 })
+                return res.ok
+                  ? { exitCode: res.exit, output: [res.stdout, res.stderr].filter(Boolean).join('\n') }
+                  : { exitCode: 1, output: [res.message, 'stdout' in res ? res.stdout : '', 'stderr' in res ? res.stderr : ''].filter(Boolean).join('\n') }
+              },
+              workspaceDiff: async () => {
+                const res = await sandbox.exec('git status --short', { ...(rootCwd === undefined ? {} : { cwd: rootCwd }), timeoutMs: 10_000 })
+                return res.ok && res.exit === 0 ? res.stdout : undefined
+              },
+              now,
+            })
+            recordsStore.workGraph.appendVerification(verification)
+            if (verification.usage !== undefined) {
+              sink.emit(stamper.stamp('model.usage', {
+                ...verification.usage,
+                ...(node.assignee?.delegationId === undefined ? {} : { delegationId: node.assignee.delegationId }),
+                nodeId: node.nodeId,
+              }))
+            }
+            sink.emit(stamper.stamp('deliver.verified', { verification }))
+          }
+        } catch { /* 核验失败不拦交付本身——验收证据缺一张，协调者按无核验记录处置 */ }
+      }
+      return projected
     },
+  }, {
+    graphReadOnly: initialProfile.kind === 'dag-worker',
+    ...(model.canConsult === undefined
+      ? {}
+      : { consultUnavailable: () => model.canConsult!() ? undefined : 'Arcane 尚未配置——去 /model → 模型档位设置' }),
   })
 
-  const businessToolVisible = (name: string): boolean => {
-    if (name === 'source_read') return true
-    if (!consulting && (name === 'plan_read' || name === 'plan_update')) return true
-    if ((KNOWLEDGE_TOOL_NAMES as readonly string[]).includes(name)) return !consulting || name !== 'knowledge_update'
-    if (consulting) return CONSULTATION_TOOL_NAMES.includes(name) && (originRole?.tools === undefined || originRole.tools.includes(name))
-    const allowed = currentRole()?.tools
-    return allowed === undefined || allowed.includes(name)
-      || ((name === 'background_stop' || name === 'background_wait') && allowed.includes('exec'))
-      || (name.startsWith('agent_') && agentTools.some(tool => tool.spec.name === name))
-  }
+  const isKnowledgeTool = (name: string) => (KNOWLEDGE_TOOL_NAMES as readonly string[]).includes(name)
+  const isAgentTool = (name: string) => (AGENT_TOOL_NAMES as readonly string[]).includes(name)
+    && agentTools.some(tool => tool.spec.name === name)
+  const businessToolVisible = (name: string): boolean => profileOf().toolVisible(name, {
+    isAgentTool: isAgentTool(name),
+    isKnowledgeTool: isKnowledgeTool(name),
+    isNoteTool: false,
+  })
   const sourceTool = defineSourceTool(source => {
     const references = records.inputs.list().filter(row => row.state === 'consumed' || row.state === 'included').flatMap(row => row.input.refs?.filter((ref): ref is Extract<import('@magic/contracts').InputRef, { kind: 'session' }> => ref.kind === 'session') ?? [])
     return createMaterialReader({ records, session, references })(source)
-  })
+  }, { defaultSession: session })
   const toolVisible = (name: string) => noteToolNames.includes(name) || businessToolVisible(name)
   const businessAllowed = (call: import('@magic/contracts').ToolCall) => ownNoteCall(call) || businessToolVisible(call.name)
   const skillTool = defineSkillTool(skills)
   const rawTools = createToolRuntime({
     beginExecution: (call) => {
       signal.throwIfAborted()
-      if (!businessAllowed(call) || (consulting && call.external !== undefined)) throw new Error(`当前执行者没有开放工具 ${call.name}`)
+      if (!businessAllowed(call) || (!initialProfile.canInvokeExternal && call.external !== undefined)) throw new Error(`当前执行者没有开放工具 ${call.name}`)
       return coordination?.begin(call) ?? (() => undefined)
     },
     sandbox,
@@ -257,16 +341,19 @@ export function createAgentSession(input: {
     workspace,
     gate: {
       ...gate,
-      decide: (call, context, ref, callSignal) => businessAllowed(call) && (!consulting || call.external === undefined)
+      decide: (call, context, ref, callSignal) => businessAllowed(call) && (initialProfile.canInvokeExternal || call.external === undefined)
         ? gate.decide(call, context, ref, callSignal === undefined ? signal : AbortSignal.any([signal, callSignal])) : Promise.resolve('reject'),
     },
     sink,
     stamper,
     // 大块转存经记录域公开面（blob 写权唯一归它）
     blobs: records.blobs,
-    tools: () => consulting ? [sourceTool, ...knowledgeTools, ...planTools, webFetchTool]
-      // 咨询只保留 Fetch——新增 Search 不自动扩大咨询的授权面
-      : [skillTool, sourceTool, ...knowledgeTools, ...planTools, webFetchTool, webSearchTool, ...mcpTools(), ...agentTools, ...defineBackgroundTools()],
+    tools: () => {
+      const visibleKnowledge = hasKnowledge() ? knowledgeTools : []
+      return consulting ? [sourceTool, ...visibleKnowledge, ...planTools, webFetchTool]
+        // 咨询只保留 Fetch——新增 Search 不自动扩大咨询的授权面；DAG worker 不注册 background 工具（D8）
+        : [skillTool, sourceTool, ...visibleKnowledge, ...planTools, webFetchTool, webSearchTool, ...mcpTools(), ...agentTools, ...(initialProfile.enableBackground ? defineBackgroundTools() : [])]
+    },
 
     trashAvailable: commandOnPath('trash', network.env),
 
@@ -275,10 +362,14 @@ export function createAgentSession(input: {
   })
   const validateRoleTools = (): void => {
     const known = new Set(rawTools.definitions().map(tool => tool.name))
-    // 网页工具按配置可能暂时 `unavailable`（未配置 / 缺凭据）——角色里点名它们
-    // 不该把整条会话变成「未知工具」错误：它们仍在注册表里，只是此刻不送模型。
+    // 网页工具 / Arcane 咨询 / 知识库 / 后台工具按配置、数据存量或 Profile 可能未注册——角色里点名它们
+    // 不该把整条会话变成「未知工具」错误：它们是已知内置名，只是对当前 Profile/时刻不暴露。
     known.add('web_fetch')
     known.add('web_search')
+    known.add('consult_arcane')
+    known.add('background_stop')
+    known.add('background_wait')
+    for (const name of KNOWLEDGE_TOOL_NAMES) known.add(name)
     for (const name of currentRole()?.tools ?? []) {
       if (!known.has(name)) throw new Error(`角色引用未知或不可用工具「${name}」`)
     }
@@ -341,8 +432,15 @@ export function createAgentSession(input: {
         const events = (async function*() {
           for await (const event of stream.events) {
             if (event.kind === 'model.delta' && event.data.channel === 'text') responseText += event.data.text
-            yield event.kind === 'model.usage' && delegation !== undefined
-              ? { ...event, data: { ...event.data, delegationId: delegation.delegationId } }
+            yield event.kind === 'model.usage' && (delegation !== undefined || boundWorkNode !== undefined)
+              ? {
+                  ...event,
+                  data: {
+                    ...event.data,
+                    ...(delegation === undefined ? {} : { delegationId: delegation.delegationId }),
+                    ...(boundWorkNode === undefined ? {} : { nodeId: boundWorkNode.nodeId }),
+                  },
+                }
               : event
           }
         })()
@@ -364,7 +462,7 @@ export function createAgentSession(input: {
     onInput: () => background?.cancelWait(),
     collaboration: coordination?.boundary,
     purpose: identity?.purpose,
-    consultationAvailable: agentTools.length > 0 && toolVisible('consult_arcane'),
+    consultationAvailable: agentTools.some(tool => tool.spec.name === 'consult_arcane' && tool.unavailable === undefined) && toolVisible('consult_arcane'),
     session,
     notes,
     continuationGateway: { stream: (request, options) => (opened.models ?? fixed).stream(request, options) },
@@ -397,12 +495,22 @@ export function createAgentSession(input: {
       return reason === undefined ? undefined : { reason, keepDraft: false }
     },
     acceptsImages: currentAcceptsImages,
-    ...(backgroundRuns === undefined ? {} : { background: () => background?.port.running() ?? [] }),
+    ...(background === undefined ? {} : { background: () => background.port.running() }),
     // AI 标题写面——与改名同一份落点（docs/会话标题方案.md）；入口不接＝不做，见 ConversationDeps
     ...(input.setTitle === undefined ? {} : { setTitle: input.setTitle }),
+    // /goal 持久面（外部观测监工，动态 hook）——仅主会话入口接入（D8）
+    ...(initialProfile.enableGoal && goal !== undefined ? { goal } : {}),
+    // 工作图绑定查询＋预检验证（未接＝不做纪律检查与预检）
+    ...(input.workGraph === undefined ? {} : {
+      workGraph: {
+        ...input.workGraph,
+        isAuthorized: id => input.workGraph!.isAuthorized?.(id) ?? recordsStore.workGraph.isAuthorized(id),
+        validate: id => validateWorkGraph(input.workGraph!.listNodes(id)),
+      },
+    }),
   })
 
-  const opened: AgentSession = { background, session, records, gate, tools, service, stamper, roleRules, models: sessionModels }
+  const opened: AgentSession = { background, session, records, gate, tools, service, stamper, roleRules, models: sessionModels, setGoal: service.setGoal }
   return opened
 }
 

@@ -152,6 +152,7 @@ function makeInstance(session: SessionId): FakeInstance {
         return { session, lastTurn: handoff.lastTurn }
       },
       busy: () => instance.busy,
+      setGoal: () => { calls.push('setGoal') },
     } satisfies ConversationSession,
   }
 

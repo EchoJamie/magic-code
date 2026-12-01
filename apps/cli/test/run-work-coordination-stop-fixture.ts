@@ -15,7 +15,7 @@ import { runPathsOf } from '@magic/host'
 import { terminalOptions } from '../src/run/terminal.ts'
 import type { ExecutorToManager, ManagerToExecutor, Link } from '@magic/host'
 import { magicAt, removeDir, tempDir } from './tmp.ts'
-import { callKindOf, type HttpCall, type ModelReply } from './run-collaboration-fixture.ts'
+import { callKindOf, type HttpCall, type ModelReply } from './run-work-coordination-fixture.ts'
 
 type Launch = { gen: number; tokenHash: string; session: string | null; exited?: { order: number; reason: string }; owned: readonly OwnedProcess[] }
 type Packet = { order: number; gen: number; direction: 'executor-to-manager' | 'manager-to-executor'; message: ExecutorToManager | ManagerToExecutor; forwarded?: number }

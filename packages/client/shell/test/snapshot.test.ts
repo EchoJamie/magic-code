@@ -1005,7 +1005,7 @@ describe('slash 候选（D12 · 纯函数级）', () => {
   test('`/g` —— 出 `/config`（子序列命中）', async () => {
     const { matchCommands } = await import('../src/view.ts')
 
-    expect(matchCommands('/g').map((row) => row.name)).toEqual(['/config'])
+    expect(matchCommands('/g').map((row) => row.name)).toEqual(['/goal', '/config'])
     // ⚠️ **五变**（`U44`）：`/session` 撤掉、换 `/clear` · `/resume` · `/rename` 三条——
     // 全表还是十条（撤一条换三条）。`/s` 那一列里 `/session` 没了，`/resume` 进来
     // （`s` 是它的**子序列**，与 `/attachments` / `/grants` 同档，按名字序排在最后）。
@@ -1018,8 +1018,8 @@ describe('slash 候选（D12 · 纯函数级）', () => {
     ])
     // U52——打到一半就认出来（`/ex` 只可能是 `/exit`：别的名里一个 `x` 都没有）
     expect(matchCommands('/ex').map((row) => row.name)).toEqual(['/exit'])
-    // 内置命令含 /memory 与 /compact，共十六条（U-2026-11-22：/effort 进表）。
-    expect(matchCommands('/').map((row) => row.name)).toHaveLength(16)
+    // 内置命令含 /memory 与 /compact 与 /goal，共十七条（U-2026-11-22：/effort 进表；2026-11-29：/goal 进表）。
+    expect(matchCommands('/').map((row) => row.name)).toHaveLength(17)
     expect(matchCommands('看下目录')).toEqual([]) // 不是 slash——不出候选
   })
 

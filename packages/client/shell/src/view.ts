@@ -1,7 +1,7 @@
 import type { InputPurpose, MagicConfig, StoredInput } from '@magic/contracts'
 import { isTurnTimingEvent, type TurnTimingEvent } from '@magic/contracts'
 import { foldRound, type RoundTiming } from './boards/conversation/round.ts'
-import { messageRows } from './boards/conversation/collaboration.ts'
+import { messageRows } from './boards/conversation/work-graph.ts'
 import type { McpCatalog } from './boards/capabilities/mcp.ts'
 import { modelLabel } from './boards/capabilities/models.ts'
 
@@ -360,11 +360,14 @@ export type Dock =
 export type CommandSpec = {
   readonly name: string
   readonly summary: string
+  /** 参数行内提示（鱼式 autosuggest 的那截灰字）——可缺。 */
+  readonly argHint?: string
 }
 
 export const COMMANDS: readonly CommandSpec[] = [
   { name: '/connect', summary: '重连当前会话并刷新，保留草稿' },
   { name: '/clear', summary: '新建会话并清屏，保留历史记录' },
+  { name: '/goal', summary: '设定全局目标（外部观测监工；/goal clear 解除）', argHint: '[<condition> | clear]' },
   { name: '/ps', summary: '查看协作成员与后台命令' },
   { name: '/memory', summary: '查看工作笔记与适用知识' },
   { name: '/compact', summary: '压缩当前会话，可附本次重点' },
@@ -622,16 +625,31 @@ export type Stashed = {
 
 /** 一屏的全部状态（记录区 ＋ 左下交互区 ＋ 状态行）。 */
 /**
- * **sudo 密码组件**（U129）——只存展示用的那一格，**不存密码本身**。
- * `masked` 是已输入的位数（屏上按它画点），密码在 shell 的闭包里。
+ * **统一 question 交互组件**（D7 · 并入原 sudoAuth）。
+ * - `secret-auth`：只存已输入位数 `masked`，密钥只在 shell 闭包里；
+ * - `choice-input`：选项卡＋自由输入（无单纯拒绝项）。
  */
-export type SudoPrompt = {
-  readonly requestId: string
-  readonly command: string
-  readonly masked: number
-  readonly busy?: true
-  readonly error?: string
-}
+export type QuestionPrompt =
+  | {
+      readonly kind: 'secret-auth'
+      readonly requestId: string
+      readonly command: string
+      readonly masked: number
+      readonly busy?: true
+      readonly error?: string
+    }
+  | {
+      readonly kind: 'choice-input'
+      readonly requestId: string
+      readonly session: SessionId
+      readonly title: string
+      readonly summary: readonly string[]
+      readonly approveLabel: string
+      readonly feedbackLabel: string
+      readonly selected: 0 | 1
+      readonly feedback: string
+      readonly note?: string
+    }
 
 export type ShellView = {
   /** Engine 当前提醒的来源；只用于确认对应内容已呈现。 */
@@ -642,8 +660,8 @@ export type ShellView = {
    * 呈现半边不变。
    */
   readonly escapes?: readonly RunNotice[]
-  /** sudo 密码组件（U129）——开着时占住输入区。 */
-  readonly sudo?: SudoPrompt | null
+  /** 统一 question 交互组件（D7）——开着时占住交互底栏。 */
+  readonly question?: QuestionPrompt | null
   readonly round: RoundTiming | null
   readonly pendingInputs: readonly StoredInput[]
   /**
@@ -653,6 +671,11 @@ export type ShellView = {
    */
   readonly queued: readonly QueuedInputView[]
   readonly inputPurpose: InputPurpose
+  /**
+   * /goal 的目标（外部观测监工；goal.changed 事件供源）——独立顶栏据此显隐。
+   * ⚠️ 与 `plan.goal` 无关（数据与展示双解耦，锚定 v1.6）。
+   */
+  readonly goal?: import('@magic/contracts').GoalObject | null
   readonly collaboration?: CollaborationView
   readonly background?: import('@magic/contracts').BackgroundView
   readonly inputMember?: AgentId
@@ -804,7 +827,7 @@ export function createView(input: CreateViewInput = {}): ShellView {
     refs: [],
     stashed: null,
     flash: null,
-    sudo: null,
+    question: null,
 
     exitArmed: false,
 
@@ -1073,6 +1096,25 @@ export function reduce(
 
     case 'web.state':
       return { ...view, web: event.data }
+    case 'goal.changed': {
+      // 目标设定／解除（外壳顶栏据此显隐）；end 判决顺带落一行回执（done / needs-you 的可见性）。
+      const goalView = { ...view, goal: event.data.goal }
+      const gv = event.data.lastVerdict
+      if (gv === undefined) return goalView
+      const causeText = gv.cause === 'done' ? '目标达成' : '等待你的输入'
+      return appendReceipt(goalView, `（/goal：${causeText}——${gv.reason}）`)
+    }
+
+    case 'deliver.verified': {
+      // 交付核验轻档（T4）：客观差距清单的一行回执——不翻状态，证据供验收。
+      const v = event.data.verification
+      const parts = [
+        v.satisfied.length > 0 ? `满足 ${v.satisfied.length}` : '',
+        v.missing.length > 0 ? `缺项 ${v.missing.length}` : '',
+        v.uncertain.length > 0 ? `存疑 ${v.uncertain.length}` : '',
+      ].filter(Boolean)
+      return appendReceipt(view, `（交付核验 · ${v.nodeId}：${parts.join(' · ') || '无差异'}）`)
+    }
 
     default:
       return assertNever(event)
@@ -2174,4 +2216,16 @@ function tierLabel(tier: ModelErrorTier): string {
 /** 穷尽性检查——新增 kind 时这里编译不过（好过静默漏渲染）。 */
 function assertNever(event: never): ShellView {
   throw new Error(`未处理的事件：${JSON.stringify(event)}`)
+}
+
+/**
+ * **行内参数提示的现算**——草稿首个词命中带 `argHint` 的命令，且参数部分还空着
+ * （恰为命令词或只剩尾随空白）时，返回那截灰字；一旦开始输入参数即隐去。
+ */
+export function argHintOf(draft: string, commands: readonly CommandSpec[] = COMMANDS): string | undefined {
+  const word = draft.split(/\s+/)[0] ?? ''
+  const spec = commands.find(one => one.name === word)
+  if (spec?.argHint === undefined) return undefined
+  const rest = draft.slice(word.length)
+  return /^\s*$/.test(rest) ? spec.argHint : undefined
 }

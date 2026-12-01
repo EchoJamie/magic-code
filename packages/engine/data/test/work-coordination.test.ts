@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import type { Entry, AgentMessagePayload } from '@magic/contracts'
 import { createRecordsStore } from '../src/index.ts'
-import { body, fixture, model } from './collaboration-fixture.ts'
+import { body, fixture, model } from './work-coordination-fixture.ts'
 
 async function entries(store: ReturnType<typeof createRecordsStore>, session: string): Promise<Entry[]> {
   return Array.fromAsync(store.readEntries(session))

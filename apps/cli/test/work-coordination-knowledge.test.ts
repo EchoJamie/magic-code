@@ -88,7 +88,7 @@ test('实际模型调用参数与协作发送绑定同次请求；text/blob继�
     resolveModel: async () => f.model, start: async () => {}, wake: () => {}, cancel: async () => {}, changed: () => {} })
   const app = f.stage.assemble({ session: 'origin', collaboration: (session, request) => actions.request(f.records.agentForSession(session)!.agentId, request), turns: [
     { toolCalls: [{ name: 'knowledge_read', args: { id: 'K' } }] },
-    { toolCalls: [{ name: 'agent_message', args: { action: 'send', operationId: 'model-send', recipients: [member.agent.agentId], purpose: 'inform', body: [{ kind: 'text', text: OLD }] } }] },
+    { toolCalls: [{ name: 'send_message', args: { operationId: 'model-send', recipients: [member.agent.agentId], purpose: 'inform', body: [{ kind: 'text', text: OLD }] } }] },
     { toolCalls: [{ name: 'knowledge_update', args: { id: 'K', expectedRevision: 99, changes: { conclusion: OLD } } }] },
     { text: '完成核对' },
   ] })
@@ -96,7 +96,7 @@ test('实际模型调用参数与协作发送绑定同次请求；text/blob继�
   try {
     await shell.submit('读取K后通知成员')
     const entries = await Array.fromAsync(app.records.serviceFor('origin').readEntries('origin'))
-    const call = entries.find(entry => entry.kind === 'tool-call' && entry.payload !== undefined && 'name' in entry.payload && entry.payload.name === 'agent_message')!
+    const call = entries.find(entry => entry.kind === 'tool-call' && entry.payload !== undefined && 'name' in entry.payload && entry.payload.name === 'send_message')!
     expect(call.payload).toMatchObject({ knowledge: [{ id: 'K', revision: 1 }] })
     const sent = f.records.listMessages(member.agent.agentId).find(message => message.purpose === 'inform')!
     expect(sent.generatedFrom).toEqual({ sessionId: 'origin', entryId: call.id })
@@ -132,7 +132,7 @@ test('实际系统请求中的职责/委派范围/等待描述保留，身份与
   let app: ReturnType<typeof f.stage.assemble> | undefined
   let shell: ReturnType<typeof attachShell> | undefined
   try {
-    const entryId = f.service.appendEntry({ kind: 'tool-call', content: { text: '' }, payload: { id: 'call-fixture-1', name: 'agent_spawn', args: { responsibility: OLD, scope: OLD }, knowledge: [{ id: 'K', revision: 1 }] }, at: 10 })
+    const entryId = f.service.appendEntry({ kind: 'tool-call', content: { text: '' }, payload: { id: 'call-fixture-1', name: 'create_agent', args: { responsibility: OLD, scope: OLD }, knowledge: [{ id: 'K', revision: 1 }] }, at: 10 })
     const child = f.spawn('child', { sessionId: 'origin', entryId })
     expect(f.store.knowledge.write([{ ...f.change, id: 'local', topic: '下一步', conclusion: '独立当前认识' }]).ok).toBe(true)
     const own = f.store.serviceFor('child')
@@ -175,7 +175,7 @@ test('模型生成label的显式来源带修订，遗忘后label及entry正文�
   const f = fixture()
   try {
     const child = f.spawn('child')
-    const entryId = f.service.appendEntry({ kind: 'tool-call', content: { text: '' }, payload: { id: 'call-fixture-3', name: 'agent_message', args: { label: OLD }, knowledge: [{ id: 'K', revision: 1 }] }, at: 10 })
+    const entryId = f.service.appendEntry({ kind: 'tool-call', content: { text: '' }, payload: { id: 'call-fixture-3', name: 'send_message', args: { label: OLD }, knowledge: [{ id: 'K', revision: 1 }] }, at: 10 })
     const message = f.records.send(f.coordinator.agentId, { operationId: 'label', recipients: [child.agent.agentId], purpose: 'inform',
       generatedFrom: { sessionId: 'origin', entryId }, body: [{ kind: 'entry', ref: f.origin, label: OLD }], at: 11 })
     f.records.consumeInbox(child.agent.agentId, 12)
@@ -204,7 +204,7 @@ test('实际模型交付沿调用保留来源，交付/接收事实不随遗忘�
     resolveModel: async () => f.model, start: async () => {}, wake: () => {}, cancel: async () => {}, changed: () => {} })
   const app = f.stage.assemble({ session: 'member', collaboration: (session, request) => actions.request(f.records.agentForSession(session)!.agentId, request), turns: [
     { toolCalls: [{ name: 'knowledge_read', args: { id: 'K' } }] },
-    { toolCalls: [{ name: 'agent_message', args: { action: 'deliver', operationId: 'delivery', delegation: member.delegation.delegationId, conclusion: OLD, artifacts: [], verified: [], unresolved: [] } }] },
+    { toolCalls: [{ name: 'deliver_work', args: { operationId: 'delivery', delegation: member.delegation.delegationId, conclusion: OLD, artifacts: [], verified: [], unresolved: [] } }] },
     { text: '已交付' },
   ] })
   const shell = attachShell(app.shell)
@@ -230,7 +230,7 @@ test('模型停止理由沿本次调用保留依赖，固定宿主理由独立�
   const actions = createCollaborationActions({ records: f.records, now: Date.now, origin: async () => f.origin,
     resolveModel: async () => f.model, start: async () => {}, wake: () => {}, cancel: async () => {}, changed: () => {} })
   const app = f.stage.assemble({ session: 'origin', collaboration: (session, request) => actions.request(f.records.agentForSession(session)!.agentId, request), turns: [
-    { toolCalls: [{ name: 'agent_control', args: { action: 'stop', delegation: child.delegation.delegationId, reason: OLD } }] }, { text: '已停止指定委派' },
+    { toolCalls: [{ name: 'stop_agent', args: { delegation: child.delegation.delegationId, reason: OLD } }] }, { text: '已停止指定委派' },
     { toolCalls: [{ name: 'agent_list', args: {} }] }, { text: '已核对当前责任' },
     { toolCalls: [{ name: 'agent_list', args: {} }] }, { text: '保留用户停点' },
   ] })

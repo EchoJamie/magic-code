@@ -1,8 +1,9 @@
 import type { Diagnostics } from '../shared/diagnostics.ts'
 import type { McpCatalogRow } from '../conversation/events.ts'
-import type { AgentModelConfig } from '../conversation/collaboration.ts'
-import type { CollaborationReply, CollaborationRequest } from '../conversation/collaboration-control.ts'
+import type { AgentModelConfig } from '../conversation/work-coordination.ts'
+import type { CollaborationReply, CollaborationRequest } from '../conversation/work-coordination-control.ts'
 import type { NativeRequest, NativeResponse, ServiceIdentity } from '../conversation/native.ts'
+import type { QuestionAnswer, QuestionRequest, SecretAuthAnswer, SecretAuthQuestion } from '../conversation/question.ts'
 import type { RecordId, SessionId } from '../shared/ids.ts'
 import type {
   Command,
@@ -92,12 +93,11 @@ export type ClientToManager =
   | { readonly t: 'bye'; readonly why: string }
   | { readonly t: 'read'; readonly ids: readonly string[] }
   /**
-   * **sudo 密码答复**（U129）——只走这一条瞬时通道。
+   * **统一 question 交互答复**（D7 · 并入原 sudo 瞬时通道）。
    *
-   * ⚠️ `password` **不进入会话、事件流、日志或模型上下文**：管理者只按 `requestId`
-   * 原样转给执行者，执行者只写进 `sudo -S -v` 的 stdin。取消用 `cancelled` 表达。
+   * ⚠️ `secret-auth` 的 `secret` **不进入会话、事件流、日志或模型上下文**。
    */
-  | { readonly t: 'sudo.answer'; readonly requestId: string; readonly password?: string; readonly cancelled?: true }
+  | { readonly t: 'question.answer'; readonly answer: QuestionAnswer }
 
 /** 管理者 → 客户端。 */
 export type ManagerToClient =
@@ -193,13 +193,10 @@ export type ManagerToClient =
   | { readonly t: 'ev'; readonly gen: number | null; readonly event: KernelEvent }
   /** 一句**给人看**的话（代次过期、管理者要退了……）——客户端把它落成一行回执。 */
   | { readonly t: 'line'; readonly text: string }
-  /**
-   * **sudo 密码组件**（U129）——`command` 是展示给用户的那一行，**不含密码**。
-   * 答复走 `sudo.answer`；同一 `requestId` 只认第一次。
-   */
-  | { readonly t: 'sudo.request'; readonly requestId: string; readonly command: string }
-  /** 这一件认证已经落定（答复了 / 取消了 / 轮收束了）——其余窗口撤掉组件。 */
-  | { readonly t: 'sudo.settled'; readonly requestId: string }
+  /** 统一 question 交互请求（`secret-auth` 机制转移型 / `choice-input` 选项卡+自由输入型）。 */
+  | { readonly t: 'question.request'; readonly question: QuestionRequest }
+  /** 这一件 question 已落定（已答复 / 已取消 / 轮转撤回）——其余窗口撤掉组件。 */
+  | { readonly t: 'question.settled'; readonly requestId: string }
 
 /** 执行者 → 管理者。 */
 export type ExecutorToManager =
@@ -251,11 +248,10 @@ export type ExecutorToManager =
    * 「快照里已含的内容」之间不可能夹进一条——事件 id 单调，凡 id 大于水位的都还没发生。
    */
   | { readonly t: 'snapshot'; readonly seq: number; readonly snapshot: RunSnapshot }
-  /** 要用户输入 sudo 密码（U129）——由执行者的 sudo 认证端口发起。 */
-  /** 要用户输入 sudo 密码（U129）——由执行者的 sudo 认证端口发起。 */
-  | { readonly t: 'sudo.request'; readonly requestId: string; readonly command: string }
-  /** 这一件认证不用再等了（取消 / 轮收束 / 连接走了）。 */
-  | { readonly t: 'sudo.cancel'; readonly requestId: string; readonly reason: string }
+  /** 发起机制转移型 question（如 sudo 密码认证）——不含密钥正文。 */
+  | { readonly t: 'question.request'; readonly question: SecretAuthQuestion }
+  /** 这一件 question 不用再等了（取消 / 轮收束 / 连接走了）。 */
+  | { readonly t: 'question.cancel'; readonly requestId: string; readonly reason: string }
   /**
    * **执行者子进程连回管理者的报到**——按发车令牌（executionId）配对。
    *
@@ -292,6 +288,8 @@ export type ManagerToExecutor =
   | { readonly t: 'compact'; readonly request: { readonly requestId: string; readonly focus?: string } }
   | { readonly t: 'compact.cancel'; readonly requestId: string }
   | { readonly t: 'memory.tidy'; readonly request: { readonly requestId: string; readonly focus?: string } }
+  | { readonly t: 'goal.set'; readonly request: { readonly text: string } }
+  | { readonly t: 'goal.clear'; readonly request: Record<string, never> }
   | { readonly t: 'settings.inspect'; readonly request: string }
   | { readonly t: 'diagnostics.sync'; readonly request: string; readonly value: Diagnostics }
   | { readonly t: 'settings.sync'; readonly request: string }
@@ -309,8 +307,8 @@ export type ManagerToExecutor =
   | { readonly t: 'cmd'; readonly cmd: Command }
   /** **要一份接回快照**——管理者在把某个窗口挂到这一代上时发（见 `ManagerToClient` 的 `resumed`）。 */
   | { readonly t: 'snapshot'; readonly seq: number }
-  /** sudo 密码答复（U129）——密码只经这一条内存/本机 socket 通道交给执行者。 */
-  | { readonly t: 'sudo.answer'; readonly requestId: string; readonly password?: string; readonly cancelled?: true }
+  /** 机制转移型 question 答复（密钥仅经内存/本机 socket 交给执行者）。 */
+  | { readonly t: 'question.answer'; readonly answer: SecretAuthAnswer }
   | { readonly t: 'bye'; readonly why: string }
 
 /** 线上消息的总表——判别收窄用得到它。 */

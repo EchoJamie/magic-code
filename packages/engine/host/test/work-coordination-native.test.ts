@@ -3,7 +3,7 @@
  */
 import { expect, test } from 'bun:test'
 import type { NativeWork } from '@magic/contracts'
-import { captureCollaborationNative, deliveryAwaitText, mergeCollaborationNative } from '../src/collaboration-native.ts'
+import { captureCollaborationNative, deliveryAwaitText, mergeCollaborationNative } from '../src/work-coordination-native.ts'
 
 const MODEL = { protocol: 'chat-completions' as const, endpoint: 'https://x/v1', choice: 'cantrip' as const, provider: 'p', model: 'm' }
 
@@ -56,13 +56,13 @@ test('mergeMemberState：执行在飞而行已停 ⇒ unknown（降级语义唯�
 })
 
 function mergeMemberStateOf(
-  row: import('../src/collaboration-native.ts').MemberRowShape,
+  row: import('../src/work-coordination-native.ts').MemberRowShape,
   execution: import('@magic/contracts').ExecutionAdmission,
 ) {
   // 直接经 capture+merge 走公共路径，锁的是「view 与 native 同源」的那条实现。
   const snapshot = captureCollaborationNative({ collaborationForSession: () => undefined } as never, [])
   void snapshot
   // mergeMemberState 是导出的纯函数——这里直接引用确保签名与降级语义。
-  const { mergeMemberState: fn } = require('../src/collaboration-native.ts') as typeof import('../src/collaboration-native.ts')
+  const { mergeMemberState: fn } = require('../src/work-coordination-native.ts') as typeof import('../src/work-coordination-native.ts')
   return fn(row, execution)
 }

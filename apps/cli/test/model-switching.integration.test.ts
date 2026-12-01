@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { collaborationRuntime, latch, spawnMember } from './run-collaboration-fixture.ts'
+import { collaborationRuntime, latch, spawnMember } from './run-work-coordination-fixture.ts'
 
 test('真实成员在途切换保住旧请求，下一请求采用新档位；入口不受影响', async () => {
   const held = latch()

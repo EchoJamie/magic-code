@@ -1,5 +1,5 @@
 import type { InputRecords, InputManage } from './conversation/input.ts'
-import type { CollaborationRecords } from './conversation/collaboration.ts'
+import type { CollaborationRecords } from './conversation/work-coordination.ts'
 /**
  * 跨域端口（九签名 ＋ 端口内类型）——已冻结 v0。
  * **阶段 3 加第十条**：`ProjectRules`（项目规约的来源面，U32）——源头是只读文件树，
@@ -142,7 +142,7 @@ export interface ToolRuntime {
   validate?(call: ToolCall): string | undefined
   invoke(
     call: ToolCall,
-    opts: { signal?: AbortSignal; onOutput?: (d: OutputDelta) => void; entry?: import('./conversation/collaboration.ts').EntryReference },
+    opts: { signal?: AbortSignal; onOutput?: (d: OutputDelta) => void; entry?: import('./conversation/work-coordination.ts').EntryReference },
   ): Promise<ToolResult>
 }
 
@@ -1891,6 +1891,13 @@ export type CommandRoutes = {
    * 计划是面板的主数据，2026-11-24 起不再搭历史帧的车（见 `PlanRead`）。
    */
   onPlanRead?(session?: SessionId, requestId?: string): void
+  /**
+   * **goal 命令 → 对话域**（外部观测监工的目标设定与解除；目标不注入执行者上下文）。
+   *
+   * 控制域**原样转手**（同 `onSession` 的姿势）——它不认识 goal 持久面；
+   * 落账与判决记录归执行器（独立两表），答复走事件（`goal.changed`，不落库）。
+   */
+  onGoal?(command: import('./conversation/control.ts').GoalCommand): void
   /**
    * 模型条目表 → **装配**（它握着注册表——技术方案 · 装配视图 4）。
    *

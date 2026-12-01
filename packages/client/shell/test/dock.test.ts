@@ -16,7 +16,7 @@ import { describe, expect, test } from 'bun:test'
 import { event } from './events.ts'
 import { createStage } from './screen.ts'
 import type { Frame } from './screen.ts'
-import { collaborationFixture } from './collaboration-fixture.ts'
+import { collaborationFixture } from './work-graph-fixture.ts'
 
 const WIDE = { columns: 200, rows: 40 } as const
 

@@ -35,6 +35,11 @@ export const META_TABLE = 'records_meta'
 export const ATTENTION_TABLE = 'attention_items'
 export const RUNS_TABLE = 'runs'
 export const RUN_JOURNAL_TABLE = 'run_journal'
+export const GOAL_TABLE = 'goal_state'
+export const GOAL_VERDICTS_TABLE = 'goal_verdicts'
+export const WORK_NODES_TABLE = 'work_nodes'
+export const WORK_GRAPH_META_TABLE = 'work_graph_meta'
+export const WORK_VERIFICATIONS_TABLE = 'work_verifications'
 
 /**
  * 会话工作区列——**建立时锚定的那组根**（JSON 一列）。
@@ -178,6 +183,55 @@ CREATE TABLE IF NOT EXISTS ${RUN_JOURNAL_TABLE} (
   UNIQUE(run, seq)
 );
 CREATE INDEX IF NOT EXISTS journal_by_run ON ${RUN_JOURNAL_TABLE} (run, seq);
+
+-- /goal 外部观测监工：目标状态与判决轨迹（会话级，独立于对话条目流——目标不进执行者上下文）。
+CREATE TABLE IF NOT EXISTS goal_state (
+  session TEXT PRIMARY KEY,
+  text    TEXT    NOT NULL,
+  set_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS goal_verdicts (
+  id      INTEGER PRIMARY KEY,
+  session TEXT    NOT NULL,
+  at      INTEGER NOT NULL,
+  verdict TEXT    NOT NULL CHECK (verdict IN ('continue', 'end')),
+  cause   TEXT,
+  reason  TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS goal_verdicts_by_session ON goal_verdicts (session, id);
+
+-- 工作图：节点事实（会话级；独立于对话条目流——状态不进执行者上下文）。
+CREATE TABLE IF NOT EXISTS work_nodes (
+  node_id     TEXT PRIMARY KEY,
+  collab_id   TEXT NOT NULL,
+  scope       TEXT NOT NULL,
+  expects     TEXT NOT NULL,
+  state       TEXT NOT NULL CHECK (state IN ('working', 'pass')),
+  depends_on  TEXT NOT NULL DEFAULT '[]',
+  assignee_id TEXT,
+  delegation_id TEXT,
+  at          INTEGER NOT NULL,
+  passed_at   INTEGER,
+  spec        TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS work_nodes_by_collab ON work_nodes (collab_id);
+CREATE INDEX IF NOT EXISTS work_nodes_by_delegation ON work_nodes (delegation_id);
+
+-- 工作图元状态（图级阶段：authorized_at NULL＝画图阶段，非空＝执行阶段；一次性单向切入）。
+CREATE TABLE IF NOT EXISTS work_graph_meta (
+  collab_id     TEXT PRIMARY KEY,
+  authorized_at INTEGER
+);
+
+-- 交付核验轻档记录（T4）——独立无上下文核验的输出；与 goal 判决记录分开存储。
+CREATE TABLE IF NOT EXISTS work_verifications (
+  delegation_id TEXT NOT NULL,
+  node_id     TEXT NOT NULL,
+  at          INTEGER NOT NULL,
+  data        TEXT NOT NULL,
+  PRIMARY KEY (delegation_id, at)
+);
 
 -- 协作账本：独立记录流；成员会话用自己的记录流引用账本条目。
 CREATE TABLE IF NOT EXISTS ledgers (

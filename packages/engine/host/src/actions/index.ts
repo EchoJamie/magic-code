@@ -136,5 +136,5 @@ export type {
   RecoveryReport,
 } from './recover.ts'
 
-export { createCollaborationActions } from './collaboration.ts'
-export type { CollaborationActionsDeps } from './collaboration.ts'
+export { createCollaborationActions } from './work-coordination.ts'
+export type { CollaborationActionsDeps } from './work-coordination.ts'
