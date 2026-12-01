@@ -34,3 +34,121 @@ export type GitStateEventData = {
   /** Primary Workspace 自身是否为 Git 仓（多仓父目录工作区为 false）。 */
   readonly primaryIsGit?: boolean
 }
+
+/** `projects` 表行记录（最小项目锚点）。 */
+export type ProjectRecord = {
+  readonly id: string
+  readonly primaryRoot: string
+  readonly name: string
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** worktree 台账生命状态。 */
+export type WorktreeState = 'active' | 'removed'
+
+/** `worktrees` 表行记录。 */
+export type WorktreeRecord = {
+  readonly id: string
+  readonly projectId: string
+  readonly repoCommonDir: string
+  readonly repoName: string
+  readonly alias: string
+  readonly path: string
+  readonly branch: string | null
+  readonly managed: boolean
+  readonly ownerWorkRoot: string | null
+  readonly state: WorktreeState
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** 对话系统提示词动态块（`WORKTREE_BLOCK_ID`）的只读快照。 */
+export type WorktreePromptInfo = {
+  readonly primaryRoot: string
+  readonly activeRoot: string
+  readonly git: GitContext | null
+  readonly alias?: string
+  readonly managed?: boolean
+}
+
+/** 候选工作区仓库摘要（单仓或多仓父目录发现结果）。 */
+export type WorktreeCandidateRepo = {
+  readonly repoName: string
+  readonly mainRoot: string
+  readonly commonDir: string
+  readonly branch: string | null
+  readonly shortSha?: string
+}
+
+/** Worktree 列表视图条目（对账本地磁盘与持久化台账）。 */
+export type WorktreeView = {
+  readonly id: string
+  readonly projectId: string
+  readonly repoCommonDir: string
+  readonly repoName: string
+  readonly alias: string
+  readonly path: string
+  readonly branch: string | null
+  readonly shortSha?: string
+  readonly managed: boolean
+  readonly ownerWorkRoot: string | null
+  readonly isMain: boolean
+  readonly isCurrent: boolean
+  readonly prunable?: boolean
+  readonly locked?: boolean
+  readonly dirty?: boolean
+}
+
+/** Submodule 同步结果明细（createWorktree 汇报用）。 */
+export type WorktreeSubmoduleResult = {
+  readonly initialized: readonly string[]
+  readonly failed: readonly { readonly path: string; readonly reason: string }[]
+}
+
+/** 跨工作树写入轻提示入参。 */
+export type CrossTreeHint = {
+  readonly tool: 'write' | 'edit' | 'exec'
+  readonly targetPath?: string
+  readonly execCwd?: string
+}
+
+/** 创建 worktree 参数。 */
+export type WorktreeCreateInput = {
+  readonly session: string
+  readonly primaryRoot: string
+  readonly workRoot: string
+  readonly repo?: string
+  readonly branch: string
+  readonly base?: string
+  readonly createBranch?: boolean
+  readonly alias?: string
+  readonly switchTo?: boolean
+}
+
+/** 切入已有 worktree 参数。 */
+export type WorktreeSwitchInput = {
+  readonly session: string
+  readonly primaryRoot: string
+  readonly workRoot: string
+  readonly target: string
+  readonly repo?: string
+}
+
+/** 离开 worktree 回到 Primary 参数。 */
+export type WorktreeLeaveInput = {
+  readonly session: string
+  readonly primaryRoot: string
+  readonly workRoot: string
+}
+
+/** 移除 worktree 参数。 */
+export type WorktreeRemoveInput = {
+  readonly session: string
+  readonly primaryRoot: string
+  readonly workRoot: string
+  readonly target: string
+  readonly repo?: string
+  readonly force?: boolean
+  readonly forceExternal?: boolean
+}

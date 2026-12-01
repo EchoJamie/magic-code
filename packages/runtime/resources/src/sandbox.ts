@@ -5,7 +5,7 @@
  * 目录枚举、文件创建和进程 cwd 的检查与 OS 调用尚非原子操作，不宣称 OS 沙箱保证。
  */
 
-import { statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute, resolve as resolvePath } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -26,7 +26,7 @@ import type {
 import { DEFAULT_MAX_OUTPUT_BYTES, runCommand } from './exec.ts'
 import { DEFAULT_MAX_READ_BYTES, listDir, openTarget, readOpened, readText, writeInto, writeOpened } from './files.ts'
 import { matchIn } from './match.ts'
-import { assertIdentity } from './workspace.ts'
+import { assertIdentity, inspectTarget, isInside, resolveTarget } from './workspace.ts'
 
 /** 装配期构造入参（技术方案 · 领域划分 · 装配视图 2：执行域——工作区根注册）。 */
 export type SandboxOptions = {
@@ -98,6 +98,8 @@ function usableDirectory(path: string): boolean {
 /** 执行原语：权限已由工具入口裁决；这里只执行并保护本次目标身份。 */
 export function createSandbox(options: SandboxOptions): Sandbox {
   const { workspace } = options
+  /** 当前活跃执行基准（Primary Workspace 默认根，或当前挂载的 worktree 根目录）。 */
+  let activeBase = workspace.defaultRoot()
   /**
    * **会话当前目录**——沙箱这一层的状态，不是调用方的参数。
    *
@@ -105,15 +107,21 @@ export function createSandbox(options: SandboxOptions): Sandbox {
    * 放在 `build()` 外面是因为它是**整个沙箱**的状态：`bindTarget` 每次换的是目标绑定，
    * 换不掉「我在哪」。
    */
-  let sessionCwd = workspace.defaultRoot()
+  let sessionCwd = activeBase
   /** 上一条命令开始时所在目录——`cd -` 的依据（`OLDPWD`）。 */
-  let previousCwd = workspace.defaultRoot()
+  let previousCwd = activeBase
+
+  const resolveInSandbox = (path: string): ResolvedPath => {
+    const absolute = resolveTarget(resolvePath(activeBase, path))
+    const hit = workspace.roots().find((root) => isInside(absolute, root))
+    return { ...inspectTarget(absolute), ...(hit === undefined ? {} : { root: hit }) }
+  }
 
   const build = (bound?: ResolvedPath, tool?: string): { sandbox: Sandbox; release(): Promise<void> } => {
     let opened: ReturnType<typeof openTarget> | undefined
     const targetOf = (path: string): ResolvedPath => {
-      if (bound === undefined) return workspace.resolve(path)
-      if (resolvePath(workspace.defaultRoot(), path) !== bound.absolute) throw new Error(`操作目标与裁决不一致：${path}`)
+      if (bound === undefined) return resolveInSandbox(path)
+      if (resolvePath(activeBase, path) !== bound.absolute) throw new Error(`操作目标与裁决不一致：${path}`)
       return bound
     }
     const fileOf = (target: ResolvedPath): ReturnType<typeof openTarget> => {
@@ -129,12 +137,26 @@ export function createSandbox(options: SandboxOptions): Sandbox {
       },
       sandbox: {
         bindTarget: (target, name) => build(target, name),
+        activeRoot: () => activeBase,
+        setActiveRoot(root: string | null) {
+          if (root === null) {
+            activeBase = workspace.defaultRoot()
+          } else {
+            if (!usableDirectory(root)) throw new Error(`切换活跃工作区失败：目录不存在或不可访问（${root}）`)
+            activeBase = realpathSync(root)
+          }
+          sessionCwd = activeBase
+          previousCwd = activeBase
+        },
+        resolve: resolveInSandbox,
         sessionCwd: () => sessionCwd,
         async exec(cmd: string, opts: ExecOptions): Promise<ExecResult> {
           let cwd: string
           try {
-            // **会话目录失效**（被删 / 进不去）⇒ 回默认根并重置：不能把会话永久钉在一个进不去的目录上
-            if (!usableDirectory(sessionCwd)) sessionCwd = workspace.defaultRoot()
+            // **会话目录失效**（被删 / 进不去）⇒ 回当前活跃基准（仍失效才回默认根）
+            if (!usableDirectory(sessionCwd)) {
+              sessionCwd = usableDirectory(activeBase) ? activeBase : workspace.defaultRoot()
+            }
             const base = opts.cwd ?? sessionCwd
             // **相对基准＝会话目录**（与命令里的 `cd` 同一个基准，不是默认根）
             const target = targetOf(isAbsolute(base) ? base : join(sessionCwd, base))

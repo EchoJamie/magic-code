@@ -12,6 +12,7 @@
 
 import type {
   BackgroundRuns,
+  CrossTreeHint,
   ToolCall,
   BlobStore,
   EventSink,
@@ -102,4 +103,6 @@ export type ToolRuntimeOptions = {
    * 它由装配给：密码的 UI 通道与 `sudo -S -v` 的执行都在那一层。
    */
   readonly sudoAuth?: SudoAuth | undefined
+  /** 跨工作树写入错位轻提示（零拦截；返回非空串时附在工具输出尾部）。 */
+  readonly crossTreeHint?: ((info: CrossTreeHint) => string | undefined) | undefined
 }

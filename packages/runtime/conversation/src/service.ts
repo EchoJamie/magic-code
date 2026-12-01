@@ -160,6 +160,8 @@ export type ConversationDeps = {
    * 给了一位而它这一趟回空表＝**这一块不出现**（没有后台任务就不占位，工单明文）。
    */
   readonly background?: (() => readonly BackgroundRunning[]) | undefined
+  /** 当前工作树实时视图——每请求现取一次，接在动态尾部（见 `./prompt/worktree.ts`）。 */
+  readonly worktree?: (() => import('@magic/contracts').WorktreePromptInfo | undefined) | undefined
   /**
    * **AI 标题的写面**（docs/会话标题方案.md）——首条真实用户交代落账后，旁路调一次当前模型
    * 起标题，写入与改名**同一个字段**（`sessions.title`）。装配接 `recordsStore.setSessionTitle`。
@@ -434,6 +436,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     acceptsImages: deps.acceptsImages,
     submitRefusal: deps.submitRefusal,
     background: deps.background,
+    worktree: deps.worktree,
     collaboration,
     consumeInserts,
   }

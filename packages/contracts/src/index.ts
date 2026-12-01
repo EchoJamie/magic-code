@@ -50,6 +50,7 @@ export * from "./shared/settings.ts"
 
 export * from './shared/diagnostics.ts'
 export type * from './worktree/types.ts'
+export type * from './worktree/ports.ts'
 
 export { settingsAction, settingsSnapshot, settingsRequest, settingsResult } from './shared/settings-codec.ts'
 export type { ModelProtocol, ProviderAuth, ModelSource, VendorProtocol } from './shared/model.ts'

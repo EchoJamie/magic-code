@@ -164,7 +164,7 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
     try {
       if (opts.signal?.aborted) return refused(OUTPUT_CANCELED_BEFORE_RUN)
       finish = options.beginExecution?.(call)
-      return await definition.run(call.args, {
+      const outcome = await definition.run(call.args, {
         ...(opts.entry === undefined ? {} : { entry: opts.entry }),
         sandbox: binding?.sandbox ?? options.sandbox,
         signal: opts.signal,
@@ -179,6 +179,20 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
         sudo: options.gate.sudoPlan?.(call, contextOf()),
         sudoAuth: options.sudoAuth,
       })
+      if (options.crossTreeHint !== undefined && outcome.ok) {
+        const hint = (call.name === 'write' || call.name === 'edit') && !ownNote && target !== undefined
+          ? options.crossTreeHint({ tool: call.name, targetPath: target.absolute })
+          : call.name === 'exec'
+            ? options.crossTreeHint({ tool: 'exec', execCwd: options.sandbox.sessionCwd?.() })
+            : undefined
+        if (hint !== undefined && hint !== '') {
+          return {
+            ...outcome,
+            output: outcome.output === '' ? hint : `${outcome.output}${outcome.output.endsWith('\n') ? '' : '\n'}${hint}`,
+          }
+        }
+      }
+      return outcome
     } catch (error) {
       return refused(crashedOutput(reasonOf(error)))
     } finally {
@@ -217,7 +231,7 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
           const path = (given as string | undefined) ?? '.'
           const noteTarget = key === 'path' ? options.notes?.resolve(path) : undefined
           ownNote = noteTarget !== undefined
-          target = noteTarget ?? options.workspace.resolve(path)
+          target = noteTarget ?? options.sandbox.resolve?.(path) ?? options.workspace.resolve(path)
           call = { ...call, args: { ...call.args, [key]: target.absolute } }
           resolvedTarget(target)
         }

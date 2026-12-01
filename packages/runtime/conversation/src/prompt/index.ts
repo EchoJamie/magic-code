@@ -29,6 +29,8 @@ export {
   PromptVarsError,
   SKILLS_BLOCK_ID,
   SKILLS_HEADING,
+  WORKTREE_BLOCK_ID,
+  WORKTREE_HEADING,
   buildPromptBlocks,
   buildSystemPrompt,
   splitSystemPrompt,
@@ -38,3 +40,4 @@ export type { PromptBlockId, PromptVars } from './assembly.ts'
 export { renderProjectRulesBlock, withProjectRules } from './rules.ts'
 
 export { withBackgroundRuns } from './background.ts'
+export { withWorktreeContext } from './worktree.ts'

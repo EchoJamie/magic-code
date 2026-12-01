@@ -8,6 +8,7 @@ import type {
   CollaborationRequest,
   EventSink,
   EventStamper,
+  GitContext,
   MagicHome,
   Materials,
   ModelGateway,
@@ -25,7 +26,7 @@ import type {
 } from '@magic/contracts'
 import type { ContextPolicy, ConversationSession, PromptVars } from '@magic/conversation'
 import { createConversationSession, createPlanReader } from '@magic/conversation'
-import { createProjectRules, createWorkingNotes, type BackgroundRegistry } from '@magic/resources'
+import { createProjectRules, createWorkingNotes, readGitContext, type BackgroundRegistry } from '@magic/resources'
 import type { ModelRegistry } from '@magic/model'
 import { createPageDistiller } from '@magic/model'
 import { createPermissionGate } from '@magic/tools'
@@ -43,7 +44,7 @@ import {
 } from '@magic/tools'
 import type { WebServiceRef } from '@magic/tools'
 import { accessSync, constants } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { bindModelChoice } from '@magic/host'
 import { createBackgroundSession } from '../background-session.ts'
 import { createCollaborationBoundary } from '../work-coordination-boundary.ts'
@@ -330,6 +331,29 @@ export function createAgentSession(input: {
   const toolVisible = (name: string) => noteToolNames.includes(name) || businessToolVisible(name)
   const businessAllowed = (call: import('@magic/contracts').ToolCall) => ownNoteCall(call) || businessToolVisible(call.name)
   const skillTool = defineSkillTool(skills)
+  const refLabelOf = (git: GitContext): string =>
+    git.branch ?? (git.shortSha === undefined ? 'detached' : `@${git.shortSha}`)
+
+  const crossTreeHint = (hintInput: import('@magic/contracts').CrossTreeHint): string | undefined => {
+    const primaryRoot = workspace.defaultRoot()
+    const activeRoot = sandbox.activeRoot?.() ?? primaryRoot
+    if (activeRoot === primaryRoot) return undefined
+    const activeGit = readGitContext(activeRoot)
+    if (activeGit === null) return undefined
+    const probeDir = hintInput.tool === 'exec'
+      ? hintInput.execCwd
+      : hintInput.targetPath === undefined
+        ? undefined
+        : dirname(hintInput.targetPath)
+    if (probeDir === undefined) return undefined
+    const targetGit = readGitContext(probeDir)
+    if (targetGit === null || targetGit.commonDir !== activeGit.commonDir || targetGit.worktreeRoot === activeGit.worktreeRoot) {
+      return undefined
+    }
+    const prefix = hintInput.tool === 'exec' ? '本次命令工作目录位于' : '本次写入落在'
+    return `[提示：${prefix}同仓另一工作树「${refLabelOf(targetGit)}」（${targetGit.worktreeRoot}），当前活跃 worktree 为「${refLabelOf(activeGit)}」。]`
+  }
+
   const rawTools = createToolRuntime({
     beginExecution: (call) => {
       signal.throwIfAborted()
@@ -339,6 +363,7 @@ export function createAgentSession(input: {
     sandbox,
     notes,
     workspace,
+    crossTreeHint,
     gate: {
       ...gate,
       decide: (call, context, ref, callSignal) => businessAllowed(call) && (initialProfile.canInvokeExternal || call.external === undefined)
@@ -496,6 +521,11 @@ export function createAgentSession(input: {
     },
     acceptsImages: currentAcceptsImages,
     ...(background === undefined ? {} : { background: () => background.port.running() }),
+    worktree: () => {
+      const primaryRoot = workspace.defaultRoot()
+      const activeRoot = sandbox.activeRoot?.() ?? primaryRoot
+      return { primaryRoot, activeRoot, git: readGitContext(activeRoot) }
+    },
     // AI 标题写面——与改名同一份落点（docs/会话标题方案.md）；入口不接＝不做，见 ConversationDeps
     ...(input.setTitle === undefined ? {} : { setTitle: input.setTitle }),
     // /goal 持久面（外部观测监工，动态 hook）——仅主会话入口接入（D8）

@@ -92,4 +92,11 @@ export { spawnOwned } from './process.ts'
 export { validateSudoPassword } from './sudo.ts'
 export type { SudoValidation } from './sudo.ts'
 export { createWorkingNotes, noteDirectory, normalizeNotePath } from './notes.ts'
-export { readGitContext } from './worktree/index.ts'
+export {
+  deriveDefaultAlias,
+  managedWorktreePath,
+  projectIdOf,
+  readGitContext,
+  resolveUniqueAlias,
+  sanitizeWorktreeAlias,
+} from './worktree/index.ts'

@@ -136,9 +136,28 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
   const mcpTools = (): readonly ToolDefinition[] =>
     mcp.connections.flatMap((connection) => [...defineMcpTools(connection)])
 
+  const discoveryRoots = (): readonly string[] => {
+    const active = sandbox.activeRoot?.()
+    const primary = workspace.roots()
+    if (active === undefined || primary.includes(active)) return primary
+    return [active, ...primary]
+  }
+  const discoveryDeclaredRoots = (): readonly string[] => {
+    const active = sandbox.activeRoot?.()
+    const declared = workspace.declaredRoots()
+    if (active === undefined || declared.includes(active)) return declared
+    return [active, ...declared]
+  }
+  const discoveryWorkspace: WorkspaceService = {
+    roots: discoveryRoots,
+    declaredRoots: discoveryDeclaredRoots,
+    defaultRoot: () => sandbox.activeRoot?.() ?? workspace.defaultRoot(),
+    resolve: (path) => sandbox.resolve?.(path) ?? workspace.resolve(path),
+  }
+
   const projectRules = createProjectRules({
     signal,
-    workspace,
+    workspace: discoveryWorkspace,
     sources: loaded.config.rules?.sources ?? [],
     // 两张名册两件事（契约 `RulesConfig`）：`sources` 读进来，`linkSources` 只放行链接
     linkSources: loaded.config.rules?.linkSources ?? [],
@@ -146,13 +165,13 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
 
   const skills = createSkills({
     signal,
-    workspace,
+    workspace: discoveryWorkspace,
     magicBase: magic.base,
     home: magic.home,
     sources: loaded.config.skills?.sources ?? [],
   })
 
-  const materials = createMaterials({ workspace })
+  const materials = createMaterials({ workspace: discoveryWorkspace })
 
   const recordsStore = options.records?.forWorkspace(workspace.roots()) ?? createRecordsStore({
     dataDir: magic.base,

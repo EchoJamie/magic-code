@@ -69,6 +69,7 @@ import { createIdSpace } from './ids.ts'
 import { acquireDataLock, prepareDataDir, schemaVersionOf } from './bootstrap.ts'
 import { createRunRecords } from './runs.ts'
 import { createLedgerRecords } from './ledger.ts'
+import { createWorktreeStore } from './worktrees.ts'
 import {
   ENTRIES_TABLE,
   EVENTS_TABLE,
@@ -303,6 +304,8 @@ export type RecordsStore = {
   goal: GoalRecords
   /** 工作图持久面——节点事实、就绪计算与交付核验记录（见 work-graph.ts）。 */
   workGraph: WorkGraphRecords
+  /** Project 与 Git Worktree 台账（schema v6 起）。 */
+  worktrees: import('@magic/contracts').WorktreeStore
   /**
    * **恢复查询面**（技术方案 · 领域划分：在途识别由本域提供）——一次扫描说全
    * 「要处置什么」：在途调用（有 `tool.call` 无 `tool.result`）· 中断的轮 · 轮号水位。
@@ -349,7 +352,7 @@ export function prepareRecordsDir(dataDir: string): void {
   if (version === SCHEMA_VERSION) return
   const releaseLock = acquireDataLock(dir)
   try {
-    if (version === '3') {
+    if (version === '3' || version === '4' || version === '5') {
       const db = new Database(databasePath)
       try { initSchema(db, databasePath) } finally { db.close() }
       return
@@ -389,6 +392,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   const attention = createAttentionStore(db)
   const runs = createRunRecords(db)
   const ledger = createLedgerRecords(db)
+  const worktrees = createWorktreeStore(db)
 
   // —— T1.1b：引擎受理首条输入时的建行/锚定口（workspace 留 NULL，由执行者 assembled 一次性锚定）——
   const createSessionRow = db.query<never, [string, number]>(
@@ -795,6 +799,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     knowledge: createKnowledgeRecords(db, workspace),
     goal: createGoalRecords(db),
     workGraph: createWorkGraphRecords(db),
+    worktrees,
     attention,
     collaboration,
     ledger,

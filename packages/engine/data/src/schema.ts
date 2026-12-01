@@ -24,9 +24,11 @@
  */
 import type { Database } from 'bun:sqlite'
 
-export const SCHEMA_VERSION = '5'
+export const SCHEMA_VERSION = '6'
 
 export const SESSIONS_TABLE = 'sessions'
+export const PROJECTS_TABLE = 'projects'
+export const WORKTREES_TABLE = 'worktrees'
 export const TURNS_TABLE = 'turns'
 export const STEPS_TABLE = 'steps'
 export const ENTRIES_TABLE = 'entries'
@@ -56,12 +58,40 @@ export type NamedParams = Record<string, string | number | null>
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS ${SESSIONS_TABLE} (
-  id         TEXT    PRIMARY KEY,
-  at         INTEGER NOT NULL,
-  title      TEXT,
-  workspace  TEXT,
-  archived   INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))
+  id              TEXT    PRIMARY KEY,
+  at              INTEGER NOT NULL,
+  title           TEXT,
+  workspace       TEXT,
+  archived        INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+  active_worktree TEXT
 );
+
+CREATE TABLE IF NOT EXISTS ${PROJECTS_TABLE} (
+  id           TEXT PRIMARY KEY,
+  primary_root TEXT NOT NULL UNIQUE,
+  name         TEXT NOT NULL,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ${WORKTREES_TABLE} (
+  id              TEXT PRIMARY KEY,
+  project_id      TEXT NOT NULL,
+  repo_common_dir TEXT NOT NULL,
+  repo_name       TEXT NOT NULL,
+  alias           TEXT NOT NULL,
+  path            TEXT NOT NULL UNIQUE,
+  branch          TEXT,
+  managed         INTEGER NOT NULL CHECK (managed IN (0, 1)),
+  owner_work_root TEXT,
+  state           TEXT NOT NULL CHECK (state IN ('active', 'removed')),
+  created_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL,
+  UNIQUE (project_id, alias)
+);
+CREATE INDEX IF NOT EXISTS worktrees_by_project ON ${WORKTREES_TABLE} (project_id, state);
+CREATE INDEX IF NOT EXISTS worktrees_by_owner   ON ${WORKTREES_TABLE} (owner_work_root);
+CREATE INDEX IF NOT EXISTS worktrees_by_repo    ON ${WORKTREES_TABLE} (repo_common_dir, state);
 
 CREATE TABLE IF NOT EXISTS ${TURNS_TABLE} (
   id         INTEGER NOT NULL,
@@ -337,6 +367,20 @@ function migrateV4toV5(db: Database): void {
     db.query("UPDATE ledger_members SET data = json_set(data, '$.reachability', 'active') WHERE json_extract(data, '$.reachability') = 'suspended'").run()
     db.query("UPDATE ledgers SET data = json_set(json_remove(data, '$.reason', '$.reasonFrom'), '$.state', 'open') WHERE json_extract(data, '$.state') = 'stopped'").run()
   }
+  db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('5', SCHEMA_VERSION_KEY)
+}
+
+/** v5 → v6：additive 新增 projects/worktrees 两表与 sessions.active_worktree 可空列（NULL = Primary Workspace）。 */
+function migrateV5toV6(db: Database): void {
+  const tables = new Set(
+    db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name),
+  )
+  if (tables.has(SESSIONS_TABLE)) {
+    const columns = new Set(db.query<{ name: string }, []>(`PRAGMA table_info(${SESSIONS_TABLE})`).all().map(row => row.name))
+    if (!columns.has('active_worktree')) {
+      db.exec(`ALTER TABLE ${SESSIONS_TABLE} ADD COLUMN active_worktree TEXT`)
+    }
+  }
   db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run(SCHEMA_VERSION, SCHEMA_VERSION_KEY)
 }
 
@@ -356,18 +400,25 @@ export function initSchema(db: Database, databasePath: string): void {
       ? db.query<{ value: string }, [string]>(`SELECT value FROM ${META_TABLE} WHERE key = ?`).get(SCHEMA_VERSION_KEY)
       : null
     if (meta?.value === '3') {
-      // v3 → v4 → v5：additive 变更原地迁移（A3：用户数据原样保留，不备份不移走）。
+      // v3 → v4 → v5 → v6：additive 变更原地迁移（A3：用户数据原样保留，不备份不移走）。
       migrateV3toV4(db)
       migrateV4toV5(db)
+      migrateV5toV6(db)
     } else if (meta?.value === '4') {
-      // v4 → v5：挂起残留值归一（reachability suspended → historical）。
+      // v4 → v5 → v6：挂起残留值归一＋工作树台账可空补齐。
       migrateV4toV5(db)
+      migrateV5toV6(db)
+    } else if (meta?.value === '5') {
+      // v5 → v6：additive 新增 projects / worktrees 表与 sessions.active_worktree。
+      migrateV5toV6(db)
     } else if (meta?.value !== SCHEMA_VERSION) {
-      throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
+      throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3/v4/v5 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
     }
-    // 已确认结构（v4 或刚迁移完）：补齐本 schema 内新增的表（仍不 ALTER 已有列）。
+    // 已确认结构（或刚迁移完）：补齐本 schema 内新增的表（仍不 ALTER 已有列）。
     db.exec(DDL)
-    assertColumns(db, SESSIONS_TABLE, ['id', 'at', 'title', 'workspace', 'archived'], databasePath)
+    assertColumns(db, SESSIONS_TABLE, ['id', 'at', 'title', 'workspace', 'archived', 'active_worktree'], databasePath)
+    assertColumns(db, PROJECTS_TABLE, ['id', 'primary_root', 'name', 'created_at', 'updated_at'], databasePath)
+    assertColumns(db, WORKTREES_TABLE, ['id', 'project_id', 'repo_common_dir', 'repo_name', 'alias', 'path', 'branch', 'managed', 'owner_work_root', 'state', 'created_at', 'updated_at'], databasePath)
     assertColumns(db, ENTRIES_TABLE, ['id', 'session', 'turn_id', 'kind', 'content_kind', 'content_text', 'content_blob', 'payload', 'at', 'source'], databasePath)
     assertColumns(db, EVENTS_TABLE, ['id', 'session', 'turn_id', 'step_id', 'generation', 'at', 'kind', 'data'], databasePath)
     assertColumns(db, ATTENTION_TABLE, ['id', 'session', 'kind', 'fact', 'at', 'detail', 'source', 'unread', 'delivered'], databasePath)

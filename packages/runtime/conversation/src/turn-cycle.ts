@@ -15,6 +15,7 @@ import { collaborationPrompt } from './work-coordination.ts'
 import { KNOWLEDGE_MATERIAL_TOOLS, knowledgeOutputReferences } from './knowledge-material.ts'
 import { appendToolCallEntry, appendToolResultEntry } from './entries.ts'
 import { withBackgroundRuns } from './prompt/background.ts'
+import { withWorktreeContext } from './prompt/worktree.ts'
 import { readPlanOf } from './plan.ts'
 import { needsReviewText, overflowText } from './rules.ts'
 import { RESPONSE_EVENTS } from './receipt-accounts.ts'
@@ -39,6 +40,10 @@ async function withSkills(runtime: LoopRuntime, base: string, signal?: AbortSign
  */
 function withBackground(runtime: LoopRuntime, base: string): string {
   return runtime.background === undefined ? base : withBackgroundRuns(base, runtime.background())
+}
+
+function withWorktree(runtime: LoopRuntime, base: string): string {
+  return runtime.worktree === undefined ? base : withWorktreeContext(base, runtime.worktree())
 }
 
 /** 计划属于常驻材料：旧段被压缩后，目标、步骤与下一步仍每请求在场。 */
@@ -154,9 +159,12 @@ export async function buildTurnSystemPrompt(
   return withPlan(
     runtime,
     await collaborationPrompt(
-      withBackground(
+      withWorktree(
         runtime,
-        await withSkills(runtime, await withRules(runtime, signal), signal),
+        withBackground(
+          runtime,
+          await withSkills(runtime, await withRules(runtime, signal), signal),
+        ),
       ),
       runtime.collaboration,
       refs => onKnowledge?.(refs),

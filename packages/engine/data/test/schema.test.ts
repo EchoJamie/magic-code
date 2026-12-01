@@ -211,7 +211,7 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
     } finally { removeDataDir(dir) }
   })
 
-  test('新库可重开续写，schema_version 保持 5', async () => {
+  test('新库可重开续写，schema_version 保持最新', async () => {
     const dir = tempDataDir()
     try {
       const first = createRecordsStore({ dataDir: dir, workspace: ROOTS })
@@ -239,7 +239,7 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
       } finally { again.close() }
     } finally { removeDataDir(dir) }
   })
-  test('新库包含 schema v5 的记录、执行与账本表，并写入 schema_version=5', () => {
+  test('新库包含 schema v6 的记录、执行、账本与 worktree 表，并写入当前 schema_version', () => {
     const dir = tempDataDir()
     try {
       const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
@@ -262,8 +262,8 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
           'knowledge_search', 'knowledge_search_config', 'knowledge_search_content', 'knowledge_search_data',
           'knowledge_search_docsize', 'knowledge_search_idx',
           'ledger_deliveries', 'ledger_entries', 'ledger_members', 'ledger_operations', 'ledger_refs', 'ledgers',
-          'records_meta', 'run_journal', 'runs', 'sessions', 'steps', 'turns',
-          'work_graph_meta', 'work_nodes', 'work_verifications',
+          'projects', 'records_meta', 'run_journal', 'runs', 'sessions', 'steps', 'turns',
+          'work_graph_meta', 'work_nodes', 'work_verifications', 'worktrees',
         ])
         expect(db.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()).toEqual({
           value: SCHEMA_VERSION,

@@ -112,6 +112,7 @@ type Run = {
   readonly id: string
   readonly command: string
   readonly outputPath: string
+  readonly cwd: string
   readonly pgid: number
   readonly startedAt: number | undefined
   readonly proc: OwnedProcess
@@ -278,6 +279,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
         id,
         command: cmd,
         outputPath,
+        cwd,
         pgid,
         // **记账那一刻**读一次组长身份——等收尾再读，读到的可能是别人（PID 重用）
         startedAt,
@@ -331,6 +333,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
         id,
         command: request.command,
         outputPath,
+        cwd: workspace.defaultRoot(),
         pgid: request.proc.pid,
         startedAt: request.startedAt,
         proc: request.proc,
@@ -376,6 +379,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
         id: run.id,
         command: run.command,
         outputPath: run.outputPath,
+        cwd: run.cwd,
         startedAt: run.at,
         state: run.failure ? 'unconfirmed' : run.stopping ? 'stopping' : 'running',
         ...(run.failure ? { reason: run.failure } : {}),

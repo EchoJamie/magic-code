@@ -131,7 +131,7 @@ describe('归属（建立时锚定 · 随记录持久）', () => {
 })
 
 describe('当前结构', () => {
-  test('新库直接包含会话标题、归属与归档字段', async () => {
+  test('新库直接包含会话标题、归属、归档与活跃工作树字段', async () => {
     const dir = tempDataDir()
     try {
       const store = createRecordsStore({ dataDir: dir, workspace: [ALPHA] })
@@ -144,7 +144,7 @@ describe('当前结构', () => {
             .query<{ name: string }, []>('PRAGMA table_info(sessions)')
             .all()
             .map((row) => row.name),
-        ).toEqual(['id', 'at', 'title', 'workspace', 'archived'])
+        ).toEqual(['id', 'at', 'title', 'workspace', 'archived', 'active_worktree'])
       } finally {
         db.close()
       }

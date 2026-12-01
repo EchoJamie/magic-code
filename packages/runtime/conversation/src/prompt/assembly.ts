@@ -66,13 +66,20 @@ export const BACKGROUND_BLOCK_ID = 'background'
  */
 export const BACKGROUND_HEADING = '## 还在跑的后台命令'
 
-/** 块的标识——段结构四段之一，或四个追加块（环境注入 · 项目规约 · 技能目录 · 后台命令）。 */
+/** 当前工作树动态块标识（每请求现取当前 Git/worktree 事实，不破坏静态前缀）。 */
+export const WORKTREE_BLOCK_ID = 'worktree'
+
+/** 当前工作树动态块的标题行（**边界锚**）。 */
+export const WORKTREE_HEADING = '## 当前工作树'
+
+/** 块的标识——段结构四段之一，或追加块（环境注入 · 项目规约 · 技能目录 · 后台命令 · 工作树）。 */
 export type PromptBlockId =
   | PromptSectionId
   | typeof ENVIRONMENT_BLOCK_ID
   | typeof PROJECT_RULES_BLOCK_ID
   | typeof SKILLS_BLOCK_ID
   | typeof BACKGROUND_BLOCK_ID
+  | typeof WORKTREE_BLOCK_ID
 
 /** 装配产物的一块。 */
 export type PromptBlock = {
@@ -185,6 +192,7 @@ const BLOCK_ID_BY_HEADING: ReadonlyMap<string, PromptBlockId> = new Map<string, 
   [PROJECT_RULES_HEADING, PROJECT_RULES_BLOCK_ID],
   [SKILLS_HEADING, SKILLS_BLOCK_ID],
   [BACKGROUND_HEADING, BACKGROUND_BLOCK_ID],
+  [WORKTREE_HEADING, WORKTREE_BLOCK_ID],
 ])
 
 /**

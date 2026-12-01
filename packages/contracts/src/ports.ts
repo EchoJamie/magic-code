@@ -369,6 +369,12 @@ export type RecoveryScan = {
 export interface Sandbox {
   /** 绑定本次已解析目标；只核对身份，不作权限决断。文件读改写共用句柄，调用结束须释放。 */
   bindTarget?(target: ResolvedPath, tool: string): { sandbox: Sandbox; release(): Promise<void> }
+  /** 当前活跃执行基准目录（Primary Workspace 或当前挂载 worktree 根）。 */
+  activeRoot?(): string
+  /** 原子切换活跃执行基准目录（`null` 回到工作区默认根），同步重置会话当前目录与上一个目录。 */
+  setActiveRoot?(root: string | null): void
+  /** 基于当前活跃执行基准解析目标路径；根外路径照常解析，不拒。 */
+  resolve?(path: string): ResolvedPath
   /**
    * **会话当前目录**——沙箱这一层的状态，不是调用方的参数。
    *
@@ -440,6 +446,10 @@ export type BackgroundRunning = {
   readonly state?: 'running' | 'stopping' | 'unconfirmed'
   readonly reason?: string
   readonly startedAt?: number
+  /** 命令启动时的工作目录（用于离开或移除 worktree 前的保护检查与提醒）。 */
+  readonly cwd?: string
+  /** 发起命令时所在的 worktree 路径（若有）。 */
+  readonly worktree?: string
   /** 发起时回执上给过的那个 id（`bg-N`）。 */
   readonly id: string
   /** 交出去的那条命令原文（照原样，不加工——加工在显示那一侧）。 */

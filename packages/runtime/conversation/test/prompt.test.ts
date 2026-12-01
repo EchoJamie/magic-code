@@ -26,6 +26,8 @@ import {
   PromptVarsError,
   SKILLS_BLOCK_ID,
   SKILLS_HEADING,
+  WORKTREE_BLOCK_ID,
+  WORKTREE_HEADING,
   buildPromptBlocks,
   buildSystemPrompt,
   sectionHeading,
@@ -49,6 +51,7 @@ function headingOf(id: PromptBlockId): string {
   if (id === PROJECT_RULES_BLOCK_ID) return PROJECT_RULES_HEADING
   if (id === SKILLS_BLOCK_ID) return SKILLS_HEADING
   if (id === BACKGROUND_BLOCK_ID) return BACKGROUND_HEADING
+  if (id === WORKTREE_BLOCK_ID) return WORKTREE_HEADING
   return sectionHeading(id)
 }
 
