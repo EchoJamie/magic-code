@@ -13,6 +13,7 @@ from probe_host import isolated_host
 
 def probe(cli, engine):
     requests = []
+    lock = threading.Lock()
 
     class Model(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -20,12 +21,26 @@ def probe(cli, engine):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            requests.append(body)
+            if not body.get('tools'):
+                chunks = [{'id': 'probe-title', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'probe',
+                           'choices': [{'index': 0, 'delta': {'content': 'Native helper probe'}}]},
+                          {'id': 'probe-title', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'probe',
+                           'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]}]
+                payload = ''.join('data: ' + json.dumps(x) + '\n\n' for x in chunks) + 'data: [DONE]\n\n'
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.send_header('Content-Length', str(len(payload.encode())))
+                self.end_headers()
+                self.wfile.write(payload.encode())
+                return
+            with lock:
+                requests.append(body)
+                req_count = len(requests)
             delta = {'content': 'native-helper-probe-complete'}
             finish = 'stop'
-            if len(requests) == 1:
+            if req_count == 1:
                 delta = {'tool_calls': [{'index': 0, 'id': 'probe-call', 'type': 'function',
-                         'function': {'name': 'exec', 'arguments': json.dumps({'cmd': 'echo native-helper-tool-ok'})}}]}
+                         'function': {'name': 'exec', 'arguments': json.dumps({'command': 'echo native-helper-tool-ok', 'description': 'Run native helper probe command'})}}]}
                 finish = 'tool_calls'
             chunks = [{'id': 'probe', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'probe',
                        'choices': [{'index': 0, 'delta': delta}]},

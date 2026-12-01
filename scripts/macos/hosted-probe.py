@@ -24,13 +24,26 @@ def probe(app):
         room = Path(temporary).resolve()
         marker = room / 'tool.pid'
         calls = []
+        lock = threading.Lock()
         stream_started = threading.Event(); release = threading.Event()
 
         class Model(http.server.BaseHTTPRequestHandler):
             def log_message(self, *_): pass
             def do_POST(self):
-                calls.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
-                if len(calls) > 1:
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                if not body.get('tools'):
+                    frames = [{'id': 'hosted-title', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'probe',
+                               'choices': [{'index': 0, 'delta': {'content': 'Native hosted probe'}}]},
+                              {'id': 'hosted-title', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'probe',
+                               'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]}]
+                    payload = ''.join('data: ' + json.dumps(x) + '\n\n' for x in frames) + 'data: [DONE]\n\n'
+                    self.send_response(200); self.send_header('Content-Type', 'text/event-stream')
+                    self.send_header('Content-Length', str(len(payload))); self.end_headers(); self.wfile.write(payload.encode())
+                    return
+                with lock:
+                    calls.append(body)
+                    call_count = len(calls)
+                if call_count > 1:
                     self.send_response(200); self.send_header('Content-Type', 'text/event-stream'); self.end_headers()
                     self.wfile.write(b': model-waiting\n\n'); self.wfile.flush()
                     stream_started.set()
@@ -38,7 +51,7 @@ def probe(app):
                     return
                 cmd = f'echo $$ > {shlex.quote(str(marker))}; echo native-hosted-tool-started; /bin/sleep 30'
                 delta = {'tool_calls': [{'index': 0, 'id': 'hosted-call', 'type': 'function',
-                         'function': {'name': 'exec', 'arguments': json.dumps({'command': cmd, 'background': True})}}]}
+                         'function': {'name': 'exec', 'arguments': json.dumps({'command': cmd, 'description': 'Run hosted lifecycle probe command', 'background': True})}}]}
                 frames = [{'id': 'hosted', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'probe',
                            'choices': [{'index': 0, 'delta': delta}]},
                           {'id': 'hosted', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'probe',
