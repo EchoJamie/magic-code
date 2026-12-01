@@ -25,6 +25,7 @@ export const HELP_LINES: readonly string[] = [
   ...COMMANDS.map(command => `  ${command.name.padEnd(HELP_COMMAND_WIDTH + 2)}${command.summary}`),
   '参数用法：',
   '  /rename <名称> · /skills [关键词] · /compact [本次重点]',
+  '  /wt · /wt leave             查看或退出当前 worktree',
   '  /model connect              接入模型连接',
   '  /model manage               管理连接与档位',
   '  /model refresh [连接]       刷新模型列表',
@@ -177,6 +178,7 @@ export function createSlashRouter(host: SlashHost): (
             : word === '/skills' ? ['skills.list']
               : word === '/config' ? ['model.list', 'mcp.list', 'web.list']
                 : word === '/mcp' ? ['mcp.list']
+                  : word === '/wt' ? (arg === 'leave' ? ['worktree.leave'] : ['worktree.list'])
                 : word === '/goal' ? ['goal.set', 'goal.clear']
                   : []
     const offline = (): { next: ShellView; commands: readonly Command[]; leaving: boolean } =>
@@ -191,6 +193,16 @@ export function createSlashRouter(host: SlashHost): (
         appendOutput(refreshed, STATUS_TITLE, statusLines(refreshed, host.workspaceRoots)),
         ...(host.isConnected() ? [{ type: 'git.refresh' } satisfies Command] : []),
       )
+    }
+
+    if (word === '/wt') {
+      if (arg === '') {
+        return only(cleared, { type: 'worktree.list', requestId: `wt-${Date.now()}` })
+      }
+      if (arg === 'leave') {
+        return only(cleared, { type: 'worktree.leave', ...(from.sessionId === null ? {} : { session: from.sessionId }) })
+      }
+      return only(appendReceipt(cleared, '认得的用法：/wt · /wt leave'))
     }
 
     if (word === '/clear') {

@@ -94,6 +94,7 @@ export function installPlacement(ctx: ManagerContext): void {
         session: input.session, cwd: input.cwd, magic: options.magic,
         records: store, ledger,
         ...(input.switch === undefined ? {} : { switch: input.switch }),
+        ...(input.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: input.activeWorktreeRoot }),
       })
     } catch (error) {
       options.log?.(`装配 Agent 不成：${String(error)}`)

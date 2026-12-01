@@ -60,6 +60,10 @@ describe('AgentFactory · 模板化装配解析（D8）', () => {
     for (const core of DAG_WORKER_CORE_TOOLS) {
       expect(profile.toolVisible(core, { isAgentTool: core.startsWith('agent_') || ['send_message', 'deliver_work', 'respond_task', 'work_graph'].includes(core), isKnowledgeTool: false, isNoteTool: false })).toBe(true)
     }
+    expect(profile.toolVisible('worktree_list', { isAgentTool: false, isKnowledgeTool: false, isNoteTool: false })).toBe(true)
+    for (const wtMut of ['worktree_create', 'worktree_switch', 'worktree_leave', 'worktree_remove']) {
+      expect(profile.toolVisible(wtMut, { isAgentTool: false, isKnowledgeTool: false, isNoteTool: false })).toBe(false)
+    }
     expect(profile.toolVisible('knowledge_read', { isAgentTool: false, isKnowledgeTool: true, isNoteTool: false })).toBe(true)
     expect(profile.toolVisible('knowledge_update', { isAgentTool: false, isKnowledgeTool: true, isNoteTool: false })).toBe(false)
   })

@@ -87,6 +87,8 @@ export type ExecutorOptions = {
   readonly switch?: ModelSwitchRequest | undefined
   /** 诊断——缺省不打印（这条线上不写业务日志）。 */
   readonly log?: ((line: string) => void) | undefined
+  /** 启动期继承挂载的工作树路径（DAG 成员或委派任务从主会话继承）。 */
+  readonly activeWorktreeRoot?: string | undefined
 }
 
 /** 收场——`runExecutor` 的几种结局，交回给入口去定退出码。 */
@@ -109,6 +111,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
   const environment = login.env
   const disconnected = new Promise<void>(resolve => link.onClose(() => resolve()))
   const requests = new Map<string, (reply: CollaborationReply) => void>()
+  const worktreeRequests = new Map<string, (reply: import('@magic/contracts').WorktreeOperationReply) => void>()
   const sudo = createSudoAuth({ link, cwd: options.cwd, env: environment })
   link.onMessage(message => {
     if (message.t === 'collaboration.reply') {
@@ -117,11 +120,19 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       done?.(message.reply)
       return
     }
+    if (message.t === 'worktree.reply') {
+      const done = worktreeRequests.get(message.requestId)
+      worktreeRequests.delete(message.requestId)
+      done?.(message.reply)
+      return
+    }
     if (message.t === 'question.answer') sudo.answer(message)
   })
   link.onClose(() => {
     for (const done of requests.values()) done({ ok: false, reason: '管理者连接已断开；请求结果可按原 operationId 查询，不自动重做' })
     requests.clear()
+    for (const done of worktreeRequests.values()) done({ ok: false, reason: '管理者连接已断开；请重试' })
+    worktreeRequests.clear()
     sudo.cancelAll()
   })
 
@@ -167,6 +178,15 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       sudoAuth: sudo.auth,
       // AI 标题（docs/会话标题方案.md）——写面归装配（它自己的记录库），入口只给门
       aiTitle: true,
+      worktreeArbitrator: (_session, request) => new Promise(resolve => {
+        const requestId = crypto.randomUUID()
+        worktreeRequests.set(requestId, resolve)
+        if (!link.send({ t: 'worktree.request', requestId, request })) {
+          worktreeRequests.delete(requestId)
+          resolve({ ok: false, reason: '管理者连接不可用' })
+        }
+      }),
+      ...(options.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: options.activeWorktreeRoot }),
     })
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)

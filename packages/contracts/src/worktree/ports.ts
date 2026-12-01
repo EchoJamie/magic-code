@@ -74,3 +74,31 @@ export interface WorktreePort {
     readonly git: GitContext | null
   }>
 }
+
+/** Executor ↔ Manager 唯一写者仲裁操作载荷。 */
+export type WorktreeOperation =
+  | { readonly action: 'list'; readonly session: SessionId; readonly primaryRoot: string; readonly activeRoot: string }
+  | { readonly action: 'create'; readonly input: WorktreeCreateInput }
+  | { readonly action: 'switch'; readonly input: WorktreeSwitchInput }
+  | { readonly action: 'leave'; readonly input: WorktreeLeaveInput }
+  | { readonly action: 'remove'; readonly input: WorktreeRemoveInput }
+  | { readonly action: 'reconcile'; readonly session: SessionId; readonly primaryRoot: string }
+
+/** Executor ↔ Manager 唯一写者仲裁应答。 */
+export type WorktreeOperationReply =
+  | {
+      readonly ok: true
+      readonly list?: WorktreeListResult
+      readonly mutation?: WorktreeMutationResult
+      readonly reconcile?: {
+        readonly activeRoot: string
+        readonly worktreeId: string | null
+        readonly fallbackReason?: string
+        readonly git: GitContext | null
+      }
+    }
+  | { readonly ok: false; readonly reason: string }
+
+/** Worktree 事务仲裁端口（Manager 唯一写者或同进程直调）。 */
+export type WorktreeArbitrator = (session: SessionId, request: WorktreeOperation) => Promise<WorktreeOperationReply>
+

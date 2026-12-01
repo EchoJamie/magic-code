@@ -46,11 +46,12 @@ export type Executor = {
  * 收到的只剩旁路（pushRuns/notice/detached）——「提交中」卡死、回复永不渲染。
  * ready 前的快照＝空水位（fresh 执行器还没消费任何东西），与 bind 的时序语义一致；
  * 重绑到运行中的执行器时它已 ready，不走这条例外。
+ * `worktree.reply` 同理：执行者 `assembly.boot()` 在 `ready` 之前会发 `reconcile` 仲裁请求，需放行回执以免启动死锁。
  * 发送失败（通道拒收）按帧类分计（T1.5）：wake 用 `wake.write-fail`，其余 `send.write-fail`。
  */
 export function sendToExecutor(executor: Executor, message: ManagerToExecutor): void {
   if (executor.run.ended !== undefined) return
-  if (!executor.run.ready && message.t !== 'snapshot') return
+  if (!executor.run.ready && message.t !== 'snapshot' && message.t !== 'worktree.reply') return
   if (!executor.link.send(message)) {
     executor.diagnostic('warn', message.t === 'collaboration.wake' ? 'wake.write-fail' : 'send.write-fail',
       { gen: executor.gen, session: executor.run.session, kind: message.t })

@@ -6,7 +6,9 @@ import type {
   Wire,
 } from '@magic/contracts'
 import { loadConfig, setPrefs } from '@magic/state'
-import { ARCHIVED_NOTE, backgroundOf, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh } from '@magic/host'
+import { ARCHIVED_NOTE, backgroundOf, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh, workspaceOf } from '@magic/host'
+import { readGitContext } from '@magic/resources'
+import { basename } from 'node:path'
 import { bindSessionReferences } from '@magic/conversation'
 import { installInputCommands } from './commands-input.ts'
 import type { Socket } from 'bun'
@@ -229,8 +231,69 @@ export function installCommands(ctx: ManagerContext): void {
   async function acceptCommand(conn: ClientConn, gen: number | null, command: Command): Promise<void> {
     // **读面先走**（T1.7）：纯读分发/目录/历史在 commands-read.ts——归不了读面才进写面。
     if (await read.handleReadCommand(conn, command)) return
-    if (command.type === 'git.refresh' && conn.target !== undefined) {
+    if ((command.type === 'git.refresh' || command.type === 'worktree.list') && conn.target !== undefined) {
       send(conn.target, { t: 'cmd', cmd: command })
+      return
+    }
+    if (command.type === 'worktree.leave') {
+      if (conn.target !== undefined) {
+        send(conn.target, { t: 'cmd', cmd: command })
+        return
+      }
+      const sid = command.session ?? conn.selectedSession
+      let primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots()[0] ?? conn.cwd
+      if (sid !== null) {
+        const [row] = await store.listSessions({ ids: [sid] })
+        if (row?.workspace !== undefined && row.workspace.length > 0) primaryRoot = row.workspace[0]!
+      }
+      if (sid === null) {
+        if (!conn.link.closed) {
+          conn.link.send({
+            t: 'ev', gen: null, event: {
+              id: 0, turn: null, at: now(), session: '', kind: 'worktree.catalog',
+              data: {
+                primaryRoot, activeRoot: primaryRoot, projectName: basename(primaryRoot) || primaryRoot,
+                multiRepo: false, repos: [], worktrees: [],
+                note: `当前未在会话中，活跃目录位于主工作区：${primaryRoot}`,
+              },
+            },
+          })
+        }
+        return
+      }
+      const res = await ctx.worktree.leave({ session: sid, primaryRoot, workRoot: workRoot(sid) })
+      if (!conn.link.closed) {
+        conn.link.send({
+          t: 'ev', gen: null, event: {
+            id: 0, turn: null, at: now(), session: sid, kind: 'worktree.catalog',
+            data: res.ok
+              ? {
+                  primaryRoot,
+                  activeRoot: res.activeRoot ?? primaryRoot,
+                  projectName: basename(primaryRoot) || primaryRoot,
+                  multiRepo: false, repos: [], worktrees: [],
+                  note: res.warning
+                    ? `已退出 worktree 并回到主工作区：${primaryRoot}（${res.warning}）`
+                    : `已退出 worktree，当前活跃目录已回到主工作区：${primaryRoot}`,
+                }
+              : {
+                  primaryRoot, activeRoot: primaryRoot, projectName: basename(primaryRoot) || primaryRoot,
+                  multiRepo: false, repos: [], worktrees: [],
+                  error: res.error ?? '离开 worktree 失败',
+                },
+          },
+        })
+        if (res.ok) {
+          const git = readGitContext(primaryRoot)
+          conn.link.send({
+            t: 'ev', gen: null, event: {
+              id: 0, turn: null, at: now(), session: sid, kind: 'git.state',
+              data: { primaryRoot, activeRoot: primaryRoot, git, primaryIsGit: git !== null },
+            },
+          })
+        }
+      }
+      ctx.native.changed()
       return
     }
     if (command.type === 'compact.request' || command.type === 'compact.query' || command.type === 'compact.cancel') {

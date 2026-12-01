@@ -555,6 +555,8 @@ export type PrefsSetRequest = {
 }
 
 export type GitRefresh = { readonly type: 'git.refresh' }
+export type WorktreeList = { readonly type: 'worktree.list'; readonly requestId?: string }
+export type WorktreeLeave = { readonly type: 'worktree.leave'; readonly session?: SessionId }
 
 export type Command = import('./background.ts').BackgroundCommandRequest
   | CollaborationCommand
@@ -591,3 +593,5 @@ export type Command = import('./background.ts').BackgroundCommandRequest
   | ImageExport
   | PrefsSet
   | GitRefresh
+  | WorktreeList
+  | WorktreeLeave

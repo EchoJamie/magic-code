@@ -117,6 +117,7 @@ export type SpawnInput = {
   readonly environment?: Readonly<Record<string, string>>
   readonly cwd: string
   readonly switch?: import('@magic/contracts').ModelSwitchRequest | undefined
+  readonly activeWorktreeRoot?: string | undefined
 }
 
 export type NativeSessionsQuery = {
@@ -179,6 +180,7 @@ export type ManagerContext = {
   >
   control: Control
   collaboration: Collaboration
+  worktree: import('@magic/contracts').WorktreePort
 
   // —— 推送与落盘的合并窗 ——
   pushTimer: ReturnType<typeof setTimeout> | undefined

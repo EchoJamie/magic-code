@@ -35,17 +35,23 @@ import type {
   Timestamp,
   UserInput,
   WebSource,
+  WorktreeArbitrator,
+  WorktreeOperation,
+  WorktreeOperationReply,
 } from '@magic/contracts'
 import { createInProcessTransportPair } from '@magic/transport'
 import type { ContextPolicy, SessionInstance } from '@magic/conversation'
 import { createConversationService, createPlanReader } from '@magic/conversation'
 import {
   type BackgroundRegistry,
+  createWorktreePort,
   createWorkspaceService,
   imageBytesOf,
   readGitContext,
   reapOwned,
 } from '@magic/resources'
+import { existsSync } from 'node:fs'
+import { basename, sep } from 'node:path'
 import { readClipboardImage } from '@magic/client'
 import type { FetchLike, ModelInfoService, ModelRegistry, ModelSwitchResult } from '@magic/model'
 import { selectModel } from '@magic/model'
@@ -113,6 +119,11 @@ export type AssembleOptions = {
    * **缺省＝不做**（行为与加它之前一字不动——脚本对齐的用例不受影响）。
    */
   readonly aiTitle?: true | undefined
+
+  /** Worktree 事务仲裁端口（执行者子进程连回 Manager 唯一写者；同进程直落 localWorktreePort）。 */
+  readonly worktreeArbitrator?: WorktreeArbitrator | undefined
+  /** 启动期继承挂载的工作树路径（DAG 成员或委派任务从主会话继承）。 */
+  readonly activeWorktreeRoot?: string | undefined
 }
 
 /** 装配产物——外壳侧一端 ＋ 自检 / 验收要用的把手。 */
@@ -241,7 +252,49 @@ export function assemble(options: AssembleOptions): Assembly {
     onAfterEmit: handleAfterEmit,
   })
   const { network, environment, fetch, lifetime, signal, ledger, backgroundRuns, sandbox, mcp, mcpTools, projectRules, skills, materials, recordsStore, hub, sink } = resources
+  if (options.activeWorktreeRoot !== undefined && existsSync(options.activeWorktreeRoot)) {
+    try { sandbox.setActiveRoot?.(options.activeWorktreeRoot) } catch { /* 继承路径失效时保持 Primary */ }
+  }
   const executionId = options.executionId ?? crypto.randomUUID()
+  const localWorktreePort = createWorktreePort({
+    magicBase: magic.base,
+    store: recordsStore.worktrees,
+    now,
+  })
+
+  const runWorktreeOp = async (session: SessionId, request: WorktreeOperation): Promise<WorktreeOperationReply> => {
+    if (options.worktreeArbitrator !== undefined) return options.worktreeArbitrator(session, request)
+    try {
+      switch (request.action) {
+        case 'list':
+          return { ok: true, list: await localWorktreePort.list(request) }
+        case 'create':
+          return { ok: true, mutation: await localWorktreePort.create(request.input) }
+        case 'switch':
+          return { ok: true, mutation: await localWorktreePort.switchTo(request.input) }
+        case 'leave':
+          return { ok: true, mutation: await localWorktreePort.leave(request.input) }
+        case 'remove':
+          return { ok: true, mutation: await localWorktreePort.remove(request.input) }
+        case 'reconcile':
+          return { ok: true, reconcile: await localWorktreePort.reconcileSession(request) }
+      }
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  const bgRunningInside = (dir: string) => {
+    const prefix = dir.endsWith(sep) ? dir : dir + sep
+    return backgroundRuns?.running().filter(r => r.cwd !== undefined && (r.cwd === dir || r.cwd.startsWith(prefix))) ?? []
+  }
+
+  const stampOrEphemeral = <K extends import('@magic/contracts').EventKind>(
+    kind: K,
+    data: EventDataOf[K],
+  ): KernelEvent => chain !== undefined
+    ? chain.stamper.stamp(kind, data)
+    : ({ id: 0, session: '', turn: null, at: now(), kind, data } as KernelEvent)
 
   const readCurrentGitState = (): GitStateEventData => {
     const primaryRoot = workspace.defaultRoot()
@@ -314,6 +367,113 @@ export function assemble(options: AssembleOptions): Assembly {
       chain = previous
       return previous
     }
+    const worktreeHost: import('@magic/tools').WorktreeToolHost = {
+      currentSession: () => session,
+      async list() {
+        const primaryRoot = workspace.defaultRoot()
+        const activeRoot = sandbox.activeRoot?.() ?? primaryRoot
+        const reply = await runWorktreeOp(session, { action: 'list', session, primaryRoot, activeRoot })
+        if (!reply.ok || reply.list === undefined) throw new Error(reply.ok ? 'worktree.list 应答缺数据' : reply.reason)
+        return reply.list
+      },
+      async create(input) {
+        const primaryRoot = workspace.defaultRoot()
+        const reply = await runWorktreeOp(session, {
+          action: 'create',
+          input: { ...input, session, primaryRoot, workRoot: session },
+        })
+        if (!reply.ok || reply.mutation === undefined) return { ok: false, error: reply.ok ? '操作失败' : reply.reason }
+        if (reply.mutation.ok) {
+          const next = reply.mutation.activeRoot ?? primaryRoot
+          sandbox.setActiveRoot?.(next === primaryRoot ? null : next)
+          emitGitState(true)
+        }
+        return reply.mutation
+      },
+      async switchTo(input) {
+        const primaryRoot = workspace.defaultRoot()
+        const prevRoot = sandbox.activeRoot?.() ?? primaryRoot
+        const reply = await runWorktreeOp(session, {
+          action: 'switch',
+          input: { ...input, session, primaryRoot, workRoot: session },
+        })
+        if (!reply.ok || reply.mutation === undefined) return { ok: false, error: reply.ok ? '操作失败' : reply.reason }
+        if (reply.mutation.ok) {
+          const next = reply.mutation.activeRoot ?? primaryRoot
+          sandbox.setActiveRoot?.(next === primaryRoot ? null : next)
+          emitGitState(true)
+          if (prevRoot !== primaryRoot && next !== prevRoot && !reply.mutation.warning) {
+            const bgs = bgRunningInside(prevRoot)
+            if (bgs.length > 0) {
+              return {
+                ...reply.mutation,
+                warning: `提醒：旧工作树 ${prevRoot} 尚有后台命令运行中（${bgs.map(b => b.id).join('、')}），未强行终止`,
+              }
+            }
+          }
+        }
+        return reply.mutation
+      },
+      async leave() {
+        const primaryRoot = workspace.defaultRoot()
+        const prevRoot = sandbox.activeRoot?.() ?? primaryRoot
+        const reply = await runWorktreeOp(session, {
+          action: 'leave',
+          input: { session, primaryRoot, workRoot: session },
+        })
+        if (!reply.ok || reply.mutation === undefined) return { ok: false, error: reply.ok ? '操作失败' : reply.reason }
+        if (reply.mutation.ok) {
+          sandbox.setActiveRoot?.(null)
+          emitGitState(true)
+          if (prevRoot !== primaryRoot && !reply.mutation.warning) {
+            const bgs = bgRunningInside(prevRoot)
+            if (bgs.length > 0) {
+              return {
+                ...reply.mutation,
+                warning: `提醒：已退回主工作区，工作树 ${prevRoot} 尚有后台命令运行中（${bgs.map(b => b.id).join('、')}）`,
+              }
+            }
+          }
+        }
+        return reply.mutation
+      },
+      async remove(input) {
+        const primaryRoot = workspace.defaultRoot()
+        const activeRoot = sandbox.activeRoot?.() ?? primaryRoot
+        const target = input.target ?? activeRoot
+        if (target === primaryRoot) {
+          return { ok: false, error: '当前位于主工作区（Primary），请传入具体 worktree 别名或路径' }
+        }
+        if ((backgroundRuns?.running().length ?? 0) > 0) {
+          const listed = await runWorktreeOp(session, { action: 'list', session, primaryRoot, activeRoot })
+          if (listed.ok && listed.list !== undefined) {
+            const hit = listed.list.worktrees.find(w =>
+              !w.isMain && (w.id === target || w.alias === target || w.path === target || w.branch === target),
+            )
+            if (hit !== undefined) {
+              const bgs = bgRunningInside(hit.path)
+              if (bgs.length > 0) {
+                return {
+                  ok: false,
+                  error: `worktree「${hit.alias}」（${hit.path}）尚有运行中的后台命令（${bgs.map(b => `${b.id}: ${b.command}`).join('；')}），请先等待结束或使用 background_stop 停止后再移除`,
+                }
+              }
+            }
+          }
+        }
+        const reply = await runWorktreeOp(session, {
+          action: 'remove',
+          input: { ...input, target, session, primaryRoot, workRoot: session },
+        })
+        if (!reply.ok || reply.mutation === undefined) return { ok: false, error: reply.ok ? '操作失败' : reply.reason }
+        if (reply.mutation.ok) {
+          const next = reply.mutation.activeRoot ?? primaryRoot
+          sandbox.setActiveRoot?.(next === primaryRoot ? null : next)
+          emitGitState(true)
+        }
+        return reply.mutation
+      },
+    }
     const opened = createAgentSession({
       session, magic, context: options.context, prompt: options.prompt,
       webSource: options.webSource, modelGateway: options.modelGateway,
@@ -321,6 +481,7 @@ export function assemble(options: AssembleOptions): Assembly {
       loaded, recordsStore, workspace, sudoAuth: options.sudoAuth, sink, now,
       signal, network, executionId, backgroundRuns,
       sandbox, projectRules, skills, materials, mcpTools,
+      worktree: worktreeHost,
       goal: recordsStore.goal,
       workGraph: recordsStore.workGraph,
       setTitle: options.aiTitle === true
@@ -572,6 +733,87 @@ export function assemble(options: AssembleOptions): Assembly {
     onMcpList: () => listMcp(),
     onMcpReconnect: async (server) => { const note = await reconnectMcp(server); await listMcp(note) },
     onGitRefresh: () => emitGitState(true),
+    onWorktreeList: async (requestId) => {
+      const primaryRoot = workspace.defaultRoot()
+      const activeRoot = sandbox.activeRoot?.() ?? primaryRoot
+      const sid = chain?.session ?? ''
+      const reply = await runWorktreeOp(sid, { action: 'list', session: sid, primaryRoot, activeRoot })
+      if (!reply.ok || reply.list === undefined) {
+        sink.emit(stampOrEphemeral('worktree.catalog', {
+          ...(requestId === undefined ? {} : { requestId }),
+          primaryRoot,
+          activeRoot,
+          projectName: basename(primaryRoot) || primaryRoot,
+          multiRepo: false,
+          repos: [],
+          worktrees: [],
+          error: reply.ok ? '读取 worktree 清单失败' : reply.reason,
+        }))
+        return
+      }
+      sink.emit(stampOrEphemeral('worktree.catalog', {
+        ...(requestId === undefined ? {} : { requestId }),
+        primaryRoot: reply.list.primaryRoot,
+        activeRoot: reply.list.activeRoot,
+        projectName: basename(reply.list.primaryRoot) || reply.list.primaryRoot,
+        multiRepo: reply.list.multiRepo,
+        repos: reply.list.repos,
+        worktrees: reply.list.worktrees,
+      }))
+    },
+    onWorktreeLeave: async (targetSession) => {
+      const primaryRoot = workspace.defaultRoot()
+      const sid = targetSession ?? chain?.session ?? ''
+      if (sid === '') {
+        sandbox.setActiveRoot?.(null)
+        emitGitState(true)
+        sink.emit(stampOrEphemeral('worktree.catalog', {
+          primaryRoot,
+          activeRoot: primaryRoot,
+          projectName: basename(primaryRoot) || primaryRoot,
+          multiRepo: false,
+          repos: [],
+          worktrees: [],
+          note: `当前未在会话中，活跃目录位于主工作区：${primaryRoot}`,
+        }))
+        return
+      }
+      const prevRoot = sandbox.activeRoot?.() ?? primaryRoot
+      const reply = await runWorktreeOp(sid, {
+        action: 'leave',
+        input: { session: sid, primaryRoot, workRoot: sid },
+      })
+      if (!reply.ok || reply.mutation === undefined || !reply.mutation.ok) {
+        const err = !reply.ok ? reply.reason : (reply.mutation?.error ?? '离开 worktree 失败')
+        sink.emit(stampOrEphemeral('worktree.catalog', {
+          primaryRoot,
+          activeRoot: prevRoot,
+          projectName: basename(primaryRoot) || primaryRoot,
+          multiRepo: false,
+          repos: [],
+          worktrees: [],
+          error: err,
+        }))
+        return
+      }
+      sandbox.setActiveRoot?.(null)
+      emitGitState(true)
+      const bgs = prevRoot !== primaryRoot ? bgRunningInside(prevRoot) : []
+      const note = bgs.length > 0
+        ? `已退出 worktree 并回到主工作区：${primaryRoot}（提醒：旧树 ${prevRoot} 尚有后台命令 ${bgs.map(b => b.id).join('、')} 在运行）`
+        : reply.mutation.warning
+          ? `已退出 worktree 并回到主工作区：${primaryRoot}（${reply.mutation.warning}）`
+          : `已退出 worktree，当前活跃目录已回到主工作区：${primaryRoot}`
+      sink.emit(stampOrEphemeral('worktree.catalog', {
+        primaryRoot,
+        activeRoot: primaryRoot,
+        projectName: basename(primaryRoot) || primaryRoot,
+        multiRepo: false,
+        repos: [],
+        worktrees: [],
+        note,
+      }))
+    },
   })
 
   const { kernel, shell } = createInProcessTransportPair()
@@ -748,8 +990,31 @@ export function assemble(options: AssembleOptions): Assembly {
     },
     workspaceRoots: workspace.roots(),
     boot: async () => {
+      let fallbackNotice: string | undefined
+      if (startup !== undefined && options.activeWorktreeRoot === undefined) {
+        const primaryRoot = workspace.defaultRoot()
+        const rec = await runWorktreeOp(startup, { action: 'reconcile', session: startup, primaryRoot })
+        if (rec.ok && rec.reconcile !== undefined) {
+          const next = rec.reconcile.activeRoot
+          if (next !== primaryRoot) {
+            try { sandbox.setActiveRoot?.(next) } catch { sandbox.setActiveRoot?.(null) }
+          }
+          fallbackNotice = rec.reconcile.fallbackReason
+        }
+      }
       if (startup !== undefined) await actions.recover(actionPorts())
-      emitGitState(false)
+      emitGitState(fallbackNotice !== undefined)
+      if (fallbackNotice !== undefined && chain !== undefined) {
+        sink.emit(chain.stamper.stamp('worktree.catalog', {
+          primaryRoot: workspace.defaultRoot(),
+          activeRoot: sandbox.activeRoot?.() ?? workspace.defaultRoot(),
+          projectName: basename(workspace.defaultRoot()) || workspace.defaultRoot(),
+          multiRepo: false,
+          repos: [],
+          worktrees: [],
+          note: fallbackNotice,
+        }))
+      }
     },
     close: () => {
       modelDomain.suspend()

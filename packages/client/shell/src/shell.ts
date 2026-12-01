@@ -9,6 +9,7 @@ import { createSessionPicker } from './boards/records/session-picker.ts'
 import { sanitizeForDisplay, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/contracts'
 import { dirname } from 'node:path'
 import { composerLayout } from './components/composer.ts'
+import { formatWorktreeCatalog, WORKTREE_TITLE } from './shell-worktree.ts'
 
 import type {
   AgentId,
@@ -71,6 +72,7 @@ import {
   MAX_CANDIDATES,
   activeWordOf,
   appendEcho,
+  appendOutput,
   appendPageNote,
   appendReceipt,
   closePicker,
@@ -1303,6 +1305,22 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       if (event.data.saved !== undefined && event.data.note !== undefined) {
         commit(appendReceipt(view, event.data.note))
       }
+    }
+
+    if (event.kind === 'worktree.catalog') {
+      if (event.data.error !== undefined) {
+        commit(appendReceipt(view, event.data.error))
+        return
+      }
+      if (event.data.repos.length === 0 && event.data.note !== undefined && event.data.requestId === undefined) {
+        commit(appendReceipt(view, event.data.note))
+        return
+      }
+      const lines = [
+        ...formatWorktreeCatalog(event.data),
+        ...(event.data.note === undefined ? [] : [event.data.note]),
+      ]
+      commit(appendOutput(view, WORKTREE_TITLE, lines))
     }
   }
 

@@ -93,10 +93,18 @@ export { validateSudoPassword } from './sudo.ts'
 export type { SudoValidation } from './sudo.ts'
 export { createWorkingNotes, noteDirectory, normalizeNotePath } from './notes.ts'
 export {
+  checkWorktreeDirty,
+  createWorktreePort,
   deriveDefaultAlias,
+  discoverWorkspaceRepos,
+  gitCreateWorktree,
+  gitRemoveWorktree,
+  inspectRepo,
+  listInitializedSubmodules,
   managedWorktreePath,
   projectIdOf,
   readGitContext,
   resolveUniqueAlias,
   sanitizeWorktreeAlias,
 } from './worktree/index.ts'
+export type { DirtyCheckResult, DiskWorktreeEntry, InspectedRepo, WorktreePortDeps } from './worktree/index.ts'

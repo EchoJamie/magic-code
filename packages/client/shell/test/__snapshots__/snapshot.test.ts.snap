@@ -119,6 +119,7 @@ exports[`场景 11 · \`/help\`（纯输出型） 输出进记录区（dim 块�
   /rename   修改当前会话名称
   /exit     停止当前工作并退出界面
   /status   查看会话、工作区、模型组合与用量
+  /wt       查看当前项目工作区与 worktree 列表
   /config   调整终端、模型与工具设置
   /model    切换模型档位（Cantrip / Spell / Arcane）
   /effort   设置思考等级（默认 / off / 档位 / token 预算）
@@ -128,6 +129,7 @@ exports[`场景 11 · \`/help\`（纯输出型） 输出进记录区（dim 块�
   /help     显示帮助
 参数用法：
   /rename <名称> · /skills [关键词] · /compact [本次重点]
+  /wt · /wt leave             查看或退出当前 worktree
   /model connect              接入模型连接
   /model manage               管理连接与档位
   /model refresh [连接]       刷新模型列表

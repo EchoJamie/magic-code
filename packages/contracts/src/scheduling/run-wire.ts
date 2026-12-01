@@ -282,6 +282,8 @@ export type ExecutorToManager =
    * 这条兜住受理之后才发生的状态变化。
    */
   | { readonly t: 'input.rejected'; readonly session: SessionId; readonly ref: string; readonly reason: string; readonly kind: 'closing' | 'archived' }
+  /** Worktree 事务写/对账仲裁请求（由 Manager 唯一写者执行）。 */
+  | { readonly t: 'worktree.request'; readonly requestId: string; readonly request: import('../worktree/ports.ts').WorktreeOperation }
 
 /** 管理者 → 执行者。 */
 export type ManagerToExecutor =
@@ -295,6 +297,7 @@ export type ManagerToExecutor =
   | { readonly t: 'settings.sync'; readonly request: string }
   | { readonly t: 'settings.reconnect'; readonly request: string; readonly server: string }
   | { readonly t: 'collaboration.reply'; readonly requestId: string; readonly reply: CollaborationReply }
+  | { readonly t: 'worktree.reply'; readonly requestId: string; readonly reply: import('../worktree/ports.ts').WorktreeOperationReply }
   | { readonly t: 'collaboration.wake' }
   | { readonly t: 'collaboration.configure'; readonly requestId: string; readonly model: AgentModelConfig }
   /**

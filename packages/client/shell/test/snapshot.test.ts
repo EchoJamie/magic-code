@@ -1018,8 +1018,8 @@ describe('slash 候选（D12 · 纯函数级）', () => {
     ])
     // U52——打到一半就认出来（`/ex` 只可能是 `/exit`：别的名里一个 `x` 都没有）
     expect(matchCommands('/ex').map((row) => row.name)).toEqual(['/exit'])
-    // 内置命令含 /memory 与 /compact 与 /goal，共十七条（U-2026-11-22：/effort 进表；2026-11-29：/goal 进表）。
-    expect(matchCommands('/').map((row) => row.name)).toHaveLength(17)
+    // 内置命令含 /memory 与 /compact 与 /goal 与 /wt，共十八条（U-2026-11-22：/effort 进表；2026-11-29：/goal 进表；worktree：/wt 进表）。
+    expect(matchCommands('/').map((row) => row.name)).toHaveLength(18)
     expect(matchCommands('看下目录')).toEqual([]) // 不是 slash——不出候选
   })
 

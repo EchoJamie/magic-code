@@ -1910,6 +1910,10 @@ export type CommandRoutes = {
   onGoal?(command: import('./conversation/control.ts').GoalCommand): void
   /** 按需现读当前 Git 上下文（不设后台监听/轮询），读数走瞬时事件 `git.state`。 */
   onGitRefresh?(): void | Promise<void>
+  /** 查询当前项目工作树清单（`/wt`），答复走瞬时事件 `worktree.catalog`。 */
+  onWorktreeList?(requestId?: string): void | Promise<void>
+  /** 人工逃生切回 Primary Workspace（`/wt leave`），答复走瞬时事件 `worktree.catalog`。 */
+  onWorktreeLeave?(session?: SessionId): void | Promise<void>
   /**
    * 模型条目表 → **装配**（它握着注册表——技术方案 · 装配视图 4）。
    *

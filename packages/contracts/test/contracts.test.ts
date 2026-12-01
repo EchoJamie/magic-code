@@ -656,6 +656,7 @@ describe('事件契约', () => {
       'web.state',
       // Git / Worktree 状态同列——磁盘与仓库此刻快照（按需现读），不进持久事件账。
       'git.state',
+      'worktree.catalog',
     ])
   })
 

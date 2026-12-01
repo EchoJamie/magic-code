@@ -108,6 +108,9 @@ export function commandSubjectOf(command: Command): string {
       return `goal 目标设定：${command.type}`
     case 'git.refresh':
       return '刷新 Git 状态'
+    case 'worktree.list':
+    case 'worktree.leave':
+      return `工作树命令：${command.type}`
     case 'plan.read':
       // 当前计划读侧（2026-11-24）——答复走 `plan.changed`
       return `读计划：${command.session ?? '（当下这条）'}`

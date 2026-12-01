@@ -2,12 +2,16 @@ import { CONSULTATION_TOOL_NAMES, type AgentIdentity, type WorkNode } from '@mag
 
 export type AgentProfileKind = 'main' | 'dag-worker' | 'delegate' | 'consultation'
 
-/** 子 Agent（dag-worker / delegate）共同禁止注册与调用的工具（造/控权与后台归主会话唯一）。 */
+/** 子 Agent（dag-worker / delegate）共同禁止注册与调用的工具（造/控权、工作树切换与后台归主会话唯一）。 */
 export const WORKER_FORBIDDEN_TOOLS = [
   'background_stop',
   'background_wait',
   'create_agent',
   'stop_agent',
+  'worktree_create',
+  'worktree_switch',
+  'worktree_leave',
+  'worktree_remove',
 ] as const
 
 /** DAG worker 禁止注册与调用的工具（D8：background 类工具不注册，造/控权归图与协调者）。 */
@@ -16,13 +20,14 @@ export const DAG_WORKER_FORBIDDEN_TOOLS = WORKER_FORBIDDEN_TOOLS
 /** 通用委派成员（delegate）额外禁止工作图工具（无工作图结构，不可查看或编辑图）。 */
 export const DELEGATE_FORBIDDEN_TOOLS = [...WORKER_FORBIDDEN_TOOLS, 'work_graph'] as const
 
-/** DAG worker 保底核心工具（节点白名单配置时仍可用，确保能读材、记笔记、通信与交付）。 */
+/** DAG worker 保底核心工具（节点白名单配置时仍可用，确保能读材、记笔记、查工作树、通信与交付）。 */
 export const DAG_WORKER_CORE_TOOLS = [
   'agent_list',
   'send_message',
   'deliver_work',
   'respond_task',
   'work_graph',
+  'worktree_list',
   'plan_read',
   'plan_update',
   'history_read',

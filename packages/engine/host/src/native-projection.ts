@@ -3,6 +3,7 @@ import { CONTROL_DIRECTORY_LIMIT, CONTROL_PREVIEW_TEXT_BYTES } from '@magic/cont
 import { readSessionCatalog } from '@magic/conversation'
 import type { RecordsStore } from '@magic/data'
 import { readGitContext } from '@magic/resources'
+import { existsSync } from 'node:fs'
 import { clipTextBytes } from './wire-view.ts'
 
 export type ProjectionOptions = {
@@ -47,7 +48,13 @@ export async function projectWorks(
     const notice = notices.get(session.id)
     const workspace = session.workspace ?? run?.workspace ?? []
     const provided = options?.git?.(session.id, workspace)
-    const git = provided !== undefined ? (provided ?? undefined) : (workspace[0] === undefined ? undefined : toNativeGit(workspace[0]))
+    let fallbackDir = workspace[0]
+    if (provided === undefined) {
+      const wtId = store.worktrees.getSessionActiveWorktree(session.id)
+      const wt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
+      if (wt !== undefined && wt.state === 'active' && existsSync(wt.path)) fallbackDir = wt.path
+    }
+    const git = provided !== undefined ? (provided ?? undefined) : (fallbackDir === undefined ? undefined : toNativeGit(fallbackDir))
     return {
       session: session.id,
       background: run?.backgroundUnknown ? undefined : run?.background ?? 0,

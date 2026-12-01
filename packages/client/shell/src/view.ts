@@ -377,6 +377,7 @@ export const COMMANDS: readonly CommandSpec[] = [
 
   { name: '/exit', summary: '停止当前工作并退出界面' },
   { name: '/status', summary: '查看会话、工作区、模型组合与用量' },
+  { name: '/wt', summary: '查看当前项目工作区与 worktree 列表', argHint: '[leave]' },
 
   { name: '/config', summary: '调整终端、模型与工具设置' },
   { name: '/model', summary: '切换模型档位（Cantrip / Spell / Arcane）' },
@@ -1111,6 +1112,8 @@ export function reduce(
       return { ...view, web: event.data }
     case 'git.state':
       return { ...view, gitState: event.data }
+    case 'worktree.catalog':
+      return view
     case 'goal.changed': {
       // 目标设定／解除（外壳顶栏据此显隐）；end 判决顺带落一行回执（done / needs-you 的可见性）。
       const goalView = { ...view, goal: event.data.goal }

@@ -41,6 +41,8 @@ import {
   defineSkillTool,
   defineWebFetchTool,
   defineWebSearchTool,
+  defineWorktreeTools,
+  type WorktreeToolHost,
 } from '@magic/tools'
 import type { WebServiceRef } from '@magic/tools'
 import { accessSync, constants } from 'node:fs'
@@ -104,6 +106,8 @@ export function createAgentSession(input: {
   sandbox: Sandbox
   projectRules: ProjectRules
   skills: Skills
+  /** 工作树工具宿主机桥接（按会话接入；咨询身份不注册）。 */
+  worktree?: WorktreeToolHost | undefined
   /** AI 标题写面（可选）——生产入口接 `recordsStore.setSessionTitle`；不接＝不做（既有用例不受影响）。 */
   setTitle: ((session: SessionId, title: string, at: Timestamp) => void) | undefined
   /** /goal 持久面（可选）——生产入口接 `recordsStore.goal`；不接＝这条会话不做 /goal。 */
@@ -271,7 +275,7 @@ export function createAgentSession(input: {
         try {
           const node = recordsStore.workGraph.nodeByDelegation(String(request.delegation))
           if (node !== undefined) {
-            const rootCwd = workspace.roots()[0]
+            const rootCwd = sandbox.activeRoot?.() ?? workspace.roots()[0]
             const verification = await verifyDelivery({
               gateway: fixed, node, pack: request,
               evidenceExists: ref => entryExists(ref),
@@ -331,6 +335,7 @@ export function createAgentSession(input: {
   const toolVisible = (name: string) => noteToolNames.includes(name) || businessToolVisible(name)
   const businessAllowed = (call: import('@magic/contracts').ToolCall) => ownNoteCall(call) || businessToolVisible(call.name)
   const skillTool = defineSkillTool(skills)
+  const worktreeTools = input.worktree === undefined ? [] : defineWorktreeTools(input.worktree)
   const refLabelOf = (git: GitContext): string =>
     git.branch ?? (git.shortSha === undefined ? 'detached' : `@${git.shortSha}`)
 
@@ -377,7 +382,7 @@ export function createAgentSession(input: {
       const visibleKnowledge = hasKnowledge() ? knowledgeTools : []
       return consulting ? [sourceTool, ...visibleKnowledge, ...planTools, webFetchTool]
         // 咨询只保留 Fetch——新增 Search 不自动扩大咨询的授权面；DAG worker 不注册 background 工具（D8）
-        : [skillTool, sourceTool, ...visibleKnowledge, ...planTools, webFetchTool, webSearchTool, ...mcpTools(), ...agentTools, ...(initialProfile.enableBackground ? defineBackgroundTools() : [])]
+        : [skillTool, sourceTool, ...visibleKnowledge, ...planTools, webFetchTool, webSearchTool, ...worktreeTools, ...mcpTools(), ...agentTools, ...(initialProfile.enableBackground ? defineBackgroundTools() : [])]
     },
 
     trashAvailable: commandOnPath('trash', network.env),

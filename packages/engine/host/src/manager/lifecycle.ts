@@ -16,6 +16,8 @@ import {
   tailOf,
 } from '@magic/host'
 import type { CollaborationNativeGroup, RunRecord } from '@magic/host'
+import { createWorktreePort } from '@magic/resources'
+import { existsSync } from 'node:fs'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import { installStopping } from './lifecycle-stopping.ts'
 import type { ManagerContext } from './context.ts'
@@ -25,6 +27,33 @@ export function installLifecycle(ctx: ManagerContext): void {
   const { options, now, store, executors, lastRuns, connections, sessions, control, collaboration, diagnosticLog, identity, stopReports, stopGenerations, stopContent, collaborationStopVersions, questionRequests, collaborationInputs } = ctx
   const { clients } = connections
   const { workRoot, isArchived } = sessions
+
+  const activeCollaboratorsOf = (rootSession: string): readonly string[] => {
+    const group = captureCollaborationNative(store.collaboration, [rootSession]).groups[0] as CollaborationNativeGroup | undefined
+    if (group === undefined) return []
+    const collab = group.collaboration
+    return group.members
+      .filter(m => {
+        if (m.agentId === collab.coordinatorId) return false
+        const live = ctx.liveOf(m.sessionId)
+        if (live !== undefined && live.run.ended === undefined) return true
+        if (m.reachability === 'historical') return false
+        return group.delegations.some(d =>
+          d.assigneeId === m.agentId
+          && (!['received', 'rejected', 'cancelled'].includes(d.state)
+            || (d.deliveryMessageId !== undefined && d.receivedAt === undefined)),
+        )
+      })
+      .map(m => m.name)
+  }
+
+  const worktreePort = createWorktreePort({
+    magicBase: options.magic.base,
+    store: store.worktrees,
+    now,
+    activeCollaboratorCheck: activeCollaboratorsOf,
+  })
+  ctx.worktree = worktreePort
 
   const stopGeneration = (run: RunRecord): number => {
     let gen = stopGenerations.get(run)
@@ -83,9 +112,16 @@ export function installLifecycle(ctx: ManagerContext): void {
     if (existing === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) throw new Error('该成员上一代资源仍待核实')
     if (ctx.stopped) throw new Error('管理者正在退出')
     if (isArchived(agent.sessionId)) throw new Error(ARCHIVED_NOTE)
+    const rootSession = workRoot(agent.sessionId)
+    const wtId = store.worktrees.getSessionActiveWorktree(rootSession)
+    const activeWt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
+    const activeWorktreeRoot = activeWt !== undefined && activeWt.state === 'active' && existsSync(activeWt.path)
+      ? activeWt.path
+      : undefined
     const executor = existing ?? ctx.spawn({
       session: agent.sessionId, explicit: true,
-      cwd: agent.workspace[0] ?? ''
+      cwd: agent.workspace[0] ?? '',
+      ...(activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot }),
     })
     if (executor === undefined) throw new Error('无法启动成员执行者')
     for (const conn of clients.values()) if (conn.selectedSession === agent.sessionId && conn.target !== executor) connections.bind(conn, executor)
@@ -258,6 +294,57 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'question.cancel':
         ctx.cancelQuestion(message.requestId, executor)
         return
+      case 'worktree.request': {
+        const session = executor.run.session
+        if (session === null) {
+          send(executor, { t: 'worktree.reply', requestId: message.requestId, reply: { ok: false, reason: '执行身份尚未绑定' } })
+          return
+        }
+        const root = workRoot(session)
+        void (async (): Promise<import('@magic/contracts').WorktreeOperationReply> => {
+          const req = message.request
+          switch (req.action) {
+            case 'list':
+              return { ok: true, list: await worktreePort.list(req) }
+            case 'create':
+              return { ok: true, mutation: await worktreePort.create({ ...req.input, workRoot: root }) }
+            case 'switch':
+              return { ok: true, mutation: await worktreePort.switchTo({ ...req.input, workRoot: root }) }
+            case 'leave':
+              return { ok: true, mutation: await worktreePort.leave({ ...req.input, workRoot: root }) }
+            case 'remove':
+              return { ok: true, mutation: await worktreePort.remove({ ...req.input, workRoot: root }) }
+            case 'reconcile':
+              return { ok: true, reconcile: await worktreePort.reconcileSession(req) }
+          }
+        })().then(
+          reply => {
+            if (reply.ok && (reply.mutation?.ok || reply.reconcile !== undefined)) {
+              const git = reply.mutation?.git ?? reply.reconcile?.git
+              const activePath = reply.mutation?.activeRoot ?? reply.reconcile?.activeRoot
+              if (git !== undefined) {
+                executor.run.git = git === null ? null : {
+                  branch: git.branch,
+                  ...(git.shortSha === undefined ? {} : { shortSha: git.shortSha }),
+                  repoName: git.repoName,
+                  isWorktree: git.isWorktree,
+                  path: activePath ?? git.root,
+                }
+              }
+              ctx.pushRuns()
+            }
+            send(executor, { t: 'worktree.reply', requestId: message.requestId, reply })
+          },
+          error => {
+            send(executor, {
+              t: 'worktree.reply',
+              requestId: message.requestId,
+              reply: { ok: false, reason: error instanceof Error ? error.message : String(error) },
+            })
+          },
+        )
+        return
+      }
       default:
         return
     }

@@ -3,6 +3,7 @@ import { STORED_RUNS_LIMIT } from '@magic/host'
 import { readSessionCatalog } from '@magic/conversation'
 import { loadConfig } from '@magic/state'
 import { readGitContext } from '@magic/resources'
+import { existsSync } from 'node:fs'
 import { CONTROL_PREVIEW_TEXT_BYTES } from '@magic/contracts'
 import { clipTextBytes } from '../wire-view.ts'
 import type { StoredRun } from '@magic/host'
@@ -168,7 +169,10 @@ export function installProjection(ctx: ManagerContext): void {
     const liveBySession = new Map([...executors].flatMap(ex => ex.run.session === null ? [] : [[ex.run.session, ex] as const]))
     const resolveGit = (session: string, workspace: readonly string[]): NativeGitContext | null | undefined => {
       const live = liveBySession.get(session)
-      const dir = live?.run.git?.path ?? workspace[0]
+      const wtId = store.worktrees.getSessionActiveWorktree(session)
+      const wt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
+      const wtDir = wt !== undefined && wt.state === 'active' && existsSync(wt.path) ? wt.path : undefined
+      const dir = live?.run.git?.path ?? wtDir ?? workspace[0]
       if (dir === undefined) return null
       const read = readGitContext(dir)
       const mapped: NativeGitContext | null = read === null ? null : {

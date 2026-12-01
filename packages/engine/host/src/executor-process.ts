@@ -23,6 +23,7 @@ export type ExecutorProcessArgs = {
   readonly cwd: string
   readonly session: string | null
   readonly switch?: ModelSwitchRequest | undefined
+  readonly activeWorktreeRoot?: string | undefined
 }
 
 function parseArgs(argv: readonly string[]): ExecutorProcessArgs {
@@ -34,6 +35,7 @@ function parseArgs(argv: readonly string[]): ExecutorProcessArgs {
   }
   const session = argv.includes('--session') ? value('--session') : null
   const switchAt = argv.indexOf('--switch')
+  const wtAt = argv.indexOf('--active-worktree')
   return {
     executionId: value('--execution-id'),
     socket: value('--socket'),
@@ -42,6 +44,7 @@ function parseArgs(argv: readonly string[]): ExecutorProcessArgs {
     cwd: value('--cwd'),
     session,
     ...(switchAt < 0 ? {} : { switch: JSON.parse(argv[switchAt + 1]!) as ModelSwitchRequest }),
+    ...(wtAt < 0 ? {} : { activeWorktreeRoot: argv[wtAt + 1]! }),
   }
 }
 
@@ -109,6 +112,7 @@ async function runExecutorProcessInner(argv: readonly string[]): Promise<number>
     cwd: args.cwd,
     magic,
     ...(args.switch === undefined ? {} : { switch: args.switch }),
+    ...(args.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: args.activeWorktreeRoot }),
   })
   store.close()
   if (outcome.kind !== 'ok') console.error(`[executor-child] 收场异常：${'reason' in outcome ? outcome.reason : ''}`);

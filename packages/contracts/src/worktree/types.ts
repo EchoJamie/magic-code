@@ -152,3 +152,16 @@ export type WorktreeRemoveInput = {
   readonly force?: boolean
   readonly forceExternal?: boolean
 }
+
+/** 瞬时事件 `worktree.catalog` 的载荷（`/wt` 与 `/wt leave` 答复）。 */
+export type WorktreeCatalogEventData = {
+  readonly requestId?: string
+  readonly primaryRoot: string
+  readonly activeRoot: string
+  readonly projectName: string
+  readonly multiRepo: boolean
+  readonly repos: readonly WorktreeCandidateRepo[]
+  readonly worktrees: readonly WorktreeView[]
+  readonly note?: string
+  readonly error?: string
+}
