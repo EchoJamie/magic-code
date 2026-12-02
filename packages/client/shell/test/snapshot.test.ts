@@ -257,9 +257,9 @@ describe('场景 1 · 启动（空态）', () => {
     //    它的前半截）——那句 2026-09-20 由用户定删（没有动作价值，原型早已删掉，见 `app.ts`
     //    的注）。这一条的主句是**空手打开报「新会话」**（状态行那三格），一个字没动；
     //    开机那一屏其余长什么样由下面那份快照看住（它也随这句的删除换了一份）。
-    expect(frame).toContain('新会话')
-    expect(frame).toContain('○ 空闲')
-    expect(frame).toContain('/ 命令 · ctrl+c 退出')
+    expect(frame).toContain('New session')
+    expect(frame).toContain('● Ready')
+    expect(frame).toContain('/ cmd')
     expect(frame).toMatchSnapshot()
   })
 })
@@ -270,14 +270,14 @@ describe('场景 2 · 空闲（有历史）', () => {
     historyShown(app)
 
     const frame = app.screen()
-    expect(frame).toContain('› 看看这个工作区里有什么')
+    expect(frame).toContain('❯ 看看这个工作区里有什么')
     // ⚠️ **U112 换锚**：助手正文的 `⏺ ` 标记整个退场（正文**顶格**，见 `log.ts` 的 `wrapAssistant`）。
     //    判据本身没变——**这条正文在屏幕上**，只是不再靠一个标记认它。
     expect(frame).toContain('我先列一下。')
     // ⚠️ **U112 换锚**：工具行改成 `▸ <状态位> 名(关键参数)`（原锚＝行首那枚 `●`；
     //    2026-10-01 改定状态位紧挨身份记号）。
     //    判据本身没变：**这一条工具行在屏幕上，且带着它的身份**。
-    expect(frame).toContain('▸ ✓ ls(.)')
+    expect(frame).toContain('● ls(.)')
     expect(frame).toContain('ls')
     expect(frame).toContain('3.1k')
     expect(frame).toContain('记录查询优化')
@@ -322,13 +322,12 @@ describe('场景 3 · 工作中（流式）', () => {
 
     const frame = app.screen()
     // 那一条工具行在屏上（头一行＝身份），**且状态那一位在**（进行中＝`●`，弱色、呼吸）
-    expect(frame).toContain('▸ ● read(src/utils/date.ts)')
-    // 那一位的**位置**：紧挨身份记号之后（`▸ ` 之后第一格）——2026-10-01 起不再挂行尾
-    expect(frame.split('\n').some((line) => line.trimStart().startsWith('▸ ● '))).toBe(true)
+    expect(frame).toContain('● read(src/utils/date.ts)')
+    expect(frame.split('\n').some((line) => line.trimStart().startsWith('● read('))).toBe(true)
     // **没有钟 ⇒ 一条秒数读数都不许有**（这一条走的是 `renderToString`，没有 ticker 那条路）
     expect(frame.split('\n').some((line) => /^\s*\d+(?:\.\d+)?(?:ms|s)$/u.test(line))).toBe(false)
-    expect(frame).toContain('● 工作中')
-    expect(frame).toContain('ctrl+c 停或离开')
+    expect(frame).toContain('● Working')
+    expect(frame).toContain('Esc stop')
     expect(frame).toMatchSnapshot()
   })
 })
@@ -353,8 +352,8 @@ describe('场景 9 · `/resume`（交互配置型）', () => {
     const frame = app.screen()
     expect(frame).toContain('记录查询优化')
     expect(frame).toContain('正在用')
-    expect(frame).toContain('↑↓ 选')
-    expect(frame).toContain('› /resume') // 命令本身不进记录区
+    expect(frame).toContain('↑↓ select')
+    expect(frame).toContain('❯ /resume') // 命令本身不进记录区
     // **U26 起多一行分组头**：目录按工作区分组（本夹具的会话**没有归属**——列加上之前
     // 落账的那种——故头如实说「未记录」）。分组那一族的判据在 `session-workspace.test.ts`。
     expect(frame).toContain('（工作区未记录）')
@@ -456,8 +455,8 @@ describe('场景 12 · 切换 / 恢复后——重建，且是收拢的', () => 
     expect(frame).toContain('看看这个工作区里有什么')
     // ⚠️ **U112 换锚**：工具标记原在**行首**（第 21 轮起＝`●`），现在行首是**身份** `▸ 名(参数)`、
     //    状态位紧挨它右边（见 `log.ts` 的 `toolHead`）。判据本身没变：这条工具行在屏上。
-    expect(frame).toContain('▸ ✓ ls(.)')
-    expect(frame).toContain('14 项')
+    expect(frame).toContain('● ls(.)')
+    expect(frame).toContain('14 items')
     expect(frame).not.toContain('使用帮助') // 屏上痕迹不回
     expect(frame).toMatchSnapshot()
   })
@@ -473,9 +472,9 @@ describe('场景 13 · 退避重试', () => {
     ])
 
     const frame = app.screen()
-    expect(frame).toContain('● 正在重试 2/3')
+    expect(frame).toContain('● Retrying 2/3')
     expect(frame).toContain('1.6s')
-    expect(frame).toContain('不用管')
+    expect(frame).toContain('retry pending')
     expect(frame).toMatchSnapshot()
   })
 })
@@ -533,17 +532,13 @@ describe('规格细节（渲染层）', () => {
     const frame = app.screen()
 
     // 更早的两组（都在末尾五组**之外**，且都 ≥2 次）并成一行摘要
-    expect(frame).toContain('3 次工具调用（ls · read · grep）')
-    expect(frame).toContain('2 次工具调用（write · edit）')
-    // **单次调用不收**（D18①）——`● 1 次工具调用（ls）` 那种行不该出现
-    expect(frame).not.toContain('1 次工具调用')
+    expect(frame).toContain('3 tool calls  (ls, read, grep)')
+    expect(frame).toContain('2 tool calls  (write, edit)')
+    // **单次调用不收**（D18①）——`● 1 tool calls` 那种行不该出现
+    expect(frame).not.toContain('1 tool calls')
     // 末尾五组逐条展开（含最后那组单发的 `cat`）
-    // ⚠️ **U112 换锚**：原锚 `● ls {}` 钉的是「行首标记 ＋ **原样 JSON** 的参数」；
-    //    新形是 `▸ ✓ 名(关键参数)`（状态位紧挨身份记号，2026-10-01 改定）——这几件工具的
-    //    `args` 是空对象，没有关键参数可挑 ⇒ 参数那半截不画（`argTextOf`）。
-    //    判据本身没变：**这两条工具行各自在屏上**。
-    expect(frame).toContain('▸ ✓ ls')
-    expect(frame).toContain('▸ ✓ cat')
+    expect(frame).toContain('● ls')
+    expect(frame).toContain('● cat')
     expect(frame).toMatchSnapshot()
   })
 
@@ -619,9 +614,9 @@ describe('场景 11 · slash 自动补全', () => {
     const frame = app.screen()
     expect(frame).toContain('/skills')
     expect(frame).toContain('/status')
-    expect(frame).toContain('↑↓ 选 · Tab 补全 · esc 收起')
-    // 候选在输入行**上方**——输入行是**最后**那条 `› …`（候选行也以 `› ` 起头并且含 `/s`）
-    expect(frame.indexOf('/skills')).toBeLessThan(frame.lastIndexOf('› /s'))
+    expect(frame).toContain('↑↓ select  Tab complete  Enter run  Esc close')
+    // 候选在输入行**下方**（T2 规格）——输入行位于候选列表之前
+    expect(frame.indexOf('/skills')).toBeGreaterThan(frame.lastIndexOf('❯ /s'))
     expect(frame).toMatchSnapshot()
   })
 
@@ -870,11 +865,8 @@ describe('D18 / D19 / D20（缺陷轮 VI）', () => {
     ])
 
     const frame = app.screen()
-    expect(frame).not.toContain('次工具调用') // 两组都是单次 ⇒ **一组都不收**
-    // ⚠️ **U112 换锚**：原锚 `● grep`（行首标记 ＋ 名字，后面还跟着原样 JSON）。
-    //    新形 `▸ ✓ 名(关键参数)`——这两件工具给的键（`q`）不在 `grep` 的关键参数表里
-    //    ⇒ 参数那半截不画（`argTextOf`）。判据本身没变：**这一条工具行没被收进摘要**。
-    expect(frame).toContain('▸ ✓ grep')
+    expect(frame).not.toContain('tool calls') // 两组都是单次 ⇒ **一组都不收**
+    expect(frame).toContain('● grep')
   })
 
   // ⚠️ **U112 换锚**：助手正文基线由 2 列改成 **0 列**（`⏺ ` 标记退场，正文**顶格**）。

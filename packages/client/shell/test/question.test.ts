@@ -90,9 +90,9 @@ describe('A14 · 统一 question 交互组件', () => {
 
     rig.shell.key({ kind: 'char', char: 'a' })
     rig.shell.key({ kind: 'char', char: 'b' })
-    const screen = plain(renderToString(h(AppView, { view: rig.latest(), columns: 100, rows: 30 })))
-    expect(screen).toContain('sudo 认证 · sudo ls /root')
-    expect(screen).toContain('密码 ••')
+    const screen = plain(renderToString(h(AppView, { view: rig.latest(), columns: 100, rows: 30 }), { columns: 100 }))
+    expect(screen).toContain('sudo auth sudo ls /root')
+    expect(screen).toContain('Password ••')
     expect(screen).not.toContain('ab')
 
     rig.shell.key({ kind: 'escape' })

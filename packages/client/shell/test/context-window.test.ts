@@ -81,7 +81,7 @@ describe('换过模型之后的分母', () => {
     expect(after.statusLine).not.toContain('1000k')
     // 回执照旧（「刚发生的事」进记录区）
     // ⚠️ **回执不带记号了**（2026-10-01 用户裁定：`·` 只做分隔符）——靠缩进一级 ＋ 弱色
-    expect(after.has('已选择 Cantrip')).toBe(true)
+    expect(after.has('Switched model tier to Cantrip')).toBe(true)
 
     land.shell.dispose()
   })
@@ -128,7 +128,8 @@ describe('换过模型之后的分母', () => {
 
     const after = await land.screen()
     expect(after.statusLine).toContain('3.1k/1000k')
-    expect(after.has('换模型未成：未知供应商「ghost」')).toBe(true)
+    expect(after.has('未知供应商「ghost」')).toBe(true)
+    expect(land.shell.getView().toast?.tone).toBe('danger')
     expect(land.shell.getView().status.model).toBe('Cantrip')
 
     land.shell.dispose()
@@ -167,7 +168,7 @@ describe('开机空态（新会话从 0 起）', () => {
 
     const frame = await land.screen()
 
-    expect(frame.statusLine).toContain('○ 空闲')
+    expect(frame.statusLine).toContain('● Ready')
     // 分子是真读数（0），分母是开机那一格——`0/…` 不是编的（旧口径「④ 整格不出现」随之作废）
     expect(frame.statusLine).toContain('0/1000k')
     // ③ **没递 `modelChoice` 就不凭空报**（那是「配置」，得由装配转手进来，见下一条）

@@ -90,7 +90,7 @@ describe('整轮时间投影', () => {
     for (const size of [{ columns: 200, rows: 40 }, { columns: 100, rows: 40 }, { columns: 80, rows: 10 }]) {
       stage.type('/')
       const frame = await stage.screen(size)
-      expect(frame.screen.lines.filter(line => line.includes('thinking...'))).toHaveLength(1)
+      expect(frame.screen.lines.filter(line => line.includes('Thinking…'))).toHaveLength(1)
       expect(frame.screen.lines.filter(line => /^─+$/.test(line))).toHaveLength(2)
       expect(frame.screen.lines.filter(line => line.trim() !== '').length).toBeGreaterThan(4)
       stage.press({ kind: 'ctrl+c' })

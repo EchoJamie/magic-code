@@ -20,7 +20,6 @@
 
 import { describe, expect, test } from 'bun:test'
 import type { PlanNote, PlanStep } from '@magic/contracts'
-import { PLAN_INDENT } from '../src/boards/conversation/plan.ts'
 import { createStage } from './screen.ts'
 import type { Frame } from './screen.ts'
 import { event } from './events.ts'
@@ -59,29 +58,30 @@ function feedPlan(stage: ReturnType<typeof createStage>, plan: PlanNote | null, 
 
 // ══ 一 · 形：目标顶格、步骤退一级 ═════════════════════════════════════
 
-describe('目标顶格 ＋ 步骤退一级', () => {
-  test('目标在**第 0 列**、步骤在它下面**退一级**——一眼看得出谁是谁的名目', async () => {
+describe('目标与步骤缩进排版', () => {
+  test('PlanBar 头行显示 Plan 与目标，步骤在下方再缩进一级', async () => {
     const stage = createStage()
     feedPlan(stage, withGoal('修好登录失败提示', step('读登录逻辑', 'completed'), step('改提示', 'in_progress')))
 
     const frame = await stage.screen({ columns: 200, rows: 40 })
 
-    // 目标：**顶格**（第 0 列就是它的第一个字），不带方块
     const goal = dockLineOf(frame, '修好登录失败提示')
-    expect(goal.startsWith('修好登录失败提示')).toBe(true)
-    // 步骤：先让出那一级，再是方块 ＋ 空格
-    expect(dockLineOf(frame, '读登录逻辑')).toBe(`${' '.repeat(PLAN_INDENT)}■ 读登录逻辑`)
-    expect(dockLineOf(frame, '改提示')).toBe(`${' '.repeat(PLAN_INDENT)}▪ 改提示`)
-    expect(PLAN_INDENT).toBe(2)
+    expect(goal).toContain('Plan')
+    expect(goal).toContain('1/2')
+    expect(dockLineOf(frame, '读登录逻辑').trimStart()).toBe('✓ 读登录逻辑')
+    expect(dockLineOf(frame, '改提示').trimStart()).toBe('● 改提示')
 
-    // **次序**：目标在步骤**之上**（这一块读起来才是「这件事 → 它的步骤」）
-    const goalRow = frame.record.findIndex((line) => line.text.startsWith('修好登录失败提示'))
-    const firstStep = frame.record.findIndex((line) => line.text.includes('■ 读登录逻辑'))
+    const goalIndent = goal.indexOf('Plan')
+    const stepIndent = dockLineOf(frame, '读登录逻辑').indexOf('✓')
+    expect(stepIndent).toBeGreaterThan(goalIndent)
+
+    const goalRow = frame.record.findIndex((line) => line.text.includes('修好登录失败提示'))
+    const firstStep = frame.record.findIndex((line) => line.text.includes('✓ 读登录逻辑'))
     expect(goalRow).toBeGreaterThan(-1)
     expect(goalRow).toBeLessThan(firstStep)
   })
 
-  test('清单仍在分隔线**之下**（的判据一字不改）：目标与步骤都在两条线之间', async () => {
+  test('PlanBar 仍在两条分隔线之前的主视口下沿', async () => {
     const stage = createStage()
     feedPlan(stage, withGoal('修好登录失败提示', step('读登录逻辑', 'completed'), step('改提示', 'in_progress')))
 
@@ -90,9 +90,9 @@ describe('目标顶格 ＋ 步骤退一级', () => {
     expect(rules.length).toBe(2)
 
     const rows = [
-      frame.record.find((line) => line.text.startsWith('修好登录失败提示'))?.row,
-      frame.record.find((line) => line.text.includes('■ 读登录逻辑'))?.row,
-      frame.record.find((line) => line.text.includes('▪ 改提示'))?.row,
+      frame.record.find((line) => line.text.includes('修好登录失败提示'))?.row,
+      frame.record.find((line) => line.text.includes('✓ 读登录逻辑'))?.row,
+      frame.record.find((line) => line.text.includes('● 改提示'))?.row,
     ]
 
     for (const row of rows) {
@@ -100,38 +100,34 @@ describe('目标顶格 ＋ 步骤退一级', () => {
       expect(row as number).toBeLessThan(rules[0] as number)
       expect(row as number).toBeLessThan(rules[1] as number)
     }
-    // 记录区一条都不许沾（目标那几行也不进记录那一侧）
     expect(frame.dock.every((line) => !line.text.includes('修好登录失败提示'))).toBe(true)
   })
 
-  test('⚠️ 反面：**没有目标那一行就不出现**——不是留一个空表头', async () => {
+  test('无目标时表头不留空白占位，仍保持单行把手 + 步骤数', async () => {
     const stage = createStage()
     feedPlan(stage, note(step('一步', 'in_progress')))
 
-    const withOut = await stage.screen({ columns: 200, rows: 40 })
-    // 那一行的判据是**列 0 上有没有一行文字**：整块清单的头一行应当就是步骤
-    expect(withOut.dock[0]?.text.startsWith(' ')).toBe(true)
-    expect(withOut.dock.every((line) => line.text.trim() === '' || line.text.startsWith(' '))).toBe(true)
+    const withoutGoal = await stage.screen({ columns: 200, rows: 40 })
+    expect(dockLineOf(withoutGoal, '0/1')).toContain('Plan')
+    expect(dockLineOf(withoutGoal, '0/1')).toContain('Ctrl+T ▾')
 
     feedPlan(stage, withGoal('修好登录失败提示', step('一步', 'in_progress')), 2)
     const withOne = await stage.screen({ columns: 200, rows: 40 })
-
-    // 有目标 ⇒ **正好多一行**（其余一个字不动）
-    expect(nonBlank(withOne)).toBe(nonBlank(withOut) + 1)
+    expect(dockLineOf(withOne, '修好登录失败提示')).toContain('Plan')
+    expect(nonBlank(withOne)).toBe(nonBlank(withoutGoal))
   })
 
-  test('反面：步骤仍是**平的一列**（退一级是排版，不引入父子树）', async () => {
+  test('反面：步骤仍是**平的一列**（统一左缩进）', async () => {
     const stage = createStage()
     feedPlan(stage, withGoal('修好登录失败提示', step('第一步'), step('第二步'), step('第三步')))
 
     const frame = await stage.screen({ columns: 200, rows: 40 })
     const at = frame.record
-      .filter((line) => /[□▪■]/u.test(line.text))
+      .filter((line) => /[✓●○]/u.test(line.text) && line.text.includes('步'))
       .map((line) => line.text.indexOf(line.text.trim().charAt(0)))
 
-    // 三条步骤的方块**在同一列**（谁也不比谁深）
+    expect(at.length).toBe(3)
     expect(new Set(at).size).toBe(1)
-    expect(at[0]).toBe(PLAN_INDENT)
   })
 
   test('反面：辅助笔记**不铺进清单**（它照旧只在回查与材料里）', async () => {
@@ -143,10 +139,7 @@ describe('目标顶格 ＋ 步骤退一级', () => {
   })
 })
 
-// ══ 二 · 账与屏不分家（矮窗 · ⚠️ 本单最容易弄坏的一条）═════════════════
-
 describe('矮窗里账与屏不分家', () => {
-
   test('收起 / 清空那两条把手不受影响（与有没有目标无关）', async () => {
     const stage = createStage()
     feedPlan(stage, withGoal('修好登录失败提示', step('一步', 'in_progress')))
@@ -155,15 +148,15 @@ describe('矮窗里账与屏不分家', () => {
 
     stage.press({ kind: 'ctrl+t' })
     const folded = await stage.screen({ columns: 200, rows: 40 })
-    expect(folded.has('计划已收起')).toBe(true)
-    expect(folded.has('修好登录失败提示')).toBe(false)
+    expect(folded.has('Ctrl+T ▸')).toBe(true)
+    expect(folded.has('● 一步')).toBe(false)
 
     stage.press({ kind: 'ctrl+t' })
-    expect((await stage.screen({ columns: 200, rows: 40 })).has('修好登录失败提示')).toBe(true)
+    expect((await stage.screen({ columns: 200, rows: 40 })).has('● 一步')).toBe(true)
 
     feedPlan(stage, null, 2)
     const gone = await stage.screen({ columns: 200, rows: 40 })
     expect(gone.has('修好登录失败提示')).toBe(false)
-    expect(gone.dock.every((line) => !/[▪■□]/u.test(line.text))).toBe(true)
+    expect(gone.dock.every((line) => !/[✓●○] 一步/u.test(line.text))).toBe(true)
   })
 })

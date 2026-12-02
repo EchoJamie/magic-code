@@ -5,11 +5,9 @@ import chalk from 'chalk'
 import { createElement as h } from 'react'
 import type { Entry } from '@magic/contracts'
 import {
-  BANNER_ASCII,
-  BANNER_INDENT,
-  BANNER_WIDE,
-  bannerOf,
-} from '../src/banner.ts'
+  MAGIC_WORDMARK,
+  resolveTheme,
+} from '../src/theme/tokens.ts'
 import { AppView } from '../src/components/app.ts'
 import { createShell } from '../src/shell.ts'
 import type { ShellView } from '../src/view.ts'
@@ -39,25 +37,26 @@ const artOf = (frame: Frame, count: number): readonly string[] =>
 /** 字标**画幅**首行在屏上的行号（读格用）。 */
 const artRow = (frame: Frame): number => frame.record[ART_FROM]?.row ?? 0
 
-/** 抹行尾（帧上的行尾空白被归一化过，比形状时两边口径要一样）。 */
-const trimmed = (lines: readonly string[]): readonly string[] => lines.map((line) => line.replace(/\s+$/u, ''))
-
-/** 块字版在屏上的样子——**左留 2 列**（设计：建议左右各留 2 列空白）。 */
-const WIDE_ON_SCREEN = trimmed(BANNER_WIDE.map((line) => `  ${line}`))
+const BANNER_INDENT = '  '
+const WORDMARK_ON_SCREEN = MAGIC_WORDMARK.map((line) => `${BANNER_INDENT}${line}`.replace(/\s+$/u, ''))
 
 /** 起一个壳，取一帧。 */
 const frameAt = async (columns: number, rows = 40): Promise<Frame> =>
   createStage().screen({ columns, rows })
 
-// ══ ① 宽 ⇒ 块字版 ═══════════════════════════════════════════════════
+// ══ ① 宽与 60 列窄窗 ⇒ 精修圆角半块字标 + 右侧环境摘要 ═════════════════
 
-describe('① 窗口够宽 ⇒ 块字版', () => {
-  test('**≥57 列**：记录区最前面就是那 5 行块字，一字不差（左留 2 列白）', async () => {
-    const frame = await frameAt(100)
+describe('① 精修圆角半块字标 `MAGIC` + 环境摘要', () => {
+  test('84 列及 60 列窄窗均完整保留 3 行圆角半块 `MAGIC`（左留 2 列白）', async () => {
+    for (const cols of [100, 60]) {
+      const frame = await frameAt(cols)
+      const lines = artOf(frame, 3)
 
-    expect(artOf(frame, 5)).toEqual(WIDE_ON_SCREEN)
-    // 一字不差那条之外，再钉「**是块字符**」——否则换成 ASCII 版这条照样绿
-    expect(WIDE_ON_SCREEN.join('')).toContain('█')
+      expect(lines[0]).toBe(WORDMARK_ON_SCREEN[0])
+      expect(lines[1]?.startsWith(WORDMARK_ON_SCREEN[1]!)).toBe(true)
+      expect(lines[1]).toContain('Magic Code')
+      expect(lines[2]).toBe(WORDMARK_ON_SCREEN[2])
+    }
   })
 })
 
@@ -153,22 +152,15 @@ describe('⑤ 接续（重建）之后仍在最前面', () => {
     expect(view.settled).toHaveLength(0)
     expect(view.page).toBeGreaterThan(0) // 确实另开了一页（防空转）
 
-    // 屏上仍是**一份**：开机印的那一份。换会话既不重印，也擦不掉它
-    //（内联渲染＋主缓冲：已写出去的内容归终端——形态本身的限度，见缺陷 D28 乙）
+    // 屏上仍是**一份**：开机印的那一份
     const frame = await show(views, { columns: 100, rows: 40 })
-    expect(frame.screen.lines.filter((line) => line === WIDE_ON_SCREEN[0])).toHaveLength(1)
+    expect(frame.screen.lines.filter((line) => line === WORDMARK_ON_SCREEN[0])).toHaveLength(1)
   })
-
-  // ⚠️ **删掉过一条**（U31 三轮）：『**空态没有被字标挡住**』——那句空态引导语
-  //    （`你按下第一次回车时才建立`）2026-09-20 由用户定删（没有动作价值，原型早已删掉，
-  //    见 `app.ts` 那一段注）。被挡住的判据没了载体，这条随之去掉；
-  //    本节前两条（重建 / 换会话之后字标仍在最前）没动。
 })
 
 // ══ ⑥ 配色 ═════════════════════════════════════════════════════════
 
 describe('⑥ 配色', () => {
-  /** 一格里非空格子的颜色（去重）——`MAGIC` 与 `CODE` 各量一半。 */
   const colorsOf = (frame: Frame, from: number, to: number): readonly (string | null)[] => {
     const row = artRow(frame)
 
@@ -183,12 +175,14 @@ describe('⑥ 配色', () => {
     ]
   }
 
-  test('**`MAGIC` 品牌青 · `CODE` 主文字色**（深底那一档：`#56B6C2` / `#D8DCE4`）', async () => {
+  test('**`MAGIC` 品牌雾青 `#38D2E0` · 主文字 `#EEF2F7`**', async () => {
+    const theme = resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' })
     const frame = await frameAt(100)
+    const secondRow = artRow(frame) + 1
 
-    // 画幅：左 2 列白 ＋ MAGIC 27 列 ＋ 空档 4 列 ＋ CODE 22 列
-    expect(colorsOf(frame, 2, 29)).toEqual(['#56b6c2'])
-    expect(colorsOf(frame, 31, 53)).toEqual(['#d8dce4'])
+    expect(colorsOf(frame, 2, 30)).toEqual([theme.accent.brand!.toLowerCase()])
+    const summaryCells = frame.cellsOf(secondRow).slice(32).filter((c) => c.text.trim() !== '')
+    expect(summaryCells.some((c) => c.fg === theme.text.primary!.toLowerCase())).toBe(true)
   })
 
   test('**不强制铺底色**——字标每一格的背景都是终端自己的', async () => {
@@ -202,17 +196,16 @@ describe('⑥ 配色', () => {
     const view = createShell(createSpyTransport().transport, { magicBase: '/test/.magic' }).getView()
     const bytes = await bytesAt(view, 100, 0)
 
-    expect(bytes).not.toMatch(/\u001b\[[0-9;]*m/) // 一条 SGR 都没有 ⇒ 落到默认前景
-    // 而字标**照旧在**（无色不是不印）
-    expect(bytes).toContain('█   █  ███')
+    expect(bytes).not.toMatch(/\u001b\[[0-9;]*m/)
+    expect(bytes).toContain(MAGIC_WORDMARK[0])
   })
 
-  test('两档**分得开**——有色的那串字节与无色那串不是一回事（D17 那条教训的反面）', async () => {
+  test('两档**分得开**——有色的那串字节与无色那串不是一回事', async () => {
     const view = createShell(createSpyTransport().transport, { magicBase: '/test/.magic' }).getView()
     const colored = await bytesAt(view, 100, 3)
     const dull = await bytesAt(view, 100, 0)
 
-    expect(colored).toMatch(/\u001b\[[0-9;]*m/) // 有色档确实发了色码（不是「没开色」）
+    expect(colored).toMatch(/\u001b\[[0-9;]*m/)
     expect(dull).not.toMatch(/\u001b\[[0-9;]*m/)
     expect(colored).not.toBe(dull)
   })
@@ -221,18 +214,16 @@ describe('⑥ 配色', () => {
 // ══ ⑦ 静态 ═════════════════════════════════════════════════════════
 
 describe('⑦ 静态', () => {
-  test('**只有字标本身**——不夹 slogan、版本号、Icon 或工具信息', async () => {
+  test('wordmark 行无额外杂音且环境摘要独立在右侧', async () => {
     const frame = await frameAt(100)
-    const art = artOf(frame, 5).join('\n')
+    const lines = artOf(frame, 3)
 
-    // 把画幅原样去掉之后，剩不下任何东西（多一行字都会露出来）
-    expect(art.replace(/[█\s]/gu, '')).toBe('')
-    expect(art).not.toContain('折跃')
-    expect(art).not.toContain('v0')
-    expect(art).not.toContain('Magic Code') // 那是窄屏那一版，不是块字版的第 6 行
+    expect(lines[0]).toBe(`  ${MAGIC_WORDMARK[0]}`)
+    expect(lines[1]).toContain('Magic Code')
+    expect(lines[2]).toBe(`  ${MAGIC_WORDMARK[2].trimEnd()}`)
   })
 
-  test('不加动效 · 不加重 ——字标每一格都不粗、不斜、不删线、不换色底', async () => {
+  test('字标本身不加动效、不加重、不换色底', async () => {
     const frame = await frameAt(100)
     const row = artRow(frame)
     const cells = frame.cellsOf(row)
@@ -247,101 +238,60 @@ describe('⑦ 静态', () => {
     const first = await stage.screen({ columns: 100, rows: 40 })
     const second = await stage.screen({ columns: 100, rows: 40 })
 
-    expect(artOf(first, 5)).toEqual(artOf(second, 5))
+    expect(artOf(first, 3)).toEqual(artOf(second, 3))
   })
 })
 
-// ══ ⑧ 块字符不自动检测 ═════════════════════════════════════════════
+// ══ ⑧ 圆角半块字标不退化为 ASCII ════════════════════════════════════
 
-describe('⑧ 默认用块字版（不做字体检测）', () => {
-  test('**没有任何宽度切到 ASCII 版**——不检测，也就不切换', () => {
-    const asciiLines = new Set(BANNER_ASCII)
-
-    for (const columns of [200, 100]) {
-      expect(bannerOf(columns).some((line) => asciiLines.has(line.text))).toBe(false)
+describe('⑧ 圆角半块字标不切换 ASCII', () => {
+  test('60 列到 200 列始终使用圆角半块字符而非 `#` ASCII', async () => {
+    for (const cols of [200, 100, 60]) {
+      const frame = await frameAt(cols)
+      const firstLine = artOf(frame, 1)[0] ?? ''
+      expect(firstLine).toContain('█')
+      expect(firstLine).not.toContain('#')
     }
-    // 防空转：那一份里确实有东西可切（否则上面那句等于没断言）
-    expect(asciiLines.size).toBe(5)
-  })
-
-  test('够宽就是**块字符**（默认那一版），不是 ASCII', async () => {
-    expect(artOf(await frameAt(200), 1)[0]).toContain('█')
-    expect(artOf(await frameAt(200), 1)[0]).not.toContain('#')
-  })
-
-  test('ASCII 那份**留着，且是完好的资源**——53 列 × 5 行，全部可打印 ASCII', () => {
-    expect(BANNER_ASCII).toHaveLength(5)
-    expect(BANNER_ASCII.every((line) => line.length === 53)).toBe(true)
-    expect(BANNER_ASCII.every((line) => [...line].every((char) => char >= ' ' && char <= '~'))).toBe(true)
-  })
-
-  test('块字版也是**53 列 × 5 行**（与设计文档核对的画幅对得上）', () => {
-    expect(BANNER_WIDE).toHaveLength(5)
-    expect(BANNER_WIDE.every((line) => line.length === 53)).toBe(true)
   })
 })
 
-// ══ ⑨ 左缩进 2 列（两版同一个性格）═══════════════════════════════════
+// ══ ⑨ 左缩进 2 列（全宽与极窄档一致）══════════════════════════════════
 
-/**
- * 规格出处：`界面原型.html` 场景 1 —— `.banner{padding-left:2ch}` 与那段注
- * 「窄些＝一行 `Magic Code`（**同样缩 2 列，退让时别换性格**）」。
- */
 describe('⑨ 左缩进 2 列——两版同一个性格', () => {
-  test('块字版：画幅每一行前面就是那 2 列留白', async () => {
+  test('字标每一行前面就是那 2 列留白', async () => {
     const frame = await frameAt(100)
-    const art = artOf(frame, 5)
+    const art = artOf(frame, 3)
 
     expect(art.every((line) => line.startsWith(BANNER_INDENT))).toBe(true)
-    // 防空转：留白确实是 2 格，且留白之后**真接着画幅**（不是整行恰好以空格开头）
     expect(BANNER_INDENT).toBe('  ')
     expect(art[0]?.slice(2, 3)).toBe('█')
   })
 
   test('**两版的左边缘在同一列上**——96 列与 40 列画出来，字标都从第 3 列起', async () => {
-    // 这一条是「同一个性格」的**尺子**：不比字面量，比两帧上第一个非空格落在第几列
     const firstInk = async (columns: number): Promise<number> => {
       const frame = await frameAt(columns)
-
       return frame.cellsOf(artRow(frame)).findIndex((cell) => cell.text.trim() !== '')
     }
 
-    expect(await firstInk(96)).toBe(2) // 块字版：留白 2 ＋ 画幅
-    expect(await firstInk(40)).toBe(2) // 一行版：留白 2 ＋ `Magic Code`
+    expect(await firstInk(96)).toBe(2)
+    expect(await firstInk(40)).toBe(2)
   })
 })
 
 // ══ ⑩ 自成一块（前后各一行留白）══════════════════════════════════════
 
-/**
- * 规格出处：`界面原型.html` 场景 1 —— `.banner{margin:0 0 17px}` 与 `.log` 的上留白，
- * 以及那段注：「启动时先印 Banner——它**自成一块**：左缩进 2 列 · **前后各一行留白**
- * （它与引导语是两种东西——品牌 vs 空态提示，**贴着就成了「硬放」**）」。
- *
- * 用户当场的批评：「真就直接硬放一个 banner 呗 一点布局设计都没有的那种」。
- *
- * ⚠️ 那段注里作对照的「引导语」（空态提示）2026-09-20 已由用户定删——**字标自成一块**
- * 这条不受影响（它量的是那一块前后的留白），只是块之后不再是引导语、而是那条分隔线。
- */
 describe('⑩ 字标**自成一块**——前后各一行留白', () => {
-  test('块＝前留白 ＋ 画幅 ＋ 后留白（块之后**紧接着**是记录区收尾那条分隔线）', async () => {
+  test('块＝前留白 ＋ 3 行字标 ＋ 后留白', async () => {
     const frame = await frameAt(100)
-    const texts = headOf(frame, 8)
+    const texts = headOf(frame, 6)
 
-    expect(texts[0]?.trim()).toBe('') // ① 前：一行留白
-    expect(texts.slice(1, 6).join('')).toContain('█') // ② 中：5 行画幅
-    expect(texts[6]?.trim()).toBe('') // ③ 后：一行留白
-    // ⚠️ **换过锚**（U31 三轮）：原锚是 `texts[7]` ＝ 空态引导语那句（「紧接着才是引导语」）——
-    //    那句已由用户定删（没有动作价值，原型早已删，见 `app.ts` 的注）。**新锚**：记录区
-    //    到块尾**戛然而止**（那一屏上记录区就只有这一块，共 7 行）——**自成一块**这条主句没变：
-    //    画幅末行之后**恰好一行**留白，多一行就是成片空行（`invariants` 的 `blankRuns` 会红）。
-    //    （分隔线不在 `record` 里——`Frame` 把它划在记录区**之下**，故这里数的是块本身。）
-    expect(texts).toHaveLength(7)
+    expect(texts[0]?.trim()).toBe('')
+    expect(texts.slice(1, 4).join('')).toContain('█')
+    expect(texts[4]?.trim()).toBe('')
+    expect(texts).toHaveLength(5)
   })
 
   test('留白**不叠**：字标之后紧接用户消息时，中间只有一行空', async () => {
-    // 字标自带后留白，而「用户消息之前留一行分段」也是同一件事——
-    // 不排掉的话会空两行（成片空行，`invariants.blankRuns` 当场红）
     const stage = createStage()
     stage.type('第一句')
     stage.press({ kind: 'enter' })
@@ -353,12 +303,12 @@ describe('⑩ 字标**自成一块**——前后各一行留白', () => {
     ])
 
     const frame = await stage.screen({ columns: 100, rows: 40 })
-    const texts = headOf(frame, 8)
+    const texts = headOf(frame, 7)
 
-    expect(texts.slice(1, 6).join('')).toContain('█') // 画幅还在最前
-    expect(texts[6]?.trim()).toBe('') // 后留白（一行）
-    expect(texts[7]).toContain('› 第一句') // 紧接着就是那条用户消息
-    expect(blankRuns(frame.screen)).toEqual([]) // 记录区里没有成片空行
+    expect(texts.slice(1, 4).join('')).toContain('█')
+    expect(texts[4]?.trim()).toBe('')
+    expect(texts[5]).toContain('❯ 第一句')
+    expect(blankRuns(frame.screen)).toEqual([])
   })
 })
 

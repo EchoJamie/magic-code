@@ -19,11 +19,13 @@
 import { describe, expect, test } from 'bun:test'
 import { logLines } from '../src/components/log.ts'
 import { screenLayout, screenOpened } from '../src/boards/conversation/transcript.ts'
+import { resolveTheme } from '../src/theme/tokens.ts'
 import { TEST_AT, event } from './events.ts'
 import { createStage, showScreen } from './screen.ts'
 import type { Frame, Stage } from './screen.ts'
 
 const WIDE = { columns: 200, rows: 40 } as const
+const theme = resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' })
 
 /** 起一个壳，并投一条会话状态（② 有标题——多数用例的底子）。 */
 function live(): Stage {
@@ -56,10 +58,10 @@ function bodyOf(frame: Frame, needle: string) {
  * （`差距 3` 那两条）。
  */
 function resultSummary(frame: Frame): string {
-  const head = frame.record.findIndex((row) => row.text.trimStart().startsWith('▸ '))
-  const text = (frame.record[head + 1]?.text ?? '').trim()
+  const head = frame.record.findIndex((row) => row.text.trimStart().startsWith('● '))
+  const text = (frame.record[head + 1]?.text ?? '').trim().replace(/^⎿\s+/u, '')
 
-  return text.replace(/^\d+(?:\.\d+)?(?:ms|s) · /, '')
+  return text.replace(/\s+\(\d+(?:\.\d+)?(?:ms|s)\)$/u, '')
 }
 
 /** 一次 `edit` 的现场：模型说了要改什么，工具把它做成了（或没做成）。 */
@@ -93,21 +95,18 @@ function edited(stage: Stage, options: { readonly ok?: boolean } = {}): void {
 // ══ 差距 1 · diff 审阅 ═══════════════════════════════════════════════
 
 describe('差距 1 · diff 审阅——改了文件，看得见改了什么', () => {
-  test('`edit` 改成了——**就地**给出这一处 diff：`-` 红 · `+` 绿 · 上下文 dim', async () => {
+  test('`edit` 改成了——**就地**给出这一处 diff：`-` 红 · `+` 绿 · 上下文 muted', async () => {
     const stage = live()
     edited(stage)
 
     const frame = await stage.screen(WIDE)
 
-    // 工具行报的是**哪个文件**（不是一坨 JSON——参数里塞着整段正文）
-    expect(frame.has('▸ ✓ edit(src/utils/date.ts)')).toBe(true)
+    expect(frame.has('● edit(src/utils/date.ts)')).toBe(true)
 
-    // 三档都在屏上：删（红）· 增（绿）· 上下文（dim）
-    expect(bodyOf(frame, '-  const v = 0').every((cell) => cell.fg === '#e06c75')).toBe(true)
-    expect(bodyOf(frame, '+  const v = 1').every((cell) => cell.fg === '#98c379')).toBe(true)
-    expect(bodyOf(frame, '   return v').every((cell) => cell.fg === '#8b93a1')).toBe(true)
+    expect(bodyOf(frame, '-   const v = 0').some((cell) => cell.fg === theme.semantic.danger!.toLowerCase())).toBe(true)
+    expect(bodyOf(frame, '+   const v = 1').some((cell) => cell.fg === theme.semantic.ok!.toLowerCase())).toBe(true)
+    expect(bodyOf(frame, '    return v').every((cell) => cell.text === ' ' || cell.fg === theme.text.muted!.toLowerCase() || cell.fg === theme.text.subtle!.toLowerCase())).toBe(true)
 
-    // 公共的首尾**不重复画**（首行是上下文、不是删除行）——一减一加各只一次
     expect(frame.record.filter((line) => line.text.includes('const v = 0')).length).toBe(1)
     expect(frame.record.filter((line) => line.text.includes('const v = 1')).length).toBe(1)
   })
@@ -134,39 +133,22 @@ describe('差距 1 · diff 审阅——改了文件，看得见改了什么', ()
     ])
 
     const folded = await stage.screen(WIDE)
-    // ⚠️ 那句的**文案 U110 改过**（`（ctrl+o 展开）` → `（ctrl+o 看全文）`）：原先印的那个
-    //    入口对**定局的行根本按不动**（就地展开做不到），故改成指那一屏——按了真有反应。
-    expect(folded.has('… 还有 24 行（ctrl+o 看全文）')).toBe(true) // 40 行里画了 16
+    expect(folded.has('… +24 lines (Ctrl+O to expand)')).toBe(true)
     expect(folded.has('old 19')).toBe(false)
 
-    // ⚠️ **U110 起「全量」在查看那一屏上**（内联恒折：`ctrl+o` 是开那一屏，不是就地展开）
     const opened = await showScreen(stage.shell.getView(), WIDE)
-
-    // ⚠️ **三条断言的锚**（U31 三轮返工改过一头，另两条没变）：
-    //
-    // - **原锚**（那条改了的）：`expect(opened.has('old 19')).toBe(true)`——「展开之后
-    //   这一条的开头也在屏上」。**为何变**：活动区**真裁剪**了（U31 三轮退回：单条自己
-    //   超预算时只画它末尾那几行——整条留着，动态帧就顶满终端，真光标高一行）。这一条
-    //   42 行 ≥ 24 行窗的活动区预算（20 行），故屏上只剩末尾那 20 行；旧断言是**擦着边**
-    //   过的（旧的账 21 行，第 22 行 `old 19` 正好是头一行），它量的其实是那笔坏账。
-    // - **新锚**：**全量在记录里**（`logLines` 42 行、`old 19` 在其中）——「展开给全量」
-    //   这条**规格的主句没变**，它在记录那一侧量；屏上放不下的是**窗口**的限度，不是折的限度。
-    // - **没变**的两条：折住那支「如实报还有几行」在屏上（上面那一段），展开之后它消失。
     const lines = logLines(stage.shell.getView().rows, { columns: WIDE.columns, expanded: true })
 
-    expect(opened.has('… 还有')).toBe(false) // 展开 ⇒ 折的提示**不再出现**（原来那条，没变）
-    expect(lines.length).toBe(42) // 40 行 diff ＋ 标题行 ＋ 结果行
+    expect(opened.has('… 还有')).toBe(false)
+    expect(lines.length).toBe(42)
     expect(lines.some((line) => line.segments.some((piece) => piece.text.includes('old 19')))).toBe(true)
-    // 那一屏**滚到底**看得见这一条的末尾（内联那一版是尾窗口，那一屏是从顶上铺的）
     const rows = [...stage.shell.getView().settled, ...stage.shell.getView().rows]
     const laid = screenLayout(rows, { columns: WIDE.columns, screenRows: WIDE.rows })
     const tail = await showScreen(stage.shell.getView(), WIDE, screenOpened(laid.maxTop))
 
-    expect(tail.has('new 19')).toBe(true) // 屏上是这一条的**末尾**那几行
+    expect(tail.has('new 19')).toBe(true)
   })
 })
-
-// ══ 差距 2 · 工具输出渲染 ═══════════════════════════════════════════
 
 describe('差距 2 · 工具输出渲染——就近渲染已知形态', () => {
   test('失败——结果行**报首行缘由**（不必展开就知道为什么没成）', async () => {
@@ -183,7 +165,7 @@ describe('差距 2 · 工具输出渲染——就近渲染已知形态', () => {
     const frame = await stage.screen(WIDE)
 
     expect(resultSummary(frame)).toContain('exec 未能执行（信号收掉）：子进程被杀')
-    expect(frame.has('第二行别的东西')).toBe(false) // 缘由只要那一句，不铺全文
+    expect(frame.has('第二行别的东西')).toBe(false)
   })
 
   test('输出本来就是 diff（`exec` 跑 `git diff`）——摘要报增删行数 · 展开逐行着色', async () => {
@@ -196,9 +178,8 @@ describe('差距 2 · 工具输出渲染——就近渲染已知形态', () => {
     ])
 
     const folded = await stage.screen(WIDE)
-    expect(resultSummary(folded)).toBe('+1 −1') // 认出来了：一增一删
+    expect(resultSummary(folded)).toBe('+1 −1')
 
-    // ⚠️ **U110 起「全量」在查看那一屏上**（内联恒折：`ctrl+o` 是开那一屏，不是就地展开）
     const opened = await showScreen(stage.shell.getView(), WIDE)
     expect(bodyOf(opened, '-old').every((cell) => cell.fg === '#e06c75')).toBe(true)
     expect(bodyOf(opened, '+new').every((cell) => cell.fg === '#98c379')).toBe(true)
@@ -210,7 +191,7 @@ describe('差距 2 · 工具输出渲染——就近渲染已知形态', () => {
       event('tool.call', { name: 'ls', args: {} }, { id: 71 }),
       event('tool.result', { call: 71, ok: true, output: { text: 'src/\ntest/\nREADME.md' } }, { id: 72 }),
     ])
-    expect(resultSummary(await stage.screen(WIDE))).toBe('3 项')
+    expect(resultSummary(await stage.screen(WIDE))).toBe('3 items')
 
     const table = createStage()
     table.feed([
@@ -240,55 +221,51 @@ describe('差距 2 · 工具输出渲染——就近渲染已知形态', () => {
 
 // ══ 差距 3 · 进度感 ═════════════════════════════════════════════════
 
-describe('差距 3 · 进度感——工具跑动 / 等待模型 / 退避重试，屏上分得出', () => {
-  test('工具跑动——报**真耗时**（`1.4s`）：钟给的，不是编的', async () => {
+describe('差距 3 · 进度感——ActivityBar 单一动效源 + 状态词分明', () => {
+  test('工具跑动——ActivityBar 报**整秒耗时**', async () => {
     const stage = live()
     stage.feed([
-      event('turn.start', {}),
-      event('tool.call', { name: 'exec', args: { command: 'sleep 9' } }, { id: 71 }),
+      event('turn.start', {}, { session: 's1', id: 70 }),
+      event('tool.call', { name: 'exec', args: { command: 'sleep 9' } }, { session: 's1', id: 71 }),
     ])
 
-    stage.at(TEST_AT + 71 + 1400) // 发起（`tool.call` 的 at）之后 1400ms
+    stage.at(TEST_AT + 71 + 1400)
     const frame = await stage.screen(WIDE)
 
-    expect(frame.has('▸ ● exec(sleep 9)')).toBe(true) // 还在跑：头一行照旧看得见（状态位 `●`）
-    expect(frame.has('1.4s')).toBe(true) // 那一行读数报的是真秒数
+    expect(frame.has('● exec(sleep 9)')).toBe(true)
+    expect(frame.has('1s')).toBe(true)
   })
 
-  test('**没有钟就不报秒数**——那一条读数整条不画（拿不到的不编）', async () => {
+  test('**没有钟就不报秒数**——ToolCallBlock 本身静态不编耗时', async () => {
     const stage = live()
     stage.feed([event('tool.call', { name: 'exec', args: { command: 'sleep 9' } }, { id: 71 })])
 
     const frame = await stage.screen(WIDE)
 
-    expect(frame.has('▸ ● exec(sleep 9)')).toBe(true) // 这一笔照旧看得见
-    expect(frame.has('●')).toBe(true) // 「还在跑」由头一行身份右边那一位说
-    // 没有钟 ⇒ 一个秒数都不编（连那条读数都不画）
+    expect(frame.has('● exec(sleep 9)')).toBe(true)
+    expect(frame.has('⎿  Running…')).toBe(true)
     expect(frame.record.some((line) => /\d+(?:\.\d+)?(?:ms|s)\b/.test(line.text))).toBe(false)
   })
 
-  test('**等模型**与**工具在跑**——输入行两句话分开（不必看状态行才分得出）', async () => {
+  test('**等模型**与**工具在跑**——ActivityBar 显示动作/思考文案，StatusBar 显示 Working', async () => {
     const waiting = live()
-    waiting.feed([event('turn.start', {})])
-    expect((await waiting.screen(WIDE)).statusLine).toContain('● 工作中')
-    expect((await waiting.screen(WIDE)).has('等模型回来')).toBe(false)
+    waiting.feed([event('turn.start', {}, { session: 's1' })])
+    expect((await waiting.screen(WIDE)).statusLine).toContain('● Working')
+    expect((await waiting.screen(WIDE)).has('Thinking…')).toBe(true)
 
     const running = live()
     running.feed([
-      event('turn.start', {}),
-      event('tool.call', { name: 'exec', args: { command: 'bun test' } }, { id: 71 }),
+      event('turn.start', {}, { session: 's1' }),
+      event('tool.call', { name: 'exec', args: { command: 'bun test' } }, { session: 's1', id: 71 }),
     ])
     const frame = await running.screen(WIDE)
 
-    expect(frame.has('想插话可以打')).toBe(false)
-    expect(frame.has('等模型回来')).toBe(false)
+    expect(frame.has('bun test…')).toBe(true)
   })
 })
 
-// ══ 差距 4 · 输入框骨架级 ═══════════════════════════════════════════
-
 describe('差距 4 · 输入框——`shift+回车` 换行 · 多行草稿 · `↑` 历史', () => {
-  test('`shift+回车` 换行——草稿两行，**续行缩进 2 列**（与 `› ` 同宽）', async () => {
+  test('`shift+回车` 换行——草稿两行，**续行缩进 2 列**（与 `❯ ` 同宽）', async () => {
     const stage = live()
     stage.type('第一行')
     stage.press({ kind: 'newline' })
@@ -296,9 +273,9 @@ describe('差距 4 · 输入框——`shift+回车` 换行 · 多行草稿 · `�
 
     const frame = await stage.screen(WIDE)
 
-    expect(frame.dock.some((line) => line.text.includes('› 第一行'))).toBe(true)
+    expect(frame.dock.some((line) => line.text.includes('❯ 第一行'))).toBe(true)
     expect(frame.dock.some((line) => line.text.startsWith('   第二行'))).toBe(true) // 内边距 1 ＋ 缩进 2
-    expect(frame.dock.some((line) => line.text.includes('› 第二行'))).toBe(false)
+    expect(frame.dock.some((line) => line.text.includes('❯ 第二行'))).toBe(false)
   })
 
   test('**回车**把多行草稿原样发出去（记录区里两行都在）', async () => {
@@ -310,10 +287,10 @@ describe('差距 4 · 输入框——`shift+回车` 换行 · 多行草稿 · `�
     stage.include()
 
     const frame = await stage.screen(WIDE)
-    const texts = frame.record.map((line) => line.text)
+    const texts = frame.record.map((line) => line.text.trim())
 
-    expect(texts).toContain('› 第一行')
-    expect(texts).toContain('  第二行') // 用户行的折/续行同样从第 3 列起（悬挂缩进）
+    expect(texts).toContain('❯ 第一行')
+    expect(texts).toContain('第二行')
     expect(stage.commands().some((command) => command.type === 'input.submit')).toBe(true)
   })
 
@@ -325,20 +302,18 @@ describe('差距 4 · 输入框——`shift+回车` 换行 · 多行草稿 · `�
     stage.feed([event('turn.end', { reason: 'settled' })])
 
     stage.press({ kind: 'up' })
-    expect((await stage.screen(WIDE)).dock.some((line) => line.text.includes('› 第一句'))).toBe(true)
+    expect((await stage.screen(WIDE)).dock.some((line) => line.text.includes('❯ 第一句'))).toBe(true)
 
     stage.type('啊') // 改了它——这条就不再是历史里的那一条了
     stage.press({ kind: 'up' })
 
     const frame = await stage.screen(WIDE)
-    expect(frame.dock.some((line) => line.text.includes('› 第一句'))).toBe(true)
+    expect(frame.dock.some((line) => line.text.includes('❯ 第一句'))).toBe(true)
     expect(frame.dock.some((line) => line.text.includes('第一句啊'))).toBe(false)
   })
 })
 
-// ══ 差距 5 · 上下文窗进度 ═══════════════════════════════════════════
-
-describe('差距 5 · 上下文窗口进度——`12.4k/200k`', () => {
+describe('差距 5 · 上下文窗进度——`12.4k/200k`', () => {
   test('窗总量**拿得到**——④ 报 `12.4k/200k`（原型 · 状态行规格的样例）', async () => {
     const stage = createStage({ contextWindow: 200_000 })
     stage.feed([event('model.usage', { inputTokens: 12_400, outputTokens: 40 })])
@@ -355,12 +330,10 @@ describe('差距 5 · 上下文窗口进度——`12.4k/200k`', () => {
     const line = (await stage.screen(WIDE)).statusLine
 
     expect(line).toContain('12.4k')
-    expect(line).not.toContain('12.4k/') // 没有分母就不写那个斜杠
-    expect(line).not.toContain('200k') // 更不能凭空出现一个总数
+    expect(line).not.toContain('12.4k/')
+    expect(line).not.toContain('200k')
   })
 })
-
-// ══ 顺带：工具行的参数成形（差距 2 的同一件事）═══════════════════════
 
 describe('顺带 · 笨重参数的成形', () => {
   test('`edit` / `write` 报**路径**；其余工具的参数原样（不追全量）', async () => {
@@ -372,9 +345,9 @@ describe('顺带 · 笨重参数的成形', () => {
 
     const frame = await stage.screen(WIDE)
 
-    expect(frame.has('▸ ● write(README.md)')).toBe(true) // 报的是路径，不是整段正文
-    expect(frame.has('x'.repeat(200))).toBe(false) // 整段正文不再铺上屏
-    expect(frame.has('▸ ● ls(src)')).toBe(true) // 关键参数（ls 报 path），不再是原始 JSON
+    expect(frame.has('● write(README.md)')).toBe(true)
+    expect(frame.has('x'.repeat(200))).toBe(false)
+    expect(frame.has('● ls(src)')).toBe(true)
   })
 
   test('流式那几帧参数还不全——照旧看得见（回退到原文片段）', async () => {
@@ -384,9 +357,7 @@ describe('顺带 · 笨重参数的成形', () => {
     const frame = await stage.screen(WIDE)
 
     expect(frame.has('{"path":"a')).toBe(true)
-    // `▸ ● edit(` 之后才是参数（**缩进 2 格**（工具行与结果缩进一级）＋ 记号 1 格 ＋ 空格 ＋
-    // **状态位 1 格 ＋ 空格**（U112 · 2026-10-01 改定：状态位紧挨身份记号）＋ 名字 4 格 ＋ `(` 1 格
-    // ⇒ 下标 11 起）
-    expect(cellAt(frame, '{"path":"a', 11)).toMatchObject({ fg: '#8b93a1' }) // 参数仍是 dim
+    // `  ● edit({"path":"a` => 下标 9 起为参数，使用次白 `#cbd5e1`
+    expect(cellAt(frame, '{"path":"a', 9)).toMatchObject({ fg: theme.text.secondary!.toLowerCase() })
   })
 })

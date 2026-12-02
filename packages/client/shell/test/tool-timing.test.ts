@@ -47,18 +47,19 @@ describe('工具计时从发起算', () => {
     expect(rowsOf(view)[0]).toMatchObject({ state: 'ok', elapsedMs: 200 }) // 271 − 71
   })
 
-  test('跑动中照旧报数——`1.4s`（与既有的「差距 3」同形）', async () => {
+  test('跑动中照旧报数——ActivityBar 显示整秒耗时（I5 单一计时源）', async () => {
     const stage = live()
     stage.feed([
-      event('turn.start', {}),
-      event('tool.call', { name: 'exec', args: { command: 'echo hi' } }, { id: 71 }),
-      event('tool.decision', { call: 71, decision: 'approve', decider: 'auto', elapsedMs: 0 }, { id: 90 }),
+      event('turn.start', {}, { session: 's1', id: 70 }),
+      event('tool.call', { name: 'exec', args: { command: 'echo hi' } }, { session: 's1', id: 71 }),
+      event('tool.decision', { call: 71, decision: 'approve', decider: 'auto', elapsedMs: 0 }, { session: 's1', id: 90 }),
     ])
 
     stage.at(TEST_AT + 71 + 1400)
     const frame = await stage.screen(WIDE)
 
-    expect(frame.has('1.4s')).toBe(true)
+    expect(frame.has('1s')).toBe(true)
+    expect(frame.has('● exec(echo hi)')).toBe(true)
   })
 })
 

@@ -29,7 +29,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import type { Entry } from '@magic/contracts'
-import { bannerOf } from '../src/banner.ts'
+import { MAGIC_WORDMARK } from '../src/theme/tokens.ts'
 import type { ShellView } from '../src/view.ts'
 import { event } from './events.ts'
 import { createStage } from './screen.ts'
@@ -51,11 +51,10 @@ function takes(stage: Stage, steps: readonly (() => void)[]): readonly ShellView
 }
 
 /** 屏上「字标画幅首行」出现几次——**重复印一份就是两次**（这就是 D25 的第一句）。 */
-function bannerCopies(frame: Frame, columns: number): number {
-  // `bannerOf` 交出来的已经是**带缩进的那一行**（`BANNER_INDENT` 在里面加好了）
-  const art = (bannerOf(columns)[0]?.text ?? '').replace(/\s+$/u, '')
+function bannerCopies(frame: Frame): number {
+  const art = `  ${MAGIC_WORDMARK[0]}`
 
-  return frame.screen.lines.filter((line) => line.replace(/\s+$/u, '') === art).length
+  return frame.screen.lines.filter((line) => line.startsWith(art)).length
 }
 
 /** 屏上含 `needle` 的行有几条（「只一份」用）。 */
@@ -102,8 +101,8 @@ describe('④ 一页一个页头（换会话那条路）', () => {
     ])
     const frame = await show(views, WIDE)
 
-    expect(frame.has('› 甲：看看有什么')).toBe(true)
-    expect(bannerCopies(frame, WIDE.columns)).toBe(1)
+    expect(frame.has('❯ 甲：看看有什么')).toBe(true)
+    expect(bannerCopies(frame)).toBe(1)
   })
 
   test('**切一次不新增**：切之前 1 份、切之后**仍是 1 份**（新页有行、没有字标）', async () => {
@@ -116,13 +115,13 @@ describe('④ 一页一个页头（换会话那条路）', () => {
     ])
 
     const before = await show(views.slice(0, 3), WIDE) // 甲那一页铺完
-    expect(bannerCopies(before, WIDE.columns)).toBe(1)
-    expect(before.has('› 甲：看看有什么')).toBe(true)
+    expect(bannerCopies(before)).toBe(1)
+    expect(before.has('❯ 甲：看看有什么')).toBe(true)
 
     const after = await show(views, WIDE) // 乙那一页铺完
-    expect(bannerCopies(after, WIDE.columns)).toBe(1) // ← **不新增**（U43）
-    expect(after.has('› 乙：就一句')).toBe(true) // 新页的行照常铺出来（另半句）
-    expect(countOf(after, '› 乙：就一句')).toBe(1) // 而且只印一遍（重挂不许把行重印）
+    expect(bannerCopies(after)).toBe(1) // ← **不新增**（U43）
+    expect(after.has('❯ 乙：就一句')).toBe(true) // 新页的行照常铺出来（另半句）
+    expect(countOf(after, '❯ 乙：就一句')).toBe(1) // 而且只印一遍（重挂不许把行重印）
   })
 
   test('**来回切**：切几次都只是开机那一份（而每一页的行各印各的）', async () => {
@@ -140,13 +139,9 @@ describe('④ 一页一个页头（换会话那条路）', () => {
     ])
     const frame = await show(views, WIDE)
 
-    expect(bannerCopies(frame, WIDE.columns)).toBe(1) // ← 切几次都只是那一份
-    // **切回来的那一页确实重铺了**：甲那两行印过两遍（开机那次 ＋ 切回来那次），
-    // 乙那一行一遍——份数照钉精确值（不是「至少出现过」）
-    expect(countOf(frame, '› 甲：看看有什么')).toBe(2)
-    // ⚠️ **U112 换锚**：助手正文的 `⏺ ` 标记退场（正文顶格）——原锚 `⏺ 甲：列一下。`
-    //    现在数到 0。判据本身没变：**这一行印过两遍**（开机 ＋ 切回来），只是不再带标记。
+    expect(bannerCopies(frame)).toBe(1) // ← 切几次都只是那一份
+    expect(countOf(frame, '❯ 甲：看看有什么')).toBe(2)
     expect(countOf(frame, '甲：列一下。')).toBe(2)
-    expect(countOf(frame, '› 乙：就一句')).toBe(1)
+    expect(countOf(frame, '❯ 乙：就一句')).toBe(1)
   })
 })

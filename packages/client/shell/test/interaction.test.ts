@@ -21,7 +21,6 @@ import { createElement as h } from 'react'
 import type { Command, KernelEvent } from '@magic/contracts'
 import { TuiApp, toShellKeys } from '../src/components/app.ts'
 import { createShell } from '../src/shell.ts'
-import { HINT_EXIT_ARMED } from '../src/view.ts'
 import { event } from './events.ts'
 import { createSpyTransport } from './fakes.ts'
 import { plain, showScreen } from './screen.ts'
@@ -119,16 +118,18 @@ function liveApp() {
   }
 }
 
+const IDLE_PLACEHOLDER = 'Type a message or / for commands…'
+
 describe('输入行', () => {
   test('打字显示在输入行，回车提交并清空', async () => {
     const { app, commands } = liveApp()
 
-    await app.waitForFrame((frame) => frame.includes('交代一件事'))
+    await app.waitForFrame((frame) => frame.includes(IDLE_PLACEHOLDER))
     await app.type('看下工作区')
-    await app.waitForFrame((frame) => frame.includes('› 看下工作区'))
+    await app.waitForFrame((frame) => frame.includes('❯ 看下工作区'))
 
     await app.type('\r')
-    await app.waitForFrame((frame) => frame.includes('交代一件事'))
+    await app.waitForFrame((frame) => frame.includes(IDLE_PLACEHOLDER))
 
     // `ref` ＝ 提交的配对键（U33）——`input.settled` 按它认回这份草稿
     expect(commands()).toEqual([{ type: 'input.submit', text: '看下工作区', purpose: 'current', ref: expect.any(String) }])
@@ -146,11 +147,11 @@ describe('输入行', () => {
   test('焦点上报不进草稿（`\u001b[I` / `\u001b[O` 不是正文）', async () => {
     const { app } = liveApp()
 
-    await app.waitForFrame((frame) => frame.includes('交代一件事'))
+    await app.waitForFrame((frame) => frame.includes(IDLE_PLACEHOLDER))
     await app.type('\u001b[I')
     await app.type('\u001b[O')
     await app.type('ok')
-    const frame = await app.waitForFrame((one) => one.includes('› ok'))
+    const frame = await app.waitForFrame((one) => one.includes('❯ ok'))
 
     expect(frame).not.toContain('[I')
     expect(frame).not.toContain('[O')
@@ -161,14 +162,14 @@ describe('输入行', () => {
   test('控制键不往输入框里塞字（Ctrl+D 不是字母 d）', async () => {
     const { app } = liveApp()
 
-    await app.waitForFrame((frame) => frame.includes('交代一件事'))
+    await app.waitForFrame((frame) => frame.includes(IDLE_PLACEHOLDER))
     await app.type('ok')
-    await app.waitForFrame((frame) => frame.includes('› ok'))
+    await app.waitForFrame((frame) => frame.includes('❯ ok'))
 
     await app.type('\u0004') // Ctrl+D
     await app.type('\u001b[1;5C') // Ctrl+右（转义序列）
     await app.type('!')
-    await app.waitForFrame((frame) => frame.includes('› ok!'))
+    await app.waitForFrame((frame) => frame.includes('❯ ok!'))
 
     app.unmount()
   })
@@ -178,11 +179,11 @@ describe('Ctrl+C 语义', () => {
   test('空闲 —— **按两次**才退出（第一下只印那一行；改前是一次就走）', async () => {
     const { app } = liveApp()
 
-    await app.waitForFrame((frame) => frame.includes('交代一件事'))
+    await app.waitForFrame((frame) => frame.includes(IDLE_PLACEHOLDER))
 
-    // 第一下：**不退出**，只在输入行上方多出那一行（U46）
+    // 第一下：**不退出**，只在状态行下方提示二次确认
     await app.type('\u0003')
-    await app.waitForFrame((frame) => frame.includes(HINT_EXIT_ARMED))
+    await app.waitForFrame((frame) => frame.includes('Press Ctrl+C again to exit'))
 
     // 第二下：走
     await app.type('\u0003')
@@ -190,20 +191,10 @@ describe('Ctrl+C 语义', () => {
     app.unmount()
   })
 
-  /**
-   * ⚠️ **U100 改判**（原锚 / 为何变 / 新锚）——
-   *
-   * - **原锚**：「工作中 —— **中断本轮**，不退出」（本条原话就是这个标题）。
-   * - **为何变**：2026-09-26 用户以「Ctrl+C 三选」截图要求派发 U100（设计 · 会话与运行管理
-   *   「Ctrl+C：选择当前任务去向」）：有在途工作那一下**只把问题摆出来**，**不再替用户做
-   *   决定**——「停掉这一轮」与「离开、让它继续跑」是**两件事**，旧写法把它们压成了同一个键。
-   * - **新锚**：那一下开**「当前任务仍在运行」**那一屏（三项顺序即设计那张表），
-   *   **一个命令都不发**（不发中断、不退、也不暂停）——停与不停由用户在那一屏上选。
-   */
   test('工作中 —— **开「当前任务去向」那三选**（不中断、不退出）', async () => {
     const { app, commands, push } = liveApp()
 
-    await push([event('turn.start', {})], (frame) => frame.includes('● 工作中'))
+    await push([event('turn.start', {})], (frame) => frame.includes('● Working'))
     await app.type('\u0003')
 
     await app.waitForFrame((frame) => frame.includes('当前任务仍在运行'))
@@ -225,11 +216,11 @@ describe('展开 / 折叠', () => {
     await push([
       event('model.delta', { channel: 'thinking', text: '第一行想法\n第二行想法' }),
     ])
-    await app.waitForFrame((frame) => frame.includes('│ '))
+    await app.waitForFrame((frame) => frame.includes('∴ Thinking'))
 
-    // **内联这一半**：折一行就是折一行——全文**不在**主屏上（U110：`ctrl+o` 不再就地展开）
+    // **内联这一半**：折叠状态只显示摘要行——全文**不在**主屏上
     const inline = app.frame()
-    expect(inline).toContain('│ 第一行想法')
+    expect(inline).toContain('∴ Thinking')
     expect(inline).not.toContain('第二行想法')
 
     // **那一屏**：同一份记录，按展开态画——全文在那儿
@@ -333,12 +324,12 @@ describe('挤进同一个读块的正文与回车', () => {
   test('一次写「正文＋回车」⇒ 提交（外壳收到输入，输入行清空）', async () => {
     const { app, commands } = liveApp()
 
-    await app.waitForFrame((frame) => frame.includes('交代一件事'))
+    await app.waitForFrame((frame) => frame.includes(IDLE_PLACEHOLDER))
     // ⚠️ **一次 `write`**——「敲完立刻回车」那一形（`app.type` 把整串交给假 stdin，
     // 走的就是 Ink 的解析，与真 PTY 里那一个读块同形）
     await app.type('看下工作区\r')
 
-    await app.waitForFrame((frame) => frame.includes('交代一件事'))
+    await app.waitForFrame((frame) => frame.includes(IDLE_PLACEHOLDER))
     expect(commands()).toEqual([{ type: 'input.submit', text: '看下工作区', purpose: 'current', ref: expect.any(String) }])
 
     app.unmount()
@@ -347,7 +338,7 @@ describe('挤进同一个读块的正文与回车', () => {
   test('反面：多行粘贴那一次写 ⇒ **不提交**，整段原样进草稿', async () => {
     const { app, commands } = liveApp()
 
-    await app.waitForFrame((frame) => frame.includes('交代一件事'))
+    await app.waitForFrame((frame) => frame.includes(IDLE_PLACEHOLDER))
     await app.type('第一行\n第二行\n')
 
     // 两行都在草稿里（`\n` 在正文里是真换行），命令一条都没发

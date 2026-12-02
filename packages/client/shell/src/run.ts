@@ -21,6 +21,8 @@ import { createShell, type ShellOptions } from './shell.ts'
 import { openFocusReport } from './focus.ts'
 import { TuiApp } from './components/app.ts'
 import { createSessionTitleTab } from './session-title-tab.ts'
+import { detectTerminalAppearance, isNoColorEnv } from './theme/detect.ts'
+import { resolveTheme } from './theme/tokens.ts'
 import type { ControlTransport, ModelChoice, RunNotice, SessionId, StopScope } from '@magic/contracts'
 import type { RunFeed, ResumeFeed, StopReport, QuestionFeed } from './shell.ts'
 
@@ -155,6 +157,13 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
 
   // 页签标题（OSC 0）——**只在真终端上写**（管道 / 测试假流不碰；见 `ShellOptions.sessionTitleTab`）
   const sessionTitleTab = stdout.isTTY === true ? createSessionTitleTab(stdout) : undefined
+  const detected = await detectTerminalAppearance({ stdin, stdout })
+  const theme = resolveTheme({
+    mode: 'auto',
+    preset: 'crisp-obsidian',
+    detected,
+    noColorEnv: isNoColorEnv(),
+  })
 
   // ④ 的分母（装配给）——没给就是「拿不到」，屏上回退成只报已用量（见 `RunTuiOptions`）
   const shell = createShell(options.transport, {
@@ -234,7 +243,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
   // 屏上那一格变了就跟着起停——**同一个读数**，不另存一份「我记得开着」
   const unsubscribeVoice = shell.subscribe(() => applyVoice(shell.getView().voiceEnabled))
 
-  const app = render(h(TuiApp, { shell }), {
+  const app = render(h(TuiApp, { shell, theme, home: options.home }), {
     stdin,
     stdout,
     // ⚠️ **不接管整屏**（第 21 轮 · 渲染模型＝内联）：内容写进终端主缓冲 ⇒

@@ -110,12 +110,10 @@ function streaming(body: string, thinking: string): Painted {
   return {
     frames,
     entries: [
-      { marker: '› ', text: UTTERANCE },
-      // 思考那一行 **U112 起带计时**（`（思考 12s）…`）——故认它要认**前半截**：
-      // 写全 `（思考）` 的话，带上计时那一形一个都认不出来（而旧标本里写的正是全的）。
-      { marker: '│ ', text: thinking, legacy: ['（思考'] },
-      { marker: '  ' + headOf(body), text: body, legacy: ['⏺ ', headOf(body)] },
-      { marker: '● thinking...', text: 'thinking...' },
+      { marker: '❯ ', text: UTTERANCE, legacy: ['› '] },
+      { marker: '∴ ', text: thinking, legacy: ['│ ', '（思考'] },
+      { marker: headOf(body), text: body, legacy: ['⏺ ', '  ' + headOf(body)] },
+      { marker: '· ', text: 'Thinking…', legacy: ['✳ ', '✶ ', '✢ ', '● thinking...'] },
     ],
   }
 }
@@ -148,17 +146,15 @@ function shortTurn(): Painted {
   return {
     frames: [createView(), view],
     entries: [
-      { marker: '› ', text: UTTERANCE },
-      // 助手那一行**没有记号**了（U112）——按正文开头认（见 `headOf` 的注）；
-      // `legacy` 是给改前录的那几份标本留的旧写法（见 `EntrySpec.legacy`）
-      { marker: '  ' + headOf(body), text: body, legacy: ['⏺ ', headOf(body)] },
-      { marker: '● thinking...', text: 'thinking...' },
+      { marker: '❯ ', text: UTTERANCE, legacy: ['› '] },
+      { marker: headOf(body), text: body, legacy: ['⏺ ', '  ' + headOf(body)] },
+      { marker: '· ', text: 'Thinking…', legacy: ['✳ ', '✶ ', '✢ ', '● thinking...'] },
     ],
   }
 }
 
-/** 正文（原文）——`stream` 那一形：**单换行折行**，一个段落分隔都没有。 */
-const STREAM_BODY = '工作区基本为空：\n- README.md\n- packages\n就这些 —— 需要我做什么？'
+/** 正文（原文）——`stream` 那一形：Paragraph 与 List 之间带段落空行。 */
+const STREAM_BODY = '工作区基本为空：\n\n- README.md\n- packages\n就这些 —— 需要我做什么？'
 /** 正文（原文）——`leadblank` 那一形：前导 `\n\n`（模型实测如此），渲染层该去掉它。 */
 const LEADBLANK_BODY = '\n\n甲乙丙丁'
 

@@ -174,14 +174,14 @@ describe('停的是别人那一条，本壳那一格不动', () => {
 
     stage.feed([settled()])
     stage.feed([event('turn.start', {})])
-    expect((await stage.screen(WIDE)).statusLine).toContain('● 工作中')
+    expect((await stage.screen(WIDE)).statusLine).toContain('● Working')
 
     // 管理者那边把**别的**一条停了（推来的事实里它变成了已停止）——本壳一个字都不该动
     feed.push([run('s-other', 'stopped'), run(TEST_SESSION, 'running')])
 
     const frame = await stage.screen(WIDE)
-    expect(frame.statusLine).toContain('● 工作中')
-    expect(frame.statusLine).not.toContain('空闲')
+    expect(frame.statusLine).toContain('● Working')
+    expect(frame.statusLine).not.toContain('Ready')
   })
 
   test('停的是本壳这一条 ⇒ 那一格收尾（回执那一屏不再自相矛盾）', async () => {
@@ -190,16 +190,15 @@ describe('停的是别人那一条，本壳那一格不动', () => {
 
     stage.feed([settled()])
     stage.feed([event('turn.start', {})])
-    expect((await stage.screen(WIDE)).statusLine).toContain('● 工作中')
+    expect((await stage.screen(WIDE)).statusLine).toContain('● Working')
 
     // 管理者把**这条**停了：核销之后事实说「已停止」——执行者已经退场，再没有 `turn.end` 可等
     feed.push([run(TEST_SESSION, 'stopped')])
 
     const frame = await stage.screen(WIDE)
-    expect(frame.statusLine).toContain('○ 空闲')
-    expect(frame.statusLine).not.toContain('工作中')
-    // 右位那句也换了（那一格的脸是一整套：○ 空闲 ＋ `/ 命令 · ctrl+c 退出`）
-    expect(frame.statusLine).toContain(HINT_IDLE)
+    expect(frame.statusLine).toContain('● Ready')
+    expect(frame.statusLine).not.toContain('Working')
+    expect(frame.statusLine).toContain('/ cmd')
   })
 
   test('翻回一条**已经停了**的会话 ⇒ 那一格也照新那条收（不是停在上一屏的样子）', async () => {
@@ -209,7 +208,7 @@ describe('停的是别人那一条，本壳那一格不动', () => {
     // 上一屏：这条会话跑着
     stage.feed([settled()])
     stage.feed([event('turn.start', {})])
-    expect((await stage.screen(WIDE)).statusLine).toContain('● 工作中')
+    expect((await stage.screen(WIDE)).statusLine).toContain('● Working')
 
     // 翻回一条早就停了的会话（U49 那条路：选定之后 `session.state` 答复到）
     stage.feed([
@@ -221,7 +220,7 @@ describe('停的是别人那一条，本壳那一格不动', () => {
     ])
 
     const frame = await stage.screen(WIDE)
-    expect(frame.statusLine).toContain('○ 空闲')
-    expect(frame.statusLine).not.toContain('工作中')
+    expect(frame.statusLine).toContain('● Ready')
+    expect(frame.statusLine).not.toContain('Working')
   })
 })

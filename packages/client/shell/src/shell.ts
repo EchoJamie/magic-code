@@ -61,7 +61,7 @@ import {
 } from './components/inline.ts'
 import type { SessionTitleTab } from './session-title-tab.ts'
 
-import type { Dock, PageTurn, Picker, PickerRow, ShellView, UserImage } from './view.ts'
+import type { Dock, PageTurn, Picker, PickerRow, ShellView, ToastState, UserImage } from './view.ts'
 import {
   COMMANDS,
   HINT_BOOTING,
@@ -69,7 +69,6 @@ import {
   HINT_IDLE,
   HINT_LOST,
   HINT_WORKING,
-  MAX_CANDIDATES,
   activeWordOf,
   appendEcho,
   appendOutput,
@@ -499,8 +498,13 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   const chooseInWindow = (request: import('@magic/contracts').ModelSwitchRequest): boolean => {
     if (view.sessionId !== null || view.collaboration?.collaboration !== undefined) return false
     const choice = request.choice ?? view.modelChoice?.choice
-    const said = choice === undefined ? '已选择思考等级' : `已选择 ${modelLabel(choice)}`
-    commit(noteResult({ ...view, modelChoice: { ...view.modelChoice, ...request }, status: { ...view.status, ...(choice === undefined ? {} : { model: modelLabel(choice) }) } }, `${said}；下一条消息起用它`))
+    const label = choice === undefined ? 'reasoning updated (next message)' : `Model: ${modelLabel(choice)} (next message)`
+    commit({
+      ...view,
+      modelChoice: { ...view.modelChoice, ...request },
+      status: { ...view.status, ...(choice === undefined ? {} : { model: modelLabel(choice) }) },
+      toast: { message: label, tone: 'ok' },
+    })
     return true
   }
 
@@ -751,6 +755,24 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
   /** 攒着的那一次补发（`undefined` ＝ 窗口里没排着）。 */
   let pending: ReturnType<typeof setTimeout> | undefined
+  let toastTimer: ReturnType<typeof setTimeout> | undefined
+  const TOAST_MS = 2200
+
+  const scheduleToastClear = (toast: ToastState | null | undefined): void => {
+    if (toastTimer !== undefined) {
+      clearTimeout(toastTimer)
+      toastTimer = undefined
+    }
+    if (toast == null) return
+    toastTimer = setTimeout(() => {
+      toastTimer = undefined
+      if (!disposed && view.toast === toast) commit({ ...view, toast: null })
+    }, TOAST_MS)
+  }
+
+  const showToast = (message: string, tone: ToastState['tone'] = 'ok'): void => {
+    commit({ ...view, toast: { message, tone } })
+  }
 
   /** 立刻就通知——键盘、结构性事件、以及窗口末尾那一次补发都走它。 */
   const flushNow = (): void => {
@@ -787,7 +809,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (next.dock.kind === 'picker' && next.dock.picker.reader !== undefined) {
       reading.set(next.dock.picker.reader.key, next.dock.picker.reader.top)
     }
+    const prevToast = view.toast
     view = next
+    if (next.toast !== prevToast) scheduleToastClear(next.toast)
     // **页签跟着 ② 走**——同一格、同一来源（见 `ShellOptions.sessionTitleTab`）；去重在写出器里
     options.sessionTitleTab?.update(next.status.session)
     if (streaming) notifyCoalesced()
@@ -805,9 +829,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
     const at = activeWordOf(next.draft, next.caret)
     const found = matchCommands(at?.word ?? '', next.skills?.skills ?? [], at?.atStart ?? true)
-    // **封顶在列、报数在右位**（见 `MAX_CANDIDATES`）：截掉几条不静默——状态行说得出
-    // 「还有 N 条」，而想浏览全量走 `/skills`（那才是浏览面，这一栏只是边打边认的辅助）。
-    const candidates = found.slice(0, MAX_CANDIDATES)
+    // **全量下展补全**（T2 D6）：输入 `/` 即展开全部可滚动命令列表（`1/N` 索引），不再截断。
+    const candidates = found
 
     // **刚选定过的那一处不再自荐**：插入点正停在一处**已成引用**的名字尾巴上时不再列候选
     // ——那一栏接着列同一条，就是「刚选完又问你一遍」；更要紧的是它会**吞掉下一次回车**
@@ -3138,9 +3161,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       if (view.dock.picker.source === 'background-detail' && backgroundAt) {
         if (row.value === 'back') popLayer()
         else if (row.value === 'copy') {
-          const copying = options.copyText?.(backgroundAt.command.outputPath) ?? Promise.reject(new Error('本机剪贴板未接入'))
-          void copying.then(() => { if (!disposed) commit(appendReceipt(view, '已复制完整输出路径')) },
-            error => { if (!disposed) commit(appendReceipt(view, `复制失败：${String(error)}`)) })
+          const copying = options.copyText?.(backgroundAt.command.outputPath) ?? Promise.reject(new Error('Clipboard unavailable'))
+          void copying.then(() => { if (!disposed) showToast('Copied output path', 'ok') },
+            error => { if (!disposed) showToast(`Copy failed: ${String(error)}`, 'danger') })
         }
         else if (row.value === 'stop') {
           const { execution, session, id } = backgroundAt.command
@@ -3686,6 +3709,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       models.dispose(); prompt.clear(); layers = []
       if (pending !== undefined) clearTimeout(pending)
       pending = undefined
+      if (toastTimer !== undefined) clearTimeout(toastTimer)
+      toastTimer = undefined
 
       stopExitClock()
       unsubscribeTransport()

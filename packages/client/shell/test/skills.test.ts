@@ -803,7 +803,7 @@ describe('屏上（交互区那一块）', () => {
     // 材料在输入行里看得见。
     const lines = (await dockText(stage)).split('\n')
     expect(lines.some((line) => line.includes('（待发送）'))).toBe(false)
-    expect(lines.some((line) => line.includes('›') && line.includes('/pdf'))).toBe(true)
+    expect(lines.some((line) => line.includes('❯') && line.includes('/pdf'))).toBe(true)
   })
 
   test('没有引用就一行都不多（普通交代的屏与从前一样）', async () => {
@@ -812,7 +812,7 @@ describe('屏上（交互区那一块）', () => {
     expect(await dockText(stage)).not.toContain('技能：')
   })
 
-  test('候选封顶：截掉的条数在右位如实报出来', () => {
+  test('全量可滚动候选：不再硬封顶，所有匹配命令均可上下浏览', () => {
     const stage = createStage()
     const many = Array.from({ length: MAX_CANDIDATES + 3 }, (_, at) =>
       skill(`build-${String(at).padStart(2, '0')}`),
@@ -822,8 +822,7 @@ describe('屏上（交互区那一块）', () => {
     feedCatalog(stage, many)
 
     const view = stage.shell.getView()
-    expect(view.completion?.candidates).toHaveLength(MAX_CANDIDATES)
-    expect(view.status.hint).toContain('还有 3 条')
+    expect(view.completion?.candidates).toHaveLength(MAX_CANDIDATES + 3)
   })
 })
 

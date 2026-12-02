@@ -26,7 +26,8 @@ export function fitKeyHints(
   let used = 0
 
   for (const item of items) {
-    const itemWidth = stringWidth(item.key) + 1 + stringWidth(item.label)
+    const labelWidth = item.label === '' ? 0 : 1 + stringWidth(item.label)
+    const itemWidth = stringWidth(item.key) + labelWidth
     const nextWidth = kept.length === 0 ? itemWidth : used + gap + itemWidth
     if (nextWidth > maxWidth) break
     kept.push(item)
@@ -50,7 +51,9 @@ export function KeyHints({ items, gap = 2, maxWidth }: KeyHintsProps) {
       {visible.map((item) => (
         <Box key={`${item.key}:${item.label}`} flexDirection="row" flexShrink={0}>
           <Text bold color={theme.text.primary}>{item.key}</Text>
-          <Text color={theme.text.muted}>{` ${item.label}`}</Text>
+          {item.label !== '' ? (
+            <Text color={theme.text.muted}>{` ${item.label}`}</Text>
+          ) : null}
         </Box>
       ))}
     </Box>

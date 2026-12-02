@@ -1,4 +1,4 @@
-import { Box, useWindowSize } from 'ink'
+import { Box, useStdout, useWindowSize } from 'ink'
 import type { ReactNode } from 'react'
 
 export type ViewportSize = {
@@ -15,6 +15,18 @@ export function useViewportSize(): ViewportSize {
   }
 }
 
+/**
+ * Clamp layout width to injected TTY streams (`FakeTty` in `record()`) without overriding
+ * explicit `columns` passed into `renderToString(...)` (whose default `StdoutContext` points to `process.stdout`).
+ */
+export function useEffectiveWidth(columns: number): number {
+  const { stdout } = useStdout()
+  const ttyCols = stdout !== undefined && stdout !== process.stdout && stdout.isTTY === true && typeof stdout.columns === 'number' && stdout.columns > 0
+    ? stdout.columns
+    : undefined
+  return ttyCols !== undefined ? Math.min(Math.max(1, columns), ttyCols) : Math.max(1, columns)
+}
+
 export type ViewportProps = {
   readonly columns?: number | undefined
   readonly rows?: number | undefined
@@ -28,7 +40,7 @@ export type ViewportProps = {
  */
 export function Viewport({ columns, rows, maxHeight, children }: ViewportProps) {
   const detected = useViewportSize()
-  const width = Math.max(20, columns ?? detected.columns)
+  const width = useEffectiveWidth(columns ?? detected.columns)
   const height = maxHeight ?? Math.max(1, (rows ?? detected.rows) - 1)
 
   return (

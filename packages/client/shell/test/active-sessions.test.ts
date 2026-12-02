@@ -250,7 +250,7 @@ describe('列表那一屏（真按键）', () => {
     expect(docked(frame, '正在跑 bash')).toBe(true)
     expect(docked(frame, '当前空闲')).toBe(true)
     // 键位提示对得上键位（这一屏多两件：搜索与换范围）
-    expect(says(frame, '打字筛')).toBe(true)
+    expect(says(frame, 'Type filter')).toBe(true)
   })
 
   test('打字＝按名字筛；退格＝把筛词删回去', async () => {

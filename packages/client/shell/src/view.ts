@@ -479,32 +479,32 @@ function hintKeepingDock(from: ShellView, next: string): string {
 export type StatusState = 'background' | 'idle' | 'working' | 'waiting' | 'retrying' | 'error' | 'lost'
 
 /** 空闲态右位提示。 */
-export const HINT_IDLE = '/ 命令 · ctrl+c 退出'
+export const HINT_IDLE = '/ commands   Ctrl+O log   Ctrl+C quit'
 
-export const HINT_LOST = '/connect 重连 · ctrl+r 刷新 · ctrl+c 退出'
+export const HINT_LOST = '/connect reconnect   Ctrl+R refresh   Ctrl+C quit'
 
-export const HINT_WORKING = 'Esc 停止 · ctrl+c 停或离开'
+export const HINT_WORKING = 'Esc stop   Ctrl+C interrupt'
 /** 退避中右位提示（后段动态：`1.6s 后重发 · 不用管`）。 */
-const HINT_RETRYING_TAIL = '后重发 · 不用管'
-export const HINT_BOOTING = '启动中——恢复跑完才受理输入'
+const HINT_RETRYING_TAIL = 'retry pending'
+export const HINT_BOOTING = 'Booting — waiting for session restore'
 /** 临时层提示留在菜单；纯列表支持 ← 返回，字段保留光标编辑。 */
-export const HINT_PICKER = '↑↓ 选择 · Enter 选定 · ← / Esc 返回'
+export const HINT_PICKER = '↑↓ select   Enter confirm   Esc back'
 /**
  * **纯读那一屏**的右位提示（`/mcp`）——没有「选定」这回事，故不报「回车 定」。
  *
  * 由头：键位提示得**对得上键位**。`/mcp` 的抽屉里回车什么都不做（重连是另一条命令，
  * 明写 `/mcp reconnect <名字>`），照抄 `HINT_PICKER` 就是教用户按一个没有用的键。
  */
-export const HINT_PICKER_READ = '↑↓ 选择 · ← / Esc 返回'
+export const HINT_PICKER_READ = '↑↓ select   ← / Esc back'
 
-export const HINT_PICKER_SESSION = '↑↓ 选择 · 打字筛选 · Ctrl+G 操作 · Esc 返回'
+export const HINT_PICKER_SESSION = '↑↓ select   Type filter   Ctrl+G actions   Esc back'
 
 /** 设置筛词原位编辑；Esc 退当前层。 */
-export const HINT_PICKER_CONFIG = '↑↓ 选择 · 输入筛词 · Esc 返回'
+export const HINT_PICKER_CONFIG = '↑↓ select   Type filter   Esc back'
 
-const HINT_PICKER_TASK = '↑↓ 选 · 回车 定 · esc 返回'
+const HINT_PICKER_TASK = '↑↓ select   Enter confirm   Esc back'
 
-export const STOP_KEYS_HINT = 'ctrl+x 停 · ctrl+w 只停这一轮'
+export const STOP_KEYS_HINT = 'Ctrl+X stop   Ctrl+W stop turn'
 
 export function stopReceiptOf(input: {
   readonly title: string
@@ -531,7 +531,7 @@ export function stopReceiptOf(input: {
   }
 }
 /** 自动补全右位提示（原型 · 场景 11）。 */
-export const HINT_COMPLETION = '↑↓ 选 · Tab 补全 · esc 收起'
+export const HINT_COMPLETION = '↑↓ select   Tab complete   Esc close'
 
 /** 通知只关联当前实际内容，不生成完成／审批回执。 */
 export function presentedNoticeOf(view: ShellView): string | undefined {
@@ -576,9 +576,9 @@ export function escapeHintOf(view: Pick<ShellView, 'escapes'>): string | undefin
   return `${latest.session.slice(0, 8)} ${kindCopy}${more} · /resume 查看`
 }
 
-export const HINT_PROMPT = 'Enter 确定 · ←/→ 编辑 · Esc 取消'
+export const HINT_PROMPT = 'Enter confirm   Esc cancel'
 
-export const HINT_EXIT_ARMED = '再按一次 ctrl+c 退出'
+export const HINT_EXIT_ARMED = 'Press Ctrl+C again to exit'
 
 export type ShellStatus = {
   readonly state: StatusState
@@ -653,7 +653,14 @@ export type QuestionPrompt =
       readonly note?: string
     }
 
+export type ToastState = {
+  readonly message: string
+  readonly tone: 'ok' | 'warn' | 'danger' | 'info'
+}
+
 export type ShellView = {
+  /** Transient bottom toast notification (model switch, copy, validation). */
+  readonly toast?: ToastState | null
   /** Engine 当前提醒的来源；只用于确认对应内容已呈现。 */
   readonly notice?: RunNotice | undefined
   /**
@@ -831,6 +838,7 @@ export function createView(input: CreateViewInput = {}): ShellView {
     refs: [],
     stashed: null,
     flash: null,
+    toast: null,
     question: null,
 
     exitArmed: false,
@@ -966,21 +974,36 @@ export function reduce(
     case 'paths.catalog':
       return { ...view, paths: event.data }
 
-    case 'model.switched':
-      // 一次性的事**进记录区当回执**（状态行只放「此刻」）；成了顺手更新 ③ **和 ④ 的分母**
-      // （换过去那一刻分母就得跟着走——**切换事件自己带着新预算**；未知＝`null`，
-      // **不沿用换之前那个模型的容量**）。**没换成＝原样不动**（切不动就不动）。
-      return appendReceipt(
-        event.data.ok && event.data.model !== undefined
-          ? patchStatus({ ...view, modelChoice: { ...(event.data.choice === undefined ? {} : { choice: event.data.choice }), ...(event.data.reasoning === undefined ? {} : { reasoning: event.data.reasoning }) }, modelCurrent: event.data.provider === undefined || event.data.choice === undefined || event.data.protocol === undefined || event.data.endpoint === undefined ? view.modelCurrent : { protocol: event.data.protocol, endpoint: event.data.endpoint, choice: event.data.choice, provider: event.data.provider, model: event.data.model, ...(event.data.reasoning === undefined ? {} : { reasoning: event.data.reasoning }) } }, {
-              model: event.data.choice === undefined ? view.status.model : modelLabel(event.data.choice),
-              window: event.data.inputBudget ?? null,
-            })
-          : view,
-        event.data.ok
-          ? `已选择 ${event.data.choice === undefined ? '模型' : modelLabel(event.data.choice)}`
-          : `换模型未成：${event.data.reason ?? '未说缘由'}`,
-      )
+    case 'model.switched': {
+      const updated = event.data.ok && event.data.model !== undefined
+        ? patchStatus({
+            ...view,
+            modelChoice: {
+              ...(event.data.choice === undefined ? {} : { choice: event.data.choice }),
+              ...(event.data.reasoning === undefined ? {} : { reasoning: event.data.reasoning }),
+            },
+            modelCurrent: event.data.provider === undefined || event.data.choice === undefined || event.data.protocol === undefined || event.data.endpoint === undefined
+              ? view.modelCurrent
+              : {
+                  protocol: event.data.protocol,
+                  endpoint: event.data.endpoint,
+                  choice: event.data.choice,
+                  provider: event.data.provider,
+                  model: event.data.model,
+                  ...(event.data.reasoning === undefined ? {} : { reasoning: event.data.reasoning }),
+                },
+          }, {
+            model: event.data.choice === undefined ? view.status.model : modelLabel(event.data.choice),
+            window: event.data.inputBudget ?? null,
+          })
+        : view
+
+      if (event.data.ok) {
+        const label = event.data.choice === undefined ? 'updated' : modelLabel(event.data.choice)
+        return { ...updated, toast: { message: `Switched model tier to ${label}`, tone: 'ok' } }
+      }
+      return { ...updated, toast: { message: event.data.reason ?? 'Model switch failed', tone: 'danger' } }
+    }
 
     case 'model.catalog':
       return {

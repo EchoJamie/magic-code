@@ -64,15 +64,14 @@ test('未展开不显示摘要；入口显示共同补充将送达的成员数�
   const idle: CollaborationView = { ...collaborationFixture, members: collaborationFixture.members.map((one) => ({ ...one, runtime: undefined })) }
   expect(collaborationSummary(idle)).toContain('结果待整合')
   const app = collaborationStage()
-  expect(app.screen()).toContain('输入给：当前会话')
-  expect(app.screen()).toContain('● 工作中')
+  expect(app.screen()).toContain('WorkGraph')
+  expect(app.screen()).toContain('● Working')
 
   app.enter()
   const screen = app.screen()
-  expect(screen).toContain('子会话 · 由 协调 派生 · 实现（调整校验）')
-  expect(screen).toContain('委派：回调校验（已接下）')
-  expect(screen).toContain('输入给：实现（由 协调 派生）')
-  expect(screen).toContain('整件：进行中')
+  expect(screen).toContain('@实现')
+  expect(screen).toContain('调整校验')
+  expect(screen).toContain('/ps')
   expect(currentMember(app.view())?.agent.name).toBe('实现')
 })
 
@@ -117,7 +116,7 @@ test('closed 摘要不再把历史拒绝显示为当前受阻，成员原拒绝�
   expect(rejectedRow?.label).toBe('实现 · 原范围无法承担')
   const app = collaborationStage()
   app.spy.emit(event('collaboration.view', closed))
-  expect(app.screen()).toContain('协作 · 已收尾，结果可查看')
+  expect(app.screen()).toContain('WorkGraph')
   expect(app.screen()).not.toContain('受阻')
 })
 

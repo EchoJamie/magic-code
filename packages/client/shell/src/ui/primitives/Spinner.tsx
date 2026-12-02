@@ -48,7 +48,7 @@ export function Spinner({
   color,
 }: SpinnerProps) {
   const theme = useTheme()
-  const [tickNow, setTickNow] = useState<number>(() => now ?? Date.now())
+  const [tickNow, setTickNow] = useState<number>(() => now ?? startedAt ?? 0)
 
   useEffect(() => {
     if (!active || now !== null) return

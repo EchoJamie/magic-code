@@ -13,22 +13,28 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { rowLines } from '../src/components/log.ts'
-import { MARKS } from '../src/boards/conversation/marks.ts'
+import { render } from 'ink-testing-library'
+import { createElement as h } from 'react'
+import { ThemeProvider } from '../src/theme/context.tsx'
+import { resolveTheme, SYMBOLS } from '../src/theme/tokens.ts'
+import { ToolGroupBlock } from '../src/ui/conversation/ToolCallBlock.tsx'
 import { event } from './events.ts'
-import { createStage } from './screen.ts'
+import { createStage, plain } from './screen.ts'
 
 const SCREEN = { columns: 100, rows: 40 } as const
+const theme = resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' })
 
-/** 一条行 → 显示行（纯函数——收拢那个形只在重建时出现，故直接喂一条）。 */
-function linesOf(row: Parameters<typeof rowLines>[0]): readonly string[] {
-  return rowLines(row, { columns: SCREEN.columns, expanded: false }).map((line) =>
-    line.segments.map((piece) => piece.text).join(''),
-  )
+function renderGroup(names: readonly string[]): string {
+  const ui = render(h(ThemeProvider, { mode: 'dark', children: h(ToolGroupBlock, { names }) }))
+  try {
+    return plain(ui.lastFrame() ?? '')
+  } finally {
+    ui.unmount()
+  }
 }
 
-describe('工具行 · 状态位在身份记号右边（2026-10-01 裁定）', () => {
-  test('成：`▸ ✓ read(…)`——状态位**紧跟在身份记号右边**', async () => {
+describe('工具行 · ● + 语义色与 ⎿ 子行', () => {
+  test('成：`● read(a.txt)`——语义绿 `●`', async () => {
     const stage = createStage()
     stage.feed([
       event('tool.call', { name: 'read', args: { path: 'a.txt' } }, { id: 71 }),
@@ -36,17 +42,15 @@ describe('工具行 · 状态位在身份记号右边（2026-10-01 裁定）', (
     ])
 
     const frame = await stage.screen(SCREEN)
-
-    // **位置判据**：`▸` 在第 3 格、状态位在第 5 格（都是 0 起）——缩进 2 ＋ `▸ ` 2
-    const row = frame.rowOf('▸ ✓ read(a.txt)')
+    const row = frame.rowOf('● read(a.txt)')
     const cells = frame.cellsOf(row)
 
-    expect(cells[2]?.text).toBe('▸')
-    expect(cells[3]?.text).toBe(' ')
-    expect(cells[4]).toMatchObject({ text: MARKS.ok, fg: '#98c379' })
+    expect(cells[2]).toMatchObject({ text: SYMBOLS.dot, fg: theme.semantic.ok!.toLowerCase() })
+    expect(cells.at(-1)?.text).toBe(')')
+    expect(frame.textAt(row).trimEnd()).toBe('  ● read(a.txt)')
   })
 
-  test('败：`▸ × exec(…)`——同一个位置，形状换成叉', async () => {
+  test('败：`● exec(make test)`——语义红 `●` + ⎿ 失败摘要', async () => {
     const stage = createStage()
     stage.feed([
       event('tool.call', { name: 'exec', args: { command: 'make test' } }, { id: 71 }),
@@ -54,71 +58,28 @@ describe('工具行 · 状态位在身份记号右边（2026-10-01 裁定）', (
     ])
 
     const frame = await stage.screen(SCREEN)
-    const row = frame.rowOf('▸ × exec(make test)')
+    const row = frame.rowOf('● exec(make test)')
 
-    expect(frame.cellsOf(row)[4]).toMatchObject({ text: MARKS.fail, fg: '#e06c75' })
-  })
-
-  /**
-   * **行尾不再有状态位**（这条把「挪走」钉死）：整行最后一个可见字符是参数那一截的
-   * 右括号，不是勾/叉。改前那一版是**靠右摆**的，这一条在那一版上必红。
-   */
-  test('**行尾不再挂着状态位**（靠右那一版的反面）', async () => {
-    const stage = createStage()
-    stage.feed([
-      event('tool.call', { name: 'read', args: { path: 'a.txt' } }, { id: 71 }),
-      event('tool.result', { call: 71, ok: true, output: { text: '一行' } }, { id: 72 }),
-    ])
-
-    const frame = await stage.screen(SCREEN)
-    const row = frame.rowOf('▸ ✓ read(a.txt)')
-
-    expect(frame.cellsOf(row).at(-1)?.text).toBe(')')
-    // 而且**整行最右边没有一大截填充**（靠右那一版靠的就是它）——行长＝内容长
-    expect(frame.textAt(row).trimEnd()).toBe('  ▸ ✓ read(a.txt)')
+    expect(frame.cellsOf(row)[2]).toMatchObject({ text: SYMBOLS.dot, fg: theme.semantic.danger!.toLowerCase() })
+    expect(frame.has('⎿  没有这个目标')).toBe(true)
   })
 })
 
-describe('回执与工具组 · 不带记号（2026-10-01 裁定）', () => {
-  test('回执：**无记号**，靠缩进一级 ＋ 弱色（`·` 不再做身份）', async () => {
+describe('换模型走 Toast 与工具组收拢零 `·`', () => {
+  test('换模型反馈走底部 Toast（不污染对话记录流，且无 `·`）', async () => {
     const stage = createStage()
     stage.feed([event('model.switched', { choice: 'cantrip', ok: true, model: 'MiniMax-M2', provider: 'minimax' })])
 
     const frame = await stage.screen(SCREEN)
-    const row = frame.rowOf('已选择 Cantrip')
-    const cells = frame.cellsOf(row)
-
-    // 头两格是空白（缩进一级），第 3 格**就是正文**——不是 `·`
-    expect(cells[0]?.text).toBe(' ')
-    expect(cells[1]?.text).toBe(' ')
-    expect(cells[2]?.text).toBe('已')
-    expect(cells[2]?.fg).toBe('#5a626f') // 最弱那一档
-    // 而 `·` 在这一行里**一次都不出现**（它只做分隔符）
-    expect(frame.textAt(row)).not.toContain(MARKS.sep)
+    expect(frame.has('Switched model tier to Cantrip')).toBe(true)
+    expect(frame.record.some((line) => line.text.includes('Switched model'))).toBe(false)
+    expect(frame.screen.lines.some((line) => line.includes('·'))).toBe(false)
   })
 
-  test('收拢的工具组：**也不带记号**（`●` 只表示「进行中」，不做身份）', () => {
-    const lines = linesOf({ kind: 'toolgroup', key: 'g', names: ['ls', 'read'] })
+  test('收拢的工具组使用逗号分隔，不含 `·`', () => {
+    const text = renderGroup(['ls', 'read'])
 
-    expect(lines).toEqual(['  2 次工具调用（ls · read）'])
-    // 行首那个 `●` **不许在**（它是改前那一版的样子）
-    expect(lines[0]?.startsWith(MARKS.dot)).toBe(false)
-    // 而 `·` 照旧在**行内**做分隔（`ls · read` 那一段）
-    expect(lines[0]).toContain(MARKS.sep)
-  })
-
-  /**
-   * **`·` 的两职只剩一职**（这条是那条例行的规矩的可跑版）：
-   * 全仓的 `MARKS` 里，只有 `sep` 是 `·`；没有任何一行**以** `·` 起头当身份。
-   */
-  test('`·` 只做分隔符：没有任何一行以它起头（身份那一职已交出）', () => {
-    const rows = [
-      { kind: 'receipt' as const, key: 'r', text: '已切到 名字' },
-      { kind: 'toolgroup' as const, key: 'g', names: ['ls', 'read'] },
-    ]
-
-    for (const row of rows) {
-      for (const line of linesOf(row)) expect(line.trimStart().startsWith(MARKS.sep)).toBe(false)
-    }
+    expect(text).toContain('2 tool calls  (ls, read)')
+    expect(text).not.toContain('·')
   })
 })

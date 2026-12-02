@@ -244,7 +244,7 @@ describe('`/config` · 筛', () => {
     // ⚠️ 「不设专门的搜索模式」：打进去的字**一个都不进草稿**（草稿照旧空着——这一屏接管了
     // 输入，而它没有另开一个输入框），筛词报在列表下方那行说明里（用户看得见自己在筛什么）
     expect(draftOf(stage)).toBe('')
-    expect(hintOf(stage)).toBe('筛选「外部」——接着打收窄，退格删一个字\n↑↓ 选择 · 输入筛词 · Esc 返回')
+    expect(hintOf(stage)).toBe(`筛选「外部」——接着打收窄，退格删一个字\n${HINT_PICKER_CONFIG}`)
   })
 
   test('筛按**屏上看得见的字**（名称 ＋ 当前值那一格）——打值里的字也找得到', () => {
@@ -264,7 +264,7 @@ describe('`/config` · 筛', () => {
 
     stage.press(BACKSPACE)
     // 「外」还在筛（一个字也是筛词）
-    expect(hintOf(stage)).toBe('筛选「外」——接着打收窄，退格删一个字\n↑↓ 选择 · 输入筛词 · Esc 返回')
+    expect(hintOf(stage)).toBe(`筛选「外」——接着打收窄，退格删一个字\n${HINT_PICKER_CONFIG}`)
     stage.press(BACKSPACE)
 
     // 七项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
@@ -279,7 +279,7 @@ describe('`/config` · 筛', () => {
 
     stage.type('zzz')
     expect(labelsOf(stage)).toEqual([])
-    expect(hintOf(stage)).toBe('没有匹配「zzz」的项——退格删一个字\n↑↓ 选择 · 输入筛词 · Esc 返回')
+    expect(hintOf(stage)).toBe(`没有匹配「zzz」的项——退格删一个字\n${HINT_PICKER_CONFIG}`)
     // 抽屉没被收起：接着退格、或 `esc` 走人——两个动作都还在
     expect(statusHintOf(stage)).toBe('')
   })
@@ -331,8 +331,8 @@ describe('`/config` · 选中即进那一屏', () => {
     expect(pickerOf(direct)?.rows.some((row) => row.value === 'edit:cantrip')).toBe(false)
     const a = await direct.screen({ columns: 100, rows: 40 })
     const b = await viaConfig.screen({ columns: 100, rows: 40 })
-    expect(a.content.map((one) => one.text)).toEqual(['› /model'])
-    expect(b.content.map((one) => one.text)).toEqual(['› /config'])
+    expect(a.content.map((one) => one.text.trim())).toEqual(['❯ /model'])
+    expect(b.content.map((one) => one.text.trim())).toEqual(['❯ /config'])
   })
 
   test('「外部工具」⇒ `/mcp` 那一屏（总览）', () => {
@@ -469,8 +469,8 @@ describe('`/config` · 那一格写什么（纯函数）', () => {
 })
 
 describe('`/config` · 键位提示', () => {
-  test('右位那句是**这一屏能做的**：比通用那句多一个「打字筛」', () => {
-    expect(HINT_PICKER_CONFIG).toBe('↑↓ 选择 · 输入筛词 · Esc 返回')
-    expect(HINT_PICKER).not.toContain('打字筛')
+  test('右位那句是**这一屏能做的**：比通用那句多一个「Type filter」', () => {
+    expect(HINT_PICKER_CONFIG).toBe('↑↓ select   Type filter   Esc back')
+    expect(HINT_PICKER).not.toContain('Type filter')
   })
 })
