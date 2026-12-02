@@ -416,8 +416,12 @@ final class NativeTests: XCTestCase {
         let helper = room.appendingPathComponent("magic ' 中文")
         try PrivateFiles.write(Data("#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"${MAGIC_HOME-unset}\" \"$@\"\n".utf8), to: helper, mode: 0o700)
         let session = "session '; echo injected; #"
+        let pureCopy = TerminalCommand.copyCommand(session: session)
+        XCTAssertEqual(pureCopy, "magic resume 'session '\\''; echo injected; #'")
+        XCTAssertFalse(pureCopy.contains("MAGIC_HOME="))
+        XCTAssertFalse(pureCopy.contains("cd --"))
         for base in [room.appendingPathComponent("实例 ' \" $(echo injected) 空格"), room] {
-            let command = TerminalCommand.make(helper: helper, workspace: workspace, base: base, session: session)
+            let command = TerminalCommand.shellExecutionCommand(workspace: workspace, customMagicHome: base, executable: helper, session: session)
             let process = Process(); let output = Pipe()
             process.executableURL = URL(fileURLWithPath: "/bin/zsh"); process.arguments = ["-f", "-c", command]; process.standardOutput = output
             process.environment = ["MAGIC_HOME": "/wrong-instance", "PATH": "/usr/bin:/bin"]
@@ -429,9 +433,15 @@ final class NativeTests: XCTestCase {
         }
     }
     func testDefaultInstalledResumeCommandKeepsOnlyRequiredLocation() {
-        let command = TerminalCommand.make(helper: URL(fileURLWithPath: "/Users/example/.local/bin/magic"),
-            workspace: URL(fileURLWithPath: "/Users/example/project"), base: URL(fileURLWithPath: "/Users/example"), session: "session-one")
-        XCTAssertEqual(command, "cd -- '/Users/example/project' && MAGIC_HOME='/Users/example' '/Users/example/.local/bin/magic' resume 'session-one'")
+        XCTAssertEqual(TerminalCommand.copyCommand(session: "session-one"), "magic resume session-one")
+        XCTAssertEqual(TerminalCommand.copyCommand(session: "44c5e3f4-1111-2222-3333-444455556666"),
+                       "magic resume 44c5e3f4-1111-2222-3333-444455556666")
+        let shellCmd = TerminalCommand.shellExecutionCommand(
+            workspace: URL(fileURLWithPath: "/Users/example/project"),
+            customMagicHome: nil,
+            session: "session-one"
+        )
+        XCTAssertEqual(shellCmd, "cd -- '/Users/example/project' && magic resume session-one")
     }
     @MainActor func testSignedHelperNativeHandshakeInspectAndShutdown() async throws { try await hostRoundTrip() }
     @MainActor private func controlledModel(options: [String: Any], notifications: NotificationCoordinator? = nil) throws -> (AppModel, URL) {
@@ -584,21 +594,114 @@ final class NativeTests: XCTestCase {
         let item = try changed(XCTUnwrap(model.works.first), ["workspace": [room.appendingPathComponent("中文 空格 ' \" $()").path]])
         model.inspect(item)
         for _ in 0..<2 { model.copyCommand(item) }
-        let command = try model.resumeCommand(item)
+        let command = model.resumeCommand(item)
+        XCTAssertEqual(command, "magic resume session-completed")
         XCTAssertEqual(copies, [command, command]); XCTAssertEqual(model.actionMessage, "已复制")
-        XCTAssertTrue(command.contains(" resume 'session-completed'"))
-        XCTAssertTrue(command.contains(TerminalCommand.quote(item.workspace[0])))
-        XCTAssertTrue(command.contains("MAGIC_HOME=\(TerminalCommand.quote(room.path))"))
+        XCTAssertFalse(command.contains("MAGIC_HOME="))
+        XCTAssertFalse(command.contains("cd --"))
         XCTAssertFalse(command.contains("--open-request"))
-        XCTAssertFalse(traces(room).contains { ($0["message"] as? [String: Any])?["t"] as? String == "native.inspect" })
-        XCTAssertTrue(command.contains(TerminalCommand.quote(try model.cliURL.path)))
         XCTAssertFalse(command.contains(".app/"))
+        XCTAssertFalse(traces(room).contains { ($0["message"] as? [String: Any])?["t"] as? String == "native.inspect" })
         try FileManager.default.removeItem(at: model.cliURL)
         model.copyCommand(item)
-        XCTAssertEqual(copies.count, 2)
-        XCTAssertTrue(model.actionMessage?.contains("缺少终端组件") == true)
+        XCTAssertEqual(copies.count, 3)
+        XCTAssertEqual(model.actionMessage, "已复制")
         XCTAssertTrue(model.isCurrent)
+    }
 
+    @MainActor func testTerminalLauncherScriptsEscapingAndPreferences() async throws {
+        XCTAssertEqual(
+            try TerminalLauncher.appleScriptString("/tmp/中文 \"引号\" \\ 反斜杠"),
+            "\"/tmp/中文 \\\"引号\\\" \\\\ 反斜杠\""
+        )
+        for bad in ["/tmp/line\nbreak", "/tmp/tab\there", "/tmp/cr\rhere", "/tmp/nul\0here"] {
+            XCTAssertThrowsError(try TerminalLauncher.appleScriptString(bad)) { error in
+                XCTAssertEqual(error as? TerminalLauncherError, .invalidAppleScriptCharacter)
+            }
+        }
+
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .copyOnly, isInstalled: { _ in true }), .copyOnly)
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .auto, isInstalled: { $0 == .ghostty || $0 == .terminal }), .ghostty)
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .auto, isInstalled: { $0 == .iterm2 || $0 == .terminal }), .iterm2)
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .auto, isInstalled: { $0 == .terminal }), .terminal)
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .auto, isInstalled: { _ in false }), .copyOnly)
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .warp, isInstalled: { $0 == .terminal }), .copyOnly)
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .warp, isInstalled: { $0 == .warp }), .warp)
+
+        let workspace = URL(fileURLWithPath: "/Users/example/工作区 \"main\"")
+        let customBase = URL(fileURLWithPath: "/Users/example/custom base")
+        let ghosttyTab = try TerminalLauncher.ghosttyScript(
+            workspace: workspace, customMagicHome: nil, session: "44c5e3f4-1111-2222-3333-444455556666", openMode: .newTab
+        )
+        XCTAssertTrue(ghosttyTab.contains("new tab in front window with configuration cfg"))
+        XCTAssertTrue(ghosttyTab.contains("set initial working directory of cfg to \"/Users/example/工作区 \\\"main\\\"\""))
+        XCTAssertTrue(ghosttyTab.contains("set initial input of cfg to \"magic resume 44c5e3f4-1111-2222-3333-444455556666\" & linefeed"))
+        XCTAssertFalse(ghosttyTab.contains("environment variables"))
+
+        let ghosttyWindow = try TerminalLauncher.ghosttyScript(
+            workspace: workspace, customMagicHome: customBase, session: "s-1", openMode: .newWindow
+        )
+        XCTAssertTrue(ghosttyWindow.contains("new window with configuration cfg"))
+        XCTAssertFalse(ghosttyWindow.contains("new tab in front window"))
+        XCTAssertTrue(ghosttyWindow.contains("set environment variables of cfg to {\"MAGIC_HOME=/Users/example/custom base\"}"))
+
+        let terminalScript = try TerminalLauncher.terminalAppScript(
+            workspace: workspace, customMagicHome: customBase, session: "s-1"
+        )
+        XCTAssertTrue(terminalScript.contains("tell application id \"com.apple.Terminal\""))
+        XCTAssertTrue(terminalScript.contains("do script "))
+        XCTAssertFalse(terminalScript.contains("System Events"))
+        XCTAssertFalse(terminalScript.contains("keystroke"))
+
+        let itermScript = try TerminalLauncher.iterm2Script(
+            workspace: workspace, customMagicHome: nil, session: "s-1", openMode: .newTab
+        )
+        XCTAssertTrue(itermScript.contains("tell application id \"com.googlecode.iterm2\""))
+        XCTAssertTrue(itermScript.contains("create tab with default profile"))
+        XCTAssertTrue(itermScript.contains("write text "))
+
+        let warpTab = TerminalLauncher.warpURL(workspace: workspace, openMode: .newTab)
+        let warpWindow = TerminalLauncher.warpURL(workspace: workspace, openMode: .newWindow)
+        XCTAssertEqual(warpTab?.scheme, "warp")
+        XCTAssertEqual(warpTab?.host, "action")
+        XCTAssertEqual(warpTab?.path, "/new_tab")
+        XCTAssertEqual(URLComponents(url: try XCTUnwrap(warpTab), resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value, workspace.path)
+        XCTAssertEqual(warpWindow?.path, "/new_window")
+
+        let (model, room) = try controlledModel(options: ["notice": true])
+        defer { model.systemQuit {} }
+        XCTAssertEqual(model.preferredTerminal, .auto)
+        XCTAssertEqual(model.terminalOpenMode, .newTab)
+        XCTAssertNil(model.customMagicHome)
+
+        model.setPreferredTerminal(.ghostty)
+        model.setTerminalOpenMode(.newWindow)
+        let reloaded = AppModel(appURL: room.appendingPathComponent("Magic Code.app"), validationRoot: room,
+                                notificationPort: NotificationCoordinator(send: { _ in }))
+        XCTAssertEqual(reloaded.preferredTerminal, .ghostty)
+        XCTAssertEqual(reloaded.terminalOpenMode, .newWindow)
+
+        var launchedArgs: (PreferredTerminal, TerminalOpenMode, String, String)?
+        model.terminalLaunchHandler = { preferred, openMode, ws, _, _, session, _ in
+            launchedArgs = (preferred, openMode, ws.path, session)
+            return TerminalLaunchOutcome(
+                terminal: .ghostty,
+                status: .fallbackCopied(reason: "not authorized", needsAutomationPermission: true),
+                copiedCommand: TerminalCommand.copyCommand(session: session),
+                message: "请在「系统设置 › 隐私与安全性 › 自动化」允许控制 Ghostty；已复制接回命令"
+            )
+        }
+        model.start(); try await eventually { model.isCurrent }
+        let primaryDir = room.appendingPathComponent("primary-ws").path
+        let item = try changed(XCTUnwrap(model.works.first), ["workspace": [primaryDir]])
+        model.openInTerminal(item)
+        try await eventually { model.terminalLaunchNotice != nil }
+        XCTAssertEqual(launchedArgs?.0, .ghostty)
+        XCTAssertEqual(launchedArgs?.1, .newWindow)
+        XCTAssertEqual(launchedArgs?.2, primaryDir)
+        XCTAssertEqual(launchedArgs?.3, "session-completed")
+        XCTAssertTrue(model.terminalNeedsAutomationPermission)
+        XCTAssertEqual(model.actionMessage, model.terminalLaunchNotice)
     }
 
     @MainActor func testStatusPanelNaturalWindowKeepsUnreadResultVisible() async throws {

@@ -270,15 +270,17 @@ private struct WorkDetail: View {
                     }
                 }
                 SettingsCard(title: "接回对话") {
-                    Text("复制后，在你的终端执行以下命令。").font(.caption).foregroundStyle(.secondary)
-                    if let command = try? model.resumeCommand(work) {
-                        Text(command).font(.system(.caption, design: .monospaced)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityIdentifier("work-resume-command")
-                    } else {
-                        Text("终端组件缺失，请先修复安装。").foregroundStyle(.secondary)
-                        Button("修复终端组件") { model.installCLI() }
+                    Text("直接拉起首选终端，或复制命令到终端执行。").font(.caption).foregroundStyle(.secondary)
+                    Text(model.resumeCommand(work)).font(.system(.caption, design: .monospaced)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityIdentifier("work-resume-command")
+                    HStack(spacing: 8) {
+                        Button("在终端接回", systemImage: "terminal") { model.openInTerminal(work) }.buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("open-work-in-terminal")
+                        Button("复制接回命令", systemImage: "doc.on.doc") { model.copyCommand(work) }.buttonStyle(.bordered)
+                            .accessibilityIdentifier("copy-work-resume-command")
                     }
-                    Button("复制接回命令", systemImage: "doc.on.doc") { model.copyCommand(work) }.buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("copy-work-resume-command")
+                    if let notice = model.terminalLaunchNotice {
+                        Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 if work.currentNotice != nil || !work.workspace.isEmpty || work.members != nil {
                     VStack(alignment: .leading, spacing: 16) {

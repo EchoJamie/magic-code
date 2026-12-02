@@ -43,6 +43,10 @@ enum AppLanguage: String, CaseIterable {
     @Published private(set) var evidencePaths: [String] = []
     @Published var appearance: AppAppearance
     @Published var language: AppLanguage
+    @Published var preferredTerminal: PreferredTerminal
+    @Published var terminalOpenMode: TerminalOpenMode
+    @Published var terminalLaunchNotice: String?
+    @Published var terminalNeedsAutomationPermission = false
     @Published private(set) var list = WorkList()
     @Published private(set) var selected: String?
     let sessions = SessionBrowserModel()
@@ -69,12 +73,16 @@ enum AppLanguage: String, CaseIterable {
     #endif
     @Published private(set) var selectedBase: URL?
     var effectiveBase: URL { selectedBase ?? userHome }
+    var customMagicHome: URL? {
+        effectiveBase.resolvingSymlinksInPath() == userHome.resolvingSymlinksInPath() ? nil : effectiveBase
+    }
     let appURL: URL
     var engineURL: URL { get throws { try ComponentInstallation.engine(userHome) } }
     var cliURL: URL { get throws { try ComponentInstallation.cli(userHome) } }
     let userHome: URL
     let isValidation: Bool
     var copyText: (String) -> Void = { text in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
+    var terminalLaunchHandler: ((PreferredTerminal, TerminalOpenMode, URL, URL?, URL?, String, @escaping (String) -> Void) async -> TerminalLaunchOutcome)?
     let notifications: NotificationCoordinator
     private let defaults: UserDefaults
     @Published private(set) var engineBusy = false
@@ -115,6 +123,8 @@ enum AppLanguage: String, CaseIterable {
         defaults = validationRoot.map { UserDefaults(suiteName: "\($0.path)/MagicCode.Validation")! } ?? .standard
         appearance = AppAppearance(rawValue: defaults.string(forKey: "appAppearance") ?? "") ?? .system
         language = AppLanguage(rawValue: defaults.string(forKey: "appLanguage") ?? "") ?? .system
+        preferredTerminal = PreferredTerminal(rawValue: defaults.string(forKey: "preferredTerminal") ?? "") ?? .auto
+        terminalOpenMode = TerminalOpenMode(rawValue: defaults.string(forKey: "terminalOpenMode") ?? "") ?? .newTab
         selectedBase = try? ComponentInstallation.selectedParent(userHome, legacyParent: defaults.string(forKey: "baseDirectory"))
         settingsCategory = defaults.string(forKey: "settingsCategory") ?? "models"
         cliDirectory = defaults.string(forKey: "cliDirectory") ?? userHome.appendingPathComponent(".local/bin").path
@@ -126,11 +136,8 @@ enum AppLanguage: String, CaseIterable {
         sessions.send = { [weak self] request in self?.observer?.send(request) }
         sessions.copy = { [weak self] session in
             guard let self else { return }
-            do {
-                self.copyText(TerminalCommand.make(helper: try self.cliURL,
-                    workspace: session.workspace?.first.map { URL(fileURLWithPath: $0) } ?? self.userHome,
-                    base: self.effectiveBase, session: session.id))
-            } catch { self.actionMessage = error.localizedDescription }
+            self.copyText(TerminalCommand.copyCommand(session: session.id))
+            self.actionMessage = "已复制"
         }
         notifications.userLooking = { [weak self] session, id in self?.sessions.isPresenting(session: session, notice: id) == true }
         notifications.currentWorks = { [weak self] sessions in await self?.currentNoticeWorks(sessions) ?? [] }
@@ -550,13 +557,53 @@ enum AppLanguage: String, CaseIterable {
         let request = UUID().uuidString
         sessions.manage([SessionManagement(session: work.session, action: "archive")], request: request)
     }
-    func resumeCommand(_ work: NativeWork) throws -> String {
-        TerminalCommand.make(helper: try cliURL, workspace: work.workspace.first.map { URL(fileURLWithPath: $0) } ?? userHome,
-                             base: effectiveBase, session: work.session)
+    func resumeCommand(_ work: NativeWork) -> String {
+        TerminalCommand.copyCommand(session: work.session)
     }
     func copyCommand(_ work: NativeWork) {
-        do { copyText(try resumeCommand(work)); actionMessage = "已复制" }
-        catch { actionMessage = error.localizedDescription }
+        copyText(resumeCommand(work))
+        actionMessage = "已复制"
+    }
+    var resolvedPreferredTerminal: PreferredTerminal {
+        TerminalLauncher.resolveTerminal(preferred: preferredTerminal)
+    }
+    func setPreferredTerminal(_ terminal: PreferredTerminal) {
+        preferredTerminal = terminal
+        defaults.set(terminal.rawValue, forKey: "preferredTerminal")
+    }
+    func setTerminalOpenMode(_ mode: TerminalOpenMode) {
+        terminalOpenMode = mode
+        defaults.set(mode.rawValue, forKey: "terminalOpenMode")
+    }
+    func openInTerminal(_ work: NativeWork) {
+        let workspace = work.workspace.first.map { URL(fileURLWithPath: $0) } ?? userHome
+        openInTerminal(workspace: workspace, session: work.session)
+    }
+    func openInTerminal(workspace: URL, session: String) {
+        let preferred = preferredTerminal
+        let openMode = terminalOpenMode
+        let customBase = customMagicHome
+        let executable = try? cliURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let outcome: TerminalLaunchOutcome
+            if let handler = self.terminalLaunchHandler {
+                outcome = await handler(preferred, openMode, workspace, customBase, executable, session, self.copyText)
+            } else {
+                outcome = await TerminalLauncher.launch(
+                    preferred: preferred,
+                    openMode: openMode,
+                    workspace: workspace,
+                    customMagicHome: customBase,
+                    executable: executable,
+                    session: session,
+                    copyText: self.copyText
+                )
+            }
+            self.terminalNeedsAutomationPermission = outcome.needsAutomationPermission
+            self.terminalLaunchNotice = outcome.message
+            self.actionMessage = outcome.message
+        }
     }
     func openNotification(_ route: NoticeRoute) {
         sessions.open(route: route); mainPage = .sessions; showMainWindow?()

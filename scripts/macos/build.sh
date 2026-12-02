@@ -51,7 +51,7 @@ mkdir -p "$APP/Contents/Helpers"
 cp "$TEMP/components/magic-cli" "$TEMP/components/magic-engine" "$APP/Contents/Helpers/"
 bun scripts/macos/build-settings-data.ts "$APP/Contents/Resources/settings-data.json"
 /usr/libexec/PlistBuddy -c "Set :MagicProtocolVersion $PROTOCOL" "$APP/Contents/Info.plist"
-codesign --force --options runtime --timestamp=none --sign "$IDENTITY" "$APP"
+codesign --force --options runtime --entitlements "$ROOT/apps/macos/MagicCode/Resources/MagicCode.entitlements" --timestamp=none --sign "$IDENTITY" "$APP"
 python3 - "$TEMP/inputs.json" <<'PY'
 import hashlib, json, pathlib, sys
 patterns, inputs = json.loads(pathlib.Path(sys.argv[1]).read_text())
