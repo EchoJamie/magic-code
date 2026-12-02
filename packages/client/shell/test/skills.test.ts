@@ -591,8 +591,8 @@ describe('额度分法 · 名称在先，截断落在简述身上', () => {
 
     // 名称**整串**都在（旧行为下这里只剩 `a…`）
     expect(row).toContain(long)
-    // 名称之后紧跟的是那个全角分隔——不是省略号
-    expect(row[row.indexOf(long) + long.length]).toBe('　')
+    // 名称之后紧跟的是 Flexbox 列间空格（不再用全角空格或省略号）
+    expect(row[row.indexOf(long) + long.length]).toBe(' ')
     // **截断落在简述身上**
     expect(row).not.toContain(note)
     // 来源那一格一个字都不在（U58 收掉的）

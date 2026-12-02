@@ -658,9 +658,16 @@ export type ToastState = {
   readonly tone: 'ok' | 'warn' | 'danger' | 'info'
 }
 
+export type OverlayLoading = {
+  readonly command: string
+  readonly label: string
+}
+
 export type ShellView = {
   /** Transient bottom toast notification (model switch, copy, validation). */
   readonly toast?: ToastState | null
+  /** Instant in-place async loading state while awaiting catalog/panel events (I8). */
+  readonly loading?: OverlayLoading | null
   /** Engine 当前提醒的来源；只用于确认对应内容已呈现。 */
   readonly notice?: RunNotice | undefined
   /**
@@ -839,6 +846,7 @@ export function createView(input: CreateViewInput = {}): ShellView {
     stashed: null,
     flash: null,
     toast: null,
+    loading: null,
     question: null,
 
     exitArmed: false,
@@ -2126,7 +2134,7 @@ export function openPicker(view: ShellView, picker: Picker): ShellView {
 
   const supplied=picker.hint??''
   const hint = /↑↓|Enter|Esc|esc|回车/.test(supplied) ? supplied : [supplied,keys].filter(Boolean).join('\n')
-  return patchStatus({ ...view, dock: { kind: 'picker', picker:{...picker,...(hint===''?{}:{hint})} } }, { hint: '' })
+  return patchStatus({ ...view, loading: null, dock: { kind: 'picker', picker:{...picker,...(hint===''?{}:{hint})} } }, { hint: '' })
 }
 
 /** 上下移动选择。 */
@@ -2156,8 +2164,10 @@ export function closePrompt(view: ShellView): ShellView {
 /** 收起选择器——`esc` **不留痕迹**（无回执）。 */
 export function closePicker(view: ShellView): ShellView {
   return view.dock.kind === 'picker'
-    ? patchStatus({ ...view, dock: { kind: 'input' } }, { hint: HINT_IDLE })
-    : view
+    ? patchStatus({ ...view, loading: null, dock: { kind: 'input' } }, { hint: HINT_IDLE })
+    : view.loading != null
+      ? { ...view, loading: null }
+      : view
 }
 
 /** 当前选中项。 */

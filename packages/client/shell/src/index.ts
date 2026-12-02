@@ -122,6 +122,10 @@ export { Composer, placeholderOf } from './components/composer.ts'
 export type { ComposerTone } from './components/composer.ts'
 export { PickerList } from './components/picker.ts'
 export { StatusLine, statusLinePreview } from './components/status.ts'
+export { OverlayHost } from './ui/overlays/OverlayHost.tsx'
+export { createShellStore, useShellSlice } from './store/shellStore.ts'
+export { isLightOverlay, resolveActiveOverlay } from './store/overlaySlice.ts'
+export { routeOverlayKey, routeGlobalShortcut } from './store/keymap.ts'
 export {
   PALETTE,
   displayWidth,

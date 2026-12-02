@@ -77,11 +77,15 @@ exports[`场景 10 · \`/model\`（同一处、同一开合） 列表报条目�
 
  ❯ /model
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
- ›  Cantrip　minimax · MiniMax-M3
-    Spell　minimax-m2 · MiniMax-M2
-    Arcane　minimax · MiniMax-M3
-    选定即切到该档；此后新会话也从它开始。
-    ↑↓ select   Enter confirm   Esc back
+ Switch Model Tier
+
+ ❯ Cantrip      minimax  MiniMax-M3                                                                                                                                                             active
+   Spell        minimax-m2  MiniMax-M2
+   Arcane       minimax  MiniMax-M3
+
+ 选定即切到该档；此后新会话也从它开始。
+
+ ↑↓ select  Enter switch  m manage  Esc cancel
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  ● Ready   修复时区处理…   Cantrip   0 ctx                                                                                                                                                ^O log  / cmd"
 `;

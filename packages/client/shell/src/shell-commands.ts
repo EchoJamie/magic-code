@@ -230,7 +230,7 @@ export function createSlashRouter(host: SlashHost): (
       if (arg === '') {
           host.models.cancelOpen()
         host.setWaiting('session')
-        return only(cleared, { type: 'session.list' })
+        return only({ ...cleared, loading: { command: '/resume', label: 'Loading sessions…' } }, { type: 'session.list' })
       }
       // **`/resume <参数>` 先不做**（设计明文）：标题就是第一句交代，又长又会重名——
       // 「有参数」得先定一个不含糊的认法（序号？名字前缀？）。故如实说一句，
@@ -276,14 +276,14 @@ export function createSlashRouter(host: SlashHost): (
       host.models.cancelOpen()
       host.setWaiting('skills')
       host.setSkillSeed(arg)
-      return only(cleared, { type: 'skills.list' })
+      return only({ ...cleared, loading: { command: '/skills', label: 'Loading skills…' } }, { type: 'skills.list' })
     }
 
     if (word === '/web') {
       if (arg !== '') return only(appendReceipt(cleared, '认得的用法：/web（不带参数）'))
       host.models.cancelOpen()
       host.setWaiting('web')
-      return only(cleared, { type: 'model.list' }, { type: 'web.list' })
+      return only({ ...cleared, loading: { command: '/web', label: 'Loading web providers…' } }, { type: 'model.list' }, { type: 'web.list' })
     }
 
     if (word === '/config') {
@@ -291,7 +291,7 @@ export function createSlashRouter(host: SlashHost): (
       host.models.cancelOpen()
       host.setWaiting('config')
       host.setConfigPending(new Set(CONFIG_READINGS.map(one => one.event)))
-      return only(cleared, ...CONFIG_READINGS.map((one) => one.command))
+      return only({ ...cleared, loading: { command: '/config', label: 'Loading settings…' } }, ...CONFIG_READINGS.map((one) => one.command))
     }
 
     if (word === '/effort') {
@@ -314,7 +314,7 @@ export function createSlashRouter(host: SlashHost): (
         if (effortMember !== undefined) host.models.target(effortMember.agent.agentId)
       }
       host.setWaiting(null)
-      return only(cleared, host.models.openReasoning())
+      return only({ ...cleared, loading: { command: '/effort', label: 'Loading reasoning capabilities…' } }, host.models.openReasoning())
     }
 
     if (word === '/model') {
@@ -330,8 +330,12 @@ export function createSlashRouter(host: SlashHost): (
       if (arg === 'refresh' || arg.startsWith('refresh ')) {
         return only(cleared, host.models.request('refresh', arg.slice('refresh'.length).trim()))
       }
-      if (arg === 'connect' || arg === 'manage') return only(cleared, host.models.request(arg))
-      if (arg === '') return only(cleared, host.models.openSwitcher())
+      if (arg === 'connect' || arg === 'manage') {
+        return only({ ...cleared, loading: { command: '/model', label: 'Loading providers…' } }, host.models.request(arg))
+      }
+      if (arg === '') {
+        return only({ ...cleared, loading: { command: '/model', label: 'Loading model tiers…' } }, host.models.openSwitcher())
+      }
 
       return only(appendReceipt(cleared, `认得的用法：/model · /model refresh [连接] · /model connect · /model manage`))
     }
@@ -346,13 +350,13 @@ export function createSlashRouter(host: SlashHost): (
           host.models.cancelOpen()
         host.setWaiting('mcp')
         host.setMcpServer(who)
-        return only(cleared, { type: 'mcp.reconnect', server: who })
+        return only({ ...cleared, loading: { command: '/mcp', label: `Reconnecting ${who}…` } }, { type: 'mcp.reconnect', server: who })
       }
 
       host.models.cancelOpen()
       host.setWaiting('mcp')
       host.setMcpServer(arg)
-      return only(cleared, { type: 'mcp.list' })
+      return only({ ...cleared, loading: { command: '/mcp', label: 'Loading MCP servers…' } }, { type: 'mcp.list' })
     }
 
     return only(appendReceipt(cleared, `不认得的命令「${word}」——试试 /help，或到 /skills 里找`))

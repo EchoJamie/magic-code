@@ -5,6 +5,9 @@ import { modelLabel } from './boards/capabilities/models.ts'
 import { createPrompt, type Ask } from './prompt.ts'
 import { createMemoryPicker } from './boards/records/memory-picker.ts'
 import { createSessionPicker } from './boards/records/session-picker.ts'
+import { routeOverlayKey } from './store/keymap.ts'
+import { resolveActiveOverlay } from './store/overlaySlice.ts'
+import { createToastController } from './store/toastSlice.ts'
 
 import { sanitizeForDisplay, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/contracts'
 import { dirname } from 'node:path'
@@ -755,20 +758,13 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
   /** 攒着的那一次补发（`undefined` ＝ 窗口里没排着）。 */
   let pending: ReturnType<typeof setTimeout> | undefined
-  let toastTimer: ReturnType<typeof setTimeout> | undefined
   const TOAST_MS = 2200
-
-  const scheduleToastClear = (toast: ToastState | null | undefined): void => {
-    if (toastTimer !== undefined) {
-      clearTimeout(toastTimer)
-      toastTimer = undefined
-    }
-    if (toast == null) return
-    toastTimer = setTimeout(() => {
-      toastTimer = undefined
-      if (!disposed && view.toast === toast) commit({ ...view, toast: null })
-    }, TOAST_MS)
-  }
+  const toasts = createToastController({
+    durationMs: TOAST_MS,
+    onChange: (toast) => {
+      if (!disposed && view.toast !== toast) commit({ ...view, toast })
+    },
+  })
 
   const showToast = (message: string, tone: ToastState['tone'] = 'ok'): void => {
     commit({ ...view, toast: { message, tone } })
@@ -811,7 +807,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }
     const prevToast = view.toast
     view = next
-    if (next.toast !== prevToast) scheduleToastClear(next.toast)
+    if (next.toast !== prevToast) toasts.sync(next.toast)
     // **页签跟着 ② 走**——同一格、同一来源（见 `ShellOptions.sessionTitleTab`）；去重在写出器里
     options.sessionTitleTab?.update(next.status.session)
     if (streaming) notifyCoalesced()
@@ -1158,6 +1154,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         waiting = null
         openConfigPicker()
       }
+    } else if (view.loading?.command === '/config' && CONFIG_READINGS.some((one) => one.event === event.kind)) {
+      if (event.kind === 'mcp.catalog' || event.kind === 'web.state' || event.kind === 'model.catalog') {
+        configPending.delete(event.kind)
+        if (configPending.size === 0) commit({ ...view, loading: null })
+      }
     }
 
     if (event.kind === 'prefs.state') {
@@ -1205,6 +1206,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         waiting = null
         directory.open()
       } else directory.refresh()
+      if (view.loading?.command === '/resume') commit({ ...view, loading: null })
 
       if (event.data.note !== undefined) commit(appendReceipt(view, event.data.note))
 
@@ -1240,6 +1242,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
     if (event.kind === 'model.catalog' || event.kind === 'provider.catalog' || event.kind === 'models.search') {
       models.receive(event)
+      if (view.loading?.command === '/model' || view.loading?.command === '/effort') {
+        commit({ ...view, loading: null })
+      }
     }
     // 连接表后到也得把网页选择器的候选补齐（`/web` 同时问了 `model.list` 与 `web.list`）。
     if (event.kind === 'model.catalog' && view.dock.kind === 'picker' && view.dock.picker.source === 'web') {
@@ -1259,6 +1264,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         // 「选定后在打开选择器前的输入位置插入技能引用」在这一档即句首那个位置。
         openSkillsPicker(skillSeed, { start: 0, end: 0 })
       }
+      if (view.loading?.command === '/skills') commit({ ...view, loading: null })
     }
 
     // 路径候选回来了 ⇒ **只认正开着 `@` 那一栏、且 query 对得上的那一次**（边打边问，
@@ -1316,6 +1322,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       } else {
         refreshMcpPicker() // 抽屉还开着才重铺（`esc` 收起了就只留回执）
       }
+      if (view.loading?.command === '/mcp') commit({ ...view, loading: null })
 
       // 重连的**结果**只有答复说得清（成没成 · 有没有这一台）——抽屉开不开都留这一行
       if (event.data.note !== undefined) commit(appendReceipt(view, event.data.note))
@@ -1329,6 +1336,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       } else {
         refreshWebPicker()
       }
+      if (view.loading?.command === '/web') commit({ ...view, loading: null })
       // 浏览那一句不必上记录区；保存的回话（成 / 没成）要说一声。
       if (event.data.saved !== undefined && event.data.note !== undefined) {
         commit(appendReceipt(view, event.data.note))
@@ -2627,37 +2635,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
 
   let verticalColumn:number|null=null
-  /** 统一 question 组件按键路由：`secret-auth` 独占键盘（密码不回显）；`choice-input` 支持回车同意、直接打字提建议、切面板/滚屏不阻塞。 */
+  /** 统一 question 组件按键路由：`choice-input` 支持回车同意、直接打字提建议、切面板/滚屏不阻塞（`secret-auth` 由 keymap.ts 路由）。 */
   const questionKey = (input: ShellKey): ShellEffect | undefined => {
     const question = view.question
     if (question == null) return undefined
-    if (question.kind === 'secret-auth') {
-      if (question.busy === true) return NONE
-      if (input.kind === 'char') {
-        sudoPassword += input.char
-        commit({ ...view, question: { ...question, masked: sudoPassword.length, error: undefined } })
-        return NONE
-      }
-      if (input.kind === 'backspace') {
-        sudoPassword = [...sudoPassword].slice(0, -1).join('')
-        commit({ ...view, question: { ...question, masked: sudoPassword.length, error: undefined } })
-        return NONE
-      }
-      if (input.kind === 'enter') {
-        const secret = sudoPassword
-        sudoPassword = ''
-        options.question?.answer({ kind: 'secret-auth', requestId: question.requestId, secret })
-        commit({ ...view, question: { ...question, masked: 0, busy: true, error: undefined } })
-        return NONE
-      }
-      if (input.kind === 'escape' || input.kind === 'ctrl+c') {
-        sudoPassword = ''
-        options.question?.answer({ kind: 'secret-auth', requestId: question.requestId, cancelled: true })
-        commit({ ...view, question: null })
-        return NONE
-      }
-      return NONE
-    }
+    if (question.kind === 'secret-auth') return undefined
     if (view.dock.kind !== 'input') return undefined
     if (['ctrl+c', 'ctrl+o', 'ctrl+t', 'planTop', 'readerTop', 'voice', 'ctrl+r'].includes(input.kind)) return undefined
     if (input.kind === 'up' || input.kind === 'down') {
@@ -2771,7 +2753,79 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     return NONE
   }
 
+  const handleOverlayAction = (action: NonNullable<ReturnType<typeof routeOverlayKey>>, overlay: ReturnType<typeof resolveActiveOverlay>): ShellEffect => {
+    switch (action.type) {
+      case 'secret.char':
+        if (overlay?.kind === 'secret-auth') {
+          sudoPassword += action.char
+          commit({ ...view, question: { ...overlay.question, masked: sudoPassword.length, error: undefined } })
+        }
+        return NONE
+      case 'secret.backspace':
+        if (overlay?.kind === 'secret-auth') {
+          sudoPassword = [...sudoPassword].slice(0, -1).join('')
+          commit({ ...view, question: { ...overlay.question, masked: sudoPassword.length, error: undefined } })
+        }
+        return NONE
+      case 'secret.submit':
+        if (overlay?.kind === 'secret-auth') {
+          const secret = sudoPassword
+          sudoPassword = ''
+          options.question?.answer({ kind: 'secret-auth', requestId: overlay.question.requestId, secret })
+          commit({ ...view, question: { ...overlay.question, masked: 0, busy: true, error: undefined } })
+        }
+        return NONE
+      case 'secret.cancel':
+        if (overlay?.kind === 'secret-auth') {
+          sudoPassword = ''
+          options.question?.answer({ kind: 'secret-auth', requestId: overlay.question.requestId, cancelled: true })
+          commit({ ...view, question: null })
+        }
+        return NONE
+      case 'prompt.key':
+        prompt.key(action.key)
+        return NONE
+      case 'loading.cancel':
+        waiting = null
+        models.cancelOpen()
+        commit({ ...view, loading: null })
+        return NONE
+      case 'task.close':
+        closeTaskMenu()
+        return NONE
+      case 'task.quickPick': {
+        const row = view.dock.kind === 'picker' ? view.dock.picker.rows[action.index] : undefined
+        return row !== undefined ? taskAction(row.value) : NONE
+      }
+      case 'model.manage': {
+        enterLayer()
+        waiting = null
+        const cmd = models.request('manage')
+        commit({ ...view, loading: { command: '/model', label: 'Loading providers…' } })
+        send(cmd)
+        return NONE
+      }
+      case 'overlay.pop':
+        popLayer()
+        return NONE
+      case 'picker.move': {
+        const moved = movePicker(view, action.delta)
+        commit(moved.dock.kind === 'picker' ? { ...moved, dock: { kind: 'picker', picker: { ...moved.dock.picker, detailTop: 0 } } } : moved)
+        return NONE
+      }
+      case 'picker.confirm':
+        return submit()
+      case 'noop':
+        return NONE
+    }
+  }
+
   const key = (input: ShellKey): ShellEffect => {
+    const activeOverlay = resolveActiveOverlay(view)
+    if (activeOverlay?.kind === 'secret-auth') {
+      const secretAction = routeOverlayKey(input, activeOverlay)
+      if (secretAction !== null) return handleOverlayAction(secretAction, activeOverlay)
+    }
     const q = questionKey(input)
     if (q !== undefined) return q
     if(input.kind!=='up'&&input.kind!=='down')verticalColumn=null
@@ -2865,6 +2919,10 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         return NONE
       }
     }
+
+    const overlayAfterReader = resolveActiveOverlay(view)
+    const overlayAction = routeOverlayKey(input, overlayAfterReader)
+    if (overlayAction !== null) return handleOverlayAction(overlayAction, overlayAfterReader)
 
     // 纯列表左键返回；查询和本地字段优先处理光标移动。
     if (input.kind === 'left' && view.dock.kind === 'picker' && !['paths','skills','session','config'].includes(view.dock.picker.source)) {
@@ -3709,8 +3767,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       models.dispose(); prompt.clear(); layers = []
       if (pending !== undefined) clearTimeout(pending)
       pending = undefined
-      if (toastTimer !== undefined) clearTimeout(toastTimer)
-      toastTimer = undefined
+      toasts.dispose()
 
       stopExitClock()
       unsubscribeTransport()

@@ -26,10 +26,11 @@ import {
   argHintOf,
   presentedNoticeOf,
 } from '../view.ts'
-import { PALETTE, wrap } from './lines.ts'
-import { PickerList, hintLines, pickerBudget, pickerLayout, tabLines, titleLines } from './picker.ts'
-import { PromptLine } from './prompt.ts'
-import { readerLayout, RecordReader } from './reader.ts'
+import { PALETTE } from './lines.ts'
+import { pickerBudget, pickerLayout } from './picker.ts'
+import { readerLayout } from './reader.ts'
+import { resolveActiveOverlay } from '../store/overlaySlice.ts'
+import { OverlayHost, overlayHeightOf } from '../ui/overlays/OverlayHost.tsx'
 
 export type AppViewProps = {
   readonly view: ShellView
@@ -142,49 +143,17 @@ function resolveDockOverride(
   rows: number,
   motionNow: number | null,
 ): { readonly override: ReactElement | readonly ReactElement[] | null; readonly showEditor: boolean } {
-  if (view.question != null && (view.question.kind === 'secret-auth' || view.dock.kind === 'input')) {
-    return { override: questionLinesOf(view.question, columns), showEditor: false }
-  }
-
-  if (view.dock.kind === 'prompt') {
+  if (resolveActiveOverlay(view) !== null) {
     return {
-      override: h(PromptLine, {
-        key: 'prompt',
-        prompt: view.dock.prompt,
+      override: h(OverlayHost, {
+        key: 'overlay-host',
+        view,
         columns,
-        maxLines: maxDraftLines(rows),
+        rows,
+        maxDraftLines: maxDraftLines(rows),
+        motionNow,
+        renderChoiceQuestion: choiceQuestionLinesOf,
       }),
-      showEditor: false,
-    }
-  }
-
-  if (view.dock.kind === 'picker') {
-    if (view.dock.picker.reader !== undefined) {
-      return {
-        override: h(RecordReader, { key: 'reader', reader: view.dock.picker.reader, columns, rows }),
-        showEditor: false,
-      }
-    }
-    if (view.dock.picker.source === 'paths') {
-      return { override: null, showEditor: true }
-    }
-    return {
-      override: h(PickerList, { key: 'picker', picker: view.dock.picker, columns, rows, now: motionNow }),
-      showEditor: false,
-    }
-  }
-
-  if (view.archived) {
-    return {
-      override: h(
-        Box,
-        { paddingX: 1 },
-        h(
-          Text,
-          { color: PALETTE.warn },
-          clip('Archived session   Ctrl+G restore / view draft   /resume switch   Ctrl+O log', columns - 2),
-        ),
-      ),
       showEditor: false,
     }
   }
@@ -269,19 +238,11 @@ function maxDraftLines(rows: number): number {
   return Math.max(1, Math.floor(rows / 2))
 }
 
-function questionLinesOf(question: import('../view.ts').QuestionPrompt, columns: number): readonly ReactElement[] {
+function choiceQuestionLinesOf(
+  question: Extract<import('../view.ts').QuestionPrompt, { readonly kind: 'choice-input' }>,
+  columns: number,
+): readonly ReactElement[] {
   const width = Math.max(1, columns)
-  if (question.kind === 'secret-auth') {
-    const mask = '•'.repeat(Math.min(question.masked, 64))
-    return [
-      h(Text, { key: 'question:title', color: PALETTE.warn }, clip(`sudo auth   ${question.command}`, width)),
-      h(Text, { key: 'question:input', color: PALETTE.warn }, `Password ${mask}${question.busy === true ? ' (verifying…)' : ''}`),
-      h(Text, { key: 'question:hint', color: PALETTE.dim }, clip(
-        question.error ?? 'Enter confirm   Esc cancel   input never echoed or stored',
-        width,
-      )),
-    ]
-  }
   return [
     h(Text, { key: 'question:title', color: PALETTE.user }, clip(`◆ ${question.title}`, width)),
     ...question.summary.slice(0, 6).map((line, index) =>
@@ -305,33 +266,15 @@ export function dockHeightOf(view: ShellView, columns: number, rows = Number.POS
 
 function dockContentHeightOf(view: ShellView, columns: number, rows: number): number {
   const flash = view.flash === null ? 0 : 1
-  if (view.archived && view.dock.kind === 'input') return 1 + flash
-  if (view.question != null && (view.question.kind === 'secret-auth' || view.dock.kind === 'input')) {
-    return questionLinesOf(view.question, columns).length + flash
-  }
-
-  if (view.dock.kind === 'prompt') {
-    const note = view.dock.prompt.note === undefined
-      ? 0
-      : wrap(view.dock.prompt.note, Math.max(1, columns - 5)).length
-    return 1 + draftHeight(view.dock.prompt.display, view.dock.prompt.caret, columns, maxDraftLines(rows)) + note + flash
-  }
-
-  if (view.dock.kind === 'picker') {
-    if (view.dock.picker.reader !== undefined) {
-      return readerLayout(view.dock.picker.reader, columns, rows).height + flash
-    }
-    if (view.dock.picker.source === 'paths') {
-      return draftHeight(view.draft, view.caret, columns, maxDraftLines(rows)) + flash
-    }
-    const candidates = pickerLayout(
-      view.dock.picker,
-      pickerBudget(view.dock.picker, columns, rows),
-      columns,
-    ).height
-    const hint = hintLines(view.dock.picker, columns).length
-    const title = titleLines(view.dock.picker, columns) + tabLines(view.dock.picker)
-    return candidates + hint + title + flash
+  const overlayLines = overlayHeightOf(
+    view,
+    columns,
+    rows,
+    maxDraftLines(rows),
+    (question, cols) => choiceQuestionLinesOf(question, cols).length,
+  )
+  if (overlayLines !== null) {
+    return overlayLines + flash
   }
 
   const imageStrip = view.refs.some((ref) => ref.kind === 'image') ? 1 : 0
