@@ -2233,4 +2233,50 @@ extension NativeTests {
         XCTAssertLessThan(aquaAccent?.redComponent ?? 1, 0.25)
         XCTAssertGreaterThan(aquaAccent?.blueComponent ?? 0, 0.5)
     }
+
+    @MainActor func testPhase2WireDecodingAndGovernanceRequests() throws {
+        let projData = try fixture("work-phase2-projection")
+        let projResp = try JSONDecoder().decode(NativeResponse.self, from: projData)
+        guard case .projection(let proj) = projResp else { return XCTFail("应解码为 phase2 projection") }
+        let work = try XCTUnwrap(proj.works.first)
+        XCTAssertEqual(work.queuedInputs, 2)
+        XCTAssertEqual(work.goal?.text, "完成阶段 2 协议扩展并通过全部测试")
+        XCTAssertEqual(work.goal?.verdicts.first?.verdict, "continue")
+        XCTAssertEqual(work.plan?.goal, "推进 DAG 执行并核验")
+        XCTAssertEqual(work.plan?.steps.count, 2)
+        XCTAssertEqual(work.workGraph?.nodes.count, 2)
+        XCTAssertEqual(work.workGraph?.nodes[0].displayState, .passed)
+        XCTAssertEqual(work.workGraph?.nodes[1].displayState, .ready)
+        XCTAssertEqual(work.workGraph?.nodes[0].verification?.satisfied, ["单测通过"])
+        XCTAssertEqual(work.workGraph?.nodes[0].verification?.commandChecks?.first?.exitCode, 0)
+        XCTAssertEqual(work.workGraph?.nodes[0].usage?.totalTokens, 1600)
+        XCTAssertEqual(work.pendingDeliveries?.first?.delegationId, 2)
+        XCTAssertEqual(work.members?.last?.retired, true)
+        if case .choiceInput(let qId, _, let title, _, _, _)? = work.pendingQuestion {
+            XCTAssertEqual(qId, "q-confirm-1")
+            XCTAssertEqual(title, "开工确认（工作图 · 2 个节点）")
+        } else {
+            XCTFail("应解码出 choice-input")
+        }
+
+        let actionResData = try fixture("action-result")
+        let actionRes = try JSONDecoder().decode(NativeResponse.self, from: actionResData)
+        guard case .actionResult(let reqId, _, let ok, let note, _) = actionRes else { return XCTFail("应解码为 actionResult") }
+        XCTAssertEqual(reqId, "req-goal-1")
+        XCTAssertTrue(ok)
+        XCTAssertEqual(note, "已设定 /goal")
+
+        let requests: [NativeRequest] = [
+            .answerQuestion(request: "r1", serviceInstance: "s1", answer: .secretAuth(requestId: "q1", secret: "pw", cancelled: nil)),
+            .answerQuestion(request: "r2", serviceInstance: "s1", answer: .choiceApprove(requestId: "q2")),
+            .answerQuestion(request: "r3", serviceInstance: "s1", answer: .choiceFeedback(requestId: "q2", text: "补充单测")),
+            .toggleGoal(request: "r4", serviceInstance: "s1", session: "sess-1", action: "set", text: "完成提交"),
+            .resolveCollaboration(request: "r5", serviceInstance: "s1", session: "sess-1", delegation: 3, action: "receive"),
+        ]
+        for req in requests {
+            let encoded = try JSONEncoder().encode(req)
+            let decoded = try JSONDecoder().decode(NativeRequest.self, from: encoded)
+            XCTAssertEqual(decoded, req)
+        }
+    }
 }

@@ -1,7 +1,11 @@
 import type {
-  AgentIdentity, Collaboration, CollaborationRecords, Delegation,
-  ExecutionAdmission, NativeWork, SessionId, Timestamp,
+  AgentIdentity, Collaboration, CollaborationRecords, Delegation, DeliveryPack,
+  ExecutionAdmission, NativePendingDelivery, NativeWork, NativeWorkGraph,
+  NativeWorkNode, NativeWorkNodeDelivery, NativeWorkNodeDisplayState,
+  NativeWorkNodeUsage, NativeWorkNodeVerification, RunState, SessionId,
+  Timestamp, WorkNode,
 } from '@magic/contracts'
+import type { RecordsStore } from '@magic/data'
 
 export type CollaborationNativeGroup = {
   readonly collaboration: Collaboration
@@ -17,7 +21,6 @@ export type CollaborationNativeSnapshot = {
   readonly groups: readonly CollaborationNativeGroup[]
 }
 
-/** 必须在 await projectWorks 前，与 runs / 整项 stop gen 一起同步捕获。 */
 /** 必须在 await projectWorks 前，与 runs / 整项 stop gen 一起同步捕获。 */
 export type MergeOptions = {
   readonly now?: number
@@ -74,7 +77,7 @@ export function mergeCollaborationNative(
 }
 
 export type MemberRowShape = {
-  readonly state: import('@magic/contracts').RunState
+  readonly state: RunState
   readonly since?: number
   readonly action?: string
   readonly reason?: string
@@ -88,7 +91,7 @@ export type MemberRowShape = {
 export function mergeMemberState(
   row: MemberRowShape | undefined,
   execution: ExecutionAdmission | undefined,
-): { state: import('@magic/contracts').RunState; action?: string; reason?: string } {
+): { state: RunState; action?: string; reason?: string } {
   const unknown = row === undefined
     || (execution !== undefined && ['idle', 'stopped'].includes(row.state))
   if (unknown) {
@@ -105,6 +108,205 @@ export function mergeMemberState(
 export function deliveryAwaitText(deliveredAt: Timestamp, now: number | undefined, ackTimeoutMs?: number): string {
   const timedOut = ackTimeoutMs !== undefined && now !== undefined && now - deliveredAt > ackTimeoutMs
   return timedOut ? '已交付，未认收（超时）' : '已交付，待主会话认收'
+}
+
+/** 工作图节点显示态纯派生（§2.2：绝不落库，由节点状态、依赖、绑定、委派、执行与核验纯派生）。 */
+export function deriveWorkNodeDisplayState(
+  node: WorkNode,
+  nodesById: ReadonlyMap<string, WorkNode>,
+  delegation: Delegation | undefined,
+  hasActiveExecution: boolean,
+): NativeWorkNodeDisplayState {
+  if (node.state === 'pass') return 'passed'
+  if (delegation?.state === 'delivered' && delegation.receivedAt === undefined) return 'awaiting-review'
+  if (node.dependsOn.some(dep => nodesById.get(dep)?.state !== 'pass')) return 'pending'
+  if (node.assignee === undefined) return 'ready'
+  if (hasActiveExecution || delegation === undefined || ['queued', 'clarification', 'accepted'].includes(delegation.state)) {
+    return 'running'
+  }
+  return 'rework'
+}
+
+/** 从记录读取结构化交付包正文（与 work-coordination.ts `deliveryPackOf` 口径对齐）。 */
+export function readDeliveryPack(
+  store: Pick<RecordsStore, 'collaboration'>,
+  memberId: string,
+  delegation: Delegation,
+): Omit<DeliveryPack, 'nodeId'> | undefined {
+  if (delegation.deliveryMessageId === undefined) return undefined
+  const message = store.collaboration.readMessage(memberId, delegation.deliveryMessageId)
+  if (message === undefined) return undefined
+  for (const part of message.body) {
+    if (part.kind !== 'text') continue
+    try {
+      const raw = JSON.parse(part.text) as { conclusion?: unknown; artifacts?: unknown; unresolved?: unknown }
+      if (typeof raw === 'object' && raw !== null && typeof raw.conclusion === 'string') {
+        return {
+          conclusion: raw.conclusion,
+          artifacts: Array.isArray(raw.artifacts) ? raw.artifacts.filter((a): a is string => typeof a === 'string') : [],
+          ...(Array.isArray(raw.unresolved) ? { unresolved: raw.unresolved.filter((a): a is string => typeof a === 'string') } : {}),
+        }
+      }
+    } catch {
+      return { conclusion: part.text, artifacts: [] }
+    }
+  }
+  return undefined
+}
+
+/** 收集绑定工作图成员节点的模型用量摘要。 */
+export async function collectWorkNodeUsage(
+  store: RecordsStore,
+  group: CollaborationNativeGroup,
+  nodes: readonly WorkNode[],
+): Promise<ReadonlyMap<string, NativeWorkNodeUsage>> {
+  const boundNodeByAgent = new Map(
+    nodes.filter(n => n.assignee !== undefined).map(n => [n.assignee!.agentId, n.nodeId] as const),
+  )
+  const reports = new Map<string, { input: number; output: number; total: number; calls: number; hasInput: boolean; hasOutput: boolean; hasTotal: boolean }>()
+  const ensure = (nodeId: string) => {
+    let bucket = reports.get(nodeId)
+    if (bucket === undefined) {
+      bucket = { input: 0, output: 0, total: 0, calls: 0, hasInput: false, hasOutput: false, hasTotal: false }
+      reports.set(nodeId, bucket)
+    }
+    return bucket
+  }
+  for (const member of group.members) {
+    const fallbackNode = boundNodeByAgent.get(member.agentId)
+    for await (const event of store.serviceFor(member.sessionId).readEvents(member.sessionId)) {
+      if (event.kind === 'model.call.start' && fallbackNode !== undefined) {
+        ensure(fallbackNode).calls++
+      }
+      if (event.kind === 'model.usage') {
+        const nodeId = event.data.nodeId ?? fallbackNode
+        if (nodeId === undefined) continue
+        const b = ensure(nodeId)
+        b.calls = Math.max(b.calls, b.calls + 0)
+        if (event.data.inputTokens !== undefined) { b.input += event.data.inputTokens; b.hasInput = true }
+        if (event.data.outputTokens !== undefined) { b.output += event.data.outputTokens; b.hasOutput = true }
+        if (event.data.totalTokens !== undefined) { b.total += event.data.totalTokens; b.hasTotal = true }
+      }
+    }
+  }
+  const result = new Map<string, NativeWorkNodeUsage>()
+  for (const [nodeId, b] of reports) {
+    result.set(nodeId, {
+      calls: b.calls,
+      ...(b.hasInput ? { inputTokens: b.input } : {}),
+      ...(b.hasOutput ? { outputTokens: b.output } : {}),
+      ...(b.hasTotal ? { totalTokens: b.total } : {}),
+    })
+  }
+  return result
+}
+
+export function buildWorkGraphNative(
+  store: RecordsStore,
+  group: CollaborationNativeGroup,
+  nodes: readonly WorkNode[],
+  usageByNode?: ReadonlyMap<string, NativeWorkNodeUsage>,
+): NativeWorkGraph | undefined {
+  if (nodes.length === 0) return undefined
+  const authorized = store.workGraph.isAuthorized(group.collaboration.collaborationId)
+  const nodesById = new Map(nodes.map(n => [n.nodeId, n] as const))
+  const membersByAgent = new Map(group.members.map(m => [m.agentId, m] as const))
+  const delegationsById = new Map(group.delegations.map(d => [d.delegationId, d] as const))
+  const activeAgents = new Set(group.executions.filter(e => e.state !== 'finished').map(e => e.agentId))
+
+  const projected: NativeWorkNode[] = nodes.map((node) => {
+    const assignee = node.assignee === undefined ? undefined : membersByAgent.get(node.assignee.agentId)
+    const delegation = node.assignee?.delegationId === undefined ? undefined : delegationsById.get(node.assignee.delegationId)
+    const hasActiveExecution = node.assignee !== undefined && activeAgents.has(node.assignee.agentId)
+    const displayState = deriveWorkNodeDisplayState(node, nodesById, delegation, hasActiveExecution)
+
+    let delivery: NativeWorkNodeDelivery | undefined
+    if (delegation !== undefined) {
+      const pack = node.assignee === undefined ? undefined : readDeliveryPack(store, node.assignee.agentId, delegation)
+      delivery = {
+        state: delegation.state,
+        ...(pack === undefined ? {} : {
+          conclusion: pack.conclusion,
+          artifacts: pack.artifacts,
+          ...(pack.unresolved === undefined ? {} : { unresolved: pack.unresolved }),
+        }),
+        ...(delegation.deliveredAt === undefined ? {} : { deliveredAt: delegation.deliveredAt }),
+        ...(delegation.receivedAt === undefined ? {} : { receivedAt: delegation.receivedAt }),
+      }
+    }
+
+    let verification: NativeWorkNodeVerification | undefined
+    if (node.assignee?.delegationId !== undefined) {
+      const latest = store.workGraph.verificationsFor(String(node.assignee.delegationId)).at(-1)
+      if (latest !== undefined) {
+        verification = {
+          at: latest.at,
+          satisfied: latest.satisfied,
+          missing: latest.missing,
+          uncertain: latest.uncertain,
+          ...(latest.commandChecks === undefined ? {} : { commandChecks: latest.commandChecks }),
+        }
+      }
+    }
+
+    const usage = usageByNode?.get(node.nodeId)
+    return {
+      nodeId: node.nodeId,
+      scope: node.scope,
+      expects: node.expects,
+      state: node.state,
+      displayState,
+      dependsOn: node.dependsOn,
+      tools: node.instantiateSpec.tools,
+      ...(node.instantiateSpec.readPaths === undefined ? {} : { readPaths: node.instantiateSpec.readPaths }),
+      ...(node.instantiateSpec.writePaths === undefined ? {} : { writePaths: node.instantiateSpec.writePaths }),
+      ...(node.instantiateSpec.verify === undefined ? {} : { verify: node.instantiateSpec.verify }),
+      ...(node.assignee === undefined ? {} : {
+        assigneeSession: assignee?.sessionId ?? node.assignee.agentSession,
+        ...(assignee === undefined ? {} : { assigneeName: assignee.name }),
+        ...(node.assignee.delegationId === undefined ? {} : { delegationId: node.assignee.delegationId }),
+      }),
+      ...(delivery === undefined ? {} : { delivery }),
+      ...(verification === undefined ? {} : { verification }),
+      ...(usage === undefined ? {} : { usage }),
+    }
+  })
+
+  return {
+    collaborationId: group.collaboration.collaborationId,
+    authorized,
+    nodes: projected,
+  }
+}
+
+export function collectPendingDeliveries(
+  store: RecordsStore,
+  group: CollaborationNativeGroup,
+  nodes: readonly WorkNode[],
+): readonly NativePendingDelivery[] {
+  const membersByAgent = new Map(group.members.map(m => [m.agentId, m] as const))
+  const nodeByDelegation = new Map(
+    nodes.filter(n => n.assignee?.delegationId !== undefined).map(n => [n.assignee!.delegationId!, n.nodeId] as const),
+  )
+  return group.delegations
+    .filter(d => d.delegatorId === group.collaboration.coordinatorId && d.state === 'delivered' && d.deliveryMessageId !== undefined && d.receivedAt === undefined)
+    .map((d): NativePendingDelivery => {
+      const member = membersByAgent.get(d.assigneeId)
+      const pack = readDeliveryPack(store, d.assigneeId, d)
+      const nodeId = nodeByDelegation.get(d.delegationId)
+      return {
+        delegationId: d.delegationId,
+        memberName: member?.name ?? d.assigneeId,
+        memberSession: member?.sessionId ?? d.assigneeId,
+        scope: d.scope,
+        ...(pack === undefined ? {} : {
+          conclusion: pack.conclusion,
+          artifacts: pack.artifacts,
+        }),
+        ...(d.deliveredAt === undefined ? {} : { deliveredAt: d.deliveredAt }),
+        ...(nodeId === undefined ? {} : { nodeId }),
+      }
+    })
 }
 
 function mergeGroup(group: CollaborationNativeGroup, bySession: ReadonlyMap<SessionId, NativeWork>, options?: MergeOptions): NativeWork {

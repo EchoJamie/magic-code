@@ -334,6 +334,9 @@ enum AppLanguage: String, CaseIterable {
             if phase != .accepted { stoppingRequests.removeValue(forKey: request) }
             observer?.send(.refresh)
         case .attached, .engineResult: break
+        case .actionResult(_, let service, let ok, let note, let error):
+            guard service == identity?.serviceInstance else { return }
+            actionMessage = ok ? (note ?? "操作完成") : (error ?? "操作失败")
         case .error(let reason): disconnectInspection(); phase = .fault(reason)
         }
     }
@@ -562,6 +565,18 @@ enum AppLanguage: String, CaseIterable {
         guard isCurrent, work.canArchive, identity != nil else { return }
         let request = UUID().uuidString
         sessions.manage([SessionManagement(session: work.session, action: "archive")], request: request)
+    }
+    func answerQuestion(_ answer: NativeQuestionAnswer) {
+        guard isCurrent, let service = identity?.serviceInstance else { return }
+        observer?.send(.answerQuestion(request: UUID().uuidString, serviceInstance: service, answer: answer))
+    }
+    func toggleGoal(session: String, action: String, text: String? = nil) {
+        guard isCurrent, let service = identity?.serviceInstance else { return }
+        observer?.send(.toggleGoal(request: UUID().uuidString, serviceInstance: service, session: session, action: action, text: text))
+    }
+    func resolveCollaboration(session: String, delegation: Int, action: String) {
+        guard isCurrent, let service = identity?.serviceInstance else { return }
+        observer?.send(.resolveCollaboration(request: UUID().uuidString, serviceInstance: service, session: session, delegation: delegation, action: action))
     }
     func resumeCommand(_ work: NativeWork) -> String {
         TerminalCommand.copyCommand(session: work.session)

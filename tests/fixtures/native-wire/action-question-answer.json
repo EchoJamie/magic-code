@@ -1,0 +1,15 @@
+{
+  "family": "NativeRequest",
+  "valid": true,
+  "message": {
+    "t": "native.question.answer",
+    "request": "req-q-1",
+    "serviceInstance": "service-two",
+    "answer": {
+      "kind": "choice-input",
+      "requestId": "q-confirm-1",
+      "action": "feedback",
+      "text": "把 n2 拆成两个并行节点"
+    }
+  }
+}

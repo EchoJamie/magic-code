@@ -1,0 +1,12 @@
+{
+  "family": "NativeRequest",
+  "valid": true,
+  "message": {
+    "t": "native.collaboration.resolve",
+    "request": "req-collab-1",
+    "serviceInstance": "service-two",
+    "session": "session-dag",
+    "delegation": 2,
+    "action": "receive"
+  }
+}

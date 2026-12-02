@@ -1,4 +1,4 @@
-import { captureCollaborationNative, mergeCollaborationNative, projectWorks, runRowOf, storedRunOf } from '@magic/host'
+import { captureCollaborationNative, enrichNativeWork, mergeCollaborationNative, projectWorks, runRowOf, storedRunOf } from '@magic/host'
 import { STORED_RUNS_LIMIT } from '@magic/host'
 import { readSessionCatalog } from '@magic/conversation'
 import { loadConfig } from '@magic/state'
@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs'
 import { CONTROL_PREVIEW_TEXT_BYTES } from '@magic/contracts'
 import { clipTextBytes } from '../wire-view.ts'
 import type { StoredRun } from '@magic/host'
-import type { NativeGitContext, RunRow } from '@magic/contracts'
+import type { NativeGitContext, QuestionRequest, RunRow } from '@magic/contracts'
 import type { NativeSession, NativeWork } from '@magic/contracts'
 import type { ClientConn } from '../connections.ts'
 import { writeRuns } from '../run-store.ts'
@@ -141,12 +141,15 @@ export function installProjection(ctx: ManagerContext): void {
       (conn.selectedSession !== null && workRoot(conn.selectedSession) === origin))
   }
 
-  function pendingQuestionsByRoot(): Map<string, { readonly action: string }> {
-    const map = new Map<string, { readonly action: string }>()
+  function pendingQuestionsByRoot(): Map<string, { readonly action: string; readonly question: QuestionRequest }> {
+    const map = new Map<string, { readonly action: string; readonly question: QuestionRequest }>()
     for (const q of ctx.questionRequests.values()) {
       const rawSession = q.kind === 'secret-auth' ? q.executor.run.session : q.session
       if (rawSession == null) continue
-      map.set(workRoot(rawSession), { action: q.kind === 'secret-auth' ? '等待 sudo 认证' : '等待确认开工' })
+      map.set(workRoot(rawSession), {
+        action: q.kind === 'secret-auth' ? '等待 sudo 认证' : '等待确认开工',
+        question: q.question,
+      })
     }
     return map
   }
@@ -189,7 +192,7 @@ export function installProjection(ctx: ManagerContext): void {
       candidates: snapshot.sessions, terminalOpen: session => terminalClients(session).length > 0, canArchive, git: resolveGit,
     })
     const affected = await (options.lifecycle?.affected() ?? Promise.resolve([]))
-    return [...mergeCollaborationNative(works, snapshot).map(work => {
+    const merged = mergeCollaborationNative(works, snapshot).map(work => {
       const q = pendingQuestions.get(work.session)
       const baseCanArchive = canArchive(work.session)
       return {
@@ -200,7 +203,13 @@ export function installProjection(ctx: ManagerContext): void {
         gen: generations.get(work.session) ?? null,
         ...(q === undefined ? {} : { state: 'waiting' as const, action: q.action, affected: true }),
       }
-    }).filter(work => !work.archived && (work.affected || work.terminalOpen || work.currentNotice?.unread)), ...affected]
+    }).filter(work => !work.archived && (work.affected || work.terminalOpen || work.currentNotice?.unread))
+    const enriched = await Promise.all(
+      merged.map(work => enrichNativeWork(store, work, {
+        ...(pendingQuestions.get(work.session)?.question === undefined ? {} : { pendingQuestion: pendingQuestions.get(work.session)!.question }),
+      })),
+    )
+    return [...enriched, ...affected]
   }
 
   async function nativeSessions(query: NativeSessionsQuery): Promise<readonly NativeSession[]> {
