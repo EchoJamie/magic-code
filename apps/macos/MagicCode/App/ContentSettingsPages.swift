@@ -324,7 +324,7 @@ struct RoleEditor: View {
             SettingsCard(title: "模型与思考") {
                 Picker("后续创建的默认模型", selection: nestedField("choice")) {
                     Text("继承创建入口").tag("")
-                    ForEach(["default", "cantrip", "spell", "arcane"], id: \.self) { Text($0.capitalized).tag($0) }
+                    ForEach(["cantrip", "spell", "arcane"], id: \.self) { Text($0.capitalized).tag($0) }
                 }
                 Picker("独立思考", selection: reasoningField("mode")) {
                     Text("继承创建入口").tag(""); Text("模型默认").tag("default"); Text("关闭").tag("off"); Text("指定档位").tag("level"); Text("指定 token 预算").tag("budget")

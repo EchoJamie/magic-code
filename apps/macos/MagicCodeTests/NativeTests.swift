@@ -28,7 +28,7 @@ final class NativeTests: XCTestCase {
                     "locked": .object(["vendor": .string("fixture"), "protocol": .string("messages")]),
                     "local": .object(["baseURL": .string("http://localhost:8000/custom/v1"), "protocol": .string("responses"), "auth": .string("bearer")])
                 ]),
-                "models": .object(["default": .object(["provider": .string("official"), "model": .string("exact-model")])])
+                "models": .object(["cantrip": .object(["provider": .string("official"), "model": .string("exact-model")])])
             ]), catalog: [], vendors: [.object([
                 "vendor": .string("fixture"), "label": .string("测试供应商"),
                 "regions": .array([.object(["id": .string("test"), "label": .string("测试区域"), "baseURL": .string("https://official.invalid/private-path")])]),
@@ -83,8 +83,7 @@ final class NativeTests: XCTestCase {
                     "official": .object(["vendor": .string("fixture"), "region": .string("mars")])
                 ]),
                 "models": .object([
-                    "default": .object(["provider": .string("local"), "model": .string("chatless")]),
-                    "spell": .object(["provider": .string("bare"), "model": .string("mystery")]),
+                    "spell": .object(["provider": .string("local"), "model": .string("chatless")]),
                     "arcane": .object(["provider": .string("official"), "model": .string("exact")])
                 ])
             ]),
@@ -98,11 +97,16 @@ final class NativeTests: XCTestCase {
         XCTAssertTrue(unconfigured.first?.contains("尚未配置") == true)
         XCTAssertEqual(roleChoiceLabel(.object(["choice": .string("cantrip")]), snapshot: snapshot), "Cantrip（尚未配置）")
         // chat=false 与思考能力未知各说各的下一步。
-        let chatless = roleModelNotes(.object(["choice": .string("default"), "reasoning": .object(["mode": .string("level"), "level": .string("xhigh")])]), snapshot: snapshot)
+        let chatless = roleModelNotes(.object(["choice": .string("spell"), "reasoning": .object(["mode": .string("level"), "level": .string("xhigh")])]), snapshot: snapshot)
         XCTAssertTrue(chatless.contains { $0.contains("不支持对话") })
         XCTAssertTrue(chatless.contains { $0.contains("思考能力未知") })
         // 官方适配不可解析时给出可执行下一步。
-        let unlisted = roleModelNotes(.object(["choice": .string("spell")]), snapshot: snapshot)
+        var bareConfig = snapshot.configuration
+        var bareModels = bareConfig["models"].object
+        bareModels["spell"] = .object(["provider": .string("bare"), "model": .string("mystery")])
+        bareConfig.put("models", .object(bareModels))
+        let bareSnapshot = SettingsSnapshot(preview: snapshot.preview, configPath: snapshot.configPath, base: snapshot.base, stamp: snapshot.stamp, configuration: bareConfig, catalog: snapshot.catalog, vendors: snapshot.vendors, sources: snapshot.sources)
+        let unlisted = roleModelNotes(.object(["choice": .string("spell")]), snapshot: bareSnapshot)
         XCTAssertTrue(unlisted.contains { $0.contains("供应商适配") && $0.contains("无法识别") })
         // 官方区域认不出时同样指出改哪里。
         let region = roleModelNotes(.object(["choice": .string("arcane")]), snapshot: snapshot)
@@ -234,8 +238,8 @@ final class NativeTests: XCTestCase {
         scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom - scroll.contentView.bounds.height)); scroll.reflectScrolledClipView(scroll.contentView)
         XCTAssertEqual(scroll.contentView.bounds.maxY, bottom, accuracy: 1)
         let identifier = String(repeating: "原始中文型号/", count: 10) + "Case-Sensitive"
-        let choice = SettingsDraft(.object(["type": .string("model.configure"), "choice": .string("default"), "provider": .string("local"), "model": .string(identifier), "initialize": .bool(true)]), stamp: snapshot.stamp)
-        let choiceWindow = try await hostView(ModelChoiceEditor(model: model, snapshot: snapshot, draft: choice, drafts: drafts, choice: "default", close: {}), size: NSSize(width: 580, height: 680), appearance: .aqua)
+        let choice = SettingsDraft(.object(["type": .string("model.configure"), "choice": .string("cantrip"), "provider": .string("local"), "model": .string(identifier), "initialize": .bool(true)]), stamp: snapshot.stamp)
+        let choiceWindow = try await hostView(ModelChoiceEditor(model: model, snapshot: snapshot, draft: choice, drafts: drafts, choice: "cantrip", close: {}), size: NSSize(width: 580, height: 680), appearance: .aqua)
         defer { choiceWindow.close() }
         XCTAssertTrue(allViews(choiceWindow.contentView!).compactMap { $0 as? NSTextField }.contains { $0.stringValue == identifier })
         XCTAssertEqual(choice.value["model"].text, identifier)
@@ -1219,9 +1223,9 @@ final class NativeTests: XCTestCase {
             XCTAssertEqual(model.settingsSavedKey, key)
         }
         try await save(.object(["type": .string("provider.save"), "provider": .string("local"), "vendor": .string("deepseek"), "name": .string("本地受控连接 · 很长的中文名称用于核对设置布局"), "baseURL": .string("http://127.0.0.1:1/v1"), "apiKey": .string("SENTINEL_U116_SWIFT")]), key: "provider-local")
-        try await save(.object(["type": .string("model.configure"), "choice": .string("default"), "provider": .string("local"), "model": .string("deepseek-flash"), "initialize": .bool(true)]), key: "choice-default")
+        try await save(.object(["type": .string("model.configure"), "choice": .string("cantrip"), "provider": .string("local"), "model": .string("deepseek-flash"), "initialize": .bool(true)]), key: "choice-cantrip")
         try await save(.object(["type": .string("mcp.save"), "name": .string("local-tools"), "server": .object(["command": .string("/SENTINEL_NEVER_RUN"), "args": .strings(["很长的独立参数，用于核对原生列表保留完整内容", "--next"])]), "secrets": .object(["API_TOKEN": .string("SENTINEL_U116_MCP")])]), key: "mcp-local")
-        try await save(.object(["type": .string("role.save"), "id": .string("review"), "role": .object(["name": .string("独立审查成员"), "instructions": .string("只根据可核对的依据给出结果。很长的中文职责用于核对换行和层级。"), "tools": .array([]), "model": .object(["choice": .string("default"), "reasoning": .object(["mode": .string("off")])])])]), key: "role-review")
+        try await save(.object(["type": .string("role.save"), "id": .string("review"), "role": .object(["name": .string("独立审查成员"), "instructions": .string("只根据可核对的依据给出结果。很长的中文职责用于核对换行和层级。"), "tools": .array([]), "model": .object(["choice": .string("cantrip"), "reasoning": .object(["mode": .string("off")])])])]), key: "role-review")
         for source in ["rules.sources", "rules.linkSources", "skills.sources"] {
             try await save(.object(["type": .string("sources.set"), "source": .string(source), "paths": .strings([room.appendingPathComponent("中文材料目录/用于核对完整路径/不存在的原始材料").path])]), key: source)
         }
@@ -1993,5 +1997,89 @@ extension NativeTests {
             XCTAssertEqual(view.bounds.width, width, accuracy: 1)
             try await assertFrameRender(window, name: "u123-session-\(Int(width))")
         }
+    }
+
+    func testV020SettingsContractAlignmentAndLegacyMigration() async throws {
+        let room = try temp()
+        let base = room.appendingPathComponent(".magic")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let configPath = base.appendingPathComponent("config.json").path
+        let legacy: [String: Any] = [
+            "providers": ["ds": ["vendor": "deepseek"]],
+            "models": ["default": ["provider": "ds", "model": "deepseek-chat"]],
+        ]
+        try PrivateFiles.write(JSONSerialization.data(withJSONObject: legacy), to: URL(fileURLWithPath: configPath), mode: 0o600)
+
+        let metadata = try SettingsFile.read(helperApp.appendingPathComponent("Contents/Resources/settings-data.json").path)
+        XCTAssertTrue(metadata["vendors"].array.contains { $0["vendor"].text == "glm" })
+        XCTAssertEqual(metadata["preview"]["cells"].array.map(\.text), ["session", "branch", "model", "reasoning", "context", "workspace"])
+
+        // 禁止 default 作为模型档位或角色模型选项
+        XCTAssertFalse(SettingsValue.object(["type": .string("model.configure"), "choice": .string("default"), "provider": .string("ds"), "model": .string("deepseek-chat")]).validSettingsAction)
+        XCTAssertFalse(SettingsValue.object(["type": .string("model.clear"), "choice": .string("default")]).validSettingsAction)
+        XCTAssertThrowsError(try SettingsValidation.config(.object(["providers": .object(["ds": .object(["vendor": .string("deepseek")])]), "agentRoles": .object(["r": .object(["name": .string("R"), "instructions": .string("I"), "model": .object(["choice": .string("default")])])])])))
+
+        let baseReq = SettingsValue.object(["request": .string("r1"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath)])
+        let readResult = try await SettingsCall.run(metadataURL: helperApp.appendingPathComponent("Contents/Resources/settings-data.json"), request: baseReq, environment: [:])
+        let snap = try XCTUnwrap(readResult.snapshot)
+        XCTAssertEqual(snap.configuration["models"]["default"], .null)
+        XCTAssertEqual(snap.configuration["models"]["cantrip"]["model"], .string("deepseek-chat"))
+        XCTAssertEqual(snap.configuration["models"]["spell"]["model"], .string("deepseek-chat"))
+        XCTAssertEqual(snap.configuration["models"]["arcane"]["model"], .string("deepseek-chat"))
+        XCTAssertEqual(snap.configuration["defaultTier"], .string("cantrip"))
+        XCTAssertEqual(snap.configuration["inputMode"], .string("queue"))
+        XCTAssertEqual(snap.configuration["turnDuration"], .string("elapsed"))
+
+        // 写入 defaultTier、inputMode、turnDuration、voice、ackTimeoutMs 与 branch 状态行格
+        let prefsReq = SettingsValue.object([
+            "request": .string("r2"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath),
+            "stamp": snap.stamp.map(SettingsValue.string) ?? .null,
+            "action": .object([
+                "type": .string("prefs.set"),
+                "turnDuration": .string("active"),
+                "inputMode": .string("insert"),
+                "voice": .bool(true),
+                "ackTimeoutMs": .number(3600000),
+                "statusLine": .object(["cells": .strings(["session", "branch", "model"]), "color": .bool(true)]),
+            ]),
+        ])
+        let prefsResult = try await SettingsCall.run(metadataURL: helperApp.appendingPathComponent("Contents/Resources/settings-data.json"), request: prefsReq, environment: [:])
+        XCTAssertTrue(prefsResult.saved)
+        let prefsSnap = try XCTUnwrap(prefsResult.snapshot)
+        XCTAssertEqual(prefsSnap.configuration["turnDuration"], .string("active"))
+        XCTAssertEqual(prefsSnap.configuration["inputMode"], .string("insert"))
+        XCTAssertEqual(prefsSnap.configuration["experimental"]["voice"], .bool(true))
+        XCTAssertEqual(prefsSnap.configuration["ackTimeoutMs"], .number(3600000))
+        XCTAssertEqual(prefsSnap.configuration["statusLine"]["cells"], .strings(["session", "branch", "model"]))
+
+        let tierReq = SettingsValue.object([
+            "request": .string("r3"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath),
+            "stamp": prefsSnap.stamp.map(SettingsValue.string) ?? .null,
+            "action": .object(["type": .string("model.defaultTier"), "tier": .string("arcane")]),
+        ])
+        let tierResult = try await SettingsCall.run(metadataURL: helperApp.appendingPathComponent("Contents/Resources/settings-data.json"), request: tierReq, environment: [:])
+        XCTAssertTrue(tierResult.saved)
+        XCTAssertEqual(tierResult.snapshot?.configuration["defaultTier"], .string("arcane"))
+    }
+
+    @MainActor func testNativeEvidencePathsGitContextAndAppPreferences() throws {
+        let data = try fixture("projection-evidence")
+        let response = try JSONDecoder().decode(NativeResponse.self, from: data)
+        guard case .projection(let projection) = response else { return XCTFail("应解码为 projection") }
+        XCTAssertEqual(projection.evidencePaths, ["/tmp/native-fixture/.magic/logs"])
+        XCTAssertEqual(projection.works.first?.git?.displayLabel, "⎇ feat/macos-app-redesign")
+
+        let room = try temp()
+        let first = AppModel(appURL: room.appendingPathComponent("NoHelper.app"), validationRoot: room,
+                             notificationPort: NotificationCoordinator(send: { _ in }))
+        XCTAssertEqual(first.appearance, .system)
+        XCTAssertEqual(first.language, .system)
+        first.setAppearance(.dark)
+        first.setLanguage(.zhHans)
+
+        let second = AppModel(appURL: room.appendingPathComponent("NoHelper.app"), validationRoot: room,
+                              notificationPort: NotificationCoordinator(send: { _ in }))
+        XCTAssertEqual(second.appearance, .dark)
+        XCTAssertEqual(second.language, .zhHans)
     }
 }

@@ -43,7 +43,8 @@ function work(v: unknown): boolean {
 }
 function projection(v: unknown): boolean {
   return object(v) && string(v.serviceInstance) && integer(v.revision) && typeof v.accepting === 'boolean' &&
-    Array.isArray(v.works) && v.works.every(work) && optional(v.configuration, c => object(c) && (c.stamp === null || string(c.stamp)) && optional(c.error, string))
+    Array.isArray(v.works) && v.works.every(work) && optional(v.configuration, c => object(c) && (c.stamp === null || string(c.stamp)) && optional(c.error, string)) &&
+    optional(v.evidencePaths, strings)
 }
 
 /** 与 Swift 共享 JSON corpus；缺字段、类型不符与未知变体直接拒绝。 */

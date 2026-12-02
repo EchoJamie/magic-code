@@ -107,7 +107,11 @@ struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.readSettings() }
         .onChange(of: scenePhase) { _, value in if value == .active { model.readSettings() } }
         .onChange(of: model.settingsSnapshot) { _, value in
-            if !initialized, let value { if value.configuration["models"]["default"] == .null { model.rememberSettingsCategory("models") }; initialized = true }
+            if !initialized, let value {
+                let tier = value.configuration["defaultTier"].text
+                if value.configuration["models"][tier.isEmpty ? "cantrip" : tier] == .null { model.rememberSettingsCategory("models") }
+                initialized = true
+            }
         }
         .onChange(of: model.settingsSavedKey) { _, key in if let key { drafts.discard(key) } }
     }
@@ -188,7 +192,7 @@ struct SettingsView: View {
     private func safeSearchValue(_ item: SettingsSearchItem) -> String {
         guard let config = model.settingsSnapshot?.configuration else { return "尚未读取配置" }
         switch item.id {
-        case "configuredModels": return ["default", "cantrip", "spell", "arcane"].map { "\($0.capitalized)：\(config["models"][$0]["model"].text.isEmpty ? "未配置" : config["models"][$0]["model"].text)" }.joined(separator: " · ")
+        case "configuredModels": return ["cantrip", "spell", "arcane"].map { "\($0.capitalized)：\(config["models"][$0]["model"].text.isEmpty ? "未配置" : config["models"][$0]["model"].text)" }.joined(separator: " · ")
         case "providers": return config["providers"].object.keys.sorted().map { config["providers"][$0]["name"].text.isEmpty ? $0 : config["providers"][$0]["name"].text }.joined(separator: " · ")
         case "servers": return config["mcp"]["servers"].object.keys.sorted().joined(separator: " · ")
         case "web": return config["web"]["provider"].text.isEmpty ? "尚未配置" : "\(config["web"]["provider"].text) · Fetch 提炼 \(config["models"]["cantrip"]["model"].text.isEmpty ? "未配置" : config["models"]["cantrip"]["model"].text)"

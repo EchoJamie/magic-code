@@ -107,14 +107,19 @@ extension SettingsValue {
             && (v["auth"] == nil || ["none", "bearer", "api-key"].contains(self["auth"].text))
             && ["vendor", "name", "region", "baseURL", "apiKey"].allSatisfy { key in if v[key] == nil { return true }; if case .string = self[key] { return true }; return false }
         case "provider.remove", "model.refresh": return text("provider")
-        case "model.configure": return ["default", "cantrip", "spell", "arcane"].contains(self["choice"].text) && text("provider") && text("model") && (v["initialize"] == nil || self["initialize"] == .bool(true) || self["initialize"] == .bool(false))
+        case "model.configure": return ["cantrip", "spell", "arcane"].contains(self["choice"].text) && text("provider") && text("model") && (v["initialize"] == nil || self["initialize"] == .bool(true) || self["initialize"] == .bool(false))
+        case "model.defaultTier": return ["cantrip", "spell", "arcane"].contains(self["tier"].text)
         case "web.configure": return self["provider"] == .null || text("provider")
-        case "model.clear": return ["default", "cantrip", "spell", "arcane"].contains(self["choice"].text)
+        case "model.clear": return ["cantrip", "spell", "arcane"].contains(self["choice"].text)
         case "model.override": return text("provider") && text("model") && (self["override"] == .null || object("override"))
         case "diagnostics.set":
             return (v["source"] == nil || ["app", "cli"].contains(self["source"].text)) && (v["debugMode"] != nil || v["logLevel"] != nil) && (v["debugMode"] == nil || self["debugMode"] == .bool(true) || self["debugMode"] == .bool(false)) && (v["logLevel"] == nil || LogLevel(rawValue: self["logLevel"].text) != nil)
         case "prefs.set":
             if let reduced = v["reducedMotion"], reduced != .bool(true) && reduced != .bool(false) { return false }
+            if let voice = v["voice"], voice != .bool(true) && voice != .bool(false) { return false }
+            if let duration = v["turnDuration"], !["elapsed", "active"].contains(duration.text) { return false }
+            if let inputMode = v["inputMode"], !["queue", "insert"].contains(inputMode.text) { return false }
+            if let ack = v["ackTimeoutMs"], ack != .null && !(ack.number.map { $0 > 0 && $0.rounded() == $0 && $0.isFinite } == true) { return false }
             if let status = v["statusLine"] {
                 guard case .object = status, case .array(let cells) = status["cells"], Set(cells).count == cells.count,
                       cells.allSatisfy({ ["session", "model", "reasoning", "context", "workspace", "branch"].contains($0.text) }) else { return false }

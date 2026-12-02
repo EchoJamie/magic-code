@@ -722,6 +722,8 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
   if (raw.debugMode !== undefined && typeof raw.debugMode !== 'boolean') throw new ConfigError(path, 'debugMode 须是布尔值')
   if (raw.logLevel !== undefined && !isLogLevel(raw.logLevel)) throw new ConfigError(path, 'logLevel 须是 error / warn / info / debug / trace')
   if (raw.turnDuration !== undefined && raw.turnDuration !== 'elapsed' && raw.turnDuration !== 'active') throw new ConfigError(path, 'turnDuration 须是 elapsed / active')
+  if (raw.inputMode !== undefined && raw.inputMode !== 'queue' && raw.inputMode !== 'insert') throw new ConfigError(path, 'inputMode 须是 queue / insert')
+  const ackTimeoutMs = asContextWindow(raw['ackTimeoutMs'], path, 'ackTimeoutMs')
   const motion = raw['motion'] === undefined ? undefined : asMotion(raw['motion'], path)
   const experimental = raw['experimental'] === undefined ? undefined : asExperimental(raw['experimental'], path)
 
@@ -750,6 +752,8 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
       ...(motion === undefined ? {} : { motion }),
       ...(experimental === undefined ? {} : { experimental }),
       ...(raw.turnDuration === undefined ? {} : { turnDuration: raw.turnDuration as 'elapsed' | 'active' }),
+      ...(raw.inputMode === undefined ? {} : { inputMode: raw.inputMode as 'queue' | 'insert' }),
+      ...(ackTimeoutMs === undefined ? {} : { ackTimeoutMs }),
     },
     providerId,
     provider,

@@ -31,10 +31,15 @@ final class NativeSettings {
         }
         var configuration: [String: SettingsValue] = ["providers": .object(providers), "mcp": .object(["servers": .object(servers)]),
             "debugMode": raw.object["debugMode"] ?? .bool(false), "logLevel": raw.object["logLevel"] ?? .string("info"),
+            "defaultTier": raw.object["defaultTier"] ?? .string("cantrip"),
+            "inputMode": raw.object["inputMode"] ?? .string("queue"),
+            "turnDuration": raw.object["turnDuration"] ?? .string("elapsed"),
             "statusLine": raw.object["statusLine"] ?? .object(["cells": .strings(["session", "branch", "model", "context"]), "color": .bool(true)])]
-        for key in ["models", "agentRoles", "rules", "skills", "motion"] { configuration[key] = raw.object[key] ?? .object([:]) }
+        for key in ["agentRoles", "rules", "skills", "motion", "experimental"] { configuration[key] = raw.object[key] ?? .object([:]) }
+        configuration["models"] = migratedModels(raw.object["models"])
         configuration["web"] = raw.object["web"] ?? .object([:])
         configuration["workspaceRoots"] = raw.object["workspaceRoots"]
+        configuration["ackTimeoutMs"] = raw.object["ackTimeoutMs"]
         let sources = [("rules", "sources"), ("rules", "linkSources"), ("skills", "sources")].flatMap { section, key in
             raw[section][key].array.map { source -> SettingsValue in
                 let expanded = expand(source.text), resolved = SettingsFile.canonical(expanded)
@@ -51,6 +56,15 @@ final class NativeSettings {
         return SettingsSnapshot(preview: settingsPreview(status, columns: Int(preview?["columns"].number ?? 90), reduced: preview?["reducedMotion"].flag ?? raw["motion"]["reduced"].flag),
             configPath: path, base: base, stamp: stamp, configuration: .object(configuration), catalog: models.rows(raw),
             vendors: models.metadata["vendors"].array.map { .object($0.object.filter { ["vendor", "label", "regions", "protocols"].contains($0.key) }) }, sources: sources)
+    }
+    private func migratedModels(_ raw: SettingsValue?) -> SettingsValue {
+        var models = raw?.object ?? [:]
+        if let legacy = models.removeValue(forKey: "default"), legacy.isObject {
+            for tier in ["cantrip", "spell", "arcane"] where models[tier] == nil {
+                models[tier] = legacy
+            }
+        }
+        return .object(models)
     }
     func apply(_ action: SettingsValue, stamp: String?) async throws -> String {
         guard SettingsFile.stamp(path) == stamp else { throw WireError.invalid("配置已被修改，请重新读取后再保存；输入已保留") }
@@ -121,7 +135,7 @@ final class NativeSettings {
             providers.put(provider, entry); next.put("providers", providers)
         case "provider.remove":
             guard raw["providers"].object[provider] != nil else { throw WireError.invalid("连接已不存在") }
-            guard !raw["models"].object.values.contains(where: { $0["provider"].text == provider }) else { throw WireError.invalid("连接仍被 Default 或档位引用，请先更换或清除映射") }
+            guard !migratedModels(raw.object["models"]).object.values.contains(where: { $0["provider"].text == provider }) else { throw WireError.invalid("连接仍被能力档位引用，请先更换或清除映射") }
             guard raw["web"]["provider"].text != provider else { throw WireError.invalid("连接仍被网页查询与搜索引用，请先在工具接入里更换或清除") }
             var providers = raw["providers"]; providers.put(provider, nil); next.put("providers", providers)
         case "web.configure":
@@ -132,7 +146,7 @@ final class NativeSettings {
                 next.put("web", .object(["provider": .string(id)]))
             }
         case "model.configure", "model.clear":
-            var configured = raw.object["models"] ?? .object([:])
+            var configured = migratedModels(raw.object["models"])
             let choice = action["choice"].text
             if type == "model.clear" { configured.put(choice, nil) }
             else {
@@ -144,6 +158,8 @@ final class NativeSettings {
                 }
             }
             next.put("models", configured)
+        case "model.defaultTier":
+            next.put("defaultTier", action["tier"])
         case "model.override":
             guard raw["providers"].object[provider] != nil else { throw WireError.invalid("连接已不存在") }
             var providers = raw["providers"], entry = providers[provider], overrides = entry["modelOverrides"]
@@ -152,6 +168,21 @@ final class NativeSettings {
         case "prefs.set":
             if let status = action.object["statusLine"] { next.put("statusLine", status) }
             if let reduced = action.object["reducedMotion"] { next.put("motion", reduced.flag ? .object(["reduced": .bool(true)]) : nil) }
+            if let duration = action.object["turnDuration"] {
+                next.put("turnDuration", duration.text == "active" ? .string("active") : nil)
+            }
+            if let inputMode = action.object["inputMode"] {
+                next.put("inputMode", inputMode.text == "insert" ? .string("insert") : nil)
+            }
+            if let voice = action.object["voice"] {
+                var experimental = raw["experimental"].object
+                if voice.flag { experimental["voice"] = .bool(true) }
+                else { experimental.removeValue(forKey: "voice") }
+                next.put("experimental", experimental.isEmpty ? nil : .object(experimental))
+            }
+            if let ack = action.object["ackTimeoutMs"] {
+                next.put("ackTimeoutMs", ack == .null ? nil : ack)
+            }
         case "diagnostics.set":
             for key in ["debugMode", "logLevel"] { if let value = action.object[key] { next.put(key, value) } }
         case "mcp.save", "mcp.remove":
@@ -199,7 +230,7 @@ final class NativeSettings {
     private func validateRole(_ role: SettingsValue) throws {
         guard role.object["model"] != nil else { return }
         guard role.object["model"]?.object["choice"] != nil else {
-            throw WireError.invalid("角色模型设置须明确选择 Default 或模型档位")
+            throw WireError.invalid("角色模型设置须明确选择模型档位（Cantrip / Spell / Arcane）")
         }
     }
 

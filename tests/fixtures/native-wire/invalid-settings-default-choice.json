@@ -1,0 +1,17 @@
+{
+  "family": "SettingsRequest",
+  "valid": false,
+  "message": {
+    "request": "settings-invalid-default",
+    "stamp": null,
+    "action": {
+      "type": "model.configure",
+      "choice": "default",
+      "provider": "local",
+      "model": "deepseek-chat"
+    },
+    "base": "/tmp/synthetic",
+    "configPath": "/tmp/synthetic/config.json",
+    "home": "/tmp/synthetic"
+  }
+}

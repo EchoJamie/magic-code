@@ -193,6 +193,34 @@ struct NativeProjection: Codable, Equatable {
     let accepting: Bool
     let works: [NativeWork]
     var configuration: ConfigurationAdoption? = nil
+    var evidencePaths: [String]? = nil
+    private enum Keys: String, CodingKey { case serviceInstance, revision, accepting, works, configuration, evidencePaths }
+    init(serviceInstance: String, revision: Int, accepting: Bool, works: [NativeWork], configuration: ConfigurationAdoption? = nil, evidencePaths: [String]? = nil) {
+        self.serviceInstance = serviceInstance
+        self.revision = revision
+        self.accepting = accepting
+        self.works = works
+        self.configuration = configuration
+        self.evidencePaths = evidencePaths
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        serviceInstance = try c.decode(String.self, forKey: .serviceInstance)
+        revision = try c.decode(Int.self, forKey: .revision)
+        accepting = try c.decode(Bool.self, forKey: .accepting)
+        works = try c.decode([NativeWork].self, forKey: .works)
+        configuration = try c.decodeOptional(ConfigurationAdoption.self, forKey: .configuration)
+        evidencePaths = try c.decodeOptional([String].self, forKey: .evidencePaths)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(serviceInstance, forKey: .serviceInstance)
+        try c.encode(revision, forKey: .revision)
+        try c.encode(accepting, forKey: .accepting)
+        try c.encode(works, forKey: .works)
+        try c.encodeIfPresent(configuration, forKey: .configuration)
+        try c.encodeIfPresent(evidencePaths, forKey: .evidencePaths)
+    }
 }
 
 struct MemorySource: Codable, Equatable, Hashable {

@@ -1,0 +1,38 @@
+{
+  "family": "NativeResponse",
+  "valid": true,
+  "message": {
+    "t": "native.projection",
+    "projection": {
+      "serviceInstance": "service-one",
+      "revision": 3,
+      "accepting": true,
+      "evidencePaths": [
+        "/tmp/native-fixture/.magic/logs"
+      ],
+      "works": [
+        {
+          "session": "session-main",
+          "title": "主仓分支会话",
+          "workspace": [
+            "/tmp/magic-code"
+          ],
+          "state": "idle",
+          "since": 1790400000000,
+          "gen": null,
+          "affected": false,
+          "archived": false,
+          "canArchive": true,
+          "terminalOpen": true,
+          "background": 0,
+          "git": {
+            "branch": "feat/macos-app-redesign",
+            "repoName": "magic-code",
+            "isWorktree": false,
+            "path": "/tmp/magic-code"
+          }
+        }
+      ]
+    }
+  }
+}

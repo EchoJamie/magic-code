@@ -2,6 +2,14 @@ import AppKit
 import Combine
 import ServiceManagement
 
+enum AppAppearance: String, CaseIterable {
+    case system, light, dark
+}
+
+enum AppLanguage: String, CaseIterable {
+    case system, zhHans = "zh-Hans", en
+}
+
 @MainActor final class AppModel: ObservableObject {
     enum MainPage: Hashable { case sessions, settings }
     @Published private(set) var mainPage: MainPage = .sessions
@@ -32,6 +40,9 @@ import ServiceManagement
     @Published var phase: Phase = .starting
     @Published private(set) var identity: ServiceIdentity?
     @Published private(set) var projection: NativeProjection?
+    @Published private(set) var evidencePaths: [String] = []
+    @Published var appearance: AppAppearance
+    @Published var language: AppLanguage
     @Published private(set) var list = WorkList()
     @Published private(set) var selected: String?
     let sessions = SessionBrowserModel()
@@ -94,7 +105,7 @@ import ServiceManagement
         self.appURL = appURL
         let bundle = Bundle(url: appURL) ?? Bundle.main
         expectedVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
-        expectedProtocol = bundle.object(forInfoDictionaryKey: "MagicProtocolVersion") as? Int ?? 1
+        expectedProtocol = bundle.object(forInfoDictionaryKey: "MagicProtocolVersion") as? Int ?? 2
         isValidation = validationRoot != nil
         userHome = validationRoot ?? FileManager.default.homeDirectoryForCurrentUser
         // **验证身份的偏好必须落在它自己的临时根里。** `UserDefaults(suiteName:)` 的名字里带路径时，
@@ -102,6 +113,8 @@ import ServiceManagement
         // `~/Library/Preferences/`；而 cfprefsd 是**异步**刷盘的，测试 teardown 删完它还会再刷回来
         // ——U106 实测：跑一次 `check.sh` 漏 3 条，两侧读数 0 → 3。
         defaults = validationRoot.map { UserDefaults(suiteName: "\($0.path)/MagicCode.Validation")! } ?? .standard
+        appearance = AppAppearance(rawValue: defaults.string(forKey: "appAppearance") ?? "") ?? .system
+        language = AppLanguage(rawValue: defaults.string(forKey: "appLanguage") ?? "") ?? .system
         selectedBase = try? ComponentInstallation.selectedParent(userHome, legacyParent: defaults.string(forKey: "baseDirectory"))
         settingsCategory = defaults.string(forKey: "settingsCategory") ?? "models"
         cliDirectory = defaults.string(forKey: "cliDirectory") ?? userHome.appendingPathComponent(".local/bin").path
@@ -234,6 +247,7 @@ import ServiceManagement
     private func disconnectEngine() {
         notifications.disconnect(); notificationGeneration = nil
         let prior = observer; observer = nil; prior?.close()
+        evidencePaths = []
         disconnectSettings(); disconnectInspection()
     }
     func startEngine() { engine("start") }
@@ -310,6 +324,8 @@ import ServiceManagement
         }
     }
     func rememberSettingsCategory(_ category: String) { settingsCategory = category; defaults.set(category, forKey: "settingsCategory") }
+    func setAppearance(_ value: AppAppearance) { appearance = value; defaults.set(value.rawValue, forKey: "appAppearance") }
+    func setLanguage(_ value: AppLanguage) { language = value; defaults.set(value.rawValue, forKey: "appLanguage") }
     private func refreshSelection() throws {
         let parent = try ComponentInstallation.selectedParent(userHome, legacyParent: defaults.string(forKey: "baseDirectory"))
         if parent.resolvingSymlinksInPath() != effectiveBase.resolvingSymlinksInPath() { selectedBase = parent; settingsSnapshot = nil }
@@ -439,6 +455,7 @@ import ServiceManagement
         if let selected, !value.works.contains(where: { $0.id == selected }) { self.selected = nil }
         let configurationChanged = projection?.configuration != value.configuration
         projection = value
+        evidencePaths = value.evidencePaths ?? []
         if configurationChanged { readSettings() }
         list.update(value.works, interacting: panelVisible)
         sessions.connect(identity: identity, current: value.accepting, works: value.works)
