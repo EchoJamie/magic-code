@@ -184,7 +184,7 @@ struct StatusPanel: View {
 
     private func sentinelCard(_ work: NativeWork, group: WorkGroup) -> some View {
         let tint: Color = group == .uncertain ? MagicStyle.warning : MagicStyle.accent
-        let summary = workSummary(work, resultUnread: false)
+        let summary = work.pendingQuestion?.shortSummary ?? workSummary(work, resultUnread: false)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: work.state.symbol).foregroundStyle(tint).font(.system(size: 13, weight: .semibold))
@@ -242,6 +242,14 @@ struct StatusPanel: View {
                 Text(work.project).lineLimit(1)
                 if let gitLabel = work.git?.displayLabel {
                     Text("· \(gitLabel)").lineLimit(1)
+                }
+                if let goal = work.goal {
+                    Text("· \(WorkGraphLayout.goalBadgeText(goal))")
+                        .foregroundStyle(MagicStyle.accent)
+                        .lineLimit(1)
+                }
+                if let graph = work.workGraph, let badge = WorkGraphLayout.progressBadgeText(graph) {
+                    Text("· \(badge)").lineLimit(1)
                 }
                 if let count = stale ? "后台待确认" : work.backgroundText {
                     Text("· \(count)").lineLimit(1)

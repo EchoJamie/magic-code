@@ -70,6 +70,7 @@ import AppKit
     private var materialTarget: (source: MemorySource, path: String?, inputRef: String?, knowledge: String?)?
     @Published var historyExpanded = false
     @Published private(set) var memberSession: String?
+    @Published var selectedWorkNodeId: String?
     @Published var rename: String?
     var send: ((NativeRequest) -> Void)?
     var copy: ((NativeSession) -> Void)?
@@ -114,6 +115,18 @@ import AppKit
         works[sessionId] ?? (detailWork?.session == sessionId ? detailWork : nil)
     }
 
+    var selectedWorkNode: NativeWorkNode? {
+        guard let selectedWorkNodeId else { return nil }
+        return detailWork?.workGraph?.nodes.first(where: { $0.nodeId == selectedWorkNodeId })
+    }
+
+    func selectWorkNode(_ nodeId: String?) {
+        selectedWorkNodeId = nodeId
+        if nodeId != nil {
+            inspectorVisible = true
+        }
+    }
+
     func connect(identity: ServiceIdentity?, current: Bool, works: [NativeWork]) {
         if self.identity != identity { disconnect() }
         self.identity = identity; online = current
@@ -140,7 +153,7 @@ import AppKit
             selectedTab = .conversation
             self.route = route; readNotice = nil; visibleNotice = nil; historyExpanded = true
             search = ""; workspace = []; selection = [route.session]; selectionAfterRefresh = nil
-            entries = []; events = []; detailWork = nil; rename = nil; memberSession = nil
+            entries = []; events = []; detailWork = nil; rename = nil; memberSession = nil; selectedWorkNodeId = nil
             historyRequest = nil; inspectRequest = nil; reading = false; next = nil; done = false; historyError = nil
             locate()
         } else { refresh() }
@@ -153,6 +166,7 @@ import AppKit
         archived = false
         catalogFilter = .all
         selectedTab = .conversation
+        selectedWorkNodeId = nil
         compactDetail = true
         selection = [sessionId]
         choose()
@@ -199,7 +213,7 @@ import AppKit
         if route != nil && selection == Set([route!.session]) { return }
         if route?.session != selected?.id { route = nil; detailWork = nil }
         resetMemory()
-        inspectRequest = nil; readNotice = nil; memberSession = nil
+        inspectRequest = nil; readNotice = nil; memberSession = nil; selectedWorkNodeId = nil
         entries = []; events = []; next = nil; done = false; historyError = nil; historyRequest = nil; reading = false; historyRetries = 0; rename = nil; visibleNotice = nil
         detailWork = selection.count == 1 ? selection.first.flatMap { works[$0] } : nil
         inspectSelection()
@@ -711,6 +725,14 @@ struct SessionWindow: View {
                                 if let gitLabel = liveWork?.git?.displayLabel {
                                     Text("· \(gitLabel)").lineLimit(1)
                                 }
+                                if let goal = liveWork?.goal {
+                                    Text("· \(WorkGraphLayout.goalBadgeText(goal))")
+                                        .foregroundStyle(MagicStyle.accent)
+                                        .lineLimit(1)
+                                }
+                                if let graph = liveWork?.workGraph, let badge = WorkGraphLayout.progressBadgeText(graph) {
+                                    Text("· \(badge)").lineLimit(1)
+                                }
                                 if row.terminalOpen {
                                     Text("· 终端已开").foregroundStyle(MagicStyle.accent)
                                 }
@@ -861,11 +883,34 @@ struct SessionWindow: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+
+                if let goal = liveWork?.goal {
+                    GoalTopBarView(goal: goal)
+                }
+
+                if let question = liveWork?.pendingQuestion {
+                    HStack(spacing: 8) {
+                        Image(systemName: "hand.raised.fill")
+                            .font(.caption)
+                            .foregroundStyle(MagicStyle.warning)
+                        Text(question.shortSummary)
+                            .font(.caption)
+                            .lineLimit(2)
+                            .textSelection(.enabled)
+                        Spacer()
+                        MagicBadge(text: "等待响应", color: MagicStyle.warning)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(MagicStyle.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(MagicStyle.warning.opacity(0.28), lineWidth: 1))
+                    .accessibilityIdentifier("pending-question-banner")
+                }
             }
             .padding(.horizontal, 24)
             .padding(.top, 16)
             .padding(.bottom, 12)
-            .frame(maxWidth: 768, alignment: .leading)
+            .frame(maxWidth: model.selectedTab == .workGraph ? 960 : 768, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
 
             Divider()
@@ -885,7 +930,7 @@ struct SessionWindow: View {
                         }
                     }
                     .padding(24)
-                    .frame(maxWidth: 720, alignment: .leading)
+                    .frame(maxWidth: model.selectedTab == .workGraph ? 960 : 720, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 .onAppear { model.detailVisible(session: row.id, visible: true) }
@@ -985,34 +1030,106 @@ struct SessionWindow: View {
                 }
             }
         }
+
+        let liveWork = model.work(for: row.id)
+        let queuedCount = liveWork?.queuedInputs ?? 0
+        let bgCount = liveWork?.background ?? row.background ?? 0
+        if queuedCount > 0 || bgCount > 0 {
+            HStack(spacing: 12) {
+                if queuedCount > 0 {
+                    Label("排队待消费输入：\(queuedCount) 条", systemImage: "tray.full")
+                }
+                if bgCount > 0 {
+                    Label("\(bgCount) 个后台命令运行中", systemImage: "terminal")
+                }
+                Spacer()
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(MagicStyle.subtle, in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityIdentifier("conversation-queue-status")
+        }
     }
 
     @ViewBuilder
     private func workGraphTab(_ row: NativeSession) -> some View {
-        let members = model.detailWork?.members ?? []
-        let activeMembers = members.filter { $0.state == .running || $0.state == .waiting || $0.state == .stopping }
-        let retiredMembers = members.filter { $0.state != .running && $0.state != .waiting && $0.state != .stopping }
+        let liveWork = model.work(for: row.id)
+        let graph = liveWork?.workGraph
+        let deliveries = liveWork?.pendingDeliveries ?? []
+        let members = liveWork?.members ?? []
+        let retiredMembers = members.filter { $0.retired == true || ($0.retired == nil && $0.state != .running && $0.state != .waiting && $0.state != .stopping) }
+        let retiredIds = Set(retiredMembers.map(\.id))
+        let activeMembers = members.filter { !retiredIds.contains($0.id) }
+        let queuedCount = liveWork?.queuedInputs ?? 0
+        let bgValue = liveWork?.background ?? row.background
 
-        if let bg = row.backgroundText {
-            SettingsCard(title: "后台命令") {
-                Label(bg, systemImage: "terminal").font(.callout)
+        if let graph, !graph.nodes.isEmpty {
+            WorkGraphTopologyView(graph: graph, selectedNodeId: model.selectedWorkNodeId) { node in
+                model.selectWorkNode(node.nodeId)
+            }
+        } else if members.isEmpty {
+            SettingsCard(title: "工作图与协作成员") {
+                Text("当前会话尚未建立工作图，也尚未派遣协作成员。")
+                    .font(.callout).foregroundStyle(.secondary)
             }
         }
 
-        if members.isEmpty {
-            SettingsCard(title: "工作图与协作成员") {
-                Text("当前会话尚未派遣协作成员。阶段 2 将在此视图中以 DAG 拓扑展示工作节点与独立核验结果。")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        } else {
-            if !activeMembers.isEmpty {
-                SettingsCard(title: "活跃成员（\(activeMembers.count)）") {
-                    ForEach(activeMembers) { member in memberRow(member) }
+        if !deliveries.isEmpty {
+            SettingsCard(title: "待处理交付（\(deliveries.count)）") {
+                ForEach(deliveries) { delivery in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(delivery.memberName).font(.callout.weight(.medium))
+                            if let nodeId = delivery.nodeId {
+                                MagicBadge(text: nodeId, color: MagicStyle.accent)
+                            }
+                            Spacer()
+                            if let deliveredAt = delivery.deliveredAt {
+                                Text(Date(timeIntervalSince1970: deliveredAt / 1000), style: .relative)
+                                    .font(.caption2).foregroundStyle(.tertiary)
+                            }
+                        }
+                        Text("职责: \(delivery.scope)")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if let conclusion = delivery.conclusion, !conclusion.isEmpty {
+                            Text(conclusion)
+                                .font(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                        if let artifacts = delivery.artifacts, !artifacts.isEmpty {
+                            Text("产物: \(artifacts.joined(separator: ", "))")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    if delivery.id != deliveries.last?.id { Divider() }
                 }
             }
-            if !retiredMembers.isEmpty {
-                SettingsCard(title: "已结束 / 空闲成员（\(retiredMembers.count)）") {
-                    ForEach(retiredMembers) { member in memberRow(member) }
+        }
+
+        if !activeMembers.isEmpty {
+            SettingsCard(title: "活跃成员（\(activeMembers.count)）") {
+                ForEach(activeMembers) { member in memberRow(member) }
+            }
+        }
+
+        if !retiredMembers.isEmpty {
+            SettingsCard(title: "已退役成员（\(retiredMembers.count)）") {
+                ForEach(retiredMembers) { member in memberRow(member) }
+            }
+        }
+
+        if bgValue != nil || queuedCount > 0 {
+            SettingsCard(title: "后台命令与排队输入") {
+                if let bg = liveWork?.backgroundText ?? row.backgroundText {
+                    Label(bg, systemImage: "terminal").font(.callout)
+                }
+                if queuedCount > 0 {
+                    Label("待消费排队输入：\(queuedCount) 条", systemImage: "tray.full").font(.callout)
                 }
             }
         }
@@ -1024,7 +1141,7 @@ struct SessionWindow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(member.name).font(.callout.weight(.medium))
-                    MagicBadge(text: member.state.title, color: member.state.color)
+                    MagicBadge(text: member.retired == true ? "已退役" : member.state.title, color: member.retired == true ? .secondary : member.state.color)
                 }
                 if let action = member.action, action != member.state.title {
                     Text(action).font(.caption).foregroundStyle(.secondary)
@@ -1040,9 +1157,9 @@ struct SessionWindow: View {
     }
 
     private var planTab: some View {
-        SettingsCard(title: "计划笔记") {
-            Text("阶段 2 将直接在此呈现当前会话的 PlanNote 目标与三态步骤清单（无需从历史消息中翻找）。")
-                .font(.callout).foregroundStyle(.secondary)
+        let liveWork = model.selected.flatMap { model.work(for: $0.id) } ?? model.detailWork
+        return PlanNoteView(plan: liveWork?.plan, hasIndependentGoal: liveWork?.goal != nil) { code in
+            model.copyNote(code, label: "代码块")
         }
     }
 
@@ -1229,6 +1346,14 @@ struct SessionWindow: View {
                     Text("检查器").font(.headline)
                     Spacer()
                     Button { model.inspectorVisible = false } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                }
+
+                if let node = model.selectedWorkNode {
+                    WorkNodeInspectorCard(
+                        node: node,
+                        onClear: { model.selectWorkNode(nil) },
+                        onOpenMemberSession: { session in model.chooseMember(session) }
+                    )
                 }
 
                 if model.showingSource {

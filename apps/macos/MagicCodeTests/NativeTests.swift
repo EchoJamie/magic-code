@@ -2279,4 +2279,67 @@ extension NativeTests {
             XCTAssertEqual(decoded, req)
         }
     }
+
+    @MainActor func testPhase2WorkbenchLayoutFormattingAndSelection() throws {
+        let projData = try fixture("work-phase2-projection")
+        let projResp = try JSONDecoder().decode(NativeResponse.self, from: projData)
+        guard case .projection(let proj) = projResp else { return XCTFail("应解码为 phase2 projection") }
+        let work = try XCTUnwrap(proj.works.first)
+        let graph = try XCTUnwrap(work.workGraph)
+
+        // 1. 拓扑分层与循环防御
+        let layers = WorkGraphLayout.topologicalLayers(nodes: graph.nodes)
+        XCTAssertEqual(layers.map { $0.map(\.nodeId) }, [["n1"], ["n2"]])
+
+        let cyclicA = NativeWorkNode(nodeId: "a", scope: "A", expects: "A", state: .working, displayState: .ready, dependsOn: ["b"], tools: ["read"], readPaths: nil, writePaths: nil, verify: nil, assigneeSession: nil, assigneeName: nil, delegationId: nil, delivery: nil, verification: nil, usage: nil)
+        let cyclicB = NativeWorkNode(nodeId: "b", scope: "B", expects: "B", state: .working, displayState: .pending, dependsOn: ["a"], tools: ["read", "edit"], readPaths: nil, writePaths: ["src"], verify: ["bun test"], assigneeSession: nil, assigneeName: nil, delegationId: nil, delivery: nil, verification: nil, usage: nil)
+        let cyclicLayers = WorkGraphLayout.topologicalLayers(nodes: [cyclicA, cyclicB])
+        XCTAssertEqual(Set(cyclicLayers.flatMap { $0.map(\.nodeId) }), Set(["a", "b"]))
+
+        // 2. 进度汇总与空图防御
+        let summary = WorkGraphLayout.progressSummary(graph)
+        XCTAssertEqual(summary.passed, 1)
+        XCTAssertEqual(summary.total, 2)
+        XCTAssertEqual(WorkGraphLayout.progressBadgeText(graph), "图 1/2")
+        let emptyGraph = NativeWorkGraph(collaborationId: "empty", authorized: false, nodes: [])
+        XCTAssertNil(WorkGraphLayout.progressBadgeText(emptyGraph))
+
+        // 3. /goal 时长格式化
+        let baseMs: Double = 1_790_400_000_000
+        XCTAssertEqual(WorkGraphLayout.formatDuration(fromMs: baseMs, nowMs: baseMs + 30_000), "<1m")
+        XCTAssertEqual(WorkGraphLayout.formatDuration(fromMs: baseMs, nowMs: baseMs + 14 * 60_000), "14m")
+        XCTAssertEqual(WorkGraphLayout.formatDuration(fromMs: baseMs, nowMs: baseMs + 120 * 60_000), "2h")
+        XCTAssertEqual(WorkGraphLayout.formatDuration(fromMs: baseMs, nowMs: baseMs + 125 * 60_000), "2h 5m")
+        let goal = try XCTUnwrap(work.goal)
+        XCTAssertEqual(WorkGraphLayout.goalBadgeText(goal, nowMs: goal.setAt + 14 * 60_000), "🎯 14m")
+
+        // 4. Token 消耗、只读/核验角标、question 摘要与 Git 上下文共生（I2）
+        let n1Usage = try XCTUnwrap(graph.nodes[0].usage)
+        XCTAssertEqual(WorkGraphLayout.formatTokenUsage(n1Usage), "3 次 · 1.6k tok")
+        XCTAssertEqual(WorkGraphLayout.nodeRoleBadges(graph.nodes[0]), ["核验(1)"])
+        XCTAssertEqual(WorkGraphLayout.nodeRoleBadges(cyclicA), ["只读"])
+        XCTAssertEqual(work.pendingQuestion?.shortSummary, "开工确认（工作图 · 2 个节点） · n1 · 拆分接口与单测")
+        XCTAssertEqual(NativePendingQuestion.secretAuth(requestId: "sq-1", command: "sudo launchctl").shortSummary, "等待 sudo 认证 · sudo launchctl")
+
+        let workWithGit = try changed(work, ["git": ["branch": "feat/dag", "shortSha": "abc1234", "repoName": "magic-code", "isWorktree": true, "path": "/tmp/wt"]])
+        XCTAssertEqual(workWithGit.git?.displayLabel, "⑂ magic-code · feat/dag")
+        XCTAssertEqual(workWithGit.goal?.text, work.goal?.text)
+        XCTAssertEqual(workWithGit.workGraph?.nodes.count, 2)
+
+        // 5. SessionBrowserModel 节点选中与清理周期
+        let (model, messages) = browser(works: [workWithGit])
+        let row = NativeSession(background: workWithGit.background, id: workWithGit.session, title: workWithGit.title, at: workWithGit.since,
+                                workspace: workWithGit.workspace, archived: false, canArchive: false, terminalOpen: false,
+                                state: workWithGit.state, reason: workWithGit.reason, recentInput: nil, recentProgress: nil)
+        try catalog(model, messages, [row])
+        model.selection = [row.id]
+        model.choose()
+        XCTAssertNil(model.selectedWorkNodeId)
+        model.selectWorkNode("n1")
+        XCTAssertTrue(model.inspectorVisible)
+        XCTAssertEqual(model.selectedWorkNode?.nodeId, "n1")
+        XCTAssertEqual(model.selectedWorkNode?.verification?.satisfied, ["单测通过"])
+        model.choose()
+        XCTAssertNil(model.selectedWorkNodeId)
+    }
 }
