@@ -10,7 +10,10 @@
   },
   "dependencies": {
     "@magic/contracts": "workspace:*",
+    "diff": "^9.0.0",
     "ink": "^7.1.1",
+    "lowlight": "^3.3.0",
+    "marked": "^18.4.0",
     "mermaid-glyph": "^0.1.0",
     "string-width": "^8.2.0",
     "wrap-ansi": "^10.0.0"

@@ -109,7 +109,9 @@ const ALLOWED_EXTERNAL: Record<string, readonly string[]> = {
   // `mermaid-glyph`（Mermaid Glyph 0.1.0）——把已闭合的 ```mermaid 块按真实列宽画成字符图
   // （见 `packages/tui/src/components/log.ts` 的 Mermaid 那一节）。它**零运行时依赖**、
   // 不知道 Ink / 终端 / 产品配色，产品侧只在记录区把语义 token 映射到既有 `PALETTE`。
-  '@magic/shell': ['ink', 'react', 'wrap-ansi', 'string-width', 'mermaid-glyph'],
+  // `marked` / `lowlight` / `diff`（D2 专项内容渲染窄适配层）——仅允许在
+  // `packages/client/shell/src/ui/content/adapters/` 内导入，不向外部或业务层泄漏。
+  '@magic/shell': ['ink', 'react', 'wrap-ansi', 'string-width', 'mermaid-glyph', 'marked', 'lowlight', 'diff'],
 }
 
 /**
