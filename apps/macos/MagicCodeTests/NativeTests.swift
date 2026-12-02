@@ -256,15 +256,15 @@ final class NativeTests: XCTestCase {
     }
     @MainActor func testDebugSurfaceIgnoresLateMenuDisappearance() throws {
         let (model, _) = try controlledModel(options: [:])
-        model.setDebugWindowVisible(true)
-        model.inspect(try work())
-        let selected = model.selected
-        model.panelVisibility(false, surface: .menu)
-        XCTAssertEqual(model.selected, selected)
-        model.panelVisibility(false, surface: .debug)
-        XCTAssertNil(model.selected)
-        model.setDebugWindowVisible(false)
-        XCTAssertFalse(model.debugWindowVisible)
+        var openedWorkbench = 0
+        model.showMainWindow = { openedWorkbench += 1 }
+        model.panelVisibility(true)
+        let sample = try work()
+        model.openWorkInWorkbench(sample)
+        XCTAssertEqual(openedWorkbench, 1)
+        XCTAssertEqual(model.sessions.selection, [sample.session])
+        model.panelVisibility(false)
+        XCTAssertEqual(model.sessions.selection, [sample.session])
     }
     func testDiagnosticFileThresholdAndPrivatePermissions() throws {
         let room = try temp(), log = DiagnosticFileLog()
@@ -329,7 +329,7 @@ final class NativeTests: XCTestCase {
         let (model, room) = try controlledModel(options: ["works": [JSONSerialization.jsonObject(with: JSONEncoder().encode(base))], "observerControl": true])
         defer { model.systemQuit {} }
         model.start(); try await eventually { model.isCurrent }
-        model.panelVisibility(true); model.inspect(base)
+        model.panelVisibility(true)
         model.prepareStop(base)
         let newer = try changed(base, ["gen": (base.gen ?? 1) + 1])
         let service = try XCTUnwrap(model.identity).serviceInstance
@@ -340,9 +340,8 @@ final class NativeTests: XCTestCase {
         XCTAssertFalse(traces(room).contains { ($0["message"] as? [String: Any])?["t"] as? String == "native.stop" })
         try observerCommand(room, ["message": ["t": "native.projection", "projection": ["serviceInstance": service, "revision": 11, "accepting": true, "works": []]]])
         try await eventually { model.projection?.revision == 11 }
-        XCTAssertNil(model.selected, "移除后返回列表，由视图保留相邻焦点")
+        XCTAssertTrue(model.works.isEmpty)
         XCTAssertNil(model.sessions.route)
-        model.leaveDetail(); XCTAssertNil(model.selected)
         var finished = false; model.requestQuit { finished = true }; try await eventually { finished }
     }
 
@@ -592,7 +591,6 @@ final class NativeTests: XCTestCase {
         model.copyText = { copies.append($0) }
         model.start(); try await eventually { model.isCurrent }
         let item = try changed(XCTUnwrap(model.works.first), ["workspace": [room.appendingPathComponent("中文 空格 ' \" $()").path]])
-        model.inspect(item)
         for _ in 0..<2 { model.copyCommand(item) }
         let command = model.resumeCommand(item)
         XCTAssertEqual(command, "magic resume session-completed")
@@ -788,8 +786,6 @@ final class NativeTests: XCTestCase {
         }
         try await capture(StatusPanel(model: model).environment(\.colorScheme, .light), name: "busy-light", appearance: .aqua)
         try await capture(StatusPanel(model: model).environment(\.colorScheme, .dark), name: "busy-dark", appearance: .darkAqua)
-        model.inspect(first)
-        try await capture(StatusPanel(model: model).environment(\.colorScheme, .dark), name: "detail-dark", appearance: .darkAqua)
         let quitAlert = model.makeEngineStopAlert()
         XCTAssertEqual(quitAlert.buttons.map(\.title), ["取消", "停止 Engine"])
         XCTAssertEqual(quitAlert.buttons.first?.keyEquivalent, "\r")
@@ -1501,21 +1497,26 @@ final class NativeTests: XCTestCase {
         if !NSRunningApplication.current.isFinishedLaunching { NSApp.finishLaunching() }
         try await appKitEventually { NSRunningApplication.current.activationPolicy == .accessory }
         let (model, room) = try controlledModel(options: [:])
-        let controller = MainWindowController(model: model)
-        model.showMainWindow = { [weak controller] in controller?.show() }
+        let mainController = MainWindowController(model: model)
+        let settingsController = SettingsWindowController(model: model)
+        model.showMainWindow = { [weak mainController] in mainController?.show() }
+        model.showSettingsWindow = { [weak settingsController] in settingsController?.show() }
         let policy = LongLivedWindows.shared, spy = PolicySpy()
         let real = (policy.current, policy.apply); spy.install(policy)
         defer {
-            controller.window?.close(); controller.window?.contentViewController = nil
-            controller.window?.delegate = nil; model.showMainWindow = nil
+            mainController.window?.close(); mainController.window?.contentViewController = nil; mainController.window?.delegate = nil
+            settingsController.window?.close(); settingsController.window?.contentViewController = nil; settingsController.window?.delegate = nil
+            model.showMainWindow = nil; model.showSettingsWindow = nil
             model.requestQuit {}
             policy.current = real.0; policy.apply = real.1
         }
         model.start(); try await eventually { model.isCurrent }
         let identity = try XCTUnwrap(model.identity)
-        XCTAssertNil(controller.window)
+        XCTAssertNil(mainController.window)
+        XCTAssertNil(settingsController.window)
+
         model.manageSessions()
-        let window = try XCTUnwrap(controller.window)
+        let window = try XCTUnwrap(mainController.window)
         window.animationBehavior = .none
         try await appKitEventually {
             window.isVisible && window.isKeyWindow && NSApp.isActive && policy.presentCount == 1
@@ -1524,77 +1525,77 @@ final class NativeTests: XCTestCase {
         XCTAssertTrue(window.contentViewController is NSHostingController<MainWindowView>)
         let content = try XCTUnwrap(window.contentView)
         content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(content.bounds.width, 1000, accuracy: 1)
-        XCTAssertEqual(content.bounds.height, 760, accuracy: 1)
-        XCTAssertLessThanOrEqual(window.contentMinSize.width, content.bounds.width)
-        XCTAssertLessThanOrEqual(window.contentMinSize.height, content.bounds.height)
+        XCTAssertEqual(content.bounds.width, 1120, accuracy: 1)
+        XCTAssertEqual(content.bounds.height, 740, accuracy: 1)
         XCTAssertEqual(spy.log.last, .regular)
-        let visiblePolicyLog = spy.log
 
         model.manageSettings()
-        try await appKitEventually { window.isKeyWindow && NSApp.isActive }
-        XCTAssertTrue(controller.window === window)
-        XCTAssertEqual(model.mainPage, .settings)
-        model.manageSessions()
-        try await appKitEventually { window.isKeyWindow && NSApp.isActive }
-        XCTAssertTrue(controller.window === window)
-        XCTAssertEqual(model.mainPage, .sessions)
-        model.manageSettings()
-        try await appKitEventually { window.isKeyWindow && NSApp.isActive }
+        let settingsWin = try XCTUnwrap(settingsController.window)
+        settingsWin.animationBehavior = .none
+        try await appKitEventually {
+            settingsWin.isVisible && settingsWin.isKeyWindow && NSApp.isActive && policy.presentCount == 2
+        }
+        XCTAssertTrue(settingsWin.contentViewController is NSHostingController<SettingsWindowView>)
+        let settingsContent = try XCTUnwrap(settingsWin.contentView)
+        settingsContent.layoutSubtreeIfNeeded()
+        XCTAssertEqual(settingsContent.bounds.width, 840, accuracy: 1)
+        XCTAssertEqual(settingsContent.bounds.height, 580, accuracy: 1)
+        XCTAssertTrue(mainController.window === window)
+        XCTAssertEqual(spy.log.last, .regular)
+        let twoWindowPolicyLog = spy.log
+
         let route = NoticeRoute(base: identity.base, serviceInstance: identity.serviceInstance, session: "one", notice: reason())
         model.notifications.openRoute?(route)
         try await appKitEventually { window.isKeyWindow && NSApp.isActive }
-        XCTAssertTrue(controller.window === window)
-        XCTAssertEqual(model.mainPage, .sessions)
-        XCTAssertEqual(model.sessions.route, route, "通知入口必须将来源交给同一窗口里的会话页")
-        XCTAssertEqual(policy.presentCount, 1)
-        XCTAssertEqual(spy.log, visiblePolicyLog, "内部切页不反复切换 Dock 策略")
+        XCTAssertTrue(mainController.window === window)
+        XCTAssertEqual(model.sessions.route, route, "通知入口必须将来源交给工作台窗口")
+        XCTAssertEqual(policy.presentCount, 2)
+        XCTAssertEqual(spy.log, twoWindowPolicyLog, "双长期窗口之间切焦不反复切换 Dock 策略")
 
         window.close()
-        try await appKitEventually { !window.isVisible && !window.isKeyWindow && spy.log.last == .accessory }
-        XCTAssertEqual(policy.presentCount, 0)
+        try await appKitEventually { !window.isVisible && policy.presentCount == 1 }
+        XCTAssertEqual(spy.log.last, .regular, "独立设置窗口仍开启，Dock 保持 regular")
+
+        settingsWin.close()
+        try await appKitEventually { !settingsWin.isVisible && policy.presentCount == 0 && spy.log.last == .accessory }
         let status = try await EngineControl.run(engine: try model.engineURL, action: "status", home: room)
         XCTAssertEqual(status.state, "ready")
-        XCTAssertEqual(status.record?.identity, identity, "关闭主窗口保留同一 Engine 实例")
+        XCTAssertEqual(status.record?.identity, identity, "关闭全部长期窗口保留同一 Engine 实例")
         XCTAssertFalse(traces(room).contains { $0["event"] as? String == "shutdown" })
+
         model.manageSettings()
-        try await appKitEventually { window.isVisible && window.isKeyWindow && NSApp.isActive && spy.log.last == .regular }
-        XCTAssertTrue(controller.window === window, "关闭后从设置入口重开仍复用原窗口")
-        XCTAssertEqual(spy.log.last, .regular)
+        try await appKitEventually { settingsWin.isVisible && settingsWin.isKeyWindow && NSApp.isActive && spy.log.last == .regular }
+        XCTAssertTrue(settingsController.window === settingsWin, "关闭后从设置入口重开仍复用原独立设置窗口")
         XCTAssertEqual(traces(room).filter { $0["event"] as? String == "started" }.count, 1)
         try await eventually { !model.settingsBusy }
 
-        // 只缩小一次；切页与后续布局都不得抬高最小尺寸或把窗口撑回去。
-        window.setContentSize(NSSize(width: 460, height: 480))
-        func assertCompactLayout() {
-            content.layoutSubtreeIfNeeded(); content.displayIfNeeded()
-            let rect = window.contentRect(forFrameRect: window.frame)
-            XCTAssertEqual(rect.width, 460, accuracy: 1); XCTAssertEqual(rect.height, 480, accuracy: 1)
-            XCTAssertEqual(content.bounds.width, 460, accuracy: 1); XCTAssertEqual(content.bounds.height, 480, accuracy: 1)
-            XCTAssertEqual(window.contentMinSize.width, 460, accuracy: 1)
-            XCTAssertEqual(window.contentMinSize.height, 480, accuracy: 1)
-            func checkViewport(_ view: NSView) {
+        // 验证双独立窗口缩小至最小尺寸后视口不越界。
+        func checkViewport(_ container: NSView) {
+            func walk(_ view: NSView) {
                 guard !view.isHiddenOrHasHiddenAncestor else { return }
                 if let scroll = view as? NSScrollView {
-                    let viewport = scroll.contentView.convert(scroll.contentView.bounds, to: content)
-                    XCTAssertTrue(content.bounds.insetBy(dx: -1, dy: -1).contains(viewport), "可见滚动视口不得超出主窗口内容区：\(viewport)")
-                    return // 滚动正文可以超出视口，不将正常滚动误判为越界。
+                    let viewport = scroll.contentView.convert(scroll.contentView.bounds, to: container)
+                    XCTAssertTrue(container.bounds.insetBy(dx: -1, dy: -1).contains(viewport), "可见滚动视口不得超出内容区：\(viewport)")
+                    return
                 }
-                view.subviews.forEach(checkViewport)
+                view.subviews.forEach(walk)
             }
-            checkViewport(content)
+            walk(container)
         }
-        model.rememberSettingsCategory("app")
-        for (page, name) in [(AppModel.MainPage.sessions, "sessions"), (.settings, "settings")] {
-            model.selectMainPage(page)
-            try await assertFrameRender(window, name: "u123-main-compact-\(name)", offscreen: false)
-            assertCompactLayout()
-            XCTAssertTrue(controller.window === window)
-        }
-        model.selectMainPage(.sessions)
-        window.orderBack(nil)
-        await Task.yield()
-        assertCompactLayout()
+        model.manageSessions()
+        try await appKitEventually { window.isVisible && window.isKeyWindow }
+        window.setContentSize(NSSize(width: 460, height: 480))
+        try await assertFrameRender(window, name: "u123-main-compact-sessions", offscreen: false)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(content.bounds.width, 460, accuracy: 1); XCTAssertEqual(content.bounds.height, 480, accuracy: 1)
+        checkViewport(content)
+
+        model.rememberSettingsCategory("general")
+        settingsWin.setContentSize(NSSize(width: 460, height: 480))
+        try await assertFrameRender(settingsWin, name: "u123-main-compact-settings", offscreen: false)
+        settingsContent.layoutSubtreeIfNeeded()
+        XCTAssertEqual(settingsContent.bounds.width, 460, accuracy: 1); XCTAssertEqual(settingsContent.bounds.height, 480, accuracy: 1)
+        checkViewport(settingsContent)
     }
 
     /// 反向判据：没有长期窗口时，一扇**没登记**的窗口出现（菜单栏那块瞬时面板就是这种口径）不该改策略。
@@ -1622,15 +1623,19 @@ final class NativeTests: XCTestCase {
         sessions.send = { messages.requests.append($0) }
         sessions.connect(identity: testIdentity, current: true, works: [work])
         sessions.open(); try catalog(sessions, messages, [sessionRow()])
-        let controller = MainWindowController(model: model)
-        model.showMainWindow = { [weak controller] in controller?.show() }
+        let mainController = MainWindowController(model: model)
+        let settingsController = SettingsWindowController(model: model)
+        model.showMainWindow = { [weak mainController] in mainController?.show() }
+        model.showSettingsWindow = { [weak settingsController] in settingsController?.show() }
         let other = offscreenWindow(titled: "Magic Code")
         defer {
-            other.close(); controller.window?.close(); controller.window?.contentViewController = nil
-            controller.window?.delegate = nil; model.showMainWindow = nil; model.requestQuit {}
+            other.close()
+            mainController.window?.close(); mainController.window?.contentViewController = nil; mainController.window?.delegate = nil
+            settingsController.window?.close(); settingsController.window?.contentViewController = nil; settingsController.window?.delegate = nil
+            model.showMainWindow = nil; model.showSettingsWindow = nil; model.requestQuit {}
         }
         model.manageSessions()
-        let window = try XCTUnwrap(controller.window)
+        let window = try XCTUnwrap(mainController.window)
         try await appKitEventually { window.isVisible && window.isKeyWindow && NSApp.isActive }
         other.makeKeyAndOrderFront(nil)
         try await appKitEventually { other.isKeyWindow && !window.isKeyWindow }
@@ -1643,14 +1648,16 @@ final class NativeTests: XCTestCase {
         XCTAssertFalse(sessions.historyExpanded, "普通会话查看无需展开历史")
         sessions.search = "会话"; sessions.workspace = ["/tmp/项目"]
         model.manageSettings()
+        let settingsWin = try XCTUnwrap(settingsController.window)
+        try await appKitEventually { settingsWin.isKeyWindow && !window.isKeyWindow }
         let next = reason("next"), nextWork = try reasonWork(next)
         sessions.connect(identity: testIdentity, current: true, works: [nextWork])
         sessions.detailVisible(session: "one", visible: true)
-        XCTAssertEqual(messages.reads, [[notice.id]], "设置页中的隐藏会话不得标读新提醒")
+        XCTAssertEqual(messages.reads, [[notice.id]], "焦点在独立设置窗口时，后台工作台不得标读新提醒")
         XCTAssertFalse(sessions.isPresenting(session: "one", notice: next.id))
         model.manageSessions()
-        try await appKitEventually { messages.reads == [[notice.id], [next.id]] }
-        XCTAssertTrue(controller.window === window)
+        try await appKitEventually { window.isKeyWindow && messages.reads == [[notice.id], [next.id]] }
+        XCTAssertTrue(mainController.window === window)
         XCTAssertEqual(sessions.search, "会话"); XCTAssertEqual(sessions.workspace, ["/tmp/项目"])
         XCTAssertEqual(sessions.selection, ["one"])
         window.close()
@@ -2068,7 +2075,7 @@ extension NativeTests {
         _ = NSApplication.shared
         let (model, messages) = browser()
         try catalog(model, messages, [sessionRow()])
-        model.selection = ["one"]; model.choose(); model.showDetail(); model.memoryExpanded = true; model.readMemory()
+        model.selection = ["one"]; model.choose(); model.showDetail(); model.selectedTab = .memory; model.memoryExpanded = true; model.readMemory()
         guard case .memory(let request, let session, _) = messages.requests.last else { return XCTFail("缺少读取命令") }
         let path = "主题/长中文工作笔记 👩🏽‍💻 é.md"
         let page = NotePage(session: session, path: path, absolute: "/isolated/notes/" + path, text: String(repeating: "已验证的结果与尚未确认的边界。", count: 20), from: 1, through: 6, totalLines: 6, complete: true, next: nil, cursor: "opaque", links: [NoteLink(kind: "source", label: "原始交代", source: MemorySource(session: "one", entry: 1))])
@@ -2079,6 +2086,8 @@ extension NativeTests {
             defer { window.close() }
             try await assertFrameRender(window, name: "u131-memory-\(Int(width))")
             model.followNoteLink(page.links[0], index: 0)
+            XCTAssertTrue(model.inspectorVisible, "查看来源在右侧检查器打开，不顶替笔记正文")
+            XCTAssertEqual(model.memory?.page?.path, path)
             guard case .memorySource(let sourceRequest, _, let source, _, _, _) = messages.requests.last else { return XCTFail("缺少来源读取请求") }
             let excerpt = "来源原话：先核对条件，再判断是否适用于当前任务。\n这是原用户交代，不替代当前工作的授权。\n" + String(repeating: "保留已验证结果与未决问题的区别。", count: 8)
             model.receive(.memoryResult(request: sourceRequest, serviceInstance: testIdentity.serviceInstance, session: session, notes: nil, material: MaterialPage(source: source, speaker: "用户", kind: "user", text: excerpt, total: 5000, complete: false, next: excerpt.count), error: nil))
@@ -2184,5 +2193,44 @@ extension NativeTests {
                               notificationPort: NotificationCoordinator(send: { _ in }))
         XCTAssertEqual(second.appearance, .dark)
         XCTAssertEqual(second.language, .zhHans)
+    }
+
+    @MainActor func testSlice1DMarkdownLocalizationThemeAndWorkbenchComponents() throws {
+        let blocks = MarkdownBlock.parse("""
+        # 标题
+        说明段落
+
+        ```swift
+        let answer = 42
+        print(answer)
+        ```
+        后续补充
+        """)
+        XCTAssertEqual(blocks, [
+            .prose("# 标题\n说明段落"),
+            .code(language: "swift", code: "let answer = 42\nprint(answer)"),
+            .prose("后续补充"),
+        ])
+
+        XCTAssertEqual(L10n.t("中文", "English", language: .zhHans), "中文")
+        XCTAssertEqual(L10n.t("中文", "English", language: .en), "English")
+        XCTAssertNil(AppAppearance.system.colorScheme)
+        XCTAssertEqual(AppAppearance.light.colorScheme, .light)
+        XCTAssertEqual(AppAppearance.dark.colorScheme, .dark)
+
+        XCTAssertEqual(SettingsCategory.all.map(\.id), ["general", "models", "tools", "materials", "terminal", "advanced"])
+        XCTAssertEqual(AppModel.normalizedSettingsCategory("app"), "general")
+        XCTAssertEqual(AppModel.normalizedSettingsCategory("roles"), "materials")
+
+        let room = try temp()
+        let model = AppModel(appURL: helperApp, validationRoot: room, notificationPort: NotificationCoordinator(send: { _ in }))
+        XCTAssertTrue(model.appVersionDisplay.contains("0.2.0"))
+        XCTAssertTrue(model.appVersionDisplay.contains("Build"))
+
+        let aquaAccent = NSColor(MagicStyle.accent).usingColorSpace(.sRGB)
+        XCTAssertNotNil(aquaAccent)
+        // 品牌青碧 #2B8A98 -> r ≈ 0.169, b ≈ 0.596 (非旧高饱和紫)
+        XCTAssertLessThan(aquaAccent?.redComponent ?? 1, 0.25)
+        XCTAssertGreaterThan(aquaAccent?.blueComponent ?? 0, 0.5)
     }
 }

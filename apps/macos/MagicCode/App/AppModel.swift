@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import ServiceManagement
+import SwiftUI
 
 enum AppAppearance: String, CaseIterable {
     case system, light, dark
@@ -11,8 +12,6 @@ enum AppLanguage: String, CaseIterable {
 }
 
 @MainActor final class AppModel: ObservableObject {
-    enum MainPage: Hashable { case sessions, settings }
-    @Published private(set) var mainPage: MainPage = .sessions
     enum Phase: Equatable {
         case starting, ready, stopping, stopped, unreachable, fault(String)
         var text: String {
@@ -27,7 +26,7 @@ enum AppLanguage: String, CaseIterable {
     @Published private(set) var settingsNote: String?
     @Published private(set) var settingsSavedKey: String?
     private var settingsErrorFromWrite = false
-    @Published var settingsCategory = "models"
+    @Published var settingsCategory = "general"
     /// Models.dev 检索（手动对位）：候选、说明、在途——与保存那一路分开（检索不改配置）。
     @Published private(set) var modelsDevMatches: [SettingsValue] = []
     @Published private(set) var modelsDevNote: String?
@@ -48,7 +47,6 @@ enum AppLanguage: String, CaseIterable {
     @Published var terminalLaunchNotice: String?
     @Published var terminalNeedsAutomationPermission = false
     @Published private(set) var list = WorkList()
-    @Published private(set) var selected: String?
     let sessions = SessionBrowserModel()
     @Published var actionMessage: String?
     struct StopTarget { let work: NativeWork; let identity: ServiceIdentity }
@@ -56,10 +54,7 @@ enum AppLanguage: String, CaseIterable {
     @Published private(set) var diagnostics = Diagnostics.defaults
     @Published private(set) var logDirectory = ""
     @Published private(set) var logProblem: String?
-    @Published private(set) var debugWindowVisible = false
     var diagnosticsArguments: [String] = []
-    var showDebugWindow: (() -> Void)?
-    var hideDebugWindow: (() -> Void)?
     private let fileLog = DiagnosticFileLog()
     @Published var configPath = ""
     @Published var runtimeBase = ""
@@ -105,6 +100,7 @@ enum AppLanguage: String, CaseIterable {
     private var cleanExit: (() -> Void)?
     private var removingIntegration = false
     private let expectedVersion: String
+    private let expectedBuild: String
     private let expectedProtocol: Int
     private var tokens: [NSObjectProtocol] = []
 
@@ -112,7 +108,8 @@ enum AppLanguage: String, CaseIterable {
          notificationPort: NotificationCoordinator? = nil) {
         self.appURL = appURL
         let bundle = Bundle(url: appURL) ?? Bundle.main
-        expectedVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        expectedVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
+        expectedBuild = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
         expectedProtocol = bundle.object(forInfoDictionaryKey: "MagicProtocolVersion") as? Int ?? 2
         isValidation = validationRoot != nil
         userHome = validationRoot ?? FileManager.default.homeDirectoryForCurrentUser
@@ -126,7 +123,7 @@ enum AppLanguage: String, CaseIterable {
         preferredTerminal = PreferredTerminal(rawValue: defaults.string(forKey: "preferredTerminal") ?? "") ?? .auto
         terminalOpenMode = TerminalOpenMode(rawValue: defaults.string(forKey: "terminalOpenMode") ?? "") ?? .newTab
         selectedBase = try? ComponentInstallation.selectedParent(userHome, legacyParent: defaults.string(forKey: "baseDirectory"))
-        settingsCategory = defaults.string(forKey: "settingsCategory") ?? "models"
+        settingsCategory = Self.normalizedSettingsCategory(defaults.string(forKey: "settingsCategory") ?? "general")
         cliDirectory = defaults.string(forKey: "cliDirectory") ?? userHome.appendingPathComponent(".local/bin").path
         // 「提醒我」默认开：没说不要，就是要（关掉它＝让 Magic 闭嘴）。
         notificationsEnabled = defaults.object(forKey: "notificationsEnabled") as? Bool ?? true
@@ -138,6 +135,11 @@ enum AppLanguage: String, CaseIterable {
             guard let self else { return }
             self.copyText(TerminalCommand.copyCommand(session: session.id))
             self.actionMessage = "已复制"
+        }
+        sessions.openInTerminal = { [weak self] session in
+            guard let self else { return }
+            let workspace = session.workspace?.first.map { URL(fileURLWithPath: $0) } ?? self.userHome
+            self.openInTerminal(workspace: workspace, session: session.id)
         }
         notifications.userLooking = { [weak self] session, id in self?.sessions.isPresenting(session: session, notice: id) == true }
         notifications.currentWorks = { [weak self] sessions in await self?.currentNoticeWorks(sessions) ?? [] }
@@ -165,11 +167,16 @@ enum AppLanguage: String, CaseIterable {
         #endif
     }
     var showMainWindow: (() -> Void)?
+    var showSettingsWindow: (() -> Void)?
     var onUnconfirmedShutdown: (() -> Void)?
     var affected: [NativeWork] { projection?.works.filter(\.affected) ?? [] }
     var works: [NativeWork] { projection?.works ?? [] }
     var isCurrent: Bool { phase == .ready && projection != nil }
     var appVersion: String { expectedVersion }
+    var appBuild: String { expectedBuild }
+    var appVersionDisplay: String { "Magic Code v\(expectedVersion) (Build \(expectedBuild))" }
+    var colorScheme: ColorScheme? { appearance.colorScheme }
+    var effectiveLocale: Locale { language.effectiveLocale }
     var summary: String {
         guard isCurrent else { return phase.text }
         if affected.isEmpty { return "当前没有进行中的工作" }
@@ -330,7 +337,19 @@ enum AppLanguage: String, CaseIterable {
         case .error(let reason): disconnectInspection(); phase = .fault(reason)
         }
     }
-    func rememberSettingsCategory(_ category: String) { settingsCategory = category; defaults.set(category, forKey: "settingsCategory") }
+    static func normalizedSettingsCategory(_ raw: String) -> String {
+        switch raw {
+        case "app": return "general"
+        case "roles": return "materials"
+        case "general", "models", "tools", "materials", "terminal", "advanced": return raw
+        default: return "general"
+        }
+    }
+    func rememberSettingsCategory(_ category: String) {
+        let normalized = Self.normalizedSettingsCategory(category)
+        settingsCategory = normalized
+        defaults.set(normalized, forKey: "settingsCategory")
+    }
     func setAppearance(_ value: AppAppearance) { appearance = value; defaults.set(value.rawValue, forKey: "appAppearance") }
     func setLanguage(_ value: AppLanguage) { language = value; defaults.set(value.rawValue, forKey: "appLanguage") }
     private func refreshSelection() throws {
@@ -437,10 +456,8 @@ enum AppLanguage: String, CaseIterable {
     }
     private func applyDiagnostics(_ snapshot: SettingsSnapshot) {
         let value = Diagnostics(debugMode: snapshot.configuration["debugMode"].flag, logLevel: LogLevel(rawValue: snapshot.configuration["logLevel"].text) ?? .info)
-        let changed = diagnostics.debugMode != value.debugMode
         diagnostics = value; logDirectory = URL(fileURLWithPath: snapshot.base).appendingPathComponent("logs").path
         fileLog.configure(dataDir: snapshot.base, level: value.logLevel) { [weak self] problem in self?.logProblem = problem }
-        if changed { if value.debugMode { showDebugWindow?() } else { hideDebugWindow?() } }
     }
     func readRuntimeSettings() {
         guard isCurrent else { runtimeSettingsError = "Magic Engine 未连接，运行状态不可用"; return }
@@ -459,7 +476,6 @@ enum AppLanguage: String, CaseIterable {
     private func apply(_ value: NativeProjection) {
         guard value.serviceInstance == identity?.serviceInstance else { return }
         if let old = projection, old.serviceInstance == value.serviceInstance, old.revision >= value.revision { return }
-        if let selected, !value.works.contains(where: { $0.id == selected }) { self.selected = nil }
         let configurationChanged = projection?.configuration != value.configuration
         projection = value
         evidencePaths = value.evidencePaths ?? []
@@ -496,21 +512,9 @@ enum AppLanguage: String, CaseIterable {
         let request = UUID().uuidString; stoppingRequests[request] = work.session
         observer?.send(.stop(request: request, serviceInstance: service, session: work.session, gen: gen))
     }
-    enum PanelSurface { case menu, debug }
-    func setDebugWindowVisible(_ visible: Bool) {
-        guard debugWindowVisible != visible else { return }
-        panelVisible = false; leaveDetail()
-        debugWindowVisible = visible
-        fileLog.write(.debug, visible ? "window.debug.opened" : "window.debug.closed")
-    }
-    func panelVisibility(_ visible: Bool, surface: PanelSurface = .menu) {
-        guard surface == (debugWindowVisible ? .debug : .menu) else { return }
+    func panelVisibility(_ visible: Bool) {
         panelVisible = visible; list.update(works, interacting: visible)
-        if !visible { leaveDetail() }
-    }
-    func leaveDetail() {
-        fileLog.write(.debug, "work.detail.closed")
-        selected = nil; actionMessage = nil; stopTarget = nil
+        if !visible { actionMessage = nil; stopTarget = nil }
     }
     private func cancelNoticeInspections() {
         let pending = noticeInspections.values
@@ -540,14 +544,16 @@ enum AppLanguage: String, CaseIterable {
         cancelNoticeInspections()
         sessions.disconnect(); stopTarget = nil
     }
-    func inspect(_ work: NativeWork) { selected = work.id; actionMessage = nil }
-    func selectMainPage(_ page: MainPage) {
-        mainPage = page
-        if page == .sessions { sessions.open() } else { sessions.close() }
+    func manageSessions() { sessions.open(); showMainWindow?() }
+    func manageSettings() { showSettingsWindow?() }
+    func openWorkInWorkbench(_ work: NativeWork) {
+        if let notice = work.currentNotice, notice.unread, let identity {
+            openNotification(NoticeRoute(base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice))
+        } else {
+            sessions.open(session: work.session)
+            showMainWindow?()
+        }
     }
-    func openMainWindow(_ page: MainPage) { selectMainPage(page); showMainWindow?() }
-    func manageSessions() { openMainWindow(.sessions) }
-    func manageSettings() { openMainWindow(.settings) }
     func viewReason(_ work: NativeWork) {
         guard let identity, let notice = work.currentNotice else { return }
         openNotification(NoticeRoute(base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice))
@@ -606,7 +612,7 @@ enum AppLanguage: String, CaseIterable {
         }
     }
     func openNotification(_ route: NoticeRoute) {
-        sessions.open(route: route); mainPage = .sessions; showMainWindow?()
+        sessions.open(route: route); showMainWindow?()
     }
     func changeBase(_ base: URL?) { engine("switch", parent: base ?? userHome) }
     /// 「提醒我」这一下：存的**是我们的偏好**（系统拒绝也照存，那是用户的意图本身）。
@@ -723,7 +729,7 @@ extension AppModel {
         let value: [String: Any] = ["bundle": Bundle(url: appURL)?.bundleIdentifier ?? "", "root": root.path,
             "phase": String(describing: phase), "isCurrent": isCurrent,
             "serviceInstance": identity?.serviceInstance ?? "",
-            "revision": projection?.revision ?? -1, "selectedSession": selected ?? "", "selectedNotice": sessions.route?.notice.id ?? "",
+            "revision": projection?.revision ?? -1, "selectedSession": sessions.readingSession ?? "", "selectedNotice": sessions.route?.notice.id ?? "",
             "loginStatus": loginStatus.rawValue, "loginWritesAllowed": canChangeLogin,
             "notificationAuthorization": notifications.authorization, "notificationWritesAllowed": canChangeNotifications,
             "notificationAuthorizationStatus": notifications.authorizationStatus.rawValue,

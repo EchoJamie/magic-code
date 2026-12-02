@@ -5,13 +5,16 @@ struct TerminalSettingsPage: View {
     let snapshot: SettingsSnapshot
     @ObservedObject var drafts: SettingsDrafts
     var body: some View {
+        let currentDuration = snapshot.configuration["turnDuration"].text == "active" ? "active" : "elapsed"
         TerminalPreferencesEditor(model: model, snapshot: snapshot, drafts: drafts, draft: drafts.draft("terminal-fields", .object([
             "cells": snapshot.configuration["statusLine"]["cells"],
             "color": .bool(snapshot.configuration["statusLine"]["color"] == .null || snapshot.configuration["statusLine"]["color"].flag),
-            "reducedMotion": .bool(snapshot.configuration["motion"]["reduced"].flag)
+            "reducedMotion": .bool(snapshot.configuration["motion"]["reduced"].flag),
+            "turnDuration": .string(currentDuration)
         ]), stamp: snapshot.stamp))
     }
 }
+
 struct TerminalPreferencesEditor: View {
     @ObservedObject var model: AppModel
     let snapshot: SettingsSnapshot
@@ -21,11 +24,11 @@ struct TerminalPreferencesEditor: View {
     private let fields = ["session", "branch", "model", "reasoning", "context", "workspace"]
     private let labels = ["session": "会话名", "branch": "分支", "model": "模型", "reasoning": "思考", "context": "上下文", "workspace": "工作区"]
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 20) {
             SettingsCard(title: "状态行预览") {
                 HStack {
-                    MagicIcon(name: "terminal")
-                    VStack(alignment: .leading, spacing: 4) {
+                    MagicIcon(name: "terminal", size: 32)
+                    VStack(alignment: .leading, spacing: 3) {
                         Text("先看到效果，再调整显示内容").font(.headline)
                         Text("示例内容 · 与真实终端使用相同呈现规则").font(.caption).foregroundStyle(.secondary)
                     }
@@ -33,7 +36,7 @@ struct TerminalPreferencesEditor: View {
                     MagicBadge(text: draft.dirty ? "未保存的预览" : "已保存的偏好")
                 }
                 ScrollView(.horizontal) {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 12) {
                         Text("› 帮我整理会话与通知").foregroundStyle(.secondary)
                         Text("等待你的下一条交代。").foregroundStyle(.secondary)
                         Divider()
@@ -45,8 +48,8 @@ struct TerminalPreferencesEditor: View {
                                 text + Text(segment["text"].text).foregroundColor(segment["dynamic"].flag ? color : previewColor(segment["color"].text))
                             }.fixedSize()
                         }
-                    }.font(.system(.callout, design: .monospaced)).padding(18)
-                }.background(MagicStyle.canvas, in: RoundedRectangle(cornerRadius: 12))
+                    }.font(.system(.callout, design: .monospaced)).padding(14)
+                }.background(MagicStyle.canvas, in: RoundedRectangle(cornerRadius: 10))
                 HStack {
                     Text("模拟终端宽度").foregroundStyle(.secondary)
                     Spacer()
@@ -54,7 +57,19 @@ struct TerminalPreferencesEditor: View {
                 }
                 Text("运行状态与全放行提示始终保留；无值字段整格省略，窄窗口从右侧让位。预览不会操作真实会话。").font(.caption).foregroundStyle(.secondary)
             }
-            SettingsCard(title: "显示的信息") {
+
+            SettingsCard(title: "本轮耗时口径（turnDuration）") {
+                Picker("本轮耗时计算方式", selection: Binding(
+                    get: { draft.value["turnDuration"].text == "active" ? "active" : "elapsed" },
+                    set: { draft.put("turnDuration", .string($0)) }
+                )) {
+                    Text("完整经过时间（elapsed）").tag("elapsed")
+                    Text("扣除等待用户输入（active）").tag("active")
+                }
+                Text("决定单轮结束回执及状态栏读数是否包含等待确认与输入时间。").font(.caption).foregroundStyle(.secondary)
+            }.id("turnDuration")
+
+            SettingsCard(title: "状态行 6 字段排序与显示") {
                 Text("从上到下对应终端从左到右。优先保留的信息放在前面。").font(.caption).foregroundStyle(.secondary)
                 ForEach(draft.value["cells"].array.indices, id: \.self) { index in
                     let field = draft.value["cells"].array[index].text
@@ -79,14 +94,28 @@ struct TerminalPreferencesEditor: View {
                     }.fixedSize()
                 }
             }.id("status")
+
             SettingsCard(title: "颜色与动效") {
                 Toggle("状态行上色", isOn: draft.flag("color", default: true))
                 Toggle("减少动效", isOn: draft.flag("reducedMotion"))
                 Text("减少动效停止亮度变化，耗时读数仍然更新。以上调整先显示在预览中，保存后应用。").font(.caption).foregroundStyle(.secondary)
             }.toggleStyle(.switch)
-            DraftFooter(model: model, draft: draft, key: "terminal-fields", boundary: "一并保存字段顺序、颜色与动效；当前终端随后采用，计时继续。模拟宽度仅用于预览。", cancel: { drafts.discard("terminal-fields") }, action: {
-                .object(["type": .string("prefs.set"), "statusLine": statusLine, "reducedMotion": draft.value["reducedMotion"]])
-            })
+
+            DraftFooter(
+                model: model,
+                draft: draft,
+                key: "terminal-fields",
+                boundary: "一并保存耗时口径、字段顺序、颜色与动效；当前终端随后采用。模拟宽度仅用于预览。",
+                cancel: { drafts.discard("terminal-fields") },
+                action: {
+                    .object([
+                        "type": .string("prefs.set"),
+                        "statusLine": statusLine,
+                        "reducedMotion": draft.value["reducedMotion"],
+                        "turnDuration": .string(draft.value["turnDuration"].text == "active" ? "active" : "elapsed")
+                    ])
+                }
+            )
         }
         .onChange(of: draft.value) { _, _ in preview() }
         .onChange(of: columns) { _, _ in preview() }

@@ -30,9 +30,9 @@ import Combine
     }
     var body: some Scene {
         MenuBarExtra {
-            if model.debugWindowVisible {
-                Button("打开调试窗口") { model.showDebugWindow?() }.padding()
-            } else { StatusPanel(model: model) }
+            StatusPanel(model: model)
+                .preferredColorScheme(model.colorScheme)
+                .environment(\.locale, model.effectiveLocale)
         } label: {
             MenuBarMark(state: model.menuBarState).accessibilityLabel("Magic Code，\(model.summary)")
         }.menuBarExtraStyle(.window)
@@ -51,15 +51,15 @@ import Combine
     private var powerOff: NSObjectProtocol?
     private var validation: AnyCancellable?
     private var mainWindow: MainWindowController?
+    private var settingsWindow: SettingsWindowController?
     private var validationWindow: NSWindow?
-    private var debugWindow: DebugWorkWindow?
     #if DEBUG
     private var systemTestTimer: Timer?
     #endif
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         // 缺省是菜单栏形态（无 Dock 图标、不进 Cmd+Tab）。**策略只在 `LongLivedWindows` 一处改**：
-        // 这里只结算一次——主窗口还没出现时它落的正是 `.accessory`。
+        // 这里只结算一次——长期窗口还没出现时它落的正是 `.accessory`。
         LongLivedWindows.shared.settle(reason: "launch")
         Self.model?.onUnconfirmedShutdown = { [weak self] in
             guard let self, self.awaitingTerminationReply else { return }
@@ -67,9 +67,12 @@ import Combine
             NSApp.reply(toApplicationShouldTerminate: false)
         }
         if let model = Self.model {
-            let controller = MainWindowController(model: model)
-            mainWindow = controller
-            model.showMainWindow = { [weak controller] in controller?.show() }
+            let mainController = MainWindowController(model: model)
+            let settingsController = SettingsWindowController(model: model)
+            mainWindow = mainController
+            settingsWindow = settingsController
+            model.showMainWindow = { [weak mainController] in mainController?.show() }
+            model.showSettingsWindow = { [weak settingsController] in settingsController?.show() }
             if CommandLine.arguments.contains("--settings") { model.manageSettings() }
         }
         #if DEBUG
@@ -98,11 +101,6 @@ import Combine
             }
         }
         #endif
-        if let model = Self.model {
-            let window = DebugWorkWindow(model: model); debugWindow = window
-            model.showDebugWindow = { [weak window] in window?.show() }
-            model.hideDebugWindow = { [weak window] in window?.close() }
-        }
         Self.model?.start()
         #if DEBUG
         if let model = Self.model, let root = model.systemTestRoot {
@@ -152,7 +150,9 @@ import Combine
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let window = mainWindow?.window, window.isVisible || window.isMiniaturized, let model = Self.model { model.openMainWindow(model.mainPage) }; return true
+        if let window = mainWindow?.window, window.isVisible || window.isMiniaturized { Self.model?.manageSessions(); return true }
+        if let window = settingsWindow?.window, window.isVisible || window.isMiniaturized { Self.model?.manageSettings(); return true }
+        return true
     }
 }
 
@@ -166,29 +166,4 @@ extension AppDelegate {
                                 to: root.appendingPathComponent("activation-policy.json"))
     }
     #endif
-}
-
-@MainActor private final class DebugWorkWindow: NSObject, NSWindowDelegate {
-    private let model: AppModel
-    private var window: NSWindow?
-    init(model: AppModel) { self.model = model }
-    func show() {
-        guard model.diagnostics.debugMode else { return }
-        model.setDebugWindowVisible(true)
-        if window == nil {
-            let controller = NSHostingController(rootView: StatusPanel(model: model, surface: .debug))
-            let window = NSWindow(contentViewController: controller)
-            window.styleMask = [.titled, .closable, .miniaturizable]
-            window.title = "Magic Code · 调试"; window.isReleasedWhenClosed = false
-            window.delegate = self; window.center(); self.window = window
-            LongLivedWindows.shared.register(window)
-        }
-        window?.deminiaturize(nil); window?.makeKeyAndOrderFront(nil)
-        model.panelVisibility(true, surface: .debug)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-    func close() { window?.close() }
-    func windowWillClose(_ notification: Notification) { model.panelVisibility(false, surface: .debug); model.setDebugWindowVisible(false) }
-    func windowDidMiniaturize(_ notification: Notification) { model.panelVisibility(false, surface: .debug) }
-    func windowDidDeminiaturize(_ notification: Notification) { model.panelVisibility(true, surface: .debug) }
 }
