@@ -13,6 +13,8 @@ export type InlinePanelProps = {
   readonly activeTabId?: string | undefined
   readonly rightHeader?: ReactNode
   readonly width: number
+  readonly divider?: boolean | undefined
+  readonly compact?: boolean | undefined
   readonly loading?: boolean | undefined
   readonly loadingLabel?: string | undefined
   readonly reducedMotion?: boolean | undefined
@@ -31,6 +33,8 @@ export function InlinePanel({
   activeTabId,
   rightHeader,
   width,
+  divider = true,
+  compact = false,
   loading = false,
   loadingLabel = 'Loading…',
   reducedMotion = false,
@@ -40,8 +44,8 @@ export function InlinePanel({
   const theme = useTheme()
 
   return (
-    <Box flexDirection="column" width={width} gap={1}>
-      <Divider width={width} />
+    <Box flexDirection="column" width={width} gap={compact ? 0 : 1}>
+      {divider ? <Divider width={width} /> : null}
       {tabs !== undefined && activeTabId !== undefined ? (
         <TabBar tabs={tabs} activeId={activeTabId} rightSlot={rightHeader} />
       ) : (

@@ -18,8 +18,11 @@ export type ConfirmCardProps = {
   readonly title: string
   readonly meta?: string | undefined
   readonly width: number
+  readonly divider?: boolean | undefined
+  readonly compact?: boolean | undefined
   readonly options: readonly ConfirmOption[]
   readonly selectedIndex: number
+  readonly note?: string | undefined
   readonly hints?: readonly KeyHintItem[] | undefined
   readonly children?: ReactNode
 }
@@ -32,8 +35,11 @@ export function ConfirmCard({
   title,
   meta,
   width,
+  divider = true,
+  compact = false,
   options,
   selectedIndex,
+  note,
   hints,
   children,
 }: ConfirmCardProps) {
@@ -41,8 +47,8 @@ export function ConfirmCard({
   const clampedIndex = Math.max(0, Math.min(selectedIndex, Math.max(0, options.length - 1)))
 
   return (
-    <Box flexDirection="column" width={width} gap={1}>
-      <Divider width={width} />
+    <Box flexDirection="column" width={width} gap={compact ? 0 : 1}>
+      {divider ? <Divider width={width} /> : null}
       <Box flexDirection="row" justifyContent="space-between" paddingX={1}>
         <Box flexDirection="row" gap={1}>
           <Text color={theme.semantic.warn} bold>{SYMBOLS.attention}</Text>
@@ -96,6 +102,11 @@ export function ConfirmCard({
           )
         })}
       </Box>
+      {note !== undefined && note !== '' ? (
+        <Box paddingX={1}>
+          <Text color={theme.semantic.warn}>{note}</Text>
+        </Box>
+      ) : null}
       {hints !== undefined && hints.length > 0 ? (
         <Box paddingX={1}>
           <KeyHints items={hints} maxWidth={Math.max(10, width - 2)} />

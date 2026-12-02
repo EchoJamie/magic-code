@@ -13,6 +13,8 @@ export type SelectListItem<T = string> = {
   readonly mark?: string | undefined
   readonly markTone?: 'brand' | 'ok' | 'warn' | 'danger' | 'muted' | undefined
   readonly group?: string | undefined
+  readonly dim?: boolean | undefined
+  readonly active?: boolean | undefined
   readonly disabled?: boolean | undefined
   readonly value: T
 }
@@ -42,6 +44,7 @@ export type SelectListProps<T = string> = {
   readonly numbered?: boolean | undefined
   readonly emptyText?: string | undefined
   readonly labelWidth?: number | undefined
+  readonly availableWidth?: number | undefined
   readonly paddingX?: number | undefined
 }
 
@@ -58,6 +61,7 @@ export function SelectList<T>({
   numbered = false,
   emptyText = 'No items',
   labelWidth,
+  availableWidth,
   paddingX = 1,
 }: SelectListProps<T>) {
   const theme = useTheme()
@@ -73,8 +77,9 @@ export function SelectList<T>({
   const clampedIndex = Math.max(0, Math.min(selectedIndex, items.length - 1))
   const { start, end } = selectWindowOf(items.length, clampedIndex, visibleCount)
   const visible = items.slice(start, end)
+  const labelCap = availableWidth !== undefined ? Math.max(28, Math.floor(availableWidth * 0.65)) : 36
   const computedLabelWidth = labelWidth ?? Math.min(
-    36,
+    labelCap,
     Math.max(
       12,
       ...visible.map((item, idx) => {
@@ -106,13 +111,25 @@ export function SelectList<T>({
         const rowInverse = selected && theme.selectedInverse
         const prefix = numbered ? `${absoluteIndex + 1}. ` : ''
         const indexText = showIndex && offset === 0 ? `${clampedIndex + 1}/${items.length}` : undefined
-        const rightText = indexText ?? item.meta
+        const rawRightText = indexText ?? item.meta
+        const rightText = rawRightText?.replace(/[\r\n]+/gu, ' ')
+        const groupDim = groupHeader !== undefined && (() => {
+          let cursor = offset
+          while (cursor < visible.length && visible[cursor]?.group === item.group) {
+            if (!visible[cursor]?.dim) return false
+            cursor += 1
+          }
+          return true
+        })()
+        const hasRight = item.badge !== undefined || (rightText !== undefined && rightText !== '')
 
         return (
           <Box key={item.id} flexDirection="column">
             {groupHeader !== undefined ? (
               <Box marginTop={offset === 0 ? 0 : 1}>
-                <Text color={theme.text.muted}>{`  ${groupHeader}`}</Text>
+                <Text color={groupDim ? theme.text.subtle : theme.text.muted} wrap="truncate-end">
+                  {`  ${groupHeader}`}
+                </Text>
               </Box>
             ) : null}
             <Box
@@ -120,7 +137,7 @@ export function SelectList<T>({
               justifyContent="space-between"
               backgroundColor={rowBg}
             >
-              <Box flexDirection="row" gap={1} flexGrow={1}>
+              <Box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} marginRight={hasRight ? 1 : 0}>
                 <Box width={1} flexShrink={0}>
                   <Text
                     color={selected ? theme.accent.brand : theme.text.subtle}
@@ -131,7 +148,7 @@ export function SelectList<T>({
                   </Text>
                 </Box>
                 {item.mark !== undefined ? (
-                  <Box width={2} flexShrink={0}>
+                  <Box width={1} flexShrink={0}>
                     <Text color={markColorOf(item.markTone)} inverse={rowInverse}>
                       {item.mark}
                     </Text>
@@ -139,41 +156,50 @@ export function SelectList<T>({
                 ) : null}
                 <Box width={computedLabelWidth} flexShrink={0}>
                   <HighlightedLabel
-                    text={prefix + item.label}
+                    text={(prefix + item.label).replace(/[\r\n]+/gu, ' ')}
                     query={highlightQuery}
                     selected={selected}
+                    dim={item.dim === true}
+                    active={item.active === true}
                     disabled={item.disabled === true}
                     inverse={rowInverse}
                     backgroundColor={rowBg}
                   />
                 </Box>
                 {item.description !== undefined && item.description !== '' ? (
-                  <Box flexGrow={1}>
+                  <Box flexGrow={1} flexShrink={1}>
                     <Text
                       color={selected ? theme.text.secondary : theme.text.muted}
                       inverse={rowInverse}
                       backgroundColor={rowBg}
                       wrap="truncate-end"
                     >
-                      {item.description}
+                      {item.description.replace(/[\r\n]+/gu, ' ')}
                     </Text>
                   </Box>
                 ) : null}
               </Box>
-              <Box flexDirection="row" gap={1} flexShrink={0}>
-                {item.badge !== undefined ? (
-                  <Badge label={item.badge.label} tone={item.badge.tone} />
-                ) : null}
-                {rightText !== undefined && rightText !== '' ? (
-                  <Text
-                    color={selected ? theme.text.secondary : theme.text.muted}
-                    inverse={rowInverse}
-                    backgroundColor={rowBg}
-                  >
-                    {rightText}
-                  </Text>
-                ) : null}
-              </Box>
+              {hasRight ? (
+                <Box
+                  flexDirection="row"
+                  gap={1}
+                  flexShrink={indexText !== undefined || item.badge !== undefined ? 0 : 1}
+                >
+                  {item.badge !== undefined ? (
+                    <Badge label={item.badge.label} tone={item.badge.tone} />
+                  ) : null}
+                  {rightText !== undefined && rightText !== '' ? (
+                    <Text
+                      color={selected ? theme.text.secondary : theme.text.muted}
+                      inverse={rowInverse}
+                      backgroundColor={rowBg}
+                      wrap="truncate-end"
+                    >
+                      {rightText}
+                    </Text>
+                  ) : null}
+                </Box>
+              ) : null}
             </Box>
           </Box>
         )
@@ -186,6 +212,8 @@ function HighlightedLabel({
   text,
   query,
   selected,
+  dim,
+  active,
   disabled,
   inverse,
   backgroundColor,
@@ -193,16 +221,20 @@ function HighlightedLabel({
   readonly text: string
   readonly query?: string | undefined
   readonly selected: boolean
+  readonly dim: boolean
+  readonly active: boolean
   readonly disabled: boolean
   readonly inverse: boolean
   readonly backgroundColor?: string | undefined
 }) {
   const theme = useTheme()
-  const baseColor = disabled
+  const baseColor = disabled || (dim && !active)
     ? theme.text.subtle
-    : selected
-      ? theme.text.primary
-      : theme.text.secondary
+    : active && !selected
+      ? theme.accent.brand
+      : selected
+        ? theme.text.primary
+        : theme.text.secondary
 
   if (query === undefined || query === '') {
     return (

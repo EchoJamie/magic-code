@@ -41,7 +41,6 @@ function renderOverlay(view: ShellView, columns = 84, rows = 28): string {
           rows,
           maxDraftLines: 8,
           motionNow: 0,
-          renderChoiceQuestion: () => [],
         }),
       ),
       { columns },

@@ -1,6 +1,22 @@
 import type { OverlayLoading, Picker, PromptState, QuestionPrompt, ShellView } from '../view.ts'
 
 export type { OverlayLoading }
+export {
+  activeOverlayRoute,
+  dispatchByOverlayRoute,
+  isOverlayRoute,
+  overlayCapabilitiesOf,
+  type OverlayCapabilities,
+  type OverlayRoute,
+} from './overlayRoutes.ts'
+
+export type WorktreeEntry = {
+  readonly name: string
+  readonly branch: string
+  readonly path: string
+  readonly current?: boolean | undefined
+  readonly occupiedBy?: string | undefined
+}
 
 export type OverlayDescriptor =
   | { readonly kind: 'secret-auth'; readonly question: Extract<QuestionPrompt, { readonly kind: 'secret-auth' }> }
@@ -10,10 +26,27 @@ export type OverlayDescriptor =
   | { readonly kind: 'skills'; readonly picker: Picker }
   | { readonly kind: 'task-interrupt'; readonly picker: Picker }
   | { readonly kind: 'input-purpose'; readonly picker: Picker }
+  | { readonly kind: 'ps'; readonly picker: Picker }
+  | { readonly kind: 'config'; readonly picker: Picker }
+  | { readonly kind: 'statusline'; readonly picker: Picker }
+  | { readonly kind: 'resume'; readonly picker: Picker }
+  | { readonly kind: 'paths-info'; readonly picker: Picker }
+  | { readonly kind: 'model-manager'; readonly picker: Picker }
+  | { readonly kind: 'mcp'; readonly picker: Picker }
+  | { readonly kind: 'web'; readonly picker: Picker }
+  | { readonly kind: 'memory'; readonly picker: Picker }
+  | { readonly kind: 'compact'; readonly picker: Picker }
+  | { readonly kind: 'pending-input'; readonly picker: Picker }
+  | {
+      readonly kind: 'worktree'
+      readonly title?: string | undefined
+      readonly worktrees: readonly WorktreeEntry[]
+      readonly selectedIndex: number
+      readonly note?: string | undefined
+    }
   | { readonly kind: 'loading'; readonly loading: OverlayLoading }
   | { readonly kind: 'question-confirm'; readonly question: Extract<QuestionPrompt, { readonly kind: 'choice-input' }> }
   | { readonly kind: 'reader'; readonly reader: NonNullable<Picker['reader']> }
-  | { readonly kind: 'legacy-picker'; readonly picker: Picker }
   | { readonly kind: 'archived' }
 
 /** Resolve the single active dock overlay according to interaction precedence. */
@@ -32,13 +65,59 @@ export function resolveActiveOverlay(view: ShellView): OverlayDescriptor | null 
     if (picker.reader !== undefined) {
       return { kind: 'reader', reader: picker.reader }
     }
-    if (picker.source === 'paths') return null
-    if (picker.source === 'model-choice') return { kind: 'model-choice', picker }
-    if (picker.source === 'model-reasoning') return { kind: 'model-reasoning', picker }
-    if (picker.source === 'skills') return { kind: 'skills', picker }
-    if (picker.source === 'task') return { kind: 'task-interrupt', picker }
-    if (picker.source === 'input-purpose') return { kind: 'input-purpose', picker }
-    return { kind: 'legacy-picker', picker }
+    switch (picker.source) {
+      case 'paths':
+        return null
+      case 'model-choice':
+        return { kind: 'model-choice', picker }
+      case 'model-reasoning':
+        return { kind: 'model-reasoning', picker }
+      case 'skills':
+        return { kind: 'skills', picker }
+      case 'task':
+        return { kind: 'task-interrupt', picker }
+      case 'input-purpose':
+        return { kind: 'input-purpose', picker }
+      case 'collaboration':
+      case 'background':
+      case 'background-detail':
+      case 'collaboration-records':
+        return { kind: 'ps', picker }
+      case 'config':
+        return { kind: 'config', picker }
+      case 'statusline':
+        return { kind: 'statusline', picker }
+      case 'session':
+      case 'session-actions':
+      case 'session-history':
+        return { kind: 'resume', picker }
+      case 'paths-info':
+        return { kind: 'paths-info', picker }
+      case 'model':
+      case 'model-detail':
+      case 'model-manual':
+      case 'model-editor':
+      case 'models-dev':
+      case 'provider':
+      case 'provider-detail':
+      case 'vendor':
+        return { kind: 'model-manager', picker }
+      case 'mcp':
+        return { kind: 'mcp', picker }
+      case 'web':
+        return { kind: 'web', picker }
+      case 'memory':
+        return { kind: 'memory', picker }
+      case 'compact-status':
+        return { kind: 'compact', picker }
+      case 'input-pending':
+      case 'input-detail':
+        return { kind: 'pending-input', picker }
+      default: {
+        const exhaustive: never = picker.source
+        return exhaustive
+      }
+    }
   }
   if (view.loading != null) {
     return { kind: 'loading', loading: view.loading }

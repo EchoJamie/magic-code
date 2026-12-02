@@ -1,12 +1,23 @@
 import { Box, Text } from 'ink'
-import type { ReactElement } from 'react'
-import { PickerList, hintLines, pickerBudget, pickerLayout, tabLines, titleLines } from '../../components/picker.ts'
 import { readerLayout, RecordReader } from '../../components/reader.ts'
 import { resolveActiveOverlay } from '../../store/overlaySlice.ts'
 import { useTheme } from '../../theme/context.tsx'
-import type { QuestionPrompt, ShellView } from '../../view.ts'
+import type { ShellView } from '../../view.ts'
 import { clip } from '../composer/TextEditor.tsx'
 import { QuickPick, quickPickHeightOf } from '../primitives/QuickPick.tsx'
+import { CompactOverlay, compactOverlayHeight } from './panels/CompactOverlay.tsx'
+import { ConfigOverlay, configOverlayHeight } from './panels/ConfigOverlay.tsx'
+import { McpOverlay, mcpOverlayHeight } from './panels/McpOverlay.tsx'
+import { MemoryOverlay, memoryOverlayHeight } from './panels/MemoryOverlay.tsx'
+import { ModelManagerOverlay, modelManagerOverlayHeight } from './panels/ModelManagerOverlay.tsx'
+import { PathsInfoOverlay, pathsInfoOverlayHeight } from './panels/PathsInfoOverlay.tsx'
+import { PendingInputOverlay, pendingInputOverlayHeight } from './panels/PendingInputOverlay.tsx'
+import { PsOverlay, psOverlayHeight } from './panels/PsOverlay.tsx'
+import { QuestionOverlay, questionOverlayHeight } from './panels/QuestionOverlay.tsx'
+import { ResumeOverlay, resumeOverlayHeight } from './panels/ResumeOverlay.tsx'
+import { StatusLineOverlay, statusLineOverlayHeight } from './panels/StatusLineOverlay.tsx'
+import { WebOverlay, webOverlayHeight } from './panels/WebOverlay.tsx'
+import { WorktreeOverlay, worktreeOverlayHeight } from './panels/WorktreeOverlay.tsx'
 import { EffortQuickPick, effortQuickPickHeight } from './quick/EffortQuickPick.tsx'
 import { InputPurposePick, inputPurposeHeight } from './quick/InputPurposePick.tsx'
 import { ModelQuickPick, modelQuickPickHeight } from './quick/ModelQuickPick.tsx'
@@ -21,10 +32,6 @@ export type OverlayHostProps = {
   readonly rows: number
   readonly maxDraftLines: number
   readonly motionNow: number | null
-  readonly renderChoiceQuestion: (
-    question: Extract<QuestionPrompt, { readonly kind: 'choice-input' }>,
-    columns: number,
-  ) => readonly ReactElement[]
 }
 
 /** Exact line-count height matching `<OverlayHost />` for `dockHeightOf` parity. */
@@ -33,10 +40,6 @@ export function overlayHeightOf(
   columns: number,
   rows: number,
   maxDraftLines: number,
-  choiceQuestionLines: (
-    question: Extract<QuestionPrompt, { readonly kind: 'choice-input' }>,
-    columns: number,
-  ) => number,
 ): number | null {
   const active = resolveActiveOverlay(view)
   if (active === null) return null
@@ -45,7 +48,7 @@ export function overlayHeightOf(
     case 'secret-auth':
       return secretAuthHeight()
     case 'question-confirm':
-      return choiceQuestionLines(active.question, columns)
+      return questionOverlayHeight(active.question, view, rows)
     case 'prompt':
       return promptOverlayHeight(active.prompt, columns, maxDraftLines)
     case 'model-choice':
@@ -58,6 +61,30 @@ export function overlayHeightOf(
       return taskInterruptHeight(active.picker, columns, rows)
     case 'input-purpose':
       return inputPurposeHeight(active.picker, columns, rows)
+    case 'ps':
+      return psOverlayHeight(active.picker, view, columns, rows)
+    case 'config':
+      return configOverlayHeight(active.picker, columns, rows)
+    case 'statusline':
+      return statusLineOverlayHeight(active.picker, columns, rows)
+    case 'resume':
+      return resumeOverlayHeight(active.picker, columns, rows)
+    case 'paths-info':
+      return pathsInfoOverlayHeight(active.picker, rows)
+    case 'model-manager':
+      return modelManagerOverlayHeight(active.picker, columns, rows)
+    case 'mcp':
+      return mcpOverlayHeight(active.picker, columns, rows)
+    case 'web':
+      return webOverlayHeight(active.picker, columns, rows)
+    case 'memory':
+      return memoryOverlayHeight(active.picker, columns, rows)
+    case 'compact':
+      return compactOverlayHeight(active.picker, columns, rows)
+    case 'pending-input':
+      return pendingInputOverlayHeight(active.picker, columns, rows)
+    case 'worktree':
+      return worktreeOverlayHeight(active.worktrees, active.selectedIndex, columns, rows, active.note)
     case 'loading':
       return quickPickHeightOf({
         items: [],
@@ -70,16 +97,6 @@ export function overlayHeightOf(
       })
     case 'reader':
       return readerLayout(active.reader, columns, rows).height
-    case 'legacy-picker': {
-      const candidates = pickerLayout(
-        active.picker,
-        pickerBudget(active.picker, columns, rows),
-        columns,
-      ).height
-      const hint = hintLines(active.picker, columns).length
-      const title = titleLines(active.picker, columns) + tabLines(active.picker)
-      return candidates + hint + title
-    }
     case 'archived':
       return 1
   }
@@ -87,15 +104,13 @@ export function overlayHeightOf(
 
 /**
  * Central Overlay Host: resolves the active overlay descriptor from `overlaySlice`
- * and renders T3 light quick-picks, async loading placeholders, or T4/T5 bridges.
+ * and renders T3 light quick-picks, T4 mid-tier inline panels, or T5 reader bridge.
  */
 export function OverlayHost({
   view,
   columns,
   rows,
   maxDraftLines,
-  motionNow,
-  renderChoiceQuestion,
 }: OverlayHostProps) {
   const theme = useTheme()
   const active = resolveActiveOverlay(view)
@@ -106,7 +121,7 @@ export function OverlayHost({
       return <SecretAuthOverlay question={active.question} columns={columns} />
 
     case 'question-confirm':
-      return <>{renderChoiceQuestion(active.question, columns)}</>
+      return <QuestionOverlay question={active.question} view={view} columns={columns} rows={rows} />
 
     case 'prompt':
       return <PromptOverlay prompt={active.prompt} columns={columns} maxLines={maxDraftLines} />
@@ -126,6 +141,51 @@ export function OverlayHost({
     case 'input-purpose':
       return <InputPurposePick picker={active.picker} columns={columns} rows={rows} />
 
+    case 'ps':
+      return <PsOverlay picker={active.picker} view={view} columns={columns} rows={rows} />
+
+    case 'config':
+      return <ConfigOverlay picker={active.picker} columns={columns} rows={rows} />
+
+    case 'statusline':
+      return <StatusLineOverlay picker={active.picker} view={view} columns={columns} rows={rows} />
+
+    case 'resume':
+      return <ResumeOverlay picker={active.picker} columns={columns} rows={rows} />
+
+    case 'paths-info':
+      return <PathsInfoOverlay picker={active.picker} columns={columns} rows={rows} />
+
+    case 'model-manager':
+      return <ModelManagerOverlay picker={active.picker} columns={columns} rows={rows} />
+
+    case 'mcp':
+      return <McpOverlay picker={active.picker} columns={columns} rows={rows} />
+
+    case 'web':
+      return <WebOverlay picker={active.picker} columns={columns} rows={rows} />
+
+    case 'memory':
+      return <MemoryOverlay picker={active.picker} columns={columns} rows={rows} />
+
+    case 'compact':
+      return <CompactOverlay picker={active.picker} columns={columns} rows={rows} />
+
+    case 'pending-input':
+      return <PendingInputOverlay picker={active.picker} columns={columns} rows={rows} />
+
+    case 'worktree':
+      return (
+        <WorktreeOverlay
+          title={active.title}
+          worktrees={active.worktrees}
+          selectedIndex={active.selectedIndex}
+          note={active.note}
+          columns={columns}
+          rows={rows}
+        />
+      )
+
     case 'loading':
       return (
         <QuickPick
@@ -143,9 +203,6 @@ export function OverlayHost({
 
     case 'reader':
       return <RecordReader reader={active.reader} columns={columns} rows={rows} />
-
-    case 'legacy-picker':
-      return <PickerList picker={active.picker} columns={columns} rows={rows} now={motionNow} />
 
     case 'archived':
       return (

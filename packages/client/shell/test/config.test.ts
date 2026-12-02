@@ -195,10 +195,10 @@ describe('`/config` · 开屏', () => {
 
     const frame = await stage.screen({ columns: 100, rows: 40 })
     const values = [
-      'MiniMax-M3 · 个人版 · Enter 进入',
-      '1 台 · Enter 进入',
-      'deepseek · Fetch 提炼 deepseek-chat · Enter 进入',
-      '~/.magic · ~/ns/proj · Enter 查看路径',
+      'MiniMax-M3  个人版  Enter 进入',
+      '1 台  Enter 进入',
+      'deepseek  Fetch 提炼 deepseek-chat  Enter 进入',
+      '~/.magic  ~/ns/proj  Enter 查看路径',
     ]
     const at = values.map((value) => {
       const line = frame.dock.find((one) => one.text.includes(value))

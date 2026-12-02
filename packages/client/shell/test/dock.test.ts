@@ -189,9 +189,9 @@ describe('slash 的两种走法', () => {
     const frame = await stage.screen(WIDE)
 
     expect(frame.content.map((line) => line.text.trim())).toEqual(['❯ /resume']) // 记录区只留命令回显
-    expect(frame.dock.some((line) => line.text.includes('›  记录查询优化'))).toBe(true) // 选择器开在左下
+    expect(frame.dock.some((line) => line.text.includes('❯ 记录查询优化'))).toBe(true) // 选择器开在左下
     expect(frame.has('正在用')).toBe(true) // 当前那条有标记
-    expect(frame.dock.map((line) => line.text).join('\n')).toContain('↑↓ select   Type filter   Ctrl+G actions   Esc back')
+    expect(frame.dock.map((line) => line.text).join('\n')).toContain('↑↓ select  Type filter  Enter resume  Tab scope  Ctrl+G actions  Esc close')
     expect(frame.statusLine).not.toContain('Esc back')
   })
 

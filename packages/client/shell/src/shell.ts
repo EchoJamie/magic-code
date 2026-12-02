@@ -6,7 +6,13 @@ import { createPrompt, type Ask } from './prompt.ts'
 import { createMemoryPicker } from './boards/records/memory-picker.ts'
 import { createSessionPicker } from './boards/records/session-picker.ts'
 import { routeOverlayKey } from './store/keymap.ts'
-import { resolveActiveOverlay } from './store/overlaySlice.ts'
+import {
+  activeOverlayRoute,
+  dispatchByOverlayRoute,
+  isOverlayRoute,
+  overlayCapabilitiesOf,
+  resolveActiveOverlay,
+} from './store/overlaySlice.ts'
 import { createToastController } from './store/toastSlice.ts'
 
 import { sanitizeForDisplay, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/contracts'
@@ -485,7 +491,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
   const directory = createSessionPicker({
     get view() { return { catalog: view.catalog, runs: view.runs, sessionId: view.sessionId, collaboration: view.collaboration } },
-    get picker() { return view.dock.kind === 'picker' && view.dock.picker.source === 'session' ? { ...view.dock.picker, source: 'session' as const } : null },
+    get picker() { return view.dock.kind === 'picker' && isOverlayRoute(view.dock, 'session') ? { ...view.dock.picker, source: 'session' as const } : null },
     workspaceRoots: options.workspaceRoots,
     present: picker => commit(openPicker(view, picker)),
     notify: flash => commit({ ...view, flash }),
@@ -619,12 +625,16 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if(layer.dock.kind==='input'){commit({...view,dock:layer.dock});return}
 
     if (layer.dock.kind === 'picker') {
-      commit(openPicker(view, layer.dock.picker))
-      if (layer.dock.picker.source === 'model-editor') models.showEditor()
-      if (layer.dock.picker.source === 'background') openBackground(layer.dock.picker.rows[layer.dock.picker.selected]?.value)
-      if (layer.dock.picker.source === 'collaboration') openCollaboration(layer.dock.picker.rows[layer.dock.picker.selected]?.value)
-      if (layer.dock.picker.source === 'session') directory.refresh()
-      if (layer.dock.picker.source === 'session-actions' && sessionTarget !== undefined) showSessionActions(sessionTarget, false)
+      const restoredPicker = layer.dock.picker
+      const restoredRoute = activeOverlayRoute(layer.dock)
+      commit(openPicker(view, restoredPicker))
+      dispatchByOverlayRoute(restoredRoute, {
+        'model-editor': () => models.showEditor(),
+        background: () => openBackground(restoredPicker.rows[restoredPicker.selected]?.value),
+        collaboration: () => openCollaboration(restoredPicker.rows[restoredPicker.selected]?.value),
+        session: () => directory.refresh(),
+        'session-actions': () => { if (sessionTarget !== undefined) showSessionActions(sessionTarget, false) },
+      })
       return
     }
     if (layer.dock.kind === 'prompt' && layer.asking !== null) {
@@ -977,7 +987,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   const onEvent = (event: KernelEvent): void => {
     if (disposed || (!connected && !reopening && !['model.catalog', 'provider.catalog', 'prefs.state', 'web.state', ...(options.settingsOnly ? ['mcp.catalog'] : [])].includes(event.kind))) return
 
-    if (event.kind === 'paths.catalog' && view.dock.kind === 'picker' && view.dock.picker.source === 'paths' && event.data.query !== view.dock.picker.filter) return
+    if (event.kind === 'paths.catalog' && view.dock.kind === 'picker' && isOverlayRoute(view.dock, 'paths') && event.data.query !== view.dock.picker.filter) return
     if (memory.receive(event)) return
     if (event.kind === 'memory.tidy.state') {
       if (view.sessionId !== event.session) return
@@ -1006,7 +1016,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       const next = reduce(view, event)
       if (next === view) return
       commit(next)
-      if (view.dock.kind === 'picker' && view.dock.picker.source === 'compact-status') showCompactions()
+      if (isOverlayRoute(view.dock, 'compact-status')) showCompactions()
       else if (view.sessionId === event.session) {
         const line = `${compactLabel(event.data.state)}${event.data.reason ? '：' + event.data.reason : ''}${compactNote(event.data) ? '；' + compactNote(event.data) : ''}`
         commit(['pending', 'running'].includes(event.data.state) ? { ...next, flash: null } : noteResult(next, line))
@@ -1024,7 +1034,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }
 
     if (event.kind === 'session.state' && event.data.note === undefined && view.flash === '正在读取会话目录…') commit({ ...view, flash: null })
-    if (event.kind === 'session.state' && (waiting === 'session' || view.dock.kind === 'picker' && view.dock.picker.source === 'session') && turn === null) {
+    if (event.kind === 'session.state' && (waiting === 'session' || isOverlayRoute(view.dock, 'session')) && turn === null) {
       if (event.data.note !== undefined) {
         if (waiting === 'session') { waiting = null; directory.open() }
         commit(noteResult(view, `${event.data.note} · Enter 重试`)); return
@@ -1034,7 +1044,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       const next = reduce(view, event)
       commit(next)
       directory.refresh()
-      if (view.dock.kind === 'picker' && view.dock.picker.source === 'session-actions' && sessionTarget === event.data.session) {
+      if (isOverlayRoute(view.dock, 'session-actions') && sessionTarget === event.data.session) {
         showSessionActions(sessionTarget, false)
       }
       return
@@ -1052,7 +1062,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       commit({ ...view, flash: null })
       if (event.data.action === 'rename') { prompt.clear(); popLayer(); popLayer() }
       else {
-        if (view.dock.kind === 'picker' && view.dock.picker.source === 'session-actions') popLayer()
+        if (isOverlayRoute(view.dock, 'session-actions')) popLayer()
         if (event.data.action === 'restore') { directory.restored(event.data.session) }
       }
       directory.query()
@@ -1067,17 +1077,18 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       const doneRefs=new Set(event.data.inputs.filter(one=>one.entry!==undefined&&shown.has(one.entry)).map(one=>one.ref))
       const queued=doneRefs.size===0?view.queued:view.queued.filter(one=>!doneRefs.has(one.ref))
       commit({...view,pendingInputs:event.data.inputs,queued})
-      if(view.dock.kind==='picker'&&view.dock.picker.source==='input-pending')openPendingInputs()
+      if(isOverlayRoute(view.dock,'input-pending'))openPendingInputs()
       if(event.data.note!==undefined)commit(appendReceipt(view,event.data.note))
       return
     }
     if (event.kind === 'background.state') {
       if (view.sessionId !== null && event.session !== view.sessionId) return
       const picker = view.dock.kind === 'picker' ? view.dock.picker : undefined
+      const route = activeOverlayRoute(view.dock)
       if (backgroundAt && event.data.result && backgroundKey(event.data.result.target) === backgroundKey(backgroundAt.command)) backgroundAt.result = event.data.result
       commit({ ...view, background: event.data })
-      if (picker?.source === 'background') openBackground(picker.rows[picker.selected]?.value)
-      else if (picker?.source === 'background-detail' && backgroundAt) showBackgroundDetail(picker.rows[picker.selected]?.value, picker.detailTop)
+      if (route === 'background') openBackground(picker?.rows[picker.selected]?.value)
+      else if (route === 'background-detail' && backgroundAt) showBackgroundDetail(picker?.rows[picker.selected]?.value, picker?.detailTop)
       return
     }
     if (event.kind === 'collaboration.view') {
@@ -1098,8 +1109,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       if (data.note !== undefined) commit(appendReceipt(view, data.note))
       if (collaborationQuery !== null) {
         collaborationQuery = null
-        if (view.dock.kind !== 'picker' || view.dock.picker.source !== 'background') openCollaboration()
-      } else if (view.dock.kind === 'picker' && view.dock.picker.source === 'collaboration') {
+        if (!isOverlayRoute(view.dock, 'background')) openCollaboration()
+      } else if (view.dock.kind === 'picker' && isOverlayRoute(view.dock, 'collaboration')) {
         openCollaboration(view.dock.picker.rows[view.dock.picker.selected]?.value)
       }
       return
@@ -1112,7 +1123,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
     if (event.kind === 'session.history') {
       if (preview?.session === event.data.session) {
-        if (view.dock.kind !== 'picker' || view.dock.picker.source !== 'session-history') { if (event.data.done) preview = null; return }
+        if (!isOverlayRoute(view.dock, 'session-history') || view.dock.kind !== 'picker') { if (event.data.done) preview = null; return }
         if (event.data.error !== undefined) { commit(noteResult(view, `${event.data.error} · Enter 重试`)); preview = null; return }
         preview.entries.push(...historyEntries(event.data))
         preview.entries.sort((a, b) => a.at - b.at || a.id - b.id)
@@ -1162,7 +1173,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }
 
     if (event.kind === 'prefs.state') {
-      const held = view.dock.kind === 'picker' ? view.dock.picker.source : null
+      const held = activeOverlayRoute(view.dock)
       commit({
         ...view,
         statusLine: event.data.statusLine,
@@ -1184,7 +1195,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         collaborationQuery = null
         layers = []
         // 晚到的读面答复可能在切换后才把协作那一屏重新打开——它属于旧会话，一并收起。
-        if (view.dock.kind === 'picker' && (view.dock.picker.source === 'collaboration' || view.dock.picker.source === 'collaboration-records')) {
+        if (isOverlayRoute(view.dock, 'collaboration', 'collaboration-records')) {
           view = { ...view, dock: { kind: 'input' } }
         }
         backgroundAt = undefined
@@ -1247,7 +1258,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       }
     }
     // 连接表后到也得把网页选择器的候选补齐（`/web` 同时问了 `model.list` 与 `web.list`）。
-    if (event.kind === 'model.catalog' && view.dock.kind === 'picker' && view.dock.picker.source === 'web') {
+    if (event.kind === 'model.catalog' && isOverlayRoute(view.dock, 'web')) {
       refreshWebPicker()
     }
 
@@ -1455,7 +1466,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
 
   const askStop = (scope: StopScope): ShellEffect => {
-    if (view.dock.kind !== 'picker' || view.dock.picker.source !== 'session') return NONE
+    if (!isOverlayRoute(view.dock, 'session')) return NONE
 
     const row = picked(view)
     if (row === undefined) return NONE
@@ -1592,7 +1603,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
    */
   const refreshMcpPicker = (): void => {
     const catalog = view.mcp
-    if (catalog === null || view.dock.kind !== 'picker' || view.dock.picker.source !== 'mcp') return
+    if (catalog === null || view.dock.kind !== 'picker' || !isOverlayRoute(view.dock, 'mcp')) return
 
     const picker = view.dock.picker
     const who = mcpServer
@@ -1659,7 +1670,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
 
   const refreshWebPicker = (): void => {
-    if (view.dock.kind !== 'picker' || view.dock.picker.source !== 'web') return
+    if (view.dock.kind !== 'picker' || !isOverlayRoute(view.dock, 'web')) return
     const rows = webRows()
     commit({
       ...view,
@@ -1790,7 +1801,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
 
   const refreshConfigPicker = (): void => {
-    if (view.dock.kind !== 'picker' || view.dock.picker.source !== 'config') return
+    if (!isOverlayRoute(view.dock, 'config')) return
 
     const held = picked(view)?.value
     const rows = configRows(configInput())
@@ -1863,7 +1874,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       openPicker(view, {
         source: 'paths',
         title: '引用文件、目录或会话',
-        selected: view.dock.kind === 'picker' && view.dock.picker.source === 'paths' ? view.dock.picker.selected : 0,
+        selected: view.dock.kind === 'picker' && isOverlayRoute(view.dock, 'paths') ? view.dock.picker.selected : 0,
         rows: pathRows(catalog?.rows ?? []),
         filter: query,
         filterCaret:query.length,
@@ -1897,7 +1908,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
   /** 抽屉换成新的锚点与筛词——**不动行**（行由答复铺）。 */
   const reopenPaths = (anchor: { readonly start: number; readonly end: number }, query: string): void => {
-    const picker = view.dock.kind === 'picker' && view.dock.picker.source === 'paths' ? view.dock.picker : undefined
+    const picker = view.dock.kind === 'picker' && isOverlayRoute(view.dock, 'paths') ? view.dock.picker : undefined
     if (picker === undefined) return
 
     const catalog = view.paths
@@ -2002,7 +2013,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
    * 用户已经又打了一个字时，先到的那一份就不该再铺上去（否则列表会跳回上一个词的结果）。
    */
   const refreshPaths = (): void => {
-    if (view.dock.kind !== 'picker' || view.dock.picker.source !== 'paths') return
+    if (view.dock.kind !== 'picker' || !isOverlayRoute(view.dock, 'paths')) return
 
     const query = view.dock.picker.filter ?? ''
     const catalog = view.paths
@@ -2146,15 +2157,16 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     commit(openPicker(view, { ...picker, selected: Math.max(0, picker.rows.findIndex(row => row.value === selected)), ...(detailTop === undefined ? {} : { detailTop }) }))
   }
   const switchPs = (): boolean => {
-    if (view.dock.kind !== 'picker' || !['background', 'collaboration'].includes(view.dock.picker.source)) return false
+    const currentRoute = activeOverlayRoute(view.dock)
+    if (view.dock.kind !== 'picker' || (currentRoute !== 'background' && currentRoute !== 'collaboration')) return false
     const picker = view.dock.picker
-    psPositions.set(picker.source, { selected: picker.rows[picker.selected]?.value, detailTop: picker.detailTop })
-    const source = picker.source === 'background' ? 'collaboration' : 'background'
-    const position = psPositions.get(source)
-    if (source === 'background') openBackground(position?.selected)
+    psPositions.set(currentRoute, { selected: picker.rows[picker.selected]?.value, detailTop: picker.detailTop })
+    const nextRoute = currentRoute === 'background' ? 'collaboration' : 'background'
+    const position = psPositions.get(nextRoute)
+    if (nextRoute === 'background') openBackground(position?.selected)
     else openCollaboration(position?.selected)
     send({ type: 'background.list' })
-    if (source === 'collaboration') send({ type: 'collaboration.read' })
+    if (nextRoute === 'collaboration') send({ type: 'collaboration.read' })
     return true
   }
   const readCollaboration = (): void => {
@@ -2249,7 +2261,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     })
   const inputStateText = (state: import('@magic/contracts').StoredInput['state']):string => ({pending:'待带入',rejected:'未受理',executing:'执行中',consumed:'待请求带入',included:'已带入实际请求',withdrawn:'已撤回',failed:'受理失败'})[state]
   const openPendingInputs=():void=>{
-    const focus=view.dock.kind==='picker'&&view.dock.picker.source==='input-pending'?picked(view)?.value:undefined
+    const focus=isOverlayRoute(view.dock,'input-pending')?picked(view)?.value:undefined
     const rows=view.pendingInputs.map(one=>collaborationRow(one.ref,one.input.text,`${one.purpose==='next'?'下一件':'当前补充'} · ${one.reason??inputStateText(one.state)}`))
     commit(openPicker(view,{source:'input-pending',title:'输入受理记录',selected:Math.max(0,rows.findIndex(row=>row.value===focus)),rows,hint:'Enter 查看详情 · Esc 返回'}))
   }
@@ -2448,7 +2460,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   const exitOrInterrupt = (): ShellEffect => {
     // **菜单正中开着**（三选已经摆在那儿）——再按 `ctrl+c` 只**返回**，不隐式执行任何一项
     // （设计明文：「菜单中再按 Ctrl+C 也只返回，不隐式执行任何一项；没有倒计时或自动确认」）。
-    if (view.dock.kind === 'picker' && view.dock.picker.source === 'task') {
+    if (isOverlayRoute(view.dock, 'task')) {
       closeTaskMenu()
       return NONE
     }
@@ -2507,7 +2519,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   } | null = null
 
   const openTaskMenu = (): void => {
-    if (view.dock.kind === 'picker' && view.dock.picker.source === 'task') return
+    if (isOverlayRoute(view.dock, 'task')) return
 
     const asked = false
     const row = view.runs.find((one) => one.session === view.sessionId)
@@ -2843,9 +2855,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }
     if (input.kind === 'ctrl+r') { managementPending = null; return connection.reconnect() }
     if (managementPending !== null && input.kind !== 'ctrl+c') return NONE
-    if (input.kind === 'enter' && view.dock.kind === 'picker' && view.dock.picker.source === 'session' && view.flash?.endsWith(' · Enter 重试')) { directory.query(); return NONE }
+    if (input.kind === 'enter' && isOverlayRoute(view.dock, 'session') && view.flash?.endsWith(' · Enter 重试')) { directory.query(); return NONE }
     if (input.kind === 'ctrl+g') {
-      if (view.dock.kind === 'picker' && view.dock.picker.source === 'session') {
+      if (isOverlayRoute(view.dock, 'session')) {
         const row = picked(view); if (row !== undefined) showSessionActions(row.value)
       } else if (view.archived && view.dock.kind === 'input' && view.sessionId !== null) showSessionActions(view.sessionId)
       return NONE
@@ -2886,35 +2898,40 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       }
       return NONE
     }
-    if (view.dock.kind === 'picker' && view.dock.picker.source === 'session-history' && input.kind === 'enter' && view.flash !== null) {
+    if (view.dock.kind === 'picker' && isOverlayRoute(view.dock, 'session-history') && input.kind === 'enter' && view.flash !== null) {
       const session = view.dock.picker.reader!.key.slice('session:'.length)
       preview = { session, entries: [] }; commit({ ...view, flash: null }); send({ type: 'history.read', session }); return NONE
     }
     if (view.dock.kind === 'picker' && view.dock.picker.reader !== undefined
       && !['left', 'escape', 'ctrl+c', 'ctrl+o', 'tab'].includes(input.kind)) return NONE
 
-    if (view.dock.kind === 'picker' && (['paths','skills','session','config'].includes(view.dock.picker.source) || view.dock.picker.memory?.mode === 'knowledge')) {
-      const picker=view.dock.picker, query=picker.filter??''
+    if (view.dock.kind === 'picker' && overlayCapabilitiesOf(view.dock).filterable) {
+      const picker=view.dock.picker, route=activeOverlayRoute(view.dock), query=picker.filter??''
       const caret=picker.filterCaret??query.length
       if(input.kind==='left'||input.kind==='right'){
         const at=input.kind==='left'?stepLeft(query,caret):stepRight(query,caret)
-        commit({...view,...(picker.source==='paths'&&picker.anchor!==undefined?{caret:picker.anchor.start+1+at}:{}),dock:{kind:'picker',picker:{...picker,filterCaret:at}}})
+        commit({...view,...(route==='paths'&&picker.anchor!==undefined?{caret:picker.anchor.start+1+at}:{}),dock:{kind:'picker',picker:{...picker,filterCaret:at}}})
         return NONE
       }
-      if (input.kind === 'backspace' && picker.source === 'paths' && query === '' && caret === 0) { popLayer(); return NONE }
+      if (input.kind === 'backspace' && route === 'paths' && query === '' && caret === 0) { popLayer(); return NONE }
       if(['char','paste','backspace','delete'].includes(input.kind)){
         const from=input.kind==='backspace'?stepLeft(query,caret):caret
         const to=input.kind==='delete'?stepRight(query,caret):caret
         const text=input.kind==='char'?input.char:input.kind==='paste'?sanitizeForDisplay(input.text):''
         const next=query.slice(0,from)+text+query.slice(to), at=from+text.length
-        if(picker.source==='paths'&&picker.anchor!==undefined){
-          const anchor=picker.anchor, start=anchor.start+1
-          editAt(view.draft.slice(0,start)+next+view.draft.slice(anchor.end),start+at,insertText(removeRange(view.refs,start,anchor.end),start,next.length))
-          reopenPaths({start:anchor.start,end:start+next.length},next);askPaths(next)
-        }else if(picker.source==='skills')openSkillsPicker(next,picker.anchor??{start:0,end:0})
-        else if(picker.source==='session'){directory.filter(next)}
-        else if(picker.source==='memory'){memory.filter(next)}
-        else {configQuery=next;refreshConfigPicker()}
+        dispatchByOverlayRoute(route, {
+          paths: () => {
+            if (picker.anchor === undefined) return
+            const anchor = picker.anchor, start = anchor.start + 1
+            editAt(view.draft.slice(0, start) + next + view.draft.slice(anchor.end), start + at, insertText(removeRange(view.refs, start, anchor.end), start, next.length))
+            reopenPaths({ start: anchor.start, end: start + next.length }, next)
+            askPaths(next)
+          },
+          skills: () => openSkillsPicker(next, picker.anchor ?? { start: 0, end: 0 }),
+          session: () => { directory.filter(next) },
+          memory: () => { memory.filter(next) },
+          config: () => { configQuery = next; refreshConfigPicker() },
+        })
         if(view.dock.kind==='picker')commit({...view,dock:{kind:'picker',picker:{...view.dock.picker,filterCaret:at}}})
         return NONE
       }
@@ -2925,7 +2942,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (overlayAction !== null) return handleOverlayAction(overlayAction, overlayAfterReader)
 
     // 纯列表左键返回；查询和本地字段优先处理光标移动。
-    if (input.kind === 'left' && view.dock.kind === 'picker' && !['paths','skills','session','config'].includes(view.dock.picker.source)) {
+    if (input.kind === 'left' && overlayCapabilitiesOf(view.dock).leftNavigatesBack) {
       popLayer()
       return NONE
     }
@@ -3017,7 +3034,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         if(editingPending!==null){const pending=editingPending;editingPending=null;restoreLayer(pending.back);return NONE}
         if (view.dock.kind === 'picker') {
 
-          if (view.dock.picker.source === 'task') {
+          if (isOverlayRoute(view.dock, 'task')) {
             closeTaskMenu()
             return NONE
           }
@@ -3069,7 +3086,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
       case 'shift+tab':
         if (switchPs()) return NONE
-        if (view.dock.kind === 'picker' && view.dock.picker.source === 'session') {
+        if (isOverlayRoute(view.dock, 'session')) {
           directory.toggleArchived()
         }
         return NONE
@@ -3079,9 +3096,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         // `Tab` 补全（原型 · 场景 11）；没有候选时什么也不做（Tab 不当正文）
         if (view.dock.kind === 'picker') {
           // 路径那一栏里 `Tab` ＝ **把选中的那一条补进查询**（目录则再往里看一层）
-          if (view.dock.picker.source === 'paths') tabPath()
+          if (isOverlayRoute(view.dock, 'paths')) tabPath()
 
-          if (view.dock.picker.source === 'session') {
+          if (isOverlayRoute(view.dock, 'session')) {
             directory.toggleScope()
           }
           return NONE
@@ -3125,9 +3142,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
       case 'right':
         if (view.dock.kind === 'picker') {
-          if (view.dock.picker.source === 'session' && picked(view)?.value === view.sessionId) { readCollaboration(); return NONE }
+          if (isOverlayRoute(view.dock, 'session') && picked(view)?.value === view.sessionId) { readCollaboration(); return NONE }
 
-          if (view.dock.picker.source === 'model' && models.snapshot().modelScope !== 'session') {
+          if (isOverlayRoute(view.dock, 'model') && models.snapshot().modelScope !== 'session') {
             const pick = picked(view)?.pick
 
             if (pick !== undefined) {
@@ -3199,245 +3216,201 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (view.dock.kind === 'prompt') { prompt.submit(); return NONE }
 
     if (view.dock.kind === 'picker') {
+      const picker = view.dock.picker
       const row = picked(view)
       if (row === undefined) return NONE
-      if (view.dock.picker.source === 'compact-status') {
-        if (row.value === 'back') popLayer()
-        else {
-          const index = row.value.indexOf(':'), requestId = row.value.slice(index + 1)
-          const target = view.compactions.find(one => one.session === view.sessionId && one.state.requestId === requestId)
-          if (target) send({ type: row.value.startsWith('cancel:') ? 'compact.cancel' : 'compact.query', session: target.session, requestId })
-        }
-        return NONE
-      }
-      if (view.dock.picker.source === 'memory') { memory.select(row.value); return NONE }
-      if (view.dock.picker.source === 'background') {
-        const command = view.background?.commands.find(one => backgroundKey(one) === row.value)
-        if (command) { enterLayer(); backgroundAt = { command }; showBackgroundDetail() }
-        return NONE
-      }
-      if (view.dock.picker.source === 'background-detail' && backgroundAt) {
-        if (row.value === 'back') popLayer()
-        else if (row.value === 'copy') {
-          const copying = options.copyText?.(backgroundAt.command.outputPath) ?? Promise.reject(new Error('Clipboard unavailable'))
-          void copying.then(() => { if (!disposed) showToast('Copied output path', 'ok') },
-            error => { if (!disposed) showToast(`Copy failed: ${String(error)}`, 'danger') })
-        }
-        else if (row.value === 'stop') {
-          const { execution, session, id } = backgroundAt.command
-          send({ type: 'background.stop', target: { execution, session, id } })
-        }
-        return NONE
-      }
-      if (view.dock.picker.source === 'session-actions') {
-        if (sessionTarget === undefined) return NONE
-        if (row.value === 'history') showSessionHistory(sessionTarget)
-        else if (row.value === 'archive' || row.value === 'restore') manageSession(row.value === 'archive' ? 'session.archive' : 'session.restore')
-        else if (row.value === 'rename') {
-          const session = sessionTarget, title = nameOfSession(session)
-          enterLayer()
-          prompt.open({ label: '会话名称', secret: false, value: title, caret: title.length, placeholder: '名称', submit: value => ({ type: 'session.rename', session, title: value.trim() }) })
-        } else if (row.value === 'draft') {
-          openRecords(`draft:${sessionTarget}`, '原草稿 · 只读，可用终端选择复制', [{ kind: 'user', key: `draft:${sessionTarget}`, text: view.draft, echoed: true, images: userImages(view.refs) }])
-        } else if (row.value === 'sessions') { popLayer(); models.cancelOpen(); waiting = 'session'; send({ type: 'session.list', archived: false }) }
-        else if (row.value === 'stop') {
-          // **失联条目的「停止」**（§3.5）——受理即回话（停止三态由 `stopped` 那条线如实说）。
-          if (options.stop === undefined) { commit(noteResult(view, '这个窗口没有连着运行管理——停不了')); return NONE }
-          options.stop(sessionTarget, 'run')
-          popLayer()
-          return NONE
-        }
-        else if (row.value === 'reopen') { openSession(sessionTarget, nameOfSession(sessionTarget)); return NONE }
-        else if (row.value.startsWith('receive:') || row.value.startsWith('abandon:')) {
-          // **认收／放弃**（§3.6 等认收行）：requestId 回执走 `collaboration.view`——
-          // 快照刷新后，delivering 的那行状态格与阻塞态都会跟着走。
-          const [kind, raw] = row.value.split(':')
-          send({ type: kind === 'receive' ? 'collaboration.receive' : 'collaboration.abandon', requestId: crypto.randomUUID(), delegation: Number(raw) })
-          popLayer()
-          return NONE
-        }
-        else if (row.value === 'confirm-stop') {
-          // **强制确认已停**（N11）：风险句先进确认盒——确认才发，engine 据确认落账不再另问。
-          const target = sessionTarget
-          enterLayer()
-          prompt.open({
-            label: '强制确认已停：若执行器仍活，确认后仍可能有副作用',
-            secret: false, value: '', caret: 0, placeholder: '回车确认 · Esc 取消',
-            submit: () => { options.confirmStop?.(target); prompt.clear(); popLayer(); popLayer(); return null },
-          })
-          return NONE
-        }
-        return NONE
-      }
-      if (view.dock.picker.source === 'input-purpose') {
-        if (row.value === 'pending') {
-          manageInput({type:'input.manage',action:'list'})
-          enterLayer(); openPendingInputs()
-        } else { const purpose=row.value==='next'?'next':'current'; popLayer();commit({...view,inputPurpose:purpose}) }
-        return NONE
-      }
-      if (view.dock.picker.source === 'input-pending') {
-        const input=view.pendingInputs.find(one=>one.ref===row.value)
-        if(input===undefined)return NONE
-        enterLayer()
-        // **动作表逐行**（《架构师职责裁定草案》§3.5）：pending 编辑/撤回/立即继续；failed 按
-        // failedFrom 分「重试」（副作用未发生）与「重新执行」（可能重复副作用）；rejected 给
-        // 「重发」（原稿逐字保留）——后两态都走 `input.manage retry`（N14：retry 只从 failed/rejected 起）。
-        const actionRows = input.state === 'pending'
-          ? [collaborationRow(`edit:${input.ref}`,'编辑未消费输入'),collaborationRow(`withdraw:${input.ref}`,'撤回未消费输入'),collaborationRow(`continue:${input.ref}`,'明确继续这条输入')]
-          : input.state === 'failed'
-            ? [input.failedFrom === 'executing'
-              ? collaborationRow(`retry:${input.ref}`,'重新执行','可能重复之前的副作用')
-              : collaborationRow(`retry:${input.ref}`,'重试','副作用未发生，安全')]
-            : input.state === 'rejected'
-            ? [input.rejectedKind === 'archived'
-              ? collaborationRow(`recover-retry:${input.ref}`, '恢复并重发', '先恢复会话，再重发这一条')
-              : collaborationRow(`retry:${input.ref}`, input.rejectedKind === 'closing' ? '稍后重发' : '重发', '原稿逐字保留，无需复制粘贴')]
-            : []
-        commit(openPicker(view,{source:'input-detail',title: input.purpose==='current'?'当前补充':'下一件', selected:0,detail:[`状态：${input.reason??inputStateText(input.state)}`,input.input.text,...(input.state==='failed'?evidenceLines():[])],rows:[collaborationRow('back','返回'),...actionRows],hint:'↑↓ 选择 · Enter 执行 · Esc 返回'}))
-        return NONE
-      }
-      if(view.dock.picker.source==='input-detail'){
-        if(row.value==='back'){popLayer();return NONE}
-        const [action,ref]=row.value.split(':')
-        const input=view.pendingInputs.find(one=>one.ref===ref)
-        if(input===undefined)return NONE
-        if(action==='edit'){
-          // 复用正文编辑，不另造输入字段；提交仍以旧身份及版本参与消费竞争。
-          editingPending={ref:input.ref,revision:input.revision,back:layerNow(),purpose:input.purpose}
-          commit({...closePicker(view),draft:input.input.text,caret:input.input.text.length,refs:(input.input.refs??[]).map(({at,...ref})=>({...ref,start:at,end:at+ref.marker.length}))})
-        }else if(action==='withdraw'||action==='continue'||action==='retry'){manageInput({type:'input.manage',action,ref:input.ref,revision:input.revision});popLayer()}
-        else if(action==='recover-retry'){
-          // **恢复并重发**（§3.5 archived 行的合成动作）：先恢复会话（会话命令），再重发
-          // （账本 retry）——帧按序到达，engine 先落恢复、后迁 rejected→pending。
-          send({ type: 'session.restore', session: view.sessionId ?? '' })
-          manageInput({ type: 'input.manage', action: 'retry', ref: input.ref, revision: input.revision })
-          popLayer()
-        }
-        return NONE
-      }
 
-      if (view.dock.picker.source === 'collaboration') {
-        collaborationAction(row)
-        return NONE
-      }
-
-      if (view.dock.picker.source === 'task') return taskAction(row.value)
-
-      if (view.dock.picker.source === 'config') {
-        if (row.value === 'model') {
-          // 共用 /model 设置入口；子会话里作用对象是这条子会话的成员。
-          const member = currentMember(view)
-          if (member === undefined) models.sessionScope()
-          else models.target(member.agent.agentId)
-          enterLayer()
-          waiting = null
-          send(models.request('model'))
-          return NONE
-        }
-
-        if (row.value === 'statusLine') {
-          enterLayer()
-          openStatusLinePicker()
-          return NONE
-        }
-
-        if (row.value === 'turnDuration') {
-          send({ type: 'prefs.set', turnDuration: view.turnDuration === 'active' ? 'elapsed' : 'active' })
-          return NONE
-        }
-        if (row.value === 'motion') {
-          if (view.dock.kind === 'picker' && view.dock.picker.source === 'config') {
-            enterLayer()
+      const handled = dispatchByOverlayRoute<ShellEffect>(activeOverlayRoute(view.dock), {
+        'compact-status': () => {
+          if (row.value === 'back') popLayer()
+          else {
+            const index = row.value.indexOf(':'), requestId = row.value.slice(index + 1)
+            const target = view.compactions.find(one => one.session === view.sessionId && one.state.requestId === requestId)
+            if (target) send({ type: row.value.startsWith('cancel:') ? 'compact.cancel' : 'compact.query', session: target.session, requestId })
           }
-          toggleReducedMotion()
           return NONE
-        }
-        if (row.value === 'voice') {
-          if (view.dock.kind === 'picker' && view.dock.picker.source === 'config') enterLayer()
-          toggleVoiceInput()
+        },
+        memory: () => { memory.select(row.value); return NONE },
+        background: () => {
+          const command = view.background?.commands.find(one => backgroundKey(one) === row.value)
+          if (command) { enterLayer(); backgroundAt = { command }; showBackgroundDetail() }
           return NONE
-        }
-
-        if (row.value === 'mcp') {
+        },
+        'background-detail': () => {
+          if (!backgroundAt) return NONE
+          if (row.value === 'back') popLayer()
+          else if (row.value === 'copy') {
+            const copying = options.copyText?.(backgroundAt.command.outputPath) ?? Promise.reject(new Error('Clipboard unavailable'))
+            void copying.then(() => { if (!disposed) showToast('Copied output path', 'ok') },
+              error => { if (!disposed) showToast(`Copy failed: ${String(error)}`, 'danger') })
+          }
+          else if (row.value === 'stop') {
+            const { execution, session, id } = backgroundAt.command
+            send({ type: 'background.stop', target: { execution, session, id } })
+          }
+          return NONE
+        },
+        'session-actions': () => {
+          if (sessionTarget === undefined) return NONE
+          if (row.value === 'history') showSessionHistory(sessionTarget)
+          else if (row.value === 'archive' || row.value === 'restore') manageSession(row.value === 'archive' ? 'session.archive' : 'session.restore')
+          else if (row.value === 'rename') {
+            const session = sessionTarget, title = nameOfSession(session)
+            enterLayer()
+            prompt.open({ label: '会话名称', secret: false, value: title, caret: title.length, placeholder: '名称', submit: value => ({ type: 'session.rename', session, title: value.trim() }) })
+          } else if (row.value === 'draft') {
+            openRecords(`draft:${sessionTarget}`, '原草稿 · 只读，可用终端选择复制', [{ kind: 'user', key: `draft:${sessionTarget}`, text: view.draft, echoed: true, images: userImages(view.refs) }])
+          } else if (row.value === 'sessions') { popLayer(); models.cancelOpen(); waiting = 'session'; send({ type: 'session.list', archived: false }) }
+          else if (row.value === 'stop') {
+            if (options.stop === undefined) { commit(noteResult(view, '这个窗口没有连着运行管理——停不了')); return NONE }
+            options.stop(sessionTarget, 'run')
+            popLayer()
+            return NONE
+          }
+          else if (row.value === 'reopen') { openSession(sessionTarget, nameOfSession(sessionTarget)); return NONE }
+          else if (row.value.startsWith('receive:') || row.value.startsWith('abandon:')) {
+            const [kind, raw] = row.value.split(':')
+            send({ type: kind === 'receive' ? 'collaboration.receive' : 'collaboration.abandon', requestId: crypto.randomUUID(), delegation: Number(raw) })
+            popLayer()
+            return NONE
+          }
+          else if (row.value === 'confirm-stop') {
+            const target = sessionTarget
+            enterLayer()
+            prompt.open({
+              label: '强制确认已停：若执行器仍活，确认后仍可能有副作用',
+              secret: false, value: '', caret: 0, placeholder: '回车确认 · Esc 取消',
+              submit: () => { options.confirmStop?.(target); prompt.clear(); popLayer(); popLayer(); return null },
+            })
+            return NONE
+          }
+          return NONE
+        },
+        'input-purpose': () => {
+          if (row.value === 'pending') {
+            manageInput({ type: 'input.manage', action: 'list' })
+            enterLayer(); openPendingInputs()
+          } else { const purpose = row.value === 'next' ? 'next' : 'current'; popLayer(); commit({ ...view, inputPurpose: purpose }) }
+          return NONE
+        },
+        'input-pending': () => {
+          const input = view.pendingInputs.find(one => one.ref === row.value)
+          if (input === undefined) return NONE
           enterLayer()
-          models.cancelOpen()
-          waiting = 'mcp'
-          mcpServer = '' // 总览那一屏（`/mcp` 无参）——不是某一台的明细
-          send({ type: 'mcp.list' })
+          const actionRows = input.state === 'pending'
+            ? [collaborationRow(`edit:${input.ref}`, '编辑未消费输入'), collaborationRow(`withdraw:${input.ref}`, '撤回未消费输入'), collaborationRow(`continue:${input.ref}`, '明确继续这条输入')]
+            : input.state === 'failed'
+              ? [input.failedFrom === 'executing'
+                ? collaborationRow(`retry:${input.ref}`, '重新执行', '可能重复之前的副作用')
+                : collaborationRow(`retry:${input.ref}`, '重试', '副作用未发生，安全')]
+              : input.state === 'rejected'
+                ? [input.rejectedKind === 'archived'
+                  ? collaborationRow(`recover-retry:${input.ref}`, '恢复并重发', '先恢复会话，再重发这一条')
+                  : collaborationRow(`retry:${input.ref}`, input.rejectedKind === 'closing' ? '稍后重发' : '重发', '原稿逐字保留，无需复制粘贴')]
+                : []
+          commit(openPicker(view, { source: 'input-detail', title: input.purpose === 'current' ? '当前补充' : '下一件', selected: 0, detail: [`状态：${input.reason ?? inputStateText(input.state)}`, input.input.text, ...(input.state === 'failed' ? evidenceLines() : [])], rows: [collaborationRow('back', '返回'), ...actionRows], hint: '↑↓ 选择 · Enter 执行 · Esc 返回' }))
           return NONE
-        }
-
-        if (row.value === 'web') {
+        },
+        'input-detail': () => {
+          if (row.value === 'back') { popLayer(); return NONE }
+          const [action, ref] = row.value.split(':')
+          const input = view.pendingInputs.find(one => one.ref === ref)
+          if (input === undefined) return NONE
+          if (action === 'edit') {
+            editingPending = { ref: input.ref, revision: input.revision, back: layerNow(), purpose: input.purpose }
+            commit({ ...closePicker(view), draft: input.input.text, caret: input.input.text.length, refs: (input.input.refs ?? []).map(({ at, ...ref }) => ({ ...ref, start: at, end: at + ref.marker.length })) })
+          } else if (action === 'withdraw' || action === 'continue' || action === 'retry') {
+            manageInput({ type: 'input.manage', action, ref: input.ref, revision: input.revision }); popLayer()
+          } else if (action === 'recover-retry') {
+            send({ type: 'session.restore', session: view.sessionId ?? '' })
+            manageInput({ type: 'input.manage', action: 'retry', ref: input.ref, revision: input.revision })
+            popLayer()
+          }
+          return NONE
+        },
+        collaboration: () => { collaborationAction(row); return NONE },
+        task: () => taskAction(row.value),
+        config: () => {
+          if (row.value === 'model') {
+            const member = currentMember(view)
+            if (member === undefined) models.sessionScope()
+            else models.target(member.agent.agentId)
+            enterLayer()
+            waiting = null
+            send(models.request('model'))
+            return NONE
+          }
+          if (row.value === 'statusLine') {
+            enterLayer()
+            openStatusLinePicker()
+            return NONE
+          }
+          if (row.value === 'turnDuration') {
+            send({ type: 'prefs.set', turnDuration: view.turnDuration === 'active' ? 'elapsed' : 'active' })
+            return NONE
+          }
+          if (row.value === 'motion') {
+            if (isOverlayRoute(view.dock, 'config')) enterLayer()
+            toggleReducedMotion()
+            return NONE
+          }
+          if (row.value === 'voice') {
+            if (isOverlayRoute(view.dock, 'config')) enterLayer()
+            toggleVoiceInput()
+            return NONE
+          }
+          if (row.value === 'mcp') {
+            enterLayer()
+            models.cancelOpen()
+            waiting = 'mcp'
+            mcpServer = ''
+            send({ type: 'mcp.list' })
+            return NONE
+          }
+          if (row.value === 'web') {
+            enterLayer()
+            models.cancelOpen()
+            waiting = 'web'
+            send({ type: 'model.list' })
+            send({ type: 'web.list' })
+            return NONE
+          }
+          const lines = configPathLines({
+            dataDir: options.dataDir,
+            home: options.home,
+            workspaceRoots: options.workspaceRoots,
+          })
           enterLayer()
-          models.cancelOpen()
-          waiting = 'web'
-          // 候选来自连接表（`model.list`），当前值来自 `web.state`——两份都问。
-          send({ type: 'model.list' })
-          send({ type: 'web.list' })
+          commit(openPicker(view, { source: 'paths-info', title: '数据与工作区', rows: [collaborationRow('back', '返回')], selected: 0, detail: [...lines, ...evidenceLines()], hint: 'Esc 返回' }))
           return NONE
-        }
-
-        // **第 4 项没有可进的入口**——它今天要手改配置文件才动得了，故它「自己那一屏」
-        // 就是**一份读出来的账**（纯输出进记录区，同 `/status` 的姿势）：两件事实**写全**
-        // （列表里那一格是缩过、截过的，见 `configRows` 的那条注）。
-        //
-        // ⚠️ **这一跳不压栈**：记录区那一块不是「一屏能退回来的东西」（`←` 在那儿是移光标）。
-        //    收屏之后输入行照旧在，接着打 `/config` 就是这一屏——比一个退不回去的层干净。
-        const lines = configPathLines({
-          dataDir: options.dataDir,
-          home: options.home,
-          workspaceRoots: options.workspaceRoots,
-        })
-        enterLayer()
-        // **证据路径**（§六 · T3.3）：可复制（终端选择），来源已标注；engine 没给就整段缺席。
-        commit(openPicker(view, { source:'paths-info', title:'数据与工作区', rows:[collaborationRow('back','返回')], selected:0, detail:[...lines, ...evidenceLines()], hint:'Esc 返回' }))
-        return NONE
-      }
-
-      if (view.dock.picker.source === 'statusline') {
-        toggleStatusLine(row.value)
-        return NONE
-      }
-
-      // `/resume` 那一屏：选定＝切过去。
-      if (view.dock.picker.source === 'session') {
-        if (directory.archived) { showSessionHistory(row.value); return NONE }
-        // **选的是当下这条**：什么都没发生——内核那一边 `switchTo` 也知道是同一条、
-        // 一个事件都不发（见 `conversation` 的 `run`）。故回执**这一侧当场给**
-        // （等答复就是白等），页也不翻（没换记录区，翻了反而是「凭空清一屏」）。
-        if (row.value === view.sessionId) {
-          commit(appendReceipt(closePicker(view), `已切到 ${nameOfSession(row.value)}`))
+        },
+        statusline: () => { toggleStatusLine(row.value); return NONE },
+        session: () => {
+          if (directory.archived) { showSessionHistory(row.value); return NONE }
+          if (row.value === view.sessionId) {
+            commit(appendReceipt(closePicker(view), `已切到 ${nameOfSession(row.value)}`))
+            return NONE
+          }
+          turn = { kind: 'open', label: row.label }
+          send({ type: 'session.open', session: row.value })
+          commit(closePicker(view))
           return NONE
-        }
-
-        turn = { kind: 'open', label: row.label }
-        send({ type: 'session.open', session: row.value })
-        commit(closePicker(view))
-        return NONE
-      }
-
-      if (view.dock.picker.source === 'paths-info') { popLayer(); return NONE }
-      if (view.dock.picker.source === 'paths') {
-        pickPath()
-        return NONE
-      }
-
-      if (view.dock.picker.source === 'skills') {
-        const chosen = view.skills?.skills.find((one) => one.path === row.value)
-        if (chosen === undefined) return (commit(closePicker(view)), NONE)
-
-        bindSkill(chosen, view.dock.picker.anchor ?? { start: 0, end: 0 })
-        return NONE
-      }
-
-      if (view.dock.picker.source === 'mcp') return NONE
-
-      if (view.dock.picker.source === 'web') {
-        // 「未配置」那一行的 value 是空串——发出去的是 null（清除引用），不是空 id。
-        send({ type: 'web.configure', provider: row.value === '' ? null : row.value })
-        return NONE
-      }
+        },
+        'paths-info': () => { popLayer(); return NONE },
+        paths: () => { pickPath(); return NONE },
+        skills: () => {
+          const chosen = view.skills?.skills.find((one) => one.path === row.value)
+          if (chosen === undefined) return (commit(closePicker(view)), NONE)
+          bindSkill(chosen, picker.anchor ?? { start: 0, end: 0 })
+          return NONE
+        },
+        mcp: () => NONE,
+        web: () => {
+          send({ type: 'web.configure', provider: row.value === '' ? null : row.value })
+          return NONE
+        },
+      })
+      if (handled !== undefined) return handled
 
       if (models.select(row)) return NONE
 

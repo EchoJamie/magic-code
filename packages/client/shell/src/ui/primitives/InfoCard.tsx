@@ -15,6 +15,8 @@ export type InfoCardProps = {
   readonly subtitle?: string | undefined
   readonly rows: readonly InfoCardRow[]
   readonly width: number
+  readonly divider?: boolean | undefined
+  readonly compact?: boolean | undefined
   readonly labelWidth?: number | undefined
   readonly hints?: readonly KeyHintItem[] | undefined
 }
@@ -30,6 +32,8 @@ export function InfoCard({
   subtitle,
   rows,
   width,
+  divider = true,
+  compact = false,
   labelWidth = 16,
   hints = DEFAULT_HINTS,
 }: InfoCardProps) {
@@ -37,8 +41,8 @@ export function InfoCard({
   let previousGroup: string | undefined
 
   return (
-    <Box flexDirection="column" width={width} gap={1}>
-      <Divider width={width} />
+    <Box flexDirection="column" width={width} gap={compact ? 0 : 1}>
+      {divider ? <Divider width={width} /> : null}
       <Box flexDirection="row" justifyContent="space-between" paddingX={1}>
         <Text bold color={theme.text.primary}>{title}</Text>
         {subtitle !== undefined && subtitle !== '' ? (

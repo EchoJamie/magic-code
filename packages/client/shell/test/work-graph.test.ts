@@ -455,7 +455,7 @@ test('面板式：页签铺反白块、选中行整行底色、状态右对齐�
   // 当前那一段铺反白块，另一段不铺（底色表「你在哪一页」）
   const tabs = frame.cellsOf(tabLine!.row)
   const columnOf = (part: string) => displayWidth(tabLine!.text.slice(0, tabLine!.text.indexOf(part)))
-  expect(tabs[columnOf('协作')]?.bg).toBe('#d8dce4')
+  expect(tabs[columnOf('协作')]?.bg).toBe('#eef2f7')
   expect(tabs[columnOf('后台命令')]?.bg).toBe(null)
 
   // 页签与列表之间留一行白——层次靠这个空行，不靠分隔线
@@ -466,7 +466,7 @@ test('面板式：页签铺反白块、选中行整行底色、状态右对齐�
   const selected = dock.find((line) => line.text.includes('❯'))
   expect(selected).toBeDefined()
   const cells = frame.cellsOf(selected!.row)
-  expect(cells.slice(1, columns - 1).every((cell) => cell.bg === '#1b2530')).toBe(true)
+  expect(cells.slice(1, columns - 1).every((cell) => cell.bg === '#1e2e3d')).toBe(true)
 
   // 没选中的行不铺底色（底色只表焦点，不是装饰）
   const work = dock.find((line) => line.text.includes('回到主会话'))

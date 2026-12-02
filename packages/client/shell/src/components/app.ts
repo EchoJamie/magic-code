@@ -1,4 +1,4 @@
-import { Box, Text, useApp, useInput, usePaste, useStdin, useStdout, useWindowSize } from 'ink'
+import { Box, useApp, useInput, usePaste, useStdin, useStdout, useWindowSize } from 'ink'
 import { createElement as h, useEffect, useRef, useState } from 'react'
 import type { ReactElement, RefObject } from 'react'
 import { useSyncExternalStore } from 'react'
@@ -16,7 +16,7 @@ import { ThemeProvider } from '../theme/context.tsx'
 import { resolveTheme, type ThemeTokens } from '../theme/tokens.ts'
 import { ComposerArea } from '../ui/composer/ComposerArea.tsx'
 import { COMPLETION_VISIBLE_COUNT } from '../ui/composer/CompletionMenu.tsx'
-import { clip, draftHeight } from '../ui/composer/TextEditor.tsx'
+import { draftHeight } from '../ui/composer/TextEditor.tsx'
 import { LiveMessages, SettledMessages } from '../ui/conversation/MessageList.tsx'
 import { PlanBar } from '../ui/conversation/PlanBar.tsx'
 import { Viewport } from '../ui/primitives/Viewport.tsx'
@@ -26,7 +26,6 @@ import {
   argHintOf,
   presentedNoticeOf,
 } from '../view.ts'
-import { PALETTE } from './lines.ts'
 import { pickerBudget, pickerLayout } from './picker.ts'
 import { readerLayout } from './reader.ts'
 import { resolveActiveOverlay } from '../store/overlaySlice.ts'
@@ -152,7 +151,6 @@ function resolveDockOverride(
         rows,
         maxDraftLines: maxDraftLines(rows),
         motionNow,
-        renderChoiceQuestion: choiceQuestionLinesOf,
       }),
       showEditor: false,
     }
@@ -238,28 +236,6 @@ function maxDraftLines(rows: number): number {
   return Math.max(1, Math.floor(rows / 2))
 }
 
-function choiceQuestionLinesOf(
-  question: Extract<import('../view.ts').QuestionPrompt, { readonly kind: 'choice-input' }>,
-  columns: number,
-): readonly ReactElement[] {
-  const width = Math.max(1, columns)
-  return [
-    h(Text, { key: 'question:title', color: PALETTE.user }, clip(`◆ ${question.title}`, width)),
-    ...question.summary.slice(0, 6).map((line, index) =>
-      h(Text, { key: `question:sum:${index}`, color: PALETTE.dim }, clip(`  ${line}`, width)),
-    ),
-    ...(question.summary.length > 6
-      ? [h(Text, { key: 'question:more', color: PALETTE.dim }, `  … +${question.summary.length - 6} nodes`)]
-      : []),
-    h(Text, { key: 'question:opt0', color: question.selected === 0 ? PALETTE.user : PALETTE.fg },
-      clip(`${question.selected === 0 ? '❯' : ' '} 1. ${question.approveLabel}`, width)),
-    h(Text, { key: 'question:opt1', color: question.selected === 1 ? PALETTE.user : PALETTE.fg },
-      clip(`${question.selected === 1 ? '❯' : ' '} 2. ${question.feedbackLabel}: ${question.feedback === '' ? '(type changes directly)' : question.feedback}`, width)),
-    h(Text, { key: 'question:hint', color: question.note === undefined ? PALETTE.dim : PALETTE.warn },
-      clip(question.note ?? 'Enter submit   Type feedback   ↑↓ select   Esc clear', width)),
-  ]
-}
-
 export function dockHeightOf(view: ShellView, columns: number, rows = Number.POSITIVE_INFINITY): number {
   return dockContentHeightOf(view, columns, rows)
 }
@@ -271,7 +247,6 @@ function dockContentHeightOf(view: ShellView, columns: number, rows: number): nu
     columns,
     rows,
     maxDraftLines(rows),
-    (question, cols) => choiceQuestionLinesOf(question, cols).length,
   )
   if (overlayLines !== null) {
     return overlayLines + flash
