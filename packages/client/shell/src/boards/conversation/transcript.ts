@@ -22,7 +22,7 @@
 
 import { rowDrawn, rowLines, spacerWalk } from '../../components/log.ts'
 import type { LogLine } from '../../components/log.ts'
-import { PALETTE } from '../../components/lines.ts'
+import { resolveTheme } from '../../theme/tokens.ts'
 import type { LogRow, UserImage } from '../../view.ts'
 
 /** 一行的缩进（与记录区同一格：`components/log.ts` 的 `INDENT`）。 */
@@ -94,11 +94,12 @@ export function screenLayout(
     // **材料行**（U110）——紧跟在它那条交代后面（「材料按它在交代里的原位置出现」：
     // 每一处在正文里的位置由那句原话自己写着，这一行是**对那一处的认领**）。
     if (row.kind !== 'user' || row.images === undefined) return
+    const materialColor = resolveTheme().text.muted
     for (const image of row.images) {
       materials.push({ line: lines.length, image })
       lines.push({
         key: `r:m:${row.key}:${image.marker}`,
-        segments: [{ text: `${INDENT}▣ ${image.marker} · ${image.name}`, color: PALETTE.faint }],
+        segments: [{ text: `${INDENT}▣ ${image.marker} · ${image.name}`, color: materialColor }],
       })
     }
   })

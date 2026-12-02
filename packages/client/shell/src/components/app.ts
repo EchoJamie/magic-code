@@ -27,7 +27,7 @@ import {
   presentedNoticeOf,
 } from '../view.ts'
 import { pickerBudget, pickerLayout } from './picker.ts'
-import { readerLayout } from './reader.ts'
+import { inlineReaderLayout } from '../ui/reader/TranscriptScreen.tsx'
 import { resolveActiveOverlay } from '../store/overlaySlice.ts'
 import { OverlayHost, overlayHeightOf } from '../ui/overlays/OverlayHost.tsx'
 
@@ -446,7 +446,7 @@ export function TuiApp({ shell, theme, home }: TuiAppProps) {
   useInput((input, key) => {
     if (view.dock.kind === 'picker' && view.dock.picker.reader !== undefined
       && (key.upArrow || key.downArrow || key.pageUp || key.pageDown)) {
-      const reader = readerLayout(view.dock.picker.reader, columns, rows)
+      const reader = inlineReaderLayout(view.dock.picker.reader, columns, rows)
       const step = key.pageUp || key.pageDown ? Math.max(1, reader.height - 2) : 1
       feed({ kind: 'readerTop', top: Math.min(reader.maxTop, Math.max(0, reader.top + (key.upArrow || key.pageUp ? -step : step))) })
       return

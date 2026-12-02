@@ -1,10 +1,10 @@
 import { Box, Text } from 'ink'
-import { readerLayout, RecordReader } from '../../components/reader.ts'
 import { resolveActiveOverlay } from '../../store/overlaySlice.ts'
 import { useTheme } from '../../theme/context.tsx'
 import type { ShellView } from '../../view.ts'
 import { clip } from '../composer/TextEditor.tsx'
 import { QuickPick, quickPickHeightOf } from '../primitives/QuickPick.tsx'
+import { InlineTranscriptReader, inlineReaderHeightOf } from '../reader/TranscriptScreen.tsx'
 import { CompactOverlay, compactOverlayHeight } from './panels/CompactOverlay.tsx'
 import { ConfigOverlay, configOverlayHeight } from './panels/ConfigOverlay.tsx'
 import { McpOverlay, mcpOverlayHeight } from './panels/McpOverlay.tsx'
@@ -96,7 +96,7 @@ export function overlayHeightOf(
         compact: rows <= 14,
       })
     case 'reader':
-      return readerLayout(active.reader, columns, rows).height
+      return inlineReaderHeightOf(active.reader, columns, rows)
     case 'archived':
       return 1
   }
@@ -202,7 +202,7 @@ export function OverlayHost({
       )
 
     case 'reader':
-      return <RecordReader reader={active.reader} columns={columns} rows={rows} />
+      return <InlineTranscriptReader reader={active.reader} columns={columns} rows={rows} />
 
     case 'archived':
       return (

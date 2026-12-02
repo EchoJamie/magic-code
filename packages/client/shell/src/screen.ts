@@ -30,7 +30,8 @@ import { clip } from './components/composer.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { unlinkSync, writeFileSync } from 'node:fs'
-import { displayWidth, PALETTE } from './components/lines.ts'
+import { displayWidth } from './components/lines.ts'
+import { resolveTheme } from './theme/tokens.ts'
 import type { LogLine } from './components/log.ts'
 import type { LogRow } from './view.ts'
 import { matchesOf, screenKey, screenLayout, screenOpened, textOfLine, textOfLines } from './boards/conversation/transcript.ts'
@@ -355,7 +356,7 @@ function paintStatus(layout: ScreenLayout, state: ScreenState, columns: number, 
  * 早先那版（每一项都带全称）到 `{/}` 就被裁掉，`q 退出` 干脆看不见（而它是**退出**键，
  * 最不该被省的那个）。故只在认不出意思的那几个后面留一句短的，其余只报键。
  */
-const SCREEN_HINT = '↑↓/jk 移动   space/b 翻页   G 底部   g 顶部   [/] 上一轮   / 搜索   n/N 下一处   q 退出'
+const SCREEN_HINT = '↑↓/jk 移动  space/b 翻页  G 底部  g 顶部  [/] 上一轮  {/} 图片  / 搜索  n/N 下一处  q 退出'
 
 function paintSegment(text: string, color?: string, bold?: boolean): string {
   const head = `${bold === true ? '\u001b[1m' : ''}${color === undefined ? '' : foreground(color)}`
@@ -363,9 +364,10 @@ function paintSegment(text: string, color?: string, bold?: boolean): string {
   return `${head}${text}\u001b[22m\u001b[39m`
 }
 
-/** 一行淡色（状态行用——与记录区那几条提示同一个色）。 */
+/** 一行淡色（状态行用——与主题 muted Token 一致）。 */
 function faint(text: string): string {
-  return `${foreground(PALETTE.faint)}${text}\u001b[39m`
+  const color = resolveTheme().text.muted
+  return color === undefined ? text : `${foreground(color)}${text}\u001b[39m`
 }
 
 function foreground(color: string): string {
