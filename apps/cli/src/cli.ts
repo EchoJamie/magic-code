@@ -298,7 +298,7 @@ function describeProjectRules(load: RulesLoad): string {
 export async function runAppScript(args: Args & { readonly script: string }, options: AppConnectionOptions = {}): Promise<void> {
   const script = await readScript(args.script)
   const { client } = await connectTerminal(args, options)
-  const { clientTransport } = await import('./run/terminal.ts')
+  const { clientTransport, effectiveResumeSession } = await import('./run/terminal.ts')
   const transport = clientTransport(client)
   const handle = attachShell(transport, {
     timeoutMs: script.timeoutMs,
@@ -306,7 +306,7 @@ export async function runAppScript(args: Args & { readonly script: string }, opt
       if (event.kind !== 'model.delta' && event.kind !== 'tool.output.delta') console.log(JSON.stringify(event))
     },
   })
-  let session = args.session
+  let session = effectiveResumeSession(client.resume, args.session)
   let switches = 0
   let disconnected: Error | undefined
   let rejectPending: ((error: Error) => void) | undefined
@@ -400,7 +400,7 @@ async function runTerminal(args: Args): Promise<number> {
   const { client, loaded, magic } = await connectTerminal(args)
   let closingClient = client
   try {
-    const { readModelInfo, terminalOptions, terminalConnection } = await import('./run/terminal.ts')
+    const { effectiveResumeSession, readModelInfo, terminalOptions, terminalConnection } = await import('./run/terminal.ts')
     workspaceOf(loaded, process.cwd())
     if (args.switch !== undefined) {
       const applied = resolveModelChoice({ providers: loaded.config.providers, configuredModels: loaded.config.models, config: args.switch })
@@ -409,6 +409,7 @@ async function runTerminal(args: Args): Promise<number> {
         return 1
       }
     }
+    const effectiveSession = effectiveResumeSession(client.resume, args.session)
     const modelInfo = await readModelInfo(loaded, magic)
     const { runTui } = await import('@magic/shell')
     const { connectApp } = await import('@magic/host')
@@ -419,12 +420,12 @@ async function runTerminal(args: Args): Promise<number> {
         ...(args.switch === undefined ? {} : { switch: args.switch }),
       } })
       return reopened.client
-    }, args.session)
+    }, effectiveSession)
     closingClient = connection.client
     const tui = await runTui((await terminalOptions({
       client: connection.client, reopen: connection.reopen, loaded, magic, cwd: process.cwd(),
       ...(args.switch === undefined ? {} : { switch: args.switch }),
-      ...(args.session === undefined ? {} : { session: args.session }),
+      ...(effectiveSession === undefined ? {} : { session: effectiveSession }),
       ...(modelInfo === undefined ? {} : { modelInfo }),
     })))
     await tui.waitUntilExit()

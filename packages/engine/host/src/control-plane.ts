@@ -165,6 +165,30 @@ function reduceOnce(message: Wire): Wire | undefined {
     // welcome 是握手帧——最后剥 MCP 预检目录、截拒绝原因，保证它一定能送达。
     if (Array.isArray(record.mcp) && record.mcp.length > 0) return { ...record, mcp: [] } as unknown as Wire
     if (typeof record.refuse === 'string') return { ...record, refuse: clipText(record.refuse, CONTROL_PREVIEW_TEXT_BYTES) } as unknown as Wire
+    if (record.resume !== null && typeof record.resume === 'object') {
+      const resume = record.resume as Record<string, any>
+      let changed = false
+      const nextResume: Record<string, any> = { ...resume }
+      if (typeof resume.query === 'string') {
+        const clipped = clipText(resume.query, CONTROL_PREVIEW_TEXT_BYTES)
+        if (clipped !== resume.query) { nextResume.query = clipped; changed = true }
+      }
+      if (typeof resume.title === 'string') {
+        const clipped = clipText(resume.title, CONTROL_PREVIEW_TEXT_BYTES)
+        if (clipped !== resume.title) { nextResume.title = clipped; changed = true }
+      }
+      if (Array.isArray(resume.candidates)) {
+        const nextCandidates = resume.candidates.map((candidate: any) => {
+          if (candidate !== null && typeof candidate === 'object' && typeof candidate.title === 'string') {
+            const clipped = clipText(candidate.title, CONTROL_PREVIEW_TEXT_BYTES)
+            if (clipped !== candidate.title) { changed = true; return { ...candidate, title: clipped } }
+          }
+          return candidate
+        })
+        if (changed) nextResume.candidates = nextCandidates
+      }
+      if (changed) return { ...record, resume: nextResume } as unknown as Wire
+    }
     return undefined
   }
 

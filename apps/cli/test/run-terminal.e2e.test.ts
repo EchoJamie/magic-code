@@ -534,6 +534,110 @@ describe('`resume` 接续（真窗口）', () => {
       if (process.env['MAGIC_CLI_EVIDENCE'] === undefined) removeDir(runs)
     }
   }, 120_000)
+
+  test('唯一前缀接回原会话并继续对话——不新建第二条会话', async () => {
+    const runs = runArtifacts('magic-resume-prefix-')
+    const fixture = startFixture({ turns: [
+      { kind: 'text', text: REPLY },
+      { kind: 'text', text: REPLY_AGAIN },
+    ] })
+    const sandbox = createSandbox({ baseURL: fixture.baseURL })
+    const host = await startResidentHost(sandbox, join(runs, 'host'))
+    let window: UiSession | undefined
+
+    try {
+      const id = await withContent(sandbox, fixture, runs)
+      const prefix = id.slice(0, 8)
+      expect(prefix.length).toBe(8)
+      expect(fixture.requests()).toHaveLength(1)
+
+      window = await createUiSession({
+        label: '前缀接回', artifacts: runs, sandbox, fixture, argv: ['resume', prefix],
+      })
+      await window.wait({ text: REPLY }, { timeoutMs: 30_000 })
+      const said = window.rawText()
+      expect(said).toContain(`已按前缀 ${prefix} 匹配并接回会话 ${prefix}`)
+      expect(fixture.requests()).toHaveLength(1)
+
+      await window.send(SAID_AGAIN, { until: { text: SAID_AGAIN }, timeoutMs: 15_000 })
+      await window.key('enter')
+      await window.wait({ text: REPLY_AGAIN }, { timeoutMs: 30_000 })
+      expect(fixture.requests()).toHaveLength(2)
+      await window.wait({ text: '○ 空闲' }, { timeoutMs: 30_000 })
+
+      await window.quit()
+      const closed = await window.close({ graceMs: 8_000 })
+      expect(closed.exit.by).toBe('app')
+      window = undefined
+
+      const db = readDatabase(join(sandbox.dataDir, 'records.db'))
+      try {
+        expect(db.sessions.map((s) => s.id)).toEqual([id])
+      } finally {
+        db.close()
+      }
+    } finally {
+      await window?.close().catch(() => {})
+      await host.close()
+      await fixture.stop()
+      await sandbox.dispose()
+      if (process.env['MAGIC_CLI_EVIDENCE'] === undefined) removeDir(runs)
+    }
+  }, 120_000)
+
+  test('前缀歧义回退开启全新会话——显示候选列表且绝不拿前缀作会话 ID', async () => {
+    const runs = runArtifacts('magic-resume-ambiguous-')
+    const fixture = startFixture({ turns: [{ kind: 'text', text: REPLY }] })
+    const sandbox = createSandbox({ baseURL: fixture.baseURL })
+    const s1 = 'abcd1111-0000-0000-0000-000000000001'
+    const s2 = 'abcd2222-0000-0000-0000-000000000002'
+    const seed = createRecordsStore({ dataDir: sandbox.dataDir, workspace: [sandbox.workspace] })
+    seed.serviceFor(s1).appendEntry({ kind: 'user', content: { text: '甲内容' }, at: 1_700_000_001_000 })
+    seed.setSessionTitle(s1, '甲会话', 1_700_000_001_000)
+    seed.serviceFor(s2).appendEntry({ kind: 'user', content: { text: '乙内容' }, at: 1_700_000_002_000 })
+    seed.setSessionTitle(s2, '乙会话', 1_700_000_002_000)
+    seed.close()
+
+    const host = await startResidentHost(sandbox, join(runs, 'host'))
+    let window: UiSession | undefined
+
+    try {
+      window = await createUiSession({
+        label: '歧义回退', artifacts: runs, sandbox, fixture, argv: ['resume', 'abcd'],
+      })
+      await window.wait({ text: '匹配到多条会话' }, { timeoutMs: 15_000 })
+      const screenText = window.rawText()
+      expect(screenText).toContain('abcd1111')
+      expect(screenText).toContain('abcd2222')
+      expect(screenText).toContain('新会话')
+      expect(screenText).toContain('· 0')
+
+      await window.send(SAID, { until: { text: SAID }, timeoutMs: 15_000 })
+      await window.key('enter')
+      await window.wait({ text: REPLY }, { timeoutMs: 30_000 })
+      await window.wait({ text: '○ 空闲' }, { timeoutMs: 30_000 })
+
+      await window.quit()
+      const closed = await window.close({ graceMs: 8_000 })
+      expect(closed.exit.by).toBe('app')
+      window = undefined
+
+      const db = readDatabase(join(sandbox.dataDir, 'records.db'))
+      try {
+        const ids = db.sessions.map((s) => s.id)
+        expect(ids).toHaveLength(3)
+        expect(ids).not.toContain('abcd')
+      } finally {
+        db.close()
+      }
+    } finally {
+      await window?.close().catch(() => {})
+      await host.close()
+      await fixture.stop()
+      await sandbox.dispose()
+      if (process.env['MAGIC_CLI_EVIDENCE'] === undefined) removeDir(runs)
+    }
+  }, 120_000)
 })
 
 

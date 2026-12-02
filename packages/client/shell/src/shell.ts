@@ -168,6 +168,9 @@ type Layer = {
   readonly inputPurpose: ShellView['inputPurpose']
 }
 
+/** 启动首屏显性提示条（与 `receipts` 一样落入页头，但可带语义高亮）。 */
+export type StartupNote = { readonly text: string; readonly tone?: 'info' | 'warn' }
+
 /** 建壳的入参（都可省——省了＝按「拿不到」办）。 */
 export type ShellOptions = {
   readonly settingsOnly?: boolean
@@ -208,6 +211,7 @@ export type ShellOptions = {
   readonly inputReady?: boolean | undefined
 
   readonly receipts?: readonly string[] | undefined
+  readonly startupNotes?: readonly StartupNote[] | undefined
 
   /**
    * **终端页签标题的写出面**（OSC 0 · `tab-title.ts`）——把 ② 那一格的会话名同步到
@@ -389,6 +393,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   )
 
   // 开屏说明属于这一页的页头。历史到达时保留原位置，避免 Static 跳过首条正文。
+  for (const note of options.startupNotes ?? []) view = appendPageNote(view, note.text, note.tone)
   for (const text of options.receipts ?? []) view = appendPageNote(view, text)
 
   view = withRunFacts(view, options.runs?.current() ?? [])

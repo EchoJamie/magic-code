@@ -99,6 +99,19 @@ export type ClientToManager =
    */
   | { readonly t: 'question.answer'; readonly answer: QuestionAnswer }
 
+export type ResumeCandidate = {
+  readonly id: SessionId
+  readonly at: number
+  readonly archived: boolean
+  readonly title?: string
+}
+
+export type ResumeResolution =
+  | { readonly status: 'matched'; readonly query: string; readonly session: SessionId; readonly title?: string; readonly archived: boolean }
+  | { readonly status: 'ambiguous'; readonly query: string; readonly candidates: readonly ResumeCandidate[] }
+  | { readonly status: 'missing'; readonly query: string }
+  | { readonly status: 'archived'; readonly query: string; readonly session: SessionId; readonly title?: string }
+
 /** 管理者 → 客户端。 */
 export type ManagerToClient =
   | {
@@ -120,6 +133,8 @@ export type ManagerToClient =
       readonly revision: number
       /** 证据目录路径列表（§3.1：仅路径不含正文）——设置页/取证直接读。 */
       readonly evidencePaths?: readonly string[]
+      /** `hello.session` 的权威解析结果（精确匹配 / 前缀唯一命中 / 歧义 / 不存在 / 已归档）。 */
+      readonly resume?: ResumeResolution
       /**
        * **这条窗口服务不了**（`magic resume` 打错一个字母是唯一一条）。
        *

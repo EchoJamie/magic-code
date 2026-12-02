@@ -2,11 +2,12 @@ import type {
   ClientToManager,
   CollaborationCommand,
   Command,
+  ResumeResolution,
   StopScope,
   Wire,
 } from '@magic/contracts'
 import { loadConfig, setPrefs } from '@magic/state'
-import { ARCHIVED_NOTE, backgroundOf, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh, workspaceOf } from '@magic/host'
+import { ARCHIVED_NOTE, backgroundOf, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh, resumeLineText, workspaceOf } from '@magic/host'
 import { readGitContext } from '@magic/resources'
 import { basename } from 'node:path'
 import { bindSessionReferences } from '@magic/conversation'
@@ -84,15 +85,26 @@ export function installCommands(ctx: ManagerContext): void {
           }
           /**
            * **找不到会话不再拒绝握手**（2026-11-21 可用性底线）：
-           * `magic resume` 收的 id 可能过期/拼错；为这一条把整条连接关掉，
-           * 用户看到的就是「用着用着突然不能用了」。改为正常欢迎 + 一句提示，
-           * 选中位落回空会话，用户可以直接 /resume 选别的。
+           * `magic resume` 收的 id 或前缀可能过期/拼错/有歧义；为这一条把整条连接关掉，
+           * 用户看到的就是「用着用着突然不能用了」。改为正常欢迎 + 权威 `resume` 结论 + 归零 `target`，
+           * 选中位落回空会话，用户可以直接 /resume 选别的或开始全新会话。
            */
-          const missing = message.session !== undefined &&
-            (!store.hasSession(message.session) || (isArchived(message.session) && !message.reattach))
+          let resume: ResumeResolution | undefined
+          if (message.session !== undefined) {
+            const raw = store.resolveSession(message.session)
+            resume = raw.status === 'matched' && raw.archived && !message.reattach
+              ? {
+                  status: 'archived',
+                  query: raw.query,
+                  session: raw.session,
+                  ...(raw.title === undefined ? {} : { title: raw.title }),
+                }
+              : raw
+          }
+          const resolvedSession = resume?.status === 'matched' ? resume.session : null
           const conn = connections.create({
             link: link as unknown as import('@magic/host').Link<ClientToManager>,
-            selectedSession: missing ? null : message.session ?? null,
+            selectedSession: resolvedSession,
             cwd: message.cwd,
             switch: message.switch,
             source: message.source,
@@ -100,7 +112,11 @@ export function installCommands(ctx: ManagerContext): void {
           client = conn
 
           connections.accept(conn)
-          diagnosticLog.write('info', 'client.connected', { ...identity, conn: conn.id, ...(message.session === undefined ? {} : { session: message.session }) })
+          diagnosticLog.write('info', 'client.connected', {
+            ...identity,
+            conn: conn.id,
+            ...(message.session === undefined ? {} : { session: resolvedSession ?? message.session }),
+          })
 
           link.send({
             t: 'welcome',
@@ -110,34 +126,35 @@ export function installCommands(ctx: ManagerContext): void {
             mcp: ctx.probed,
             revision: ctx.currentRevision(),
             evidencePaths: ctx.evidencePaths(),
+            ...(resume === undefined ? {} : { resume }),
             // 开屏那张摘要据它说「这一摊有几项在跑」——**接上就读得到**，不必先问一次
             runs: ctx.runsView(),
             // 汇总只读；具体事项另行确认已读。条数与正文都要有上限——
             // welcome 是握手帧，不能等 wire 的绝对上限来兜。
             notices: welcomeNotices(store.attention.list().filter((one) => one.unread)),
           })
-          if (message.openRequest !== undefined) ctx.native.attached(message.openRequest, message.session ?? null)
+          if (message.openRequest !== undefined) ctx.native.attached(message.openRequest, resolvedSession)
 
-          if (missing && message.session !== undefined) {
-            link.send({
-              t: 'line',
-              text: isArchived(message.session) ? ARCHIVED_NOTE :
-                `没有这条会话：${message.session}——` +
-                `magic resume 收的是会话 id（/resume 那张列表里那串）；库里没有它，本次一步都没走。` +
-                '仍可以 /resume 选别的会话，或直接开始新会话。',
-            })
-            diagnosticLog.write('info', 'client.missing-session', { ...identity, session: message.session })
+          if (resume !== undefined && resume.status !== 'matched') {
+            link.send({ t: 'target', gen: null, session: null })
+            const line = resumeLineText(resume)
+            if (line !== undefined) link.send({ t: 'line', text: line })
+            if (resume.status === 'ambiguous') {
+              diagnosticLog.write('info', 'client.ambiguous-session', { ...identity, session: resume.query, count: resume.candidates.length })
+            } else {
+              diagnosticLog.write('info', 'client.missing-session', { ...identity, session: resume.query })
+            }
             void ctx.catalog(conn)
             return
           }
 
           // 已在运行则接回；完成的会话只读历史，直到下一次明确输入。
-          if (message.session !== undefined) {
-            if (message.reattach && isArchived(message.session)) {
-              conn.link.send({ t: 'target', gen: null, session: message.session })
-              void ctx.catalog(conn).then(() => ctx.readHistory(conn, message.session!))
+          if (resolvedSession !== null) {
+            if (message.reattach && resume?.archived === true) {
+              conn.link.send({ t: 'target', gen: null, session: resolvedSession })
+              void ctx.catalog(conn).then(() => ctx.readHistory(conn, resolvedSession))
               ctx.native.changed()
-            } else ctx.retarget(conn, message.session)
+            } else ctx.retarget(conn, resolvedSession)
           }
           return
         }

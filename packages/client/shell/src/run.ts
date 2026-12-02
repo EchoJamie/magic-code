@@ -84,6 +84,7 @@ export type RunTuiOptions = {
    * 不给 / 空数组＝启动一句多余的话都不说（常态）。见 `ShellOptions.receipts`。
    */
   readonly receipts?: readonly string[] | undefined
+  readonly startupNotes?: ShellOptions['startupNotes'] | undefined
   /**
    * **外面那一头（运行管理者）没了**（U48 · **U100 改判**）——订阅它；回调一响，把这件事
    * **交给外壳如实说**。
@@ -172,6 +173,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     home: options.home,
     magicBase: options.magicBase,
     receipts: options.receipts,
+    startupNotes: options.startupNotes,
     runs: options.runs,
     resumed: options.resumed,
     detached: options.detached,

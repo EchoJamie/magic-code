@@ -3,7 +3,7 @@ import { normalizeDataDir } from '@magic/host'
 import type { Socket } from 'bun'
 import type {
   ClientToManager, Command, KernelEvent, ModelSwitchRequest, QuestionAnswer, QuestionRequest,
-  RunNotice, RunRow, RunSnapshot, ServiceIdentity, SessionId, StopPhase, StopScope,
+  ResumeResolution, RunNotice, RunRow, RunSnapshot, ServiceIdentity, SessionId, StopPhase, StopScope,
 } from '@magic/contracts'
 import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/contracts'
 import { softwareSource } from './runtime-launch.ts'
@@ -32,6 +32,8 @@ export type ManagerClient = {
   readonly mcp: readonly McpProbeRow[]
   /** 证据目录路径列表（§3.1：仅路径不含正文）——welcome 帧带到，设置页/取证直接读。 */
   readonly evidencePaths: readonly string[]
+  /** `hello.session` 的权威解析结果（welcome 帧带回，缺席表示未指定 resume）。 */
+  readonly resume: ResumeResolution | undefined
   gen(): number | null
   runs(): readonly RunRow[]
   onRuns(listener: (rows: readonly RunRow[], revision: number) => void): void
@@ -210,6 +212,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
     conn: welcome.conn, base: welcome.base, identity: welcome.identity,
     mcp: welcome.mcp, unread: welcome.notices,
     evidencePaths,
+    resume: welcome.resume,
     gen: () => gen,
     runs: () => runRows,
     onRuns(listener) {

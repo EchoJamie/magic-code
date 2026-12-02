@@ -50,6 +50,8 @@ import type {
   NewEntry,
   RecordId,
   RecordsService,
+  ResumeCandidate,
+  ResumeResolution,
   SessionId,
   SessionSummary,
   SessionQuery,
@@ -115,6 +117,10 @@ function sessionSelect(where = ''): string {
     LEFT JOIN ledgers collaboration ON collaboration.id=agent.ledger
     LEFT JOIN ${SESSIONS_TABLE} root ON root.id=collaboration.origin_session
     ${where} ORDER BY at DESC, s.id ASC`
+}
+
+function escapeLikePrefix(value: string): string {
+  return value.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')
 }
 
 /** 行 → 摘要：标题 / 工作区**缺席即不给键**（不是空串 / 空数组——缺席可辨，空值不可辨）。 */
@@ -267,6 +273,7 @@ export type RecordsStore = {
    * 校验放在**入口**（报错不降级），此处只答「在不在」，**不判该不该**。
    */
   hasSession(session: SessionId): boolean
+  resolveSession(query: string): ResumeResolution
   isSessionArchived(session: SessionId): boolean
   setSessionArchived(session: SessionId, archived: boolean): void
   /**
@@ -482,6 +489,10 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   )
   const selectSessionExists = db.query<{ one: number }, [string]>(
     `SELECT 1 AS one FROM ${SESSIONS_TABLE} WHERE id = ? LIMIT 1`,
+  )
+  const selectSessionById = db.query<SessionRow, [string]>(sessionSelect('WHERE s.id = ?'))
+  const selectSessionsByPrefix = db.query<SessionRow, [string]>(
+    `${sessionSelect("WHERE s.id LIKE ? ESCAPE '\\'")} LIMIT 12`,
   )
   const selectLatest = db.query<{ id: string }, []>(`${sessionSelect('WHERE COALESCE(root.archived, s.archived)=0')} LIMIT 1`)
   const selectArchiveRoot = db.query<{ id: string; archived: number }, [string]>(`
@@ -775,6 +786,51 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   function hasSession(session: SessionId): boolean {    return selectSessionExists.get(session) !== null
   }
 
+  function resolveSession(query: string): ResumeResolution {
+    const trimmed = query.trim()
+    if (trimmed === '') return { status: 'missing', query }
+
+    const exact = selectSessionById.get(trimmed)
+    if (exact !== null) {
+      return {
+        status: 'matched',
+        query: trimmed,
+        session: exact.id,
+        archived: exact.archived === 1,
+        ...(exact.title === null ? {} : { title: exact.title }),
+      }
+    }
+
+    const rawRows = selectSessionsByPrefix.all(`${escapeLikePrefix(trimmed)}%`)
+    const seen = new Set<string>()
+    const uniqueRows: SessionRow[] = []
+    for (const row of rawRows) {
+      if (seen.has(row.id)) continue
+      seen.add(row.id)
+      uniqueRows.push(row)
+    }
+
+    if (uniqueRows.length === 0) return { status: 'missing', query: trimmed }
+    if (uniqueRows.length === 1) {
+      const only = uniqueRows[0]!
+      return {
+        status: 'matched',
+        query: trimmed,
+        session: only.id,
+        archived: only.archived === 1,
+        ...(only.title === null ? {} : { title: only.title }),
+      }
+    }
+
+    const candidates: ResumeCandidate[] = uniqueRows.slice(0, 5).map((row) => ({
+      id: row.id,
+      at: row.at,
+      archived: row.archived === 1,
+      ...(row.title === null ? {} : { title: row.title }),
+    }))
+    return { status: 'ambiguous', query: trimmed, candidates }
+  }
+
   function setSessionTitle(session: SessionId, title: string, at: Timestamp): void {
     assertSessionId(session)
     upsertTitle.run(session, at, title)
@@ -840,6 +896,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     latestSession,
     decisionHistory,
     hasSession,
+    resolveSession,
     hasEntries: (session: SessionId): boolean => { assertSessionId(session); return selectAnyEntry.get(session) !== null },
     isSessionArchived,
     setSessionArchived: (session, archived) => setSessionArchived.immediate(session, archived),

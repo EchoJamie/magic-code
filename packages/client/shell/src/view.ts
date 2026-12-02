@@ -152,7 +152,7 @@ export type LogRow =
    */
   | { readonly kind: 'banner'; readonly key: string }
   | { readonly kind: 'output'; readonly key: string; readonly lines: readonly string[] }
-  | { readonly kind: 'receipt'; readonly key: string; readonly text: string; readonly source?: RunNotice['source'] }
+  | { readonly kind: 'receipt'; readonly key: string; readonly text: string; readonly source?: RunNotice['source']; readonly tone?: 'info' | 'warn' }
 
 /**
  * **有没有工具正在跑**（那类行标记是 `⟳`）——两处据它：
@@ -1461,8 +1461,13 @@ const PAGE_NOTE_KEY = 'page:note'
  *
  * 与 `appendReceipt` 只差 key：这样 `pageHeaderOf` 认得出它是页头（见 `PAGE_NOTE_KEY` 的注）。
  */
-export function appendPageNote(view: ShellView, text: string): ShellView {
-  return appendSettled(view, { kind: 'receipt', key: `${PAGE_NOTE_KEY}:${view.settled.length}`, text })
+export function appendPageNote(view: ShellView, text: string, tone?: 'info' | 'warn'): ShellView {
+  return appendSettled(view, {
+    kind: 'receipt',
+    key: `${PAGE_NOTE_KEY}:${view.settled.length}`,
+    text,
+    ...(tone === undefined ? {} : { tone }),
+  })
 }
 
 /** 历史到达前已印出的字标、开屏说明或切页回执，保留原位置与对象。

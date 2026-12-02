@@ -1,10 +1,23 @@
-import type { EventDataOf, SessionManagement, SessionManagementResult } from '@magic/contracts'
+import type { EventDataOf, ResumeResolution, SessionManagement, SessionManagementResult } from '@magic/contracts'
 import { summarize } from '@magic/conversation'
 import type { RecordsStore } from '@magic/data'
 import { captureCollaborationNative } from '@magic/host'
 import { canArchiveRun, type RunRecord } from '@magic/host'
 
 export const ARCHIVED_NOTE = '会话已归档，请在会话管理或 /resume 的已归档列表中恢复'
+
+export function resumeLineText(resolution: ResumeResolution): string | undefined {
+  switch (resolution.status) {
+    case 'missing':
+      return `没有这条会话：${resolution.query} —— 已为你开启全新会话（未复用该输入作为会话 ID），可直接开始对话或使用 /resume 选取历史会话。`
+    case 'ambiguous':
+      return `前缀 ${resolution.query} 匹配到多条会话，已回退开启全新会话；请补长前缀或使用 /resume 选取：${resolution.candidates.map((c) => `${c.id.slice(0, 8)}${c.title ? `（${c.title}）` : ''}`).join(' · ')}`
+    case 'archived':
+      return `${ARCHIVED_NOTE}；已为你开启全新会话。`
+    case 'matched':
+      return undefined
+  }
+}
 
 /** 独占输入准入计数；运行事实只读借用原对象，不建立另一份运行状态。
  * 资格判断和持久提交之间不让出事件循环。

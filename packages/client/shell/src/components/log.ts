@@ -874,13 +874,17 @@ function rowBody(
           wrapSegments([seg(line, PALETTE.dim)], columns, { key: `r:o:${at}`, hang: '' }),
         )
 
-    case 'receipt':
+    case 'receipt': {
       // **回执不带记号**（2026-10-01 用户拆的混用）——靠**缩进一级 ＋ 弱色**与助手正文分开
-      // （正文顶格、无记号；回执缩一级、最弱那档色）。见文件头「一个字形只答一件事」。
-      return wrapSegments([seg(INDENT), seg(row.text, PALETTE.faint)], columns, {
+      // （正文顶格、无记号；回执缩一级、最弱那档色）。带 `tone` 的开屏提示走对应语义色。
+      const color = row.tone === 'warn' ? PALETTE.warn : row.tone === 'info' ? PALETTE.user : PALETTE.faint
+      const bold = row.tone !== undefined
+      return wrapSegments([seg(INDENT), seg(row.text, color, bold)], columns, {
         key: 'r:x',
         hang: INDENT,
+        ...(row.tone === undefined ? {} : { bodyColor: color }),
       })
+    }
   }
 }
 
