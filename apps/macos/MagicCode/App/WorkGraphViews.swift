@@ -158,8 +158,25 @@ enum WorkGraphLayout {
     }
 }
 
+struct SecretAuthDraft: Equatable {
+    var text: String = ""
+
+    mutating func takeSecretAndClear() -> String {
+        let value = text
+        text = ""
+        return value
+    }
+
+    mutating func clear() {
+        text = ""
+    }
+}
+
 struct GoalTopBarView: View {
     let goal: NativeGoalSummary
+    var busy: Bool = false
+    var online: Bool = true
+    var onClear: (() -> Void)? = nil
     @State private var showVerdicts = false
 
     var body: some View {
@@ -198,12 +215,244 @@ struct GoalTopBarView: View {
                 GoalVerdictsPopoverView(goal: goal)
             }
             .accessibilityIdentifier("goal-verdicts-button")
+
+            if let onClear {
+                Button("停止 /goal") {
+                    onClear()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!online || busy)
+                .accessibilityIdentifier("goal-clear-button")
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(MagicStyle.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(MagicStyle.accent.opacity(0.28), lineWidth: 1))
         .accessibilityIdentifier("goal-top-bar")
+    }
+}
+
+struct GoalSetupButton: View {
+    let busy: Bool
+    let online: Bool
+    let onSetGoal: (String) -> Void
+    @State private var showPopover = false
+    @State private var draftText = ""
+
+    private var trimmedDraft: String {
+        draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        Button {
+            showPopover.toggle()
+        } label: {
+            Label("/goal", systemImage: "target")
+        }
+        .buttonStyle(.bordered)
+        .disabled(!online || busy)
+        .accessibilityIdentifier("goal-setup-button")
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("设定托管目标 /goal")
+                    .font(.headline)
+                Text("独立于计划笔记（PlanNote），每轮结束由监工核验是否达成。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                TextField("输入目标描述…", text: $draftText, axis: .vertical)
+                    .lineLimit(2...4)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("goal-setup-input")
+                HStack {
+                    Spacer()
+                    Button("取消") {
+                        draftText = ""
+                        showPopover = false
+                    }
+                    .controlSize(.small)
+                    Button("启动 /goal") {
+                        let text = trimmedDraft
+                        guard !text.isEmpty else { return }
+                        draftText = ""
+                        showPopover = false
+                        onSetGoal(text)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(trimmedDraft.isEmpty || !online || busy)
+                    .accessibilityIdentifier("goal-setup-submit")
+                }
+            }
+            .padding(14)
+            .frame(width: 320)
+            .onDisappear {
+                draftText = ""
+            }
+        }
+    }
+}
+
+struct PendingQuestionBannerView: View {
+    let question: NativePendingQuestion
+    let busy: Bool
+    let online: Bool
+    var compact: Bool = false
+    let onAnswer: (NativeQuestionAnswer) -> Void
+
+    @State private var secretDraft = SecretAuthDraft()
+    @State private var showingFeedback = false
+    @State private var feedbackText = ""
+
+    private var trimmedFeedback: String {
+        feedbackText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 7 : 9) {
+            switch question {
+            case let .choiceInput(requestId, _, title, summary, approveLabel, feedbackLabel):
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.caption)
+                        .foregroundStyle(MagicStyle.warning)
+                        .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title)
+                            .font(compact ? .caption.weight(.semibold) : .callout.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        ForEach(Array(summary.prefix(compact ? 2 : 5).enumerated()), id: \.offset) { _, line in
+                            Text("• \(line)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(compact ? 2 : 4)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                HStack(spacing: 8) {
+                    Button(approveLabel) {
+                        onAnswer(.choiceApprove(requestId: requestId))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!online || busy)
+                    .accessibilityIdentifier("question-approve-\(requestId)")
+
+                    Button(showingFeedback ? "收起建议" : feedbackLabel) {
+                        showingFeedback.toggle()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!online || busy)
+                    .accessibilityIdentifier("question-feedback-toggle-\(requestId)")
+
+                    Spacer()
+                }
+
+                if showingFeedback {
+                    HStack(spacing: 6) {
+                        TextField("输入调整建议…", text: $feedbackText)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                            .disabled(!online || busy)
+                            .onSubmit {
+                                submitFeedback(requestId: requestId)
+                            }
+                            .accessibilityIdentifier("question-feedback-input-\(requestId)")
+                        Button("提交建议") {
+                            submitFeedback(requestId: requestId)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(trimmedFeedback.isEmpty || !online || busy)
+                        .accessibilityIdentifier("question-feedback-submit-\(requestId)")
+                    }
+                }
+
+            case let .secretAuth(requestId, command):
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.caption)
+                        .foregroundStyle(MagicStyle.warning)
+                        .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("需要管理员认证（sudo）")
+                            .font(compact ? .caption.weight(.semibold) : .callout.weight(.semibold))
+                        Text(command)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .textSelection(.enabled)
+                        Text("仅内存转发至当前命令，不落库、不进日志、不回显。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                HStack(spacing: 6) {
+                    SecureField("输入密码…", text: $secretDraft.text)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .disabled(!online || busy)
+                        .onSubmit {
+                            submitSecret(requestId: requestId)
+                        }
+                        .accessibilityIdentifier("question-secret-field-\(requestId)")
+
+                    Button("提交认证") {
+                        submitSecret(requestId: requestId)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(secretDraft.text.isEmpty || !online || busy)
+                    .accessibilityIdentifier("question-secret-submit-\(requestId)")
+
+                    Button("取消认证") {
+                        secretDraft.clear()
+                        onAnswer(.secretAuth(requestId: requestId, secret: nil, cancelled: true))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!online || busy)
+                    .accessibilityIdentifier("question-secret-cancel-\(requestId)")
+                }
+            }
+        }
+        .padding(.horizontal, compact ? 10 : 12)
+        .padding(.vertical, compact ? 8 : 10)
+        .background(MagicStyle.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(MagicStyle.warning.opacity(0.30), lineWidth: 1))
+        .onChange(of: question.requestId) { _, _ in
+            secretDraft.clear()
+            feedbackText = ""
+            showingFeedback = false
+        }
+        .onDisappear {
+            secretDraft.clear()
+            feedbackText = ""
+            showingFeedback = false
+        }
+        .accessibilityIdentifier("pending-question-banner")
+    }
+
+    private func submitSecret(requestId: String) {
+        guard !secretDraft.text.isEmpty, online, !busy else { return }
+        let secret = secretDraft.takeSecretAndClear()
+        onAnswer(.secretAuth(requestId: requestId, secret: secret, cancelled: nil))
+    }
+
+    private func submitFeedback(requestId: String) {
+        let text = trimmedFeedback
+        guard !text.isEmpty, online, !busy else { return }
+        feedbackText = ""
+        showingFeedback = false
+        onAnswer(.choiceFeedback(requestId: requestId, text: text))
     }
 }
 

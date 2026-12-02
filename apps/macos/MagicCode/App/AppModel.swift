@@ -51,6 +51,8 @@ enum AppLanguage: String, CaseIterable {
     @Published var actionMessage: String?
     struct StopTarget { let work: NativeWork; let identity: ServiceIdentity }
     @Published var stopTarget: StopTarget?
+    @Published private(set) var governanceBusy = false
+    private var governanceRequests = Set<String>()
     @Published private(set) var diagnostics = Diagnostics.defaults
     @Published private(set) var logDirectory = ""
     @Published private(set) var logProblem: String?
@@ -260,6 +262,7 @@ enum AppLanguage: String, CaseIterable {
     }
     private func disconnectEngine() {
         notifications.disconnect(); notificationGeneration = nil
+        governanceRequests.removeAll(); governanceBusy = false
         let prior = observer; observer = nil; prior?.close()
         evidencePaths = []
         disconnectSettings(); disconnectInspection()
@@ -334,9 +337,13 @@ enum AppLanguage: String, CaseIterable {
             if phase != .accepted { stoppingRequests.removeValue(forKey: request) }
             observer?.send(.refresh)
         case .attached, .engineResult: break
-        case .actionResult(_, let service, let ok, let note, let error):
+        case .actionResult(let request, let service, let ok, let note, let error):
             guard service == identity?.serviceInstance else { return }
+            governanceRequests.remove(request)
+            governanceBusy = !governanceRequests.isEmpty
             actionMessage = ok ? (note ?? "操作完成") : (error ?? "操作失败")
+            sessions.receive(response)
+            if ok { observer?.send(.refresh) }
         case .error(let reason): disconnectInspection(); phase = .fault(reason)
         }
     }
@@ -566,17 +573,35 @@ enum AppLanguage: String, CaseIterable {
         let request = UUID().uuidString
         sessions.manage([SessionManagement(session: work.session, action: "archive")], request: request)
     }
+    private func sendGovernanceRequest(_ build: (String, String) -> NativeRequest) {
+        guard isCurrent, !governanceBusy, let service = identity?.serviceInstance else { return }
+        let request = UUID().uuidString
+        governanceRequests.insert(request)
+        governanceBusy = true
+        observer?.send(build(request, service))
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard let self else { return }
+            if self.governanceRequests.remove(request) != nil {
+                self.governanceBusy = !self.governanceRequests.isEmpty
+                self.actionMessage = "操作响应超时，请刷新核对当前状态。"
+            }
+        }
+    }
     func answerQuestion(_ answer: NativeQuestionAnswer) {
-        guard isCurrent, let service = identity?.serviceInstance else { return }
-        observer?.send(.answerQuestion(request: UUID().uuidString, serviceInstance: service, answer: answer))
+        sendGovernanceRequest { request, service in
+            .answerQuestion(request: request, serviceInstance: service, answer: answer)
+        }
     }
     func toggleGoal(session: String, action: String, text: String? = nil) {
-        guard isCurrent, let service = identity?.serviceInstance else { return }
-        observer?.send(.toggleGoal(request: UUID().uuidString, serviceInstance: service, session: session, action: action, text: text))
+        sendGovernanceRequest { request, service in
+            .toggleGoal(request: request, serviceInstance: service, session: session, action: action, text: text)
+        }
     }
     func resolveCollaboration(session: String, delegation: Int, action: String) {
-        guard isCurrent, let service = identity?.serviceInstance else { return }
-        observer?.send(.resolveCollaboration(request: UUID().uuidString, serviceInstance: service, session: session, delegation: delegation, action: action))
+        sendGovernanceRequest { request, service in
+            .resolveCollaboration(request: request, serviceInstance: service, session: session, delegation: delegation, action: action)
+        }
     }
     func resumeCommand(_ work: NativeWork) -> String {
         TerminalCommand.copyCommand(session: work.session)

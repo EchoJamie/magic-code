@@ -185,6 +185,7 @@ struct StatusPanel: View {
     private func sentinelCard(_ work: NativeWork, group: WorkGroup) -> some View {
         let tint: Color = group == .uncertain ? MagicStyle.warning : MagicStyle.accent
         let summary = work.pendingQuestion?.shortSummary ?? workSummary(work, resultUnread: false)
+        let inlineQuestion = group == .needsYou ? work.pendingQuestion : nil
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: work.state.symbol).foregroundStyle(tint).font(.system(size: 13, weight: .semibold))
@@ -193,7 +194,19 @@ struct StatusPanel: View {
                     Text("\(stale ? "上次状态：" : "")\(summary)").font(.caption).foregroundStyle(.secondary).lineLimit(3)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if inlineQuestion != nil {
+                    model.openWorkInWorkbench(work)
+                    dismiss()
+                }
+            }
             metaLine(work)
+            if let question = inlineQuestion {
+                PendingQuestionBannerView(question: question, busy: model.governanceBusy, online: model.isCurrent, compact: true) { answer in
+                    model.answerQuestion(answer)
+                }
+            }
             HStack(spacing: 8) {
                 Button("在工作台处理") { model.openWorkInWorkbench(work); dismiss() }
                     .buttonStyle(.borderedProminent).controlSize(.small)
@@ -206,7 +219,12 @@ struct StatusPanel: View {
         .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(tint.opacity(0.28), lineWidth: 1))
         .contentShape(Rectangle())
-        .onTapGesture { model.openWorkInWorkbench(work); dismiss() }
+        .onTapGesture {
+            if inlineQuestion == nil {
+                model.openWorkInWorkbench(work)
+                dismiss()
+            }
+        }
         .focused($focused, equals: work.id)
         .onKeyPress(.return) { model.openWorkInWorkbench(work); dismiss(); return .handled }
         .accessibilityLabel("\(work.title)，\(work.project)，\(summary)")

@@ -71,6 +71,7 @@ import AppKit
     @Published var historyExpanded = false
     @Published private(set) var memberSession: String?
     @Published var selectedWorkNodeId: String?
+    @Published private(set) var governanceBusy = false
     @Published var rename: String?
     var send: ((NativeRequest) -> Void)?
     var copy: ((NativeSession) -> Void)?
@@ -81,6 +82,7 @@ import AppKit
     private var refreshingCurrent = false
     private var inspectRequest: String?
     private var manageRequest: String?
+    private var governanceRequest: String?
     private var next: Int?
     private var opened = false
     @Published private(set) var active = false
@@ -139,9 +141,9 @@ import AppKit
     }
 
     func disconnect() {
-        online = false; loading = false; reading = false; busy = false
+        online = false; loading = false; reading = false; busy = false; governanceBusy = false
         memoryRequest = nil; memoryReading = false; knowledgeRequest = nil; knowledgeReading = false
-        catalogRequest = nil; historyRequest = nil; inspectRequest = nil; manageRequest = nil
+        catalogRequest = nil; historyRequest = nil; inspectRequest = nil; manageRequest = nil; governanceRequest = nil
         visibleNotice = nil
     }
 
@@ -356,6 +358,33 @@ import AppKit
         send?(.manage(request: request, serviceInstance: identity.serviceInstance, items: items)); expire(request)
     }
 
+    func answerQuestion(_ answer: NativeQuestionAnswer, request: String = UUID().uuidString) {
+        sendGovernance(request: request) { service in
+            .answerQuestion(request: request, serviceInstance: service, answer: answer)
+        }
+    }
+
+    func toggleGoal(session: String, action: String, text: String? = nil, request: String = UUID().uuidString) {
+        sendGovernance(request: request) { service in
+            .toggleGoal(request: request, serviceInstance: service, session: session, action: action, text: text)
+        }
+    }
+
+    func resolveCollaboration(session: String, delegation: Int, action: String, request: String = UUID().uuidString) {
+        sendGovernance(request: request) { service in
+            .resolveCollaboration(request: request, serviceInstance: service, session: session, delegation: delegation, action: action)
+        }
+    }
+
+    private func sendGovernance(request: String, build: (String) -> NativeRequest) {
+        guard online, !governanceBusy, let identity else { return }
+        governanceBusy = true
+        governanceRequest = request
+        operationMessage = nil
+        send?(build(identity.serviceInstance))
+        expire(request)
+    }
+
     func copyNote(_ text: String, label: String) {
         NSPasteboard.general.clearContents()
         operationMessage = NSPasteboard.general.setString(text, forType: .string) ? "已复制" + label : "复制失败，请重试。"
@@ -402,6 +431,7 @@ import AppKit
                 self.historyRequest = nil; self.inspectRequest = nil; self.reading = false; self.historyError = "内容读取超时，目标已保留，请重试。"
             }
             if self.manageRequest == request { self.manageRequest = nil; self.busy = false; self.operationMessage = "未收到操作结果；请刷新核对当前状态后重试。"; self.refresh() }
+            if self.governanceRequest == request { self.governanceRequest = nil; self.governanceBusy = false; self.operationMessage = "操作响应超时，请刷新核对当前状态。"; self.refresh() }
         }
     }
 
@@ -471,6 +501,14 @@ import AppKit
             } else if !failures.isEmpty { selectionAfterRefresh = Set(failures.map(\.session)) }
             refresh()
             if route != nil { locate() }
+        case let .actionResult(request, service, ok, note, error):
+            guard service == identity?.serviceInstance, online else { return }
+            guard governanceRequest == nil || governanceRequest == request else { return }
+            governanceRequest = nil
+            governanceBusy = false
+            operationMessage = ok ? (note ?? "操作完成") : (error ?? "操作失败")
+            inspectSelection()
+            refresh()
         default: break
         }
     }
@@ -859,6 +897,11 @@ struct SessionWindow: View {
                             .buttonStyle(.borderedProminent)
                             .disabled(model.busy || !model.online)
                         } else {
+                            if liveWork?.goal == nil {
+                                GoalSetupButton(busy: model.governanceBusy, online: model.online) { text in
+                                    model.toggleGoal(session: row.id, action: "set", text: text)
+                                }
+                            }
                             Button("终端接回", systemImage: "terminal") {
                                 model.openSelectedInTerminal()
                             }
@@ -885,26 +928,15 @@ struct SessionWindow: View {
                 .labelsHidden()
 
                 if let goal = liveWork?.goal {
-                    GoalTopBarView(goal: goal)
+                    GoalTopBarView(goal: goal, busy: model.governanceBusy, online: model.online) {
+                        model.toggleGoal(session: row.id, action: "clear")
+                    }
                 }
 
                 if let question = liveWork?.pendingQuestion {
-                    HStack(spacing: 8) {
-                        Image(systemName: "hand.raised.fill")
-                            .font(.caption)
-                            .foregroundStyle(MagicStyle.warning)
-                        Text(question.shortSummary)
-                            .font(.caption)
-                            .lineLimit(2)
-                            .textSelection(.enabled)
-                        Spacer()
-                        MagicBadge(text: "等待响应", color: MagicStyle.warning)
+                    PendingQuestionBannerView(question: question, busy: model.governanceBusy, online: model.online) { answer in
+                        model.answerQuestion(answer)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(MagicStyle.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(MagicStyle.warning.opacity(0.28), lineWidth: 1))
-                    .accessibilityIdentifier("pending-question-banner")
                 }
             }
             .padding(.horizontal, 24)
@@ -1104,6 +1136,26 @@ struct SessionWindow: View {
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
                         }
+                        HStack(spacing: 8) {
+                            Button("认收") {
+                                model.resolveCollaboration(session: row.id, delegation: delivery.delegationId, action: "receive")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(!model.online || model.governanceBusy)
+                            .accessibilityIdentifier("delivery-receive-\(delivery.delegationId)")
+
+                            Button("放弃", role: .destructive) {
+                                model.resolveCollaboration(session: row.id, delegation: delivery.delegationId, action: "abandon")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(!model.online || model.governanceBusy)
+                            .accessibilityIdentifier("delivery-abandon-\(delivery.delegationId)")
+
+                            Spacer()
+                        }
+                        .padding(.top, 2)
                     }
                     .padding(.vertical, 4)
                     if delivery.id != deliveries.last?.id { Divider() }

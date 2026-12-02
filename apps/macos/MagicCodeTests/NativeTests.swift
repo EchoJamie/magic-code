@@ -2342,4 +2342,89 @@ extension NativeTests {
         model.choose()
         XCTAssertNil(model.selectedWorkNodeId)
     }
+
+    @MainActor func testPhase2GovernanceInteractiveActionsAndSecretClearing() throws {
+        // 1. SecretAuthDraft 取值后必须立即清空内存，取消同理
+        var draft = SecretAuthDraft(text: "sudo-pw-123")
+        XCTAssertEqual(draft.takeSecretAndClear(), "sudo-pw-123")
+        XCTAssertEqual(draft.text, "")
+        XCTAssertEqual(draft.takeSecretAndClear(), "")
+        draft.text = "to-be-cancelled"
+        draft.clear()
+        XCTAssertEqual(draft.text, "")
+
+        // 2. SessionBrowserModel 轻量治理动作与 actionResult 状态回收
+        let (model, messages) = browser()
+        XCTAssertFalse(model.governanceBusy)
+
+        // choice-input approve
+        model.answerQuestion(.choiceApprove(requestId: "q-approve-1"), request: "req-q1")
+        XCTAssertTrue(model.governanceBusy)
+        if case let .answerQuestion(req, service, answer)? = messages.requests.last {
+            XCTAssertEqual(req, "req-q1")
+            XCTAssertEqual(service, testIdentity.serviceInstance)
+            XCTAssertEqual(answer, .choiceApprove(requestId: "q-approve-1"))
+        } else {
+            return XCTFail("应发送 choiceApprove 请求")
+        }
+        model.receive(.actionResult(request: "req-q1", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已确认开工", error: nil))
+        XCTAssertFalse(model.governanceBusy)
+        XCTAssertEqual(model.operationMessage, "已确认开工")
+
+        // secret-auth: 操作提示绝不回显秘文
+        model.answerQuestion(.secretAuth(requestId: "q-sec-1", secret: "top-secret-pw", cancelled: nil), request: "req-sec")
+        XCTAssertTrue(model.governanceBusy)
+        model.receive(.actionResult(request: "req-sec", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已提交认证", error: nil))
+        XCTAssertFalse(model.governanceBusy)
+        XCTAssertEqual(model.operationMessage, "已提交认证")
+        XCTAssertFalse((model.operationMessage ?? "").contains("top-secret-pw"))
+
+        // /goal set & clear
+        model.toggleGoal(session: "s1", action: "set", text: "完成全量回归", request: "req-goal-set")
+        if case let .toggleGoal(req, _, session, action, text)? = messages.requests.last {
+            XCTAssertEqual(req, "req-goal-set")
+            XCTAssertEqual(session, "s1")
+            XCTAssertEqual(action, "set")
+            XCTAssertEqual(text, "完成全量回归")
+        } else {
+            return XCTFail("应发送 toggleGoal set 请求")
+        }
+        model.receive(.actionResult(request: "req-goal-set", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已设定 /goal", error: nil))
+        XCTAssertFalse(model.governanceBusy)
+
+        model.toggleGoal(session: "s1", action: "clear", request: "req-goal-clear")
+        if case let .toggleGoal(req, _, session, action, text)? = messages.requests.last {
+            XCTAssertEqual(req, "req-goal-clear")
+            XCTAssertEqual(session, "s1")
+            XCTAssertEqual(action, "clear")
+            XCTAssertNil(text)
+        } else {
+            return XCTFail("应发送 toggleGoal clear 请求")
+        }
+        model.receive(.actionResult(request: "req-goal-clear", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已解除 /goal", error: nil))
+
+        // collaboration receive & abandon
+        model.resolveCollaboration(session: "s1", delegation: 7, action: "receive", request: "req-recv")
+        if case let .resolveCollaboration(req, _, session, delegation, action)? = messages.requests.last {
+            XCTAssertEqual(req, "req-recv")
+            XCTAssertEqual(session, "s1")
+            XCTAssertEqual(delegation, 7)
+            XCTAssertEqual(action, "receive")
+        } else {
+            return XCTFail("应发送 resolveCollaboration receive 请求")
+        }
+        model.receive(.actionResult(request: "req-recv", serviceInstance: testIdentity.serviceInstance, ok: false, note: nil, error: "该请求已结束或不存在"))
+        XCTAssertFalse(model.governanceBusy)
+        XCTAssertEqual(model.operationMessage, "该请求已结束或不存在")
+
+        model.resolveCollaboration(session: "s1", delegation: 8, action: "abandon", request: "req-aban")
+        if case let .resolveCollaboration(_, _, _, delegation, action)? = messages.requests.last {
+            XCTAssertEqual(delegation, 8)
+            XCTAssertEqual(action, "abandon")
+        } else {
+            return XCTFail("应发送 resolveCollaboration abandon 请求")
+        }
+        model.receive(.actionResult(request: "req-aban", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已放弃认收", error: nil))
+        XCTAssertEqual(model.operationMessage, "已放弃认收")
+    }
 }
