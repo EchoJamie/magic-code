@@ -73,7 +73,7 @@ function buildCells(
   for (const kind of cells) {
     if (kind === 'session') {
       const value = status.session ?? 'New session'
-      if (value !== '') out.push({ kind, text: value, color: theme.text.secondary })
+      if (value !== '') out.push({ kind, text: clip(value, 20), color: theme.text.secondary })
     } else if (kind === 'model') {
       if (status.model !== null && status.model !== '') {
         out.push({ kind, text: status.model, color: theme.accent.brand })
@@ -91,7 +91,7 @@ function buildCells(
       }
     } else if (kind === 'workspace') {
       if (workspace !== null && workspace !== '') {
-        out.push({ kind, text: workspace, color: theme.text.muted })
+        out.push({ kind, text: clip(workspace, 24), color: theme.text.muted })
       }
     } else if (kind === 'context') {
       const text = usageLabel(status.usage, status.window)
@@ -127,6 +127,15 @@ function defaultHintsFor(status: ShellStatus): readonly KeyHintItem[] {
   ]
 }
 
+const CELL_DROP_PRIORITY: readonly StatusLineCell[] = [
+  'workspace',
+  'reasoning',
+  'context',
+  'branch',
+  'session',
+  'model',
+]
+
 function degradeLeftCells(
   cells: readonly StyledCell[],
   availableWidth: number,
@@ -138,7 +147,16 @@ function degradeLeftCells(
     items.reduce((sum, item) => sum + separatorWidth + stringWidth(item.text), 0)
 
   while (kept.length > 1 && totalWidth(kept) > availableWidth) {
-    kept.pop()
+    let dropIndex = -1
+    for (const candidate of CELL_DROP_PRIORITY) {
+      const found = kept.findIndex((cell) => cell.kind === candidate)
+      if (found !== -1) {
+        dropIndex = found
+        break
+      }
+    }
+    if (dropIndex === -1) kept.pop()
+    else kept.splice(dropIndex, 1)
   }
 
   const first = kept[0]

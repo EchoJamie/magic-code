@@ -29,15 +29,22 @@ export function useShellSlice<T>(
   selector: SliceSelector<T>,
   isEqual: SliceEquality<T> = Object.is,
 ): T {
-  const cached = useRef<{ initialized: boolean; value: T }>({
+  const cached = useRef<{ initialized: boolean; view: ShellView | undefined; value: T }>({
     initialized: false,
+    view: undefined,
     value: undefined as unknown as T,
   })
 
   const getSnapshot = useCallback((): T => {
-    const next = selector(store.getView())
+    const view = store.getView()
+    if (cached.current.initialized && cached.current.view === view) {
+      return cached.current.value
+    }
+    const next = selector(view)
     if (!cached.current.initialized || !isEqual(cached.current.value, next)) {
-      cached.current = { initialized: true, value: next }
+      cached.current = { initialized: true, view, value: next }
+    } else {
+      cached.current = { initialized: true, view, value: cached.current.value }
     }
     return cached.current.value
   }, [store, selector, isEqual])

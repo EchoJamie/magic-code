@@ -17,6 +17,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
+import { PALETTE } from '../src/components/lines.ts'
 import { logLines } from '../src/components/log.ts'
 import { screenLayout, screenOpened } from '../src/boards/conversation/transcript.ts'
 import { resolveTheme } from '../src/theme/tokens.ts'
@@ -181,8 +182,8 @@ describe('差距 2 · 工具输出渲染——就近渲染已知形态', () => {
     expect(resultSummary(folded)).toBe('+1 −1')
 
     const opened = await showScreen(stage.shell.getView(), WIDE)
-    expect(bodyOf(opened, '-old').every((cell) => cell.fg === '#e06c75')).toBe(true)
-    expect(bodyOf(opened, '+new').every((cell) => cell.fg === '#98c379')).toBe(true)
+    expect(bodyOf(opened, '-old').every((cell) => cell.fg === PALETTE.danger)).toBe(true)
+    expect(bodyOf(opened, '+new').every((cell) => cell.fg === PALETTE.ok)).toBe(true)
   })
 
   test('列表类——报**项数**（`ls` 的输出一行一项）；**表格保持原文**', async () => {
@@ -204,7 +205,7 @@ describe('差距 2 · 工具输出渲染——就近渲染已知形态', () => {
     expect(frame.has('| a | b |')).toBe(true)
     // 工具结果正文**缩进 2 列**（U112；diff 块另走 4 列，不在此处）
     expect(
-      frame.cellsOf(frame.rowOf('| a | b |')).slice(2).every((cell) => cell.fg === null || cell.fg === '#8b93a1'),
+      frame.cellsOf(frame.rowOf('| a | b |')).slice(2).every((cell) => cell.fg === null || cell.fg === PALETTE.dim),
     ).toBe(true)
   })
 

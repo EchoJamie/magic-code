@@ -5,8 +5,8 @@ const pair = { provider: 'local', model: 'deepseek-chat' }
 const configuredModels = { cantrip: pair, spell: pair, arcane: pair }
 const entries = [{ effectiveReasoning: { [pair.model]: { levels: ['low', 'high'], disable: true } }, provider: 'local', vendor: 'deepseek', cache: { snapshot: { provider: 'local', scope: 'test', fetchedAt: 1, models: [{ id: pair.model, reasoning: { levels: ['low', 'high'], disable: true } }] } } }]
 function settings(configured = true, stage = createStage()) {
-  // 设置视图（映射编辑 ＋ 工作选择 ＋ 思考 ＋ 连接动作）从 **/config · 模型与连接** 进；
-  // /model 本体是档位切换器（另测）。已有会话的切换（选定要发 `model.switch`）在此守。
+  // 设置视图（映射编辑 ＋ 思考 ＋ 连接动作）从 **/config · 模型与连接** 进；
+  // 切换当前工作（三档直选）只在 /model（另测）。
   if (stage.shell.getView().sessionId === null) stage.feed([event('session.state', { active: 'fixture', sessions: [{ archived: false, id: 'fixture', title: '夹具会话', at: 1 }] })])
   stage.type('/config '); stage.press({ kind: 'enter' })
   stage.feed([
@@ -33,7 +33,8 @@ function picker(stage: ReturnType<typeof createStage>) {
 }
 test('三档映射编辑；实际型号只在编辑层列出，思考不写入映射', () => {
   const stage = settings()
-  expect(picker(stage).rows.slice(0, 5).map(row => row.value)).toEqual(['edit:cantrip', 'edit:spell', 'edit:arcane', 'choose', 'reasoning'])
+  expect(picker(stage).rows.slice(0, 4).map(row => row.value)).toEqual(['edit:cantrip', 'edit:spell', 'edit:arcane', 'reasoning'])
+  expect(picker(stage).rows.some(row => row.value === 'choose')).toBe(false)
   expect(picker(stage).hint).toContain('当前三个档位使用同一模型')
   pick(stage, 'edit:cantrip'); stage.press({ kind: 'enter' })
   expect(stage.commands().at(-1)).toEqual({ type: 'model.configure', choice: 'cantrip', ...pair })
@@ -62,13 +63,6 @@ test('首次保存播种三档并记开局档位；保存成功回执后才应�
   const failed = settings(false); pick(failed, 'edit:cantrip'); failed.press({ kind: 'enter' })
   failed.feed([event('model.catalog', { entries, configuredModels: {}, note: '配置保存失败' })])
   expect(failed.commands().some(one => one.type === 'model.switch')).toBe(false)
-})
-test('工作选择只列三个档位；缺档位仍可见、拒绝时不给执行命令', () => {
-  const stage = settings(false); pick(stage, 'choose')
-  expect(picker(stage).rows.map(row => row.label)).toEqual(['Cantrip', 'Spell', 'Arcane'])
-  pick(stage, 'spell')
-  expect(stage.commands().some(one => one.type === 'model.switch')).toBe(false)
-  expect(stage.shell.getView().settled.some(row => JSON.stringify(row).includes('尚未配置'))).toBe(true)
 })
 test('思考独立修改有效当前组合；配置映射编辑不携带思考设置', () => {
   const stage = settings(); pick(stage, 'reasoning')
@@ -217,5 +211,52 @@ test('编辑全局映射时，状态行思考仍来自当前工作的有效选�
   pick(stage, 'edit:cantrip')
   stage.feed([event('provider.catalog', { entries, vendors: [] })])
   expect(stage.shell.getView().status.reasoning).toBe('high')
+  stage.shell.dispose()
+})
+
+test('空白会话（sessionId=null）经 /model 切换后同步 modelCurrent 与状态栏，重查 model.catalog 不回退旧档位', () => {
+  const spellPair = { provider: 'anthropic', model: 'claude-sonnet' }
+  const catalogPayload = {
+    entries: [
+      ...entries,
+      { provider: 'anthropic', vendor: 'anthropic', modelInfo: { 'claude-sonnet': { id: 'claude-sonnet', limits: { maxInputTokens: 200_000 } } } },
+    ],
+    configuredModels: { ...configuredModels, spell: spellPair },
+    current: { protocol: 'chat-completions' as const, endpoint: 'https://fixture.invalid/v1', choice: 'cantrip' as const, ...pair },
+  }
+  const stage = createStage()
+  stage.type('/model ')
+  stage.press({ kind: 'enter' })
+  stage.feed([event('model.catalog', catalogPayload)])
+
+  pick(stage, 'spell')
+  expect(stage.commands().some((one) => one.type === 'model.switch')).toBe(false)
+  expect(stage.shell.getView().modelChoice).toEqual({ choice: 'spell' })
+  expect(stage.shell.getView().modelCurrent).toMatchObject({ choice: 'spell', ...spellPair })
+  expect(stage.shell.getView().status.model).toBe('Spell')
+  expect(stage.shell.getView().status.window).toBe(200_000)
+  expect(stage.shell.getView().toast?.message).toContain('Spell')
+
+  // Re-opening /model returns disk `current: cantrip`, which must NOT revert in-window selection
+  stage.type('/model ')
+  stage.press({ kind: 'enter' })
+  stage.feed([event('model.catalog', catalogPayload)])
+  expect(stage.shell.getView().status.model).toBe('Spell')
+  expect(stage.shell.getView().modelCurrent).toMatchObject({ choice: 'spell', ...spellPair })
+  expect(picker(stage).rows.find((row) => row.value === 'spell')?.current).toBe(true)
+  expect(picker(stage).rows.find((row) => row.value === 'cantrip')?.current).toBe(false)
+  stage.shell.dispose()
+})
+
+test('/model 选到未配置档位时给出 warn Toast 与提示，不静默无反应', () => {
+  const stage = createStage()
+  stage.type('/model ')
+  stage.press({ kind: 'enter' })
+  stage.feed([event('model.catalog', { entries, configuredModels: { cantrip: pair } })])
+
+  pick(stage, 'spell')
+  expect(stage.commands().some(one => one.type === 'model.switch')).toBe(false)
+  expect(stage.shell.getView().toast?.tone).toBe('warn')
+  expect(stage.shell.getView().toast?.message).toContain('Spell 尚未配置')
   stage.shell.dispose()
 })

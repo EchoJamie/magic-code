@@ -122,16 +122,14 @@ test('成员明确等待后台时整件工作不转圈；常驻服务与实际�
   expect(collaborationStatus(f.shell.getView()).state).toBe('working')
 })
 
-test('/ps 进入模型编辑后后台更新不抢焦点，逐层返回刷新编辑值、成员与后台列表', () => {
+test('模型编辑中后台与协作更新不抢焦点，逐层返回刷新编辑值、成员与后台列表', () => {
   const f = fixture()
   const picker = () => {
     const dock = f.shell.getView().dock
     if (dock.kind !== 'picker') throw Error('expected picker')
     return dock.picker
   }
-  f.ps(); f.pick('default-model')
-  f.spy.emit(event('model.catalog', { entries: [] }, { session: 'origin' }))
-  f.pick('connect')
+  f.shell.key({ kind: 'paste', text: '/model connect' }); f.shell.key({ kind: 'enter' })
   f.spy.emit(event('provider.catalog', { entries: [], vendors: [] }, { session: 'origin' }))
   f.pick('custom'); f.pick('name')
   f.shell.key({ kind: 'paste', text: '本地连接草稿' })
@@ -144,8 +142,12 @@ test('/ps 进入模型编辑后后台更新不抢焦点，逐层返回刷新编�
   expect(picker().source).toBe('model-editor')
   expect(picker().rows.find(row => row.value === 'name')?.meta).toContain('本地连接草稿')
   f.shell.key({ kind: 'escape' }); expect(picker().source).toBe('vendor')
-  f.shell.key({ kind: 'escape' }); expect(picker().source).toBe('model')
-  f.shell.key({ kind: 'escape' }); expect(picker().source).toBe('collaboration')
+  f.shell.key({ kind: 'escape' })
+  expect(f.shell.getView().dock.kind).toBe('input')
+  // 协作面板另开：迟到的那份快照照常刷新成员与后台列表
+  f.ps()
+  f.spy.emit(event('collaboration.view', updated, { session: 'origin' }))
+  expect(picker().source).toBe('collaboration')
   expect(picker().rows.some(row => row.label.includes('已更新'))).toBe(true)
   f.shell.key({ kind: 'tab' })
   expect(picker().source).toBe('background')

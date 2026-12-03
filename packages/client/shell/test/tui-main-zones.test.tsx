@@ -379,12 +379,12 @@ describe('T2 main-screen zones and invariants', () => {
     expect(warn.plainText).toContain('160.0k/200k ctx')
     expect(theme.semantic.warn).toBe('#FBBF24')
 
-    // 60 cols stays single non-wrapping line
+    // 60 cols stays single non-wrapping line and keeps highest-priority `model` cell visible
     const narrow = renderDark(
       <StatusBar
-        status={{ ...view.status, state: 'working', session: 'long-session-name', model: 'Claude Opus 4', reasoning: 'max', usage: 184_000, window: 200_000 }}
+        status={{ ...view.status, state: 'working', session: '这是一个非常长的中文会话标题用来测试裁剪', model: 'Spell', reasoning: 'max', usage: 184_000, window: 200_000 }}
         columns={60}
-        cells={['session', 'model', 'reasoning', 'branch', 'context']}
+        cells={['session', 'branch', 'model', 'reasoning', 'context']}
         color
         workspace="/repo"
         branch="feat/tui-overhaul"
@@ -392,6 +392,7 @@ describe('T2 main-screen zones and invariants', () => {
     )
     const nonEmptyLines = narrow.plainText.split('\n').filter((line) => line.trim() !== '')
     expect(nonEmptyLines.length).toBe(1)
+    expect(narrow.plainText).toContain('Spell')
 
     const preview = statusLinePreview({ cells: ['model', 'branch', 'context'], color: true }, 80, false)
     expect(preview.separator).toBe('   ')

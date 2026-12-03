@@ -325,4 +325,18 @@ describe('输入行 · 光标落在哪', () => {
     fuzzy.press({ kind: 'enter' })
     expect(fuzzy.commands()).toContainEqual(expect.objectContaining({ type: 'input.submit', text: '/hlp' }))
   })
+
+  test('输入裸 `/` 浏览全量列表并选中 `/model` 回车直接执行（符合 Enter run 提示）', () => {
+    const stage = createStage()
+    stage.type('/')
+    const candidates = stage.shell.getView().completion?.candidates ?? []
+    const modelIndex = candidates.findIndex((one) => one.name === '/model')
+    expect(modelIndex).toBeGreaterThan(-1)
+    for (let i = 0; i < modelIndex; i += 1) {
+      stage.press({ kind: 'down' })
+    }
+    stage.press({ kind: 'enter' })
+    expect(stage.shell.getView().draft).toBe('')
+    expect(stage.commands()).toContainEqual({ type: 'model.list' })
+  })
 })

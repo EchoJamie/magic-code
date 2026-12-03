@@ -1,5 +1,5 @@
 import { Box, useApp, useInput, usePaste, useStdin, useStdout, useWindowSize } from 'ink'
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, RefObject } from 'react'
 import { useSyncExternalStore } from 'react'
 import { roundDuration, durationText } from '../boards/conversation/round.ts'
@@ -12,6 +12,9 @@ export { toShellKeys } from '../input.ts'
 import { PULSE_MS } from '../motion.ts'
 import { runScreen } from '../screen.ts'
 import type { Shell } from '../shell.ts'
+import { createShellStore, useShellSlice } from '../store/shellStore.ts'
+import { overlaySliceEqual, resolveActiveOverlay, selectOverlaySlice } from '../store/overlaySlice.ts'
+import { selectStatusSlice, statusSliceEqual } from '../store/statusSlice.ts'
 import { ThemeProvider } from '../theme/context.tsx'
 import { resolveTheme, type ThemeTokens } from '../theme/tokens.ts'
 import { ComposerArea } from '../ui/composer/ComposerArea.tsx'
@@ -28,7 +31,6 @@ import {
 } from '../view.ts'
 import { inlineReaderLayout } from '../ui/reader/TranscriptScreen.tsx'
 import { detailWindowOf } from '../ui/overlays/panels/helpers.tsx'
-import { resolveActiveOverlay } from '../store/overlaySlice.ts'
 import { OverlayHost, overlayHeightOf } from '../ui/overlays/OverlayHost.tsx'
 
 export type AppViewProps = {
@@ -276,6 +278,8 @@ function flipBytes(rows: number): string {
 export type TuiAppProps = {
   readonly shell: Shell
   readonly theme?: ThemeTokens | undefined
+  readonly detectedAppearance?: 'dark' | 'light' | undefined
+  readonly noColorEnv?: boolean | undefined
   readonly home?: string | undefined
 }
 
@@ -328,8 +332,20 @@ function useFlipOnNewPage(shell: Shell, rows: number, inScreen: RefObject<boolea
   }, [shell, write, inScreen])
 }
 
-export function TuiApp({ shell, theme, home }: TuiAppProps) {
-  const view = useSyncExternalStore(shell.subscribe, shell.getView)
+export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: TuiAppProps) {
+  const store = useMemo(() => createShellStore(shell), [shell])
+  const overlaySlice = useShellSlice(store, selectOverlaySlice, overlaySliceEqual)
+  const statusSlice = useShellSlice(store, selectStatusSlice, statusSliceEqual)
+  const view = useSyncExternalStore(store.subscribe, store.getView)
+  const resolvedTheme = useMemo(
+    () => theme ?? resolveTheme({
+      mode: view.themeMode,
+      preset: view.themePreset,
+      detected: detectedAppearance,
+      noColorEnv,
+    }),
+    [theme, view.themeMode, view.themePreset, detectedAppearance, noColorEnv],
+  )
   const windowSize = useWindowSize()
   const { exit, suspendTerminal, waitUntilRenderFlush } = useApp()
   const { stdout } = useStdout()
@@ -340,12 +356,12 @@ export function TuiApp({ shell, theme, home }: TuiAppProps) {
   const rows = Math.max(8, windowSize.rows || 24)
   const { plan } = liveLayoutOf(view, columns, rows)
 
-  const pulseAt = useWaitingPulse(view.status.state, view.reducedMotion)
+  const pulseAt = useWaitingPulse(statusSlice.status.state, statusSlice.reducedMotion)
   const pulsing = pulseAt !== null && Date.now() - pulseAt < PULSE_MS
 
   // I5: Main conversation uses ActivityBar's isolated internal timer; root clock only ticks
   // for legacy picker panels (`tone === 'run'`) until T4 replaces them.
-  const panelRunning = view.dock.kind === 'picker' && !view.reducedMotion && view.dock.picker.rows.some((row) => row.tone === 'run')
+  const panelRunning = overlaySlice.active !== null && view.dock.kind === 'picker' && !statusSlice.reducedMotion && view.dock.picker.rows.some((row) => row.tone === 'run')
   const now = useLiveClock(panelRunning || pulsing)
 
   const inScreen = useRef(false)
@@ -482,7 +498,7 @@ export function TuiApp({ shell, theme, home }: TuiAppProps) {
     rows,
     now,
     pulseAt: view.reducedMotion ? null : pulseAt,
-    theme,
+    theme: resolvedTheme,
     home,
   })
 }

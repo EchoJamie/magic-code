@@ -42,7 +42,7 @@ export function vendorRows(vendors: readonly VendorInfo[]): readonly PickerRow[]
  */
 export const modelLabel = (choice: ModelChoice): string => choice[0]!.toUpperCase() + choice.slice(1)
 
-export function modelSettingsRows(entries: readonly ModelCatalogRow[], configuredModels: NonNullable<MagicConfig['models']>, current: ModelSelectionRef | ModelRef | null = null, target = '当前工作'): readonly PickerRow[] {
+export function modelSettingsRows(entries: readonly ModelCatalogRow[], configuredModels: NonNullable<MagicConfig['models']>): readonly PickerRow[] {
   return [
     ...(['cantrip', 'spell', 'arcane'] as const).map(choice => ({
       label: `模型档位 · ${modelLabel(choice)}`,
@@ -51,13 +51,6 @@ export function modelSettingsRows(entries: readonly ModelCatalogRow[], configure
       current: false,
       oneLine: true,
     })),
-    {
-      label: `${target} · 选择模型`,
-      meta: current !== null && 'choice' in current ? `当前 ${modelLabel(current.choice as ModelChoice)}；选择只影响此对象` : '尚未选择；在 /config · 模型与连接 配置',
-      value: 'choose',
-      current: false,
-      oneLine: true
-    },
     { label: '思考等级', meta: '独立设置当前模型的推理投入', value: 'reasoning', current: false, oneLine: true },
     ...modelActionRows(entries),
   ]

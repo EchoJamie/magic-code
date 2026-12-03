@@ -113,6 +113,14 @@ export function resolveActiveOverlay(view: ShellView): OverlayDescriptor | null 
       case 'input-pending':
       case 'input-detail':
         return { kind: 'pending-input', picker }
+      case 'worktree':
+        return {
+          kind: 'worktree',
+          title: picker.title,
+          worktrees: picker.worktree?.entries ?? [],
+          selectedIndex: picker.selected,
+          note: picker.worktree?.note,
+        }
       default: {
         const exhaustive: never = picker.source
         return exhaustive
@@ -160,10 +168,24 @@ export function selectOverlaySlice(view: ShellView): OverlaySlice {
   }
 }
 
+function activeOverlayEqual(a: OverlayDescriptor | null, b: OverlayDescriptor | null): boolean {
+  if (a === b) return true
+  if (a === null || b === null || a.kind !== b.kind) return false
+  if ('picker' in a && 'picker' in b) return a.picker === b.picker
+  if ('question' in a && 'question' in b) return a.question === b.question
+  if ('prompt' in a && 'prompt' in b) return a.prompt === b.prompt
+  if ('reader' in a && 'reader' in b) return a.reader === b.reader
+  if (a.kind === 'loading' && b.kind === 'loading') {
+    return a.loading.command === b.loading.command && a.loading.label === b.loading.label
+  }
+  if (a.kind === 'worktree' && b.kind === 'worktree') {
+    return a.worktrees === b.worktrees && a.selectedIndex === b.selectedIndex && a.note === b.note && a.title === b.title
+  }
+  return a.kind === 'archived' && b.kind === 'archived'
+}
+
 export function overlaySliceEqual(a: OverlaySlice, b: OverlaySlice): boolean {
-  return a.flash === b.flash && a.loading === b.loading && a.active?.kind === b.active?.kind &&
-    (a.active === b.active || (a.active?.kind === 'loading' && b.active?.kind === 'loading' &&
-      a.active.loading.command === b.active.loading.command && a.active.loading.label === b.active.loading.label))
+  return a.flash === b.flash && a.loading === b.loading && activeOverlayEqual(a.active, b.active)
 }
 
 /** Immutable overlay stack helpers for multi-step flows and Esc unwind. */

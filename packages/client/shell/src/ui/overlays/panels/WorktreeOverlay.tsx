@@ -26,7 +26,7 @@ export type WorktreeOverlayProps = {
 
 const HINTS: readonly KeyHintItem[] = [
   { key: '↑↓', label: 'select' },
-  { key: 'Enter', label: 'switch' },
+  { key: 'Enter', label: 'copy path' },
   { key: 'Esc', label: 'close' },
 ]
 

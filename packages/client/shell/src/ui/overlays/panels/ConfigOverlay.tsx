@@ -28,7 +28,7 @@ const HINTS: readonly KeyHintItem[] = [
 ]
 
 function actionCueFor(value: string): string | undefined {
-  if (value === 'motion' || value === 'turnDuration' || value === 'voice') return 'Space'
+  if (value === 'motion' || value === 'turnDuration' || value === 'voice' || value === 'theme') return 'Space'
   return undefined
 }
 

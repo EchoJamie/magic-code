@@ -197,7 +197,7 @@ export function createSlashRouter(host: SlashHost): (
 
     if (word === '/wt') {
       if (arg === '') {
-        return only(cleared, { type: 'worktree.list', requestId: `wt-${Date.now()}` })
+        return only({ ...cleared, loading: { command: '/wt', label: 'Loading worktrees…' } }, { type: 'worktree.list', requestId: `wt-${Date.now()}` })
       }
       if (arg === 'leave') {
         return only(cleared, { type: 'worktree.leave', ...(from.sessionId === null ? {} : { session: from.sessionId }) })

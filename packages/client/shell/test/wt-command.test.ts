@@ -1,20 +1,29 @@
 import { describe, expect, test } from 'bun:test'
+import { createShell } from '../src/shell.ts'
+import { resolveActiveOverlay } from '../src/store/overlaySlice.ts'
 import { event } from './events.ts'
+import { createSpyTransport } from './fakes.ts'
 import { createStage } from './screen.ts'
 
 describe('/wt 与 /wt leave 命令', () => {
-  test('/wt 发送 worktree.list 并渲染工作区与 worktree 清单；/wt leave 发送 worktree.leave', () => {
-    const stage = createStage()
-    stage.feed([event('session.state', {
+  test('/wt 发送 worktree.list 并打开 WorktreeOverlay（Enter 复制路径）；/wt leave 发送 worktree.leave', async () => {
+    const spy = createSpyTransport()
+    const copied: string[] = []
+    const shell = createShell(spy.transport, {
+      magicBase: '/test/.magic',
+      copyText: async (text) => { copied.push(text) },
+    })
+    spy.emit(event('session.state', {
       active: 's1',
       sessions: [{ id: 's1', title: '测试', at: 1, archived: false }],
-    })])
+    }))
 
-    stage.type('/wt')
-    stage.press({ kind: 'enter' })
-    expect(stage.commands().some(cmd => cmd.type === 'worktree.list')).toBe(true)
+    shell.key({ kind: 'paste', text: '/wt' })
+    shell.key({ kind: 'enter' })
+    expect(spy.commands.some(cmd => cmd.type === 'worktree.list')).toBe(true)
+    expect(resolveActiveOverlay(shell.getView())?.kind).toBe('loading')
 
-    stage.feed([event('worktree.catalog', {
+    spy.emit(event('worktree.catalog', {
       requestId: 'wt-1',
       primaryRoot: '/ws/magic',
       activeRoot: '/magic/worktrees/magic-123/feat-a',
@@ -33,23 +42,27 @@ describe('/wt 与 /wt leave 命令', () => {
           branch: 'fix/ext', managed: false, ownerWorkRoot: 's2', isMain: false, isCurrent: false,
         },
       ],
-    })])
+    }))
 
-    const row = stage.shell.getView().settled.at(-1)
-    expect(row?.kind).toBe('output')
-    if (row?.kind === 'output') {
-      const joined = row.lines.join('\n')
-      expect(joined).toContain('项目：magic')
-      expect(joined).toContain('[当前] · feat-a · feat/a')
-      expect(joined).toContain('[占用: s2] · ext-fix · fix/ext')
-      expect(joined).toContain('(外部)')
+    const active = resolveActiveOverlay(shell.getView())
+    expect(active?.kind).toBe('worktree')
+    if (active?.kind === 'worktree') {
+      expect(active.worktrees.map((one) => one.name)).toEqual(['magic-code/feat-a', 'magic-code/ext-fix'])
+      expect(active.selectedIndex).toBe(0)
     }
 
-    stage.type('/wt leave')
-    stage.press({ kind: 'enter' })
-    expect(stage.commands().some(cmd => cmd.type === 'worktree.leave' && cmd.session === 's1')).toBe(true)
+    shell.key({ kind: 'enter' })
+    await Promise.resolve()
+    expect(copied).toEqual(['/magic/worktrees/magic-123/feat-a'])
 
-    stage.feed([event('worktree.catalog', {
+    shell.key({ kind: 'escape' })
+    expect(shell.getView().dock.kind).toBe('input')
+
+    shell.key({ kind: 'paste', text: '/wt leave' })
+    shell.key({ kind: 'enter' })
+    expect(spy.commands.some(cmd => cmd.type === 'worktree.leave' && cmd.session === 's1')).toBe(true)
+
+    spy.emit(event('worktree.catalog', {
       primaryRoot: '/ws/magic',
       activeRoot: '/ws/magic',
       projectName: 'magic',
@@ -57,12 +70,13 @@ describe('/wt 与 /wt leave 命令', () => {
       repos: [],
       worktrees: [],
       note: '已退出 worktree，当前活跃目录已回到主工作区：/ws/magic',
-    })])
-    const receipt = stage.shell.getView().settled.at(-1)
+    }))
+    const receipt = shell.getView().settled.at(-1)
     expect(receipt?.kind).toBe('receipt')
     if (receipt?.kind === 'receipt') {
       expect(receipt.text).toContain('已退出 worktree')
     }
+    shell.dispose()
   })
 
   test('/wt 参数错误返回用法提示', () => {

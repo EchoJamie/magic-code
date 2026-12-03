@@ -43,6 +43,8 @@ import { mcpToolLabel, parseMcpToolName } from '@magic/contracts'
 // 草稿里那几处引用的形态（外壳侧）——纯编辑规则在 `./components/inline.ts`
 import type { DraftRef } from './components/inline.ts'
 import { MARKS } from './boards/conversation/marks.ts'
+import type { WorktreeEntry } from './store/overlaySlice.ts'
+import type { ThemeMode, ThemePreset } from './theme/tokens.ts'
 
 function toolNameOf(name: string): string {
   const external = parseMcpToolName(name)
@@ -302,8 +304,13 @@ export type Picker = {
     | 'task'
 
     | 'statusline'
+    | 'worktree'
 
   readonly memory?: import('./boards/records/memory-picker.ts').MemoryPage
+  readonly worktree?: {
+    readonly entries: readonly WorktreeEntry[]
+    readonly note?: string | undefined
+  }
   readonly title?: string
   /**
    * **页签**（`Tab` 那两屏：协作 ↔ 后台命令）——`active` 那一段铺**反白块**（底色表「你在哪一页」），
@@ -793,6 +800,8 @@ export type ShellView = {
   readonly taskEntry: RecordId | null
 
   readonly statusLine: StatusLineConfig | undefined
+  readonly themePreset: ThemePreset
+  readonly themeMode: ThemeMode
 
   readonly turnDuration: 'elapsed' | 'active'
   readonly reducedMotion: boolean
@@ -812,6 +821,8 @@ export type ShellView = {
 
 export type CreateViewInput = {
   readonly statusLine?: StatusLineConfig | undefined
+  readonly themePreset?: ThemePreset | undefined
+  readonly themeMode?: ThemeMode | undefined
   readonly turnDuration?: 'elapsed' | 'active' | undefined
   readonly reducedMotion?: boolean | undefined
   readonly voiceEnabled?: boolean | undefined
@@ -875,12 +886,27 @@ export function createView(input: CreateViewInput = {}): ShellView {
     taskEntry: null,
 
     statusLine: input.statusLine,
+    themePreset: input.themePreset ?? 'crisp-obsidian',
+    themeMode: input.themeMode ?? 'auto',
     turnDuration: input.turnDuration ?? 'elapsed',
     reducedMotion: input.reducedMotion === true,
     voiceEnabled: input.voiceEnabled === true,
     workspace: input.workspace ?? null,
     gitState: input.gitState ?? null,
   }
+}
+
+export function windowBudgetForModel(
+  entries: readonly ModelCatalogRow[],
+  target: ModelRef | undefined,
+): number | undefined {
+  if (target === undefined) return undefined
+  const entry = entries.find((one) => one.provider === target.provider)
+  if (entry === undefined) return undefined
+  const limits = entry.modelInfo?.[target.model]?.limits
+    ?? entry.modelOverrides?.[target.model]?.limits
+    ?? entry.cache?.snapshot?.models.find((one) => one.id === target.model)?.limits
+  return limits?.maxInputTokens ?? limits?.maxContextTokens
 }
 
 export function branchLabelOf(gitState: GitStateEventData | null): string | null {
@@ -1013,17 +1039,56 @@ export function reduce(
       return { ...updated, toast: { message: event.data.reason ?? 'Model switch failed', tone: 'danger' } }
     }
 
-    case 'model.catalog':
+    case 'model.catalog': {
+      const configuredModels = event.data.configuredModels ?? {}
+      const pendingChoice = view.sessionId === null ? view.modelChoice?.choice : undefined
+      const pendingReasoning = view.sessionId === null ? view.modelChoice?.reasoning : undefined
+      const pendingConfigured = pendingChoice === undefined ? undefined : configuredModels[pendingChoice]
+
+      let modelCurrent: ModelSelectionRef | null = event.data.current ?? null
+      let nextModelLabel = event.data.current === undefined ? view.status.model : modelLabel(event.data.current.choice)
+      let nextWindow = event.data.currentInputBudget ?? null
+
+      if (pendingChoice !== undefined && pendingConfigured !== undefined) {
+        const sameAsEventCurrent =
+          event.data.current?.provider === pendingConfigured.provider && event.data.current.model === pendingConfigured.model
+        const sameAsViewCurrent =
+          view.modelCurrent?.provider === pendingConfigured.provider && view.modelCurrent.model === pendingConfigured.model
+        const reasoning = pendingReasoning ?? (sameAsEventCurrent ? event.data.current?.reasoning : undefined)
+        modelCurrent = {
+          protocol: sameAsEventCurrent
+            ? event.data.current!.protocol
+            : sameAsViewCurrent
+              ? view.modelCurrent!.protocol
+              : 'chat-completions',
+          endpoint: sameAsEventCurrent
+            ? event.data.current!.endpoint
+            : sameAsViewCurrent
+              ? view.modelCurrent!.endpoint
+              : '',
+          choice: pendingChoice,
+          provider: pendingConfigured.provider,
+          model: pendingConfigured.model,
+          ...(reasoning === undefined ? {} : { reasoning }),
+        }
+        nextModelLabel = modelLabel(pendingChoice)
+        nextWindow = windowBudgetForModel(event.data.entries, pendingConfigured)
+          ?? (sameAsEventCurrent ? (event.data.currentInputBudget ?? null) : view.status.window)
+      } else if (pendingReasoning !== undefined && modelCurrent !== null) {
+        modelCurrent = { ...modelCurrent, reasoning: pendingReasoning }
+      }
+
       return {
         ...view,
         models: event.data.entries,
         // **此刻会走哪一条**——答复说没有（还没选过模型）就落回 `null`：不沿用上一条，
-        // 也不拿列表首项顶上（那不是「此刻在用的」，是个编出来的事实）
-        modelCurrent: event.data.current ?? null,
-
-        configuredModels: event.data.configuredModels ?? {},
-        status: { ...view.status, model: event.data.current === undefined ? view.status.model : modelLabel(event.data.current.choice), window: event.data.currentInputBudget ?? null },
+        // 也不拿列表首项顶上（那不是「此刻在用的」，是个编出来的事实）；空白会话中已暂选的
+        // 窗口档位在 `model.catalog` 重查时予以保留，不被盘上旧默认盖回。
+        modelCurrent,
+        configuredModels,
+        status: { ...view.status, model: nextModelLabel, window: nextWindow },
       }
+    }
 
     case 'provider.catalog':
       return {

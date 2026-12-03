@@ -355,10 +355,11 @@ test('协作消息是信封不是全文：收悉回执不上屏，长文标行�
 test('默认模型配置只影响后续派生，不换当前成员', () => {
   const app = collaborationStage()
   app.key('tab'); app.pick('default-model')
-  for (let i = 0; i < 4; i++) app.key('down')
-  app.key('enter'); app.key('enter')
+  // default-model 直接进三档直选（/model 同形态）；选定即对派生默认发 collaboration.configure
+  app.key('enter')
   const command = app.spy.commands.at(-1)
   expect(command?.type).toBe('collaboration.configure')
+  expect(command).toMatchObject({ model: { choice: 'cantrip' } })
   expect(command).not.toHaveProperty('member')
   expect(app.spy.commands.some(one => one.type === 'model.switch')).toBe(false)
 })

@@ -1,4 +1,5 @@
 import stringWidth from 'string-width'
+import { THEME_PRESETS } from '../theme/tokens.ts'
 /**
  * 显示小工具（缺陷轮 II 重画）——外壳自持显示组件的公共部件。
  *
@@ -9,27 +10,24 @@ import stringWidth from 'string-width'
  * 数错一行就少一行）。宽度自己算、行自己折，Ink 拿到的就是不折的确定行。
  */
 
-/** 色板（原型 · 组件规格）——颜色只表语义，不做装饰。 */
+const CRISP = THEME_PRESETS['crisp-obsidian'].dark
+
+/** 高清晰语义色板（对齐 Crisp Obsidian Token，消除旧 One Dark 灰暗偏色）。 */
 export const PALETTE = {
-  fg: '#d8dce4',
-  dim: '#8b93a1',
-  faint: '#5a626f',
-  user: '#56b6c2',
-  tool: '#61afef',
-  ok: '#98c379',
-  warn: '#e5c07b',
-  danger: '#e06c75',
-  /** 分隔点 / 更弱的痕（`·` 回执）。 */
-  ghost: '#49505e',
-  /**
-   * **底色**（面板式那一屏用）——底色在这里也是语义：焦点在哪一行、你在哪一页。
-   *
-   * `select` 是选中那一行的整行底色（比 `USER_BG` 亮一档，落在同一族深青灰里）；
-   * `tabOn` / `tabText` 是当前页签那一段的反白块（深底上的浅块 ＋ 压到最暗的字）。
-   */
-  select: '#1b2530',
-  tabOn: '#d8dce4',
-  tabText: '#12161c',
+  fg: CRISP.text.primary!.toLowerCase(),
+  dim: CRISP.text.secondary!.toLowerCase(),
+  faint: CRISP.text.muted!.toLowerCase(),
+  user: CRISP.accent.brand!.toLowerCase(),
+  tool: CRISP.accent.ref!.toLowerCase(),
+  ok: CRISP.semantic.ok!.toLowerCase(),
+  warn: CRISP.semantic.warn!.toLowerCase(),
+  danger: CRISP.semantic.danger!.toLowerCase(),
+  /** 分隔点 / 更弱的痕。 */
+  ghost: CRISP.text.subtle!.toLowerCase(),
+  /** 底色（选中行与反白页签）。 */
+  select: CRISP.surface.selected!.toLowerCase(),
+  tabOn: CRISP.surface.tabActive!.toLowerCase(),
+  tabText: CRISP.text.onAccent!.toLowerCase(),
 } as const
 
 /**
