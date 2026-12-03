@@ -263,9 +263,7 @@ export function installCommands(ctx: ManagerContext): void {
     // **读面先走**（T1.7）：纯读分发/目录/历史在 commands-read.ts——归不了读面才进写面。
     if (await read.handleReadCommand(conn, command)) return
     if ((command.type === 'git.refresh' || command.type === 'worktree.list') && conn.target !== undefined) {
-      // **预热件可能还在装配**（三期）——ready 闸会丢帧，等它就位再送（同透明接管/首条配对）。
-      // 这两条是**连接级查询**：预热件就是这条连接的工作容器，按连接的 workspace 回答。
-      if (!conn.target.run.ready) await ctx.control.waitUntilReady(conn.target).catch(() => undefined)
+      // **连接级查询归执行者**——预热件未 ready 时帧会进 pendingCommands 排队，ready 补发。
       send(conn.target, { t: 'cmd', cmd: command })
       return
     }

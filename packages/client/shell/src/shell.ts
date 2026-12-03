@@ -824,7 +824,15 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     // 「看着闲着、按了却没反应」（原型 · 交互逻辑最不想要的那种）。
     const next = !connected
       ? { ...input, status: { ...input.status, hint: reopening ? '正在重新打开 Magic Code' : disconnectedHint } }
-      : ready ? input : { ...input, status: { ...input.status, hint: HINT_BOOTING } }
+      : ready
+        ? // **预热呈现**（三期 docker 化）：连上了但首批 git.state 还没回来＝预热件在装配。
+          // 只换文案不闸输入（提交走账本排队）；逃逸口（别处需要你）优先，不盖。
+          input.gitState === null && input.sessionId !== null && !options.settingsOnly
+            && input.status.state !== 'working' && input.status.state !== 'retrying'
+            && escapeHintOf(input) === undefined
+            ? { ...input, status: { ...input.status, hint: '正在预热执行环境……' } }
+            : input
+        : { ...input, status: { ...input.status, hint: HINT_BOOTING } }
 
     if (next.dock.kind === 'input' && editingPending===null) layers = []
     if (next.dock.kind === 'picker' && next.dock.picker.reader !== undefined) {

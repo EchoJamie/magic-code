@@ -193,8 +193,6 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     question: options.question,
     markRead: options.markRead,
     ...(sessionTitleTab === undefined ? {} : { sessionTitleTab }),
-    // **「放开输入」以 `boot` 完成为界**（技术方案 · 装配视图第 5 步 · U25 收敛）——
-    // 没有 `boot` 可等的调用方（测试 / 演示）照旧一挂载就能提交。
     inputReady: options.boot === undefined,
   })
 
@@ -347,7 +345,18 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     // 故必须在订阅之后；而**输入要到它跑完才受理**——反了就是「恢复还没完、用户先把
     // 下一轮派出去了」，两条流当场抢同一条记录。`releaseInput` 就是那道闸。
     await options.boot?.()
-    shell.releaseInput()
+    // **预热呈现**（三期 · 连接生命周期）：`git.state` 首帧前状态栏铺「正在预热执行
+    // 环境」——loading 语义，**不闸输入**（提交走账本受理排队，本来就是安全的）。
+    // 无超时：失败由 manager 的错误行如实呈现（错误反馈原则——不设降级出口）。
+    let prewarmNoted = false
+    const unsubscribePrewarm = shell.subscribe(() => {
+      if (prewarmNoted) return
+      if (shell.getView().gitState !== null) {
+        prewarmNoted = true
+        unsubscribePrewarm()
+      }
+    })
+    if (options.settingsOnly === true) prewarmNoted = true
     // 同进程 boot 期间输入闸门拦住了历史查询，启动完成后补读。
     // 常驻连接由首次 session.state 读取；重复重建会抹掉已呈现的接回流式快照。
     if (options.boot !== undefined) shell.readHistory()

@@ -49,9 +49,23 @@ export type Executor = {
  * `worktree.reply` 同理：执行者 `assembly.boot()` 在 `ready` 之前会发 `reconcile` 仲裁请求，需放行回执以免启动死锁。
  * 发送失败（通道拒收）按帧类分计（T1.5）：wake 用 `wake.write-fail`，其余 `send.write-fail`。
  */
+const pendingCommands = new Map<number, { executor: import('@magic/host').Executor; frames: ManagerToExecutor[] }>()
+
 export function sendToExecutor(executor: Executor, message: ManagerToExecutor): void {
   if (executor.run.ended !== undefined) return
-  if (!executor.run.ready && message.t !== 'snapshot' && message.t !== 'worktree.reply') return
+  if (!executor.run.ready && message.t !== 'snapshot' && message.t !== 'worktree.reply') {
+    // **普通命令帧按代排队**（R2 正解）：无账本的命令（history.read / git.refresh 等）
+    // ready 前送达不再静默丢弃——ready 时刻原序补发；执行者退出随代清空。
+    if (message.t === 'cmd') {
+      let bucket = pendingCommands.get(executor.gen)
+      if (bucket === undefined || bucket.executor !== executor) {
+        bucket = { executor, frames: [] }
+        pendingCommands.set(executor.gen, bucket)
+      }
+      bucket.frames.push(message)
+    }
+    return
+  }
   if (!executor.link.send(message)) {
     executor.diagnostic('warn', message.t === 'collaboration.wake' ? 'wake.write-fail' : 'send.write-fail',
       { gen: executor.gen, session: executor.run.session, kind: message.t })
@@ -68,6 +82,10 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
   const pendingConfigures = new Map<number, { requestId: string; model: AgentModelConfig }[]>()
   const tidies = new Map<string, { executor: Executor; resolve: (state: import('@magic/contracts').EventDataOf['memory.tidy.state']) => void; reject: (error: Error) => void }>()
   const pendingTidies = new Map<number, { request: { requestId: string; focus?: string }; signal: AbortSignal }[]>()
+  /** ready 闸门前送达的普通命令帧——按代排队，ready 时刻补发。
+   *  这些帧不落账（`history.read` 等控制读数）：受理前移的账本只覆盖输入待办；
+   *  对无账本的命令帧，这里排队是它们唯一的送达保障（R2 的正解——不丢、不静默）。 */
+  const pendingCommands = new Map<number, { executor: Executor; frames: ManagerToExecutor[] }>()
   const configurationWaiters = new Map<string, { executor: Executor; resolve: () => void; reject: (error: Error) => void }>()
   const readyWaiters = new Map<number, { resolve: () => void; reject: (reason: Error) => void; timer: ReturnType<typeof setTimeout> }>()
   const executorSettings = new WeakMap<Executor, readonly McpCatalogRow[]>()
@@ -92,6 +110,7 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
       }
     }
     pendingConfigures.delete(executor.gen)
+    pendingCommands.delete(executor.gen)
   }
   function settingsToExecutor(executor: Executor, server?: string, inspect = false, diagnostics?: Diagnostics): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -242,6 +261,12 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
           if (item.signal.aborted) continue
           sendToExecutor(executor, { t: 'memory.tidy', request: item.request })
         }
+      }
+      // **普通命令帧补发**（R2 正解）：ready 位已落，排队中的无账本命令原序放行。
+      const queuedCommands = pendingCommands.get(executor.gen)
+      if (queuedCommands !== undefined && queuedCommands.executor === executor) {
+        pendingCommands.delete(executor.gen)
+        for (const frame of queuedCommands.frames) sendToExecutor(executor, frame)
       }
     },
     synced(executor: Executor, message: Extract<ExecutorToManager, { t: 'settings.synced' }>): void {
