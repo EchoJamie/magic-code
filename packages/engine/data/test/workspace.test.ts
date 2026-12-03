@@ -144,7 +144,7 @@ describe('当前结构', () => {
             .query<{ name: string }, []>('PRAGMA table_info(sessions)')
             .all()
             .map((row) => row.name),
-        ).toEqual(['id', 'at', 'title', 'workspace', 'archived', 'active_worktree'])
+        ).toEqual(['id', 'at', 'title', 'workspace', 'archived', 'active_worktree', 'model', 'model_provider'])
       } finally {
         db.close()
       }

@@ -103,6 +103,8 @@ type SessionRow = {
   readonly title: string | null
   readonly workspace: string | null
   readonly archived: number
+  readonly model: string | null
+  readonly model_provider: string | null
 }
 
 /**
@@ -111,7 +113,7 @@ type SessionRow = {
  */
 function sessionSelect(where = ''): string {
   return `SELECT s.id, COALESCE((SELECT MAX(e.at) FROM ${ENTRIES_TABLE} e WHERE e.session=s.id), s.at) AS at,
-    s.title, s.workspace, COALESCE(root.archived, s.archived) AS archived
+    s.title, s.workspace, COALESCE(root.archived, s.archived) AS archived, s.model, s.model_provider
     FROM ${SESSIONS_TABLE} s
     LEFT JOIN ledger_members agent ON agent.session=s.id
     LEFT JOIN ledgers collaboration ON collaboration.id=agent.ledger
@@ -131,6 +133,8 @@ function summaryOf(row: SessionRow): SessionSummary {
     archived: row.archived === 1,
     ...(row.title === null ? {} : { title: row.title }),
     ...(row.workspace === null ? {} : { workspace: parseWorkspace(row.workspace) }),
+    ...(row.model === null ? {} : { model: row.model }),
+    ...(row.model_provider === null ? {} : { modelProvider: row.model_provider }),
   }
 }
 
@@ -307,6 +311,8 @@ export type RecordsStore = {
    * 用它建行（用户明确命名了一条会话，那一下就是它头一次落地）。
    */
   setSessionTitle(session: SessionId, title: string, at: Timestamp): void
+  /** 会话最近真实用过的模型（`model.call.start` 落账）——resume 后 `model.list` 自答与 /resume 列表的取材口。 */
+  setSessionModel(session: SessionId, model: string, provider: string | undefined): void
   /** /goal 外部观测监工的持久面——目标状态与判决轨迹（会话级；见 goal.ts）。 */
   goal: GoalRecords
   /** 工作图持久面——节点事实、就绪计算与交付核验记录（见 work-graph.ts）。 */
@@ -836,6 +842,16 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     upsertTitle.run(session, at, title)
   }
 
+  // 会话模型落账：有行即就地更新，没行即建行（同改名那支的 upsert 姿势）。
+  const upsertModel = db.query<never, [string, number, string, string | null]>(
+    `INSERT INTO ${SESSIONS_TABLE} (id, at, model, model_provider) VALUES (?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET model=excluded.model, model_provider=excluded.model_provider`,
+  )
+  function setSessionModel(session: SessionId, model: string, provider: string | undefined): void {
+    assertSessionId(session)
+    upsertModel.run(session, Date.now(), model, provider ?? null)
+  }
+
   /**
    * 恢复扫描——两侧各读一遍（分页读，见 `READ_CHUNK`），判定交给 `scanForRecovery`。
    * 先事件后条目：判据在事件侧（链引用），条目侧只补配对。
@@ -901,6 +917,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     isSessionArchived,
     setSessionArchived: (session, archived) => setSessionArchived.immediate(session, archived),
     setSessionTitle,
+    setSessionModel,
     appendEvent: (event) => appendEvent(event.session, event),
     recoveryScan: runRecoveryScan,
 

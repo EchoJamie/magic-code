@@ -15,13 +15,19 @@ test('归档/恢复持久化且不改内容时间、正文、标题和工作区'
     records.appendEntry({ kind: 'assistant', content: { text: '最后回复' }, at: 30 })
     store.serviceFor('b').appendEntry({ kind: 'user', content: { text: '另一件' }, at: 20 })
     store.setSessionTitle('a', '修改后的标题', 40)
+    // 会话模型落账（T2）：「真跑过的那一次」进 sessions 行——resume 后 model.list 自答与
+    // /resume 列表据此报**会话真实模型**；没跑过轮次的会话缺席该键（不冒充）。
+    store.setSessionModel('a', 'glm-5.3-flash', 'zhipu')
+    expect((await store.listSessions()).find(row => row.id === 'a')?.model).toBe('glm-5.3-flash')
+    expect((await store.listSessions()).find(row => row.id === 'a')?.modelProvider).toBe('zhipu')
+    expect((await store.listSessions()).find(row => row.id === 'b')?.model).toBeUndefined()
     const before = await Array.fromAsync(store.readEntries('a'))
     expect((await store.listSessions()).map(row => row.id)).toEqual(['a', 'b'])
     store.setSessionArchived('a', true)
     store.setSessionArchived('a', true)
     expect((await store.listSessions({ archived: false })).map(row => row.id)).toEqual(['b'])
     expect(await store.listSessions({ archived: true, ids: ['a'], workspace: ['/alpha', '/beta'] })).toEqual([
-      { id: 'a', at: 30, title: '修改后的标题', workspace: ['/alpha', '/beta'], archived: true },
+      { id: 'a', at: 30, title: '修改后的标题', workspace: ['/alpha', '/beta'], archived: true, model: 'glm-5.3-flash', modelProvider: 'zhipu' },
     ])
     expect(await store.listSessions({ ids: [] })).toEqual([])
     expect(await store.listSessions({ workspace: ['/beta', '/alpha'] })).toEqual([])

@@ -26,15 +26,15 @@ function seedV5Database(dir: string): void {
   }
 }
 
-describe('Schema v5 → v6 迁移与 WorktreeStore', () => {
-  test('v5 库经 prepareRecordsDir + createRecordsStore 原地无损升级到 v6', async () => {
+describe('Schema v5 → 当前 迁移与 WorktreeStore', () => {
+  test('v5 库经 prepareRecordsDir + createRecordsStore 原地无损升级到当前版本', async () => {
     const dir = tempDataDir()
     try {
       seedV5Database(dir)
       prepareRecordsDir(dir)
       const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
-        expect(SCHEMA_VERSION).toBe('6')
+        expect(SCHEMA_VERSION).toBe('7')
         expect(await store.listSessions()).toEqual([
           { id: 's-old', at: T0, title: '历史会话', workspace: ROOTS, archived: false },
         ])

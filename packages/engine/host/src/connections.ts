@@ -96,7 +96,10 @@ export function createClientConnections(changed: () => void, log?: (line: string
       conn.readonlyObserver = undefined
     }
     conn.target = executor
-    conn.selectedSession = executor.run.session
+    // 预热件（run.session=null）**不清**连接刚选的会话目标——retarget 选定会话后起预热件，
+    // selectedSession 若被清空，紧随的 input.submit 会被 engine 当空白受理、建出 wandered
+    // 新会话。绑到有会话的执行者仍跟执行者走。
+    conn.selectedSession = executor.run.session ?? conn.selectedSession
     changed()
     conn.link.send({ t: 'target', gen: executor.gen, session: executor.run.session })
 

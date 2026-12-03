@@ -470,6 +470,9 @@ export type SessionSummary = {
   readonly id: SessionId
   readonly title?: string
   readonly at: Timestamp
+  /** 会话最近真实用过的模型（`model.call.start` 落账）——缺席＝这条会话还没跑过轮次。 */
+  readonly model?: string
+  readonly modelProvider?: string
   /**
    * **这条会话属于哪个工作区**（U26）——**建立时锚定的那组根**（绝对路径 · 声明序，
    * `[0]` ＝默认根；多根见词典 Workspace：「≥ 1 条路径的联合作用域」）。

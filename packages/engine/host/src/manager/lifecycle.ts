@@ -362,6 +362,11 @@ export function installLifecycle(ctx: ManagerContext): void {
     // 已核销的执行者的**迟到事件只留诊断**：行上的在途格（busy/turnActive）属于活者，
     // 不因迟到帧翻回「在跑」——投递异步化后，close 前入队的帧会在核销后一拍才到。
     if (executor.run.ended !== undefined) return
+    if (event.kind === 'model.call.start') {
+      // 会话模型落账（数据正位）：「真跑过的那一次」是**会话状态**的一部分——resume 后
+      // 管理者的 model.list 自答据此报**会话真实模型**（状态栏开屏即正确），而非配置级档位。
+      store.setSessionModel(event.session, event.data.model, event.data.provider)
+    }
     if (event.kind === 'background.state') {
       executor.run.backgroundView = event.data
       refresh(executor.run, now())
