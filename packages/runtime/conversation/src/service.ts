@@ -511,7 +511,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         if (pending.length === 0) break
         const first=pending[0]?.input
         // **圈尾闸 · 轮队列层**（边界方案 §七 C）：待答责任未收束 ⇒ 这条工作周期暂停
-        //（与 executor 的进程层 `workOpen` 同一判据的两个实例——轮内一拍 / 进程一拍）。
+        //（进程层的对应闸已归管理者组级保活判——「运行中」= busy/turnActive/后台/账上待办）。
         if (waitingForDelegations(first)) break
         const queued = pending.shift()!
         let input = queued.input
