@@ -407,6 +407,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   let reopening = false
   // 启动中：右位说清楚「为什么回车没反应」（不然就是「按了没反应」——最难查的那种）
   if (booting) view = { ...view, status: { ...view.status, hint: HINT_BOOTING } }
+  /** **启动步骤**（三期 · 连接生命周期）：七项准备工作逐项点亮——每项有确定的完成信号
+   *  （对应首帧到达），后步完成自动补齐前步（归档只读无预热等不适用的项按 max 跳过）。 */
+  const STARTUP_STEPS: readonly string[] = ['连接引擎', '预热执行者', '装载会话', '读取历史', '模型读数', '技能目录', 'git 状态']
+  let startupProgress = 1
+  const advanceStartup = (step: number): void => { if (step > startupProgress) startupProgress = step }
   if (options.settingsOnly) view = { ...view, status: { ...view.status, hint: disconnectedHint } }
 
   /**
@@ -825,12 +830,13 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     const next = !connected
       ? { ...input, status: { ...input.status, hint: reopening ? '正在重新打开 Magic Code' : disconnectedHint } }
       : ready
-        ? // **预热呈现**（三期 docker 化）：连上了但首批 git.state 还没回来＝预热件在装配。
-          // 只换文案不闸输入（提交走账本排队）；逃逸口（别处需要你）优先，不盖。
-          input.gitState === null && input.sessionId !== null && !options.settingsOnly
+        ? // **预热呈现**（三期 docker 化）：七项准备工作按确定信号逐项点亮（进度 n/7）。
+          // 只换文案不闸输入（提交走账本受理排队）；工作/重试/逃逸口各有如实提示不覆盖。
+          startupProgress >= 2 && startupProgress < STARTUP_STEPS.length
+            && input.gitState === null && input.sessionId !== null && !options.settingsOnly
             && input.status.state !== 'working' && input.status.state !== 'retrying'
             && escapeHintOf(input) === undefined
-            ? { ...input, status: { ...input.status, hint: '正在预热执行环境……' } }
+            ? { ...input, status: { ...input.status, hint: `启动 ${startupProgress}/${STARTUP_STEPS.length} · ${STARTUP_STEPS[startupProgress - 1] ?? ''}` } }
             : input
         : { ...input, status: { ...input.status, hint: HINT_BOOTING } }
 
@@ -1066,6 +1072,13 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
   const onEvent = (event: KernelEvent): void => {
     if (disposed || (!connected && !reopening && !['model.catalog', 'provider.catalog', 'prefs.state', 'web.state', ...(options.settingsOnly ? ['mcp.catalog'] : [])].includes(event.kind))) return
+
+    // **启动步骤推进**（三期）：各准备工作的完成信号——首帧到达即点亮对应步（max 语义）。
+    if (event.kind === 'session.state') advanceStartup(3)
+    else if (event.kind === 'session.history') advanceStartup(4)
+    else if (event.kind === 'model.catalog') advanceStartup(5)
+    else if (event.kind === 'skills.catalog') advanceStartup(6)
+    else if (event.kind === 'git.state') advanceStartup(7)
 
     if (event.kind === 'paths.catalog' && view.dock.kind === 'picker' && isOverlayRoute(view.dock, 'paths') && event.data.query !== view.dock.picker.filter) return
     if (memory.receive(event)) return
@@ -1664,6 +1677,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
    */
   options.resumed?.subscribe((_gen, snapshot) => {
     if (disposed) return
+    advanceStartup(2) // **预热执行者就位**（快照握手完成＝容器 ready）——启动步骤 2 点亮
     connection.hold(snapshot)
   })
   options.detached?.(() => {
