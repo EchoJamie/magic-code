@@ -73,7 +73,9 @@ function buildCells(
   for (const kind of cells) {
     if (kind === 'session') {
       const value = status.session ?? 'New session'
-      if (value !== '') out.push({ kind, text: clip(value, 20), color: theme.text.secondary })
+      // **不在这里截**——会话名多长由预算说了算（`degradeLeftCells`）：窗口宽就全显示，
+      // 挤了才按超长格裁短（曾经硬截 20 列，宽窗口右边全空也照样「…」，U 反馈）。
+      if (value !== '') out.push({ kind, text: value, color: theme.text.secondary })
     } else if (kind === 'model') {
       if (status.model !== null && status.model !== '') {
         out.push({ kind, text: status.model, color: theme.accent.brand })
@@ -136,16 +138,33 @@ const CELL_DROP_PRIORITY: readonly StatusLineCell[] = [
   'model',
 ]
 
+/** 单格的「超长」软上限——超过它，预算挤时先裁短这一格而不是丢掉（会话名这类）。 */
+const LONG_CELL_SOFT = 24
+/** 裁短的保底列数（再窄也得看得出一两个字）。 */
+const MIN_CELL = 4
+
 function degradeLeftCells(
   cells: readonly StyledCell[],
   availableWidth: number,
   separatorWidth: number,
 ): readonly StyledCell[] {
   if (cells.length === 0) return []
-  const kept = [...cells]
+  let kept = [...cells]
   const totalWidth = (items: readonly StyledCell[]) =>
     items.reduce((sum, item) => sum + separatorWidth + stringWidth(item.text), 0)
 
+  // **先裁超长格**——总宽放不下时，把明显超长的那一格（会话名 60 列之类）裁到与其它格
+  // **共存**（只裁超出量）；裁完还挤才轮到丢格。曾几何时长会话名在挤的时候被整格丢掉、
+  // 短格反而留着——倒挂。
+  while (totalWidth(kept) > availableWidth) {
+    const longest = kept.reduce((a, b) => (stringWidth(a.text) >= stringWidth(b.text) ? a : b))
+    const overflow = totalWidth(kept) - availableWidth
+    const target = Math.max(MIN_CELL, stringWidth(longest.text) - overflow)
+    if (stringWidth(longest.text) <= LONG_CELL_SOFT || stringWidth(longest.text) <= target) break
+    kept[kept.indexOf(longest)] = { ...longest, text: clip(longest.text, target) }
+  }
+
+  // **再丢格**——没有超长格可裁还挤（是「格多」不是「格长」），按既有优先序丢。
   while (kept.length > 1 && totalWidth(kept) > availableWidth) {
     let dropIndex = -1
     for (const candidate of CELL_DROP_PRIORITY) {
