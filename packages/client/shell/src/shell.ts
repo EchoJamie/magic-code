@@ -409,7 +409,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   if (booting) view = { ...view, status: { ...view.status, hint: HINT_BOOTING } }
   /** **启动步骤**（三期 · 连接生命周期）：七项准备工作逐项点亮——每项有确定的完成信号
    *  （对应首帧到达），后步完成自动补齐前步（归档只读无预热等不适用的项按 max 跳过）。 */
-  const STARTUP_STEPS: readonly string[] = ['连接引擎', '预热执行者', '装载会话', '读取历史', '模型读数', '技能目录', 'git 状态']
+  const STARTUP_STEPS: readonly string[] = ['连接引擎', '预热执行者', '装载会话', '读取历史', '加载模型目录', '加载技能目录', '读取 git 状态']
   let startupProgress = 1
   const advanceStartup = (step: number): void => { if (step > startupProgress) startupProgress = step }
   if (options.settingsOnly) view = { ...view, status: { ...view.status, hint: disconnectedHint } }
