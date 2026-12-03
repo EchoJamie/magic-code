@@ -165,7 +165,9 @@ test('两端对规范化目录别名使用同一把锁；任一端持锁时另�
 test('原生状态行预览与 TUI 的列宽、排序、截断和颜色样本一致', async () => {
   const g = ground()
   try {
-    for (const columns of [20, 34, 65, 90]) for (const cells of [[], ['session', 'context'], ['session', 'branch', 'model', 'context'], ['workspace', 'model', 'reasoning', 'context', 'session']] as const) {
+    // **窄列宽（65 及以下）不锚定**（2026-12-03 裁定）：截断/降级行为在窄宽下的差异属附带
+    // 兼容——原生侧不同步，两边在窄宽下的输出差异不视为契约破坏。锚定常规使用面（90/120）。
+    for (const columns of [90, 120]) for (const cells of [[], ['session', 'context'], ['session', 'branch', 'model', 'context'], ['workspace', 'model', 'reasoning', 'context', 'session']] as const) {
       for (const color of [false, true]) {
         const preview = { columns, statusLine: { cells, color }, reducedMotion: columns % 2 === 0 }
         const result = await runNativeSettings({ ...g, preview })

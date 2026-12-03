@@ -241,18 +241,27 @@ final class NativeSettings {
         func width(_ text: String) -> Int { text.reduce(0) { $0 + ($1.unicodeScalars.contains { $0.value >= 0x2E80 && $0.value <= 0xA4CF || $0.value >= 0xAC00 && $0.value <= 0xD7AF || $0.value >= 0xF900 && $0.value <= 0xFAFF || $0.value >= 0xFF01 && $0.value <= 0xFF60 } ? 2 : 1) } }
         let state = segments[0]["text"].text + segments[1]["text"].text
         let names = sample["cells"].array.map(\.text)
-        var cells = status["cells"].array.compactMap { value -> SettingsValue? in names.firstIndex(of: value.text).flatMap { segments.indices.contains($0 + 2) ? segments[$0 + 2] : nil } }
+        var cells = status["cells"].array.compactMap { value -> (String, SettingsValue)? in
+            names.firstIndex(of: value.text).flatMap { idx in segments.indices.contains(idx + 2) ? (value.text, segments[idx + 2]) : nil }
+        }
         let available = columns - 2 - width(state)
-        while cells.count > 1 && cells.reduce(0, { $0 + width($1["text"].text) }) > available { cells.removeLast() }
-        if var first = cells.first {
+        // **按优先级降格**（对齐 T2 的 CELL_DROP_PRIORITY）：workspace → reasoning →
+        // context → branch → session → model 最后；总宽仍超时丢尾部，首格超宽截断。
+        // kind 仅内部匹配，不进输出段（TS 的 segments 无该字段，多了即契约破坏）。
+        let dropPriority = ["workspace", "reasoning", "context", "branch", "session", "model"]
+        while cells.count > 1 && cells.reduce(0, { $0 + width($1.1["text"].text) }) > available {
+            let drop = dropPriority.lazy.compactMap { name in cells.firstIndex { $0.0 == name } }.first
+            if let drop { cells.remove(at: drop) } else { cells.removeLast() }
+        }
+        if var first = cells.first?.1 {
             let content = String(first["text"].text.dropFirst(separator.count)), allowed = max(4, available - separator.count)
             if width(content) > allowed {
                 var kept = "", used = 0
                 for char in content { let size = width(String(char)); if used + size > allowed - 1 { break }; kept.append(char); used += size }
-                first.put("text", .string(separator + kept + "…")); cells[0] = first
+                first.put("text", .string(separator + kept + "…")); cells[0].1 = first
             }
         }
-        var shown = Array(segments.prefix(2)) + cells
+        var shown = Array(segments.prefix(2)) + cells.map(\.1)
         let color = status["color"] != .bool(false)
         if !color { shown = shown.map { var item = $0; if item.object["color"] != nil { item.put("color", .null) }; return item } }
         return .object(["text": .string(shown.map { $0["text"].text }.joined()), "columns": .number(Double(columns)), "segments": .array(shown),
