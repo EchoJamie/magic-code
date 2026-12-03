@@ -493,7 +493,7 @@ export const HINT_LOST = '/connect reconnect   Ctrl+R refresh   Ctrl+C quit'
 export const HINT_WORKING = 'Esc stop   Ctrl+C interrupt'
 /** 退避中右位提示（后段动态：`1.6s 后重发 · 不用管`）。 */
 const HINT_RETRYING_TAIL = 'retry pending'
-export const HINT_BOOTING = 'Booting — waiting for session restore'
+export const HINT_BOOTING = '启动中 · 正在预热执行环境……'
 /** 临时层提示留在菜单；纯列表支持 ← 返回，字段保留光标编辑。 */
 export const HINT_PICKER = '↑↓ select   Enter confirm   Esc back'
 /**
