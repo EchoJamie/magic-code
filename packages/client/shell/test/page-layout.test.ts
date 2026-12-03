@@ -181,9 +181,9 @@ describe('之二 · 两条分隔线划开哪两块（挪正下沿那条）', () 
     for (const row of rows) {
       // 整宽：一个不少（100 列）
       expect([...(frame.screen.lines[row] as string)].length).toBe(WIDE.columns)
-      // 同色：两行每一格都是 hairline `#293241`
+      // 同色：两行每一格都是 edge `#7d92b8`（比 hairline 亮一档的边界线——composer 两道边专用）
       const colors = new Set(frame.cellsOf(row).map((cell) => cell.fg))
-      expect(colors).toEqual(new Set(['#293241']))
+      expect(colors).toEqual(new Set(['#7d92b8']))
     }
   })
 
