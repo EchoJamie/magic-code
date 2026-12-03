@@ -345,17 +345,13 @@ export type StatusLineConfig = {
 /**
  * **界面动效的口子**（`MagicConfig.motion` · U112）。
  *
- * 设计那条：「给一个「**减少动效**」设定（开了就**停转动与亮度变化**）」。
- *
  * ⚠️ **只管动效，不管读完**：秒数照旧走（那是一个**读数**，停掉就是把屏上那句话弄成假的）；
  * 停的是**呼吸**（进行中那一格一暗一亮的那个）。见 `@magic/shell` 的 `motion.ts`。
  */
 export type MotionConfig = {
-  /** 减少动效——缺省 `false`（照常动）。**已退役**：由 `style: 'off'` 接替（读取时兼容）。 */
-  readonly reduced?: boolean
   /**
-   * **动效图标风格**（2026-12-04 裁：替代「减少动效」的开关）——缺省 `starburst`。
-   * `off` ＝ 无图标（比「静态点」更彻底：进行中那一格只留文字与秒数）。
+   * **动效图标风格**（2026-12-04）——缺省 `starburst`（动效默认提供）。
+   * `off` ＝ 无图标（进行中那一格只留文字与秒数）。
    */
   readonly style?: SpinnerStyle
 }

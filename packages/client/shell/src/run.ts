@@ -53,7 +53,7 @@ export type RunTuiOptions = {
   readonly inputMode?: import('@magic/contracts').InputMode | undefined
   readonly themePreset?: import('@magic/contracts').ThemePresetChoice | undefined
   readonly themeMode?: import('@magic/contracts').ThemeModeChoice | undefined
-  /** **动效图标风格**（2026-12-04）——缺省 `starburst`；旧 `reducedMotion` 由装配迁译成 `off`。 */
+  /** **动效图标风格**（2026-12-04）——缺省 `starburst`；`off` ＝ 无图标。 */
   readonly spinnerStyle?: import('@magic/contracts').SpinnerStyle | undefined
   readonly contextWindow?: number | null | undefined
   /**

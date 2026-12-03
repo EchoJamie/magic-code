@@ -123,7 +123,7 @@ describe('记号 · 身份与状态两维', () => {
   })
 })
 
-describe('I5 单一动效源 · ActivityBar 舒缓星芒 & reducedMotion', () => {
+describe('I5 单一动效源 · ActivityBar 舒缓星芒 & 动效风格档', () => {
   test('运行中的工具行本身完全静态（I5：不加第二个计时器/呼吸动画）', async () => {
     const stage = live()
     stage.feed(toolCall('exec', { cmd: 'sleep 9' }))
@@ -152,7 +152,7 @@ describe('I5 单一动效源 · ActivityBar 舒缓星芒 & reducedMotion', () =>
     expect(held.statusLine).not.toContain(`${SYMBOLS.dot} Waiting`)
   })
 
-  test('ActivityBar 星芒 220ms 舒缓循环；`reducedMotion` 停星芒为 `●`，仍保整秒可读耗时', async () => {
+  test('ActivityBar 星芒 220ms 舒缓循环；`breathe` 定住为 `●`，仍保整秒可读耗时', async () => {
     const frames = [0, 220, 440, 660].map((t) => spinnerFrameAt(t, 'starburst', false))
     expect(frames).toEqual(['·', '✢', '✳', '✶'])
     expect(spinnerFrameAt(220, 'starburst', true)).toBe('●')

@@ -153,7 +153,7 @@ describe('resident-cli 客户端握手与纯观察', () => {
       const passive = await connectApp({ home: g.home, env })
       const options = (await terminalOptions({ client: passive.client, loaded: passive.loaded, magic: passive.magic, cwd: g.root }))
       expect(options.receipts?.join(' ')).toContain('1')
-      const configured = (await terminalOptions({ client: passive.client, loaded: { ...passive.loaded, config: { ...passive.loaded.config, motion: { reduced: true }, statusLine: { cells: [], color: false } } }, magic: passive.magic, cwd: g.root }))
+      const configured = (await terminalOptions({ client: passive.client, loaded: { ...passive.loaded, config: { ...passive.loaded.config, motion: { style: 'off' }, statusLine: { cells: [], color: false } } }, magic: passive.magic, cwd: g.root }))
       expect(configured.spinnerStyle).toBe('off')
       expect(configured.statusLine).toEqual({ cells: [], color: false })
       expect(server.messages[0]).not.toHaveProperty('environment')

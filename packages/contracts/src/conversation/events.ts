@@ -1078,10 +1078,8 @@ export type EventDataOf = {
     readonly themePreset?: import('../shared/config.ts').ThemePresetChoice
     /** 明暗口径（`MagicConfig.theme.mode`）——缺省＝ auto（跟随终端检测）。 */
     readonly themeMode?: import('../shared/config.ts').ThemeModeChoice
-    /** 动效图标风格（`MagicConfig.motion.style`）——缺省＝ starburst；旧 `reduced` 迁译为 `off`。 */
+    /** 动效图标风格（`MagicConfig.motion.style`）——缺省＝ starburst。 */
     readonly spinnerStyle?: import('../shared/config.ts').SpinnerStyle
-    /** 减少动效——**已退役**（由 `spinnerStyle: 'off'` 接替），读旧配置时仍报。 */
-    readonly reducedMotion?: boolean
     /** 实验性 · 语音输入（`MagicConfig.experimental.voice`）——缺省＝关（D75）。 */
     readonly voice?: boolean
     /** 输入提交的缺省方式（`MagicConfig.inputMode`）——缺省＝队列按序（一期）。 */

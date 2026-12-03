@@ -198,7 +198,7 @@ export type ShellOptions = {
 
   readonly themePreset?: import('@magic/contracts').ThemePresetChoice | undefined
   readonly themeMode?: import('@magic/contracts').ThemeModeChoice | undefined
-  /** **动效图标风格**（2026-12-04）——缺省 `starburst`；旧 `reducedMotion` 由装配迁译成 `off`。 */
+  /** **动效图标风格**（2026-12-04）——缺省 `starburst`；`off` ＝ 无图标。 */
   readonly spinnerStyle?: import('@magic/contracts').SpinnerStyle | undefined
 
   /** 实验性 · 语音输入（D75）——缺省关；此后随 `prefs.state` 走。 */
@@ -1272,9 +1272,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         statusLine: event.data.statusLine,
         themePreset: event.data.themePreset ?? view.themePreset,
         themeMode: event.data.themeMode ?? view.themeMode,
-        // 动效图标（2026-12-04）：`prefs.state` 带的是装配读回的风格；旧 `reducedMotion`
-        // 只在历史回话里出现——映射成 `off`（那一档本来就该是「无动效」）。
-        spinnerStyle: event.data.spinnerStyle ?? (event.data.reducedMotion === true ? 'off' : view.spinnerStyle),
+        spinnerStyle: event.data.spinnerStyle ?? view.spinnerStyle,
         // 实验性那几项：**回话里没带就按关**（缺省＝关，见 `ExperimentalConfig`）
         voiceEnabled: event.data.voice === true,
         turnDuration: event.data.turnDuration ?? 'elapsed',

@@ -709,7 +709,7 @@ test('配置文件争锁与大输出期间仍能查询并独立停止另一工�
     let saved = false, stopped = false, queried = false
     a.onEvent(event => { if (event.kind === 'prefs.state') saved = true; if (event.kind === 'session.state') queried = true })
     b.onStopped(report => { if (report.phase === 'done') stopped = true })
-    a.send({ type: 'prefs.set', reducedMotion: true })
+    a.send({ type: 'prefs.set', motionStyle: 'off' })
     a.send({ type: 'session.list' })
     b.stop(second, 'run')
     await waitFor('锁等待中完成查询与单项停止', () => stopped && queried, 900)

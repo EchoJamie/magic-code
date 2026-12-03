@@ -88,21 +88,21 @@ test('空态界面设置由管理者实际保存；不建执行者或会话，�
     expect(done()).toBe(true)
   }
   try {
-    client.send({ type: 'prefs.set', reducedMotion: true, statusLine: { cells: ['workspace'], color: false } })
+    client.send({ type: 'prefs.set', motionStyle: 'off', statusLine: { cells: ['workspace'], color: false } })
     await wait(() => events.some(event => event.kind === 'prefs.state'))
     const state = events.find(event => event.kind === 'prefs.state')!
     if (state.kind !== 'prefs.state') throw new Error('缺少设置结果')
-    expect(state.data.reducedMotion).toBe(true)
+    expect(state.data.spinnerStyle).toBe('off')
     expect(state.data.statusLine).toEqual({ cells: ['workspace'], color: false })
-    expect(state.data.note).toBe('已更新：状态行 · 动效')
+    expect(state.data.note).toBe('已更新：状态行 · 动效图标')
     const saved = JSON.parse(readFileSync(config, 'utf8'))
-    expect(saved.motion.reduced).toBe(true)
+    expect(saved.motion.style).toBe('off')
     expect(saved.statusLine).toEqual(state.data.statusLine)
     expect(saved.workspaces).toEqual([g.root])
     expect(statSync(config).mode & 0o777).toBe(0o600)
     const broken = '{ U114_BAD_CONFIG'
     writeFileSync(config, broken)
-    client.send({ type: 'prefs.set', reducedMotion: false })
+    client.send({ type: 'prefs.set', motionStyle: 'starburst' })
     await wait(() => lines.some(line => line.startsWith('界面设置没改成：')))
     expect(events.filter(event => event.kind === 'prefs.state')).toHaveLength(1)
     expect(readFileSync(config, 'utf8')).toBe(broken)

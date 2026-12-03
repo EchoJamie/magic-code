@@ -209,8 +209,8 @@ async function offlineSettings(): Promise<number> {
     gitState: readGitState(primaryRoot), readGit: readGitState,
     statusLine: loaded.config.statusLine,
     themePreset: loaded.config.theme?.preset, themeMode: loaded.config.theme?.mode,
-    // 动效读取口径（2026-12-04）：`motion.style` 说了算；旧 `motion.reduced` 迁译成 `off`。
-    spinnerStyle: loaded.config.motion?.style ?? (loaded.config.motion?.reduced === true ? 'off' : 'starburst'),
+    // 动效读取口径：`motion.style` 说了算（缺省星芒）。
+    spinnerStyle: loaded.config.motion?.style ?? 'starburst',
     // 实验性 · 语音输入（D75）——缺省关；离线设置里也能开关（写盘由设置那一跳负责）
     voiceEnabled: loaded.config.experimental?.voice === true,
     turnDuration: loaded.config.turnDuration, inputMode: loaded.config.inputMode ?? 'queue',

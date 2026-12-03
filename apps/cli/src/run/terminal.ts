@@ -160,8 +160,8 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
     transport: terminalSettings(clientTransport(client), inputs.magic, workspaceOf(loaded, cwd), inputs.switch),
     statusLine: loaded.config.statusLine,
     themePreset: loaded.config.theme?.preset, themeMode: loaded.config.theme?.mode,
-    // 动效读取口径（2026-12-04）：`motion.style` 说了算；旧 `motion.reduced` 迁译成 `off`。
-    spinnerStyle: loaded.config.motion?.style ?? (loaded.config.motion?.reduced === true ? 'off' : 'starburst'),
+    // 动效读取口径：`motion.style` 说了算（缺省星芒）。
+    spinnerStyle: loaded.config.motion?.style ?? 'starburst',
     turnDuration: loaded.config.turnDuration ?? 'elapsed', inputMode: loaded.config.inputMode ?? 'queue',
     // 实验性 · 语音输入（D75）——**缺省关**；`/config` 里那一按改的是配置文件，此后这一格随它走
     voiceEnabled: loaded.config.experimental?.voice === true,

@@ -20,7 +20,7 @@ export type SettingsAction =
       readonly type: 'prefs.set'
       readonly statusLine?: StatusLineConfig
       readonly theme?: ThemeConfig
-      /** 动效图标风格（U112 · 2026-12-04）——替代已退役的 `reducedMotion`。 */
+      /** 动效图标风格（U112 · 2026-12-04）——`off` ＝ 无图标。 */
       readonly motionStyle?: SpinnerStyle
       readonly voice?: boolean
       readonly turnDuration?: import('./config.ts').TurnDurationMode

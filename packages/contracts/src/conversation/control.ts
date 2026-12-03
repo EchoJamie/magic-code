@@ -542,17 +542,16 @@ export type PrefsSet = { readonly type: 'prefs.set' } & PrefsSetRequest
 /**
  * `prefs.set` 的负载——**给什么改什么**（不带的键原样不动）。
  *
- * `statusLine` 与 `reducedMotion` 两件各自独立；`statusLine` 是整份替换。
+ * `statusLine` 与其余各键各自独立；`statusLine` 是整份替换。
  */
 export type PrefsSetRequest = {
   readonly statusLine?: StatusLineConfig
   readonly theme?: ThemeConfig
-  /** 动效图标风格（U112 · 2026-12-04）——替代已退役的 `reducedMotion`。 */
+  /** 动效图标风格（U112 · 2026-12-04）——`off` ＝ 无图标。 */
   readonly motionStyle?: SpinnerStyle
   readonly turnDuration?: import('../shared/config.ts').TurnDurationMode
   /** 输入提交的缺省方式（一期）：`queue` 队列按序（缺省）· `insert` 打断插入。 */
   readonly inputMode?: import('../shared/config.ts').InputMode
-  readonly reducedMotion?: boolean
   /** 实验性 · 语音输入开关（`MagicConfig.experimental.voice` · D75）。 */
   readonly voice?: boolean
 }

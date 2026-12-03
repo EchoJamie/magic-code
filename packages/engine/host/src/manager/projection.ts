@@ -132,8 +132,8 @@ export function installProjection(ctx: ManagerContext): void {
           turnDuration: config.turnDuration ?? 'elapsed',
           themePreset: config.theme?.preset ?? 'crisp-obsidian',
           themeMode: config.theme?.mode ?? 'auto',
-          // 动效读取口径（2026-12-04）：`motion.style` 说了算；旧 `reduced: true` 迁译成 `off`。
-          spinnerStyle: config.motion?.style ?? (config.motion?.reduced === true ? 'off' : 'starburst'),
+          // 动效读取口径：`motion.style` 说了算（缺省星芒）。
+          spinnerStyle: config.motion?.style ?? 'starburst',
           voice: config.experimental?.voice === true,
         }
       }

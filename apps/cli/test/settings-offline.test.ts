@@ -144,9 +144,9 @@ test('断连 TUI 可保存偏好，普通草稿保留且不创建业务库', asy
   const shell = createShell(transport, { magicBase: g.base })
   try {
     shell.releaseInput(); shell.hostGone()
-    transport.send({ type: 'prefs.set', reducedMotion: true })
+    transport.send({ type: 'prefs.set', motionStyle: 'off' })
     await waitFor(() => events.some(event => event.kind === 'prefs.state'))
-    expect(JSON.parse(readFileSync(g.configPath, 'utf8')).motion.reduced).toBe(true)
+    expect(JSON.parse(readFileSync(g.configPath, 'utf8')).motion.style).toBe('off')
     shell.key({ kind: 'paste', text: '重连之前不发送' }); shell.key({ kind: 'enter' })
     expect(shell.getView().draft).toBe('重连之前不发送')
     expect(forwarded.filter(command => command.type === 'input.submit')).toEqual([])

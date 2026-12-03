@@ -623,16 +623,10 @@ function asExperimental(value: unknown, path: string): ExperimentalConfig {
 
 function asMotion(value: unknown, path: string): MotionConfig {
   const raw = asObject(value, path, 'motion')
-  if (raw['reduced'] !== undefined && typeof raw['reduced'] !== 'boolean') {
-    throw new ConfigError(path, 'motion.reduced 须是布尔值')
-  }
   if (raw['style'] !== undefined && !['starburst', 'dots', 'breathe', 'off'].includes(String(raw['style']))) {
     throw new ConfigError(path, 'motion.style 须是 starburst / dots / breathe / off 之一')
   }
-  const section: { reduced?: boolean; style?: SpinnerStyle } = {}
-  if (raw['reduced'] !== undefined) section['reduced'] = raw['reduced'] as boolean
-  if (raw['style'] !== undefined) section['style'] = raw['style'] as SpinnerStyle
-  return section
+  return raw['style'] === undefined ? {} : { style: raw['style'] as SpinnerStyle }
 }
 
 /** 主题段（2026-12-04）——预设与明暗各归各键；可配面见 `ThemePresetChoice` / `ThemeModeChoice`。 */

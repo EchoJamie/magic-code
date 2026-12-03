@@ -321,7 +321,7 @@ export async function setPrefs(input: {
   readonly validate?: (raw: Record<string, unknown>) => void
   readonly request: PrefsSetRequest & { readonly ackTimeoutMs?: number | null }
 }): Promise<SaveOutcome> {
-  const { statusLine, reducedMotion, theme, motionStyle, turnDuration, voice, inputMode, ackTimeoutMs } = input.request
+  const { statusLine, theme, motionStyle, turnDuration, voice, inputMode, ackTimeoutMs } = input.request
 
   return editConfigFile({
     path: input.path,
@@ -359,20 +359,13 @@ export async function setPrefs(input: {
       // 输入提交的缺省方式（一期）：`queue` 是缺省，不写进配置（同 motion 的「没配过」口径）
       if (inputMode === 'insert') next['inputMode'] = inputMode
       else if (inputMode === 'queue') delete next['inputMode']
-      // 动效图标风格（2026-12-04）：`starburst` 是缺省不落笔；**落笔时顺手把已退役的
-      // `reduced` 清掉**——风格与开关不并存，留着它会在读取端分不清谁说了算。
-      if (motionStyle !== undefined || reducedMotion !== undefined) {
+      // 动效图标风格：`starburst` 是缺省不落笔；整段空了摘掉（同 motion/voice 那条口径）。
+      if (motionStyle !== undefined) {
         const motion: Record<string, unknown> = {
           ...(typeof next['motion'] === 'object' && next['motion'] !== null ? next['motion'] as Record<string, unknown> : {}),
         }
-        if (motionStyle !== undefined) {
-          if (motionStyle === 'starburst') delete motion['style']
-          else motion['style'] = motionStyle
-          delete motion['reduced']
-        } else if (reducedMotion !== undefined) {
-          if (reducedMotion) motion['reduced'] = true
-          else delete motion['reduced']
-        }
+        if (motionStyle === 'starburst') delete motion['style']
+        else motion['style'] = motionStyle
         if (Object.keys(motion).length === 0) delete next['motion']
         else next['motion'] = motion
       }

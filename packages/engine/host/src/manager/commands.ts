@@ -404,8 +404,8 @@ export function installCommands(ctx: ManagerContext): void {
         const outcome = await setPrefs({ path: loaded.path, expectedStamp: loaded.stamp, request: command })
         if (outcome.ok) ctx.publishPreferences(conn)
         const config = outcome.ok ? loadConfig({ magic: options.magic }).config : loaded.config
-        // 动效读取口径（2026-12-04）：`motion.style` 说了算；旧 `motion.reduced: true` 迁译成 `off`。
-        const spinnerStyle = config.motion?.style ?? (config.motion?.reduced === true ? 'off' : 'starburst')
+        // 动效读取口径：`motion.style` 说了算（缺省星芒）。
+        const spinnerStyle = config.motion?.style ?? 'starburst'
         const changed = [
           command.statusLine === undefined ? '' : '状态行',
           command.theme === undefined ? '' : '主题',
