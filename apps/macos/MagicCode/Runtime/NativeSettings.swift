@@ -53,7 +53,7 @@ final class NativeSettings {
         }
         guard SettingsFile.stamp(path) == stamp else { throw WireError.invalid("配置在读取期间已改变，请重新读取") }
         let status = preview?["statusLine"] ?? configuration["statusLine"]!
-        return SettingsSnapshot(preview: settingsPreview(status, columns: Int(preview?["columns"].number ?? 90), reduced: preview?["reducedMotion"].flag ?? raw["motion"]["reduced"].flag),
+        return SettingsSnapshot(preview: settingsPreview(status, columns: Int(preview?["columns"].number ?? 90), reduced: preview?["reducedMotion"].flag ?? (raw["motion"]["style"].text == "off")),
             configPath: path, base: base, stamp: stamp, configuration: .object(configuration), catalog: models.rows(raw),
             vendors: models.metadata["vendors"].array.map { .object($0.object.filter { ["vendor", "label", "regions", "protocols"].contains($0.key) }) }, sources: sources)
     }
@@ -167,7 +167,10 @@ final class NativeSettings {
             entry.put("modelOverrides", overrides); providers.put(provider, entry); next.put("providers", providers)
         case "prefs.set":
             if let status = action.object["statusLine"] { next.put("statusLine", status) }
-            if let reduced = action.object["reducedMotion"] { next.put("motion", reduced.flag ? .object(["reduced": .bool(true)]) : nil) }
+            if let style = action.object["motionStyle"] {
+                // `starburst` 是缺省——整段摘掉（与 TS 写侧同口径：配置里不留从来不生效的话）
+                next.put("motion", style.text == "starburst" ? nil : .object(["style": style]))
+            }
             if let duration = action.object["turnDuration"] {
                 next.put("turnDuration", duration.text == "active" ? .string("active") : nil)
             }

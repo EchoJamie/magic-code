@@ -140,7 +140,7 @@ enum SettingsValidation {
             try require(status["cells"].isArray && status["cells"].array.allSatisfy { ["session", "model", "reasoning", "context", "workspace", "branch"].contains($0.text) }, "statusLine.cells")
             if let color = status.object["color"] { try require(color.isBool, "statusLine.color") }
         }
-        if let motion = raw["motion"].object["reduced"] { try require(motion.isBool, "motion.reduced") }
+        if let style = raw["motion"].object["style"] { try require(["starburst", "dots", "breathe", "off"].contains(style.text), "motion.style") }
         if let debug = raw.object["debugMode"] { try require(debug.isBool, "debugMode") }
         if let level = raw.object["logLevel"] { try require(["error", "warn", "info", "debug", "trace"].contains(level.text), "logLevel") }
         if let duration = raw.object["turnDuration"] { try require(["elapsed", "active"].contains(duration.text), "turnDuration") }

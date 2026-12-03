@@ -115,7 +115,7 @@ extension SettingsValue {
         case "diagnostics.set":
             return (v["source"] == nil || ["app", "cli"].contains(self["source"].text)) && (v["debugMode"] != nil || v["logLevel"] != nil) && (v["debugMode"] == nil || self["debugMode"] == .bool(true) || self["debugMode"] == .bool(false)) && (v["logLevel"] == nil || LogLevel(rawValue: self["logLevel"].text) != nil)
         case "prefs.set":
-            if let reduced = v["reducedMotion"], reduced != .bool(true) && reduced != .bool(false) { return false }
+            if let style = v["motionStyle"], !["starburst", "dots", "breathe", "off"].contains(style.text) { return false }
             if let voice = v["voice"], voice != .bool(true) && voice != .bool(false) { return false }
             if let duration = v["turnDuration"], !["elapsed", "active"].contains(duration.text) { return false }
             if let inputMode = v["inputMode"], !["queue", "insert"].contains(inputMode.text) { return false }

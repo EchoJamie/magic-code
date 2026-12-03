@@ -158,7 +158,7 @@ test('两端对规范化目录别名使用同一把锁；任一端持锁时另�
     expect(saved.saved).toBe(true)
     const stale = await editConfigFile({ path: g.configPath, expectedStamp: stamp, update: raw => ({ ok: true, raw: { ...raw, debugMode: true } }) })
     expect(stale.ok).toBe(false)
-    expect(JSON.parse(readFileSync(g.configPath, 'utf8'))).toEqual({ motion: { reduced: true } })
+    expect(JSON.parse(readFileSync(g.configPath, 'utf8'))).toEqual({ motion: { style: 'off' } })
   } finally { g.close() }
 }, 60000)
 
