@@ -9,7 +9,7 @@ export type { RunTuiOptions, TuiHandle } from './run.ts'
 // —— 会话壳（控制面接线 ＋ 键位语义）——
 
 export { createShell, EXIT_ARM_MS } from './shell.ts'
-export type { Shell, ShellEffect, ShellKey, ShellOptions } from './shell.ts'
+export type { Shell, ShellEffect, ShellKey, ShellOptions, StartupNote } from './shell.ts'
 
 // —— diff（工具输出的已知形态之一：改了什么 · U20）——
 
@@ -102,8 +102,6 @@ export {
   stepLines,
 } from './boards/conversation/plan.ts'
 export type { PlanBlock, PlanRow, PlanStyle, PlanWindow } from './boards/conversation/plan.ts'
-export { PlanList } from './components/plan.ts'
-export type { PlanListProps } from './components/plan.ts'
 
 // —— 显示部件（快照与自持组件用）——
 
@@ -120,8 +118,11 @@ export {
 export type { LogLine, LogRowProps, Segment, SpacerWalk } from './components/log.ts'
 export { Composer, placeholderOf } from './components/composer.ts'
 export type { ComposerTone } from './components/composer.ts'
-export { PickerList } from './components/picker.ts'
 export { StatusLine, statusLinePreview } from './components/status.ts'
+export { OverlayHost } from './ui/overlays/OverlayHost.tsx'
+export { createShellStore, useShellSlice } from './store/shellStore.ts'
+export { isLightOverlay, resolveActiveOverlay } from './store/overlaySlice.ts'
+export { routeOverlayKey, routeGlobalShortcut } from './store/keymap.ts'
 export {
   PALETTE,
   displayWidth,

@@ -13,10 +13,10 @@ describe('思考块 · 静态细竖线', () => {
       for (const at of [0, BREATH_MS / 2, BREATH_MS, BREATH_MS * 2]) {
         stage.at(TEST_AT + 10 + at)
         const frame = await stage.screen({ columns: 100, rows: 40 })
-        const line = frame.rowOf('│ 先想一下。')
-        colors.push(frame.cellsOf(line)[0]?.fg)
-        expect(frame.textAt(line)).toBe('│ 先想一下。')
-        expect(frame.has('（思考')).toBe(false)
+        const line = frame.rowOf('∴ Thinking…')
+        colors.push(frame.cellsOf(line)[2]?.fg)
+        expect(frame.textAt(line).trim()).toBe(`∴ Thinking… ${Math.floor(at / 1000)}s`)
+        expect(frame.has('先想一下。')).toBe(false)
       }
       expect(new Set(colors).size).toBe(1)
       stage.feed([event('model.delta', { channel: 'text', text: '回答。' }, { id: 20 })])

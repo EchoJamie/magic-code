@@ -28,7 +28,7 @@ final class NativeTests: XCTestCase {
                     "locked": .object(["vendor": .string("fixture"), "protocol": .string("messages")]),
                     "local": .object(["baseURL": .string("http://localhost:8000/custom/v1"), "protocol": .string("responses"), "auth": .string("bearer")])
                 ]),
-                "models": .object(["default": .object(["provider": .string("official"), "model": .string("exact-model")])])
+                "models": .object(["cantrip": .object(["provider": .string("official"), "model": .string("exact-model")])])
             ]), catalog: [], vendors: [.object([
                 "vendor": .string("fixture"), "label": .string("测试供应商"),
                 "regions": .array([.object(["id": .string("test"), "label": .string("测试区域"), "baseURL": .string("https://official.invalid/private-path")])]),
@@ -83,8 +83,7 @@ final class NativeTests: XCTestCase {
                     "official": .object(["vendor": .string("fixture"), "region": .string("mars")])
                 ]),
                 "models": .object([
-                    "default": .object(["provider": .string("local"), "model": .string("chatless")]),
-                    "spell": .object(["provider": .string("bare"), "model": .string("mystery")]),
+                    "spell": .object(["provider": .string("local"), "model": .string("chatless")]),
                     "arcane": .object(["provider": .string("official"), "model": .string("exact")])
                 ])
             ]),
@@ -98,11 +97,16 @@ final class NativeTests: XCTestCase {
         XCTAssertTrue(unconfigured.first?.contains("尚未配置") == true)
         XCTAssertEqual(roleChoiceLabel(.object(["choice": .string("cantrip")]), snapshot: snapshot), "Cantrip（尚未配置）")
         // chat=false 与思考能力未知各说各的下一步。
-        let chatless = roleModelNotes(.object(["choice": .string("default"), "reasoning": .object(["mode": .string("level"), "level": .string("xhigh")])]), snapshot: snapshot)
+        let chatless = roleModelNotes(.object(["choice": .string("spell"), "reasoning": .object(["mode": .string("level"), "level": .string("xhigh")])]), snapshot: snapshot)
         XCTAssertTrue(chatless.contains { $0.contains("不支持对话") })
         XCTAssertTrue(chatless.contains { $0.contains("思考能力未知") })
         // 官方适配不可解析时给出可执行下一步。
-        let unlisted = roleModelNotes(.object(["choice": .string("spell")]), snapshot: snapshot)
+        var bareConfig = snapshot.configuration
+        var bareModels = bareConfig["models"].object
+        bareModels["spell"] = .object(["provider": .string("bare"), "model": .string("mystery")])
+        bareConfig.put("models", .object(bareModels))
+        let bareSnapshot = SettingsSnapshot(preview: snapshot.preview, configPath: snapshot.configPath, base: snapshot.base, stamp: snapshot.stamp, configuration: bareConfig, catalog: snapshot.catalog, vendors: snapshot.vendors, sources: snapshot.sources)
+        let unlisted = roleModelNotes(.object(["choice": .string("spell")]), snapshot: bareSnapshot)
         XCTAssertTrue(unlisted.contains { $0.contains("供应商适配") && $0.contains("无法识别") })
         // 官方区域认不出时同样指出改哪里。
         let region = roleModelNotes(.object(["choice": .string("arcane")]), snapshot: snapshot)
@@ -234,8 +238,8 @@ final class NativeTests: XCTestCase {
         scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom - scroll.contentView.bounds.height)); scroll.reflectScrolledClipView(scroll.contentView)
         XCTAssertEqual(scroll.contentView.bounds.maxY, bottom, accuracy: 1)
         let identifier = String(repeating: "原始中文型号/", count: 10) + "Case-Sensitive"
-        let choice = SettingsDraft(.object(["type": .string("model.configure"), "choice": .string("default"), "provider": .string("local"), "model": .string(identifier), "initialize": .bool(true)]), stamp: snapshot.stamp)
-        let choiceWindow = try await hostView(ModelChoiceEditor(model: model, snapshot: snapshot, draft: choice, drafts: drafts, choice: "default", close: {}), size: NSSize(width: 580, height: 680), appearance: .aqua)
+        let choice = SettingsDraft(.object(["type": .string("model.configure"), "choice": .string("cantrip"), "provider": .string("local"), "model": .string(identifier), "initialize": .bool(true)]), stamp: snapshot.stamp)
+        let choiceWindow = try await hostView(ModelChoiceEditor(model: model, snapshot: snapshot, draft: choice, drafts: drafts, choice: "cantrip", close: {}), size: NSSize(width: 580, height: 680), appearance: .aqua)
         defer { choiceWindow.close() }
         XCTAssertTrue(allViews(choiceWindow.contentView!).compactMap { $0 as? NSTextField }.contains { $0.stringValue == identifier })
         XCTAssertEqual(choice.value["model"].text, identifier)
@@ -252,15 +256,15 @@ final class NativeTests: XCTestCase {
     }
     @MainActor func testDebugSurfaceIgnoresLateMenuDisappearance() throws {
         let (model, _) = try controlledModel(options: [:])
-        model.setDebugWindowVisible(true)
-        model.inspect(try work())
-        let selected = model.selected
-        model.panelVisibility(false, surface: .menu)
-        XCTAssertEqual(model.selected, selected)
-        model.panelVisibility(false, surface: .debug)
-        XCTAssertNil(model.selected)
-        model.setDebugWindowVisible(false)
-        XCTAssertFalse(model.debugWindowVisible)
+        var openedWorkbench = 0
+        model.showMainWindow = { openedWorkbench += 1 }
+        model.panelVisibility(true)
+        let sample = try work()
+        model.openWorkInWorkbench(sample)
+        XCTAssertEqual(openedWorkbench, 1)
+        XCTAssertEqual(model.sessions.selection, [sample.session])
+        model.panelVisibility(false)
+        XCTAssertEqual(model.sessions.selection, [sample.session])
     }
     func testDiagnosticFileThresholdAndPrivatePermissions() throws {
         let room = try temp(), log = DiagnosticFileLog()
@@ -325,7 +329,7 @@ final class NativeTests: XCTestCase {
         let (model, room) = try controlledModel(options: ["works": [JSONSerialization.jsonObject(with: JSONEncoder().encode(base))], "observerControl": true])
         defer { model.systemQuit {} }
         model.start(); try await eventually { model.isCurrent }
-        model.panelVisibility(true); model.inspect(base)
+        model.panelVisibility(true)
         model.prepareStop(base)
         let newer = try changed(base, ["gen": (base.gen ?? 1) + 1])
         let service = try XCTUnwrap(model.identity).serviceInstance
@@ -336,9 +340,8 @@ final class NativeTests: XCTestCase {
         XCTAssertFalse(traces(room).contains { ($0["message"] as? [String: Any])?["t"] as? String == "native.stop" })
         try observerCommand(room, ["message": ["t": "native.projection", "projection": ["serviceInstance": service, "revision": 11, "accepting": true, "works": []]]])
         try await eventually { model.projection?.revision == 11 }
-        XCTAssertNil(model.selected, "移除后返回列表，由视图保留相邻焦点")
+        XCTAssertTrue(model.works.isEmpty)
         XCTAssertNil(model.sessions.route)
-        model.leaveDetail(); XCTAssertNil(model.selected)
         var finished = false; model.requestQuit { finished = true }; try await eventually { finished }
     }
 
@@ -412,8 +415,12 @@ final class NativeTests: XCTestCase {
         let helper = room.appendingPathComponent("magic ' 中文")
         try PrivateFiles.write(Data("#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"${MAGIC_HOME-unset}\" \"$@\"\n".utf8), to: helper, mode: 0o700)
         let session = "session '; echo injected; #"
+        let pureCopy = TerminalCommand.copyCommand(session: session)
+        XCTAssertEqual(pureCopy, "magic resume 'session '\\''; echo injected; #'")
+        XCTAssertFalse(pureCopy.contains("MAGIC_HOME="))
+        XCTAssertFalse(pureCopy.contains("cd --"))
         for base in [room.appendingPathComponent("实例 ' \" $(echo injected) 空格"), room] {
-            let command = TerminalCommand.make(helper: helper, workspace: workspace, base: base, session: session)
+            let command = TerminalCommand.shellExecutionCommand(workspace: workspace, customMagicHome: base, executable: helper, session: session)
             let process = Process(); let output = Pipe()
             process.executableURL = URL(fileURLWithPath: "/bin/zsh"); process.arguments = ["-f", "-c", command]; process.standardOutput = output
             process.environment = ["MAGIC_HOME": "/wrong-instance", "PATH": "/usr/bin:/bin"]
@@ -425,9 +432,15 @@ final class NativeTests: XCTestCase {
         }
     }
     func testDefaultInstalledResumeCommandKeepsOnlyRequiredLocation() {
-        let command = TerminalCommand.make(helper: URL(fileURLWithPath: "/Users/example/.local/bin/magic"),
-            workspace: URL(fileURLWithPath: "/Users/example/project"), base: URL(fileURLWithPath: "/Users/example"), session: "session-one")
-        XCTAssertEqual(command, "cd -- '/Users/example/project' && MAGIC_HOME='/Users/example' '/Users/example/.local/bin/magic' resume 'session-one'")
+        XCTAssertEqual(TerminalCommand.copyCommand(session: "session-one"), "magic resume session-one")
+        XCTAssertEqual(TerminalCommand.copyCommand(session: "44c5e3f4-1111-2222-3333-444455556666"),
+                       "magic resume 44c5e3f4-1111-2222-3333-444455556666")
+        let shellCmd = TerminalCommand.shellExecutionCommand(
+            workspace: URL(fileURLWithPath: "/Users/example/project"),
+            customMagicHome: nil,
+            session: "session-one"
+        )
+        XCTAssertEqual(shellCmd, "cd -- '/Users/example/project' && magic resume session-one")
     }
     @MainActor func testSignedHelperNativeHandshakeInspectAndShutdown() async throws { try await hostRoundTrip() }
     @MainActor private func controlledModel(options: [String: Any], notifications: NotificationCoordinator? = nil) throws -> (AppModel, URL) {
@@ -578,23 +591,115 @@ final class NativeTests: XCTestCase {
         model.copyText = { copies.append($0) }
         model.start(); try await eventually { model.isCurrent }
         let item = try changed(XCTUnwrap(model.works.first), ["workspace": [room.appendingPathComponent("中文 空格 ' \" $()").path]])
-        model.inspect(item)
         for _ in 0..<2 { model.copyCommand(item) }
-        let command = try model.resumeCommand(item)
+        let command = model.resumeCommand(item)
+        XCTAssertEqual(command, "magic resume session-completed")
         XCTAssertEqual(copies, [command, command]); XCTAssertEqual(model.actionMessage, "已复制")
-        XCTAssertTrue(command.contains(" resume 'session-completed'"))
-        XCTAssertTrue(command.contains(TerminalCommand.quote(item.workspace[0])))
-        XCTAssertTrue(command.contains("MAGIC_HOME=\(TerminalCommand.quote(room.path))"))
+        XCTAssertFalse(command.contains("MAGIC_HOME="))
+        XCTAssertFalse(command.contains("cd --"))
         XCTAssertFalse(command.contains("--open-request"))
-        XCTAssertFalse(traces(room).contains { ($0["message"] as? [String: Any])?["t"] as? String == "native.inspect" })
-        XCTAssertTrue(command.contains(TerminalCommand.quote(try model.cliURL.path)))
         XCTAssertFalse(command.contains(".app/"))
+        XCTAssertFalse(traces(room).contains { ($0["message"] as? [String: Any])?["t"] as? String == "native.inspect" })
         try FileManager.default.removeItem(at: model.cliURL)
         model.copyCommand(item)
-        XCTAssertEqual(copies.count, 2)
-        XCTAssertTrue(model.actionMessage?.contains("缺少终端组件") == true)
+        XCTAssertEqual(copies.count, 3)
+        XCTAssertEqual(model.actionMessage, "已复制")
         XCTAssertTrue(model.isCurrent)
+    }
 
+    @MainActor func testTerminalLauncherScriptsEscapingAndPreferences() async throws {
+        XCTAssertEqual(
+            try TerminalLauncher.appleScriptString("/tmp/中文 \"引号\" \\ 反斜杠"),
+            "\"/tmp/中文 \\\"引号\\\" \\\\ 反斜杠\""
+        )
+        for bad in ["/tmp/line\nbreak", "/tmp/tab\there", "/tmp/cr\rhere", "/tmp/nul\0here"] {
+            XCTAssertThrowsError(try TerminalLauncher.appleScriptString(bad)) { error in
+                XCTAssertEqual(error as? TerminalLauncherError, .invalidAppleScriptCharacter)
+            }
+        }
+
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .copyOnly, isInstalled: { _ in true }), .copyOnly)
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .auto, isInstalled: { $0 == .ghostty || $0 == .terminal }), .ghostty)
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .auto, isInstalled: { $0 == .iterm2 || $0 == .terminal }), .iterm2)
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .auto, isInstalled: { $0 == .terminal }), .terminal)
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .auto, isInstalled: { _ in false }), .copyOnly)
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .warp, isInstalled: { $0 == .terminal }), .copyOnly)
+        XCTAssertEqual(TerminalLauncher.resolveTerminal(preferred: .warp, isInstalled: { $0 == .warp }), .warp)
+
+        let workspace = URL(fileURLWithPath: "/Users/example/工作区 \"main\"")
+        let customBase = URL(fileURLWithPath: "/Users/example/custom base")
+        let ghosttyTab = try TerminalLauncher.ghosttyScript(
+            workspace: workspace, customMagicHome: nil, session: "44c5e3f4-1111-2222-3333-444455556666", openMode: .newTab
+        )
+        XCTAssertTrue(ghosttyTab.contains("new tab in front window with configuration cfg"))
+        XCTAssertTrue(ghosttyTab.contains("set initial working directory of cfg to \"/Users/example/工作区 \\\"main\\\"\""))
+        XCTAssertTrue(ghosttyTab.contains("set initial input of cfg to \"magic resume 44c5e3f4-1111-2222-3333-444455556666\" & linefeed"))
+        XCTAssertFalse(ghosttyTab.contains("environment variables"))
+
+        let ghosttyWindow = try TerminalLauncher.ghosttyScript(
+            workspace: workspace, customMagicHome: customBase, session: "s-1", openMode: .newWindow
+        )
+        XCTAssertTrue(ghosttyWindow.contains("new window with configuration cfg"))
+        XCTAssertFalse(ghosttyWindow.contains("new tab in front window"))
+        XCTAssertTrue(ghosttyWindow.contains("set environment variables of cfg to {\"MAGIC_HOME=/Users/example/custom base\"}"))
+
+        let terminalScript = try TerminalLauncher.terminalAppScript(
+            workspace: workspace, customMagicHome: customBase, session: "s-1"
+        )
+        XCTAssertTrue(terminalScript.contains("tell application id \"com.apple.Terminal\""))
+        XCTAssertTrue(terminalScript.contains("do script "))
+        XCTAssertFalse(terminalScript.contains("System Events"))
+        XCTAssertFalse(terminalScript.contains("keystroke"))
+
+        let itermScript = try TerminalLauncher.iterm2Script(
+            workspace: workspace, customMagicHome: nil, session: "s-1", openMode: .newTab
+        )
+        XCTAssertTrue(itermScript.contains("tell application id \"com.googlecode.iterm2\""))
+        XCTAssertTrue(itermScript.contains("create tab with default profile"))
+        XCTAssertTrue(itermScript.contains("write text "))
+
+        let warpTab = TerminalLauncher.warpURL(workspace: workspace, openMode: .newTab)
+        let warpWindow = TerminalLauncher.warpURL(workspace: workspace, openMode: .newWindow)
+        XCTAssertEqual(warpTab?.scheme, "warp")
+        XCTAssertEqual(warpTab?.host, "action")
+        XCTAssertEqual(warpTab?.path, "/new_tab")
+        XCTAssertEqual(URLComponents(url: try XCTUnwrap(warpTab), resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value, workspace.path)
+        XCTAssertEqual(warpWindow?.path, "/new_window")
+
+        let (model, room) = try controlledModel(options: ["notice": true])
+        defer { model.systemQuit {} }
+        XCTAssertEqual(model.preferredTerminal, .auto)
+        XCTAssertEqual(model.terminalOpenMode, .newTab)
+        XCTAssertNil(model.customMagicHome)
+
+        model.setPreferredTerminal(.ghostty)
+        model.setTerminalOpenMode(.newWindow)
+        let reloaded = AppModel(appURL: room.appendingPathComponent("Magic Code.app"), validationRoot: room,
+                                notificationPort: NotificationCoordinator(send: { _ in }))
+        XCTAssertEqual(reloaded.preferredTerminal, .ghostty)
+        XCTAssertEqual(reloaded.terminalOpenMode, .newWindow)
+
+        var launchedArgs: (PreferredTerminal, TerminalOpenMode, String, String)?
+        model.terminalLaunchHandler = { preferred, openMode, ws, _, _, session, _ in
+            launchedArgs = (preferred, openMode, ws.path, session)
+            return TerminalLaunchOutcome(
+                terminal: .ghostty,
+                status: .fallbackCopied(reason: "not authorized", needsAutomationPermission: true),
+                copiedCommand: TerminalCommand.copyCommand(session: session),
+                message: "请在「系统设置 › 隐私与安全性 › 自动化」允许控制 Ghostty；已复制接回命令"
+            )
+        }
+        model.start(); try await eventually { model.isCurrent }
+        let primaryDir = room.appendingPathComponent("primary-ws").path
+        let item = try changed(XCTUnwrap(model.works.first), ["workspace": [primaryDir]])
+        model.openInTerminal(item)
+        try await eventually { model.terminalLaunchNotice != nil }
+        XCTAssertEqual(launchedArgs?.0, .ghostty)
+        XCTAssertEqual(launchedArgs?.1, .newWindow)
+        XCTAssertEqual(launchedArgs?.2, primaryDir)
+        XCTAssertEqual(launchedArgs?.3, "session-completed")
+        XCTAssertTrue(model.terminalNeedsAutomationPermission)
+        XCTAssertEqual(model.actionMessage, model.terminalLaunchNotice)
     }
 
     @MainActor func testStatusPanelNaturalWindowKeepsUnreadResultVisible() async throws {
@@ -681,8 +786,6 @@ final class NativeTests: XCTestCase {
         }
         try await capture(StatusPanel(model: model).environment(\.colorScheme, .light), name: "busy-light", appearance: .aqua)
         try await capture(StatusPanel(model: model).environment(\.colorScheme, .dark), name: "busy-dark", appearance: .darkAqua)
-        model.inspect(first)
-        try await capture(StatusPanel(model: model).environment(\.colorScheme, .dark), name: "detail-dark", appearance: .darkAqua)
         let quitAlert = model.makeEngineStopAlert()
         XCTAssertEqual(quitAlert.buttons.map(\.title), ["取消", "停止 Engine"])
         XCTAssertEqual(quitAlert.buttons.first?.keyEquivalent, "\r")
@@ -1219,9 +1322,9 @@ final class NativeTests: XCTestCase {
             XCTAssertEqual(model.settingsSavedKey, key)
         }
         try await save(.object(["type": .string("provider.save"), "provider": .string("local"), "vendor": .string("deepseek"), "name": .string("本地受控连接 · 很长的中文名称用于核对设置布局"), "baseURL": .string("http://127.0.0.1:1/v1"), "apiKey": .string("SENTINEL_U116_SWIFT")]), key: "provider-local")
-        try await save(.object(["type": .string("model.configure"), "choice": .string("default"), "provider": .string("local"), "model": .string("deepseek-flash"), "initialize": .bool(true)]), key: "choice-default")
+        try await save(.object(["type": .string("model.configure"), "choice": .string("cantrip"), "provider": .string("local"), "model": .string("deepseek-flash"), "initialize": .bool(true)]), key: "choice-cantrip")
         try await save(.object(["type": .string("mcp.save"), "name": .string("local-tools"), "server": .object(["command": .string("/SENTINEL_NEVER_RUN"), "args": .strings(["很长的独立参数，用于核对原生列表保留完整内容", "--next"])]), "secrets": .object(["API_TOKEN": .string("SENTINEL_U116_MCP")])]), key: "mcp-local")
-        try await save(.object(["type": .string("role.save"), "id": .string("review"), "role": .object(["name": .string("独立审查成员"), "instructions": .string("只根据可核对的依据给出结果。很长的中文职责用于核对换行和层级。"), "tools": .array([]), "model": .object(["choice": .string("default"), "reasoning": .object(["mode": .string("off")])])])]), key: "role-review")
+        try await save(.object(["type": .string("role.save"), "id": .string("review"), "role": .object(["name": .string("独立审查成员"), "instructions": .string("只根据可核对的依据给出结果。很长的中文职责用于核对换行和层级。"), "tools": .array([]), "model": .object(["choice": .string("cantrip"), "reasoning": .object(["mode": .string("off")])])])]), key: "role-review")
         for source in ["rules.sources", "rules.linkSources", "skills.sources"] {
             try await save(.object(["type": .string("sources.set"), "source": .string(source), "paths": .strings([room.appendingPathComponent("中文材料目录/用于核对完整路径/不存在的原始材料").path])]), key: source)
         }
@@ -1394,21 +1497,26 @@ final class NativeTests: XCTestCase {
         if !NSRunningApplication.current.isFinishedLaunching { NSApp.finishLaunching() }
         try await appKitEventually { NSRunningApplication.current.activationPolicy == .accessory }
         let (model, room) = try controlledModel(options: [:])
-        let controller = MainWindowController(model: model)
-        model.showMainWindow = { [weak controller] in controller?.show() }
+        let mainController = MainWindowController(model: model)
+        let settingsController = SettingsWindowController(model: model)
+        model.showMainWindow = { [weak mainController] in mainController?.show() }
+        model.showSettingsWindow = { [weak settingsController] in settingsController?.show() }
         let policy = LongLivedWindows.shared, spy = PolicySpy()
         let real = (policy.current, policy.apply); spy.install(policy)
         defer {
-            controller.window?.close(); controller.window?.contentViewController = nil
-            controller.window?.delegate = nil; model.showMainWindow = nil
+            mainController.window?.close(); mainController.window?.contentViewController = nil; mainController.window?.delegate = nil
+            settingsController.window?.close(); settingsController.window?.contentViewController = nil; settingsController.window?.delegate = nil
+            model.showMainWindow = nil; model.showSettingsWindow = nil
             model.requestQuit {}
             policy.current = real.0; policy.apply = real.1
         }
         model.start(); try await eventually { model.isCurrent }
         let identity = try XCTUnwrap(model.identity)
-        XCTAssertNil(controller.window)
+        XCTAssertNil(mainController.window)
+        XCTAssertNil(settingsController.window)
+
         model.manageSessions()
-        let window = try XCTUnwrap(controller.window)
+        let window = try XCTUnwrap(mainController.window)
         window.animationBehavior = .none
         try await appKitEventually {
             window.isVisible && window.isKeyWindow && NSApp.isActive && policy.presentCount == 1
@@ -1417,77 +1525,77 @@ final class NativeTests: XCTestCase {
         XCTAssertTrue(window.contentViewController is NSHostingController<MainWindowView>)
         let content = try XCTUnwrap(window.contentView)
         content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(content.bounds.width, 1000, accuracy: 1)
-        XCTAssertEqual(content.bounds.height, 760, accuracy: 1)
-        XCTAssertLessThanOrEqual(window.contentMinSize.width, content.bounds.width)
-        XCTAssertLessThanOrEqual(window.contentMinSize.height, content.bounds.height)
+        XCTAssertEqual(content.bounds.width, 1120, accuracy: 1)
+        XCTAssertEqual(content.bounds.height, 740, accuracy: 1)
         XCTAssertEqual(spy.log.last, .regular)
-        let visiblePolicyLog = spy.log
 
         model.manageSettings()
-        try await appKitEventually { window.isKeyWindow && NSApp.isActive }
-        XCTAssertTrue(controller.window === window)
-        XCTAssertEqual(model.mainPage, .settings)
-        model.manageSessions()
-        try await appKitEventually { window.isKeyWindow && NSApp.isActive }
-        XCTAssertTrue(controller.window === window)
-        XCTAssertEqual(model.mainPage, .sessions)
-        model.manageSettings()
-        try await appKitEventually { window.isKeyWindow && NSApp.isActive }
+        let settingsWin = try XCTUnwrap(settingsController.window)
+        settingsWin.animationBehavior = .none
+        try await appKitEventually {
+            settingsWin.isVisible && settingsWin.isKeyWindow && NSApp.isActive && policy.presentCount == 2
+        }
+        XCTAssertTrue(settingsWin.contentViewController is NSHostingController<SettingsWindowView>)
+        let settingsContent = try XCTUnwrap(settingsWin.contentView)
+        settingsContent.layoutSubtreeIfNeeded()
+        XCTAssertEqual(settingsContent.bounds.width, 840, accuracy: 1)
+        XCTAssertEqual(settingsContent.bounds.height, 580, accuracy: 1)
+        XCTAssertTrue(mainController.window === window)
+        XCTAssertEqual(spy.log.last, .regular)
+        let twoWindowPolicyLog = spy.log
+
         let route = NoticeRoute(base: identity.base, serviceInstance: identity.serviceInstance, session: "one", notice: reason())
         model.notifications.openRoute?(route)
         try await appKitEventually { window.isKeyWindow && NSApp.isActive }
-        XCTAssertTrue(controller.window === window)
-        XCTAssertEqual(model.mainPage, .sessions)
-        XCTAssertEqual(model.sessions.route, route, "通知入口必须将来源交给同一窗口里的会话页")
-        XCTAssertEqual(policy.presentCount, 1)
-        XCTAssertEqual(spy.log, visiblePolicyLog, "内部切页不反复切换 Dock 策略")
+        XCTAssertTrue(mainController.window === window)
+        XCTAssertEqual(model.sessions.route, route, "通知入口必须将来源交给工作台窗口")
+        XCTAssertEqual(policy.presentCount, 2)
+        XCTAssertEqual(spy.log, twoWindowPolicyLog, "双长期窗口之间切焦不反复切换 Dock 策略")
 
         window.close()
-        try await appKitEventually { !window.isVisible && !window.isKeyWindow && spy.log.last == .accessory }
-        XCTAssertEqual(policy.presentCount, 0)
+        try await appKitEventually { !window.isVisible && policy.presentCount == 1 }
+        XCTAssertEqual(spy.log.last, .regular, "独立设置窗口仍开启，Dock 保持 regular")
+
+        settingsWin.close()
+        try await appKitEventually { !settingsWin.isVisible && policy.presentCount == 0 && spy.log.last == .accessory }
         let status = try await EngineControl.run(engine: try model.engineURL, action: "status", home: room)
         XCTAssertEqual(status.state, "ready")
-        XCTAssertEqual(status.record?.identity, identity, "关闭主窗口保留同一 Engine 实例")
+        XCTAssertEqual(status.record?.identity, identity, "关闭全部长期窗口保留同一 Engine 实例")
         XCTAssertFalse(traces(room).contains { $0["event"] as? String == "shutdown" })
+
         model.manageSettings()
-        try await appKitEventually { window.isVisible && window.isKeyWindow && NSApp.isActive && spy.log.last == .regular }
-        XCTAssertTrue(controller.window === window, "关闭后从设置入口重开仍复用原窗口")
-        XCTAssertEqual(spy.log.last, .regular)
+        try await appKitEventually { settingsWin.isVisible && settingsWin.isKeyWindow && NSApp.isActive && spy.log.last == .regular }
+        XCTAssertTrue(settingsController.window === settingsWin, "关闭后从设置入口重开仍复用原独立设置窗口")
         XCTAssertEqual(traces(room).filter { $0["event"] as? String == "started" }.count, 1)
         try await eventually { !model.settingsBusy }
 
-        // 只缩小一次；切页与后续布局都不得抬高最小尺寸或把窗口撑回去。
-        window.setContentSize(NSSize(width: 460, height: 480))
-        func assertCompactLayout() {
-            content.layoutSubtreeIfNeeded(); content.displayIfNeeded()
-            let rect = window.contentRect(forFrameRect: window.frame)
-            XCTAssertEqual(rect.width, 460, accuracy: 1); XCTAssertEqual(rect.height, 480, accuracy: 1)
-            XCTAssertEqual(content.bounds.width, 460, accuracy: 1); XCTAssertEqual(content.bounds.height, 480, accuracy: 1)
-            XCTAssertEqual(window.contentMinSize.width, 460, accuracy: 1)
-            XCTAssertEqual(window.contentMinSize.height, 480, accuracy: 1)
-            func checkViewport(_ view: NSView) {
+        // 验证双独立窗口缩小至最小尺寸后视口不越界。
+        func checkViewport(_ container: NSView) {
+            func walk(_ view: NSView) {
                 guard !view.isHiddenOrHasHiddenAncestor else { return }
                 if let scroll = view as? NSScrollView {
-                    let viewport = scroll.contentView.convert(scroll.contentView.bounds, to: content)
-                    XCTAssertTrue(content.bounds.insetBy(dx: -1, dy: -1).contains(viewport), "可见滚动视口不得超出主窗口内容区：\(viewport)")
-                    return // 滚动正文可以超出视口，不将正常滚动误判为越界。
+                    let viewport = scroll.contentView.convert(scroll.contentView.bounds, to: container)
+                    XCTAssertTrue(container.bounds.insetBy(dx: -1, dy: -1).contains(viewport), "可见滚动视口不得超出内容区：\(viewport)")
+                    return
                 }
-                view.subviews.forEach(checkViewport)
+                view.subviews.forEach(walk)
             }
-            checkViewport(content)
+            walk(container)
         }
-        model.rememberSettingsCategory("app")
-        for (page, name) in [(AppModel.MainPage.sessions, "sessions"), (.settings, "settings")] {
-            model.selectMainPage(page)
-            try await assertFrameRender(window, name: "u123-main-compact-\(name)", offscreen: false)
-            assertCompactLayout()
-            XCTAssertTrue(controller.window === window)
-        }
-        model.selectMainPage(.sessions)
-        window.orderBack(nil)
-        await Task.yield()
-        assertCompactLayout()
+        model.manageSessions()
+        try await appKitEventually { window.isVisible && window.isKeyWindow }
+        window.setContentSize(NSSize(width: 460, height: 480))
+        try await assertFrameRender(window, name: "u123-main-compact-sessions", offscreen: false)
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(content.bounds.width, 460, accuracy: 1); XCTAssertEqual(content.bounds.height, 480, accuracy: 1)
+        checkViewport(content)
+
+        model.rememberSettingsCategory("general")
+        settingsWin.setContentSize(NSSize(width: 460, height: 480))
+        try await assertFrameRender(settingsWin, name: "u123-main-compact-settings", offscreen: false)
+        settingsContent.layoutSubtreeIfNeeded()
+        XCTAssertEqual(settingsContent.bounds.width, 460, accuracy: 1); XCTAssertEqual(settingsContent.bounds.height, 480, accuracy: 1)
+        checkViewport(settingsContent)
     }
 
     /// 反向判据：没有长期窗口时，一扇**没登记**的窗口出现（菜单栏那块瞬时面板就是这种口径）不该改策略。
@@ -1515,15 +1623,19 @@ final class NativeTests: XCTestCase {
         sessions.send = { messages.requests.append($0) }
         sessions.connect(identity: testIdentity, current: true, works: [work])
         sessions.open(); try catalog(sessions, messages, [sessionRow()])
-        let controller = MainWindowController(model: model)
-        model.showMainWindow = { [weak controller] in controller?.show() }
+        let mainController = MainWindowController(model: model)
+        let settingsController = SettingsWindowController(model: model)
+        model.showMainWindow = { [weak mainController] in mainController?.show() }
+        model.showSettingsWindow = { [weak settingsController] in settingsController?.show() }
         let other = offscreenWindow(titled: "Magic Code")
         defer {
-            other.close(); controller.window?.close(); controller.window?.contentViewController = nil
-            controller.window?.delegate = nil; model.showMainWindow = nil; model.requestQuit {}
+            other.close()
+            mainController.window?.close(); mainController.window?.contentViewController = nil; mainController.window?.delegate = nil
+            settingsController.window?.close(); settingsController.window?.contentViewController = nil; settingsController.window?.delegate = nil
+            model.showMainWindow = nil; model.showSettingsWindow = nil; model.requestQuit {}
         }
         model.manageSessions()
-        let window = try XCTUnwrap(controller.window)
+        let window = try XCTUnwrap(mainController.window)
         try await appKitEventually { window.isVisible && window.isKeyWindow && NSApp.isActive }
         other.makeKeyAndOrderFront(nil)
         try await appKitEventually { other.isKeyWindow && !window.isKeyWindow }
@@ -1536,14 +1648,16 @@ final class NativeTests: XCTestCase {
         XCTAssertFalse(sessions.historyExpanded, "普通会话查看无需展开历史")
         sessions.search = "会话"; sessions.workspace = ["/tmp/项目"]
         model.manageSettings()
+        let settingsWin = try XCTUnwrap(settingsController.window)
+        try await appKitEventually { settingsWin.isKeyWindow && !window.isKeyWindow }
         let next = reason("next"), nextWork = try reasonWork(next)
         sessions.connect(identity: testIdentity, current: true, works: [nextWork])
         sessions.detailVisible(session: "one", visible: true)
-        XCTAssertEqual(messages.reads, [[notice.id]], "设置页中的隐藏会话不得标读新提醒")
+        XCTAssertEqual(messages.reads, [[notice.id]], "焦点在独立设置窗口时，后台工作台不得标读新提醒")
         XCTAssertFalse(sessions.isPresenting(session: "one", notice: next.id))
         model.manageSessions()
-        try await appKitEventually { messages.reads == [[notice.id], [next.id]] }
-        XCTAssertTrue(controller.window === window)
+        try await appKitEventually { window.isKeyWindow && messages.reads == [[notice.id], [next.id]] }
+        XCTAssertTrue(mainController.window === window)
         XCTAssertEqual(sessions.search, "会话"); XCTAssertEqual(sessions.workspace, ["/tmp/项目"])
         XCTAssertEqual(sessions.selection, ["one"])
         window.close()
@@ -1961,7 +2075,7 @@ extension NativeTests {
         _ = NSApplication.shared
         let (model, messages) = browser()
         try catalog(model, messages, [sessionRow()])
-        model.selection = ["one"]; model.choose(); model.showDetail(); model.memoryExpanded = true; model.readMemory()
+        model.selection = ["one"]; model.choose(); model.showDetail(); model.selectedTab = .memory; model.memoryExpanded = true; model.readMemory()
         guard case .memory(let request, let session, _) = messages.requests.last else { return XCTFail("缺少读取命令") }
         let path = "主题/长中文工作笔记 👩🏽‍💻 é.md"
         let page = NotePage(session: session, path: path, absolute: "/isolated/notes/" + path, text: String(repeating: "已验证的结果与尚未确认的边界。", count: 20), from: 1, through: 6, totalLines: 6, complete: true, next: nil, cursor: "opaque", links: [NoteLink(kind: "source", label: "原始交代", source: MemorySource(session: "one", entry: 1))])
@@ -1972,6 +2086,8 @@ extension NativeTests {
             defer { window.close() }
             try await assertFrameRender(window, name: "u131-memory-\(Int(width))")
             model.followNoteLink(page.links[0], index: 0)
+            XCTAssertTrue(model.inspectorVisible, "查看来源在右侧检查器打开，不顶替笔记正文")
+            XCTAssertEqual(model.memory?.page?.path, path)
             guard case .memorySource(let sourceRequest, _, let source, _, _, _) = messages.requests.last else { return XCTFail("缺少来源读取请求") }
             let excerpt = "来源原话：先核对条件，再判断是否适用于当前任务。\n这是原用户交代，不替代当前工作的授权。\n" + String(repeating: "保留已验证结果与未决问题的区别。", count: 8)
             model.receive(.memoryResult(request: sourceRequest, serviceInstance: testIdentity.serviceInstance, session: session, notes: nil, material: MaterialPage(source: source, speaker: "用户", kind: "user", text: excerpt, total: 5000, complete: false, next: excerpt.count), error: nil))
@@ -1993,5 +2109,322 @@ extension NativeTests {
             XCTAssertEqual(view.bounds.width, width, accuracy: 1)
             try await assertFrameRender(window, name: "u123-session-\(Int(width))")
         }
+    }
+
+    func testV020SettingsContractAlignmentAndLegacyMigration() async throws {
+        let room = try temp()
+        let base = room.appendingPathComponent(".magic")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let configPath = base.appendingPathComponent("config.json").path
+        let legacy: [String: Any] = [
+            "providers": ["ds": ["vendor": "deepseek"]],
+            "models": ["default": ["provider": "ds", "model": "deepseek-chat"]],
+        ]
+        try PrivateFiles.write(JSONSerialization.data(withJSONObject: legacy), to: URL(fileURLWithPath: configPath), mode: 0o600)
+
+        let metadata = try SettingsFile.read(helperApp.appendingPathComponent("Contents/Resources/settings-data.json").path)
+        XCTAssertTrue(metadata["vendors"].array.contains { $0["vendor"].text == "glm" })
+        XCTAssertEqual(metadata["preview"]["cells"].array.map(\.text), ["session", "branch", "model", "reasoning", "context", "workspace"])
+
+        // 禁止 default 作为模型档位或角色模型选项
+        XCTAssertFalse(SettingsValue.object(["type": .string("model.configure"), "choice": .string("default"), "provider": .string("ds"), "model": .string("deepseek-chat")]).validSettingsAction)
+        XCTAssertFalse(SettingsValue.object(["type": .string("model.clear"), "choice": .string("default")]).validSettingsAction)
+        XCTAssertThrowsError(try SettingsValidation.config(.object(["providers": .object(["ds": .object(["vendor": .string("deepseek")])]), "agentRoles": .object(["r": .object(["name": .string("R"), "instructions": .string("I"), "model": .object(["choice": .string("default")])])])])))
+
+        let baseReq = SettingsValue.object(["request": .string("r1"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath)])
+        let readResult = try await SettingsCall.run(metadataURL: helperApp.appendingPathComponent("Contents/Resources/settings-data.json"), request: baseReq, environment: [:])
+        let snap = try XCTUnwrap(readResult.snapshot)
+        XCTAssertEqual(snap.configuration["models"]["default"], .null)
+        XCTAssertEqual(snap.configuration["models"]["cantrip"]["model"], .string("deepseek-chat"))
+        XCTAssertEqual(snap.configuration["models"]["spell"]["model"], .string("deepseek-chat"))
+        XCTAssertEqual(snap.configuration["models"]["arcane"]["model"], .string("deepseek-chat"))
+        XCTAssertEqual(snap.configuration["defaultTier"], .string("cantrip"))
+        XCTAssertEqual(snap.configuration["inputMode"], .string("queue"))
+        XCTAssertEqual(snap.configuration["turnDuration"], .string("elapsed"))
+
+        // 写入 defaultTier、inputMode、turnDuration、voice、ackTimeoutMs 与 branch 状态行格
+        let prefsReq = SettingsValue.object([
+            "request": .string("r2"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath),
+            "stamp": snap.stamp.map(SettingsValue.string) ?? .null,
+            "action": .object([
+                "type": .string("prefs.set"),
+                "turnDuration": .string("active"),
+                "inputMode": .string("insert"),
+                "voice": .bool(true),
+                "ackTimeoutMs": .number(3600000),
+                "statusLine": .object(["cells": .strings(["session", "branch", "model"]), "color": .bool(true)]),
+            ]),
+        ])
+        let prefsResult = try await SettingsCall.run(metadataURL: helperApp.appendingPathComponent("Contents/Resources/settings-data.json"), request: prefsReq, environment: [:])
+        XCTAssertTrue(prefsResult.saved)
+        let prefsSnap = try XCTUnwrap(prefsResult.snapshot)
+        XCTAssertEqual(prefsSnap.configuration["turnDuration"], .string("active"))
+        XCTAssertEqual(prefsSnap.configuration["inputMode"], .string("insert"))
+        XCTAssertEqual(prefsSnap.configuration["experimental"]["voice"], .bool(true))
+        XCTAssertEqual(prefsSnap.configuration["ackTimeoutMs"], .number(3600000))
+        XCTAssertEqual(prefsSnap.configuration["statusLine"]["cells"], .strings(["session", "branch", "model"]))
+
+        let tierReq = SettingsValue.object([
+            "request": .string("r3"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath),
+            "stamp": prefsSnap.stamp.map(SettingsValue.string) ?? .null,
+            "action": .object(["type": .string("model.defaultTier"), "tier": .string("arcane")]),
+        ])
+        let tierResult = try await SettingsCall.run(metadataURL: helperApp.appendingPathComponent("Contents/Resources/settings-data.json"), request: tierReq, environment: [:])
+        XCTAssertTrue(tierResult.saved)
+        XCTAssertEqual(tierResult.snapshot?.configuration["defaultTier"], .string("arcane"))
+    }
+
+    @MainActor func testNativeEvidencePathsGitContextAndAppPreferences() throws {
+        let data = try fixture("projection-evidence")
+        let response = try JSONDecoder().decode(NativeResponse.self, from: data)
+        guard case .projection(let projection) = response else { return XCTFail("应解码为 projection") }
+        XCTAssertEqual(projection.evidencePaths, ["/tmp/native-fixture/.magic/logs"])
+        XCTAssertEqual(projection.works.first?.git?.displayLabel, "⎇ feat/macos-app-redesign")
+
+        let room = try temp()
+        let first = AppModel(appURL: room.appendingPathComponent("NoHelper.app"), validationRoot: room,
+                             notificationPort: NotificationCoordinator(send: { _ in }))
+        XCTAssertEqual(first.appearance, .system)
+        XCTAssertEqual(first.language, .system)
+        first.setAppearance(.dark)
+        first.setLanguage(.zhHans)
+
+        let second = AppModel(appURL: room.appendingPathComponent("NoHelper.app"), validationRoot: room,
+                              notificationPort: NotificationCoordinator(send: { _ in }))
+        XCTAssertEqual(second.appearance, .dark)
+        XCTAssertEqual(second.language, .zhHans)
+    }
+
+    @MainActor func testSlice1DMarkdownLocalizationThemeAndWorkbenchComponents() throws {
+        let blocks = MarkdownBlock.parse("""
+        # 标题
+        说明段落
+
+        ```swift
+        let answer = 42
+        print(answer)
+        ```
+        后续补充
+        """)
+        XCTAssertEqual(blocks, [
+            .prose("# 标题\n说明段落"),
+            .code(language: "swift", code: "let answer = 42\nprint(answer)"),
+            .prose("后续补充"),
+        ])
+
+        XCTAssertEqual(L10n.t("中文", "English", language: .zhHans), "中文")
+        XCTAssertEqual(L10n.t("中文", "English", language: .en), "English")
+        XCTAssertNil(AppAppearance.system.colorScheme)
+        XCTAssertEqual(AppAppearance.light.colorScheme, .light)
+        XCTAssertEqual(AppAppearance.dark.colorScheme, .dark)
+
+        XCTAssertEqual(SettingsCategory.all.map(\.id), ["general", "models", "tools", "materials", "terminal", "advanced"])
+        XCTAssertEqual(AppModel.normalizedSettingsCategory("app"), "general")
+        XCTAssertEqual(AppModel.normalizedSettingsCategory("roles"), "materials")
+
+        let room = try temp()
+        let model = AppModel(appURL: helperApp, validationRoot: room, notificationPort: NotificationCoordinator(send: { _ in }))
+        XCTAssertTrue(model.appVersionDisplay.contains("0.2.0"))
+        XCTAssertTrue(model.appVersionDisplay.contains("Build"))
+
+        let aquaAccent = NSColor(MagicStyle.accent).usingColorSpace(.sRGB)
+        XCTAssertNotNil(aquaAccent)
+        // 品牌青碧 #2B8A98 -> r ≈ 0.169, b ≈ 0.596 (非旧高饱和紫)
+        XCTAssertLessThan(aquaAccent?.redComponent ?? 1, 0.25)
+        XCTAssertGreaterThan(aquaAccent?.blueComponent ?? 0, 0.5)
+    }
+
+    @MainActor func testPhase2WireDecodingAndGovernanceRequests() throws {
+        let projData = try fixture("work-phase2-projection")
+        let projResp = try JSONDecoder().decode(NativeResponse.self, from: projData)
+        guard case .projection(let proj) = projResp else { return XCTFail("应解码为 phase2 projection") }
+        let work = try XCTUnwrap(proj.works.first)
+        XCTAssertEqual(work.queuedInputs, 2)
+        XCTAssertEqual(work.goal?.text, "完成阶段 2 协议扩展并通过全部测试")
+        XCTAssertEqual(work.goal?.verdicts.first?.verdict, "continue")
+        XCTAssertEqual(work.plan?.goal, "推进 DAG 执行并核验")
+        XCTAssertEqual(work.plan?.steps.count, 2)
+        XCTAssertEqual(work.workGraph?.nodes.count, 2)
+        XCTAssertEqual(work.workGraph?.nodes[0].displayState, .passed)
+        XCTAssertEqual(work.workGraph?.nodes[1].displayState, .ready)
+        XCTAssertEqual(work.workGraph?.nodes[0].verification?.satisfied, ["单测通过"])
+        XCTAssertEqual(work.workGraph?.nodes[0].verification?.commandChecks?.first?.exitCode, 0)
+        XCTAssertEqual(work.workGraph?.nodes[0].usage?.totalTokens, 1600)
+        XCTAssertEqual(work.pendingDeliveries?.first?.delegationId, 2)
+        XCTAssertEqual(work.members?.last?.retired, true)
+        if case .choiceInput(let qId, _, let title, _, _, _)? = work.pendingQuestion {
+            XCTAssertEqual(qId, "q-confirm-1")
+            XCTAssertEqual(title, "开工确认（工作图 · 2 个节点）")
+        } else {
+            XCTFail("应解码出 choice-input")
+        }
+
+        let actionResData = try fixture("action-result")
+        let actionRes = try JSONDecoder().decode(NativeResponse.self, from: actionResData)
+        guard case .actionResult(let reqId, _, let ok, let note, _) = actionRes else { return XCTFail("应解码为 actionResult") }
+        XCTAssertEqual(reqId, "req-goal-1")
+        XCTAssertTrue(ok)
+        XCTAssertEqual(note, "已设定 /goal")
+
+        let requests: [NativeRequest] = [
+            .answerQuestion(request: "r1", serviceInstance: "s1", answer: .secretAuth(requestId: "q1", secret: "pw", cancelled: nil)),
+            .answerQuestion(request: "r2", serviceInstance: "s1", answer: .choiceApprove(requestId: "q2")),
+            .answerQuestion(request: "r3", serviceInstance: "s1", answer: .choiceFeedback(requestId: "q2", text: "补充单测")),
+            .toggleGoal(request: "r4", serviceInstance: "s1", session: "sess-1", action: "set", text: "完成提交"),
+            .resolveCollaboration(request: "r5", serviceInstance: "s1", session: "sess-1", delegation: 3, action: "receive"),
+        ]
+        for req in requests {
+            let encoded = try JSONEncoder().encode(req)
+            let decoded = try JSONDecoder().decode(NativeRequest.self, from: encoded)
+            XCTAssertEqual(decoded, req)
+        }
+    }
+
+    @MainActor func testPhase2WorkbenchLayoutFormattingAndSelection() throws {
+        let projData = try fixture("work-phase2-projection")
+        let projResp = try JSONDecoder().decode(NativeResponse.self, from: projData)
+        guard case .projection(let proj) = projResp else { return XCTFail("应解码为 phase2 projection") }
+        let work = try XCTUnwrap(proj.works.first)
+        let graph = try XCTUnwrap(work.workGraph)
+
+        // 1. 拓扑分层与循环防御
+        let layers = WorkGraphLayout.topologicalLayers(nodes: graph.nodes)
+        XCTAssertEqual(layers.map { $0.map(\.nodeId) }, [["n1"], ["n2"]])
+
+        let cyclicA = NativeWorkNode(nodeId: "a", scope: "A", expects: "A", state: .working, displayState: .ready, dependsOn: ["b"], tools: ["read"], readPaths: nil, writePaths: nil, verify: nil, assigneeSession: nil, assigneeName: nil, delegationId: nil, delivery: nil, verification: nil, usage: nil)
+        let cyclicB = NativeWorkNode(nodeId: "b", scope: "B", expects: "B", state: .working, displayState: .pending, dependsOn: ["a"], tools: ["read", "edit"], readPaths: nil, writePaths: ["src"], verify: ["bun test"], assigneeSession: nil, assigneeName: nil, delegationId: nil, delivery: nil, verification: nil, usage: nil)
+        let cyclicLayers = WorkGraphLayout.topologicalLayers(nodes: [cyclicA, cyclicB])
+        XCTAssertEqual(Set(cyclicLayers.flatMap { $0.map(\.nodeId) }), Set(["a", "b"]))
+
+        // 2. 进度汇总与空图防御
+        let summary = WorkGraphLayout.progressSummary(graph)
+        XCTAssertEqual(summary.passed, 1)
+        XCTAssertEqual(summary.total, 2)
+        XCTAssertEqual(WorkGraphLayout.progressBadgeText(graph), "图 1/2")
+        let emptyGraph = NativeWorkGraph(collaborationId: "empty", authorized: false, nodes: [])
+        XCTAssertNil(WorkGraphLayout.progressBadgeText(emptyGraph))
+
+        // 3. /goal 时长格式化
+        let baseMs: Double = 1_790_400_000_000
+        XCTAssertEqual(WorkGraphLayout.formatDuration(fromMs: baseMs, nowMs: baseMs + 30_000), "<1m")
+        XCTAssertEqual(WorkGraphLayout.formatDuration(fromMs: baseMs, nowMs: baseMs + 14 * 60_000), "14m")
+        XCTAssertEqual(WorkGraphLayout.formatDuration(fromMs: baseMs, nowMs: baseMs + 120 * 60_000), "2h")
+        XCTAssertEqual(WorkGraphLayout.formatDuration(fromMs: baseMs, nowMs: baseMs + 125 * 60_000), "2h 5m")
+        let goal = try XCTUnwrap(work.goal)
+        XCTAssertEqual(WorkGraphLayout.goalBadgeText(goal, nowMs: goal.setAt + 14 * 60_000), "🎯 14m")
+
+        // 4. Token 消耗、只读/核验角标、question 摘要与 Git 上下文共生（I2）
+        let n1Usage = try XCTUnwrap(graph.nodes[0].usage)
+        XCTAssertEqual(WorkGraphLayout.formatTokenUsage(n1Usage), "3 次 · 1.6k tok")
+        XCTAssertEqual(WorkGraphLayout.nodeRoleBadges(graph.nodes[0]), ["核验(1)"])
+        XCTAssertEqual(WorkGraphLayout.nodeRoleBadges(cyclicA), ["只读"])
+        XCTAssertEqual(work.pendingQuestion?.shortSummary, "开工确认（工作图 · 2 个节点） · n1 · 拆分接口与单测")
+        XCTAssertEqual(NativePendingQuestion.secretAuth(requestId: "sq-1", command: "sudo launchctl").shortSummary, "等待 sudo 认证 · sudo launchctl")
+
+        let workWithGit = try changed(work, ["git": ["branch": "feat/dag", "shortSha": "abc1234", "repoName": "magic-code", "isWorktree": true, "path": "/tmp/wt"]])
+        XCTAssertEqual(workWithGit.git?.displayLabel, "⑂ magic-code · feat/dag")
+        XCTAssertEqual(workWithGit.goal?.text, work.goal?.text)
+        XCTAssertEqual(workWithGit.workGraph?.nodes.count, 2)
+
+        // 5. SessionBrowserModel 节点选中与清理周期
+        let (model, messages) = browser(works: [workWithGit])
+        let row = NativeSession(background: workWithGit.background, id: workWithGit.session, title: workWithGit.title, at: workWithGit.since,
+                                workspace: workWithGit.workspace, archived: false, canArchive: false, terminalOpen: false,
+                                state: workWithGit.state, reason: workWithGit.reason, recentInput: nil, recentProgress: nil)
+        try catalog(model, messages, [row])
+        model.selection = [row.id]
+        model.choose()
+        XCTAssertNil(model.selectedWorkNodeId)
+        model.selectWorkNode("n1")
+        XCTAssertTrue(model.inspectorVisible)
+        XCTAssertEqual(model.selectedWorkNode?.nodeId, "n1")
+        XCTAssertEqual(model.selectedWorkNode?.verification?.satisfied, ["单测通过"])
+        model.choose()
+        XCTAssertNil(model.selectedWorkNodeId)
+    }
+
+    @MainActor func testPhase2GovernanceInteractiveActionsAndSecretClearing() throws {
+        // 1. SecretAuthDraft 取值后必须立即清空内存，取消同理
+        var draft = SecretAuthDraft(text: "sudo-pw-123")
+        XCTAssertEqual(draft.takeSecretAndClear(), "sudo-pw-123")
+        XCTAssertEqual(draft.text, "")
+        XCTAssertEqual(draft.takeSecretAndClear(), "")
+        draft.text = "to-be-cancelled"
+        draft.clear()
+        XCTAssertEqual(draft.text, "")
+
+        // 2. SessionBrowserModel 轻量治理动作与 actionResult 状态回收
+        let (model, messages) = browser()
+        XCTAssertFalse(model.governanceBusy)
+
+        // choice-input approve
+        model.answerQuestion(.choiceApprove(requestId: "q-approve-1"), request: "req-q1")
+        XCTAssertTrue(model.governanceBusy)
+        if case let .answerQuestion(req, service, answer)? = messages.requests.last {
+            XCTAssertEqual(req, "req-q1")
+            XCTAssertEqual(service, testIdentity.serviceInstance)
+            XCTAssertEqual(answer, .choiceApprove(requestId: "q-approve-1"))
+        } else {
+            return XCTFail("应发送 choiceApprove 请求")
+        }
+        model.receive(.actionResult(request: "req-q1", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已确认开工", error: nil))
+        XCTAssertFalse(model.governanceBusy)
+        XCTAssertEqual(model.operationMessage, "已确认开工")
+
+        // secret-auth: 操作提示绝不回显秘文
+        model.answerQuestion(.secretAuth(requestId: "q-sec-1", secret: "top-secret-pw", cancelled: nil), request: "req-sec")
+        XCTAssertTrue(model.governanceBusy)
+        model.receive(.actionResult(request: "req-sec", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已提交认证", error: nil))
+        XCTAssertFalse(model.governanceBusy)
+        XCTAssertEqual(model.operationMessage, "已提交认证")
+        XCTAssertFalse((model.operationMessage ?? "").contains("top-secret-pw"))
+
+        // /goal set & clear
+        model.toggleGoal(session: "s1", action: "set", text: "完成全量回归", request: "req-goal-set")
+        if case let .toggleGoal(req, _, session, action, text)? = messages.requests.last {
+            XCTAssertEqual(req, "req-goal-set")
+            XCTAssertEqual(session, "s1")
+            XCTAssertEqual(action, "set")
+            XCTAssertEqual(text, "完成全量回归")
+        } else {
+            return XCTFail("应发送 toggleGoal set 请求")
+        }
+        model.receive(.actionResult(request: "req-goal-set", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已设定 /goal", error: nil))
+        XCTAssertFalse(model.governanceBusy)
+
+        model.toggleGoal(session: "s1", action: "clear", request: "req-goal-clear")
+        if case let .toggleGoal(req, _, session, action, text)? = messages.requests.last {
+            XCTAssertEqual(req, "req-goal-clear")
+            XCTAssertEqual(session, "s1")
+            XCTAssertEqual(action, "clear")
+            XCTAssertNil(text)
+        } else {
+            return XCTFail("应发送 toggleGoal clear 请求")
+        }
+        model.receive(.actionResult(request: "req-goal-clear", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已解除 /goal", error: nil))
+
+        // collaboration receive & abandon
+        model.resolveCollaboration(session: "s1", delegation: 7, action: "receive", request: "req-recv")
+        if case let .resolveCollaboration(req, _, session, delegation, action)? = messages.requests.last {
+            XCTAssertEqual(req, "req-recv")
+            XCTAssertEqual(session, "s1")
+            XCTAssertEqual(delegation, 7)
+            XCTAssertEqual(action, "receive")
+        } else {
+            return XCTFail("应发送 resolveCollaboration receive 请求")
+        }
+        model.receive(.actionResult(request: "req-recv", serviceInstance: testIdentity.serviceInstance, ok: false, note: nil, error: "该请求已结束或不存在"))
+        XCTAssertFalse(model.governanceBusy)
+        XCTAssertEqual(model.operationMessage, "该请求已结束或不存在")
+
+        model.resolveCollaboration(session: "s1", delegation: 8, action: "abandon", request: "req-aban")
+        if case let .resolveCollaboration(_, _, _, delegation, action)? = messages.requests.last {
+            XCTAssertEqual(delegation, 8)
+            XCTAssertEqual(action, "abandon")
+        } else {
+            return XCTFail("应发送 resolveCollaboration abandon 请求")
+        }
+        model.receive(.actionResult(request: "req-aban", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已放弃认收", error: nil))
+        XCTAssertEqual(model.operationMessage, "已放弃认收")
     }
 }

@@ -133,7 +133,7 @@ describe('`/mcp` · 查询那一屏', () => {
     // ⚠️ U61 起这一句多了 `← 退`（接管屏里 `←` 弹一层、`esc` 全收——两个动作两个键）；
     //    本句问的那半句（**不说「回车 定」**）一个字没变。
     expect(app.view().status.hint).toBe('')
-    expect(app.picker()?.hint).toContain('Esc 返回')
+    expect(app.picker()?.hint).toContain('Esc back')
     expect(app.view().status.hint).not.toContain('回车')
   })
 
@@ -281,11 +281,11 @@ describe('屏上（真外壳 ＋ 真帧）', () => {
     // 失联那一台的缘由**说得出是为什么**（不必去猜）
     expect(frame.has('本版不支持登录授权')).toBe(true)
     expect(stage.shell.getView().dock.kind).toBe('picker') // 抽屉接管着
-    expect(frame.dock.map(line => line.text).join('\n')).toContain('Esc 返回')
-    expect(frame.statusLine).not.toContain('Esc 返回')
+    expect(frame.dock.map(line => line.text).join('\n')).toContain('Esc back')
+    expect(frame.statusLine).not.toContain('Esc back')
 
     stage.press(ESC)
     const after = await stage.screen(WIDE)
-    expect(after.dock.some((line) => line.text.includes('›'))).toBe(true)
+    expect(after.dock.some((line) => line.text.includes('❯'))).toBe(true)
   })
 })

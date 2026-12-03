@@ -108,14 +108,14 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
     const c = await createUiSession({ sandbox: { ...sandbox, workspace: workspaceB }, artifacts: join(sandbox.root, 'frames'), env: envs.C, anchors: { ...sandbox.anchors, ready: () => ({ text: '工作A' }) }, argv: ['resume', session] }); windows.push(c)
     expect(existsSync(join(sandbox.root, 'tool-C.json'))).toBe(false)
     for (const label of ['A', 'B']) writeFileSync(join(sandbox.root, `release-${label}`), '')
-    await c.wait({ text: '环境A完成' }, { timeoutMs: 15000 }); await c.wait({ text: '○ 空闲' })
-    await b.wait({ text: '环境B完成' }, { timeoutMs: 15000 }); await b.wait({ text: '○ 空闲' })
+    await c.wait({ text: '环境A完成' }, { timeoutMs: 15000 }); await c.wait({ text: '● Ready' })
+    await b.wait({ text: '环境B完成' }, { timeoutMs: 15000 }); await b.wait({ text: '● Ready' })
     expect(received.filter(row => row.key === 'C')).toHaveLength(0)
     writeFileSync(join(sandbox.root, 'release-C'), '')
     await c.send('继续C', { until: { text: '继续C' } }); await c.key('enter')
     // **沿用工作的环境**（三期）：接回的是 A 的工作——继续那趟跑在**存活的原实例**上，
     // 环境探针写回 tool-A.json（WORK_MARK='A'、A 的工作区），不再是新窗口的环境。
-    await c.wait({ text: '沿用原环境继续完成。' }, { timeoutMs: 15000 }); await c.wait({ text: '○ 空闲' })
+    await c.wait({ text: '沿用原环境继续完成。' }, { timeoutMs: 15000 }); await c.wait({ text: '● Ready' })
     const continued = JSON.parse(readFileSync(join(sandbox.root, 'tool-A.json'), 'utf8'))
     expect(continued.cwd).toBe(realpathSync(sandbox.workspace)); expect(continued.env.WORK_MARK).toBe('A')
     for (const label of ['A', 'B']) {

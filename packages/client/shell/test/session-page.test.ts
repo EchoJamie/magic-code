@@ -29,7 +29,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import type { Entry, KernelEvent } from '@magic/contracts'
-import { bannerOf } from '../src/banner.ts'
+import { MAGIC_WORDMARK } from '../src/theme/tokens.ts'
 import type { ShellView } from '../src/view.ts'
 import { event } from './events.ts'
 import { createStage, show } from './screen.ts'
@@ -83,11 +83,10 @@ const countOf = (frame: Frame, needle: string): number =>
   frame.screen.lines.filter((line) => line.includes(needle)).length
 
 /** 屏上「字标画幅首行」出现几次——`bannerCopies` 每多一份＝终端上多一块字标。 */
-function bannerCopies(frame: Frame, columns: number): number {
-  // `bannerOf` 交出来的已经是**带缩进的那一行**（`BANNER_INDENT` 在里面加好了）
-  const art = (bannerOf(columns)[0]?.text ?? '').replace(/\s+$/u, '')
+function bannerCopies(frame: Frame): number {
+  const art = `  ${MAGIC_WORDMARK[0]}`
 
-  return frame.screen.lines.filter((line) => line.replace(/\s+$/u, '') === art).length
+  return frame.screen.lines.filter((line) => line.startsWith(art)).length
 }
 
 /** 逐帧录一串——第 0 帧＝装载（开机那一屏），其后每步一拍。 */
@@ -158,17 +157,15 @@ describe('① 开机 → 切走 → 切回：屏上始终只有那一份字标',
     const frame = await show(views, WIDE)
 
     // **只有一份**——开机印的那一份（切走／切回都不重印）
-    expect(bannerCopies(frame, WIDE.columns)).toBe(1)
+    expect(bannerCopies(frame)).toBe(1)
     // **且在最前**：记录区第 0 行是字标块前那道留白，紧接着就是画幅首行
-    const banner = bannerOf(WIDE.columns).map((line) => line.text.replace(/\s+$/u, ''))
-    expect(frame.screen.lines.slice(0, banner.length + 1).slice(1)).toEqual(banner)
+    expect(frame.screen.lines[0]).toBe('')
+    expect(frame.screen.lines[1]?.startsWith(`  ${MAGIC_WORDMARK[0]}`)).toBe(true)
 
     // **两条会话的记录各铺各的**：甲那两行印过两遍（开机 ＋ 切回来），乙那一行一遍
-    expect(countOf(frame, '› 甲：看看有什么')).toBe(2)
-    // ⚠️ **U112 换锚**：助手正文的 `⏺ ` 标记退场（正文顶格）——原锚 `⏺ 甲：列一下。`
-    //    现在数到 0。判据本身没变：**这一行印过两遍**（开机 ＋ 切回来），只是不再带标记。
+    expect(countOf(frame, '❯ 甲：看看有什么')).toBe(2)
     expect(countOf(frame, '甲：列一下。')).toBe(2)
-    expect(countOf(frame, '› 乙：就一句')).toBe(1)
+    expect(countOf(frame, '❯ 乙：就一句')).toBe(1)
   })
 
   test('**回执每次都在**（连切两次）：两条 `· 已切到`，条数＝切了几次', async () => {
@@ -213,7 +210,7 @@ describe('② 切到一条还没有记录的会话', () => {
     // 视图里存的是正文（缩进那个形是渲染层加的，见 `components/log.ts`——U112 起回执**不带记号**）
     expect(view.settled[0]?.kind === 'receipt' ? view.settled[0].text : '').toBe('已切到 乙的事')
     // 屏那一侧：字标仍只一份；回执在；**它下面一条记录行都没有**
-    expect(bannerCopies(frame, WIDE.columns)).toBe(1)
+    expect(bannerCopies(frame)).toBe(1)
     expect(countOf(frame, '已切到 乙的事')).toBe(1)
     expect(frame.content.at(-1)?.text).toBe('  已切到 乙的事') // 缩进一级（无记号）
   })
@@ -264,9 +261,16 @@ describe('④ `/clear`：成了不回文案 · 没成把 note 接上', () => {
     const before = await show(views.slice(0, 3), WIDE) // 敲之前那一屏
     const after = await show(views, WIDE) // 开成之后那一屏
 
-    // 多出来的**正好**是这一页的启动区：留白 ＋ 画幅 ＋ 留白（与 `contentOf` 剥的是同一块）
-    const art = bannerOf(WIDE.columns).map((line) => line.text.replace(/\s+$/u, ''))
-    expect(after.content.map((line) => line.text).slice(before.content.length)).toEqual(['', '› /clear', '', ...art, ''])
+    const added = after.content.map((line) => line.text.trim()).slice(before.content.length)
+    expect(added[0]).toBe('')
+    expect(added[1]).toBe('❯ /clear')
+    expect(added[2]).toBe('')
+    expect(added[3]?.startsWith(MAGIC_WORDMARK[0])).toBe(true)
+    expect(added[4]?.startsWith(MAGIC_WORDMARK[1])).toBe(true)
+    expect(added[4]).toContain('Magic Code')
+    expect(added[5]).toBe(MAGIC_WORDMARK[2].trimEnd())
+    expect(added[6]).toBe('')
+    expect(added).toHaveLength(7)
     // 而**文案一条都没有**：U43 补条那句作废之后，`/clear` 的收场就是「清屏 ＋ 字标」两样
     // ⚠️ **U112 换锚**：回执行不再以 `· ` 起头（那个字形只做行内分隔）——原锚
     //    「这一页里有没有 `· ` 开头的行」退场后**恒真**（量不出东西）。同一条话改按
@@ -292,10 +296,10 @@ describe('④ `/clear`：成了不回文案 · 没成把 note 接上', () => {
     expect(after.has('已开一条新会话')).toBe(false)
     // 「按了没反应」那一格被接上了：多出来的**正好**是内核那句
     // ⚠️ **U112**：回执行不带记号了，只剩缩进一级（原文一字不差）
-    expect(after.content.map((line) => line.text)).toEqual([
-      ...before.content.map((line) => line.text),
-      '', '› /clear',
-      `  ${BUSY_NOTE}`,
+    expect(after.content.map((line) => line.text.trim())).toEqual([
+      ...before.content.map((line) => line.text.trim()),
+      '', '❯ /clear',
+      BUSY_NOTE,
     ])
     expect(countOf(after, BUSY_NOTE)).toBe(1) // 每件事只报一次
   })

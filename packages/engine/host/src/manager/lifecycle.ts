@@ -16,15 +16,44 @@ import {
   tailOf,
 } from '@magic/host'
 import type { CollaborationNativeGroup, RunRecord } from '@magic/host'
+import { createWorktreePort } from '@magic/resources'
+import { existsSync } from 'node:fs'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import { installStopping } from './lifecycle-stopping.ts'
 import type { ManagerContext } from './context.ts'
 
 /** 执行者交接、停止等待与最终收摊。 */
 export function installLifecycle(ctx: ManagerContext): void {
-  const { options, now, store, executors, lastRuns, connections, sessions, control, collaboration, diagnosticLog, identity, stopReports, stopGenerations, stopContent, collaborationStopVersions, sudoRequests, collaborationInputs } = ctx
+  const { options, now, store, executors, lastRuns, connections, sessions, control, collaboration, diagnosticLog, identity, stopReports, stopGenerations, stopContent, collaborationStopVersions, questionRequests, collaborationInputs } = ctx
   const { clients } = connections
   const { workRoot, isArchived } = sessions
+
+  const activeCollaboratorsOf = (rootSession: string): readonly string[] => {
+    const group = captureCollaborationNative(store.collaboration, [rootSession]).groups[0] as CollaborationNativeGroup | undefined
+    if (group === undefined) return []
+    const collab = group.collaboration
+    return group.members
+      .filter(m => {
+        if (m.agentId === collab.coordinatorId) return false
+        const live = ctx.liveOf(m.sessionId)
+        if (live !== undefined && live.run.ended === undefined) return true
+        if (m.reachability === 'historical') return false
+        return group.delegations.some(d =>
+          d.assigneeId === m.agentId
+          && (!['received', 'rejected', 'cancelled'].includes(d.state)
+            || (d.deliveryMessageId !== undefined && d.receivedAt === undefined)),
+        )
+      })
+      .map(m => m.name)
+  }
+
+  const worktreePort = createWorktreePort({
+    magicBase: options.magic.base,
+    store: store.worktrees,
+    now,
+    activeCollaboratorCheck: activeCollaboratorsOf,
+  })
+  ctx.worktree = worktreePort
 
   const stopGeneration = (run: RunRecord): number => {
     let gen = stopGenerations.get(run)
@@ -83,9 +112,16 @@ export function installLifecycle(ctx: ManagerContext): void {
     if (existing === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) throw new Error('该成员上一代资源仍待核实')
     if (ctx.stopped) throw new Error('管理者正在退出')
     if (isArchived(agent.sessionId)) throw new Error(ARCHIVED_NOTE)
+    const rootSession = workRoot(agent.sessionId)
+    const wtId = store.worktrees.getSessionActiveWorktree(rootSession)
+    const activeWt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
+    const activeWorktreeRoot = activeWt !== undefined && activeWt.state === 'active' && existsSync(activeWt.path)
+      ? activeWt.path
+      : undefined
     const executor = existing ?? ctx.spawn({
       session: agent.sessionId, explicit: true,
-      cwd: agent.workspace[0] ?? ''
+      cwd: agent.workspace[0] ?? '',
+      ...(activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot }),
     })
     if (executor === undefined) throw new Error('无法启动成员执行者')
     for (const conn of clients.values()) if (conn.selectedSession === agent.sessionId && conn.target !== executor) connections.bind(conn, executor)
@@ -236,23 +272,79 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'snapshot':
         connections.onSnapshot(executor, message.seq, message.snapshot)
         return
-      case 'sudo.request': {
+      case 'question.request': {
+        const question = message.question
         // 同一 requestId 只认一次；没有窗口看着这一代就当场取消（命令不启动）。
-        if (sudoRequests.has(message.requestId)) return
-        sudoRequests.set(message.requestId, { executor, command: message.command })
+        if (questionRequests.has(question.requestId)) return
+        questionRequests.set(question.requestId, { kind: 'secret-auth', executor, question })
         const watchers = connections.watching(executor)
         if (watchers.length === 0) {
-          ctx.cancelSudo(message.requestId, executor)
+          ctx.cancelQuestion(question.requestId, executor)
           return
         }
         for (const conn of watchers) {
-          conn.link.send({ t: 'sudo.request', requestId: message.requestId, command: message.command })
+          conn.link.send({ t: 'question.request', question })
+        }
+        if (executor.run.session !== null) {
+          ctx.notify(executor.run.session, 'needs-you', `question:${question.requestId}`, `等待 sudo 认证：${question.command}`, { session: executor.run.session }, now())
+          ctx.pushRuns(true)
         }
         return
       }
-      case 'sudo.cancel':
-        ctx.cancelSudo(message.requestId, executor)
+      case 'question.cancel':
+        ctx.cancelQuestion(message.requestId, executor)
         return
+      case 'worktree.request': {
+        const session = executor.run.session
+        if (session === null) {
+          send(executor, { t: 'worktree.reply', requestId: message.requestId, reply: { ok: false, reason: '执行身份尚未绑定' } })
+          return
+        }
+        const root = workRoot(session)
+        void (async (): Promise<import('@magic/contracts').WorktreeOperationReply> => {
+          const req = message.request
+          switch (req.action) {
+            case 'list':
+              return { ok: true, list: await worktreePort.list(req) }
+            case 'create':
+              return { ok: true, mutation: await worktreePort.create({ ...req.input, workRoot: root }) }
+            case 'switch':
+              return { ok: true, mutation: await worktreePort.switchTo({ ...req.input, workRoot: root }) }
+            case 'leave':
+              return { ok: true, mutation: await worktreePort.leave({ ...req.input, workRoot: root }) }
+            case 'remove':
+              return { ok: true, mutation: await worktreePort.remove({ ...req.input, workRoot: root }) }
+            case 'reconcile':
+              return { ok: true, reconcile: await worktreePort.reconcileSession(req) }
+          }
+        })().then(
+          reply => {
+            if (reply.ok && (reply.mutation?.ok || reply.reconcile !== undefined)) {
+              const git = reply.mutation?.git ?? reply.reconcile?.git
+              const activePath = reply.mutation?.activeRoot ?? reply.reconcile?.activeRoot
+              if (git !== undefined) {
+                executor.run.git = git === null ? null : {
+                  branch: git.branch,
+                  ...(git.shortSha === undefined ? {} : { shortSha: git.shortSha }),
+                  repoName: git.repoName,
+                  isWorktree: git.isWorktree,
+                  path: activePath ?? git.root,
+                }
+              }
+              ctx.pushRuns()
+            }
+            send(executor, { t: 'worktree.reply', requestId: message.requestId, reply })
+          },
+          error => {
+            send(executor, {
+              t: 'worktree.reply',
+              requestId: message.requestId,
+              reply: { ok: false, reason: error instanceof Error ? error.message : String(error) },
+            })
+          },
+        )
+        return
+      }
       default:
         return
     }
@@ -321,10 +413,14 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'agent.state':
         run.busy = event.data.state !== 'waiting'
         if (!run.busy && stopContent.get(run)?.stop !== undefined) queueMicrotask(() => { void ctx.notifyStop(run, stopContent.get(run)!.stop!).catch(error => options.log?.(String(error))) })
+        if (!run.busy && run.session !== null) ctx.ensureGraphQuestion(run.session)
         break
       case 'turn.start':
         stopContent.set(run, {})
-        if (run.session !== null) ctx.clearTurnNotice(run.session)
+        if (run.session !== null) {
+          ctx.clearTurnNotice(run.session)
+          ctx.clearSessionQuestion(run.session)
+        }
         stopGenerations.set(run, ctx.nextStopGeneration++)
         run.turnActive = true
         break
@@ -344,14 +440,39 @@ export function installLifecycle(ctx: ManagerContext): void {
         run.lastTurnAt = event.at
         if (run.session !== null) {
           const current = store.attention.list({ sessions: [workRoot(run.session)] })[0]
-          // 同一停点重放保留已读与送达事实；新一轮仍由 turn.start 清除旧原因。
-          if (current?.source?.session !== event.session || current.fact !== String(event.id)) ctx.clearTurnNotice(run.session)
+          // 同一停点重放或活在途的 `needs-you` 保留；新一轮 `turn.start` 清除旧原因。
+          if (current?.kind !== 'needs-you' && (current?.source?.session !== event.session || current.fact !== String(event.id))) {
+            ctx.clearTurnNotice(run.session)
+          }
           if (!event.data.continues && (event.data.reason === 'settled' || event.data.reason === 'error')) queueMicrotask(() => { void ctx.notifyStop(run, event).catch(error => options.log?.(`当前原因读取失败：${String(error)}`)) })
+        }
+        break
+      case 'goal.changed':
+        if (run.session !== null && event.data.lastVerdict?.cause === 'needs-you') {
+          ctx.notify(
+            run.session,
+            'needs-you',
+            `goal:needs-you:${event.id}`,
+            `/goal 等待你的输入：${event.data.lastVerdict.reason}`,
+            { session: run.session, event: event.id },
+            event.at,
+          )
         }
         break
       case 'tool.output.delta':
         run.output = { at, sample: tailOf(run.output?.sample, event.data.text) }
         break
+      case 'git.state': {
+        const g = event.data.git
+        run.git = g === null ? null : {
+          branch: g.branch,
+          ...(g.shortSha === undefined ? {} : { shortSha: g.shortSha }),
+          repoName: g.repoName,
+          isWorktree: g.isWorktree,
+          path: event.data.activeRoot,
+        }
+        break
+      }
       default:
         break
     }
@@ -395,8 +516,8 @@ export function installLifecycle(ctx: ManagerContext): void {
 
   function retire(executor: Executor, reason: string): void {
     if (executor.run.ended !== undefined) return
-    for (const [requestId, request] of sudoRequests) {
-      if (request.executor === executor) ctx.cancelSudo(requestId, executor)
+    for (const [requestId, request] of questionRequests) {
+      if (request.kind === 'secret-auth' && request.executor === executor) ctx.cancelQuestion(requestId, executor)
     }
     for (const [key, owner] of collaborationInputs) if (owner.target === executor.run.session) {
       collaborationInputs.delete(key)

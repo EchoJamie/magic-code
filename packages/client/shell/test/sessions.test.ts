@@ -85,7 +85,7 @@ describe('会话目录（选择器）', () => {
     expect(frame).toContain('记录查询优化')
     expect(frame).toContain('修复时区处理…')
     expect(frame).toContain('正在用')
-    expect(frame).toContain('↑↓ 选择')
+    expect(frame).toContain('↑↓ select')
   })
 
   test('目录为空时给一句话（不空一块）', () => {
@@ -177,27 +177,19 @@ describe('状态行 · 可配与降级', () => {
    * 「圆点没问题；问题是「工作中／等你」**同形只靠颜色分** ⇒ 工作中 `●`、等你 `◊`」。
    */
   test('① 状态打头、量挂在它后面——**工作中与等你分形状**（不靠颜色也分得出）', () => {
-    expect(line({ state: 'working', amount: '0.6s' })).toContain('● 工作中 0.6s')
-    expect(line({ state: 'waiting', amount: '2/3' })).toContain('◊ 等你定夺 2/3')
-    expect(line({ state: 'retrying', amount: '2/3' })).toContain('● 正在重试 2/3')
-    expect(line({ state: 'error' })).toContain('▲ 出错')
+    expect(line({ state: 'working', amount: '0.6s' })).toContain('● Working 0.6s')
+    expect(line({ state: 'waiting', amount: '2/3' })).toContain('◆ Waiting 2/3')
+    expect(line({ state: 'retrying', amount: '2/3' })).toContain('● Retrying 2/3')
+    expect(line({ state: 'error' })).toContain('× Error')
 
-    // **反面**：等你那一格**不是** `●`（改前正是它——同形只靠色的那一形）
-    expect(line({ state: 'waiting' })).not.toContain('● 等你定夺')
+    // **反面**：等你那一格**不是** `●`
+    expect(line({ state: 'waiting' })).not.toContain('● Waiting')
   })
 
-  /**
-   * **默认那条**（设计：「默认给一条（不配也能用）」）——会话名 · 模型 · 上下文占用。
-   *
-   * ⚠️ **模型那一格的口径改过**（2026-11-21 用户明示）：原规「默认那条不放配置回显（用哪个
-   * 模型），用户自己勾才算」**随之作废**——理由是新开一条会话时要一眼看出「用谁在干活」：
-   * 会话名与上下文占用都是这条会话的实况，模型不写时换会话与清屏在屏上一个样子。
-   * （那一格照旧可配：`/config` 里挑掉就不出现。）
-   */
   test('默认那条＝会话名 · 模型 · 上下文占用（模型在默认里）', () => {
     const text = line()
 
-    expect(text.indexOf('○ 空闲')).toBeLessThan(text.indexOf('时区修正'))
+    expect(text.indexOf('● Ready')).toBeLessThan(text.indexOf('时区修正'))
     expect(text.indexOf('时区修正')).toBeLessThan(text.indexOf('MiniMax-M3'))
     expect(text.indexOf('MiniMax-M3')).toBeLessThan(text.indexOf('12.4k'))
   })
@@ -209,40 +201,29 @@ describe('状态行 · 可配与降级', () => {
     expect(text).not.toContain('12.4k') // 没挑的那一格不出现
   })
 
-  /**
-   * **某项当时不可用就整格省掉**（设计原话）——不占位、不显示空值。
-   *
-   * 判据落在**左段逐字**上：五格全挑、四格都拿不到值时，左段应当**一格不差**地剩下
-   * 「① ＋ 会话名」——多一个空格、一个分隔点都算没做到「省掉」。
-   */
   test('某一格不可用 ⇒ **整格省掉**（不占位、不显示空值）', () => {
     const text = line(
       { model: null, usage: null, reasoning: null },
       { cells: ['session', 'model', 'reasoning', 'context', 'workspace'], workspace: null },
     )
 
-    expect(leftOf(text).trim()).toBe('○ 空闲 · 时区修正')
+    expect(leftOf(text).trim()).toBe('● Ready')
+    expect(text.trimStart().startsWith('● Ready   时区修正')).toBe(true)
   })
 
   test('右位**独立**——出现 / 消失不推动左半', () => {
-    const withHint = line({ hint: 'ctrl+c 停或离开' }, {}, 100)
-    const without = line({ hint: '' }, {}, 100)
+    const withHint = line({}, { hints: [{ key: 'Esc', label: 'stop' }] }, 100)
+    const without = line({}, { hints: [] }, 100)
 
-    expect(withHint.indexOf('○ 空闲')).toBe(without.indexOf('○ 空闲'))
+    expect(withHint.indexOf('● Ready')).toBe(without.indexOf('● Ready'))
     expect(withHint.indexOf('时区修正')).toBe(without.indexOf('时区修正'))
-    expect(withHint).toContain('ctrl+c 停或离开')
+    expect(withHint).toContain('Esc stop')
   })
 
-  test('还没有会话时，会话名那一格报「新会话」（不空一格）', () => {
-    expect(line({ session: null })).toContain('新会话')
+  test('还没有会话时，会话名那一格报「New session」（不空一格）', () => {
+    expect(line({ session: null })).toContain('New session')
   })
 
-  /**
-   * **上色开关**（设计：「另有一个上色开关」）——关了整行不吃色。
-   *
-   * ⚠️ **这一条得走真终端那条路量**（帧文本那条先剥了 ANSI，色在它上面看不见
-   * ——见 `screen.ts` 文件头那两条路）。故走 `AppView` ＋ `show()`（它开着色）。
-   */
   test('上色开关：关了整行**一格都不吃色**（每格都是默认色）', async () => {
     const rowOf = async (color: boolean): Promise<readonly Cell[]> => {
       const view = patchStatus(
@@ -250,7 +231,7 @@ describe('状态行 · 可配与降级', () => {
         { session: '时区修正', usage: 12400 },
       )
       const frame = await show([view], { columns: COLUMNS, rows: ROWS })
-      const at = frame.screen.lines.findIndex((one) => one.includes('空闲'))
+      const at = frame.screen.lines.findIndex((one) => one.includes('Ready'))
 
       return frame.cellsOf(at)
     }

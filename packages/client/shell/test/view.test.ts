@@ -301,15 +301,15 @@ describe('状态行（五态固定词）', () => {
     expect(again.status.state).toBe('working')
   })
 
-  test('**一次性的事进记录区**——换模型成功＝一行回执，不进状态行', () => {
+  test('**一次性的事走 Toast**——换模型成功＝瞬态 Toast，不进状态行与记录区', () => {
     const view = reduce(
       createView(),
       event('model.switched', { choice: 'cantrip', ok: true, provider: 'minimax-m2', model: 'MiniMax-M2' }),
     )
 
-    expect(rowAt(view, onScreen(view).length - 1)).toMatchObject({ kind: 'receipt' })
-    const last = onScreen(view).at(-1)
-    expect(last?.kind === 'receipt' ? last.text : '').toContain('Cantrip')
+    expect(onScreen(view)).toHaveLength(0)
+    expect(view.toast?.message).toContain('Cantrip')
+    expect(view.toast?.tone).toBe('ok')
     expect(view.status.model).toBe('Cantrip')
   })
 })

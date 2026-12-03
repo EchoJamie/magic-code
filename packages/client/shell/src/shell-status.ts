@@ -33,6 +33,14 @@ export function statusLines(view: ShellView, launchRoots?: readonly string[]): r
   const roots = active?.workspace ?? (sessionId === null ? launchRoots : undefined)
   const workspace = roots === undefined || roots.length === 0 ? undefined : roots.join(' ＋ ')
 
+  const git = view.gitState?.git
+  const gitRef = git == null ? undefined : (git.branch ?? (git.shortSha !== undefined ? `@${git.shortSha}` : 'detached'))
+  const gitLine = git == null || gitRef === undefined
+    ? undefined
+    : git.isWorktree
+      ? `worktree · ${git.repoName} · ${gitRef} · ${view.gitState!.activeRoot}`
+      : `${git.repoName} · ${gitRef}`
+
   // 模型组合：档位 · 连接 / 型号 · 思考档（思考显示的就是值：`high` / `默认` / `off` / `≤8k`）。
   // 没钉思考设置 ＝ 跟默认走 ⇒ 解析供应商声明的默认档；钉了就用钉的那一档。
   const setting = configReasoningOf(modelCurrent) ?? { mode: 'default' as const }
@@ -53,9 +61,14 @@ export function statusLines(view: ShellView, launchRoots?: readonly string[]): r
     round === null ? undefined : `本轮 ${durationText(round)}`,
   ].filter(one => one !== undefined).join(' · ')
 
+  const goal = view.goal === undefined || view.goal === null
+    ? undefined
+    : `goal · ${view.goal.text} · 运行 ${durationText(Date.now() - view.goal.setAt)}`
   return [
+    ...(goal === undefined ? [] : [goal]),
     ...identity,
     workspace,
+    gitLine,
     model,
     metering,
     // 「连得上不」只说实话：最近一次模型调用**出错**就点名（那是外壳看得见的事实）；

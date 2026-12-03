@@ -23,7 +23,7 @@ test('magic --settings 无 Engine 安装时使用共享默认目标，真实 PTY
     while (!JSON.parse(readFileSync(join(parent, '.magic/config.json'), 'utf8')).motion?.reduced && Date.now() < deadline) await Bun.sleep(10)
     expect(JSON.parse(readFileSync(join(parent, '.magic/config.json'), 'utf8'))).toEqual({ future: { retained: true }, motion: { reduced: true } })
     await ui.wait({ text: '已保存' })
-    await ui.key('esc', { until: { text: '已关 · Enter 切换' } })
+    await ui.key('esc', { until: { text: '已关  Enter 切换' } })
     await ui.key('esc', { until: { absent: '筛选「减少动效」' } })
     await ui.send('不可执行的草稿', { until: { text: '不可执行的草稿' } })
     await ui.key('enter', { until: { text: '本地设置不发送任务，草稿已保留' } })

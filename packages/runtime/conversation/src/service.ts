@@ -48,10 +48,12 @@ import type {
   UserInput,
 } from '@magic/contracts'
 import type { LoopRuntime } from './loop-runtime.ts'
-import type { CollaborationBoundary } from './collaboration.ts'
+import type { CollaborationBoundary } from './work-coordination.ts'
 import { agentLoop } from './agent-loop.ts'
 import { assembleContext } from './context.ts'
+import type { GoalStore } from '@magic/contracts'
 import { messageOf, prepareInput } from './input-intake.ts'
+import { createGoalGate } from './goal.ts'
 import { acceptInput, manageInput, type QueueItem } from './input-ledger.ts'
 import { createCompactor } from './compact.ts'
 import { tidyWorkingMemory } from './memory-tidy.ts'
@@ -158,6 +160,8 @@ export type ConversationDeps = {
    * 给了一位而它这一趟回空表＝**这一块不出现**（没有后台任务就不占位，工单明文）。
    */
   readonly background?: (() => readonly BackgroundRunning[]) | undefined
+  /** 当前工作树实时视图——每请求现取一次，接在动态尾部（见 `./prompt/worktree.ts`）。 */
+  readonly worktree?: (() => import('@magic/contracts').WorktreePromptInfo | undefined) | undefined
   /**
    * **AI 标题的写面**（docs/会话标题方案.md）——首条真实用户交代落账后，旁路调一次当前模型
    * 起标题，写入与改名**同一个字段**（`sessions.title`）。装配接 `recordsStore.setSessionTitle`。
@@ -165,6 +169,21 @@ export type ConversationDeps = {
    * 缺省＝这条会话**不做 AI 标题**（行为与加它之前一字不动——既有用例的脚本对齐不受影响）。
    */
   readonly setTitle?: ((session: SessionId, title: string, at: Timestamp) => void) | undefined
+  /**
+   * /goal 外部观测监工的持久面（锚定 v1.6）——装配接 `recordsStore.goal`（独立两表）。
+   * 缺省＝这条会话不做 /goal（行为与加它之前一字不动）。
+   */
+  readonly goal?: GoalStore | undefined
+  /**
+   * 工作图最小面（停轮轻协议的适用判据＋/goal 图进度标签的数据源）。
+   * 结构化最小面——运行时域不依赖 @magic/data，只认这个形状。
+   */
+  readonly workGraph?: {
+    readonly nodeByAgent: (agentId: string) => { readonly nodeId: string } | undefined
+    readonly listNodes: (collaborationId: string) => readonly { readonly state: string }[]
+    readonly isAuthorized?: ((collaborationId: string) => boolean) | undefined
+    readonly validate?: ((collaborationId: string) => import('@magic/contracts').WorkGraphValidation) | undefined
+  } | undefined
 }
 
 /**
@@ -202,7 +221,8 @@ export type ConversationSession = {
   /** 同一压缩链；忙时等待完整交互边界，空闲时不启动业务循环。 */
   compact(request: { requestId: string; focus?: string }, signal: AbortSignal, started: () => void): Promise<CompactState>
   /** 显式整理精简工作笔记 MEMORY.md；不修改上下文覆盖边界。 */
-  tidyMemory(request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>
+  tidyMemory(request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>  /** /goal 命令的写面（目标设定与解除；见 goalGate）。 */
+  setGoal(request: { action: 'set'; text: string } | { action: 'clear' }): void
   /** 收件唤起，不伪造用户消息。 */
   wake(): void
   supplement(input: UserInput, shared: boolean): Promise<void>
@@ -313,6 +333,17 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
   })
 
   /**
+   * /goal 外部观测监工（锚定 v1.6）——持久面接了才造（缺省＝不做，行为与加它之前
+   * 一字不动）。网关与压缩摘要同路（`continuationGateway ?? gateway`——旁路调用
+   * 不走协作包装：不登记执行、不参与停点核销，见 `session-title.ts` 头注三条护栏）。
+   */
+  const goalGate = deps.goal === undefined ? undefined : createGoalGate({
+    session: deps.session, gateway: deps.continuationGateway ?? deps.gateway,
+    goal: deps.goal, records: deps.records, now: deps.now ?? Date.now,
+    ...(deps.workGraph === undefined ? {} : { workGraph: deps.workGraph }),
+  })
+
+  /**
    * **规约的送达账**（U32）——按会话实例各一份（作用域与最近一次请求送达的材料都随会话走：
    * 切到别的会话，那一头碰过哪些目录、手里握着哪份材料，与这一头无关）。
    * 不给规约来源＝不造这份账（见 `ConversationDeps.rules`）。
@@ -405,6 +436,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     acceptsImages: deps.acceptsImages,
     submitRefusal: deps.submitRefusal,
     background: deps.background,
+    worktree: deps.worktree,
     collaboration,
     consumeInserts,
   }
@@ -470,6 +502,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     }
     sink.emit(stamper.stamp('agent.state', { state: 'resumed' }))
 
+    let graphPreflightRetries = 0
     try {
       for (;;) {
         if (state.closed || controller.signal.aborted) break
@@ -507,6 +540,8 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
           }
         }
 
+        if (input !== undefined && input.notice !== true) graphPreflightRetries = 0
+        const beforeTurnEntryId = deps.records.readEntriesBack(deps.session, undefined, 1).at(-1)?.id ?? 0
         const outcome = await agentLoop(runtime, input, controller.signal, async entry => {
           try {
             // 合并进来的后续行指向同一条条目（账本上不再重复落条目），排队条随之清空。
@@ -534,6 +569,96 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         if (outcome !== 'settled') {
           holdQueued()
           break
+        }
+
+        const hasMechanismWait = (): boolean => {
+          if (deps.background !== undefined && deps.background().length > 0) return true
+          const work = deps.records.collaboration.collaborationForSession(deps.session)
+          if (work === undefined) return false
+          const member = deps.records.collaboration.agentForSession(deps.session)
+          if (member !== undefined && member.agentId !== work.coordinatorId) return true
+          if (deps.workGraph?.isAuthorized?.(work.collaborationId) === false
+            && deps.workGraph.listNodes(work.collaborationId).length > 0) return true
+          return deps.records.collaboration.listDelegations(work.collaborationId).some(one =>
+            one.delegatorId === work.coordinatorId && ['queued', 'clarification', 'accepted'].includes(one.state))
+        }
+
+        // **协调者工作图机械预检 Hook**——未授权的非空工作图存在依赖/环/expects/并行读写重叠时，
+        // 在提交给用户开工确认前先发出「系统机械预检提示」（最多连续 2 次安全阀，避免与用户确认混淆或死循环）。
+        if (pending.length === 0 && deps.workGraph !== undefined) {
+          const work = deps.records.collaboration.collaborationForSession(deps.session)
+          const actor = work === undefined ? undefined : deps.records.collaboration.agentForSession(deps.session)
+          if (work !== undefined && actor?.agentId === work.coordinatorId
+            && deps.workGraph.isAuthorized?.(work.collaborationId) === false
+            && deps.workGraph.listNodes(work.collaborationId).length > 0) {
+            const v = deps.workGraph.validate?.(work.collaborationId)
+            if (v !== undefined && !v.ok && graphPreflightRetries < 2) {
+              graphPreflightRetries++
+              pending.unshift({
+                input: {
+                  text: `〔工作图机械预检未通过，尚未提交给用户确认〕以下问题会导致图无法流转或并行读写冲突，请用 work_graph(edit) 修正：\n${v.issues.map(i => `- ${i.detail}`).join('\n')}`,
+                  notice: true as const,
+                },
+                shared: false,
+              })
+              continue
+            }
+            if (v?.ok === true) graphPreflightRetries = 0
+          }
+        }
+
+        // /goal 轮末判决（外部观测监工）——队列空（即将回到等待输入）且非机制性等待让出才判：
+        // 用户/排队输入在先，用户在场时不代跑；后台命令/协作成员在途时不判。判「继续」→
+        // 以判决注记合成一条通知输入续跑；判「结束」→ goal.changed 事件带 lastVerdict。
+        if (pending.length === 0 && goalGate !== undefined && goalGate.current() !== null && !hasMechanismWait()) {
+          const verdict = await goalGate.onTurnSettled()
+          if (verdict !== undefined && verdict.verdict === 'continue') {
+            pending.unshift({ input: { text: `（/goal 判决：继续——${verdict.reason}）`, notice: true as const }, shared: false })
+            continue
+          }
+          if (verdict !== undefined) sink.emit(stamper.stamp('goal.changed', { goal: goalGate.current(), lastVerdict: verdict }))
+        }
+
+        const hasAgentMessageExitSince = (floorId: number): boolean => {
+          let before: number | undefined
+          for (;;) {
+            const entries = deps.records.readEntriesBack(deps.session, before, 100)
+            for (let i = entries.length - 1; i >= 0; i--) {
+              const entry = entries[i]!
+              if (entry.id <= floorId) return false
+              if (entry.kind !== 'tool-call') continue
+              const payload = entry.payload as { name?: string; args?: { action?: string; response?: string } } | undefined
+              if (payload?.name === 'deliver_work' || payload?.name === 'send_message') return true
+              if (payload?.name === 'respond_task' && payload.args?.response !== 'accept') return true
+              if (payload?.name !== 'agent_message') continue
+              const action = payload.args?.action
+              if (action === 'deliver' || action === 'send' || (action === 'respond' && payload.args?.response !== 'accept')) {
+                return true
+              }
+            }
+            if (entries.length < 100 || entries[0]!.id <= floorId) return false
+            before = entries[0]!.id
+          }
+        }
+
+        // **worker 停轮轻协议**（T4 · A10）：**绑定工作图的成员**（非协调者）停轮时，
+        // 本轮既未交付（deliver_work）也未上抛求助（send_message / respond_task clarify|reject）→
+        // 机械轻提示续跑（判据是账本工具事实，不是模型自评）。未绑图的协作成员与普通
+        // 会话不适用（各自原有收轮语义不变）；与 /goal 判决相互独立。
+        if (pending.length === 0) {
+          const work = deps.records.collaboration.collaborationForSession(deps.session)
+          const member = work === undefined ? undefined : deps.records.collaboration.agentForSession(deps.session)
+          if (work !== undefined && member !== undefined && member.agentId !== work.coordinatorId
+            && deps.workGraph?.nodeByAgent(member.agentId) !== undefined) {
+            const delegations = deps.records.collaboration.listDelegations(work.collaborationId)
+              .filter(one => one.assigneeId === member.agentId)
+            const settledByState = delegations.length > 0
+              && delegations.every(one => ['delivered', 'received', 'rejected', 'cancelled'].includes(one.state))
+            if (!settledByState && !hasAgentMessageExitSince(beforeTurnEntryId)) {
+              pending.unshift({ input: { text: '（工作图纪律：本轮既未交付也未上抛——份内工作完成就用 deliver_work 交付；受阻或需要改图就用 send_message 说明卡在哪。不要空转。）', notice: true as const }, shared: false })
+              continue
+            }
+          }
         }
 
       }
@@ -597,6 +722,16 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         stamper,
         now: deps.now ?? Date.now,
       }, { requestId: request.requestId, focus: request.focus, signal })
+    },
+    /**
+     * /goal 命令的写面（三态中的两态；外壳负责裸命令的用法提示）——
+     * 持久面落账（goal.set / goal.clear），判决轨迹随语义清空，并广播 goal.changed。
+     */
+    setGoal(request: { action: 'set'; text: string } | { action: 'clear' }): void {
+      if (goalGate === undefined || state.closed) return
+      if (request.action === 'clear') goalGate.clearGoal()
+      else goalGate.setGoal(request.text)
+      sink.emit(stamper.stamp('goal.changed', { goal: goalGate.current() }))
     },
     supplement(input, shared) {
       return new Promise(resolve => acceptInput(bundle, input, shared, resolve))

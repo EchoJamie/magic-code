@@ -2,8 +2,8 @@ import { normalizeDataDir } from '@magic/host'
 /** 终端连接：核对 App 身份、缓存接入快照，转交真实消息；不创建会话或自动重开 App。 */
 import type { Socket } from 'bun'
 import type {
-  ClientToManager, Command, KernelEvent, ModelSwitchRequest, RunNotice, RunRow,
-  RunSnapshot, ServiceIdentity, SessionId, StopPhase, StopScope,
+  ClientToManager, Command, KernelEvent, ModelSwitchRequest, QuestionAnswer, QuestionRequest,
+  ResumeResolution, RunNotice, RunRow, RunSnapshot, ServiceIdentity, SessionId, StopPhase, StopScope,
 } from '@magic/contracts'
 import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/contracts'
 import { softwareSource } from './runtime-launch.ts'
@@ -32,6 +32,8 @@ export type ManagerClient = {
   readonly mcp: readonly McpProbeRow[]
   /** 证据目录路径列表（§3.1：仅路径不含正文）——welcome 帧带到，设置页/取证直接读。 */
   readonly evidencePaths: readonly string[]
+  /** `hello.session` 的权威解析结果（welcome 帧带回，缺席表示未指定 resume）。 */
+  readonly resume: ResumeResolution | undefined
   gen(): number | null
   runs(): readonly RunRow[]
   onRuns(listener: (rows: readonly RunRow[], revision: number) => void): void
@@ -46,9 +48,9 @@ export type ManagerClient = {
   readonly unread: readonly RunNotice[]
   onNotice(listener: (notice: RunNotice) => void): void
   onLine(listener: (text: string) => void): void
-  /** sudo 密码组件（U129）。 */
-  onSudo(listener: (event: { readonly kind: 'request'; readonly requestId: string; readonly command: string } | { readonly kind: 'settled'; readonly requestId: string }) => void): void
-  answerSudo(requestId: string, password: string | null): void
+  /** 统一 question 交互（并入原 sudo 认证通道）。 */
+  onQuestion(listener: (event: { readonly kind: 'request'; readonly question: QuestionRequest } | { readonly kind: 'settled'; readonly requestId: string }) => void): void
+  answerQuestion(answer: QuestionAnswer): void
   onClose(listener: (error?: Error) => void): void
   send(command: Command): void
   /** 仅供实际呈现后的明确确认；握手、列表与摘要不调用。 */
@@ -118,7 +120,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
    * 提示就永远看不到（2026-11-21：改为不关连接后，提示必须在窗口里可见）。
    */
   let pendingLines: string[] = []
-  const sudoListeners: ((event: { readonly kind: 'request'; readonly requestId: string; readonly command: string } | { readonly kind: 'settled'; readonly requestId: string }) => void)[] = []
+  const questionListeners: ((event: { readonly kind: 'request'; readonly question: QuestionRequest } | { readonly kind: 'settled'; readonly requestId: string }) => void)[] = []
   let lateResumed: { gen: number; snapshot: RunSnapshot } | undefined
 
   // hello 前接收；welcome 前后到来的 session.state/history 都保留到 TUI 订阅。
@@ -175,11 +177,11 @@ export async function connectManager(socketPath: string, options: ConnectOptions
         if (lineListeners.length === 0) pendingLines.push(message.text)
         else for (const listener of [...lineListeners]) listener(message.text)
         return
-      case 'sudo.request':
-        for (const listener of [...sudoListeners]) listener({ kind: 'request', requestId: message.requestId, command: message.command })
+      case 'question.request':
+        for (const listener of [...questionListeners]) listener({ kind: 'request', question: message.question })
         return
-      case 'sudo.settled':
-        for (const listener of [...sudoListeners]) listener({ kind: 'settled', requestId: message.requestId })
+      case 'question.settled':
+        for (const listener of [...questionListeners]) listener({ kind: 'settled', requestId: message.requestId })
         return
     }
   })
@@ -214,6 +216,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
     conn: welcome.conn, base: welcome.base, identity: welcome.identity,
     mcp: welcome.mcp, unread: welcome.notices,
     evidencePaths,
+    resume: welcome.resume,
     gen: () => gen,
     runs: () => runRows,
     onRuns(listener) {
@@ -272,8 +275,8 @@ export async function connectManager(socketPath: string, options: ConnectOptions
         for (const text of queued) for (const receive of [...lineListeners]) receive(text)
       })
     },
-    onSudo: (listener) => { sudoListeners.push(listener) },
-    answerSudo: (requestId, password) => { link.send(password === null ? { t: 'sudo.answer', requestId, cancelled: true } : { t: 'sudo.answer', requestId, password }) },
+    onQuestion: (listener) => { questionListeners.push(listener) },
+    answerQuestion: (answer) => { link.send({ t: 'question.answer', answer }) },
     onClose: (listener) => { link.onClose((error) => listener(error ?? closeError)) },
     send: (cmd) => { link.send({ t: 'cmd', gen, cmd, ...(establishesWork(cmd) ? { environment } : {}) }) },
     stop: (session, scope) => { link.send({ t: 'stop', session, scope }) },

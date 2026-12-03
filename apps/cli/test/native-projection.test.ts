@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRecordsStore } from '@magic/data'
@@ -35,4 +35,36 @@ test('只展开 Engine 候选摘要；普通历史和归档的正文不进入状
     expect(works[0]?.currentNotice).toBeUndefined()
     expect(await projectWorks(store, [], () => null, { candidates: [], terminalOpen: () => false, canArchive: () => false })).toEqual([])
   } finally { store.close(); rmSync(root, { recursive: true, force: true }) }
+})
+
+test('projectWorks 填充 NativeWork.git 并在非 Git 目录省掉 git 字段', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'native-projection-git-')))
+  const gitWorkspace = join(root, 'repo-main')
+  const nonGitWorkspace = join(root, 'plain')
+  mkdirSync(join(gitWorkspace, '.git'), { recursive: true })
+  mkdirSync(nonGitWorkspace, { recursive: true })
+  writeFileSync(join(gitWorkspace, '.git', 'HEAD'), 'ref: refs/heads/feat/worktree\n')
+
+  const store = createRecordsStore({ dataDir: root, workspace: [gitWorkspace] })
+  try {
+    store.forWorkspace([gitWorkspace]).serviceFor('s-git').appendEntry({ kind: 'user', content: { text: 'git 会话' }, at: 1 })
+    store.forWorkspace([nonGitWorkspace]).serviceFor('s-plain').appendEntry({ kind: 'user', content: { text: '普通会话' }, at: 2 })
+    const works = await projectWorks(store, [], () => null, {
+      candidates: ['s-git', 's-plain'],
+      terminalOpen: () => false,
+      canArchive: () => true,
+    })
+    const gitWork = works.find(w => w.session === 's-git')
+    const plainWork = works.find(w => w.session === 's-plain')
+    expect(gitWork?.git).toEqual({
+      branch: 'feat/worktree',
+      repoName: 'repo-main',
+      isWorktree: false,
+      path: gitWorkspace,
+    })
+    expect(plainWork?.git).toBeUndefined()
+  } finally {
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  }
 })

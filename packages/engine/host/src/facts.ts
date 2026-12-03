@@ -64,6 +64,8 @@ export type RunRecord = {
   readonly explicit: boolean
   /** 工作区整组根（执行者报的；还没报＝空数组）。 */
   workspace: readonly string[]
+  /** 最近一次按需观测到的 Git 摘要（由 `git.state` 事件同步）。 */
+  git?: import('@magic/contracts').NativeGitContext | null | undefined
   /** 进程号——**仅作诊断与重启核对**，一个界面都不印它（设计：「不把 PID 常驻」）。 */
   /**
    * **那个进程自己**是什么时候起的（`ps` 读出来，毫秒）——身份核对的那一位（U50）。

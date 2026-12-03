@@ -325,7 +325,7 @@ describe('③ 选定＝换模型，**不是发送**', () => {
     expect(stage.shell.getView().dock.kind).toBe('picker')
   })
 
-  test('回执由内核那一条 `model.switched` 给——外壳**不先报**成功', () => {
+  test('回执由内核那一条 `model.switched` 给 Toast——外壳**不先报**成功', () => {
     const stage = createStage()
     open(stage, [conn('personal', { cache: cacheOf({ models: ['MiniMax-M3'] }) })])
     stage.press({ kind: 'enter' })
@@ -333,7 +333,8 @@ describe('③ 选定＝换模型，**不是发送**', () => {
     const before = stage.shell.getView().settled.length
     stage.feed([event('model.switched', { choice: 'cantrip', ok: true, provider: 'personal', model: 'MiniMax-M3' })])
 
-    expect(stage.shell.getView().settled.length).toBe(before + 1)
+    expect(stage.shell.getView().settled.length).toBe(before)
+    expect(stage.shell.getView().toast?.message).toContain('Cantrip')
     expect(stage.shell.getView().status.model).toBe('Cantrip')
   })
 })

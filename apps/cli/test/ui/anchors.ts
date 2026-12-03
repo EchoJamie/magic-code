@@ -18,20 +18,14 @@
  * 不显式传锚（那个文件这一轮归别的单），靠这一条拿到 Magic 这份——于是**行为和以前一字不差**。
  */
 
-import { EXIT_ARM_MS, HINT_EXIT_ARMED, HINT_IDLE } from '@magic/shell'
+import { EXIT_ARM_MS, HINT_EXIT_ARMED } from '@magic/shell'
 import type { UiAnchors } from './driver.ts'
 
 /**
- * **状态行左位那两个字的锚**（`○ 空闲`）。
- *
- * ⚠️ **不能换成右位那句 `HINT_IDLE`**：状态行「窄窗从右往左省」，右位最先让位——
- * 46 列上它还在，30 列上就整段没了（本单实测：见下 `READY_MIN_COLUMNS`）。
- * 左位那一格是**视觉锚**（`status.ts`：① 状态**永不省**），故只有它够窄。
- *
- * 出包面里没有这个常量（它是 `status.ts` 拼出来的），故按**字面量**锚在这里——
- * 改了它，真帧套件会红，不会静默过期。
+ * 状态行左位视觉锚（`● Ready`）。
  */
-const MAGIC_IDLE_MARK = '○ 空闲'
+const MAGIC_IDLE_MARK = '● Ready'
+const READY_RIGHT_HINT = '^O log'
 
 /**
  * **起手那道闸**在该宽度上等不等得到——**40 是量出来的**，不是拍的。
@@ -81,7 +75,7 @@ export function statusLineOf(lines: readonly string[]): string {
 
 /** Magic 这一侧的锚。 */
 export const MAGIC_ANCHORS: UiAnchors = {
-  ready: (columns) => (columns >= READY_MIN_COLUMNS ? { text: HINT_IDLE } : null),
+  ready: (columns) => (columns >= READY_MIN_COLUMNS ? { text: READY_RIGHT_HINT } : null),
   idle: MAGIC_IDLE_MARK,
   exitArmed: HINT_EXIT_ARMED,
   /**

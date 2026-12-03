@@ -37,8 +37,8 @@ const withSession = (stage: Stage, id = 's1'): Stage => {
 const toolBit = (frame: Frame): string | undefined =>
   frame.record
     .map((line) => line.text.trim())
-    .find((text) => text.startsWith('▸ '))
-    ?.slice(2, 3)
+    .find((text) => text.startsWith('● '))
+    ?.slice(0, 1)
 
 /** 一条运行事实行（三选绑定它）——只有用例关心的那几格。 */
 const runRow = (extra: Partial<RunRow> = {}): RunRow => ({
@@ -298,26 +298,26 @@ describe('工作中按 Ctrl+C ⇒ 开「当前任务去向」三选（打开本�
       const stage = createStage({ stop: () => {}, runsFeed: feed })
       stage.feed([event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0, title: '甲' }] })])
       stage.feed([
-        event('message.user', { entry: 101 }, { id: 101 }),
-        event('turn.start', {}),
-        event('tool.call', { name: '跑测试', args: {} }, { id: 71 }),
+        event('message.user', { entry: 101 }, { id: 101, session: 's1' }),
+        event('turn.start', {}, { session: 's1' }),
+        event('tool.call', { name: '跑测试', args: {} }, { id: 71, session: 's1' }),
       ])
 
       ;(stage.spy.commands as Command[]).splice(0)
       return { stage, push: (rows) => stage.pushRuns(rows) }
     }
 
-    test('**正常在跑**那一档照旧：行尾 `●` ＋ 真秒数（别的档不许把这一档也改了）', async () => {
+    test('**正常在跑**那一档照旧：ActivityBar 唯一读秒 ＋ 工具 `● 名` + `⎿  Running…`', async () => {
       const { stage } = withRunningTool()
-      // ⚠️ 事件的 `at` 由工厂给（`TEST_AT + id`）——钟要按它算：发起于 `TEST_AT + 71` ⇒ 0.6s
       stage.at(TEST_AT + 71 + 1_600)
 
       const frame = await stage.screen(WIDE)
-      expect(frame.has('1.6s')).toBe(true) // 真秒数照旧
-      expect(toolBit(frame)).toBe('●') // 行尾那一位照旧是「在跑」
+      expect(frame.has('1s')).toBe(true) // I5: ActivityBar shows whole-second elapsed
+      expect(toolBit(frame)).toBe('●')
+      expect(frame.has('Running…')).toBe(true)
     })
 
-    test('那一代**核销了** ⇒ 那一行改判「已停止 · 结果未确认」：不再是在跑、也不报秒数', async () => {
+    test('那一代**核销了** ⇒ 那一行改判「Stopped — result unconfirmed」：不再是在跑、也不报秒数', async () => {
       const { stage, push } = withRunningTool()
       expect(hasRunningTool(stage.shell.getView())).toBe(true)
 
@@ -328,48 +328,42 @@ describe('工作中按 Ctrl+C ⇒ 开「当前任务去向」三选（打开本�
       expect(row?.kind === 'tool' ? row.state : '').toBe('interrupted')
 
       const frame = await stage.screen(WIDE)
-      expect(frame.has('已停止 · 结果未确认')).toBe(true) // 那句话照实说
-      expect(toolBit(frame)).toBe('!') // 行尾那一位改判（**不再冒充在跑**——不是 `●`）
-      expect(frame.has('1.6s')).toBe(false) // 也不报秒数
-      // **不冒充结果**：没有成功/失败/未执行那一套话
+      expect(frame.has('Stopped — result unconfirmed')).toBe(true)
+      expect(toolBit(frame)).toBe('●')
+      expect(frame.has('Running…')).toBe(false)
       expect(frame.has('✓')).toBe(false)
-      expect(frame.has('未执行')).toBe(false)
+      expect(frame.has('Not executed')).toBe(false)
     })
 
-    /**
-     * ⚠️ **失联那一档不许走「已停止」**（2026-09-29 裁决）：那一条是「**不知道**」，
-     * 不是「停了」——生命连接通常会让执行者收摊，但**那不是我们能确证的事**。
-     * 失联只做一件事：**那一行不再计时**（秒数停下），字句与既有输出照旧。
-     */
-    test('**失联** ⇒ 那一行只停表：秒数与「运行中」都消失，既有内容照旧', async () => {
+    test('**失联** ⇒ 那一行只停表：秒数与「Running…」都消失，既有内容照旧', async () => {
       const { stage } = withRunningTool()
 
-      // ① **连着的时候**：真秒数看得见（先把这一档钉住——不然下面那几条可能是空的）
+      // ① **连着的时候**
       stage.at(TEST_AT + 71 + 1_600)
       const live = await stage.screen(WIDE)
-      expect(live.has('1.6s')).toBe(true)
-      expect(toolBit(live)).toBe('●') // 连着的时候：行尾那一位是「在跑」
+      expect(live.has('1s')).toBe(true)
+      expect(live.has('Running…')).toBe(true)
+      expect(toolBit(live)).toBe('●')
 
-      // ② **失联**：同一个钟下，秒数与「运行中」**都消失**（那一行只剩头一行）
+      // ② **失联**：秒数与 Running… 都消失，改为真实状态未知说明
       stage.shell.disconnected()
       const lost = await stage.screen(WIDE)
-      expect(lost.has('1.6s')).toBe(false)
-      expect(lost.has('运行中')).toBe(false)
-      expect(lost.has('▸ ● 跑测试')).toBe(true) // 头一行照画（**既有内容不擦**）
-      expect(toolBit(lost)).toBe('●') // 行尾那一位照旧不动
-      expect(hasRunningTool(stage.shell.getView())).toBe(true) // 行本身照旧是「在跑」
+      expect(lost.has('1s')).toBe(false)
+      expect(lost.has('Running…')).toBe(false)
+      expect(lost.has('Status unknown')).toBe(true)
+      expect(lost.has('● 跑测试')).toBe(true)
+      expect(toolBit(lost)).toBe('●')
+      expect(hasRunningTool(stage.shell.getView())).toBe(true)
 
-      // ③ 钟再往前推 ⇒ **也不许冒出秒数**（这一条把「缓存换脸」一起咬住：失联前那一份
-      //    「⟳ 1.6s」若被缓存带回来，它当场红）
+      // ③ 钟再往前推 ⇒ **也不许冒出秒数**
       stage.at(TEST_AT + 71 + 3_600)
       const later = await stage.screen(WIDE)
-      expect(later.has('3.6s')).toBe(false)
-      expect(later.has('1.6s')).toBe(false)
-      expect(later.has('运行中')).toBe(false)
-      // **不冒充「停了」，也不冒充结果**
-      expect(later.has('已停止')).toBe(false)
+      expect(later.has('3s')).toBe(false)
+      expect(later.has('1s')).toBe(false)
+      expect(later.has('Running…')).toBe(false)
+      expect(later.has('Stopped')).toBe(false)
       expect(later.has('✓')).toBe(false)
-      expect(later.has('未执行')).toBe(false)
+      expect(later.has('Not executed')).toBe(false)
     })
   })
 
@@ -597,15 +591,15 @@ describe('连接断了 ⇒ 留在界面如实说', () => {
     return stage
   }
 
-  test('状态那一格改成**状态待确认**（不把历史 working 当现况），并留下一句实话', async () => {
+  test('状态那一格改成**! Offline**（不把历史 working 当现况），并留下一句实话', async () => {
     const stage = lost()
     const frame = await stage.screen(WIDE)
 
-    expect(frame.statusLine).toContain('状态待确认')
-    expect(frame.statusLine).not.toContain('工作中')
+    expect(frame.statusLine).toContain('! Offline')
+    expect(frame.statusLine).not.toContain('Working')
     expect(frame.has('连接已断开')).toBe(true)
     // **没人替用户退场**：这一屏照旧在（输入行照旧画着）
-    expect(frame.has('› ')).toBe(true)
+    expect(frame.has('❯ ')).toBe(true)
   })
 
   test('打字照旧进草稿，回车**如实说发不出去**（草稿不丢）', async () => {

@@ -1,0 +1,118 @@
+import { describe, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { createRecordsStore, prepareRecordsDir } from '../src/index.ts'
+import { SCHEMA_VERSION } from '../src/schema.ts'
+import { databasePathOf, removeDataDir, tempDataDir } from './tmp.ts'
+
+const T0 = 1_700_000_000_000
+const ROOTS = ['/work/alpha']
+
+function seedV5Database(dir: string): void {
+  const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+  store.serviceFor('s-old').appendEntry({ kind: 'user', content: { text: '旧数据不能丢' }, at: T0 })
+  store.setSessionTitle('s-old', '历史会话', T0)
+  store.close()
+
+  const db = new Database(databasePathOf(dir))
+  try {
+    db.exec(`
+      DROP TABLE worktrees;
+      DROP TABLE projects;
+      ALTER TABLE sessions DROP COLUMN active_worktree;
+      UPDATE records_meta SET value = '5' WHERE key = 'schema_version';
+    `)
+  } finally {
+    db.close()
+  }
+}
+
+describe('Schema v5 → v6 迁移与 WorktreeStore', () => {
+  test('v5 库经 prepareRecordsDir + createRecordsStore 原地无损升级到 v6', async () => {
+    const dir = tempDataDir()
+    try {
+      seedV5Database(dir)
+      prepareRecordsDir(dir)
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      try {
+        expect(SCHEMA_VERSION).toBe('6')
+        expect(await store.listSessions()).toEqual([
+          { id: 's-old', at: T0, title: '历史会话', workspace: ROOTS, archived: false },
+        ])
+        expect(store.worktrees.getSessionActiveWorktree('s-old')).toBeNull()
+        const entries: string[] = []
+        for await (const e of store.readEntries('s-old')) {
+          if ('text' in e.content) entries.push(e.content.text)
+        }
+        expect(entries).toEqual(['旧数据不能丢'])
+      } finally {
+        store.close()
+      }
+    } finally {
+      removeDataDir(dir)
+    }
+  })
+
+  test('projects / worktrees / sessions.active_worktree 事务读写与占用仲裁', () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      try {
+        store.createSession('s1', T0)
+        store.anchorSessionWorkspace('s1', ROOTS)
+
+        const project = store.worktrees.ensureProject({
+          id: 'alpha-12345678',
+          primaryRoot: '/work/alpha',
+          name: 'alpha',
+          now: T0,
+        })
+        expect(store.worktrees.ensureProject({
+          id: 'alpha-other',
+          primaryRoot: '/work/alpha',
+          name: 'alpha-2',
+          now: T0 + 10,
+        })).toEqual(project)
+
+        const wt = store.worktrees.upsertWorktree({
+          id: 'wt-1',
+          projectId: project.id,
+          repoCommonDir: '/work/alpha/.git',
+          repoName: 'alpha',
+          alias: 'feat-x',
+          path: '/magic/worktrees/alpha-12345678/feat-x',
+          branch: 'feat/x',
+          managed: true,
+          ownerWorkRoot: 's1',
+          state: 'active',
+          createdAt: T0,
+          updatedAt: T0,
+        })
+        expect(wt.managed).toBe(true)
+        expect(store.worktrees.getWorktreeByAlias(project.id, 'feat-x')).toEqual(wt)
+        expect(store.worktrees.getWorktreeByPath('/magic/worktrees/alpha-12345678/feat-x')).toEqual(wt)
+
+        store.worktrees.setSessionActiveWorktree('s1', wt.id)
+        expect(store.worktrees.getSessionActiveWorktree('s1')).toBe('wt-1')
+        expect(store.worktrees.listSessionsUsingWorktree('wt-1')).toEqual(['s1'])
+
+        store.worktrees.updateWorktreeBranch('wt-1', 'feat/x2', T0 + 20)
+        expect(store.worktrees.getWorktree('wt-1')?.branch).toBe('feat/x2')
+
+        store.worktrees.setWorktreeOwner('wt-1', null, T0 + 30)
+        expect(store.worktrees.getWorktree('wt-1')?.ownerWorkRoot).toBeNull()
+
+        store.worktrees.transaction(() => {
+          store.worktrees.markWorktreeRemoved('wt-1', T0 + 40)
+          store.worktrees.setSessionActiveWorktree('s1', null)
+        })
+        expect(store.worktrees.listWorktrees(project.id)).toEqual([])
+        expect(store.worktrees.listWorktrees(project.id, { includeRemoved: true })).toHaveLength(1)
+        expect(store.worktrees.getSessionActiveWorktree('s1')).toBeNull()
+      } finally {
+        store.close()
+      }
+    } finally {
+      removeDataDir(dir)
+    }
+  })
+})

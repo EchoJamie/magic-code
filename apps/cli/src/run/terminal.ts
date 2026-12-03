@@ -24,22 +24,24 @@ import { terminalSettings } from '@magic/host'
 import type {
   Command,
   ControlTransport,
+  GitStateEventData,
   KernelEvent,
   MagicHome,
   ModelChoice,
   ModelInfo,
   ModelInfoSnapshot,
   ModelSwitchRequest,
+  ResumeResolution,
 } from '@magic/contracts'
-import { createProjectRules } from '@magic/resources'
+import { createProjectRules, readGitContext } from '@magic/resources'
 import { join } from 'node:path'
 import { startVoice, startVoiceHotkey, writeClipboardText } from '@magic/client'
 import { createModelRegistry, resolveConnection } from '@magic/model'
 import type { ModelRegistry } from '@magic/model'
-import type { RunTuiOptions } from '@magic/shell'
+import type { RunTuiOptions, StartupNote } from '@magic/shell'
 import type { ManagerClient } from '@magic/host'
 import { unreadSummaryOf } from '@magic/shell'
-import { mcpNoticesOf, noModelAdvice, workspaceOf } from '@magic/host'
+import { ARCHIVED_NOTE, mcpNoticesOf, noModelAdvice, resumeLineText, workspaceOf } from '@magic/host'
 import { cacheAccessFor } from '@magic/host'
 import { createFileModelInfoCache } from '@magic/host'
 import { resolveModelChoice } from '@magic/host'
@@ -89,10 +91,69 @@ export type ModelInfoLookup = (provider: string, model: string) => ModelInfo | u
  * 顺序纪律（技术方案 · 控制域：无订阅方时命令丢弃）在这里与同进程时**一字不差**：
  * `createShell` 构造即订阅，而「放开输入」是它之后的事。
  */
+/** 根据服务端权威 `welcome.resume` 收敛实际生效会话 ID（不存在/歧义/未解锁归档一律归零）。 */
+export function effectiveResumeSession(
+  resume: ResumeResolution | undefined,
+  requested: string | undefined,
+): string | undefined {
+  if (resume === undefined) return requested
+  return resume.status === 'matched' ? resume.session : undefined
+}
+
+function formatResumeCandidateTime(at: number): string {
+  const d = new Date(at)
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** 根据 `welcome.resume` 生成 TUI 首屏页头可见的显性反馈（高亮信息或回退警告）。 */
+export function startupResumeNotes(resume: ResumeResolution | undefined): readonly StartupNote[] {
+  if (resume === undefined) return []
+  switch (resume.status) {
+    case 'matched':
+      if (resume.query === resume.session) return []
+      return [{
+        tone: 'info',
+        text: `已按前缀 ${resume.query} 匹配并接回会话 ${resume.session.slice(0, 8)}（${resume.title?.trim() || '未命名会话'}）`,
+      }]
+    case 'missing':
+      return [{
+        tone: 'warn',
+        text: `没有这条会话：${resume.query} —— 已为你开启全新会话（未复用该输入作为会话 ID），可直接开始对话或使用 /resume 选取历史会话。`,
+      }]
+    case 'ambiguous':
+      return [
+        {
+          tone: 'warn',
+          text: `前缀 ${resume.query} 匹配到多条会话，已回退开启全新会话；请补长前缀或使用 /resume 选取：`,
+        },
+        ...resume.candidates.map((c) => ({
+          tone: 'info' as const,
+          text: `  ${c.id.slice(0, 8)} · ${c.title?.trim() || '未命名会话'}${c.archived ? ' · 已归档' : ''} · ${formatResumeCandidateTime(c.at)}`,
+        })),
+      ]
+    case 'archived':
+      return [{
+        tone: 'warn',
+        text: `${ARCHIVED_NOTE}；已为你开启全新会话（未接回 ${resume.session.slice(0, 8)}${resume.title?.trim() ? `「${resume.title}」` : ''}），可通过 /resume 查看已归档列表。`,
+      }]
+  }
+}
+
 export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOptions> {
   const { client, loaded, cwd } = inputs
+  const effectiveSession = effectiveResumeSession(client.resume, inputs.session)
+  const startupNotes = startupResumeNotes(client.resume)
+  let suppressedResumeLine = client.resume === undefined ? undefined : resumeLineText(client.resume)
   /** 开局落地的那一份选中——状态行 ③（名字）与 ④（分母）**同一个来源**，故只取一次。 */
   const opened = startupSelection(inputs)
+  const workspaceRoots = workspaceOf(loaded, cwd).roots()
+  const primaryRoot = workspaceRoots[0] ?? cwd
+  const readGitState = (dir = primaryRoot): GitStateEventData => {
+    const git = readGitContext(dir)
+    const primaryIsGit = dir === primaryRoot ? git !== null : readGitContext(primaryRoot) !== null
+    return { primaryRoot, activeRoot: dir, git, primaryIsGit }
+  }
 
   return {
     copyText: writeClipboardText,
@@ -110,7 +171,9 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
     contextWindow: opened?.window ?? null,
     // 状态行 ③ 开机那一格——**与上一行同一个来源**（见 `startupSelection`）
     modelChoice: opened?.choice,
-    workspaceRoots: workspaceOf(loaded, cwd).roots(),
+    workspaceRoots,
+    gitState: readGitState(primaryRoot),
+    readGit: readGitState,
     // **数据目录与家目录**（U71 · `/config` 第 4 行那一格）——与工作区根同一条：**呈现要它们**，
     // 而它们是**启动那一刻定下的**（配置 ＋ `MAGIC_HOME`），没有任何命令问得到。
     // 这一层手上本来就有（`inputs.loaded` / `inputs.magic`，见本文件头注那张表最后一行），
@@ -120,6 +183,7 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
     // 选定的 .magic 路径——接回命令始终显式携带其父目录。
     // （非默认落点不带的话，用户复制到别的终端会接到另一个库）
     magicBase: inputs.magic.base,
+    ...(startupNotes.length === 0 ? {} : { startupNotes }),
     receipts: (await startupReceipts(inputs)),
     // **运行事实**（U49）——管理者推来的那一份：`/resume` 每一行的状态据它，
     // 而开屏那张摘要也从它数（外壳自己在构造那一刻取一次初值，见 `ShellOptions.runs`）。
@@ -143,13 +207,19 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
     evidencePaths: client.evidencePaths,
     // **管理者说的那句话**（U50 接上）——U48 起了这条线、U49 没用上，屏上一直没有它
     // （「这一代已经过去了」「起不了执行者」那些话全落在空气里）。
-    lines: (listener) => client.onLine((text) => listener(text)),
+    lines: (listener) => client.onLine((text) => {
+      if (suppressedResumeLine !== undefined && text === suppressedResumeLine) {
+        suppressedResumeLine = undefined
+        return
+      }
+      listener(text)
+    }),
     // **刚刚发生了一件事**（U50）——完成 / 失败 / 需要你；三类之外管理者一个都不发
     markRead: (ids) => client.markRead(ids),
     notices: (listener) => client.onNotice((notice) => listener(notice)),
-    sudo: {
-      subscribe: (listener) => client.onSudo(listener),
-      answer: (requestId, password) => client.answerSudo(requestId, password),
+    question: {
+      subscribe: (listener) => client.onQuestion(listener),
+      answer: (answer) => client.answerQuestion(answer),
     },
     // **语音**（U135）——录一句、给一句文字；采音与转写在本机那条 Swift 助手里。
     // 助手落在**数据目录**里（`<magic.base>/voice/`），与配置、记录、组件同一处。
@@ -157,7 +227,7 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
       start: (handlers) => startVoice(handlers, { directory: join(inputs.magic.base, 'voice') }),
       listen: (onTap) => startVoiceHotkey(onTap, { directory: join(inputs.magic.base, 'voice') }),
     },
-    ...(inputs.session === undefined ? {} : { openingSession: inputs.session }),
+    ...(effectiveSession === undefined ? {} : { openingSession: effectiveSession }),
     // **管理者不在了 ⇒ 交给外壳如实说**（见 `run.ts` 的 `onGone`）：留在界面、说清失联，
     // **不自动退场**（U100）。连接断的那一刻起，这一屏收不到实况、命令也发不出去——
     // 那是用户要知道的一件事，不是「替他关掉」。
@@ -387,7 +457,7 @@ export function terminalConnection(
   openingSession?: string,
 ): { readonly client: ManagerClient; readonly reopen: () => Promise<void> } {
   let current = initial
-  let selected = openingSession
+  let selected = effectiveResumeSession(initial.resume, openingSession)
   let reopening: Promise<void> | undefined
   let closed = false
   const bindings: ((client: ManagerClient) => void)[] = []
@@ -423,14 +493,15 @@ export function terminalConnection(
     onStopped: feed((client, listener) => client.onStopped(listener)),
     onNotice: feed((client, listener) => client.onNotice(listener)),
     onLine: feed((client, listener) => client.onLine(listener)),
-    onSudo: feed((client, listener) => client.onSudo(listener)),
+    onQuestion: feed((client, listener) => client.onQuestion(listener)),
     onClose: feed((client, listener) => client.onClose(listener), true),
     send: (command) => current.send(command),
     stop: (session, scope) => current.stop(session, scope),
     confirmStop: (session) => current.confirmStop(session),
     get evidencePaths() { return current.evidencePaths },
+    get resume() { return current.resume },
     markRead: (ids) => current.markRead(ids),
-    answerSudo: (requestId, password) => current.answerSudo(requestId, password),
+    answerQuestion: (answer) => current.answerQuestion(answer),
     close: () => { closed = true; current.close() },
   }
   return {

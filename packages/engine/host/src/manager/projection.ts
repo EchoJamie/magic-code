@@ -1,11 +1,13 @@
-import { captureCollaborationNative, mergeCollaborationNative, projectWorks, runRowOf, storedRunOf } from '@magic/host'
+import { captureCollaborationNative, enrichNativeWork, mergeCollaborationNative, projectWorks, runRowOf, storedRunOf } from '@magic/host'
 import { STORED_RUNS_LIMIT } from '@magic/host'
 import { readSessionCatalog } from '@magic/conversation'
 import { loadConfig } from '@magic/state'
+import { readGitContext } from '@magic/resources'
+import { existsSync } from 'node:fs'
 import { CONTROL_PREVIEW_TEXT_BYTES } from '@magic/contracts'
 import { clipTextBytes } from '../wire-view.ts'
 import type { StoredRun } from '@magic/host'
-import type { RunRow } from '@magic/contracts'
+import type { NativeGitContext, QuestionRequest, RunRow } from '@magic/contracts'
 import type { NativeSession, NativeWork } from '@magic/contracts'
 import type { ClientConn } from '../connections.ts'
 import { writeRuns } from '../run-store.ts'
@@ -139,28 +141,75 @@ export function installProjection(ctx: ManagerContext): void {
       (conn.selectedSession !== null && workRoot(conn.selectedSession) === origin))
   }
 
+  function pendingQuestionsByRoot(): Map<string, { readonly action: string; readonly question: QuestionRequest }> {
+    const map = new Map<string, { readonly action: string; readonly question: QuestionRequest }>()
+    for (const q of ctx.questionRequests.values()) {
+      const rawSession = q.kind === 'secret-auth' ? q.executor.run.session : q.session
+      if (rawSession == null) continue
+      map.set(workRoot(rawSession), {
+        action: q.kind === 'secret-auth' ? '等待 sudo 认证' : '等待确认开工',
+        question: q.question,
+      })
+    }
+    return map
+  }
+
   async function nativeWorks(): Promise<readonly NativeWork[]> {
     const metadata = await store.listSessions({ archived: false })
     const allGroups = captureCollaborationNative(store.collaboration, metadata.map(session => session.id))
     for (const notice of store.attention.list()) ctx.reconcileNotice(notice.session)
     const runs = rows()
+    const pendingQuestions = pendingQuestionsByRoot()
     const candidates = [...new Set([
       ...runs.filter(run => run.holds).map(run => run.session),
       ...mergeCollaborationNative([], allGroups).filter(work => work.affected).map(work => work.session),
       ...store.attention.list({ unread: true }).map(notice => notice.session),
+      ...pendingQuestions.keys(),
       ...[...clients.values()].flatMap(conn => conn.link.closed || conn.selectedSession === null ? [] : [conn.selectedSession]),
     ])]
     const snapshot = captureCollaborationNative(store.collaboration, candidates)
     const generations = new Map(snapshot.sessions.map(session => [session, ctx.workStopGeneration(workRoot(session))]))
+    const liveBySession = new Map([...executors].flatMap(ex => ex.run.session === null ? [] : [[ex.run.session, ex] as const]))
+    const resolveGit = (session: string, workspace: readonly string[]): NativeGitContext | null | undefined => {
+      const live = liveBySession.get(session)
+      const wtId = store.worktrees.getSessionActiveWorktree(session)
+      const wt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
+      const wtDir = wt !== undefined && wt.state === 'active' && existsSync(wt.path) ? wt.path : undefined
+      const dir = live?.run.git?.path ?? wtDir ?? workspace[0]
+      if (dir === undefined) return null
+      const read = readGitContext(dir)
+      const mapped: NativeGitContext | null = read === null ? null : {
+        branch: read.branch,
+        ...(read.shortSha === undefined ? {} : { shortSha: read.shortSha }),
+        repoName: read.repoName,
+        isWorktree: read.isWorktree,
+        path: dir,
+      }
+      if (live !== undefined) live.run.git = mapped
+      return mapped
+    }
     const works = await projectWorks(store, runs, session => generations.get(session) ?? null, {
-      candidates: snapshot.sessions, terminalOpen: session => terminalClients(session).length > 0, canArchive,
+      candidates: snapshot.sessions, terminalOpen: session => terminalClients(session).length > 0, canArchive, git: resolveGit,
     })
     const affected = await (options.lifecycle?.affected() ?? Promise.resolve([]))
-    return [...mergeCollaborationNative(works, snapshot).map(work => ({
-      ...work,
-      archived: isArchived(work.session), canArchive: canArchive(work.session), terminalOpen: terminalClients(work.session).length > 0,
-      gen: generations.get(work.session) ?? null,
-    })).filter(work => !work.archived && (work.affected || work.terminalOpen || work.currentNotice?.unread)), ...affected]
+    const merged = mergeCollaborationNative(works, snapshot).map(work => {
+      const q = pendingQuestions.get(work.session)
+      const baseCanArchive = canArchive(work.session)
+      return {
+        ...work,
+        archived: isArchived(work.session),
+        canArchive: q !== undefined ? false : baseCanArchive,
+        terminalOpen: terminalClients(work.session).length > 0,
+        gen: generations.get(work.session) ?? null,
+        ...(q === undefined ? {} : { state: 'waiting' as const, action: q.action, affected: true }),
+      }
+    }).filter(work => !work.archived && (work.affected || work.terminalOpen || work.currentNotice?.unread))
+    const enriched = await Promise.all(
+      merged.map(work => enrichNativeWork(store, work, {
+        ...(pendingQuestions.get(work.session)?.question === undefined ? {} : { pendingQuestion: pendingQuestions.get(work.session)!.question }),
+      })),
+    )
+    return [...enriched, ...affected]
   }
 
   async function nativeSessions(query: NativeSessionsQuery): Promise<readonly NativeSession[]> {
@@ -168,6 +217,7 @@ export function installProjection(ctx: ManagerContext): void {
     const roots = metadata.filter(session => workRoot(session.id) === session.id).map(session => session.id)
     const catalog = await readSessionCatalog(store, undefined, { ids: roots })
     const runs = rows()
+    const pendingQuestions = pendingQuestionsByRoot()
     const snapshot = captureCollaborationNative(store.collaboration, catalog.map(s => s.id))
     const summaries = new Map(catalog.map(session => [session.id, session]))
     const raw: NativeWork[] = snapshot.sessions.map(session => {
@@ -182,10 +232,18 @@ export function installProjection(ctx: ManagerContext): void {
       }
     })
     const states = new Map(mergeCollaborationNative(raw, snapshot).map(w => [w.session, w]))
-    const attention = new Set(query.archived ? [] : catalog.filter(session => states.get(session.id)?.affected || terminalClients(session.id).length > 0 || ctx.reconcileNotice(session.id)?.unread).map(session => session.id))
+    const attention = new Set(query.archived ? [] : catalog.filter(session => pendingQuestions.has(session.id) || states.get(session.id)?.affected || terminalClients(session.id).length > 0 || ctx.reconcileNotice(session.id)?.unread).map(session => session.id))
     return catalog.filter(s => workRoot(s.id) === s.id && (!query.search || (s.title ?? '').toLocaleLowerCase().includes(query.search.toLocaleLowerCase()))).map(s => {
       const work = states.get(s.id)!
-      return { ...s, background: work.background, state: work.state, canArchive: canArchive(s.id), terminalOpen: terminalClients(s.id).length > 0, ...(work.reason === undefined ? {} : { reason: work.reason }) }
+      const q = pendingQuestions.get(s.id)
+      return {
+        ...s,
+        background: work.background,
+        state: q !== undefined ? ('waiting' as const) : work.state,
+        canArchive: q !== undefined ? false : canArchive(s.id),
+        terminalOpen: terminalClients(s.id).length > 0,
+        ...(work.reason === undefined ? {} : { reason: work.reason }),
+      }
     }).sort((left, right) => {
       const priority = Number(attention.has(right.id)) - Number(attention.has(left.id))
       return priority || right.at - left.at || left.id.localeCompare(right.id)

@@ -81,11 +81,10 @@ describe('计划投影', () => {
 
     const frame = await stage.screen({ columns: 200, rows: 40 })
 
-    expect(frame.has('▪ 改提示')).toBe(true)
-    expect(frame.has('■ 读登录逻辑')).toBe(true)
-    expect(frame.has('□ 跑一遍')).toBe(true)
-    // 没溢出就不该有那一行提示（放得下时不用报「还有几行」）
-    expect(frame.has('PgUp/PgDn')).toBe(false)
+    expect(frame.has('● 改提示')).toBe(true)
+    expect(frame.has('✓ 读登录逻辑')).toBe(true)
+    expect(frame.has('○ 跑一遍')).toBe(true)
+    expect(frame.has('PgDn')).toBe(false)
   })
 
   test('清空 ⇒ 清单当场消失，不留「已完成」的常驻行', async () => {
@@ -207,9 +206,9 @@ describe('清单那一块', () => {
 
     const frame = await stage.screen({ columns: 200, rows: 40 })
 
-    expect(frame.has('■ 第一步')).toBe(true)
-    expect(frame.has('▪ 换个法子验证')).toBe(true)
-    expect(frame.has('□ 补一条新加的')).toBe(true)
+    expect(frame.has('✓ 第一步')).toBe(true)
+    expect(frame.has('● 换个法子验证')).toBe(true)
+    expect(frame.has('○ 补一条新加的')).toBe(true)
   })
 
   test('放不下 ⇒ 起行视口：提示行报出上下还有几行，且**每一步都翻得到**', async () => {
@@ -220,25 +219,21 @@ describe('清单那一块', () => {
 
     const frame = await stage.screen({ columns: 200, rows: 40 })
 
-    expect(frame.has('PgUp/PgDn 翻页')).toBe(true)
-    expect(frame.has('下面还有')).toBe(true)
-    // 第一屏从顶上开始（看不见最后一步）
+    expect(frame.has('more (PgDn)')).toBe(true)
     expect(frame.has('第 1 步')).toBe(true)
     expect(frame.has('第 60 步')).toBe(false)
 
     // 一路翻到底：最后一步翻得到，且「下面」归零
     for (let page = 0; page < 20; page += 1) {
-      const window = liveLayoutOf(stage.shell.getView(), frame.screen.columns, frame.screen.rows).plan.window
-      if (window === null) break
-      const next = window.top + window.visible
-      stage.press({ kind: 'planTop', top: next })
-      if (next >= window.total - window.visible) break
+      const next = (stage.shell.getView().planTop ?? 0) + 6
+      stage.press({ kind: 'planTop', top: Math.min(60 - 6, next) })
+      if (next >= 60 - 6) break
     }
 
     const bottom = await stage.screen({ columns: 200, rows: 40 })
     expect(bottom.has('第 60 步')).toBe(true)
-    expect(bottom.has('上面还有')).toBe(true)
-    expect(bottom.has('下面还有')).toBe(false)
+    expect(bottom.has('above (PgUp)')).toBe(true)
+    expect(bottom.has('more (PgDn)')).toBe(false)
   })
 
   test('屏上没有重影、没有成片空行、没有溢出', async () => {
@@ -273,14 +268,14 @@ describe('`Ctrl T` 与翻页', () => {
     stage.press({ kind: 'ctrl+t' })
     const folded = await stage.screen({ columns: 200, rows: 40 })
 
-    expect(folded.has('计划已收起 · ctrl+t 展开')).toBe(true)
-    expect(folded.has('▪ 第二步')).toBe(false)
+    expect(folded.has('Ctrl+T ▸')).toBe(true)
+    expect(folded.has('● 第二步')).toBe(false)
 
     stage.press({ kind: 'ctrl+t' })
     const back = await stage.screen({ columns: 200, rows: 40 })
 
-    expect(back.has('▪ 第二步')).toBe(true)
-    expect(back.has('计划已收起')).toBe(false)
+    expect(back.has('● 第二步')).toBe(true)
+    expect(back.has('Ctrl+T ▾')).toBe(true)
   })
 
   test('没有清单时 `Ctrl T` 不切（别埋伏一个「下次建立计划就收着」）', () => {
@@ -435,7 +430,7 @@ describe('三态的样子', () => {
     expect(planStyleOf('in_progress')).toEqual({ glyph: PALETTE.warn, bold: true, dim: false })
   })
 
-  test('进行中＝主题色实心＋文字加粗；已完成＝原色压暗；未开始＝原色不强调', async () => {
+  test('进行中＝主题青实心＋文字加粗；已完成＝`✓`＋弱色；未开始＝`○`＋次要色', async () => {
     const stage = createStage()
     stage.feed([event('plan.changed', { entry: 1, plan })])
 
@@ -444,41 +439,37 @@ describe('三态的样子', () => {
     const doing = frame.cellsOf(frame.rowOf('正在做的那步'))
     const todo = frame.cellsOf(frame.rowOf('还没轮到'))
 
-    // **已完成**：整行压暗（色仍是默认前景——弱化是强度，不是颜色）
-    expect(done.every((cell) => cell.dim)).toBe(true)
-    expect(done.every((cell) => cell.fg === null)).toBe(true)
-    expect(done.every((cell) => cell.strikethrough === false)).toBe(true) // 不划掉
+    // **已完成**：✓ semantic.ok，文字 muted `#94a3b8`
+    expect(done.some((cell) => cell.text === '✓')).toBe(true)
+    expect(done.every((cell) => cell.strikethrough === false)).toBe(true)
 
-    // **进行中**：方块是主题色，文字加粗、不压暗
-    const glyph = doing.find((cell) => cell.text === '▪')
-    expect(glyph?.fg).toBe(PALETTE.warn)
+    // **进行中**：● accent.brand `#38d2e0`，文字加粗
+    const glyph = doing.find((cell) => cell.text === '●')
+    expect(glyph?.fg).toBe('#38d2e0')
     expect(doing.some((cell) => cell.bold)).toBe(true)
-    expect(doing.every((cell) => cell.dim)).toBe(false)
 
-    // **未开始**：空心、默认色、不强调
-    expect(todo.some((cell) => cell.text === '□')).toBe(true)
-    expect(todo.every((cell) => cell.fg === null)).toBe(true)
+    // **未开始**：○、不强调
+    expect(todo.some((cell) => cell.text === '○')).toBe(true)
     expect(todo.every((cell) => cell.bold === false)).toBe(true)
-    expect(todo.every((cell) => cell.dim === false)).toBe(true)
   })
 
-  test('呼吸只动方块那一格——文字一直加粗（不跟着一亮一暗）', async () => {
+  test('PlanBar 本身静态不抢焦点（I5 单一动效源在 ActivityBar）；文字保持加粗', async () => {
     const stage = createStage()
     stage.feed([event('plan.changed', { entry: 1, plan }), event('turn.start', {})])
 
-    stage.at(0) // 一轮的两端（最暗）
-    const dimmest = await stage.screen({ columns: 200, rows: 40 })
-    stage.at(1000) // 中点（最亮＝原色）
-    const brightest = await stage.screen({ columns: 200, rows: 40 })
+    stage.at(0)
+    const t0 = await stage.screen({ columns: 200, rows: 40 })
+    stage.at(1000)
+    const t1 = await stage.screen({ columns: 200, rows: 40 })
 
     const fgAt = (frame: Awaited<ReturnType<typeof stage.screen>>): string | null | undefined =>
-      frame.cellsOf(frame.rowOf('正在做的那步')).find((cell) => cell.text === '▪')?.fg
+      frame.cellsOf(frame.rowOf('正在做的那步')).find((cell) => cell.text === '●')?.fg
 
-    expect(fgAt(dimmest)).not.toBe(fgAt(brightest))
-    expect(fgAt(brightest)).toBe(PALETTE.warn)
-    const text = brightest
-      .cellsOf(brightest.rowOf('正在做的那步'))
-      .filter((cell) => cell.text.trim() !== '' && cell.text !== '▪')
+    expect(fgAt(t0)).toBe('#38d2e0')
+    expect(fgAt(t1)).toBe('#38d2e0')
+    const text = t1
+      .cellsOf(t1.rowOf('正在做的那步'))
+      .filter((cell) => cell.text.trim() !== '' && cell.text !== '●')
     expect(text.length).toBeGreaterThan(0)
     expect(text.every((cell) => cell.bold)).toBe(true)
   })
@@ -487,10 +478,9 @@ describe('三态的样子', () => {
     const stage = createStage()
     stage.feed([event('plan.changed', { entry: 1, plan })])
 
-    // 剥掉色码之后仍是三行、方块与文字都在（`plain` 就是无色那一档的读法）
     const frame = await stage.screen({ columns: 200, rows: 40 })
-    expect(plain(frame.screen.lines.join('\n'))).toContain('□ 还没轮到')
-    expect(plain(frame.screen.lines.join('\n'))).toContain('▪ 正在做的那步')
+    expect(plain(frame.screen.lines.join('\n'))).toContain('○ 还没轮到')
+    expect(plain(frame.screen.lines.join('\n'))).toContain('● 正在做的那步')
   })
 })
 
@@ -648,9 +638,9 @@ describe('返修② · 真无色下三态仍分得开', () => {
       const frame = ui.lastFrame() ?? ''
 
       expect(frame).not.toContain(`${String.fromCharCode(27)}[`) // 一个控制序列都没有
-      expect(frame).toContain('□ 还没轮到')
-      expect(frame).toContain('▪ 正在做的那步')
-      expect(frame).toContain('■ 做完的那步')
+      expect(frame).toContain('○ 还没轮到')
+      expect(frame).toContain('● 正在做的那步')
+      expect(frame).toContain('✓ 做完的那步')
     } finally {
       ui.unmount()
       chalk.level = restore
@@ -663,9 +653,9 @@ describe('返修② · 真无色下三态仍分得开', () => {
 
     const text = plain((await stage.screen({ columns: 200, rows: 40 })).screen.lines.join('\n'))
 
-    expect(text).toContain('□ 还没轮到')
-    expect(text).toContain('▪ 正在做的那步')
-    expect(text).toContain('■ 做完的那步')
+    expect(text).toContain('○ 还没轮到')
+    expect(text).toContain('● 正在做的那步')
+    expect(text).toContain('✓ 做完的那步')
   })
 })
 

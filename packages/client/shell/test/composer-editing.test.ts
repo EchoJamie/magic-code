@@ -133,7 +133,7 @@ describe('真光标 · 折行与折叠', () => {
     // 尾部那 24 个 x 落在第二行 —— 1（左留白）＋ 24 ＝ 25
     // ⚠️ **`- 2` 不是 `- 1`**（U59）：下沿那条分隔线现在夹在**输入区与状态行之间**，
     // 故输入行那一片的末行＝状态行往上**两**行（中间隔着那条线）。
-    expect(frame.screen.cursor).toEqual({ x: 25, y: frame.rowOf('○ 空闲') - 2 })
+    expect(frame.screen.cursor).toEqual({ x: 25, y: frame.rowOf('● Ready') - 2 })
   })
 
   test('移动之后真光标跟着走（不是停在原地）', async () => {
@@ -183,7 +183,7 @@ describe('真光标 · 抽屉接管与关闭', () => {
     expect(stage.shell.getView().dock.kind).toBe('picker')
     expect(stage.shell.getView().draft).toBe('') // 主输入行让位了
     // 真光标被送回帧下（不是停在某一格上冒充输入落点）
-    expect(frame.screen.cursor.y).toBeGreaterThan(frame.rowOf('○ 空闲'))
+    expect(frame.screen.cursor.y).toBeGreaterThan(frame.rowOf('● Ready'))
   })
 
   test('抽屉 `esc` 收起——输入行回来，真光标**回到插入点**', async () => {
@@ -195,9 +195,9 @@ describe('真光标 · 抽屉接管与关闭', () => {
     stage.press({ kind: 'escape' })
 
     const frame = await stage.screen({ columns: 200, rows: 40 })
-    const row = frame.rowOf('交代一件事，回车发送')
+    const row = frame.rowOf('Type a message or / for commands…')
 
-    // 空草稿 ⇒ 落点与开抽屉之前**逐格相同**（左留白 1 ＋ `› ` 2）
+    // 空草稿 ⇒ 落点与开抽屉之前**逐格相同**（左留白 1 ＋ `❯ ` 2）
     expect(frame.screen.cursor).toEqual({ x: 3, y: row })
   })
 
@@ -269,9 +269,9 @@ describe('返工 · 宽度口径（分解字符 / ZWJ emoji / 折行边界）', 
     stage.press({ kind: 'paste', text: COMBINING })
 
     const frame = await stage.screen({ columns: 200, rows: 40 })
-    const row = frame.rowOf(`› ${E}`)
+    const row = frame.rowOf(`❯ ${E}`)
 
-    // 左留白 1 ＋ `› ` 2 ＋ `é` 1 列 ＝ 4（掉出输入区时这里是 (0, 帧下)）
+    // 左留白 1 ＋ `❯ ` 2 ＋ `é` 1 列 ＝ 4（掉出输入区时这里是 (0, 帧下)）
     expect(frame.screen.cursor).toEqual({ x: 4, y: row })
   })
 
@@ -280,7 +280,7 @@ describe('返工 · 宽度口径（分解字符 / ZWJ emoji / 折行边界）', 
     stage.press({ kind: 'paste', text: FAMILY })
 
     const frame = await stage.screen({ columns: 200, rows: 40 })
-    const row = frame.rowOf(`› ${FAMILY}`)
+    const row = frame.rowOf(`❯ ${FAMILY}`)
 
     // 左留白 1 ＋ `› ` 2 ＋ 家庭 emoji 2 列（ZWJ 串是一个字素，不是四个字符）
     //

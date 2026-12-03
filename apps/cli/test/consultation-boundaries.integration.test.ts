@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { collaborationRuntime, latch, requestText } from './run-collaboration-fixture.ts'
+import { collaborationRuntime, latch, requestText } from './run-work-coordination-fixture.ts'
 
 test('顾问终态前，同批独立动作已经落地', async () => {
   const pending = latch()

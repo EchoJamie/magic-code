@@ -1,11 +1,11 @@
 /** U114 撤回复现——现场：轮进行中连发两条排队，撤回后消息仍被消费。
  *
- * 真 manager/socket/executor/shell 全链路：夹具见 `run-collaboration-fixture.ts`。
+ * 真 manager/socket/executor/shell 全链路：夹具见 `run-work-coordination-fixture.ts`。
  * 目标是把「撤回没打通」的环节钉出来：UI 发没发命令（`commands` 捕获）→
  * 引擎账本撤没撤掉（`inputs` 行状态）→ 消费还发不发生（`requests`）。
  */
 import { expect, test } from 'bun:test'
-import { collaborationRuntime, latch } from './run-collaboration-fixture.ts'
+import { collaborationRuntime, latch } from './run-work-coordination-fixture.ts'
 
 test('复现：轮进行中排队两条，alt+up 整组撤回应让账本变 withdrawn 且不再消费', async () => {
   const busy = latch()

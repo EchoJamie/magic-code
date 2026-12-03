@@ -21,13 +21,13 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { GLYPH_WHITELIST, MARKS } from '../src/boards/conversation/marks.ts'
-import { stateMark } from '../src/view.ts'
+import { resolveTheme, SYMBOLS } from '../src/theme/tokens.ts'
+import { spinnerFrameAt } from '../src/ui/primitives/Spinner.tsx'
 import { BREATH_MS, PULSE_MS, breathColor, breathOf, pulseOf } from '../src/motion.ts'
 import { event } from './events.ts'
 import { createStage } from './screen.ts'
 import type { Frame } from './screen.ts'
-import { collaborationFixture } from './collaboration-fixture.ts'
+import { collaborationFixture } from './work-graph-fixture.ts'
 
 const AT = 1_700_000_000_000
 
@@ -77,6 +77,8 @@ function waitingView() {
 
 // ══ 一 · 记号：身份与状态两维 ═════════════════════════════════════════
 
+const theme = resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' })
+
 describe('记号 · 身份与状态两维', () => {
   test('助手正文**去记号**：`⏺` 不上屏，正文**顶格**（首行与续行都在同一条线上）', async () => {
     const stage = live()
@@ -85,68 +87,28 @@ describe('记号 · 身份与状态两维', () => {
     const frame = await stage.screen()
 
     expect(frame.has('⏺')).toBe(false)
-    // **顶格**：两行都在第 1 列起（记号一去，垫它的那两格也跟着去）
     expect(frame.cellsOf(frame.rowOf('第一行的话'))[2]?.text).toBe('第')
     expect(frame.cellsOf(frame.rowOf('第二行的话'))[2]?.text).toBe('第')
   })
 
-  test('工具行＝`▸ ✓ 工具名(关键参数)`——身份、**状态位紧挨着它**、名字；**不贴原始 JSON**', async () => {
+  test('工具行＝`● 工具名(关键参数)` + `  ⎿  摘要`；**不贴原始 JSON**', async () => {
     const stage = live()
     stage.feed(toolCall('exec', { cmd: 'ls -la' }, { ok: true, text: '14 项' }))
 
     const frame = await stage.screen(SCREEN)
-    const row = frame.rowOf('▸ ✓ exec(ls -la)')
+    const row = frame.rowOf('● exec(ls -la)')
     const cells = frame.cellsOf(row)
 
-    // **缩进一级**（头两格空白）→ 身份 `▸` → **状态位** → 空格 → 名字
     expect(cells[0]?.text).toBe(' ')
-    expect(cells[2]?.text).toBe('▸') // 身份位（不是 `⟳`）
+    expect(cells[2]).toMatchObject({ text: SYMBOLS.dot, fg: theme.semantic.ok!.toLowerCase() })
     expect(cells[3]?.text).toBe(' ')
-    expect(cells[4]).toMatchObject({ text: MARKS.ok, fg: '#98c379' }) // **状态位在身份右边**
-    expect(cells[5]?.text).toBe(' ')
-    expect(cells[6]?.text).toBe('e') // 名字紧跟在后面
-    // **不贴 JSON**：那个 `{` 一个都不许上屏
+    expect(cells[4]?.text).toBe('e')
+    expect(frame.has('⎿  14 项')).toBe(true)
     expect(frame.has('{"')).toBe(false)
     expect(frame.has('"cmd"')).toBe(false)
   })
 
-  test('状态位：成 `✓` · 败 `×`——`✘` 与 `✗` **都不上屏**', async () => {
-    const done = live()
-    done.feed(toolCall('read', { path: 'notes.txt' }, { ok: true, text: '42 行' }))
-    expect((await done.screen()).has(MARKS.ok)).toBe(true)
-
-    const failed = live()
-    failed.feed(toolCall('exec', { cmd: 'git status' }, { ok: false, text: '不是 git 仓库——先 git init' }))
-    const frame = await failed.screen()
-
-    expect(frame.has(MARKS.fail)).toBe(true)
-    expect(frame.has('✘')).toBe(false) // 带 emoji 变体的那个——取字准则②点名禁的
-    expect(frame.has('✗')).toBe(false) // 改前用的那个
-    expect(frame.has(MARKS.ok)).toBe(false)
-  })
-
-  test('工具结果**缩进一级 · 不加符号**（那半句「耗时 · 摘要」）', async () => {
-    const stage = live()
-    stage.feed(toolCall('ls', { path: '.' }, { ok: true, text: 'a.txt\nb.txt' }))
-
-    const frame = await stage.screen()
-    // 列表类的结果行报**项数**（`ls` 两行输出 ⇒ `2 项`）——缩进一级、无记号
-    const row = frame.rowOf('2 项')
-
-    // 缩进一级＝头两格是空白，**不是**一个记号
-    expect(frame.cellsOf(row)[0]?.text).toBe(' ')
-    expect(frame.cellsOf(row)[1]?.text).toBe(' ')
-    expect(frame.cellsOf(row)[2]?.text).not.toBe(MARKS.ok)
-    expect(frame.textAt(row)).toContain('·')
-  })
-
-  /**
-   * **字形白名单**（设计原文那九个）——**白名单之外一律不用**。
-   *
-   * 反面挑的是**这一单要换掉的那几个**：`⏺`(U+23FA) · `⟳`(U+27F3) · `✘`(U+2718)。
-   * 前两个正是「覆盖差 / emoji 风险」那两条点名禁掉的码位。
-   */
-  test('字形白名单——改前那几个记号（`⏺` `⟳` `✘`）一个都不上屏', async () => {
+  test('字形字典与禁用符号检查：`⏺` `⟳` `✘` `⚙` 不上屏', async () => {
     const stage = live()
     stage.feed([
       ...toolCall('exec', { cmd: 'echo hi' }, { ok: true, text: 'hi' }),
@@ -156,70 +118,13 @@ describe('记号 · 身份与状态两维', () => {
     const frame = await stage.screen()
 
     for (const banned of ['⏺', '⟳', '✘', '⚙']) expect(frame.has(banned)).toBe(false)
-
-    // 白名单本身——**2026-10-01 裁定后那十三个**（`○` `▲` `■` `!` 按准则收进来，
-    // `◉` 换成 `◊`）。改一个字都算跑偏。
-    // （次序＝`marks.ts` 里「行首身份 → 分隔符 → 状态六形 → 收梢三态」那一段的次序）
-    expect(GLYPH_WHITELIST.join('')).toBe('›▸⋯│·●○◊▲■✓×!')
-  })
-
-  /**
-   * **每一个记号都得有自己那一格语义位**（2026-10-01 用户裁定的后半句：
-   * 「每一形要有**明确的语义位**，不许随手用」）。
-   *
-   * 判据落在**不重样**上：白名单里没有重复的码位，且 `MARKS` 里每一个取值都在白名单内。
-   * 「谁出现在哪一处」那张表在 `marks.ts` 的注释里；这一条能咬住的是
-   * **一个形只领一个名字**——往 `MARKS` 里塞两个同形、或漏登记一个白名单形，都会红。
-   */
-  test('马甲一致：`MARKS` 全在白名单内，且白名单里**一个形只领一位**（不重样）', () => {
-    for (const value of Object.values(MARKS)) expect(GLYPH_WHITELIST).toContain(value)
-    expect(new Set(GLYPH_WHITELIST).size).toBe(GLYPH_WHITELIST.length)
-    expect(GLYPH_WHITELIST).toHaveLength(13)
-    // 登记表也是不重样的（没登记的白名单形＝没人用它，那是漏，不是错——故只判有值的那些）
-    const used = Object.values(MARKS)
-    expect(new Set(used).size).toBe(used.length)
-  })
-
-  /**
-   * **状态那一格的形状表**（2026-10-01 用户裁定，逐字）：
-   * 工作中 `●` · 等你在 `◊` · 空闲 `○` · 错误 `▲`。另两个状态沿用它们的形
-   * （重试＝进行中那一档 ⇒ `●`；失联＝放弃判断 ⇒ `■`）。**六个状态六个形，两两不同。**
-   */
-  test('状态格形状表：六态六形，两两不同（裁定逐字落成判据）', () => {
-    const shapes = {
-      working: stateMark('working'),
-      waiting: stateMark('waiting'),
-      idle: stateMark('idle'),
-      error: stateMark('error'),
-      retrying: stateMark('retrying'),
-      lost: stateMark('lost'),
-    }
-
-    expect(shapes.working).toBe('●')
-    expect(shapes.waiting).toBe('◊')
-    expect(shapes.idle).toBe('○')
-    expect(shapes.error).toBe('▲')
-    expect(shapes.retrying).toBe('●') // 进行中那一档，与「工作中」同形（文案分得开）
-    expect(shapes.lost).toBe('■')
-
-    // **等你不是工作中那个形**（这是整套里最要紧的一处分别）
-    expect(shapes.waiting).not.toBe(shapes.working)
-    // 四个「主状态」两两不同（重试并入进行中那一档，故五形两两不同）
-    const main = [shapes.working, shapes.waiting, shapes.idle, shapes.error, shapes.lost]
-    expect(new Set(main).size).toBe(main.length)
+    expect(frame.has(SYMBOLS.tree)).toBe(true)
+    expect(SYMBOLS.spinnerFrames).toEqual(['·', '✢', '✳', '✶', '✳', '✢'])
   })
 })
 
-// ══ 二 · 动效：只挂状态位 ·「动 → 静」═ 完成信号 ═══════════════════════
-
-describe('动效 · 只挂状态位', () => {
-  /**
-   * **进行中在动**——`▸` 右边那一位的色随「此刻」变（那是呼吸）。
-   *
-   * 三个「此刻」取一轮呼吸里的三档：0（暗端）· 一半（最亮）· 四分之一（中间）。
-   * 亮度是纯函数给的（`breathOf`），故这里比的是**画出来那一格真正吃的色**。
-   */
-  test('进行中：那一位**在动**（三个「此刻」三个亮度）', async () => {
+describe('I5 单一动效源 · ActivityBar 舒缓星芒 & reducedMotion', () => {
+  test('运行中的工具行本身完全静态（I5：不加第二个计时器/呼吸动画）', async () => {
     const stage = live()
     stage.feed(toolCall('exec', { cmd: 'sleep 9' }))
 
@@ -227,118 +132,41 @@ describe('动效 · 只挂状态位', () => {
     for (const phase of [0, BREATH_MS / 4, BREATH_MS / 2]) {
       stage.at(AT + 71 + phase)
       const frame = await stage.screen(SCREEN)
-      shades.push(fgAt(frame, frame.rowOf('▸ ● exec(sleep 9)'), 4) ?? '')
+      shades.push(fgAt(frame, frame.rowOf('● exec(sleep 9)'), 2) ?? '')
     }
 
-    expect(new Set(shades).size).toBe(3) // 三档各不相同 ⇒ 在动
-    // 中点最亮（设计：「约两秒一轮轻微**亮度呼吸**」——三角波）
-    expect(shades[2]).not.toBe(shades[0])
+    expect(new Set(shades).size).toBe(1)
+    expect(shades[0]).toBe(theme.accent.brand!.toLowerCase())
   })
 
-  test('**「动 → 静」就是完成信号**：成/败**定住**——换几个「此刻」，色一样', async () => {
-    const stage = live()
-    stage.feed(toolCall('exec', { cmd: 'echo hi' }, { ok: true, text: 'hi' }))
-
-    const shades: string[] = []
-    for (const phase of [0, BREATH_MS / 4, BREATH_MS / 2]) {
-      stage.at(AT + 72 + phase)
-      const frame = await stage.screen(SCREEN)
-      shades.push(fgAt(frame, frame.rowOf('▸ ✓ exec(echo hi)'), 4) ?? '')
-    }
-
-    expect(new Set(shades).size).toBe(1) // 定住
-    expect(shades[0]).toBe('#98c379') // 而且就是 `ok` 原色（不是某个中间亮度）
-  })
-
-  /**
-   * **状态那一格分形状**（设计：「必须分形状，不能只靠颜色」）。
-   *
-   * 判据落在**第一格的字符**上——不是色：无色终端里那两位各有各的形。
-   */
-  test('状态格**分形状**：工作中 `●` · 等你 `◊`（无色也分得出）', async () => {
+  test('状态格**分形状与语义词**：Working `●` · Waiting `◆`（无色也分得出）', async () => {
     const working = live()
     working.feed([event('turn.start', {}, { id: 90 })])
     const asked = await working.screen()
-    expect(asked.statusLine).toContain(`${MARKS.dot} 工作中`)
+    expect(asked.statusLine).toContain(`${SYMBOLS.dot} Working`)
 
     const waiting = live()
     waiting.feed([waitingView()])
     const held = await waiting.screen()
-    expect(held.statusLine).toContain(`${MARKS.ring} 等你定夺`)
-    expect(held.statusLine).not.toContain(`${MARKS.dot} 等你定夺`)
+    expect(held.statusLine).toContain(`${SYMBOLS.attention} Waiting`)
+    expect(held.statusLine).not.toContain(`${SYMBOLS.dot} Waiting`)
   })
 
-  test('工作中那一位**在动**；等你那一位**不持续动**（同一个 `pulseAt` 下，几个「此刻」一个色）', async () => {
-    // 工作中：两个「此刻」两个亮度
-    const working = live()
-    working.feed([event('turn.start', {}, { id: 90 })])
-    const markFg = (frame: Frame): string | null | undefined => frame.cellsOf(frame.statusRow)[1]?.fg
+  test('ActivityBar 星芒 220ms 舒缓循环；`reducedMotion` 停星芒为 `●`，仍保整秒可读耗时', async () => {
+    const frames = [0, 220, 440, 660].map((t) => spinnerFrameAt(t, 'starburst', false))
+    expect(frames).toEqual(['·', '✢', '✳', '✶'])
+    expect(spinnerFrameAt(220, 'starburst', true)).toBe('●')
 
-    working.at(AT)
-    const first = markFg(await working.screen(SCREEN))
-    working.at(AT + BREATH_MS / 2)
-    const second = markFg(await working.screen(SCREEN))
-    expect(first).not.toBe(second)
-
-    // 在等你：脉冲走完之后（> PULSE_MS）几个「此刻」都定在同一色
-    const waiting = live()
-    waiting.feed([waitingView()])
-    waiting.pulseAt(AT)
-    waiting.at(AT + PULSE_MS + 400)
-    const settled = await waiting.screen(SCREEN)
-    waiting.at(AT + PULSE_MS + 900)
-    const later = await waiting.screen(SCREEN)
-    expect(markFg(settled)).toBe(markFg(later))
-  })
-
-  /**
-   * **「在等你」出现时脉冲一次**——从暗端单调升到原色，走完定住。
-   *
-   * 这一条量的是**逐帧**（`pulseAt` 固定、几个不同的「此刻」）：静态帧看不出动效，
-   * 故取三帧比色（设计：「如静态帧看不出动效就另附逐帧或多次采样」）。
-   */
-  test('「在等你」**脉冲一次**：逐帧取样——一路变亮，走完定住（不是闪烁）', async () => {
-    const stage = live()
-    stage.feed([waitingView()])
-    stage.pulseAt(AT)
-
-    const shades: string[] = []
-    for (const step of [0, Math.floor(PULSE_MS / 2), PULSE_MS, PULSE_MS * 2]) {
-      stage.at(AT + step)
-      const frame = await stage.screen(SCREEN)
-      shades.push(frame.cellsOf(frame.statusRow)[1]?.fg ?? '')
-    }
-
-    // **单调**（越走越亮，不回摆——回摆就是闪，设计明写「不用闪烁」）
-    expect(new Set(shades).size).toBeGreaterThan(1)
-    expect(shades[1]).not.toBe(shades[0])
-    // **走完定住**（PULSE_MS 与它之后同色）
-    expect(shades[2]).toBe(shades[3])
-    // 定住的那一档是**原色**（`warn`）——不是某个中间亮度
-    expect(shades[3]).toBe('#e5c07b')
-  })
-
-  /**
-   * **减少动效**（设计那三条例的③）——开了就**停转动与亮度变化**：
-   * 进行中那一位改成原色、一动不动；**而读数照旧**（秒数是读数，停了就是假话）。
-   */
-  test('减少动效：进行中那一位**不动**（两个「此刻」同色），**秒数照旧报**', async () => {
     const stage = createStage({ reducedMotion: true })
-    stage.feed(toolCall('exec', { cmd: 'sleep 9' }))
+    stage.feed([
+      event('turn.start', {}, { id: 70 }),
+      event('tool.call', { name: 'exec', args: { cmd: 'sleep 9' } }, { id: 71 }),
+    ])
 
-    const shades: string[] = []
-    for (const phase of [0, BREATH_MS / 2]) {
-      stage.at(AT + 71 + phase)
-      const frame = await stage.screen(SCREEN)
-      shades.push(fgAt(frame, frame.rowOf('▸ ● exec(sleep 9)'), 4) ?? '')
-    }
-
-    expect(new Set(shades).size).toBe(1) // 不呼吸
-
-    // **读数照走**——减少动效停的是「亮度变化」，不是那个数
     stage.at(AT + 71 + 1_400)
     const later = await stage.screen(SCREEN)
-    expect(later.textAt(later.rowOf('1.4s'))).toContain('1.4s')
+    expect(later.has('1s')).toBe(true)
+    expect(later.has('●')).toBe(true)
   })
 })
 

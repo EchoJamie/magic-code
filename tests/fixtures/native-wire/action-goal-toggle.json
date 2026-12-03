@@ -1,0 +1,12 @@
+{
+  "family": "NativeRequest",
+  "valid": true,
+  "message": {
+    "t": "native.goal.toggle",
+    "request": "req-goal-1",
+    "serviceInstance": "service-two",
+    "session": "session-dag",
+    "action": "set",
+    "text": "完成所有测试并提交"
+  }
+}

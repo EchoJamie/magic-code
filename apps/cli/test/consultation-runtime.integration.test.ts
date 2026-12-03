@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CONSULTATION_TOOL_NAMES } from '@magic/contracts'
-import { collaborationRuntime, latch, requestText, type ModelReply } from './run-collaboration-fixture.ts'
+import { collaborationRuntime, latch, requestText, type ModelReply } from './run-work-coordination-fixture.ts'
 
 const consult: ModelReply = { tool: 'consult_arcane', args: { operationId: 'consult-1', question: '查 workspace 中的关键证据，判断启动失败原因；只给建议。', body: [{ kind: 'text', text: '相关约束：保持只读。' }] } }
 const usage = { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 }
@@ -36,7 +36,7 @@ test('同批立即受理与独立写入、定向种子、自行取证、幂等�
     expect(requestText(first)).not.toContain('关键证据-实际读取-8391')
     expect(requestText(first)).toContain('相关约束：保持只读')
     expect(requestText(first)).not.toContain('维护计划笔记')
-    expect((first.body.tools as { function: { name: string } }[]).map(one => one.function.name).sort()).toEqual([...CONSULTATION_TOOL_NAMES, 'write', 'edit', 'source_read', 'knowledge_search', 'knowledge_read', 'knowledge_source'].sort())
+    expect((first.body.tools as { function: { name: string } }[]).map(one => one.function.name).sort()).toEqual([...CONSULTATION_TOOL_NAMES, 'write', 'edit', 'source_read'].sort())
     expect(f.members()).toHaveLength(2)
     advisor.release()
     await f.wait('结果带入主模型与顾问进程退出', () => f.requests().length >= 4 && f.member()!.reachability === 'historical' && !f.manager.executors().some(one => one.session === f.member()!.sessionId))
@@ -50,7 +50,7 @@ test('同批立即受理与独立写入、定向种子、自行取证、幂等�
   } finally { advisor.release(); final.release(); await f.close() }
 }, 20000)
 
-for (const name of ['write', 'edit', 'exec', 'plan_update', 'agent_spawn', 'consult_arcane', 'mcp__fake__read']) {
+for (const name of ['write', 'edit', 'exec', 'plan_update', 'create_agent', 'consult_arcane', 'mcp__fake__read']) {
   test(`顾问伪造 ${name} 实际分发拒绝，合法 read 继续`, async () => {
     const f = await collaborationRuntime(`u115-deny-${name}`, call => {
       if (call.kind === 'agent') return call.index === 0 ? consult : { text: '原执行者保留责任。' }

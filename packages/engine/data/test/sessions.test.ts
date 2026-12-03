@@ -153,3 +153,107 @@ describe('schema 边界', () => {
     } finally { removeDataDir(dir) }
   })
 })
+
+describe('resolveSession（前缀解析与歧义判定）', () => {
+  test('空串与空白直接判 missing', () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      store.serviceFor('abcd1111-0000-0000-0000-000000000001').appendEntry(userEntry('内容', T0))
+      expect(store.resolveSession('')).toEqual({ status: 'missing', query: '' })
+      expect(store.resolveSession('   ')).toEqual({ status: 'missing', query: '   ' })
+      store.close()
+    } finally {
+      removeDataDir(dir)
+    }
+  })
+
+  test('精确匹配优先于同名更长前缀', () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      store.serviceFor('abc').appendEntry(userEntry('短 id', T0))
+      store.setSessionTitle('abc', '精确会话', T0 + 1)
+      store.serviceFor('abcdef').appendEntry(userEntry('长 id', T0 + 2))
+      expect(store.resolveSession('abc')).toEqual({
+        status: 'matched',
+        query: 'abc',
+        session: 'abc',
+        title: '精确会话',
+        archived: false,
+      })
+      store.close()
+    } finally {
+      removeDataDir(dir)
+    }
+  })
+
+  test('唯一前缀命中返回完整 SessionId、标题与归档状态', () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      const fullId = '44c5e3f4-1111-2222-3333-444455556666'
+      store.serviceFor(fullId).appendEntry(userEntry('测试', T0))
+      store.setSessionTitle(fullId, '目标工作', T0 + 1)
+      store.setSessionArchived(fullId, true)
+      expect(store.resolveSession('44c5e3')).toEqual({
+        status: 'matched',
+        query: '44c5e3',
+        session: fullId,
+        title: '目标工作',
+        archived: true,
+      })
+      store.close()
+    } finally {
+      removeDataDir(dir)
+    }
+  })
+
+  test('多条命中判为歧义，按时间降序排列且最多返回 5 条候选', () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      for (let i = 1; i <= 7; i += 1) {
+        const id = `beef000${i}-0000-0000-0000-000000000000`
+        store.serviceFor(id).appendEntry(userEntry(`第 ${i}`, T0 + i * 1000))
+        store.setSessionTitle(id, `会话 ${i}`, T0 + i * 1000)
+      }
+      const res = store.resolveSession('beef000')
+      expect(res.status).toBe('ambiguous')
+      if (res.status === 'ambiguous') {
+        expect(res.query).toBe('beef000')
+        expect(res.candidates).toHaveLength(5)
+        expect(res.candidates.map((c) => c.id)).toEqual([
+          'beef0007-0000-0000-0000-000000000000',
+          'beef0006-0000-0000-0000-000000000000',
+          'beef0005-0000-0000-0000-000000000000',
+          'beef0004-0000-0000-0000-000000000000',
+          'beef0003-0000-0000-0000-000000000000',
+        ])
+      }
+      store.close()
+    } finally {
+      removeDataDir(dir)
+    }
+  })
+
+  test('SQL LIKE 通配符按字面量转义，不存在的查询返回 missing', () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      store.serviceFor('abcd-1234').appendEntry(userEntry('普通', T0))
+      store.serviceFor('a_cd-5678').appendEntry(userEntry('下划线', T0 + 1))
+      expect(store.resolveSession('%')).toEqual({ status: 'missing', query: '%' })
+      expect(store.resolveSession('a_cd')).toEqual({
+        status: 'matched',
+        query: 'a_cd',
+        session: 'a_cd-5678',
+        archived: false,
+      })
+      expect(store.resolveSession('nonexistent')).toEqual({ status: 'missing', query: 'nonexistent' })
+      store.close()
+    } finally {
+      removeDataDir(dir)
+    }
+  })
+})

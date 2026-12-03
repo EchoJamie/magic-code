@@ -3,7 +3,7 @@ import { readSessionDisplayHistory } from '@magic/conversation'
 import { normalizeDataDir } from '@magic/host'
 import { CONTROL_DIRECTORY_LIMIT, CONTROL_FRAME_BUDGET_BYTES } from '@magic/contracts'
 import { fitEntryToWire, wireBytesOf } from './wire-view.ts'
-import type { NativeProjection, NativeRequest, NativeResponse, NativeWork, NativeSession, SessionManagement, SessionManagementResult, Entry, KernelEvent, ServiceIdentity, StopPhase, Wire } from '@magic/contracts'
+import type { NativeProjection, NativeRequest, NativeResponse, NativeWork, NativeSession, QuestionAnswer, SessionManagement, SessionManagementResult, Entry, KernelEvent, ServiceIdentity, StopPhase, Wire } from '@magic/contracts'
 import type { RecordsStore } from '@magic/data'
 import type { Link } from '@magic/host'
 
@@ -22,6 +22,9 @@ export type NativeServerOptions = {
   readonly engineStop?: (request: string, idleOnly: boolean) => Promise<void>
   readonly stop: (session: string, gen: number, report: (phase: StopPhase, note?: string) => void) => void
   readonly runtime?: { read(): Promise<Pick<Extract<NativeResponse, { t: 'native.runtime.result' }>, 'mcp' | 'canChangeData'>>; reconnect(session: string, gen: number, name: string): Promise<string> }
+  readonly answerQuestion?: (answer: QuestionAnswer) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
+  readonly toggleGoal?: (input: { readonly session: string; readonly action: 'set' | 'clear'; readonly text?: string }) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
+  readonly resolveCollaboration?: (input: { readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   readonly log?: (message: string) => void
 }
 
@@ -285,6 +288,49 @@ export function createNativeServer(options: NativeServerOptions) {
             // 请求走新流程——停止幂等（重复停止照收），不摘除则 Map 无界增长。
             if (phase !== 'accepted') stops.delete(message.request)
           })
+          break
+        }
+        case 'native.question.answer':
+        case 'native.goal.toggle':
+        case 'native.collaboration.resolve': {
+          const reply = (res: { readonly ok: boolean; readonly note?: string; readonly error?: string }) => {
+            if (!link.closed) {
+              link.send({
+                t: 'native.action.result',
+                request: message.request,
+                serviceInstance: options.identity.serviceInstance,
+                ok: res.ok,
+                ...(res.note === undefined ? {} : { note: res.note }),
+                ...(res.error === undefined ? {} : { error: res.error }),
+              })
+            }
+          }
+          if (closed || !options.accepting() || message.serviceInstance !== options.identity.serviceInstance) {
+            reply({ ok: false, error: 'Engine 已换代或正在停止，请刷新状态' })
+            break
+          }
+          if (message.t === 'native.question.answer') {
+            if (!options.answerQuestion) { reply({ ok: false, error: '当前服务不支持回答挂起问题' }); break }
+            // 秘文隔离：绝不写入任何诊断日志，处理失败也不回显原始 answer/secret。
+            void options.answerQuestion(message.answer)
+              .then(reply, () => reply({ ok: false, error: '处理挂起问题失败' }))
+            break
+          }
+          if (message.t === 'native.goal.toggle') {
+            if (!options.toggleGoal) { reply({ ok: false, error: '当前服务不支持切换 /goal' }); break }
+            void options.toggleGoal({
+              session: message.session,
+              action: message.action,
+              ...(message.text === undefined ? {} : { text: message.text }),
+            }).then(reply, err => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+            break
+          }
+          if (!options.resolveCollaboration) { reply({ ok: false, error: '当前服务不支持处理交付认收' }); break }
+          void options.resolveCollaboration({
+            session: message.session,
+            delegation: message.delegation,
+            action: message.action,
+          }).then(reply, err => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }))
           break
         }
       }

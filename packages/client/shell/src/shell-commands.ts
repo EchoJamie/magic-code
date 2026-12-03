@@ -9,7 +9,7 @@
 import type { AgentId, Command, KernelEvent } from '@magic/contracts'
 import { reasoningText } from './boards/capabilities/models.ts'
 import { createModelSettings } from './boards/capabilities/model-settings.ts'
-import { currentMember, workTabs } from './boards/conversation/collaboration.ts'
+import { currentMember, workTabs } from './boards/conversation/work-graph.ts'
 import type { DraftRef } from './components/inline.ts'
 import { STATUS_TITLE, statusLines } from './shell-status.ts'
 import { COMMANDS, appendOutput, appendReceipt, openPicker, type PageTurn, type ShellView } from './view.ts'
@@ -25,6 +25,7 @@ export const HELP_LINES: readonly string[] = [
   ...COMMANDS.map(command => `  ${command.name.padEnd(HELP_COMMAND_WIDTH + 2)}${command.summary}`),
   '参数用法：',
   '  /rename <名称> · /skills [关键词] · /compact [本次重点]',
+  '  /wt · /wt leave             查看或退出当前 worktree',
   '  /model connect              接入模型连接',
   '  /model manage               管理连接与档位',
   '  /model refresh [连接]       刷新模型列表',
@@ -120,6 +121,7 @@ export type SlashHost = {
   readonly offlineCommands: () => readonly string[] | undefined
   readonly getView: () => ShellView
   readonly workspaceRoots: readonly string[] | undefined
+  readonly refreshGitState?: ((from: ShellView) => ShellView) | undefined
   readonly setWaiting: (waiting: PendingPicker | null) => void
   readonly setSkillSeed: (seed: string) => void
   readonly setConfigPending: (pending: ReadonlySet<KernelEvent['kind']>) => void
@@ -176,6 +178,8 @@ export function createSlashRouter(host: SlashHost): (
             : word === '/skills' ? ['skills.list']
               : word === '/config' ? ['model.list', 'mcp.list', 'web.list']
                 : word === '/mcp' ? ['mcp.list']
+                  : word === '/wt' ? (arg === 'leave' ? ['worktree.leave'] : ['worktree.list'])
+                : word === '/goal' ? ['goal.set', 'goal.clear']
                   : []
     const offline = (): { next: ShellView; commands: readonly Command[]; leaving: boolean } =>
       only(appendReceipt(cleared, `Engine 未连接，${word} 需要连接后使用；草稿保留`))
@@ -183,7 +187,23 @@ export function createSlashRouter(host: SlashHost): (
 
     // —— 本地结果进记录区，原文已按用户输入回显 ——
     if (word === '/help') return only(appendOutput(cleared, HELP_TITLE, HELP_LINES))
-    if (word === '/status') return only(appendOutput(cleared, STATUS_TITLE, statusLines(from, host.workspaceRoots)))
+    if (word === '/status') {
+      const refreshed = host.refreshGitState ? host.refreshGitState(cleared) : cleared
+      return only(
+        appendOutput(refreshed, STATUS_TITLE, statusLines(refreshed, host.workspaceRoots)),
+        ...(host.isConnected() ? [{ type: 'git.refresh' } satisfies Command] : []),
+      )
+    }
+
+    if (word === '/wt') {
+      if (arg === '') {
+        return only({ ...cleared, loading: { command: '/wt', label: 'Loading worktrees…' } }, { type: 'worktree.list', requestId: `wt-${Date.now()}` })
+      }
+      if (arg === 'leave') {
+        return only(cleared, { type: 'worktree.leave', ...(from.sessionId === null ? {} : { session: from.sessionId }) })
+      }
+      return only(appendReceipt(cleared, '认得的用法：/wt · /wt leave'))
+    }
 
     if (word === '/clear') {
       // 开一条新的——**清屏由内核那一声答复触发**（页号一变，渲染层就翻页，见
@@ -210,7 +230,7 @@ export function createSlashRouter(host: SlashHost): (
       if (arg === '') {
           host.models.cancelOpen()
         host.setWaiting('session')
-        return only(cleared, { type: 'session.list' })
+        return only({ ...cleared, loading: { command: '/resume', label: 'Loading sessions…' } }, { type: 'session.list' })
       }
       // **`/resume <参数>` 先不做**（设计明文）：标题就是第一句交代，又长又会重名——
       // 「有参数」得先定一个不含糊的认法（序号？名字前缀？）。故如实说一句，
@@ -231,6 +251,19 @@ export function createSlashRouter(host: SlashHost): (
       return only(cleared, { type: 'session.rename', session: from.sessionId, title })
     }
 
+    if (word === '/goal') {
+      // 三态：`/goal <目标>` 设置（计时起点=设置时刻）／`/goal clear` 解除／裸命令=本地用法提示。
+      // 目标不注入执行者上下文——命令到执行器落 goal 持久面（独立两表），判决器轮末读取；
+      // 外壳据 `goal.changed` 事件刷新独立顶栏。
+      if (arg === 'clear') {
+        if (from.sessionId === null) return only(appendReceipt(cleared, '还没有会话——先交代一句开张'))
+        return only(cleared, { type: 'goal.clear', session: from.sessionId })
+      }
+      if (arg === '') return only(appendReceipt(cleared, '认得的用法：/goal <目标> · /goal clear'))
+      if (from.sessionId === null) return only(appendReceipt(cleared, '还没有会话——先交代一句开张'))
+      return only(cleared, { type: 'goal.set', session: from.sessionId, text: arg })
+    }
+
     if (word === '/exit') {
       if (arg !== '') return only(appendReceipt(cleared, '认得的用法：/exit（不带参数）'))
       // 本地这一下只有一个意图：停掉这条、然后走。**当场不留回执**——「停哪一条」那句话
@@ -243,14 +276,14 @@ export function createSlashRouter(host: SlashHost): (
       host.models.cancelOpen()
       host.setWaiting('skills')
       host.setSkillSeed(arg)
-      return only(cleared, { type: 'skills.list' })
+      return only({ ...cleared, loading: { command: '/skills', label: 'Loading skills…' } }, { type: 'skills.list' })
     }
 
     if (word === '/web') {
       if (arg !== '') return only(appendReceipt(cleared, '认得的用法：/web（不带参数）'))
       host.models.cancelOpen()
       host.setWaiting('web')
-      return only(cleared, { type: 'model.list' }, { type: 'web.list' })
+      return only({ ...cleared, loading: { command: '/web', label: 'Loading web providers…' } }, { type: 'model.list' }, { type: 'web.list' })
     }
 
     if (word === '/config') {
@@ -258,7 +291,7 @@ export function createSlashRouter(host: SlashHost): (
       host.models.cancelOpen()
       host.setWaiting('config')
       host.setConfigPending(new Set(CONFIG_READINGS.map(one => one.event)))
-      return only(cleared, ...CONFIG_READINGS.map((one) => one.command))
+      return only({ ...cleared, loading: { command: '/config', label: 'Loading settings…' } }, ...CONFIG_READINGS.map((one) => one.command))
     }
 
     if (word === '/effort') {
@@ -281,7 +314,7 @@ export function createSlashRouter(host: SlashHost): (
         if (effortMember !== undefined) host.models.target(effortMember.agent.agentId)
       }
       host.setWaiting(null)
-      return only(cleared, host.models.openReasoning())
+      return only({ ...cleared, loading: { command: '/effort', label: 'Loading reasoning capabilities…' } }, host.models.openReasoning())
     }
 
     if (word === '/model') {
@@ -297,8 +330,12 @@ export function createSlashRouter(host: SlashHost): (
       if (arg === 'refresh' || arg.startsWith('refresh ')) {
         return only(cleared, host.models.request('refresh', arg.slice('refresh'.length).trim()))
       }
-      if (arg === 'connect' || arg === 'manage') return only(cleared, host.models.request(arg))
-      if (arg === '') return only(cleared, host.models.openSwitcher())
+      if (arg === 'connect' || arg === 'manage') {
+        return only({ ...cleared, loading: { command: '/model', label: 'Loading providers…' } }, host.models.request(arg))
+      }
+      if (arg === '') {
+        return only({ ...cleared, loading: { command: '/model', label: 'Loading model tiers…' } }, host.models.openSwitcher())
+      }
 
       return only(appendReceipt(cleared, `认得的用法：/model · /model refresh [连接] · /model connect · /model manage`))
     }
@@ -313,13 +350,13 @@ export function createSlashRouter(host: SlashHost): (
           host.models.cancelOpen()
         host.setWaiting('mcp')
         host.setMcpServer(who)
-        return only(cleared, { type: 'mcp.reconnect', server: who })
+        return only({ ...cleared, loading: { command: '/mcp', label: `Reconnecting ${who}…` } }, { type: 'mcp.reconnect', server: who })
       }
 
       host.models.cancelOpen()
       host.setWaiting('mcp')
       host.setMcpServer(arg)
-      return only(cleared, { type: 'mcp.list' })
+      return only({ ...cleared, loading: { command: '/mcp', label: 'Loading MCP servers…' } }, { type: 'mcp.list' })
     }
 
     return only(appendReceipt(cleared, `不认得的命令「${word}」——试试 /help，或到 /skills 里找`))

@@ -30,7 +30,9 @@ import { describe, expect, test } from 'bun:test'
 import type { KernelEvent } from '@magic/contracts'
 import { event } from './events.ts'
 import { markdown, markdownStream } from '../src/boards/conversation/markdown.ts'
+import type { ReactElement } from 'react'
 import { AppView } from '../src/components/app.ts'
+import { SettledMessages } from '../src/ui/conversation/MessageList.tsx'
 import { rowLines } from '../src/components/log.ts'
 import { createView } from '../src/view.ts'
 import type { LogRow } from '../src/view.ts'
@@ -249,11 +251,13 @@ describe('② 流式节流', () => {
 describe('③ 历史区静态化', () => {
   test('`Static` 拿到的就是 `view.settled` 那一份——每帧不再重建阵列', () => {
     const view = createView()
-    const frame = AppView({ view, columns: 200, rows: 40 })
-    const children = (frame.props as { children: readonly { props: { items: unknown } }[] }).children
+    const themed = AppView({ view, columns: 200, rows: 40 }) as ReactElement<{ readonly children: ReactElement }>
+    const rootBox = themed.props.children as ReactElement<{ readonly children: readonly ReactElement[] }>
+    const settledEl = rootBox.props.children[0]!
+    const staticEl = (SettledMessages as (props: unknown) => ReactElement)(settledEl.props)
 
-    // 第一个孩子就是 `<Static>`——它的 `items` 该**原样**是 `view.settled`
-    expect(children[0]?.props.items).toBe(view.settled)
+    // `<SettledMessages>` 将 `view.settled` 原样交给 `<Static items={...}>`
+    expect((staticEl.props as { readonly items: unknown }).items).toBe(view.settled)
   })
 
   test('没加行时 `settled` 的引用不变（重建的代价因此为零）', () => {

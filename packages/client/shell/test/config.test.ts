@@ -1,6 +1,7 @@
 /** 验证配置列表、筛选、取消和子菜单，以及当前值的终端呈现。 */
 
 import { describe, expect, test } from 'bun:test'
+import stringWidth from 'string-width'
 import type { EventDataOf, ModelCatalogRow, ModelInfoRead, ModelSelectionRef } from '@magic/contracts'
 import {
   HINT_IDLE,
@@ -173,6 +174,7 @@ describe('`/config` · 开屏', () => {
       '减少动效',
       '本轮耗时',
       '数据目录与工作区根',
+      '主题配色',
       '语音输入', // D75 · 实验性功能那一组
     ])
     expect(statusHintOf(stage)).toBe('')
@@ -195,14 +197,16 @@ describe('`/config` · 开屏', () => {
 
     const frame = await stage.screen({ columns: 100, rows: 40 })
     const values = [
-      'MiniMax-M3 · 个人版 · Enter 进入',
-      '1 台 · Enter 进入',
-      'deepseek · Fetch 提炼 deepseek-chat · Enter 进入',
-      '~/.magic · ~/ns/proj · Enter 查看路径',
+      'MiniMax-M3  个人版  Enter 进入',
+      '1 台  Enter 进入',
+      'deepseek  Fetch 提炼 deepseek-chat  Enter 进入',
+      '~/.magic  ~/ns/proj  Enter 查看路径',
     ]
     const at = values.map((value) => {
       const line = frame.dock.find((one) => one.text.includes(value))
-      return line === undefined ? -1 : line.text.indexOf(value)
+      if (line === undefined) return -1
+      const index = line.text.indexOf(value)
+      return index < 0 ? -1 : stringWidth(line.text.slice(0, index))
     })
 
     // 找得到（`-1` 也算「起于同一列」——那样这条判据会空转过去）
@@ -244,7 +248,7 @@ describe('`/config` · 筛', () => {
     // ⚠️ 「不设专门的搜索模式」：打进去的字**一个都不进草稿**（草稿照旧空着——这一屏接管了
     // 输入，而它没有另开一个输入框），筛词报在列表下方那行说明里（用户看得见自己在筛什么）
     expect(draftOf(stage)).toBe('')
-    expect(hintOf(stage)).toBe('筛选「外部」——接着打收窄，退格删一个字\n↑↓ 选择 · 输入筛词 · Esc 返回')
+    expect(hintOf(stage)).toBe(`筛选「外部」——接着打收窄，退格删一个字\n${HINT_PICKER_CONFIG}`)
   })
 
   test('筛按**屏上看得见的字**（名称 ＋ 当前值那一格）——打值里的字也找得到', () => {
@@ -264,11 +268,11 @@ describe('`/config` · 筛', () => {
 
     stage.press(BACKSPACE)
     // 「外」还在筛（一个字也是筛词）
-    expect(hintOf(stage)).toBe('筛选「外」——接着打收窄，退格删一个字\n↑↓ 选择 · 输入筛词 · Esc 返回')
+    expect(hintOf(stage)).toBe(`筛选「外」——接着打收窄，退格删一个字\n${HINT_PICKER_CONFIG}`)
     stage.press(BACKSPACE)
 
-    // 七项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
-    expect(labelsOf(stage)).toHaveLength(8)
+    // 八项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
+    expect(labelsOf(stage)).toHaveLength(9)
     expect(hintOf(stage)).toBe(HINT_PICKER_CONFIG)
     expect(statusHintOf(stage)).toBe('') // 抽屉照旧开着
   })
@@ -279,7 +283,7 @@ describe('`/config` · 筛', () => {
 
     stage.type('zzz')
     expect(labelsOf(stage)).toEqual([])
-    expect(hintOf(stage)).toBe('没有匹配「zzz」的项——退格删一个字\n↑↓ 选择 · 输入筛词 · Esc 返回')
+    expect(hintOf(stage)).toBe(`没有匹配「zzz」的项——退格删一个字\n${HINT_PICKER_CONFIG}`)
     // 抽屉没被收起：接着退格、或 `esc` 走人——两个动作都还在
     expect(statusHintOf(stage)).toBe('')
   })
@@ -296,8 +300,8 @@ describe('`/config` · 筛', () => {
 
     // 再开一次 ⇒ 全表（开一屏就是一屏新，筛词不跟着活下来）
     open(stage)
-    // 七项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
-    expect(labelsOf(stage)).toHaveLength(8)
+    // 八项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
+    expect(labelsOf(stage)).toHaveLength(9)
     expect(hintOf(stage)).toBe(HINT_PICKER_CONFIG)
   })
 })
@@ -306,7 +310,8 @@ describe('`/config` · 筛', () => {
 
 describe('`/config` · 选中即进那一屏', () => {
   test('「模型与连接」⇒ 设置视图（映射编辑）；/model 本体＝档位切换器（两趟分工对着看）', async () => {
-    // **2026-11-22 裁定**：/model＝三档直选；映射编辑、思考、连接动作归 /config · 模型与连接
+    // **2026-11-22 裁定 + 2026-12-03 收紧**：/model＝三档直选且是切换当前工作的唯一入口；
+    // 映射编辑、思考、连接动作归 /config · 模型与连接
     const viaConfig = live()
     open(viaConfig)
     viaConfig.press(ENTER) // 选中第 1 行
@@ -314,11 +319,11 @@ describe('`/config` · 选中即进那一屏', () => {
     expect(viaConfig.commands().at(-1)).toEqual({ type: 'model.list' })
     viaConfig.feed([event('model.catalog', { entries: ENTRIES, current: CURRENT })])
 
-    // 设置视图：三档映射编辑 ＋ 工作选择 ＋ 思考 ＋ 连接动作
+    // 设置视图：三档映射编辑 ＋ 思考 ＋ 连接动作（没有「选择模型」）
     expect(pickerOf(viaConfig)?.source).toBe('model')
     const values = pickerOf(viaConfig)?.rows.map((row) => row.value) ?? []
     expect(values.slice(0, 3)).toEqual(['edit:cantrip', 'edit:spell', 'edit:arcane'])
-    expect(values).toContain('choose')
+    expect(values).not.toContain('choose')
     expect(values).toContain('reasoning')
     expect(values).toContain('connect')
 
@@ -331,8 +336,8 @@ describe('`/config` · 选中即进那一屏', () => {
     expect(pickerOf(direct)?.rows.some((row) => row.value === 'edit:cantrip')).toBe(false)
     const a = await direct.screen({ columns: 100, rows: 40 })
     const b = await viaConfig.screen({ columns: 100, rows: 40 })
-    expect(a.content.map((one) => one.text)).toEqual(['› /model'])
-    expect(b.content.map((one) => one.text)).toEqual(['› /config'])
+    expect(a.content.map((one) => one.text.trim())).toEqual(['❯ /model'])
+    expect(b.content.map((one) => one.text.trim())).toEqual(['❯ /config'])
   })
 
   test('「外部工具」⇒ `/mcp` 那一屏（总览）', () => {
@@ -354,8 +359,8 @@ describe('`/config` · 选中即进那一屏', () => {
     // 收屏（回输入行），记录区里留一块
     expect(pickerOf(stage)?.source).toBe('paths-info')
     expect(pickerOf(stage)?.detail).toEqual([
-      `  数据目录　${DATA_DIR}`,
-      `  工作区根　${ROOT}`,
+      `  数据目录  ${DATA_DIR}`,
+      `  工作区根  ${ROOT}`,
     ])
   })
 
@@ -369,9 +374,9 @@ describe('`/config` · 选中即进那一屏', () => {
     for (let step = 0; step < 6; step += 1) stage.press(DOWN) // 末行（U94 起是第 7 行）
     stage.press(ENTER)
     expect(pickerOf(stage)?.detail).toEqual([
-      `  数据目录　${DATA_DIR}`,
-      `  工作区根　${ROOT}（默认根）`,
-      `  工作区根　${HOME}/ns/sub`,
+      `  数据目录  ${DATA_DIR}`,
+      `  工作区根  ${ROOT}（默认根）`,
+      `  工作区根  ${HOME}/ns/sub`,
     ])
   })
 
@@ -384,8 +389,8 @@ describe('`/config` · 选中即进那一屏', () => {
 
     stage.press(LEFT)
     expect(pickerOf(stage)).toEqual(expect.objectContaining({ source: 'config' }))
-    // 七项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
-    expect(labelsOf(stage)).toHaveLength(8)
+    // 八项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
+    expect(labelsOf(stage)).toHaveLength(9)
   })
 })
 
@@ -446,8 +451,8 @@ describe('`/config` · 那一格写什么（纯函数）', () => {
       .toBe('还没配置 · Fetch 提炼 未配置 · Enter 进入')
   })
 
-  test('筛词空＝全表（八行）；筛不中＝空表（退到空就是全表）', () => {
-    expect(configRows(base)).toHaveLength(8)
+  test('筛词空＝全表（九行）；筛不中＝空表（退到空就是全表）', () => {
+    expect(configRows(base)).toHaveLength(9)
     expect(configRows({ ...base, filter: '没有这一项' })).toEqual([])
   })
 
@@ -469,8 +474,41 @@ describe('`/config` · 那一格写什么（纯函数）', () => {
 })
 
 describe('`/config` · 键位提示', () => {
-  test('右位那句是**这一屏能做的**：比通用那句多一个「打字筛」', () => {
-    expect(HINT_PICKER_CONFIG).toBe('↑↓ 选择 · 输入筛词 · Esc 返回')
-    expect(HINT_PICKER).not.toContain('打字筛')
+  test('右位那句是**这一屏能做的**：比通用那句多一个「Type filter」', () => {
+    expect(HINT_PICKER_CONFIG).toBe('↑↓ select   Type filter   Esc back')
+    expect(HINT_PICKER).not.toContain('Type filter')
+  })
+})
+
+describe('`/config` · Space 快捷切换与 Theme 预设', () => {
+  test('过滤词为空时，Space 直接切换 motion 开关且不写入 filter；切换 theme 同步更新 preset/mode 与 Toast', () => {
+    const stage = live()
+    open(stage)
+
+    // 移动 4 次到达 index 4 (`motion`: 0 model, 1 mcp, 2 web, 3 statusLine, 4 motion)
+    for (let i = 0; i < 4; i++) stage.press(DOWN)
+    stage.press({ kind: 'char', char: ' ' })
+
+    const prefsMsg = stage.commands().find((m) => m.type === 'prefs.set')
+    expect(prefsMsg).toEqual({ type: 'prefs.set', reducedMotion: true })
+    expect(pickerOf(stage)?.filter).toBe('')
+
+    // 再移动 3 次到达 index 7 (`theme`: 5 turnDuration, 6 paths, 7 theme)
+    for (let i = 0; i < 3; i++) stage.press(DOWN)
+
+    stage.press({ kind: 'char', char: ' ' })
+    expect(stage.shell.getView().themePreset).toBe('warm-carbon')
+    expect(stage.shell.getView().themeMode).toBe('auto')
+    expect(stage.shell.getView().toast?.message).toContain('Theme:')
+
+    stage.press(ENTER)
+    expect(stage.shell.getView().themePreset).toBe('deep-ink')
+    expect(stage.shell.getView().themeMode).toBe('auto')
+    expect(stage.shell.getView().toast?.message).toContain('Theme:')
+
+    stage.press({ kind: 'char', char: ' ' })
+    expect(stage.shell.getView().themePreset).toBe('crisp-obsidian')
+    expect(stage.shell.getView().themeMode).toBe('light')
+    expect(stage.shell.getView().toast?.message).toContain('Theme:')
   })
 })

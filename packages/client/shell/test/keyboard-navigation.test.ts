@@ -63,7 +63,7 @@ const nonBlank = (frame: Frame): number => frame.screen.lines.filter((text) => t
 
 /** **输入行**那一行（`› ` 开头的最后一条——记录区里也有 `›` 的用户行，故取最后一条）。 */
 const composerRow = (frame: Frame): number => {
-  const at = frame.screen.lines.reduce((last, text, row) => (/^ ›(?: |$)/.test(text) ? row : last), -1)
+  const at = frame.screen.lines.reduce((last, text, row) => (/^ ❯(?: |$)/.test(text) ? row : last), -1)
 
   return at
 }
@@ -110,14 +110,14 @@ describe('甲 · 清单与滚动记录分得开', () => {
     const rules = rulesOf(frame)
 
     // 那三条步骤**一条都不在记录区**（记录区＝上沿线之上）
-    expect(frame.dock.filter((line) => /[▪■□]/u.test(line.text))).toEqual([])
+    expect(frame.dock.filter((line) => /[✓●○]/u.test(line.text))).toEqual([])
 
     // 三条都在**两条线之间**那一带（＝交互区）
-    const inDock = frame.record.filter((line) => /[▪■□]/u.test(line.text))
-    expect(inDock.map((line) => line.text.trim())).toEqual(['■ 读登录逻辑', '▪ 改提示', '□ 跑一遍'])
+    const inDock = frame.record.filter((line) => /[✓●○]/u.test(line.text))
+    expect(inDock.map((line) => line.text.trim())).toEqual(['✓ 读登录逻辑', '● 改提示', '○ 跑一遍'])
 
     // 且它在**上沿线之下**、**输入行之上**——两条线的次序一个没动（第一条是上沿）
-    const planRow = frame.record.find((line) => line.text.includes('▪ 改提示'))?.row ?? -1
+    const planRow = frame.record.find((line) => line.text.includes('● 改提示'))?.row ?? -1
     expect(rules.length).toBe(2)
     expect(planRow).toBeLessThan(rules[0] as number)
     expect(planRow).toBeLessThan(composerRow(frame))
@@ -148,8 +148,8 @@ describe('甲 · 清单与滚动记录分得开', () => {
 
     // 上沿线**还在原来那一行**（清单没把它往下推——它现在画在线的这一侧）
     expect(rulesOf(withPlan)[0]).toBe((rulesOf(bare)[0] ?? 0) + 2)
-    expect(withPlan.record.filter(line => !line.text.includes('一步')).map((line) => line.text)).toEqual([...bare.record.map((line) => line.text), ''])
-    expect(nonBlank(withPlan)).toBe(nonBlank(bare) + 1)
+    expect(withPlan.record.filter(line => !line.text.includes('一步') && !line.text.includes('Plan')).map((line) => line.text)).toEqual(bare.record.map((line) => line.text))
+    expect(nonBlank(withPlan)).toBe(nonBlank(bare) + 2)
   })
 
   test('清单清空 ⇒ 那一带当场还回去（不留空行）', async () => {
@@ -157,13 +157,13 @@ describe('甲 · 清单与滚动记录分得开', () => {
 
     feedPlan(stage, note(step('一步', 'in_progress')))
     const withPlan = await stage.screen({ columns: 200, rows: 40 })
-    expect(withPlan.has('▪ 一步')).toBe(true)
+    expect(withPlan.has('● 一步')).toBe(true)
 
     feedPlan(stage, null, 2)
     const gone = await stage.screen({ columns: 200, rows: 40 })
-    expect(gone.has('▪ 一步')).toBe(false)
-    expect(gone.dock.every((line) => !/[▪■□]/u.test(line.text))).toBe(true)
-    expect(nonBlank(gone)).toBe(nonBlank(withPlan) - 1)
+    expect(gone.has('● 一步')).toBe(false)
+    expect(gone.dock.every((line) => !/[✓●○] 一步/u.test(line.text))).toBe(true)
+    expect(nonBlank(gone)).toBe(nonBlank(withPlan) - 2)
   })
 })
 

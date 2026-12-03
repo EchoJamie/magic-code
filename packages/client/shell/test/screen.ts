@@ -24,9 +24,9 @@
 
 import chalk from 'chalk'
 import { createElement as h } from 'react'
-import type { Command, KernelEvent, RunRow, RunSnapshot, SessionId, StatusLineConfig, StopScope } from '@magic/contracts'
+import type { Command, GitStateEventData, KernelEvent, RunRow, RunSnapshot, SessionId, StatusLineConfig, StopScope } from '@magic/contracts'
 import { event } from './events.ts'
-import { bannerOf } from '../src/banner.ts'
+import { MAGIC_WORDMARK } from '../src/theme/tokens.ts'
 import { AppView } from '../src/components/app.ts'
 import { screenFrame } from '../src/screen.ts'
 import { matchesOf, screenLayout, screenOpened } from '../src/boards/conversation/transcript.ts'
@@ -213,39 +213,46 @@ export async function rendered(
  * 与「记录区里的一个条目」不是一回事；留着它们会让「记录区里有哪些内容」这类判据
  * 在**每一条**前面都多看见一个空串（2026-09-20 收口时一并剥掉）。
  */
-function contentOf(record: readonly Line[], columns: number): readonly Line[] {
-  const art = bannerOf(columns).map((line) => line.text.replace(/\s+$/u, ''))
-  // 极窄那一档字标一行都不印 ⇒ 一行留白也没有（块整个不存在）
-  const banner = art.length === 0 ? [] : ['', ...art, '']
-  let at = 0
-  while (at < banner.length && record[at]?.text === banner[at]) at += 1
+function contentOf(record: readonly { row: number; text: string }[], columns: number): readonly { row: number; text: string }[] {
+  if (columns < 12) return record
+  if (columns < 44) {
+    // 极窄档：空行 + '  MAGIC  Magic Code...' + 可选型号行 + 空行
+    if (record[0]?.text !== '' || !record[1]?.text.startsWith('  MAGIC  Magic Code')) return record
+    let at = 2
+    if (record[at]?.text !== '' && record[at + 1]?.text === '') at += 1
+    if (record[at]?.text !== '') return record
+    return record.slice(at + 1)
+  }
 
-  // 全对上了才剥——对上一半（正文自己开头就长得像字标那种）宁可不剥，也不误伤正文
-  return at === banner.length ? record.slice(at) : record
+  // 标准档：空行 + 3 行左对齐 2 格的圆角半块字标 MAGIC（右侧附环境摘要）+ 空行
+  if (record[0]?.text !== '') return record
+  for (let i = 0; i < MAGIC_WORDMARK.length; i += 1) {
+    const lineText = record[i + 1]?.text ?? ''
+    if (!lineText.startsWith(`  ${MAGIC_WORDMARK[i]!}`)) return record
+  }
+  const tailBlank = MAGIC_WORDMARK.length + 1
+  if (record[tailBlank]?.text !== '') return record
+  return record.slice(tailBlank + 1)
 }
 
 function frameOf(cells: Awaited<ReturnType<typeof screenCells>>, columns: number): Frame {
   const { screen } = cells
   const rows = screen.lines.map((text, row) => ({ row, text }))
   const divider = dividerAt(screen)
-  // **下沿那条线**（U45 加 · **U59 挪**）——它现在划的是**输入区与状态行之间**，故它之下
-  // 只剩状态行那一行（`AppView` 末尾的次序：交互区 → 下线 → 状态行），它**不算交互区的一行**。
-  //
-  // ⚠️ **U45 那一版是「取下线上一行」当底**（那时状态行在下线之上）——照搬过来会把
-  // **输入行**当成状态行（`statusLine` 于是量到 `› …` 那一行，一屏的红）。改法两处：
-  // 交互区切到 `footer` 为止，状态行取 `footer` **之下**那一条。
   const footer = footerAt(screen)
   const lastNonBlank = rows.filter((entry) => entry.text.trim() !== '').at(-1)
-  // 交互区的下界：有下线取下线，没有（半屏 / 只画出一条线那一档）退回最后一个非空行之后
   const end = footer === -1 ? (lastNonBlank?.row ?? -1) + 1 : footer
   const record = rows.slice(0, divider === -1 ? (lastNonBlank?.row ?? -1) + 1 : divider)
 
-  // ⚠️ **状态行取「下线之下头一条非空行」，不是「之下最后一条」**（U68）：状态行之下从
-  //    U68 起**还有东西**（待确认的那一行，它挂着时是屏末那一条）——照旧取最后一条，
-  //    量到的就成了那一行，而**这一格的判据全是关于状态行的**（`○ 空闲` / 提示那句）。
-  //    没有分隔线那一档（半屏）照旧退回整屏最后一条非空行。
+  const statusRegex = /^\s*[●◆×!▲]\s+(Ready|Working|Waiting|Retrying|Error|Offline)\b/u
   const statusRow =
-    footer === -1 ? (lastNonBlank?.row ?? -1) : rows.findIndex((entry) => entry.row > footer && entry.text.trim() !== '')
+    footer === -1
+      ? (lastNonBlank?.row ?? -1)
+      : (() => {
+          const matched = rows.findIndex((entry) => entry.row > footer && statusRegex.test(entry.text))
+          if (matched !== -1) return matched
+          return rows.findIndex((entry) => entry.row > footer && entry.text.trim() !== '')
+        })()
 
   const frame: Frame = {
     screen,
@@ -357,6 +364,8 @@ export type StageOptions = {
   readonly statusLine?: StatusLineConfig | undefined
   /** **减少动效**（U112 · `MagicConfig.motion.reduced`）——不给＝没开。 */
   readonly reducedMotion?: boolean
+  readonly gitState?: GitStateEventData | null | undefined
+  readonly readGit?: ((dir?: string) => GitStateEventData | null) | undefined
 }
 
 export type Stage = {
@@ -403,6 +412,8 @@ export function createStage(options: StageOptions = {}): Stage {
     magicBase: options.magicBase ?? '/test/.magic',
     statusLine: options.statusLine,
     reducedMotion: options.reducedMotion,
+    ...(options.gitState === undefined ? {} : { gitState: options.gitState }),
+    ...(options.readGit === undefined ? {} : { readGit: options.readGit }),
     ...(options.inputReady === undefined ? {} : { inputReady: options.inputReady }),
     ...(options.runsFeed !== undefined
       ? { runs: options.runsFeed }

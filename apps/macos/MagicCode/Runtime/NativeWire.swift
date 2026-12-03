@@ -72,7 +72,12 @@ struct NativeMember: Codable, Equatable, Identifiable {
     let state: RunState
     let action: String?
     let reason: String?
+    let retired: Bool?
     var id: String { session }
+    private enum CodingKeys: String, CodingKey { case session, name, state, action, reason, retired }
+    init(session: String, name: String, state: RunState, action: String? = nil, reason: String? = nil, retired: Bool? = nil) {
+        self.session = session; self.name = name; self.state = state; self.action = action; self.reason = reason; self.retired = retired
+    }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         session = try c.decode(String.self, forKey: .session)
@@ -80,6 +85,229 @@ struct NativeMember: Codable, Equatable, Identifiable {
         state = try c.decode(RunState.self, forKey: .state)
         action = try c.decodeOptional(String.self, forKey: .action)
         reason = try c.decodeOptional(String.self, forKey: .reason)
+        retired = try c.decodeOptional(Bool.self, forKey: .retired)
+    }
+}
+
+enum NativeWorkNodeState: String, Codable { case working, pass }
+enum NativeWorkNodeDisplayState: String, Codable {
+    case pending, ready, running, rework, passed
+    case awaitingReview = "awaiting-review"
+}
+enum NativeDelegationState: String, Codable { case queued, clarification, accepted, rejected, delivered, received, cancelled }
+
+struct NativeWorkNodeDelivery: Codable, Equatable {
+    let state: NativeDelegationState
+    let conclusion: String?
+    let artifacts: [String]?
+    let unresolved: [String]?
+    let deliveredAt: Double?
+    let receivedAt: Double?
+}
+
+struct NativeVerificationCommandCheck: Codable, Equatable {
+    let command: String
+    let exitCode: Int
+    let output: String
+}
+
+struct NativeWorkNodeVerification: Codable, Equatable {
+    let at: Double
+    let satisfied: [String]
+    let missing: [String]
+    let uncertain: [String]
+    let commandChecks: [NativeVerificationCommandCheck]?
+}
+
+struct NativeWorkNodeUsage: Codable, Equatable {
+    let calls: Int
+    let inputTokens: Double?
+    let outputTokens: Double?
+    let totalTokens: Double?
+}
+
+struct NativeWorkNode: Codable, Equatable, Identifiable {
+    let nodeId: String
+    let scope: String
+    let expects: String
+    let state: NativeWorkNodeState
+    let displayState: NativeWorkNodeDisplayState
+    let dependsOn: [String]
+    let tools: [String]
+    let readPaths: [String]?
+    let writePaths: [String]?
+    let verify: [String]?
+    let assigneeSession: String?
+    let assigneeName: String?
+    let delegationId: Int?
+    let delivery: NativeWorkNodeDelivery?
+    let verification: NativeWorkNodeVerification?
+    let usage: NativeWorkNodeUsage?
+    var id: String { nodeId }
+}
+
+struct NativeWorkGraph: Codable, Equatable {
+    let collaborationId: String
+    let authorized: Bool
+    let nodes: [NativeWorkNode]
+}
+
+struct NativeGoalVerdict: Codable, Equatable {
+    let at: Double
+    let verdict: String
+    let cause: String?
+    let reason: String
+}
+
+struct NativeGoalSummary: Codable, Equatable {
+    let text: String
+    let setAt: Double
+    let verdicts: [NativeGoalVerdict]
+}
+
+struct NativePlanStep: Codable, Equatable {
+    let text: String
+    let status: String
+}
+
+struct NativePlanSummary: Codable, Equatable {
+    let goal: String?
+    let steps: [NativePlanStep]
+    let notes: String
+}
+
+struct NativePendingDelivery: Codable, Equatable, Identifiable {
+    let delegationId: Int
+    let memberName: String
+    let memberSession: String
+    let scope: String
+    let conclusion: String?
+    let artifacts: [String]?
+    let deliveredAt: Double?
+    let nodeId: String?
+    var id: Int { delegationId }
+}
+
+enum NativePendingQuestion: Codable, Equatable {
+    case secretAuth(requestId: String, command: String)
+    case choiceInput(requestId: String, session: String, title: String, summary: [String], approveLabel: String, feedbackLabel: String)
+
+    var requestId: String {
+        switch self {
+        case .secretAuth(let id, _), .choiceInput(let id, _, _, _, _, _): return id
+        }
+    }
+
+    private enum Keys: String, CodingKey { case kind, requestId, command, session, title, summary, approveLabel, feedbackLabel }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "secret-auth":
+            self = .secretAuth(requestId: try c.decode(String.self, forKey: .requestId), command: try c.decode(String.self, forKey: .command))
+        case "choice-input":
+            self = .choiceInput(
+                requestId: try c.decode(String.self, forKey: .requestId),
+                session: try c.decode(String.self, forKey: .session),
+                title: try c.decode(String.self, forKey: .title),
+                summary: try c.decode([String].self, forKey: .summary),
+                approveLabel: try c.decode(String.self, forKey: .approveLabel),
+                feedbackLabel: try c.decode(String.self, forKey: .feedbackLabel)
+            )
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "不支持的挂起问题类型")
+        }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        switch self {
+        case let .secretAuth(requestId, command):
+            try c.encode("secret-auth", forKey: .kind)
+            try c.encode(requestId, forKey: .requestId)
+            try c.encode(command, forKey: .command)
+        case let .choiceInput(requestId, session, title, summary, approveLabel, feedbackLabel):
+            try c.encode("choice-input", forKey: .kind)
+            try c.encode(requestId, forKey: .requestId)
+            try c.encode(session, forKey: .session)
+            try c.encode(title, forKey: .title)
+            try c.encode(summary, forKey: .summary)
+            try c.encode(approveLabel, forKey: .approveLabel)
+            try c.encode(feedbackLabel, forKey: .feedbackLabel)
+        }
+    }
+}
+
+enum NativeQuestionAnswer: Codable, Equatable {
+    case secretAuth(requestId: String, secret: String?, cancelled: Bool?)
+    case choiceApprove(requestId: String)
+    case choiceFeedback(requestId: String, text: String)
+
+    private enum Keys: String, CodingKey { case kind, requestId, secret, cancelled, action, text }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        switch try c.decode(String.self, forKey: .kind) {
+        case "secret-auth":
+            self = .secretAuth(
+                requestId: try c.decode(String.self, forKey: .requestId),
+                secret: try c.decodeOptional(String.self, forKey: .secret),
+                cancelled: try c.decodeOptional(Bool.self, forKey: .cancelled)
+            )
+        case "choice-input":
+            let requestId = try c.decode(String.self, forKey: .requestId)
+            let action = try c.decode(String.self, forKey: .action)
+            if action == "approve" { self = .choiceApprove(requestId: requestId) }
+            else if action == "feedback" { self = .choiceFeedback(requestId: requestId, text: try c.decode(String.self, forKey: .text)) }
+            else { throw DecodingError.dataCorruptedError(forKey: .action, in: c, debugDescription: "无效选项动作") }
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "不支持的回答类型")
+        }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        switch self {
+        case let .secretAuth(requestId, secret, cancelled):
+            try c.encode("secret-auth", forKey: .kind)
+            try c.encode(requestId, forKey: .requestId)
+            try c.encodeIfPresent(secret, forKey: .secret)
+            try c.encodeIfPresent(cancelled, forKey: .cancelled)
+        case let .choiceApprove(requestId):
+            try c.encode("choice-input", forKey: .kind)
+            try c.encode(requestId, forKey: .requestId)
+            try c.encode("approve", forKey: .action)
+        case let .choiceFeedback(requestId, text):
+            try c.encode("choice-input", forKey: .kind)
+            try c.encode(requestId, forKey: .requestId)
+            try c.encode("feedback", forKey: .action)
+            try c.encode(text, forKey: .text)
+        }
+    }
+}
+struct NativeGitContext: Codable, Equatable {
+    let branch: String?
+    let shortSha: String?
+    let repoName: String
+    let isWorktree: Bool
+    let path: String
+    private enum Keys: String, CodingKey { case branch, shortSha, repoName, isWorktree, path }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        branch = try c.decode(String?.self, forKey: .branch)
+        shortSha = try c.decodeOptional(String.self, forKey: .shortSha)
+        repoName = try c.decode(String.self, forKey: .repoName)
+        isWorktree = try c.decode(Bool.self, forKey: .isWorktree)
+        path = try c.decode(String.self, forKey: .path)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(branch, forKey: .branch)
+        try c.encodeIfPresent(shortSha, forKey: .shortSha)
+        try c.encode(repoName, forKey: .repoName)
+        try c.encode(isWorktree, forKey: .isWorktree)
+        try c.encode(path, forKey: .path)
+    }
+    var displayLabel: String? {
+        guard let ref = branch ?? shortSha.map({ "@\($0)" }) else { return nil }
+        return isWorktree ? "⑂ \(repoName) · \(ref)" : "⎇ \(ref)"
     }
 }
 struct NativeWork: Codable, Equatable, Identifiable {
@@ -98,7 +326,17 @@ struct NativeWork: Codable, Equatable, Identifiable {
     let terminalOpen: Bool
     let currentNotice: AttentionItem?
     let members: [NativeMember]?
-    private enum Keys: String, CodingKey { case background, session, title, workspace, state, action, reason, since, gen, affected, archived, canArchive, terminalOpen, currentNotice, members }
+    let git: NativeGitContext?
+    let workGraph: NativeWorkGraph?
+    let goal: NativeGoalSummary?
+    let plan: NativePlanSummary?
+    let pendingQuestion: NativePendingQuestion?
+    let pendingDeliveries: [NativePendingDelivery]?
+    let queuedInputs: Int?
+    private enum Keys: String, CodingKey {
+        case background, session, title, workspace, state, action, reason, since, gen, affected, archived, canArchive, terminalOpen, currentNotice, members, git
+        case workGraph, goal, plan, pendingQuestion, pendingDeliveries, queuedInputs
+    }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         background = try c.decodeOptional(Int.self, forKey: .background)
@@ -117,6 +355,13 @@ struct NativeWork: Codable, Equatable, Identifiable {
         terminalOpen = try c.decode(Bool.self, forKey: .terminalOpen)
         currentNotice = try c.decodeOptional(AttentionItem.self, forKey: .currentNotice)
         members = try c.decodeOptional([NativeMember].self, forKey: .members)
+        git = try c.decodeOptional(NativeGitContext.self, forKey: .git)
+        workGraph = try c.decodeOptional(NativeWorkGraph.self, forKey: .workGraph)
+        goal = try c.decodeOptional(NativeGoalSummary.self, forKey: .goal)
+        plan = try c.decodeOptional(NativePlanSummary.self, forKey: .plan)
+        pendingQuestion = try c.decodeOptional(NativePendingQuestion.self, forKey: .pendingQuestion)
+        pendingDeliveries = try c.decodeOptional([NativePendingDelivery].self, forKey: .pendingDeliveries)
+        queuedInputs = try c.decodeOptional(Int.self, forKey: .queuedInputs)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
@@ -135,6 +380,13 @@ struct NativeWork: Codable, Equatable, Identifiable {
         try c.encode(terminalOpen, forKey: .terminalOpen)
         try c.encodeIfPresent(currentNotice, forKey: .currentNotice)
         try c.encodeIfPresent(members, forKey: .members)
+        try c.encodeIfPresent(git, forKey: .git)
+        try c.encodeIfPresent(workGraph, forKey: .workGraph)
+        try c.encodeIfPresent(goal, forKey: .goal)
+        try c.encodeIfPresent(plan, forKey: .plan)
+        try c.encodeIfPresent(pendingQuestion, forKey: .pendingQuestion)
+        try c.encodeIfPresent(pendingDeliveries, forKey: .pendingDeliveries)
+        try c.encodeIfPresent(queuedInputs, forKey: .queuedInputs)
     }
     var backgroundText: String? { background.map { $0 > 0 ? "\($0) 个后台命令运行中" : nil } ?? "后台命令数量待确认" }
     var id: String { session }
@@ -162,6 +414,34 @@ struct NativeProjection: Codable, Equatable {
     let accepting: Bool
     let works: [NativeWork]
     var configuration: ConfigurationAdoption? = nil
+    var evidencePaths: [String]? = nil
+    private enum Keys: String, CodingKey { case serviceInstance, revision, accepting, works, configuration, evidencePaths }
+    init(serviceInstance: String, revision: Int, accepting: Bool, works: [NativeWork], configuration: ConfigurationAdoption? = nil, evidencePaths: [String]? = nil) {
+        self.serviceInstance = serviceInstance
+        self.revision = revision
+        self.accepting = accepting
+        self.works = works
+        self.configuration = configuration
+        self.evidencePaths = evidencePaths
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        serviceInstance = try c.decode(String.self, forKey: .serviceInstance)
+        revision = try c.decode(Int.self, forKey: .revision)
+        accepting = try c.decode(Bool.self, forKey: .accepting)
+        works = try c.decode([NativeWork].self, forKey: .works)
+        configuration = try c.decodeOptional(ConfigurationAdoption.self, forKey: .configuration)
+        evidencePaths = try c.decodeOptional([String].self, forKey: .evidencePaths)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(serviceInstance, forKey: .serviceInstance)
+        try c.encode(revision, forKey: .revision)
+        try c.encode(accepting, forKey: .accepting)
+        try c.encode(works, forKey: .works)
+        try c.encodeIfPresent(configuration, forKey: .configuration)
+        try c.encodeIfPresent(evidencePaths, forKey: .evidencePaths)
+    }
 }
 
 struct MemorySource: Codable, Equatable, Hashable {
@@ -256,7 +536,13 @@ enum NativeRequest: Codable, Equatable {
     case sessions(request: String, archived: Bool?, workspace: [String]?, search: String?)
     case history(request: String, session: String, after: Int?, source: AttentionSource?)
     case manage(request: String, serviceInstance: String, items: [SessionManagement])
-    private enum Keys: String, CodingKey { case query, path, cursor, limit, inputRef, offset, knowledge, after, archived, items, search, workspace, t, role, `protocol`, version, source, base, request, session, notice, serviceInstance, gen, ids, name, identity, idleOnly }
+    case answerQuestion(request: String, serviceInstance: String, answer: NativeQuestionAnswer)
+    case toggleGoal(request: String, serviceInstance: String, session: String, action: String, text: String?)
+    case resolveCollaboration(request: String, serviceInstance: String, session: String, delegation: Int, action: String)
+    private enum Keys: String, CodingKey {
+        case query, path, cursor, limit, inputRef, offset, knowledge, after, archived, items, search, workspace, t, role, `protocol`, version, source, base, request, session, notice, serviceInstance, gen, ids, name, identity, idleOnly
+        case answer, action, text, delegation
+    }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         switch try c.decode(String.self, forKey: .t) {
@@ -276,6 +562,12 @@ enum NativeRequest: Codable, Equatable {
         case "native.stop": self = .stop(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), gen: try c.decode(Int.self, forKey: .gen))
         case "native.read": self = .read(serviceInstance: try c.decode(String.self, forKey: .serviceInstance), ids: try c.decode([String].self, forKey: .ids))
         case "native.delivered": self = .delivered(serviceInstance: try c.decode(String.self, forKey: .serviceInstance), ids: try c.decode([String].self, forKey: .ids))
+        case "native.question.answer":
+            self = .answerQuestion(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), answer: try c.decode(NativeQuestionAnswer.self, forKey: .answer))
+        case "native.goal.toggle":
+            self = .toggleGoal(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), action: try c.decode(String.self, forKey: .action), text: try c.decodeOptional(String.self, forKey: .text))
+        case "native.collaboration.resolve":
+            self = .resolveCollaboration(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), delegation: try c.decode(Int.self, forKey: .delegation), action: try c.decode(String.self, forKey: .action))
         default: throw DecodingError.dataCorruptedError(forKey: .t, in: c, debugDescription: "不支持的协议消息")
         }
         if case .hello(let role, _, _, _, _) = self, role != "observer" { throw WireError.invalid("观察连接用途必须为 observer") }
@@ -356,6 +648,25 @@ enum NativeRequest: Codable, Equatable {
             try c.encode("native.delivered", forKey: .t)
             try c.encode(serviceInstance, forKey: .serviceInstance)
             try c.encode(ids, forKey: .ids)
+        case let .answerQuestion(request, serviceInstance, answer):
+            try c.encode("native.question.answer", forKey: .t)
+            try c.encode(request, forKey: .request)
+            try c.encode(serviceInstance, forKey: .serviceInstance)
+            try c.encode(answer, forKey: .answer)
+        case let .toggleGoal(request, serviceInstance, session, action, text):
+            try c.encode("native.goal.toggle", forKey: .t)
+            try c.encode(request, forKey: .request)
+            try c.encode(serviceInstance, forKey: .serviceInstance)
+            try c.encode(session, forKey: .session)
+            try c.encode(action, forKey: .action)
+            try c.encodeIfPresent(text, forKey: .text)
+        case let .resolveCollaboration(request, serviceInstance, session, delegation, action):
+            try c.encode("native.collaboration.resolve", forKey: .t)
+            try c.encode(request, forKey: .request)
+            try c.encode(serviceInstance, forKey: .serviceInstance)
+            try c.encode(session, forKey: .session)
+            try c.encode(delegation, forKey: .delegation)
+            try c.encode(action, forKey: .action)
         }
     }
 }
@@ -372,11 +683,12 @@ enum NativeResponse: Codable, Equatable {
     case attached(request: String, session: String?)
     case runtimeResult(request: String, serviceInstance: String, mcp: [SettingsValue]?, canChangeData: Bool?, error: String?, note: String?)
     case engineResult(request: String, phase: EngineStopPhase, error: String?)
+    case actionResult(request: String, serviceInstance: String, ok: Bool, note: String?, error: String?)
     case error(reason: String)
     case sessionsResult(request: String, serviceInstance: String, sessions: [NativeSession]?, error: String?)
     case historyResult(request: String, serviceInstance: String, session: String, entries: [HistoryEntry]?, events: [HistoryEvent]?, next: Int?, done: Bool, error: String?)
     case managed(request: String, serviceInstance: String, results: [SessionManagementResult])
-    private enum Keys: String, CodingKey { case notes, knowledge, material, done, entries, events, next, results, sessions, t, identity, projection, request, work, error, session, phase, note, reason, serviceInstance, base, snapshot, mcp, canChangeData }
+    private enum Keys: String, CodingKey { case notes, knowledge, material, done, entries, events, next, results, sessions, t, identity, projection, request, work, error, session, phase, note, reason, serviceInstance, base, snapshot, mcp, canChangeData, ok }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         switch try c.decode(String.self, forKey: .t) {
@@ -393,6 +705,7 @@ enum NativeResponse: Codable, Equatable {
         case "native.attached": self = .attached(request: try c.decode(String.self, forKey: .request), session: try c.decode(String?.self, forKey: .session))
         case "native.runtime.result": self = .runtimeResult(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), mcp: try c.decodeOptional([SettingsValue].self, forKey: .mcp), canChangeData: try c.decodeOptional(Bool.self, forKey: .canChangeData), error: try c.decodeOptional(String.self, forKey: .error), note: try c.decodeOptional(String.self, forKey: .note))
         case "native.engine.result": self = .engineResult(request: try c.decode(String.self, forKey: .request), phase: try c.decode(EngineStopPhase.self, forKey: .phase), error: try c.decodeOptional(String.self, forKey: .error))
+        case "native.action.result": self = .actionResult(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), ok: try c.decode(Bool.self, forKey: .ok), note: try c.decodeOptional(String.self, forKey: .note), error: try c.decodeOptional(String.self, forKey: .error))
         case "native.error": self = .error(reason: try c.decode(String.self, forKey: .reason))
         default: throw DecodingError.dataCorruptedError(forKey: .t, in: c, debugDescription: "不支持的协议消息")
         }
@@ -470,6 +783,13 @@ enum NativeResponse: Codable, Equatable {
         case let .engineResult(request, phase, error):
             try c.encode("native.engine.result", forKey: .t); try c.encode(request, forKey: .request)
             try c.encode(phase, forKey: .phase); try c.encodeIfPresent(error, forKey: .error)
+        case let .actionResult(request, serviceInstance, ok, note, error):
+            try c.encode("native.action.result", forKey: .t)
+            try c.encode(request, forKey: .request)
+            try c.encode(serviceInstance, forKey: .serviceInstance)
+            try c.encode(ok, forKey: .ok)
+            try c.encodeIfPresent(note, forKey: .note)
+            try c.encodeIfPresent(error, forKey: .error)
         case let .error(reason):
             try c.encode("native.error", forKey: .t)
             try c.encode(reason, forKey: .reason)

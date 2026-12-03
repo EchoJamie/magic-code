@@ -49,8 +49,8 @@ describe('会话候选辨认', () => {
 })
 
 /** 色板里的两档（断言用字面量，与实现各自独立——色板改动时这里当场红）。 */
-const DIM = '#8b93a1'
-const FAINT = '#5a626f'
+const DIM = '#cbd5e1'
+const FAINT = '#5c677a'
 
 type Row = { readonly id: string; readonly title?: string; readonly workspace?: readonly string[] }
 
@@ -219,7 +219,7 @@ describe('别的项目压暗 · 仍可切', () => {
 
     const frame = await app.stage.screen()
 
-    expect(labelCell(frame, '乙项目的事')?.fg).toBe('#56b6c2') // 「正在用」压过压暗
+    expect(labelCell(frame, '乙项目的事')?.fg).toBe('#38d2e0') // 「正在用」压过压暗
     expect(labelCell(frame, '乙项目的第三件')?.fg).toBe(FAINT) // 既非当前也非光标 ⇒ 照样压暗
     // 分组头那一行**照旧压暗**——归属这件事没说谎
     expect(headerCells(frame, ELSEWHERE).every((cell) => cell.fg === FAINT)).toBe(true)

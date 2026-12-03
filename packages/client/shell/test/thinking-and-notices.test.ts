@@ -117,7 +117,7 @@ describe('「跑完了」那条回执', () => {
 // ══ ② 思考自成一块：上下各留一整行 ═══════════════════════════════════
 
 describe('思考自成一块', () => {
-  test('`› …` ／ 空行 ／ `（思考 …）…` ／ 空行 ／ 助手正文（顶格，起无记号）——**上下各一整行**', async () => {
+  test('`❯ …` ／ 空行 ／ `∴ Thought …` ／ 空行 ／ 助手正文（顶格，起无记号）——**上下各一整行**', async () => {
     const stage = live()
     stage.type('看看工作区')
     stage.press({ kind: 'enter' })
@@ -129,15 +129,12 @@ describe('思考自成一块', () => {
 
     const frame = await stage.screen()
 
-    expect(frame.content.map((line) => line.text)).toEqual([
-      '› 看看工作区',
+    expect(frame.content.map((line) => line.text.trim())).toEqual([
+      '❯ 看看工作区',
       '',
-      // ⚠️ **U112 起那一行带它自己那一段的计时**（用户 2026-10-01 定：「动效 ＋ 计时」）。
-      //    这一趟只喂了**一条**思考增量，故那一段的时长就是它自己那一下（`0ms`，不编）；
-      //    真跑时思考是成串吐的，那里会是 `3.4s` 这样的数。计时**收梢之后照留着**（那是事实）。
-      '│ 先想一下。',
+      '∴ Thought 0ms',
       '',
-      '  想好了。',
+      '想好了。',
     ])
   })
 
@@ -150,11 +147,10 @@ describe('思考自成一块', () => {
 
     const frame = await stage.screen()
 
-    // 与 U67 判准的那一形**逐字同**：`›` ／ 空行 ／ 助手正文（顶格）
-    expect(frame.content.map((line) => line.text)).toEqual(['› 看看工作区', '', '  想好了。'])
+    expect(frame.content.map((line) => line.text.trim())).toEqual(['❯ 看看工作区', '', '想好了。'])
   })
 
-  test('块内紧凑：展开的那条思考**几行紧贴**（它自成一**块**，不是一行一块）', async () => {
+  test('块内紧凑：展开的那条思考**几行紧贴**（查看屏完整展开）', async () => {
     const stage = live()
     stage.type('看看工作区')
     stage.press({ kind: 'enter' })
@@ -163,12 +159,8 @@ describe('思考自成一块', () => {
       event('model.delta', { channel: 'thinking', text: '第一行\n第二行' }),
       event('model.delta', { channel: 'text', text: '好。' }),
     ])
-    // ⚠️ **U110 起「展开」在查看那一屏上**（内联那一半恒折一行）——故这一条去那一屏量
     const frame = await showScreen(stage.shell.getView())
 
-    // ⚠️ 用 `screen.lines` ＋ **按锚点切片**（不是 `content`）：`content` 切的是**内联那一版**
-    //    的记录区（字标之下、上沿那条线之上），而那一屏没有那两条线——切法不适用。
-    //    切片**保留那两行空行**（这条判据量的是「几行紧贴 ＋ 上下各留一整行」，空行正是它）。
     const rows = frame.screen.lines.map((line) => line.trim())
     const at = rows.indexOf('› 看看工作区')
 
@@ -194,12 +186,12 @@ describe('思考自成一块', () => {
 
     const frame = await stage.screen()
 
-    expect(frame.content.map((line) => line.text)).toEqual([
-      '› 看看工作区',
+    expect(frame.content.map((line) => line.text.trim())).toEqual([
+      '❯ 看看工作区',
       '',
-      '  先看。',
+      '先看。',
       '',
-      '│ 再看一眼。',
+      '∴ Thinking…',
     ])
   })
 })

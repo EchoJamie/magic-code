@@ -1,6 +1,9 @@
+import type { GoalVerdict } from './goal.ts'
 import type { KernelEvent } from './events.ts'
-import type { Entry, SessionSummary } from './entries.ts'
+import type { Entry, PlanStep, SessionSummary } from './entries.ts'
+import type { QuestionAnswer, QuestionRequest } from './question.ts'
 import type { RunNotice, RunState, StopPhase } from './runs.ts'
+import type { WorkNodeState } from './work-node.ts'
 
 /** App、CLI、内核同版发布。只认这一版，不协商或保留旧解码器。 */
 export const NATIVE_PROTOCOL = 2
@@ -26,6 +29,99 @@ export type NativeMember = {
   readonly state: RunState
   readonly action?: string
   readonly reason?: string
+  readonly retired?: boolean
+}
+
+/** 纯派生工作图 6 态（§2.2：绝不落库，只按状态/绑定/委派/核验纯派生）。 */
+export type NativeWorkNodeDisplayState = 'pending' | 'ready' | 'running' | 'awaiting-review' | 'rework' | 'passed'
+
+export type NativeWorkNodeDelivery = {
+  readonly state: 'queued' | 'clarification' | 'accepted' | 'rejected' | 'delivered' | 'received' | 'cancelled'
+  readonly conclusion?: string
+  readonly artifacts?: readonly string[]
+  readonly unresolved?: readonly string[]
+  readonly deliveredAt?: number
+  readonly receivedAt?: number
+}
+
+export type NativeVerificationCommandCheck = {
+  readonly command: string
+  readonly exitCode: number
+  readonly output: string
+}
+
+export type NativeWorkNodeVerification = {
+  readonly at: number
+  readonly satisfied: readonly string[]
+  readonly missing: readonly string[]
+  readonly uncertain: readonly string[]
+  readonly commandChecks?: readonly NativeVerificationCommandCheck[]
+}
+
+export type NativeWorkNodeUsage = {
+  readonly calls: number
+  readonly inputTokens?: number
+  readonly outputTokens?: number
+  readonly totalTokens?: number
+}
+
+export type NativeWorkNode = {
+  readonly nodeId: string
+  readonly scope: string
+  readonly expects: string
+  readonly state: WorkNodeState
+  readonly displayState: NativeWorkNodeDisplayState
+  readonly dependsOn: readonly string[]
+  readonly tools: readonly string[]
+  readonly readPaths?: readonly string[]
+  readonly writePaths?: readonly string[]
+  readonly verify?: readonly string[]
+  readonly assigneeSession?: string
+  readonly assigneeName?: string
+  readonly delegationId?: number
+  readonly delivery?: NativeWorkNodeDelivery
+  readonly verification?: NativeWorkNodeVerification
+  readonly usage?: NativeWorkNodeUsage
+}
+
+export type NativeWorkGraph = {
+  readonly collaborationId: string
+  readonly authorized: boolean
+  readonly nodes: readonly NativeWorkNode[]
+}
+
+export type NativeGoalSummary = {
+  readonly text: string
+  readonly setAt: number
+  readonly verdicts: readonly GoalVerdict[]
+}
+
+export type NativePlanSummary = {
+  readonly goal?: string
+  readonly steps: readonly PlanStep[]
+  readonly notes: string
+}
+
+export type NativePendingQuestion = QuestionRequest
+
+export type NativePendingDelivery = {
+  readonly delegationId: number
+  readonly memberName: string
+  readonly memberSession: string
+  readonly scope: string
+  readonly conclusion?: string
+  readonly artifacts?: readonly string[]
+  readonly deliveredAt?: number
+  readonly nodeId?: string
+}
+
+/** 原生状态栏展示的 Git 分支摘要（同源于 `GitContext`）。 */
+export type NativeGitContext = {
+  readonly branch: string | null
+  readonly shortSha?: string
+  readonly repoName: string
+  readonly isWorktree: boolean
+  readonly path: string
 }
 
 /** 服务生成完整投影；UI 只按身份呈现，不从事件重建领域状态。 */
@@ -47,6 +143,13 @@ export type NativeWork = {
   readonly terminalOpen: boolean
   readonly currentNotice?: AttentionItem
   readonly members?: readonly NativeMember[]
+  readonly git?: NativeGitContext
+  readonly workGraph?: NativeWorkGraph
+  readonly goal?: NativeGoalSummary
+  readonly plan?: NativePlanSummary
+  readonly pendingQuestion?: NativePendingQuestion
+  readonly pendingDeliveries?: readonly NativePendingDelivery[]
+  readonly queuedInputs?: number
 }
 
 export type NativeProjection = {
@@ -79,6 +182,9 @@ export type NativeRequest =
   | { readonly t: 'native.stop'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly gen: number }
   | { readonly t: 'native.read'; readonly serviceInstance: string; readonly ids: readonly string[] }
   | { readonly t: 'native.delivered'; readonly serviceInstance: string; readonly ids: readonly string[] }
+  | { readonly t: 'native.question.answer'; readonly request: string; readonly serviceInstance: string; readonly answer: QuestionAnswer }
+  | { readonly t: 'native.goal.toggle'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly action: 'set' | 'clear'; readonly text?: string }
+  | { readonly t: 'native.collaboration.resolve'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }
 
 export type NativeResponse =
   | { readonly t: 'native.knowledge.result'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly knowledge?: import('./knowledge.ts').KnowledgePage; readonly error?: string }
@@ -93,6 +199,7 @@ export type NativeResponse =
   | { readonly t: 'native.attached'; readonly request: string; readonly session: string | null }
   | { readonly t: 'native.runtime.result'; readonly request: string; readonly serviceInstance: string; readonly mcp?: readonly { readonly session: string; readonly gen: number | null; readonly servers: readonly unknown[] }[]; readonly canChangeData?: boolean; readonly error?: string; readonly note?: string }
   | { readonly t: 'native.engine.result'; readonly request: string; readonly phase: 'accepted' | 'done' | 'failed'; readonly error?: string }
+  | { readonly t: 'native.action.result'; readonly request: string; readonly serviceInstance: string; readonly ok: boolean; readonly note?: string; readonly error?: string }
   | { readonly t: 'native.error'; readonly reason: string }
 
 /** 当前 Engine 及最后一次生命周期结果；文件存在不代表在线。 */

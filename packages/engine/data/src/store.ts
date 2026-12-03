@@ -1,9 +1,11 @@
 import { createCoverageRecords } from './coverage.ts'
+import { createGoalRecords, type GoalRecords } from './goal.ts'
+import { createWorkGraphRecords, type WorkGraphRecords } from './work-graph.ts'
 import { createKnowledgeRecords } from './knowledge.ts'
 import { initKnowledgeSchema } from './knowledge-schema.ts'
 import {initInputSchema,createInputRecords} from './inputs.ts'
 import type { CollaborationRecords } from '@magic/contracts'
-import { createCollaborationRecords } from './collaboration.ts'
+import { createCollaborationRecords } from './work-coordination.ts'
 /**
  * 记录库——`RecordsService` 的实现（判据 1–6 的落点）。
  *
@@ -48,6 +50,8 @@ import type {
   NewEntry,
   RecordId,
   RecordsService,
+  ResumeCandidate,
+  ResumeResolution,
   SessionId,
   SessionSummary,
   SessionQuery,
@@ -67,6 +71,7 @@ import { createIdSpace } from './ids.ts'
 import { acquireDataLock, prepareDataDir, schemaVersionOf } from './bootstrap.ts'
 import { createRunRecords } from './runs.ts'
 import { createLedgerRecords } from './ledger.ts'
+import { createWorktreeStore } from './worktrees.ts'
 import {
   ENTRIES_TABLE,
   EVENTS_TABLE,
@@ -112,6 +117,10 @@ function sessionSelect(where = ''): string {
     LEFT JOIN ledgers collaboration ON collaboration.id=agent.ledger
     LEFT JOIN ${SESSIONS_TABLE} root ON root.id=collaboration.origin_session
     ${where} ORDER BY at DESC, s.id ASC`
+}
+
+function escapeLikePrefix(value: string): string {
+  return value.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')
 }
 
 /** 行 → 摘要：标题 / 工作区**缺席即不给键**（不是空串 / 空数组——缺席可辨，空值不可辨）。 */
@@ -264,6 +273,7 @@ export type RecordsStore = {
    * 校验放在**入口**（报错不降级），此处只答「在不在」，**不判该不该**。
    */
   hasSession(session: SessionId): boolean
+  resolveSession(query: string): ResumeResolution
   isSessionArchived(session: SessionId): boolean
   setSessionArchived(session: SessionId, archived: boolean): void
   /**
@@ -297,6 +307,12 @@ export type RecordsStore = {
    * 用它建行（用户明确命名了一条会话，那一下就是它头一次落地）。
    */
   setSessionTitle(session: SessionId, title: string, at: Timestamp): void
+  /** /goal 外部观测监工的持久面——目标状态与判决轨迹（会话级；见 goal.ts）。 */
+  goal: GoalRecords
+  /** 工作图持久面——节点事实、就绪计算与交付核验记录（见 work-graph.ts）。 */
+  workGraph: WorkGraphRecords
+  /** Project 与 Git Worktree 台账（schema v6 起）。 */
+  worktrees: import('@magic/contracts').WorktreeStore
   /**
    * **恢复查询面**（技术方案 · 领域划分：在途识别由本域提供）——一次扫描说全
    * 「要处置什么」：在途调用（有 `tool.call` 无 `tool.result`）· 中断的轮 · 轮号水位。
@@ -343,7 +359,7 @@ export function prepareRecordsDir(dataDir: string): void {
   if (version === SCHEMA_VERSION) return
   const releaseLock = acquireDataLock(dir)
   try {
-    if (version === '3') {
+    if (version === '3' || version === '4' || version === '5') {
       const db = new Database(databasePath)
       try { initSchema(db, databasePath) } finally { db.close() }
       return
@@ -383,6 +399,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   const attention = createAttentionStore(db)
   const runs = createRunRecords(db)
   const ledger = createLedgerRecords(db)
+  const worktrees = createWorktreeStore(db)
 
   // —— T1.1b：引擎受理首条输入时的建行/锚定口（workspace 留 NULL，由执行者 assembled 一次性锚定）——
   const createSessionRow = db.query<never, [string, number]>(
@@ -472,6 +489,10 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   )
   const selectSessionExists = db.query<{ one: number }, [string]>(
     `SELECT 1 AS one FROM ${SESSIONS_TABLE} WHERE id = ? LIMIT 1`,
+  )
+  const selectSessionById = db.query<SessionRow, [string]>(sessionSelect('WHERE s.id = ?'))
+  const selectSessionsByPrefix = db.query<SessionRow, [string]>(
+    `${sessionSelect("WHERE s.id LIKE ? ESCAPE '\\'")} LIMIT 12`,
   )
   const selectLatest = db.query<{ id: string }, []>(`${sessionSelect('WHERE COALESCE(root.archived, s.archived)=0')} LIMIT 1`)
   const selectArchiveRoot = db.query<{ id: string; archived: number }, [string]>(`
@@ -765,6 +786,51 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   function hasSession(session: SessionId): boolean {    return selectSessionExists.get(session) !== null
   }
 
+  function resolveSession(query: string): ResumeResolution {
+    const trimmed = query.trim()
+    if (trimmed === '') return { status: 'missing', query }
+
+    const exact = selectSessionById.get(trimmed)
+    if (exact !== null) {
+      return {
+        status: 'matched',
+        query: trimmed,
+        session: exact.id,
+        archived: exact.archived === 1,
+        ...(exact.title === null ? {} : { title: exact.title }),
+      }
+    }
+
+    const rawRows = selectSessionsByPrefix.all(`${escapeLikePrefix(trimmed)}%`)
+    const seen = new Set<string>()
+    const uniqueRows: SessionRow[] = []
+    for (const row of rawRows) {
+      if (seen.has(row.id)) continue
+      seen.add(row.id)
+      uniqueRows.push(row)
+    }
+
+    if (uniqueRows.length === 0) return { status: 'missing', query: trimmed }
+    if (uniqueRows.length === 1) {
+      const only = uniqueRows[0]!
+      return {
+        status: 'matched',
+        query: trimmed,
+        session: only.id,
+        archived: only.archived === 1,
+        ...(only.title === null ? {} : { title: only.title }),
+      }
+    }
+
+    const candidates: ResumeCandidate[] = uniqueRows.slice(0, 5).map((row) => ({
+      id: row.id,
+      at: row.at,
+      archived: row.archived === 1,
+      ...(row.title === null ? {} : { title: row.title }),
+    }))
+    return { status: 'ambiguous', query: trimmed, candidates }
+  }
+
   function setSessionTitle(session: SessionId, title: string, at: Timestamp): void {
     assertSessionId(session)
     upsertTitle.run(session, at, title)
@@ -787,6 +853,9 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   return {
     paths: { database: databasePath, blobs: blobsDir },
     knowledge: createKnowledgeRecords(db, workspace),
+    goal: createGoalRecords(db),
+    workGraph: createWorkGraphRecords(db),
+    worktrees,
     attention,
     collaboration,
     ledger,
@@ -827,6 +896,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     latestSession,
     decisionHistory,
     hasSession,
+    resolveSession,
     hasEntries: (session: SessionId): boolean => { assertSessionId(session); return selectAnyEntry.get(session) !== null },
     isSessionArchived,
     setSessionArchived: (session, archived) => setSessionArchived.immediate(session, archived),

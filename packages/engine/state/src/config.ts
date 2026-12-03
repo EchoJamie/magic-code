@@ -555,7 +555,7 @@ function asModels(value: unknown, path: string, providers: MagicConfig['provider
 function asStatusLine(value: unknown, path: string): StatusLineConfig {
   const raw = asObject(value, path, 'statusLine')
   const cells = raw['cells']
-  if (!Array.isArray(cells) || cells.some(cell => !['session', 'model', 'reasoning', 'context', 'workspace'].includes(cell))) {
+  if (!Array.isArray(cells) || cells.some(cell => !['session', 'model', 'reasoning', 'context', 'workspace', 'branch'].includes(cell))) {
     throw new ConfigError(path, 'statusLine.cells 须是状态行字段数组')
   }
   if (raw['color'] !== undefined && typeof raw['color'] !== 'boolean') {
@@ -722,6 +722,8 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
   if (raw.debugMode !== undefined && typeof raw.debugMode !== 'boolean') throw new ConfigError(path, 'debugMode 须是布尔值')
   if (raw.logLevel !== undefined && !isLogLevel(raw.logLevel)) throw new ConfigError(path, 'logLevel 须是 error / warn / info / debug / trace')
   if (raw.turnDuration !== undefined && raw.turnDuration !== 'elapsed' && raw.turnDuration !== 'active') throw new ConfigError(path, 'turnDuration 须是 elapsed / active')
+  if (raw.inputMode !== undefined && raw.inputMode !== 'queue' && raw.inputMode !== 'insert') throw new ConfigError(path, 'inputMode 须是 queue / insert')
+  const ackTimeoutMs = asContextWindow(raw['ackTimeoutMs'], path, 'ackTimeoutMs')
   const motion = raw['motion'] === undefined ? undefined : asMotion(raw['motion'], path)
   const experimental = raw['experimental'] === undefined ? undefined : asExperimental(raw['experimental'], path)
 
@@ -750,6 +752,8 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
       ...(motion === undefined ? {} : { motion }),
       ...(experimental === undefined ? {} : { experimental }),
       ...(raw.turnDuration === undefined ? {} : { turnDuration: raw.turnDuration as 'elapsed' | 'active' }),
+      ...(raw.inputMode === undefined ? {} : { inputMode: raw.inputMode as 'queue' | 'insert' }),
+      ...(ackTimeoutMs === undefined ? {} : { ackTimeoutMs }),
     },
     providerId,
     provider,

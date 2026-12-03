@@ -3,7 +3,7 @@ import type { KernelEvent, ManagerToClient, RunNotice, RunSnapshot } from '@magi
 import { createShell } from '@magic/shell'
 import { connectManager, executionEnvironment } from '@magic/host'
 import { connectApp } from '@magic/host'
-import { clientTransport, terminalOptions, terminalConnection } from '../src/run/terminal.ts'
+import { clientTransport, effectiveResumeSession, terminalOptions, terminalConnection } from '../src/run/terminal.ts'
 import { cliGround, fakeApp, waitFor } from './resident-cli-fixture.ts'
 
 function initialEvents(): KernelEvent[] {
@@ -318,5 +318,59 @@ test('原终端重绑显式携 reattach；在线刷新仅读目录与历史，�
       { type: 'session.list' }, { type: 'history.read', session: 'archived' },
     ])
     connection.client.close()
+  } finally { server.close(); g.close() }
+})
+
+test('welcome.resume 暴露解析结果；missing/ambiguous 时 openingSession 归零且重连不重传无效串', async () => {
+  const g = cliGround()
+  const server = fakeApp(g, (link, hello) => {
+    const q = hello.session
+    if (q === '44c5') {
+      link.send({
+        ...server.welcome,
+        resume: { status: 'matched', query: '44c5', session: '44c5e3f4-0000-0000-0000-000000000001', title: '前缀命中', archived: false },
+      })
+      link.send({ t: 'target', gen: null, session: '44c5e3f4-0000-0000-0000-000000000001' })
+      return
+    }
+    link.send({
+      ...server.welcome,
+      resume: { status: 'missing', query: q ?? 's-typo' },
+    })
+    link.send({ t: 'target', gen: null, session: null })
+    link.send({ t: 'line', text: `没有这条会话：${q ?? 's-typo'} —— 已为你开启全新会话（未复用该输入作为会话 ID），可直接开始对话或使用 /resume 选取历史会话。` })
+  })
+  g.publish()
+  try {
+    const matched = await connectApp({ home: g.home, env: {}, connect: { session: '44c5' } })
+    expect(matched.client.resume).toMatchObject({ status: 'matched', session: '44c5e3f4-0000-0000-0000-000000000001' })
+    expect(effectiveResumeSession(matched.client.resume, '44c5')).toBe('44c5e3f4-0000-0000-0000-000000000001')
+    const matchedOpts = await terminalOptions({ client: matched.client, loaded: matched.loaded, magic: matched.magic, cwd: g.root, session: '44c5e3f4-0000-0000-0000-000000000001' })
+    expect(matchedOpts.openingSession).toBe('44c5e3f4-0000-0000-0000-000000000001')
+    expect(matchedOpts.startupNotes?.[0]).toMatchObject({ tone: 'info', text: expect.stringContaining('已按前缀 44c5 匹配并接回会话 44c5e3f4') })
+    matched.client.close()
+
+    const missing = await connectApp({ home: g.home, env: {}, connect: { session: 's-typo' } })
+    expect(missing.client.resume).toEqual({ status: 'missing', query: 's-typo' })
+    expect(effectiveResumeSession(missing.client.resume, 's-typo')).toBeUndefined()
+    let reconnectArg: string | undefined = 'should-be-cleared'
+    const conn = terminalConnection(missing.client, async (session) => {
+      reconnectArg = session
+      return (await connectManager(g.discovery.socket))!
+    }, 's-typo')
+    const missingOpts = await terminalOptions({ client: conn.client, loaded: missing.loaded, magic: missing.magic, cwd: g.root, session: effectiveResumeSession(missing.client.resume, 's-typo') })
+    expect(missingOpts.openingSession).toBeUndefined()
+    expect(missingOpts.startupNotes?.[0]).toMatchObject({ tone: 'warn', text: expect.stringContaining('没有这条会话：s-typo') })
+    // 验证握手下发的同义 line 已被 terminalOptions 订阅拦截，不重复冒泡
+    const lines: string[] = []
+    missingOpts.lines?.((text) => lines.push(text))
+    await Bun.sleep(10)
+    expect(lines).toEqual([])
+    // 断线后重连不携带无效 's-typo'
+    missing.client.close()
+    await waitFor(() => conn.client.closed)
+    await conn.reopen()
+    expect(reconnectArg).toBeUndefined()
+    conn.client.close()
   } finally { server.close(); g.close() }
 })

@@ -12,6 +12,7 @@
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
-<key>MagicProtocolVersion</key><integer>1</integer>
+<key>MagicProtocolVersion</key><integer>2</integer>
+<key>NSAppleEventsUsageDescription</key><string>Magic Code 需要通过 Apple Events 在终端中打开或接回会话。</string>
 <key>LSMultipleInstancesProhibited</key><true/>
 </dict></plist>

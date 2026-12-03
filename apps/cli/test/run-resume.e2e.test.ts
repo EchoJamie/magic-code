@@ -74,7 +74,7 @@ describe('接回（真窗口）', () => {
       expect(whole.text).toContain('壬癸')
 
       // 完成即释放执行资源；两扇窗口仍可观察历史。
-      await other.wait({ text: '○ 空闲' })
+      await other.wait({ text: '● Ready' })
       // 模型也只被问过**一次**（接回没有重新发起那一轮）
       expect(fixture.requests().length).toBe(1)
     } finally {
@@ -114,15 +114,15 @@ describe('接回（真窗口）', () => {
       const two = await createUiSession({ label: '乙窗', artifacts: runs, sandbox, fixture, argv: ['resume', session] })
       windows.push(two)
       await two.wait({ text: 'u49-只跑一次' }, { timeoutMs: 20_000 })
-      await two.wait({ text: '○ 空闲' })
+      await two.wait({ text: '● Ready' })
       // 过程流分块回放：空闲标记先到，工具回施行后到——数之前先等它真上屏（§4：等目标事实，不信「空闲」蕴含「画完」）
-      await two.wait({ text: '✓ exec(' }, { timeoutMs: 20_000 })
+      await two.wait({ text: '● exec(' }, { timeoutMs: 20_000 })
 
       expect(host.executorStarts()).toBe(1)
       expect(fixture.requests().length).toBe(2)
       const seen = await two.capture({ label: '02-接回之后' })
       // 括号里现在放的是 `description`（工具的意图那句），不再认命令首行
-      const calls = seen.history.join('\n').match(/✓ exec\(/g)?.length ?? 0
+      const calls = seen.history.join('\n').match(/● exec\(/g)?.length ?? 0
       expect(calls).toBe(1)
     } finally {
       for (const window of windows) await window.close().catch(() => {})
@@ -148,7 +148,7 @@ describe('接回（真窗口）', () => {
       await first.send('说一句', { until: { text: '说一句' }, timeoutMs: 10_000 })
       await first.key('enter', { until: { text: '这一句只说一次' }, timeoutMs: 20_000 })
       // 这一轮**收束**（状态行回到空闲）——此后这一条就是「当前空闲」
-      await first.wait({ text: '○ 空闲' }, { timeoutMs: 20_000 })
+      await first.wait({ text: '● Ready' }, { timeoutMs: 20_000 })
       expect(fixture.requests().length).toBe(1)
 
       await first.quit()
@@ -160,7 +160,7 @@ describe('接回（真窗口）', () => {
       windows.push(looker)
 
       await looker.send('/resume ', { until: { text: '/resume' }, timeoutMs: 10_000 })
-      await looker.key('enter', { until: { text: '打字筛' }, timeoutMs: 20_000 })
+      await looker.key('enter', { until: { text: 'Type filter' }, timeoutMs: 20_000 })
 
       const list = await looker.capture({ label: '01-列表上那一条' })
       expect(list.text).toContain('当前空闲')

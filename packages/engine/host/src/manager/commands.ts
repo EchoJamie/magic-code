@@ -2,11 +2,14 @@ import type {
   ClientToManager,
   CollaborationCommand,
   Command,
+  ResumeResolution,
   StopScope,
   Wire,
 } from '@magic/contracts'
 import { loadConfig, setPrefs } from '@magic/state'
-import { ARCHIVED_NOTE, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh } from '@magic/host'
+import { ARCHIVED_NOTE, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh, resumeLineText, workspaceOf } from '@magic/host'
+import { readGitContext } from '@magic/resources'
+import { basename } from 'node:path'
 import { bindSessionReferences } from '@magic/conversation'
 import { installInputCommands } from './commands-input.ts'
 import type { Socket } from 'bun'
@@ -17,7 +20,7 @@ import type { ManagerContext } from './context.ts'
 
 /** 客户端命令的受理、路由与回执。 */
 export function installCommands(ctx: ManagerContext): void {
-  const { options, now, store, lastRuns, connections, sessions, mcpCatalog, compactions, control, collaboration, environments, collaborationInputs, sudoRequests, diagnosticLog, identity } = ctx
+  const { options, now, store, lastRuns, connections, sessions, mcpCatalog, compactions, control, collaboration, environments, collaborationInputs, questionRequests, diagnosticLog, identity } = ctx
   const { clients } = connections
   const { workRoot, isArchived, manageSession } = sessions
   const read = installReadCommands(ctx)
@@ -82,15 +85,26 @@ export function installCommands(ctx: ManagerContext): void {
           }
           /**
            * **找不到会话不再拒绝握手**（2026-11-21 可用性底线）：
-           * `magic resume` 收的 id 可能过期/拼错；为这一条把整条连接关掉，
-           * 用户看到的就是「用着用着突然不能用了」。改为正常欢迎 + 一句提示，
-           * 选中位落回空会话，用户可以直接 /resume 选别的。
+           * `magic resume` 收的 id 或前缀可能过期/拼错/有歧义；为这一条把整条连接关掉，
+           * 用户看到的就是「用着用着突然不能用了」。改为正常欢迎 + 权威 `resume` 结论 + 归零 `target`，
+           * 选中位落回空会话，用户可以直接 /resume 选别的或开始全新会话。
            */
-          const missing = message.session !== undefined &&
-            (!store.hasSession(message.session) || (isArchived(message.session) && !message.reattach))
+          let resume: ResumeResolution | undefined
+          if (message.session !== undefined) {
+            const raw = store.resolveSession(message.session)
+            resume = raw.status === 'matched' && raw.archived && !message.reattach
+              ? {
+                  status: 'archived',
+                  query: raw.query,
+                  session: raw.session,
+                  ...(raw.title === undefined ? {} : { title: raw.title }),
+                }
+              : raw
+          }
+          const resolvedSession = resume?.status === 'matched' ? resume.session : null
           const conn = connections.create({
             link: link as unknown as import('@magic/host').Link<ClientToManager>,
-            selectedSession: missing ? null : message.session ?? null,
+            selectedSession: resolvedSession,
             cwd: message.cwd,
             switch: message.switch,
             source: message.source,
@@ -98,7 +112,11 @@ export function installCommands(ctx: ManagerContext): void {
           client = conn
 
           connections.accept(conn)
-          diagnosticLog.write('info', 'client.connected', { ...identity, conn: conn.id, ...(message.session === undefined ? {} : { session: message.session }) })
+          diagnosticLog.write('info', 'client.connected', {
+            ...identity,
+            conn: conn.id,
+            ...(message.session === undefined ? {} : { session: resolvedSession ?? message.session }),
+          })
 
           link.send({
             t: 'welcome',
@@ -108,34 +126,35 @@ export function installCommands(ctx: ManagerContext): void {
             mcp: ctx.probed,
             revision: ctx.currentRevision(),
             evidencePaths: ctx.evidencePaths(),
+            ...(resume === undefined ? {} : { resume }),
             // 开屏那张摘要据它说「这一摊有几项在跑」——**接上就读得到**，不必先问一次
             runs: ctx.runsView(),
             // 汇总只读；具体事项另行确认已读。条数与正文都要有上限——
             // welcome 是握手帧，不能等 wire 的绝对上限来兜。
             notices: welcomeNotices(store.attention.list().filter((one) => one.unread)),
           })
-          if (message.openRequest !== undefined) ctx.native.attached(message.openRequest, message.session ?? null)
+          if (message.openRequest !== undefined) ctx.native.attached(message.openRequest, resolvedSession)
 
-          if (missing && message.session !== undefined) {
-            link.send({
-              t: 'line',
-              text: isArchived(message.session) ? ARCHIVED_NOTE :
-                `没有这条会话：${message.session}——` +
-                `magic resume 收的是会话 id（/resume 那张列表里那串）；库里没有它，本次一步都没走。` +
-                '仍可以 /resume 选别的会话，或直接开始新会话。',
-            })
-            diagnosticLog.write('info', 'client.missing-session', { ...identity, session: message.session })
+          if (resume !== undefined && resume.status !== 'matched') {
+            link.send({ t: 'target', gen: null, session: null })
+            const line = resumeLineText(resume)
+            if (line !== undefined) link.send({ t: 'line', text: line })
+            if (resume.status === 'ambiguous') {
+              diagnosticLog.write('info', 'client.ambiguous-session', { ...identity, session: resume.query, count: resume.candidates.length })
+            } else {
+              diagnosticLog.write('info', 'client.missing-session', { ...identity, session: resume.query })
+            }
             void ctx.catalog(conn)
             return
           }
 
           // 已在运行则接回；完成的会话只读历史，直到下一次明确输入。
-          if (message.session !== undefined) {
-            if (message.reattach && isArchived(message.session)) {
-              conn.link.send({ t: 'target', gen: null, session: message.session })
-              void ctx.catalog(conn).then(() => ctx.readHistory(conn, message.session!))
+          if (resolvedSession !== null) {
+            if (message.reattach && resume?.archived === true) {
+              conn.link.send({ t: 'target', gen: null, session: resolvedSession })
+              void ctx.catalog(conn).then(() => ctx.readHistory(conn, resolvedSession))
               ctx.native.changed()
-            } else ctx.retarget(conn, message.session)
+            } else ctx.retarget(conn, resolvedSession)
             return
           }
 
@@ -144,6 +163,7 @@ export function installCommands(ctx: ManagerContext): void {
           // **连接即预热**（三期 · docker 化）：连接上没有会话也要有执行者配对——
           // 空白执行者（session=null）先起好，首条消息由它接手（会话由 engine 建好后
           // 通过 session.open 配给它）。已在运行的会话不受影响；预热件空闲由保活规则收。
+          // （resume 结论未匹配的连接在上面已自带出路：下一条命令照常 spawn/retarget。）
           if (conn.target === undefined && !ctx.stopped) {
             const warmed = ctx.spawnFresh(conn)
             if (warmed !== undefined) diagnosticLog.write('info', 'executor.prewarm', { ...identity, conn: conn.id })
@@ -160,7 +180,7 @@ export function installCommands(ctx: ManagerContext): void {
           }
           if (message.t === 'stop') ctx.stopRun(client, message.session, message.scope)
           if (message.t === 'stop.confirm') ctx.confirmStop(client, message.session)
-          if (message.t === 'sudo.answer') ctx.answerSudo(client, message)
+          if (message.t === 'question.answer') ctx.answerQuestion(client, message)
           if (message.t === 'bye') ctx.dropConnection(client.id)
           return
         }
@@ -240,6 +260,71 @@ export function installCommands(ctx: ManagerContext): void {
   async function acceptCommand(conn: ClientConn, gen: number | null, command: Command): Promise<void> {
     // **读面先走**（T1.7）：纯读分发/目录/历史在 commands-read.ts——归不了读面才进写面。
     if (await read.handleReadCommand(conn, command)) return
+    if ((command.type === 'git.refresh' || command.type === 'worktree.list') && conn.target !== undefined) {
+      send(conn.target, { t: 'cmd', cmd: command })
+      return
+    }
+    if (command.type === 'worktree.leave') {
+      if (conn.target !== undefined) {
+        send(conn.target, { t: 'cmd', cmd: command })
+        return
+      }
+      const sid = command.session ?? conn.selectedSession
+      let primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots()[0] ?? conn.cwd
+      if (sid !== null) {
+        const [row] = await store.listSessions({ ids: [sid] })
+        if (row?.workspace !== undefined && row.workspace.length > 0) primaryRoot = row.workspace[0]!
+      }
+      if (sid === null) {
+        if (!conn.link.closed) {
+          conn.link.send({
+            t: 'ev', gen: null, event: {
+              id: 0, turn: null, at: now(), session: '', kind: 'worktree.catalog',
+              data: {
+                primaryRoot, activeRoot: primaryRoot, projectName: basename(primaryRoot) || primaryRoot,
+                multiRepo: false, repos: [], worktrees: [],
+                note: `当前未在会话中，活跃目录位于主工作区：${primaryRoot}`,
+              },
+            },
+          })
+        }
+        return
+      }
+      const res = await ctx.worktree.leave({ session: sid, primaryRoot, workRoot: workRoot(sid) })
+      if (!conn.link.closed) {
+        conn.link.send({
+          t: 'ev', gen: null, event: {
+            id: 0, turn: null, at: now(), session: sid, kind: 'worktree.catalog',
+            data: res.ok
+              ? {
+                  primaryRoot,
+                  activeRoot: res.activeRoot ?? primaryRoot,
+                  projectName: basename(primaryRoot) || primaryRoot,
+                  multiRepo: false, repos: [], worktrees: [],
+                  note: res.warning
+                    ? `已退出 worktree 并回到主工作区：${primaryRoot}（${res.warning}）`
+                    : `已退出 worktree，当前活跃目录已回到主工作区：${primaryRoot}`,
+                }
+              : {
+                  primaryRoot, activeRoot: primaryRoot, projectName: basename(primaryRoot) || primaryRoot,
+                  multiRepo: false, repos: [], worktrees: [],
+                  error: res.error ?? '离开 worktree 失败',
+                },
+          },
+        })
+        if (res.ok) {
+          const git = readGitContext(primaryRoot)
+          conn.link.send({
+            t: 'ev', gen: null, event: {
+              id: 0, turn: null, at: now(), session: sid, kind: 'git.state',
+              data: { primaryRoot, activeRoot: primaryRoot, git, primaryIsGit: git !== null },
+            },
+          })
+        }
+      }
+      ctx.native.changed()
+      return
+    }
     if (command.type === 'compact.request' || command.type === 'compact.query' || command.type === 'compact.cancel') {
       const request = command
       const state = request.type === 'compact.query' ? await compactions.query(request.session, request.requestId)
@@ -293,6 +378,17 @@ export function installCommands(ctx: ManagerContext): void {
       return
     }
     if (command.type === 'background.list' || command.type === 'background.stop') { ctx.backgroundCommand(conn, command); return }
+    // **/goal 外部观测监工**——目标设定与解除（engine 直写 goal 持久面，不经执行器；
+    // 目标不注入执行者上下文，判决器轮末由 runtime 读 goal 持久面）。
+    if (command.type === 'goal.set' || command.type === 'goal.clear') {
+      const session = command.session
+      if (command.type === 'goal.clear') store.goal.clearGoal(session)
+      else store.goal.setGoal(session, { text: command.text, setAt: now() })
+      const goal = store.goal.getGoal(session)
+      conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session, kind: 'goal.changed', data: { goal } } })
+      return
+    }
+
     if (command.type === 'session.archive' || command.type === 'session.restore' || command.type === 'session.rename') {
       const result = manageSession({ session: command.session, action: command.type === 'session.archive' ? 'archive' : command.type === 'session.restore' ? 'restore' : 'rename', ...('title' in command ? { title: command.title } : {}) })
       conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: result.session, kind: 'session.managed', data: result } })
@@ -612,34 +708,151 @@ export function installCommands(ctx: ManagerContext): void {
     ctx.runStops.stopExecution(conn, session, scope)
   }
 
-  /** 一个窗口走了：把它占着、而再没人看着的 sudo 认证收掉。 */
+  /** 一个窗口走了：仅收掉再没人看着的 secret-auth 请求；choice-input 留在会话上不销毁。 */
   function dropConnection(id: number): void {
     connections.dropClient(id)
-    for (const [requestId, request] of sudoRequests) {
-      if (connections.watching(request.executor).length === 0) cancelSudo(requestId, request.executor)
+    for (const [requestId, pending] of questionRequests) {
+      if (pending.kind === 'secret-auth' && connections.watching(pending.executor).length === 0) {
+        cancelQuestion(requestId, pending.executor)
+      }
     }
   }
 
-  /** sudo 认证落定：转给执行者，并让其余窗口撤掉组件。密码不在这里留痕。 */
-  function answerSudo(conn: ClientConn, message: Extract<ClientToManager, { t: 'sudo.answer' }>): void {
-    const request = sudoRequests.get(message.requestId)
-    if (request === undefined || conn.target !== request.executor) return
-    const executor = request.executor
-    sudoRequests.delete(message.requestId)
-    send(executor, message.cancelled === true
-      ? { t: 'sudo.answer', requestId: message.requestId, cancelled: true }
-      : { t: 'sudo.answer', requestId: message.requestId, password: message.password ?? '' })
-    for (const watcher of connections.watching(executor)) {
-      watcher.link.send({ t: 'sudo.settled', requestId: message.requestId })
+  /** 统一 question 答复路由：secret-auth 直转执行者；choice-input 落授权或把反馈送回协调者。 */
+  function answerQuestion(conn: ClientConn, message: Extract<ClientToManager, { t: 'question.answer' }>): void {
+    const { answer } = message
+    const pending = questionRequests.get(answer.requestId)
+    if (pending === undefined) return
+    if (pending.kind === 'secret-auth') {
+      if (answer.kind !== 'secret-auth' || conn.target !== pending.executor) return
+      questionRequests.delete(answer.requestId)
+      const root = workRoot(pending.executor.run.session ?? '')
+      if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
+        store.attention.clear(root)
+      }
+      send(pending.executor, { t: 'question.answer', answer })
+      for (const watcher of connections.watching(pending.executor)) {
+        watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
+      }
+      ctx.native.changed()
+      ctx.pushRuns(true)
+      return
+    }
+    if (answer.kind !== 'choice-input' || conn.selectedSession !== pending.session || conn.readonlyObserver === true) return
+    questionRequests.delete(answer.requestId)
+    const root = workRoot(pending.session)
+    if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
+      store.attention.clear(root)
+    }
+    for (const watcher of clients.values()) {
+      if (watcher.selectedSession === pending.session) watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
+    }
+    if (answer.action === 'approve') {
+      collaboration.authorizeGraph(pending.collaborationId)
+    } else {
+      const text = answer.text.trim()
+      if (text !== '') {
+        void collaborationCommand(conn, { type: 'collaboration.input', input: { text } })
+      }
+    }
+    ctx.native.changed()
+    ctx.pushRuns(true)
+  }
+
+  function cancelQuestion(requestId: string, executor?: Executor): void {
+    const pending = questionRequests.get(requestId)
+    if (pending === undefined) return
+    questionRequests.delete(requestId)
+    if (pending.kind === 'secret-auth') {
+      const target = executor ?? pending.executor
+      const root = workRoot(target.run.session ?? '')
+      if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${requestId}`) {
+        store.attention.clear(root)
+      }
+      send(target, { t: 'question.answer', answer: { kind: 'secret-auth', requestId, cancelled: true } })
+      for (const watcher of connections.watching(target)) {
+        watcher.link.send({ t: 'question.settled', requestId })
+      }
+      ctx.native.changed()
+      ctx.pushRuns(true)
+      return
+    }
+    const root = workRoot(pending.session)
+    if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${requestId}`) {
+      store.attention.clear(root)
+    }
+    for (const watcher of clients.values()) {
+      if (watcher.selectedSession === pending.session) watcher.link.send({ t: 'question.settled', requestId })
+    }
+    ctx.native.changed()
+    ctx.pushRuns(true)
+  }
+
+  function ensureGraphQuestion(session: string): void {
+    const pending = collaboration.pendingGraphConfirm(session)
+    if (pending === undefined) return
+    if (!pending.validation.ok) {
+      ctx.notify(
+        session,
+        'needs-you',
+        `graph-preflight:${pending.collaborationId}`,
+        `工作图预检未通过（${pending.validation.issues.length} 项），请修正后再确认开工：${pending.validation.issues[0]?.detail ?? ''}`,
+      )
+      ctx.pushRuns(true)
+      return
+    }
+    for (const existing of questionRequests.values()) {
+      if (existing.kind === 'choice-input' && existing.collaborationId === pending.collaborationId) return
+    }
+    const requestId = `graph-confirm:${pending.collaborationId}:${crypto.randomUUID()}`
+    const question = {
+      kind: 'choice-input' as const,
+      requestId,
+      session,
+      title: `开工确认（工作图 · ${pending.nodes.length} 个节点）`,
+      summary: pending.nodes.map(n => `${n.nodeId} · ${n.scope}（验收：${n.expects}）`),
+      approveLabel: '同意并开始执行',
+      feedbackLabel: '提出调整建议',
+    }
+    questionRequests.set(requestId, { kind: 'choice-input', collaborationId: pending.collaborationId, session, question })
+    for (const watcher of clients.values()) {
+      if (watcher.selectedSession === session) watcher.link.send({ t: 'question.request', question })
+    }
+    ctx.notify(session, 'needs-you', `question:${requestId}`, `工作图已就绪（${pending.nodes.length} 个节点），等待确认开工`)
+    ctx.pushRuns(true)
+  }
+
+  function clearSessionQuestion(session: string): void {
+    for (const [requestId, pending] of questionRequests) {
+      if (pending.kind !== 'choice-input' || pending.session !== session) continue
+      questionRequests.delete(requestId)
+      const root = workRoot(session)
+      if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${requestId}`) {
+        store.attention.clear(root)
+      }
+      for (const watcher of clients.values()) {
+        if (watcher.selectedSession === session) watcher.link.send({ t: 'question.settled', requestId })
+      }
     }
   }
 
-  function cancelSudo(requestId: string, executor: Executor): void {
-    if (!sudoRequests.delete(requestId)) return
-    send(executor, { t: 'sudo.answer', requestId, cancelled: true })
-    for (const watcher of connections.watching(executor)) {
-      watcher.link.send({ t: 'sudo.settled', requestId })
+  function replayQuestions(conn: ClientConn, session: string | null, executor?: Executor): void {
+    if (executor !== undefined) {
+      for (const pending of questionRequests.values()) {
+        if (pending.kind === 'secret-auth' && pending.executor === executor) {
+          conn.link.send({ t: 'question.request', question: pending.question })
+        }
+      }
     }
+    if (session === null) return
+    let hasChoice = false
+    for (const pending of questionRequests.values()) {
+      if (pending.kind === 'choice-input' && pending.session === session) {
+        hasChoice = true
+        conn.link.send({ t: 'question.request', question: pending.question })
+      }
+    }
+    if (!hasChoice) ensureGraphQuestion(session)
   }
 
   ctx.accept = accept
@@ -651,6 +864,9 @@ export function installCommands(ctx: ManagerContext): void {
   ctx.stopRun = stopRun
   ctx.confirmStop = confirmStop
   ctx.dropConnection = dropConnection
-  ctx.answerSudo = answerSudo
-  ctx.cancelSudo = cancelSudo
+  ctx.answerQuestion = answerQuestion
+  ctx.cancelQuestion = cancelQuestion
+  ctx.ensureGraphQuestion = ensureGraphQuestion
+  ctx.clearSessionQuestion = clearSessionQuestion
+  ctx.replayQuestions = replayQuestions
 }

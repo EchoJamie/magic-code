@@ -36,6 +36,8 @@ export type ExecutorSpawn = {
   readonly ledger: ProcessLedger
 
   readonly switch?: ModelSwitchRequest | undefined
+  /** 启动期继承挂载的工作树路径（DAG 成员或委派任务从主会话继承）。 */
+  readonly activeWorktreeRoot?: string | undefined
 }
 
 /** 一次发车的交回——取消与完成，外加**管理者侧通道**（命令、bye、协作回执都走它）。 */
@@ -159,6 +161,7 @@ export function createProcessLauncher(options: ProcessLauncherOptions = {}): Exe
         '--cwd', request.cwd,
         ...(request.session === null ? [] : ['--session', request.session]),
         ...(request.switch === undefined ? [] : ['--switch', JSON.stringify(request.switch)]),
+        ...(request.activeWorktreeRoot === undefined ? [] : ['--active-worktree', request.activeWorktreeRoot]),
       ]
       try {
         child = Bun.spawn(argv, {

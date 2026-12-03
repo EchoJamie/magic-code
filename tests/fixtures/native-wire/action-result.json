@@ -1,0 +1,11 @@
+{
+  "family": "NativeResponse",
+  "valid": true,
+  "message": {
+    "t": "native.action.result",
+    "request": "req-goal-1",
+    "serviceInstance": "service-two",
+    "ok": true,
+    "note": "已设定 /goal"
+  }
+}

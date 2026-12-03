@@ -1,5 +1,5 @@
 import type { InputRecords, InputManage } from './conversation/input.ts'
-import type { CollaborationRecords } from './conversation/collaboration.ts'
+import type { CollaborationRecords } from './conversation/work-coordination.ts'
 /**
  * 跨域端口（九签名 ＋ 端口内类型）——已冻结 v0。
  * **阶段 3 加第十条**：`ProjectRules`（项目规约的来源面，U32）——源头是只读文件树，
@@ -142,7 +142,7 @@ export interface ToolRuntime {
   validate?(call: ToolCall): string | undefined
   invoke(
     call: ToolCall,
-    opts: { signal?: AbortSignal; onOutput?: (d: OutputDelta) => void; entry?: import('./conversation/collaboration.ts').EntryReference },
+    opts: { signal?: AbortSignal; onOutput?: (d: OutputDelta) => void; entry?: import('./conversation/work-coordination.ts').EntryReference },
   ): Promise<ToolResult>
 }
 
@@ -369,6 +369,12 @@ export type RecoveryScan = {
 export interface Sandbox {
   /** 绑定本次已解析目标；只核对身份，不作权限决断。文件读改写共用句柄，调用结束须释放。 */
   bindTarget?(target: ResolvedPath, tool: string): { sandbox: Sandbox; release(): Promise<void> }
+  /** 当前活跃执行基准目录（Primary Workspace 或当前挂载 worktree 根）。 */
+  activeRoot?(): string
+  /** 原子切换活跃执行基准目录（`null` 回到工作区默认根），同步重置会话当前目录与上一个目录。 */
+  setActiveRoot?(root: string | null): void
+  /** 基于当前活跃执行基准解析目标路径；根外路径照常解析，不拒。 */
+  resolve?(path: string): ResolvedPath
   /**
    * **会话当前目录**——沙箱这一层的状态，不是调用方的参数。
    *
@@ -440,6 +446,10 @@ export type BackgroundRunning = {
   readonly state?: 'running' | 'stopping' | 'unconfirmed'
   readonly reason?: string
   readonly startedAt?: number
+  /** 命令启动时的工作目录（用于离开或移除 worktree 前的保护检查与提醒）。 */
+  readonly cwd?: string
+  /** 发起命令时所在的 worktree 路径（若有）。 */
+  readonly worktree?: string
   /** 发起时回执上给过的那个 id（`bg-N`）。 */
   readonly id: string
   /** 交出去的那条命令原文（照原样，不加工——加工在显示那一侧）。 */
@@ -1891,6 +1901,19 @@ export type CommandRoutes = {
    * 计划是面板的主数据，2026-11-24 起不再搭历史帧的车（见 `PlanRead`）。
    */
   onPlanRead?(session?: SessionId, requestId?: string): void
+  /**
+   * **goal 命令 → 对话域**（外部观测监工的目标设定与解除；目标不注入执行者上下文）。
+   *
+   * 控制域**原样转手**（同 `onSession` 的姿势）——它不认识 goal 持久面；
+   * 落账与判决记录归执行器（独立两表），答复走事件（`goal.changed`，不落库）。
+   */
+  onGoal?(command: import('./conversation/control.ts').GoalCommand): void
+  /** 按需现读当前 Git 上下文（不设后台监听/轮询），读数走瞬时事件 `git.state`。 */
+  onGitRefresh?(): void | Promise<void>
+  /** 查询当前项目工作树清单（`/wt`），答复走瞬时事件 `worktree.catalog`。 */
+  onWorktreeList?(requestId?: string): void | Promise<void>
+  /** 人工逃生切回 Primary Workspace（`/wt leave`），答复走瞬时事件 `worktree.catalog`。 */
+  onWorktreeLeave?(session?: SessionId): void | Promise<void>
   /**
    * 模型条目表 → **装配**（它握着注册表——技术方案 · 装配视图 4）。
    *

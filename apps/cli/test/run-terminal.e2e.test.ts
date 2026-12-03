@@ -372,7 +372,7 @@ describe('`resume` 接续（真窗口）', () => {
       await window.key('enter')
       await window.wait({ text: REPLY }, { timeoutMs: 30_000 })
       // **闲下来再收**（忙的时候 ctrl+c 是中断不是退出，助手那句就落不了账）
-      await window.wait({ text: '○ 空闲' }, { timeoutMs: 30_000 })
+      await window.wait({ text: '● Ready' }, { timeoutMs: 30_000 })
 
       await window.quit()
       const closed = await window.close({ graceMs: 8_000 })
@@ -419,7 +419,7 @@ describe('`resume` 接续（真窗口）', () => {
       await window.wait({ text: REPLY }, { timeoutMs: 30_000 })
       // 而那条交代**铺在记录区里**（行首那个 `›`——状态行上没有它）
       const back = await window.capture({ label: '接续之后' })
-      expect(back.lines.some((line) => line.includes(`› ${SAID}`)), back.lines.join('\n')).toBe(true)
+      expect(back.lines.some((line) => line.includes(`❯ ${SAID}`)), back.lines.join('\n')).toBe(true)
 
       // ② **不是重跑**：模型一次都没被再问过（物证是调用数，不是屏）
       expect(fixture.requests().length).toBe(1)
@@ -472,7 +472,7 @@ describe('`resume` 接续（真窗口）', () => {
       await window.key('enter')
       await window.wait({ text: REPLY_AGAIN }, { timeoutMs: 30_000 })
       expect(fixture.requests()).toHaveLength(2)
-      await window.wait({ text: '○ 空闲' }, { timeoutMs: 30_000 })
+      await window.wait({ text: '● Ready' }, { timeoutMs: 30_000 })
 
       await window.quit()
       const closed = await window.close({ graceMs: 8_000 })
@@ -522,12 +522,116 @@ describe('`resume` 接续（真窗口）', () => {
       await window.key('enter')
       await window.wait({ text: REPLY_AGAIN }, { timeoutMs: 30_000 })
       expect(fixture.requests()).toHaveLength(2)
-      await window.wait({ text: '○ 空闲' }, { timeoutMs: 30_000 })
+      await window.wait({ text: '● Ready' }, { timeoutMs: 30_000 })
 
       await window.quit()
       const closed = await window.close({ graceMs: 8_000 })
       expect(closed.exit.by).toBe('app')
       window = undefined
+    } finally {
+      await window?.close().catch(() => {})
+      await host.close()
+      await fixture.stop()
+      await sandbox.dispose()
+      if (process.env['MAGIC_CLI_EVIDENCE'] === undefined) removeDir(runs)
+    }
+  }, 120_000)
+
+  test('唯一前缀接回原会话并继续对话——不新建第二条会话', async () => {
+    const runs = runArtifacts('magic-resume-prefix-')
+    const fixture = startFixture({ turns: [
+      { kind: 'text', text: REPLY },
+      { kind: 'text', text: REPLY_AGAIN },
+    ] })
+    const sandbox = createSandbox({ baseURL: fixture.baseURL })
+    const host = await startResidentHost(sandbox, join(runs, 'host'))
+    let window: UiSession | undefined
+
+    try {
+      const id = await withContent(sandbox, fixture, runs)
+      const prefix = id.slice(0, 8)
+      expect(prefix.length).toBe(8)
+      expect(fixture.requests()).toHaveLength(1)
+
+      window = await createUiSession({
+        label: '前缀接回', artifacts: runs, sandbox, fixture, argv: ['resume', prefix],
+      })
+      await window.wait({ text: REPLY }, { timeoutMs: 30_000 })
+      const said = window.rawText()
+      expect(said).toContain(`已按前缀 ${prefix} 匹配并接回会话 ${prefix}`)
+      expect(fixture.requests()).toHaveLength(1)
+
+      await window.send(SAID_AGAIN, { until: { text: SAID_AGAIN }, timeoutMs: 15_000 })
+      await window.key('enter')
+      await window.wait({ text: REPLY_AGAIN }, { timeoutMs: 30_000 })
+      expect(fixture.requests()).toHaveLength(2)
+      await window.wait({ text: '● Ready' }, { timeoutMs: 30_000 })
+
+      await window.quit()
+      const closed = await window.close({ graceMs: 8_000 })
+      expect(closed.exit.by).toBe('app')
+      window = undefined
+
+      const db = readDatabase(join(sandbox.dataDir, 'records.db'))
+      try {
+        expect(db.sessions.map((s) => s.id)).toEqual([id])
+      } finally {
+        db.close()
+      }
+    } finally {
+      await window?.close().catch(() => {})
+      await host.close()
+      await fixture.stop()
+      await sandbox.dispose()
+      if (process.env['MAGIC_CLI_EVIDENCE'] === undefined) removeDir(runs)
+    }
+  }, 120_000)
+
+  test('前缀歧义回退开启全新会话——显示候选列表且绝不拿前缀作会话 ID', async () => {
+    const runs = runArtifacts('magic-resume-ambiguous-')
+    const fixture = startFixture({ turns: [{ kind: 'text', text: REPLY }] })
+    const sandbox = createSandbox({ baseURL: fixture.baseURL })
+    const s1 = 'abcd1111-0000-0000-0000-000000000001'
+    const s2 = 'abcd2222-0000-0000-0000-000000000002'
+    const seed = createRecordsStore({ dataDir: sandbox.dataDir, workspace: [sandbox.workspace] })
+    seed.serviceFor(s1).appendEntry({ kind: 'user', content: { text: '甲内容' }, at: 1_700_000_001_000 })
+    seed.setSessionTitle(s1, '甲会话', 1_700_000_001_000)
+    seed.serviceFor(s2).appendEntry({ kind: 'user', content: { text: '乙内容' }, at: 1_700_000_002_000 })
+    seed.setSessionTitle(s2, '乙会话', 1_700_000_002_000)
+    seed.close()
+
+    const host = await startResidentHost(sandbox, join(runs, 'host'))
+    let window: UiSession | undefined
+
+    try {
+      window = await createUiSession({
+        label: '歧义回退', artifacts: runs, sandbox, fixture, argv: ['resume', 'abcd'],
+      })
+      await window.wait({ text: '匹配到多条会话' }, { timeoutMs: 15_000 })
+      const screenText = window.rawText()
+      expect(screenText).toContain('abcd1111')
+      expect(screenText).toContain('abcd2222')
+      expect(screenText).toContain('New session')
+      expect(screenText).toContain('0 ctx')
+
+      await window.send(SAID, { until: { text: SAID }, timeoutMs: 15_000 })
+      await window.key('enter')
+      await window.wait({ text: REPLY }, { timeoutMs: 30_000 })
+      await window.wait({ text: '● Ready' }, { timeoutMs: 30_000 })
+
+      await window.quit()
+      const closed = await window.close({ graceMs: 8_000 })
+      expect(closed.exit.by).toBe('app')
+      window = undefined
+
+      const db = readDatabase(join(sandbox.dataDir, 'records.db'))
+      try {
+        const ids = db.sessions.map((s) => s.id)
+        expect(ids).toHaveLength(3)
+        expect(ids).not.toContain('abcd')
+      } finally {
+        db.close()
+      }
     } finally {
       await window?.close().catch(() => {})
       await host.close()
@@ -610,7 +714,7 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
       await window.key('enter', { until: { text: '第一句答复。' }, timeoutMs: 25_000 })
       // ⚠️ **等那一轮真收完**（屏上回空闲）再停：话刚说完那一刻这一轮还没落账，停它会把
       // 半截流式消息按设计丢掉（`agent-loop` 的中断语义）——那不是这一条要量的事
-      await window.wait({ text: '○ 空闲' }, { timeoutMs: 25_000 })
+      await window.wait({ text: '● Ready' }, { timeoutMs: 25_000 })
       const first = sessionIdOf(sandbox)
       expect(first).not.toBe('')
 
@@ -729,12 +833,12 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
       //    （运行中记号）没有了。故锚仍**钉住「跑着」这一态**（不是只钉「那一行在」）：
       //    `▸ ●` 起头。判的那件事一字未变——菜单开在**它还在跑**的那一刻。
       await waitFor(
-        '工具那一行上了屏、且正跑着（`▸ ●` 起头：身份记号＋运行位）',
+        '工具那一行上了屏、且正跑着（`Running…`）',
         async () => {
           if (window === undefined) return false
           const shot = await window.screen()
 
-          return shot.lines.some((line) => line.text.trimStart().startsWith('▸ ●'))
+          return shot.lines.some((line) => line.text.includes('Running…'))
         },
         20_000,
       )
@@ -800,7 +904,7 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
       })
       await first.send('第一句', { until: { text: '第一句' }, timeoutMs: 10_000 })
       await first.key('enter', { until: { text: '第一句答复。' }, timeoutMs: 25_000 })
-      await first.wait({ text: '○ 空闲' }, { timeoutMs: 25_000 })
+      await first.wait({ text: '● Ready' }, { timeoutMs: 25_000 })
       const asked = fixture.requests().length
 
       // ② 回复已结束，托管命令仍在运行；转后台 ⇒ 那一行上屏。
@@ -844,12 +948,12 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
       // ④ **接回同一条会话**（记录区铺着原来那一句）
       await second.wait({ text: '第一句答复。' }, { timeoutMs: 30_000 })
       const back = await second.capture({ label: '照那一行接回来的那一屏' })
-      expect(back.lines.some((text) => text.includes('› 第一句'))).toBe(true)
+      expect(back.lines.some((text) => text.includes('❯ 第一句'))).toBe(true)
       expect(back.text).toContain('结束于')
       // **查看不触发重新执行**：模型一次都没被再问（物证是调用数，不是屏）
       expect(fixture.requests().length).toBe(asked)
 
-      await second.send('/exit ', { until: { text: ' › /exit' }, timeoutMs: 15_000 })
+      await second.send('/exit ', { until: { text: ' ❯ /exit' }, timeoutMs: 15_000 })
       await second.key('enter', { until: { text: '停了' }, timeoutMs: 20_000 })
       await second.close({ graceMs: 0 })
       second = undefined
@@ -888,7 +992,7 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
       // 真跑上按不出来，故它由 `spec.u100` 那两条**单元**判据钉着（同一段代码）。
       await window.send('长话', { until: { text: '长话' }, timeoutMs: 10_000 })
       await window.key('enter')
-      await window.wait({ text: 'ctrl+c 停或离开' }, { timeoutMs: 15_000 })
+      await window.wait({ text: 'Esc stop' }, { timeoutMs: 15_000 })
       await window.key('ctrl+c', { until: { text: '当前任务' }, timeoutMs: 15_000 })
       await window.key('down')
       await window.key('enter')
@@ -939,18 +1043,17 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
       // 「这一轮收完了」原先看「结果行有 `✓`」，那一半照旧（`✓` 现在紧挨头一行的身份记号）。
       const settled = await window.capture({ label: '只剩后台命令（这一轮已收）' })
       expect(settled.lines.some((line) => line.includes('交出去了。'))).toBe(true)
-      expect(settled.lines.some((line) => line.trimStart().startsWith('▸ ●'))).toBe(false)
-      expect(settled.lines.some((line) => line.includes('✓'))).toBe(true)
+      expect(settled.lines.some((line) => line.includes('Running…'))).toBe(false)
+      expect(settled.lines.some((line) => line.includes('● exec(') || line.includes('⎿'))).toBe(true)
 
       await window.key('ctrl+c', { until: { text: '当前任务' }, timeoutMs: 15_000 })
       const menu = await window.capture({ label: '只剩后台命令时的三选' })
       expect(menu.lines.some((line) => line.includes('当前任务仍在运行'))).toBe(true)
       expect(menu.lines.some((line) => line.includes('停止当前工作'))).toBe(true)
       expect(menu.lines.some((line) => line.includes('再按一次 ctrl+c 退出'))).toBe(false)
-      // 状态行**左位照旧报「工作中」**（运行事实说这条会话还有活在跑——它没在跑模型、
-      // 也没在跑工具，可那条后台命令还站着）；右位此刻归那一屏自己（键位提示）
-      const status = menu.lines.find((line) => line.includes('工作中')) ?? ''
-      expect(status).toContain('● 工作中')
+      // 状态行左位照旧报 Working（运行事实说这条会话还有活在跑）
+      const status = menu.lines.find((line) => line.includes('Working')) ?? ''
+      expect(status).toContain('● Working')
 
       // 收尾：**走「转到后台」那扇门**（不是 `quit()`——它等「○ 空闲」，而后台命令还在跑，
       // 那条会话照旧是「执行中」）。这一支只离开界面，那条命令照旧留着（下面兜底收掉）
@@ -1004,10 +1107,10 @@ test('实验性 · 语音输入：缺省不接（无焦点上报）；`/config` 
     // 分组头也在屏上（实验性那一栏单列一组——不是混在常态设置里）
     await window.wait({ text: '实验性功能' })
     await window.send('语音')
-    await window.wait({ text: '已关 · 仅 Ghostty' })
+    await window.wait({ text: '已关  仅 Ghostty' })
     await window.key('enter')
     // 落定读数回来之后那一格才变（不是按下去就变）
-    await window.wait({ text: '已开 · 仅 Ghostty' })
+    await window.wait({ text: '已开  仅 Ghostty' })
 
     // ③ 真开了：终端收到焦点上报的开模式
     expect(window.rawText()).toContain('\u001b[?1004h')

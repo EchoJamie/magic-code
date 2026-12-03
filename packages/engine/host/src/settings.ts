@@ -10,7 +10,7 @@ import type { FetchLike, ModelInfoService } from '@magic/model'
 import { createModelInfoService, resolveConnection, selectModel, vendorCatalog } from '@magic/model'
 import { searchModelsDev as searchModelsDevCatalog } from '@magic/model'
 import { loadConfig, parseConfig, webReferenceProblem, type LoadedConfig } from '@magic/state'
-import { editConfigFile, saveProvider, removeProvider, configureModel, configureWeb, setPrefs } from '@magic/state'
+import { editConfigFile, saveProvider, removeProvider, configureModel, saveDefaultTier, configureWeb, setPrefs } from '@magic/state'
 import { createFileModelInfoCache } from './model-cache.ts'
 import { createModelsDevResource } from './models-dev-resource.ts'
 import { configStamp } from '@magic/state'
@@ -60,9 +60,14 @@ export function createSettings(context: SettingsContext) {
     const configuration = {
       ...diagnosticsOf(config),
       providers, models: config.models ?? {}, web: config.web ?? {}, agentRoles: raw.agentRoles ?? {},
+      defaultTier: config.defaultTier ?? 'cantrip',
+      inputMode: config.inputMode ?? 'queue',
+      turnDuration: config.turnDuration ?? 'elapsed',
+      experimental: config.experimental ?? {},
+      ...(config.ackTimeoutMs === undefined ? {} : { ackTimeoutMs: config.ackTimeoutMs }),
       mcp: { servers }, rules: raw.rules ?? {}, skills: raw.skills ?? {},
       ...(raw.workspaceRoots === undefined ? {} : { workspaceRoots: raw.workspaceRoots }),
-      statusLine: config.statusLine ?? { cells: ['session', 'model', 'context'], color: true }, motion: config.motion ?? {},
+      statusLine: config.statusLine ?? { cells: ['session', 'branch', 'model', 'context'], color: true }, motion: config.motion ?? {},
     }
     const sources = ['rules.sources', 'rules.linkSources', 'skills.sources'].flatMap(source => {
       const [section, key] = source.split('.') as [string, string]
@@ -102,7 +107,7 @@ export function createSettings(context: SettingsContext) {
     if (action.type === 'role.save' && action.role.model !== undefined) {
       const model = action.role.model
       const conflict = typeof model !== 'object' || model === null || Array.isArray(model)
-        ? '须是对象' : model.choice === undefined ? '须明确选择 Default 或模型档位' : undefined
+        ? '须是对象' : model.choice === undefined ? '须明确选择模型档位（Cantrip / Spell / Arcane）' : undefined
       if (conflict !== undefined) throw new Error(`角色模型设置${conflict}`)
     }
     const validate = (raw: Record<string, unknown>) => {
@@ -145,6 +150,7 @@ export function createSettings(context: SettingsContext) {
       case 'provider.save': outcome = await saveProvider({ ...input, request: action }); break
       case 'provider.remove': outcome = await removeProvider({ ...input, provider: action.provider }); break
       case 'model.configure': outcome = await configureModel({ ...input, request: action }); break
+      case 'model.defaultTier': outcome = await saveDefaultTier({ path: configPath, expectedStamp: stamp, tier: action.tier }); break
       case 'web.configure': outcome = await configureWeb({ ...input, provider: action.provider }); break
       case 'prefs.set': outcome = await setPrefs({ ...input, request: action }); break
       case 'model.refresh': {

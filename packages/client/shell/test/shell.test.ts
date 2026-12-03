@@ -960,7 +960,8 @@ describe('还没有会话：模型选择留在窗口', () => {
 
     expect(app.commands().some(command => command.type === 'model.switch')).toBe(false)
     expect(app.view().modelChoice).toEqual({ choice: 'cantrip' })
-    expect(app.rows().filter(row => row.kind === 'receipt').at(-1)).toMatchObject({ text: expect.stringContaining('下一条消息起用它') })
+    expect(app.view().toast?.message).toContain('Cantrip')
+    expect(app.view().toast?.message).toContain('next message')
 
     app.type('开始干活')
     app.press(ENTER)

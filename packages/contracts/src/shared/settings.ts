@@ -10,12 +10,21 @@ export type SettingsAction =
   | ({ readonly type: 'provider.save' } & ProviderSaveRequest)
   | { readonly type: 'provider.remove'; readonly provider: string }
   | ({ readonly type: 'model.configure' } & ModelConfigureRequest)
+  | { readonly type: 'model.defaultTier'; readonly tier: import('./model.ts').ModelChoice }
   /** 网页服务连接（U94）——`provider: null` ＝ 清除引用（两项网页工具随之不可用）。 */
   | { readonly type: 'web.configure'; readonly provider: string | null }
   | { readonly type: 'model.clear'; readonly choice: string }
   | { readonly type: 'model.override'; readonly provider: string; readonly model: string; readonly override: ProviderModelOverride | null }
   | { readonly type: 'model.refresh'; readonly provider: string }
-  | { readonly type: 'prefs.set'; readonly statusLine?: StatusLineConfig; readonly reducedMotion?: boolean; readonly voice?: boolean; readonly turnDuration?: import('./config.ts').TurnDurationMode }
+  | {
+      readonly type: 'prefs.set'
+      readonly statusLine?: StatusLineConfig
+      readonly reducedMotion?: boolean
+      readonly voice?: boolean
+      readonly turnDuration?: import('./config.ts').TurnDurationMode
+      readonly inputMode?: import('./config.ts').InputMode
+      readonly ackTimeoutMs?: number | null
+    }
   | { readonly type: 'mcp.save'; readonly name: string; readonly server: McpServerConfig; readonly secrets: Readonly<Record<string, string | null>> }
   | { readonly type: 'mcp.remove'; readonly name: string }
   | { readonly type: 'sources.set'; readonly source: 'rules.sources' | 'rules.linkSources' | 'skills.sources'; readonly paths: readonly string[] }

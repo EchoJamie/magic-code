@@ -107,37 +107,32 @@ func modelInformationProblem(_ value: SettingsValue) -> String? {
     return nil
 }
 
-private enum ModelSettingsEditor: Identifiable {
-    case choice(String), provider(String), specifications(String)
-    var id: String {
-        switch self {
-        case .choice(let id): return "choice-\(id)"
-        case .provider(let id): return "provider-\(id)"
-        case .specifications(let id): return "specifications-\(id)"
-        }
-    }
-}
-
 struct ModelSettingsPage: View {
     @ObservedObject var model: AppModel
     let snapshot: SettingsSnapshot
     @ObservedObject var drafts: SettingsDrafts
-    @State private var editor: ModelSettingsEditor?
+    var pushRoute: (SettingsRoute) -> Void = { _ in }
     @State private var remove: String?
 
     var body: some View {
+        let activeTier = ["cantrip", "spell", "arcane"].contains(snapshot.configuration["defaultTier"].text) ? snapshot.configuration["defaultTier"].text : "cantrip"
         VStack(alignment: .leading, spacing: 24) {
             HStack(spacing: 18) {
                 MagicIcon(name: "sparkles", size: 44)
                 VStack(alignment: .leading, spacing: 7) {
-                    Text("日常工作的默认模型").font(.caption.weight(.medium)).foregroundStyle(MagicStyle.accent)
-                    Text(modelName("default")).font(.title2.weight(.semibold)).textSelection(.enabled)
-                    Text(connectionName("default")).font(.callout).foregroundStyle(.secondary)
+                    Text("默认开局档位（\(activeTier.capitalized)）").font(.caption.weight(.medium)).foregroundStyle(MagicStyle.accent)
+                    Text(modelName(activeTier)).font(.title2.weight(.semibold)).textSelection(.enabled)
+                    Text(connectionName(activeTier)).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                Button("更换模型") { editor = .choice("default") }.buttonStyle(.borderedProminent)
+                Picker("默认开局档位", selection: Binding(get: { activeTier }, set: { tier in
+                    model.applySettings(.object(["type": .string("model.defaultTier"), "tier": .string(tier)]), stamp: snapshot.stamp, key: "default-tier")
+                })) {
+                    ForEach(["cantrip", "spell", "arcane"], id: \.self) { Text($0.capitalized).tag($0) }
+                }.labelsHidden().frame(width: 110).disabled(model.settingsBusy)
+                Button("更换模型") { pushRoute(.modelChoice(activeTier)) }.buttonStyle(.borderedProminent)
             }
-            .padding(22).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20).frame(maxWidth: .infinity, alignment: .leading)
             .background(MagicStyle.accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(MagicStyle.accent.opacity(0.22)))
             .id("configuredModels")
@@ -146,12 +141,12 @@ struct ModelSettingsPage: View {
                 HStack {
                     Text("服务连接").font(.headline)
                     Spacer()
-                    Button("添加连接", systemImage: "plus") { editor = .provider("") }
+                    Button("添加连接", systemImage: "plus") { pushRoute(.provider("")) }
                 }
                 if snapshot.configuration["providers"].object.isEmpty {
                     SettingsCard(title: "尚未添加连接") {
-                        Text("先添加服务连接，再为 Default 和能力档位选择模型。").foregroundStyle(.secondary)
-                        Button("添加第一个连接") { editor = .provider("") }
+                        Text("先添加服务连接，再为能力档位选择模型。").foregroundStyle(.secondary)
+                        Button("添加第一个连接") { pushRoute(.provider("")) }
                     }
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), alignment: .top)], alignment: .leading, spacing: 12) {
@@ -163,7 +158,7 @@ struct ModelSettingsPage: View {
 
             SettingsCard(title: "不同能力档位") {
                 ForEach(["cantrip", "spell", "arcane"], id: \.self) { name in
-                    Button { editor = .choice(name) } label: {
+                    Button { pushRoute(.modelChoice(name)) } label: {
                         HStack(spacing: 12) {
                             MagicIcon(name: name == "cantrip" ? "bolt" : name == "spell" ? "sparkles" : "circle.hexagongrid", size: 30)
                             VStack(alignment: .leading, spacing: 3) {
@@ -180,19 +175,8 @@ struct ModelSettingsPage: View {
                     }.buttonStyle(.plain).accessibilityLabel("选择 \(name.capitalized) 模型")
                     if name != "arcane" { Divider() }
                 }
-                Label("Default 与三个档位分别保存；调整默认模型不会改变其他档位。", systemImage: "info.circle")
+                Label("三个档位分别保存；默认开局档位决定新会话与未指定档位工作的起手模型。", systemImage: "info.circle")
                     .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .sheet(item: $editor) { item in
-            let current = model.settingsSnapshot ?? snapshot
-            switch item {
-            case .choice(let name):
-                ModelChoiceEditor(model: model, snapshot: current, draft: choice(name), drafts: drafts, choice: name) { editor = nil }
-            case .provider(let id):
-                ProviderEditor(model: model, snapshot: current, drafts: drafts, draft: providerDraft(id), id: id) { editor = nil }
-            case .specifications(let id):
-                ModelOverrideEditor(model: model, snapshot: current, drafts: drafts, provider: id, selection: drafts.draft("override-selection-\(id)", .object([:]), stamp: current.stamp)) { editor = nil }
             }
         }
         .confirmationDialog("移除连接“\(remove.map { providerName($0, in: snapshot) } ?? "")”？", isPresented: Binding(get: { remove != nil }, set: { if !$0 { remove = nil } })) {
@@ -204,7 +188,7 @@ struct ModelSettingsPage: View {
             }
             Button("取消", role: .cancel) { remove = nil }
         } message: {
-            Text("已有记录保留。仍被 Default 或能力档位引用的连接不能移除，请先更换或清除映射。")
+            Text("已有记录保留。仍被能力档位引用的连接不能移除，请先更换或清除映射。")
         }
     }
 
@@ -218,13 +202,13 @@ struct ModelSettingsPage: View {
                     Text("\(provider["vendor"].text.isEmpty ? "自定义" : provider["vendor"].text) · \(id)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 Spacer(minLength: 0)
-                Button { editor = .provider(id) } label: { Image(systemName: "square.and.pencil") }
+                Button { pushRoute(.provider(id)) } label: { Image(systemName: "square.and.pencil") }
                     .buttonStyle(.plain).accessibilityLabel("编辑连接 \(providerName(id, in: snapshot))")
             }
             Label(providerKeySource(provider), systemImage: "key").font(.caption).foregroundStyle(.secondary)
             ModelCatalogStatus(model: model, snapshot: snapshot, provider: id)
             HStack {
-                Button("模型与信息") { editor = .specifications(id) }
+                Button("模型与信息") { pushRoute(.modelSpecifications(id)) }
                 Spacer()
                 Button("移除", role: .destructive) { remove = id }.disabled(model.settingsBusy)
             }.font(.caption)
@@ -233,13 +217,6 @@ struct ModelSettingsPage: View {
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(MagicStyle.border))
     }
 
-    private func choice(_ name: String) -> SettingsDraft {
-        var value = snapshot.configuration["models"][name].object
-        value["type"] = .string("model.configure")
-        value["choice"] = .string(name)
-        if name == "default" && snapshot.configuration["models"][name] == .null { value["initialize"] = .bool(true) }
-        return drafts.draft("choice-\(name)", .object(value), stamp: snapshot.stamp)
-    }
     private func modelName(_ name: String) -> String {
         let value = snapshot.configuration["models"][name]["model"].text
         return value.isEmpty ? "尚未选择模型" : value
@@ -247,9 +224,6 @@ struct ModelSettingsPage: View {
     private func connectionName(_ name: String) -> String {
         let id = snapshot.configuration["models"][name]["provider"].text
         return id.isEmpty ? "选择服务连接与精确型号" : providerName(id, in: snapshot)
-    }
-    private func providerDraft(_ id: String) -> SettingsDraft {
-        drafts.draft("provider-\(id)", providerFormValue(id: id, snapshot: snapshot), stamp: snapshot.stamp)
     }
 }
 
@@ -409,7 +383,7 @@ struct ModelChoiceEditor: View {
                 draft.stamp = current.stamp
             })
         } else {
-            SettingsSheet(title: choice == "default" ? "选择默认模型" : "选择 \(choice.capitalized) 模型", subtitle: "为这类任务选择连接和型号，其他模型选择保持不变。", icon: "sparkles") {
+            SettingsDetailPage(title: "选择 \(choice.capitalized) 模型", subtitle: "为这类任务选择连接和型号，其他模型选择保持不变。", icon: "sparkles") {
                 VStack(alignment: .leading, spacing: 18) {
                     if snapshot.configuration["providers"].object.isEmpty {
                         Text("尚无服务连接。请取消并在模型页添加连接后再选择型号。").foregroundStyle(.secondary)
@@ -431,7 +405,7 @@ struct ModelChoiceEditor: View {
                         Button("模型信息") { information = true }.disabled(!canSave || model.settingsBusy)
                         ModelCatalogStatus(model: model, snapshot: snapshot, provider: draft.value["provider"].text)
                     }
-                    if choice == "default" && snapshot.configuration["models"]["default"] == .null {
+                    if snapshot.configuration["models"].object.isEmpty {
                         Toggle("同时初始化尚未配置的三个档位", isOn: draft.flag("initialize", default: true))
                             .disabled(model.settingsBusy)
                         Text("只补齐尚未设置的档位；已有选择保留，之后仍可分别调整。")
@@ -446,7 +420,7 @@ struct ModelChoiceEditor: View {
                     DraftFooter(model: model, draft: draft, key: key, boundary: "下次选择模型时生效；已经开始的任务继续使用原模型。", cancel: close, canSave: canSave)
                 }
             }
-            .confirmationDialog("清除 \(choice == "default" ? "Default" : choice.capitalized) 映射？", isPresented: $clear) {
+            .confirmationDialog("清除 \(choice.capitalized) 映射？", isPresented: $clear) {
                 Button("清除映射", role: .destructive) {
                     model.applySettings(.object(["type": .string("model.clear"), "choice": .string(choice)]), stamp: draft.stamp, key: key)
                 }
@@ -473,7 +447,7 @@ struct ProviderEditor: View {
         return draft.value.object["apiKey"] == nil ? "keep" : draft.value["apiKey"].text.isEmpty ? "clear" : "replace"
     }
     var body: some View {
-        SettingsSheet(title: id.isEmpty ? "添加服务连接" : "编辑服务连接", subtitle: "连接保存接入资料，型号由 Default 和能力档位分别选择。", icon: "network") {
+        SettingsDetailPage(title: id.isEmpty ? "添加服务连接" : "编辑服务连接", subtitle: "连接保存接入资料，型号由 Cantrip / Spell / Arcane 档位分别选择。", icon: "network") {
             VStack(alignment: .leading, spacing: 18) {
                 SettingsCard(title: "身份") {
                     SettingText(title: "连接名称", value: draft.field("name"))
@@ -611,7 +585,7 @@ struct ModelOverrideEditor: View {
             let draft = drafts.draft("override-\(provider)-\(inspected)", override == .null ? .object([:]) : override, stamp: snapshot.stamp)
             OverrideForm(model: model, snapshot: snapshot, drafts: drafts, draft: draft, provider: provider, selected: inspected, close: close, reselect: { self.inspected = nil })
         } else {
-            SettingsSheet(title: "型号规格与覆盖", subtitle: providerName(provider, in: snapshot) + " · " + provider, icon: "slider.horizontal.3") {
+            SettingsDetailPage(title: "型号规格与覆盖", subtitle: providerName(provider, in: snapshot) + " · " + provider, icon: "slider.horizontal.3") {
                 VStack(alignment: .leading, spacing: 18) {
                     ModelIdentifierPicker(snapshot: snapshot, provider: provider, selection: selection.field("model")).disabled(model.settingsBusy)
                     ModelCatalogStatus(model: model, snapshot: snapshot, provider: provider)
@@ -672,7 +646,7 @@ struct OverrideForm: View {
     @State private var modelsDevQuery = ""
     private var key: String { "override-\(provider)-\(selected)" }
     var body: some View {
-        SettingsSheet(title: "型号规格与覆盖", subtitle: providerName(provider, in: snapshot) + " · " + provider, icon: "slider.horizontal.3") {
+        SettingsDetailPage(title: "型号规格与覆盖", subtitle: providerName(provider, in: snapshot) + " · " + provider, icon: "slider.horizontal.3") {
             content
         } footer: {
             footer

@@ -1,6 +1,6 @@
 import type { BackgroundCommand, BackgroundTarget, BackgroundView } from '@magic/contracts'
 import { sanitizeForDisplay } from '@magic/contracts'
-import { collaborationRow, workTabs } from './collaboration.ts'
+import { collaborationRow, workTabs } from './work-graph.ts'
 import type { Picker } from '../../view.ts'
 
 export const backgroundKey = (target: BackgroundTarget): string => JSON.stringify([target.execution, target.session, target.id])

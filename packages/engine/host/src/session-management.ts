@@ -1,10 +1,23 @@
-import type { EventDataOf, SessionManagement, SessionManagementResult } from '@magic/contracts'
+import type { EventDataOf, ResumeResolution, SessionManagement, SessionManagementResult } from '@magic/contracts'
 import { summarize } from '@magic/conversation'
 import type { RecordsStore } from '@magic/data'
 import { captureCollaborationNative } from '@magic/host'
 import { canArchiveRun, type RunRecord } from '@magic/host'
 
 export const ARCHIVED_NOTE = '会话已归档，请在会话管理或 /resume 的已归档列表中恢复'
+
+export function resumeLineText(resolution: ResumeResolution): string | undefined {
+  switch (resolution.status) {
+    case 'missing':
+      return `没有这条会话：${resolution.query} —— 已为你开启全新会话（未复用该输入作为会话 ID），可直接开始对话或使用 /resume 选取历史会话。`
+    case 'ambiguous':
+      return `前缀 ${resolution.query} 匹配到多条会话，已回退开启全新会话；请补长前缀或使用 /resume 选取：${resolution.candidates.map((c) => `${c.id.slice(0, 8)}${c.title ? `（${c.title}）` : ''}`).join(' · ')}`
+    case 'archived':
+      return `${ARCHIVED_NOTE}；已为你开启全新会话。`
+    case 'matched':
+      return undefined
+  }
+}
 
 /** 独占输入准入计数；运行事实只读借用原对象，不建立另一份运行状态。
  * 资格判断和持久提交之间不让出事件循环。
@@ -41,6 +54,9 @@ export function createSessionManagement(input: {
       if (group.executions.some(e => e.state !== 'finished')) return false
       if (group.collaboration.state === 'open' || group.collaboration.state === 'closing') {
         if (group.collaboration.state === 'closing') return false
+        const nodes = store.workGraph.listNodes(group.collaboration.collaborationId)
+        if (nodes.length > 0 && store.workGraph.isAuthorized(group.collaboration.collaborationId)
+          && !store.workGraph.allPassed(group.collaboration.collaborationId)) return false
         if (group.delegations.some(d => !['received', 'rejected', 'cancelled'].includes(d.state) || (d.deliveryMessageId !== undefined && d.receivedAt === undefined))) return false
         // 未读信件只挡「还有活委派的成员」（他们可能回来消费）；委派已作废的成员不会再
         // 有读者——停止后死工作的未读信件不挡归档（终局资格由账面待办判，不看读指针）。

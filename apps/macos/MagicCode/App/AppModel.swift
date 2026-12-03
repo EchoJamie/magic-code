@@ -1,10 +1,17 @@
 import AppKit
 import Combine
 import ServiceManagement
+import SwiftUI
+
+enum AppAppearance: String, CaseIterable {
+    case system, light, dark
+}
+
+enum AppLanguage: String, CaseIterable {
+    case system, zhHans = "zh-Hans", en
+}
 
 @MainActor final class AppModel: ObservableObject {
-    enum MainPage: Hashable { case sessions, settings }
-    @Published private(set) var mainPage: MainPage = .sessions
     enum Phase: Equatable {
         case starting, ready, stopping, stopped, unreachable, fault(String)
         var text: String {
@@ -19,7 +26,7 @@ import ServiceManagement
     @Published private(set) var settingsNote: String?
     @Published private(set) var settingsSavedKey: String?
     private var settingsErrorFromWrite = false
-    @Published var settingsCategory = "models"
+    @Published var settingsCategory = "general"
     /// Models.dev 检索（手动对位）：候选、说明、在途——与保存那一路分开（检索不改配置）。
     @Published private(set) var modelsDevMatches: [SettingsValue] = []
     @Published private(set) var modelsDevNote: String?
@@ -32,19 +39,24 @@ import ServiceManagement
     @Published var phase: Phase = .starting
     @Published private(set) var identity: ServiceIdentity?
     @Published private(set) var projection: NativeProjection?
+    @Published private(set) var evidencePaths: [String] = []
+    @Published var appearance: AppAppearance
+    @Published var language: AppLanguage
+    @Published var preferredTerminal: PreferredTerminal
+    @Published var terminalOpenMode: TerminalOpenMode
+    @Published var terminalLaunchNotice: String?
+    @Published var terminalNeedsAutomationPermission = false
     @Published private(set) var list = WorkList()
-    @Published private(set) var selected: String?
     let sessions = SessionBrowserModel()
     @Published var actionMessage: String?
     struct StopTarget { let work: NativeWork; let identity: ServiceIdentity }
     @Published var stopTarget: StopTarget?
+    @Published private(set) var governanceBusy = false
+    private var governanceRequests = Set<String>()
     @Published private(set) var diagnostics = Diagnostics.defaults
     @Published private(set) var logDirectory = ""
     @Published private(set) var logProblem: String?
-    @Published private(set) var debugWindowVisible = false
     var diagnosticsArguments: [String] = []
-    var showDebugWindow: (() -> Void)?
-    var hideDebugWindow: (() -> Void)?
     private let fileLog = DiagnosticFileLog()
     @Published var configPath = ""
     @Published var runtimeBase = ""
@@ -58,12 +70,16 @@ import ServiceManagement
     #endif
     @Published private(set) var selectedBase: URL?
     var effectiveBase: URL { selectedBase ?? userHome }
+    var customMagicHome: URL? {
+        effectiveBase.resolvingSymlinksInPath() == userHome.resolvingSymlinksInPath() ? nil : effectiveBase
+    }
     let appURL: URL
     var engineURL: URL { get throws { try ComponentInstallation.engine(userHome) } }
     var cliURL: URL { get throws { try ComponentInstallation.cli(userHome) } }
     let userHome: URL
     let isValidation: Bool
     var copyText: (String) -> Void = { text in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
+    var terminalLaunchHandler: ((PreferredTerminal, TerminalOpenMode, URL, URL?, URL?, String, @escaping (String) -> Void) async -> TerminalLaunchOutcome)?
     let notifications: NotificationCoordinator
     private let defaults: UserDefaults
     @Published private(set) var engineBusy = false
@@ -86,6 +102,7 @@ import ServiceManagement
     private var cleanExit: (() -> Void)?
     private var removingIntegration = false
     private let expectedVersion: String
+    private let expectedBuild: String
     private let expectedProtocol: Int
     private var tokens: [NSObjectProtocol] = []
 
@@ -93,8 +110,9 @@ import ServiceManagement
          notificationPort: NotificationCoordinator? = nil) {
         self.appURL = appURL
         let bundle = Bundle(url: appURL) ?? Bundle.main
-        expectedVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
-        expectedProtocol = bundle.object(forInfoDictionaryKey: "MagicProtocolVersion") as? Int ?? 1
+        expectedVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
+        expectedBuild = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+        expectedProtocol = bundle.object(forInfoDictionaryKey: "MagicProtocolVersion") as? Int ?? 2
         isValidation = validationRoot != nil
         userHome = validationRoot ?? FileManager.default.homeDirectoryForCurrentUser
         // **验证身份的偏好必须落在它自己的临时根里。** `UserDefaults(suiteName:)` 的名字里带路径时，
@@ -102,8 +120,12 @@ import ServiceManagement
         // `~/Library/Preferences/`；而 cfprefsd 是**异步**刷盘的，测试 teardown 删完它还会再刷回来
         // ——U106 实测：跑一次 `check.sh` 漏 3 条，两侧读数 0 → 3。
         defaults = validationRoot.map { UserDefaults(suiteName: "\($0.path)/MagicCode.Validation")! } ?? .standard
+        appearance = AppAppearance(rawValue: defaults.string(forKey: "appAppearance") ?? "") ?? .system
+        language = AppLanguage(rawValue: defaults.string(forKey: "appLanguage") ?? "") ?? .system
+        preferredTerminal = PreferredTerminal(rawValue: defaults.string(forKey: "preferredTerminal") ?? "") ?? .auto
+        terminalOpenMode = TerminalOpenMode(rawValue: defaults.string(forKey: "terminalOpenMode") ?? "") ?? .newTab
         selectedBase = try? ComponentInstallation.selectedParent(userHome, legacyParent: defaults.string(forKey: "baseDirectory"))
-        settingsCategory = defaults.string(forKey: "settingsCategory") ?? "models"
+        settingsCategory = Self.normalizedSettingsCategory(defaults.string(forKey: "settingsCategory") ?? "general")
         cliDirectory = defaults.string(forKey: "cliDirectory") ?? userHome.appendingPathComponent(".local/bin").path
         // 「提醒我」默认开：没说不要，就是要（关掉它＝让 Magic 闭嘴）。
         notificationsEnabled = defaults.object(forKey: "notificationsEnabled") as? Bool ?? true
@@ -113,11 +135,13 @@ import ServiceManagement
         sessions.send = { [weak self] request in self?.observer?.send(request) }
         sessions.copy = { [weak self] session in
             guard let self else { return }
-            do {
-                self.copyText(TerminalCommand.make(helper: try self.cliURL,
-                    workspace: session.workspace?.first.map { URL(fileURLWithPath: $0) } ?? self.userHome,
-                    base: self.effectiveBase, session: session.id))
-            } catch { self.actionMessage = error.localizedDescription }
+            self.copyText(TerminalCommand.copyCommand(session: session.id))
+            self.actionMessage = "已复制"
+        }
+        sessions.openInTerminal = { [weak self] session in
+            guard let self else { return }
+            let workspace = session.workspace?.first.map { URL(fileURLWithPath: $0) } ?? self.userHome
+            self.openInTerminal(workspace: workspace, session: session.id)
         }
         notifications.userLooking = { [weak self] session, id in self?.sessions.isPresenting(session: session, notice: id) == true }
         notifications.currentWorks = { [weak self] sessions in await self?.currentNoticeWorks(sessions) ?? [] }
@@ -145,11 +169,16 @@ import ServiceManagement
         #endif
     }
     var showMainWindow: (() -> Void)?
+    var showSettingsWindow: (() -> Void)?
     var onUnconfirmedShutdown: (() -> Void)?
     var affected: [NativeWork] { projection?.works.filter(\.affected) ?? [] }
     var works: [NativeWork] { projection?.works ?? [] }
     var isCurrent: Bool { phase == .ready && projection != nil }
     var appVersion: String { expectedVersion }
+    var appBuild: String { expectedBuild }
+    var appVersionDisplay: String { "Magic Code v\(expectedVersion) (Build \(expectedBuild))" }
+    var colorScheme: ColorScheme? { appearance.colorScheme }
+    var effectiveLocale: Locale { language.effectiveLocale }
     var summary: String {
         guard isCurrent else { return phase.text }
         if affected.isEmpty { return "当前没有进行中的工作" }
@@ -233,7 +262,9 @@ import ServiceManagement
     }
     private func disconnectEngine() {
         notifications.disconnect(); notificationGeneration = nil
+        governanceRequests.removeAll(); governanceBusy = false
         let prior = observer; observer = nil; prior?.close()
+        evidencePaths = []
         disconnectSettings(); disconnectInspection()
     }
     func startEngine() { engine("start") }
@@ -306,10 +337,31 @@ import ServiceManagement
             if phase != .accepted { stoppingRequests.removeValue(forKey: request) }
             observer?.send(.refresh)
         case .attached, .engineResult: break
+        case .actionResult(let request, let service, let ok, let note, let error):
+            guard service == identity?.serviceInstance else { return }
+            governanceRequests.remove(request)
+            governanceBusy = !governanceRequests.isEmpty
+            actionMessage = ok ? (note ?? "操作完成") : (error ?? "操作失败")
+            sessions.receive(response)
+            if ok { observer?.send(.refresh) }
         case .error(let reason): disconnectInspection(); phase = .fault(reason)
         }
     }
-    func rememberSettingsCategory(_ category: String) { settingsCategory = category; defaults.set(category, forKey: "settingsCategory") }
+    static func normalizedSettingsCategory(_ raw: String) -> String {
+        switch raw {
+        case "app": return "general"
+        case "roles": return "materials"
+        case "general", "models", "tools", "materials", "terminal", "advanced": return raw
+        default: return "general"
+        }
+    }
+    func rememberSettingsCategory(_ category: String) {
+        let normalized = Self.normalizedSettingsCategory(category)
+        settingsCategory = normalized
+        defaults.set(normalized, forKey: "settingsCategory")
+    }
+    func setAppearance(_ value: AppAppearance) { appearance = value; defaults.set(value.rawValue, forKey: "appAppearance") }
+    func setLanguage(_ value: AppLanguage) { language = value; defaults.set(value.rawValue, forKey: "appLanguage") }
     private func refreshSelection() throws {
         let parent = try ComponentInstallation.selectedParent(userHome, legacyParent: defaults.string(forKey: "baseDirectory"))
         if parent.resolvingSymlinksInPath() != effectiveBase.resolvingSymlinksInPath() { selectedBase = parent; settingsSnapshot = nil }
@@ -414,10 +466,8 @@ import ServiceManagement
     }
     private func applyDiagnostics(_ snapshot: SettingsSnapshot) {
         let value = Diagnostics(debugMode: snapshot.configuration["debugMode"].flag, logLevel: LogLevel(rawValue: snapshot.configuration["logLevel"].text) ?? .info)
-        let changed = diagnostics.debugMode != value.debugMode
         diagnostics = value; logDirectory = URL(fileURLWithPath: snapshot.base).appendingPathComponent("logs").path
         fileLog.configure(dataDir: snapshot.base, level: value.logLevel) { [weak self] problem in self?.logProblem = problem }
-        if changed { if value.debugMode { showDebugWindow?() } else { hideDebugWindow?() } }
     }
     func readRuntimeSettings() {
         guard isCurrent else { runtimeSettingsError = "Magic Engine 未连接，运行状态不可用"; return }
@@ -436,9 +486,9 @@ import ServiceManagement
     private func apply(_ value: NativeProjection) {
         guard value.serviceInstance == identity?.serviceInstance else { return }
         if let old = projection, old.serviceInstance == value.serviceInstance, old.revision >= value.revision { return }
-        if let selected, !value.works.contains(where: { $0.id == selected }) { self.selected = nil }
         let configurationChanged = projection?.configuration != value.configuration
         projection = value
+        evidencePaths = value.evidencePaths ?? []
         if configurationChanged { readSettings() }
         list.update(value.works, interacting: panelVisible)
         sessions.connect(identity: identity, current: value.accepting, works: value.works)
@@ -472,21 +522,9 @@ import ServiceManagement
         let request = UUID().uuidString; stoppingRequests[request] = work.session
         observer?.send(.stop(request: request, serviceInstance: service, session: work.session, gen: gen))
     }
-    enum PanelSurface { case menu, debug }
-    func setDebugWindowVisible(_ visible: Bool) {
-        guard debugWindowVisible != visible else { return }
-        panelVisible = false; leaveDetail()
-        debugWindowVisible = visible
-        fileLog.write(.debug, visible ? "window.debug.opened" : "window.debug.closed")
-    }
-    func panelVisibility(_ visible: Bool, surface: PanelSurface = .menu) {
-        guard surface == (debugWindowVisible ? .debug : .menu) else { return }
+    func panelVisibility(_ visible: Bool) {
         panelVisible = visible; list.update(works, interacting: visible)
-        if !visible { leaveDetail() }
-    }
-    func leaveDetail() {
-        fileLog.write(.debug, "work.detail.closed")
-        selected = nil; actionMessage = nil; stopTarget = nil
+        if !visible { actionMessage = nil; stopTarget = nil }
     }
     private func cancelNoticeInspections() {
         let pending = noticeInspections.values
@@ -516,14 +554,16 @@ import ServiceManagement
         cancelNoticeInspections()
         sessions.disconnect(); stopTarget = nil
     }
-    func inspect(_ work: NativeWork) { selected = work.id; actionMessage = nil }
-    func selectMainPage(_ page: MainPage) {
-        mainPage = page
-        if page == .sessions { sessions.open() } else { sessions.close() }
+    func manageSessions() { sessions.open(); showMainWindow?() }
+    func manageSettings() { showSettingsWindow?() }
+    func openWorkInWorkbench(_ work: NativeWork) {
+        if let notice = work.currentNotice, notice.unread, let identity {
+            openNotification(NoticeRoute(base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice))
+        } else {
+            sessions.open(session: work.session)
+            showMainWindow?()
+        }
     }
-    func openMainWindow(_ page: MainPage) { selectMainPage(page); showMainWindow?() }
-    func manageSessions() { openMainWindow(.sessions) }
-    func manageSettings() { openMainWindow(.settings) }
     func viewReason(_ work: NativeWork) {
         guard let identity, let notice = work.currentNotice else { return }
         openNotification(NoticeRoute(base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice))
@@ -533,16 +573,86 @@ import ServiceManagement
         let request = UUID().uuidString
         sessions.manage([SessionManagement(session: work.session, action: "archive")], request: request)
     }
-    func resumeCommand(_ work: NativeWork) throws -> String {
-        TerminalCommand.make(helper: try cliURL, workspace: work.workspace.first.map { URL(fileURLWithPath: $0) } ?? userHome,
-                             base: effectiveBase, session: work.session)
+    private func sendGovernanceRequest(_ build: (String, String) -> NativeRequest) {
+        guard isCurrent, !governanceBusy, let service = identity?.serviceInstance else { return }
+        let request = UUID().uuidString
+        governanceRequests.insert(request)
+        governanceBusy = true
+        observer?.send(build(request, service))
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard let self else { return }
+            if self.governanceRequests.remove(request) != nil {
+                self.governanceBusy = !self.governanceRequests.isEmpty
+                self.actionMessage = "操作响应超时，请刷新核对当前状态。"
+            }
+        }
+    }
+    func answerQuestion(_ answer: NativeQuestionAnswer) {
+        sendGovernanceRequest { request, service in
+            .answerQuestion(request: request, serviceInstance: service, answer: answer)
+        }
+    }
+    func toggleGoal(session: String, action: String, text: String? = nil) {
+        sendGovernanceRequest { request, service in
+            .toggleGoal(request: request, serviceInstance: service, session: session, action: action, text: text)
+        }
+    }
+    func resolveCollaboration(session: String, delegation: Int, action: String) {
+        sendGovernanceRequest { request, service in
+            .resolveCollaboration(request: request, serviceInstance: service, session: session, delegation: delegation, action: action)
+        }
+    }
+    func resumeCommand(_ work: NativeWork) -> String {
+        TerminalCommand.copyCommand(session: work.session)
     }
     func copyCommand(_ work: NativeWork) {
-        do { copyText(try resumeCommand(work)); actionMessage = "已复制" }
-        catch { actionMessage = error.localizedDescription }
+        copyText(resumeCommand(work))
+        actionMessage = "已复制"
+    }
+    var resolvedPreferredTerminal: PreferredTerminal {
+        TerminalLauncher.resolveTerminal(preferred: preferredTerminal)
+    }
+    func setPreferredTerminal(_ terminal: PreferredTerminal) {
+        preferredTerminal = terminal
+        defaults.set(terminal.rawValue, forKey: "preferredTerminal")
+    }
+    func setTerminalOpenMode(_ mode: TerminalOpenMode) {
+        terminalOpenMode = mode
+        defaults.set(mode.rawValue, forKey: "terminalOpenMode")
+    }
+    func openInTerminal(_ work: NativeWork) {
+        let workspace = work.workspace.first.map { URL(fileURLWithPath: $0) } ?? userHome
+        openInTerminal(workspace: workspace, session: work.session)
+    }
+    func openInTerminal(workspace: URL, session: String) {
+        let preferred = preferredTerminal
+        let openMode = terminalOpenMode
+        let customBase = customMagicHome
+        let executable = try? cliURL
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let outcome: TerminalLaunchOutcome
+            if let handler = self.terminalLaunchHandler {
+                outcome = await handler(preferred, openMode, workspace, customBase, executable, session, self.copyText)
+            } else {
+                outcome = await TerminalLauncher.launch(
+                    preferred: preferred,
+                    openMode: openMode,
+                    workspace: workspace,
+                    customMagicHome: customBase,
+                    executable: executable,
+                    session: session,
+                    copyText: self.copyText
+                )
+            }
+            self.terminalNeedsAutomationPermission = outcome.needsAutomationPermission
+            self.terminalLaunchNotice = outcome.message
+            self.actionMessage = outcome.message
+        }
     }
     func openNotification(_ route: NoticeRoute) {
-        sessions.open(route: route); mainPage = .sessions; showMainWindow?()
+        sessions.open(route: route); showMainWindow?()
     }
     func changeBase(_ base: URL?) { engine("switch", parent: base ?? userHome) }
     /// 「提醒我」这一下：存的**是我们的偏好**（系统拒绝也照存，那是用户的意图本身）。
@@ -659,7 +769,7 @@ extension AppModel {
         let value: [String: Any] = ["bundle": Bundle(url: appURL)?.bundleIdentifier ?? "", "root": root.path,
             "phase": String(describing: phase), "isCurrent": isCurrent,
             "serviceInstance": identity?.serviceInstance ?? "",
-            "revision": projection?.revision ?? -1, "selectedSession": selected ?? "", "selectedNotice": sessions.route?.notice.id ?? "",
+            "revision": projection?.revision ?? -1, "selectedSession": sessions.readingSession ?? "", "selectedNotice": sessions.route?.notice.id ?? "",
             "loginStatus": loginStatus.rawValue, "loginWritesAllowed": canChangeLogin,
             "notificationAuthorization": notifications.authorization, "notificationWritesAllowed": canChangeNotifications,
             "notificationAuthorizationStatus": notifications.authorizationStatus.rawValue,

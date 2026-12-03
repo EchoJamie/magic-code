@@ -55,6 +55,7 @@ export function createModelSettings(ui: {
   readonly picker: Picker | null
   present: (picker: ModelPicker | null) => void
   receipt: (message: string) => void
+  toast?: (message: string, tone?: 'ok' | 'warn' | 'danger' | 'info') => void
   send: (command: Command) => void
   enterLayer: () => void
   popLayer: () => void
@@ -155,7 +156,7 @@ export function createModelSettings(ui: {
           .join(' · ') || '供应商没给'
         }`
     const lines = [
-      `${pick.model}　@ ${entry?.name ?? pick.provider}`,
+      `${pick.model}  @ ${entry?.name ?? pick.provider}`,
       ...(info?.name === undefined ? [] : [`显示名 ${info.name}`]),
       ...(info?.description === undefined ? [] : [info.description]),
       spec,
@@ -568,14 +569,14 @@ export function createModelSettings(ui: {
       && ui.view.configuredModels.spell?.provider === ui.view.configuredModels.cantrip.provider && ui.view.configuredModels.spell?.model === ui.view.configuredModels.cantrip.model
       && ui.view.configuredModels.arcane?.provider === ui.view.configuredModels.cantrip.provider && ui.view.configuredModels.arcane?.model === ui.view.configuredModels.cantrip.model
     return [modelHint(ui.view.models, note || undefined, modelScope),
-    modelScope === 'session' ? `模型选择与思考设置作用于：${modelTarget()}；映射编辑是全局配置` : '',
+    modelScope === 'session' ? `思考设置作用于：${modelTarget()}；切换当前工作用 /model，映射编辑是全局配置` : '',
     same ? '当前三个档位使用同一模型' : '',
     ].filter(Boolean).join('\n')
   }
 
   const openModelPicker = (note: string): void => {
-    // 设置与工作选择共用读数；实际型号只在映射编辑层出现。
-    const rows = modelScope === 'session' ? modelSettingsRows(ui.view.models, ui.view.configuredModels, scopeCurrent(), modelTarget()) : modelRows(ui.view.models, scopeCurrent(), ui.view.configuredModels)
+    // 设置视图只管三档映射与思考；实际型号只在映射编辑层出现，切换当前工作在 /model。
+    const rows = modelScope === 'session' ? modelSettingsRows(ui.view.models, ui.view.configuredModels) : modelRows(ui.view.models, scopeCurrent(), ui.view.configuredModels)
     present({
       source: 'model',
       // 落在**此刻会走的那一条**上（没有去向就从头起——不拿首项冒充当前）
@@ -588,11 +589,15 @@ export function createModelSettings(ui: {
   /** /model 的档位切换器：三档直选，选定即切（记录更新在宿主侧）。 */
   const openSwitcher = (note: string): void => {
     const rows = modelChoiceRows(ui.view.configuredModels, scopeCurrent())
+    // 协作目标（成员 / 派生默认）是「只影响此对象」；当前工作才是「此后新会话也从它开始」。
+    const scope = collaborationModel === null
+      ? '选定即切到该档；此后新会话也从它开始。'
+      : `作用对象：${modelTarget()}；选定只影响此对象，思考等级独立。`
     present({
       source: 'model-choice',
       selected: Math.max(0, rows.findIndex((row) => row.current)),
       rows,
-      hint: ['选定即切到该档；此后新会话也从它开始。', note].filter(Boolean).join('\n'),
+      hint: [scope, note].filter(Boolean).join('\n'),
     })
   }
 
@@ -614,7 +619,7 @@ export function createModelSettings(ui: {
     }
     if (ui.picker.source !== 'model') return
     const held = ui.picker.rows[ui.picker.selected]?.pick
-    const rows = modelScope === 'session' ? modelSettingsRows(ui.view.models, ui.view.configuredModels, scopeCurrent(), modelTarget()) : modelRows(ui.view.models, scopeCurrent(), ui.view.configuredModels)
+    const rows = modelScope === 'session' ? modelSettingsRows(ui.view.models, ui.view.configuredModels) : modelRows(ui.view.models, scopeCurrent(), ui.view.configuredModels)
     const hint = modelPickerHint(note)
     const at =
       held === undefined
@@ -715,7 +720,9 @@ export function createModelSettings(ui: {
     if (ui.picker.source === 'model-choice') {
       const choice = row.value as ModelChoice
       if (ui.view.configuredModels[choice] === undefined) {
-        receipt(`${modelLabel(choice)} 尚未配置；请在 /config · 模型与连接 中设置`)
+        const message = `${modelLabel(choice)} 尚未配置；请在 /config · 模型与连接 中设置`
+        receipt(message)
+        ui.toast?.(message, 'warn')
         return true
       }
       if (collaborationModel !== null) send({ type: 'collaboration.configure', ...collaborationModel, model: { choice } })
@@ -731,16 +738,6 @@ export function createModelSettings(ui: {
         mappingStamp = catalogStamp
         modelScope = row.value.slice(5) as ModelChoice
         openModelPicker('')
-        return true
-      }
-      if (row.value === 'choose') {
-        enterLayer()
-        present({
-          source: 'model-choice',
-          selected: 0,
-          rows: modelChoiceRows(ui.view.configuredModels, scopeCurrent()),
-          hint: `作用对象：${modelTarget()}；选定只影响此对象，思考等级独立。`
-        })
         return true
       }
       if (row.value === 'reasoning') {

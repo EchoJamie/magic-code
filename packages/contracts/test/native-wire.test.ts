@@ -22,3 +22,23 @@ test('旧 dataDir 协议与已撤除的 data.set 动作不再解码', () => {
   expect(decodeHostDiscovery({ ...hello, hostInstance: 'host', serviceInstance: 'service', socket: '/s', app: '/app' })).toBeUndefined()
   expect(decodeNativeMessage({ t: 'native.settings.apply', request: 'r', serviceInstance: 's', base: '/profile/.magic', stamp: null, action: { type: 'data.set', directory: '/other' } })).toBeUndefined()
 })
+
+test('阶段 2 治理请求与工作图派生态非法载荷拒绝解码', () => {
+  expect(decodeNativeMessage({ t: 'native.question.answer', request: 'q1', answer: { kind: 'secret-auth', requestId: 'r1', secret: 'x' } })).toBeUndefined()
+  expect(decodeNativeMessage({ t: 'native.goal.toggle', request: 'g1', serviceInstance: 's', session: 'sess', action: 'set', text: '   ' })).toBeUndefined()
+  expect(decodeNativeMessage({ t: 'native.collaboration.resolve', request: 'c1', serviceInstance: 's', session: 'sess', delegation: 'bad', action: 'receive' })).toBeUndefined()
+  expect(decodeNativeMessage({
+    t: 'native.projection',
+    projection: {
+      serviceInstance: 's', revision: 1, accepting: true,
+      works: [{
+        session: 'sess', title: 't', workspace: [], state: 'idle', since: 1, gen: null,
+        affected: false, archived: false, canArchive: true, terminalOpen: false,
+        workGraph: {
+          collaborationId: 'c1', authorized: true,
+          nodes: [{ nodeId: 'n1', scope: 's', expects: 'e', state: 'working', displayState: 'failed', dependsOn: [], tools: [] }],
+        },
+      }],
+    },
+  })).toBeUndefined()
+})

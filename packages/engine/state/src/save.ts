@@ -319,9 +319,9 @@ export async function setPrefs(input: {
   readonly path: string
   readonly expectedStamp?: string | null
   readonly validate?: (raw: Record<string, unknown>) => void
-  readonly request: PrefsSetRequest
+  readonly request: PrefsSetRequest & { readonly ackTimeoutMs?: number | null }
 }): Promise<SaveOutcome> {
-  const { statusLine, reducedMotion, turnDuration, voice, inputMode } = input.request
+  const { statusLine, reducedMotion, turnDuration, voice, inputMode, ackTimeoutMs } = input.request
 
   return editConfigFile({
     path: input.path,
@@ -363,6 +363,8 @@ export async function setPrefs(input: {
         if (Object.keys(experimental).length === 0) delete next['experimental']
         else next['experimental'] = experimental
       }
+      if (ackTimeoutMs === null) delete next['ackTimeoutMs']
+      else if (ackTimeoutMs !== undefined) next['ackTimeoutMs'] = ackTimeoutMs
 
       return { ok: true, raw: next }
     },

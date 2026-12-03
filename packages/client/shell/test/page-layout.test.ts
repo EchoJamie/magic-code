@@ -40,7 +40,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { bannerOf } from '../src/banner.ts'
+import { MAGIC_WORDMARK } from '../src/theme/tokens.ts'
 import type { ShellView } from '../src/view.ts'
 import { event } from './events.ts'
 import { createStage, show } from './screen.ts'
@@ -76,10 +76,10 @@ function takes(stage: Stage, steps: readonly (() => void)[]): readonly ShellView
 }
 
 /** 整份缓冲里字标画幅首行出现几次——**每多一份 ＝ 终端上多一块字标**。 */
-function bannerCopies(frame: Frame, columns: number): number {
-  const art = (bannerOf(columns)[0]?.text ?? '').replace(/\s+$/u, '')
+function bannerCopies(frame: Frame): number {
+  const art = `  ${MAGIC_WORDMARK[0]}`
 
-  return frame.screen.lines.filter((line) => line.replace(/\s+$/u, '') === art).length
+  return frame.screen.lines.filter((line) => line.startsWith(art)).length
 }
 
 // ══ 之一 · `/clear` 那一页从字标起 ═══════════════════════════════════
@@ -100,10 +100,9 @@ describe('之一 · `/clear`（开一条新的）⇒ 那一页印字标', () => 
     // 视图那一侧：这一页**只有字标那一行**（不是「铺了条回执顶着」）
     expect(stage.shell.getView().settled.map((row) => row.kind)).toEqual(['banner'])
     // 屏那一侧：**两块**（开机那块 ＋ 这一跳种的）——份数钉精确值，多一块少一块都是要看的
-    expect(bannerCopies(frame, WIDE.columns)).toBe(2)
+    expect(bannerCopies(frame)).toBe(2)
     // 而这一页的**顶行就是它**（不是「只剩分隔线贴顶」）
-    const art = (bannerOf(WIDE.columns)[0]?.text ?? '').replace(/\s+$/u, '')
-    expect(frame.screen.lines.find((line) => line.trim() !== '')).toBe(art)
+    expect(frame.screen.lines.find((line) => line.trim() !== '')).toBe(`  ${MAGIC_WORDMARK[0]}`)
   })
 
   test('**不另发文案**：这一页上一条回执都没有（回执就是清屏 ＋ 字标）', async () => {
@@ -119,19 +118,16 @@ describe('之一 · `/clear`（开一条新的）⇒ 那一页印字标', () => 
 
     // 视图那一侧：这一页里**除字标之外一条不剩**（不是「铺了条回执顶着」）
     expect(view.settled.filter((row) => row.kind !== 'banner')).toHaveLength(0)
-    // 屏那一侧：**记录区里除字标（那两块）与空行之外一条内容都没有**
-    // （U43 撤掉 `· 已开一条新会话` 之后 `/clear` 就没再说过话——U45 也没给它补一句）。
-    // ⚠️ **U112 换锚**：原锚量「整份缓冲里有没有以 `· ` 起头的行」——回执的记号退场
-    //    （`·` 只做行内分隔）之后那条**恒真**（量不出东西）。同一条话换成量**记录区的杂行**
-    //    （空白与字标画幅之外的行）：一条回执真铺上来时它一定在这儿现形，比按字形扫更硬。
-    // ⚠️ 这一页字标**两块**（开机那块 ＋ 这一跳种的，见本文件 ①）——故剥字标要按**画幅逐行**认。
-    const art = new Set(bannerOf(WIDE.columns).map((line) => (line.text ?? '').replace(/\s+$/u, '')))
     const strays = frame.record
-      .map((line) => line.text.replace(/\s+$/u, ''))
-      .filter((text) => text.trim() !== '' && !art.has(text))
-    // 队列按序（一期）：提交的那句在**队列条**里（交互区），不在记录区；/clear 的清屏
-    // 只剩它的命令行（那一跳不是交互窗也不是纯展示——执行的事实留一行）。
-    expect(strays).toEqual(['› /clear'])
+      .map((line) => line.text.trim())
+      .filter((text) =>
+        text !== '' &&
+        !text.startsWith(MAGIC_WORDMARK[0]) &&
+        !text.startsWith(MAGIC_WORDMARK[1]) &&
+        !text.startsWith(MAGIC_WORDMARK[2]) &&
+        !text.startsWith('Queue '),
+      )
+    expect(strays).toEqual(['❯ /clear'])
     expect(stage.shell.getView().queued.map(one => one.text)).toEqual(['先交代一句'])
   })
 })
@@ -185,55 +181,41 @@ describe('之二 · 两条分隔线划开哪两块（挪正下沿那条）', () 
     for (const row of rows) {
       // 整宽：一个不少（100 列）
       expect([...(frame.screen.lines[row] as string)].length).toBe(WIDE.columns)
-      // 同色：两行每一格都是 `ghost`（两条线走的是同一处 `separatorOf`）
+      // 同色：两行每一格都是 hairline `#293241`
       const colors = new Set(frame.cellsOf(row).map((cell) => cell.fg))
-      expect(colors).toEqual(new Set(['#49505e']))
+      expect(colors).toEqual(new Set(['#293241']))
     }
   })
 
   test('**输入行夹在当中 · 状态行在下线之下**——三块一眼分得开（的位置）', async () => {
     const frame = await createStage().screen(WIDE)
     const [top, bottom] = rulesOf(frame) as [number, number]
-    const composer = frame.screen.lines.findLastIndex((line) => line.includes('›'))
-    const status = frame.screen.lines.findLastIndex((line) => line.includes('○ ') || line.includes('● '))
+    const composer = frame.screen.lines.findLastIndex((line) => line.includes('❯'))
+    const status = frame.screen.lines.findLastIndex((line) => /^\s*[●◆×!]\s+(Ready|Working|Waiting|Retrying|Error|Offline)\b/u.test(line))
 
     // 上面那条与下面那条之间：**只有输入区**
     expect(composer).toBeGreaterThan(top)
     expect(composer).toBeLessThan(bottom)
-    // 状态行在**下面那条线之下**（U45 那会儿它在两条线之间——那正是本单要挪的）
+    // 状态行在**下面那条线之下**
     expect(status).toBeGreaterThan(bottom)
-    // **下线之下不再有线**（工单边界）：两条线都在状态行之上
+    // **下线之下不再有线**
     expect(rulesOf(frame).every((row) => row < status)).toBe(true)
   })
 
-  /**
-   * **三种形态各看一眼**（工单边界）：选择器 / 裁决卡 / 本地小输入开着时**照旧**——
-   * 它们整块夹在那两条线之间，**只是下界从「状态行之下」变成「状态行之上」**。
-   *
-   * ⚠️ 这一格最要紧（工单原话）：那三种形态**整块**都在线下沿之上；
-   * 量的是「那块东西的最后一行 < 下线 < 状态行」——线一挪错，三条同时红。
-   */
   const 三块分得开 = (frame: Frame, where: string, 形态那一行: string): void => {
     const rows = rulesOf(frame)
-    // 线还是**两条**（三种形态下都不许多出一条）
     expect(rows, `${where}：恰好两条线`).toHaveLength(2)
     const [top, bottom] = rows as [number, number]
-    // ⚠️ **U112 起状态那格分形状**：等你那一态是 `◊`（不再与工作中的 `●` 同一个字）。
-    //    裁决卡那一屏正是 `◊ 等你定夺` ⇒ 找状态行的锚得把它算进来（`○`/`●`/`◊` 三形）。
     const status = frame.screen.lines.findLastIndex(
-      (line) => line.includes('○ ') || line.includes('● ') || line.includes('◊ '),
+      (line) => /^\s*[●◆×!]\s+(Ready|Working|Waiting|Retrying|Error|Offline)\b/u.test(line),
     )
 
-    // 那一块整块夹在两条线**之间**（`Frame.dock` 切的就是这一段——「下界从状态行之下
-    // 变成状态行之上」这句话在屏上就是它）
     expect(top, `${where}：两线之间有东西`).toBeLessThan(bottom)
     expect(
       frame.dock.some((line) => line.text.includes(形态那一行)),
       `${where}：那一块在**两线之间**`,
     ).toBe(true)
-    // 而状态行在**下线之下**
     expect(status, `${where}：状态行在**下线之下**`).toBeGreaterThan(bottom)
-    // **下线之下不再有线**（工单边界）：两条线都在状态行之上
     expect(rows.every((row) => row < status), `${where}：状态行之下不再有线`).toBe(true)
   }
 

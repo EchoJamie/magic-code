@@ -17,7 +17,7 @@ import type {
   UserInput,
 } from '@magic/contracts'
 import type { Compactor } from './compact.ts'
-import type { CollaborationBoundary } from './collaboration.ts'
+import type { CollaborationBoundary } from './work-coordination.ts'
 import type { EntryLog } from './entries.ts'
 import type { RefDelivery } from './refs.ts'
 import type { RulesDelivery } from './rules.ts'
@@ -147,6 +147,8 @@ export type LoopRuntime = {
    * 不给这一位（旧装配、用例）＝这一块压根不接线（行为与加它之前一字不动）。
    */
   readonly background?: (() => readonly import('@magic/contracts').BackgroundRunning[]) | undefined
+  /** 当前工作树实时视图——每请求现取一次，接在动态尾部（见 `./prompt/worktree.ts`）。 */
+  readonly worktree?: (() => import('@magic/contracts').WorktreePromptInfo | undefined) | undefined
 }
 
 /** 一轮的收场。`reason` 进 `turn.end`；`continues` ＝本轮请求了工具且都处置完——**须再开一轮**。 */

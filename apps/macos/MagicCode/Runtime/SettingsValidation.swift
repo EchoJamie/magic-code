@@ -2,7 +2,7 @@ import Foundation
 
 /// 原生编辑的文件契约；未知字段保留，已知字段不以默认值掩盖损坏内容。
 enum SettingsValidation {
-    static let choices = ["default", "cantrip", "spell", "arcane"]
+    static let choices = ["cantrip", "spell", "arcane"]
     static func require(_ valid: Bool, _ field: String) throws {
         if !valid { throw WireError.invalid("\(field) 内容无效，请检查该字段") }
     }
@@ -78,12 +78,14 @@ enum SettingsValidation {
             try object(models, "models")
             for (choice, mapping) in models.object {
                 let field = "models." + choice
-                try require(choices.contains(choice), field); try object(mapping, field)
+                // 兼容旧配置读时迁移：`models.default` 仍允许读入并在 NativeSettings 迁移为缺失档位。
+                try require(choice == "default" || choices.contains(choice), field); try object(mapping, field)
                 try require(mapping.object.keys.allSatisfy { ["provider", "model"].contains($0) }, field)
                 try text(mapping["provider"], field + ".provider"); try text(mapping["model"], field + ".model")
                 try require(raw["providers"].object[mapping["provider"].text] != nil, field + ".provider")
             }
         }
+        if let defaultTier = raw.object["defaultTier"] { try require(choices.contains(defaultTier.text), "defaultTier") }
         if let roles = raw.object["agentRoles"] {
             try object(roles, "agentRoles")
             for (id, role) in roles.object {
@@ -135,13 +137,19 @@ enum SettingsValidation {
         }
         if let status = raw.object["statusLine"] {
             try object(status, "statusLine")
-            try require(status["cells"].isArray && status["cells"].array.allSatisfy { ["session", "model", "reasoning", "context", "workspace"].contains($0.text) }, "statusLine.cells")
+            try require(status["cells"].isArray && status["cells"].array.allSatisfy { ["session", "model", "reasoning", "context", "workspace", "branch"].contains($0.text) }, "statusLine.cells")
             if let color = status.object["color"] { try require(color.isBool, "statusLine.color") }
         }
         if let motion = raw["motion"].object["reduced"] { try require(motion.isBool, "motion.reduced") }
         if let debug = raw.object["debugMode"] { try require(debug.isBool, "debugMode") }
         if let level = raw.object["logLevel"] { try require(["error", "warn", "info", "debug", "trace"].contains(level.text), "logLevel") }
         if let duration = raw.object["turnDuration"] { try require(["elapsed", "active"].contains(duration.text), "turnDuration") }
+        if let inputMode = raw.object["inputMode"] { try require(["queue", "insert"].contains(inputMode.text), "inputMode") }
+        if let experimental = raw.object["experimental"] {
+            try object(experimental, "experimental")
+            if let voice = experimental.object["voice"] { try require(voice.isBool, "experimental.voice") }
+        }
+        if let ackTimeoutMs = raw.object["ackTimeoutMs"] { try positive(ackTimeoutMs, "ackTimeoutMs") }
     }
     /// 保存时的网页引用校验（U94）——与 `@magic/config` 的 `webReferenceProblem` 同一条尺子。
     static func webReference(_ raw: SettingsValue) throws {

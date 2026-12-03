@@ -1,4 +1,5 @@
 import type { EventDataOf, ModelCatalogRow, ModelRef, StatusLineCell, StatusLineConfig } from '@magic/contracts'
+import { THEME_PRESETS, type ThemeMode, type ThemePreset } from '../../theme/tokens.ts'
 import type { PickerRow } from '../../view.ts'
 import type { McpCatalog } from '../capabilities/mcp.ts'
 
@@ -27,7 +28,7 @@ type ConfigItem = {
 
   /** 选定之后进哪一项——落在 `PickerRow.value` 上（与 `modelActionRows` 同一姿势）。 */
   readonly key: 'model'
-  | 'mcp' | 'web' | 'paths' | 'statusLine' | 'motion' | 'turnDuration' | 'voice'
+  | 'mcp' | 'web' | 'paths' | 'statusLine' | 'motion' | 'turnDuration' | 'theme' | 'voice'
   readonly name: string
   /**
    * **归在哪一组**（`PickerRow.group`）——只有**实验性功能**这一组有值：那几项默认关、
@@ -44,12 +45,11 @@ const CONFIG_ITEMS: readonly ConfigItem[] = [
   { key: 'motion', name: '减少动效' },
   { key: 'turnDuration', name: '本轮耗时' },
   { key: 'paths', name: '数据目录与工作区根' },
+  { key: 'theme', name: '主题配色' },
   // —— 实验性功能（D75）：默认关、边界写在 meta 里（`仅 Ghostty`）——
   { key: 'voice', name: '语音输入', group: '实验性功能' },
 ]
 
-/** 名称那一格最宽是几个字——补齐全靠它（见 `paddedLabel`）。 */
-const CONFIG_LABEL_CHARS = Math.max(...CONFIG_ITEMS.map((item) => [...item.name].length))
 
 /**
  * 名称补齐到同宽——**「右列对齐」全在这一手**（设计：「每行**一个可配项 ＋ 它的当前值**
@@ -63,7 +63,7 @@ const CONFIG_LABEL_CHARS = Math.max(...CONFIG_ITEMS.map((item) => [...item.name]
  * 即按**列**补齐（`inkWidth` 那边一列不多、一列不少）。补出来的是行尾空白——看不见。
  */
 function paddedLabel(name: string): string {
-  return name + '　'.repeat(CONFIG_LABEL_CHARS - [...name].length)
+  return name
 }
 
 /**
@@ -139,6 +139,18 @@ function configPathsValue(paths: ConfigPaths): string {
   return parts.join(' · ')
 }
 
+const THEME_MODE_LABELS: Readonly<Record<ThemeMode, string>> = {
+  auto: 'Auto',
+  dark: 'Dark',
+  light: 'Light',
+  ansi: 'ANSI',
+  'no-color': 'No Color',
+}
+
+function configThemeValue(preset: ThemePreset, mode: ThemeMode): string {
+  return `${THEME_PRESETS[preset].label} · ${THEME_MODE_LABELS[mode]}`
+}
+
 export function configRows(input: {
   readonly paths: ConfigPaths
   readonly models: readonly ModelCatalogRow[]
@@ -146,6 +158,8 @@ export function configRows(input: {
   readonly mcp: McpCatalog | null
   readonly web: EventDataOf['web.state'] | null
   readonly statusLine: StatusLineConfig | undefined
+  readonly themePreset?: ThemePreset
+  readonly themeMode?: ThemeMode
   readonly turnDuration?: 'elapsed' | 'active'
   readonly reducedMotion: boolean
   /** 实验性 · 语音输入开着没有（`view.voiceEnabled` · D75）——缺省＝关。 */
@@ -161,6 +175,7 @@ export function configRows(input: {
     paths: configPathsValue(input.paths),
     statusLine: configStatusLineValue(input.statusLine),
     motion: input.reducedMotion ? '已开' : '已关',
+    theme: configThemeValue(input.themePreset ?? 'crisp-obsidian', input.themeMode ?? 'auto'),
     // 实验性那一项：值 ＋ 边界（不写边界，用户会以为哪儿都能用）
     voice: input.voice ? '已开 · 仅 Ghostty' : '已关 · 仅 Ghostty',
     turnDuration: input.turnDuration === 'active' ? '扣除等待用户' : '完整经过时间',
@@ -169,7 +184,7 @@ export function configRows(input: {
   return CONFIG_ITEMS.filter((item) => hits(needle, item.name, values[item.key])).map((item) => ({
     label: paddedLabel(item.name),
     ...(item.group === undefined ? {} : { group: item.group }),
-    meta: `${values[item.key]} · ${(item.key === 'motion' || item.key === 'turnDuration' || item.key === 'voice') ? 'Enter 切换' : item.key === 'paths' ? 'Enter 查看路径' : 'Enter 进入'}`,
+    meta: `${values[item.key]} · ${(item.key === 'motion' || item.key === 'turnDuration' || item.key === 'voice' || item.key === 'theme') ? 'Enter 切换' : item.key === 'paths' ? 'Enter 查看路径' : 'Enter 进入'}`,
     // 这一屏没有「当前那一条」这回事（四行都是入口，不是候选项）
     current: false,
     value: item.key,
@@ -264,11 +279,11 @@ export function statusLineHint(): string {
 
 export function configPathLines(paths: ConfigPaths): readonly string[] {
   const lines: string[] = []
-  if (paths.dataDir !== undefined) lines.push(`  数据目录　${paths.dataDir}`)
+  if (paths.dataDir !== undefined) lines.push(`  数据目录  ${paths.dataDir}`)
   const roots = paths.workspaceRoots ?? []
   roots.forEach((root, index) => {
     const mark = roots.length > 1 && index === 0 ? '（默认根）' : ''
-    lines.push(`  工作区根　${root}${mark}`)
+    lines.push(`  工作区根  ${root}${mark}`)
   })
   return lines
 }
@@ -293,6 +308,7 @@ const STATUS_LINE_CELLS: readonly {
   readonly hint: string
 }[] = [
     { key: 'session', name: '会话名', hint: '总有（还没有会话时写「新会话」）' },
+    { key: 'branch', name: '分支', hint: '工作区不是 Git 仓库且未挂载 worktree 时省掉' },
     { key: 'model', name: '模型', hint: '还没跑过任何一次调用就省掉' },
     { key: 'reasoning', name: '思考档', hint: '那个模型没声明推理能力就省掉' },
     { key: 'context', name: '上下文占用', hint: '还没有用量读数就省掉' },
@@ -302,14 +318,14 @@ const STATUS_LINE_CELLS: readonly {
 /**
  * **没配过时那一条**（设计：「默认给一条（不配也能用）」）。
  *
- * 三格：**会话名 ＋ 模型 ＋ 上下文占用**。
+ * 四格：**会话名 ＋ 分支 ＋ 模型 ＋ 上下文占用**（非 Git 仓且未挂载 worktree 时分支格自动整格省掉）。
  *
  * ⚠️ **模型这一格改过口径**（2026-11-21 用户明示）：原规「默认那条不放配置回显（用哪个
  * 模型），用户自己勾才算他要的」**随之作废**——理由是**新开一条会话时状态行得说清「用谁在
  * 干活」**：那两格（会话名、上下文占用）都是「这一条会话的实况」，只有模型没写时，换会话
  * 与清屏在屏上长得一模一样。用户仍可在 `/config` 里把它挑掉（`cells` 照旧可配）。
  */
-export const STATUS_LINE_DEFAULT: readonly StatusLineCell[] = ['session', 'model', 'context']
+export const STATUS_LINE_DEFAULT: readonly StatusLineCell[] = ['session', 'branch', 'model', 'context']
 
 /** 那一行要摆哪几格——**没配过就是默认那条**（`cells: []` 是合法值，会**原样保留**）。 */
 export function statusLineCellsOf(config: StatusLineConfig | undefined): readonly StatusLineCell[] {

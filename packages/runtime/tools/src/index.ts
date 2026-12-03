@@ -90,6 +90,7 @@ export { defineBackgroundTools } from './background-tools.ts'
 
 export { defineSourceTool } from './memory-tools.ts'
 export { defineKnowledgeTools, KNOWLEDGE_TOOL_NAMES } from './knowledge-tools.ts'
+export { defineWorktreeTools, WORKTREE_TOOL_NAMES, type WorktreeToolHost } from './worktree-tools.ts'
 
 /**
  * **exec-gate**（0.2.0 · 原 `@magic/permission`）——invoke 外层的机械分析与默认放行。

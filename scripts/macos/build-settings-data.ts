@@ -6,7 +6,7 @@ import { statusLinePreview } from '../../packages/client/shell/src/components/st
 import type { StatusLineCell } from '@magic/contracts'
 
 // App 编辑所需的静态资料随同版构建生成；不复制供应商执行适配。
-const cells: StatusLineCell[] = ['session', 'model', 'reasoning', 'context', 'workspace']
+const cells: StatusLineCell[] = ['session', 'branch', 'model', 'reasoning', 'context', 'workspace']
 const vendors = vendorCatalog().map(info => {
   const adapter = vendorOf(info.vendor)!
   return { ...info,

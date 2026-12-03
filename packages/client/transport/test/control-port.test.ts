@@ -102,6 +102,15 @@ export function commandSubjectOf(command: Command): string {
     case 'history.read':
       // 第 19 轮读侧一支——不给孩子条＝读当下这条
       return `读历史：${command.session ?? '（当下这条）'}`
+    case 'goal.set':
+    case 'goal.clear':
+      // 外部观测监工的目标设定（slash 指令）
+      return `goal 目标设定：${command.type}`
+    case 'git.refresh':
+      return '刷新 Git 状态'
+    case 'worktree.list':
+    case 'worktree.leave':
+      return `工作树命令：${command.type}`
     case 'plan.read':
       // 当前计划读侧（2026-11-24）——答复走 `plan.changed`
       return `读计划：${command.session ?? '（当下这条）'}`

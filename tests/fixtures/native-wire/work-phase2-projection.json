@@ -1,0 +1,116 @@
+{
+  "family": "NativeResponse",
+  "valid": true,
+  "message": {
+    "t": "native.projection",
+    "projection": {
+      "serviceInstance": "service-two",
+      "revision": 7,
+      "accepting": true,
+      "works": [
+        {
+          "session": "session-dag",
+          "title": "重构并验证模块",
+          "workspace": ["/tmp/magic-code"],
+          "state": "waiting",
+          "action": "等待确认开工",
+          "since": 1790400000000,
+          "gen": 4,
+          "affected": true,
+          "archived": false,
+          "canArchive": false,
+          "terminalOpen": false,
+          "background": 1,
+          "members": [
+            { "session": "session-dag", "name": "协调者", "state": "idle" },
+            { "session": "session-w1", "name": "Worker-A", "state": "idle", "retired": true }
+          ],
+          "workGraph": {
+            "collaborationId": "collab-1",
+            "authorized": false,
+            "nodes": [
+              {
+                "nodeId": "n1",
+                "scope": "拆分接口与单测",
+                "expects": "新增单测全绿",
+                "state": "pass",
+                "displayState": "passed",
+                "dependsOn": [],
+                "tools": ["read", "edit", "exec"],
+                "readPaths": ["packages/contracts"],
+                "writePaths": ["packages/host"],
+                "verify": ["bun test packages/host"],
+                "assigneeSession": "session-w1",
+                "assigneeName": "Worker-A",
+                "delegationId": 1,
+                "delivery": {
+                  "state": "received",
+                  "conclusion": "已完成接口拆解",
+                  "artifacts": ["packages/host/a.ts"],
+                  "deliveredAt": 1790400010000,
+                  "receivedAt": 1790400020000
+                },
+                "verification": {
+                  "at": 1790400015000,
+                  "satisfied": ["单测通过"],
+                  "missing": [],
+                  "uncertain": [],
+                  "commandChecks": [
+                    { "command": "bun test packages/host", "exitCode": 0, "output": "12 pass" }
+                  ]
+                },
+                "usage": { "calls": 3, "inputTokens": 1200, "outputTokens": 400, "totalTokens": 1600 }
+              },
+              {
+                "nodeId": "n2",
+                "scope": "核验交付与回归",
+                "expects": "全仓 typecheck 通过",
+                "state": "working",
+                "displayState": "ready",
+                "dependsOn": ["n1"],
+                "tools": ["read", "exec"]
+              }
+            ]
+          },
+          "goal": {
+            "text": "完成阶段 2 协议扩展并通过全部测试",
+            "setAt": 1790399900000,
+            "verdicts": [
+              { "at": 1790400030000, "verdict": "continue", "reason": "n2 尚未执行" }
+            ]
+          },
+          "plan": {
+            "goal": "推进 DAG 执行并核验",
+            "steps": [
+              { "text": "完成 n1 接口拆分", "status": "completed" },
+              { "text": "推进 n2 核验", "status": "in_progress" }
+            ],
+            "notes": "保持与契约对齐"
+          },
+          "pendingQuestion": {
+            "kind": "choice-input",
+            "requestId": "q-confirm-1",
+            "session": "session-dag",
+            "title": "开工确认（工作图 · 2 个节点）",
+            "summary": ["n1 · 拆分接口与单测", "n2 · 核验交付与回归"],
+            "approveLabel": "同意并开始执行",
+            "feedbackLabel": "提出调整建议"
+          },
+          "pendingDeliveries": [
+            {
+              "delegationId": 2,
+              "memberName": "Worker-B",
+              "memberSession": "session-w2",
+              "scope": "补充文档核对",
+              "conclusion": "文档一致",
+              "artifacts": ["README.md"],
+              "deliveredAt": 1790400040000,
+              "nodeId": "n2"
+            }
+          ],
+          "queuedInputs": 2
+        }
+      ]
+    }
+  }
+}

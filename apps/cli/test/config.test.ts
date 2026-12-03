@@ -583,8 +583,8 @@ describe('智能体角色配置', () => {
 
 describe('界面配置从文件重开', () => {
   test('保留状态行字段顺序、无色与减少动效；缺省不凭空添加', () => {
-    const loaded = loadFrom(validConfig({ statusLine: { cells: ['workspace', 'session'], color: false }, motion: { reduced: true } }))
-    expect(loaded.config.statusLine).toEqual({ cells: ['workspace', 'session'], color: false })
+    const loaded = loadFrom(validConfig({ statusLine: { cells: ['branch', 'workspace', 'session'], color: false }, motion: { reduced: true } }))
+    expect(loaded.config.statusLine).toEqual({ cells: ['branch', 'workspace', 'session'], color: false })
     expect(loaded.config.motion).toEqual({ reduced: true })
     expect(loadFrom(validConfig({ statusLine: { cells: [] }, motion: {} })).config.statusLine).toEqual({ cells: [] })
     expect(loadFrom(validConfig()).config.statusLine).toBeUndefined()

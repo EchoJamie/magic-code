@@ -451,10 +451,10 @@ describe('⑦ 没开屏的时候，`←` 与 `↑↓` 照旧干它们的老本�
 
 describe('⑧ 提示只在对应交互区出现，字段左右编辑', () => {
   test('纯列表与可编辑筛选分别给可用键', () => {
-    expect(HINT_PICKER).toContain('← / Esc 返回')
-    expect(HINT_PICKER_READ).toContain('← / Esc 返回')
-    expect(HINT_PICKER_SESSION).toContain('Esc 返回')
+    expect(HINT_PICKER).toContain('Esc back')
+    expect(HINT_PICKER_READ).toContain('← / Esc back')
+    expect(HINT_PICKER_SESSION).toContain('Esc back')
     expect(HINT_PICKER_SESSION).not.toContain('←')
-    expect(HINT_PROMPT).toBe('Enter 确定 · ←/→ 编辑 · Esc 取消')
+    expect(HINT_PROMPT).toBe('Enter confirm   Esc cancel')
   })
 })

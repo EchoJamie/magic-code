@@ -27,11 +27,14 @@ import ServiceManagement
     func discard(_ key: String) { values.removeValue(forKey: key); objectWillChange.send() }
 }
 enum MagicStyle {
-    static let accent = adaptive(0x7656E8, 0xB49BFF)
-    static let canvas = adaptive(0xF5F5F9, 0x17171E)
-    static let surface = adaptive(0xFFFFFF, 0x202029)
-    static let subtle = adaptive(0xF0F0F5, 0x292934)
-    static let border = adaptive(0xE4E4EC, 0x353541)
+    static let accent = adaptive(0x2B8A98, 0x56B6C2)
+    static let warning = adaptive(0xD97706, 0xF59E0B)
+    static let danger = adaptive(0xDC2626, 0xEF4444)
+    static let success = adaptive(0x16A34A, 0x4ADE80)
+    static let canvas = adaptive(0xF5F6F8, 0x16181D)
+    static let surface = adaptive(0xFFFFFF, 0x1F2229)
+    static let subtle = adaptive(0xEFF1F5, 0x282C35)
+    static let border = adaptive(0xE2E5EC, 0x343944)
     private static func adaptive(_ light: Int, _ dark: Int) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let value = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
@@ -70,8 +73,39 @@ struct MagicBadge: View {
     var color: Color = MagicStyle.accent
     var body: some View {
         Text(text).font(.system(size: 11, weight: .medium)).foregroundStyle(color)
-            .padding(.horizontal, 8).padding(.vertical, 4)
+            .padding(.horizontal, 8).padding(.vertical, 3)
             .background(color.opacity(0.10), in: Capsule()).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct SettingsDetailPage<Content: View, Footer: View>: View {
+    let title: String, subtitle: String, icon: String
+    @ViewBuilder var content: Content
+    @ViewBuilder var footer: Footer
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    HStack(alignment: .top, spacing: 14) {
+                        MagicIcon(name: icon, size: 40)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                            Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    content
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .defaultScrollAnchor(.top)
+            Divider().overlay(MagicStyle.border)
+            footer.padding(.horizontal, 24).padding(.vertical, 16).background(MagicStyle.surface)
+        }
+        .frame(minHeight: 420)
+        .background(MagicStyle.canvas)
+        .tint(MagicStyle.accent)
+        .navigationTitle(title)
     }
 }
 
@@ -94,7 +128,8 @@ struct SettingsSheet<Content: View, Footer: View>: View {
                 .defaultScrollAnchor(.top)
             footer.padding(.horizontal, 24).padding(.bottom, 20)
         }.frame(width: 580).frame(idealHeight: preferredHeight, maxHeight: 720)
-            .background(MagicStyle.canvas).tint(MagicStyle.accent)
+            .frame(minHeight: 420)
+        .background(MagicStyle.canvas).tint(MagicStyle.accent)
             .background(InitialContentFocus())
             .interactiveDismissDisabled()
     }
@@ -107,9 +142,9 @@ struct SettingsCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title).font(.headline).accessibilityAddTraits(.isHeader)
             content
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
-            .background(MagicStyle.surface, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(MagicStyle.border, lineWidth: 1))
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+            .background(MagicStyle.surface, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(MagicStyle.border, lineWidth: 1))
     }
 }
 struct SettingText: View {
@@ -156,16 +191,16 @@ struct DraftFooter: View {
         VStack(alignment: .leading, spacing: 10) {
             Divider().padding(.vertical, 4)
             if let error = model.settingsError {
-                Label(error, systemImage: "exclamationmark.circle.fill").font(.callout).foregroundStyle(.red)
+                Label(error, systemImage: "exclamationmark.circle.fill").font(.callout).foregroundStyle(MagicStyle.danger)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             Text(boundary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if draft.stamp != model.settingsSnapshot?.stamp {
-                Text("配置已在别处更新。可保留输入并采用当前版本，然后再次保存。").font(.caption).foregroundStyle(.orange)
+                Text("配置已在别处更新。可保留输入并采用当前版本，然后再次保存。").font(.caption).foregroundStyle(MagicStyle.warning)
                 Button("保留输入，使用当前版本") { draft.stamp = model.settingsSnapshot?.stamp; draft.objectWillChange.send() }.disabled(model.settingsBusy)
             }
             HStack {
-                Button("取消", action: cancel).disabled(model.settingsBusy).keyboardShortcut(.cancelAction)
+                Button("返回", action: cancel).disabled(model.settingsBusy).keyboardShortcut(.cancelAction)
                 Spacer()
                 if model.settingsBusy { ProgressView().controlSize(.small); Text("正在保存…").font(.caption).foregroundStyle(.secondary) }
                 Button("保存") {
@@ -192,23 +227,59 @@ struct SettingsPath: View {
     }
 }
 
-struct AppSettingsPage: View {
+typealias AppSettingsPage = GeneralSettingsPage
+
+struct GeneralSettingsPage: View {
     @ObservedObject var model: AppModel
-    @State private var editingCLI = false
     @State private var upgrading = false
     @State private var cliDraft = ""
+    @State private var pathCopied = false
+
+    private var activeCLIDir: String {
+        let trimmed = cliDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? model.cliDirectory : trimmed
+    }
+
     private var cliStatus: String {
-        let path = URL(fileURLWithPath: model.cliDirectory).appendingPathComponent("magic")
+        let path = URL(fileURLWithPath: activeCLIDir).appendingPathComponent("magic")
         if let cli = try? model.cliURL, path.resolvingSymlinksInPath() == cli { return "magic 命令已连接独立 CLI" }
         return FileManager.default.fileExists(atPath: path.path) ? "安装位置已被其他文件占用" : "此目录尚未安装 magic 命令"
     }
+
+    private var installedTerminalsText: String {
+        let list = TerminalLauncher.installedTerminals().map(\.title)
+        return list.isEmpty ? "未检测到外部终端，将仅复制命令" : "已检测：\(list.joined(separator: " / "))"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            SettingsCard(title: "日常使用") {
+        let lang = model.language
+        VStack(alignment: .leading, spacing: 20) {
+            SettingsCard(title: L10n.t("界面与外观", "Language & Appearance", language: lang)) {
+                Picker(L10n.t("界面语言", "Language", language: lang), selection: Binding(
+                    get: { model.language },
+                    set: { model.setLanguage($0) }
+                )) {
+                    ForEach(AppLanguage.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("settings-language-picker")
+
+                Picker(L10n.t("外观模式", "Appearance", language: lang), selection: Binding(
+                    get: { model.appearance },
+                    set: { model.setAppearance($0) }
+                )) {
+                    ForEach(AppAppearance.allCases, id: \.self) { Text($0.title(language: lang)).tag($0) }
+                }
+                .accessibilityIdentifier("settings-appearance-picker")
+            }
+            .id("appearance")
+
+            SettingsCard(title: L10n.t("登录与通知", "Startup & Notifications", language: lang)) {
                 HStack(alignment: .top, spacing: 14) {
                     MagicIcon(name: "power")
                     VStack(alignment: .leading, spacing: 5) {
-                        Toggle("登录时打开 Magic Code", isOn: Binding(get: { model.loginStatus == .enabled }, set: { model.setLogin($0) })).disabled(!model.canChangeLogin)
+                        Toggle(L10n.t("登录时打开 Magic Code", "Open Magic Code at Login", language: lang),
+                               isOn: Binding(get: { model.loginStatus == .enabled }, set: { model.setLogin($0) }))
+                            .disabled(!model.canChangeLogin)
                         Text("登录后保留菜单栏入口，随时查看正在进行的工作。").font(.caption).foregroundStyle(.secondary)
                         if model.loginStatus == .requiresApproval { Button("在系统设置中允许登录启动") { SMAppService.openSystemSettingsLoginItems() } }
                     }
@@ -217,54 +288,115 @@ struct AppSettingsPage: View {
                 HStack(alignment: .top, spacing: 14) {
                     MagicIcon(name: "bell.badge")
                     VStack(alignment: .leading, spacing: 5) {
-                        Toggle("提醒我", isOn: Binding(get: { model.notificationsEnabled }, set: { value in Task { await model.setNotifications(value) } })).disabled(!model.canChangeNotifications)
+                        Toggle(L10n.t("提醒我", "Notifications", language: lang),
+                               isOn: Binding(get: { model.notificationsEnabled }, set: { value in Task { await model.setNotifications(value) } }))
+                            .disabled(!model.canChangeNotifications)
                         Text("需要答复、遇到问题或结果可查看时提醒。会话已在终端打开时不发系统提醒。").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         if model.notificationsEnabled { NotificationAuthorizationRow(notifications: model.notifications, openSettings: model.openNotificationSettings) }
                     }
                 }
-            }.id("notifications")
-            SettingsCard(title: "终端命令") {
+            }
+            .toggleStyle(.switch)
+            .id("notifications")
+
+            SettingsCard(title: L10n.t("终端接回方式", "Terminal Resume", language: lang)) {
+                Picker("首选终端", selection: Binding(
+                    get: { model.preferredTerminal },
+                    set: { model.setPreferredTerminal($0) }
+                )) {
+                    ForEach(PreferredTerminal.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("settings-preferred-terminal")
+
+                Picker("打开方式", selection: Binding(
+                    get: { model.terminalOpenMode },
+                    set: { model.setTerminalOpenMode($0) }
+                )) {
+                    ForEach(TerminalOpenMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("settings-terminal-open-mode")
+
+                Text("\(installedTerminalsText)\(model.preferredTerminal == .auto ? "（当前默认：\(model.resolvedPreferredTerminal.title)）" : "")")
+                    .font(.caption).foregroundStyle(.secondary)
+
+                HStack(spacing: 10) {
+                    Button("检查「自动化」权限") { TerminalLauncher.openAutomationPrivacySettings() }
+                    if model.terminalNeedsAutomationPermission {
+                        MagicBadge(text: "需要「自动化」授权", color: MagicStyle.warning)
+                    }
+                }
+            }
+            .id("terminal-launcher")
+
+            SettingsCard(title: L10n.t("magic 终端命令", "CLI Command", language: lang)) {
                 HStack(alignment: .top, spacing: 14) {
                     MagicIcon(name: "terminal")
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("magic 命令").font(.headline)
-                        Text(cliStatus).font(.callout).foregroundStyle(.secondary)
-                        Text(model.cliDirectory).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    Button("管理命令…") { cliDraft = model.cliDirectory; editingCLI = true }
+                        Text(cliStatus).font(.callout.weight(.medium))
+                        HStack(spacing: 8) {
+                            TextField("安装目录", text: $cliDraft).textFieldStyle(.roundedBorder)
+                                .accessibilityIdentifier("cli-directory")
+                            Button("选择…") { settingsDirectory { cliDraft = $0.path } }
+                        }
+                        Text(URL(fileURLWithPath: activeCLIDir).appendingPathComponent("magic").path)
+                            .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                        HStack(spacing: 8) {
+                            Button("安装或修复命令") { model.installCLI(at: activeCLIDir) }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(model.engineBusy || activeCLIDir.isEmpty)
+                            Button("升级 CLI 与 Engine…") { upgrading = true }
+                                .disabled(model.engineBusy || activeCLIDir.isEmpty)
+                            Button(pathCopied ? "已复制 PATH" : "复制 PATH 配置") {
+                                model.copyText("export PATH=\(TerminalCommand.quote(activeCLIDir)):\"$PATH\"")
+                                pathCopied = true
+                            }
+                        }
+                    }
                 }
-            }.id("cli")
-            if let message = model.actionMessage { Text(message).foregroundStyle(.secondary).textSelection(.enabled) }
-        }.toggleStyle(.switch)
+            }
+            .id("cli")
+
+            if let snapshot = model.settingsSnapshot {
+                let currentMode = snapshot.configuration["inputMode"].text == "insert" ? "insert" : "queue"
+                let voiceEnabled = snapshot.configuration["experimental"]["voice"].flag
+                SettingsCard(title: L10n.t("输入与实验性功能", "Input & Experimental", language: lang)) {
+                    Picker("忙时输入处理（inputMode）", selection: Binding(
+                        get: { currentMode },
+                        set: { value in
+                            model.applySettings(.object(["type": .string("prefs.set"), "inputMode": .string(value)]), stamp: snapshot.stamp, key: "general-input-mode")
+                        }
+                    )) {
+                        Text("队列按序发送（queue）").tag("queue")
+                        Text("打断插入（insert）").tag("insert")
+                    }
+                    .disabled(model.settingsBusy)
+
+                    Divider()
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("右 ⌥ 语音输入（experimental.voice）").font(.callout.weight(.medium))
+                            Text("实验性能力 · 当前仅保证 Ghostty 下右 Option 按键边界行为。").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(voiceEnabled ? "已启用（点击关闭）" : "已关闭（点击启用）") {
+                            model.applySettings(.object(["type": .string("prefs.set"), "voice": .bool(!voiceEnabled)]), stamp: snapshot.stamp, key: "general-voice")
+                        }
+                        .disabled(model.settingsBusy)
+                    }
+                }
+                .id("experimental")
+            }
+
+            if let message = model.actionMessage { Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+        }
+        .onAppear { cliDraft = model.cliDirectory }
+        .onChange(of: model.cliDirectory) { _, newValue in cliDraft = newValue }
         .confirmationDialog("升级 CLI 与 Engine 到 App 所带版本 \(model.appVersion)？", isPresented: $upgrading, titleVisibility: .visible) {
-            Button("停止 Engine 并升级组件") { model.installCLI(at: cliDraft, upgrade: true) }
+            Button("停止 Engine 并升级组件") { model.installCLI(at: activeCLIDir, upgrade: true) }
             Button("取消", role: .cancel) {}
         } message: {
             Text("此次明确替换 CLI 和 Engine。Engine 将先停止并完成工作资源收尾；配置和记录保留，升级后需要明确启动 Engine。")
-        }
-        .sheet(isPresented: $editingCLI) {
-            SettingsSheet(title: "管理终端命令", subtitle: "安装后，在终端输入 magic 即可开始工作。", icon: "terminal") {
-                SettingsCard(title: "安装位置") {
-                    SettingText(title: "目录", value: $cliDraft, multiline: true).accessibilityIdentifier("cli-directory")
-                    Text("补齐独立 CLI 与 Engine，并创建 magic 命令。已有同版组件会复用；移动或删除 App 不影响终端使用。").font(.callout).foregroundStyle(.secondary)
-                    Text(URL(fileURLWithPath: cliDraft).appendingPathComponent("magic").path).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                }
-                SettingsCard(title: "让终端找到命令") {
-                    Text("如果终端提示找不到 magic，将下面一行加入你的 shell 配置。").font(.callout).foregroundStyle(.secondary)
-                    Text("export PATH=\(TerminalCommand.quote(cliDraft)):\"$PATH\"").font(.system(.callout, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    Button("复制 PATH 配置") { model.copyText("export PATH=\(TerminalCommand.quote(cliDraft)):\"$PATH\"") }
-                }
-            } footer: {
-                if let message = model.actionMessage { Label(message, systemImage: "info.circle").font(.callout).textSelection(.enabled) }
-                Divider()
-                HStack {
-                    Button("关闭") { editingCLI = false }.keyboardShortcut(.cancelAction)
-                    Spacer()
-                    Button("升级 CLI 与 Engine…") { upgrading = true }.disabled(model.engineBusy)
-                    Button("安装或修复命令") { model.installCLI(at: cliDraft) }
-                        .buttonStyle(.borderedProminent).disabled(model.engineBusy || cliDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }.controlSize(.large)
-            }
         }
     }
 }

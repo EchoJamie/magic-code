@@ -27,7 +27,7 @@ test('输入动作表：retry/consume 已入契约；continue 保留为旧名', 
 })
 
 test('协作账本写操作：dequeue 已入契约（pending→executing 唯一触发路径，只由执行者请求）', () => {
-  const request: import('../src/conversation/collaboration-control.ts').CollaborationRequest = {
+  const request: import('../src/conversation/work-coordination-control.ts').CollaborationRequest = {
     action: 'dequeue', operationId: 'op-1', refs: ['r-1', 'r-2'], at: 1,
   }
   expect(request.action).toBe('dequeue')

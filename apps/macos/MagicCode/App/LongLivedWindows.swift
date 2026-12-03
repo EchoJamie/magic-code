@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import Combine
 
-/// 「长期窗口」＝主窗口与显式调试窗口。它们**在前台存在**时 App 才是 `.regular`：
+/// 「长期窗口」＝主工作台窗口与独立设置窗口。它们**在前台存在**时 App 才是 `.regular`：
 /// Dock 里有图标、Cmd+Tab 切得到，窗口被别的窗口盖住也找得回来；**全部关掉**就回 `.accessory`（菜单栏形态）。
 /// 菜单栏那块**瞬时面板不登记在这里**——它不是长期窗口，为它切策略会让 Dock 图标每点一次菜单栏就闪一下。
 @MainActor final class LongLivedWindows {
@@ -38,6 +38,7 @@ import Combine
         }
         settle(reason: "register")
     }
+
     /// 结算一次：还有一条「在前台存在」的长期窗口 ⇒ `.regular`，否则 `.accessory`。
     /// 幂等——策略没变就不调 `setActivationPolicy`，也不记一条（面板开合走的正是这条无声路）。
     @discardableResult
@@ -56,38 +57,24 @@ import Combine
 struct MainWindowView: View {
     @ObservedObject var model: AppModel
     var body: some View {
-        MainWindowPages(model: model)
+        SessionWindow(model: model.sessions, appModel: model)
             .frame(minWidth: 460, minHeight: 480)
-            .background(MagicStyle.canvas).tint(MagicStyle.accent)
-            .toolbar {
-                if model.mainPage == .settings {
-                    ToolbarItem(placement: .navigation) {
-                        Button("返回会话", systemImage: "chevron.left") { model.manageSessions() }
-                            .labelStyle(.titleAndIcon).accessibilityIdentifier("main-return-sessions")
-                    }
-                } else {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("应用设置", systemImage: "gearshape") { model.manageSettings() }
-                            .labelStyle(.iconOnly).help("应用设置 · ⌘,").accessibilityIdentifier("main-open-settings")
-                    }
-                }
-            }
+            .background(MagicStyle.canvas)
+            .tint(MagicStyle.accent)
+            .preferredColorScheme(model.colorScheme)
+            .environment(\.locale, model.effectiveLocale)
     }
 }
 
-/// 隐藏原生分页控件，只保留页面实例与可见性管理，让返回时的滚动、搜索和草稿保持原位。
-private struct MainWindowPages: NSViewRepresentable {
+struct SettingsWindowView: View {
     @ObservedObject var model: AppModel
-    func makeNSView(context: Context) -> NSTabView {
-        let pages = NSTabView()
-        pages.tabViewType = .noTabsNoBorder
-        pages.addTabViewItem(NSTabViewItem(viewController: NSHostingController(rootView: SessionWindow(model: model.sessions))))
-        pages.addTabViewItem(NSTabViewItem(viewController: NSHostingController(rootView: SettingsView(model: model))))
-        return pages
-    }
-    func updateNSView(_ pages: NSTabView, context: Context) {
-        let index = model.mainPage == .sessions ? 0 : 1
-        if pages.selectedTabViewItem !== pages.tabViewItem(at: index) { pages.selectTabViewItem(at: index) }
+    var body: some View {
+        SettingsView(model: model)
+            .frame(minWidth: 460, minHeight: 420)
+            .background(MagicStyle.canvas)
+            .tint(MagicStyle.accent)
+            .preferredColorScheme(model.colorScheme)
+            .environment(\.locale, model.effectiveLocale)
     }
 }
 
@@ -98,34 +85,73 @@ private struct MainWindowPages: NSViewRepresentable {
     init(model: AppModel) {
         self.model = model
         super.init()
-        model.$mainPage.sink { [weak self] page in
-            guard let self else { return }
-            self.model.sessions.windowActive(page == .sessions && self.window?.isKeyWindow == true && NSApp.isActive)
-        }.store(in: &observations)
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .merge(with: NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification))
             .sink { [weak self] _ in self?.updateVisibility() }.store(in: &observations)
     }
     func show() {
         if window == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 760), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-            window.title = "Magic Code"; window.isReleasedWhenClosed = false
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1120, height: 740),
+                styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.title = "Magic Code"
+            window.isReleasedWhenClosed = false
             let content = NSHostingController(rootView: MainWindowView(model: model))
             content.sizingOptions = [.minSize]
-            window.contentViewController = content; window.delegate = self
-            window.setContentSize(NSSize(width: 1000, height: 760)); window.center()
+            window.contentViewController = content
+            window.delegate = self
+            window.setContentSize(NSSize(width: 1120, height: 740))
+            window.center()
             self.window = window
             LongLivedWindows.shared.register(window)
         }
         if let window, !window.isVisible { window.makeFirstResponder(window.initialFirstResponder) }
-        window?.deminiaturize(nil); window?.makeKeyAndOrderFront(nil)
+        window?.deminiaturize(nil)
+        window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         updateVisibility()
     }
-    private func updateVisibility() { model.sessions.windowActive(model.mainPage == .sessions && window?.isKeyWindow == true && NSApp.isActive) }
+    private func updateVisibility() {
+        model.sessions.windowActive(window?.isKeyWindow == true && NSApp.isActive)
+    }
     func windowDidBecomeKey(_ notification: Notification) { updateVisibility() }
     func windowDidResignKey(_ notification: Notification) { model.sessions.windowActive(false) }
     func windowWillClose(_ notification: Notification) { model.sessions.close() }
+}
+
+@MainActor final class SettingsWindowController: NSObject, NSWindowDelegate {
+    private let model: AppModel
+    private(set) var window: NSWindow?
+    init(model: AppModel) {
+        self.model = model
+        super.init()
+    }
+    func show() {
+        if window == nil {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 840, height: 580),
+                styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.title = "设置"
+            window.isReleasedWhenClosed = false
+            let content = NSHostingController(rootView: SettingsWindowView(model: model))
+            content.sizingOptions = [.minSize]
+            window.contentViewController = content
+            window.delegate = self
+            window.setContentSize(NSSize(width: 840, height: 580))
+            window.center()
+            self.window = window
+            LongLivedWindows.shared.register(window)
+        }
+        window?.deminiaturize(nil)
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
 }
 
 /// Give a newly attached surface a neutral initial focus; normal Tab navigation remains native.

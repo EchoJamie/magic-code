@@ -1,7 +1,7 @@
 import type { InputPurpose, MagicConfig, StoredInput } from '@magic/contracts'
 import { isTurnTimingEvent, type TurnTimingEvent } from '@magic/contracts'
 import { foldRound, type RoundTiming } from './boards/conversation/round.ts'
-import { messageRows } from './boards/conversation/collaboration.ts'
+import { messageRows } from './boards/conversation/work-graph.ts'
 import type { McpCatalog } from './boards/capabilities/mcp.ts'
 import { modelLabel } from './boards/capabilities/models.ts'
 
@@ -14,6 +14,7 @@ import type {
   CollaborationView,
   Entry,
   EventDataOf,
+  GitStateEventData,
   InputRefEntry,
   KernelEvent,
   ModelCatalogRow,
@@ -42,6 +43,8 @@ import { mcpToolLabel, parseMcpToolName } from '@magic/contracts'
 // 草稿里那几处引用的形态（外壳侧）——纯编辑规则在 `./components/inline.ts`
 import type { DraftRef } from './components/inline.ts'
 import { MARKS } from './boards/conversation/marks.ts'
+import type { WorktreeEntry } from './store/overlaySlice.ts'
+import type { ThemeMode, ThemePreset } from './theme/tokens.ts'
 
 function toolNameOf(name: string): string {
   const external = parseMcpToolName(name)
@@ -151,7 +154,7 @@ export type LogRow =
    */
   | { readonly kind: 'banner'; readonly key: string }
   | { readonly kind: 'output'; readonly key: string; readonly lines: readonly string[] }
-  | { readonly kind: 'receipt'; readonly key: string; readonly text: string; readonly source?: RunNotice['source'] }
+  | { readonly kind: 'receipt'; readonly key: string; readonly text: string; readonly source?: RunNotice['source']; readonly tone?: 'info' | 'warn' }
 
 /**
  * **有没有工具正在跑**（那类行标记是 `⟳`）——两处据它：
@@ -301,8 +304,13 @@ export type Picker = {
     | 'task'
 
     | 'statusline'
+    | 'worktree'
 
   readonly memory?: import('./boards/records/memory-picker.ts').MemoryPage
+  readonly worktree?: {
+    readonly entries: readonly WorktreeEntry[]
+    readonly note?: string | undefined
+  }
   readonly title?: string
   /**
    * **页签**（`Tab` 那两屏：协作 ↔ 后台命令）——`active` 那一段铺**反白块**（底色表「你在哪一页」），
@@ -360,11 +368,14 @@ export type Dock =
 export type CommandSpec = {
   readonly name: string
   readonly summary: string
+  /** 参数行内提示（鱼式 autosuggest 的那截灰字）——可缺。 */
+  readonly argHint?: string
 }
 
 export const COMMANDS: readonly CommandSpec[] = [
   { name: '/connect', summary: '重连当前会话并刷新，保留草稿' },
   { name: '/clear', summary: '新建会话并清屏，保留历史记录' },
+  { name: '/goal', summary: '设定全局目标（外部观测监工；/goal clear 解除）', argHint: '[<condition> | clear]' },
   { name: '/ps', summary: '查看协作成员与后台命令' },
   { name: '/memory', summary: '查看工作笔记与适用知识' },
   { name: '/compact', summary: '压缩当前会话，可附本次重点' },
@@ -373,6 +384,7 @@ export const COMMANDS: readonly CommandSpec[] = [
 
   { name: '/exit', summary: '停止当前工作并退出界面' },
   { name: '/status', summary: '查看会话、工作区、模型组合与用量' },
+  { name: '/wt', summary: '查看当前项目工作区与 worktree 列表', argHint: '[leave]' },
 
   { name: '/config', summary: '调整终端、模型与工具设置' },
   { name: '/model', summary: '切换模型档位（Cantrip / Spell / Arcane）' },
@@ -474,32 +486,32 @@ function hintKeepingDock(from: ShellView, next: string): string {
 export type StatusState = 'background' | 'idle' | 'working' | 'waiting' | 'retrying' | 'error' | 'lost'
 
 /** 空闲态右位提示。 */
-export const HINT_IDLE = '/ 命令 · ctrl+c 退出'
+export const HINT_IDLE = '/ commands   Ctrl+O log   Ctrl+C quit'
 
-export const HINT_LOST = '/connect 重连 · ctrl+r 刷新 · ctrl+c 退出'
+export const HINT_LOST = '/connect reconnect   Ctrl+R refresh   Ctrl+C quit'
 
-export const HINT_WORKING = 'Esc 停止 · ctrl+c 停或离开'
+export const HINT_WORKING = 'Esc stop   Ctrl+C interrupt'
 /** 退避中右位提示（后段动态：`1.6s 后重发 · 不用管`）。 */
-const HINT_RETRYING_TAIL = '后重发 · 不用管'
-export const HINT_BOOTING = '启动中——恢复跑完才受理输入'
+const HINT_RETRYING_TAIL = 'retry pending'
+export const HINT_BOOTING = 'Booting — waiting for session restore'
 /** 临时层提示留在菜单；纯列表支持 ← 返回，字段保留光标编辑。 */
-export const HINT_PICKER = '↑↓ 选择 · Enter 选定 · ← / Esc 返回'
+export const HINT_PICKER = '↑↓ select   Enter confirm   Esc back'
 /**
  * **纯读那一屏**的右位提示（`/mcp`）——没有「选定」这回事，故不报「回车 定」。
  *
  * 由头：键位提示得**对得上键位**。`/mcp` 的抽屉里回车什么都不做（重连是另一条命令，
  * 明写 `/mcp reconnect <名字>`），照抄 `HINT_PICKER` 就是教用户按一个没有用的键。
  */
-export const HINT_PICKER_READ = '↑↓ 选择 · ← / Esc 返回'
+export const HINT_PICKER_READ = '↑↓ select   ← / Esc back'
 
-export const HINT_PICKER_SESSION = '↑↓ 选择 · 打字筛选 · Ctrl+G 操作 · Esc 返回'
+export const HINT_PICKER_SESSION = '↑↓ select   Type filter   Ctrl+G actions   Esc back'
 
 /** 设置筛词原位编辑；Esc 退当前层。 */
-export const HINT_PICKER_CONFIG = '↑↓ 选择 · 输入筛词 · Esc 返回'
+export const HINT_PICKER_CONFIG = '↑↓ select   Type filter   Esc back'
 
-const HINT_PICKER_TASK = '↑↓ 选 · 回车 定 · esc 返回'
+const HINT_PICKER_TASK = '↑↓ select   Enter confirm   Esc back'
 
-export const STOP_KEYS_HINT = 'ctrl+x 停 · ctrl+w 只停这一轮'
+export const STOP_KEYS_HINT = 'Ctrl+X stop   Ctrl+W stop turn'
 
 export function stopReceiptOf(input: {
   readonly title: string
@@ -526,7 +538,7 @@ export function stopReceiptOf(input: {
   }
 }
 /** 自动补全右位提示（原型 · 场景 11）。 */
-export const HINT_COMPLETION = '↑↓ 选 · Tab 补全 · esc 收起'
+export const HINT_COMPLETION = '↑↓ select   Tab complete   Esc close'
 
 /** 通知只关联当前实际内容，不生成完成／审批回执。 */
 export function presentedNoticeOf(view: ShellView): string | undefined {
@@ -571,9 +583,9 @@ export function escapeHintOf(view: Pick<ShellView, 'escapes'>): string | undefin
   return `${latest.session.slice(0, 8)} ${kindCopy}${more} · /resume 查看`
 }
 
-export const HINT_PROMPT = 'Enter 确定 · ←/→ 编辑 · Esc 取消'
+export const HINT_PROMPT = 'Enter confirm   Esc cancel'
 
-export const HINT_EXIT_ARMED = '再按一次 ctrl+c 退出'
+export const HINT_EXIT_ARMED = 'Press Ctrl+C again to exit'
 
 export type ShellStatus = {
   readonly state: StatusState
@@ -622,18 +634,47 @@ export type Stashed = {
 
 /** 一屏的全部状态（记录区 ＋ 左下交互区 ＋ 状态行）。 */
 /**
- * **sudo 密码组件**（U129）——只存展示用的那一格，**不存密码本身**。
- * `masked` 是已输入的位数（屏上按它画点），密码在 shell 的闭包里。
+ * **统一 question 交互组件**（D7 · 并入原 sudoAuth）。
+ * - `secret-auth`：只存已输入位数 `masked`，密钥只在 shell 闭包里；
+ * - `choice-input`：选项卡＋自由输入（无单纯拒绝项）。
  */
-export type SudoPrompt = {
-  readonly requestId: string
+export type QuestionPrompt =
+  | {
+      readonly kind: 'secret-auth'
+      readonly requestId: string
+      readonly command: string
+      readonly masked: number
+      readonly busy?: true
+      readonly error?: string
+    }
+  | {
+      readonly kind: 'choice-input'
+      readonly requestId: string
+      readonly session: SessionId
+      readonly title: string
+      readonly summary: readonly string[]
+      readonly approveLabel: string
+      readonly feedbackLabel: string
+      readonly selected: 0 | 1
+      readonly feedback: string
+      readonly note?: string
+    }
+
+export type ToastState = {
+  readonly message: string
+  readonly tone: 'ok' | 'warn' | 'danger' | 'info'
+}
+
+export type OverlayLoading = {
   readonly command: string
-  readonly masked: number
-  readonly busy?: true
-  readonly error?: string
+  readonly label: string
 }
 
 export type ShellView = {
+  /** Transient bottom toast notification (model switch, copy, validation). */
+  readonly toast?: ToastState | null
+  /** Instant in-place async loading state while awaiting catalog/panel events (I8). */
+  readonly loading?: OverlayLoading | null
   /** Engine 当前提醒的来源；只用于确认对应内容已呈现。 */
   readonly notice?: RunNotice | undefined
   /**
@@ -642,8 +683,8 @@ export type ShellView = {
    * 呈现半边不变。
    */
   readonly escapes?: readonly RunNotice[]
-  /** sudo 密码组件（U129）——开着时占住输入区。 */
-  readonly sudo?: SudoPrompt | null
+  /** 统一 question 交互组件（D7）——开着时占住交互底栏。 */
+  readonly question?: QuestionPrompt | null
   readonly round: RoundTiming | null
   readonly pendingInputs: readonly StoredInput[]
   /**
@@ -653,6 +694,11 @@ export type ShellView = {
    */
   readonly queued: readonly QueuedInputView[]
   readonly inputPurpose: InputPurpose
+  /**
+   * /goal 的目标（外部观测监工；goal.changed 事件供源）——独立顶栏据此显隐。
+   * ⚠️ 与 `plan.goal` 无关（数据与展示双解耦，锚定 v1.6）。
+   */
+  readonly goal?: import('@magic/contracts').GoalObject | null
   readonly collaboration?: CollaborationView
   readonly background?: import('@magic/contracts').BackgroundView
   readonly inputMember?: AgentId
@@ -754,6 +800,8 @@ export type ShellView = {
   readonly taskEntry: RecordId | null
 
   readonly statusLine: StatusLineConfig | undefined
+  readonly themePreset: ThemePreset
+  readonly themeMode: ThemeMode
 
   readonly turnDuration: 'elapsed' | 'active'
   readonly reducedMotion: boolean
@@ -766,16 +814,20 @@ export type ShellView = {
   readonly voiceEnabled: boolean
 
   readonly workspace: string | null
+  readonly gitState: GitStateEventData | null
 }
 
 /** 空视图。 */
 
 export type CreateViewInput = {
   readonly statusLine?: StatusLineConfig | undefined
+  readonly themePreset?: ThemePreset | undefined
+  readonly themeMode?: ThemeMode | undefined
   readonly turnDuration?: 'elapsed' | 'active' | undefined
   readonly reducedMotion?: boolean | undefined
   readonly voiceEnabled?: boolean | undefined
   readonly workspace?: string | null | undefined
+  readonly gitState?: GitStateEventData | null | undefined
 }
 
 export function createView(input: CreateViewInput = {}): ShellView {
@@ -804,7 +856,9 @@ export function createView(input: CreateViewInput = {}): ShellView {
     refs: [],
     stashed: null,
     flash: null,
-    sudo: null,
+    toast: null,
+    loading: null,
+    question: null,
 
     exitArmed: false,
 
@@ -832,11 +886,36 @@ export function createView(input: CreateViewInput = {}): ShellView {
     taskEntry: null,
 
     statusLine: input.statusLine,
+    themePreset: input.themePreset ?? 'crisp-obsidian',
+    themeMode: input.themeMode ?? 'auto',
     turnDuration: input.turnDuration ?? 'elapsed',
     reducedMotion: input.reducedMotion === true,
     voiceEnabled: input.voiceEnabled === true,
     workspace: input.workspace ?? null,
+    gitState: input.gitState ?? null,
   }
+}
+
+export function windowBudgetForModel(
+  entries: readonly ModelCatalogRow[],
+  target: ModelRef | undefined,
+): number | undefined {
+  if (target === undefined) return undefined
+  const entry = entries.find((one) => one.provider === target.provider)
+  if (entry === undefined) return undefined
+  const limits = entry.modelInfo?.[target.model]?.limits
+    ?? entry.modelOverrides?.[target.model]?.limits
+    ?? entry.cache?.snapshot?.models.find((one) => one.id === target.model)?.limits
+  return limits?.maxInputTokens ?? limits?.maxContextTokens
+}
+
+export function branchLabelOf(gitState: GitStateEventData | null): string | null {
+  const git = gitState?.git
+  if (git == null) return null
+  const ref = git.branch ?? (git.shortSha !== undefined ? `@${git.shortSha}` : null)
+  if (ref === null) return null
+  if (!git.isWorktree) return `⎇ ${ref}`
+  return gitState?.primaryIsGit === false ? `⑂ ${git.repoName}:${ref}` : `⑂ ${ref}`
 }
 
 export function workspaceLabelOf(roots: readonly string[] | undefined): string | null {
@@ -929,33 +1008,87 @@ export function reduce(
     case 'paths.catalog':
       return { ...view, paths: event.data }
 
-    case 'model.switched':
-      // 一次性的事**进记录区当回执**（状态行只放「此刻」）；成了顺手更新 ③ **和 ④ 的分母**
-      // （换过去那一刻分母就得跟着走——**切换事件自己带着新预算**；未知＝`null`，
-      // **不沿用换之前那个模型的容量**）。**没换成＝原样不动**（切不动就不动）。
-      return appendReceipt(
-        event.data.ok && event.data.model !== undefined
-          ? patchStatus({ ...view, modelChoice: { ...(event.data.choice === undefined ? {} : { choice: event.data.choice }), ...(event.data.reasoning === undefined ? {} : { reasoning: event.data.reasoning }) }, modelCurrent: event.data.provider === undefined || event.data.choice === undefined || event.data.protocol === undefined || event.data.endpoint === undefined ? view.modelCurrent : { protocol: event.data.protocol, endpoint: event.data.endpoint, choice: event.data.choice, provider: event.data.provider, model: event.data.model, ...(event.data.reasoning === undefined ? {} : { reasoning: event.data.reasoning }) } }, {
-              model: event.data.choice === undefined ? view.status.model : modelLabel(event.data.choice),
-              window: event.data.inputBudget ?? null,
-            })
-          : view,
-        event.data.ok
-          ? `已选择 ${event.data.choice === undefined ? '模型' : modelLabel(event.data.choice)}`
-          : `换模型未成：${event.data.reason ?? '未说缘由'}`,
-      )
+    case 'model.switched': {
+      const updated = event.data.ok && event.data.model !== undefined
+        ? patchStatus({
+            ...view,
+            modelChoice: {
+              ...(event.data.choice === undefined ? {} : { choice: event.data.choice }),
+              ...(event.data.reasoning === undefined ? {} : { reasoning: event.data.reasoning }),
+            },
+            modelCurrent: event.data.provider === undefined || event.data.choice === undefined || event.data.protocol === undefined || event.data.endpoint === undefined
+              ? view.modelCurrent
+              : {
+                  protocol: event.data.protocol,
+                  endpoint: event.data.endpoint,
+                  choice: event.data.choice,
+                  provider: event.data.provider,
+                  model: event.data.model,
+                  ...(event.data.reasoning === undefined ? {} : { reasoning: event.data.reasoning }),
+                },
+          }, {
+            model: event.data.choice === undefined ? view.status.model : modelLabel(event.data.choice),
+            window: event.data.inputBudget ?? null,
+          })
+        : view
 
-    case 'model.catalog':
+      if (event.data.ok) {
+        const label = event.data.choice === undefined ? 'updated' : modelLabel(event.data.choice)
+        return { ...updated, toast: { message: `Switched model tier to ${label}`, tone: 'ok' } }
+      }
+      return { ...updated, toast: { message: event.data.reason ?? 'Model switch failed', tone: 'danger' } }
+    }
+
+    case 'model.catalog': {
+      const configuredModels = event.data.configuredModels ?? {}
+      const pendingChoice = view.sessionId === null ? view.modelChoice?.choice : undefined
+      const pendingReasoning = view.sessionId === null ? view.modelChoice?.reasoning : undefined
+      const pendingConfigured = pendingChoice === undefined ? undefined : configuredModels[pendingChoice]
+
+      let modelCurrent: ModelSelectionRef | null = event.data.current ?? null
+      let nextModelLabel = event.data.current === undefined ? view.status.model : modelLabel(event.data.current.choice)
+      let nextWindow = event.data.currentInputBudget ?? null
+
+      if (pendingChoice !== undefined && pendingConfigured !== undefined) {
+        const sameAsEventCurrent =
+          event.data.current?.provider === pendingConfigured.provider && event.data.current.model === pendingConfigured.model
+        const sameAsViewCurrent =
+          view.modelCurrent?.provider === pendingConfigured.provider && view.modelCurrent.model === pendingConfigured.model
+        const reasoning = pendingReasoning ?? (sameAsEventCurrent ? event.data.current?.reasoning : undefined)
+        modelCurrent = {
+          protocol: sameAsEventCurrent
+            ? event.data.current!.protocol
+            : sameAsViewCurrent
+              ? view.modelCurrent!.protocol
+              : 'chat-completions',
+          endpoint: sameAsEventCurrent
+            ? event.data.current!.endpoint
+            : sameAsViewCurrent
+              ? view.modelCurrent!.endpoint
+              : '',
+          choice: pendingChoice,
+          provider: pendingConfigured.provider,
+          model: pendingConfigured.model,
+          ...(reasoning === undefined ? {} : { reasoning }),
+        }
+        nextModelLabel = modelLabel(pendingChoice)
+        nextWindow = windowBudgetForModel(event.data.entries, pendingConfigured)
+          ?? (sameAsEventCurrent ? (event.data.currentInputBudget ?? null) : view.status.window)
+      } else if (pendingReasoning !== undefined && modelCurrent !== null) {
+        modelCurrent = { ...modelCurrent, reasoning: pendingReasoning }
+      }
+
       return {
         ...view,
         models: event.data.entries,
         // **此刻会走哪一条**——答复说没有（还没选过模型）就落回 `null`：不沿用上一条，
-        // 也不拿列表首项顶上（那不是「此刻在用的」，是个编出来的事实）
-        modelCurrent: event.data.current ?? null,
-
-        configuredModels: event.data.configuredModels ?? {},
-        status: { ...view.status, model: event.data.current === undefined ? view.status.model : modelLabel(event.data.current.choice), window: event.data.currentInputBudget ?? null },
+        // 也不拿列表首项顶上（那不是「此刻在用的」，是个编出来的事实）；空白会话中已暂选的
+        // 窗口档位在 `model.catalog` 重查时予以保留，不被盘上旧默认盖回。
+        modelCurrent,
+        configuredModels,
+        status: { ...view.status, model: nextModelLabel, window: nextWindow },
       }
+    }
 
     case 'provider.catalog':
       return {
@@ -1073,6 +1206,29 @@ export function reduce(
 
     case 'web.state':
       return { ...view, web: event.data }
+    case 'git.state':
+      return { ...view, gitState: event.data }
+    case 'worktree.catalog':
+      return view
+    case 'goal.changed': {
+      // 目标设定／解除（外壳顶栏据此显隐）；end 判决顺带落一行回执（done / needs-you 的可见性）。
+      const goalView = { ...view, goal: event.data.goal }
+      const gv = event.data.lastVerdict
+      if (gv === undefined) return goalView
+      const causeText = gv.cause === 'done' ? '目标达成' : '等待你的输入'
+      return appendReceipt(goalView, `（/goal：${causeText}——${gv.reason}）`)
+    }
+
+    case 'deliver.verified': {
+      // 交付核验轻档（T4）：客观差距清单的一行回执——不翻状态，证据供验收。
+      const v = event.data.verification
+      const parts = [
+        v.satisfied.length > 0 ? `满足 ${v.satisfied.length}` : '',
+        v.missing.length > 0 ? `缺项 ${v.missing.length}` : '',
+        v.uncertain.length > 0 ? `存疑 ${v.uncertain.length}` : '',
+      ].filter(Boolean)
+      return appendReceipt(view, `（交付核验 · ${v.nodeId}：${parts.join(' · ') || '无差异'}）`)
+    }
 
     default:
       return assertNever(event)
@@ -1401,8 +1557,13 @@ const PAGE_NOTE_KEY = 'page:note'
  *
  * 与 `appendReceipt` 只差 key：这样 `pageHeaderOf` 认得出它是页头（见 `PAGE_NOTE_KEY` 的注）。
  */
-export function appendPageNote(view: ShellView, text: string): ShellView {
-  return appendSettled(view, { kind: 'receipt', key: `${PAGE_NOTE_KEY}:${view.settled.length}`, text })
+export function appendPageNote(view: ShellView, text: string, tone?: 'info' | 'warn'): ShellView {
+  return appendSettled(view, {
+    kind: 'receipt',
+    key: `${PAGE_NOTE_KEY}:${view.settled.length}`,
+    text,
+    ...(tone === undefined ? {} : { tone }),
+  })
 }
 
 /** 历史到达前已印出的字标、开屏说明或切页回执，保留原位置与对象。
@@ -2038,7 +2199,7 @@ export function openPicker(view: ShellView, picker: Picker): ShellView {
 
   const supplied=picker.hint??''
   const hint = /↑↓|Enter|Esc|esc|回车/.test(supplied) ? supplied : [supplied,keys].filter(Boolean).join('\n')
-  return patchStatus({ ...view, dock: { kind: 'picker', picker:{...picker,...(hint===''?{}:{hint})} } }, { hint: '' })
+  return patchStatus({ ...view, loading: null, dock: { kind: 'picker', picker:{...picker,...(hint===''?{}:{hint})} } }, { hint: '' })
 }
 
 /** 上下移动选择。 */
@@ -2068,8 +2229,10 @@ export function closePrompt(view: ShellView): ShellView {
 /** 收起选择器——`esc` **不留痕迹**（无回执）。 */
 export function closePicker(view: ShellView): ShellView {
   return view.dock.kind === 'picker'
-    ? patchStatus({ ...view, dock: { kind: 'input' } }, { hint: HINT_IDLE })
-    : view
+    ? patchStatus({ ...view, loading: null, dock: { kind: 'input' } }, { hint: HINT_IDLE })
+    : view.loading != null
+      ? { ...view, loading: null }
+      : view
 }
 
 /** 当前选中项。 */
@@ -2174,4 +2337,16 @@ function tierLabel(tier: ModelErrorTier): string {
 /** 穷尽性检查——新增 kind 时这里编译不过（好过静默漏渲染）。 */
 function assertNever(event: never): ShellView {
   throw new Error(`未处理的事件：${JSON.stringify(event)}`)
+}
+
+/**
+ * **行内参数提示的现算**——草稿首个词命中带 `argHint` 的命令，且参数部分还空着
+ * （恰为命令词或只剩尾随空白）时，返回那截灰字；一旦开始输入参数即隐去。
+ */
+export function argHintOf(draft: string, commands: readonly CommandSpec[] = COMMANDS): string | undefined {
+  const word = draft.split(/\s+/)[0] ?? ''
+  const spec = commands.find(one => one.name === word)
+  if (spec?.argHint === undefined) return undefined
+  const rest = draft.slice(word.length)
+  return /^\s*$/.test(rest) ? spec.argHint : undefined
 }

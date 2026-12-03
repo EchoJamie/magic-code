@@ -187,6 +187,16 @@ export function createControlHub(onError?: (error: unknown) => void): ControlHub
         return target.onProviderSave(command)
       case 'provider.remove':
         return target.onProviderRemove(command.provider)
+      case 'goal.set':
+      case 'goal.clear':
+        // 外部观测监工的目标设定（slash 指令）——原样转手（可选路由：旧装配可不接）
+        return target.onGoal?.(command)
+      case 'git.refresh':
+        return target.onGitRefresh?.()
+      case 'worktree.list':
+        return target.onWorktreeList?.(command.requestId)
+      case 'worktree.leave':
+        return target.onWorktreeLeave?.(command.session)
       default: {
         // **穷尽性**（U41 补）——契约加了命令而这里忘了接，过去是**静默丢弃**：
         // 实测 `model.default.set` 发出去一点回声都没有，用例干等三秒才超时。

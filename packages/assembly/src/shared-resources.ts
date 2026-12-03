@@ -64,6 +64,8 @@ export type SharedResourcesDeps = {
   readonly savedAgent?: { readonly purpose?: 'consultation' } | undefined
   /** 控制广播出错的上抛口——由 index 接线（要引用会话链域的 chain 与 sink）。 */
   readonly onHubError: (error: unknown) => void
+  /** 广播与落库之后的旁路钩子（用于外循环边界按需刷新 git.state 等）。 */
+  readonly onAfterEmit?: ((event: import('@magic/contracts').KernelEvent) => void) | undefined
 }
 
 export type SharedResources = {
@@ -134,9 +136,28 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
   const mcpTools = (): readonly ToolDefinition[] =>
     mcp.connections.flatMap((connection) => [...defineMcpTools(connection)])
 
+  const discoveryRoots = (): readonly string[] => {
+    const active = sandbox.activeRoot?.()
+    const primary = workspace.roots()
+    if (active === undefined || primary.includes(active)) return primary
+    return [active, ...primary]
+  }
+  const discoveryDeclaredRoots = (): readonly string[] => {
+    const active = sandbox.activeRoot?.()
+    const declared = workspace.declaredRoots()
+    if (active === undefined || declared.includes(active)) return declared
+    return [active, ...declared]
+  }
+  const discoveryWorkspace: WorkspaceService = {
+    roots: discoveryRoots,
+    declaredRoots: discoveryDeclaredRoots,
+    defaultRoot: () => sandbox.activeRoot?.() ?? workspace.defaultRoot(),
+    resolve: (path) => sandbox.resolve?.(path) ?? workspace.resolve(path),
+  }
+
   const projectRules = createProjectRules({
     signal,
-    workspace,
+    workspace: discoveryWorkspace,
     sources: loaded.config.rules?.sources ?? [],
     // 两张名册两件事（契约 `RulesConfig`）：`sources` 读进来，`linkSources` 只放行链接
     linkSources: loaded.config.rules?.linkSources ?? [],
@@ -144,13 +165,13 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
 
   const skills = createSkills({
     signal,
-    workspace,
+    workspace: discoveryWorkspace,
     magicBase: magic.base,
     home: magic.home,
     sources: loaded.config.skills?.sources ?? [],
   })
 
-  const materials = createMaterials({ workspace })
+  const materials = createMaterials({ workspace: discoveryWorkspace })
 
   const recordsStore = options.records?.forWorkspace(workspace.roots()) ?? createRecordsStore({
     dataDir: magic.base,
@@ -168,6 +189,7 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
       // 无束信封（session 空——预热执行者的控制回执）**只广播不落库**：落库按信封分束，
       // 空会话会凭空造一条空会话行；这类回执此刻本就没有会话可记。
       if (event.session !== '' && !TRANSIENT.has(event.kind)) recordsStore.appendEvent(event)
+      if (event.kind !== 'git.state') deps.onAfterEmit?.(event)
     },
   }
 

@@ -46,7 +46,7 @@ import { describe, expect, test } from 'bun:test'
 import { chromeHeightOf, dockHeightOf } from '../src/components/app.ts'
 import { placeholderOf } from '../src/components/composer.ts'
 import { EXIT_ARM_MS } from '../src/shell.ts'
-import { HINT_EXIT_ARMED, HINT_IDLE } from '../src/view.ts'
+import { HINT_EXIT_ARMED } from '../src/view.ts'
 import { event } from './events.ts'
 import { createStage } from './screen.ts'
 import type { Frame, ScreenOptions } from './screen.ts'
@@ -54,7 +54,7 @@ import type { Frame, ScreenOptions } from './screen.ts'
 const WIDE: ScreenOptions = { columns: 100, rows: 40 }
 const ARM = { kind: 'ctrl+c' } as const
 /** 输入行那句空闲占位——量「输入行 ↔ 状态行那一对没被打断」用它当锚。 */
-const IDLE_COMPOSER = `› ${placeholderOf('idle')}`
+const IDLE_COMPOSER = `❯ ${placeholderOf('idle')}`
 
 /** 睡过去——「时限」那两条判据真要等钟走完（`EXIT_ARM_MS` 是产品那一侧的数）。 */
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -96,7 +96,7 @@ describe('空闲按一次 Ctrl+C ⇒ 不退出，那一行在**状态行之下**
     // 也没有把输入行或状态行挤出屏幕（工单点名看的那一条）
     expect(after.has(IDLE_COMPOSER)).toBe(true)
     // 状态行照旧（那两句是**常驻**提示，与这一行不冲突——设计明写：不许自己删）
-    expect(after.statusLine).toContain(HINT_IDLE)
+    expect(after.statusLine).toContain('/ cmd')
     // ⚠️ 状态行**自己那一格没被换掉**：取错一格（取成待确认那一行）这条当场红
     expect(after.statusLine).not.toContain(HINT_EXIT_ARMED)
   })
@@ -206,7 +206,7 @@ describe('两次之间**任何别的输入** ⇒ 那一行没了、也不再退�
     const frame = await stage.screen(WIDE)
 
     expect(frame.has(HINT_EXIT_ARMED)).toBe(false) // 那一行没了
-    expect(frame.has(`› 甲`)).toBe(true) // 而草稿正常（这一轮输入不受影响）
+    expect(frame.has(`❯ 甲`)).toBe(true) // 而草稿正常（这一轮输入不受影响）
     expect(stage.shell.getView().exitArmed).toBe(false)
     // **也不接受「再按一次」了**：再按一下只是**重新起算**，不是退出
     expect(stage.press(ARM).exit).toBe(false)

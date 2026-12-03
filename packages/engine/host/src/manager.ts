@@ -13,8 +13,9 @@ import { createClientConnections, type ClientConn } from './connections.ts'
 import { createExecutorControl, sendToExecutor as send, type Executor } from './executor-control.ts'
 import { createSessionManagement } from './session-management.ts'
 import { createCompactController } from './compact.ts'
-import { createManagedCollaboration } from './collaboration.ts'
-import { captureCollaborationNative, mergeCollaborationNative } from './collaboration-native.ts'
+import { createManagedCollaboration } from './work-coordination.ts'
+import { captureCollaborationNative, mergeCollaborationNative } from './work-coordination-native.ts'
+import { enrichNativeWork } from './native-projection.ts'
 import { createNativeServer } from './native-server.ts'
 import { socketHandlers } from './wire.ts'
 import { softwareSource } from './runtime-launch.ts'
@@ -87,9 +88,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   ctx.keepAliveMs = keepAliveMs
 
   const connections = createClientConnections(() => ctx.native.changed(), options.log, (executor) => {
-    for (const [requestId, request] of ctx.sudoRequests) {
-      if (request.executor !== executor) continue
-      for (const conn of ctx.connections.watching(executor)) conn.link.send({ t: 'sudo.request', requestId, command: request.command })
+    for (const conn of ctx.connections.watching(executor)) {
+      ctx.replayQuestions(conn, executor.run.session, executor)
     }
   })
   ctx.connections = connections
@@ -190,13 +190,13 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   const collaborationInputs = new Map<string, { conn: ClientConn; session: string; target: string; ref?: string }>()
   /**
-   * 在途 sudo 认证（U129）——`requestId → 发起它的执行者`。
-   *
-   * 密码不在这里留：`sudo.answer` 一进来就原样转给执行者，表里删掉这一条。
+   * 统一在途 question 请求（D7）：
+   * - `secret-auth`（原 sudo 认证）：`requestId → 发起它的执行者`，密码不在这里留痕；
+   * - `choice-input`（如开工确认）：`requestId → 关联协作与会话`，切换会话/重连可重放恢复。
    */
-  const sudoRequests = new Map<string, { readonly executor: Executor; readonly command: string }>()
+  const questionRequests: ManagerContext['questionRequests'] = new Map()
   ctx.collaborationInputs = collaborationInputs
-  ctx.sudoRequests = sudoRequests
+  ctx.questionRequests = questionRequests
 
   const sessions = createSessionManagement({
     store, now, liveOf: session => ctx.liveOf(session), lastRuns, accepting: () => !ctx.stopped,
@@ -349,14 +349,95 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       if (summary === undefined) return undefined
       const notice = ctx.reconcileNotice(root)
       const run = ctx.liveOf(root)?.run ?? lastRuns.get(root)
-      return {
+      const pendingQ = [...questionRequests.values()].find(q => {
+        const s = q.kind === 'secret-auth' ? q.executor.run.session : q.session
+        return s != null && sessions.workRoot(s) === root
+      })
+      const action = pendingQ === undefined ? undefined : pendingQ.kind === 'secret-auth' ? '等待 sudo 认证' : '等待确认开工'
+      const baseWork = {
         session: root, title: summary.title ?? '未命名工作', workspace: summary.workspace ?? [],
-        archived: summary.archived, canArchive: summary.canArchive, terminalOpen: summary.terminalOpen,
-        state: summary.state, since: run?.since ?? summary.at, gen: ctx.workStopGeneration(root),
-        affected: !summary.archived && !summary.canArchive,
+        archived: summary.archived, canArchive: pendingQ === undefined ? summary.canArchive : false,
+        terminalOpen: summary.terminalOpen,
+        state: pendingQ === undefined ? summary.state : 'waiting' as const,
+        since: run?.since ?? summary.at, gen: ctx.workStopGeneration(root),
+        affected: pendingQ !== undefined || (!summary.archived && !summary.canArchive),
+        ...(action === undefined ? {} : { action }),
         ...(summary.reason === undefined ? {} : { reason: summary.reason }),
         ...(notice === undefined ? {} : { currentNotice: notice }),
       }
+      return enrichNativeWork(store, baseWork, {
+        ...(pendingQ === undefined ? {} : { pendingQuestion: pendingQ.question }),
+      })
+    },
+    async answerQuestion(answer) {
+      const pending = questionRequests.get(answer.requestId)
+      if (pending === undefined) return { ok: false, error: '该请求已结束或不存在' }
+      if (pending.kind === 'secret-auth') {
+        if (answer.kind !== 'secret-auth') return { ok: false, error: '请求与回答类型不匹配' }
+        questionRequests.delete(answer.requestId)
+        const root = sessions.workRoot(pending.executor.run.session ?? '')
+        if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
+          store.attention.clear(root)
+        }
+        send(pending.executor, { t: 'question.answer', answer })
+        for (const watcher of connections.watching(pending.executor)) {
+          watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
+        }
+        ctx.native.changed()
+        ctx.pushRuns(true)
+        return { ok: true, note: answer.cancelled ? '已取消认证' : '已提交认证' }
+      }
+      if (answer.kind !== 'choice-input') return { ok: false, error: '请求与回答类型不匹配' }
+      if (answer.action === 'feedback' && answer.text.trim() === '') {
+        return { ok: false, error: '请填写调整建议内容' }
+      }
+      questionRequests.delete(answer.requestId)
+      const root = sessions.workRoot(pending.session)
+      if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
+        store.attention.clear(root)
+      }
+      for (const watcher of connections.clients.values()) {
+        if (watcher.selectedSession === pending.session) watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
+      }
+      if (answer.action === 'approve') {
+        collaboration.authorizeGraph(pending.collaborationId)
+      } else {
+        await collaboration.command(pending.session, { type: 'collaboration.input', input: { text: answer.text.trim() } })
+      }
+      ctx.native.changed()
+      ctx.pushRuns(true)
+      return { ok: true, note: answer.action === 'approve' ? '已确认开工' : '已提交调整建议' }
+    },
+    async toggleGoal({ session, action, text }) {
+      if (!store.hasSession(session)) return { ok: false, error: '会话不存在' }
+      const root = sessions.workRoot(session)
+      if (sessions.isArchived(root)) return { ok: false, error: '会话已归档，请先恢复' }
+      if (action === 'clear') {
+        store.goal.clearGoal(root)
+      } else {
+        const trimmed = (text ?? '').trim()
+        if (trimmed === '') return { ok: false, error: '目标内容不能为空' }
+        store.goal.setGoal(root, { text: trimmed, setAt: now() })
+      }
+      const goal = store.goal.getGoal(root)
+      for (const conn of connections.clients.values()) {
+        if (!conn.link.closed && conn.selectedSession === root) {
+          conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: root, kind: 'goal.changed', data: { goal } } })
+        }
+      }
+      ctx.native.changed()
+      return { ok: true, note: action === 'clear' ? '已解除 /goal' : '已设定 /goal' }
+    },
+    async resolveCollaboration({ session, delegation, action }) {
+      const root = sessions.workRoot(session)
+      await collaboration.command(root, {
+        type: action === 'receive' ? 'collaboration.receive' : 'collaboration.abandon',
+        requestId: crypto.randomUUID(),
+        delegation,
+      })
+      ctx.native.changed()
+      ctx.pushRuns(true)
+      return { ok: true, note: action === 'receive' ? '已认收交付' : '已放弃认收' }
     },
     stop(session, gen, report) {
       if (ctx.workStopGeneration(session) !== gen) {

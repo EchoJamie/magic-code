@@ -6,7 +6,7 @@ import { runTui } from '@magic/shell'
 import { loadConfig } from '@magic/state'
 import { connectManager } from '@magic/host'
 import { terminalOptions } from '../../src/run/terminal.ts'
-import { collaborationRuntime, latch, requestText } from '../../test/run-collaboration-fixture.ts'
+import { collaborationRuntime, latch, requestText } from '../../test/run-work-coordination-fixture.ts'
 import { createUiSession } from '../../test/ui/index.ts'
 
 if (process.argv.includes('--terminal')) {

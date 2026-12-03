@@ -80,7 +80,7 @@ test('当前来源替换不累积历史，实际呈现才已读且失败停点�
     expect((await window.screen()).lines.join('\n')).not.toContain('本轮已完成')
     await window.capture({ label: '新结果实际呈现后已读，旧来源不再累积' })
     save('current-result-presented')
-    await window.wait({ text: '○ 空闲' })
+    await window.wait({ text: '● Ready' })
     await window.send('第五条：展示失败')
     await window.key('enter')
     await window.wait({ text: '模型错误' })
