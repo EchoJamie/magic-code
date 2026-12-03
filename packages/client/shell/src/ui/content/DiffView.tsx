@@ -11,6 +11,11 @@ export type DiffViewProps = {
   readonly maxLines?: number | undefined
   readonly indent?: number | undefined
   readonly showSummary?: boolean | undefined
+  /**
+   * 可用总宽（**含自己的 `indent`**）——给了它，增删行的底色就**铺到行末**；不给维持
+   * 旧行为（Box 收缩到内容宽，短行的红绿底停在文本末端，右侧露终端底色）。
+   */
+  readonly columns?: number | undefined
 }
 
 /**
@@ -25,6 +30,7 @@ export function DiffView({
   maxLines = 16,
   indent = 2,
   showSummary = false,
+  columns,
 }: DiffViewProps) {
   const theme = useTheme()
 
@@ -58,7 +64,12 @@ export function DiffView({
         </Box>
       ) : null}
       {visibleLines.map((line, index) => (
-        <DiffRowView key={index} line={line} lineNoWidth={lineNoWidth} />
+        <DiffRowView
+          key={index}
+          line={line}
+          lineNoWidth={lineNoWidth}
+          rowWidth={columns === undefined ? undefined : Math.max(8, columns - indent)}
+        />
       ))}
       {hiddenCount > 0 ? (
         <Text color={theme.text.muted}>{`… +${hiddenCount} lines (Ctrl+O to expand)`}</Text>
@@ -67,7 +78,15 @@ export function DiffView({
   )
 }
 
-function DiffRowView({ line, lineNoWidth }: { readonly line: DiffLine; readonly lineNoWidth: number }) {
+function DiffRowView({
+  line,
+  lineNoWidth,
+  rowWidth,
+}: {
+  readonly line: DiffLine
+  readonly lineNoWidth: number
+  readonly rowWidth: number | undefined
+}) {
   const theme = useTheme()
 
   if (line.kind === 'hunk') {
@@ -102,7 +121,8 @@ function DiffRowView({ line, lineNoWidth }: { readonly line: DiffLine; readonly 
   const textColor = line.kind === 'context' ? theme.text.muted : theme.text.primary
 
   return (
-    <Box flexDirection="row" backgroundColor={rowBg}>
+    // `width` 一给，Ink 的背景 fill 就铺满整行（含行尾空白）——红绿底不再止步于文本末端。
+    <Box flexDirection="row" backgroundColor={rowBg} width={rowWidth} flexShrink={0}>
       {lineNoWidth > 0 ? (
         <Text color={theme.text.subtle} backgroundColor={rowBg}>{`${numText} `}</Text>
       ) : null}
