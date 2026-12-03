@@ -64,7 +64,9 @@ export function ComposerArea({
       <ContextStrip view={view} columns={safeWidth} />
       <ActivityBar view={view} columns={safeWidth} now={now} />
 
-      <Divider width={safeWidth} />
+      {/* 两道边用 `border.edge`——比 hairline 亮一档的边界线（线是「面」的替代：与记录区
+          的分界靠这两条线本身；hairline 被 markdown 引用/思考块标记共用，不跟着提亮）。 */}
+      <Divider width={safeWidth} color={theme.border.edge} />
 
       <Box flexDirection="column" width={safeWidth}>
         {dockOverride !== null ? dockOverride : null}
@@ -89,7 +91,7 @@ export function ComposerArea({
         ) : null}
       </Box>
 
-      <Divider width={safeWidth} />
+      <Divider width={safeWidth} color={theme.border.edge} />
 
       {showCompletion || isPathPicker ? (
         <CompletionMenu

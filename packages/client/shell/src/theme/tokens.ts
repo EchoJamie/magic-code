@@ -45,6 +45,10 @@ export type ThemeTokens = {
   }
   readonly border: {
     readonly hairline: string | undefined
+    /** 比 hairline 亮一档的**边界线**——专给 composer 的两道边（线是「面」的替代：铺底被 Ink 的
+        fill 证伪后，靠线本身与记录区分界）。hairline 还被 markdown 引用/思考块标记共用，
+        那些要退后，不能跟着提亮。 */
+    readonly edge: string | undefined
   }
 }
 
@@ -92,6 +96,7 @@ export const THEME_PRESETS: Readonly<Record<ThemePreset, ThemePresetDefinition>>
       },
       border: {
         hairline: '#293241',
+        edge: '#7d92b8',
       },
     },
     light: {
@@ -125,6 +130,7 @@ export const THEME_PRESETS: Readonly<Record<ThemePreset, ThemePresetDefinition>>
       },
       border: {
         hairline: '#E2E8F0',
+        edge: '#8496ae',
       },
     },
   },
@@ -162,6 +168,7 @@ export const THEME_PRESETS: Readonly<Record<ThemePreset, ThemePresetDefinition>>
       },
       border: {
         hairline: '#302D29',
+        edge: '#94856d',
       },
     },
     light: {
@@ -195,6 +202,7 @@ export const THEME_PRESETS: Readonly<Record<ThemePreset, ThemePresetDefinition>>
       },
       border: {
         hairline: '#E7E2D8',
+        edge: '#94866f',
       },
     },
   },
@@ -232,6 +240,7 @@ export const THEME_PRESETS: Readonly<Record<ThemePreset, ThemePresetDefinition>>
       },
       border: {
         hairline: '#262E3B',
+        edge: '#778cb5',
       },
     },
     light: {
@@ -265,6 +274,7 @@ export const THEME_PRESETS: Readonly<Record<ThemePreset, ThemePresetDefinition>>
       },
       border: {
         hairline: '#CBD5E1',
+        edge: '#748ea9',
       },
     },
   },
@@ -301,6 +311,7 @@ const ANSI_VARIANT: PresetVariant = {
   },
   border: {
     hairline: 'gray',
+    edge: 'gray',
   },
 }
 
@@ -335,6 +346,7 @@ const NO_COLOR_VARIANT: PresetVariant = {
   },
   border: {
     hairline: undefined,
+    edge: undefined,
   },
 }
 
