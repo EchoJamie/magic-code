@@ -66,7 +66,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
       <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={columns}>
         <Spinner
           active
-          reducedMotion={view.reducedMotion}
+          style={view.spinnerStyle}
           label={voice.state === 'recording' ? 'Recording voice…' : 'Transcribing…'}
           now={now}
         />
@@ -79,7 +79,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
       <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={columns}>
         <Spinner
           active
-          reducedMotion={view.reducedMotion}
+          style={view.spinnerStyle}
           label="Compacting conversation…"
           now={now}
         />
@@ -94,7 +94,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
       <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={columns}>
         <Spinner
           active
-          reducedMotion={view.reducedMotion}
+          style={view.spinnerStyle}
           color={theme.semantic.warn}
           label={label}
           now={now}
@@ -126,7 +126,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
       <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={columns}>
         <Spinner
           active
-          reducedMotion={view.reducedMotion}
+          style={view.spinnerStyle}
           startedAt={startedAt}
           label="Stopping…"
           now={now}
@@ -148,7 +148,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
     <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={columns}>
       <Spinner
         active
-        reducedMotion={view.reducedMotion}
+        style={view.spinnerStyle}
         startedAt={startedAt}
         label={label}
         now={now}

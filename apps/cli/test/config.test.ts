@@ -582,17 +582,17 @@ describe('智能体角色配置', () => {
 
 
 describe('界面配置从文件重开', () => {
-  test('保留状态行字段顺序、无色与减少动效；缺省不凭空添加', () => {
-    const loaded = loadFrom(validConfig({ statusLine: { cells: ['branch', 'workspace', 'session'], color: false }, motion: { reduced: true } }))
+  test('保留状态行字段顺序、无色与动效风格；缺省不凭空添加', () => {
+    const loaded = loadFrom(validConfig({ statusLine: { cells: ['branch', 'workspace', 'session'], color: false }, motion: { style: 'dots' } }))
     expect(loaded.config.statusLine).toEqual({ cells: ['branch', 'workspace', 'session'], color: false })
-    expect(loaded.config.motion).toEqual({ reduced: true })
+    expect(loaded.config.motion).toEqual({ style: 'dots' })
     expect(loadFrom(validConfig({ statusLine: { cells: [] }, motion: {} })).config.statusLine).toEqual({ cells: [] })
     expect(loadFrom(validConfig()).config.statusLine).toBeUndefined()
     expect(loadFrom(validConfig()).config.motion).toBeUndefined()
   })
 
   test('配置坏值点名字段，不默默降级为开启动效', () => {
-    expect(() => loadFrom(validConfig({ motion: { reduced: 'false' } }))).toThrow('motion.reduced')
+    expect(() => loadFrom(validConfig({ motion: { style: 'bogus' } }))).toThrow('motion.style')
     expect(() => loadFrom(validConfig({ statusLine: { cells: ['bad'] } }))).toThrow('statusLine.cells')
     expect(() => loadFrom(validConfig({ statusLine: { cells: [], color: 'false' } }))).toThrow('statusLine.color')
   })

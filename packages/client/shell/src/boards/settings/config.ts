@@ -1,4 +1,4 @@
-import type { EventDataOf, ModelCatalogRow, ModelRef, StatusLineCell, StatusLineConfig } from '@magic/contracts'
+import type { EventDataOf, ModelCatalogRow, ModelRef, SpinnerStyle, StatusLineCell, StatusLineConfig } from '@magic/contracts'
 import { THEME_PRESETS, type ThemeMode, type ThemePreset } from '../../theme/tokens.ts'
 import type { PickerRow } from '../../view.ts'
 import type { McpCatalog } from '../capabilities/mcp.ts'
@@ -28,7 +28,7 @@ type ConfigItem = {
 
   /** 选定之后进哪一项——落在 `PickerRow.value` 上（与 `modelActionRows` 同一姿势）。 */
   readonly key: 'model'
-  | 'mcp' | 'web' | 'paths' | 'statusLine' | 'motion' | 'turnDuration' | 'theme' | 'voice'
+  | 'mcp' | 'web' | 'paths' | 'statusLine' | 'motion' | 'turnDuration' | 'theme' | 'mode' | 'voice'
   readonly name: string
   /**
    * **归在哪一组**（`PickerRow.group`）——只有**实验性功能**这一组有值：那几项默认关、
@@ -42,10 +42,12 @@ const CONFIG_ITEMS: readonly ConfigItem[] = [
   { key: 'mcp', name: '外部工具' },
   { key: 'web', name: '网页查询与搜索' },
   { key: 'statusLine', name: '状态行' },
-  { key: 'motion', name: '减少动效' },
+  { key: 'motion', name: '动效图标' },
   { key: 'turnDuration', name: '本轮耗时' },
   { key: 'paths', name: '数据目录与工作区根' },
-  { key: 'theme', name: '主题配色' },
+  // 主题与明暗**拆成两行**（2026-12-04 裁：六档循环太反人类）——各三档，回车切
+  { key: 'theme', name: '主题' },
+  { key: 'mode', name: '明暗' },
   // —— 实验性功能（D75）：默认关、边界写在 meta 里（`仅 Ghostty`）——
   { key: 'voice', name: '语音输入', group: '实验性功能' },
 ]
@@ -147,8 +149,12 @@ const THEME_MODE_LABELS: Readonly<Record<ThemeMode, string>> = {
   'no-color': 'No Color',
 }
 
-function configThemeValue(preset: ThemePreset, mode: ThemeMode): string {
-  return `${THEME_PRESETS[preset].label} · ${THEME_MODE_LABELS[mode]}`
+/** 可配的明暗只有三档（`ansi`/`no-color` 是解析降级档，不进配置面）。 */
+const SPINNER_STYLE_LABELS: Readonly<Record<SpinnerStyle, string>> = {
+  starburst: '星芒',
+  dots: '点阵',
+  breathe: '呼吸',
+  off: '无动效',
 }
 
 export function configRows(input: {
@@ -160,8 +166,8 @@ export function configRows(input: {
   readonly statusLine: StatusLineConfig | undefined
   readonly themePreset?: ThemePreset
   readonly themeMode?: ThemeMode
+  readonly spinnerStyle: SpinnerStyle
   readonly turnDuration?: 'elapsed' | 'active'
-  readonly reducedMotion: boolean
   /** 实验性 · 语音输入开着没有（`view.voiceEnabled` · D75）——缺省＝关。 */
   readonly voice?: boolean
 
@@ -174,8 +180,9 @@ export function configRows(input: {
     web: configWebValue(input.web),
     paths: configPathsValue(input.paths),
     statusLine: configStatusLineValue(input.statusLine),
-    motion: input.reducedMotion ? '已开' : '已关',
-    theme: configThemeValue(input.themePreset ?? 'crisp-obsidian', input.themeMode ?? 'auto'),
+    motion: SPINNER_STYLE_LABELS[input.spinnerStyle],
+    theme: THEME_PRESETS[input.themePreset ?? 'crisp-obsidian'].label,
+    mode: THEME_MODE_LABELS[input.themeMode ?? 'auto'],
     // 实验性那一项：值 ＋ 边界（不写边界，用户会以为哪儿都能用）
     voice: input.voice ? '已开 · 仅 Ghostty' : '已关 · 仅 Ghostty',
     turnDuration: input.turnDuration === 'active' ? '扣除等待用户' : '完整经过时间',
@@ -184,7 +191,7 @@ export function configRows(input: {
   return CONFIG_ITEMS.filter((item) => hits(needle, item.name, values[item.key])).map((item) => ({
     label: paddedLabel(item.name),
     ...(item.group === undefined ? {} : { group: item.group }),
-    meta: `${values[item.key]} · ${(item.key === 'motion' || item.key === 'turnDuration' || item.key === 'voice' || item.key === 'theme') ? 'Enter 切换' : item.key === 'paths' ? 'Enter 查看路径' : 'Enter 进入'}`,
+    meta: `${values[item.key]} · ${(item.key === 'motion' || item.key === 'turnDuration' || item.key === 'voice' || item.key === 'theme' || item.key === 'mode') ? 'Enter 切换' : item.key === 'paths' ? 'Enter 查看路径' : 'Enter 进入'}`,
     // 这一屏没有「当前那一条」这回事（四行都是入口，不是候选项）
     current: false,
     value: item.key,

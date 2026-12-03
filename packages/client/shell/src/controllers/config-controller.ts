@@ -1,4 +1,4 @@
-import type { Command, StatusLineCell, StatusLineConfig } from '@magic/contracts'
+import type { Command, SpinnerStyle, StatusLineCell, StatusLineConfig, ThemeModeChoice, ThemePresetChoice } from '@magic/contracts'
 import {
   STATUSLINE_COLOR_ACTION,
   STATUS_LINE_DEFAULT,
@@ -12,23 +12,16 @@ import {
 } from '../boards/settings/config.ts'
 import { STATUSLINE_TITLE } from '../shell-status.ts'
 import { isOverlayRoute } from '../store/overlaySlice.ts'
-import { THEME_PRESETS, type ThemeMode, type ThemePreset } from '../theme/tokens.ts'
-import { openPicker, picked, type ShellView, type ToastState } from '../view.ts'
+import type { ShellView, ToastState } from '../view.ts'
+import { openPicker, picked } from '../view.ts'
 
-export const CONFIG_SPACE_TOGGLES = new Set(['motion', 'turnDuration', 'voice', 'theme'])
+export const CONFIG_SPACE_TOGGLES = new Set(['motion', 'turnDuration', 'voice', 'theme', 'mode'])
 
-const THEME_CYCLE: readonly {
-  readonly preset: ThemePreset
-  readonly mode: ThemeMode
-  readonly label: string
-}[] = [
-  { preset: 'crisp-obsidian', mode: 'auto', label: 'Crisp Obsidian · Auto' },
-  { preset: 'warm-carbon', mode: 'auto', label: 'Warm Carbon · Auto' },
-  { preset: 'deep-ink', mode: 'auto', label: 'Deep Ink · Auto' },
-  { preset: 'crisp-obsidian', mode: 'light', label: 'Crisp Obsidian · Light' },
-  { preset: 'crisp-obsidian', mode: 'dark', label: 'Crisp Obsidian · Dark' },
-  { preset: 'crisp-obsidian', mode: 'ansi', label: 'Crisp Obsidian · ANSI' },
-]
+/** 循环切换的下一档——`cyclic` 泛指「回车在几档里转圈」的那些行（主题/明暗/动效图标）。 */
+function nextOf<T>(choices: readonly T[], current: T): T {
+  const at = choices.indexOf(current)
+  return choices[(at + 1) % choices.length] ?? choices[0] as T
+}
 
 export type ConfigControllerDeps = {
   readonly getView: () => ShellView
@@ -62,7 +55,7 @@ export function createConfigController(deps: ConfigControllerDeps) {
       statusLine: view.statusLine,
       themePreset: view.themePreset,
       themeMode: view.themeMode,
-      reducedMotion: view.reducedMotion,
+      spinnerStyle: view.spinnerStyle,
       voice: view.voiceEnabled,
       turnDuration: view.turnDuration,
       filter: configQuery,
@@ -134,26 +127,41 @@ export function createConfigController(deps: ConfigControllerDeps) {
     changeStatusLine({ ...config, cells })
   }
 
-  const toggleReducedMotion = (): void => {
-    deps.send({ type: 'prefs.set', reducedMotion: !deps.getView().reducedMotion })
-  }
-
   const toggleVoiceInput = (): void => {
     deps.send({ type: 'prefs.set', voice: !deps.getView().voiceEnabled })
   }
 
   const cycleTheme = (): void => {
     const view = deps.getView()
-    const currentIndex = THEME_CYCLE.findIndex(
-      (item) => item.preset === view.themePreset && item.mode === view.themeMode,
+    // 预设循环切（三档）——**落盘**（发 `prefs.set`）：重启不作废。回话（`prefs.state`）
+    // 把 view 与屏上那一行落定；回执那一句「已更新：主题」由它带。
+    const preset = nextOf<ThemePresetChoice>(
+      ['crisp-obsidian', 'warm-carbon', 'deep-ink'],
+      view.themePreset,
     )
-    const next = THEME_CYCLE[(currentIndex + 1) % THEME_CYCLE.length] ?? THEME_CYCLE[0]!
-    deps.commit({
-      ...view,
-      themePreset: next.preset,
-      themeMode: next.mode,
-      toast: { message: `Theme: ${next.label}`, tone: 'ok' },
-    })
+    deps.send({ type: 'prefs.set', theme: { preset } })
+    refreshConfigPicker()
+  }
+
+  const cycleThemeMode = (): void => {
+    const view = deps.getView()
+    // 明暗循环切（auto → light → dark）——同样落盘。
+    const mode = nextOf<ThemeModeChoice>(
+      ['auto', 'light', 'dark'],
+      view.themeMode === 'ansi' || view.themeMode === 'no-color' ? 'auto' : view.themeMode,
+    )
+    deps.send({ type: 'prefs.set', theme: { mode } })
+    refreshConfigPicker()
+  }
+
+  const cycleSpinnerStyle = (): void => {
+    const view = deps.getView()
+    // 动效图标四档（星芒 → 点阵 → 呼吸 → 无）——**缺省动效开着**（`starburst`）。
+    const style = nextOf<SpinnerStyle>(
+      ['starburst', 'dots', 'breathe', 'off'],
+      view.spinnerStyle,
+    )
+    deps.send({ type: 'prefs.set', motionStyle: style })
     refreshConfigPicker()
   }
 
@@ -172,13 +180,16 @@ export function createConfigController(deps: ConfigControllerDeps) {
       cycleTheme()
       return
     }
-    if (value === 'turnDuration') {
-      deps.send({ type: 'prefs.set', turnDuration: view.turnDuration === 'active' ? 'elapsed' : 'active' })
+    if (value === 'mode') {
+      cycleThemeMode()
       return
     }
     if (value === 'motion') {
-      if (isOverlayRoute(view.dock, 'config')) deps.enterLayer()
-      toggleReducedMotion()
+      cycleSpinnerStyle()
+      return
+    }
+    if (value === 'turnDuration') {
+      deps.send({ type: 'prefs.set', turnDuration: view.turnDuration === 'active' ? 'elapsed' : 'active' })
       return
     }
     if (value === 'voice') {
@@ -226,10 +237,8 @@ export function createConfigController(deps: ConfigControllerDeps) {
     refreshConfigPicker,
     openStatusLinePicker,
     toggleStatusLine,
-    toggleReducedMotion,
     toggleVoiceInput,
     cycleTheme,
     selectConfigRow,
-    themeSummary: (preset: ThemePreset, mode: ThemeMode): string => `${THEME_PRESETS[preset].label} (${mode})`,
   }
 }

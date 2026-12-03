@@ -196,7 +196,10 @@ export type ShellOptions = {
   /** 整轮耗时的显示口径；缺省为完整经过时间。 */
   readonly turnDuration?: 'elapsed' | 'active' | undefined
 
-  readonly reducedMotion?: boolean | undefined
+  readonly themePreset?: import('@magic/contracts').ThemePresetChoice | undefined
+  readonly themeMode?: import('@magic/contracts').ThemeModeChoice | undefined
+  /** **动效图标风格**（2026-12-04）——缺省 `starburst`；`off` ＝ 无图标。 */
+  readonly spinnerStyle?: import('@magic/contracts').SpinnerStyle | undefined
 
   /** 实验性 · 语音输入（D75）——缺省关；此后随 `prefs.state` 走。 */
   readonly voiceEnabled?: boolean | undefined
@@ -370,7 +373,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         createView({
 
           statusLine: options.statusLine,
-          reducedMotion: options.reducedMotion,
+          themePreset: options.themePreset,
+          themeMode: options.themeMode,
+          spinnerStyle: options.spinnerStyle,
           voiceEnabled: options.voiceEnabled,
           turnDuration: options.turnDuration,
           workspace: workspaceLabelOf(options.workspaceRoots),
@@ -1265,7 +1270,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       commit({
         ...view,
         statusLine: event.data.statusLine,
-        reducedMotion: event.data.reducedMotion === true,
+        themePreset: event.data.themePreset ?? view.themePreset,
+        themeMode: event.data.themeMode ?? view.themeMode,
+        spinnerStyle: event.data.spinnerStyle ?? view.spinnerStyle,
         // 实验性那几项：**回话里没带就按关**（缺省＝关，见 `ExperimentalConfig`）
         voiceEnabled: event.data.voice === true,
         turnDuration: event.data.turnDuration ?? 'elapsed',

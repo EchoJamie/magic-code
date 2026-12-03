@@ -158,7 +158,7 @@ export function commandSubjectOf(command: Command): string {
     case 'prefs.set':
       // U112 界面那两格——写**配置里 `statusLine` / `motion`**（与上面两条都不同一件事：
       // 它改的是「这一屏长什么样」，连一条会话、一件工具都不碰）
-      return `界面偏好：${command.statusLine === undefined ? '' : '状态行'}${command.reducedMotion === undefined ? '' : '动效'}`
+      return `界面偏好：${command.statusLine === undefined ? '' : '状态行'}${command.motionStyle === undefined ? '' : '动效图标'}`
     case 'provider.list':
       // U41 管理面读侧——无参：问的就是「配了哪些连接」
       return '列供应商连接'

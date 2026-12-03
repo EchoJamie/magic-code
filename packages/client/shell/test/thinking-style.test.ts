@@ -5,9 +5,9 @@ import { createStage, showScreen } from './screen.ts'
 
 // U125 替换思考标签、局部计时与呼吸；工具及计划动效仍由各自规格测试覆盖。
 describe('思考块 · 静态细竖线', () => {
-  for (const reduced of [false, true]) {
-    test(`流式与收束均静态，减少动效=${reduced}`, async () => {
-      const stage = createStage({ reducedMotion: reduced })
+  for (const style of ['starburst', 'off'] as const) {
+    test(`流式与收束均静态，动效风格=${style}`, async () => {
+      const stage = createStage({ spinnerStyle: style })
       stage.feed([event('model.delta', { channel: 'thinking', text: '先想一下。\n再想一下。' }, { id: 10 })])
       const colors = []
       for (const at of [0, BREATH_MS / 2, BREATH_MS, BREATH_MS * 2]) {

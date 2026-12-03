@@ -363,7 +363,7 @@ export type StageOptions = {
    */
   readonly statusLine?: StatusLineConfig | undefined
   /** **减少动效**（U112 · `MagicConfig.motion.reduced`）——不给＝没开。 */
-  readonly reducedMotion?: boolean
+  readonly spinnerStyle?: import("@magic/contracts").SpinnerStyle
   readonly gitState?: GitStateEventData | null | undefined
   readonly readGit?: ((dir?: string) => GitStateEventData | null) | undefined
 }
@@ -411,7 +411,7 @@ export function createStage(options: StageOptions = {}): Stage {
     home: options.home,
     magicBase: options.magicBase ?? '/test/.magic',
     statusLine: options.statusLine,
-    reducedMotion: options.reducedMotion,
+    spinnerStyle: options.spinnerStyle,
     ...(options.gitState === undefined ? {} : { gitState: options.gitState }),
     ...(options.readGit === undefined ? {} : { readGit: options.readGit }),
     ...(options.inputReady === undefined ? {} : { inputReady: options.inputReady }),

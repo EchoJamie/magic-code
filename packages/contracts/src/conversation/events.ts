@@ -1074,8 +1074,12 @@ export type EventDataOf = {
     readonly statusLine?: StatusLineConfig
     /** 本轮耗时显示口径；缺省为完整经过时间。 */
     readonly turnDuration?: import('../shared/config.ts').TurnDurationMode
-    /** 减少动效（`MagicConfig.motion.reduced`）——缺省＝没开。 */
-    readonly reducedMotion?: boolean
+    /** 主题预设（`MagicConfig.theme.preset`）——缺省＝ Crisp Obsidian（2026-12-04）。 */
+    readonly themePreset?: import('../shared/config.ts').ThemePresetChoice
+    /** 明暗口径（`MagicConfig.theme.mode`）——缺省＝ auto（跟随终端检测）。 */
+    readonly themeMode?: import('../shared/config.ts').ThemeModeChoice
+    /** 动效图标风格（`MagicConfig.motion.style`）——缺省＝ starburst。 */
+    readonly spinnerStyle?: import('../shared/config.ts').SpinnerStyle
     /** 实验性 · 语音输入（`MagicConfig.experimental.voice`）——缺省＝关（D75）。 */
     readonly voice?: boolean
     /** 输入提交的缺省方式（`MagicConfig.inputMode`）——缺省＝队列按序（一期）。 */

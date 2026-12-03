@@ -170,11 +170,12 @@ describe('`/config` · 开屏', () => {
       '模型与连接',
       '外部工具',
       '网页查询与搜索',
-      '状态行', // U112 加的两行（状态行可配 · 减少动效）——都排在末行那份账之前
-      '减少动效',
+      '状态行', // U112 加的那行（状态行可配）——排在末行那份账之前
+      '动效图标', // 2026-12-04：「减少动效」换成功风格四档
       '本轮耗时',
       '数据目录与工作区根',
-      '主题配色',
+      '主题', // 2026-12-04：「主题配色」拆成主题 ＋ 明暗两行（六档循环裁掉）
+      '明暗',
       '语音输入', // D75 · 实验性功能那一组
     ])
     expect(statusHintOf(stage)).toBe('')
@@ -271,8 +272,8 @@ describe('`/config` · 筛', () => {
     expect(hintOf(stage)).toBe(`筛选「外」——接着打收窄，退格删一个字\n${HINT_PICKER_CONFIG}`)
     stage.press(BACKSPACE)
 
-    // 八项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
-    expect(labelsOf(stage)).toHaveLength(9)
+    // 九项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
+    expect(labelsOf(stage)).toHaveLength(10)
     expect(hintOf(stage)).toBe(HINT_PICKER_CONFIG)
     expect(statusHintOf(stage)).toBe('') // 抽屉照旧开着
   })
@@ -300,8 +301,8 @@ describe('`/config` · 筛', () => {
 
     // 再开一次 ⇒ 全表（开一屏就是一屏新，筛词不跟着活下来）
     open(stage)
-    // 八项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
-    expect(labelsOf(stage)).toHaveLength(9)
+    // 九项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
+    expect(labelsOf(stage)).toHaveLength(10)
     expect(hintOf(stage)).toBe(HINT_PICKER_CONFIG)
   })
 })
@@ -389,8 +390,8 @@ describe('`/config` · 选中即进那一屏', () => {
 
     stage.press(LEFT)
     expect(pickerOf(stage)).toEqual(expect.objectContaining({ source: 'config' }))
-    // 八项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
-    expect(labelsOf(stage)).toHaveLength(9)
+    // 九项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
+    expect(labelsOf(stage)).toHaveLength(10)
   })
 })
 
@@ -398,16 +399,16 @@ describe('`/config` · 选中即进那一屏', () => {
 
 describe('`/config` · 那一格写什么（纯函数）', () => {
   const paths = { dataDir: '/d', home: '/home/echo', workspaceRoots: ['/home/echo/ws'] }
-  const base = {
+  const base: Parameters<typeof configRows>[0] = {
     paths,
     models: ENTRIES,
     current: CURRENT,
     // 缺省＝**还没配**（U94 那一格；要验配上了的形就显式给一个）
     web: null,
     mcp: MCP,
-    // U112 新增的两项：状态行**没配过**（`undefined` ＝ 走默认那条）＋ 动效照常（没开「减少动效」）。
+    // U112 新增的两项：状态行**没配过**（`undefined` ＝ 走默认那条）＋ 动效缺省星芒。
     statusLine: undefined,
-    reducedMotion: false,
+    spinnerStyle: 'starburst',
     filter: '',
   }
 
@@ -451,8 +452,8 @@ describe('`/config` · 那一格写什么（纯函数）', () => {
       .toBe('还没配置 · Fetch 提炼 未配置 · Enter 进入')
   })
 
-  test('筛词空＝全表（九行）；筛不中＝空表（退到空就是全表）', () => {
-    expect(configRows(base)).toHaveLength(9)
+  test('筛词空＝全表（十行）；筛不中＝空表（退到空就是全表）', () => {
+    expect(configRows(base)).toHaveLength(10)
     expect(configRows({ ...base, filter: '没有这一项' })).toEqual([])
   })
 
@@ -481,7 +482,7 @@ describe('`/config` · 键位提示', () => {
 })
 
 describe('`/config` · Space 快捷切换与 Theme 预设', () => {
-  test('过滤词为空时，Space 直接切换 motion 开关且不写入 filter；切换 theme 同步更新 preset/mode 与 Toast', () => {
+  test('过滤词为空时，Space 直接切换动效图标且不写入 filter；主题/明暗各行只发自己那一位', () => {
     const stage = live()
     open(stage)
 
@@ -490,25 +491,26 @@ describe('`/config` · Space 快捷切换与 Theme 预设', () => {
     stage.press({ kind: 'char', char: ' ' })
 
     const prefsMsg = stage.commands().find((m) => m.type === 'prefs.set')
-    expect(prefsMsg).toEqual({ type: 'prefs.set', reducedMotion: true })
+    // 缺省星芒 → 下一档点阵；**落盘以回话为准**，本地不先改 view
+    expect(prefsMsg).toEqual({ type: 'prefs.set', motionStyle: 'dots' })
+    expect(stage.shell.getView().spinnerStyle).toBe('starburst')
     expect(pickerOf(stage)?.filter).toBe('')
 
     // 再移动 3 次到达 index 7 (`theme`: 5 turnDuration, 6 paths, 7 theme)
     for (let i = 0; i < 3; i++) stage.press(DOWN)
 
     stage.press({ kind: 'char', char: ' ' })
-    expect(stage.shell.getView().themePreset).toBe('warm-carbon')
-    expect(stage.shell.getView().themeMode).toBe('auto')
-    expect(stage.shell.getView().toast?.message).toContain('Theme:')
-
-    stage.press(ENTER)
-    expect(stage.shell.getView().themePreset).toBe('deep-ink')
-    expect(stage.shell.getView().themeMode).toBe('auto')
-    expect(stage.shell.getView().toast?.message).toContain('Theme:')
-
-    stage.press({ kind: 'char', char: ' ' })
+    // 主题行只发预设（crisp → warm），明暗是**另一行**——六档循环那套已裁
+    expect(stage.commands().at(-1)).toEqual({ type: 'prefs.set', theme: { preset: 'warm-carbon' } })
     expect(stage.shell.getView().themePreset).toBe('crisp-obsidian')
+    stage.feed([event('prefs.state', { themePreset: 'warm-carbon' })])
+    expect(stage.shell.getView().themePreset).toBe('warm-carbon')
+
+    // index 8（`mode`）：明暗行只发明暗位
+    stage.press(DOWN)
+    stage.press(ENTER)
+    expect(stage.commands().at(-1)).toEqual({ type: 'prefs.set', theme: { mode: 'light' } })
+    stage.feed([event('prefs.state', { themeMode: 'light' })])
     expect(stage.shell.getView().themeMode).toBe('light')
-    expect(stage.shell.getView().toast?.message).toContain('Theme:')
   })
 })

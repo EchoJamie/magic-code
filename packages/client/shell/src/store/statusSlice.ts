@@ -6,6 +6,7 @@ import type {
   GoalObject,
   RunRow,
   SessionId,
+  SpinnerStyle,
   StatusLineConfig,
 } from '@magic/contracts'
 import type { RoundTiming } from '../boards/conversation/round.ts'
@@ -24,7 +25,8 @@ export type StatusSlice = {
   readonly runs: readonly RunRow[]
   readonly compactions: readonly { session: SessionId; state: CompactState }[]
   readonly voice: ShellView['voice']
-  readonly reducedMotion: boolean
+  /** 动效图标风格（2026-12-04）——`off` 即「无动效」。 */
+  readonly spinnerStyle: SpinnerStyle
   readonly turnDuration: 'elapsed' | 'active'
 }
 
@@ -42,7 +44,7 @@ export function selectStatusSlice(view: ShellView): StatusSlice {
     runs: view.runs,
     compactions: view.compactions,
     voice: view.voice,
-    reducedMotion: view.reducedMotion,
+    spinnerStyle: view.spinnerStyle,
     turnDuration: view.turnDuration,
   }
 }
@@ -61,7 +63,7 @@ export function statusSliceEqual(a: StatusSlice, b: StatusSlice): boolean {
     a.runs === b.runs &&
     a.compactions === b.compactions &&
     a.voice === b.voice &&
-    a.reducedMotion === b.reducedMotion &&
+    a.spinnerStyle === b.spinnerStyle &&
     a.turnDuration === b.turnDuration
   )
 }

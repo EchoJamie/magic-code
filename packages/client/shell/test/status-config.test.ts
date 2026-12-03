@@ -11,7 +11,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { Command } from '@magic/contracts'
+import type { Command, SpinnerStyle } from '@magic/contracts'
 import type { PickerRow } from '../src/view.ts'
 import { event } from './events.ts'
 import { createStage } from './screen.ts'
@@ -75,18 +75,18 @@ function sent(stage: Stage): Extract<Command, { type: 'prefs.set' }> | undefined
 }
 
 /** 此刻那两格在视图里的样子。 */
-function prefsOf(stage: Stage): { readonly cells: readonly string[]; readonly color: boolean; readonly reduced: boolean } {
+function prefsOf(stage: Stage): { readonly cells: readonly string[]; readonly color: boolean; readonly style: SpinnerStyle } {
   const view = stage.shell.getView()
 
   return {
     cells: view.statusLine?.cells ?? [],
     color: view.statusLine?.color !== false,
-    reduced: view.reducedMotion,
+    style: view.spinnerStyle,
   }
 }
 
 describe('状态行可配 · 入口走 /config', () => {
-  test('`/config` 里多两行：「状态行」与「减少动效」——没配过时那一行**明写「默认」**', () => {
+  test('`/config` 里的行：主题与明暗拆开、动效图标换掉「减少动效」——没配过时那一行**明写「默认」**', () => {
     const stage = openConfig()
 
     expect(rowsOf(stage).map((row) => row.label.trim())).toEqual([
@@ -94,16 +94,19 @@ describe('状态行可配 · 入口走 /config', () => {
       '外部工具',
       '网页查询与搜索',
       '状态行',
-      '减少动效',
+      '动效图标',
       '本轮耗时',
       '数据目录与工作区根',
-      '主题配色',
+      '主题',
+      '明暗',
       // 实验性功能那一组（D75）——组头是渲染层的 `group`，这里只列那一项
       '语音输入',
     ])
     // **明写「默认」**：「你没配」与「你配的正好等于默认」在这一格上分得开
     expect(rowsOf(stage).find((row) => row.label.trim() === '状态行')?.meta).toBe('默认 · 会话名 · 分支 · 模型 · 上下文占用 · Enter 进入')
-    expect(rowsOf(stage).find((row) => row.label.trim() === '减少动效')?.meta).toBe('已关 · Enter 切换')
+    expect(rowsOf(stage).find((row) => row.label.trim() === '动效图标')?.meta).toBe('星芒 · Enter 切换')
+    expect(rowsOf(stage).find((row) => row.label.trim() === '主题')?.meta).toBe('Crisp Obsidian · Enter 切换')
+    expect(rowsOf(stage).find((row) => row.label.trim() === '明暗')?.meta).toBe('Auto · Enter 切换')
   })
 
   /**
@@ -123,7 +126,7 @@ describe('状态行可配 · 入口走 /config', () => {
 
     // **回话之前不动**（不能把提前回显当保存成功）
     expect(stage.shell.getView().voiceEnabled).toBe(false)
-    stage.feed([event('prefs.state', { voice: true, reducedMotion: false })])
+    stage.feed([event('prefs.state', { voice: true, spinnerStyle: 'starburst' })])
     expect(stage.shell.getView().voiceEnabled).toBe(true)
     expect(rowsOf(stage).find((row) => row.value === 'voice')?.meta).toBe('已开 · 仅 Ghostty · Enter 切换')
     // 抽屉不关：接着还能勾别的
@@ -132,7 +135,7 @@ describe('状态行可配 · 入口走 /config', () => {
     // 再按一下＝关
     enter(stage, '语音输入')
     expect(sent(stage)).toEqual({ type: 'prefs.set', voice: false } as never)
-    stage.feed([event('prefs.state', { voice: false, reducedMotion: false })])
+    stage.feed([event('prefs.state', { voice: false, spinnerStyle: 'starburst' })])
     expect(stage.shell.getView().voiceEnabled).toBe(false)
   })
 
@@ -161,12 +164,12 @@ describe('状态行可配 · 入口走 /config', () => {
     enter(stage, '工作区')
     expect(sent(stage)?.statusLine?.cells).toEqual(['session', 'branch', 'model', 'context', 'workspace'])
     expect(rowsOf(stage).find((row) => row.label.trim() === '工作区')?.meta).not.toBe('已放上 · 第 5 格')
-    stage.feed([event('prefs.state', { statusLine: sent(stage)!.statusLine!, reducedMotion: false })])
+    stage.feed([event('prefs.state', { statusLine: sent(stage)!.statusLine!, spinnerStyle: 'starburst' })])
     expect(rowsOf(stage).find((row) => row.label.trim() === '工作区')?.meta).toBe('已放上 · 第 5 格')
 
     enter(stage, '上下文占用')
     expect(sent(stage)?.statusLine?.cells).toEqual(['session', 'branch', 'model', 'workspace'])
-    stage.feed([event('prefs.state', { statusLine: sent(stage)!.statusLine!, reducedMotion: false })])
+    stage.feed([event('prefs.state', { statusLine: sent(stage)!.statusLine!, spinnerStyle: 'starburst' })])
     // 拿掉一格 ⇒ 后面那几格**跟着前移**
     expect(rowsOf(stage).find((row) => row.label.trim() === '工作区')?.meta).toBe('已放上 · 第 4 格')
     // **抽屉不关**（连勾几格是常态）
@@ -181,20 +184,29 @@ describe('状态行可配 · 入口走 /config', () => {
 
     expect(sent(stage)?.statusLine?.color).toBe(false)
     expect(rowsOf(stage).find((row) => row.label.trim() === '颜色')?.meta).toBe('已开')
-    stage.feed([event('prefs.state', { statusLine: sent(stage)!.statusLine!, reducedMotion: false })])
+    stage.feed([event('prefs.state', { statusLine: sent(stage)!.statusLine!, spinnerStyle: 'starburst' })])
     expect(rowsOf(stage).find((row) => row.label.trim() === '颜色')?.meta).toBe('已关')
   })
 
-  test('「减少动效」那一行：回车**即切**（不另开一屏），发的是 `reducedMotion`', () => {
+  test('「动效图标」那一行：回车**循环四档**（星芒 → 点阵 → 呼吸 → 无），发的是 `motionStyle`', () => {
     const stage = openConfig()
-    enter(stage, '减少动效')
+    enter(stage, '动效图标')
 
-    expect(sent(stage)?.reducedMotion).toBe(true)
-    expect(prefsOf(stage).reduced).toBe(false)
-    stage.feed([event('prefs.state', { reducedMotion: true })])
-    expect(prefsOf(stage).reduced).toBe(true)
+    // 缺省星芒（动效默认提供）——第一下切到点阵，再两下到「无动效」
+    expect(sent(stage)).toEqual({ type: 'prefs.set', motionStyle: 'dots' } as never)
+    expect(prefsOf(stage).style).toBe('starburst')
+    stage.feed([event('prefs.state', { spinnerStyle: 'dots' })])
+    expect(prefsOf(stage).style).toBe('dots')
     // 那一行当场跟着换（还留在 `/config` 这一屏上）
-    expect(rowsOf(stage).find((row) => row.label.trim() === '减少动效')?.meta).toBe('已开 · Enter 切换')
+    expect(rowsOf(stage).find((row) => row.label.trim() === '动效图标')?.meta).toBe('点阵 · Enter 切换')
+
+    enter(stage, '动效图标')
+    expect(sent(stage)).toEqual({ type: 'prefs.set', motionStyle: 'breathe' } as never)
+    stage.feed([event('prefs.state', { spinnerStyle: 'breathe' })])
+    enter(stage, '动效图标')
+    expect(sent(stage)).toEqual({ type: 'prefs.set', motionStyle: 'off' } as never)
+    stage.feed([event('prefs.state', { spinnerStyle: 'off' })])
+    expect(rowsOf(stage).find((row) => row.label.trim() === '动效图标')?.meta).toBe('无动效 · Enter 切换')
   })
 
   /**
@@ -203,13 +215,13 @@ describe('状态行可配 · 入口走 /config', () => {
    */
   test('`prefs.state` 回来 ⇒ **以回话为准**落定那两格 ＋ 落一行回执', () => {
     const stage = openConfig()
-    enter(stage, '减少动效')
+    enter(stage, '动效图标')
 
     // 内核说：没写成（配置文件被外面改过那类），此刻盘上那两格是「什么都没配」
-    stage.feed([event('prefs.state', { reducedMotion: false, note: '动效没改成——配置文件在这一趟之后被改过' })])
+    stage.feed([event('prefs.state', { spinnerStyle: 'starburst', note: '动效图标没改成——配置文件在这一趟之后被改过' })])
 
-    expect(prefsOf(stage).reduced).toBe(false) // 摆回真的样子（用户点的是「开」）
-    expect(rowsOf(stage).find((row) => row.label.trim() === '减少动效')?.meta).toBe('已关 · Enter 切换')
+    expect(prefsOf(stage).style).toBe('starburst') // 摆回真的样子（用户点的是下一档）
+    expect(rowsOf(stage).find((row) => row.label.trim() === '动效图标')?.meta).toBe('星芒 · Enter 切换')
     expect(stage.shell.getView().settled.at(-1)).toMatchObject({ kind: 'receipt' })
   })
 

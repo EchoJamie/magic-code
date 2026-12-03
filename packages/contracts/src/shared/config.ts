@@ -289,6 +289,10 @@ export type MagicConfig = {
    */
   readonly motion?: MotionConfig
   /**
+   * **主题配色**（2026-12-04）——见 `ThemeConfig`。**键缺省＝ Crisp Obsidian ＋ auto**。
+   */
+  readonly theme?: ThemeConfig
+  /**
    * **实验性功能**（D75）——见 `ExperimentalConfig`。**键缺省＝全关**（不配也能用）。
    */
   readonly experimental?: ExperimentalConfig
@@ -341,14 +345,33 @@ export type StatusLineConfig = {
 /**
  * **界面动效的口子**（`MagicConfig.motion` · U112）。
  *
- * 设计那条：「给一个「**减少动效**」设定（开了就**停转动与亮度变化**）」。
- *
  * ⚠️ **只管动效，不管读完**：秒数照旧走（那是一个**读数**，停掉就是把屏上那句话弄成假的）；
  * 停的是**呼吸**（进行中那一格一暗一亮的那个）。见 `@magic/shell` 的 `motion.ts`。
  */
 export type MotionConfig = {
-  /** 减少动效——缺省 `false`（照常动）。 */
-  readonly reduced?: boolean
+  /**
+   * **动效图标风格**（2026-12-04）——缺省 `starburst`（动效默认提供）。
+   * `off` ＝ 无图标（进行中那一格只留文字与秒数）。
+   */
+  readonly style?: SpinnerStyle
+}
+
+/** **动效图标的风格**（U112 · 2026-12-04）——`@magic/shell` 的 `Spinner` 按它选帧。 */
+export type SpinnerStyle = 'starburst' | 'dots' | 'breathe' | 'off'
+
+/** **主题预设**（2026-12-04 · 拆出可配面）——解析降级档（`ansi`/`no-color`）不在可配列。 */
+export type ThemePresetChoice = 'crisp-obsidian' | 'warm-carbon' | 'deep-ink'
+
+/** **明暗口径**（2026-12-04 · 拆出可配面）——`auto` 跟随终端检测；可配的只有这三档。 */
+export type ThemeModeChoice = 'auto' | 'light' | 'dark'
+
+/**
+ * **主题配色**（`MagicConfig.theme` · 2026-12-04）——预设与明暗**拆成两个键**（六档循环
+ * 那个入口反人类，裁掉）。两个键**缺省（`crisp-obsidian` ＋ `auto`）都不落笔**，段空即摘。
+ */
+export type ThemeConfig = {
+  readonly preset?: ThemePresetChoice
+  readonly mode?: ThemeModeChoice
 }
 
 /**

@@ -207,7 +207,10 @@ async function offlineSettings(): Promise<number> {
     transport: terminalSettings({ send() { throw new Error('离线设置不执行运行命令') }, subscribe() { return () => {} } }, magic, workspace, undefined, true),
     copyText: writeClipboardText, magicBase: magic.base, dataDir: magic.base, home: magic.home, workspaceRoots: workspace.roots(),
     gitState: readGitState(primaryRoot), readGit: readGitState,
-    statusLine: loaded.config.statusLine, reducedMotion: loaded.config.motion?.reduced === true,
+    statusLine: loaded.config.statusLine,
+    themePreset: loaded.config.theme?.preset, themeMode: loaded.config.theme?.mode,
+    // 动效读取口径：`motion.style` 说了算（缺省星芒）。
+    spinnerStyle: loaded.config.motion?.style ?? 'starburst',
     // 实验性 · 语音输入（D75）——缺省关；离线设置里也能开关（写盘由设置那一跳负责）
     voiceEnabled: loaded.config.experimental?.voice === true,
     turnDuration: loaded.config.turnDuration, inputMode: loaded.config.inputMode ?? 'queue',

@@ -318,8 +318,8 @@ describe('T2 main-screen zones and invariants', () => {
     expect(pathsMenu.plainText).toContain('session')
   })
 
-  test('ActivityBar renders single starburst spinner with whole-second clock and honors reducedMotion', () => {
-    const base = createView({ reducedMotion: false })
+  test('ActivityBar renders single starburst spinner with whole-second clock and honors spinner styles', () => {
+    const base = createView({ spinnerStyle: 'starburst' })
     const started = reduce(base, event('turn.start', {}, { turn: 1 }))
     const active = reduce(started, event('model.delta', { channel: 'text', text: 'working' }, { turn: 1 }))
     const startedAt = active.round?.start ?? 0
@@ -329,10 +329,16 @@ describe('T2 main-screen zones and invariants', () => {
     expect(frame.plainText).toMatch(/[·✢✳✶]/)
     expect(frame.plainText).toContain('5s')
 
-    const reducedView = { ...active, reducedMotion: true }
-    const reducedFrame = renderDark(<ActivityBar view={reducedView} columns={80} now={startedAt + 5000} />)
-    expect(reducedFrame.plainText).toContain('●')
-    expect(reducedFrame.plainText).toContain('5s')
+    // 「呼吸」＝静态点（不动）；「无动效」＝图标整个收起，只剩文字与秒数
+    const breatheView = { ...active, spinnerStyle: 'breathe' as const }
+    const breatheFrame = renderDark(<ActivityBar view={breatheView} columns={80} now={startedAt + 5000} />)
+    expect(breatheFrame.plainText).toContain('●')
+    expect(breatheFrame.plainText).toContain('5s')
+
+    const offView = { ...active, spinnerStyle: 'off' as const }
+    const offFrame = renderDark(<ActivityBar view={offView} columns={80} now={startedAt + 5000} />)
+    expect(offFrame.plainText).not.toMatch(/[·✢✳✶●]/)
+    expect(offFrame.plainText).toContain('5s')
   })
 
   test('长会话名在宽窗口下**完整显示**——截断只由预算说了算（曾经硬截 20 列）', () => {

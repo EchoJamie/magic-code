@@ -1,5 +1,5 @@
 import type { DiagnosticsChange } from './diagnostics.ts'
-import type { AgentRoleConfig, StatusLineConfig } from './config.ts'
+import type { AgentRoleConfig, StatusLineConfig, ThemeConfig, SpinnerStyle } from './config.ts'
 import type { ProviderSaveRequest, ModelConfigureRequest } from '../conversation/control.ts'
 import type { McpServerConfig } from './mcp.ts'
 import type { ProviderModelOverride } from './model.ts'
@@ -19,7 +19,9 @@ export type SettingsAction =
   | {
       readonly type: 'prefs.set'
       readonly statusLine?: StatusLineConfig
-      readonly reducedMotion?: boolean
+      readonly theme?: ThemeConfig
+      /** 动效图标风格（U112 · 2026-12-04）——`off` ＝ 无图标。 */
+      readonly motionStyle?: SpinnerStyle
       readonly voice?: boolean
       readonly turnDuration?: import('./config.ts').TurnDurationMode
       readonly inputMode?: import('./config.ts').InputMode

@@ -1,4 +1,4 @@
-import type { InputPurpose, MagicConfig, StoredInput } from '@magic/contracts'
+import type { InputPurpose, MagicConfig, SpinnerStyle, StoredInput } from '@magic/contracts'
 import { isTurnTimingEvent, type TurnTimingEvent } from '@magic/contracts'
 import { foldRound, type RoundTiming } from './boards/conversation/round.ts'
 import { messageRows } from './boards/conversation/work-graph.ts'
@@ -802,9 +802,10 @@ export type ShellView = {
   readonly statusLine: StatusLineConfig | undefined
   readonly themePreset: ThemePreset
   readonly themeMode: ThemeMode
+  /** **动效图标风格**（2026-12-04）——缺省 `starburst`（动效默认提供）；`off` ＝ 无图标。 */
+  readonly spinnerStyle: SpinnerStyle
 
   readonly turnDuration: 'elapsed' | 'active'
-  readonly reducedMotion: boolean
   /**
    * **实验性 · 语音输入开着没有**（D75）——缺省 `false`（关）。
    *
@@ -823,8 +824,8 @@ export type CreateViewInput = {
   readonly statusLine?: StatusLineConfig | undefined
   readonly themePreset?: ThemePreset | undefined
   readonly themeMode?: ThemeMode | undefined
+  readonly spinnerStyle?: SpinnerStyle | undefined
   readonly turnDuration?: 'elapsed' | 'active' | undefined
-  readonly reducedMotion?: boolean | undefined
   readonly voiceEnabled?: boolean | undefined
   readonly workspace?: string | null | undefined
   readonly gitState?: GitStateEventData | null | undefined
@@ -888,8 +889,8 @@ export function createView(input: CreateViewInput = {}): ShellView {
     statusLine: input.statusLine,
     themePreset: input.themePreset ?? 'crisp-obsidian',
     themeMode: input.themeMode ?? 'auto',
+    spinnerStyle: input.spinnerStyle ?? 'starburst',
     turnDuration: input.turnDuration ?? 'elapsed',
-    reducedMotion: input.reducedMotion === true,
     voiceEnabled: input.voiceEnabled === true,
     workspace: input.workspace ?? null,
     gitState: input.gitState ?? null,

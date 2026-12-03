@@ -86,7 +86,8 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
 
   let statusLineConfig: StatusLineConfig | undefined = loaded.config.statusLine
   let turnDuration = loaded.config.turnDuration ?? 'elapsed'
-  let reducedMotion = loaded.config.motion?.reduced === true
+  // 动效读取口径：`motion.style` 说了算（`off` ＝ 无动效）。
+  let spinnerStyle = loaded.config.motion?.style ?? 'starburst'
   /** 实验性 · 语音输入（D75）——**缺省关**；开关只在这一处读数上生效。 */
   let experimentalVoice = loaded.config.experimental?.voice === true
 
@@ -350,21 +351,25 @@ const listModels = async (note?: string, saved?: boolean): Promise<void> => {
     if (outcome.ok) {
       // 保存成功后更新当前偏好读数。
       if (request.statusLine !== undefined) statusLineConfig = request.statusLine
-      if (request.reducedMotion !== undefined) reducedMotion = request.reducedMotion
+      if (request.motionStyle !== undefined) spinnerStyle = request.motionStyle
       if (request.turnDuration !== undefined) turnDuration = request.turnDuration
       if (request.voice !== undefined) experimentalVoice = request.voice
     }
 
     const changed: string[] = []
     if (request.statusLine !== undefined) changed.push('状态行')
-    if (request.reducedMotion !== undefined) changed.push('动效')
+    if (request.theme !== undefined) changed.push('主题')
+    if (request.motionStyle !== undefined) changed.push('动效图标')
     if (request.turnDuration !== undefined) changed.push('本轮耗时')
     if (request.voice !== undefined) changed.push('语音输入')
 
     sink.emit(
       deps.requireActiveStamper().stamp('prefs.state', {
         ...(statusLineConfig === undefined ? {} : { statusLine: statusLineConfig }),
-        reducedMotion, turnDuration,
+        turnDuration,
+        themePreset: loaded.config.theme?.preset ?? 'crisp-obsidian',
+        themeMode: loaded.config.theme?.mode ?? 'auto',
+        spinnerStyle,
         voice: experimentalVoice,
         note: outcome.ok
           ? `已更新：${changed.join(' · ')}`
@@ -417,7 +422,7 @@ const listModels = async (note?: string, saved?: boolean): Promise<void> => {
       const current = loadConfig({ path: loaded.path, magic })
       statusLineConfig = current.config.statusLine
       turnDuration = current.config.turnDuration ?? 'elapsed'
-      reducedMotion = current.config.motion?.reduced === true
+      spinnerStyle = current.config.motion?.style ?? 'starburst'
       experimentalVoice = current.config.experimental?.voice === true
     },
     contextWindowOf,
