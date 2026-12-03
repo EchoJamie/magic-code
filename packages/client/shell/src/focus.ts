@@ -116,6 +116,8 @@ export function openFocusReport(
   stdin: {
     on(event: 'data', listener: (chunk: Buffer | string) => void): unknown
     off(event: 'data', listener: (chunk: Buffer | string) => void): unknown
+    /** 真终端有（`process.stdin`）；测试假流可不补——缺省时跳过，不设 raw。 */
+    setRawMode?: (raw: boolean) => void
   },
   stdout: { write(chunk: string): unknown },
   gate: FocusGate = createFocusGate(),
@@ -123,6 +125,13 @@ export function openFocusReport(
   const feed = (chunk: Buffer | string): void => {
     gate.feed(typeof chunk === 'string' ? chunk : chunk.toString('utf8'))
   }
+  // **raw 先行**——Ghostty（xterm/kitty 同）收到 `FOCUS_ON` 的**当下**就立即上报一次当前
+  // 焦点（`\x1b[I`），不等下一次焦点变化。若此刻终端还在 canonical＋echo（Ink 要到挂载后
+  // 的 effect 里才设 raw），这 3 字节会被 tty 行规程回显成字面 `^[[I` 印在首屏上方
+  // （D75 缺陷：语音开着时每次启动 banner 上头都有一条）。先设 raw 再写模式，上报走
+  // raw 流、由外壳剥掉。⚠️ raw 的**复位**不归这里：Ink 仍持有这根流（运行期关语音时
+  // 更不能把它丢回 canonical），退出时由 Ink 统一复原。
+  stdin.setRawMode?.(true)
   stdout.write(FOCUS_ON)
   stdin.on('data', feed)
   let closed = false

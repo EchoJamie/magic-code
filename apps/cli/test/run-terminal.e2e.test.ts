@@ -1134,6 +1134,40 @@ test('实验性 · 语音输入：缺省不接（无焦点上报）；`/config` 
   }
 }, 120_000)
 
+/**
+ * **启动即开**（D75 的另一形）——配置里 `experimental.voice` 已开时，`?1004h` 在 Ink
+ * 挂上（raw 模式）**之前**就写出去，而 Ghostty 模式一开就立即上报当前焦点（`\x1b[I`）。
+ * 修复前这 3 字节正落在 canonical＋echo 的窗口里，被 tty 行规程回显成字面 `^[[I`
+ * 印在 banner 上方（用户截图）；修复后写 `FOCUS_ON` 前先 `setRawMode(true)`，
+ * 它走 raw 流、由外壳剥掉，屏上不留痕迹。
+ *
+ * ⚠️ **判的是回显不是字节流**：`\x1b[I` 本身总在字节流里（终端发的）；只有它被行规程
+ *    印成 `^[`＋`[I` 才算缺陷——echo 是唯一会把 ESC 变成两字符 `^` `[` 的地方。
+ */
+test('实验性 · 语音输入：配置里已开 → 启动即接（`?1004h`）；「开模式立即上报」不落回显', async () => {
+  const runs = runArtifacts('magic-d75-voice-boot-runs-')
+  const fixture = startFixture({ turns: [] })
+  const sandbox = createSandbox({ baseURL: fixture.baseURL, config: { experimental: { voice: true } } })
+  const host = await startResidentHost(sandbox, join(runs, 'host'))
+  let window: UiSession | undefined
+
+  try {
+    window = await createUiSession({ label: '语音启动即开', artifacts: runs, sandbox, fixture })
+
+    // 开模式已写出（语音随启动就接上了——不用等 /config）
+    expect(window.rawText()).toContain('\u001b[?1004h')
+    // 立即上报不落回显：屏上不允许出现字面 `^[[I` / `^[[O`
+    expect(window.rawText()).not.toContain('^[[I')
+    expect(window.rawText()).not.toContain('^[[O')
+  } finally {
+    await window?.close().catch(() => {})
+    await host.close()
+    await fixture.stop()
+    await sandbox.dispose()
+    if (process.env['MAGIC_CLI_EVIDENCE'] === undefined) removeDir(runs)
+  }
+}, 120_000)
+
 /** 命令行里带那一段的进程号（`pgrep -f` 按整条命令行找——那一段是随机的，撞不上别人的）。 */
 async function pidsOf(mark: string): Promise<readonly number[]> {
   const proc = Bun.spawn(['pgrep', '-f', mark], { stdout: 'pipe', stderr: 'ignore' })

@@ -599,6 +599,13 @@ async function bootSession(options: UiSessionOptions, owned: Owned): Promise<UiS
   let rawTail: string[] = []
   let rawTailBytes = 0
   /**
+   * 最近写出的字节尾巴——模拟「Ghostty 收到 `\x1b[?1004h` 的当下立即上报焦点」（D75）的
+   * 触发器：真终端（xterm/kitty/Ghostty 同此）不等下一次焦点变化，模式一开就把当前状态
+   * （`\x1b[I`）发回来。没有这一条，模拟器比 Ghostty 沉默，「启动即开语音」的回显回归
+   * 测不出来。滚动 16 字节，序列跨块也认；触发即清——复原 `?1004l` 不触发，重开再报。
+   */
+  let recentOut = ''
+  /**
    * **最后一次改窗之后**应用新写出的字节（`written` 判据看它——见 `WaitCondition`）。
    *
    * 为什么单记一份而不是从 `rawTail` 里切：`rawTail` 是**有界**的（超了从头上丢），
@@ -621,6 +628,14 @@ async function bootSession(options: UiSessionOptions, owned: Owned): Promise<UiS
       // 按块解（`stream: true`）——多字节字符会被切在块中间，不这样解会出乱码
       const text = decoder.decode(chunk, { stream: true })
       if (text === '') return
+      // **焦点上报一开立即答**（见 `recentOut` 那条注）——主端写回＝模拟终端往 stdin 发。
+      // ⚠️ 故意不加判断地原样发：magic 若还没把 tty 设成 raw（canonical＋echo），这 3 字节
+      //    会被行规程回显成 `^[[I` 印在屏上——那正是要抓的缺陷，模拟器替 Ghostty 还原它。
+      recentOut = (recentOut + text).slice(-16)
+      if (recentOut.includes('\u001b[?1004h')) {
+        recentOut = ''
+        owned.pty?.write('\u001b[I')
+      }
       artifacts.raw(text)
       rawTail.push(text)
       rawTailBytes += text.length

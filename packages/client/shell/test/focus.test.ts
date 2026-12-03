@@ -123,18 +123,22 @@ describe('焦点上报不是正文', () => {
   })
 })
 
-describe('开一次焦点上报（写字节 ＋ 挂监听 ＋ 复原）', () => {
-  test('开就写 FOCUS_ON；收摊写 FOCUS_OFF，只写一次，监听也摘干净', () => {
-    // 最小的一对假流：只认这一件用到的那两个方法（不引 node:stream，免得把终端行为也演一遍）。
+describe('开一次焦点上报（设 raw ＋ 写字节 ＋ 挂监听 ＋ 复原）', () => {
+  test('开就先设 raw 再写 FOCUS_ON；收摊写 FOCUS_OFF，只写一次，监听也摘干净', () => {
+    // 最小的一对假流：只认这一件用到的那几个方法（不引 node:stream，免得把终端行为也演一遍）。
     const listeners = new Set<(chunk: Buffer | string) => void>()
+    /** 顺序账：raw 的设定与写出的字节都记一笔——修回显（D75）要的就是这个先后。 */
+    const events: string[] = []
     const stdin = {
+      setRawMode(raw: boolean) { events.push(raw ? 'raw-on' : 'raw-off') },
       on(_event: 'data', listener: (chunk: Buffer | string) => void) { listeners.add(listener) },
       off(_event: 'data', listener: (chunk: Buffer | string) => void) { listeners.delete(listener) },
     }
-    const written: string[] = []
-    const report = openFocusReport(stdin, { write: (chunk: string) => { written.push(chunk) } })
+    const report = openFocusReport(stdin, { write: (chunk: string) => { events.push(chunk) } })
 
-    expect(written).toEqual([FOCUS_ON])
+    // **raw 先行，再写 FOCUS_ON**——顺序反了，Ghostty 的「开模式立即上报」会落在
+    // canonical＋echo 的窗口里，被 tty 回显成字面 `^[[I` 印在 banner 上方。
+    expect(events).toEqual(['raw-on', FOCUS_ON])
     expect(listeners.size).toBe(1)
 
     // 字节喂进来 ⇒ 闸门认到焦点（与真终端同形：一条 3 字节）
@@ -147,7 +151,8 @@ describe('开一次焦点上报（写字节 ＋ 挂监听 ＋ 复原）', () => 
 
     report.close()
     report.close() // 复原只做一次
-    expect(written).toEqual([FOCUS_ON, FOCUS_OFF])
+    // close 只摘监听＋写 FOCUS_OFF——**不动 raw**（Ink 还持有这根流，复位归它）
+    expect(events).toEqual(['raw-on', FOCUS_ON, FOCUS_OFF])
     expect(listeners.size).toBe(0)
   })
 })
