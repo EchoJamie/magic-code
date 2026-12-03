@@ -37,7 +37,7 @@ test('六类设置的实际配置消费：连接/映射/材料/角色/根/呈现
   const skill = join(g.workspace, 'extra', 'demo'); mkdirSync(skill, { recursive: true }); writeFileSync(join(skill, 'SKILL.md'), '---\nname: demo\ndescription: 示例技能\n---\n只读查证')
   await g.apply({ type: 'sources.set', source: 'skills.sources', paths: [join(g.workspace, 'extra')] })
   await g.apply({ type: 'workspace.set', roots: [g.workspace] })
-  await g.apply({ type: 'prefs.set', statusLine: { cells: ['workspace', 'model', 'reasoning', 'context', 'session'], color: false }, reducedMotion: true })
+  await g.apply({ type: 'prefs.set', statusLine: { cells: ['workspace', 'model', 'reasoning', 'context', 'session'], color: false }, motionStyle: 'off' })
   const loaded = loadConfig({ magic: g.context.magic }), config = loaded.config
   expect(config.models?.cantrip?.model).toBe('deepseek-v4-pro'); expect(config.models?.spell?.model).toBe('deepseek-v4-pro'); expect(config.models?.arcane?.model).toBe('deepseek-flash')
   const picked = resolveModelChoice({ providers: config.providers, configuredModels: config.models, config: config.agentRoles?.reviewer?.model })
@@ -79,18 +79,18 @@ test('实验性 · 语音输入写进 experimental 段；关掉就把那一段�
 
 test('首次文件新建/同mtime内容外改/两入口旧快照/损坏JSON均拒绝覆盖', async () => {
   const g = setup(); const before = await g.settings.read()
-  await g.apply({ type: 'prefs.set', reducedMotion: true })
-  await expect(g.settings.apply({ type: 'prefs.set', reducedMotion: false }, before.stamp)).rejects.toThrow('修改')
+  await g.apply({ type: 'prefs.set', motionStyle: 'off' })
+  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'starburst' }, before.stamp)).rejects.toThrow('修改')
   const snapshot = await g.settings.read(), time = statSync(g.config)
   writeFileSync(g.config, JSON.stringify({ dataDir: g.dataDir, motion: { reduced: false } })); utimesSync(g.config, time.atime, time.mtime)
   const external = readFileSync(g.config, 'utf8')
-  await expect(g.settings.apply({ type: 'prefs.set', reducedMotion: true }, snapshot.stamp)).rejects.toThrow('修改')
+  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'off' }, snapshot.stamp)).rejects.toThrow('修改')
   expect(readFileSync(g.config, 'utf8')).toBe(external)
   writeFileSync(g.config, '{"apiKey":"SENTINEL_BROKEN_KEY",')
   await expect(g.settings.read()).rejects.toThrow('合法 JSON')
   try { await g.settings.read() } catch (error) { expect(String(error)).not.toContain('SENTINEL_BROKEN_KEY') }
   const stamp = configStamp(g.config)
-  await expect(g.settings.apply({ type: 'prefs.set', reducedMotion: true }, stamp)).rejects.toThrow()
+  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'off' }, stamp)).rejects.toThrow()
   expect(readFileSync(g.config, 'utf8')).toBe('{"apiKey":"SENTINEL_BROKEN_KEY",')
   const path = join(g.base, 'new.json')
   const missing = null
@@ -163,7 +163,7 @@ test('残留 dataDir 无论类型都不出现在设置中，保存其它字段�
     const snapshot = await g.settings.read()
     expect(snapshot.base).toBe(g.base)
     expect(snapshot.configuration).not.toHaveProperty('dataDir')
-    await g.apply({ type: 'prefs.set', reducedMotion: true })
+    await g.apply({ type: 'prefs.set', motionStyle: 'off' })
     const saved = JSON.parse(readFileSync(g.config, 'utf8'))
     expect(saved.dataDir).toEqual(dataDir)
     expect(saved.unrelated).toEqual({ keep: true })
@@ -172,9 +172,9 @@ test('残留 dataDir 无论类型都不出现在设置中，保存其它字段�
 
 test('耗时口径沿配置保存重开，恢复默认删除显式键且保留其他设置', async () => {
   const g = setup()
-  await g.apply({ type: 'prefs.set', turnDuration: 'active', reducedMotion: true })
+  await g.apply({ type: 'prefs.set', turnDuration: 'active', motionStyle: 'off' })
   expect(loadConfig({ magic: g.context.magic }).config.turnDuration).toBe('active')
   await g.apply({ type: 'prefs.set', turnDuration: 'elapsed' })
   expect(g.raw()).not.toHaveProperty('turnDuration')
-  expect(loadConfig({ magic: g.context.magic }).config.motion?.reduced).toBe(true)
+  expect(loadConfig({ magic: g.context.magic }).config.motion?.style).toBe('off')
 })

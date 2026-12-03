@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
 
-export type SpinnerStyle = 'starburst' | 'breathe' | 'dots'
+export type SpinnerStyle = 'starburst' | 'dots' | 'breathe' | 'off'
 
 export type SpinnerProps = {
   readonly active?: boolean | undefined
@@ -21,6 +21,8 @@ export function spinnerFrameAt(
   style: SpinnerStyle = 'starburst',
   reducedMotion = false,
 ): string {
+  // `off` ＝ 无图标（2026-12-04）——进行中那一格只留文字与秒数；静态（`breathe`/减动效）是点。
+  if (style === 'off') return ''
   if (reducedMotion || style === 'breathe') return SYMBOLS.dot
   const frames = style === 'dots' ? SYMBOLS.dotsFrames : SYMBOLS.spinnerFrames
   const interval = style === 'dots' ? SYMBOLS.dotsIntervalMs : SYMBOLS.spinnerIntervalMs
@@ -75,7 +77,7 @@ export function Spinner({
 
   return (
     <Box flexDirection="row" gap={1}>
-      <Text color={color ?? theme.accent.brand}>{glyph}</Text>
+      {glyph !== '' ? <Text color={color ?? theme.accent.brand}>{glyph}</Text> : null}
       {label !== undefined && label !== '' ? (
         <Text color={theme.text.primary}>{label}</Text>
       ) : null}

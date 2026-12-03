@@ -29,15 +29,15 @@ test('Swift 原生配置保存与真实 Engine 动态采用、TUI 本地保存�
   const request = (action?: SettingsAction, stamp?: string | null) => runNativeSettings({ request: crypto.randomUUID(), home: g.home, base: g.base, configPath: path, ...(action ? { action, stamp } : {}) }, {})
   try {
     const before = (await request()).snapshot!
-    const saved = await request({ type: 'prefs.set', statusLine: { cells: ['workspace', 'session'], color: false }, reducedMotion: true }, before.stamp)
+    const saved = await request({ type: 'prefs.set', statusLine: { cells: ['workspace', 'session'], color: false }, motionStyle: 'off' }, before.stamp)
     expect(saved.saved).toBe(true)
-    await waitFor(() => events.some(e => e.kind === 'prefs.state' && e.data.reducedMotion))
+    await waitFor(() => events.some(e => e.kind === 'prefs.state' && e.data.spinnerStyle === 'off'))
     const content = readFileSync(path, 'utf8')
-    const conflict = await request({ type: 'prefs.set', reducedMotion: false }, before.stamp)
+    const conflict = await request({ type: 'prefs.set', motionStyle: 'starburst' }, before.stamp)
     expect(conflict.saved).toBe(false); expect(conflict.error).toContain('修改'); expect(readFileSync(path, 'utf8')).toBe(content)
     events.length = 0
-    terminal.send({ type: 'prefs.set', reducedMotion: false })
-    await waitFor(() => events.some(e => e.kind === 'prefs.state' && !e.data.reducedMotion))
+    terminal.send({ type: 'prefs.set', motionStyle: 'starburst' })
+    await waitFor(() => events.some(e => e.kind === 'prefs.state' && e.data.spinnerStyle !== 'off'))
     expect((await request()).snapshot!.configuration.motion).toEqual({})
     events.length = 0
     writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), statusLine: { cells: ['model', 'context'] } }))
@@ -58,12 +58,12 @@ test('TS 与 Swift 按同一文件格式交叉编辑，字段校验、凭据隐�
     { type: 'mcp.save', name: 'local', server: { command: 'echo', args: ['中文'] }, secrets: { PRIVATE_TOKEN: 'MCP_SECRET_SENTINEL' } },
     { type: 'sources.set', source: 'rules.sources', paths: ['~/规则', '/tmp/来源'] },
     { type: 'workspace.set', roots: [g.home] },
-    { type: 'prefs.set', statusLine: { cells: ['workspace', 'model'], color: false }, reducedMotion: true },
+    { type: 'prefs.set', statusLine: { cells: ['workspace', 'model'], color: false }, motionStyle: 'off' },
     { type: 'diagnostics.set', debugMode: true, logLevel: 'trace' },
     { type: 'provider.save', provider: 'local', name: '重命名', apiKey: 'KEY_SECRET_SENTINEL' },
     { type: 'model.override', provider: 'local', model: '原始型号/Case-Sensitive', override: null },
     { type: 'role.remove', id: 'review' }, { type: 'mcp.remove', name: 'local' },
-    { type: 'workspace.set', roots: null }, { type: 'prefs.set', reducedMotion: false },
+    { type: 'workspace.set', roots: null }, { type: 'prefs.set', motionStyle: 'starburst' },
   ]
   writeFileSync(g.configPath, JSON.stringify({ future: { nested: ['保留', { enabled: true }] } }), { mode: 0o600 })
   try {
@@ -146,7 +146,7 @@ test('两端对规范化目录别名使用同一把锁；任一端持锁时另�
     expect((await runNativeSettings(request)).snapshot?.stamp).toBe(stamp)
     const held = await acquireFileLock(g.configPath)
     try {
-      const blocked = await runNativeSettings({ ...request, stamp, action: { type: 'prefs.set', reducedMotion: true } })
+      const blocked = await runNativeSettings({ ...request, stamp, action: { type: 'prefs.set', motionStyle: 'off' } })
       expect(blocked.saved).toBe(false); expect(blocked.error).toContain('正在写入')
     } finally { held.release() }
     const release = await holdNativeSettingsLock(request)
@@ -154,7 +154,7 @@ test('两端对规范化目录别名使用同一把锁；任一端持锁时另�
       const blocked = await editConfigFile({ path: g.configPath, expectedStamp: stamp, update: raw => ({ ok: true, raw: { ...raw, debugMode: true } }) })
       expect(blocked.ok).toBe(false); expect(readFileSync(g.configPath, 'utf8')).toBe('{}')
     } finally { await release() }
-    const saved = await runNativeSettings({ ...request, stamp, action: { type: 'prefs.set', reducedMotion: true } })
+    const saved = await runNativeSettings({ ...request, stamp, action: { type: 'prefs.set', motionStyle: 'off' } })
     expect(saved.saved).toBe(true)
     const stale = await editConfigFile({ path: g.configPath, expectedStamp: stamp, update: raw => ({ ok: true, raw: { ...raw, debugMode: true } }) })
     expect(stale.ok).toBe(false)
@@ -244,12 +244,12 @@ test('配置目标与指纹分别核对，坏 JSON 不覆盖，Engine 状态不�
     await expect(runNativeSettings({ ...g, configPath: join(g.home, 'other.json') }, {})).rejects.toThrow('配置路径')
     writeFileSync(g.configPath, '{ broken')
     const before = readFileSync(g.configPath, 'utf8')
-    const bad = await runNativeSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'prefs.set', reducedMotion: true } }, {})
+    const bad = await runNativeSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'prefs.set', motionStyle: 'off' } }, {})
     expect(bad.saved).toBe(false); expect(bad.error).toBeDefined(); expect(readFileSync(g.configPath, 'utf8')).toBe(before)
     writeFileSync(g.configPath, '{}')
     const read = await runNativeSettings(g, {})
     writeFileSync(g.configPath, '{"motion":{"reduced":false}}')
-    const conflict = await runNativeSettings({ ...g, stamp: read.snapshot!.stamp, action: { type: 'prefs.set', reducedMotion: true } }, {})
+    const conflict = await runNativeSettings({ ...g, stamp: read.snapshot!.stamp, action: { type: 'prefs.set', motionStyle: 'off' } }, {})
     expect(conflict.saved).toBe(false); expect(conflict.error).toContain('已被修改')
   } finally { g.close() }
 }, 60000)
@@ -276,7 +276,7 @@ test('原生模型列表与 TS 缓存互通：非认证编辑沿用，换凭据�
     expect(row(await settings.read()).cache).toEqual(nativeRow.cache)
     await settings.apply({ type: 'provider.save', provider: 'official', name: '已重命名' }, configStamp(g.configPath))
     expect(row((await native()).snapshot!).cache?.snapshot?.models).toEqual(nativeRow.cache!.snapshot!.models)
-    expect((await native({ type: 'prefs.set', reducedMotion: true })).saved).toBe(true)
+    expect((await native({ type: 'prefs.set', motionStyle: 'off' })).saved).toBe(true)
     expect(row(await settings.read()).cache?.snapshot?.models).toEqual(nativeRow.cache!.snapshot!.models)
     hold = new Promise<void>(resolve => { release = resolve })
     const late = native({ type: 'model.refresh', provider: 'official' })

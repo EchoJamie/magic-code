@@ -10,7 +10,7 @@ import type { InputManage, InputPurpose } from './input.ts'
  * `events.ts` 的判别联合视图 `KernelEvent`。
  */
 
-import type { StatusLineConfig } from '../shared/config.ts'
+import type { StatusLineConfig, SpinnerStyle, ThemeConfig } from '../shared/config.ts'
 import type { InputRefPlace } from './entries.ts'
 import type { BlobRef, RecordId, SessionId } from '../shared/ids.ts'
 import type { ModelChoice, ReasoningSetting } from '../shared/model.ts'
@@ -546,6 +546,9 @@ export type PrefsSet = { readonly type: 'prefs.set' } & PrefsSetRequest
  */
 export type PrefsSetRequest = {
   readonly statusLine?: StatusLineConfig
+  readonly theme?: ThemeConfig
+  /** 动效图标风格（U112 · 2026-12-04）——替代已退役的 `reducedMotion`。 */
+  readonly motionStyle?: SpinnerStyle
   readonly turnDuration?: import('../shared/config.ts').TurnDurationMode
   /** 输入提交的缺省方式（一期）：`queue` 队列按序（缺省）· `insert` 打断插入。 */
   readonly inputMode?: import('../shared/config.ts').InputMode

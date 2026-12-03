@@ -157,7 +157,7 @@ describe('I5 单一动效源 · ActivityBar 舒缓星芒 & reducedMotion', () =>
     expect(frames).toEqual(['·', '✢', '✳', '✶'])
     expect(spinnerFrameAt(220, 'starburst', true)).toBe('●')
 
-    const stage = createStage({ reducedMotion: true })
+    const stage = createStage({ spinnerStyle: 'off' })
     stage.feed([
       event('turn.start', {}, { id: 70 }),
       event('tool.call', { name: 'exec', args: { cmd: 'sleep 9' } }, { id: 71 }),

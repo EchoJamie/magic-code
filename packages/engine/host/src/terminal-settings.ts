@@ -83,7 +83,17 @@ export function terminalSettings(transport: ControlTransport, magic: MagicHome, 
     try {
       if (command.type === 'prefs.set') {
         const config = loadConfig({ magic }).config
-        emit('prefs.state', { statusLine: config.statusLine, turnDuration: config.turnDuration ?? 'elapsed', reducedMotion: config.motion?.reduced === true, voice: config.experimental?.voice === true, inputMode: config.inputMode ?? 'queue', note })
+        emit('prefs.state', {
+          statusLine: config.statusLine,
+          turnDuration: config.turnDuration ?? 'elapsed',
+          themePreset: config.theme?.preset ?? 'crisp-obsidian',
+          themeMode: config.theme?.mode ?? 'auto',
+          // 动效读取口径（2026-12-04）：`motion.style` 说了算；旧 `reduced: true` 迁译成 `off`。
+          spinnerStyle: config.motion?.style ?? (config.motion?.reduced === true ? 'off' : 'starburst'),
+          voice: config.experimental?.voice === true,
+          inputMode: config.inputMode ?? 'queue',
+          note,
+        })
       } else if (command.type === 'web.configure') {
         const config = loadConfig({ magic }).config
         emit('web.state', {

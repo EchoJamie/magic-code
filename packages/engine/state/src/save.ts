@@ -321,7 +321,7 @@ export async function setPrefs(input: {
   readonly validate?: (raw: Record<string, unknown>) => void
   readonly request: PrefsSetRequest & { readonly ackTimeoutMs?: number | null }
 }): Promise<SaveOutcome> {
-  const { statusLine, reducedMotion, turnDuration, voice, inputMode, ackTimeoutMs } = input.request
+  const { statusLine, reducedMotion, theme, motionStyle, turnDuration, voice, inputMode, ackTimeoutMs } = input.request
 
   return editConfigFile({
     path: input.path,
@@ -337,6 +337,20 @@ export async function setPrefs(input: {
         }
       }
 
+      // 主题（2026-12-04）：预设与明暗**各归各键**，缺省（`crisp-obsidian` ＋ `auto`）不落笔——
+      // 同 motion/voice 那条「配置里不留一句从来不生效的话」的口径；段空了整段摘掉。
+      if (theme !== undefined) {
+        const section: Record<string, unknown> = {
+          ...(typeof next['theme'] === 'object' && next['theme'] !== null ? next['theme'] as Record<string, unknown> : {}),
+        }
+        if (theme.preset !== undefined && theme.preset !== 'crisp-obsidian') section['preset'] = theme.preset
+        else delete section['preset']
+        if (theme.mode !== undefined && theme.mode !== 'auto') section['mode'] = theme.mode
+        else delete section['mode']
+        if (Object.keys(section).length === 0) delete next['theme']
+        else next['theme'] = section
+      }
+
       // 动效那一段**只留它自己那一格**：`reduced: false` 是「没开」，与「没配过」同义
       // ⇒ 那一格**不留**（写一个 `false` 进去，配置里就多一句从来不生效的话）。
       // 整段因此空了就**把这一段摘掉**（同上：不留空壳）。
@@ -345,9 +359,22 @@ export async function setPrefs(input: {
       // 输入提交的缺省方式（一期）：`queue` 是缺省，不写进配置（同 motion 的「没配过」口径）
       if (inputMode === 'insert') next['inputMode'] = inputMode
       else if (inputMode === 'queue') delete next['inputMode']
-      if (reducedMotion !== undefined) {
-        if (reducedMotion) next['motion'] = { reduced: true }
-        else delete next['motion']
+      // 动效图标风格（2026-12-04）：`starburst` 是缺省不落笔；**落笔时顺手把已退役的
+      // `reduced` 清掉**——风格与开关不并存，留着它会在读取端分不清谁说了算。
+      if (motionStyle !== undefined || reducedMotion !== undefined) {
+        const motion: Record<string, unknown> = {
+          ...(typeof next['motion'] === 'object' && next['motion'] !== null ? next['motion'] as Record<string, unknown> : {}),
+        }
+        if (motionStyle !== undefined) {
+          if (motionStyle === 'starburst') delete motion['style']
+          else motion['style'] = motionStyle
+          delete motion['reduced']
+        } else if (reducedMotion !== undefined) {
+          if (reducedMotion) motion['reduced'] = true
+          else delete motion['reduced']
+        }
+        if (Object.keys(motion).length === 0) delete next['motion']
+        else next['motion'] = motion
       }
 
       // 实验性那一组（D75）——**只留开着的项**：`false` 与「没配过」同义，不写进去

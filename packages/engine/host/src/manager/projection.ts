@@ -128,7 +128,13 @@ export function installProjection(ctx: ManagerContext): void {
     for (const conn of clients.values()) if (conn !== except) conn.link.send({
       t: 'ev', gen: null, event: {
         id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'prefs.state', data: {
-          ...(config.statusLine === undefined ? {} : { statusLine: config.statusLine }), turnDuration: config.turnDuration ?? 'elapsed', reducedMotion: config.motion?.reduced === true, voice: config.experimental?.voice === true,
+          ...(config.statusLine === undefined ? {} : { statusLine: config.statusLine }),
+          turnDuration: config.turnDuration ?? 'elapsed',
+          themePreset: config.theme?.preset ?? 'crisp-obsidian',
+          themeMode: config.theme?.mode ?? 'auto',
+          // 动效读取口径（2026-12-04）：`motion.style` 说了算；旧 `reduced: true` 迁译成 `off`。
+          spinnerStyle: config.motion?.style ?? (config.motion?.reduced === true ? 'off' : 'starburst'),
+          voice: config.experimental?.voice === true,
         }
       }
     })

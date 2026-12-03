@@ -167,8 +167,8 @@ async function main(): Promise<void> {
   ])
   await save(out, '08-通读-一轮', whole.getView())
 
-  // **减少动效**那一档也留一张（进行中那一位定住、秒数照旧）
-  const still = live('看看这个文件', [...ENOUGH, ...call('exec', { cmd: 'sleep 2 && chmod 755 .' })], { reducedMotion: true })
+  // **「无动效」那一档也留一张（进行中那一位定住、秒数照旧）——旧 `reducedMotion` 的替身
+  const still = live('看看这个文件', [...ENOUGH, ...call('exec', { cmd: 'sleep 2 && chmod 755 .' })], { spinnerStyle: 'off' })
   await save(out, '09-减少动效-进行中', still.getView(), AT + 71 + 1_400)
 
   // —— 四 · 配置那一屏（③ 的入口：`/config` 多两行 ＋ 状态行那一屏）——

@@ -11,6 +11,10 @@ import type {
   StatusLineConfig,
   StatusLineCell,
   MotionConfig,
+  SpinnerStyle,
+  ThemeConfig,
+  ThemeModeChoice,
+  ThemePresetChoice,
   ExperimentalConfig,
   McpConfig,
   McpServerConfig,
@@ -622,7 +626,28 @@ function asMotion(value: unknown, path: string): MotionConfig {
   if (raw['reduced'] !== undefined && typeof raw['reduced'] !== 'boolean') {
     throw new ConfigError(path, 'motion.reduced 须是布尔值')
   }
-  return raw['reduced'] === undefined ? {} : { reduced: raw['reduced'] as boolean }
+  if (raw['style'] !== undefined && !['starburst', 'dots', 'breathe', 'off'].includes(String(raw['style']))) {
+    throw new ConfigError(path, 'motion.style 须是 starburst / dots / breathe / off 之一')
+  }
+  const section: { reduced?: boolean; style?: SpinnerStyle } = {}
+  if (raw['reduced'] !== undefined) section['reduced'] = raw['reduced'] as boolean
+  if (raw['style'] !== undefined) section['style'] = raw['style'] as SpinnerStyle
+  return section
+}
+
+/** 主题段（2026-12-04）——预设与明暗各归各键；可配面见 `ThemePresetChoice` / `ThemeModeChoice`。 */
+function asTheme(value: unknown, path: string): ThemeConfig {
+  const raw = asObject(value, path, 'theme')
+  if (raw['preset'] !== undefined && !['crisp-obsidian', 'warm-carbon', 'deep-ink'].includes(String(raw['preset']))) {
+    throw new ConfigError(path, 'theme.preset 须是 crisp-obsidian / warm-carbon / deep-ink 之一')
+  }
+  if (raw['mode'] !== undefined && !['auto', 'light', 'dark'].includes(String(raw['mode']))) {
+    throw new ConfigError(path, 'theme.mode 须是 auto / light / dark 之一')
+  }
+  const section: { preset?: ThemePresetChoice; mode?: ThemeModeChoice } = {}
+  if (raw['preset'] !== undefined) section['preset'] = raw['preset'] as ThemePresetChoice
+  if (raw['mode'] !== undefined) section['mode'] = raw['mode'] as ThemeModeChoice
+  return section
 }
 
 /** 读取并校验配置；位置由入口传入，未知顶层键不参与行为。 */
@@ -725,6 +750,7 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
   if (raw.inputMode !== undefined && raw.inputMode !== 'queue' && raw.inputMode !== 'insert') throw new ConfigError(path, 'inputMode 须是 queue / insert')
   const ackTimeoutMs = asContextWindow(raw['ackTimeoutMs'], path, 'ackTimeoutMs')
   const motion = raw['motion'] === undefined ? undefined : asMotion(raw['motion'], path)
+  const theme = raw['theme'] === undefined ? undefined : asTheme(raw['theme'], path)
   const experimental = raw['experimental'] === undefined ? undefined : asExperimental(raw['experimental'], path)
 
   return {
@@ -750,6 +776,7 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
       ...(raw.debugMode === undefined ? {} : { debugMode: raw.debugMode as boolean }),
       ...(raw.logLevel === undefined ? {} : { logLevel: raw.logLevel as import('@magic/contracts').LogLevel }),
       ...(motion === undefined ? {} : { motion }),
+      ...(theme === undefined ? {} : { theme }),
       ...(experimental === undefined ? {} : { experimental }),
       ...(raw.turnDuration === undefined ? {} : { turnDuration: raw.turnDuration as 'elapsed' | 'active' }),
       ...(raw.inputMode === undefined ? {} : { inputMode: raw.inputMode as 'queue' | 'insert' }),

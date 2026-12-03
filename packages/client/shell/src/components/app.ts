@@ -62,7 +62,7 @@ export function AppView({
 }: AppViewProps) {
   const safeColumns = Math.max(20, columns || 80)
   const safeRows = Math.max(8, rows || 24)
-  const motionNow = view.reducedMotion ? null : now
+  const motionNow = view.spinnerStyle === 'off' ? null : now
 
   const { plan } = liveLayoutOf(view, safeColumns, safeRows)
   const maxDraft = maxDraftLines(safeRows)
@@ -356,12 +356,12 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
   const rows = Math.max(8, windowSize.rows || 24)
   const { plan } = liveLayoutOf(view, columns, rows)
 
-  const pulseAt = useWaitingPulse(statusSlice.status.state, statusSlice.reducedMotion)
+  const pulseAt = useWaitingPulse(statusSlice.status.state, statusSlice.spinnerStyle === 'off')
   const pulsing = pulseAt !== null && Date.now() - pulseAt < PULSE_MS
 
   // I5: Main conversation uses ActivityBar's isolated internal timer; root clock only ticks
   // for legacy picker panels (`tone === 'run'`) until T4 replaces them.
-  const panelRunning = overlaySlice.active !== null && view.dock.kind === 'picker' && !statusSlice.reducedMotion && view.dock.picker.rows.some((row) => row.tone === 'run')
+  const panelRunning = overlaySlice.active !== null && view.dock.kind === 'picker' && statusSlice.spinnerStyle !== 'off' && view.dock.picker.rows.some((row) => row.tone === 'run')
   const now = useLiveClock(panelRunning || pulsing)
 
   const inScreen = useRef(false)
@@ -497,7 +497,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
     columns,
     rows,
     now,
-    pulseAt: view.reducedMotion ? null : pulseAt,
+    pulseAt: view.spinnerStyle === 'off' ? null : pulseAt,
     theme: resolvedTheme,
     home,
   })

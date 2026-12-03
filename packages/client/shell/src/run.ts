@@ -51,7 +51,10 @@ export type RunTuiOptions = {
   readonly turnDuration?: 'elapsed' | 'active' | undefined
   /** 输入提交的缺省方式（一期）：`queue`（缺省）· `insert`。此后随 `prefs.state` 走。 */
   readonly inputMode?: import('@magic/contracts').InputMode | undefined
-  readonly reducedMotion?: boolean | undefined
+  readonly themePreset?: import('@magic/contracts').ThemePresetChoice | undefined
+  readonly themeMode?: import('@magic/contracts').ThemeModeChoice | undefined
+  /** **动效图标风格**（2026-12-04）——缺省 `starburst`；旧 `reducedMotion` 由装配迁译成 `off`。 */
+  readonly spinnerStyle?: import('@magic/contracts').SpinnerStyle | undefined
   readonly contextWindow?: number | null | undefined
   /**
    * **开局落地的那一档模型**（状态行 ③ 的开机那一格）。
@@ -164,7 +167,9 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     settingsOnly: options.settingsOnly,
     copyText: options.copyText,
     statusLine: options.statusLine,
-    reducedMotion: options.reducedMotion,
+    themePreset: options.themePreset,
+    themeMode: options.themeMode,
+    spinnerStyle: options.spinnerStyle,
     turnDuration: options.turnDuration,
     inputMode: options.inputMode,
     contextWindow: options.contextWindow ?? null,
