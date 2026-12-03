@@ -335,6 +335,37 @@ describe('T2 main-screen zones and invariants', () => {
     expect(reducedFrame.plainText).toContain('5s')
   })
 
+  test('长会话名在宽窗口下**完整显示**——截断只由预算说了算（曾经硬截 20 列）', () => {
+    const view = createView()
+    const LONG = '会'.repeat(50)
+    const bar = renderDark(
+      <StatusBar
+        status={{ ...view.status, state: 'idle', session: LONG }}
+        columns={120}
+        cells={['session']}
+        color
+        workspace={null}
+      />,
+    )
+    // 120 列的窗口，右边明明空着——会话名一字不截
+    expect(bar.plainText).toContain(LONG)
+    expect(bar.plainText).not.toContain('…')
+
+    // 窄屏仍不折行：放不下就裁到放得下（先裁超长格，再丢格）
+    const narrow = renderDark(
+      <StatusBar
+        status={{ ...view.status, state: 'idle', session: LONG }}
+        columns={40}
+        cells={['session']}
+        color
+        workspace={null}
+      />,
+    )
+    expect(narrow.plainText.split('\n')).toHaveLength(1)
+    expect(narrow.plainText).not.toContain(LONG)
+    expect(narrow.plainText).toContain('…')
+  })
+
   test('StatusBar separates semantic cells via Flexbox gap (zero `·`), colors context warnings, stays single-line at 60 cols, and keeps statusLinePreview contract', () => {
     const theme = resolveTheme()
     const view = createView()

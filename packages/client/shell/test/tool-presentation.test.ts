@@ -110,6 +110,12 @@ describe('差距 1 · diff 审阅——改了文件，看得见改了什么', ()
 
     expect(frame.record.filter((line) => line.text.includes('const v = 0')).length).toBe(1)
     expect(frame.record.filter((line) => line.text.includes('const v = 1')).length).toBe(1)
+
+    // 底色**铺到行末**——行末空白那几格也是增/删行的底色（曾经 Box 收缩到内容宽，
+    // 短行的红绿底停在文本末端，右侧露终端底色）。⚠️ 用 rawCellsOf 的**真末格**量——
+    // cellsOf 会裁掉行尾空白，.at(-1) 落在文本尾的词级强调格上。
+    expect(frame.rawCellsOf(frame.rowOf('-   const v = 0')).at(-1)?.bg).toBe(theme.surface.diffDel!.toLowerCase())
+    expect(frame.rawCellsOf(frame.rowOf('+   const v = 1')).at(-1)?.bg).toBe(theme.surface.diffAdd!.toLowerCase())
   })
 
   test('**没做成就不给 diff**——那是「打算」，不是发生过的事；报的是缘由', async () => {

@@ -153,7 +153,7 @@ export function ToolCallBlock({ row, columns, expanded = false, lost = false }: 
             <Text color={theme.text.subtle}>{`${SYMBOLS.tree}  `}</Text>
             <Text color={theme.text.muted}>{row.elapsedMs !== null ? `Edited (${durationLabel(row.elapsedMs)})` : 'Edited'}</Text>
           </Box>
-          <DiffView oldText={editOld} newText={editNew} maxLines={expanded ? 0 : 16} indent={4} showSummary />
+          <DiffView oldText={editOld} newText={editNew} maxLines={expanded ? 0 : 16} indent={4} showSummary columns={columns - 2} />
         </Box>
       ) : expanded && hasUnifiedDiff ? (
         <Box flexDirection="column">
@@ -161,7 +161,7 @@ export function ToolCallBlock({ row, columns, expanded = false, lost = false }: 
             <Text color={theme.text.subtle}>{`${SYMBOLS.tree}  `}</Text>
             <Text color={theme.text.muted}>{summary}</Text>
           </Box>
-          <DiffView unified={outputLines.join('\n')} maxLines={0} indent={4} />
+          <DiffView unified={outputLines.join('\n')} maxLines={0} indent={4} columns={columns - 2} />
         </Box>
       ) : (
         <Box flexDirection="column">
