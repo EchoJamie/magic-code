@@ -145,12 +145,14 @@ export function installCommands(ctx: ManagerContext): void {
               diagnosticLog.write('info', 'client.missing-session', { ...identity, session: resume.query })
             }
             void ctx.catalog(conn)
-            return
+            // **不在此返回**（三期 · docker 化）：未匹配的连接已被归零为空白窗口——
+            // 与 /clear、session.new 同一状态，落到下方「连接即预热」获得预热件配对，
+            // 用户接下来的 /resume 或首条消息都不必等装配。
           }
 
           // 已在运行则接回；完成的会话只读历史，直到下一次明确输入。
           if (resolvedSession !== null) {
-            if (message.reattach && resume?.archived === true) {
+            if (message.reattach && resume?.status === 'matched' && resume.archived === true) {
               conn.link.send({ t: 'target', gen: null, session: resolvedSession })
               void ctx.catalog(conn).then(() => ctx.readHistory(conn, resolvedSession))
               ctx.native.changed()
@@ -163,7 +165,6 @@ export function installCommands(ctx: ManagerContext): void {
           // **连接即预热**（三期 · docker 化）：连接上没有会话也要有执行者配对——
           // 空白执行者（session=null）先起好，首条消息由它接手（会话由 engine 建好后
           // 通过 session.open 配给它）。已在运行的会话不受影响；预热件空闲由保活规则收。
-          // （resume 结论未匹配的连接在上面已自带出路：下一条命令照常 spawn/retarget。）
           if (conn.target === undefined && !ctx.stopped) {
             const warmed = ctx.spawnFresh(conn)
             if (warmed !== undefined) diagnosticLog.write('info', 'executor.prewarm', { ...identity, conn: conn.id })

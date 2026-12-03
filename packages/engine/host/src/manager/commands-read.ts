@@ -274,7 +274,7 @@ export function installReadCommands(ctx: ManagerContext): {
       return true
     }
     if (command.type === 'session.list') { void catalog(conn, command.archived ?? false); return true }
-    if (command.type === 'git.refresh' && conn.target === undefined) {
+    if (command.type === 'git.refresh' && (conn.target === undefined || conn.target.run.session === null)) {
       let primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots()[0] ?? conn.cwd
       let activeRoot = primaryRoot
       if (conn.selectedSession !== null) {
@@ -297,7 +297,7 @@ export function installReadCommands(ctx: ManagerContext): {
       }
       return true
     }
-    if (command.type === 'worktree.list' && conn.target === undefined) {
+    if (command.type === 'worktree.list' && (conn.target === undefined || conn.target.run.session === null)) {
       let primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots()[0] ?? conn.cwd
       let activeRoot = primaryRoot
       if (conn.selectedSession !== null) {
