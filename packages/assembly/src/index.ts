@@ -734,9 +734,20 @@ export function assemble(options: AssembleOptions): Assembly {
     onMcpReconnect: async (server) => { const note = await reconnectMcp(server); await listMcp(note) },
     onGitRefresh: () => emitGitState(true),
     onWorktreeList: async (requestId) => {
+      // **只服务有会话的执行**（三期 · 职责边界）：无会话链（预热件）不在此答——
+      // 无目标的 git/worktree 查询由管理者自答（事实源＝配置与库，实时）；
+      // 这里拿发车快照的 workspace 去跑空 session 仲裁既不实时也不完整。
+      if (chain === undefined) {
+        sink.emit(stampOrEphemeral('worktree.catalog', {
+          ...(requestId === undefined ? {} : { requestId }),
+          primaryRoot: '', activeRoot: '', projectName: '', multiRepo: false, repos: [], worktrees: [],
+          error: '执行者尚未采纳会话；无目标的 worktree 查询由管理者直接回答',
+        }))
+        return
+      }
       const primaryRoot = workspace.defaultRoot()
       const activeRoot = sandbox.activeRoot?.() ?? primaryRoot
-      const sid = chain?.session ?? ''
+      const sid = chain.session
       const reply = await runWorktreeOp(sid, { action: 'list', session: sid, primaryRoot, activeRoot })
       if (!reply.ok || reply.list === undefined) {
         sink.emit(stampOrEphemeral('worktree.catalog', {
