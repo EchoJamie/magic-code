@@ -145,9 +145,10 @@ export function installCommands(ctx: ManagerContext): void {
               diagnosticLog.write('info', 'client.missing-session', { ...identity, session: resume.query })
             }
             void ctx.catalog(conn)
-            // **不在此返回**（三期 · docker 化）：未匹配的连接已被归零为空白窗口——
-            // 与 /clear、session.new 同一状态，落到下方「连接即预热」获得预热件配对，
-            // 用户接下来的 /resume 或首条消息都不必等装配。
+            // **归档是只读浏览态**（无论 reattach 与否）——不是空白窗口，不预热（起执行者
+            // 会破坏「归档只读重连不起执行者」的既定语义）。ambiguous/missing 才是真空白：
+            // 不在此返回，落入下方「连接即预热」获得预热件配对。
+            if (resume.status === 'archived') return
           }
 
           // 已在运行则接回；完成的会话只读历史，直到下一次明确输入。
@@ -262,6 +263,9 @@ export function installCommands(ctx: ManagerContext): void {
     // **读面先走**（T1.7）：纯读分发/目录/历史在 commands-read.ts——归不了读面才进写面。
     if (await read.handleReadCommand(conn, command)) return
     if ((command.type === 'git.refresh' || command.type === 'worktree.list') && conn.target !== undefined) {
+      // **预热件可能还在装配**（三期）——ready 闸会丢帧，等它就位再送（同透明接管/首条配对）。
+      // 这两条是**连接级查询**：预热件就是这条连接的工作容器，按连接的 workspace 回答。
+      if (!conn.target.run.ready) await ctx.control.waitUntilReady(conn.target).catch(() => undefined)
       send(conn.target, { t: 'cmd', cmd: command })
       return
     }

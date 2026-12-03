@@ -305,6 +305,8 @@ export function assemble(options: AssembleOptions): Assembly {
   }
 
   const emitGitState = (force = false): void => {
+    // **无会话链一律静默**（D5）：boot 尾部与事件边沿的刷新是启动/过程流的一部分——
+    // 无会话时一个事件都不发（「空手打开 boot 是空操作」由测试钉死）。
     if (chain === undefined) return
     const data = readCurrentGitState()
     const key = JSON.stringify(data)
@@ -317,6 +319,20 @@ export function assemble(options: AssembleOptions): Assembly {
     }
     lastGitKey = key
     sink.emit(chain.stamper.stamp('git.state', data))
+  }
+
+  /** **显式连接级查询**（`git.refresh` · 三期 docker 化）——预热件就是这条连接的工作容器：
+   *  无会话链按连接的 workspace 回答开屏状态栏；无束广播只发不落库（同 worktree.catalog）。 */
+  const emitGitStateForConnection = (force = false): void => {
+    if (chain === undefined) {
+      const data = readCurrentGitState()
+      const key = JSON.stringify(data)
+      if (!force && key === lastGitKey) return
+      lastGitKey = key
+      sink.emit(stampOrEphemeral('git.state', data))
+      return
+    }
+    emitGitState(force)
   }
 
   /** 当前展示会话的控制面事件使用转发铸造器；执行链使用自己的铸造器。 */
@@ -732,23 +748,16 @@ export function assemble(options: AssembleOptions): Assembly {
     // `model.list` 之于注册表）；答复走事件（`mcp.catalog`，不落库）
     onMcpList: () => listMcp(),
     onMcpReconnect: async (server) => { const note = await reconnectMcp(server); await listMcp(note) },
-    onGitRefresh: () => emitGitState(true),
+    onGitRefresh: () => emitGitStateForConnection(true),
     onWorktreeList: async (requestId) => {
-      // **只服务有会话的执行**（三期 · 职责边界）：无会话链（预热件）不在此答——
-      // 无目标的 git/worktree 查询由管理者自答（事实源＝配置与库，实时）；
-      // 这里拿发车快照的 workspace 去跑空 session 仲裁既不实时也不完整。
-      if (chain === undefined) {
-        sink.emit(stampOrEphemeral('worktree.catalog', {
-          ...(requestId === undefined ? {} : { requestId }),
-          primaryRoot: '', activeRoot: '', projectName: '', multiRepo: false, repos: [], worktrees: [],
-          error: '执行者尚未采纳会话；无目标的 worktree 查询由管理者直接回答',
-        }))
-        return
-      }
       const primaryRoot = workspace.defaultRoot()
       const activeRoot = sandbox.activeRoot?.() ?? primaryRoot
-      const sid = chain.session
-      const reply = await runWorktreeOp(sid, { action: 'list', session: sid, primaryRoot, activeRoot })
+      const sid = chain?.session
+      // **无会话链（预热件）也答**（三期 · docker 化）：list 是只读的项目事实，不经
+      // 会话仲裁（仲裁为变更协调设）——按连接的 workspace 直查本地 Port，无束广播只发不落库。
+      const reply = sid === undefined
+        ? { ok: true as const, list: await localWorktreePort.list({ session: '', primaryRoot, activeRoot }) }
+        : await runWorktreeOp(sid, { action: 'list', session: sid, primaryRoot, activeRoot })
       if (!reply.ok || reply.list === undefined) {
         sink.emit(stampOrEphemeral('worktree.catalog', {
           ...(requestId === undefined ? {} : { requestId }),
