@@ -63,7 +63,7 @@ for (const canonicalHome of [false, true]) for (const how of ['shutdown', 'signa
       await ui.send(input)
       await ui.key('enter')
       await ui.wait({ text: 'CONNECT_HISTORY_COMPLETE' }, { timeoutMs: 20_000 })
-      await ui.wait({ text: '○ 空闲' }, { timeoutMs: 20_000 })
+      await ui.wait({ text: '● Ready' }, { timeoutMs: 20_000 })
       await ui.wait({ text: 'CONNECT_PLAN_KEEP' })
       const before = database()
       expect(before.sessions).toHaveLength(1)
@@ -84,10 +84,10 @@ for (const canonicalHome of [false, true]) for (const how of ['shutdown', 'signa
         }
         const oldHost = host
         await oldHost.close(how)
-        await ui.wait({ text: '/connect 重连' }, { timeoutMs: 20_000 })
+        await ui.wait({ text: '/connect  ^C' }, { timeoutMs: 20_000 })
         const lost = await ui.capture({ label: `${action === 'Ctrl+R' ? 'ctrl-r' : 'slash'}-disconnected` })
-        expect(lost.text).toContain('/connect 重连')
-        expect(lost.text).not.toContain('○ 空闲')
+        expect(lost.text).toContain('/connect  ^C')
+        expect(lost.text).not.toContain('● Ready')
         const stopped = JSON.parse(readFileSync(join(oldHost.evidence, 'host.json'), 'utf8'))
         expect(stopped.code).toBe(0)
         expect(stopped.alreadyGone).toBe(false)
@@ -105,16 +105,16 @@ for (const canonicalHome of [false, true]) for (const how of ['shutdown', 'signa
         expect(host.pid).not.toBe(oldHost.pid)
         if (action === 'Ctrl+R') await ui.send(CTRL_R)
         else {
-          await ui.send('/connect', { until: { text: '› /connect' } })
+          await ui.send('/connect', { until: { text: '❯ /connect' } })
           await ui.key('enter')
         }
         // 历史刷新会替换临时连接回执；以恢复后的可见事实为准。
-        await ui.wait({ text: '○ 空闲' }, { timeoutMs: 15_000 })
+        await ui.wait({ text: '● Ready' }, { timeoutMs: 15_000 })
         await ui.wait({ text: 'CONNECT_HISTORY_COMPLETE' })
         await ui.wait({ text: 'CONNECT_PLAN_KEEP' })
         const restored = await ui.capture({ label: `${action === 'Ctrl+R' ? 'ctrl-r' : 'slash'}-restored` })
         staleDisconnectFlashes.push(...restored.lines.filter(line => line.trimStart().startsWith('▲') && line.includes('连接已断开')))
-        expect(restored.lines.some(line => line.includes(`› ${input}`))).toBe(true)
+        expect(restored.lines.some(line => line.includes(`❯ ${input}`))).toBe(true)
         if (action === 'Ctrl+R') expect(restored.text).toContain(draft)
         // 已连接重复刷新也只能读事实；同一 PTY 仍在，记录与模型往返不增长。
         for (let repeat = 0; repeat < 3; repeat++) {

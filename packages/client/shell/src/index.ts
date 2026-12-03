@@ -102,8 +102,6 @@ export {
   stepLines,
 } from './boards/conversation/plan.ts'
 export type { PlanBlock, PlanRow, PlanStyle, PlanWindow } from './boards/conversation/plan.ts'
-export { PlanList } from './components/plan.ts'
-export type { PlanListProps } from './components/plan.ts'
 
 // —— 显示部件（快照与自持组件用）——
 
@@ -120,7 +118,6 @@ export {
 export type { LogLine, LogRowProps, Segment, SpacerWalk } from './components/log.ts'
 export { Composer, placeholderOf } from './components/composer.ts'
 export type { ComposerTone } from './components/composer.ts'
-export { PickerList } from './components/picker.ts'
 export { StatusLine, statusLinePreview } from './components/status.ts'
 export { OverlayHost } from './ui/overlays/OverlayHost.tsx'
 export { createShellStore, useShellSlice } from './store/shellStore.ts'

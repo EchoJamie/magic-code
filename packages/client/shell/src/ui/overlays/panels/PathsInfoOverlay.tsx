@@ -19,7 +19,10 @@ function parseInfoRows(picker: Picker): readonly InfoCardRow[] {
   for (const raw of sourceLines) {
     const line = raw.trim()
     if (line === '') continue
-    const sep = line.indexOf('：') !== -1 ? line.indexOf('：') : line.indexOf(':')
+    const colonZh = line.indexOf('：')
+    const fullSp = line.indexOf('\u3000')
+    const colonEn = line.indexOf(':')
+    const sep = colonZh !== -1 ? colonZh : fullSp !== -1 ? fullSp : colonEn
     if (sep > 0 && sep < 24 && !line.slice(0, sep).includes('/')) {
       rows.push({
         label: line.slice(0, sep).trim(),

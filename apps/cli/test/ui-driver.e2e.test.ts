@@ -40,15 +40,15 @@ describe('工具自证', () => {
     try {
       await session.send('你好')
       // 屏上出现草稿 ＝ 字节经 PTY 落到了 Ink 的输入行
-      await session.wait({ text: '› 你好' })
+      await session.wait({ text: '❯ 你好' })
       const draft = await session.capture({ label: '草稿' })
       expect(draft.text).toContain('你好')
 
       await session.key('enter', { until: { text: '收到，我在。' }, timeoutMs: 4_000 })
 
       const sent = await session.capture({ label: '回话' })
-      // 记录区里那一行「› 你好」＝ 应用自己把这次交代记下了（不是我们这头记的）
-      expect(sent.text).toContain('› 你好')
+      // 记录区里那一行「❯ 你好」＝ 应用自己把这次交代记下了（不是我们这头记的）
+      expect(sent.text).toContain('❯ 你好')
     } finally {
       await session.close()
     }
@@ -75,7 +75,7 @@ describe('工具自证', () => {
     try {
       for (const [ask, answer] of [['甲', '第一答'], ['乙', '第二答']] as const) {
         await session.send(ask)
-        await session.wait({ text: `› ${ask}` })
+        await session.wait({ text: `❯ ${ask}` })
         await session.key('enter', { until: { text: answer }, timeoutMs: 4_000 })
       }
 
@@ -83,7 +83,7 @@ describe('工具自证', () => {
       // ⚠️ **换过一次取材**（U31 三轮）：原锚用的是起手那句空态引导语——那句已由用户定删
       //    （没有动作价值，原型早已删掉）。字标是这一屏上现在**唯一**起手就有、又一定会被
       //    两轮真回话顶进存档区的东西 ⇒ 判据（「`wait` 只查可见屏」）一个字没变。
-      const needle = '█   █  ███'
+      const needle = '█▄ ▄█  ▄▀▀▄'
       expect(plain(rawBytesOf(session.runDir))).toContain(needle)
 
       const screen = await session.screen()
@@ -115,7 +115,7 @@ describe('工具自证', () => {
     try {
       const pid = session.pid
       await session.send('甲')
-      await session.wait({ text: '› 甲' })
+      await session.wait({ text: '❯ 甲' })
 
       const before = await session.capture({ label: '之前' })
       const again = await session.capture({ label: '再来一次' })
@@ -137,7 +137,7 @@ describe('工具自证', () => {
     const runDir = session.runDir
 
     await session.send('清场')
-    await session.wait({ text: '› 清场' })
+    await session.wait({ text: '❯ 清场' })
     await session.key('enter', { until: { text: '收到，我在。' }, timeoutMs: 4_000 })
 
     const report = await session.close()
@@ -342,12 +342,12 @@ describe('-2 · 光标显隐与翻帧', () => {
       // - **新锚**：跑着的时候光标**显示着**，而且**就在输入行上**——它指向的位置就是插入点
       //   （左留白 1 ＋ `› ` 2 ＝ 第 3 列）。
       const live = await session.capture({ label: '应用中' })
-      const inputRow = live.lines.findIndex((line) => line.includes('› 交代一件事，回车发送'))
+      const inputRow = live.lines.findIndex((line) => line.includes('❯ Type a message or / for commands…'))
 
       expect(inputRow).toBeGreaterThanOrEqual(0) // 输入行在屏上（这一帧才有得量）
       expect(live.cursor.hidden).toBe(false) // 显示着——不是藏着的
       expect(live.cursor.y).toBe(inputRow) // **编辑位置**那一行（不是帧末的回退位）
-      expect(live.cursor.x).toBe(3) // 左留白 1 ＋ `› ` 2
+      expect(live.cursor.x).toBe(3) // 左留白 1 ＋ `❯ ` 2
 
       // ⚠️ **「退出时终端把它还回来」那半截随旧锚一起去掉**：光标跑的时候就一直显示着，
       //    那里已经没有「藏 → 显」这一翻（留着是恒真的空转）。应用的起手与收尾另有
@@ -402,7 +402,7 @@ describe('助手入口（常驻控制进程 · stdin ←→ stdout 逐行 JSON�
       const pid = started['pid'] as number
 
       expect((await call(serve, lines, { id: 2, cmd: 'send', text: '第一件' }))['ok']).toBe(true)
-      await call(serve, lines, { id: 3, cmd: 'wait', condition: { text: '› 第一件' }, timeoutMs: 5_000 })
+      await call(serve, lines, { id: 3, cmd: 'wait', condition: { text: '❯ 第一件' }, timeoutMs: 5_000 })
       await call(serve, lines, { id: 4, cmd: 'key', key: 'enter' })
       const waited = await call(serve, lines, { id: 5, cmd: 'wait', condition: { text: '助手答' }, timeoutMs: 8_000 })
       expect(waited['ok']).toBe(true)
@@ -418,7 +418,7 @@ describe('助手入口（常驻控制进程 · stdin ←→ stdout 逐行 JSON�
       expect(resized['columns']).toBe(100)
 
       expect((await call(serve, lines, { id: 8, cmd: 'send', text: '第二件' }))['ok']).toBe(true)
-      await call(serve, lines, { id: 9, cmd: 'wait', condition: { text: '› 第二件' }, timeoutMs: 5_000 })
+      await call(serve, lines, { id: 9, cmd: 'wait', condition: { text: '❯ 第二件' }, timeoutMs: 5_000 })
 
       // 未支持的键**明确报错**，不悄悄换一种按键（工单的话）
       const bogus = await call(serve, lines, { id: 10, cmd: 'key', key: 'f13' })
@@ -513,7 +513,7 @@ describe('D26 · 断流退出与清场', () => {
     try {
       // 等「放开输入」那一句（起手那道闸放开了＝这是**真实空闲态**，
       // 不是「启动中」那一段——两条路的收场理由不同，别测错对象）
-      await session.wait({ text: 'ctrl+c 退出' })
+      await session.wait({ text: '^O log' })
 
       // **只关 PTY master**：不发任何信号。终端窗口关了就是这个形状。
       session.dropTerminal()

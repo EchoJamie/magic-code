@@ -155,7 +155,7 @@ export function createModelSettings(ui: {
           .join(' · ') || '供应商没给'
         }`
     const lines = [
-      `${pick.model}　@ ${entry?.name ?? pick.provider}`,
+      `${pick.model}  @ ${entry?.name ?? pick.provider}`,
       ...(info?.name === undefined ? [] : [`显示名 ${info.name}`]),
       ...(info?.description === undefined ? [] : [info.description]),
       spec,

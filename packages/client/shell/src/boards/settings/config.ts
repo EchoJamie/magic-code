@@ -48,8 +48,6 @@ const CONFIG_ITEMS: readonly ConfigItem[] = [
   { key: 'voice', name: '语音输入', group: '实验性功能' },
 ]
 
-/** 名称那一格最宽是几个字——补齐全靠它（见 `paddedLabel`）。 */
-const CONFIG_LABEL_CHARS = Math.max(...CONFIG_ITEMS.map((item) => [...item.name].length))
 
 /**
  * 名称补齐到同宽——**「右列对齐」全在这一手**（设计：「每行**一个可配项 ＋ 它的当前值**
@@ -63,7 +61,7 @@ const CONFIG_LABEL_CHARS = Math.max(...CONFIG_ITEMS.map((item) => [...item.name]
  * 即按**列**补齐（`inkWidth` 那边一列不多、一列不少）。补出来的是行尾空白——看不见。
  */
 function paddedLabel(name: string): string {
-  return name + '　'.repeat(CONFIG_LABEL_CHARS - [...name].length)
+  return name
 }
 
 /**

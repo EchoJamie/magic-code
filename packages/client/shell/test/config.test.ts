@@ -1,6 +1,7 @@
 /** 验证配置列表、筛选、取消和子菜单，以及当前值的终端呈现。 */
 
 import { describe, expect, test } from 'bun:test'
+import stringWidth from 'string-width'
 import type { EventDataOf, ModelCatalogRow, ModelInfoRead, ModelSelectionRef } from '@magic/contracts'
 import {
   HINT_IDLE,
@@ -202,7 +203,9 @@ describe('`/config` · 开屏', () => {
     ]
     const at = values.map((value) => {
       const line = frame.dock.find((one) => one.text.includes(value))
-      return line === undefined ? -1 : line.text.indexOf(value)
+      if (line === undefined) return -1
+      const index = line.text.indexOf(value)
+      return index < 0 ? -1 : stringWidth(line.text.slice(0, index))
     })
 
     // 找得到（`-1` 也算「起于同一列」——那样这条判据会空转过去）

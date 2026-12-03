@@ -61,7 +61,7 @@ test('路径原位查询取消，完整原稿及插入点恢复',()=>{
  expect(after.draft).toBe(before.draft);expect(after.caret).toBe(before.caret);expect(after.refs).toEqual(before.refs)
 })
 
-import {pickerLayout,pickerBudget} from '../src/components/picker.ts'
+import { computePanelLayout, detailWindowOf } from '../src/ui/overlays/panels/helpers.tsx'
 import {createShell} from '../src/shell.ts'
 import {createSpyTransport} from './fakes.ts'
 import {collaborationDetail,collaborationFixture} from './work-graph-fixture.ts'
@@ -79,15 +79,17 @@ test('菜单按真实行高，长详情逐页可读且不挤掉焦点',()=>{
  const text=Array.from({length:40},(_,i)=>`详情${i} 中文🙂é ${'a'.repeat(150)}`)
  const picker={source:'skills',selected:2,title:'技能名称与来源',rows:Array.from({length:6},(_,i)=>({current:false,label:`技能${i}`,value:String(i),meta:'用途说明',detail:i===2?text:[]})),hint:'Enter 选定 · Esc 返回'} as const
  for(const columns of [200,100]) {
-  const budget=pickerBudget(picker,columns,14),read:string[]=[]
+  const detailLines=picker.rows[2]!.detail!, maxRows=14, maxHalf=Math.max(4,Math.floor((maxRows-1)/2)), read:string[]=[]
   let top=0,total=Infinity
-  while(top<total){const layout=pickerLayout({...picker,detailTop:top},budget,columns)
-   expect(layout.height).toBeLessThanOrEqual(budget)
-   expect(layout.items.some(i=>i.kind==='row'&&i.index===2)).toBe(true)
-   read.push(...layout.items.filter(i=>i.kind==='detail').map(i=>i.text));total=layout.detailTotal
-   expect(layout.detailSize).toBeGreaterThan(0)
-   if(layout.detailTop+layout.detailSize>=total)break
-   top=layout.detailTop+layout.detailSize
+  while(top<total){
+   const layout=computePanelLayout({...picker,detail:detailLines,detailTop:top},columns,maxRows,{maxDetailLines:Math.max(2,Math.min(6,maxHalf-4))})
+   const win=detailWindowOf(detailLines,top,columns,Math.max(2,Math.min(6,maxHalf-4)))
+   expect(layout.totalHeight).toBeLessThanOrEqual(maxHalf+2)
+   expect(layout.items[picker.selected]?.label).toBe('技能2')
+   read.push(...win.lines);total=win.total
+   expect(win.lines.length).toBeGreaterThan(0)
+   if(win.start+win.lines.length>=total)break
+   top=win.start+win.lines.length
   }
   const joined=read.join('');for(let i=0;i<40;i++)expect(joined).toContain(`详情${i}`)
  }

@@ -76,17 +76,17 @@ describe('sudo 专用认证（真 PTY）', () => {
     try {
       await ui.send('建一个文件')
       await ui.key('enter')
-      await ui.wait({ text: 'sudo 认证' }, { timeoutMs: 10_000 })
+      await ui.wait({ text: 'sudo auth' }, { timeoutMs: 10_000 })
 
       const prompt = await ui.capture({ label: 'sudo-组件' })
-      expect(prompt.text).toContain('sudo 认证')
+      expect(prompt.text).toContain('sudo auth')
       expect(prompt.text).toContain('sudo touch sudo-made.txt')
-      expect(prompt.text).toContain('密码不回显')
+      expect(prompt.text).toContain('input never echoed or stored')
 
-      await ui.send(PASSWORD, { until: { text: '密码 •' }, timeoutMs: 5_000 })
+      await ui.send(PASSWORD, { until: { text: 'Password •' }, timeoutMs: 5_000 })
       const typed = await ui.capture({ label: 'sudo-已输入' })
       expect(typed.text).not.toContain(PASSWORD)
-      expect(typed.text).toContain('密码 •')
+      expect(typed.text).toContain('Password •')
 
       await ui.key('enter', { until: { text: '文件建好了' }, timeoutMs: 10_000 })
 
@@ -116,7 +116,7 @@ describe('sudo 专用认证（真 PTY）', () => {
     try {
       await ui.send('建一个文件')
       await ui.key('enter')
-      await ui.wait({ text: 'sudo 认证' }, { timeoutMs: 10_000 })
+      await ui.wait({ text: 'sudo auth' }, { timeoutMs: 10_000 })
       await ui.send('wrong-password')
       await ui.key('enter', { until: { text: 'sudo 认证没通过' }, timeoutMs: 10_000 })
 

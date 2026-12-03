@@ -26,8 +26,8 @@ import {
   argHintOf,
   presentedNoticeOf,
 } from '../view.ts'
-import { pickerBudget, pickerLayout } from './picker.ts'
 import { inlineReaderLayout } from '../ui/reader/TranscriptScreen.tsx'
+import { detailWindowOf } from '../ui/overlays/panels/helpers.tsx'
 import { resolveActiveOverlay } from '../store/overlaySlice.ts'
 import { OverlayHost, overlayHeightOf } from '../ui/overlays/OverlayHost.tsx'
 
@@ -454,10 +454,14 @@ export function TuiApp({ shell, theme, home }: TuiAppProps) {
     if (key.pageUp === true || key.pageDown === true) {
       if (view.dock.kind === 'picker') {
         const picker = view.dock.picker
-        const layout = pickerLayout(picker, pickerBudget(picker, columns, rows), columns)
+        const maxHalf = Math.max(4, Math.floor((Math.max(8, rows) - 1) / 2))
+        const detailMax = Math.max(2, Math.min(8, maxHalf - 4))
+        const win = detailWindowOf(picker.detail, picker.detailTop, columns, detailMax)
+        const step = Math.max(1, win.lines.length)
+        const maxStart = Math.max(0, win.total - win.lines.length)
         feed({
           kind: 'pickerDetailTop',
-          top: Math.max(0, Math.min(layout.detailTotal - layout.detailSize, layout.detailTop + (key.pageDown ? 1 : -1) * Math.max(1, layout.detailSize))),
+          top: Math.max(0, Math.min(maxStart, win.start + (key.pageDown ? 1 : -1) * step)),
         })
         return
       }

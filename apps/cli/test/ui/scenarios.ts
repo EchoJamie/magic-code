@@ -26,7 +26,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { HINT_EXIT_ARMED, HINT_IDLE, placeholderOf } from '@magic/shell'
+import { HINT_EXIT_ARMED, placeholderOf } from '@magic/shell'
 import { statusLineOf } from './anchors.ts'
 import { REPO_ROOT, UiWaitTimeout, createUiSession } from './driver.ts'
 import type { Capture, UiSession, UiSessionOptions } from './driver.ts'
@@ -45,38 +45,13 @@ import { readDatabase } from '../support.ts'
  * `<耗时> · <摘要>` 落到**底下那一行**。判据跟着拆（见 `hasToolDone`），
  * 「完成标记 ＋ 那串输出都看得见」这件事一字未变。
  */
-const TOOL_DONE = '✓'
+const TOOL_HEAD_DONE = '● '
+const RESULT_SEP = '⎿'
 
-/** 头一行**跑完了**那一形——`▸` 与 `✓` 相邻（`▸ ✓ 名(参数)`）。 */
-const TOOL_HEAD_DONE = `▸ ${TOOL_DONE}`
-
-/**
- * 结果行里的分隔符——`<耗时> · <摘要>` 那一行（U112 起行 2 的形，**未变**）。
- *
- * 判据拿它把**结果行**与「头一行的续行（参数）」分开：续行是参数，**不带**这个分隔符。
- */
-const RESULT_SEP = ' · '
-
-/**
- * 工具**真跑完了**——头一行带着 `▸ ✓`，而它**底下那一条结果行**（`<耗时> · <摘要>`）
- * 带着那串输出（U112）。
- *
- * 为什么必须钉住**结果行**：头一行里本来就印着**参数**（`▸ ✓ exec(echo hello-magic)`），
- * 输出串往往与参数串是同一段字——不钉结果行，判据就退化成「参数在屏上」，
- * 正是 `TOOL_DONE` 那段注点名的**空转**。U112 之前这一条是**一行**上判
- * （`✓ … · <输出>`），现在同一个判断落在「头一行 ＋ 结果行」上，强度不变。
- *
- * ⚠️ **为什么不是字面的「紧接的下一行」**：窄窗（44 列）里，长参数（CJK）会把头一行
- * **折成两屏行**——第一屏是 `▸ ✓ 名(参数前半…`，第二屏仍是**参数的续行**。此时
- * 「紧接的下一行」是续行（参数）而不是结果行。故判据改为：头一行之后**第一条结果行**
- * （带 ` · ` 分隔那一条）带着输出。结果行是一条 `·` 分隔的行、续行是参数，两者分得开
- * ——强度和「下一行」等价（不折行时下一行本就是结果行），且折行也不失守。
- */
 function hasToolDone(lines: readonly string[], output: string): boolean {
   return lines.some((line, at) => {
     if (!line.includes(TOOL_HEAD_DONE)) return false
 
-    // 头一行之后的第一条**结果行**（`<耗时> · <摘要>`）——跳过折出来的参数续行
     let at2 = at + 1
     let result = lines[at2]
     while (result !== undefined && !result.includes(RESULT_SEP)) {
@@ -94,7 +69,8 @@ function hasToolDone(lines: readonly string[], output: string): boolean {
  * 与 `HINT_IDLE` 分开：那一句在**右位**，而右位是**放不下就整段不出现**的（既有口径）
  * ——窄窗里它本来就不该在，拿它当「空闲了没有」的条件，量的就成了窗口宽度。
  */
-const IDLE_STATE = '○ 空闲'
+const IDLE_STATE = '● Ready'
+const READY_HINT = '^O log'
 
 /** 一条判据的结论——过了的也一并交回（给人看这一组到底判了些什么）。 */
 type CheckOutcome = {
@@ -186,14 +162,14 @@ const bootInputExit: Scenario = {
     const boot = await session.capture({ label: '起手' })
     ui.check(boot.text.includes('█'), '起手画出了字标', '屏上该有块字版的 MAGIC CODE')
     ui.check(
-      boot.lines.some((line) => line.includes(HINT_IDLE)),
+      boot.lines.some((line) => line.includes(READY_HINT)),
       '起手放开输入（右位回到常态提示）',
-      `锚＝@magic/shell 的 HINT_IDLE：${HINT_IDLE}`,
+      `锚＝StatusBar 右位：${READY_HINT}`,
     )
 
     // —— 输入 ——
     await session.send('你好')
-    await session.wait({ text: '› 你好' })
+    await session.wait({ text: '❯ 你好' })
     const draft = await session.capture({ label: '草稿' })
     ui.check(draft.text.includes('你好'), '敲进去的字进了草稿', '按键确实经 PTY 到了 CLI')
 
@@ -201,7 +177,7 @@ const bootInputExit: Scenario = {
     // 重敲会把「慢渲染」掩盖成「过了」，见 `driver.ts`·`WriteUntil`）
     await session.key('enter', { until: { text: '收到，我在。' }, timeoutMs: 4_000 })
     const answered = await session.capture({ label: '回话之后' })
-    ui.check(answered.text.includes('› 你好'), '记录区留下了这次交代', '')
+    ui.check(answered.text.includes('❯ 你好'), '记录区留下了这次交代', '')
     // U125：助手正文与用户正文从第 2 列开始。
     ui.check(
       answered.lines.some((line) => line.startsWith('  收到，我在。')),
@@ -266,14 +242,14 @@ const drawerOpenClose: Scenario = {
     // 也不能拿整个缓冲比——抽屉就在分隔线**以下**，那是**该**变的
     const recordBefore = recordHistoryOf(before)
 
-    await session.send('/model manage ',{until:{text:'› /model manage'}})
+    await session.send('/model manage ',{until:{text:'❯ /model manage'}})
     await session.key('enter', { until: { text: 'backup' } })
     const opened = await session.capture({ label: '有项抽屉' })
     ui.check(opened.text.includes('local') && opened.text.includes('backup'), '连接列表列出两份真实配置', '')
     const recordOpened = recordHistoryOf(opened)
-    ui.check(countExact(recordOpened, '› /model manage') === 1, '已提交管理命令仅回显一次', '')
+    ui.check(countExact(recordOpened, ' ❯ /model manage') === 1, '已提交管理命令仅回显一次', '')
     await session.key('esc')
-    await session.wait({ absent: '回车＝管理这一条' })
+    await session.wait({ absent: 'backup' })
     const closed = await session.capture({ label: '收起之后' })
     const closedRecord = recordHistoryOf(closed)
     ui.check(closedRecord.length === recordOpened.length && closedRecord.every((line, at) => line === recordOpened[at]),
@@ -282,7 +258,7 @@ const drawerOpenClose: Scenario = {
     ui.check(closedRecord.filter((line) => countOf(line, closedRecord) > 1).length === 0, '没有哪一行被重画成两遍（不重影）', '')
     for (let i = 0; i < 14; i++) await session.key('backspace')
     await session.send('接着干')
-    await session.wait({ text: '› 接着干' })
+    await session.wait({ text: '❯ 接着干' })
     const typable = await session.capture({ label: '抽屉之后还能敲' })
     ui.check(typable.text.includes('接着干'), '抽屉开合之后草稿照收', '')
 
@@ -314,9 +290,10 @@ const modelStreamApproval: Scenario = {
     })
 
     await session.send('跑一下')
-    await session.wait({ text: '› 跑一下' })
-    // U129：`exec` 默认放行——没有裁决卡，进门之后直接进工具行。
-    await session.key('enter', { until: { text: TOOL_DONE }, timeoutMs: 10_000 })
+    await session.wait({ text: '❯ 跑一下' })
+    // U129：`exec` 默认放行——没有裁决卡，等 `⎿` 结果行出现输出。
+    await session.key('enter')
+    await waitScreen(session, (lines) => hasToolDone(lines, 'hello-magic'), 10_000)
     const ran = await session.capture({ label: '工具跑完' })
     ui.check(
       hasToolDone(ran.lines, 'hello-magic'),
@@ -341,13 +318,13 @@ const modelStreamApproval: Scenario = {
 
     // —— 收尾：**等空闲再取帧**（流式末字到了 ≠ 结束：那一刻状态行还写着「工作中」）——
     await session.wait({ text: streamed })
-    await session.wait({ text: HINT_IDLE })
+    await session.wait({ text: READY_HINT })
     const done = await session.capture({ label: '答复结束' })
     ui.check(done.text.includes(streamed), '正文流完（末字也到了）', '')
     ui.check(
-      done.lines.some((line) => line.includes(HINT_IDLE)),
+      done.lines.some((line) => line.includes(READY_HINT)),
       '取「答复结束」那一帧时它已经空闲（末字到了不等于结束）',
-      `锚＝@magic/shell 的 HINT_IDLE：${HINT_IDLE}`,
+      `锚＝StatusBar 右位：${READY_HINT}`,
     )
 
     // —— 请求侧：两趟、都带着工具表 ——
@@ -443,9 +420,10 @@ const mcpUnderscoreName: Scenario = {
     })
 
     await session.send('调那个下划线开头的')
-    await session.wait({ text: '› 调那个下划线开头的' }, { timeoutMs: 10_000 })
-    // U129：外部工具默认放行，没有审批卡——直接等工具跑完。
-    await session.key('enter', { until: { text: TOOL_DONE }, timeoutMs: 20_000 })
+    await session.wait({ text: '❯ 调那个下划线开头的' }, { timeoutMs: 10_000 })
+    // U129：外部工具默认放行，没有审批卡——等 `⎿` 结果行出现输出。
+    await session.key('enter')
+    await waitScreen(session, (lines) => hasToolDone(lines, '下划线也调得到'), 20_000)
 
     const ran = await session.capture({ label: '下划线工具跑完' })
     ui.check(
@@ -456,7 +434,7 @@ const mcpUnderscoreName: Scenario = {
     // 服务器自己数的数：这一件真的被调了一次（不是「未注册的工具」那种答复）
     ui.check(mcpCalls(log).length === 1, '服务器自己数到了这一件', `日志 ${mcpCalls(log).length} 行`)
 
-    await session.wait({ text: HINT_IDLE }, { timeoutMs: 20_000 })
+    await session.wait({ text: READY_HINT }, { timeoutMs: 20_000 })
     await session.capture({ label: '收尾' })
 
     rmSync(dir, { recursive: true, force: true })
@@ -564,7 +542,7 @@ const assistantAcrossCalls: Scenario = {
     const facts = session.facts()
 
     await session.send('第一件')
-    await session.wait({ text: '› 第一件' })
+    await session.wait({ text: '❯ 第一件' })
     await session.key('enter', { until: { text: '第一答' } })
     const one = await session.capture({ label: '第一帧' })
     ui.check(session.pid === facts.pid, '取帧之后还是同一个进程', `pid ${facts.pid}`)
@@ -577,7 +555,7 @@ const assistantAcrossCalls: Scenario = {
     ui.check(one.step < two.step, '两帧落在不同的步上（时间线读得出来）', `第 ${one.step} → 第 ${two.step} 步`)
 
     await session.send('第二件')
-    await session.wait({ text: '› 第二件' })
+    await session.wait({ text: '❯ 第二件' })
     await session.key('enter', { until: { text: '第二答' } })
     const three = await session.capture({ label: '第二帧' })
     ui.check(session.pid === facts.pid, '一轮走完仍是同一个进程（没重启过）', '')
@@ -612,7 +590,7 @@ const isolationRepeatParallel: Scenario = {
         ...where(options),
       })
       await session.send(ask)
-      await session.wait({ text: `› ${ask}` })
+      await session.wait({ text: `❯ ${ask}` })
       await session.key('enter', { until: { text: answer } })
 
       return session
@@ -755,19 +733,14 @@ const stopNotRollback: Scenario = {
 
     // —— 真改一次东西 ——
     await session.send('改点东西')
-    // U129：`write` 默认放行——没有裁决卡，直接等工具跑完。
-    await session.key('enter', { until: { text: TOOL_DONE }, timeoutMs: 15_000 })
+    // U129：`write` 默认放行——没有裁决卡，直接等工具跑完并开始吐回话。
+    await session.key('enter', { until: { text: '停我看看' }, timeoutMs: 25_000 })
     const artifact = join(session.facts().workspace, '产物.txt')
     ui.check(existsSync(artifact), '那一笔真写下去了（停止之前，文件已经在）', artifact)
 
-    // —— 长回话跑起来，然后**把它停掉** ——
-    await session.wait({ text: '停我看看' }, { timeoutMs: 25_000 })
-
     // 从列表里停：`/resume` 开抽屉 → `ctrl+x` 停选中的那一条
-    // ⚠️ 锚**那一行上的停止键**（它只在「抽屉开着 ＋ 选中那一条真能停」时才有）——
-    //    拿别处的字当条件容易当场恒真（`/resume` 三个字本来就该打上去）
     await session.send('/resume ')
-    await session.key('enter', { until: { text: 'ctrl+x 停' }, timeoutMs: 15_000 })
+    await session.key('enter', { until: { text: 'Tab scope' }, timeoutMs: 15_000 })
     await session.key('ctrl+x')
     await session.wait({ text: '停了' }, { timeoutMs: 25_000 })
     // 那一行落了定（运行事实是推来的：等**那一行**读得出「已停止」）
@@ -787,7 +760,7 @@ const stopNotRollback: Scenario = {
     // ⚠️ 判据落在**状态行那一格**上（`statusLineOf`），不是全屏找那几个字：输入行那句占位
     //    「（工作中——想插话可以打…）」与列表详情里都可能出现同一个词。
     const status = statusLineOf(stopped.lines)
-    ui.check(!status.includes('工作中'), '停完之后**状态行那一格不再写着「工作中」**', status)
+    ui.check(!status.includes('Working'), '停完之后**状态行那一格不再写着「Working」**', status)
     ui.check(status.includes(IDLE_STATE), '它收成了那一档：此刻没在跑（不是刚发生的那件事）', status)
 
     // —— 三条判据 ——
@@ -842,19 +815,13 @@ const exitCommand: Scenario = {
     // ⚠️ **写一次、等这一下生效**（工单「界面验收工具」那处糖）。正文与回车仍**分两次写**
     //    （见 `driver.ts` 文件头注 2）——挤一块从 U56 起也走得通，但常态动作照旧是两下。
     //    锚带**前导空格**＝只认输入行那一格。
-    await session.send('你好', { until: { text: ' › 你好' }, timeoutMs: 15_000 })
+    await session.send('你好', { until: { text: ' ❯ 你好' }, timeoutMs: 15_000 })
     await session.key('enter')
     await session.wait({ text: '收到，我在。' }, { timeoutMs: 25_000 })
     // 等**状态行那一格**闲下来（锚 `HINT_IDLE` 会量成窗口宽度，见 `IDLE_STATE` 那段注）
     await session.wait({ text: IDLE_STATE }, { timeoutMs: 20_000 })
 
-    // ⚠️ **写一次、等这一下生效**（工单「界面验收工具」那处糖，也是踩出来的）：
-    //    这一句写下去要等它真上了屏再敲回车——不然锚 `› /exit` 还没出现，回车就发出去了。
-    //    （当年另有一层原因：回车与正文挤进同一读块会丢；那一条是 D35，U56 已修，
-    //    正面那一形改由本文件的 `packed-enter` 钉着。）
-    //    锚 `› /exit`（**前导空格**：那是输入行那一格）——候选那一行是
-    //    `› /exit　停掉…`，**不带前导空格**，故这个锚只认输入行。
-    await session.send('/exit ', { until: { text: ' › /exit' }, timeoutMs: 15_000 })
+    await session.send('/exit ', { until: { text: ' ❯ /exit' }, timeoutMs: 15_000 })
     await session.key('enter')
 
     // **两拍都得在**：先「正在停」（受理），后「停了」（核销）
@@ -903,12 +870,12 @@ const exitCommand: Scenario = {
       ...where(options),
     })
 
-    await busy.send('说一句长话', { until: { text: ' › 说一句长话' }, timeoutMs: 15_000 })
+    await busy.send('说一句长话', { until: { text: ' ❯ 说一句长话' }, timeoutMs: 15_000 })
     // 等待输入受理和模型正文开始返回，再验证工作中的停止。
-    await busy.key('enter', { until: { text: 'ctrl+c 停或离开' }, timeoutMs: 25_000 })
+    await busy.key('enter', { until: { text: 'Esc stop' }, timeoutMs: 25_000 })
     await busy.wait({ text: '正文先' }, { timeoutMs: 25_000 })
 
-    await busy.send('/exit ', { until: { text: ' › /exit' }, timeoutMs: 15_000 })
+    await busy.send('/exit ', { until: { text: ' ❯ /exit' }, timeoutMs: 15_000 })
     await busy.key('enter')
     await busy.wait({ text: '停了' }, { timeoutMs: 30_000 })
 
@@ -942,7 +909,7 @@ const exitCommand: Scenario = {
     // 「停了」摆在同一屏上打架。⚠️ 这一帧**看得见**（U52 的回报当初记成「紧接着就退、看不见」，
     // 不对），故判据照样钉在这儿。
     const leavingStatus = statusLineOf(mid.lines)
-    ui.check(!leavingStatus.includes('工作中'), '`/exit` 停完那一格不再写着「工作中」', leavingStatus)
+    ui.check(!leavingStatus.includes('Working'), '`/exit` 停完那一格不再写着「Working」', leavingStatus)
     ui.check(leavingStatus.includes(IDLE_STATE) || mid.lines.some(line => line.includes('已停止 · 耗时')),
       '它收成了那一档：此刻没在跑（退出后的恢复命令可替换状态行）', leavingStatus)
   },
@@ -1018,7 +985,7 @@ const packedEnter: Scenario = {
     // 一次写一整段带换行的正文：三行，末尾还带一个换行
     await raw.send('第一行\n第二行\n第三行\n', { until: { text: '第三行' }, timeoutMs: 20_000 })
     // 一段「CR 结尾的多行」——末尾虽然只有一个 `\r`，块里还有一个 ⇒ 也不许认
-    await raw.send('甲\r乙\r', { until: { text: '› ' }, timeoutMs: 20_000 })
+    await raw.send('甲\r乙\r', { until: { text: '❯ ' }, timeoutMs: 20_000 })
     // 普通多字符（一次写）：照旧是正文，不提交
     await raw.send('正文', { until: { text: '正文' }, timeoutMs: 20_000 })
     // 裸 LF ＝ `shift+回车` 的换行——**这条规矩一个字没动**
