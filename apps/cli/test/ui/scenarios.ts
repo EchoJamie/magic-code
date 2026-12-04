@@ -708,7 +708,7 @@ async function awaitToolResult(
  *
  * 1. 那个文件**原样还在**（停止没有把已经发生的事抹掉）；
  * 2. 屏上（含原始字节）**没有一句话**说「撤销 / 回滚 / 恢复」；
- * 3. 停本身是**真的**（回执说「停了」，且那一行落了定）。
+ * 3. 停本身是**真的**（核销凭据说「已停止」，且那一行落了定）。
  */
 const stopNotRollback: Scenario = {
   name: 'stop-not-rollback',
@@ -742,14 +742,14 @@ const stopNotRollback: Scenario = {
     await session.send('/resume ')
     await session.key('enter', { until: { text: 'Tab scope' }, timeoutMs: 15_000 })
     await session.key('ctrl+x')
-    await session.wait({ text: '停了' }, { timeoutMs: 25_000 })
+    await session.wait({ text: '已停止' }, { timeoutMs: 25_000 })
     // 那一行落了定（运行事实是推来的：等**那一行**读得出「已停止」）
     await waitScreen(session, (lines) => lines.some((line) => line.includes('已停止')), 20_000)
 
-    const stopped = await session.capture({ label: '停了之后' })
+    const stopped = await session.capture({ label: '已停止之后' })
     ui.check(
-      stopped.lines.some((line) => line.includes('停了')),
-      '停止的回执在（这一下是真停）',
+      stopped.lines.some((line) => line.includes('已停止')),
+      '停止的核销凭据在（这一下是真停）',
       stopped.text.slice(0, 400),
     )
 
@@ -786,8 +786,9 @@ const stopNotRollback: Scenario = {
  * 三条判据各对工单里的一句话（判据名照抄工单，好对账）：
  *
  * - **一次就走**——敲一次回车就走，不按两次、也不要「再确认一次」；
- * - **等了再退**——回执**先「正在停」、后「停了」**：「受理」不是「停了」，
- *   而界面只在**后一拍**才收摊（设计：「**资源确认退出后**才报已停止」）；
+ * - **等了再退**——核销凭据（「已停止「X」」）**落了才走**：「受理」不是「停了」，
+ *   而界面只在**后一拍**才收摊（设计：「**资源确认退出后**才报已停止」）。2026-12-04 起
+ *   受理拍不再落行——过程态在状态行动效行上，落记录区的只剩核销凭据；
  * - **点了名**——回执带的是**这条会话的名字**，不是「停了一个东西」。
  *
  * ⚠️ **还有一条是实测栽过才加上来的**：整批回执**只印一遍**。收摊若落在「写出去那几行」
@@ -824,9 +825,8 @@ const exitCommand: Scenario = {
     await session.send('/exit ', { until: { text: ' ❯ /exit' }, timeoutMs: 15_000 })
     await session.key('enter')
 
-    // **两拍都得在**：先「正在停」（受理），后「停了」（核销）
-    await session.wait({ text: '正在停' }, { timeoutMs: 15_000 })
-    await session.wait({ text: '停了' }, { timeoutMs: 25_000 })
+    // **核销凭据落了才退**（受理拍不落行——过程态在状态行动效行上）
+    await session.wait({ text: '已停止' }, { timeoutMs: 25_000 })
 
     const leaving = await session.capture({ label: '空闲敲 /exit 之后' })
     const report = await session.close({ graceMs: 3_000 })
@@ -840,19 +840,15 @@ const exitCommand: Scenario = {
 
     const said = leaving.lines
     ui.check(
-      said.filter((line) => line.includes('正在停')).length === 1,
-      '「正在停」那一句只印了一遍',
-      `实际 ${said.filter((line) => line.includes('正在停')).length} 遍`,
+      // 精确到核销凭据的形态（「已停止「X」」）——不把轮次戳的「已停止 · 耗时」计进来
+      said.filter((line) => line.includes('已停止「')).length === 1,
+      '「已停止」那一句只印了一遍',
+      `实际 ${said.filter((line) => line.includes('已停止「')).length} 遍`,
     )
     ui.check(
-      said.filter((line) => line.includes('停了')).length === 1,
-      '「停了」那一句只印了一遍',
-      `实际 ${said.filter((line) => line.includes('停了')).length} 遍`,
-    )
-    ui.check(
-      said.some((line) => line.includes('正在停')),
-      '回执**点了名**（说得出停的是哪一条）',
-      said.filter((line) => line.includes('· ')).join(' / '),
+      said.some((line) => line.includes('已停止「')),
+      '核销凭据**点了名**（说得出停的是哪一条）',
+      said.filter((line) => line.includes('已停止')).join(' / '),
     )
     ui.check(
       !said.some((line) => line.includes(HINT_EXIT_ARMED)),
@@ -877,7 +873,7 @@ const exitCommand: Scenario = {
 
     await busy.send('/exit ', { until: { text: ' ❯ /exit' }, timeoutMs: 15_000 })
     await busy.key('enter')
-    await busy.wait({ text: '停了' }, { timeoutMs: 30_000 })
+    await busy.wait({ text: '已停止' }, { timeoutMs: 30_000 })
 
     const mid = await busy.capture({ label: '工作中敲 /exit 之后' })
     const busyReport = await busy.close({ graceMs: 3_000 })
@@ -899,8 +895,8 @@ const exitCommand: Scenario = {
       '（`/exit` 停的是这条会话，不是「跑完再走」）',
     )
     ui.check(
-      mid.lines.some((line) => line.includes('停了')),
-      '工作中的回执也说清了「停了」',
+      mid.lines.some((line) => line.includes('已停止')),
+      '工作中的核销凭据也说清了「已停止」',
       mid.lines.filter((line) => line.includes('· ')).join(' / '),
     )
 
@@ -957,13 +953,13 @@ const packedEnter: Scenario = {
     )
 
     // 同一形再走一遍产品里最要紧的那条命令：`/exit` ——**一次写**，那一按要作数
-    await session.send('/exit \r', { until: { text: '停了' }, timeoutMs: 30_000 })
+    await session.send('/exit \r', { until: { text: '已停止' }, timeoutMs: 30_000 })
     const leaving = await session.capture({ label: '一次写 /exit\\r 之后' })
     const report = await session.close({ graceMs: 3_000 })
 
     ui.check(
-      leaving.lines.some((line) => line.includes('停了')),
-      '一次写 `/exit\\r`：**停到「停了」那一拍**（回执落了记录区）',
+      leaving.lines.some((line) => line.includes('已停止')),
+      '一次写 `/exit\\r`：**停到核销凭据那一拍**（「已停止」落了记录区）',
       leaving.lines.filter((line) => line.includes('· ')).join(' / '),
     )
     ui.check(

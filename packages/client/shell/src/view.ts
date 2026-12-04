@@ -542,9 +542,10 @@ export function stopReceiptOf(input: {
     case 'accepted':
       return null
     case 'done':
-      // 整体停（run）没有轮次戳可依赖——执行者收掉、轮可能没收尾，这一行就是核销凭据
-      // （极简，不带标题与耗时——单会话现场不歧义，多一句都是噪声）。
-      return '已停止。'
+      // 整体停（run）没有轮次戳可依赖——执行者收掉、轮可能没收尾，这一行就是核销凭据。
+      // 子会话的停止止于这份委派及其派生闭包——范围随 `who` 写明（设计要求）；主会话
+      // 就是会话名。极简、不带耗时——轮次戳只覆盖中断轮，两不重复。
+      return `已停止${who}${why}`
     case 'unconfirmed':
       return `没能停掉${who}${why}`
   }
