@@ -246,7 +246,8 @@ describe('终端是客户端', () => {
       // 凭据：悬着的那张卡随轮收束作废，而这一代执行者也就到此为止（卡若还钉着，收摊那两跳
       // 根本走不完——见本用例的由头）。⚠️ 2026-12-04：「停了」那行回执退役（与轮次戳同帧
       // 重复），落点改等轮次戳。
-      await window.wait({ text: '已停止' }, { timeoutMs: 25_000 })
+      // 核销的结构信号：状态行回到空闲（停止完成的可观测反馈——done 不落行）
+      await window.wait({ text: '● Ready' }, { timeoutMs: 25_000 })
 
       const closed = await window.close()
       expect(closed.exit.by).not.toBe('sigkill')
@@ -694,7 +695,7 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
   async function stopAndStay(window: UiSession): Promise<void> {
     await window.key('ctrl+c', { until: { text: '当前任务' }, timeoutMs: 15_000 })
     await window.key('enter')
-    await window.wait({ text: '已停止' }, { timeoutMs: 30_000 })
+    await window.wait({ text: '● Ready' }, { timeoutMs: 30_000 })
   }
 
   test('整体停掉之后接着交代——**还是同一条会话**（记录与上下文都续着）', async () => {
@@ -851,10 +852,10 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
 
       // ③ 回车 ⇒ **停得掉**（若拿「轮」当边界，这一下会被守护挡下——那正是本条的判据）
       await window.key('enter')
-      // ⚠️ 受理不再落行；核销凭据是编排层的「已停止。」（极简一行——轮次戳只覆盖中断轮）
-      await window.wait({ text: '已停止' }, { timeoutMs: 20_000 })
+      // ⚠️ 受理与核销都不落行——核销的结构信号：状态行回到空闲
+      await window.wait({ text: '● Ready' }, { timeoutMs: 20_000 })
       const stopped = await window.capture({ label: '轮间停掉' })
-      expect(stopped.lines.some((line) => line.includes('已停止'))).toBe(true)
+      expect(stopped.lines.some((line) => line.includes('● Ready'))).toBe(true)
 
       await window.close({ graceMs: 0 })
       window = undefined
@@ -956,7 +957,7 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
       expect(fixture.requests().length).toBe(asked)
 
       await second.send('/exit ', { until: { text: ' ❯ /exit' }, timeoutMs: 15_000 })
-      await second.key('enter', { until: { text: '已停止' }, timeoutMs: 20_000 })
+      await second.key('enter', { until: { text: '● Ready' }, timeoutMs: 20_000 })
       await second.close({ graceMs: 0 })
       second = undefined
 

@@ -570,8 +570,8 @@ test('U130：子会话的标准停止只停这份委派及其派生闭包，整�
     f.pick('stop')
 
     await f.wait('只取消这份委派', () => f.delegation()?.state === 'cancelled')
-    await f.wait('停止回执写明范围', () => [...f.shell.getView().settled, ...f.shell.getView().rows]
-      .some(row => row.kind === 'receipt' && row.text.includes('委派「回调兼容」及派生闭包')))
+    // ⚠️ 2026-12-04：停止核销不再落行（结构反馈＝状态回空闲）——「范围」的闭环在下面
+    // 三条**数据**断言里：委派 cancelled、协作仍 open、执行者收掉（停的就是这份，不多不少）。
     expect(f.store.collaboration.getCollaboration(work.collaborationId)?.state).toBe('open')
     expect(f.manager.executors().some(one => one.session === member.sessionId)).toBe(false)
     expect(f.errors).toEqual([])

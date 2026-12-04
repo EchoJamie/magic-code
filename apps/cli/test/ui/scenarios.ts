@@ -742,14 +742,13 @@ const stopNotRollback: Scenario = {
     await session.send('/resume ')
     await session.key('enter', { until: { text: 'Tab scope' }, timeoutMs: 15_000 })
     await session.key('ctrl+x')
-    await session.wait({ text: '已停止' }, { timeoutMs: 25_000 })
-    // 那一行落了定（运行事实是推来的：等**那一行**读得出「已停止」）
-    await waitScreen(session, (lines) => lines.some((line) => line.includes('已停止')), 20_000)
+    // 核销的结构信号：状态行回到空闲（done 不落行——停止完成的反馈就是回到 Ready）
+    await session.wait({ text: '● Ready' }, { timeoutMs: 25_000 })
 
-    const stopped = await session.capture({ label: '已停止之后' })
+    const stopped = await session.capture({ label: '停止之后' })
     ui.check(
-      stopped.lines.some((line) => line.includes('已停止')),
-      '停止的核销凭据在（这一下是真停）',
+      stopped.lines.some((line) => line.includes('● Ready')),
+      '停止完成后回到空闲（这一下是真停）',
       stopped.text.slice(0, 400),
     )
 
@@ -825,8 +824,8 @@ const exitCommand: Scenario = {
     await session.send('/exit ', { until: { text: ' ❯ /exit' }, timeoutMs: 15_000 })
     await session.key('enter')
 
-    // **核销凭据落了才退**（受理拍不落行——过程态在状态行动效行上）
-    await session.wait({ text: '已停止' }, { timeoutMs: 25_000 })
+    // **核销后才退**：状态行回到空闲（done 不落行——结构反馈就是回到 Ready）
+    await session.wait({ text: '● Ready' }, { timeoutMs: 25_000 })
 
     const leaving = await session.capture({ label: '空闲敲 /exit 之后' })
     const report = await session.close({ graceMs: 3_000 })
@@ -840,15 +839,10 @@ const exitCommand: Scenario = {
 
     const said = leaving.lines
     ui.check(
-      // 精确到核销凭据的形态（「已停止「X」」）——不把轮次戳的「已停止 · 耗时」计进来
-      said.filter((line) => line.includes('已停止「')).length === 1,
-      '「已停止」那一句只印了一遍',
-      `实际 ${said.filter((line) => line.includes('已停止「')).length} 遍`,
-    )
-    ui.check(
-      said.some((line) => line.includes('已停止「')),
-      '核销凭据**点了名**（说得出停的是哪一条）',
-      said.filter((line) => line.includes('已停止')).join(' / '),
+      // 重印哨兵换锚：轮次戳（每轮必有）——收摊同趟重绘会把静态行再写一遍
+      said.filter((line) => line.includes('耗时')).length === 1,
+      '轮次戳只印了一遍',
+      `实际 ${said.filter((line) => line.includes('耗时')).length} 遍`,
     )
     ui.check(
       !said.some((line) => line.includes(HINT_EXIT_ARMED)),
@@ -873,7 +867,7 @@ const exitCommand: Scenario = {
 
     await busy.send('/exit ', { until: { text: ' ❯ /exit' }, timeoutMs: 15_000 })
     await busy.key('enter')
-    await busy.wait({ text: '已停止' }, { timeoutMs: 30_000 })
+    await busy.wait({ text: '● Ready' }, { timeoutMs: 30_000 })
 
     const mid = await busy.capture({ label: '工作中敲 /exit 之后' })
     const busyReport = await busy.close({ graceMs: 3_000 })
