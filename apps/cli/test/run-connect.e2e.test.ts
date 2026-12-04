@@ -95,7 +95,8 @@ for (const canonicalHome of [false, true]) for (const how of ['shutdown', 'signa
         if (action === 'Ctrl+R') {
           expect(lost.text).toContain(draft)
           await ui.key('enter')
-          await ui.wait({ text: '草稿未发送' })
+          // ⚠️ 2026-12-04：拦截反馈走 Toast（数秒即逝）——稳定锚是内核那句 note（落记录区）
+          await ui.wait({ text: '暂时无法确认任务状态' })
           expect(database().entries).toEqual(before.entries)
         }
         // 先重开本测试宿主，再触发恢复；不调用系统 open，不接触已安装 App。
