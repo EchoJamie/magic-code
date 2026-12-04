@@ -33,9 +33,8 @@ test('App退出留屏且不自动重开，明确ctrl+r成功后仍不自动发�
   expect(opens).toBe(0)
   expect(spy.commands).toHaveLength(0)
   expect(shell.getView().draft).toBe(draft)
-  const disconnectRows = shell.getView().settled.filter(row => row.kind === 'receipt' && row.text.includes('连接已断开'))
-  expect(disconnectRows).toHaveLength(2)
-  expect(disconnectRows.at(-1)).toMatchObject({ text: expect.stringContaining('草稿未发送') })
+  // 2026-12-04：断线拦截降 Toast——草稿在输入框里自证，不再落记录区
+  expect(shell.getView().toast).toMatchObject({ message: 'Engine 未连接；草稿保留，按 Ctrl+R 重连' })
   expect(shell.getView().status.hint).toContain('/connect')
   shell.key({ kind: 'ctrl+r' })
   await Bun.sleep(0)
@@ -44,7 +43,6 @@ test('App退出留屏且不自动重开，明确ctrl+r成功后仍不自动发�
   expect(shell.getView().refs).toEqual(refs)
   expect(shell.getView().plan).toEqual(plan)
   expect(shell.getView().flash).toBeNull()
-  expect(shell.getView().settled).toEqual(expect.arrayContaining(disconnectRows))
   expect(spy.commands.filter((command) => command.type === 'input.submit')).toHaveLength(0)
   shell.key({ kind: 'enter' })
   expect(spy.commands.filter((command) => command.type === 'input.submit')).toHaveLength(1)
@@ -57,10 +55,10 @@ test('断线时 slash 先问连接：不留半开面板，草稿还原，结果�
   shell.hostGone()
   shell.key({ kind: 'paste', text: '/ps' })
   shell.key({ kind: 'enter' })
-  // 面板不打开（断线时先判连接），草稿原样留着，记录区说明原因
+  // 面板不打开（断线时先判连接），草稿原样留着，说明原因的是 Toast（数秒即逝）
   expect(shell.getView().dock.kind).toBe('input')
   expect(shell.getView().draft).toBe('/ps')
-  expect(shell.getView().settled.filter(row => row.kind === 'receipt').at(-1)).toMatchObject({ text: expect.stringContaining('/ps 需要连接后使用') })
+  expect(shell.getView().toast).toMatchObject({ message: 'Engine 未连接；草稿保留，按 Ctrl+R 重连' })
   expect(spy.commands.some(command => command.type === 'collaboration.read' || command.type === 'background.list')).toBe(false)
   shell.dispose()
 })

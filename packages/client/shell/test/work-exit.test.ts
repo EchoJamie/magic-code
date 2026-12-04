@@ -611,7 +611,8 @@ describe('连接断了 ⇒ 留在界面如实说', () => {
 
     expect(stage.shell.getView().draft).toBe('写了一半') // **草稿一个字没动**
     expect(stage.commands()).toEqual([{ type:'history.read',session:'s1' }])
-    expect((await stage.screen(WIDE)).has('草稿未发送')).toBe(true)
+    // 2026-12-04：拦截反馈走 Toast（数秒即逝）——草稿在输入框里自证
+    expect(stage.shell.getView().toast).toMatchObject({ message: 'Engine 未连接；草稿保留，按 Ctrl+R 重连' })
   })
 
   test('`ctrl+c` 走**离开**那条路（不是三选——此刻停不了，也不假装能停）', async () => {

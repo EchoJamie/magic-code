@@ -88,10 +88,9 @@ describe('/wt 与 /wt leave 命令', () => {
     stage.type('/wt unknown')
     stage.press({ kind: 'enter' })
     expect(stage.commands().some(cmd => cmd.type === 'worktree.list' || cmd.type === 'worktree.leave')).toBe(false)
-    const row = stage.shell.getView().settled.at(-1)
-    expect(row?.kind).toBe('receipt')
-    if (row?.kind === 'receipt') {
-      expect(row.text).toContain('认得的用法：/wt · /wt leave')
+    const toast = stage.shell.getView().toast
+    {
+      expect(toast?.message).toContain('认得的用法：/wt · /wt leave')
     }
   })
 })

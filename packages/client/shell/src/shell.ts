@@ -548,15 +548,20 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   const compactLabel = (state: import('@magic/contracts').CompactState['state']) => ({ pending: '等待完整交互边界', running: '正在整理笔记', completed: '压缩完成', failed: '压缩失败', cancelled: '已取消', interrupted: '已中断', 'no-material': '没有可压材料', unknown: '受理或结果尚未确认' })[state]
   const compactNote = (state: import('@magic/contracts').CompactState) => state.notesSaved && state.state !== 'completed' ? '已保存的笔记保留，本次历史收缩未完成' : ''
   /**
-   * **结果通知进记录区**——用户 2026-11-19 定：输入区不放任何结果反馈。
-   *
-   * 拒绝、失败、完成这类「对用户那句话的结果」落进已定局的记录区（`appendReceipt`）：
-   * 跟着会话记录走、能回查；输入行只留**正在进行**的提示（正在保存、正在读取、正在提交）。
-   * 同一句话紧挨着重复时不重复追加——连按回车拒绝同一个动作，不在记录区刷出一排。
+   * **结果通知的去向**（2026-12-04 用户重定）：落记录区的只剩**事实与凭据**——终态
+   * （成/败＋缘由）、耗时戳、导航锚；判据是「回滚翻页时这行还值得看见吗」。
+   * 误操作兜底、拦截、当下确认走 `showToast`（底部状态行一带，数秒即逝）——
+   * 那些信息在十秒后就没了，落历史只添噪。同一句话紧挨着重复时不重复追加。
    */
   const noteResult = (from: ShellView, text: string): ShellView => {
     const last = from.settled[from.settled.length - 1]
     return last !== undefined && last.kind === 'receipt' && last.text === text ? from : appendReceipt(from, text)
+  }
+  /** 无会话时的引导——把人拉回正轨，不说系统腔（「未建立新会话」用户无须了解）。 */
+  const workspaceName = (from: ShellView): string => {
+    const root = from.catalog.find(one => one.id === from.sessionId)?.workspace?.[0] ?? options.workspaceRoots?.[0]
+    const base = root === undefined || root === '' ? undefined : root.split('/').filter(Boolean).at(-1)
+    return base ?? '这里'
   }
   const showCompactions = (): void => {
     const rows = view.compactions.filter(one => one.session === view.sessionId)
@@ -577,7 +582,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     push: () => enterLayer(), back: () => popLayer(), send: command => send(command),
     correct: ref => {
       const target = view.inputMember === undefined ? view.sessionId : view.collaboration?.members.find(one => one.agent.agentId === view.inputMember)?.agent.sessionId
-      if (ref.kind === 'note' && ref.session !== target) { commit(noteResult(view, `所选笔记属于 ${nameOfSession(ref.session)}；请回到该对象交代，原草稿与发送目标保留。`)); return }
+      if (ref.kind === 'note' && ref.session !== target) { showToast(`所选笔记属于 ${nameOfSession(ref.session)}；请回到该对象交代，原草稿与发送目标保留。`, 'warn'); return }
       while (layers.length > 0) popLayer()
       collapseDock()
       commit(withCompletion({ ...view, ...replaceWith(view.draft, view.refs, { from: view.caret, to: view.caret }, ref, view.caret) }))
@@ -607,7 +612,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     onSubmit: (command, value) => {
       if (command.type !== 'session.rename' || sessionTarget !== command.session) return false
       if (managementPending !== null) return true
-      if (!connected) { commit(noteResult(view, 'Engine 未连接，请先 Ctrl+R 重连')); return true }
+      if (!connected) { showToast('Engine 未连接；按 Ctrl+R 重连', 'warn'); return true }
       if (value.trim() === '') { commit(noteResult(view, '名称不能为空')); return true }
       managementPending = command.type
       commit({ ...view, flash: '正在保存…' })
@@ -982,10 +987,10 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     // 这儿是兜底：别的路径（选择器 / 裁决）此刻本就不该有，有也一并拦下。
     if (!ready) return
     if (!connected && !transport.offlineCommands?.includes(command.type)) {
-      commit(appendReceipt(view, 'Engine 未连接，这项操作需要连接后使用。')); return
+      showToast('Engine 未连接；按 Ctrl+R 重连', 'warn'); return
     }
     if (view.archived && (command.type === 'input.submit' && command.local !== true || ['collaboration.input', 'collaboration.resume'].includes(command.type) || command.type === 'input.manage' && command.action === 'continue')) {
-      commit(noteResult(view, '会话已归档，请明确恢复后继续')); return
+      showToast('会话已归档，Ctrl+G 恢复', 'warn'); return
     }
     transport.send(command.type==='input.manage'&&view.inputMember!==undefined?{...command,member:view.inputMember}:command)
   }
@@ -1320,7 +1325,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         turn = null
         if (label !== null && event.data.note === undefined && before !== event.data.active) {
           // 页注说**会话名**（id 已在列表行上，切完的回执不再复读一遍）。
-          commit(appendPageNote(view, `已切到 ${nameOfSession(event.data.active)}`))
+          showToast(`已切到 ${nameOfSession(event.data.active)}`, 'info')
         }
       }
 
@@ -1572,7 +1577,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
   const manageSession = (type: 'session.archive' | 'session.restore'): void => {
     if (sessionTarget === undefined || managementPending !== null) return
-    if (!connected) { commit(noteResult(view, 'Engine 未连接，请先 Ctrl+R 重连')); return }
+    if (!connected) { showToast('Engine 未连接；按 Ctrl+R 重连', 'warn'); return }
     managementPending = type
     commit({ ...view, flash: '正在保存…' })
     send({ type, session: sessionTarget })
@@ -1586,7 +1591,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
     if (options.stop === undefined) {
       // 没有来路（用例 / 演示）——**如实说**，不留一个按下去没反应的键
-      commit(appendReceipt(view, '这个窗口没有连着运行管理——停不了'))
+      showToast('这个窗口没有连着运行管理——停不了', 'warn')
       return NONE
     }
 
@@ -1632,21 +1637,20 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     const title = sub !== undefined && report.session === view.sessionId
       ? `${sub.agent.name} · 委派「${sub.delegation?.scope ?? sub.agent.responsibility ?? sub.agent.role}」及派生闭包`
       : nameOfSession(report.session)
-    const said = appendReceipt(
-      view,
-      stopReceiptOf({
-        title,
-        scope: report.scope,
-        phase: report.phase,
-        note: report.note,
-      }),
-    )
+    // `null` ＝ 这一拍不落行（过程态归状态行、终态归轮次戳——见 `stopReceiptOf` 那段注）。
+    const said = stopReceiptOf({
+      title,
+      scope: report.scope,
+      phase: report.phase,
+      note: report.note,
+    })
+    const next = said === null ? view : appendReceipt(view, said)
 
     const go =
       exitWait !== null && report.session === exitWait && report.scope === 'run' && report.phase === 'done'
 
     if (go) exitWait = null
-    commit(go ? { ...said, leaving: true } : said)
+    commit(go ? { ...next, leaving: true } : next)
   })
 
   options.lines?.((text) => {
@@ -1813,7 +1817,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (view.archived) return
     if (view.dock.kind === 'picker') {
       if (data.image !== undefined || data.problem !== undefined) {
-        commit(appendReceipt(view, '剪贴板里那一张取到了，但这一栏开着没收——收起之后再按一次 ctrl+v。'))
+        showToast('剪贴板里那一张取到了，但这一栏开着没收——收起之后再按一次 ctrl+v。', 'info')
       }
       return
     }
@@ -1868,7 +1872,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
 
   const sendInput = (text: string, refs: readonly DraftRef[], insert?: boolean): ShellEffect => {
-    if (!connected) { commit(appendReceipt(view, 'Engine 未连接，草稿未发送。')); return NONE }
+    if (!connected) { showToast('Engine 未连接；草稿保留，按 Ctrl+R 重连', 'warn'); return NONE }
     /**
      * 一条消息装不下时**不能静默丢**：发送端会拒发（连接保持），但用户会以为
      * 发出去了、界面停在「提交中」——那仍然是「突然不能用」。保留草稿、说清出口。
@@ -1879,7 +1883,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }
     // 咨询子会话只供查看；纠正与补充要给原工作。
     if (currentMember(view)?.agent.purpose === 'consultation') {
-      commit(appendReceipt(view, '咨询子会话只供查看；相关纠正请补充给原工作'))
+      showToast('咨询子会话只供查看；相关纠正请补充给原工作', 'warn')
       return NONE
     }
     submits += 1
@@ -2179,7 +2183,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       closeTaskMenu()
       if (options.stop === undefined) {
         // 没有来路（用例 / 演示）——**如实说**，不留一个按下去没反应的选项
-        commit(appendReceipt(view, '这个窗口没有连着运行管理——停不了'))
+        showToast('这个窗口没有连着运行管理——停不了', 'warn')
         return NONE
       }
       // 会话还没认出来（首条消息刚开张那几百毫秒）：挂上「等」，活跃位一到再停（见 `waitsForSession`）
@@ -2254,7 +2258,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (question == null) return undefined
     if (question.kind === 'secret-auth') return undefined
     if (view.dock.kind !== 'input') return undefined
-    if (['ctrl+c', 'ctrl+o', 'ctrl+t', 'planTop', 'readerTop', 'voice', 'ctrl+r'].includes(input.kind)) return undefined
+    if (['ctrl+c', 'ctrl+o', 'ctrl+t', 'readerTop', 'voice', 'ctrl+r'].includes(input.kind)) return undefined
     if (input.kind === 'up' || input.kind === 'down') {
       commit({ ...view, question: { ...question, selected: question.selected === 0 ? 1 : 0, note: undefined } })
       return NONE
@@ -2469,8 +2473,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
           submit: value => { if (value.trim() === '/memory' && value.startsWith('/memory ')) { prompt.clear(); memory.open(); return null }; if (value.trim() === '/resume') { models.cancelOpen(); waiting = 'session'; directory.ordinary(); return { type: 'session.list', archived: false } }; return null } })
         return NONE
       }
-      if (!['ctrl+c', 'ctrl+o', 'escape', 'planTop', 'ctrl+t'].includes(input.kind)) {
-        commit(noteResult(view, '已归档，原草稿保留。Ctrl+G 查看草稿或明确恢复；/resume 切换会话。')); return NONE
+      if (!['ctrl+c', 'ctrl+o', 'escape', 'ctrl+t'].includes(input.kind)) {
+        showToast('已归档，草稿保留——Ctrl+G 查看草稿或恢复', 'warn'); return NONE
       }
     }
     if (input.kind === 'enter' && view.dock.kind === 'input' && view.draft.trim() === '/connect') {
@@ -2478,7 +2482,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       return connection.reconnect()
     }
     if (!connected && input.kind === 'enter' && view.dock.kind === 'input' && !view.draft.trim().startsWith('/')) {
-      commit(noteResult(view, options.settingsOnly ? '本地设置不发送任务，草稿已保留；退出后运行 magic 开始工作。' : '连接已断开，草稿未发送。输入 /connect 或按 Ctrl+R 重连。'))
+      if (options.settingsOnly === true) commit(noteResult(view, '本地设置不发送任务，草稿已保留；退出后运行 magic 开始工作。'))
+      else commit({ ...view, toast: { message: 'Engine 未连接；草稿保留，按 Ctrl+R 重连', tone: 'warn' } })
       return NONE
     }
 
@@ -2615,17 +2620,6 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       case 'alt+up':
       case 'ctrl+o':
       case 'ctrl+t':
-        return NONE
-
-      // 翻页的目标位置由渲染层算好（见 `ShellKey.planTop` 那段注）——这儿只存。
-      //
-      // ⚠️ **接管着就不翻**（设计：翻页只在清单溢出且**没有选择器/审批接管**时生效）：
-      //    那两种时候左下那一块另有主人（候选要上下选、裁决要作答），翻页让位。
-      //    「溢出」那一半不必再判：没溢出时渲染层给的 `top` 就是当前值（`planWindow`
-      //    夹住了），存下去等于没动。
-      case 'planTop':
-        if (view.dock.kind !== 'input') return NONE
-        commit({ ...view, planTop: Math.max(0, Math.trunc(input.top) || 0) })
         return NONE
 
       case 'paste':
@@ -2818,7 +2812,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (!ready) return bootRefusal()
     // 双模式（一期）：回车＝配置的缺省方式；option+回车＝另一种。
     const insert = viaOption === true ? inputMode !== 'insert' : inputMode === 'insert'
-    if (view.archived && view.dock.kind === 'input') { commit(noteResult(view, '会话已归档，请明确恢复后继续')); return NONE }
+    if (view.archived && view.dock.kind === 'input') { showToast('会话已归档，Ctrl+G 恢复', 'warn'); return NONE }
     // 本地小输入开着 ⇒ 回车是**把它交出去**（不是发交代——那一路归 `input.submit`）
     if (view.dock.kind === 'prompt') { prompt.submit(); return NONE }
 
@@ -2852,7 +2846,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
             workPanel.openRecords(`draft:${sessionTarget}`, '原草稿 · 只读，可用终端选择复制', [{ kind: 'user', key: `draft:${sessionTarget}`, text: view.draft, echoed: true, images: userImages(view.refs) }])
           } else if (row.value === 'sessions') { popLayer(); models.cancelOpen(); waiting = 'session'; send({ type: 'session.list', archived: false }) }
           else if (row.value === 'stop') {
-            if (options.stop === undefined) { commit(noteResult(view, '这个窗口没有连着运行管理——停不了')); return NONE }
+            if (options.stop === undefined) { showToast('这个窗口没有连着运行管理——停不了', 'warn'); return NONE }
             options.stop(sessionTarget, 'run')
             popLayer()
             return NONE
@@ -2925,7 +2919,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         session: () => {
           if (directory.archived) { showSessionHistory(row.value); return NONE }
           if (row.value === view.sessionId) {
-            commit(appendReceipt(closePicker(view), `已切到 ${nameOfSession(row.value)}`))
+            showToast(`已切到 ${nameOfSession(row.value)}`, 'info')
             return NONE
           }
           turn = { kind: 'open', label: row.label }
@@ -2970,12 +2964,12 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     // **只有技能引用、一个字都没有** ⇒ 这一条按不下去（见 `submittable`）。
     // 出声说一句，不静默吞——「按了没反应」是最难查的那种。
     if (!submittable(view.draft, view.refs)) {
-      commit(noteResult(view, '这一句只有一处技能引用——补上要它做什么，再回车发送。'))
+      showToast('这一句只有一处技能引用——补上要它做什么，再回车发送。', 'warn')
       return NONE
     }
 
     if (text.startsWith('/compact ') || text.trim() === '/compact') {
-      if (view.sessionId === null) { commit(noteResult(view, '还没有会话可压缩；未建立新会话，命令保留。')); return NONE }
+      if (view.sessionId === null) { showToast(`你想让我们在 ${workspaceName(view)} 中处理些什么？`, 'info'); return NONE }
       if (!connected) { commit(noteResult(view, '连接已断开；命令保留，重连后先查询原请求。')); return NONE }
       const bare = text.trim() === '/compact'
       // 重发**同一条文本**＝查询原请求（既有语义）。
@@ -3002,7 +2996,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         memory.open(); return NONE
       }
       if (trimmed === '/memory tidy' || trimmed.startsWith('/memory tidy ')) {
-        if (view.sessionId === null) { commit(noteResult(view, '还没有会话可整理笔记；未建立新会话。')); return NONE }
+        if (view.sessionId === null) { showToast(`你想让我们在 ${workspaceName(view)} 中处理些什么？`, 'info'); return NONE }
         if (!connected) { commit(noteResult(view, '连接已断开；请重连后再执行 /memory tidy。')); return NONE }
         const focus = trimmed.slice('/memory tidy'.length).trim()
         rememberInput(text, placed)
@@ -3081,7 +3075,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         const { next, commands, leaving } = runSlash(echoed, text)
         const interactive = next.dock.kind === 'picker' || next.dock.kind === 'prompt'
         const slashed = interactive ? { ...next, settled: next.settled.filter(row => row.key !== echoKey) } : next
-        const failed=!leaving&&commands.length===0&&([...slashed.settled,...slashed.rows].at(-1)?.kind==='receipt'||slashed.flash!==null&&slashed.flash!==view.flash)
+        // 本地失败的三种形：落了回执（结果类）、挂了 flash（过程类）、挂了 toast（兜底类，
+        // 2026-12-04 起）——后两种都要把草稿原样还回输入框（那条消息没有发出去）。
+        const failed=!leaving&&commands.length===0&&(([...slashed.settled,...slashed.rows].at(-1)?.kind==='receipt')||slashed.flash!==null&&slashed.flash!==view.flash||slashed.toast!==null&&slashed.toast!==view.toast)
         draft(failed ? {...slashed,draft:text,refs:placed,caret:view.caret} : slashed)
         if (!failed) {
           const replyOf: Partial<Record<Command['type'], KernelEvent['kind']>> = {

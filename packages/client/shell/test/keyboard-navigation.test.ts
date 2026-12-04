@@ -147,8 +147,9 @@ describe('甲 · 清单与滚动记录分得开', () => {
     const withPlan = await stage.screen({ columns: 200, rows: 40 })
 
     // 上沿线**还在原来那一行**（清单没把它往下推——它现在画在线的这一侧）
-    expect(rulesOf(withPlan)[0]).toBe((rulesOf(bare)[0] ?? 0) + 2)
-    expect(withPlan.record.filter(line => !line.text.includes('一步') && !line.text.includes('Plan')).map((line) => line.text)).toEqual(bare.record.map((line) => line.text))
+    // 空行 1 ＋ 头行 1 ＋ 步骤 1 ＝ 下移 3
+    expect(rulesOf(withPlan)[0]).toBe((rulesOf(bare)[0] ?? 0) + 3)
+    expect(withPlan.record.filter(line => line.text.trim() !== '' && !line.text.includes('一步') && !line.text.includes('Plan')).map((line) => line.text)).toEqual(bare.record.filter(line => line.text.trim() !== '').map((line) => line.text))
     expect(nonBlank(withPlan)).toBe(nonBlank(bare) + 2)
   })
 

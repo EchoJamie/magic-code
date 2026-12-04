@@ -47,7 +47,7 @@ describe('A5 & A6 · /goal 顶栏展示、命令三态与 composer argHint', () 
     shell.key({ kind: 'enter' })
     expect(spy.commands.filter(c => c.type === 'goal.set' || (c.type === 'input.submit' && c.local !== true))).toHaveLength(0)
     expect(shell.getView().draft).toBe('/goal ')
-    expect(JSON.stringify(shell.getView().settled)).toContain('认得的用法：/goal <目标>')
+    expect(shell.getView().toast).toMatchObject({ message: '认得的用法：/goal <目标> · /goal clear' })
 
     // 先设置个体计划笔记 plan.goal（plan.changed），确认二者互不覆盖
     spy.emit(event('plan.changed', {

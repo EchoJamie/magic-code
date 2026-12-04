@@ -83,25 +83,13 @@ export type { AppViewProps, TuiAppProps } from './components/app.ts'
 // 外壳与渲染都只认它（见 `plan.ts` 头注）。
 
 export {
-  BREATH_MS,
-  GLYPHS,
-  MARK_WIDTH,
-  PLAN_FOLDED,
-  PLAN_INDENT,
-  PLAN_KEEP_LINES,
-  breathColor,
-  breathOf,
-  goalLines,
   planBlockOf,
   planBudgetOf,
-  planMoreLabel,
-  planMoreLine,
-  planScrolled,
-  planStyleOf,
-  planWindow,
-  stepLines,
+  PLAN_INDENT,
+  PLAN_KEEP_LINES,
+  planSlice,
 } from './boards/conversation/plan.ts'
-export type { PlanBlock, PlanRow, PlanStyle, PlanWindow } from './boards/conversation/plan.ts'
+export type { PlanBlock, PlanBlockRow, PlanStepRow } from './boards/conversation/plan.ts'
 
 // —— 显示部件（快照与自持组件用）——
 

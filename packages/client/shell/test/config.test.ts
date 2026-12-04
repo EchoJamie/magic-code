@@ -233,7 +233,8 @@ describe('`/config` · 开屏', () => {
     stage.press(ENTER)
 
     expect(stage.commands()).toEqual([{ type: 'skills.list' }, {"local":true,ref:expect.any(String),"refs":[],"text":"/config 模型","type":"input.submit"}])
-    expect(rowsOf(stage)).toEqual(['/config 模型', '认得的用法：/config（不带参数）'])
+    expect(rowsOf(stage)).toEqual(['/config 模型'])
+    expect(stage.shell.getView().toast).toMatchObject({ message: '认得的用法：/config（不带参数）' })
   })
 })
 

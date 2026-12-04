@@ -242,9 +242,10 @@ describe('slash 的两种走法', () => {
       }),
     ])
 
-    const frame = await stage.screen(WIDE)
+    await stage.screen(WIDE)
 
-    expect(frame.content.map((line) => line.text)).toEqual(['  已切到 修复时区处理'])
+    // 2026-12-04：切换反馈走 Toast（覆盖式），记录区不落行
+    expect(stage.shell.getView().toast).toMatchObject({ message: '已切到 修复时区处理', tone: 'info' })
   })
 
   test('`esc` 取消——**不留痕迹**（记录区与回执都没有）', async () => {

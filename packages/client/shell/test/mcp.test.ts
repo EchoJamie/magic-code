@@ -255,7 +255,7 @@ describe('`/mcp reconnect <服务器>` · 显式重连', () => {
     app.press(ENTER)
 
     expect(app.spy.commands).toEqual([{ type: 'skills.list' }, {"local":true,ref:expect.any(String),"refs":[],"text":"/mcp reconnect","type":"input.submit"}])
-    expect(app.said()).toContain('/mcp reconnect <名字>')
+    expect(app.view().toast?.message).toContain('/mcp reconnect <名字>')
   })
 })
 

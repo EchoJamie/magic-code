@@ -177,7 +177,7 @@ describe('slash（纯输出型 / 交互配置型）', () => {
     app.press(ENTER)
 
     expect(app.commands()).toEqual([ASK_SKILLS, {"local":true,ref:expect.any(String),"refs":[],"text":"/model minimax-m2","type":"input.submit"}])
-    expect(app.rows().some((row) => row.kind === 'receipt')).toBe(true)
+    expect(app.view().toast?.message.startsWith('认得的用法')).toBe(true)
   })
 
   /**
@@ -267,7 +267,7 @@ describe('选择器（`/resume` · `/model`）', () => {
 
     // 答复到了（活跃位真换了）⇒ 留一行，且**带上那条的名字**（不是拿 id 顶上）
     app.spy.emit(state('s2', [{ id: 's1', title: '甲的事' }, { id: 's2', title: '乙的事' }]))
-    expect(app.rows().at(-1)).toMatchObject({ kind: 'receipt', text: '已切到 乙的事' })
+    expect(app.view().toast).toMatchObject({ message: '已切到 乙的事', tone: 'info' })
   })
 
   test('选的是**当下这条**——当场回执，不发命令（内核那一侧本就不发事件）', () => {
@@ -279,7 +279,7 @@ describe('选择器（`/resume` · `/model`）', () => {
     app.press(ENTER) // 光标起点就是当下这条
 
     expect(app.commands()).not.toContainEqual(expect.objectContaining({ type: 'session.open' }))
-    expect(app.rows().at(-1)).toMatchObject({ kind: 'receipt', text: '已切到 甲的事' })
+    expect(app.view().toast).toMatchObject({ message: '已切到 甲的事', tone: 'info' })
   })
 
   /** 内核忙时切不动（`BUSY_NOTE`）——**不说「已切到」**，照内核那句说（U44 接上 `note`）。 */
@@ -303,7 +303,7 @@ describe('选择器（`/resume` · `/model`）', () => {
     const last = app.rows().at(-1)
     expect(last).toMatchObject({ kind: 'receipt' })
     expect(last?.kind === 'receipt' ? last.text : '').toContain('正在跑一轮')
-    expect(app.rows().some((row) => row.kind === 'receipt' && row.text.startsWith('已切到'))).toBe(false)
+    expect(app.view().toast?.message.startsWith('已切到') ?? false).toBe(false)
   })
 
   test('`esc` 取消 —— **不留痕迹**（记录区与回执都没有）', () => {
@@ -568,12 +568,13 @@ describe('/exit（停掉这条会话，然后退出界面）', () => {
 
     wire.tell('s1', 'accepted')
     // 这一拍只是「受理」——此刻走出门就是「发出去就走」，正是设计防的那件事
+    // （2026-12-04：受理拍不再落行——过程态归状态行，见 stopReceiptOf）
     expect(app.view().leaving).toBe(false)
-    expect(app.rows().at(-1)).toMatchObject({ kind: 'receipt', text: '正在停「甲的事」' })
+    expect(app.rows().some((row) => row.kind === 'receipt' && row.text.includes('正在停'))).toBe(false)
 
     wire.tell('s1', 'done')
     expect(app.view().leaving).toBe(true) // 可以走了（界面那一层看着这一格收摊）
-    expect(app.rows().at(-1)).toMatchObject({ kind: 'receipt', text: '「甲的事」停了' })
+    expect(app.rows().some((row) => row.kind === 'receipt' && row.text.includes('停了'))).toBe(false)
   })
 
   /**
@@ -693,7 +694,7 @@ describe('/exit（停掉这条会话，然后退出界面）', () => {
     expect(run(app, '/exit 现在').exit).toBe(false)
     expect(app.view().leaving).toBe(false)
     expect(wire.asked).toEqual([])
-    expect(app.rows().at(-1)).toMatchObject({ kind: 'receipt', text: '认得的用法：/exit（不带参数）' })
+    expect(app.view().toast).toMatchObject({ message: '认得的用法：/exit（不带参数）' })
   })
 
 })
@@ -845,7 +846,7 @@ describe('会话命令的其余分支', () => {
     app.press(ENTER)
 
     expect(app.commands()).toEqual([ASK_SKILLS, {"local":true,ref:expect.any(String),"refs":[],"text":"/clear 别的","type":"input.submit"}])
-    expect(app.rows().at(-1)).toMatchObject({ kind: 'receipt' })
+    expect(app.view().toast).toMatchObject({ message: '认得的用法：/clear（不带参数）' })
   })
 
   test('`/rename <文本>`——发 `session.rename`（带上当下那条的 id）', () => {
@@ -871,7 +872,7 @@ describe('会话命令的其余分支', () => {
     app.press(ENTER)
 
     expect(app.commands()).toEqual([ASK_SKILLS, {"local":true,ref:expect.any(String),"refs":[],"text":"/rename ","type":"input.submit"}])
-    expect(app.rows().at(-1)).toMatchObject({ kind: 'receipt' })
+    expect(app.view().toast).toMatchObject({ message: '要改成什么？/rename <文本>' })
   })
 
   test('`/rename` 还没有会话——如实说一句，不发命令（改名不是开张的动作）', () => {
@@ -881,7 +882,7 @@ describe('会话命令的其余分支', () => {
     app.press(ENTER)
 
     expect(app.commands()).toEqual([ASK_SKILLS, {"local":true,ref:expect.any(String),"refs":[],"text":"/rename 叫个名字","type":"input.submit"}])
-    expect(app.rows().at(-1)).toMatchObject({ kind: 'receipt' })
+    expect(app.view().toast).toMatchObject({ message: '还没有会话可改名——先交代一句开张' })
   })
 
   test('`/resume <不认得>`——如实说一句，不发命令', () => {
@@ -891,7 +892,7 @@ describe('会话命令的其余分支', () => {
     app.press(ENTER)
 
     expect(app.commands()).toEqual([ASK_SKILLS, {"local":true,ref:expect.any(String),"refs":[],"text":"/resume 乱写的","type":"input.submit"}])
-    expect(app.rows().at(-1)?.kind === 'receipt').toBe(true)
+    expect(app.view().toast).toMatchObject({ message: '认得的用法：/resume——空着回车＝列出可选（带名字找那一路还没定）' })
   })
 })
 

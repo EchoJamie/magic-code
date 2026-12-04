@@ -6,7 +6,6 @@ export type ConversationSlice = {
   readonly rows: readonly LogRow[]
   readonly plan: PlanSnapshot
   readonly planCollapsed: boolean
-  readonly planTop: number
   readonly page: number
   readonly archived: boolean
 }
@@ -17,7 +16,6 @@ export function selectConversationSlice(view: ShellView): ConversationSlice {
     rows: view.rows,
     plan: view.plan,
     planCollapsed: view.planCollapsed,
-    planTop: view.planTop,
     page: view.page,
     archived: view.archived,
   }
@@ -29,7 +27,6 @@ export function conversationSliceEqual(a: ConversationSlice, b: ConversationSlic
     a.rows === b.rows &&
     a.plan === b.plan &&
     a.planCollapsed === b.planCollapsed &&
-    a.planTop === b.planTop &&
     a.page === b.page &&
     a.archived === b.archived
   )

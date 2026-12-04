@@ -55,7 +55,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
 
   if (lost && roundActive) {
     return (
-      <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={columns}>
+      <Box flexDirection="row" justifyContent="space-between" paddingX={2} width={columns}>
         <Text color={theme.text.muted}>{`${SYMBOLS.warn} Turn status unconfirmed`}</Text>
       </Box>
     )
@@ -63,7 +63,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
 
   if (voice != null) {
     return (
-      <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={columns}>
+      <Box flexDirection="row" justifyContent="space-between" paddingX={2} width={columns}>
         <Spinner
           active
           style={view.spinnerStyle}
@@ -76,7 +76,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
 
   if (compacting) {
     return (
-      <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={columns}>
+      <Box flexDirection="row" justifyContent="space-between" paddingX={2} width={columns}>
         <Spinner
           active
           style={view.spinnerStyle}
@@ -91,7 +91,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
     const base = view.status.amount ? `Retrying ${view.status.amount}` : 'Retrying'
     const label = view.status.hint ? `${base} (${view.status.hint})` : `${base}…`
     return (
-      <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={columns}>
+      <Box flexDirection="row" justifyContent="space-between" paddingX={2} width={columns}>
         <Spinner
           active
           style={view.spinnerStyle}
@@ -106,7 +106,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
 
   if (view.status.state === 'waiting' || (view.round?.waiting.length ?? 0) > 0) {
     return (
-      <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={columns}>
+      <Box flexDirection="row" justifyContent="space-between" paddingX={2} width={columns}>
         <Box flexDirection="row" gap={1}>
           <Text color={theme.semantic.warn}>{SYMBOLS.attention}</Text>
           <Text color={theme.text.primary}>Waiting for your decision</Text>
@@ -123,7 +123,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
   const run = view.runs.find((one) => one.session === view.sessionId)
   if (run?.state === 'stopping') {
     return (
-      <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={columns}>
+      <Box flexDirection="row" justifyContent="space-between" paddingX={2} width={columns}>
         <Spinner
           active
           style={view.spinnerStyle}
@@ -145,7 +145,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
       : 'Thinking…'
 
   return (
-    <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={columns}>
+    <Box flexDirection="row" justifyContent="space-between" paddingX={2} width={columns}>
       <Spinner
         active
         style={view.spinnerStyle}

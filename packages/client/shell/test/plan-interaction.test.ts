@@ -21,9 +21,7 @@ import { createElement as h } from 'react'
 import type { Entry, EntryPayload, PlanNote, PlanStep } from '@magic/contracts'
 import { AppView, TuiApp, breathingOf, liveLayoutOf } from '../src/components/app.ts'
 import { createShell } from '../src/shell.ts'
-import { PALETTE } from '../src/components/lines.ts'
 import { logLines, rowLines } from '../src/components/log.ts'
-import { planStyleOf } from '../src/boards/conversation/plan.ts'
 import { hasPlan, createView, withPlan } from '../src/view.ts'
 import { createStage } from './screen.ts'
 import { blankRuns, duplicates, overflows } from './invariants.ts'
@@ -211,29 +209,30 @@ describe('清单那一块', () => {
     expect(frame.has('○ 补一条新加的')).toBe(true)
   })
 
-  test('放不下 ⇒ 起行视口：提示行报出上下还有几行，且**每一步都翻得到**', async () => {
+  test('放不下 ⇒ 以当前步骤为中心的滑窗：当前一步永远在屏上，没有提示行', async () => {
     const stage = createStage()
-    const many = Array.from({ length: 60 }, (_unused, at) => step(`第 ${at + 1} 步`))
+    const many = Array.from({ length: 60 }, (_unused, at) =>
+      step(`第 ${at + 1} 步`, at === 30 ? 'in_progress' : at < 30 ? 'completed' : 'pending'),
+    )
 
     stage.feed([event('plan.changed', { entry: 1, plan: note(...many) })])
 
     const frame = await stage.screen({ columns: 200, rows: 40 })
 
-    expect(frame.has('more (PgDn)')).toBe(true)
-    expect(frame.has('第 1 步')).toBe(true)
+    // 没有提示行、没有翻页（Mac 键盘没有 PgUp/PgDn——窗自动跟着当前步骤走）
+    expect(frame.has('PgUp')).toBe(false)
+    expect(frame.has('PgDn')).toBe(false)
+    // 当前一步在屏上，远处的不占屏
+    expect(frame.has('● 第 31 步')).toBe(true)
+    expect(frame.has('第 1 步')).toBe(false)
     expect(frame.has('第 60 步')).toBe(false)
 
-    // 一路翻到底：最后一步翻得到，且「下面」归零
-    for (let page = 0; page < 20; page += 1) {
-      const next = (stage.shell.getView().planTop ?? 0) + 6
-      stage.press({ kind: 'planTop', top: Math.min(60 - 6, next) })
-      if (next >= 60 - 6) break
-    }
+    // 进展推进 ⇒ 窗自动跟着走：新的当前一步在屏上，旧的窗被换掉
+    stage.feed([event('plan.changed', { entry: 2, plan: note(...many.map((one, at) => step(one.text, at < 50 ? 'completed' : at === 50 ? 'in_progress' : 'pending'))) })])
+    const advanced = await stage.screen({ columns: 200, rows: 40 })
 
-    const bottom = await stage.screen({ columns: 200, rows: 40 })
-    expect(bottom.has('第 60 步')).toBe(true)
-    expect(bottom.has('above (PgUp)')).toBe(true)
-    expect(bottom.has('more (PgDn)')).toBe(false)
+    expect(advanced.has('● 第 51 步')).toBe(true)
+    expect(advanced.has('● 第 31 步')).toBe(false)
   })
 
   test('屏上没有重影、没有成片空行、没有溢出', async () => {
@@ -250,7 +249,9 @@ describe('清单那一块', () => {
     const frame = await stage.screen({ columns: 200, rows: 40 })
 
     expect(duplicates(frame.screen)).toEqual([])
-    expect(blankRuns(frame.screen)).toEqual([])
+    // 清单顶部有一行**设计内的**呼吸空行（与记录区隔开，2026-12-04 用户定）——它可能与
+    // 记录区尾部相邻成 2 行；`blankRuns` 不认场景，这里只守「真正的成片空白」（>2）。
+    expect(blankRuns(frame.screen).filter(run => run.count > 2)).toEqual([])
     expect(overflows(frame.screen)).toEqual([])
   })
 })
@@ -293,7 +294,6 @@ describe('`Ctrl T` 与翻页', () => {
 
     stage.press({ kind: 'ctrl+t' })
     stage.press({ kind: 'ctrl+t' })
-    stage.press({ kind: 'planTop', top: 3 })
 
     expect(stage.commands().length).toBe(before)
   })
@@ -396,23 +396,27 @@ describe('真按键路径', () => {
     }
   })
 
-  test('`\\u001b[6~`（PgDn）翻一页——一页几行由屏算，外壳只存目标', async () => {
+  test('`\\u001b[6~`（PgDn）不再驱动清单——滑窗自动跟随，不需要翻页', async () => {
     const app = liveApp()
     try {
       await app.ready()
       app.spy.emit(
         event('plan.changed', {
           entry: 1,
-          plan: note(...Array.from({ length: 40 }, (_u, at) => step(`第 ${at + 1} 步`))),
+          plan: note(...Array.from({ length: 40 }, (_u, at) => step(`第 ${at + 1} 步`, at === 20 ? 'in_progress' : 'pending'))),
         }),
       )
       await app.waitFor(() => app.shell.getView().plan.plan !== null, '计划落进视图')
 
-      app.write('\u001b[6~')
-      await app.waitFor(() => app.shell.getView().planTop > 0, 'PgDn 翻页')
+      const before = app.shell.getView()
 
+      app.write('\u001b[6~')
       app.write('\u001b[5~')
-      await app.waitFor(() => app.shell.getView().planTop === 0, 'PgUp 翻回顶')
+      await app.waitFor(() => app.shell.getView().plan.plan !== null, '等一帧')
+
+      // 没有翻页这一格了：状态原样，`planTop` 不存在
+      expect(app.shell.getView().plan).toBe(before.plan)
+      expect('planTop' in app.shell.getView()).toBe(false)
     } finally {
       app.unmount()
     }
@@ -423,12 +427,6 @@ describe('真按键路径', () => {
 
 describe('三态的样子', () => {
   const plan = note(step('做完的那步', 'completed'), step('正在做的那步', 'in_progress'), step('还没轮到'))
-
-  test('纯层：三态各自的色与强调（进：主题色＋粗；完：压暗；未开始：都不）', () => {
-    expect(planStyleOf('pending')).toEqual({ glyph: null, bold: false, dim: false })
-    expect(planStyleOf('completed')).toEqual({ glyph: null, bold: false, dim: true })
-    expect(planStyleOf('in_progress')).toEqual({ glyph: PALETTE.warn, bold: true, dim: false })
-  })
 
   test('进行中＝主题青实心＋文字加粗；已完成＝`✓`＋弱色；未开始＝`○`＋次要色', async () => {
     const stage = createStage()
@@ -703,19 +701,14 @@ describe('返修⑤ · 看不见的进行中项不动（共享时钟也在）', 
   const running = [event('tool.call', { name: 'exec', args: { command: 'sleep 9' } }, { id: 90 })]
 
 
-  test('进行中项翻出视口 ⇒ 不呼吸（`hasRunning` 跟着画出来的行）', () => {
+  test('当前一步永远在窗内（滑窗跟着它走）⇒ 有进行中就呼吸', () => {
     const stage = createStage()
     stage.feed([event('plan.changed', { entry: 1, plan: many }), event('turn.start', {}), ...running])
 
-    const top = liveLayoutOf(stage.shell.getView(), 200, 40).plan
-    expect(top.hasRunning).toBe(true)
-    expect(breathingOf(stage.shell.getView(), top)).toBe(true)
-
-    stage.press({ kind: 'planTop', top: 10 })
-    const scrolled = liveLayoutOf(stage.shell.getView(), 200, 40).plan
-
-    expect(scrolled.hasRunning).toBe(false)
-    expect(breathingOf(stage.shell.getView(), scrolled)).toBe(false)
+    const block = liveLayoutOf(stage.shell.getView(), 200, 40).plan
+    // 滑窗以当前步骤为中心——「进行中翻出视口」这件事不再存在，画出来的行里就有它
+    expect(block.rows.some((row) => row.kind === 'step' && row.status === 'in_progress')).toBe(true)
+    expect(breathingOf(stage.shell.getView(), block)).toBe(true)
   })
 
   test('等待 / 出错时也不动（同一条：状态不对就不呼吸）', async () => {

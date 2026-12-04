@@ -183,8 +183,6 @@ describe('剪贴板取图', () => {
     expect(stage.shell.getView().draft).toBe('看 @a')
     expect(stage.shell.getView().refs).toEqual([])
     // ② **明说**（图取到了、只是没收），不静默
-    expect(
-      receiptOf(stage, '剪贴板里那一张取到了，但这一栏开着没收——收起之后再按一次 ctrl+v。'),
-    ).toBe(true)
+    expect(stage.shell.getView().toast).toMatchObject({ message: '剪贴板里那一张取到了，但这一栏开着没收——收起之后再按一次 ctrl+v。' })
   })
 })

@@ -59,25 +59,32 @@ function feedPlan(stage: ReturnType<typeof createStage>, plan: PlanNote | null, 
 // ══ 一 · 形：目标顶格、步骤退一级 ═════════════════════════════════════
 
 describe('目标与步骤缩进排版', () => {
-  test('PlanBar 头行显示 Plan 与目标，步骤在下方再缩进一级', async () => {
+  test('头行恒短恒一行（Plan N/M ＋ 把手）；目标独立成顶格表头行，步骤退一级', async () => {
     const stage = createStage()
     feedPlan(stage, withGoal('修好登录失败提示', step('读登录逻辑', 'completed'), step('改提示', 'in_progress')))
 
     const frame = await stage.screen({ columns: 200, rows: 40 })
 
+    const head = dockLineOf(frame, '1/2')
+    expect(head).toContain('Plan')
+    expect(head).toContain('Ctrl+T')
+    // 长句 goal 不在头行里（头行不折、把手不挤）——它自己顶格成表头行
     const goal = dockLineOf(frame, '修好登录失败提示')
-    expect(goal).toContain('Plan')
-    expect(goal).toContain('1/2')
+    expect(goal).not.toContain('Plan')
+    expect(goal.trimStart()).toBe('修好登录失败提示')
     expect(dockLineOf(frame, '读登录逻辑').trimStart()).toBe('✓ 读登录逻辑')
     expect(dockLineOf(frame, '改提示').trimStart()).toBe('● 改提示')
 
-    const goalIndent = goal.indexOf('Plan')
+    // 层次靠位置：表头顶格（缩进浅），步骤退一级
+    const goalIndent = goal.indexOf('修')
     const stepIndent = dockLineOf(frame, '读登录逻辑').indexOf('✓')
     expect(stepIndent).toBeGreaterThan(goalIndent)
 
     const goalRow = frame.record.findIndex((line) => line.text.includes('修好登录失败提示'))
+    const headRow = frame.record.findIndex((line) => line.text.includes('1/2'))
     const firstStep = frame.record.findIndex((line) => line.text.includes('✓ 读登录逻辑'))
-    expect(goalRow).toBeGreaterThan(-1)
+    expect(headRow).toBeGreaterThan(-1)
+    expect(goalRow).toBeGreaterThan(headRow)
     expect(goalRow).toBeLessThan(firstStep)
   })
 
@@ -113,8 +120,9 @@ describe('目标与步骤缩进排版', () => {
 
     feedPlan(stage, withGoal('修好登录失败提示', step('一步', 'in_progress')), 2)
     const withOne = await stage.screen({ columns: 200, rows: 40 })
-    expect(dockLineOf(withOne, '修好登录失败提示')).toContain('Plan')
-    expect(nonBlank(withOne)).toBe(nonBlank(withoutGoal))
+    // 目标独立成表头行：有目标比无目标恰好多一行（表头），头行仍是单行把手 ＋ 步骤数
+    expect(dockLineOf(withOne, '修好登录失败提示').trimStart()).toBe('修好登录失败提示')
+    expect(nonBlank(withOne)).toBe(nonBlank(withoutGoal) + 1)
   })
 
   test('反面：步骤仍是**平的一列**（统一左缩进）', async () => {

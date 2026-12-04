@@ -182,7 +182,7 @@ export function createSlashRouter(host: SlashHost): (
                 : word === '/goal' ? ['goal.set', 'goal.clear']
                   : []
     const offline = (): { next: ShellView; commands: readonly Command[]; leaving: boolean } =>
-      only(appendReceipt(cleared, `Engine 未连接，${word} 需要连接后使用；草稿保留`))
+      only({ ...cleared, toast: { message: 'Engine 未连接；草稿保留，按 Ctrl+R 重连', tone: 'warn' as const } })
     if (!host.isConnected() && needs.length > 0 && !needs.every(type => host.offlineCommands()?.includes(type) === true)) return offline()
 
     // —— 本地结果进记录区，原文已按用户输入回显 ——
@@ -206,7 +206,7 @@ export function createSlashRouter(host: SlashHost): (
       if (arg === 'leave') {
         return only(cleared, { type: 'worktree.leave', ...(from.sessionId === null ? {} : { session: from.sessionId }) })
       }
-      return only(appendReceipt(cleared, '认得的用法：/wt · /wt leave'))
+      return only({ ...cleared, toast: { message: '认得的用法：/wt · /wt leave', tone: 'warn' as const } })
     }
 
     if (word === '/clear') {
@@ -218,14 +218,14 @@ export function createSlashRouter(host: SlashHost): (
       // ⚠️ **不带参数**：`/clear` 是个动作，不是一族动作的入口（`/session new` 那套
       // 「同一入口下挂动作」的姿势留给 `/model`）。多写的词照 `submit` 那一侧的老规矩
       // 如实回一句，不当交代发出去。
-      if (arg !== '') return only(appendReceipt(cleared, '认得的用法：/clear（不带参数）'))
+      if (arg !== '') return only({ ...cleared, toast: { message: '认得的用法：/clear（不带参数）', tone: 'warn' as const } })
 
       host.setTurn({ kind: 'new', label: null })
       return only(cleared, { type: 'session.new' })
     }
 
     if (word === '/ps') {
-      if (arg) return only(appendReceipt(cleared, '用法：/ps'))
+      if (arg) return only({ ...cleared, toast: { message: '用法：/ps', tone: 'warn' as const } })
       host.setCollaborationQuery({})
       return only(openPicker(cleared, { source: 'collaboration', title: '整件工作', tabs: workTabs('collaboration'), rows: [], selected: 0, hint: '正在读取 · Tab/Shift+Tab 切换 · Esc 返回' }), { type: 'collaboration.read' }, { type: 'background.list' })
     }
@@ -239,18 +239,18 @@ export function createSlashRouter(host: SlashHost): (
       // **`/resume <参数>` 先不做**（设计明文）：标题就是第一句交代，又长又会重名——
       // 「有参数」得先定一个不含糊的认法（序号？名字前缀？）。故如实说一句，
       // **不按字面猜一条切过去**（猜错就是「切到了另一条上」而用户以为敲的是名字）。
-      return only(appendReceipt(cleared, '认得的用法：/resume——空着回车＝列出可选（带名字找那一路还没定）'))
+      return only({ ...cleared, toast: { message: '认得的用法：/resume——空着回车＝列出可选（带名字找那一路还没定）', tone: 'warn' as const } })
     }
 
     if (word === '/rename') {
       // 名字取**这一行剩下的全部**（名字里可以有空格）；两头空白不算——空到没有
       // （`/rename` 或 `/rename   `）就照「没给」办，**不静默**（设计明文）。
       const title = arg.trim()
-      if (title === '') return only(appendReceipt(cleared, '要改成什么？`/rename <文本>`'))
+      if (title === '') return only({ ...cleared, toast: { message: '要改成什么？/rename <文本>', tone: 'warn' as const } })
       // 还没有会话＝没有「当下这条」可改（空手开机就是这个状态）——如实说一句，不静默，
       // 也不替他把会话开出来（改名不是开张的动作）。
       if (from.sessionId === null) {
-        return only(appendReceipt(cleared, '还没有会话可改名——先交代一句开张'))
+        return only({ ...cleared, toast: { message: '还没有会话可改名——先交代一句开张', tone: 'warn' as const } })
       }
       return only(cleared, { type: 'session.rename', session: from.sessionId, title })
     }
@@ -260,16 +260,16 @@ export function createSlashRouter(host: SlashHost): (
       // 目标不注入执行者上下文——命令到执行器落 goal 持久面（独立两表），判决器轮末读取；
       // 外壳据 `goal.changed` 事件刷新独立顶栏。
       if (arg === 'clear') {
-        if (from.sessionId === null) return only(appendReceipt(cleared, '还没有会话——先交代一句开张'))
+        if (from.sessionId === null) return only({ ...cleared, toast: { message: '还没有会话——先交代一句开张', tone: 'warn' as const } })
         return only(cleared, { type: 'goal.clear', session: from.sessionId })
       }
-      if (arg === '') return only(appendReceipt(cleared, '认得的用法：/goal <目标> · /goal clear'))
-      if (from.sessionId === null) return only(appendReceipt(cleared, '还没有会话——先交代一句开张'))
+      if (arg === '') return only({ ...cleared, toast: { message: '认得的用法：/goal <目标> · /goal clear', tone: 'warn' as const } })
+      if (from.sessionId === null) return only({ ...cleared, toast: { message: '还没有会话——先交代一句开张', tone: 'warn' as const } })
       return only(cleared, { type: 'goal.set', session: from.sessionId, text: arg })
     }
 
     if (word === '/exit') {
-      if (arg !== '') return only(appendReceipt(cleared, '认得的用法：/exit（不带参数）'))
+      if (arg !== '') return only({ ...cleared, toast: { message: '认得的用法：/exit（不带参数）', tone: 'warn' as const } })
       // 本地这一下只有一个意图：停掉这条、然后走。**当场不留回执**——「停哪一条」那句话
       // 由停止编排那一头拼（`正在停「X」`），此处再印一句就是同一条事实说两遍
       // （设计：一屏上的提示各自说不同的东西）。
@@ -284,14 +284,14 @@ export function createSlashRouter(host: SlashHost): (
     }
 
     if (word === '/web') {
-      if (arg !== '') return only(appendReceipt(cleared, '认得的用法：/web（不带参数）'))
+      if (arg !== '') return only({ ...cleared, toast: { message: '认得的用法：/web（不带参数）', tone: 'warn' as const } })
       host.models.cancelOpen()
       host.setWaiting('web')
       return only({ ...cleared, loading: { command: '/web', label: 'Loading web providers…' } }, { type: 'model.list' }, { type: 'web.list' })
     }
 
     if (word === '/config') {
-      if (arg !== '') return only(appendReceipt(cleared, '认得的用法：/config（不带参数）'))
+      if (arg !== '') return only({ ...cleared, toast: { message: '认得的用法：/config（不带参数）', tone: 'warn' as const } })
       host.models.cancelOpen()
       host.setWaiting('config')
       host.setConfigPending(new Set(CONFIG_READINGS.map(one => one.event)))
@@ -307,7 +307,7 @@ export function createSlashRouter(host: SlashHost): (
         const outcome = host.models.validateReasoningArg(arg)
         if (!outcome.ok) return only(appendReceipt(cleared, outcome.note))
         if (host.getView().sessionId === null) {
-          return only(host.noteResult({ ...cleared, modelChoice: { ...(cleared.modelChoice ?? {}), reasoning: outcome.setting } }, `已选定 ${reasoningText(outcome.setting)}；下一条消息起用它`))
+          return only({ ...cleared, modelChoice: { ...(cleared.modelChoice ?? {}), reasoning: outcome.setting }, toast: { message: `已选定 ${reasoningText(outcome.setting)}`, tone: 'ok' } })
         }
         return only(cleared, { type: 'model.switch', reasoning: outcome.setting })
       }
@@ -341,7 +341,7 @@ export function createSlashRouter(host: SlashHost): (
         return only({ ...cleared, loading: { command: '/model', label: 'Loading model tiers…' } }, host.models.openSwitcher())
       }
 
-      return only(appendReceipt(cleared, `认得的用法：/model · /model refresh [连接] · /model connect · /model manage`))
+      return only({ ...cleared, toast: { message: '认得的用法：/model · /model refresh [连接] · /model connect · /model manage', tone: 'warn' as const } })
     }
 
     if (word === '/mcp') {
@@ -349,7 +349,7 @@ export function createSlashRouter(host: SlashHost): (
       // `reconnect-db` 那样，`startsWith('reconnect')` 会把 `/mcp reconnect-db` 误当重连指令
       if (arg === 'reconnect' || arg.startsWith('reconnect ')) {
         const who = arg.slice('reconnect'.length).trim()
-        if (who === '') return only(appendReceipt(cleared, '要重连哪一台？`/mcp reconnect <名字>`'))
+        if (who === '') return only({ ...cleared, toast: { message: '要重连哪一台？/mcp reconnect <名字>', tone: 'warn' as const } })
 
           host.models.cancelOpen()
         host.setWaiting('mcp')
@@ -363,7 +363,7 @@ export function createSlashRouter(host: SlashHost): (
       return only({ ...cleared, loading: { command: '/mcp', label: 'Loading MCP servers…' } }, { type: 'mcp.list' })
     }
 
-    return only(appendReceipt(cleared, `不认得的命令「${word}」——试试 /help，或到 /skills 里找`))
+    return only({ ...cleared, toast: { message: `不认得的命令「${word}」——试试 /help，或到 /skills 里找`, tone: 'warn' as const } })
   }
 
   return runSlash

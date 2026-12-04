@@ -730,7 +730,7 @@ describe('⑧ 认不出的用法**如实说一句**', () => {
     stage.press({ kind: 'enter' })
 
     expect(sent(stage)).toEqual([])
-    expect(stage.shell.getView().settled.some((row) => row.kind === 'receipt')).toBe(true)
+    expect(stage.shell.getView().toast?.message.startsWith('认得的用法')).toBe(true)
   })
 })
 

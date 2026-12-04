@@ -514,26 +514,37 @@ const HINT_PICKER_TASK = '↑↓ select   Enter confirm   Esc back'
 
 export const STOP_KEYS_HINT = 'Ctrl+X stop   Ctrl+W stop turn'
 
+/**
+ * **停止走到了哪一拍**——话在这一层拼（它要带上那条会话的标题，而标题只有这一层
+ * 手上有：目录在这儿，管理者只读得到「这条会话在不在」）。
+ *
+ * ⚠️ **落不落展示区按信息价值分**（2026-12-04 用户定稿）：「正在停」是过程态——状态行
+ * 的 `■ 正在停止` 已在说，落进历史就是一条永久过时的旁白；「停了」与轮次戳（`已停止 ·
+ * 耗时 · 结束于`）同帧重复——都不落。**只有差异化事实才落**：没能停掉（要交代缘由）、
+ * 只停了这一轮（运行还在，可接着用）、没能中断。返回 `null` ＝ 这一行不存在。
+ */
 export function stopReceiptOf(input: {
   readonly title: string
   readonly scope: StopScope
   readonly phase: StopPhase
   readonly note?: string | undefined
-}): string {
+}): string | null {
   const who = `「${input.title}」`
   const why = input.note === undefined || input.note === '' ? '' : `：${input.note}`
 
   if (input.scope === 'turn') {
     return input.phase === 'done'
-      ? `只停了${who}这一轮——那条运行还在（可以接着用）`
+      ? `停了${who}这一轮 · 那条运行还在（可以接着用）`
       : `没能中断${who}那一轮${why}`
   }
 
   switch (input.phase) {
     case 'accepted':
-      return `正在停${who}${why}`
+      return null
     case 'done':
-      return `${who}停了${input.note === undefined ? '' : `（${input.note}）`}`
+      // 整体停（run）没有轮次戳可依赖——执行者收掉、轮可能没收尾，这一行就是核销凭据
+      // （极简，不带标题与耗时——单会话现场不歧义，多一句都是噪声）。
+      return '已停止。'
     case 'unconfirmed':
       return `没能停掉${who}${why}`
   }
@@ -795,8 +806,6 @@ export type ShellView = {
 
   readonly planCollapsed: boolean
 
-  readonly planTop: number
-
   readonly echoes: number
 
   readonly taskEntry: RecordId | null
@@ -881,10 +890,9 @@ export function createView(input: CreateViewInput = {}): ShellView {
     configuredModels: {},
     web: null,
     turnTools: 0,
-    // **没有计划**（不占位）· 默认展开（设计）· 视口从头开始
+    // **没有计划**（不占位）· 默认展开（设计）
     plan: { entry: null, plan: null },
     planCollapsed: false,
-    planTop: 0,
     echoes: 0,
     taskEntry: null,
 
@@ -1500,7 +1508,6 @@ function reduceSessionState(view: ShellView, data: SessionStateData, turn: PageT
         page: view.page + 1,
         plan: { entry: null, plan: null },
         planCollapsed: false,
-        planTop: 0,
       }
     : base
 

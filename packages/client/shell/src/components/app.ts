@@ -3,7 +3,7 @@ import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, RefObject } from 'react'
 import { useSyncExternalStore } from 'react'
 import { roundDuration, durationText } from '../boards/conversation/round.ts'
-import { planBlockOf, planBudgetOf, planScrolled } from '../boards/conversation/plan.ts'
+import { planBlockOf, planBudgetOf } from '../boards/conversation/plan.ts'
 import type { PlanBlock } from '../boards/conversation/plan.ts'
 import { collaborationStatus } from '../boards/conversation/work-graph.ts'
 import { statusLineCellsOf, statusLineColorOf } from '../boards/settings/config.ts'
@@ -77,7 +77,7 @@ export function AppView({
     (view.background?.unknown === true || (view.background?.commands.length ?? 0) > 0 || (view.collaboration?.collaboration !== undefined && (view.collaboration.members.length > 1 || (view.collaboration.workGraph?.length ?? 0) > 0)) ? 1 : 0) +
     view.queued.length +
     (view.round?.end === null || view.voice != null ? 1 : 0)
-  const planLines = plan.height > 0 ? plan.height + 1 : 0
+  const planLines = plan.height
   const reservedBottom = 3 + contextLines + dockHeightOf(view, safeColumns, safeRows) + completionCount + planLines
   const liveMaxRows = Math.max(0, safeRows - 1 - reservedBottom)
 
@@ -113,10 +113,8 @@ export function AppView({
           ? h(PlanBar, {
               key: 'plan',
               plan: view.plan.plan,
+              block: plan,
               collapsed: view.planCollapsed,
-              top: view.planTop,
-              maxVisible: Math.max(1, Math.min(6, safeRows - 10)),
-              columns: safeColumns,
             })
           : null,
         h(ComposerArea, {
@@ -174,8 +172,6 @@ export function liveLayoutOf(
   const plan = planBlockOf({
     plan: view.plan.plan,
     collapsed: view.planCollapsed,
-    top: view.planTop,
-    columns,
     budget: planBudgetOf(Math.max(0, rest - roundHeight - 2)),
   })
   const planGap = plan.height > 0
@@ -354,7 +350,6 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
   const ttyCols = stdout.isTTY === true && typeof stdout.columns === 'number' && stdout.columns > 0 ? stdout.columns : undefined
   const columns = ttyCols !== undefined ? Math.min(rawColumns, ttyCols) : rawColumns
   const rows = Math.max(8, windowSize.rows || 24)
-  const { plan } = liveLayoutOf(view, columns, rows)
 
   const pulseAt = useWaitingPulse(statusSlice.status.state, statusSlice.spinnerStyle === 'off')
   const pulsing = pulseAt !== null && Date.now() - pulseAt < PULSE_MS
@@ -479,10 +474,6 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
           kind: 'pickerDetailTop',
           top: Math.max(0, Math.min(maxStart, win.start + (key.pageDown ? 1 : -1) * step)),
         })
-        return
-      }
-      if (plan.window !== null) {
-        feed({ kind: 'planTop', top: planScrolled(plan.window, key.pageDown === true ? 1 : -1) })
       }
       return
     }

@@ -11,6 +11,7 @@ import { ThinkingBlock } from '../src/ui/conversation/ThinkingBlock.tsx'
 import { ToolCallBlock, ToolGroupBlock } from '../src/ui/conversation/ToolCallBlock.tsx'
 import { AssistantMessage } from '../src/ui/conversation/AssistantMessage.tsx'
 import { PlanBar } from '../src/ui/conversation/PlanBar.tsx'
+import { planBlockOf } from '../src/boards/conversation/plan.ts'
 import { TextEditor, composerLayout } from '../src/ui/composer/TextEditor.tsx'
 import { CompletionMenu } from '../src/ui/composer/CompletionMenu.tsx'
 import { ActivityBar } from '../src/ui/composer/ActivityBar.tsx'
@@ -216,7 +217,7 @@ describe('T2 main-screen zones and invariants', () => {
     expect(assistant.plainText).toContain('const ok = true')
   })
 
-  test('PlanBar renders linear single-session steps, collapse toggle, and scroll indicators', () => {
+  test('PlanBar renders linear single-session steps with collapse toggle (no pager)', () => {
     const plan: PlanNote = {
       goal: 'Ship T2 zones',
       notes: '',
@@ -228,17 +229,21 @@ describe('T2 main-screen zones and invariants', () => {
       ],
     }
 
-    const expanded = renderDark(<PlanBar plan={plan} collapsed={false} top={1} maxVisible={2} columns={70} />)
+    const block = planBlockOf({ plan, collapsed: false, budget: 7 })
+    const expanded = renderDark(<PlanBar plan={plan} block={block} collapsed={false} />)
     assertCleanGeometry(expanded.plainText)
     expect(expanded.plainText).toContain('Plan')
     expect(expanded.plainText).toContain('Ship T2 zones')
     expect(expanded.plainText).toContain('1/4')
     expect(expanded.plainText).toContain('Ctrl+T ▾')
-    expect(expanded.plainText).toContain('+1 above (PgUp)')
-    expect(expanded.plainText).toContain('Step 2 composer')
-    expect(expanded.plainText).toContain('+1 more (PgDn)')
+    // 滑窗方案没有翻页提示——步骤短句一行一步，放不下时窗跟当前步骤走
+    expect(expanded.plainText).not.toContain('PgUp')
+    expect(expanded.plainText).not.toContain('PgDn')
+    expect(expanded.plainText).toContain('Step 1 theme')
+    expect(expanded.plainText).toContain('Step 4 toast')
 
-    const collapsed = renderDark(<PlanBar plan={plan} collapsed columns={70} />)
+    const folded = planBlockOf({ plan, collapsed: true, budget: 6 })
+    const collapsed = renderDark(<PlanBar plan={plan} block={folded} collapsed />)
     expect(collapsed.plainText).toContain('Ctrl+T ▸')
     expect(collapsed.plainText).not.toContain('Step 2 composer')
   })

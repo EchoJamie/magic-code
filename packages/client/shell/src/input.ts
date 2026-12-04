@@ -43,7 +43,6 @@ export type ShellKey =
 
   | { readonly kind: 'ctrl+v' }
 
-  | { readonly kind: 'planTop'; readonly top: number }
   | { readonly kind: 'readerTop'; readonly top: number }
   | { readonly kind: 'paste'; readonly text: string }
   | { readonly kind: 'other'; readonly label: string }

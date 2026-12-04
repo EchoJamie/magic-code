@@ -168,9 +168,9 @@ describe('① 开机 → 切走 → 切回：屏上始终只有那一份字标',
     expect(countOf(frame, '❯ 乙：就一句')).toBe(1)
   })
 
-  test('**回执每次都在**（连切两次）：两条 `· 已切到`，条数＝切了几次', async () => {
+  test('切换反馈走 Toast（数秒即逝）——只留最后一次的名字，记录区不刷条数', async () => {
     const stage = createStage()
-    const views = takes(stage, [
+    takes(stage, [
       () => stage.feed([catalog('s1')]),
       () => stage.feed([history('s1', 甲)]),
       ...switchThroughPicker(stage, ['down'], 's1', 's2'),
@@ -179,14 +179,9 @@ describe('① 开机 → 切走 → 切回：屏上始终只有那一份字标',
       () => stage.feed([history('s1', 甲)]),
     ])
 
-    const frame = await show(views, WIDE)
-
-    // 「字标没了、回执也没了」那种空屏——本单要防的正是它：**切几次就有几条**（精确值）
-    // ⚠️ **U112 换锚**：回执行不再以 `· ` 起头（那个字形只做行内分隔），故按**正文**数
-    const receipts = frame.screen.lines.filter((line) => line.includes('已切到')).length
-    expect(receipts).toBe(2)
-    expect(countOf(frame, '已切到 乙的事')).toBe(1) // 甲 → 乙
-    expect(countOf(frame, '已切到 甲的事')).toBe(1) // 乙 → 甲
+    // 2026-12-04：切换后整个记录区重建就是结构反馈，文字提示降 Toast——覆盖式，只留最后一条
+    expect(stage.shell.getView().toast).toMatchObject({ message: '已切到 甲的事', tone: 'info' })
+    expect(stage.shell.getView().settled.some((row) => row.kind === 'receipt' && row.text.includes('已切到'))).toBe(false)
   })
 })
 
@@ -205,14 +200,12 @@ describe('② 切到一条还没有记录的会话', () => {
     const view = stage.shell.getView()
     const frame = await show(views, WIDE)
 
-    // 视图那一侧：这一页里**只有界那一行**（回去读一条空的会话，一行记录都没铺回来）
-    expect(view.settled.map((row) => row.kind)).toEqual(['receipt'])
-    // 视图里存的是正文（缩进那个形是渲染层加的，见 `components/log.ts`——U112 起回执**不带记号**）
-    expect(view.settled[0]?.kind === 'receipt' ? view.settled[0].text : '').toBe('已切到 乙的事')
-    // 屏那一侧：字标仍只一份；回执在；**它下面一条记录行都没有**
+    // 视图那一侧：这一页里**一条记录都不铺**（回去读一条空的会话），切换反馈只走 Toast
+    expect(view.settled.map((row) => row.kind)).toEqual([])
+    expect(view.toast).toMatchObject({ message: '已切到 乙的事' })
+    // 屏那一侧：字标仍只一份；Toast 在（屏上看得见）
     expect(bannerCopies(frame)).toBe(1)
     expect(countOf(frame, '已切到 乙的事')).toBe(1)
-    expect(frame.content.at(-1)?.text).toBe('  已切到 乙的事') // 缩进一级（无记号）
   })
 })
 
