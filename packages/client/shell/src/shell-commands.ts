@@ -11,7 +11,7 @@ import { reasoningText } from './boards/capabilities/models.ts'
 import { createModelSettings } from './boards/capabilities/model-settings.ts'
 import { currentMember, workTabs } from './boards/conversation/work-graph.ts'
 import type { DraftRef } from './components/inline.ts'
-import { STATUS_TITLE, statusLines } from './shell-status.ts'
+import { statusRows } from './shell-status.ts'
 import { COMMANDS, appendOutput, appendReceipt, openPicker, type PageTurn, type ShellView } from './view.ts'
 
 /** `/help` 沿用记录区输出；命令用法与候选共用登记表。 */
@@ -187,12 +187,16 @@ export function createSlashRouter(host: SlashHost): (
 
     // —— 本地结果进记录区，原文已按用户输入回显 ——
     if (word === '/help') return only(appendOutput(cleared, HELP_TITLE, HELP_LINES))
+    // /status：**输入区临时换成只读面板**（2026-12-04 用户定稿）——不进记录区（状态快照
+    // 落进会话历史就是一份过时的假档案），开屏后按键归屏、`Esc` 收起，不误发。
     if (word === '/status') {
-      const refreshed = host.refreshGitState ? host.refreshGitState(cleared) : cleared
-      return only(
-        appendOutput(refreshed, STATUS_TITLE, statusLines(refreshed, host.workspaceRoots)),
-        ...(host.isConnected() ? [{ type: 'git.refresh' } satisfies Command] : []),
-      )
+      return only(openPicker(cleared, {
+        source: 'status',
+        title: '状态',
+        selected: 0,
+        rows: statusRows(cleared, host.workspaceRoots),
+        hint: 'Esc 返回',
+      }))
     }
 
     if (word === '/wt') {

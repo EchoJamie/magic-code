@@ -1,102 +1,120 @@
 import { expect, test } from 'bun:test'
+import { TEST_AT, event } from './events.ts'
 import { createStage } from './screen.ts'
-import { event } from './events.ts'
 
 /**
- * `/status` 的会话信息面（2026-11-22 用户定稿的设计）：
+ * `/status` 会话信息面板（2026-12-04 用户定稿，取代 11-22 的输出块设计）：
  *
- * - **无标签列**——内容的形状自明（8 位十六进制＋标题＝会话、绝对路径＝工作区、
- *   档位开头＝模型组合、`输入 x/y`＝用量）；
- * - **不抄状态行**——面板给行上放不下的那一层（全路径、连接、思考档、回合时长）；
- * - **没消息不占行**——出错才有 ▲ 行，「未见异常」那种话不存在；
- * - **0 是事实**——新会话的用量就是 `0/…`，不是「还没上报」。
+ * - **面板不是输出块**——`/status` 把输入区临时换成只读卡，按键归屏、`Esc` 收起；
+ *   状态快照**不落记录区**（落进去就是一份过时的假档案）；
+ * - **内容是 session info**：会话名 · 完整 id（独占一行，可整段复制）· 工作区 ·
+ *   最后一次压缩（时间 · 重点 · 触发方式）——状态行已有的（模型/用量/思考档）不进卡；
+ * - **成功是默认态**——压缩不说「已完成」，失败才点名；
+ * - **新会话如实降级**——「新会话」＋启动根，id 与压缩两行省略。
  */
 
+const AT = TEST_AT + 900
+
+const clockOf = (at: number): string => {
+  const date = new Date(at)
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
 const entries = [
-  {
-    provider: 'minimax',
-    cache: { snapshot: { provider: 'minimax', scope: 'fixture', fetchedAt: 1, models: [{ id: 'MiniMax-M3', reasoning: { levels: ['low', 'high'], disable: true } }] } },
-    effectiveReasoning: { 'MiniMax-M3': { levels: ['low', 'high'], disable: true, defaultLevel: 'high' } },
-  },
+  { provider: 'minimax', cache: { snapshot: { provider: 'minimax', scope: 'fixture', fetchedAt: 1, models: [] } } },
 ]
-const current = { protocol: 'chat-completions' as const, endpoint: 'https://fixture.invalid/v1', choice: 'cantrip' as const, provider: 'minimax', model: 'MiniMax-M3' }
 
 function sessionStage() {
   const stage = createStage({ workspaceRoots: ['/Users/jamie/namespace/github/magic-code'] })
   stage.feed([
     event('session.state', { active: 'a1b2c3d4e5f6a7b8', sessions: [{ archived: false, id: 'a1b2c3d4e5f6a7b8', title: '修复时区处理…', at: 1, workspace: ['/Users/jamie/namespace/github/magic-code'] }] }),
-    event('model.catalog', { entries, configuredModels: { cantrip: { provider: 'minimax', model: 'MiniMax-M3' } }, current }),
-    event('model.switched', { ok: true, choice: 'cantrip', provider: 'minimax', model: 'MiniMax-M3', protocol: 'chat-completions', endpoint: 'https://fixture.invalid/v1', inputBudget: 29_672 }),
-    event('model.usage', { inputTokens: 3100 }),
+    event('model.catalog', { entries, configuredModels: { cantrip: { provider: 'minimax', model: 'MiniMax-M3' } } }),
   ])
   return stage
 }
 
-function statusRows(stage: ReturnType<typeof sessionStage>): readonly string[] {
+function openStatus(stage: ReturnType<typeof sessionStage>) {
   stage.type('/status')
   stage.press({ kind: 'enter' })
-  const settled = stage.shell.getView().settled
-  const row = settled.at(-1)
-  if (row === undefined || row.kind !== 'output') throw new Error('没有输出块')
-  return row.lines
+  const view = stage.shell.getView()
+  if (view.dock.kind !== 'picker' || view.dock.picker.source !== 'status') throw new Error('没有开出状态面板')
+  return view.dock.picker
 }
 
-test('运行过的会话：完整 id 独占一行（可整段复制）、标题另起一行，其后工作区/模型组合/计量', () => {
-  const rows = statusRows(sessionStage())
-  expect(rows[0]).toBe('此刻')
-  expect(rows[1]).toBe('a1b2c3d4e5f6a7b8')
-  expect(rows[2]).toBe('修复时区处理…')
-  expect(rows[3]).toBe('/Users/jamie/namespace/github/magic-code')
-  // 模型组合：档位 · 连接 / 型号 · 思考档（思考显示的就是值，不汉化、无前缀）
-  expect(rows[4]).toBe('Cantrip · minimax / MiniMax-M3 · high')
-  expect(rows[5]).toBe('输入 3.1k/30k')
-})
+/** 行查找——断言只认「标签 → 值」，不认行序（面板行的增减不该牵连全部用例）。 */
+function valueOf(picker: ReturnType<typeof openStatus>, label: string): string | undefined {
+  return picker.rows.find(row => row.label === label)?.meta
+}
 
-test('思考跟着默认走 ⇒ 显示供应商声明的默认档；没声明才说「默认」', () => {
+test('面板取代输入区；记录区不再落输出块', () => {
   const stage = sessionStage()
-  stage.feed([event('model.switched', { ok: true, choice: 'cantrip', provider: 'minimax', model: 'MiniMax-M3', protocol: 'chat-completions', endpoint: 'https://fixture.invalid/v1' })])
-  expect(statusRows(stage)[4]).toBe('Cantrip · minimax / MiniMax-M3 · high')
-
-  const bare = createStage()
-  bare.feed([
-    event('session.state', { active: 'a1b2c3d4e5f6a7b8', sessions: [{ archived: false, id: 'a1b2c3d4e5f6a7b8', title: '修复时区处理…', at: 1 }] }),
-    event('model.catalog', { entries: [{ provider: 'minimax' }], configuredModels: { cantrip: { provider: 'minimax', model: 'MiniMax-M3' } }, current }),
-  ])
-  expect(statusRows(bare)[3]).toBe('Cantrip · minimax / MiniMax-M3 · 默认')
+  const picker = openStatus(stage)
+  expect(picker.title).toBe('状态')
+  const settled = stage.shell.getView().settled
+  expect(settled.some(row => row.kind === 'output')).toBe(false)
 })
 
-test('新会话：如实说「新会话」＋启动根；用量是**真零**（0/…不是编的）；没轮次不提时长', () => {
-  const stage = createStage({ workspaceRoots: ['/Users/jamie/namespace/github/magic-code'] })
-  stage.feed([event('model.catalog', { entries, configuredModels: { cantrip: { provider: 'minimax', model: 'MiniMax-M3' } }, current })])
-  const rows = statusRows(stage)
-  expect(rows[1]).toBe('新会话')
-  expect(rows[2]).toBe('/Users/jamie/namespace/github/magic-code')
-  expect(rows[3]).toBe('Cantrip · minimax / MiniMax-M3 · high')
-  expect(rows[4]).toBe('输入 0')
+test('有会话：会话名 / 完整 id（可整段复制）/ 锚定工作区；模型与用量不再进卡', () => {
+  const picker = openStatus(sessionStage())
+  expect(valueOf(picker, '会话名')).toBe('修复时区处理…')
+  expect(valueOf(picker, '会话 id')).toBe('a1b2c3d4e5f6a7b8')
+  expect(valueOf(picker, '工作区')).toBe('/Users/jamie/namespace/github/magic-code')
+  expect(picker.rows.some(row => row.label === '模型')).toBe(false)
+  expect(picker.rows.some(row => row.meta.startsWith('输入'))).toBe(false)
 })
 
-test('没消息不占行；最近一次调用出错才出 ▲ 行', () => {
+test('压缩行：时间 · 重点 · 触发方式；成功不说状态，失败才点名', () => {
   const stage = sessionStage()
-  expect(statusRows(stage).some(one => one.startsWith('▲'))).toBe(false)
+  stage.feed([event('compact.state', { requestId: 'r1', trigger: 'slash', focus: '认证模块', state: 'completed' }, { id: 900, turn: null, session: 'a1b2c3d4e5f6a7b8' })])
+  expect(valueOf(openStatus(stage), '压缩')).toBe(`${clockOf(AT)} · 重点 认证模块 · Slash`)
 
   const failed = sessionStage()
-  failed.feed([event('model.error', { tier: 'terminal', message: 'key 不对' })])
-  expect(statusRows(failed).at(-1)).toBe('▲ 上一次模型调用没成')
+  failed.feed([event('compact.state', { requestId: 'r1', trigger: 'auto', focus: '认证模块', state: 'failed', reason: '额度不足' }, { id: 900, turn: null, session: 'a1b2c3d4e5f6a7b8' })])
+  expect(valueOf(openStatus(failed), '压缩')).toBe(`${clockOf(AT)} · 重点 认证模块 · Auto · 失败`)
+})
+
+test('压缩只说最后一次；旧账没记触发方式就只说时间与重点（不猜 requestId 形态）', () => {
+  const stage = sessionStage()
+  stage.feed([
+    event('compact.state', { requestId: 'r1', trigger: 'slash', focus: '旧重点', state: 'completed' }, { id: 900, turn: null, session: 'a1b2c3d4e5f6a7b8' }),
+    event('compact.state', { requestId: 'r2', state: 'completed' }, { id: 901, turn: null, session: 'a1b2c3d4e5f6a7b8' }),
+  ])
+  const meta = valueOf(openStatus(stage), '压缩')
+  expect(meta).not.toContain('旧重点')
+  expect(meta?.startsWith(clockOf(TEST_AT + 901))).toBe(true)
+  expect(meta).not.toContain('slash')
+  expect(meta).not.toContain('Auto')
+})
+
+test('新会话：如实「新会话」＋启动根；id 与压缩两行省略', () => {
+  const stage = createStage({ workspaceRoots: ['/Users/jamie/namespace/github/magic-code'] })
+  const picker = openStatus(stage)
+  expect(valueOf(picker, '会话名')).toBe('新会话')
+  expect(valueOf(picker, '工作区')).toBe('/Users/jamie/namespace/github/magic-code')
+  expect(picker.rows.some(row => row.label === '会话 id')).toBe(false)
+  expect(picker.rows.some(row => row.label === '压缩')).toBe(false)
 })
 
 test('多根工作区全列（联合作用域）；旧账缺席＝整行不出现', () => {
-  const stage = createStage({ workspaceRoots: ['/a', '/b'] })
+  const stage = createStage({ workspaceRoots: ['/a'] })
   stage.feed([
     event('session.state', { active: 'a1b2c3d4e5f6a7b8', sessions: [{ archived: false, id: 'a1b2c3d4e5f6a7b8', title: '修复时区处理…', at: 1, workspace: ['/a', '/b'] }] }),
-    event('model.catalog', { entries, configuredModels: { cantrip: { provider: 'minimax', model: 'MiniMax-M3' } }, current }),
+    event('model.catalog', { entries, configuredModels: { cantrip: { provider: 'minimax', model: 'MiniMax-M3' } } }),
   ])
-  expect(statusRows(stage)[3]).toBe('/a ＋ /b')
+  expect(valueOf(openStatus(stage), '工作区')).toBe('/a ＋ /b')
 
   // 列加上之前落账的会话没有 workspace 字段＝无法知道，不编
   const legacy = createStage({ workspaceRoots: ['/a'] })
   legacy.feed([
     event('session.state', { active: 'a1b2c3d4e5f6a7b8', sessions: [{ archived: false, id: 'a1b2c3d4e5f6a7b8', title: '修复时区处理…', at: 1 }] }),
-    event('model.catalog', { entries, configuredModels: { cantrip: { provider: 'minimax', model: 'MiniMax-M3' } }, current }),
+    event('model.catalog', { entries, configuredModels: { cantrip: { provider: 'minimax', model: 'MiniMax-M3' } } }),
   ])
-  expect(statusRows(legacy).some(one => one.startsWith('/'))).toBe(false)
+  expect(valueOf(openStatus(legacy), '工作区')).toBeUndefined()
+})
+
+test('Esc 收起回输入行', () => {
+  const stage = sessionStage()
+  openStatus(stage)
+  stage.press({ kind: 'escape' })
+  expect(stage.shell.getView().dock.kind).toBe('input')
 })

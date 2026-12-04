@@ -122,7 +122,7 @@ export function createCompactor(deps: CompactorDeps): Compactor {
         if (first === undefined) {
           // 没有材料同样是「交接没做成」，自动路径也要说出来（D74）。
           deps.sink.emit(deps.stamper.stamp('error', { message: '交接未完成：没有可交接的材料（这一轮还没开始工作）。原始历史已保留。' }))
-          if (compact === undefined) deps.sink.emit(deps.stamper.stamp('compact.state', { requestId: `auto:${deps.now()}`, accepted: true, state: 'no-material', reason: '没有可交接的材料' }))
+          if (compact === undefined) deps.sink.emit(deps.stamper.stamp('compact.state', { requestId: `auto:${deps.now()}`, accepted: true, trigger: 'auto', state: 'no-material', reason: '没有可交接的材料' }))
           return { ok: false, kind: 'no-material', reason: '没有可交接的材料（这一轮还没开始工作）', canContinue: true }
         }
 
@@ -235,7 +235,7 @@ export function createCompactor(deps: CompactorDeps): Compactor {
         usage = undefined
         deps.sink.emit(deps.stamper.stamp('context.compacted', { summary }))
         if (compact === undefined) {
-          deps.sink.emit(deps.stamper.stamp('compact.state', { requestId: `auto:${summary}`, accepted: true, state: 'completed', summary }))
+          deps.sink.emit(deps.stamper.stamp('compact.state', { requestId: `auto:${summary}`, accepted: true, trigger: 'auto', state: 'completed', summary }))
         }
         return { ok: true, summary, summarized: coveredSliceEnd + 1, kept: keptCount }
       } catch (error) {
@@ -254,7 +254,7 @@ export function createCompactor(deps: CompactorDeps): Compactor {
           }
           deps.sink.emit(deps.stamper.stamp('error', { message: `交接未完成：${reason}。原始历史已保留，可再试一次。` }))
           if (compact === undefined) {
-            deps.sink.emit(deps.stamper.stamp('compact.state', { requestId: `auto:${deps.now()}`, accepted: true, state: 'failed', reason }))
+            deps.sink.emit(deps.stamper.stamp('compact.state', { requestId: `auto:${deps.now()}`, accepted: true, trigger: 'auto', state: 'failed', reason }))
           }
         }
         return { ok: false, kind, reason, canContinue: trigger === 'threshold' && kind !== 'canceled' }

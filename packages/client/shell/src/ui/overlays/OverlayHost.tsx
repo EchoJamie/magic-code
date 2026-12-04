@@ -16,6 +16,7 @@ import { PsOverlay, psOverlayHeight } from './panels/PsOverlay.tsx'
 import { QuestionOverlay, questionOverlayHeight } from './panels/QuestionOverlay.tsx'
 import { ResumeOverlay, resumeOverlayHeight } from './panels/ResumeOverlay.tsx'
 import { StatusLineOverlay, statusLineOverlayHeight } from './panels/StatusLineOverlay.tsx'
+import { StatusOverlay, statusOverlayHeight } from './panels/StatusOverlay.tsx'
 import { WebOverlay, webOverlayHeight } from './panels/WebOverlay.tsx'
 import { WorktreeOverlay, worktreeOverlayHeight } from './panels/WorktreeOverlay.tsx'
 import { EffortQuickPick, effortQuickPickHeight } from './quick/EffortQuickPick.tsx'
@@ -71,6 +72,8 @@ export function overlayHeightOf(
       return resumeOverlayHeight(active.picker, columns, rows)
     case 'paths-info':
       return pathsInfoOverlayHeight(active.picker, rows)
+    case 'status':
+      return statusOverlayHeight(active.picker, rows)
     case 'model-manager':
       return modelManagerOverlayHeight(active.picker, columns, rows)
     case 'mcp':
@@ -155,6 +158,9 @@ export function OverlayHost({
 
     case 'paths-info':
       return <PathsInfoOverlay picker={active.picker} columns={columns} rows={rows} />
+
+    case 'status':
+      return <StatusOverlay picker={active.picker} columns={columns} rows={rows} />
 
     case 'model-manager':
       return <ModelManagerOverlay picker={active.picker} columns={columns} rows={rows} />

@@ -44,7 +44,7 @@ export function createCompactController(input: {
       if (previous) return { requestId: request.requestId, state: 'failed', reason: `该会话已有压缩请求 ${previous.request.requestId}；本次未受理` }
       const controller = new AbortController()
       // 受理后的运行只排在完整交互边界；关闭客户端不取消这份 Engine 责任。
-      const accepted = write(request.session, { requestId: request.requestId, ...(request.focus === undefined ? {} : { focus: request.focus }), accepted: true, state: 'pending' })
+      const accepted = write(request.session, { requestId: request.requestId, ...(request.focus === undefined ? {} : { focus: request.focus }), accepted: true, trigger: 'slash', state: 'pending' })
       const flight = { request, controller, done: Promise.resolve() }
       flights.set(request.session, flight)
       flight.done = (async () => {

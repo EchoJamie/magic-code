@@ -2977,17 +2977,21 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (text.startsWith('/compact ') || text.trim() === '/compact') {
       if (view.sessionId === null) { commit(noteResult(view, '还没有会话可压缩；未建立新会话，命令保留。')); return NONE }
       if (!connected) { commit(noteResult(view, '连接已断开；命令保留，重连后先查询原请求。')); return NONE }
+      const bare = text.trim() === '/compact'
+      // 重发**同一条文本**＝查询原请求（既有语义）。
       const previous = [...compactDrafts].find(([, one]) => one.session === view.sessionId && one.text === text)
       if (previous) { send({ type: 'compact.query', session: previous[1].session, requestId: previous[0] }); return NONE }
+      // 裸 `/compact`＝**有账看账**（本会话有压缩请求记录就给管理屏：查询/取消；进行中的
+      // 尤其不该叠发——内核只会拒第二个）；无账才发起一次无重点压缩。带参照旧＝新请求。
+      if (bare && view.compactions.some(one => one.session === view.sessionId)) {
+        draft({ ...view, draft: '', refs: [], caret: 0, completion: null })
+        showCompactions(); return NONE
+      }
       const requestId = crypto.randomUUID(), session = view.sessionId, focus = text.slice('/compact '.length).trim()
       compactDrafts.set(requestId, { session, text, refs: placed, caret: view.caret })
-      commit({ ...view, compactions: [...view.compactions, { session, state: { requestId, focus, state: 'unknown' } }], flash: '正在提交本次压缩请求…' })
+      commit({ ...view, compactions: [...view.compactions, { session, at: Date.now(), state: { requestId, trigger: 'slash', focus, state: 'unknown' } }], flash: '正在提交本次压缩请求…' })
       send({ type: 'compact.request', session, requestId, ...(focus ? { focus } : {}) })
       return NONE
-    }
-    if ((text.trim() === '/status' || text.startsWith('/status ')) && view.compactions.some(one => one.session === view.sessionId)) {
-      draft({ ...view, draft: '', refs: [], caret: 0, completion: null })
-      showCompactions(); return NONE
     }
 
     if (text.startsWith('/memory ') || text.trim() === '/memory') {

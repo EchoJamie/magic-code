@@ -303,6 +303,7 @@ export type Picker = {
 
     | 'task'
 
+    | 'status'
     | 'statusline'
     | 'worktree'
 
@@ -383,7 +384,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: '/rename', summary: '修改当前会话名称' },
 
   { name: '/exit', summary: '停止当前工作并退出界面' },
-  { name: '/status', summary: '查看会话、工作区、模型组合与用量' },
+  { name: '/status', summary: '查看会话信息面板（会话名 / id / 工作区 / 最后一次压缩）' },
   { name: '/wt', summary: '查看当前项目工作区与 worktree 列表', argHint: '[leave]' },
 
   { name: '/config', summary: '调整终端、模型与工具设置' },
@@ -744,7 +745,8 @@ export type ShellView = {
   /** 当前绑定会话的 Engine 归档投影，目录筛选不改变此事实。 */
   readonly archived: boolean
   /** 当前会话 id（还没有会话＝`null`）。 */
-  readonly compactions: readonly { session: SessionId; state: import('@magic/contracts').CompactState }[]
+  /** 本会话的压缩请求账（`compact.state` 事件投影；`at`＝该事件信封时间，面板只展示最后一次）。 */
+  readonly compactions: readonly { session: SessionId; at: number; state: import('@magic/contracts').CompactState }[]
   readonly sessionId: SessionId | null
   /** 会话目录（`session.list` 的答复）。 */
   readonly catalog: readonly SessionSummary[]
@@ -1186,7 +1188,7 @@ export function reduce(
     case 'compact.state': {
       const previous = view.compactions.find(one => one.session === event.session && one.state.requestId === event.data.requestId)
       if (previous && !['pending', 'running', 'unknown'].includes(previous.state.state) && ['pending', 'running', 'unknown'].includes(event.data.state)) return view
-      return { ...view, compactions: [...view.compactions.filter(one => one !== previous), { session: event.session, state: event.data }] }
+      return { ...view, compactions: [...view.compactions.filter(one => one !== previous), { session: event.session, at: event.at, state: event.data }] }
     }
 
     case 'background.state':
@@ -2188,7 +2190,9 @@ export function openPicker(view: ShellView, picker: Picker): ShellView {
   // 能筛的那两屏要报「打字筛」（见 `HINT_PICKER_SESSION` / `HINT_PICKER_CONFIG`）、
   // 任务去向那一屏 `esc` 是「返回」（见 `HINT_PICKER_TASK`）
   const keys =
-    picker.reader !== undefined ? '' : picker.source==='paths'?'↑↓ 候选 · Tab 补全 · Enter 引用 · Esc 返回':picker.source==='skills'?'↑↓ 候选 · Enter 引用 · Esc 返回':picker.source === 'mcp'
+    picker.reader !== undefined ? '' : picker.source==='paths'?'↑↓ 候选 · Tab 补全 · Enter 引用 · Esc 返回':picker.source==='skills'?'↑↓ 候选 · Enter 引用 · Esc 返回':picker.source === 'status'
+      ? 'Esc 返回'
+      : picker.source === 'mcp'
       ? HINT_PICKER_READ
       : picker.source === 'task'
         ? HINT_PICKER_TASK

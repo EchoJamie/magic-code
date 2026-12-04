@@ -225,6 +225,11 @@ export type CompactState = {
   readonly accepted?: true
   readonly requestId: string
   readonly focus?: string
+  /**
+   * 触发来源——**谁发起的这次压缩**（自动的预算压力 vs 外壳 `/compact`）。
+   * 展示层据此说「Auto / slash」，不靠 requestId 的形态去猜。
+   */
+  readonly trigger?: 'auto' | 'slash'
   readonly state: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'no-material' | 'unknown'
   readonly reason?: string
   readonly summary?: RecordId

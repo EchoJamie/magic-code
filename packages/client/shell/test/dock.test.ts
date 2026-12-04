@@ -198,15 +198,14 @@ describe('slash 的两种走法', () => {
   test('提交之后**候选收起**（D23）——打字的伴生不该跟着提交留下', async () => {
     const stage = createStage()
     stage.type('/status')
-    expect((await stage.screen(WIDE)).has('查看会话、工作区、模型组合与用量')).toBe(true)
+    expect((await stage.screen(WIDE)).has('查看会话信息面板')).toBe(true)
 
     stage.type(' ')
     stage.press({ kind: 'enter' })
 
     const frame = await stage.screen(WIDE)
 
-    expect(frame.has('查看会话、工作区、模型组合与用量')).toBe(false) // 候选收起
-    expect(frame.content.some((line) => line.text !== '')).toBe(true) // 提交照旧生效（输出进了记录区）
+    expect(frame.has('查看会话信息面板')).toBe(false) // 候选收起
     expect(frame.has('Tab complete')).toBe(false) // 候选提示收起
     expect(frame.statusLine).toContain('/ cmd') // 回常态
   })

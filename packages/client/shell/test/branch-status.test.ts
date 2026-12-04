@@ -106,7 +106,7 @@ describe('状态栏分支展示与 /status 同源刷新', () => {
     expect((await stage.screen(WIDE)).statusLine).not.toContain('⎇')
   })
 
-  test('/status 展示主仓与 worktree 分支行，非 Git 时省掉且触发按需 readGit 与 git.refresh', () => {
+  test('/status 开面板后不再读 git、不发 git.refresh；非 Git 目录面板照开（工作区行不依赖 git）', () => {
     let readCalls = 0
     const stage = createStage({
       workspaceRoots: ['/tmp/magic-code'],
@@ -130,24 +130,20 @@ describe('状态栏分支展示与 /status 同源刷新', () => {
     stage.type('/status')
     stage.press({ kind: 'enter' })
 
-    expect(readCalls).toBe(1)
-    expect(stage.commands()).toContainEqual({ type: 'git.refresh' })
-    const row = stage.shell.getView().settled.at(-1)
-    expect(row?.kind).toBe('output')
-    if (row?.kind === 'output') {
-      expect(row.lines).toContain('worktree · magic-code · feat/wt · /tmp/.magic/worktrees/p1/feat-wt')
-    }
+    // 面板是 session info 卡（2026-12-04 定稿）——仓库/分支留在状态行，这里不再读 git。
+    expect(readCalls).toBe(0)
+    expect(stage.commands()).not.toContainEqual({ type: 'git.refresh' })
+    const dock = stage.shell.getView().dock
+    expect(dock.kind === 'picker' && dock.picker.source === 'status').toBe(true)
 
-    // 非 Git 目录不占行
+    // 非 Git 目录面板照开（会话名/id/工作区不依赖 git）
     const nonGit = createStage({
       workspaceRoots: ['/tmp/plain'],
       gitState: gitState({ primaryRoot: '/tmp/plain', activeRoot: '/tmp/plain', git: null, primaryIsGit: false }),
     })
     nonGit.type('/status')
     nonGit.press({ kind: 'enter' })
-    const nonGitRow = nonGit.shell.getView().settled.at(-1)
-    if (nonGitRow?.kind === 'output') {
-      expect(nonGitRow.lines.some((line) => line.includes('worktree ·') || line.includes(' · main'))).toBe(false)
-    }
+    const nonGitDock = nonGit.shell.getView().dock
+    expect(nonGitDock.kind === 'picker' && nonGitDock.picker.source === 'status').toBe(true)
   })
 })

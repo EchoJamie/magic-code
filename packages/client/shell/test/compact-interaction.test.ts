@@ -23,7 +23,8 @@ test('主动压缩固定请求目标与重点，受理前保稿，不走普通�
   expect(stage.shell.getView().flash).toBeNull()
   stage.feed([event('compact.state', { requestId: request.requestId, accepted: true, focus: request.focus, state: 'running' })])
   expect(stage.shell.getView().flash).toBeNull()
-  stage.type('/status ')
+  // 进行中再敲 /compact：不叠发，直接给管理屏（查询/取消）——2026-12-04 起压缩管理的入口归 /compact。
+  stage.type('/compact ')
   stage.press({ kind: 'enter' })
   const dock = stage.shell.getView().dock
   if (dock.kind !== 'picker') throw new Error('缺少压缩请求面板')
@@ -61,7 +62,7 @@ test('无会话不创建；补全与召回不执行；终态不被迟到 pending
 test.each(['failed', 'cancelled', 'interrupted'] as const)('部分笔记保存后的 %s 保留保存事实，查询沿原请求', state => {
   const stage = stageFor()
   stage.feed([event('compact.state', { requestId: 'saved-notes', accepted: true, state: 'running', notesSaved: true })])
-  stage.type('/status '); stage.press({ kind: 'enter' })
+  stage.type('/compact '); stage.press({ kind: 'enter' })
   let dock = stage.shell.getView().dock
   if (dock.kind !== 'picker') throw new Error('缺少压缩请求面板')
   expect(dock.picker.rows[0]?.detail).toContain('已保存的笔记保留，本次历史收缩未完成')
@@ -69,7 +70,7 @@ test.each(['failed', 'cancelled', 'interrupted'] as const)('部分笔记保存�
   stage.feed([event('compact.state', { requestId: 'saved-notes', accepted: true, state, notesSaved: true })])
   const receipts = stage.shell.getView().settled.filter(row => row.kind === 'receipt')
   expect(receipts.at(-1)).toMatchObject({ text: expect.stringContaining('已保存的笔记保留，本次历史收缩未完成') })
-  stage.type('/status '); stage.press({ kind: 'enter' })
+  stage.type('/compact '); stage.press({ kind: 'enter' })
   dock = stage.shell.getView().dock
   if (dock.kind !== 'picker') throw new Error('缺少压缩请求面板')
   expect(dock.picker.rows.map(row => row.value)).toEqual(['query:saved-notes', 'back'])
