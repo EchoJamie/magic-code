@@ -33,6 +33,7 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
   })
   // 端口回执是**唯一的启动事实**——必须有上限：子进程崩了/慢了就永远等不到
   //（实测风暴下烧穿整个用例预算）。超时报退出码与 stderr，死因当场可见。
+  mark('fake MCP 拉起')
   const ready = httpMcp.stdout.getReader()
   const port = await Promise.race([
     ready.read().then(({ value }) => JSON.parse(new TextDecoder().decode(value)).port as number),
@@ -56,7 +57,9 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
     if (auxiliary) return new Response('data: ' + JSON.stringify({ id: 'aux', choices: [{ index: 0, delta: { content: '页面摘要' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
     return fetch(fixture.baseURL + path.slice(3), { method: request.method, body: body || undefined, headers: { 'content-type': 'application/json' } })
   } })
+  mark('httpMcp 端口到手')
   const proxies: ReturnType<typeof createServer>[] = []
+  mark('三代理就绪')
   const envs: Record<string, Record<string, string>> = {}
   for (const label of ['A', 'B', 'C']) {
     const proxy = createServer()

@@ -218,7 +218,9 @@ describe('会话身份与启动失败回归', () => {
 
 describe('一个窗口一条执行者', () => {
   test('七个窗口各开一条新的——七代各自独立，停一项不影响其它', async () => {
-    const g = ground('seven')
+    const g = ground('seven', 'held', [{ kind: 'text', text: '受控等待中', chunks: 1500, chunkDelayMs: 100 }])
+    // 闸门流 150s：七窗**顺序引导**（风暴下错峰可达数十秒），20s 的流会先播完——
+    // 「七条同时 running」这个前提依赖流长 ≫ 错峰，不是依赖运气。
     const manager = await standUp(g)
     const clients: ManagerClient[] = []
 
