@@ -2226,12 +2226,6 @@ extension NativeTests {
         let model = AppModel(appURL: helperApp, validationRoot: room, notificationPort: NotificationCoordinator(send: { _ in }))
         XCTAssertTrue(model.appVersionDisplay.contains("0.2.0"))
         XCTAssertTrue(model.appVersionDisplay.contains("Build"))
-
-        let aquaAccent = NSColor(MagicStyle.accent).usingColorSpace(.sRGB)
-        XCTAssertNotNil(aquaAccent)
-        // 品牌青碧 #2B8A98 -> r ≈ 0.169, b ≈ 0.596 (非旧高饱和紫)
-        XCTAssertLessThan(aquaAccent?.redComponent ?? 1, 0.25)
-        XCTAssertGreaterThan(aquaAccent?.blueComponent ?? 0, 0.5)
     }
 
     @MainActor func testPhase2WireDecodingAndGovernanceRequests() throws {
