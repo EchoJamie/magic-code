@@ -1,6 +1,6 @@
 # Magic Code macOS App 重新设计与 `magic resume` 闭环实施方案
 
-> **状态**：已确认核心方向与技术设计，待按切片实施  
+> **状态**：切片已实施并合入 develop（2026-12-07 核对）——1A `ce6ae641`（magic resume 闭环）、1C `f8f81316`（无脚本终端接回）、1D `30ad1d19`（三界面重构）；阶段 2 工作图交互闭环 `b5c182ba`、方案 A 轻量直答 `62f4b4e6`  
 > **基线**：`develop`（`28ab29f`，已含 `feat/work-graph-goal` 与 `feat/worktree` 全部合并）  
 > **功能分支**：`feat/macos-app-redesign`  
 > **版本线与协议**：`0.2.0` / `NATIVE_PROTOCOL = 2`（见 `package.json`、`packages/contracts/src/conversation/native.ts`）  

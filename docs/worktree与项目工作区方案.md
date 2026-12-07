@@ -1,7 +1,7 @@
 # Project（最小锚点）与 Git Worktree 集成方案（含状态栏分支展示）
 
-状态：待用户评审 · 2026-12-01  
-性质：统一设计稿；代码未动；承接《协作机制DAG化方案.md》D3 预留项  
+状态：已落地 · 2026-12-07 核对——worktree 工具族（create/switch/leave/remove）与独立模块已实现并合入 develop（`packages/contracts/src/worktree`、`packages/runtime/resources/src/worktree`、`packages/engine/data/src/worktrees.ts`）；v1.2 建树 submodule 同步与 v1.3 删树脏检均已在工具语义中兑现。  
+性质：承接《协作机制DAG化方案.md》D3 预留项，该留白由此关闭。  
 修订记录：  
 - v1.1：移除 `fs.watch` 实时监听，改为外循环与动作边界按需现读（零轮询、零常驻句柄）；将 `worktree_enter` 拆分为语义单一的 `worktree_create` 与 `worktree_switch`。  
 - v1.2：补全 Git submodule 全生命周期处理（`.git` 文件判别、建树同步初始化与对象复用、删树递归脏检与 `deinit`）；将 worktree 实现收敛为高内聚独立模块并经 `@magic/contracts` 暴露统一接口契约。  

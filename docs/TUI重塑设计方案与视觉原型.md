@@ -1,6 +1,6 @@
 # Magic Code TUI 重塑设计方案与视觉原型
 
-> **状态**：设计已定稿（关键交互与视觉原型已确认并清理），待按 T1–T6 连续实施  
+> **状态**：已按 T1–T6 在位实施并合入 develop（feat/tui-overhaul）——OverlayHost、独立面板（`ui/overlays/panels/`）、`TranscriptScreen`、Theme/Primitives 均已落地，旧 Picker 抽屉与 GLYPH_WHITELIST/PALETTE 已清（2026-12-07 核对）；视觉打磨仍在 develop 持续推进  
 > **基线**：`develop`（`28ab29f`，`@magic/shell` + `@magic/cli` 共 19,210 行源码）  
 > **目标体验**：Claude Code 风格的简洁、高效、克制与打磨感（零字符边框、层次清晰、反馈即时、原生滚屏与复制）  
 > **定位**：自包含的 TUI 重塑设计规范、视觉原型与连续在位重构任务规划（不建 `v2` 并行包，在 `@magic/shell` 内连续逐块重塑并在收尾清理废弃实现）
