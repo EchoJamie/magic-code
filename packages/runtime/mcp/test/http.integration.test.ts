@@ -60,7 +60,11 @@ async function serve(
   })
   running.push(child)
 
-  const first = await child.stdout.getReader().read()
+const first = await Promise.race([
+      child.stdout.getReader().read(),
+      child.exited.then(() => { throw new Error(`子进程提前退出（code=${child.exitCode}），未报端口`) }),
+      Bun.sleep(15_000).then(() => { throw new Error('子进程 15s 未报端口') }),
+    ])
   const port = JSON.parse(new TextDecoder().decode(first.value)).port as number
 
   return { url: `http://127.0.0.1:${port}/mcp`, log }

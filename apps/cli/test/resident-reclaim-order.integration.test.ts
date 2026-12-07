@@ -48,7 +48,11 @@ test('Agent 取消等待真实完成，工具核销后才回 done，旧代回调
     tool = await spawnOwned([process.execPath, '-e', "process.on('SIGTERM',()=>{}); console.log('ready'); setInterval(()=>{},1000)"], {
       stdout: 'pipe', stderr: 'ignore', ledger: request!.input.ledger, kind: 'background', what: '次序测试工具', cwd: root,
     })
-    const reader = tool.process.stdout.getReader(); await reader.read(); reader.releaseLock()
+    await Promise.race([
+      tool.process.stdout.getReader().read(),
+      tool.process.exited.then(() => { throw new Error('次序测试工具提前退出，未报 ready') }),
+      Bun.sleep(15_000).then(() => { throw new Error('次序测试工具 15s 未报 ready') }),
+    ])
     await until(() => manager.runs().some(row => row.background === 1))
     client.stop('ordered', 'run')
     await until(() => cancelled)

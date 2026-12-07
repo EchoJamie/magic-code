@@ -11,7 +11,11 @@ const httpFile = join(import.meta.dir, '../../../packages/runtime/mcp/test/suppo
 test('原生设置动作保存 stdio/HTTP，下次真装配采用，旧工作不热换；浏览零MCP请求', async () => {
   const stage = makeStage(), httpLog = join(stage.root, 'http.jsonl'), stdioLog = join(stage.root, 'stdio.jsonl')
   const child = Bun.spawn([process.execPath,httpFile],{env:{...process.env,FAKE_MCP_HTTP_PORT:'0',FAKE_MCP_HTTP_LOG:httpLog},stdin:'ignore',stdout:'pipe',stderr:'ignore'})
-  const reader=child.stdout.getReader();const first=await reader.read();const port=JSON.parse(new TextDecoder().decode(first.value)).port as number;reader.releaseLock()
+  const reader=child.stdout.getReader();const first=await Promise.race([
+      reader.read(),
+      child.exited.then(() => { throw new Error(`子进程提前退出（code=${child.exitCode}），未报端口`) }),
+      Bun.sleep(15_000).then(() => { throw new Error('子进程 15s 未报端口') }),
+        ]);const port=JSON.parse(new TextDecoder().decode(first.value)).port as number;reader.releaseLock()
   const old=stage.assemble({turns:[{toolCalls:[{name:'mcp__local__echo',args:{text:'旧工作仍能使用原stdio'}}]},{text:'旧工作完成'}]})
   const settings = createSettings({ magic: magicAt(stage.root), environment: {}, fetch: globalThis.fetch })
   let next:ReturnType<typeof stage.assemble>|undefined, configured:ReturnType<typeof stage.assemble>|undefined

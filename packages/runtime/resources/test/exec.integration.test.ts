@@ -87,7 +87,12 @@ test('登记屏障尚未放行时执行进程消失，工具随 stdin EOF 退出
   let pid: number | undefined
   try {
     const reader = parent.stdout.getReader()
-    pid = JSON.parse(new TextDecoder().decode((await reader.read()).value)).pgid; reader.releaseLock()
+    const first = await Promise.race([
+      reader.read(),
+      parent.exited.then(() => { throw new Error(`父进程提前退出（code=${parent.exitCode}），未报 pgid`) }),
+      Bun.sleep(15_000).then(() => { throw new Error('父进程 15s 未报 pgid') }),
+    ])
+    pid = JSON.parse(new TextDecoder().decode(first.value)).pgid; reader.releaseLock()
     expect(existsSync(marker)).toBe(false)
     parent.kill('SIGKILL'); await parent.exited
     const end = Date.now() + 5000

@@ -29,9 +29,16 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
   const traffic: Record<string, string> = { A: '', B: '', C: '' }
   const fixtures = new Map<string, ReturnType<typeof startFixture>>()
   const httpMcp = Bun.spawn([process.execPath, join(import.meta.dir, '../../../packages/runtime/mcp/test/support/fake-http-server.ts')], {
-    env: { HOME: sandbox.home, PATH: '/usr/bin:/bin', FAKE_MCP_HTTP_MODE: 'json' }, stdout: 'pipe', stderr: 'ignore', stdin: 'ignore',
+    env: { HOME: sandbox.home, PATH: '/usr/bin:/bin', FAKE_MCP_HTTP_MODE: 'json' }, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore',
   })
-  const ready = httpMcp.stdout.getReader(); const port = JSON.parse(new TextDecoder().decode((await ready.read()).value)).port; ready.releaseLock()
+  // 端口回执是**唯一的启动事实**——必须有上限：子进程崩了/慢了就永远等不到
+  //（实测风暴下烧穿整个用例预算）。超时报退出码与 stderr，死因当场可见。
+  const ready = httpMcp.stdout.getReader()
+  const port = await Promise.race([
+    ready.read().then(({ value }) => JSON.parse(new TextDecoder().decode(value)).port as number),
+    new Promise<never>((_, reject) => { setTimeout(() => reject(new Error(`fake MCP 服务器未在 15s 内报端口（exit=${httpMcp.exitCode === null ? '仍在跑' : httpMcp.exitCode}）`)), 15_000) }),
+  ])
+  ready.releaseLock()
   const received: { path: string; key: string; auxiliary: boolean }[] = []
   const endpoint = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     const path = new URL(request.url).pathname
