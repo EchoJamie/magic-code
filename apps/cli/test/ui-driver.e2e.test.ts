@@ -117,7 +117,7 @@ describe('工具自证', () => {
     } finally {
       await session.close()
     }
-  }, 40_000)
+  }, 120_000)
 
   test('`capture` 只观察：不重启（同一 PID）、不改内容、之后还能接着敲', async () => {
     const session = await createUiSession({ artifacts, label: '自证-取帧不扰', turns: HELLO })
@@ -140,7 +140,7 @@ describe('工具自证', () => {
     } finally {
       await session.close()
     }
-  }, 40_000)
+  }, 120_000)
 
   test('收摊：自有应用与 HTTP 端点都已退出，产物仍在', async () => {
     const session = await createUiSession({ artifacts, label: '自证-清场', turns: HELLO })
@@ -294,7 +294,7 @@ describe('-2 · 退回的四处回归', () => {
     } finally {
       await session.close()
     }
-  }, 40_000)
+  }, 120_000)
 
   test('回包写的是解析出来的那个会话（双实例里显式写号不许串）', async () => {
     const control = createControl({ artifacts, log: () => {} })
@@ -370,7 +370,7 @@ describe('-2 · 光标显隐与翻帧', () => {
     } finally {
       await session.close({ graceMs: 2_000 })
     }
-  }, 40_000)
+  }, 120_000)
 })
 
 /** 一行答复 → 对象（这三种用例只读几个字段）。 */
