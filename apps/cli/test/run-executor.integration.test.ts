@@ -111,10 +111,10 @@ async function open(g: Ground, manager: Manager, label: string): Promise<Manager
 }
 
 /** 等一个条件成立（默认给 10 秒）——轮询是**用例**的事，产品那几跳都是事件驱动的。 */
-async function waitFor(what: string, ok: () => boolean, timeoutMs = 10_000): Promise<void> {
+async function waitFor(what: string, ok: () => boolean, timeoutMs = 10_000, dump?: () => string): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (!ok()) {
-    if (Date.now() > deadline) throw new Error(`等不到：${what}`)
+    if (Date.now() > deadline) throw new Error(`等不到：${what}${dump === undefined ? '' : `\n${dump()}`}`)
     await Bun.sleep(20)
   }
 }
@@ -283,12 +283,13 @@ describe('一个窗口一条执行者', () => {
       third.send({ type: 'session.open', session })
 
       // **只有一代，且就是原来那一代**——没有为「重连」另起第二个。
-      // 等终态（有界），不赌固定时长：旧一代收尾的快慢不进断言窗口，泄漏由超时暴露。
+      // 等终态（有界），不赌固定时长：旧一代收尾的快慢不进断言窗口，泄漏由超时暴露；
+      // 超时附带完整现场（各代与会话归属），「投影慢」与「真泄漏」一眼可分。
       await waitFor('重连收敛到原一代', () => {
         const live = manager.executors()
         return live.length === 1 && live[0]?.session === session && live[0]?.gen === original.gen
           && clients.every(one => one.gen() === original.gen)
-      })
+      }, 30_000, () => `现场：executors=${JSON.stringify(manager.executors())}；clients.gen=${JSON.stringify(clients.map(one => one.gen()))}；original.gen=${original.gen}`)
       const live = manager.executors()
       expect(live.length).toBe(1)
       expect(live[0]?.session).toBe(session)

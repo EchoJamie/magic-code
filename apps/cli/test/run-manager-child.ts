@@ -16,7 +16,7 @@
  * 用法：`bun run-manager-child.ts <home> <base> <tmpdir> <ready> <go> <result>`
  */
 
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, renameSync, writeFileSync } from 'node:fs'
 import { createAgentLauncher } from './executor-test-channel.ts'
 import { runPathsOf } from '@magic/host'
 import { startManager } from '@magic/host'
@@ -41,17 +41,17 @@ const launch = createAgentLauncher()
 
 const paths = runPathsOf({ home, base }, tmpdir)
 
-writeFileSync(readyFile, '')
+writeFileSync(readyFile + '.part', ''); renameSync(readyFile + '.part', readyFile)
 while (!existsSync(goFile)) Bun.sleepSync(1) // 栅栏——等到一声令下
 
 const started = await startManager({ paths, magic: { home, base }, launch })
 
 if (started.role !== 'manager') {
-  writeFileSync(resultFile, JSON.stringify({ role: started.role, socket: paths.socket }))
+  writeFileSync(resultFile + '.part', JSON.stringify({ role: started.role, socket: paths.socket })); renameSync(resultFile + '.part', resultFile)
   process.exit(0)
 }
 
-writeFileSync(resultFile, JSON.stringify({ role: 'manager', pid: process.pid, socket: paths.socket }))
+writeFileSync(resultFile + '.part', JSON.stringify({ role: 'manager', pid: process.pid, socket: paths.socket })); renameSync(resultFile + '.part', resultFile)
 
 // 当上的那个**守着不退**——父进程要的正是「有且只有一个还活着」这个状态。
 // 收摊走管理者的路（socket 摘掉、自报那一份清掉），别用 `process.exit` 绕过它：

@@ -86,11 +86,12 @@ describe('-2 · 退回的四处回归', () => {
     const runs = tempDir('magic-u40-boot-runs-')
     const stash = tempDir('magic-u40-boot-pid-')
     const pidFile = join(stash, 'stall.pid')
-    // 探针：**一个字节都不吐**——外壳永远画不出第一帧，起手那一跳必然超时
+    // 探针：**一个字节都不吐**——外壳永远画不出第一帧，起手那一跳必然超时。
+    // pid 落盘用临时文件+改名：谓词只看存在，非原子写会让存在先于内容。
     const stall = [
       process.execPath,
       '-e',
-      `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));setInterval(() => {}, 1000)`,
+      `const fs=require('node:fs');const t=${JSON.stringify(pidFile)}+'.part';fs.writeFileSync(t, String(process.pid));fs.renameSync(t, ${JSON.stringify(pidFile)});setInterval(() => {}, 1000)`,
     ]
 
     let failure: unknown
@@ -331,11 +332,12 @@ describe('沙地外借：收摊不动别人的东西', () => {
     const runs = tempDir('magic-u40-borrow-boot-')
     const stash = tempDir('magic-u40-borrow-pid-')
     const pidFile = join(stash, 'stall.pid')
-    // 探针：**一个字节都不吐**——起手那一跳必然超时（同上面那条「起手失败也清干净」）
+    // 探针：**一个字节都不吐**——起手那一跳必然超时（同上面那条「起手失败也清干净」）。
+    // pid 落盘同样原子化（存在先于内容的窗口在负载下会读到半截）。
     const stall = [
       process.execPath,
       '-e',
-      `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));setInterval(() => {}, 1000)`,
+      `const fs=require('node:fs');const t=${JSON.stringify(pidFile)}+'.part';fs.writeFileSync(t, String(process.pid));fs.renameSync(t, ${JSON.stringify(pidFile)});setInterval(() => {}, 1000)`,
     ]
 
     const fixture = startFixture({ turns: [{ kind: 'text', text: '没人会看到这句' }] })

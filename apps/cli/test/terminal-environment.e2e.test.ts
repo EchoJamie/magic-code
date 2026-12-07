@@ -64,7 +64,9 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
     })
     await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve)); proxies.push(proxy)
     const bin = join(sandbox.root, `bin-${label}`); mkdirSync(bin)
-    const probe = (kind: string) => `#!${process.execPath}\nimport {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(join(sandbox.root, `${kind}-${label}.json`))}, JSON.stringify({cwd:process.cwd(),env:process.env}));\n`
+    // 探针**原子落盘**（临时文件+改名）：谓词只看「文件存在」，非原子写会让
+    // 存在先于内容到达——负载下读到半截 JSON（实测：Unexpected EOF）。
+    const probe = (kind: string) => `#!${process.execPath}\nimport {writeFileSync,renameSync} from 'node:fs'; const target=${JSON.stringify(join(sandbox.root, `${kind}-${label}.json`))}, temporary=target + '.part'; writeFileSync(temporary, JSON.stringify({cwd:process.cwd(),env:process.env})); renameSync(temporary, target);\n`
     writeFileSync(join(bin, 'env-probe'), probe('tool'), { mode: 0o755 })
     writeFileSync(join(bin, 'mcp-probe'), probe('mcp') + `await import(${JSON.stringify(join(import.meta.dir, '../../../packages/runtime/mcp/test/support/fake-server.ts'))});\n`, { mode: 0o755 })
     const url = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`
