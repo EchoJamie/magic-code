@@ -578,6 +578,8 @@ test('U130：子会话的标准停止只停这份委派及其派生闭包，整�
     // ⚠️ 2026-12-04：停止核销不再落行（结构反馈＝状态回空闲）——「范围」的闭环在下面
     // 三条**数据**断言里：委派 cancelled、协作仍 open、执行者收掉（停的就是这份，不多不少）。
     expect(f.store.collaboration.getCollaboration(work.collaborationId)?.state).toBe('open')
+    // cancelled 落账 ≠ 执行者进程已退——等「成员执行者真的没了」这个事实再断言。
+    await f.wait('成员执行者已收掉', () => !f.manager.executors().some(one => one.session === member.sessionId))
     expect(f.manager.executors().some(one => one.session === member.sessionId)).toBe(false)
     expect(f.errors).toEqual([])
     expect(f.events.filter(one => one.kind === 'error')).toEqual([])
