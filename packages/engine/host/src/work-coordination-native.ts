@@ -351,13 +351,10 @@ function mergeGroup(group: CollaborationNativeGroup, bySession: ReadonlyMap<Sess
     status = { state: current.state, affected: true, since: current.since,
       ...(current.action === undefined ? {} : { action: memberDetail(current.session, current.action) }),
       ...(current.reason === undefined ? {} : { reason: memberDetail(current.session, current.reason) }) }
-  } else if (collaboration.state === 'closed') {
-    status = { state: 'idle', affected: false, since: rootWork?.since ?? collaboration.at, reason: '已收尾' }
   } else {
-    status = { state: pending.length > 0 || collaboration.state === 'closing' ? 'idle' : rootWork?.state ?? 'idle',
-      affected: pending.length > 0 || collaboration.state === 'closing',
+    status = { state: pending.length > 0 ? 'idle' : rootWork?.state ?? 'idle',
+      affected: pending.length > 0,
       since: rootWork?.since ?? collaboration.at,
-      ...(collaboration.state === 'closing' ? { action: '收尾中' } : {}),
       ...(awaitReason !== undefined ? { reason: awaitReason } : {}),
       ...(rootWork?.reason === undefined ? {} : { reason: rootWork.reason }) }
   }

@@ -1,6 +1,10 @@
 /**
  * 记录库 schema——一次建齐；**additive 变更原地迁移，不删不重建**（A3）。
  *
+ * 版本 8（2026-12-08，收尾生命周期退役）：协作只剩 `open` 一态——「收尾中/已收尾」
+ * 停靠态撤销（工作做完＝账面事实，收束归协调者，终局只属于归档）。旧库残留的
+ * closing/closed 协作归一为 open，成员 reachability 保持迁移前原值（A3）。
+ *
  * 版本 5（2026-11-27，停止语义重整）：停止运行不再写任何状态——成员不再有挂起值、
  * 协作不再有 `stopped` 态（进行中 → 归档终局两段式）。旧库残留的 `suspended` 成员值
  * 归一为 `active`、`stopped` 协作归一为 `open`（用户数据原样保留，A3）。
@@ -24,7 +28,7 @@
  */
 import type { Database } from 'bun:sqlite'
 
-export const SCHEMA_VERSION = '7'
+export const SCHEMA_VERSION = '8'
 
 export const SESSIONS_TABLE = 'sessions'
 export const PROJECTS_TABLE = 'projects'
@@ -397,6 +401,18 @@ function migrateV6toV7(db: Database): void {
     if (!columns.has('model')) db.exec(`ALTER TABLE ${SESSIONS_TABLE} ADD COLUMN model TEXT`)
     if (!columns.has('model_provider')) db.exec(`ALTER TABLE ${SESSIONS_TABLE} ADD COLUMN model_provider TEXT`)
   }
+  db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('7', SCHEMA_VERSION_KEY)
+}
+
+/** v7 → v8：closeCollaboration 生命周期退役——协作只剩 `open` 一态（终局只属于归档）。
+ * 旧库残留的 closing/closed 归一为 open；成员 reachability 保持迁移前原值（用户数据原样保留，A3）。 */
+function migrateV7toV8(db: Database): void {
+  const tables = new Set(
+    db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name),
+  )
+  if (tables.has('ledgers')) {
+    db.query("UPDATE ledgers SET data = json_set(data, '$.state', 'open') WHERE json_extract(data, '$.state') IN ('closing', 'closed')").run()
+  }
   db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run(SCHEMA_VERSION, SCHEMA_VERSION_KEY)
 }
 
@@ -416,25 +432,32 @@ export function initSchema(db: Database, databasePath: string): void {
       ? db.query<{ value: string }, [string]>(`SELECT value FROM ${META_TABLE} WHERE key = ?`).get(SCHEMA_VERSION_KEY)
       : null
     if (meta?.value === '3') {
-      // v3 → v4 → v5 → v6 → v7：additive 变更原地迁移（A3：用户数据原样保留，不备份不移走）。
+      // v3 → v4 → v5 → v6 → v7 → v8：additive 变更原地迁移（A3：用户数据原样保留，不备份不移走）。
       migrateV3toV4(db)
       migrateV4toV5(db)
       migrateV5toV6(db)
       migrateV6toV7(db)
+      migrateV7toV8(db)
     } else if (meta?.value === '4') {
-      // v4 → v5 → v6 → v7：挂起残留值归一＋工作树台账可空补齐。
+      // v4 → v5 → v6 → v7 → v8：挂起残留值归一＋工作树台账可空补齐。
       migrateV4toV5(db)
       migrateV5toV6(db)
       migrateV6toV7(db)
+      migrateV7toV8(db)
     } else if (meta?.value === '5') {
-      // v5 → v6 → v7：additive 新增 projects / worktrees 表与 sessions.active_worktree。
+      // v5 → v6 → v7 → v8：additive 新增 projects / worktrees 表与 sessions.active_worktree。
       migrateV5toV6(db)
       migrateV6toV7(db)
+      migrateV7toV8(db)
     } else if (meta?.value === '6') {
-      // v6 → v7：sessions.model / model_provider 可空列（会话最近真实用过的模型）。
+      // v6 → v7 → v8：sessions.model / model_provider 可空列（会话最近真实用过的模型）。
       migrateV6toV7(db)
+      migrateV7toV8(db)
+    } else if (meta?.value === '7') {
+      // v7 → v8：收尾生命周期退役——closing/closed 协作归一为 open（reachability 保持原值）。
+      migrateV7toV8(db)
     } else if (meta?.value !== SCHEMA_VERSION) {
-      throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3/v4/v5/v6 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
+      throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3/v4/v5/v6/v7 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
     }
     // 已确认结构（或刚迁移完）：补齐本 schema 内新增的表（仍不 ALTER 已有列）。
     db.exec(DDL)

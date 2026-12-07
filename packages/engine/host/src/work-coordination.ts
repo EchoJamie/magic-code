@@ -5,7 +5,7 @@ import type {
 import { validateWorkGraph } from '@magic/contracts'
 import { mergeMemberState } from './work-coordination-native.ts'
 import { createCollaborationActions } from '@magic/host'
-import { blocksClose, type RecordsStore } from '@magic/data'
+import { type RecordsStore } from '@magic/data'
 import { managedModelChoices, resolveManagedModel } from '@magic/host'
 
 export type CollaborationHost = {
@@ -31,7 +31,6 @@ export function createManagedCollaboration(host: CollaborationHost) {
   const records = host.store.collaboration
   let closing = false
   const waking = new Map<string, Promise<void>>()
-  const finishing = new Set<string>()
   const actions = createCollaborationActions({
     records, now: host.now,
     workGraph: host.store.workGraph,
@@ -117,7 +116,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
   const announcedAllPassed = new Map<string, number>()
   async function instantiateReady(collaborationId: import('@magic/contracts').CollaborationId): Promise<void> {
     const work = records.getCollaboration(collaborationId)
-    if (work === undefined || work.state !== 'open' || closing) return
+    if (work === undefined || closing) return
     if (!host.store.workGraph.isAuthorized(collaborationId)) return
     if (host.store.workGraph.allPassed(collaborationId)) {
       const nodes = host.store.workGraph.listNodes(collaborationId)
@@ -257,11 +256,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
   function wake(agentId: string): void {
     const agent = records.getAgent(agentId)
     if (agent === undefined || !admission(agent) || waking.has(agentId)) return
-    // **收尾中/已收尾的工作，协作唤醒到此为止**——收件留在账本，等用户直接交代
-    // （新一代接管）后再消费。不设这一闸，「停止后借迟到的协作消息恢复执行」会在
-    // 每一个 wake 调用点各漏一遍（2026-11-25 实锤：迟到的交付唤醒入口发起了模型调用）。
     const work = agent.collaborationId === undefined ? undefined : records.getCollaboration(agent.collaborationId)
-    if (work !== undefined && work.state !== 'open') return
     const selfRow = host.runs().find(run => run.session === agent.sessionId)
     if (selfRow !== undefined && ['idle', 'running', 'waiting'].includes(selfRow.state)) {
       host.wake(agent.sessionId) // 活执行器：信号照发，进不进内循环由它自己的圈尾闸决定
@@ -401,32 +396,6 @@ export function createManagedCollaboration(host: CollaborationHost) {
       if (agent.purpose === 'consultation') { await completeConsultation(session, reason); return }
       changed()
     },
-    async idle(session: string): Promise<boolean> {
-      const work = records.collaborationForSession(session)
-      if (work?.state !== 'closing' || work.originSessionId !== session || finishing.has(work.collaborationId)) return false
-      // **收尾是发起会话的决定**，不是一次征询：不向协作者「告知」、不等它们的手头活干完、
-      // 也不等它们把收到的消息读完。这里只做两件——把它们的资源收掉，然后结账。
-      //
-      // 唯一的前置判据是「委派了结没有」（记录域那条 `blocksClose`）：已取消的不等回执，
-      // 否则等一个不会来的回执会把 closing 钉死。
-      if (records.listDelegations(work.collaborationId).some(blocksClose)) return false
-      finishing.add(work.collaborationId)
-      try {
-        // 先收资源、再结账：反过来的话，「成员还在跑」会让收尾永远等下去——
-        // 而成员此刻在跑什么、跑到哪一步，本来也不该由收尾来等。
-        await host.cancel(records.listMembers(work.collaborationId).map(a => a.sessionId))
-        if (closing || records.getCollaboration(work.collaborationId)?.state !== 'closing') return false
-        // 收的是**资源**，不是「协作者的态度」：资源没核销干净就说没干净，保留 closing 下一拍再来，
-        // 不冒称收尾。这一条查的是我们自己的进程/后台命令，不是谁还没把消息读完。
-        const leftover = host.runs().some(run => records.agentForSession(run.session)?.collaborationId === work.collaborationId
-          && (run.holds || (run.background ?? 0) > 0 || run.backgroundUnknown || run.backgroundWaiting))
-        if (leftover) return false
-        const outcome = records.closeCollaboration(work.collaborationId, host.now())
-        autoReceiveDeliveries(work.collaborationId)
-        changed()
-        return outcome.closed
-      } finally { finishing.delete(work.collaborationId) }
-    },
     async request(session: string, request: CollaborationRequest): Promise<CollaborationReply> {
       const agent = records.agentForSession(session)
       if (agent === undefined) return { ok: false, reason: '执行连接尚未绑定 Agent 身份' }
@@ -513,7 +482,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
     /** L3 确认时机判据：该会话是协调者 origin ∧ 图非空 ∧ 仍处画图阶段（未授权）；附带同源预检结论。 */
     pendingGraphConfirm(session: import('@magic/contracts').SessionId) {
       const work = records.collaborationForSession(session)
-      if (work === undefined || work.originSessionId !== session || work.state !== 'open') return undefined
+      if (work === undefined || work.originSessionId !== session) return undefined
       if (host.store.workGraph.isAuthorized(work.collaborationId)) return undefined
       const nodes = host.store.workGraph.listNodes(work.collaborationId)
       if (nodes.length === 0) return undefined

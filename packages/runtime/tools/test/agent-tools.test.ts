@@ -49,15 +49,16 @@ test('agent 工具省略 operationId 时自动生成并填入请求，显式传�
   }), context)
   await byName('respond_task').run(byName('respond_task').prepare({ delegation: 7, response: 'accept' }), context)
   await byName('stop_agent').run(byName('stop_agent').prepare({ delegation: 7, reason: '变更' }), context)
-  await byName('stop_agent').run(byName('stop_agent').prepare({ mode: 'close' }), context)
+  // close 已退役：不是合法 mode，参数校验当场拒绝
+  expect(byName('stop_agent').spec.parameters).toMatchObject({ properties: { mode: { enum: ['stop'] } } })
+  expect(() => byName('stop_agent').prepare({ mode: 'close' })).toThrow(/close/)
   await byName('work_graph').run(byName('work_graph').prepare({ op: 'clear', operationId: 'g-clear-1' }), context)
   expect(calls[4]).toMatchObject({ action: 'list' })
   expect(calls[5]).toMatchObject({ action: 'output', member: 'worker-1', mode: 'recent', limit: 3 })
   expect(calls[6]).toMatchObject({ action: 'deliver', delegation: 7, operationId: 'entry-s1-42', conclusion: '搞定' })
   expect(calls[7]).toMatchObject({ action: 'respond', delegation: 7, operationId: 'entry-s1-42', response: 'accept' })
   expect(calls[8]).toMatchObject({ action: 'stop', delegation: 7, reason: '变更' })
-  expect(calls[9]).toMatchObject({ action: 'close' })
-  expect(calls[10]).toMatchObject({ action: 'graph.clear', operationId: 'g-clear-1' })
+  expect(calls[9]).toMatchObject({ action: 'graph.clear', operationId: 'g-clear-1' })
 
   // work_graph 已去掉冗余 validate；dag-worker 只读模式只放行 read
   expect(() => byName('work_graph').prepare({ op: 'validate' })).toThrow()

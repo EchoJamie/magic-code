@@ -27,8 +27,10 @@ export type WorkCoordination = {
   readonly origin: EntryReference
   readonly coordinatorId: AgentId
   readonly defaultModel: AgentModelConfig
-/** 协作只有进行中的两态与归档终局：停止只是掐断运行的动作，不设「已停止」停靠态。 */
-  readonly state: 'open' | 'closing' | 'closed'
+/** 协作只有 `open` 一态：没有「收尾中/已收尾」停靠态（2026-12-08 裁定，closeCollaboration 生命周期退役）——
+ *  工作做完＝账面事实（委派了结、节点 pass、资源确认），收束归协调者，终局只属于归档；
+ *  旧库残留的 closing/closed 由 schema 迁移归一为 open（成员 reachability 保持原值）。 */
+  readonly state: 'open'
   readonly at: Timestamp
 }
 export type Collaboration = WorkCoordination
@@ -209,8 +211,6 @@ export interface WorkCoordinationRecords {
   stop(scope: CollaborationScope, reason: string, at: Timestamp, generatedFrom?: EntryReference): StopResult
   /** 清除宿主停机运行闸（引擎恢复时调用）；工作不因停止改写状态，无「按范围继续」语义。 */
   resume(scope: { readonly kind: 'host' }, at: Timestamp): void
-  beginClosing(collaborationId: CollaborationId, at: Timestamp): void
-  closeCollaboration(collaborationId: CollaborationId, at: Timestamp): { readonly closed: boolean; readonly blockers: readonly string[] }
   operation(operationId: OperationId): OperationResult | undefined
 }
 export type CollaborationRecords = WorkCoordinationRecords

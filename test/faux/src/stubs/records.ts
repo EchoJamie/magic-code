@@ -232,5 +232,5 @@ const EMPTY_COLLABORATION: CollaborationRecords = {
   receiveDelivery: unscripted, abandonDelivery: unscripted, send: unscripted, consumeInbox: unscripted,
   markIncluded: unscripted, editMessage: unscripted, withdrawMessage: unscripted,
   publishConstraint: unscripted, beginExecution: unscripted, finishExecution: unscripted,
-  stop: unscripted, resume: unscripted, beginClosing: unscripted, closeCollaboration: unscripted,
+  stop: unscripted, resume: unscripted,
 }

@@ -135,7 +135,7 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
         const authorized = records.checkAdmission(actorId, accepted?.delegationId, 'coordination')
         // 停止后仍允许保存原委派结果与只读，不借迟到结果恢复执行。
         if (!authorized.allowed && !['deliver', 'read'].includes(request.action)) throw new Error(authorized.reason)
-        if (actorId !== collaboration.coordinatorId && accepted === undefined && ['spawn', 'consult', 'delegate', 'close'].includes(request.action)) throw new Error('先明确接受本次委派，再执行工作或继续派生')
+        if (actorId !== collaboration.coordinatorId && accepted === undefined && ['spawn', 'consult', 'delegate'].includes(request.action)) throw new Error('先明确接受本次委派，再执行工作或继续派生')
         const source = accepted === undefined ? collaboration.origin : { messageId: accepted.delegationId }
         const authorization = accepted?.authorization ?? [collaboration.origin]
         const scope = accepted === undefined ? {} : { parentDelegationId: accepted.delegationId }
@@ -341,21 +341,6 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
               : { kind: 'delegation', delegationId: request.delegation }, request.reason, at, request.generatedFrom)
             await deps.cancel(stopped)
             value = stopped
-            break
-          }
-          case 'close': {
-            if (actorId !== collaboration.coordinatorId) throw new Error('整体收尾由原入口承接')
-            const received: number[] = []
-            for (const d of records.listDelegations(id)) {
-              if (d.state === 'delivered') {
-                records.receiveDelivery(actorId, d.delegationId, at, 'auto')
-                received.push(d.delegationId)
-              }
-            }
-            records.beginClosing(id, at)
-            value = { closing: true, note: '已停止新派生；说明整合结果后结束本轮，宿主将按已收下结果和实际在途事实核销。',
-              ...(received.length === 0 ? {} : { received }),
-              pending: records.listDelegations(id).filter(d => !['received', 'rejected', 'cancelled'].includes(d.state)) }
             break
           }
           // —— 执行宿主边界的账本写（T1.1 增补 · registry 段）——

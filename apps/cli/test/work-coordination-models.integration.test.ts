@@ -477,7 +477,6 @@ describe('成员主机装配', () => {
       expect(records.listExecutions(f.collaboration.collaborationId).every(one => one.state === 'finished')).toBe(true)
       records.deliver(f.agent.agentId, { operationId: 'report', delegationId: f.delegation.delegationId, body: [{ kind: 'text', text: '仅前台完成' }], at: 10 })
       records.receiveDelivery(f.coordinator.agentId, f.delegation.delegationId, 11)
-      expect(records.closeCollaboration(f.collaboration.collaborationId, 12).closed).toBe(true)
     } finally { shell.dispose(); app.close(); f.close() }
   })
 
