@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readRuns } from '@magic/host'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRecordsStore } from '@magic/data'
@@ -294,11 +294,19 @@ describe('一个窗口一条执行者', () => {
       // **只有一代，且就是原来那一代**——没有为「重连」另起第二个。
       // 等终态（有界），不赌固定时长：旧一代收尾的快慢不进断言窗口，泄漏由超时暴露；
       // 超时附带完整现场（各代与会话归属），「投影慢」与「真泄漏」一眼可分。
+      // 执行者台账尾部——退役死因（crashed/aborted/退役 reason）在此， dispose 前它在盘上
+      const ledgerTail = (): string => {
+        const dir = runPathsOf({ home: g.magic.home, base: g.magic.base }, tmpdir()).dir
+        try {
+          return readdirSync(dir).filter(name => name.includes('executor') && name.endsWith('.jsonl'))
+            .map(name => `${name}: ${readFileSync(join(dir, name), 'utf8').slice(-500)}`).join(' | ') || '（无执行者台账）'
+        } catch (error) { return String(error) }
+      }
       await waitFor('重连收敛到原一代', () => {
         const live = manager.executors()
         return live.length === 1 && live[0]?.session === session && live[0]?.gen === original.gen
           && clients.every(one => one.gen() === original.gen)
-      }, 30_000, () => `现场：executors=${JSON.stringify(manager.executors())}；clients.gen=${JSON.stringify(clients.map(one => one.gen()))}；original.gen=${original.gen}`)
+      }, 30_000, () => `现场：executors=${JSON.stringify(manager.executors())}；clients.gen=${JSON.stringify(clients.map(one => one.gen()))}；original.gen=${original.gen}；台账：${ledgerTail()}`)
       const live = manager.executors()
       expect(live.length).toBe(1)
       expect(live[0]?.session).toBe(session)

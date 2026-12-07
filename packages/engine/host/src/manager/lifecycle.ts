@@ -545,6 +545,8 @@ export function installLifecycle(ctx: ManagerContext): void {
         : ('crashed' as const)
 
     executor.run.ended = { at, why: reason, kind }
+    // 退役死因落诊断日志——「执行者为什么没了」此前只留在内存行里，随现场清理陪葬。
+    diagnosticLog.write(kind === 'crashed' ? 'warn' : 'info', 'executor.retired', { ...identity, run: String(executor.gen), ...(executor.run.session === null ? {} : { session: executor.run.session }), reason: `${kind} · ${reason}` })
     executor.run.reclaimPending = executor.run.owned.length > 0
     executor.run.connected = false
     executor.run.busy = false
