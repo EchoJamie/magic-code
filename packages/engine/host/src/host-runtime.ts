@@ -1,4 +1,5 @@
 import { NATIVE_PROTOCOL, SOFTWARE_VERSION, resolveMagicHome, type HostDiscovery } from '@magic/contracts'
+import { engineAlive, readEngineState } from '@magic/host'
 import { startTimeOf } from '@magic/resources'
 import { tmpdir } from 'node:os'
 import { isAbsolute } from 'node:path'
@@ -24,26 +25,32 @@ export async function runEngine(argv: readonly string[]): Promise<number> {
     protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION, source, serviceInstance: crypto.randomUUID(),
     base: magic.base, socket: paths.socket, lifecycle, state: 'starting', pid: process.pid, startedAt: await startTimeOf(process.pid),
   }
-  const publish = () => writeEngineState(discovery, state)
-  publish()
+  const publish = async () => {
+    // 落账守卫：磁盘记录已被**别的生命周期**认领且其进程还活着时，晚到的落账让位——
+    // 垂死宿主的 stopping/stopped 不得覆盖新宿主的 ready（核销后旧账失效）。
+    const current = readEngineState(discovery)
+    if (current !== undefined && current.lifecycle !== lifecycle && await engineAlive(current) === true) return
+    writeEngineState(discovery, state)
+  }
+  await publish()
   try {
     const loaded = loadConfig({ magic })
     const started = await startManager({
       paths, magic, launch: createProcessLauncher(), mcp: loaded.config.mcp?.servers ?? {},
-      engineState: async (phase, request, error) => { state = { ...state, state: phase, request, error }; publish() },
-      beforeExit: async () => { state = { ...state, state: 'stopped', error: undefined }; publish() },
-      onShutdownError: error => { state = { ...state, state: 'failed', error }; publish() },
+      engineState: async (phase, request, error) => { state = { ...state, state: phase, request, error }; await publish() },
+      beforeExit: async () => { state = { ...state, state: 'stopped', error: undefined }; await publish() },
+      onShutdownError: error => { state = { ...state, state: 'failed', error }; void publish() },
     })
     if (started.role !== 'manager') throw new Error(started.role === 'existing' ? '所选实例已有 Engine，未覆盖它' : started.reason)
-    state = { ...state, ...started.manager.identity, state: 'ready' }; publish()
-    const stop = () => { state = { ...state, state: 'stopping' }; publish(); started.manager.stop('系统会话结束') }
+    state = { ...state, ...started.manager.identity, state: 'ready' }; await publish()
+    const stop = () => { state = { ...state, state: 'stopping' }; void publish(); started.manager.stop('系统会话结束') }
     process.on('SIGTERM', stop); process.on('SIGINT', stop)
     await started.manager.waitUntilExit()
     process.off('SIGTERM', stop); process.off('SIGINT', stop)
     return 0
   } catch (error) {
     // 可识别的配置/公共资源错误不触发 launchd 异常恢复循环。
-    state = { ...state, state: 'failed', error: error instanceof Error ? error.message : String(error) }; publish()
+    state = { ...state, state: 'failed', error: error instanceof Error ? error.message : String(error) }; await publish()
     return 0
   }
 }
