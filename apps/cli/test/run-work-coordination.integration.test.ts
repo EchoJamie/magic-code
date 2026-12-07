@@ -227,7 +227,7 @@ test('两个根 TUI：成员材料拒收只回原窗口；第二读者写入被�
     expect(f.calls).toHaveLength(before)
     // 接收后再做一趟真实查询，确保没有迟到的另一窗口回执广播过来。
     f.client.send({ type: 'collaboration.read' })
-    await Bun.sleep(100)
+    await f.wait('非法协作读以 input.settled 落账', () => first.events.some(one => one.kind === 'input.settled' && !one.data.ok))
     expect(first.events.filter(one => one.kind === 'input.settled' && !one.data.ok)).toHaveLength(1)
   } finally { await f.close() }
 }, 30000)

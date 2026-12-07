@@ -59,7 +59,8 @@ describe('「跑完了」那条回执', () => {
       expect(marks).toEqual([])
       stdin.write('\u001b')
       await until(() => stdout.bytes().includes('\u001b[?1049l'))
-      await app.waitUntilRenderFlush(); await Bun.sleep(10)
+      await app.waitUntilRenderFlush()
+      await until(() => JSON.stringify(marks) === JSON.stringify([['done:1']]))
       expect(marks).toEqual([['done:1']])
       const next = { ...notice('done'), id: 'after-disconnect', source: { session: 's1', entry: 100 } }
       shell.disconnected('受控断线')
@@ -67,7 +68,8 @@ describe('「跑完了」那条回执', () => {
       await app.waitUntilRenderFlush(); await Bun.sleep(10)
       expect(marks).toEqual([['done:1']])
       shell.key({ kind: 'ctrl+r' })
-      await app.waitUntilRenderFlush(); await Bun.sleep(10)
+      await app.waitUntilRenderFlush()
+      await until(() => JSON.stringify(marks) === JSON.stringify([['done:1'], ['after-disconnect']]))
       expect(marks).toEqual([['done:1'], ['after-disconnect']])
     } finally { app.unmount(); shell.dispose(); stdin.destroy() }
   })
@@ -89,8 +91,14 @@ describe('「跑完了」那条回执', () => {
     const stdout = new FakeTty(100, 40)
     const app = render(h(TuiApp, { shell }), { stdout: stdout as unknown as NodeJS.WriteStream,
       stdin: new FakeStdin() as unknown as NodeJS.ReadStream, exitOnCtrlC: false, patchConsole: false, maxFps: 0 })
+    const until = async (check: () => boolean) => {
+      const deadline = Date.now() + 1000
+      while (!check() && Date.now() < deadline) await Bun.sleep(5)
+      expect(check()).toBe(true)
+    }
     try {
-      await app.waitUntilRenderFlush(); await Bun.sleep(10)
+      await app.waitUntilRenderFlush()
+      await until(() => stdout.bytes().includes('原回复完整保留'))
       expect(stdout.bytes()).toContain('原回复完整保留')
       expect(stdout.bytes()).not.toContain('本轮已完成')
       expect(stdout.bytes()).not.toContain('截短的通知摘要')
@@ -106,7 +114,8 @@ describe('「跑完了」那条回执', () => {
       spy.emit(event('message.assistant', { entry: 103 }, { session: 's1' }))
       spy.emit(event('turn.end', { reason: 'settled' }, { session: 's1' }))
       notify({ ...done, id: 'next-turn', source: { session: 's1', entry: 103 } })
-      await app.waitUntilRenderFlush(); await Bun.sleep(10)
+      await app.waitUntilRenderFlush()
+      await until(() => JSON.stringify(marks) === JSON.stringify([[done.id], ['next-turn']]))
       expect(marks).toEqual([[done.id], ['next-turn']])
     } finally { app.unmount(); shell.dispose() }
   })

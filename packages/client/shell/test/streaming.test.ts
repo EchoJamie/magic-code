@@ -150,7 +150,9 @@ describe('① 增量重绘', () => {
     for (let index = 0; index < 5; index += 1) void markdown(long)
     const fullParse = (Bun.nanoseconds() - started) / 1e6 / 5
 
-    const perLineMs = Math.min(perLine(), perLine())
+    // 抖动（GC 停顿、被调度打断）只会让读数变大、不会让增量变快——多采几轮取最小，
+    // 收敛到真实代价；50 次一批的均值已把单次毛刺摊薄，再取最小抗并行负载。
+    const perLineMs = Math.min(...Array.from({ length: 6 }, () => perLine()))
 
     // 判据是**形状**：加一行的代价该远小于「整段重算」。实测约 1/30；
     // 给 1/5 的界——宽松到不怕机器慢，又咬得住「与全文成正比」那一版

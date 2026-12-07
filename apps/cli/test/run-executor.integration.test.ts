@@ -282,9 +282,13 @@ describe('一个窗口一条执行者', () => {
       second.send({ type: 'session.open', session })
       third.send({ type: 'session.open', session })
 
-      await Bun.sleep(800)
-
-      // **只有一代，且就是原来那一代**——没有为「重连」另起第二个
+      // **只有一代，且就是原来那一代**——没有为「重连」另起第二个。
+      // 等终态（有界），不赌固定时长：旧一代收尾的快慢不进断言窗口，泄漏由超时暴露。
+      await waitFor('重连收敛到原一代', () => {
+        const live = manager.executors()
+        return live.length === 1 && live[0]?.session === session && live[0]?.gen === original.gen
+          && clients.every(one => one.gen() === original.gen)
+      })
       const live = manager.executors()
       expect(live.length).toBe(1)
       expect(live[0]?.session).toBe(session)
