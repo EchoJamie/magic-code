@@ -2,14 +2,14 @@ import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/contracts'
-import { installComponents, uninstallComponent, type ComponentInspector } from '@magic/engine'
+import { installComponents, uninstallComponent, type ComponentInspector, type CopyVerifier } from '@magic/engine'
 import { componentDirectory, readComponents } from '@magic/host'
 
 function ground() {
   const root = realpathSync(mkdtempSync('/tmp/magic-install-')), home = join(root, 'home'), payload = join(root, 'payload')
   mkdirSync(home); mkdirSync(payload)
   for (const kind of ['engine', 'cli']) writeFileSync(join(payload, `magic-${kind}`), kind === 'engine' ? '#!/bin/sh\nprintf \'{"state":"stopped"}\\n\'\n' : 'controlled-cli', { mode: 0o755 })
-  const inspect: ComponentInspector = async (_path, component) => ({ component, version: SOFTWARE_VERSION, protocol: NATIVE_PROTOCOL, team: 'controlled-team' })
+  const inspect: ComponentInspector = async (_path, component) => ({ component, version: SOFTWARE_VERSION, protocol: NATIVE_PROTOCOL })
   return { root, home, payload, inspect, close: () => rmSync(root, { recursive: true, force: true }) }
 }
 
@@ -58,11 +58,10 @@ test('未知文件与版本不符在变更前拒绝，客户端更新不替换 E
 test('中断安装留下已完成的 Engine，可沿同一入口补齐 CLI，失败临时载荷已清理', async () => {
   const g = ground()
   try {
-    const interrupted: ComponentInspector = async (path, kind) => {
-      if (kind === 'cli' && path.endsWith('.tmp')) throw new Error('controlled-copy-failure')
-      return g.inspect(path, kind)
+    const interrupted: CopyVerifier = async (_temp, kind) => {
+      if (kind === 'cli') throw new Error('controlled-copy-failure')
     }
-    await expect(installComponents({ ...g, profile: 'terminal' }, interrupted)).rejects.toThrow('已登记组件保留')
+    await expect(installComponents({ ...g, profile: 'terminal' }, g.inspect, interrupted)).rejects.toThrow('已登记组件保留')
     const partial = readComponents(g.home)!
     expect(existsSync(partial.engine)).toBe(true); expect(partial.cli).toBeUndefined()
     expect(existsSync(join(g.home, '.local/bin/magic'))).toBe(false)

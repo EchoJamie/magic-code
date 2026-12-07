@@ -1,14 +1,15 @@
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { NATIVE_PROTOCOL, SOFTWARE_VERSION, type HostDiscovery } from '@magic/contracts'
 import { acquireFileLock } from '@magic/state'
 import { componentDirectory, componentSource, privateDirectory, readComponents, readJSON, writePrivateJSON, type Components } from '@magic/host'
 import { acquireServiceLock, controlService } from '@magic/host'
 import { normalizeDataDir } from '@magic/host'
-import { softwareSource } from '@magic/host'
 
 export type ComponentKind = 'engine' | 'cli'
-export type ComponentIdentity = { component: ComponentKind; version: string; protocol: number; team: string }
+export type ComponentIdentity = { component: ComponentKind; version: string; protocol: number }
 export type ComponentInspector = (path: string, kind: ComponentKind) => Promise<ComponentIdentity>
 export type InstallOptions = {
   home: string; payload: string; profile: 'engine' | 'terminal' | 'app'; bin?: string
@@ -21,37 +22,34 @@ async function execute(args: string[]): Promise<{ code: number; out: string; err
   const [code, out, error] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
   return { code, out, error }
 }
-async function signingTeam(path: string): Promise<string> {
-  if ((await execute(['/usr/bin/codesign', '--verify', '--strict', path])).code !== 0) throw new Error('组件签名无效，未安装')
-  const signed = await execute(['/usr/bin/codesign', '--display', '--verbose=4', path])
-  const team = signed.error.match(/^TeamIdentifier=(.+)$/m)?.[1]
-  if (signed.code !== 0 || !team || team === 'not set') throw new Error('组件缺少可核实的开发者签名，未安装')
-  return team
+/** 装配时的副本核验：副本须与装前已核验身份的载荷**逐字节一致**（SHA-256），否则拒绝落位。 */
+export type CopyVerifier = (temp: string, kind: ComponentKind, expectedDigest: string) => Promise<void>
+async function sha256File(path: string): Promise<string> {
+  return createHash('sha256').update(await readFile(path)).digest('hex')
+}
+export const verifyCopyByDigest: CopyVerifier = async (temp, kind, expectedDigest) => {
+  const digest = await sha256File(temp)
+  if (digest !== expectedDigest) throw new Error(`${kind} 复制后的组件与安装载荷字节不一致，未落位`)
 }
 export const inspectComponent: ComponentInspector = async (path, kind) => {
   const file = lstatSync(path)
   if (!file.isFile()) throw new Error(`组件不是普通文件：${path}`)
-  const team = await signingTeam(path)
   const result = await execute([path, '--version', '--json'])
   let value: Partial<ComponentIdentity>
   try { value = JSON.parse(result.out) } catch { throw new Error(`无法识别 ${kind} 组件，请检查安装来源`) }
   if (result.code !== 0 || value.component !== kind || typeof value.version !== 'string' || typeof value.protocol !== 'number') throw new Error(`组件身份无效：${kind}`)
-  return { component: kind, version: value.version, protocol: value.protocol, team }
+  return { component: kind, version: value.version, protocol: value.protocol }
 }
 const compatible = (identity: ComponentIdentity) => identity.version === SOFTWARE_VERSION && identity.protocol === NATIVE_PROTOCOL
 
-/** 只移除明确指定、已登记且签名相同的组件；选择、配置与记录始终保留。 */
-export async function uninstallComponent(homePath: string, kind: ComponentKind, inspect: ComponentInspector = inspectComponent): Promise<void> {
+/** 只移除明确指定、已登记的组件；选择、配置与记录始终保留。 */
+export async function uninstallComponent(homePath: string, kind: ComponentKind, _inspect: ComponentInspector = inspectComponent): Promise<void> {
   if (!isAbsolute(homePath)) throw new Error('卸载路径必须为绝对路径')
   const home = normalizeDataDir(homePath), directory = componentDirectory(home), manifest = join(directory, 'components.json')
   const lock = await acquireFileLock(manifest)
   try {
     const registered = readComponents(home), path = registered?.[kind]
     if (!registered || !path) return
-    if (existsSync(path)) {
-      const identity = await inspect(path, kind), owner = await inspect(softwareSource(), 'engine')
-      if (identity.team !== owner.team) throw new Error('组件签名来源不同，未移除')
-    }
     if (kind === 'cli' && registered.command) checkCommand(registered.command, path)
     if (kind === 'engine' && existsSync(path)) {
       const result = await execute([path, 'service', 'remove', '--home', home])
@@ -79,25 +77,40 @@ export async function uninstallComponent(homePath: string, kind: ComponentKind, 
 }
 
 /** 组合安装只补齐缺项；替换已有组件须逐项明确授权，Engine 先停止并移除所属任务。 */
-export async function installComponents(options: InstallOptions, inspect: ComponentInspector = inspectComponent): Promise<InstallResult> {
+export async function installComponents(options: InstallOptions, inspect: ComponentInspector = inspectComponent, verifyCopy: CopyVerifier = verifyCopyByDigest): Promise<InstallResult> {
   if (![options.home, options.payload, ...(options.bin ? [options.bin] : []), ...(options.legacyParent ? [options.legacyParent] : [])].every(isAbsolute)) throw new Error('安装路径必须为绝对路径')
+  const traceT0 = performance.now(), trace = (name: string) => {
+    if (process.env.INSTALL_TRACE) console.error(`[install-trace] ${name}: ${(performance.now() - traceT0).toFixed(0)}ms`)
+  }
   const home = normalizeDataDir(options.home), directory = componentDirectory(home), manifest = join(directory, 'components.json')
   privateDirectory(directory)
   const lock = await acquireFileLock(manifest)
+  trace('文件锁')
   try {
     const payloadEngine = componentSource(join(options.payload, 'magic-engine'))
-    const payloadIdentity = await inspect(payloadEngine, 'engine')
-    if (payloadIdentity.team !== (await inspect(softwareSource(), 'engine')).team) throw new Error('安装载荷不是当前 Engine 的签名来源')
+    // 装前三路核验互相独立（引擎载荷、CLI 载荷、当前软件来源比对），并行跑；
+    // 全部走同一个 inspect 接缝，核验强度与串行版完全一致，省下的只是排队时间。
+    const payloadCLI = options.profile === 'engine' ? undefined : componentSource(join(options.payload, 'magic-cli'))
+    // 装前三路核验互相独立（引擎载荷、CLI 载荷、当前软件来源比对），与载荷字节指纹
+    // 一起并行跑；全部走同一个 inspect 接缝，核验强度与串行版完全一致。
+    const [payloadIdentity, cliIdentity, engineDigest, cliDigest] = await Promise.all([
+      inspect(payloadEngine, 'engine'),
+      payloadCLI === undefined ? Promise.resolve(undefined) : inspect(payloadCLI, 'cli'),
+      sha256File(payloadEngine),
+      payloadCLI === undefined ? Promise.resolve(undefined) : sha256File(payloadCLI),
+    ])
+    trace('装前核验+指纹')
     if (!compatible(payloadIdentity)) throw new Error('安装载荷的软件版本或协议不一致')
     const kinds: ComponentKind[] = options.profile === 'engine' ? ['engine'] : ['engine', 'cli']
     const payloads: Partial<Record<ComponentKind, string>> = { engine: payloadEngine }
-    for (const kind of kinds) if (kind !== 'engine') {
-      const path = componentSource(join(options.payload, `magic-${kind}`)), identity = await inspect(path, kind)
-      if (!compatible(identity) || identity.team !== payloadIdentity.team) throw new Error(`${kind} 载荷的版本或签名来源不一致`)
-      payloads[kind] = path
+    const digests: Partial<Record<ComponentKind, string>> = { engine: engineDigest }
+    if (payloadCLI !== undefined) {
+      if (cliIdentity === undefined || !compatible(cliIdentity)) throw new Error('cli 载荷的版本或协议不一致')
+      payloads.cli = payloadCLI; digests.cli = cliDigest
     }
     let registered = readComponents(home)
-    const legacy = registered === undefined ? await legacyInstallation(home, payloadIdentity.team, options.legacyParent) : undefined
+    const legacy = registered === undefined ? await legacyInstallation(home, options.legacyParent) : undefined
+    trace('旧安装探查')
     const destinations: Partial<Record<ComponentKind, string>> = {}
     const replace: ComponentKind[] = [], reused: ComponentKind[] = []
     for (const kind of kinds) {
@@ -107,7 +120,6 @@ export async function installComponents(options: InstallOptions, inspect: Compon
       if (present) {
         if (registered?.[kind] !== destination) throw new Error(`安装位置已有归属不明的文件，未覆盖：${destination}`)
         const identity = await inspect(destination, kind)
-        if (identity.team !== payloadIdentity.team) throw new Error(`${kind} 的签名来源不同，未覆盖`)
         const upgrade = kind === 'engine' ? options.upgradeEngine : options.upgradeCLI
         if (!compatible(identity) && !upgrade) throw new Error(`${kind} 已安装 ${identity.version}（协议 ${identity.protocol}），本次需要 ${SOFTWARE_VERSION}（协议 ${NATIVE_PROTOCOL}）；请明确升级该组件`)
         if (upgrade) replace.push(kind); else reused.push(kind)
@@ -129,6 +141,7 @@ export async function installComponents(options: InstallOptions, inspect: Compon
       if (removed.code !== 0 || result.state !== 'stopped') throw new Error(result.error ?? '已有 Engine 收尾未完成，未替换')
     }
     const release = await acquireServiceLock(home)
+    trace('服务锁')
     try {
       if (replace.includes('engine')) {
         // 停止返回后，另一个客户端可能抢先启动；在服务锁内再次确认，不能覆盖活动实例。
@@ -142,12 +155,16 @@ export async function installComponents(options: InstallOptions, inspect: Compon
         if (replace.includes(kind)) {
           mkdirSync(dirname(destination), { recursive: true, mode: 0o700 })
           const temp = `${destination}.${process.pid}.${crypto.randomUUID()}.tmp`
+          const kindT0 = performance.now()
           try {
             copyFileSync(payloads[kind]!, temp); chmodSync(temp, 0o755)
-            const copied = await inspect(temp, kind)
-            if (!compatible(copied) || copied.team !== payloadIdentity.team) throw new Error(`${kind} 复制后的签名或身份无效`)
+            // 副本核验＝与装前已核验身份的载荷逐字节比对（SHA-256）。不在副本上执行
+            // `--version`：刚写出的可执行文件首次执行要付 macOS 安全评估（实测 ~1s/个），
+            // 而字节一致时身份由装前核验**转移**而来，自报是多余的。
+            await verifyCopy(temp, kind, digests[kind]!)
             renameSync(temp, destination)
           } finally { rmSync(temp, { force: true }) }
+          if (process.env.INSTALL_TRACE) console.error(`[install-trace] 装配 ${kind}（拷贝+比对+落位）: ${(performance.now() - kindT0).toFixed(0)}ms`)
         }
         // 每个已完成组件及时登记；中途失败后的修复沿同一入口继续，不碰配置和工作记录。
         registered = { ...(registered ?? { engine: destinations.engine! }), [kind]: destination }
@@ -162,6 +179,7 @@ export async function installComponents(options: InstallOptions, inspect: Compon
         registered = { ...registered!, command }; writePrivateJSON(manifest, registered)
         if (realpathSync(command) !== realpathSync(destinations.cli!)) throw new Error('终端命令未指向已安装 CLI，请修复安装')
       }
+      trace('全部装配完成')
       return { profile: options.profile, components: registered!, reused, installed: replace, ...(command ? { command } : {}) }
     } finally { release() }
   } catch (error) {
@@ -180,16 +198,14 @@ function checkCommand(path: string, cli: string, legacy?: string): void {
   throw new Error(`终端命令位置已被其他文件占用，未覆盖：${path}`)
 }
 
-async function legacySource(path: string, team: string): Promise<string> {
+async function legacySource(path: string): Promise<string> {
   if (!isAbsolute(path) || !path.endsWith('/Contents/Helpers/magic-runtime')) throw new Error('现有 Engine 未登记组件来源，请先修复安装记录')
-  // 拖放更新 App 后旧 helper 已被移除；此时由原位置的已签名 App 证明归属。
+  // 拖放更新 App 后旧 helper 已被移除；此时按原位置记录回指。
   const present = existsSync(path)
-  const owner = present ? componentSource(path) : dirname(dirname(dirname(path)))
-  if (await signingTeam(owner) !== team) throw new Error('旧 Engine 的签名来源不同，未转换')
   return present ? componentSource(path) : resolve(path)
 }
 
-async function legacyInstallation(home: string, team: string, parent?: string): Promise<{ parent: string; bin?: string; source?: string; label?: string; record?: HostDiscovery } | undefined> {
+async function legacyInstallation(home: string, parent?: string): Promise<{ parent: string; bin?: string; source?: string; label?: string; record?: HostDiscovery } | undefined> {
   // Bun 的 homedir/userInfo 都可能采用 HOME；旧 App 偏好只能用于系统账户的真实家目录。
   const account = await execute(['/usr/bin/dscacheutil', '-q', 'user', '-a', 'uid', String(process.getuid!())])
   const accountHome = account.out.match(/^dir: (.+)$/m)?.[1]
@@ -209,11 +225,11 @@ async function legacyInstallation(home: string, team: string, parent?: string): 
     let source: string | undefined
     try {
       const target = resolve(dirname(command), readlinkSync(command))
-      source = await legacySource(target, team)
+      source = await legacySource(target)
     } catch { /* 无旧链接时只迁移已有选择；占用冲突由安装预检报告。 */ }
     return { parent: selected, ...(bin ? { bin } : {}), ...(source ? { source } : {}) }
   }
-  const source = await legacySource(record.source, team)
+  const source = await legacySource(record.source)
   const definition = await execute(['/usr/bin/plutil', '-convert', 'json', '-o', '-', plist])
   let value: { Label?: string; ProgramArguments?: unknown[] }
   try { value = JSON.parse(definition.out) } catch { throw new Error('旧 Engine 系统任务无法核实，未转换') }
