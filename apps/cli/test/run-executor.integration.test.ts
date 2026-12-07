@@ -256,6 +256,10 @@ describe('一个窗口一条执行者', () => {
       for (const one of manager.executors()) {
         expect(manager.runs().find(row => row.session === one.session)?.state).toBe('running')
       }
+      // 现场转储：若停项殃及他人（串停/剧本串扰），下轮红直接给出各会话状态
+      if (manager.runs().some(row => manager.executors().some(one => one.session === row.session) && row.state !== 'running')) {
+        throw new Error(`停项后仍非全 running：${JSON.stringify(manager.runs())}`)
+      }
     } finally {
       for (const client of clients) client.close()
       manager.stop('用例收尾')
