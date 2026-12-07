@@ -12,11 +12,15 @@ export async function startResidentHost(sandbox: Sandbox, evidence = join(sandbo
   mkdirSync(evidence, { recursive: true })
   const input: EngineCall = { action: 'status', home: sandbox.home, parent: sandbox.env.MAGIC_HOME ?? sandbox.home,
     source: softwareSource(), discovery: discoveryPath }
+  const evidenceStderr = join(evidence, 'host.stderr.log')
   const child = Bun.spawn([process.execPath, cli, 'serve', '--home', input.home, '--parent', input.parent,
     '--source', input.source, '--discovery', discoveryPath, '--lifecycle', crypto.randomUUID()], {
-      cwd: sandbox.workspace, env: sandbox.env, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe',
+      cwd: sandbox.workspace, env: sandbox.env, stdin: 'ignore', stdout: 'ignore',
+      // stderr 落到证据文件而非管道：测试超时弃收时，孤儿进程**不握着 worker 的
+      // stdio**——否则整套运行在测试全绿后仍挂死（最后一个文件的管道等不到 EOF）。
+      stderr: Bun.file(evidenceStderr),
     })
-  const errors = new Response(child.stderr).text()
+  const errors = readFileSync(evidenceStderr, 'utf8')
   let closed = false
   const gone = () => child.exitCode !== null || child.signalCode !== null
   const close = async (how: 'shutdown' | 'signal' = 'shutdown') => {
