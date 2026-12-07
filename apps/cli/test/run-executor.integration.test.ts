@@ -231,8 +231,10 @@ describe('一个窗口一条执行者', () => {
 
       await waitFor('七个执行者都起来', () => manager.executors().length === 7)
       // **等它们各自把会话认出来**再读——那一格是事件到达才填的，早读一步读到的是
-      // 一排 `null`（它们是七个**还没开张**的执行者，各自等着自己那一条首条消息）
-      await waitFor('七条都真在等待审批', () => manager.runs().filter((one) => one.state === 'running').length === 7)
+      // 一排 `null`（它们是七个**还没开张**的执行者，各自等着自己那一条首条消息）。
+      // 七条并行真回合，风暴下第 7 条的起步会迟到——预算按最慢者给，超时附各窗现场。
+      await waitFor('七条都真在等待审批', () => manager.runs().filter((one) => one.state === 'running').length === 7, 30_000,
+        () => `现场：runs=${JSON.stringify(manager.runs().map(one => ({ session: one.session, state: one.state })))}`)
 
       const live = manager.executors()
       // **七代各是各的**——号不重、进程不重、会话不重

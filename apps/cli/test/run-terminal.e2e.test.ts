@@ -998,10 +998,12 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
       // 实测过那一档（0/30/60/120ms 各按一次，四次都是空闲那条路；到 200ms 菜单才开，
       // 而那时会话 id 也已经到了）——**「菜单开着而会话还没认出来」那一格比一帧还窄**，
       // 真跑上按不出来，故它由 `spec.u100` 那两条**单元**判据钉着（同一段代码）。
-      await window.send('长话', { until: { text: '长话' }, timeoutMs: 10_000 })
+      // 渲染帧在并行风暴下会被饿（实测 >10s）——等待预算按上下文容差给足，
+      // 谓词（帧内容）才是断言本体；失败时驱动自会留完整帧现场。
+      await window.send('长话', { until: { text: '长话' }, timeoutMs: 30_000 })
       await window.key('enter')
-      await window.wait({ text: 'Esc stop' }, { timeoutMs: 15_000 })
-      await window.key('ctrl+c', { until: { text: '当前任务' }, timeoutMs: 15_000 })
+      await window.wait({ text: 'Esc stop' }, { timeoutMs: 30_000 })
+      await window.key('ctrl+c', { until: { text: '当前任务' }, timeoutMs: 30_000 })
       await window.key('down')
       await window.key('enter')
 
