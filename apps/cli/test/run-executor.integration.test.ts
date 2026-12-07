@@ -218,7 +218,9 @@ describe('会话身份与启动失败回归', () => {
 
 describe('一个窗口一条执行者', () => {
   test('七个窗口各开一条新的——七代各自独立，停一项不影响其它', async () => {
-    const g = ground('seven', 'held', [{ kind: 'text', text: '受控等待中', chunks: 1500, chunkDelayMs: 100 }])
+    // 闸门流真长 150s：streamText 的块数被**文本长度**封顶（5 个字只够 5 块）——
+    // 闸门要的是「流长 ≫ 七窗引导错峰」，文本必须先够长（2000 字 ÷ 每块 2 字 × 100ms）。
+    const g = ground('seven', 'held', [{ kind: 'text', text: '受控等待中'.repeat(400), chunks: 1500, chunkDelayMs: 100 }])
     // 闸门流 150s：七窗**顺序引导**（风暴下错峰可达数十秒），20s 的流会先播完——
     // 「七条同时 running」这个前提依赖流长 ≫ 错峰，不是依赖运气。
     const manager = await standUp(g)
@@ -236,7 +238,7 @@ describe('一个窗口一条执行者', () => {
       // 一排 `null`（它们是七个**还没开张**的执行者，各自等着自己那一条首条消息）。
       // 七条并行真回合，风暴下第 7 条的起步会迟到——预算按最慢者给，超时附各窗现场。
       await waitFor('七条都真在等待审批', () => manager.runs().filter((one) => one.state === 'running').length === 7, 30_000,
-        () => `现场：runs=${JSON.stringify(manager.runs().map(one => ({ session: one.session, state: one.state })))}`)
+        () => `现场：runs=${JSON.stringify(manager.runs())}；fixture.requests=${JSON.stringify(g.fixture.requests().map(one => ({ n: one.n, lastUser: one.lastUser })))}`)
 
       const live = manager.executors()
       // **七代各是各的**——号不重、进程不重、会话不重
