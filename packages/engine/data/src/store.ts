@@ -344,9 +344,12 @@ export type RecordsStore = {
 /**
  * 引导旧库——**engine 启动一次**的事（边界方案 §八修法③：构造与引导分离）。
  *
- * - **v3 库**：additive 变更（全可空新列）→ 独占锁内经 `initSchema` **原地迁移**，
+ * - **v3…v7 库**：additive 变更 → 独占锁内经 `initSchema` **原地迁移**到当前版本，
  *   用户数据原样保留（A3：记录库不删不重建；无法安全补齐才报错）。
- * - **v4 / 无库**：零锁直通——引导是一次性动作，锁却曾被每个执行者启动抢一遍，
+ *   ⚠️ 白名单必须随 `initSchema` 的可迁移版本同步扩——2026-12-08 收口发现 v6/v7
+ *   曾被漏在这里：库在启动路径直接落 `prepareDataDir` 备份重建，`initSchema` 的
+ *   迁移分支成了死代码（v7 库一升级，会话/协作全部「消失」）。
+ * - **当前版本 / 无库**：零锁早退——引导是一次性动作，锁却曾被每个执行者启动抢一遍，
  *   两个会话并发首跑时后到者直接撞死在「记录库已被进程占用」（多终端共享 Engine
  *   的并发场景实锤，2026-11-26）。
  * - **其余（v2/半建/坏库）**：无法安全补齐——备份移走后由 `createRecordsStore`
@@ -365,7 +368,7 @@ export function prepareRecordsDir(dataDir: string): void {
   if (version === SCHEMA_VERSION) return
   const releaseLock = acquireDataLock(dir)
   try {
-    if (version === '3' || version === '4' || version === '5') {
+    if (version === '3' || version === '4' || version === '5' || version === '6' || version === '7') {
       const db = new Database(databasePath)
       try { initSchema(db, databasePath) } finally { db.close() }
       return
