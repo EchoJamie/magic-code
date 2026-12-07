@@ -82,11 +82,13 @@ describe('列表的分段与次序', () => {
     session('s-other', '别处那条', ['/w/other']),
   ]
   const runs = [
-    run('s-need', 'waiting', { action: '等你定夺：bash' }),
-    run('s-run', 'running', { action: '正在跑 bash' }),
-    run('s-idle', 'idle'),
-    run('s-gone', 'stopped'),
-    run('s-other', 'running', { action: '正在等 m 回话', workspace: ['/w/other'] }),
+    // since 显式互异（组内按 since 降序）：墙钟毫秒的并列与否不该决定次序——
+    // 这正是 Meszaros 说的 Non-Deterministic Test（未控时钟）。
+    run('s-need', 'waiting', { action: '等你定夺：bash', since: 5_000 }),
+    run('s-run', 'running', { action: '正在跑 bash', since: 4_000 }),
+    run('s-idle', 'idle', { since: 3_000 }),
+    run('s-gone', 'stopped', { since: 2_000 }),
+    run('s-other', 'running', { action: '正在等 m 回话', workspace: ['/w/other'], since: 1_000 }),
   ]
 
   const rows = (scope: SessionScope = 'all', query = ''): readonly { label: string; meta: string; group?: string }[] =>
