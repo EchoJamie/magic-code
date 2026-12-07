@@ -79,7 +79,9 @@ for (const canonicalHome of [false, true]) for (const how of ['shutdown', 'signa
       // 两次断线各走一个真实键盘入口；/connect 前显式删草稿，不把清稿冒充恢复行为。
       for (const action of ['Ctrl+R', '/connect'] as const) {
         if (action === '/connect') {
-          await ui.send('\x7f'.repeat(draft.length))
+          // 重连刷新会 FLUSH 未读输入（实测丢 2/20）——退格带余量：草稿清空后
+          // 多退的是空行 no-op，无害；「屏上没有草稿」这个谓词负责收口。
+          await ui.send('\x7f'.repeat(draft.length + 8))
           await ui.wait({ absent: draft })
         }
         const oldHost = host
