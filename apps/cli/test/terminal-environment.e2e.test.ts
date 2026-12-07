@@ -15,8 +15,12 @@ async function until(check: () => boolean) {
 }
 
 test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，接回保留旧环境，继续采用新环境', async () => {
+  const traceT0 = Date.now()
+  const mark = (step: string) => { if (process.env.INSTALL_TRACE) console.error(`[env-trace] +${((Date.now() - traceT0) / 1000).toFixed(1)}s ${step}`) }
   const sandbox = createSandbox()
+  mark('沙箱就绪')
   const cert = join(sandbox.root, 'cert.pem'), key = join(sandbox.root, 'key.pem')
+  mark('证书')
   const made = Bun.spawnSync(['/usr/bin/openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=work.test', '-addext', 'subjectAltName=DNS:work.test,DNS:api.deepseek.com'], { stdout: 'ignore', stderr: 'pipe' })
   if (made.exitCode !== 0) throw new Error(made.stderr.toString())
   const tls = createSecureContext({ cert: readFileSync(cert), key: readFileSync(key) })
@@ -87,14 +91,17 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
   config.web = { provider: 'web' }
   config.mcp = { servers: { local: { command: 'mcp-probe' }, remote: { url: 'http://work.test/mcp' } } }
   writeFileSync(sandbox.configPath, JSON.stringify(config))
+  mark('代理与夹具就绪')
   const host = await startResidentHost({ ...sandbox, env: { ...sandbox.env, MAGIC_LOCAL_API_KEY: 'engine', WORK_MARK: 'engine', NODE_EXTRA_CA_CERTS: cert, http_proxy: 'http://127.0.0.1:1', no_proxy: '' } })
   const workspaceB = join(sandbox.root, 'ws-B'); mkdirSync(workspaceB)
   try {
+  mark('宿主就绪')
     const a = await createUiSession({ sandbox, artifacts: join(sandbox.root, 'frames'), env: envs.A, argv: [] }); windows.push(a)
     const b = await createUiSession({ sandbox: { ...sandbox, workspace: workspaceB }, artifacts: join(sandbox.root, 'frames'), env: envs.B, argv: [] }); windows.push(b)
     for (const [window, label] of [[a, 'A'], [b, 'B']] as const) {
       await window.send(`工作${label}`, { until: { text: `工作${label}` } }); await window.key('enter')
     }
+  mark('A/B 窗口就绪')
     await until(() => ['A', 'B'].every(label => existsSync(join(sandbox.root, `tool-${label}.json`))))
     for (const [label, workspace] of [['A', sandbox.workspace], ['B', workspaceB]]) {
       const tool = JSON.parse(readFileSync(join(sandbox.root, `tool-${label}.json`), 'utf8'))
@@ -104,13 +111,16 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
       expect(mcp.env.WORK_MARK).toBeUndefined(); expect(mcp.env.MAGIC_LOCAL_API_KEY).toBeUndefined()
       expect(mcp.cwd).toBe(realpathSync(workspace!))
     }
+  mark('工具/MCP 环境回执')
     const db = readDatabase(join(sandbox.dataDir, 'records.db'))
     const session = db.sessions.find(row => JSON.parse(row.workspace!)[0] === realpathSync(sandbox.workspace))!.id; db.close()
     await a.close(); windows.splice(windows.indexOf(a), 1)
     const c = await createUiSession({ sandbox: { ...sandbox, workspace: workspaceB }, artifacts: join(sandbox.root, 'frames'), env: envs.C, anchors: { ...sandbox.anchors, ready: () => ({ text: '工作A' }) }, argv: ['resume', session] }); windows.push(c)
     expect(existsSync(join(sandbox.root, 'tool-C.json'))).toBe(false)
     for (const label of ['A', 'B']) writeFileSync(join(sandbox.root, `release-${label}`), '')
+  mark('a 关闭、c 接回')
     await c.wait({ text: '环境A完成' }, { timeoutMs: 15000 }); await c.wait({ text: '● Ready' })
+  mark('A 会话续跑完成')
     await b.wait({ text: '环境B完成' }, { timeoutMs: 15000 }); await b.wait({ text: '● Ready' })
     expect(received.filter(row => row.key === 'C')).toHaveLength(0)
     writeFileSync(join(sandbox.root, 'release-C'), '')
@@ -119,6 +129,7 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
     // 环境探针写回 tool-A.json（WORK_MARK='A'、A 的工作区），不再是新窗口的环境。
     await c.wait({ text: '沿用原环境继续完成。' }, { timeoutMs: 15000 }); await c.wait({ text: '● Ready' })
     const continued = JSON.parse(readFileSync(join(sandbox.root, 'tool-A.json'), 'utf8'))
+  mark('B 会话完成')
     expect(continued.cwd).toBe(realpathSync(sandbox.workspace)); expect(continued.env.WORK_MARK).toBe('A')
     for (const label of ['A', 'B']) {
       // 网页取材走固定服务；窗口各自的凭据与目标地址都出现在这一条流量里。

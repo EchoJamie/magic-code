@@ -106,6 +106,11 @@ test('真实宿主退出再开：target 接回原工作，只读不执行；明�
     await f.wait('原入口新一代请求完成', () => f.requests().length === 3 && reopened!.executors().length === 1)
     expect(requestText(f.requests()[2])).toContain(input)
     expect(requestText(f.requests()[2])).toContain('派出核对后等待成员结果。')
+    // 请求发出 ≠ 回合完成——等回复**落账**这个事实本身，再读库断言。
+    await f.wait('接回后的回复落账', async () => {
+      const rows = await Array.fromAsync(f.store.readEntries(origin))
+      return rows.some(entry => entry.kind === 'assistant' && 'text' in entry.content && entry.content.text === resumedText)
+    })
     const entries = await Array.fromAsync(f.store.readEntries(origin))
     expect(entries.some(entry => entry.kind === 'assistant' && 'text' in entry.content && entry.content.text === resumedText)).toBe(true)
     expect(entries.filter(entry => entry.kind === 'user' && 'text' in entry.content && entry.content.text === input)).toHaveLength(1)
