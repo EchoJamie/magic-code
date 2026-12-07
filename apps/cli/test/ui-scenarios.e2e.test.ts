@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, test } from 'bun:test'
 import { SCENARIOS, runScenario, type ScenarioResult } from './ui/scenarios.ts'
-import { removeDir, tempDir } from './tmp.ts'
+import { sweepStaleTempDirs, tempDir } from './tmp.ts'
 
 let artifacts: string
-beforeEach(() => { artifacts = tempDir('magic-ui-test-') })
-afterEach(() => { removeDir(artifacts) })
+beforeEach(() => { sweepStaleTempDirs('magic-ui-test-'); artifacts = tempDir('magic-ui-test-') })
+// 产物根**不在 afterEach 里删**：失败/超时的帧与步进现场要活到能被查看；过期清扫在 beforeEach。
 
 describe('界面产品场景（真实 CLI 与 PTY）', () => {
   for (const scenario of SCENARIOS) {

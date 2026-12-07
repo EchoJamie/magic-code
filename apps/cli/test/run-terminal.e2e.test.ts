@@ -991,7 +991,8 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
     let window: UiSession | undefined
 
     try {
-      window = await createUiSession({ label: '刚发出就转后台', artifacts: runs, sandbox, fixture })
+      window = await createUiSession({ label: '刚发出就转后台', artifacts: runs, sandbox, fixture,
+        env: { ...sandbox.env, MAGIC_STDIN_TRACE: join(runs, 'stdin-trace.log') } })
 
       // 发出去就按（**不等会话落成**）——但**要等那一轮真跑起来**：状态还没翻成「工作中」
       // 之前，`ctrl+c` 走的是**空闲**那条路（挂「再按一次 ctrl+c 退出」），压根不开菜单。

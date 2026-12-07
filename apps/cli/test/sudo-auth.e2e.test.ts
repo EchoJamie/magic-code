@@ -7,18 +7,18 @@
  * - 密码错误时命令不执行，回执可重试。
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUiSession } from './ui/driver.ts'
 import type { UiSession } from './ui/driver.ts'
-import { removeDir, tempDir } from './tmp.ts'
+import { sweepStaleTempDirs, tempDir } from './tmp.ts'
 
 const PASSWORD = 'Zx9-q1-sudo-pass'
 
 let artifacts: string
-beforeEach(() => { artifacts = tempDir('magic-sudo-ui-') })
-afterEach(() => { removeDir(artifacts) })
+beforeEach(() => { sweepStaleTempDirs('magic-sudo-ui-'); artifacts = tempDir('magic-sudo-ui-') })
+// 产物根不在 afterEach 里删（现场要活到能被查看）；过期清扫在 beforeEach。
 
 function fakeSudo(): string {
   const bin = join(artifacts, 'bin')

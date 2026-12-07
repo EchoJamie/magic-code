@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -10,11 +10,11 @@ import { createSandbox } from './ui/sandbox.ts'
 import { startFixture } from './ui/fixture.ts'
 import { createControl } from './ui/control.ts'
 
-import { removeDir, tempDir } from './tmp.ts'
+import { removeDir, sweepStaleTempDirs, tempDir } from './tmp.ts'
 
 let artifacts: string
-beforeEach(() => { artifacts = tempDir('magic-ui-test-') })
-afterEach(() => { removeDir(artifacts) })
+beforeEach(() => { sweepStaleTempDirs('magic-ui-test-'); artifacts = tempDir('magic-ui-test-') })
+// 产物根**不在 afterEach 里删**：失败/超时的帧与步进现场要活到能被查看；过期清扫在 beforeEach。
 
 /** 一段「起手就回一句话」的剧本——多数用例只要链子走通。 */
 const HELLO = [{ kind: 'text', text: '收到，我在。' }] as const

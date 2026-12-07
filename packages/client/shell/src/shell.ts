@@ -1,3 +1,4 @@
+import { appendFileSync } from 'node:fs'
 import { createModelSettings, type ModelNavigation } from './boards/capabilities/model-settings.ts'
 import { modelLabel } from './boards/capabilities/models.ts'
 import { createPrompt, type Ask } from './prompt.ts'
@@ -2482,6 +2483,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
 
   const key = (input: ShellKey): ShellEffect => {
+    // 诊断（MAGIC_STDIN_TRACE=<file>）：记录 shell 收到的每个键——定位「harness 写了、
+    // 屏上却没有」的丢失环节（PTY→ink 解码→这里）。被动旁听，不改变任何状态。
+    if (process.env['MAGIC_STDIN_TRACE'] !== undefined) {
+      try { appendFileSync(process.env['MAGIC_STDIN_TRACE'], `key ${JSON.stringify(input)} @${(Bun.nanoseconds() / 1e6).toFixed(0)}ms\n`) } catch {}
+    }
     const activeOverlay = resolveActiveOverlay(view)
     if (activeOverlay?.kind === 'secret-auth') {
       const secretAction = routeOverlayKey(input, activeOverlay)

@@ -4,7 +4,7 @@
  * 每个用例一块沙地：数据该写哪儿、工作区认哪儿、配置从哪儿读——都在这里量。
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MagicHome } from '@magic/contracts'
@@ -18,6 +18,23 @@ export function tempDir(prefix = 'magic-app-'): string {
 /** 用例收尾——删干净，不留垃圾。 */
 export function removeDir(dir: string): void {
   rmSync(dir, { recursive: true, force: true })
+}
+
+/**
+ * 清扫**过期**的临时目录（前缀匹配、mtime 早于 maxAge）。
+ *
+ * 失败/超时用例的产物现场（帧、步进日志）必须活到能被查看——所以产物根不在
+ * afterEach 里用后即焚，而是留在原地、由这里按龄清扫。 litter 有界，现场可查。
+ */
+export function sweepStaleTempDirs(prefix: string, maxAgeMs = 24 * 60 * 60 * 1000): void {
+  let entries
+  try { entries = readdirSync(tmpdir()) } catch { return }
+  const cutoff = Date.now() - maxAgeMs
+  for (const name of entries) {
+    if (!name.startsWith(prefix)) continue
+    const path = join(tmpdir(), name)
+    try { if (statSync(path).mtimeMs < cutoff) rmSync(path, { recursive: true, force: true }) } catch {}
+  }
 }
 
 /** 把一份配置写进目录，返回路径。 */
