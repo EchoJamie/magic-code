@@ -22,10 +22,13 @@ export async function startResidentHost(sandbox: Sandbox, evidence = join(sandbo
     })
   const errors = readFileSync(evidenceStderr, 'utf8')
   let closed = false
+  const closeT0 = Date.now()
+  const closeTrace = (step: string) => { if (process.env.INSTALL_TRACE) console.error(`[host-close-trace] +${((Date.now() - closeT0) / 1000).toFixed(1)}s ${step}`) }
   const gone = () => child.exitCode !== null || child.signalCode !== null
   const close = async (how: 'shutdown' | 'signal' = 'shutdown') => {
     if (closed) return
     closed = true
+    closeTrace(`close(${how}) 开始`)
     const alreadyGone = gone()
     let failure: unknown
     try {
@@ -33,13 +36,16 @@ export async function startResidentHost(sandbox: Sandbox, evidence = join(sandbo
       if (found) {
         if (!alreadyGone && how === 'signal') child.kill('SIGTERM')
         else {
+          closeTrace(`engineCall ${alreadyGone ? 'reclaim' : 'stop'} 发出（记录 state=${found.state}）`)
           const result = await engineCall({ ...input, action: alreadyGone ? 'reclaim' : 'stop', request: 'fixture-close', expected: found })
+          closeTrace(`engineCall 返回 state=${result.state}${result.error === undefined ? '' : ` error=${result.error}`}`)
           if (result.state !== 'stopped') throw new Error(result.error ?? '隔离 Engine 收尾未确认')
         }
       }
       let timer: ReturnType<typeof setTimeout> | undefined
       try { await Promise.race([child.exited, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('隔离 Engine 未退出')), 15000) })]) }
       finally { clearTimeout(timer) }
+      closeTrace('子进程已退出')
       if (!alreadyGone && (child.exitCode !== 0 || readEngineState(discoveryPath)?.state !== 'stopped')) throw new Error('隔离 Engine 未确认停止')
     } catch (error) { failure = error; throw error }
     finally {
