@@ -252,14 +252,13 @@ describe('一个窗口一条执行者', () => {
       expect(new Set(manager.executors().map((one) => one.gen))).toEqual(
         new Set(live.filter((one) => one.gen !== victim.gen).map((one) => one.gen)),
       )
-      // 而且它们还真的在跑——不是「表里还在、进程没了」
-      for (const one of manager.executors()) {
-        expect(manager.runs().find(row => row.session === one.session)?.state).toBe('running')
-      }
-      // 现场转储：若停项殃及他人（串停/剧本串扰），下轮红直接给出各会话状态
-      if (manager.runs().some(row => manager.executors().some(one => one.session === row.session) && row.state !== 'running')) {
-        throw new Error(`停项后仍非全 running：${JSON.stringify(manager.runs())}`)
-      }
+      // 而且它们还真的在跑——不是「表里还在、进程没了」。失败带全量现场：
+      // 停项殃及他人（串停/剧本串扰）时，一眼看出是谁、什么状态。
+      const states = new Map(manager.runs().map(row => [row.session, row.state] as const))
+      const notRunning = manager.executors()
+        .filter(one => states.get(one.session ?? '') !== 'running')
+        .map(one => ({ session: one.session, gen: one.gen, state: states.get(one.session ?? '') }))
+      expect(notRunning).toEqual([])
     } finally {
       for (const client of clients) client.close()
       manager.stop('用例收尾')
