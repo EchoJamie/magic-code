@@ -866,6 +866,10 @@ const exitCommand: Scenario = {
     await busy.wait({ text: '正文先' }, { timeoutMs: 25_000 })
 
     await busy.send('/exit ', { until: { text: ' ❯ /exit' }, timeoutMs: 15_000 })
+    // 在跑 ⇒ 与 Ctrl+C 同一门：先给三选，从「停止并退出」明选重停（2026-12-08 裁定）
+    await busy.key('enter', { until: { text: '停止并退出' }, timeoutMs: 15_000 })
+    await busy.key('down')
+    await busy.key('down')
     await busy.key('enter')
     await busy.wait({ text: '● Ready' }, { timeoutMs: 30_000 })
 
@@ -946,19 +950,16 @@ const packedEnter: Scenario = {
       `实际 ${JSON.stringify(sent[0]?.lastUser)}`,
     )
 
-    // 同一形再走一遍产品里最要紧的那条命令：`/exit` ——**一次写**，那一按要作数
-    await session.send('/exit \r', { until: { text: '已停止' }, timeoutMs: 30_000 })
-    const leaving = await session.capture({ label: '一次写 /exit\\r 之后' })
+    // 等**状态行那一格**闲下来再敲 `/exit`（2026-12-08 裁定：此刻没活在跑才直接退）
+    await session.wait({ text: IDLE_STATE }, { timeoutMs: 20_000 })
+    // 同一形再走一遍产品里最要紧的那条命令：`/exit` ——**一次写**，那一按要作数。
+    // （此刻没活在跑，`/exit` 直接退场——退场那行「恢复此会话」就是那一按作数的凭据。）
+    await session.send('/exit \r', { until: { text: '恢复此会话' }, timeoutMs: 15_000 })
     const report = await session.close({ graceMs: 3_000 })
 
     ui.check(
-      leaving.lines.some((line) => line.includes('已停止')),
-      '一次写 `/exit\\r`：**停到核销凭据那一拍**（「已停止」落了记录区）',
-      leaving.lines.filter((line) => line.includes('· ')).join(' / '),
-    )
-    ui.check(
       report.exit.by === 'app',
-      '一次写 `/exit\\r`：应用**自己退了场**（不是我们杀的）',
+      '一次写 `/exit\\r`：**当场退场**（没活在跑，与双击 Ctrl+C 同路——不附带停止）',
       `退出缘由 ${report.exit.by}`,
     )
     ui.check(report.exit.code === 0, '退出码是 0', `实际 ${report.exit.code}`)

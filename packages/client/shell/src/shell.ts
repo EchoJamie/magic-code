@@ -2038,6 +2038,19 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     return view.runs.some(one => memberSessions.has(one.session) && ACTIVE_RUN_STATES.has(one.state))
   }
 
+  /** **真有在执行的东西**——`/exit` 那扇门的判据（2026-12-08 裁定）：本轮在跑、有后台命令
+   *  在跑、或协作成员还在跑。⚠️ 运行行的 `running` **单独不足为凭**：runs 推送有 ≤100ms
+   *  去抖（`RUNS_PUSH_MS`），轮次刚收那一瞬它还是旧值，而状态行已经说了「闲」——那种行
+   *  不拦退场；后台命令在不在跑，行上有专门的 `background` 一格，拿它说话。 */
+  const workExecuting = (): boolean => {
+    if (working()) return true
+    const id = view.sessionId
+    const row = id === null ? undefined : view.runs.find(one => one.session === id)
+    if (row !== undefined && (row.background ?? 0) > 0) return true
+    const memberSessions = new Set(view.collaboration?.members.map(one => one.agent.sessionId) ?? [])
+    return view.runs.some(one => memberSessions.has(one.session) && ACTIVE_RUN_STATES.has(one.state))
+  }
+
   /** 那道门的钟（`undefined` ＝ 没挂着）。挂上时起、撤下时清——**两处收口见下**。 */
   let exitArmTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -2234,6 +2247,22 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     return beginExit()
   }
 
+  /**
+   * **`/exit`**（2026-12-08 裁定）：本质＝Ctrl+C 那扇门，只少空闲态的双击——敲出这几个字
+   * 本身就是显式行为，不需要「再按一次」的武装。
+   * - **有活在跑**（眼前这条在跑，或入口闲着而成员在跑）⇒ 与 Ctrl+C 同一门：开「当前任务去向」
+   *   三选——停整件／转后台／停止并退出，都从显式选择到达；
+   * - **没活在跑** ⇒ 直接走（与双击 Ctrl+C 同路：没有可停的东西，一条停止都不发）。
+   */
+  const onExitCommand = (): ShellEffect => {
+    if (workExecuting()) {
+      openTaskMenu()
+      return NONE
+    }
+    return EXIT
+  }
+
+  /** 「停止并退出」那一格的执行体（只从三选的显式选择到达）：按角色重停，核销之后才放行。 */
   const beginExit = (): ShellEffect => {
     const target = view.sessionId
 
@@ -3113,7 +3142,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
           }
         }
         for (const command of commands) send(command)
-        return leaving ? beginExit() : NONE
+        return leaving ? onExitCommand() : NONE
       }
     }
 

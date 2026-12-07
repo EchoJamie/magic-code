@@ -383,7 +383,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: '/resume', summary: '查看记录或接回工作' },
   { name: '/rename', summary: '修改当前会话名称' },
 
-  { name: '/exit', summary: '停止当前工作并退出界面' },
+  { name: '/exit', summary: '退出界面（在跑时先给三选）' },
   { name: '/status', summary: '查看会话信息面板（会话名 / id / 工作区 / 最后一次压缩）' },
   { name: '/wt', summary: '查看当前项目工作区与 worktree 列表', argHint: '[leave]' },
 

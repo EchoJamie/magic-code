@@ -270,9 +270,9 @@ export function createSlashRouter(host: SlashHost): (
 
     if (word === '/exit') {
       if (arg !== '') return only({ ...cleared, toast: { message: '认得的用法：/exit（不带参数）', tone: 'warn' as const } })
-      // 本地这一下只有一个意图：停掉这条、然后走。**当场不留回执**——「停哪一条」那句话
-      // 由停止编排那一头拼（`正在停「X」`），此处再印一句就是同一条事实说两遍
-      // （设计：一屏上的提示各自说不同的东西）。
+      // 本地这一下只有一个意图：**退场**。怎么走由外壳那一头定（`onExitCommand`）：没活在跑
+      // 直接走（与双击 Ctrl+C 同路）；有活在跑开「当前任务去向」三选——与 Ctrl+C 同一门，
+      // 只少空闲那道双击（敲命令本身就是显式行为）。**当场不留回执**——三选的文案就是那句话。
       return { next: cleared, commands: [], leaving: true }
     }
 

@@ -504,7 +504,7 @@ describe('Ctrl+C（空闲按两次退出 · 有在途工作开三选）', () => 
  * 资源确认退出之后才退界面**；Ctrl+C 两次＝**只离开**，工作继续。故下面这组用例判的是
  * **两跳**：敲下去那一跳只把停止的意图发出去（**不退**），等 `done` 到了才放行。
  */
-describe('/exit（停掉这条会话，然后退出界面）', () => {
+describe('/exit（退场：与 Ctrl+C 同一门，只少空闲的双击）', () => {
   /** 打一整条 slash 并回车——回的是**回车那一下**的效果。 */
   function run(app: ReturnType<typeof live>, text: string) {
     app.type(text.endsWith(' ') ? text : text + ' ')
@@ -550,105 +550,54 @@ describe('/exit（停掉这条会话，然后退出界面）', () => {
     }
   }
 
-  test('敲下去 ⇒ **发一条整体停止**（当前这条会话），**当场不退**', () => {
+  test('空闲敲下 ⇒ **当场就退**（与双击 Ctrl+C 同路：没活在跑，一条停止都不发）', () => {
     const wire = stopWire()
     const app = live({ stop: wire.stop, stopped: wire.stopped })
     withSession(app)
 
-    expect(run(app, '/exit').exit).toBe(false) // 不走 ShellEffect.exit 那条（那是不等的路）
-    expect(app.view().leaving).toBe(false) // 也还没到「可以走了」
-    expect(app.view().exitArmed).toBe(false) // 门是给 ctrl+c 的，这一条不走它
-
-    // **重停那一档**（2026-12-07 两路裁定）——`/exit` 是显式敲的重动作：按角色发整件
-    // `collaboration`（在协作里停整件工作）。**不是 `turn`**：那是局部那一档的事。
-    expect(wire.asked).toEqual([{ session: 's1', scope: 'collaboration' }])
-    // 这一条**不发** `turn.interrupt`（那是局部那一档的事），目录查询那一条是打 `/` 发的
+    expect(run(app, '/exit').exit).toBe(true) // 敲命令本身就是显式行为——不走「再按一次」那道武装
+    expect(app.view().exitArmed).toBe(false) // 那道门是给 ctrl+c 的
+    // 2026-12-08 裁定：/exit ≡ 双击 Ctrl+C——没活在跑就没有可停的东西，一条停止都不发
+    expect(wire.asked).toEqual([])
+    // 这一条**不发** `turn.interrupt`，目录查询那一条是打 `/` 发的
     expect(app.commands()).toEqual([{ type: 'history.read', session: 's1' }, ASK_SKILLS, { type: 'input.submit', local: true, text: '/exit ', refs: [], ref: expect.any(String) }])
   })
 
-  test('**受理了还不走**——`done` 到了才放行（「资源确认退出之后」）', () => {
+  test('在跑敲下 ⇒ **与 Ctrl+C 同一门**：开「当前任务去向」三选，一项都不自动执行', () => {
     const wire = stopWire()
     const app = live({ stop: wire.stop, stopped: wire.stopped })
     withSession(app)
-    run(app, '/exit')
+    app.spy.emit(event('turn.start', {})) // 这一轮在跑
 
-    wire.tell('s1', 'accepted')
-    // 这一拍只是「受理」——此刻走出门就是「发出去就走」，正是设计防的那件事
-    // （2026-12-04：受理拍不再落行——过程态归状态行，见 stopReceiptOf）
-    expect(app.view().leaving).toBe(false)
-    expect(app.rows().some((row) => row.kind === 'receipt' && row.text.includes('正在停'))).toBe(false)
-
-    wire.tell('s1', 'done')
-    expect(app.view().leaving).toBe(true) // 可以走了（界面那一层看着这一格收摊）
-    expect(app.rows().some((row) => row.kind === 'receipt' && row.text.includes('停了'))).toBe(false)
-  })
-
-  /**
-   * ⚠️ **U100 改判**（原锚 / 为何变 / 新锚）——
-   *
-   * - **原锚**：「停不掉：如实说『没能停掉…』，**也照样放行**」（由头是「不把用户卡在这儿」）。
-   * - **为何变**：2026-09-26 规划裁决——「**停止未完成时留在界面如实说明**；不得自动退场
-   *   或伪报转后台成功」。停没停成还没证实就走人，屏上留下的是一句已经不作数的「正在停…」，
-   *   而用户走出门时以为停了：那正是「伪报已停止」的另一种写法。
-   * - **新锚**：**不放行**（`leaving` 照旧为假），实话照说；要只离开，另有一扇门
-   *   ——三选里的「转到后台」（它不假装停过）。判据从「照样放行」翻成「**留在界面**」，
-   *   「不谎称已停」那半句一字未改。
-   */
-  test('**停不掉**：如实说「没能停掉…」，**留在界面**（不伪报已停、也不自动走）', () => {
-    const wire = stopWire()
-    const app = live({ stop: wire.stop, stopped: wire.stopped })
-    withSession(app)
-    run(app, '/exit')
-
-    wire.tell('s1', 'accepted')
-    wire.tell('s1', 'unconfirmed', { note: '那一个进程认不出归属——一个信号都没发' })
-
-    expect(app.rows().at(-1)).toMatchObject({
-      kind: 'receipt',
-      text: '没能停掉「甲的事」：那一个进程认不出归属——一个信号都没发',
-    })
-    // **不谎称已停**（那一行说的是「没能停掉」）· **也不走出去**（等的那一拍没来）
-    expect(app.view().leaving).toBe(false)
-    // 而「现在能去哪儿」由**另一条路**说：要只离开，走三选里的「转到后台」（用例见 `spec.u46`）
-  })
-
-  test('**别的报告不放行**——别的会话 / 局部那一档都与我这一趟无关', () => {
-    const wire = stopWire()
-    const app = live({ stop: wire.stop, stopped: wire.stopped })
-    withSession(app)
-    run(app, '/exit')
-
-    wire.tell('s2', 'done') // 别的窗口停的 —— 与我这一趟无关
-    expect(app.view().leaving).toBe(false)
-
-    // 同一会话、但**局部**那一档（`turn`）——那不是「这条停了」（那条运行还在）
-    wire.tell('s1', 'done', { scope: 'turn' })
-    expect(app.view().leaving).toBe(false)
-
-    // 正等的那一条、那一档来了才放行
-    wire.tell('s1', 'accepted')
-    expect(app.view().leaving).toBe(false)
-    wire.tell('s1', 'done')
-    expect(app.view().leaving).toBe(true)
+    expect(run(app, '/exit').exit).toBe(false) // 开的是门，不是退场
+    expect(app.view().dock).toMatchObject({ picker: { source: 'task' } })
+    // 打开本身不改变执行（U100 同一条：没有倒计时或自动确认）
+    expect(wire.asked).toEqual([])
   })
 
   /**
    * **首条消息正跑着的那几百毫秒**（U52 在真 PTY 上撞到的）：这一轮在跑，而外壳手上
    * **还没有会话 id**（`session.state` 那一声答复还没到）。
    *
-   * 此刻**不许降级成「只离开」**——那正是这一单要补的那个缺（工作中退出＝真停）；
-   * 也不许猜一条。故：把意图挂上，活跃位一到接着办。
+   * 2026-12-08 裁定：`/exit` 此刻与 Ctrl+C 同一门——**照样开三选**，不猜一条、也不降级成
+   * 「只离开」。从三选里明选「停止并退出」才挂上等待，活跃位一到接着办。
    */
-  test('**会话还没认出来时敲**：挂上等着，活跃位一到再停（不降级成「只离开」）', () => {
+  test('**会话还没认出来时敲**：照样开三选；选「停止并退出」⇒ 挂上等，活跃位一到再停', () => {
     const wire = stopWire()
     const app = live({ stop: wire.stop, stopped: wire.stopped })
     app.spy.emit(event('turn.start', {})) // 这一轮在跑，但 `session.state` 还没来
 
     expect(run(app, '/exit').exit).toBe(false)
-    expect(app.view().leaving).toBe(false) // 也不走——停了才走
+    expect(app.view().dock).toMatchObject({ picker: { source: 'task' } }) // 与 Ctrl+C 同一门
     expect(wire.asked).toEqual([]) // 还不知道是哪一条，一条都不停
 
-    // 活跃位到了（这一声答复把会话 id 带出来）⇒ 接着把刚才那一下办完
+    // 从三选里明选「停止并退出」（第三项）
+    app.press({ kind: 'down' })
+    app.press({ kind: 'down' })
+    app.press(ENTER)
+    expect(wire.asked).toEqual([]) // 会话 id 仍未到——挂上等（`waitsForSession`），不猜一条
+
+    // 活跃位到了（这一声答复把会话 id 带出来）⇒ 接着把刚才那一下办完（按角色发重档）
     app.spy.emit(
       event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0, title: '甲的事' }] }),
     )
@@ -659,21 +608,24 @@ describe('/exit（停掉这条会话，然后退出界面）', () => {
   })
 
   /**
-   * **那道闸不活过头**：等的那一轮收场了、会话 id 始终没来 ⇒ 已经没有可停的东西了。
+   * **那道门不活过头**：三选开着、等的那一轮自己收场了 ⇒ 选哪一项都不执行（「不误停」）。
    *
-   * 不带这条的话，它会一直挂到**下一次**活跃位到达——而那可能是用户后来才开/切的那一条，
-   * 停它就是**停错了一条**（项目里「不误杀」那条硬规矩）。
+   * 不带这条的话，收场后随手一格就会停一条**已经不在的运行**——或者更坏：停到刚派出去的
+   * 下一代。三选的身份校验（`stillBound`）管的就是这个。
    */
-  test('等的那一轮**收场了**、会话还是没认出来 ⇒ 没有可停的：直接走', () => {
+  test('在跑开了三选、那一轮**自己收场**了 ⇒ 选哪一项都不执行、菜单收起（不误停下一代）', () => {
     const wire = stopWire()
     const app = live({ stop: wire.stop, stopped: wire.stopped })
     app.spy.emit(event('turn.start', {}))
     run(app, '/exit')
-    expect(app.view().leaving).toBe(false) // 还在等
+    expect(app.view().dock).toMatchObject({ picker: { source: 'task' } })
 
-    app.spy.emit(event('turn.end', { reason: 'settled' }))
-    expect(app.view().leaving).toBe(true) // 直接走
-    expect(wire.asked).toEqual([]) // 一条都没停（没有可停的）
+    app.spy.emit(event('turn.end', { reason: 'settled' })) // 这一轮自己收束了
+    app.press(ENTER) // 默认第一项「停止当前工作」——身份已不成立
+
+    expect(wire.asked).toEqual([]) // 一条停止都不发
+    expect(app.view().dock.kind).toBe('input') // 菜单也收了
+    expect(app.view().leaving).toBe(false)
 
     // 而且**不会**在后来的那一条上补一刀
     app.spy.emit(
@@ -686,9 +638,7 @@ describe('/exit（停掉这条会话，然后退出界面）', () => {
     const wire = stopWire()
     const app = live({ stop: wire.stop, stopped: wire.stopped })
 
-    run(app, '/exit')
-
-    expect(app.view().leaving).toBe(true)
+    expect(run(app, '/exit').exit).toBe(true)
     expect(wire.asked).toEqual([]) // 一条停止都不发
   })
 
@@ -701,6 +651,92 @@ describe('/exit（停掉这条会话，然后退出界面）', () => {
     expect(app.view().leaving).toBe(false)
     expect(wire.asked).toEqual([])
     expect(app.view().toast).toMatchObject({ message: '认得的用法：/exit（不带参数）' })
+  })
+
+  // ══ 「停止并退出」的核销闸（三选第三项——重停按角色发，核销之后才放行）══════════
+
+  describe('「停止并退出」的核销闸', () => {
+    const ARM: ShellKey = { kind: 'ctrl+c' }
+    const DOWN: ShellKey = { kind: 'down' }
+
+    /** 工作中开三选、明选第三项「停止并退出」。 */
+    const pickStopExit = (app: ReturnType<typeof live>): void => {
+      app.press(ARM)
+      app.press(DOWN)
+      app.press(DOWN)
+      app.press(ENTER)
+    }
+
+    test('**受理了还不走**——`done` 到了才放行（「资源确认退出之后」）', () => {
+      const wire = stopWire()
+      const app = live({ stop: wire.stop, stopped: wire.stopped })
+      withSession(app)
+      app.spy.emit(event('turn.start', {}))
+      pickStopExit(app)
+
+      expect(wire.asked).toEqual([{ session: 's1', scope: 'collaboration' }])
+      wire.tell('s1', 'accepted')
+      // 这一拍只是「受理」——此刻走出门就是「发出去就走」，正是设计防的那件事
+      // （2026-12-04：受理拍不再落行——过程态归状态行，见 stopReceiptOf）
+      expect(app.view().leaving).toBe(false)
+      expect(app.rows().some((row) => row.kind === 'receipt' && row.text.includes('正在停'))).toBe(false)
+
+      wire.tell('s1', 'done')
+      expect(app.view().leaving).toBe(true) // 可以走了（界面那一层看着这一格收摊）
+      expect(app.rows().some((row) => row.kind === 'receipt' && row.text.includes('停了'))).toBe(false)
+    })
+
+    /**
+     * ⚠️ **U100 改判**（原锚 / 为何变 / 新锚）——
+     *
+     * - **原锚**：「停不掉：如实说『没能停掉…』，**也照样放行**」（由头是「不把用户卡在这儿」）。
+     * - **为何变**：2026-09-26 规划裁决——「**停止未完成时留在界面如实说明**；不得自动退场
+     *   或伪报转后台成功」。停没停成还没证实就走人，屏上留下的是一句已经不作数的「正在停…」，
+     *   而用户走出门时以为停了：那正是「伪报已停止」的另一种写法。
+     * - **新锚**：**不放行**（`leaving` 照旧为假），实话照说；要只离开，另有一扇门
+     *   ——三选里的「转到后台」（它不假装停过）。判据从「照样放行」翻成「**留在界面**」，
+     *   「不谎称已停」那半句一字未改。
+     */
+    test('**停不掉**：如实说「没能停掉…」，**留在界面**（不伪报已停、也不自动走）', () => {
+      const wire = stopWire()
+      const app = live({ stop: wire.stop, stopped: wire.stopped })
+      withSession(app)
+      app.spy.emit(event('turn.start', {}))
+      pickStopExit(app)
+
+      wire.tell('s1', 'accepted')
+      wire.tell('s1', 'unconfirmed', { note: '那一个进程认不出归属——一个信号都没发' })
+
+      expect(app.rows().at(-1)).toMatchObject({
+        kind: 'receipt',
+        text: '没能停掉「甲的事」：那一个进程认不出归属——一个信号都没发',
+      })
+      // **不谎称已停**（那一行说的是「没能停掉」）· **也不走出去**（等的那一拍没来）
+      expect(app.view().leaving).toBe(false)
+      // 而「现在能去哪儿」由**另一条路**说：要只离开，走三选里的「转到后台」（用例见 `spec.u46`）
+    })
+
+    test('**别的报告不放行**——别的会话 / 局部那一档都与我这一趟无关', () => {
+      const wire = stopWire()
+      const app = live({ stop: wire.stop, stopped: wire.stopped })
+      withSession(app)
+      app.spy.emit(event('turn.start', {}))
+      pickStopExit(app)
+
+      wire.tell('s2', 'done') // 别的窗口停的 —— 与我这一趟无关
+      expect(app.view().leaving).toBe(false)
+
+      // 同一会话、但**局部**那一档（`turn`）——那不是「这条停了」（那条运行还在）
+      wire.tell('s1', 'done', { scope: 'turn' })
+      expect(app.view().leaving).toBe(false)
+
+      // 正等的那一条、那一档来了才放行
+      wire.tell('s1', 'accepted')
+      expect(app.view().leaving).toBe(false)
+      wire.tell('s1', 'done')
+      expect(app.view().leaving).toBe(true)
+    })
+
   })
 
 })

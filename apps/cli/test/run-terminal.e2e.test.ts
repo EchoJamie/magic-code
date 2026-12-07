@@ -956,8 +956,13 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
       // **查看不触发重新执行**：模型一次都没被再问（物证是调用数，不是屏）
       expect(fixture.requests().length).toBe(asked)
 
+      // 收尾：接回的那条还挂着一条后台命令（转后台留的）——`/exit` 此刻与 Ctrl+C 同一门：
+      // 开三选，明选「停止并退出」把后台一并收掉再走（2026-12-08 裁定）
       await second.send('/exit ', { until: { text: ' ❯ /exit' }, timeoutMs: 15_000 })
-      await second.key('enter', { until: { text: '● Ready' }, timeoutMs: 20_000 })
+      await second.key('enter', { until: { text: '当前任务仍在运行' }, timeoutMs: 20_000 })
+      await second.key('down')
+      await second.key('down')
+      await second.key('enter', { until: { text: '● Ready' }, timeoutMs: 30_000 })
       await second.close({ graceMs: 0 })
       second = undefined
 

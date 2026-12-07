@@ -419,8 +419,8 @@ describe('场景 11 · `/help`（纯输出型）', () => {
     expect(frame).toContain('/rename')
     // U52——`/exit` 也在这张表上（**它是内置命令**：同名技能不许顶掉它）。
     // 这一行是给用户看的那一句，照旧是大白话（不印内部词）；它还要**说清与 Ctrl+C 的
-    // 分工**（`/exit` 是「停掉这条」，不是「关掉窗口」）——两句都得在。
-    expect(frame).toMatch(/\/exit\s+停止当前工作并退出界面/)
+    // 分工**（2026-12-08 裁定：/exit＝退场，有活在跑先给三选，与 Ctrl+C 同一门）。
+    expect(frame).toMatch(/\/exit\s+退出界面（在跑时先给三选）/)
     // U71——`/config` 也在表上。这张表**从命令表出**（`HELP_LINES` 就是 `COMMANDS` 铺的）：
     // 加了命令而这一行没跟上，就是「设计里有、帮助里没有」那类漏。
     expect(frame).toMatch(/\/config\s+调整终端、模型与工具设置/)

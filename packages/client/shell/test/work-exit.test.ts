@@ -635,10 +635,13 @@ describe('连接断了 ⇒ 留在界面如实说', () => {
     expect((await stage.screen(WIDE)).has('停止当前工作')).toBe(false)
   })
 
-  test('正等着走的那一趟（`/exit`）**不放行**，如实说「停止尚未确认」', async () => {
+  test('「停止并退出」正等着核销的那一趟**不放行**，如实说「停止尚未确认」', async () => {
     const stage = createStage({ stop: () => {}, runsFeed: createRunsFeed([runRow()]) })
     stage.feed([event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0, title: '甲的事' }] })])
-    stage.type('/exit ')
+    // 在跑 ⇒ 三选开着（Ctrl+C 与 /exit 同一门）；从「停止并退出」明选，挂上核销等待
+    stage.press(ARM)
+    stage.press({ kind: 'down' })
+    stage.press({ kind: 'down' })
     stage.press(ENTER)
     expect(stage.shell.getView().leaving).toBe(false)
 
