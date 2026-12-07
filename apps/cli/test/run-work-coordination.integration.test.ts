@@ -154,9 +154,14 @@ test('显式正常收尾：收下成员交付后仍能写最终正文，资源�
 
     // 关闭后仍可进入这条子会话查看完整正文；只读不重建执行者。
     await f.openMember()
+    expect(f.shell.getView().sessionId).toBe(member.sessionId)
+    expect(f.shell.getView().collaboration?.collaboration?.state).toBe('closed')
+    // 视图的正文装载是异步的——「closed 已推送」证明不了「正文已上屏」；等事实本身。
+    await f.wait('成员最终正文进视图', () => {
+      const transcript = [...f.shell.getView().settled, ...f.shell.getView().rows]
+      return transcript.some(one => one.kind === 'assistant' && one.text.includes(memberFinal))
+    })
     const memberView = f.shell.getView()
-    expect(memberView.sessionId).toBe(member.sessionId)
-    expect(memberView.collaboration?.collaboration?.state).toBe('closed')
     const transcript = [...memberView.settled, ...memberView.rows]
     expect(transcript.some(one => one.kind === 'assistant' && one.text.includes(memberFinal))).toBe(true)
     expect(transcript.some(one => one.key.startsWith('am:'))).toBe(true)
