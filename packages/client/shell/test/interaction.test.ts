@@ -23,10 +23,11 @@ import { TuiApp, toShellKeys } from '../src/components/app.ts'
 import { createShell } from '../src/shell.ts'
 import { event } from './events.ts'
 import { createSpyTransport } from './fakes.ts'
+import { FRAME_TIMEOUT_MS } from './render-wait.ts'
 import { plain, showScreen } from './screen.ts'
 
 const POLL_MS = 5
-const TIMEOUT_MS = 2000
+const TIMEOUT_MS = FRAME_TIMEOUT_MS
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 

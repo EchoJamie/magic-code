@@ -22,6 +22,7 @@ import type { Entry, EntryPayload, PlanNote, PlanStep } from '@magic/contracts'
 import { AppView, TuiApp, breathingOf, liveLayoutOf } from '../src/components/app.ts'
 import { createShell } from '../src/shell.ts'
 import { logLines, rowLines } from '../src/components/log.ts'
+import { FRAME_TIMEOUT_MS } from './render-wait.ts'
 import { hasPlan, createView, withPlan } from '../src/view.ts'
 import { createStage } from './screen.ts'
 import { blankRuns, duplicates, overflows } from './invariants.ts'
@@ -340,7 +341,7 @@ describe('`Ctrl T` 与翻页', () => {
 // ══ 四 · 真按键路径（Ink → 外壳）════════════════════════════════════
 
 const POLL_MS = 5
-const TIMEOUT_MS = 2000
+const TIMEOUT_MS = FRAME_TIMEOUT_MS
 
 /** 起一个**活壳**（真 `TuiApp`）——按键按字节写进 Ink 的 stdin，走完整的那一跳。 */
 function liveApp() {

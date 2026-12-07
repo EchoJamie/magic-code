@@ -3,6 +3,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { RunNotice } from '@magic/contracts'
 import { event } from './events.ts'
+import { FRAME_TIMEOUT_MS } from './render-wait.ts'
 import { createStage, showScreen } from './screen.ts'
 import { createShell } from '../src/shell.ts'
 import { escapeHintOf } from '../src/view.ts'
@@ -46,7 +47,7 @@ describe('「跑完了」那条回执', () => {
     const app = render(h(TuiApp, { shell }), { stdout: stdout as unknown as NodeJS.WriteStream,
       stdin: stdin as unknown as NodeJS.ReadStream, exitOnCtrlC: false, patchConsole: false, maxFps: 0 })
     const until = async (check: () => boolean) => {
-      const deadline = Date.now() + 1000
+      const deadline = Date.now() + FRAME_TIMEOUT_MS
       while (!check() && Date.now() < deadline) await Bun.sleep(5)
       expect(check()).toBe(true)
     }
@@ -92,7 +93,7 @@ describe('「跑完了」那条回执', () => {
     const app = render(h(TuiApp, { shell }), { stdout: stdout as unknown as NodeJS.WriteStream,
       stdin: new FakeStdin() as unknown as NodeJS.ReadStream, exitOnCtrlC: false, patchConsole: false, maxFps: 0 })
     const until = async (check: () => boolean) => {
-      const deadline = Date.now() + 1000
+      const deadline = Date.now() + FRAME_TIMEOUT_MS
       while (!check() && Date.now() < deadline) await Bun.sleep(5)
       expect(check()).toBe(true)
     }

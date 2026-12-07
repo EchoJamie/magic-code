@@ -129,7 +129,10 @@ describe('① 增量重绘', () => {
   })
 
   test('一行的代价与**全文长度**无关——比的是「加一行 ÷ 整段重算」这个形状', () => {
-    const lines = 800
+    // 文档取 4000 行：增量每行的代价是平的（本条守护的性质），而整段重算是 O(n)
+    // 随之上涨——阈值水涨船高，机器噪声（毫秒级 GC/调度事件）相对余量随之缩小。
+    // 800 行的版本在并行风暴下被噪声击穿过（阈值 0.12ms ≈ 单次毛刺的摊薄值）。
+    const lines = 4000
     const long = Array.from({ length: lines }, (_, index) => `第 ${index} 行：一段**正文**。`).join('\n')
 
     let text = long
@@ -146,18 +149,21 @@ describe('① 增量重绘', () => {
     }
 
     // 同量级的「整段重算」长什么样——拿不带缓存的 `markdown()` 当尺子
-    const started = Bun.nanoseconds()
-    for (let index = 0; index < 5; index += 1) void markdown(long)
-    const fullParse = (Bun.nanoseconds() - started) / 1e6 / 5
+    const fullParse = (): number => {
+      const started = Bun.nanoseconds()
+      for (let index = 0; index < 5; index += 1) void markdown(long)
+      return (Bun.nanoseconds() - started) / 1e6 / 5
+    }
 
-    // 抖动（GC 停顿、被调度打断）只会让读数变大、不会让增量变快——多采几轮取最小，
-    // 收敛到真实代价；50 次一批的均值已把单次毛刺摊薄，再取最小抗并行负载。
+    // 抖动（GC 停顿、被调度打断）只会让读数变大、不会让增量变快——两侧都多采几轮
+    // 取最小，收敛到真实代价；分母（阈值）不再被单次安静瞬间冻结。
     const perLineMs = Math.min(...Array.from({ length: 6 }, () => perLine()))
+    const fullParseMs = Math.min(...Array.from({ length: 6 }, () => fullParse()))
 
     // 判据是**形状**：加一行的代价该远小于「整段重算」。实测约 1/30；
     // 给 1/5 的界——宽松到不怕机器慢，又咬得住「与全文成正比」那一版
     //（倒回不做增量时实测 25.0ms vs 5.0ms ⇒ 这条当场红）。
-    expect(perLineMs).toBeLessThan(fullParse / 5)
+    expect(perLineMs).toBeLessThan(fullParseMs / 5)
   })
 })
 

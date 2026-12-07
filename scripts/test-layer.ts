@@ -43,5 +43,7 @@ if (files.length === 0) {
 console.log(`运行 ${files.length} 个 ${suite} 测试`)
 // **委托统一入口**——并行与结果落盘由 test-record.sh 提供（文件级 worker + 双份落盘），
 // 与 `test` / `test:fast` 同一投递方式：分层收集在这里，运行纪律不另起一套。
-const child = Bun.spawn(['bash', join(root, 'scripts', 'test-record.sh'), suite, '--parallel', ...files], { cwd: root, stdio: ['inherit', 'inherit', 'inherit'] })
+// 真实进程层（子进程/PTY/Git 风暴）的预算按层给足：bun 默认 5s 只够进程内用例，
+// 风暴下的累计墙钟不该进断言窗口（见 rules/TESTING.md 第 1 章）。
+const child = Bun.spawn(['bash', join(root, 'scripts', 'test-record.sh'), suite, '--parallel', '--timeout=60000', ...files], { cwd: root, stdio: ['inherit', 'inherit', 'inherit'] })
 process.exit(await child.exited)

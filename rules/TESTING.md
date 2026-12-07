@@ -67,7 +67,7 @@
 | `bun run check:macos` | 重建包、原生测试与编译组件验证 |
 | `bun run check:all` | TypeScript 与 macOS 两侧完整检查 |
 
-测试以**文件级并行 worker** 运行（`--parallel`，见 `package.json` 的 `test` / `test:fast`）；`check` / `check:commit` 经由同一入口继承。每次运行的结果由 [test-record.sh](../scripts/test-record.sh) 双份落盘到 `.artifacts/test-results/`：结构化 JUnit（含失败消息与堆栈）与全文日志，`last-<套件>.*` 固定名指向最近一次，滚动保留 30 份。**失败定位先读结果文件**（事后可查，不依赖重跑）；这些文件在忽略目录内，不进提交。
+测试以**文件级并行 worker** 运行（`--parallel`，见 `package.json` 的 `test` / `test:fast`）；`check` / `check:commit` 经由同一入口继承。**默认预算按层给**：快速层用 bun 缺省 5s（进程内用例够用）；全量运行与集成/端到端层 `--timeout=60000`——真实进程（引擎、PTY、Git）的启动风暴不进断言窗口，步级等待自负责归因。每次运行的结果由 [test-record.sh](../scripts/test-record.sh) 双份落盘到 `.artifacts/test-results/`：结构化 JUnit（含失败消息与堆栈）与全文日志，`last-<套件>.*` 固定名指向最近一次，滚动保留 30 份。**失败定位先读结果文件**（事后可查，不依赖重跑）；这些文件在忽略目录内，不进提交。
 
 开发时先运行与改动有关的用例，必要检查通过后再扩大范围。代码合并前运行完整 TypeScript 回归；原生、协议或打包变更还须完成相应 macOS 检查。PR 工作流保留完整 TypeScript 与 macOS 检查。仅修改文档时检查内容、链接和差异，不重复执行无关的全量测试。
 

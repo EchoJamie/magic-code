@@ -323,7 +323,9 @@ describe('沙地外借：收摊不动别人的东西', () => {
       await sandbox.dispose()
       removeDir(runs)
     }
-  })
+  // 两趟真 PTY 会话（spawn+引导+收摊）的累计墙钟在并行风暴下超过 bun 默认 5s；
+  // 步级等待各带预算负责归因，这里只给总账留足余量。
+  }, 60_000)
 
   test('起手失败那条路：本趟的进程清干净、**外借的沙地与夹具原封不动**', async () => {
     const runs = tempDir('magic-u40-borrow-boot-')
