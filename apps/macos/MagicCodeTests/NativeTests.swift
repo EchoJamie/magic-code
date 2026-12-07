@@ -1231,7 +1231,7 @@ final class NativeTests: XCTestCase {
         defer { model.requestQuit {} }
         model.readSettings(); try await eventually { !model.settingsBusy }
         let initial = try XCTUnwrap(model.settingsSnapshot)
-        let action: SettingsValue = .object(["type": .string("prefs.set"), "reducedMotion": .bool(true)])
+        let action: SettingsValue = .object(["type": .string("prefs.set"), "motionStyle": .string("off")])
         model.applySettings(action, stamp: initial.stamp, key: "receipt-success")
         XCTAssertTrue(model.settingsBusy)
         // 同一 MainActor 回合内排队，确定刷新发生在写调用完成之后。
@@ -1240,11 +1240,11 @@ final class NativeTests: XCTestCase {
         XCTAssertEqual(model.settingsSavedKey, "receipt-success", "排队读取不能吞掉弹窗用于关闭的保存标记")
         XCTAssertNotNil(model.settingsNote)
         XCTAssertNil(model.settingsError)
-        XCTAssertEqual(model.settingsSnapshot?.configuration["motion"]["reduced"], .bool(true))
+        XCTAssertEqual(model.settingsSnapshot?.configuration["motion"]["style"], .string("off"))
 
         let saved = try XCTUnwrap(model.settingsSnapshot)
         let path = URL(fileURLWithPath: saved.configPath)
-        try Data("{\"motion\":{\"reduced\":false}}".utf8).write(to: path)
+        try Data("{\"motion\":{\"style\":\"dots\"}}".utf8).write(to: path)
         model.applySettings(action, stamp: saved.stamp, key: "receipt-conflict")
         model.readSettings()
         try await eventually { !model.settingsBusy }
@@ -1254,7 +1254,7 @@ final class NativeTests: XCTestCase {
         XCTAssertNil(model.settingsNote)
         let refreshed = try XCTUnwrap(model.settingsSnapshot)
         XCTAssertNotEqual(refreshed.stamp, saved.stamp, "保留写失败时仍须刷新配置基线")
-        XCTAssertEqual(refreshed.configuration["motion"]["reduced"], .bool(false))
+        XCTAssertEqual(refreshed.configuration["motion"]["style"], .string("dots"))
         model.readSettings(); try await eventually { !model.settingsBusy }
         XCTAssertEqual(model.settingsError, conflict, "后续读取不能冒充写失败已经解决")
 
@@ -1264,7 +1264,7 @@ final class NativeTests: XCTestCase {
         try await eventually { !model.settingsBusy }
         XCTAssertNil(model.settingsError)
         XCTAssertEqual(model.settingsSavedKey, "receipt-recovered")
-        XCTAssertEqual(model.settingsSnapshot?.configuration["motion"]["reduced"], .bool(true))
+        XCTAssertEqual(model.settingsSnapshot?.configuration["motion"]["style"], .string("off"))
     }
 
     @MainActor func testSettingsReadFailureClearsAfterConfigurationRepair() async throws {
