@@ -1,7 +1,7 @@
 /** 真 PTY 客户端经专用 stdin 测试宿主接入；关闭窗口不结束 App 所属核心。 */
 
 import { describe, expect, test } from 'bun:test'
-import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runPathsOf } from '@magic/host'
@@ -63,9 +63,15 @@ describe('终端是客户端', () => {
       // —— 连开七个：**并行**（工单那句是「连开」；顺序开七个只能证到一半）——
       for (let i = 0; i < 7; i += 1) {
         windows.push(
-          await createUiSession({ label: `空白-${i}`, artifacts: runs, sandbox, fixture }),
+          await createUiSession({ label: `空白-${i}`, artifacts: runs, sandbox, fixture,
+            env: { ...sandbox.env, MAGIC_STDIN_TRACE: join(runs, `stdin-trace-${i}.log`) } }),
         )
       }
+      // 看守狗：90s（预算 120s）时把七个 CLI 的进程状态转储进现场——
+      // 挂起即有尸检，不用等 infra 收尸后无从查起。
+      const watchdog = setTimeout(() => {
+        try { appendFileSync(join(runs, 'hang-dump.txt'), new Date().toISOString() + '\n' + Bun.spawnSync(['ps', 'axo', 'pid,stat,etime,command']).stdout.toString()) } catch {}
+      }, 90_000)
 
       const paths = pathsOf(sandbox)
       // **一个管理者**：七条窗口都落在同一条 socket 上（各自另起一个的话，这里会有七个）
@@ -87,6 +93,7 @@ describe('终端是客户端', () => {
         expect(db.entries.length).toBe(0)
         expect(db.events.length).toBe(0)
       } finally {
+        clearTimeout(watchdog)
         db.close()
       }
 
