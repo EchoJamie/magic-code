@@ -283,7 +283,7 @@ describe('T3 · OverlayHost & 7 light-tier quick-pick overlays', () => {
 
     // Quick pick `1` triggers stop action directly
     shell.key({ kind: 'char', char: '1' })
-    expect(stops).toEqual([{ session: 's1', scope: 'run' }])
+    expect(stops).toEqual([{ session: 's1', scope: 'collaboration' }])
     expect(shell.getView().dock.kind).toBe('input')
   })
 

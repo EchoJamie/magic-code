@@ -506,15 +506,8 @@ export function installCommands(ctx: ManagerContext): void {
       else await collaborationCommand(conn, { type: 'collaboration.input', input: command })
       return
     }
-    if (activeCollaboration !== undefined && command.type === 'turn.interrupt') {
-      // 子会话的停止范围是这份委派及其派生闭包；入口仍是整件工作。
-      const delegation = subSession === undefined ? undefined
-        : store.collaboration.listDelegations(activeCollaboration.collaborationId).find(d => d.assigneeId === subSession.agentId && d.state === 'accepted')?.delegationId
-      if (subSession === undefined) void collaborationCommand(conn, { type: 'collaboration.stop' })
-      else if (delegation === undefined) conn.link.send({ t: 'line', text: '此成员没有当前委派，无法推断停止范围' })
-      else void collaborationCommand(conn, { type: 'collaboration.stop', delegation })
-      return
-    }
+    // `turn.interrupt`（轻）不在此改写协作范围：它只中断当前会话这一轮——
+    // 协作里的重停只从停止请求的重档（collaboration/delegation）到达（见 `stopRun`）。
     if (activeCollaboration !== undefined && subSession !== undefined && command.type === 'model.switch') {
       // 复用现有会话模型入口，但落点只在这个成员：持久写回成员身份并配置它的执行者。
       await collaborationCommand(conn, { type: 'collaboration.configure', member: subSession.agentId, model: command })
@@ -703,23 +696,38 @@ export function installCommands(ctx: ManagerContext): void {
     ctx.pushRuns()
   }
 
-  function stopRun(conn: Pick<ClientConn, 'id'>, session: string, scope: StopScope): void {    const work = store.collaboration.collaborationForSession(session)
-    if (work !== undefined) {
-      const agent = store.collaboration.agentForSession(session)
-      const delegation = agent?.agentId === work.coordinatorId ? undefined : store.collaboration.listDelegations(work.collaborationId).find(d => d.assigneeId === agent?.agentId && d.state === 'accepted')?.delegationId
-      if (agent?.agentId !== work.coordinatorId && delegation === undefined) {
-        ctx.reportStop(conn.id, session, scope, 'unconfirmed', '此成员没有当前委派，无法推断停止范围')
-        return
-      }
-      store.attention.clear(workRoot(session))
-      ctx.reportStop(conn.id, session, scope, 'accepted')
-      void collaboration.command(work.originSessionId, { type: 'collaboration.stop', ...(delegation === undefined ? {} : { delegation }) }).then(
-        () => ctx.reportStop(conn.id, session, scope, 'done'),
-        error => ctx.reportStop(conn.id, session, scope, 'unconfirmed', String(error)),
-      )
+  /**
+   * **停止的两路**（2026-12-07 裁定）：
+   * - **轻停**（`turn`/`run`）——只停这一条会话的执行者，**永不改写**成协作停止；
+   *   入口上的停止就是停入口自己，与协作里的其他成员无关。
+   * - **重停**（`collaboration`/`delegation`）——按协作账面撤范围：整件（入口＋全部成员、
+   *   作废未收委派）或这份委派及其派生闭包；只从三选菜单的显式选择到达。
+   *   会话不在协作里时，「整件工作」就是这条运行本身。
+   */
+  function stopRun(conn: Pick<ClientConn, 'id'>, session: string, scope: StopScope): void {
+    if (scope !== 'collaboration' && scope !== 'delegation') {
+      ctx.runStops.stopExecution(conn, session, scope)
       return
     }
-    ctx.runStops.stopExecution(conn, session, scope)
+    const work = store.collaboration.collaborationForSession(session)
+    if (work === undefined) {
+      ctx.runStops.stopExecution(conn, session, scope)
+      return
+    }
+    const agent = store.collaboration.agentForSession(session)
+    const delegation = scope === 'delegation'
+      ? store.collaboration.listDelegations(work.collaborationId).find(d => d.assigneeId === agent?.agentId && d.state === 'accepted')?.delegationId
+      : undefined
+    if (scope === 'delegation' && delegation === undefined) {
+      ctx.reportStop(conn.id, session, scope, 'unconfirmed', '此成员没有当前委派，无法推断停止范围')
+      return
+    }
+    store.attention.clear(workRoot(session))
+    ctx.reportStop(conn.id, session, scope, 'accepted')
+    void collaboration.command(work.originSessionId, { type: 'collaboration.stop', ...(delegation === undefined ? {} : { delegation }) }).then(
+      () => ctx.reportStop(conn.id, session, scope, 'done'),
+      error => ctx.reportStop(conn.id, session, scope, 'unconfirmed', String(error)),
+    )
   }
 
   /** 一个窗口走了：仅收掉再没人看着的 secret-auth 请求；choice-input 留在会话上不销毁。 */

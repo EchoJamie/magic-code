@@ -534,14 +534,19 @@ describe('/exit（停掉这条会话，然后退出界面）', () => {
       stopped: (listener: (one: StopReport) => void) => {
         report = listener
       },
-      /** 管理者回一拍（`accepted` / `done` / `unconfirmed`）——缺省是整体那一档。 */
-      tell: (session: string, phase: StopPhase, extra: { scope?: StopScope; note?: string } = {}) =>
+      /**
+       * 管理者回一拍（`accepted` / `done` / `unconfirmed`）——scope 缺省**按这条会话实际
+       * 被发的档位**回（真管理者回执就是按所发档位回的；没有发过才落到 `run`）。
+       */
+      tell: (session: string, phase: StopPhase, extra: { scope?: StopScope; note?: string } = {}) => {
+        const last = [...asked].reverse().find(one => one.session === session)?.scope ?? 'run'
         report?.({
           session,
-          scope: extra.scope ?? 'run',
+          scope: extra.scope ?? last,
           phase,
           ...(extra.note === undefined ? {} : { note: extra.note }),
-        }),
+        })
+      },
     }
   }
 
@@ -554,8 +559,9 @@ describe('/exit（停掉这条会话，然后退出界面）', () => {
     expect(app.view().leaving).toBe(false) // 也还没到「可以走了」
     expect(app.view().exitArmed).toBe(false) // 门是给 ctrl+c 的，这一条不走它
 
-    // **整体那一档**（「停这件事」）——不是 `turn`：`/exit` 说的是「这条我不做了」
-    expect(wire.asked).toEqual([{ session: 's1', scope: 'run' }])
+    // **重停那一档**（2026-12-07 两路裁定）——`/exit` 是显式敲的重动作：按角色发整件
+    // `collaboration`（在协作里停整件工作）。**不是 `turn`**：那是局部那一档的事。
+    expect(wire.asked).toEqual([{ session: 's1', scope: 'collaboration' }])
     // 这一条**不发** `turn.interrupt`（那是局部那一档的事），目录查询那一条是打 `/` 发的
     expect(app.commands()).toEqual([{ type: 'history.read', session: 's1' }, ASK_SKILLS, { type: 'input.submit', local: true, text: '/exit ', refs: [], ref: expect.any(String) }])
   })
@@ -646,7 +652,7 @@ describe('/exit（停掉这条会话，然后退出界面）', () => {
     app.spy.emit(
       event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0, title: '甲的事' }] }),
     )
-    expect(wire.asked).toEqual([{ session: 's1', scope: 'run' }])
+    expect(wire.asked).toEqual([{ session: 's1', scope: 'collaboration' }])
 
     wire.tell('s1', 'done')
     expect(app.view().leaving).toBe(true)

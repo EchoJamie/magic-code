@@ -491,7 +491,7 @@ export const HINT_IDLE = '/ commands   Ctrl+O log   Ctrl+C quit'
 
 export const HINT_LOST = '/connect reconnect   Ctrl+R refresh   Ctrl+C quit'
 
-export const HINT_WORKING = 'Esc stop   Ctrl+C interrupt'
+export const HINT_WORKING = 'Esc stop current   Ctrl+C task menu'
 /** 退避中右位提示（后段动态：`1.6s 后重发 · 不用管`）。 */
 const HINT_RETRYING_TAIL = 'retry pending'
 export const HINT_BOOTING = '启动中 · 正在预热执行环境……'

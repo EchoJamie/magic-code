@@ -226,6 +226,11 @@ export type ShellOptions = {
    */
   readonly openingSession?: string | undefined
 
+  /**
+   * **停一条运行**（U50；2026-12-07 起两路）——轻停（`turn`/`run`：只停这一条会话，
+   * Esc 等直达入口）与重停（`collaboration`/`delegation`：整件工作／委派闭包，只从
+   * Ctrl+C 三选的显式选择到达）各按档位发。
+   */
   readonly stop?: ((session: SessionId, scope: StopScope) => void) | undefined
 
   /**
@@ -719,9 +724,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
   let skillSeed = ''
 
-  let exitWait: SessionId | null = null
+  /** `/exit` 与「停止并退出」正在等的那一条停止核销——记下**发的那个档位**，回执按（会话，档位）对上才放行。 */
+  let exitWait: { readonly session: SessionId; readonly scope: StopScope } | null = null
 
-  let waitsForSession: 'exit' | 'stop' | 'background' | null = null
+  /** 会话 id 未认出时挂起的动作：`exit`/`background` 照旧；其余值是停止档位（`StopScope`），认出后照档发出。 */
+  let waitsForSession: 'exit' | 'background' | StopScope | null = null
 
   /**
    * **输入提交的缺省方式**（一期）：`queue`（缺省）＝运行中的新话排队；
@@ -1334,7 +1341,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         waitsForSession = null
         if (waiting === 'exit') stopForExit(view.sessionId)
         else if (waiting === 'background') leaveForBackground()
-        else options.stop?.(view.sessionId, 'run')
+        else options.stop?.(view.sessionId, waiting)
       }
     }
 
@@ -1632,10 +1639,13 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
    */
   options.stopped?.((report) => {
     if (disposed) return
-    // 子会话里的标准停止止于这份委派及其派生闭包——回执要把范围写明。
+    // 回执把**范围**写明：重停的委派闭包／整件工作说清；轻停（turn/run）只说这条会话本身。
+    // 「整件工作」只在当前视图真有协作时才说——普通会话的 `/exit` 也走 collaboration 档（引擎退化为本条运行）。
     const sub = currentMember(view)
-    const title = sub !== undefined && report.session === view.sessionId
+    const title = report.scope === 'delegation' && sub !== undefined && report.session === view.sessionId
       ? `${sub.agent.name} · 委派「${sub.delegation?.scope ?? sub.agent.responsibility ?? sub.agent.role}」及派生闭包`
+      : report.scope === 'collaboration' && view.collaboration !== undefined && report.session === view.sessionId
+        ? `${nameOfSession(report.session)} · 整件工作（入口与全部协作者）`
       : nameOfSession(report.session)
     // `null` ＝ 这一拍不落行（过程态归状态行、终态归轮次戳——见 `stopReceiptOf` 那段注）。
     const said = stopReceiptOf({
@@ -1647,7 +1657,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     const next = said === null ? view : appendReceipt(view, said)
 
     const go =
-      exitWait !== null && report.session === exitWait && report.scope === 'run' && report.phase === 'done'
+      exitWait !== null && report.session === exitWait.session && report.scope === exitWait.scope && report.phase === 'done'
 
     if (go) exitWait = null
     commit(go ? { ...next, leaving: true } : next)
@@ -2146,6 +2156,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     popLayer()
   }
 
+  /** 重停那一档按角色分流（2026-12-07 裁定）：入口（或普通会话）＝整件工作；成员＝这份委派及其派生闭包。 */
+  const heavyScope = (): StopScope => currentMember(view) === undefined ? 'collaboration' : 'delegation'
+
   const stillBound = (bound: typeof taskMenu): boolean => {
     if (bound === null) return true // 手搭的视图 / 不是从菜单进来的——没绑过，不拦
 
@@ -2188,10 +2201,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       }
       // 会话还没认出来（首条消息刚开张那几百毫秒）：挂上「等」，活跃位一到再停（见 `waitsForSession`）
       if (view.sessionId === null) {
-        waitsForSession = 'stop'
+        waitsForSession = heavyScope()
         return NONE
       }
-      options.stop(view.sessionId, 'run')
+      // **重停**只从这一格（Ctrl+C 三选）到达：入口＝整件工作，成员＝这份委派及派生闭包。
+      options.stop(view.sessionId, heavyScope())
       return NONE
     }
 
@@ -2247,8 +2261,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
 
   const stopForExit = (target: SessionId): void => {
-    exitWait = target
-    options.stop?.(target, 'run')
+    // `/exit` 与「停止并退出」都是显式的重动作：按角色停整件／委派闭包（2026-12-07 裁定）。
+    exitWait = { session: target, scope: heavyScope() }
+    options.stop?.(target, heavyScope())
   }
 
   let verticalColumn:number|null=null
@@ -2650,8 +2665,14 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         if (view.dock.kind === 'prompt') return NONE
         // 候选开着 ⇒ 先**收起候选**（原型：`esc` 收起；草稿留着）
         if (view.completion !== null) return (commit({ ...view, completion: null }), NONE)
-        // 主输入复用菜单的停止动作及其身份校验。
-        if (inFlight()) { openTaskMenu(); return taskAction('stop') }
+        // **Esc＝轻停**（2026-12-07 裁定）：立即停当前会话的在跑行为，与协作里的其他
+        // worker 无关；「停整件」是重停，只从 Ctrl+C 三选的显式选择到达。
+        if (inFlight()) {
+          if (options.stop === undefined) return NONE
+          if (view.sessionId === null) { waitsForSession = 'run'; return NONE }
+          options.stop(view.sessionId, 'run')
+          return NONE
+        }
         return NONE
 
       case 'up':

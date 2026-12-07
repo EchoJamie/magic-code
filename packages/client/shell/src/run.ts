@@ -119,7 +119,7 @@ export type RunTuiOptions = {
    * 拿不到就不给 ⇒ 摘要照常数全部——**不猜**（那一位本来就是可省的开局参数）。
    */
   readonly openingSession?: string | undefined
-  /** **停一条运行**（U50）——整体 / 局部，由用户明确选择。见 `ShellOptions.stop`。 */
+  /** **停一条运行**（U50；2026-12-07 起两路）——轻停只停这一条会话，重停（整件/闭包）只从三选到达。见 `ShellOptions.stop`。 */
   readonly stop?: ((session: SessionId, scope: StopScope) => void) | undefined
   /** **强制确认已停**（N11 · T3.3）——外壳确认盒过了风险句才发。见 `ShellOptions.confirmStop`。 */
   readonly confirmStop?: ((session: SessionId) => void) | undefined

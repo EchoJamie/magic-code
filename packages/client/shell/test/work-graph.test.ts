@@ -303,6 +303,15 @@ test('子会话的停止确认写明委派及派生闭包，并停止这条子�
   expect(picker.picker.rows[0]?.label).toBe('停止这份委派')
   expect(picker.picker.rows[0]?.meta).toContain('派生闭包')
   app.key('enter')
+  expect(stopped.at(-1)).toEqual({ session: 'member', scope: 'delegation' })
+})
+
+test('子会话上 Esc＝轻停：只停这个成员（`run` 档），不动派生闭包（2026-12-07 两路裁定）', () => {
+  const stopped: { session: string; scope: string }[] = []
+  const app = collaborationStage({ stop: (session, scope) => stopped.push({ session, scope }) })
+  app.enter()
+  app.spy.emit(event('turn.start', {}, { session: 'member' }))
+  app.key('escape')
   expect(stopped.at(-1)).toEqual({ session: 'member', scope: 'run' })
 })
 

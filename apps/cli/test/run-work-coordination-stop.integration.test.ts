@@ -132,8 +132,8 @@ async function reclaimed(f: StopRuntime, owned: readonly OwnedProcess[], atStop:
   expect(f.calls).toHaveLength(atStop.calls)
   expect({ calls: f.calls.length, launches: f.launches.length }).toEqual(before)
   expect(f.manager.executors()).toEqual([])
-  // 停止走 Ctrl+C → client.stop 通道（scope 'run'，engine 对入口会话升级为整件）；shell 不再有协作停止命令。
-  expect(f.stops).toEqual([{ session: work.originSessionId, scope: 'run' }])
+  // 停止走 Ctrl+C 三选 → client.stop 通道（重停档 'collaboration'：整件工作）；轻停（Esc，'run'）不升级、不经此路。
+  expect(f.stops).toEqual([{ session: work.originSessionId, scope: 'collaboration' }])
   expect(f.errors).toEqual([])
   f.mark('stop-verified-before-cleanup', { ownedGone: owned.map(one => ({ ...one, leaderAlive: alive(one.pgid), groupAlive: alive(-one.pgid) })), snapshot: await f.snapshot() })
 }
@@ -268,8 +268,54 @@ test('整体 stop 已持久生效后返回旧 HTTP deliver 响应：不继续执
   } finally { response.release(); await f.close() }
 }, 30000)
 
-test('executor 已发出的交付 RPC 在 stop 后经原通道处理：保存原归属且不得恢复或自动收悉', async () => {
+test('轻停（scope run）只停入口执行者：成员与委派账不动、协作保持 open、交付照常落账并自动唤醒入口', async () => {
   const response = latch()
+  const f = await stopRuntime('stop-light-entry', async call => {
+    if (call.kind !== 'agent') return { text: '标题' }
+    if (call.model === 'entry-model') {
+      if (call.index === 0) return { tool: 'exec', args: { description: '测试命令', command: 'sleep 30', background: true } }
+      if (call.index === 1) return spawnMember
+      if (call.index === 2) return { text: '已派出，成员交付会自动唤醒我；交付前保持等待。' }
+      if (call.index === 3) return { text: '收到交付，待我认收。' }
+      return { text: 'UNEXPECTED_ENTRY_REAWAKEN' }
+    }
+    if (call.model === 'member-model') {
+      if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'stop-accept', delegation: delegationOf(f).delegationId, response: 'accept' } }
+      if (call.index === 1) { await response.promise; return { tool: 'deliver_work', args: { operationId: 'light-entry-delivery', delegation: delegationOf(f).delegationId, ...delivery } } }
+    }
+    return { text: 'UNEXPECTED_WORK_AFTER_BARRIER' }
+  })
+  try {
+    const owned = await ready(f)
+    const work = f.collaboration()!
+
+    // **轻停**（Esc；scope 'run'）：只停入口这一条会话——执行者与它的自有进程组。
+    f.client.stop(work.originSessionId, 'run')
+    await f.wait('入口执行者核销且自有进程组回收', () =>
+      f.launches.filter(one => one.session === work.originSessionId).every(one => one.exited !== undefined) &&
+      owned.every(one => !alive(one.pgid) && !alive(-one.pgid)))
+
+    // **绝不牵连**：成员执行者还活着（真实 HTTP 仍悬着），委派仍是 accepted，协作仍 open。
+    expect(f.launches.find(one => one.session === memberOf(f).sessionId)!.exited).toBeUndefined()
+    expect(delegationOf(f).state).toBe('accepted')
+    expect(work.state).toBe('open')
+
+    // 成员随后交付：照常落账（待入口认收），委派**不**被作废；入口照常被交付唤醒（新一代接管）。
+    response.release()
+    await f.wait('成员交付落账且入口被自动唤醒', () =>
+      delegationOf(f).deliveryMessageId !== undefined &&
+      f.calls.some(one => one.model === 'entry-model' && one.index === 3))
+    // 成员交付落账后入口被唤醒——委派走到认收链的哪一步都可能，**唯独不是作废**（轻停不撤账）。
+    expect(delegationOf(f).state).not.toBe('cancelled')
+    expect(delegationOf(f).deliveryMessageId).toBeDefined()
+    expect(work.state).toBe('open')
+    // 成员执行者全程没被这一下波及（没被 cancel，交付后照常闲在）。
+    expect(f.launches.find(one => one.session === memberOf(f).sessionId)!.exited).toBeUndefined()
+    f.mark('light-stop-verified', { delegations: f.delegations(), work: f.collaboration() })
+  } finally { response.release(); await f.close() }
+}, 30000)
+
+test('executor 已发出的交付 RPC 在 stop 后经原通道处理：保存原归属且不得恢复或自动收悉', async () => {  const response = latch()
   const f = await scenario('stop-inflight-rpc', async f => {
     await response.promise
     return { tool: 'deliver_work', args: { operationId: 'inflight-delivery', delegation: delegationOf(f).delegationId, ...delivery } }

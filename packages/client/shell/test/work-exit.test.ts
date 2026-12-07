@@ -113,15 +113,27 @@ describe('工作中按 Ctrl+C ⇒ 开「当前任务去向」三选（打开本�
     stage.press(ARM)
     stage.press(ENTER) // 默认第一项就是「停止当前工作」
 
-    // ⚠️ **整体那一档**（`run`）——2026-09-26 规划裁决：两项停止**工作范围相同**，
-    // 都必须收回这条会话的在途模型、工具**与后台命令**。局部那一档（`turn`）只送一句
-    // `turn.interrupt` 就回「done」，**那不是「资源确已停止」**，也收不走后台命令
-    // （由头写在 `shell.ts` 的 `taskAction` 那一处）。
-    expect(stage.stops()).toEqual([{ session: 's1', scope: 'run' }])
+    // ⚠️ **重停那一档**（`collaboration`）——2026-12-07 两路裁定：菜单第一项是重停
+    // （整件工作：入口＋全部协作者），收回整件在途模型、工具**与后台命令**；轻停（Esc，
+    // `run`）只停这一条会话，不走这里。局部那一档（`turn`）只送一句
+    // `turn.interrupt` 就回「done」，**那不是「资源确已停止」**，也收不走后台命令。
+    expect(stage.stops()).toEqual([{ session: 's1', scope: 'collaboration' }])
     expect(stage.commands()).toEqual([]) // 停止不经命令面（U50 起它止于管理者）
     const view = stage.shell.getView()
     expect(view.leaving).toBe(false) // 「留在 Magic」——不放行退出
     expect(view.dock.kind).toBe('input') // 屏收了，接着能交代
+  })
+
+  test('Esc＝轻停：直发 `run` 档、只停当前会话，不开三选（2026-12-07 两路裁定）', () => {
+    const stage = withSession(working())
+    stage.press({ kind: 'escape' })
+
+    // **轻停**只停眼前这条会话（在协作里也绝不牵连其他 worker）；「停整件」是重停，
+    // 只从 Ctrl+C 三选的显式选择到达。菜单不开、命令面不发。
+    expect(stage.stops()).toEqual([{ session: 's1', scope: 'run' }])
+    expect(stage.commands()).toEqual([])
+    expect(stage.shell.getView().dock.kind).toBe('input')
+    expect(stage.shell.getView().leaving).toBe(false)
   })
 
   test('「转到后台」⇒ **一条命令都不发**，只放行退出 + **留一条可复制的接回入口**', () => {
@@ -394,7 +406,7 @@ describe('工作中按 Ctrl+C ⇒ 开「当前任务去向」三选（打开本�
     stage.press({ kind: 'down' })
     stage.press(ENTER)
 
-    expect(stage.stops()).toEqual([{ session: 's1', scope: 'run' }])
+    expect(stage.stops()).toEqual([{ session: 's1', scope: 'collaboration' }])
     // 还没核销 ⇒ **不退**（`/exit` 那条「资源确认退出之后」一字不改）
     expect(stage.shell.getView().leaving).toBe(false)
   })
@@ -475,7 +487,7 @@ describe('绑定与竞态：旧菜单不许停新工作', () => {
     ])
 
     stage.press(ENTER)
-    expect(stage.stops()).toEqual([{ session: 's1', scope: 'run' }])
+    expect(stage.stops()).toEqual([{ session: 's1', scope: 'collaboration' }])
   })
 
   test('**另交办了一件新事**（新的一份 `message.user`）⇒ 旧菜单不执行', () => {
@@ -534,7 +546,7 @@ describe('绑定与竞态：旧菜单不许停新工作', () => {
     stage.press(ARM)
 
     stage.press(ENTER)
-    expect(stage.stops()).toEqual([{ session: 's1', scope: 'run' }])
+    expect(stage.stops()).toEqual([{ session: 's1', scope: 'collaboration' }])
   })
 })
 
