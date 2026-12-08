@@ -188,6 +188,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
         ...(node.instantiateSpec.writePaths?.length ? [`声明写入范围：${node.instantiateSpec.writePaths.join('、')}`] : []),
         ...(upstream.length === 0 ? [] : ['', ...upstream]),
         '',
+        '范围与提交纪律：仅修改职责与声明写入范围内的文件；并行成员可能共享同一工作目录，仅在节点职责明确要求时才可 git commit，且只允许逐文件显式 git add <具体路径>，严禁 git add -A / git add . / git commit -a。',
         '完成份内工作后用 deliver_work 交付（结论＋产物引用＋已核验项＋未决项）；受阻或需要改图时用 send_message 向协调者上抛。',
       ].join('\n') },
       { kind: 'entry', ref: work.origin, label: '原交代' },

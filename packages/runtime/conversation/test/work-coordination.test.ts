@@ -92,7 +92,10 @@ test('单会话只给一句提示，真正展开才注完整协作指导', async
   expect(plain).toBe(base)
   expect(plain).toContain(COLLABORATION_HINT)
   expect(plain).not.toContain('收到结果要核验')
-  expect(await collaborationPrompt('base', boundary())).toContain('收到结果要核验')
+  const collab = await collaborationPrompt('base', boundary())
+  expect(collab).toContain('收到结果要核验')
+  expect(collab).toContain('git add -A')
+  expect(collab).toContain('git add .')
 })
 
 test('共同补充发布失败如实保留已落账原文，归还原ref且不请求模型', async () => {

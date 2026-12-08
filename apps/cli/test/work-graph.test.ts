@@ -638,6 +638,7 @@ test('节点读写路径同源闸：冲突图禁止授权开工；修通后授�
     const w1Text = w1Msg.body.map(p => p.kind === 'text' ? p.text : '').join('\n')
     expect(w1Text).toContain('声明读取范围：src/schema.ts')
     expect(w1Text).toContain('声明写入范围：src/api.ts')
+    expect(w1Text).toContain('严禁 git add -A / git add . / git commit -a')
   } finally {
     managed.shutdown('测试清理')
     store.close()

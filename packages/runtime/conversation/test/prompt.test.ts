@@ -208,6 +208,13 @@ describe('身份与交流', () => {
     expect(prompt).not.toContain('先给结论与动作')
     expect(prompt).not.toContain('不展开内部推理')
   })
+
+  test('明确禁止 git add -A / git add . / git commit -a 全量暂存扫入无关改动', () => {
+    expect(prompt).toContain('git add -A')
+    expect(prompt).toContain('git add .')
+    expect(prompt).toContain('git commit -a')
+    expect(prompt).toContain('git add <具体路径>')
+  })
 })
 
 // —— ④ 段边界（装配之逆） ——
