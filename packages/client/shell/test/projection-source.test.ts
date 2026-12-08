@@ -15,11 +15,10 @@ import { inActiveSection, runSummary } from '../src/boards/records/sessions.ts'
  * **本文件锁的是 TUI 渲染消费侧的契约，不冒充在测归并本身**——golden 的作用是
  * 把「TUI 将按什么样的归并语义呈现」钉成锚点，防止规格被随手改弱。
  *
- * 本文件两层：
- * 1. **归并结果的规格锚点**（现在就绿）——unknown 保留、不冒充已停/空闲、成员代次不冒充
- *    整项；以及**今天就能真测**的那半：运行事实 `unknown` 在列表层的呈现守 P7。
- * 2. **TUI 消费侧骨架**（skip，待引擎 T1.4 统一投影帧落地后启用）——届时把第 1 层的
- *    归并结果送到 TUI，断言 `view.runs` == 同一归并结果、revision 跳号跟随不崩、TUI 不自算。
+ * 本文件验证两件事：
+ * 1. **归并结果的规格锚点**（golden）——unknown 保留、不冒充已停/空闲、成员代次不冒充整项；
+ * 2. **运行事实呈现**——`unknown` 在列表层的呈现守 P7（TUI 成员合并消费见 `work-graph.test.ts`，
+ *    逃逸口见 `thinking-and-notices.test.ts`，等待成本文案见 `resource-wait.test.ts`）。
  */
 
 const model: AgentModelConfig = {
@@ -75,10 +74,7 @@ const snapshot = {
   }],
 }
 
-/**
- * 同组事实**应有的**归并结果（golden · 镜像引擎 `mergeCollaborationNative`，已对照真实现校准）。
- * T1.4 落地后，TUI 收到的统一投影应与此一致（见文末 skip 骨架）。
- */
+/** 同组事实**应有的**归并结果（golden · 镜像引擎 `mergeCollaborationNative`，已对照真实现校准）。 */
 const expectedMerged: readonly NativeWork[] = [{
   session: 'origin', title: '回调校验', workspace: ['/project'],
   gen: 3, // 成员代次不冒充整项工作——gen 取入口行
@@ -141,17 +137,4 @@ describe('同一归并结果：TUI 将按它呈现的规格锚点（golden · �
     // unknown 归**活跃段**（需要你/执行中/收尾中/待确认）——不沉进历史，用户看得见。
     expect(inActiveSection('unknown')).toBe(true)
   })
-})
-
-test.skip('TUI 消费侧：runs 视图 == 同一归并结果（待引擎 T1.4 统一投影帧落地后启用）', () => {
-  // 启用时按此清单断言（骨架，先立语义不立实现）：
-  // 1. 送达 TUI 的 works 与上方 `expectedMerged`（同一夹具事实）同一——TUI 不自算归并
-  //    （引擎发帧侧 == merge 输出由 T1.4 验收与 T4 集成复核锁）。
-  // 2. `view.runs` 与送达的 works 同源：session/state/reason/since 逐格一致；
-  //    unknown 行按 unknown 呈现（不显示已停/空闲，P7）。
-  // 3. revision：两拍 5 → 9（跳号）——视图跟随最新拍、不假设连续（P26/P2①）；
-  //    旧拍后到不回写（以 revision 判弃）。
-  // 4. P27 逃逸口：attention/notice 读面进状态栏一行提示，TUI 从字段读、不另算。
-  // 5. waitClass/awaitedByEntry：blocking → 「请稍候，等它结局」；advisory → 「只读，可以不等」；
-  //    none → 通知、不给等待暗示——文案来自字段（P29），重算即违规。
 })
