@@ -21,8 +21,11 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
   mark('沙箱就绪')
   const cert = join(sandbox.root, 'cert.pem'), key = join(sandbox.root, 'key.pem')
   mark('证书')
-  const made = Bun.spawnSync(['/usr/bin/openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=work.test', '-addext', 'subjectAltName=DNS:work.test,DNS:api.deepseek.com'], { stdout: 'ignore', stderr: 'pipe' })
-  if (made.exitCode !== 0) throw new Error(made.stderr.toString())
+  // **异步**起 openssl：spawnSync 会堵死整个 worker 的事件循环——并行风暴下
+  // 实测一次 240s（本轮 trace：证书→fake MCP 之间整段冻结），async 让出循环即免。
+  const made = Bun.spawn(['/usr/bin/openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=work.test', '-addext', 'subjectAltName=DNS:work.test,DNS:api.deepseek.com'], { stdout: 'ignore', stderr: 'pipe' })
+  mark('openssl 已起')
+  if (await made.exited !== 0) throw new Error(await new Response(made.stderr).text())
   const tls = createSecureContext({ cert: readFileSync(cert), key: readFileSync(key) })
   const windows: UiSession[] = []
   const sockets = new Set<Duplex>()

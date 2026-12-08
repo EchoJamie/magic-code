@@ -62,7 +62,7 @@ import os,time,json
 from pathlib import Path
 Path(${JSON.stringify(marker)}).write_text(str(os.getpid()))
 while not Path(${JSON.stringify(release)}).exists(): time.sleep(.01)
-Path(${JSON.stringify(done)}).write_text('finished')
+Path(${JSON.stringify(done)} + '.part').write_text('finished'); Path(${JSON.stringify(done)} + '.part').rename(${JSON.stringify(done)})
 `, { mode: 0o700 })
   const source = new URL('../../../packages/engine/host/src/spawn-manager.ts', import.meta.url).pathname
   const parent = Bun.spawn([process.execPath, '-e', `import {controlEngine} from ${JSON.stringify(source)}; await controlEngine('stop', ${JSON.stringify({ home: g.home, enginePath: native, env: {} })})`], { detached: true, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' })

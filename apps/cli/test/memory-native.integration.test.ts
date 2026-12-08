@@ -25,7 +25,8 @@ test('真实 Swift→Engine→笔记文件及历史→Swift 分页读取，无 A
       cwd: repository, env: { ...process.env, DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer' }, stdout: 'ignore', stderr: 'pipe',
     })
     child = build
-    timer = setTimeout(() => build.kill(), 45000)
+    // swiftc 冷编译在并行风暴下可达数分钟——计时器只防真挂死，别掐死慢编译
+    timer = setTimeout(() => build.kill(), 240_000)
     const [buildCode, buildError] = await Promise.all([build.exited, new Response(build.stderr).text()])
     clearTimeout(timer); timer = undefined; child = undefined
     if (buildCode !== 0) throw new Error(`原生记忆测试编译失败：${buildError}`)
@@ -47,7 +48,7 @@ test('真实 Swift→Engine→笔记文件及历史→Swift 分页读取，无 A
     manager = started.manager
     const native = Bun.spawn([binary], { stdin: new Blob([JSON.stringify({ socket: paths.socket, identity: manager.identity, session: 'native-memory', path: 'MEMORY.md' })]), stdout: 'pipe', stderr: 'pipe', env: { HOME: home } })
     child = native
-    timer = setTimeout(() => native.kill(), 25000)
+    timer = setTimeout(() => native.kill(), 120_000)
     const errors = new Response(native.stderr).text()
     const reader = native.stdout.getReader(), decoder = new TextDecoder()
     let output = ''
