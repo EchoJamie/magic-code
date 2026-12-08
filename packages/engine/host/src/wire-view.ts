@@ -73,8 +73,9 @@ export function clipEntryForWire(entry: Entry, maxBytes: number): Entry {
   for (let round = 0; round < 3 && wireBytesOf(current) > budget; round += 1) {
     const half = Math.max(1, Math.floor(budget / 2))
     const content = clipContent(current.content, half)
-    const payload = current.payload === undefined ? undefined : clipValue(current.payload, half) as Entry['payload']
-    current = { ...current, content, ...(payload === undefined ? {} : { payload }) }
+    // clipValue 递归保持原对象结构不变，仅截短深层字符串。
+    const payload = current.payload === undefined ? undefined : clipValue(current.payload, half)
+    current = { ...current, content, ...(payload === undefined ? {} : { payload }) } as Entry
     budget = Math.max(1, Math.floor(budget / 2))
   }
   return current

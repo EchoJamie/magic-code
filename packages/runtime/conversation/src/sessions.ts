@@ -38,7 +38,6 @@ import type {
   ConversationService,
   Entry,
   EntryRange,
-  ToolResultPayload,
   KernelEvent,
   EventSink,
   EventStamper,
@@ -614,7 +613,10 @@ export async function* readSessionDisplayHistory(records:Pick<SessionRecordsFace
   const text=async(content:import('@magic/contracts').Content)=>'text' in content?content:{text:new TextDecoder().decode(await records.blobs.get(content.blob))}
   for await(const entry of records.readEntries(session,range)) {
     const content=await text(entry.content)
-    const payload=entry.kind==='tool-result'?entry.payload as ToolResultPayload|undefined:undefined
-    yield {...entry,content,...(payload===undefined?{}:{payload:{...payload,output:await text(payload.output)}})}
+    if (entry.kind==='tool-result') {
+      yield {...entry,content,payload:{...entry.payload,output:await text(entry.payload.output)}}
+    } else {
+      yield {...entry,content}
+    }
   }
 }

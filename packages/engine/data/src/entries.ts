@@ -3,14 +3,8 @@
  *
  * 出处：技术方案 · 记录（记录 schema v0 · 条目）· `@magic/contracts` · `entries`。
  *
- * 本文件补的一处**契约形态缺口**（M01 回报占位 9；U02 自决 · 只增不改）：
- * 契约的 `Entry.payload?: EntryPayload` 是可选的松散联合，`kind` 与载荷支的**强对应**
- * 在类型上表达不出来。落码处补两件，皆**只增**：
- * - **写入侧硬闸**——`appendEntry` 处校验对应关系（错配即拒，不落半条坏行）；
- * - **读取侧收窄**——`isToolCallEntry` / `isToolResultEntry` 类型守卫，
- *   消费者 `if (isToolCallEntry(entry))` 即可拿到窄化的 `payload`（不必 `as`）。
- *
- * 若规划侧后续在契约层落「按 kind 的映射」，两处可撤回包内——语义不变。
+ * 写入侧保留运行时硬闸 `assertEntryShape`（校验 SQLite 入库形态与外部 JSON），
+ * 读取侧提供 `isToolCallEntry` / `isToolResultEntry` 运行时守卫校验库内历史行。
  */
 
 import type {
@@ -167,6 +161,7 @@ export function entryParamsOf(id: RecordId, session: SessionId, entry: NewEntry)
 // —— 读取侧 ——
 
 export function entryOfRow(row: EntryRow): Entry {
+  // SQLite 行反序列化边界：kind/payload 在写入侧已由 assertEntryShape 校验，此处按行还原联合形态。
   return {
     id: row.id,
     kind: row.kind as EntryKind,
@@ -178,7 +173,7 @@ export function entryOfRow(row: EntryRow): Entry {
     at: row.at,
     ...(row.turn_id === null ? {} : { turn: row.turn_id }),
     ...(row.source === null ? {} : { source: row.source }),
-  }
+  } as Entry
 }
 
 // —— 类型守卫（只增不改：补契约的强对应缺口）——

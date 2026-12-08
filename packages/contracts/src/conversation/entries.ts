@@ -401,8 +401,9 @@ export type ReasoningState = import('../shared/model.ts').ModelSource & {
 }
 
 /**
- * 条目的载荷（技术方案 · 记录：条目字段「载荷」——工具条目有，`user` 条目自 U33 起有，
- * `assistant` 条目自 U41 起有：供应商要求回传的那份思考，见 `AssistantPayload`）。
+ * 条目载荷——按 `kind` 强对应的各载荷支联合（`Entry` / `NewEntry` 由此判别）：
+ * - `continuation` / `agent-message` / `tool-call` / `tool-result`：**必带**各自载荷；
+ * - `user` / `assistant` / `summary`：**可选**各自载荷（纯文本交代、无思考助手回复或早期摘要不带载荷）。
  */
 export type EntryPayload =
   | { readonly preparation: string; readonly message: import('../ports.ts').ModelMessage }
@@ -413,21 +414,9 @@ export type EntryPayload =
   | UserPayload
   | AssistantPayload
 
-/** 会话条目——对话、工具调用与结果的持久形态（append-only）。 */
-export type Entry = {
+type EntryBase = {
   readonly id: RecordId
-  readonly kind: EntryKind
   readonly content: Content
-  /**
-   * 载荷——`tool-call` / `tool-result` 有（保存实际调用与结果、为重放真源）；
-   * **`user` 条目自 U33 起可有**（随这次交代送出去的技能材料，见 `UserPayload`）；
-   * **`assistant` 条目自 U41 起可有**（供应商要求回传的那份思考，见 `AssistantPayload`）
-   * ——⚠️ **可有＝那一份核准形状**，不是「随便什么都能放」；其余 kind 一个都不带。
-   *
-   * TODO(规划侧)：kind 与载荷支的**强对应**未在类型上表达（此处为可选联合）；
-   * 若需编译期强制，可改为按 kind 的映射——属只增不改，等单元实需时再定。
-   */
-  readonly payload?: EntryPayload
   readonly at: Timestamp
   /**
    * 这条记录属于哪一次交代（`turns.id`）——0.2.0 起写入侧带上，读侧原样返回。
@@ -438,14 +427,23 @@ export type Entry = {
   readonly source?: SessionId
 }
 
-/** 新增条目——未分配 `id` 的条目（`RecordsService.appendEntry` 的入参）。 */
-export type NewEntry = Omit<Entry, 'id'>
+/** 条目 `kind` 与载荷支的编译期强对应判别联合。 */
+export type EntryVariant =
+  | { readonly kind: 'continuation'; readonly payload: { readonly preparation: string; readonly message: import('../ports.ts').ModelMessage } }
+  | { readonly kind: 'agent-message'; readonly payload: AgentMessagePayload }
+  | { readonly kind: 'tool-call'; readonly payload: ToolCallPayload }
+  | { readonly kind: 'tool-result'; readonly payload: ToolResultPayload }
+  | { readonly kind: 'user'; readonly payload?: UserPayload }
+  | { readonly kind: 'assistant'; readonly payload?: AssistantPayload }
+  | { readonly kind: 'summary'; readonly payload?: import('./memory.ts').SummaryPayload }
 
-/**
- * 条目范围（读取用）。
- *
- * TODO(规划侧)：形态未定；占位为可选起止（含端点与否亦未定）。
- */
+/** 会话条目——对话、工具调用与结果的持久形态（append-only）。 */
+export type Entry = EntryBase & EntryVariant
+
+/** 新增条目——未分配 `id` 的条目（`RecordsService.appendEntry` 的入参），保留 `kind` 与载荷的强对应。 */
+export type NewEntry = Omit<EntryBase, 'id'> & EntryVariant
+
+/** 条目读取范围——闭区间含端点 `from ≤ id ≤ to`；省略端点则该侧不限（`from > to` 读空）。 */
 export type EntryRange = {
   /** 诊断读取可包含辅助调用；普通历史与恢复默认排除。 */
   readonly auxiliary?: boolean
@@ -453,14 +451,10 @@ export type EntryRange = {
   readonly to?: RecordId
 }
 
-/**
- * 会话摘要（列表用）。
- *
- * TODO(规划侧)：形态未定；占位为 id + 标题 + 时间
- * （技术方案 · 会话与多会话：标题＝首条消息摘要、可改）。
- */
+/** 会话列表查询过滤条件。 */
 export type SessionQuery = { readonly archived?: boolean; readonly ids?: readonly string[]; readonly workspace?: readonly string[] }
 
+/** 会话摘要——会话目录与跨端投影使用的只读元数据（含标题、工作区归属、归档与最近动态）。 */
 export type SessionSummary = {
   readonly archived: boolean
   readonly canArchive?: boolean

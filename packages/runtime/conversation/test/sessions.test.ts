@@ -707,7 +707,7 @@ test('目录摘要只带一行预览——超长工具结果不随目录下发',
     async *readEntries() { yield { id: 1, kind: 'user', content: { text: '交代' }, at: 1 } },
     readEntriesBack() { return [
       { id: 1, kind: 'user', content: { text: '最近交代\n第二行' }, at: 1 },
-      { id: 2, kind: 'tool-result', content: { text: huge }, at: 2 },
+      { id: 2, kind: 'tool-result', content: { text: huge }, payload: { ok: true, output: { text: huge } }, at: 2 },
     ] },
     async *readEvents() {},
     blobs: { async put() { return 'unused' }, async get() { throw new Error('不该读 blob') } },

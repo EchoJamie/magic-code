@@ -408,7 +408,8 @@ describe('判据 ③ · 两侧配对与半笔（纯函数）', () => {
   })
 
   test('条目形态不符（非工具条目混进 tool-call）——不当在途报出来', () => {
-    const broken: NewEntry = { kind: 'tool-call', content: { text: '' }, at: T0 } // 无载荷
+    // 故意绕过编译期强类型，测试旧库/脏行无载荷时 scanForRecovery 不误判为在途。
+    const broken = { kind: 'tool-call', content: { text: '' }, at: T0 } as unknown as NewEntry
     const scan = scanForRecovery({
       session: SESSION,
       events: [],

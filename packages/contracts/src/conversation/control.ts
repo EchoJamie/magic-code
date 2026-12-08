@@ -155,11 +155,7 @@ export type UserInput = {
   readonly model?: ModelSwitchRequest
 }
 
-/**
- * `input.submit`——用户输入。
- *
- * TODO(规划侧)：技术方案只写「用户输入」，未定负载字段；占位为单文本。
- */
+/** `input.submit`——结构化用户输入，直接承载 `UserInput`（正文、引用、用途、配对键与模型选择）。 */
 export type InputSubmit = { readonly type: 'input.submit' } & UserInput
 
 /** `turn.interrupt`——中断（首站：Ctrl+C）。 */

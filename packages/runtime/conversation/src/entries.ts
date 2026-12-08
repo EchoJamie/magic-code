@@ -153,10 +153,19 @@ export async function appendTextEntry(
   payload?: AssistantPayload,
   knowledge: readonly import('@magic/contracts').KnowledgeReference[] = [],
 ): Promise<RecordId> {
+  const content = await contentOf(text, log)
+  if (kind === 'user') {
+    return log.records.appendEntry({
+      kind,
+      content,
+      ...turnField(log),
+      at: log.now(),
+    })
+  }
   const supplied = knowledge.length === 0 ? payload : { ...payload, knowledge }
   return log.records.appendEntry({
     kind,
-    content: await contentOf(text, log),
+    content,
     ...(supplied === undefined ? {} : { payload: supplied }),
     ...turnField(log),
     at: log.now(),

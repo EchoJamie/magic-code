@@ -277,8 +277,8 @@ describe('判据 1 · 落取回环', () => {
           kind: 'tool-call',
           content: { text: 'exec' },
           at,
-          // 缺载荷——`tool-call` 的名与参数是重放真源，不能省
-        }),
+          // 缺载荷——`tool-call` 的名与参数是重放真源，不能省（故意绕过类型测运行时硬闸）
+        } as unknown as NewEntry),
       ).toThrow(/tool-call/)
       // ⚠️ **原锚**：`user` 条目带**任何**载荷都拒（那时非工具条目一律不带载荷）。
       // **为何变**：U33 起 `user` 条目可以带它自己的载荷——随这次交代送出去的技能材料。
@@ -289,7 +289,7 @@ describe('判据 1 · 落取回环', () => {
           content: { text: '你好' },
           at,
           payload: { id: 'call-exec', name: 'exec', args: {} }, // 工具条目的载荷支，不是技能材料
-        }),
+        } as unknown as NewEntry),
       ).toThrow(/user/)
 
       // U37：图片那一支**收下**（它没有 `text`——内容是字节，落在 blob 里）——
@@ -404,8 +404,8 @@ describe('判据 1 · 落取回环', () => {
           kind: 'tool-result',
           content: { text: '' },
           at,
-          payload: { id: 'call-exec', name: 'exec', args: {} }, // 载荷支错位
-        }),
+          payload: { id: 'call-exec', name: 'exec', args: {} }, // 载荷支错位（故意绕过类型测运行时硬闸）
+        } as unknown as NewEntry),
       ).toThrow(/tool-result/)
 
       // 工具结果的可选位 `plan`（U34）——**只增不改的兼容位**：给了照收、形状不对即拒。

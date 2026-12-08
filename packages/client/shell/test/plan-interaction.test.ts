@@ -18,7 +18,7 @@ import { describe, expect, test } from 'bun:test'
 import chalk from 'chalk'
 import { render, render as inkRender } from 'ink-testing-library'
 import { createElement as h } from 'react'
-import type { Entry, EntryPayload, PlanNote, PlanStep } from '@magic/contracts'
+import type { Entry, PlanNote, PlanStep } from '@magic/contracts'
 import { AppView, TuiApp, breathingOf, liveLayoutOf } from '../src/components/app.ts'
 import { createShell } from '../src/shell.ts'
 import { logLines, rowLines } from '../src/components/log.ts'
@@ -36,14 +36,19 @@ const step = (text: string, status: PlanStep['status'] = 'pending'): PlanStep =>
 const note = (...steps: readonly PlanStep[]): PlanNote => ({ steps, notes: '' })
 
 /** 一条条目（重建那一趟要读的形态）。`text` 是正文（助手 / 用户行按它断言）。 */
-function entry(id: number, kind: Entry['kind'], payload?: EntryPayload, text = ''): Entry {
+function entry<K extends Entry['kind']>(
+  id: number,
+  kind: K,
+  payload?: Extract<Entry, { kind: K }>['payload'],
+  text = '',
+): Extract<Entry, { kind: K }> {
   return {
     id,
     kind,
     content: { text },
     ...(payload === undefined ? {} : { payload }),
     at: 1_700_000_000_000 + id,
-  }
+  } as Extract<Entry, { kind: K }>
 }
 
 /** 一条**带计划**的工具结果条目（内核那一路：结果与计划字段一次落进同一条）。 */

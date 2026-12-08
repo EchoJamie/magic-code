@@ -23,10 +23,12 @@ const PLAN: PlanNote = {
   notes: '约束：保留已输入内容',
 }
 
+type NewEntryWithoutAt = { [K in NewEntry['kind']]: Omit<Extract<NewEntry, { kind: K }>, 'at'> }[NewEntry['kind']]
+
 /** 造一个记录桩 ＋ 逐条落账的小助手（id 由桩按序发）。 */
 function ledger(): {
   records: ReturnType<typeof makeFauxRecords>
-  add: (entry: Omit<NewEntry, 'at'>, at?: number) => RecordId
+  add: (entry: NewEntryWithoutAt, at?: number) => RecordId
 } {
   const records = makeFauxRecords()
   let clock = AT
@@ -35,7 +37,7 @@ function ledger(): {
     records,
     add(entry, at) {
       clock = at ?? clock + 1
-      return records.appendEntry({ ...entry, at: clock })
+      return records.appendEntry({ ...entry, at: clock } as NewEntry)
     },
   }
 }
