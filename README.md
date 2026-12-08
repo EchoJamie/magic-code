@@ -37,7 +37,7 @@ App 可执行文件同样接受这些参数。显式参数保存当前实例 `co
 ## 开发
 
 - **研发规则**：分支、合并与提交见 `rules/分支维护与研发流程.md`；测试分层与门禁见 `rules/TESTING.md`；代理常驻约束见 `AGENTS.md`。
-- **规划材料**（外部）：Obsidian「Magic」工作区 · `Magic Code/交接/`——材料清单（读什么）· 进度台账（当前开发项）· 回报（完成或卡住写回 `<单元号>.md`）；开工第一动作＝对表。
+- **规划材料**（外部）：Obsidian「Magic」工作区 · `Magic Code/`——`进度跟踪/当前基线.md`（代码基线与已知缺口）· `进度跟踪/需求设计.base`（在途视图）· `需求设计/`（U/D 正文）· `现状/latest/`（按功能维护的当前行为）。
 - **工作分解**：单元 · 契约 · 并行切分 · 集成顺序——开发以此为基准。
 - **`playground/`**：试跑区——给 Agent 练手的临时目录，内容不入库。
 
@@ -249,6 +249,6 @@ Magic 能连**你自己配置**的本地 MCP 服务器，把它们的工具交�
 - **合并门禁**：`bun run check` 跑 typecheck、导入分层检查与全部 TS 测试；原生、协议或打包改动加 `bun run check:macos`；发布前 `bun run check:all`（发布仅在用户明确要求时）。
 - **层边界**：`bun run check:imports` 调用 `test/scaffold.test.ts`，检查包表、依赖方向、域包不 import 外壳／装配、fs 只触 `@magic/data`／`@magic/resources`、契约包零运行时依赖、公开面只出 `.`。
 - **覆盖范围**：仓库级守护在 `test/`，包级测试在 `packages/**/test/` 与 `apps/*/test/`；`playground/` 是试跑区，不参与（见 `bunfig.toml`）。
-- **规范正本**：包内职责、拆分判据与测试价值的设计正本在 Obsidian「Magic」的 `Magic Code/设计/技术/架构与边界.md`「代码治理」。
+- **规范正本**：包内职责、拆分判据与测试价值的设计正本在 Obsidian「Magic」的 `Magic Code/现状/latest/架构与边界.md`（与 `管理办法.md`、`rules/`）。
 
 > 建仓：2026-09-16（规划侧）。
