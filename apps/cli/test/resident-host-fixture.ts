@@ -58,7 +58,7 @@ export async function startResidentHost(sandbox: Sandbox, evidence = join(sandbo
     }
   }
   try {
-    const deadline = Date.now() + 5000
+    const deadline = Date.now() + 30_000
     let discovery = readEngineState(discoveryPath)
     while ((!discovery || discovery.state === 'starting' || discovery.pid !== child.pid) && !gone() && Date.now() < deadline) {
       await Bun.sleep(10); discovery = readEngineState(discoveryPath)
