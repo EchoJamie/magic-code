@@ -134,8 +134,6 @@ export function collaborationSummary(snapshot: CollaborationView | undefined): s
   if (snapshot.members.length <= 1 && snapshot.delegations.length === 0 && nodes.length === 0) return undefined
   const consultationOnly = snapshot.members.filter(one => one.agent.agentId !== snapshot.collaboration?.coordinatorId).every(one => one.agent.purpose === 'consultation')
   const label = consultationOnly ? '咨询 Arcane' : '协作'
-  const state = snapshot.collaboration.state
-  if (state === 'closed') return `${label} · 已收尾，结果可查看`
   const members = snapshot.members.filter(one => !consultationEnded(one) && one.agent.reachability !== 'historical')
   const running = members.filter((one) => one.runtime?.state === 'running' && !one.runtime.backgroundWaiting && (!one.runtime.background || one.runtime.action !== undefined)).length
   const needs = members.filter((one) => one.pendingDecisions > 0 || one.delegation?.state === 'clarification')
@@ -152,17 +150,17 @@ export function collaborationSummary(snapshot: CollaborationView | undefined): s
     graphFact,
     needs.length ? `需要你：${needs.map((one) => `${one.agent.name}（${memberState(one).replace(/^需要你：|^需要澄清：/, '')}）`).join('、')}` : '',
     blocked.length ? `受阻：${blocked.map((one) => `${one.agent.name}（${memberState(one)}）`).join('、')}` : '',
-    interrupted && state === 'open' ? '协调承接待核实' : '',
+    interrupted ? '协调承接待核实' : '',
     running ? `${running} 位执行中` : '',
     waiting ? `${waiting} 位等待结果` : '',
     stopping ? '停止收尾中' : '',
-    state === 'closing' ? '正在核对收尾' : '',
   ].filter(Boolean)
   return clean(`${label} · ${facts.join(' · ') || '暂无执行，结果待整合'}`)
 }
 
-const workState: Record<'open' | 'closing' | 'stopped' | 'closed', string> = {
-  open: '进行中', closing: '收尾中', stopped: '已停止', closed: '已收尾',
+/** 协作只有 open 一态（2026-12-08 收尾生命周期退役）——「整件」状态词不再分岔。 */
+const workState: Record<'open', string> = {
+  open: '进行中',
 }
 
 export function collaborationHeader(view: ShellView): readonly string[] {

@@ -126,14 +126,13 @@ export function defineAgentTools(client: CollaborationClient, options?: AgentToo
           ...(optional(args, 'reason') === undefined ? {} : { reason: optional(args, 'reason')! }),
         }
       }),
-    tool('stop_agent', '停止或撤回正在执行的指定委派、子智能体或咨询（consult_arcane）；省略 delegation 时由协调者整体停止全部执行中成员。仅非 DAG 单件委托全部完成后可传 mode="close" 结束协作。',
+    tool('stop_agent', '停止或撤回正在执行的指定委派、子智能体或咨询；省略 delegation 时由协调者整体停止全部执行中成员。',
       { delegation: { type: 'integer', description: '可选：要停止的委派或咨询编号；省略时整体停止' },
-        reason: { ...text, description: '停止原因（mode="stop" 时必填）' },
-        mode: { enum: ['stop', 'close'], description: '默认 stop；仅非 DAG 单件委托全部完成后用 close 触发收尾' } },
+        reason: { ...text, description: '停止原因（必填）' },
+        mode: { enum: ['stop'], description: '默认 stop' } },
       [], args => {
         const mode = args.mode ?? 'stop'
-        if (mode === 'close') return { action: 'close' }
-        if (mode !== 'stop') throw new Error('mode 须是 stop 或 close')
+        if (mode !== 'stop') throw new Error('mode 只接受 stop（close 不是合法 mode）')
         return { action: 'stop', reason: required(args, 'reason'), ...(args.delegation === undefined ? {} : { delegation: number(args, 'delegation') }) }
       }),
     graphTool,

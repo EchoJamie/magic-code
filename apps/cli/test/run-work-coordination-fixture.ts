@@ -62,9 +62,11 @@ export async function collaborationRuntime(
     readonly models?: Record<string, { readonly provider: string; readonly model: string }>
     /** 组级保活宽限（三期）——缺省给短值 800ms，让「挂后台回收」在测试里可观察。 */
     readonly keepAliveMs?: number
+    /** 复用既有沙地根（如先播种 v7 旧库、再由引擎启动完成迁移的用例）；缺省自建临时目录。 */
+    readonly root?: string
   } = {},
 ) {
-  const root = realpathSync(tempDir('magic-collab-run-'))
+  const root = realpathSync(options.root ?? tempDir('magic-collab-run-'))
   /** 这块沙地的目录名；系统提示词里带着它，可据此认出来的是不是自己人。 */
   const runtimeMarker = root.split('/').pop()!
   const magic = magicAt(root)
@@ -83,7 +85,6 @@ export async function collaborationRuntime(
   const lines: string[] = []
   const agentStarts: { gen: number; session: string | null; at: number }[] = []
   const agentExits: { gen: number; at: number; reason: string }[] = []
-  const closedViews: { at: number; liveGenerations: number[]; exitedGenerations: number[] }[] = []
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     try {
       if (request.method === 'GET') return Response.json({ data: [{ id: 'entry-model' }, { id: 'member-model' }, { id: 'descendant-model' }] })
@@ -155,9 +156,6 @@ export async function collaborationRuntime(
   client.onLine(text => lines.push(text))
   client.onEvent(item => {
     events.push(item)
-    if (item.kind === 'collaboration.view' && item.data.collaboration?.state === 'closed') {
-      closedViews.push({ at: Date.now(), liveGenerations: manager.executors().map(one => one.gen), exitedGenerations: agentExits.map(one => one.gen) })
-    }
   })
   const session = () => shell.getView().sessionId
   const collaboration = () => { const id = session(); return id === null ? undefined : store.collaboration.collaborationForSession(id) }
@@ -183,7 +181,7 @@ export async function collaborationRuntime(
     shell.dispose(); client.close()
     for (const window of windows) { window.shell.dispose(); window.client.close() }
   }
-  return { root, magic, workspace, dataDir, calls, titles, foreign, errors, events, commands, lines, agentExits, closedViews, manager, store, client, shell, closeWindows,
+  return { root, magic, workspace, dataDir, port: server.port, calls, titles, foreign, errors, events, commands, lines, agentExits, manager, store, client, shell, closeWindows,
     session, collaboration, members, member, delegation, wait, pick,
     requests: (model = 'entry-model') => calls.filter(call => call.model === model),
     /** 走 `Tab` → 协作列表 → Enter，切进成员子会话（与 `/resume` 同一条会话通路）。 */
@@ -221,7 +219,7 @@ export async function collaborationRuntime(
       const evidence = process.env['MAGIC_COLLAB_RUN_EVIDENCE']
       if (evidence) {
         const dir = resolve(evidence); mkdirSync(dir, { recursive: true })
-        writeFileSync(join(dir, `${name}.json`), JSON.stringify({ proof: 'real-manager-socket-executor-controlled-http', calls, foreign, events, commands, errors, lines, agentExits, closedViews,
+        writeFileSync(join(dir, `${name}.json`), JSON.stringify({ proof: 'real-manager-socket-executor-controlled-http', calls, foreign, events, commands, errors, lines, agentExits,
           windows: windows.map(window => ({ conn: window.client.conn, events: window.events, commands: window.commands })),
           agentStarts, remainingToolProcesses: Bun.spawnSync(['/bin/ps', '-axo', 'pid=,ppid=,pgid=,lstart=,args=']).stdout.toString().split('\n').filter(line => line.includes(root)).map(line => line.replace(/--token \S+/g, '--token [redacted]')),
           inputFacts:members().map(member=>({session:member.sessionId,inputs:store.serviceFor(member.sessionId).inputs.list()})), remainingExecutors: manager.executors(), socket: manager.socketPath }, null, 2))

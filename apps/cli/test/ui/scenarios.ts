@@ -824,8 +824,9 @@ const exitCommand: Scenario = {
     await session.send('/exit ', { until: { text: ' ❯ /exit' }, timeoutMs: 15_000 })
     await session.key('enter')
 
-    // **核销后才退**：状态行回到空闲（done 不落行——结构反馈就是回到 Ready）
-    await session.wait({ text: '● Ready' }, { timeoutMs: 25_000 })
+    // 2026-12-08 裁定：没活在跑，`/exit` **直接退场**——退场那行「恢复此会话」就是凭据。
+    // （旧锚「回 Ready 再退」是「停了再退」时代的：立即退场下状态行随应用收摊消失，等它＝跟收摊赛跑。）
+    await session.wait({ text: '恢复此会话' }, { timeoutMs: 25_000 })
 
     const leaving = await session.capture({ label: '空闲敲 /exit 之后' })
     const report = await session.close({ graceMs: 3_000 })

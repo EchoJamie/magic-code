@@ -100,24 +100,15 @@ test('停止后成员记录原样保留：作废委派照实呈现，不出现�
   }
 })
 
-test('closed 摘要不再把历史拒绝显示为当前受阻，成员原拒绝记录仍可见', () => {
+test('拒绝的委派：受阻摘要带原因，成员行 × · 原因（原因=内容，不是状态词）', () => {
   const rejected: CollaborationView = { ...collaborationFixture, members: collaborationFixture.members.map(one => ({
     ...one, runtime: undefined, delegation: one.delegation === undefined ? undefined : { ...one.delegation, state: 'rejected', reason: '原范围无法承担' },
   })) }
   expect(collaborationSummary(rejected)).toContain('受阻：实现（已拒绝：原范围无法承担）')
-  const closed: CollaborationView = { ...rejected, collaboration: { ...rejected.collaboration!, state: 'closed' },
-    members: rejected.members.map(one => ({ ...one, agent: { ...one.agent, reachability: 'historical' } })),
-    delegations: rejected.delegations.map(one => ({ ...one, state: one.delegationId === 10 ? 'rejected' : 'cancelled' })),
-  }
-  expect(collaborationSummary(closed)).toBe('协作 · 已收尾，结果可查看')
   // 行上记号（× 没成）＋名字 · 原因（原因=内容，不是状态词）；「已拒绝」由 × 说。
-  const rejectedRow = memberRows(closed).find(one => one.value === 'worker')
+  const rejectedRow = memberRows(rejected).find(one => one.value === 'worker')
   expect(rejectedRow?.mark).toBe('×')
   expect(rejectedRow?.label).toBe('实现 · 原范围无法承担')
-  const app = collaborationStage()
-  app.spy.emit(event('collaboration.view', closed))
-  expect(app.screen()).toContain('WorkGraph')
-  expect(app.screen()).not.toContain('受阻')
 })
 
 test('协作列表排除当前会话：主会话不出现，成员行左流（记号 · 名字 · 现状）', () => {

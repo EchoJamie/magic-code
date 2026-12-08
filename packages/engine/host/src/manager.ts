@@ -245,7 +245,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       // shared 位落进行载荷（P0 修复）：执行者侧的判定以账本行为准，
       // 对账/ready 补发的 wake 帧不带 shared 也不会把补充错当普通交代。
       const durable = { ...input, ref: input.ref ?? crypto.randomUUID(), ...(shared ? { shared: true as const } : {}) }
-      const work = store.collaboration.collaborationForSession(session)
       const rejectWith = (reason: string, kind: 'capacity' | 'closing' | 'archived'): never => {
         records.inputs.reject(durable, reason, now(), kind)
         const error = new Error(reason) as Error & { rejectedKind?: 'capacity' | 'closing' | 'archived' }
@@ -253,7 +252,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
         throw error
       }
       if (sessions.isArchived(session)) rejectWith(ARCHIVED_NOTE, 'archived')
-      if (work?.state === 'closing' || work?.state === 'closed') rejectWith('工作收尾中，未受理新输入', 'closing')
       // 容量：每会话 pending 上限（PENDING_INPUT_LIMIT）——到限当场拒，原稿留输入位。
       if (records.inputs.list().filter(one => one.state === 'pending').length >= PENDING_INPUT_LIMIT) rejectWith('待办已满', 'capacity')
       // 受理即落账（事务性发件箱：受理事实持久存在；同 ref 幂等，执行者侧 enqueue 再

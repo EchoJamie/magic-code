@@ -107,7 +107,7 @@ describe('协作 Native 整项工作投影', () => {
     expect(f.records.getAgent(f.coordinator.agentId)?.reachability).toBe('historical')
   })
 
-  test('queued、accepted 与 delivered 未收下仍在整项范围；全员空闲不冒充 closed', () => {
+  test('queued、accepted 与 delivered 未收下仍在整项范围', () => {
     const child = f.spawn('child')
     const idle = [work('origin'), work('child')]
     expect(mergeCollaborationNative(idle, f.snapshot())[0]).toMatchObject({ state: 'idle', affected: true })
@@ -117,22 +117,9 @@ describe('协作 Native 整项工作投影', () => {
       body: [{ kind: 'text', text: '交付待核验' }], at: 11 })
     const delivered = mergeCollaborationNative(idle, f.snapshot())[0]!
     expect(delivered.affected).toBe(true)
-    expect(delivered.reason).not.toBe('已收尾')
     expect(delivered.currentNotice).toBeUndefined()
     f.records.receiveDelivery(f.coordinator.agentId, child.delegation.delegationId, 12)
     expect(mergeCollaborationNative(idle, f.snapshot())[0]?.affected).toBe(false)
-    f.records.beginClosing(f.collaboration.collaborationId, 13)
-    expect(mergeCollaborationNative(idle, f.snapshot())[0]).toMatchObject({ state: 'idle', action: '收尾中', affected: true })
-  })
-
-  test('closed 只投影已收尾，不把正常收尾标成异常停止，也不凭空产生完成事项', () => {
-    const child = f.spawn('child')
-    f.respond(child, 'reject')
-    expect(f.records.closeCollaboration(f.collaboration.collaborationId, 15).closed).toBe(true)
-    const row = mergeCollaborationNative([work('origin', { state: 'stopped', reason: '资源释放', gen: 7 }),
-      work('child', { state: 'stopped' })], f.snapshot())[0]!
-    expect(row).toMatchObject({ state: 'idle', affected: false, reason: '已收尾', gen: 7 })
-    expect(row.action).toBeUndefined()
   })
 
   test('execution 尚未核销而 executor 缺席，保持待核实与 affected；finished 才清除这份阻塞', () => {

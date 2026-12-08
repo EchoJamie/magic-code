@@ -508,11 +508,6 @@ export function installLifecycle(ctx: ManagerContext): void {
     }
     if (shared !== undefined && ['agent.state', 'turn.start', 'turn.end', 'tool.decision', 'message.assistant', 'message.user', 'model.usage'].includes(event.kind)) {
       collaboration.changed()
-      if (event.kind === 'agent.state' && event.data.state === 'waiting') {
-        void collaboration.idle(shared.originSessionId).then(closed => {
-          if (closed) void ctx.notifyStop(run, event)
-        }).catch(error => options.log?.(`协作收尾尚未核实：${String(error)}`))
-      }
     }
 
     ctx.saveRuns()

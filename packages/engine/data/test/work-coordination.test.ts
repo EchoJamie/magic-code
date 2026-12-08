@@ -3,6 +3,7 @@ import { Database } from 'bun:sqlite'
 import type { Entry, AgentMessagePayload } from '@magic/contracts'
 import { createRecordsStore } from '../src/index.ts'
 import { body, fixture, model } from './work-coordination-fixture.ts'
+import { databasePathOf, removeDataDir, tempDataDir } from './tmp.ts'
 
 async function entries(store: ReturnType<typeof createRecordsStore>, session: string): Promise<Entry[]> {
   return Array.fromAsync(store.readEntries(session))
@@ -220,8 +221,6 @@ describe('协作记录 · 委派责任与等待', () => {
       expect(() => f.records.receiveDelivery(a.agent.agentId, id, 15)).toThrow('delegator')
       expect(f.records.receiveDelivery(f.coordinator.agentId, id, 15).receivedAt).toBe(15)
       expect(f.records.respondToDelegation(a.agent.agentId, { operationId: 'reject-second', delegationId: second.delegationId, response: 'reject', reason: 'not suitable', at: 16 }).delegation.state).toBe('rejected')
-      expect(f.records.closeCollaboration(f.collaboration.collaborationId, 17)).toEqual({ closed: true, blockers: [] })
-      expect(f.records.getAgent(a.agent.agentId)?.reachability).toBe('historical')
     } finally { f.close() }
   })
 
@@ -271,41 +270,6 @@ describe('协作记录 · 委派责任与等待', () => {
         expect(r.listExecutions(f.collaboration.collaborationId)[0]?.state).toBe('finished')
         expect(r.getDelegation(a.delegation.delegationId)?.state).toBe('cancelled')
       } finally { reopened.close() }
-    } finally { f.close() }
-  })
-
-  test('已取消的委派不等回执：投递过、从没回过执，也照样能收尾', () => {
-    // 实测事故：四条「已投递、无回执」的取消委派把协作钉死在 closing——成员早已休眠，
-    // 不会再来回执，于是收尾永远落不下去。取消＝不会再有人处理它，不该再等这一声。
-    const f = fixture()
-    try {
-      const a = f.spawn('a'); f.accept(a.delegation.delegationId)
-      const id = f.collaboration.collaborationId
-      f.records.stop({ kind: 'delegation', delegationId: a.delegation.delegationId }, 'withdrawn', 15)
-      f.records.deliver(a.agent.agentId, { operationId: 'late', delegationId: a.delegation.delegationId, body: body('late result'), at: 16 })
-      const late = f.records.getDelegation(a.delegation.delegationId)
-      expect(late?.state).toBe('cancelled')
-      expect(late?.deliveryMessageId).toBeDefined()   // 结果确实投递过
-      expect(late?.receivedAt).toBeUndefined()        // 但协调者从没回执
-      expect(f.records.closeCollaboration(id, 17)).toEqual({ closed: true, blockers: [] })
-    } finally { f.close() }
-  })
-
-  test('整体收尾先关派生，未收下结果与在途执行明确阻塞收尾', () => {
-    const f = fixture()
-    try {
-      const a = f.spawn('a'); f.accept(a.delegation.delegationId)
-      const id = f.collaboration.collaborationId
-      f.records.beginClosing(id, 15)
-      expect(() => f.spawn('no-new-work')).toThrow('closed')
-      expect(f.records.checkAdmission(a.agent.agentId, a.delegation.delegationId).allowed).toBe(true)
-      f.records.beginExecution(a.agent.agentId, { operationId: 'inflight', delegationId: a.delegation.delegationId, runId: 'a', kind: 'tool', at: 16 })
-      f.records.deliver(a.agent.agentId, { operationId: 'delivery', delegationId: a.delegation.delegationId, body: body('done'), at: 17 })
-      expect(f.records.closeCollaboration(id, 18).blockers).toHaveLength(2)
-      f.records.receiveDelivery(f.coordinator.agentId, a.delegation.delegationId, 19)
-      expect(f.records.closeCollaboration(id, 20).blockers).toHaveLength(1)
-      f.records.finishExecution('inflight')
-      expect(f.records.closeCollaboration(id, 21).closed).toBe(true)
     } finally { f.close() }
   })
 })
@@ -493,4 +457,43 @@ test('局部停止排队 B 保留撤回闭包，不取消同成员已接受 A �
     expect(stopActive.agents).toEqual([a.agent.agentId])
     expect(stopActive.executions).toHaveLength(3)
   } finally { f.close() }
+})
+
+test('v7 旧库升级：closing/closed 协作归一为 open，成员 reachability 保持迁移前原值', () => {
+  const dir = tempDataDir()
+  try {
+    // 按当前结构播种两条协作；成员可达性一 active 一 historical，迁移不得改写。
+    const store = createRecordsStore({ dataDir: dir, workspace: ['/original'] })
+    const records = store.collaboration
+    const originA = { sessionId: 'a-root', entryId: store.serviceFor('a-root').appendEntry({ kind: 'user', content: { text: '工作 A' }, at: 1 }) }
+    const originB = { sessionId: 'b-root', entryId: store.serviceFor('b-root').appendEntry({ kind: 'user', content: { text: '工作 B' }, at: 2 }) }
+    const coordinatorA = records.registerAgent({ operationId: 'id-a', sessionId: 'a-root', name: '入口A', role: '', model, at: 3 })
+    const coordinatorB = records.registerAgent({ operationId: 'id-b', sessionId: 'b-root', name: '入口B', role: '', model, at: 4 })
+    const collabA = records.openCollaboration(coordinatorA.agentId, { operationId: 'open-a', origin: originA, at: 5 })
+    const collabB = records.openCollaboration(coordinatorB.agentId, { operationId: 'open-b', origin: originB, at: 6 })
+    const memberA = records.spawn(coordinatorA.agentId, { operationId: 'spawn-a', sessionId: 'member-a', name: '成员A', role: 'builder', responsibility: '', model, at: 7, body: body('A'), scope: 'A', source: originA, authorization: [originA] })
+    records.setReachability(memberA.agent.agentId, 'historical')
+    store.close()
+
+    // 降级为 v7 并注入退役态：A=closing、B=closed。
+    const downgrade = new Database(databasePathOf(dir))
+    try {
+      downgrade.query("UPDATE ledgers SET data = json_set(data, '$.state', ?) WHERE id = ?").run('closing', collabA.collaborationId)
+      downgrade.query("UPDATE ledgers SET data = json_set(data, '$.state', ?) WHERE id = ?").run('closed', collabB.collaborationId)
+      downgrade.query("UPDATE records_meta SET value = ? WHERE key = 'schema_version'").run('7')
+    } finally { downgrade.close() }
+
+    const reopened = createRecordsStore({ dataDir: dir, workspace: [] })
+    try {
+      expect(reopened.collaboration.getCollaboration(collabA.collaborationId)?.state).toBe('open')
+      expect(reopened.collaboration.getCollaboration(collabB.collaborationId)?.state).toBe('open')
+      expect(reopened.collaboration.getAgent(coordinatorA.agentId)?.reachability).toBe('active')
+      expect(reopened.collaboration.getAgent(memberA.agent.agentId)?.reachability).toBe('historical')
+      const snapshot = new Database(databasePathOf(dir), { readonly: true })
+      try {
+        expect(snapshot.query<{ n: number }, []>("SELECT count(*) AS n FROM ledgers WHERE json_extract(data, '$.state') != 'open'").get()?.n).toBe(0)
+        expect(snapshot.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key = 'schema_version'").get()?.value).toBe('8')
+      } finally { snapshot.close() }
+    } finally { reopened.close() }
+  } finally { removeDataDir(dir) }
 })
