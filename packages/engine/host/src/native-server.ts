@@ -136,7 +136,7 @@ export function createNativeServer(options: NativeServerOptions) {
           const target = { t: 'native.runtime.result' as const, request: message.request, serviceInstance: options.identity.serviceInstance }
           const failure = (error: string): NativeResponse => ({ ...target, error })
           if (closed || !options.accepting() || (message.t === 'native.runtime.reconnect' && message.serviceInstance !== options.identity.serviceInstance)) {
-            link.send(failure('Engine 已换代或正在停止，请刷新状态')); break
+            link.send(failure('Engine 已重启或正在停止，请刷新状态')); break
           }
           const owned = runtimeRequests.get(link) ?? new Map<string, { signature: string; result: Promise<NativeResponse> }>()
           runtimeRequests.set(link, owned)
@@ -194,7 +194,7 @@ export function createNativeServer(options: NativeServerOptions) {
         }
         case 'native.session.manage': {
           const valid = !closed && options.accepting() && message.serviceInstance === options.identity.serviceInstance
-          const results = message.items.map(item => valid ? options.manage(item) : { ...item, ok: false, error: 'Engine 已换代或正在停止，请刷新状态' })
+          const results = message.items.map(item => valid ? options.manage(item) : { ...item, ok: false, error: 'Engine 已重启或正在停止，请刷新状态' })
           link.send({ t: 'native.session.managed', request: message.request, serviceInstance: options.identity.serviceInstance, results })
           changed()
           break
@@ -273,7 +273,7 @@ export function createNativeServer(options: NativeServerOptions) {
             break
           }
           if (message.serviceInstance !== options.identity.serviceInstance || !options.accepting()) {
-            link.send({ t: 'native.stopped', request: message.request, session: message.session, phase: 'unconfirmed', note: '服务已换代或正在退出，请刷新当前状态' })
+            link.send({ t: 'native.stopped', request: message.request, session: message.session, phase: 'unconfirmed', note: '服务已重启或正在退出，请刷新当前状态' })
             changed()
             break
           }
@@ -306,7 +306,7 @@ export function createNativeServer(options: NativeServerOptions) {
             }
           }
           if (closed || !options.accepting() || message.serviceInstance !== options.identity.serviceInstance) {
-            reply({ ok: false, error: 'Engine 已换代或正在停止，请刷新状态' })
+            reply({ ok: false, error: 'Engine 已重启或正在停止，请刷新状态' })
             break
           }
           if (message.t === 'native.question.answer') {

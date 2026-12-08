@@ -48,7 +48,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
     },
     resolveModel: input => resolveManagedModel({ magic: host.magic, environment: host.environment(input.session), ...input }),
     start: async agent => {
-      if (closing || !host.accepting()) throw new Error('宿主正在退出')
+      if (closing || !host.accepting()) throw new Error('后台服务正在退出')
       if (host.store.isSessionArchived(agent.sessionId)) throw new Error('会话已归档，请先明确恢复')
       await host.start(agent)
     },
@@ -123,7 +123,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
       const latestPass = nodes.reduce((max, n) => Math.max(max, n.passedAt ?? 0), 0)
       if (announcedAllPassed.get(collaborationId) !== latestPass) {
         announcedAllPassed.set(collaborationId, latestPass)
-        const fact = '工作图全部节点已通过（编排工作已完成），待协调者分析验证并收束汇报'
+        const fact = '工作图全部节点已通过（编排工作已完成），待协调者分析验证并汇报结果'
         host.store.attention.put({
           id: `graph-all-passed:${collaborationId}`,
           session: work.originSessionId,
@@ -138,7 +138,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
         if (coordinator !== undefined) {
           await host.start(coordinator)
           host.input(work.originSessionId, {
-            text: '〔工作图全部节点已通过〕所有节点均已 pass，编排工作已完成；请核对各节点交付、完成材料分析/验证并向用户汇报收束。',
+            text: '〔工作图全部节点已通过〕所有节点均已通过，编排工作已完成；请核对各节点交付、完成分析验证并向用户汇报结果。',
             notice: true,
           }, false)
         }
@@ -400,7 +400,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
     async request(session: string, request: CollaborationRequest): Promise<CollaborationReply> {
       const agent = records.agentForSession(session)
       if (agent === undefined) return { ok: false, reason: '执行连接尚未绑定 Agent 身份' }
-      if ((closing || !host.accepting()) && request.action !== 'deliver' && request.action !== 'read') return { ok: false, reason: '宿主正在退出' }
+      if ((closing || !host.accepting()) && request.action !== 'deliver' && request.action !== 'read') return { ok: false, reason: '后台服务正在退出' }
       if (host.store.isSessionArchived(session) && request.action !== 'deliver' && request.action !== 'read') return { ok: false, reason: '会话已归档，请先明确恢复' }
       return actions.request(agent.agentId, request)
     },
@@ -410,7 +410,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
       if (command.type === 'collaboration.read') return view(session, command.member)
       if (collaboration === undefined) throw new Error('当前会话尚未展开协作')
       if (host.store.isSessionArchived(session) && command.type !== 'collaboration.receive' && command.type !== 'collaboration.abandon') throw new Error('会话已归档，请先明确恢复')
-      if ((closing || !host.accepting()) && command.type !== 'collaboration.receive' && command.type !== 'collaboration.abandon') throw new Error('宿主正在退出')
+      if ((closing || !host.accepting()) && command.type !== 'collaboration.receive' && command.type !== 'collaboration.abandon') throw new Error('后台服务正在退出')
       switch (command.type) {
         case 'collaboration.input': {
           const target = command.member === undefined ? records.getAgent(collaboration.coordinatorId)

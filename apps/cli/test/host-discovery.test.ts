@@ -13,7 +13,7 @@ describe('Engine 发现与显式打开', () => {
       const location = locateHost({ home: g.home })
       expect(readHostDiscovery(location)).toBeUndefined()
       g.publish({ ...g.discovery, base: 'relative' })
-      expect(() => readHostDiscovery(location)).toThrow('服务身份不完整')
+      expect(() => readHostDiscovery(location)).toThrow('服务信息不完整')
       writeFileSync(g.discoveryPath, '{broken')
       expect(() => readHostDiscovery(location)).toThrow('不是有效 JSON')
       expect(readFileSync(g.discoveryPath, 'utf8')).toBe('{broken')

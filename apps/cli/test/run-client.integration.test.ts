@@ -98,7 +98,7 @@ describe('resident-cli 客户端握手与纯观察', () => {
       [{ version: 'wrong' }, '协议或软件版本不匹配'],
       [{ source: '/different/runtime' }, '软件来源不匹配'],
       [{ base: '/different/data' }, '数据实例不匹配'],
-      [{ serviceInstance: 'new-service' }, 'Engine 代次不一致'],
+      [{ serviceInstance: 'new-service' }, 'Engine 实例不一致'],
     ] as const) {
       const g = cliGround()
       const server = fakeApp(g, (link) => link.send({ ...server.welcome, identity: { ...g.identity, ...patch } }))

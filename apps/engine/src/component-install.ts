@@ -147,7 +147,7 @@ export async function installComponents(options: InstallOptions, inspect: Compon
         // 停止返回后，另一个客户端可能抢先启动；在服务锁内再次确认，不能覆盖活动实例。
         const current = readJSON(join(directory, 'runtime/host.json'))
         if (current !== undefined && !['stopped', 'failed'].includes(String(current.state))) throw new Error('Engine 在安装前重新启动，请明确停止后重试')
-        if (current !== undefined && current.pid !== undefined) throw new Error('Engine 退出身份尚未核销，未替换')
+        if (current !== undefined && current.pid !== undefined) throw new Error('旧 Engine 进程尚未确认完全退出，暂未替换')
       }
       privateDirectory(join(directory, 'components'))
       for (const kind of kinds) {

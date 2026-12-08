@@ -271,20 +271,20 @@ function failure(text: string): ToolOutcome {
 function unansweredText(call: InFlightCall): string {
   const asked = call.requested ? '裁决**未答复**' : '未走到裁决'
   return (
-    `（恢复）进程崩溃时该次调用在途，且${asked}——按「拒绝」落账（保守）：` +
+    `（恢复）进程异常退出时该次调用尚未完成，且${asked}——已保守记为未批准：` +
     `${call.name} 未执行、未重放。若确有需要，请重新发起。`
   )
 }
 
 function rejectedText(call: InFlightCall): string {
-  return `（恢复）进程崩溃时该次调用已被**拒绝**——${call.name} 未执行（按拒绝落账）。`
+  return `（恢复）进程异常退出时该次调用已被**拒绝**——${call.name} 未执行（已记录为拒绝）。`
 }
 
 function unconfirmedText(call: InFlightCall): string {
   return (
-    `工具结果未知（执行器中断）；可能已执行，核对后再决定。` +
-    `（恢复）进程崩溃时该次调用（${call.name}）**在途**：已获批准，结果未落库——故**未重跑**（重跑等于追加一次副作用），本次已按「结果未知」记入记录。` +
-    `模型可做：先核对现状（读文件、查状态）再决定是否重新发起，届时照常过闸门／需要用户：无`
+    `工具结果未知（执行进程中断）；可能已执行，核对后再决定。` +
+    `（恢复）进程异常退出时该次调用（${call.name}）尚未完成：已获批准但结果尚未保存——为避免重复副作用**未重跑**，已记为「结果未知」。` +
+    `模型可做：先核对现状（读文件、查状态）再决定是否重新发起，届时仍正常走权限检查／需要用户：无`
   )
 }
 

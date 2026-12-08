@@ -42,13 +42,13 @@ export async function engineCall(input: EngineCall, expectedSource = softwareSou
   const magic = resolveMagicHome({ MAGIC_HOME: input.parent }, input.home)
   const found = readEngineState(input.discovery)
   if (input.action === 'fail-start') {
-    if (!found || found.lifecycle !== input.lifecycle || found.pid !== undefined || found.state !== 'starting') throw new Error('启动结果代次不匹配')
+    if (!found || found.lifecycle !== input.lifecycle || found.pid !== undefined || found.state !== 'starting') throw new Error('启动结果与当前请求实例不匹配')
     const record: HostDiscovery = { ...found, state: 'failed', error: input.error ?? '系统拒绝启动 Engine' }
     writeEngineState(input.discovery, record)
     return { state: 'failed', base: record.base, record, alive: false, error: record.error }
   }
   if (input.action === 'prepare') {
-    if (!input.lifecycle || !input.request) throw new Error('缺少启动代次')
+    if (!input.lifecycle || !input.request) throw new Error('缺少启动实例标识')
     if (found && await engineAlive(found) !== false) throw new Error('旧 Engine 尚未确认停止')
     const record: HostDiscovery = { protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION, source: input.source,
       base: magic.base, serviceInstance: input.request, lifecycle: input.lifecycle, state: 'starting', socket: runPathsOf(magic, tmpdir()).socket }

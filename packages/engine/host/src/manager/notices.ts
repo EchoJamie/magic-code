@@ -50,8 +50,8 @@ export function installNotices(ctx: ManagerContext): void {
     }
     const problem = conn.selectedSession === null || workRoot(target.session) !== workRoot(conn.selectedSession)
       ? '目标不属于当前整件工作'
-      : executor?.executionId !== target.execution ? '执行代次已改变或已经结束'
-        : executor === undefined || !executor.run.connected || executor.link.closed ? '执行实例失联，无法确认命令状态' : undefined
+      : executor?.executionId !== target.execution ? '会话已在新的执行中继续，或已结束'
+        : executor === undefined || !executor.run.connected || executor.link.closed ? '执行进程已断开连接，无法确认命令状态' : undefined
     if (problem || !executor) { publishBackground(conn, { target, outcome: { ok: false, reason: problem ?? '目标不存在' } }); return }
     ctx.deliver(executor, command)
   }
@@ -148,7 +148,7 @@ export function installNotices(ctx: ManagerContext): void {
     const origin = source ?? { session, ...(typeof fact === 'number' ? { event: fact } : {}) }
     const notice = {
       id: noticeKey(session, kind, fact), session: root, source: origin, kind, fact: String(fact), at, unread: true, delivered: false,
-      detail: `${session === root ? '' : `${store.collaboration.agentForSession(session)?.name ?? '成员'}：`}${detail ?? '本轮已收束，原内容暂不可用'}`,
+      detail: `${session === root ? '' : `${store.collaboration.agentForSession(session)?.name ?? '成员'}：`}${detail ?? '本轮已结束，原内容暂不可用'}`,
     }
     if (!store.attention.put(notice)) return
     for (const conn of ctx.terminalClients(root)) conn.link.send({ t: 'notice', notice })
@@ -177,7 +177,7 @@ export function installNotices(ctx: ManagerContext): void {
     if (group !== undefined && kind === 'done' && (group.originSessionId !== session
       || store.collaboration.listDelegations(group.collaborationId).some(one => !['received', 'rejected', 'cancelled'].includes(one.state))
       || backgroundView(session).waiting.length > 0)) return
-    notify(session, kind, stop.id, detail ?? (kind === 'failed' ? '本轮无法继续，具体错误暂不可用' : '本轮已收束，面向用户的回复暂不可用'),
+    notify(session, kind, stop.id, detail ?? (kind === 'failed' ? '本轮无法继续，具体错误暂不可用' : '本轮已结束，回复内容暂不可用'),
       { session, event: kind === 'failed' ? content?.event ?? stop.id : stop.id, ...(kind === 'done' && content?.entry !== undefined ? { entry: content.entry } : {}) }, stop.at)
   }
 

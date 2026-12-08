@@ -116,7 +116,7 @@ export function blockedLinesOf(blocked: BlockedState | undefined, now: number): 
     case 'awaiting-receipt':
       return ['已交付，待主会话认收', `可做：认收／放弃（放弃记未完成） · 入口结束自动认收 · ${waited}`]
     case 'awaiting-settlement':
-      return [`停止待核实：等它核销（执行器可能仍在收尾） · ${waited}`]
+      return [`停止还没确认完成（执行进程可能仍在收尾） · ${waited}`]
     case 'awaiting-reattach':
       return [`执行器失联，等心跳 · 15 秒内转「未确认完成」 · ${waited}`]
     default:

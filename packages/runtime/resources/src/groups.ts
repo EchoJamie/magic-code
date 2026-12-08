@@ -232,7 +232,7 @@ async function reapOnce(handle: ReapTarget, times: ReapTimes): Promise<ReapOutco
 async function identityFailure(handle: ReapTarget): Promise<ReapOutcome | undefined> {
   const current = await startTimeOf(handle.pgid)
   if (!groupAlive(handle.pgid)) return { kind: 'gone' }
-  if (current === undefined) return { kind: 'unprovable', note: `进程组 ${handle.pgid} 的组长身份不可核实，资源未核销` }
+  if (current === undefined) return { kind: 'unprovable', note: `进程组 ${handle.pgid} 的组长身份不可核实，资源尚未确认退出` }
   if (!sameProcess(handle, current)) return { kind: 'stranger', note: `进程组 ${handle.pgid} 的组长身份已改变，未发送信号` }
   return undefined
 }

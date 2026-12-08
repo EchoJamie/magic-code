@@ -104,13 +104,13 @@ export function installLifecycle(ctx: ManagerContext): void {
   }
 
   async function startMember(agent: AgentIdentity): Promise<void> {
-    if (ctx.stopped) throw new Error('管理者正在退出')
+    if (ctx.stopped) throw new Error('后台服务正在退出')
     if (isArchived(agent.sessionId)) throw new Error(ARCHIVED_NOTE)
     let existing = ctx.liveOf(agent.sessionId)
     if (existing?.run.stopping) { await cancelMembers([agent.sessionId]); existing = ctx.liveOf(agent.sessionId) }
     const previous = lastRuns.get(agent.sessionId)
-    if (existing === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) throw new Error('该成员上一代资源仍待核实')
-    if (ctx.stopped) throw new Error('管理者正在退出')
+    if (existing === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) throw new Error('该成员上一次执行的资源尚未确认释放')
+    if (ctx.stopped) throw new Error('后台服务正在退出')
     if (isArchived(agent.sessionId)) throw new Error(ARCHIVED_NOTE)
     const rootSession = workRoot(agent.sessionId)
     const wtId = store.worktrees.getSessionActiveWorktree(rootSession)
@@ -557,7 +557,7 @@ export function installLifecycle(ctx: ManagerContext): void {
     connections.detach(executor, reason)
     executor.link.close()
 
-    options.log?.(`核销第 ${executor.gen} 代执行者（${reason}）`)
+    options.log?.(`回收执行进程 #${executor.gen}（${reason}）`)
     ctx.saveRuns()
 
     ctx.pushRuns(true)

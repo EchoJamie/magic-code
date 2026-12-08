@@ -391,7 +391,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
       if (run === undefined) {
         return finished.has(id)
           ? { ok: true, already: true, note: `${id} 本来就结束了——这一下没有动它` }
-          : { ok: false, reason: `没有 ${id} 这条后台命令（id 记错了？还是已经过了这台机器的这一代）` }
+          : { ok: false, reason: `没有找到后台命令 ${id}（可能编号有误，或属于之前的运行实例）` }
       }
 
       // 标一声：接下来那个退出**不是它自己跑完的**——回执要据实分说（见 `settle`）

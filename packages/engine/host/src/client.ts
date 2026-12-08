@@ -283,7 +283,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
     confirmStop: session => { link.send({ t: 'stop.confirm', session }) },
     markRead(ids) { if (ids.length > 0) link.send({ t: 'read', ids }) },
     close() {
-      link.send({ t: 'bye', why: '窗口收摊' })
+      link.send({ t: 'bye', why: '窗口已关闭' })
       link.close()
     },
     get closed() { return link.closed },

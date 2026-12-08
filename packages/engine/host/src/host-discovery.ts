@@ -52,13 +52,13 @@ export function assertHostIdentity(
   }
   if (typeof identity.base !== 'string' || !isAbsolute(identity.base) ||
       typeof identity.serviceInstance !== 'string' || identity.serviceInstance === '') {
-    throw new Error('Magic Code 服务身份不完整：缺少数据实例、Engine 代次')
+    throw new Error('Magic Code 服务信息不完整：缺少数据实例、Engine 实例标识')
   }
   if (expected.base !== undefined && normalizeDataDir(identity.base) !== normalizeDataDir(expected.base)) {
     throw new Error(`Magic Code 数据实例不匹配：请求=${expected.base}，Engine=${identity.base}；请明确切换基础路径`)
   }
   if (expected.serviceInstance !== undefined && identity.serviceInstance !== expected.serviceInstance) {
-    throw new Error('Magic Code 发现记录与当前 Engine 代次不一致；请重新连接当前 Engine')
+    throw new Error('Magic Code 发现记录与当前 Engine 实例不一致；请重新连接当前 Engine')
   }
 }
 

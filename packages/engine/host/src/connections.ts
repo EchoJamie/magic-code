@@ -180,7 +180,7 @@ export function createClientConnections(changed: () => void, log?: (line: string
       if (conn.target !== executor) continue
       releaseTarget(conn)
       conn.link.send({ t: 'detached', why: reason })
-      if (!executor.run.stopping) conn.link.send({ t: 'line', text: `它那一代执行者收摊了（${reason}）` })
+      if (!executor.run.stopping) conn.link.send({ t: 'line', text: `当前会话的执行进程已退出（${reason}）` })
     }
   }
 

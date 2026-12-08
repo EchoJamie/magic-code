@@ -56,7 +56,7 @@ test('旧 Engine 代次不能停止新 Engine', async () => {
   const f = await fixture()
   try {
     const found = await f.until()
-    await expect(engineCall({ ...f.input, action: 'stop', request: 'old-stop', expected: { ...found, serviceInstance: 'old-generation' } })).rejects.toThrow('代次')
+    await expect(engineCall({ ...f.input, action: 'stop', request: 'old-stop', expected: { ...found, serviceInstance: 'old-generation' } })).rejects.toThrow('Engine 实例')
     expect((await engineCall(f.input)).state).toBe('ready')
     expect((await engineCall({ ...f.input, action: 'stop', request: 'current-stop', expected: found })).state).toBe('stopped')
   } finally { await f.close() }
@@ -152,7 +152,7 @@ test('实例切换的空闲停止与新输入两种顺序：已有责任拒绝�
         while (!accepted && Date.now() < until) await Bun.sleep(10)
         expect(accepted).toBe(true)
         const refused = await engineCall({ ...f.input, action: 'stop', expected: found, request: 'idle-switch', idleOnly: true })
-        expect(refused.state).toBe('failed'); expect(refused.error).toContain('工作责任')
+        expect(refused.state).toBe('failed'); expect(refused.error).toContain('未结束的工作')
         expect((await engineCall(f.input)).state).toBe('ready')
         expect((await engineCall({ ...f.input, action: 'stop', expected: found, request: 'cleanup' })).state).toBe('stopped')
       } else {

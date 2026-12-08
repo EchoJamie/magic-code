@@ -81,7 +81,7 @@ export function createSudoAuth(options: {
 
       signal?.addEventListener('abort', onAbort, { once: true })
       if (!options.link.send({ t: 'question.request', question: { kind: 'secret-auth', requestId, command } })) {
-        finish({ ok: false, reason: 'failed', detail: '管理者连接不可用' })
+        finish({ ok: false, reason: 'failed', detail: '与后台服务的连接不可用' })
       }
     }),
   }
@@ -96,7 +96,7 @@ export function createSudoAuth(options: {
     },
     cancelAll() {
       for (const requestId of [...waiting.keys()]) {
-        options.link.send({ t: 'question.cancel', requestId, reason: '这一轮已收束' })
+        options.link.send({ t: 'question.cancel', requestId, reason: '本轮对话已结束' })
       }
       for (const settle of [...waiting.values()]) settle({ cancelled: true })
       waiting.clear()

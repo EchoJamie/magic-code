@@ -98,7 +98,7 @@ export function installStopping(ctx: ManagerContext): {
       }),
     ]).finally(() => { if (extensionTimer !== undefined) clearTimeout(extensionTimer) })
     await Promise.all(owned.map(executor => escalateStop(executor)))
-    if (owned.some((one) => !one.exited && one.run.ended === undefined)) throw new Error('仍有执行资源未核销')
+    if (owned.some((one) => !one.exited && one.run.ended === undefined)) throw new Error('仍有执行资源尚未确认退出')
     await ctx.runStops.drainReclaims()
     for (const run of lastRuns.values()) {
       if (run.ended === undefined) {
@@ -123,7 +123,7 @@ export function installStopping(ctx: ManagerContext): {
     clearRecord(paths)
     ctx.storeClosed = true
     ctx.store.close()
-    options.log?.(`管理者收摊（${why}）`)
+    options.log?.(`后台管理进程已退出（${why}）`)
     diagnosticLog.write('info', 'manager.stopped', identity)
     await diagnosticLog.close()
     await options.beforeExit?.()

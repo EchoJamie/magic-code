@@ -12,15 +12,15 @@ import { validateWorkGraph } from '@magic/contracts'
  */
 function admissionRefusalOf(reason: string): string {
   const cause =
-    reason === 'host admission closed' ? '宿主正在退出'
-    : reason === 'collaboration or agent admission closed' ? '协作已停止或成员准入已关闭'
+    reason === 'host admission closed' ? '后台服务正在退出'
+    : reason === 'collaboration or agent admission closed' ? '协作已停用或当前成员已不可接收新任务'
     : reason === 'delegation not accepted or cancelled' ? '当前委派未接受或已取消'
     : reason === 'active delegation binding required' ? '这一成员须先接受委派，才能执行工作操作'
     : reason === 'cancellation settling' ? '停止请求正在收尾'
     : reason
   return (
     `这一轮没有开始执行（${cause}）——这一条会自动继续，不需要重发。` +
-    '需要用户：可在输入管理里「立即再试」（立即消费这条输入；不是重试——它没有失败过）。'
+    '需要用户：可在输入管理里「立即再试」（立即处理这条输入；不是重试——它没有失败过）。'
   )
 }
 

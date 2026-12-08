@@ -255,7 +255,7 @@ describe('那五行在真管理者上逐行走一遍', () => {
       fake.emit('turn.end', { reason: 'settled' }, 's-1')
       fake.emit('agent.state', { state: 'waiting' }, 's-1')
       await waitFor('收束回空闲', () => rowOf(client, 's-1')?.state === 'idle')
-      expect(rowOf(client, 's-1')?.progress?.what).toBe('这一轮收束了')
+      expect(rowOf(client, 's-1')?.progress?.what).toBe('本轮已完成')
       expect(asked).toBeGreaterThan(0)
 
       // ⑥ **停止中**——它受理了停止，资源还没退完

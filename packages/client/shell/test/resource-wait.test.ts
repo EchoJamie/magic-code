@@ -96,7 +96,7 @@ describe('blockedLinesOf——阻塞态表逐行（P33 · 裁定草案 §3.6）'
 
   test('等核销：如实说「执行器可能仍在收尾」——不冒充已停（P7）', () => {
     const lines = blockedLinesOf({ kind: 'awaiting-settlement', since: 4_000 }, now)
-    expect(lines.join(' ')).toContain('等它核销')
+    expect(lines.join(' ')).toContain('停止还没确认完成')
     expect(lines.join(' ')).toContain('可能仍在收尾')
   })
 

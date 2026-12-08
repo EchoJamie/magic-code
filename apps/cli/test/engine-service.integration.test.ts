@@ -53,7 +53,7 @@ test('Engine 自持平台托管：并发启动唯一、活动工作拒绝切换�
     const restarted = await controlService('start', { home }, platform)
     expect(restarted.state).toBe('ready'); expect(restarted.base).toBe(failed.base)
     const count = bootstraps
-    await expect(controlService('stop', { home, expected: idle.record! }, platform)).rejects.toThrow(/数据实例|代次/)
+    await expect(controlService('stop', { home, expected: idle.record! }, platform)).rejects.toThrow(/数据实例|Engine 实例/)
     expect((await controlService('status', { home }, platform)).state).toBe('ready')
     expect((await controlService('stop', { home }, platform)).state).toBe('stopped')
     const offline = await controlService('switch', { home, parent: last }, platform)

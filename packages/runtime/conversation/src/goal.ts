@@ -208,7 +208,7 @@ export function createGoalGate(deps: {
       }
       const settled = await stream.result
       if (controller.signal.aborted || failed || settled.complete !== true) {
-        return { at: deps.now(), verdict: 'end', cause: 'needs-you', reason: 'goal 判决器调用失败（本轮按结束收束，如实记录）' }
+        return { at: deps.now(), verdict: 'end', cause: 'needs-you', reason: 'goal 判决器调用失败（本轮按结束处理，如实记录）' }
       }
       const parsed = verdictOf(answer)
       return parsed === undefined

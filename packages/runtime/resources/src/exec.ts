@@ -452,7 +452,7 @@ export async function runCommand(cmd: string, options: CommandOptions): Promise<
     const output = { stdout: stdout.text, stderr: stderr.text, cleanup,
       ...(stdout.truncated || stderr.truncated ? { truncated: true } : {}),
       ...(stdout.incomplete || stderr.incomplete ? { outputIncomplete: true } : {}) }
-    const ending = confirmed ? '自有进程组已退出' : `资源未核销：${cleanup.note}`
+    const ending = confirmed ? '自有进程组已退出' : `资源尚未确认退出：${cleanup.note}`
     const handoverNote = handoverFailure === undefined ? '' : `（本可转后台，但没交出去：${handoverFailure}）`
     if (outcome.kind === 'timeout') return { ok: false, reason: 'timeout', timeoutMs: bound!, message: `命令超时（${bound}ms）；${ending}${handoverNote}`, ...output }
     if (outcome.kind === 'canceled') return { ok: false, reason: 'canceled', message: `命令已取消；${ending}`, ...output }

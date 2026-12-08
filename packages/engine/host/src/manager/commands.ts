@@ -343,9 +343,9 @@ export function installCommands(ctx: ManagerContext): void {
             signal.throwIfAborted()
             const previous = lastRuns.get(request.session)
             let executor = ctx.liveOf(request.session)
-            if (executor?.run.stopping || executor === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) throw new Error('上一代工作责任尚未核销，未执行压缩')
+            if (executor?.run.stopping || executor === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) throw new Error('上一次执行尚未完全结束，暂未执行压缩')
             executor ??= ctx.spawn({ session: request.session, explicit: true, cwd: workspace[0] ?? conn.cwd, environment: conn.environment })
-            if (executor === undefined) throw new Error('无法取得压缩执行责任')
+            if (executor === undefined) throw new Error('无法启动执行进程以完成压缩')
             for (const watcher of clients.values()) if (watcher.selectedSession === request.session && watcher.target !== executor) connections.bind(watcher, executor)
             return await control.compact(executor, request, signal, started)
           } finally { release() }
@@ -367,10 +367,10 @@ export function installCommands(ctx: ManagerContext): void {
         const previous = lastRuns.get(command.session)
         let executor = ctx.liveOf(command.session)
         if (executor?.run.stopping || executor === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) {
-          throw new Error('上一代工作责任尚未核销，未整理笔记')
+          throw new Error('上一次执行尚未完全结束，暂未整理笔记')
         }
         executor ??= ctx.spawn({ session: command.session, explicit: true, cwd: workspace[0] ?? conn.cwd, environment: conn.environment })
-        if (executor === undefined) throw new Error('无法取得整理笔记执行责任')
+        if (executor === undefined) throw new Error('无法启动执行进程以整理笔记')
         for (const watcher of clients.values()) if (watcher.selectedSession === command.session && watcher.target !== executor) connections.bind(watcher, executor)
         sendTidy({ ...base, state: 'running' })
         const state = await control.tidyMemory(executor, base, new AbortController().signal)
@@ -547,8 +547,8 @@ export function installCommands(ctx: ManagerContext): void {
         conn.link.send({
           t: 'line',
           text:
-            `没接上 ${session}：上一次那条执行者还没有证实结束（它可能正在收尾）` +
-            '——同一个会话不能同时起两个。/resume 里那一行标着「状态待确认」',
+            `无法恢复 ${session}：上一次执行尚未确认结束（可能仍在收尾）` +
+            '——同一会话不能同时运行两个进程。/resume 中该条目标记为「状态待确认」',
         })
         return
       }
@@ -564,7 +564,7 @@ export function installCommands(ctx: ManagerContext): void {
         ...(choice === undefined ? {} : { switch: choice }),
       })
       if (spawned === undefined) {
-        conn.link.send({ t: 'line', text: `起不了执行者——没接上 ${session}` })
+        conn.link.send({ t: 'line', text: `无法启动执行进程——未能恢复会话 ${session}` })
         return
       }
       connections.bind(conn, spawned)
@@ -617,11 +617,11 @@ export function installCommands(ctx: ManagerContext): void {
           ctx.stopGenerations.set(live.run, ctx.nextStopGeneration++)
           if (live.run.session !== null) ctx.clearTurnNotice(live.run.session)
           send(live, { t: 'collaboration.wake' })
-          conn.link.send({ t: 'line', text: '执行者已在运行，交代已受理由它继续' })
+          conn.link.send({ t: 'line', text: '会话正在运行中，新消息已接收并将继续处理' })
           return
         }
         // 非 duplicate 的真资源失败（archived/环境不可用等）：输入留账上，对账器兜底。
-        conn.link.send({ t: 'line', text: '起不了执行者——这条交代已受理，会在执行者可用后自动继续' })
+        conn.link.send({ t: 'line', text: '暂时无法启动执行进程——这条消息已记录，会在恢复后自动继续' })
         return
       }
       connections.bind(conn, spawned)
@@ -631,7 +631,7 @@ export function installCommands(ctx: ManagerContext): void {
     }
     const target = conn.target ?? ctx.spawnFresh(conn)
     if (target === undefined) {
-      conn.link.send({ t: 'line', text: '起不了执行者——这条命令没能送到' })
+      conn.link.send({ t: 'line', text: '无法启动执行进程——这条命令未能发送' })
       return
     }
 

@@ -127,9 +127,9 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     if (message.t === 'question.answer') sudo.answer(message)
   })
   link.onClose(() => {
-    for (const done of requests.values()) done({ ok: false, reason: '管理者连接已断开；请求结果可按原 operationId 查询，不自动重做' })
+    for (const done of requests.values()) done({ ok: false, reason: '与后台服务的连接已断开；请求结果可按原 operationId 查询，不会自动重做' })
     requests.clear()
-    for (const done of worktreeRequests.values()) done({ ok: false, reason: '管理者连接已断开；请重试' })
+    for (const done of worktreeRequests.values()) done({ ok: false, reason: '与后台服务的连接已断开；请重试' })
     worktreeRequests.clear()
     sudo.cancelAll()
   })
@@ -164,7 +164,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         requests.set(requestId, resolve)
         if (!link.send({ t: 'collaboration.request', requestId, request })) {
           requests.delete(requestId)
-          resolve({ ok: false, reason: '管理者连接不可用' })
+          resolve({ ok: false, reason: '与后台服务的连接不可用' })
         }
       }),
       cwd,
@@ -181,7 +181,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         worktreeRequests.set(requestId, resolve)
         if (!link.send({ t: 'worktree.request', requestId, request })) {
           worktreeRequests.delete(requestId)
-          resolve({ ok: false, reason: '管理者连接不可用' })
+          resolve({ ok: false, reason: '与后台服务的连接不可用' })
         }
       }),
       ...(options.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: options.activeWorktreeRoot }),
@@ -421,7 +421,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     closing = true
     lifetime.abort()
     if (heartbeat !== undefined) { clearInterval(heartbeat); heartbeat = undefined }
-    options.log?.(`执行者收摊（${why}）`)
+    options.log?.(`执行进程已退出（${why}）`)
 
     /**
      * **先说一声「我受理了、正在退资源」**（U49）——那一格就是**停止中**。

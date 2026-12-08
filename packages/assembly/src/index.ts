@@ -703,7 +703,7 @@ export function assemble(options: AssembleOptions): Assembly {
       if (command.type === 'background.list') {
         if (chain) sink.emit(chain.stamper.stamp('background.state', chain.background?.view() ?? { commands: [], waiting: [] }))
       } else {
-        const outcome = command.target.execution !== executionId ? { ok: false as const, reason: '执行代次已改变' } : await chains.get(command.target.session)?.background?.stop(command.target.id) ?? { ok: false as const, reason: '目标会话不存在' }
+        const outcome = command.target.execution !== executionId ? { ok: false as const, reason: '执行实例已重启或切换' } : await chains.get(command.target.session)?.background?.stop(command.target.id) ?? { ok: false as const, reason: '目标会话不存在' }
         if (chain) sink.emit(chain.stamper.stamp('background.state', { ...(chain.background?.view() ?? { commands: [], waiting: [] }), result: { target: command.target, outcome } }))
       }
     },

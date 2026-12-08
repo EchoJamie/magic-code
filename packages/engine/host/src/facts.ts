@@ -330,7 +330,7 @@ export function progressOf(event: KernelEvent): string | undefined {
     case 'turn.start':
       return '开始这一轮'
     case 'turn.end':
-      return event.data.reason === 'settled' ? '这一轮收束了' : '这一轮没跑完就停了'
+      return event.data.reason === 'settled' ? '本轮已完成' : '本轮未完成即停止'
     case 'model.call.start':
       return `向 ${event.data.model} 发了请求`
     case 'model.call.end':

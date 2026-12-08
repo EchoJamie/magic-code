@@ -305,7 +305,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
     reconnect: async (session: string, gen: number, name: string) => {
       const executor = ctx.liveOf(session)
-      if (executor === undefined || ctx.workStopGeneration(session) !== gen || executor.run.stopping) throw new Error('该工作已结束或换代，未重连')
+      if (executor === undefined || ctx.workStopGeneration(session) !== gen || executor.run.stopping) throw new Error('该会话已结束或已重启，未重连')
       return control.settings(executor, name)
     },
   }
@@ -327,7 +327,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
         const groups = captureCollaborationNative(store.collaboration, sessions.map(session => session.id))
         // **空白预热件不算工作责任**（三期）：无会话、无在途的预热执行者随本次停止回收
         const working = [...executors].some(one => one.run.session !== null || one.run.busy || one.run.turnActive)
-        if (working || [...lastRuns.values()].some(run => run.owned.length > 0 || run.ended === undefined) || mergeCollaborationNative([], groups).some(work => work.affected)) throw new Error('仍有所属工作责任，不能切换基础路径')
+        if (working || [...lastRuns.values()].some(run => run.owned.length > 0 || run.ended === undefined) || mergeCollaborationNative([], groups).some(work => work.affected)) throw new Error('仍有未结束的工作任务或资源，不能切换数据目录')
       }
       const completion = ctx.beginStop('停止 Magic Engine')
       return (async () => {
@@ -439,7 +439,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
     stop(session, gen, report) {
       if (ctx.workStopGeneration(session) !== gen) {
-        report('unconfirmed', '目标已经结束或换代，请刷新当前状态')
+        report('unconfirmed', '目标工作已结束或已重启，请刷新当前状态')
         ctx.native.changed()
         return
       }
