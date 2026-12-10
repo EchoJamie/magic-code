@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { randomBytes } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,6 +24,8 @@ import {
   ensureClusterIdentity,
   generateClusterIdentity,
   loadNetworkFile,
+  privateKeyPemOf,
+  certificatePemOf,
   setClusterListen,
   signClusterHandshake,
 } from '@magic/state'
@@ -929,5 +932,178 @@ describe('TLS 钉扎防御、非法帧与重放/自连/地址更新/重置', () 
     await svcB.applyAction({ type: 'listen.set', enabled: true, host: '127.0.0.1', port: portB })
     fakeClock += 60_000 // 模拟合盖休眠 60 秒后唤醒
     await waitForProjection(svcA, (p) => p.peers[0]?.state === 'online', '休眠唤醒时钟跳变后立即重连上线', 2_500)
+  })
+
+  test('握手超时不卡死在 connecting 且可自动重连；对端重置后重新导入邀请可恢复配对；唤醒探活可识别半开死连接；停监听清退入站对端', async () => {
+    const portB = reservePort()
+    const homeB = makeTempMagic('remediate-b')
+    await setClusterListen(homeB, { enabled: true, host: '127.0.0.1', port: portB })
+    const svcB = createClusterService({
+      magic: homeB,
+      name: 'RemediateB',
+      softwareVersion: '0.2.0-test',
+      timings: FAST_TIMINGS,
+    })
+    await svcB.start()
+    const expB = await svcB.applyAction({ type: 'invite.export' })
+    expect(expB.ok).toBe(true)
+    if (!expB.ok || !expB.encodedInvite || !expB.invite) return
+    const nodeIdB = expB.invite.nodeId
+
+    // 先停掉 svcB，用持有 B 证书但不回 welcome 的服务端制造真实握手超时
+    await svcB.close()
+    const loadedB = loadNetworkFile(homeB)
+    expect(loadedB.ok).toBe(true)
+    if (!loadedB.ok || !loadedB.network.identity) return
+
+    let stallAccepted = 0
+    const stallServer = Bun.serve<{ connId: number }>({
+      hostname: '127.0.0.1',
+      port: portB,
+      tls: {
+        cert: certificatePemOf(loadedB.network.identity.certificate),
+        key: privateKeyPemOf(loadedB.network.identity.privateKey),
+      },
+      fetch(req, srv) {
+        if (new URL(req.url).pathname !== CLUSTER_PATH) return new Response('nope', { status: 404 })
+        if (srv.upgrade(req, { headers: { 'Sec-WebSocket-Protocol': CLUSTER_PROTOCOL }, data: { connId: 1 } })) {
+          return undefined
+        }
+        return new Response('bad', { status: 400 })
+      },
+      websocket: {
+        open(ws) {
+          stallAccepted += 1
+          ws.send(JSON.stringify({ t: 'challenge', nonce: randomBytes(32).toString('base64url') }))
+        },
+        message() {
+          // 故意吞掉 hello 不回 welcome，触发出站 handshakeTimeoutMs
+        },
+      },
+    })
+    cleanupFns.push(() => stallServer.stop(true))
+
+    let fakeClock = 2_000_000
+    const homeA = makeTempMagic('remediate-a')
+    const svcA = createClusterService({
+      magic: homeA,
+      name: 'RemediateA',
+      softwareVersion: '0.2.0-test',
+      timings: {
+        handshakeTimeoutMs: 120,
+        pingIntervalMs: 60_000, // 刻意拉长常态心跳，验证唤醒立即探活而非等常态心跳
+        pongTimeoutMs: 120,
+        backoffMs: [50, 100],
+        jitterRatio: 0,
+        wakeWatchIntervalMs: 30,
+        wakeJumpThresholdMs: 5_000,
+        now: () => fakeClock,
+      },
+    })
+    cleanupFns.push(() => svcA.close())
+    await svcA.start()
+
+    // 1. 出站握手超时 -> 不卡在 connecting，退出到 reconnecting，待 B 恢复后自动连成 online
+    await svcA.applyAction({
+      type: 'invite.import',
+      invite: expB.encodedInvite,
+      endpoint: `127.0.0.1:${portB}`,
+    })
+    await waitForProjection(svcA, (p) => p.peers[0]?.state === 'reconnecting' && stallAccepted >= 1, '握手超时进入 reconnecting')
+    await stallServer.stop(true)
+
+    const liveB = startManagedService(homeB, 'LiveB')
+    await liveB.start()
+    await waitForProjection(svcA, (p) => p.peers[0]?.state === 'online', '恢复真实服务后自动重连上线')
+    await waitForProjection(liveB, (p) => p.peers.some((x) => x.state === 'online'), 'B 收到 A 入站上线')
+
+    // 2. B 停监听 -> B 上仅入站的对端立即下线为 offline
+    const disableB = await liveB.applyAction({ type: 'listen.set', enabled: false })
+    expect(disableB.ok).toBe(true)
+    const bAfterDisable = await waitForProjection(
+      liveB,
+      (p) => !p.listening && p.peers.every((x) => x.state === 'offline'),
+      '停监听后仅入站对端确定转为 offline',
+    )
+    expect(bAfterDisable.peers[0]?.state).toBe('offline')
+
+    await liveB.applyAction({ type: 'listen.set', enabled: true, host: '127.0.0.1', port: portB })
+    await waitForProjection(svcA, (p) => p.peers[0]?.state === 'online', '重开监听后恢复在线')
+
+    // 3. 对端执行重置/移除后，发起端直接导入对方新邀请码可重新完成互认（尽管本地曾为 paired=true）
+    const resetB = await liveB.applyAction({ type: 'pairing.reset' })
+    expect(resetB.ok).toBe(true)
+    await waitForProjection(svcA, (p) => p.peers[0]?.state === 'attention', 'B 重置后 A 进入 attention')
+    const freshExpB = await liveB.applyAction({ type: 'invite.export' })
+    expect(freshExpB.ok).toBe(true)
+    if (!freshExpB.ok || !freshExpB.encodedInvite) return
+
+    const reimportRes = await svcA.applyAction({
+      type: 'invite.import',
+      invite: freshExpB.encodedInvite,
+      endpoint: `127.0.0.1:${portB}`,
+    })
+    expect(reimportRes.ok).toBe(true)
+    await waitForProjection(svcA, (p) => p.peers[0]?.state === 'online', '导入新邀请后重新配对上线')
+    const diskA = loadNetworkFile(homeA)
+    expect(diskA.ok && diskA.network.peers[nodeIdB]?.paired).toBe(true)
+    expect(diskA.ok && diskA.network.peers[nodeIdB]?.pendingAccessKey).toBeUndefined()
+
+    // 4. 半开黑洞转发器 + 时钟跳变：验证唤醒立即向 online 连接发 ping 并在 pongTimeoutMs 内识别失联
+    const mapPort = reservePort()
+    let dropTraffic = false
+    const bhSockets = new Set<Socket<{ peer?: Socket<any>; pending: Uint8Array[] }>>()
+    const bhListener = Bun.listen<{ peer?: Socket<any>; pending: Uint8Array[] }>({
+      hostname: '127.0.0.1',
+      port: mapPort,
+      socket: {
+        open(client) {
+          client.data = { pending: [] }
+          bhSockets.add(client)
+          void Bun.connect<{ peer?: Socket<any>; pending: Uint8Array[] }>({
+            hostname: '127.0.0.1',
+            port: portB,
+            socket: {
+              open(up) {
+                up.data = { peer: client, pending: [] }
+                client.data.peer = up
+                bhSockets.add(up)
+                for (const c of client.data.pending) up.write(c)
+                client.data.pending.length = 0
+              },
+              data(_up, bytes) {
+                if (!dropTraffic) client.write(bytes)
+              },
+              close() { client.end() },
+              error() { client.terminate() },
+            },
+          })
+        },
+        data(client, bytes) {
+          if (dropTraffic) return
+          if (client.data.peer) client.data.peer.write(bytes)
+          else client.data.pending.push(new Uint8Array(bytes))
+        },
+        close(sock) { bhSockets.delete(sock); sock.data.peer?.end() },
+        error(sock) { bhSockets.delete(sock); sock.data.peer?.terminate() },
+      },
+    })
+    cleanupFns.push(() => {
+      for (const s of bhSockets) try { s.terminate() } catch {}
+      bhListener.stop(true)
+    })
+
+    await svcA.applyAction({ type: 'peer.endpoint', nodeId: nodeIdB, endpoint: `127.0.0.1:${mapPort}` })
+    await waitForProjection(svcA, (p) => p.peers[0]?.state === 'online' && p.peers[0]?.endpoint === `127.0.0.1:${mapPort}`, '经黑洞转发器上线')
+
+    // 静默丢包模拟半开死连接（无 FIN/RST），随后模拟休眠唤醒时钟跳变
+    dropTraffic = true
+    fakeClock += 60_000
+    await waitForProjection(
+      svcA,
+      (p) => p.peers[0]?.state === 'reconnecting',
+      '唤醒立即探活识别半开死连接并转入 reconnecting',
+      1_500,
+    )
   })
 })

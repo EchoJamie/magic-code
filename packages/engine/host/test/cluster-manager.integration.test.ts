@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -15,6 +15,7 @@ import {
   connectManager,
   createStandaloneClusterPort,
   linkOf,
+  readOfflineClusterProjection,
   runPathsOf,
   socketHandlers,
   softwareSource,
@@ -284,5 +285,17 @@ describe('U142 Manager + NativeServer + Wire 集群集成', () => {
     expect(refreshed.nodeId).toBeDefined()
     expect(spawns).toBe(0)
     expect(manager.executors()).toHaveLength(0)
+  })
+
+  test('readOfflineClusterProjection 在 network.json 损坏时于 projection.listenError 暴露错误原因', () => {
+    const magic = makeTempMagic('corrupt-offline')
+    mkdirSync(magic.base, { recursive: true })
+    writeFileSync(join(magic.base, 'network.json'), '{not-valid-json')
+    const res = readOfflineClusterProjection(magic)
+    expect(res.ok).toBe(false)
+    if (!res.ok) {
+      expect(res.projection.listenError).toBe(res.error)
+      expect(res.error).toContain('JSON')
+    }
   })
 })

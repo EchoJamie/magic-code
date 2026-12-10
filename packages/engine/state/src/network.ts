@@ -816,7 +816,7 @@ export async function importClusterInvite(
           }
         : existing?.target
 
-    const alreadyPaired = existing?.paired === true
+    // 重新导入新鲜邀请码时清除旧已配对标记并写入新 pendingAccessKey，支持对端重置/移除后重新互认
     const peer: ClusterPeerRecord = {
       publicKey: invite.publicKey,
       certificate: certCheck.certificatePem,
@@ -825,9 +825,9 @@ export async function importClusterInvite(
         cleanLabel ??
         resolvedEndpoint ??
         invite.nodeId.slice(0, 12),
-      paired: alreadyPaired,
+      paired: false,
       ...(target === undefined ? {} : { target }),
-      ...(alreadyPaired ? {} : { pendingAccessKey: invite.accessKey }),
+      pendingAccessKey: invite.accessKey,
     }
 
     const next: ClusterNetworkFile = {

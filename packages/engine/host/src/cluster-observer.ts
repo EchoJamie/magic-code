@@ -299,7 +299,7 @@ export function readOfflineClusterProjection(magic: MagicHome): {
     return {
       ok: false,
       error: loaded.error,
-      projection: DEFAULT_CLUSTER_PROJECTION,
+      projection: { ...DEFAULT_CLUSTER_PROJECTION, listenError: loaded.error },
     }
   }
   return {

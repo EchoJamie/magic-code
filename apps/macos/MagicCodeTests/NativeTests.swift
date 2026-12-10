@@ -2573,4 +2573,75 @@ extension NativeTests {
         offlineModel.performClusterAction(.reconnect(nodeId: nil))
         XCTAssertEqual(offlineModel.clusterError, "本机 Engine 未运行，无法立即重连；启动后将自动连接已启用节点")
     }
+
+    @MainActor func testPairingResetClearsExportedInviteAndDisconnectClearsClusterState() async throws {
+        let localId = String(repeating: "a", count: 64)
+        let clusterObj: [String: Any] = [
+            "nodeId": localId,
+            "listen": ["enabled": true, "host": "0.0.0.0", "port": 47471],
+            "listening": true,
+            "peers": [],
+        ]
+        let (model, room) = try controlledModel(options: ["observerControl": true])
+        defer { model.systemQuit {} }
+        model.start()
+        try await eventually { model.isCurrent }
+        let service = try XCTUnwrap(model.identity).serviceInstance
+        try observerCommand(room, [
+            "message": [
+                "t": "native.projection",
+                "projection": [
+                    "serviceInstance": service,
+                    "revision": 2,
+                    "accepting": true,
+                    "works": [],
+                    "cluster": clusterObj,
+                ],
+            ],
+        ])
+        try await eventually { model.cluster?.nodeId == localId }
+
+        model.performClusterAction(.inviteExport(suggestedEndpoint: nil))
+        try await eventually {
+            traces(room).contains {
+                let msg = $0["message"] as? [String: Any]
+                let action = msg?["action"] as? [String: Any]
+                return msg?["t"] as? String == "native.cluster.action" && action?["type"] as? String == "invite.export"
+            }
+        }
+        let exportReq = try XCTUnwrap(traces(room).compactMap { ($0["message"] as? [String: Any]) }.last(where: { ($0["action"] as? [String: Any])?["type"] as? String == "invite.export" })?["request"] as? String)
+        try observerCommand(room, [
+            "message": [
+                "t": "native.cluster.result",
+                "request": exportReq,
+                "ok": true,
+                "projection": clusterObj,
+                "encodedInvite": "stale-invite-secret",
+            ],
+        ])
+        try await eventually { model.clusterExportedInvite == "stale-invite-secret" }
+
+        model.performClusterAction(.pairingReset)
+        try await eventually {
+            traces(room).contains {
+                let msg = $0["message"] as? [String: Any]
+                let action = msg?["action"] as? [String: Any]
+                return msg?["t"] as? String == "native.cluster.action" && action?["type"] as? String == "pairing.reset"
+            }
+        }
+        let resetReq = try XCTUnwrap(traces(room).compactMap { ($0["message"] as? [String: Any]) }.last(where: { ($0["action"] as? [String: Any])?["type"] as? String == "pairing.reset" })?["request"] as? String)
+        try observerCommand(room, [
+            "message": [
+                "t": "native.cluster.result",
+                "request": resetReq,
+                "ok": true,
+                "projection": clusterObj,
+            ],
+        ])
+        try await eventually { model.clusterExportedInvite == nil && model.clusterNote == "集群操作已完成" }
+
+        var finished = false
+        model.requestQuit { finished = true }
+        try await eventually { finished }
+    }
 }

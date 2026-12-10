@@ -12,6 +12,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import type { Server, ServerWebSocket } from 'bun'
 import {
   CLUSTER_MAX_FRAME_BYTES,
+  CLUSTER_MAX_SEND_BACKLOG_BYTES,
   CLUSTER_PATH,
   CLUSTER_PROTOCOL,
   decodeClusterWireMessage,
@@ -136,6 +137,7 @@ type OutboundAttempt = {
   authenticating: boolean
   aborted: boolean
   superseded: boolean
+  transientClose?: boolean
   handshakeTimer?: ReturnType<typeof setTimeout>
 }
 
@@ -345,6 +347,53 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     conn.pendingPingId = undefined
   }
 
+  const sendClusterFrame = (
+    direction: 'outbound' | 'inbound',
+    wireMsg: ClusterWireMessage,
+    bufferedBytes: () => number,
+    write: (payload: string) => void,
+    close: (code: number, reason: string) => void,
+  ): void => {
+    const payload = JSON.stringify(wireMsg)
+    const bytes = Buffer.byteLength(payload, 'utf8')
+    if (bytes > CLUSTER_MAX_FRAME_BYTES) {
+      safeLog('warn', `cluster.${direction}.frame_too_large`, { bytes, type: wireMsg.t })
+      return
+    }
+    if (bufferedBytes() + bytes > CLUSTER_MAX_SEND_BACKLOG_BYTES) {
+      safeLog('warn', `cluster.${direction}.backlog_exceeded`, {
+        buffered: bufferedBytes(),
+        bytes,
+        limit: CLUSTER_MAX_SEND_BACKLOG_BYTES,
+      })
+      close(1009, 'send-backlog-exceeded')
+      return
+    }
+    write(payload)
+  }
+
+  const sendHeartbeatPing = (peer: PeerRuntime, conn: ActiveConnection): void => {
+    if (closed || conn.closed || peer.activeConn !== conn) return
+    if (conn.pendingPingId !== undefined) return
+    const pingId = randomUUID()
+    conn.pendingPingId = pingId
+    try {
+      conn.send({ t: 'ping', id: pingId })
+    } catch {
+      conn.close(1011, 'ping-send-failed')
+      return
+    }
+    if (conn.closed) {
+      conn.pendingPingId = undefined
+      return
+    }
+    conn.pongTimer = setTimeout(() => {
+      if (conn.closed || conn.pendingPingId !== pingId) return
+      safeLog('warn', 'cluster.pong.timeout', { nodeId: peer.nodeId, direction: conn.direction })
+      conn.close(1001, 'pong-timeout')
+    }, pongTimeoutMs)
+  }
+
   const startHeartbeat = (peer: PeerRuntime, conn: ActiveConnection): void => {
     stopHeartbeat(conn)
     if (closed || conn.closed || pingIntervalMs <= 0) return
@@ -354,29 +403,25 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         stopHeartbeat(conn)
         return
       }
-      if (conn.pendingPingId !== undefined) return
-      const pingId = randomUUID()
-      conn.pendingPingId = pingId
-      try {
-        conn.send({ t: 'ping', id: pingId })
-      } catch {
-        conn.close(1011, 'ping-send-failed')
-        return
-      }
-      conn.pongTimer = setTimeout(() => {
-        if (conn.closed || conn.pendingPingId !== pingId) return
-        safeLog('warn', 'cluster.pong.timeout', { nodeId: peer.nodeId, direction: conn.direction })
-        conn.close(1001, 'pong-timeout')
-      }, pongTimeoutMs)
+      sendHeartbeatPing(peer, conn)
     }, pingIntervalMs)
   }
 
-  const closeOutboundAttempt = (attempt: OutboundAttempt, code = 1000, reason = 'aborted'): void => {
+  const closeOutboundAttempt = (
+    attempt: OutboundAttempt,
+    code = 1000,
+    reason = 'aborted',
+    abort = true,
+  ): void => {
     if (attempt.handshakeTimer !== undefined) {
       clearTimeout(attempt.handshakeTimer)
       attempt.handshakeTimer = undefined
     }
-    attempt.aborted = true
+    if (abort) {
+      attempt.aborted = true
+    } else {
+      attempt.transientClose = true
+    }
     try {
       attempt.ws.close(code, reason)
     } catch {
@@ -655,9 +700,9 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     let fatalErrorCode: ClusterErrorCode | undefined
 
     attempt.handshakeTimer = setTimeout(() => {
-      if (attempt.authenticated || attempt.aborted) return
+      if (attempt.authenticated || attempt.aborted || attempt.transientClose) return
       safeLog('warn', 'cluster.outbound.handshake_timeout', { nodeId: peer.nodeId })
-      closeOutboundAttempt(attempt, 1008, 'handshake-timeout')
+      closeOutboundAttempt(attempt, 1008, 'handshake-timeout', false)
     }, handshakeTimeoutMs)
 
     const failOutboundFatal = (code: ClusterErrorCode, sendError = true): void => {
@@ -673,7 +718,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     }
 
     ws.addEventListener('error', (event) => {
-      if (attempt.aborted || attempt.superseded) return
+      if (attempt.aborted || attempt.superseded || attempt.transientClose) return
       if (isTlsFailure(event)) {
         tlsFailed = true
         safeLog('warn', 'cluster.outbound.tls_failed', {
@@ -684,7 +729,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     })
 
     ws.addEventListener('message', (event) => {
-      if (attempt.aborted || attempt.superseded) return
+      if (attempt.aborted || attempt.superseded || attempt.transientClose) return
       const data = event.data
       if (typeof data !== 'string' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
         failOutboundFatal('PROTOCOL_ERROR')
@@ -721,8 +766,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             return
           }
           if (network.identity === undefined || selfNodeId === undefined) {
-            attempt.aborted = true
-            closeOutboundAttempt(attempt, 1011, 'store-unavailable')
+            closeOutboundAttempt(attempt, 1011, 'store-unavailable', false)
             return
           }
 
@@ -756,7 +800,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
           try {
             ws.send(JSON.stringify(hello))
           } catch {
-            closeOutboundAttempt(attempt, 1011, 'hello-send-failed')
+            closeOutboundAttempt(attempt, 1011, 'hello-send-failed', false)
           }
           return
         }
@@ -774,7 +818,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
           }
           // STORE_UNAVAILABLE 等瞬态错误
           peer.lastError = msg.code
-          closeOutboundAttempt(attempt, 1011, msg.code)
+          closeOutboundAttempt(attempt, 1011, msg.code, false)
           return
         }
 
@@ -843,8 +887,13 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
               failOutboundFatal(committed.code, false)
             } else {
               peer.lastError = committed.error
-              closeOutboundAttempt(attempt, 1011, 'commit-failed')
+              closeOutboundAttempt(attempt, 1011, 'commit-failed', false)
             }
+            return
+          }
+
+          if (!peers.has(peer.nodeId)) {
+            closeOutboundAttempt(attempt, 1000, 'peer-removed')
             return
           }
 
@@ -872,7 +921,13 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             closed: false,
             send(wireMsg) {
               if (this.closed || ws.readyState !== WebSocket.OPEN) return
-              ws.send(JSON.stringify(wireMsg))
+              sendClusterFrame(
+                'outbound',
+                wireMsg,
+                () => ws.bufferedAmount,
+                (payload) => ws.send(payload),
+                (code, reason) => this.close(code, reason),
+              )
             },
             close(code = 1000, reason = 'closing') {
               if (this.closed) return
@@ -1019,6 +1074,30 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
   const inboundWrappers = new Map<number, ActiveConnection>()
 
   const stopListener = async (): Promise<void> => {
+    for (const conn of [...inboundConns.values()]) {
+      if (conn.handshakeTimer !== undefined) {
+        clearTimeout(conn.handshakeTimer)
+        conn.handshakeTimer = undefined
+      }
+      conn.closed = true
+      try {
+        conn.ws.close(1000, 'listener-stopped')
+      } catch {
+        // ignore
+      }
+      const wrapper = inboundWrappers.get(conn.connId)
+      if (wrapper !== undefined) {
+        inboundWrappers.delete(conn.connId)
+        wrapper.closed = true
+        const peerRuntime = conn.peerNodeId !== undefined ? peers.get(conn.peerNodeId) : undefined
+        if (peerRuntime !== undefined) {
+          handleActiveDisconnect(peerRuntime, wrapper)
+        }
+      }
+    }
+    inboundConns.clear()
+    inboundWrappers.clear()
+
     if (server !== undefined) {
       const current = server
       server = undefined
@@ -1097,6 +1176,8 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         },
         websocket: {
           maxPayloadLength: CLUSTER_MAX_FRAME_BYTES * 2,
+          backpressureLimit: CLUSTER_MAX_SEND_BACKLOG_BYTES,
+          closeOnBackpressureLimit: true,
           sendPings: false,
           open(ws) {
             if (closed) {
@@ -1300,7 +1381,13 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
                   closed: false,
                   send(wireMsg) {
                     if (this.closed || conn.closed) return
-                    ws.send(JSON.stringify(wireMsg))
+                    sendClusterFrame(
+                      'inbound',
+                      wireMsg,
+                      () => ws.getBufferedAmount(),
+                      (payload) => { ws.send(payload) },
+                      (code, reason) => this.close(code, reason),
+                    )
                   },
                   close(code = 1000, reason = 'closing') {
                     if (this.closed) return
@@ -1532,8 +1619,12 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     void enqueueOp(async () => {
       if (closed) return
       for (const peer of peers.values()) {
+        if (peer.activeConn !== undefined && !peer.activeConn.closed) {
+          sendHeartbeatPing(peer, peer.activeConn)
+          continue
+        }
         if (peer.record.target?.enabled !== true) continue
-        if (peer.activeConn !== undefined || peer.outboundAttempt !== undefined) continue
+        if (peer.outboundAttempt !== undefined) continue
         if (peer.state === 'attention') continue
         if (peer.reconnectTimer === undefined && peer.state !== 'reconnecting') continue
         clearReconnectTimer(peer)
@@ -1698,6 +1789,10 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
               peer.lastError = undefined
             }
             for (const conn of inboundConns.values()) {
+              if (conn.handshakeTimer !== undefined) {
+                clearTimeout(conn.handshakeTimer)
+                conn.handshakeTimer = undefined
+              }
               conn.closed = true
               try {
                 conn.ws.close(1000, 'pairing-reset')

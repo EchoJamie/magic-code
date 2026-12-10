@@ -11,6 +11,7 @@ export const CLUSTER_DEFAULT_PORT = 47471
 export const NETWORK_FILE_NAME = 'network.json' as const
 export const NETWORK_FILE_VERSION = 1 as const
 export const CLUSTER_MAX_FRAME_BYTES = 65_536
+export const CLUSTER_MAX_SEND_BACKLOG_BYTES = 256 * 1024
 
 /** 64 位小写十六进制节点标识（SPKI DER 公钥的 SHA-256）。 */
 export type ClusterNodeId = string

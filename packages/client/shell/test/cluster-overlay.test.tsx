@@ -218,4 +218,72 @@ describe('TUI /cluster 视图与独立模式', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  test('/cluster 在初始投影为空时改端口不误开监听；重置配对后清除旧邀请回显', async () => {
+    let current: ClusterProjection | undefined
+    const listeners = new Set<(p: ClusterProjection) => void>()
+    const actions: ClusterAction[] = []
+    const root = mkdtempSync(join(tmpdir(), 'u142-tui-port-'))
+    try {
+      const magic = resolveMagicHome({ MAGIC_HOME: root }, root)
+      const shell = createShell(
+        { send() {}, subscribe() { return () => {} } },
+        {
+          settingsOnly: true,
+          magicBase: magic.base,
+          cluster: {
+            current: () => current,
+            subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+            refresh: async () => current ?? { listen: { enabled: false, host: '0.0.0.0', port: 47471 }, listening: false, peers: [] },
+            applyAction: async (action) => {
+              actions.push(action)
+              if (action.type === 'invite.export') {
+                const next: ClusterProjection = current ?? { nodeId: 'd'.repeat(64), listen: { enabled: false, host: '0.0.0.0', port: 47471 }, listening: false, peers: [] }
+                current = next
+                return { ok: true, projection: next, encodedInvite: 'sensitive-invite-token-xyz' }
+              }
+              if (action.type === 'pairing.reset') {
+                const next: ClusterProjection = current ?? { nodeId: 'd'.repeat(64), listen: { enabled: false, host: '0.0.0.0', port: 47471 }, listening: false, peers: [] }
+                current = next
+                return { ok: true, projection: next }
+              }
+              const next: ClusterProjection = {
+                nodeId: 'd'.repeat(64),
+                listen: { enabled: action.type === 'listen.set' ? action.enabled : false, host: '0.0.0.0', port: action.type === 'listen.set' ? (action.port ?? 47471) : 47471 },
+                listening: false,
+                peers: [],
+              }
+              current = next
+              return { ok: true, projection: next }
+            },
+            running: () => true,
+          },
+        },
+      )
+
+      for (const ch of '/cluster port 48888') shell.key({ kind: 'char', char: ch })
+      shell.key(ENTER)
+      await new Promise((r) => setTimeout(r, 10))
+      expect(actions[0]).toEqual({ type: 'listen.set', enabled: false, port: 48888 })
+
+      for (const ch of '/cluster export') shell.key({ kind: 'char', char: ch })
+      shell.key(ENTER)
+      await new Promise((r) => setTimeout(r, 10))
+      shell.openCluster()
+      expect(renderOnce(shell.getView())).toContain('sensitive-invite-token')
+
+      shell.key(ESCAPE)
+      for (const ch of '/cluster reset-pairing') shell.key({ kind: 'char', char: ch })
+      shell.key(ENTER)
+      for (const ch of 'reset') shell.key({ kind: 'char', char: ch })
+      shell.key(ENTER)
+      await new Promise((r) => setTimeout(r, 10))
+      shell.openCluster()
+      expect(renderOnce(shell.getView())).not.toContain('sensitive-invite-token')
+
+      shell.dispose()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })

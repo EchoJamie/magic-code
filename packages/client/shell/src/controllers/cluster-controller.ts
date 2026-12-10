@@ -113,6 +113,9 @@ export function createClusterController(deps: ClusterControllerDeps) {
       refreshActiveClusterView(res.projection)
       return
     }
+    if (action.type === 'pairing.reset') {
+      latestInviteNote = undefined
+    }
     if (res.encodedInvite !== undefined) {
       latestInviteNote = `最新邀请码（已含一次性接入凭据）：${res.encodedInvite.slice(0, 48)}…`
       if (options.copyInvite !== false && deps.copyText !== undefined) {
@@ -154,7 +157,11 @@ export function createClusterController(deps: ClusterControllerDeps) {
             deps.showToast('格式无效：请输入端口号或 host:port', 'warn')
             return
           }
-          host = text.slice(0, colon)
+          let rawHost = text.slice(0, colon)
+          if (rawHost.startsWith('[') && rawHost.endsWith(']')) {
+            rawHost = rawHost.slice(1, -1)
+          }
+          host = rawHost
           const portRaw = text.slice(colon + 1)
           if (!/^[1-9][0-9]*$/.test(portRaw)) {
             deps.showToast('端口号必须是 1..65535 整数', 'warn')
@@ -169,7 +176,7 @@ export function createClusterController(deps: ClusterControllerDeps) {
         deps.closePrompt()
         deps.popLayer()
         void runAction(
-          { type: 'listen.set', enabled: current?.enabled ?? true, host, port },
+          { type: 'listen.set', enabled: current?.enabled ?? false, host, port },
           { successMessage: `已更新集群监听为 ${host}:${port}` },
         )
       },
@@ -448,7 +455,7 @@ export function createClusterController(deps: ClusterControllerDeps) {
       void runAction(
         {
           type: 'listen.set',
-          enabled: deps.cluster.current()?.listen.enabled ?? true,
+          enabled: deps.cluster.current()?.listen.enabled ?? false,
           port: Number(rawPort),
         },
         { successMessage: `已设置集群端口为 ${rawPort}` },

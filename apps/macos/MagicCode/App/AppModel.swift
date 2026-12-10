@@ -48,6 +48,7 @@ enum AppLanguage: String, CaseIterable {
     @Published private(set) var clusterImportSuccessCount = 0
     private var clusterRequests = Set<String>()
     private var silentClusterRequests = Set<String>()
+    private var resetPairingClusterRequests = Set<String>()
     @Published var appearance: AppAppearance
     @Published var language: AppLanguage
     @Published var preferredTerminal: PreferredTerminal
@@ -120,7 +121,7 @@ enum AppLanguage: String, CaseIterable {
         let bundle = Bundle(url: appURL) ?? Bundle.main
         expectedVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
         expectedBuild = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
-        expectedProtocol = bundle.object(forInfoDictionaryKey: "MagicProtocolVersion") as? Int ?? 2
+        expectedProtocol = bundle.object(forInfoDictionaryKey: "MagicProtocolVersion") as? Int ?? 3
         isValidation = validationRoot != nil
         userHome = validationRoot ?? FileManager.default.homeDirectoryForCurrentUser
         // **验证身份的偏好必须落在它自己的临时根里。** `UserDefaults(suiteName:)` 的名字里带路径时，
@@ -277,7 +278,7 @@ enum AppLanguage: String, CaseIterable {
     private func disconnectEngine() {
         notifications.disconnect(); notificationGeneration = nil
         governanceRequests.removeAll(); governanceBusy = false
-        clusterRequests.removeAll(); silentClusterRequests.removeAll(); clusterBusy = false; cluster = nil; clusterError = nil; clusterNote = nil
+        clusterRequests.removeAll(); silentClusterRequests.removeAll(); resetPairingClusterRequests.removeAll(); clusterBusy = false; cluster = nil; clusterError = nil; clusterNote = nil; clusterExportedInvite = nil
         let prior = observer; observer = nil; prior?.close()
         evidencePaths = []
         disconnectSettings(); disconnectInspection()
@@ -361,11 +362,15 @@ enum AppLanguage: String, CaseIterable {
             if ok { observer?.send(.refresh) }
         case .clusterResult(let request, let ok, let projection, let encodedInvite, let nodeId, let error):
             let isSilent = silentClusterRequests.remove(request) != nil
+            let isPairingReset = resetPairingClusterRequests.remove(request) != nil
             clusterRequests.remove(request)
             clusterBusy = !clusterRequests.isEmpty
             cluster = projection
             if ok {
                 clusterError = nil
+                if isPairingReset {
+                    clusterExportedInvite = nil
+                }
                 if let encodedInvite {
                     clusterExportedInvite = encodedInvite
                     copyText(encodedInvite)
@@ -691,6 +696,9 @@ enum AppLanguage: String, CaseIterable {
         if isCurrent, let service = identity?.serviceInstance, let observer {
             let request = UUID().uuidString
             clusterRequests.insert(request)
+            if case .pairingReset = action {
+                resetPairingClusterRequests.insert(request)
+            }
             clusterBusy = true
             clusterError = nil
             clusterNote = nil
@@ -698,6 +706,7 @@ enum AppLanguage: String, CaseIterable {
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(10))
                 guard let self else { return }
+                self.resetPairingClusterRequests.remove(request)
                 if self.clusterRequests.remove(request) != nil {
                     self.clusterBusy = !self.clusterRequests.isEmpty
                     self.clusterError = "集群操作响应超时，请刷新状态核对"
@@ -776,6 +785,9 @@ enum AppLanguage: String, CaseIterable {
                 }
                 if result.ok {
                     self.clusterError = nil
+                    if case .pairingReset = action {
+                        self.clusterExportedInvite = nil
+                    }
                     if let encodedInvite = result.invite {
                         self.clusterExportedInvite = encodedInvite
                         self.copyText(encodedInvite)
