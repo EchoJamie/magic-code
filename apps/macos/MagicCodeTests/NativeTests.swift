@@ -2218,7 +2218,7 @@ extension NativeTests {
         XCTAssertEqual(AppAppearance.light.colorScheme, .light)
         XCTAssertEqual(AppAppearance.dark.colorScheme, .dark)
 
-        XCTAssertEqual(SettingsCategory.all.map(\.id), ["general", "models", "tools", "materials", "terminal", "advanced"])
+        XCTAssertEqual(SettingsCategory.all.map(\.id), ["general", "models", "tools", "materials", "terminal", "cluster", "advanced"])
         XCTAssertEqual(AppModel.normalizedSettingsCategory("app"), "general")
         XCTAssertEqual(AppModel.normalizedSettingsCategory("roles"), "materials")
 
@@ -2420,5 +2420,129 @@ extension NativeTests {
         }
         model.receive(.actionResult(request: "req-aban", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已放弃认收", error: nil))
         XCTAssertEqual(model.operationMessage, "已放弃认收")
+    }
+
+    func testClusterWireRoundTripAndValidation() throws {
+        let localId = String(repeating: "a", count: 64)
+        let peerId = String(repeating: "b", count: 64)
+        let summary = ClusterNodeSummary(
+            nodeId: peerId,
+            name: "gpu-box",
+            dataLocation: "/tmp/gpu/.magic",
+            softwareVersion: "0.2.0",
+            clusterProtocol: "magic-cluster.v1"
+        )
+        let peer = ClusterPeerStatus(
+            nodeId: peerId,
+            name: "gpu-box",
+            paired: true,
+            state: .online,
+            endpoint: "127.0.0.1:47472",
+            enabled: true,
+            label: "主力机",
+            direction: .outbound,
+            summary: summary,
+            lastError: nil
+        )
+        let cluster = ClusterProjection(
+            nodeId: localId,
+            listen: ClusterListenConfig(enabled: true, host: "0.0.0.0", port: 47471),
+            listening: true,
+            listenError: nil,
+            peers: [peer]
+        )
+
+        let projection = NativeProjection(
+            serviceInstance: "svc-cluster",
+            revision: 7,
+            accepting: true,
+            works: [],
+            cluster: cluster
+        )
+        let projectionData = try JSONEncoder().encode(NativeResponse.projection(projection: projection))
+        let decodedProjection = try JSONDecoder().decode(NativeResponse.self, from: projectionData)
+        XCTAssertEqual(decodedProjection, .projection(projection: projection))
+
+        let actionReq = NativeRequest.clusterAction(
+            request: "req-1",
+            serviceInstance: "svc-cluster",
+            action: .inviteImport(invite: "eyJ2ZXJzaW9uIjoxfQ", endpoint: "127.0.0.1:47472", label: "主力机")
+        )
+        let reqData = try JSONEncoder().encode(actionReq)
+        let decodedReq = try JSONDecoder().decode(NativeRequest.self, from: reqData)
+        XCTAssertEqual(decodedReq, actionReq)
+
+        let resultResp = NativeResponse.clusterResult(
+            request: "req-1",
+            ok: true,
+            projection: cluster,
+            encodedInvite: "eyJ2ZXJzaW9uIjoxfQ",
+            nodeId: peerId,
+            error: nil
+        )
+        let respData = try JSONEncoder().encode(resultResp)
+        let decodedResp = try JSONDecoder().decode(NativeResponse.self, from: respData)
+        XCTAssertEqual(decodedResp, resultResp)
+
+        // 非法节点 ID 与非法端口必须拒绝解码
+        let badNodeIdJSON = Data("""
+        {"t":"native.cluster.result","request":"r1","ok":true,"projection":{"nodeId":"bad","listen":{"enabled":false,"host":"0.0.0.0","port":47471},"listening":false,"peers":[]}}
+        """.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(NativeResponse.self, from: badNodeIdJSON))
+
+        let badPortJSON = Data("""
+        {"t":"native.cluster.action","request":"r2","serviceInstance":"s1","action":{"type":"listen.set","enabled":true,"port":70000}}
+        """.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(NativeRequest.self, from: badPortJSON))
+    }
+
+    @MainActor func testAppModelClusterCategoryAndProjectionSync() async throws {
+        XCTAssertEqual(AppModel.normalizedSettingsCategory("cluster"), "cluster")
+
+        let localId = String(repeating: "c", count: 64)
+        let peerId = String(repeating: "d", count: 64)
+        let clusterObj: [String: Any] = [
+            "nodeId": localId,
+            "listen": ["enabled": true, "host": "127.0.0.1", "port": 47471],
+            "listening": true,
+            "peers": [[
+                "nodeId": peerId,
+                "name": "peer-d",
+                "paired": true,
+                "state": "attention",
+                "endpoint": "127.0.0.1:47472",
+                "enabled": true,
+                "lastError": "AUTH_FAILED",
+            ]],
+        ]
+        let (model, room) = try controlledModel(options: ["observerControl": true])
+        defer { model.systemQuit {} }
+        model.start()
+        try await eventually { model.isCurrent }
+        let service = try XCTUnwrap(model.identity).serviceInstance
+        try observerCommand(room, [
+            "message": [
+                "t": "native.projection",
+                "projection": [
+                    "serviceInstance": service,
+                    "revision": 2,
+                    "accepting": true,
+                    "works": [],
+                    "cluster": clusterObj,
+                ],
+            ],
+        ])
+        try await eventually { model.cluster?.nodeId == localId }
+        XCTAssertEqual(model.cluster?.listening, true)
+        XCTAssertEqual(model.cluster?.peers.first?.state, .attention)
+        XCTAssertEqual(model.cluster?.peers.first?.lastError, "AUTH_FAILED")
+
+        model.performClusterAction(.reconnect(nodeId: peerId))
+        try await eventually {
+            traces(room).contains { ($0["message"] as? [String: Any])?["t"] as? String == "native.cluster.action" }
+        }
+        var finished = false
+        model.requestQuit { finished = true }
+        try await eventually { finished }
     }
 }

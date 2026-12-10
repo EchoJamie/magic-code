@@ -2,7 +2,7 @@ import { normalizeDataDir } from '@magic/host'
 /** 终端连接：核对 App 身份、缓存接入快照，转交真实消息；不创建会话或自动重开 App。 */
 import type { Socket } from 'bun'
 import type {
-  ClientToManager, Command, KernelEvent, ModelSwitchRequest, QuestionAnswer, QuestionRequest,
+  ClientToManager, ClusterAction, ClusterProjection, Command, KernelEvent, ModelSwitchRequest, QuestionAnswer, QuestionRequest,
   ResumeResolution, RunNotice, RunRow, RunSnapshot, ServiceIdentity, SessionId, StopPhase, StopScope,
 } from '@magic/contracts'
 import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/contracts'
@@ -24,6 +24,8 @@ export type StopReport = {
   readonly phase: StopPhase
   readonly note?: string
 }
+
+export type ClusterResultMessage = Extract<ManagerToClient, { t: 'cluster.result' }>
 
 export type ManagerClient = {
   readonly conn: number
@@ -51,6 +53,10 @@ export type ManagerClient = {
   /** 统一 question 交互（并入原 sudo 认证通道）。 */
   onQuestion(listener: (event: { readonly kind: 'request'; readonly question: QuestionRequest } | { readonly kind: 'settled'; readonly requestId: string }) => void): void
   answerQuestion(answer: QuestionAnswer): void
+  readCluster(): void
+  clusterAction(action: ClusterAction, requestId?: string): string
+  onClusterState(listener: (cluster: ClusterProjection) => void): () => void
+  onClusterResult(listener: (result: ClusterResultMessage) => void): () => void
   onClose(listener: (error?: Error) => void): void
   send(command: Command): void
   /** 仅供实际呈现后的明确确认；握手、列表与摘要不调用。 */
@@ -121,6 +127,10 @@ export async function connectManager(socketPath: string, options: ConnectOptions
    */
   let pendingLines: string[] = []
   const questionListeners: ((event: { readonly kind: 'request'; readonly question: QuestionRequest } | { readonly kind: 'settled'; readonly requestId: string }) => void)[] = []
+  let latestCluster: ClusterProjection | undefined
+  let clusterRevision = 0
+  const clusterStateListeners: ((cluster: ClusterProjection) => void)[] = []
+  const clusterResultListeners: ((result: ClusterResultMessage) => void)[] = []
   let lateResumed: { gen: number; snapshot: RunSnapshot } | undefined
 
   // hello 前接收；welcome 前后到来的 session.state/history 都保留到 TUI 订阅。
@@ -182,6 +192,16 @@ export async function connectManager(socketPath: string, options: ConnectOptions
         return
       case 'question.settled':
         for (const listener of [...questionListeners]) listener({ kind: 'settled', requestId: message.requestId })
+        return
+      case 'cluster.state':
+        latestCluster = message.cluster
+        clusterRevision += 1
+        for (const listener of [...clusterStateListeners]) listener(message.cluster)
+        return
+      case 'cluster.result':
+        latestCluster = message.projection
+        clusterRevision += 1
+        for (const listener of [...clusterResultListeners]) listener(message)
         return
     }
   })
@@ -277,6 +297,32 @@ export async function connectManager(socketPath: string, options: ConnectOptions
     },
     onQuestion: (listener) => { questionListeners.push(listener) },
     answerQuestion: (answer) => { link.send({ t: 'question.answer', answer }) },
+    readCluster: () => { link.send({ t: 'cluster.read' }) },
+    clusterAction: (action, requestId = crypto.randomUUID()) => {
+      link.send({ t: 'cluster.action', requestId, action })
+      return requestId
+    },
+    onClusterState(listener) {
+      clusterStateListeners.push(listener)
+      const snapshot = latestCluster
+      const revision = clusterRevision
+      if (snapshot !== undefined) {
+        queueMicrotask(() => {
+          if (!link.closed && revision === clusterRevision) listener(snapshot)
+        })
+      }
+      return () => {
+        const idx = clusterStateListeners.indexOf(listener)
+        if (idx >= 0) clusterStateListeners.splice(idx, 1)
+      }
+    },
+    onClusterResult(listener) {
+      clusterResultListeners.push(listener)
+      return () => {
+        const idx = clusterResultListeners.indexOf(listener)
+        if (idx >= 0) clusterResultListeners.splice(idx, 1)
+      }
+    },
     onClose: (listener) => { link.onClose((error) => listener(error ?? closeError)) },
     send: (cmd) => { link.send({ t: 'cmd', gen, cmd, ...(establishesWork(cmd) ? { environment } : {}) }) },
     stop: (session, scope) => { link.send({ t: 'stop', session, scope }) },

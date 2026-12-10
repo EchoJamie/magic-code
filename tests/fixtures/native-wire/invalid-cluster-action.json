@@ -1,0 +1,13 @@
+{
+  "family": "NativeRequest",
+  "valid": false,
+  "message": {
+    "t": "native.cluster.action",
+    "request": "req-cluster-bad",
+    "serviceInstance": "service-one",
+    "action": {
+      "type": "peer.remove",
+      "nodeId": "not-a-64-hex-node-id"
+    }
+  }
+}

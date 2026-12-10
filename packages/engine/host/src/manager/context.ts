@@ -37,6 +37,7 @@ type Collaboration = ReturnType<typeof import('../work-coordination.ts').createM
 type Native = ReturnType<typeof import('../native-server.ts').createNativeServer>
 type RunStops = ReturnType<typeof import('../stopping.ts').createRunStops>
 type Store = ReturnType<typeof import('@magic/data').createRecordsStore>
+type Cluster = ReturnType<typeof import('../cluster.ts').createClusterService>
 
 /** 这一推的合并窗（毫秒）——见 `pushRuns`。 */
 export const RUNS_PUSH_MS = 100
@@ -206,6 +207,9 @@ export type ManagerContext = {
   configuration: { stamp: string | null; error?: string }
   native: Native
   closeConfigWatch: () => Promise<void>
+  cluster: Cluster
+  unsubscribeCluster: () => void
+  closeNetworkWatch: () => Promise<void>
   runStops: RunStops
   probe: ReturnType<typeof setInterval>
   reconcileTimer?: ReturnType<typeof setInterval>

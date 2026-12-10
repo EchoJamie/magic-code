@@ -408,6 +408,236 @@ struct ConfigurationAdoption: Codable, Equatable {
     let stamp: String?
     let error: String?
 }
+struct ClusterListenConfig: Codable, Equatable {
+    let enabled: Bool
+    let host: String
+    let port: Int
+    private enum Keys: String, CodingKey { case enabled, host, port }
+    init(enabled: Bool, host: String, port: Int) {
+        self.enabled = enabled; self.host = host; self.port = port
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        host = try c.decode(String.self, forKey: .host)
+        port = try c.decode(Int.self, forKey: .port)
+        guard !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              (1...65_535).contains(port) else {
+            throw WireError.invalid("集群监听配置无效")
+        }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(host, forKey: .host)
+        try c.encode(port, forKey: .port)
+    }
+}
+struct ClusterNodeSummary: Codable, Equatable {
+    let nodeId: String
+    let name: String
+    let dataLocation: String
+    let softwareVersion: String
+    let clusterProtocol: String
+    private enum Keys: String, CodingKey { case nodeId, name, dataLocation, softwareVersion, clusterProtocol }
+    init(nodeId: String, name: String, dataLocation: String, softwareVersion: String, clusterProtocol: String) {
+        self.nodeId = nodeId; self.name = name; self.dataLocation = dataLocation
+        self.softwareVersion = softwareVersion; self.clusterProtocol = clusterProtocol
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        nodeId = try c.decode(String.self, forKey: .nodeId)
+        name = try c.decode(String.self, forKey: .name)
+        dataLocation = try c.decode(String.self, forKey: .dataLocation)
+        softwareVersion = try c.decode(String.self, forKey: .softwareVersion)
+        clusterProtocol = try c.decode(String.self, forKey: .clusterProtocol)
+        guard Self.isValidNodeId(nodeId),
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !dataLocation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !softwareVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              clusterProtocol == "magic-cluster.v1" else {
+            throw WireError.invalid("集群节点摘要无效")
+        }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(nodeId, forKey: .nodeId)
+        try c.encode(name, forKey: .name)
+        try c.encode(dataLocation, forKey: .dataLocation)
+        try c.encode(softwareVersion, forKey: .softwareVersion)
+        try c.encode(clusterProtocol, forKey: .clusterProtocol)
+    }
+    static func isValidNodeId(_ value: String) -> Bool {
+        value.count == 64 && value.unicodeScalars.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+    }
+}
+enum ClusterPeerConnectionState: String, Codable { case offline, connecting, online, reconnecting, attention }
+enum ClusterPeerDirection: String, Codable { case outbound, inbound }
+struct ClusterPeerStatus: Codable, Equatable, Identifiable {
+    let nodeId: String
+    let name: String
+    let paired: Bool
+    let state: ClusterPeerConnectionState
+    let endpoint: String?
+    let enabled: Bool
+    let label: String?
+    let direction: ClusterPeerDirection?
+    let summary: ClusterNodeSummary?
+    let lastError: String?
+    var id: String { nodeId }
+    private enum Keys: String, CodingKey { case nodeId, name, paired, state, endpoint, enabled, label, direction, summary, lastError }
+    init(nodeId: String, name: String, paired: Bool, state: ClusterPeerConnectionState, endpoint: String? = nil, enabled: Bool, label: String? = nil, direction: ClusterPeerDirection? = nil, summary: ClusterNodeSummary? = nil, lastError: String? = nil) {
+        self.nodeId = nodeId; self.name = name; self.paired = paired; self.state = state
+        self.endpoint = endpoint; self.enabled = enabled; self.label = label
+        self.direction = direction; self.summary = summary; self.lastError = lastError
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        nodeId = try c.decode(String.self, forKey: .nodeId)
+        guard ClusterNodeSummary.isValidNodeId(nodeId) else { throw WireError.invalid("对端节点标识无效") }
+        name = try c.decode(String.self, forKey: .name)
+        paired = try c.decode(Bool.self, forKey: .paired)
+        state = try c.decode(ClusterPeerConnectionState.self, forKey: .state)
+        endpoint = try c.decodeOptional(String.self, forKey: .endpoint)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        label = try c.decodeOptional(String.self, forKey: .label)
+        direction = try c.decodeOptional(ClusterPeerDirection.self, forKey: .direction)
+        summary = try c.decodeOptional(ClusterNodeSummary.self, forKey: .summary)
+        lastError = try c.decodeOptional(String.self, forKey: .lastError)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(nodeId, forKey: .nodeId)
+        try c.encode(name, forKey: .name)
+        try c.encode(paired, forKey: .paired)
+        try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(endpoint, forKey: .endpoint)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encodeIfPresent(label, forKey: .label)
+        try c.encodeIfPresent(direction, forKey: .direction)
+        try c.encodeIfPresent(summary, forKey: .summary)
+        try c.encodeIfPresent(lastError, forKey: .lastError)
+    }
+}
+struct ClusterProjection: Codable, Equatable {
+    let nodeId: String?
+    let listen: ClusterListenConfig
+    let listening: Bool
+    let listenError: String?
+    let peers: [ClusterPeerStatus]
+    private enum Keys: String, CodingKey { case nodeId, listen, listening, listenError, peers }
+    init(nodeId: String? = nil, listen: ClusterListenConfig, listening: Bool, listenError: String? = nil, peers: [ClusterPeerStatus]) {
+        self.nodeId = nodeId; self.listen = listen; self.listening = listening
+        self.listenError = listenError; self.peers = peers
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        nodeId = try c.decodeOptional(String.self, forKey: .nodeId)
+        if let nodeId, !ClusterNodeSummary.isValidNodeId(nodeId) { throw WireError.invalid("本机节点标识无效") }
+        listen = try c.decode(ClusterListenConfig.self, forKey: .listen)
+        listening = try c.decode(Bool.self, forKey: .listening)
+        listenError = try c.decodeOptional(String.self, forKey: .listenError)
+        peers = try c.decode([ClusterPeerStatus].self, forKey: .peers)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        try c.encode(listen, forKey: .listen)
+        try c.encode(listening, forKey: .listening)
+        try c.encodeIfPresent(listenError, forKey: .listenError)
+        try c.encode(peers, forKey: .peers)
+    }
+}
+enum ClusterAction: Codable, Equatable {
+    case listenSet(enabled: Bool, host: String? = nil, port: Int? = nil)
+    case inviteExport(suggestedEndpoint: String? = nil)
+    case inviteImport(invite: String, endpoint: String? = nil, label: String? = nil)
+    case peerEndpoint(nodeId: String, endpoint: String, label: String? = nil)
+    case peerEnabled(nodeId: String, enabled: Bool)
+    case peerRemove(nodeId: String)
+    case pairingReset
+    case reconnect(nodeId: String? = nil)
+    private enum Keys: String, CodingKey { case type, enabled, host, port, suggestedEndpoint, invite, endpoint, label, nodeId }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        switch try c.decode(String.self, forKey: .type) {
+        case "listen.set":
+            let enabled = try c.decode(Bool.self, forKey: .enabled)
+            let host = try c.decodeOptional(String.self, forKey: .host)
+            let port = try c.decodeOptional(Int.self, forKey: .port)
+            if let host, host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw WireError.invalid("监听主机无效") }
+            if let port, !(1...65_535).contains(port) { throw WireError.invalid("监听端口无效") }
+            self = .listenSet(enabled: enabled, host: host, port: port)
+        case "invite.export":
+            self = .inviteExport(suggestedEndpoint: try c.decodeOptional(String.self, forKey: .suggestedEndpoint))
+        case "invite.import":
+            let invite = try c.decode(String.self, forKey: .invite)
+            guard !invite.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw WireError.invalid("邀请码不能为空") }
+            self = .inviteImport(
+                invite: invite,
+                endpoint: try c.decodeOptional(String.self, forKey: .endpoint),
+                label: try c.decodeOptional(String.self, forKey: .label)
+            )
+        case "peer.endpoint":
+            let nodeId = try c.decode(String.self, forKey: .nodeId)
+            guard ClusterNodeSummary.isValidNodeId(nodeId) else { throw WireError.invalid("节点标识无效") }
+            let endpoint = try c.decode(String.self, forKey: .endpoint)
+            guard !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw WireError.invalid("对端地址无效") }
+            self = .peerEndpoint(nodeId: nodeId, endpoint: endpoint, label: try c.decodeOptional(String.self, forKey: .label))
+        case "peer.enabled":
+            let nodeId = try c.decode(String.self, forKey: .nodeId)
+            guard ClusterNodeSummary.isValidNodeId(nodeId) else { throw WireError.invalid("节点标识无效") }
+            self = .peerEnabled(nodeId: nodeId, enabled: try c.decode(Bool.self, forKey: .enabled))
+        case "peer.remove":
+            let nodeId = try c.decode(String.self, forKey: .nodeId)
+            guard ClusterNodeSummary.isValidNodeId(nodeId) else { throw WireError.invalid("节点标识无效") }
+            self = .peerRemove(nodeId: nodeId)
+        case "pairing.reset":
+            self = .pairingReset
+        case "reconnect":
+            let nodeId = try c.decodeOptional(String.self, forKey: .nodeId)
+            if let nodeId, !ClusterNodeSummary.isValidNodeId(nodeId) { throw WireError.invalid("节点标识无效") }
+            self = .reconnect(nodeId: nodeId)
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "不支持的集群动作")
+        }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        switch self {
+        case let .listenSet(enabled, host, port):
+            try c.encode("listen.set", forKey: .type)
+            try c.encode(enabled, forKey: .enabled)
+            try c.encodeIfPresent(host, forKey: .host)
+            try c.encodeIfPresent(port, forKey: .port)
+        case let .inviteExport(suggestedEndpoint):
+            try c.encode("invite.export", forKey: .type)
+            try c.encodeIfPresent(suggestedEndpoint, forKey: .suggestedEndpoint)
+        case let .inviteImport(invite, endpoint, label):
+            try c.encode("invite.import", forKey: .type)
+            try c.encode(invite, forKey: .invite)
+            try c.encodeIfPresent(endpoint, forKey: .endpoint)
+            try c.encodeIfPresent(label, forKey: .label)
+        case let .peerEndpoint(nodeId, endpoint, label):
+            try c.encode("peer.endpoint", forKey: .type)
+            try c.encode(nodeId, forKey: .nodeId)
+            try c.encode(endpoint, forKey: .endpoint)
+            try c.encodeIfPresent(label, forKey: .label)
+        case let .peerEnabled(nodeId, enabled):
+            try c.encode("peer.enabled", forKey: .type)
+            try c.encode(nodeId, forKey: .nodeId)
+            try c.encode(enabled, forKey: .enabled)
+        case let .peerRemove(nodeId):
+            try c.encode("peer.remove", forKey: .type)
+            try c.encode(nodeId, forKey: .nodeId)
+        case .pairingReset:
+            try c.encode("pairing.reset", forKey: .type)
+        case let .reconnect(nodeId):
+            try c.encode("reconnect", forKey: .type)
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        }
+    }
+}
 struct NativeProjection: Codable, Equatable {
     let serviceInstance: String
     let revision: Int
@@ -415,14 +645,16 @@ struct NativeProjection: Codable, Equatable {
     let works: [NativeWork]
     var configuration: ConfigurationAdoption? = nil
     var evidencePaths: [String]? = nil
-    private enum Keys: String, CodingKey { case serviceInstance, revision, accepting, works, configuration, evidencePaths }
-    init(serviceInstance: String, revision: Int, accepting: Bool, works: [NativeWork], configuration: ConfigurationAdoption? = nil, evidencePaths: [String]? = nil) {
+    var cluster: ClusterProjection? = nil
+    private enum Keys: String, CodingKey { case serviceInstance, revision, accepting, works, configuration, evidencePaths, cluster }
+    init(serviceInstance: String, revision: Int, accepting: Bool, works: [NativeWork], configuration: ConfigurationAdoption? = nil, evidencePaths: [String]? = nil, cluster: ClusterProjection? = nil) {
         self.serviceInstance = serviceInstance
         self.revision = revision
         self.accepting = accepting
         self.works = works
         self.configuration = configuration
         self.evidencePaths = evidencePaths
+        self.cluster = cluster
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -432,6 +664,7 @@ struct NativeProjection: Codable, Equatable {
         works = try c.decode([NativeWork].self, forKey: .works)
         configuration = try c.decodeOptional(ConfigurationAdoption.self, forKey: .configuration)
         evidencePaths = try c.decodeOptional([String].self, forKey: .evidencePaths)
+        cluster = try c.decodeOptional(ClusterProjection.self, forKey: .cluster)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
@@ -441,6 +674,7 @@ struct NativeProjection: Codable, Equatable {
         try c.encode(works, forKey: .works)
         try c.encodeIfPresent(configuration, forKey: .configuration)
         try c.encodeIfPresent(evidencePaths, forKey: .evidencePaths)
+        try c.encodeIfPresent(cluster, forKey: .cluster)
     }
 }
 
@@ -539,6 +773,7 @@ enum NativeRequest: Codable, Equatable {
     case answerQuestion(request: String, serviceInstance: String, answer: NativeQuestionAnswer)
     case toggleGoal(request: String, serviceInstance: String, session: String, action: String, text: String?)
     case resolveCollaboration(request: String, serviceInstance: String, session: String, delegation: Int, action: String)
+    case clusterAction(request: String, serviceInstance: String, action: ClusterAction)
     private enum Keys: String, CodingKey {
         case query, path, cursor, limit, inputRef, offset, knowledge, after, archived, items, search, workspace, t, role, `protocol`, version, source, base, request, session, notice, serviceInstance, gen, ids, name, identity, idleOnly
         case answer, action, text, delegation
@@ -568,6 +803,8 @@ enum NativeRequest: Codable, Equatable {
             self = .toggleGoal(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), action: try c.decode(String.self, forKey: .action), text: try c.decodeOptional(String.self, forKey: .text))
         case "native.collaboration.resolve":
             self = .resolveCollaboration(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), delegation: try c.decode(Int.self, forKey: .delegation), action: try c.decode(String.self, forKey: .action))
+        case "native.cluster.action":
+            self = .clusterAction(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), action: try c.decode(ClusterAction.self, forKey: .action))
         default: throw DecodingError.dataCorruptedError(forKey: .t, in: c, debugDescription: "不支持的协议消息")
         }
         if case .hello(let role, _, _, _, _) = self, role != "observer" { throw WireError.invalid("观察连接用途必须为 observer") }
@@ -667,6 +904,11 @@ enum NativeRequest: Codable, Equatable {
             try c.encode(session, forKey: .session)
             try c.encode(delegation, forKey: .delegation)
             try c.encode(action, forKey: .action)
+        case let .clusterAction(request, serviceInstance, action):
+            try c.encode("native.cluster.action", forKey: .t)
+            try c.encode(request, forKey: .request)
+            try c.encode(serviceInstance, forKey: .serviceInstance)
+            try c.encode(action, forKey: .action)
         }
     }
 }
@@ -684,11 +926,12 @@ enum NativeResponse: Codable, Equatable {
     case runtimeResult(request: String, serviceInstance: String, mcp: [SettingsValue]?, canChangeData: Bool?, error: String?, note: String?)
     case engineResult(request: String, phase: EngineStopPhase, error: String?)
     case actionResult(request: String, serviceInstance: String, ok: Bool, note: String?, error: String?)
+    case clusterResult(request: String, ok: Bool, projection: ClusterProjection, encodedInvite: String?, nodeId: String?, error: String?)
     case error(reason: String)
     case sessionsResult(request: String, serviceInstance: String, sessions: [NativeSession]?, error: String?)
     case historyResult(request: String, serviceInstance: String, session: String, entries: [HistoryEntry]?, events: [HistoryEvent]?, next: Int?, done: Bool, error: String?)
     case managed(request: String, serviceInstance: String, results: [SessionManagementResult])
-    private enum Keys: String, CodingKey { case notes, knowledge, material, done, entries, events, next, results, sessions, t, identity, projection, request, work, error, session, phase, note, reason, serviceInstance, base, snapshot, mcp, canChangeData, ok }
+    private enum Keys: String, CodingKey { case notes, knowledge, material, done, entries, events, next, results, sessions, t, identity, projection, request, work, error, session, phase, note, reason, serviceInstance, base, snapshot, mcp, canChangeData, ok, encodedInvite, nodeId }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         switch try c.decode(String.self, forKey: .t) {
@@ -706,6 +949,17 @@ enum NativeResponse: Codable, Equatable {
         case "native.runtime.result": self = .runtimeResult(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), mcp: try c.decodeOptional([SettingsValue].self, forKey: .mcp), canChangeData: try c.decodeOptional(Bool.self, forKey: .canChangeData), error: try c.decodeOptional(String.self, forKey: .error), note: try c.decodeOptional(String.self, forKey: .note))
         case "native.engine.result": self = .engineResult(request: try c.decode(String.self, forKey: .request), phase: try c.decode(EngineStopPhase.self, forKey: .phase), error: try c.decodeOptional(String.self, forKey: .error))
         case "native.action.result": self = .actionResult(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), ok: try c.decode(Bool.self, forKey: .ok), note: try c.decodeOptional(String.self, forKey: .note), error: try c.decodeOptional(String.self, forKey: .error))
+        case "native.cluster.result":
+            let nodeId = try c.decodeOptional(String.self, forKey: .nodeId)
+            if let nodeId, !ClusterNodeSummary.isValidNodeId(nodeId) { throw WireError.invalid("节点标识无效") }
+            self = .clusterResult(
+                request: try c.decode(String.self, forKey: .request),
+                ok: try c.decode(Bool.self, forKey: .ok),
+                projection: try c.decode(ClusterProjection.self, forKey: .projection),
+                encodedInvite: try c.decodeOptional(String.self, forKey: .encodedInvite),
+                nodeId: nodeId,
+                error: try c.decodeOptional(String.self, forKey: .error)
+            )
         case "native.error": self = .error(reason: try c.decode(String.self, forKey: .reason))
         default: throw DecodingError.dataCorruptedError(forKey: .t, in: c, debugDescription: "不支持的协议消息")
         }
@@ -789,6 +1043,14 @@ enum NativeResponse: Codable, Equatable {
             try c.encode(serviceInstance, forKey: .serviceInstance)
             try c.encode(ok, forKey: .ok)
             try c.encodeIfPresent(note, forKey: .note)
+            try c.encodeIfPresent(error, forKey: .error)
+        case let .clusterResult(request, ok, projection, encodedInvite, nodeId, error):
+            try c.encode("native.cluster.result", forKey: .t)
+            try c.encode(request, forKey: .request)
+            try c.encode(ok, forKey: .ok)
+            try c.encode(projection, forKey: .projection)
+            try c.encodeIfPresent(encodedInvite, forKey: .encodedInvite)
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
             try c.encodeIfPresent(error, forKey: .error)
         case let .error(reason):
             try c.encode("native.error", forKey: .t)

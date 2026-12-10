@@ -138,6 +138,8 @@ export type RunTuiOptions = {
   readonly voice?: ShellOptions['voice'] | undefined
   /** **实验性 · 语音输入开着没有**（D75）——缺省关，此后随 `prefs.state` 走。 */
   readonly voiceEnabled?: boolean | undefined
+  readonly cluster?: import('./view.ts').ClusterPort | undefined
+  readonly initialOverlay?: 'cluster' | undefined
   readonly gitState?: ShellOptions['gitState'] | undefined
   readonly readGit?: ShellOptions['readGit'] | undefined
 }
@@ -189,6 +191,8 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     openingSession: options.openingSession,
     voice: options.voice,
     voiceEnabled: options.voiceEnabled,
+    cluster: options.cluster,
+    initialOverlay: options.initialOverlay,
     stop: options.stop,
     stopped: options.stopped,
     confirmStop: options.confirmStop,

@@ -10,10 +10,21 @@ import {
   type ClusterNetworkFile,
   type ClusterNodeId,
   type ClusterNodeSummary,
+  type ClusterPeerConnectionState,
   type ClusterPeerRecord,
+  type ClusterPeerStatus,
   type ClusterPeerTarget,
+  type ClusterProjection,
   type ClusterWireMessage,
 } from './cluster.ts'
+
+const CLUSTER_PEER_STATES: readonly ClusterPeerConnectionState[] = [
+  'offline',
+  'connecting',
+  'online',
+  'reconnecting',
+  'attention',
+]
 
 type ObjectValue = Record<string, unknown>
 
@@ -450,4 +461,49 @@ export function decodeClusterAction(v: unknown): ClusterAction | undefined {
     default:
       return undefined
   }
+}
+
+export function isClusterPeerStatus(v: unknown): v is ClusterPeerStatus {
+  if (!isObject(v)) return false
+  if (
+    !hasOnlyKeys(v, [
+      'nodeId',
+      'name',
+      'paired',
+      'state',
+      'endpoint',
+      'enabled',
+      'label',
+      'direction',
+      'summary',
+      'lastError',
+    ])
+  ) {
+    return false
+  }
+  return (
+    isClusterNodeId(v['nodeId']) &&
+    typeof v['name'] === 'string' &&
+    typeof v['paired'] === 'boolean' &&
+    CLUSTER_PEER_STATES.includes(v['state'] as ClusterPeerConnectionState) &&
+    (v['endpoint'] === undefined || parseClusterEndpoint(v['endpoint']) !== undefined) &&
+    typeof v['enabled'] === 'boolean' &&
+    (v['label'] === undefined || typeof v['label'] === 'string') &&
+    (v['direction'] === undefined || v['direction'] === 'outbound' || v['direction'] === 'inbound') &&
+    (v['summary'] === undefined || isClusterNodeSummary(v['summary'])) &&
+    (v['lastError'] === undefined || typeof v['lastError'] === 'string')
+  )
+}
+
+export function isClusterProjection(v: unknown): v is ClusterProjection {
+  if (!isObject(v)) return false
+  if (!hasOnlyKeys(v, ['nodeId', 'listen', 'listening', 'listenError', 'peers'])) return false
+  return (
+    (v['nodeId'] === undefined || isClusterNodeId(v['nodeId'])) &&
+    isClusterListenConfig(v['listen']) &&
+    typeof v['listening'] === 'boolean' &&
+    (v['listenError'] === undefined || typeof v['listenError'] === 'string') &&
+    Array.isArray(v['peers']) &&
+    v['peers'].every(isClusterPeerStatus)
+  )
 }

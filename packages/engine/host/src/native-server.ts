@@ -1,9 +1,10 @@
 import { memoryWorkspace, readMemory, readMemorySource } from '@magic/host'
 import { readSessionDisplayHistory } from '@magic/conversation'
 import { normalizeDataDir } from '@magic/host'
-import { CONTROL_DIRECTORY_LIMIT, CONTROL_FRAME_BUDGET_BYTES } from '@magic/contracts'
+import { CLUSTER_DEFAULT_HOST, CLUSTER_DEFAULT_PORT, CONTROL_DIRECTORY_LIMIT, CONTROL_FRAME_BUDGET_BYTES } from '@magic/contracts'
 import { fitEntryToWire, wireBytesOf } from './wire-view.ts'
-import type { NativeProjection, NativeRequest, NativeResponse, NativeWork, NativeSession, QuestionAnswer, SessionManagement, SessionManagementResult, Entry, KernelEvent, ServiceIdentity, StopPhase, Wire } from '@magic/contracts'
+import type { ClusterAction, ClusterProjection, NativeProjection, NativeRequest, NativeResponse, NativeWork, NativeSession, QuestionAnswer, SessionManagement, SessionManagementResult, Entry, KernelEvent, ServiceIdentity, StopPhase, Wire } from '@magic/contracts'
+import type { ClusterActionOutcome } from './cluster.ts'
 import type { RecordsStore } from '@magic/data'
 import type { Link } from '@magic/host'
 
@@ -25,6 +26,8 @@ export type NativeServerOptions = {
   readonly answerQuestion?: (answer: QuestionAnswer) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   readonly toggleGoal?: (input: { readonly session: string; readonly action: 'set' | 'clear'; readonly text?: string }) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   readonly resolveCollaboration?: (input: { readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
+  readonly cluster?: () => ClusterProjection
+  readonly applyClusterAction?: (action: ClusterAction) => Promise<ClusterActionOutcome>
   readonly log?: (message: string) => void
 }
 
@@ -51,6 +54,7 @@ export function createNativeServer(options: NativeServerOptions) {
       works: await options.works(),
       ...(options.configuration ? { configuration: options.configuration() } : {}),
       ...(options.evidencePaths ? { evidencePaths: options.evidencePaths() } : {}),
+      ...(options.cluster ? { cluster: options.cluster() } : {}),
     }))
     snapshots = next.catch(() => {})
     return next
@@ -331,6 +335,47 @@ export function createNativeServer(options: NativeServerOptions) {
             delegation: message.delegation,
             action: message.action,
           }).then(reply, err => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+          break
+        }
+        case 'native.cluster.action': {
+          const fallbackProjection = (): ClusterProjection =>
+            options.cluster ? options.cluster() : { listen: { enabled: false, host: CLUSTER_DEFAULT_HOST, port: CLUSTER_DEFAULT_PORT }, listening: false, peers: [] }
+          const replyError = (error: string) => {
+            if (!link.closed) {
+              link.send({
+                t: 'native.cluster.result',
+                request: message.request,
+                ok: false,
+                projection: fallbackProjection(),
+                error,
+              })
+            }
+          }
+          if (closed || !options.accepting() || message.serviceInstance !== options.identity.serviceInstance) {
+            replyError('Engine 已重启或正在停止，请刷新状态')
+            break
+          }
+          if (!options.applyClusterAction) {
+            replyError('当前服务不支持集群管理')
+            break
+          }
+          void options.applyClusterAction(message.action).then(
+            (res) => {
+              if (!link.closed) {
+                link.send({
+                  t: 'native.cluster.result',
+                  request: message.request,
+                  ok: res.ok,
+                  projection: res.projection,
+                  ...(res.ok && res.encodedInvite !== undefined ? { encodedInvite: res.encodedInvite } : {}),
+                  ...(res.ok && res.nodeId !== undefined ? { nodeId: res.nodeId } : {}),
+                  ...(res.ok ? {} : { error: res.error }),
+                })
+              }
+              changed()
+            },
+            err => replyError(err instanceof Error ? err.message : String(err)),
+          )
           break
         }
       }

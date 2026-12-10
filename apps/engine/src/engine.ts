@@ -46,8 +46,12 @@ export async function engineMain(argv: readonly string[]): Promise<number> {
     const { runExecutorProcess } = await import('@magic/host')
     return runExecutorProcess(argv.slice(1))
   }
+  if (argv[0] === 'cluster') {
+    const { runClusterCommand } = await import('./cluster.ts')
+    return await runClusterCommand(argv.slice(1))
+  }
   if (argv[0] !== 'service' || !['status', 'start', 'stop', 'switch', 'remove'].includes(argv[1] ?? '')) {
-    console.error('用法：magic-engine install --payload <目录> --profile engine|terminal|app | uninstall --component engine|cli | serve … | service status|start|stop|switch|remove [--home <路径>] [--parent <路径>]')
+    console.error('用法：magic-engine install --payload <目录> --profile engine|terminal|app | uninstall --component engine|cli | serve … | cluster … | service status|start|stop|switch|remove [--home <路径>] [--parent <路径>]')
     return 1
   }
   const fields: Record<string, string> = {}
@@ -70,3 +74,4 @@ if (import.meta.main) {
 }
 
 export * from './component-install.ts'
+export * from './cluster.ts'

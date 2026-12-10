@@ -32,6 +32,7 @@ export type OverlayDescriptor =
   | { readonly kind: 'resume'; readonly picker: Picker }
   | { readonly kind: 'paths-info'; readonly picker: Picker }
   | { readonly kind: 'status'; readonly picker: Picker }
+  | { readonly kind: 'cluster'; readonly picker: Picker }
   | { readonly kind: 'model-manager'; readonly picker: Picker }
   | { readonly kind: 'mcp'; readonly picker: Picker }
   | { readonly kind: 'web'; readonly picker: Picker }
@@ -96,6 +97,9 @@ export function resolveActiveOverlay(view: ShellView): OverlayDescriptor | null 
         return { kind: 'paths-info', picker }
       case 'status':
         return { kind: 'status', picker }
+      case 'cluster':
+      case 'cluster-peer':
+        return { kind: 'cluster', picker }
       case 'model':
       case 'model-detail':
       case 'model-manual':

@@ -1002,16 +1002,17 @@ describe('slash 候选（D12 · 纯函数级）', () => {
     // 全表还是十条（撤一条换三条）。`/s` 那一列里 `/session` 没了，`/resume` 进来
     // （`s` 是它的**子序列**，与 `/attachments` / `/grants` 同档，按名字序排在最后）。
     // ⚠️ **再变**（`U111`）：`/attachments` 撤掉——`/s` 那一列只剩这四条。
+    // ⚠️ **八变**（`U142`）：`/cluster` 进表（`s` 是它的子序列），共十九条。
     expect(matchCommands('/s').map((row) => row.name)).toEqual([
       '/skills',
       '/status',
+      '/cluster',
       '/ps',
       '/resume',
     ])
     // U52——打到一半就认出来（`/ex` 只可能是 `/exit`：别的名里一个 `x` 都没有）
     expect(matchCommands('/ex').map((row) => row.name)).toEqual(['/exit'])
-    // 内置命令含 /memory 与 /compact 与 /goal 与 /wt，共十八条（U-2026-11-22：/effort 进表；2026-11-29：/goal 进表；worktree：/wt 进表）。
-    expect(matchCommands('/').map((row) => row.name)).toHaveLength(18)
+    expect(matchCommands('/').map((row) => row.name)).toHaveLength(19)
     expect(matchCommands('看下目录')).toEqual([]) // 不是 slash——不出候选
   })
 

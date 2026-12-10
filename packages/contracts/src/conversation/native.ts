@@ -1,3 +1,4 @@
+import type { ClusterAction, ClusterProjection } from '../shared/cluster.ts'
 import type { GoalVerdict } from './goal.ts'
 import type { KernelEvent } from './events.ts'
 import type { Entry, PlanStep, SessionSummary } from './entries.ts'
@@ -160,6 +161,7 @@ export type NativeProjection = {
   readonly configuration?: { readonly stamp: string | null; readonly error?: string }
   /** 证据目录（§3.1：仅路径不含正文）——设置页「复制路径/Finder 打开」的取材；缺省＝没有这一摊。 */
   readonly evidencePaths?: readonly string[]
+  readonly cluster?: ClusterProjection
 }
 
 export type NativeSession = SessionSummary & { readonly background?: number; readonly state: RunState; readonly canArchive: boolean; readonly terminalOpen: boolean; readonly reason?: string }
@@ -185,6 +187,7 @@ export type NativeRequest =
   | { readonly t: 'native.question.answer'; readonly request: string; readonly serviceInstance: string; readonly answer: QuestionAnswer }
   | { readonly t: 'native.goal.toggle'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly action: 'set' | 'clear'; readonly text?: string }
   | { readonly t: 'native.collaboration.resolve'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }
+  | { readonly t: 'native.cluster.action'; readonly request: string; readonly serviceInstance: string; readonly action: ClusterAction }
 
 export type NativeResponse =
   | { readonly t: 'native.knowledge.result'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly knowledge?: import('./knowledge.ts').KnowledgePage; readonly error?: string }
@@ -200,6 +203,7 @@ export type NativeResponse =
   | { readonly t: 'native.runtime.result'; readonly request: string; readonly serviceInstance: string; readonly mcp?: readonly { readonly session: string; readonly gen: number | null; readonly servers: readonly unknown[] }[]; readonly canChangeData?: boolean; readonly error?: string; readonly note?: string }
   | { readonly t: 'native.engine.result'; readonly request: string; readonly phase: 'accepted' | 'done' | 'failed'; readonly error?: string }
   | { readonly t: 'native.action.result'; readonly request: string; readonly serviceInstance: string; readonly ok: boolean; readonly note?: string; readonly error?: string }
+  | { readonly t: 'native.cluster.result'; readonly request: string; readonly ok: boolean; readonly projection: ClusterProjection; readonly encodedInvite?: string; readonly nodeId?: string; readonly error?: string }
   | { readonly t: 'native.error'; readonly reason: string }
 
 /** 当前 Engine 及最后一次生命周期结果；文件存在不代表在线。 */

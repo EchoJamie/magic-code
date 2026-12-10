@@ -5,6 +5,7 @@ import { createPrompt, type Ask } from './prompt.ts'
 import { createMemoryPicker } from './boards/records/memory-picker.ts'
 import { createSessionPicker } from './boards/records/session-picker.ts'
 import { CONFIG_SPACE_TOGGLES, createConfigController } from './controllers/config-controller.ts'
+import { createClusterController } from './controllers/cluster-controller.ts'
 import { createPathsSkillsController } from './controllers/paths-skills-controller.ts'
 import { createWorkPanelController } from './controllers/work-panel-controller.ts'
 import { routeGlobalShortcut, routeOverlayKey } from './store/keymap.ts'
@@ -150,6 +151,7 @@ export type Shell = {
   attachMaterial(material: UserImage): void
 
   exportMaterial(material: UserImage): void
+  openCluster(): void
   /** 收摊——退订传输、清订阅者。 */
   dispose(): void
 }
@@ -204,6 +206,8 @@ export type ShellOptions = {
 
   /** 实验性 · 语音输入（D75）——缺省关；此后随 `prefs.state` 走。 */
   readonly voiceEnabled?: boolean | undefined
+  readonly cluster?: import('./view.ts').ClusterPort | undefined
+  readonly initialOverlay?: 'cluster' | undefined
 
   readonly inputReady?: boolean | undefined
 
@@ -1054,6 +1058,18 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     evidenceLines: () => evidenceLines(),
   })
 
+  const clusterCtl = createClusterController({
+    cluster: options.cluster,
+    getView: () => view,
+    commit,
+    showToast,
+    copyText: options.copyText,
+    enterLayer: () => enterLayer(),
+    popLayer: () => popLayer(),
+    openPrompt: (ask) => prompt.open(ask),
+    closePrompt: () => prompt.clear(),
+  })
+
   const workPanel = createWorkPanelController({
     getView: () => view,
     commit,
@@ -1511,6 +1527,12 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   })
 
   const unsubscribeTransport = transport.subscribe(onEvent)
+  const unsubscribeCluster = options.cluster?.subscribe((projection) => {
+    if (!disposed) clusterCtl.refreshActiveClusterView(projection)
+  })
+  if (options.initialOverlay === 'cluster') {
+    clusterCtl.openCluster()
+  }
 
   /**
    * 连接管理（重连／断开／接回快照的收与画）——T3.4 阶段二拆出，实现在 `shell-connection.ts`。
@@ -3004,6 +3026,14 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
           send({ type: 'web.configure', provider: row.value === '' ? null : row.value })
           return NONE
         },
+        cluster: () => {
+          clusterCtl.selectRow(row.value)
+          return NONE
+        },
+        'cluster-peer': () => {
+          clusterCtl.selectRow(row.value)
+          return NONE
+        },
       })
       if (handled !== undefined) return handled
 
@@ -3064,6 +3094,12 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       commit(noteResult(view, '用法：/memory 或 /memory tidy [重点]')); return NONE
     }
 
+
+    if (text.startsWith('/cluster ') || text.trim() === '/cluster') {
+      const arg = text.trim() === '/cluster' ? '' : text.trim().slice('/cluster'.length).trim()
+      commit(clusterCtl.handleSlash(view, arg))
+      return NONE
+    }
 
     if (text.startsWith('/')) {
       const word = text.split(/\s+/)[0] ?? ''
@@ -3320,6 +3356,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     readHistory,
     attachMaterial,
     exportMaterial,
+    openCluster: () => clusterCtl.openCluster(true),
     hostGone: () => connection.disconnect('Magic Code 已退出'),
 
     /**
@@ -3345,6 +3382,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
       stopExitClock()
       unsubscribeTransport()
+      unsubscribeCluster?.()
       watchers.clear()
       // 页签标题是自己写出去的——收摊时清掉（不假装能恢复 shell 原值，见 `tab-title.ts`）
       options.sessionTitleTab?.clear()

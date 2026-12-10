@@ -1,0 +1,24 @@
+{
+  "family": "NativeResponse",
+  "valid": true,
+  "message": {
+    "t": "native.projection",
+    "projection": {
+      "serviceInstance": "service-one",
+      "revision": 4,
+      "accepting": true,
+      "works": [],
+      "cluster": {
+        "nodeId": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "listen": {
+          "enabled": true,
+          "host": "0.0.0.0",
+          "port": 47471
+        },
+        "listening": false,
+        "listenError": "端口 47471 已被占用",
+        "peers": []
+      }
+    }
+  }
+}

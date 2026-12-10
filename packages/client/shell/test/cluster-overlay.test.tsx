@@ -1,0 +1,221 @@
+import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { render } from 'ink'
+import { createElement as h } from 'react'
+import { PassThrough } from 'node:stream'
+import {
+  resolveMagicHome,
+  type ClusterAction,
+  type ClusterProjection,
+} from '@magic/contracts'
+import {
+  AppView,
+  createShell,
+  createView,
+  type ClusterActionResult,
+  type ClusterPort,
+  type ShellKey,
+} from '../src/index.ts'
+import { resolveActiveOverlay } from '../src/store/overlaySlice.ts'
+
+const ENTER: ShellKey = { kind: 'enter' }
+const ESCAPE: ShellKey = { kind: 'escape' }
+const DOWN: ShellKey = { kind: 'down' }
+
+function makeFakeClusterPort(initial: ClusterProjection, isRunning = true): {
+  readonly port: ClusterPort
+  readonly actions: ClusterAction[]
+  emit: (next: ClusterProjection) => void
+} {
+  let current = initial
+  const listeners = new Set<(p: ClusterProjection) => void>()
+  const actions: ClusterAction[] = []
+
+  return {
+    actions,
+    emit(next) {
+      current = next
+      for (const listener of [...listeners]) listener(next)
+    },
+    port: {
+      current: () => current,
+      subscribe(listener) {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+      refresh: async () => current,
+      applyAction: async (action): Promise<ClusterActionResult> => {
+        actions.push(action)
+        if (action.type === 'listen.set') {
+          current = {
+            ...current,
+            listen: {
+              enabled: action.enabled,
+              host: action.host ?? current.listen.host,
+              port: action.port ?? current.listen.port,
+            },
+            listening: action.enabled && isRunning,
+          }
+          for (const listener of [...listeners]) listener(current)
+          return { ok: true, projection: current }
+        }
+        if (action.type === 'invite.export') {
+          return { ok: true, projection: current, encodedInvite: 'invite-b64u-sample', nodeId: current.nodeId }
+        }
+        return { ok: true, projection: current }
+      },
+      running: () => isRunning,
+    },
+  }
+}
+
+function renderOnce(view: ReturnType<typeof createView>): string {
+  const stdout = new PassThrough() as unknown as NodeJS.WriteStream & { columns: number; rows: number }
+  stdout.columns = 100
+  stdout.rows = 30
+  let output = ''
+  stdout.on('data', (chunk: Buffer) => {
+    output += chunk.toString('utf8')
+  })
+  const inst = render(h(AppView, { view, columns: 100, rows: 30 }), {
+    stdout,
+    stdin: new PassThrough() as unknown as NodeJS.ReadStream,
+    patchConsole: false,
+  })
+  inst.unmount()
+  return output
+}
+
+describe('TUI /cluster 视图与独立模式', () => {
+  test('openCluster 与子层导航保留用户草稿且渲染本机节点与五态对端列表', async () => {
+    const localId = 'a'.repeat(64)
+    const peerId = 'b'.repeat(64)
+    const initial: ClusterProjection = {
+      nodeId: localId,
+      listen: { enabled: true, host: '0.0.0.0', port: 47471 },
+      listening: true,
+      peers: [
+        {
+          nodeId: peerId,
+          name: 'gpu-node',
+          paired: true,
+          state: 'attention',
+          endpoint: '10.0.0.2:47471',
+          enabled: true,
+          label: '训练机',
+          lastError: 'IDENTITY_MISMATCH',
+        },
+      ],
+    }
+
+    const fake = makeFakeClusterPort(initial)
+    let sentCommands = 0
+    const root = mkdtempSync(join(tmpdir(), 'u142-tui-'))
+    try {
+      const magic = resolveMagicHome({ MAGIC_HOME: root }, root)
+      const shell = createShell(
+        {
+          send() {
+            sentCommands += 1
+          },
+          subscribe() {
+            return () => {}
+          },
+        },
+        {
+          magicBase: magic.base,
+          cluster: fake.port,
+          copyText: async () => {},
+        },
+      )
+
+      // 用户正在编辑一条草稿
+      for (const ch of '帮我重构集群代码') {
+        shell.key({ kind: 'char', char: ch })
+      }
+      expect(shell.getView().draft).toBe('帮我重构集群代码')
+
+      // 打开集群面板 -> 草稿完整保留
+      shell.openCluster()
+      expect(resolveActiveOverlay(shell.getView())?.kind).toBe('cluster')
+      expect(shell.getView().draft).toBe('帮我重构集群代码')
+
+      const frame = renderOnce(shell.getView())
+      expect(frame).toContain(localId)
+      expect(frame).toContain('0.0.0.0:47471')
+      expect(frame).toContain('训练机')
+      expect(frame).toContain('需处理')
+      expect(frame).toContain('IDENTITY_MISMATCH')
+
+      // 导航进入重置配对提示并按 Esc 返回 -> 草稿依然完整保留
+      for (let i = 0; i < 6; i += 1) shell.key(DOWN)
+      shell.key(ENTER)
+      expect(shell.getView().dock.kind).toBe('prompt')
+      shell.key(ESCAPE)
+      expect(resolveActiveOverlay(shell.getView())?.kind).toBe('cluster')
+      shell.key(ESCAPE)
+      expect(shell.getView().dock.kind).toBe('input')
+      expect(shell.getView().draft).toBe('帮我重构集群代码')
+      expect(sentCommands).toBe(0)
+
+      shell.dispose()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('/cluster 命令与子命令不创建会话也不触发输入发送', async () => {
+    const fake = makeFakeClusterPort({
+      nodeId: 'c'.repeat(64),
+      listen: { enabled: false, host: '0.0.0.0', port: 47471 },
+      listening: false,
+      peers: [],
+    })
+    let sentCommands = 0
+    const root = mkdtempSync(join(tmpdir(), 'u142-tui-slash-'))
+    try {
+      const magic = resolveMagicHome({ MAGIC_HOME: root }, root)
+      const shell = createShell(
+        {
+          send() {
+            sentCommands += 1
+          },
+          subscribe() {
+            return () => {}
+          },
+        },
+        {
+          settingsOnly: true,
+          initialOverlay: 'cluster',
+          magicBase: magic.base,
+          cluster: fake.port,
+        },
+      )
+
+      // initialOverlay: 'cluster' 直接打开集群面板，未创建会话
+      expect(resolveActiveOverlay(shell.getView())?.kind).toBe('cluster')
+      expect(shell.getView().sessionId).toBeNull()
+      shell.key(ESCAPE)
+      expect(shell.getView().dock.kind).toBe('input')
+
+      for (const ch of '/cluster enable 127.0.0.1 48001') {
+        shell.key({ kind: 'char', char: ch })
+      }
+      shell.key(ENTER)
+      await new Promise((r) => setTimeout(r, 10))
+      expect(fake.actions.at(-1)).toEqual({
+        type: 'listen.set',
+        enabled: true,
+        host: '127.0.0.1',
+        port: 48001,
+      })
+      expect(sentCommands).toBe(0)
+
+      shell.dispose()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

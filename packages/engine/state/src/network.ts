@@ -40,6 +40,8 @@ import {
   type ClusterNetworkFile,
   type ClusterNodeId,
   type ClusterPeerRecord,
+  type ClusterPeerStatus,
+  type ClusterProjection,
   type MagicHome,
 } from '@magic/contracts'
 import { acquireFileLock } from './file-lock.ts'
@@ -664,6 +666,27 @@ async function withNetworkLock<T>(
 
 export function loadNetworkFile(magic: MagicHome): NetworkOutcome<LoadedNetworkState> {
   return readNetworkLocked(networkFilePathOf(magic))
+}
+
+/** 从已加载的 network.json 构造脱敏的离线集群投影（不含任何私钥或凭据）。 */
+export function buildOfflineClusterProjection(loaded: LoadedNetworkState): ClusterProjection {
+  const peers: ClusterPeerStatus[] = Object.entries(loaded.network.peers)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([nodeId, peer]) => ({
+      nodeId,
+      name: peer.name,
+      paired: peer.paired,
+      state: 'offline',
+      ...(peer.target?.endpoint === undefined ? {} : { endpoint: peer.target.endpoint }),
+      enabled: peer.target?.enabled ?? false,
+      ...(peer.target?.label === undefined ? {} : { label: peer.target.label }),
+    }))
+  return {
+    ...(loaded.nodeId === undefined ? {} : { nodeId: loaded.nodeId }),
+    listen: loaded.network.listen,
+    listening: false,
+    peers,
+  }
 }
 
 export async function ensureClusterIdentity(

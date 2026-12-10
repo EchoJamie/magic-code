@@ -118,6 +118,9 @@ export function installStopping(ctx: ManagerContext): {
     // 关闭连接后由客户端呈现断线状态，保留其草稿与重连入口。
     connections.close()
     await ctx.closeConfigWatch()
+    await ctx.closeNetworkWatch()
+    ctx.unsubscribeCluster()
+    await ctx.cluster.close()
     ctx.native.close()
     ctx.server.stop(true)
     clearRecord(paths)

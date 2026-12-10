@@ -40,6 +40,12 @@ enum AppLanguage: String, CaseIterable {
     @Published private(set) var identity: ServiceIdentity?
     @Published private(set) var projection: NativeProjection?
     @Published private(set) var evidencePaths: [String] = []
+    @Published private(set) var cluster: ClusterProjection?
+    @Published private(set) var clusterBusy = false
+    @Published private(set) var clusterError: String?
+    @Published private(set) var clusterNote: String?
+    @Published private(set) var clusterExportedInvite: String?
+    private var clusterRequests = Set<String>()
     @Published var appearance: AppAppearance
     @Published var language: AppLanguage
     @Published var preferredTerminal: PreferredTerminal
@@ -263,6 +269,7 @@ enum AppLanguage: String, CaseIterable {
     private func disconnectEngine() {
         notifications.disconnect(); notificationGeneration = nil
         governanceRequests.removeAll(); governanceBusy = false
+        clusterRequests.removeAll(); clusterBusy = false; cluster = nil; clusterError = nil; clusterNote = nil
         let prior = observer; observer = nil; prior?.close()
         evidencePaths = []
         disconnectSettings(); disconnectInspection()
@@ -344,6 +351,26 @@ enum AppLanguage: String, CaseIterable {
             actionMessage = ok ? (note ?? "操作完成") : (error ?? "操作失败")
             sessions.receive(response)
             if ok { observer?.send(.refresh) }
+        case .clusterResult(let request, let ok, let projection, let encodedInvite, let nodeId, let error):
+            clusterRequests.remove(request)
+            clusterBusy = !clusterRequests.isEmpty
+            cluster = projection
+            if ok {
+                clusterError = nil
+                if let encodedInvite {
+                    clusterExportedInvite = encodedInvite
+                    copyText(encodedInvite)
+                    clusterNote = "已生成并复制本机邀请码"
+                } else if let nodeId {
+                    clusterNote = "已添加节点 \(String(nodeId.prefix(12)))"
+                } else {
+                    clusterNote = "集群操作已完成"
+                }
+                observer?.send(.refresh)
+            } else {
+                clusterNote = nil
+                clusterError = error ?? "集群操作失败"
+            }
         case .error(let reason): disconnectInspection(); phase = .fault(reason)
         }
     }
@@ -351,7 +378,7 @@ enum AppLanguage: String, CaseIterable {
         switch raw {
         case "app": return "general"
         case "roles": return "materials"
-        case "general", "models", "tools", "materials", "terminal", "advanced": return raw
+        case "general", "models", "tools", "materials", "terminal", "cluster", "advanced": return raw
         default: return "general"
         }
     }
@@ -489,6 +516,7 @@ enum AppLanguage: String, CaseIterable {
         let configurationChanged = projection?.configuration != value.configuration
         projection = value
         evidencePaths = value.evidencePaths ?? []
+        cluster = value.cluster
         if configurationChanged { readSettings() }
         list.update(value.works, interacting: panelVisible)
         sessions.connect(identity: identity, current: value.accepting, works: value.works)
@@ -601,6 +629,26 @@ enum AppLanguage: String, CaseIterable {
     func resolveCollaboration(session: String, delegation: Int, action: String) {
         sendGovernanceRequest { request, service in
             .resolveCollaboration(request: request, serviceInstance: service, session: session, delegation: delegation, action: action)
+        }
+    }
+    func performClusterAction(_ action: ClusterAction) {
+        guard isCurrent, let service = identity?.serviceInstance, let observer else {
+            clusterError = "Magic Engine 未连接，无法执行集群操作"
+            return
+        }
+        let request = UUID().uuidString
+        clusterRequests.insert(request)
+        clusterBusy = true
+        clusterError = nil
+        clusterNote = nil
+        observer.send(.clusterAction(request: request, serviceInstance: service, action: action))
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self else { return }
+            if self.clusterRequests.remove(request) != nil {
+                self.clusterBusy = !self.clusterRequests.isEmpty
+                self.clusterError = "集群操作响应超时，请刷新状态核对"
+            }
         }
     }
     func resumeCommand(_ work: NativeWork) -> String {

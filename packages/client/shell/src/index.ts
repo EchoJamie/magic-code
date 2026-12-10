@@ -59,6 +59,8 @@ export {
   withContextWindow,
 } from './view.ts'
 export type {
+  ClusterActionResult,
+  ClusterPort,
   CommandSpec,
   CompletionState,
   Dock,

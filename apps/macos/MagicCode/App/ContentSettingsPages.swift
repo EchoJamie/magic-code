@@ -490,3 +490,385 @@ func roleModelNotes(_ model: SettingsValue, snapshot: SettingsSnapshot) -> [Stri
     }
     return notes.isEmpty ? ["\(label) · \(modelID)：保存只记录默认；创建成员时按当时的连接与能力再解析。"] : notes
 }
+
+/// **节点与集群**（U142）：全部集群配对与连接动作均经本地 Socket 交由 Engine 执行，App 不自行建网或算密。
+struct ClusterSettingsPage: View {
+    @ObservedObject var model: AppModel
+    @State private var listenEnabled = false
+    @State private var listenHost = "0.0.0.0"
+    @State private var listenPortText = "47471"
+    @State private var listenInitialized = false
+    @State private var localValidationError: String?
+
+    @State private var suggestedEndpoint = ""
+    @State private var importEndpoint = ""
+    @State private var importInvite = ""
+    @State private var importLabel = ""
+
+    @State private var editingPeer: ClusterPeerStatus?
+    @State private var editEndpoint = ""
+    @State private var editLabel = ""
+    @State private var removingPeer: ClusterPeerStatus?
+    @State private var confirmResetPairing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if let error = localValidationError ?? model.clusterError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(MagicStyle.danger)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let note = model.clusterNote {
+                Label(note, systemImage: "checkmark.circle")
+                    .foregroundStyle(MagicStyle.success)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let cluster = model.cluster {
+                localNodeCard(cluster)
+                invitePairingCard(cluster)
+                peersCard(cluster)
+            } else {
+                SettingsCard(title: "集群服务未就绪") {
+                    Text(model.isCurrent
+                        ? "正在读取集群状态，请稍候或刷新。"
+                        : "Magic Engine 未连接。启动 Engine 后可配置固定端口监听、邀请配对与对端热插拔。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .id("cluster")
+        .onAppear { syncListenDraft(model.cluster, force: true) }
+        .onChange(of: model.cluster) { _, next in syncListenDraft(next, force: false) }
+        .sheet(item: $editingPeer) { peer in
+            editPeerSheet(peer)
+        }
+        .confirmationDialog(
+            "移除对端节点“\(removingPeer.map { $0.label ?? $0.name } ?? "")”？",
+            isPresented: Binding(get: { removingPeer != nil }, set: { if !$0 { removingPeer = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("移除节点", role: .destructive) {
+                if let peer = removingPeer {
+                    model.performClusterAction(.peerRemove(nodeId: peer.nodeId))
+                }
+                removingPeer = nil
+            }
+            Button("取消", role: .cancel) { removingPeer = nil }
+        } message: {
+            Text("将断开该节点的现有连接并从本地集群配置中移除。")
+        }
+        .confirmationDialog(
+            "重置全部集群配对凭据？",
+            isPresented: $confirmResetPairing,
+            titleVisibility: .visible
+        ) {
+            Button("重置配对凭据", role: .destructive) {
+                model.performClusterAction(.pairingReset)
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会轮换本机 accessKey、断开所有连接，并把所有已知出站节点设为未配对且暂停。")
+        }
+    }
+
+    private func localNodeCard(_ cluster: ClusterProjection) -> some View {
+        SettingsCard(title: "本机节点与固定端口监听") {
+            HStack(alignment: .top, spacing: 12) {
+                MagicIcon(name: "network")
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text(cluster.listening ? "监听中" : (cluster.listen.enabled ? "监听异常" : "未监听"))
+                            .font(.headline)
+                        MagicBadge(
+                            text: cluster.listening ? "\(cluster.listen.host):\(cluster.listen.port)" : "固定端口 \(cluster.listen.port)",
+                            color: cluster.listening ? MagicStyle.success : (cluster.listenError != nil ? MagicStyle.danger : .secondary)
+                        )
+                    }
+                    if let nodeId = cluster.nodeId {
+                        HStack(spacing: 8) {
+                            Text("节点 ID：\(nodeId)")
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Button("复制") {
+                                model.copyText(nodeId)
+                                localValidationError = nil
+                            }
+                            .controlSize(.small)
+                        }
+                    } else {
+                        Text("本机节点身份尚未初始化（启用监听或导出邀请后自动生成）。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let listenError = cluster.listenError {
+                        Text("监听失败：\(listenError)")
+                            .font(.caption)
+                            .foregroundStyle(MagicStyle.danger)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer()
+            }
+
+            Divider()
+
+            Toggle("启用单固定端口监听（不回退到随机端口）", isOn: $listenEnabled)
+            HStack(spacing: 12) {
+                SettingText(title: "监听主机", value: $listenHost)
+                SettingText(title: "固定端口", value: $listenPortText)
+                    .frame(maxWidth: 160)
+            }
+            HStack {
+                Spacer()
+                Button("应用监听设置") {
+                    applyListenSettings()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.clusterBusy || !model.isCurrent)
+            }
+        }
+    }
+
+    private func invitePairingCard(_ cluster: ClusterProjection) -> some View {
+        SettingsCard(title: "邀请与配对") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("导出本机一次性邀请码（仅含公钥、证书与配对密钥，绝不含私钥）：")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    TextField("可选建议地址，如 192.168.1.10:\(cluster.listen.port)", text: $suggestedEndpoint)
+                        .textFieldStyle(.roundedBorder)
+                    Button("导出并复制邀请码") {
+                        localValidationError = nil
+                        let trimmed = suggestedEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+                        model.performClusterAction(.inviteExport(suggestedEndpoint: trimmed.isEmpty ? nil : trimmed))
+                    }
+                    .disabled(model.clusterBusy || !model.isCurrent)
+                }
+                if let invite = model.clusterExportedInvite {
+                    HStack(spacing: 8) {
+                        Text(String(invite.prefix(56)) + (invite.count > 56 ? "…" : ""))
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("再次复制") { model.copyText(invite) }
+                            .controlSize(.small)
+                    }
+                    .padding(8)
+                    .background(MagicStyle.subtle, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("添加对端节点（导入邀请码）")
+                    .font(.subheadline.weight(.medium))
+                HStack(spacing: 12) {
+                    SettingText(title: "对端地址 (host:port)", value: $importEndpoint)
+                    SettingText(title: "备注（可选）", value: $importLabel)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("对端邀请码").font(.callout.weight(.medium))
+                    SecureField("粘贴对端节点导出的邀请码", text: $importInvite)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.large)
+                }
+                HStack {
+                    Button("重置配对凭据…", role: .destructive) {
+                        confirmResetPairing = true
+                    }
+                    .disabled(model.clusterBusy || !model.isCurrent)
+                    Spacer()
+                    Button("添加并连接") {
+                        localValidationError = nil
+                        let invite = importInvite.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let endpoint = importEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let label = importLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !invite.isEmpty else {
+                            localValidationError = "请先粘贴对端邀请码"
+                            return
+                        }
+                        model.performClusterAction(.inviteImport(
+                            invite: invite,
+                            endpoint: endpoint.isEmpty ? nil : endpoint,
+                            label: label.isEmpty ? nil : label
+                        ))
+                        importInvite = ""
+                        importEndpoint = ""
+                        importLabel = ""
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.clusterBusy || !model.isCurrent)
+                }
+            }
+        }
+    }
+
+    private func peersCard(_ cluster: ClusterProjection) -> some View {
+        SettingsCard(title: "对端节点（\(cluster.peers.count)）") {
+            HStack {
+                Text("五态热插拔实时状态由 Engine 推送；启用且已配置的节点支持断线退避自动重连。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("立即重连全部") {
+                    localValidationError = nil
+                    model.performClusterAction(.reconnect(nodeId: nil))
+                }
+                .disabled(model.clusterBusy || !model.isCurrent || cluster.peers.isEmpty)
+            }
+
+            if cluster.peers.isEmpty {
+                Text("尚未添加任何集群对端节点。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(cluster.peers) { peer in
+                    Divider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(peer.label ?? peer.name).font(.headline)
+                                    MagicBadge(text: stateLabel(peer.state), color: stateColor(peer.state))
+                                    MagicBadge(text: peer.paired ? "已配对" : "未配对", color: peer.paired ? MagicStyle.accent : .secondary)
+                                    if !peer.enabled {
+                                        MagicBadge(text: "已暂停", color: MagicStyle.warning)
+                                    }
+                                }
+                                Text("ID: \(peer.nodeId.prefix(16))… · 地址: \(peer.endpoint ?? "仅入站")\(peer.direction.map { " · \($0 == .outbound ? "出站" : "入站")" } ?? "")")
+                                    .font(.system(.caption, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                if let summary = peer.summary {
+                                    Text("版本 \(summary.softwareVersion) · 数据位置 \(summary.dataLocation)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
+                                if let lastError = peer.lastError {
+                                    Text("最近错误：\(lastError)")
+                                        .font(.caption)
+                                        .foregroundStyle(MagicStyle.danger)
+                                        .textSelection(.enabled)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            Spacer()
+                            HStack(spacing: 6) {
+                                Button(peer.enabled ? "暂停" : "恢复") {
+                                    model.performClusterAction(.peerEnabled(nodeId: peer.nodeId, enabled: !peer.enabled))
+                                }
+                                .controlSize(.small)
+                                .disabled(model.clusterBusy || !model.isCurrent || peer.endpoint == nil)
+
+                                Button("编辑") {
+                                    editEndpoint = peer.endpoint ?? ""
+                                    editLabel = peer.label ?? ""
+                                    editingPeer = peer
+                                }
+                                .controlSize(.small)
+                                .disabled(model.clusterBusy || !model.isCurrent)
+
+                                Button("重连") {
+                                    model.performClusterAction(.reconnect(nodeId: peer.nodeId))
+                                }
+                                .controlSize(.small)
+                                .disabled(model.clusterBusy || !model.isCurrent || !peer.enabled)
+
+                                Button("移除", role: .destructive) {
+                                    removingPeer = peer
+                                }
+                                .controlSize(.small)
+                                .disabled(model.clusterBusy || !model.isCurrent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func editPeerSheet(_ peer: ClusterPeerStatus) -> some View {
+        SettingsSheet(title: "编辑节点地址", subtitle: peer.label ?? peer.name, icon: "network", preferredHeight: 340) {
+            SettingText(title: "对端地址 (host:port)", value: $editEndpoint)
+            SettingText(title: "备注（可选）", value: $editLabel)
+        } footer: {
+            HStack {
+                Spacer()
+                Button("取消") { editingPeer = nil }
+                Button("保存") {
+                    let endpoint = editEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let label = editLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !endpoint.isEmpty else {
+                        localValidationError = "对端地址不能为空"
+                        return
+                    }
+                    localValidationError = nil
+                    model.performClusterAction(.peerEndpoint(
+                        nodeId: peer.nodeId,
+                        endpoint: endpoint,
+                        label: label.isEmpty ? nil : label
+                    ))
+                    editingPeer = nil
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
+    private func syncListenDraft(_ cluster: ClusterProjection?, force: Bool) {
+        guard let cluster else { return }
+        if force || !listenInitialized {
+            listenEnabled = cluster.listen.enabled
+            listenHost = cluster.listen.host
+            listenPortText = String(cluster.listen.port)
+            listenInitialized = true
+        }
+    }
+
+    private func applyListenSettings() {
+        let host = listenHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else {
+            localValidationError = "监听主机不能为空"
+            return
+        }
+        guard let port = Int(listenPortText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (1...65_535).contains(port) else {
+            localValidationError = "固定端口必须是 1..65535 整数"
+            return
+        }
+        localValidationError = nil
+        model.performClusterAction(.listenSet(enabled: listenEnabled, host: host, port: port))
+    }
+
+    private func stateLabel(_ state: ClusterPeerConnectionState) -> String {
+        switch state {
+        case .online: return "在线"
+        case .connecting: return "连接中"
+        case .reconnecting: return "重连中"
+        case .attention: return "需处理"
+        case .offline: return "离线"
+        }
+    }
+
+    private func stateColor(_ state: ClusterPeerConnectionState) -> Color {
+        switch state {
+        case .online: return MagicStyle.success
+        case .connecting: return MagicStyle.accent
+        case .reconnecting: return MagicStyle.warning
+        case .attention: return MagicStyle.danger
+        case .offline: return .secondary
+        }
+    }
+}
