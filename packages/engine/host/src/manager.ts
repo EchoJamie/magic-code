@@ -1,12 +1,13 @@
-import { CONFIG_FILE_NAME, NATIVE_PROTOCOL, PENDING_INPUT_LIMIT, PREFERENCES_FILE_NAME, SOFTWARE_VERSION, diagnosticsOf } from '@magic/contracts'
+import { CONFIG_FILE_NAME, NATIVE_PROTOCOL, NETWORK_FILE_NAME, PENDING_INPUT_LIMIT, PREFERENCES_FILE_NAME, SOFTWARE_VERSION, diagnosticsOf } from '@magic/contracts'
 import type { McpCatalogRow, ServiceIdentity } from '@magic/contracts'
-import { loadConfig, loadPreferences, watchConfig, watchPreferences } from '@magic/state'
+import { loadConfig, loadPreferences, watchConfig, watchNetwork, watchPreferences } from '@magic/state'
 import { createRecordsStore, prepareRecordsDir } from '@magic/data'
 import { ARCHIVED_NOTE, reconcile, refresh, runRowOf } from '@magic/host'
 import type { McpProbeRow, RunRecord, StoredRun, WorkEnvironment } from '@magic/host'
 import type { Socket } from 'bun'
 import { createHash, createPublicKey } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { ensureRunDir, normalizeDataDir, tightenSocket } from './paths.ts'
 import { DiagnosticLog } from './diagnostic-log.ts'
@@ -18,6 +19,7 @@ import { createManagedCollaboration } from './work-coordination.ts'
 import { captureCollaborationNative, mergeCollaborationNative } from './work-coordination-native.ts'
 import { enrichNativeWork } from './native-projection.ts'
 import { createNativeServer } from './native-server.ts'
+import { createClusterService } from './cluster.ts'
 import { socketHandlers } from './wire.ts'
 import { softwareSource } from './runtime-launch.ts'
 import { RECORD_VERSION, clearStale, readRecord, readRuns, writeRecord, type ManagerRecord } from './run-store.ts'
@@ -347,9 +349,32 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   const evidencePathsOf = (): readonly string[] => [join(options.magic.base, 'logs')]
   ctx.evidencePaths = evidencePathsOf
 
+  const cluster = createClusterService({
+    magic: options.magic,
+    name: hostname() || 'magic-node',
+    softwareVersion: SOFTWARE_VERSION,
+    dataLocation: normalizeDataDir(options.magic.base),
+    log: (level, event, fields) => {
+      diagnosticLog.write(level, event, {
+        ...identity,
+        ...(typeof fields?.['reason'] === 'string' ? { reason: fields['reason'] } : {}),
+        ...(typeof fields?.['code'] === 'string' ? { kind: fields['code'] } : {}),
+      })
+    },
+  })
+  ctx.cluster = cluster
+  ctx.unsubscribeCluster = cluster.subscribe((projection) => {
+    ctx.native.changed()
+    for (const conn of clients.values()) {
+      if (!conn.link.closed) conn.link.send({ t: 'cluster.state', cluster: projection })
+    }
+  })
+
   const native = createNativeServer({
     configuration: () => ctx.configuration,
     evidencePaths: evidencePathsOf,
+    cluster: () => cluster.getProjection(),
+    applyClusterAction: action => cluster.applyAction(action),
     identity, store, accepting: () => !ctx.stopped, runtime,
     async engineStop(request, idleOnly) {
       // 核责任与关闭准入之间没有 await，新提交不能穿过实例切换。
@@ -514,6 +539,15 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     options.log?.(`偏好配置采用失败：${String(error)}`)
   })
 
+  ctx.closeNetworkWatch = watchNetwork(
+    join(options.magic.base, NETWORK_FILE_NAME),
+    () => cluster.reload(),
+    error => {
+      diagnosticLog.write('error', 'cluster.network.watch-failed', identity)
+      options.log?.(`集群网络文件监听失败：${String(error)}`)
+    },
+  )
+
   ctx.manager = {
     identity,
     ready: async () => { },
@@ -581,6 +615,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     ctx.runStops.settleStop(run, note)
   }))
   ctx.available = true
+  void cluster.start()
   options.log?.(`管理者就位 pid=${ctx.manager.record.pid} socket=${paths.socket}`)
   return ctx.manager
 }

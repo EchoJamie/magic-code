@@ -2303,7 +2303,7 @@ extension NativeTests {
         XCTAssertEqual(AppAppearance.light.colorScheme, .light)
         XCTAssertEqual(AppAppearance.dark.colorScheme, .dark)
 
-        XCTAssertEqual(SettingsCategory.all.map(\.id), ["general", "models", "tools", "materials", "terminal", "advanced"])
+        XCTAssertEqual(SettingsCategory.all.map(\.id), ["general", "models", "tools", "materials", "terminal", "cluster", "advanced"])
         XCTAssertEqual(AppModel.normalizedSettingsCategory("app"), "general")
         XCTAssertEqual(AppModel.normalizedSettingsCategory("roles"), "materials")
 
@@ -2505,5 +2505,228 @@ extension NativeTests {
         }
         model.receive(.actionResult(request: "req-aban", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已放弃认收", error: nil))
         XCTAssertEqual(model.operationMessage, "已放弃认收")
+    }
+
+    func testClusterWireRoundTripAndValidation() throws {
+        let localId = String(repeating: "a", count: 64)
+        let peerId = String(repeating: "b", count: 64)
+        let summary = ClusterNodeSummary(
+            nodeId: peerId,
+            name: "gpu-box",
+            dataLocation: "/tmp/gpu/.magic",
+            softwareVersion: "0.2.0",
+            clusterProtocol: "magic-cluster.v1"
+        )
+        let peer = ClusterPeerStatus(
+            nodeId: peerId,
+            name: "gpu-box",
+            paired: true,
+            state: .online,
+            endpoint: "127.0.0.1:47472",
+            enabled: true,
+            label: "主力机",
+            direction: .outbound,
+            summary: summary,
+            lastError: nil
+        )
+        let cluster = ClusterProjection(
+            nodeId: localId,
+            listen: ClusterListenConfig(enabled: true, host: "0.0.0.0", port: 47471),
+            listening: true,
+            listenError: nil,
+            peers: [peer]
+        )
+
+        let projection = NativeProjection(
+            serviceInstance: "svc-cluster",
+            revision: 7,
+            accepting: true,
+            works: [],
+            cluster: cluster
+        )
+        let projectionData = try JSONEncoder().encode(NativeResponse.projection(projection: projection))
+        let decodedProjection = try JSONDecoder().decode(NativeResponse.self, from: projectionData)
+        XCTAssertEqual(decodedProjection, .projection(projection: projection))
+
+        let actionReq = NativeRequest.clusterAction(
+            request: "req-1",
+            serviceInstance: "svc-cluster",
+            action: .inviteImport(invite: "eyJ2ZXJzaW9uIjoxfQ", endpoint: "127.0.0.1:47472", label: "主力机")
+        )
+        let reqData = try JSONEncoder().encode(actionReq)
+        let decodedReq = try JSONDecoder().decode(NativeRequest.self, from: reqData)
+        XCTAssertEqual(decodedReq, actionReq)
+
+        let resultResp = NativeResponse.clusterResult(
+            request: "req-1",
+            ok: true,
+            projection: cluster,
+            encodedInvite: "eyJ2ZXJzaW9uIjoxfQ",
+            nodeId: peerId,
+            error: nil
+        )
+        let respData = try JSONEncoder().encode(resultResp)
+        let decodedResp = try JSONDecoder().decode(NativeResponse.self, from: respData)
+        XCTAssertEqual(decodedResp, resultResp)
+
+        // 非法节点 ID 与非法端口必须拒绝解码
+        let badNodeIdJSON = Data("""
+        {"t":"native.cluster.result","request":"r1","ok":true,"projection":{"nodeId":"bad","listen":{"enabled":false,"host":"0.0.0.0","port":47471},"listening":false,"peers":[]}}
+        """.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(NativeResponse.self, from: badNodeIdJSON))
+
+        let badPortJSON = Data("""
+        {"t":"native.cluster.action","request":"r2","serviceInstance":"s1","action":{"type":"listen.set","enabled":true,"port":70000}}
+        """.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(NativeRequest.self, from: badPortJSON))
+    }
+
+    @MainActor func testAppModelClusterCategoryAndProjectionSync() async throws {
+        XCTAssertEqual(AppModel.normalizedSettingsCategory("cluster"), "cluster")
+
+        let localId = String(repeating: "c", count: 64)
+        let peerId = String(repeating: "d", count: 64)
+        let clusterObj: [String: Any] = [
+            "nodeId": localId,
+            "listen": ["enabled": true, "host": "127.0.0.1", "port": 47471],
+            "listening": true,
+            "peers": [[
+                "nodeId": peerId,
+                "name": "peer-d",
+                "paired": true,
+                "state": "attention",
+                "endpoint": "127.0.0.1:47472",
+                "enabled": true,
+                "lastError": "AUTH_FAILED",
+            ]],
+        ]
+        let (model, room) = try controlledModel(options: ["observerControl": true])
+        defer { model.systemQuit {} }
+        model.start()
+        try await eventually { model.isCurrent }
+        let service = try XCTUnwrap(model.identity).serviceInstance
+        try observerCommand(room, [
+            "message": [
+                "t": "native.projection",
+                "projection": [
+                    "serviceInstance": service,
+                    "revision": 2,
+                    "accepting": true,
+                    "works": [],
+                    "cluster": clusterObj,
+                ],
+            ],
+        ])
+        try await eventually { model.cluster?.nodeId == localId }
+        XCTAssertEqual(model.cluster?.listening, true)
+        XCTAssertEqual(model.cluster?.peers.first?.state, .attention)
+        XCTAssertEqual(model.cluster?.peers.first?.lastError, "AUTH_FAILED")
+
+        model.performClusterAction(.reconnect(nodeId: peerId))
+        try await eventually {
+            traces(room).contains { ($0["message"] as? [String: Any])?["t"] as? String == "native.cluster.action" }
+        }
+        var finished = false
+        model.requestQuit { finished = true }
+        try await eventually { finished }
+    }
+
+    @MainActor func testClusterCLIResultDecodingAndOfflineReconnectError() throws {
+        let peerId = String(repeating: "e", count: 64)
+        let okJSON = Data("""
+        {"ok":true,"running":false,"base":"/tmp/m/.magic","cluster":{"nodeId":"\(String(repeating: "f", count: 64))","listen":{"enabled":false,"host":"0.0.0.0","port":47471},"listening":false,"peers":[]},"nodeId":"\(peerId)","invite":"eyJ2ZXJzaW9uIjoxfQ"}
+        """.utf8)
+        let okResult = try JSONDecoder().decode(EngineClusterCLIResult.self, from: okJSON)
+        XCTAssertTrue(okResult.ok)
+        XCTAssertEqual(okResult.running, false)
+        XCTAssertEqual(okResult.nodeId, peerId)
+        XCTAssertEqual(okResult.invite, "eyJ2ZXJzaW9uIjoxfQ")
+        XCTAssertEqual(okResult.cluster?.listen.port, 47471)
+
+        let errJSON = Data("""
+        {"ok":false,"running":false,"error":"监听端口 127.0.0.1:47471 已被占用"}
+        """.utf8)
+        let errResult = try JSONDecoder().decode(EngineClusterCLIResult.self, from: errJSON)
+        XCTAssertFalse(errResult.ok)
+        XCTAssertEqual(errResult.error, "监听端口 127.0.0.1:47471 已被占用")
+        XCTAssertNil(errResult.cluster)
+
+        let tempHome = FileManager.default.temporaryDirectory.appendingPathComponent("magic-u142-offline-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempHome) }
+        let offlineModel = AppModel(validationRoot: tempHome, notificationPort: NotificationCoordinator(send: { _ in }))
+        offlineModel.performClusterAction(.reconnect(nodeId: nil))
+        XCTAssertEqual(offlineModel.clusterError, "本机 Engine 未运行，无法立即重连；启动后将自动连接已启用节点")
+    }
+
+    @MainActor func testPairingResetClearsExportedInviteAndDisconnectClearsClusterState() async throws {
+        let localId = String(repeating: "a", count: 64)
+        let clusterObj: [String: Any] = [
+            "nodeId": localId,
+            "listen": ["enabled": true, "host": "0.0.0.0", "port": 47471],
+            "listening": true,
+            "peers": [],
+        ]
+        let (model, room) = try controlledModel(options: ["observerControl": true])
+        defer { model.systemQuit {} }
+        model.start()
+        try await eventually { model.isCurrent }
+        let service = try XCTUnwrap(model.identity).serviceInstance
+        try observerCommand(room, [
+            "message": [
+                "t": "native.projection",
+                "projection": [
+                    "serviceInstance": service,
+                    "revision": 2,
+                    "accepting": true,
+                    "works": [],
+                    "cluster": clusterObj,
+                ],
+            ],
+        ])
+        try await eventually { model.cluster?.nodeId == localId }
+
+        model.performClusterAction(.inviteExport(suggestedEndpoint: nil))
+        try await eventually {
+            traces(room).contains {
+                let msg = $0["message"] as? [String: Any]
+                let action = msg?["action"] as? [String: Any]
+                return msg?["t"] as? String == "native.cluster.action" && action?["type"] as? String == "invite.export"
+            }
+        }
+        let exportReq = try XCTUnwrap(traces(room).compactMap { ($0["message"] as? [String: Any]) }.last(where: { ($0["action"] as? [String: Any])?["type"] as? String == "invite.export" })?["request"] as? String)
+        try observerCommand(room, [
+            "message": [
+                "t": "native.cluster.result",
+                "request": exportReq,
+                "ok": true,
+                "projection": clusterObj,
+                "encodedInvite": "stale-invite-secret",
+            ],
+        ])
+        try await eventually { model.clusterExportedInvite == "stale-invite-secret" }
+
+        model.performClusterAction(.pairingReset)
+        try await eventually {
+            traces(room).contains {
+                let msg = $0["message"] as? [String: Any]
+                let action = msg?["action"] as? [String: Any]
+                return msg?["t"] as? String == "native.cluster.action" && action?["type"] as? String == "pairing.reset"
+            }
+        }
+        let resetReq = try XCTUnwrap(traces(room).compactMap { ($0["message"] as? [String: Any]) }.last(where: { ($0["action"] as? [String: Any])?["type"] as? String == "pairing.reset" })?["request"] as? String)
+        try observerCommand(room, [
+            "message": [
+                "t": "native.cluster.result",
+                "request": resetReq,
+                "ok": true,
+                "projection": clusterObj,
+            ],
+        ])
+        try await eventually { model.clusterExportedInvite == nil && model.clusterNote == "集群操作已完成" }
+
+        var finished = false
+        model.requestQuit { finished = true }
+        try await eventually { finished }
     }
 }

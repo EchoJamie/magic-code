@@ -1,4 +1,4 @@
-import type { InputPurpose, MagicConfig, SpinnerStyle, StoredInput } from '@magic/contracts'
+import type { ClusterAction, ClusterProjection, InputPurpose, MagicConfig, SpinnerStyle, StoredInput } from '@magic/contracts'
 import { isTurnTimingEvent, type TurnTimingEvent } from '@magic/contracts'
 import { foldRound, type RoundTiming } from './boards/conversation/round.ts'
 import { messageRows } from './boards/conversation/work-graph.ts'
@@ -214,6 +214,22 @@ export function withPlan(view: ShellView, entry: RecordId | null, plan: PlanNote
 
 // ══ 左下交互区（四种用法同一位置）════════════════════════════════════
 
+export type ClusterActionResult = {
+  readonly ok: boolean
+  readonly projection: ClusterProjection
+  readonly encodedInvite?: string
+  readonly nodeId?: string
+  readonly error?: string
+}
+
+export type ClusterPort = {
+  readonly current: () => ClusterProjection | undefined
+  readonly subscribe: (listener: (projection: ClusterProjection) => void) => () => void
+  readonly refresh: () => Promise<ClusterProjection>
+  readonly applyAction: (action: ClusterAction) => Promise<ClusterActionResult>
+  readonly running: () => boolean
+}
+
 /** 选择器的一行。 */
 export type PickerRow = {
   readonly detail?: readonly string[]
@@ -308,6 +324,8 @@ export type Picker = {
     | 'status'
     | 'statusline'
     | 'worktree'
+    | 'cluster'
+    | 'cluster-peer'
 
   readonly memory?: import('./boards/records/memory-picker.ts').MemoryPage
   readonly worktree?: {
@@ -397,6 +415,7 @@ export const COMMANDS: readonly CommandSpec[] = [
 
   { name: '/mcp', summary: '查看外部工具服务器和工具' },
   { name: '/web', summary: '选择网页查询与搜索使用的连接' },
+  { name: '/cluster', summary: '查看与管理引擎集群互联（监听、邀请、对端状态）', argHint: '[status|enable|disable|port|export|add|edit|pause|resume|remove|reconnect|reset-pairing]' },
   { name: '/help', summary: '显示帮助' },
 ]
 

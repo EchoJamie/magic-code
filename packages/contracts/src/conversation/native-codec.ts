@@ -1,4 +1,5 @@
 import type { HostDiscovery, NativeRequest, NativeResponse } from './native.ts'
+import { decodeClusterAction, isClusterNodeId, isClusterProjection } from '../shared/cluster-codec.ts'
 
 type ObjectValue = Record<string, unknown>
 const object = (v: unknown): v is ObjectValue => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -118,7 +119,7 @@ function work(v: unknown): boolean {
 function projection(v: unknown): boolean {
   return object(v) && string(v.serviceInstance) && integer(v.revision) && boolean(v.accepting) &&
     Array.isArray(v.works) && v.works.every(work) && optional(v.configuration, c => object(c) && (c.stamp === null || string(c.stamp)) && optional(c.preferencesStamp, s => s === null || string(s)) && optional(c.error, string)) &&
-    optional(v.evidencePaths, strings)
+    optional(v.evidencePaths, strings) && optional(v.cluster, isClusterProjection)
 }
 
 /** 与 Swift 共享 JSON corpus；缺字段、类型不符与未知变体直接拒绝。 */
@@ -154,6 +155,13 @@ export function decodeNativeMessage(value: unknown): NativeRequest | NativeRespo
     case 'native.collaboration.resolve':
       valid = string(value.request) && string(value.serviceInstance) && string(value.session) &&
         integer(value.delegation) && ['receive', 'abandon'].includes(String(value.action))
+      break
+    case 'native.cluster.action':
+      valid = string(value.request) && string(value.serviceInstance) && decodeClusterAction(value.action) !== undefined
+      break
+    case 'native.cluster.result':
+      valid = string(value.request) && boolean(value.ok) && isClusterProjection(value.projection) &&
+        optional(value.encodedInvite, string) && optional(value.nodeId, isClusterNodeId) && optional(value.error, string)
       break
     case 'native.action.result':
       valid = string(value.request) && string(value.serviceInstance) && boolean(value.ok) &&

@@ -1,0 +1,15 @@
+{
+  "family": "NativeRequest",
+  "valid": true,
+  "message": {
+    "t": "native.cluster.action",
+    "request": "req-cluster-1",
+    "serviceInstance": "service-one",
+    "action": {
+      "type": "listen.set",
+      "enabled": true,
+      "host": "127.0.0.1",
+      "port": 47471
+    }
+  }
+}

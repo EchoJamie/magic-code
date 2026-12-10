@@ -2,8 +2,11 @@ import type { Socket } from 'bun'
 import {
   CONTROL_BACKLOG_CHECK_MS,
   CONTROL_BACKLOG_GRACE_MS,
+  decodeClusterAction,
   decodeNativeMessage,
   WIRE_IMAGE_MESSAGE_BUDGET_BYTES,
+  isClusterNodeId,
+  isClusterProjection,
   WIRE_MESSAGE_BUDGET_BYTES,
   WIRE_RECEIVE_HARD_CAP_BYTES,
   WIRE_SEND_BACKLOG_BYTES,
@@ -26,6 +29,18 @@ export function wireOf(line: string): Wire | undefined {
     }
     if (t === 'cmd' && (typeof one.cmd !== 'object' || one.cmd === null || typeof (one.cmd as { type?: unknown }).type !== 'string')) return undefined
     if (t === 'read' && (!Array.isArray(one.ids) || !one.ids.every((id) => typeof id === 'string'))) return undefined
+    if (t === 'cluster.read') return Object.keys(one).length === 1 ? one as Wire : undefined
+    if (t === 'cluster.action') {
+      return typeof one.requestId === 'string' && decodeClusterAction(one.action) !== undefined ? one as Wire : undefined
+    }
+    if (t === 'cluster.state') return isClusterProjection(one.cluster) ? one as Wire : undefined
+    if (t === 'cluster.result') {
+      return typeof one.requestId === 'string' && typeof one.ok === 'boolean' && isClusterProjection(one.projection) &&
+        (one.encodedInvite === undefined || typeof one.encodedInvite === 'string') &&
+        (one.nodeId === undefined || isClusterNodeId(one.nodeId)) &&
+        (one.error === undefined || typeof one.error === 'string')
+        ? one as Wire : undefined
+    }
     return one as Wire
   } catch {
     return undefined

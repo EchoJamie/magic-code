@@ -301,7 +301,7 @@ describe('输入行 · 光标落在哪', () => {
     const frame = await stage.screen(WIDE)
     const input = frame.dock.map((line) => line.text).join('\n')
 
-    expect(input).toMatch(/\/(connect|clear|compact)/) // 补成了「命令名 ＋ 空格」
+    expect(input).toMatch(/\/(connect|clear|compact|cluster)/) // 补成了「命令名 ＋ 空格」
     expect(frame.has('Tab complete')).toBe(false) // 候选收起
     expect(stage.commands().some((command) => command.type === 'input.submit')).toBe(false)
   })

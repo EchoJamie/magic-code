@@ -17,6 +17,7 @@ struct SettingsCategory: Identifiable {
         .init(id: "tools", title: "工具与联网", icon: "puzzlepiece.extension", explanation: "配置网页搜索与 MCP 工具服务器，并在同一视图查看运行态。"),
         .init(id: "materials", title: "规约、技能与角色", icon: "doc.text", explanation: "管理补充规约与技能目录，为协作成员预设职责与模型档位。"),
         .init(id: "terminal", title: "终端呈现", icon: "terminal", explanation: "设置本轮耗时口径、状态行 6 字段排序、上色与动效，并实时预览。"),
+        .init(id: "cluster", title: "节点与集群", icon: "network", explanation: "配置单固定端口监听、生成或导入节点邀请，并查看多机热插拔连接状态。"),
         .init(id: "advanced", title: "数据与诊断", icon: "externaldrive", explanation: "切换基础数据目录，管理工作区根、日志等级、证据目录与系统集成。")
     ]
 }
@@ -39,6 +40,7 @@ struct SettingsSearchItem: Identifiable {
         .init(id: "roles", category: "materials", title: "成员角色模板", words: "职责 指导 文件 技能 工具 模型"),
         .init(id: "turnDuration", category: "terminal", title: "本轮耗时口径", words: "turnDuration elapsed active 耗时"),
         .init(id: "status", category: "terminal", title: "状态行与动效", words: "session branch model reasoning context workspace 颜色 减少动效"),
+        .init(id: "cluster", category: "cluster", title: "节点与集群", words: "cluster nodeId 监听 固定端口 邀请 配对 节点 热插拔 重连"),
         .init(id: "data", category: "advanced", title: "数据基础目录", words: "config.json base 位置"),
         .init(id: "roots", category: "advanced", title: "工作区根目录", words: "workspaceRoots 根目录"),
         .init(id: "diagnostics", category: "advanced", title: "诊断与证据目录", words: "debug 日志 logLevel ackTimeoutMs evidencePaths 移除 卸载")
@@ -163,6 +165,8 @@ struct SettingsView: View {
     private var categoryPage: some View {
         if category.id == "general" {
             GeneralSettingsPage(model: model)
+        } else if category.id == "cluster" {
+            ClusterSettingsPage(model: model)
         } else if let snapshot = model.settingsSnapshot {
             switch category.id {
             case "models":
@@ -358,6 +362,23 @@ struct SettingsView: View {
     }
 
     private func safeSearchValue(_ item: SettingsSearchItem) -> String {
+        if item.id == "cluster" {
+            if let cluster = model.cluster {
+                let state: String = if cluster.listening {
+                    "监听中"
+                } else if !cluster.listen.enabled {
+                    "未监听"
+                } else if cluster.listenError != nil {
+                    "监听异常"
+                } else if model.isCurrent {
+                    "待监听"
+                } else {
+                    "已启用（离线）"
+                }
+                return "\(state) · \(cluster.listen.host):\(cluster.listen.port) · 对端 \(cluster.peers.count) 台"
+            }
+            return "查看节点与集群"
+        }
         guard let config = model.settingsSnapshot?.configuration else { return "查看设置" }
         switch item.id {
         case "configuredModels":

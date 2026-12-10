@@ -21,24 +21,27 @@ import { terminalSettings } from '@magic/host'
  * 历史与会话目录查询直接交管理者读取；没有执行代次也可观察，不创建执行者。
  */
 
-import type {
-  Command,
-  ControlTransport,
-  KernelEvent,
-  MagicHome,
-  ModelChoice,
-  ModelInfo,
-  ModelInfoSnapshot,
-  ModelSwitchRequest,
-  ResumeResolution,
-  UserPreferences,
+import {
+  CLUSTER_DEFAULT_HOST,
+  CLUSTER_DEFAULT_PORT,
+  type ClusterProjection,
+  type Command,
+  type ControlTransport,
+  type KernelEvent,
+  type MagicHome,
+  type ModelChoice,
+  type ModelInfo,
+  type ModelInfoSnapshot,
+  type ModelSwitchRequest,
+  type ResumeResolution,
+  type UserPreferences,
 } from '@magic/contracts'
 import { createProjectRules } from '@magic/resources'
 import { join } from 'node:path'
 import { prepareClipboardImage, saveImageFile, startVoice, startVoiceHotkey, writeClipboardText } from '@magic/client'
 import { createModelRegistry, resolveConnection } from '@magic/model'
 import type { ModelRegistry } from '@magic/model'
-import type { RunTuiOptions, StartupNote } from '@magic/shell'
+import type { ClusterActionResult, ClusterPort, RunTuiOptions, StartupNote } from '@magic/shell'
 import type { ManagerClient } from '@magic/host'
 import { unreadSummaryOf } from '@magic/shell'
 import { ARCHIVED_NOTE, mcpNoticesOf, noModelAdvice, resumeLineText, workspaceOf } from '@magic/host'
@@ -157,6 +160,7 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
     copyText: writeClipboardText,
     pasteClipboardImage: prepareClipboardImage,
     saveExportedImage: saveImageFile,
+    cluster: clientClusterPort(client),
     transport: terminalSettings(clientTransport(client), inputs.magic, workspaceOf(loaded, cwd), inputs.switch),
     statusLine: prefs.statusLine,
     themePreset: prefs.theme?.preset, themeMode: prefs.theme?.mode,
@@ -256,6 +260,106 @@ export function clientTransport(client: ManagerClient): ControlTransport {
       client.onEvent((event) => { if (active) listener(event) })
       return () => { active = false }
     },
+  }
+}
+
+export function clientClusterPort(client: ManagerClient): ClusterPort {
+  let latest: ClusterProjection | undefined
+  const subscribers = new Set<(projection: ClusterProjection) => void>()
+  const pendingRefreshes = new Set<(projection: ClusterProjection) => void>()
+  const pendingActions = new Map<
+    string,
+    {
+      readonly resolve: (res: ClusterActionResult) => void
+      readonly timer: ReturnType<typeof setTimeout>
+    }
+  >()
+
+  const fallbackProjection = (): ClusterProjection =>
+    latest ?? {
+      listen: { enabled: false, host: CLUSTER_DEFAULT_HOST, port: CLUSTER_DEFAULT_PORT },
+      listening: false,
+      peers: [],
+    }
+
+  client.onClusterState((projection) => {
+    latest = projection
+    for (const listener of [...subscribers]) listener(projection)
+    for (const resolve of [...pendingRefreshes]) {
+      pendingRefreshes.delete(resolve)
+      resolve(projection)
+    }
+  })
+
+  client.onClusterResult((res) => {
+    latest = res.projection
+    for (const listener of [...subscribers]) listener(res.projection)
+    const pending = pendingActions.get(res.requestId)
+    if (pending !== undefined) {
+      clearTimeout(pending.timer)
+      pendingActions.delete(res.requestId)
+      pending.resolve({
+        ok: res.ok,
+        projection: res.projection,
+        ...(res.encodedInvite === undefined ? {} : { encodedInvite: res.encodedInvite }),
+        ...(res.nodeId === undefined ? {} : { nodeId: res.nodeId }),
+        ...(res.error === undefined ? {} : { error: res.error }),
+      })
+    }
+  })
+
+  client.onClose(() => {
+    for (const [reqId, pending] of pendingActions) {
+      clearTimeout(pending.timer)
+      pendingActions.delete(reqId)
+      pending.resolve({ ok: false, projection: fallbackProjection(), error: 'Magic Engine 连接已断开' })
+    }
+    for (const resolve of [...pendingRefreshes]) {
+      pendingRefreshes.delete(resolve)
+      resolve(fallbackProjection())
+    }
+  })
+
+  client.readCluster()
+
+  return {
+    current: () => latest,
+    subscribe(listener) {
+      subscribers.add(listener)
+      return () => {
+        subscribers.delete(listener)
+      }
+    },
+    refresh() {
+      if (client.closed) return Promise.resolve(fallbackProjection())
+      return new Promise<ClusterProjection>((resolve) => {
+        const timer = setTimeout(() => {
+          pendingRefreshes.delete(onResolve)
+          resolve(fallbackProjection())
+        }, 2000)
+        const onResolve = (projection: ClusterProjection) => {
+          clearTimeout(timer)
+          resolve(projection)
+        }
+        pendingRefreshes.add(onResolve)
+        client.readCluster()
+      })
+    },
+    applyAction(action) {
+      if (client.closed) {
+        return Promise.resolve({ ok: false, projection: fallbackProjection(), error: 'Magic Engine 未连接' })
+      }
+      return new Promise<ClusterActionResult>((resolve) => {
+        const requestId = crypto.randomUUID()
+        const timer = setTimeout(() => {
+          pendingActions.delete(requestId)
+          resolve({ ok: false, projection: fallbackProjection(), error: '集群操作超时' })
+        }, 15_000)
+        pendingActions.set(requestId, { resolve, timer })
+        client.clusterAction(action, requestId)
+      })
+    },
+    running: () => !client.closed,
   }
 }
 
@@ -503,6 +607,29 @@ export function terminalConnection(
     get resume() { return current.resume },
     markRead: (ids) => current.markRead(ids),
     answerQuestion: (answer) => current.answerQuestion(answer),
+    readCluster: () => current.readCluster(),
+    clusterAction: (action, requestId) => current.clusterAction(action, requestId),
+    onClusterState: (listener) => {
+      let active = true
+      let unsub = current.onClusterState((cluster) => { if (active) listener(cluster) })
+      bindings.push((nextClient) => {
+        if (!active) return
+        unsub()
+        unsub = nextClient.onClusterState((cluster) => { if (active && current === nextClient) listener(cluster) })
+        nextClient.readCluster()
+      })
+      return () => { active = false; unsub() }
+    },
+    onClusterResult: (listener) => {
+      let active = true
+      let unsub = current.onClusterResult((result) => { if (active) listener(result) })
+      bindings.push((nextClient) => {
+        if (!active) return
+        unsub()
+        unsub = nextClient.onClusterResult((result) => { if (active && current === nextClient) listener(result) })
+      })
+      return () => { active = false; unsub() }
+    },
     close: () => { closed = true; current.close() },
   }
   return {

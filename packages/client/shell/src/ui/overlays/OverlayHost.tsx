@@ -6,6 +6,7 @@ import { clip } from '../composer/TextEditor.tsx'
 import { QuickPick, quickPickHeightOf } from '../primitives/QuickPick.tsx'
 import { InlineTranscriptReader, inlineReaderHeightOf } from '../reader/TranscriptScreen.tsx'
 import { CompactOverlay, compactOverlayHeight } from './panels/CompactOverlay.tsx'
+import { ClusterOverlay, clusterOverlayHeight } from './panels/ClusterOverlay.tsx'
 import { ConfigOverlay, configOverlayHeight } from './panels/ConfigOverlay.tsx'
 import { McpOverlay, mcpOverlayHeight } from './panels/McpOverlay.tsx'
 import { MemoryOverlay, memoryOverlayHeight } from './panels/MemoryOverlay.tsx'
@@ -74,6 +75,8 @@ export function overlayHeightOf(
       return pathsInfoOverlayHeight(active.picker, rows)
     case 'status':
       return statusOverlayHeight(active.picker, rows)
+    case 'cluster':
+      return clusterOverlayHeight(active.picker, columns, rows)
     case 'model-manager':
       return modelManagerOverlayHeight(active.picker, columns, rows)
     case 'mcp':
@@ -161,6 +164,8 @@ export function OverlayHost({
 
     case 'status':
       return <StatusOverlay picker={active.picker} columns={columns} rows={rows} />
+    case 'cluster':
+      return <ClusterOverlay picker={active.picker} columns={columns} rows={rows} />
 
     case 'model-manager':
       return <ModelManagerOverlay picker={active.picker} columns={columns} rows={rows} />

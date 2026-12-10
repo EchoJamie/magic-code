@@ -1,0 +1,39 @@
+{
+  "family": "NativeResponse",
+  "valid": true,
+  "message": {
+    "t": "native.cluster.result",
+    "request": "req-cluster-1",
+    "ok": true,
+    "projection": {
+      "nodeId": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "listen": {
+        "enabled": true,
+        "host": "127.0.0.1",
+        "port": 47471
+      },
+      "listening": true,
+      "peers": [
+        {
+          "nodeId": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+          "name": "peer-node",
+          "paired": true,
+          "state": "online",
+          "endpoint": "127.0.0.1:47472",
+          "enabled": true,
+          "label": "gpu-box",
+          "direction": "outbound",
+          "summary": {
+            "nodeId": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+            "name": "peer-node",
+            "dataLocation": "/tmp/peer/.magic",
+            "softwareVersion": "0.2.0",
+            "clusterProtocol": "magic-cluster.v1"
+          }
+        }
+      ]
+    },
+    "encodedInvite": "eyJ2ZXJzaW9uIjoxfQ",
+    "nodeId": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
+}

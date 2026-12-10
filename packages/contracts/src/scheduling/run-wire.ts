@@ -1,3 +1,4 @@
+import type { ClusterAction, ClusterProjection } from '../shared/cluster.ts'
 import type { Diagnostics } from '../shared/diagnostics.ts'
 import type { McpCatalogRow } from '../conversation/events.ts'
 import type { AgentModelConfig } from '../conversation/work-coordination.ts'
@@ -103,6 +104,8 @@ export type ClientToManager =
    * ⚠️ `secret-auth` 的 `secret` **不进入会话、事件流、日志或模型上下文**。
    */
   | { readonly t: 'question.answer'; readonly answer: QuestionAnswer }
+  | { readonly t: 'cluster.read' }
+  | { readonly t: 'cluster.action'; readonly requestId: string; readonly action: ClusterAction }
 
 export type ResumeCandidate = {
   readonly id: SessionId
@@ -217,6 +220,8 @@ export type ManagerToClient =
   | { readonly t: 'question.request'; readonly question: QuestionRequest }
   /** 这一件 question 已落定（已答复 / 已取消 / 轮转撤回）——其余窗口撤掉组件。 */
   | { readonly t: 'question.settled'; readonly requestId: string }
+  | { readonly t: 'cluster.state'; readonly cluster: ClusterProjection }
+  | { readonly t: 'cluster.result'; readonly requestId: string; readonly ok: boolean; readonly projection: ClusterProjection; readonly encodedInvite?: string; readonly nodeId?: string; readonly error?: string }
 
 /** 执行者 → 管理者。 */
 export type ExecutorToManager =

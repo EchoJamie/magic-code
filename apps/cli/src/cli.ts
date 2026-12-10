@@ -20,6 +20,7 @@ const USAGE = `magic —— 软件工程智能体
 用法：
   magic [选项]
   magic resume <id> [选项]
+  magic cluster         打开集群节点与互联视图（不启动会话或执行者）
   magic help
   magic engine status|start|stop
 
@@ -209,6 +210,76 @@ async function offlineSettings(): Promise<number> {
     receipts: ['本地设置：/model 管理模型与连接，/config 查看配置。保存不启动 Engine；退出后运行 magic 开始工作。'],
   })
   await tui.waitUntilExit(); return 0
+}
+
+export async function runClusterStandalone(argv: readonly string[]): Promise<number> {
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log('用法：magic cluster [--home <路径>] [--parent <路径>]\n打开引擎集群互联视图（自动复用已在运行的 Engine，或离线读取 network.json；不创建会话或启动执行者）。')
+    return 0
+  }
+  const fields: Record<string, string> = {}
+  for (let i = 0; i < argv.length; i += 2) {
+    const key = argv[i]!, value = argv[i + 1]
+    if (!['--home', '--parent'].includes(key) || !value || fields[key] !== undefined) {
+      throw new Error(`magic cluster 参数无效：${key}`)
+    }
+    fields[key] = value
+  }
+  if (process.stdin.isTTY !== true) {
+    throw new Error('集群界面需要一个终端（stdin 不是 TTY）——请在终端里运行 magic cluster')
+  }
+  const { loadConfig, loadPreferences } = await import('@magic/state')
+  const { createStandaloneClusterPort, resolveClusterMagicHome } = await import('@magic/host')
+  const { runTui } = await import('@magic/shell')
+  const { writeClipboardText } = await import('@magic/client')
+  const magic = resolveClusterMagicHome({
+    ...(fields['--home'] === undefined ? {} : { home: fields['--home'] }),
+    ...(fields['--parent'] === undefined ? {} : { parent: fields['--parent'] }),
+    env: process.env,
+  })
+  let loaded: ReturnType<typeof loadConfig> | undefined
+  try {
+    loaded = loadConfig({ magic })
+  } catch {
+    loaded = undefined
+  }
+  let prefs: ReturnType<typeof loadPreferences>['preferences'] | undefined
+  try {
+    prefs = loadPreferences({ magic }).preferences
+  } catch {
+    prefs = undefined
+  }
+  const roots = loaded ? workspaceOf(loaded, process.cwd()).roots() : [process.cwd()]
+  const clusterPort = await createStandaloneClusterPort(magic)
+  try {
+    const tui = await runTui({
+      settingsOnly: true,
+      initialOverlay: 'cluster',
+      cluster: clusterPort,
+      transport: { send() {}, subscribe() { return () => {} } },
+      copyText: writeClipboardText,
+      magicBase: magic.base,
+      dataDir: magic.base,
+      home: magic.home,
+      workspaceRoots: roots,
+      statusLine: prefs?.statusLine,
+      themePreset: prefs?.theme?.preset,
+      themeMode: prefs?.theme?.mode,
+      spinnerStyle: prefs?.motion?.style ?? 'starburst',
+      voiceEnabled: prefs?.experimental?.voice === true,
+      turnDuration: prefs?.turnDuration,
+      inputMode: prefs?.inputMode ?? 'queue',
+      receipts: [
+        clusterPort.running()
+          ? '集群管理：已连接到本地运行中的 Magic Engine（未创建会话或执行者）。'
+          : '集群管理（离线模式）：直接读写 network.json，未启动 Magic Engine。',
+      ],
+    })
+    await tui.waitUntilExit()
+    return 0
+  } finally {
+    clusterPort.close()
+  }
 }
 
 async function offlineCheck(args: Args): Promise<number> {
@@ -433,6 +504,10 @@ async function runTerminal(args: Args): Promise<number> {
 }
 
 async function main(): Promise<number> {
+  if (process.argv[2] === 'cluster') {
+    try { return await runClusterStandalone(process.argv.slice(3)) }
+    catch (error) { console.error(error instanceof Error ? error.message : String(error)); return 1 }
+  }
   if (process.argv[2] === 'engine') {
     const action = process.argv[3]
     if (!['status', 'start', 'stop'].includes(action ?? '') || process.argv.length !== 4) { console.error('用法：magic engine status|start|stop'); return 1 }

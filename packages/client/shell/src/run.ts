@@ -140,6 +140,8 @@ export type RunTuiOptions = {
   readonly voiceEnabled?: boolean | undefined
   readonly pasteClipboardImage?: ShellOptions['pasteClipboardImage'] | undefined
   readonly saveExportedImage?: ShellOptions['saveExportedImage'] | undefined
+  readonly cluster?: import('./view.ts').ClusterPort | undefined
+  readonly initialOverlay?: 'cluster' | undefined
   readonly gitState?: ShellOptions['gitState'] | undefined
 }
 
@@ -191,6 +193,8 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     voiceEnabled: options.voiceEnabled,
     pasteClipboardImage: options.pasteClipboardImage,
     saveExportedImage: options.saveExportedImage,
+    cluster: options.cluster,
+    initialOverlay: options.initialOverlay,
     stop: options.stop,
     stopped: options.stopped,
     confirmStop: options.confirmStop,

@@ -184,6 +184,30 @@ export function installCommands(ctx: ManagerContext): void {
         if (client !== undefined) {
           if (ctx.stopped) { link.send({ t: 'line', text: 'Magic Code 正在退出' }); return }
           if (message.t === 'read') { store.attention.markRead(message.ids); ctx.native.changed() }
+          if (message.t === 'cluster.read') {
+            client.link.send({ t: 'cluster.state', cluster: ctx.cluster.getProjection() })
+          }
+          if (message.t === 'cluster.action') {
+            const requester = client
+            void ctx.cluster.applyAction(message.action).then((outcome) => {
+              if (!requester.link.closed) {
+                requester.link.send({
+                  t: 'cluster.result',
+                  requestId: message.requestId,
+                  ok: outcome.ok,
+                  projection: outcome.projection,
+                  ...(outcome.ok && outcome.encodedInvite !== undefined ? { encodedInvite: outcome.encodedInvite } : {}),
+                  ...(outcome.ok && outcome.nodeId !== undefined ? { nodeId: outcome.nodeId } : {}),
+                  ...(outcome.ok ? {} : { error: outcome.error }),
+                })
+              }
+              const stateMsg = { t: 'cluster.state' as const, cluster: outcome.projection }
+              for (const conn of clients.values()) {
+                if (!conn.link.closed) conn.link.send(stateMsg)
+              }
+              ctx.native.changed()
+            })
+          }
           if (message.t === 'cmd' && 'gen' in message) {
   
             void ctx.onCommand(client, message.gen, message.cmd)
