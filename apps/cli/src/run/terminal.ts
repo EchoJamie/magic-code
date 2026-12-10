@@ -295,6 +295,7 @@ export function clientClusterPort(client: ManagerClient): ClusterPort {
 
   client.onClusterResult((res) => {
     latest = res.projection
+    for (const listener of [...subscribers]) listener(res.projection)
     const pending = pendingActions.get(res.requestId)
     if (pending !== undefined) {
       clearTimeout(pending.timer)
@@ -617,6 +618,7 @@ export function terminalConnection(
         if (!active) return
         unsub()
         unsub = nextClient.onClusterState((cluster) => { if (active && current === nextClient) listener(cluster) })
+        nextClient.readCluster()
       })
       return () => { active = false; unsub() }
     },

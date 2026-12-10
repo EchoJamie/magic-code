@@ -498,6 +498,7 @@ struct ClusterSettingsPage: View {
     @State private var listenHost = "0.0.0.0"
     @State private var listenPortText = "47471"
     @State private var listenInitialized = false
+    @State private var lastSyncedListen: ClusterListenConfig?
     @State private var localValidationError: String?
 
     @State private var suggestedEndpoint = ""
@@ -624,11 +625,11 @@ struct ClusterSettingsPage: View {
                 MagicIcon(name: "network")
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        Text(cluster.listening ? "监听中" : (cluster.listen.enabled ? "监听异常" : "未监听"))
+                        Text(listenStateLabel(cluster))
                             .font(.headline)
                         MagicBadge(
                             text: cluster.listening ? "\(cluster.listen.host):\(cluster.listen.port)" : "固定端口 \(cluster.listen.port)",
-                            color: cluster.listening ? MagicStyle.success : (cluster.listenError != nil ? MagicStyle.danger : .secondary)
+                            color: cluster.listening ? MagicStyle.success : ((cluster.listenError != nil && (model.isCurrent || !cluster.listen.enabled)) ? MagicStyle.danger : .secondary)
                         )
                     }
                     if let nodeId = cluster.nodeId {
@@ -866,13 +867,26 @@ struct ClusterSettingsPage: View {
         }
     }
 
+    private func listenStateLabel(_ cluster: ClusterProjection) -> String {
+        if cluster.listening { return "监听中" }
+        if !cluster.listen.enabled { return "未监听" }
+        if cluster.listenError != nil { return "监听异常" }
+        return model.isCurrent ? "待监听" : "已启用（Engine 未运行）"
+    }
+
     private func syncListenDraft(_ cluster: ClusterProjection?, force: Bool) {
         guard let cluster else { return }
-        if force || !listenInitialized {
+        let unchangedByUser = lastSyncedListen.map {
+            listenEnabled == $0.enabled &&
+            listenHost == $0.host &&
+            listenPortText == String($0.port)
+        } ?? false
+        if force || !listenInitialized || (unchangedByUser && cluster.listen != lastSyncedListen) {
             listenEnabled = cluster.listen.enabled
             listenHost = cluster.listen.host
             listenPortText = String(cluster.listen.port)
             listenInitialized = true
+            lastSyncedListen = cluster.listen
         }
     }
 

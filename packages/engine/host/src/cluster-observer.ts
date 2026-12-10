@@ -25,6 +25,7 @@ import {
 } from '@magic/state'
 import { readEngineState } from './engine-state.ts'
 import { componentDirectory, selectedParent } from './components.ts'
+import { locateHost } from './host-discovery.ts'
 import { normalizeDataDir, runPathsOf } from './paths.ts'
 import { softwareSource } from './runtime-launch.ts'
 import { linkOf, socketHandlers, type Link } from './wire.ts'
@@ -95,11 +96,17 @@ function observerTargetOf(magic: MagicHome): { readonly socket: string; readonly
       return { socket: found.socket, source: found.source }
     }
   } catch {
-    // host.json 不可读时退回默认运行路径探测
+    // host.json 不可读时退回引擎定位或默认运行路径探测
+  }
+  let source: string
+  try {
+    source = locateHost({ home: magic.home }).source
+  } catch {
+    source = softwareSource()
   }
   return {
     socket: runPathsOf(magic, tmpdir()).socket,
-    source: softwareSource(),
+    source,
   }
 }
 

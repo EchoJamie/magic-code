@@ -247,6 +247,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
   let started = false
   let closed = false
   let nextInboundConnId = 1
+  let mutationEpoch = 0
   let opQueue: Promise<void> = Promise.resolve()
   let wakeWatchTimer: ReturnType<typeof setInterval> | undefined
   let lastWakeTickAt = now()
@@ -871,6 +872,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
 
         attempt.authenticating = true
         const capturedSelfId = selfNodeId
+        const capturedEpoch = mutationEpoch
         void commitOutboundPairing(options.magic, {
           nodeId: peer.nodeId,
           publicKey: msg.publicKey,
@@ -879,7 +881,16 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
           expectedAccessKey: attempt.expectedAccessKey,
         }).then((committed) => {
           attempt.authenticating = false
-          if (attempt.aborted || attempt.superseded || closed || ws.readyState !== WebSocket.OPEN) {
+          if (
+            attempt.aborted ||
+            attempt.superseded ||
+            closed ||
+            mutationEpoch !== capturedEpoch ||
+            ws.readyState !== WebSocket.OPEN
+          ) {
+            if (mutationEpoch !== capturedEpoch && !attempt.aborted) {
+              closeOutboundAttempt(attempt, 1000, 'mutation-superseded')
+            }
             return
           }
           if (!committed.ok) {
@@ -1293,6 +1304,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
               conn.authenticating = true
               const capturedSelfId = selfNodeId
               const capturedAccessKey = network.identity.accessKey
+              const capturedEpoch = mutationEpoch
               void commitInboundPairing(options.magic, {
                 nodeId: peerNodeId,
                 publicKey: msg.publicKey,
@@ -1302,6 +1314,11 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
               }).then((committed) => {
                 conn.authenticating = false
                 if (conn.closed || closed) return
+
+                if (mutationEpoch !== capturedEpoch) {
+                  sendInboundErrorAndClose(ws, conn, 'AUTH_FAILED')
+                  return
+                }
 
                 if (!committed.ok) {
                   const errCode: ClusterErrorCode =
@@ -1414,6 +1431,8 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             switch (msg.t) {
               case 'summary':
                 if (msg.summary.nodeId !== peerRuntime.nodeId) {
+                  peerRuntime.state = 'attention'
+                  peerRuntime.lastError = 'PROTOCOL_ERROR'
                   wrapper.send({ t: 'error', code: 'PROTOCOL_ERROR' })
                   wrapper.close(1008, 'summary-nodeid-mismatch')
                   return
@@ -1440,11 +1459,16 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
                   return
                 }
                 peerRuntime.lastError = msg.code
+                if (FATAL_CLUSTER_ERRORS.has(msg.code)) {
+                  peerRuntime.state = 'attention'
+                }
                 wrapper.close(1008, msg.code)
                 return
               case 'challenge':
               case 'hello':
               case 'welcome':
+                peerRuntime.state = 'attention'
+                peerRuntime.lastError = 'PROTOCOL_ERROR'
                 wrapper.send({ t: 'error', code: 'PROTOCOL_ERROR' })
                 wrapper.close(1008, 'unexpected-handshake-frame')
                 return
@@ -1521,6 +1545,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       previousAccessKey !== network.identity.accessKey
 
     if (accessKeyRotated) {
+      mutationEpoch += 1
       for (const conn of inboundConns.values()) {
         if (conn.handshakeTimer !== undefined) {
           clearTimeout(conn.handshakeTimer)
@@ -1542,6 +1567,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     const nextIds = new Set(Object.keys(network.peers))
     for (const [nodeId, existing] of peers.entries()) {
       if (!nextIds.has(nodeId)) {
+        mutationEpoch += 1
         closeAllPeerConns(existing, 'peer-removed')
         peers.delete(nodeId)
       }
@@ -1774,6 +1800,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             return { ok: true, projection: buildProjection() }
           }
           case 'peer.remove': {
+            mutationEpoch += 1
             const res = await removeClusterPeer(options.magic, action.nodeId)
             if (!res.ok) {
               return { ok: false, error: res.error, projection: buildProjection() }
@@ -1782,6 +1809,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             return { ok: true, projection: buildProjection() }
           }
           case 'pairing.reset': {
+            mutationEpoch += 1
             for (const peer of peers.values()) {
               closeAllPeerConns(peer, 'pairing-reset')
               peer.summary = undefined

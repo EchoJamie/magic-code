@@ -1106,4 +1106,160 @@ describe('TLS 钉扎防御、非法帧与重放/自连/地址更新/重置', () 
       1_500,
     )
   })
+
+  test('入站认证后伪造 summary/握手帧置为 attention 停止重连；peer.remove 不被并发入站握手复活', async () => {
+    const homeB = makeTempMagic('inb-fatal-b')
+    const portB = reservePort()
+    const unreachablePort = reservePort()
+    const svcB = startManagedService(homeB, 'NodeB')
+    await svcB.start()
+    expect((await svcB.applyAction({ type: 'listen.set', enabled: true, host: '127.0.0.1', port: portB })).ok).toBe(true)
+
+    const expB = await svcB.applyAction({ type: 'invite.export', suggestedEndpoint: `127.0.0.1:${portB}` })
+    expect(expB.ok).toBe(true)
+    if (!expB.ok || !expB.invite) return
+    const inviteB = expB.invite
+
+    const rogue = generateClusterIdentity()
+    const homeFakeRogue = makeTempMagic('rogue-ref')
+    await svcB.applyAction({
+      type: 'invite.import',
+      invite: {
+        version: 1,
+        nodeId: rogue.nodeId,
+        publicKey: rogue.identity.publicKey,
+        certificate: rogue.identity.certificate,
+        accessKey: rogue.identity.accessKey,
+      },
+      endpoint: `127.0.0.1:${unreachablePort}`,
+    })
+    await svcB.applyAction({ type: 'peer.enabled', nodeId: rogue.nodeId, enabled: false })
+    expect(homeFakeRogue.base).toBeTruthy()
+
+    // 1) 入站认证成功后发伪造 nodeId 的 summary -> 服务端入站处置为 attention + PROTOCOL_ERROR
+    const receivedFrames: ClusterWireMessage[] = []
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`wss://127.0.0.1:${portB}${CLUSTER_PATH}`, {
+        protocols: [CLUSTER_PROTOCOL],
+        tls: {
+          ca: certificatePemOf(inviteB.certificate),
+          serverName: clusterDnsNameOf(inviteB.nodeId),
+          rejectUnauthorized: true,
+        },
+      })
+      let closed = false
+      const done = () => {
+        if (closed) return
+        closed = true
+        resolve()
+      }
+      ws.addEventListener('message', (event) => {
+        const msg = decodeClusterWireMessage(String(event.data))
+        if (!msg) return
+        receivedFrames.push(msg)
+        if (msg.t === 'challenge') {
+          const sig = signClusterHandshake(
+            {
+              direction: 'hello',
+              nonce: msg.nonce,
+              expectedNodeId: inviteB.nodeId,
+              role: 'peer',
+              publicKey: rogue.identity.publicKey,
+              name: 'RogueClient',
+              softwareVersion: '0.2.0-test',
+              accessKey: inviteB.accessKey,
+            },
+            rogue.identity.privateKey,
+          )
+          ws.send(JSON.stringify({
+            t: 'hello',
+            protocol: CLUSTER_PROTOCOL,
+            role: 'peer',
+            expectedNodeId: inviteB.nodeId,
+            publicKey: rogue.identity.publicKey,
+            certificate: rogue.identity.certificate,
+            name: 'RogueClient',
+            softwareVersion: '0.2.0-test',
+            accessKey: inviteB.accessKey,
+            signature: sig,
+          }))
+        } else if (msg.t === 'welcome') {
+          ws.send(JSON.stringify({
+            t: 'summary',
+            summary: {
+              nodeId: 'f'.repeat(64),
+              name: 'Spoofed',
+              dataLocation: '/tmp/spoofed',
+              softwareVersion: '0.2.0-test',
+              clusterProtocol: CLUSTER_PROTOCOL,
+            },
+          }))
+        }
+      })
+      ws.addEventListener('close', done)
+      ws.addEventListener('error', (err) => reject(err))
+    })
+
+    expect(receivedFrames.some((m) => m.t === 'error' && m.code === 'PROTOCOL_ERROR')).toBe(true)
+    const afterSpoof = await waitForProjection(
+      svcB,
+      (p) => p.peers.some((x) => x.nodeId === rogue.nodeId && x.state === 'attention' && x.lastError === 'PROTOCOL_ERROR'),
+      '入站伪造 summary 后本端转为 attention',
+    )
+    expect(afterSpoof.peers.find((x) => x.nodeId === rogue.nodeId)?.state).toBe('attention')
+
+    // 2) peer.remove 与在途入站握手并发交错 -> 不得复活被移除的对端记录
+    const rogue2 = generateClusterIdentity()
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`wss://127.0.0.1:${portB}${CLUSTER_PATH}`, {
+        protocols: [CLUSTER_PROTOCOL],
+        tls: {
+          ca: certificatePemOf(inviteB.certificate),
+          serverName: clusterDnsNameOf(inviteB.nodeId),
+          rejectUnauthorized: true,
+        },
+      })
+      ws.addEventListener('message', (event) => {
+        const msg = decodeClusterWireMessage(String(event.data))
+        if (msg?.t !== 'challenge') return
+        const sig = signClusterHandshake(
+          {
+            direction: 'hello',
+            nonce: msg.nonce,
+            expectedNodeId: inviteB.nodeId,
+            role: 'peer',
+            publicKey: rogue2.identity.publicKey,
+            name: 'RaceClient',
+            softwareVersion: '0.2.0-test',
+            accessKey: inviteB.accessKey,
+          },
+          rogue2.identity.privateKey,
+        )
+        ws.send(JSON.stringify({
+          t: 'hello',
+          protocol: CLUSTER_PROTOCOL,
+          role: 'peer',
+          expectedNodeId: inviteB.nodeId,
+          publicKey: rogue2.identity.publicKey,
+          certificate: rogue2.identity.certificate,
+          name: 'RaceClient',
+          softwareVersion: '0.2.0-test',
+          accessKey: inviteB.accessKey,
+          signature: sig,
+        }))
+        void svcB.applyAction({ type: 'peer.remove', nodeId: rogue2.nodeId })
+      })
+      ws.addEventListener('close', () => resolve())
+      ws.addEventListener('error', (err) => reject(err))
+    })
+
+    // 若之前已入站并立即移除，最终盘面与内存投影均不得残留已移除节点
+    await svcB.applyAction({ type: 'peer.remove', nodeId: rogue2.nodeId })
+    const afterRemove = await waitForProjection(
+      svcB,
+      (p) => !p.peers.some((x) => x.nodeId === rogue2.nodeId),
+      '移除后不再包含目标节点',
+    )
+    expect(afterRemove.peers.some((x) => x.nodeId === rogue2.nodeId)).toBe(false)
+  })
 })

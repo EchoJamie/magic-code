@@ -83,6 +83,7 @@ export function createClusterController(deps: ClusterControllerDeps) {
     if (view.dock.picker.source === 'cluster-peer' && activePeerId !== undefined) {
       const peer = projection.peers.find(p => p.nodeId === activePeerId)
       if (peer === undefined) {
+        activePeerId = undefined
         deps.popLayer()
         return
       }
@@ -379,8 +380,12 @@ export function createClusterController(deps: ClusterControllerDeps) {
         {
           successMessage: '已移除对端节点',
           onOk: () => {
-            activePeerId = undefined
-            deps.popLayer()
+            if (activePeerId === nodeId && isOverlayRoute(deps.getView().dock, 'cluster-peer')) {
+              activePeerId = undefined
+              deps.popLayer()
+            } else if (activePeerId === nodeId) {
+              activePeerId = undefined
+            }
           },
         },
       )

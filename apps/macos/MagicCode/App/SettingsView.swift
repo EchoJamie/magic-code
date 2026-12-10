@@ -364,7 +364,17 @@ struct SettingsView: View {
     private func safeSearchValue(_ item: SettingsSearchItem) -> String {
         if item.id == "cluster" {
             if let cluster = model.cluster {
-                let state = cluster.listening ? "监听中" : (cluster.listen.enabled ? "监听异常" : "未监听")
+                let state: String = if cluster.listening {
+                    "监听中"
+                } else if !cluster.listen.enabled {
+                    "未监听"
+                } else if cluster.listenError != nil {
+                    "监听异常"
+                } else if model.isCurrent {
+                    "待监听"
+                } else {
+                    "已启用（离线）"
+                }
                 return "\(state) · \(cluster.listen.host):\(cluster.listen.port) · 对端 \(cluster.peers.count) 台"
             }
             return "查看节点与集群"
