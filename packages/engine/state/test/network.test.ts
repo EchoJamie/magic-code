@@ -345,6 +345,22 @@ describe('network.json 存储、权限、损坏保护与隔离', () => {
     if (loadedB.ok) {
       expect(Object.keys(loadedB.network.peers)).toEqual([])
     }
+
+    // 对已配对同公钥节点再次导入邀请以补充出站地址时，保留 paired=true 并附带新 pendingAccessKey
+    const expB2 = await exportClusterInvite(homeB, '127.0.0.1:47472')
+    expect(expB2.ok).toBe(true)
+    if (expB2.ok) {
+      const reimp = await importClusterInvite(homeA, {
+        invite: expB2.encoded,
+        endpoint: '127.0.0.1:47472',
+      })
+      expect(reimp.ok).toBe(true)
+      if (reimp.ok) {
+        expect(reimp.peer.paired).toBe(true)
+        expect(reimp.peer.pendingAccessKey).toBe(expB2.invite.accessKey)
+        expect(reimp.peer.target?.endpoint).toBe('127.0.0.1:47472')
+      }
+    }
   })
 
   test('resetClusterPairing 与 commitInboundPairing 并发竞争时绝不残留旧凭据配对', async () => {

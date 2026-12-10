@@ -816,7 +816,7 @@ export async function importClusterInvite(
           }
         : existing?.target
 
-    // 重新导入新鲜邀请码时清除旧已配对标记并写入新 pendingAccessKey，支持对端重置/移除后重新互认
+    // 已配对对端重新导入同公钥邀请时保留 paired=true（避免切断既有入站重连），同时记录新 pendingAccessKey 以支持出站配对/重连
     const peer: ClusterPeerRecord = {
       publicKey: invite.publicKey,
       certificate: certCheck.certificatePem,
@@ -825,7 +825,7 @@ export async function importClusterInvite(
         cleanLabel ??
         resolvedEndpoint ??
         invite.nodeId.slice(0, 12),
-      paired: false,
+      paired: existing?.paired === true,
       ...(target === undefined ? {} : { target }),
       pendingAccessKey: invite.accessKey,
     }
@@ -1111,17 +1111,16 @@ export async function commitOutboundPairing(
       return { ok: false, code: 'IDENTITY_MISMATCH', error: '对端公钥与本地记录不匹配' }
     }
 
-    if (!existing.paired) {
-      if (existing.pendingAccessKey === undefined) {
-        return { ok: false, code: 'AUTH_FAILED', error: '缺少有效配对凭据（可能已被重置）' }
-      }
-      if (
-        input.expectedAccessKey !== undefined &&
-        input.expectedAccessKey !== null &&
-        !timingSafeStringEqual(input.expectedAccessKey, existing.pendingAccessKey)
-      ) {
-        return { ok: false, code: 'AUTH_FAILED', error: '本地配对凭据已更新，请重试新连接' }
-      }
+    if (!existing.paired && existing.pendingAccessKey === undefined) {
+      return { ok: false, code: 'AUTH_FAILED', error: '缺少有效配对凭据（可能已被重置）' }
+    }
+    if (
+      existing.pendingAccessKey !== undefined &&
+      input.expectedAccessKey !== undefined &&
+      input.expectedAccessKey !== null &&
+      !timingSafeStringEqual(input.expectedAccessKey, existing.pendingAccessKey)
+    ) {
+      return { ok: false, code: 'AUTH_FAILED', error: '本地配对凭据已更新，请重试新连接' }
     }
 
     const cleanName = input.name.trim() || existing.name || input.nodeId.slice(0, 12)

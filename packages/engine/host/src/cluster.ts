@@ -660,7 +660,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     emitProjection()
 
     const url = `wss://${parsed.endpoint}${CLUSTER_PATH}`
-    const expectedAccessKey = peer.record.paired ? null : (peer.record.pendingAccessKey ?? null)
+    const expectedAccessKey = peer.record.pendingAccessKey ?? null
 
     let ws: WebSocket
     try {
