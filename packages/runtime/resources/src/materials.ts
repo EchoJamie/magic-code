@@ -48,7 +48,14 @@ import type {
 import { realpathSync } from 'node:fs'
 import { open, readdir, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
-import { checkImageIntact, looksLikeImageName, sniffImage } from './images.ts'
+import {
+  checkImageIntact,
+  IMAGE_MAX_BYTES,
+  IMAGE_TOTAL_MAX_BYTES,
+  looksLikeImageName,
+  sniffImage,
+  validateImageBytes,
+} from '@magic/contracts'
 import type { SniffedImage } from './images.ts'
 import { isInside } from './workspace.ts'
 
@@ -84,17 +91,9 @@ const DEFAULT_MATERIAL_BYTES = 64 * 1024
  * 超过就**整条不跑并说清**（不静默截断——切一半的图送出去，对面要么报错要么看见半张，
  * 两种都比当场说清坏）。要送更大的图＝先压小（那是用户手上做得到的事）。
  */
-const DEFAULT_IMAGE_BYTES = 5 * 1024 * 1024
+const DEFAULT_IMAGE_BYTES = IMAGE_MAX_BYTES
 
-/**
- * 一次交代里**图片的合计上限**——**字节**（实现级常量）。
- *
- * 它是这一次交代里**唯一**的总量上限（U63：文本那条随「自读」一并撤了，见
- * `DEFAULT_MATERIAL_BYTES` 的注）：图片**引用即进**，一摞图确实会把一次请求撑爆。
- *
- * 20 MiB ≈ 四张顶格的图：够「这几张截图一起看」，再多就不是一次性交代该有的量了。
- */
-const DEFAULT_IMAGE_TOTAL_BYTES = 20 * 1024 * 1024
+const DEFAULT_IMAGE_TOTAL_BYTES = IMAGE_TOTAL_MAX_BYTES
 
 /** 目录清单最多列几项——超出的**如实报数**（`omitted`），不静默少列。 */
 const DEFAULT_DIR_ENTRIES = 200
@@ -595,29 +594,7 @@ export function imageBytesOf(
   bytes: Uint8Array,
   subject: string,
 ): { readonly ok: true; readonly mime: string } | { readonly ok: false; readonly reason: string } {
-  const image = sniffImage(bytes)
-  if (image === undefined) {
-    return { ok: false, reason: `${subject}认不出是张图（不是一个认得出来的图片格式）——换一张试试。` }
-  }
-
-  if (bytes.length > DEFAULT_IMAGE_BYTES) {
-    return {
-      ok: false,
-      reason:
-        `${subject}有 ${megabytesOf(bytes.length)}，超过单张图片的上限 ` +
-        `${Math.round(DEFAULT_IMAGE_BYTES / 1024 / 1024)} MiB——先压小一点再带（此刻一份都没送出去）。`,
-    }
-  }
-
-  const intact = checkImageIntact(bytes, image)
-  if (!intact.ok) {
-    return {
-      ok: false,
-      reason: `${subject}${intact.reason}——这一份送不出完整的图，换一张或重新导出它（此刻一份都没送出去）。`,
-    }
-  }
-
-  return { ok: true, mime: image.mime }
+  return validateImageBytes(bytes, subject)
 }
 
 /** 读前缀（上限 ＋ 1 字节用来判「有没有更多」）——大文件不整份进内存。 */

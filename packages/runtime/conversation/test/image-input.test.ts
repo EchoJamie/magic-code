@@ -18,6 +18,7 @@ import type { MaterialLoad, Materials } from '@magic/contracts'
 import { agentLoop } from '../src/agent-loop.ts'
 import type { InputOutcome, LoopRuntime } from '../src/agent-loop.ts'
 import { createRefDelivery } from '../src/refs.ts'
+import { materializeInputImages, readSessionImageExport } from '../src/index.ts'
 import { makeLoopRuntime, makeStage } from './support/harness.ts'
 import type { Stage } from './support/harness.ts'
 
@@ -114,5 +115,127 @@ describe('图片与当前模型对不对得上', () => {
 
     expect(outcome).toBe('settled')
     expect(stage.gateway.requests).toHaveLength(1)
+  })
+})
+
+describe('剪贴板 base64 原子落库与跨会话图片导出校验', () => {
+  test('`materializeInputImages` 任一图非法（无效 base64 / 半截图 / 超 5 MiB）时零写入 blob 并拒绝', async () => {
+    let puts = 0
+    const blobs = {
+      put: async () => {
+        puts += 1
+        return 'blob-never'
+      },
+      get: async () => new Uint8Array(),
+    }
+    const validBase64 = Buffer.from(PNG).toString('base64')
+    const truncatedBase64 = Buffer.from(PNG.slice(0, 40)).toString('base64')
+
+    const mixed = await materializeInputImages(
+      {
+        text: 'Image#1 Image#2',
+        refs: [
+          { kind: 'image', at: 0, marker: 'Image#1', source: '剪贴板', label: '剪贴板', name: '剪贴板', mime: 'image/png', data: validBase64 },
+          { kind: 'image', at: 8, marker: 'Image#2', source: '剪贴板', label: '剪贴板', name: '剪贴板', mime: 'image/png', data: truncatedBase64 },
+        ],
+      },
+      blobs,
+    )
+    expect(mixed.ok).toBe(false)
+    expect(puts).toBe(0)
+
+    const badBase64 = await materializeInputImages(
+      {
+        text: 'Image#1',
+        refs: [
+          { kind: 'image', at: 0, marker: 'Image#1', source: '剪贴板', label: '剪贴板', name: '剪贴板', mime: 'image/png', data: 'not-base64!' },
+        ],
+      },
+      blobs,
+    )
+    expect(badBase64.ok).toBe(false)
+    expect(puts).toBe(0)
+
+    const valid = await materializeInputImages(
+      {
+        text: 'Image#1',
+        refs: [
+          { kind: 'image', at: 0, marker: 'Image#1', source: '剪贴板', label: '剪贴板', name: '剪贴板', mime: 'image/png', data: validBase64 },
+        ],
+      },
+      blobs,
+    )
+    expect(valid.ok).toBe(true)
+    expect(puts).toBe(1)
+    if (valid.ok) {
+      const ref = valid.input.refs?.[0]
+      expect(ref?.kind === 'image' && ref.blob).toBe('blob-never')
+      expect(ref?.kind === 'image' && 'data' in ref).toBe(false)
+    }
+  })
+
+  test('`readSessionImageExport` 校验会话条目归属：拒绝对未引用 blob 或跨会话的读取', async () => {
+    let gets = 0
+    const records = {
+      async *readEntries(session: string) {
+        if (session === 's1') {
+          yield {
+            id: 1,
+            kind: 'user' as const,
+            at: 1,
+            content: { text: 'Image#1' },
+            payload: {
+              refs: [{ kind: 'image' as const, at: 0, marker: 'Image#1', source: '剪贴板', label: '剪贴板', name: '剪贴板', mime: 'image/png', blob: 'blob-s1' }],
+            },
+          }
+        }
+      },
+      blobs: {
+        put: async () => 'unused',
+        get: async () => {
+          gets += 1
+          return PNG
+        },
+      },
+    }
+
+    // 跨会话指定 session !== activeSession → 直接拒且不读 blob
+    const cross = await readSessionImageExport({
+      records,
+      session: 's2',
+      activeSession: 's1',
+      blob: 'blob-s2',
+      name: 'secret.png',
+      mime: 'image/png',
+    })
+    expect(cross.problem).toBeDefined()
+    expect(cross.data).toBeUndefined()
+    expect(gets).toBe(0)
+
+    // 试图在当前会话 s1 下越权读取属于 s2 的 blob → 直接拒且不读 blob
+    const foreignBlob = await readSessionImageExport({
+      records,
+      session: 's1',
+      activeSession: 's1',
+      blob: 'blob-s2',
+      name: 'secret.png',
+      mime: 'image/png',
+    })
+    expect(foreignBlob.problem).toBeDefined()
+    expect(foreignBlob.data).toBeUndefined()
+    expect(gets).toBe(0)
+
+    // 合法读取当前会话引用过的 blob → 返回 base64 data
+    const valid = await readSessionImageExport({
+      records,
+      session: 's1',
+      activeSession: 's1',
+      blob: 'blob-s1',
+      name: 'shot.png',
+      mime: 'image/png',
+    })
+    expect(valid.problem).toBeUndefined()
+    expect(valid.data).toBe(Buffer.from(PNG).toString('base64'))
+    expect(gets).toBe(1)
   })
 })

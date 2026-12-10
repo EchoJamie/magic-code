@@ -22,9 +22,17 @@ test('执行者已核销后保留未发送草稿与记录（在飞工具标失�
 test('App退出留屏且不自动重开，明确ctrl+r成功后仍不自动发送草稿', async () => {
   const spy = createSpyTransport()
   let opens = 0
-  const shell = createShell(spy.transport, { magicBase: '/test/.magic', reopen: async () => { opens++ } })
+  const shell = createShell(spy.transport, {
+    magicBase: '/test/.magic',
+    reopen: async () => { opens++ },
+    pasteClipboardImage: async () => ({
+      ok: true,
+      image: { fingerprint: 'fixture-ref', mime: 'image/png', name: '剪贴板', label: '剪贴板', bytes: 67, dataBase64: 'AQID' },
+    }),
+  })
   for (const char of '继续之前先检查') shell.key({ kind: 'char', char })
-  spy.emit(event('input.pasted', { image: { mime: 'image/png', name: '隔离引用', label: '隔离引用', bytes: 67, blob: 'fixture-ref' } }))
+  shell.key({ kind: 'ctrl+v' })
+  await Bun.sleep(0)
   spy.emit(event('plan.changed', { entry: 1, plan: { steps: [{ text: '保留原计划', status: 'in_progress' }], notes: '' } }))
   const { draft, refs, plan } = shell.getView()
   expect(refs).toHaveLength(1)

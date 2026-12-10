@@ -103,3 +103,25 @@ test('错误原因截短后仍送达——不能因为太长就把「发生了�
   expect(sent).toHaveLength(1)
   expect(String((sent[0] as { reason?: unknown }).reason).length).toBeLessThan(big().length)
 })
+
+test('导出原图（5 MiB 内 base64）超过 1 MiB 控制帧目标仍完整透传，不截断也不拒发', () => {
+  const { sent, link } = fakeLink()
+  const control = controlLink(link)
+  const data = 'A'.repeat(6_990_508)
+  const message = {
+    t: 'ev',
+    gen: null,
+    event: {
+      id: 0,
+      turn: null,
+      at: 0,
+      session: 's1',
+      kind: 'image.exported',
+      data: { blob: 'b1', name: 'shot.png', mime: 'image/png', data },
+    },
+  } as unknown as Wire
+
+  expect(control.send(message)).toBe(true)
+  expect(sent).toHaveLength(1)
+  expect((sent[0] as { event: { data: { data: string } } }).event.data.data.length).toBe(6_990_508)
+})

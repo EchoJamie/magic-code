@@ -22,7 +22,7 @@ import { loadConfig } from '@magic/state'
 import { readGitContext } from '@magic/resources'
 import { existsSync } from 'node:fs'
 import { basename } from 'node:path'
-import { createPlanReader, readSessionDisplayHistory } from '@magic/conversation'
+import { createPlanReader, readSessionDisplayHistory, readSessionImageExport } from '@magic/conversation'
 import {
   memoryWorkspace,
   readMemory,
@@ -66,7 +66,7 @@ export function welcomeNotices<T extends { readonly detail?: string }>(notices: 
 export const READONLY_COMMANDS = new Set([
   'session.list', 'session.open', 'session.new', 'session.references', 'history.read', 'plan.read',
   'model.list', 'model.refresh', 'models.search', 'provider.list', 'skills.list',
-  'paths.list', 'paths.identify', 'mcp.list', 'knowledge.query', 'knowledge.read',
+  'paths.list', 'paths.identify', 'image.export', 'mcp.list', 'knowledge.query', 'knowledge.read',
   'memory.read', 'memory.source', 'collaboration.read', 'compact.query', 'git.refresh', 'worktree.list',
 ])
 
@@ -274,6 +274,26 @@ export function installReadCommands(ctx: ManagerContext): {
       return true
     }
     if (command.type === 'session.list') { void catalog(conn, command.archived ?? false); return true }
+    if (command.type === 'image.export' && (conn.target === undefined || conn.readonlyObserver === true)) {
+      const data = conn.selectedSession === null
+        ? { blob: command.blob, problem: '当前没有活动会话，无法校验并导出原图' }
+        : await readSessionImageExport({
+            records: store,
+            session: command.session,
+            activeSession: conn.selectedSession,
+            blob: command.blob,
+            name: command.name,
+            mime: command.mime,
+          })
+      if (!conn.link.closed) {
+        conn.link.send({
+          t: 'ev', gen: null, event: {
+            id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'image.exported', data,
+          },
+        })
+      }
+      return true
+    }
     if (command.type === 'git.refresh' && conn.target === undefined) {
       let primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots()[0] ?? conn.cwd
       let activeRoot = primaryRoot

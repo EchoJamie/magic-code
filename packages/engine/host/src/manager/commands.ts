@@ -1,16 +1,17 @@
-import type {
-  ClientToManager,
-  CollaborationCommand,
-  Command,
-  ResumeResolution,
-  StopScope,
-  Wire,
+import {
+  PENDING_INPUT_LIMIT,
+  type ClientToManager,
+  type CollaborationCommand,
+  type Command,
+  type ResumeResolution,
+  type StopScope,
+  type Wire,
 } from '@magic/contracts'
 import { loadConfig, loadPreferences, setPreferences } from '@magic/state'
 import { ARCHIVED_NOTE, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh, resumeLineText, workspaceOf } from '@magic/host'
 import { readGitContext } from '@magic/resources'
 import { basename } from 'node:path'
-import { bindSessionReferences } from '@magic/conversation'
+import { bindSessionReferences, materializeInputImages, stripInputImageData } from '@magic/conversation'
 import { installInputCommands } from './commands-input.ts'
 import type { Socket } from 'bun'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
@@ -221,7 +222,7 @@ export function installCommands(ctx: ManagerContext): void {
         if (command.type === 'input.submit') {
           // **拒收落账**（T1.1）：不经 pending 直接落 rejected 行，原稿留账可 retry；回执 (session,ref)。
           const ref = command.ref ?? crypto.randomUUID()
-          store.serviceFor(session).inputs.reject({ ...command, ref }, ARCHIVED_NOTE, now(), 'archived')
+          store.serviceFor(session).inputs.reject(stripInputImageData({ ...command, ref }), ARCHIVED_NOTE, now(), 'archived')
           conn.link.send({ t: 'ev', gen: null, event: { id: 0, at: now(), turn: null, session, kind: 'input.settled', data: { ok: false, ref, reason: ARCHIVED_NOTE, rejectedKind: 'archived' } } })
         } else {
           conn.link.send({ t: 'ev', gen: null, event: { id: 0, at: now(), turn: null, session, kind: 'input.settled', data: { ok: false, ref: input.ref, reason: ARCHIVED_NOTE } } })
@@ -234,11 +235,13 @@ export function installCommands(ctx: ManagerContext): void {
     const release = root === undefined ? undefined : sessions.admit(root)
     try {
       const input = command.type === 'input.submit' ? command : command.type === 'collaboration.input' ? command.input : undefined
-      if (input?.local !== true && input?.refs?.some(ref => ref.kind === 'session' || ref.kind === 'memory' || ref.kind === 'note')) {
+      const needsImageMaterialize = input?.local !== true && input?.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))
+      const needsRefBind = input?.local !== true && input?.refs?.some(ref => ref.kind === 'session' || ref.kind === 'memory' || ref.kind === 'note')
+      if (input !== undefined && (needsRefBind || needsImageMaterialize)) {
         const target = command.type === 'collaboration.input' && command.member !== undefined
           ? store.collaboration.getAgent(command.member)?.sessionId : session
         try {
-          for (const ref of input.refs) {
+          for (const ref of input.refs ?? []) {
             if (ref.kind === 'memory' && ref.scope.kind === 'session') throw new Error('旧事项引用不适用于工作笔记；请重新查看并选择')
             if (ref.kind !== 'note') continue
             if (ref.session !== target || target == null) throw new Error('纠正对象与发送目标不一致；请回到原目标交代')
@@ -246,11 +249,23 @@ export function installCommands(ctx: ManagerContext): void {
             if (!latest.notes?.page) throw new Error('所选笔记已不可读取；草稿保留，请重新查看')
           }
           const existing = target == null || input.ref === undefined ? undefined : store.serviceFor(target).inputs.get(input.ref)
-          const bound = existing?.input ?? await bindSessionReferences(input, store)
+          const atCapacity = existing === undefined && target != null
+            && store.serviceFor(target).inputs.list().filter(one => one.state === 'pending').length >= PENDING_INPUT_LIMIT
+          let bound = existing?.input ?? (needsRefBind ? await bindSessionReferences(input, store) : input)
           if (conn.selectedSession !== session) throw new Error('输入目标已改变，未受理；原稿保留')
+          if (existing === undefined && needsImageMaterialize) {
+            if (atCapacity) {
+              bound = stripInputImageData(bound)
+            } else {
+              const materialized = await materializeInputImages(bound, store.blobs)
+              if (!materialized.ok) throw new Error(materialized.reason)
+              bound = materialized.input
+            }
+          }
           command = command.type === 'collaboration.input' ? { ...command, input: bound } : { ...bound, type: 'input.submit' }
         } catch (error) {
-          conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: target ?? session ?? '', kind: 'input.settled', data: { ref: input.ref, ok: false, reason: String(error) } } })
+          const reason = error instanceof Error ? error.message : String(error)
+          conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: target ?? session ?? '', kind: 'input.settled', data: { ref: input.ref, ok: false, reason } } })
           return
         }
       }

@@ -1,24 +1,16 @@
 /**
- * U107 · **剪贴板取图**（外壳那一半）——按键 → 视图 ＋ 命令。
+ * U107 / U141 · **剪贴板取图与导出回执**（外壳纯客户端内存态 + 本地落盘端口）。
  *
- * 判据全在设计 · 文件与图片（「图片的身份与名字」那一节）与工单 U107：
- *
- * - **一条入口**：`ctrl+v` ⇒ 发一条 `input.paste`（外壳**不自己读剪贴板**，也看不见它）；
- * - **取到了** ⇒ 在**插入点**放一处 `Image#N`（编号仍由稿子那一侧按**内容身份**发
- *   ——同一张图拿同一个号，`@` 选进来的那张也一样）；
- * - **没取到** ⇒ **不产生块** ＋ **落一句回执**（这一条是**反向判据**：改之前按下去
- *   什么都不发生，屏上一个字都没有）；
- * - **分寸与文本粘贴同一套**：抽屉开着不收。
- *
- * 走的是**真按键 → 外壳**那条路（与真终端同形）；「那一张真到了模型那一头」在
- * `apps/cli/scripts/verify/clipboard-images.ts`（那边才有真装配、真出站请求体与真屏）。
- *
- * ⚠️ 这里**不碰真剪贴板**：剪贴板那一跳归内核（`input.paste` 那一头），
- * 外壳这一半收的只是答复——用例按拍子喂进去就是。
+ * - `ctrl+v` 直接调用客户端注入的 `pasteClipboardImage()`（绝不向内核发 `input.paste` 或 `session.new`）；
+ * - 取图成功 ⇒ 在插入点放 `Image#N`（按指纹去重）、`data` 保存在草稿内存；
+ * - 校验失败 ⇒ 立即落回执，不产生块、不触碰工作侧；
+ * - 提交前取消 / 切会话 / 退出 ⇒ 释放内存、不触发 `session.new`；
+ * - 提交带上 `data`，提交失败（`input.settled{ok:false}`）保留草稿与内存图片 `data`；
+ * - 收到 `image.exported{data}` ⇒ 调用 `saveExportedImage` 落盘并在转录区显示本地路径或错误。
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { KernelEvent } from '@magic/contracts'
+import type { KernelEvent, PreparedClipboardImage, SavedImage } from '@magic/contracts'
 import type { DraftRef } from '../src/components/inline.ts'
 import { createStage } from './screen.ts'
 import type { Stage } from './screen.ts'
@@ -26,55 +18,54 @@ import { event } from './events.ts'
 
 const CTRL_V = { kind: 'ctrl+v' } as const
 
-/** 内核取回来的那一张（用例里 `blob` 就是那串内容身份）。 */
-function pasted(blob: string, name = '剪贴板') {
-  return { mime: 'image/png', name, bytes: 67, blob, label: name }
+function prepared(fingerprint: string, dataBase64 = 'AQID', name = '剪贴板' as const): PreparedClipboardImage {
+  return {
+    ok: true,
+    image: {
+      fingerprint,
+      mime: 'image/png',
+      name,
+      label: name,
+      bytes: 67,
+      dataBase64,
+    },
+  }
 }
 
-/** 喂一条 `input.pasted`——取到了那一形。 */
-function feedPasted(stage: Stage, image: ReturnType<typeof pasted>): void {
-  stage.feed([event('input.pasted', { image })] as readonly KernelEvent[])
+function deferred<T>(): { readonly promise: Promise<T>; resolve(value: T): void } {
+  let settle!: (value: T) => void
+  const promise = new Promise<T>((resolve) => { settle = resolve })
+  return { promise, resolve: settle }
 }
 
-/** 喂一条 `input.pasted`——没取到那一形（话由内核备好）。 */
-function feedProblem(stage: Stage, problem: string): void {
-  stage.feed([event('input.pasted', { problem })] as readonly KernelEvent[])
-}
-
-/** 草稿上的引用（视图那一份）。 */
 function refs(stage: Stage): readonly DraftRef[] {
   return stage.shell.getView().refs
 }
 
-/** 屏上有没有那一行回执（记录区里那句 `·…`——与渲染同形：正文不带那一点，渲染层加）。 */
 function receiptOf(stage: Stage, text: string): boolean {
   return stage.shell.getView().settled.some((row) => row.kind === 'receipt' && row.text === text)
 }
 
-/** 问过几次剪贴板（命令面上的那一支）。 */
-function asks(stage: Stage): number {
-  return stage.commands().filter((one) => one.type === 'input.paste').length
+async function flushMicrotasks(): Promise<void> {
+  await Bun.sleep(0)
+  await Bun.sleep(0)
 }
 
-describe('剪贴板取图', () => {
-  test('`ctrl+v` ⇒ 发一条 `input.paste`（外壳不自己读剪贴板）', () => {
-    const stage = createStage()
+describe('剪贴板取图（客户端内存态）', () => {
+  test('`ctrl+v` 直接调本地 `pasteClipboardImage`，不向内核发命令也不建会话', async () => {
+    let calls = 0
+    const stage = createStage({
+      pasteClipboardImage: async () => {
+        calls += 1
+        return prepared('fp-1', 'AAAA')
+      },
+    })
 
     stage.press(CTRL_V)
+    await flushMicrotasks()
 
-    expect(asks(stage)).toBe(1)
-    // **外壳这一侧不留东西**：草稿没变、一行回执都没落——那一张还没回来
-    expect(stage.shell.getView().draft).toBe('')
-    expect(stage.shell.getView().refs).toEqual([])
-    expect(stage.shell.getView().settled.filter((row) => row.kind === 'receipt')).toEqual([])
-  })
-
-  test('取到了 ⇒ 在插入点放一处 `Image#N`，引用带着那份内容身份', () => {
-    const stage = createStage()
-
-    stage.press(CTRL_V)
-    feedPasted(stage, pasted('B1'))
-
+    expect(calls).toBe(1)
+    expect(stage.commands()).toEqual([])
     expect(stage.shell.getView().draft).toBe('Image#1')
     expect(refs(stage)).toEqual([
       {
@@ -82,107 +73,209 @@ describe('剪贴板取图', () => {
         end: 7,
         kind: 'image',
         marker: 'Image#1',
-        // 剪贴板来的那一张**没有落位**：身份那一格写的是出处（内核给的 `label`）
         source: '剪贴板',
         label: '剪贴板',
         name: '剪贴板',
         mime: 'image/png',
-        blob: 'B1',
+        fingerprint: 'fp-1',
+        data: 'AAAA',
       },
     ])
   })
 
-  test('**位置是插入点**，不是句尾——光标停在句中时贴，那一处就落在句中', () => {
-    const stage = createStage()
+  test('位置是插入点，不是句尾——光标停在句中时贴，落在句中', async () => {
+    const stage = createStage({
+      pasteClipboardImage: async () => prepared('fp-1', 'BBBB'),
+    })
 
     stage.type('看看这里')
     stage.press({ kind: 'left' })
     stage.press({ kind: 'left' })
     stage.press(CTRL_V)
-    feedPasted(stage, pasted('B1'))
+    await flushMicrotasks()
 
-    // 「看看|这里」⇒ 那一处落在插入点上，**不是整句的尾巴上**
     expect(stage.shell.getView().draft).toBe('看看Image#1这里')
   })
 
-  test('**同一张图同一个号**：贴两次 ⇒ 都是 `Image#1`（身份是内容，不是贴了几次）', () => {
-    const stage = createStage()
+  test('同一张图（同指纹）同一个号；不同指纹不同号', async () => {
+    const queue = [prepared('fp-1', 'A1'), prepared('fp-1', 'A1'), prepared('fp-2', 'B2')]
+    const stage = createStage({
+      pasteClipboardImage: async () => queue.shift()!,
+    })
 
     stage.press(CTRL_V)
-    feedPasted(stage, pasted('B1'))
+    await flushMicrotasks()
     stage.press(CTRL_V)
-    feedPasted(stage, pasted('B1'))
+    await flushMicrotasks()
+    stage.press(CTRL_V)
+    await flushMicrotasks()
 
-    expect(stage.shell.getView().draft).toBe('Image#1Image#1')
-    expect(refs(stage).map((ref) => ref.marker)).toEqual(['Image#1', 'Image#1'])
+    expect(stage.shell.getView().draft).toBe('Image#1Image#1Image#2')
+    expect(refs(stage).map((ref) => ref.marker)).toEqual(['Image#1', 'Image#1', 'Image#2'])
   })
 
-  test('**两张不同的图两个号**（同内容才同号）', () => {
-    const stage = createStage()
-
-    stage.press(CTRL_V)
-    feedPasted(stage, pasted('B1'))
-    stage.press(CTRL_V)
-    feedPasted(stage, pasted('B2'))
-
-    expect(stage.shell.getView().draft).toBe('Image#1Image#2')
-  })
-
-  test('**反向判据**：剪贴板空 / 只有文本 ⇒ 不产生块，且**落一句回执**', () => {
-    const stage = createStage()
+  test('校验失败 ⇒ 不产生块、立刻落回执、零工作侧命令', async () => {
+    const stage = createStage({
+      pasteClipboardImage: async () => ({ ok: false, reason: '剪贴板是空的——先复制一张图，再按一次。' }),
+    })
 
     stage.type('先打两个字')
     stage.press(CTRL_V)
-    feedProblem(stage, '剪贴板是空的——先复制一张图，再按一次。')
+    await flushMicrotasks()
 
-    // ① **块一个都没有**：草稿原样、引用表空着
+    expect(stage.commands()).toEqual([])
     expect(stage.shell.getView().draft).toBe('先打两个字')
     expect(stage.shell.getView().refs).toEqual([])
-    // ② **话必须说**：用户按的就是「把图取进来」，取不到**就是这件事的结果**
     expect(receiptOf(stage, '剪贴板是空的——先复制一张图，再按一次。')).toBe(true)
   })
 
-  test('只有文本那一档，回执说的是那一件真事（不是笼统的「没有图」）', () => {
-    const stage = createStage()
+  test('只有文本那一档，回执说的是真事', async () => {
+    const reason = '剪贴板里没有图（只有文字或文件那一类）——复制一张图，或直接用 @ 引用一个图片文件。'
+    const stage = createStage({
+      pasteClipboardImage: async () => ({ ok: false, reason }),
+    })
 
     stage.press(CTRL_V)
-    feedProblem(stage, '剪贴板里没有图（只有文字或文件那一类）——复制一张图，或直接用 @ 引用一个图片文件。')
+    await flushMicrotasks()
 
     expect(stage.shell.getView().draft).toBe('')
     expect(stage.shell.getView().refs).toEqual([])
-    expect(
-      receiptOf(stage, '剪贴板里没有图（只有文字或文件那一类）——复制一张图，或直接用 @ 引用一个图片文件。'),
-    ).toBe(true)
+    expect(receiptOf(stage, reason)).toBe(true)
   })
 
-  test('**抽屉开着不收**（`@` 那一栏开着时，取图不能从旁路插一刀）', () => {
-    const stage = createStage()
+  test('抽屉开着不收：`@` 栏开着时不调剪贴板、不改草稿', async () => {
+    let calls = 0
+    const stage = createStage({
+      pasteClipboardImage: async () => {
+        calls += 1
+        return prepared('fp-1')
+      },
+    })
 
     stage.type('看 @')
     stage.press({ kind: 'char', char: 'a' })
     expect(stage.shell.getView().dock.kind).toBe('picker')
 
     stage.press(CTRL_V)
+    await flushMicrotasks()
 
-    expect(asks(stage)).toBe(0)
+    expect(calls).toBe(0)
     expect(stage.shell.getView().draft).toBe('看 @a')
   })
 
-  test('**答复回来时抽屉才打开**（按下去之后那一栏才开）⇒ 也不插，且明说', () => {
-    const stage = createStage()
+  test('取图尚未返回时抽屉打开 ⇒ 不插脏草稿且明说', async () => {
+    const pending = deferred<PreparedClipboardImage>()
+    const stage = createStage({
+      pasteClipboardImage: () => pending.promise,
+    })
 
     stage.press(CTRL_V)
-    // 答复还在路上，用户先把 `@` 那一栏打开了
     stage.type('看 @')
     stage.press({ kind: 'char', char: 'a' })
     expect(stage.shell.getView().dock.kind).toBe('picker')
 
-    feedPasted(stage, pasted('B1'))
+    pending.resolve(prepared('fp-1'))
+    await flushMicrotasks()
 
-    // ① 草稿**没有被插脏**——那一栏记的查询区间因此不会偏
     expect(stage.shell.getView().draft).toBe('看 @a')
     expect(stage.shell.getView().refs).toEqual([])
-    // ② **明说**（图取到了、只是没收），不静默
-    expect(stage.shell.getView().toast).toMatchObject({ message: '剪贴板里那一张取到了，但这一栏开着没收——收起之后再按一次 ctrl+v。' })
+    expect(stage.shell.getView().toast).toMatchObject({
+      message: '剪贴板里那一张取到了，但这一栏开着没收——收起之后再按一次 ctrl+v。',
+    })
+  })
+
+  test('提交前取消 / 切会话 / 退出 ⇒ 释放内存且不发 `session.new`', async () => {
+    const stage = createStage({
+      pasteClipboardImage: async () => prepared('fp-1', 'MEMDATA'),
+    })
+
+    stage.press(CTRL_V)
+    await flushMicrotasks()
+    expect(refs(stage)).toHaveLength(1)
+
+    // Ctrl+C 清空草稿
+    stage.press({ kind: 'ctrl+c' })
+    expect(stage.shell.getView().draft).toBe('')
+    expect(stage.shell.getView().refs).toEqual([])
+    expect(stage.commands()).toEqual([])
+
+    // 再次粘贴并切换会话目标：未发送空白草稿被释放
+    stage.press(CTRL_V)
+    await flushMicrotasks()
+    stage.feed([event('session.state', { active: 's-other', sessions: [] })] as readonly KernelEvent[])
+    expect(stage.shell.getView().refs).toEqual([])
+    expect(stage.commands().filter((c) => c.type === 'session.new')).toHaveLength(0)
+
+    // 再粘贴后直接退出释放
+    stage.press(CTRL_V)
+    await flushMicrotasks()
+    stage.shell.dispose()
+    expect(stage.shell.getView().refs).toEqual([])
+  })
+
+  test('提交时带 `data`；提交失败（`input.settled{ok:false}`）保留草稿与内存图片 `data`', async () => {
+    const stage = createStage({
+      pasteClipboardImage: async () => prepared('fp-1', 'AQIDBA=='),
+    })
+
+    stage.type('看图 ')
+    stage.press(CTRL_V)
+    await flushMicrotasks()
+    stage.press({ kind: 'enter' })
+
+    const submits = stage.commands().filter((c) => c.type === 'input.submit')
+    expect(submits).toHaveLength(1)
+    const sent = submits[0]!
+    expect(sent.type === 'input.submit' && sent.refs?.[0]).toEqual({
+      kind: 'image',
+      at: 3,
+      marker: 'Image#1',
+      source: '剪贴板',
+      label: '剪贴板',
+      name: '剪贴板',
+      mime: 'image/png',
+      data: 'AQIDBA==',
+    })
+
+    // 模拟提交失败
+    const refKey = sent.type === 'input.submit' ? sent.ref : undefined
+    stage.feed([event('input.settled', { ref: refKey, ok: false, reason: '模型不支持图片' })] as readonly KernelEvent[])
+
+    expect(stage.shell.getView().draft).toBe('看图 Image#1')
+    expect(stage.shell.getView().refs).toHaveLength(1)
+    const restored = stage.shell.getView().refs[0]
+    expect(restored?.kind === 'image' && restored.data).toBe('AQIDBA==')
+  })
+
+  test('收到 `image.exported` 带字节 ⇒ 客户端落本地文件并显示路径；失败显示原因', async () => {
+    const savedCalls: { name: string; mime: string; bytes: Uint8Array }[] = []
+    const stage = createStage({
+      saveExportedImage: async (file): Promise<SavedImage> => {
+        savedCalls.push(file)
+        return { ok: true, path: '/tmp/magic-images/shot-123.png' }
+      },
+    })
+
+    stage.feed([
+      event('image.exported', {
+        blob: 'b1',
+        name: 'shot.png',
+        mime: 'image/png',
+        data: Buffer.from([1, 2, 3, 4]).toString('base64'),
+      }),
+    ] as readonly KernelEvent[])
+    await flushMicrotasks()
+
+    expect(savedCalls).toHaveLength(1)
+    expect([...savedCalls[0]!.bytes]).toEqual([1, 2, 3, 4])
+    expect(receiptOf(stage, '原图已导出 → /tmp/magic-images/shot-123.png')).toBe(true)
+
+    stage.feed([
+      event('image.exported', {
+        blob: 'b2',
+        problem: '当前会话记录里找不到这张原图，拒绝导出',
+      }),
+    ] as readonly KernelEvent[])
+    expect(receiptOf(stage, '原图没能导出：当前会话记录里找不到这张原图，拒绝导出')).toBe(true)
   })
 })

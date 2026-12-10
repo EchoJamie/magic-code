@@ -37,21 +37,126 @@
  * 两条路的取舍都在 `agent-loop.ts` 一处定，本文件只管新形。
  */
 
-import type {
-  BlobStore,
-  InputRef,
-  InputRefEntry,
-  Material,
-  MaterialRequest,
-  Materials,
-  RecordsService,
-  SessionId,
-  UserInput,
-  KnowledgeAccess,
-  SkillRead,
-  Skills,
+import {
+  decodeBase64Strict,
+  IMAGE_TOTAL_MAX_BYTES,
+  validateImageBytes,
+  type BlobStore,
+  type InputRef,
+  type InputRefEntry,
+  type Material,
+  type MaterialRequest,
+  type Materials,
+  type RecordsService,
+  type SessionId,
+  type UserInput,
+  type KnowledgeAccess,
+  type SkillRead,
+  type Skills,
 } from '@magic/contracts'
 import { createMaterialReader } from './material.ts'
+
+type DecodedImageRef = { readonly bytes: Uint8Array; readonly mime: string }
+
+/**
+ * 预检所有携带客户端内存 `data`（base64）的图片引用——只校验不写盘，
+ * 任一张不合格或总大小超 20 MiB 即整体拒收，绝不留下孤儿 blob 或空会话。
+ */
+function prevalidateImageRefs(
+  refs: readonly InputRef[],
+  blobs: BlobStore | undefined,
+):
+  | { readonly ok: true; readonly decoded: Map<number, DecodedImageRef>; readonly totalBytes: number }
+  | { readonly ok: false; readonly reason: string } {
+  const decoded = new Map<number, DecodedImageRef>()
+  let totalBytes = 0
+
+  for (let i = 0; i < refs.length; i += 1) {
+    const ref = refs[i]!
+    if (ref.kind !== 'image') continue
+    if (ref.data === undefined) {
+      if (ref.blob === undefined) {
+        return { ok: false, reason: `图片「${ref.name}」缺少字节或记录引用（此刻一份都没送出去）。` }
+      }
+      continue
+    }
+
+    const bytes = decodeBase64Strict(ref.data)
+    if (bytes === undefined) {
+      return { ok: false, reason: `图片「${ref.name}」不是有效的 base64 数据（此刻一份都没送出去）。` }
+    }
+
+    const checked = validateImageBytes(bytes, `图片「${ref.name}」`)
+    if (!checked.ok) return { ok: false, reason: checked.reason }
+
+    totalBytes += bytes.length
+    if (totalBytes > IMAGE_TOTAL_MAX_BYTES) {
+      return {
+        ok: false,
+        reason:
+          `这一条带的图片太多了（合计已过 ${Math.round(IMAGE_TOTAL_MAX_BYTES / 1024 / 1024)} MiB）` +
+          `——去掉几张再发（此刻一份都没送出去）。`,
+      }
+    }
+
+    decoded.set(i, { bytes, mime: checked.mime })
+  }
+
+  if (decoded.size > 0 && blobs === undefined) {
+    return { ok: false, reason: '这次装配没有接 blob 落点——图片材料的字节没处存，所以这一条没跑' }
+  }
+
+  return { ok: true, decoded, totalBytes }
+}
+
+/** 剥除输入引用中的客户端内存 `data`（用于拒收落账时不保留 base64）。 */
+export function stripInputImageData<T extends UserInput>(input: T): T {
+  if (!input.refs?.some(ref => ref.kind === 'image' && ref.data !== undefined)) return input
+  return {
+    ...input,
+    refs: input.refs.map((ref) => {
+      if (ref.kind !== 'image' || ref.data === undefined) return ref
+      const { data: _data, ...rest } = ref
+      return rest
+    }),
+  }
+}
+
+/**
+ * 在写入会话或持久化待办前，对 `input.refs` 中携带 `data`（base64）的图片执行原子校验与 blob 落库：
+ * 全部通过后才写 `blobs.put` 并移除 `data`，返回仅含规范 `BlobRef` 的 `UserInput`；任一失败则零写入并拒绝整条输入。
+ */
+export async function materializeInputImages(
+  input: UserInput,
+  blobs: BlobStore | undefined,
+): Promise<{ readonly ok: true; readonly input: UserInput } | { readonly ok: false; readonly reason: string }> {
+  const refs = input.refs
+  if (refs === undefined || !refs.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {
+    return { ok: true, input }
+  }
+
+  const checked = prevalidateImageRefs(refs, blobs)
+  if (!checked.ok) return checked
+
+  const nextRefs: InputRef[] = []
+  for (let i = 0; i < refs.length; i += 1) {
+    const ref = refs[i]!
+    if (ref.kind !== 'image') {
+      nextRefs.push(ref)
+      continue
+    }
+    const { data: _data, ...rest } = ref
+    const entry = checked.decoded.get(i)
+    if (entry === undefined) {
+      nextRefs.push(rest)
+      continue
+    }
+    const blob = await blobs!.put(entry.bytes)
+    nextRefs.push({ ...rest, mime: entry.mime, blob })
+  }
+
+  return { ok: true, input: { ...input, refs: nextRefs } }
+}
 
 /** 首次受理前只绑定保存上界；历史召回与重复投递不刷新已绑定范围。 */
 export async function bindSessionReferences(input: UserInput, records: Pick<RecordsService, 'listSessions' | 'readEntriesBack'>): Promise<UserInput> {
@@ -270,7 +375,7 @@ export function createRefDelivery(sources: {
    * 同一个名字与类型）——这正是「源文件删了也取回得来」那句话的落点：
    * 整条路上一处都没回头看那个路径。
    */
-  function historyImageOf(ref: Extract<InputRef, { kind: 'image' }>): InputRefEntry {
+  function historyImageOf(ref: Extract<InputRef, { kind: 'image' }>, blob: string, mime = ref.mime): InputRefEntry {
     return {
       kind: 'image',
       at: ref.at,
@@ -278,8 +383,8 @@ export function createRefDelivery(sources: {
       source: ref.source,
       label: ref.label,
       name: ref.name,
-      mime: ref.mime,
-      blob: ref.blob,
+      mime,
+      blob,
       ...(ref.external === true ? { external: true as const } : {}),
     }
   }
@@ -288,6 +393,10 @@ export function createRefDelivery(sources: {
     async load(refs: readonly InputRef[], signal?: AbortSignal): Promise<RefLoad> {
       // 按位置排——**只排序，不改次序**（见文件头注）
       const ordered = [...refs].sort((left, right) => left.at - right.at)
+
+      // 预检客户端内存图片（格式/完整性/5 MiB/20 MiB），全部通过前不写任何 blob
+      const precheckedImages = prevalidateImageRefs(ordered, sources.blobs)
+      if (!precheckedImages.ok) return { ok: false, reason: precheckedImages.reason }
 
       // **要现取的那几支**（技能走自己的口，历史图片那一支连盘都不碰——见 `historyImageOf`）
       const wanted = ordered.filter((ref) => ref.kind === 'file' || ref.kind === 'dir')
@@ -309,11 +418,27 @@ export function createRefDelivery(sources: {
         materials = loaded.materials
       }
 
+      // 合并校验：工作区图片与剪贴板内存图片合计不得超过 20 MiB（全过后再写 blobs）
+      let combinedImageBytes = precheckedImages.totalBytes
+      for (const material of materials) {
+        if (material.kind !== 'image') continue
+        combinedImageBytes += material.bytes.length
+        if (combinedImageBytes > IMAGE_TOTAL_MAX_BYTES) {
+          return {
+            ok: false,
+            reason:
+              `这一条带的图片太多了（合计已过 ${Math.round(IMAGE_TOTAL_MAX_BYTES / 1024 / 1024)} MiB）` +
+              `——去掉几张再发（此刻一份都没送出去）。`,
+          }
+        }
+      }
+
       // ② 按位置合并（技能的正文、图片的字节、材料的清单各归各处）
       const refs2: InputRefEntry[] = []
       let at = 0
 
-      for (const ref of ordered) {
+      for (let i = 0; i < ordered.length; i += 1) {
+        const ref = ordered[i]!
         if (ref.kind === 'session' || ref.kind === 'memory' || ref.kind === 'note') {
           try { refs2.push(ref.kind === 'session' ? await readSession(ref) : ref.kind === 'note' ? await readNote(ref) : readCorrection(ref)) }
           catch (error) { return { ok: false, reason: messageOf(error) } }
@@ -327,7 +452,20 @@ export function createRefDelivery(sources: {
         }
 
         if (ref.kind === 'image') {
-          refs2.push(historyImageOf(ref))
+          const decoded = precheckedImages.decoded.get(i)
+          if (decoded !== undefined) {
+            try {
+              const blob = await sources.blobs!.put(decoded.bytes)
+              refs2.push(historyImageOf(ref, blob, decoded.mime))
+            } catch (error) {
+              return { ok: false, reason: messageOf(error) }
+            }
+          } else {
+            if (ref.blob === undefined) {
+              return { ok: false, reason: `图片「${ref.name}」缺少记录引用（此刻一份都没送出去）。` }
+            }
+            refs2.push(historyImageOf(ref, ref.blob))
+          }
           continue
         }
 

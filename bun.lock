@@ -69,6 +69,9 @@
     "packages/client/local-capabilities": {
       "name": "@magic/client",
       "version": "0.0.0",
+      "dependencies": {
+        "@magic/contracts": "workspace:*",
+      },
       "devDependencies": {
         "@magic/resources": "workspace:*",
       },

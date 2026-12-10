@@ -137,4 +137,59 @@ describe('单条超限与发送积压分开判', () => {
       wire.stop()
     }
   })
+
+  test('携带 20 MiB 合法剪贴板图片 base64 的 `input.submit` 可完整收发，同时拒收夹带超长非图片正文', async () => {
+    const wire = await pair()
+
+    try {
+      const fiveMbBase64 = 'A'.repeat(6_990_508)
+      const largeImageSubmit = {
+        t: 'cmd',
+        gen: null,
+        cmd: {
+          type: 'input.submit',
+          text: '请看这四张截图',
+          refs: [0, 1, 2, 3].map((i) => ({
+            kind: 'image' as const,
+            at: i,
+            marker: `Image#${i + 1}`,
+            source: '剪贴板',
+            label: '剪贴板',
+            name: '剪贴板',
+            mime: 'image/png',
+            data: fiveMbBase64,
+          })),
+        },
+      } as unknown as Wire
+
+      expect(wire.client.send(largeImageSubmit)).toBe(true)
+      await waitFor('收到含 4 张大图 base64 的 input.submit', () => wire.received.length >= 1, 10_000)
+      const receivedCmd = (wire.received[0] as unknown as { cmd: { refs: { data?: string }[] } }).cmd
+      expect(receivedCmd.refs).toHaveLength(4)
+      expect(receivedCmd.refs[0]?.data?.length).toBe(fiveMbBase64.length)
+
+      // 夹带超长正文（> 8 MiB）而仅附带极短 image data 仍应被拒收
+      const smuggled = {
+        t: 'cmd',
+        gen: null,
+        cmd: {
+          type: 'input.submit',
+          text: 'x'.repeat(WIRE_MESSAGE_BUDGET_BYTES + 1024),
+          refs: [{
+            kind: 'image' as const,
+            at: 0,
+            marker: 'Image#1',
+            source: '剪贴板',
+            label: '剪贴板',
+            name: '剪贴板',
+            mime: 'image/png',
+            data: 'AQID',
+          }],
+        },
+      } as unknown as Wire
+      expect(wire.client.send(smuggled)).toBe(false)
+    } finally {
+      wire.stop()
+    }
+  })
 })

@@ -68,10 +68,12 @@
  * 就是同一个数在两地各写一遍。
  */
 
+import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { validateImageBytes, type PreparedClipboardImage } from '@magic/contracts'
 
 /** 一次剪贴板读取的产物——取到了字节，或者一句说给人听的缘由。 */
 export type ClipboardImage =
@@ -245,6 +247,33 @@ function hasCommand(command: string): boolean {
 
 function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 在客户端内存中读取并校验剪贴板图片（魔数、结构底线、5 MiB 上限），计算 SHA-256 指纹并编码 base64。
+ * 全程不触碰工作侧会话或 `blobs/`。
+ */
+export async function prepareClipboardImage(
+  readImage: () => Promise<ClipboardImage> = readClipboardImage,
+): Promise<PreparedClipboardImage> {
+  const read = await readImage()
+  if (!read.ok) return { ok: false, reason: read.reason }
+
+  const checked = validateImageBytes(read.bytes, '剪贴板里这一张')
+  if (!checked.ok) return { ok: false, reason: checked.reason }
+
+  const fingerprint = createHash('sha256').update(read.bytes).digest('hex')
+  return {
+    ok: true,
+    image: {
+      fingerprint,
+      mime: checked.mime,
+      name: '剪贴板',
+      label: '剪贴板',
+      bytes: read.bytes.length,
+      dataBase64: Buffer.from(read.bytes).toString('base64'),
+    },
+  }
 }
 
 /** 本机客户端的显式复制；只通过 stdin 传正文，不拼 shell 命令。 */

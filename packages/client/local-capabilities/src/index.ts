@@ -1,9 +1,11 @@
 /**
  * `@magic/client` —— 客户端本地能力。
  *
- * 0.2.0 先收拢剪贴板（读图 / 写文本）；文件选择、截图、打开/定位随后按同一模块归位。
- * 它只操作本机资源，不读写记录、配置或引擎实现。
+ * 收拢剪贴板（读图 / 校验 / 写文本）、图片本地导出落盘、语音辅助；
+ * 它只操作本机资源，不读写工作侧记录、配置或引擎实现。
  */
-export { readClipboardImage, writeClipboardText } from './clipboard.ts'
+export { prepareClipboardImage, readClipboardImage, writeClipboardText } from './clipboard.ts'
 export type { ClipboardImage } from './clipboard.ts'
+export type { PreparedClipboardImage, SavedImage } from '@magic/contracts'
+export { IMAGE_DIR, saveImageFile } from './image-file.ts'
 export { startVoice, startVoiceHotkey } from './voice.ts'

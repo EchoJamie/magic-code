@@ -26,11 +26,12 @@
  */
 
 import { describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { imageBytesOf } from '@magic/resources'
-import { readClipboardImage } from '../src/clipboard.ts'
+import { prepareClipboardImage, readClipboardImage } from '../src/clipboard.ts'
 
 /** 1×1 透明 PNG（67 字节，真文件——同 `images.test.ts` 那一份）。 */
 const PNG = new Uint8Array(
@@ -175,5 +176,36 @@ describe('`readClipboardImage`：取回来的是什么样的字节', () => {
       process.env.PATH = before
       rmSync(bin, { recursive: true, force: true })
     }
+  })
+})
+
+describe('`prepareClipboardImage`：纯客户端内存取图校验与指纹计算', () => {
+  test('合法图片 ⇒ 返回 SHA-256 指纹、MIME、字节数与 base64，不触碰工作侧', async () => {
+    const got = await prepareClipboardImage(async () => ({ ok: true, bytes: PNG }))
+    expect(got.ok).toBe(true)
+    if (!got.ok) return
+    expect(got.image).toEqual({
+      fingerprint: createHash('sha256').update(PNG).digest('hex'),
+      mime: 'image/png',
+      name: '剪贴板',
+      label: '剪贴板',
+      bytes: PNG.length,
+      dataBase64: Buffer.from(PNG).toString('base64'),
+    })
+  })
+
+  test('半截 / 超 5 MiB / 非法图片 ⇒ 返回明确失败缘由', async () => {
+    const truncated = await prepareClipboardImage(async () => ({ ok: true, bytes: TRUNCATED }))
+    expect(truncated.ok).toBe(false)
+    if (!truncated.ok) expect(truncated.reason).toContain('没传完的 PNG')
+
+    const huge = new Uint8Array(5 * 1024 * 1024 + 1)
+    huge.set(PNG, 0)
+    const over = await prepareClipboardImage(async () => ({ ok: true, bytes: huge }))
+    expect(over.ok).toBe(false)
+    if (!over.ok) expect(over.reason).toContain('超过单张图片的上限 5 MiB')
+
+    const empty = await prepareClipboardImage(async () => ({ ok: false, reason: '剪贴板是空的' }))
+    expect(empty).toEqual({ ok: false, reason: '剪贴板是空的' })
   })
 })

@@ -38,6 +38,9 @@ import type {
   ConversationService,
   Entry,
   EntryRange,
+  EventDataOf,
+  InputRef,
+  InputRefEntry,
   KernelEvent,
   EventSink,
   EventStamper,
@@ -86,27 +89,8 @@ export type SessionInstance = {
 }
 
 /** 会话主面的构造入参——一切「谁来实现」的选择由装配根给出。 */
-/**
- * **把一份图片字节落到盘上**（U110）——查看那一屏的「导出原图」那一步。
- *
- * 由装配实现（**域不碰文件系统**，同配置 / 授权 / 材料那几处的姿势）。分工：
- * - 本域**取字节**（从记录里那份 blob）并说清这是哪一张（名字 / 类型）；
- * - 装配管**落点与唯一性**（唯一命名 · 不覆盖已有文件 · 不自动打开 · 不进工作区）。
- *
- * 缺省＝这一条命令不可用（照实回一句，不假装导出了）。
- */
-type SaveImage = (file: {
-  readonly name: string
-  readonly mime: string
-  readonly bytes: Uint8Array
-}) => Promise<{ readonly ok: true; readonly path: string } | { readonly ok: false; readonly reason: string }>
-
 export type SessionHostDeps = {
   readonly readPlan?: (session: SessionId) => Promise<import('@magic/contracts').PlanSnapshot>
-  /**
-   * **导出原图的落点**（U110）——见 `SaveImage`。缺省＝这一条命令照实回「导不了」。
-   */
-  readonly saveImage?: SaveImage | undefined
   /**
    * **开局会话**——**不给＝还没有会话**（技术方案 · 会话与多会话：「会话在首条消息
    * 按下回车时才建立」；空手打开不占存储、不浪费 id、不把列表塞满空壳）。
@@ -177,13 +161,10 @@ export type SessionHost = Omit<ConversationService, 'rebuild'> & {
    */
   readPlanSnapshot(session?: SessionId, requestId?: string): Promise<void>
   /**
-   * **导出原图**（`image.export` 的落点 · U110）——字节**从记录里取**（不碰原路径），
-   * 落盘经装配注入的 `saveImage`；答复走事件（`image.exported`，**不落库**）。
-   *
-   * ⚠️ **三种失败各说各的话**（那份字节取不回来 / 这次装配没接落点 / 写盘没成），
-   * 都不假装成功——与它当年 `/attachments` 那条「查看原图」逐条相同。
+   * **导出原图**（`image.export` 的落点 · U110）——校验目标/当前会话条目确实引用了该 `blob`，
+   * 再从记录 blob 库读取原始字节并通过 `image.exported` 回传 base64 给客户端写盘（**不落库**）。
    */
-  exportImage(blob: BlobRef, name: string, mime: string): Promise<void>
+  exportImage(blob: BlobRef, name: string, mime: string, session?: SessionId): Promise<void>
 }
 
 /** 一次动作的收场——`undefined` ＝**无事可说**（不发事件）。 */
@@ -404,46 +385,24 @@ export function createConversationService(deps: SessionHostDeps): SessionHost {
   }
 
   /**
-   * **导出原图**（「查看原图」· U110）——字节**从记录里取**（不碰原路径），落盘那一步交给装配。
-   *
-   * 三种失败各说各的话，且都不假装成功：这份字节取不回来（blob 读不出）、这次装配没接
-   * 落点、落盘没成（装配给的原因）。成的时候给出**路径**——那是用户下一步要的东西
-   * （自己拿去看 / 发给别人）。
-   *
-   * ⚠️ **`blob` 是内容身份**（sha256），不是哪一条记录的位置：材料那几处引用本来就躺在
-   * `user` 条目的载荷里，外壳读得到它们（那一屏显示的就是那份记录），故这一条**不必**
-   * 再回记录里认一次「是哪一条」——取字节只需要那一个身份。
+   * **导出原图**（「查看原图」· U110）——校验会话归属后从记录 blob 库读取字节，
+   * 以 base64 回传给客户端（客户端本地落盘）。绝不信任未归属当前/目标会话的跨会话 blob 读取。
    */
-  async function exportImage(blob: BlobRef, name: string, mime: string): Promise<void> {
-    const stamper = current().stamper
-    const answer = await exportNoteOf({ blob, name, mime })
+  async function exportImage(blob: BlobRef, name: string, mime: string, session?: SessionId): Promise<void> {
+    const activeSession = active?.session
+    const payload = await readSessionImageExport({
+      records: deps.records,
+      session,
+      activeSession,
+      blob,
+      name,
+      mime,
+    })
 
-    deps.sink.emit(
-      stamper.stamp(
-        'image.exported',
-        'path' in answer ? { blob, path: answer.path } : { blob, problem: answer.problem },
-      ),
-    )
-  }
-
-  /** 导出那一下的收场——成给路径、不成给一句话（**都不假装**）。 */
-  async function exportNoteOf(file: {
-    readonly blob: BlobRef
-    readonly name: string
-    readonly mime: string
-  }): Promise<{ readonly path: string } | { readonly problem: string }> {
-    if (deps.saveImage === undefined) return { problem: '这次装配没有接导出落点——取不出来的图导不到盘上' }
-
-    let bytes: Uint8Array
-    try {
-      bytes = await deps.records.blobs.get(file.blob)
-    } catch (error) {
-      return { problem: `这份字节取不回来了（${messageOf(error)}）——记录里那一份可能坏了` }
-    }
-
-    const saved = await deps.saveImage({ name: file.name, mime: file.mime, bytes })
-
-    return saved.ok ? { path: saved.path } : { problem: `没能导出：${saved.reason}` }
+    const envelope = active !== undefined
+      ? active.stamper.stamp('image.exported', payload)
+      : { id: 0, session: session ?? '', turn: null, at: deps.now(), kind: 'image.exported' as const, data: payload }
+    deps.sink.emit(envelope)
   }
 
   /**
@@ -567,6 +526,65 @@ function clipChars(text: string, maxChars: number): string {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function sessionHasImageBlob(entry: Entry, blob: BlobRef): boolean {
+  const payload = entry.payload as { readonly refs?: readonly InputRefEntry[]; readonly inputRefs?: readonly InputRef[] } | undefined
+  if (payload === undefined) return false
+  if (Array.isArray(payload.refs) && payload.refs.some(ref => ref.kind === 'image' && ref.blob === blob)) return true
+  if (Array.isArray(payload.inputRefs) && payload.inputRefs.some(ref => ref.kind === 'image' && ref.blob === blob)) return true
+  return false
+}
+
+/**
+ * 校验目标/当前会话条目确实引用了该 `blob`，并读取字节编码为 base64；
+ * 拒绝跨会话越权读取或未匹配到引用的任意 blob 读取。
+ */
+export async function readSessionImageExport(options: {
+  readonly records: Pick<SessionRecordsFace, 'readEntries' | 'blobs'>
+  readonly session: SessionId | undefined
+  readonly activeSession?: SessionId | undefined
+  readonly blob: BlobRef
+  readonly name: string
+  readonly mime: string
+}): Promise<EventDataOf['image.exported']> {
+  if (options.activeSession !== undefined && options.session !== undefined && options.session !== options.activeSession) {
+    return { blob: options.blob, problem: '目标会话与当前会话不一致，拒绝跨会话导出原图' }
+  }
+  const target = options.session ?? options.activeSession
+  if (target === undefined) {
+    return { blob: options.blob, problem: '当前没有活动会话，无法校验并导出原图' }
+  }
+
+  let found = false
+  try {
+    for await (const entry of options.records.readEntries(target)) {
+      if (sessionHasImageBlob(entry, options.blob)) {
+        found = true
+        break
+      }
+    }
+  } catch (error) {
+    return { blob: options.blob, problem: `校验会话图片归属失败（${messageOf(error)}）` }
+  }
+
+  if (!found) {
+    return { blob: options.blob, problem: '当前会话记录里找不到这张原图（可能属于其他会话或记录已不可达），拒绝导出' }
+  }
+
+  let bytes: Uint8Array
+  try {
+    bytes = await options.records.blobs.get(options.blob)
+  } catch (error) {
+    return { blob: options.blob, problem: `这份字节取不回来了（${messageOf(error)}）——记录里那一份可能坏了` }
+  }
+
+  return {
+    blob: options.blob,
+    name: options.name,
+    mime: options.mime,
+    data: Buffer.from(bytes).toString('base64'),
+  }
 }
 
 /** 同一份只读目录供执行内核与常驻管理者使用，标题规则不在展示适配器重造。 */

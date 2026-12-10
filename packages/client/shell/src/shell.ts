@@ -18,7 +18,7 @@ import {
 } from './store/overlaySlice.ts'
 import { createToastController } from './store/toastSlice.ts'
 
-import { sanitizeForDisplay, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/contracts'
+import { decodeBase64Strict, sanitizeForDisplay, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/contracts'
 import { dirname } from 'node:path'
 import { composerLayout } from './components/composer.ts'
 import { WORKTREE_TITLE } from './shell-worktree.ts'
@@ -32,10 +32,12 @@ import type {
   GitStateEventData,
   KernelEvent,
   ModelChoice,
+  PreparedClipboardImage,
   RecordId,
   RunNotice,
   RunRow,
   RunSnapshot,
+  SavedImage,
   SessionId,
   StatusLineConfig,
   StopPhase,
@@ -265,6 +267,12 @@ export type ShellOptions = {
    * 不给＝这台机器上不提供语音入口（键位照旧，只是没人接）。
    */
   readonly voice?: VoiceInput | undefined
+  /** 客户端本地剪贴板读图（纯内存校验与 base64 编码，不触碰工作侧）。 */
+  readonly pasteClipboardImage?: (() => Promise<PreparedClipboardImage>) | undefined
+  /** 客户端本地导出原图写盘（接收工作侧回传的字节后写入本地临时目录）。 */
+  readonly saveExportedImage?:
+    | ((file: { readonly name: string; readonly mime: string; readonly bytes: Uint8Array }) => Promise<SavedImage>)
+    | undefined
 }
 
 /**
@@ -487,6 +495,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   let configPending = new Set<KernelEvent['kind']>()
 
   let turn: { readonly kind: PageTurn; readonly label: string | null } | null = null
+  let pendingBlankAdopt = false
 
   const directory = createSessionPicker({
     get view() { return { catalog: view.catalog, runs: view.runs, sessionId: view.sessionId, collaboration: view.collaboration } },
@@ -780,9 +789,10 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     for (const ref of refs) {
       if (ref.kind !== 'image') continue
       const n = imageIndexOf(ref.marker)
-      if (n === undefined || imageNames.has(ref.blob)) continue
+      const key = ref.blob ?? ref.fingerprint
+      if (n === undefined || key === undefined || imageNames.has(key)) continue
 
-      imageNames.set(ref.blob, n)
+      imageNames.set(key, n)
     }
   }
 
@@ -999,6 +1009,10 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }
     if (view.archived && (command.type === 'input.submit' && command.local !== true || ['collaboration.input', 'collaboration.resume'].includes(command.type) || command.type === 'input.manage' && command.action === 'continue')) {
       showToast('会话已归档，Ctrl+G 恢复', 'warn'); return
+    }
+    if (view.sessionId === null) {
+      if (command.type === 'session.open' || command.type === 'session.new') pendingBlankAdopt = false
+      else if (command.type !== 'session.list') pendingBlankAdopt = true
     }
     transport.send(command.type==='input.manage'&&view.inputMember!==undefined?{...command,member:view.inputMember}:command)
   }
@@ -1247,7 +1261,12 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     const before = view.sessionId
     const prior = view
     if (event.kind === 'session.state' && event.data.active !== before) {
-      workContexts.set(before, { member: view.inputMember, current: currentInput(view), members: new Map(inputContexts), purpose: view.inputPurpose })
+      const hasBlankUnsent = before === null && lastSubmit === null && view.queued.length === 0 && !(turn === null && pendingBlankAdopt)
+      if (!hasBlankUnsent) {
+        workContexts.set(before, { member: view.inputMember, current: currentInput(view), members: new Map(inputContexts), purpose: view.inputPurpose })
+      } else {
+        workContexts.delete(null)
+      }
     }
 
     let reduced = reduce(view, event, { turn: turn?.kind ?? null })
@@ -1314,10 +1333,12 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
             || prior.collaboration.members.some(one => one.agent.sessionId === event.data.active))
         inputContexts.clear()
         const createdFromBlank=before===null&&turn===null&&((lastSubmit!==null&&lastSubmit.local!==true)||view.queued.length>0)
+        const keepBlankDraft = before === null && turn === null && pendingBlankAdopt
+        pendingBlankAdopt = false
         const saved=workContexts.get(event.data.active||null)??(before===null&&(lastSubmit!==null||turn===null)?workContexts.get(null):undefined)
         if(saved!==undefined)for(const [member,context] of saved.members)inputContexts.set(member,context)
-        history=saved?.current.history??[];historyAt=saved?.current.historyAt??-1;browsing=saved?.current.browsing??null;lastSubmit=saved?.current.lastSubmit??null
-        commit({...view,background:undefined,collaboration:sameCollaboration ? prior.collaboration : undefined,messages:undefined,inputMember:saved?.member,inputPurpose:saved?.purpose??'current',draft:saved?.current.draft??'',refs:saved?.current.refs??[],caret:saved?.current.caret??0,escapes:(view.escapes??[]).filter(one => one.session !== event.data.active)})
+        history=saved?.current.history??(keepBlankDraft ? history : []);historyAt=saved?.current.historyAt??(keepBlankDraft ? historyAt : -1);browsing=saved?.current.browsing??(keepBlankDraft ? browsing : null);lastSubmit=saved?.current.lastSubmit??(keepBlankDraft ? lastSubmit : null)
+        commit({...view,background:undefined,collaboration:sameCollaboration ? prior.collaboration : undefined,messages:undefined,inputMember:saved?.member,inputPurpose:saved?.purpose??'current',draft:saved?.current.draft??(keepBlankDraft ? view.draft : ''),refs:saved?.current.refs??(keepBlankDraft ? view.refs : []),caret:saved?.current.caret??(keepBlankDraft ? view.caret : 0),escapes:(view.escapes??[]).filter(one => one.session !== event.data.active)})
         if (event.data.active !== '' && !createdFromBlank) readHistory(event.data.active)
       }
       if (waiting === 'session') {
@@ -1392,7 +1413,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
     if (event.kind === 'paths.identified') pathsSkills.identifyPicked(event.data)
 
-    if (event.kind === 'input.pasted') pastedClipboard(event.data)
+    if (event.kind === 'image.exported') void handleImageExported(event.data)
 
     if (event.kind === 'input.settled') {
       const batch = event.data.ref === undefined ? undefined : submittedBatches.get(event.data.ref)
@@ -1823,42 +1844,79 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   const workContexts=new Map<SessionId|null,{member:AgentId|undefined;current:InputContext;members:Map<AgentId|undefined,InputContext>;purpose:ShellView['inputPurpose']}>()
   const currentInput=(from:ShellView):InputContext=>({draft:from.draft,caret:from.caret,refs:from.refs,history,historyAt,browsing,lastSubmit})
 
-  const pastedClipboard = (data: Extract<KernelEvent, { kind: 'input.pasted' }>['data']): void => {
-
-    if (view.archived) return
-    if (view.dock.kind === 'picker') {
-      if (data.image !== undefined || data.problem !== undefined) {
-        showToast('剪贴板里那一张取到了，但这一栏开着没收——收起之后再按一次 ctrl+v。', 'info')
+  const handleClipboardPaste = (): void => {
+    if (view.archived || view.dock.kind === 'picker') return
+    if (options.pasteClipboardImage === undefined) {
+      commit(appendReceipt(view, '当前环境不支持本地剪贴板取图。'))
+      return
+    }
+    void options.pasteClipboardImage().then((result) => {
+      if (disposed || view.archived) return
+      if (view.dock.kind === 'picker') {
+        if (result.ok) {
+          showToast('剪贴板里那一张取到了，但这一栏开着没收——收起之后再按一次 ctrl+v。', 'info')
+        }
+        return
       }
+      if (!result.ok) {
+        commit(appendReceipt(view, result.reason))
+        return
+      }
+      const { image } = result
+      const at = caretAt()
+      const next = replaceWith(
+        view.draft,
+        view.refs,
+        { from: at, to: at },
+        {
+          kind: 'image',
+          marker: markerOf({ kind: 'image', n: imageNumberOf(image.fingerprint, view.refs) }),
+          source: image.label,
+          label: image.label,
+          name: image.name,
+          mime: image.mime,
+          fingerprint: image.fingerprint,
+          data: image.dataBase64,
+        },
+        at,
+      )
+      editAt(next.draft, next.caret, next.refs)
+    }, (error) => {
+      if (disposed || view.archived) return
+      commit(appendReceipt(view, `剪贴板取图失败：${error instanceof Error ? error.message : String(error)}`))
+    })
+  }
+
+  const handleImageExported = async (
+    data: Extract<KernelEvent, { kind: 'image.exported' }>['data'],
+  ): Promise<void> => {
+    if (data.data === undefined) return
+    if (options.saveExportedImage === undefined) {
+      commit(appendReceipt(view, '原图没能导出：当前客户端未配置本地保存能力'))
       return
     }
-
-    const image = data.image
-    if (image === undefined) {
-      if (data.problem !== undefined) commit(appendReceipt(view, data.problem))
+    const bytes = decodeBase64Strict(data.data)
+    if (bytes === undefined) {
+      commit(appendReceipt(view, '原图没能导出：返回的图片数据不是有效的 base64'))
       return
     }
-
-    const at = caretAt()
-    const next = replaceWith(
-      view.draft,
-      view.refs,
-      { from: at, to: at },
-      {
-        kind: 'image',
-        marker: markerOf({ kind: 'image', n: imageNumberOf(image.blob, view.refs) }),
-        // 剪贴板来的那一张**没有落位**（设计：图不一定来自文件），故「身份」那一格
-        // 写的是**出处**（内核给的 `label`），不编一个路径出来。
-        source: image.label,
-        label: image.label,
-        name: image.name,
-        mime: image.mime,
-        blob: image.blob,
-      },
-      at,
-    )
-
-    editAt(next.draft, next.caret, next.refs)
+    try {
+      const saved = await options.saveExportedImage({
+        name: data.name ?? 'image',
+        mime: data.mime ?? 'application/octet-stream',
+        bytes,
+      })
+      if (disposed) return
+      commit(
+        appendReceipt(
+          view,
+          saved.ok ? `原图已导出 → ${saved.path}` : `原图没能导出：${saved.reason}`,
+        ),
+      )
+    } catch (error) {
+      if (disposed) return
+      commit(appendReceipt(view, `原图没能导出：${error instanceof Error ? error.message : String(error)}`))
+    }
   }
 
   const rememberInput = (text: string, refs: readonly DraftRef[], inputRef?: string): void => {
@@ -1953,7 +2011,13 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
 
   const exportMaterial = (material: UserImage): void => {
-    send({ type: 'image.export', blob: material.blob, name: material.name, mime: material.mime })
+    send({
+      type: 'image.export',
+      blob: material.blob,
+      name: material.name,
+      mime: material.mime,
+      ...(view.sessionId === null ? {} : { session: view.sessionId }),
+    })
   }
 
   /**
@@ -2682,7 +2746,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
       case 'ctrl+v':
         if (view.dock.kind === 'picker') return NONE
-        send({ type: 'input.paste' })
+        handleClipboardPaste()
         return NONE
 
       case 'escape':
@@ -3339,6 +3403,10 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     dispose: () => {
       disposed = true
       models.dispose(); prompt.clear(); layers = []
+      history = []; historyAt = -1; browsing = null; lastSubmit = null
+      imageNames = new Map()
+      inputContexts.clear(); workContexts.clear(); submittedBatches.clear()
+      view = { ...view, draft: '', caret: 0, refs: [], queued: [] }
       if (pending !== undefined) clearTimeout(pending)
       pending = undefined
       toasts.dispose()

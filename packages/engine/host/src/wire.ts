@@ -3,6 +3,7 @@ import {
   CONTROL_BACKLOG_CHECK_MS,
   CONTROL_BACKLOG_GRACE_MS,
   decodeNativeMessage,
+  WIRE_IMAGE_MESSAGE_BUDGET_BYTES,
   WIRE_MESSAGE_BUDGET_BYTES,
   WIRE_RECEIVE_HARD_CAP_BYTES,
   WIRE_SEND_BACKLOG_BYTES,
@@ -72,6 +73,33 @@ function frameKindOf(message: Wire): string {
   const t = typeof record.t === 'string' ? record.t : 'unknown'
   const kind = typeof record.event?.kind === 'string' ? record.event.kind : undefined
   return (kind === undefined ? t : `${t}:${kind}`).slice(0, 48)
+}
+
+/** 计算一条控制帧的单帧预算：仅对携带 base64 图片数据的输入命令放宽至与图片数据相匹配的上限，其余保持 `WIRE_MESSAGE_BUDGET_BYTES`。 */
+function messageBudgetOf(message: Wire | undefined): number {
+  if (message === undefined) return WIRE_MESSAGE_BUDGET_BYTES
+  const record = message as Record<string, unknown>
+  if (record.t === 'cmd' && typeof record.cmd === 'object' && record.cmd !== null) {
+    const cmd = record.cmd as Record<string, unknown>
+    const input = cmd.type === 'input.submit'
+      ? cmd
+      : cmd.type === 'collaboration.input' && typeof cmd.input === 'object' && cmd.input !== null
+        ? (cmd.input as Record<string, unknown>)
+        : undefined
+    if (input !== undefined && Array.isArray(input.refs)) {
+      let imageDataBytes = 0
+      for (const ref of input.refs) {
+        if (typeof ref === 'object' && ref !== null && (ref as { kind?: unknown }).kind === 'image') {
+          const data = (ref as { data?: unknown }).data
+          if (typeof data === 'string') imageDataBytes += data.length
+        }
+      }
+      if (imageDataBytes > 0) {
+        return Math.min(WIRE_IMAGE_MESSAGE_BUDGET_BYTES, WIRE_MESSAGE_BUDGET_BYTES + imageDataBytes)
+      }
+    }
+  }
+  return WIRE_MESSAGE_BUDGET_BYTES
 }
 
 /**
@@ -253,12 +281,14 @@ export function linkOf<In extends Wire = Wire>(socket: Socket<unknown>, hooks?: 
 
       const bytes = encoder.encode(wire)
       const kind = frameKindOf(message)
+      const budget = messageBudgetOf(message)
+      const backlogLimit = Math.max(WIRE_SEND_BACKLOG_BYTES, budget)
       /**
        * **单帧超限 ≠ 连接坏了**（用户底线：无论数据多大，界面都要可用）。
        * 这一帧一个字节都不写，返回 false 让产生侧降级/重试；连接保持。
        * 超限帧不进入 pending，也不参与积压判定。
        */
-      if (bytes.length > WIRE_MESSAGE_BUDGET_BYTES) {
+      if (bytes.length > budget) {
         hooks?.fault?.('link.frame.rejected', { reason: 'message-too-large', bytes: bytes.length, kind })
         return false
       }
@@ -272,7 +302,7 @@ export function linkOf<In extends Wire = Wire>(socket: Socket<unknown>, hooks?: 
         return true
       }
 
-      if (pending.length + bytes.length + (projection?.length ?? 0) > WIRE_SEND_BACKLOG_BYTES) {
+      if (pending.length + bytes.length + (projection?.length ?? 0) > backlogLimit) {
         // 欠账装不下这一条：**不入队、不断连**——产生侧下次重试或降级。
         // 每个积压 episode 只报第一次，避免 100ms 一帧的推送把日志刷爆。
         backlogRejected += 1
@@ -320,6 +350,7 @@ export function linkOf<In extends Wire = Wire>(socket: Socket<unknown>, hooks?: 
   // 收到的字节 → 整行 → 消息（坏行丢掉）
   ;(socket as Socket<LinkSlot>).data = {
     chunk: (bytes) => {
+      const scanFrom = Math.max(0, buffered.length - 1)
       buffered += decoder.decode(bytes, { stream: true })
 
       /**
@@ -330,21 +361,23 @@ export function linkOf<In extends Wire = Wire>(socket: Socket<unknown>, hooks?: 
        */
       // 下标扫描、最后只 slice 一次——别让大量小行在每行都复制剩余缓冲。
       let start = 0
-      let at = buffered.indexOf('\n')
+      let at = buffered.indexOf('\n', scanFrom)
       while (at !== -1) {
         const line = buffered.slice(start, at)
         start = at + 1
         if (line.trim() !== '') {
-          // UTF-8 每码元最多 3 字节：码元数不超过预算的三分之一时无需编码。
+          // UTF-8 每码元最多 3 字节：码元数不超过预算的三分之一时无需计算精确字节数。
           const lineBytes = line.length > WIRE_MESSAGE_BUDGET_BYTES / 3
-            ? encoder.encode(line).length
+            ? Buffer.byteLength(line, 'utf8')
             : line.length
-          if (lineBytes > WIRE_MESSAGE_BUDGET_BYTES) {
+          if (lineBytes > WIRE_IMAGE_MESSAGE_BUDGET_BYTES) {
             // 只丢这一行，后面的行照常解析——单条坏帧不该带走整条连接。
             hooks?.fault?.('link.line.rejected', { reason: 'message-too-large', bytes: lineBytes })
           } else {
             const message = wireOf(line)
-            if (message !== undefined) {
+            if (lineBytes > messageBudgetOf(message)) {
+              hooks?.fault?.('link.line.rejected', { reason: 'message-too-large', bytes: lineBytes })
+            } else if (message !== undefined) {
               for (const listener of [...listeners]) listener(message)
             }
           }
@@ -354,7 +387,7 @@ export function linkOf<In extends Wire = Wire>(socket: Socket<unknown>, hooks?: 
       if (start > 0) buffered = buffered.slice(start)
 
       if (buffered.length > WIRE_RECEIVE_HARD_CAP_BYTES / 3) {
-        const rest = encoder.encode(buffered).length
+        const rest = Buffer.byteLength(buffered, 'utf8')
         if (rest > WIRE_RECEIVE_HARD_CAP_BYTES) {
           ending = true
           hooks?.fault?.('link.terminated', { reason: 'receive-buffer', bytes: rest })

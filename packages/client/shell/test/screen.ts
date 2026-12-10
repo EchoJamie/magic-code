@@ -366,6 +366,8 @@ export type StageOptions = {
   readonly spinnerStyle?: import("@magic/contracts").SpinnerStyle
   readonly gitState?: GitStateEventData | null | undefined
   readonly readGit?: ((dir?: string) => GitStateEventData | null) | undefined
+  readonly pasteClipboardImage?: import('../src/shell.ts').ShellOptions['pasteClipboardImage'] | undefined
+  readonly saveExportedImage?: import('../src/shell.ts').ShellOptions['saveExportedImage'] | undefined
 }
 
 export type Stage = {
@@ -414,6 +416,8 @@ export function createStage(options: StageOptions = {}): Stage {
     spinnerStyle: options.spinnerStyle,
     ...(options.gitState === undefined ? {} : { gitState: options.gitState }),
     ...(options.readGit === undefined ? {} : { readGit: options.readGit }),
+    ...(options.pasteClipboardImage === undefined ? {} : { pasteClipboardImage: options.pasteClipboardImage }),
+    ...(options.saveExportedImage === undefined ? {} : { saveExportedImage: options.saveExportedImage }),
     ...(options.inputReady === undefined ? {} : { inputReady: options.inputReady }),
     ...(options.runsFeed !== undefined
       ? { runs: options.runsFeed }

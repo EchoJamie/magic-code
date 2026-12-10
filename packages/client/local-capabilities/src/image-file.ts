@@ -4,40 +4,29 @@
  * 出处：设计 · 文件与图片 ·「历史材料可按需选择『查看原图』，将记录字节导出到唯一临时文件
  * 并给本地路径；**不覆盖已有文件、不自动打开外部应用**」。
  *
- * ⚠️ **这一份是 U111 删掉之后由 U110 补回的同一条**（那一条随 `/attachments` 整链删净，
- * 而它的两个动作按裁定搬进了**查看那一屏**）：行为与当年**逐条相同**——唯一命名 ·
- * 不覆盖 · 不自动打开 · 不进工作区；当初的判据（`attachment-file.test.ts`）随 U111
- * 一起删了，本单在 `apps/cli/test/image-file.test.ts` 按同一套重钉。
+ * ## 为什么归客户端本地能力
  *
- * ## 为什么归装配
- *
- * 写盘是装配那一层的事（同配置 / 授权文件的读写——域不碰文件系统）。对话域只负责
- * **取字节**（从记录里那份 blob）并说清「这是哪一张」，**落点在哪儿、重名怎么办**
- * 是这一层的规矩。
+ * 写盘发生在用户正在看的这一台机器上（客户端本地资源）。工作侧只负责校验会话归属、
+ * 从记录 blob 库取字节并回传（base64）；落点在哪儿、唯一命名、防覆盖与路径穿越清洗归本模块。
  *
  * ## 三条分寸
  *
  * - **唯一命名**：同一张图导两次得两条路（时间戳 ＋ 随机尾巴），**绝不覆盖**已有的文件
- *   ——`wx` 打开，撞上就换一个名字再来（而不是「先删再写」：那正是覆盖）；
- * - **不自动打开**：给路径就完事。用不用看图软件打开是用户自己的事，内核没有理由
- *   动他的屏幕（设计明文，且这一条在 macOS 上尤其要紧——`open` 会把前台整个切走）；
- * - **不进工作区**：落在系统临时目录下一个自持的子目录里（`magic-images`——U111 那年叫
- *   `magic-attachments`，随那一样东西改名；落点在系统临时目录之下这一条不变），
- *   免得「看一眼图」这件事往用户的仓库里丢文件。
+ *   ——`wx` 打开，撞上就换一个名字再来；
+ * - **不自动打开**：给路径就完事；
+ * - **不进工作区**：落在系统临时目录下一个自持的子目录里（`magic-images`）。
  */
 
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { SavedImage } from '@magic/contracts'
+
+export type { SavedImage } from '@magic/contracts'
 
 /** 导出的落点——系统临时目录下一个自持的子目录（见文件头注）。 */
 export const IMAGE_DIR = 'magic-images'
-
-/** 一次导出的产物——判别式（失败是正常结果的一种，同材料 / 技能那两处）。 */
-export type SavedImage =
-  | { readonly ok: true; readonly path: string }
-  | { readonly ok: false; readonly reason: string }
 
 /**
  * 把一份字节写成一条新文件——**唯一命名、不覆盖**（见文件头注）。

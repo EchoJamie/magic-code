@@ -17,7 +17,7 @@
  * 门面只在产生侧漏了的时候**保证连接不被压断**。
  */
 
-import { CONTROL_FRAME_BUDGET_BYTES, CONTROL_PREVIEW_TEXT_BYTES } from '@magic/contracts'
+import { CONTROL_FRAME_BUDGET_BYTES, CONTROL_PREVIEW_TEXT_BYTES, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/contracts'
 import type { Wire } from '@magic/contracts'
 import type { Link } from './wire.ts'
 
@@ -269,6 +269,11 @@ function reduceOnce(message: Wire): Wire | undefined {
   return undefined
 }
 
+function isImageExportFrame(message: Wire): boolean {
+  const record = message as { t?: unknown; event?: { kind?: unknown; data?: { data?: unknown } } }
+  return record.t === 'ev' && record.event?.kind === 'image.exported' && typeof record.event.data?.data === 'string'
+}
+
 /**
  * 把一条 raw `Link` 包成受控出口。`send` 先量整帧，超预算就逐档降级；
  * 降不动就拒发（返回 false），**不关闭连接**。
@@ -278,6 +283,9 @@ export function controlLink<In extends Wire = Wire>(raw: Link<In>, fault?: Contr
     send(message) {
       const original = frameBytes(message)
       if (original <= CONTROL_FRAME_BUDGET_BYTES) return raw.send(message)
+      // 单张导出原图（<= 5 MiB，base64 约 7 MiB）不能在 1 MiB 控制帧门面被裁断或拒发；
+      // 仍受 `WIRE_MESSAGE_BUDGET_BYTES`（8 MiB）绝对上限保护。
+      if (isImageExportFrame(message) && original <= WIRE_MESSAGE_BUDGET_BYTES) return raw.send(message)
 
       let current: Wire = message
       for (let round = 0; round < 8; round += 1) {

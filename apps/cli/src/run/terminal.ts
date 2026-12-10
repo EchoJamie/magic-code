@@ -36,7 +36,7 @@ import type {
 } from '@magic/contracts'
 import { createProjectRules, readGitContext } from '@magic/resources'
 import { join } from 'node:path'
-import { startVoice, startVoiceHotkey, writeClipboardText } from '@magic/client'
+import { prepareClipboardImage, saveImageFile, startVoice, startVoiceHotkey, writeClipboardText } from '@magic/client'
 import { createModelRegistry, resolveConnection } from '@magic/model'
 import type { ModelRegistry } from '@magic/model'
 import type { RunTuiOptions, StartupNote } from '@magic/shell'
@@ -162,6 +162,8 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
 
   return {
     copyText: writeClipboardText,
+    pasteClipboardImage: prepareClipboardImage,
+    saveExportedImage: saveImageFile,
     transport: terminalSettings(clientTransport(client), inputs.magic, workspaceOf(loaded, cwd), inputs.switch),
     statusLine: prefs.statusLine,
     themePreset: prefs.theme?.preset, themeMode: prefs.theme?.mode,

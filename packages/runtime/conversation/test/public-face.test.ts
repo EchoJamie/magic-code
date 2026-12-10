@@ -26,8 +26,11 @@ describe('公开面', () => {
       'createMaterialReader',
       'createPlanReader',
       'materialTextOf',
+      'materializeInputImages',
       'readSessionCatalog',
       'readSessionDisplayHistory',
+      'readSessionImageExport',
+      'stripInputImageData',
       'substantiveEntries',
       'summarize',
     ])

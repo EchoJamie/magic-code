@@ -41,25 +41,22 @@ import type {
 } from '@magic/contracts'
 import { createInProcessTransportPair } from '@magic/transport'
 import type { ContextPolicy, SessionInstance } from '@magic/conversation'
-import { createConversationService, createPlanReader } from '@magic/conversation'
+import { createConversationService, createPlanReader, materializeInputImages } from '@magic/conversation'
 import {
   type BackgroundRegistry,
   createWorktreePort,
   createWorkspaceService,
-  imageBytesOf,
   readGitContext,
   reapOwned,
 } from '@magic/resources'
 import { existsSync } from 'node:fs'
 import { basename, sep } from 'node:path'
-import { readClipboardImage } from '@magic/client'
 import type { FetchLike, ModelInfoService, ModelRegistry, ModelSwitchResult } from '@magic/model'
 import { selectModel } from '@magic/model'
 import type { RecordsStore } from '@magic/data'
 import { createRecordsStore } from '@magic/data'
 import type { LoadedConfig } from '@magic/state'
 import { loadConfig } from '@magic/state'
-import { saveImageFile } from './image-file.ts'
 import {
   mcpCatalog,
   pathsCatalog,
@@ -566,7 +563,6 @@ export function assemble(options: AssembleOptions): Assembly {
     setTitle: (session, title, at) => recordsStore.setSessionTitle(session, title, at),
     sink,
     now,
-    saveImage: (file) => saveImageFile(file),
   })
 
   const actions = createActions({ conversation, sink, now })
@@ -615,47 +611,6 @@ export function assemble(options: AssembleOptions): Assembly {
       requireActiveStamper().stamp('paths.identified', {
         path,
         ...(image === undefined ? {} : { image }),
-      }),
-    )
-  }
-
-  const CLIPBOARD_IMAGE_NAME = '剪贴板'
-
-  const pasteClipboardImage = async (): Promise<void> => {
-    if (conversation.active() === undefined) void conversation.handle({ type: 'session.new' })
-
-    let image: EventDataOf['input.pasted']['image']
-    let problem: string | undefined
-    try {
-      const read = await readClipboardImage()
-      if (!read.ok) {
-        problem = read.reason
-      } else {
-        // **两把尺子在这里过**（与按路径取图同一处判据）——不过就说清是哪一条不过
-        const checked = imageBytesOf(read.bytes, '剪贴板里这一张')
-        if (!checked.ok) problem = checked.reason
-        else {
-          image = {
-            mime: checked.mime,
-            // ⚠️ **它没有文件名**（剪贴板来的那一张本来就没有落位）——这一格是
-            // `image` 支的必填，故给一个**说得出出处、不冒充文件**的名字。
-            // 一段输入里认它是靠 `Image#N`（那一处引用块），这一格只是出处。
-            name: CLIPBOARD_IMAGE_NAME,
-            bytes: read.bytes.length,
-            blob: await recordsStore.blobs.put(read.bytes),
-            label: CLIPBOARD_IMAGE_NAME,
-          }
-        }
-      }
-    } catch (error) {
-      // 落 blob 那一步炸了（写不进去）——**这一张没送成**，如实说
-      problem = `剪贴板里那一张没能存下来（${error instanceof Error ? error.message : String(error)}）。`
-    }
-
-    sink.emit(
-      requireActiveStamper().stamp('input.pasted', {
-        ...(image === undefined ? {} : { image }),
-        ...(problem === undefined ? {} : { problem }),
       }),
     )
   }
@@ -710,6 +665,22 @@ export function assemble(options: AssembleOptions): Assembly {
     onInputManage: command => conversation.manage(command),
     onInput: (input) => {
       modelDomain.source.sync()
+      if (input.local !== true && input.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {
+        void (async () => {
+          const materialized = await materializeInputImages(input, recordsStore.blobs)
+          if (!materialized.ok) {
+            const activeSession = conversation.active()
+            sink.emit(
+              activeSession !== undefined && chain !== undefined
+                ? chain.stamper.stamp('input.settled', { ...(input.ref === undefined ? {} : { ref: input.ref }), ok: false, reason: materialized.reason })
+                : { id: 0, session: activeSession ?? '', turn: null, at: now(), kind: 'input.settled', data: { ...(input.ref === undefined ? {} : { ref: input.ref }), ok: false, reason: materialized.reason } },
+            )
+            return
+          }
+          conversation.submit(materialized.input)
+        })()
+        return
+      }
       conversation.submit(input)
     },
     onInterrupt: () => conversation.interrupt(),
@@ -742,8 +713,7 @@ export function assemble(options: AssembleOptions): Assembly {
     // 答复走事件（`paths.catalog`，不落库）。**异步**：它要真去看一眼目录。
     onPathList: (query) => listPaths(query),
     onPathIdentify: (path, external) => identifyPath(path, external),
-    onInputPaste: () => pasteClipboardImage(),
-    onImageExport: (blob, name, mime) => conversation.exportImage(blob, name, mime),
+    onImageExport: (blob, name, mime, session) => conversation.exportImage(blob, name, mime, session),
     // 外部服务器（读侧 ＋ 显式重连 · U39）——**归装配**（那一束连接是它编排的，同
     // `model.list` 之于注册表）；答复走事件（`mcp.catalog`，不落库）
     onMcpList: () => listMcp(),
@@ -1046,4 +1016,3 @@ export function assemble(options: AssembleOptions): Assembly {
 
 export * from './background-session.ts'
 export * from './work-coordination-boundary.ts'
-export * from './image-file.ts'

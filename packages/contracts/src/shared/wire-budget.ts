@@ -18,3 +18,10 @@ export const WIRE_MESSAGE_BUDGET_BYTES = 8 * 1024 * 1024
 
 /** 发送欠账上限——对端不读时，服务端最多替它攒这么多（见上）。 */
 export const WIRE_SEND_BACKLOG_BYTES = 8 * 1024 * 1024
+
+/**
+ * 携带 base64 图片载荷的控制帧上限（36 MiB）：
+ * 合法输入最多带 20 MiB 原图（base64 约 27 MiB）加正文/信封余量，
+ * 单张导出最多带 5 MiB 原图（base64 约 7 MiB）；仍严格低于接收硬顶 64 MiB。
+ */
+export const WIRE_IMAGE_MESSAGE_BUDGET_BYTES = 36 * 1024 * 1024

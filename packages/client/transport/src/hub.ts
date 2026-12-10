@@ -136,15 +136,10 @@ export function createControlHub(onError?: (error: unknown) => void): ControlHub
         // 原样带过去（控制域只带话，不翻译）。
         // 答复走事件（`paths.identified`，不落库）。
         return target.onPathIdentify(command.path, command.external)
-      case 'input.paste':
-        // 把剪贴板里的图取进来（U107）——同一条路（剪贴板那一跳在装配手里）。
-        // 本域不认识剪贴板，也不读字节：**原样转手**，答复走事件（`input.pasted`，不落库）。
-        return target.onInputPaste()
       case 'image.export':
-        // 导出原图（U110）——**原样转手**给**对话域**（记录里那份字节归它读，落盘那一步
-        // 经装配注入的写口完成；同 `attachments.export` 当年的站位）。本域不认识记录、
-        // 也读不了字节，答复走事件（`image.exported`，不落库）。
-        return target.onImageExport(command.blob, command.name, command.mime)
+        // 导出原图（U110）——**原样转手**给**对话域**（记录里那份字节归它校验并读出，
+        // 写盘由客户端完成）。本域不认识记录、也读不了字节，答复走事件（`image.exported`，不落库）。
+        return target.onImageExport(command.blob, command.name, command.mime, command.session)
       case 'mcp.list':
         // 外部服务器的一屏（读侧 · U39）——**原样转手**给**装配**（那一束连接是它编排的，
         // 同 `model.list` 之于注册表）。本域不认识 MCP，答复走事件（`mcp.catalog`，不落库）。

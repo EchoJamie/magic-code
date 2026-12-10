@@ -1160,7 +1160,19 @@ export function reduce(
       const item = event.data.ref === undefined ? undefined : view.queued.find(one => one.ref === event.data.ref)
       if (item !== undefined) {
         if (event.data.ok) {
-          view = { ...view, queued: view.queued.map(one => one.ref === event.data.ref ? { ...one, ack: true as const } : one) }
+          view = {
+            ...view,
+            queued: view.queued.map((one) => {
+              if (one.ref !== event.data.ref) return one
+              if (event.data.stage !== 'included') return { ...one, ack: true as const }
+              const nextRefs = one.refs?.map((ref) => {
+                if (ref.kind !== 'image' || ref.data === undefined) return ref
+                const { data: _data, ...rest } = ref
+                return rest
+              })
+              return { ...one, ack: true as const, ...(nextRefs === undefined ? {} : { refs: nextRefs }) }
+            }),
+          }
         } else {
           view = { ...view, queued: view.queued.filter(one => one.ref !== event.data.ref) }
           if (event.data.keepDraft !== false && view.draft === '') {
@@ -1206,11 +1218,10 @@ export function reduce(
     case 'collaboration.view':
       return view
 
-    case 'input.pasted':
-      return view
-
     case 'image.exported':
-      return appendReceipt(view, event.data.path === undefined ? `原图没能导出：${event.data.problem ?? '（没说为什么）'}` : `原图已导出 → ${event.data.path}`)
+      return event.data.data === undefined
+        ? appendReceipt(view, `原图没能导出：${event.data.problem ?? '（没说为什么）'}`)
+        : view
 
     case 'input.local':
     case 'prefs.state':
@@ -2049,7 +2060,7 @@ export function userImages(refs: readonly DraftRef[]): readonly UserImage[] {
       marker: one.marker,
       name: one.name,
       mime: one.mime,
-      blob: one.blob,
+      blob: one.blob ?? one.fingerprint ?? '',
       source: one.source,
       label: one.label,
     }))

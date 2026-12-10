@@ -68,7 +68,9 @@ export type InputRef = InputRefPlace &
         readonly label: string
         readonly name: string
         readonly mime: string
-        readonly blob: BlobRef
+        readonly blob?: BlobRef
+        /** 客户端内存剪贴板图的 base64 原始字节——仅随 `input.submit` 一次性提交，工作侧写 `blobs/` 后剥离。 */
+        readonly data?: string
         readonly external?: true
       }
   )
@@ -409,57 +411,20 @@ export type McpReconnect = {
 }
 
 /**
- * `input.paste`——**把剪贴板里的图取进来**（U107）。
+ * **导出原图**（U110）——把记录里那张图的字节取回客户端，由客户端落盘并给出本地路径。
  *
- * ## 由头
- *
- * 设计里那个位置一直是留着的：**图不一定来自文件**（设计 · 文件与图片「图片的身份与名字」），
- * 而 `Image#N` 之所以是**编号**而不是路径，正是为了这一条——剪贴板来的那一张**没有落位、
- * 没有文件名**。但「读剪贴板」那一跳此前**没人实现**（同一节里列为独立验证项）。
- *
- * ## 为什么是内核去读，而不是外壳
- *
- * 终端**没有标准通道**能递原始图像（paste 是文本通道，`Cmd+V` 被终端自己接走）——
- * 所以读的是**进程自己**这条系统通道（macOS 上走 `pngpaste` / `osascript`，见
- * `execution/clipboard.ts`）。而**外壳不碰系统**（它连盘都不碰，只经控制面说话），
- * 故这一跳落在内核这一侧，与 `paths.identify` 同一处境：**读走命令面，答复走事件**。
- *
- * ## 无参
- *
- * 命令只表达「用户按了取图那一下」。**剪贴板是什么由内核当场去看**——外壳既看不见
- * 剪贴板，也不该替它猜一个（同 `paths.list` 那条「拿不到的不编」）。
- *
- * ## 唯一如实标注的例外：SSH
- *
- * 剪贴板读的是**跑这条命令那台机器**的。magic 跑在远端时，读到的（或读不到的）是**远端**
- * 的剪贴板——本机的那一份过不来。答复里的缘由按实际发生的事说，不假装成功。
- */
-export type InputPaste = { readonly type: 'input.paste' }
-
-/**
- * **导出原图**（U110）——把记录里那张图的字节落到一个本地文件上，并把路径交回用户。
- *
- * ## 为什么是一条命令（而不是界面那一层自己写盘）
- *
- * **字节在记录的 blob 库里**（内容身份是 sha256），而那份字节只有内核这一侧读得到
- * ——外壳手上只有 `blob` 这一个不透明的引用（`BlobRef`）。故「写一个文件」这件事要
- * 分两半：**取字节归内核**（记录就是真源，且「源文件删了也取得回」靠的正是它），
- * **落点在哪儿、重名怎么办归装配**（域不碰文件系统，同配置 / 授权的读写）。
- *
- * ⚠️ **只带 `blob` ＋ 那两格人读的**（名字 / 类型）——不带记录 id：这一屏是**从记录里
- * 读出来的**（`user` 条目载荷里那几处 `refs`），材料的位置本来就在手上；再让它回去
- * 认一次「哪一条记录」等于把同一件事在两处各记一遍。
- *
- * 答复走事件（`image.exported`，**不落库**）：导出那一下的落点是一次性的。
+ * 答复走事件（`image.exported`，**不落库**）：工作侧按会话归属校验后回传 base64 字节，客户端本地写盘。
  */
 export type ImageExport = {
   readonly type: 'image.export'
   /** 字节所在（**对消费者不透明**——外壳原样带着它走）。 */
   readonly blob: BlobRef
-  /** 文件名（人读）——导出文件的名字从它来（清洗过，见装配那一侧）。 */
+  /** 文件名（人读）——导出文件的名字从它来（清洗过，见客户端那一侧）。 */
   readonly name: string
   /** MIME——原名没有扩展名时按它补一个。 */
   readonly mime: string
+  /** 所属会话——工作侧据以校验该 blob 确实属于该会话的记录。 */
+  readonly session?: SessionId
 }
 
 /**
@@ -592,7 +557,6 @@ export type Command = import('./background.ts').BackgroundCommandRequest
   | PathIdentify
   | McpList
   | McpReconnect
-  | InputPaste
   | ImageExport
   | PrefsSet
   | GitRefresh

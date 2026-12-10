@@ -1984,25 +1984,13 @@ export type CommandRoutes = {
    */
   onPathIdentify(path: string, external?: true): void
   /**
-   * **把剪贴板里的图取进来**（U107）→ **装配**（系统剪贴板那一跳归它，同 `onPathList`
-   * 的姿势：执行域那面实现握在它手里）。
-   *
-   * 控制域**原样转手**——它不认识剪贴板、也读不了字节；答复走事件（`input.pasted`，
-   * **不落库**）：命令面只发不收。
-   *
-   * ⚠️ **与 `onPathIdentify` 都是「读一份字节」，读的地方却不同**：那一条读的是
-   * **工作区里的一条路径**（身份是路径），这一条读的是**跑 magic 那台机器的剪贴板**
-   * ——剪贴板来的那一张没有落位，**身份只能是内容本身**（设计 · 文件与图片）。
-   */
-  onInputPaste(): void
-  /**
-   * **导出原图**（U110）→ **对话域**（记录里那份字节归它读，同 `attachments.export` 当年的
-   * 站位——写盘那一步它经装配注入的写口完成）。
+   * **导出原图**（U110）→ **对话域**（记录里那份字节归它校验会话归属并读取，
+   * 写盘那一步由客户端收到 `image.exported` 后自行完成）。
    *
    * 控制域**原样转手**——它不认识记录、也读不了字节；答复走事件（`image.exported`，
    * **不落库**）：命令面只发不收。
    */
-  onImageExport(blob: BlobRef, name: string, mime: string): void
+  onImageExport(blob: BlobRef, name: string, mime: string, session?: SessionId): void
   /**
    * **外部服务器的一屏**（`/mcp` 的读侧 · U39）→ **装配**（它编排着那一束连接的生命周期）。
    *

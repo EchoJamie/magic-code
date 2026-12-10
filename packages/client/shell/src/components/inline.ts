@@ -28,10 +28,12 @@
 import type { InputRef } from '@magic/contracts'
 import { stepLeft, stepRight } from './composer.ts'
 
-/** 草稿沿用输入引用的身份，只将提交位置 at 换成本地编辑区间。 */
+/** 草稿沿用输入引用的身份，只将提交位置 at 换成本地编辑区间；未提交的剪贴板图片另持内存 `fingerprint`。 */
 export type DraftRef = InputRef extends infer Ref
   ? Ref extends InputRef
-    ? Omit<Ref, 'at'> & { readonly start: number; readonly end: number }
+    ? (Ref extends { readonly kind: 'image' }
+        ? Omit<Ref, 'at'> & { readonly fingerprint?: string }
+        : Omit<Ref, 'at'>) & { readonly start: number; readonly end: number }
     : never
   : never
 
@@ -303,7 +305,7 @@ function wireOf(ref: DraftRef): InputRef {
   }
 
   if (ref.kind === 'image') {
-    // **整份照搬**（含 `blob`）：这一支不按路径现读——字节早在记录里了（见 `DraftRef` 的注）
+    // 剪贴板内存图片随 `data` 一次性随提交带上，`blob` 在落库后由工作侧填充；历史/路径图片带 `blob`、不带 `data`。
     return {
       kind: 'image',
       at: ref.start,
@@ -312,7 +314,8 @@ function wireOf(ref: DraftRef): InputRef {
       label: ref.label,
       name: ref.name,
       mime: ref.mime,
-      blob: ref.blob,
+      ...(ref.blob === undefined ? {} : { blob: ref.blob }),
+      ...(ref.data === undefined ? {} : { data: ref.data }),
       ...(ref.external === true ? { external: true as const } : {}),
     }
   }
