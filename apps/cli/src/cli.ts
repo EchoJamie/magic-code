@@ -212,12 +212,13 @@ async function offlineSettings(): Promise<number> {
 }
 
 async function offlineCheck(args: Args): Promise<number> {
-  const { loadConfig } = await import('@magic/state')
+  const { loadConfig, loadPreferences } = await import('@magic/state')
   const { resolveApiKey } = await import('@magic/model')
   const { createSkills, createProjectRules } = await import('@magic/resources')
   const { skillsCatalog } = await import('@magic/host')
   const magic = localMagicHome()
   const loaded = loadConfig({ magic })
+  const loadedPrefs = loadPreferences({ magic })
   const workspace = workspaceOf(loaded, process.cwd())
   const roots = workspace.roots()
   const chosen = args.switch === undefined ? undefined : resolveModelChoice({ providers: loaded.config.providers, configuredModels: loaded.config.models, config: args.switch })
@@ -231,6 +232,7 @@ async function offlineCheck(args: Args): Promise<number> {
   }
   console.log('magic —— 离线配置检查')
   console.log(`  ${describeConfig(loaded)}`)
+  console.log(`  个人偏好　${loadedPrefs.stamp !== null ? loadedPrefs.path : '默认（未建文件）'}`)
   console.log(`  数据落点　${magic.base}`)
   console.log(`  工作区根　${roots.join(' · ')}`)
   const providers = Object.entries(loaded.config.providers).map(([id, provider]) => `${id}（${provider.name ?? id}）`)

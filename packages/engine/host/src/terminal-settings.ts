@@ -27,8 +27,11 @@ export function terminalSettings(transport: ControlTransport, magic: MagicHome, 
     const event = { id: 0, turn: null, at: Date.now(), session, kind, data } as KernelEvent
     for (const listener of listeners) listener(event)
   }
-  const local = new Set<Command['type']>(['model.list', 'provider.list', 'provider.save', 'provider.remove', 'model.configure', 'model.override', 'model.refresh', 'models.search', 'prefs.set', 'web.list', 'web.configure'])
-  if (settingsOnly) local.add('mcp.list')
+  const local = new Set<Command['type']>(
+    settingsOnly
+      ? ['model.list', 'provider.list', 'provider.save', 'provider.remove', 'model.configure', 'model.override', 'model.refresh', 'models.search', 'prefs.set', 'web.list', 'web.configure', 'mcp.list']
+      : ['prefs.set'],
+  )
   async function handle(command: Command) {
     // 读的是盘上配置——**不建网络环境**（浏览不发起网页或模型调用）。
     if (command.type === 'web.list') {

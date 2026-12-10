@@ -157,7 +157,7 @@ export async function query(command: Command, context: ObservationContext): Prom
   const loaded = loadConfig({ magic: context.magic })
   if (command.type === 'model.list' || command.type === 'provider.list') {
     const reader = await readModelCatalog(loaded, context.magic, context.selection, context.switch, now)
-    if (command.type !== 'model.list') return stamp('provider.catalog', providerCatalog(reader))
+    if (command.type !== 'model.list') return stamp('provider.catalog', { ...providerCatalog(reader), stamp: loaded.stamp })
     const data = modelCatalog(reader, loaded.config.models)
     // **会话事实优先**（T2）：`sessions.model` 是这条会话最近一次真实调用的落账（真源是
     // 「真跑过的那一次」，与状态行哲学同一条）——resume 后管理者的自答据此报**会话真实
@@ -174,6 +174,7 @@ export async function query(command: Command, context: ObservationContext): Prom
       if (resolved !== undefined) {
         return stamp('model.catalog', {
           ...data,
+          stamp: loaded.stamp,
           current: {
             protocol: resolved.config.protocol ?? 'responses',
             endpoint: resolved.baseURL,
@@ -185,7 +186,7 @@ export async function query(command: Command, context: ObservationContext): Prom
         })
       }
     }
-    return stamp('model.catalog', data)
+    return stamp('model.catalog', { ...data, stamp: loaded.stamp })
   }
 
   // 观察已选会话时沿用记录归属；空白窗口使用当前工作区配置。

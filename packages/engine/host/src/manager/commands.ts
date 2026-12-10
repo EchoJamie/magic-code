@@ -16,6 +16,7 @@ import { installInputCommands } from './commands-input.ts'
 import type { Socket } from 'bun'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import { installReadCommands, READONLY_COMMANDS, welcomeNotices } from './commands-read.ts'
+import { installSettingsCommands } from './commands-settings.ts'
 import type { ClientConn } from '../connections.ts'
 import type { ManagerContext } from './context.ts'
 
@@ -25,6 +26,7 @@ export function installCommands(ctx: ManagerContext): void {
   const { clients } = connections
   const { workRoot, isArchived, manageSession } = sessions
   const read = installReadCommands(ctx)
+  const settingsCommands = installSettingsCommands(ctx)
   const inputCommands = installInputCommands(ctx)
 
   function accept(socket: Socket<unknown>): void {
@@ -282,6 +284,7 @@ export function installCommands(ctx: ManagerContext): void {
   async function acceptCommand(conn: ClientConn, gen: number | null, command: Command): Promise<void> {
     // **读面先走**（T1.7）：纯读分发/目录/历史在 commands-read.ts——归不了读面才进写面。
     if (await read.handleReadCommand(conn, command)) return
+    if (settingsCommands.handleSettingsCommand(conn, command)) return
     if ((command.type === 'git.refresh' || command.type === 'worktree.list') && conn.target !== undefined && conn.target.run.session !== null) {
       // **连接级查询归执行者**——已绑定会话时转发给执行者（预热件未绑定会话，走管理者读面）。
       send(conn.target, { t: 'cmd', cmd: command })

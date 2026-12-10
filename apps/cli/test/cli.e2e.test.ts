@@ -33,6 +33,17 @@ describe('resident-cli 短路径与终端接回参数', () => {
       expect(existsSync(join(g.dataDir, 'records.db'))).toBe(false)
       expect(existsSync(join(g.home, '.magic/run'))).toBe(false)
       expect(readFileSync(config, 'utf8')).toBe(body)
+
+      const prefs = join(g.home, '.magic/preferences.json')
+      writeFileSync(prefs, JSON.stringify({ inputMode: 'queue', motion: { style: 'dots' } }))
+      const validPrefsCheck = await run(g.home, '--check')
+      expect(validPrefsCheck.exitCode).toBe(0)
+      expect(validPrefsCheck.stdout).toContain(prefs)
+
+      writeFileSync(prefs, '{bad json')
+      const badPrefsCheck = await run(g.home, '--check')
+      expect(badPrefsCheck.exitCode).toBe(1)
+      expect(badPrefsCheck.stderr).toContain('preferences.json')
     } finally { g.close() }
   })
 

@@ -26,7 +26,7 @@ test('断连 TUI 可读、选、清除网页服务引用；删除被引用的连
     models: { cantrip: { provider: 'local', model: 'distill-model' } },
   }))
   const events: KernelEvent[] = []
-  const transport = terminalSettings({ send() {}, subscribe() { return () => {} } }, { home: g.home, base: g.base }, workspace)
+  const transport = terminalSettings({ send() {}, subscribe() { return () => {} } }, { home: g.home, base: g.base }, workspace, undefined, true)
   transport.subscribe(event => events.push(event))
   const shell = createShell(transport, { magicBase: g.base })
   try {
@@ -88,7 +88,7 @@ test('断连 TUI 按名字检索 Models.dev 候选；检索不联网，挑中的
   } }))
   writeFileSync(g.configPath, JSON.stringify({ providers: { relay: { baseURL: 'https://relay.test/api', protocol: 'responses', auth: 'bearer', apiKey: 'offline-test-only' } } }))
   const events: KernelEvent[] = []
-  const transport = terminalSettings({ send() {}, subscribe() { return () => {} } }, { home: g.home, base: g.base }, workspace)
+  const transport = terminalSettings({ send() {}, subscribe() { return () => {} } }, { home: g.home, base: g.base }, workspace, undefined, true)
   transport.subscribe(event => events.push(event))
   const before = readFileSync(g.configPath, 'utf8')
   try {
