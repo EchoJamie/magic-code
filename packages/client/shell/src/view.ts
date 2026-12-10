@@ -15,11 +15,13 @@ import type {
   Entry,
   EventDataOf,
   GitStateEventData,
+  InputRef,
   InputRefEntry,
   KernelEvent,
   ModelCatalogRow,
   ModelErrorTier,
   ModelRef,
+  PendingInputView,
   PlanNote,
   PlanSnapshot,
   ReasoningSetting,
@@ -1151,8 +1153,14 @@ export function reduce(
         ? view
         : appendReceipt(view, `本次没读：${event.data.markers.join(' · ')}`)
 
-    case 'input.pending':
-      return event.data.note === undefined ? {...view,pendingInputs:event.data.inputs} : appendReceipt({...view,pendingInputs:event.data.inputs},event.data.note)
+    case 'input.pending': {
+      const nextView = {
+        ...view,
+        pendingInputs: event.data.inputs,
+        queued: hydrateQueuedFromPending(view.queued, event.data.inputs),
+      }
+      return event.data.note === undefined ? nextView : appendReceipt(nextView, event.data.note)
+    }
     case 'input.settled': {
       // **排队条的生命周期**（一期）：ok:true 打受理标记（断连时不还稿——原稿已在账上，
       // 恢复后继续）；失败／被拦下就地摘除，正文合并回输入框（keepDraft=false 的那种——
@@ -1160,13 +1168,25 @@ export function reduce(
       const item = event.data.ref === undefined ? undefined : view.queued.find(one => one.ref === event.data.ref)
       if (item !== undefined) {
         if (event.data.ok) {
+          const pendingRow = view.pendingInputs.find(one => one.ref === event.data.ref)
+          const wireRefs = event.data.refs ?? pendingRow?.input.refs
           view = {
             ...view,
             queued: view.queued.map((one) => {
               if (one.ref !== event.data.ref) return one
+              if (wireRefs !== undefined) {
+                const nextRefs = mergeMaterializedRefs(one.refs, wireRefs, event.data.stage !== 'included')
+                const nextImages = userImages(nextRefs)
+                return {
+                  ...one,
+                  ack: true as const,
+                  refs: nextRefs,
+                  ...(nextImages.length === 0 ? {} : { images: nextImages }),
+                }
+              }
               if (event.data.stage !== 'included') return { ...one, ack: true as const }
               const nextRefs = one.refs?.map((ref) => {
-                if (ref.kind !== 'image' || ref.data === undefined) return ref
+                if (ref.kind !== 'image' || ref.data === undefined || ref.blob === undefined) return ref
                 const { data: _data, ...rest } = ref
                 return rest
               })
@@ -2055,6 +2075,46 @@ function usedSkillsOf(payload: Entry['payload']): readonly UsedSkill[] {
     : []
 
   return [...legacy, ...positional]
+}
+
+export function draftRefsFromWire(refs: readonly InputRef[]): readonly DraftRef[] {
+  return refs.map(({ at, ...ref }) => ({ ...ref, start: at, end: at + ref.marker.length }))
+}
+
+function mergeMaterializedRefs(
+  current: readonly DraftRef[] | undefined,
+  wireRefs: readonly InputRef[],
+  keepData: boolean,
+): readonly DraftRef[] {
+  const next = draftRefsFromWire(wireRefs)
+  if (!keepData || current === undefined) return next
+  return next.map((ref, index) => {
+    if (ref.kind !== 'image') return ref
+    const prev = current[index]
+    return prev?.kind === 'image' && prev.data !== undefined
+      ? { ...ref, data: prev.data }
+      : ref
+  })
+}
+
+export function hydrateQueuedFromPending(
+  queued: readonly QueuedInputView[],
+  inputs: readonly PendingInputView[],
+): readonly QueuedInputView[] {
+  let changed = false
+  const next = queued.map((one) => {
+    const row = inputs.find(item => item.ref === one.ref)
+    if (row?.input.refs === undefined) return one
+    const nextRefs = mergeMaterializedRefs(one.refs, row.input.refs, true)
+    const nextImages = userImages(nextRefs)
+    changed = true
+    return {
+      ...one,
+      refs: nextRefs,
+      ...(nextImages.length === 0 ? {} : { images: nextImages }),
+    }
+  })
+  return changed ? next : queued
 }
 
 export function userImages(refs: readonly DraftRef[]): readonly UserImage[] {

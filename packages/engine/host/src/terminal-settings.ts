@@ -116,7 +116,9 @@ export function terminalSettings(transport: ControlTransport, magic: MagicHome, 
       }
     } catch (error) {
       const failure = [note, error instanceof Error ? error.message : String(error)].filter(Boolean).join('；')
-      emit('provider.catalog', { entries: [], vendors: [], note: failure, saved: false })
+      if (command.type === 'prefs.set') emit('prefs.state', { note: failure })
+      else if (command.type === 'web.configure') emit('web.state', { saved: false, note: failure })
+      else emit('provider.catalog', { entries: [], vendors: [], note: failure, saved: false })
     } finally { await network.close() }
   }
   return {

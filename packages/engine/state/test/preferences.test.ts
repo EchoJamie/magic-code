@@ -154,4 +154,19 @@ describe('preferences.json 读写与原子保存', () => {
     expect(outcome).toEqual({ ok: true })
     expect(readFileSync(revPath, 'utf8')).toBe(sentinelRevision)
   })
+
+  test('部分更新 theme（仅改 preset 或仅改 mode）保留另一字段不互删，单项回默认保留另一项', async () => {
+    const g = ground()
+    expect(await setPreferences({ path: g.path, expectedStamp: null, request: { theme: { preset: 'warm-carbon' } } })).toEqual({ ok: true })
+    expect(JSON.parse(readFileSync(g.path, 'utf8'))).toEqual({ theme: { preset: 'warm-carbon' } })
+
+    expect(await setPreferences({ path: g.path, expectedStamp: configStamp(g.path), request: { theme: { mode: 'light' } } })).toEqual({ ok: true })
+    expect(JSON.parse(readFileSync(g.path, 'utf8'))).toEqual({ theme: { preset: 'warm-carbon', mode: 'light' } })
+
+    expect(await setPreferences({ path: g.path, expectedStamp: configStamp(g.path), request: { theme: { preset: 'crisp-obsidian' } } })).toEqual({ ok: true })
+    expect(JSON.parse(readFileSync(g.path, 'utf8'))).toEqual({ theme: { mode: 'light' } })
+
+    expect(await setPreferences({ path: g.path, expectedStamp: configStamp(g.path), request: { theme: { mode: 'auto' } } })).toEqual({ ok: true })
+    expect(JSON.parse(readFileSync(g.path, 'utf8'))).toEqual({})
+  })
 })

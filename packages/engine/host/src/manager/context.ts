@@ -203,7 +203,7 @@ export type ManagerContext = {
 
   // —— 原生端点、配置与生命周期 ——
   runtime: ManagerRuntime
-  configuration: { stamp: string | null; error?: string }
+  configuration: { stamp: string | null; preferencesStamp?: string | null; error?: string }
   native: Native
   closeConfigWatch: () => Promise<void>
   closePreferencesWatch: () => Promise<void>

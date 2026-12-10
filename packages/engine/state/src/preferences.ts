@@ -248,10 +248,14 @@ export async function setPreferences(input: {
             ? next['theme'] as Record<string, unknown>
             : {}),
         }
-        if (theme.preset !== undefined && theme.preset !== 'crisp-obsidian') section['preset'] = theme.preset
-        else delete section['preset']
-        if (theme.mode !== undefined && theme.mode !== 'auto') section['mode'] = theme.mode
-        else delete section['mode']
+        if (theme.preset !== undefined) {
+          if (theme.preset === 'crisp-obsidian') delete section['preset']
+          else section['preset'] = theme.preset
+        }
+        if (theme.mode !== undefined) {
+          if (theme.mode === 'auto') delete section['mode']
+          else section['mode'] = theme.mode
+        }
         if (Object.keys(section).length === 0) delete next['theme']
         else next['theme'] = section
       }

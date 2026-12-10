@@ -82,9 +82,11 @@ import {
   closePicker,
   closePrompt,
   createView,
+  draftRefsFromWire,
   escapeHintOf,
   hasPlan,
   hasRunningTool,
+  hydrateQueuedFromPending,
   matchCommands,
   movePicker,
   presentedNoticeOf,
@@ -1198,7 +1200,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       if(target!=null&&event.session!==target)return
       const shown=new Set([...view.settled,...view.rows].filter((row):row is Extract<import('./view.ts').LogRow,{kind:'user'}>=>row.kind==='user'&&row.entry!==undefined).map(row=>row.entry!))
       const doneRefs=new Set(event.data.inputs.filter(one=>one.entry!==undefined&&shown.has(one.entry)).map(one=>one.ref))
-      const queued=doneRefs.size===0?view.queued:view.queued.filter(one=>!doneRefs.has(one.ref))
+      const filteredQueued=doneRefs.size===0?view.queued:view.queued.filter(one=>!doneRefs.has(one.ref))
+      const queued = hydrateQueuedFromPending(filteredQueued, event.data.inputs)
       commit({...view,pendingInputs:event.data.inputs,queued})
       if(isOverlayRoute(view.dock,'input-pending'))openPendingInputs()
       if(event.data.note!==undefined)commit(appendReceipt(view,event.data.note))
@@ -1296,20 +1299,29 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }
 
     if (event.kind === 'prefs.state') {
-      const held = activeOverlayRoute(view.dock)
-      commit({
-        ...view,
-        statusLine: event.data.statusLine,
-        themePreset: event.data.themePreset ?? view.themePreset,
-        themeMode: event.data.themeMode ?? view.themeMode,
-        spinnerStyle: event.data.spinnerStyle ?? view.spinnerStyle,
-        // 实验性那几项：**回话里没带就按关**（缺省＝关，见 `ExperimentalConfig`）
-        voiceEnabled: event.data.voice === true,
-        turnDuration: event.data.turnDuration ?? 'elapsed',
-      })
-      inputMode = event.data.inputMode ?? 'queue'
-      if (held === 'statusline') configCtl.openStatusLinePicker(picked(view)?.value === undefined ? 0 : view.dock.kind === 'picker' ? view.dock.picker.selected : 0)
-      if (held === 'config') configCtl.refreshConfigPicker()
+      const hasFields = event.data.statusLine !== undefined
+        || event.data.themePreset !== undefined
+        || event.data.themeMode !== undefined
+        || event.data.spinnerStyle !== undefined
+        || event.data.voice !== undefined
+        || event.data.turnDuration !== undefined
+        || event.data.inputMode !== undefined
+      if (hasFields) {
+        const held = activeOverlayRoute(view.dock)
+        commit({
+          ...view,
+          statusLine: event.data.statusLine,
+          themePreset: event.data.themePreset ?? view.themePreset,
+          themeMode: event.data.themeMode ?? view.themeMode,
+          spinnerStyle: event.data.spinnerStyle ?? view.spinnerStyle,
+          // 实验性那几项：**回话里没带就按关**（缺省＝关，见 `ExperimentalConfig`）
+          voiceEnabled: event.data.voice === true,
+          turnDuration: event.data.turnDuration ?? 'elapsed',
+        })
+        inputMode = event.data.inputMode ?? 'queue'
+        if (held === 'statusline') configCtl.openStatusLinePicker(picked(view)?.value === undefined ? 0 : view.dock.kind === 'picker' ? view.dock.picker.selected : 0)
+        if (held === 'config') configCtl.refreshConfigPicker()
+      }
       if (event.data.note !== undefined) commit(appendReceipt(view, event.data.note))
     }
 
@@ -2703,13 +2715,18 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         case 'recall.queued': {
           if (view.queued.length === 0) return NONE
           const text = view.queued.map(one => one.text).join('\n\n')
-          const offset = view.draft.length === 0 ? 0 : view.draft.length + 2
-          const restoredRefs = view.queued.flatMap(one => (one.refs ?? []).map(ref => ({ ...ref, start: ref.start + offset, end: ref.end + offset })))
+          let cursor = view.draft.length === 0 ? 0 : view.draft.length + 2
+          const restoredRefs: DraftRef[] = []
           for (const item of view.queued) {
             const row = view.pendingInputs.find(one => one.ref === item.ref)
+            const sourceRefs = row?.input.refs !== undefined ? draftRefsFromWire(row.input.refs) : (item.refs ?? [])
+            for (const ref of sourceRefs) {
+              restoredRefs.push({ ...ref, start: ref.start + cursor, end: ref.end + cursor })
+            }
             if (row !== undefined && (row.state === 'pending' || row.state === 'executing')) {
               send({ type: 'input.manage', action: 'withdraw', ref: item.ref, revision: row.revision })
             }
+            cursor += item.text.length + 2
           }
           commit(withCompletion({
             ...view,

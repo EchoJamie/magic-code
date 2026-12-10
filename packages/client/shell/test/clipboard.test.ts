@@ -322,4 +322,100 @@ describe('剪贴板取图（客户端内存态）', () => {
       ),
     ).toBe(true)
   })
+
+  test('排队剪贴板图片受理物化、included 与 alt+up 撤回后仍保有 blob 并可重新提交', async () => {
+    const stage = createStage({
+      pasteClipboardImage: async () => prepared('fp-q', 'AQIDBA=='),
+    })
+
+    // 先进入繁忙态（上一轮尚未结束），再粘贴剪贴板图片并提交进队列
+    stage.feed([event('model.call.start', { choice: 'cantrip', provider: 'p', model: 'm' })] as readonly KernelEvent[])
+    stage.press(CTRL_V)
+    await flushMicrotasks()
+    stage.type(' 检查队列贴图')
+    stage.press({ kind: 'enter' })
+
+    const firstSubmit = stage.commands().findLast((one) => one.type === 'input.submit')
+    expect(firstSubmit?.type).toBe('input.submit')
+    if (firstSubmit?.type !== 'input.submit') return
+    const qRef = firstSubmit.ref!
+    expect(stage.shell.getView().queued).toHaveLength(1)
+
+    const materializedRef = {
+      at: 0,
+      kind: 'image' as const,
+      marker: 'Image#1',
+      name: '剪贴板',
+      mime: 'image/png',
+      source: 'clipboard:fp-q',
+      label: '剪贴板',
+      blob: 'sha256-materialized-blob',
+    }
+
+    // 1) input.settled(accepted) 带回物化后的 blob refs -> 写入 blob 且在 included 前保留 data 以备拒收还稿
+    stage.feed([
+      event('input.settled', {
+        ref: qRef,
+        ok: true,
+        stage: 'accepted',
+        refs: [materializedRef],
+      }),
+    ] as readonly KernelEvent[])
+
+    const afterAccepted = stage.shell.getView().queued[0]!
+    expect(afterAccepted.refs?.[0]).toMatchObject({
+      kind: 'image',
+      blob: 'sha256-materialized-blob',
+      data: 'AQIDBA==',
+    })
+
+    // 2) input.settled(included) 不带 refs -> 释放内存 data，同时完整保留已物化的 blob
+    stage.feed([
+      event('input.settled', {
+        ref: qRef,
+        ok: true,
+        stage: 'included',
+      }),
+      event('input.pending', {
+        inputs: [
+          {
+            ref: qRef,
+            state: 'pending',
+            revision: 1,
+            purpose: 'next',
+            at: 1_000,
+            input: { text: firstSubmit.text, refs: [materializedRef] },
+          },
+        ],
+      }),
+    ] as readonly KernelEvent[])
+
+    const afterIncluded = stage.shell.getView().queued[0]!
+    expect(afterIncluded.refs?.[0]).toMatchObject({
+      kind: 'image',
+      blob: 'sha256-materialized-blob',
+    })
+    expect((afterIncluded.refs?.[0] as { data?: string }).data).toBeUndefined()
+
+    // 3) Option+Up (alt+up) 撤回排队条目回草稿 -> 保留 blob 且可再次提交
+    stage.press({ kind: 'alt+up' })
+    expect(stage.shell.getView().queued).toEqual([])
+    expect(stage.shell.getView().draft).toBe('Image#1 检查队列贴图')
+    expect(stage.shell.getView().refs[0]).toMatchObject({
+      kind: 'image',
+      blob: 'sha256-materialized-blob',
+    })
+    expect((stage.shell.getView().refs[0] as { data?: string }).data).toBeUndefined()
+
+    stage.press({ kind: 'enter' })
+    const secondSubmit = stage.commands().findLast((one) => one.type === 'input.submit')
+    expect(secondSubmit?.type).toBe('input.submit')
+    if (secondSubmit?.type === 'input.submit') {
+      expect(secondSubmit.refs?.[0]).toMatchObject({
+        kind: 'image',
+        blob: 'sha256-materialized-blob',
+      })
+      expect((secondSubmit.refs?.[0] as { data?: string }).data).toBeUndefined()
+    }
+  })
 })

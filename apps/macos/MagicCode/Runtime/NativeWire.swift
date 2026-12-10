@@ -430,6 +430,7 @@ struct NativeWork: Codable, Equatable, Identifiable {
 struct ConfigurationAdoption: Codable, Equatable {
     let stamp: String?
     let error: String?
+    var preferencesStamp: String? = nil
 }
 struct NativeProjection: Codable, Equatable {
     let serviceInstance: String

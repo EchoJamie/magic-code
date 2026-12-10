@@ -85,7 +85,9 @@ function messageBudgetOf(message: Wire | undefined): number {
       ? cmd
       : cmd.type === 'collaboration.input' && typeof cmd.input === 'object' && cmd.input !== null
         ? (cmd.input as Record<string, unknown>)
-        : undefined
+        : cmd.type === 'input.manage' && cmd.action === 'edit' && typeof cmd.input === 'object' && cmd.input !== null
+          ? (cmd.input as Record<string, unknown>)
+          : undefined
     if (input !== undefined && Array.isArray(input.refs)) {
       let imageDataBytes = 0
       for (const ref of input.refs) {

@@ -117,7 +117,7 @@ function work(v: unknown): boolean {
 }
 function projection(v: unknown): boolean {
   return object(v) && string(v.serviceInstance) && integer(v.revision) && boolean(v.accepting) &&
-    Array.isArray(v.works) && v.works.every(work) && optional(v.configuration, c => object(c) && (c.stamp === null || string(c.stamp)) && optional(c.error, string)) &&
+    Array.isArray(v.works) && v.works.every(work) && optional(v.configuration, c => object(c) && (c.stamp === null || string(c.stamp)) && optional(c.preferencesStamp, s => s === null || string(s)) && optional(c.error, string)) &&
     optional(v.evidencePaths, strings)
 }
 

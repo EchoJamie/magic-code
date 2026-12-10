@@ -39,6 +39,7 @@ import type {
   WorktreeOperation,
   WorktreeOperationReply,
 } from '@magic/contracts'
+import { pendingViews } from '@magic/contracts'
 import { createInProcessTransportPair } from '@magic/transport'
 import type { ContextPolicy, SessionInstance } from '@magic/conversation'
 import { createConversationService, createPlanReader, materializeInputImages } from '@magic/conversation'
@@ -662,7 +663,22 @@ export function assemble(options: AssembleOptions): Assembly {
         if (chain) sink.emit(chain.stamper.stamp('background.state', { ...(chain.background?.view() ?? { commands: [], waiting: [] }), result: { target: command.target, outcome } }))
       }
     },
-    onInputManage: command => conversation.manage(command),
+    onInputManage: (command) => {
+      if (command.action === 'edit' && command.input.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {
+        void (async () => {
+          const materialized = await materializeInputImages(command.input, recordsStore.blobs)
+          if (!materialized.ok) {
+            const activeSession = conversation.active()
+            const inputs = activeSession === undefined ? [] : pendingViews(recordsStore.serviceFor(activeSession).inputs.list())
+            sink.emit(stampOrEphemeral('input.pending', { inputs, note: `未修改输入：${materialized.reason}` }))
+            return
+          }
+          conversation.manage({ ...command, input: materialized.input })
+        })()
+        return
+      }
+      conversation.manage(command)
+    },
     onInput: (input) => {
       modelDomain.source.sync()
       if (input.local !== true && input.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {

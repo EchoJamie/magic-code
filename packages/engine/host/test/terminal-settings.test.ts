@@ -218,4 +218,33 @@ describe('terminalSettings 与连接态工作配置路由 (U141)', () => {
       checkStore.close()
     }
   })
+
+  test('损坏的 preferences.json 保存失败时发射 prefs.state 错误提示而非 provider.catalog，且不覆盖损坏文件', async () => {
+    const magic = makeMagic('magic-u141-corrupt-prefs-')
+    const brokenRaw = '{ "theme": '
+    writeFileSync(join(magic.base, 'preferences.json'), brokenRaw)
+    const workspace = createWorkspaceService({ roots: [magic.home] })
+    const events: KernelEvent[] = []
+    const wrapped = terminalSettings(
+      {
+        send() {},
+        subscribe() {
+          return () => {}
+        },
+      },
+      magic,
+      workspace,
+      undefined,
+      false,
+    )
+    wrapped.subscribe((event) => events.push(event))
+
+    wrapped.send({ type: 'prefs.set', motionStyle: 'dots' })
+    await waitFor(() => events.some((e) => e.kind === 'prefs.state'))
+
+    expect(events.some((e) => e.kind === 'provider.catalog')).toBe(false)
+    const prefsEvent = events.find((e) => e.kind === 'prefs.state')!
+    expect(prefsEvent.kind === 'prefs.state' && typeof prefsEvent.data.note).toBe('string')
+    expect(readFileSync(join(magic.base, 'preferences.json'), 'utf8')).toBe(brokenRaw)
+  })
 })

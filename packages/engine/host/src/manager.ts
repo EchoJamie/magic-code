@@ -341,7 +341,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
   }
   ctx.runtime = runtime
-  ctx.configuration = { stamp: null }
+  ctx.configuration = { stamp: null, preferencesStamp: null }
 
   /** 证据目录（§3.1）：路径列表，native 投影与 welcome 帧共用同一来源。 */
   const evidencePathsOf = (): readonly string[] => [join(options.magic.base, 'logs')]
@@ -493,7 +493,10 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       await control.settings(executor, undefined, false, diagnostics)
       await control.settings(executor)
     }))
-    ctx.configuration = { stamp: loaded.stamp ?? null }
+    ctx.configuration = {
+      stamp: loaded.stamp ?? null,
+      ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
+    }
     ctx.native.changed()
   }, error => {
     ctx.configuration = { ...ctx.configuration, error: String(error) }
@@ -502,8 +505,10 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     options.log?.(`配置采用失败：${String(error)}`)
   })
 
-  ctx.closePreferencesWatch = watchPreferences(`${options.magic.base}/${PREFERENCES_FILE_NAME}`, () => loadPreferences({ magic: options.magic }), async () => {
+  ctx.closePreferencesWatch = watchPreferences(`${options.magic.base}/${PREFERENCES_FILE_NAME}`, () => loadPreferences({ magic: options.magic }), async loaded => {
     ctx.publishPreferences()
+    ctx.configuration = { ...ctx.configuration, preferencesStamp: loaded.stamp ?? null }
+    ctx.native.changed()
   }, error => {
     diagnosticLog.write('error', 'preferences.apply.failed', identity)
     options.log?.(`偏好配置采用失败：${String(error)}`)

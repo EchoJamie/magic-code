@@ -138,10 +138,14 @@ final class NativeSettings {
         if let status = action.object["statusLine"] { next.put("statusLine", status) }
         if let theme = action.object["theme"] {
             var section = raw["theme"].object
-            if let preset = theme.object["preset"], preset.text != "crisp-obsidian" { section["preset"] = preset }
-            else { section.removeValue(forKey: "preset") }
-            if let mode = theme.object["mode"], mode.text != "auto" { section["mode"] = mode }
-            else { section.removeValue(forKey: "mode") }
+            if let preset = theme.object["preset"] {
+                if preset.text == "crisp-obsidian" { section.removeValue(forKey: "preset") }
+                else { section["preset"] = preset }
+            }
+            if let mode = theme.object["mode"] {
+                if mode.text == "auto" { section.removeValue(forKey: "mode") }
+                else { section["mode"] = mode }
+            }
             next.put("theme", section.isEmpty ? nil : .object(section))
         }
         if let style = action.object["motionStyle"] {

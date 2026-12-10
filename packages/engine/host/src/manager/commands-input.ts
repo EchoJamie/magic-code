@@ -8,7 +8,7 @@ import type { ManagerContext } from './context.ts'
 import type { ClientConn } from '../connections.ts'
 import type { Command } from '@magic/contracts'
 import { PENDING_INPUT_LIMIT, pendingViews } from '@magic/contracts'
-import { bindSessionReferences } from '@magic/conversation'
+import { bindSessionReferences, materializeInputImages } from '@magic/conversation'
 import { readMemory } from '@magic/host'
 
 export function installInputCommands(ctx: ManagerContext): {
@@ -49,15 +49,20 @@ export function installInputCommands(ctx: ManagerContext): {
     let note: string | undefined
     if (command.action === 'edit') {
       try {
-        const input = await bindSessionReferences(command.input, store)
+        let input = await bindSessionReferences(command.input, store)
         for (const ref of input.refs ?? []) {
           if (ref.kind === 'memory' && ref.scope.kind === 'session') throw new Error('旧事项引用已退出使用')
           if (ref.kind !== 'note') continue
           if (ref.session !== session) throw new Error('纠正对象与发送目标不一致')
           if (!(await readMemory(store, session, [], { path: ref.source })).notes?.page) throw new Error('所选笔记已不可读取；原稿保留')
         }
+        if (input.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {
+          const materialized = await materializeInputImages(input, store.blobs)
+          if (!materialized.ok) throw new Error(materialized.reason)
+          input = materialized.input
+        }
         note = inputs.edit(command.ref, command.revision, input) ? '已保存未消费输入' : '输入已消费或已改变，未修改'
-      } catch (error) { note = `未修改输入：${String(error)}` }
+      } catch (error) { note = `未修改输入：${error instanceof Error ? error.message : String(error)}` }
     }
     if (command.action === 'withdraw') note = inputs.withdraw(command.ref, command.revision) ? '已撤回未消费输入' : '输入已消费或已改变，未撤回'
     // **立即消费**（consume，continue 为旧名同语义）与 **重试**（retry，failed/rejected→pending

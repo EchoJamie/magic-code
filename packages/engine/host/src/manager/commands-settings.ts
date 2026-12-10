@@ -174,7 +174,8 @@ export function installSettingsCommands(ctx: ManagerContext): {
         }
       } catch (error) {
         const failure = [note, error instanceof Error ? error.message : String(error)].filter(Boolean).join('；')
-        emitTo(conn, session, 'provider.catalog', { entries: [], vendors: [], note: failure, saved: false })
+        if (command.type === 'web.configure') emitTo(conn, session, 'web.state', { saved: false, note: failure })
+        else emitTo(conn, session, 'provider.catalog', { entries: [], vendors: [], note: failure, saved: false })
       }
     } finally {
       await network.close()

@@ -454,3 +454,102 @@ test('ServiceIdentity.nodeId 只读读取 network.json（不自动创建，缺�
     rmSync(g3.root, { recursive: true, force: true })
   }
 })
+
+test('input.manage(edit) 带剪贴板图片时落盘 blobs 并去除 data（非法图拒改）；preferences.json 变更同步 NativeProjection.configuration.preferencesStamp', async () => {
+  const g = ground()
+  const store = createRecordsStore({ dataDir: g.dataDir, workspace: [g.root] })
+  const PNG = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  )
+  const expectedBlob = createHash('sha256').update(PNG).digest('hex')
+  const launches: Link<ManagerToExecutor>[] = []
+  const started = await startManager({
+    ...g,
+    stopGraceMs: 10,
+    stopKillMs: 10,
+    launch: {
+      spawn() {
+        const [managerLink, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
+        launches.push(agentLink)
+        let end = (_reason: string) => {}
+        return { link: managerLink, onExit(callback) { end = callback }, cancel() { end('结束') } }
+      },
+    },
+  })
+  if (started.role !== 'manager') throw new Error('启动失败')
+  store.createSession('work', 1)
+  const client = await connectManager(started.manager.socketPath, { cwd: g.root, session: 'work' })
+  const observer = await Bun.connect({ unix: started.manager.socketPath, socket: socketHandlers() })
+  const observerLink = linkOf(observer)
+  const projections: Array<{ preferencesStamp?: string | null }> = []
+  observerLink.onMessage((raw) => {
+    const msg = raw as NativeResponse
+    if (msg.t === 'native.welcome' || msg.t === 'native.projection') {
+      if (msg.projection.configuration !== undefined) projections.push(msg.projection.configuration)
+    }
+  })
+  observerLink.send({ t: 'hello', role: 'observer', ...started.manager.identity })
+
+  try {
+    if (!client) throw new Error('连接失败')
+    await waitFor(() => projections.length >= 1)
+    expect(projections.at(-1)?.preferencesStamp).toBeNull()
+
+    // 修改 preferences.json -> 原生观察通道立即收到新 preferencesStamp
+    writeFileSync(join(g.dataDir, 'preferences.json'), JSON.stringify({ theme: { preset: 'warm-carbon' } }), { mode: 0o600 })
+    await waitFor(() => typeof projections.at(-1)?.preferencesStamp === 'string' && projections.at(-1)?.preferencesStamp !== null)
+
+    client.send({ type: 'input.submit', ref: 'pending-ref', text: '旧正文' })
+    await waitFor(() => store.serviceFor('work').inputs.get('pending-ref') !== undefined)
+    const beforePending = store.serviceFor('work').inputs.get('pending-ref')!
+
+    const events: KernelEvent[] = []
+    client.onEvent((e) => events.push(e))
+
+    // 非法图 edit 拒改：pending 记录不变
+    client.send({
+      type: 'input.manage',
+      action: 'edit',
+      ref: 'pending-ref',
+      revision: beforePending.revision,
+      input: {
+        text: 'Image#1 坏图',
+        refs: [{
+          kind: 'image', at: 0, marker: 'Image#1', source: '剪贴板', label: '剪贴板', name: '剪贴板', mime: 'image/png',
+          data: Buffer.from(PNG.subarray(0, 10)).toString('base64'),
+        }],
+      },
+    })
+    await waitFor(() => events.some((e) => e.kind === 'input.pending' && e.data.note?.includes('未修改输入')))
+    expect(store.serviceFor('work').inputs.get('pending-ref')?.input.text).toBe('旧正文')
+
+    // 合法剪贴板图 edit：落入 blobs 且持久行去掉 data
+    client.send({
+      type: 'input.manage',
+      action: 'edit',
+      ref: 'pending-ref',
+      revision: beforePending.revision,
+      input: {
+        text: 'Image#1 好图',
+        refs: [{
+          kind: 'image', at: 0, marker: 'Image#1', source: '剪贴板', label: '剪贴板', name: '剪贴板', mime: 'image/png',
+          data: PNG.toString('base64'),
+        }],
+      },
+    })
+    await waitFor(() => events.some((e) => e.kind === 'input.pending' && e.data.note === '已保存未消费输入'))
+    const updated = store.serviceFor('work').inputs.get('pending-ref')!
+    const storedRef = updated.input.refs?.[0]
+    expect(storedRef?.kind === 'image' && storedRef.blob).toBe(expectedBlob)
+    expect(storedRef?.kind === 'image' && 'data' in storedRef).toBe(false)
+    expect(Buffer.from(await store.blobs.get(expectedBlob))).toEqual(PNG)
+  } finally {
+    observerLink.close()
+    client?.close()
+    started.manager.stop('测试结束')
+    await started.manager.waitUntilExit()
+    store.close()
+    rmSync(g.root, { recursive: true, force: true })
+  }
+})
