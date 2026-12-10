@@ -28,7 +28,7 @@
  */
 import type { Database } from 'bun:sqlite'
 
-export const SCHEMA_VERSION = '8'
+export const SCHEMA_VERSION = '9'
 
 export const SESSIONS_TABLE = 'sessions'
 export const PROJECTS_TABLE = 'projects'
@@ -39,6 +39,7 @@ export const ENTRIES_TABLE = 'entries'
 export const EVENTS_TABLE = 'events'
 export const META_TABLE = 'records_meta'
 export const ATTENTION_TABLE = 'attention_items'
+export const ATTENTION_DELIVERIES_TABLE = 'attention_deliveries'
 export const RUNS_TABLE = 'runs'
 export const RUN_JOURNAL_TABLE = 'run_journal'
 export const GOAL_TABLE = 'goal_state'
@@ -176,6 +177,14 @@ CREATE TABLE IF NOT EXISTS ${ATTENTION_TABLE} (
   delivered  INTEGER NOT NULL CHECK (delivered IN (0, 1))
 );
 CREATE INDEX IF NOT EXISTS attention_by_session ON ${ATTENTION_TABLE} (session, at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS ${ATTENTION_DELIVERIES_TABLE} (
+  notice_id    TEXT    NOT NULL,
+  receiver     TEXT    NOT NULL,
+  delivered_at INTEGER NOT NULL,
+  PRIMARY KEY (notice_id, receiver)
+);
+CREATE INDEX IF NOT EXISTS attention_deliveries_by_receiver ON ${ATTENTION_DELIVERIES_TABLE} (receiver, notice_id);
 
 CREATE TABLE IF NOT EXISTS ${META_TABLE} (
   key    TEXT PRIMARY KEY,
@@ -413,6 +422,29 @@ function migrateV7toV8(db: Database): void {
   if (tables.has('ledgers')) {
     db.query("UPDATE ledgers SET data = json_set(data, '$.state', 'open') WHERE json_extract(data, '$.state') IN ('closing', 'closed')").run()
   }
+  db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('8', SCHEMA_VERSION_KEY)
+}
+
+/** v8 → v9：通知投递状态按接收端拆表——既有 `delivered = 1` 原地迁移至 `attention_deliveries(receiver='local')`。 */
+function migrateV8toV9(db: Database): void {
+  const tables = new Set(
+    db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name),
+  )
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ${ATTENTION_DELIVERIES_TABLE} (
+      notice_id    TEXT    NOT NULL,
+      receiver     TEXT    NOT NULL,
+      delivered_at INTEGER NOT NULL,
+      PRIMARY KEY (notice_id, receiver)
+    );
+    CREATE INDEX IF NOT EXISTS attention_deliveries_by_receiver ON ${ATTENTION_DELIVERIES_TABLE} (receiver, notice_id);
+  `)
+  if (tables.has(ATTENTION_TABLE)) {
+    db.query(
+      `INSERT OR IGNORE INTO ${ATTENTION_DELIVERIES_TABLE} (notice_id, receiver, delivered_at)
+       SELECT id, 'local', at FROM ${ATTENTION_TABLE} WHERE delivered = 1`,
+    ).run()
+  }
   db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run(SCHEMA_VERSION, SCHEMA_VERSION_KEY)
 }
 
@@ -432,32 +464,40 @@ export function initSchema(db: Database, databasePath: string): void {
       ? db.query<{ value: string }, [string]>(`SELECT value FROM ${META_TABLE} WHERE key = ?`).get(SCHEMA_VERSION_KEY)
       : null
     if (meta?.value === '3') {
-      // v3 → v4 → v5 → v6 → v7 → v8：additive 变更原地迁移（A3：用户数据原样保留，不备份不移走）。
+      // v3 → v4 → v5 → v6 → v7 → v8 → v9：additive 变更原地迁移（A3：用户数据原样保留，不备份不移走）。
       migrateV3toV4(db)
       migrateV4toV5(db)
       migrateV5toV6(db)
       migrateV6toV7(db)
       migrateV7toV8(db)
+      migrateV8toV9(db)
     } else if (meta?.value === '4') {
-      // v4 → v5 → v6 → v7 → v8：挂起残留值归一＋工作树台账可空补齐。
+      // v4 → v5 → v6 → v7 → v8 → v9：挂起残留值归一＋工作树台账可空补齐。
       migrateV4toV5(db)
       migrateV5toV6(db)
       migrateV6toV7(db)
       migrateV7toV8(db)
+      migrateV8toV9(db)
     } else if (meta?.value === '5') {
-      // v5 → v6 → v7 → v8：additive 新增 projects / worktrees 表与 sessions.active_worktree。
+      // v5 → v6 → v7 → v8 → v9：additive 新增 projects / worktrees 表与 sessions.active_worktree。
       migrateV5toV6(db)
       migrateV6toV7(db)
       migrateV7toV8(db)
+      migrateV8toV9(db)
     } else if (meta?.value === '6') {
-      // v6 → v7 → v8：sessions.model / model_provider 可空列（会话最近真实用过的模型）。
+      // v6 → v7 → v8 → v9：sessions.model / model_provider 可空列（会话最近真实用过的模型）。
       migrateV6toV7(db)
       migrateV7toV8(db)
+      migrateV8toV9(db)
     } else if (meta?.value === '7') {
-      // v7 → v8：收尾生命周期退役——closing/closed 协作归一为 open（reachability 保持原值）。
+      // v7 → v8 → v9：收尾生命周期退役——closing/closed 协作归一为 open（reachability 保持原值）。
       migrateV7toV8(db)
+      migrateV8toV9(db)
+    } else if (meta?.value === '8') {
+      // v8 → v9：通知投递状态按接收端拆表——既有 `delivered = 1` 原地迁移至 `attention_deliveries`。
+      migrateV8toV9(db)
     } else if (meta?.value !== SCHEMA_VERSION) {
-      throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3/v4/v5/v6/v7 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
+      throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3/v4/v5/v6/v7/v8 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
     }
     // 已确认结构（或刚迁移完）：补齐本 schema 内新增的表（仍不 ALTER 已有列）。
     db.exec(DDL)
@@ -467,6 +507,7 @@ export function initSchema(db: Database, databasePath: string): void {
     assertColumns(db, ENTRIES_TABLE, ['id', 'session', 'turn_id', 'kind', 'content_kind', 'content_text', 'content_blob', 'payload', 'at', 'source'], databasePath)
     assertColumns(db, EVENTS_TABLE, ['id', 'session', 'turn_id', 'step_id', 'generation', 'at', 'kind', 'data'], databasePath)
     assertColumns(db, ATTENTION_TABLE, ['id', 'session', 'kind', 'fact', 'at', 'detail', 'source', 'unread', 'delivered'], databasePath)
+    assertColumns(db, ATTENTION_DELIVERIES_TABLE, ['notice_id', 'receiver', 'delivered_at'], databasePath)
     assertColumns(db, 'inputs', ['session', 'ref', 'body', 'purpose', 'at', 'revision', 'state', 'entry', 'turn', 'reason', 'failed_from', 'rejected_kind'], databasePath)
     assertColumns(db, RUNS_TABLE, ['id', 'pid', 'proc_started_at', 'socket', 'session', 'turn_id', 'step_id', 'state', 'started_at', 'updated_at', 'ended_at', 'stop_reason', 'exit_code', 'background', 'generation', 'workspace', 'kind', 'last_turn', 'owned', 'blocked_kind', 'blocked_by', 'blocked_since'], databasePath)
   }).immediate()

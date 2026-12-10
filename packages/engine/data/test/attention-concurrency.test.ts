@@ -7,7 +7,7 @@ test('并发投递更新同一位置，迟到旧回执不消费最后来源', as
   const dir = tempDataDir()
   const store = createRecordsStore({ dataDir: dir, workspace: [dir] })
   const item = (event: number): AttentionItem => ({ id: `event:${event}`, session: 'same', kind: 'done', fact: `event:${event}`, at: event,
-    source: { session: 'same', event }, unread: true, delivered: false })
+    source: { session: 'same', event }, unread: true, deliveredTo: [] })
   try {
     await Promise.all(Array.from({ length: 4 }, async (_, writer) => {
       for (let event = 1; event <= 120; event++) {

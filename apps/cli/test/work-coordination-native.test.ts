@@ -33,7 +33,7 @@ function work(session: string, patch: Partial<NativeWork> = {}): NativeWork {
 }
 function notice(session: string, patch: Partial<AttentionItem> = {}): AttentionItem {
   return { id: `notice:${session}`, session, kind: 'needs-you', at: 20, fact: 'event:42',
-    unread: true, delivered: false, detail: '批准执行测试', ...patch }
+    unread: true, deliveredTo: [], detail: '批准执行测试', ...patch }
 }
 
 describe('协作 Native 整项工作投影', () => {

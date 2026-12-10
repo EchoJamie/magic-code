@@ -344,7 +344,7 @@ export type RecordsStore = {
 /**
  * 引导旧库——**engine 启动一次**的事（边界方案 §八修法③：构造与引导分离）。
  *
- * - **v3…v7 库**：additive 变更 → 独占锁内经 `initSchema` **原地迁移**到当前版本，
+ * - **v3…v8 库**：additive 变更 → 独占锁内经 `initSchema` **原地迁移**到当前版本，
  *   用户数据原样保留（A3：记录库不删不重建；无法安全补齐才报错）。
  *   ⚠️ 白名单必须随 `initSchema` 的可迁移版本同步扩——2026-12-08 收口发现 v6/v7
  *   曾被漏在这里：库在启动路径直接落 `prepareDataDir` 备份重建，`initSchema` 的
@@ -368,7 +368,7 @@ export function prepareRecordsDir(dataDir: string): void {
   if (version === SCHEMA_VERSION) return
   const releaseLock = acquireDataLock(dir)
   try {
-    if (version === '3' || version === '4' || version === '5' || version === '6' || version === '7') {
+    if (version === '3' || version === '4' || version === '5' || version === '6' || version === '7' || version === '8') {
       const db = new Database(databasePath)
       try { initSchema(db, databasePath) } finally { db.close() }
       return

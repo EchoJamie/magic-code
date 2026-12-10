@@ -67,7 +67,7 @@ def work():
     return {'session': 'session-completed', 'title': '已经处理的事项', 'workspace': [str(base)],
             'state': 'idle', 'since': 1, 'gen': None, 'affected': False, 'archived': False, 'canArchive': True, 'terminalOpen': False,
             'currentNotice': {'id': 'notice-completed', 'session': 'session-completed', 'kind': 'done',
-                         'at': 1, 'unread': False, 'delivered': True, 'fact': 'event:1', 'source': {'session': 'session-completed', 'entry': 1}}}
+                         'at': 1, 'unread': False, 'deliveredTo': ['local'], 'fact': 'event:1', 'source': {'session': 'session-completed', 'entry': 1}}}
 
 
 def projection():
@@ -134,10 +134,16 @@ def observe(client):
                     send(client, {'t': 'native.inspected', 'request': message['request'], 'error': '事项已不可达'})
                     trace('inspected-sent', request=message['request'])
             elif message['t'] in ['native.read', 'native.delivered'] and options.get('systemTest'):
-                key = 'unread' if message['t'] == 'native.read' else 'delivered'
                 for row in options.get('works', []):
                     notice = row.get('currentNotice')
-                    if notice and notice['id'] in message['ids']: notice[key] = key == 'delivered'
+                    if notice and notice['id'] in message['ids']:
+                        if message['t'] == 'native.read':
+                            notice['unread'] = False
+                        else:
+                            receiver = message.get('receiver') or 'local'
+                            delivered_to = notice.setdefault('deliveredTo', [])
+                            if receiver not in delivered_to:
+                                delivered_to.append(receiver)
                 temporary = base / 'control-ack.json'
                 temporary.write_text(json.dumps(options)); os.replace(temporary, base / 'control.json')
                 for observer in clients: send(observer, {'t': 'native.projection', 'projection': projection()})

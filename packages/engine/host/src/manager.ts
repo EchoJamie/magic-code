@@ -5,7 +5,8 @@ import { createRecordsStore, prepareRecordsDir } from '@magic/data'
 import { ARCHIVED_NOTE, reconcile, refresh, runRowOf } from '@magic/host'
 import type { McpProbeRow, RunRecord, StoredRun, WorkEnvironment } from '@magic/host'
 import type { Socket } from 'bun'
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ensureRunDir, normalizeDataDir, tightenSocket } from './paths.ts'
 import { DiagnosticLog } from './diagnostic-log.ts'
@@ -62,6 +63,21 @@ export async function startManager(options: ManagerOptions): Promise<StartResult
   }
 
   return { role: 'failed', reason: `连着 ${BIND_ATTEMPTS} 次都没能占住 ${paths.socket}` }
+}
+
+/** 只读读取 `<base>/network.json` 的节点公钥摘要（不自动创建文件或密钥）。 */
+function readNodeId(base: string): string | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(join(base, 'network.json'), 'utf8')) as unknown
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    const identity = (raw as Record<string, unknown>).identity
+    if (identity === null || typeof identity !== 'object' || Array.isArray(identity)) return undefined
+    const publicKey = (identity as Record<string, unknown>).publicKey
+    if (typeof publicKey !== 'string' || publicKey.trim() === '') return undefined
+    return createHash('sha256').update(publicKey, 'utf8').digest('hex')
+  } catch {
+    return undefined
+  }
 }
 
 /** bind 成了就返回一个立好的管理者；没成返回 `undefined`（判归属的那三步在调用方）。 */
@@ -134,9 +150,11 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   tightenSocket(paths.socket)
 
+  const nodeId = readNodeId(options.magic.base)
   const identity: ServiceIdentity = {
     protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION, source: softwareSource(),
     serviceInstance: crypto.randomUUID(), base: options.magic.base,
+    ...(nodeId === undefined ? {} : { nodeId }),
   }
   ctx.identity = identity
   const diagnosticLog = new DiagnosticLog('manager', options.magic.base, diagnosticsOf(initialConfig.config).logLevel)

@@ -161,7 +161,7 @@ describe('needs-you 与 notice 消息提醒兼容性', () => {
     const f = await setup()
     try {
       // 旧代无实据 needs-you 在 inspect 时会被 reconcileNotice 清除
-      f.store.attention.put({ id: 'legacy-u129', session: 's-main', kind: 'needs-you', fact: 'unknown-legacy', at: 5, unread: true, delivered: false })
+      f.store.attention.put({ id: 'legacy-u129', session: 's-main', kind: 'needs-you', fact: 'unknown-legacy', at: 5, unread: true, deliveredTo: [] })
       const afterLegacy = await f.inspectMain()
       expect(afterLegacy?.currentNotice).toBeUndefined()
 

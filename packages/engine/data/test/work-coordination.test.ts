@@ -492,7 +492,7 @@ test('v7 旧库升级：closing/closed 协作归一为 open，成员 reachabilit
       const snapshot = new Database(databasePathOf(dir), { readonly: true })
       try {
         expect(snapshot.query<{ n: number }, []>("SELECT count(*) AS n FROM ledgers WHERE json_extract(data, '$.state') != 'open'").get()?.n).toBe(0)
-        expect(snapshot.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key = 'schema_version'").get()?.value).toBe('8')
+        expect(snapshot.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key = 'schema_version'").get()?.value).toBe('9')
       } finally { snapshot.close() }
     } finally { reopened.close() }
   } finally { removeDataDir(dir) }

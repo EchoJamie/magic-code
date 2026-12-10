@@ -249,7 +249,7 @@ test('当前通知取真实回复、替换旧来源；新轮清掉旧呈现，�
     f.event('a', 'agent.state', { state: 'waiting' })
     expect((await f.inspect()).work?.currentNotice).toBeUndefined()
     // 存量无来源，或原事件之后有新轮，不能靠 unread 撑起当前工作。
-    f.store.attention.put({ id: 'stale', session: 'b', kind: 'needs-you', fact: 'unknown', at: Date.now(), unread: true, delivered: false })
+    f.store.attention.put({ id: 'stale', session: 'b', kind: 'needs-you', fact: 'unknown', at: Date.now(), unread: true, deliveredTo: [] })
     f.store.attention.put({ ...notice, id: 'old-stop-reappeared', at: Date.now() })
     f.observer.send({ t: 'native.refresh' })
     await f.inspect('b', 'stale')

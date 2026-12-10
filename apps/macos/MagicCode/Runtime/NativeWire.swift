@@ -7,9 +7,30 @@ struct ServiceIdentity: Codable, Equatable {
     let source: String
     let serviceInstance: String
     let base: String
+    let nodeId: String?
+    private enum CodingKeys: String, CodingKey {
+        case `protocol`, version, source, serviceInstance, base, nodeId
+    }
+    init(protocol: Int, version: String, source: String, serviceInstance: String, base: String, nodeId: String? = nil) {
+        self.protocol = `protocol`
+        self.version = version
+        self.source = source
+        self.serviceInstance = serviceInstance
+        self.base = base
+        self.nodeId = nodeId
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        `protocol` = try c.decode(Int.self, forKey: .protocol)
+        version = try c.decode(String.self, forKey: .version)
+        source = try c.decode(String.self, forKey: .source)
+        serviceInstance = try c.decode(String.self, forKey: .serviceInstance)
+        base = try c.decode(String.self, forKey: .base)
+        nodeId = try c.decodeOptional(String.self, forKey: .nodeId)
+    }
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.protocol == rhs.protocol && lhs.version == rhs.version && lhs.source == rhs.source &&
-        lhs.serviceInstance == rhs.serviceInstance &&
+        lhs.serviceInstance == rhs.serviceInstance && lhs.nodeId == rhs.nodeId &&
         URL(fileURLWithPath: lhs.base).resolvingSymlinksInPath().path == URL(fileURLWithPath: rhs.base).resolvingSymlinksInPath().path
     }
 }
@@ -20,13 +41,14 @@ struct HostDiscovery: Codable, Equatable {
     let serviceInstance: String
     let socket: String
     let base: String
+    let nodeId: String?
     let lifecycle: String
     let pid: Int?
     let startedAt: Double?
     let state: String
     let request: String?
     let error: String?
-    var identity: ServiceIdentity { ServiceIdentity(protocol: `protocol`, version: version, source: source, serviceInstance: serviceInstance, base: base) }
+    var identity: ServiceIdentity { ServiceIdentity(protocol: `protocol`, version: version, source: source, serviceInstance: serviceInstance, base: base, nodeId: nodeId) }
 
 }
 extension HostDiscovery {
@@ -38,6 +60,7 @@ extension HostDiscovery {
         serviceInstance = try c.decode(String.self, forKey: .serviceInstance)
         socket = try c.decode(String.self, forKey: .socket)
         base = try c.decode(String.self, forKey: .base)
+        nodeId = try c.decodeOptional(String.self, forKey: .nodeId)
         lifecycle = try c.decode(String.self, forKey: .lifecycle)
         pid = try c.decodeOptional(Int.self, forKey: .pid)
         startedAt = try c.decodeOptional(Double.self, forKey: .startedAt)
@@ -62,7 +85,7 @@ struct AttentionItem: Codable, Equatable, Identifiable {
     let at: Double
     let detail: String?
     let unread: Bool
-    let delivered: Bool
+    let deliveredTo: [String]
     let fact: String
     var source: AttentionSource? = nil
 }
@@ -532,7 +555,7 @@ enum NativeRequest: Codable, Equatable {
     case inspect(request: String, session: String, notice: String?)
     case stop(request: String, serviceInstance: String, session: String, gen: Int)
     case read(serviceInstance: String, ids: [String])
-    case delivered(serviceInstance: String, ids: [String])
+    case delivered(serviceInstance: String, receiver: String?, ids: [String])
     case sessions(request: String, archived: Bool?, workspace: [String]?, search: String?)
     case history(request: String, session: String, after: Int?, source: AttentionSource?)
     case manage(request: String, serviceInstance: String, items: [SessionManagement])
@@ -540,7 +563,7 @@ enum NativeRequest: Codable, Equatable {
     case toggleGoal(request: String, serviceInstance: String, session: String, action: String, text: String?)
     case resolveCollaboration(request: String, serviceInstance: String, session: String, delegation: Int, action: String)
     private enum Keys: String, CodingKey {
-        case query, path, cursor, limit, inputRef, offset, knowledge, after, archived, items, search, workspace, t, role, `protocol`, version, source, base, request, session, notice, serviceInstance, gen, ids, name, identity, idleOnly
+        case query, path, cursor, limit, inputRef, offset, knowledge, after, archived, items, search, workspace, t, role, `protocol`, version, source, base, request, session, notice, serviceInstance, gen, ids, receiver, name, identity, idleOnly
         case answer, action, text, delegation
     }
     init(from decoder: Decoder) throws {
@@ -561,7 +584,7 @@ enum NativeRequest: Codable, Equatable {
         case "native.inspect": self = .inspect(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), notice: try c.decodeOptional(String.self, forKey: .notice))
         case "native.stop": self = .stop(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), gen: try c.decode(Int.self, forKey: .gen))
         case "native.read": self = .read(serviceInstance: try c.decode(String.self, forKey: .serviceInstance), ids: try c.decode([String].self, forKey: .ids))
-        case "native.delivered": self = .delivered(serviceInstance: try c.decode(String.self, forKey: .serviceInstance), ids: try c.decode([String].self, forKey: .ids))
+        case "native.delivered": self = .delivered(serviceInstance: try c.decode(String.self, forKey: .serviceInstance), receiver: try c.decodeOptional(String.self, forKey: .receiver), ids: try c.decode([String].self, forKey: .ids))
         case "native.question.answer":
             self = .answerQuestion(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), answer: try c.decode(NativeQuestionAnswer.self, forKey: .answer))
         case "native.goal.toggle":
@@ -644,9 +667,10 @@ enum NativeRequest: Codable, Equatable {
             try c.encode("native.read", forKey: .t)
             try c.encode(serviceInstance, forKey: .serviceInstance)
             try c.encode(ids, forKey: .ids)
-        case let .delivered(serviceInstance, ids):
+        case let .delivered(serviceInstance, receiver, ids):
             try c.encode("native.delivered", forKey: .t)
             try c.encode(serviceInstance, forKey: .serviceInstance)
+            try c.encodeIfPresent(receiver, forKey: .receiver)
             try c.encode(ids, forKey: .ids)
         case let .answerQuestion(request, serviceInstance, answer):
             try c.encode("native.question.answer", forKey: .t)
@@ -835,7 +859,7 @@ extension AttentionItem {
         at = try c.decode(Double.self, forKey: .at)
         detail = try c.decodeOptional(String.self, forKey: .detail)
         unread = try c.decode(Bool.self, forKey: .unread)
-        delivered = try c.decode(Bool.self, forKey: .delivered)
+        deliveredTo = try c.decode([String].self, forKey: .deliveredTo)
         fact = try c.decode(String.self, forKey: .fact)
         source = try c.decodeOptional(AttentionSource.self, forKey: .source)
     }

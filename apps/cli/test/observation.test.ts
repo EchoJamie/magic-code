@@ -47,7 +47,7 @@ describe('无执行者的真实只读目录', () => {
     mkdirSync(skillDir, { recursive: true })
     writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: local\ndescription: 本地真实技能\n---\n正文不进入目录\n')
     writeFileSync(join(g.workspace, 'hello.ts'), 'export const hello = 1')
-    g.store.attention.put({ id: 'pending', session: 'no-session-yet', fact: 'needs-input', kind: 'needs-you', at: 1, unread: true, delivered: false })
+    g.store.attention.put({ id: 'pending', session: 'no-session-yet', fact: 'needs-input', kind: 'needs-you', at: 1, unread: true, deliveredTo: [] })
     const before = bytesUnder(g.root)
     const fetch = spyOn(globalThis, 'fetch').mockImplementation((() => { throw new Error('只读不能网络请求') }) as unknown as typeof globalThis.fetch)
     const spawn = spyOn(Bun, 'spawn').mockImplementation(() => { throw new Error('只读不能派生进程') })
@@ -69,7 +69,7 @@ describe('无执行者的真实只读目录', () => {
       expect(fetch).not.toHaveBeenCalled()
       expect(spawn).not.toHaveBeenCalled()
       expect(await g.store.listSessions()).toEqual([])
-      expect(g.store.attention.list()[0]).toMatchObject({ unread: true, delivered: false })
+      expect(g.store.attention.list()[0]).toMatchObject({ unread: true, deliveredTo: [] })
       expect(bytesUnder(g.root)).toEqual(before)
     } finally { fetch.mockRestore(); spawn.mockRestore() }
   })

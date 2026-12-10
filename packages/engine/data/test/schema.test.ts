@@ -24,7 +24,7 @@ import type {
   KernelEvent,
   RecordId,
 } from '@magic/contracts'
-import { createRecordsStore, readSessionSummary } from '../src/index.ts'
+import { createRecordsStore, prepareRecordsDir, readSessionSummary } from '../src/index.ts'
 import { SCHEMA_VERSION } from '../src/schema.ts'
 import {
   databasePathOf,
@@ -216,13 +216,13 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
       const first = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       const id = first.serviceFor(SESSION).appendEntry({ kind: 'user', content: { text: '保留原记录' }, at: T0 })
       first.setSessionTitle(SESSION, '原会话', T0)
-      first.attention.put({ id: 'notice', session: SESSION, kind: 'done', fact: '原提醒', at: T0, unread: true, delivered: false })
+      first.attention.put({ id: 'notice', session: SESSION, kind: 'done', fact: '原提醒', at: T0, unread: true, deliveredTo: [] })
       first.close()
 
       const reopened = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
         expect(await reopened.listSessions()).toEqual([{ id: SESSION, at: T0, title: '原会话', workspace: ROOTS, archived: false }])
-        expect(reopened.attention.list()).toEqual([{ id: 'notice', session: SESSION, kind: 'done', fact: '原提醒', at: T0, unread: true, delivered: false }])
+        expect(reopened.attention.list()).toEqual([{ id: 'notice', session: SESSION, kind: 'done', fact: '原提醒', at: T0, unread: true, deliveredTo: [] }])
         expect(reopened.serviceFor(SESSION).appendEntry({ kind: 'assistant', content: { text: '继续写入' }, at: T0 + 1 })).toBeGreaterThan(id)
       } finally { reopened.close() }
 
@@ -256,7 +256,7 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
           .filter((name) => !name.startsWith('sqlite_'))
 
         expect(tables).toEqual([
-          'attention_items',
+          'attention_deliveries', 'attention_items',
           'entries', 'events', 'goal_state', 'goal_verdicts', 'inputs', 'knowledge', 'knowledge_forgetting',
           'knowledge_search', 'knowledge_search_config', 'knowledge_search_content', 'knowledge_search_data',
           'knowledge_search_docsize', 'knowledge_search_idx',
@@ -419,5 +419,47 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
     } finally {
       removeDataDir(root)
     }
+  })
+
+  test('v8 库经 prepareRecordsDir + createRecordsStore 原地迁移至 v9，delivered=1 迁入 attention_deliveries(local)', async () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      store.serviceFor(SESSION).appendEntry({ kind: 'user', content: { text: '保留对话' }, at: T0 })
+      store.close()
+
+      const v8 = new Database(databasePathOf(dir))
+      try {
+        v8.exec(`
+          DROP TABLE attention_deliveries;
+          INSERT INTO attention_items (id, session, kind, fact, at, detail, source, unread, delivered)
+            VALUES ('n-delivered', '${SESSION}', 'done', '10', ${T0 + 1}, '已投递旧提醒', NULL, 1, 1);
+          INSERT INTO attention_items (id, session, kind, fact, at, detail, source, unread, delivered)
+            VALUES ('n-pending', 'other-session', 'needs-you', '20', ${T0 + 2}, '未投递旧提醒', NULL, 1, 0);
+          UPDATE records_meta SET value = '8' WHERE key = 'schema_version';
+        `)
+      } finally { v8.close() }
+
+      prepareRecordsDir(dir)
+      const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      try {
+        const list = migrated.attention.list()
+        expect(list).toEqual([
+          { id: 'n-delivered', session: SESSION, kind: 'done', fact: '10', at: T0 + 1, detail: '已投递旧提醒', unread: true, deliveredTo: ['local'] },
+          { id: 'n-pending', session: 'other-session', kind: 'needs-you', fact: '20', at: T0 + 2, detail: '未投递旧提醒', unread: true, deliveredTo: [] },
+        ])
+        const entries = []
+        for await (const e of migrated.readEntries(SESSION)) entries.push(textOf(e))
+        expect(entries).toEqual(['保留对话'])
+      } finally { migrated.close() }
+
+      const snapshot = new Database(databasePathOf(dir), { readonly: true })
+      try {
+        expect(snapshot.query("SELECT value FROM records_meta WHERE key='schema_version'").get()).toEqual({ value: '9' })
+        expect(snapshot.query("SELECT notice_id, receiver, delivered_at FROM attention_deliveries").all()).toEqual([
+          { notice_id: 'n-delivered', receiver: 'local', delivered_at: T0 + 1 },
+        ])
+      } finally { snapshot.close() }
+    } finally { removeDataDir(dir) }
   })
 })

@@ -147,7 +147,7 @@ export function installNotices(ctx: ManagerContext): void {
     if (session !== root && kind !== 'needs-you') return
     const origin = source ?? { session, ...(typeof fact === 'number' ? { event: fact } : {}) }
     const notice = {
-      id: noticeKey(session, kind, fact), session: root, source: origin, kind, fact: String(fact), at, unread: true, delivered: false,
+      id: noticeKey(session, kind, fact), session: root, source: origin, kind, fact: String(fact), at, unread: true, deliveredTo: [],
       detail: `${session === root ? '' : `${store.collaboration.agentForSession(session)?.name ?? '成员'}：`}${detail ?? '本轮已结束，原内容暂不可用'}`,
     }
     if (!store.attention.put(notice)) return

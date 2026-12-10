@@ -25,7 +25,7 @@ test('通知按具体会话绑定：切换、clear、多窗口、结束后仍查
     const event = { id: store.serviceFor(session).nextId(), session, turn: 1, at: 1, kind: 'turn.end' as const, data: { reason: 'settled' as const } }
     store.appendEvent(event)
     store.attention.put({ source: { session, event: event.id }, id: `${session}:done:1`, session, kind: 'done', at: 1,
-      fact: '1', unread: true, delivered: false })
+      fact: '1', unread: true, deliveredTo: [] })
   }
   const paths = runPathsOf(magic, tmpdir())
   const options = { magic, paths, launch: { spawn() { throw new Error('查看完成会话不能起执行者') } } }
@@ -62,7 +62,7 @@ test('通知按具体会话绑定：切换、clear、多窗口、结束后仍查
     expect((await inspect('a'))?.terminalOpen).toBe(true)
     expect((await inspect('b'))?.terminalOpen ?? false).toBe(false)
     expect(manager.executors()).toHaveLength(0)
-    expect(store.attention.list().every(item => item.unread && !item.delivered)).toBe(true)
+    expect(store.attention.list().every(item => item.unread && item.deliveredTo.length === 0)).toBe(true)
 
     const targets: (string | null)[] = []
     first.onTarget(session => targets.push(session))
@@ -140,13 +140,13 @@ test('终端接回显示原结果后标读，不追加完成回执，仅影响�
     const id = service.nextId()
     store.appendEvent({ id, session, turn: 1, at: 1, kind: 'turn.end', data: { reason: 'settled' } })
     store.attention.put({ id: `${session}:done`, session, kind: 'done', at: 1, fact: String(id),
-      source: { session, event: id, entry }, unread: true, delivered: false })
+      source: { session, event: id, entry }, unread: true, deliveredTo: [] })
   }
   const failure = store.serviceFor('failed'), error = failure.nextId()
   store.appendEvent({ id: error, session: 'failed', turn: 1, at: 1, kind: 'error', data: { message: '接回后必须看见的真实失败' } })
   store.appendEvent({ id: failure.nextId(), session: 'failed', turn: 1, at: 2, kind: 'turn.end', data: { reason: 'error' } })
   store.attention.put({ id: 'failed:reason', session: 'failed', kind: 'failed', at: 2, fact: String(error),
-    source: { session: 'failed', event: error }, detail: '接回后必须看见的真实失败', unread: true, delivered: false })
+    source: { session: 'failed', event: error }, detail: '接回后必须看见的真实失败', unread: true, deliveredTo: [] })
   const started = await startManager({ magic, paths, launch: { spawn() { throw new Error('接回查看不得启动模型') } } })
   if (started.role !== 'manager') throw new Error('未启动隔离管理者')
   const client = (await connectManager(paths.socket, { session: 'a' }))!

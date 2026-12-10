@@ -507,7 +507,7 @@ describe('收缩与异常', () => {
       const attention = attentionFacts(g.dataDir, g.ws)
       expect(attention).toHaveLength(1)
       expect(attention[0]).toMatchObject({
-        session: final.session, fact: String(final.id), kind: 'done', unread: true, delivered: false,
+        session: final.session, fact: String(final.id), kind: 'done', unread: true, deliveredTo: [],
         detail: '工具结果已收到，这才是本次交代的最终结果。',
         source: { session: final.session, event: final.id, entry: expect.any(Number) },
       })

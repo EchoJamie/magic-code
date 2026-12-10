@@ -2,10 +2,18 @@ import Foundation
 import UserNotifications
 
 struct NoticeRoute: Codable, Equatable {
+    let nodeId: String?
     let base: String
     let serviceInstance: String
     let session: String
     let notice: AttentionItem
+    init(nodeId: String? = nil, base: String, serviceInstance: String, session: String, notice: AttentionItem) {
+        self.nodeId = nodeId
+        self.base = base
+        self.serviceInstance = serviceInstance
+        self.session = session
+        self.notice = notice
+    }
 }
 struct NoticeDelivery: Equatable {
     let identifier: String
@@ -14,23 +22,27 @@ struct NoticeDelivery: Equatable {
     let body: String
     let route: NoticeRoute
     var ids: [String] { [route.notice.id] }
-    static func identifier(base: String, session: String) -> String {
-        "work:\(URL(fileURLWithPath: base).resolvingSymlinksInPath().path):\(session)"
+    static func identifier(nodeId: String? = nil, base: String, session: String) -> String {
+        "work:\(nodeId ?? "local"):\(URL(fileURLWithPath: base).resolvingSymlinksInPath().path):\(session)"
     }
     init(work: NativeWork, notice: AttentionItem, identity: ServiceIdentity) {
-        identifier = Self.identifier(base: identity.base, session: work.session)
+        identifier = Self.identifier(nodeId: identity.nodeId, base: identity.base, session: work.session)
         title = work.title; subtitle = work.project
         body = notice.detail?.isEmpty == false ? notice.detail! : work.statusText
-        route = NoticeRoute(base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice)
+        route = NoticeRoute(nodeId: identity.nodeId, base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice)
     }
 }
 
 @MainActor final class NotificationCoordinator: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     @Published private(set) var authorization = "未启用"
     @Published private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
-    var enabled = false
-    var enabledSince = Date().timeIntervalSince1970 * 1000 - 2000
-    var delivered: (([String]) -> Void)?
+    var enabled = false {
+        didSet {
+            if enabled && !oldValue { absorbCurrentWatermark() }
+        }
+    }
+    var receiverId: String = "local"
+    var delivered: ((String, [String]) -> Void)?
     var openRoute: ((NoticeRoute) -> Void)?
     var failure: ((String) -> Void)?
     #if DEBUG
@@ -43,6 +55,7 @@ struct NoticeDelivery: Equatable {
     private var displayed: [String: (identifier: String, source: String)] = [:]
     private let removeDelivery: ([String]) -> Void
     private var timer: Task<Void, Never>?
+    private var nodeId: String?
     private var base: String?
     private var serviceInstance: String?
     private let center: UNUserNotificationCenter?
@@ -83,14 +96,25 @@ struct NoticeDelivery: Equatable {
         statusProvider = status; requester = request; super.init()
     }
 
+    private func absorbCurrentWatermark() {
+        seen.formUnion(current.values.compactMap { $0.currentNotice?.id })
+    }
+
     /// 权限是**系统的状态**：这里没有 App 自己的「开没开」，投递门直接由系统授权决定。
     /// 静默送达（provisional）与正常允许都能投递，但只有后者弹横幅——两者必须分别显示。
     func refreshAuthorization() async {
+        let previousStatus = authorizationStatus
+        let previousDeliverable = deliverable
         let status = await statusProvider()
         authorizationStatus = status
         let now = deliverable
-        if now, !enabled { enabledSince = Date().timeIntervalSince1970 * 1000 }
+        let becameAuthorized = (previousStatus != .authorized && previousStatus != .provisional) &&
+            (status == .authorized || status == .provisional)
+        if becameAuthorized || (!previousDeliverable && now) {
+            absorbCurrentWatermark()
+        }
         enabled = now
+        if !now && !awaitingRequest { pending = [:] }
         switch status {
         case .authorized: authorization = "系统已允许"
         case .provisional: authorization = "系统静默送达：只进通知中心，不弹横幅"
@@ -101,7 +125,12 @@ struct NoticeDelivery: Equatable {
     }
     /// **「提醒我」＝我们持有的偏好**（默认开，落在 App 的设置里）。与系统那一格**各说各的**：
     /// 系统拒绝时它仍可以是开——那是用户的意图本身，不必藏成什么「待兑现意图」。
-    var preference = true
+    var preference = true {
+        didSet {
+            if preference && !oldValue { absorbCurrentWatermark() }
+            if !preference { pending = [:] }
+        }
+    }
     /// 仅正在查看对应工作里的具体事项时不打断；列表或其他事项不抑制它。
     var userLooking: (String, String) -> Bool = { _, _ in false }
     /// 投递前通过现有 inspect 读取实际绑定；失败或服务换代返回空候选。
@@ -130,23 +159,24 @@ struct NoticeDelivery: Equatable {
         let requests = sent + queued
         for request in requests {
             guard let route = Self.decodeRoute(request.content.userInfo),
+                  route.nodeId == nodeId,
                   URL(fileURLWithPath: route.base).resolvingSymlinksInPath().path == base else { continue }
             if let work = current[route.session], visibleReason(work)?.id == route.notice.id {
                 displayed[route.session] = (request.identifier, route.notice.id)
             } else { removeDelivery([request.identifier]) }
         }
     }
-    func prepare(base: String) {
+    func prepare(nodeId: String? = nil, base: String) {
         let base = URL(fileURLWithPath: base).resolvingSymlinksInPath().path
-        guard self.base != base else { return }
-        disconnect(); self.base = base; seen = []
+        guard self.nodeId != nodeId || self.base != base else { return }
+        disconnect(); self.nodeId = nodeId; self.base = base; seen = []
     }
     func disconnect() {
         timer?.cancel(); timer = nil; pending = [:]; current = [:]; serviceInstance = nil
         removeDelivery(displayed.values.map(\.identifier)); displayed = [:]
     }
     func beginConnection(_ projection: NativeProjection, identity: ServiceIdentity) {
-        disconnect(); prepare(base: identity.base)
+        disconnect(); prepare(nodeId: identity.nodeId, base: identity.base)
         serviceInstance = identity.serviceInstance
         current = Dictionary(uniqueKeysWithValues: projection.works.map { ($0.session, $0) })
         seen = Set(projection.works.compactMap { $0.currentNotice?.id })
@@ -165,11 +195,11 @@ struct NoticeDelivery: Equatable {
         pending = pending.filter { session, work in current[session].flatMap(visibleReason)?.id == work.currentNotice?.id }
         for work in projection.works {
             guard let notice = work.currentNotice else { continue }
-            if notice.delivered || !notice.unread || work.archived { seen.insert(notice.id); continue }
+            if notice.deliveredTo.contains(receiverId) || !notice.unread || work.archived { seen.insert(notice.id); continue }
             // A bound TUI suppresses delivery; its first departure can reveal an unpresented stop.
             if work.terminalOpen { continue }
             if userLooking(work.session, notice.id) { continue }
-            guard seen.insert(notice.id).inserted, enabled || awaitingRequest, notice.at >= enabledSince else { continue }
+            guard seen.insert(notice.id).inserted, enabled || awaitingRequest else { continue }
             pending[work.session] = work
         }
         schedule(identity)
@@ -188,7 +218,7 @@ struct NoticeDelivery: Equatable {
             let refreshed = await self.currentWorks?(Array(candidates.keys)) ?? Array(self.current.values)
             guard !Task.isCancelled, self.serviceInstance == identity.serviceInstance else { return }
             for work in refreshed {
-                guard let notice = self.visibleReason(work), !notice.delivered,
+                guard let notice = self.visibleReason(work), !notice.deliveredTo.contains(self.receiverId),
                       candidates[work.session]?.currentNotice?.id == notice.id,
                       self.current[work.session].flatMap(self.visibleReason)?.id == notice.id,
                       !self.userLooking(work.session, notice.id) else { continue }
@@ -204,7 +234,7 @@ struct NoticeDelivery: Equatable {
                         if self.deliveryTokens[delivery.identifier] == token { self.removeDelivery([delivery.identifier]) }; continue
                     }
                     self.displayed[work.session] = (delivery.identifier, notice.id)
-                    acknowledge?([notice.id])
+                    acknowledge?(self.receiverId, [notice.id])
                 } catch { self.failure?("通知未送达：\(error.localizedDescription)") }
             }
         }

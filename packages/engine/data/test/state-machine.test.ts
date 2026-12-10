@@ -182,7 +182,7 @@ describe('构造与引导分离', () => {
       const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
       try {
         // A3：不删不重建——老数据原样可读，版本已到 6。
-        expect(versionOf(dir)).toBe('8')
+        expect(versionOf(dir)).toBe('9')
         expect(store.serviceFor('s-old').inputs.get('r-old')?.input).toMatchObject({ text: '用户原稿' })
         // 新列可用：老行上写新字段。
         store.runs.setBlocked('run-old', { kind: 'awaiting-receipt', since: 9 }, 10)
@@ -221,7 +221,7 @@ describe('构造与引导分离', () => {
       prepareRecordsDir(dir) // 已是 v5：幂等零动作
       expect(existsSync(join(dir, 'records.db'))).toBe(true) // 原库还在——没被备份移走
       expect(existsSync(backupRoot)).toBe(false) // 没有备份目录
-      expect(versionOf(dir)).toBe('8')
+      expect(versionOf(dir)).toBe('9')
     } finally {
       removeDataDir(dir)
       rmSync(backupRoot, { recursive: true, force: true })
@@ -248,7 +248,7 @@ describe('构造与引导分离', () => {
       } finally { db.close() }
       const reopened = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
       try {
-        expect(versionOf(dir)).toBe('8')
+        expect(versionOf(dir)).toBe('9')
         // 归一＝还原为「未写状态的原样」：成员 active、协作 open、无 reason 残留。
         expect(reopened.collaboration.getAgent(member.agent.agentId)?.reachability).toBe('active')
         const c = reopened.collaboration.getCollaboration(work.collaborationId)!

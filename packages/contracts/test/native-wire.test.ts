@@ -42,3 +42,21 @@ test('阶段 2 治理请求与工作图派生态非法载荷拒绝解码', () =>
     },
   })).toBeUndefined()
 })
+
+test('ServiceIdentity.nodeId 与 native.delivered.receiver 可选字段校验', () => {
+  const baseWelcome = {
+    t: 'native.welcome' as const,
+    identity: {
+      protocol: 2, version: '0.2.0', source: '/helper', serviceInstance: 'svc-1', base: '/tmp/.magic',
+      nodeId: 'node-abc',
+    },
+    projection: { serviceInstance: 'svc-1', revision: 1, accepting: true, works: [] },
+  }
+  expect(decodeNativeMessage(baseWelcome)).toEqual(baseWelcome)
+  expect(decodeNativeMessage({ ...baseWelcome, identity: { ...baseWelcome.identity, nodeId: 123 } })).toBeUndefined()
+
+  const delivered = { t: 'native.delivered' as const, serviceInstance: 'svc-1', receiver: 'macos:r1', ids: ['n1'] }
+  expect(decodeNativeMessage(delivered)).toEqual(delivered)
+  expect(decodeNativeMessage({ t: 'native.delivered', serviceInstance: 'svc-1', ids: ['n1'] })).toBeDefined()
+  expect(decodeNativeMessage({ t: 'native.delivered', serviceInstance: 'svc-1', receiver: 42, ids: ['n1'] })).toBeUndefined()
+})

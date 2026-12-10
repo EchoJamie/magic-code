@@ -7,7 +7,7 @@ import { databasePathOf, removeDataDir, tempDataDir } from './tmp.ts'
 
 const item = (event: number, overrides: Partial<AttentionItem> = {}): AttentionItem => ({
   id: `s:event:${event}`, session: 's', kind: 'done', fact: `event:${event}`, at: event,
-  detail: '实际回复', source: { session: 's', event }, unread: true, delivered: false, ...overrides,
+  detail: '实际回复', source: { session: 's', event }, unread: true, deliveredTo: [], ...overrides,
 })
 
 describe('每件工作的当前提醒', () => {
@@ -24,7 +24,7 @@ describe('每件工作的当前提醒', () => {
     store.close()
     store = createRecordsStore({ dataDir: dir, workspace: [dir] })
     expect(store.attention.put(notice)).toBe(false)
-    expect(store.attention.list()).toEqual([{ ...notice, unread: false, delivered: true }])
+    expect(store.attention.list()).toEqual([{ ...notice, unread: false, deliveredTo: ['local'] }])
     expect(store.hasSession('s')).toBe(false)
   })
 
@@ -39,8 +39,10 @@ describe('每件工作的当前提醒', () => {
     expect(store.attention.put(old)).toBe(false)
     expect(store.attention.list()).toEqual([next])
     const db = new Database(databasePathOf(dir), { readonly: true })
-    try { expect(db.query('SELECT COUNT(*) AS count FROM attention_items').get()).toEqual({ count: 1 }) }
-    finally { db.close() }
+    try {
+      expect(db.query('SELECT COUNT(*) AS count FROM attention_items').get()).toEqual({ count: 1 })
+      expect(db.query('SELECT COUNT(*) AS count FROM attention_deliveries').get()).toEqual({ count: 0 })
+    } finally { db.close() }
   })
 
   test('同刻依原来源编号排序，不按文本键把 event:9 当成 event:10 之后', () => {
@@ -75,7 +77,7 @@ describe('每件工作的当前提醒', () => {
     const db = new Database(databasePathOf(dir), { readonly: true })
     try {
       const version = db.query('PRAGMA data_version').get()
-      expect(createAttentionStore(db).list({ sessions: ['b'] })).toEqual([{ ...b, delivered: true }])
+      expect(createAttentionStore(db).list({ sessions: ['b'] })).toEqual([{ ...b, deliveredTo: ['local'] }])
       expect(store.attention.list({ sessions: [] })).toEqual([])
       expect(store.attention.list({ sessions: ['s'] })).toEqual([{ ...a, unread: false }])
       expect(db.query('PRAGMA data_version').get()).toEqual(version)
@@ -107,6 +109,27 @@ describe('每件工作的当前提醒', () => {
     store.attention.clear('s')
     expect(store.attention.list()).toEqual([b])
     expect(await Array.fromAsync(store.readEntries('s'))).toHaveLength(1)
+  })
+
+  test('多接收端独立投递互不阻塞，共享已读统一收口，clear 联动清理投递表', () => {
+    const notice = item(1)
+    store.attention.put(notice)
+    store.attention.markDelivered([notice.id], 'macos:a')
+    expect(store.attention.list()).toEqual([{ ...notice, deliveredTo: ['macos:a'] }])
+    store.attention.markDelivered([notice.id], 'macos:b')
+    store.attention.markDelivered([notice.id], 'macos:a')
+    expect(store.attention.list()).toEqual([{ ...notice, unread: true, deliveredTo: ['macos:a', 'macos:b'] }])
+
+    store.attention.markRead([notice.id])
+    expect(store.attention.list()).toEqual([{ ...notice, unread: false, deliveredTo: ['macos:a', 'macos:b'] }])
+    expect(store.attention.list({ unread: true })).toEqual([])
+
+    store.attention.clear('s')
+    expect(store.attention.list()).toEqual([])
+    const db = new Database(databasePathOf(dir), { readonly: true })
+    try {
+      expect(db.query('SELECT COUNT(*) AS count FROM attention_deliveries').get()).toEqual({ count: 0 })
+    } finally { db.close() }
   })
 })
 

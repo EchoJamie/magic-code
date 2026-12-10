@@ -15,7 +15,8 @@ const DISPLAY_STATES = ['pending', 'ready', 'running', 'awaiting-review', 'rewor
 const DELEGATION_STATES = ['queued', 'clarification', 'accepted', 'rejected', 'delivered', 'received', 'cancelled']
 
 function identity(v: unknown): boolean {
-  return object(v) && integer(v.protocol) && string(v.version) && string(v.source) && string(v.serviceInstance) && string(v.base)
+  return object(v) && integer(v.protocol) && string(v.version) && string(v.source) &&
+    string(v.serviceInstance) && string(v.base) && optional(v.nodeId, string)
 }
 export function decodeHostDiscovery(value: unknown): HostDiscovery | undefined {
   return object(value) && identity(value) && string(value.socket) && string(value.lifecycle) &&
@@ -28,7 +29,7 @@ function management(v: unknown): boolean { return object(v) && string(v.session)
 function session(v: unknown): boolean { return object(v) && optional(v.background,background) && string(v.id) && number(v.at) && boolean(v.archived) && boolean(v.canArchive) && boolean(v.terminalOpen) && optional(v.title,string) && optional(v.workspace,strings) && RUN_STATES.includes(String(v.state)) }
 function attention(v: unknown): boolean {
   return object(v) && string(v.id) && string(v.session) && ['done', 'failed', 'needs-you'].includes(String(v.kind)) &&
-    number(v.at) && optional(v.detail, string) && boolean(v.unread) && boolean(v.delivered) && string(v.fact) && optional(v.source, source)
+    number(v.at) && optional(v.detail, string) && boolean(v.unread) && strings(v.deliveredTo) && string(v.fact) && optional(v.source, source)
 }
 function member(v: unknown): boolean {
   return object(v) && string(v.session) && string(v.name) &&
@@ -143,7 +144,8 @@ export function decodeNativeMessage(value: unknown): NativeRequest | NativeRespo
     case 'native.refresh': valid = true; break
     case 'native.inspect': valid = string(value.request) && string(value.session) && optional(value.notice, string); break
     case 'native.stop': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && integer(value.gen); break
-    case 'native.read': case 'native.delivered': valid = string(value.serviceInstance) && strings(value.ids); break
+    case 'native.read': valid = string(value.serviceInstance) && strings(value.ids); break
+    case 'native.delivered': valid = string(value.serviceInstance) && optional(value.receiver, string) && strings(value.ids); break
     case 'native.question.answer': valid = string(value.request) && string(value.serviceInstance) && questionAnswer(value.answer); break
     case 'native.goal.toggle':
       valid = string(value.request) && string(value.serviceInstance) && string(value.session) &&

@@ -37,7 +37,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
     onGraphChanged: collaborationId => { void instantiateReady(collaborationId) },
     readMemberOutput,
     escapeAttention: (sessionId, item) => {
-      host.store.attention.put({ id: item.id, session: sessionId, kind: item.kind, fact: item.fact, at: host.now(), unread: true, delivered: false, ...(item.detail === undefined ? {} : { detail: item.detail }) })
+      host.store.attention.put({ id: item.id, session: sessionId, kind: item.kind, fact: item.fact, at: host.now(), unread: true, deliveredTo: [], ...(item.detail === undefined ? {} : { detail: item.detail }) })
       host.notify?.(sessionId, item.fact)
     },
     clearAttention: (_sessionId, ids) => { if (ids.length > 0) host.store.attention.markRead(ids) },
@@ -131,7 +131,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
           fact,
           at: host.now(),
           unread: true,
-          delivered: false,
+          deliveredTo: [],
         })
         host.notify?.(work.originSessionId, '工作图全部节点已通过（编排工作已完成）')
         const coordinator = records.getAgent(work.coordinatorId)
@@ -160,7 +160,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
         if (instantiateBlocked.get(node.nodeId) !== reason) {
           instantiateBlocked.set(node.nodeId, reason)
           const fact = `节点 ${node.nodeId} 实例化受阻：${reason}（节点保持 working；图事实变化或再次输入后自动重试）`
-          host.store.attention.put({ id: `graph-instantiate:${node.nodeId}`, session: work.originSessionId, kind: 'needs-you', fact, at: host.now(), unread: true, delivered: false })
+          host.store.attention.put({ id: `graph-instantiate:${node.nodeId}`, session: work.originSessionId, kind: 'needs-you', fact, at: host.now(), unread: true, deliveredTo: [] })
           host.notify?.(work.originSessionId, fact)
         }
       } finally { instantiating.delete(node.nodeId) }
@@ -541,7 +541,7 @@ export function createManagedCollaboration(host: CollaborationHost) {
         const fact = `成员 ${agent.name} 未完成：${reason}`
         host.store.attention.put({
           id: `collab-fail:${runId}`, session: originSession, kind: 'needs-you',
-          fact, at: host.now(), unread: true, delivered: false,
+          fact, at: host.now(), unread: true, deliveredTo: [],
         })
         host.notify?.(originSession, fact)
       }

@@ -15,10 +15,11 @@ export type ServiceIdentity = {
   readonly source: string
   readonly serviceInstance: string
   readonly base: string
+  readonly nodeId?: string
 }
 
 export type AttentionItem = RunNotice & {
-  readonly delivered: boolean
+  readonly deliveredTo: readonly string[]
   readonly fact: string
 }
 
@@ -181,7 +182,7 @@ export type NativeRequest =
   | { readonly t: 'native.inspect'; readonly request: string; readonly session: string; readonly notice?: string }
   | { readonly t: 'native.stop'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly gen: number }
   | { readonly t: 'native.read'; readonly serviceInstance: string; readonly ids: readonly string[] }
-  | { readonly t: 'native.delivered'; readonly serviceInstance: string; readonly ids: readonly string[] }
+  | { readonly t: 'native.delivered'; readonly serviceInstance: string; readonly receiver?: string; readonly ids: readonly string[] }
   | { readonly t: 'native.question.answer'; readonly request: string; readonly serviceInstance: string; readonly answer: QuestionAnswer }
   | { readonly t: 'native.goal.toggle'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly action: 'set' | 'clear'; readonly text?: string }
   | { readonly t: 'native.collaboration.resolve'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }

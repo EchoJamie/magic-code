@@ -129,9 +129,17 @@ enum AppLanguage: String, CaseIterable {
         cliDirectory = defaults.string(forKey: "cliDirectory") ?? userHome.appendingPathComponent(".local/bin").path
         // 「提醒我」默认开：没说不要，就是要（关掉它＝让 Magic 闭嘴）。
         notificationsEnabled = defaults.object(forKey: "notificationsEnabled") as? Bool ?? true
+        let receiverId: String
+        if let existingReceiver = defaults.string(forKey: "notificationReceiverId"), !existingReceiver.isEmpty {
+            receiverId = existingReceiver
+        } else {
+            receiverId = "macos:\(UUID().uuidString)"
+            defaults.set(receiverId, forKey: "notificationReceiverId")
+        }
         notifications = notificationPort ?? NotificationCoordinator()
         fileLog.changed = { [weak self] problem in self?.logProblem = problem }
         notifications.preference = notificationsEnabled
+        notifications.receiverId = receiverId
         sessions.send = { [weak self] request in self?.observer?.send(request) }
         sessions.copy = { [weak self] session in
             guard let self else { return }
@@ -304,9 +312,9 @@ enum AppLanguage: String, CaseIterable {
             // A valid handshake restores the connection even when its snapshot is unchanged.
             if shutdownRequest == nil, let current = self.projection { phase = current.accepting ? .ready : .stopping }
             sessions.connect(identity: received, current: isCurrent, works: self.projection?.works ?? [])
-            notifications.delivered = { [weak self] ids in
+            notifications.delivered = { [weak self] receiver, ids in
                 guard let self, self.identity == received else { return }
-                self.observer?.send(.delivered(serviceInstance: received.serviceInstance, ids: ids))
+                self.observer?.send(.delivered(serviceInstance: received.serviceInstance, receiver: receiver, ids: ids))
             }
             notifications.beginConnection(projection, identity: received)
             notificationGeneration = received.serviceInstance
@@ -558,7 +566,7 @@ enum AppLanguage: String, CaseIterable {
     func manageSettings() { showSettingsWindow?() }
     func openWorkInWorkbench(_ work: NativeWork) {
         if let notice = work.currentNotice, notice.unread, let identity {
-            openNotification(NoticeRoute(base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice))
+            openNotification(NoticeRoute(nodeId: identity.nodeId, base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice))
         } else {
             sessions.open(session: work.session)
             showMainWindow?()
@@ -566,7 +574,7 @@ enum AppLanguage: String, CaseIterable {
     }
     func viewReason(_ work: NativeWork) {
         guard let identity, let notice = work.currentNotice else { return }
-        openNotification(NoticeRoute(base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice))
+        openNotification(NoticeRoute(nodeId: identity.nodeId, base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice))
     }
     func archive(_ work: NativeWork) {
         guard isCurrent, work.canArchive, identity != nil else { return }

@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
 import type { AttentionItem } from '@magic/contracts'
-import { ATTENTION_TABLE, type NamedParams } from './schema.ts'
+import { ATTENTION_DELIVERIES_TABLE, ATTENTION_TABLE, type NamedParams } from './schema.ts'
 
 type AttentionQuery = {
   readonly sessions?: readonly string[]
@@ -13,26 +13,25 @@ export type AttentionStore = {
   list(query?: AttentionQuery): readonly AttentionItem[]
   clear(session: string): void
   markRead(ids: readonly string[]): void
-  markDelivered(ids: readonly string[]): void
+  markDelivered(ids: readonly string[], receiver?: string): void
 }
 
-type AttentionRow = Omit<AttentionItem, 'detail' | 'source' | 'unread' | 'delivered'> & {
+type AttentionRow = Omit<AttentionItem, 'detail' | 'source' | 'unread' | 'deliveredTo'> & {
   readonly detail: string | null
   readonly source: string | null
   readonly unread: number
-  readonly delivered: number
 }
 
-const columns = 'id, session, kind, fact, at, detail, source, unread, delivered'
+const columns = 'id, session, kind, fact, at, detail, source, unread'
 const order = "at DESC, COALESCE(json_extract(source, '$.event'), json_extract(source, '$.entry'), 0) DESC, id DESC"
 
-function itemOf({ detail, source, unread, delivered, ...fact }: AttentionRow): AttentionItem {
+function itemOf({ detail, source, unread, ...fact }: AttentionRow, deliveredTo: readonly string[]): AttentionItem {
   return {
     ...fact,
     ...(detail === null ? {} : { detail }),
     ...(source === null ? {} : { source: JSON.parse(source) as NonNullable<AttentionItem['source']> }),
     unread: unread === 1,
-    delivered: delivered === 1,
+    deliveredTo,
   }
 }
 
@@ -41,7 +40,7 @@ export function createAttentionStore(db: Database): AttentionStore {
     `SELECT ${columns} FROM ${ATTENTION_TABLE} WHERE session=? ORDER BY ${order} LIMIT 1`,
   )
   const insert = db.query<never, [NamedParams]>(
-    `INSERT INTO ${ATTENTION_TABLE} (${columns})
+    `INSERT INTO ${ATTENTION_TABLE} (${columns}, delivered)
      VALUES ($id, $session, $kind, $fact, $at, $detail, $source, $unread, $delivered)`,
   )
   const update = db.query<never, [NamedParams]>(
@@ -49,37 +48,66 @@ export function createAttentionStore(db: Database): AttentionStore {
      detail=$detail, source=$source, unread=$unread, delivered=$delivered WHERE id=$previous AND session=$session`,
   )
   const exists = db.query<{ id: string }, [string]>(`SELECT id FROM ${ATTENTION_TABLE} WHERE id=?`)
+  const insertDelivery = db.query<never, [string, string, number]>(
+    `INSERT OR IGNORE INTO ${ATTENTION_DELIVERIES_TABLE} (notice_id, receiver, delivered_at) VALUES (?, ?, ?)`,
+  )
+  const deleteDeliveriesByNotice = db.query<never, [string]>(
+    `DELETE FROM ${ATTENTION_DELIVERIES_TABLE} WHERE notice_id=?`,
+  )
+  const deleteDeliveriesBySession = db.query<never, [string]>(
+    `DELETE FROM ${ATTENTION_DELIVERIES_TABLE} WHERE notice_id IN (SELECT id FROM ${ATTENTION_TABLE} WHERE session=?)`,
+  )
+  const deleteSessionItems = db.query<never, [string]>(`DELETE FROM ${ATTENTION_TABLE} WHERE session=?`)
+
   const put = db.transaction((item: AttentionItem): boolean => {
     if (exists.get(item.id) !== null) return false
     const previous = current.get(item.session)
     if (previous !== null) {
-      const old = itemOf(previous)
+      const old = itemOf(previous, [])
       const sourceOrder = (one: AttentionItem) => one.source?.event ?? one.source?.entry ?? 0
       if (item.at < old.at || (item.at === old.at && sourceOrder(item) <= sourceOrder(old))) return false
     }
     const values: NamedParams = {
       $id: item.id, $session: item.session, $kind: item.kind, $fact: item.fact, $at: item.at,
       $detail: item.detail ?? null, $source: item.source === undefined ? null : JSON.stringify(item.source),
-      $unread: Number(item.unread), $delivered: Number(item.delivered),
+      $unread: Number(item.unread), $delivered: Number(item.deliveredTo.length > 0),
     }
     if (previous === null) insert.run(values)
-    else update.run({ ...values, $previous: previous.id })
+    else {
+      deleteDeliveriesByNotice.run(previous.id)
+      update.run({ ...values, $previous: previous.id })
+    }
+    for (const receiver of item.deliveredTo) insertDelivery.run(item.id, receiver, item.at)
     return true
   })
-  const acknowledge = (column: 'unread' | 'delivered', value: number) => {
-    const statement = db.query<never, [number, string]>(
-      `UPDATE ${ATTENTION_TABLE} SET ${column}=? WHERE id=? AND ${column}<>${value} AND id=(
-       SELECT id FROM ${ATTENTION_TABLE} latest WHERE latest.session=${ATTENTION_TABLE}.session ORDER BY ${order} LIMIT 1)`,
-    )
-    return db.transaction((ids: readonly string[]) => {
-      for (const id of ids) statement.run(value, id)
-    })
-  }
-  const read = acknowledge('unread', 0)
-  const delivered = acknowledge('delivered', 1)
+
+  const markReadStmt = db.query<never, [string]>(
+    `UPDATE ${ATTENTION_TABLE} SET unread=0 WHERE id=? AND unread<>0 AND id=(
+     SELECT id FROM ${ATTENTION_TABLE} latest WHERE latest.session=${ATTENTION_TABLE}.session ORDER BY ${order} LIMIT 1)`,
+  )
+  const read = db.transaction((ids: readonly string[]) => {
+    for (const id of ids) markReadStmt.run(id)
+  })
+
+  const markDeliveredStmt = db.query<never, [string, number, string]>(
+    `INSERT OR IGNORE INTO ${ATTENTION_DELIVERIES_TABLE} (notice_id, receiver, delivered_at)
+     SELECT id, ?, ? FROM ${ATTENTION_TABLE}
+     WHERE id=? AND id=(
+       SELECT id FROM ${ATTENTION_TABLE} latest WHERE latest.session=${ATTENTION_TABLE}.session ORDER BY ${order} LIMIT 1
+     )`,
+  )
+  const delivered = db.transaction((ids: readonly string[], receiver: string, deliveredAt: number) => {
+    for (const id of ids) markDeliveredStmt.run(receiver, deliveredAt, id)
+  })
+
+  const clear = db.transaction((session: string) => {
+    deleteDeliveriesBySession.run(session)
+    deleteSessionItems.run(session)
+  })
+
   return {
     put: item => put.immediate(item),
-    clear: session => { db.query(`DELETE FROM ${ATTENTION_TABLE} WHERE session=?`).run(session) },
+    clear: session => clear.immediate(session),
     list(query = {}) {
       if (query.sessions?.length === 0) return []
       const params: NamedParams = {}
@@ -91,12 +119,34 @@ export function createAttentionStore(db: Database): AttentionStore {
       const unread = query.unread === undefined ? '' : 'AND unread=$unread'
       if (query.unread !== undefined) params.$unread = Number(query.unread)
       // 先取当前来源，再筛未读；旧未读不能在新来源已读后重新出现。
-      return db.query<AttentionRow, [NamedParams]>(
+      const rows = db.query<AttentionRow, [NamedParams]>(
         `SELECT ${columns} FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY session ORDER BY ${order}) AS rank
          FROM ${ATTENTION_TABLE} ${scope}) WHERE rank=1 ${unread} ORDER BY at, id`,
-      ).all(params).map(itemOf)
+      ).all(params)
+      if (rows.length === 0) return []
+      const deliveryParams: NamedParams = {}
+      const placeholders = rows.map((row, index) => {
+        const key = `$id${index}`
+        deliveryParams[key] = row.id
+        return key
+      }).join(',')
+      const deliveryRows = db.query<{ notice_id: string; receiver: string }, [NamedParams]>(
+        `SELECT notice_id, receiver FROM ${ATTENTION_DELIVERIES_TABLE} WHERE notice_id IN (${placeholders}) ORDER BY receiver ASC`,
+      ).all(deliveryParams)
+      const byNotice = new Map<string, string[]>()
+      for (const row of deliveryRows) {
+        let receivers = byNotice.get(row.notice_id)
+        if (receivers === undefined) {
+          receivers = []
+          byNotice.set(row.notice_id, receivers)
+        }
+        receivers.push(row.receiver)
+      }
+      return rows.map(row => itemOf(row, byNotice.get(row.id) ?? []))
     },
     markRead: ids => { if (ids.length > 0) read.immediate(ids) },
-    markDelivered: ids => { if (ids.length > 0) delivered.immediate(ids) },
+    markDelivered: (ids, receiver = 'local') => {
+      if (ids.length > 0) delivered.immediate(ids, receiver, Date.now())
+    },
   }
 }

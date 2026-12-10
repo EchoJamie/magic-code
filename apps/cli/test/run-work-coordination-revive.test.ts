@@ -56,7 +56,7 @@ test('v7 旧库 closed 协作经引擎启动迁移后复活：入口会话提交
     expect(f.store.collaboration.getCollaboration(seededCollab.collaborationId)?.state).toBe('open')
     const snapshot = new Database(join(dataDir, 'records.db'), { readonly: true })
     try {
-      expect(snapshot.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key = 'schema_version'").get()?.value).toBe('8')
+      expect(snapshot.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key = 'schema_version'").get()?.value).toBe('9')
       expect(snapshot.query<{ n: number }, []>("SELECT count(*) AS n FROM ledgers WHERE json_extract(data, '$.state') != 'open'").get()?.n).toBe(0)
     } finally { snapshot.close() }
 

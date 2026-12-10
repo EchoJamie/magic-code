@@ -344,7 +344,8 @@ import AppKit
     private func locate() {
         guard let route else { return }
         guard online, let identity else { historyError = "Magic Engine 未连接；已保留通知目标，可连接后重新读取。"; return }
-        guard URL(fileURLWithPath: route.base).resolvingSymlinksInPath().path == URL(fileURLWithPath: identity.base).resolvingSymlinksInPath().path else {
+        guard route.nodeId == identity.nodeId,
+              URL(fileURLWithPath: route.base).resolvingSymlinksInPath().path == URL(fileURLWithPath: identity.base).resolvingSymlinksInPath().path else {
             historyError = "通知属于另一数据位置：\(route.base)。请在设置中明确切换后读取。"; return
         }
         // Old callbacks may read their source, but must never acknowledge a new Engine instance.

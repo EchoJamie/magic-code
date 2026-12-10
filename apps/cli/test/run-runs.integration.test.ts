@@ -608,6 +608,6 @@ test('同会话终端接收具体事项；离线事项持久保留且未投递',
       { session: 'b', kind: 'failed', unread: true }, { session: 'a', kind: 'failed', unread: true },
     ])
     expect(notices).toHaveLength(2)
-    expect(attentionFacts(g.dataDir, g.ws).every(one => !one.delivered)).toBe(true)
+    expect(attentionFacts(g.dataDir, g.ws).every(one => one.deliveredTo.length === 0)).toBe(true)
   } finally { a.close(); other.close(); await b.dispose() }
 }, 30000)

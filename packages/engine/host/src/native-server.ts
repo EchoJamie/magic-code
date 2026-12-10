@@ -244,14 +244,17 @@ export function createNativeServer(options: NativeServerOptions) {
           break
         case 'native.delivered':
           if (message.serviceInstance !== options.identity.serviceInstance) { link.send({ t: 'native.error', reason: 'Engine 身份已改变，未记录投递' }); break }
-          if (Array.isArray(message.ids)) void options.works().then(works => {
-            if (closed) return
-            const valid = new Set(works.filter(work => !work.archived && !work.terminalOpen && work.currentNotice?.unread).map(work => work.currentNotice!.id))
-            options.store.attention.markDelivered(idsOf(message.ids).filter(id => valid.has(id)))
-            // 只在**送达落账之后**推投影（P1 修复：此前在等待读数前就同步推了一次旧状态）；
-            // 读数失败也要推一次——否则「已读」事实丢失且无人知情。
-            changed()
-          }).catch(() => { if (!closed) changed() })
+          if (Array.isArray(message.ids)) {
+            const receiver = typeof message.receiver === 'string' && message.receiver.trim() !== '' ? message.receiver : 'local'
+            void options.works().then(works => {
+              if (closed) return
+              const valid = new Set(works.filter(work => !work.archived && !work.terminalOpen && work.currentNotice?.unread).map(work => work.currentNotice!.id))
+              options.store.attention.markDelivered(idsOf(message.ids).filter(id => valid.has(id)), receiver)
+              // 只在**送达落账之后**推投影（P1 修复：此前在等待读数前就同步推了一次旧状态）；
+              // 读数失败也要推一次——否则「已读」事实丢失且无人知情。
+              changed()
+            }).catch(() => { if (!closed) changed() })
+          }
           break
         case 'native.inspect':
           if (typeof message.session !== 'string' || typeof message.request !== 'string') break

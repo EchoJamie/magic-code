@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { KernelEvent, NativeResponse, RunSnapshot, Wire } from '@magic/contracts'
@@ -242,10 +243,10 @@ test('原生停止绑定当前输入代次，旧菜单不误停下一轮，同�
   const g = ground()
   const store = createRecordsStore({ dataDir: g.dataDir, workspace: [g.root] })
   store.setSessionTitle('session-a', '同名工作', 1)
-  store.attention.put({ id: 'one', session: 'session-a', kind: 'needs-you', at: 2, fact: 'event:1', unread: true, delivered: false })
+  store.attention.put({ id: 'one', session: 'session-a', kind: 'needs-you', at: 2, fact: 'event:1', unread: true, deliveredTo: [] })
   const stopEvent = { id: store.serviceFor('session-a').nextId(), session: 'session-a', turn: 1, at: 3, kind: 'turn.end' as const, data: { reason: 'settled' as const } }
   store.appendEvent(stopEvent)
-  store.attention.put({ id: 'two', session: 'session-a', source: { session: 'session-a', event: stopEvent.id }, kind: 'done', at: 3, fact: String(stopEvent.id), unread: true, delivered: false })
+  store.attention.put({ id: 'two', session: 'session-a', source: { session: 'session-a', event: stopEvent.id }, kind: 'done', at: 3, fact: String(stopEvent.id), unread: true, deliveredTo: [] })
   let spawns = 0
   const started = await startManager({ ...g, launch: { spawn() { spawns++; throw new Error('观察不执行') } } })
   if (started.role !== 'manager') throw new Error('启动失败')
@@ -266,14 +267,18 @@ test('原生停止绑定当前输入代次，旧菜单不误停下一轮，同�
     }
     link.send({ t: 'native.inspect', request: 'read-barrier', session: 'session-a' })
     await waitFor(() => received.some((one) => one.t === 'native.inspected'))
-    expect(store.attention.list().map((one) => [one.unread, one.delivered])).toEqual([[true, false]])
+    expect(store.attention.list().map((one) => [one.unread, one.deliveredTo])).toEqual([[true, []]])
     expect(spawns).toBe(0)
     expect(manager.executors()).toHaveLength(0)
     link.send({ t: 'native.read', serviceInstance: manager.identity.serviceInstance, ids: ['one'] })
     link.send({ t: 'native.delivered', serviceInstance: manager.identity.serviceInstance, ids: ['two'] })
-    link.send({ t: 'native.inspect', request: 'ack-barrier', session: 'session-a' })
-    await waitFor(() => received.some((one) => one.t === 'native.inspected' && one.request === 'ack-barrier'))
-    expect(store.attention.list().map((one) => [one.unread, one.delivered])).toEqual([[true, true]])
+    link.send({ t: 'native.inspect', request: 'ack-barrier-1', session: 'session-a' })
+    await waitFor(() => received.some((one) => one.t === 'native.inspected' && one.request === 'ack-barrier-1'))
+    expect(store.attention.list().map((one) => [one.unread, one.deliveredTo])).toEqual([[true, ['local']]])
+    link.send({ t: 'native.delivered', serviceInstance: manager.identity.serviceInstance, receiver: 'macos:r2', ids: ['two'] })
+    link.send({ t: 'native.inspect', request: 'ack-barrier-2', session: 'session-a' })
+    await waitFor(() => received.some((one) => one.t === 'native.inspected' && one.request === 'ack-barrier-2'))
+    expect(store.attention.list().map((one) => [one.unread, one.deliveredTo])).toEqual([[true, ['local', 'macos:r2']]])
     expect(store.attention.list()[0]?.kind).toBe('done')
   } finally {
     link.close(); manager.stop('测试宿主退出'); await manager.waitUntilExit(); store.close()
@@ -365,7 +370,7 @@ test('原生停止绑定当前输入代次，旧菜单不误停下一轮，同�
   }
   const finished: import('@magic/contracts').KernelEvent = { id: records.nextId(), session: 'history-session', turn: null, at: 100, kind: 'turn.end', data: { reason: 'settled' } }
   store.appendEvent(finished)
-  store.attention.put({ id: 'history-done', session: 'history-session', kind: 'done', at: 100, fact: String(finished.id), source: { session: 'history-session', event: finished.id }, unread: true, delivered: false })
+  store.attention.put({ id: 'history-done', session: 'history-session', kind: 'done', at: 100, fact: String(finished.id), source: { session: 'history-session', event: finished.id }, unread: true, deliveredTo: [] })
   let spawns = 0
   const started = await startManager({ ...g, launch: { spawn() { spawns++; throw new Error('只读回放不得执行') } } })
   if (started.role !== 'manager') throw new Error('启动失败')
@@ -404,5 +409,31 @@ test('原生停止绑定当前输入代次，旧菜单不误停下一轮，同�
   } finally {
     link.close(); started.manager.stop('测试结束'); await started.manager.waitUntilExit(); store.close()
     rmSync(g.root, { recursive: true, force: true })
+  }
+})
+
+test('ServiceIdentity.nodeId 只读读取 network.json（不自动创建，缺省省略，存在则取公钥 SHA-256）', async () => {
+  const g1 = ground()
+  const started1 = await startManager({ ...g1, launch: { spawn() { throw new Error('no spawn') } } })
+  if (started1.role !== 'manager') throw new Error('启动失败')
+  try {
+    expect(started1.manager.identity.nodeId).toBeUndefined()
+    expect(existsSync(join(g1.dataDir, 'network.json'))).toBe(false)
+  } finally {
+    started1.manager.stop('测试结束'); await started1.manager.waitUntilExit()
+    rmSync(g1.root, { recursive: true, force: true })
+  }
+
+  const g2 = ground()
+  mkdirSync(g2.dataDir, { recursive: true })
+  const publicKey = 'ed25519:test-public-key-u141'
+  writeFileSync(join(g2.dataDir, 'network.json'), JSON.stringify({ identity: { publicKey } }))
+  const started2 = await startManager({ ...g2, launch: { spawn() { throw new Error('no spawn') } } })
+  if (started2.role !== 'manager') throw new Error('启动失败')
+  try {
+    expect(started2.manager.identity.nodeId).toBe(createHash('sha256').update(publicKey, 'utf8').digest('hex'))
+  } finally {
+    started2.manager.stop('测试结束'); await started2.manager.waitUntilExit()
+    rmSync(g2.root, { recursive: true, force: true })
   }
 })

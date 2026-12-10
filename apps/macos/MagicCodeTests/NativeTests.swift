@@ -313,11 +313,11 @@ final class NativeTests: XCTestCase {
         XCTAssertEqual(WorkGroup.of(try changed(idle, ["terminalOpen": true])), .opened)
         let unread = try reasonWork(reason())
         XCTAssertEqual(WorkGroup.of(unread), .results)
-        let read = try changed(unread, ["currentNotice": ["id": "read", "session": unread.session, "kind": "done", "at": 1, "unread": false, "delivered": true, "fact": "read"]])
+        let read = try changed(unread, ["currentNotice": ["id": "read", "session": unread.session, "kind": "done", "at": 1, "unread": false, "deliveredTo": ["local"], "fact": "read"]])
         XCTAssertNil(WorkGroup.of(read))
         XCTAssertEqual(WorkGroup.of(try changed(read, ["terminalOpen": true])), .opened)
         XCTAssertEqual(RunState.idle.symbol, "circle")
-        let historic = try changed(base, ["state": "running", "currentNotice": ["id": "old", "session": base.session, "kind": "failed", "at": 1, "unread": true, "delivered": false, "fact": "old"]])
+        let historic = try changed(base, ["state": "running", "currentNotice": ["id": "old", "session": base.session, "kind": "failed", "at": 1, "unread": true, "deliveredTo": [], "fact": "old"]])
         XCTAssertEqual(WorkGroup.of(historic), .running, "历史未读失败不能取代当前运行事实")
         let paths = ["/Users/甲/客户/project", "/Users/乙/客户/project"]
         XCTAssertEqual(WorkList.shortPath(paths[0], among: paths), "…/甲/客户/project")
@@ -735,7 +735,7 @@ final class NativeTests: XCTestCase {
     @MainActor func testNativeFramesLightDarkBusyIdleAndFailure() async throws {
         _ = NSApplication.shared
         let base = try work()
-        let first = try changed(base, ["currentNotice": ["id": "notice-one", "session": base.session, "kind": "needs-you", "at": 1, "unread": true, "delivered": false, "fact": "event:42",
+        let first = try changed(base, ["currentNotice": ["id": "notice-one", "session": base.session, "kind": "needs-you", "at": 1, "unread": true, "deliveredTo": [], "fact": "event:42",
             "detail": String(repeating: "需要确认写入工作区外的完整路径，以及此次操作的影响范围。长说明必须能完整查看，不能把主要接回动作挤出面板。\n\n", count: 12)]])
         let busy = try [first,
             changed(first, ["session": "running", "state": "running", "action": "正在运行测试", "workspace": ["/tmp/另一个同名项目/项目"], "currentNotice": NSNull()]),
@@ -878,12 +878,12 @@ final class NativeTests: XCTestCase {
         let first = try work()
         let identity = ServiceIdentity(protocol: 1, version: "0.0.0", source: "/tmp/helper", serviceInstance: "s", base: "/tmp/data")
         func projection(_ ids: [String], revision: Int) throws -> NativeProjection {
-            let notice = AttentionItem(id: ids.last!, session: first.session, kind: .done, at: Date().timeIntervalSince1970 * 1000, detail: nil, unread: true, delivered: false, fact: ids.last!)
+            let notice = AttentionItem(id: ids.last!, session: first.session, kind: .done, at: Date().timeIntervalSince1970 * 1000, detail: nil, unread: true, deliveredTo: [], fact: ids.last!)
             return NativeProjection(serviceInstance: "s", revision: revision, accepting: true, works: [try changed(first, ["currentNotice": JSONSerialization.jsonObject(with: JSONEncoder().encode(notice))])])
         }
         var sent: [NoticeDelivery] = []
         let notifications = NotificationCoordinator(send: { sent.append($0) })
-        notifications.enabled = true; notifications.enabledSince = 0
+        notifications.enabled = true
         notifications.beginConnection(try projection(["old"], revision: 1), identity: identity)
         notifications.observe(try projection(["old", "queued"], revision: 2), identity: identity)
         notifications.disconnect()
@@ -899,12 +899,12 @@ final class NativeTests: XCTestCase {
         let identity = ServiceIdentity(protocol: 1, version: "0.0.0", source: "/tmp/helper", serviceInstance: "s", base: "/tmp/data")
         let now = Date().timeIntervalSince1970 * 1000
         func row(id: String, unread: Bool = true) throws -> NativeWork {
-            let notice = AttentionItem(id: id, session: first.session, kind: .needsYou, at: now, detail: nil, unread: unread, delivered: false, fact: "event:\(id)")
+            let notice = AttentionItem(id: id, session: first.session, kind: .needsYou, at: now, detail: nil, unread: unread, deliveredTo: [], fact: "event:\(id)")
             return try changed(first, ["currentNotice": JSONSerialization.jsonObject(with: JSONEncoder().encode(notice))])
         }
         var sent: [NoticeDelivery] = []; var acknowledged: [String] = []
         let notifications = NotificationCoordinator(send: { sent.append($0) })
-        notifications.delivered = { acknowledged += $0 }
+        notifications.delivered = { _, ids in acknowledged += ids }
         notifications.observe(NativeProjection(serviceInstance: "s", revision: 1, accepting: true, works: [try row(id: "disabled")]), identity: identity)
         XCTAssertTrue(sent.isEmpty); XCTAssertTrue(acknowledged.isEmpty)
         notifications.enabled = true
@@ -963,7 +963,7 @@ final class NativeTests: XCTestCase {
     /// 一条「刚发生」的未读事实（`at` 取当前时刻，才过得了启用时刻那道门）。
     @MainActor private func freshNoticeRow(_ id: String) throws -> [String: Any] {
         let notice = AttentionItem(id: id, session: "s-\(id)", kind: .done, at: Date().timeIntervalSince1970 * 1000, detail: nil,
-                                   unread: true, delivered: false, fact: "event:\(id)")
+                                   unread: true, deliveredTo: [], fact: "event:\(id)")
         let work = try changed(try work(), ["session": "s-\(id)", "state": "idle", "affected": false,
                                              "currentNotice": JSONSerialization.jsonObject(with: JSONEncoder().encode(notice))])
         return try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(work)) as? [String: Any])
@@ -1144,7 +1144,7 @@ final class NativeTests: XCTestCase {
         status = .authorized
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         try await eventually { model.notifications.enabled }
-        let notice = AttentionItem(id: "after-allow", session: "s-after", kind: .done, at: Date().timeIntervalSince1970 * 1000, detail: nil, unread: true, delivered: false, fact: "event:after-allow")
+        let notice = AttentionItem(id: "after-allow", session: "s-after", kind: .done, at: Date().timeIntervalSince1970 * 1000, detail: nil, unread: true, deliveredTo: [], fact: "event:after-allow")
         let row = try changed(try work(), ["session": "s-after", "state": "idle", "affected": false,
                                            "currentNotice": JSONSerialization.jsonObject(with: JSONEncoder().encode(notice))])
         try pushWorks([row], to: room)
@@ -1158,7 +1158,7 @@ final class NativeTests: XCTestCase {
         _ = NSApplication.shared
         var status: UNAuthorizationStatus = .denied
         var sent: [NoticeDelivery] = []
-        let old = AttentionItem(id: "before-allow", session: "s-old", kind: .done, at: Date().timeIntervalSince1970 * 1000, detail: nil, unread: true, delivered: false, fact: "event:before-allow")
+        let old = AttentionItem(id: "before-allow", session: "s-old", kind: .done, at: Date().timeIntervalSince1970 * 1000, detail: nil, unread: true, deliveredTo: [], fact: "event:before-allow")
         let row = try changed(try work(), ["session": "s-old", "state": "idle", "affected": false,
                                            "currentNotice": JSONSerialization.jsonObject(with: JSONEncoder().encode(old))])
         let raw = try JSONSerialization.jsonObject(with: JSONEncoder().encode(row)) as? [String: Any] ?? [:]
@@ -1686,7 +1686,7 @@ extension NativeTests {
     }
     private func reason(_ id: String = "source-one", session: String = "one", entry: Int? = 1, event: Int? = nil) -> AttentionItem {
         AttentionItem(id: id, session: session, kind: .done, at: Date().timeIntervalSince1970 * 1000,
-                      detail: "这是实际回复，保留中文组合字符 👩🏽‍💻", unread: true, delivered: false, fact: "event:\(id)",
+                      detail: "这是实际回复，保留中文组合字符 👩🏽‍💻", unread: true, deliveredTo: [], fact: "event:\(id)",
                       source: AttentionSource(session: session, event: event, entry: entry))
     }
     private func reasonWork(_ notice: AttentionItem, archived: Bool = false, terminalOpen: Bool = false) throws -> NativeWork {
@@ -1917,17 +1917,84 @@ extension NativeTests {
         let content = "第一行\n  " + String(repeating: "中文 👩🏽‍💻 e\u{301} ", count: 100) + "\n末尾关键说明"
         for kind in [NoticeKind.done, .needsYou, .failed] {
             let notice = AttentionItem(id: "long", session: "one", kind: kind, at: 1, detail: content,
-                unread: true, delivered: false, fact: "long", source: first.source)
+                unread: true, deliveredTo: [], fact: "long", source: first.source)
             let delivery = NoticeDelivery(work: try reasonWork(notice), notice: notice, identity: testIdentity)
             XCTAssertEqual(delivery.body, content, "系统负责布局，通知载荷不提前固定截断或压平文本")
         }
+    }
+    func testNotificationIdentifierDistinguishesNodesWithIdenticalBaseAndSession() throws {
+        let notice = reason("same-notice", session: "same-session")
+        let work = try reasonWork(notice)
+        let nodeA = ServiceIdentity(protocol: 1, version: "0.1.0", source: "/tmp/helper", serviceInstance: "gen-a", base: "/tmp/shared-base", nodeId: "node-alpha")
+        let nodeB = ServiceIdentity(protocol: 1, version: "0.1.0", source: "/tmp/helper", serviceInstance: "gen-b", base: "/tmp/shared-base", nodeId: "node-beta")
+        let localNode = ServiceIdentity(protocol: 1, version: "0.1.0", source: "/tmp/helper", serviceInstance: "gen-l", base: "/tmp/shared-base")
+        let deliveryA = NoticeDelivery(work: work, notice: notice, identity: nodeA)
+        let deliveryB = NoticeDelivery(work: work, notice: notice, identity: nodeB)
+        let deliveryLocal = NoticeDelivery(work: work, notice: notice, identity: localNode)
+        XCTAssertNotEqual(deliveryA.identifier, deliveryB.identifier)
+        XCTAssertNotEqual(deliveryA.identifier, deliveryLocal.identifier)
+        XCTAssertEqual(deliveryA.route.nodeId, "node-alpha")
+        XCTAssertEqual(deliveryB.route.nodeId, "node-beta")
+        XCTAssertNil(deliveryLocal.route.nodeId)
+    }
+    @MainActor func testPerReceiverDeliveryAndClockSkewWatermark() async throws {
+        let first = try work()
+        let identity = ServiceIdentity(protocol: 2, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc", base: "/tmp/data", nodeId: "node-1")
+        func projection(revision: Int, notices: [AttentionItem]) throws -> NativeProjection {
+            let works = try notices.map { n in
+                try changed(first, ["session": n.session, "state": "idle", "affected": false, "archived": false, "terminalOpen": false,
+                                    "currentNotice": JSONSerialization.jsonObject(with: JSONEncoder().encode(n))])
+            }
+            return NativeProjection(serviceInstance: identity.serviceInstance, revision: revision, accepting: true, works: works)
+        }
+        // 1. 两个接收端互不阻塞：receiver-b 对已有 ["receiver-a"] 投递记录仍正常送达，unread=false 统一撤回
+        var sentB: [NoticeDelivery] = [], removedB: [String] = [], ackedB: [(String, [String])] = []
+        let coordB = NotificationCoordinator(send: { sentB.append($0) }, remove: { removedB += $0 })
+        coordB.receiverId = "receiver-b"
+        coordB.delivered = { receiver, ids in ackedB.append((receiver, ids)) }
+        coordB.enabled = true
+        coordB.beginConnection(try projection(revision: 1, notices: []), identity: identity)
+        let deliveredToA = AttentionItem(id: "n-shared", session: first.session, kind: .done, at: 100, detail: "跨端未读",
+                                         unread: true, deliveredTo: ["receiver-a"], fact: "event:1")
+        coordB.observe(try projection(revision: 2, notices: [deliveredToA]), identity: identity)
+        try await eventually({ sentB.count == 1 })
+        XCTAssertEqual(ackedB.first?.0, "receiver-b")
+        XCTAssertEqual(ackedB.first?.1, ["n-shared"])
+        let readEverywhere = AttentionItem(id: "n-shared", session: first.session, kind: .done, at: 100, detail: "跨端已读",
+                                           unread: false, deliveredTo: ["receiver-a", "receiver-b"], fact: "event:1")
+        coordB.observe(try projection(revision: 3, notices: [readEverywhere]), identity: identity)
+        XCTAssertEqual(removedB, [sentB[0].identifier], "任一端标读后必须立即撤回本地横幅")
+        coordB.disconnect()
+
+        // 2. 时钟偏移免疫：极早（at=1）或极晚（+24h）时间戳均由快照水位裁定，不依赖墙钟对比
+        var sentSkew: [NoticeDelivery] = []
+        var authStatus: UNAuthorizationStatus = .denied
+        let coordSkew = NotificationCoordinator(send: { sentSkew.append($0) }, status: { authStatus })
+        await coordSkew.refreshAuthorization()
+        let farFuture = Date().timeIntervalSince1970 * 1000 + 86_400_000
+        let preConnFuture = AttentionItem(id: "pre-conn-future", session: "s1", kind: .done, at: farFuture, detail: nil,
+                                          unread: true, deliveredTo: [], fact: "f1")
+        let preAuthFuture = AttentionItem(id: "pre-auth-future", session: "s2", kind: .done, at: farFuture + 1000, detail: nil,
+                                          unread: true, deliveredTo: [], fact: "f2")
+        coordSkew.beginConnection(try projection(revision: 1, notices: [preConnFuture]), identity: identity)
+        coordSkew.observe(try projection(revision: 2, notices: [preConnFuture, preAuthFuture]), identity: identity)
+        authStatus = .authorized
+        await coordSkew.refreshAuthorization()
+        try await Task.sleep(for: .milliseconds(2100))
+        XCTAssertTrue(sentSkew.isEmpty, "建连前与授权前的高时间戳旧消息不得补发")
+        let postWatermarkPast = AttentionItem(id: "post-watermark-past", session: "s3", kind: .done, at: 1, detail: "远古时间戳新消息",
+                                              unread: true, deliveredTo: [], fact: "f3")
+        coordSkew.observe(try projection(revision: 3, notices: [preConnFuture, preAuthFuture, postWatermarkPast]), identity: identity)
+        try await eventually({ sentSkew.count == 1 })
+        XCTAssertEqual(sentSkew.first?.route.notice.id, "post-watermark-past", "水位之后到来的低时间戳新消息必须正常投递")
+        coordSkew.disconnect()
     }
     @MainActor func testNotificationSourceReplacementWithdrawsOldEvenWhenUpdateFails() async throws {
         var deliveries: [NoticeDelivery] = [], removed: [String] = [], acknowledged: [String] = []
         var fail = false
         let port = NotificationCoordinator(send: { delivery in if fail { throw WireError.invalid("拒绝投递") }; deliveries.append(delivery) }, remove: { removed += $0 })
-        var failures: [String] = []; port.failure = { failures.append($0) }; port.delivered = { acknowledged += $0 }
-        port.enabled = true; port.enabledSince = 0
+        var failures: [String] = []; port.failure = { failures.append($0) }; port.delivered = { _, ids in acknowledged += ids }
+        port.enabled = true
         port.beginConnection(NativeProjection(serviceInstance: testIdentity.serviceInstance, revision: 1, accepting: true, works: []), identity: testIdentity)
         let first = try reasonWork(reason("old"))
         port.observe(NativeProjection(serviceInstance: testIdentity.serviceInstance, revision: 2, accepting: true, works: [first]), identity: testIdentity)
@@ -1943,7 +2010,7 @@ extension NativeTests {
     @MainActor func testTerminalFirstDepartureCanNotifyButReturnWithdrawsWithoutRedelivery() async throws {
         var deliveries: [NoticeDelivery] = [], removed: [String] = []
         let port = NotificationCoordinator(send: { deliveries.append($0) }, remove: { removed += $0 })
-        port.enabled = true; port.enabledSince = 0
+        port.enabled = true
         port.beginConnection(NativeProjection(serviceInstance: testIdentity.serviceInstance, revision: 1, accepting: true, works: []), identity: testIdentity)
         let notice = reason(), bound = try reasonWork(notice, terminalOpen: true), detached = try reasonWork(notice)
         port.observe(NativeProjection(serviceInstance: testIdentity.serviceInstance, revision: 2, accepting: true, works: [bound]), identity: testIdentity)
@@ -1958,7 +2025,7 @@ extension NativeTests {
     @MainActor func testDeliveryAcceptedAfterTerminalReturnIsWithdrawnWithoutReceipt() async throws {
         var pending: CheckedContinuation<Void, Never>?, removed: [String] = [], receipts: [String] = []
         let port = NotificationCoordinator(send: { _ in await withCheckedContinuation { pending = $0 } }, remove: { removed += $0 })
-        port.enabled = true; port.enabledSince = 0; port.delivered = { receipts += $0 }
+        port.enabled = true; port.delivered = { _, ids in receipts += ids }
         port.beginConnection(NativeProjection(serviceInstance: testIdentity.serviceInstance, revision: 1, accepting: true, works: []), identity: testIdentity)
         let notice = reason(), first = try reasonWork(notice)
         port.observe(NativeProjection(serviceInstance: testIdentity.serviceInstance, revision: 2, accepting: true, works: [first]), identity: testIdentity)
@@ -1972,7 +2039,7 @@ extension NativeTests {
         for target in ["changed", "archived", "bound"] {
             var deliveries = 0, inspected = 0
             let port = NotificationCoordinator(send: { _ in deliveries += 1 })
-            port.enabled = true; port.enabledSince = 0
+            port.enabled = true
             let notice = reason(), candidate = try reasonWork(notice)
             let refreshed = try reasonWork(target == "changed" ? reason("new") : notice, archived: target == "archived", terminalOpen: target == "bound")
             port.currentWorks = { sessions in inspected += 1; XCTAssertEqual(sessions, ["one"]); return [refreshed] }

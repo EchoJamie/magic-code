@@ -646,7 +646,7 @@ describe('通知', () => {
       await waitFor('当前事项替换为失败', () => attentionFacts(g.dataDir, g.ws)[0]?.kind === 'failed')
       await waitFor('两个绑定窗口均收到两类事项', () => got.every(notices => notices.length === 2))
       const facts = attentionFacts(g.dataDir, g.ws)
-      expect(facts.every(item => item.delivered === false)).toBe(true)
+      expect(facts.every(item => item.deliveredTo.length === 0)).toBe(true)
       for (const notices of got) {
         expect(notices.map(notice => notice.kind)).toEqual(['done', 'failed'])
         expect(new Set(notices.map(notice => notice.id)).size).toBe(2)
