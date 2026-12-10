@@ -1,6 +1,6 @@
-import { NATIVE_PROTOCOL, PENDING_INPUT_LIMIT, SOFTWARE_VERSION, diagnosticsOf } from '@magic/contracts'
+import { CONFIG_FILE_NAME, NATIVE_PROTOCOL, PENDING_INPUT_LIMIT, PREFERENCES_FILE_NAME, SOFTWARE_VERSION, diagnosticsOf } from '@magic/contracts'
 import type { McpCatalogRow, ServiceIdentity } from '@magic/contracts'
-import { loadConfig, watchConfig } from '@magic/state'
+import { loadConfig, loadPreferences, watchConfig, watchPreferences } from '@magic/state'
 import { createRecordsStore, prepareRecordsDir } from '@magic/data'
 import { ARCHIVED_NOTE, reconcile, refresh, runRowOf } from '@magic/host'
 import type { McpProbeRow, RunRecord, StoredRun, WorkEnvironment } from '@magic/host'
@@ -454,7 +454,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   })
   ctx.native = native
 
-  ctx.closeConfigWatch = watchConfig(`${options.magic.base}/config.json`, () => loadConfig({ magic: options.magic }), async loaded => {
+  ctx.closeConfigWatch = watchConfig(`${options.magic.base}/${CONFIG_FILE_NAME}`, () => loadConfig({ magic: options.magic }), async loaded => {
     const diagnostics = diagnosticsOf(loaded.config)
     diagnosticLog.setLevel(diagnostics.logLevel)
     const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping)
@@ -462,7 +462,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       await control.settings(executor, undefined, false, diagnostics)
       await control.settings(executor)
     }))
-    ctx.publishPreferences()
     ctx.configuration = { stamp: loaded.stamp ?? null }
     ctx.native.changed()
   }, error => {
@@ -470,6 +469,13 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     ctx.native.changed()
     diagnosticLog.write('error', 'configuration.apply.failed', identity)
     options.log?.(`配置采用失败：${String(error)}`)
+  })
+
+  ctx.closePreferencesWatch = watchPreferences(`${options.magic.base}/${PREFERENCES_FILE_NAME}`, () => loadPreferences({ magic: options.magic }), async () => {
+    ctx.publishPreferences()
+  }, error => {
+    diagnosticLog.write('error', 'preferences.apply.failed', identity)
+    options.log?.(`偏好配置采用失败：${String(error)}`)
   })
 
   ctx.manager = {

@@ -4,6 +4,7 @@ final class NativeSettings {
     let home: String
     let base: String
     let path: String
+    let preferencesPath: String
     let models: SettingsModels
     init(request: SettingsValue, metadata: SettingsValue, environment: [String: String]) throws {
         home = request["home"].text; base = request["base"].text; path = request["configPath"].text
@@ -11,12 +12,15 @@ final class NativeSettings {
               SettingsFile.canonical(path) == SettingsFile.canonical(base + "/config.json") else {
             throw WireError.invalid("配置路径与读取时的数据实例不一致，未保存")
         }
+        preferencesPath = base + "/preferences.json"
         models = SettingsModels(metadata: metadata, base: base, configPath: path, environment: environment)
     }
     func expand(_ path: String) -> String { path == "~" ? home : path.hasPrefix("~/") ? home + String(path.dropFirst()) : path }
     func read(preview: SettingsValue? = nil) throws -> SettingsSnapshot {
         let stamp = SettingsFile.stamp(path), raw = try SettingsFile.read(path)
+        let preferencesStamp = SettingsFile.stamp(preferencesPath), prefs = try SettingsFile.read(preferencesPath)
         try SettingsValidation.config(raw)
+        try SettingsValidation.preferences(prefs)
         for config in raw["providers"].object.values { _ = try models.endpoint(config) }
         var providers: [String: SettingsValue] = [:]
         for (id, config) in raw["providers"].object {
@@ -32,10 +36,11 @@ final class NativeSettings {
         var configuration: [String: SettingsValue] = ["providers": .object(providers), "mcp": .object(["servers": .object(servers)]),
             "debugMode": raw.object["debugMode"] ?? .bool(false), "logLevel": raw.object["logLevel"] ?? .string("info"),
             "defaultTier": raw.object["defaultTier"] ?? .string("cantrip"),
-            "inputMode": raw.object["inputMode"] ?? .string("queue"),
-            "turnDuration": raw.object["turnDuration"] ?? .string("elapsed"),
-            "statusLine": raw.object["statusLine"] ?? .object(["cells": .strings(["session", "branch", "model", "context"]), "color": .bool(true)])]
-        for key in ["agentRoles", "rules", "skills", "motion", "experimental"] { configuration[key] = raw.object[key] ?? .object([:]) }
+            "inputMode": prefs.object["inputMode"] ?? .string("queue"),
+            "turnDuration": prefs.object["turnDuration"] ?? .string("elapsed"),
+            "statusLine": prefs.object["statusLine"] ?? .object(["cells": .strings(["session", "branch", "model", "context"]), "color": .bool(true)])]
+        for key in ["agentRoles", "rules", "skills"] { configuration[key] = raw.object[key] ?? .object([:]) }
+        for key in ["motion", "theme", "experimental"] { configuration[key] = prefs.object[key] ?? .object([:]) }
         configuration["models"] = migratedModels(raw.object["models"])
         configuration["web"] = raw.object["web"] ?? .object([:])
         configuration["workspaceRoots"] = raw.object["workspaceRoots"]
@@ -51,10 +56,10 @@ final class NativeSettings {
                 return .object(row)
             }
         }
-        guard SettingsFile.stamp(path) == stamp else { throw WireError.invalid("配置在读取期间已改变，请重新读取") }
+        guard SettingsFile.stamp(path) == stamp, SettingsFile.stamp(preferencesPath) == preferencesStamp else { throw WireError.invalid("配置在读取期间已改变，请重新读取") }
         let status = preview?["statusLine"] ?? configuration["statusLine"]!
-        return SettingsSnapshot(preview: settingsPreview(status, columns: Int(preview?["columns"].number ?? 90), reduced: preview?["reducedMotion"].flag ?? (raw["motion"]["style"].text == "off")),
-            configPath: path, base: base, stamp: stamp, configuration: .object(configuration), catalog: models.rows(raw),
+        return SettingsSnapshot(preview: settingsPreview(status, columns: Int(preview?["columns"].number ?? 90), reduced: preview?["reducedMotion"].flag ?? (prefs["motion"]["style"].text == "off")),
+            configPath: path, preferencesPath: preferencesPath, base: base, stamp: stamp, preferencesStamp: preferencesStamp, configuration: .object(configuration), catalog: models.rows(raw),
             vendors: models.metadata["vendors"].array.map { .object($0.object.filter { ["vendor", "label", "regions", "protocols"].contains($0.key) }) }, sources: sources)
     }
     private func migratedModels(_ raw: SettingsValue?) -> SettingsValue {
@@ -67,9 +72,19 @@ final class NativeSettings {
         return .object(models)
     }
     func apply(_ action: SettingsValue, stamp: String?) async throws -> String {
+        let type = action["type"].text
+        if type == "prefs.set" {
+            guard SettingsFile.stamp(preferencesPath) == stamp else { throw WireError.invalid("配置已被修改，请重新读取后再保存；输入已保留") }
+            let prefs = try SettingsFile.read(preferencesPath); try SettingsValidation.preferences(prefs)
+            try SettingsFile.edit(preferencesPath, expected: stamp) { current in
+                let next = try self.editedPreferences(current, action: action)
+                try SettingsValidation.preferences(next)
+                return next
+            }
+            return "已保存；运行中的入口随后采用，离线入口下次启动采用"
+        }
         guard SettingsFile.stamp(path) == stamp else { throw WireError.invalid("配置已被修改，请重新读取后再保存；输入已保留") }
         let raw = try SettingsFile.read(path); try SettingsValidation.config(raw)
-        let type = action["type"].text
         if type == "model.refresh" {
             guard let config = raw["providers"].object[action["provider"].text] else { throw WireError.invalid("连接已不存在，请重新读取") }
             async let metadataFailure = models.refreshMetadata([config], force: true)
@@ -115,8 +130,37 @@ final class NativeSettings {
         } catch { cacheNote = "；模型缓存未能更新，请重新刷新列表" }
         if type.hasPrefix("model.") || type.hasPrefix("provider.") { return "已保存；之后解析模型配置时采用，已有 Agent 的选择保留" + cacheNote }
         if type.hasPrefix("role.") { return "已保存；后续创建采用，已有成员保留" + cacheNote }
-        if ["prefs.set", "diagnostics.set"].contains(type) { return "已保存；运行中的入口随后采用，离线入口下次启动采用" + cacheNote }
+        if ["diagnostics.set", "coordination.set"].contains(type) { return "已保存；运行中的入口随后采用，离线入口下次启动采用" + cacheNote }
         return "已保存；下次装配时采用，已有工作保持原配置" + cacheNote
+    }
+    private func editedPreferences(_ raw: SettingsValue, action: SettingsValue) throws -> SettingsValue {
+        var next = raw
+        if let status = action.object["statusLine"] { next.put("statusLine", status) }
+        if let theme = action.object["theme"] {
+            var section = raw["theme"].object
+            if let preset = theme.object["preset"], preset.text != "crisp-obsidian" { section["preset"] = preset }
+            else { section.removeValue(forKey: "preset") }
+            if let mode = theme.object["mode"], mode.text != "auto" { section["mode"] = mode }
+            else { section.removeValue(forKey: "mode") }
+            next.put("theme", section.isEmpty ? nil : .object(section))
+        }
+        if let style = action.object["motionStyle"] {
+            // `starburst` 是缺省——整段摘掉（与 TS 写侧同口径：配置里不留从来不生效的话）
+            next.put("motion", style.text == "starburst" ? nil : .object(["style": style]))
+        }
+        if let duration = action.object["turnDuration"] {
+            next.put("turnDuration", duration.text == "active" ? .string("active") : nil)
+        }
+        if let inputMode = action.object["inputMode"] {
+            next.put("inputMode", inputMode.text == "insert" ? .string("insert") : nil)
+        }
+        if let voice = action.object["voice"] {
+            var experimental = raw["experimental"].object
+            if voice.flag { experimental["voice"] = .bool(true) }
+            else { experimental.removeValue(forKey: "voice") }
+            next.put("experimental", experimental.isEmpty ? nil : .object(experimental))
+        }
+        return next
     }
     private func edited(_ raw: SettingsValue, action: SettingsValue) throws -> SettingsValue {
         var next = raw
@@ -165,27 +209,9 @@ final class NativeSettings {
             var providers = raw["providers"], entry = providers[provider], overrides = entry["modelOverrides"]
             overrides.put(action["model"].text, action["override"] == .null ? nil : action["override"])
             entry.put("modelOverrides", overrides); providers.put(provider, entry); next.put("providers", providers)
-        case "prefs.set":
-            if let status = action.object["statusLine"] { next.put("statusLine", status) }
-            if let style = action.object["motionStyle"] {
-                // `starburst` 是缺省——整段摘掉（与 TS 写侧同口径：配置里不留从来不生效的话）
-                next.put("motion", style.text == "starburst" ? nil : .object(["style": style]))
-            }
-            if let duration = action.object["turnDuration"] {
-                next.put("turnDuration", duration.text == "active" ? .string("active") : nil)
-            }
-            if let inputMode = action.object["inputMode"] {
-                next.put("inputMode", inputMode.text == "insert" ? .string("insert") : nil)
-            }
-            if let voice = action.object["voice"] {
-                var experimental = raw["experimental"].object
-                if voice.flag { experimental["voice"] = .bool(true) }
-                else { experimental.removeValue(forKey: "voice") }
-                next.put("experimental", experimental.isEmpty ? nil : .object(experimental))
-            }
-            if let ack = action.object["ackTimeoutMs"] {
-                next.put("ackTimeoutMs", ack == .null ? nil : ack)
-            }
+        case "coordination.set":
+            let ack = action["ackTimeoutMs"]
+            next.put("ackTimeoutMs", ack == .null ? nil : ack)
         case "diagnostics.set":
             for key in ["debugMode", "logLevel"] { if let value = action.object[key] { next.put(key, value) } }
         case "mcp.save", "mcp.remove":

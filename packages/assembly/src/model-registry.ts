@@ -23,7 +23,7 @@ import type {
 import type { FetchLike, ModelInfoService, ModelRegistry, ModelSwitchResult } from '@magic/model'
 import { selectModel } from '@magic/model'
 import type { LoadedConfig } from '@magic/state'
-import { loadConfig } from '@magic/state'
+import { loadConfig, loadPreferences } from '@magic/state'
 import { providerRemovedNote, resolveModelChoice, validateSelection, modelCatalog, providerCatalog } from '@magic/host'
 import type { ModelCatalogReader } from '@magic/host'
 import type { RecordsStore } from '@magic/data'
@@ -84,12 +84,16 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   const { loaded, magic, environment, fetch, now, sink, forwardStamper, recordsStore } = deps
   const savedAgent = deps.savedAgent
 
-  let statusLineConfig: StatusLineConfig | undefined = loaded.config.statusLine
-  let turnDuration = loaded.config.turnDuration ?? 'elapsed'
+  const initialPrefs = loadPreferences({ magic }).preferences
+  let statusLineConfig: StatusLineConfig | undefined = initialPrefs.statusLine
+  let turnDuration = initialPrefs.turnDuration ?? 'elapsed'
+  let themePreset = initialPrefs.theme?.preset ?? 'crisp-obsidian'
+  let themeMode = initialPrefs.theme?.mode ?? 'auto'
   // 动效读取口径：`motion.style` 说了算（`off` ＝ 无动效）。
-  let spinnerStyle = loaded.config.motion?.style ?? 'starburst'
+  let spinnerStyle = initialPrefs.motion?.style ?? 'starburst'
   /** 实验性 · 语音输入（D75）——**缺省关**；开关只在这一处读数上生效。 */
-  let experimentalVoice = loaded.config.experimental?.voice === true
+  let experimentalVoice = initialPrefs.experimental?.voice === true
+  let inputMode = initialPrefs.inputMode ?? 'queue'
 
   const modelSource = createModelConfiguration({
     loaded, magic, environment, fetch, now,
@@ -349,11 +353,15 @@ const listModels = async (note?: string, saved?: boolean): Promise<void> => {
     const outcome = await modelSource.setPrefs(request)
 
     if (outcome.ok) {
-      // 保存成功后更新当前偏好读数。
-      if (request.statusLine !== undefined) statusLineConfig = request.statusLine
-      if (request.motionStyle !== undefined) spinnerStyle = request.motionStyle
-      if (request.turnDuration !== undefined) turnDuration = request.turnDuration
-      if (request.voice !== undefined) experimentalVoice = request.voice
+      // 保存成功后按盘上实际落定读数刷新偏好（含主题两键的合并结果）。
+      const prefs = loadPreferences({ magic }).preferences
+      statusLineConfig = prefs.statusLine
+      turnDuration = prefs.turnDuration ?? 'elapsed'
+      themePreset = prefs.theme?.preset ?? 'crisp-obsidian'
+      themeMode = prefs.theme?.mode ?? 'auto'
+      spinnerStyle = prefs.motion?.style ?? 'starburst'
+      experimentalVoice = prefs.experimental?.voice === true
+      inputMode = prefs.inputMode ?? 'queue'
     }
 
     const changed: string[] = []
@@ -361,16 +369,18 @@ const listModels = async (note?: string, saved?: boolean): Promise<void> => {
     if (request.theme !== undefined) changed.push('主题')
     if (request.motionStyle !== undefined) changed.push('动效图标')
     if (request.turnDuration !== undefined) changed.push('本轮耗时')
+    if (request.inputMode !== undefined) changed.push('输入方式')
     if (request.voice !== undefined) changed.push('语音输入')
 
     sink.emit(
       deps.requireActiveStamper().stamp('prefs.state', {
         ...(statusLineConfig === undefined ? {} : { statusLine: statusLineConfig }),
         turnDuration,
-        themePreset: loaded.config.theme?.preset ?? 'crisp-obsidian',
-        themeMode: loaded.config.theme?.mode ?? 'auto',
+        themePreset,
+        themeMode,
         spinnerStyle,
         voice: experimentalVoice,
+        inputMode,
         note: outcome.ok
           ? `已更新：${changed.join(' · ')}`
           : `${changed.join(' · ')}没改成——${outcome.reason}`,
@@ -419,11 +429,15 @@ const listModels = async (note?: string, saved?: boolean): Promise<void> => {
     listWeb,
     configureWebCommand,
     refreshSettings: () => {
-      const current = loadConfig({ path: loaded.path, magic })
-      statusLineConfig = current.config.statusLine
-      turnDuration = current.config.turnDuration ?? 'elapsed'
-      spinnerStyle = current.config.motion?.style ?? 'starburst'
-      experimentalVoice = current.config.experimental?.voice === true
+      const current = loadPreferences({ magic }).preferences
+      statusLineConfig = current.statusLine
+      turnDuration = current.turnDuration ?? 'elapsed'
+      themePreset = current.theme?.preset ?? 'crisp-obsidian'
+      themeMode = current.theme?.mode ?? 'auto'
+      spinnerStyle = current.motion?.style ?? 'starburst'
+      experimentalVoice = current.experimental?.voice === true
+      inputMode = current.inputMode ?? 'queue'
+      modelSource.syncPreferences()
     },
     contextWindowOf,
     suspend: () => { initialModels = modelsOf() },

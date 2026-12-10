@@ -1,8 +1,8 @@
+import { CONFIG_FILE_NAME, PREFERENCES_FILE_NAME } from '@magic/contracts'
 import type { Command, ControlTransport, EventDataOf, EventKind, KernelEvent, MagicHome, ModelSelectionRef, ModelSwitchRequest, SettingsAction, WorkspaceService } from '@magic/contracts'
 import { createSettings } from './settings.ts'
 import { createWorkEnvironment } from './work-environment.ts'
-import { configStamp } from '@magic/state'
-import { loadConfig } from '@magic/state'
+import { configStamp, loadConfig, loadPreferences } from '@magic/state'
 import { modelCatalog, providerCatalog } from './observation.ts'
 
 /** 文件动作在 TUI 执行；运行命令继续使用原连接。 */
@@ -74,24 +74,27 @@ export function terminalSettings(transport: ControlTransport, magic: MagicHome, 
         }
       }
       if (action) {
+        const target = action.type === 'prefs.set'
+          ? `${magic.base}/${PREFERENCES_FILE_NAME}`
+          : `${magic.base}/${CONFIG_FILE_NAME}`
         const expected = 'expectedStamp' in command && command.expectedStamp !== undefined
-          ? command.expectedStamp : configStamp(`${magic.base}/config.json`)
+          ? command.expectedStamp : configStamp(target)
         note = await settings.apply(action, expected)
         saved = true
       }
     } catch (error) { saved = false; note = error instanceof Error ? error.message : String(error) }
     try {
       if (command.type === 'prefs.set') {
-        const config = loadConfig({ magic }).config
+        const prefs = loadPreferences({ magic }).preferences
         emit('prefs.state', {
-          statusLine: config.statusLine,
-          turnDuration: config.turnDuration ?? 'elapsed',
-          themePreset: config.theme?.preset ?? 'crisp-obsidian',
-          themeMode: config.theme?.mode ?? 'auto',
+          ...(prefs.statusLine === undefined ? {} : { statusLine: prefs.statusLine }),
+          turnDuration: prefs.turnDuration ?? 'elapsed',
+          themePreset: prefs.theme?.preset ?? 'crisp-obsidian',
+          themeMode: prefs.theme?.mode ?? 'auto',
           // 动效读取口径：`motion.style` 说了算（缺省星芒）。
-          spinnerStyle: config.motion?.style ?? 'starburst',
-          voice: config.experimental?.voice === true,
-          inputMode: config.inputMode ?? 'queue',
+          spinnerStyle: prefs.motion?.style ?? 'starburst',
+          voice: prefs.experimental?.voice === true,
+          inputMode: prefs.inputMode ?? 'queue',
           note,
         })
       } else if (command.type === 'web.configure') {

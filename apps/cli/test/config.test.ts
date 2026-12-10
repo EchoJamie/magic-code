@@ -11,6 +11,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CONFIG_FILE_NAME, MAGIC_DIR, apiKeyEnvVarOf, resolveMagicHome } from '@magic/contracts'
 import { ConfigError, describeConfig, loadConfig } from '../src/index.ts'
+import { loadPreferences } from '@magic/state'
 import { magicAt, removeDir, tempDir, validConfig, writeConfig } from './tmp.ts'
 
 /** 家目录——注入值（契约层的展开函数不读环境，故由调用方给）。 */
@@ -581,19 +582,37 @@ describe('智能体角色配置', () => {
 })
 
 
-describe('界面配置从文件重开', () => {
+describe('界面偏好从 preferences.json 重开', () => {
   test('保留状态行字段顺序、无色与动效风格；缺省不凭空添加', () => {
-    const loaded = loadFrom(validConfig({ statusLine: { cells: ['branch', 'workspace', 'session'], color: false }, motion: { style: 'dots' } }))
-    expect(loaded.config.statusLine).toEqual({ cells: ['branch', 'workspace', 'session'], color: false })
-    expect(loaded.config.motion).toEqual({ style: 'dots' })
-    expect(loadFrom(validConfig({ statusLine: { cells: [] }, motion: {} })).config.statusLine).toEqual({ cells: [] })
-    expect(loadFrom(validConfig()).config.statusLine).toBeUndefined()
-    expect(loadFrom(validConfig()).config.motion).toBeUndefined()
+    const dir = tempDir('magic-prefs-reopen-')
+    try {
+      const magic = magicAt(dir)
+      mkdirSync(magic.base, { recursive: true })
+      const prefsPath = join(magic.base, 'preferences.json')
+      writeFileSync(prefsPath, JSON.stringify({ statusLine: { cells: ['branch', 'workspace', 'session'], color: false }, motion: { style: 'dots' } }))
+      const loaded = loadPreferences({ magic })
+      expect(loaded.preferences.statusLine).toEqual({ cells: ['branch', 'workspace', 'session'], color: false })
+      expect(loaded.preferences.motion).toEqual({ style: 'dots' })
+      writeFileSync(prefsPath, JSON.stringify({ statusLine: { cells: [] }, motion: {} }))
+      expect(loadPreferences({ magic }).preferences.statusLine).toEqual({ cells: [] })
+      writeFileSync(prefsPath, JSON.stringify({}))
+      expect(loadPreferences({ magic }).preferences.statusLine).toBeUndefined()
+      expect(loadPreferences({ magic }).preferences.motion).toBeUndefined()
+    } finally { removeDir(dir) }
   })
 
-  test('配置坏值点名字段，不默默降级为开启动效', () => {
-    expect(() => loadFrom(validConfig({ motion: { style: 'bogus' } }))).toThrow('motion.style')
-    expect(() => loadFrom(validConfig({ statusLine: { cells: ['bad'] } }))).toThrow('statusLine.cells')
-    expect(() => loadFrom(validConfig({ statusLine: { cells: [], color: 'false' } }))).toThrow('statusLine.color')
+  test('偏好坏值点名字段，不默默降级为开启动效', () => {
+    const dir = tempDir('magic-prefs-bad-')
+    try {
+      const magic = magicAt(dir)
+      mkdirSync(magic.base, { recursive: true })
+      const prefsPath = join(magic.base, 'preferences.json')
+      writeFileSync(prefsPath, JSON.stringify({ motion: { style: 'bogus' } }))
+      expect(() => loadPreferences({ magic })).toThrow('motion.style')
+      writeFileSync(prefsPath, JSON.stringify({ statusLine: { cells: ['bad'] } }))
+      expect(() => loadPreferences({ magic })).toThrow('statusLine.cells')
+      writeFileSync(prefsPath, JSON.stringify({ statusLine: { cells: [], color: 'false' } }))
+      expect(() => loadPreferences({ magic })).toThrow('statusLine.color')
+    } finally { removeDir(dir) }
   })
 })

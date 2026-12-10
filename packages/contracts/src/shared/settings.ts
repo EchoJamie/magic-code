@@ -25,8 +25,8 @@ export type SettingsAction =
       readonly voice?: boolean
       readonly turnDuration?: import('./config.ts').TurnDurationMode
       readonly inputMode?: import('./config.ts').InputMode
-      readonly ackTimeoutMs?: number | null
     }
+  | { readonly type: 'coordination.set'; readonly ackTimeoutMs: number | null }
   | { readonly type: 'mcp.save'; readonly name: string; readonly server: McpServerConfig; readonly secrets: Readonly<Record<string, string | null>> }
   | { readonly type: 'mcp.remove'; readonly name: string }
   | { readonly type: 'sources.set'; readonly source: 'rules.sources' | 'rules.linkSources' | 'skills.sources'; readonly paths: readonly string[] }
@@ -38,8 +38,10 @@ export type SettingsAction =
 export type SettingsSnapshot = {
   readonly preview: Readonly<Record<string, unknown>>
   readonly configPath: string
+  readonly preferencesPath?: string
   readonly base: string
   readonly stamp: string | null
+  readonly preferencesStamp?: string | null
   readonly configuration: Readonly<Record<string, unknown>>
   readonly catalog: readonly unknown[]
   readonly vendors: readonly unknown[]

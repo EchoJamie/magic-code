@@ -22,9 +22,9 @@
  * 的 `makeStage` 注）。
  */
 
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { CONFIG_FILE_NAME, MAGIC_DIR } from '@magic/contracts'
+import { CONFIG_FILE_NAME, MAGIC_DIR, PREFERENCES_FILE_NAME } from '@magic/contracts'
 import { removeDir, tempDir, validConfig, writeConfig } from '../tmp.ts'
 import { MAGIC_ANCHORS } from './anchors.ts'
 import type { UiAnchors } from './driver.ts'
@@ -76,6 +76,8 @@ export type SandboxOptions = {
   readonly forceColor?: string
   /** 配置里额外加的键（如 `permissions.rules`）。 */
   readonly config?: Record<string, unknown>
+  /** 个人偏好文件（`<magic.base>/preferences.json`）里额外写的键。 */
+  readonly preferences?: Record<string, unknown>
   /**
    * **这一趟有没有接供应商**（U60）——「0 供应商」那一形原先造不出来。
    *
@@ -132,6 +134,9 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
           ...options.config,
         }),
       )
+    }
+    if (options.preferences !== undefined) {
+      writeFileSync(join(home, MAGIC_DIR, PREFERENCES_FILE_NAME), JSON.stringify(options.preferences, null, 2), 'utf8')
     }
   } catch (error) {
     // 半成品沙地由**创建者**自己删——抛出去之后没人知道这块目录落在哪儿

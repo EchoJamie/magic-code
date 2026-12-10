@@ -727,7 +727,7 @@ test('配置文件争锁与大输出期间仍能查询并独立停止另一工�
     b.send({ type: 'input.submit', text: '第二项独立工作' })
     await waitFor('第二项命令运行', () => manager.runs().some(run => run.session !== first && run.state === 'running'))
     const second = manager.runs().find(run => run.session !== first)!.session
-    lock = await acquireFileLock(join(g.dataDir, 'config.json'))
+    lock = await acquireFileLock(join(g.dataDir, 'preferences.json'))
     let saved = false, stopped = false, queried = false
     a.onEvent(event => { if (event.kind === 'prefs.state') saved = true; if (event.kind === 'session.state') queried = true })
     b.onStopped(report => { if (report.phase === 'done') stopped = true })

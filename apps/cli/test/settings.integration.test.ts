@@ -20,7 +20,10 @@ function setup() {
     String(input) === 'https://models.dev/api.json' ? Promise.resolve(Response.json(nativeModelsDevCatalog)) : fetch(input, init) }
   const settings = createSettings(context)
   return { ...g, workspace, config, store, settings, context,
-    apply: async (action: SettingsAction) => settings.apply(action, (await settings.read()).stamp),
+    apply: async (action: SettingsAction) => {
+      const snap = await settings.read()
+      return settings.apply(action, action.type === 'prefs.set' ? (snap.preferencesStamp ?? null) : snap.stamp)
+    },
     raw: () => JSON.parse(readFileSync(config, 'utf8')) as Record<string, unknown> }
 }
 

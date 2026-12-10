@@ -177,10 +177,10 @@ private struct DiagnosticsSection: View {
                     let trimmed = draft.value["ackTimeoutMs"].text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.isEmpty {
                         ackTimeoutError = nil
-                        model.applySettings(.object(["type": .string("prefs.set"), "ackTimeoutMs": .null]), stamp: snapshot.stamp, key: "ack-timeout")
+                        model.applySettings(.object(["type": .string("coordination.set"), "ackTimeoutMs": .null]), stamp: snapshot.stamp, key: "ack-timeout")
                     } else if let ms = Int(trimmed), ms > 0 {
                         ackTimeoutError = nil
-                        model.applySettings(.object(["type": .string("prefs.set"), "ackTimeoutMs": .number(Double(ms))]), stamp: snapshot.stamp, key: "ack-timeout")
+                        model.applySettings(.object(["type": .string("coordination.set"), "ackTimeoutMs": .number(Double(ms))]), stamp: snapshot.stamp, key: "ack-timeout")
                     } else {
                         ackTimeoutError = "ackTimeoutMs 须为正整数或留空。"
                     }

@@ -4,13 +4,13 @@ import { saveDiagnostics } from './diagnostics.ts'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import type { SettingsAction, SettingsSnapshot, ModelSelectionRef, ModelSwitchRequest } from '@magic/contracts'
-import { expandHome, apiKeyEnvVarOf } from '@magic/contracts'
+import { CONFIG_FILE_NAME, PREFERENCES_FILE_NAME, expandHome, apiKeyEnvVarOf } from '@magic/contracts'
 import { createWorkspaceService, DEEPSEEK_WEB_ORIGIN } from '@magic/resources'
 import type { FetchLike, ModelInfoService } from '@magic/model'
 import { createModelInfoService, resolveConnection, selectModel, vendorCatalog } from '@magic/model'
 import { searchModelsDev as searchModelsDevCatalog } from '@magic/model'
-import { loadConfig, parseConfig, webReferenceProblem, type LoadedConfig } from '@magic/state'
-import { editConfigFile, saveProvider, removeProvider, configureModel, saveDefaultTier, configureWeb, setPrefs } from '@magic/state'
+import { loadConfig, loadPreferences, parseConfig, webReferenceProblem, type LoadedConfig } from '@magic/state'
+import { editConfigFile, saveProvider, removeProvider, configureModel, saveDefaultTier, configureWeb, setCoordination, setPreferences } from '@magic/state'
 import { createFileModelInfoCache } from './model-cache.ts'
 import { createModelsDevResource } from './models-dev-resource.ts'
 import { configStamp } from '@magic/state'
@@ -19,6 +19,7 @@ import { providerCatalog, readModelCatalog } from './observation.ts'
 export type SettingsContext = {
   readonly magic: MagicHome
   readonly configPath?: string
+  readonly preferencesPath?: string
   readonly environment: Readonly<Record<string, string | undefined>>
   readonly fetch: FetchLike
   readonly now?: () => number
@@ -26,7 +27,8 @@ export type SettingsContext = {
 const book = (v: unknown): Record<string, unknown> => Object.assign(Object.create(null), typeof v === 'object' && v !== null && !Array.isArray(v) ? v : {})
 
 export function createSettings(context: SettingsContext) {
-  const configPath = context.configPath ?? `${context.magic.base}/config.json`
+  const configPath = context.configPath ?? `${context.magic.base}/${CONFIG_FILE_NAME}`
+  const preferencesPath = context.preferencesPath ?? `${context.magic.base}/${PREFERENCES_FILE_NAME}`
   let currentLoaded: LoadedConfig | undefined
   let info: ModelInfoService | undefined
   /** 公共目录那份（模型信息与手动检索共用一份；按需从文件解析，不常驻轮询）。 */
@@ -47,8 +49,11 @@ export function createSettings(context: SettingsContext) {
   }
   async function read(): Promise<Omit<SettingsSnapshot, 'preview'>> {
     const stamp = configStamp(configPath)
+    const preferencesStamp = configStamp(preferencesPath)
     const loaded = loadConfig({ magic: context.magic, path: configPath })
+    const loadedPrefs = loadPreferences({ magic: context.magic, path: preferencesPath })
     const config = loaded.config
+    const prefs = loadedPrefs.preferences
     const providers = Object.fromEntries(Object.entries(config.providers).map(([id, { apiKey, ...entry }]) => [id, {
       ...entry, keyConfigured: entry.auth !== 'none' && !!apiKey?.trim(), keySource: entry.auth === 'none' ? 'none' : apiKey?.trim() ? 'config' : context.environment[apiKeyEnvVarOf(id)]?.trim() ? 'env' : 'missing',
     }]))
@@ -61,13 +66,15 @@ export function createSettings(context: SettingsContext) {
       ...diagnosticsOf(config),
       providers, models: config.models ?? {}, web: config.web ?? {}, agentRoles: raw.agentRoles ?? {},
       defaultTier: config.defaultTier ?? 'cantrip',
-      inputMode: config.inputMode ?? 'queue',
-      turnDuration: config.turnDuration ?? 'elapsed',
-      experimental: config.experimental ?? {},
+      inputMode: prefs.inputMode ?? 'queue',
+      turnDuration: prefs.turnDuration ?? 'elapsed',
+      experimental: prefs.experimental ?? {},
       ...(config.ackTimeoutMs === undefined ? {} : { ackTimeoutMs: config.ackTimeoutMs }),
       mcp: { servers }, rules: raw.rules ?? {}, skills: raw.skills ?? {},
       ...(raw.workspaceRoots === undefined ? {} : { workspaceRoots: raw.workspaceRoots }),
-      statusLine: config.statusLine ?? { cells: ['session', 'branch', 'model', 'context'], color: true }, motion: config.motion ?? {},
+      statusLine: prefs.statusLine ?? { cells: ['session', 'branch', 'model', 'context'], color: true },
+      motion: prefs.motion ?? {},
+      theme: prefs.theme ?? {},
     }
     const sources = ['rules.sources', 'rules.linkSources', 'skills.sources'].flatMap(source => {
       const [section, key] = source.split('.') as [string, string]
@@ -83,13 +90,19 @@ export function createSettings(context: SettingsContext) {
     if (Object.keys(config.providers).length) await currentInfo.refreshMetadata()
     const reader = await readModelCatalog(loaded, context.magic, undefined, undefined, context.now ?? Date.now, currentInfo)
     const catalog = providerCatalog({ ...reader, env: context.environment }).entries
-    if (configStamp(configPath) !== stamp) throw new Error('配置在读取期间已改变，请重新读取')
+    if (configStamp(configPath) !== stamp || configStamp(preferencesPath) !== preferencesStamp) throw new Error('配置在读取期间已改变，请重新读取')
     return {
-      configPath, base: context.magic.base, stamp, configuration, catalog,
+      configPath, preferencesPath, base: context.magic.base, stamp, preferencesStamp, configuration, catalog,
       vendors: vendorCatalog(), sources,
     }
   }
   async function apply(action: SettingsAction, stamp: string | null): Promise<string> {
+    if (action.type === 'prefs.set') {
+      if (configStamp(preferencesPath) !== stamp) throw new Error('配置已被修改，请重新读取后再保存；输入已保留')
+      const outcome = await setPreferences({ path: preferencesPath, expectedStamp: stamp, request: action })
+      if (!outcome.ok) throw new Error(outcome.reason)
+      return '已保存；运行中的入口随后采用，离线入口下次启动采用'
+    }
     if (configStamp(configPath) !== stamp) throw new Error('配置已被修改，请重新读取后再保存；输入已保留')
     const loaded = loadConfig({ magic: context.magic, path: configPath })
     if (action.type === 'diagnostics.set') {
@@ -152,7 +165,7 @@ export function createSettings(context: SettingsContext) {
       case 'model.configure': outcome = await configureModel({ ...input, request: action }); break
       case 'model.defaultTier': outcome = await saveDefaultTier({ path: configPath, expectedStamp: stamp, tier: action.tier }); break
       case 'web.configure': outcome = await configureWeb({ ...input, provider: action.provider }); break
-      case 'prefs.set': outcome = await setPrefs({ ...input, request: action }); break
+      case 'coordination.set': outcome = await setCoordination({ ...input, ackTimeoutMs: action.ackTimeoutMs }); break
       case 'model.refresh': {
         const providers = loaded.config.providers
         if (!providers[action.provider]) throw new Error('连接已不存在，请重新读取')
@@ -216,7 +229,7 @@ export function createSettings(context: SettingsContext) {
     if (action.type.startsWith('model.') || action.type.startsWith('provider.')) return '已保存；之后解析模型配置时采用，已有 Agent 的选择保留' + cacheNote
     if (action.type.startsWith('role.')) return '已保存；后续创建采用，已有成员保留'
     if (action.type === 'web.configure') return '已保存；下一次工具调用采用，已有工作保持原配置'
-    if (action.type === 'prefs.set') return '已保存；运行中的入口随后采用，离线入口下次启动采用'
+    if (action.type === 'coordination.set') return '已保存；运行中的入口随后采用，离线入口下次启动采用'
     return '已保存；下次装配时采用，已有工作保持原配置'
   }
   async function catalog(selection?: ModelSelectionRef, request?: ModelSwitchRequest) {

@@ -19,10 +19,15 @@ test('原生保存后新成员采用新档位与独立思考，入口和已有�
   const link = linkOf<NativeResponse>(await Bun.connect({ unix: f.manager.socketPath, socket: socketHandlers() }) as never)
   const responses: NativeResponse[] = []; link.onMessage(v => responses.push(v))
   let stamp: string | null = null
+  let preferencesStamp: string | null = null
   async function request(action?: SettingsAction) {
     const request = crypto.randomUUID()
-    const result = await runNativeSettings({ request, home: f.root, base: identity.base, configPath: identity.base + '/config.json', ...(action ? { stamp, action } : {}) }, {})
-    if (result.snapshot) stamp = result.snapshot.stamp
+    const targetStamp = action?.type === 'prefs.set' ? preferencesStamp : stamp
+    const result = await runNativeSettings({ request, home: f.root, base: identity.base, configPath: identity.base + '/config.json', ...(action ? { stamp: targetStamp, action } : {}) }, {})
+    if (result.snapshot) {
+      stamp = result.snapshot.stamp
+      preferencesStamp = result.snapshot.preferencesStamp ?? null
+    }
     return result
   }
   try {

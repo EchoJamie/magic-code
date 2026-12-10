@@ -1,7 +1,7 @@
 import { captureCollaborationNative, enrichNativeWork, mergeCollaborationNative, projectWorks, runRowOf, storedRunOf } from '@magic/host'
 import { STORED_RUNS_LIMIT } from '@magic/host'
 import { readSessionCatalog } from '@magic/conversation'
-import { loadConfig } from '@magic/state'
+import { loadPreferences } from '@magic/state'
 import { readGitContext } from '@magic/resources'
 import { existsSync } from 'node:fs'
 import { CONTROL_PREVIEW_TEXT_BYTES } from '@magic/contracts'
@@ -124,17 +124,18 @@ export function installProjection(ctx: ManagerContext): void {
   }
 
   function publishPreferences(except?: ClientConn): void {
-    const config = loadConfig({ magic: options.magic }).config
+    const prefs = loadPreferences({ magic: options.magic }).preferences
     for (const conn of clients.values()) if (conn !== except) conn.link.send({
       t: 'ev', gen: null, event: {
         id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'prefs.state', data: {
-          ...(config.statusLine === undefined ? {} : { statusLine: config.statusLine }),
-          turnDuration: config.turnDuration ?? 'elapsed',
-          themePreset: config.theme?.preset ?? 'crisp-obsidian',
-          themeMode: config.theme?.mode ?? 'auto',
+          ...(prefs.statusLine === undefined ? {} : { statusLine: prefs.statusLine }),
+          turnDuration: prefs.turnDuration ?? 'elapsed',
+          themePreset: prefs.theme?.preset ?? 'crisp-obsidian',
+          themeMode: prefs.theme?.mode ?? 'auto',
           // 动效读取口径：`motion.style` 说了算（缺省星芒）。
-          spinnerStyle: config.motion?.style ?? 'starburst',
-          voice: config.experimental?.voice === true,
+          spinnerStyle: prefs.motion?.style ?? 'starburst',
+          voice: prefs.experimental?.voice === true,
+          inputMode: prefs.inputMode ?? 'queue',
         }
       }
     })

@@ -32,6 +32,7 @@ import type {
   ModelInfoSnapshot,
   ModelSwitchRequest,
   ResumeResolution,
+  UserPreferences,
 } from '@magic/contracts'
 import { createProjectRules, readGitContext } from '@magic/resources'
 import { join } from 'node:path'
@@ -46,6 +47,7 @@ import { cacheAccessFor } from '@magic/host'
 import { createFileModelInfoCache } from '@magic/host'
 import { resolveModelChoice } from '@magic/host'
 import type { LoadedConfig } from '@magic/state'
+import { loadPreferences } from '@magic/state'
 
 /** 这一层要的那几件——**都是「从外面拿的值」**，判断一件都不在这儿。 */
 export type TerminalInputs = {
@@ -54,6 +56,8 @@ export type TerminalInputs = {
   readonly reopen?: () => Promise<void>
   /** 已加载的配置——窗口按它认工作区与当下那个模型的窗（**不重新加载一遍**）。 */
   readonly loaded: LoadedConfig
+  /** 已加载的个人偏好——缺省从 `<magic.base>/preferences.json` 读取。 */
+  readonly preferences?: UserPreferences | undefined
   readonly magic: MagicHome
   /** 启动目录——配置没写 `workspaceRoots` 时它就是默认根。 */
   readonly cwd: string
@@ -142,6 +146,7 @@ export function startupResumeNotes(resume: ResumeResolution | undefined): readon
 
 export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOptions> {
   const { client, loaded, cwd } = inputs
+  const prefs = inputs.preferences ?? loadPreferences({ magic: inputs.magic }).preferences
   const effectiveSession = effectiveResumeSession(client.resume, inputs.session)
   const startupNotes = startupResumeNotes(client.resume)
   let suppressedResumeLine = client.resume === undefined ? undefined : resumeLineText(client.resume)
@@ -158,13 +163,13 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
   return {
     copyText: writeClipboardText,
     transport: terminalSettings(clientTransport(client), inputs.magic, workspaceOf(loaded, cwd), inputs.switch),
-    statusLine: loaded.config.statusLine,
-    themePreset: loaded.config.theme?.preset, themeMode: loaded.config.theme?.mode,
+    statusLine: prefs.statusLine,
+    themePreset: prefs.theme?.preset, themeMode: prefs.theme?.mode,
     // 动效读取口径：`motion.style` 说了算（缺省星芒）。
-    spinnerStyle: loaded.config.motion?.style ?? 'starburst',
-    turnDuration: loaded.config.turnDuration ?? 'elapsed', inputMode: loaded.config.inputMode ?? 'queue',
+    spinnerStyle: prefs.motion?.style ?? 'starburst',
+    turnDuration: prefs.turnDuration ?? 'elapsed', inputMode: prefs.inputMode ?? 'queue',
     // 实验性 · 语音输入（D75）——**缺省关**；`/config` 里那一按改的是配置文件，此后这一格随它走
-    voiceEnabled: loaded.config.experimental?.voice === true,
+    voiceEnabled: prefs.experimental?.voice === true,
     detached: (listener) => client.onDetached(listener),
     ...(inputs.reopen === undefined ? {} : { reopen: inputs.reopen }),
     // **没有 `boot`**：恢复是**执行者**那一头的事（它在装配之后、收第一条命令之前跑完）。

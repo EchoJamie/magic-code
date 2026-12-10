@@ -187,6 +187,10 @@ struct DraftFooter: View {
     var cancel: () -> Void
     var action: (() -> SettingsValue?)?
     var canSave = true
+    var isPreferences = false
+    private var targetStamp: String? {
+        isPreferences ? model.settingsSnapshot?.preferencesStamp : model.settingsSnapshot?.stamp
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Divider().padding(.vertical, 4)
@@ -195,9 +199,9 @@ struct DraftFooter: View {
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             Text(boundary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if draft.stamp != model.settingsSnapshot?.stamp {
+            if draft.stamp != targetStamp {
                 Text("配置已在别处更新。可保留输入并采用当前版本，然后再次保存。").font(.caption).foregroundStyle(MagicStyle.warning)
-                Button("保留输入，使用当前版本") { draft.stamp = model.settingsSnapshot?.stamp; draft.objectWillChange.send() }.disabled(model.settingsBusy)
+                Button("保留输入，使用当前版本") { draft.stamp = targetStamp; draft.objectWillChange.send() }.disabled(model.settingsBusy)
             }
             HStack {
                 Button("返回", action: cancel).disabled(model.settingsBusy).keyboardShortcut(.cancelAction)
@@ -363,7 +367,7 @@ struct GeneralSettingsPage: View {
                     Picker("忙时输入处理（inputMode）", selection: Binding(
                         get: { currentMode },
                         set: { value in
-                            model.applySettings(.object(["type": .string("prefs.set"), "inputMode": .string(value)]), stamp: snapshot.stamp, key: "general-input-mode")
+                            model.applySettings(.object(["type": .string("prefs.set"), "inputMode": .string(value)]), stamp: snapshot.preferencesStamp, key: "general-input-mode")
                         }
                     )) {
                         Text("队列按序发送（queue）").tag("queue")
@@ -380,7 +384,7 @@ struct GeneralSettingsPage: View {
                         }
                         Spacer()
                         Button(voiceEnabled ? "已启用（点击关闭）" : "已关闭（点击启用）") {
-                            model.applySettings(.object(["type": .string("prefs.set"), "voice": .bool(!voiceEnabled)]), stamp: snapshot.stamp, key: "general-voice")
+                            model.applySettings(.object(["type": .string("prefs.set"), "voice": .bool(!voiceEnabled)]), stamp: snapshot.preferencesStamp, key: "general-voice")
                         }
                         .disabled(model.settingsBusy)
                     }

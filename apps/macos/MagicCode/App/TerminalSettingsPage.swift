@@ -6,12 +6,14 @@ struct TerminalSettingsPage: View {
     @ObservedObject var drafts: SettingsDrafts
     var body: some View {
         let currentDuration = snapshot.configuration["turnDuration"].text == "active" ? "active" : "elapsed"
+        let styleText = snapshot.configuration["motion"]["style"].text
+        let currentMotionStyle = ["starburst", "dots", "breathe", "off"].contains(styleText) ? styleText : "starburst"
         TerminalPreferencesEditor(model: model, snapshot: snapshot, drafts: drafts, draft: drafts.draft("terminal-fields", .object([
             "cells": snapshot.configuration["statusLine"]["cells"],
             "color": .bool(snapshot.configuration["statusLine"]["color"] == .null || snapshot.configuration["statusLine"]["color"].flag),
-            "reducedMotion": .bool(snapshot.configuration["motion"]["reduced"].flag),
+            "motionStyle": .string(currentMotionStyle),
             "turnDuration": .string(currentDuration)
-        ]), stamp: snapshot.stamp))
+        ]), stamp: snapshot.preferencesStamp))
     }
 }
 
@@ -40,7 +42,7 @@ struct TerminalPreferencesEditor: View {
                         Text("› 帮我整理会话与通知").foregroundStyle(.secondary)
                         Text("等待你的下一条交代。").foregroundStyle(.secondary)
                         Divider()
-                        TimelineView(.animation(minimumInterval: 0.2, paused: draft.value["reducedMotion"].flag || !draft.value["color"].flag)) { timeline in
+                        TimelineView(.animation(minimumInterval: 0.2, paused: draft.value["motionStyle"].text == "off" || !draft.value["color"].flag)) { timeline in
                             let colors = snapshot.preview["colors"].array
                             let index = colors.isEmpty ? 0 : Int(timeline.date.timeIntervalSince1970 * 5) % colors.count
                             let color = colors.isEmpty ? Color.primary : previewColor(colors[index].text)
@@ -97,8 +99,19 @@ struct TerminalPreferencesEditor: View {
 
             SettingsCard(title: "颜色与动效") {
                 Toggle("状态行上色", isOn: draft.flag("color", default: true))
-                Toggle("减少动效", isOn: draft.flag("reducedMotion"))
-                Text("减少动效停止亮度变化，耗时读数仍然更新。以上调整先显示在预览中，保存后应用。").font(.caption).foregroundStyle(.secondary)
+                Picker("动效图标风格（motion.style）", selection: Binding(
+                    get: {
+                        let style = draft.value["motionStyle"].text
+                        return ["starburst", "dots", "breathe", "off"].contains(style) ? style : "starburst"
+                    },
+                    set: { draft.put("motionStyle", .string($0)) }
+                )) {
+                    Text("星芒（starburst，默认）").tag("starburst")
+                    Text("点阵（dots）").tag("dots")
+                    Text("呼吸（breathe）").tag("breathe")
+                    Text("无图标（off）").tag("off")
+                }
+                Text("选择 off 将停止动效图标亮度变化，耗时读数仍然更新。以上调整先显示在预览中，保存后应用。").font(.caption).foregroundStyle(.secondary)
             }.toggleStyle(.switch)
 
             DraftFooter(
@@ -108,13 +121,15 @@ struct TerminalPreferencesEditor: View {
                 boundary: "一并保存耗时口径、字段顺序、颜色与动效；当前终端随后采用。模拟宽度仅用于预览。",
                 cancel: { drafts.discard("terminal-fields") },
                 action: {
-                    .object([
+                    let style = draft.value["motionStyle"].text
+                    return .object([
                         "type": .string("prefs.set"),
                         "statusLine": statusLine,
-                        "reducedMotion": draft.value["reducedMotion"],
+                        "motionStyle": .string(["starburst", "dots", "breathe", "off"].contains(style) ? style : "starburst"),
                         "turnDuration": .string(draft.value["turnDuration"].text == "active" ? "active" : "elapsed")
                     ])
-                }
+                },
+                isPreferences: true
             )
         }
         .onChange(of: draft.value) { _, _ in preview() }
@@ -126,7 +141,7 @@ struct TerminalPreferencesEditor: View {
         var values = draft.value["cells"].array; values.swapAt(from, to); draft.put("cells", .array(values))
     }
     private func preview() {
-        model.readSettings(preview: .object(["statusLine": statusLine, "columns": .number(Double(columns)), "reducedMotion": draft.value["reducedMotion"]]))
+        model.readSettings(preview: .object(["statusLine": statusLine, "columns": .number(Double(columns)), "reducedMotion": .bool(draft.value["motionStyle"].text == "off")]))
     }
     private func previewColor(_ value: String) -> Color {
         guard value.hasPrefix("#"), let hex = UInt64(value.dropFirst(), radix: 16) else { return .primary }

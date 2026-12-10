@@ -40,7 +40,7 @@ describe('配置 state 服务', () => {
     const seen: number[] = []
     const off = state.subscribe(revision => seen.push(revision))
     try {
-      const result = await state.update({ update: raw => ({ ok: true, raw: { ...raw, statusLine: { cells: [] } } }) })
+      const result = await state.update({ update: raw => ({ ok: true, raw: { ...raw, debugMode: true } }) })
       expect(result.ok).toBe(true)
       expect(state.revision()).toBe(1)
       expect(seen).toEqual([1])

@@ -18,7 +18,7 @@ import { statusLinePreview } from '@magic/shell'
 import { cliGround, waitFor } from './resident-cli-fixture.ts'
 
 test('Swift 原生配置保存与真实 Engine 动态采用、TUI 本地保存、双入口冲突；不装配 Agent', async () => {
-  const g = cliGround(), magic = { base: g.base, home: g.home }, path = join(g.base, 'config.json')
+  const g = cliGround(), magic = { base: g.base, home: g.home }, path = join(g.base, 'config.json'), prefsPath = join(g.base, 'preferences.json')
   const started = await startManager({ paths: runPathsOf(magic, g.root), magic, launch: { spawn() { throw new Error('设置不应创建 Agent') } } })
   if (started.role !== 'manager') throw new Error('管理者未启动')
   const manager = started.manager
@@ -29,18 +29,18 @@ test('Swift 原生配置保存与真实 Engine 动态采用、TUI 本地保存�
   const request = (action?: SettingsAction, stamp?: string | null) => runNativeSettings({ request: crypto.randomUUID(), home: g.home, base: g.base, configPath: path, ...(action ? { action, stamp } : {}) }, {})
   try {
     const before = (await request()).snapshot!
-    const saved = await request({ type: 'prefs.set', statusLine: { cells: ['workspace', 'session'], color: false }, motionStyle: 'off' }, before.stamp)
+    const saved = await request({ type: 'prefs.set', statusLine: { cells: ['workspace', 'session'], color: false }, motionStyle: 'off' }, before.preferencesStamp ?? null)
     expect(saved.saved).toBe(true)
     await waitFor(() => events.some(e => e.kind === 'prefs.state' && e.data.spinnerStyle === 'off'))
-    const content = readFileSync(path, 'utf8')
-    const conflict = await request({ type: 'prefs.set', motionStyle: 'starburst' }, before.stamp)
-    expect(conflict.saved).toBe(false); expect(conflict.error).toContain('修改'); expect(readFileSync(path, 'utf8')).toBe(content)
+    const content = readFileSync(prefsPath, 'utf8')
+    const conflict = await request({ type: 'prefs.set', motionStyle: 'starburst' }, before.preferencesStamp ?? null)
+    expect(conflict.saved).toBe(false); expect(conflict.error).toContain('修改'); expect(readFileSync(prefsPath, 'utf8')).toBe(content)
     events.length = 0
     terminal.send({ type: 'prefs.set', motionStyle: 'starburst' })
     await waitFor(() => events.some(e => e.kind === 'prefs.state' && e.data.spinnerStyle !== 'off'))
     expect((await request()).snapshot!.configuration.motion).toEqual({})
     events.length = 0
-    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), statusLine: { cells: ['model', 'context'] } }))
+    writeFileSync(prefsPath, JSON.stringify({ ...JSON.parse(readFileSync(prefsPath, 'utf8')), statusLine: { cells: ['model', 'context'] } }))
     await waitFor(() => events.some(e => e.kind === 'prefs.state' && e.data.statusLine?.cells[0] === 'model'))
     expect((await request()).snapshot!.configuration.statusLine).toEqual({ cells: ['model', 'context'] })
     expect(manager.executors()).toEqual([])
@@ -48,7 +48,7 @@ test('Swift 原生配置保存与真实 Engine 动态采用、TUI 本地保存�
 }, 60000)
 
 test('TS 与 Swift 按同一文件格式交叉编辑，字段校验、凭据隐藏及未知字段保留一致', async () => {
-  const g = ground(), env = { MAGIC_LOCAL_API_KEY: 'ENV_SECRET_SENTINEL' }
+  const g = ground(), prefsPath = join(g.base, 'preferences.json'), env = { MAGIC_LOCAL_API_KEY: 'ENV_SECRET_SENTINEL' }
   const settings = createSettings({ magic: g, environment: env, fetch: async () => { throw new Error('本地编辑不得联网') } })
   const actions: SettingsAction[] = [
     { type: 'provider.save', provider: 'local', baseURL: 'http://localhost:9010/custom/v1', auth: 'none', protocol: 'responses' },
@@ -58,28 +58,33 @@ test('TS 与 Swift 按同一文件格式交叉编辑，字段校验、凭据隐�
     { type: 'mcp.save', name: 'local', server: { command: 'echo', args: ['中文'] }, secrets: { PRIVATE_TOKEN: 'MCP_SECRET_SENTINEL' } },
     { type: 'sources.set', source: 'rules.sources', paths: ['~/规则', '/tmp/来源'] },
     { type: 'workspace.set', roots: [g.home] },
+    { type: 'coordination.set', ackTimeoutMs: 3600000 },
     { type: 'prefs.set', statusLine: { cells: ['workspace', 'model'], color: false }, motionStyle: 'off' },
     { type: 'diagnostics.set', debugMode: true, logLevel: 'trace' },
     { type: 'provider.save', provider: 'local', name: '重命名', apiKey: 'KEY_SECRET_SENTINEL' },
     { type: 'model.override', provider: 'local', model: '原始型号/Case-Sensitive', override: null },
     { type: 'role.remove', id: 'review' }, { type: 'mcp.remove', name: 'local' },
+    { type: 'coordination.set', ackTimeoutMs: null },
     { type: 'workspace.set', roots: null }, { type: 'prefs.set', motionStyle: 'starburst' },
   ]
   writeFileSync(g.configPath, JSON.stringify({ future: { nested: ['保留', { enabled: true }] } }), { mode: 0o600 })
+  writeFileSync(prefsPath, JSON.stringify({ future: { retained: '保留偏好' } }), { mode: 0o600 })
   try {
     for (const action of actions) {
-      const before = readFileSync(g.configPath, 'utf8')
-      await settings.apply(action, configStamp(g.configPath))
-      const expected = JSON.parse(readFileSync(g.configPath, 'utf8'))
-      writeFileSync(g.configPath, before)
-      const result = await runNativeSettings({ ...g, action, stamp: configStamp(g.configPath) }, env)
+      const targetPath = action.type === 'prefs.set' ? prefsPath : g.configPath
+      const before = readFileSync(targetPath, 'utf8')
+      await settings.apply(action, configStamp(targetPath))
+      const expected = JSON.parse(readFileSync(targetPath, 'utf8'))
+      writeFileSync(targetPath, before)
+      const result = await runNativeSettings({ ...g, action, stamp: configStamp(targetPath) }, env)
       expect(result.error).toBeUndefined(); expect(result.saved).toBe(true)
-      expect(JSON.parse(readFileSync(g.configPath, 'utf8'))).toEqual(expected)
+      expect(JSON.parse(readFileSync(targetPath, 'utf8'))).toEqual(expected)
       expect(result.snapshot?.stamp).toBe(configStamp(g.configPath))
+      expect(result.snapshot?.preferencesStamp ?? null).toBe(configStamp(prefsPath))
       expect(result.snapshot?.configuration).toEqual((await settings.read()).configuration)
       expect(result.snapshot?.catalog).toEqual((await settings.read()).catalog)
       expect(JSON.stringify(result)).not.toMatch(/(?:KEY|ENV|MCP)_SECRET_SENTINEL/)
-      expect(statSync(g.configPath).mode & 0o777).toBe(0o600)
+      expect(statSync(targetPath).mode & 0o777).toBe(0o600)
     }
     for (const action of [
       { type: 'provider.save', provider: 'local', baseURL: 'https://user:password@example.com', apiKey: 'KEY_SECRET_SENTINEL' },
@@ -146,7 +151,7 @@ test('两端对规范化目录别名使用同一把锁；任一端持锁时另�
     expect((await runNativeSettings(request)).snapshot?.stamp).toBe(stamp)
     const held = await acquireFileLock(g.configPath)
     try {
-      const blocked = await runNativeSettings({ ...request, stamp, action: { type: 'prefs.set', motionStyle: 'off' } })
+      const blocked = await runNativeSettings({ ...request, stamp, action: { type: 'diagnostics.set', debugMode: true } })
       expect(blocked.saved).toBe(false); expect(blocked.error).toContain('正在写入')
     } finally { held.release() }
     const release = await holdNativeSettingsLock(request)
@@ -154,11 +159,11 @@ test('两端对规范化目录别名使用同一把锁；任一端持锁时另�
       const blocked = await editConfigFile({ path: g.configPath, expectedStamp: stamp, update: raw => ({ ok: true, raw: { ...raw, debugMode: true } }) })
       expect(blocked.ok).toBe(false); expect(readFileSync(g.configPath, 'utf8')).toBe('{}')
     } finally { await release() }
-    const saved = await runNativeSettings({ ...request, stamp, action: { type: 'prefs.set', motionStyle: 'off' } })
+    const saved = await runNativeSettings({ ...request, stamp, action: { type: 'diagnostics.set', debugMode: true } })
     expect(saved.saved).toBe(true)
-    const stale = await editConfigFile({ path: g.configPath, expectedStamp: stamp, update: raw => ({ ok: true, raw: { ...raw, debugMode: true } }) })
+    const stale = await editConfigFile({ path: g.configPath, expectedStamp: stamp, update: raw => ({ ok: true, raw: { ...raw, debugMode: false } }) })
     expect(stale.ok).toBe(false)
-    expect(JSON.parse(readFileSync(g.configPath, 'utf8'))).toEqual({ motion: { style: 'off' } })
+    expect(JSON.parse(readFileSync(g.configPath, 'utf8'))).toEqual({ debugMode: true })
   } finally { g.close() }
 }, 60000)
 
@@ -239,18 +244,27 @@ test('Models.dev 检索：App 与 TS 对同一份资料给出同样的候选，�
 }, 60000)
 
 test('配置目标与指纹分别核对，坏 JSON 不覆盖，Engine 状态不是保存前提', async () => {
-  const g = ground()
+  const g = ground(), prefsPath = join(g.base, 'preferences.json')
   try {
     await expect(runNativeSettings({ ...g, configPath: join(g.home, 'other.json') }, {})).rejects.toThrow('配置路径')
     writeFileSync(g.configPath, '{ broken')
     const before = readFileSync(g.configPath, 'utf8')
-    const bad = await runNativeSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'prefs.set', motionStyle: 'off' } }, {})
+    const bad = await runNativeSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'diagnostics.set', debugMode: true } }, {})
     expect(bad.saved).toBe(false); expect(bad.error).toBeDefined(); expect(readFileSync(g.configPath, 'utf8')).toBe(before)
     writeFileSync(g.configPath, '{}')
     const read = await runNativeSettings(g, {})
-    writeFileSync(g.configPath, '{"motion":{"reduced":false}}')
-    const conflict = await runNativeSettings({ ...g, stamp: read.snapshot!.stamp, action: { type: 'prefs.set', motionStyle: 'off' } }, {})
+    writeFileSync(g.configPath, '{"debugMode":true}')
+    const conflict = await runNativeSettings({ ...g, stamp: read.snapshot!.stamp, action: { type: 'diagnostics.set', debugMode: false } }, {})
     expect(conflict.saved).toBe(false); expect(conflict.error).toContain('已被修改')
+
+    writeFileSync(prefsPath, '{ broken-prefs')
+    const badPrefs = await runNativeSettings({ ...g, stamp: configStamp(prefsPath), action: { type: 'prefs.set', motionStyle: 'off' } }, {})
+    expect(badPrefs.saved).toBe(false); expect(badPrefs.error).toBeDefined(); expect(readFileSync(prefsPath, 'utf8')).toBe('{ broken-prefs')
+    writeFileSync(prefsPath, '{}')
+    const prefsRead = await runNativeSettings(g, {})
+    writeFileSync(prefsPath, '{"motion":{"style":"dots"}}')
+    const prefsConflict = await runNativeSettings({ ...g, stamp: prefsRead.snapshot!.preferencesStamp ?? null, action: { type: 'prefs.set', motionStyle: 'off' } }, {})
+    expect(prefsConflict.saved).toBe(false); expect(prefsConflict.error).toContain('已被修改')
   } finally { g.close() }
 }, 60000)
 
@@ -266,7 +280,10 @@ test('原生模型列表与 TS 缓存互通：非认证编辑沿用，换凭据�
   const settings = createSettings({ magic: g, environment: {}, fetch: (input, init) =>
     String(input) === 'https://models.dev/api.json' ? Promise.resolve(Response.json(nativeModelsDevCatalog)) : fetch(input, init) })
   const row = (snapshot: Pick<SettingsSnapshot, 'catalog'>) => snapshot.catalog[0] as ModelCatalogRow
-  const native = (action?: SettingsAction) => runNativeSettings({ ...g, ...(action ? { action, stamp: configStamp(g.configPath) } : {}) })
+  const native = (action?: SettingsAction) => runNativeSettings({
+    ...g,
+    ...(action ? { action, stamp: action.type === 'prefs.set' ? configStamp(join(g.base, 'preferences.json')) : configStamp(g.configPath) } : {}),
+  })
   try {
     writeFileSync(g.configPath, JSON.stringify({ providers: { official: { vendor: 'deepseek', baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: 'FIRST_SECRET' } } }))
     const refreshed = await native({ type: 'model.refresh', provider: 'official' })

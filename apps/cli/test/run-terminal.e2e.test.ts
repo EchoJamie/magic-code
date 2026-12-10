@@ -1165,7 +1165,7 @@ test('实验性 · 语音输入：缺省不接（无焦点上报）；`/config` 
 test('实验性 · 语音输入：配置里已开 → 启动即接（`?1004h`）；「开模式立即上报」不落回显', async () => {
   const runs = runArtifacts('magic-d75-voice-boot-runs-')
   const fixture = startFixture({ turns: [] })
-  const sandbox = createSandbox({ baseURL: fixture.baseURL, config: { experimental: { voice: true } } })
+  const sandbox = createSandbox({ baseURL: fixture.baseURL, preferences: { experimental: { voice: true } } })
   const host = await startResidentHost(sandbox, join(runs, 'host'))
   let window: UiSession | undefined
 

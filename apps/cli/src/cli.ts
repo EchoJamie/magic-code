@@ -190,12 +190,12 @@ function localMagicHome() {
 
 async function offlineSettings(): Promise<number> {
   if (process.stdin.isTTY !== true) throw new Error('本地设置需要一个终端，请在终端里运行 magic --settings')
-  const { loadConfig } = await import('@magic/state')
+  const { loadConfig, loadPreferences } = await import('@magic/state')
   const { terminalSettings } = await import('@magic/host')
   const { runTui } = await import('@magic/shell')
   const { writeClipboardText } = await import('@magic/client')
   const { readGitContext } = await import('@magic/resources')
-  const magic = localMagicHome(), loaded = loadConfig({ magic }), workspace = workspaceOf(loaded, process.cwd())
+  const magic = localMagicHome(), loaded = loadConfig({ magic }), prefs = loadPreferences({ magic }).preferences, workspace = workspaceOf(loaded, process.cwd())
   const primaryRoot = workspace.roots()[0] ?? process.cwd()
   const readGitState = (dir = primaryRoot) => {
     const git = readGitContext(dir)
@@ -207,13 +207,13 @@ async function offlineSettings(): Promise<number> {
     transport: terminalSettings({ send() { throw new Error('离线设置不执行运行命令') }, subscribe() { return () => {} } }, magic, workspace, undefined, true),
     copyText: writeClipboardText, magicBase: magic.base, dataDir: magic.base, home: magic.home, workspaceRoots: workspace.roots(),
     gitState: readGitState(primaryRoot), readGit: readGitState,
-    statusLine: loaded.config.statusLine,
-    themePreset: loaded.config.theme?.preset, themeMode: loaded.config.theme?.mode,
+    statusLine: prefs.statusLine,
+    themePreset: prefs.theme?.preset, themeMode: prefs.theme?.mode,
     // 动效读取口径：`motion.style` 说了算（缺省星芒）。
-    spinnerStyle: loaded.config.motion?.style ?? 'starburst',
+    spinnerStyle: prefs.motion?.style ?? 'starburst',
     // 实验性 · 语音输入（D75）——缺省关；离线设置里也能开关（写盘由设置那一跳负责）
-    voiceEnabled: loaded.config.experimental?.voice === true,
-    turnDuration: loaded.config.turnDuration, inputMode: loaded.config.inputMode ?? 'queue',
+    voiceEnabled: prefs.experimental?.voice === true,
+    turnDuration: prefs.turnDuration, inputMode: prefs.inputMode ?? 'queue',
     receipts: ['本地设置：/model 管理模型与连接，/config 查看配置。保存不启动 Engine；退出后运行 magic 开始工作。'],
   })
   await tui.waitUntilExit(); return 0

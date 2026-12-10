@@ -206,6 +206,7 @@ export type ManagerContext = {
   configuration: { stamp: string | null; error?: string }
   native: Native
   closeConfigWatch: () => Promise<void>
+  closePreferencesWatch: () => Promise<void>
   runStops: RunStops
   probe: ReturnType<typeof setInterval>
   reconcileTimer?: ReturnType<typeof setInterval>

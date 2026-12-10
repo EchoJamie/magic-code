@@ -8,7 +8,7 @@ final class NativeTests: XCTestCase {
         for failures in [1, 2] {
             var reads = 0, writes = 0
             let request = SettingsValue.object(["request": .string("write"), "home": .string("/fixture"), "base": .string("/fixture"), "configPath": .string("/fixture/config.json"),
-                "stamp": .null, "action": .object(["type": .string("prefs.set"), "reducedMotion": .bool(true)])])
+                "stamp": .null, "action": .object(["type": .string("prefs.set"), "motionStyle": .string("off")])])
             let result = await SettingsCall.perform(request: request, apply: { _, _ in writes += 1; return "已保存" }, read: {
                 reads += 1
                 if reads <= failures { throw WireError.invalid("本次快照不可读") }
@@ -1232,7 +1232,7 @@ final class NativeTests: XCTestCase {
         model.readSettings(); try await eventually { !model.settingsBusy }
         let initial = try XCTUnwrap(model.settingsSnapshot)
         let action: SettingsValue = .object(["type": .string("prefs.set"), "motionStyle": .string("off")])
-        model.applySettings(action, stamp: initial.stamp, key: "receipt-success")
+        model.applySettings(action, stamp: initial.preferencesStamp, key: "receipt-success")
         XCTAssertTrue(model.settingsBusy)
         // 同一 MainActor 回合内排队，确定刷新发生在写调用完成之后。
         model.readSettings()
@@ -1243,9 +1243,9 @@ final class NativeTests: XCTestCase {
         XCTAssertEqual(model.settingsSnapshot?.configuration["motion"]["style"], .string("off"))
 
         let saved = try XCTUnwrap(model.settingsSnapshot)
-        let path = URL(fileURLWithPath: saved.configPath)
-        try Data("{\"motion\":{\"style\":\"dots\"}}".utf8).write(to: path)
-        model.applySettings(action, stamp: saved.stamp, key: "receipt-conflict")
+        let prefsPath = URL(fileURLWithPath: try XCTUnwrap(saved.preferencesPath))
+        try Data("{\"motion\":{\"style\":\"dots\"}}".utf8).write(to: prefsPath)
+        model.applySettings(action, stamp: saved.preferencesStamp, key: "receipt-conflict")
         model.readSettings()
         try await eventually { !model.settingsBusy }
         let conflict = try XCTUnwrap(model.settingsError)
@@ -1253,12 +1253,12 @@ final class NativeTests: XCTestCase {
         XCTAssertNil(model.settingsSavedKey)
         XCTAssertNil(model.settingsNote)
         let refreshed = try XCTUnwrap(model.settingsSnapshot)
-        XCTAssertNotEqual(refreshed.stamp, saved.stamp, "保留写失败时仍须刷新配置基线")
+        XCTAssertNotEqual(refreshed.preferencesStamp, saved.preferencesStamp, "保留写失败时仍须刷新偏好基线")
         XCTAssertEqual(refreshed.configuration["motion"]["style"], .string("dots"))
         model.readSettings(); try await eventually { !model.settingsBusy }
         XCTAssertEqual(model.settingsError, conflict, "后续读取不能冒充写失败已经解决")
 
-        model.applySettings(action, stamp: refreshed.stamp, key: "receipt-recovered")
+        model.applySettings(action, stamp: refreshed.preferencesStamp, key: "receipt-recovered")
         XCTAssertNil(model.settingsSavedKey, "新操作须先清除旧成功标记")
         model.readSettings()
         try await eventually { !model.settingsBusy }
@@ -1281,7 +1281,7 @@ final class NativeTests: XCTestCase {
         XCTAssertNil(model.settingsError, "修复配置后成功重读应清除原读失败")
         let snapshot = try XCTUnwrap(model.settingsSnapshot)
 
-        model.applySettings(.object(["type": .string("prefs.set"), "reducedMotion": .bool(true)]), stamp: snapshot.stamp, key: "before-read-failure")
+        model.applySettings(.object(["type": .string("prefs.set"), "motionStyle": .string("off")]), stamp: snapshot.preferencesStamp, key: "before-read-failure")
         try await eventually { !model.settingsBusy }
         XCTAssertNil(model.settingsError)
         XCTAssertEqual(model.settingsSavedKey, "before-read-failure")
@@ -1316,7 +1316,8 @@ final class NativeTests: XCTestCase {
             try await assertFrameRender(window, name: "u116-\(category.id)-empty-light"); window.close()
         }
         func save(_ action: SettingsValue, key: String) async throws {
-            model.applySettings(action, stamp: model.settingsSnapshot?.stamp, key: key)
+            let targetStamp = action["type"].text == "prefs.set" ? model.settingsSnapshot?.preferencesStamp : model.settingsSnapshot?.stamp
+            model.applySettings(action, stamp: targetStamp, key: key)
             try await eventually { !model.settingsBusy }
             XCTAssertNil(model.settingsError, model.settingsError ?? "")
             XCTAssertEqual(model.settingsSavedKey, key)
@@ -1352,11 +1353,12 @@ final class NativeTests: XCTestCase {
         try await assertFrameRender(small, name: "u116-advanced-small-bottom-dark")
         XCTAssertEqual(scroll.contentView.bounds.maxY, bottom, accuracy: 1); small.close()
         try await eventually { !model.settingsBusy }
-        let before = snapshot.stamp
-        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: snapshot.configPath))) as? [String: Any])
-        raw["motion"] = ["reduced": true]
-        try JSONSerialization.data(withJSONObject: raw).write(to: URL(fileURLWithPath: snapshot.configPath))
-        model.applySettings(.object(["type": .string("prefs.set"), "reducedMotion": .bool(false)]), stamp: before, key: "stale")
+        let before = snapshot.preferencesStamp
+        let prefsURL = URL(fileURLWithPath: try XCTUnwrap(snapshot.preferencesPath))
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: prefsURL)) as? [String: Any])
+        raw["motion"] = ["style": "dots"]
+        try JSONSerialization.data(withJSONObject: raw).write(to: prefsURL)
+        model.applySettings(.object(["type": .string("prefs.set"), "motionStyle": .string("off")]), stamp: before, key: "stale")
         try await eventually { !model.settingsBusy }; XCTAssertNotNil(model.settingsError); XCTAssertNil(model.settingsSavedKey)
         let error = try await hostView(SettingsView(model: model), size: NSSize(width: 1000, height: 860), appearance: .aqua)
         // onAppear重新读取，错误另由同一原生动作生成。
@@ -2145,13 +2147,12 @@ extension NativeTests {
         // 写入 defaultTier、inputMode、turnDuration、voice、ackTimeoutMs 与 branch 状态行格
         let prefsReq = SettingsValue.object([
             "request": .string("r2"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath),
-            "stamp": snap.stamp.map(SettingsValue.string) ?? .null,
+            "stamp": snap.preferencesStamp.map(SettingsValue.string) ?? .null,
             "action": .object([
                 "type": .string("prefs.set"),
                 "turnDuration": .string("active"),
                 "inputMode": .string("insert"),
                 "voice": .bool(true),
-                "ackTimeoutMs": .number(3600000),
                 "statusLine": .object(["cells": .strings(["session", "branch", "model"]), "color": .bool(true)]),
             ]),
         ])
@@ -2161,17 +2162,34 @@ extension NativeTests {
         XCTAssertEqual(prefsSnap.configuration["turnDuration"], .string("active"))
         XCTAssertEqual(prefsSnap.configuration["inputMode"], .string("insert"))
         XCTAssertEqual(prefsSnap.configuration["experimental"]["voice"], .bool(true))
-        XCTAssertEqual(prefsSnap.configuration["ackTimeoutMs"], .number(3600000))
         XCTAssertEqual(prefsSnap.configuration["statusLine"]["cells"], .strings(["session", "branch", "model"]))
+
+        let coordReq = SettingsValue.object([
+            "request": .string("r2b"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath),
+            "stamp": prefsSnap.stamp.map(SettingsValue.string) ?? .null,
+            "action": .object(["type": .string("coordination.set"), "ackTimeoutMs": .number(3600000)]),
+        ])
+        let coordResult = try await SettingsCall.run(metadataURL: helperApp.appendingPathComponent("Contents/Resources/settings-data.json"), request: coordReq, environment: [:])
+        XCTAssertTrue(coordResult.saved)
+        let coordSnap = try XCTUnwrap(coordResult.snapshot)
+        XCTAssertEqual(coordSnap.configuration["ackTimeoutMs"], .number(3600000))
 
         let tierReq = SettingsValue.object([
             "request": .string("r3"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath),
-            "stamp": prefsSnap.stamp.map(SettingsValue.string) ?? .null,
+            "stamp": coordSnap.stamp.map(SettingsValue.string) ?? .null,
             "action": .object(["type": .string("model.defaultTier"), "tier": .string("arcane")]),
         ])
         let tierResult = try await SettingsCall.run(metadataURL: helperApp.appendingPathComponent("Contents/Resources/settings-data.json"), request: tierReq, environment: [:])
         XCTAssertTrue(tierResult.saved)
         XCTAssertEqual(tierResult.snapshot?.configuration["defaultTier"], .string("arcane"))
+        let savedConfig = try SettingsFile.read(configPath)
+        XCTAssertNil(savedConfig.object["statusLine"])
+        XCTAssertNil(savedConfig.object["turnDuration"])
+        XCTAssertNil(savedConfig.object["inputMode"])
+        XCTAssertNil(savedConfig.object["experimental"])
+        let savedPrefs = try SettingsFile.read(try XCTUnwrap(coordSnap.preferencesPath))
+        XCTAssertNil(savedPrefs.object["ackTimeoutMs"])
+        XCTAssertNil(savedPrefs.object["providers"])
     }
 
     @MainActor func testNativeEvidencePathsGitContextAndAppPreferences() throws {

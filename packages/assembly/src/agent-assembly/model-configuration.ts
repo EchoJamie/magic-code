@@ -1,3 +1,4 @@
+import { PREFERENCES_FILE_NAME } from '@magic/contracts'
 import type {
   AgentModelConfig,
   EventStamper,
@@ -16,7 +17,7 @@ import { createWebSource, DEEPSEEK_WEB_ORIGIN } from '@magic/resources'
 import { bindModelChoice } from '@magic/host'
 import { configStamp as configStampOf } from '@magic/state'
 import { cacheAccessFor, connectionScopeChanged } from '@magic/host'
-import { removeProvider, saveDefaultTier, setPrefs } from '@magic/state'
+import { removeProvider, saveDefaultTier, setPreferences } from '@magic/state'
 import { loadConfig, type LoadedConfig } from '@magic/state'
 import { createFileModelInfoCache } from '@magic/host'
 import { createModelsDevResource } from '@magic/host'
@@ -53,6 +54,8 @@ export function createModelConfiguration(input: {
    * 据它判「外部改过没有」。开局那一刻先取一次（此后只有变才动）。
    */
   let configStamp = loaded.stamp === undefined ? configStampOf(loaded.path) : loaded.stamp
+  const preferencesPath = `${magic.base}/${PREFERENCES_FILE_NAME}`
+  let preferencesStamp = configStampOf(preferencesPath)
 
   const cacheAccessOf = (provider: string, config: ProviderConfig | undefined): ModelCacheAccess => {
     const resolved = config === undefined ? undefined : resolveConnection({ providerId: provider, config, env: environment })
@@ -307,9 +310,10 @@ export function createModelConfiguration(input: {
     save,
     remove,
     async setPrefs(request: PrefsSetRequest) {
-      const outcome = await setPrefs({ path: loaded.path, expectedStamp: configStamp, request })
-      if (outcome.ok) configStamp = configStampOf(loaded.path)
+      const outcome = await setPreferences({ path: preferencesPath, expectedStamp: preferencesStamp, request })
+      if (outcome.ok) preferencesStamp = configStampOf(preferencesPath)
       return outcome
     },
+    syncPreferences: () => { preferencesStamp = configStampOf(preferencesPath) },
   }
 }

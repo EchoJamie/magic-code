@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { createRecordsStore } from '@magic/data'
 import { createWorkspaceService, createSkills } from '@magic/resources'
 import { resolveModelChoice } from '@magic/host'
-import { loadConfig } from '@magic/state'
+import { loadConfig, loadPreferences } from '@magic/state'
 import { saveProvider } from '@magic/state'
 import { createSettings, type SettingsContext } from '@magic/host'
 import { configStamp } from '@magic/state'
@@ -13,15 +13,19 @@ import type { SettingsAction } from '@magic/contracts'
 const cleanups: (() => void)[] = []
 afterEach(() => { while (cleanups.length) cleanups.pop()!() })
 function setup() {
-  const g = cliGround(), workspace = join(g.root, 'workspace'), config = join(g.base, 'config.json')
+  const g = cliGround(), workspace = join(g.root, 'workspace'), config = join(g.base, 'config.json'), preferences = join(g.base, 'preferences.json')
   mkdirSync(workspace)
   const store = createRecordsStore({ dataDir: g.dataDir, workspace: [] })
   cleanups.push(() => { store.close(); g.close() })
   const context: SettingsContext = { magic: { base: g.base, home: g.home }, environment: {}, fetch: async () => new Response('{}') }
   const settings = createSettings(context)
-  return { ...g, workspace, config, store, settings, context,
-    apply: async (action: SettingsAction) => settings.apply(action, (await settings.read()).stamp),
-    raw: () => JSON.parse(readFileSync(config, 'utf8')) as Record<string, unknown> }
+  return { ...g, workspace, config, preferences, store, settings, context,
+    apply: async (action: SettingsAction) => {
+      const snap = await settings.read()
+      return settings.apply(action, action.type === 'prefs.set' ? (snap.preferencesStamp ?? null) : snap.stamp)
+    },
+    raw: () => JSON.parse(readFileSync(config, 'utf8')) as Record<string, unknown>,
+    rawPrefs: () => JSON.parse(readFileSync(preferences, 'utf8')) as Record<string, unknown> }
 }
 
 test('六类设置的实际配置消费：连接/映射/材料/角色/根/呈现，保留无关字段与零Session', async () => {
@@ -69,28 +73,34 @@ test('MCP 值只进不出，保留/替换/清除区分，浏览不执行命令',
 test('实验性 · 语音输入写进 experimental 段；关掉就把那一段整个摘掉（缺省＝关）', async () => {
   const g = setup()
   // 没配过＝没有那一段（**缺省关**，见 `ExperimentalConfig`）
-  expect(loadConfig({ magic: g.context.magic }).config.experimental).toBeUndefined()
+  expect(loadPreferences({ magic: g.context.magic }).preferences.experimental).toBeUndefined()
   await g.apply({ type: 'prefs.set', voice: true })
-  expect(loadConfig({ magic: g.context.magic }).config.experimental?.voice).toBe(true)
+  expect(loadPreferences({ magic: g.context.magic }).preferences.experimental?.voice).toBe(true)
   // 关掉：与「没配过」同义——不留一句从来不生效的话（同 `motion` 那条）
   await g.apply({ type: 'prefs.set', voice: false })
-  expect(loadConfig({ magic: g.context.magic }).config.experimental).toBeUndefined()
+  expect(loadPreferences({ magic: g.context.magic }).preferences.experimental).toBeUndefined()
 })
 
 test('首次文件新建/同mtime内容外改/两入口旧快照/损坏JSON均拒绝覆盖', async () => {
   const g = setup(); const before = await g.settings.read()
   await g.apply({ type: 'prefs.set', motionStyle: 'off' })
-  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'starburst' }, before.stamp)).rejects.toThrow('修改')
-  const snapshot = await g.settings.read(), time = statSync(g.config)
-  writeFileSync(g.config, JSON.stringify({ dataDir: g.dataDir, motion: { reduced: false } })); utimesSync(g.config, time.atime, time.mtime)
-  const external = readFileSync(g.config, 'utf8')
-  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'off' }, snapshot.stamp)).rejects.toThrow('修改')
-  expect(readFileSync(g.config, 'utf8')).toBe(external)
+  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'starburst' }, before.preferencesStamp ?? null)).rejects.toThrow('修改')
+  const snapshot = await g.settings.read(), time = statSync(g.preferences)
+  writeFileSync(g.preferences, JSON.stringify({ motion: { style: 'dots' } })); utimesSync(g.preferences, time.atime, time.mtime)
+  const external = readFileSync(g.preferences, 'utf8')
+  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'off' }, snapshot.preferencesStamp ?? null)).rejects.toThrow('修改')
+  expect(readFileSync(g.preferences, 'utf8')).toBe(external)
+  writeFileSync(g.preferences, '{broken-prefs')
+  await expect(g.settings.read()).rejects.toThrow('合法 JSON')
+  const prefsStamp = configStamp(g.preferences)
+  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'off' }, prefsStamp)).rejects.toThrow()
+  expect(readFileSync(g.preferences, 'utf8')).toBe('{broken-prefs')
+
   writeFileSync(g.config, '{"apiKey":"SENTINEL_BROKEN_KEY",')
   await expect(g.settings.read()).rejects.toThrow('合法 JSON')
   try { await g.settings.read() } catch (error) { expect(String(error)).not.toContain('SENTINEL_BROKEN_KEY') }
   const stamp = configStamp(g.config)
-  await expect(g.settings.apply({ type: 'prefs.set', motionStyle: 'off' }, stamp)).rejects.toThrow()
+  await expect(g.settings.apply({ type: 'coordination.set', ackTimeoutMs: 60000 }, stamp)).rejects.toThrow()
   expect(readFileSync(g.config, 'utf8')).toBe('{"apiKey":"SENTINEL_BROKEN_KEY",')
   const path = join(g.base, 'new.json')
   const missing = null
@@ -173,8 +183,8 @@ test('残留 dataDir 无论类型都不出现在设置中，保存其它字段�
 test('耗时口径沿配置保存重开，恢复默认删除显式键且保留其他设置', async () => {
   const g = setup()
   await g.apply({ type: 'prefs.set', turnDuration: 'active', motionStyle: 'off' })
-  expect(loadConfig({ magic: g.context.magic }).config.turnDuration).toBe('active')
+  expect(loadPreferences({ magic: g.context.magic }).preferences.turnDuration).toBe('active')
   await g.apply({ type: 'prefs.set', turnDuration: 'elapsed' })
-  expect(g.raw()).not.toHaveProperty('turnDuration')
-  expect(loadConfig({ magic: g.context.magic }).config.motion?.style).toBe('off')
+  expect(g.rawPrefs()).not.toHaveProperty('turnDuration')
+  expect(loadPreferences({ magic: g.context.magic }).preferences.motion?.style).toBe('off')
 })

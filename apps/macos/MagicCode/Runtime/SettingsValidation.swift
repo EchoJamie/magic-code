@@ -109,7 +109,7 @@ enum SettingsValidation {
             try require(web.object.keys.allSatisfy { $0 == "provider" }, "web 字段")
             try text(web["provider"], "web.provider")
         }
-        for section in ["rules", "skills", "motion", "mcp"] { if let value = raw.object[section] { try object(value, section) } }
+        for section in ["rules", "skills", "mcp"] { if let value = raw.object[section] { try object(value, section) } }
         for (section, key) in [("rules", "sources"), ("rules", "linkSources"), ("skills", "sources")] {
             if let values = raw[section].object[key] { try texts(values, section + "." + key) }
         }
@@ -135,21 +135,33 @@ enum SettingsValidation {
                 }
             }
         }
+        if let debug = raw.object["debugMode"] { try require(debug.isBool, "debugMode") }
+        if let level = raw.object["logLevel"] { try require(["error", "warn", "info", "debug", "trace"].contains(level.text), "logLevel") }
+        if let ackTimeoutMs = raw.object["ackTimeoutMs"] { try positive(ackTimeoutMs, "ackTimeoutMs") }
+    }
+    /// 个人／界面偏好文件的形制校验（`<magic.base>/preferences.json`）。
+    static func preferences(_ raw: SettingsValue) throws {
+        try object(raw, "偏好配置根")
         if let status = raw.object["statusLine"] {
             try object(status, "statusLine")
             try require(status["cells"].isArray && status["cells"].array.allSatisfy { ["session", "model", "reasoning", "context", "workspace", "branch"].contains($0.text) }, "statusLine.cells")
             if let color = status.object["color"] { try require(color.isBool, "statusLine.color") }
         }
-        if let style = raw["motion"].object["style"] { try require(["starburst", "dots", "breathe", "off"].contains(style.text), "motion.style") }
-        if let debug = raw.object["debugMode"] { try require(debug.isBool, "debugMode") }
-        if let level = raw.object["logLevel"] { try require(["error", "warn", "info", "debug", "trace"].contains(level.text), "logLevel") }
+        if let motion = raw.object["motion"] {
+            try object(motion, "motion")
+            if let style = motion.object["style"] { try require(["starburst", "dots", "breathe", "off"].contains(style.text), "motion.style") }
+        }
+        if let theme = raw.object["theme"] {
+            try object(theme, "theme")
+            if let preset = theme.object["preset"] { try require(["crisp-obsidian", "warm-carbon", "deep-ink"].contains(preset.text), "theme.preset") }
+            if let mode = theme.object["mode"] { try require(["auto", "light", "dark"].contains(mode.text), "theme.mode") }
+        }
         if let duration = raw.object["turnDuration"] { try require(["elapsed", "active"].contains(duration.text), "turnDuration") }
         if let inputMode = raw.object["inputMode"] { try require(["queue", "insert"].contains(inputMode.text), "inputMode") }
         if let experimental = raw.object["experimental"] {
             try object(experimental, "experimental")
             if let voice = experimental.object["voice"] { try require(voice.isBool, "experimental.voice") }
         }
-        if let ackTimeoutMs = raw.object["ackTimeoutMs"] { try positive(ackTimeoutMs, "ackTimeoutMs") }
     }
     /// 保存时的网页引用校验（U94）——与 `@magic/config` 的 `webReferenceProblem` 同一条尺子。
     static func webReference(_ raw: SettingsValue) throws {

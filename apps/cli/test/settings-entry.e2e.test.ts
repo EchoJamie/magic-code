@@ -10,6 +10,7 @@ test('magic --settings 无 Engine 安装时使用共享默认目标，真实 PTY
   const artifacts = tempDir('magic-offline-settings-'), parent = join(sandbox.root, 'selected')
   mkdirSync(join(parent, '.magic'), { recursive: true })
   writeFileSync(join(parent, '.magic/config.json'), JSON.stringify({ future: { retained: true } }))
+  writeFileSync(join(parent, '.magic/preferences.json'), JSON.stringify({ future: { retained: true } }))
   const directory = componentDirectory(sandbox.home)
   mkdirSync(directory, { recursive: true }); writeFileSync(join(directory, 'engine.json'), JSON.stringify({ parent }))
   const { MAGIC_HOME: _explicit, ...env } = sandbox.env
@@ -20,8 +21,9 @@ test('magic --settings 无 Engine 安装时使用共享默认目标，真实 PTY
     await ui.send('/config '); await ui.key('enter'); await ui.wait({ text: '动效图标' })
     await ui.send('动效图标'); await ui.key('enter')
     const deadline = Date.now() + 3000
-    while (!JSON.parse(readFileSync(join(parent, '.magic/config.json'), 'utf8')).motion?.style && Date.now() < deadline) await Bun.sleep(10)
-    expect(JSON.parse(readFileSync(join(parent, '.magic/config.json'), 'utf8'))).toEqual({ future: { retained: true }, motion: { style: 'dots' } })
+    while (!JSON.parse(readFileSync(join(parent, '.magic/preferences.json'), 'utf8')).motion?.style && Date.now() < deadline) await Bun.sleep(10)
+    expect(JSON.parse(readFileSync(join(parent, '.magic/preferences.json'), 'utf8'))).toEqual({ future: { retained: true }, motion: { style: 'dots' } })
+    expect(JSON.parse(readFileSync(join(parent, '.magic/config.json'), 'utf8'))).toEqual({ future: { retained: true } })
     await ui.wait({ text: '已保存' })
     await ui.key('esc', { until: { text: '点阵  Enter 切换' } })
     await ui.key('esc', { until: { absent: '筛选「动效图标」' } })

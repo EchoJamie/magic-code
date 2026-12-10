@@ -6,7 +6,7 @@ import type {
   StopScope,
   Wire,
 } from '@magic/contracts'
-import { loadConfig, setPrefs } from '@magic/state'
+import { loadConfig, loadPreferences, setPreferences } from '@magic/state'
 import { ARCHIVED_NOTE, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh, resumeLineText, workspaceOf } from '@magic/host'
 import { readGitContext } from '@magic/resources'
 import { basename } from 'node:path'
@@ -400,28 +400,30 @@ export function installCommands(ctx: ManagerContext): void {
     // 界面偏好只写配置，不依附一代任务执行者，也不创建会话。
     if (command.type === 'prefs.set') {
       try {
-        const loaded = loadConfig({ magic: options.magic })
-        const outcome = await setPrefs({ path: loaded.path, expectedStamp: loaded.stamp, request: command })
+        const loaded = loadPreferences({ magic: options.magic })
+        const outcome = await setPreferences({ path: loaded.path, expectedStamp: loaded.stamp, request: command })
         if (outcome.ok) ctx.publishPreferences(conn)
-        const config = outcome.ok ? loadConfig({ magic: options.magic }).config : loaded.config
+        const prefs = outcome.ok ? loadPreferences({ magic: options.magic }).preferences : loaded.preferences
         // 动效读取口径：`motion.style` 说了算（缺省星芒）。
-        const spinnerStyle = config.motion?.style ?? 'starburst'
+        const spinnerStyle = prefs.motion?.style ?? 'starburst'
         const changed = [
           command.statusLine === undefined ? '' : '状态行',
           command.theme === undefined ? '' : '主题',
           command.motionStyle === undefined ? '' : '动效图标',
           command.turnDuration === undefined ? '' : '本轮耗时',
+          command.inputMode === undefined ? '' : '输入方式',
           command.voice === undefined ? '' : '语音输入',
         ].filter(Boolean).join(' · ')
         conn.link.send({
           t: 'ev', gen: null, event: {
             id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'prefs.state', data: {
-              ...(config.statusLine === undefined ? {} : { statusLine: config.statusLine }),
-              turnDuration: config.turnDuration ?? 'elapsed',
-              themePreset: config.theme?.preset ?? 'crisp-obsidian',
-              themeMode: config.theme?.mode ?? 'auto',
+              ...(prefs.statusLine === undefined ? {} : { statusLine: prefs.statusLine }),
+              turnDuration: prefs.turnDuration ?? 'elapsed',
+              themePreset: prefs.theme?.preset ?? 'crisp-obsidian',
+              themeMode: prefs.theme?.mode ?? 'auto',
               spinnerStyle,
-              voice: config.experimental?.voice === true,
+              voice: prefs.experimental?.voice === true,
+              inputMode: prefs.inputMode ?? 'queue',
               note: outcome.ok ? `已更新：${changed}` : `${changed}没改成——${outcome.reason}`,
             }
           }

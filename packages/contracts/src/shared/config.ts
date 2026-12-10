@@ -30,6 +30,9 @@ export const MAGIC_DIR = '.magic'
  */
 export const CONFIG_FILE_NAME = 'config.json'
 
+/** 个人偏好文件名（独立于引擎/工作配置 `config.json`）。 */
+export const PREFERENCES_FILE_NAME = 'preferences.json'
+
 /**
  * **统一基础路径**（U42）——解析出来的两件，一起往下传。
  *
@@ -274,34 +277,29 @@ export type MagicConfig = {
    */
   readonly mcp?: McpConfig
   /**
-   * **状态行放哪几格**（U112）——见 `StatusLineConfig`。**键缺省＝默认那条**（不配也能用）。
-   */
-  readonly turnDuration?: TurnDurationMode
-  readonly statusLine?: StatusLineConfig
-  /**
-   * **输入提交的缺省方式**（一期）——`queue`（队列按序：运行中的新话排队，工作收束后按序
-   * 处理）或 `insert`（打断插入：在下一个请求边界并入，已派发的工具照常跑完）。
-   * **回车走这里配的缺省，option+回车走另一种**。键缺省 ＝ `queue`。
-   */
-  readonly inputMode?: InputMode
-  /**
-   * **界面动效**（U112）——见 `MotionConfig`。**键缺省＝按常态（有动效）**。
-   */
-  readonly motion?: MotionConfig
-  /**
-   * **主题配色**（2026-12-04）——见 `ThemeConfig`。**键缺省＝ Crisp Obsidian ＋ auto**。
-   */
-  readonly theme?: ThemeConfig
-  /**
-   * **实验性功能**（D75）——见 `ExperimentalConfig`。**键缺省＝全关**（不配也能用）。
-   */
-  readonly experimental?: ExperimentalConfig
-  /**
    * **交付待确认超时**（N9 · 边界方案时限总表）——委派 delivered 未 received 到这个
    * 时限后呈现「已交付，未认收（超时）」，不再算等待中阻塞态；仍可手动认收/放弃。
    * **缺省 24h**；毫秒。超时是呈现态推导（按 deliveredAt 计算），不在账上落终局。
    */
   readonly ackTimeoutMs?: number
+}
+
+/** 个人／界面偏好（落盘于 `<magic.base>/preferences.json`，独立于 `MagicConfig`）。 */
+export type UserPreferences = {
+  /** **状态行放哪几格**（U112）——见 `StatusLineConfig`。**键缺省＝默认那条**。 */
+  readonly statusLine?: StatusLineConfig
+  /** **主题配色**（2026-12-04）——见 `ThemeConfig`。**键缺省＝ Crisp Obsidian ＋ auto**。 */
+  readonly theme?: ThemeConfig
+  /** **界面动效**（U112）——见 `MotionConfig`。**键缺省＝按常态（有动效）**。 */
+  readonly motion?: MotionConfig
+  readonly turnDuration?: TurnDurationMode
+  /**
+   * **输入提交的缺省方式**（一期）——`queue`（队列按序）或 `insert`（打断插入）。
+   * **回车走这里配的缺省，option+回车走另一种**。键缺省 ＝ `queue`。
+   */
+  readonly inputMode?: InputMode
+  /** **实验性功能**（D75）——见 `ExperimentalConfig`。**键缺省＝全关**。 */
+  readonly experimental?: ExperimentalConfig
 }
 
 /**

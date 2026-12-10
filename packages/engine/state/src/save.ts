@@ -25,7 +25,6 @@ import { notifyState } from './subscribe.ts'
 import type {
   ModelChoice,
   ModelConfigureRequest,
-  PrefsSetRequest,
   ProviderSaveRequest,
 } from '@magic/contracts'
 
@@ -315,77 +314,21 @@ export async function configureWeb(input: {
   })
 }
 
-export async function setPrefs(input: {
+/** 保存协调超时配置（`ackTimeoutMs`，落盘于 `config.json`）。 */
+export async function setCoordination(input: {
   readonly path: string
   readonly expectedStamp?: string | null
   readonly validate?: (raw: Record<string, unknown>) => void
-  readonly request: PrefsSetRequest & { readonly ackTimeoutMs?: number | null }
+  readonly ackTimeoutMs: number | null
 }): Promise<SaveOutcome> {
-  const { statusLine, theme, motionStyle, turnDuration, voice, inputMode, ackTimeoutMs } = input.request
-
   return editConfigFile({
     path: input.path,
     ...(input.expectedStamp === undefined ? {} : { expectedStamp: input.expectedStamp }),
     ...(input.validate === undefined ? {} : { validate: input.validate }),
     update(raw) {
       const next: Record<string, unknown> = { ...raw }
-
-      if (statusLine !== undefined) {
-        next['statusLine'] = {
-          cells: [...statusLine.cells],
-          ...(statusLine.color === undefined ? {} : { color: statusLine.color }),
-        }
-      }
-
-      // 主题（2026-12-04）：预设与明暗**各归各键**，缺省（`crisp-obsidian` ＋ `auto`）不落笔——
-      // 同 motion/voice 那条「配置里不留一句从来不生效的话」的口径；段空了整段摘掉。
-      if (theme !== undefined) {
-        const section: Record<string, unknown> = {
-          ...(typeof next['theme'] === 'object' && next['theme'] !== null ? next['theme'] as Record<string, unknown> : {}),
-        }
-        if (theme.preset !== undefined && theme.preset !== 'crisp-obsidian') section['preset'] = theme.preset
-        else delete section['preset']
-        if (theme.mode !== undefined && theme.mode !== 'auto') section['mode'] = theme.mode
-        else delete section['mode']
-        if (Object.keys(section).length === 0) delete next['theme']
-        else next['theme'] = section
-      }
-
-      // 动效那一段**只留它自己那一格**：`reduced: false` 是「没开」，与「没配过」同义
-      // ⇒ 那一格**不留**（写一个 `false` 进去，配置里就多一句从来不生效的话）。
-      // 整段因此空了就**把这一段摘掉**（同上：不留空壳）。
-      if (turnDuration === 'active') next['turnDuration'] = turnDuration
-      else if (turnDuration === 'elapsed') delete next['turnDuration']
-      // 输入提交的缺省方式（一期）：`queue` 是缺省，不写进配置（同 motion 的「没配过」口径）
-      if (inputMode === 'insert') next['inputMode'] = inputMode
-      else if (inputMode === 'queue') delete next['inputMode']
-      // 动效图标风格：`starburst` 是缺省不落笔；整段空了摘掉（同 motion/voice 那条口径）。
-      if (motionStyle !== undefined) {
-        const motion: Record<string, unknown> = {
-          ...(typeof next['motion'] === 'object' && next['motion'] !== null ? next['motion'] as Record<string, unknown> : {}),
-        }
-        if (motionStyle === 'starburst') delete motion['style']
-        else motion['style'] = motionStyle
-        if (Object.keys(motion).length === 0) delete next['motion']
-        else next['motion'] = motion
-      }
-
-      // 实验性那一组（D75）——**只留开着的项**：`false` 与「没配过」同义，不写进去
-      // （同 `motion` 那条：配置里不留一句从来不生效的话）；整段空了就把这一段摘掉。
-      if (voice !== undefined) {
-        const experimental: Record<string, unknown> = {
-          ...(typeof next['experimental'] === 'object' && next['experimental'] !== null
-            ? next['experimental'] as Record<string, unknown>
-            : {}),
-        }
-        if (voice) experimental['voice'] = true
-        else delete experimental['voice']
-        if (Object.keys(experimental).length === 0) delete next['experimental']
-        else next['experimental'] = experimental
-      }
-      if (ackTimeoutMs === null) delete next['ackTimeoutMs']
-      else if (ackTimeoutMs !== undefined) next['ackTimeoutMs'] = ackTimeoutMs
-
+      if (input.ackTimeoutMs === null) delete next['ackTimeoutMs']
+      else next['ackTimeoutMs'] = input.ackTimeoutMs
       return { ok: true, raw: next }
     },
   })

@@ -86,12 +86,20 @@ indirect enum SettingsValue: Codable, Hashable {
 struct SettingsSnapshot: Codable, Equatable {
     let preview: SettingsValue
     let configPath: String
+    let preferencesPath: String?
     let base: String
     let stamp: String?
+    let preferencesStamp: String?
     let configuration: SettingsValue
     let catalog: [SettingsValue]
     let vendors: [SettingsValue]
     let sources: [SettingsValue]
+    init(preview: SettingsValue, configPath: String, preferencesPath: String? = nil, base: String, stamp: String?, preferencesStamp: String? = nil,
+         configuration: SettingsValue, catalog: [SettingsValue], vendors: [SettingsValue], sources: [SettingsValue]) {
+        self.preview = preview; self.configPath = configPath; self.preferencesPath = preferencesPath; self.base = base
+        self.stamp = stamp; self.preferencesStamp = preferencesStamp; self.configuration = configuration
+        self.catalog = catalog; self.vendors = vendors; self.sources = sources
+    }
 }
 
 extension SettingsValue {
@@ -115,17 +123,25 @@ extension SettingsValue {
         case "diagnostics.set":
             return (v["source"] == nil || ["app", "cli"].contains(self["source"].text)) && (v["debugMode"] != nil || v["logLevel"] != nil) && (v["debugMode"] == nil || self["debugMode"] == .bool(true) || self["debugMode"] == .bool(false)) && (v["logLevel"] == nil || LogLevel(rawValue: self["logLevel"].text) != nil)
         case "prefs.set":
+            if v["ackTimeoutMs"] != nil { return false }
             if let style = v["motionStyle"], !["starburst", "dots", "breathe", "off"].contains(style.text) { return false }
             if let voice = v["voice"], voice != .bool(true) && voice != .bool(false) { return false }
             if let duration = v["turnDuration"], !["elapsed", "active"].contains(duration.text) { return false }
             if let inputMode = v["inputMode"], !["queue", "insert"].contains(inputMode.text) { return false }
-            if let ack = v["ackTimeoutMs"], ack != .null && !(ack.number.map { $0 > 0 && $0.rounded() == $0 && $0.isFinite } == true) { return false }
+            if let theme = v["theme"] {
+                guard case .object = theme else { return false }
+                if let preset = theme.object["preset"], !["crisp-obsidian", "warm-carbon", "deep-ink"].contains(preset.text) { return false }
+                if let mode = theme.object["mode"], !["auto", "light", "dark"].contains(mode.text) { return false }
+            }
             if let status = v["statusLine"] {
                 guard case .object = status, case .array(let cells) = status["cells"], Set(cells).count == cells.count,
                       cells.allSatisfy({ ["session", "model", "reasoning", "context", "workspace", "branch"].contains($0.text) }) else { return false }
                 if let color = status.object["color"], color != .bool(true) && color != .bool(false) { return false }
             }
             return true
+        case "coordination.set":
+            guard let ack = v["ackTimeoutMs"] else { return false }
+            return ack == .null || (ack.number.map { $0 > 0 && $0.rounded() == $0 && $0.isFinite } == true)
         case "mcp.save":
             let server = self["server"]
             let validServer = server.object.keys.allSatisfy { server["url"] == .null ? ["command", "args"].contains($0) : $0 == "url" }
@@ -145,20 +161,29 @@ extension SettingsValue {
     }
 }
 extension SettingsSnapshot {
-    private enum Keys: String, CodingKey { case preview, configPath, base, stamp, configuration, catalog, vendors, sources }
+    private enum Keys: String, CodingKey { case preview, configPath, preferencesPath, base, stamp, preferencesStamp, configuration, catalog, vendors, sources }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         preview = try c.decode(SettingsValue.self, forKey: .preview)
-        configPath = try c.decode(String.self, forKey: .configPath); base = try c.decode(String.self, forKey: .base)
+        configPath = try c.decode(String.self, forKey: .configPath)
+        preferencesPath = try c.decodeIfPresent(String.self, forKey: .preferencesPath)
+        base = try c.decode(String.self, forKey: .base)
         stamp = try c.decode(String?.self, forKey: .stamp)
+        preferencesStamp = try c.decodeIfPresent(String.self, forKey: .preferencesStamp)
         configuration = try c.decode(SettingsValue.self, forKey: .configuration)
         catalog = try c.decode([SettingsValue].self, forKey: .catalog); vendors = try c.decode([SettingsValue].self, forKey: .vendors); sources = try c.decode([SettingsValue].self, forKey: .sources)
         guard case .object = configuration, case .object = preview else { throw WireError.invalid("设置快照必须包含已知配置与预览对象") }
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
-        try c.encode(preview, forKey: .preview); try c.encode(configPath, forKey: .configPath); try c.encode(base, forKey: .base)
-        try c.encode(stamp, forKey: .stamp); try c.encode(configuration, forKey: .configuration)
+        try c.encode(preview, forKey: .preview); try c.encode(configPath, forKey: .configPath)
+        try c.encodeIfPresent(preferencesPath, forKey: .preferencesPath)
+        try c.encode(base, forKey: .base)
+        try c.encode(stamp, forKey: .stamp)
+        if preferencesPath != nil || preferencesStamp != nil {
+            try c.encode(preferencesStamp, forKey: .preferencesStamp)
+        }
+        try c.encode(configuration, forKey: .configuration)
         try c.encode(catalog, forKey: .catalog); try c.encode(vendors, forKey: .vendors); try c.encode(sources, forKey: .sources)
     }
 }
