@@ -5,7 +5,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, realpathSync, renameS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runPathsOf } from '@magic/host'
-import { createRecordsStore } from '@magic/data'
+import { createRecordsStore, readRunsAt } from '@magic/data'
 import { readDatabase } from './support.ts'
 import { REPO_ROOT, createUiSession } from './ui/index.ts'
 import type { Sandbox, UiSession } from './ui/index.ts'
@@ -728,6 +728,12 @@ describe('停止、后台命令与接着交代（真窗口）', () => {
       expect(first).not.toBe('')
 
       await stopAndStay(window)
+      // 停前状态行已是 ● Ready，`stopAndStay` 可能在旧代真正退场前返回；等管理器核销旧代结束再发下一句。
+      await waitFor(
+        '旧代停止核销完成',
+        () => readRunsAt(sandbox.dataDir).some((run) => run.session === first && run.stopReason !== undefined),
+        15_000,
+      )
 
       // **界面留下**：输入行照旧，接着交代
       await window.send('第二句', { until: { text: '第二句' }, timeoutMs: 10_000 })
