@@ -8,6 +8,16 @@ struct EngineControlResult: Codable {
     let error: String?
 }
 
+struct EngineClusterCLIResult: Codable, Equatable {
+    let ok: Bool
+    let running: Bool?
+    let base: String?
+    let cluster: ClusterProjection?
+    let nodeId: String?
+    let invite: String?
+    let error: String?
+}
+
 /// App 只调用选定 Engine 的管理入口；平台托管与收尾责任由 Engine 持有。
 enum EngineControl {
     static func run(engine: URL, action: String, home: URL, parent: URL? = nil,
@@ -20,10 +30,18 @@ enum EngineControl {
         guard code == 0 || result.base != nil else { throw WireError.invalid(result.error ?? "Engine 控制失败") }
         return result
     }
-    static func executeAsync(_ executable: URL, _ arguments: [String]) async throws -> (Int32, Data) {
+    static func runCluster(engine: URL, subcommand: String, arguments extra: [String] = [],
+                           home: URL, parent: URL? = nil, input: Data? = nil) async throws -> EngineClusterCLIResult {
+        var arguments = ["cluster", subcommand, "--home", home.path]
+        if let parent { arguments += ["--parent", parent.path] }
+        arguments += extra
+        let (_, data) = try await executeAsync(engine, arguments, input: input)
+        return try JSONDecoder().decode(EngineClusterCLIResult.self, from: data)
+    }
+    static func executeAsync(_ executable: URL, _ arguments: [String], input: Data? = nil) async throws -> (Int32, Data) {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                do { continuation.resume(returning: try execute(executable, arguments)) }
+                do { continuation.resume(returning: try execute(executable, arguments, input: input)) }
                 catch { continuation.resume(throwing: error) }
             }
         }

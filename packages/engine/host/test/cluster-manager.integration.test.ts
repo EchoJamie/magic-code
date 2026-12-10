@@ -193,6 +193,15 @@ describe('U142 Manager + NativeServer + Wire 集群集成', () => {
     expect(mismatchResult.ok).toBe(false)
     expect(mismatchResult.error).toContain('Engine')
 
+    // 畸形邀请码/地址经 NativeServer 必须立即返回 ok=false，不得在线层静默丢包导致超时
+    const badInviteRes = await observerA!.applyAction({
+      type: 'invite.import',
+      invite: 'not-a-valid-invite',
+      endpoint: 'bad-endpoint',
+    })
+    expect(badInviteRes.ok).toBe(false)
+    expect(badInviteRes.error).toBeDefined()
+
     // 2. 启动 nodeB，并通过 ManagerClient (TUI 通道) 导入 nodeA 邀请并连成 online
     const managerB = await startIsolatedManager(magicB)
     const clientB = await connectManager(managerB.socketPath, {

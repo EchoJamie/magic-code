@@ -246,9 +246,14 @@ export async function runClusterStandalone(argv: readonly string[]): Promise<num
     ...(fields['--parent'] === undefined ? {} : { parent: fields['--parent'] }),
     env: process.env,
   })
-  const loaded = loadConfig({ magic })
-  const workspace = workspaceOf(loaded, process.cwd())
-  const primaryRoot = workspace.roots()[0] ?? process.cwd()
+  let loaded: ReturnType<typeof loadConfig> | undefined
+  try {
+    loaded = loadConfig({ magic })
+  } catch {
+    loaded = undefined
+  }
+  const roots = loaded ? workspaceOf(loaded, process.cwd()).roots() : [process.cwd()]
+  const primaryRoot = roots[0] ?? process.cwd()
   const readGitState = (dir = primaryRoot) => {
     const git = readGitContext(dir)
     const primaryIsGit = dir === primaryRoot ? git !== null : readGitContext(primaryRoot) !== null
@@ -265,16 +270,16 @@ export async function runClusterStandalone(argv: readonly string[]): Promise<num
       magicBase: magic.base,
       dataDir: magic.base,
       home: magic.home,
-      workspaceRoots: workspace.roots(),
+      workspaceRoots: roots,
       gitState: readGitState(primaryRoot),
       readGit: readGitState,
-      statusLine: loaded.config.statusLine,
-      themePreset: loaded.config.theme?.preset,
-      themeMode: loaded.config.theme?.mode,
-      spinnerStyle: loaded.config.motion?.style ?? 'starburst',
-      voiceEnabled: loaded.config.experimental?.voice === true,
-      turnDuration: loaded.config.turnDuration,
-      inputMode: loaded.config.inputMode ?? 'queue',
+      statusLine: loaded?.config.statusLine,
+      themePreset: loaded?.config.theme?.preset,
+      themeMode: loaded?.config.theme?.mode,
+      spinnerStyle: loaded?.config.motion?.style ?? 'starburst',
+      voiceEnabled: loaded?.config.experimental?.voice === true,
+      turnDuration: loaded?.config.turnDuration,
+      inputMode: loaded?.config.inputMode ?? 'queue',
       receipts: [
         clusterPort.running()
           ? '集群管理：已连接到本地运行中的 Magic Engine（未创建会话或执行者）。'

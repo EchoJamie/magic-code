@@ -840,4 +840,94 @@ describe('TLS 钉扎防御、非法帧与重放/自连/地址更新/重置', () 
     expect(projAAfterReset.peers[0]?.enabled).toBe(false)
     expect(projAAfterReset.peers[0]?.state).toBe('offline')
   })
+
+  test('applyAction listen.set 在端口被占用时显式返回 ok=false，退避期改址立即重连且时钟跳变触发唤醒直连', async () => {
+    const occupiedPort = reservePort()
+    const blocker = Bun.listen({
+      hostname: '127.0.0.1',
+      port: occupiedPort,
+      socket: { data() {} },
+    })
+    cleanupFns.push(() => blocker.stop(true))
+
+    const homeB = makeTempMagic('audit-b')
+    const portB = reservePort()
+    await setClusterListen(homeB, { enabled: true, host: '127.0.0.1', port: portB })
+    const svcB = startManagedService(homeB, 'AuditB')
+    await svcB.start()
+
+    // 1. listen.set 命中已占端口时必须返回 ok: false 并带端口错误
+    const conflictRes = await svcB.applyAction({
+      type: 'listen.set',
+      enabled: true,
+      host: '127.0.0.1',
+      port: occupiedPort,
+    })
+    expect(conflictRes.ok).toBe(false)
+    if (!conflictRes.ok) {
+      expect(conflictRes.error).toContain(String(occupiedPort))
+    }
+    expect(conflictRes.projection.listening).toBe(false)
+    expect(conflictRes.projection.listenError).toContain(String(occupiedPort))
+
+    // 恢复监听到 portB
+    const restoreRes = await svcB.applyAction({
+      type: 'listen.set',
+      enabled: true,
+      host: '127.0.0.1',
+      port: portB,
+    })
+    expect(restoreRes.ok).toBe(true)
+
+    const expB = await svcB.applyAction({ type: 'invite.export' })
+    expect(expB.ok).toBe(true)
+    if (!expB.ok || !expB.encodedInvite || !expB.invite) return
+    const nodeIdB = expB.invite.nodeId
+
+    // 2. 启动带超长退避（30s）与可注入时钟的 A；先指向无人监听端口进入 reconnecting
+    let fakeClock = 1_000_000
+    const homeA = makeTempMagic('audit-a')
+    const svcA = createClusterService({
+      magic: homeA,
+      name: 'AuditA',
+      softwareVersion: '0.2.0-test',
+      timings: {
+        handshakeTimeoutMs: 2_000,
+        pingIntervalMs: 120,
+        pongTimeoutMs: 300,
+        backoffMs: [30_000],
+        jitterRatio: 0,
+        wakeWatchIntervalMs: 30,
+        wakeJumpThresholdMs: 5_000,
+        now: () => fakeClock,
+      },
+    })
+    cleanupFns.push(() => svcA.close())
+    await svcA.start()
+
+    const deadPort = reservePort()
+    await svcA.applyAction({
+      type: 'invite.import',
+      invite: expB.encodedInvite,
+      endpoint: `127.0.0.1:${deadPort}`,
+    })
+    await waitForProjection(svcA, (p) => p.peers[0]?.state === 'reconnecting', 'A 进入 30s 退避')
+
+    // 2a. 退避等待期间修改地址 -> 取消旧 30s 定时器并 2s 内立即连上 B
+    const editRes = await svcA.applyAction({
+      type: 'peer.endpoint',
+      nodeId: nodeIdB,
+      endpoint: `127.0.0.1:${portB}`,
+    })
+    expect(editRes.ok).toBe(true)
+    await waitForProjection(svcA, (p) => p.peers[0]?.state === 'online', '退避期改址后立即上线', 2_500)
+
+    // 2b. 先停 B 让 A 再次进入 30s 退避，然后重启 B 并模拟系统休眠唤醒时钟跳变
+    await svcB.applyAction({ type: 'listen.set', enabled: false })
+    await waitForProjection(svcA, (p) => p.peers[0]?.state === 'reconnecting', 'B 停监听后 A 再次进入 30s 退避')
+
+    await svcB.applyAction({ type: 'listen.set', enabled: true, host: '127.0.0.1', port: portB })
+    fakeClock += 60_000 // 模拟合盖休眠 60 秒后唤醒
+    await waitForProjection(svcA, (p) => p.peers[0]?.state === 'online', '休眠唤醒时钟跳变后立即重连上线', 2_500)
+  })
 })

@@ -45,7 +45,9 @@ enum AppLanguage: String, CaseIterable {
     @Published private(set) var clusterError: String?
     @Published private(set) var clusterNote: String?
     @Published private(set) var clusterExportedInvite: String?
+    @Published private(set) var clusterImportSuccessCount = 0
     private var clusterRequests = Set<String>()
+    private var silentClusterRequests = Set<String>()
     @Published var appearance: AppAppearance
     @Published var language: AppLanguage
     @Published var preferredTerminal: PreferredTerminal
@@ -257,11 +259,17 @@ enum AppLanguage: String, CaseIterable {
                 case "ready":
                     shutdownRequest = nil
                     if let found = result.record { connectObserver(socket: found.socket, identity: found.identity) }
-                case "stopped": shutdownRequest = nil; disconnectEngine(); phase = .stopped; canChangeData = true
+                case "stopped":
+                    shutdownRequest = nil; disconnectEngine(); phase = .stopped; canChangeData = true
+                    if settingsCategory == "cluster" { readOfflineCluster() }
                 case "stopping": phase = .stopping
                 case "starting": phase = .starting
-                case "unreachable": disconnectEngine(); phase = .unreachable
-                default: shutdownRequest = nil; disconnectEngine(); phase = .fault(result.error ?? "Magic Engine 启动失败")
+                case "unreachable":
+                    disconnectEngine(); phase = .unreachable
+                    if settingsCategory == "cluster" { readOfflineCluster() }
+                default:
+                    shutdownRequest = nil; disconnectEngine(); phase = .fault(result.error ?? "Magic Engine 启动失败")
+                    if settingsCategory == "cluster" { readOfflineCluster() }
                 }
             } catch { phase = .fault(error.localizedDescription); actionMessage = error.localizedDescription }
         }
@@ -269,7 +277,7 @@ enum AppLanguage: String, CaseIterable {
     private func disconnectEngine() {
         notifications.disconnect(); notificationGeneration = nil
         governanceRequests.removeAll(); governanceBusy = false
-        clusterRequests.removeAll(); clusterBusy = false; cluster = nil; clusterError = nil; clusterNote = nil
+        clusterRequests.removeAll(); silentClusterRequests.removeAll(); clusterBusy = false; cluster = nil; clusterError = nil; clusterNote = nil
         let prior = observer; observer = nil; prior?.close()
         evidencePaths = []
         disconnectSettings(); disconnectInspection()
@@ -352,6 +360,7 @@ enum AppLanguage: String, CaseIterable {
             sessions.receive(response)
             if ok { observer?.send(.refresh) }
         case .clusterResult(let request, let ok, let projection, let encodedInvite, let nodeId, let error):
+            let isSilent = silentClusterRequests.remove(request) != nil
             clusterRequests.remove(request)
             clusterBusy = !clusterRequests.isEmpty
             cluster = projection
@@ -360,14 +369,15 @@ enum AppLanguage: String, CaseIterable {
                 if let encodedInvite {
                     clusterExportedInvite = encodedInvite
                     copyText(encodedInvite)
-                    clusterNote = "已生成并复制本机邀请码"
+                    if !isSilent { clusterNote = "已生成并复制本机邀请码" }
                 } else if let nodeId {
-                    clusterNote = "已添加节点 \(String(nodeId.prefix(12)))"
-                } else {
+                    clusterImportSuccessCount += 1
+                    if !isSilent { clusterNote = "已添加节点 \(String(nodeId.prefix(12)))" }
+                } else if !isSilent {
                     clusterNote = "集群操作已完成"
                 }
                 observer?.send(.refresh)
-            } else {
+            } else if !isSilent {
                 clusterNote = nil
                 clusterError = error ?? "集群操作失败"
             }
@@ -524,7 +534,22 @@ enum AppLanguage: String, CaseIterable {
         if let identity, notificationGeneration == identity.serviceInstance { notifications.observe(value, identity: identity) }
     }
     func retry() { if removingIntegration { finishQuit() } else { refreshAfterWake() } }
-    func refreshAfterWake() { engine("status") }
+    func refreshAfterWake() {
+        engine("status")
+        if isCurrent,
+           let service = identity?.serviceInstance,
+           let observer,
+           let cluster,
+           cluster.peers.contains(where: { $0.enabled && $0.state != .online && $0.state != .attention }) {
+            let request = UUID().uuidString
+            silentClusterRequests.insert(request)
+            observer.send(.clusterAction(request: request, serviceInstance: service, action: .reconnect(nodeId: nil)))
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                self?.silentClusterRequests.remove(request)
+            }
+        }
+    }
     func requestQuit(onClean: @escaping () -> Void) {
         cleanExit = onClean; confirmQuit()
     }
@@ -631,23 +656,144 @@ enum AppLanguage: String, CaseIterable {
             .resolveCollaboration(request: request, serviceInstance: service, session: session, delegation: delegation, action: action)
         }
     }
-    func performClusterAction(_ action: ClusterAction) {
-        guard isCurrent, let service = identity?.serviceInstance, let observer else {
-            clusterError = "Magic Engine 未连接，无法执行集群操作"
+    func readOfflineCluster() {
+        guard !isCurrent else { return }
+        let url: URL
+        do {
+            url = try engineURL
+        } catch {
+            if !isValidation {
+                cluster = nil
+                clusterError = error.localizedDescription
+            }
             return
         }
-        let request = UUID().uuidString
-        clusterRequests.insert(request)
+        guard !clusterBusy else { return }
+        clusterBusy = true
+        clusterError = nil
+        let home = userHome
+        let parent = customMagicHome
+        Task {
+            defer { self.clusterBusy = false }
+            do {
+                let result = try await EngineControl.runCluster(engine: url, subcommand: "status", home: home, parent: parent)
+                guard !self.isCurrent else { return }
+                self.cluster = result.cluster
+                self.clusterError = result.ok ? nil : (result.error ?? "无法读取本机集群配置")
+            } catch {
+                guard !self.isCurrent else { return }
+                self.cluster = nil
+                self.clusterError = error.localizedDescription
+            }
+        }
+    }
+    func performClusterAction(_ action: ClusterAction) {
+        if isCurrent, let service = identity?.serviceInstance, let observer {
+            let request = UUID().uuidString
+            clusterRequests.insert(request)
+            clusterBusy = true
+            clusterError = nil
+            clusterNote = nil
+            observer.send(.clusterAction(request: request, serviceInstance: service, action: action))
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                guard let self else { return }
+                if self.clusterRequests.remove(request) != nil {
+                    self.clusterBusy = !self.clusterRequests.isEmpty
+                    self.clusterError = "集群操作响应超时，请刷新状态核对"
+                }
+            }
+            return
+        }
+
+        if case .reconnect = action {
+            clusterNote = nil
+            clusterError = "本机 Engine 未运行，无法立即重连；启动后将自动连接已启用节点"
+            return
+        }
+
+        guard !clusterBusy else { return }
+        let url: URL
+        do {
+            url = try engineURL
+        } catch {
+            clusterError = error.localizedDescription
+            return
+        }
+
+        let subcommand: String
+        var args: [String] = []
+        var stdinData: Data? = nil
+        switch action {
+        case let .listenSet(enabled, host, port):
+            subcommand = enabled ? "enable" : "disable"
+            if let host { args += ["--host", host] }
+            if let port { args += ["--port", String(port)] }
+        case let .inviteExport(suggestedEndpoint):
+            subcommand = "export"
+            if let suggestedEndpoint { args += ["--endpoint", suggestedEndpoint] }
+        case let .inviteImport(invite, endpoint, label):
+            subcommand = "add"
+            args.append("--stdin")
+            if let endpoint { args += ["--endpoint", endpoint] }
+            if let label { args += ["--label", label] }
+            stdinData = Data(invite.utf8)
+        case let .peerEndpoint(nodeId, endpoint, label):
+            subcommand = "edit"
+            args = [nodeId, "--endpoint", endpoint]
+            if let label { args += ["--label", label] }
+        case let .peerEnabled(nodeId, enabled):
+            subcommand = enabled ? "resume" : "pause"
+            args = [nodeId]
+        case let .peerRemove(nodeId):
+            subcommand = "remove"
+            args = [nodeId]
+        case .pairingReset:
+            subcommand = "reset-pairing"
+        case .reconnect:
+            return
+        }
+
         clusterBusy = true
         clusterError = nil
         clusterNote = nil
-        observer.send(.clusterAction(request: request, serviceInstance: service, action: action))
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(10))
-            guard let self else { return }
-            if self.clusterRequests.remove(request) != nil {
-                self.clusterBusy = !self.clusterRequests.isEmpty
-                self.clusterError = "集群操作响应超时，请刷新状态核对"
+        let home = userHome
+        let parent = customMagicHome
+        Task {
+            defer { self.clusterBusy = false }
+            do {
+                let result = try await EngineControl.runCluster(
+                    engine: url,
+                    subcommand: subcommand,
+                    arguments: args,
+                    home: home,
+                    parent: parent,
+                    input: stdinData
+                )
+                guard !self.isCurrent else { return }
+                if let projection = result.cluster {
+                    self.cluster = projection
+                }
+                if result.ok {
+                    self.clusterError = nil
+                    if let encodedInvite = result.invite {
+                        self.clusterExportedInvite = encodedInvite
+                        self.copyText(encodedInvite)
+                        self.clusterNote = "已生成并复制本机邀请码（离线写入）"
+                    } else if let nodeId = result.nodeId {
+                        self.clusterImportSuccessCount += 1
+                        self.clusterNote = "已添加节点 \(String(nodeId.prefix(12)))（启动 Engine 后自动连接）"
+                    } else {
+                        self.clusterNote = "离线集群配置已更新"
+                    }
+                } else {
+                    self.clusterNote = nil
+                    self.clusterError = result.error ?? "离线集群操作失败"
+                }
+            } catch {
+                guard !self.isCurrent else { return }
+                self.clusterNote = nil
+                self.clusterError = error.localizedDescription
             }
         }
     }

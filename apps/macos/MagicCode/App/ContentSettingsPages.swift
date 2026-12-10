@@ -526,24 +526,66 @@ struct ClusterSettingsPage: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            if !model.isCurrent {
+                HStack(spacing: 8) {
+                    Image(systemName: "bolt.slash")
+                        .foregroundStyle(MagicStyle.warning)
+                    Text("本机 Engine 未运行（离线配置模式）：可直接读取、导出或编辑本机集群配置，启动 Engine 后生效。")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("重新读取") {
+                        model.readOfflineCluster()
+                    }
+                    .controlSize(.small)
+                    .disabled(model.clusterBusy)
+                }
+                .padding(10)
+                .background(MagicStyle.subtle, in: RoundedRectangle(cornerRadius: 10))
+            }
+
             if let cluster = model.cluster {
                 localNodeCard(cluster)
                 invitePairingCard(cluster)
                 peersCard(cluster)
             } else {
-                SettingsCard(title: "集群服务未就绪") {
-                    Text(model.isCurrent
-                        ? "正在读取集群状态，请稍候或刷新。"
-                        : "Magic Engine 未连接。启动 Engine 后可配置固定端口监听、邀请配对与对端热插拔。")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                SettingsCard(title: model.isCurrent ? "正在读取集群状态" : "本机 Engine 未运行") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(model.isCurrent
+                            ? "正在读取集群状态，请稍候或刷新。"
+                            : "未能读取本机集群配置，可点击重新读取或启动 Engine 后重试。")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !model.isCurrent {
+                            Button("重新读取") {
+                                model.readOfflineCluster()
+                            }
+                            .disabled(model.clusterBusy)
+                        }
+                    }
                 }
             }
         }
         .id("cluster")
-        .onAppear { syncListenDraft(model.cluster, force: true) }
+        .onAppear {
+            syncListenDraft(model.cluster, force: true)
+            if !model.isCurrent && model.cluster == nil {
+                model.readOfflineCluster()
+            }
+        }
         .onChange(of: model.cluster) { _, next in syncListenDraft(next, force: false) }
+        .onChange(of: model.isCurrent) { _, current in
+            if !current && model.cluster == nil {
+                model.readOfflineCluster()
+            }
+        }
+        .onChange(of: model.clusterImportSuccessCount) { _, _ in
+            importInvite = ""
+            importEndpoint = ""
+            importLabel = ""
+        }
         .sheet(item: $editingPeer) { peer in
             editPeerSheet(peer)
         }
@@ -572,7 +614,7 @@ struct ClusterSettingsPage: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("会轮换本机 accessKey、断开所有连接，并把所有已知出站节点设为未配对且暂停。")
+            Text("会轮换本机接入密钥、断开所有连接，并把所有已知出站节点设为未配对且暂停。")
         }
     }
 
@@ -633,7 +675,7 @@ struct ClusterSettingsPage: View {
                     applyListenSettings()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(model.clusterBusy || !model.isCurrent)
+                .disabled(model.clusterBusy)
             }
         }
     }
@@ -652,7 +694,7 @@ struct ClusterSettingsPage: View {
                         let trimmed = suggestedEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
                         model.performClusterAction(.inviteExport(suggestedEndpoint: trimmed.isEmpty ? nil : trimmed))
                     }
-                    .disabled(model.clusterBusy || !model.isCurrent)
+                    .disabled(model.clusterBusy)
                 }
                 if let invite = model.clusterExportedInvite {
                     HStack(spacing: 8) {
@@ -687,7 +729,7 @@ struct ClusterSettingsPage: View {
                     Button("重置配对凭据…", role: .destructive) {
                         confirmResetPairing = true
                     }
-                    .disabled(model.clusterBusy || !model.isCurrent)
+                    .disabled(model.clusterBusy)
                     Spacer()
                     Button("添加并连接") {
                         localValidationError = nil
@@ -703,12 +745,9 @@ struct ClusterSettingsPage: View {
                             endpoint: endpoint.isEmpty ? nil : endpoint,
                             label: label.isEmpty ? nil : label
                         ))
-                        importInvite = ""
-                        importEndpoint = ""
-                        importLabel = ""
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.clusterBusy || !model.isCurrent)
+                    .disabled(model.clusterBusy)
                 }
             }
         }
@@ -757,7 +796,7 @@ struct ClusterSettingsPage: View {
                                         .textSelection(.enabled)
                                 }
                                 if let lastError = peer.lastError {
-                                    Text("最近错误：\(lastError)")
+                                    Text("最近错误：\(errorLabel(lastError))")
                                         .font(.caption)
                                         .foregroundStyle(MagicStyle.danger)
                                         .textSelection(.enabled)
@@ -770,7 +809,7 @@ struct ClusterSettingsPage: View {
                                     model.performClusterAction(.peerEnabled(nodeId: peer.nodeId, enabled: !peer.enabled))
                                 }
                                 .controlSize(.small)
-                                .disabled(model.clusterBusy || !model.isCurrent || peer.endpoint == nil)
+                                .disabled(model.clusterBusy || peer.endpoint == nil)
 
                                 Button("编辑") {
                                     editEndpoint = peer.endpoint ?? ""
@@ -778,7 +817,7 @@ struct ClusterSettingsPage: View {
                                     editingPeer = peer
                                 }
                                 .controlSize(.small)
-                                .disabled(model.clusterBusy || !model.isCurrent)
+                                .disabled(model.clusterBusy)
 
                                 Button("重连") {
                                     model.performClusterAction(.reconnect(nodeId: peer.nodeId))
@@ -790,7 +829,7 @@ struct ClusterSettingsPage: View {
                                     removingPeer = peer
                                 }
                                 .controlSize(.small)
-                                .disabled(model.clusterBusy || !model.isCurrent)
+                                .disabled(model.clusterBusy)
                             }
                         }
                     }
@@ -850,6 +889,29 @@ struct ClusterSettingsPage: View {
         }
         localValidationError = nil
         model.performClusterAction(.listenSet(enabled: listenEnabled, host: host, port: port))
+    }
+
+    private func errorLabel(_ code: String) -> String {
+        switch code {
+        case "AUTH_FAILED":
+            return "接入密钥或签名核验失败，请核对邀请码是否已重置，修正后点击重连"
+        case "IDENTITY_MISMATCH":
+            return "对端节点身份或证书公钥不匹配，请移除后重新导入对方最新邀请码"
+        case "SELF_CONNECTION":
+            return "检测到正在连接本机自身节点，请修改对端地址或移除该条记录"
+        case "PROTOCOL_ERROR":
+            return "集群通信协议校验失败，请确认双方版本兼容"
+        case "TLS_VERIFICATION_FAILED":
+            return "TLS 证书指纹验证失败，请确认端口映射目标正确或重新配对"
+        case "STORE_UNAVAILABLE":
+            return "集群配置文件损坏或暂不可读写，请检查 <magic.base>/network.json"
+        case "INVALID_ENDPOINT":
+            return "对端地址格式无效，请修正为 host:port"
+        case "DUPLICATE_CONNECTION":
+            return "检测到重复连接，已由确定性裁决保留主连接"
+        default:
+            return code
+        }
     }
 
     private func stateLabel(_ state: ClusterPeerConnectionState) -> String {

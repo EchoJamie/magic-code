@@ -147,7 +147,7 @@ describe('TUI /cluster 视图与独立模式', () => {
       expect(frame).toContain('0.0.0.0:47471')
       expect(frame).toContain('训练机')
       expect(frame).toContain('需处理')
-      expect(frame).toContain('IDENTITY_MISMATCH')
+      expect(frame).toContain('对端节点身份')
 
       // 导航进入重置配对提示并按 Esc 返回 -> 草稿依然完整保留
       for (let i = 0; i < 6; i += 1) shell.key(DOWN)

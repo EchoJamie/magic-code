@@ -407,6 +407,9 @@ export function decodeClusterWireMessage(raw: unknown): ClusterWireMessage | und
   }
 }
 
+const isBoundedString = (v: unknown, maxLen: number): v is string =>
+  typeof v === 'string' && v.length <= maxLen
+
 export function decodeClusterAction(v: unknown): ClusterAction | undefined {
   if (!isObject(v) || typeof v['type'] !== 'string') return undefined
 
@@ -414,31 +417,27 @@ export function decodeClusterAction(v: unknown): ClusterAction | undefined {
     case 'listen.set':
       return hasOnlyKeys(v, ['type', 'enabled', 'host', 'port']) &&
         typeof v['enabled'] === 'boolean' &&
-        (v['host'] === undefined ||
-          (isNonEmptyText(v['host']) &&
-            v['host'] === v['host'].trim() &&
-            !/[\s\u0000-\u001f\u007f/?#@\\]/.test(v['host']))) &&
+        (v['host'] === undefined || isBoundedString(v['host'], 512)) &&
         (v['port'] === undefined || isClusterPort(v['port']))
         ? (v as ClusterAction)
         : undefined
     case 'invite.export':
       return hasOnlyKeys(v, ['type', 'suggestedEndpoint']) &&
-        (v['suggestedEndpoint'] === undefined ||
-          parseClusterEndpoint(v['suggestedEndpoint']) !== undefined)
+        (v['suggestedEndpoint'] === undefined || isBoundedString(v['suggestedEndpoint'], 512))
         ? (v as ClusterAction)
         : undefined
     case 'invite.import':
       return hasOnlyKeys(v, ['type', 'invite', 'endpoint', 'label']) &&
-        decodeClusterInvite(v['invite']) !== undefined &&
-        (v['endpoint'] === undefined || parseClusterEndpoint(v['endpoint']) !== undefined) &&
-        (v['label'] === undefined || typeof v['label'] === 'string')
+        (isBoundedString(v['invite'], 65_536) || isClusterInvite(v['invite'])) &&
+        (v['endpoint'] === undefined || isBoundedString(v['endpoint'], 512)) &&
+        (v['label'] === undefined || isBoundedString(v['label'], 512))
         ? (v as ClusterAction)
         : undefined
     case 'peer.endpoint':
       return hasOnlyKeys(v, ['type', 'nodeId', 'endpoint', 'label']) &&
         isClusterNodeId(v['nodeId']) &&
-        parseClusterEndpoint(v['endpoint']) !== undefined &&
-        (v['label'] === undefined || typeof v['label'] === 'string')
+        isBoundedString(v['endpoint'], 512) &&
+        (v['label'] === undefined || isBoundedString(v['label'], 512))
         ? (v as ClusterAction)
         : undefined
     case 'peer.enabled':

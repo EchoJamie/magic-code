@@ -284,7 +284,7 @@ export function createClusterController(deps: ClusterControllerDeps) {
       value: '',
       caret: 0,
       placeholder: '输入 reset 后回车确认；Esc 取消',
-      note: '将轮换本机 accessKey、断开全部对端并将节点标记为未配对',
+      note: '将轮换本机接入密钥、断开全部对端并将节点标记为未配对',
       submit: () => null,
       local: (raw) => {
         if (raw.trim().toLowerCase() !== 'reset') {

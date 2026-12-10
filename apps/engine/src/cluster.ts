@@ -127,7 +127,14 @@ export async function runClusterCommand(
       }
       case 'disable': {
         if (parsed.positionals.length > 0) throw new Error('disable 不接受位置参数')
-        action = { type: 'listen.set', enabled: false }
+        const host = parsed.flags['--host']
+        const port = parsed.flags['--port'] !== undefined ? parsePortValue(parsed.flags['--port']) : undefined
+        action = {
+          type: 'listen.set',
+          enabled: false,
+          ...(host === undefined ? {} : { host }),
+          ...(port === undefined ? {} : { port }),
+        }
         break
       }
       case 'port': {

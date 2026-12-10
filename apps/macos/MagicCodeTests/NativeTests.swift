@@ -2545,4 +2545,32 @@ extension NativeTests {
         model.requestQuit { finished = true }
         try await eventually { finished }
     }
+
+    @MainActor func testClusterCLIResultDecodingAndOfflineReconnectError() throws {
+        let peerId = String(repeating: "e", count: 64)
+        let okJSON = Data("""
+        {"ok":true,"running":false,"base":"/tmp/m/.magic","cluster":{"nodeId":"\(String(repeating: "f", count: 64))","listen":{"enabled":false,"host":"0.0.0.0","port":47471},"listening":false,"peers":[]},"nodeId":"\(peerId)","invite":"eyJ2ZXJzaW9uIjoxfQ"}
+        """.utf8)
+        let okResult = try JSONDecoder().decode(EngineClusterCLIResult.self, from: okJSON)
+        XCTAssertTrue(okResult.ok)
+        XCTAssertEqual(okResult.running, false)
+        XCTAssertEqual(okResult.nodeId, peerId)
+        XCTAssertEqual(okResult.invite, "eyJ2ZXJzaW9uIjoxfQ")
+        XCTAssertEqual(okResult.cluster?.listen.port, 47471)
+
+        let errJSON = Data("""
+        {"ok":false,"running":false,"error":"监听端口 127.0.0.1:47471 已被占用"}
+        """.utf8)
+        let errResult = try JSONDecoder().decode(EngineClusterCLIResult.self, from: errJSON)
+        XCTAssertFalse(errResult.ok)
+        XCTAssertEqual(errResult.error, "监听端口 127.0.0.1:47471 已被占用")
+        XCTAssertNil(errResult.cluster)
+
+        let tempHome = FileManager.default.temporaryDirectory.appendingPathComponent("magic-u142-offline-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempHome) }
+        let offlineModel = AppModel(validationRoot: tempHome, notificationPort: NotificationCoordinator(send: { _ in }))
+        offlineModel.performClusterAction(.reconnect(nodeId: nil))
+        XCTAssertEqual(offlineModel.clusterError, "本机 Engine 未运行，无法立即重连；启动后将自动连接已启用节点")
+    }
 }

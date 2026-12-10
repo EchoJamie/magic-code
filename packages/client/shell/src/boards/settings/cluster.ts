@@ -61,10 +61,33 @@ export function clusterSummaryLines(projection: ClusterProjection | undefined, r
   return lines
 }
 
+export function clusterErrorLabel(code: string): string {
+  switch (code) {
+    case 'AUTH_FAILED':
+      return '接入密钥或签名核验失败，请核对邀请码是否已重置，修正后点击重连'
+    case 'IDENTITY_MISMATCH':
+      return '对端节点身份或证书公钥不匹配，请移除后重新导入对方最新邀请码'
+    case 'SELF_CONNECTION':
+      return '检测到正在连接本机自身节点，请检查并修改对端地址或移除该条记录'
+    case 'PROTOCOL_ERROR':
+      return '集群通信协议校验失败，请确认双方引擎版本兼容'
+    case 'TLS_VERIFICATION_FAILED':
+      return 'TLS 证书指纹验证失败，请确认端口映射目标未接错设备或重新配对'
+    case 'STORE_UNAVAILABLE':
+      return '集群配置文件损坏或暂不可读写，请检查 <magic.base>/network.json'
+    case 'INVALID_ENDPOINT':
+      return '对端地址格式无效，请修正为 host:port'
+    case 'DUPLICATE_CONNECTION':
+      return '检测到重复连接，已由确定性裁决保留主连接'
+    default:
+      return code
+  }
+}
+
 export function clusterPeerDetailLines(peer: ClusterPeerStatus): readonly string[] {
   const lines = [
     `节点标识：${peer.nodeId}`,
-    `连接状态：${clusterPeerStateLabel(peer.state)}（${peer.state}）`,
+    `连接状态：${clusterPeerStateLabel(peer.state)}`,
     `接入地址：${peer.endpoint ?? '未配置出站地址（仅入站）'}`,
     `配对与开关：${peer.paired ? '已配对' : '未配对'} · ${peer.enabled ? '已启用' : '已暂停'}`,
   ]
@@ -75,7 +98,7 @@ export function clusterPeerDetailLines(peer: ClusterPeerStatus): readonly string
     lines.push(`数据落点：${peer.summary.dataLocation}`)
   }
   if (peer.lastError) {
-    lines.push(`最近错误：${peer.lastError}`)
+    lines.push(`最近错误：${clusterErrorLabel(peer.lastError)}`)
   }
   return lines
 }
@@ -125,7 +148,7 @@ export function clusterMainRows(projection: ClusterProjection | undefined, runni
     {
       value: 'pairing.reset',
       label: '重置全部配对凭据',
-      meta: '轮换 accessKey 并断开所有已配对连接',
+      meta: '轮换本机接入密钥并断开所有已配对连接',
       current: false,
       group: '本机节点与操作',
     },
@@ -140,7 +163,7 @@ export function clusterMainRows(projection: ClusterProjection | undefined, runni
       peer.endpoint ?? '仅入站',
       peer.paired ? '已配对' : '未配对',
       ...(peer.enabled ? [] : ['已暂停']),
-      ...(peer.lastError ? [`错误：${peer.lastError}`] : []),
+      ...(peer.lastError ? [`错误：${clusterErrorLabel(peer.lastError)}`] : []),
     ]
     return {
       value: `peer:${peer.nodeId}`,
@@ -202,7 +225,7 @@ export function clusterStatusOutputLines(projection: ClusterProjection, running:
       lines.push(
         `  ${indicator} ${label} [${peer.nodeId.slice(0, 12)}] · ${stateText} · ${peer.endpoint ?? '仅入站'}` +
           `${peer.paired ? ' · 已配对' : ' · 未配对'}${peer.enabled ? '' : ' · 已暂停'}` +
-          `${peer.lastError ? ` · 错误：${peer.lastError}` : ''}`,
+          `${peer.lastError ? ` · 错误：${clusterErrorLabel(peer.lastError)}` : ''}`,
       )
     }
   }

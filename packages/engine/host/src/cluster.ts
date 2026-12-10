@@ -57,6 +57,8 @@ const DEFAULT_PING_INTERVAL_MS = 30_000
 const DEFAULT_PONG_TIMEOUT_MS = 10_000
 const DEFAULT_BACKOFF_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]
 const DEFAULT_JITTER_RATIO = 0.2
+const DEFAULT_WAKE_WATCH_INTERVAL_MS = 2_000
+const DEFAULT_WAKE_JUMP_THRESHOLD_MS = 10_000
 
 export type ClusterServiceTimings = {
   readonly handshakeTimeoutMs?: number
@@ -64,6 +66,9 @@ export type ClusterServiceTimings = {
   readonly pongTimeoutMs?: number
   readonly backoffMs?: readonly number[]
   readonly jitterRatio?: number
+  readonly wakeWatchIntervalMs?: number
+  readonly wakeJumpThresholdMs?: number
+  readonly now?: () => number
 }
 
 export type ClusterServiceOptions = {
@@ -226,6 +231,9 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
   const pongTimeoutMs = options.timings?.pongTimeoutMs ?? DEFAULT_PONG_TIMEOUT_MS
   const backoffMs = options.timings?.backoffMs ?? DEFAULT_BACKOFF_MS
   const jitterRatio = Math.min(0.2, Math.max(0, options.timings?.jitterRatio ?? DEFAULT_JITTER_RATIO))
+  const wakeWatchIntervalMs = options.timings?.wakeWatchIntervalMs ?? DEFAULT_WAKE_WATCH_INTERVAL_MS
+  const wakeJumpThresholdMs = options.timings?.wakeJumpThresholdMs ?? DEFAULT_WAKE_JUMP_THRESHOLD_MS
+  const now = options.timings?.now ?? Date.now
   const dataLocation = options.dataLocation ?? options.magic.base
 
   let network: ClusterNetworkFile = defaultClusterNetworkFile()
@@ -238,6 +246,8 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
   let closed = false
   let nextInboundConnId = 1
   let opQueue: Promise<void> = Promise.resolve()
+  let wakeWatchTimer: ReturnType<typeof setInterval> | undefined
+  let lastWakeTickAt = now()
 
   const peers = new Map<ClusterNodeId, PeerRuntime>()
   const inboundConns = new Map<number, InboundConnection>()
@@ -1201,6 +1211,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
 
               conn.authenticating = true
               const capturedSelfId = selfNodeId
+              const capturedAccessKey = network.identity.accessKey
               void commitInboundPairing(options.magic, {
                 nodeId: peerNodeId,
                 publicKey: msg.publicKey,
@@ -1224,8 +1235,12 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
                   return
                 }
 
-                if (network.identity === undefined || selfNodeId !== capturedSelfId) {
-                  sendInboundErrorAndClose(ws, conn, 'STORE_UNAVAILABLE')
+                if (
+                  network.identity === undefined ||
+                  selfNodeId !== capturedSelfId ||
+                  network.identity.accessKey !== capturedAccessKey
+                ) {
+                  sendInboundErrorAndClose(ws, conn, 'AUTH_FAILED')
                   return
                 }
 
@@ -1412,11 +1427,28 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     network = loaded.network
     selfNodeId = loaded.nodeId
 
-    // 若本机 accessKey 被轮换（如外部或内部触发了 pairing.reset），立刻断掉所有历史连接
+    // 若本机 accessKey 被轮换（如外部或内部触发了 pairing.reset），立刻断掉所有历史连接（含在途入站握手）
     const accessKeyRotated =
       previousAccessKey !== undefined &&
       network.identity?.accessKey !== undefined &&
       previousAccessKey !== network.identity.accessKey
+
+    if (accessKeyRotated) {
+      for (const conn of inboundConns.values()) {
+        if (conn.handshakeTimer !== undefined) {
+          clearTimeout(conn.handshakeTimer)
+          conn.handshakeTimer = undefined
+        }
+        conn.closed = true
+        try {
+          conn.ws.close(1000, 'pairing-reset')
+        } catch {
+          // ignore
+        }
+      }
+      inboundConns.clear()
+      inboundWrappers.clear()
+    }
 
     await syncListener()
 
@@ -1448,19 +1480,24 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       }
 
       if (opts?.clearAttentionFor === nodeId || endpointChanged || inviteChanged) {
+        clearReconnectTimer(runtime)
         if (runtime.state === 'attention') {
           runtime.state = 'offline'
           runtime.lastError = undefined
         }
         runtime.backoffIndex = 0
-        if (endpointChanged && runtime.activeConn?.direction === 'outbound') {
-          closeAllPeerConns(runtime, 'endpoint-updated')
-          runtime.state = 'offline'
-        } else if (endpointChanged && runtime.outboundAttempt !== undefined) {
-          const attempt = runtime.outboundAttempt
-          runtime.outboundAttempt = undefined
-          closeOutboundAttempt(attempt, 1000, 'endpoint-updated')
-          runtime.state = 'offline'
+        if (endpointChanged) {
+          if (runtime.outboundAttempt !== undefined) {
+            const attempt = runtime.outboundAttempt
+            runtime.outboundAttempt = undefined
+            closeOutboundAttempt(attempt, 1000, 'endpoint-updated')
+          }
+          if (runtime.activeConn?.direction === 'outbound') {
+            closeActiveConn(runtime, 1000, 'endpoint-updated')
+          }
+          if (runtime.activeConn === undefined) {
+            runtime.state = 'offline'
+          }
         }
       }
 
@@ -1490,10 +1527,40 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     emitProjection()
   }
 
+  const triggerWakeReconnect = (): void => {
+    if (closed) return
+    void enqueueOp(async () => {
+      if (closed) return
+      for (const peer of peers.values()) {
+        if (peer.record.target?.enabled !== true) continue
+        if (peer.activeConn !== undefined || peer.outboundAttempt !== undefined) continue
+        if (peer.state === 'attention') continue
+        if (peer.reconnectTimer === undefined && peer.state !== 'reconnecting') continue
+        clearReconnectTimer(peer)
+        peer.backoffIndex = 0
+        await dialPeer(peer, false)
+      }
+    })
+  }
+
   return {
     async start() {
       if (closed) return
       started = true
+      lastWakeTickAt = now()
+      if (wakeWatchTimer === undefined && wakeWatchIntervalMs > 0 && wakeJumpThresholdMs > 0) {
+        wakeWatchTimer = setInterval(() => {
+          if (closed) return
+          const current = now()
+          const delta = current - lastWakeTickAt
+          lastWakeTickAt = current
+          if (delta > wakeJumpThresholdMs) {
+            safeLog('info', 'cluster.wake.detected', { jumpMs: delta })
+            triggerWakeReconnect()
+          }
+        }, wakeWatchIntervalMs)
+        wakeWatchTimer.unref?.()
+      }
       await enqueueOp(() => reconcile())
     },
 
@@ -1555,10 +1622,12 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
               return { ok: false, error: res.error, projection: buildProjection() }
             }
             if (started) await reconcile()
+            if (action.enabled && started && listenError !== undefined) {
+              return { ok: false, error: listenError, projection: buildProjection() }
+            }
             return {
               ok: true,
               projection: buildProjection(),
-              ...(listenError === undefined ? {} : {}),
             }
           }
           case 'invite.export': {
@@ -1683,6 +1752,10 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     async close() {
       if (closed) return
       closed = true
+      if (wakeWatchTimer !== undefined) {
+        clearInterval(wakeWatchTimer)
+        wakeWatchTimer = undefined
+      }
 
       for (const peer of peers.values()) {
         closeAllPeerConns(peer, 'service-closed')
