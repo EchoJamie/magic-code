@@ -18,7 +18,7 @@ import {
 } from './store/overlaySlice.ts'
 import { createToastController } from './store/toastSlice.ts'
 
-import { decodeBase64Strict, sanitizeForDisplay, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/contracts'
+import { decodeBase64Strict, IMAGE_TOTAL_MAX_BYTES, sanitizeForDisplay, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/contracts'
 import { dirname } from 'node:path'
 import { composerLayout } from './components/composer.ts'
 import { WORKTREE_TITLE } from './shell-worktree.ts'
@@ -1861,6 +1861,21 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         return
       }
       const { image } = result
+      let existingBytes = 0
+      for (const ref of view.refs) {
+        if (ref.kind === 'image' && ref.data !== undefined) {
+          existingBytes += decodeBase64Strict(ref.data)?.byteLength ?? 0
+        }
+      }
+      if (existingBytes + image.bytes > IMAGE_TOTAL_MAX_BYTES) {
+        commit(
+          appendReceipt(
+            view,
+            `这一条带的图片太多了（合计已过 ${Math.round(IMAGE_TOTAL_MAX_BYTES / 1024 / 1024)} MiB）——去掉几张再贴。`,
+          ),
+        )
+        return
+      }
       const at = caretAt()
       const next = replaceWith(
         view.draft,

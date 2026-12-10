@@ -10,7 +10,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { KernelEvent, PreparedClipboardImage, SavedImage } from '@magic/contracts'
+import { IMAGE_TOTAL_MAX_BYTES, type KernelEvent, type PreparedClipboardImage, type SavedImage } from '@magic/contracts'
 import type { DraftRef } from '../src/components/inline.ts'
 import { createStage } from './screen.ts'
 import type { Stage } from './screen.ts'
@@ -277,5 +277,49 @@ describe('剪贴板取图（客户端内存态）', () => {
       }),
     ] as readonly KernelEvent[])
     expect(receiptOf(stage, '原图没能导出：当前会话记录里找不到这张原图，拒绝导出')).toBe(true)
+  })
+
+  test('草稿累计贴图超过 20 MiB（IMAGE_TOTAL_MAX_BYTES）⇒ 本地直接拦截并出回执，不改草稿也不发命令', async () => {
+    const fourMiB = 4 * 1024 * 1024
+    const twoMiB = 2 * 1024 * 1024
+    let index = 0
+    const makeImage = (bytes: number): PreparedClipboardImage => {
+      index += 1
+      return {
+        ok: true,
+        image: {
+          fingerprint: `fp-big-${index}`,
+          mime: 'image/png',
+          name: '剪贴板',
+          label: '剪贴板',
+          bytes,
+          dataBase64: Buffer.alloc(bytes, index).toString('base64'),
+        },
+      }
+    }
+    const stage = createStage({
+      pasteClipboardImage: async () => makeImage(index < 5 ? fourMiB : twoMiB),
+    })
+
+    for (let i = 0; i < 5; i += 1) {
+      stage.press(CTRL_V)
+      await flushMicrotasks()
+    }
+    expect(refs(stage)).toHaveLength(5)
+    const draftBefore = stage.shell.getView().draft
+
+    // 第 6 张 2 MiB 会使总计达到 22 MiB > 20 MiB，须在入口本地拦截
+    stage.press(CTRL_V)
+    await flushMicrotasks()
+
+    expect(refs(stage)).toHaveLength(5)
+    expect(stage.shell.getView().draft).toBe(draftBefore)
+    expect(stage.commands()).toEqual([])
+    expect(
+      receiptOf(
+        stage,
+        `这一条带的图片太多了（合计已过 ${Math.round(IMAGE_TOTAL_MAX_BYTES / 1024 / 1024)} MiB）——去掉几张再贴。`,
+      ),
+    ).toBe(true)
   })
 })

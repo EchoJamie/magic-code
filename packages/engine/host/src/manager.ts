@@ -5,7 +5,7 @@ import { createRecordsStore, prepareRecordsDir } from '@magic/data'
 import { ARCHIVED_NOTE, reconcile, refresh, runRowOf } from '@magic/host'
 import type { McpProbeRow, RunRecord, StoredRun, WorkEnvironment } from '@magic/host'
 import type { Socket } from 'bun'
-import { createHash } from 'node:crypto'
+import { createHash, createPublicKey } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ensureRunDir, normalizeDataDir, tightenSocket } from './paths.ts'
@@ -65,7 +65,7 @@ export async function startManager(options: ManagerOptions): Promise<StartResult
   return { role: 'failed', reason: `连着 ${BIND_ATTEMPTS} 次都没能占住 ${paths.socket}` }
 }
 
-/** 只读读取 `<base>/network.json` 的节点公钥摘要（不自动创建文件或密钥）。 */
+/** 只读读取 `<base>/network.json` 的节点标识（SPKI DER 公钥 SHA-256，不自动创建文件或密钥）。 */
 function readNodeId(base: string): string | undefined {
   try {
     const raw = JSON.parse(readFileSync(join(base, 'network.json'), 'utf8')) as unknown
@@ -73,8 +73,21 @@ function readNodeId(base: string): string | undefined {
     const identity = (raw as Record<string, unknown>).identity
     if (identity === null || typeof identity !== 'object' || Array.isArray(identity)) return undefined
     const publicKey = (identity as Record<string, unknown>).publicKey
-    if (typeof publicKey !== 'string' || publicKey.trim() === '') return undefined
-    return createHash('sha256').update(publicKey, 'utf8').digest('hex')
+    if (
+      typeof publicKey !== 'string' ||
+      publicKey.length === 0 ||
+      publicKey.length % 4 === 1 ||
+      !/^[A-Za-z0-9_-]+$/.test(publicKey)
+    ) {
+      return undefined
+    }
+    const keyObj = createPublicKey({
+      key: Buffer.from(publicKey, 'base64url'),
+      format: 'der',
+      type: 'spki',
+    })
+    if (keyObj.asymmetricKeyType !== 'ed25519') return undefined
+    return createHash('sha256').update(keyObj.export({ type: 'spki', format: 'der' })).digest('hex')
   } catch {
     return undefined
   }

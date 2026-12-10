@@ -17,7 +17,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { IMAGE_DIR, saveImageFile } from '@magic/client'
@@ -101,6 +101,34 @@ describe('导出原图：落一个文件', () => {
       expect(saved.path.endsWith('.jpg')).toBe(true)
     } finally {
       clean([saved.path])
+    }
+  })
+
+  test('原子导出成功或失败均不遗留 .tmp 临时文件，且绝不覆盖已有目标文件', async () => {
+    const isolatedTmp = mkdtempSync(join(tmpdir(), 'magic-image-export-'))
+    const prevTmpdir = process.env.TMPDIR
+    process.env.TMPDIR = isolatedTmp
+    const exportDir = join(isolatedTmp, IMAGE_DIR)
+    try {
+      const okRes = await saveImageFile({ name: 'shot.png', mime: 'image/png', bytes: PNG })
+      expect(okRes.ok).toBe(true)
+      if (!okRes.ok) return
+      expect(readdirSync(exportDir).filter(name => name.endsWith('.tmp'))).toEqual([])
+
+      const existing = join(exportDir, 'sentinel.png')
+      writeFileSync(existing, new Uint8Array([9, 9, 9]))
+      chmodSync(exportDir, 0o500)
+      try {
+        const denied = await saveImageFile({ name: 'denied.png', mime: 'image/png', bytes: PNG })
+        expect(denied.ok).toBe(false)
+        expect(readdirSync(exportDir).filter(name => name.endsWith('.tmp'))).toEqual([])
+        expect(new Uint8Array(readFileSync(existing))).toEqual(new Uint8Array([9, 9, 9]))
+      } finally {
+        chmodSync(exportDir, 0o700)
+      }
+    } finally {
+      process.env.TMPDIR = prevTmpdir
+      rmSync(isolatedTmp, { recursive: true, force: true })
     }
   })
 })

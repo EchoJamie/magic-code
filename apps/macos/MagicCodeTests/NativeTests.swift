@@ -1939,7 +1939,7 @@ extension NativeTests {
     }
     @MainActor func testPerReceiverDeliveryAndClockSkewWatermark() async throws {
         let first = try work()
-        let identity = ServiceIdentity(protocol: 2, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc", base: "/tmp/data", nodeId: "node-1")
+        let identity = ServiceIdentity(protocol: 3, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc", base: "/tmp/data", nodeId: "node-1")
         func projection(revision: Int, notices: [AttentionItem]) throws -> NativeProjection {
             let works = try notices.map { n in
                 try changed(first, ["session": n.session, "state": "idle", "affected": false, "archived": false, "terminalOpen": false,

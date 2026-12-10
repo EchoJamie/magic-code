@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { KernelEvent, NativeResponse, RunSnapshot, Wire } from '@magic/contracts'
@@ -412,7 +412,7 @@ test('原生停止绑定当前输入代次，旧菜单不误停下一轮，同�
   }
 })
 
-test('ServiceIdentity.nodeId 只读读取 network.json（不自动创建，缺省省略，存在则取公钥 SHA-256）', async () => {
+test('ServiceIdentity.nodeId 只读读取 network.json（不自动创建，缺省省略，存在则按 Ed25519 SPKI DER 取 SHA-256）', async () => {
   const g1 = ground()
   const started1 = await startManager({ ...g1, launch: { spawn() { throw new Error('no spawn') } } })
   if (started1.role !== 'manager') throw new Error('启动失败')
@@ -426,14 +426,31 @@ test('ServiceIdentity.nodeId 只读读取 network.json（不自动创建，缺�
 
   const g2 = ground()
   mkdirSync(g2.dataDir, { recursive: true })
-  const publicKey = 'ed25519:test-public-key-u141'
+  const { publicKey: keyObj } = generateKeyPairSync('ed25519')
+  const spkiDer = keyObj.export({ type: 'spki', format: 'der' })
+  const publicKey = spkiDer.toString('base64url')
+  const expectedNodeId = createHash('sha256').update(spkiDer).digest('hex')
+  const wrongUtf8NodeId = createHash('sha256').update(publicKey, 'utf8').digest('hex')
   writeFileSync(join(g2.dataDir, 'network.json'), JSON.stringify({ identity: { publicKey } }))
   const started2 = await startManager({ ...g2, launch: { spawn() { throw new Error('no spawn') } } })
   if (started2.role !== 'manager') throw new Error('启动失败')
   try {
-    expect(started2.manager.identity.nodeId).toBe(createHash('sha256').update(publicKey, 'utf8').digest('hex'))
+    expect(started2.manager.identity.nodeId).toBe(expectedNodeId)
+    expect(started2.manager.identity.nodeId).not.toBe(wrongUtf8NodeId)
   } finally {
     started2.manager.stop('测试结束'); await started2.manager.waitUntilExit()
     rmSync(g2.root, { recursive: true, force: true })
+  }
+
+  const g3 = ground()
+  mkdirSync(g3.dataDir, { recursive: true })
+  writeFileSync(join(g3.dataDir, 'network.json'), JSON.stringify({ identity: { publicKey: 'not-a-valid-spki-der-key' } }))
+  const started3 = await startManager({ ...g3, launch: { spawn() { throw new Error('no spawn') } } })
+  if (started3.role !== 'manager') throw new Error('启动失败')
+  try {
+    expect(started3.manager.identity.nodeId).toBeUndefined()
+  } finally {
+    started3.manager.stop('测试结束'); await started3.manager.waitUntilExit()
+    rmSync(g3.root, { recursive: true, force: true })
   }
 })

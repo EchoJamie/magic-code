@@ -18,7 +18,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { link, mkdir, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SavedImage } from '@magic/contracts'
@@ -50,23 +50,35 @@ export async function saveImageFile(file: {
   }
 
   const { stem, extension } = splitName(file.name, file.mime)
+  const tempPath = join(dir, `.${stem}-${stamp()}-${randomUUID().slice(0, 8)}.tmp`)
 
-  // **撞上就换一个名字再来**（不覆盖）——次数封顶：连着三次同名是系统出了别的问题，
-  // 那时报清楚比继续转强
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const path = join(dir, `${stem}-${stamp()}-${randomUUID().slice(0, 8)}${extension}`)
-
+  // 先写隐藏临时文件再以 hard link 原子落位，保证写盘中断不留半截公开文件且绝不覆盖已有文件。
+  try {
     try {
-      await writeFile(path, file.bytes, { flag: 'wx', mode: 0o600 })
-      return { ok: true, path }
+      await writeFile(tempPath, file.bytes, { flag: 'wx', mode: 0o600 })
     } catch (error) {
-      if (isExists(error)) continue
-
-      return { ok: false, reason: `写不进「${path}」：${messageOf(error)}` }
+      return { ok: false, reason: `写不进「${tempPath}」：${messageOf(error)}` }
     }
-  }
 
-  return { ok: false, reason: `连续三次都撞上了同名文件（${dir} 里）——请先清一清那里` }
+    // **撞上就换一个名字再来**（不覆盖）——次数封顶：连着三次同名是系统出了别的问题，
+    // 那时报清楚比继续转强
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const path = join(dir, `${stem}-${stamp()}-${randomUUID().slice(0, 8)}${extension}`)
+
+      try {
+        await link(tempPath, path)
+        return { ok: true, path }
+      } catch (error) {
+        if (isExists(error)) continue
+
+        return { ok: false, reason: `写不进「${path}」：${messageOf(error)}` }
+      }
+    }
+
+    return { ok: false, reason: `连续三次都撞上了同名文件（${dir} 里）——请先清一清那里` }
+  } finally {
+    await unlink(tempPath).catch(() => {})
+  }
 }
 
 /**
