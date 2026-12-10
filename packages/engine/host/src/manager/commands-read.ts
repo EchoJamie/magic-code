@@ -72,12 +72,47 @@ export const READONLY_COMMANDS = new Set([
 
 export function installReadCommands(ctx: ManagerContext): {
   readonly catalog: (conn: ClientConn, archived?: boolean) => Promise<void>
+  readonly pushGitState: (conn: ClientConn, session?: string | null) => Promise<void>
   readonly readHistory: (conn: ClientConn, session: string) => Promise<void>
   /** 处理纯读命令；返回 `false` ＝ 不归读面（继续走写面路由）。 */
   readonly handleReadCommand: (conn: ClientConn, command: Command) => Promise<boolean>
 } {
   const { options, now, store, connections, sessions } = ctx
   const { workRoot, isArchived } = sessions
+
+  async function pushGitState(conn: ClientConn, sessionOverride?: string | null): Promise<void> {
+    try {
+      const session = sessionOverride === undefined ? conn.selectedSession : sessionOverride
+      let primaryRoot = conn.cwd
+      try {
+        primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots()[0] ?? conn.cwd
+      } catch {
+        // 配置损坏等故障由装配/执行路径显式报错；控制面读面退回连接目录，不因推 git.state 抛出未捕获异常。
+      }
+      let activeRoot = primaryRoot
+      if (session !== null && session !== undefined) {
+        const [row] = await store.listSessions({ ids: [session] })
+        if (row?.workspace !== undefined && row.workspace.length > 0) primaryRoot = row.workspace[0]!
+        activeRoot = primaryRoot
+        const wtId = store.worktrees.getSessionActiveWorktree(session)
+        const wt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
+        if (wt !== undefined && wt.state === 'active' && existsSync(wt.path)) activeRoot = wt.path
+      }
+      const git = readGitContext(activeRoot)
+      const primaryIsGit = activeRoot === primaryRoot ? git !== null : readGitContext(primaryRoot) !== null
+      if (!conn.link.closed && conn.selectedSession === (session ?? null)) {
+        conn.link.send({
+          t: 'ev', gen: null, event: {
+            id: 0, turn: null, at: now(), session: session ?? '', kind: 'git.state',
+            data: { primaryRoot, activeRoot, git, primaryIsGit },
+          },
+        })
+      }
+    } catch {
+      // 管理器收尾或目录不可读时静默放弃本次附带推送
+    }
+  }
+  ctx.pushGitState = pushGitState
 
   async function catalog(conn: ClientConn, archived = false): Promise<void> {
     try {
@@ -274,7 +309,7 @@ export function installReadCommands(ctx: ManagerContext): {
       return true
     }
     if (command.type === 'session.list') { void catalog(conn, command.archived ?? false); return true }
-    if (command.type === 'image.export' && (conn.target === undefined || conn.readonlyObserver === true)) {
+    if (command.type === 'image.export' && (conn.target === undefined || conn.target.run.session === null || conn.readonlyObserver === true)) {
       const data = conn.selectedSession === null
         ? { blob: command.blob, problem: '当前没有活动会话，无法校验并导出原图' }
         : await readSessionImageExport({
@@ -294,30 +329,11 @@ export function installReadCommands(ctx: ManagerContext): {
       }
       return true
     }
-    if (command.type === 'git.refresh' && conn.target === undefined) {
-      let primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots()[0] ?? conn.cwd
-      let activeRoot = primaryRoot
-      if (conn.selectedSession !== null) {
-        const [row] = await store.listSessions({ ids: [conn.selectedSession] })
-        if (row?.workspace !== undefined && row.workspace.length > 0) primaryRoot = row.workspace[0]!
-        activeRoot = primaryRoot
-        const wtId = store.worktrees.getSessionActiveWorktree(conn.selectedSession)
-        const wt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
-        if (wt !== undefined && wt.state === 'active' && existsSync(wt.path)) activeRoot = wt.path
-      }
-      const git = readGitContext(activeRoot)
-      const primaryIsGit = activeRoot === primaryRoot ? git !== null : readGitContext(primaryRoot) !== null
-      if (!conn.link.closed) {
-        conn.link.send({
-          t: 'ev', gen: null, event: {
-            id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'git.state',
-            data: { primaryRoot, activeRoot, git, primaryIsGit },
-          },
-        })
-      }
+    if (command.type === 'git.refresh' && (conn.target === undefined || conn.target.run.session === null)) {
+      await pushGitState(conn)
       return true
     }
-    if (command.type === 'worktree.list' && conn.target === undefined) {
+    if (command.type === 'worktree.list' && (conn.target === undefined || conn.target.run.session === null)) {
       let primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots()[0] ?? conn.cwd
       let activeRoot = primaryRoot
       if (conn.selectedSession !== null) {
@@ -367,5 +383,5 @@ export function installReadCommands(ctx: ManagerContext): {
     return false
   }
 
-  return { catalog, readHistory, handleReadCommand }
+  return { catalog, pushGitState, readHistory, handleReadCommand }
 }

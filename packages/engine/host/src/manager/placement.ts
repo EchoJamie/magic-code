@@ -162,12 +162,14 @@ export function installPlacement(ctx: ManagerContext): void {
     if (live !== undefined) {
       connections.bind(conn, live)
       void ctx.catalog(conn).then(() => ctx.readHistory(conn, session)).then(() => ctx.publishCollaboration(conn))
+      void ctx.pushGitState(conn, session)
       return
     }
 
     connections.selectSession(conn, session)
     ctx.replayQuestions(conn, session)
     void ctx.catalog(conn).then(() => ctx.readHistory(conn, session)).then(() => ctx.publishCollaboration(conn))
+    void ctx.pushGitState(conn, session)
   }
 
   function bindEnvironment(executor: Executor, session: string | null): void {

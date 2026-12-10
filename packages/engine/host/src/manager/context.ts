@@ -248,6 +248,7 @@ export type ManagerContext = {
   // —— 命令路由 ——
   accept(socket: Socket<unknown>): void
   catalog(conn: ClientConn, archived?: boolean): Promise<void>
+  pushGitState(conn: ClientConn, session?: string | null): Promise<void>
   readHistory(conn: ClientConn, session: string): Promise<void>
   onCommand(conn: ClientConn, gen: number | null, command: Command): Promise<void>
   acceptCommand(conn: ClientConn, gen: number | null, command: Command): Promise<void>

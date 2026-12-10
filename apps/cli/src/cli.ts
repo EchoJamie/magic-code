@@ -194,19 +194,11 @@ async function offlineSettings(): Promise<number> {
   const { terminalSettings } = await import('@magic/host')
   const { runTui } = await import('@magic/shell')
   const { writeClipboardText } = await import('@magic/client')
-  const { readGitContext } = await import('@magic/resources')
   const magic = localMagicHome(), loaded = loadConfig({ magic }), prefs = loadPreferences({ magic }).preferences, workspace = workspaceOf(loaded, process.cwd())
-  const primaryRoot = workspace.roots()[0] ?? process.cwd()
-  const readGitState = (dir = primaryRoot) => {
-    const git = readGitContext(dir)
-    const primaryIsGit = dir === primaryRoot ? git !== null : readGitContext(primaryRoot) !== null
-    return { primaryRoot, activeRoot: dir, git, primaryIsGit }
-  }
   const tui = await runTui({
     settingsOnly: true,
     transport: terminalSettings({ send() { throw new Error('离线设置不执行运行命令') }, subscribe() { return () => {} } }, magic, workspace, undefined, true),
     copyText: writeClipboardText, magicBase: magic.base, dataDir: magic.base, home: magic.home, workspaceRoots: workspace.roots(),
-    gitState: readGitState(primaryRoot), readGit: readGitState,
     statusLine: prefs.statusLine,
     themePreset: prefs.theme?.preset, themeMode: prefs.theme?.mode,
     // 动效读取口径：`motion.style` 说了算（缺省星芒）。

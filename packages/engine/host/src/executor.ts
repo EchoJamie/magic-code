@@ -594,6 +594,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       await assembly.boot()
       if (closing) return
       assembly.shell.send({ type: 'background.list' })
+      if (options.session !== null) assembly.shell.send({ type: 'git.refresh' })
       link.send({ t: 'ready' } satisfies ExecutorToManager)
       // 心跳在 ready 之后起（此前 engine 还没把这一代登记为可判活的对象）
       startHeartbeat()

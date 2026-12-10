@@ -121,7 +121,6 @@ export type SlashHost = {
   readonly offlineCommands: () => readonly string[] | undefined
   readonly getView: () => ShellView
   readonly workspaceRoots: readonly string[] | undefined
-  readonly refreshGitState?: ((from: ShellView) => ShellView) | undefined
   readonly setWaiting: (waiting: PendingPicker | null) => void
   readonly setSkillSeed: (seed: string) => void
   readonly setConfigPending: (pending: ReadonlySet<KernelEvent['kind']>) => void

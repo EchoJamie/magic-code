@@ -149,14 +149,17 @@ export function installCommands(ctx: ManagerContext): void {
             // **归档是只读浏览态**（无论 reattach 与否）——不是空白窗口，不预热（起执行者
             // 会破坏「归档只读重连不起执行者」的既定语义）。ambiguous/missing 才是真空白：
             // 不在此返回，落入下方「连接即预热」获得预热件配对。
-            if (resume.status === 'archived') return
+            if (resume.status === 'archived') {
+              void read.pushGitState(conn, null)
+              return
+            }
           }
 
           // 已在运行则接回；完成的会话只读历史，直到下一次明确输入。
           if (resolvedSession !== null) {
             if (message.reattach && resume?.status === 'matched' && resume.archived === true) {
               conn.link.send({ t: 'target', gen: null, session: resolvedSession })
-              void ctx.catalog(conn).then(() => ctx.readHistory(conn, resolvedSession))
+              void ctx.catalog(conn).then(() => ctx.readHistory(conn, resolvedSession)).then(() => read.pushGitState(conn, resolvedSession))
               ctx.native.changed()
             } else ctx.retarget(conn, resolvedSession)
             return
@@ -164,6 +167,8 @@ export function installCommands(ctx: ManagerContext): void {
 
           // **连接的环境随 hello 走**（三期）：预热件这一刻就发车，环境不能等首条命令才到。
           if (message.environment !== undefined) connections.updateEnvironment(conn, message.environment)
+          // 建连即推送工作侧现读的工作区与 Git 状态，客户端启动期不再自行探测本地工作区磁盘。
+          void read.pushGitState(conn, null)
           // **连接即预热**（三期 · docker 化）：连接上没有会话也要有执行者配对——
           // 空白执行者（session=null）先起好，首条消息由它接手（会话由 engine 建好后
           // 通过 session.open 配给它）。已在运行的会话不受影响；预热件空闲由保活规则收。
@@ -277,13 +282,13 @@ export function installCommands(ctx: ManagerContext): void {
   async function acceptCommand(conn: ClientConn, gen: number | null, command: Command): Promise<void> {
     // **读面先走**（T1.7）：纯读分发/目录/历史在 commands-read.ts——归不了读面才进写面。
     if (await read.handleReadCommand(conn, command)) return
-    if ((command.type === 'git.refresh' || command.type === 'worktree.list') && conn.target !== undefined) {
-      // **连接级查询归执行者**——预热件未 ready 时帧会进 pendingCommands 排队，ready 补发。
+    if ((command.type === 'git.refresh' || command.type === 'worktree.list') && conn.target !== undefined && conn.target.run.session !== null) {
+      // **连接级查询归执行者**——已绑定会话时转发给执行者（预热件未绑定会话，走管理者读面）。
       send(conn.target, { t: 'cmd', cmd: command })
       return
     }
     if (command.type === 'worktree.leave') {
-      if (conn.target !== undefined) {
+      if (conn.target !== undefined && conn.target.run.session !== null) {
         send(conn.target, { t: 'cmd', cmd: command })
         return
       }
@@ -552,6 +557,7 @@ export function installCommands(ctx: ManagerContext): void {
       // 新对话只是清空连接目标；首条明确输入才启动执行者并创建持久会话。
       connections.selectSession(conn, null)
       void read.catalog(conn)
+      void read.pushGitState(conn, null)
       return
     }
 

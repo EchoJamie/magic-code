@@ -24,7 +24,6 @@ import { terminalSettings } from '@magic/host'
 import type {
   Command,
   ControlTransport,
-  GitStateEventData,
   KernelEvent,
   MagicHome,
   ModelChoice,
@@ -34,7 +33,7 @@ import type {
   ResumeResolution,
   UserPreferences,
 } from '@magic/contracts'
-import { createProjectRules, readGitContext } from '@magic/resources'
+import { createProjectRules } from '@magic/resources'
 import { join } from 'node:path'
 import { prepareClipboardImage, saveImageFile, startVoice, startVoiceHotkey, writeClipboardText } from '@magic/client'
 import { createModelRegistry, resolveConnection } from '@magic/model'
@@ -153,12 +152,6 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
   /** 开局落地的那一份选中——状态行 ③（名字）与 ④（分母）**同一个来源**，故只取一次。 */
   const opened = startupSelection(inputs)
   const workspaceRoots = workspaceOf(loaded, cwd).roots()
-  const primaryRoot = workspaceRoots[0] ?? cwd
-  const readGitState = (dir = primaryRoot): GitStateEventData => {
-    const git = readGitContext(dir)
-    const primaryIsGit = dir === primaryRoot ? git !== null : readGitContext(primaryRoot) !== null
-    return { primaryRoot, activeRoot: dir, git, primaryIsGit }
-  }
 
   return {
     copyText: writeClipboardText,
@@ -182,8 +175,6 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
     // 状态行 ③ 开机那一格——**与上一行同一个来源**（见 `startupSelection`）
     modelChoice: opened?.choice,
     workspaceRoots,
-    gitState: readGitState(primaryRoot),
-    readGit: readGitState,
     // **数据目录与家目录**（U71 · `/config` 第 4 行那一格）——与工作区根同一条：**呈现要它们**，
     // 而它们是**启动那一刻定下的**（配置 ＋ `MAGIC_HOME`），没有任何命令问得到。
     // 这一层手上本来就有（`inputs.loaded` / `inputs.magic`，见本文件头注那张表最后一行），

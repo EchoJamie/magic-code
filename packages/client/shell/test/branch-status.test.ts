@@ -106,35 +106,26 @@ describe('状态栏分支展示与 /status 同源刷新', () => {
     expect((await stage.screen(WIDE)).statusLine).not.toContain('⎇')
   })
 
-  test('/status 开面板后不再读 git、不发 git.refresh；非 Git 目录面板照开（工作区行不依赖 git）', () => {
-    let readCalls = 0
+  test('/status 开面板后不再读 git、不发 git.refresh；非 Git 目录面板照开（工作区行不依赖 git）；git.state 可补工作区标签', async () => {
     const stage = createStage({
       workspaceRoots: ['/tmp/magic-code'],
       gitState: gitState(),
-      readGit: () => {
-        readCalls += 1
-        return gitState({
-          activeRoot: '/tmp/.magic/worktrees/p1/feat-wt',
-          git: {
-            root: '/tmp/.magic/worktrees/p1/feat-wt',
-            worktreeRoot: '/tmp/.magic/worktrees/p1/feat-wt',
-            commonDir: '/tmp/magic-code/.git',
-            repoName: 'magic-code',
-            branch: 'feat/wt',
-            isWorktree: true,
-            isSubmodule: false,
-          },
-        })
-      },
     })
     stage.type('/status')
     stage.press({ kind: 'enter' })
 
     // 面板是 session info 卡（2026-12-04 定稿）——仓库/分支留在状态行，这里不再读 git。
-    expect(readCalls).toBe(0)
     expect(stage.commands()).not.toContainEqual({ type: 'git.refresh' })
     const dock = stage.shell.getView().dock
     expect(dock.kind === 'picker' && dock.picker.source === 'status').toBe(true)
+
+    // workspaceRoots 缺省时，收到 git.state 后也能用 primaryRoot 补齐状态栏工作区标签
+    const noRootStage = createStage({
+      statusLine: { cells: ['workspace', 'branch'], color: false },
+    })
+    noRootStage.feed([event('git.state', gitState())])
+    expect(noRootStage.shell.getView().workspace).toBe('magic-code')
+    expect((await noRootStage.screen(WIDE)).statusLine).toContain('magic-code')
 
     // 非 Git 目录面板照开（会话名/id/工作区不依赖 git）
     const nonGit = createStage({

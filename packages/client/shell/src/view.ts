@@ -1230,7 +1230,11 @@ export function reduce(
     case 'web.state':
       return { ...view, web: event.data }
     case 'git.state':
-      return { ...view, gitState: event.data }
+      return {
+        ...view,
+        gitState: event.data,
+        workspace: view.workspace ?? workspaceLabelOf(event.data.primaryRoot === undefined ? undefined : [event.data.primaryRoot]),
+      }
     case 'worktree.catalog':
       return view
     case 'goal.changed': {
