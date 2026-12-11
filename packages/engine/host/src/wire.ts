@@ -7,6 +7,8 @@ import {
   WIRE_IMAGE_MESSAGE_BUDGET_BYTES,
   isClusterNodeId,
   isClusterProjection,
+  isWorkOrigin,
+  isWorkspaceCandidate,
   WIRE_MESSAGE_BUDGET_BYTES,
   WIRE_RECEIVE_HARD_CAP_BYTES,
   WIRE_SEND_BACKLOG_BYTES,
@@ -24,7 +26,15 @@ export function wireOf(line: string): Wire | undefined {
     if (typeof t !== 'string') return undefined
     if (t.startsWith('native.') || one.role === 'observer') return decodeNativeMessage(one) as Wire | undefined
     if (t === 'hello') {
-      if (one.role === 'client' && (typeof one.cwd !== 'string' || typeof one.protocol !== 'number' || typeof one.version !== 'string' || typeof one.source !== 'string')) return undefined
+      if (
+        one.role === 'client' &&
+        (typeof one.cwd !== 'string' ||
+          typeof one.protocol !== 'number' ||
+          typeof one.version !== 'string' ||
+          typeof one.source !== 'string' ||
+          (one.nodeId !== undefined && !isClusterNodeId(one.nodeId)) ||
+          (one.workspace !== undefined && typeof one.workspace !== 'string'))
+      ) return undefined
       if (one.role !== 'client') return undefined
     }
     if (t === 'cmd' && (typeof one.cmd !== 'object' || one.cmd === null || typeof (one.cmd as { type?: unknown }).type !== 'string')) return undefined
@@ -38,6 +48,60 @@ export function wireOf(line: string): Wire | undefined {
       return typeof one.requestId === 'string' && typeof one.ok === 'boolean' && isClusterProjection(one.projection) &&
         (one.encodedInvite === undefined || typeof one.encodedInvite === 'string') &&
         (one.nodeId === undefined || isClusterNodeId(one.nodeId)) &&
+        (one.error === undefined || typeof one.error === 'string')
+        ? one as Wire : undefined
+    }
+    if (t === 'target.switch') {
+      return typeof one.requestId === 'string' &&
+        (one.nodeId === undefined || isClusterNodeId(one.nodeId)) &&
+        (one.workspace === undefined || typeof one.workspace === 'string') &&
+        (one.session === undefined || typeof one.session === 'string') &&
+        (one.mode === undefined || one.mode === 'new' || one.mode === 'resume')
+        ? one as Wire : undefined
+    }
+    if (t === 'workspace.list') {
+      return typeof one.requestId === 'string' &&
+        (one.nodeId === undefined || isClusterNodeId(one.nodeId))
+        ? one as Wire : undefined
+    }
+    if (t === 'workspace.validate') {
+      return typeof one.requestId === 'string' &&
+        typeof one.path === 'string' &&
+        (one.nodeId === undefined || isClusterNodeId(one.nodeId))
+        ? one as Wire : undefined
+    }
+    if (t === 'target.context') {
+      const ctx = one.context as Record<string, unknown> | undefined
+      return ctx !== null && typeof ctx === 'object' && !Array.isArray(ctx) &&
+        isWorkOrigin(ctx.origin) && Array.isArray(ctx.workspace) && ctx.workspace.every((w) => typeof w === 'string')
+        ? one as Wire : undefined
+    }
+    if (t === 'target.status') {
+      return isClusterNodeId(one.nodeId) &&
+        typeof one.nodeName === 'string' &&
+        (one.state === 'online' || one.state === 'reconnecting' || one.state === 'offline') &&
+        (one.message === undefined || typeof one.message === 'string')
+        ? one as Wire : undefined
+    }
+    if (t === 'target.switched') {
+      const ctx = one.context as Record<string, unknown> | undefined
+      return typeof one.requestId === 'string' && typeof one.ok === 'boolean' &&
+        (ctx === undefined || (ctx !== null && typeof ctx === 'object' && !Array.isArray(ctx) && isWorkOrigin(ctx.origin) && Array.isArray(ctx.workspace) && ctx.workspace.every((w) => typeof w === 'string'))) &&
+        (one.error === undefined || typeof one.error === 'string')
+        ? one as Wire : undefined
+    }
+    if (t === 'workspace.list.result') {
+      return typeof one.requestId === 'string' && typeof one.ok === 'boolean' &&
+        (one.nodeId === undefined || isClusterNodeId(one.nodeId)) &&
+        (one.workspaces === undefined || (Array.isArray(one.workspaces) && one.workspaces.every(isWorkspaceCandidate))) &&
+        (one.error === undefined || typeof one.error === 'string')
+        ? one as Wire : undefined
+    }
+    if (t === 'workspace.validate.result') {
+      return typeof one.requestId === 'string' && typeof one.ok === 'boolean' &&
+        (one.nodeId === undefined || isClusterNodeId(one.nodeId)) &&
+        (one.resolvedPath === undefined || typeof one.resolvedPath === 'string') &&
+        (one.gitRepo === undefined || typeof one.gitRepo === 'string') &&
         (one.error === undefined || typeof one.error === 'string')
         ? one as Wire : undefined
     }

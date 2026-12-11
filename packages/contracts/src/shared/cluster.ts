@@ -10,11 +10,67 @@ export const CLUSTER_DEFAULT_HOST = '0.0.0.0' as const
 export const CLUSTER_DEFAULT_PORT = 47471
 export const NETWORK_FILE_NAME = 'network.json' as const
 export const NETWORK_FILE_VERSION = 1 as const
-export const CLUSTER_MAX_FRAME_BYTES = 65_536
-export const CLUSTER_MAX_SEND_BACKLOG_BYTES = 256 * 1024
+export const CLUSTER_HANDSHAKE_MAX_FRAME_BYTES = 65_536
+export const CLUSTER_MAX_FRAME_BYTES = CLUSTER_HANDSHAKE_MAX_FRAME_BYTES
+export const CLUSTER_BUSINESS_MAX_FRAME_BYTES = 1_048_576
+export const CLUSTER_CHUNK_THRESHOLD_BYTES = 262_144
+export const CLUSTER_MAX_SEND_BACKLOG_BYTES = 8 * 1024 * 1024
+export const CLUSTER_SLOW_CONSUMER_GRACE_MS = 30_000
+export const CLUSTER_MAX_UNAUTH_INBOUND = 32
 
 /** 64 位小写十六进制节点标识（SPKI DER 公钥的 SHA-256）。 */
 export type ClusterNodeId = string
+
+/** 工作所属节点来源（单机/远端工作与会话统一标识）。 */
+export type WorkOrigin = {
+  readonly nodeId?: ClusterNodeId
+  readonly nodeName: string
+  readonly dataLocation: string
+  readonly serviceInstance: string
+  readonly isRemote: boolean
+}
+
+/** 节点工作区候选目录。 */
+export type WorkspaceCandidate = {
+  readonly path: string
+  readonly label: string
+  readonly source: 'recent' | 'configured' | 'home'
+  readonly lastUsedAt?: number
+  readonly sessionCount?: number
+}
+
+export type ClusterStreamKind = 'client' | 'observer'
+
+export type ClusterRpcErrorCode =
+  | 'PEER_OFFLINE'
+  | 'TIMEOUT'
+  | 'NOT_FOUND'
+  | 'INVALID_PATH'
+  | 'INVALID_PARAMS'
+  | 'AMBIGUOUS'
+  | 'BUSY'
+  | 'UNSUPPORTED'
+  | 'INTERNAL'
+
+export type ClusterRpcMethod =
+  | 'workspace.list'
+  | 'workspace.validate'
+  | 'session.resolve'
+  | 'native.sessions'
+  | 'native.history'
+  | 'native.inspect'
+  | 'native.stop'
+  | 'native.read'
+  | 'native.delivered'
+  | 'native.session.manage'
+  | 'native.knowledge'
+  | 'native.memory'
+  | 'native.memory.source'
+  | 'native.question.answer'
+  | 'native.goal.toggle'
+  | 'native.collaboration.resolve'
+  | 'native.runtime.read'
+  | 'native.runtime.reconnect'
 
 export type ClusterListenConfig = {
   readonly enabled: boolean
@@ -146,6 +202,61 @@ export type ClusterWireMessage =
   | {
       readonly t: 'error'
       readonly code: ClusterErrorCode
+    }
+  | {
+      readonly t: 'rpc.req'
+      readonly id: string
+      readonly method: ClusterRpcMethod
+      readonly params: Record<string, unknown>
+    }
+  | {
+      readonly t: 'rpc.res'
+      readonly id: string
+      readonly ok: true
+      readonly result: unknown
+    }
+  | {
+      readonly t: 'rpc.res'
+      readonly id: string
+      readonly ok: false
+      readonly code: ClusterRpcErrorCode
+      readonly error: string
+    }
+  | {
+      readonly t: 'stream.open'
+      readonly streamId: string
+      readonly kind: ClusterStreamKind
+      readonly init?: Record<string, unknown>
+    }
+  | {
+      readonly t: 'stream.opened'
+      readonly streamId: string
+      readonly ok: true
+    }
+  | {
+      readonly t: 'stream.opened'
+      readonly streamId: string
+      readonly ok: false
+      readonly code: ClusterRpcErrorCode
+      readonly error: string
+    }
+  | {
+      readonly t: 'stream.frame'
+      readonly streamId: string
+      readonly payload: Record<string, unknown>
+    }
+  | {
+      readonly t: 'stream.chunk'
+      readonly streamId: string
+      readonly chunkId: string
+      readonly index: number
+      readonly total: number
+      readonly data: string
+    }
+  | {
+      readonly t: 'stream.close'
+      readonly streamId: string
+      readonly reason?: string
     }
 
 export type ClusterAction =

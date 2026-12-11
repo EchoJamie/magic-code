@@ -4,6 +4,7 @@
   "message": {
     "t": "native.cluster.result",
     "request": "req-cluster-1",
+    "serviceInstance": "svc-1",
     "ok": true,
     "projection": {
       "nodeId": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",

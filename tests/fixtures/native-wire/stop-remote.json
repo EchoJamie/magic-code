@@ -1,0 +1,12 @@
+{
+  "family": "NativeRequest",
+  "valid": true,
+  "message": {
+    "t": "native.stop",
+    "request": "req-stop-remote-1",
+    "session": "session-remote-1",
+    "serviceInstance": "service-local",
+    "nodeId": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    "gen": 4
+  }
+}

@@ -224,22 +224,31 @@ struct NativePendingDelivery: Codable, Equatable, Identifiable {
 }
 
 enum NativePendingQuestion: Codable, Equatable {
-    case secretAuth(requestId: String, command: String)
-    case choiceInput(requestId: String, session: String, title: String, summary: [String], approveLabel: String, feedbackLabel: String)
+    case secretAuth(requestId: String, command: String, session: String? = nil, nodeId: String? = nil, nodeName: String? = nil)
+    case choiceInput(requestId: String, session: String, title: String, summary: [String], approveLabel: String, feedbackLabel: String, nodeId: String? = nil, nodeName: String? = nil)
 
     var requestId: String {
         switch self {
-        case .secretAuth(let id, _), .choiceInput(let id, _, _, _, _, _): return id
+        case .secretAuth(let id, _, _, _, _), .choiceInput(let id, _, _, _, _, _, _, _): return id
         }
     }
 
-    private enum Keys: String, CodingKey { case kind, requestId, command, session, title, summary, approveLabel, feedbackLabel }
+    private enum Keys: String, CodingKey { case kind, requestId, command, session, title, summary, approveLabel, feedbackLabel, nodeId, nodeName }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         let kind = try c.decode(String.self, forKey: .kind)
+        let nodeId = try c.decodeOptional(String.self, forKey: .nodeId)
+        if let nodeId, !ClusterNodeSummary.isValidNodeId(nodeId) { throw WireError.invalid("问题节点标识无效") }
+        let nodeName = try c.decodeOptional(String.self, forKey: .nodeName)
         switch kind {
         case "secret-auth":
-            self = .secretAuth(requestId: try c.decode(String.self, forKey: .requestId), command: try c.decode(String.self, forKey: .command))
+            self = .secretAuth(
+                requestId: try c.decode(String.self, forKey: .requestId),
+                command: try c.decode(String.self, forKey: .command),
+                session: try c.decodeOptional(String.self, forKey: .session),
+                nodeId: nodeId,
+                nodeName: nodeName
+            )
         case "choice-input":
             self = .choiceInput(
                 requestId: try c.decode(String.self, forKey: .requestId),
@@ -247,7 +256,9 @@ enum NativePendingQuestion: Codable, Equatable {
                 title: try c.decode(String.self, forKey: .title),
                 summary: try c.decode([String].self, forKey: .summary),
                 approveLabel: try c.decode(String.self, forKey: .approveLabel),
-                feedbackLabel: try c.decode(String.self, forKey: .feedbackLabel)
+                feedbackLabel: try c.decode(String.self, forKey: .feedbackLabel),
+                nodeId: nodeId,
+                nodeName: nodeName
             )
         default:
             throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "不支持的挂起问题类型")
@@ -256,11 +267,14 @@ enum NativePendingQuestion: Codable, Equatable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
-        case let .secretAuth(requestId, command):
+        case let .secretAuth(requestId, command, session, nodeId, nodeName):
             try c.encode("secret-auth", forKey: .kind)
             try c.encode(requestId, forKey: .requestId)
             try c.encode(command, forKey: .command)
-        case let .choiceInput(requestId, session, title, summary, approveLabel, feedbackLabel):
+            try c.encodeIfPresent(session, forKey: .session)
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+            try c.encodeIfPresent(nodeName, forKey: .nodeName)
+        case let .choiceInput(requestId, session, title, summary, approveLabel, feedbackLabel, nodeId, nodeName):
             try c.encode("choice-input", forKey: .kind)
             try c.encode(requestId, forKey: .requestId)
             try c.encode(session, forKey: .session)
@@ -268,6 +282,8 @@ enum NativePendingQuestion: Codable, Equatable {
             try c.encode(summary, forKey: .summary)
             try c.encode(approveLabel, forKey: .approveLabel)
             try c.encode(feedbackLabel, forKey: .feedbackLabel)
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+            try c.encodeIfPresent(nodeName, forKey: .nodeName)
         }
     }
 }
@@ -345,6 +361,47 @@ struct NativeGitContext: Codable, Equatable {
         return isWorktree ? "⑂ \(repoName) · \(ref)" : "⎇ \(ref)"
     }
 }
+struct WorkOrigin: Codable, Equatable {
+    let nodeId: String?
+    let nodeName: String
+    let dataLocation: String
+    let serviceInstance: String
+    let isRemote: Bool
+    private enum Keys: String, CodingKey { case nodeId, nodeName, dataLocation, serviceInstance, isRemote }
+    init(nodeId: String? = nil, nodeName: String, dataLocation: String, serviceInstance: String, isRemote: Bool) {
+        self.nodeId = nodeId; self.nodeName = nodeName; self.dataLocation = dataLocation
+        self.serviceInstance = serviceInstance; self.isRemote = isRemote
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        nodeId = try c.decodeOptional(String.self, forKey: .nodeId)
+        if let nodeId, !ClusterNodeSummary.isValidNodeId(nodeId) { throw WireError.invalid("工作来源节点标识无效") }
+        nodeName = try c.decode(String.self, forKey: .nodeName)
+        dataLocation = try c.decode(String.self, forKey: .dataLocation)
+        serviceInstance = try c.decode(String.self, forKey: .serviceInstance)
+        guard !nodeName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !dataLocation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !serviceInstance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw WireError.invalid("工作来源信息不完整")
+        }
+        isRemote = try c.decode(Bool.self, forKey: .isRemote)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        try c.encode(nodeName, forKey: .nodeName)
+        try c.encode(dataLocation, forKey: .dataLocation)
+        try c.encode(serviceInstance, forKey: .serviceInstance)
+        try c.encode(isRemote, forKey: .isRemote)
+    }
+}
+struct WorkKey: Hashable, Equatable, Codable {
+    let nodeId: String?
+    let session: String
+    init(nodeId: String? = nil, session: String) { self.nodeId = nodeId; self.session = session }
+    init(work: NativeWork) { self.init(nodeId: work.origin?.nodeId, session: work.session) }
+    init(session: NativeSession) { self.init(nodeId: session.origin?.nodeId, session: session.id) }
+}
 struct NativeWork: Codable, Equatable, Identifiable {
     let background: Int?
     let session: String
@@ -368,9 +425,10 @@ struct NativeWork: Codable, Equatable, Identifiable {
     let pendingQuestion: NativePendingQuestion?
     let pendingDeliveries: [NativePendingDelivery]?
     let queuedInputs: Int?
+    let origin: WorkOrigin?
     private enum Keys: String, CodingKey {
         case background, session, title, workspace, state, action, reason, since, gen, affected, archived, canArchive, terminalOpen, currentNotice, members, git
-        case workGraph, goal, plan, pendingQuestion, pendingDeliveries, queuedInputs
+        case workGraph, goal, plan, pendingQuestion, pendingDeliveries, queuedInputs, origin
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -398,6 +456,7 @@ struct NativeWork: Codable, Equatable, Identifiable {
         pendingDeliveries = try c.decodeOptional([NativePendingDelivery].self, forKey: .pendingDeliveries)
         queuedInputs = try c.decodeOptional(Int.self, forKey: .queuedInputs)
         if let queuedInputs, queuedInputs < 0 { throw WireError.invalid("排队输入数量无效") }
+        origin = try c.decodeOptional(WorkOrigin.self, forKey: .origin)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
@@ -423,7 +482,9 @@ struct NativeWork: Codable, Equatable, Identifiable {
         try c.encodeIfPresent(pendingQuestion, forKey: .pendingQuestion)
         try c.encodeIfPresent(pendingDeliveries, forKey: .pendingDeliveries)
         try c.encodeIfPresent(queuedInputs, forKey: .queuedInputs)
+        try c.encodeIfPresent(origin, forKey: .origin)
     }
+    var workKey: WorkKey { WorkKey(work: self) }
     var backgroundText: String? { background.map { $0 > 0 ? "\($0) 个后台命令运行中" : nil } ?? "后台命令数量待确认" }
     var id: String { session }
     var project: String { workspace.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "未选项目" }
@@ -808,54 +869,56 @@ struct MaterialPage: Codable, Equatable {
 }
 
 enum NativeRequest: Codable, Equatable {
-    case memory(request: String, session: String, query: NoteReadQuery)
-    case knowledge(request: String, session: String, query: KnowledgeQuery?)
-    case memorySource(request: String, session: String, source: MemorySource, path: String?, inputRef: String?, knowledge: String?)
+    case memory(request: String, session: String, query: NoteReadQuery, nodeId: String? = nil)
+    case knowledge(request: String, session: String, query: KnowledgeQuery?, nodeId: String? = nil)
+    case memorySource(request: String, session: String, source: MemorySource, path: String?, inputRef: String?, knowledge: String?, nodeId: String? = nil)
     case hello(role: String, protocol: Int, version: String, source: String, base: String)
     case refresh
     case engineStop(request: String, identity: ServiceIdentity, idleOnly: Bool?)
     case runtimeRead(request: String)
-    case runtimeReconnect(request: String, serviceInstance: String, session: String, gen: Int, name: String)
-    case inspect(request: String, session: String, notice: String?)
-    case stop(request: String, serviceInstance: String, session: String, gen: Int)
-    case read(serviceInstance: String, ids: [String])
-    case delivered(serviceInstance: String, receiver: String?, ids: [String])
-    case sessions(request: String, archived: Bool?, workspace: [String]?, search: String?)
-    case history(request: String, session: String, after: Int?, source: AttentionSource?)
+    case runtimeReconnect(request: String, serviceInstance: String, session: String, gen: Int, name: String, nodeId: String? = nil)
+    case inspect(request: String, session: String, notice: String?, nodeId: String? = nil)
+    case stop(request: String, serviceInstance: String, session: String, gen: Int, nodeId: String? = nil)
+    case read(serviceInstance: String, ids: [String], nodeId: String? = nil)
+    case delivered(serviceInstance: String, receiver: String?, ids: [String], nodeId: String? = nil)
+    case sessions(request: String, archived: Bool?, workspace: [String]?, search: String?, nodeId: String? = nil)
+    case history(request: String, session: String, after: Int?, source: AttentionSource?, nodeId: String? = nil)
     case manage(request: String, serviceInstance: String, items: [SessionManagement])
-    case answerQuestion(request: String, serviceInstance: String, answer: NativeQuestionAnswer)
-    case toggleGoal(request: String, serviceInstance: String, session: String, action: String, text: String?)
-    case resolveCollaboration(request: String, serviceInstance: String, session: String, delegation: Int, action: String)
+    case answerQuestion(request: String, serviceInstance: String, answer: NativeQuestionAnswer, nodeId: String? = nil)
+    case toggleGoal(request: String, serviceInstance: String, session: String, action: String, text: String?, nodeId: String? = nil)
+    case resolveCollaboration(request: String, serviceInstance: String, session: String, delegation: Int, action: String, nodeId: String? = nil)
     case clusterAction(request: String, serviceInstance: String, action: ClusterAction)
     private enum Keys: String, CodingKey {
         case query, path, cursor, limit, inputRef, offset, knowledge, after, archived, items, search, workspace, t, role, `protocol`, version, source, base, request, session, notice, serviceInstance, gen, ids, receiver, name, identity, idleOnly
-        case answer, action, text, delegation
+        case answer, action, text, delegation, nodeId
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
+        let nodeId = try c.decodeOptional(String.self, forKey: .nodeId)
+        if let nodeId, !ClusterNodeSummary.isValidNodeId(nodeId) { throw WireError.invalid("目标节点标识无效") }
         switch try c.decode(String.self, forKey: .t) {
-        case "native.sessions": self = .sessions(request: try c.decode(String.self, forKey: .request), archived: try c.decodeOptional(Bool.self, forKey: .archived), workspace: try c.decodeOptional([String].self, forKey: .workspace), search: try c.decodeOptional(String.self, forKey: .search))
-        case "native.memory": self = .memory(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), query: try NoteReadQuery(from: decoder))
-        case "native.knowledge": self = .knowledge(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), query: try c.decodeOptional(KnowledgeQuery.self, forKey: .query))
-        case "native.memory.source": self = .memorySource(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), source: try c.decode(MemorySource.self, forKey: .source), path: try c.decodeOptional(String.self, forKey: .path), inputRef: try c.decodeOptional(String.self, forKey: .inputRef), knowledge: try c.decodeOptional(String.self, forKey: .knowledge))
-        case "native.history": self = .history(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), after: try c.decodeOptional(Int.self, forKey: .after), source: try c.decodeOptional(AttentionSource.self, forKey: .source))
+        case "native.sessions": self = .sessions(request: try c.decode(String.self, forKey: .request), archived: try c.decodeOptional(Bool.self, forKey: .archived), workspace: try c.decodeOptional([String].self, forKey: .workspace), search: try c.decodeOptional(String.self, forKey: .search), nodeId: nodeId)
+        case "native.memory": self = .memory(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), query: try NoteReadQuery(from: decoder), nodeId: nodeId)
+        case "native.knowledge": self = .knowledge(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), query: try c.decodeOptional(KnowledgeQuery.self, forKey: .query), nodeId: nodeId)
+        case "native.memory.source": self = .memorySource(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), source: try c.decode(MemorySource.self, forKey: .source), path: try c.decodeOptional(String.self, forKey: .path), inputRef: try c.decodeOptional(String.self, forKey: .inputRef), knowledge: try c.decodeOptional(String.self, forKey: .knowledge), nodeId: nodeId)
+        case "native.history": self = .history(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), after: try c.decodeOptional(Int.self, forKey: .after), source: try c.decodeOptional(AttentionSource.self, forKey: .source), nodeId: nodeId)
         case "native.session.manage": self = .manage(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), items: try c.decode([SessionManagement].self, forKey: .items))
 
         case "hello": self = .hello(role: try c.decode(String.self, forKey: .role), protocol: try c.decode(Int.self, forKey: .protocol), version: try c.decode(String.self, forKey: .version), source: try c.decode(String.self, forKey: .source), base: try c.decode(String.self, forKey: .base))
         case "native.runtime.read": self = .runtimeRead(request: try c.decode(String.self, forKey: .request))
-        case "native.runtime.reconnect": self = .runtimeReconnect(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), gen: try c.decode(Int.self, forKey: .gen), name: try c.decode(String.self, forKey: .name))
+        case "native.runtime.reconnect": self = .runtimeReconnect(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), gen: try c.decode(Int.self, forKey: .gen), name: try c.decode(String.self, forKey: .name), nodeId: nodeId)
         case "native.engine.stop": self = .engineStop(request: try c.decode(String.self, forKey: .request), identity: try c.decode(ServiceIdentity.self, forKey: .identity), idleOnly: try c.decodeOptional(Bool.self, forKey: .idleOnly))
         case "native.refresh": self = .refresh
-        case "native.inspect": self = .inspect(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), notice: try c.decodeOptional(String.self, forKey: .notice))
-        case "native.stop": self = .stop(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), gen: try c.decode(Int.self, forKey: .gen))
-        case "native.read": self = .read(serviceInstance: try c.decode(String.self, forKey: .serviceInstance), ids: try c.decode([String].self, forKey: .ids))
-        case "native.delivered": self = .delivered(serviceInstance: try c.decode(String.self, forKey: .serviceInstance), receiver: try c.decodeOptional(String.self, forKey: .receiver), ids: try c.decode([String].self, forKey: .ids))
+        case "native.inspect": self = .inspect(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), notice: try c.decodeOptional(String.self, forKey: .notice), nodeId: nodeId)
+        case "native.stop": self = .stop(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), gen: try c.decode(Int.self, forKey: .gen), nodeId: nodeId)
+        case "native.read": self = .read(serviceInstance: try c.decode(String.self, forKey: .serviceInstance), ids: try c.decode([String].self, forKey: .ids), nodeId: nodeId)
+        case "native.delivered": self = .delivered(serviceInstance: try c.decode(String.self, forKey: .serviceInstance), receiver: try c.decodeOptional(String.self, forKey: .receiver), ids: try c.decode([String].self, forKey: .ids), nodeId: nodeId)
         case "native.question.answer":
-            self = .answerQuestion(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), answer: try c.decode(NativeQuestionAnswer.self, forKey: .answer))
+            self = .answerQuestion(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), answer: try c.decode(NativeQuestionAnswer.self, forKey: .answer), nodeId: nodeId)
         case "native.goal.toggle":
-            self = .toggleGoal(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), action: try c.decode(String.self, forKey: .action), text: try c.decodeOptional(String.self, forKey: .text))
+            self = .toggleGoal(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), action: try c.decode(String.self, forKey: .action), text: try c.decodeOptional(String.self, forKey: .text), nodeId: nodeId)
         case "native.collaboration.resolve":
-            self = .resolveCollaboration(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), delegation: try c.decode(Int.self, forKey: .delegation), action: try c.decode(String.self, forKey: .action))
+            self = .resolveCollaboration(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), delegation: try c.decode(Int.self, forKey: .delegation), action: try c.decode(String.self, forKey: .action), nodeId: nodeId)
         case "native.cluster.action":
             self = .clusterAction(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), action: try c.decode(ClusterAction.self, forKey: .action))
         default: throw DecodingError.dataCorruptedError(forKey: .t, in: c, debugDescription: "不支持的协议消息")
@@ -865,23 +928,26 @@ enum NativeRequest: Codable, Equatable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
-        case let .sessions(request, archived, workspace, search):
+        case let .sessions(request, archived, workspace, search, nodeId):
             try c.encode("native.sessions", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encodeIfPresent(archived, forKey: .archived)
             try c.encodeIfPresent(workspace, forKey: .workspace)
             try c.encodeIfPresent(search, forKey: .search)
-        case let .memory(request, session, query):
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        case let .memory(request, session, query, nodeId):
             try c.encode("native.memory", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encode(session, forKey: .session)
             try query.encode(to: encoder)
-        case let .knowledge(request, session, query):
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        case let .knowledge(request, session, query, nodeId):
             try c.encode("native.knowledge", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encode(session, forKey: .session)
             try c.encodeIfPresent(query, forKey: .query)
-        case let .memorySource(request, session, source, path, inputRef, knowledge):
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        case let .memorySource(request, session, source, path, inputRef, knowledge, nodeId):
             try c.encode("native.memory.source", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encode(session, forKey: .session)
@@ -889,12 +955,14 @@ enum NativeRequest: Codable, Equatable {
             try c.encodeIfPresent(path, forKey: .path)
             try c.encodeIfPresent(inputRef, forKey: .inputRef)
             try c.encodeIfPresent(knowledge, forKey: .knowledge)
-        case let .history(request, session, after, source):
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        case let .history(request, session, after, source, nodeId):
             try c.encode("native.history", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encode(session, forKey: .session)
             try c.encodeIfPresent(after, forKey: .after)
             try c.encodeIfPresent(source, forKey: .source)
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
         case let .manage(request, serviceInstance, items):
             try c.encode("native.session.manage", forKey: .t)
             try c.encode(request, forKey: .request)
@@ -910,54 +978,62 @@ enum NativeRequest: Codable, Equatable {
             try c.encode(base, forKey: .base)
         case let .runtimeRead(request):
             try c.encode("native.runtime.read", forKey: .t); try c.encode(request, forKey: .request)
-        case let .runtimeReconnect(request, serviceInstance, session, gen, name):
+        case let .runtimeReconnect(request, serviceInstance, session, gen, name, nodeId):
             try c.encode("native.runtime.reconnect", forKey: .t); try c.encode(request, forKey: .request)
             try c.encode(serviceInstance, forKey: .serviceInstance); try c.encode(session, forKey: .session)
             try c.encode(gen, forKey: .gen); try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
         case let .engineStop(request, identity, idleOnly):
             try c.encode("native.engine.stop", forKey: .t); try c.encode(request, forKey: .request)
             try c.encode(identity, forKey: .identity); try c.encodeIfPresent(idleOnly, forKey: .idleOnly)
         case .refresh:
             try c.encode("native.refresh", forKey: .t)
-        case let .inspect(request, session, notice):
+        case let .inspect(request, session, notice, nodeId):
             try c.encode("native.inspect", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encode(session, forKey: .session)
             try c.encodeIfPresent(notice, forKey: .notice)
-        case let .stop(request, serviceInstance, session, gen):
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        case let .stop(request, serviceInstance, session, gen, nodeId):
             try c.encode("native.stop", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encode(serviceInstance, forKey: .serviceInstance)
             try c.encode(session, forKey: .session)
             try c.encode(gen, forKey: .gen)
-        case let .read(serviceInstance, ids):
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        case let .read(serviceInstance, ids, nodeId):
             try c.encode("native.read", forKey: .t)
             try c.encode(serviceInstance, forKey: .serviceInstance)
             try c.encode(ids, forKey: .ids)
-        case let .delivered(serviceInstance, receiver, ids):
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        case let .delivered(serviceInstance, receiver, ids, nodeId):
             try c.encode("native.delivered", forKey: .t)
             try c.encode(serviceInstance, forKey: .serviceInstance)
             try c.encodeIfPresent(receiver, forKey: .receiver)
             try c.encode(ids, forKey: .ids)
-        case let .answerQuestion(request, serviceInstance, answer):
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        case let .answerQuestion(request, serviceInstance, answer, nodeId):
             try c.encode("native.question.answer", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encode(serviceInstance, forKey: .serviceInstance)
             try c.encode(answer, forKey: .answer)
-        case let .toggleGoal(request, serviceInstance, session, action, text):
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        case let .toggleGoal(request, serviceInstance, session, action, text, nodeId):
             try c.encode("native.goal.toggle", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encode(serviceInstance, forKey: .serviceInstance)
             try c.encode(session, forKey: .session)
             try c.encode(action, forKey: .action)
             try c.encodeIfPresent(text, forKey: .text)
-        case let .resolveCollaboration(request, serviceInstance, session, delegation, action):
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        case let .resolveCollaboration(request, serviceInstance, session, delegation, action, nodeId):
             try c.encode("native.collaboration.resolve", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encode(serviceInstance, forKey: .serviceInstance)
             try c.encode(session, forKey: .session)
             try c.encode(delegation, forKey: .delegation)
             try c.encode(action, forKey: .action)
+            try c.encodeIfPresent(nodeId, forKey: .nodeId)
         case let .clusterAction(request, serviceInstance, action):
             try c.encode("native.cluster.action", forKey: .t)
             try c.encode(request, forKey: .request)
@@ -980,7 +1056,7 @@ enum NativeResponse: Codable, Equatable {
     case runtimeResult(request: String, serviceInstance: String, mcp: [SettingsValue]?, canChangeData: Bool?, error: String?, note: String?)
     case engineResult(request: String, phase: EngineStopPhase, error: String?)
     case actionResult(request: String, serviceInstance: String, ok: Bool, note: String?, error: String?)
-    case clusterResult(request: String, ok: Bool, projection: ClusterProjection, encodedInvite: String?, nodeId: String?, error: String?)
+    case clusterResult(request: String, serviceInstance: String, ok: Bool, projection: ClusterProjection, encodedInvite: String?, nodeId: String?, error: String?)
     case error(reason: String)
     case sessionsResult(request: String, serviceInstance: String, sessions: [NativeSession]?, total: Int?, truncated: Bool?, error: String?)
     case historyResult(request: String, serviceInstance: String, session: String, entries: [HistoryEntry]?, events: [HistoryEvent]?, next: Int?, done: Bool, truncated: Bool?, error: String?)
@@ -1008,6 +1084,7 @@ enum NativeResponse: Codable, Equatable {
             if let nodeId, !ClusterNodeSummary.isValidNodeId(nodeId) { throw WireError.invalid("节点标识无效") }
             self = .clusterResult(
                 request: try c.decode(String.self, forKey: .request),
+                serviceInstance: try c.decode(String.self, forKey: .serviceInstance),
                 ok: try c.decode(Bool.self, forKey: .ok),
                 projection: try c.decode(ClusterProjection.self, forKey: .projection),
                 encodedInvite: try c.decodeOptional(String.self, forKey: .encodedInvite),
@@ -1101,9 +1178,10 @@ enum NativeResponse: Codable, Equatable {
             try c.encode(ok, forKey: .ok)
             try c.encodeIfPresent(note, forKey: .note)
             try c.encodeIfPresent(error, forKey: .error)
-        case let .clusterResult(request, ok, projection, encodedInvite, nodeId, error):
+        case let .clusterResult(request, serviceInstance, ok, projection, encodedInvite, nodeId, error):
             try c.encode("native.cluster.result", forKey: .t)
             try c.encode(request, forKey: .request)
+            try c.encode(serviceInstance, forKey: .serviceInstance)
             try c.encode(ok, forKey: .ok)
             try c.encode(projection, forKey: .projection)
             try c.encodeIfPresent(encodedInvite, forKey: .encodedInvite)
@@ -1174,12 +1252,76 @@ struct NativeSession: Codable, Equatable, Identifiable {
     let reason: String?
     let recentInput: String?
     let recentProgress: String?
+    var origin: WorkOrigin? = nil
+    var workKey: WorkKey { WorkKey(session: self) }
     var displayTitle: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? "未命名会话" }
+    private enum Keys: String, CodingKey {
+        case background, id, title, at, workspace, archived, canArchive, terminalOpen, state, reason, recentInput, recentProgress, origin
+    }
+    init(background: Int? = nil, id: String, title: String?, at: Double, workspace: [String]?, archived: Bool, canArchive: Bool, terminalOpen: Bool, state: RunState, reason: String?, recentInput: String?, recentProgress: String?, origin: WorkOrigin? = nil) {
+        self.background = background; self.id = id; self.title = title; self.at = at; self.workspace = workspace
+        self.archived = archived; self.canArchive = canArchive; self.terminalOpen = terminalOpen
+        self.state = state; self.reason = reason; self.recentInput = recentInput; self.recentProgress = recentProgress
+        self.origin = origin
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        background = try c.decodeOptional(Int.self, forKey: .background)
+        if let background, background < 0 { throw WireError.invalid("后台命令数量无效") }
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decodeOptional(String.self, forKey: .title)
+        at = try c.decode(Double.self, forKey: .at)
+        workspace = try c.decodeOptional([String].self, forKey: .workspace)
+        archived = try c.decode(Bool.self, forKey: .archived)
+        canArchive = try c.decode(Bool.self, forKey: .canArchive)
+        terminalOpen = try c.decode(Bool.self, forKey: .terminalOpen)
+        state = try c.decode(RunState.self, forKey: .state)
+        reason = try c.decodeOptional(String.self, forKey: .reason)
+        recentInput = try c.decodeOptional(String.self, forKey: .recentInput)
+        recentProgress = try c.decodeOptional(String.self, forKey: .recentProgress)
+        origin = try c.decodeOptional(WorkOrigin.self, forKey: .origin)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encodeIfPresent(background, forKey: .background)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encode(at, forKey: .at)
+        try c.encodeIfPresent(workspace, forKey: .workspace)
+        try c.encode(archived, forKey: .archived)
+        try c.encode(canArchive, forKey: .canArchive)
+        try c.encode(terminalOpen, forKey: .terminalOpen)
+        try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(reason, forKey: .reason)
+        try c.encodeIfPresent(recentInput, forKey: .recentInput)
+        try c.encodeIfPresent(recentProgress, forKey: .recentProgress)
+        try c.encodeIfPresent(origin, forKey: .origin)
+    }
 }
 struct SessionManagement: Codable, Equatable {
     let session: String
     let action: String
     var title: String? = nil
+    var nodeId: String? = nil
+    private enum Keys: String, CodingKey { case session, action, title, nodeId }
+    init(session: String, action: String, title: String? = nil, nodeId: String? = nil) {
+        self.session = session; self.action = action; self.title = title; self.nodeId = nodeId
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        session = try c.decode(String.self, forKey: .session)
+        action = try c.decode(String.self, forKey: .action)
+        title = try c.decodeOptional(String.self, forKey: .title)
+        nodeId = try c.decodeOptional(String.self, forKey: .nodeId)
+        if let nodeId, !ClusterNodeSummary.isValidNodeId(nodeId) { throw WireError.invalid("目标节点标识无效") }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(session, forKey: .session)
+        try c.encode(action, forKey: .action)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(nodeId, forKey: .nodeId)
+    }
 }
 struct SessionManagementResult: Codable, Equatable {
     let session: String
@@ -1188,6 +1330,33 @@ struct SessionManagementResult: Codable, Equatable {
     let ok: Bool
     let archived: Bool?
     let error: String?
+    var nodeId: String? = nil
+    private enum Keys: String, CodingKey { case session, action, title, ok, archived, error, nodeId }
+    init(session: String, action: String, title: String? = nil, ok: Bool, archived: Bool? = nil, error: String? = nil, nodeId: String? = nil) {
+        self.session = session; self.action = action; self.title = title; self.ok = ok
+        self.archived = archived; self.error = error; self.nodeId = nodeId
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        session = try c.decode(String.self, forKey: .session)
+        action = try c.decode(String.self, forKey: .action)
+        title = try c.decodeOptional(String.self, forKey: .title)
+        ok = try c.decode(Bool.self, forKey: .ok)
+        archived = try c.decodeOptional(Bool.self, forKey: .archived)
+        error = try c.decodeOptional(String.self, forKey: .error)
+        nodeId = try c.decodeOptional(String.self, forKey: .nodeId)
+        if let nodeId, !ClusterNodeSummary.isValidNodeId(nodeId) { throw WireError.invalid("目标节点标识无效") }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(session, forKey: .session)
+        try c.encode(action, forKey: .action)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encode(ok, forKey: .ok)
+        try c.encodeIfPresent(archived, forKey: .archived)
+        try c.encodeIfPresent(error, forKey: .error)
+        try c.encodeIfPresent(nodeId, forKey: .nodeId)
+    }
 }
 struct HistoryEntry: Codable, Equatable, Identifiable {
     let id: Int

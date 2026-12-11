@@ -1,0 +1,45 @@
+{
+  "family": "NativeResponse",
+  "valid": true,
+  "message": {
+    "t": "native.projection",
+    "projection": {
+      "serviceInstance": "service-local",
+      "revision": 7,
+      "accepting": true,
+      "works": [
+        {
+          "session": "session-remote-1",
+          "title": "在 Mac mini 上修复构建",
+          "workspace": [
+            "/Users/mini/repo/app"
+          ],
+          "state": "waiting",
+          "action": "等待 sudo 认证",
+          "reason": "等待认证",
+          "since": 1790400000000,
+          "gen": 2,
+          "affected": true,
+          "archived": false,
+          "canArchive": false,
+          "terminalOpen": false,
+          "pendingQuestion": {
+            "kind": "secret-auth",
+            "requestId": "sq-remote-1",
+            "command": "sudo xcode-select -s /Applications/Xcode.app",
+            "session": "session-remote-1",
+            "nodeId": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+            "nodeName": "Mac mini"
+          },
+          "origin": {
+            "nodeId": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+            "nodeName": "Mac mini",
+            "dataLocation": "/Users/mini/.magic",
+            "serviceInstance": "service-remote",
+            "isRemote": true
+          }
+        }
+      ]
+    }
+  }
+}

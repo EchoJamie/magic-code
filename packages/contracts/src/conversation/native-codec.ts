@@ -1,5 +1,5 @@
 import type { HostDiscovery, NativeRequest, NativeResponse } from './native.ts'
-import { decodeClusterAction, isClusterNodeId, isClusterProjection } from '../shared/cluster-codec.ts'
+import { decodeClusterAction, isClusterNodeId, isClusterProjection, isWorkOrigin } from '../shared/cluster-codec.ts'
 
 type ObjectValue = Record<string, unknown>
 const object = (v: unknown): v is ObjectValue => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -26,8 +26,8 @@ export function decodeHostDiscovery(value: unknown): HostDiscovery | undefined {
     ? value as HostDiscovery : undefined
 }
 function source(v: unknown): boolean { return object(v) && string(v.session) && optional(v.event, integer) && optional(v.entry, integer) }
-function management(v: unknown): boolean { return object(v) && string(v.session) && ['archive','restore','rename'].includes(String(v.action)) && optional(v.title, string) && (v.action !== 'rename' || string(v.title)) }
-function session(v: unknown): boolean { return object(v) && optional(v.background,background) && string(v.id) && number(v.at) && boolean(v.archived) && boolean(v.canArchive) && boolean(v.terminalOpen) && optional(v.title,string) && optional(v.workspace,strings) && RUN_STATES.includes(String(v.state)) }
+function management(v: unknown): boolean { return object(v) && string(v.session) && ['archive','restore','rename'].includes(String(v.action)) && optional(v.title, string) && (v.action !== 'rename' || string(v.title)) && optional(v.nodeId, isClusterNodeId) }
+function session(v: unknown): boolean { return object(v) && optional(v.background,background) && string(v.id) && number(v.at) && boolean(v.archived) && boolean(v.canArchive) && boolean(v.terminalOpen) && optional(v.title,string) && optional(v.workspace,strings) && RUN_STATES.includes(String(v.state)) && optional(v.origin, isWorkOrigin) }
 function attention(v: unknown): boolean {
   return object(v) && string(v.id) && string(v.session) && ['done', 'failed', 'needs-you'].includes(String(v.kind)) &&
     number(v.at) && optional(v.detail, string) && boolean(v.unread) && strings(v.deliveredTo) && string(v.fact) && optional(v.source, source)
@@ -86,9 +86,9 @@ function planSummary(v: unknown): boolean {
 }
 function pendingQuestion(v: unknown): boolean {
   if (!object(v) || !string(v.requestId)) return false
-  if (v.kind === 'secret-auth') return string(v.command)
+  if (v.kind === 'secret-auth') return string(v.command) && optional(v.session, string) && optional(v.nodeId, isClusterNodeId) && optional(v.nodeName, string)
   if (v.kind === 'choice-input') {
-    return string(v.session) && string(v.title) && strings(v.summary) && string(v.approveLabel) && string(v.feedbackLabel)
+    return string(v.session) && string(v.title) && strings(v.summary) && string(v.approveLabel) && string(v.feedbackLabel) && optional(v.nodeId, isClusterNodeId) && optional(v.nodeName, string)
   }
   return false
 }
@@ -114,7 +114,8 @@ function work(v: unknown): boolean {
     optional(v.git, gitContext) && optional(v.workGraph, workGraph) && optional(v.goal, goalSummary) &&
     optional(v.plan, planSummary) && optional(v.pendingQuestion, pendingQuestion) &&
     optional(v.pendingDeliveries, arr => Array.isArray(arr) && arr.every(pendingDelivery)) &&
-    optional(v.queuedInputs, background)
+    optional(v.queuedInputs, background) &&
+    optional(v.origin, isWorkOrigin)
 }
 function projection(v: unknown): boolean {
   return object(v) && string(v.serviceInstance) && integer(v.revision) && boolean(v.accepting) &&
@@ -129,38 +130,38 @@ export function decodeNativeMessage(value: unknown): NativeRequest | NativeRespo
   switch (value.t) {
     case 'hello': valid = value.role === 'observer' && integer(value.protocol) && string(value.version) && string(value.source) && string(value.base); break
     case 'native.runtime.read': valid = string(value.request); break
-    case 'native.runtime.reconnect': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && integer(value.gen) && string(value.name); break
+    case 'native.runtime.reconnect': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.nodeId, isClusterNodeId) && integer(value.gen) && string(value.name); break
     case 'native.runtime.result': valid = string(value.request) && string(value.serviceInstance) && optional(value.mcp, Array.isArray) && optional(value.canChangeData, boolean) && optional(value.error, string) && optional(value.note, string); break
-    case 'native.sessions': valid = string(value.request) && optional(value.archived, boolean) && optional(value.workspace,strings) && optional(value.search,string); break
-    case 'native.knowledge': valid = string(value.request) && string(value.session) && optional(value.query, object); break
+    case 'native.sessions': valid = string(value.request) && optional(value.nodeId, isClusterNodeId) && optional(value.archived, boolean) && optional(value.workspace,strings) && optional(value.search,string); break
+    case 'native.knowledge': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && optional(value.query, object); break
     case 'native.knowledge.result': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.knowledge, object) && optional(value.error, string); break
-    case 'native.memory': valid = string(value.request) && string(value.session) && optional(value.offset, background) && optional(value.path, string) && optional(value.limit, background) && optional(value.cursor, string); break
-    case 'native.memory.source': valid = string(value.request) && string(value.session) && object(value.source) && string(value.source.session) && background(value.source.entry) && optional(value.source.part, v => Number.isSafeInteger(v) && (v as number) >= -1) && optional(value.source.offset, background) && optional(value.path, string) && optional(value.knowledge, string) && optional(value.inputRef, string) && optional(value.limit, background); break
+    case 'native.memory': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && optional(value.offset, background) && optional(value.path, string) && optional(value.limit, background) && optional(value.cursor, string); break
+    case 'native.memory.source': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && object(value.source) && string(value.source.session) && background(value.source.entry) && optional(value.source.part, v => Number.isSafeInteger(v) && (v as number) >= -1) && optional(value.source.offset, background) && optional(value.path, string) && optional(value.knowledge, string) && optional(value.inputRef, string) && optional(value.limit, background); break
     case 'native.memory.result': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.notes, object) && optional(value.material, object) && optional(value.error, string); break
-    case 'native.history': valid = string(value.request) && string(value.session) && optional(value.after,integer) && optional(value.source,source); break
+    case 'native.history': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && optional(value.after,integer) && optional(value.source,source); break
     case 'native.session.manage': valid = string(value.request) && string(value.serviceInstance) && Array.isArray(value.items) && value.items.every(management); break
-    case 'native.sessions.result': valid = string(value.request) && string(value.serviceInstance) && optional(value.sessions,v=>Array.isArray(v)&&v.every(session)) && optional(value.error,string); break
-    case 'native.history.result': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && boolean(value.done) && optional(value.entries,Array.isArray) && optional(value.next,integer) && optional(value.error,string); break
+    case 'native.sessions.result': valid = string(value.request) && string(value.serviceInstance) && optional(value.sessions,v=>Array.isArray(v)&&v.every(session)) && optional(value.total, background) && optional(value.truncated, v => v === true) && optional(value.error,string); break
+    case 'native.history.result': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && boolean(value.done) && optional(value.entries,Array.isArray) && optional(value.next,integer) && optional(value.truncated, v => v === true) && optional(value.error,string); break
     case 'native.session.managed': valid = string(value.request) && string(value.serviceInstance) && Array.isArray(value.results) && value.results.every(v=>management(v)&&object(v)&&boolean(v.ok)&&optional(v.archived, boolean)&&optional(v.error,string)); break
     case 'native.refresh': valid = true; break
-    case 'native.inspect': valid = string(value.request) && string(value.session) && optional(value.notice, string); break
-    case 'native.stop': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && integer(value.gen); break
-    case 'native.read': valid = string(value.serviceInstance) && strings(value.ids); break
-    case 'native.delivered': valid = string(value.serviceInstance) && optional(value.receiver, string) && strings(value.ids); break
-    case 'native.question.answer': valid = string(value.request) && string(value.serviceInstance) && questionAnswer(value.answer); break
+    case 'native.inspect': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && optional(value.notice, string); break
+    case 'native.stop': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.nodeId, isClusterNodeId) && integer(value.gen); break
+    case 'native.read': valid = string(value.serviceInstance) && optional(value.nodeId, isClusterNodeId) && strings(value.ids); break
+    case 'native.delivered': valid = string(value.serviceInstance) && optional(value.nodeId, isClusterNodeId) && optional(value.receiver, string) && strings(value.ids); break
+    case 'native.question.answer': valid = string(value.request) && string(value.serviceInstance) && optional(value.nodeId, isClusterNodeId) && questionAnswer(value.answer); break
     case 'native.goal.toggle':
-      valid = string(value.request) && string(value.serviceInstance) && string(value.session) &&
+      valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.nodeId, isClusterNodeId) &&
         (value.action === 'clear' || (value.action === 'set' && string(value.text) && value.text.trim().length > 0))
       break
     case 'native.collaboration.resolve':
-      valid = string(value.request) && string(value.serviceInstance) && string(value.session) &&
+      valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.nodeId, isClusterNodeId) &&
         integer(value.delegation) && ['receive', 'abandon'].includes(String(value.action))
       break
     case 'native.cluster.action':
       valid = string(value.request) && string(value.serviceInstance) && decodeClusterAction(value.action) !== undefined
       break
     case 'native.cluster.result':
-      valid = string(value.request) && boolean(value.ok) && isClusterProjection(value.projection) &&
+      valid = string(value.request) && string(value.serviceInstance) && boolean(value.ok) && isClusterProjection(value.projection) &&
         optional(value.encodedInvite, string) && optional(value.nodeId, isClusterNodeId) && optional(value.error, string)
       break
     case 'native.action.result':

@@ -1,5 +1,6 @@
 import {
-  CLUSTER_MAX_FRAME_BYTES,
+  CLUSTER_BUSINESS_MAX_FRAME_BYTES,
+  CLUSTER_HANDSHAKE_MAX_FRAME_BYTES,
   CLUSTER_PROTOCOL,
   NETWORK_FILE_VERSION,
   type ClusterAction,
@@ -15,7 +16,12 @@ import {
   type ClusterPeerStatus,
   type ClusterPeerTarget,
   type ClusterProjection,
+  type ClusterRpcErrorCode,
+  type ClusterRpcMethod,
+  type ClusterStreamKind,
   type ClusterWireMessage,
+  type WorkOrigin,
+  type WorkspaceCandidate,
 } from './cluster.ts'
 
 const CLUSTER_PEER_STATES: readonly ClusterPeerConnectionState[] = [
@@ -36,6 +42,41 @@ const CLUSTER_ERROR_CODES: readonly ClusterErrorCode[] = [
   'STORE_UNAVAILABLE',
   'DUPLICATE_CONNECTION',
 ]
+
+const CLUSTER_RPC_ERROR_CODES: readonly ClusterRpcErrorCode[] = [
+  'PEER_OFFLINE',
+  'TIMEOUT',
+  'NOT_FOUND',
+  'INVALID_PATH',
+  'INVALID_PARAMS',
+  'AMBIGUOUS',
+  'BUSY',
+  'UNSUPPORTED',
+  'INTERNAL',
+]
+
+const CLUSTER_RPC_METHODS: readonly ClusterRpcMethod[] = [
+  'workspace.list',
+  'workspace.validate',
+  'session.resolve',
+  'native.sessions',
+  'native.history',
+  'native.inspect',
+  'native.stop',
+  'native.read',
+  'native.delivered',
+  'native.session.manage',
+  'native.knowledge',
+  'native.memory',
+  'native.memory.source',
+  'native.question.answer',
+  'native.goal.toggle',
+  'native.collaboration.resolve',
+  'native.runtime.read',
+  'native.runtime.reconnect',
+]
+
+const CLUSTER_STREAM_KINDS: readonly ClusterStreamKind[] = ['client', 'observer']
 
 const isObject = (v: unknown): v is ObjectValue =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -324,10 +365,40 @@ export function decodeClusterInvite(raw: unknown): ClusterInvite | undefined {
   }
 }
 
-export function decodeClusterWireMessage(raw: unknown): ClusterWireMessage | undefined {
+export function isWorkOrigin(v: unknown): v is WorkOrigin {
+  if (!isObject(v)) return false
+  if (!hasOnlyKeys(v, ['nodeId', 'nodeName', 'dataLocation', 'serviceInstance', 'isRemote'])) return false
+  return (
+    (v['nodeId'] === undefined || isClusterNodeId(v['nodeId'])) &&
+    isNonEmptyText(v['nodeName']) &&
+    isNonEmptyText(v['dataLocation']) &&
+    isNonEmptyText(v['serviceInstance']) &&
+    typeof v['isRemote'] === 'boolean'
+  )
+}
+
+export function isWorkspaceCandidate(v: unknown): v is WorkspaceCandidate {
+  if (!isObject(v)) return false
+  if (!hasOnlyKeys(v, ['path', 'label', 'source', 'lastUsedAt', 'sessionCount'])) return false
+  const src = v['source']
+  return (
+    isNonEmptyText(v['path']) &&
+    isNonEmptyText(v['label']) &&
+    (src === 'recent' || src === 'configured' || src === 'home') &&
+    (v['lastUsedAt'] === undefined || (typeof v['lastUsedAt'] === 'number' && Number.isFinite(v['lastUsedAt']))) &&
+    (v['sessionCount'] === undefined || (typeof v['sessionCount'] === 'number' && Number.isSafeInteger(v['sessionCount']) && v['sessionCount'] >= 0))
+  )
+}
+
+export function decodeClusterWireMessage(
+  raw: unknown,
+  options?: { readonly authenticated?: boolean },
+): ClusterWireMessage | undefined {
+  const authenticated = options?.authenticated === true
+  const maxBytes = authenticated ? CLUSTER_BUSINESS_MAX_FRAME_BYTES : CLUSTER_HANDSHAKE_MAX_FRAME_BYTES
   let value: unknown = raw
   if (typeof raw === 'string') {
-    if (new TextEncoder().encode(raw).byteLength > CLUSTER_MAX_FRAME_BYTES) return undefined
+    if (new TextEncoder().encode(raw).byteLength > maxBytes) return undefined
     try {
       value = JSON.parse(raw)
     } catch {
@@ -400,6 +471,92 @@ export function decodeClusterWireMessage(raw: unknown): ClusterWireMessage | und
     case 'error':
       return hasOnlyKeys(value, ['t', 'code']) &&
         CLUSTER_ERROR_CODES.includes(value['code'] as ClusterErrorCode)
+        ? (value as ClusterWireMessage)
+        : undefined
+    case 'rpc.req':
+      return authenticated &&
+        hasOnlyKeys(value, ['t', 'id', 'method', 'params']) &&
+        isNonEmptyText(value['id']) &&
+        value['id'].length <= 128 &&
+        CLUSTER_RPC_METHODS.includes(value['method'] as ClusterRpcMethod) &&
+        isObject(value['params'])
+        ? (value as ClusterWireMessage)
+        : undefined
+    case 'rpc.res':
+      if (!authenticated || !isNonEmptyText(value['id']) || value['id'].length > 128) return undefined
+      if (value['ok'] === true) {
+        return hasOnlyKeys(value, ['t', 'id', 'ok', 'result'])
+          ? (value as ClusterWireMessage)
+          : undefined
+      }
+      if (value['ok'] === false) {
+        return hasOnlyKeys(value, ['t', 'id', 'ok', 'code', 'error']) &&
+          CLUSTER_RPC_ERROR_CODES.includes(value['code'] as ClusterRpcErrorCode) &&
+          isNonEmptyText(value['error'])
+          ? (value as ClusterWireMessage)
+          : undefined
+      }
+      return undefined
+    case 'stream.open':
+      return authenticated &&
+        hasOnlyKeys(value, ['t', 'streamId', 'kind', 'init']) &&
+        isNonEmptyText(value['streamId']) &&
+        value['streamId'].length <= 128 &&
+        CLUSTER_STREAM_KINDS.includes(value['kind'] as ClusterStreamKind) &&
+        (value['init'] === undefined || isObject(value['init']))
+        ? (value as ClusterWireMessage)
+        : undefined
+    case 'stream.opened':
+      if (!authenticated || !isNonEmptyText(value['streamId']) || value['streamId'].length > 128) return undefined
+      if (value['ok'] === true) {
+        return hasOnlyKeys(value, ['t', 'streamId', 'ok'])
+          ? (value as ClusterWireMessage)
+          : undefined
+      }
+      if (value['ok'] === false) {
+        return hasOnlyKeys(value, ['t', 'streamId', 'ok', 'code', 'error']) &&
+          CLUSTER_RPC_ERROR_CODES.includes(value['code'] as ClusterRpcErrorCode) &&
+          isNonEmptyText(value['error'])
+          ? (value as ClusterWireMessage)
+          : undefined
+      }
+      return undefined
+    case 'stream.frame':
+      return authenticated &&
+        hasOnlyKeys(value, ['t', 'streamId', 'payload']) &&
+        isNonEmptyText(value['streamId']) &&
+        value['streamId'].length <= 128 &&
+        isObject(value['payload'])
+        ? (value as ClusterWireMessage)
+        : undefined
+    case 'stream.chunk': {
+      const index = value['index']
+      const total = value['total']
+      return authenticated &&
+        hasOnlyKeys(value, ['t', 'streamId', 'chunkId', 'index', 'total', 'data']) &&
+        isNonEmptyText(value['streamId']) &&
+        value['streamId'].length <= 128 &&
+        isNonEmptyText(value['chunkId']) &&
+        value['chunkId'].length <= 128 &&
+        typeof total === 'number' &&
+        Number.isSafeInteger(total) &&
+        total >= 1 &&
+        total <= 256 &&
+        typeof index === 'number' &&
+        Number.isSafeInteger(index) &&
+        index >= 0 &&
+        index < total &&
+        typeof value['data'] === 'string' &&
+        value['data'].length > 0
+        ? (value as ClusterWireMessage)
+        : undefined
+    }
+    case 'stream.close':
+      return authenticated &&
+        hasOnlyKeys(value, ['t', 'streamId', 'reason']) &&
+        isNonEmptyText(value['streamId']) &&
+        value['streamId'].length <= 128 &&
+        (value['reason'] === undefined || typeof value['reason'] === 'string')
         ? (value as ClusterWireMessage)
         : undefined
     default:

@@ -1,4 +1,4 @@
-import type { ClusterAction, ClusterProjection } from '../shared/cluster.ts'
+import type { ClusterAction, ClusterNodeId, ClusterProjection, WorkOrigin } from '../shared/cluster.ts'
 import type { GoalVerdict } from './goal.ts'
 import type { KernelEvent } from './events.ts'
 import type { Entry, PlanStep, SessionSummary } from './entries.ts'
@@ -7,7 +7,7 @@ import type { RunNotice, RunState, StopPhase } from './runs.ts'
 import type { WorkNodeState } from './work-node.ts'
 
 /** App、CLI、内核同版发布。只认这一版，不协商或保留旧解码器。 */
-export const NATIVE_PROTOCOL = 3
+export const NATIVE_PROTOCOL = 4
 export const SOFTWARE_VERSION = '0.2.0'
 
 export type ServiceIdentity = {
@@ -152,6 +152,7 @@ export type NativeWork = {
   readonly pendingQuestion?: NativePendingQuestion
   readonly pendingDeliveries?: readonly NativePendingDelivery[]
   readonly queuedInputs?: number
+  readonly origin?: WorkOrigin
 }
 
 export type NativeProjection = {
@@ -166,28 +167,28 @@ export type NativeProjection = {
 }
 
 export type NativeSession = SessionSummary & { readonly background?: number; readonly state: RunState; readonly canArchive: boolean; readonly terminalOpen: boolean; readonly reason?: string }
-export type SessionManagement = { readonly session: string; readonly action: 'archive' | 'restore' | 'rename'; readonly title?: string }
+export type SessionManagement = { readonly session: string; readonly action: 'archive' | 'restore' | 'rename'; readonly title?: string; readonly nodeId?: ClusterNodeId }
 export type SessionManagementResult = SessionManagement & { readonly ok: boolean; readonly archived?: boolean; readonly error?: string }
 
 export type NativeRequest =
-  | { readonly t: 'native.knowledge'; readonly request: string; readonly session: string; readonly query?: import('./knowledge.ts').KnowledgeQuery }
-  | ({ readonly t: 'native.memory'; readonly request: string; readonly session: string } & import('./notes.ts').NoteReadQuery)
-  | ({ readonly t: 'native.memory.source'; readonly request: string; readonly session: string } & Omit<import('./control.ts').MemorySourceRead, 'type' | 'requestId' | 'session'>)
-  | { readonly t: 'native.sessions'; readonly request: string; readonly archived?: boolean; readonly workspace?: readonly string[]; readonly search?: string }
-  | { readonly t: 'native.history'; readonly request: string; readonly session: string; readonly after?: number; readonly source?: AttentionItem['source'] }
+  | { readonly t: 'native.knowledge'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly query?: import('./knowledge.ts').KnowledgeQuery }
+  | ({ readonly t: 'native.memory'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId } & import('./notes.ts').NoteReadQuery)
+  | ({ readonly t: 'native.memory.source'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId } & Omit<import('./control.ts').MemorySourceRead, 'type' | 'requestId' | 'session'>)
+  | { readonly t: 'native.sessions'; readonly request: string; readonly nodeId?: ClusterNodeId; readonly archived?: boolean; readonly workspace?: readonly string[]; readonly search?: string }
+  | { readonly t: 'native.history'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly after?: number; readonly source?: AttentionItem['source'] }
   | { readonly t: 'native.session.manage'; readonly request: string; readonly serviceInstance: string; readonly items: readonly SessionManagement[] }
   | { readonly t: 'hello'; readonly role: 'observer'; readonly protocol: number; readonly version: string; readonly source: string; readonly base: string }
   | { readonly t: 'native.engine.stop'; readonly request: string; readonly identity: ServiceIdentity; readonly idleOnly?: boolean }
   | { readonly t: 'native.refresh' }
   | { readonly t: 'native.runtime.read'; readonly request: string }
-  | { readonly t: 'native.runtime.reconnect'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly gen: number; readonly name: string }
-  | { readonly t: 'native.inspect'; readonly request: string; readonly session: string; readonly notice?: string }
-  | { readonly t: 'native.stop'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly gen: number }
-  | { readonly t: 'native.read'; readonly serviceInstance: string; readonly ids: readonly string[] }
-  | { readonly t: 'native.delivered'; readonly serviceInstance: string; readonly receiver?: string; readonly ids: readonly string[] }
-  | { readonly t: 'native.question.answer'; readonly request: string; readonly serviceInstance: string; readonly answer: QuestionAnswer }
-  | { readonly t: 'native.goal.toggle'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly action: 'set' | 'clear'; readonly text?: string }
-  | { readonly t: 'native.collaboration.resolve'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }
+  | { readonly t: 'native.runtime.reconnect'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly gen: number; readonly name: string }
+  | { readonly t: 'native.inspect'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly notice?: string }
+  | { readonly t: 'native.stop'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly gen: number }
+  | { readonly t: 'native.read'; readonly serviceInstance: string; readonly nodeId?: ClusterNodeId; readonly ids: readonly string[] }
+  | { readonly t: 'native.delivered'; readonly serviceInstance: string; readonly nodeId?: ClusterNodeId; readonly receiver?: string; readonly ids: readonly string[] }
+  | { readonly t: 'native.question.answer'; readonly request: string; readonly serviceInstance: string; readonly nodeId?: ClusterNodeId; readonly answer: QuestionAnswer }
+  | { readonly t: 'native.goal.toggle'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly action: 'set' | 'clear'; readonly text?: string }
+  | { readonly t: 'native.collaboration.resolve'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly delegation: number; readonly action: 'receive' | 'abandon' }
   | { readonly t: 'native.cluster.action'; readonly request: string; readonly serviceInstance: string; readonly action: ClusterAction }
 
 export type NativeResponse =
@@ -204,7 +205,7 @@ export type NativeResponse =
   | { readonly t: 'native.runtime.result'; readonly request: string; readonly serviceInstance: string; readonly mcp?: readonly { readonly session: string; readonly gen: number | null; readonly servers: readonly unknown[] }[]; readonly canChangeData?: boolean; readonly error?: string; readonly note?: string }
   | { readonly t: 'native.engine.result'; readonly request: string; readonly phase: 'accepted' | 'done' | 'failed'; readonly error?: string }
   | { readonly t: 'native.action.result'; readonly request: string; readonly serviceInstance: string; readonly ok: boolean; readonly note?: string; readonly error?: string }
-  | { readonly t: 'native.cluster.result'; readonly request: string; readonly ok: boolean; readonly projection: ClusterProjection; readonly encodedInvite?: string; readonly nodeId?: string; readonly error?: string }
+  | { readonly t: 'native.cluster.result'; readonly request: string; readonly serviceInstance: string; readonly ok: boolean; readonly projection: ClusterProjection; readonly encodedInvite?: string; readonly nodeId?: string; readonly error?: string }
   | { readonly t: 'native.error'; readonly reason: string }
 
 /** 当前 Engine 及最后一次生命周期结果；文件存在不代表在线。 */

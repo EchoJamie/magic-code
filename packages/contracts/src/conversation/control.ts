@@ -248,7 +248,7 @@ export type SessionNew = { readonly type: 'session.new' }
  *
  * `session` ＝目标会话 id；**内核之外谁都不解释它**（id 是分束键，不是内容）。
  */
-export type SessionOpen = { readonly type: 'session.open'; readonly session: SessionId }
+export type SessionOpen = { readonly type: 'session.open'; readonly session: SessionId; readonly nodeId?: import('../shared/cluster.ts').ClusterNodeId }
 
 /**
  * `session.rename`——改标题（技术方案 · 会话与多会话：标题＝首条消息摘要、**可改**）。

@@ -124,7 +124,7 @@ enum AppLanguage: String, CaseIterable {
         let bundle = Bundle(url: appURL) ?? Bundle.main
         expectedVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
         expectedBuild = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
-        expectedProtocol = bundle.object(forInfoDictionaryKey: "MagicProtocolVersion") as? Int ?? 3
+        expectedProtocol = bundle.object(forInfoDictionaryKey: "MagicProtocolVersion") as? Int ?? 4
         isValidation = validationRoot != nil
         userHome = validationRoot ?? FileManager.default.homeDirectoryForCurrentUser
         // **验证身份的偏好必须落在它自己的临时根里。** `UserDefaults(suiteName:)` 的名字里带路径时，
@@ -390,7 +390,8 @@ enum AppLanguage: String, CaseIterable {
             actionMessage = ok ? (note ?? "操作完成") : (error ?? "操作失败")
             sessions.receive(response)
             if ok { observer?.send(.refresh) }
-        case .clusterResult(let request, let ok, let projection, let encodedInvite, let nodeId, let error):
+        case .clusterResult(let request, let service, let ok, let projection, let encodedInvite, let nodeId, let error):
+            guard service == identity?.serviceInstance else { return }
             let isExplicit = clusterRequests.remove(request) != nil
             let isSilent = silentClusterRequests.remove(request) != nil
             let isPairingReset = resetPairingClusterRequests.remove(request) != nil

@@ -192,6 +192,7 @@ describe('U142 Manager + NativeServer + Wire 集群集成', () => {
       })
     })
     expect(mismatchResult.ok).toBe(false)
+    expect(mismatchResult.serviceInstance).toBe(managerA.identity.serviceInstance)
     expect(mismatchResult.error).toContain('Engine')
 
     // 畸形邀请码/地址经 NativeServer 必须立即返回 ok=false，不得在线层静默丢包导致超时

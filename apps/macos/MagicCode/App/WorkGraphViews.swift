@@ -52,9 +52,9 @@ extension NativeDelegationState {
 extension NativePendingQuestion {
     var shortSummary: String {
         switch self {
-        case .secretAuth(_, let command):
+        case .secretAuth(_, let command, _, _, _):
             return "等待 sudo 认证 · \(command)"
-        case .choiceInput(_, _, let title, let summary, _, _):
+        case .choiceInput(_, _, let title, let summary, _, _, _, _):
             if let first = summary.first, !first.isEmpty {
                 return "\(title) · \(first)"
             }
@@ -313,7 +313,7 @@ struct PendingQuestionBannerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 7 : 9) {
             switch question {
-            case let .choiceInput(requestId, _, title, summary, approveLabel, feedbackLabel):
+            case let .choiceInput(requestId, _, title, summary, approveLabel, feedbackLabel, _, _):
                 HStack(alignment: .top, spacing: 7) {
                     Image(systemName: "hand.raised.fill")
                         .font(.caption)
@@ -374,7 +374,7 @@ struct PendingQuestionBannerView: View {
                     }
                 }
 
-            case let .secretAuth(requestId, command):
+            case let .secretAuth(requestId, command, _, _, _):
                 HStack(alignment: .top, spacing: 7) {
                     Image(systemName: "lock.shield.fill")
                         .font(.caption)

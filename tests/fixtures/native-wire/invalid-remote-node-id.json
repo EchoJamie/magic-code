@@ -1,0 +1,12 @@
+{
+  "family": "NativeRequest",
+  "valid": false,
+  "message": {
+    "t": "native.stop",
+    "request": "req-stop-bad-node",
+    "session": "session-remote-1",
+    "serviceInstance": "service-local",
+    "nodeId": "bad-node",
+    "gen": 4
+  }
+}

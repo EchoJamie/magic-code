@@ -7,12 +7,16 @@
  * 2. `choice-input`（选项卡＋自由输入型，如开工确认）：无单纯拒绝项；
  *    `approve` 落图级授权切入执行阶段，`feedback` 作为正常 user 输入回流给协调者改图。
  */
+import type { ClusterNodeId } from '../shared/cluster.ts'
 import type { SessionId } from '../shared/ids.ts'
 
 export type SecretAuthQuestion = {
   readonly kind: 'secret-auth'
   readonly requestId: string
   readonly command: string
+  readonly session?: SessionId
+  readonly nodeId?: ClusterNodeId
+  readonly nodeName?: string
 }
 
 export type ChoiceInputQuestion = {
@@ -23,6 +27,8 @@ export type ChoiceInputQuestion = {
   readonly summary: readonly string[]
   readonly approveLabel: string
   readonly feedbackLabel: string
+  readonly nodeId?: ClusterNodeId
+  readonly nodeName?: string
 }
 
 export type QuestionRequest = SecretAuthQuestion | ChoiceInputQuestion

@@ -348,6 +348,7 @@ export function createNativeServer(options: NativeServerOptions) {
               link.send({
                 t: 'native.cluster.result',
                 request: message.request,
+                serviceInstance: options.identity.serviceInstance,
                 ok: false,
                 projection: fallbackProjection(),
                 error,
@@ -368,6 +369,7 @@ export function createNativeServer(options: NativeServerOptions) {
                 link.send({
                   t: 'native.cluster.result',
                   request: message.request,
+                  serviceInstance: options.identity.serviceInstance,
                   ok: res.ok,
                   projection: res.projection,
                   ...(res.ok && res.encodedInvite !== undefined ? { encodedInvite: res.encodedInvite } : {}),

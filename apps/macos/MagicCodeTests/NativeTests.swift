@@ -1672,10 +1672,10 @@ final class NativeTests: XCTestCase {
 /// 只替换短进程边界；平台锁、plist、实例选择与失败提交走正式实现。
 private final class NativeMessages {
     var requests: [NativeRequest] = []
-    var catalog: String? { requests.reversed().compactMap { if case .sessions(let request, _, _, _) = $0 { return request }; return nil }.first }
-    var history: String? { requests.reversed().compactMap { if case .history(let request, _, _, _) = $0 { return request }; return nil }.first }
-    var inspect: String? { requests.reversed().compactMap { if case .inspect(let request, _, _) = $0 { return request }; return nil }.first }
-    var reads: [[String]] { requests.compactMap { if case .read(_, let ids) = $0 { return ids }; return nil } }
+    var catalog: String? { requests.reversed().compactMap { if case .sessions(let request, _, _, _, _) = $0 { return request }; return nil }.first }
+    var history: String? { requests.reversed().compactMap { if case .history(let request, _, _, _, _) = $0 { return request }; return nil }.first }
+    var inspect: String? { requests.reversed().compactMap { if case .inspect(let request, _, _, _) = $0 { return request }; return nil }.first }
+    var reads: [[String]] { requests.compactMap { if case .read(_, let ids, _) = $0 { return ids }; return nil } }
 }
 
 extension NativeTests {
@@ -1849,7 +1849,7 @@ extension NativeTests {
         model.search = "挡住目标"; model.workspace = ["/elsewhere"]
         model.open(route: route)
         XCTAssertEqual(model.search, ""); XCTAssertTrue(model.workspace.isEmpty)
-        if case .inspect(_, let session, let notice) = messages.requests.last { XCTAssertEqual(session, "one"); XCTAssertNil(notice) }
+        if case .inspect(_, let session, let notice, _) = messages.requests.last { XCTAssertEqual(session, "one"); XCTAssertNil(notice) }
         else { XCTFail("来源状态必须按会话独立读取") }
         model.receive(.inspected(request: try XCTUnwrap(messages.inspect), work: current, error: nil))
         try catalog(model, messages, [sessionRow()])
@@ -1898,7 +1898,7 @@ extension NativeTests {
         model.selection = ["one"]; model.choose(); model.history()
         try history(model, messages, entries: [entry()], next: 1, done: false)
         model.history()
-        if case .history(_, let session, let after, _) = messages.requests.last { XCTAssertEqual(session, "one"); XCTAssertEqual(after, 1) }
+        if case .history(_, let session, let after, _, _) = messages.requests.last { XCTAssertEqual(session, "one"); XCTAssertEqual(after, 1) }
         else { XCTFail("没有分页请求") }
         let late = try XCTUnwrap(messages.history)
         model.selection = ["two"]; model.choose()
@@ -2053,18 +2053,18 @@ extension NativeTests {
         let (model, messages) = browser()
         try catalog(model, messages, [sessionRow()])
         model.selection = ["one"]; model.choose(); model.memoryExpanded = true; model.readMemory()
-        guard case .memory(let request, let session, _) = messages.requests.last else { return XCTFail("缺少真实读取命令") }
+        guard case .memory(let request, let session, _, _) = messages.requests.last else { return XCTFail("缺少真实读取命令") }
         let source = MemorySource(session: "one", entry: 1)
         let path = "主题/中文笔记.md"
         let snapshot = NoteState(directory: "/isolated/notes", path: path, status: "ready", files: [path], page: NotePage(session: session, path: path, absolute: "/isolated/notes/" + path, text: "完整正文 👩🏽‍💻 é", from: 1, through: 3, totalLines: 3, complete: true, next: nil, cursor: "opaque", links: []))
         model.receive(.memoryResult(request: request, serviceInstance: testIdentity.serviceInstance, session: session, notes: snapshot, material: nil, error: nil))
         XCTAssertEqual(model.memory, snapshot)
         model.readSource(source, path: path)
-        guard case .memorySource(let sourceRequest, _, _, let id, _, _) = messages.requests.last else { return XCTFail("缺少来源命令") }
+        guard case .memorySource(let sourceRequest, _, _, let id, _, _, _) = messages.requests.last else { return XCTFail("缺少来源命令") }
         XCTAssertEqual(id, path)
         model.receive(.memoryResult(request: sourceRequest, serviceInstance: testIdentity.serviceInstance, session: session, notes: nil, material: MaterialPage(source: source, speaker: "用户", kind: "user", text: "前段", total: 4, complete: false, next: 2), error: nil))
         model.nextSource()
-        guard case .memorySource(let nextRequest, _, let nextSource, _, _, _) = messages.requests.last else { return XCTFail("缺少分页命令") }
+        guard case .memorySource(let nextRequest, _, let nextSource, _, _, _, _) = messages.requests.last else { return XCTFail("缺少分页命令") }
         XCTAssertEqual(nextSource.offset, 2)
         model.receive(.memoryResult(request: nextRequest, serviceInstance: testIdentity.serviceInstance, session: session, notes: nil, material: nil, error: "暂不可读"))
         XCTAssertEqual(model.materialPages.last?.text, "前段")
@@ -2080,39 +2080,39 @@ extension NativeTests {
         let (model, messages) = browser()
         try catalog(model, messages, [sessionRow()])
         model.selection = ["one"]; model.choose(); model.memoryExpanded = true; model.readMemory()
-        guard case .memory(let request, let session, _) = messages.requests.last else { return XCTFail("缺少笔记读取命令") }
+        guard case .memory(let request, let session, _, _) = messages.requests.last else { return XCTFail("缺少笔记读取命令") }
         let page = NotePage(session: session, path: "MEMORY.md", absolute: "/isolated/notes/MEMORY.md", text: "旧片段 👩🏽‍💻 é", from: 1, through: 4, totalLines: 30, complete: false, next: 5, cursor: "host-cursor", links: [])
         let notes = NoteState(directory: "/isolated/notes", path: page.path, status: "ready", files: [page.path], page: page)
         model.receive(.memoryResult(request: request, serviceInstance: testIdentity.serviceInstance, session: session, notes: notes, material: nil, error: nil))
         XCTAssertFalse(messages.requests.contains { if case .knowledge = $0 { return true }; return false })
         model.nextNote()
-        guard case .memory(let continuation, _, let query) = messages.requests.last else { return XCTFail("缺少笔记续读命令") }
+        guard case .memory(let continuation, _, let query, _) = messages.requests.last else { return XCTFail("缺少笔记续读命令") }
         XCTAssertEqual(query, NoteReadQuery(path: "MEMORY.md", from: 5, cursor: "host-cursor"))
         model.receive(.memoryResult(request: continuation, serviceInstance: testIdentity.serviceInstance, session: session,
             notes: NoteState(directory: notes.directory, path: page.path, status: "changed", files: notes.files, page: nil), material: nil, error: nil))
         XCTAssertEqual(model.memory?.page?.text, page.text)
         XCTAssertTrue(model.memoryError?.contains("内容已变化") == true)
         model.readMemory()
-        guard case .memory(let reread, _, let rereadQuery) = messages.requests.last else { return XCTFail("缺少重读命令") }
+        guard case .memory(let reread, _, let rereadQuery, _) = messages.requests.last else { return XCTFail("缺少重读命令") }
         XCTAssertNil(rereadQuery.cursor); XCTAssertNil(rereadQuery.from)
         model.receive(.memoryResult(request: reread, serviceInstance: testIdentity.serviceInstance, session: session, notes: notes, material: nil, error: nil))
         model.readMemory()
-        guard case .memory(let missingRequest, _, _) = messages.requests.last else { return XCTFail("缺少入口重读命令") }
+        guard case .memory(let missingRequest, _, _, _) = messages.requests.last else { return XCTFail("缺少入口重读命令") }
         model.receive(.memoryResult(request: missingRequest, serviceInstance: testIdentity.serviceInstance, session: session,
             notes: NoteState(directory: notes.directory, path: page.path, status: "empty", files: [], page: nil), material: nil, error: nil))
         XCTAssertEqual(model.memory?.page?.text, page.text)
         XCTAssertTrue(model.memoryError?.contains("入口笔记已不存在") == true)
         model.readMemory()
-        guard case .memory(let restoredRequest, _, _) = messages.requests.last else { return XCTFail("缺少恢复重读命令") }
+        guard case .memory(let restoredRequest, _, _, _) = messages.requests.last else { return XCTFail("缺少恢复重读命令") }
         model.receive(.memoryResult(request: restoredRequest, serviceInstance: testIdentity.serviceInstance, session: session, notes: notes, material: nil, error: nil))
         model.readKnowledge()
-        guard case .knowledge(let knowledgeRequest, _, _) = messages.requests.last else { return XCTFail("知识入口未独立请求") }
+        guard case .knowledge(let knowledgeRequest, _, _, _) = messages.requests.last else { return XCTFail("知识入口未独立请求") }
         model.receive(.knowledgeResult(request: knowledgeRequest, serviceInstance: testIdentity.serviceInstance, session: session, knowledge: nil, error: "知识不可读"))
         XCTAssertEqual(model.memory?.page?.text, page.text); XCTAssertNil(model.memoryError)
         XCTAssertEqual(model.knowledgeError, "知识不可读")
         model.memoryFocus = "theme"
         model.openNote("主题.md")
-        guard case .memory(let late, _, _) = messages.requests.last else { return XCTFail("缺少主题读取") }
+        guard case .memory(let late, _, _, _) = messages.requests.last else { return XCTFail("缺少主题读取") }
         model.backNote()
         model.receive(.memoryResult(request: late, serviceInstance: testIdentity.serviceInstance, session: session, notes: NoteState(directory: notes.directory, path: "主题.md", status: "empty", files: [], page: nil), material: nil, error: nil))
         XCTAssertEqual(model.memory, notes); XCTAssertEqual(model.memoryFocus, "theme")
@@ -2145,7 +2145,7 @@ extension NativeTests {
         let (model, messages) = browser()
         try catalog(model, messages, [sessionRow()])
         model.selection = ["one"]; model.choose(); model.showDetail(); model.selectedTab = .memory; model.memoryExpanded = true; model.readMemory()
-        guard case .memory(let request, let session, _) = messages.requests.last else { return XCTFail("缺少读取命令") }
+        guard case .memory(let request, let session, _, _) = messages.requests.last else { return XCTFail("缺少读取命令") }
         let path = "主题/长中文工作笔记 👩🏽‍💻 é.md"
         let page = NotePage(session: session, path: path, absolute: "/isolated/notes/" + path, text: String(repeating: "已验证的结果与尚未确认的边界。", count: 20), from: 1, through: 6, totalLines: 6, complete: true, next: nil, cursor: "opaque", links: [NoteLink(kind: "source", label: "原始交代", source: MemorySource(session: "one", entry: 1))])
         model.receive(.memoryResult(request: request, serviceInstance: testIdentity.serviceInstance, session: session, notes: NoteState(directory: "/isolated/notes", path: path, status: "ready", files: [path], page: page), material: nil, error: nil))
@@ -2157,7 +2157,7 @@ extension NativeTests {
             model.followNoteLink(page.links[0], index: 0)
             XCTAssertTrue(model.inspectorVisible, "查看来源在右侧检查器打开，不顶替笔记正文")
             XCTAssertEqual(model.memory?.page?.path, path)
-            guard case .memorySource(let sourceRequest, _, let source, _, _, _) = messages.requests.last else { return XCTFail("缺少来源读取请求") }
+            guard case .memorySource(let sourceRequest, _, let source, _, _, _, _) = messages.requests.last else { return XCTFail("缺少来源读取请求") }
             let excerpt = "来源原话：先核对条件，再判断是否适用于当前任务。\n这是原用户交代，不替代当前工作的授权。\n" + String(repeating: "保留已验证结果与未决问题的区别。", count: 8)
             model.receive(.memoryResult(request: sourceRequest, serviceInstance: testIdentity.serviceInstance, session: session, notes: nil, material: MaterialPage(source: source, speaker: "用户", kind: "user", text: excerpt, total: 5000, complete: false, next: excerpt.count), error: nil))
             try await assertFrameRender(window, name: "u131-memory-source-\(Int(width))")
@@ -2331,7 +2331,7 @@ extension NativeTests {
         XCTAssertEqual(work.workGraph?.nodes[0].usage?.totalTokens, 1600)
         XCTAssertEqual(work.pendingDeliveries?.first?.delegationId, 2)
         XCTAssertEqual(work.members?.last?.retired, true)
-        if case .choiceInput(let qId, _, let title, _, _, _)? = work.pendingQuestion {
+        if case .choiceInput(let qId, _, let title, _, _, _, _, _)? = work.pendingQuestion {
             XCTAssertEqual(qId, "q-confirm-1")
             XCTAssertEqual(title, "开工确认（工作图 · 2 个节点）")
         } else {
@@ -2439,7 +2439,7 @@ extension NativeTests {
         // choice-input approve
         model.answerQuestion(.choiceApprove(requestId: "q-approve-1"), request: "req-q1")
         XCTAssertTrue(model.governanceBusy)
-        if case let .answerQuestion(req, service, answer)? = messages.requests.last {
+        if case let .answerQuestion(req, service, answer, _)? = messages.requests.last {
             XCTAssertEqual(req, "req-q1")
             XCTAssertEqual(service, testIdentity.serviceInstance)
             XCTAssertEqual(answer, .choiceApprove(requestId: "q-approve-1"))
@@ -2460,7 +2460,7 @@ extension NativeTests {
 
         // /goal set & clear
         model.toggleGoal(session: "s1", action: "set", text: "完成全量回归", request: "req-goal-set")
-        if case let .toggleGoal(req, _, session, action, text)? = messages.requests.last {
+        if case let .toggleGoal(req, _, session, action, text, _)? = messages.requests.last {
             XCTAssertEqual(req, "req-goal-set")
             XCTAssertEqual(session, "s1")
             XCTAssertEqual(action, "set")
@@ -2472,7 +2472,7 @@ extension NativeTests {
         XCTAssertFalse(model.governanceBusy)
 
         model.toggleGoal(session: "s1", action: "clear", request: "req-goal-clear")
-        if case let .toggleGoal(req, _, session, action, text)? = messages.requests.last {
+        if case let .toggleGoal(req, _, session, action, text, _)? = messages.requests.last {
             XCTAssertEqual(req, "req-goal-clear")
             XCTAssertEqual(session, "s1")
             XCTAssertEqual(action, "clear")
@@ -2484,7 +2484,7 @@ extension NativeTests {
 
         // collaboration receive & abandon
         model.resolveCollaboration(session: "s1", delegation: 7, action: "receive", request: "req-recv")
-        if case let .resolveCollaboration(req, _, session, delegation, action)? = messages.requests.last {
+        if case let .resolveCollaboration(req, _, session, delegation, action, _)? = messages.requests.last {
             XCTAssertEqual(req, "req-recv")
             XCTAssertEqual(session, "s1")
             XCTAssertEqual(delegation, 7)
@@ -2497,7 +2497,7 @@ extension NativeTests {
         XCTAssertEqual(model.operationMessage, "该请求已结束或不存在")
 
         model.resolveCollaboration(session: "s1", delegation: 8, action: "abandon", request: "req-aban")
-        if case let .resolveCollaboration(_, _, _, delegation, action)? = messages.requests.last {
+        if case let .resolveCollaboration(_, _, _, delegation, action, _)? = messages.requests.last {
             XCTAssertEqual(delegation, 8)
             XCTAssertEqual(action, "abandon")
         } else {
@@ -2559,6 +2559,7 @@ extension NativeTests {
 
         let resultResp = NativeResponse.clusterResult(
             request: "req-1",
+            serviceInstance: "svc-cluster",
             ok: true,
             projection: cluster,
             encodedInvite: "eyJ2ZXJzaW9uIjoxfQ",
@@ -2571,7 +2572,7 @@ extension NativeTests {
 
         // 非法节点 ID 与非法端口必须拒绝解码
         let badNodeIdJSON = Data("""
-        {"t":"native.cluster.result","request":"r1","ok":true,"projection":{"nodeId":"bad","listen":{"enabled":false,"host":"0.0.0.0","port":47471},"listening":false,"peers":[]}}
+        {"t":"native.cluster.result","request":"r1","serviceInstance":"svc-1","ok":true,"projection":{"nodeId":"bad","listen":{"enabled":false,"host":"0.0.0.0","port":47471},"listening":false,"peers":[]}}
         """.utf8)
         XCTAssertThrowsError(try JSONDecoder().decode(NativeResponse.self, from: badNodeIdJSON))
 
@@ -2699,6 +2700,7 @@ extension NativeTests {
             "message": [
                 "t": "native.cluster.result",
                 "request": exportReq,
+                "serviceInstance": service,
                 "ok": true,
                 "projection": clusterObj,
                 "encodedInvite": "stale-invite-secret",
@@ -2719,6 +2721,7 @@ extension NativeTests {
             "message": [
                 "t": "native.cluster.result",
                 "request": resetReq,
+                "serviceInstance": service,
                 "ok": true,
                 "projection": clusterObj,
             ],
@@ -2751,5 +2754,41 @@ extension NativeTests {
             openMode: .newTab
         )
         XCTAssertTrue(ghostty.contains("/opt/magic/bin/magic"))
+    }
+
+    func testSlice1ProtocolV4WorkOriginWorkKeyAndNodeIdRequests() throws {
+        let peerA = String(repeating: "a", count: 64)
+        let peerB = String(repeating: "b", count: 64)
+
+        let localKey = WorkKey(nodeId: nil, session: "same-session")
+        let keyA = WorkKey(nodeId: peerA, session: "same-session")
+        let keyB = WorkKey(nodeId: peerB, session: "same-session")
+        let byKey: [WorkKey: String] = [localKey: "local", keyA: "node-a", keyB: "node-b"]
+        XCTAssertEqual(byKey[localKey], "local")
+        XCTAssertEqual(byKey[keyA], "node-a")
+        XCTAssertEqual(byKey[keyB], "node-b")
+        XCTAssertEqual(byKey.count, 3)
+
+        let origin = WorkOrigin(nodeId: peerA, nodeName: "Mac mini", dataLocation: "/Users/mini/.magic", serviceInstance: "svc-mini", isRemote: true)
+        let originData = try JSONEncoder().encode(origin)
+        XCTAssertEqual(try JSONDecoder().decode(WorkOrigin.self, from: originData), origin)
+        XCTAssertThrowsError(try JSONDecoder().decode(WorkOrigin.self, from: Data("""
+        {"nodeId":"invalid-id","nodeName":"Mac mini","dataLocation":"/Users/mini/.magic","serviceInstance":"svc-mini","isRemote":true}
+        """.utf8)))
+        XCTAssertThrowsError(try JSONDecoder().decode(WorkOrigin.self, from: Data("""
+        {"nodeId":"\(peerA)","nodeName":"   ","dataLocation":"/Users/mini/.magic","serviceInstance":"svc-mini","isRemote":true}
+        """.utf8)))
+
+        let remoteStop = NativeRequest.stop(request: "r-stop", serviceInstance: "svc-local", session: "s1", gen: 2, nodeId: peerA)
+        let encodedStop = try JSONEncoder().encode(remoteStop)
+        XCTAssertEqual(try JSONDecoder().decode(NativeRequest.self, from: encodedStop), remoteStop)
+
+        let remoteDelivered = NativeRequest.delivered(serviceInstance: "svc-local", receiver: "macos:win1", ids: ["n1"], nodeId: peerB)
+        let encodedDelivered = try JSONEncoder().encode(remoteDelivered)
+        XCTAssertEqual(try JSONDecoder().decode(NativeRequest.self, from: encodedDelivered), remoteDelivered)
+
+        XCTAssertThrowsError(try JSONDecoder().decode(NativeRequest.self, from: Data("""
+        {"t":"native.stop","request":"r","serviceInstance":"s","session":"s1","gen":1,"nodeId":"not-hex"}
+        """.utf8)))
     }
 }

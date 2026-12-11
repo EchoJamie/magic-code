@@ -1,4 +1,5 @@
-import type { ClusterAction, ClusterProjection } from '../shared/cluster.ts'
+import type { ClusterAction, ClusterNodeId, ClusterProjection, WorkOrigin, WorkspaceCandidate } from '../shared/cluster.ts'
+import type { ModelChoice } from '../shared/model.ts'
 import type { Diagnostics } from '../shared/diagnostics.ts'
 import type { McpCatalogRow } from '../conversation/events.ts'
 import type { AgentModelConfig } from '../conversation/work-coordination.ts'
@@ -35,6 +36,15 @@ export type McpProbeRow = {
   readonly rejected: number
 }
 
+/** 客户端当前锁定目标机器的只读工作上下文快照（U143）。 */
+export type WorkContextSnapshot = {
+  readonly origin: WorkOrigin
+  readonly workspace: readonly string[]
+  readonly projectRules: readonly { readonly path: string; readonly label: string }[]
+  readonly noModelAdvice?: string
+  readonly model?: { readonly choice: ModelChoice; readonly provider?: string; readonly model?: string }
+}
+
 /** 客户端 → 管理者。 */
 export type ClientToManager =
   | {
@@ -68,6 +78,10 @@ export type ClientToManager =
        * 收第一条命令之前落地（见 `executor.ts`）。
        */
       readonly switch?: ModelSwitchRequest
+      /** 显式指定目标节点（`--node`，缺省为本机）。 */
+      readonly nodeId?: ClusterNodeId
+      /** 显式指定目标节点上的工作区路径（`--workspace`）。 */
+      readonly workspace?: string
       /**
        * **启动目录**——窗口在哪儿起的。执行者按它算工作区默认根
        * （配置没写 `workspaceRoots` 时「启动目录＝默认根」，U18 那条`??`）。
@@ -106,19 +120,30 @@ export type ClientToManager =
   | { readonly t: 'question.answer'; readonly answer: QuestionAnswer }
   | { readonly t: 'cluster.read' }
   | { readonly t: 'cluster.action'; readonly requestId: string; readonly action: ClusterAction }
+  | {
+      readonly t: 'target.switch'
+      readonly requestId: string
+      readonly nodeId?: ClusterNodeId
+      readonly workspace?: string
+      readonly session?: SessionId
+      readonly mode?: 'new' | 'resume'
+    }
+  | { readonly t: 'workspace.list'; readonly requestId: string; readonly nodeId?: ClusterNodeId }
+  | { readonly t: 'workspace.validate'; readonly requestId: string; readonly nodeId?: ClusterNodeId; readonly path: string }
 
 export type ResumeCandidate = {
   readonly id: SessionId
   readonly at: number
   readonly archived: boolean
   readonly title?: string
+  readonly origin?: WorkOrigin
 }
 
 export type ResumeResolution =
-  | { readonly status: 'matched'; readonly query: string; readonly session: SessionId; readonly title?: string; readonly archived: boolean }
+  | { readonly status: 'matched'; readonly query: string; readonly session: SessionId; readonly title?: string; readonly archived: boolean; readonly origin?: WorkOrigin }
   | { readonly status: 'ambiguous'; readonly query: string; readonly candidates: readonly ResumeCandidate[] }
   | { readonly status: 'missing'; readonly query: string }
-  | { readonly status: 'archived'; readonly query: string; readonly session: SessionId; readonly title?: string }
+  | { readonly status: 'archived'; readonly query: string; readonly session: SessionId; readonly title?: string; readonly origin?: WorkOrigin }
 
 /** 管理者 → 客户端。 */
 export type ManagerToClient =
@@ -161,6 +186,8 @@ export type ManagerToClient =
       readonly runs: readonly RunRow[]
       /** 持久未读事项的只读汇总；握手和订阅均不确认已读。 */
       readonly notices: readonly RunNotice[]
+      /** 当前窗口锁定目标的上下文快照（工作区、规则、模型摘要）。 */
+      readonly workContext?: WorkContextSnapshot
     }
   /** 当前工作事项的来源与内容；终端关联实际呈现后确认已读，不追加同义回执。 */
   | { readonly t: 'notice'; readonly notice: RunNotice }
@@ -222,6 +249,11 @@ export type ManagerToClient =
   | { readonly t: 'question.settled'; readonly requestId: string }
   | { readonly t: 'cluster.state'; readonly cluster: ClusterProjection }
   | { readonly t: 'cluster.result'; readonly requestId: string; readonly ok: boolean; readonly projection: ClusterProjection; readonly encodedInvite?: string; readonly nodeId?: string; readonly error?: string }
+  | { readonly t: 'target.context'; readonly context: WorkContextSnapshot }
+  | { readonly t: 'target.status'; readonly nodeId: ClusterNodeId; readonly nodeName: string; readonly state: 'online' | 'reconnecting' | 'offline'; readonly message?: string }
+  | { readonly t: 'target.switched'; readonly requestId: string; readonly ok: boolean; readonly context?: WorkContextSnapshot; readonly error?: string }
+  | { readonly t: 'workspace.list.result'; readonly requestId: string; readonly nodeId?: ClusterNodeId; readonly ok: boolean; readonly workspaces?: readonly WorkspaceCandidate[]; readonly error?: string }
+  | { readonly t: 'workspace.validate.result'; readonly requestId: string; readonly nodeId?: ClusterNodeId; readonly ok: boolean; readonly resolvedPath?: string; readonly gitRepo?: string; readonly error?: string }
 
 /** 执行者 → 管理者。 */
 export type ExecutorToManager =
