@@ -8,7 +8,7 @@ import {
   type Wire,
 } from '@magic/contracts'
 import { loadConfig, loadPreferences, setPreferences } from '@magic/state'
-import { ARCHIVED_NOTE, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh, resumeLineText, workspaceOf } from '@magic/host'
+import { ARCHIVED_NOTE, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh, resumeLineText, workspaceOf, type Link } from '@magic/host'
 import { readGitContext } from '@magic/resources'
 import { basename } from 'node:path'
 import { bindSessionReferences, materializeInputImages, stripInputImageData } from '@magic/conversation'
@@ -17,6 +17,7 @@ import type { Socket } from 'bun'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import { installReadCommands, READONLY_COMMANDS, welcomeNotices } from './commands-read.ts'
 import { installSettingsCommands } from './commands-settings.ts'
+import { buildWorkContextSnapshot, localWorkOriginOf, validateTargetWorkspace } from '../work-context.ts'
 import type { ClientConn } from '../connections.ts'
 import type { ManagerContext } from './context.ts'
 
@@ -28,6 +29,88 @@ export function installCommands(ctx: ManagerContext): void {
   const read = installReadCommands(ctx)
   const settingsCommands = installSettingsCommands(ctx)
   const inputCommands = installInputCommands(ctx)
+
+  const identityWithNode = () => ({
+    ...identity,
+    nodeId: identity.nodeId ?? ctx.cluster.getSelfNodeId(),
+  })
+
+  const stampLocalResumeOrigin = (resolution: ResumeResolution): ResumeResolution => {
+    const origin = localWorkOriginOf({
+      identity: identityWithNode(),
+      nodeName: ctx.nodeName,
+      base: options.magic.base,
+      isRemote: false,
+    })
+    switch (resolution.status) {
+      case 'matched':
+      case 'archived':
+        return { ...resolution, origin }
+      case 'ambiguous':
+        return {
+          ...resolution,
+          candidates: resolution.candidates.map((candidate) => ({ ...candidate, origin })),
+        }
+      case 'missing':
+        return resolution
+    }
+  }
+
+  function detachForSwitch(conn: ClientConn): void {
+    if (conn.target !== undefined && conn.target.run.session === null && !conn.target.run.stopping) {
+      conn.target.run.stopping = true
+      send(conn.target, { t: 'bye', why: '切换目标，预热件让位' })
+    }
+    connections.detachSelection(conn)
+  }
+
+  async function switchLocalTarget(
+    conn: ClientConn,
+    input: { readonly workspace?: string; readonly session?: string },
+  ): Promise<{ readonly ok: true; readonly context: import('@magic/contracts').WorkContextSnapshot } | { readonly ok: false; readonly error: string }> {
+    let nextCwd = conn.cwd
+    if (input.workspace !== undefined) {
+      const check = validateTargetWorkspace(options.magic, input.workspace)
+      if (!check.ok) return { ok: false, error: check.error }
+      nextCwd = check.resolvedPath
+    }
+
+    detachForSwitch(conn)
+    connections.updateCwd(conn, nextCwd)
+
+    if (input.session !== undefined) {
+      const raw = stampLocalResumeOrigin(store.resolveSession(input.session))
+      if (raw.status === 'matched') {
+        if (raw.archived) {
+          connections.selectSession(conn, raw.session)
+          void ctx.catalog(conn).then(() => ctx.readHistory(conn, raw.session)).then(() => read.pushGitState(conn, raw.session))
+        } else {
+          ctx.retarget(conn, raw.session)
+        }
+      } else {
+        connections.selectSession(conn, null)
+        const line = resumeLineText(raw)
+        if (line !== undefined) conn.link.send({ t: 'line', text: line })
+        void ctx.catalog(conn)
+        void read.pushGitState(conn, null)
+        if (conn.target === undefined && !ctx.stopped) ctx.spawnFresh(conn)
+      }
+    } else {
+      connections.selectSession(conn, null)
+      void read.pushGitState(conn, null)
+      if (conn.target === undefined && !ctx.stopped) ctx.spawnFresh(conn)
+    }
+
+    const context = await buildWorkContextSnapshot({
+      magic: options.magic,
+      identity: identityWithNode(),
+      nodeName: ctx.nodeName,
+      cwd: conn.cwd,
+      ...(conn.switch === undefined ? {} : { switch: conn.switch }),
+      isRemote: false,
+    })
+    return { ok: true, context }
+  }
 
   function accept(socket: Socket<unknown>): void {
     /**
@@ -61,170 +144,285 @@ export function installCommands(ctx: ManagerContext): void {
       ...(typeof data['kind'] === 'string' ? { kind: data['kind'] } : {}),
       ...(typeof data['bytes'] === 'number' ? { bytes: data['bytes'] } : {}),
     }))
+    acceptLink(link)
+  }
+
+  function acceptLink(
+    link: Link<Wire>,
+    opts?: { readonly remotePeer?: { readonly nodeId: string; readonly name: string } },
+  ): void {
     if (!ctx.available) { link.close(); return }
+    const isRemotePeer = opts?.remotePeer !== undefined
     /** 这条连接立起来的时候是谁的——`hello` 那一刻定下，之后不再变。 */
     let greeted = false
+    let pendingHello = false
     let client: ClientConn | undefined
+    const preReadyQueue: Wire[] = []
 
-    link.onMessage((message) => {
-      try {
-        if (message.t === 'executor.hello') {
-          // 子进程执行者的报到——按发车令牌认领；不认识（对不上号/已认过/正在收摊）就关。
-          const claimed = options.launch?.claim?.(message.executionId, link) ?? false
-          if (!claimed) link.close()
+    const resolveRemoteCwd = async (
+      message: Extract<ClientToManager, { t: 'hello' }>,
+      resolvedSession: string | null,
+    ): Promise<string | undefined> => {
+      if (message.workspace !== undefined) {
+        const wsCheck = validateTargetWorkspace(options.magic, message.workspace)
+        if (!wsCheck.ok) {
+          link.send({ t: 'line', text: `工作区不可用：${wsCheck.error}` })
+          link.close()
+          return undefined
+        }
+        return wsCheck.resolvedPath
+      }
+      if (isRemotePeer && resolvedSession !== null) {
+        const [saved] = await store.listSessions({ ids: [workRoot(resolvedSession)] })
+        const candidates = [...(saved?.workspace ?? []), message.cwd, options.magic.home]
+        for (const candidate of candidates) {
+          const check = validateTargetWorkspace(options.magic, candidate)
+          if (check.ok) return check.resolvedPath
+        }
+      }
+      if (isRemotePeer) {
+        const wsCheck = validateTargetWorkspace(options.magic, message.cwd)
+        if (!wsCheck.ok) {
+          link.send({ t: 'line', text: `目标节点上的工作区不可用：${wsCheck.error}；请使用 --workspace 指定目标路径` })
+          link.close()
+          return undefined
+        }
+        return wsCheck.resolvedPath
+      }
+      return message.cwd
+    }
+
+    const completeLocalOrWorkerHello = async (
+      message: Extract<ClientToManager, { t: 'hello' }>,
+      overrideResume?: ResumeResolution,
+    ): Promise<void> => {
+      if (ctx.stopped) { link.send({ t: 'line', text: 'Magic Code 正在退出' }); link.close(); return }
+      if (
+        message.protocol !== identity.protocol
+        || message.version !== identity.version
+        || (!isRemotePeer && message.source !== identity.source)
+      ) {
+        diagnosticLog.write('warn', 'client.refused', { ...identity, reason: 'identity-mismatch' })
+        link.send({ t: 'line', text: 'App 与终端版本或来源不同，请退出原版后重试' })
+        link.close()
+        return
+      }
+
+      let resume: ResumeResolution | undefined = overrideResume
+      if (resume === undefined && message.session !== undefined) {
+        const raw = store.resolveSession(message.session)
+        const normalized = raw.status === 'matched' && raw.archived && !message.reattach
+          ? {
+              status: 'archived' as const,
+              query: raw.query,
+              session: raw.session,
+              ...(raw.title === undefined ? {} : { title: raw.title }),
+            }
+          : raw
+        resume = stampLocalResumeOrigin(normalized)
+      }
+      const resolvedSession = resume?.status === 'matched' ? resume.session : null
+      const effectiveCwd = await resolveRemoteCwd(message, resolvedSession)
+      if (effectiveCwd === undefined || link.closed) return
+
+      const conn = connections.create({
+        link: link as unknown as Link<ClientToManager>,
+        selectedSession: resolvedSession,
+        cwd: effectiveCwd,
+        switch: message.switch,
+        source: message.source,
+        ...(opts?.remotePeer === undefined ? {} : { remotePeer: opts.remotePeer }),
+      })
+      client = conn
+      if (!isRemotePeer && message.environment !== undefined) {
+        connections.updateEnvironment(conn, message.environment)
+      }
+
+      const workContext = await buildWorkContextSnapshot({
+        magic: options.magic,
+        identity: identityWithNode(),
+        nodeName: ctx.nodeName,
+        cwd: effectiveCwd,
+        ...(message.switch === undefined ? {} : { switch: message.switch }),
+        isRemote: false,
+      })
+      if (link.closed) {
+        client = undefined
+        return
+      }
+
+      connections.accept(conn)
+      diagnosticLog.write('info', 'client.connected', {
+        ...identity,
+        conn: conn.id,
+        ...(message.session === undefined ? {} : { session: resolvedSession ?? message.session }),
+      })
+
+      link.send({
+        t: 'welcome',
+        identity: identityWithNode(),
+        conn: conn.id,
+        base: options.magic.base,
+        mcp: ctx.probed,
+        revision: ctx.currentRevision(),
+        evidencePaths: ctx.evidencePaths(),
+        ...(resume === undefined ? {} : { resume }),
+        // 开屏那张摘要据它说「这一摊有几项在跑」——**接上就读得到**，不必先问一次
+        runs: ctx.runsView(),
+        // 汇总只读；具体事项另行确认已读。条数与正文都要有上限——
+        // welcome 是握手帧，不能等 wire 的绝对上限来兜。
+        notices: welcomeNotices(store.attention.list().filter((one) => one.unread)),
+        workContext,
+      })
+      if (message.openRequest !== undefined && !isRemotePeer) {
+        ctx.native.attached(message.openRequest, resolvedSession)
+      }
+
+      if (resume !== undefined && resume.status !== 'matched') {
+        link.send({ t: 'target', gen: null, session: null })
+        const line = resumeLineText(resume)
+        if (line !== undefined) link.send({ t: 'line', text: line })
+        if (resume.status === 'ambiguous') {
+          diagnosticLog.write('info', 'client.ambiguous-session', { ...identity, session: resume.query, count: resume.candidates.length })
+        } else {
+          diagnosticLog.write('info', 'client.missing-session', { ...identity, session: resume.query })
+        }
+        void ctx.catalog(conn)
+        // **归档是只读浏览态**（无论 reattach 与否）——不是空白窗口，不预热（起执行者
+        // 会破坏「归档只读重连不起执行者」的既定语义）。ambiguous/missing 才是真空白：
+        // 不在此返回，落入下方「连接即预热」获得预热件配对。
+        if (resume.status === 'archived') {
+          void read.pushGitState(conn, null)
           return
         }
-        if (message.t === 'hello') {
-          if (greeted) { link.close(); return }
-          greeted = true
-        }
-        if (ctx.native.receive(link, message)) return
-        if (message.t === 'hello' && message.role === 'observer') return
-        if (message.t === 'hello') {
-          if (ctx.stopped) { link.send({ t: 'line', text: 'Magic Code 正在退出' }); link.close(); return }
-          if (message.protocol !== identity.protocol || message.version !== identity.version || message.source !== identity.source) {
-            diagnosticLog.write('warn', 'client.refused', { ...identity, reason: 'identity-mismatch' })
-            link.send({ t: 'line', text: 'App 与终端版本或来源不同，请退出原版后重试' }); link.close(); return
-          }
-          /**
-           * **找不到会话不再拒绝握手**（2026-11-21 可用性底线）：
-           * `magic resume` 收的 id 或前缀可能过期/拼错/有歧义；为这一条把整条连接关掉，
-           * 用户看到的就是「用着用着突然不能用了」。改为正常欢迎 + 权威 `resume` 结论 + 归零 `target`，
-           * 选中位落回空会话，用户可以直接 /resume 选别的或开始全新会话。
-           */
-          let resume: ResumeResolution | undefined
-          if (message.session !== undefined) {
-            const raw = store.resolveSession(message.session)
-            resume = raw.status === 'matched' && raw.archived && !message.reattach
-              ? {
-                  status: 'archived',
-                  query: raw.query,
-                  session: raw.session,
-                  ...(raw.title === undefined ? {} : { title: raw.title }),
-                }
-              : raw
-          }
-          const resolvedSession = resume?.status === 'matched' ? resume.session : null
-          const conn = connections.create({
-            link: link as unknown as import('@magic/host').Link<ClientToManager>,
-            selectedSession: resolvedSession,
-            cwd: message.cwd,
-            switch: message.switch,
-            source: message.source,
-          })
-          client = conn
+      }
 
-          connections.accept(conn)
-          diagnosticLog.write('info', 'client.connected', {
-            ...identity,
-            conn: conn.id,
-            ...(message.session === undefined ? {} : { session: resolvedSession ?? message.session }),
-          })
+      // 已在运行则接回；完成的会话只读历史，直到下一次明确输入。
+      if (resolvedSession !== null) {
+        if (message.reattach && resume?.status === 'matched' && resume.archived === true) {
+          conn.link.send({ t: 'target', gen: null, session: resolvedSession })
+          void ctx.catalog(conn).then(() => ctx.readHistory(conn, resolvedSession)).then(() => read.pushGitState(conn, resolvedSession))
+          ctx.native.changed()
+        } else ctx.retarget(conn, resolvedSession)
+        return
+      }
 
-          link.send({
-            t: 'welcome',
-            identity,
-            conn: conn.id,
-            base: options.magic.base,
-            mcp: ctx.probed,
-            revision: ctx.currentRevision(),
-            evidencePaths: ctx.evidencePaths(),
-            ...(resume === undefined ? {} : { resume }),
-            // 开屏那张摘要据它说「这一摊有几项在跑」——**接上就读得到**，不必先问一次
-            runs: ctx.runsView(),
-            // 汇总只读；具体事项另行确认已读。条数与正文都要有上限——
-            // welcome 是握手帧，不能等 wire 的绝对上限来兜。
-            notices: welcomeNotices(store.attention.list().filter((one) => one.unread)),
-          })
-          if (message.openRequest !== undefined) ctx.native.attached(message.openRequest, resolvedSession)
+      // 建连即推送工作侧现读的工作区与 Git 状态，客户端启动期不再自行探测本地工作区磁盘。
+      void read.pushGitState(conn, null)
+      // **连接即预热**（三期 · docker 化）：连接上没有会话也要有执行者配对——
+      // 空白执行者（session=null）先起好，首条消息由它接手（会话由 engine 建好后
+      // 通过 session.open 配给它）。已在运行的会话不受影响；预热件空闲由保活规则收。
+      if (conn.target === undefined && !ctx.stopped) {
+        const warmed = ctx.spawnFresh(conn)
+        if (warmed !== undefined) diagnosticLog.write('info', 'executor.prewarm', { ...identity, conn: conn.id })
+      }
+    }
 
-          if (resume !== undefined && resume.status !== 'matched') {
-            link.send({ t: 'target', gen: null, session: null })
-            const line = resumeLineText(resume)
-            if (line !== undefined) link.send({ t: 'line', text: line })
-            if (resume.status === 'ambiguous') {
-              diagnosticLog.write('info', 'client.ambiguous-session', { ...identity, session: resume.query, count: resume.candidates.length })
-            } else {
-              diagnosticLog.write('info', 'client.missing-session', { ...identity, session: resume.query })
-            }
-            void ctx.catalog(conn)
-            // **归档是只读浏览态**（无论 reattach 与否）——不是空白窗口，不预热（起执行者
-            // 会破坏「归档只读重连不起执行者」的既定语义）。ambiguous/missing 才是真空白：
-            // 不在此返回，落入下方「连接即预热」获得预热件配对。
-            if (resume.status === 'archived') {
-              void read.pushGitState(conn, null)
+    const processMessage = async (message: Wire): Promise<void> => {
+      if (message.t === 'executor.hello') {
+        // 子进程执行者的报到——按发车令牌认领；不认识（对不上号/已认过/正在收摊）就关。
+        const claimed = !isRemotePeer ? (options.launch?.claim?.(message.executionId, link) ?? false) : false
+        if (!claimed) link.close()
+        return
+      }
+      if (message.t === 'hello') {
+        if (greeted) { link.close(); return }
+        greeted = true
+      }
+      if (!isRemotePeer && ctx.native.receive(link, message)) return
+      if (message.t === 'hello' && message.role === 'observer') {
+        if (isRemotePeer) link.close()
+        return
+      }
+      if (message.t === 'hello') {
+        pendingHello = true
+        try {
+          if (!isRemotePeer && ctx.gateway !== undefined) {
+            const pre = await ctx.gateway.handlePreClientHello(link, message)
+            if (pre.action === 'intercepted') return
+            if (pre.action === 'remote-attached') {
+              client = pre.conn
+              diagnosticLog.write('info', 'client.connected', { ...identity, conn: pre.conn.id, kind: 'remote' })
               return
             }
-          }
-
-          // 已在运行则接回；完成的会话只读历史，直到下一次明确输入。
-          if (resolvedSession !== null) {
-            if (message.reattach && resume?.status === 'matched' && resume.archived === true) {
-              conn.link.send({ t: 'target', gen: null, session: resolvedSession })
-              void ctx.catalog(conn).then(() => ctx.readHistory(conn, resolvedSession)).then(() => read.pushGitState(conn, resolvedSession))
-              ctx.native.changed()
-            } else ctx.retarget(conn, resolvedSession)
+            await completeLocalOrWorkerHello(message, pre.overrideResume)
             return
           }
-
-          // **连接的环境随 hello 走**（三期）：预热件这一刻就发车，环境不能等首条命令才到。
-          if (message.environment !== undefined) connections.updateEnvironment(conn, message.environment)
-          // 建连即推送工作侧现读的工作区与 Git 状态，客户端启动期不再自行探测本地工作区磁盘。
-          void read.pushGitState(conn, null)
-          // **连接即预热**（三期 · docker 化）：连接上没有会话也要有执行者配对——
-          // 空白执行者（session=null）先起好，首条消息由它接手（会话由 engine 建好后
-          // 通过 session.open 配给它）。已在运行的会话不受影响；预热件空闲由保活规则收。
-          if (conn.target === undefined && !ctx.stopped) {
-            const warmed = ctx.spawnFresh(conn)
-            if (warmed !== undefined) diagnosticLog.write('info', 'executor.prewarm', { ...identity, conn: conn.id })
-          }
-          return
-        }
-
-        if (client !== undefined) {
-          if (ctx.stopped) { link.send({ t: 'line', text: 'Magic Code 正在退出' }); return }
-          if (message.t === 'read') { store.attention.markRead(message.ids); ctx.native.changed() }
-          if (message.t === 'cluster.read') {
-            client.link.send({ t: 'cluster.state', cluster: ctx.cluster.getProjection() })
-          }
-          if (message.t === 'cluster.action') {
-            const requester = client
-            void ctx.cluster.applyAction(message.action).then((outcome) => {
-              if (!requester.link.closed) {
-                requester.link.send({
-                  t: 'cluster.result',
-                  requestId: message.requestId,
-                  ok: outcome.ok,
-                  projection: outcome.projection,
-                  ...(outcome.ok && outcome.encodedInvite !== undefined ? { encodedInvite: outcome.encodedInvite } : {}),
-                  ...(outcome.ok && outcome.nodeId !== undefined ? { nodeId: outcome.nodeId } : {}),
-                  ...(outcome.ok ? {} : { error: outcome.error }),
-                })
-              }
-              const stateMsg = { t: 'cluster.state' as const, cluster: outcome.projection }
-              for (const conn of clients.values()) {
-                if (!conn.link.closed) conn.link.send(stateMsg)
-              }
-              ctx.native.changed()
-            })
-          }
-          if (message.t === 'cmd' && 'gen' in message) {
-            if (client.remotePeer === undefined && message.environment !== undefined) {
-              connections.updateEnvironment(client, message.environment)
+          await completeLocalOrWorkerHello(message)
+        } finally {
+          pendingHello = false
+          if (link.closed && client !== undefined) {
+            ctx.dropConnection(client.id)
+          } else {
+            while (preReadyQueue.length > 0 && !link.closed) {
+              const queued = preReadyQueue.shift()!
+              await processMessage(queued)
             }
-            void ctx.onCommand(client, message.gen, message.cmd)
           }
-          if (message.t === 'stop') ctx.stopRun(client, message.session, message.scope)
-          if (message.t === 'stop.confirm') ctx.confirmStop(client, message.session)
-          if (message.t === 'question.answer') ctx.answerQuestion(client, message)
-          if (message.t === 'bye') ctx.dropConnection(client.id)
+        }
+        return
+      }
+
+      if (client !== undefined) {
+        if (isRemotePeer && (message.t === 'cluster.read' || message.t === 'cluster.action')) {
+          client.link.send({ t: 'line', text: '不允许从远端节点读取或修改本机集群拓扑' })
           return
         }
+        if (isRemotePeer && (message.t === 'target.switch' || message.t === 'workspace.list' || message.t === 'workspace.validate')) {
+          return
+        }
+        if (!isRemotePeer && ctx.gateway !== undefined) {
+          const handled = await ctx.gateway.handleClientMessage(client, message as ClientToManager)
+          if (handled) return
+        }
+        if (ctx.stopped) { link.send({ t: 'line', text: 'Magic Code 正在退出' }); return }
+        if (message.t === 'read') { store.attention.markRead(message.ids); ctx.native.changed() }
+        if (message.t === 'cluster.read') {
+          client.link.send({ t: 'cluster.state', cluster: ctx.cluster.getProjection() })
+        }
+        if (message.t === 'cluster.action') {
+          const requester = client
+          void ctx.cluster.applyAction(message.action).then((outcome) => {
+            if (!requester.link.closed) {
+              requester.link.send({
+                t: 'cluster.result',
+                requestId: message.requestId,
+                ok: outcome.ok,
+                projection: outcome.projection,
+                ...(outcome.ok && outcome.encodedInvite !== undefined ? { encodedInvite: outcome.encodedInvite } : {}),
+                ...(outcome.ok && outcome.nodeId !== undefined ? { nodeId: outcome.nodeId } : {}),
+                ...(outcome.ok ? {} : { error: outcome.error }),
+              })
+            }
+            const stateMsg = { t: 'cluster.state' as const, cluster: outcome.projection }
+            for (const conn of clients.values()) {
+              if (!conn.link.closed) conn.link.send(stateMsg)
+            }
+            ctx.native.changed('local-only')
+          })
+        }
+        if (message.t === 'cmd' && 'gen' in message) {
+          if (client.remotePeer === undefined && message.environment !== undefined) {
+            connections.updateEnvironment(client, message.environment)
+          }
+          void ctx.onCommand(client, message.gen, message.cmd)
+        }
+        if (message.t === 'stop') ctx.stopRun(client, message.session, message.scope)
+        if (message.t === 'stop.confirm') ctx.confirmStop(client, message.session)
+        if (message.t === 'question.answer') ctx.answerQuestion(client, message)
+        if (message.t === 'bye') ctx.dropConnection(client.id)
+      }
+    }
 
-      } catch (error) {
+    link.onMessage((message) => {
+      if (pendingHello) {
+        preReadyQueue.push(message)
+        return
+      }
+      void processMessage(message).catch((error) => {
         link.send({ t: 'line', text: `操作未完成：${String(error)}` })
         diagnosticLog.write('error', 'client.operation.failed', identity)
-      }
+      })
     })
     link.onClose((error) => {
       if (client === undefined) return
@@ -793,6 +991,7 @@ export function installCommands(ctx: ManagerContext): void {
 
   /** 一个窗口走了：仅收掉再没人看着的 secret-auth 请求；choice-input 留在会话上不销毁。 */
   function dropConnection(id: number): void {
+    ctx.gateway?.unregisterLocalConn(id)
     connections.dropClient(id)
     for (const [requestId, pending] of questionRequests) {
       if (pending.kind === 'secret-auth' && connections.watching(pending.executor).length === 0) {
@@ -939,6 +1138,9 @@ export function installCommands(ctx: ManagerContext): void {
   }
 
   ctx.accept = accept
+  ctx.acceptLink = acceptLink
+  ctx.detachForSwitch = detachForSwitch
+  ctx.switchLocalTarget = switchLocalTarget
   ctx.catalog = read.catalog
   ctx.readHistory = read.readHistory
   ctx.onCommand = onCommand

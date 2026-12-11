@@ -11,6 +11,7 @@ import type { NativeGitContext, QuestionRequest, RunRow } from '@magic/contracts
 import type { NativeSession, NativeWork } from '@magic/contracts'
 import type { ClientConn } from '../connections.ts'
 import { writeRuns } from '../run-store.ts'
+import { localWorkOriginOf } from '../work-context.ts'
 import { RUNS_PUSH_MS, RUNS_SAVE_MS, type ManagerContext, type NativeSessionsQuery } from './context.ts'
 
 /**
@@ -87,10 +88,14 @@ export function installProjection(ctx: ManagerContext): void {
     }
 
     ctx.native.changed()
-    for (const conn of clients.values()) ctx.publishBackground(conn)
+    for (const conn of clients.values()) {
+      if (!ctx.gateway?.isRemoteTargeted(conn.id)) ctx.publishBackground(conn)
+    }
     const payload = runsView()
     const revision = nextRevision()
-    for (const conn of clients.values()) conn.link.send({ t: 'runs', revision, rows: payload })
+    for (const conn of clients.values()) {
+      if (!ctx.gateway?.isRemoteTargeted(conn.id)) conn.link.send({ t: 'runs', revision, rows: payload })
+    }
   }
 
   function saveRuns(immediate = false): void {
@@ -164,7 +169,14 @@ export function installProjection(ctx: ManagerContext): void {
     return map
   }
 
-  async function nativeWorks(): Promise<readonly NativeWork[]> {
+  const currentLocalOrigin = () => localWorkOriginOf({
+    identity: { ...identity, nodeId: identity.nodeId ?? ctx.cluster?.getSelfNodeId() },
+    nodeName: ctx.nodeName ?? 'magic-node',
+    base: options.magic.base,
+    isRemote: false,
+  })
+
+  async function localNativeWorks(): Promise<readonly NativeWork[]> {
     const metadata = await store.listSessions({ archived: false })
     const allGroups = captureCollaborationNative(store.collaboration, metadata.map(session => session.id))
     for (const notice of store.attention.list()) ctx.reconcileNotice(notice.session)
@@ -219,7 +231,13 @@ export function installProjection(ctx: ManagerContext): void {
         ...(pendingQuestions.get(work.session)?.question === undefined ? {} : { pendingQuestion: pendingQuestions.get(work.session)!.question }),
       })),
     )
-    return [...enriched, ...affected]
+    const origin = currentLocalOrigin()
+    return [...enriched, ...affected].map((work) => ({ ...work, origin: work.origin ?? origin }))
+  }
+
+  async function nativeWorks(): Promise<readonly NativeWork[]> {
+    const [local, remote] = [await localNativeWorks(), ctx.remoteWorks?.getRemoteWorks() ?? []]
+    return [...local, ...remote]
   }
 
   async function nativeSessions(query: NativeSessionsQuery): Promise<readonly NativeSession[]> {
@@ -243,11 +261,13 @@ export function installProjection(ctx: ManagerContext): void {
     })
     const states = new Map(mergeCollaborationNative(raw, snapshot).map(w => [w.session, w]))
     const attention = new Set(query.archived ? [] : catalog.filter(session => pendingQuestions.has(session.id) || states.get(session.id)?.affected || terminalClients(session.id).length > 0 || ctx.reconcileNotice(session.id)?.unread).map(session => session.id))
+    const origin = currentLocalOrigin()
     return catalog.filter(s => workRoot(s.id) === s.id && (!query.search || (s.title ?? '').toLocaleLowerCase().includes(query.search.toLocaleLowerCase()))).map(s => {
       const work = states.get(s.id)!
       const q = pendingQuestions.get(s.id)
       return {
         ...s,
+        origin,
         background: work.background,
         state: q !== undefined ? ('waiting' as const) : work.state,
         canArchive: q !== undefined ? false : canArchive(s.id),
@@ -267,6 +287,7 @@ export function installProjection(ctx: ManagerContext): void {
   ctx.saveRuns = saveRuns
   ctx.publishPreferences = publishPreferences
   ctx.terminalClients = terminalClients
+  ctx.localNativeWorks = localNativeWorks
   ctx.nativeWorks = nativeWorks
   ctx.nativeSessions = nativeSessions
 }

@@ -188,7 +188,7 @@ export function createClientConnections(changed: () => void, log?: (line: string
 
   return {
     clients: clients as ReadonlyMap<number, ClientConn>,
-    create(input: Pick<ClientConn, 'link' | 'cwd' | 'switch' | 'selectedSession' | 'source'>): ClientConn {
+    create(input: Pick<ClientConn, 'link' | 'cwd' | 'switch' | 'selectedSession' | 'source' | 'remotePeer'>): ClientConn {
       const conn: ConnectionState = {
         ...input, id: nextConn++, environment: {}, collaborationMember: undefined,
         target: undefined, awaiting: null, buffered: [], readRevision: 0, readingSession: null,
@@ -199,6 +199,10 @@ export function createClientConnections(changed: () => void, log?: (line: string
       clients.set(client.id, client as ConnectionState)
     },
     dropClient, bind, syncTarget, retrySnapshot, onSnapshot, publish, detach, watching,
+    updateCwd(client: ClientConn, cwd: string): void {
+      const conn = client as ConnectionState
+      conn.cwd = cwd
+    },
     updateEnvironment(client: ClientConn, environment: Readonly<Record<string, string>>): void {
       const conn = client as ConnectionState
       conn.environment = Object.freeze({ ...environment })
@@ -211,6 +215,15 @@ export function createClientConnections(changed: () => void, log?: (line: string
     unbind(client: ClientConn): void {
       const conn = client as ConnectionState
       releaseTarget(conn)
+    },
+    /** 跨节点/本地目标切换时安静释放本地附着，不终止原会话进程。 */
+    detachSelection(client: ClientConn): void {
+      const conn = client as ConnectionState
+      releaseTarget(conn)
+      conn.selectedSession = null
+      conn.readRevision += 1
+      conn.readingSession = null
+      changed()
     },
     selectSession(client: ClientConn, session: string | null): void {
       const conn = client as ConnectionState

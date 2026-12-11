@@ -11,7 +11,7 @@ export function resumeLineText(resolution: ResumeResolution): string | undefined
     case 'missing':
       return `没有这条会话：${resolution.query} —— 已为你开启全新会话（未复用该输入作为会话 ID），可直接开始对话或使用 /resume 选取历史会话。`
     case 'ambiguous':
-      return `前缀 ${resolution.query} 匹配到多条会话，已回退开启全新会话；请补长前缀或使用 /resume 选取：${resolution.candidates.map((c) => `${c.id.slice(0, 8)}${c.title ? `（${c.title}）` : ''}`).join(' · ')}`
+      return `前缀 ${resolution.query} 匹配到多条会话，已回退开启全新会话；请补长前缀或使用 /resume 选取：${resolution.candidates.map((c) => `${c.origin?.nodeName ? `[${c.origin.nodeName}] ` : ''}${c.id.slice(0, 8)}${c.title ? `（${c.title}）` : ''}`).join(' · ')}`
     case 'archived':
       return `${ARCHIVED_NOTE}；已为你开启全新会话。`
     case 'matched':

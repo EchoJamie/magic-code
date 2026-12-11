@@ -34,7 +34,13 @@ type Sessions = ReturnType<typeof import('../session-management.ts').createSessi
 type Compactions = ReturnType<typeof import('../compact.ts').createCompactController>
 type Control = ReturnType<typeof import('../executor-control.ts').createExecutorControl>
 type Collaboration = ReturnType<typeof import('../work-coordination.ts').createManagedCollaboration>
-type Native = ReturnType<typeof import('../native-server.ts').createNativeServer>
+type Native = {
+  changed(scope?: 'all' | 'local-only'): void
+  acceptClusterObserver(link: import('../wire.ts').Link): void
+  attached(request: string, session: string | null): void
+  close(): void
+  receive(link: import('../wire.ts').Link, raw: import('@magic/contracts').Wire): boolean
+}
 type RunStops = ReturnType<typeof import('../stopping.ts').createRunStops>
 type Store = ReturnType<typeof import('@magic/data').createRecordsStore>
 type Cluster = ReturnType<typeof import('../cluster.ts').createClusterService>
@@ -81,6 +87,10 @@ export type ManagerOptions = {
   readonly log?: ((line: string) => void) | undefined
   /** 运行期节点标识补全（如集群懒创建 identity）时通知宿主持久化发现文件。 */
   readonly onIdentityChanged?: ((identity: ServiceIdentity) => void) | undefined
+  /** 节点对外展示名称（缺省 `hostname()`）。 */
+  readonly nodeName?: string | undefined
+  /** 集群重连与心跳时序（测试加速用）。 */
+  readonly clusterTimings?: import('../cluster.ts').ClusterServiceTimings | undefined
 }
 
 /**
@@ -205,12 +215,21 @@ export type ManagerContext = {
   settledRuns: WeakSet<RunRecord>
 
   // —— 原生端点、配置与生命周期 ——
+  nodeName: string
   runtime: ManagerRuntime
   configuration: { stamp: string | null; preferencesStamp?: string | null; error?: string }
   native: Native
+  inspectWork(session: string): Promise<NativeWork | undefined>
+  answerNativeQuestion(answer: import('@magic/contracts').QuestionAnswer): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
+  toggleNativeGoal(input: { readonly session: string; readonly action: 'set' | 'clear'; readonly text?: string }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
+  resolveNativeCollaboration(input: { readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
+  stopWorkForNative(session: string, gen: number, report: (phase: StopPhase, note?: string) => void): void
   closeConfigWatch: () => Promise<void>
   closePreferencesWatch: () => Promise<void>
   cluster: Cluster
+  router: import('../cluster-router.ts').ClusterRouter
+  remoteWorks: import('../remote-works.ts').RemoteWorksAggregator
+  gateway: import('../cluster-gateway.ts').ClusterGateway | undefined
   unsubscribeCluster: () => void
   closeNetworkWatch: () => Promise<void>
   runStops: RunStops
@@ -236,6 +255,7 @@ export type ManagerContext = {
   saveRuns(immediate?: boolean): void
   publishPreferences(except?: ClientConn): void
   terminalClients(session: string): ClientConn[]
+  localNativeWorks(): Promise<readonly NativeWork[]>
   nativeWorks(): Promise<readonly NativeWork[]>
   nativeSessions(query: NativeSessionsQuery): Promise<readonly NativeSession[]>
 
@@ -253,6 +273,9 @@ export type ManagerContext = {
 
   // —— 命令路由 ——
   accept(socket: Socket<unknown>): void
+  acceptLink(link: import('@magic/host').Link<import('@magic/contracts').Wire>, opts?: { readonly remotePeer?: { readonly nodeId: string; readonly name: string } }): void
+  detachForSwitch(conn: ClientConn): void
+  switchLocalTarget(conn: ClientConn, input: { readonly workspace?: string; readonly session?: string }): Promise<{ readonly ok: true; readonly context: import('@magic/contracts').WorkContextSnapshot } | { readonly ok: false; readonly error: string }>
   catalog(conn: ClientConn, archived?: boolean): Promise<void>
   pushGitState(conn: ClientConn, session?: string | null): Promise<void>
   readHistory(conn: ClientConn, session: string): Promise<void>

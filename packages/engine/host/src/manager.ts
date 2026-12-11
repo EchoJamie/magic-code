@@ -1,5 +1,5 @@
 import { CONFIG_FILE_NAME, NATIVE_PROTOCOL, NETWORK_FILE_NAME, PENDING_INPUT_LIMIT, PREFERENCES_FILE_NAME, SOFTWARE_VERSION, diagnosticsOf } from '@magic/contracts'
-import type { McpCatalogRow } from '@magic/contracts'
+import type { ClusterNodeId, McpCatalogRow, NativeSession, NativeWork, SessionManagementResult, StopPhase } from '@magic/contracts'
 import { loadConfig, loadNetworkFile, loadPreferences, watchConfig, watchNetwork, watchPreferences } from '@magic/state'
 import { createRecordsStore, prepareRecordsDir } from '@magic/data'
 import { ARCHIVED_NOTE, reconcile, refresh, runRowOf } from '@magic/host'
@@ -17,8 +17,13 @@ import { createCompactController } from './compact.ts'
 import { createManagedCollaboration } from './work-coordination.ts'
 import { captureCollaborationNative, mergeCollaborationNative } from './work-coordination-native.ts'
 import { enrichNativeWork } from './native-projection.ts'
-import { createNativeServer } from './native-server.ts'
+import { createNativeServer, type NativeRemoteRouter } from './native-server.ts'
 import { createClusterService } from './cluster.ts'
+import { createClusterRouter } from './cluster-router.ts'
+import { createRemoteWorksAggregator } from './remote-works.ts'
+import { installClusterBridge } from './cluster-bridge.ts'
+import { createClusterGateway } from './cluster-gateway.ts'
+import { localWorkOriginOf } from './work-context.ts'
 import { socketHandlers } from './wire.ts'
 import { softwareSource } from './runtime-launch.ts'
 import { RECORD_VERSION, clearStale, readRecord, readRuns, writeRecord, type ManagerRecord } from './run-store.ts'
@@ -149,6 +154,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     ...(nodeId === undefined ? {} : { nodeId }),
   }
   ctx.identity = identity
+  ctx.nodeName = options.nodeName ?? (hostname() || 'magic-node')
   const diagnosticLog = new DiagnosticLog('manager', options.magic.base, diagnosticsOf(initialConfig.config).logLevel)
   diagnosticLog.write('info', 'manager.started', identity)
   ctx.diagnosticLog = diagnosticLog
@@ -217,10 +223,13 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       }
     },
     changed(data) {
-      for (const conn of clients.values()) conn.link.send({
-        t: 'ev', gen: null,
-        event: { id: 0, at: now(), turn: null, session: data.session, kind: 'session.changed', data },
-      })
+      for (const conn of clients.values()) {
+        if (ctx.gateway?.isRemoteTargeted(conn.id)) continue
+        conn.link.send({
+          t: 'ev', gen: null,
+          event: { id: 0, at: now(), turn: null, session: data.session, kind: 'session.changed', data },
+        })
+      }
       ctx.native.changed()
     },
   })
@@ -307,7 +316,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping)
       await Promise.all(current.map(executor => control.settings(executor, undefined, true)))
       return {
-        canChangeData: !(await ctx.nativeWorks()).some(work => work.affected) && executors.size === 0,
+        canChangeData: !(await ctx.localNativeWorks()).some(work => work.affected) && executors.size === 0,
         mcp: current.flatMap(executor => executor.run.session === null ? [] : [{
           session: executor.run.session, gen: ctx.workStopGeneration(executor.run.session), servers: control.servers(executor) ?? [],
         }]),
@@ -328,9 +337,10 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   const cluster = createClusterService({
     magic: options.magic,
-    name: hostname() || 'magic-node',
+    name: ctx.nodeName,
     softwareVersion: SOFTWARE_VERSION,
     dataLocation: normalizeDataDir(options.magic.base),
+    ...(options.clusterTimings === undefined ? {} : { timings: options.clusterTimings }),
     log: (level, event, fields) => {
       diagnosticLog.write(level, event, {
         ...identity,
@@ -340,16 +350,320 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
   })
   ctx.cluster = cluster
+  const router = createClusterRouter({
+    cluster,
+    log: (level, event, fields) => {
+      diagnosticLog.write(level, event, {
+        ...identity,
+        ...(typeof fields?.['reason'] === 'string' ? { reason: fields['reason'] } : {}),
+        ...(typeof fields?.['code'] === 'string' ? { kind: fields['code'] } : {}),
+      })
+    },
+  })
+  ctx.router = router
+  const remoteWorks = createRemoteWorksAggregator({
+    cluster,
+    router,
+    onChanged: () => ctx.native.changed('local-only'),
+  })
+  ctx.remoteWorks = remoteWorks
   ctx.unsubscribeCluster = cluster.subscribe((projection) => {
     if (projection.nodeId !== undefined && identity.nodeId !== projection.nodeId) {
       identity.nodeId = projection.nodeId
       options.onIdentityChanged?.({ ...identity })
     }
-    ctx.native.changed()
+    ctx.native.changed('local-only')
     for (const conn of clients.values()) {
       if (!conn.link.closed) conn.link.send({ t: 'cluster.state', cluster: projection })
     }
   })
+
+  const stampPeerOrigin = <T extends { readonly origin?: import('@magic/contracts').WorkOrigin }>(
+    item: T,
+    nodeId: ClusterNodeId,
+  ): T => {
+    const peer = cluster.getPeer(nodeId)
+    const nodeName = peer?.label ?? peer?.name ?? peer?.summary?.name ?? nodeId.slice(0, 8)
+    return {
+      ...item,
+      origin: {
+        nodeId,
+        nodeName,
+        dataLocation: item.origin?.dataLocation ?? peer?.summary?.dataLocation ?? '~/.magic',
+        serviceInstance: item.origin?.serviceInstance ?? remoteWorks.getPeerServiceInstance(nodeId) ?? `remote-${nodeId.slice(0, 12)}`,
+        isRemote: true,
+      },
+    }
+  }
+
+  ctx.inspectWork = async (session) => {
+    if (!store.hasSession(session)) return undefined
+    const root = sessions.workRoot(session)
+    const summary = (await ctx.nativeSessions({ ids: [root], archived: sessions.isArchived(root) }))[0]
+    if (summary === undefined) return undefined
+    const notice = ctx.reconcileNotice(root)
+    const run = ctx.liveOf(root)?.run ?? lastRuns.get(root)
+    const pendingQ = [...questionRequests.values()].find(q => {
+      const s = q.kind === 'secret-auth' ? q.executor.run.session : q.session
+      return s != null && sessions.workRoot(s) === root
+    })
+    const action = pendingQ === undefined ? undefined : pendingQ.kind === 'secret-auth' ? '等待 sudo 认证' : '等待确认开工'
+    const baseWork = {
+      session: root, title: summary.title ?? '未命名工作', workspace: summary.workspace ?? [],
+      archived: summary.archived, canArchive: pendingQ === undefined ? summary.canArchive : false,
+      terminalOpen: summary.terminalOpen,
+      state: pendingQ === undefined ? summary.state : 'waiting' as const,
+      since: run?.since ?? summary.at, gen: ctx.workStopGeneration(root),
+      affected: pendingQ !== undefined || (!summary.archived && !summary.canArchive),
+      origin: localWorkOriginOf({
+        identity: { ...identity, nodeId: identity.nodeId ?? cluster.getSelfNodeId() },
+        nodeName: ctx.nodeName,
+        base: options.magic.base,
+        isRemote: false,
+      }),
+      ...(action === undefined ? {} : { action }),
+      ...(summary.reason === undefined ? {} : { reason: summary.reason }),
+      ...(notice === undefined ? {} : { currentNotice: notice }),
+    }
+    return enrichNativeWork(store, baseWork, {
+      ...(pendingQ === undefined ? {} : { pendingQuestion: pendingQ.question }),
+    })
+  }
+
+  ctx.answerNativeQuestion = async (answer) => {
+    const pending = questionRequests.get(answer.requestId)
+    if (pending === undefined) return { ok: false, error: '该请求已结束或不存在' }
+    if (pending.kind === 'secret-auth') {
+      if (answer.kind !== 'secret-auth') return { ok: false, error: '请求与回答类型不匹配' }
+      questionRequests.delete(answer.requestId)
+      const root = sessions.workRoot(pending.executor.run.session ?? '')
+      if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
+        store.attention.clear(root)
+      }
+      send(pending.executor, { t: 'question.answer', answer })
+      for (const watcher of connections.watching(pending.executor)) {
+        watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
+      }
+      ctx.native.changed()
+      ctx.pushRuns(true)
+      return { ok: true, note: answer.cancelled ? '已取消认证' : '已提交认证' }
+    }
+    if (answer.kind !== 'choice-input') return { ok: false, error: '请求与回答类型不匹配' }
+    if (answer.action === 'feedback' && answer.text.trim() === '') {
+      return { ok: false, error: '请填写调整建议内容' }
+    }
+    questionRequests.delete(answer.requestId)
+    const root = sessions.workRoot(pending.session)
+    if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
+      store.attention.clear(root)
+    }
+    for (const watcher of connections.clients.values()) {
+      if (watcher.selectedSession === pending.session) watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
+    }
+    if (answer.action === 'approve') {
+      collaboration.authorizeGraph(pending.collaborationId)
+    } else {
+      await collaboration.command(pending.session, { type: 'collaboration.input', input: { text: answer.text.trim() } })
+    }
+    ctx.native.changed()
+    ctx.pushRuns(true)
+    return { ok: true, note: answer.action === 'approve' ? '已确认开工' : '已提交调整建议' }
+  }
+
+  ctx.toggleNativeGoal = async ({ session, action, text }) => {
+    if (!store.hasSession(session)) return { ok: false, error: '会话不存在' }
+    const root = sessions.workRoot(session)
+    if (sessions.isArchived(root)) return { ok: false, error: '会话已归档，请先恢复' }
+    if (action === 'clear') {
+      store.goal.clearGoal(root)
+    } else {
+      const trimmed = (text ?? '').trim()
+      if (trimmed === '') return { ok: false, error: '目标内容不能为空' }
+      store.goal.setGoal(root, { text: trimmed, setAt: now() })
+    }
+    const goal = store.goal.getGoal(root)
+    for (const conn of connections.clients.values()) {
+      if (!conn.link.closed && conn.selectedSession === root) {
+        conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: root, kind: 'goal.changed', data: { goal } } })
+      }
+    }
+    ctx.native.changed()
+    return { ok: true, note: action === 'clear' ? '已解除 /goal' : '已设定 /goal' }
+  }
+
+  ctx.resolveNativeCollaboration = async ({ session, delegation, action }) => {
+    const root = sessions.workRoot(session)
+    await collaboration.command(root, {
+      type: action === 'receive' ? 'collaboration.receive' : 'collaboration.abandon',
+      requestId: crypto.randomUUID(),
+      delegation,
+    })
+    ctx.native.changed()
+    ctx.pushRuns(true)
+    return { ok: true, note: action === 'receive' ? '已认收交付' : '已放弃认收' }
+  }
+
+  ctx.stopWorkForNative = (session, gen, report) => {
+    if (ctx.workStopGeneration(session) !== gen) {
+      report('unconfirmed', '目标工作已结束或已重启，请刷新当前状态')
+      ctx.native.changed()
+      return
+    }
+    const id = ctx.nextStopRequest--
+    ctx.stopReports.set(id, (phase, note) => {
+      report(phase, note)
+      if (phase !== 'accepted') ctx.stopReports.delete(id)
+    })
+    ctx.stopRun({ id }, session, 'run')
+  }
+
+  const nativeRemote: NativeRemoteRouter = {
+    async knowledge(nodeId, msg) {
+      const res = await router.callRpc<{ readonly knowledge?: import('@magic/contracts').KnowledgePage; readonly error?: string }>(
+        nodeId,
+        'native.knowledge',
+        { session: msg.session, ...(msg.query === undefined ? {} : { query: msg.query }) },
+      )
+      return res.ok ? res.result : { error: res.error }
+    },
+    async memory(nodeId, msg) {
+      if (msg.t === 'native.memory.source') {
+        const res = await router.callRpc<Awaited<ReturnType<NativeRemoteRouter['memory']>>>(
+          nodeId,
+          'native.memory.source',
+          msg as unknown as Record<string, unknown>,
+        )
+        return res.ok ? res.result : { error: res.error }
+      }
+      const res = await router.callRpc<Awaited<ReturnType<NativeRemoteRouter['memory']>>>(
+        nodeId,
+        'native.memory',
+        msg as unknown as Record<string, unknown>,
+      )
+      return res.ok ? res.result : { error: res.error }
+    },
+    async sessions(nodeId, query) {
+      const res = await router.callRpc<{ readonly sessions?: readonly NativeSession[]; readonly total?: number; readonly truncated?: true; readonly error?: string }>(
+        nodeId,
+        'native.sessions',
+        query as Record<string, unknown>,
+      )
+      if (!res.ok) return { error: res.error }
+      return {
+        ...res.result,
+        ...(res.result.sessions === undefined
+          ? {}
+          : { sessions: res.result.sessions.map((session) => stampPeerOrigin(session, nodeId)) }),
+      }
+    },
+    async sessionsAll(query) {
+      const online = cluster.getProjection().peers.filter((peer) => peer.state === 'online')
+      if (online.length === 0) return []
+      const results = await Promise.allSettled(
+        online.map(async (peer) => ({
+          nodeId: peer.nodeId,
+          res: await router.callRpc<{ readonly sessions?: readonly NativeSession[] }>(
+            peer.nodeId,
+            'native.sessions',
+            query as Record<string, unknown>,
+          ),
+        })),
+      )
+      const combined: NativeSession[] = []
+      for (const entry of results) {
+        if (entry.status !== 'fulfilled' || !entry.value.res.ok) continue
+        for (const session of entry.value.res.result.sessions ?? []) {
+          combined.push(stampPeerOrigin(session, entry.value.nodeId))
+        }
+      }
+      return combined
+    },
+    async history(nodeId, msg) {
+      const res = await router.callRpc<Awaited<ReturnType<NativeRemoteRouter['history']>>>(
+        nodeId,
+        'native.history',
+        {
+          session: msg.session,
+          ...(msg.after === undefined ? {} : { after: msg.after }),
+          ...(msg.source === undefined ? {} : { source: msg.source }),
+        },
+      )
+      return res.ok ? res.result : { done: true, error: res.error }
+    },
+    async manage(nodeId, items) {
+      const res = await router.callRpc<{ readonly results: readonly SessionManagementResult[] }>(
+        nodeId,
+        'native.session.manage',
+        { items },
+      )
+      if (!res.ok) return items.map((item) => ({ ...item, ok: false, error: res.error }))
+      return res.result.results
+    },
+    async inspect(nodeId, session) {
+      const res = await router.callRpc<{ readonly work?: NativeWork; readonly error?: string }>(
+        nodeId,
+        'native.inspect',
+        { session },
+      )
+      if (!res.ok) return { error: res.error }
+      if (res.result.work === undefined) return res.result
+      const stamped = stampPeerOrigin(res.result.work, nodeId)
+      const peer = cluster.getPeer(nodeId)
+      const nodeName = peer?.label ?? peer?.name ?? peer?.summary?.name ?? nodeId.slice(0, 8)
+      return {
+        work: stamped.pendingQuestion === undefined
+          ? stamped
+          : { ...stamped, pendingQuestion: { ...stamped.pendingQuestion, nodeId, nodeName } },
+      }
+    },
+    async stop(nodeId, session, gen) {
+      const res = await router.callRpc<{ readonly phase: StopPhase; readonly note?: string }>(
+        nodeId,
+        'native.stop',
+        { session, gen },
+        45_000,
+      )
+      return res.ok ? res.result : { phase: 'unconfirmed', note: res.error }
+    },
+    async read(nodeId, ids) {
+      await router.callRpc(nodeId, 'native.read', { ids })
+    },
+    async delivered(nodeId, receiver, ids) {
+      await router.callRpc(nodeId, 'native.delivered', { receiver, ids })
+    },
+    async answerQuestion(nodeId, answer) {
+      const res = await router.callRpc<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>(
+        nodeId,
+        'native.question.answer',
+        { answer },
+      )
+      return res.ok ? res.result : { ok: false, error: '处理远端挂起问题失败' }
+    },
+    async toggleGoal(nodeId, input) {
+      const res = await router.callRpc<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>(
+        nodeId,
+        'native.goal.toggle',
+        input as Record<string, unknown>,
+      )
+      return res.ok ? res.result : { ok: false, error: res.error }
+    },
+    async resolveCollaboration(nodeId, input) {
+      const res = await router.callRpc<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>(
+        nodeId,
+        'native.collaboration.resolve',
+        input as Record<string, unknown>,
+      )
+      return res.ok ? res.result : { ok: false, error: res.error }
+    },
+    async runtimeReconnect(nodeId, input) {
+      const res = await router.callRpc<Awaited<ReturnType<NonNullable<NativeRemoteRouter['runtimeReconnect']>>>>(
+        nodeId,
+        'native.runtime.reconnect',
+        input as Record<string, unknown>,
+      )
+      return res.ok ? res.result : { error: res.error }
+    },
+  }
 
   const native = createNativeServer({
     configuration: () => ctx.configuration,
@@ -375,121 +689,20 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
     record: (level, event, request) => diagnosticLog.write(level, event, { ...identity, request }),
     works: () => ctx.nativeWorks(),
+    localWorks: () => ctx.localNativeWorks(),
     sessions: query => ctx.nativeSessions(query),
     manage: sessions.manageSession,
-    async inspect(session) {
-      if (!store.hasSession(session)) return undefined
-      const root = sessions.workRoot(session)
-      const summary = (await ctx.nativeSessions({ ids: [root], archived: sessions.isArchived(root) }))[0]
-      if (summary === undefined) return undefined
-      const notice = ctx.reconcileNotice(root)
-      const run = ctx.liveOf(root)?.run ?? lastRuns.get(root)
-      const pendingQ = [...questionRequests.values()].find(q => {
-        const s = q.kind === 'secret-auth' ? q.executor.run.session : q.session
-        return s != null && sessions.workRoot(s) === root
-      })
-      const action = pendingQ === undefined ? undefined : pendingQ.kind === 'secret-auth' ? '等待 sudo 认证' : '等待确认开工'
-      const baseWork = {
-        session: root, title: summary.title ?? '未命名工作', workspace: summary.workspace ?? [],
-        archived: summary.archived, canArchive: pendingQ === undefined ? summary.canArchive : false,
-        terminalOpen: summary.terminalOpen,
-        state: pendingQ === undefined ? summary.state : 'waiting' as const,
-        since: run?.since ?? summary.at, gen: ctx.workStopGeneration(root),
-        affected: pendingQ !== undefined || (!summary.archived && !summary.canArchive),
-        ...(action === undefined ? {} : { action }),
-        ...(summary.reason === undefined ? {} : { reason: summary.reason }),
-        ...(notice === undefined ? {} : { currentNotice: notice }),
-      }
-      return enrichNativeWork(store, baseWork, {
-        ...(pendingQ === undefined ? {} : { pendingQuestion: pendingQ.question }),
-      })
-    },
-    async answerQuestion(answer) {
-      const pending = questionRequests.get(answer.requestId)
-      if (pending === undefined) return { ok: false, error: '该请求已结束或不存在' }
-      if (pending.kind === 'secret-auth') {
-        if (answer.kind !== 'secret-auth') return { ok: false, error: '请求与回答类型不匹配' }
-        questionRequests.delete(answer.requestId)
-        const root = sessions.workRoot(pending.executor.run.session ?? '')
-        if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
-          store.attention.clear(root)
-        }
-        send(pending.executor, { t: 'question.answer', answer })
-        for (const watcher of connections.watching(pending.executor)) {
-          watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
-        }
-        ctx.native.changed()
-        ctx.pushRuns(true)
-        return { ok: true, note: answer.cancelled ? '已取消认证' : '已提交认证' }
-      }
-      if (answer.kind !== 'choice-input') return { ok: false, error: '请求与回答类型不匹配' }
-      if (answer.action === 'feedback' && answer.text.trim() === '') {
-        return { ok: false, error: '请填写调整建议内容' }
-      }
-      questionRequests.delete(answer.requestId)
-      const root = sessions.workRoot(pending.session)
-      if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
-        store.attention.clear(root)
-      }
-      for (const watcher of connections.clients.values()) {
-        if (watcher.selectedSession === pending.session) watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
-      }
-      if (answer.action === 'approve') {
-        collaboration.authorizeGraph(pending.collaborationId)
-      } else {
-        await collaboration.command(pending.session, { type: 'collaboration.input', input: { text: answer.text.trim() } })
-      }
-      ctx.native.changed()
-      ctx.pushRuns(true)
-      return { ok: true, note: answer.action === 'approve' ? '已确认开工' : '已提交调整建议' }
-    },
-    async toggleGoal({ session, action, text }) {
-      if (!store.hasSession(session)) return { ok: false, error: '会话不存在' }
-      const root = sessions.workRoot(session)
-      if (sessions.isArchived(root)) return { ok: false, error: '会话已归档，请先恢复' }
-      if (action === 'clear') {
-        store.goal.clearGoal(root)
-      } else {
-        const trimmed = (text ?? '').trim()
-        if (trimmed === '') return { ok: false, error: '目标内容不能为空' }
-        store.goal.setGoal(root, { text: trimmed, setAt: now() })
-      }
-      const goal = store.goal.getGoal(root)
-      for (const conn of connections.clients.values()) {
-        if (!conn.link.closed && conn.selectedSession === root) {
-          conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: root, kind: 'goal.changed', data: { goal } } })
-        }
-      }
-      ctx.native.changed()
-      return { ok: true, note: action === 'clear' ? '已解除 /goal' : '已设定 /goal' }
-    },
-    async resolveCollaboration({ session, delegation, action }) {
-      const root = sessions.workRoot(session)
-      await collaboration.command(root, {
-        type: action === 'receive' ? 'collaboration.receive' : 'collaboration.abandon',
-        requestId: crypto.randomUUID(),
-        delegation,
-      })
-      ctx.native.changed()
-      ctx.pushRuns(true)
-      return { ok: true, note: action === 'receive' ? '已认收交付' : '已放弃认收' }
-    },
-    stop(session, gen, report) {
-      if (ctx.workStopGeneration(session) !== gen) {
-        report('unconfirmed', '目标工作已结束或已重启，请刷新当前状态')
-        ctx.native.changed()
-        return
-      }
-      const id = ctx.nextStopRequest--
-      ctx.stopReports.set(id, (phase, note) => {
-        report(phase, note)
-        if (phase !== 'accepted') ctx.stopReports.delete(id)
-      })
-      ctx.stopRun({ id }, session, 'run')
-    },
+    remote: nativeRemote,
+    inspect: ctx.inspectWork,
+    answerQuestion: ctx.answerNativeQuestion,
+    toggleGoal: ctx.toggleNativeGoal,
+    resolveCollaboration: ctx.resolveNativeCollaboration,
+    stop: ctx.stopWorkForNative,
     ...(options.log === undefined ? {} : { log: options.log }),
   })
   ctx.native = native
+  installClusterBridge(ctx)
+  ctx.gateway = createClusterGateway(ctx)
 
   ctx.closeConfigWatch = watchConfig(`${options.magic.base}/${CONFIG_FILE_NAME}`, () => loadConfig({ magic: options.magic }), async loaded => {
     const diagnostics = diagnosticsOf(loaded.config)
