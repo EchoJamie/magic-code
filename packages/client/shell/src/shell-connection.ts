@@ -14,6 +14,7 @@
  *   （上界 `RESUME_SETTLE_MS`，不死等一个可能不来的重建）。
  */
 import type { Command, RunSnapshot } from '@magic/contracts'
+import type { DraftRef } from './components/inline.ts'
 import {
   applyResume,
   appendReceipt,
@@ -150,8 +151,14 @@ export function createConnectionControl(host: ConnectionHost): {
     const unacked = view.queued.filter(one => one.ack !== true)
     if (unacked.length > 0) {
       const text = unacked.map(one => one.text).join('\n\n')
-      const offset = view.draft.length === 0 ? 0 : view.draft.length + 2
-      const restoredRefs = unacked.flatMap(one => (one.refs ?? []).map(ref => ({ ...ref, start: ref.start + offset, end: ref.end + offset })))
+      let cursor = view.draft.length === 0 ? 0 : view.draft.length + 2
+      const restoredRefs: DraftRef[] = []
+      for (const one of unacked) {
+        for (const ref of one.refs ?? []) {
+          restoredRefs.push({ ...ref, start: ref.start + cursor, end: ref.end + cursor })
+        }
+        cursor += one.text.length + 2
+      }
       view = {
         ...view,
         queued: view.queued.filter(one => one.ack === true),

@@ -1,11 +1,12 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { createHash, generateKeyPairSync } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { KernelEvent, NativeResponse, RunSnapshot, Wire } from '@magic/contracts'
 import { resolveMagicHome } from '@magic/contracts'
 import { createRecordsStore } from '@magic/data'
+import { ensureClusterIdentity } from '@magic/state'
 import { spawnOwned, reapOwned } from '@magic/resources'
 import { startManager, type ExecutorSpawn, type ExecutorToManager, type Link, type ManagerOptions, type ManagerToExecutor } from '@magic/host'
 import { localLinks } from './executor-test-channel.ts'
@@ -425,13 +426,12 @@ test('ServiceIdentity.nodeId 只读读取 network.json（不自动创建，缺�
   }
 
   const g2 = ground()
-  mkdirSync(g2.dataDir, { recursive: true })
-  const { publicKey: keyObj } = generateKeyPairSync('ed25519')
-  const spkiDer = keyObj.export({ type: 'spki', format: 'der' })
-  const publicKey = spkiDer.toString('base64url')
+  const ensured = await ensureClusterIdentity(g2.magic)
+  if (!ensured.ok || ensured.network.identity === undefined) throw new Error('生成测试身份失败')
+  const publicKey = ensured.network.identity.publicKey
+  const spkiDer = Buffer.from(publicKey, 'base64url')
   const expectedNodeId = createHash('sha256').update(spkiDer).digest('hex')
   const wrongUtf8NodeId = createHash('sha256').update(publicKey, 'utf8').digest('hex')
-  writeFileSync(join(g2.dataDir, 'network.json'), JSON.stringify({ identity: { publicKey } }))
   const started2 = await startManager({ ...g2, launch: { spawn() { throw new Error('no spawn') } } })
   if (started2.role !== 'manager') throw new Error('启动失败')
   try {

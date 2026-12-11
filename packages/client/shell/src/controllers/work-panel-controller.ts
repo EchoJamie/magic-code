@@ -61,7 +61,6 @@ export function createWorkPanelController(deps: WorkPanelControllerDeps) {
       ...(snapshot?.collaboration
         ? [
             workRow('whole', '回到主会话', '恢复入口草稿；输入只发给入口自己'),
-            workRow('broadcast', '向所有成员补充', '共同要求送达相关成员'),
             workRow('constraints', '共同补充的带入情况'),
             workRow('default-model', '后续派生的默认模型', '三档直选，选定即生效'),
           ]

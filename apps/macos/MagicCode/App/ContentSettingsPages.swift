@@ -629,7 +629,7 @@ struct ClusterSettingsPage: View {
                             .font(.headline)
                         MagicBadge(
                             text: cluster.listening ? "\(cluster.listen.host):\(cluster.listen.port)" : "固定端口 \(cluster.listen.port)",
-                            color: cluster.listening ? MagicStyle.success : ((cluster.listenError != nil && (model.isCurrent || !cluster.listen.enabled)) ? MagicStyle.danger : .secondary)
+                            color: cluster.listening ? MagicStyle.success : (cluster.listenError != nil ? MagicStyle.danger : .secondary)
                         )
                     }
                     if let nodeId = cluster.nodeId {
@@ -824,7 +824,7 @@ struct ClusterSettingsPage: View {
                                     model.performClusterAction(.reconnect(nodeId: peer.nodeId))
                                 }
                                 .controlSize(.small)
-                                .disabled(model.clusterBusy || !model.isCurrent || !peer.enabled)
+                                .disabled(model.clusterBusy || !model.isCurrent || !peer.enabled || peer.endpoint == nil)
 
                                 Button("移除", role: .destructive) {
                                     removingPeer = peer

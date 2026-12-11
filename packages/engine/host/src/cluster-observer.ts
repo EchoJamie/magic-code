@@ -25,7 +25,7 @@ import {
 } from '@magic/state'
 import { readEngineState } from './engine-state.ts'
 import { componentDirectory, selectedParent } from './components.ts'
-import { locateHost } from './host-discovery.ts'
+import { assertHostIdentity, locateHost } from './host-discovery.ts'
 import { normalizeDataDir, runPathsOf } from './paths.ts'
 import { softwareSource } from './runtime-launch.ts'
 import { linkOf, socketHandlers, type Link } from './wire.ts'
@@ -176,6 +176,13 @@ export async function connectClusterObserver(
     link.onMessage((raw) => {
       const msg = raw as NativeResponse
       if (msg.t === 'native.welcome') {
+        try {
+          assertHostIdentity(msg.identity, { source: target.source, base: magic.base })
+        } catch {
+          link.close()
+          finish(undefined)
+          return
+        }
         latestProjection = msg.projection.cluster ?? DEFAULT_CLUSTER_PROJECTION
         finish({ identity: msg.identity })
         return

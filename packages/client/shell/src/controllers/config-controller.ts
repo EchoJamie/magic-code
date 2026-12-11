@@ -193,7 +193,6 @@ export function createConfigController(deps: ConfigControllerDeps) {
       return
     }
     if (value === 'voice') {
-      if (isOverlayRoute(view.dock, 'config')) deps.enterLayer()
       toggleVoiceInput()
       return
     }

@@ -121,11 +121,13 @@ struct TerminalLauncher {
     static func ghosttyScript(
         workspace: URL,
         customMagicHome: URL?,
+        executable: URL? = nil,
         session: String,
         openMode: TerminalOpenMode
     ) throws -> String {
         let cwdLiteral = try appleScriptString(workspace.path)
-        let inputLiteral = try appleScriptString(TerminalCommand.copyCommand(session: session))
+        let bin = executable.map { TerminalCommand.quote($0.path) } ?? "magic"
+        let inputLiteral = try appleScriptString("\(bin) resume \(TerminalCommand.shellToken(session))")
         var lines = [
             "tell application id \"com.mitchellh.ghostty\"",
             "    set cfg to new surface configuration",
@@ -305,6 +307,7 @@ struct TerminalLauncher {
                 script = try ghosttyScript(
                     workspace: workspace,
                     customMagicHome: customMagicHome,
+                    executable: executable,
                     session: session,
                     openMode: openMode
                 )

@@ -49,9 +49,9 @@ export function watchNetwork(path: string, onChange: () => Promise<void>, failed
         dirty = false
         const stamp = configStamp(path)
         if (stamp === previous) continue
-        previous = stamp
         try {
           await onChange()
+          previous = stamp
         } catch (error) {
           failed(error)
         }

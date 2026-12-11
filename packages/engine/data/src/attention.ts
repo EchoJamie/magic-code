@@ -12,6 +12,7 @@ export type AttentionStore = {
   put(item: AttentionItem): boolean
   list(query?: AttentionQuery): readonly AttentionItem[]
   clear(session: string): void
+  updateSource(id: string, source: NonNullable<AttentionItem['source']>): void
   markRead(ids: readonly string[]): void
   markDelivered(ids: readonly string[], receiver?: string): void
 }
@@ -94,7 +95,10 @@ export function createAttentionStore(db: Database): AttentionStore {
      SELECT id, ?, ? FROM ${ATTENTION_TABLE}
      WHERE id=? AND id=(
        SELECT id FROM ${ATTENTION_TABLE} latest WHERE latest.session=${ATTENTION_TABLE}.session ORDER BY ${order} LIMIT 1
-     )`,
+     ) AND (SELECT COUNT(*) FROM ${ATTENTION_DELIVERIES_TABLE} WHERE notice_id=${ATTENTION_TABLE}.id) < 32`,
+  )
+  const updateSourceStmt = db.query<never, [string, string]>(
+    `UPDATE ${ATTENTION_TABLE} SET source=? WHERE id=?`,
   )
   const delivered = db.transaction((ids: readonly string[], receiver: string, deliveredAt: number) => {
     for (const id of ids) markDeliveredStmt.run(receiver, deliveredAt, id)
@@ -144,9 +148,13 @@ export function createAttentionStore(db: Database): AttentionStore {
       }
       return rows.map(row => itemOf(row, byNotice.get(row.id) ?? []))
     },
+    updateSource: (id, source) => {
+      updateSourceStmt.run(JSON.stringify(source), id)
+    },
     markRead: ids => { if (ids.length > 0) read.immediate(ids) },
     markDelivered: (ids, receiver = 'local') => {
-      if (ids.length > 0) delivered.immediate(ids, receiver, Date.now())
+      const normalized = receiver.trim().slice(0, 128)
+      if (ids.length > 0 && normalized !== '') delivered.immediate(ids, normalized, Date.now())
     },
   }
 }

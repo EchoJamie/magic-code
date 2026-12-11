@@ -1272,7 +1272,10 @@ export function reduce(
       return {
         ...view,
         gitState: event.data,
-        workspace: view.workspace ?? workspaceLabelOf(event.data.primaryRoot === undefined ? undefined : [event.data.primaryRoot]),
+        workspace:
+          view.workspace === null || (view.gitState !== null && view.gitState.primaryRoot !== event.data.primaryRoot)
+            ? workspaceLabelOf(event.data.primaryRoot === undefined ? undefined : [event.data.primaryRoot])
+            : view.workspace,
       }
     case 'worktree.catalog':
       return view

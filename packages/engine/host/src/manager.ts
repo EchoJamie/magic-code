@@ -1,12 +1,11 @@
 import { CONFIG_FILE_NAME, NATIVE_PROTOCOL, NETWORK_FILE_NAME, PENDING_INPUT_LIMIT, PREFERENCES_FILE_NAME, SOFTWARE_VERSION, diagnosticsOf } from '@magic/contracts'
-import type { McpCatalogRow, ServiceIdentity } from '@magic/contracts'
-import { loadConfig, loadPreferences, watchConfig, watchNetwork, watchPreferences } from '@magic/state'
+import type { McpCatalogRow } from '@magic/contracts'
+import { loadConfig, loadNetworkFile, loadPreferences, watchConfig, watchNetwork, watchPreferences } from '@magic/state'
 import { createRecordsStore, prepareRecordsDir } from '@magic/data'
 import { ARCHIVED_NOTE, reconcile, refresh, runRowOf } from '@magic/host'
 import type { McpProbeRow, RunRecord, StoredRun, WorkEnvironment } from '@magic/host'
 import type { Socket } from 'bun'
-import { createHash, createPublicKey } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { ensureRunDir, normalizeDataDir, tightenSocket } from './paths.ts'
@@ -67,32 +66,10 @@ export async function startManager(options: ManagerOptions): Promise<StartResult
   return { role: 'failed', reason: `连着 ${BIND_ATTEMPTS} 次都没能占住 ${paths.socket}` }
 }
 
-/** 只读读取 `<base>/network.json` 的节点标识（SPKI DER 公钥 SHA-256，不自动创建文件或密钥）。 */
-function readNodeId(base: string): string | undefined {
-  try {
-    const raw = JSON.parse(readFileSync(join(base, 'network.json'), 'utf8')) as unknown
-    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-    const identity = (raw as Record<string, unknown>).identity
-    if (identity === null || typeof identity !== 'object' || Array.isArray(identity)) return undefined
-    const publicKey = (identity as Record<string, unknown>).publicKey
-    if (
-      typeof publicKey !== 'string' ||
-      publicKey.length === 0 ||
-      publicKey.length % 4 === 1 ||
-      !/^[A-Za-z0-9_-]+$/.test(publicKey)
-    ) {
-      return undefined
-    }
-    const keyObj = createPublicKey({
-      key: Buffer.from(publicKey, 'base64url'),
-      format: 'der',
-      type: 'spki',
-    })
-    if (keyObj.asymmetricKeyType !== 'ed25519') return undefined
-    return createHash('sha256').update(keyObj.export({ type: 'spki', format: 'der' })).digest('hex')
-  } catch {
-    return undefined
-  }
+/** 统一经由 `@magic/state` 语义校验读取 `<base>/network.json` 中的本机节点标识（只读、不建文件）。 */
+function readValidatedNodeId(magic: ManagerOptions['magic']): string | undefined {
+  const loaded = loadNetworkFile(magic)
+  return loaded.ok ? loaded.nodeId : undefined
 }
 
 /** bind 成了就返回一个立好的管理者；没成返回 `undefined`（判归属的那三步在调用方）。 */
@@ -165,8 +142,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   tightenSocket(paths.socket)
 
-  const nodeId = readNodeId(options.magic.base)
-  const identity: ServiceIdentity = {
+  const nodeId = readValidatedNodeId(options.magic)
+  const identity: ManagerContext['identity'] = {
     protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION, source: softwareSource(),
     serviceInstance: crypto.randomUUID(), base: options.magic.base,
     ...(nodeId === undefined ? {} : { nodeId }),
@@ -364,6 +341,10 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   })
   ctx.cluster = cluster
   ctx.unsubscribeCluster = cluster.subscribe((projection) => {
+    if (projection.nodeId !== undefined && identity.nodeId !== projection.nodeId) {
+      identity.nodeId = projection.nodeId
+      options.onIdentityChanged?.({ ...identity })
+    }
     ctx.native.changed()
     for (const conn of clients.values()) {
       if (!conn.link.closed) conn.link.send({ t: 'cluster.state', cluster: projection })
@@ -539,14 +520,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     options.log?.(`偏好配置采用失败：${String(error)}`)
   })
 
-  ctx.closeNetworkWatch = watchNetwork(
-    join(options.magic.base, NETWORK_FILE_NAME),
-    () => cluster.reload(),
-    error => {
-      diagnosticLog.write('error', 'cluster.network.watch-failed', identity)
-      options.log?.(`集群网络文件监听失败：${String(error)}`)
-    },
-  )
+  ctx.closeNetworkWatch = async () => {}
 
   ctx.manager = {
     identity,
@@ -615,7 +589,17 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     ctx.runStops.settleStop(run, note)
   }))
   ctx.available = true
-  void cluster.start()
+  await cluster.start()
+  if (!ctx.stopped) {
+    ctx.closeNetworkWatch = watchNetwork(
+      join(options.magic.base, NETWORK_FILE_NAME),
+      () => cluster.reload(),
+      error => {
+        diagnosticLog.write('error', 'cluster.network.watch-failed', identity)
+        options.log?.(`集群网络文件监听失败：${String(error)}`)
+      },
+    )
+  }
   options.log?.(`管理者就位 pid=${ctx.manager.record.pid} socket=${paths.socket}`)
   return ctx.manager
 }

@@ -430,8 +430,14 @@ type RegistryInputs = {
  * **读不到就是读不到**（没有那份文件 / 读不懂 ⇒ `undefined`，屏上照旧只报已用量——**不编**）·
  * **不触发刷新**（`read` 是纯读，见 `model-cache.ts`）。
  */
-export async function readModelInfo(loaded: LoadedConfig, magic: MagicHome): Promise<ModelInfoLookup | undefined> {
-  const provider = loaded.providerId
+export async function readModelInfo(
+  loaded: LoadedConfig,
+  magic: MagicHome,
+  request?: ModelSwitchRequest,
+): Promise<ModelInfoLookup | undefined> {
+  const provider =
+    (request?.choice !== undefined ? loaded.config.models?.[request.choice]?.provider : undefined) ??
+    loaded.providerId
   if (provider === undefined) return undefined
 
   const entry = loaded.config.providers[provider]

@@ -20,6 +20,8 @@ export type ClientConn = Readonly<{
   readonlyObserver?: true
   /** 连接自报的来源（hello 的 source）——占用方明示用（「占用方：终端 X / App」）。 */
   source?: string
+  /** 若该连接经由集群流代表远端用户客户端接入，记录对端节点信息（用于隔离本机偏好与本地 env）。 */
+  remotePeer?: { readonly nodeId: string; readonly name: string }
 }>
 
 /** 等快照期间最多攒多少条事件——超过丢最旧（快照回来会按水位重建）。 */

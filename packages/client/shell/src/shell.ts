@@ -19,7 +19,7 @@ import {
 } from './store/overlaySlice.ts'
 import { createToastController } from './store/toastSlice.ts'
 
-import { decodeBase64Strict, IMAGE_TOTAL_MAX_BYTES, sanitizeForDisplay, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/contracts'
+import { decodeBase64Strict, IMAGE_TOTAL_MAX_BYTES, sanitizeForDisplay, WIRE_IMAGE_MESSAGE_BUDGET_BYTES, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/contracts'
 import { dirname } from 'node:path'
 import { composerLayout } from './components/composer.ts'
 import { WORKTREE_TITLE } from './shell-worktree.ts'
@@ -1025,6 +1025,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (disposed) return
     if (event.kind === 'request') {
       if (event.question.kind === 'secret-auth') {
+        const questionSession = (event.question as { readonly session?: string }).session
+        if (questionSession !== undefined && view.sessionId !== null && questionSession !== view.sessionId) return
         sudoPassword = ''
         commit({ ...view, question: { ...event.question, masked: 0 } })
       } else if (view.sessionId === null || view.sessionId === event.question.session) {
@@ -1993,8 +1995,14 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
      * 一条消息装不下时**不能静默丢**：发送端会拒发（连接保持），但用户会以为
      * 发出去了、界面停在「提交中」——那仍然是「突然不能用」。保留草稿、说清出口。
      */
-    if (new TextEncoder().encode(text).byteLength > WIRE_MESSAGE_BUDGET_BYTES - 64 * 1024) {
-      commit({ ...view, flash: '这一句太长，单条消息装不下——请拆成几条，或用 @ 引用文件' })
+    const wireRefs = refs.length === 0 ? undefined : wire(refs)
+    const hasInlineImage = wireRefs?.some((ref) => ref.kind === 'image' && ref.data !== undefined) === true
+    const budget = (hasInlineImage ? WIRE_IMAGE_MESSAGE_BUDGET_BYTES : WIRE_MESSAGE_BUDGET_BYTES) - 64 * 1024
+    const payloadBytes =
+      new TextEncoder().encode(text).byteLength +
+      (wireRefs === undefined ? 0 : new TextEncoder().encode(JSON.stringify(wireRefs)).byteLength)
+    if (payloadBytes > budget) {
+      commit({ ...view, flash: '这一句（含附件）太长，单条消息装不下——请拆成几条，或压缩图片后再试' })
       return NONE
     }
     // 咨询子会话只供查看；纠正与补充要给原工作。
@@ -2631,7 +2639,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (view.archived && view.dock.kind === 'input') {
       if (input.kind === 'char' && input.char.startsWith('/')) {
         prompt.open({ label: '只读会话命令', secret: false, value: input.char, caret: input.char.length, placeholder: '/resume',
-          submit: value => { if (value.trim() === '/memory' && value.startsWith('/memory ')) { prompt.clear(); memory.open(); return null }; if (value.trim() === '/resume') { models.cancelOpen(); waiting = 'session'; directory.ordinary(); return { type: 'session.list', archived: false } }; return null } })
+          submit: value => { if (value.trim() === '/memory' || value.startsWith('/memory ')) { prompt.clear(); memory.open(); return null }; if (value.trim() === '/resume') { models.cancelOpen(); waiting = 'session'; directory.ordinary(); return { type: 'session.list', archived: false } }; return null } })
         return NONE
       }
       if (!['ctrl+c', 'ctrl+o', 'escape', 'ctrl+t'].includes(input.kind)) {

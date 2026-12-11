@@ -226,6 +226,7 @@ describe('U142 Manager + NativeServer + Wire 集群集成', () => {
     })
     expect(exportedA.ok).toBe(true)
     expect(exportedA.encodedInvite).toBeDefined()
+    expect(managerA.identity.nodeId).toBe(observerA!.current().nodeId)
 
     const importReqId = clientB!.clusterAction({
       type: 'invite.import',

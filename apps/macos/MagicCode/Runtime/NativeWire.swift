@@ -147,6 +147,18 @@ struct NativeWorkNodeUsage: Codable, Equatable {
     let inputTokens: Double?
     let outputTokens: Double?
     let totalTokens: Double?
+    private enum Keys: String, CodingKey { case calls, inputTokens, outputTokens, totalTokens }
+    init(calls: Int, inputTokens: Double? = nil, outputTokens: Double? = nil, totalTokens: Double? = nil) {
+        self.calls = calls; self.inputTokens = inputTokens; self.outputTokens = outputTokens; self.totalTokens = totalTokens
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        calls = try c.decode(Int.self, forKey: .calls)
+        if calls < 0 { throw WireError.invalid("调用次数无效") }
+        inputTokens = try c.decodeOptional(Double.self, forKey: .inputTokens)
+        outputTokens = try c.decodeOptional(Double.self, forKey: .outputTokens)
+        totalTokens = try c.decodeOptional(Double.self, forKey: .totalTokens)
+    }
 }
 
 struct NativeWorkNode: Codable, Equatable, Identifiable {
@@ -385,6 +397,7 @@ struct NativeWork: Codable, Equatable, Identifiable {
         pendingQuestion = try c.decodeOptional(NativePendingQuestion.self, forKey: .pendingQuestion)
         pendingDeliveries = try c.decodeOptional([NativePendingDelivery].self, forKey: .pendingDeliveries)
         queuedInputs = try c.decodeOptional(Int.self, forKey: .queuedInputs)
+        if let queuedInputs, queuedInputs < 0 { throw WireError.invalid("排队输入数量无效") }
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
@@ -431,6 +444,22 @@ struct ConfigurationAdoption: Codable, Equatable {
     let stamp: String?
     let error: String?
     var preferencesStamp: String? = nil
+    private enum Keys: String, CodingKey { case stamp, error, preferencesStamp }
+    init(stamp: String?, error: String? = nil, preferencesStamp: String? = nil) {
+        self.stamp = stamp; self.error = error; self.preferencesStamp = preferencesStamp
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        stamp = try c.decodeIfPresent(String.self, forKey: .stamp)
+        error = try c.decodeOptional(String.self, forKey: .error)
+        preferencesStamp = try c.decodeIfPresent(String.self, forKey: .preferencesStamp)
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Keys.self)
+        try c.encode(stamp, forKey: .stamp)
+        try c.encodeIfPresent(error, forKey: .error)
+        try c.encodeIfPresent(preferencesStamp, forKey: .preferencesStamp)
+    }
 }
 struct ClusterListenConfig: Codable, Equatable {
     let enabled: Bool
@@ -953,17 +982,17 @@ enum NativeResponse: Codable, Equatable {
     case actionResult(request: String, serviceInstance: String, ok: Bool, note: String?, error: String?)
     case clusterResult(request: String, ok: Bool, projection: ClusterProjection, encodedInvite: String?, nodeId: String?, error: String?)
     case error(reason: String)
-    case sessionsResult(request: String, serviceInstance: String, sessions: [NativeSession]?, error: String?)
-    case historyResult(request: String, serviceInstance: String, session: String, entries: [HistoryEntry]?, events: [HistoryEvent]?, next: Int?, done: Bool, error: String?)
+    case sessionsResult(request: String, serviceInstance: String, sessions: [NativeSession]?, total: Int?, truncated: Bool?, error: String?)
+    case historyResult(request: String, serviceInstance: String, session: String, entries: [HistoryEntry]?, events: [HistoryEvent]?, next: Int?, done: Bool, truncated: Bool?, error: String?)
     case managed(request: String, serviceInstance: String, results: [SessionManagementResult])
-    private enum Keys: String, CodingKey { case notes, knowledge, material, done, entries, events, next, results, sessions, t, identity, projection, request, work, error, session, phase, note, reason, serviceInstance, base, snapshot, mcp, canChangeData, ok, encodedInvite, nodeId }
+    private enum Keys: String, CodingKey { case notes, knowledge, material, done, entries, events, next, results, sessions, total, truncated, t, identity, projection, request, work, error, session, phase, note, reason, serviceInstance, base, snapshot, mcp, canChangeData, ok, encodedInvite, nodeId }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         switch try c.decode(String.self, forKey: .t) {
-        case "native.sessions.result": self = .sessionsResult(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), sessions: try c.decodeOptional([NativeSession].self, forKey: .sessions), error: try c.decodeOptional(String.self, forKey: .error))
+        case "native.sessions.result": self = .sessionsResult(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), sessions: try c.decodeOptional([NativeSession].self, forKey: .sessions), total: try c.decodeOptional(Int.self, forKey: .total), truncated: try c.decodeOptional(Bool.self, forKey: .truncated), error: try c.decodeOptional(String.self, forKey: .error))
         case "native.memory.result": self = .memoryResult(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), notes: try c.decodeOptional(NoteState.self, forKey: .notes), material: try c.decodeOptional(MaterialPage.self, forKey: .material), error: try c.decodeOptional(String.self, forKey: .error))
         case "native.knowledge.result": self = .knowledgeResult(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), knowledge: try c.decodeOptional(KnowledgePage.self, forKey: .knowledge), error: try c.decodeOptional(String.self, forKey: .error))
-        case "native.history.result": self = .historyResult(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), entries: try c.decodeOptional([HistoryEntry].self, forKey: .entries), events: try c.decodeOptional([HistoryEvent].self, forKey: .events), next: try c.decodeOptional(Int.self, forKey: .next), done: try c.decode(Bool.self, forKey: .done), error: try c.decodeOptional(String.self, forKey: .error))
+        case "native.history.result": self = .historyResult(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), entries: try c.decodeOptional([HistoryEntry].self, forKey: .entries), events: try c.decodeOptional([HistoryEvent].self, forKey: .events), next: try c.decodeOptional(Int.self, forKey: .next), done: try c.decode(Bool.self, forKey: .done), truncated: try c.decodeOptional(Bool.self, forKey: .truncated), error: try c.decodeOptional(String.self, forKey: .error))
         case "native.session.managed": self = .managed(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), results: try c.decode([SessionManagementResult].self, forKey: .results))
 
         case "native.welcome": self = .welcome(identity: try c.decode(ServiceIdentity.self, forKey: .identity), projection: try c.decode(NativeProjection.self, forKey: .projection))
@@ -995,11 +1024,13 @@ enum NativeResponse: Codable, Equatable {
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         switch self {
-        case let .sessionsResult(request, serviceInstance, sessions, error):
+        case let .sessionsResult(request, serviceInstance, sessions, total, truncated, error):
             try c.encode("native.sessions.result", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encode(serviceInstance, forKey: .serviceInstance)
             try c.encodeIfPresent(sessions, forKey: .sessions)
+            try c.encodeIfPresent(total, forKey: .total)
+            try c.encodeIfPresent(truncated, forKey: .truncated)
             try c.encodeIfPresent(error, forKey: .error)
         case let .memoryResult(request, serviceInstance, session, notes, material, error):
             try c.encode("native.memory.result", forKey: .t)
@@ -1016,7 +1047,7 @@ enum NativeResponse: Codable, Equatable {
             try c.encode(session, forKey: .session)
             try c.encodeIfPresent(knowledge, forKey: .knowledge)
             try c.encodeIfPresent(error, forKey: .error)
-        case let .historyResult(request, serviceInstance, session, entries, events, next, done, error):
+        case let .historyResult(request, serviceInstance, session, entries, events, next, done, truncated, error):
             try c.encode("native.history.result", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encode(serviceInstance, forKey: .serviceInstance)
@@ -1025,6 +1056,7 @@ enum NativeResponse: Codable, Equatable {
             try c.encodeIfPresent(events, forKey: .events)
             try c.encodeIfPresent(next, forKey: .next)
             try c.encode(done, forKey: .done)
+            try c.encodeIfPresent(truncated, forKey: .truncated)
             try c.encodeIfPresent(error, forKey: .error)
         case let .managed(request, serviceInstance, results):
             try c.encode("native.session.managed", forKey: .t)

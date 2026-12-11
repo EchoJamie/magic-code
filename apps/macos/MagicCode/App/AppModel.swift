@@ -49,6 +49,7 @@ enum AppLanguage: String, CaseIterable {
     private var clusterRequests = Set<String>()
     private var silentClusterRequests = Set<String>()
     private var resetPairingClusterRequests = Set<String>()
+    private var pendingWakeClusterReconnect = false
     @Published var appearance: AppAppearance
     @Published var language: AppLanguage
     @Published var preferredTerminal: PreferredTerminal
@@ -100,7 +101,9 @@ enum AppLanguage: String, CaseIterable {
         guard isCurrent else { return "配置已保存在本机；Engine 未连接" }
         guard let adoption = projection?.configuration else { return "等待 Engine 确认配置采用状态" }
         if let error = adoption.error { return "Engine 采用失败：\(error)" }
-        return adoption.stamp == settingsSnapshot?.stamp ? "Engine 已采用当前配置" : "配置已保存，等待 Engine 采用"
+        let configSynced = adoption.stamp == settingsSnapshot?.stamp
+        let prefsSynced = adoption.preferencesStamp == settingsSnapshot?.preferencesStamp
+        return (configSynced && prefsSynced) ? "Engine 已采用当前配置" : "配置已保存，等待 Engine 采用"
     }
     private var panelVisible = false
     private var noticeInspections: [String: (session: String, identity: ServiceIdentity, continuation: CheckedContinuation<NativeWork?, Never>)] = [:]
@@ -280,12 +283,18 @@ enum AppLanguage: String, CaseIterable {
                     shutdownRequest = nil; disconnectEngine(); phase = .fault(result.error ?? "Magic Engine 启动失败")
                     if settingsCategory == "cluster" { readOfflineCluster() }
                 }
-            } catch { phase = .fault(error.localizedDescription); actionMessage = error.localizedDescription }
+            } catch {
+                shutdownRequest = nil
+                disconnectEngine()
+                phase = .fault(error.localizedDescription)
+                actionMessage = error.localizedDescription
+            }
         }
     }
     private func disconnectEngine() {
         notifications.disconnect(); notificationGeneration = nil
         governanceRequests.removeAll(); governanceBusy = false
+        pendingWakeClusterReconnect = false
         clusterRequests.removeAll(); silentClusterRequests.removeAll(); resetPairingClusterRequests.removeAll(); clusterBusy = false; cluster = nil; clusterError = nil; clusterNote = nil; clusterExportedInvite = nil
         let prior = observer; observer = nil; prior?.close()
         evidencePaths = []
@@ -320,14 +329,27 @@ enum AppLanguage: String, CaseIterable {
         fileLog.write(.trace, "native.received")
         switch response {
         case .welcome(let received, let projection):
-            guard received == identity, projection.serviceInstance == received.serviceInstance else {
+            let matchedBase = identity.map {
+                $0 == received || ($0.nodeId == nil && ServiceIdentity(
+                    protocol: received.protocol, version: received.version, source: received.source,
+                    serviceInstance: received.serviceInstance, base: received.base, nodeId: nil
+                ) == $0)
+            } ?? false
+            guard matchedBase, projection.serviceInstance == received.serviceInstance else {
                 cancelNoticeInspections(); phase = .fault("连接的核心身份已改变"); observer?.close(); return
+            }
+            if identity?.nodeId == nil, received.nodeId != nil {
+                identity = received
             }
             reconnectAttempts = 0
             apply(projection)
             // A valid handshake restores the connection even when its snapshot is unchanged.
             if shutdownRequest == nil, let current = self.projection { phase = current.accepting ? .ready : .stopping }
             sessions.connect(identity: received, current: isCurrent, works: self.projection?.works ?? [])
+            if pendingWakeClusterReconnect {
+                pendingWakeClusterReconnect = false
+                triggerWakeClusterReconnect()
+            }
             notifications.delivered = { [weak self] receiver, ids in
                 guard let self, self.identity == received else { return }
                 self.observer?.send(.delivered(serviceInstance: received.serviceInstance, receiver: receiver, ids: ids))
@@ -369,11 +391,18 @@ enum AppLanguage: String, CaseIterable {
             sessions.receive(response)
             if ok { observer?.send(.refresh) }
         case .clusterResult(let request, let ok, let projection, let encodedInvite, let nodeId, let error):
+            let isExplicit = clusterRequests.remove(request) != nil
             let isSilent = silentClusterRequests.remove(request) != nil
             let isPairingReset = resetPairingClusterRequests.remove(request) != nil
-            clusterRequests.remove(request)
+            guard isExplicit || isSilent else { return }
             clusterBusy = !clusterRequests.isEmpty
             cluster = projection
+            if let existing = identity, existing.nodeId == nil, let clusterNodeId = projection.nodeId {
+                identity = ServiceIdentity(
+                    protocol: existing.protocol, version: existing.version, source: existing.source,
+                    serviceInstance: existing.serviceInstance, base: existing.base, nodeId: clusterNodeId
+                )
+            }
             if ok {
                 clusterError = nil
                 if isPairingReset {
@@ -540,6 +569,12 @@ enum AppLanguage: String, CaseIterable {
         projection = value
         evidencePaths = value.evidencePaths ?? []
         cluster = value.cluster
+        if let existing = identity, existing.nodeId == nil, let clusterNodeId = value.cluster?.nodeId {
+            identity = ServiceIdentity(
+                protocol: existing.protocol, version: existing.version, source: existing.source,
+                serviceInstance: existing.serviceInstance, base: existing.base, nodeId: clusterNodeId
+            )
+        }
         if configurationChanged { readSettings() }
         list.update(value.works, interacting: panelVisible)
         sessions.connect(identity: identity, current: value.accepting, works: value.works)
@@ -548,12 +583,15 @@ enum AppLanguage: String, CaseIterable {
     }
     func retry() { if removingIntegration { finishQuit() } else { refreshAfterWake() } }
     func refreshAfterWake() {
+        pendingWakeClusterReconnect = true
         engine("status")
+    }
+    private func triggerWakeClusterReconnect() {
         if isCurrent,
            let service = identity?.serviceInstance,
            let observer,
            let cluster,
-           cluster.peers.contains(where: { $0.enabled && $0.state != .online && $0.state != .attention }) {
+           cluster.peers.contains(where: { $0.enabled && $0.state != .attention }) {
             let request = UUID().uuidString
             silentClusterRequests.insert(request)
             observer.send(.clusterAction(request: request, serviceInstance: service, action: .reconnect(nodeId: nil)))

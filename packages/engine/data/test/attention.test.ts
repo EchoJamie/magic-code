@@ -124,6 +124,15 @@ describe('每件工作的当前提醒', () => {
     expect(store.attention.list()).toEqual([{ ...notice, unread: false, deliveredTo: ['macos:a', 'macos:b'] }])
     expect(store.attention.list({ unread: true })).toEqual([])
 
+    const another = item(2)
+    store.attention.put(another)
+    for (let i = 0; i < 40; i += 1) store.attention.markDelivered([another.id], `macos:r${i}`)
+    expect(store.attention.list({ sessions: ['s'] })[0]?.deliveredTo.length).toBe(32)
+    store.attention.updateSource(another.id, { session: 's', event: 99 })
+    const afterSource = store.attention.list({ sessions: ['s'] })[0]
+    expect(afterSource?.source).toEqual({ session: 's', event: 99 })
+    expect(afterSource?.deliveredTo.length).toBe(32)
+
     store.attention.clear('s')
     expect(store.attention.list()).toEqual([])
     const db = new Database(databasePathOf(dir), { readonly: true })

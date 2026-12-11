@@ -1,3 +1,4 @@
+import { SOFTWARE_VERSION } from '@magic/contracts'
 import { Box, Text } from 'ink'
 import { useTheme } from '../../theme/context.tsx'
 import { MAGIC_WORDMARK, SYMBOLS } from '../../theme/tokens.ts'
@@ -25,7 +26,7 @@ function shortenPath(path: string, home: string | undefined): string {
  */
 export function WelcomeHeader({
   columns,
-  version = 'v0.2.0',
+  version = `v${SOFTWARE_VERSION}`,
   modelLabel,
   workspace,
   home,

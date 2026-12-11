@@ -182,6 +182,15 @@ describe('needs-you 与 notice 消息提醒兼容性', () => {
       // 用户开始新轮后自动清掉上一轮 needs-you
       f.emit('turn.start', {}, 2)
       await until(() => f.store.attention.list({ sessions: ['s-main'] }).length === 0)
+
+      // source 回填就地更新，保留既有 attention_deliveries 投递记录
+      const errEv = { id: f.store.serviceFor('s-main').nextId(), at: Date.now(), turn: 2, session: 's-main', kind: 'turn.end' as const, data: { reason: 'error' as const } }
+      f.store.appendEvent(errEv)
+      f.store.attention.clear('s-main')
+      f.store.attention.put({ id: 'no-source-err', session: 's-main', kind: 'failed', fact: String(errEv.id), at: errEv.at, unread: true, deliveredTo: ['macos:keep'] })
+      const inspectedNoSrc = await f.inspectMain()
+      expect(inspectedNoSrc?.currentNotice?.source).toEqual({ session: 's-main', event: errEv.id })
+      expect(inspectedNoSrc?.currentNotice?.deliveredTo).toEqual(['macos:keep'])
     } finally {
       await f.cleanup()
     }

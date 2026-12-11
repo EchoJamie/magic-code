@@ -79,6 +79,8 @@ export type ManagerOptions = {
   readonly keepAliveMs?: number | undefined
   /** 诊断——缺省不打印（**这条线上不写业务日志**）。 */
   readonly log?: ((line: string) => void) | undefined
+  /** 运行期节点标识补全（如集群懒创建 identity）时通知宿主持久化发现文件。 */
+  readonly onIdentityChanged?: ((identity: ServiceIdentity) => void) | undefined
 }
 
 /**
@@ -165,7 +167,7 @@ export type ManagerContext = {
   // —— 端点、记录库与身份 ——
   server: ReturnType<typeof Bun.listen>
   store: Store
-  identity: ServiceIdentity
+  identity: { -readonly [K in keyof ServiceIdentity]: ServiceIdentity[K] }
   diagnosticLog: DiagnosticLog
   record: ManagerRecord
   mcpCatalog: readonly McpCatalogRow[]

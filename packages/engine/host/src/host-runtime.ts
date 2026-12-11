@@ -37,6 +37,10 @@ export async function runEngine(argv: readonly string[]): Promise<number> {
     const loaded = loadConfig({ magic })
     const started = await startManager({
       paths, magic, launch: createProcessLauncher(), mcp: loaded.config.mcp?.servers ?? {},
+      onIdentityChanged: next => {
+        state = { ...state, ...next }
+        void publish()
+      },
       engineState: async (phase, request, error) => { state = { ...state, state: phase, request, error }; await publish() },
       beforeExit: async () => { state = { ...state, state: 'stopped', error: undefined }; await publish() },
       onShutdownError: error => { state = { ...state, state: 'failed', error }; void publish() },

@@ -209,7 +209,9 @@ export function installCommands(ctx: ManagerContext): void {
             })
           }
           if (message.t === 'cmd' && 'gen' in message) {
-  
+            if (client.remotePeer === undefined && message.environment !== undefined) {
+              connections.updateEnvironment(client, message.environment)
+            }
             void ctx.onCommand(client, message.gen, message.cmd)
           }
           if (message.t === 'stop') ctx.stopRun(client, message.session, message.scope)
@@ -446,6 +448,15 @@ export function installCommands(ctx: ManagerContext): void {
     }
     // 界面偏好只写配置，不依附一代任务执行者，也不创建会话。
     if (command.type === 'prefs.set') {
+      if (conn.remotePeer !== undefined) {
+        conn.link.send({
+          t: 'ev', gen: null, event: {
+            id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'prefs.state',
+            data: { note: '个人偏好仅在入口设备本地修改' },
+          },
+        })
+        return
+      }
       try {
         const loaded = loadPreferences({ magic: options.magic })
         const outcome = await setPreferences({ path: loaded.path, expectedStamp: loaded.stamp, request: command })

@@ -60,6 +60,7 @@ const DEFAULT_BACKOFF_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 16_00
 const DEFAULT_JITTER_RATIO = 0.2
 const DEFAULT_WAKE_WATCH_INTERVAL_MS = 2_000
 const DEFAULT_WAKE_JUMP_THRESHOLD_MS = 10_000
+const MAX_UNAUTH_INBOUND_CONNS = 32
 
 export type ClusterServiceTimings = {
   readonly handshakeTimeoutMs?: number
@@ -240,6 +241,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
 
   let network: ClusterNetworkFile = defaultClusterNetworkFile()
   let selfNodeId: ClusterNodeId | undefined
+  let lastReconciledStamp: string | null | undefined
   let server: Server<InboundSocketData> | undefined
   let activeListenSignature: string | undefined
   let listening = false
@@ -1195,6 +1197,19 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
               ws.close(1001, 'service-closed')
               return
             }
+            let unauthCount = 0
+            for (const existing of inboundConns.values()) {
+              if (!existing.authenticated && !existing.closed) unauthCount += 1
+            }
+            if (unauthCount >= MAX_UNAUTH_INBOUND_CONNS) {
+              try {
+                ws.send(JSON.stringify({ t: 'error', code: 'STORE_UNAVAILABLE' }))
+              } catch {
+                // ignore
+              }
+              ws.close(1013, 'too-many-unauthenticated-connections')
+              return
+            }
             const nonce = randomBytes(32).toString('base64url')
             const conn: InboundConnection = {
               connId: ws.data.connId,
@@ -1519,10 +1534,11 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     }
   }
 
-  const reconcile = async (opts?: { readonly clearAttentionFor?: ClusterNodeId }): Promise<void> => {
+  const reconcile = async (opts?: { readonly clearAttentionFor?: ClusterNodeId; readonly skipIfUnchanged?: boolean }): Promise<void> => {
     if (closed) return
     const loaded = loadNetworkFile(options.magic)
     if (!loaded.ok) {
+      lastReconciledStamp = undefined
       await stopListener()
       listenError = loaded.error
       for (const peer of peers.values()) {
@@ -1534,6 +1550,10 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       return
     }
 
+    if (opts?.skipIfUnchanged === true && lastReconciledStamp !== undefined && loaded.stamp === lastReconciledStamp) {
+      return
+    }
+    lastReconciledStamp = loaded.stamp
     const previousAccessKey = network.identity?.accessKey
     network = loaded.network
     selfNodeId = loaded.nodeId
@@ -1683,7 +1703,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
 
     async reload() {
       if (closed) return
-      await enqueueOp(() => reconcile())
+      await enqueueOp(() => reconcile({ skipIfUnchanged: true }))
     },
 
     getProjection() {
@@ -1709,8 +1729,11 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             : Array.from(peers.values())
 
         for (const peer of targets) {
+          if (peer.activeConn !== undefined && !peer.activeConn.closed) {
+            sendHeartbeatPing(peer, peer.activeConn)
+            continue
+          }
           if (peer.record.target?.enabled !== true) continue
-          if (peer.activeConn !== undefined) continue
           clearReconnectTimer(peer)
           peer.backoffIndex = 0
           if (peer.state === 'attention') {
@@ -1856,8 +1879,11 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             }
 
             for (const peer of targets) {
+              if (peer.activeConn !== undefined && !peer.activeConn.closed) {
+                sendHeartbeatPing(peer, peer.activeConn)
+                continue
+              }
               if (peer.record.target?.enabled !== true) continue
-              if (peer.activeConn !== undefined) continue
               clearReconnectTimer(peer)
               peer.backoffIndex = 0
               if (peer.state === 'attention') {

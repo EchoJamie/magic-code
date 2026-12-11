@@ -98,7 +98,7 @@ export function installNotices(ctx: ManagerContext): void {
     const event = source?.event === undefined ? undefined : store.readEvent(source.session, source.event)
     const boundary = source === undefined ? undefined : store.latestEvent(source.session, ['turn.start', 'turn.end', 'message.user'])
     let valid = !isArchived(root) && source !== undefined && workRoot(source.session) === root
-    // `needs-you` 只保留仍有实据支持的在途请求：question 挂起、/goal(needs-you)、预检阻塞、或就绪受阻；
+    // `needs-you` 只保留仍有实据支持的在途请求：question 挂起、/goal(needs-you)、预检/实例化阻塞、或协作交付/成员故障；
     // 旧代遗留的无实据 `needs-you`（如 legacy U129）照旧判定失效并清除。
     if (notice.kind === 'needs-you') {
       if (notice.fact.startsWith('question:')) {
@@ -110,25 +110,42 @@ export function installNotices(ctx: ManagerContext): void {
         const collabId = notice.fact.slice('graph-preflight:'.length)
         const nodes = store.workGraph.listNodes(collabId)
         valid = !isArchived(root) && nodes.length > 0 && !store.workGraph.isAuthorized(collabId) && !validateWorkGraph(nodes).ok
-      } else if (notice.fact.startsWith('graph-instantiate:')) {
-        const nodeId = notice.fact.slice('graph-instantiate:'.length)
+      } else if (notice.id.startsWith('graph-instantiate:') || notice.fact.startsWith('graph-instantiate:')) {
+        const nodeId = (notice.id.startsWith('graph-instantiate:') ? notice.id : notice.fact).slice('graph-instantiate:'.length)
         const node = store.workGraph.getNode(nodeId)
         valid = !isArchived(root) && node !== undefined && node.state === 'working' && node.assignee === undefined
+      } else if (notice.id.startsWith('collab-deliver:')) {
+        const delegationId = Number(notice.id.slice('collab-deliver:'.length))
+        const collab = store.collaboration.collaborationForSession(root)
+        const delegation = Number.isInteger(delegationId) && collab !== undefined
+          ? store.collaboration.listDelegations(collab.collaborationId).find(d => d.delegationId === delegationId)
+          : undefined
+        valid = !isArchived(root) && delegation !== undefined && delegation.state === 'delivered' && delegation.deliveryMessageId !== undefined && delegation.receivedAt === undefined
+      } else if (notice.id.startsWith('collab-fail:')) {
+        valid = !isArchived(root) && store.collaboration.collaborationForSession(root) !== undefined
       } else {
         valid = false
       }
-    } else if (notice.kind === 'done') valid &&= event?.kind === 'turn.end' && event.data.reason === 'settled' && !event.data.continues && boundary?.id === event.id && canArchive(root)
-    else if (event !== undefined) valid &&= (event.kind === 'error' || event.kind === 'model.error' || event.kind === 'turn.end') && boundary?.kind === 'turn.end' && boundary.data.reason === 'error' && (event.turn === boundary.turn || event.id === boundary.id)
-    else {
+    } else if (notice.kind === 'done') {
+      if (notice.id.startsWith('graph-all-passed:')) {
+        const collabId = notice.id.slice('graph-all-passed:'.length)
+        const nodes = store.workGraph.listNodes(collabId)
+        valid = !isArchived(root) && nodes.length > 0 && store.workGraph.allPassed(collabId)
+      } else {
+        valid &&= event?.kind === 'turn.end' && event.data.reason === 'settled' && !event.data.continues && boundary?.id === event.id && canArchive(root)
+      }
+    } else if (event !== undefined) valid &&= (event.kind === 'error' || event.kind === 'model.error' || event.kind === 'turn.end') && boundary?.kind === 'turn.end' && boundary.data.reason === 'error' && (event.turn === boundary.turn || event.id === boundary.id)
+    else if (notice.kind === 'failed' && source !== undefined && source.session !== root && source.event === undefined) {
+      valid &&= store.collaboration.agentForSession(source.session) !== undefined
+        && (boundary === undefined || boundary.kind === 'turn.end')
+    } else {
       const run = lastRuns.get(source?.session ?? root) ?? ctx.liveOf(root)?.run
       valid &&= run?.ended?.kind === 'crashed' && notice.fact === `${run.gen}@${run.ended.at}`
     }
     if (!valid) { store.attention.clear(root); return undefined }
     if (notice.source === undefined && source !== undefined) {
-      const current = { ...notice, source }
-      store.attention.clear(root)
-      store.attention.put(current)
-      return current
+      store.attention.updateSource(notice.id, source)
+      return { ...notice, source }
     }
     return notice
   }

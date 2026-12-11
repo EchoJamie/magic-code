@@ -455,7 +455,7 @@ import AppKit
             guard request == knowledgeRequest, service == identity?.serviceInstance, session == memorySession, online else { return }
             knowledgeRequest = nil; knowledgeReading = false; knowledgeError = error
             if let knowledge { self.knowledge = knowledge.items; knowledgeNext = knowledge.next }
-        case let .sessionsResult(request, service, sessions, error):
+        case let .sessionsResult(request, service, sessions, _, _, error):
             guard request == catalogRequest, service == identity?.serviceInstance, online else { return }
             catalogRequest = nil; loading = false; self.error = error
             guard let sessions else { return }
@@ -480,7 +480,7 @@ import AppKit
                 selection = [work.session]; selectionAfterRefresh = selection
                 refresh(); if entries.isEmpty && events.isEmpty && historyRetries < 3 && historyError == nil { next = nil; done = false; history() }
             }
-        case let .historyResult(request, service, session, entries, events, next, done, error):
+        case let .historyResult(request, service, session, entries, events, next, done, _, error):
             guard request == historyRequest, service == identity?.serviceInstance,
                   session == (selected?.id ?? route?.session), online else { return }
             historyRequest = nil; reading = false; historyError = error

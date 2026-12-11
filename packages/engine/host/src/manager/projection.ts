@@ -125,7 +125,9 @@ export function installProjection(ctx: ManagerContext): void {
 
   function publishPreferences(except?: ClientConn): void {
     const prefs = loadPreferences({ magic: options.magic }).preferences
-    for (const conn of clients.values()) if (conn !== except) conn.link.send({
+    for (const conn of clients.values()) {
+      if (conn === except || conn.remotePeer !== undefined) continue
+      conn.link.send({
       t: 'ev', gen: null, event: {
         id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'prefs.state', data: {
           ...(prefs.statusLine === undefined ? {} : { statusLine: prefs.statusLine }),
@@ -139,6 +141,7 @@ export function installProjection(ctx: ManagerContext): void {
         }
       }
     })
+    }
   }
 
   /** 连接真源仍是 clients；执行者结束不影响正在查看该会话的终端。 */

@@ -69,7 +69,7 @@ export function installSettingsCommands(ctx: ManagerContext): {
     if (providerConfig === undefined) return undefined
     const resolved = resolveConnection({ providerId: saved.modelProvider, config: providerConfig, env: conn.environment })
     return {
-      choice: loaded.config.defaultTier ?? 'cantrip',
+      choice: loaded.config.defaultTier ?? 'spell',
       provider: saved.modelProvider,
       model: saved.model,
       protocol: resolved.config.protocol ?? 'responses',
@@ -175,7 +175,8 @@ export function installSettingsCommands(ctx: ManagerContext): {
       } catch (error) {
         const failure = [note, error instanceof Error ? error.message : String(error)].filter(Boolean).join('；')
         if (command.type === 'web.configure') emitTo(conn, session, 'web.state', { saved: false, note: failure })
-        else emitTo(conn, session, 'provider.catalog', { entries: [], vendors: [], note: failure, saved: false })
+        else if (command.type.startsWith('provider.')) emitTo(conn, session, 'provider.catalog', { entries: [], vendors: [], note: failure, saved: false })
+        else emitTo(conn, session, 'model.catalog', { entries: [], note: failure, saved: false })
       }
     } finally {
       await network.close()
@@ -193,12 +194,11 @@ export function installSettingsCommands(ctx: ManagerContext): {
       queue = queue
         .then(() => execute(conn, workCommand))
         .catch((error) => {
-          emitTo(conn, conn.selectedSession ?? '', 'provider.catalog', {
-            entries: [],
-            vendors: [],
-            note: error instanceof Error ? error.message : String(error),
-            saved: false,
-          })
+          const failure = error instanceof Error ? error.message : String(error)
+          const session = conn.selectedSession ?? ''
+          if (workCommand.type === 'web.configure') emitTo(conn, session, 'web.state', { saved: false, note: failure })
+          else if (workCommand.type.startsWith('provider.')) emitTo(conn, session, 'provider.catalog', { entries: [], vendors: [], note: failure, saved: false })
+          else emitTo(conn, session, 'model.catalog', { entries: [], note: failure, saved: false })
         })
       return true
     },

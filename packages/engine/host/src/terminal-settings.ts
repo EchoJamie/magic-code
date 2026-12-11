@@ -118,14 +118,21 @@ export function terminalSettings(transport: ControlTransport, magic: MagicHome, 
       const failure = [note, error instanceof Error ? error.message : String(error)].filter(Boolean).join('；')
       if (command.type === 'prefs.set') emit('prefs.state', { note: failure })
       else if (command.type === 'web.configure') emit('web.state', { saved: false, note: failure })
-      else emit('provider.catalog', { entries: [], vendors: [], note: failure, saved: false })
+      else if (command.type.startsWith('provider.')) emit('provider.catalog', { entries: [], vendors: [], note: failure, saved: false })
+      else emit('model.catalog', { entries: [], note: failure, saved: false })
     } finally { await network.close() }
   }
   return {
     offlineCommands: [...local],
     send(command) {
       if (!local.has(command.type)) { transport.send(command); return }
-      queue = queue.then(() => handle(command)).catch(error => emit('provider.catalog', { entries: [], vendors: [], note: String(error) }))
+      queue = queue.then(() => handle(command)).catch(error => {
+        const failure = String(error)
+        if (command.type === 'prefs.set') emit('prefs.state', { note: failure })
+        else if (command.type === 'web.configure') emit('web.state', { saved: false, note: failure })
+        else if (command.type.startsWith('provider.')) emit('provider.catalog', { entries: [], vendors: [], note: failure, saved: false })
+        else emit('model.catalog', { entries: [], note: failure, saved: false })
+      })
     },
     subscribe(listener) {
       listeners.add(listener)

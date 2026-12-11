@@ -17,7 +17,7 @@ const DELEGATION_STATES = ['queued', 'clarification', 'accepted', 'rejected', 'd
 
 function identity(v: unknown): boolean {
   return object(v) && integer(v.protocol) && string(v.version) && string(v.source) &&
-    string(v.serviceInstance) && string(v.base) && optional(v.nodeId, string)
+    string(v.serviceInstance) && string(v.base) && optional(v.nodeId, isClusterNodeId)
 }
 export function decodeHostDiscovery(value: unknown): HostDiscovery | undefined {
   return object(value) && identity(value) && string(value.socket) && string(value.lifecycle) &&

@@ -35,7 +35,7 @@ const USAGE = `magic —— 软件工程智能体
   --settings          只打开本地设置，不连接或启动 Engine
   --script <file>     运行 JSON 脚本，输出 JSONL 事件与摘要
 
-模型选择：default / cantrip / spell / arcane
+模型选择：cantrip / spell / arcane
 
 说明：
   magic 打开交互界面，首次发送消息时创建会话。
@@ -469,7 +469,6 @@ async function runTerminal(args: Args): Promise<number> {
   let closingClient = client
   try {
     const { effectiveResumeSession, readModelInfo, terminalOptions, terminalConnection } = await import('./run/terminal.ts')
-    workspaceOf(loaded, process.cwd())
     if (args.switch !== undefined) {
       const applied = resolveModelChoice({ providers: loaded.config.providers, configuredModels: loaded.config.models, config: args.switch })
       if (applied === undefined || !applied.ok) {
@@ -478,7 +477,7 @@ async function runTerminal(args: Args): Promise<number> {
       }
     }
     const effectiveSession = effectiveResumeSession(client.resume, args.session)
-    const modelInfo = await readModelInfo(loaded, magic)
+    const modelInfo = await readModelInfo(loaded, magic, args.switch)
     const { runTui } = await import('@magic/shell')
     const { connectApp } = await import('@magic/host')
     const connection = terminalConnection(client, async (session) => {

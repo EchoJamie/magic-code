@@ -1702,11 +1702,11 @@ extension NativeTests {
         return (model, messages)
     }
     @MainActor private func catalog(_ model: SessionBrowserModel, _ messages: NativeMessages, _ rows: [NativeSession]) throws {
-        model.receive(.sessionsResult(request: try XCTUnwrap(messages.catalog), serviceInstance: testIdentity.serviceInstance, sessions: rows, error: nil))
+        model.receive(.sessionsResult(request: try XCTUnwrap(messages.catalog), serviceInstance: testIdentity.serviceInstance, sessions: rows, total: nil, truncated: nil, error: nil))
     }
     @MainActor private func history(_ model: SessionBrowserModel, _ messages: NativeMessages, entries: [HistoryEntry], events: [HistoryEvent] = [], next: Int? = nil, done: Bool = true) throws {
         model.receive(.historyResult(request: try XCTUnwrap(messages.history), serviceInstance: testIdentity.serviceInstance,
-            session: model.selected?.id ?? model.route!.session, entries: entries, events: events, next: next, done: done, error: nil))
+            session: model.selected?.id ?? model.route!.session, entries: entries, events: events, next: next, done: done, truncated: nil, error: nil))
     }
     private func entry(_ id: Int = 1, text: String = "保存的完整回复") -> HistoryEntry {
         HistoryEntry(id: id, kind: "assistant", content: .object(["text": .string(text)]), payload: nil, at: 1, source: nil)
@@ -1799,7 +1799,7 @@ extension NativeTests {
         let (model, messages) = browser()
         let old = try XCTUnwrap(messages.catalog)
         model.search = "新搜索"; model.refresh()
-        model.receive(.sessionsResult(request: old, serviceInstance: testIdentity.serviceInstance, sessions: [sessionRow("old")], error: nil))
+        model.receive(.sessionsResult(request: old, serviceInstance: testIdentity.serviceInstance, sessions: [sessionRow("old")], total: nil, truncated: nil, error: nil))
         XCTAssertTrue(model.rows.isEmpty)
         try catalog(model, messages, [sessionRow()])
         model.disconnect()
@@ -1902,7 +1902,7 @@ extension NativeTests {
         else { XCTFail("没有分页请求") }
         let late = try XCTUnwrap(messages.history)
         model.selection = ["two"]; model.choose()
-        model.receive(.historyResult(request: late, serviceInstance: testIdentity.serviceInstance, session: "one", entries: [entry(2)], events: [], next: nil, done: true, error: nil))
+        model.receive(.historyResult(request: late, serviceInstance: testIdentity.serviceInstance, session: "one", entries: [entry(2)], events: [], next: nil, done: true, truncated: nil, error: nil))
         XCTAssertTrue(model.entries.isEmpty)
         XCTAssertTrue(messages.reads.isEmpty)
     }
@@ -2728,5 +2728,28 @@ extension NativeTests {
         var finished = false
         model.requestQuit { finished = true }
         try await eventually { finished }
+    }
+
+    @MainActor func testSlice0ConfigurationAdoptionAndValidationAlignments() throws {
+        let adoption = ConfigurationAdoption(stamp: nil, error: nil, preferencesStamp: "p1")
+        let encoded = try JSONEncoder().encode(adoption)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertTrue(json.keys.contains("stamp"), "stamp 为 nil 时必须显式编码为 JSON null")
+        XCTAssertTrue(json["stamp"] is NSNull)
+        XCTAssertEqual(try JSONDecoder().decode(ConfigurationAdoption.self, from: encoded), adoption)
+
+        let badWorkJSON = Data("""
+        {"session":"s1","title":"t","workspace":[],"state":"idle","since":1,"gen":null,"affected":false,"archived":false,"canArchive":true,"terminalOpen":false,"queuedInputs":-1}
+        """.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(NativeWork.self, from: badWorkJSON))
+
+        let ghostty = try TerminalLauncher.ghosttyScript(
+            workspace: URL(fileURLWithPath: "/tmp/ws"),
+            customMagicHome: nil,
+            executable: URL(fileURLWithPath: "/opt/magic/bin/magic"),
+            session: "sess-1",
+            openMode: .newTab
+        )
+        XCTAssertTrue(ghostty.contains("/opt/magic/bin/magic"))
     }
 }
