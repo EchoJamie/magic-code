@@ -11,10 +11,13 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { Server, ServerWebSocket } from 'bun'
 import {
-  CLUSTER_MAX_FRAME_BYTES,
+  CLUSTER_BUSINESS_MAX_FRAME_BYTES,
+  CLUSTER_HANDSHAKE_MAX_FRAME_BYTES,
   CLUSTER_MAX_SEND_BACKLOG_BYTES,
+  CLUSTER_MAX_UNAUTH_INBOUND,
   CLUSTER_PATH,
   CLUSTER_PROTOCOL,
+  CLUSTER_SLOW_CONSUMER_GRACE_MS,
   decodeClusterWireMessage,
   parseClusterEndpoint,
   type ClusterAction,
@@ -60,7 +63,8 @@ const DEFAULT_BACKOFF_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 16_00
 const DEFAULT_JITTER_RATIO = 0.2
 const DEFAULT_WAKE_WATCH_INTERVAL_MS = 2_000
 const DEFAULT_WAKE_JUMP_THRESHOLD_MS = 10_000
-const MAX_UNAUTH_INBOUND_CONNS = 32
+
+export type ClusterSendPriority = 'high' | 'normal'
 
 export type ClusterServiceTimings = {
   readonly handshakeTimeoutMs?: number
@@ -70,6 +74,7 @@ export type ClusterServiceTimings = {
   readonly jitterRatio?: number
   readonly wakeWatchIntervalMs?: number
   readonly wakeJumpThresholdMs?: number
+  readonly slowConsumerGraceMs?: number
   readonly now?: () => number
 }
 
@@ -104,7 +109,14 @@ export type ClusterService = {
   start(): Promise<void>
   reload(): Promise<void>
   getProjection(): ClusterProjection
+  getSelfNodeId(): ClusterNodeId | undefined
+  getPeer(nodeId: ClusterNodeId): ClusterPeerStatus | undefined
   subscribe(listener: (projection: ClusterProjection) => void): () => void
+  sendToPeer(nodeId: ClusterNodeId, msg: ClusterWireMessage, priority?: ClusterSendPriority): boolean
+  onPeerMessage(listener: (nodeId: ClusterNodeId, msg: ClusterWireMessage) => void): () => void
+  onPeerState(
+    listener: (nodeId: ClusterNodeId, state: ClusterPeerConnectionState, peer: ClusterPeerStatus) => void,
+  ): () => void
   applyAction(action: ClusterAction): Promise<ClusterActionOutcome>
   reconnectNow(nodeId?: ClusterNodeId): Promise<void>
   close(): Promise<void>
@@ -118,7 +130,8 @@ type ActiveConnection = {
   readonly connId: string
   readonly direction: 'outbound' | 'inbound'
   readonly initiatorNodeId: ClusterNodeId
-  send(msg: ClusterWireMessage): void
+  send(msg: ClusterWireMessage, priority?: ClusterSendPriority): boolean
+  drain(): void
   close(code?: number, reason?: string): void
   closed: boolean
   pingTimer?: ReturnType<typeof setInterval>
@@ -236,6 +249,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
   const jitterRatio = Math.min(0.2, Math.max(0, options.timings?.jitterRatio ?? DEFAULT_JITTER_RATIO))
   const wakeWatchIntervalMs = options.timings?.wakeWatchIntervalMs ?? DEFAULT_WAKE_WATCH_INTERVAL_MS
   const wakeJumpThresholdMs = options.timings?.wakeJumpThresholdMs ?? DEFAULT_WAKE_JUMP_THRESHOLD_MS
+  const slowConsumerGraceMs = options.timings?.slowConsumerGraceMs ?? CLUSTER_SLOW_CONSUMER_GRACE_MS
   const now = options.timings?.now ?? Date.now
   const dataLocation = options.dataLocation ?? options.magic.base
 
@@ -257,6 +271,11 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
   const peers = new Map<ClusterNodeId, PeerRuntime>()
   const inboundConns = new Map<number, InboundConnection>()
   const subscribers = new Set<(projection: ClusterProjection) => void>()
+  const peerMessageListeners = new Set<(nodeId: ClusterNodeId, msg: ClusterWireMessage) => void>()
+  const peerStateListeners = new Set<
+    (nodeId: ClusterNodeId, state: ClusterPeerConnectionState, peer: ClusterPeerStatus) => void
+  >()
+  const lastEmittedPeers = new Map<ClusterNodeId, ClusterPeerStatus>()
 
   const safeLog = (
     level: 'debug' | 'info' | 'warn' | 'error',
@@ -315,18 +334,60 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     }
   }
 
+  const dispatchPeerMessage = (nodeId: ClusterNodeId, msg: ClusterWireMessage): void => {
+    for (const listener of [...peerMessageListeners]) {
+      try {
+        listener(nodeId, msg)
+      } catch {
+        // 业务订阅异常不破坏集群传输连接
+      }
+    }
+  }
+
   let lastProjectionJson = ''
   const emitProjection = (): void => {
     if (closed) return
     const projection = buildProjection()
+    const currentById = new Map(projection.peers.map((p) => [p.nodeId, p]))
+    const changedPeers: { nodeId: ClusterNodeId; state: ClusterPeerConnectionState; peer: ClusterPeerStatus }[] = []
+
+    for (const [prevId, prevStatus] of lastEmittedPeers) {
+      if (!currentById.has(prevId)) {
+        lastEmittedPeers.delete(prevId)
+        if (prevStatus.state !== 'offline') {
+          changedPeers.push({ nodeId: prevId, state: 'offline', peer: { ...prevStatus, state: 'offline' } })
+        }
+      }
+    }
+    for (const status of projection.peers) {
+      const prev = lastEmittedPeers.get(status.nodeId)
+      if (prev?.state !== status.state) {
+        lastEmittedPeers.set(status.nodeId, status)
+        changedPeers.push({ nodeId: status.nodeId, state: status.state, peer: status })
+      } else {
+        lastEmittedPeers.set(status.nodeId, status)
+      }
+    }
+
     const serialized = JSON.stringify(projection)
-    if (serialized === lastProjectionJson) return
-    lastProjectionJson = serialized
-    for (const listener of subscribers) {
-      try {
-        listener(projection)
-      } catch {
-        // 订阅方异常不破坏服务状态机
+    if (serialized !== lastProjectionJson) {
+      lastProjectionJson = serialized
+      for (const listener of subscribers) {
+        try {
+          listener(projection)
+        } catch {
+          // 订阅方异常不破坏服务状态机
+        }
+      }
+    }
+
+    for (const change of changedPeers) {
+      for (const listener of [...peerStateListeners]) {
+        try {
+          listener(change.nodeId, change.state, change.peer)
+        } catch {
+          // 订阅方异常不破坏服务状态机
+        }
       }
     }
   }
@@ -350,29 +411,170 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     conn.pendingPingId = undefined
   }
 
-  const sendClusterFrame = (
-    direction: 'outbound' | 'inbound',
-    wireMsg: ClusterWireMessage,
-    bufferedBytes: () => number,
-    write: (payload: string) => void,
-    close: (code: number, reason: string) => void,
-  ): void => {
-    const payload = JSON.stringify(wireMsg)
-    const bytes = Buffer.byteLength(payload, 'utf8')
-    if (bytes > CLUSTER_MAX_FRAME_BYTES) {
-      safeLog('warn', `cluster.${direction}.frame_too_large`, { bytes, type: wireMsg.t })
-      return
+  const isHighPriorityMessage = (wireMsg: ClusterWireMessage): boolean => {
+    switch (wireMsg.t) {
+      case 'ping':
+      case 'pong':
+      case 'error':
+      case 'summary':
+      case 'rpc.res':
+      case 'stream.opened':
+      case 'stream.close':
+        return true
+      case 'stream.frame': {
+        const innerT = wireMsg.payload['t']
+        return innerT === 'stop' || innerT === 'stop.confirm' || innerT === 'question.answer' || innerT === 'bye'
+      }
+      default:
+        return false
     }
-    if (bufferedBytes() + bytes > CLUSTER_MAX_SEND_BACKLOG_BYTES) {
-      safeLog('warn', `cluster.${direction}.backlog_exceeded`, {
-        buffered: bufferedBytes(),
-        bytes,
-        limit: CLUSTER_MAX_SEND_BACKLOG_BYTES,
-      })
-      close(1009, 'send-backlog-exceeded')
-      return
+  }
+
+  const createFrameSender = (params: {
+    readonly direction: 'outbound' | 'inbound'
+    readonly bufferedBytes: () => number
+    readonly write: (payload: string) => boolean
+    readonly close: (code: number, reason: string) => void
+    readonly isClosed: () => boolean
+    readonly schedulePoll?: boolean
+  }) => {
+    type QueuedFrame = { readonly payload: string; readonly bytes: number; readonly high: boolean }
+    const highQueue: QueuedFrame[] = []
+    const normalQueue: QueuedFrame[] = []
+    let queuedBytes = 0
+    let inBacklog = false
+    let backlogWarned = false
+    let lastProgressAt = now()
+    let lastBuffered = 0
+    let graceTimer: ReturnType<typeof setTimeout> | undefined
+    let pollTimer: ReturnType<typeof setTimeout> | undefined
+
+    const clearTimers = (): void => {
+      if (graceTimer !== undefined) { clearTimeout(graceTimer); graceTimer = undefined }
+      if (pollTimer !== undefined) { clearTimeout(pollTimer); pollTimer = undefined }
     }
-    write(payload)
+
+    const totalBacklog = (): number => queuedBytes + params.bufferedBytes()
+
+    const armGrace = (): void => {
+      if (params.isClosed() || totalBacklog() === 0) {
+        if (graceTimer !== undefined) { clearTimeout(graceTimer); graceTimer = undefined }
+        inBacklog = false
+        backlogWarned = false
+        lastBuffered = 0
+        return
+      }
+      const buffered = params.bufferedBytes()
+      if (buffered < lastBuffered) lastProgressAt = now()
+      lastBuffered = buffered
+      if (!inBacklog) {
+        inBacklog = true
+        lastProgressAt = now()
+      }
+      if (graceTimer !== undefined) return
+      const checkMs = Math.max(20, Math.min(500, Math.floor(slowConsumerGraceMs / 4)))
+      graceTimer = setTimeout(() => {
+        graceTimer = undefined
+        if (params.isClosed()) return
+        pump()
+        if (params.isClosed()) return
+        const currentBuffered = params.bufferedBytes()
+        if (currentBuffered < lastBuffered) lastProgressAt = now()
+        lastBuffered = currentBuffered
+        if (totalBacklog() === 0) {
+          inBacklog = false
+          backlogWarned = false
+          return
+        }
+        if (now() - lastProgressAt >= slowConsumerGraceMs) {
+          safeLog('warn', `cluster.${params.direction}.slow_consumer`, {
+            queuedBytes,
+            buffered: currentBuffered,
+            graceMs: slowConsumerGraceMs,
+          })
+          params.close(1001, 'slow-consumer')
+          return
+        }
+        armGrace()
+      }, checkMs)
+      graceTimer.unref?.()
+    }
+
+    const armPoll = (): void => {
+      if (!params.schedulePoll || params.isClosed() || (highQueue.length === 0 && normalQueue.length === 0)) {
+        if (pollTimer !== undefined) { clearTimeout(pollTimer); pollTimer = undefined }
+        return
+      }
+      if (pollTimer !== undefined) return
+      pollTimer = setTimeout(() => {
+        pollTimer = undefined
+        if (!params.isClosed()) pump()
+      }, 10)
+      pollTimer.unref?.()
+    }
+
+    const pump = (): void => {
+      while (!params.isClosed() && (highQueue.length > 0 || normalQueue.length > 0)) {
+        const buffered = params.bufferedBytes()
+        if (highQueue.length === 0 && buffered >= CLUSTER_MAX_SEND_BACKLOG_BYTES) break
+        if (highQueue.length > 0 && buffered >= CLUSTER_MAX_SEND_BACKLOG_BYTES + 262_144) break
+        const next = highQueue.length > 0 ? highQueue.shift()! : normalQueue.shift()!
+        queuedBytes -= next.bytes
+        if (!params.write(next.payload)) {
+          // 还原未写出项（队列顺序保持）并在对端写失败时按断连处理
+          if (next.high) highQueue.unshift(next)
+          else normalQueue.unshift(next)
+          queuedBytes += next.bytes
+          break
+        }
+        lastProgressAt = now()
+      }
+      armGrace()
+      armPoll()
+    }
+
+    return {
+      send(wireMsg: ClusterWireMessage, priority?: ClusterSendPriority): boolean {
+        if (params.isClosed()) return false
+        const payload = JSON.stringify(wireMsg)
+        const bytes = Buffer.byteLength(payload, 'utf8')
+        if (bytes > CLUSTER_BUSINESS_MAX_FRAME_BYTES) {
+          safeLog('warn', `cluster.${params.direction}.frame_too_large`, { bytes, type: wireMsg.t })
+          return false
+        }
+        const high = priority === 'high' || (priority !== 'normal' && isHighPriorityMessage(wireMsg))
+        const limit = high ? CLUSTER_MAX_SEND_BACKLOG_BYTES + 262_144 : CLUSTER_MAX_SEND_BACKLOG_BYTES
+        if (totalBacklog() + bytes > limit) {
+          if (!backlogWarned) {
+            backlogWarned = true
+            safeLog('warn', `cluster.${params.direction}.backlog_saturated`, {
+              buffered: params.bufferedBytes(),
+              queuedBytes,
+              bytes,
+              limit,
+            })
+          }
+          armGrace()
+          return false
+        }
+        if (high) highQueue.push({ payload, bytes, high: true })
+        else normalQueue.push({ payload, bytes, high: false })
+        queuedBytes += bytes
+        pump()
+        return !params.isClosed()
+      },
+      drain(): void {
+        if (!params.isClosed()) pump()
+      },
+      clear(): void {
+        highQueue.length = 0
+        normalQueue.length = 0
+        queuedBytes = 0
+        inBacklog = false
+        backlogWarned = false
+        clearTimers()
+      },
+    }
   }
 
   const sendHeartbeatPing = (peer: PeerRuntime, conn: ActiveConnection): void => {
@@ -738,7 +940,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         failOutboundFatal('PROTOCOL_ERROR')
         return
       }
-      if (rawByteLength(data) > CLUSTER_MAX_FRAME_BYTES) {
+      if (rawByteLength(data) > (attempt.authenticated ? CLUSTER_BUSINESS_MAX_FRAME_BYTES : CLUSTER_HANDSHAKE_MAX_FRAME_BYTES)) {
         failOutboundFatal('PROTOCOL_ERROR')
         return
       }
@@ -747,7 +949,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         failOutboundFatal('PROTOCOL_ERROR')
         return
       }
-      const msg = decodeClusterWireMessage(text)
+      const msg = decodeClusterWireMessage(text, { authenticated: attempt.authenticated })
       if (msg === undefined) {
         failOutboundFatal('PROTOCOL_ERROR')
         return
@@ -927,24 +1129,42 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             peer.outboundAttempt = undefined
           }
 
+          let outboundClosed = false
+          const outboundSender = createFrameSender({
+            direction: 'outbound',
+            bufferedBytes: () => (ws.readyState === WebSocket.OPEN ? ws.bufferedAmount : 0),
+            write: (payload) => {
+              if (outboundClosed || ws.readyState !== WebSocket.OPEN) return false
+              try {
+                ws.send(payload)
+                return true
+              } catch {
+                outboundClosed = true
+                try { ws.close(1011, 'write-failed') } catch {}
+                return false
+              }
+            },
+            close: (code, reason) => conn.close(code, reason),
+            isClosed: () => outboundClosed || ws.readyState !== WebSocket.OPEN,
+            schedulePoll: true,
+          })
           const conn: ActiveConnection = {
             connId: attempt.connId,
             direction: 'outbound',
             initiatorNodeId: capturedSelfId,
             closed: false,
-            send(wireMsg) {
-              if (this.closed || ws.readyState !== WebSocket.OPEN) return
-              sendClusterFrame(
-                'outbound',
-                wireMsg,
-                () => ws.bufferedAmount,
-                (payload) => ws.send(payload),
-                (code, reason) => this.close(code, reason),
-              )
+            send(wireMsg, priority) {
+              if (this.closed || outboundClosed || ws.readyState !== WebSocket.OPEN) return false
+              return outboundSender.send(wireMsg, priority)
+            },
+            drain() {
+              outboundSender.drain()
             },
             close(code = 1000, reason = 'closing') {
               if (this.closed) return
               this.closed = true
+              outboundClosed = true
+              outboundSender.clear()
               try {
                 ws.close(code, reason)
               } catch {
@@ -1004,6 +1224,15 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
           peer.state = 'attention'
           peer.lastError = 'PROTOCOL_ERROR'
           activeWrapper.close(1008, 'unexpected-handshake-frame')
+          return
+        case 'rpc.req':
+        case 'rpc.res':
+        case 'stream.open':
+        case 'stream.opened':
+        case 'stream.frame':
+        case 'stream.chunk':
+        case 'stream.close':
+          dispatchPeerMessage(peer.nodeId, msg)
           return
       }
     })
@@ -1188,10 +1417,13 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
           return new Response('Upgrade Failed', { status: 400 })
         },
         websocket: {
-          maxPayloadLength: CLUSTER_MAX_FRAME_BYTES * 2,
+          maxPayloadLength: CLUSTER_BUSINESS_MAX_FRAME_BYTES,
           backpressureLimit: CLUSTER_MAX_SEND_BACKLOG_BYTES,
-          closeOnBackpressureLimit: true,
+          closeOnBackpressureLimit: false,
           sendPings: false,
+          drain(ws) {
+            inboundWrappers.get(ws.data.connId)?.drain()
+          },
           open(ws) {
             if (closed) {
               ws.close(1001, 'service-closed')
@@ -1201,7 +1433,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             for (const existing of inboundConns.values()) {
               if (!existing.authenticated && !existing.closed) unauthCount += 1
             }
-            if (unauthCount >= MAX_UNAUTH_INBOUND_CONNS) {
+            if (unauthCount >= CLUSTER_MAX_UNAUTH_INBOUND) {
               try {
                 ws.send(JSON.stringify({ t: 'error', code: 'STORE_UNAVAILABLE' }))
               } catch {
@@ -1243,7 +1475,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             const conn = inboundConns.get(ws.data.connId)
             if (conn === undefined || conn.closed) return
 
-            if (rawByteLength(raw) > CLUSTER_MAX_FRAME_BYTES) {
+            if (rawByteLength(raw) > (conn.authenticated ? CLUSTER_BUSINESS_MAX_FRAME_BYTES : CLUSTER_HANDSHAKE_MAX_FRAME_BYTES)) {
               sendInboundErrorAndClose(ws, conn, 'PROTOCOL_ERROR')
               return
             }
@@ -1252,7 +1484,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
               sendInboundErrorAndClose(ws, conn, 'PROTOCOL_ERROR')
               return
             }
-            const msg = decodeClusterWireMessage(text)
+            const msg = decodeClusterWireMessage(text, { authenticated: conn.authenticated })
             if (msg === undefined) {
               sendInboundErrorAndClose(ws, conn, 'PROTOCOL_ERROR')
               return
@@ -1406,25 +1638,40 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
                 }
                 const peerRuntime = ensurePeerRuntime(peerNodeId, committed.peer)
 
+                const inboundSender = createFrameSender({
+                  direction: 'inbound',
+                  bufferedBytes: () => (conn.closed ? 0 : ws.getBufferedAmount()),
+                  write: (payload) => {
+                    if (conn.closed) return false
+                    try {
+                      // Bun ServerWebSocket.send: >0 已写，-1 已入队背压，0 连接已断
+                      return ws.send(payload) !== 0
+                    } catch {
+                      conn.closed = true
+                      return false
+                    }
+                  },
+                  close: (code, reason) => wrapper.close(code, reason),
+                  isClosed: () => conn.closed || wrapper.closed,
+                  schedulePoll: true,
+                })
                 const wrapper: ActiveConnection = {
                   connId: `in-${conn.connId}`,
                   direction: 'inbound',
                   initiatorNodeId: peerNodeId,
                   closed: false,
-                  send(wireMsg) {
-                    if (this.closed || conn.closed) return
-                    sendClusterFrame(
-                      'inbound',
-                      wireMsg,
-                      () => ws.getBufferedAmount(),
-                      (payload) => { ws.send(payload) },
-                      (code, reason) => this.close(code, reason),
-                    )
+                  send(wireMsg, priority) {
+                    if (this.closed || conn.closed) return false
+                    return inboundSender.send(wireMsg, priority)
+                  },
+                  drain() {
+                    inboundSender.drain()
                   },
                   close(code = 1000, reason = 'closing') {
                     if (this.closed) return
                     this.closed = true
                     conn.closed = true
+                    inboundSender.clear()
                     try {
                       ws.close(code, reason)
                     } catch {
@@ -1486,6 +1733,15 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
                 peerRuntime.lastError = 'PROTOCOL_ERROR'
                 wrapper.send({ t: 'error', code: 'PROTOCOL_ERROR' })
                 wrapper.close(1008, 'unexpected-handshake-frame')
+                return
+              case 'rpc.req':
+              case 'rpc.res':
+              case 'stream.open':
+              case 'stream.opened':
+              case 'stream.frame':
+              case 'stream.chunk':
+              case 'stream.close':
+                dispatchPeerMessage(peerRuntime.nodeId, msg)
                 return
             }
           },
@@ -1710,10 +1966,41 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       return buildProjection()
     },
 
+    getSelfNodeId() {
+      return selfNodeId
+    },
+
+    getPeer(nodeId) {
+      return buildProjection().peers.find((p) => p.nodeId === nodeId)
+    },
+
     subscribe(listener) {
       subscribers.add(listener)
       return () => {
         subscribers.delete(listener)
+      }
+    },
+
+    sendToPeer(nodeId, msg, priority) {
+      if (closed) return false
+      const peer = peers.get(nodeId)
+      if (peer === undefined || peer.state !== 'online' || peer.activeConn === undefined || peer.activeConn.closed) {
+        return false
+      }
+      return peer.activeConn.send(msg, priority)
+    },
+
+    onPeerMessage(listener) {
+      peerMessageListeners.add(listener)
+      return () => {
+        peerMessageListeners.delete(listener)
+      }
+    },
+
+    onPeerState(listener) {
+      peerStateListeners.add(listener)
+      return () => {
+        peerStateListeners.delete(listener)
       }
     },
 
@@ -1909,6 +2196,19 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       for (const peer of peers.values()) {
         closeAllPeerConns(peer, 'service-closed')
       }
+      for (const [peerId, prevStatus] of lastEmittedPeers) {
+        if (prevStatus.state !== 'offline') {
+          const offlinePeer: ClusterPeerStatus = { ...prevStatus, state: 'offline' }
+          for (const listener of [...peerStateListeners]) {
+            try {
+              listener(peerId, 'offline', offlinePeer)
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+      lastEmittedPeers.clear()
       peers.clear()
 
       for (const conn of inboundConns.values()) {
@@ -1927,6 +2227,8 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
 
       await stopListener()
       subscribers.clear()
+      peerMessageListeners.clear()
+      peerStateListeners.clear()
     },
   }
 }

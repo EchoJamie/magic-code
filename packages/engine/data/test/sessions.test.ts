@@ -257,3 +257,39 @@ describe('resolveSession（前缀解析与歧义判定）', () => {
     }
   })
 })
+
+describe('listRecentWorkspaces（最近使用工作区去重与排序）', () => {
+  test('按主根去重、统计会话数、依最近活跃时间降序，并忽略空值或坏数据', () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ['/work/alpha', '/work/extra'] })
+      store.serviceFor('s-1').appendEntry(userEntry('alpha 第一轮', T0))
+      store.serviceFor('s-2').appendEntry(userEntry('alpha 第二轮', T0 + 5000))
+
+      const betaStore = store.forWorkspace(['/work/beta'])
+      betaStore.serviceFor('s-3').appendEntry(userEntry('beta 第一轮', T0 + 2000))
+
+      // 无工作区的纯标题会话与畸形 JSON 行都应安全跳过
+      store.setSessionTitle('s-no-ws', '无工作区', T0 + 9000)
+      const rawDb = new Database(databasePathOf(dir))
+      try {
+        rawDb.query('INSERT INTO sessions (id, at, workspace) VALUES (?, ?, ?)').run('s-bad-ws', T0 + 8000, '{bad-json')
+        rawDb.query('INSERT INTO sessions (id, at, workspace) VALUES (?, ?, ?)').run('s-empty-ws', T0 + 7000, '[]')
+      } finally {
+        rawDb.close()
+      }
+
+      expect(store.listRecentWorkspaces()).toEqual([
+        { path: '/work/alpha', lastUsedAt: T0 + 5000, sessionCount: 2 },
+        { path: '/work/beta', lastUsedAt: T0 + 2000, sessionCount: 1 },
+      ])
+      expect(store.listRecentWorkspaces(1)).toEqual([
+        { path: '/work/alpha', lastUsedAt: T0 + 5000, sessionCount: 2 },
+      ])
+      expect(store.listRecentWorkspaces(0)).toEqual([])
+      store.close()
+    } finally {
+      removeDataDir(dir)
+    }
+  })
+})

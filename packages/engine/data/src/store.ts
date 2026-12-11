@@ -247,6 +247,8 @@ export type RecordsStore = {
    */
   readonly blobs: BlobStore
   listSessions(query?: SessionQuery): Promise<readonly SessionSummary[]>
+  /** 最近用过的工作区列表（按主根去重，依最近活跃时间降序）。 */
+  listRecentWorkspaces(limit?: number): readonly { readonly path: string; readonly lastUsedAt: number; readonly sessionCount: number }[]
   /**
    * **裁决的历史累计**（U28 · `B10` 口径的跨会话面）——本工作区的会话们走过的全部裁决，
    * 按 `decider` 分成两格（见 `DecisionHistory`）。
@@ -503,6 +505,13 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   const selectSessionsByPrefix = db.query<SessionRow, [string]>(
     `${sessionSelect("WHERE s.id LIKE ? ESCAPE '\\'")} LIMIT 12`,
   )
+  const selectRecentWorkspaces = db.query<{ workspace: string; at: number }, []>(
+    `SELECT s.${SESSION_WORKSPACE_COLUMN} AS workspace,
+            COALESCE((SELECT MAX(e.at) FROM ${ENTRIES_TABLE} e WHERE e.session=s.id), s.at) AS at
+       FROM ${SESSIONS_TABLE} s
+      WHERE s.${SESSION_WORKSPACE_COLUMN} IS NOT NULL
+      ORDER BY at DESC`,
+  )
   const selectLatest = db.query<{ id: string }, []>(`${sessionSelect('WHERE COALESCE(root.archived, s.archived)=0')} LIMIT 1`)
   const selectArchiveRoot = db.query<{ id: string; archived: number }, [string]>(`
     SELECT COALESCE(root.id, s.id) AS id, COALESCE(root.archived, s.archived) AS archived
@@ -757,6 +766,32 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     return db.query<SessionRow, [NamedParams]>(sessionSelect(where)).all(params).map(summaryOf)
   }
 
+  function listRecentWorkspaces(limit = 20): readonly { readonly path: string; readonly lastUsedAt: number; readonly sessionCount: number }[] {
+    if (limit <= 0) return []
+    const byPath = new Map<string, { lastUsedAt: number; sessionCount: number }>()
+    for (const row of selectRecentWorkspaces.all()) {
+      let roots: readonly string[]
+      try {
+        roots = parseWorkspace(row.workspace)
+      } catch {
+        continue
+      }
+      if (!Array.isArray(roots) || typeof roots[0] !== 'string' || roots[0].trim() === '') continue
+      const primary = roots[0]
+      const existing = byPath.get(primary)
+      if (existing === undefined) {
+        byPath.set(primary, { lastUsedAt: row.at, sessionCount: 1 })
+      } else {
+        existing.sessionCount += 1
+        if (row.at > existing.lastUsedAt) existing.lastUsedAt = row.at
+      }
+    }
+    return [...byPath.entries()]
+      .map(([path, info]) => ({ path, lastUsedAt: info.lastUsedAt, sessionCount: info.sessionCount }))
+      .sort((a, b) => b.lastUsedAt - a.lastUsedAt || a.path.localeCompare(b.path))
+      .slice(0, limit)
+  }
+
   /** 最近一条——与 `listSessions()` 同序（见端口注：两处一个序，启动落点才与列表头名一致）。 */
   function latestSession(): SessionId | undefined {
     return selectLatest.get()?.id
@@ -912,6 +947,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     blobs,
 
     listSessions,
+    listRecentWorkspaces,
     latestSession,
     decisionHistory,
     hasSession,
