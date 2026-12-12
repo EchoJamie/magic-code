@@ -16,8 +16,11 @@ struct TerminalCommand {
     }
 
     /// Pure clipboard command (D2): never emits `MAGIC_HOME=` or `cd --`.
-    static func copyCommand(session: String) -> String {
-        "magic resume \(shellToken(session))"
+    static func copyCommand(session: String, nodeId: String? = nil) -> String {
+        if let nodeId {
+            return "magic --node \(shellToken(nodeId)) resume \(shellToken(session))"
+        }
+        return "magic resume \(shellToken(session))"
     }
 
     /// In-process AppleScript command when launching terminals that lack separate cwd/env properties.
@@ -25,10 +28,14 @@ struct TerminalCommand {
         workspace: URL,
         customMagicHome: URL? = nil,
         executable: URL? = nil,
-        session: String
+        session: String,
+        nodeId: String? = nil
     ) -> String {
         let prefix = customMagicHome.map { "MAGIC_HOME=\(quote($0.path)) " } ?? ""
         let bin = executable.map { quote($0.path) } ?? "magic"
+        if let nodeId {
+            return "\(prefix)\(bin) --node \(shellToken(nodeId)) resume \(shellToken(session))"
+        }
         return "cd -- \(quote(workspace.path)) && \(prefix)\(bin) resume \(shellToken(session))"
     }
 }

@@ -123,17 +123,25 @@ struct TerminalLauncher {
         customMagicHome: URL?,
         executable: URL? = nil,
         session: String,
-        openMode: TerminalOpenMode
+        openMode: TerminalOpenMode,
+        nodeId: String? = nil
     ) throws -> String {
-        let cwdLiteral = try appleScriptString(workspace.path)
         let bin = executable.map { TerminalCommand.quote($0.path) } ?? "magic"
-        let inputLiteral = try appleScriptString("\(bin) resume \(TerminalCommand.shellToken(session))")
+        let commandText = if let nodeId {
+            "\(bin) --node \(TerminalCommand.shellToken(nodeId)) resume \(TerminalCommand.shellToken(session))"
+        } else {
+            "\(bin) resume \(TerminalCommand.shellToken(session))"
+        }
+        let inputLiteral = try appleScriptString(commandText)
         var lines = [
             "tell application id \"com.mitchellh.ghostty\"",
             "    set cfg to new surface configuration",
-            "    set initial working directory of cfg to \(cwdLiteral)",
-            "    set initial input of cfg to \(inputLiteral) & linefeed"
         ]
+        if nodeId == nil {
+            let cwdLiteral = try appleScriptString(workspace.path)
+            lines.append("    set initial working directory of cfg to \(cwdLiteral)")
+        }
+        lines.append("    set initial input of cfg to \(inputLiteral) & linefeed")
         if let customMagicHome {
             let envLiteral = try appleScriptString("MAGIC_HOME=\(customMagicHome.path)")
             lines.append("    set environment variables of cfg to {\(envLiteral)}")
@@ -156,13 +164,15 @@ struct TerminalLauncher {
         workspace: URL,
         customMagicHome: URL?,
         executable: URL? = nil,
-        session: String
+        session: String,
+        nodeId: String? = nil
     ) throws -> String {
         let command = TerminalCommand.shellExecutionCommand(
             workspace: workspace,
             customMagicHome: customMagicHome,
             executable: executable,
-            session: session
+            session: session,
+            nodeId: nodeId
         )
         let cmdLiteral = try appleScriptString(command)
         return [
@@ -178,13 +188,15 @@ struct TerminalLauncher {
         customMagicHome: URL?,
         executable: URL? = nil,
         session: String,
-        openMode: TerminalOpenMode
+        openMode: TerminalOpenMode,
+        nodeId: String? = nil
     ) throws -> String {
         let command = TerminalCommand.shellExecutionCommand(
             workspace: workspace,
             customMagicHome: customMagicHome,
             executable: executable,
-            session: session
+            session: session,
+            nodeId: nodeId
         )
         let cmdLiteral = try appleScriptString(command)
         if openMode == .newTab {
@@ -241,9 +253,10 @@ struct TerminalLauncher {
         customMagicHome: URL?,
         executable: URL? = nil,
         session: String,
+        nodeId: String? = nil,
         copyText: (String) -> Void
     ) async -> TerminalLaunchOutcome {
-        let copied = TerminalCommand.copyCommand(session: session)
+        let copied = TerminalCommand.copyCommand(session: session, nodeId: nodeId)
         let target = resolveTerminal(preferred: preferred)
         guard target != .copyOnly else {
             copyText(copied)
@@ -263,8 +276,9 @@ struct TerminalLauncher {
 
         if target == .warp {
             copyText(copied)
+            let localWarpPath = nodeId == nil ? workspace : FileManager.default.homeDirectoryForCurrentUser
             guard let appURL = applicationURL(for: .warp),
-                  let url = warpURL(workspace: workspace, openMode: openMode) else {
+                  let url = warpURL(workspace: localWarpPath, openMode: openMode) else {
                 return TerminalLaunchOutcome(
                     terminal: .copyOnly,
                     status: .fallbackCopied(reason: "无法构造 Warp 打开链接", needsAutomationPermission: false),
@@ -309,14 +323,16 @@ struct TerminalLauncher {
                     customMagicHome: customMagicHome,
                     executable: executable,
                     session: session,
-                    openMode: openMode
+                    openMode: openMode,
+                    nodeId: nodeId
                 )
             case .terminal:
                 script = try terminalAppScript(
                     workspace: workspace,
                     customMagicHome: customMagicHome,
                     executable: executable,
-                    session: session
+                    session: session,
+                    nodeId: nodeId
                 )
             case .iterm2:
                 script = try iterm2Script(
@@ -324,7 +340,8 @@ struct TerminalLauncher {
                     customMagicHome: customMagicHome,
                     executable: executable,
                     session: session,
-                    openMode: openMode
+                    openMode: openMode,
+                    nodeId: nodeId
                 )
             case .auto, .warp, .copyOnly:
                 copyText(copied)

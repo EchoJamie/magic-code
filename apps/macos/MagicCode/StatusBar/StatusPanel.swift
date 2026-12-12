@@ -30,13 +30,20 @@ struct StatusPanel: View {
     private var width: CGFloat { min(360, (NSScreen.main?.visibleFrame.width ?? 1024) - 32) }
     private var scrollLimit: CGFloat { max(120, min(520, (NSScreen.main?.visibleFrame.height ?? 720) - 220)) }
 
+    private var onlinePeerCount: Int {
+        model.cluster?.peers.filter { $0.state == .online }.count ?? 0
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 MagicBrandIcon(size: 32)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Magic Code").font(.system(size: 14, weight: .semibold))
-                    Label("Engine · \(engineStatus)", systemImage: model.isCurrent ? "circle.fill" : "circle")
+                    Label(
+                        onlinePeerCount > 0 ? "Engine · \(engineStatus) · \(onlinePeerCount) 节点在线" : "Engine · \(engineStatus)",
+                        systemImage: model.isCurrent ? "circle.fill" : "circle"
+                    )
                         .font(.system(size: 11))
                         .foregroundStyle(model.isCurrent ? MagicStyle.success : .secondary)
                 }
@@ -89,7 +96,7 @@ struct StatusPanel: View {
                                         Text("\(works.count)").font(.system(size: 11)).foregroundStyle(.tertiary)
                                     }.padding(.horizontal, 4)
 
-                                    ForEach(works) { work in
+                                    ForEach(works, id: \.routingKey) { work in
                                         Group {
                                             if group == .needsYou || group == .uncertain {
                                                 sentinelCard(work, group: group)
@@ -204,7 +211,7 @@ struct StatusPanel: View {
             metaLine(work)
             if let question = inlineQuestion {
                 PendingQuestionBannerView(question: question, busy: model.governanceBusy, online: model.isCurrent, compact: true) { answer in
-                    model.answerQuestion(answer)
+                    model.answerQuestion(answer, nodeId: work.remoteNodeId)
                 }
             }
             HStack(spacing: 8) {
@@ -235,7 +242,7 @@ struct StatusPanel: View {
         let resultUnread = group == .results
         let summary = workSummary(work, resultUnread: resultUnread)
         return StatusCompactRow(
-            focused: focused == work.id,
+            focused: focused == work.routingKey.storageKey,
             openWorkbench: { model.openWorkInWorkbench(work); dismiss() },
             openTerminal: { model.openInTerminal(work) },
             stopWork: work.affected && model.isCurrent && work.gen != nil ? { model.prepareStop(work) } : nil,
@@ -245,7 +252,7 @@ struct StatusPanel: View {
             stale: stale,
             metaLine: { AnyView(metaLine(work)) }
         )
-        .focused($focused, equals: work.id)
+        .focused($focused, equals: work.routingKey.storageKey)
         .onKeyPress(.return) { model.openWorkInWorkbench(work); dismiss(); return .handled }
         .onChange(of: focused) { _, id in if id == work.id { listFocus = id } }
         .accessibilityIdentifier("work-\(work.id)")
@@ -253,9 +260,15 @@ struct StatusPanel: View {
     }
 
     private func metaLine(_ work: NativeWork) -> some View {
-        let sameTitle = model.works.filter { $0.id != work.id && $0.title == work.title && $0.project == work.project }
+        let sameTitle = model.works.filter { $0.routingKey != work.routingKey && $0.title == work.title && $0.project == work.project }
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
+                if let remoteNodeName = work.remoteNodeName {
+                    Text("[\(remoteNodeName)]")
+                        .fontWeight(.medium)
+                        .foregroundStyle(MagicStyle.accent)
+                        .lineLimit(1)
+                }
                 Image(systemName: "folder")
                 Text(work.project).lineLimit(1)
                 if let gitLabel = work.git?.displayLabel {
@@ -407,9 +420,14 @@ struct QuitImpactList: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(affected) { work in
+                ForEach(affected, id: \.routingKey) { work in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(work.title).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 4) {
+                            if let nodeName = work.remoteNodeName {
+                                Text("[\(nodeName)]").font(.caption).foregroundStyle(MagicStyle.accent)
+                            }
+                            Text(work.title).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+                        }
                         Text(work.statusText).foregroundStyle(.secondary)
                         if let path = work.workspace.first { Text(path).font(.caption).foregroundStyle(.secondary) }
                     }.frame(maxWidth: .infinity, alignment: .leading)

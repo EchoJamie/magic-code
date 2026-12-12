@@ -90,6 +90,7 @@ enum AppLanguage: String, CaseIterable {
     let isValidation: Bool
     var copyText: (String) -> Void = { text in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
     var terminalLaunchHandler: ((PreferredTerminal, TerminalOpenMode, URL, URL?, URL?, String, @escaping (String) -> Void) async -> TerminalLaunchOutcome)?
+    var remoteTerminalLaunchHandler: ((PreferredTerminal, TerminalOpenMode, URL, URL?, URL?, String, String?, @escaping (String) -> Void) async -> TerminalLaunchOutcome)?
     let notifications: NotificationCoordinator
     private let defaults: UserDefaults
     @Published private(set) var engineBusy = false
@@ -106,7 +107,7 @@ enum AppLanguage: String, CaseIterable {
         return (configSynced && prefsSynced) ? "Engine 已采用当前配置" : "配置已保存，等待 Engine 采用"
     }
     private var panelVisible = false
-    private var noticeInspections: [String: (session: String, identity: ServiceIdentity, continuation: CheckedContinuation<NativeWork?, Never>)] = [:]
+    private var noticeInspections: [String: (key: WorkKey, identity: ServiceIdentity, continuation: CheckedContinuation<NativeWork?, Never>)] = [:]
     private var stoppingRequests: [String: String] = [:]
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempts = 0
@@ -155,16 +156,17 @@ enum AppLanguage: String, CaseIterable {
         sessions.send = { [weak self] request in self?.observer?.send(request) }
         sessions.copy = { [weak self] session in
             guard let self else { return }
-            self.copyText(TerminalCommand.copyCommand(session: session.id))
+            self.copyText(TerminalCommand.copyCommand(session: session.id, nodeId: session.remoteNodeId))
             self.actionMessage = "已复制"
         }
         sessions.openInTerminal = { [weak self] session in
             guard let self else { return }
             let workspace = session.workspace?.first.map { URL(fileURLWithPath: $0) } ?? self.userHome
-            self.openInTerminal(workspace: workspace, session: session.id)
+            self.openInTerminal(workspace: workspace, session: session.id, nodeId: session.remoteNodeId)
         }
         notifications.userLooking = { [weak self] session, id in self?.sessions.isPresenting(session: session, notice: id) == true }
-        notifications.currentWorks = { [weak self] sessions in await self?.currentNoticeWorks(sessions) ?? [] }
+        notifications.currentWorks = { [weak self] sessions in await self?.currentNoticeWorks(sessions.map { WorkKey(session: $0) }) ?? [] }
+        notifications.currentWorksByKey = { [weak self] keys in await self?.currentNoticeWorks(keys) ?? [] }
         notifications.failure = { [weak self] text in self?.actionMessage = text }
         notifications.openRoute = { [weak self] route in self?.openNotification(route) }
         #if DEBUG
@@ -350,6 +352,10 @@ enum AppLanguage: String, CaseIterable {
                 pendingWakeClusterReconnect = false
                 triggerWakeClusterReconnect()
             }
+            notifications.deliveredForKey = { [weak self] receiver, nodeId, ids in
+                guard let self, self.identity == received else { return }
+                self.observer?.send(.delivered(serviceInstance: received.serviceInstance, receiver: receiver, ids: ids, nodeId: nodeId))
+            }
             notifications.delivered = { [weak self] receiver, ids in
                 guard let self, self.identity == received else { return }
                 self.observer?.send(.delivered(serviceInstance: received.serviceInstance, receiver: receiver, ids: ids))
@@ -370,7 +376,8 @@ enum AppLanguage: String, CaseIterable {
         case .projection(let projection): apply(projection)
         case .inspected(let request, let work, _):
             if let pending = noticeInspections.removeValue(forKey: request) {
-                pending.continuation.resume(returning: isCurrent && pending.identity == identity && work?.session == pending.session ? work : nil)
+                let matched = isCurrent && pending.identity == identity && work?.routingKey == pending.key
+                pending.continuation.resume(returning: matched ? work : nil)
                 return
             }
             sessions.receive(response)
@@ -621,11 +628,11 @@ enum AppLanguage: String, CaseIterable {
     }
     func stop(_ work: NativeWork) {
         guard isCurrent, let gen = work.gen, let service = identity?.serviceInstance,
-              let current = works.first(where: { $0.id == work.id }), current.gen == gen, current.affected else {
+              let current = works.first(where: { $0.routingKey == work.routingKey }), current.gen == gen, current.affected else {
             actionMessage = "工作已结束或状态已改变，请重新核对。"; return
         }
         let request = UUID().uuidString; stoppingRequests[request] = work.session
-        observer?.send(.stop(request: request, serviceInstance: service, session: work.session, gen: gen))
+        observer?.send(.stop(request: request, serviceInstance: service, session: work.session, gen: gen, nodeId: work.remoteNodeId))
     }
     func panelVisibility(_ visible: Bool) {
         panelVisible = visible; list.update(works, interacting: visible)
@@ -636,15 +643,15 @@ enum AppLanguage: String, CaseIterable {
         noticeInspections.removeAll()
         for request in pending { request.continuation.resume(returning: nil) }
     }
-    private func currentNoticeWorks(_ sessions: [String]) async -> [NativeWork] {
+    private func currentNoticeWorks(_ keys: [WorkKey]) async -> [NativeWork] {
         guard isCurrent, let identity, let connection = observer else { return [] }
         var works: [NativeWork] = []
-        for session in Set(sessions) {
+        for key in Set(keys) {
             guard isCurrent, self.identity == identity, observer === connection else { return [] }
             let work: NativeWork? = await withCheckedContinuation { continuation in
                 let request = UUID().uuidString
-                noticeInspections[request] = (session, identity, continuation)
-                connection.send(.inspect(request: request, session: session, notice: nil))
+                noticeInspections[request] = (key, identity, continuation)
+                connection.send(.inspect(request: request, session: key.session, notice: nil, nodeId: key.nodeId))
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(3))
                     self?.noticeInspections.removeValue(forKey: request)?.continuation.resume(returning: nil)
@@ -663,20 +670,20 @@ enum AppLanguage: String, CaseIterable {
     func manageSettings() { showSettingsWindow?() }
     func openWorkInWorkbench(_ work: NativeWork) {
         if let notice = work.currentNotice, notice.unread, let identity {
-            openNotification(NoticeRoute(nodeId: identity.nodeId, base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice))
+            openNotification(NoticeRoute(nodeId: work.remoteNodeId ?? identity.nodeId, base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice))
         } else {
-            sessions.open(session: work.session)
+            sessions.open(session: work.session, nodeId: work.remoteNodeId)
             showMainWindow?()
         }
     }
     func viewReason(_ work: NativeWork) {
         guard let identity, let notice = work.currentNotice else { return }
-        openNotification(NoticeRoute(nodeId: identity.nodeId, base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice))
+        openNotification(NoticeRoute(nodeId: work.remoteNodeId ?? identity.nodeId, base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice))
     }
     func archive(_ work: NativeWork) {
         guard isCurrent, work.canArchive, identity != nil else { return }
         let request = UUID().uuidString
-        sessions.manage([SessionManagement(session: work.session, action: "archive")], request: request)
+        sessions.manage([SessionManagement(session: work.session, action: "archive", nodeId: work.remoteNodeId)], request: request)
     }
     private func sendGovernanceRequest(_ build: (String, String) -> NativeRequest) {
         guard isCurrent, !governanceBusy, let service = identity?.serviceInstance else { return }
@@ -693,19 +700,19 @@ enum AppLanguage: String, CaseIterable {
             }
         }
     }
-    func answerQuestion(_ answer: NativeQuestionAnswer) {
+    func answerQuestion(_ answer: NativeQuestionAnswer, nodeId: String? = nil) {
         sendGovernanceRequest { request, service in
-            .answerQuestion(request: request, serviceInstance: service, answer: answer)
+            .answerQuestion(request: request, serviceInstance: service, answer: answer, nodeId: nodeId)
         }
     }
-    func toggleGoal(session: String, action: String, text: String? = nil) {
+    func toggleGoal(session: String, action: String, text: String? = nil, nodeId: String? = nil) {
         sendGovernanceRequest { request, service in
-            .toggleGoal(request: request, serviceInstance: service, session: session, action: action, text: text)
+            .toggleGoal(request: request, serviceInstance: service, session: session, action: action, text: text, nodeId: nodeId)
         }
     }
-    func resolveCollaboration(session: String, delegation: Int, action: String) {
+    func resolveCollaboration(session: String, delegation: Int, action: String, nodeId: String? = nil) {
         sendGovernanceRequest { request, service in
-            .resolveCollaboration(request: request, serviceInstance: service, session: session, delegation: delegation, action: action)
+            .resolveCollaboration(request: request, serviceInstance: service, session: session, delegation: delegation, action: action, nodeId: nodeId)
         }
     }
     func readOfflineCluster() {
@@ -857,7 +864,7 @@ enum AppLanguage: String, CaseIterable {
         }
     }
     func resumeCommand(_ work: NativeWork) -> String {
-        TerminalCommand.copyCommand(session: work.session)
+        TerminalCommand.copyCommand(session: work.session, nodeId: work.remoteNodeId)
     }
     func copyCommand(_ work: NativeWork) {
         copyText(resumeCommand(work))
@@ -876,9 +883,9 @@ enum AppLanguage: String, CaseIterable {
     }
     func openInTerminal(_ work: NativeWork) {
         let workspace = work.workspace.first.map { URL(fileURLWithPath: $0) } ?? userHome
-        openInTerminal(workspace: workspace, session: work.session)
+        openInTerminal(workspace: workspace, session: work.session, nodeId: work.remoteNodeId)
     }
-    func openInTerminal(workspace: URL, session: String) {
+    func openInTerminal(workspace: URL, session: String, nodeId: String? = nil) {
         let preferred = preferredTerminal
         let openMode = terminalOpenMode
         let customBase = customMagicHome
@@ -886,7 +893,9 @@ enum AppLanguage: String, CaseIterable {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let outcome: TerminalLaunchOutcome
-            if let handler = self.terminalLaunchHandler {
+            if let remoteHandler = self.remoteTerminalLaunchHandler {
+                outcome = await remoteHandler(preferred, openMode, workspace, customBase, executable, session, nodeId, self.copyText)
+            } else if nodeId == nil, let handler = self.terminalLaunchHandler {
                 outcome = await handler(preferred, openMode, workspace, customBase, executable, session, self.copyText)
             } else {
                 outcome = await TerminalLauncher.launch(
@@ -896,6 +905,7 @@ enum AppLanguage: String, CaseIterable {
                     customMagicHome: customBase,
                     executable: executable,
                     session: session,
+                    nodeId: nodeId,
                     copyText: self.copyText
                 )
             }

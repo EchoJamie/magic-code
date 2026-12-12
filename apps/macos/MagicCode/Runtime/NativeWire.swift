@@ -398,9 +398,10 @@ struct WorkOrigin: Codable, Equatable {
 struct WorkKey: Hashable, Equatable, Codable {
     let nodeId: String?
     let session: String
+    var storageKey: String { "\(nodeId ?? "local")::\(session)" }
     init(nodeId: String? = nil, session: String) { self.nodeId = nodeId; self.session = session }
-    init(work: NativeWork) { self.init(nodeId: work.origin?.nodeId, session: work.session) }
-    init(session: NativeSession) { self.init(nodeId: session.origin?.nodeId, session: session.id) }
+    init(work: NativeWork) { self.init(nodeId: work.remoteNodeId, session: work.session) }
+    init(session: NativeSession) { self.init(nodeId: session.remoteNodeId, session: session.id) }
 }
 struct NativeWork: Codable, Equatable, Identifiable {
     let background: Int?
@@ -484,7 +485,11 @@ struct NativeWork: Codable, Equatable, Identifiable {
         try c.encodeIfPresent(queuedInputs, forKey: .queuedInputs)
         try c.encodeIfPresent(origin, forKey: .origin)
     }
+    var isRemote: Bool { origin?.isRemote == true }
+    var remoteNodeId: String? { origin?.isRemote == true ? origin?.nodeId : nil }
+    var remoteNodeName: String? { origin?.isRemote == true ? origin?.nodeName : nil }
     var workKey: WorkKey { WorkKey(work: self) }
+    var routingKey: WorkKey { workKey }
     var backgroundText: String? { background.map { $0 > 0 ? "\($0) 个后台命令运行中" : nil } ?? "后台命令数量待确认" }
     var id: String { session }
     var project: String { workspace.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "未选项目" }
@@ -1253,7 +1258,11 @@ struct NativeSession: Codable, Equatable, Identifiable {
     let recentInput: String?
     let recentProgress: String?
     var origin: WorkOrigin? = nil
+    var isRemote: Bool { origin?.isRemote == true }
+    var remoteNodeId: String? { origin?.isRemote == true ? origin?.nodeId : nil }
+    var remoteNodeName: String? { origin?.isRemote == true ? origin?.nodeName : nil }
     var workKey: WorkKey { WorkKey(session: self) }
+    var routingKey: WorkKey { workKey }
     var displayTitle: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? "未命名会话" }
     private enum Keys: String, CodingKey {
         case background, id, title, at, workspace, archived, canArchive, terminalOpen, state, reason, recentInput, recentProgress, origin

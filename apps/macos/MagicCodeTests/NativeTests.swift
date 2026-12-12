@@ -2791,4 +2791,135 @@ extension NativeTests {
         {"t":"native.stop","request":"r","serviceInstance":"s","session":"s1","gen":1,"nodeId":"not-hex"}
         """.utf8)))
     }
+
+    func testSlice5RemoteTerminalCommandsAndGhosttyScriptOmitLocalCd() throws {
+        let peerA = String(repeating: "a", count: 64)
+        let remoteWorkspace = URL(fileURLWithPath: "/Users/mini/remote-only-proj")
+        let localCmd = TerminalCommand.shellExecutionCommand(workspace: remoteWorkspace, session: "s-1")
+        XCTAssertTrue(localCmd.contains("cd -- "))
+
+        let copyRemote = TerminalCommand.copyCommand(session: "s-1", nodeId: peerA)
+        XCTAssertEqual(copyRemote, "magic --node \(peerA) resume s-1")
+
+        let shellRemote = TerminalCommand.shellExecutionCommand(
+            workspace: remoteWorkspace,
+            customMagicHome: URL(fileURLWithPath: "/Users/mbp/sandbox"),
+            executable: URL(fileURLWithPath: "/opt/magic/bin/magic"),
+            session: "s-1",
+            nodeId: peerA
+        )
+        XCTAssertFalse(shellRemote.contains("cd -- "))
+        XCTAssertTrue(shellRemote.contains("MAGIC_HOME='/Users/mbp/sandbox'"))
+        XCTAssertTrue(shellRemote.contains("'/opt/magic/bin/magic' --node \(peerA) resume s-1"))
+
+        let ghosttyRemote = try TerminalLauncher.ghosttyScript(
+            workspace: remoteWorkspace,
+            customMagicHome: nil,
+            executable: URL(fileURLWithPath: "/opt/magic/bin/magic"),
+            session: "s-1",
+            openMode: .newTab,
+            nodeId: peerA
+        )
+        XCTAssertFalse(ghosttyRemote.contains("initial working directory"))
+        XCTAssertTrue(ghosttyRemote.contains("--node \(peerA) resume s-1"))
+    }
+
+    @MainActor func testSlice5NotificationWorkKeyIsolationAndDeliveredForKey() async throws {
+        let peerA = String(repeating: "a", count: 64)
+        let entryNodeId = String(repeating: "e", count: 64)
+        let entryIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let baseWork = try work()
+        let sharedNotice = AttentionItem(id: "n-same", session: "shared-s", kind: .done, at: 500, detail: "完成详情", unread: true, deliveredTo: [], fact: "f1")
+        let remoteOrigin: [String: Any] = [
+            "nodeId": peerA,
+            "nodeName": "Mac mini",
+            "dataLocation": "/Users/mini/.magic",
+            "serviceInstance": "svc-mini",
+            "isRemote": true,
+        ]
+        let encodedNotice = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sharedNotice))
+        let localWork = try changed(baseWork, [
+            "session": "shared-s", "title": "本地任务", "state": "idle", "affected": false, "archived": false, "terminalOpen": false,
+            "currentNotice": encodedNotice,
+        ])
+        let remoteWork = try changed(baseWork, [
+            "session": "shared-s", "title": "远端任务", "state": "idle", "affected": false, "archived": false, "terminalOpen": false,
+            "origin": remoteOrigin,
+            "currentNotice": encodedNotice,
+        ])
+
+        var workList = WorkList()
+        workList.update([localWork, remoteWork], interacting: true)
+        XCTAssertEqual(workList.rows(.results, works: [localWork, remoteWork]).count, 2)
+
+        var sent: [NoticeDelivery] = []
+        var inspectedKeys: [WorkKey] = []
+        var acked: [(receiver: String, nodeId: String?, ids: [String])] = []
+        let coord = NotificationCoordinator(send: { sent.append($0) }, remove: { _ in })
+        coord.receiverId = "macos:entry"
+        coord.enabled = true
+        coord.currentWorksByKey = { keys in
+            inspectedKeys.append(contentsOf: keys)
+            return [localWork, remoteWork]
+        }
+        coord.deliveredForKey = { receiver, nodeId, ids in
+            acked.append((receiver, nodeId, ids))
+        }
+
+        coord.beginConnection(NativeProjection(serviceInstance: entryIdentity.serviceInstance, revision: 1, accepting: true, works: []), identity: entryIdentity)
+        coord.observe(NativeProjection(serviceInstance: entryIdentity.serviceInstance, revision: 2, accepting: true, works: [localWork, remoteWork]), identity: entryIdentity)
+        try await eventually({ sent.count == 2 })
+
+        XCTAssertEqual(Set(inspectedKeys), Set([WorkKey(nodeId: nil, session: "shared-s"), WorkKey(nodeId: peerA, session: "shared-s")]))
+        XCTAssertTrue(sent.contains(where: { $0.route.nodeId == peerA && $0.subtitle.hasPrefix("[Mac mini]") }))
+        XCTAssertTrue(sent.contains(where: { $0.route.nodeId == entryNodeId && !$0.subtitle.hasPrefix("[Mac mini]") }))
+        XCTAssertTrue(acked.contains(where: { $0.nodeId == peerA && $0.ids == ["n-same"] }))
+        XCTAssertTrue(acked.contains(where: { $0.nodeId == nil && $0.ids == ["n-same"] }))
+    }
+
+    @MainActor func testSlice5SessionBrowserRemoteRoutingAndNodeFilter() throws {
+        let peerA = String(repeating: "a", count: 64)
+        let entryNodeId = String(repeating: "e", count: 64)
+        let identity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        var sentRequests: [NativeRequest] = []
+        let browser = SessionBrowserModel()
+        browser.send = { sentRequests.append($0) }
+        browser.connect(identity: identity, current: true, works: [])
+
+        let remoteOrigin = WorkOrigin(nodeId: peerA, nodeName: "Mac mini", dataLocation: "/Users/mini/.magic", serviceInstance: "svc-mini", isRemote: true)
+        let notice = AttentionItem(id: "n-r", session: "s-remote", kind: .needsYou, at: 100, detail: "需要确认", unread: true, deliveredTo: [], fact: "f")
+        let route = NoticeRoute(nodeId: peerA, base: identity.base, serviceInstance: identity.serviceInstance, session: "s-remote", notice: notice)
+        browser.open(route: route)
+
+        XCTAssertNil(browser.historyError)
+        XCTAssertTrue(sentRequests.contains {
+            if case let .inspect(_, session, _, nodeId) = $0 { return session == "s-remote" && nodeId == peerA }
+            return false
+        })
+
+        let localRow = NativeSession(id: "s-local", title: "本地会话", at: 100, workspace: ["/Users/mbp/p"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
+        let remoteRow = NativeSession(id: "s-remote", title: "远端会话", at: 200, workspace: ["/Users/mini/p"], archived: false, canArchive: true, terminalOpen: false, state: .running, reason: nil, recentInput: nil, recentProgress: nil, origin: remoteOrigin)
+
+        browser.open(route: nil)
+        guard case let .sessions(catReq, _, _, _, _) = sentRequests.last else {
+            return XCTFail("expected .sessions request")
+        }
+        browser.receive(.sessionsResult(request: catReq, serviceInstance: identity.serviceInstance, sessions: [localRow, remoteRow], total: 2, truncated: nil, error: nil))
+
+        XCTAssertTrue(browser.hasRemoteSessions)
+        XCTAssertEqual(browser.availableRemoteNodes.map(\.id), [peerA])
+        XCTAssertEqual(browser.displayedRows.count, 2)
+        browser.nodeFilter = "local"
+        XCTAssertEqual(browser.displayedRows.map(\.id), ["s-local"])
+        browser.nodeFilter = peerA
+        XCTAssertEqual(browser.displayedRows.map(\.id), ["s-remote"])
+
+        browser.manage([SessionManagement(session: remoteRow.id, action: "archive", nodeId: remoteRow.remoteNodeId)])
+        XCTAssertTrue(sentRequests.contains {
+            if case let .manage(_, _, items) = $0 {
+                return items.first?.session == "s-remote" && items.first?.nodeId == peerA && items.first?.action == "archive"
+            }
+            return false
+        })
+    }
 }

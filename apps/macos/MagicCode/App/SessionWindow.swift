@@ -29,6 +29,7 @@ import AppKit
 
     @Published var archived = false
     @Published var catalogFilter: CatalogFilter = .all
+    @Published var nodeFilter: String = ""
     @Published var selectedTab: WorkbenchTab = .conversation
     @Published var inspectorVisible = false
     @Published var search = ""
@@ -88,14 +89,50 @@ import AppKit
     @Published private(set) var active = false
     private var visibleNotice: String?
     private var readNotice: String?
-    private var works: [String: NativeWork] = [:]
+    private var openedNodeId: String?
+    private var worksByKey: [WorkKey: NativeWork] = [:]
     private var selectedByView: [Bool: Set<String>] = [:]
     private var selectionAfterRefresh: Set<String>?
 
+    var activeNodeId: String? {
+        if let route {
+            return route.nodeId == identity?.nodeId ? nil : route.nodeId
+        }
+        return selected?.remoteNodeId ?? detailWork?.remoteNodeId ?? openedNodeId
+    }
+
+    var availableRemoteNodes: [(id: String, name: String)] {
+        var seen = Set<String>()
+        var result: [(id: String, name: String)] = []
+        for row in rows {
+            if let nodeId = row.remoteNodeId, let name = row.remoteNodeName, seen.insert(nodeId).inserted {
+                result.append((id: nodeId, name: name))
+            }
+        }
+        for work in worksByKey.values {
+            if let nodeId = work.remoteNodeId, let name = work.remoteNodeName, seen.insert(nodeId).inserted {
+                result.append((id: nodeId, name: name))
+            }
+        }
+        return result
+    }
+
+    var hasRemoteSessions: Bool {
+        rows.contains(where: \.isRemote) || worksByKey.values.contains(where: \.isRemote)
+    }
+
     var displayedRows: [NativeSession] {
-        guard catalogFilter == .active else { return rows }
-        return rows.filter { row in
-            row.state == .running || row.state == .waiting || row.state == .stopping || row.terminalOpen || works[row.id]?.affected == true
+        let nodeFiltered: [NativeSession]
+        if nodeFilter == "local" {
+            nodeFiltered = rows.filter { !$0.isRemote }
+        } else if !nodeFilter.isEmpty {
+            nodeFiltered = rows.filter { $0.remoteNodeId == nodeFilter }
+        } else {
+            nodeFiltered = rows
+        }
+        guard catalogFilter == .active else { return nodeFiltered }
+        return nodeFiltered.filter { row in
+            row.state == .running || row.state == .waiting || row.state == .stopping || row.terminalOpen || work(for: row.id, nodeId: row.remoteNodeId)?.affected == true
         }
     }
 
@@ -105,7 +142,7 @@ import AppKit
         guard let route, selection.contains(route.session), let work = detailWork else { return nil }
         return NativeSession(background: work.background, id: work.session, title: work.title, at: work.since, workspace: work.workspace,
             archived: work.archived, canArchive: work.canArchive, terminalOpen: work.terminalOpen, state: work.state,
-            reason: work.reason, recentInput: nil, recentProgress: nil)
+            reason: work.reason, recentInput: nil, recentProgress: nil, origin: work.origin)
     }
 
     var eligible: [NativeSession] { rows.filter { selection.contains($0.id) && (archived || $0.canArchive) } }
@@ -113,8 +150,14 @@ import AppKit
     var readingSession: String? { route?.session ?? selected?.id }
     var routeIsCurrent: Bool { route?.notice.id == detailWork?.currentNotice?.id && detailWork?.archived == false }
 
-    func work(for sessionId: String) -> NativeWork? {
-        works[sessionId] ?? (detailWork?.session == sessionId ? detailWork : nil)
+    func work(for sessionId: String, nodeId: String? = nil) -> NativeWork? {
+        if let hit = worksByKey[WorkKey(nodeId: nodeId, session: sessionId)] {
+            return hit
+        }
+        if nodeId == nil, let fallback = worksByKey.values.first(where: { $0.session == sessionId }) {
+            return fallback
+        }
+        return detailWork?.session == sessionId && (nodeId == nil || detailWork?.remoteNodeId == nodeId) ? detailWork : nil
     }
 
     var selectedWorkNode: NativeWorkNode? {
@@ -132,8 +175,10 @@ import AppKit
     func connect(identity: ServiceIdentity?, current: Bool, works: [NativeWork]) {
         if self.identity != identity { disconnect() }
         self.identity = identity; online = current
-        self.works = Dictionary(uniqueKeysWithValues: works.map { ($0.id, $0) })
-        if let target = readingSession { detailWork = self.works[target] ?? detailWork }
+        self.worksByKey = Dictionary(works.map { ($0.routingKey, $0) }, uniquingKeysWith: { _, last in last })
+        if let target = readingSession {
+            detailWork = work(for: target, nodeId: activeNodeId) ?? detailWork
+        }
         if opened && current {
             refresh(); if route != nil && inspectRequest == nil { locate() }
             if historyExpanded && !entries.isEmpty { history(refreshCurrent: true) }
@@ -153,18 +198,23 @@ import AppKit
             resetMemory()
             compactDetail = true
             selectedTab = .conversation
+            openedNodeId = route.nodeId == identity?.nodeId ? nil : route.nodeId
             self.route = route; readNotice = nil; visibleNotice = nil; historyExpanded = true
             search = ""; workspace = []; selection = [route.session]; selectionAfterRefresh = nil
             entries = []; events = []; detailWork = nil; rename = nil; memberSession = nil; selectedWorkNodeId = nil
             historyRequest = nil; inspectRequest = nil; reading = false; next = nil; done = false; historyError = nil
             locate()
-        } else { refresh() }
+        } else {
+            openedNodeId = nil
+            refresh()
+        }
     }
 
-    func open(session sessionId: String) {
+    func open(session sessionId: String, nodeId: String? = nil) {
         opened = true
         resetMemory()
         route = nil
+        openedNodeId = nodeId
         archived = false
         catalogFilter = .all
         selectedTab = .conversation
@@ -213,11 +263,11 @@ import AppKit
     func choose() {
         if selection.isEmpty { showCatalog() }
         if route != nil && selection == Set([route!.session]) { return }
-        if route?.session != selected?.id { route = nil; detailWork = nil }
+        if route?.session != selected?.id { route = nil; detailWork = nil; openedNodeId = selected?.remoteNodeId }
         resetMemory()
         inspectRequest = nil; readNotice = nil; memberSession = nil; selectedWorkNodeId = nil
         entries = []; events = []; next = nil; done = false; historyError = nil; historyRequest = nil; reading = false; historyRetries = 0; rename = nil; visibleNotice = nil
-        detailWork = selection.count == 1 ? selection.first.flatMap { works[$0] } : nil
+        detailWork = selection.count == 1 ? selected.flatMap { work(for: $0.id, nodeId: $0.remoteNodeId) } : nil
         inspectSelection()
         if historyExpanded, selected != nil { history() }
         if memoryExpanded || selectedTab == .memory { readMemory() }
@@ -227,7 +277,7 @@ import AppKit
         guard online, !reading, let session = selected?.id ?? route?.session else { return }
         historyRetries += 1
         let request = UUID().uuidString; historyRequest = request; refreshingCurrent = refreshCurrent; reading = true; historyError = nil
-        send?(.history(request: request, session: session, after: refreshCurrent ? nil : next, source: route?.notice.source ?? memberSession.map { AttentionSource(session: $0) }))
+        send?(.history(request: request, session: session, after: refreshCurrent ? nil : next, source: route?.notice.source ?? memberSession.map { AttentionSource(session: $0) }, nodeId: activeNodeId))
         expire(request)
     }
 
@@ -256,7 +306,7 @@ import AppKit
         noteQuery = input
         let request = UUID().uuidString; memoryRequest = request; memoryReading = true; memoryError = nil
         materialPages = []; materialTarget = nil
-        send?(.memory(request: request, session: session, query: input)); expire(request)
+        send?(.memory(request: request, session: session, query: input, nodeId: activeNodeId)); expire(request)
     }
 
     func openNote(_ path: String) {
@@ -292,7 +342,7 @@ import AppKit
     func readKnowledge(offset: Int? = nil) {
         guard online, !knowledgeReading, let session = memorySession else { return }
         let request = UUID().uuidString; knowledgeRequest = request; knowledgeReading = true; knowledgeError = nil
-        send?(.knowledge(request: request, session: session, query: KnowledgeQuery(offset: offset))); expire(request)
+        send?(.knowledge(request: request, session: session, query: KnowledgeQuery(offset: offset), nodeId: activeNodeId)); expire(request)
     }
 
     func readSource(_ source: MemorySource, path: String? = nil, inputRef: String? = nil, knowledge: String? = nil, next: Bool = false) {
@@ -301,7 +351,7 @@ import AppKit
         materialTarget = (source, path, inputRef, knowledge)
         inspectorVisible = true
         let request = UUID().uuidString; memoryRequest = request; memoryReading = true; memoryError = nil
-        send?(.memorySource(request: request, session: session, source: source, path: path, inputRef: inputRef, knowledge: knowledge)); expire(request)
+        send?(.memorySource(request: request, session: session, source: source, path: path, inputRef: inputRef, knowledge: knowledge, nodeId: activeNodeId)); expire(request)
     }
 
     var showingSource: Bool { materialTarget != nil }
@@ -336,7 +386,7 @@ import AppKit
     private func inspectSelection() {
         guard route == nil, online, let selected, inspectRequest == nil else { return }
         let request = UUID().uuidString; inspectRequest = request
-        send?(.inspect(request: request, session: selected.id, notice: nil)); expire(request)
+        send?(.inspect(request: request, session: selected.id, notice: nil, nodeId: selected.remoteNodeId ?? openedNodeId)); expire(request)
     }
 
     func retryLocation() { locate() }
@@ -344,13 +394,13 @@ import AppKit
     private func locate() {
         guard let route else { return }
         guard online, let identity else { historyError = "Magic Engine 未连接；已保留通知目标，可连接后重新读取。"; return }
-        guard route.nodeId == identity.nodeId,
-              URL(fileURLWithPath: route.base).resolvingSymlinksInPath().path == URL(fileURLWithPath: identity.base).resolvingSymlinksInPath().path else {
+        guard URL(fileURLWithPath: route.base).resolvingSymlinksInPath().path == URL(fileURLWithPath: identity.base).resolvingSymlinksInPath().path else {
             historyError = "通知属于另一数据位置：\(route.base)。请在设置中明确切换后读取。"; return
         }
         // Old callbacks may read their source, but must never acknowledge a new Engine instance.
         let request = UUID().uuidString; inspectRequest = request
-        send?(.inspect(request: request, session: route.session, notice: nil)); expire(request)
+        let targetNodeId = route.nodeId == identity.nodeId ? nil : route.nodeId
+        send?(.inspect(request: request, session: route.session, notice: nil, nodeId: targetNodeId)); expire(request)
     }
 
     func manage(_ items: [SessionManagement], request: String = UUID().uuidString) {
@@ -360,20 +410,23 @@ import AppKit
     }
 
     func answerQuestion(_ answer: NativeQuestionAnswer, request: String = UUID().uuidString) {
+        let nodeId = activeNodeId
         sendGovernance(request: request) { service in
-            .answerQuestion(request: request, serviceInstance: service, answer: answer)
+            .answerQuestion(request: request, serviceInstance: service, answer: answer, nodeId: nodeId)
         }
     }
 
     func toggleGoal(session: String, action: String, text: String? = nil, request: String = UUID().uuidString) {
+        let nodeId = activeNodeId
         sendGovernance(request: request) { service in
-            .toggleGoal(request: request, serviceInstance: service, session: session, action: action, text: text)
+            .toggleGoal(request: request, serviceInstance: service, session: session, action: action, text: text, nodeId: nodeId)
         }
     }
 
     func resolveCollaboration(session: String, delegation: Int, action: String, request: String = UUID().uuidString) {
+        let nodeId = activeNodeId
         sendGovernance(request: request) { service in
-            .resolveCollaboration(request: request, serviceInstance: service, session: session, delegation: delegation, action: action)
+            .resolveCollaboration(request: request, serviceInstance: service, session: session, delegation: delegation, action: action, nodeId: nodeId)
         }
     }
 
@@ -418,7 +471,7 @@ import AppKit
         guard opened, online, active, let notice = readingNotice, notice.unread, visibleNotice == notice.id, let identity,
               route == nil || route?.serviceInstance == identity.serviceInstance, readNotice != notice.id else { return }
         readNotice = notice.id
-        send?(.read(serviceInstance: identity.serviceInstance, ids: [notice.id]))
+        send?(.read(serviceInstance: identity.serviceInstance, ids: [notice.id], nodeId: activeNodeId))
     }
 
     private func expire(_ request: String) {
@@ -467,7 +520,7 @@ import AppKit
             if let pending = selectionAfterRefresh { selection = pending; selectionAfterRefresh = nil }
             if route == nil {
                 selection.formIntersection(Set(rows.map(\.id)))
-                detailWork = selected.flatMap { works[$0.id] ?? (detailWork?.session == $0.id ? detailWork : nil) }
+                detailWork = selected.flatMap { work(for: $0.id, nodeId: $0.remoteNodeId) }
                 inspectSelection()
                 if historyExpanded && selected != nil && entries.isEmpty && !done && !reading && historyRetries < 3 && historyError == nil { history() }
             }
@@ -567,6 +620,16 @@ struct SessionWindow: View {
                 }
             }
             .frame(maxWidth: 180)
+            if model.hasRemoteSessions {
+                Picker("节点", selection: $model.nodeFilter) {
+                    Text("全部节点").tag("")
+                    Text("本机").tag("local")
+                    ForEach(model.availableRemoteNodes, id: \.id) { node in
+                        Text(node.name).tag(node.id)
+                    }
+                }
+                .frame(maxWidth: 120)
+            }
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
@@ -579,7 +642,7 @@ struct SessionWindow: View {
             if let selected = model.selected, !selected.archived {
                 Menu {
                     Button("在首选终端接回") { model.openSelectedInTerminal() }
-                    Button("复制 magic resume \(selected.id.prefix(8))…") { model.copySelected() }
+                    Button(selected.isRemote ? "复制跨节点恢复命令" : "复制 magic resume \(selected.id.prefix(8))…") { model.copySelected() }
                     if appModel != nil {
                         Divider()
                         Button("终端偏好设置…") { appModel?.rememberSettingsCategory("general"); appModel?.manageSettings() }
@@ -689,6 +752,15 @@ struct SessionWindow: View {
                             Text(roots.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: " · ")).tag(roots)
                         }
                     }.labelsHidden().frame(maxWidth: 150)
+                    if model.hasRemoteSessions {
+                        Picker("节点", selection: $model.nodeFilter) {
+                            Text("全部节点").tag("")
+                            Text("本机").tag("local")
+                            ForEach(model.availableRemoteNodes, id: \.id) { node in
+                                Text(node.name).tag(node.id)
+                            }
+                        }.labelsHidden().frame(maxWidth: 110)
+                    }
                     searchField
                     Button("刷新", systemImage: "arrow.clockwise") { model.refresh() }
                         .labelStyle(.iconOnly).disabled(!model.online)
@@ -743,13 +815,19 @@ struct SessionWindow: View {
             } else {
                 List(selection: $model.selection) {
                     ForEach(model.displayedRows) { row in
-                        let liveWork = model.work(for: row.id)
+                        let liveWork = model.work(for: row.id, nodeId: row.remoteNodeId)
                         let isSelected = model.selection.contains(row.id)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 Image(systemName: row.archived ? "archivebox" : row.state.symbol)
                                     .font(.caption)
                                     .foregroundStyle(row.archived ? .secondary : row.state.color)
+                                if let remoteNodeName = row.remoteNodeName {
+                                    Text("[\(remoteNodeName)]")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(MagicStyle.accent)
+                                        .lineLimit(1)
+                                }
                                 Text(row.displayTitle)
                                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                                     .lineLimit(1)
@@ -817,7 +895,7 @@ struct SessionWindow: View {
                 Text("已选择 \(model.selection.count) 项会话").font(.title2.weight(.semibold))
                 if !model.eligible.isEmpty {
                     Button("\(model.archived ? "恢复" : "归档") \(model.eligible.count) 项") {
-                        model.manage(model.eligible.map { SessionManagement(session: $0.id, action: model.archived ? "restore" : "archive") })
+                        model.manage(model.eligible.map { SessionManagement(session: $0.id, action: model.archived ? "restore" : "archive", nodeId: $0.remoteNodeId) })
                     }.buttonStyle(.borderedProminent).disabled(model.busy || !model.online)
                 }
                 if model.eligible.count < model.selection.count {
@@ -856,14 +934,22 @@ struct SessionWindow: View {
                             HStack(spacing: 8) {
                                 TextField("会话名称", text: Binding(get: { model.rename ?? "" }, set: { model.rename = $0 }))
                                     .textFieldStyle(.roundedBorder)
-                                    .onSubmit { model.manage([SessionManagement(session: row.id, action: "rename", title: model.rename)]) }
+                                    .onSubmit { model.manage([SessionManagement(session: row.id, action: "rename", title: model.rename, nodeId: row.remoteNodeId)]) }
                                     .onExitCommand { model.rename = nil }
                                 Button("取消") { model.rename = nil }
-                                Button("保存") { model.manage([SessionManagement(session: row.id, action: "rename", title: model.rename)]) }
+                                Button("保存") { model.manage([SessionManagement(session: row.id, action: "rename", title: model.rename, nodeId: row.remoteNodeId)]) }
                                     .buttonStyle(.borderedProminent).disabled(model.busy || !model.online)
                             }
                         } else {
                             HStack(spacing: 8) {
+                                if let remoteNodeName = row.remoteNodeName {
+                                    Text("[\(remoteNodeName)]")
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(MagicStyle.accent.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(MagicStyle.accent)
+                                }
                                 Text(row.displayTitle).font(.system(size: 22, weight: .semibold)).textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
                                 if !row.archived {
@@ -893,7 +979,7 @@ struct SessionWindow: View {
                     HStack(spacing: 6) {
                         if row.archived {
                             Button("恢复会话", systemImage: "arrow.uturn.backward") {
-                                model.manage([SessionManagement(session: row.id, action: "restore")])
+                                model.manage([SessionManagement(session: row.id, action: "restore", nodeId: row.remoteNodeId)])
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(model.busy || !model.online)
@@ -908,10 +994,10 @@ struct SessionWindow: View {
                             }
                             .buttonStyle(.borderedProminent)
                             Menu {
-                                Button("复制 magic resume 命令") { model.copySelected() }.disabled(!model.online)
+                                Button(row.isRemote ? "复制跨节点恢复命令" : "复制 magic resume 命令") { model.copySelected() }.disabled(!model.online)
                                 Button("改名") { model.rename = row.displayTitle }.disabled(model.busy || !model.online)
                                 if row.canArchive {
-                                    Button("归档") { model.manage([SessionManagement(session: row.id, action: "archive")]) }
+                                    Button("归档") { model.manage([SessionManagement(session: row.id, action: "archive", nodeId: row.remoteNodeId)]) }
                                         .disabled(model.busy || !model.online)
                                 }
                             } label: { Image(systemName: "ellipsis.circle") }
@@ -1442,7 +1528,7 @@ struct SessionWindow: View {
                             LabeledContent("Git 分支", value: gitLabel)
                         }
                         LabeledContent("纯净命令") {
-                            Button("复制 magic resume") { model.copySelected() }.controlSize(.small).disabled(!model.online)
+                            Button(model.selected?.isRemote == true ? "复制跨节点恢复命令" : "复制 magic resume") { model.copySelected() }.controlSize(.small).disabled(!model.online)
                         }
                     }
                 }
@@ -1454,7 +1540,9 @@ struct SessionWindow: View {
                                 Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                                 Spacer()
                                 Button { appModel?.copyText(path) } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.borderless)
-                                Button { revealSettingPath(path) } label: { Image(systemName: "folder") }.buttonStyle(.borderless)
+                                if model.selected?.isRemote != true {
+                                    Button { revealSettingPath(path) } label: { Image(systemName: "folder") }.buttonStyle(.borderless)
+                                }
                             }
                         }
                     }
