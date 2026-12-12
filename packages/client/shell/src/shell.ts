@@ -6,6 +6,7 @@ import { createMemoryPicker } from './boards/records/memory-picker.ts'
 import { createSessionPicker } from './boards/records/session-picker.ts'
 import { CONFIG_SPACE_TOGGLES, createConfigController } from './controllers/config-controller.ts'
 import { createClusterController } from './controllers/cluster-controller.ts'
+import { createTargetController } from './controllers/target-controller.ts'
 import { createPathsSkillsController } from './controllers/paths-skills-controller.ts'
 import { createWorkPanelController } from './controllers/work-panel-controller.ts'
 import { routeGlobalShortcut, routeOverlayKey } from './store/keymap.ts'
@@ -210,6 +211,9 @@ export type ShellOptions = {
   readonly voiceEnabled?: boolean | undefined
   readonly cluster?: import('./view.ts').ClusterPort | undefined
   readonly initialOverlay?: 'cluster' | undefined
+  readonly target?: import('./view.ts').TargetPort | undefined
+  readonly targetContext?: import('@magic/contracts').WorkContextSnapshot | undefined
+  readonly targetStatus?: import('./view.ts').TargetStatusView | null | undefined
 
   readonly inputReady?: boolean | undefined
 
@@ -385,6 +389,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   // 一个 token 都还没用（`magic resume <id>` 那一趟是例外：那一条的账这一侧不知道，
   // 照旧省掉那一格，见 `ShellOptions.openingSession`）。
   const openedWindow = options.contextWindow ?? null
+  const initialTargetContext = options.targetContext ?? options.target?.currentContext()
+  const initialTargetStatus = options.targetStatus ?? options.target?.currentStatus() ?? null
   let view = withBanner(
     patchStatus(
       withContextWindow(
@@ -396,8 +402,10 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
           spinnerStyle: options.spinnerStyle,
           voiceEnabled: options.voiceEnabled,
           turnDuration: options.turnDuration,
-          workspace: workspaceLabelOf(options.workspaceRoots),
+          workspace: workspaceLabelOf(initialTargetContext !== undefined && initialTargetContext.workspace.length > 0 ? initialTargetContext.workspace : options.workspaceRoots),
           gitState: options.gitState ?? null,
+          targetContext: initialTargetContext,
+          targetStatus: initialTargetStatus,
         }),
         openedWindow,
       ),
@@ -1086,6 +1094,85 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     closePrompt: () => prompt.clear(),
   })
 
+  const applyTargetContext = (context: import('@magic/contracts').WorkContextSnapshot): void => {
+    if (disposed) return
+    const prev = view.targetContext
+    const nextWorkspace = context.workspace.length === 0 ? null : workspaceLabelOf(context.workspace)
+    const sameOrigin = prev?.origin.nodeId === context.origin.nodeId && prev?.origin.isRemote === context.origin.isRemote
+    const sameWorkspace = prev !== undefined
+      && prev.workspace.length === context.workspace.length
+      && prev.workspace.every((item, idx) => item === context.workspace[idx])
+    if (sameOrigin && sameWorkspace) {
+      if (prev !== context) commit({ ...view, targetContext: context })
+      return
+    }
+    const nextStatus = view.targetStatus?.nodeId === context.origin.nodeId ? view.targetStatus : null
+    const cleared = appendReceipt(
+      {
+        ...view,
+        targetContext: context,
+        targetStatus: nextStatus,
+        workspace: nextWorkspace,
+        gitState: null,
+        sessionId: null,
+        round: null,
+        rows: [],
+        settled: [],
+        plan: { entry: null, plan: null },
+        archived: false,
+        compactions: [],
+        catalog: [],
+        page: view.page + 1,
+        status: {
+          ...view.status,
+          state: 'idle',
+          session: null,
+          amount: null,
+          usage: null,
+          hint: idleHintOf({ ...view, status: { ...view.status, state: 'idle' } }),
+        },
+      },
+      `已切换工作目标：${context.origin.isRemote ? `[${context.origin.nodeName}] ` : '本机 '}${context.workspace.join(' ＋ ')}`,
+    )
+    commit(cleared)
+    send({ type: 'model.list' })
+  }
+
+  const applyTargetStatus = (status: import('./view.ts').TargetStatusView): void => {
+    if (disposed) return
+    if (view.targetContext?.origin.nodeId !== status.nodeId) return
+    const prevState = view.targetStatus?.nodeId === status.nodeId ? view.targetStatus.state : undefined
+    let next: ShellView = { ...view, targetStatus: status }
+    if (status.state === 'reconnecting' && prevState !== 'reconnecting') {
+      next = { ...next, toast: { message: `远端节点 ${status.nodeName} 断线重连中…`, tone: 'warn' } }
+    } else if (status.state === 'offline' && prevState !== 'offline') {
+      next = appendReceipt(
+        { ...next, toast: { message: `远端节点 ${status.nodeName} 已离线；可执行 /target 切换`, tone: 'warn' } },
+        `远端节点 ${status.nodeName} 已离线（${status.message ?? '连接断开'}）；可执行 /target 切换其他节点或切回本机。`,
+      )
+    } else if (status.state === 'online' && prevState !== 'online' && prevState !== undefined) {
+      next = appendReceipt(
+        { ...next, toast: { message: `远端节点 ${status.nodeName} 已恢复在线`, tone: 'ok' } },
+        `远端节点 ${status.nodeName} 已恢复在线。`,
+      )
+    }
+    commit(next)
+  }
+
+  const targetCtl = createTargetController({
+    target: options.target,
+    cluster: options.cluster,
+    getView: () => view,
+    commit,
+    showToast,
+    enterLayer: () => enterLayer(),
+    popLayer: () => popLayer(),
+    collapseToInput: () => { layers = []; collapseDock() },
+    openPrompt: (ask) => prompt.open(ask),
+    closePrompt: () => prompt.clear(),
+    onSwitched: applyTargetContext,
+  })
+
   const workPanel = createWorkPanelController({
     getView: () => view,
     commit,
@@ -1563,6 +1650,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   const unsubscribeCluster = options.cluster?.subscribe((projection) => {
     if (!disposed) clusterCtl.refreshActiveClusterView(projection)
   })
+  const unsubscribeTargetContext = options.target?.subscribeContext(applyTargetContext)
+  const unsubscribeTargetStatus = options.target?.subscribeStatus(applyTargetStatus)
   if (options.initialOverlay === 'cluster') {
     clusterCtl.openCluster()
   }
@@ -3136,6 +3225,14 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
           clusterCtl.selectRow(row.value)
           return NONE
         },
+        'target-node': () => {
+          targetCtl.selectRow(row.value)
+          return NONE
+        },
+        'target-workspace': () => {
+          targetCtl.selectRow(row.value)
+          return NONE
+        },
       })
       if (handled !== undefined) return handled
 
@@ -3200,6 +3297,12 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (text.startsWith('/cluster ') || text.trim() === '/cluster') {
       const arg = text.trim() === '/cluster' ? '' : text.trim().slice('/cluster'.length).trim()
       commit(clusterCtl.handleSlash(view, arg))
+      return NONE
+    }
+
+    if (text.startsWith('/target ') || text.trim() === '/target') {
+      const arg = text.trim() === '/target' ? '' : text.trim().slice('/target'.length).trim()
+      commit(targetCtl.handleSlash(view, arg))
       return NONE
     }
 
@@ -3483,6 +3586,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       stopExitClock()
       unsubscribeTransport()
       unsubscribeCluster?.()
+      unsubscribeTargetContext?.()
+      unsubscribeTargetStatus?.()
       watchers.clear()
       // 页签标题是自己写出去的——收摊时清掉（不假装能恢复 shell 原值，见 `tab-title.ts`）
       options.sessionTitleTab?.clear()

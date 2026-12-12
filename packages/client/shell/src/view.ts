@@ -1,4 +1,4 @@
-import type { ClusterAction, ClusterProjection, InputPurpose, MagicConfig, SpinnerStyle, StoredInput } from '@magic/contracts'
+import type { ClusterAction, ClusterNodeId, ClusterProjection, InputPurpose, MagicConfig, SpinnerStyle, StoredInput, WorkContextSnapshot, WorkspaceCandidate } from '@magic/contracts'
 import { isTurnTimingEvent, type TurnTimingEvent } from '@magic/contracts'
 import { foldRound, type RoundTiming } from './boards/conversation/round.ts'
 import { messageRows } from './boards/conversation/work-graph.ts'
@@ -230,6 +230,37 @@ export type ClusterPort = {
   readonly running: () => boolean
 }
 
+export type TargetStatusView = {
+  readonly nodeId: ClusterNodeId
+  readonly nodeName: string
+  readonly state: 'online' | 'reconnecting' | 'offline'
+  readonly message?: string
+}
+
+export type TargetPort = {
+  readonly currentContext: () => WorkContextSnapshot | undefined
+  readonly currentStatus: () => TargetStatusView | undefined
+  readonly subscribeContext: (listener: (context: WorkContextSnapshot) => void) => () => void
+  readonly subscribeStatus: (listener: (status: TargetStatusView) => void) => () => void
+  readonly listWorkspaces: (nodeId?: ClusterNodeId) => Promise<
+    | { readonly ok: true; readonly workspaces: readonly WorkspaceCandidate[] }
+    | { readonly ok: false; readonly error: string }
+  >
+  readonly validateWorkspace: (path: string, nodeId?: ClusterNodeId) => Promise<
+    | { readonly ok: true; readonly resolvedPath: string; readonly gitRepo?: string }
+    | { readonly ok: false; readonly error: string }
+  >
+  readonly switchTarget: (input: {
+    readonly nodeId?: ClusterNodeId
+    readonly workspace?: string
+    readonly session?: SessionId
+    readonly mode?: 'new' | 'resume'
+  }) => Promise<
+    | { readonly ok: true; readonly context: WorkContextSnapshot }
+    | { readonly ok: false; readonly error: string }
+  >
+}
+
 /** 选择器的一行。 */
 export type PickerRow = {
   readonly detail?: readonly string[]
@@ -326,6 +357,8 @@ export type Picker = {
     | 'worktree'
     | 'cluster'
     | 'cluster-peer'
+    | 'target-node'
+    | 'target-workspace'
 
   readonly memory?: import('./boards/records/memory-picker.ts').MemoryPage
   readonly worktree?: {
@@ -416,6 +449,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: '/mcp', summary: '查看外部工具服务器和工具' },
   { name: '/web', summary: '选择网页查询与搜索使用的连接' },
   { name: '/cluster', summary: '查看与管理引擎集群互联（监听、邀请、对端状态）', argHint: '[status|enable|disable|port|export|add|edit|pause|resume|remove|reconnect|reset-pairing]' },
+  { name: '/target', summary: '查看或切换工作节点与远端工作区', argHint: '[节点名|local] [路径]' },
   { name: '/help', summary: '显示帮助' },
 ]
 
@@ -849,6 +883,8 @@ export type ShellView = {
 
   readonly workspace: string | null
   readonly gitState: GitStateEventData | null
+  readonly targetContext?: WorkContextSnapshot | undefined
+  readonly targetStatus?: TargetStatusView | null | undefined
 }
 
 /** 空视图。 */
@@ -862,6 +898,8 @@ export type CreateViewInput = {
   readonly voiceEnabled?: boolean | undefined
   readonly workspace?: string | null | undefined
   readonly gitState?: GitStateEventData | null | undefined
+  readonly targetContext?: WorkContextSnapshot | undefined
+  readonly targetStatus?: TargetStatusView | null | undefined
 }
 
 export function createView(input: CreateViewInput = {}): ShellView {
@@ -926,6 +964,8 @@ export function createView(input: CreateViewInput = {}): ShellView {
     voiceEnabled: input.voiceEnabled === true,
     workspace: input.workspace ?? null,
     gitState: input.gitState ?? null,
+    targetContext: input.targetContext,
+    targetStatus: input.targetStatus ?? null,
   }
 }
 

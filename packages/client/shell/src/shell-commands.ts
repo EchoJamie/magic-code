@@ -31,6 +31,7 @@ export const HELP_LINES: readonly string[] = [
   '  /model refresh [连接]       刷新模型列表',
   '  /mcp [服务器]               查看服务器详情',
   '  /mcp reconnect <服务器>     重连服务器',
+  '  /target [节点] [路径]       切换工作节点与工作区（/target local 返回本机）',
   '快捷键：',
   '  Enter                发送',
   '  Shift+Enter          换行',

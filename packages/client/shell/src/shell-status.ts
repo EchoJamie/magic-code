@@ -32,12 +32,23 @@ export function statusRows(view: ShellView, launchRoots?: readonly string[]): re
   const title = active?.title ?? '新会话'
   const rows = [row('会话名', title, 'title')]
 
+  if (view.targetContext !== undefined) {
+    const shortId = view.targetContext.origin.nodeId ? `（${view.targetContext.origin.nodeId.slice(0, 8)}）` : ''
+    rows.push(row(
+      '目标节点',
+      view.targetContext.origin.isRemote
+        ? `${view.targetContext.origin.nodeName}${shortId}`
+        : `${view.targetContext.origin.nodeName}（本机）`,
+      'target',
+    ))
+  }
+
   // 身份：**完整 id 独占一行**（用户 2026-11-22 裁定——要能整段复制）；还没有会话就没有 id。
   if (sessionId !== null) rows.push(row('会话 id', sessionId, 'id'))
 
   // 工作区：会话**锚定的那组根**（[0]＝默认根；多根＝联合作用域，全列）；
-  // 还没有会话 ⇒ 启动目录那组。旧账缺席（列加上之前落账的）＝不编，整行省略。
-  const roots = active?.workspace ?? (sessionId === null ? launchRoots : undefined)
+  // 还没有会话 ⇒ 启动目录那组（或跨节点切换后的工作区全路径）。旧账缺席（列加上之前落账的）＝不编，整行省略。
+  const roots = active?.workspace ?? (sessionId === null ? (view.targetContext !== undefined && view.targetContext.workspace.length > 0 ? view.targetContext.workspace : launchRoots) : undefined)
   if (roots !== undefined && roots.length > 0) rows.push(row('工作区', roots.join(' ＋ '), 'workspace'))
 
   // 压缩：**只说最后一次**（时间 · 重点 · 触发方式）。触发方式是契约字段，不猜 requestId

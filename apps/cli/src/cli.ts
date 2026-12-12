@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { parseDiagnosticsArgs } from '@magic/host'
-import type { DiagnosticsChange } from '@magic/contracts'
+import type { ClusterNodeId, ClusterProjection, DiagnosticsChange } from '@magic/contracts'
 /** CLI：help/version/离线 check 是只读短路径；交互与脚本均连接选定 Engine。 */
 
 import { homedir } from 'node:os'
@@ -25,10 +25,12 @@ const USAGE = `magic —— 软件工程智能体
   magic engine status|start|stop
 
 选项：
-  -h, --help          显示帮助
-  -v, --version       显示版本
-  --model <tier>      选择模型（默认 default）
-  --debug             保存并开启调试模式
+  -h, --help             显示帮助
+  -v, --version          显示版本
+  --model <tier>         选择模型（默认 default）
+  --node <name|id|local> 指定工作节点（默认本机；可用名称、前缀或节点 ID）
+  --workspace <path>     指定目标工作区目录（可配合 --node 指定远端目录）
+  --debug                保存并开启调试模式
   --no-debug          保存并关闭调试模式
   --log-level <level> 保存日志等级：error / warn / info / debug / trace
   --check             离线检查配置与工作区
@@ -46,6 +48,7 @@ const USAGE = `magic —— 软件工程智能体
 
 示例：
   magic --model spell
+  magic --node mac-mini --workspace ~/project
   magic resume <id>
 
 界面内帮助：/help；模型设置：/model。
@@ -72,8 +75,62 @@ export type Args = {
    * 打错一个字母**报错退场**，不静默开一条空的（见 `main` 里那段注）。
    */
   readonly session?: string | undefined
+  /** 指定工作节点名称、前缀、ID 或 `local`。 */
+  readonly node?: string | undefined
+  /** 指定目标工作区目录路径。 */
+  readonly workspace?: string | undefined
   /** 开局的换模型请求（`--model` 的落地）——两件都没给即 `undefined`。 */
   readonly switch?: ModelSwitchRequest | undefined
+}
+
+export function resolveCliNodeTarget(
+  raw: string,
+  projection: ClusterProjection | undefined,
+  options: { readonly requireOnline?: boolean } = {},
+): { readonly ok: true; readonly nodeId?: ClusterNodeId } | { readonly ok: false; readonly error: string } {
+  const needle = raw.trim()
+  if (needle === '') return { ok: false, error: '--node 不能为空（见 magic --help）' }
+  const lower = needle.toLowerCase()
+  if (lower === 'local' || lower === '本机') return { ok: true }
+  if (projection === undefined) {
+    return { ok: false, error: `未能读取集群配置，无法解析节点「${needle}」；请先执行 magic cluster 添加节点` }
+  }
+  if (projection.nodeId !== undefined && needle === projection.nodeId) {
+    return { ok: true }
+  }
+
+  const candidateNames = (p: ClusterProjection['peers'][number]) =>
+    [p.label, p.summary?.name, p.name]
+      .map((v) => v?.trim().toLowerCase())
+      .filter((v): v is string => v !== undefined && v !== '')
+
+  const peers = projection.peers
+  const exactId = peers.find((p) => p.nodeId === needle)
+  const matches = exactId !== undefined ? [exactId] : (() => {
+    const exactName = peers.filter((p) => candidateNames(p).includes(lower))
+    if (exactName.length > 0) return exactName
+    return peers.filter((p) =>
+      p.nodeId.toLowerCase().startsWith(lower)
+      || candidateNames(p).some((n) => n.startsWith(lower)),
+    )
+  })()
+
+  if (matches.length === 0) {
+    return { ok: false, error: `未找到集群节点「${needle}」；可运行 magic cluster 查看已配对节点` }
+  }
+  if (matches.length > 1) {
+    const labels = matches.map((p) => p.label ?? p.summary?.name ?? p.name ?? p.nodeId.slice(0, 8)).join('、')
+    return { ok: false, error: `节点「${needle}」匹配多个对端（${labels}），请指定更精确名称或节点 ID` }
+  }
+  const peer = matches[0]!
+  const display = peer.label ?? peer.summary?.name ?? peer.name ?? peer.nodeId.slice(0, 8)
+  if (!peer.enabled) {
+    return { ok: false, error: `节点「${display}」当前已暂停；请在 magic cluster 恢复后再试` }
+  }
+  if (options.requireOnline === true && peer.state !== 'online') {
+    return { ok: false, error: `节点「${display}」当前不在线（${peer.state}）；请先检查对端联通或运行 magic cluster` }
+  }
+  return { ok: true, nodeId: peer.nodeId }
 }
 
 export function parseArgs(argv: readonly string[]): Args {
@@ -84,6 +141,8 @@ export function parseArgs(argv: readonly string[]): Args {
   let settings = false
   let model: ModelChoice | undefined
   let session: string | undefined
+  let node: string | undefined
+  let workspace: string | undefined
   let openRequest: string | undefined
 
   /** 取值——缺值 / 撞上另一个选项即报（`--model --check` 这类笔误不该被当成名字）。 */
@@ -126,6 +185,20 @@ export function parseArgs(argv: readonly string[]): Args {
       i += 1
       continue
     }
+    if (arg === '--node') {
+      const value = valueOf('--node', i).trim()
+      if (value === '') throw new Error('--node 不能为空（见 magic --help）')
+      node = value
+      i += 1
+      continue
+    }
+    if (arg === '--workspace') {
+      const value = valueOf('--workspace', i).trim()
+      if (value === '') throw new Error('--workspace 不能为空（见 magic --help）')
+      workspace = value
+      i += 1
+      continue
+    }
     if (arg === 'resume' && session === undefined) {
       session = valueOf('resume', i)
       if (session.trim() === '' || session.startsWith('-')) throw new Error('resume 缺少有效会话 id（见 magic --help）')
@@ -135,8 +208,12 @@ export function parseArgs(argv: readonly string[]): Args {
     throw new Error(`不认得的参数「${arg}」（见 magic --help）`)
   }
 
-  if (check && diagnostics) throw new Error('--check 是只读检查，不能与诊断修改参数同时使用')
-  if (settings && (check || script !== undefined || session !== undefined || model !== undefined || openRequest !== undefined || diagnostics)) throw new Error('--settings 仅用于离线配置，请单独使用')
+  if (check && (diagnostics || node !== undefined || workspace !== undefined)) {
+    throw new Error('--check 是本机只读检查，不能与诊断修改或跨节点目标参数同时使用')
+  }
+  if (settings && (check || script !== undefined || session !== undefined || model !== undefined || openRequest !== undefined || node !== undefined || workspace !== undefined || diagnostics)) {
+    throw new Error('--settings 仅用于本机离线配置，请单独使用')
+  }
   if (openRequest !== undefined && (check || script !== undefined)) throw new Error('--open-request 仅用于终端接回')
 
   return {
@@ -147,6 +224,8 @@ export function parseArgs(argv: readonly string[]): Args {
     ...(settings ? { settings: true } : {}),
     script,
     session,
+    ...(node === undefined ? {} : { node }),
+    ...(workspace === undefined ? {} : { workspace }),
     ...(model === undefined ? {} : { switch: { choice: model } }),
   }
 }
@@ -446,15 +525,37 @@ export async function runAppScript(args: Args & { readonly script: string }, opt
 
 /** 主动终端接入；测试可显式注入沙地发现与 Engine 路径，产品不增加第二种后台模式。 */
 export async function connectTerminal(args: Args, options: AppConnectionOptions = {}): Promise<AppConnection> {
-  const { connectApp } = await import('@magic/host')
+  const { connectApp, createStandaloneClusterPort, resolveClusterMagicHome } = await import('@magic/host')
+  let resolvedNodeId: ClusterNodeId | undefined = options.connect?.nodeId
+  if (args.node !== undefined && resolvedNodeId === undefined) {
+    const clusterMagic = options.expectedInstance?.base !== undefined
+      ? { base: options.expectedInstance.base, home: options.home ?? homedir() }
+      : resolveClusterMagicHome({
+          ...(options.home === undefined ? {} : { home: options.home }),
+          env: options.env ?? process.env,
+        })
+    const clusterPort = await createStandaloneClusterPort(clusterMagic)
+    try {
+      const projection = await clusterPort.refresh()
+      const matched = resolveCliNodeTarget(args.node, projection, { requireOnline: clusterPort.running() })
+      if (!matched.ok) throw new Error(matched.error)
+      resolvedNodeId = matched.nodeId
+    } finally {
+      clusterPort.close()
+    }
+  }
+  const workspace = args.workspace ?? options.connect?.workspace
   return connectApp({
     ...options,
     intent: 'open',
     ...(args.diagnostics === undefined ? {} : { diagnostics: args.diagnostics }),
     connect: {
       cwd: process.cwd(), label: 'terminal',
+      ...(options.connect ?? {}),
       ...(args.session === undefined ? {} : { session: args.session }),
       ...(args.openRequest === undefined ? {} : { openRequest: args.openRequest }),
+      ...(resolvedNodeId === undefined ? {} : { nodeId: resolvedNodeId }),
+      ...(workspace === undefined ? {} : { workspace }),
       ...(args.switch === undefined ? {} : { switch: args.switch }),
     },
   })
@@ -469,7 +570,8 @@ async function runTerminal(args: Args): Promise<number> {
   let closingClient = client
   try {
     const { effectiveResumeSession, readModelInfo, terminalOptions, terminalConnection } = await import('./run/terminal.ts')
-    if (args.switch !== undefined) {
+    const remoteTarget = client.workContext?.origin.isRemote === true
+    if (args.switch !== undefined && !remoteTarget) {
       const applied = resolveModelChoice({ providers: loaded.config.providers, configuredModels: loaded.config.models, config: args.switch })
       if (applied === undefined || !applied.ok) {
         console.error(`换模型不成功：${applied === undefined ? '尚未配置可用的供应商' : applied.reason}`)
@@ -477,12 +579,14 @@ async function runTerminal(args: Args): Promise<number> {
       }
     }
     const effectiveSession = effectiveResumeSession(client.resume, args.session)
-    const modelInfo = await readModelInfo(loaded, magic, args.switch)
+    const modelInfo = remoteTarget ? undefined : await readModelInfo(loaded, magic, args.switch)
     const { runTui } = await import('@magic/shell')
     const { connectApp } = await import('@magic/host')
-    const connection = terminalConnection(client, async (session) => {
+    const connection = terminalConnection(client, async (session, target) => {
       const reopened = await connectApp({ intent: 'observe', expectedInstance: { base: magic.base }, connect: {
         cwd: process.cwd(), label: 'terminal', reattach: true,
+        ...(target?.nodeId === undefined ? {} : { nodeId: target.nodeId }),
+        ...(target?.workspace === undefined ? {} : { workspace: target.workspace }),
         ...(session === undefined ? {} : { session }),
         ...(args.switch === undefined ? {} : { switch: args.switch }),
       } })

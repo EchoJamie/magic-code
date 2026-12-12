@@ -71,6 +71,8 @@ export type {
   ShellView,
   Stashed,
   StatusState,
+  TargetPort,
+  TargetStatusView,
   ToolRunState,
 } from './view.ts'
 

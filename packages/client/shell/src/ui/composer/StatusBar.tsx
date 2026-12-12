@@ -1,7 +1,7 @@
 import { Box, Text } from 'ink'
-import type { StatusLineCell } from '@magic/contracts'
+import type { StatusLineCell, WorkContextSnapshot } from '@magic/contracts'
 import stringWidth from 'string-width'
-import type { ShellStatus } from '../../view.ts'
+import type { ShellStatus, TargetStatusView } from '../../view.ts'
 import { ThemeProvider, useTheme } from '../../theme/context.tsx'
 import { resolveTheme, SYMBOLS, type ThemeTokens } from '../../theme/tokens.ts'
 import { reasoningText } from '../../boards/capabilities/models.ts'
@@ -20,6 +20,8 @@ export type StatusBarProps = {
   readonly workspace: string | null
   readonly branch?: string | null | undefined
   readonly hints?: readonly KeyHintItem[] | undefined
+  readonly targetContext?: WorkContextSnapshot | undefined
+  readonly targetStatus?: TargetStatusView | null | undefined
 }
 
 type StyledCell = {
@@ -202,6 +204,8 @@ export function StatusBar({
   workspace,
   branch = null,
   hints,
+  targetContext,
+  targetStatus,
 }: StatusBarProps) {
   const activeTheme = useTheme()
   const theme = color ? activeTheme : resolveTheme({ mode: 'no-color' })
@@ -210,6 +214,19 @@ export function StatusBar({
   const labelWithAmount = status.amount !== null ? `${anchor.label} ${status.amount}` : anchor.label
   const anchorText = `${anchor.mark} ${labelWithAmount}`
   const anchorWidth = stringWidth(anchorText)
+
+  const targetBadge = (() => {
+    if (targetContext?.origin.isRemote !== true) return null
+    const matchingStatus = targetStatus?.nodeId === targetContext.origin.nodeId ? targetStatus : null
+    if (matchingStatus?.state === 'reconnecting') {
+      return { text: `[${targetContext.origin.nodeName} · 重连中]`, color: theme.semantic.warn }
+    }
+    if (matchingStatus?.state === 'offline') {
+      return { text: `[${targetContext.origin.nodeName} · 离线]`, color: theme.semantic.danger }
+    }
+    return { text: `[${targetContext.origin.nodeName}]`, color: theme.accent.purple }
+  })()
+  const badgeWidth = targetBadge === null ? 0 : CELL_GAP + stringWidth(targetBadge.text)
 
   const rightHints = hints ?? defaultHintsFor(status)
   const hintTexts = rightHints
@@ -220,7 +237,7 @@ export function StatusBar({
     : hintTexts.reduce((sum, t) => sum + stringWidth(t), 0) + Math.max(0, hintTexts.length - 1) * 2 + 2
 
   const allLeft = buildCells(status, cells, workspace, branch, theme)
-  const fullAvailable = Math.max(0, columns - 2 - anchorWidth)
+  const fullAvailable = Math.max(0, columns - 2 - anchorWidth - badgeWidth)
   const fitsWithRight = rightWidth > 0 && fullAvailable >= rightWidth + (allLeft[0] ? CELL_GAP + stringWidth(allLeft[0].text) : 0)
   const leftBudget = fitsWithRight ? Math.max(0, fullAvailable - rightWidth) : fullAvailable
   const visibleLeft = degradeLeftCells(allLeft, leftBudget, CELL_GAP)
@@ -233,6 +250,9 @@ export function StatusBar({
             <Text color={anchor.color} bold>{anchor.mark}</Text>
             <Text color={anchor.color}>{` ${labelWithAmount}`}</Text>
           </Box>
+          {targetBadge !== null ? (
+            <Text color={targetBadge.color} bold>{targetBadge.text}</Text>
+          ) : null}
           {visibleLeft.map((cell, idx) => (
             <Text key={`${cell.kind}:${idx}`} color={cell.color} wrap="truncate-end">
               {cell.text}

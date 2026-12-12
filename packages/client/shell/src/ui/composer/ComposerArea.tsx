@@ -110,6 +110,8 @@ export function ComposerArea({
         color={statusColor}
         workspace={view.workspace}
         branch={branchLabelOf(view.gitState)}
+        targetContext={view.targetContext}
+        targetStatus={view.targetStatus}
       />
 
       {activeToast !== null ? (

@@ -30,19 +30,21 @@ import {
   type KernelEvent,
   type MagicHome,
   type ModelChoice,
+  type ClusterNodeId,
   type ModelInfo,
   type ModelInfoSnapshot,
   type ModelSwitchRequest,
   type ResumeResolution,
   type UserPreferences,
+  type WorkContextSnapshot,
 } from '@magic/contracts'
 import { createProjectRules } from '@magic/resources'
 import { join } from 'node:path'
 import { prepareClipboardImage, saveImageFile, startVoice, startVoiceHotkey, writeClipboardText } from '@magic/client'
 import { createModelRegistry, resolveConnection } from '@magic/model'
 import type { ModelRegistry } from '@magic/model'
-import type { ClusterActionResult, ClusterPort, RunTuiOptions, StartupNote } from '@magic/shell'
-import type { ManagerClient } from '@magic/host'
+import type { ClusterActionResult, ClusterPort, RunTuiOptions, StartupNote, TargetPort } from '@magic/shell'
+import type { ManagerClient, SwitchTargetInput, TargetStatusEvent } from '@magic/host'
 import { unreadSummaryOf } from '@magic/shell'
 import { ARCHIVED_NOTE, mcpNoticesOf, noModelAdvice, resumeLineText, workspaceOf } from '@magic/host'
 import { cacheAccessFor } from '@magic/host'
@@ -116,12 +118,20 @@ function formatResumeCandidateTime(at: number): string {
 export function startupResumeNotes(resume: ResumeResolution | undefined): readonly StartupNote[] {
   if (resume === undefined) return []
   switch (resume.status) {
-    case 'matched':
-      if (resume.query === resume.session) return []
+    case 'matched': {
+      const nodeLabel = resume.origin?.isRemote ? ` [${resume.origin.nodeName}]` : ''
+      if (resume.query === resume.session) {
+        if (nodeLabel === '') return []
+        return [{
+          tone: 'info',
+          text: `已接回远端会话 ${resume.session.slice(0, 8)}${nodeLabel}（${resume.title?.trim() || '未命名会话'}）`,
+        }]
+      }
       return [{
         tone: 'info',
-        text: `已按前缀 ${resume.query} 匹配并接回会话 ${resume.session.slice(0, 8)}（${resume.title?.trim() || '未命名会话'}）`,
+        text: `已按前缀 ${resume.query} 匹配并接回会话 ${resume.session.slice(0, 8)}${nodeLabel}（${resume.title?.trim() || '未命名会话'}）`,
       }]
+    }
     case 'missing':
       return [{
         tone: 'warn',
@@ -135,13 +145,13 @@ export function startupResumeNotes(resume: ResumeResolution | undefined): readon
         },
         ...resume.candidates.map((c) => ({
           tone: 'info' as const,
-          text: `  ${c.id.slice(0, 8)} · ${c.title?.trim() || '未命名会话'}${c.archived ? ' · 已归档' : ''} · ${formatResumeCandidateTime(c.at)}`,
+          text: `  ${c.id.slice(0, 8)}${c.origin?.isRemote ? ` [${c.origin.nodeName}]` : ''} · ${c.title?.trim() || '未命名会话'}${c.archived ? ' · 已归档' : ''} · ${formatResumeCandidateTime(c.at)}`,
         })),
       ]
     case 'archived':
       return [{
         tone: 'warn',
-        text: `${ARCHIVED_NOTE}；已为你开启全新会话（未接回 ${resume.session.slice(0, 8)}${resume.title?.trim() ? `「${resume.title}」` : ''}），可通过 /resume 查看已归档列表。`,
+        text: `${ARCHIVED_NOTE}；已为你开启全新会话（未接回 ${resume.session.slice(0, 8)}${resume.origin?.isRemote ? ` [${resume.origin.nodeName}]` : ''}${resume.title?.trim() ? `「${resume.title}」` : ''}），可通过 /resume 查看已归档列表。`,
       }]
   }
 }
@@ -152,15 +162,21 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
   const effectiveSession = effectiveResumeSession(client.resume, inputs.session)
   const startupNotes = startupResumeNotes(client.resume)
   let suppressedResumeLine = client.resume === undefined ? undefined : resumeLineText(client.resume)
-  /** 开局落地的那一份选中——状态行 ③（名字）与 ④（分母）**同一个来源**，故只取一次。 */
-  const opened = startupSelection(inputs)
-  const workspaceRoots = workspaceOf(loaded, cwd).roots()
+  const remoteOrigin = client.workContext?.origin.isRemote === true ? client.workContext.origin : undefined
+  /** 开局落地的那一份选中——状态行 ③（名字）与 ④（分母）**同一个来源**，故只取一次；远端会话由远端节点提供。 */
+  const opened = remoteOrigin === undefined ? startupSelection(inputs) : undefined
+  const workspaceRoots = remoteOrigin !== undefined && client.workContext !== undefined && client.workContext.workspace.length > 0
+    ? client.workContext.workspace
+    : workspaceOf(loaded, cwd).roots()
 
   return {
     copyText: writeClipboardText,
     pasteClipboardImage: prepareClipboardImage,
     saveExportedImage: saveImageFile,
     cluster: clientClusterPort(client),
+    target: clientTargetPort(client),
+    ...(client.workContext === undefined ? {} : { targetContext: client.workContext }),
+    targetStatus: client.targetStatus ?? null,
     transport: terminalSettings(clientTransport(client), inputs.magic, workspaceOf(loaded, cwd), inputs.switch),
     statusLine: prefs.statusLine,
     themePreset: prefs.theme?.preset, themeMode: prefs.theme?.mode,
@@ -260,6 +276,18 @@ export function clientTransport(client: ManagerClient): ControlTransport {
       client.onEvent((event) => { if (active) listener(event) })
       return () => { active = false }
     },
+  }
+}
+
+export function clientTargetPort(client: ManagerClient): TargetPort {
+  return {
+    currentContext: () => client.workContext,
+    currentStatus: () => client.targetStatus,
+    subscribeContext: (listener: (context: WorkContextSnapshot) => void) => client.onWorkContext(listener),
+    subscribeStatus: (listener: (status: TargetStatusEvent) => void) => client.onTargetStatus(listener),
+    listWorkspaces: (nodeId?: ClusterNodeId) => client.listWorkspaces(nodeId),
+    validateWorkspace: (path: string, nodeId?: ClusterNodeId) => client.validateWorkspace(path, nodeId),
+    switchTarget: (input: SwitchTargetInput) => client.switchTarget(input),
   }
 }
 
@@ -505,6 +533,14 @@ async function startupReceipts(inputs: TerminalInputs): Promise<readonly string[
   const { client, loaded, cwd } = inputs
   const said: string[] = [...mcpNoticesOf(client.mcp)]
 
+  if (client.workContext?.origin.isRemote === true) {
+    said.push(`已连接到远端节点 [${client.workContext.origin.nodeName}] · 工作区 ${client.workContext.workspace.join(' ＋ ')}`)
+    if (client.workContext.noModelAdvice !== undefined) said.push(client.workContext.noModelAdvice)
+    const unread = unreadSummaryOf(client.unread)
+    if (unread !== undefined) said.push(unread)
+    return said
+  }
+
   /**
    * **还没接供应商 / 还没选好走哪个模型**（U60）——新用户的第一步。
    *
@@ -564,7 +600,10 @@ async function startupReceipts(inputs: TerminalInputs): Promise<readonly string[
 /** 稳定的终端连接出口。换连接只换底层 client，所有 UI 订阅保留，旧连接迟到消息被隔离。 */
 export function terminalConnection(
   initial: ManagerClient,
-  reconnect: (session: string | undefined) => Promise<ManagerClient>,
+  reconnect: (
+    session: string | undefined,
+    target?: { readonly nodeId?: ClusterNodeId; readonly workspace?: string },
+  ) => Promise<ManagerClient>,
   openingSession?: string,
 ): { readonly client: ManagerClient; readonly reopen: () => Promise<void> } {
   let current = initial
@@ -611,6 +650,31 @@ export function terminalConnection(
     confirmStop: (session) => current.confirmStop(session),
     get evidencePaths() { return current.evidencePaths },
     get resume() { return current.resume },
+    get workContext() { return current.workContext },
+    get targetStatus() { return current.targetStatus },
+    onWorkContext: (listener) => {
+      let active = true
+      let unsub = current.onWorkContext((ctx) => { if (active) listener(ctx) })
+      bindings.push((nextClient) => {
+        if (!active) return
+        unsub()
+        unsub = nextClient.onWorkContext((ctx) => { if (active && current === nextClient) listener(ctx) })
+      })
+      return () => { active = false; unsub() }
+    },
+    onTargetStatus: (listener) => {
+      let active = true
+      let unsub = current.onTargetStatus((status) => { if (active) listener(status) })
+      bindings.push((nextClient) => {
+        if (!active) return
+        unsub()
+        unsub = nextClient.onTargetStatus((status) => { if (active && current === nextClient) listener(status) })
+      })
+      return () => { active = false; unsub() }
+    },
+    switchTarget: (input) => current.switchTarget(input),
+    listWorkspaces: (nodeId) => current.listWorkspaces(nodeId),
+    validateWorkspace: (path, nodeId) => current.validateWorkspace(path, nodeId),
     markRead: (ids) => current.markRead(ids),
     answerQuestion: (answer) => current.answerQuestion(answer),
     readCluster: () => current.readCluster(),
@@ -649,7 +713,12 @@ export function terminalConnection(
         return Promise.resolve()
       }
       reopening = (async () => {
-        const next = await reconnect(selected)
+        const activeCtx = current.workContext
+        const primaryWorkspace = activeCtx?.workspace[0]
+        const next = await reconnect(selected, activeCtx === undefined ? undefined : {
+          ...(activeCtx.origin.isRemote && activeCtx.origin.nodeId !== undefined ? { nodeId: activeCtx.origin.nodeId } : {}),
+          ...(primaryWorkspace === undefined ? {} : { workspace: primaryWorkspace }),
+        })
         if (closed || next.closed) { next.close(); throw new Error(closed ? '终端已经关闭' : 'Magic Code 在重新连接时已退出') }
         current = next
         bindTarget(next)

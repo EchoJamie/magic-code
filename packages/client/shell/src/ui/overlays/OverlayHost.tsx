@@ -18,6 +18,7 @@ import { QuestionOverlay, questionOverlayHeight } from './panels/QuestionOverlay
 import { ResumeOverlay, resumeOverlayHeight } from './panels/ResumeOverlay.tsx'
 import { StatusLineOverlay, statusLineOverlayHeight } from './panels/StatusLineOverlay.tsx'
 import { StatusOverlay, statusOverlayHeight } from './panels/StatusOverlay.tsx'
+import { TargetOverlay, targetOverlayHeight } from './panels/TargetOverlay.tsx'
 import { WebOverlay, webOverlayHeight } from './panels/WebOverlay.tsx'
 import { WorktreeOverlay, worktreeOverlayHeight } from './panels/WorktreeOverlay.tsx'
 import { EffortQuickPick, effortQuickPickHeight } from './quick/EffortQuickPick.tsx'
@@ -77,6 +78,8 @@ export function overlayHeightOf(
       return statusOverlayHeight(active.picker, rows)
     case 'cluster':
       return clusterOverlayHeight(active.picker, columns, rows)
+    case 'target':
+      return targetOverlayHeight(active.picker, columns, rows)
     case 'model-manager':
       return modelManagerOverlayHeight(active.picker, columns, rows)
     case 'mcp':
@@ -166,6 +169,8 @@ export function OverlayHost({
       return <StatusOverlay picker={active.picker} columns={columns} rows={rows} />
     case 'cluster':
       return <ClusterOverlay picker={active.picker} columns={columns} rows={rows} />
+    case 'target':
+      return <TargetOverlay picker={active.picker} columns={columns} rows={rows} />
 
     case 'model-manager':
       return <ModelManagerOverlay picker={active.picker} columns={columns} rows={rows} />

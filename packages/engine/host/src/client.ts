@@ -1,9 +1,11 @@
 import { normalizeDataDir } from '@magic/host'
 /** 终端连接：核对 App 身份、缓存接入快照，转交真实消息；不创建会话或自动重开 App。 */
+import { isAbsolute } from 'node:path'
 import type { Socket } from 'bun'
 import type {
-  ClientToManager, ClusterAction, ClusterProjection, Command, KernelEvent, ModelSwitchRequest, QuestionAnswer, QuestionRequest,
-  ResumeResolution, RunNotice, RunRow, RunSnapshot, ServiceIdentity, SessionId, StopPhase, StopScope,
+  ClientToManager, ClusterAction, ClusterNodeId, ClusterProjection, Command, KernelEvent, ModelSwitchRequest,
+  QuestionAnswer, QuestionRequest, ResumeResolution, RunNotice, RunRow, RunSnapshot, ServiceIdentity, SessionId,
+  StopPhase, StopScope, WorkContextSnapshot, WorkspaceCandidate,
 } from '@magic/contracts'
 import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/contracts'
 import { softwareSource } from './runtime-launch.ts'
@@ -27,6 +29,32 @@ export type StopReport = {
 
 export type ClusterResultMessage = Extract<ManagerToClient, { t: 'cluster.result' }>
 
+export type TargetStatusEvent = {
+  readonly nodeId: ClusterNodeId
+  readonly nodeName: string
+  readonly state: 'online' | 'reconnecting' | 'offline'
+  readonly message?: string
+}
+
+export type SwitchTargetInput = {
+  readonly nodeId?: ClusterNodeId
+  readonly workspace?: string
+  readonly session?: SessionId
+  readonly mode?: 'new' | 'resume'
+}
+
+export type SwitchTargetResult =
+  | { readonly ok: true; readonly context: WorkContextSnapshot }
+  | { readonly ok: false; readonly error: string }
+
+export type WorkspaceListResult =
+  | { readonly ok: true; readonly workspaces: readonly WorkspaceCandidate[] }
+  | { readonly ok: false; readonly error: string }
+
+export type WorkspaceValidateResult =
+  | { readonly ok: true; readonly resolvedPath: string; readonly gitRepo?: string }
+  | { readonly ok: false; readonly error: string }
+
 export type ManagerClient = {
   readonly conn: number
   readonly base: string
@@ -36,6 +64,13 @@ export type ManagerClient = {
   readonly evidencePaths: readonly string[]
   /** `hello.session` 的权威解析结果（welcome 帧带回，缺席表示未指定 resume）。 */
   readonly resume: ResumeResolution | undefined
+  readonly workContext: WorkContextSnapshot | undefined
+  readonly targetStatus: TargetStatusEvent | undefined
+  onWorkContext(listener: (context: WorkContextSnapshot) => void): () => void
+  onTargetStatus(listener: (status: TargetStatusEvent) => void): () => void
+  switchTarget(input: SwitchTargetInput): Promise<SwitchTargetResult>
+  listWorkspaces(nodeId?: ClusterNodeId): Promise<WorkspaceListResult>
+  validateWorkspace(path: string, nodeId?: ClusterNodeId): Promise<WorkspaceValidateResult>
   gen(): number | null
   runs(): readonly RunRow[]
   onRuns(listener: (rows: readonly RunRow[], revision: number) => void): void
@@ -75,6 +110,8 @@ export type ConnectOptions = {
   readonly session?: string | undefined
   readonly switch?: ModelSwitchRequest | undefined
   readonly cwd?: string | undefined
+  readonly nodeId?: ClusterNodeId | undefined
+  readonly workspace?: string | undefined
   readonly label?: string | undefined
   readonly timeoutMs?: number | undefined
 }
@@ -131,6 +168,15 @@ export async function connectManager(socketPath: string, options: ConnectOptions
   let clusterRevision = 0
   const clusterStateListeners: ((cluster: ClusterProjection) => void)[] = []
   const clusterResultListeners: ((result: ClusterResultMessage) => void)[] = []
+  let latestWorkContext: WorkContextSnapshot | undefined
+  let workContextRevision = 0
+  let latestTargetStatus: TargetStatusEvent | undefined
+  let targetStatusRevision = 0
+  const workContextListeners: ((context: WorkContextSnapshot) => void)[] = []
+  const targetStatusListeners: ((status: TargetStatusEvent) => void)[] = []
+  const pendingSwitches = new Map<string, { readonly resolve: (res: SwitchTargetResult) => void; readonly timer: ReturnType<typeof setTimeout> }>()
+  const pendingWorkspaceLists = new Map<string, { readonly resolve: (res: WorkspaceListResult) => void; readonly timer: ReturnType<typeof setTimeout> }>()
+  const pendingWorkspaceValidates = new Map<string, { readonly resolve: (res: WorkspaceValidateResult) => void; readonly timer: ReturnType<typeof setTimeout> }>()
   let lateResumed: { gen: number; snapshot: RunSnapshot } | undefined
 
   // hello 前接收；welcome 前后到来的 session.state/history 都保留到 TUI 订阅。
@@ -140,7 +186,83 @@ export async function connectManager(socketPath: string, options: ConnectOptions
         runRows = message.runs
         runRevision = message.revision
         evidencePaths = message.evidencePaths ?? []
+        latestWorkContext = message.workContext
+        if (message.workContext !== undefined) workContextRevision += 1
         return
+      case 'target.context':
+        latestWorkContext = message.context
+        workContextRevision += 1
+        if (latestTargetStatus !== undefined && latestTargetStatus.nodeId !== message.context.origin.nodeId) {
+          latestTargetStatus = undefined
+          targetStatusRevision += 1
+        }
+        for (const listener of [...workContextListeners]) listener(message.context)
+        return
+      case 'target.status':
+        latestTargetStatus = {
+          nodeId: message.nodeId,
+          nodeName: message.nodeName,
+          state: message.state,
+          ...(message.message === undefined ? {} : { message: message.message }),
+        }
+        targetStatusRevision += 1
+        for (const listener of [...targetStatusListeners]) listener(latestTargetStatus)
+        return
+      case 'target.switched': {
+        const pending = pendingSwitches.get(message.requestId)
+        if (pending !== undefined) {
+          clearTimeout(pending.timer)
+          pendingSwitches.delete(message.requestId)
+          if (message.ok && message.context !== undefined) {
+            gen = null
+            target = null
+            targetRevision += 1
+            lateDetached = undefined
+            lateResumed = undefined
+            latestWorkContext = message.context
+            workContextRevision += 1
+            if (latestTargetStatus !== undefined && latestTargetStatus.nodeId !== message.context.origin.nodeId) {
+              latestTargetStatus = undefined
+              targetStatusRevision += 1
+            }
+            for (const listener of [...workContextListeners]) listener(message.context)
+            pending.resolve({ ok: true, context: message.context })
+          } else {
+            pending.resolve({ ok: false, error: message.error ?? '目标切换失败' })
+          }
+        }
+        return
+      }
+      case 'workspace.list.result': {
+        const pending = pendingWorkspaceLists.get(message.requestId)
+        if (pending !== undefined) {
+          clearTimeout(pending.timer)
+          pendingWorkspaceLists.delete(message.requestId)
+          pending.resolve(
+            message.ok
+              ? { ok: true, workspaces: message.workspaces ?? [] }
+              : { ok: false, error: message.error ?? '读取工作区列表失败' },
+          )
+        }
+        return
+      }
+      case 'workspace.validate.result': {
+        const pending = pendingWorkspaceValidates.get(message.requestId)
+        if (pending !== undefined) {
+          clearTimeout(pending.timer)
+          pendingWorkspaceValidates.delete(message.requestId)
+          pending.resolve(
+            message.ok && message.resolvedPath !== undefined
+              ? {
+                  ok: true,
+                  resolvedPath: message.resolvedPath,
+                  ...(message.gitRepo === undefined ? {} : { gitRepo: message.gitRepo }),
+                }
+              : { ok: false, error: message.error ?? '工作区校验失败' },
+          )
+        }
+        return
+      }
       case 'runs':
         runRows = message.rows
         runRevision = message.revision
@@ -205,7 +327,25 @@ export async function connectManager(socketPath: string, options: ConnectOptions
         return
     }
   })
-  link.onClose((error) => { closeError = error })
+  link.onClose((error) => {
+    closeError = error
+    const errMsg = error?.message ?? 'Magic Code 连接已断开'
+    for (const [id, pending] of pendingSwitches) {
+      clearTimeout(pending.timer)
+      pendingSwitches.delete(id)
+      pending.resolve({ ok: false, error: errMsg })
+    }
+    for (const [id, pending] of pendingWorkspaceLists) {
+      clearTimeout(pending.timer)
+      pendingWorkspaceLists.delete(id)
+      pending.resolve({ ok: false, error: errMsg })
+    }
+    for (const [id, pending] of pendingWorkspaceValidates) {
+      clearTimeout(pending.timer)
+      pendingWorkspaceValidates.delete(id)
+      pending.resolve({ ok: false, error: errMsg })
+    }
+  })
 
   const expected = options.expectedIdentity ?? { source: softwareSource() }
   let welcome: Welcome
@@ -214,17 +354,28 @@ export async function connectManager(socketPath: string, options: ConnectOptions
       t: 'hello', role: 'client', protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION,
       source: expected.source,
       cwd: options.cwd ?? process.cwd(),
+      ...(options.nodeId === undefined ? {} : { nodeId: options.nodeId }),
+      ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
       ...(options.openRequest === undefined ? {} : { openRequest: options.openRequest }),
       ...(options.label === undefined ? {} : { label: options.label }),
       ...(options.session === undefined ? {} : { session: options.session }),
       // **连接的环境随 hello 走**（三期）：预热件在 hello 那一刻发车，环境不能等
-      // 第一条 establishesWork 命令才到——**只在没有显式接续会话时**（预热情形）；
-      // 带会话的接回不预热，环境仍随第一条建立工作的命令走（隐私原样保留）。
-      ...(options.session === undefined && options.environment !== undefined ? { environment } : {}),
+      // 第一条 establishesWork 命令才到——**只在没有显式接续会话且目标为本机时**（预热情形）；
+      // 远端接入或带会话接回不经 hello 传递本机环境（隐私与节点隔离原样保留）。
+      ...(options.nodeId === undefined && options.session === undefined && options.environment !== undefined ? { environment } : {}),
       ...(options.reattach === true ? { reattach: true } : {}),
       ...(options.switch === undefined ? {} : { switch: options.switch }),
     }, options.timeoutMs ?? 30_000)
-    assertHostIdentity(welcome.identity, expected)
+    if (welcome.workContext?.origin.isRemote === true) {
+      if (welcome.identity.protocol !== NATIVE_PROTOCOL || welcome.identity.version !== SOFTWARE_VERSION) {
+        throw new Error('远端 Magic Engine 协议或软件版本不匹配；请升级两端版本后重试')
+      }
+      if (!isAbsolute(welcome.identity.base) || welcome.identity.serviceInstance === '') {
+        throw new Error('远端 Magic Engine 服务信息不完整：缺少数据目录或实例标识')
+      }
+    } else {
+      assertHostIdentity(welcome.identity, expected)
+    }
     if (normalizeDataDir(welcome.base) !== normalizeDataDir(welcome.identity.base)) throw new Error('Magic Code welcome 的数据目录与服务身份不一致')
     if (welcome.refuse !== undefined) throw new ManagerRefused(welcome.refuse)
   } catch (error) {
@@ -237,6 +388,75 @@ export async function connectManager(socketPath: string, options: ConnectOptions
     mcp: welcome.mcp, unread: welcome.notices,
     evidencePaths,
     resume: welcome.resume,
+    get workContext() { return latestWorkContext },
+    get targetStatus() { return latestTargetStatus },
+    onWorkContext(listener) {
+      workContextListeners.push(listener)
+      const snapshot = latestWorkContext
+      const rev = workContextRevision
+      if (snapshot !== undefined) {
+        queueMicrotask(() => { if (!link.closed && rev === workContextRevision) listener(snapshot) })
+      }
+      return () => {
+        const idx = workContextListeners.indexOf(listener)
+        if (idx >= 0) workContextListeners.splice(idx, 1)
+      }
+    },
+    onTargetStatus(listener) {
+      targetStatusListeners.push(listener)
+      const snapshot = latestTargetStatus
+      const rev = targetStatusRevision
+      if (snapshot !== undefined) {
+        queueMicrotask(() => { if (!link.closed && rev === targetStatusRevision) listener(snapshot) })
+      }
+      return () => {
+        const idx = targetStatusListeners.indexOf(listener)
+        if (idx >= 0) targetStatusListeners.splice(idx, 1)
+      }
+    },
+    switchTarget(input) {
+      if (link.closed) return Promise.resolve({ ok: false, error: 'Magic Engine 未连接' })
+      return new Promise<SwitchTargetResult>((resolve) => {
+        const requestId = crypto.randomUUID()
+        const timer = setTimeout(() => {
+          pendingSwitches.delete(requestId)
+          resolve({ ok: false, error: '切换工作目标超时' })
+        }, 15_000)
+        pendingSwitches.set(requestId, { resolve, timer })
+        link.send({
+          t: 'target.switch',
+          requestId,
+          ...(input.nodeId === undefined ? {} : { nodeId: input.nodeId }),
+          ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
+          ...(input.session === undefined ? {} : { session: input.session }),
+          ...(input.mode === undefined ? {} : { mode: input.mode }),
+        })
+      })
+    },
+    listWorkspaces(nodeId) {
+      if (link.closed) return Promise.resolve({ ok: false, error: 'Magic Engine 未连接' })
+      return new Promise<WorkspaceListResult>((resolve) => {
+        const requestId = crypto.randomUUID()
+        const timer = setTimeout(() => {
+          pendingWorkspaceLists.delete(requestId)
+          resolve({ ok: false, error: '读取工作区列表超时' })
+        }, 15_000)
+        pendingWorkspaceLists.set(requestId, { resolve, timer })
+        link.send({ t: 'workspace.list', requestId, ...(nodeId === undefined ? {} : { nodeId }) })
+      })
+    },
+    validateWorkspace(path, nodeId) {
+      if (link.closed) return Promise.resolve({ ok: false, error: 'Magic Engine 未连接' })
+      return new Promise<WorkspaceValidateResult>((resolve) => {
+        const requestId = crypto.randomUUID()
+        const timer = setTimeout(() => {
+          pendingWorkspaceValidates.delete(requestId)
+          resolve({ ok: false, error: '校验工作区路径超时' })
+        }, 15_000)
+        pendingWorkspaceValidates.set(requestId, { resolve, timer })
+        link.send({ t: 'workspace.validate', requestId, path, ...(nodeId === undefined ? {} : { nodeId }) })
+      })
+    },
     gen: () => gen,
     runs: () => runRows,
     onRuns(listener) {
@@ -324,7 +544,10 @@ export async function connectManager(socketPath: string, options: ConnectOptions
       }
     },
     onClose: (listener) => { link.onClose((error) => listener(error ?? closeError)) },
-    send: (cmd) => { link.send({ t: 'cmd', gen, cmd, ...(establishesWork(cmd) ? { environment } : {}) }) },
+    send: (cmd) => {
+      const remote = latestWorkContext?.origin.isRemote === true
+      link.send({ t: 'cmd', gen, cmd, ...(!remote && establishesWork(cmd) ? { environment } : {}) })
+    },
     stop: (session, scope) => { link.send({ t: 'stop', session, scope }) },
     confirmStop: session => { link.send({ t: 'stop.confirm', session }) },
     markRead(ids) { if (ids.length > 0) link.send({ t: 'read', ids }) },

@@ -142,6 +142,9 @@ export type RunTuiOptions = {
   readonly saveExportedImage?: ShellOptions['saveExportedImage'] | undefined
   readonly cluster?: import('./view.ts').ClusterPort | undefined
   readonly initialOverlay?: 'cluster' | undefined
+  readonly target?: import('./view.ts').TargetPort | undefined
+  readonly targetContext?: import('@magic/contracts').WorkContextSnapshot | undefined
+  readonly targetStatus?: import('./view.ts').TargetStatusView | null | undefined
   readonly gitState?: ShellOptions['gitState'] | undefined
 }
 
@@ -195,6 +198,9 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     saveExportedImage: options.saveExportedImage,
     cluster: options.cluster,
     initialOverlay: options.initialOverlay,
+    target: options.target,
+    targetContext: options.targetContext,
+    targetStatus: options.targetStatus,
     stop: options.stop,
     stopped: options.stopped,
     confirmStop: options.confirmStop,

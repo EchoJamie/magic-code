@@ -997,7 +997,8 @@ describe('slash 候选（D12 · 纯函数级）', () => {
   test('`/g` —— 出 `/config`（子序列命中）', async () => {
     const { matchCommands } = await import('../src/view.ts')
 
-    expect(matchCommands('/g').map((row) => row.name)).toEqual(['/goal', '/config'])
+    // ⚠️ **九变**（`U143`）：`/target` 进表（`g` 是它的子序列）。
+    expect(matchCommands('/g').map((row) => row.name)).toEqual(['/goal', '/config', '/target'])
     // ⚠️ **五变**（`U44`）：`/session` 撤掉、换 `/clear` · `/resume` · `/rename` 三条——
     // 全表还是十条（撤一条换三条）。`/s` 那一列里 `/session` 没了，`/resume` 进来
     // （`s` 是它的**子序列**，与 `/attachments` / `/grants` 同档，按名字序排在最后）。
@@ -1012,7 +1013,8 @@ describe('slash 候选（D12 · 纯函数级）', () => {
     ])
     // U52——打到一半就认出来（`/ex` 只可能是 `/exit`：别的名里一个 `x` 都没有）
     expect(matchCommands('/ex').map((row) => row.name)).toEqual(['/exit'])
-    expect(matchCommands('/').map((row) => row.name)).toHaveLength(19)
+    // ⚠️ **九变**（`U143`）：`/target` 进表（共二十条，同时 `g` 是 `/target` 的子序列）。
+    expect(matchCommands('/').map((row) => row.name)).toHaveLength(20)
     expect(matchCommands('看下目录')).toEqual([]) // 不是 slash——不出候选
   })
 
