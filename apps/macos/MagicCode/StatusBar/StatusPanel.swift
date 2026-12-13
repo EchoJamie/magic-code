@@ -8,6 +8,18 @@ struct StatusPanel: View {
     @State private var listPosition = ScrollPosition(idType: String.self)
 
     private var rows: [NativeWork] { WorkGroup.allCases.flatMap { model.list.rows($0, works: model.works) } }
+    static func focusKey(for work: NativeWork) -> String { work.routingKey.storageKey }
+    static func nextFocus(current: String?, direction: MoveCommandDirection, keys: [String]) -> String? {
+        guard !keys.isEmpty, direction == .down || direction == .up else { return current }
+        let index = keys.firstIndex { $0 == current } ?? -1
+        let next = direction == .down ? min(index + 1, keys.count - 1) : max(index - 1, 0)
+        return keys[next]
+    }
+    static func reconciledFocus(current: String?, previousKeys: [String], currentKeys: [String]) -> String? {
+        guard let current, !currentKeys.contains(current) else { return current }
+        let index = previousKeys.firstIndex(of: current) ?? 0
+        return currentKeys.isEmpty ? nil : currentKeys[min(index, currentKeys.count - 1)]
+    }
     private var stale: Bool {
         guard model.projection != nil else { return false }
         switch model.phase { case .starting, .stopped, .unreachable, .fault: return true; default: return false }
@@ -104,7 +116,7 @@ struct StatusPanel: View {
                                                 compactRow(work, group: group)
                                             }
                                         }
-                                        .id(work.id)
+                                        .id(Self.focusKey(for: work))
                                         .contextMenu { workContextMenu(work) }
                                     }
                                 }
@@ -161,10 +173,9 @@ struct StatusPanel: View {
             model.panelVisibility(true)
         }
         .onDisappear { model.panelVisibility(false) }
-        .onChange(of: rows.map(\.id)) { old, ids in
-            guard let focus = listFocus ?? focused, !ids.contains(focus) else { return }
-            let index = old.firstIndex(of: focus) ?? 0
-            listFocus = ids.isEmpty ? nil : ids[min(index, ids.count - 1)]
+        .onChange(of: rows.map(Self.focusKey(for:))) { old, keys in
+            guard let focus = listFocus ?? focused, !keys.contains(focus) else { return }
+            listFocus = Self.reconciledFocus(current: focus, previousKeys: old, currentKeys: keys)
             focused = listFocus
         }
         .onExitCommand {
@@ -173,18 +184,18 @@ struct StatusPanel: View {
         }
         .onMoveCommand { direction in
             guard model.stopTarget == nil, !rows.isEmpty, direction == .down || direction == .up else { return }
-            let index = rows.firstIndex { $0.id == focused } ?? -1
-            let next = direction == .down ? min(index + 1, rows.count - 1) : max(index - 1, 0)
-            focused = rows[next].id; listFocus = focused
-            listPosition.scrollTo(id: rows[next].id)
+            let keys = rows.map(Self.focusKey(for:))
+            guard let target = Self.nextFocus(current: focused, direction: direction, keys: keys) else { return }
+            focused = target; listFocus = target
+            listPosition.scrollTo(id: target)
         }
-        .confirmationDialog(model.stopTarget.map { "停止“\($0.work.title)”？" } ?? "停止任务？",
+        .confirmationDialog(model.stopTarget.map { model.stopConfirmationTitle(for: $0.work) } ?? "停止任务？",
                             isPresented: Binding(get: { model.stopTarget != nil }, set: { if !$0 { model.stopTarget = nil } }), titleVisibility: .visible) {
             Button("停止任务", role: .destructive) { model.confirmStop() }
             Button("取消", role: .cancel) { model.stopTarget = nil }
         } message: {
             if let work = model.stopTarget?.work {
-                Text("\(work.project) · \(work.statusText)\n\(work.members == nil ? "只停止这项工作。" : "停止整件工作，包括其成员与在途执行。")")
+                Text(model.stopConfirmationMessage(for: work))
             }
         }
     }
@@ -232,17 +243,19 @@ struct StatusPanel: View {
                 dismiss()
             }
         }
-        .focused($focused, equals: work.id)
+        .focused($focused, equals: Self.focusKey(for: work))
         .onKeyPress(.return) { model.openWorkInWorkbench(work); dismiss(); return .handled }
+        .onChange(of: focused) { _, id in if id == Self.focusKey(for: work) { listFocus = id } }
         .accessibilityLabel("\(work.title)，\(work.project)，\(summary)")
-        .accessibilityIdentifier("work-\(work.id)")
+        .accessibilityIdentifier("work-\(Self.focusKey(for: work))")
     }
 
     private func compactRow(_ work: NativeWork, group: WorkGroup) -> some View {
         let resultUnread = group == .results
         let summary = workSummary(work, resultUnread: resultUnread)
+        let key = Self.focusKey(for: work)
         return StatusCompactRow(
-            focused: focused == work.routingKey.storageKey,
+            focused: focused == key,
             openWorkbench: { model.openWorkInWorkbench(work); dismiss() },
             openTerminal: { model.openInTerminal(work) },
             stopWork: work.affected && model.isCurrent && work.gen != nil ? { model.prepareStop(work) } : nil,
@@ -252,10 +265,10 @@ struct StatusPanel: View {
             stale: stale,
             metaLine: { AnyView(metaLine(work)) }
         )
-        .focused($focused, equals: work.routingKey.storageKey)
+        .focused($focused, equals: key)
         .onKeyPress(.return) { model.openWorkInWorkbench(work); dismiss(); return .handled }
-        .onChange(of: focused) { _, id in if id == work.id { listFocus = id } }
-        .accessibilityIdentifier("work-\(work.id)")
+        .onChange(of: focused) { _, id in if id == key { listFocus = id } }
+        .accessibilityIdentifier("work-\(key)")
         .accessibilityLabel("\(work.title)，\(work.project)，\(summary)")
     }
 
@@ -417,23 +430,27 @@ extension RunState {
 
 struct QuitImpactList: View {
     let affected: [NativeWork]
+    var remoteCount: Int = 0
+    private var localWorks: [NativeWork] { affected.filter { !$0.isRemote } }
+    private var effectiveRemoteCount: Int { max(remoteCount, affected.filter(\.isRemote).count) }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(affected, id: \.routingKey) { work in
+                ForEach(localWorks, id: \.routingKey) { work in
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 4) {
-                            if let nodeName = work.remoteNodeName {
-                                Text("[\(nodeName)]").font(.caption).foregroundStyle(MagicStyle.accent)
-                            }
-                            Text(work.title).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
-                        }
+                        Text(work.title).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
                         Text(work.statusText).foregroundStyle(.secondary)
                         if let path = work.workspace.first { Text(path).font(.caption).foregroundStyle(.secondary) }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
+                if effectiveRemoteCount > 0 {
+                    Text("另有 \(effectiveRemoteCount) 项远端节点工作将继续在各自节点上运行，不受本机 Engine 停止影响。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }.padding(4)
-        }.frame(width: 360, height: min(300, CGFloat(affected.count) * 100))
+        }.frame(width: 360, height: min(300, max(60, CGFloat(localWorks.count) * 100 + (effectiveRemoteCount > 0 ? 40 : 0))))
     }
 }
 
@@ -462,13 +479,19 @@ extension AppModel {
     func makeEngineStopAlert() -> NSAlert {
         let alert = NSAlert()
         alert.messageText = "停止 Magic Engine？"
-        alert.informativeText = "将停止全部后台工作并收回所属工具。退出 App 不会停止 Engine。"
+        let localWorks = localAffected
+        let remoteCount = remoteAffected.count
+        if remoteCount > 0 {
+            alert.informativeText = "将停止本机全部后台工作并收回所属工具。退出 App 不会停止 Engine。\n另有 \(remoteCount) 项远端节点工作将继续在各自节点上运行，不受影响。"
+        } else {
+            alert.informativeText = "将停止本机全部后台工作并收回所属工具。退出 App 不会停止 Engine；远端节点上的工作将继续在各自节点上运行。"
+        }
         let cancel = alert.addButton(withTitle: "取消")
         let stop = alert.addButton(withTitle: "停止 Engine")
         stop.hasDestructiveAction = true
         stop.keyEquivalent = ""
-        if !affected.isEmpty {
-            let list = NSHostingView(rootView: QuitImpactList(affected: affected))
+        if !localWorks.isEmpty {
+            let list = NSHostingView(rootView: QuitImpactList(affected: localWorks, remoteCount: remoteCount))
             list.frame.size = list.fittingSize
             alert.accessoryView = list
         }

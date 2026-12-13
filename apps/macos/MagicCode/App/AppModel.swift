@@ -165,6 +165,7 @@ enum AppLanguage: String, CaseIterable {
             self.openInTerminal(workspace: workspace, session: session.id, nodeId: session.remoteNodeId)
         }
         notifications.userLooking = { [weak self] session, id in self?.sessions.isPresenting(session: session, notice: id) == true }
+        notifications.userLookingByKey = { [weak self] key, id in self?.sessions.isPresenting(key: key, notice: id) == true }
         notifications.currentWorks = { [weak self] sessions in await self?.currentNoticeWorks(sessions.map { WorkKey(session: $0) }) ?? [] }
         notifications.currentWorksByKey = { [weak self] keys in await self?.currentNoticeWorks(keys) ?? [] }
         notifications.failure = { [weak self] text in self?.actionMessage = text }
@@ -194,6 +195,9 @@ enum AppLanguage: String, CaseIterable {
     var showSettingsWindow: (() -> Void)?
     var onUnconfirmedShutdown: (() -> Void)?
     var affected: [NativeWork] { projection?.works.filter(\.affected) ?? [] }
+    var localAffected: [NativeWork] { affected.filter { !$0.isRemote } }
+    var remoteAffected: [NativeWork] { affected.filter(\.isRemote) }
+    var hasPendingStopRequests: Bool { !stoppingRequests.isEmpty }
     var works: [NativeWork] { projection?.works ?? [] }
     var isCurrent: Bool { phase == .ready && projection != nil }
     var appVersion: String { expectedVersion }
@@ -296,6 +300,7 @@ enum AppLanguage: String, CaseIterable {
     private func disconnectEngine() {
         notifications.disconnect(); notificationGeneration = nil
         governanceRequests.removeAll(); governanceBusy = false
+        stoppingRequests.removeAll()
         pendingWakeClusterReconnect = false
         clusterRequests.removeAll(); silentClusterRequests.removeAll(); resetPairingClusterRequests.removeAll(); clusterBusy = false; cluster = nil; clusterError = nil; clusterNote = nil; clusterExportedInvite = nil
         let prior = observer; observer = nil; prior?.close()
@@ -331,40 +336,36 @@ enum AppLanguage: String, CaseIterable {
         fileLog.write(.trace, "native.received")
         switch response {
         case .welcome(let received, let projection):
-            let matchedBase = identity.map {
-                $0 == received || ($0.nodeId == nil && ServiceIdentity(
-                    protocol: received.protocol, version: received.version, source: received.source,
-                    serviceInstance: received.serviceInstance, base: received.base, nodeId: nil
-                ) == $0)
-            } ?? false
+            let matchedBase = identity.map { $0.sameEngineInstance(as: received) } ?? false
             guard matchedBase, projection.serviceInstance == received.serviceInstance else {
                 cancelNoticeInspections(); phase = .fault("连接的核心身份已改变"); observer?.close(); return
             }
-            if identity?.nodeId == nil, received.nodeId != nil {
+            if let receivedNodeId = received.nodeId, identity?.nodeId != receivedNodeId {
                 identity = received
             }
             reconnectAttempts = 0
             apply(projection)
             // A valid handshake restores the connection even when its snapshot is unchanged.
             if shutdownRequest == nil, let current = self.projection { phase = current.accepting ? .ready : .stopping }
-            sessions.connect(identity: received, current: isCurrent, works: self.projection?.works ?? [])
+            let effectiveIdentity = self.identity ?? received
+            sessions.connect(identity: effectiveIdentity, current: isCurrent, works: self.projection?.works ?? [], onlinePeerIds: onlinePeerIds(from: self.projection?.cluster))
             if pendingWakeClusterReconnect {
                 pendingWakeClusterReconnect = false
                 triggerWakeClusterReconnect()
             }
             notifications.deliveredForKey = { [weak self] receiver, nodeId, ids in
-                guard let self, self.identity == received else { return }
+                guard let self, self.identity?.serviceInstance == received.serviceInstance else { return }
                 self.observer?.send(.delivered(serviceInstance: received.serviceInstance, receiver: receiver, ids: ids, nodeId: nodeId))
             }
             notifications.delivered = { [weak self] receiver, ids in
-                guard let self, self.identity == received else { return }
+                guard let self, self.identity?.serviceInstance == received.serviceInstance else { return }
                 self.observer?.send(.delivered(serviceInstance: received.serviceInstance, receiver: receiver, ids: ids))
             }
-            notifications.beginConnection(projection, identity: received)
+            notifications.beginConnection(projection, identity: effectiveIdentity)
             notificationGeneration = received.serviceInstance
             Task {
                 await notifications.reconcile()
-                guard self.identity == received else { return }
+                guard self.identity?.serviceInstance == received.serviceInstance else { return }
 
             }
         case .runtimeResult(let request, let service, let mcp, let canChange, let error, let note):
@@ -376,7 +377,7 @@ enum AppLanguage: String, CaseIterable {
         case .projection(let projection): apply(projection)
         case .inspected(let request, let work, _):
             if let pending = noticeInspections.removeValue(forKey: request) {
-                let matched = isCurrent && pending.identity == identity && work?.routingKey == pending.key
+                let matched = isCurrent && pending.identity.serviceInstance == identity?.serviceInstance && work?.routingKey == pending.key
                 pending.continuation.resume(returning: matched ? work : nil)
                 return
             }
@@ -405,12 +406,8 @@ enum AppLanguage: String, CaseIterable {
             guard isExplicit || isSilent else { return }
             clusterBusy = !clusterRequests.isEmpty
             cluster = projection
-            if let existing = identity, existing.nodeId == nil, let clusterNodeId = projection.nodeId {
-                identity = ServiceIdentity(
-                    protocol: existing.protocol, version: existing.version, source: existing.source,
-                    serviceInstance: existing.serviceInstance, base: existing.base, nodeId: clusterNodeId
-                )
-            }
+            adoptClusterNodeId(projection.nodeId)
+            sessions.updateCluster(identity: identity, onlinePeerIds: onlinePeerIds(from: projection))
             if ok {
                 clusterError = nil
                 if isPairingReset {
@@ -570,6 +567,17 @@ enum AppLanguage: String, CaseIterable {
         runtimeRequest = nil; runtimeMcp = []; canChangeData = false
         runtimeSettingsError = "Magic Engine 未连接，运行状态不可用"
     }
+    private func onlinePeerIds(from cluster: ClusterProjection?) -> Set<String>? {
+        cluster.map { Set($0.peers.filter { $0.state == .online }.map(\.nodeId)) }
+    }
+    private func adoptClusterNodeId(_ clusterNodeId: String?) {
+        guard let existing = identity, let clusterNodeId, existing.nodeId != clusterNodeId else { return }
+        identity = ServiceIdentity(
+            protocol: existing.protocol, version: existing.version, source: existing.source,
+            serviceInstance: existing.serviceInstance, base: existing.base, nodeId: clusterNodeId
+        )
+        notifications.updateNodeId(clusterNodeId)
+    }
     private func apply(_ value: NativeProjection) {
         guard value.serviceInstance == identity?.serviceInstance else { return }
         if let old = projection, old.serviceInstance == value.serviceInstance, old.revision >= value.revision { return }
@@ -577,15 +585,10 @@ enum AppLanguage: String, CaseIterable {
         projection = value
         evidencePaths = value.evidencePaths ?? []
         cluster = value.cluster
-        if let existing = identity, existing.nodeId == nil, let clusterNodeId = value.cluster?.nodeId {
-            identity = ServiceIdentity(
-                protocol: existing.protocol, version: existing.version, source: existing.source,
-                serviceInstance: existing.serviceInstance, base: existing.base, nodeId: clusterNodeId
-            )
-        }
+        adoptClusterNodeId(value.cluster?.nodeId)
         if configurationChanged { readSettings() }
         list.update(value.works, interacting: panelVisible)
-        sessions.connect(identity: identity, current: value.accepting, works: value.works)
+        sessions.connect(identity: identity, current: value.accepting, works: value.works, onlinePeerIds: onlinePeerIds(from: value.cluster))
         if shutdownRequest == nil { phase = value.accepting ? .ready : .stopping }
         if let identity, notificationGeneration == identity.serviceInstance { notifications.observe(value, identity: identity) }
     }
@@ -616,6 +619,19 @@ enum AppLanguage: String, CaseIterable {
         reconnectTask?.cancel(); disconnectEngine(); finishQuit()
     }
     func systemQuit(onClean: @escaping () -> Void) { requestQuit(onClean: onClean) }
+    func stopConfirmationTitle(for work: NativeWork) -> String {
+        if let nodeName = work.remoteNodeName {
+            return "停止 [\(nodeName)] “\(work.title)”？"
+        }
+        return "停止“\(work.title)”？"
+    }
+    func stopConfirmationMessage(for work: NativeWork) -> String {
+        let scope = work.members == nil ? "只停止这项工作。" : "停止整件工作，包括其成员与在途执行。"
+        if let nodeName = work.remoteNodeName {
+            return "[\(nodeName)] \(work.project) · \(work.statusText)\n\(scope)"
+        }
+        return "\(work.project) · \(work.statusText)\n\(scope)"
+    }
     func prepareStop(_ work: NativeWork) {
         guard isCurrent, let identity, work.affected, work.gen != nil else { return }
         stopTarget = StopTarget(work: work, identity: identity)
@@ -623,7 +639,7 @@ enum AppLanguage: String, CaseIterable {
     func confirmStop() {
         guard let target = stopTarget else { return }
         stopTarget = nil
-        guard target.identity == identity else { actionMessage = "服务已改变，请重新核对工作。"; return }
+        guard target.identity.serviceInstance == identity?.serviceInstance else { actionMessage = "服务已改变，请重新核对工作。"; return }
         stop(target.work)
     }
     func stop(_ work: NativeWork) {
@@ -632,6 +648,7 @@ enum AppLanguage: String, CaseIterable {
             actionMessage = "工作已结束或状态已改变，请重新核对。"; return
         }
         let request = UUID().uuidString; stoppingRequests[request] = work.session
+        actionMessage = "正在停止任务…"
         observer?.send(.stop(request: request, serviceInstance: service, session: work.session, gen: gen, nodeId: work.remoteNodeId))
     }
     func panelVisibility(_ visible: Bool) {
@@ -645,9 +662,11 @@ enum AppLanguage: String, CaseIterable {
     }
     private func currentNoticeWorks(_ keys: [WorkKey]) async -> [NativeWork] {
         guard isCurrent, let identity, let connection = observer else { return [] }
+        var seenKeys = Set<WorkKey>()
+        let uniqueKeys = keys.filter { seenKeys.insert($0).inserted }
         var works: [NativeWork] = []
-        for key in Set(keys) {
-            guard isCurrent, self.identity == identity, observer === connection else { return [] }
+        for key in uniqueKeys {
+            guard isCurrent, self.identity?.serviceInstance == identity.serviceInstance, observer === connection else { return [] }
             let work: NativeWork? = await withCheckedContinuation { continuation in
                 let request = UUID().uuidString
                 noticeInspections[request] = (key, identity, continuation)
@@ -657,13 +676,15 @@ enum AppLanguage: String, CaseIterable {
                     self?.noticeInspections.removeValue(forKey: request)?.continuation.resume(returning: nil)
                 }
             }
-            guard let work, isCurrent, self.identity == identity, observer === connection else { return [] }
+            guard isCurrent, self.identity?.serviceInstance == identity.serviceInstance, observer === connection else { return [] }
+            guard let work else { continue }
             works.append(work)
         }
         return works
     }
     private func disconnectInspection() {
         cancelNoticeInspections()
+        stoppingRequests.removeAll()
         sessions.disconnect(); stopTarget = nil
     }
     func manageSessions() { sessions.open(); showMainWindow?() }

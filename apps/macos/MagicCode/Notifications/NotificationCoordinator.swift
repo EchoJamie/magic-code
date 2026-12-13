@@ -58,7 +58,7 @@ struct NoticeDelivery: Equatable {
     private var displayed: [WorkKey: (identifier: String, source: String)] = [:]
     private let removeDelivery: ([String]) -> Void
     private var timer: Task<Void, Never>?
-    private var nodeId: String?
+    private(set) var nodeId: String?
     private var base: String?
     private var serviceInstance: String?
     private let center: UNUserNotificationCenter?
@@ -139,7 +139,19 @@ struct NoticeDelivery: Equatable {
         }
     }
     /// 仅正在查看对应工作里的具体事项时不打断；列表或其他事项不抑制它。
-    var userLooking: (String, String) -> Bool = { _, _ in false }
+    var userLooking: (String, String) -> Bool = { _, _ in false } {
+        didSet { userLookingOverridden = true }
+    }
+    var userLookingByKey: ((WorkKey, String) -> Bool)? {
+        didSet { if userLookingByKey != nil { userLookingOverridden = false } }
+    }
+    private var userLookingOverridden = false
+    private func isUserLooking(at work: NativeWork, noticeId: String) -> Bool {
+        if !userLookingOverridden, let userLookingByKey {
+            return userLookingByKey(work.routingKey, noticeId)
+        }
+        return userLooking(work.session, noticeId)
+    }
     /// 投递前通过现有 inspect 读取实际绑定；失败或服务换代返回空候选。
     var currentWorks: (([String]) async -> [NativeWork])?
     var currentWorksByKey: (([WorkKey]) async -> [NativeWork])?
@@ -174,6 +186,9 @@ struct NoticeDelivery: Equatable {
             } else { removeDelivery([request.identifier]) }
         }
     }
+    func updateNodeId(_ nodeId: String?) {
+        self.nodeId = nodeId
+    }
     func prepare(nodeId: String? = nil, base: String) {
         let base = URL(fileURLWithPath: base).resolvingSymlinksInPath().path
         guard self.nodeId != nodeId || self.base != base else { return }
@@ -186,17 +201,18 @@ struct NoticeDelivery: Equatable {
     func beginConnection(_ projection: NativeProjection, identity: ServiceIdentity) {
         disconnect(); prepare(nodeId: identity.nodeId, base: identity.base)
         serviceInstance = identity.serviceInstance
-        current = Dictionary(uniqueKeysWithValues: projection.works.map { ($0.routingKey, $0) })
+        current = Dictionary(projection.works.map { ($0.routingKey, $0) }, uniquingKeysWith: { _, last in last })
         seen = Set(projection.works.compactMap { work in work.currentNotice.map { seenKey(for: work, noticeId: $0.id) } })
     }
     private func visibleReason(_ work: NativeWork) -> AttentionItem? {
-        guard !work.archived, !work.terminalOpen, let notice = work.currentNotice, notice.unread else { return nil }
+        guard !work.archived, (work.isRemote || !work.terminalOpen), let notice = work.currentNotice, notice.unread else { return nil }
         return notice
     }
     func observe(_ projection: NativeProjection, identity: ServiceIdentity) {
         guard projection.serviceInstance == identity.serviceInstance else { return }
         guard serviceInstance == identity.serviceInstance else { beginConnection(projection, identity: identity); return }
-        current = Dictionary(uniqueKeysWithValues: projection.works.map { ($0.routingKey, $0) })
+        if self.nodeId != identity.nodeId { updateNodeId(identity.nodeId) }
+        current = Dictionary(projection.works.map { ($0.routingKey, $0) }, uniquingKeysWith: { _, last in last })
         for (key, shown) in displayed where current[key].flatMap(visibleReason)?.id != shown.source {
             removeDelivery([shown.identifier]); displayed.removeValue(forKey: key)
         }
@@ -205,9 +221,9 @@ struct NoticeDelivery: Equatable {
             guard let notice = work.currentNotice else { continue }
             let markKey = seenKey(for: work, noticeId: notice.id)
             if notice.deliveredTo.contains(receiverId) || !notice.unread || work.archived { seen.insert(markKey); continue }
-            // A bound TUI suppresses delivery; its first departure can reveal an unpresented stop.
-            if work.terminalOpen { continue }
-            if userLooking(work.session, notice.id) { continue }
+            // A bound local TUI suppresses delivery; remote works must still notify on the Entry Mac even if the Worker has a terminal open.
+            if !work.isRemote && work.terminalOpen { continue }
+            if isUserLooking(at: work, noticeId: notice.id) { continue }
             guard seen.insert(markKey).inserted, enabled || awaitingRequest else { continue }
             pending[work.routingKey] = work
         }
@@ -239,8 +255,12 @@ struct NoticeDelivery: Equatable {
                 guard let notice = self.visibleReason(work), !notice.deliveredTo.contains(self.receiverId),
                       candidates[workKey]?.currentNotice?.id == notice.id,
                       self.current[workKey].flatMap(self.visibleReason)?.id == notice.id,
-                      !self.userLooking(work.session, notice.id) else { continue }
-                let delivery = NoticeDelivery(work: work, notice: notice, identity: identity)
+                      !self.isUserLooking(at: work, noticeId: notice.id) else { continue }
+                let effectiveIdentity = ServiceIdentity(
+                    protocol: identity.protocol, version: identity.version, source: identity.source,
+                    serviceInstance: identity.serviceInstance, base: identity.base, nodeId: self.nodeId ?? identity.nodeId
+                )
+                let delivery = NoticeDelivery(work: work, notice: notice, identity: effectiveIdentity)
                 let token = UUID(); self.deliveryTokens[delivery.identifier] = token
                 do {
                     #if DEBUG

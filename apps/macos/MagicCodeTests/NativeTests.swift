@@ -262,9 +262,9 @@ final class NativeTests: XCTestCase {
         let sample = try work()
         model.openWorkInWorkbench(sample)
         XCTAssertEqual(openedWorkbench, 1)
-        XCTAssertEqual(model.sessions.selection, [sample.session])
+        XCTAssertEqual(model.sessions.selection, [sample.routingKey])
         model.panelVisibility(false)
-        XCTAssertEqual(model.sessions.selection, [sample.session])
+        XCTAssertEqual(model.sessions.selection, [sample.routingKey])
     }
     func testDiagnosticFileThresholdAndPrivatePermissions() throws {
         let room = try temp(), log = DiagnosticFileLog()
@@ -1641,7 +1641,7 @@ final class NativeTests: XCTestCase {
         try await appKitEventually { window.isVisible && window.isKeyWindow && NSApp.isActive }
         other.makeKeyAndOrderFront(nil)
         try await appKitEventually { other.isKeyWindow && !window.isKeyWindow }
-        sessions.selection = ["one"]
+        sessions.selection = [WorkKey(session: "one")]
         try await appKitEventually { sessions.detailWork?.session == "one" }
         sessions.detailVisible(session: "one", visible: true)
         XCTAssertTrue(messages.reads.isEmpty, "后台窗口显示详情不标读")
@@ -1661,7 +1661,7 @@ final class NativeTests: XCTestCase {
         try await appKitEventually { window.isKeyWindow && messages.reads == [[notice.id], [next.id]] }
         XCTAssertTrue(mainController.window === window)
         XCTAssertEqual(sessions.search, "会话"); XCTAssertEqual(sessions.workspace, ["/tmp/项目"])
-        XCTAssertEqual(sessions.selection, ["one"])
+        XCTAssertEqual(sessions.selection, [WorkKey(session: "one")])
         window.close()
         try await appKitEventually { !window.isVisible && !window.isKeyWindow }
         XCTAssertFalse(sessions.isPresenting(session: "one", notice: next.id))
@@ -1715,16 +1715,16 @@ extension NativeTests {
         let notice = reason(), work = try reasonWork(notice)
         let (model, messages) = browser(works: [work])
         try catalog(model, messages, [sessionRow(), sessionRow("two")])
-        model.selection = ["one"]; model.choose()
+        model.selection = [WorkKey(session: "one")]; model.choose()
         XCTAssertFalse(model.compactDetail, "选中行与刷新选择不得自动离开窄窗列表")
-        model.selection = ["one", "two"]; model.choose()
+        model.selection = [WorkKey(session: "one"), WorkKey(session: "two")]; model.choose()
         XCTAssertFalse(model.compactDetail, "多选仍留在列表")
-        model.showDetail("one")
+        model.showDetail(WorkKey(session: "one"))
         XCTAssertTrue(model.compactDetail)
-        XCTAssertEqual(model.selection, ["one"])
+        XCTAssertEqual(model.selection, [WorkKey(session: "one")])
         model.showCatalog()
         XCTAssertFalse(model.compactDetail)
-        XCTAssertEqual(model.selection, ["one"], "返回列表保留当前选中项")
+        XCTAssertEqual(model.selection, [WorkKey(session: "one")], "返回列表保留当前选中项")
         model.choose()
         XCTAssertFalse(model.compactDetail)
         model.showDetail()
@@ -1735,7 +1735,7 @@ extension NativeTests {
         XCTAssertTrue(model.compactDetail)
         model.showCatalog(); model.choose()
         XCTAssertFalse(model.compactDetail)
-        XCTAssertEqual(model.selection, ["one"])
+        XCTAssertEqual(model.selection, [WorkKey(session: "one")])
         model.open(route: route)
         XCTAssertTrue(model.compactDetail, "再次打开同一提醒也应恢复详情，不依赖 notice ID 变化")
         XCTAssertEqual(model.route, route)
@@ -1746,7 +1746,7 @@ extension NativeTests {
             let notice = reason(), work = try reasonWork(notice)
             let (model, messages) = browser(works: [work])
             try catalog(model, messages, [sessionRow()])
-            model.selection = ["one"]; model.choose()
+            model.selection = [WorkKey(session: "one")]; model.choose()
             let window = try await hostView(SessionWindow(model: model), size: NSSize(width: width, height: 620), appearance: .darkAqua)
             defer { window.close() }
             model.windowActive(true)
@@ -1762,7 +1762,7 @@ extension NativeTests {
         let notice = reason(entry: nil, event: nil), work = try reasonWork(notice)
         let (model, messages) = browser(works: [work])
         try catalog(model, messages, [sessionRow()])
-        model.selection = ["one"]; model.choose()
+        model.selection = [WorkKey(session: "one")]; model.choose()
         model.windowActive(true)
         XCTAssertTrue(messages.reads.isEmpty, "仅目录选择不标读")
         model.detailVisible(session: "another", visible: true)
@@ -1780,14 +1780,14 @@ extension NativeTests {
     @MainActor func testSessionViewsKeepFiltersSelectionAndResumeReading() throws {
         let (model, messages) = browser()
         try catalog(model, messages, [sessionRow()])
-        model.selection = ["one"]; model.choose(); model.historyExpanded = true; model.history()
+        model.selection = [WorkKey(session: "one")]; model.choose(); model.historyExpanded = true; model.history()
         try history(model, messages, entries: [entry()])
         model.search = "会话"; model.workspace = ["/tmp/项目"]
         model.switchView(true)
         try catalog(model, messages, [sessionRow("archived", archived: true)])
-        model.selection = ["archived"]; model.choose()
+        model.selection = [WorkKey(session: "archived")]; model.choose()
         model.switchView(false)
-        XCTAssertEqual(model.selection, ["one"])
+        XCTAssertEqual(model.selection, [WorkKey(session: "one")])
         let previousRequests = messages.requests.count
         try catalog(model, messages, [sessionRow()])
         XCTAssertGreaterThan(messages.requests.count, previousRequests, "同身份重返普通视图仍应读取所选历史")
@@ -1811,7 +1811,7 @@ extension NativeTests {
     @MainActor func testSessionBatchKeepsPartialFailuresAndRestoresSeparately() throws {
         let (model, messages) = browser()
         try catalog(model, messages, [sessionRow(), sessionRow("two"), sessionRow("running", canArchive: false)])
-        model.selection = ["one", "two", "running"]
+        model.selection = [WorkKey(session: "one"), WorkKey(session: "two"), WorkKey(session: "running")]
         XCTAssertEqual(Set(model.eligible.map(\.id)), ["one", "two"])
         let items = model.eligible.map { SessionManagement(session: $0.id, action: "archive") }
         model.manage(items, request: "batch"); let before = messages.requests.count
@@ -1820,23 +1820,23 @@ extension NativeTests {
             SessionManagementResult(session: "one", action: "archive", title: nil, ok: true, archived: true, error: nil),
             SessionManagementResult(session: "two", action: "archive", title: nil, ok: false, archived: nil, error: "另一入口刚开始执行")]))
         try catalog(model, messages, [sessionRow("two", canArchive: false), sessionRow("running", canArchive: false)])
-        XCTAssertEqual(model.selection, ["two"]); XCTAssertTrue(model.operationMessage?.contains("刚开始执行") == true)
+        XCTAssertEqual(model.selection, [WorkKey(session: "two")]); XCTAssertTrue(model.operationMessage?.contains("刚开始执行") == true)
         model.refresh(); try catalog(model, messages, [sessionRow("two", canArchive: false)])
         XCTAssertTrue(model.operationMessage?.contains("刚开始执行") == true, "刷新不能抹掉操作错误")
         model.switchView(true); try catalog(model, messages, [sessionRow("one", archived: true)])
-        model.selection = ["one"]; model.search = "会话"; model.workspace = ["/tmp/项目"]
+        model.selection = [WorkKey(session: "one")]; model.search = "会话"; model.workspace = ["/tmp/项目"]
         var copied = 0; model.copy = { _ in copied += 1 }
         model.copySelected(); XCTAssertEqual(copied, 0)
         model.manage([SessionManagement(session: "one", action: "restore")], request: "restore")
         model.receive(.managed(request: "restore", serviceInstance: testIdentity.serviceInstance, results: [SessionManagementResult(session: "one", action: "restore", title: nil, ok: true, archived: false, error: nil)]))
         try catalog(model, messages, [sessionRow()])
-        XCTAssertFalse(model.archived); XCTAssertEqual(model.selection, ["one"]); XCTAssertEqual(copied, 0)
+        XCTAssertFalse(model.archived); XCTAssertEqual(model.selection, [WorkKey(session: "one")]); XCTAssertEqual(copied, 0)
         XCTAssertEqual(model.search, "会话"); XCTAssertEqual(model.workspace, ["/tmp/项目"])
         model.copySelected(); XCTAssertEqual(copied, 1); XCTAssertTrue(messages.reads.isEmpty)
     }
     @MainActor func testRenameFailurePreservesInputAndArchivedHasNoRename() throws {
         let (model, messages) = browser()
-        try catalog(model, messages, [sessionRow()]); model.selection = ["one"]; model.rename = "保留输入 👩🏽‍💻"
+        try catalog(model, messages, [sessionRow()]); model.selection = [WorkKey(session: "one")]; model.rename = "保留输入 👩🏽‍💻"
         model.manage([SessionManagement(session: "one", action: "rename", title: model.rename)], request: "rename")
         model.receive(.managed(request: "rename", serviceInstance: testIdentity.serviceInstance, results: [SessionManagementResult(session: "one", action: "rename", title: model.rename, ok: false, archived: nil, error: "已归档，请先恢复")]))
         XCTAssertEqual(model.rename, "保留输入 👩🏽‍💻"); XCTAssertTrue(model.operationMessage?.contains("先恢复") == true)
@@ -1895,13 +1895,13 @@ extension NativeTests {
     @MainActor func testNativeHistoryPagesKeepContentAndRejectLateSelectionReplies() throws {
         let (model, messages) = browser()
         try catalog(model, messages, [sessionRow(), sessionRow("two")])
-        model.selection = ["one"]; model.choose(); model.history()
+        model.selection = [WorkKey(session: "one")]; model.choose(); model.history()
         try history(model, messages, entries: [entry()], next: 1, done: false)
         model.history()
         if case .history(_, let session, let after, _, _) = messages.requests.last { XCTAssertEqual(session, "one"); XCTAssertEqual(after, 1) }
         else { XCTFail("没有分页请求") }
         let late = try XCTUnwrap(messages.history)
-        model.selection = ["two"]; model.choose()
+        model.selection = [WorkKey(session: "two")]; model.choose()
         model.receive(.historyResult(request: late, serviceInstance: testIdentity.serviceInstance, session: "one", entries: [entry(2)], events: [], next: nil, done: true, truncated: nil, error: nil))
         XCTAssertTrue(model.entries.isEmpty)
         XCTAssertTrue(messages.reads.isEmpty)
@@ -2052,7 +2052,7 @@ extension NativeTests {
     @MainActor func testMemoryReadPreservesContentAfterFailureAndRejectsLateMemberReply() throws {
         let (model, messages) = browser()
         try catalog(model, messages, [sessionRow()])
-        model.selection = ["one"]; model.choose(); model.memoryExpanded = true; model.readMemory()
+        model.selection = [WorkKey(session: "one")]; model.choose(); model.memoryExpanded = true; model.readMemory()
         guard case .memory(let request, let session, _, _) = messages.requests.last else { return XCTFail("缺少真实读取命令") }
         let source = MemorySource(session: "one", entry: 1)
         let path = "主题/中文笔记.md"
@@ -2079,7 +2079,7 @@ extension NativeTests {
     @MainActor func testNoteContinuationChangeKeepsContentAndKnowledgeFailureIsIndependent() throws {
         let (model, messages) = browser()
         try catalog(model, messages, [sessionRow()])
-        model.selection = ["one"]; model.choose(); model.memoryExpanded = true; model.readMemory()
+        model.selection = [WorkKey(session: "one")]; model.choose(); model.memoryExpanded = true; model.readMemory()
         guard case .memory(let request, let session, _, _) = messages.requests.last else { return XCTFail("缺少笔记读取命令") }
         let page = NotePage(session: session, path: "MEMORY.md", absolute: "/isolated/notes/MEMORY.md", text: "旧片段 👩🏽‍💻 é", from: 1, through: 4, totalLines: 30, complete: false, next: 5, cursor: "host-cursor", links: [])
         let notes = NoteState(directory: "/isolated/notes", path: page.path, status: "ready", files: [page.path], page: page)
@@ -2144,7 +2144,7 @@ extension NativeTests {
         _ = NSApplication.shared
         let (model, messages) = browser()
         try catalog(model, messages, [sessionRow()])
-        model.selection = ["one"]; model.choose(); model.showDetail(); model.selectedTab = .memory; model.memoryExpanded = true; model.readMemory()
+        model.selection = [WorkKey(session: "one")]; model.choose(); model.showDetail(); model.selectedTab = .memory; model.memoryExpanded = true; model.readMemory()
         guard case .memory(let request, let session, _, _) = messages.requests.last else { return XCTFail("缺少读取命令") }
         let path = "主题/长中文工作笔记 👩🏽‍💻 é.md"
         let page = NotePage(session: session, path: path, absolute: "/isolated/notes/" + path, text: String(repeating: "已验证的结果与尚未确认的边界。", count: 20), from: 1, through: 6, totalLines: 6, complete: true, next: nil, cursor: "opaque", links: [NoteLink(kind: "source", label: "原始交代", source: MemorySource(session: "one", entry: 1))])
@@ -2411,7 +2411,7 @@ extension NativeTests {
                                 workspace: workWithGit.workspace, archived: false, canArchive: false, terminalOpen: false,
                                 state: workWithGit.state, reason: workWithGit.reason, recentInput: nil, recentProgress: nil)
         try catalog(model, messages, [row])
-        model.selection = [row.id]
+        model.selection = [row.routingKey]
         model.choose()
         XCTAssertNil(model.selectedWorkNodeId)
         model.selectWorkNode("n1")
@@ -2921,5 +2921,472 @@ extension NativeTests {
             }
             return false
         })
+    }
+
+    // MARK: - U143 Audit Fixes (P0-M1..M5 & P1)
+
+    @MainActor func testP0M1DuplicateSessionIdAcrossNodesWorkKeySelectionAndNoLocalToRemoteSteal() throws {
+        let peerA = String(repeating: "a", count: 64)
+        let entryNodeId = String(repeating: "e", count: 64)
+        let identity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let remoteOrigin = WorkOrigin(nodeId: peerA, nodeName: "Mac mini", dataLocation: "/Users/mini/.magic", serviceInstance: "svc-mini", isRemote: true)
+        let remoteOriginDict: [String: Any] = [
+            "nodeId": peerA,
+            "nodeName": "Mac mini",
+            "dataLocation": "/Users/mini/.magic",
+            "serviceInstance": "svc-mini",
+            "isRemote": true,
+        ]
+        let baseWork = try work()
+        let remoteWork = try changed(baseWork, [
+            "session": "dup-s",
+            "title": "远端同名任务",
+            "state": "running",
+            "affected": true,
+            "origin": remoteOriginDict,
+            "git": ["branch": "remote-feat", "shortSha": "111aaaa", "repoName": "proj", "isWorktree": false, "path": "/Users/mini/proj"],
+        ])
+        let localWork = try changed(baseWork, [
+            "session": "dup-s",
+            "title": "本机同名任务",
+            "state": "idle",
+            "affected": false,
+            "git": ["branch": "main", "shortSha": "222bbbb", "repoName": "proj", "isWorktree": false, "path": "/Users/mbp/proj"],
+        ])
+
+        var sent: [NativeRequest] = []
+        let browser = SessionBrowserModel()
+        browser.send = { sent.append($0) }
+
+        // 1. Only remote work exists: local lookup MUST NOT steal remote work.
+        browser.connect(identity: identity, current: true, works: [remoteWork])
+        XCTAssertNil(browser.work(for: "dup-s", nodeId: nil), "nodeId == nil 不得误偷远端 work")
+        XCTAssertNil(browser.work(for: "dup-s", nodeId: entryNodeId), "本机 nodeId 也不得误偷远端 work")
+        XCTAssertEqual(browser.work(for: "dup-s", nodeId: peerA)?.title, "远端同名任务")
+
+        // 2. Same session ID on local & remote in sessionsResult MUST NOT crash (no uniqueKeysWithValues trap) and keeps both rows.
+        let localRow = NativeSession(id: "dup-s", title: "本机同名会话", at: 100, workspace: ["/Users/mbp/proj"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
+        let remoteRow = NativeSession(id: "dup-s", title: "远端同名会话", at: 200, workspace: ["/Users/mini/proj"], archived: false, canArchive: true, terminalOpen: false, state: .running, reason: nil, recentInput: nil, recentProgress: nil, origin: remoteOrigin)
+        browser.open(route: nil)
+        guard case let .sessions(catReq, _, _, _, _) = sent.last else { return XCTFail("expected .sessions") }
+        browser.receive(.sessionsResult(request: catReq, serviceInstance: identity.serviceInstance, sessions: [localRow, remoteRow], total: 2, truncated: nil, error: nil))
+        XCTAssertEqual(browser.rows.count, 2)
+
+        // 3. Composite WorkKey selection isolates local vs remote row and detailWork.
+        browser.connect(identity: identity, current: true, works: [localWork, remoteWork])
+        XCTAssertEqual(browser.work(for: "dup-s", nodeId: nil)?.git?.branch, "main")
+        XCTAssertEqual(browser.work(for: "dup-s", nodeId: peerA)?.git?.branch, "remote-feat")
+
+        browser.selection = [remoteRow.routingKey]
+        browser.choose()
+        XCTAssertEqual(browser.selected?.remoteNodeId, peerA)
+        XCTAssertEqual(browser.detailWork?.remoteNodeId, peerA)
+        XCTAssertEqual(browser.activeNodeId, peerA)
+        XCTAssertNil(browser.work(for: "dup-s", nodeId: nil).flatMap { $0.isRemote ? $0 : nil })
+
+        // Even if worksByKey drops local work while detailWork holds remote work, work(for: "dup-s", nodeId: nil) MUST still return nil.
+        browser.connect(identity: identity, current: true, works: [remoteWork])
+        XCTAssertEqual(browser.detailWork?.remoteNodeId, peerA)
+        XCTAssertNil(browser.work(for: "dup-s", nodeId: nil), "detailWork 也不得把远端 work 错配给本地查询")
+
+        // 4. Switching selection to local row updates selection, selected, activeNodeId cleanly.
+        browser.selection = [localRow.routingKey]
+        browser.choose()
+        XCTAssertNil(browser.selected?.remoteNodeId)
+        XCTAssertNil(browser.activeNodeId)
+        XCTAssertNil(browser.detailWork)
+    }
+
+    @MainActor func testP0M2RemoteNotificationExemptFromTerminalOpenAndUserLookingByKeyAndDuplicateWorks() async throws {
+        let peerA = String(repeating: "a", count: 64)
+        let entryNodeId = String(repeating: "e", count: 64)
+        let entryIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let baseWork = try work()
+        let notice = AttentionItem(id: "n-term", session: "same-s", kind: .done, at: 500, detail: "任务完成", unread: true, deliveredTo: [], fact: "f-term")
+        let encodedNotice = try JSONSerialization.jsonObject(with: JSONEncoder().encode(notice))
+        let remoteOrigin: [String: Any] = [
+            "nodeId": peerA,
+            "nodeName": "Mac mini",
+            "dataLocation": "/Users/mini/.magic",
+            "serviceInstance": "svc-mini",
+            "isRemote": true,
+        ]
+
+        // Local work has terminalOpen=true (MUST be suppressed); remote work also has terminalOpen=true (MUST NOT be suppressed).
+        let localBound = try changed(baseWork, [
+            "session": "same-s", "title": "本地终端开着", "state": "idle", "affected": false, "archived": false, "terminalOpen": true,
+            "currentNotice": encodedNotice,
+        ])
+        let remoteBound = try changed(baseWork, [
+            "session": "same-s", "title": "远端终端开着", "state": "idle", "affected": false, "archived": false, "terminalOpen": true,
+            "origin": remoteOrigin,
+            "currentNotice": encodedNotice,
+        ])
+
+        var sent: [NoticeDelivery] = []
+        let coord = NotificationCoordinator(send: { sent.append($0) }, remove: { _ in })
+        coord.receiverId = "macos:entry"
+        coord.enabled = true
+        // User is looking at local "same-s", NOT remote (peerA, "same-s").
+        coord.userLookingByKey = { key, _ in key == WorkKey(nodeId: nil, session: "same-s") }
+        coord.currentWorksByKey = { _ in [localBound, remoteBound] }
+
+        // Duplicate entries in projection.works must not crash (uniquingKeysWith).
+        coord.beginConnection(NativeProjection(serviceInstance: entryIdentity.serviceInstance, revision: 1, accepting: true, works: []), identity: entryIdentity)
+        coord.observe(NativeProjection(serviceInstance: entryIdentity.serviceInstance, revision: 2, accepting: true, works: [localBound, remoteBound, remoteBound]), identity: entryIdentity)
+        try await eventually({ sent.count == 1 })
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(sent[0].route.nodeId, peerA, "远端工作即便 terminalOpen=true 且本地同名会话正在查看，仍须在 Entry 弹出通知")
+        XCTAssertTrue(sent[0].subtitle.hasPrefix("[Mac mini]"))
+        coord.disconnect()
+
+        // Verify userLookingByKey suppresses remote ONLY when looking at remote key, not local key.
+        var sent2: [NoticeDelivery] = []
+        let localFree = try changed(localBound, ["terminalOpen": false])
+        let coord2 = NotificationCoordinator(send: { sent2.append($0) }, remove: { _ in })
+        coord2.receiverId = "macos:entry"
+        coord2.enabled = true
+        coord2.userLookingByKey = { key, _ in key == WorkKey(nodeId: nil, session: "same-s") }
+        coord2.currentWorksByKey = { _ in [localFree, remoteBound] }
+        coord2.beginConnection(NativeProjection(serviceInstance: entryIdentity.serviceInstance, revision: 1, accepting: true, works: []), identity: entryIdentity)
+        coord2.observe(NativeProjection(serviceInstance: entryIdentity.serviceInstance, revision: 2, accepting: true, works: [localFree, remoteBound]), identity: entryIdentity)
+        try await eventually({ sent2.count == 1 })
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(sent2.count, 1)
+        XCTAssertEqual(sent2[0].route.nodeId, peerA, "查看本地同名会话只抑制本地，不误伤远端同名会话")
+        coord2.disconnect()
+    }
+
+    @MainActor func testP0M3FirstTimePairingUpdatesNodeIdInPlaceAndPreservesDeliveredAckAndBrowserConnection() async throws {
+        let localNodeId = String(repeating: "c", count: 64)
+        var sentDeliveries: [NoticeDelivery] = []
+        let coord = NotificationCoordinator(send: { sentDeliveries.append($0) }, remove: { _ in })
+        coord.enabled = true
+        let (model, room) = try controlledModel(options: ["observerControl": true], notifications: coord)
+        defer { model.systemQuit {} }
+
+        model.start()
+        try await eventually { model.isCurrent }
+        let service = try XCTUnwrap(model.identity).serviceInstance
+        XCTAssertNil(model.identity?.nodeId)
+        XCTAssertNil(coord.nodeId)
+
+        // Ensure SessionBrowserModel is online before pairing.
+        model.sessions.open()
+        XCTAssertTrue(model.sessions.online)
+
+        // First-time cluster pairing upgrades identity.nodeId from nil -> localNodeId on the SAME serviceInstance.
+        let clusterObj: [String: Any] = [
+            "nodeId": localNodeId,
+            "listen": ["enabled": true, "host": "0.0.0.0", "port": 47471],
+            "listening": true,
+            "peers": [],
+        ]
+        try observerCommand(room, [
+            "message": [
+                "t": "native.projection",
+                "projection": [
+                    "serviceInstance": service,
+                    "revision": 2,
+                    "accepting": true,
+                    "works": [],
+                    "cluster": clusterObj,
+                ],
+            ],
+        ])
+        try await eventually { model.identity?.nodeId == localNodeId }
+        XCTAssertEqual(coord.nodeId, localNodeId, "NotificationCoordinator.nodeId 必须随首次配对原地更新")
+        XCTAssertTrue(model.sessions.online, "同 serviceInstance 补齐 nodeId 不得触发 SessionBrowserModel.disconnect()")
+
+        // Now deliver a new notice after pairing: native.delivered ACK MUST still be sent over the observer connection!
+        let notice = AttentionItem(id: "n-after-pair", session: "s-pair", kind: .done, at: Date().timeIntervalSince1970 * 1000, detail: "配对后通知", unread: true, deliveredTo: [], fact: "f-pair")
+        let workAfterPair = try changed(try work(), [
+            "session": "s-pair", "title": "配对后任务", "state": "idle", "affected": false, "gen": NSNull(), "archived": false, "terminalOpen": false,
+            "currentNotice": JSONSerialization.jsonObject(with: JSONEncoder().encode(notice)),
+        ])
+        let workDict = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(workAfterPair)) as? [String: Any])
+        coord.currentWorksByKey = { _ in [workAfterPair] }
+
+        try observerCommand(room, [
+            "message": [
+                "t": "native.projection",
+                "projection": [
+                    "serviceInstance": service,
+                    "revision": 3,
+                    "accepting": true,
+                    "works": [workDict],
+                    "cluster": clusterObj,
+                ],
+            ],
+        ])
+        try await eventually { sentDeliveries.count == 1 }
+        XCTAssertEqual(sentDeliveries[0].route.nodeId, localNodeId)
+        try await eventually {
+            traces(room).contains { trace in
+                guard let msg = trace["message"] as? [String: Any],
+                      msg["t"] as? String == "native.delivered",
+                      let ids = msg["ids"] as? [String] else { return false }
+                return ids.contains("n-after-pair")
+            }
+        }
+
+        // Verify genuinely different serviceInstance DOES trigger SessionBrowserModel.disconnect().
+        let otherIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-other", base: "/tmp/base", nodeId: localNodeId)
+        model.sessions.connect(identity: otherIdentity, current: false, works: [])
+        XCTAssertFalse(model.sessions.online)
+
+        var finished = false
+        model.requestQuit { finished = true }
+        try await eventually { finished }
+    }
+
+    @MainActor func testP0M4StatusPanelUnifiedStorageKeyKeyboardNavigation() throws {
+        let peerA = String(repeating: "a", count: 64)
+        let baseWork = try work()
+        let remoteOrigin: [String: Any] = [
+            "nodeId": peerA,
+            "nodeName": "Mac mini",
+            "dataLocation": "/Users/mini/.magic",
+            "serviceInstance": "svc-mini",
+            "isRemote": true,
+        ]
+        let localOne = try changed(baseWork, ["session": "s1", "title": "本地一", "state": "waiting", "since": 300])
+        let localTwo = try changed(baseWork, ["session": "s2", "title": "本地二", "state": "running", "since": 200])
+        let remoteDup = try changed(baseWork, ["session": "s1", "title": "远端同名", "state": "running", "since": 100, "origin": remoteOrigin])
+
+        let keys = [localOne, localTwo, remoteDup].map(StatusPanel.focusKey(for:))
+        XCTAssertEqual(keys, ["local::s1", "local::s2", "\(peerA)::s1"])
+        XCTAssertEqual(Set(keys).count, 3)
+
+        // Down navigation from nil -> first -> second -> third -> clamps at third
+        let step1 = StatusPanel.nextFocus(current: nil, direction: .down, keys: keys)
+        XCTAssertEqual(step1, "local::s1")
+        let step2 = StatusPanel.nextFocus(current: step1, direction: .down, keys: keys)
+        XCTAssertEqual(step2, "local::s2")
+        let step3 = StatusPanel.nextFocus(current: step2, direction: .down, keys: keys)
+        XCTAssertEqual(step3, "\(peerA)::s1")
+        let step4 = StatusPanel.nextFocus(current: step3, direction: .down, keys: keys)
+        XCTAssertEqual(step4, "\(peerA)::s1")
+
+        // Up navigation steps back cleanly
+        let up1 = StatusPanel.nextFocus(current: step3, direction: .up, keys: keys)
+        XCTAssertEqual(up1, "local::s2")
+        let up2 = StatusPanel.nextFocus(current: up1, direction: .up, keys: keys)
+        XCTAssertEqual(up2, "local::s1")
+
+        // Focus reconciliation when focused item disappears
+        let remaining = ["local::s1", "\(peerA)::s1"]
+        XCTAssertEqual(StatusPanel.reconciledFocus(current: "local::s2", previousKeys: keys, currentKeys: remaining), "\(peerA)::s1")
+        XCTAssertNil(StatusPanel.reconciledFocus(current: "local::s1", previousKeys: keys, currentKeys: []))
+    }
+
+    @MainActor func testP0M5AndP1NodeFilterAutoResetColdLoadChooseMemberWorkspacesAndEmptyCopy() throws {
+        let peerA = String(repeating: "a", count: 64)
+        let peerB = String(repeating: "b", count: 64)
+        let entryNodeId = String(repeating: "e", count: 64)
+        let identity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let originA = WorkOrigin(nodeId: peerA, nodeName: "Mac mini", dataLocation: "/Users/mini/.magic", serviceInstance: "svc-mini", isRemote: true)
+        let originB = WorkOrigin(nodeId: peerB, nodeName: "Studio", dataLocation: "/Users/studio/.magic", serviceInstance: "svc-studio", isRemote: true)
+        let originADict: [String: Any] = ["nodeId": peerA, "nodeName": "Mac mini", "dataLocation": "/Users/mini/.magic", "serviceInstance": "svc-mini", "isRemote": true]
+
+        let baseWork = try work()
+        let remoteWorkA = try changed(baseWork, [
+            "session": "s-remote", "title": "远端工作", "state": "running", "affected": true, "origin": originADict,
+        ])
+
+        var sent: [NativeRequest] = []
+        let browser = SessionBrowserModel()
+        browser.send = { sent.append($0) }
+        browser.connect(identity: identity, current: true, works: [remoteWorkA], onlinePeerIds: [peerA, peerB])
+
+        // 1. Cold load open(session:nodeId:) resets search/workspace/nodeFilter AND immediately seeds detailWork from worksByKey.
+        browser.search = "旧搜索"
+        browser.workspace = ["/Users/mbp/other"]
+        browser.nodeFilter = "local"
+        browser.open(session: "s-remote", nodeId: peerA)
+        XCTAssertEqual(browser.search, "")
+        XCTAssertTrue(browser.workspace.isEmpty)
+        XCTAssertEqual(browser.nodeFilter, "")
+        XCTAssertEqual(browser.detailWork?.routingKey, WorkKey(nodeId: peerA, session: "s-remote"), "冷启动必须立即从 worksByKey 回填 detailWork")
+        XCTAssertEqual(browser.selected?.remoteNodeId, peerA)
+
+        // 2. open(route:) also resets nodeFilter + seeds detailWork; chooseMember preserves remote nodeId after clearing route.
+        let notice = AttentionItem(id: "n-r", session: "s-remote", kind: .needsYou, at: 100, detail: "需要答复", unread: true, deliveredTo: [], fact: "f")
+        let route = NoticeRoute(nodeId: peerA, base: identity.base, serviceInstance: identity.serviceInstance, session: "s-remote", notice: notice)
+        browser.nodeFilter = "local"
+        browser.open(route: route)
+        XCTAssertEqual(browser.nodeFilter, "")
+        XCTAssertEqual(browser.detailWork?.remoteNodeId, peerA)
+        browser.chooseMember("member-1")
+        XCTAssertNil(browser.route)
+        XCTAssertEqual(browser.activeNodeId, peerA, "chooseMember 清空 route 后必须保留远端 nodeId")
+        XCTAssertTrue(sent.contains {
+            if case let .history(_, session, _, source, nodeId) = $0 {
+                return session == "s-remote" && source?.session == "member-1" && nodeId == peerA
+            }
+            return false
+        })
+
+        // 3. Same-basename workspace disambiguation across nodes + empty-state copy.
+        let localRow = NativeSession(id: "s-local", title: "本机会话", at: 100, workspace: ["/Users/mbp/magic-code"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
+        let remoteRowA = NativeSession(id: "s-remote", title: "远端会话 A", at: 200, workspace: ["/Users/mini/magic-code"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: originA)
+        let remoteRowB = NativeSession(id: "s-studio", title: "远端会话 B", at: 300, workspace: ["/Users/studio/other-repo"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: originB)
+        browser.open(route: nil)
+        guard case let .sessions(catReq, _, _, _, _) = sent.last else { return XCTFail("expected .sessions") }
+        browser.receive(.sessionsResult(request: catReq, serviceInstance: identity.serviceInstance, sessions: [localRow, remoteRowA, remoteRowB], total: 3, truncated: nil, error: nil))
+        XCTAssertEqual(browser.workspaceLabel(for: ["/Users/mbp/magic-code"]), "magic-code [本机]")
+        XCTAssertEqual(browser.workspaceLabel(for: ["/Users/mini/magic-code"]), "magic-code [Mac mini]")
+        XCTAssertEqual(browser.workspaceLabel(for: ["/Users/studio/other-repo"]), "other-repo")
+
+        // With remoteWorkA still in worksByKey (affected == true), catalogFilter == .active shows only remoteRowA.
+        browser.catalogFilter = .active
+        XCTAssertEqual(browser.displayedRows.map(\.id), ["s-remote"])
+        // Filter to peerB (whose row is idle) -> displayedRows becomes empty, emptyStateText reflects nodeFilter.
+        browser.nodeFilter = peerB
+        XCTAssertTrue(browser.displayedRows.isEmpty)
+        XCTAssertEqual(browser.emptyStateText, "没有匹配的会话")
+        // Clear worksByKey (no active works) and nodeFilter -> emptyStateText reflects catalogFilter == .active.
+        browser.nodeFilter = ""
+        browser.connect(identity: identity, current: true, works: [], onlinePeerIds: [peerA, peerB])
+        XCTAssertTrue(browser.displayedRows.isEmpty)
+        XCTAssertEqual(browser.emptyStateText, "当前没有进行中的会话")
+        // Restore remoteWorkA for the stale detailWork + offline nodeFilter test below.
+        browser.connect(identity: identity, current: true, works: [remoteWorkA], onlinePeerIds: [peerA, peerB])
+        browser.catalogFilter = .all
+        browser.nodeFilter = peerA
+        XCTAssertEqual(browser.displayedRows.map(\.id), ["s-remote"])
+
+        // 4. P0-M5 & stale detailWork cleanup: when peerA disconnects, nodeFilter auto-resets to "" AND stale remote detailWork clears!
+        browser.selection = [remoteRowA.routingKey]
+        browser.choose()
+        XCTAssertEqual(browser.detailWork?.remoteNodeId, peerA)
+
+        browser.connect(identity: identity, current: true, works: [], onlinePeerIds: [peerB])
+        XCTAssertEqual(browser.nodeFilter, "", "筛选的远端节点离线后 nodeFilter 必须自动复位")
+        XCTAssertNil(browser.detailWork, "远端节点离线后必须清理过期的 detailWork")
+
+        // When all remote nodes disappear, nodeFilter = "local" also auto-resets.
+        browser.nodeFilter = "local"
+        browser.connect(identity: identity, current: true, works: [], onlinePeerIds: [])
+        XCTAssertFalse(browser.hasRemoteSessions)
+        XCTAssertEqual(browser.nodeFilter, "")
+    }
+
+    @MainActor func testP1WorkOriginValidationLocalAffectedStopDialogAndPartialNoticeBatchResilience() async throws {
+        let peerA = String(repeating: "a", count: 64)
+
+        // 1. WorkOrigin decoder rejects isRemote == true && nodeId == nil, accepts local without nodeId.
+        XCTAssertThrowsError(try JSONDecoder().decode(WorkOrigin.self, from: Data("""
+        {"nodeName":"Mac mini","dataLocation":"/Users/mini/.magic","serviceInstance":"svc-mini","isRemote":true}
+        """.utf8)), "isRemote == true 但缺少 nodeId 必须拒绝解码")
+        let localOrigin = try JSONDecoder().decode(WorkOrigin.self, from: Data("""
+        {"nodeName":"MBP","dataLocation":"/Users/mbp/.magic","serviceInstance":"svc-mbp","isRemote":false}
+        """.utf8))
+        XCTAssertFalse(localOrigin.isRemote)
+        XCTAssertNil(localOrigin.nodeId)
+
+        // 2. AppModel.localAffected, makeEngineStopAlert, remote stop dialog, immediate stop feedback, disconnect clearing stoppingRequests, and currentNoticeWorks partial resilience.
+        let baseWork = try work()
+        let remoteOriginDict: [String: Any] = [
+            "nodeId": peerA,
+            "nodeName": "Mac mini",
+            "dataLocation": "/Users/mini/.magic",
+            "serviceInstance": "svc-mini",
+            "isRemote": true,
+        ]
+        let remoteRunning = try changed(baseWork, [
+            "session": "r-run", "title": "远端运行中", "state": "running", "affected": true, "gen": 2, "origin": remoteOriginDict,
+        ])
+        let localRunning = try changed(baseWork, [
+            "session": "l-run", "title": "本机运行中", "state": "running", "affected": true, "gen": 1,
+        ])
+
+        var sentNotices: [NoticeDelivery] = []
+        let coord = NotificationCoordinator(send: { sentNotices.append($0) }, remove: { _ in })
+        coord.enabled = true
+        let (model, room) = try controlledModel(options: ["observerControl": true], notifications: coord)
+        defer { model.systemQuit {} }
+
+        model.start()
+        try await eventually { model.isCurrent }
+        let service = try XCTUnwrap(model.identity).serviceInstance
+
+        // Push projection with ONLY remote affected work -> localAffected is empty, makeEngineStopAlert has no accessoryView and notes remote keeps running.
+        let remoteDict = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(remoteRunning)) as? [String: Any])
+        try observerCommand(room, [
+            "message": [
+                "t": "native.projection",
+                "projection": ["serviceInstance": service, "revision": 2, "accepting": true, "works": [remoteDict]],
+            ],
+        ])
+        try await eventually { model.works.count == 1 }
+        XCTAssertEqual(model.affected.count, 1)
+        XCTAssertTrue(model.localAffected.isEmpty)
+        let remoteOnlyAlert = model.makeEngineStopAlert()
+        XCTAssertNil(remoteOnlyAlert.accessoryView, "仅有远端工作时停止本机 Engine 对话框不列出待停工作")
+        XCTAssertTrue(remoteOnlyAlert.informativeText.contains("远端节点工作将继续在各自节点上运行"))
+
+        // Single-work stop confirmation includes [nodeName] for remote work and omits it for local work.
+        XCTAssertTrue(model.stopConfirmationTitle(for: remoteRunning).contains("[Mac mini]"))
+        XCTAssertTrue(model.stopConfirmationMessage(for: remoteRunning).contains("[Mac mini]"))
+        XCTAssertFalse(model.stopConfirmationTitle(for: localRunning).contains("["))
+
+        // Immediate stop feedback + stoppingRequests cleared on disconnect.
+        model.stop(remoteRunning)
+        XCTAssertEqual(model.actionMessage, "正在停止任务…")
+        XCTAssertTrue(model.hasPendingStopRequests)
+
+        // Push both local + remote running works -> localAffected only includes localRunning.
+        let localDict = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(localRunning)) as? [String: Any])
+        try observerCommand(room, [
+            "message": [
+                "t": "native.projection",
+                "projection": ["serviceInstance": service, "revision": 3, "accepting": true, "works": [localDict, remoteDict]],
+            ],
+        ])
+        try await eventually { model.works.count == 2 }
+        XCTAssertEqual(model.localAffected.map(\.session), ["l-run"])
+        XCTAssertNotNil(model.makeEngineStopAlert().accessoryView)
+
+        // 3. currentNoticeWorks partial failure resilience: one unreachable remote peer fails inspect, healthy local work still delivers!
+        let nLocal = AttentionItem(id: "n-batch-local", session: "b-local", kind: .done, at: Date().timeIntervalSince1970 * 1000, detail: "本地完成", unread: true, deliveredTo: [], fact: "fl")
+        let nRemote = AttentionItem(id: "n-batch-remote", session: "b-remote", kind: .done, at: Date().timeIntervalSince1970 * 1000, detail: "远端完成", unread: true, deliveredTo: [], fact: "fr")
+        let batchLocal = try changed(baseWork, [
+            "session": "b-local", "title": "批量本地", "state": "idle", "affected": false, "gen": NSNull(), "archived": false, "terminalOpen": false,
+            "currentNotice": JSONSerialization.jsonObject(with: JSONEncoder().encode(nLocal)),
+        ])
+        let batchRemote = try changed(baseWork, [
+            "session": "b-remote", "title": "批量远端", "state": "idle", "affected": false, "gen": NSNull(), "archived": false, "terminalOpen": false,
+            "origin": remoteOriginDict,
+            "currentNotice": JSONSerialization.jsonObject(with: JSONEncoder().encode(nRemote)),
+        ])
+        let batchLocalDict = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(batchLocal)) as? [String: Any])
+        let batchRemoteDict = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(batchRemote)) as? [String: Any])
+
+        // Register ONLY batchLocal in controlled-helper's inspect table (revision: 1 is ignored by AppModel since current revision is 3),
+        // so inspecting b-remote fails with "事项已不可达" while inspecting b-local succeeds.
+        try JSONSerialization.data(withJSONObject: [
+            "observerControl": true,
+            "revision": 1,
+            "works": [batchLocalDict],
+        ]).write(to: room.appendingPathComponent("control.json"))
+        try await Task.sleep(for: .milliseconds(350))
+
+        try observerCommand(room, [
+            "message": [
+                "t": "native.projection",
+                "projection": ["serviceInstance": service, "revision": 4, "accepting": true, "works": [batchRemoteDict, batchLocalDict]],
+            ],
+        ])
+
+        try await eventually({ sentNotices.contains(where: { $0.route.notice.id == "n-batch-local" }) }, seconds: 8)
+        XCTAssertTrue(traces(room).contains { ($0["message"] as? [String: Any])?["t"] as? String == "native.inspect" && ($0["message"] as? [String: Any])?["session"] as? String == "b-remote" })
+        XCTAssertTrue(traces(room).contains { ($0["message"] as? [String: Any])?["t"] as? String == "native.inspect" && ($0["message"] as? [String: Any])?["session"] as? String == "b-local" })
+        XCTAssertEqual(sentNotices.map(\.route.notice.id), ["n-batch-local"], "单个远端对端查询失败不得拖垮整批本地通知")
+
+        var finished = false
+        model.requestQuit { finished = true }
+        try await eventually { finished }
+        XCTAssertFalse(model.hasPendingStopRequests, "disconnectEngine 必须清空 stoppingRequests")
     }
 }

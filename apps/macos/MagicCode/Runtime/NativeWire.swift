@@ -29,9 +29,12 @@ struct ServiceIdentity: Codable, Equatable {
         nodeId = try c.decodeOptional(String.self, forKey: .nodeId)
     }
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.protocol == rhs.protocol && lhs.version == rhs.version && lhs.source == rhs.source &&
-        lhs.serviceInstance == rhs.serviceInstance && lhs.nodeId == rhs.nodeId &&
-        URL(fileURLWithPath: lhs.base).resolvingSymlinksInPath().path == URL(fileURLWithPath: rhs.base).resolvingSymlinksInPath().path
+        lhs.sameEngineInstance(as: rhs) && lhs.nodeId == rhs.nodeId
+    }
+    func sameEngineInstance(as other: Self) -> Bool {
+        `protocol` == other.protocol && version == other.version && source == other.source &&
+        serviceInstance == other.serviceInstance &&
+        URL(fileURLWithPath: base).resolvingSymlinksInPath().path == URL(fileURLWithPath: other.base).resolvingSymlinksInPath().path
     }
 }
 struct HostDiscovery: Codable, Equatable {
@@ -385,6 +388,9 @@ struct WorkOrigin: Codable, Equatable {
             throw WireError.invalid("工作来源信息不完整")
         }
         isRemote = try c.decode(Bool.self, forKey: .isRemote)
+        if isRemote && nodeId == nil {
+            throw WireError.invalid("远端工作来源缺少节点标识")
+        }
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)

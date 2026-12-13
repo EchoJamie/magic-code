@@ -35,7 +35,7 @@ import AppKit
     @Published var search = ""
     @Published var workspace: [String] = []
     @Published private(set) var workspaces: [[String]] = []
-    @Published var selection = Set<String>()
+    @Published var selection = Set<WorkKey>()
     @Published private(set) var compactDetail = false
     @Published private(set) var rows: [NativeSession] = []
     @Published private(set) var events: [HistoryEvent] = []
@@ -91,26 +91,50 @@ import AppKit
     private var readNotice: String?
     private var openedNodeId: String?
     private var worksByKey: [WorkKey: NativeWork] = [:]
-    private var selectedByView: [Bool: Set<String>] = [:]
-    private var selectionAfterRefresh: Set<String>?
+    private var selectedByView: [Bool: Set<WorkKey>] = [:]
+    private var selectionAfterRefresh: Set<WorkKey>?
+    private var workspaceNodes: [[String]: [String]] = [:]
+    private var onlinePeerIds: Set<String>?
+
+    private func normalizedNodeId(_ nodeId: String?) -> String? {
+        guard let nodeId, nodeId != identity?.nodeId else { return nil }
+        return nodeId
+    }
+
+    func routeKey(for route: NoticeRoute) -> WorkKey {
+        WorkKey(nodeId: normalizedNodeId(route.nodeId), session: route.session)
+    }
 
     var activeNodeId: String? {
         if let route {
-            return route.nodeId == identity?.nodeId ? nil : route.nodeId
+            return normalizedNodeId(route.nodeId)
         }
-        return selected?.remoteNodeId ?? detailWork?.remoteNodeId ?? openedNodeId
+        if let selected {
+            return selected.remoteNodeId
+        }
+        if let detailWork {
+            return detailWork.remoteNodeId
+        }
+        if let openedNodeId {
+            return normalizedNodeId(openedNodeId)
+        }
+        return selection.count == 1 ? selection.first?.nodeId : nil
     }
 
     var availableRemoteNodes: [(id: String, name: String)] {
         var seen = Set<String>()
         var result: [(id: String, name: String)] = []
         for row in rows {
-            if let nodeId = row.remoteNodeId, let name = row.remoteNodeName, seen.insert(nodeId).inserted {
+            if let nodeId = row.remoteNodeId, let name = row.remoteNodeName,
+               onlinePeerIds?.contains(nodeId) ?? true,
+               seen.insert(nodeId).inserted {
                 result.append((id: nodeId, name: name))
             }
         }
         for work in worksByKey.values {
-            if let nodeId = work.remoteNodeId, let name = work.remoteNodeName, seen.insert(nodeId).inserted {
+            if let nodeId = work.remoteNodeId, let name = work.remoteNodeName,
+               onlinePeerIds?.contains(nodeId) ?? true,
+               seen.insert(nodeId).inserted {
                 result.append((id: nodeId, name: name))
             }
         }
@@ -118,7 +142,61 @@ import AppKit
     }
 
     var hasRemoteSessions: Bool {
-        rows.contains(where: \.isRemote) || worksByKey.values.contains(where: \.isRemote)
+        !availableRemoteNodes.isEmpty
+    }
+
+    var emptyStateText: String {
+        if !search.isEmpty || !workspace.isEmpty || !nodeFilter.isEmpty {
+            return "没有匹配的会话"
+        }
+        switch catalogFilter {
+        case .active: return "当前没有进行中的会话"
+        case .archived: return "这里还没有已归档的会话"
+        case .all: return "这里还没有会话"
+        }
+    }
+
+    func workspaceLabel(for roots: [String]) -> String {
+        let base = roots.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: " · ")
+        let colliding = workspaces.filter { other in
+            other != roots && other.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: " · ") == base
+        }
+        guard !colliding.isEmpty else { return base }
+        if let nodes = workspaceNodes[roots], !nodes.isEmpty {
+            let nodeTag = nodes.joined(separator: "/")
+            let sameNodeCollision = colliding.contains { other in
+                (workspaceNodes[other] ?? []).joined(separator: "/") == nodeTag
+            }
+            if !sameNodeCollision {
+                return "\(base) [\(nodeTag)]"
+            }
+            if let first = roots.first {
+                let allFirsts = ([roots] + colliding).compactMap(\.first)
+                return "\(WorkList.shortPath(first, among: allFirsts)) [\(nodeTag)]"
+            }
+        }
+        if let first = roots.first {
+            let allFirsts = ([roots] + colliding).compactMap(\.first)
+            return WorkList.shortPath(first, among: allFirsts)
+        }
+        return base
+    }
+
+    private func reconcileNodeFilter(catalogFiltered: Bool) {
+        guard !nodeFilter.isEmpty else { return }
+        if nodeFilter == "local" {
+            if !hasRemoteSessions && (!catalogFiltered || onlinePeerIds?.isEmpty == true) {
+                nodeFilter = ""
+            }
+            return
+        }
+        if let onlinePeerIds, !onlinePeerIds.contains(nodeFilter) {
+            nodeFilter = ""
+            return
+        }
+        if !catalogFiltered && (!hasRemoteSessions || !availableRemoteNodes.contains(where: { $0.id == nodeFilter })) {
+            nodeFilter = ""
+        }
     }
 
     var displayedRows: [NativeSession] {
@@ -132,32 +210,35 @@ import AppKit
         }
         guard catalogFilter == .active else { return nodeFiltered }
         return nodeFiltered.filter { row in
-            row.state == .running || row.state == .waiting || row.state == .stopping || row.terminalOpen || work(for: row.id, nodeId: row.remoteNodeId)?.affected == true
+            row.state == .running || row.state == .waiting || row.state == .stopping || row.terminalOpen || worksByKey[row.routingKey]?.affected == true
         }
     }
 
     var selected: NativeSession? {
-        guard selection.count == 1 else { return nil }
-        if let row = rows.first(where: { selection.contains($0.id) }) { return row }
-        guard let route, selection.contains(route.session), let work = detailWork else { return nil }
+        guard selection.count == 1, let key = selection.first else { return nil }
+        if let row = rows.first(where: { $0.routingKey == key }) { return row }
+        guard let work = detailWork, work.routingKey == key else { return nil }
         return NativeSession(background: work.background, id: work.session, title: work.title, at: work.since, workspace: work.workspace,
             archived: work.archived, canArchive: work.canArchive, terminalOpen: work.terminalOpen, state: work.state,
             reason: work.reason, recentInput: nil, recentProgress: nil, origin: work.origin)
     }
 
-    var eligible: [NativeSession] { rows.filter { selection.contains($0.id) && (archived || $0.canArchive) } }
+    var eligible: [NativeSession] { rows.filter { selection.contains($0.routingKey) && (archived || $0.canArchive) } }
     var readingNotice: AttentionItem? { route?.notice ?? detailWork?.currentNotice }
-    var readingSession: String? { route?.session ?? selected?.id }
+    var readingKey: WorkKey? {
+        if let route { return routeKey(for: route) }
+        return selected?.routingKey
+    }
+    var readingSession: String? { readingKey?.session }
     var routeIsCurrent: Bool { route?.notice.id == detailWork?.currentNotice?.id && detailWork?.archived == false }
 
     func work(for sessionId: String, nodeId: String? = nil) -> NativeWork? {
-        if let hit = worksByKey[WorkKey(nodeId: nodeId, session: sessionId)] {
+        let key = WorkKey(nodeId: normalizedNodeId(nodeId), session: sessionId)
+        if let hit = worksByKey[key] {
             return hit
         }
-        if nodeId == nil, let fallback = worksByKey.values.first(where: { $0.session == sessionId }) {
-            return fallback
-        }
-        return detailWork?.session == sessionId && (nodeId == nil || detailWork?.remoteNodeId == nodeId) ? detailWork : nil
+        guard let detailWork, detailWork.routingKey == key else { return nil }
+        return detailWork
     }
 
     var selectedWorkNode: NativeWorkNode? {
@@ -172,16 +253,54 @@ import AppKit
         }
     }
 
-    func connect(identity: ServiceIdentity?, current: Bool, works: [NativeWork]) {
-        if self.identity != identity { disconnect() }
+    func connect(identity: ServiceIdentity?, current: Bool, works: [NativeWork], onlinePeerIds: Set<String>? = nil) {
+        if self.identity?.serviceInstance != identity?.serviceInstance { disconnect() }
+        let previousWorksByKey = worksByKey
+        let previousRemoteNodeIds = Set(previousWorksByKey.values.compactMap(\.remoteNodeId))
         self.identity = identity; online = current
-        self.worksByKey = Dictionary(works.map { ($0.routingKey, $0) }, uniquingKeysWith: { _, last in last })
-        if let target = readingSession {
-            detailWork = work(for: target, nodeId: activeNodeId) ?? detailWork
+        if let onlinePeerIds {
+            self.onlinePeerIds = onlinePeerIds
+        } else if !current {
+            self.onlinePeerIds = nil
         }
+        self.worksByKey = Dictionary(works.map { ($0.routingKey, $0) }, uniquingKeysWith: { _, last in last })
+        if let currentDetail = detailWork {
+            if let remoteId = currentDetail.remoteNodeId {
+                let peerOfflineByCluster = self.onlinePeerIds.map { !$0.contains(remoteId) } ?? false
+                let peerVanishedWithoutCluster = self.onlinePeerIds == nil &&
+                    previousRemoteNodeIds.contains(remoteId) &&
+                    !worksByKey.values.contains(where: { $0.remoteNodeId == remoteId }) &&
+                    !rows.contains(where: { $0.remoteNodeId == remoteId })
+                if peerOfflineByCluster || peerVanishedWithoutCluster {
+                    detailWork = nil
+                }
+            }
+            if detailWork != nil, route == nil,
+               previousWorksByKey[currentDetail.routingKey] != nil,
+               worksByKey[currentDetail.routingKey] == nil {
+                detailWork = nil
+            }
+        }
+        if let key = readingKey, let fresh = worksByKey[key] {
+            detailWork = fresh
+        }
+        reconcileNodeFilter(catalogFiltered: !search.isEmpty || !workspace.isEmpty)
         if opened && current {
             refresh(); if route != nil && inspectRequest == nil { locate() }
             if historyExpanded && !entries.isEmpty { history(refreshCurrent: true) }
+        }
+    }
+
+    func updateCluster(identity: ServiceIdentity?, onlinePeerIds: Set<String>?) {
+        if let identity, self.identity?.serviceInstance == identity.serviceInstance {
+            self.identity = identity
+        }
+        if let onlinePeerIds {
+            self.onlinePeerIds = onlinePeerIds
+            if let remoteId = detailWork?.remoteNodeId, !onlinePeerIds.contains(remoteId) {
+                detailWork = nil
+            }
+            reconcileNodeFilter(catalogFiltered: !search.isEmpty || !workspace.isEmpty)
         }
     }
 
@@ -198,10 +317,15 @@ import AppKit
             resetMemory()
             compactDetail = true
             selectedTab = .conversation
-            openedNodeId = route.nodeId == identity?.nodeId ? nil : route.nodeId
+            let targetNodeId = normalizedNodeId(route.nodeId)
+            let targetKey = WorkKey(nodeId: targetNodeId, session: route.session)
+            openedNodeId = targetNodeId
             self.route = route; readNotice = nil; visibleNotice = nil; historyExpanded = true
-            search = ""; workspace = []; selection = [route.session]; selectionAfterRefresh = nil
-            entries = []; events = []; detailWork = nil; rename = nil; memberSession = nil; selectedWorkNodeId = nil
+            search = ""; workspace = []; nodeFilter = ""; selection = [targetKey]; selectionAfterRefresh = nil
+            let sameBase = identity.map {
+                URL(fileURLWithPath: route.base).resolvingSymlinksInPath().path == URL(fileURLWithPath: $0.base).resolvingSymlinksInPath().path
+            } ?? false
+            entries = []; events = []; detailWork = sameBase ? work(for: targetKey.session, nodeId: targetKey.nodeId) : nil; rename = nil; memberSession = nil; selectedWorkNodeId = nil
             historyRequest = nil; inspectRequest = nil; reading = false; next = nil; done = false; historyError = nil
             locate()
         } else {
@@ -214,13 +338,19 @@ import AppKit
         opened = true
         resetMemory()
         route = nil
-        openedNodeId = nodeId
+        let targetNodeId = normalizedNodeId(nodeId)
+        let targetKey = WorkKey(nodeId: targetNodeId, session: sessionId)
+        openedNodeId = targetNodeId
+        search = ""
+        workspace = []
+        nodeFilter = ""
         archived = false
         catalogFilter = .all
         selectedTab = .conversation
         selectedWorkNodeId = nil
         compactDetail = true
-        selection = [sessionId]
+        selectionAfterRefresh = nil
+        selection = [targetKey]
         choose()
         refresh()
     }
@@ -228,8 +358,8 @@ import AppKit
     func close() { opened = false; visibleNotice = nil; windowActive(false) }
     func windowActive(_ value: Bool) { active = value; acknowledgeViewedNotice() }
 
-    func showDetail(_ session: String? = nil) {
-        if let session { selection = [session] }
+    func showDetail(_ key: WorkKey? = nil) {
+        if let key { selection = [key] }
         guard !selection.isEmpty else { return }
         compactDetail = true
     }
@@ -262,19 +392,24 @@ import AppKit
 
     func choose() {
         if selection.isEmpty { showCatalog() }
-        if route != nil && selection == Set([route!.session]) { return }
-        if route?.session != selected?.id { route = nil; detailWork = nil; openedNodeId = selected?.remoteNodeId }
+        if let route, selection == Set([routeKey(for: route)]) { return }
+        let selectedKey = selection.count == 1 ? selection.first : nil
+        if let route, routeKey(for: route) != selectedKey {
+            self.route = nil
+            detailWork = nil
+        }
+        openedNodeId = selectedKey?.nodeId
         resetMemory()
         inspectRequest = nil; readNotice = nil; memberSession = nil; selectedWorkNodeId = nil
         entries = []; events = []; next = nil; done = false; historyError = nil; historyRequest = nil; reading = false; historyRetries = 0; rename = nil; visibleNotice = nil
-        detailWork = selection.count == 1 ? selected.flatMap { work(for: $0.id, nodeId: $0.remoteNodeId) } : nil
+        detailWork = selectedKey.flatMap { work(for: $0.session, nodeId: $0.nodeId) }
         inspectSelection()
         if historyExpanded, selected != nil { history() }
         if memoryExpanded || selectedTab == .memory { readMemory() }
     }
 
     func history(refreshCurrent: Bool = false) {
-        guard online, !reading, let session = selected?.id ?? route?.session else { return }
+        guard online, !reading, let session = readingSession else { return }
         historyRetries += 1
         let request = UUID().uuidString; historyRequest = request; refreshingCurrent = refreshCurrent; reading = true; historyError = nil
         send?(.history(request: request, session: session, after: refreshCurrent ? nil : next, source: route?.notice.source ?? memberSession.map { AttentionSource(session: $0) }, nodeId: activeNodeId))
@@ -282,7 +417,9 @@ import AppKit
     }
 
     func chooseMember(_ session: String?) {
+        let preservedNodeId = activeNodeId
         resetMemory()
+        openedNodeId = preservedNodeId
         memberSession = session; route = nil; entries = []; events = []; next = nil; done = false
         historyRequest = nil; reading = false; visibleNotice = nil; readNotice = nil; historyExpanded = true
         selectedTab = .conversation
@@ -457,14 +594,20 @@ import AppKit
         }
     }
 
-    func detailVisible(session: String, visible: Bool) {
-        guard opened, readingSession == session else { return }
+    func detailVisible(session: String, nodeId: String? = nil, visible: Bool) {
+        let targetKey = WorkKey(nodeId: normalizedNodeId(nodeId), session: session)
+        guard opened, readingKey == targetKey else { return }
         visibleNotice = visible ? readingNotice?.id : nil
         acknowledgeViewedNotice()
     }
 
-    func isPresenting(session: String, notice: String) -> Bool {
-        opened && online && active && visibleNotice == notice && readingSession == session && readingNotice?.id == notice
+    func isPresenting(session: String, notice: String, nodeId: String? = nil) -> Bool {
+        let targetKey = WorkKey(nodeId: normalizedNodeId(nodeId), session: session)
+        return opened && online && active && visibleNotice == notice && readingKey == targetKey && readingNotice?.id == notice
+    }
+
+    func isPresenting(key: WorkKey, notice: String) -> Bool {
+        isPresenting(session: key.session, notice: notice, nodeId: key.nodeId)
     }
 
     private func acknowledgeViewedNotice() {
@@ -513,29 +656,50 @@ import AppKit
             catalogRequest = nil; loading = false; self.error = error
             guard let sessions else { return }
             // Preserve identity order while interacting. Newly encountered rows keep Engine order.
-            let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0) })
-            let kept = rows.compactMap { byID[$0.id] }
-            rows = kept + sessions.filter { row in !kept.contains { $0.id == row.id } }
-            for roots in sessions.compactMap(\.workspace) where !workspaces.contains(roots) { workspaces.append(roots) }
+            let byKey = Dictionary(sessions.map { ($0.routingKey, $0) }, uniquingKeysWith: { _, last in last })
+            let kept = rows.compactMap { byKey[$0.routingKey] }
+            let keptKeys = Set(kept.map(\.routingKey))
+            var seenNew = Set<WorkKey>()
+            let added = sessions.filter { row in
+                !keptKeys.contains(row.routingKey) && seenNew.insert(row.routingKey).inserted
+            }
+            rows = kept + added
+            for row in sessions {
+                guard let roots = row.workspace, !roots.isEmpty else { continue }
+                if !workspaces.contains(roots) { workspaces.append(roots) }
+                let label = row.remoteNodeName ?? "本机"
+                var nodes = workspaceNodes[roots] ?? []
+                if !nodes.contains(label) {
+                    nodes.append(label)
+                    workspaceNodes[roots] = nodes
+                }
+            }
             if let pending = selectionAfterRefresh { selection = pending; selectionAfterRefresh = nil }
+            let catalogFiltered = !search.isEmpty || !workspace.isEmpty
+            reconcileNodeFilter(catalogFiltered: catalogFiltered)
             if route == nil {
-                selection.formIntersection(Set(rows.map(\.id)))
+                selection.formIntersection(Set(rows.map(\.routingKey)))
                 detailWork = selected.flatMap { work(for: $0.id, nodeId: $0.remoteNodeId) }
                 inspectSelection()
                 if historyExpanded && selected != nil && entries.isEmpty && !done && !reading && historyRetries < 3 && historyError == nil { history() }
+            } else if let remoteId = detailWork?.remoteNodeId {
+                let peerOfflineByCluster = onlinePeerIds.map { !$0.contains(remoteId) } ?? false
+                if peerOfflineByCluster || (!catalogFiltered && !availableRemoteNodes.contains(where: { $0.id == remoteId }) && !rows.contains(where: { $0.remoteNodeId == remoteId })) {
+                    detailWork = nil
+                }
             }
         case let .inspected(request, work, error):
             guard request == inspectRequest, online else { return }; inspectRequest = nil
-            guard let work, work.session == (route?.session ?? selected?.id) else { historyError = error ?? "来源会话暂不可达"; return }
+            guard let work, work.routingKey == readingKey else { historyError = error ?? "来源会话暂不可达"; return }
             detailWork = work
             if route != nil {
                 archived = work.archived; catalogFilter = work.archived ? .archived : .all
-                selection = [work.session]; selectionAfterRefresh = selection
+                selection = [work.routingKey]; selectionAfterRefresh = selection
                 refresh(); if entries.isEmpty && events.isEmpty && historyRetries < 3 && historyError == nil { next = nil; done = false; history() }
             }
         case let .historyResult(request, service, session, entries, events, next, done, _, error):
             guard request == historyRequest, service == identity?.serviceInstance,
-                  session == (selected?.id ?? route?.session), online else { return }
+                  session == readingSession, online else { return }
             historyRequest = nil; reading = false; historyError = error
             guard let entries else { return }
             if !entries.isEmpty || done { historyRetries = 0 }
@@ -547,12 +711,13 @@ import AppKit
             manageRequest = nil; busy = false
             let failures = results.filter { !$0.ok }, successes = results.filter(\.ok)
             operationMessage = failures.isEmpty ? "已完成 \(successes.count) 项" : failures.map { result in
-                "\(rows.first { $0.id == result.session }?.displayTitle ?? result.session)：\(result.error ?? "操作失败")"
+                let resultKey = WorkKey(nodeId: normalizedNodeId(result.nodeId), session: result.session)
+                return "\(rows.first { $0.routingKey == resultKey }?.displayTitle ?? result.session)：\(result.error ?? "操作失败")"
             }.joined(separator: "\n")
             if results.contains(where: { $0.action == "rename" && $0.ok }) { rename = nil }
             if failures.isEmpty, successes.contains(where: { $0.action == "restore" }) {
-                archived = false; catalogFilter = .all; selectionAfterRefresh = Set(successes.map(\.session))
-            } else if !failures.isEmpty { selectionAfterRefresh = Set(failures.map(\.session)) }
+                archived = false; catalogFilter = .all; selectionAfterRefresh = Set(successes.map { WorkKey(nodeId: normalizedNodeId($0.nodeId), session: $0.session) })
+            } else if !failures.isEmpty { selectionAfterRefresh = Set(failures.map { WorkKey(nodeId: normalizedNodeId($0.nodeId), session: $0.session) }) }
             refresh()
             if route != nil { locate() }
         case let .actionResult(request, service, ok, note, error):
@@ -572,8 +737,8 @@ struct SessionWindow: View {
     @ObservedObject var model: SessionBrowserModel
     var appModel: AppModel?
     @FocusState private var searchFocused: Bool
-    @State private var ordinaryPosition = ScrollPosition(idType: String.self)
-    @State private var archivedPosition = ScrollPosition(idType: String.self)
+    @State private var ordinaryPosition = ScrollPosition(idType: WorkKey.self)
+    @State private var archivedPosition = ScrollPosition(idType: WorkKey.self)
     @State private var selectedKnowledgeId: String?
 
     var body: some View {
@@ -616,16 +781,20 @@ struct SessionWindow: View {
             Picker("工作区", selection: $model.workspace) {
                 Text("全部工作区").tag([String]())
                 ForEach(model.workspaces, id: \.self) { roots in
-                    Text(roots.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: " · ")).tag(roots)
+                    Text(model.workspaceLabel(for: roots)).tag(roots)
                 }
             }
             .frame(maxWidth: 180)
-            if model.hasRemoteSessions {
+            if model.hasRemoteSessions || !model.nodeFilter.isEmpty {
                 Picker("节点", selection: $model.nodeFilter) {
                     Text("全部节点").tag("")
                     Text("本机").tag("local")
                     ForEach(model.availableRemoteNodes, id: \.id) { node in
                         Text(node.name).tag(node.id)
+                    }
+                    if !model.nodeFilter.isEmpty && model.nodeFilter != "local" &&
+                        !model.availableRemoteNodes.contains(where: { $0.id == model.nodeFilter }) {
+                        Text("筛选节点（\(String(model.nodeFilter.prefix(8)))）").tag(model.nodeFilter)
                     }
                 }
                 .frame(maxWidth: 120)
@@ -749,15 +918,19 @@ struct SessionWindow: View {
                     Picker("工作区", selection: $model.workspace) {
                         Text("全部工作区").tag([String]())
                         ForEach(model.workspaces, id: \.self) { roots in
-                            Text(roots.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: " · ")).tag(roots)
+                            Text(model.workspaceLabel(for: roots)).tag(roots)
                         }
                     }.labelsHidden().frame(maxWidth: 150)
-                    if model.hasRemoteSessions {
+                    if model.hasRemoteSessions || !model.nodeFilter.isEmpty {
                         Picker("节点", selection: $model.nodeFilter) {
                             Text("全部节点").tag("")
                             Text("本机").tag("local")
                             ForEach(model.availableRemoteNodes, id: \.id) { node in
                                 Text(node.name).tag(node.id)
+                            }
+                            if !model.nodeFilter.isEmpty && model.nodeFilter != "local" &&
+                                !model.availableRemoteNodes.contains(where: { $0.id == model.nodeFilter }) {
+                                Text("筛选节点（\(String(model.nodeFilter.prefix(8)))）").tag(model.nodeFilter)
                             }
                         }.labelsHidden().frame(maxWidth: 110)
                     }
@@ -809,14 +982,15 @@ struct SessionWindow: View {
                 VStack { ProgressView("正在读取会话…") }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.displayedRows.isEmpty {
                 VStack(spacing: 6) {
-                    Text(model.search.isEmpty && model.workspace.isEmpty ? "这里还没有会话" : "没有匹配的会话")
+                    Text(model.emptyStateText)
                         .font(.callout).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).padding()
             } else {
                 List(selection: $model.selection) {
-                    ForEach(model.displayedRows) { row in
+                    ForEach(model.displayedRows, id: \.routingKey) { row in
+                        let key = row.routingKey
                         let liveWork = model.work(for: row.id, nodeId: row.remoteNodeId)
-                        let isSelected = model.selection.contains(row.id)
+                        let isSelected = model.selection.contains(key)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 Image(systemName: row.archived ? "archivebox" : row.state.symbol)
@@ -861,11 +1035,11 @@ struct SessionWindow: View {
                         .padding(.vertical, 6)
                         .background(isSelected ? MagicStyle.accent.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
                         .contentShape(Rectangle())
-                        .tag(row.id)
+                        .tag(key)
                         .listRowSeparator(.visible)
                         .simultaneousGesture(TapGesture().onEnded {
                             guard NSEvent.modifierFlags.intersection([.shift, .command, .control]).isEmpty else { return }
-                            model.showDetail(row.id)
+                            model.showDetail(key)
                         })
                     }
                 }
@@ -906,7 +1080,7 @@ struct SessionWindow: View {
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else if let row = model.selected {
-            workbenchCanvas(row).id(row.id)
+            workbenchCanvas(row).id(row.routingKey)
         } else if model.route != nil {
             VStack(spacing: 12) {
                 Text("正在定位通知来源").font(.headline)
@@ -925,7 +1099,7 @@ struct SessionWindow: View {
     }
 
     private func workbenchCanvas(_ row: NativeSession) -> some View {
-        let liveWork = model.work(for: row.id)
+        let liveWork = model.work(for: row.id, nodeId: row.remoteNodeId)
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 12) {
@@ -1052,10 +1226,10 @@ struct SessionWindow: View {
                     .frame(maxWidth: model.selectedTab == .workGraph ? 960 : 720, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
-                .onAppear { model.detailVisible(session: row.id, visible: true) }
-                .onDisappear { model.detailVisible(session: row.id, visible: false) }
-                .onChange(of: model.active) { _, active in if active { model.detailVisible(session: row.id, visible: true) } }
-                .onChange(of: model.readingNotice?.id) { _, _ in model.detailVisible(session: row.id, visible: true) }
+                .onAppear { model.detailVisible(session: row.id, nodeId: row.remoteNodeId, visible: true) }
+                .onDisappear { model.detailVisible(session: row.id, nodeId: row.remoteNodeId, visible: false) }
+                .onChange(of: model.active) { _, active in if active { model.detailVisible(session: row.id, nodeId: row.remoteNodeId, visible: true) } }
+                .onChange(of: model.readingNotice?.id) { _, _ in model.detailVisible(session: row.id, nodeId: row.remoteNodeId, visible: true) }
                 .onChange(of: model.materialPages.count) { _, count in if count == 0, let focus = model.memoryFocus { proxy.scrollTo("memory:" + focus, anchor: .center) } }
                 .onChange(of: model.memoryFocus) { _, focus in if let focus { proxy.scrollTo("memory:" + focus, anchor: .center) } }
                 .onChange(of: model.entries.map(\.id)) { previous, ids in
@@ -1150,7 +1324,7 @@ struct SessionWindow: View {
             }
         }
 
-        let liveWork = model.work(for: row.id)
+        let liveWork = model.work(for: row.id, nodeId: row.remoteNodeId)
         let queuedCount = liveWork?.queuedInputs ?? 0
         let bgCount = liveWork?.background ?? row.background ?? 0
         if queuedCount > 0 || bgCount > 0 {
@@ -1174,7 +1348,7 @@ struct SessionWindow: View {
 
     @ViewBuilder
     private func workGraphTab(_ row: NativeSession) -> some View {
-        let liveWork = model.work(for: row.id)
+        let liveWork = model.work(for: row.id, nodeId: row.remoteNodeId)
         let graph = liveWork?.workGraph
         let deliveries = liveWork?.pendingDeliveries ?? []
         let members = liveWork?.members ?? []
@@ -1296,7 +1470,7 @@ struct SessionWindow: View {
     }
 
     private var planTab: some View {
-        let liveWork = model.selected.flatMap { model.work(for: $0.id) } ?? model.detailWork
+        let liveWork = model.selected.flatMap { model.work(for: $0.id, nodeId: $0.remoteNodeId) } ?? model.detailWork
         return PlanNoteView(plan: liveWork?.plan, hasIndependentGoal: liveWork?.goal != nil) { code in
             model.copyNote(code, label: "代码块")
         }
@@ -1521,10 +1695,35 @@ struct SessionWindow: View {
 
                 if let row = model.selected {
                     SettingsCard(title: "会话信息") {
+                        if let origin = row.origin ?? model.work(for: row.id, nodeId: row.remoteNodeId)?.origin, origin.isRemote {
+                            LabeledContent("所在节点") {
+                                Text(origin.nodeName)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(MagicStyle.accent)
+                            }
+                            if let nodeId = origin.nodeId {
+                                LabeledContent("节点 ID") {
+                                    Text(String(nodeId.prefix(12)) + "…")
+                                        .font(.caption.monospaced())
+                                        .textSelection(.enabled)
+                                        .help(nodeId)
+                                }
+                            }
+                            LabeledContent("远端数据位置") {
+                                Text(origin.dataLocation)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .truncationMode(.middle)
+                                    .textSelection(.enabled)
+                            }
+                        } else {
+                            LabeledContent("所在节点", value: "本机")
+                        }
                         LabeledContent("会话 ID") {
                             Text(row.id).font(.caption.monospaced()).textSelection(.enabled)
                         }
-                        if let gitLabel = model.work(for: row.id)?.git?.displayLabel {
+                        if let gitLabel = model.work(for: row.id, nodeId: row.remoteNodeId)?.git?.displayLabel {
                             LabeledContent("Git 分支", value: gitLabel)
                         }
                         LabeledContent("纯净命令") {
@@ -1534,7 +1733,12 @@ struct SessionWindow: View {
                 }
 
                 if let evidencePaths = appModel?.evidencePaths, !evidencePaths.isEmpty {
-                    SettingsCard(title: "证据目录（evidencePaths）") {
+                    SettingsCard(title: "本机 Entry 证据目录（evidencePaths）") {
+                        if model.selected?.isRemote == true {
+                            Text("以下路径属于本机 Entry Engine，不代表当前远端节点的磁盘路径。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(evidencePaths, id: \.self) { path in
                             HStack(alignment: .top, spacing: 6) {
                                 Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
