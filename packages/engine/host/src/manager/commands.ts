@@ -92,7 +92,7 @@ export function installCommands(ctx: ManagerContext): void {
 
   async function switchLocalTarget(
     conn: ClientConn,
-    input: { readonly workspace?: string; readonly session?: string },
+    input: { readonly workspace?: string; readonly session?: string; readonly environment?: Readonly<Record<string, string>> },
   ): Promise<{ readonly ok: true; readonly context: import('@magic/contracts').WorkContextSnapshot } | { readonly ok: false; readonly error: string }> {
     let nextCwd = conn.localCwd
     let nextExplicitWorkspace: string | undefined
@@ -105,7 +105,9 @@ export function installCommands(ctx: ManagerContext): void {
 
     detachForSwitch(conn)
     connections.updateCwd(conn, nextCwd, nextExplicitWorkspace)
-    if (Object.keys(conn.environment).length === 0 && Object.keys(conn.localEnvironment).length > 0) {
+    if (input.environment !== undefined) {
+      connections.updateEnvironment(conn, input.environment)
+    } else if (Object.keys(conn.environment).length === 0 && Object.keys(conn.localEnvironment).length > 0) {
       connections.updateEnvironment(conn, conn.localEnvironment)
     }
 

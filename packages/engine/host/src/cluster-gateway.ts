@@ -872,6 +872,7 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
       const switched = await ctx.switchLocalTarget(conn, {
         ...(message.workspace === undefined ? {} : { workspace: message.workspace }),
         ...(message.session === undefined ? {} : { session: message.session }),
+        ...(message.environment === undefined ? {} : { environment: message.environment }),
       })
       if (!switched.ok) {
         failSwitch(switched.error)
@@ -1125,7 +1126,7 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
         return { action: 'intercepted' }
       }
 
-      // 保留 Entry 本地原始 cwd/localCwd 与 localEnvironment，绝不用远端路径污染本地目录。
+      // 保留 Entry 本地原始 cwd/localCwd 与 localEnvironment（绝不转发到远端节点，仅留作本地回切兜底）。
       const conn = ctx.connections.create({
         link: link as unknown as Link<ClientToManager>,
         selectedSession: null,

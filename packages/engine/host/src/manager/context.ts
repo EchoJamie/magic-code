@@ -277,7 +277,7 @@ export type ManagerContext = {
   accept(socket: Socket<unknown>): void
   acceptLink(link: import('@magic/host').Link<import('@magic/contracts').Wire>, opts?: { readonly remotePeer?: { readonly nodeId: string; readonly name: string } }): void
   detachForSwitch(conn: ClientConn): void
-  switchLocalTarget(conn: ClientConn, input: { readonly workspace?: string; readonly session?: string }): Promise<{ readonly ok: true; readonly context: import('@magic/contracts').WorkContextSnapshot } | { readonly ok: false; readonly error: string }>
+  switchLocalTarget(conn: ClientConn, input: { readonly workspace?: string; readonly session?: string; readonly environment?: Readonly<Record<string, string>> }): Promise<{ readonly ok: true; readonly context: import('@magic/contracts').WorkContextSnapshot } | { readonly ok: false; readonly error: string }>
   catalog(conn: ClientConn, archived?: boolean): Promise<void>
   pushGitState(conn: ClientConn, session?: string | null): Promise<void>
   readHistory(conn: ClientConn, session: string): Promise<void>

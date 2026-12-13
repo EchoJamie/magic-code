@@ -127,6 +127,8 @@ export type ClientToManager =
       readonly workspace?: string
       readonly session?: SessionId
       readonly mode?: 'new' | 'resume'
+      /** 仅在切回本机节点（`nodeId === undefined`）时附带调用方本机环境，绝不转发到远端节点。 */
+      readonly environment?: Readonly<Record<string, string>>
     }
   | { readonly t: 'workspace.list'; readonly requestId: string; readonly nodeId?: ClusterNodeId }
   | { readonly t: 'workspace.validate'; readonly requestId: string; readonly nodeId?: ClusterNodeId; readonly path: string }

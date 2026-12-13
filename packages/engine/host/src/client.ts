@@ -362,10 +362,10 @@ export async function connectManager(socketPath: string, options: ConnectOptions
       ...(options.openRequest === undefined ? {} : { openRequest: options.openRequest }),
       ...(options.label === undefined ? {} : { label: options.label }),
       ...(options.session === undefined ? {} : { session: options.session }),
-      // **连接的环境随本机 UDS hello 走**（三期 / U143）：工作接入（intent=open）时交给入口
-      // Entry 本机保存为 localEnvironment，供预热件与 `/target local` 回切使用；
-      // Entry 转发远端 hello 时会彻底剥离 environment，绝不泄漏到远端节点。
-      ...(options.environment !== undefined ? { environment } : {}),
+      // **空白本地工作接入的环境随 hello 走**（三期 / U143）：`resume`（`session !== undefined`）
+      // 与远端启动（`nodeId !== undefined`）绝不在 hello 中携带调用方 environment；
+      // 远端切回本地（`/target local`）改为仅在本地 `target.switch` 时按需递交。
+      ...(options.nodeId === undefined && options.session === undefined && options.environment !== undefined ? { environment } : {}),
       ...(options.reattach === true ? { reattach: true } : {}),
       ...(options.switch === undefined ? {} : { switch: options.switch }),
     }, options.timeoutMs ?? 30_000)
@@ -433,6 +433,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
           ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
           ...(input.session === undefined ? {} : { session: input.session }),
           ...(input.mode === undefined ? {} : { mode: input.mode }),
+          ...(input.nodeId === undefined && options.environment !== undefined ? { environment } : {}),
         })
       })
     },

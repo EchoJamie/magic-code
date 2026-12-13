@@ -16,6 +16,14 @@ import {
 import type { Wire } from '@magic/contracts'
 export type { Wire, ClientToManager, ManagerToClient, ExecutorToManager, ManagerToExecutor, McpProbeRow } from '@magic/contracts'
 
+function isStringRecord(value: unknown): value is Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  for (const entry of Object.values(value as Record<string, unknown>)) {
+    if (typeof entry !== 'string') return false
+  }
+  return true
+}
+
 /** 收一条线上的帧——**解不出来就是 `undefined`**（不是抛：坏行不该把连接带死）。 */
 export function wireOf(line: string): Wire | undefined {
   try {
@@ -56,7 +64,8 @@ export function wireOf(line: string): Wire | undefined {
         (one.nodeId === undefined || isClusterNodeId(one.nodeId)) &&
         (one.workspace === undefined || typeof one.workspace === 'string') &&
         (one.session === undefined || typeof one.session === 'string') &&
-        (one.mode === undefined || one.mode === 'new' || one.mode === 'resume')
+        (one.mode === undefined || one.mode === 'new' || one.mode === 'resume') &&
+        (one.environment === undefined || isStringRecord(one.environment))
         ? one as Wire : undefined
     }
     if (t === 'workspace.list') {

@@ -33,6 +33,7 @@ import {
   socketHandlers,
   softwareSource,
   startManager,
+  wireOf,
   workspaceOf,
   type ClusterServiceTimings,
   type ExecutorLauncher,
@@ -1334,5 +1335,114 @@ describe('U143 审计修复回归测试（P0-E1..E7 + 关键 P1）', () => {
     await waitUntil(() => gc.targetStatus?.state === 'online', 'reattach completed online', 2_000)
     gc.send({ type: 'input.submit', text: 'after rtt', ref: 'rtt-ref-2' })
     await waitUntil(() => receivedDuringReattachRtt.some((m) => m.t === 'cmd'), 'command forwarded after reattach welcome', 2_000)
+  })
+
+  test('回归：resume 与远端 hello 绝不携带 environment，仅在切回本地的 target.switch 携带且 wireOf 严格校验', async () => {
+    const magic = makeTempMagic('env-wire')
+    const socketPath = join(magic.home, 'mock-manager.sock')
+    const identity = {
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      serviceInstance: 'svc-env-wire',
+      base: magic.base,
+    }
+    const received: ClientToManager[] = []
+    const server = Bun.listen({
+      unix: socketPath,
+      socket: {
+        ...socketHandlers(),
+        open(socket) {
+          const link = linkOf<ClientToManager>(socket)
+          link.onMessage((msg) => {
+            received.push(msg)
+            if (msg.t === 'hello') {
+              link.send({
+                t: 'welcome',
+                identity,
+                conn: 1,
+                base: magic.base,
+                mcp: [],
+                revision: 1,
+                runs: [],
+                notices: [],
+              })
+            } else if (msg.t === 'target.switch') {
+              link.send({
+                t: 'target.switched',
+                requestId: msg.requestId,
+                ok: true,
+                context: {
+                  origin: {
+                    nodeId: msg.nodeId ?? 'b'.repeat(64),
+                    nodeName: msg.nodeId ? 'remote-mock' : 'local-mock',
+                    dataLocation: magic.base,
+                    serviceInstance: identity.serviceInstance,
+                    isRemote: msg.nodeId !== undefined,
+                  },
+                  workspace: [magic.home],
+                  projectRules: [],
+                },
+              })
+            }
+          })
+        },
+      },
+    })
+    cleanups.push(() => server.stop(true))
+
+    const secretEnv = { PATH: '/work/bin', API_KEY: 'do-not-leak-in-hello' }
+    const remoteNodeId = 'a'.repeat(64)
+
+    // 1) resume (session !== undefined): hello 绝不带 environment
+    const resumeClient = (await connectManager(socketPath, {
+      cwd: magic.home,
+      session: 'session-resume-1',
+      environment: secretEnv,
+      expectedIdentity: identity,
+    }))!
+    cleanups.push(() => resumeClient.close())
+    const resumeHello = received.find((m) => m.t === 'hello' && m.session === 'session-resume-1')
+    expect(resumeHello).toBeDefined()
+    expect(JSON.stringify(resumeHello)).not.toContain('do-not-leak-in-hello')
+    expect(resumeHello && 'environment' in resumeHello).toBe(false)
+
+    // 2) remote nodeId (nodeId !== undefined): hello 绝不带 environment
+    const remoteClient = (await connectManager(socketPath, {
+      cwd: magic.home,
+      nodeId: remoteNodeId,
+      environment: secretEnv,
+      expectedIdentity: identity,
+    }))!
+    cleanups.push(() => remoteClient.close())
+    const remoteHello = received.find((m) => m.t === 'hello' && m.nodeId === remoteNodeId)
+    expect(remoteHello).toBeDefined()
+    expect(JSON.stringify(remoteHello)).not.toContain('do-not-leak-in-hello')
+    expect(remoteHello && 'environment' in remoteHello).toBe(false)
+
+    // 3) target.switch 切往远端节点：绝不带 environment
+    const toRemote = await remoteClient.switchTarget({ nodeId: remoteNodeId })
+    expect(toRemote.ok).toBe(true)
+    const remoteSwitchMsg = received.find((m) => m.t === 'target.switch' && m.nodeId === remoteNodeId)
+    expect(remoteSwitchMsg).toBeDefined()
+    expect(JSON.stringify(remoteSwitchMsg)).not.toContain('do-not-leak-in-hello')
+
+    // 4) target.switch 切回本地节点（nodeId === undefined）：携带本机 environment 供预热
+    const toLocal = await remoteClient.switchTarget({})
+    expect(toLocal.ok).toBe(true)
+    const localSwitchMsg = received.find((m) => m.t === 'target.switch' && m.nodeId === undefined)
+    expect(localSwitchMsg).toBeDefined()
+    expect(localSwitchMsg?.t === 'target.switch' ? localSwitchMsg.environment : undefined).toEqual(secretEnv)
+
+    // 5) wireOf 严格校验 target.switch.environment
+    expect(
+      wireOf(JSON.stringify({ t: 'target.switch', requestId: 'r1', environment: { FOO: 'bar' } })),
+    ).toEqual({ t: 'target.switch', requestId: 'r1', environment: { FOO: 'bar' } })
+    expect(
+      wireOf(JSON.stringify({ t: 'target.switch', requestId: 'r2', environment: { FOO: 123 } })),
+    ).toBeUndefined()
+    expect(
+      wireOf(JSON.stringify({ t: 'target.switch', requestId: 'r3', environment: ['bad'] })),
+    ).toBeUndefined()
   })
 })
