@@ -253,6 +253,13 @@ function reduceOnce(message: Wire): Wire | undefined {
     } as unknown as Wire
   }
 
+  if (record.t === 'native.sessions.result' && Array.isArray(record.sessions)) {
+    const kept = half(record.sessions) ?? (record.sessions.length > 0 ? [] : undefined)
+    if (kept === undefined) return undefined
+    const total = typeof record.total === 'number' ? record.total : record.sessions.length
+    return { ...record, sessions: kept, total, truncated: true } as unknown as Wire
+  }
+
   if (record.t === 'native.history.result' && Array.isArray(record.entries)) {
     const kept = half(record.entries) ?? (record.entries.length > 0 ? [] : undefined)
     if (kept === undefined) return undefined

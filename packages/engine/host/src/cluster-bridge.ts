@@ -11,6 +11,7 @@ import {
   type AttentionItem,
   type ClusterNodeId,
   type KnowledgeQuery,
+  type MemorySource,
   type NoteReadQuery,
   type QuestionAnswer,
   type ResumeResolution,
@@ -101,10 +102,15 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
       }
     }),
 
-    ctx.router.registerRpcHandler('session.resolve', (_peer, params) => {
+    ctx.router.registerRpcHandler('session.resolve', async (_peer, params) => {
       const query = requireString(params, 'query')
       const raw = ctx.store.resolveSession(query)
-      return { resolution: stampResumeOrigin(raw) }
+      const resolution = stampResumeOrigin(raw)
+      if (resolution.status === 'matched' || resolution.status === 'archived') {
+        const [summary] = await ctx.store.listSessions({ ids: [resolution.session] })
+        return { resolution, ...(summary === undefined ? {} : { at: summary.at }) }
+      }
+      return { resolution }
     }),
 
     ctx.router.registerRpcHandler('native.knowledge', (_peer, params) => {
@@ -117,6 +123,9 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
       const session = requireString(params, 'session')
       const rest = { ...params }
       delete rest['session']
+      delete rest['t']
+      delete rest['request']
+      delete rest['nodeId']
       return readNativeMemory(ctx.store, {
         t: 'native.memory',
         request: '',
@@ -127,15 +136,44 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
 
     ctx.router.registerRpcHandler('native.memory.source', (_peer, params) => {
       const session = requireString(params, 'session')
-      const path = requireString(params, 'path')
+      const rawSource = params['source']
+      if (
+        !isPlainObject(rawSource)
+        || typeof rawSource['session'] !== 'string'
+        || rawSource['session'] === ''
+        || typeof rawSource['entry'] !== 'number'
+        || !Number.isSafeInteger(rawSource['entry'])
+        || rawSource['entry'] < 0
+        || (rawSource['part'] !== undefined && (typeof rawSource['part'] !== 'number' || !Number.isSafeInteger(rawSource['part']) || rawSource['part'] < -1))
+        || (rawSource['offset'] !== undefined && (typeof rawSource['offset'] !== 'number' || !Number.isSafeInteger(rawSource['offset']) || rawSource['offset'] < 0))
+      ) {
+        throw new ClusterRpcError('INVALID_PARAMS', '缺少或非法的 source 参数')
+      }
+      const source: MemorySource = {
+        session: rawSource['session'],
+        entry: rawSource['entry'],
+        ...(typeof rawSource['part'] === 'number' ? { part: rawSource['part'] } : {}),
+        ...(typeof rawSource['offset'] === 'number' ? { offset: rawSource['offset'] } : {}),
+      }
+      const path = optionalString(params, 'path')
+      const knowledge = optionalString(params, 'knowledge')
+      const inputRef = optionalString(params, 'inputRef')
+      const item = optionalString(params, 'item')
+      const rawLimit = params['limit']
+      if (rawLimit !== undefined && (typeof rawLimit !== 'number' || !Number.isSafeInteger(rawLimit) || rawLimit < 0)) {
+        throw new ClusterRpcError('INVALID_PARAMS', '非法的 limit 参数')
+      }
       return readNativeMemory(ctx.store, {
         t: 'native.memory.source',
         request: '',
         session,
-        path,
-        ...(typeof params['from'] === 'number' ? { from: params['from'] } : {}),
-        ...(typeof params['to'] === 'number' ? { to: params['to'] } : {}),
-      } as Parameters<typeof readNativeMemory>[1])
+        source,
+        ...(path === undefined ? {} : { path }),
+        ...(knowledge === undefined ? {} : { knowledge }),
+        ...(inputRef === undefined ? {} : { inputRef }),
+        ...(item === undefined ? {} : { item }),
+        ...(rawLimit === undefined ? {} : { limit: rawLimit }),
+      })
     }),
 
     ctx.router.registerRpcHandler('native.history', (_peer, params) => {
@@ -210,6 +248,10 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
       const gen = params['gen']
       if (typeof gen !== 'number' || !Number.isInteger(gen)) {
         throw new ClusterRpcError('INVALID_PARAMS', '缺少或非法的 gen 参数')
+      }
+      const expectedServiceInstance = optionalString(params, 'serviceInstance')
+      if (expectedServiceInstance !== undefined && expectedServiceInstance !== ctx.identity.serviceInstance) {
+        return { phase: 'unconfirmed' as const, note: '远端 Engine 实例已重启或变更，请刷新当前状态' }
       }
       return new Promise<{ readonly phase: StopPhase; readonly note?: string }>((resolve) => {
         let settled = false

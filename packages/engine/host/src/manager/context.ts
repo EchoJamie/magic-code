@@ -131,6 +131,8 @@ export type SpawnInput = {
   readonly explicit: boolean
   readonly environment?: Readonly<Record<string, string>>
   readonly cwd: string
+  /** 显式指定的目标工作区路径（优先于 `config.workspaceRoots`）。 */
+  readonly explicitWorkspace?: string | undefined
   readonly switch?: import('@magic/contracts').ModelSwitchRequest | undefined
   readonly activeWorktreeRoot?: string | undefined
 }

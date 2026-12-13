@@ -79,6 +79,8 @@ export type AssembleOptions = {
   readonly executionId?: string | undefined
   /** **启动目录**——首站单根＝默认根（技术方案 · 执行 · 工作区）。须是**已存在**的路径。 */
   readonly cwd: string
+  /** 显式指定的目标工作区路径（`--workspace` / `/target <path>`），优先于 `config.workspaceRoots`。 */
+  readonly explicitWorkspace?: string | undefined
   /** 已加载的配置——缺省 `loadConfig({ magic })`（读 `<基础目录>/config.json`）。 */
   readonly config?: LoadedConfig | undefined
 
@@ -223,7 +225,7 @@ export function assemble(options: AssembleOptions): Assembly {
   })()
 
   const workspace = savedAgent === undefined
-    ? workspaceOf(loaded, options.cwd)
+    ? workspaceOf(loaded, options.cwd, options.explicitWorkspace)
     : createWorkspaceService({ roots: savedAgent.workspace })
 
   // 共享资源构造归编排域（shared-resources.ts）；这里只交入参与收把手。

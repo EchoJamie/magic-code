@@ -30,6 +30,8 @@ export type ExecutorSpawn = {
   readonly session: string | null
   /** **启动目录**——工作区默认根（配置没写 `workspaceRoots` 时就是它）。 */
   readonly cwd: string
+  /** 显式指定的目标工作区路径（`--workspace` / `/target <path>`），优先于 `config.workspaceRoots`。 */
+  readonly explicitWorkspace?: string | undefined
   /** **统一基础路径**——执行者按它读配置。 */
   readonly magic: MagicHome
   readonly records: RecordsStore
@@ -159,6 +161,7 @@ export function createProcessLauncher(options: ProcessLauncherOptions = {}): Exe
         '--home', request.magic.home,
         '--base', request.magic.base,
         '--cwd', request.cwd,
+        ...(request.explicitWorkspace === undefined ? [] : ['--explicit-workspace', request.explicitWorkspace]),
         ...(request.session === null ? [] : ['--session', request.session]),
         ...(request.switch === undefined ? [] : ['--switch', JSON.stringify(request.switch)]),
         ...(request.activeWorktreeRoot === undefined ? [] : ['--active-worktree', request.activeWorktreeRoot]),

@@ -174,7 +174,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
   let targetStatusRevision = 0
   const workContextListeners: ((context: WorkContextSnapshot) => void)[] = []
   const targetStatusListeners: ((status: TargetStatusEvent) => void)[] = []
-  const pendingSwitches = new Map<string, { readonly resolve: (res: SwitchTargetResult) => void; readonly timer: ReturnType<typeof setTimeout> }>()
+  const pendingSwitches = new Map<string, { readonly resolve: (res: SwitchTargetResult) => void; readonly timer: ReturnType<typeof setTimeout>; readonly targetRevAtSwitch: number }>()
   const pendingWorkspaceLists = new Map<string, { readonly resolve: (res: WorkspaceListResult) => void; readonly timer: ReturnType<typeof setTimeout> }>()
   const pendingWorkspaceValidates = new Map<string, { readonly resolve: (res: WorkspaceValidateResult) => void; readonly timer: ReturnType<typeof setTimeout> }>()
   let lateResumed: { gen: number; snapshot: RunSnapshot } | undefined
@@ -214,11 +214,14 @@ export async function connectManager(socketPath: string, options: ConnectOptions
           clearTimeout(pending.timer)
           pendingSwitches.delete(message.requestId)
           if (message.ok && message.context !== undefined) {
-            gen = null
-            target = null
-            targetRevision += 1
-            lateDetached = undefined
-            lateResumed = undefined
+            if (targetRevision === pending.targetRevAtSwitch) {
+              gen = null
+              target = null
+              targetRevision += 1
+              lateDetached = undefined
+              lateResumed = undefined
+              for (const listener of [...targetListeners]) listener(null)
+            }
             latestWorkContext = message.context
             workContextRevision += 1
             if (latestTargetStatus !== undefined && latestTargetStatus.nodeId !== message.context.origin.nodeId) {
@@ -359,10 +362,10 @@ export async function connectManager(socketPath: string, options: ConnectOptions
       ...(options.openRequest === undefined ? {} : { openRequest: options.openRequest }),
       ...(options.label === undefined ? {} : { label: options.label }),
       ...(options.session === undefined ? {} : { session: options.session }),
-      // **连接的环境随 hello 走**（三期）：预热件在 hello 那一刻发车，环境不能等
-      // 第一条 establishesWork 命令才到——**只在没有显式接续会话且目标为本机时**（预热情形）；
-      // 远端接入或带会话接回不经 hello 传递本机环境（隐私与节点隔离原样保留）。
-      ...(options.nodeId === undefined && options.session === undefined && options.environment !== undefined ? { environment } : {}),
+      // **连接的环境随本机 UDS hello 走**（三期 / U143）：工作接入（intent=open）时交给入口
+      // Entry 本机保存为 localEnvironment，供预热件与 `/target local` 回切使用；
+      // Entry 转发远端 hello 时会彻底剥离 environment，绝不泄漏到远端节点。
+      ...(options.environment !== undefined ? { environment } : {}),
       ...(options.reattach === true ? { reattach: true } : {}),
       ...(options.switch === undefined ? {} : { switch: options.switch }),
     }, options.timeoutMs ?? 30_000)
@@ -422,7 +425,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
           pendingSwitches.delete(requestId)
           resolve({ ok: false, error: '切换工作目标超时' })
         }, 15_000)
-        pendingSwitches.set(requestId, { resolve, timer })
+        pendingSwitches.set(requestId, { resolve, timer, targetRevAtSwitch: targetRevision })
         link.send({
           t: 'target.switch',
           requestId,
@@ -578,7 +581,7 @@ function greet(
     }
     const timer = setTimeout(() => finish(new ManagerRefused(reason ?? `等待 Magic Code 握手超时（${timeoutMs}ms）`)), timeoutMs)
     link.onMessage((message) => {
-      if (message.t === 'line') reason = message.text
+      if (message.t === 'line' && reason === undefined) reason = message.text
       if (message.t === 'welcome') finish(message)
     })
     link.onClose((error) => finish(new ManagerRefused(reason ?? error?.message ?? 'Magic Code 在握手完成前关闭了连接')))

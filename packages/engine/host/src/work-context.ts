@@ -44,13 +44,17 @@ function tryCanonicalDir(rawPath: string): string | undefined {
   }
 }
 
-export function validateTargetWorkspace(magic: MagicHome, rawPath: string): TargetWorkspaceValidation {
+export function validateTargetWorkspace(
+  magic: MagicHome,
+  rawPath: string,
+  baseDir?: string,
+): TargetWorkspaceValidation {
   const trimmed = rawPath.trim()
   if (trimmed === '') {
     return { ok: false, error: '工作区路径不能为空' }
   }
   const expanded = expandWorkspaceInput(magic.home, trimmed)
-  const candidate = resolve(magic.home, expanded)
+  const candidate = resolve(baseDir ?? magic.home, expanded)
   try {
     if (!existsSync(candidate)) {
       return { ok: false, error: `目标工作区路径不存在：${candidate}` }
@@ -143,6 +147,7 @@ export async function buildWorkContextSnapshot(input: {
   readonly identity: ServiceIdentity
   readonly nodeName: string
   readonly cwd: string
+  readonly explicitWorkspace?: string
   readonly switch?: ModelSwitchRequest
   readonly isRemote?: boolean
 }): Promise<WorkContextSnapshot> {
@@ -153,14 +158,14 @@ export async function buildWorkContextSnapshot(input: {
     isRemote: input.isRemote,
   })
 
-  let workspace: readonly string[] = [input.cwd]
+  let workspace: readonly string[] = [input.explicitWorkspace ?? input.cwd]
   let projectRules: { readonly path: string; readonly label: string }[] = []
   let noModelAdviceText: string | undefined
   let modelSummary: WorkContextSnapshot['model']
 
   try {
     const loaded = loadConfig({ magic: input.magic })
-    workspace = workspaceOf(loaded, input.cwd).roots()
+    workspace = workspaceOf(loaded, input.cwd, input.explicitWorkspace).roots()
 
     const defaultTier = loaded.config.defaultTier ?? 'spell'
     const selected = resolveModelChoice({

@@ -48,11 +48,15 @@ export function installPlacement(ctx: ManagerContext): void {
    */
   function spawnFresh(conn: ClientConn, model?: import('@magic/contracts').ModelSwitchRequest): Executor | undefined {
     const choice = model ?? conn.switch
+    const env = conn.remotePeer === undefined
+      ? (Object.keys(conn.environment).length > 0 ? conn.environment : conn.localEnvironment)
+      : conn.environment
     const spawned = spawn({
       session: null,
       explicit: false,
-      environment: conn.environment,
+      environment: env,
       cwd: conn.cwd,
+      ...(conn.explicitWorkspace === undefined ? {} : { explicitWorkspace: conn.explicitWorkspace }),
       ...(choice === undefined ? {} : { switch: choice }),
     })
     if (spawned !== undefined) connections.bind(conn, spawned)
@@ -96,6 +100,7 @@ export function installPlacement(ctx: ManagerContext): void {
         gen, executionId, socket: ctx.paths.socket, network, environment: network.env,
         session: input.session, cwd: input.cwd, magic: options.magic,
         records: store, ledger,
+        ...(input.explicitWorkspace === undefined ? {} : { explicitWorkspace: input.explicitWorkspace }),
         ...(input.switch === undefined ? {} : { switch: input.switch }),
         ...(input.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: input.activeWorktreeRoot }),
       })

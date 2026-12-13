@@ -7,8 +7,14 @@ export type ClientConn = Readonly<{
   id: number
   link: Link<ClientToManager>
   cwd: string
+  /** Entry 侧客户端原始本地工作目录（绝不被远端 workspace 污染，用于 `/target local` 无路径回切）。 */
+  localCwd: string
+  /** 显式指定的目标工作区路径（`--workspace` / `/target <path>`），优先于 `config.workspaceRoots`。 */
+  explicitWorkspace?: string
   switch: ModelSwitchRequest | undefined
   environment: Readonly<Record<string, string>>
+  /** Entry 侧客户端原始本地环境（绝不发往远端，用于 `/target local` 回切本地预热执行者）。 */
+  localEnvironment: Readonly<Record<string, string>>
   collaborationMember: string | undefined
   target: Executor | undefined
   /** 执行者停止后仍保留用户正在查看的会话。 */
@@ -188,10 +194,23 @@ export function createClientConnections(changed: () => void, log?: (line: string
 
   return {
     clients: clients as ReadonlyMap<number, ClientConn>,
-    create(input: Pick<ClientConn, 'link' | 'cwd' | 'switch' | 'selectedSession' | 'source' | 'remotePeer'>): ClientConn {
+    create(
+      input: Pick<ClientConn, 'link' | 'cwd' | 'switch' | 'selectedSession' | 'source' | 'remotePeer' | 'explicitWorkspace'> & {
+        readonly localCwd?: string
+      },
+    ): ClientConn {
       const conn: ConnectionState = {
-        ...input, id: nextConn++, environment: {}, collaborationMember: undefined,
-        target: undefined, awaiting: null, buffered: [], readRevision: 0, readingSession: null,
+        ...input,
+        localCwd: input.localCwd ?? input.cwd,
+        id: nextConn++,
+        environment: {},
+        localEnvironment: {},
+        collaborationMember: undefined,
+        target: undefined,
+        awaiting: null,
+        buffered: [],
+        readRevision: 0,
+        readingSession: null,
       }
       return conn
     },
@@ -199,13 +218,18 @@ export function createClientConnections(changed: () => void, log?: (line: string
       clients.set(client.id, client as ConnectionState)
     },
     dropClient, bind, syncTarget, retrySnapshot, onSnapshot, publish, detach, watching,
-    updateCwd(client: ClientConn, cwd: string): void {
+    updateCwd(client: ClientConn, cwd: string, explicitWorkspace?: string): void {
       const conn = client as ConnectionState
       conn.cwd = cwd
+      conn.explicitWorkspace = explicitWorkspace
     },
     updateEnvironment(client: ClientConn, environment: Readonly<Record<string, string>>): void {
       const conn = client as ConnectionState
-      conn.environment = Object.freeze({ ...environment })
+      const frozen = Object.freeze({ ...environment })
+      conn.environment = frozen
+      if (conn.remotePeer === undefined) {
+        conn.localEnvironment = frozen
+      }
     },
     selectMember(client: ClientConn, member: string | undefined): void {
       const conn = client as ConnectionState

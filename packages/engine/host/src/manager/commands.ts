@@ -8,7 +8,7 @@ import {
   type Wire,
 } from '@magic/contracts'
 import { loadConfig, loadPreferences, setPreferences } from '@magic/state'
-import { ARCHIVED_NOTE, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh, resumeLineText, workspaceOf, type Link } from '@magic/host'
+import { ARCHIVED_NOTE, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readLoginEnvironment, readMemory, refresh, resumeLineText, workspaceOf, type Link } from '@magic/host'
 import { readGitContext } from '@magic/resources'
 import { basename } from 'node:path'
 import { bindSessionReferences, materializeInputImages, stripInputImageData } from '@magic/conversation'
@@ -34,6 +34,32 @@ export function installCommands(ctx: ManagerContext): void {
     ...identity,
     nodeId: identity.nodeId ?? ctx.cluster.getSelfNodeId(),
   })
+
+  let cachedWorkerLoginEnv: Readonly<Record<string, string>> | undefined
+  const workerObservationEnv = (): Readonly<Record<string, string>> => {
+    const own = Object.fromEntries(
+      Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+    )
+    if (own['MAGIC_SHELL_ENV'] === 'inherited') return own
+    cachedWorkerLoginEnv ??= readLoginEnvironment(own).env
+    return { ...cachedWorkerLoginEnv, ...own }
+  }
+
+  const sendWelcomeRefusal = (link: Link<Wire>, refuse: string): void => {
+    if (link.closed) return
+    link.send({
+      t: 'welcome',
+      identity: identityWithNode(),
+      conn: 0,
+      base: options.magic.base,
+      mcp: [],
+      revision: ctx.currentRevision(),
+      runs: [],
+      notices: [],
+      refuse,
+    })
+    link.close()
+  }
 
   const stampLocalResumeOrigin = (resolution: ResumeResolution): ResumeResolution => {
     const origin = localWorkOriginOf({
@@ -68,15 +94,20 @@ export function installCommands(ctx: ManagerContext): void {
     conn: ClientConn,
     input: { readonly workspace?: string; readonly session?: string },
   ): Promise<{ readonly ok: true; readonly context: import('@magic/contracts').WorkContextSnapshot } | { readonly ok: false; readonly error: string }> {
-    let nextCwd = conn.cwd
+    let nextCwd = conn.localCwd
+    let nextExplicitWorkspace: string | undefined
     if (input.workspace !== undefined) {
-      const check = validateTargetWorkspace(options.magic, input.workspace)
+      const check = validateTargetWorkspace(options.magic, input.workspace, conn.cwd)
       if (!check.ok) return { ok: false, error: check.error }
       nextCwd = check.resolvedPath
+      nextExplicitWorkspace = check.resolvedPath
     }
 
     detachForSwitch(conn)
-    connections.updateCwd(conn, nextCwd)
+    connections.updateCwd(conn, nextCwd, nextExplicitWorkspace)
+    if (Object.keys(conn.environment).length === 0 && Object.keys(conn.localEnvironment).length > 0) {
+      connections.updateEnvironment(conn, conn.localEnvironment)
+    }
 
     if (input.session !== undefined) {
       const raw = stampLocalResumeOrigin(store.resolveSession(input.session))
@@ -106,6 +137,7 @@ export function installCommands(ctx: ManagerContext): void {
       identity: identityWithNode(),
       nodeName: ctx.nodeName,
       cwd: conn.cwd,
+      ...(conn.explicitWorkspace === undefined ? {} : { explicitWorkspace: conn.explicitWorkspace }),
       ...(conn.switch === undefined ? {} : { switch: conn.switch }),
       isRemote: false,
     })
@@ -161,35 +193,42 @@ export function installCommands(ctx: ManagerContext): void {
 
     const resolveRemoteCwd = async (
       message: Extract<ClientToManager, { t: 'hello' }>,
-      resolvedSession: string | null,
-    ): Promise<string | undefined> => {
+      resumeSessionId: string | null,
+    ): Promise<{ readonly cwd: string; readonly explicitWorkspace?: string } | undefined> => {
       if (message.workspace !== undefined) {
-        const wsCheck = validateTargetWorkspace(options.magic, message.workspace)
+        const wsCheck = validateTargetWorkspace(
+          options.magic,
+          message.workspace,
+          isRemotePeer ? undefined : message.cwd,
+        )
         if (!wsCheck.ok) {
-          link.send({ t: 'line', text: `工作区不可用：${wsCheck.error}` })
-          link.close()
+          sendWelcomeRefusal(link, `工作区不可用：${wsCheck.error}`)
           return undefined
         }
-        return wsCheck.resolvedPath
-      }
-      if (isRemotePeer && resolvedSession !== null) {
-        const [saved] = await store.listSessions({ ids: [workRoot(resolvedSession)] })
-        const candidates = [...(saved?.workspace ?? []), message.cwd, options.magic.home]
-        for (const candidate of candidates) {
-          const check = validateTargetWorkspace(options.magic, candidate)
-          if (check.ok) return check.resolvedPath
-        }
+        return { cwd: wsCheck.resolvedPath, explicitWorkspace: wsCheck.resolvedPath }
       }
       if (isRemotePeer) {
-        const wsCheck = validateTargetWorkspace(options.magic, message.cwd)
-        if (!wsCheck.ok) {
-          link.send({ t: 'line', text: `目标节点上的工作区不可用：${wsCheck.error}；请使用 --workspace 指定目标路径` })
-          link.close()
-          return undefined
+        const candidates: string[] = []
+        if (resumeSessionId !== null) {
+          const [saved] = await store.listSessions({ ids: [workRoot(resumeSessionId)] })
+          if (saved?.workspace !== undefined) candidates.push(...saved.workspace)
         }
-        return wsCheck.resolvedPath
+        try {
+          const loaded = loadConfig({ magic: options.magic })
+          if (loaded.config.workspaceRoots !== undefined) candidates.push(...loaded.config.workspaceRoots)
+        } catch {
+          // 远端 config.json 不可读时继续回退到 magic.home
+        }
+        if (message.cwd.trim() !== '') candidates.push(message.cwd)
+        candidates.push(options.magic.home)
+        for (const candidate of candidates) {
+          const check = validateTargetWorkspace(options.magic, candidate)
+          if (check.ok) return { cwd: check.resolvedPath }
+        }
+        sendWelcomeRefusal(link, `目标节点默认工作区不可用：${options.magic.home}；请使用 --workspace 指定目标路径`)
+        return undefined
       }
-      return message.cwd
+      return { cwd: message.cwd }
     }
 
     const completeLocalOrWorkerHello = async (
@@ -222,13 +261,18 @@ export function installCommands(ctx: ManagerContext): void {
         resume = stampLocalResumeOrigin(normalized)
       }
       const resolvedSession = resume?.status === 'matched' ? resume.session : null
-      const effectiveCwd = await resolveRemoteCwd(message, resolvedSession)
-      if (effectiveCwd === undefined || link.closed) return
+      const resumeSessionId = resume?.status === 'matched' || resume?.status === 'archived' ? resume.session : null
+      const resolvedWorkspace = await resolveRemoteCwd(message, resumeSessionId)
+      if (resolvedWorkspace === undefined || link.closed) return
+      const effectiveCwd = resolvedWorkspace.cwd
+      const explicitWorkspace = resolvedWorkspace.explicitWorkspace
 
       const conn = connections.create({
         link: link as unknown as Link<ClientToManager>,
         selectedSession: resolvedSession,
         cwd: effectiveCwd,
+        localCwd: message.cwd,
+        ...(explicitWorkspace === undefined ? {} : { explicitWorkspace }),
         switch: message.switch,
         source: message.source,
         ...(opts?.remotePeer === undefined ? {} : { remotePeer: opts.remotePeer }),
@@ -243,6 +287,7 @@ export function installCommands(ctx: ManagerContext): void {
         identity: identityWithNode(),
         nodeName: ctx.nodeName,
         cwd: effectiveCwd,
+        ...(explicitWorkspace === undefined ? {} : { explicitWorkspace }),
         ...(message.switch === undefined ? {} : { switch: message.switch }),
         isRemote: false,
       })
@@ -520,7 +565,7 @@ export function installCommands(ctx: ManagerContext): void {
         return
       }
       const sid = command.session ?? conn.selectedSession
-      let primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots()[0] ?? conn.cwd
+      let primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd, conn.explicitWorkspace).roots()[0] ?? conn.cwd
       if (sid !== null) {
         const [row] = await store.listSessions({ ids: [sid] })
         if (row?.workspace !== undefined && row.workspace.length > 0) primaryRoot = row.workspace[0]!
@@ -591,7 +636,13 @@ export function installCommands(ctx: ManagerContext): void {
             const previous = lastRuns.get(request.session)
             let executor = ctx.liveOf(request.session)
             if (executor?.run.stopping || executor === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) throw new Error('上一次执行尚未完全结束，暂未执行压缩')
-            executor ??= ctx.spawn({ session: request.session, explicit: true, cwd: workspace[0] ?? conn.cwd, environment: conn.environment })
+            executor ??= ctx.spawn({
+              session: request.session,
+              explicit: true,
+              cwd: workspace[0] ?? conn.cwd,
+              ...(workspace.length === 0 && conn.explicitWorkspace !== undefined ? { explicitWorkspace: conn.explicitWorkspace } : {}),
+              environment: conn.environment,
+            })
             if (executor === undefined) throw new Error('无法启动执行进程以完成压缩')
             for (const watcher of clients.values()) if (watcher.selectedSession === request.session && watcher.target !== executor) connections.bind(watcher, executor)
             return await control.compact(executor, request, signal, started)
@@ -616,7 +667,13 @@ export function installCommands(ctx: ManagerContext): void {
         if (executor?.run.stopping || executor === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) {
           throw new Error('上一次执行尚未完全结束，暂未整理笔记')
         }
-        executor ??= ctx.spawn({ session: command.session, explicit: true, cwd: workspace[0] ?? conn.cwd, environment: conn.environment })
+        executor ??= ctx.spawn({
+          session: command.session,
+          explicit: true,
+          cwd: workspace[0] ?? conn.cwd,
+          ...(workspace.length === 0 && conn.explicitWorkspace !== undefined ? { explicitWorkspace: conn.explicitWorkspace } : {}),
+          environment: conn.environment,
+        })
         if (executor === undefined) throw new Error('无法启动执行进程以整理笔记')
         for (const watcher of clients.values()) if (watcher.selectedSession === command.session && watcher.target !== executor) connections.bind(watcher, executor)
         sendTidy({ ...base, state: 'running' })
@@ -694,7 +751,14 @@ export function installCommands(ctx: ManagerContext): void {
     if ((conn.target === undefined || conn.target.run.session === null) && ['model.list', 'provider.list', 'skills.list', 'paths.list', 'mcp.list'].includes(command.type)) {
       const session = conn.selectedSession
       void observe(command, {
-        magic: options.magic, cwd: conn.cwd, store, session, mcp: mcpCatalog, now,
+        magic: options.magic,
+        cwd: conn.cwd,
+        ...(conn.explicitWorkspace === undefined ? {} : { explicitWorkspace: conn.explicitWorkspace }),
+        store,
+        session,
+        mcp: mcpCatalog,
+        ...(conn.remotePeer === undefined ? {} : { env: workerObservationEnv() }),
+        now,
         ...(conn.switch === undefined ? {} : { switch: conn.switch }),
       }).then((event) => {
         if (event !== undefined && !conn.link.closed && conn.selectedSession === session) conn.link.send({ t: 'ev', gen: null, event })
@@ -819,7 +883,9 @@ export function installCommands(ctx: ManagerContext): void {
       const spawned = ctx.spawn({
         session,
         explicit: true,
-        cwd: conn.cwd, environment: conn.environment,
+        cwd: conn.cwd,
+        ...(conn.explicitWorkspace === undefined ? {} : { explicitWorkspace: conn.explicitWorkspace }),
+        environment: conn.remotePeer === undefined && Object.keys(conn.environment).length === 0 ? conn.localEnvironment : conn.environment,
         ...(choice === undefined ? {} : { switch: choice }),
       })
       if (spawned === undefined) {
@@ -860,8 +926,11 @@ export function installCommands(ctx: ManagerContext): void {
       const choice = accepted.command.type === 'input.submit' ? accepted.command.model : undefined
       const picked = choice ?? conn.switch
       const spawned = ctx.spawn({
-        session: accepted.session, explicit: false,
-        environment: conn.environment, cwd: conn.cwd,
+        session: accepted.session,
+        explicit: false,
+        environment: conn.remotePeer === undefined && Object.keys(conn.environment).length === 0 ? conn.localEnvironment : conn.environment,
+        cwd: conn.cwd,
+        ...(conn.explicitWorkspace === undefined ? {} : { explicitWorkspace: conn.explicitWorkspace }),
         ...(picked === undefined ? {} : { switch: picked }),
       })
       if (spawned === undefined) {

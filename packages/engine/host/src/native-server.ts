@@ -70,22 +70,23 @@ export async function readNativeHistory(
     const anchor = message.source?.entry ?? message.source?.event
     const before = message.after === undefined && anchor !== undefined ? await store.readEntriesBack(session, anchor, 25) : []
     const from = message.after === undefined ? before[0]?.id ?? anchor ?? 0 : message.after + 1
-    const budget = CONTROL_FRAME_BUDGET_BYTES - 64 * 1024
-    const entries: Entry[] = []
-    let used = wireBytesOf({ ...targetHeader, entries: [], events: [] })
-    let done = true
-    for await (const raw of readSessionDisplayHistory(store, session, { from })) {
-      const fitted = fitEntryToWire(raw, Math.floor(budget / 2))
-      if (entries.length > 0 && used + fitted.bytes > budget) { done = false; break }
-      entries.push(fitted.entry)
-      used += fitted.bytes
-      if (entries.length === 50) { done = false; break }
-    }
     const events: KernelEvent[] = []
     if (message.source?.event !== undefined) {
       const event = store.readEvent(session, message.source.event)
       if (event !== undefined) events.push(event)
       if (events.length === 0) throw new Error('原事件暂不可达，请重新读取')
+    }
+    const budget = CONTROL_FRAME_BUDGET_BYTES - 64 * 1024
+    const entries: Entry[] = []
+    let used = wireBytesOf({ ...targetHeader, entries: [], events })
+    let done = true
+    for await (const raw of readSessionDisplayHistory(store, session, { from })) {
+      const remaining = Math.max(1024, budget - used)
+      const fitted = fitEntryToWire(raw, Math.min(Math.floor(budget / 2), remaining))
+      if ((entries.length > 0 || events.length > 0) && used + fitted.bytes > budget) { done = false; break }
+      entries.push(fitted.entry)
+      used += fitted.bytes
+      if (entries.length === 50) { done = false; break }
     }
     return {
       entries,
@@ -138,7 +139,7 @@ export function createNativeServer(options: NativeServerOptions) {
   const runtimeRequests = new Map<Link, Map<string, { signature: string; result: Promise<NativeResponse> }>>()
   const engineStops = new Map<string, { signature: string; result: Promise<NativeResponse> }>()
   const stops = new Map<string, {
-    readonly session: string; readonly gen: number; readonly service: string; readonly links: Set<Link>
+    readonly session: string; readonly gen: number; readonly service: string; readonly nodeId?: ClusterNodeId; readonly links: Set<Link>
     response?: Extract<NativeResponse, { t: 'native.stopped' }>
   }>()
   const buildProjection = async (scope: 'all' | 'local'): Promise<NativeProjection> => {
@@ -474,7 +475,12 @@ export function createNativeServer(options: NativeServerOptions) {
         case 'native.stop': {
           const previous = stops.get(message.request)
           if (previous !== undefined) {
-            if (previous.session !== message.session || previous.gen !== message.gen || previous.service !== message.serviceInstance) {
+            if (
+              previous.session !== message.session
+              || previous.gen !== message.gen
+              || previous.service !== message.serviceInstance
+              || previous.nodeId !== message.nodeId
+            ) {
               link.send({ t: 'native.error', reason: '停止请求标识已用于另一目标，请刷新后重试' })
             } else {
               previous.links.add(link)
@@ -492,20 +498,41 @@ export function createNativeServer(options: NativeServerOptions) {
               link.send({ t: 'native.stopped', request: message.request, session: message.session, phase: 'unconfirmed', note: '当前服务不支持跨节点停止' })
               break
             }
+            const remoteStop: NonNullable<ReturnType<typeof stops.get>> = {
+              session: message.session,
+              gen: message.gen,
+              service: message.serviceInstance,
+              nodeId: message.nodeId,
+              links: new Set([link]),
+            }
+            stops.set(message.request, remoteStop)
             void options.remote.stop(message.nodeId, message.session, message.gen).then(
               res => {
-                if (!link.closed) {
-                  link.send({
-                    t: 'native.stopped', request: message.request, session: message.session,
-                    phase: res.phase, ...(res.note === undefined ? {} : { note: res.note }),
-                  })
+                remoteStop.response = {
+                  t: 'native.stopped',
+                  request: message.request,
+                  session: message.session,
+                  phase: res.phase,
+                  ...(res.note === undefined ? {} : { note: res.note }),
                 }
+                for (const observer of remoteStop.links) {
+                  if (!observer.closed) observer.send(remoteStop.response)
+                }
+                stops.delete(message.request)
                 changed()
               },
               () => {
-                if (!link.closed) {
-                  link.send({ t: 'native.stopped', request: message.request, session: message.session, phase: 'unconfirmed', note: '远端停止请求发送失败' })
+                remoteStop.response = {
+                  t: 'native.stopped',
+                  request: message.request,
+                  session: message.session,
+                  phase: 'unconfirmed',
+                  note: '远端停止请求发送失败',
                 }
+                for (const observer of remoteStop.links) {
+                  if (!observer.closed) observer.send(remoteStop.response)
+                }
+                stops.delete(message.request)
               },
             )
             break

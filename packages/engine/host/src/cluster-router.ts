@@ -2,15 +2,17 @@
  * 集群多路复用路由器与虚拟 `Link`（U143）。
  *
  * 在 `ClusterService` 认证后的单一 WSS 长连接之上提供：
- * 1. 点对点轻量 RPC（`rpc.req` / `rpc.res`），支持超时、非致命错误码、节点离线收敛；
+ * 1. 点对点轻量 RPC（`rpc.req` / `rpc.res` / `rpc.chunk`），支持超时、非致命错误码、大响应分块与节点离线收敛；
  * 2. 多路逻辑流（`stream.open` / `stream.opened` / `stream.frame` / `stream.chunk` / `stream.close`），
  *    并将单条逻辑流封装为标准 `Link<Wire>`，供 `Manager` 与 `NativeServer` 无差别接入；
- * 3. 超 256 KiB 大帧（如剪贴板大图）自动 240 KiB base64 分块与对端重组，
- *    限制每流 1 个 / 对端并发 ≤ 2 / 30s 超时清理，且不阻断高优心跳与停止指令。
+ * 3. 超 256 KiB 大帧（如剪贴板大图、大历史响应）自动背压分块与对端重组，
+ *    限制并发并支持超时与新消息首块自愈清理，且不阻断高优心跳与停止指令；
+ * 4. 绑定对端连接代次（`connEpoch`），同态替换连接时立刻清退旧流与旧 RPC。
  */
 
 import { randomUUID } from 'node:crypto'
 import {
+  CLUSTER_BUSINESS_MAX_FRAME_BYTES,
   CLUSTER_CHUNK_THRESHOLD_BYTES,
   WIRE_IMAGE_MESSAGE_BUDGET_BYTES,
   type ClusterNodeId,
@@ -27,8 +29,10 @@ import { wireOf, type Link } from './wire.ts'
 const DEFAULT_RPC_TIMEOUT_MS = 15_000
 const DEFAULT_CHUNK_TIMEOUT_MS = 30_000
 const CHUNK_SLICE_CHARS = 240 * 1024
+const MAX_CHUNK_DATA_JSON_BYTES = Math.min(512 * 1024, CLUSTER_BUSINESS_MAX_FRAME_BYTES - 4096)
 const MAX_CHUNKS_PER_MESSAGE = 256
 const MAX_CONCURRENT_CHUNKS_PER_PEER = 2
+const MAX_CONCURRENT_RPC_CHUNKS_PER_PEER = 4
 
 export class ClusterRpcError extends Error {
   constructor(
@@ -83,12 +87,14 @@ export type ClusterRouter = {
 
 type PendingRpc = {
   readonly peerNodeId: ClusterNodeId
+  readonly connEpoch: number
   readonly resolve: (value: ClusterRpcResult<unknown>) => void
   readonly timer: ReturnType<typeof setTimeout>
 }
 
 type PendingStreamOpen = {
   readonly peerNodeId: ClusterNodeId
+  readonly connEpoch: number
   readonly streamId: string
   readonly resolve: (value: ClusterStreamOpenResult) => void
   readonly timer: ReturnType<typeof setTimeout>
@@ -97,7 +103,20 @@ type PendingStreamOpen = {
 type ChunkAssembly = {
   readonly key: string
   readonly peerNodeId: ClusterNodeId
+  readonly connEpoch: number
   readonly streamId: string
+  readonly chunkId: string
+  readonly total: number
+  readonly parts: (string | undefined)[]
+  receivedCount: number
+  timer: ReturnType<typeof setTimeout>
+}
+
+type RpcChunkAssembly = {
+  readonly key: string
+  readonly peerNodeId: ClusterNodeId
+  readonly connEpoch: number
+  readonly rpcId: string
   readonly chunkId: string
   readonly total: number
   readonly parts: (string | undefined)[]
@@ -107,6 +126,7 @@ type ChunkAssembly = {
 
 type InternalStream = {
   readonly peerNodeId: ClusterNodeId
+  readonly connEpoch: number
   readonly streamId: string
   readonly link: Link<Wire>
   markOpen(): void
@@ -121,6 +141,49 @@ function messagePriorityOf(message: Wire): ClusterSendPriority {
     : 'normal'
 }
 
+/**
+ * 将 JSON 文本按安全切片拆分（避免二次 base64 膨胀与拆断 UTF-16 代理对），
+ * 并确保每片 JSON 序列化后远低于单帧上限（1 MiB）。
+ */
+function slicePayloadChunks(json: string): readonly string[] | undefined {
+  const chunks: string[] = []
+  let offset = 0
+  while (offset < json.length) {
+    let end = Math.min(json.length, offset + CHUNK_SLICE_CHARS)
+    // 不拆断 UTF-16 代理对
+    if (end < json.length) {
+      const code = json.charCodeAt(end - 1)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        end -= 1
+      }
+    }
+    if (end <= offset) end = Math.min(json.length, offset + 2)
+    let slice = json.slice(offset, end)
+    while (Buffer.byteLength(JSON.stringify(slice), 'utf8') > MAX_CHUNK_DATA_JSON_BYTES && slice.length > 1024) {
+      end = offset + Math.floor((end - offset) / 2)
+      if (end < json.length) {
+        const code = json.charCodeAt(end - 1)
+        if (code >= 0xd800 && code <= 0xdbff) end -= 1
+      }
+      if (end <= offset) break
+      slice = json.slice(offset, end)
+    }
+    chunks.push(slice)
+    if (chunks.length > MAX_CHUNKS_PER_MESSAGE) return undefined
+    offset = end
+  }
+  return chunks
+}
+
+/** 兼容原始 JSON 切片（以 `{` 开头）与旧版 base64 分块载荷。 */
+function decodeChunkPayload(joined: string): unknown {
+  if (joined.startsWith('{')) {
+    return JSON.parse(joined)
+  }
+  const jsonText = Buffer.from(joined, 'base64').toString('utf8')
+  return JSON.parse(jsonText)
+}
+
 export function createClusterRouter(options: {
   readonly cluster: ClusterService
   readonly defaultRpcTimeoutMs?: number
@@ -130,6 +193,7 @@ export function createClusterRouter(options: {
   const defaultRpcTimeoutMs = options.defaultRpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
   const chunkTimeoutMs = options.chunkTimeoutMs ?? DEFAULT_CHUNK_TIMEOUT_MS
   let closed = false
+  let chunkSeq = 0
 
   const rpcHandlers = new Map<ClusterRpcMethod, ClusterRpcHandler>()
   const streamHandlers = new Map<ClusterStreamKind, ClusterStreamHandler>()
@@ -137,10 +201,24 @@ export function createClusterRouter(options: {
   const pendingOpens = new Map<string, PendingStreamOpen>()
   const activeStreams = new Map<string, InternalStream>()
   const chunkAssemblies = new Map<string, ChunkAssembly>()
+  const rpcChunkAssemblies = new Map<string, RpcChunkAssembly>()
+
+  const nextChunkId = (prefix: string, connEpoch: number): string => {
+    chunkSeq += 1
+    return `${prefix}-${connEpoch}-${chunkSeq}-${randomUUID().slice(0, 8)}`
+  }
 
   const countPeerChunks = (peerNodeId: ClusterNodeId): number => {
     let count = 0
     for (const one of chunkAssemblies.values()) {
+      if (one.peerNodeId === peerNodeId) count += 1
+    }
+    return count
+  }
+
+  const countPeerRpcChunks = (peerNodeId: ClusterNodeId): number => {
+    let count = 0
+    for (const one of rpcChunkAssemblies.values()) {
       if (one.peerNodeId === peerNodeId) count += 1
     }
     return count
@@ -155,17 +233,77 @@ export function createClusterRouter(options: {
     }
   }
 
-  const clearPeerChunks = (peerNodeId: ClusterNodeId): void => {
+  const clearRpcChunk = (peerNodeId: ClusterNodeId, rpcId: string): void => {
+    const key = `${peerNodeId}:${rpcId}`
+    const entry = rpcChunkAssemblies.get(key)
+    if (entry !== undefined) {
+      clearTimeout(entry.timer)
+      rpcChunkAssemblies.delete(key)
+    }
+  }
+
+  const clearPeerChunks = (peerNodeId: ClusterNodeId, beforeEpoch?: number): void => {
     for (const [key, entry] of chunkAssemblies) {
-      if (entry.peerNodeId === peerNodeId) {
-        clearTimeout(entry.timer)
-        chunkAssemblies.delete(key)
+      if (entry.peerNodeId !== peerNodeId) continue
+      if (beforeEpoch !== undefined && entry.connEpoch >= beforeEpoch) continue
+      clearTimeout(entry.timer)
+      chunkAssemblies.delete(key)
+    }
+    for (const [key, entry] of rpcChunkAssemblies) {
+      if (entry.peerNodeId !== peerNodeId) continue
+      if (beforeEpoch !== undefined && entry.connEpoch >= beforeEpoch) continue
+      clearTimeout(entry.timer)
+      rpcChunkAssemblies.delete(key)
+    }
+  }
+
+  const sendChunksAsync = async (input: {
+    readonly peerNodeId: ClusterNodeId
+    readonly connEpoch: number
+    readonly chunks: readonly string[]
+    readonly makeFrame: (index: number, total: number, data: string) => ClusterWireMessage
+    readonly isCancelled: () => boolean
+    readonly priority?: ClusterSendPriority
+  }): Promise<boolean> => {
+    const total = input.chunks.length
+    const priority = input.priority ?? 'normal'
+    for (let index = 0; index < total; index += 1) {
+      if (
+        closed ||
+        input.isCancelled() ||
+        options.cluster.getPeerConnEpoch(input.peerNodeId) !== input.connEpoch
+      ) {
+        return false
+      }
+      const frame = input.makeFrame(index, total, input.chunks[index]!)
+      let sent = options.cluster.sendToPeer(input.peerNodeId, frame, priority)
+      if (!sent) {
+        const neededBytes = Buffer.byteLength(JSON.stringify(frame), 'utf8')
+        for (let attempt = 0; attempt < 6 && !sent; attempt += 1) {
+          const ready = await options.cluster.waitForPeerCapacity(input.peerNodeId, neededBytes, priority)
+          if (
+            !ready ||
+            closed ||
+            input.isCancelled() ||
+            options.cluster.getPeerConnEpoch(input.peerNodeId) !== input.connEpoch
+          ) {
+            return false
+          }
+          sent = options.cluster.sendToPeer(input.peerNodeId, frame, priority)
+        }
+        if (!sent) return false
+      }
+      // 每 4 块让出事件循环，确保高优心跳与 stop 帧可以插队
+      if ((index + 1) % 4 === 0 && index + 1 < total) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
       }
     }
+    return true
   }
 
   const createStreamLink = (
     peerNodeId: ClusterNodeId,
+    connEpoch: number,
     streamId: string,
     initiallyOpen: boolean,
   ): InternalStream => {
@@ -174,14 +312,19 @@ export function createClusterRouter(options: {
     let hasHadListener = false
     const preOpenQueue: { readonly msg: Wire; readonly priority: ClusterSendPriority }[] = []
     const preListenInbound: Wire[] = []
+    const normalOutbound: (() => Promise<void>)[] = []
+    let drainingNormal = false
     let listeners: ((message: Wire) => void)[] = []
     let closeListeners: ((error?: Error) => void)[] = []
+
+    const epochCurrent = (): boolean => options.cluster.getPeerConnEpoch(peerNodeId) === connEpoch
 
     const settle = (error?: Error): void => {
       if (linkClosed) return
       linkClosed = true
       preOpenQueue.length = 0
       preListenInbound.length = 0
+      normalOutbound.length = 0
       activeStreams.delete(streamId)
       clearStreamChunks(peerNodeId, streamId)
       for (const listener of [...closeListeners]) {
@@ -195,7 +338,26 @@ export function createClusterRouter(options: {
       listeners = []
     }
 
+    const pumpNormalOutbound = (): void => {
+      if (drainingNormal || linkClosed || closed) return
+      drainingNormal = true
+      void (async () => {
+        try {
+          while (normalOutbound.length > 0 && !linkClosed && !closed && epochCurrent()) {
+            const job = normalOutbound.shift()!
+            await job()
+          }
+        } finally {
+          drainingNormal = false
+          if (normalOutbound.length > 0 && !linkClosed && !closed && epochCurrent()) {
+            pumpNormalOutbound()
+          }
+        }
+      })()
+    }
+
     const transmitMessage = (message: Wire, priority: ClusterSendPriority): boolean => {
+      if (closed || linkClosed || !epochCurrent()) return false
       let json: string
       try {
         json = JSON.stringify(message)
@@ -205,40 +367,72 @@ export function createClusterRouter(options: {
       }
       const utf8Bytes = Buffer.byteLength(json, 'utf8')
       if (utf8Bytes <= CLUSTER_CHUNK_THRESHOLD_BYTES) {
-        return options.cluster.sendToPeer(
-          peerNodeId,
-          { t: 'stream.frame', streamId, payload: message as unknown as Record<string, unknown> },
-          priority,
-        )
+        const frame: ClusterWireMessage = {
+          t: 'stream.frame',
+          streamId,
+          payload: message as unknown as Record<string, unknown>,
+        }
+        // 高优控制帧（stop / question.answer / bye）立即旁路大块发送队列
+        if (priority === 'high') {
+          return options.cluster.sendToPeer(peerNodeId, frame, 'high')
+        }
+        if (drainingNormal || normalOutbound.length > 0) {
+          normalOutbound.push(async () => {
+            if (closed || linkClosed || !epochCurrent()) return
+            let ok = options.cluster.sendToPeer(peerNodeId, frame, 'normal')
+            if (!ok) {
+              const neededBytes = Buffer.byteLength(JSON.stringify(frame), 'utf8')
+              const ready = await options.cluster.waitForPeerCapacity(peerNodeId, neededBytes, 'normal')
+              if (ready && !closed && !linkClosed && epochCurrent()) {
+                ok = options.cluster.sendToPeer(peerNodeId, frame, 'normal')
+              }
+            }
+            if (!ok && !closed && !linkClosed) {
+              options.log?.('warn', 'cluster.stream.frame_send_failed', { streamId, peerNodeId })
+            }
+          })
+          pumpNormalOutbound()
+          return true
+        }
+        return options.cluster.sendToPeer(peerNodeId, frame, priority)
       }
       if (utf8Bytes > WIRE_IMAGE_MESSAGE_BUDGET_BYTES) {
         options.log?.('warn', 'cluster.stream.frame_too_large', { streamId, bytes: utf8Bytes })
         return false
       }
-      const b64 = Buffer.from(json, 'utf8').toString('base64')
-      const total = Math.ceil(b64.length / CHUNK_SLICE_CHARS)
-      if (total > MAX_CHUNKS_PER_MESSAGE) {
-        options.log?.('warn', 'cluster.stream.too_many_chunks', { streamId, total })
+      const chunks = slicePayloadChunks(json)
+      if (chunks === undefined) {
+        options.log?.('warn', 'cluster.stream.too_many_chunks', { streamId, bytes: utf8Bytes })
         return false
       }
-      const chunkId = randomUUID()
-      for (let index = 0; index < total; index += 1) {
-        const data = b64.slice(index * CHUNK_SLICE_CHARS, (index + 1) * CHUNK_SLICE_CHARS)
-        const ok = options.cluster.sendToPeer(
+      const chunkId = nextChunkId('st', connEpoch)
+      normalOutbound.push(async () => {
+        const ok = await sendChunksAsync({
           peerNodeId,
-          { t: 'stream.chunk', streamId, chunkId, index, total, data },
-          'normal',
-        )
-        if (!ok) {
-          return false
+          connEpoch,
+          chunks,
+          makeFrame: (index, total, data) => ({
+            t: 'stream.chunk',
+            streamId,
+            chunkId,
+            index,
+            total,
+            data,
+          }),
+          isCancelled: () => linkClosed,
+          priority: 'normal',
+        })
+        if (!ok && !closed && !linkClosed) {
+          options.log?.('warn', 'cluster.stream.chunk_send_failed', { streamId, peerNodeId, chunkId, total: chunks.length })
         }
-      }
+      })
+      pumpNormalOutbound()
       return true
     }
 
     const link: Link<Wire> = {
       send(message) {
-        if (closed || linkClosed) return false
+        if (closed || linkClosed || !epochCurrent()) return false
         const priority = messagePriorityOf(message)
         if (!open) {
           preOpenQueue.push({ msg: message, priority })
@@ -270,7 +464,7 @@ export function createClusterRouter(options: {
       },
       close() {
         if (linkClosed) return
-        if (open) {
+        if (open && epochCurrent()) {
           options.cluster.sendToPeer(peerNodeId, { t: 'stream.close', streamId }, 'high')
         }
         settle()
@@ -282,6 +476,7 @@ export function createClusterRouter(options: {
 
     const internal: InternalStream = {
       peerNodeId,
+      connEpoch,
       streamId,
       link,
       markOpen() {
@@ -316,7 +511,7 @@ export function createClusterRouter(options: {
       },
       closeLocal(sendCloseFrame, reason) {
         if (linkClosed) return
-        if (sendCloseFrame && open) {
+        if (sendCloseFrame && open && epochCurrent()) {
           options.cluster.sendToPeer(
             peerNodeId,
             { t: 'stream.close', streamId, ...(reason === undefined ? {} : { reason }) },
@@ -331,77 +526,146 @@ export function createClusterRouter(options: {
     return internal
   }
 
-  const handleInboundRpc = async (
+  const sendRpcResponse = async (
     peerNodeId: ClusterNodeId,
-    msg: Extract<ClusterWireMessage, { t: 'rpc.req' }>,
+    connEpoch: number,
+    response: Extract<ClusterWireMessage, { t: 'rpc.res' }>,
   ): Promise<void> => {
-    const handler = rpcHandlers.get(msg.method)
-    if (handler === undefined) {
+    if (closed || options.cluster.getPeerConnEpoch(peerNodeId) !== connEpoch) return
+    let json: string
+    try {
+      json = JSON.stringify(response)
+    } catch {
       options.cluster.sendToPeer(
         peerNodeId,
-        { t: 'rpc.res', id: msg.id, ok: false, code: 'UNSUPPORTED', error: `不支持的远端方法：${msg.method}` },
+        { t: 'rpc.res', id: response.id, ok: false, code: 'INTERNAL', error: '远端响应无法序列化' },
         'high',
       )
       return
     }
-    try {
-      const result = await handler(peerNodeId, msg.params)
-      if (closed) return
+    const utf8Bytes = Buffer.byteLength(json, 'utf8')
+    if (utf8Bytes <= CLUSTER_CHUNK_THRESHOLD_BYTES) {
+      options.cluster.sendToPeer(peerNodeId, response, 'high')
+      return
+    }
+    if (utf8Bytes > WIRE_IMAGE_MESSAGE_BUDGET_BYTES) {
+      options.log?.('warn', 'cluster.rpc.response_too_large', { id: response.id, bytes: utf8Bytes })
       options.cluster.sendToPeer(
         peerNodeId,
-        { t: 'rpc.res', id: msg.id, ok: true, result: result ?? null },
+        { t: 'rpc.res', id: response.id, ok: false, code: 'INTERNAL', error: '远端响应超过集群传输上限' },
         'high',
       )
+      return
+    }
+    const chunks = slicePayloadChunks(json)
+    if (chunks === undefined) {
+      options.log?.('warn', 'cluster.rpc.too_many_chunks', { id: response.id, bytes: utf8Bytes })
+      options.cluster.sendToPeer(
+        peerNodeId,
+        { t: 'rpc.res', id: response.id, ok: false, code: 'INTERNAL', error: '远端响应分块过多' },
+        'high',
+      )
+      return
+    }
+    const chunkId = nextChunkId('rpc', connEpoch)
+    const ok = await sendChunksAsync({
+      peerNodeId,
+      connEpoch,
+      chunks,
+      makeFrame: (index, total, data) => ({
+        t: 'rpc.chunk',
+        id: response.id,
+        chunkId,
+        index,
+        total,
+        data,
+      }),
+      isCancelled: () => closed,
+      priority: 'normal',
+    })
+    if (!ok && !closed) {
+      options.log?.('warn', 'cluster.rpc.chunk_send_failed', { id: response.id, peerNodeId, chunkId, total: chunks.length })
+    }
+  }
+
+  const handleInboundRpc = async (
+    peerNodeId: ClusterNodeId,
+    connEpoch: number,
+    msg: Extract<ClusterWireMessage, { t: 'rpc.req' }>,
+  ): Promise<void> => {
+    const handler = rpcHandlers.get(msg.method)
+    if (handler === undefined) {
+      await sendRpcResponse(peerNodeId, connEpoch, {
+        t: 'rpc.res',
+        id: msg.id,
+        ok: false,
+        code: 'UNSUPPORTED',
+        error: `不支持的远端方法：${msg.method}`,
+      })
+      return
+    }
+    try {
+      const result = await handler(peerNodeId, msg.params)
+      if (closed || options.cluster.getPeerConnEpoch(peerNodeId) !== connEpoch) return
+      await sendRpcResponse(peerNodeId, connEpoch, {
+        t: 'rpc.res',
+        id: msg.id,
+        ok: true,
+        result: result ?? null,
+      })
     } catch (error) {
-      if (closed) return
+      if (closed || options.cluster.getPeerConnEpoch(peerNodeId) !== connEpoch) return
       if (error instanceof ClusterRpcError) {
-        options.cluster.sendToPeer(
-          peerNodeId,
-          { t: 'rpc.res', id: msg.id, ok: false, code: error.code, error: error.message },
-          'high',
-        )
+        await sendRpcResponse(peerNodeId, connEpoch, {
+          t: 'rpc.res',
+          id: msg.id,
+          ok: false,
+          code: error.code,
+          error: error.message,
+        })
       } else {
-        options.cluster.sendToPeer(
-          peerNodeId,
-          {
-            t: 'rpc.res',
-            id: msg.id,
-            ok: false,
-            code: 'INTERNAL',
-            error: error instanceof Error ? error.message : String(error),
-          },
-          'high',
-        )
+        await sendRpcResponse(peerNodeId, connEpoch, {
+          t: 'rpc.res',
+          id: msg.id,
+          ok: false,
+          code: 'INTERNAL',
+          error: error instanceof Error ? error.message : String(error),
+        })
       }
     }
   }
 
   const handleInboundStreamOpen = async (
     peerNodeId: ClusterNodeId,
+    connEpoch: number,
     msg: Extract<ClusterWireMessage, { t: 'stream.open' }>,
   ): Promise<void> => {
     const handler = streamHandlers.get(msg.kind)
     if (handler === undefined) {
-      options.cluster.sendToPeer(
-        peerNodeId,
-        { t: 'stream.opened', streamId: msg.streamId, ok: false, code: 'UNSUPPORTED', error: `不支持的流类型：${msg.kind}` },
-        'high',
-      )
+      if (options.cluster.getPeerConnEpoch(peerNodeId) === connEpoch) {
+        options.cluster.sendToPeer(
+          peerNodeId,
+          { t: 'stream.opened', streamId: msg.streamId, ok: false, code: 'UNSUPPORTED', error: `不支持的流类型：${msg.kind}` },
+          'high',
+        )
+      }
       return
     }
     if (activeStreams.has(msg.streamId)) {
-      options.cluster.sendToPeer(
-        peerNodeId,
-        { t: 'stream.opened', streamId: msg.streamId, ok: false, code: 'BUSY', error: '流标识已占用' },
-        'high',
-      )
+      if (options.cluster.getPeerConnEpoch(peerNodeId) === connEpoch) {
+        options.cluster.sendToPeer(
+          peerNodeId,
+          { t: 'stream.opened', streamId: msg.streamId, ok: false, code: 'BUSY', error: '流标识已占用' },
+          'high',
+        )
+      }
       return
     }
 
-    const stream = createStreamLink(peerNodeId, msg.streamId, false)
+    const stream = createStreamLink(peerNodeId, connEpoch, msg.streamId, false)
     try {
       const outcome = await handler(peerNodeId, msg.streamId, stream.link, msg.init)
-      if (closed || stream.link.closed) {
+      if (closed || stream.link.closed || options.cluster.getPeerConnEpoch(peerNodeId) !== connEpoch) {
         stream.closeLocal(false)
         return
       }
@@ -426,28 +690,42 @@ export function createClusterRouter(options: {
       stream.markOpen()
     } catch (error) {
       stream.closeLocal(false)
-      options.cluster.sendToPeer(
-        peerNodeId,
-        {
-          t: 'stream.opened',
-          streamId: msg.streamId,
-          ok: false,
-          code: error instanceof ClusterRpcError ? error.code : 'INTERNAL',
-          error: error instanceof Error ? error.message : String(error),
-        },
-        'high',
-      )
+      if (options.cluster.getPeerConnEpoch(peerNodeId) === connEpoch) {
+        options.cluster.sendToPeer(
+          peerNodeId,
+          {
+            t: 'stream.opened',
+            streamId: msg.streamId,
+            ok: false,
+            code: error instanceof ClusterRpcError ? error.code : 'INTERNAL',
+            error: error instanceof Error ? error.message : String(error),
+          },
+          'high',
+        )
+      }
     }
   }
 
   const handleStreamChunk = (
     peerNodeId: ClusterNodeId,
+    connEpoch: number,
     msg: Extract<ClusterWireMessage, { t: 'stream.chunk' }>,
   ): void => {
     const stream = activeStreams.get(msg.streamId)
-    if (stream === undefined || stream.peerNodeId !== peerNodeId) return
+    if (stream === undefined || stream.peerNodeId !== peerNodeId || stream.connEpoch !== connEpoch) return
     const key = `${peerNodeId}:${msg.streamId}`
     let entry = chunkAssemblies.get(key)
+    if (entry !== undefined && (entry.chunkId !== msg.chunkId || entry.total !== msg.total)) {
+      if (msg.index === 0) {
+        // 新分块消息从 index=0 开始：旧在途分块已中止，立即回收并接受重试，避免 30s 锁死。
+        clearTimeout(entry.timer)
+        chunkAssemblies.delete(key)
+        entry = undefined
+      } else {
+        options.log?.('warn', 'cluster.chunk.conflict', { peerNodeId, streamId: msg.streamId })
+        return
+      }
+    }
     if (entry === undefined) {
       if (countPeerChunks(peerNodeId) >= MAX_CONCURRENT_CHUNKS_PER_PEER) {
         options.log?.('warn', 'cluster.chunk.concurrency_exceeded', { peerNodeId, streamId: msg.streamId })
@@ -461,6 +739,7 @@ export function createClusterRouter(options: {
       entry = {
         key,
         peerNodeId,
+        connEpoch,
         streamId: msg.streamId,
         chunkId: msg.chunkId,
         total: msg.total,
@@ -469,10 +748,6 @@ export function createClusterRouter(options: {
         timer,
       }
       chunkAssemblies.set(key, entry)
-    } else if (entry.chunkId !== msg.chunkId || entry.total !== msg.total) {
-      // 每流同时只允许 1 个在途大帧重组
-      options.log?.('warn', 'cluster.chunk.conflict', { peerNodeId, streamId: msg.streamId })
-      return
     }
 
     if (entry.parts[msg.index] === undefined) {
@@ -487,8 +762,7 @@ export function createClusterRouter(options: {
 
     let parsed: unknown
     try {
-      const jsonText = Buffer.from(entry.parts.join(''), 'base64').toString('utf8')
-      parsed = JSON.parse(jsonText)
+      parsed = decodeChunkPayload(entry.parts.join(''))
     } catch {
       options.log?.('warn', 'cluster.chunk.decode_failed', { peerNodeId, streamId: msg.streamId })
       return
@@ -497,77 +771,167 @@ export function createClusterRouter(options: {
     stream.deliverPayload(parsed as Record<string, unknown>)
   }
 
-  const failPeerPending = (peerNodeId: ClusterNodeId, reason: string): void => {
+  const handleRpcChunk = (
+    peerNodeId: ClusterNodeId,
+    connEpoch: number,
+    msg: Extract<ClusterWireMessage, { t: 'rpc.chunk' }>,
+  ): void => {
+    const pending = pendingRpcs.get(msg.id)
+    if (pending === undefined || pending.peerNodeId !== peerNodeId || pending.connEpoch !== connEpoch) return
+    const key = `${peerNodeId}:${msg.id}`
+    let entry = rpcChunkAssemblies.get(key)
+    if (entry !== undefined && (entry.chunkId !== msg.chunkId || entry.total !== msg.total)) {
+      if (msg.index === 0) {
+        clearTimeout(entry.timer)
+        rpcChunkAssemblies.delete(key)
+        entry = undefined
+      } else {
+        options.log?.('warn', 'cluster.rpc.chunk.conflict', { peerNodeId, id: msg.id })
+        return
+      }
+    }
+    if (entry === undefined) {
+      if (countPeerRpcChunks(peerNodeId) >= MAX_CONCURRENT_RPC_CHUNKS_PER_PEER) {
+        options.log?.('warn', 'cluster.rpc.chunk.concurrency_exceeded', { peerNodeId, id: msg.id })
+        return
+      }
+      const timer = setTimeout(() => {
+        rpcChunkAssemblies.delete(key)
+        options.log?.('warn', 'cluster.rpc.chunk.timeout', { peerNodeId, id: msg.id, chunkId: msg.chunkId })
+      }, chunkTimeoutMs)
+      timer.unref?.()
+      entry = {
+        key,
+        peerNodeId,
+        connEpoch,
+        rpcId: msg.id,
+        chunkId: msg.chunkId,
+        total: msg.total,
+        parts: new Array<string | undefined>(msg.total),
+        receivedCount: 0,
+        timer,
+      }
+      rpcChunkAssemblies.set(key, entry)
+    }
+
+    if (entry.parts[msg.index] === undefined) {
+      entry.parts[msg.index] = msg.data
+      entry.receivedCount += 1
+    }
+
+    if (entry.receivedCount < entry.total) return
+
+    clearTimeout(entry.timer)
+    rpcChunkAssemblies.delete(key)
+
+    const currentPending = pendingRpcs.get(msg.id)
+    if (currentPending === undefined || currentPending.peerNodeId !== peerNodeId || currentPending.connEpoch !== connEpoch) {
+      return
+    }
+
+    let parsed: unknown
+    try {
+      parsed = decodeChunkPayload(entry.parts.join(''))
+    } catch {
+      options.log?.('warn', 'cluster.rpc.chunk.decode_failed', { peerNodeId, id: msg.id })
+      clearTimeout(currentPending.timer)
+      pendingRpcs.delete(msg.id)
+      currentPending.resolve({ ok: false, code: 'INTERNAL', error: '远端分块响应解码失败' })
+      return
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
+    const res = parsed as { t?: unknown; id?: unknown; ok?: unknown; result?: unknown; code?: unknown; error?: unknown }
+    if (res.t !== 'rpc.res' || res.id !== msg.id) return
+    clearTimeout(currentPending.timer)
+    pendingRpcs.delete(msg.id)
+    if (res.ok === true) {
+      currentPending.resolve({ ok: true, result: res.result })
+    } else if (res.ok === false && typeof res.code === 'string' && typeof res.error === 'string') {
+      currentPending.resolve({ ok: false, code: res.code as ClusterRpcErrorCode, error: res.error })
+    } else {
+      currentPending.resolve({ ok: false, code: 'INTERNAL', error: '远端分块响应格式无效' })
+    }
+  }
+
+  const failPeerPending = (peerNodeId: ClusterNodeId, reason: string, beforeEpoch?: number): void => {
     for (const [id, pending] of pendingRpcs) {
       if (pending.peerNodeId !== peerNodeId) continue
+      if (beforeEpoch !== undefined && pending.connEpoch >= beforeEpoch) continue
       clearTimeout(pending.timer)
       pendingRpcs.delete(id)
       pending.resolve({ ok: false, code: 'PEER_OFFLINE', error: reason })
     }
     for (const [streamId, pending] of pendingOpens) {
       if (pending.peerNodeId !== peerNodeId) continue
+      if (beforeEpoch !== undefined && pending.connEpoch >= beforeEpoch) continue
       clearTimeout(pending.timer)
       pendingOpens.delete(streamId)
       pending.resolve({ ok: false, code: 'PEER_OFFLINE', error: reason })
     }
     for (const [streamId, stream] of activeStreams) {
       if (stream.peerNodeId !== peerNodeId) continue
+      if (beforeEpoch !== undefined && stream.connEpoch >= beforeEpoch) continue
       activeStreams.delete(streamId)
       stream.closeLocal(false, reason)
     }
-    clearPeerChunks(peerNodeId)
+    clearPeerChunks(peerNodeId, beforeEpoch)
   }
 
   const unsubMsg = options.cluster.onPeerMessage((peerNodeId, msg) => {
     if (closed) return
+    const connEpoch = options.cluster.getPeerConnEpoch(peerNodeId)
     switch (msg.t) {
       case 'rpc.req':
-        void handleInboundRpc(peerNodeId, msg)
+        void handleInboundRpc(peerNodeId, connEpoch, msg)
         return
       case 'rpc.res': {
         const pending = pendingRpcs.get(msg.id)
-        if (pending === undefined || pending.peerNodeId !== peerNodeId) return
+        if (pending === undefined || pending.peerNodeId !== peerNodeId || pending.connEpoch !== connEpoch) return
         clearTimeout(pending.timer)
         pendingRpcs.delete(msg.id)
+        clearRpcChunk(peerNodeId, msg.id)
         if (msg.ok) pending.resolve({ ok: true, result: msg.result })
         else pending.resolve({ ok: false, code: msg.code, error: msg.error })
         return
       }
+      case 'rpc.chunk':
+        handleRpcChunk(peerNodeId, connEpoch, msg)
+        return
       case 'stream.open':
-        void handleInboundStreamOpen(peerNodeId, msg)
+        void handleInboundStreamOpen(peerNodeId, connEpoch, msg)
         return
       case 'stream.opened': {
         const pending = pendingOpens.get(msg.streamId)
-        if (pending === undefined || pending.peerNodeId !== peerNodeId) return
+        if (pending === undefined || pending.peerNodeId !== peerNodeId || pending.connEpoch !== connEpoch) return
         clearTimeout(pending.timer)
         pendingOpens.delete(msg.streamId)
         if (!msg.ok) {
           pending.resolve({ ok: false, code: msg.code, error: msg.error })
           return
         }
-        const stream = createStreamLink(peerNodeId, msg.streamId, true)
+        const stream = createStreamLink(peerNodeId, connEpoch, msg.streamId, true)
         pending.resolve({ ok: true, streamId: msg.streamId, link: stream.link })
         return
       }
       case 'stream.frame': {
         const stream = activeStreams.get(msg.streamId)
-        if (stream === undefined || stream.peerNodeId !== peerNodeId) return
+        if (stream === undefined || stream.peerNodeId !== peerNodeId || stream.connEpoch !== connEpoch) return
         stream.deliverPayload(msg.payload)
         return
       }
       case 'stream.chunk':
-        handleStreamChunk(peerNodeId, msg)
+        handleStreamChunk(peerNodeId, connEpoch, msg)
         return
       case 'stream.close': {
         const pending = pendingOpens.get(msg.streamId)
-        if (pending !== undefined && pending.peerNodeId === peerNodeId) {
+        if (pending !== undefined && pending.peerNodeId === peerNodeId && pending.connEpoch === connEpoch) {
           clearTimeout(pending.timer)
           pendingOpens.delete(msg.streamId)
           pending.resolve({ ok: false, code: 'PEER_OFFLINE', error: msg.reason ?? '远端流已关闭' })
           return
         }
         const stream = activeStreams.get(msg.streamId)
-        if (stream !== undefined && stream.peerNodeId === peerNodeId) {
+        if (stream !== undefined && stream.peerNodeId === peerNodeId && stream.connEpoch === connEpoch) {
           stream.closeLocal(false, msg.reason)
         }
         return
@@ -582,6 +946,11 @@ export function createClusterRouter(options: {
     }
   })
 
+  const unsubReplaced = options.cluster.onPeerConnectionReplaced((peerNodeId, _peer, epoch) => {
+    if (closed) return
+    failPeerPending(peerNodeId, '目标节点连接已重建', epoch)
+  })
+
   return {
     callRpc<T = unknown>(
       nodeId: ClusterNodeId,
@@ -593,16 +962,19 @@ export function createClusterRouter(options: {
         return Promise.resolve({ ok: false, code: 'PEER_OFFLINE', error: '集群路由器已关闭' })
       }
       const id = randomUUID()
+      const connEpoch = options.cluster.getPeerConnEpoch(nodeId)
       const priority: ClusterSendPriority =
         method === 'native.stop' || method === 'native.question.answer' ? 'high' : 'normal'
       return new Promise<ClusterRpcResult<T>>((resolve) => {
         const timer = setTimeout(() => {
           pendingRpcs.delete(id)
+          clearRpcChunk(nodeId, id)
           resolve({ ok: false, code: 'TIMEOUT', error: `远端调用超时（${method}）` })
         }, timeoutMs)
         timer.unref?.()
         pendingRpcs.set(id, {
           peerNodeId: nodeId,
+          connEpoch,
           resolve: resolve as (v: ClusterRpcResult<unknown>) => void,
           timer,
         })
@@ -627,13 +999,14 @@ export function createClusterRouter(options: {
         return Promise.resolve({ ok: false, code: 'PEER_OFFLINE', error: '集群路由器已关闭' })
       }
       const streamId = randomUUID()
+      const connEpoch = options.cluster.getPeerConnEpoch(nodeId)
       return new Promise<ClusterStreamOpenResult>((resolve) => {
         const timer = setTimeout(() => {
           pendingOpens.delete(streamId)
           resolve({ ok: false, code: 'TIMEOUT', error: `远端打开流超时（${kind}）` })
         }, timeoutMs)
         timer.unref?.()
-        pendingOpens.set(streamId, { peerNodeId: nodeId, streamId, resolve, timer })
+        pendingOpens.set(streamId, { peerNodeId: nodeId, connEpoch, streamId, resolve, timer })
         const sent = options.cluster.sendToPeer(
           nodeId,
           { t: 'stream.open', streamId, kind, ...(init === undefined ? {} : { init }) },
@@ -659,6 +1032,7 @@ export function createClusterRouter(options: {
       closed = true
       unsubMsg()
       unsubState()
+      unsubReplaced()
       for (const [id, pending] of pendingRpcs) {
         clearTimeout(pending.timer)
         pendingRpcs.delete(id)
@@ -676,6 +1050,10 @@ export function createClusterRouter(options: {
       for (const [key, chunk] of chunkAssemblies) {
         clearTimeout(chunk.timer)
         chunkAssemblies.delete(key)
+      }
+      for (const [key, chunk] of rpcChunkAssemblies) {
+        clearTimeout(chunk.timer)
+        rpcChunkAssemblies.delete(key)
       }
     },
   }

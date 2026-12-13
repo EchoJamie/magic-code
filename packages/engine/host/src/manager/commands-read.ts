@@ -85,7 +85,7 @@ export function installReadCommands(ctx: ManagerContext): {
       const session = sessionOverride === undefined ? conn.selectedSession : sessionOverride
       let primaryRoot = conn.cwd
       try {
-        primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots()[0] ?? conn.cwd
+        primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd, conn.explicitWorkspace).roots()[0] ?? conn.cwd
       } catch {
         // 配置损坏等故障由装配/执行路径显式报错；控制面读面退回连接目录，不因推 git.state 抛出未捕获异常。
       }
@@ -257,13 +257,13 @@ export function installReadCommands(ctx: ManagerContext): {
       return true
     }
     if (command.type === 'memory.read') {
-      const data = await (async () => readMemory(store, command.session, await memoryWorkspace(store, command.session, command.session === undefined ? workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots() : []), command))().catch(error => ({ ...(command.session === undefined ? {} : { session: command.session }), workspace: [], error: String(error) }))
+      const data = await (async () => readMemory(store, command.session, await memoryWorkspace(store, command.session, command.session === undefined ? workspaceOf(loadConfig({ magic: options.magic }), conn.cwd, conn.explicitWorkspace).roots() : []), command))().catch(error => ({ ...(command.session === undefined ? {} : { session: command.session }), workspace: [], error: String(error) }))
       if (!conn.link.closed) conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: command.session ?? '', kind: 'memory.state', data: { requestId: command.requestId, ...data } } })
       return true
     }
     if (command.type === 'memory.source') {
       const result = await (async () => {
-        const workspace = await memoryWorkspace(store, command.session, command.session === undefined ? workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots() : [])
+        const workspace = await memoryWorkspace(store, command.session, command.session === undefined ? workspaceOf(loadConfig({ magic: options.magic }), conn.cwd, conn.explicitWorkspace).roots() : [])
         return readMemorySource(store.forWorkspace(workspace), command)
       })().then(page => ({ page }), error => ({ error: String(error) }))
       if (!conn.link.closed) conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: command.session ?? '', kind: 'memory.source', data: { requestId: command.requestId, ...(command.session === undefined ? {} : { session: command.session }), ...result } } })
@@ -271,7 +271,7 @@ export function installReadCommands(ctx: ManagerContext): {
     }
     if (command.type === 'knowledge.query' || command.type === 'knowledge.read') {
       const data = await (async () => {
-        const workspace = await memoryWorkspace(store, command.session, command.session === undefined ? workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots() : [])
+        const workspace = await memoryWorkspace(store, command.session, command.session === undefined ? workspaceOf(loadConfig({ magic: options.magic }), conn.cwd, conn.explicitWorkspace).roots() : [])
         const knowledge = store.forWorkspace(workspace).knowledge
         if (command.type === 'knowledge.query') return { workspace, page: knowledge.search(command.query) }
         const item = knowledge.read(command.id)
@@ -283,7 +283,7 @@ export function installReadCommands(ctx: ManagerContext): {
     }
     if (command.type === 'knowledge.forget' || command.type === 'knowledge.forget-result') {
       const data = await (async () => {
-        const workspace = await memoryWorkspace(store, command.session, command.session === undefined ? workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots() : [])
+        const workspace = await memoryWorkspace(store, command.session, command.session === undefined ? workspaceOf(loadConfig({ magic: options.magic }), conn.cwd, conn.explicitWorkspace).roots() : [])
         const knowledge = store.forWorkspace(workspace).knowledge
         const current = knowledge.read(command.id)
         if (current !== undefined && (current.scope.kind !== command.scope.kind || (current.scope.kind === 'project'
@@ -334,7 +334,7 @@ export function installReadCommands(ctx: ManagerContext): {
       return true
     }
     if (command.type === 'worktree.list' && (conn.target === undefined || conn.target.run.session === null)) {
-      let primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd).roots()[0] ?? conn.cwd
+      let primaryRoot = workspaceOf(loadConfig({ magic: options.magic }), conn.cwd, conn.explicitWorkspace).roots()[0] ?? conn.cwd
       let activeRoot = primaryRoot
       if (conn.selectedSession !== null) {
         const [row] = await store.listSessions({ ids: [conn.selectedSession] })

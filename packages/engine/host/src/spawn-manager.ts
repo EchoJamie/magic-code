@@ -45,8 +45,10 @@ export async function connectApp(options: AppConnectionOptions = {}): Promise<Ap
     // 预热件发车需要它；观察连接不预热、不执行，不携带。
     // 只有**工作连接**（intent=open）随 hello 带环境；观察/设置连接不预热、不带
     const attachEnv = options.intent === 'open' ? executionEnvironment(env) : undefined
+    const isRemoteOrResume = options.connect?.nodeId !== undefined || options.connect?.session !== undefined
+    const timeoutMs = options.timeoutMs ?? options.connect?.timeoutMs ?? (isRemoteOrResume ? 15_000 : 1500)
     const client = await connectManager(discovery.socket, { ...options.connect, expectedIdentity: discovery,
-      environment: attachEnv, timeoutMs: options.timeoutMs ?? 1500 })
+      environment: attachEnv, timeoutMs })
     if (!client) return undefined
     if (options.diagnostics) {
       try { process.stderr.write(`${await applyHostDiagnostics(discovery, options.diagnostics, location.home)}\n`) }

@@ -21,6 +21,7 @@ export type ExecutorProcessArgs = {
   readonly base: string
   readonly socket: string
   readonly cwd: string
+  readonly explicitWorkspace?: string | undefined
   readonly session: string | null
   readonly switch?: ModelSwitchRequest | undefined
   readonly activeWorktreeRoot?: string | undefined
@@ -34,6 +35,7 @@ function parseArgs(argv: readonly string[]): ExecutorProcessArgs {
     return found
   }
   const session = argv.includes('--session') ? value('--session') : null
+  const explicitWsAt = argv.indexOf('--explicit-workspace')
   const switchAt = argv.indexOf('--switch')
   const wtAt = argv.indexOf('--active-worktree')
   return {
@@ -42,6 +44,7 @@ function parseArgs(argv: readonly string[]): ExecutorProcessArgs {
     home: value('--home'),
     base: value('--base'),
     cwd: value('--cwd'),
+    ...(explicitWsAt < 0 ? {} : { explicitWorkspace: value('--explicit-workspace') }),
     session,
     ...(switchAt < 0 ? {} : { switch: JSON.parse(argv[switchAt + 1]!) as ModelSwitchRequest }),
     ...(wtAt < 0 ? {} : { activeWorktreeRoot: argv[wtAt + 1]! }),
@@ -110,6 +113,7 @@ async function runExecutorProcessInner(argv: readonly string[]): Promise<number>
     signal: controller.signal,
     session: args.session,
     cwd: args.cwd,
+    ...(args.explicitWorkspace === undefined ? {} : { explicitWorkspace: args.explicitWorkspace }),
     magic,
     ...(args.switch === undefined ? {} : { switch: args.switch }),
     ...(args.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: args.activeWorktreeRoot }),

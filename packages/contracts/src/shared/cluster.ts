@@ -14,7 +14,7 @@ export const CLUSTER_HANDSHAKE_MAX_FRAME_BYTES = 65_536
 export const CLUSTER_MAX_FRAME_BYTES = CLUSTER_HANDSHAKE_MAX_FRAME_BYTES
 export const CLUSTER_BUSINESS_MAX_FRAME_BYTES = 1_048_576
 export const CLUSTER_CHUNK_THRESHOLD_BYTES = 262_144
-export const CLUSTER_MAX_SEND_BACKLOG_BYTES = 8 * 1024 * 1024
+export const CLUSTER_MAX_SEND_BACKLOG_BYTES = 16 * 1024 * 1024
 export const CLUSTER_SLOW_CONSUMER_GRACE_MS = 30_000
 export const CLUSTER_MAX_UNAUTH_INBOUND = 32
 
@@ -221,6 +221,14 @@ export type ClusterWireMessage =
       readonly ok: false
       readonly code: ClusterRpcErrorCode
       readonly error: string
+    }
+  | {
+      readonly t: 'rpc.chunk'
+      readonly id: string
+      readonly chunkId: string
+      readonly index: number
+      readonly total: number
+      readonly data: string
     }
   | {
       readonly t: 'stream.open'

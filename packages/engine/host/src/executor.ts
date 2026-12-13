@@ -73,6 +73,8 @@ export type ExecutorOptions = {
   readonly session: string | null
   /** **启动目录**——窗口在哪儿起的（配置没写 `workspaceRoots` 时它就是默认根）。 */
   readonly cwd: string
+  /** 显式指定的目标工作区路径（`--workspace` / `/target <path>`），优先于 `config.workspaceRoots`。 */
+  readonly explicitWorkspace?: string | undefined
   /**
    * **统一基础路径**（U42）——配置 / 授权 / 用户技能都从它派生。
    *
@@ -142,6 +144,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     diagnosticLog = new DiagnosticLog('executor', options.magic.base, diagnosticsOf(config.config).logLevel)
     diagnosticLog.write('info', 'executor.started', options.session === null ? {} : { session: options.session })
     let cwd = options.cwd
+    let explicitWorkspace = options.explicitWorkspace
     if (options.session !== null) {
       const records = options.records
       {
@@ -150,6 +153,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         if (records.isSessionArchived(options.session)) throw new Error('会话已归档，请先明确恢复')
         if (session.workspace !== undefined && session.workspace.length > 0) {
           cwd = session.workspace[0]!
+          explicitWorkspace = undefined
           config = { ...config, config: { ...config.config, workspaceRoots: session.workspace } }
         }
       }
@@ -168,6 +172,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         }
       }),
       cwd,
+      ...(explicitWorkspace === undefined ? {} : { explicitWorkspace }),
       config,
       magic,
       // **显式接续**：给了 id 就是那条会话；不给＝一个会话都不开（D5）

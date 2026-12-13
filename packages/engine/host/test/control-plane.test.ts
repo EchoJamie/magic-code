@@ -125,3 +125,32 @@ test('导出原图（5 MiB 内 base64）超过 1 MiB 控制帧目标仍完整透
   expect(sent).toHaveLength(1)
   expect((sent[0] as { event: { data: { data: string } } }).event.data.data.length).toBe(6_990_508)
 })
+
+test('超 1 MiB 的 native.sessions.result 按目录半裁降级并标记 total / truncated，不静默丢帧', () => {
+  const { sent, link } = fakeLink()
+  const control = controlLink(link)
+  const sessions = Array.from({ length: 240 }, (_, i) => ({
+    id: `s-${i}`,
+    title: `T${i}-` + 'X'.repeat(5_500),
+    at: 1_000 + i,
+    workspace: ['/tmp/ws'],
+    state: 'idle',
+    canArchive: true,
+    terminalOpen: false,
+  }))
+  const message = {
+    t: 'native.sessions.result',
+    request: 'req-big-sessions',
+    serviceInstance: 'svc-1',
+    sessions,
+  } as unknown as Wire
+
+  expect(control.send(message)).toBe(true)
+  expect(sent).toHaveLength(1)
+  const out = sent[0] as unknown as { sessions: unknown[]; total?: number; truncated?: boolean }
+  expect(out.sessions.length).toBeGreaterThan(0)
+  expect(out.sessions.length).toBeLessThan(240)
+  expect(out.total).toBe(240)
+  expect(out.truncated).toBe(true)
+  expect(Buffer.byteLength(JSON.stringify(out), 'utf8')).toBeLessThanOrEqual(CONTROL_FRAME_BUDGET_BYTES)
+})

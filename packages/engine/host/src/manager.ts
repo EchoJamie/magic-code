@@ -617,10 +617,23 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       }
     },
     async stop(nodeId, session, gen) {
+      const remoteWork = remoteWorks.getRemoteWorks().find(
+        (work) => work.origin?.nodeId === nodeId && work.session === session,
+      )
+      const peerInstance = remoteWorks.getPeerServiceInstance(nodeId)
+      const workInstance = remoteWork?.origin?.serviceInstance
+      if (workInstance !== undefined && peerInstance !== undefined && workInstance !== peerInstance) {
+        return { phase: 'unconfirmed', note: '远端工作所属 Engine 实例已变更，请刷新当前状态' }
+      }
+      const expectedServiceInstance = workInstance ?? peerInstance
       const res = await router.callRpc<{ readonly phase: StopPhase; readonly note?: string }>(
         nodeId,
         'native.stop',
-        { session, gen },
+        {
+          session,
+          gen,
+          ...(expectedServiceInstance === undefined ? {} : { serviceInstance: expectedServiceInstance }),
+        },
         45_000,
       )
       return res.ok ? res.result : { phase: 'unconfirmed', note: res.error }

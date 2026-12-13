@@ -3,10 +3,14 @@
  *
  * 将本机 UDS 客户端连接（TUI / CLI / App 会话通道）按目标节点路由到本地执行者或
  * 远端 Peer 的 `'client'` 逻辑流：
- * - 维护每个局部客户端连接的逻辑目标（本地 vs `nodeId`），支持 `target.switch` 双向无停机切换；
- * - 无 `--node` 时并发查询在线对端解析远端会话（唯一自动接回 / 多端命中报 `ambiguous`）；
- * - 拦截并仅在 Entry 本机处理 `cluster.*`、`workspace.*` 与 `cmd: prefs.set`，彻底隔离 `environment` 与偏好；
- * - 对端掉线时保持本机 UDS 长连接并推送 `target.status` 降级态，恢复 `'online'` 后自动 `reattach` 接回。
+ * - 维护每个局部客户端连接的逻辑目标（本地 vs `nodeId`），支持原子且串行化的 `target.switch` 双向切换；
+ * - 冷启动对端尚在 `'connecting'` 或待拨号时提供有界等待窗，确保 `magic --node` 与无 `--node` 的
+ *   `magic resume <remote-id>` 可靠接通；
+ * - 拦截并仅在 Entry 本机处理 `cluster.*`、`workspace.*` 与 `cmd: prefs.set`，彻底隔离 `environment` 与偏好，
+ *   并保留客户端原始 `localCwd` 与 `localEnvironment` 供 `/target local` 无路径回切使用；
+ * - 对端掉线或同态重建连接时保持本机 UDS 长连接并推送 `target.status` 降级态，撤销所有在途远端问题
+ *   （`secret-auth` + `choice-input`），待恢复 `'online'` 后按有界退避自动 `reattach` 接回，且在
+ *   `reattach` `welcome` 完成前不对外暴露新流，避免旧 `gen` 竞态。
  */
 
 import type {
@@ -28,6 +32,8 @@ import type { Link } from './wire.ts'
 import { listNodeWorkspaces, validateTargetWorkspace } from './work-context.ts'
 
 const REMOTE_SWITCH_TIMEOUT_MS = 15_000
+const COLD_START_PEER_WAIT_MS = 4_000
+const REATTACH_RETRY_BACKOFF_MS: readonly number[] = [200, 500, 1_000, 2_000, 4_000]
 
 export type PreClientHelloResult =
   | { readonly action: 'forward-local'; readonly overrideResume?: ResumeResolution }
@@ -55,20 +61,31 @@ type RemoteConnState = {
   remoteGen: number | null
   status: 'online' | 'reconnecting' | 'offline'
   initialWelcomeSent: boolean
+  attached: boolean
   streamLink?: Link<Wire>
+  pendingStreamLink?: Link<Wire>
   lastContext?: WorkContextSnapshot
+  lastRemoteLine?: string
   reattaching: boolean
+  reattachAttempt: number
+  reattachTimer?: ReturnType<typeof setTimeout>
   closingManually: boolean
   epoch: number
-  openSecretQuestionIds: Set<string>
+  openQuestionIds: Set<string>
   onFirstWelcome?: (welcome: Extract<ManagerToClient, { t: 'welcome' }>) => void
   onFirstClose?: (why: string) => void
 }
 
 export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
   const remoteStates = new Map<number, RemoteConnState>()
+  const switchQueues = new Map<number, Promise<void>>()
 
   const selfNodeId = (): ClusterNodeId | undefined => ctx.identity.nodeId ?? ctx.cluster.getSelfNodeId()
+
+  const identityWithNode = () => ({
+    ...ctx.identity,
+    ...(selfNodeId() === undefined ? {} : { nodeId: selfNodeId()! }),
+  })
 
   const normalizeRemoteNode = (nodeId?: ClusterNodeId): ClusterNodeId | undefined => {
     if (nodeId === undefined || nodeId === '') return undefined
@@ -80,6 +97,47 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
   const peerNameOf = (nodeId: ClusterNodeId, peer?: ClusterPeerStatus): string => {
     const resolved = peer ?? ctx.cluster.getPeer(nodeId)
     return resolved?.label ?? resolved?.name ?? resolved?.summary?.name ?? nodeId.slice(0, 8)
+  }
+
+  const sendWelcomeRefusal = (link: Link<Wire>, refuse: string): void => {
+    if (link.closed) return
+    link.send({
+      t: 'welcome',
+      identity: identityWithNode(),
+      conn: 0,
+      base: ctx.options.magic.base,
+      mcp: [],
+      revision: ctx.currentRevision(),
+      runs: [],
+      notices: [],
+      refuse,
+    })
+    link.close()
+  }
+
+  const emitOfflineInputSettled = (
+    conn: ClientConn,
+    session: string,
+    ref: string | undefined,
+    reason: string,
+  ): void => {
+    if (conn.link.closed) return
+    conn.link.send({
+      t: 'ev',
+      gen: null,
+      event: {
+        id: 0,
+        turn: null,
+        at: ctx.now(),
+        session,
+        kind: 'input.settled',
+        data: {
+          ok: false,
+          ...(ref === undefined ? {} : { ref }),
+          reason,
+        },
+      },
+    })
   }
 
   const stampOriginRemote = (origin: WorkOrigin, nodeId: ClusterNodeId, nodeName: string): WorkOrigin => ({
@@ -157,14 +215,21 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
     return copy as Extract<ClientToManager, { t: 'hello' }>
   }
 
+  const clearReattachTimer = (state: RemoteConnState): void => {
+    if (state.reattachTimer !== undefined) {
+      clearTimeout(state.reattachTimer)
+      state.reattachTimer = undefined
+    }
+  }
+
   const settleOpenRemoteQuestions = (state: RemoteConnState): void => {
-    if (state.openSecretQuestionIds.size === 0) return
-    for (const requestId of state.openSecretQuestionIds) {
+    if (state.openQuestionIds.size === 0) return
+    for (const requestId of state.openQuestionIds) {
       if (!state.conn.link.closed) {
         state.conn.link.send({ t: 'question.settled', requestId })
       }
     }
-    state.openSecretQuestionIds.clear()
+    state.openQuestionIds.clear()
   }
 
   const emitTargetStatus = (
@@ -185,17 +250,221 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
     }
   }
 
+  /**
+   * 有界等待单个目标对端完成冷启动建链 / 立即重拨：
+   * - 已在线、未知、`attention` 或未启用的纯入站离线节点立即返回，零额外延迟；
+   * - `connecting` 等待离开 `connecting` 态；启用但尚在 `offline`/`reconnecting` 时主动触发一次
+   *   `reconnectNow` 并等待本次建链落定或超时。
+   */
+  const waitForPeerOnline = async (
+    targetNodeId: ClusterNodeId,
+    isCancelled: () => boolean,
+    maxWaitMs = COLD_START_PEER_WAIT_MS,
+  ): Promise<ClusterPeerStatus | undefined> => {
+    const initial = ctx.cluster.getPeer(targetNodeId)
+    if (initial === undefined || initial.state === 'online' || initial.state === 'attention') {
+      return initial
+    }
+    if (!initial.enabled && initial.state === 'offline') {
+      return initial
+    }
+    if (isCancelled() || ctx.stopped) return initial
+
+    let sawConnecting = initial.state === 'connecting'
+    const kickedDial = initial.state !== 'connecting' && initial.enabled
+
+    return new Promise<ClusterPeerStatus | undefined>((resolve) => {
+      let finished = false
+      const finish = (peer: ClusterPeerStatus | undefined): void => {
+        if (finished) return
+        finished = true
+        clearTimeout(timer)
+        clearInterval(cancelCheck)
+        unsub()
+        resolve(peer)
+      }
+
+      const unsub = ctx.cluster.onPeerState((nodeId, state, peer) => {
+        if (nodeId !== targetNodeId) return
+        if (state === 'online' || state === 'attention') {
+          finish(peer)
+          return
+        }
+        if (state === 'connecting') {
+          sawConnecting = true
+          return
+        }
+        if (sawConnecting) {
+          finish(peer)
+        }
+      })
+
+      const timer = setTimeout(() => {
+        finish(ctx.cluster.getPeer(targetNodeId))
+      }, maxWaitMs)
+      timer.unref?.()
+
+      const cancelCheck = setInterval(() => {
+        if (isCancelled() || ctx.stopped) {
+          finish(ctx.cluster.getPeer(targetNodeId))
+          return
+        }
+        const cur = ctx.cluster.getPeer(targetNodeId)
+        if (cur === undefined || cur.state === 'online' || cur.state === 'attention') {
+          finish(cur)
+        }
+      }, 40)
+      cancelCheck.unref?.()
+
+      if (kickedDial) {
+        void ctx.cluster.reconnectNow(targetNodeId).then(() => {
+          if (finished) return
+          const cur = ctx.cluster.getPeer(targetNodeId)
+          if (cur === undefined || cur.state === 'online' || cur.state === 'attention') {
+            finish(cur)
+          } else if (cur.state === 'connecting') {
+            sawConnecting = true
+          } else if (!sawConnecting) {
+            finish(cur)
+          }
+        })
+      }
+    })
+  }
+
+  /**
+   * 冷启动无 `--node` 跨节点 `resume` 时，等待仍在初次建链中的启用对端落定（有界宽限），
+   * 热态无 `connecting` 对端时零延迟直接返回。
+   */
+  const waitForConnectingPeersToSettle = async (
+    isCancelled: () => boolean,
+    maxWaitMs = COLD_START_PEER_WAIT_MS,
+  ): Promise<void> => {
+    const initialPeers = ctx.cluster.getProjection().peers
+    const pendingIds = new Set<ClusterNodeId>()
+    const sawConnecting = new Set<ClusterNodeId>()
+    const toKick: ClusterNodeId[] = []
+
+    for (const peer of initialPeers) {
+      if (peer.state === 'connecting') {
+        pendingIds.add(peer.nodeId)
+        sawConnecting.add(peer.nodeId)
+      } else if (peer.enabled && peer.state === 'offline') {
+        pendingIds.add(peer.nodeId)
+        toKick.push(peer.nodeId)
+      }
+    }
+    if (pendingIds.size === 0 || isCancelled() || ctx.stopped) return
+
+    await new Promise<void>((resolve) => {
+      let finished = false
+      const finish = (): void => {
+        if (finished) return
+        finished = true
+        clearTimeout(timer)
+        clearInterval(cancelCheck)
+        unsub()
+        resolve()
+      }
+
+      const checkDone = (): void => {
+        if (pendingIds.size === 0 || isCancelled() || ctx.stopped) finish()
+      }
+
+      const unsub = ctx.cluster.onPeerState((nodeId, state) => {
+        if (!pendingIds.has(nodeId)) return
+        if (state === 'connecting') {
+          sawConnecting.add(nodeId)
+          return
+        }
+        if (state === 'online' || state === 'attention' || sawConnecting.has(nodeId)) {
+          pendingIds.delete(nodeId)
+          checkDone()
+        }
+      })
+
+      const timer = setTimeout(finish, maxWaitMs)
+      timer.unref?.()
+
+      const cancelCheck = setInterval(() => {
+        if (isCancelled() || ctx.stopped) {
+          finish()
+          return
+        }
+        for (const id of [...pendingIds]) {
+          const cur = ctx.cluster.getPeer(id)
+          if (cur === undefined || cur.state === 'online' || cur.state === 'attention') {
+            pendingIds.delete(id)
+          } else if (cur.state === 'connecting') {
+            sawConnecting.add(id)
+          } else if (sawConnecting.has(id)) {
+            pendingIds.delete(id)
+          }
+        }
+        checkDone()
+      }, 40)
+      cancelCheck.unref?.()
+
+      for (const id of toKick) {
+        void ctx.cluster.reconnectNow(id).then(() => {
+          if (finished || !pendingIds.has(id)) return
+          const cur = ctx.cluster.getPeer(id)
+          if (cur === undefined || cur.state === 'online' || cur.state === 'attention') {
+            pendingIds.delete(id)
+            checkDone()
+          } else if (cur.state === 'connecting') {
+            sawConnecting.add(id)
+          } else if (!sawConnecting.has(id)) {
+            pendingIds.delete(id)
+            checkDone()
+          }
+        })
+      }
+    })
+  }
+
+  const scheduleReattachRetry = (state: RemoteConnState, epoch: number): void => {
+    if (state.closingManually || !state.attached || state.conn.link.closed || ctx.stopped) return
+    if (state.epoch !== epoch) return
+    if (state.streamLink !== undefined && !state.streamLink.closed) return
+    if (state.pendingStreamLink !== undefined && !state.pendingStreamLink.closed) return
+    if (ctx.cluster.getPeer(state.targetNodeId)?.state !== 'online') return
+    if (state.reattachAttempt >= REATTACH_RETRY_BACKOFF_MS.length) return
+
+    const delay = REATTACH_RETRY_BACKOFF_MS[state.reattachAttempt]!
+    state.reattachAttempt += 1
+    clearReattachTimer(state)
+    state.reattachTimer = setTimeout(() => {
+      state.reattachTimer = undefined
+      if (state.closingManually || !state.attached || state.conn.link.closed || ctx.stopped) return
+      if (state.epoch !== epoch) return
+      if (ctx.cluster.getPeer(state.targetNodeId)?.state !== 'online') return
+      void reattachRemoteStream(state)
+    }, delay)
+    state.reattachTimer.unref?.()
+  }
+
   const bindRemoteStream = (
     state: RemoteConnState,
     streamLink: Link<Wire>,
     epoch: number,
+    opts: { readonly promoteOnWelcome: boolean },
   ): void => {
-    state.streamLink = streamLink
+    if (opts.promoteOnWelcome) {
+      state.pendingStreamLink = streamLink
+    } else {
+      state.streamLink = streamLink
+    }
 
     streamLink.onMessage((raw) => {
       if (state.closingManually || state.epoch !== epoch || state.conn.link.closed) return
       const msg = raw as ManagerToClient
       if (msg.t === 'ev' && msg.event.kind === 'prefs.state') return
+
+      if (!state.initialWelcomeSent && msg.t === 'line') {
+        state.lastRemoteLine ??= msg.text
+        return
+      }
 
       if (msg.t === 'welcome') {
         if (msg.resume?.status === 'matched') {
@@ -220,12 +489,28 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
         if (firstWelcome !== undefined) {
           state.onFirstWelcome = undefined
           state.onFirstClose = undefined
-          state.initialWelcomeSent = true
+          if (welcome.refuse === undefined) {
+            state.streamLink = streamLink
+            if (state.pendingStreamLink === streamLink) state.pendingStreamLink = undefined
+            state.initialWelcomeSent = true
+          }
           firstWelcome(welcome)
           return
         }
 
-        // 重连恢复（reattach）：不重复下发 welcome，改为推送状态恢复 + target.context + runs。
+        if (!state.attached) return
+        if (welcome.refuse !== undefined) {
+          if (state.pendingStreamLink === streamLink) state.pendingStreamLink = undefined
+          streamLink.close()
+          emitTargetStatus(state, 'offline', `远端重连被拒绝：${welcome.refuse}`)
+          return
+        }
+
+        // 重连恢复（reattach）：仅在 welcome 完成后才对外暴露 streamLink，防旧 gen 竞态。
+        state.streamLink = streamLink
+        if (state.pendingStreamLink === streamLink) state.pendingStreamLink = undefined
+        state.reattachAttempt = 0
+        clearReattachTimer(state)
         state.status = 'online'
         if (!state.conn.link.closed) {
           state.conn.link.send({
@@ -245,6 +530,8 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
         return
       }
 
+      if (!state.attached) return
+
       if (msg.t === 'target') {
         state.remoteSession = msg.session
         state.remoteGen = msg.gen
@@ -257,10 +544,34 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
         state.lastContext = stamped
         state.conn.link.send({ t: 'target.context', context: stamped })
         return
-      } else if (msg.t === 'question.request' && msg.question.kind === 'secret-auth') {
-        state.openSecretQuestionIds.add(msg.question.requestId)
+      } else if (msg.t === 'ev' && msg.event.kind === 'session.state') {
+        const data = msg.event.data
+        const fallbackOrigin: WorkOrigin = {
+          nodeId: state.targetNodeId,
+          nodeName: state.nodeName,
+          dataLocation: state.lastContext?.origin.dataLocation ?? '',
+          serviceInstance: state.lastContext?.origin.serviceInstance ?? '',
+          isRemote: true,
+        }
+        const stampedSessions = data.sessions.map((row) => ({
+          ...row,
+          origin: stampOriginRemote(row.origin ?? fallbackOrigin, state.targetNodeId, state.nodeName),
+        }))
+        state.conn.link.send({
+          ...msg,
+          event: {
+            ...msg.event,
+            data: {
+              ...data,
+              sessions: stampedSessions,
+            },
+          },
+        } as unknown as Wire)
+        return
+      } else if (msg.t === 'question.request') {
+        state.openQuestionIds.add(msg.question.requestId)
       } else if (msg.t === 'question.settled') {
-        state.openSecretQuestionIds.delete(msg.requestId)
+        state.openQuestionIds.delete(msg.requestId)
       }
 
       state.conn.link.send(msg as unknown as Wire)
@@ -269,17 +580,18 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
     streamLink.onClose((err) => {
       if (state.epoch !== epoch) return
       if (state.streamLink === streamLink) state.streamLink = undefined
-      settleOpenRemoteQuestions(state)
+      if (state.pendingStreamLink === streamLink) state.pendingStreamLink = undefined
+      if (state.attached) settleOpenRemoteQuestions(state)
 
       const firstClose = state.onFirstClose
       if (firstClose !== undefined) {
         state.onFirstWelcome = undefined
         state.onFirstClose = undefined
-        firstClose(err?.message ?? '远端连接已断开')
+        firstClose(state.lastRemoteLine ?? err?.message ?? '远端连接已断开')
         return
       }
 
-      if (state.closingManually || state.conn.link.closed || ctx.stopped) return
+      if (state.closingManually || !state.attached || state.conn.link.closed || ctx.stopped) return
       const peerState = ctx.cluster.getPeer(state.targetNodeId)?.state
       const nextStatus: 'reconnecting' | 'offline' =
         peerState === 'offline' || peerState === 'attention' ? 'offline' : 'reconnecting'
@@ -290,27 +602,36 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
           ? `节点「${state.nodeName}」已离线，等待恢复后自动接回`
           : `与节点「${state.nodeName}」的会话通道中断，正在重连`,
       )
+      if (peerState === 'online') {
+        scheduleReattachRetry(state, epoch)
+      }
     })
   }
 
   const reattachRemoteStream = async (state: RemoteConnState): Promise<void> => {
-    if (state.reattaching || state.closingManually || state.conn.link.closed || ctx.stopped) return
+    if (state.reattaching || state.closingManually || !state.attached || state.conn.link.closed || ctx.stopped) return
     if (state.streamLink !== undefined && !state.streamLink.closed) return
+    if (state.pendingStreamLink !== undefined && !state.pendingStreamLink.closed) return
+    clearReattachTimer(state)
     const targetNodeId = state.targetNodeId
     const epoch = state.epoch
     state.reattaching = true
     try {
       const opened = await ctx.router.openStream(targetNodeId, 'client')
-      if (!opened.ok) return
-      if (state.closingManually || state.conn.link.closed || state.epoch !== epoch || ctx.stopped) {
+      if (!opened.ok) {
+        scheduleReattachRetry(state, epoch)
+        return
+      }
+      if (state.closingManually || !state.attached || state.conn.link.closed || state.epoch !== epoch || ctx.stopped) {
         opened.link.close()
         return
       }
-      bindRemoteStream(state, opened.link, epoch)
-      const workspace = state.remoteWorkspace ?? state.lastContext?.workspace[0]
+      // reattach 完成 welcome 前不把流暴露给 handleClientMessage，避免旧 gen 竞态。
+      bindRemoteStream(state, opened.link, epoch, { promoteOnWelcome: true })
+      const explicitWorkspace = state.remoteWorkspace
       const hello = buildSanitizedRemoteHello(state.helloBase, {
-        cwd: workspace ?? state.helloBase.cwd,
-        ...(workspace === undefined ? {} : { workspace }),
+        cwd: explicitWorkspace ?? '',
+        ...(explicitWorkspace === undefined ? {} : { workspace: explicitWorkspace }),
         ...(state.remoteSession === null ? {} : { session: state.remoteSession }),
         reattach: true,
         clearOpenRequest: true,
@@ -323,35 +644,48 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
 
   const closeRemoteState = (state: RemoteConnState): void => {
     state.closingManually = true
+    state.attached = false
     state.epoch += 1
+    clearReattachTimer(state)
     state.onFirstWelcome = undefined
     state.onFirstClose = undefined
     settleOpenRemoteQuestions(state)
     const streamLink = state.streamLink
+    const pendingStreamLink = state.pendingStreamLink
     state.streamLink = undefined
+    state.pendingStreamLink = undefined
     if (streamLink !== undefined && !streamLink.closed) {
       try {
         streamLink.send({ t: 'bye', why: '客户端切换或断开' } as unknown as Wire)
       } catch { /* 关闭中忽略写失败。 */ }
       streamLink.close()
     }
-    remoteStates.delete(state.conn.id)
+    if (pendingStreamLink !== undefined && pendingStreamLink !== streamLink && !pendingStreamLink.closed) {
+      pendingStreamLink.close()
+    }
+    if (remoteStates.get(state.conn.id) === state) {
+      remoteStates.delete(state.conn.id)
+    }
   }
 
   const resolveAcrossPeers = async (
     query: string,
+    isCancelled: () => boolean,
   ): Promise<
     | { readonly kind: 'none' }
     | { readonly kind: 'matched'; readonly nodeId: ClusterNodeId }
     | { readonly kind: 'ambiguous'; readonly resolution: Extract<ResumeResolution, { status: 'ambiguous' }> }
   > => {
+    await waitForConnectingPeersToSettle(isCancelled)
+    if (isCancelled() || ctx.stopped) return { kind: 'none' }
+
     const onlinePeers = ctx.cluster.getProjection().peers.filter((peer) => peer.state === 'online')
     if (onlinePeers.length === 0) return { kind: 'none' }
 
     const settled = await Promise.allSettled(
       onlinePeers.map(async (peer) => ({
         peer,
-        res: await ctx.router.callRpc<{ readonly resolution: ResumeResolution }>(
+        res: await ctx.router.callRpc<{ readonly resolution: ResumeResolution; readonly at?: number }>(
           peer.nodeId,
           'session.resolve',
           { query },
@@ -374,7 +708,7 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
       if (stamped.status === 'matched' || stamped.status === 'archived') {
         candidates.push({
           id: stamped.session,
-          at: 0,
+          at: typeof res.result.at === 'number' && Number.isFinite(res.result.at) ? res.result.at : 0,
           archived: stamped.status === 'archived' || ('archived' in stamped && stamped.archived),
           ...(stamped.title === undefined ? {} : { title: stamped.title }),
           ...(stamped.origin === undefined ? {} : { origin: stamped.origin }),
@@ -401,12 +735,17 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
   const unsubPeerState = ctx.cluster.onPeerState(
     (nodeId: ClusterNodeId, peerState: ClusterPeerConnectionState, peer: ClusterPeerStatus) => {
       for (const state of remoteStates.values()) {
-        if (state.targetNodeId !== nodeId || state.closingManually) continue
+        if (state.targetNodeId !== nodeId || state.closingManually || !state.attached) continue
         state.nodeName = peerNameOf(nodeId, peer)
         if (peerState === 'online') {
-          if (state.streamLink === undefined) void reattachRemoteStream(state)
+          state.reattachAttempt = 0
+          clearReattachTimer(state)
+          if (state.streamLink === undefined && state.pendingStreamLink === undefined) {
+            void reattachRemoteStream(state)
+          }
           continue
         }
+        clearReattachTimer(state)
         const nextStatus: 'reconnecting' | 'offline' =
           peerState === 'offline' || peerState === 'attention' ? 'offline' : 'reconnecting'
         emitTargetStatus(
@@ -416,6 +755,26 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
             ? `节点「${state.nodeName}」已离线`
             : `节点「${state.nodeName}」重连中`,
         )
+      }
+    },
+  )
+
+  const unsubPeerReplaced = ctx.cluster.onPeerConnectionReplaced(
+    (nodeId: ClusterNodeId, peer: ClusterPeerStatus) => {
+      for (const state of remoteStates.values()) {
+        if (state.targetNodeId !== nodeId || state.closingManually || !state.attached) continue
+        state.nodeName = peerNameOf(nodeId, peer)
+        state.reattachAttempt = 0
+        clearReattachTimer(state)
+        if (state.streamLink !== undefined && !state.streamLink.closed) {
+          state.streamLink.close()
+        }
+        if (state.pendingStreamLink !== undefined && !state.pendingStreamLink.closed) {
+          state.pendingStreamLink.close()
+        }
+        if (peer.state === 'online') {
+          void reattachRemoteStream(state)
+        }
       }
     },
   )
@@ -455,7 +814,7 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
   ): Promise<void> => {
     const target = normalizeRemoteNode(message.nodeId)
     if (target === undefined) {
-      const check = validateTargetWorkspace(ctx.options.magic, message.path)
+      const check = validateTargetWorkspace(ctx.options.magic, message.path, conn.cwd)
       conn.link.send(
         check.ok
           ? {
@@ -496,10 +855,11 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
     )
   }
 
-  const handleTargetSwitch = async (
+  const executeTargetSwitch = async (
     conn: ClientConn,
     message: Extract<ClientToManager, { t: 'target.switch' }>,
   ): Promise<void> => {
+    if (conn.link.closed) return
     const failSwitch = (error: string) => {
       if (!conn.link.closed) {
         conn.link.send({ t: 'target.switched', requestId: message.requestId, ok: false, error })
@@ -526,7 +886,8 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
       return
     }
 
-    const peer = ctx.cluster.getPeer(targetNode)
+    const peer = await waitForPeerOnline(targetNode, () => conn.link.closed)
+    if (conn.link.closed) return
     if (peer === undefined || peer.state !== 'online') {
       failSwitch(peer === undefined ? `未知目标节点：${targetNode}` : `目标节点「${peerNameOf(targetNode, peer)}」当前不在线（${peer.state}）`)
       return
@@ -539,6 +900,7 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
         'workspace.validate',
         { path: validatedPath },
       )
+      if (conn.link.closed) return
       if (!check.ok) {
         failSwitch(check.error)
         return
@@ -556,14 +918,7 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
       return
     }
 
-    // 确认远端通道可用后再拆除旧目标；切换不停止旧执行者。
-    const prevRemote = remoteStates.get(conn.id)
-    if (prevRemote !== undefined) {
-      closeRemoteState(prevRemote)
-    } else {
-      ctx.detachForSwitch(conn)
-    }
-
+    // 原子切换：先暂存新目标并在新流上等待 welcome 成功后再拆除旧目标，失败绝不搁浅用户。
     const nodeName = peerNameOf(targetNode, peer)
     const helloBase: Extract<ClientToManager, { t: 'hello' }> = {
       t: 'hello',
@@ -571,7 +926,7 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
       protocol: ctx.identity.protocol,
       version: ctx.identity.version,
       source: conn.source ?? ctx.identity.source,
-      cwd: validatedPath ?? conn.cwd,
+      cwd: validatedPath ?? '',
       ...(validatedPath === undefined ? {} : { workspace: validatedPath }),
       ...(conn.switch === undefined ? {} : { switch: conn.switch }),
     }
@@ -584,13 +939,14 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
       remoteSession: message.session ?? null,
       remoteGen: null,
       status: 'online',
-      initialWelcomeSent: true,
+      initialWelcomeSent: false,
+      attached: false,
       reattaching: false,
+      reattachAttempt: 0,
       closingManually: false,
       epoch: 1,
-      openSecretQuestionIds: new Set(),
+      openQuestionIds: new Set(),
     }
-    remoteStates.set(conn.id, nextState)
 
     const welcomePromise = new Promise<
       | { readonly ok: true; readonly welcome: Extract<ManagerToClient, { t: 'welcome' }> }
@@ -604,30 +960,47 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
       timer.unref?.()
       nextState.onFirstWelcome = (welcome) => {
         clearTimeout(timer)
-        if (!conn.link.closed && remoteStates.get(conn.id) === nextState) {
-          const context: WorkContextSnapshot = welcome.workContext ?? {
-            origin: {
-              nodeId: targetNode,
-              nodeName,
-              dataLocation: welcome.base,
-              serviceInstance: welcome.identity.serviceInstance,
-              isRemote: true,
-            },
-            workspace: validatedPath === undefined ? [] : [validatedPath],
-            projectRules: [],
-          }
-          nextState.lastContext = context
-          conn.link.send({ t: 'target.switched', requestId: message.requestId, ok: true, context })
-          conn.link.send({ t: 'target.context', context })
-          conn.link.send({ t: 'target.status', nodeId: targetNode, nodeName, state: 'online' })
-          conn.link.send({ t: 'runs', revision: welcome.revision, rows: welcome.runs })
-          if (welcome.resume !== undefined && welcome.resume.status !== 'matched') {
-            conn.link.send({ t: 'target', gen: null, session: null })
-            if (welcome.resume.status === 'ambiguous') {
-              conn.link.send({ t: 'line', text: `前缀 ${welcome.resume.query} 匹配到多条会话` })
-            } else {
-              conn.link.send({ t: 'line', text: `未能直接恢复会话：${welcome.resume.query}` })
-            }
+        if (welcome.refuse !== undefined) {
+          resolve({ ok: false, error: welcome.refuse })
+          return
+        }
+        if (conn.link.closed) {
+          resolve({ ok: false, error: '客户端已断开' })
+          return
+        }
+
+        // welcome 已确认有效：同步提交切换（拆除旧目标 → 挂入新目标 → 下发 switched）。
+        const prevRemote = remoteStates.get(conn.id)
+        if (prevRemote !== undefined) {
+          closeRemoteState(prevRemote)
+        } else {
+          ctx.detachForSwitch(conn)
+        }
+        nextState.attached = true
+        remoteStates.set(conn.id, nextState)
+
+        const context: WorkContextSnapshot = welcome.workContext ?? {
+          origin: {
+            nodeId: targetNode,
+            nodeName,
+            dataLocation: welcome.base,
+            serviceInstance: welcome.identity.serviceInstance,
+            isRemote: true,
+          },
+          workspace: validatedPath === undefined ? [] : [validatedPath],
+          projectRules: [],
+        }
+        nextState.lastContext = context
+        conn.link.send({ t: 'target.switched', requestId: message.requestId, ok: true, context })
+        conn.link.send({ t: 'target.context', context })
+        conn.link.send({ t: 'target.status', nodeId: targetNode, nodeName, state: 'online' })
+        conn.link.send({ t: 'runs', revision: welcome.revision, rows: welcome.runs })
+        if (welcome.resume !== undefined && welcome.resume.status !== 'matched') {
+          conn.link.send({ t: 'target', gen: null, session: null })
+          if (welcome.resume.status === 'ambiguous') {
+            conn.link.send({ t: 'line', text: `前缀 ${welcome.resume.query} 匹配到多条会话` })
+          } else {
+            conn.link.send({ t: 'line', text: `未能直接恢复会话：${welcome.resume.query}` })
           }
         }
         resolve({ ok: true, welcome })
@@ -638,10 +1011,10 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
       }
     })
 
-    bindRemoteStream(nextState, opened.link, nextState.epoch)
+    bindRemoteStream(nextState, opened.link, nextState.epoch, { promoteOnWelcome: true })
     opened.link.send(
       buildSanitizedRemoteHello(helloBase, {
-        cwd: validatedPath ?? conn.cwd,
+        cwd: validatedPath ?? '',
         ...(validatedPath === undefined ? {} : { workspace: validatedPath }),
         ...(message.session === undefined ? {} : { session: message.session }),
         ...(message.mode === 'resume' ? { reattach: false } : {}),
@@ -651,10 +1024,27 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
 
     const outcome = await welcomePromise
     if (!outcome.ok) {
-      if (remoteStates.get(conn.id) === nextState) closeRemoteState(nextState)
+      closeRemoteState(nextState)
       failSwitch(outcome.error)
       return
     }
+  }
+
+  const handleTargetSwitch = (
+    conn: ClientConn,
+    message: Extract<ClientToManager, { t: 'target.switch' }>,
+  ): Promise<void> => {
+    const prev = switchQueues.get(conn.id) ?? Promise.resolve()
+    const next = prev
+      .catch(() => undefined)
+      .then(() => executeTargetSwitch(conn, message))
+    const tracked = next.finally(() => {
+      if (switchQueues.get(conn.id) === tracked) {
+        switchQueues.delete(conn.id)
+      }
+    })
+    switchQueues.set(conn.id, tracked)
+    return tracked
   }
 
   return {
@@ -683,7 +1073,8 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
         if (localRaw.status !== 'missing') {
           return { action: 'forward-local' }
         }
-        const remoteResolved = await resolveAcrossPeers(message.session)
+        const remoteResolved = await resolveAcrossPeers(message.session, () => link.closed)
+        if (link.closed) return { action: 'intercepted' }
         if (remoteResolved.kind === 'none') {
           return { action: 'forward-local' }
         }
@@ -697,15 +1088,15 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
         return { action: 'forward-local' }
       }
 
-      const peer = ctx.cluster.getPeer(targetNodeId)
+      const peer = await waitForPeerOnline(targetNodeId, () => link.closed)
+      if (link.closed) return { action: 'intercepted' }
       if (peer === undefined || peer.state !== 'online') {
-        link.send({
-          t: 'line',
-          text: peer === undefined
+        sendWelcomeRefusal(
+          link,
+          peer === undefined
             ? `未知目标节点：${targetNodeId}`
             : `目标节点「${peerNameOf(targetNodeId, peer)}」当前不在线（${peer.state}）`,
-        })
-        link.close()
+        )
         return { action: 'intercepted' }
       }
 
@@ -716,9 +1107,9 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
           'workspace.validate',
           { path: validatedWorkspace },
         )
+        if (link.closed) return { action: 'intercepted' }
         if (!check.ok) {
-          link.send({ t: 'line', text: `工作区不可用：${check.error}` })
-          link.close()
+          sendWelcomeRefusal(link, `工作区不可用：${check.error}`)
           return { action: 'intercepted' }
         }
         validatedWorkspace = check.result.resolvedPath
@@ -726,8 +1117,7 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
 
       const opened = await ctx.router.openStream(targetNodeId, 'client')
       if (!opened.ok) {
-        link.send({ t: 'line', text: `连接远端节点失败：${opened.error}` })
-        link.close()
+        sendWelcomeRefusal(link, `连接远端节点失败：${opened.error}`)
         return { action: 'intercepted' }
       }
       if (link.closed) {
@@ -735,10 +1125,12 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
         return { action: 'intercepted' }
       }
 
+      // 保留 Entry 本地原始 cwd/localCwd 与 localEnvironment，绝不用远端路径污染本地目录。
       const conn = ctx.connections.create({
         link: link as unknown as Link<ClientToManager>,
         selectedSession: null,
-        cwd: validatedWorkspace ?? message.cwd,
+        cwd: message.cwd,
+        localCwd: message.cwd,
         switch: message.switch,
         source: message.source,
       })
@@ -756,10 +1148,12 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
         remoteGen: null,
         status: 'online',
         initialWelcomeSent: false,
+        attached: true,
         reattaching: false,
+        reattachAttempt: 0,
         closingManually: false,
         epoch: 1,
-        openSecretQuestionIds: new Set(),
+        openQuestionIds: new Set(),
       }
       remoteStates.set(conn.id, state)
       ctx.connections.accept(conn)
@@ -776,6 +1170,10 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
         timer.unref?.()
         state.onFirstWelcome = (welcome) => {
           clearTimeout(timer)
+          if (welcome.refuse !== undefined) {
+            resolve({ ok: false, error: welcome.refuse })
+            return
+          }
           if (!link.closed) {
             link.send(welcome as unknown as Wire)
             link.send({ t: 'target.status', nodeId: targetNodeId, nodeName, state: 'online' })
@@ -788,10 +1186,10 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
         }
       })
 
-      bindRemoteStream(state, opened.link, state.epoch)
+      bindRemoteStream(state, opened.link, state.epoch, { promoteOnWelcome: true })
       opened.link.send(
         buildSanitizedRemoteHello(message, {
-          cwd: validatedWorkspace ?? message.cwd,
+          cwd: validatedWorkspace ?? '',
           ...(validatedWorkspace === undefined ? {} : { workspace: validatedWorkspace }),
           ...(message.session === undefined ? {} : { session: message.session }),
           ...(message.reattach === undefined ? {} : { reattach: message.reattach }),
@@ -801,11 +1199,8 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
       const outcome = await welcomePromise
       if (!outcome.ok) {
         closeRemoteState(state)
+        sendWelcomeRefusal(link, outcome.error)
         ctx.connections.dropClient(conn.id)
-        if (!link.closed) {
-          link.send({ t: 'line', text: `远端握手失败：${outcome.error}` })
-          link.close()
-        }
         return { action: 'intercepted' }
       }
       return { action: 'remote-attached', conn }
@@ -840,30 +1235,48 @@ export function createClusterGateway(ctx: ManagerContext): ClusterGateway {
       if (state === undefined) return false
 
       if (state.streamLink === undefined || state.streamLink.closed) {
-        conn.link.send({
-          t: 'line',
-          text: `远端节点「${state.nodeName}」当前处于${state.status === 'offline' ? '离线' : '重连中'}状态，暂无法发送请求`,
-        })
+        const reason = `远端节点「${state.nodeName}」当前处于${state.status === 'offline' ? '离线' : '重连中'}状态，暂无法发送请求`
+        if (message.t === 'cmd' && (message.cmd.type === 'input.submit' || message.cmd.type === 'collaboration.input')) {
+          const input = message.cmd.type === 'input.submit' ? message.cmd : message.cmd.input
+          emitOfflineInputSettled(conn, state.remoteSession ?? '', input.ref, reason)
+          return true
+        }
+        conn.link.send({ t: 'line', text: reason })
         return true
       }
 
       if (message.t === 'cmd') {
         // Entry → Worker 绝不透传本机 environment 或 prefs.set。
-        state.streamLink.send({ t: 'cmd', gen: message.gen, cmd: message.cmd } as unknown as Wire)
+        const ok = state.streamLink.send({ t: 'cmd', gen: message.gen, cmd: message.cmd } as unknown as Wire)
+        if (!ok) {
+          const reason = `发送请求到远端节点「${state.nodeName}」失败，请检查连接状态或载荷大小后重试`
+          if (message.cmd.type === 'input.submit' || message.cmd.type === 'collaboration.input') {
+            const input = message.cmd.type === 'input.submit' ? message.cmd : message.cmd.input
+            emitOfflineInputSettled(conn, state.remoteSession ?? '', input.ref, reason)
+          } else {
+            conn.link.send({ t: 'line', text: reason })
+          }
+        }
         return true
       }
 
-      state.streamLink.send(message as unknown as Wire)
+      const ok = state.streamLink.send(message as unknown as Wire)
+      if (!ok && !conn.link.closed) {
+        conn.link.send({ t: 'line', text: `向远端节点「${state.nodeName}」发送控制消息失败` })
+      }
       return true
     },
 
     unregisterLocalConn(connId: number): void {
+      switchQueues.delete(connId)
       const state = remoteStates.get(connId)
       if (state !== undefined) closeRemoteState(state)
     },
 
     close(): void {
       unsubPeerState()
+      unsubPeerReplaced()
+      switchQueues.clear()
       for (const state of [...remoteStates.values()]) {
         closeRemoteState(state)
       }

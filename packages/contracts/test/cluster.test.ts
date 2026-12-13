@@ -16,6 +16,7 @@ describe('集群多路复用契约与校验（U143）', () => {
     const multiplexFrames = [
       { t: 'rpc.req', id: 'r1', method: 'workspace.list', params: {} },
       { t: 'rpc.res', id: 'r1', ok: true, result: [] },
+      { t: 'rpc.chunk', id: 'r1', chunkId: 'rc1', index: 0, total: 2, data: 'abc' },
       { t: 'stream.open', streamId: 's1', kind: 'client', init: { cwd: '/tmp' } },
       { t: 'stream.opened', streamId: 's1', ok: true },
       { t: 'stream.frame', streamId: 's1', payload: { t: 'bye', why: 'done' } },
@@ -37,6 +38,7 @@ describe('集群多路复用契约与校验（U143）', () => {
       { t: 'rpc.req', id: 'r1', method: 'workspace.list', params: {} },
       { t: 'rpc.res', id: 'r1', ok: true, result: { workspaces: [] } },
       { t: 'rpc.res', id: 'r2', ok: false, code: 'INVALID_PATH', error: '路径不存在' },
+      { t: 'rpc.chunk', id: 'r1', chunkId: 'rc1', index: 0, total: 1, data: '{"t":"rpc.res"}' },
       { t: 'stream.open', streamId: 's1', kind: 'observer' },
       { t: 'stream.opened', streamId: 's1', ok: false, code: 'BUSY', error: '繁忙' },
       { t: 'stream.frame', streamId: 's1', payload: { t: 'runs', revision: 1, rows: [] } },
@@ -77,6 +79,9 @@ describe('集群多路复用契约与校验（U143）', () => {
     expect(decodeClusterWireMessage({ t: 'stream.chunk', streamId: 's1', chunkId: 'c1', index: 2, total: 2, data: 'a' }, { authenticated: true })).toBeUndefined()
     expect(decodeClusterWireMessage({ t: 'stream.chunk', streamId: 's1', chunkId: 'c1', index: 0, total: 257, data: 'a' }, { authenticated: true })).toBeUndefined()
     expect(decodeClusterWireMessage({ t: 'stream.chunk', streamId: 's1', chunkId: 'c1', index: 0, total: 1, data: '' }, { authenticated: true })).toBeUndefined()
+    expect(decodeClusterWireMessage({ t: 'rpc.chunk', id: 'r1', chunkId: 'rc1', index: 2, total: 2, data: 'a' }, { authenticated: true })).toBeUndefined()
+    expect(decodeClusterWireMessage({ t: 'rpc.chunk', id: 'r1', chunkId: 'rc1', index: 0, total: 257, data: 'a' }, { authenticated: true })).toBeUndefined()
+    expect(decodeClusterWireMessage({ t: 'rpc.chunk', id: 'r1', chunkId: 'rc1', index: 0, total: 1, data: '' }, { authenticated: true })).toBeUndefined()
     expect(decodeClusterWireMessage({ t: 'stream.frame', streamId: 's1', payload: {}, extra: 1 }, { authenticated: true })).toBeUndefined()
   })
 

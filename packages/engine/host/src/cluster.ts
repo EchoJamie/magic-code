@@ -111,11 +111,21 @@ export type ClusterService = {
   getProjection(): ClusterProjection
   getSelfNodeId(): ClusterNodeId | undefined
   getPeer(nodeId: ClusterNodeId): ClusterPeerStatus | undefined
+  getPeerConnEpoch(nodeId: ClusterNodeId): number
   subscribe(listener: (projection: ClusterProjection) => void): () => void
   sendToPeer(nodeId: ClusterNodeId, msg: ClusterWireMessage, priority?: ClusterSendPriority): boolean
+  waitForPeerCapacity(
+    nodeId: ClusterNodeId,
+    neededBytes: number,
+    priority?: ClusterSendPriority,
+    timeoutMs?: number,
+  ): Promise<boolean>
   onPeerMessage(listener: (nodeId: ClusterNodeId, msg: ClusterWireMessage) => void): () => void
   onPeerState(
     listener: (nodeId: ClusterNodeId, state: ClusterPeerConnectionState, peer: ClusterPeerStatus) => void,
+  ): () => void
+  onPeerConnectionReplaced(
+    listener: (nodeId: ClusterNodeId, peer: ClusterPeerStatus, epoch: number) => void,
   ): () => void
   applyAction(action: ClusterAction): Promise<ClusterActionOutcome>
   reconnectNow(nodeId?: ClusterNodeId): Promise<void>
@@ -131,9 +141,11 @@ type ActiveConnection = {
   readonly direction: 'outbound' | 'inbound'
   readonly initiatorNodeId: ClusterNodeId
   send(msg: ClusterWireMessage, priority?: ClusterSendPriority): boolean
+  waitCapacity(neededBytes: number, priority?: ClusterSendPriority, timeoutMs?: number): Promise<boolean>
   drain(): void
   close(code?: number, reason?: string): void
   closed: boolean
+  superseded: boolean
   pingTimer?: ReturnType<typeof setInterval>
   pongTimer?: ReturnType<typeof setTimeout>
   pendingPingId?: string
@@ -178,6 +190,7 @@ type PeerRuntime = {
   outboundAttempt?: OutboundAttempt
   reconnectTimer?: ReturnType<typeof setTimeout>
   backoffIndex: number
+  connEpoch: number
 }
 
 const FATAL_CLUSTER_ERRORS: ReadonlySet<ClusterErrorCode> = new Set([
@@ -275,7 +288,11 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
   const peerStateListeners = new Set<
     (nodeId: ClusterNodeId, state: ClusterPeerConnectionState, peer: ClusterPeerStatus) => void
   >()
+  const peerConnectionReplacedListeners = new Set<
+    (nodeId: ClusterNodeId, peer: ClusterPeerStatus, epoch: number) => void
+  >()
   const lastEmittedPeers = new Map<ClusterNodeId, ClusterPeerStatus>()
+  const lastEmittedEpochs = new Map<ClusterNodeId, number>()
 
   const safeLog = (
     level: 'debug' | 'info' | 'warn' | 'error',
@@ -350,10 +367,12 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     const projection = buildProjection()
     const currentById = new Map(projection.peers.map((p) => [p.nodeId, p]))
     const changedPeers: { nodeId: ClusterNodeId; state: ClusterPeerConnectionState; peer: ClusterPeerStatus }[] = []
+    const replacedPeers: { nodeId: ClusterNodeId; peer: ClusterPeerStatus; epoch: number }[] = []
 
     for (const [prevId, prevStatus] of lastEmittedPeers) {
       if (!currentById.has(prevId)) {
         lastEmittedPeers.delete(prevId)
+        lastEmittedEpochs.delete(prevId)
         if (prevStatus.state !== 'offline') {
           changedPeers.push({ nodeId: prevId, state: 'offline', peer: { ...prevStatus, state: 'offline' } })
         }
@@ -361,9 +380,16 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     }
     for (const status of projection.peers) {
       const prev = lastEmittedPeers.get(status.nodeId)
+      const prevEpoch = lastEmittedEpochs.get(status.nodeId) ?? 0
+      const currentEpoch = peers.get(status.nodeId)?.connEpoch ?? 0
       if (prev?.state !== status.state) {
         lastEmittedPeers.set(status.nodeId, status)
+        lastEmittedEpochs.set(status.nodeId, currentEpoch)
         changedPeers.push({ nodeId: status.nodeId, state: status.state, peer: status })
+      } else if (status.state === 'online' && currentEpoch !== prevEpoch) {
+        lastEmittedPeers.set(status.nodeId, status)
+        lastEmittedEpochs.set(status.nodeId, currentEpoch)
+        replacedPeers.push({ nodeId: status.nodeId, peer: status, epoch: currentEpoch })
       } else {
         lastEmittedPeers.set(status.nodeId, status)
       }
@@ -385,6 +411,16 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       for (const listener of [...peerStateListeners]) {
         try {
           listener(change.nodeId, change.state, change.peer)
+        } catch {
+          // 订阅方异常不破坏服务状态机
+        }
+      }
+    }
+
+    for (const replacement of replacedPeers) {
+      for (const listener of [...peerConnectionReplacedListeners]) {
+        try {
+          listener(replacement.nodeId, replacement.peer, replacement.epoch)
         } catch {
           // 订阅方异常不破坏服务状态机
         }
@@ -439,8 +475,15 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     readonly schedulePoll?: boolean
   }) => {
     type QueuedFrame = { readonly payload: string; readonly bytes: number; readonly high: boolean }
+    type DrainWaiter = {
+      readonly neededBytes: number
+      readonly high: boolean
+      readonly resolve: (ok: boolean) => void
+      readonly timer: ReturnType<typeof setTimeout>
+    }
     const highQueue: QueuedFrame[] = []
     const normalQueue: QueuedFrame[] = []
+    const drainWaiters: DrainWaiter[] = []
     let queuedBytes = 0
     let inBacklog = false
     let backlogWarned = false
@@ -449,12 +492,28 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     let graceTimer: ReturnType<typeof setTimeout> | undefined
     let pollTimer: ReturnType<typeof setTimeout> | undefined
 
+    const limitFor = (high: boolean): number =>
+      high ? CLUSTER_MAX_SEND_BACKLOG_BYTES + 262_144 : CLUSTER_MAX_SEND_BACKLOG_BYTES
+
     const clearTimers = (): void => {
       if (graceTimer !== undefined) { clearTimeout(graceTimer); graceTimer = undefined }
       if (pollTimer !== undefined) { clearTimeout(pollTimer); pollTimer = undefined }
     }
 
     const totalBacklog = (): number => queuedBytes + params.bufferedBytes()
+
+    const notifyDrainWaiters = (): void => {
+      if (drainWaiters.length === 0) return
+      const current = totalBacklog()
+      for (let i = drainWaiters.length - 1; i >= 0; i -= 1) {
+        const waiter = drainWaiters[i]!
+        if (current + waiter.neededBytes <= limitFor(waiter.high)) {
+          drainWaiters.splice(i, 1)
+          clearTimeout(waiter.timer)
+          waiter.resolve(true)
+        }
+      }
+    }
 
     const armGrace = (): void => {
       if (params.isClosed() || totalBacklog() === 0) {
@@ -501,7 +560,10 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     }
 
     const armPoll = (): void => {
-      if (!params.schedulePoll || params.isClosed() || (highQueue.length === 0 && normalQueue.length === 0)) {
+      if (
+        params.isClosed() ||
+        (drainWaiters.length === 0 && (!params.schedulePoll || (highQueue.length === 0 && normalQueue.length === 0)))
+      ) {
         if (pollTimer !== undefined) { clearTimeout(pollTimer); pollTimer = undefined }
         return
       }
@@ -529,6 +591,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         }
         lastProgressAt = now()
       }
+      if (!params.isClosed()) notifyDrainWaiters()
       armGrace()
       armPoll()
     }
@@ -543,7 +606,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
           return false
         }
         const high = priority === 'high' || (priority !== 'normal' && isHighPriorityMessage(wireMsg))
-        const limit = high ? CLUSTER_MAX_SEND_BACKLOG_BYTES + 262_144 : CLUSTER_MAX_SEND_BACKLOG_BYTES
+        const limit = limitFor(high)
         if (totalBacklog() + bytes > limit) {
           if (!backlogWarned) {
             backlogWarned = true
@@ -563,6 +626,29 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         pump()
         return !params.isClosed()
       },
+      waitCapacity(neededBytes: number, priority?: ClusterSendPriority, timeoutMs = slowConsumerGraceMs): Promise<boolean> {
+        if (params.isClosed()) return Promise.resolve(false)
+        const high = priority === 'high'
+        const limit = limitFor(high)
+        if (neededBytes > limit) return Promise.resolve(false)
+        if (totalBacklog() + neededBytes <= limit) return Promise.resolve(true)
+        return new Promise<boolean>((resolve) => {
+          const waiter: DrainWaiter = {
+            neededBytes,
+            high,
+            resolve,
+            timer: setTimeout(() => {
+              const idx = drainWaiters.indexOf(waiter)
+              if (idx >= 0) drainWaiters.splice(idx, 1)
+              resolve(false)
+            }, timeoutMs),
+          }
+          waiter.timer.unref?.()
+          drainWaiters.push(waiter)
+          armGrace()
+          armPoll()
+        })
+      },
       drain(): void {
         if (!params.isClosed()) pump()
       },
@@ -573,6 +659,10 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         inBacklog = false
         backlogWarned = false
         clearTimers()
+        for (const waiter of drainWaiters.splice(0)) {
+          clearTimeout(waiter.timer)
+          waiter.resolve(false)
+        }
       },
     }
   }
@@ -679,7 +769,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     reason?: string,
   ): void => {
     stopHeartbeat(conn)
-    if (peer.activeConn !== conn) return
+    if (conn.superseded || peer.activeConn !== conn) return
     peer.activeConn = undefined
     peer.direction = undefined
 
@@ -747,6 +837,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         keptDirection: incoming.direction,
         droppedDirection: existing.direction,
       })
+      existing.superseded = true
       peer.activeConn = undefined
       stopHeartbeat(existing)
       try {
@@ -771,6 +862,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
 
     clearReconnectTimer(peer)
     peer.backoffIndex = 0
+    peer.connEpoch += 1
     peer.activeConn = incoming
     peer.direction = incoming.direction
     peer.state = 'online'
@@ -795,6 +887,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         record,
         state: 'offline',
         backoffIndex: 0,
+        connEpoch: 0,
       }
       peers.set(nodeId, runtime)
     } else {
@@ -1153,9 +1246,14 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             direction: 'outbound',
             initiatorNodeId: capturedSelfId,
             closed: false,
+            superseded: false,
             send(wireMsg, priority) {
               if (this.closed || outboundClosed || ws.readyState !== WebSocket.OPEN) return false
               return outboundSender.send(wireMsg, priority)
+            },
+            waitCapacity(neededBytes, priority, timeoutMs) {
+              if (this.closed || outboundClosed || ws.readyState !== WebSocket.OPEN) return Promise.resolve(false)
+              return outboundSender.waitCapacity(neededBytes, priority, timeoutMs)
             },
             drain() {
               outboundSender.drain()
@@ -1179,7 +1277,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       }
 
       // 已认证消息处理
-      if (activeWrapper === undefined || activeWrapper.closed) return
+      if (activeWrapper === undefined || activeWrapper.closed || activeWrapper.superseded || peer.activeConn !== activeWrapper) return
       switch (msg.t) {
         case 'summary':
           if (msg.summary.nodeId !== peer.nodeId) {
@@ -1227,6 +1325,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
           return
         case 'rpc.req':
         case 'rpc.res':
+        case 'rpc.chunk':
         case 'stream.open':
         case 'stream.opened':
         case 'stream.frame':
@@ -1660,9 +1759,14 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
                   direction: 'inbound',
                   initiatorNodeId: peerNodeId,
                   closed: false,
+                  superseded: false,
                   send(wireMsg, priority) {
                     if (this.closed || conn.closed) return false
                     return inboundSender.send(wireMsg, priority)
+                  },
+                  waitCapacity(neededBytes, priority, timeoutMs) {
+                    if (this.closed || conn.closed) return Promise.resolve(false)
+                    return inboundSender.waitCapacity(neededBytes, priority, timeoutMs)
                   },
                   drain() {
                     inboundSender.drain()
@@ -1688,7 +1792,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
             // 已认证入站连接
             const wrapper = inboundWrappers.get(conn.connId)
             const peerRuntime = conn.peerNodeId !== undefined ? peers.get(conn.peerNodeId) : undefined
-            if (wrapper === undefined || peerRuntime === undefined || wrapper.closed) return
+            if (wrapper === undefined || peerRuntime === undefined || wrapper.closed || wrapper.superseded || peerRuntime.activeConn !== wrapper) return
 
             switch (msg.t) {
               case 'summary':
@@ -1736,6 +1840,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
                 return
               case 'rpc.req':
               case 'rpc.res':
+              case 'rpc.chunk':
               case 'stream.open':
               case 'stream.opened':
               case 'stream.frame':
@@ -1974,6 +2079,10 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       return buildProjection().peers.find((p) => p.nodeId === nodeId)
     },
 
+    getPeerConnEpoch(nodeId) {
+      return peers.get(nodeId)?.connEpoch ?? 0
+    },
+
     subscribe(listener) {
       subscribers.add(listener)
       return () => {
@@ -1990,6 +2099,15 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       return peer.activeConn.send(msg, priority)
     },
 
+    waitForPeerCapacity(nodeId, neededBytes, priority, timeoutMs) {
+      if (closed) return Promise.resolve(false)
+      const peer = peers.get(nodeId)
+      if (peer === undefined || peer.state !== 'online' || peer.activeConn === undefined || peer.activeConn.closed) {
+        return Promise.resolve(false)
+      }
+      return peer.activeConn.waitCapacity(neededBytes, priority, timeoutMs)
+    },
+
     onPeerMessage(listener) {
       peerMessageListeners.add(listener)
       return () => {
@@ -2001,6 +2119,13 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       peerStateListeners.add(listener)
       return () => {
         peerStateListeners.delete(listener)
+      }
+    },
+
+    onPeerConnectionReplaced(listener) {
+      peerConnectionReplacedListeners.add(listener)
+      return () => {
+        peerConnectionReplacedListeners.delete(listener)
       }
     },
 
@@ -2209,6 +2334,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         }
       }
       lastEmittedPeers.clear()
+      lastEmittedEpochs.clear()
       peers.clear()
 
       for (const conn of inboundConns.values()) {
@@ -2229,6 +2355,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       subscribers.clear()
       peerMessageListeners.clear()
       peerStateListeners.clear()
+      peerConnectionReplacedListeners.clear()
     },
   }
 }

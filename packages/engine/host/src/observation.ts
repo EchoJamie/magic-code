@@ -33,9 +33,11 @@ import { ConfigError, loadConfig, type LoadedConfig } from '@magic/state'
 import { createFileModelInfoCache } from './model-cache.ts'
 import { createModelsDevResource } from './models-dev-resource.ts'
 
-export function workspaceOf(loaded: LoadedConfig, cwd: string): WorkspaceService {
+export function workspaceOf(loaded: LoadedConfig, cwd: string, explicitWorkspace?: string): WorkspaceService {
   try {
-    return createWorkspaceService({ roots: loaded.config.workspaceRoots ?? [cwd] })
+    return createWorkspaceService({
+      roots: explicitWorkspace !== undefined ? [explicitWorkspace] : (loaded.config.workspaceRoots ?? [cwd]),
+    })
   } catch (error) {
     throw new ConfigError(loaded.path, error instanceof Error ? error.message : String(error))
   }
@@ -131,6 +133,8 @@ export function mcpCatalog(servers: readonly McpCatalogRow[], note?: string): Ev
 export type ObservationContext = {
   readonly magic: MagicHome
   readonly cwd: string
+  /** 显式指定的目标工作区路径（`--workspace` / `/target <path>`），优先于 `config.workspaceRoots`。 */
+  readonly explicitWorkspace?: string
   readonly store: Pick<RecordsStore, 'readEntries' | 'blobs' | 'listSessions'>
   readonly session?: string | null
   /** 无执行者时保存的明确模型选择；缺省读配置默认，不构造注册表。 */
@@ -138,6 +142,8 @@ export type ObservationContext = {
   readonly switch?: ModelSwitchRequest
   /** 管理者的预检原始目录，不在查询时连接 MCP。 */
   readonly mcp: readonly McpCatalogRow[]
+  /** 可选覆盖用于检测 env API key 的环境变量集合。 */
+  readonly env?: Readonly<Record<string, string | undefined>>
   readonly now?: () => number
 }
 
@@ -156,7 +162,7 @@ export async function query(command: Command, context: ObservationContext): Prom
 
   const loaded = loadConfig({ magic: context.magic })
   if (command.type === 'model.list' || command.type === 'provider.list') {
-    const reader = await readModelCatalog(loaded, context.magic, context.selection, context.switch, now)
+    const reader = await readModelCatalog(loaded, context.magic, context.selection, context.switch, now, undefined, context.env)
     if (command.type !== 'model.list') return stamp('provider.catalog', { ...providerCatalog(reader), stamp: loaded.stamp })
     const data = modelCatalog(reader, loaded.config.models)
     // **会话事实优先**（T2）：`sessions.model` 是这条会话最近一次真实调用的落账（真源是
@@ -189,9 +195,11 @@ export async function query(command: Command, context: ObservationContext): Prom
     return stamp('model.catalog', { ...data, stamp: loaded.stamp })
   }
 
-  // 观察已选会话时沿用记录归属；空白窗口使用当前工作区配置。
+  // 观察已选会话时沿用记录归属；空白窗口使用当前工作区配置（显式指定路径优先于 workspaceRoots）。
   const saved = context.session == null ? undefined : (await context.store.listSessions()).find((row) => row.id === context.session)?.workspace
-  const workspace = saved === undefined ? workspaceOf(loaded, context.cwd) : createWorkspaceService({ roots: saved })
+  const workspace = saved === undefined
+    ? workspaceOf(loaded, context.cwd, context.explicitWorkspace)
+    : createWorkspaceService({ roots: saved })
   if (command.type === 'skills.list') return stamp('skills.catalog', skillsCatalog((await createSkills({
     workspace, magicBase: context.magic.base, home: context.magic.home,
     sources: loaded.config.skills?.sources ?? [],
@@ -200,11 +208,19 @@ export async function query(command: Command, context: ObservationContext): Prom
   return undefined
 }
 
-export async function readModelCatalog(loaded: LoadedConfig, magic: MagicHome, selection: ModelSelectionRef | undefined, request: ModelSwitchRequest | undefined, now: () => number, providedInfo?: ModelInfoService): Promise<ModelCatalogReader> {
+export async function readModelCatalog(
+  loaded: LoadedConfig,
+  magic: MagicHome,
+  selection: ModelSelectionRef | undefined,
+  request: ModelSwitchRequest | undefined,
+  now: () => number,
+  providedInfo?: ModelInfoService,
+  env?: Readonly<Record<string, string | undefined>>,
+): Promise<ModelCatalogReader> {
   const providers = loaded.config.providers
   const info = providedInfo ?? createModelInfoService({
     connections: () => Object.entries(providers).map(([providerId, config]) => {
-      const resolved = resolveConnection({ providerId, config })
+      const resolved = resolveConnection({ providerId, config, ...(env === undefined ? {} : { env }) })
       return { ...resolved, access: cacheAccessFor({ vendor: resolved.config.vendor, baseURL: resolved.baseURL, protocol: resolved.config.protocol }) }
     }),
     cache: createFileModelInfoCache(magic.base), now, fetch: globalThis.fetch,
@@ -223,6 +239,7 @@ export async function readModelCatalog(loaded: LoadedConfig, magic: MagicHome, s
     configuredModels: loaded.config.models,
     entries: Object.keys(providers).map(id => ({ id })),
     ...(current === undefined ? {} : { current }),
+    ...(env === undefined ? {} : { env }),
     read: (provider) => info.peek(provider),
     inputBudget: (provider, model) => {
       const config = providers[provider]

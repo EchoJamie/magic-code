@@ -497,6 +497,28 @@ export function decodeClusterWireMessage(
           : undefined
       }
       return undefined
+    case 'rpc.chunk': {
+      const index = value['index']
+      const total = value['total']
+      return authenticated &&
+        hasOnlyKeys(value, ['t', 'id', 'chunkId', 'index', 'total', 'data']) &&
+        isNonEmptyText(value['id']) &&
+        value['id'].length <= 128 &&
+        isNonEmptyText(value['chunkId']) &&
+        value['chunkId'].length <= 128 &&
+        typeof total === 'number' &&
+        Number.isSafeInteger(total) &&
+        total >= 1 &&
+        total <= 256 &&
+        typeof index === 'number' &&
+        Number.isSafeInteger(index) &&
+        index >= 0 &&
+        index < total &&
+        typeof value['data'] === 'string' &&
+        value['data'].length > 0
+        ? (value as ClusterWireMessage)
+        : undefined
+    }
     case 'stream.open':
       return authenticated &&
         hasOnlyKeys(value, ['t', 'streamId', 'kind', 'init']) &&
