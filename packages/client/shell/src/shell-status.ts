@@ -41,6 +41,18 @@ export function statusRows(view: ShellView, launchRoots?: readonly string[]): re
         : `${view.targetContext.origin.nodeName}（本机）`,
       'target',
     ))
+    if (view.targetContext.origin.isRemote) {
+      const status = view.targetStatus != null
+        && (view.targetContext.origin.nodeId === undefined || view.targetStatus.nodeId === view.targetContext.origin.nodeId)
+        ? view.targetStatus
+        : null
+      const stateLabel = status === null || status.state === 'online'
+        ? '在线'
+        : status.state === 'reconnecting'
+          ? '断线重连中'
+          : '离线'
+      rows.push(row('链路状态', `${stateLabel}${status?.message ? ` · ${status.message}` : ''}`, 'target-status'))
+    }
   }
 
   // 身份：**完整 id 独占一行**（用户 2026-11-22 裁定——要能整段复制）；还没有会话就没有 id。

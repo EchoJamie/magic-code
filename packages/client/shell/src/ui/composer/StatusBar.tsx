@@ -145,12 +145,15 @@ const LONG_CELL_SOFT = 24
 /** 裁短的保底列数（再窄也得看得出一两个字）。 */
 const MIN_CELL = 4
 
+/** 远端节点名徽标最大显示列数（超出按显示宽度裁短并补省略号，防止 60 列窄终端折行）。 */
+const MAX_REMOTE_NODE_NAME_COLS = 16
+
 function degradeLeftCells(
   cells: readonly StyledCell[],
   availableWidth: number,
   separatorWidth: number,
 ): readonly StyledCell[] {
-  if (cells.length === 0) return []
+  if (cells.length === 0 || availableWidth <= separatorWidth) return []
   let kept = [...cells]
   const totalWidth = (items: readonly StyledCell[]) =>
     items.reduce((sum, item) => sum + separatorWidth + stringWidth(item.text), 0)
@@ -182,7 +185,8 @@ function degradeLeftCells(
 
   const first = kept[0]
   if (first !== undefined && separatorWidth + stringWidth(first.text) > availableWidth) {
-    const allowed = Math.max(4, availableWidth - separatorWidth)
+    const allowed = availableWidth - separatorWidth
+    if (allowed < MIN_CELL) return []
     kept[0] = { ...first, text: clip(first.text, allowed) }
   }
 
@@ -218,13 +222,23 @@ export function StatusBar({
   const targetBadge = (() => {
     if (targetContext?.origin.isRemote !== true) return null
     const matchingStatus = targetStatus?.nodeId === targetContext.origin.nodeId ? targetStatus : null
+    const suffix = matchingStatus?.state === 'reconnecting'
+      ? ' · 重连中'
+      : matchingStatus?.state === 'offline'
+        ? ' · 离线'
+        : ''
+    const maxBadgeCols = columns - 2 - anchorWidth - CELL_GAP
+    if (maxBadgeCols < 4) return null
+    const nameCap = Math.min(MAX_REMOTE_NODE_NAME_COLS, Math.max(2, maxBadgeCols - 2 - stringWidth(suffix)))
+    const clippedName = clip(targetContext.origin.nodeName, nameCap)
+    const text = clip(`[${clippedName}${suffix}]`, maxBadgeCols)
     if (matchingStatus?.state === 'reconnecting') {
-      return { text: `[${targetContext.origin.nodeName} · 重连中]`, color: theme.semantic.warn }
+      return { text, color: theme.semantic.warn }
     }
     if (matchingStatus?.state === 'offline') {
-      return { text: `[${targetContext.origin.nodeName} · 离线]`, color: theme.semantic.danger }
+      return { text, color: theme.semantic.danger }
     }
-    return { text: `[${targetContext.origin.nodeName}]`, color: theme.accent.purple }
+    return { text, color: theme.accent.purple }
   })()
   const badgeWidth = targetBadge === null ? 0 : CELL_GAP + stringWidth(targetBadge.text)
 
@@ -238,9 +252,11 @@ export function StatusBar({
 
   const allLeft = buildCells(status, cells, workspace, branch, theme)
   const fullAvailable = Math.max(0, columns - 2 - anchorWidth - badgeWidth)
-  const fitsWithRight = rightWidth > 0 && fullAvailable >= rightWidth + (allLeft[0] ? CELL_GAP + stringWidth(allLeft[0].text) : 0)
-  const leftBudget = fitsWithRight ? Math.max(0, fullAvailable - rightWidth) : fullAvailable
+  const canFitWithRight = rightWidth > 0 && fullAvailable >= rightWidth + (allLeft[0] ? CELL_GAP + stringWidth(allLeft[0].text) : 0)
+  const leftBudget = canFitWithRight ? Math.max(0, fullAvailable - rightWidth) : fullAvailable
   const visibleLeft = degradeLeftCells(allLeft, leftBudget, CELL_GAP)
+  const visibleLeftWidth = visibleLeft.reduce((sum, item) => sum + CELL_GAP + stringWidth(item.text), 0)
+  const fitsWithRight = canFitWithRight && visibleLeftWidth + rightWidth <= fullAvailable
 
   return (
     <ThemeProvider theme={theme}>
@@ -251,7 +267,9 @@ export function StatusBar({
             <Text color={anchor.color}>{` ${labelWithAmount}`}</Text>
           </Box>
           {targetBadge !== null ? (
-            <Text color={targetBadge.color} bold>{targetBadge.text}</Text>
+            <Box flexShrink={0}>
+              <Text color={targetBadge.color} bold wrap="truncate-end">{targetBadge.text}</Text>
+            </Box>
           ) : null}
           {visibleLeft.map((cell, idx) => (
             <Text key={`${cell.kind}:${idx}`} color={cell.color} wrap="truncate-end">

@@ -394,11 +394,12 @@ export function createClusterController(deps: ClusterControllerDeps) {
 
   const handleSlash = (from: ShellView, rawArg: string): ShellView => {
     const arg = rawArg.trim()
+    const isClusterDraft = from.draft.trimStart().startsWith('/cluster')
     const baseView: ShellView = {
       ...from,
-      draft: from.draft.startsWith('/cluster') ? '' : from.draft,
-      caret: from.draft.startsWith('/cluster') ? 0 : from.caret,
-      refs: from.draft.startsWith('/cluster') ? [] : from.refs,
+      draft: isClusterDraft ? '' : from.draft,
+      caret: isClusterDraft ? 0 : from.caret,
+      refs: isClusterDraft ? [] : from.refs,
       completion: null,
     }
     if (deps.cluster === undefined) {

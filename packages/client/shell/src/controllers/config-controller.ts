@@ -33,7 +33,7 @@ export type ConfigControllerDeps = {
   readonly setMcpServer: (server: string) => void
   readonly cancelModelsOpen: () => void
   readonly openModelSettings: () => void
-  readonly paths: ConfigPaths
+  readonly paths: ConfigPaths | (() => ConfigPaths)
   readonly evidenceLines: () => readonly string[]
 }
 
@@ -44,10 +44,12 @@ export type ConfigControllerDeps = {
 export function createConfigController(deps: ConfigControllerDeps) {
   let configQuery = ''
 
+  const resolvedPaths = (): ConfigPaths => (typeof deps.paths === 'function' ? deps.paths() : deps.paths)
+
   const configInput = (): Parameters<typeof configRows>[0] => {
     const view = deps.getView()
     return {
-      paths: deps.paths,
+      paths: resolvedPaths(),
       models: view.models,
       current: view.modelCurrent,
       mcp: view.mcp,
@@ -212,7 +214,7 @@ export function createConfigController(deps: ConfigControllerDeps) {
       deps.send({ type: 'web.list' })
       return
     }
-    const lines = configPathLines(deps.paths)
+    const lines = configPathLines(resolvedPaths())
     deps.enterLayer()
     deps.commit(
       openPicker(view, {

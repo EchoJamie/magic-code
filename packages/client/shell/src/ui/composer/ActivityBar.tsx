@@ -1,5 +1,5 @@
 import { Box, Text } from 'ink'
-import type { LogRow, ShellView } from '../../view.ts'
+import { isTargetOffline, type LogRow, type ShellView } from '../../view.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
 import { KeyHints } from '../primitives/KeyHints.tsx'
@@ -44,22 +44,28 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
   const theme = useTheme()
 
   const voice = view.voice
-  const compacting = view.status.state !== 'lost' &&
+  const targetOffline = isTargetOffline(view)
+  const lost = view.status.state === 'lost' || targetOffline
+  const compacting = !lost &&
     view.compactions.some((one) => one.session === view.sessionId && one.state.state === 'running')
   const roundActive = view.round !== null && view.round.end === null
-  const lost = view.status.state === 'lost'
 
   if (voice == null && !compacting && !roundActive && view.status.state !== 'retrying' && view.status.state !== 'waiting') {
     return null
   }
 
-  if (lost && roundActive) {
+  if (lost && (roundActive || view.status.state === 'retrying' || view.status.state === 'waiting')) {
+    const label = targetOffline
+      ? `${SYMBOLS.warn} Remote node ${view.targetStatus?.state === 'reconnecting' ? 'reconnecting' : 'offline'} — turn status unconfirmed`
+      : `${SYMBOLS.warn} Turn status unconfirmed`
     return (
       <Box flexDirection="row" justifyContent="space-between" paddingX={2} width={columns}>
-        <Text color={theme.text.muted}>{`${SYMBOLS.warn} Turn status unconfirmed`}</Text>
+        <Text color={theme.text.muted}>{label}</Text>
       </Box>
     )
   }
+
+  if (lost && voice == null) return null
 
   if (voice != null) {
     return (

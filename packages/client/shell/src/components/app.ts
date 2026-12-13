@@ -27,6 +27,7 @@ import type { LogRow, ShellView } from '../view.ts'
 import {
   COMMANDS,
   argHintOf,
+  isTargetOffline,
   presentedNoticeOf,
 } from '../view.ts'
 import { inlineReaderLayout } from '../ui/reader/TranscriptScreen.tsx'
@@ -82,6 +83,7 @@ export function AppView({
   const liveMaxRows = Math.max(0, safeRows - 1 - reservedBottom)
 
   const dockContent = resolveDockOverride(view, safeColumns, safeRows, motionNow)
+  const effectiveHome = view.targetContext?.origin.isRemote === true ? undefined : home
 
   return h(
     ThemeProvider,
@@ -93,7 +95,7 @@ export function AppView({
         key: `settled:${view.page}`,
         view,
         columns: safeColumns,
-        home,
+        home: effectiveHome,
         now,
         expanded: false,
       }),
@@ -104,7 +106,7 @@ export function AppView({
           key: 'live',
           view,
           columns: safeColumns,
-          home,
+          home: effectiveHome,
           now,
           expanded: false,
           maxRows: liveMaxRows,
@@ -208,7 +210,7 @@ export function roundLineText(view: ShellView, now: number | null): string | nul
   const round = view.round
   if (round === null || round.end !== null) return null
   const run = view.runs.find((one) => one.session === view.sessionId)
-  if (view.status.state === 'lost' || run?.state === 'unknown' || run?.state === 'stopped' || run?.state === 'idle') {
+  if (view.status.state === 'lost' || isTargetOffline(view) || run?.state === 'unknown' || run?.state === 'stopped' || run?.state === 'idle') {
     return '■ 本轮状态待确认'
   }
   const elapsed = roundDuration(round, view.turnDuration, now)

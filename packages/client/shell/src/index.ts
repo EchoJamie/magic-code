@@ -45,6 +45,7 @@ export {
   createView,
   hasRunningTool,
   isSessionRow,
+  isTargetOffline,
   matchCommands,
   movePicker,
   openPicker,

@@ -89,6 +89,7 @@ import {
   hasPlan,
   hasRunningTool,
   hydrateQueuedFromPending,
+  isTargetOffline,
   matchCommands,
   movePicker,
   presentedNoticeOf,
@@ -391,6 +392,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   const openedWindow = options.contextWindow ?? null
   const initialTargetContext = options.targetContext ?? options.target?.currentContext()
   const initialTargetStatus = options.targetStatus ?? options.target?.currentStatus() ?? null
+  const initialModelChoice = options.modelChoice ?? initialTargetContext?.model?.choice
   let view = withBanner(
     patchStatus(
       withContextWindow(
@@ -411,10 +413,38 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       ),
       {
         usage: options.openingSession === undefined ? 0 : null,
-        model: options.modelChoice === undefined ? null : modelLabel(options.modelChoice),
+        model: initialModelChoice === undefined ? null : modelLabel(initialModelChoice),
       },
     ),
   )
+  if (initialTargetContext?.origin.isRemote === true && initialTargetContext.model?.choice !== undefined) {
+    view = { ...view, modelChoice: { choice: initialTargetContext.model.choice } }
+  }
+
+  const activeWorkspaceRoots = (from: ShellView = view): readonly string[] | undefined =>
+    from.targetContext !== undefined && from.targetContext.workspace.length > 0
+      ? from.targetContext.workspace
+      : options.workspaceRoots
+
+  const activeConfigPaths = (from: ShellView = view): import('./boards/settings/config.ts').ConfigPaths => {
+    const ctx = from.targetContext
+    const roots = activeWorkspaceRoots(from)
+    if (ctx?.origin.isRemote === true) {
+      const remoteData = ctx.origin.dataLocation
+        ? `远端节点（${ctx.origin.nodeName}） · ${ctx.origin.dataLocation}`
+        : `远端节点（${ctx.origin.nodeName}）`
+      return {
+        dataDir: remoteData,
+        home: undefined,
+        workspaceRoots: roots,
+      }
+    }
+    return {
+      dataDir: ctx?.origin.dataLocation ?? options.dataDir,
+      home: options.home,
+      workspaceRoots: roots,
+    }
+  }
 
   // 开屏说明属于这一页的页头。历史到达时保留原位置，避免 Static 跳过首条正文。
   for (const note of options.startupNotes ?? []) view = appendPageNote(view, note.text, note.tone)
@@ -512,7 +542,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   const directory = createSessionPicker({
     get view() { return { catalog: view.catalog, runs: view.runs, sessionId: view.sessionId, collaboration: view.collaboration } },
     get picker() { return view.dock.kind === 'picker' && isOverlayRoute(view.dock, 'session') ? { ...view.dock.picker, source: 'session' as const } : null },
-    workspaceRoots: options.workspaceRoots,
+    get workspaceRoots() { return activeWorkspaceRoots() },
     present: picker => commit(openPicker(view, picker)),
     notify: flash => commit({ ...view, flash }),
     send: command => send(command),
@@ -586,7 +616,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
   /** 无会话时的引导——把人拉回正轨，不说系统腔（「未建立新会话」用户无须了解）。 */
   const workspaceName = (from: ShellView): string => {
-    const root = from.catalog.find(one => one.id === from.sessionId)?.workspace?.[0] ?? options.workspaceRoots?.[0]
+    const root = from.catalog.find(one => one.id === from.sessionId)?.workspace?.[0] ?? activeWorkspaceRoots(from)?.[0]
     const base = root === undefined || root === '' ? undefined : root.split('/').filter(Boolean).at(-1)
     return base ?? '这里'
   }
@@ -767,6 +797,26 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
    * （内核按身份取主文，取不到这一条不跑）。
    */
   let skillsAsked = false
+  /** **已见的运行投影版本**（P26/P2①）——旧拍后到判弃；跳号合法，单调即可。切目标或重连时归 -1。 */
+  let runRevisionSeen = -1
+  let sessionTarget: string | undefined
+  let managementPending: 'session.archive' | 'session.restore' | 'session.rename' | null = null
+  let preview: { session: string; entries: Entry[] } | null = null
+  let taskMenu: {
+    readonly session: SessionId | null
+    readonly taskEntry: RecordId | null
+    readonly runStartedAt: number | null
+    readonly asked: boolean
+  } | null = null
+
+  type InputContext = {
+    readonly draft: string; readonly caret: number; readonly refs: readonly DraftRef[]
+    readonly history: HistoryEntry[]; readonly historyAt: number; readonly browsing: { readonly text: string; readonly refs: readonly DraftRef[]; readonly caret: number } | null
+    readonly lastSubmit: { readonly ref: string; readonly local?:true; readonly caret?:number; readonly text: string; readonly refs: readonly DraftRef[] } | null
+  }
+  const inputContexts = new Map<AgentId | undefined, InputContext>()
+  const workContexts=new Map<SessionId|null,{member:AgentId|undefined;current:InputContext;members:Map<AgentId|undefined,InputContext>;purpose:ShellView['inputPurpose']}>()
+  const currentInput=(from:ShellView):InputContext=>({draft:from.draft,caret:from.caret,refs:from.refs,history,historyAt,browsing,lastSubmit})
 
   /** 提交的**配对键**计数——每次提交一枚（`draft-1` · `draft-2`…），`input.settled` 按它认回草稿。 */
   let submits = 0
@@ -861,6 +911,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }, STREAM_WINDOW_MS)
   }
 
+  const tabTitleOf = (next: ShellView): string | null =>
+    next.targetContext?.origin.isRemote === true
+      ? `[${next.targetContext.origin.nodeName}] ${next.status.session ?? '🪄 Magic Code'}`
+      : next.status.session
+
   const commit = (input: ShellView, streaming = false): void => {
     // **启动中，右位提示一律按「启动中」铺**——**这个口子是唯一的**（视图的每一处改动都经
     // 这里），故不必逐条路径去堵：打字（`withCompletion` 会按状态重算提示）、退格、
@@ -888,7 +943,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     view = next
     if (next.toast !== prevToast) toasts.sync(next.toast)
     // **页签跟着 ② 走**——同一格、同一来源（见 `ShellOptions.sessionTitleTab`）；去重在写出器里
-    options.sessionTitleTab?.update(next.status.session)
+    options.sessionTitleTab?.update(tabTitleOf(next))
     if (streaming) notifyCoalesced()
     else {
       if (pending !== undefined) {
@@ -956,7 +1011,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
 
   const askSkills = (from: ShellView): void => {
-    if (skillsAsked || !ready || !connected) return
+    if (skillsAsked || !ready || !connected || isTargetOffline(from)) return
 
     const word = activeWordOf(from.draft, from.caret)?.word
     if (word === undefined || !word.startsWith('/')) return
@@ -1074,11 +1129,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       waiting = null
       send(models.request('model'))
     },
-    paths: {
-      dataDir: options.dataDir,
-      home: options.home,
-      workspaceRoots: options.workspaceRoots,
-    },
+    paths: () => activeConfigPaths(),
     evidenceLines: () => evidenceLines(),
   })
 
@@ -1094,48 +1145,128 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     closePrompt: () => prompt.clear(),
   })
 
-  const applyTargetContext = (context: import('@magic/contracts').WorkContextSnapshot): void => {
+  let lastPassiveResetContext: import('@magic/contracts').WorkContextSnapshot | undefined
+
+  const applyTargetContext = (
+    context: import('@magic/contracts').WorkContextSnapshot,
+    force = false,
+  ): void => {
     if (disposed) return
+    if (force && lastPassiveResetContext === context) {
+      lastPassiveResetContext = undefined
+      return
+    }
     const prev = view.targetContext
     const nextWorkspace = context.workspace.length === 0 ? null : workspaceLabelOf(context.workspace)
     const sameOrigin = prev?.origin.nodeId === context.origin.nodeId && prev?.origin.isRemote === context.origin.isRemote
     const sameWorkspace = prev !== undefined
       && prev.workspace.length === context.workspace.length
       && prev.workspace.every((item, idx) => item === context.workspace[idx])
-    if (sameOrigin && sameWorkspace) {
+    if (!force && sameOrigin && sameWorkspace) {
       if (prev !== context) commit({ ...view, targetContext: context })
       return
     }
+
+    lastPassiveResetContext = force ? undefined : context
+    runRevisionSeen = -1
+    skillsAsked = false
+    workContexts.clear()
+    inputContexts.clear()
+    history = []
+    historyAt = -1
+    browsing = null
+    lastSubmit = null
+    submittedBatches.clear()
+    compactDrafts.clear()
+    imageNames = new Map()
+    sudoPassword = ''
+    waiting = null
+    configPending.clear()
+    turn = null
+    pendingBlankAdopt = false
+    collaborationQuery = null
+    sessionTarget = undefined
+    managementPending = null
+    preview = null
+    exitWait = null
+    waitsForSession = null
+    taskMenu = null
+    editingPending = null
+    layers = []
+    models.clearTarget()
+    models.cancelOpen()
+    workPanel.clearPositions()
+
     const nextStatus = view.targetStatus?.nodeId === context.origin.nodeId ? view.targetStatus : null
+    const baseReset: ShellView = {
+      ...view,
+      targetContext: context,
+      targetStatus: nextStatus,
+      workspace: nextWorkspace,
+      gitState: null,
+      sessionId: null,
+      round: null,
+      rows: [],
+      settled: [],
+      plan: { entry: null, plan: null },
+      planCollapsed: false,
+      archived: false,
+      compactions: [],
+      catalog: [],
+      runs: [],
+      collaboration: undefined,
+      inputMember: undefined,
+      background: undefined,
+      messages: undefined,
+      queued: [],
+      pendingInputs: [],
+      inputPurpose: 'current',
+      goal: null,
+      question: null,
+      notice: undefined,
+      escapes: [],
+      skills: null,
+      mcp: null,
+      web: null,
+      paths: null,
+      models: [],
+      vendors: [],
+      modelCurrent: null,
+      modelChoice: null,
+      configuredModels: {},
+      loading: null,
+      flash: null,
+      stashed: null,
+      turnTools: 0,
+      taskEntry: null,
+      page: view.page + 1,
+      status: {
+        ...view.status,
+        state: 'idle',
+        model: context.model?.choice === undefined ? null : modelLabel(context.model.choice),
+        reasoning: null,
+        window: null,
+        usage: null,
+        session: null,
+        amount: null,
+        hint: HINT_IDLE,
+      },
+    }
     const cleared = appendReceipt(
       {
-        ...view,
-        targetContext: context,
-        targetStatus: nextStatus,
-        workspace: nextWorkspace,
-        gitState: null,
-        sessionId: null,
-        round: null,
-        rows: [],
-        settled: [],
-        plan: { entry: null, plan: null },
-        archived: false,
-        compactions: [],
-        catalog: [],
-        page: view.page + 1,
+        ...baseReset,
         status: {
-          ...view.status,
-          state: 'idle',
-          session: null,
-          amount: null,
-          usage: null,
-          hint: idleHintOf({ ...view, status: { ...view.status, state: 'idle' } }),
+          ...baseReset.status,
+          hint: idleHintOf(baseReset),
         },
       },
       `已切换工作目标：${context.origin.isRemote ? `[${context.origin.nodeName}] ` : '本机 '}${context.workspace.join(' ＋ ')}`,
     )
     commit(cleared)
-    send({ type: 'model.list' })
+    if (ready && connected && !isTargetOffline(view)) {
+      send({ type: 'model.list' })
+      send({ type: 'git.refresh' })
+    }
   }
 
   const applyTargetStatus = (status: import('./view.ts').TargetStatusView): void => {
@@ -1143,6 +1274,31 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (view.targetContext?.origin.nodeId !== status.nodeId) return
     const prevState = view.targetStatus?.nodeId === status.nodeId ? view.targetStatus.state : undefined
     let next: ShellView = { ...view, targetStatus: status }
+    if (status.state === 'reconnecting' || status.state === 'offline') {
+      waiting = null
+      configPending.clear()
+      models.cancelOpen()
+      const wasActive = next.status.state === 'working' || next.status.state === 'retrying'
+      const compactions = next.compactions.map((one) =>
+        ['pending', 'running'].includes(one.state.state)
+          ? { ...one, state: { ...one.state, state: 'unknown' as const } }
+          : one,
+      )
+      next = {
+        ...next,
+        loading: null,
+        compactions,
+        ...(next.background === undefined ? {} : { background: { ...next.background, waiting: [], unknown: true } }),
+        ...(wasActive ? {
+          status: {
+            ...next.status,
+            state: 'idle',
+            amount: null,
+            hint: idleHintOf({ ...next, status: { ...next.status, state: 'idle' } }),
+          },
+        } : {}),
+      }
+    }
     if (status.state === 'reconnecting' && prevState !== 'reconnecting') {
       next = { ...next, toast: { message: `远端节点 ${status.nodeName} 断线重连中…`, tone: 'warn' } }
     } else if (status.state === 'offline' && prevState !== 'offline') {
@@ -1151,17 +1307,31 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         `远端节点 ${status.nodeName} 已离线（${status.message ?? '连接断开'}）；可执行 /target 切换其他节点或切回本机。`,
       )
     } else if (status.state === 'online' && prevState !== 'online' && prevState !== undefined) {
+      runRevisionSeen = -1
       next = appendReceipt(
         { ...next, toast: { message: `远端节点 ${status.nodeName} 已恢复在线`, tone: 'ok' } },
         `远端节点 ${status.nodeName} 已恢复在线。`,
       )
     }
     commit(next)
+    if (status.state === 'online' && prevState !== 'online' && prevState !== undefined && connected && ready && options.settingsOnly !== true) {
+      send({ type: 'session.list' })
+      if (view.sessionId !== null) readHistory(view.sessionId)
+      send({ type: 'model.list' })
+      send({ type: 'git.refresh' })
+      memory.reconnected()
+      for (const one of view.compactions) {
+        if (['pending', 'running', 'unknown'].includes(one.state.state)) {
+          send({ type: 'compact.query', session: one.session, requestId: one.state.requestId })
+        }
+      }
+    }
   }
 
   const targetCtl = createTargetController({
     target: options.target,
     cluster: options.cluster,
+    isConnected: () => connected,
     getView: () => view,
     commit,
     showToast,
@@ -1169,8 +1339,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     popLayer: () => popLayer(),
     collapseToInput: () => { layers = []; collapseDock() },
     openPrompt: (ask) => prompt.open(ask),
-    closePrompt: () => prompt.clear(),
-    onSwitched: applyTargetContext,
+    closePrompt: () => prompt.close(),
+    onSwitched: (context) => applyTargetContext(context, true),
   })
 
   const workPanel = createWorkPanelController({
@@ -1648,9 +1818,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
   const unsubscribeTransport = transport.subscribe(onEvent)
   const unsubscribeCluster = options.cluster?.subscribe((projection) => {
-    if (!disposed) clusterCtl.refreshActiveClusterView(projection)
+    if (disposed) return
+    clusterCtl.refreshActiveClusterView(projection)
+    targetCtl.refreshActiveTargetView(projection)
   })
-  const unsubscribeTargetContext = options.target?.subscribeContext(applyTargetContext)
+  const unsubscribeTargetContext = options.target?.subscribeContext((context) => applyTargetContext(context, false))
   const unsubscribeTargetStatus = options.target?.subscribeStatus(applyTargetStatus)
   if (options.initialOverlay === 'cluster') {
     clusterCtl.openCluster()
@@ -1671,6 +1843,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     commit,
     send,
     readHistory: () => readHistory(),
+    resetRunRevision: () => { runRevisionSeen = -1 },
     memoryReconnected: () => memory.reconnected(),
     memoryDisconnected: () => memory.disconnected(),
     clearSudoPassword: () => { sudoPassword = '' },
@@ -1682,10 +1855,6 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   })
 
   // —— 选择器 ——
-
-  let sessionTarget: string | undefined
-  let managementPending: 'session.archive' | 'session.restore' | 'session.rename' | null = null
-  let preview: { session: string; entries: Entry[] } | null = null
 
   const showSessionHistory = (session: string): void => {
     preview = { session, entries: [] }
@@ -1761,8 +1930,6 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
    * 两件都要：视图那一格是**下一次**开列表时的取材；而列表**此刻开着**时，用户正看着
    * 它——「它刚变成需要你了」这件事得当场看得见（那正是这张表存在的理由）。
    */
-  /** **已见的运行投影版本**（P26/P2①）——旧拍后到判弃；跳号合法，单调即可。 */
-  let runRevisionSeen = 0
   options.runs?.subscribe((rows, revision) => {
     if (disposed) return
     // **旧拍后到不回写**（P26/P2①）：revision 允许跳号但须单调；缺席（旧 feed）＝不判弃。
@@ -1958,15 +2125,6 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     })
   }
 
-  type InputContext = {
-    readonly draft: string; readonly caret: number; readonly refs: readonly DraftRef[]
-    readonly history: HistoryEntry[]; readonly historyAt: number; readonly browsing: { readonly text: string; readonly refs: readonly DraftRef[]; readonly caret: number } | null
-    readonly lastSubmit: { readonly ref: string; readonly local?:true; readonly caret?:number; readonly text: string; readonly refs: readonly DraftRef[] } | null
-  }
-  const inputContexts = new Map<AgentId | undefined, InputContext>()
-  const workContexts=new Map<SessionId|null,{member:AgentId|undefined;current:InputContext;members:Map<AgentId|undefined,InputContext>;purpose:ShellView['inputPurpose']}>()
-  const currentInput=(from:ShellView):InputContext=>({draft:from.draft,caret:from.caret,refs:from.refs,history,historyAt,browsing,lastSubmit})
-
   const handleClipboardPaste = (): void => {
     if (view.archived || view.dock.kind === 'picker') return
     if (options.pasteClipboardImage === undefined) {
@@ -2065,12 +2223,19 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
   const manageInput = (command: import('@magic/contracts').InputManage):void => send({...command,...(view.inputMember===undefined?{}:{member:view.inputMember})})
   /** **证据路径**（§六 · T3.3）——engine 给的日志路径，按文件名标来源；可复制（终端选择）。 */
-  const evidenceLines = (): readonly string[] =>
-    (options.evidencePaths ?? []).map((path) => {
+  const evidenceLines = (): readonly string[] => {
+    if (view.targetContext?.origin.isRemote === true) {
+      const location = view.targetContext.origin.dataLocation
+      return [
+        `证据 · 远端节点（${view.targetContext.origin.nodeName}）：日志位于远端数据目录${location ? `（${location}）` : ''}`,
+      ]
+    }
+    return (options.evidencePaths ?? []).map((path) => {
       const base = path.split('/').pop() ?? path
       const source = base.startsWith('manager') ? '引擎日志' : base.startsWith('executor') ? '执行器日志' : '日志'
       return `证据 · ${source}：${path}`
     })
+  }
   const inputStateText = (state: import('@magic/contracts').StoredInput['state']):string => ({pending:'待带入',rejected:'未受理',executing:'执行中',consumed:'待请求带入',included:'已带入实际请求',withdrawn:'已撤回',failed:'受理失败'})[state]
   const openPendingInputs=():void=>{
     const focus=isOverlayRoute(view.dock,'input-pending')?picked(view)?.value:undefined
@@ -2080,6 +2245,12 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
   const sendInput = (text: string, refs: readonly DraftRef[], insert?: boolean): ShellEffect => {
     if (!connected) { showToast('Engine 未连接；草稿保留，按 Ctrl+R 重连', 'warn'); return NONE }
+    if (isTargetOffline(view)) {
+      const nodeName = view.targetContext?.origin.nodeName ?? '远端节点'
+      const stateText = view.targetStatus?.state === 'reconnecting' ? '断线重连中' : '已离线'
+      showToast(`远端节点 ${nodeName} ${stateText}；草稿已保留，按 Ctrl+R 重连或执行 /target 切换`, 'warn')
+      return NONE
+    }
     /**
      * 一条消息装不下时**不能静默丢**：发送端会拒发（连接保持），但用户会以为
      * 发出去了、界面停在「提交中」——那仍然是「突然不能用」。保留草稿、说清出口。
@@ -2348,13 +2519,6 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
    * **这一屏正开着吗**——`dock` 是唯一真源（`taskMenu` 只是「打开那一刻绑定的是哪条」）。
    */
 
-  let taskMenu: {
-    readonly session: SessionId | null
-    readonly taskEntry: RecordId | null
-    readonly runStartedAt: number | null
-    readonly asked: boolean
-  } | null = null
-
   const openTaskMenu = (): void => {
     if (isOverlayRoute(view.dock, 'task')) return
 
@@ -2399,7 +2563,14 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   /** 接回固定携带所选父目录，覆盖目标终端的环境；路径沿 POSIX 单引号引用。 */
   const resumeCommandOf = (session: SessionId): string => {
     const instance = `MAGIC_HOME=${shellQuote(dirname(options.magicBase))} `
-    const workspace = view.catalog.find(one => one.id === session)?.workspace?.[0] ?? options.workspaceRoots?.[0]
+    if (view.targetContext?.origin.isRemote === true) {
+      const nodeId = view.targetContext.origin.nodeId
+      const nodeFlag = nodeId === undefined ? '' : `--node ${shellQuote(nodeId)} `
+      return `${instance}magic ${nodeFlag}resume ${shellQuote(session)}`
+    }
+    const workspace = view.catalog.find(one => one.id === session)?.workspace?.[0]
+      ?? view.targetContext?.workspace?.[0]
+      ?? options.workspaceRoots?.[0]
     const cwd = workspace === undefined ? '' : `cd -- ${shellQuote(workspace)} && `
     return `${cwd}${instance}magic resume ${shellQuote(session)}`
   }
@@ -2691,6 +2862,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   }
 
   const key = (input: ShellKey): ShellEffect => {
+    lastPassiveResetContext = undefined
     // 诊断（MAGIC_STDIN_TRACE=<file>）：记录 shell 收到的每个键——定位「harness 写了、
     // 屏上却没有」的丢失环节（PTY→ink 解码→这里）。被动旁听，不改变任何状态。
     if (process.env['MAGIC_STDIN_TRACE'] !== undefined) {
@@ -2727,8 +2899,19 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }
     if (view.archived && view.dock.kind === 'input') {
       if (input.kind === 'char' && input.char.startsWith('/')) {
-        prompt.open({ label: '只读会话命令', secret: false, value: input.char, caret: input.char.length, placeholder: '/resume',
-          submit: value => { if (value.trim() === '/memory' || value.startsWith('/memory ')) { prompt.clear(); memory.open(); return null }; if (value.trim() === '/resume') { models.cancelOpen(); waiting = 'session'; directory.ordinary(); return { type: 'session.list', archived: false } }; return null } })
+        prompt.open({ label: '只读会话命令', secret: false, value: input.char, caret: input.char.length, placeholder: '/resume · /target',
+          submit: value => {
+            const trimmed = value.trim()
+            if (trimmed === '/memory' || trimmed.startsWith('/memory ')) { prompt.clear(); memory.open(); return null }
+            if (trimmed === '/resume') { models.cancelOpen(); waiting = 'session'; directory.ordinary(); return { type: 'session.list', archived: false } }
+            if (trimmed === '/target' || trimmed.startsWith('/target ')) {
+              const arg = trimmed === '/target' ? '' : trimmed.slice('/target'.length).trim()
+              prompt.close()
+              commit(targetCtl.handleSlash(view, arg))
+              return null
+            }
+            return null
+          } })
         return NONE
       }
       if (!['ctrl+c', 'ctrl+o', 'escape', 'ctrl+t'].includes(input.kind)) {
@@ -3253,10 +3436,18 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       return NONE
     }
 
-    if (text.startsWith('/compact ') || text.trim() === '/compact') {
+    const trimmedText = text.trim()
+
+    if (trimmedText.startsWith('/compact ') || trimmedText === '/compact') {
+      if (isTargetOffline(view)) {
+        const nodeName = view.targetContext?.origin.nodeName ?? '远端节点'
+        const stateText = view.targetStatus?.state === 'reconnecting' ? '断线重连中' : '已离线'
+        showToast(`远端节点 ${nodeName} ${stateText}，无法执行 /compact；请按 Ctrl+R 重连或执行 /target 切换`, 'warn')
+        return NONE
+      }
       if (view.sessionId === null) { showToast(`你想让我们在 ${workspaceName(view)} 中处理些什么？`, 'info'); return NONE }
       if (!connected) { commit(noteResult(view, '连接已断开；命令保留，重连后先查询原请求。')); return NONE }
-      const bare = text.trim() === '/compact'
+      const bare = trimmedText === '/compact'
       // 重发**同一条文本**＝查询原请求（既有语义）。
       const previous = [...compactDrafts].find(([, one]) => one.session === view.sessionId && one.text === text)
       if (previous) { send({ type: 'compact.query', session: previous[1].session, requestId: previous[0] }); return NONE }
@@ -3266,24 +3457,29 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         draft({ ...view, draft: '', refs: [], caret: 0, completion: null })
         showCompactions(); return NONE
       }
-      const requestId = crypto.randomUUID(), session = view.sessionId, focus = text.slice('/compact '.length).trim()
+      const requestId = crypto.randomUUID(), session = view.sessionId, focus = trimmedText.slice('/compact'.length).trim()
       compactDrafts.set(requestId, { session, text, refs: placed, caret: view.caret })
       commit({ ...view, compactions: [...view.compactions, { session, at: Date.now(), state: { requestId, trigger: 'slash', focus, state: 'unknown' } }], flash: '正在提交本次压缩请求…' })
       send({ type: 'compact.request', session, requestId, ...(focus ? { focus } : {}) })
       return NONE
     }
 
-    if (text.startsWith('/memory ') || text.trim() === '/memory') {
-      const trimmed = text.trim()
-      if (trimmed === '/memory') {
+    if (trimmedText.startsWith('/memory ') || trimmedText === '/memory') {
+      if (isTargetOffline(view)) {
+        const nodeName = view.targetContext?.origin.nodeName ?? '远端节点'
+        const stateText = view.targetStatus?.state === 'reconnecting' ? '断线重连中' : '已离线'
+        showToast(`远端节点 ${nodeName} ${stateText}，无法执行 /memory；请按 Ctrl+R 重连或执行 /target 切换`, 'warn')
+        return NONE
+      }
+      if (trimmedText === '/memory') {
         rememberInput(text, placed)
         draft({ ...view, draft: '', caret: 0, refs: [], completion: null })
         memory.open(); return NONE
       }
-      if (trimmed === '/memory tidy' || trimmed.startsWith('/memory tidy ')) {
+      if (trimmedText === '/memory tidy' || trimmedText.startsWith('/memory tidy ')) {
         if (view.sessionId === null) { showToast(`你想让我们在 ${workspaceName(view)} 中处理些什么？`, 'info'); return NONE }
         if (!connected) { commit(noteResult(view, '连接已断开；请重连后再执行 /memory tidy。')); return NONE }
-        const focus = trimmed.slice('/memory tidy'.length).trim()
+        const focus = trimmedText.slice('/memory tidy'.length).trim()
         rememberInput(text, placed)
         draft({ ...view, draft: '', caret: 0, refs: [], completion: null })
         commit({ ...view, flash: '正在整理工作笔记 MEMORY.md…' })
@@ -3294,14 +3490,16 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     }
 
 
-    if (text.startsWith('/cluster ') || text.trim() === '/cluster') {
-      const arg = text.trim() === '/cluster' ? '' : text.trim().slice('/cluster'.length).trim()
+    if (trimmedText.startsWith('/cluster ') || trimmedText === '/cluster') {
+      const arg = trimmedText === '/cluster' ? '' : trimmedText.slice('/cluster'.length).trim()
+      rememberInput(text, placed)
       commit(clusterCtl.handleSlash(view, arg))
       return NONE
     }
 
-    if (text.startsWith('/target ') || text.trim() === '/target') {
-      const arg = text.trim() === '/target' ? '' : text.trim().slice('/target'.length).trim()
+    if (trimmedText.startsWith('/target ') || trimmedText === '/target') {
+      const arg = trimmedText === '/target' ? '' : trimmedText.slice('/target'.length).trim()
+      rememberInput(text, placed)
       commit(targetCtl.handleSlash(view, arg))
       return NONE
     }
@@ -3364,7 +3562,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         lastSubmit={ref,text,refs:placed,caret:view.caret,local:true}
         const batch = { history, through: clearedSequence }
         const input={text,refs:wire(placed),local:true as const,ref}
-        if (connected) send(view.inputMember===undefined?{type:'input.submit',...input}:{type:'collaboration.input',member:view.inputMember,input})
+        if (connected && !isTargetOffline(view)) send(view.inputMember===undefined?{type:'input.submit',...input}:{type:'collaboration.input',member:view.inputMember,input})
         // **slash 的展示规矩**（一期）：回车后要弹交互窗的，命令行**不落**展示区；
         // 纯展示类的照旧连命令行一起落。判据就是这一趟跑完的结果接管了输入区没有。
         const echoKey = `user.echo:${view.echoes}`
@@ -3442,7 +3640,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     isConnected: () => connected,
     offlineCommands: () => transport.offlineCommands,
     getView: () => view,
-    workspaceRoots: options.workspaceRoots,
+    get workspaceRoots() { return activeWorkspaceRoots() },
     setWaiting: (value) => { waiting = value },
     setSkillSeed: (seed) => { skillSeed = seed },
     setConfigPending: (pending) => { configPending = new Set(pending) },
@@ -3532,6 +3730,20 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     send(session === undefined ? { type: 'history.read' } : { type: 'history.read', session })
   }
 
+  let remoteBootModelListed = false
+  const ensureRemoteBootModelList = (): void => {
+    if (remoteBootModelListed || !ready || !connected || options.settingsOnly === true) return
+    if (view.targetContext?.origin.isRemote !== true) return
+    if (isTargetOffline(view)) return
+    remoteBootModelListed = true
+    send({ type: 'model.list' })
+  }
+
+  if (initialTargetContext?.origin.isRemote === true) {
+    options.sessionTitleTab?.update(tabTitleOf(view))
+    ensureRemoteBootModelList()
+  }
+
   return {
     getView: () => view,
     // 子会话不占顶层：退出时给主会话的恢复命令，恢复后由协作视图再进来。
@@ -3568,6 +3780,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       if (ready) return
       ready = true
       commit({ ...view, status: { ...view.status, hint: idleHintOf(view) } })
+      ensureRemoteBootModelList()
     },
 
     disconnected: connection.disconnect,

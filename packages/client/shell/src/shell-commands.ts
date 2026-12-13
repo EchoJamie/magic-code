@@ -12,7 +12,7 @@ import { createModelSettings } from './boards/capabilities/model-settings.ts'
 import { currentMember, workTabs } from './boards/conversation/work-graph.ts'
 import type { DraftRef } from './components/inline.ts'
 import { statusRows } from './shell-status.ts'
-import { COMMANDS, appendOutput, appendReceipt, openPicker, type PageTurn, type ShellView } from './view.ts'
+import { COMMANDS, appendOutput, appendReceipt, isTargetOffline, openPicker, type PageTurn, type ShellView } from './view.ts'
 
 /** `/help` 沿用记录区输出；命令用法与候选共用登记表。 */
 export const HELP_TITLE = '使用帮助'
@@ -178,12 +178,28 @@ export function createSlashRouter(host: SlashHost): (
             : word === '/skills' ? ['skills.list']
               : word === '/config' ? ['model.list', 'mcp.list', 'web.list']
                 : word === '/mcp' ? ['mcp.list']
-                  : word === '/wt' ? (arg === 'leave' ? ['worktree.leave'] : ['worktree.list'])
-                : word === '/goal' ? ['goal.set', 'goal.clear']
-                  : []
+                  : word === '/web' ? ['model.list', 'web.list']
+                    : word === '/model' ? ['model.list']
+                      : word === '/effort' ? (arg === '' ? ['model.list'] : [])
+                        : word === '/wt' ? (arg === 'leave' ? ['worktree.leave'] : ['worktree.list'])
+                          : word === '/goal' ? ['goal.set', 'goal.clear']
+                            : []
     const offline = (): { next: ShellView; commands: readonly Command[]; leaving: boolean } =>
       only({ ...cleared, toast: { message: 'Engine 未连接；草稿保留，按 Ctrl+R 重连', tone: 'warn' as const } })
     if (!host.isConnected() && needs.length > 0 && !needs.every(type => host.offlineCommands()?.includes(type) === true)) return offline()
+
+    const remoteRoundtripCommands = new Set([
+      '/clear', '/ps', '/resume', '/rename', '/skills', '/config', '/mcp',
+      '/web', '/model', '/effort', '/wt', '/goal',
+    ])
+    if (isTargetOffline(from) && remoteRoundtripCommands.has(word ?? '')) {
+      const nodeName = from.targetContext?.origin.nodeName ?? '远端节点'
+      const stateText = from.targetStatus?.state === 'reconnecting' ? '断线重连中' : '已离线'
+      return only({
+        ...cleared,
+        toast: { message: `远端节点 ${nodeName} ${stateText}，无法执行 ${word}；请按 Ctrl+R 重连或执行 /target 切换`, tone: 'warn' as const },
+      })
+    }
 
     // —— 本地结果进记录区，原文已按用户输入回显 ——
     if (word === '/help') return only(appendOutput(cleared, HELP_TITLE, HELP_LINES))

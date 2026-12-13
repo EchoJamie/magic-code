@@ -22,13 +22,34 @@ const HINTS_WORKSPACE: readonly KeyHintItem[] = [
   { key: '←/Esc', label: 'back' },
 ]
 
+function pickerWithFocusedDetail(picker: Picker): Picker {
+  const focused = picker.rows[picker.selected]
+  const focusedDetail = focused?.detail
+  if (focusedDetail === undefined || focusedDetail.length === 0) return picker
+  const header = picker.detail ?? []
+  return {
+    ...picker,
+    detail: [...header, ...focusedDetail],
+  }
+}
+
 export function targetOverlayHeight(picker: Picker, columns: number, rows: number): number {
-  return computePanelLayout(picker, columns, rows, { cleanDescription: false, maxDetailLines: 6 }).totalHeight
+  const effective = pickerWithFocusedDetail(picker)
+  return computePanelLayout(effective, columns, rows, {
+    activeBadge: '当前',
+    cleanDescription: false,
+    maxDetailLines: 7,
+  }).totalHeight
 }
 
 /** `/target` 跨节点工作目标切换面板：先选在线节点，再选近期工作区或手动输入远端路径。 */
 export function TargetOverlay({ picker, columns, rows }: TargetOverlayProps) {
-  const layout = computePanelLayout(picker, columns, rows, { cleanDescription: false, maxDetailLines: 6 })
+  const effective = pickerWithFocusedDetail(picker)
+  const layout = computePanelLayout(effective, columns, rows, {
+    activeBadge: '当前',
+    cleanDescription: false,
+    maxDetailLines: 7,
+  })
   const hints = picker.source === 'target-workspace' ? HINTS_WORKSPACE : HINTS_NODE
 
   return (
@@ -44,6 +65,7 @@ export function TargetOverlay({ picker, columns, rows }: TargetOverlayProps) {
         items={layout.items}
         selectedIndex={picker.selected}
         visibleCount={layout.visibleCount}
+        availableWidth={columns}
         emptyText="暂无可选目标"
       />
       <NoteLines lines={layout.noteLines} />

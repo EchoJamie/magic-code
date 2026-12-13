@@ -37,6 +37,7 @@ import {
   type ResumeResolution,
   type UserPreferences,
   type WorkContextSnapshot,
+  type WorkspaceService,
 } from '@magic/contracts'
 import { createProjectRules } from '@magic/resources'
 import { join } from 'node:path'
@@ -156,6 +157,16 @@ export function startupResumeNotes(resume: ResumeResolution | undefined): readon
   }
 }
 
+function remoteWorkspaceService(roots: readonly string[]): WorkspaceService {
+  const defaultRoot = roots[0] ?? ''
+  return {
+    roots: () => roots,
+    declaredRoots: () => roots,
+    defaultRoot: () => defaultRoot,
+    resolve: (path: string) => ({ absolute: path }),
+  }
+}
+
 export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOptions> {
   const { client, loaded, cwd } = inputs
   const prefs = inputs.preferences ?? loadPreferences({ magic: inputs.magic }).preferences
@@ -165,9 +176,11 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
   const remoteOrigin = client.workContext?.origin.isRemote === true ? client.workContext.origin : undefined
   /** 开局落地的那一份选中——状态行 ③（名字）与 ④（分母）**同一个来源**，故只取一次；远端会话由远端节点提供。 */
   const opened = remoteOrigin === undefined ? startupSelection(inputs) : undefined
-  const workspaceRoots = remoteOrigin !== undefined && client.workContext !== undefined && client.workContext.workspace.length > 0
-    ? client.workContext.workspace
-    : workspaceOf(loaded, cwd).roots()
+  const localWorkspace = remoteOrigin === undefined ? workspaceOf(loaded, cwd) : undefined
+  const workspaceRoots = remoteOrigin !== undefined
+    ? (client.workContext?.workspace ?? [])
+    : localWorkspace!.roots()
+  const settingsWorkspace = localWorkspace ?? remoteWorkspaceService(workspaceRoots)
 
   return {
     copyText: writeClipboardText,
@@ -177,7 +190,7 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
     target: clientTargetPort(client),
     ...(client.workContext === undefined ? {} : { targetContext: client.workContext }),
     targetStatus: client.targetStatus ?? null,
-    transport: terminalSettings(clientTransport(client), inputs.magic, workspaceOf(loaded, cwd), inputs.switch),
+    transport: terminalSettings(clientTransport(client), inputs.magic, settingsWorkspace, inputs.switch),
     statusLine: prefs.statusLine,
     themePreset: prefs.theme?.preset, themeMode: prefs.theme?.mode,
     // 动效读取口径：`motion.style` 说了算（缺省星芒）。
@@ -193,7 +206,7 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
     // 「外壳那一跳」挪到了「执行者那一跳」，判据一字未松。
     contextWindow: opened?.window ?? null,
     // 状态行 ③ 开机那一格——**与上一行同一个来源**（见 `startupSelection`）
-    modelChoice: opened?.choice,
+    modelChoice: opened?.choice ?? client.workContext?.model?.choice,
     workspaceRoots,
     // **数据目录与家目录**（U71 · `/config` 第 4 行那一格）——与工作区根同一条：**呈现要它们**，
     // 而它们是**启动那一刻定下的**（配置 ＋ `MAGIC_HOME`），没有任何命令问得到。
@@ -708,6 +721,18 @@ export function terminalConnection(
       if (closed) return Promise.reject(new Error('终端已经关闭'))
       if (reopening !== undefined) return reopening
       if (!current.closed) {
+        const remoteCtx = current.workContext?.origin.isRemote === true ? current.workContext : undefined
+        const remoteStatus = current.targetStatus
+        const remoteTargetOffline = remoteCtx !== undefined
+          && remoteStatus !== undefined
+          && (remoteCtx.origin.nodeId === undefined || remoteStatus.nodeId === remoteCtx.origin.nodeId)
+          && (remoteStatus.state === 'offline' || remoteStatus.state === 'reconnecting')
+        if (remoteTargetOffline) {
+          if (remoteCtx.origin.nodeId !== undefined) {
+            current.clusterAction({ type: 'reconnect', nodeId: remoteCtx.origin.nodeId }, crypto.randomUUID())
+          }
+          return Promise.resolve()
+        }
         current.send({ type: 'session.list' })
         if (selected !== undefined) current.send({ type: 'history.read', session: selected })
         return Promise.resolve()

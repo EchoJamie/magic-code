@@ -237,6 +237,14 @@ export type TargetStatusView = {
   readonly message?: string
 }
 
+/** 当前锁定的远端节点是否处于离线或断线重连态（与本机 Entry 连接状态独立）。 */
+export function isTargetOffline(view: Pick<ShellView, 'targetContext' | 'targetStatus'>): boolean {
+  return view.targetContext?.origin.isRemote === true
+    && view.targetStatus != null
+    && (view.targetContext.origin.nodeId === undefined || view.targetStatus.nodeId === view.targetContext.origin.nodeId)
+    && (view.targetStatus.state === 'offline' || view.targetStatus.state === 'reconnecting')
+}
+
 export type TargetPort = {
   readonly currentContext: () => WorkContextSnapshot | undefined
   readonly currentStatus: () => TargetStatusView | undefined

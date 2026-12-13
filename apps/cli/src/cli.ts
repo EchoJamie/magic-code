@@ -48,7 +48,7 @@ const USAGE = `magic —— 软件工程智能体
 
 示例：
   magic --model spell
-  magic --node mac-mini --workspace ~/project
+  magic --node mac-mini --workspace '~/project'
   magic resume <id>
 
 界面内帮助：/help；模型设置：/model。
@@ -124,7 +124,7 @@ export function resolveCliNodeTarget(
   }
   const peer = matches[0]!
   const display = peer.label ?? peer.summary?.name ?? peer.name ?? peer.nodeId.slice(0, 8)
-  if (!peer.enabled) {
+  if (!peer.enabled && peer.state !== 'online') {
     return { ok: false, error: `节点「${display}」当前已暂停；请在 magic cluster 恢复后再试` }
   }
   if (options.requireOnline === true && peer.state !== 'online') {
@@ -461,6 +461,21 @@ export async function runAppScript(args: Args & { readonly script: string }, opt
     disconnected = error ?? new Error('Magic Code 已退出，脚本已断开')
     rejectPending?.(disconnected)
   })
+  const unsubTargetStatus = client.onTargetStatus((status) => {
+    if (client.workContext?.origin.isRemote !== true) return
+    if (client.workContext.origin.nodeId !== undefined && status.nodeId !== client.workContext.origin.nodeId) return
+    if (status.state === 'offline') {
+      disconnected = new Error(`远端节点 ${status.nodeName} 已离线${status.message ? `（${status.message}）` : ''}，脚本已中止`)
+      rejectPending?.(disconnected)
+    }
+  })
+  if (
+    client.workContext?.origin.isRemote === true
+    && client.targetStatus?.state === 'offline'
+    && (client.workContext.origin.nodeId === undefined || client.targetStatus.nodeId === client.workContext.origin.nodeId)
+  ) {
+    disconnected = new Error(`远端节点 ${client.targetStatus.nodeName} 已离线${client.targetStatus.message ? `（${client.targetStatus.message}）` : ''}，脚本已中止`)
+  }
   client.onLine((line) => rejectPending?.(new Error(line)))
   const waitEvent = (matches: (event: KernelEvent) => boolean): Promise<KernelEvent> => {
     if (disconnected !== undefined) return Promise.reject(disconnected)
@@ -518,6 +533,7 @@ export async function runAppScript(args: Args & { readonly script: string }, opt
     }
     console.log(`—— 会话 ${session ?? '未建立'} · 事件 ${handle.events.length} 条 · 条目 ${entries} 条 · 换模型 ${switches} 次`)
   } finally {
+    unsubTargetStatus()
     handle.dispose()
     client.close()
   }
@@ -545,8 +561,13 @@ export async function connectTerminal(args: Args, options: AppConnectionOptions 
     }
   }
   const workspace = args.workspace ?? options.connect?.workspace
+  const needsExtendedTimeout = args.node !== undefined
+    || args.session !== undefined
+    || resolvedNodeId !== undefined
+    || options.connect?.session !== undefined
   return connectApp({
     ...options,
+    ...(options.timeoutMs === undefined && needsExtendedTimeout ? { timeoutMs: 15_000 } : {}),
     intent: 'open',
     ...(args.diagnostics === undefined ? {} : { diagnostics: args.diagnostics }),
     connect: {
@@ -583,7 +604,7 @@ async function runTerminal(args: Args): Promise<number> {
     const { runTui } = await import('@magic/shell')
     const { connectApp } = await import('@magic/host')
     const connection = terminalConnection(client, async (session, target) => {
-      const reopened = await connectApp({ intent: 'observe', expectedInstance: { base: magic.base }, connect: {
+      const reopened = await connectApp({ intent: 'observe', expectedInstance: { base: magic.base }, timeoutMs: 15_000, connect: {
         cwd: process.cwd(), label: 'terminal', reattach: true,
         ...(target?.nodeId === undefined ? {} : { nodeId: target.nodeId }),
         ...(target?.workspace === undefined ? {} : { workspace: target.workspace }),

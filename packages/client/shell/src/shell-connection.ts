@@ -19,6 +19,7 @@ import {
   applyResume,
   appendReceipt,
   finishExecution,
+  isTargetOffline,
   mergeLiveRows,
   patchStatus,
   withRunFacts,
@@ -47,6 +48,7 @@ export type ConnectionHost = {
   readonly commit: (view: ShellView) => void
   readonly send: (command: Command) => void
   readonly readHistory: () => void
+  readonly resetRunRevision?: () => void
   readonly memoryReconnected: () => void
   readonly memoryDisconnected: () => void
   readonly clearSudoPassword: () => void
@@ -116,12 +118,51 @@ export function createConnectionControl(host: ConnectionHost): {
   }
 
   const reconnect = (): ShellEffect => {
+    const currentView = host.getView()
+    if (host.isConnected() && isTargetOffline(currentView)) {
+      if (host.isReopening()) return NONE
+      const nodeId = currentView.targetContext?.origin.nodeId
+      const nodeName = currentView.targetContext?.origin.nodeName ?? '远端节点'
+      if (host.options.cluster === undefined || nodeId === undefined) {
+        host.commit({
+          ...currentView,
+          toast: { message: `远端节点 ${nodeName} 当前不在线，无法直接重连；可执行 /target 切换节点`, tone: 'warn' },
+        })
+        return NONE
+      }
+      host.setReopening(true)
+      host.commit({
+        ...currentView,
+        toast: { message: `正在重连远端节点 ${nodeName}…`, tone: 'info' },
+      })
+      void host.options.cluster.applyAction({ type: 'reconnect', nodeId }).then((res) => {
+        if (host.isDisposed()) return
+        const latest = host.getView()
+        host.commit({
+          ...latest,
+          toast: res.ok
+            ? { message: `已触发远端节点 ${nodeName} 重连，等待对端恢复在线…`, tone: 'info' }
+            : { message: `重连远端节点 ${nodeName} 失败：${res.error ?? '未知原因'}`, tone: 'warn' },
+        })
+      }, (error) => {
+        if (host.isDisposed()) return
+        host.commit({
+          ...host.getView(),
+          toast: { message: `重连远端节点 ${nodeName} 失败：${error instanceof Error ? error.message : String(error)}`, tone: 'warn' },
+        })
+      }).finally(() => {
+        host.setReopening(false)
+        if (!host.isDisposed()) host.commit(host.getView())
+      })
+      return NONE
+    }
     if (host.isReopening() || host.options.reopen === undefined) return NONE
     host.setReopening(true)
     host.commit(host.getView())
     void host.options.reopen().then(() => {
       if (host.isDisposed()) return
       host.setConnected(true)
+      host.resetRunRevision?.()
       const view = host.getView()
       host.commit(appendReceipt(withRunFacts(patchStatus({ ...view, flash: null }, { state: 'idle', amount: null, hint: HINT_IDLE }), host.options.runs?.current() ?? view.runs), 'Magic Code 已连接，正在刷新当前会话。草稿未发送。'))
       host.readHistory()

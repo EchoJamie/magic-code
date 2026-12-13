@@ -8,9 +8,10 @@ import type {
   SessionId,
   SpinnerStyle,
   StatusLineConfig,
+  WorkContextSnapshot,
 } from '@magic/contracts'
 import type { RoundTiming } from '../boards/conversation/round.ts'
-import type { ShellStatus, ShellView } from '../view.ts'
+import type { ShellStatus, ShellView, TargetStatusView } from '../view.ts'
 
 export type StatusSlice = {
   readonly status: ShellStatus
@@ -28,6 +29,8 @@ export type StatusSlice = {
   /** 动效图标风格（2026-12-04）——`off` 即「无动效」。 */
   readonly spinnerStyle: SpinnerStyle
   readonly turnDuration: 'elapsed' | 'active'
+  readonly targetContext: WorkContextSnapshot | undefined
+  readonly targetStatus: TargetStatusView | null | undefined
 }
 
 export function selectStatusSlice(view: ShellView): StatusSlice {
@@ -46,6 +49,8 @@ export function selectStatusSlice(view: ShellView): StatusSlice {
     voice: view.voice,
     spinnerStyle: view.spinnerStyle,
     turnDuration: view.turnDuration,
+    targetContext: view.targetContext,
+    targetStatus: view.targetStatus,
   }
 }
 
@@ -64,6 +69,8 @@ export function statusSliceEqual(a: StatusSlice, b: StatusSlice): boolean {
     a.compactions === b.compactions &&
     a.voice === b.voice &&
     a.spinnerStyle === b.spinnerStyle &&
-    a.turnDuration === b.turnDuration
+    a.turnDuration === b.turnDuration &&
+    a.targetContext === b.targetContext &&
+    a.targetStatus === b.targetStatus
   )
 }

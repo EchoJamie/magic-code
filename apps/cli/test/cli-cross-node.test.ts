@@ -16,12 +16,15 @@ import {
   softwareSource,
   startManager,
   type ExecutorLauncher,
+  type ExecutorToManager,
   type Manager,
   type ManagerClient,
+  type ManagerToExecutor,
 } from '@magic/host'
 import { loadConfig, setClusterListen } from '@magic/state'
-import { connectTerminal, parseArgs, resolveCliNodeTarget } from '../src/cli.ts'
+import { connectTerminal, parseArgs, resolveCliNodeTarget, runAppScript } from '../src/cli.ts'
 import { startupResumeNotes, terminalConnection, terminalOptions } from '../src/run/terminal.ts'
+import { localLinks } from './executor-test-channel.ts'
 
 const NODE_A = '1'.repeat(64)
 const NODE_B = '2'.repeat(64)
@@ -100,6 +103,15 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
           enabled: false,
           state: 'offline',
         },
+        {
+          nodeId: '5'.repeat(64),
+          name: 'inbound-mini',
+          paired: true,
+          enabled: false,
+          state: 'online',
+          direction: 'inbound',
+          summary: { nodeId: '5'.repeat(64), name: 'inbound-mini', dataLocation: '/in', softwareVersion: SOFTWARE_VERSION, clusterProtocol: 'magic-cluster.v1' },
+        },
       ],
     }
 
@@ -112,6 +124,10 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
     expect(resolveCliNodeTarget('mac-stu', projection, { requireOnline: false })).toEqual({ ok: true, nodeId: NODE_C })
     expect(resolveCliNodeTarget('mac-stu', projection, { requireOnline: true }).ok).toBe(false)
 
+    // P0-C1: 入站配对在线节点 enabled=false 但 state=online，不应被误判为“已暂停”
+    expect(resolveCliNodeTarget('inbound-mini', projection)).toEqual({ ok: true, nodeId: '5'.repeat(64) })
+    expect(resolveCliNodeTarget('inbound-mini', projection, { requireOnline: true })).toEqual({ ok: true, nodeId: '5'.repeat(64) })
+
     const ambiguous = resolveCliNodeTarget('mac-', projection)
     expect(ambiguous.ok).toBe(false)
     if (!ambiguous.ok) expect(ambiguous.error).toContain('匹配多个对端')
@@ -121,6 +137,16 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
     if (!paused.ok) expect(paused.error).toContain('暂停')
 
     expect(resolveCliNodeTarget('non-existent', projection).ok).toBe(false)
+  })
+
+  test('CLI --help 示例对 ~/project 加单引号避免本机壳提前展开', async () => {
+    const proc = Bun.spawn([process.execPath, join(import.meta.dir, '../src/cli.ts'), '--help'], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const [out, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
+    expect(code).toBe(0)
+    expect(out).toContain("--workspace '~/project'")
   })
 
   test('startupResumeNotes 为远端接回与多候选歧义补全 [nodeName] 标记', () => {
@@ -228,6 +254,34 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
     expect(opts.contextWindow).toBeNull()
     expect(opts.receipts).toContain('远端节点尚未配置供应商')
     expect(opts.receipts?.some((r) => r.includes('mac-mini'))).toBe(true)
+
+    // 远端上下文带 model.choice 时应透传给 TUI，且不把本机 cwd 塞进 workspaceRoots
+    const remoteWithModel: WorkContextSnapshot = {
+      ...remoteCtx,
+      model: { choice: 'spell', provider: 'remote-p', model: 'remote-m' },
+    }
+    const optsWithModel = await terminalOptions({
+      client: stubClient(remoteWithModel, false),
+      loaded,
+      magic,
+      cwd,
+    })
+    expect(optsWithModel.modelChoice).toBe('spell')
+    expect(optsWithModel.workspaceRoots).toEqual(['/Users/mini/work/app'])
+
+    // P0-C6: Entry 在线但远端目标离线时，terminalConnection.reopen 触发 clusterAction reconnect 而非发送 session.list
+    const sentWhenRemoteOffline: unknown[] = []
+    const clusterActions: unknown[] = []
+    const offlineRemoteClient: ManagerClient = {
+      ...stubClient(remoteCtx, false),
+      targetStatus: { nodeId: NODE_B, nodeName: 'mac-mini', state: 'offline', message: '对端断开' },
+      send: (cmd) => { sentWhenRemoteOffline.push(cmd) },
+      clusterAction: (action, reqId) => { clusterActions.push(action); return reqId ?? 'req-x' },
+    }
+    const offlineConn = terminalConnection(offlineRemoteClient, async () => secondClient, 'sess-1')
+    await offlineConn.reopen()
+    expect(clusterActions).toEqual([{ type: 'reconnect', nodeId: NODE_B }])
+    expect(sentWhenRemoteOffline).toEqual([])
   })
 
   test('connectTerminal 与 connectManager 解析 --node/--workspace 接入远端且不转发本机 environment', async () => {
@@ -330,5 +384,105 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
     expect(conn.client.workContext?.origin.nodeId).toBe(workerNodeId)
     expect(conn.client.workContext?.workspace).toEqual([realpathSync(workerWorkspace)])
     expect(entryMgr.identity.serviceInstance).not.toBe(workerMgr.identity.serviceInstance)
+  })
+
+  test('runAppScript 在远端节点中途离线时立即报错中止而非死等 120s', async () => {
+    const entryMagic = makeTempMagic('script-entry')
+    const workerMagic = makeTempMagic('script-worker')
+    const portA = reservePort()
+    const portB = reservePort()
+    await setClusterListen(entryMagic, { host: '127.0.0.1', port: portA, enabled: true })
+    await setClusterListen(workerMagic, { host: '127.0.0.1', port: portB, enabled: true })
+
+    const workerWorkspace = join(workerMagic.base, 'remote-script-proj')
+    mkdirSync(workerWorkspace, { recursive: true })
+    const scriptFile = join(entryMagic.base, 'test.script.json')
+    await Bun.write(scriptFile, JSON.stringify({ inputs: ['hello'], timeoutMs: 30_000 }))
+
+    const hangingLauncher: ExecutorLauncher = {
+      spawn() {
+        const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
+        const exitListeners: Array<(reason: string) => void> = []
+        return {
+          link,
+          onExit(listener) { exitListeners.push(listener) },
+          cancel() {
+            agentLink.close()
+            link.close()
+            for (const l of exitListeners.splice(0)) l('cancelled')
+          },
+        }
+      },
+    }
+
+    const entryPaths = runPathsOf(entryMagic, tmpdir())
+    const workerPaths = runPathsOf(workerMagic, tmpdir())
+    const startedEntry = await startManager({ paths: entryPaths, magic: entryMagic, nodeName: 'entry-script', launch: hangingLauncher })
+    const startedWorker = await startManager({ paths: workerPaths, magic: workerMagic, nodeName: 'worker-script', launch: hangingLauncher })
+    if (startedEntry.role !== 'manager' || startedWorker.role !== 'manager') throw new Error('startManager failed')
+    cleanups.push(async () => {
+      startedEntry.manager.stop('cleanup')
+      await startedEntry.manager.waitUntilExit()
+    }, async () => {
+      startedWorker.manager.stop('cleanup')
+      await startedWorker.manager.waitUntilExit()
+    })
+
+    const obsWorker = await connectClusterObserver(workerMagic)
+    const obsEntry = await connectClusterObserver(entryMagic)
+    if (!obsWorker || !obsEntry) throw new Error('cluster observer unavailable')
+    cleanups.push(() => obsWorker.close(), () => obsEntry.close())
+
+    const exported = await obsWorker.applyAction({ type: 'invite.export' })
+    const workerNodeId = exported.nodeId ?? obsWorker.current().nodeId!
+    await obsEntry.applyAction({
+      type: 'invite.import',
+      invite: exported.encodedInvite!,
+      endpoint: `127.0.0.1:${portB}`,
+      label: 'script-worker',
+    })
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('peer online timeout')), 5_000)
+      const check = (p: ClusterProjection) => {
+        if (p.peers.some((peer) => peer.nodeId === workerNodeId && peer.state === 'online')) {
+          clearTimeout(timer)
+          unsub()
+          resolve()
+        }
+      }
+      const unsub = obsEntry.subscribe(check)
+      check(obsEntry.current())
+    })
+
+    // 启动脚本后暂停对端节点触发 target.status='offline'，验证 runAppScript 立即中止而非死等 120s
+    const scriptPromise = runAppScript(
+      { ...parseArgs(['--node', 'script-worker', '--workspace', workerWorkspace, '--script', scriptFile]), script: scriptFile },
+      {
+        env: { MAGIC_HOME: entryMagic.home },
+        expectedInstance: { base: entryMagic.base },
+        home: entryMagic.home,
+        control: async () => ({
+          state: 'ready',
+          base: entryMagic.base,
+          alive: true,
+          record: {
+            ...startedEntry.manager.identity,
+            socket: entryPaths.socket,
+            lifecycle: 'standalone',
+            state: 'ready',
+            pid: process.pid,
+            startedAt: Date.now(),
+          },
+        }),
+      },
+    )
+
+    setTimeout(() => {
+      void obsEntry.applyAction({ type: 'peer.enabled', nodeId: workerNodeId, enabled: false })
+    }, 150)
+
+    const startedAt = Date.now()
+    await expect(scriptPromise).rejects.toThrow(/已离线/)
+    expect(Date.now() - startedAt).toBeLessThan(4_000)
   })
 })

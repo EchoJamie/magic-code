@@ -15,6 +15,7 @@ import {
 export type TargetControllerDeps = {
   readonly target: TargetPort | undefined
   readonly cluster: ClusterPort | undefined
+  readonly isConnected?: () => boolean
   readonly getView: () => ShellView
   readonly commit: (view: ShellView) => void
   readonly showToast: (message: string, tone: 'ok' | 'info' | 'warn' | 'danger') => void
@@ -30,6 +31,7 @@ export type TargetController = {
   readonly openTarget: () => void
   readonly selectRow: (value: string) => void
   readonly handleSlash: (from: ShellView, arg: string) => ShellView
+  readonly refreshActiveTargetView: (projection: ClusterProjection) => void
 }
 
 function peerDisplayName(peer: ClusterPeerStatus): string {
@@ -55,9 +57,52 @@ function contextSummaryLabel(context: WorkContextSnapshot | undefined): string {
 }
 
 function clearTargetDraft(from: ShellView): ShellView {
-  return from.draft.startsWith('/target')
+  return from.draft.trimStart().startsWith('/target')
     ? { ...from, draft: '', caret: 0, refs: [], completion: null }
     : from
+}
+
+function splitNodeAndPath(
+  trimmed: string,
+  projection: ClusterProjection | undefined,
+): { readonly nodeToken: string; readonly pathToken: string } {
+  const lower = trimmed.toLowerCase()
+  const candidates: string[] = ['local', '本机']
+  if (projection?.nodeId) candidates.push(projection.nodeId)
+  for (const peer of projection?.peers ?? []) {
+    candidates.push(peer.nodeId)
+    for (const raw of [peer.label, peer.summary?.name, peer.name]) {
+      const name = raw?.trim()
+      if (name) candidates.push(name)
+    }
+  }
+
+  // 最长精确节点名/ID 优先匹配，再切分尾随路径（支持含空格的节点备注或名称）。
+  const sorted = [...new Set(candidates)].sort((a, b) => b.length - a.length)
+  for (const cand of sorted) {
+    const candLower = cand.toLowerCase()
+    if (lower === candLower) {
+      return { nodeToken: trimmed, pathToken: '' }
+    }
+    if (lower.startsWith(candLower) && /\s/.test(trimmed[cand.length] ?? '')) {
+      return {
+        nodeToken: trimmed.slice(0, cand.length),
+        pathToken: trimmed.slice(cand.length).trim(),
+      }
+    }
+  }
+
+  // 若无精确命中，但整串可按前缀匹配唯一或歧义节点（例如含空格节点名的前半段），不强拆空格。
+  const wholeMatch = resolvePeerQuery(trimmed, projection)
+  if (wholeMatch.kind !== 'missing') {
+    return { nodeToken: trimmed, pathToken: '' }
+  }
+
+  const spaceAt = trimmed.search(/\s+/)
+  return {
+    nodeToken: spaceAt === -1 ? trimmed : trimmed.slice(0, spaceAt),
+    pathToken: spaceAt === -1 ? '' : trimmed.slice(spaceAt).trim(),
+  }
 }
 
 function resolvePeerQuery(
@@ -123,6 +168,12 @@ function peerMetaText(peer: ClusterPeerStatus): string {
 export function createTargetController(deps: TargetControllerDeps): TargetController {
   let activeNodeId: ClusterNodeId | undefined
   let activeNodeLabel = '本机'
+  let switchInFlight = false
+  let customPromptToken = 0
+  let customRequestSeq = 0
+  let inFlightCustomReq: number | null = null
+
+  const entryConnected = (): boolean => deps.isConnected?.() ?? true
 
   const buildNodePicker = (projection: ClusterProjection | undefined, selected = 0): Picker => {
     const currentContext = deps.target?.currentContext() ?? deps.getView().targetContext
@@ -230,27 +281,48 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
     }
   }
 
-  const performSwitch = async (nodeId: ClusterNodeId | undefined, workspace: string | undefined): Promise<boolean> => {
+  const performSwitch = async (
+    nodeId: ClusterNodeId | undefined,
+    workspace: string | undefined,
+    options: { readonly isCancelled?: () => boolean } = {},
+  ): Promise<boolean> => {
     if (deps.target === undefined) {
       deps.showToast('当前连接不支持工作目标切换', 'warn')
       return false
     }
-    const res = await deps.target.switchTarget({
-      ...(nodeId === undefined ? {} : { nodeId }),
-      ...(workspace === undefined ? {} : { workspace }),
-      mode: 'new',
-    })
-    if (!res.ok) {
-      deps.showToast(res.error, 'warn')
+    if (!entryConnected()) {
+      deps.showToast('Engine 未连接；草稿保留，按 Ctrl+R 重连', 'warn')
       return false
     }
-    deps.collapseToInput()
-    deps.onSwitched(res.context)
-    deps.showToast(
-      `已切换到 ${res.context.origin.isRemote ? `[${res.context.origin.nodeName}] ` : '本机 '}${res.context.workspace.join(' ＋ ')}`,
-      'ok',
-    )
-    return true
+    if (switchInFlight) return false
+    switchInFlight = true
+    try {
+      const res = await deps.target.switchTarget({
+        ...(nodeId === undefined ? {} : { nodeId }),
+        ...(workspace === undefined ? {} : { workspace }),
+        mode: 'new',
+      })
+      if (options.isCancelled?.() === true) return false
+      if (!res.ok) {
+        deps.showToast(res.error, 'warn')
+        return false
+      }
+      deps.closePrompt()
+      deps.collapseToInput()
+      deps.onSwitched(res.context)
+      deps.showToast(
+        `已切换到 ${res.context.origin.isRemote ? `[${res.context.origin.nodeName}] ` : '本机 '}${res.context.workspace.join(' ＋ ')}`,
+        'ok',
+      )
+      return true
+    } catch (error) {
+      if (options.isCancelled?.() !== true) {
+        deps.showToast(error instanceof Error ? error.message : String(error), 'warn')
+      }
+      return false
+    } finally {
+      switchInFlight = false
+    }
   }
 
   const openWorkspacesFor = (nodeId: ClusterNodeId | undefined, nodeLabel: string): void => {
@@ -279,6 +351,8 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
     if (deps.target === undefined) return
     const targetNodeId = activeNodeId
     const targetLabel = activeNodeLabel
+    const promptToken = ++customPromptToken
+    inFlightCustomReq = null
     deps.enterLayer()
     deps.openPrompt({
       label: `${targetLabel} · 输入工作区路径`,
@@ -287,22 +361,55 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
       caret: 0,
       placeholder: targetNodeId === undefined ? '例如 /Users/name/project' : '输入远端节点上的工作区目录路径',
       submit: () => null,
+      change: () => {
+        // 用户修改路径后作废旧在途校验/切换，允许直接重新提交。
+        if (customPromptToken === promptToken) inFlightCustomReq = null
+      },
       local: (raw: string) => {
+        if (inFlightCustomReq !== null) return
         const candidate = raw.trim()
         if (candidate === '') {
           deps.showToast('工作区路径不能为空', 'warn')
           return
         }
-        void deps.target?.validateWorkspace(candidate, targetNodeId).then((check) => {
-          if (!check.ok) {
-            deps.showToast(check.error, 'warn')
-            return
+        const reqToken = ++customRequestSeq
+        inFlightCustomReq = reqToken
+        const isCancelled = (): boolean =>
+          inFlightCustomReq !== reqToken
+          || customPromptToken !== promptToken
+          || deps.getView().dock.kind !== 'prompt'
+
+        void (async () => {
+          try {
+            const check = await deps.target?.validateWorkspace(candidate, targetNodeId)
+            if (isCancelled() || check === undefined) return
+            if (!check.ok) {
+              deps.showToast(check.error, 'warn')
+              return
+            }
+            await performSwitch(targetNodeId, check.resolvedPath, { isCancelled })
+          } catch (error) {
+            if (!isCancelled()) {
+              deps.showToast(error instanceof Error ? error.message : String(error), 'warn')
+            }
+          } finally {
+            if (inFlightCustomReq === reqToken) inFlightCustomReq = null
           }
-          deps.closePrompt()
-          void performSwitch(targetNodeId, check.resolvedPath)
-        })
+        })()
       },
     })
+  }
+
+  const refreshActiveTargetView = (projection: ClusterProjection): void => {
+    const latest = deps.getView()
+    if (!isOverlayRoute(latest.dock, 'target-node') || latest.dock.kind !== 'picker') return
+    const heldValue = latest.dock.picker.rows[latest.dock.picker.selected]?.value
+    const nextPicker = buildNodePicker(projection, latest.dock.picker.selected)
+    const heldIndex = heldValue === undefined ? -1 : nextPicker.rows.findIndex((row) => row.value === heldValue)
+    deps.commit(openPicker(latest, {
+      ...nextPicker,
+      selected: heldIndex !== -1 ? heldIndex : nextPicker.selected,
+    }))
   }
 
   const openNodePicker = (): void => {
@@ -310,20 +417,22 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
       deps.showToast('当前连接不支持 /target 工作节点切换', 'warn')
       return
     }
+    if (!entryConnected()) {
+      deps.showToast('Engine 未连接；草稿保留，按 Ctrl+R 重连', 'warn')
+      return
+    }
     const baseView = clearTargetDraft(deps.getView())
     deps.commit(openPicker(baseView, buildNodePicker(deps.cluster?.current())))
     if (deps.cluster !== undefined) {
       void deps.cluster.refresh().then((next) => {
-        const latest = deps.getView()
-        if (!isOverlayRoute(latest.dock, 'target-node')) return
-        const selected = latest.dock.kind === 'picker' ? latest.dock.picker.selected : 0
-        deps.commit(openPicker(latest, buildNodePicker(next, selected)))
+        refreshActiveTargetView(next)
       }).catch(() => undefined)
     }
   }
 
   return {
     openTarget: () => openNodePicker(),
+    refreshActiveTargetView,
 
     selectRow: (value: string) => {
       const view = deps.getView()
@@ -356,19 +465,19 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
     },
 
     handleSlash: (from: ShellView, arg: string): ShellView => {
+      const trimmed = arg.trim()
+      if (trimmed !== 'status' && !entryConnected()) {
+        return { ...from, toast: { message: 'Engine 未连接；草稿保留，按 Ctrl+R 重连', tone: 'warn' } }
+      }
       const baseView = clearTargetDraft(from)
       if (deps.target === undefined) {
         return { ...baseView, toast: { message: '当前运行模式不支持跨节点目标切换', tone: 'warn' } }
       }
-      const trimmed = arg.trim()
       if (trimmed === '') {
         const opened = openPicker(baseView, buildNodePicker(deps.cluster?.current()))
         if (deps.cluster !== undefined) {
           void deps.cluster.refresh().then((next) => {
-            const latest = deps.getView()
-            if (!isOverlayRoute(latest.dock, 'target-node')) return
-            const selected = latest.dock.kind === 'picker' ? latest.dock.picker.selected : 0
-            deps.commit(openPicker(latest, buildNodePicker(next, selected)))
+            refreshActiveTargetView(next)
           }).catch(() => undefined)
         }
         return opened
@@ -380,11 +489,8 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
         return appendOutput(baseView, '当前工作目标', formatTargetStatusLines(ctx, status))
       }
 
-      const spaceAt = trimmed.search(/\s+/)
-      const nodeToken = spaceAt === -1 ? trimmed : trimmed.slice(0, spaceAt)
-      const pathToken = spaceAt === -1 ? '' : trimmed.slice(spaceAt).trim()
-
       const applyResolved = (projection: ClusterProjection | undefined): void => {
+        const { nodeToken, pathToken } = splitNodeAndPath(trimmed, projection)
         const match = resolvePeerQuery(nodeToken, projection)
         if (match.kind === 'local') {
           void performSwitch(undefined, pathToken === '' ? undefined : pathToken)
@@ -398,7 +504,7 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
           deps.showToast(`节点名「${nodeToken}」匹配多个对端（${match.names.join('、')}），请给出更精确名称`, 'warn')
           return
         }
-        if (!match.peer.enabled) {
+        if (!match.peer.enabled && match.peer.state !== 'online') {
           deps.showToast(`节点「${peerDisplayName(match.peer)}」已暂停；请先到 /cluster 恢复连接`, 'warn')
           return
         }
