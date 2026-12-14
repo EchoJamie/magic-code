@@ -66,7 +66,7 @@ export type ManagerClient = {
   readonly resume: ResumeResolution | undefined
   readonly workContext: WorkContextSnapshot | undefined
   readonly targetStatus: TargetStatusEvent | undefined
-  onWorkContext(listener: (context: WorkContextSnapshot) => void): () => void
+  onWorkContext(listener: (context: WorkContextSnapshot, meta?: { readonly switched?: boolean }) => void): () => void
   onTargetStatus(listener: (status: TargetStatusEvent) => void): () => void
   switchTarget(input: SwitchTargetInput): Promise<SwitchTargetResult>
   listWorkspaces(nodeId?: ClusterNodeId): Promise<WorkspaceListResult>
@@ -124,7 +124,7 @@ function establishesWork(cmd: Command): boolean {
   return (cmd.type === 'input.submit' && cmd.local !== true)
     || (cmd.type === 'collaboration.input' && cmd.input.local !== true)
     || cmd.type === 'collaboration.resume'
-    || (cmd.type === 'input.manage' && cmd.action === 'continue')
+    || (cmd.type === 'input.manage' && (cmd.action === 'continue' || cmd.action === 'consume' || cmd.action === 'retry'))
 }
 
 /** 无监听端点返回 undefined；握手拒绝、身份不符和超时均具体报错，不能冒充离线重开 App。 */
@@ -172,7 +172,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
   let workContextRevision = 0
   let latestTargetStatus: TargetStatusEvent | undefined
   let targetStatusRevision = 0
-  const workContextListeners: ((context: WorkContextSnapshot) => void)[] = []
+  const workContextListeners: ((context: WorkContextSnapshot, meta?: { readonly switched?: boolean }) => void)[] = []
   const targetStatusListeners: ((status: TargetStatusEvent) => void)[] = []
   const pendingSwitches = new Map<string, { readonly resolve: (res: SwitchTargetResult) => void; readonly timer: ReturnType<typeof setTimeout> }>()
   const pendingWorkspaceLists = new Map<string, { readonly resolve: (res: WorkspaceListResult) => void; readonly timer: ReturnType<typeof setTimeout> }>()
@@ -229,7 +229,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
             latestTargetStatus = undefined
             targetStatusRevision += 1
           }
-          for (const listener of [...workContextListeners]) listener(message.context)
+          for (const listener of [...workContextListeners]) listener(message.context, { switched: true })
           pending?.resolve({ ok: true, context: message.context })
         } else {
           pending?.resolve({ ok: false, error: message.error ?? '目标切换失败' })

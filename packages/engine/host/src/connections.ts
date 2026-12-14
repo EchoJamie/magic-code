@@ -36,10 +36,21 @@ const BUFFERED_EVENT_LIMIT = 500
 type ConnectionState = {
   -readonly [K in keyof ClientConn]: ClientConn[K]
 } & {
+  selectionRevision: number
   readRevision: number
   readingSession: string | null
   awaiting: number | null
   buffered: KernelEvent[]
+}
+
+/** 仅真正空白且未受理任务的预热件才可被换绑/切目标请退，避免杀掉刚采纳但尚未收到异步 bound 回执的执行者。 */
+function isUnusedPrewarm(executor: Executor): boolean {
+  return (
+    executor.run.session === null
+    && !executor.run.busy
+    && !executor.run.turnActive
+    && !executor.run.stopping
+  )
 }
 
 /** 终端连接、执行代绑定与快照水位；断开连接不取消执行。 */
@@ -78,6 +89,7 @@ export function createClientConnections(
   function dropClient(id: number): void {
     const conn = clients.get(id)
     if (conn === undefined) return
+    conn.selectionRevision += 1
     releaseTarget(conn)
     clients.delete(id)
     conn.awaiting = null
@@ -90,8 +102,9 @@ export function createClientConnections(
 
   function bind(client: ClientConn, executor: Executor): void {
     const conn = client as ConnectionState
+    conn.selectionRevision += 1
     // **预热件让位**（三期）：换绑到别的执行者时，原本挂着的空白预热件就地请退（没干过活）。
-    if (conn.target !== undefined && conn.target !== executor && conn.target.run.session === null && !conn.target.run.stopping) {
+    if (conn.target !== undefined && conn.target !== executor && isUnusedPrewarm(conn.target)) {
       if (onRetirePrewarm !== undefined) {
         onRetirePrewarm(conn.target, '连接已换绑，预热件让位')
       } else {
@@ -216,6 +229,7 @@ export function createClientConnections(
         localEnvironment: {},
         collaborationMember: undefined,
         target: undefined,
+        selectionRevision: 0,
         awaiting: null,
         buffered: [],
         readRevision: 0,
@@ -227,8 +241,12 @@ export function createClientConnections(
       clients.set(client.id, client as ConnectionState)
     },
     dropClient, bind, syncTarget, retrySnapshot, onSnapshot, publish, detach, watching,
+    selectionRevision(client: ClientConn): number {
+      return (client as ConnectionState).selectionRevision
+    },
     updateCwd(client: ClientConn, cwd: string, explicitWorkspace?: string): void {
       const conn = client as ConnectionState
+      conn.selectionRevision += 1
       conn.cwd = cwd
       conn.explicitWorkspace = explicitWorkspace
     },
@@ -247,11 +265,13 @@ export function createClientConnections(
     /** 旧执行实例收尾期间保留所选会话，新输入由管理者持有。 */
     unbind(client: ClientConn): void {
       const conn = client as ConnectionState
+      conn.selectionRevision += 1
       releaseTarget(conn)
     },
     /** 跨节点/本地目标切换时安静释放本地附着，不终止原会话进程。 */
     detachSelection(client: ClientConn): void {
       const conn = client as ConnectionState
+      conn.selectionRevision += 1
       releaseTarget(conn)
       conn.selectedSession = null
       conn.readRevision += 1
@@ -260,9 +280,10 @@ export function createClientConnections(
     },
     selectSession(client: ClientConn, session: string | null): void {
       const conn = client as ConnectionState
+      conn.selectionRevision += 1
       // **预热件让位**（三期）：目标转向**另一条会话**时，挂着会话的空白预热件请退；
       // 而开新会话（session=null）时**预热件保留配对**——首条消息仍由它接手。
-      if (session !== null && conn.target !== undefined && conn.target.run.session === null && !conn.target.run.stopping) {
+      if (session !== null && conn.target !== undefined && isUnusedPrewarm(conn.target)) {
         if (onRetirePrewarm !== undefined) {
           onRetirePrewarm(conn.target, '连接已转向其它会话，预热件让位')
         } else {
@@ -270,7 +291,7 @@ export function createClientConnections(
           send(conn.target, { t: 'bye', why: '连接已转向其它会话，预热件让位' })
         }
       }
-      if (session === null && conn.target !== undefined && conn.target.run.session === null && !conn.target.run.stopping) {
+      if (session === null && conn.target !== undefined && isUnusedPrewarm(conn.target)) {
         // 预热件不解绑：选中的会话清空，但连接与预热执行者的配对留着（下一句话还归它）。
         conn.selectedSession = null
         changed()

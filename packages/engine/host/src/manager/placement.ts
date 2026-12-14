@@ -187,7 +187,7 @@ export function installPlacement(ctx: ManagerContext): void {
   /** 送一条**命令**——`send` 的那一层皮（读起来仍是「送一条命令」）。 */
   function deliver(executor: Executor, command: Command): void {
     // 旧菜单观察到的责任在下一次输入受理时失效，即使复用同一执行者也不能误停下一轮。
-    if (command.type === 'input.submit' || (command.type === 'input.manage' && command.action === 'continue')) {
+    if (command.type === 'input.submit' || (command.type === 'input.manage' && (command.action === 'continue' || command.action === 'consume'))) {
       executor.run.busy = true
       refresh(executor.run, now())
       ctx.stopGenerations.set(executor.run, ctx.nextStopGeneration++)

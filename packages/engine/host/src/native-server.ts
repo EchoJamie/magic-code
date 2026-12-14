@@ -540,8 +540,27 @@ export function createNativeServer(options: NativeServerOptions) {
             )
             break
           }
+          if (
+            message.targetServiceInstance !== undefined
+            && message.targetServiceInstance !== options.identity.serviceInstance
+          ) {
+            link.send({
+              t: 'native.stopped',
+              request: message.request,
+              session: message.session,
+              phase: 'unconfirmed',
+              note: '目标 Engine 实例已重启或变更，请刷新当前状态',
+            })
+            changed()
+            break
+          }
           const stop: NonNullable<ReturnType<typeof stops.get>> = {
-            session: message.session, gen: message.gen, service: message.serviceInstance, links: new Set([link]),
+            session: message.session,
+            gen: message.gen,
+            service: message.serviceInstance,
+            ...(message.nodeId === undefined ? {} : { nodeId: message.nodeId }),
+            ...(message.targetServiceInstance === undefined ? {} : { targetServiceInstance: message.targetServiceInstance }),
+            links: new Set([link]),
           }
           stops.set(message.request, stop)
           options.stop(message.session, message.gen, (phase, note) => {

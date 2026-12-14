@@ -52,8 +52,12 @@ export function installSettingsCommands(ctx: ManagerContext): {
   let queue = Promise.resolve()
   const workerEnv = (ctx.workerEnvironment ??= createCachedLoginEnvironment())
 
-  const settingsEnvironmentOf = (conn: ClientConn): Readonly<Record<string, string>> =>
-    conn.remotePeer === undefined ? conn.environment : workerEnv()
+  const settingsEnvironmentOf = (conn: ClientConn): Readonly<Record<string, string>> => {
+    if (conn.remotePeer !== undefined) return workerEnv()
+    if (Object.keys(conn.environment).length > 0) return conn.environment
+    if (Object.keys(conn.localEnvironment).length > 0) return conn.localEnvironment
+    return workerEnv()
+  }
 
   const emitTo = <K extends EventKind>(conn: ClientConn, session: string, kind: K, data: EventDataOf[K]): void => {
     if (conn.link.closed) return

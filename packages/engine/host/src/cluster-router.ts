@@ -535,6 +535,7 @@ export function createClusterRouter(options: {
       }
       flushHandle = { peerNodeId, connEpoch, abort: abortOutbound }
       flushingStreams.add(flushHandle)
+      const closeFlushDeadline = Date.now() + STREAM_CLOSE_FLUSH_TIMEOUT_MS
       closeFlushTimer = setTimeout(() => {
         abortOutbound()
       }, STREAM_CLOSE_FLUSH_TIMEOUT_MS)
@@ -542,16 +543,20 @@ export function createClusterRouter(options: {
       normalOutbound.push(async () => {
         if (closed || outboundAborted || !epochCurrent()) return
         let sent = options.cluster.sendToPeer(peerNodeId, closeFrame, 'normal')
-        if (!sent && options.cluster.getPeer(peerNodeId)?.state === 'online' && epochCurrent()) {
+        if (!sent) {
           const neededBytes = Buffer.byteLength(JSON.stringify(closeFrame), 'utf8')
-          const ready = await options.cluster.waitForPeerCapacity(
-            peerNodeId,
-            neededBytes,
-            'normal',
-            STREAM_CLOSE_FLUSH_TIMEOUT_MS,
-          )
-          if (ready && !closed && !outboundAborted && epochCurrent()) {
-            options.cluster.sendToPeer(peerNodeId, closeFrame, 'normal')
+          for (let attempt = 0; attempt < 64 && !sent && !closed && !outboundAborted && epochCurrent(); attempt += 1) {
+            if (options.cluster.getPeer(peerNodeId)?.state !== 'online') break
+            const remainingMs = closeFlushDeadline - Date.now()
+            if (remainingMs <= 0) break
+            const ready = await options.cluster.waitForPeerCapacity(
+              peerNodeId,
+              neededBytes,
+              'normal',
+              remainingMs,
+            )
+            if (!ready || closed || outboundAborted || !epochCurrent()) break
+            sent = options.cluster.sendToPeer(peerNodeId, closeFrame, 'normal')
           }
         }
         abortOutbound()
@@ -585,8 +590,9 @@ export function createClusterRouter(options: {
             let ok = options.cluster.sendToPeer(peerNodeId, frame, 'normal')
             if (!ok) {
               const neededBytes = Buffer.byteLength(JSON.stringify(frame), 'utf8')
-              const ready = await options.cluster.waitForPeerCapacity(peerNodeId, neededBytes, 'normal')
-              if (ready && !closed && !outboundAborted && epochCurrent()) {
+              for (let attempt = 0; attempt < 6 && !ok; attempt += 1) {
+                const ready = await options.cluster.waitForPeerCapacity(peerNodeId, neededBytes, 'normal')
+                if (!ready || closed || outboundAborted || !epochCurrent()) break
                 ok = options.cluster.sendToPeer(peerNodeId, frame, 'normal')
               }
             }

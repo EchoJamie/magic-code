@@ -42,6 +42,7 @@ export type ClusterGatewayOptions = {
   readonly reattachWelcomeTimeoutMs?: number
   readonly resolvePeerTimeoutMs?: number
   readonly coldStartPeerWaitMs?: number
+  readonly reattachRetryBackoffMs?: readonly number[]
 }
 
 export type PreClientHelloResult =
@@ -91,6 +92,7 @@ export function createClusterGateway(ctx: ManagerContext, options?: ClusterGatew
   const reattachWelcomeTimeoutMs = options?.reattachWelcomeTimeoutMs ?? REATTACH_WELCOME_TIMEOUT_MS
   const resolvePeerTimeoutMs = options?.resolvePeerTimeoutMs ?? RESOLVE_PEER_RPC_TIMEOUT_MS
   const coldStartPeerWaitMs = options?.coldStartPeerWaitMs ?? COLD_START_PEER_WAIT_MS
+  const reattachRetryBackoffMs = options?.reattachRetryBackoffMs ?? REATTACH_RETRY_BACKOFF_MS
   const remoteStates = new Map<number, RemoteConnState>()
   const switchQueues = new Map<number, Promise<void>>()
 
@@ -453,9 +455,16 @@ export function createClusterGateway(ctx: ManagerContext, options?: ClusterGatew
     if (state.streamLink !== undefined && !state.streamLink.closed) return
     if (state.pendingStreamLink !== undefined && !state.pendingStreamLink.closed) return
     if (ctx.cluster.getPeer(state.targetNodeId)?.state !== 'online') return
-    if (state.reattachAttempt >= REATTACH_RETRY_BACKOFF_MS.length) return
+    if (state.reattachAttempt >= reattachRetryBackoffMs.length) {
+      emitTargetStatus(
+        state,
+        'offline',
+        `节点「${state.nodeName}」会话通道重连多次失败，请重新切换或检查远端服务`,
+      )
+      return
+    }
 
-    const delay = REATTACH_RETRY_BACKOFF_MS[state.reattachAttempt]!
+    const delay = reattachRetryBackoffMs[state.reattachAttempt]!
     state.reattachAttempt += 1
     clearReattachTimer(state)
     state.reattachTimer = setTimeout(() => {

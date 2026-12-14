@@ -63,6 +63,7 @@ const DEFAULT_BACKOFF_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 16_00
 const DEFAULT_JITTER_RATIO = 0.2
 const DEFAULT_WAKE_WATCH_INTERVAL_MS = 2_000
 const DEFAULT_WAKE_JUMP_THRESHOLD_MS = 10_000
+const MAX_PENDING_POST_WELCOME_FRAMES = 64
 
 export type ClusterSendPriority = 'high' | 'normal'
 
@@ -166,6 +167,7 @@ type OutboundAttempt = {
   superseded: boolean
   transientClose?: boolean
   handshakeTimer?: ReturnType<typeof setTimeout>
+  readonly pendingPostWelcome: string[]
 }
 
 type InboundConnection = {
@@ -755,6 +757,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       clearTimeout(attempt.handshakeTimer)
       attempt.handshakeTimer = undefined
     }
+    attempt.pendingPostWelcome.length = 0
     if (abort) {
       attempt.aborted = true
     } else {
@@ -788,6 +791,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
 
   const scheduleReconnect = (peer: PeerRuntime): void => {
     if (closed) return
+    if (peers.get(peer.nodeId) !== peer) return
     if (peer.record.target?.enabled !== true) return
     if (peer.state === 'attention') return
     if (peer.activeConn !== undefined || peer.outboundAttempt !== undefined) return
@@ -901,7 +905,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       const attempt = peer.outboundAttempt
       peer.outboundAttempt = undefined
       attempt.superseded = true
-      closeOutboundAttempt(attempt, 1000, 'superseded-by-preferred-inbound')
+      closeOutboundAttempt(attempt, 1000, 'superseded-by-preferred-inbound', false)
     }
 
     clearReconnectTimer(peer)
@@ -1034,6 +1038,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       authenticating: false,
       aborted: false,
       superseded: false,
+      pendingPostWelcome: [],
     }
     peer.outboundAttempt = attempt
 
@@ -1059,287 +1064,23 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       closeOutboundAttempt(attempt, 1008, code)
     }
 
-    ws.addEventListener('error', (event) => {
-      if (attempt.aborted || attempt.superseded || attempt.transientClose) return
-      if (isTlsFailure(event)) {
-        tlsFailed = true
-        safeLog('warn', 'cluster.outbound.tls_failed', {
-          nodeId: peer.nodeId,
-          endpoint: attempt.endpoint,
-        })
-      }
-    })
-
-    ws.addEventListener('message', (event) => {
-      if (attempt.aborted || attempt.superseded || attempt.transientClose) return
-      const data = event.data
-      if (typeof data !== 'string' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
-        failOutboundFatal('PROTOCOL_ERROR')
+    const handleAuthenticatedOutboundText = (text: string): void => {
+      if (
+        activeWrapper === undefined ||
+        activeWrapper.closed ||
+        activeWrapper.superseded ||
+        peer.activeConn !== activeWrapper
+      ) {
         return
       }
-      if (rawByteLength(data) > (attempt.authenticated ? CLUSTER_BUSINESS_MAX_FRAME_BYTES : CLUSTER_HANDSHAKE_MAX_FRAME_BYTES)) {
-        failOutboundFatal('PROTOCOL_ERROR')
-        return
-      }
-      const text = rawToText(data)
-      if (text === undefined) {
-        failOutboundFatal('PROTOCOL_ERROR')
-        return
-      }
-      const msg = decodeClusterWireMessage(text, { authenticated: attempt.authenticated })
+      const msg = decodeClusterWireMessage(text, { authenticated: true })
       if (msg === undefined) {
-        failOutboundFatal('PROTOCOL_ERROR')
+        activeWrapper.send({ t: 'error', code: 'PROTOCOL_ERROR' })
+        peer.state = 'attention'
+        peer.lastError = 'PROTOCOL_ERROR'
+        activeWrapper.close(1008, 'protocol-error')
         return
       }
-
-      if (!attempt.authenticated) {
-        if (attempt.authenticating) {
-          failOutboundFatal('PROTOCOL_ERROR')
-          return
-        }
-
-        if (!attempt.challengeReceived) {
-          if (msg.t !== 'challenge') {
-            failOutboundFatal('PROTOCOL_ERROR')
-            return
-          }
-          if (Buffer.from(msg.nonce, 'base64url').byteLength !== 32) {
-            failOutboundFatal('PROTOCOL_ERROR')
-            return
-          }
-          if (network.identity === undefined || selfNodeId === undefined) {
-            closeOutboundAttempt(attempt, 1011, 'store-unavailable', false)
-            return
-          }
-
-          attempt.challengeReceived = true
-          attempt.nonce = msg.nonce
-          const signature = signClusterHandshake(
-            {
-              direction: 'hello',
-              nonce: msg.nonce,
-              expectedNodeId: peer.nodeId,
-              role: 'peer',
-              publicKey: network.identity.publicKey,
-              name: options.name,
-              softwareVersion: options.softwareVersion,
-              accessKey: attempt.expectedAccessKey,
-            },
-            network.identity.privateKey,
-          )
-          const hello: ClusterWireMessage = {
-            t: 'hello',
-            protocol: CLUSTER_PROTOCOL,
-            role: 'peer',
-            expectedNodeId: peer.nodeId,
-            publicKey: network.identity.publicKey,
-            certificate: network.identity.certificate,
-            name: options.name,
-            softwareVersion: options.softwareVersion,
-            accessKey: attempt.expectedAccessKey,
-            signature,
-          }
-          try {
-            ws.send(JSON.stringify(hello))
-          } catch {
-            closeOutboundAttempt(attempt, 1011, 'hello-send-failed', false)
-          }
-          return
-        }
-
-        // 已发 hello，等待 welcome 或 error
-        if (msg.t === 'error') {
-          if (msg.code === 'DUPLICATE_CONNECTION') {
-            attempt.superseded = true
-            closeOutboundAttempt(attempt, 1000, 'duplicate-connection')
-            return
-          }
-          if (FATAL_CLUSTER_ERRORS.has(msg.code)) {
-            failOutboundFatal(msg.code, false)
-            return
-          }
-          // STORE_UNAVAILABLE 等瞬态错误
-          peer.lastError = msg.code
-          closeOutboundAttempt(attempt, 1011, msg.code, false)
-          return
-        }
-
-        if (msg.t !== 'welcome' || attempt.nonce === undefined || selfNodeId === undefined) {
-          failOutboundFatal('PROTOCOL_ERROR')
-          return
-        }
-
-        let derivedPeerId: ClusterNodeId
-        try {
-          derivedPeerId = clusterNodeIdOfPublicKeyB64u(msg.publicKey)
-        } catch {
-          failOutboundFatal('IDENTITY_MISMATCH')
-          return
-        }
-
-        if (
-          msg.nodeId !== peer.nodeId ||
-          derivedPeerId !== peer.nodeId ||
-          msg.publicKey !== peer.record.publicKey
-        ) {
-          failOutboundFatal('IDENTITY_MISMATCH')
-          return
-        }
-
-        const welcomeCert = verifyClusterCertificate(msg.certificate, msg.publicKey, peer.nodeId)
-        if (!welcomeCert.ok) {
-          failOutboundFatal('IDENTITY_MISMATCH')
-          return
-        }
-
-        const sigOk = verifyClusterHandshake(
-          {
-            direction: 'welcome',
-            nonce: attempt.nonce,
-            expectedNodeId: selfNodeId,
-            role: 'peer',
-            publicKey: msg.publicKey,
-            name: msg.name,
-            softwareVersion: msg.softwareVersion,
-            accessKey: null,
-          },
-          msg.signature,
-          msg.publicKey,
-        )
-        if (!sigOk) {
-          failOutboundFatal('AUTH_FAILED')
-          return
-        }
-
-        attempt.authenticating = true
-        const capturedSelfId = selfNodeId
-        const capturedEpoch = mutationEpoch
-        void commitOutboundPairing(options.magic, {
-          nodeId: peer.nodeId,
-          publicKey: msg.publicKey,
-          certificate: welcomeCert.certificatePem,
-          name: msg.name,
-          expectedAccessKey: attempt.expectedAccessKey,
-        }).then((committed) => {
-          attempt.authenticating = false
-          if (
-            attempt.aborted ||
-            attempt.superseded ||
-            closed ||
-            mutationEpoch !== capturedEpoch ||
-            ws.readyState !== WebSocket.OPEN
-          ) {
-            if (mutationEpoch !== capturedEpoch && !attempt.aborted) {
-              closeOutboundAttempt(attempt, 1000, 'mutation-superseded')
-            }
-            return
-          }
-          if (!committed.ok) {
-            if (committed.code === 'AUTH_FAILED' || committed.code === 'IDENTITY_MISMATCH') {
-              failOutboundFatal(committed.code, false)
-            } else {
-              peer.lastError = committed.error
-              closeOutboundAttempt(attempt, 1011, 'commit-failed', false)
-            }
-            return
-          }
-
-          if (!peers.has(peer.nodeId)) {
-            closeOutboundAttempt(attempt, 1000, 'peer-removed')
-            return
-          }
-
-          if (attempt.handshakeTimer !== undefined) {
-            clearTimeout(attempt.handshakeTimer)
-            attempt.handshakeTimer = undefined
-          }
-          attempt.authenticated = true
-          peer.record = committed.peer
-          network = {
-            ...network,
-            peers: {
-              ...network.peers,
-              [peer.nodeId]: committed.peer,
-            },
-          }
-          if (peer.outboundAttempt === attempt) {
-            peer.outboundAttempt = undefined
-          }
-
-          let outboundClosed = false
-          const outboundSender = createFrameSender({
-            direction: 'outbound',
-            bufferedBytes: () => (ws.readyState === WebSocket.OPEN ? ws.bufferedAmount : 0),
-            write: (payload) => {
-              if (outboundClosed || ws.readyState !== WebSocket.OPEN) {
-                outboundClosed = true
-                outboundSender.clear()
-                return false
-              }
-              try {
-                ws.send(payload)
-                return true
-              } catch {
-                conn.close(1011, 'write-failed')
-                return false
-              }
-            },
-            close: (code, reason) => conn.close(code, reason),
-            isClosed: () => outboundClosed || conn.closed || ws.readyState !== WebSocket.OPEN,
-            schedulePoll: true,
-          })
-          const conn: ActiveConnection = {
-            connId: attempt.connId,
-            direction: 'outbound',
-            initiatorNodeId: capturedSelfId,
-            closed: false,
-            superseded: false,
-            send(wireMsg, priority) {
-              if (this.closed || outboundClosed || ws.readyState !== WebSocket.OPEN) {
-                this.clear()
-                return false
-              }
-              return outboundSender.send(wireMsg, priority)
-            },
-            waitCapacity(neededBytes, priority, timeoutMs) {
-              if (this.closed || outboundClosed || ws.readyState !== WebSocket.OPEN) {
-                this.clear()
-                return Promise.resolve(false)
-              }
-              return outboundSender.waitCapacity(neededBytes, priority, timeoutMs)
-            },
-            drain() {
-              outboundSender.drain()
-            },
-            clear() {
-              this.closed = true
-              outboundClosed = true
-              outboundSender.clear()
-            },
-            close(code = 1000, reason = 'closing') {
-              if (this.closed) {
-                outboundClosed = true
-                outboundSender.clear()
-                return
-              }
-              this.closed = true
-              outboundClosed = true
-              outboundSender.clear()
-              try {
-                ws.close(code, reason)
-              } catch {
-                // ignore
-              }
-            },
-          }
-          activeWrapper = conn
-          attachAuthenticatedConnection(peer, conn)
-        })
-        return
-      }
-
-      // 已认证消息处理
-      if (activeWrapper === undefined || activeWrapper.closed || activeWrapper.superseded || peer.activeConn !== activeWrapper) return
       switch (msg.t) {
         case 'summary':
           if (msg.summary.nodeId !== peer.nodeId) {
@@ -1396,6 +1137,353 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
           dispatchPeerMessage(peer.nodeId, msg)
           return
       }
+    }
+
+    ws.addEventListener('error', (event) => {
+      if (attempt.aborted || attempt.superseded || attempt.transientClose) return
+      if (isTlsFailure(event)) {
+        tlsFailed = true
+        safeLog('warn', 'cluster.outbound.tls_failed', {
+          nodeId: peer.nodeId,
+          endpoint: attempt.endpoint,
+        })
+      }
+    })
+
+    ws.addEventListener('message', (event) => {
+      if (attempt.aborted || attempt.superseded || attempt.transientClose) return
+      const data = event.data
+      const maxBytes =
+        attempt.authenticated || attempt.authenticating
+          ? CLUSTER_BUSINESS_MAX_FRAME_BYTES
+          : CLUSTER_HANDSHAKE_MAX_FRAME_BYTES
+      if (attempt.authenticated) {
+        if (
+          activeWrapper === undefined ||
+          activeWrapper.closed ||
+          activeWrapper.superseded ||
+          peer.activeConn !== activeWrapper
+        ) {
+          return
+        }
+        if (
+          (typeof data !== 'string' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) ||
+          rawByteLength(data) > maxBytes
+        ) {
+          activeWrapper.send({ t: 'error', code: 'PROTOCOL_ERROR' })
+          peer.state = 'attention'
+          peer.lastError = 'PROTOCOL_ERROR'
+          activeWrapper.close(1008, 'protocol-error')
+          return
+        }
+        const text = rawToText(data)
+        if (text === undefined) {
+          activeWrapper.send({ t: 'error', code: 'PROTOCOL_ERROR' })
+          peer.state = 'attention'
+          peer.lastError = 'PROTOCOL_ERROR'
+          activeWrapper.close(1008, 'protocol-error')
+          return
+        }
+        handleAuthenticatedOutboundText(text)
+        return
+      }
+
+      if (typeof data !== 'string' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
+        failOutboundFatal('PROTOCOL_ERROR')
+        return
+      }
+      if (rawByteLength(data) > maxBytes) {
+        failOutboundFatal('PROTOCOL_ERROR')
+        return
+      }
+      const text = rawToText(data)
+      if (text === undefined) {
+        failOutboundFatal('PROTOCOL_ERROR')
+        return
+      }
+
+      if (attempt.authenticating) {
+        // 服务端发出 welcome 后会立即推送 summary / 业务帧或 DUPLICATE_CONNECTION；
+        // 本端异步 commitOutboundPairing 尚未落盘前暂存原始帧并在建链成功后按序回放，
+        // 避免误判 PROTOCOL_ERROR 导致双端锁死在 attention。
+        const earlyMsg = decodeClusterWireMessage(text, { authenticated: false })
+        if (earlyMsg?.t === 'error' && earlyMsg.code === 'DUPLICATE_CONNECTION') {
+          attempt.superseded = true
+          closeOutboundAttempt(attempt, 1000, 'duplicate-connection', false)
+          return
+        }
+        if (attempt.pendingPostWelcome.length >= MAX_PENDING_POST_WELCOME_FRAMES) {
+          closeOutboundAttempt(attempt, 1011, 'post-welcome-buffer-overflow', false)
+          return
+        }
+        attempt.pendingPostWelcome.push(text)
+        return
+      }
+
+      const msg = decodeClusterWireMessage(text, { authenticated: false })
+      if (msg === undefined) {
+        failOutboundFatal('PROTOCOL_ERROR')
+        return
+      }
+
+      if (!attempt.challengeReceived) {
+        if (msg.t !== 'challenge') {
+          failOutboundFatal('PROTOCOL_ERROR')
+          return
+        }
+        if (Buffer.from(msg.nonce, 'base64url').byteLength !== 32) {
+          failOutboundFatal('PROTOCOL_ERROR')
+          return
+        }
+        if (network.identity === undefined || selfNodeId === undefined) {
+          closeOutboundAttempt(attempt, 1011, 'store-unavailable', false)
+          return
+        }
+
+        attempt.challengeReceived = true
+        attempt.nonce = msg.nonce
+        const signature = signClusterHandshake(
+          {
+            direction: 'hello',
+            nonce: msg.nonce,
+            expectedNodeId: peer.nodeId,
+            role: 'peer',
+            publicKey: network.identity.publicKey,
+            name: options.name,
+            softwareVersion: options.softwareVersion,
+            accessKey: attempt.expectedAccessKey,
+          },
+          network.identity.privateKey,
+        )
+        const hello: ClusterWireMessage = {
+          t: 'hello',
+          protocol: CLUSTER_PROTOCOL,
+          role: 'peer',
+          expectedNodeId: peer.nodeId,
+          publicKey: network.identity.publicKey,
+          certificate: network.identity.certificate,
+          name: options.name,
+          softwareVersion: options.softwareVersion,
+          accessKey: attempt.expectedAccessKey,
+          signature,
+        }
+        try {
+          ws.send(JSON.stringify(hello))
+        } catch {
+          closeOutboundAttempt(attempt, 1011, 'hello-send-failed', false)
+        }
+        return
+      }
+
+      // 已发 hello，等待 welcome 或 error
+      if (msg.t === 'error') {
+        if (msg.code === 'DUPLICATE_CONNECTION') {
+          attempt.superseded = true
+          closeOutboundAttempt(attempt, 1000, 'duplicate-connection', false)
+          return
+        }
+        if (FATAL_CLUSTER_ERRORS.has(msg.code)) {
+          failOutboundFatal(msg.code, false)
+          return
+        }
+        // STORE_UNAVAILABLE 等瞬态错误
+        if (peer.activeConn === undefined) {
+          peer.lastError = msg.code
+        }
+        closeOutboundAttempt(attempt, 1011, msg.code, false)
+        return
+      }
+
+      if (msg.t !== 'welcome' || attempt.nonce === undefined || selfNodeId === undefined) {
+        failOutboundFatal('PROTOCOL_ERROR')
+        return
+      }
+
+      let derivedPeerId: ClusterNodeId
+      try {
+        derivedPeerId = clusterNodeIdOfPublicKeyB64u(msg.publicKey)
+      } catch {
+        failOutboundFatal('IDENTITY_MISMATCH')
+        return
+      }
+
+      if (
+        msg.nodeId !== peer.nodeId ||
+        derivedPeerId !== peer.nodeId ||
+        msg.publicKey !== peer.record.publicKey
+      ) {
+        failOutboundFatal('IDENTITY_MISMATCH')
+        return
+      }
+
+      const welcomeCert = verifyClusterCertificate(msg.certificate, msg.publicKey, peer.nodeId)
+      if (!welcomeCert.ok) {
+        failOutboundFatal('IDENTITY_MISMATCH')
+        return
+      }
+
+      const sigOk = verifyClusterHandshake(
+        {
+          direction: 'welcome',
+          nonce: attempt.nonce,
+          expectedNodeId: selfNodeId,
+          role: 'peer',
+          publicKey: msg.publicKey,
+          name: msg.name,
+          softwareVersion: msg.softwareVersion,
+          accessKey: null,
+        },
+        msg.signature,
+        msg.publicKey,
+      )
+      if (!sigOk) {
+        failOutboundFatal('AUTH_FAILED')
+        return
+      }
+
+      attempt.authenticating = true
+      const capturedSelfId = selfNodeId
+      const capturedEpoch = mutationEpoch
+      void commitOutboundPairing(options.magic, {
+        nodeId: peer.nodeId,
+        publicKey: msg.publicKey,
+        certificate: welcomeCert.certificatePem,
+        name: msg.name,
+        expectedAccessKey: attempt.expectedAccessKey,
+      }).then((committed) => {
+        attempt.authenticating = false
+        if (
+          attempt.aborted ||
+          attempt.superseded ||
+          attempt.transientClose ||
+          closed ||
+          mutationEpoch !== capturedEpoch ||
+          ws.readyState !== WebSocket.OPEN
+        ) {
+          attempt.pendingPostWelcome.length = 0
+          if (mutationEpoch !== capturedEpoch && !attempt.aborted) {
+            closeOutboundAttempt(attempt, 1000, 'mutation-superseded')
+          }
+          return
+        }
+        if (!committed.ok) {
+          attempt.pendingPostWelcome.length = 0
+          if (committed.code === 'AUTH_FAILED' || committed.code === 'IDENTITY_MISMATCH') {
+            failOutboundFatal(committed.code, false)
+          } else {
+            if (peer.activeConn === undefined) {
+              peer.lastError = committed.error
+            }
+            closeOutboundAttempt(attempt, 1011, 'commit-failed', false)
+          }
+          return
+        }
+
+        if (!peers.has(peer.nodeId)) {
+          attempt.pendingPostWelcome.length = 0
+          closeOutboundAttempt(attempt, 1000, 'peer-removed')
+          return
+        }
+
+        if (attempt.handshakeTimer !== undefined) {
+          clearTimeout(attempt.handshakeTimer)
+          attempt.handshakeTimer = undefined
+        }
+        attempt.authenticated = true
+        peer.record = committed.peer
+        network = {
+          ...network,
+          peers: {
+            ...network.peers,
+            [peer.nodeId]: committed.peer,
+          },
+        }
+        if (peer.outboundAttempt === attempt) {
+          peer.outboundAttempt = undefined
+        }
+
+        let outboundClosed = false
+        const outboundSender = createFrameSender({
+          direction: 'outbound',
+          bufferedBytes: () => (ws.readyState === WebSocket.OPEN ? ws.bufferedAmount : 0),
+          write: (payload) => {
+            if (outboundClosed || ws.readyState !== WebSocket.OPEN) {
+              outboundClosed = true
+              outboundSender.clear()
+              return false
+            }
+            try {
+              ws.send(payload)
+              return true
+            } catch {
+              conn.close(1011, 'write-failed')
+              return false
+            }
+          },
+          close: (code, reason) => conn.close(code, reason),
+          isClosed: () => outboundClosed || conn.closed || ws.readyState !== WebSocket.OPEN,
+          schedulePoll: true,
+        })
+        const conn: ActiveConnection = {
+          connId: attempt.connId,
+          direction: 'outbound',
+          initiatorNodeId: capturedSelfId,
+          closed: false,
+          superseded: false,
+          send(wireMsg, priority) {
+            if (this.closed || outboundClosed || ws.readyState !== WebSocket.OPEN) {
+              this.clear()
+              return false
+            }
+            return outboundSender.send(wireMsg, priority)
+          },
+          waitCapacity(neededBytes, priority, timeoutMs) {
+            if (this.closed || outboundClosed || ws.readyState !== WebSocket.OPEN) {
+              this.clear()
+              return Promise.resolve(false)
+            }
+            return outboundSender.waitCapacity(neededBytes, priority, timeoutMs)
+          },
+          drain() {
+            outboundSender.drain()
+          },
+          clear() {
+            this.closed = true
+            outboundClosed = true
+            outboundSender.clear()
+          },
+          close(code = 1000, reason = 'closing') {
+            if (this.closed) {
+              outboundClosed = true
+              outboundSender.clear()
+              return
+            }
+            this.closed = true
+            outboundClosed = true
+            outboundSender.clear()
+            try {
+              ws.close(code, reason)
+            } catch {
+              // ignore
+            }
+          },
+        }
+        activeWrapper = conn
+        attachAuthenticatedConnection(peer, conn)
+
+        const buffered = attempt.pendingPostWelcome.splice(0)
+        for (const bufferedText of buffered) {
+          if (
+            activeWrapper === undefined ||
+            activeWrapper.closed ||
+            activeWrapper.superseded ||
+            peer.activeConn !== activeWrapper
+          ) {
+            break
+          }
+          handleAuthenticatedOutboundText(bufferedText)
+        }
+      })
     })
 
     ws.addEventListener('close', () => {
@@ -1403,6 +1491,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         clearTimeout(attempt.handshakeTimer)
         attempt.handshakeTimer = undefined
       }
+      attempt.pendingPostWelcome.length = 0
       if (peer.outboundAttempt === attempt) {
         peer.outboundAttempt = undefined
       }
@@ -1417,7 +1506,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         return
       }
 
-      if (closed || (attempt.superseded && peer.activeConn !== undefined)) {
+      if (closed || peers.get(peer.nodeId) !== peer || peer.activeConn !== undefined) {
         return
       }
 
@@ -1435,7 +1524,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         return
       }
 
-      if (attempt.aborted) {
+      if (attempt.aborted && !attempt.superseded) {
         if (peer.record.target?.enabled !== true) {
           peer.state = 'offline'
           emitProjection()
@@ -1444,7 +1533,9 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       }
 
       if (peer.record.target?.enabled === true) {
-        scheduleReconnect(peer)
+        if (!attempt.superseded || peer.reconnectTimer === undefined) {
+          scheduleReconnect(peer)
+        }
       } else {
         peer.state = 'offline'
         emitProjection()

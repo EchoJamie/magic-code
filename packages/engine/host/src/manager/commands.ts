@@ -73,6 +73,12 @@ export function installCommands(ctx: ManagerContext): void {
     }
   }
 
+  const isUnusedPrewarm = (executor: Executor): boolean =>
+    executor.run.session === null
+    && !executor.run.busy
+    && !executor.run.turnActive
+    && !executor.run.stopping
+
   function stopPrewarmed(executor: Executor, why: string): void {
     if (executor.run.stopping || executor.run.ended !== undefined) return
     executor.run.stopping = true
@@ -89,7 +95,7 @@ export function installCommands(ctx: ManagerContext): void {
   function detachForSwitch(conn: ClientConn): void {
     const prevTarget = conn.target
     const prevSession = conn.selectedSession
-    if (prevTarget !== undefined && prevTarget.run.session === null && !prevTarget.run.stopping) {
+    if (prevTarget !== undefined && isUnusedPrewarm(prevTarget)) {
       stopPrewarmed(prevTarget, '切换目标，预热件让位')
     }
     if (!conn.link.closed) {
@@ -954,34 +960,51 @@ export function installCommands(ctx: ManagerContext): void {
         conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
           ? conn.localEnvironment
           : conn.environment
+      // await waitUntilReady(warm) 之前捕获本次输入所属的原工作区/环境与连接选态代次，
+      // 避免等待期间发生 /target 切换、远端附着或断连后被 fallthrough 的 spawn 劫持连接或串目录。
+      const capturedCwd = conn.cwd
+      const capturedExplicitWorkspace = conn.explicitWorkspace
+      const capturedSwitch = conn.switch
+      const capturedSelectionRevision = connections.selectionRevision(conn)
       const warm = conn.target
       const warmEnvStale =
         conn.remotePeer === undefined
         && warm !== undefined
         && Object.keys(warm.network.env).length === 0
         && Object.keys(effectiveEnv).length > 0
-      if (warm !== undefined && warm.run.session === null && !warm.run.stopping && !warmEnvStale) {
+      // 注意：若仅因 warm 自身启动崩溃触发 retire -> connections.detach(warm) 清空了 conn.target，
+      // selectionRevision 不变且连接仍属本地未切换，此时允许 fallthrough spawn 后正常绑定；
+      // 一旦发生 /target 切换、/resume、/new、远端附着或连接关闭，selectionRevision / remote / closed / target 必变，绝不劫持连接。
+      const isDetached = (): boolean =>
+        conn.link.closed
+        || ctx.gateway?.isRemoteTargeted(conn.id) === true
+        || connections.selectionRevision(conn) !== capturedSelectionRevision
+        || (conn.target !== undefined && conn.target !== warm)
+      if (warm !== undefined && isUnusedPrewarm(warm) && !warmEnvStale) {
         // 预热件可能还在装配——ready 闸会丢帧，等它就位再送（30s 启动超时兜底）。
         if (!warm.run.ready) await ctx.control.waitUntilReady(warm).catch(() => undefined)
-        if (!warm.exited && !warm.run.stopping && warm.run.ended === undefined) {
+        const detachedAfterWait = isDetached()
+        if (!warm.exited && warm.run.ended === undefined && isUnusedPrewarm(warm)) {
+          if (detachedAfterWait && conn.target === warm) connections.unbind(conn)
           ctx.deliver(warm, { type: 'session.open', session: accepted.session })
           ctx.deliver(warm, accepted.command)
           ctx.deliver(warm, { type: 'session.list' })
           return
         }
       }
-      if (warm !== undefined && warm.run.session === null && !warm.run.stopping && warmEnvStale) {
+      const detached = isDetached()
+      if (!detached && warm !== undefined && isUnusedPrewarm(warm) && warmEnvStale) {
         stopPrewarmed(warm, '调用方已递交执行环境，空环境预热件让位')
         connections.unbind(conn)
       }
       const choice = accepted.command.type === 'input.submit' ? accepted.command.model : undefined
-      const picked = choice ?? conn.switch
+      const picked = choice ?? capturedSwitch
       const spawned = ctx.spawn({
         session: accepted.session,
         explicit: false,
         environment: effectiveEnv,
-        cwd: conn.cwd,
-        ...(conn.explicitWorkspace === undefined ? {} : { explicitWorkspace: conn.explicitWorkspace }),
+        cwd: capturedCwd,
+        ...(capturedExplicitWorkspace === undefined ? {} : { explicitWorkspace: capturedExplicitWorkspace }),
         ...(picked === undefined ? {} : { switch: picked }),
       })
       if (spawned === undefined) {
@@ -996,14 +1019,14 @@ export function installCommands(ctx: ManagerContext): void {
           ctx.stopGenerations.set(live.run, ctx.nextStopGeneration++)
           if (live.run.session !== null) ctx.clearTurnNotice(live.run.session)
           send(live, { t: 'collaboration.wake' })
-          conn.link.send({ t: 'line', text: '会话正在运行中，新消息已接收并将继续处理' })
+          if (!detached) conn.link.send({ t: 'line', text: '会话正在运行中，新消息已接收并将继续处理' })
           return
         }
         // 非 duplicate 的真资源失败（archived/环境不可用等）：输入留账上，对账器兜底。
-        conn.link.send({ t: 'line', text: '暂时无法启动执行进程——这条消息已记录，会在恢复后自动继续' })
+        if (!detached) conn.link.send({ t: 'line', text: '暂时无法启动执行进程——这条消息已记录，会在恢复后自动继续' })
         return
       }
-      connections.bind(conn, spawned)
+      if (!detached) connections.bind(conn, spawned)
       ctx.deliver(spawned, accepted.command)
       ctx.deliver(spawned, { type: 'session.list' })
       return
