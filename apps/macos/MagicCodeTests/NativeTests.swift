@@ -3704,4 +3704,82 @@ extension NativeTests {
         model.requestQuit { finished = true }
         try await eventually { finished }
     }
+
+    // MARK: - U143 Round 3 Audit Fix (R3-M-P1-1)
+
+    @MainActor func testR3MP1_1CrossBaseNotificationIsolationAcrossOpenConnectSessionsAndUpdateCluster() throws {
+        let localNodeId = String(repeating: "c", count: 64)
+        let currentBase = "/Users/mbp/.magic"
+        let otherBase = "/Users/mbp/other-home/.magic"
+        let prePairIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: currentBase, nodeId: nil)
+        let pairedIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: currentBase, nodeId: localNodeId)
+
+        let notice = AttentionItem(id: "n-cross-base", session: "s-shared", kind: .done, at: 500, detail: "另一数据位置的完成通知", unread: true, deliveredTo: [], fact: "f-cross")
+        let currentBaseWork = try changed(try work(), [
+            "session": "s-shared", "title": "当前数据位置的同名任务", "state": "idle", "affected": false, "gen": NSNull(), "archived": false, "terminalOpen": false,
+            "currentNotice": JSONSerialization.jsonObject(with: JSONEncoder().encode(notice)),
+        ])
+        let currentBaseRow = NativeSession(id: "s-shared", title: "当前数据位置的同名会话", at: 500, workspace: ["/Users/mbp/proj"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
+
+        // 1. Cold-launch cross-base notification: open(route:) -> connect() -> .sessionsResult -> updateCluster()
+        //    MUST NEVER hydrate detailWork or resolve selected from another base's matching session ID!
+        let crossBaseRoute = NoticeRoute(nodeId: localNodeId, base: otherBase, serviceInstance: "svc-other", session: "s-shared", notice: notice)
+        var sent: [NativeRequest] = []
+        let browser = SessionBrowserModel()
+        browser.send = { sent.append($0) }
+        browser.open(route: crossBaseRoute)
+        XCTAssertNil(browser.detailWork)
+        XCTAssertNil(browser.selected)
+
+        // Connect with currentBase (different from otherBase) carrying a same-session work.
+        sent.removeAll()
+        browser.connect(identity: prePairIdentity, current: true, works: [currentBaseWork], onlinePeerIds: [])
+        XCTAssertNil(browser.detailWork, "跨数据位置通知在 connect() 后不得水合当前数据位置的同名 work")
+        XCTAssertNil(browser.selected, "跨数据位置通知在 connect() 后不得解析到当前数据位置的同名 selected")
+        XCTAssertTrue(browser.historyError?.contains("另一数据位置") == true)
+        XCTAssertFalse(sent.contains { if case .inspect = $0 { return true }; return false }, "跨数据位置通知不得发送 native.inspect")
+
+        // Even after .sessionsResult populates rows with a same-session row from currentBase, selected MUST remain nil.
+        guard case let .sessions(catReq, _, _, _, _) = sent.last else { return XCTFail("expected .sessions request") }
+        browser.receive(.sessionsResult(request: catReq, serviceInstance: prePairIdentity.serviceInstance, sessions: [currentBaseRow], total: 1, truncated: nil, error: nil))
+        XCTAssertEqual(browser.rows.count, 1)
+        XCTAssertNil(browser.detailWork)
+        XCTAssertNil(browser.selected, "即使当前数据位置 rows 含同名会话，跨数据位置通知的 selected 也必须保持 nil")
+        XCTAssertTrue(browser.historyError?.contains("另一数据位置") == true)
+
+        // updateCluster adopting localNodeId normalizes routing keys, yet MUST still keep detailWork == nil, selected == nil, and mismatch historyError intact.
+        browser.updateCluster(identity: pairedIdentity, onlinePeerIds: [])
+        XCTAssertEqual(browser.selection, [WorkKey(nodeId: nil, session: "s-shared")])
+        XCTAssertNil(browser.detailWork, "跨数据位置通知在 updateCluster() 后也不得水合当前数据位置的同名 work")
+        XCTAssertNil(browser.selected, "跨数据位置通知在 updateCluster() 后也不得解析到当前数据位置的同名 selected")
+        XCTAssertTrue(browser.historyError?.contains("另一数据位置") == true)
+
+        // Re-entering connect() with pairedIdentity also preserves cross-base isolation.
+        sent.removeAll()
+        browser.connect(identity: pairedIdentity, current: true, works: [currentBaseWork], onlinePeerIds: [])
+        XCTAssertNil(browser.detailWork)
+        XCTAssertNil(browser.selected)
+        XCTAssertTrue(browser.historyError?.contains("另一数据位置") == true)
+        XCTAssertFalse(sent.contains { if case .inspect = $0 { return true }; return false })
+
+        // 2. Matching base route STILL hydrates normally through open(route:) -> connect() -> updateCluster().
+        let matchingRoute = NoticeRoute(nodeId: localNodeId, base: currentBase, serviceInstance: pairedIdentity.serviceInstance, session: "s-shared", notice: notice)
+        var matchingSent: [NativeRequest] = []
+        let matchingBrowser = SessionBrowserModel()
+        matchingBrowser.send = { matchingSent.append($0) }
+        matchingBrowser.open(route: matchingRoute)
+        matchingBrowser.connect(identity: prePairIdentity, current: true, works: [currentBaseWork], onlinePeerIds: [])
+        // Before localNodeId is adopted, selection still has unnormalized localNodeId -> updateCluster adopts localNodeId and hydrates detailWork immediately!
+        matchingBrowser.updateCluster(identity: pairedIdentity, onlinePeerIds: [])
+        XCTAssertEqual(matchingBrowser.detailWork?.routingKey, WorkKey(nodeId: nil, session: "s-shared"))
+        XCTAssertEqual(matchingBrowser.selected?.id, "s-shared")
+        XCTAssertNil(matchingBrowser.historyError)
+
+        // Switching to a different base identity clears stale detailWork and keeps selected == nil.
+        let switchedIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-switched", base: otherBase, nodeId: localNodeId)
+        matchingBrowser.connect(identity: switchedIdentity, current: true, works: [currentBaseWork], onlinePeerIds: [])
+        XCTAssertNil(matchingBrowser.detailWork, "切换到另一数据位置后必须清理旧 detailWork")
+        XCTAssertNil(matchingBrowser.selected)
+        XCTAssertTrue(matchingBrowser.historyError?.contains("另一数据位置") == true)
+    }
 }

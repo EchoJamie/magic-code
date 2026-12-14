@@ -135,6 +135,12 @@ import AppKit
         WorkKey(nodeId: normalizedNodeId(route.nodeId), session: route.session)
     }
 
+    private var routeMatchesBase: Bool {
+        guard let route else { return true }
+        guard let identity else { return false }
+        return URL(fileURLWithPath: route.base).resolvingSymlinksInPath().path == URL(fileURLWithPath: identity.base).resolvingSymlinksInPath().path
+    }
+
     var activeNodeId: String? {
         if let route {
             return normalizedNodeId(route.nodeId)
@@ -267,6 +273,7 @@ import AppKit
     }
 
     var selected: NativeSession? {
+        guard routeMatchesBase else { return nil }
         guard selection.count == 1, let key = selection.first else { return nil }
         if let row = rows.first(where: { $0.routingKey == key }) { return row }
         guard let work = detailWork, work.routingKey == key else { return nil }
@@ -347,13 +354,15 @@ import AppKit
                 detailWork = nil
             }
         }
-        if let key = readingKey, let fresh = worksByKey[key] {
+        if !routeMatchesBase {
+            detailWork = nil
+        } else if let key = readingKey, let fresh = worksByKey[key] {
             detailWork = fresh
         }
         reconcileNodeFilter(catalogFiltered: !search.isEmpty || !workspace.isEmpty)
         if opened && current {
             refresh(); if route != nil && inspectRequest == nil { locate() }
-            if historyExpanded && !entries.isEmpty { history(refreshCurrent: true) }
+            if historyExpanded && !entries.isEmpty && routeMatchesBase { history(refreshCurrent: true) }
         }
     }
 
@@ -361,7 +370,9 @@ import AppKit
         if let identity, self.identity?.serviceInstance == identity.serviceInstance {
             self.identity = identity
             normalizeLocalRoutingState()
-            if detailWork == nil, let key = readingKey, let fresh = worksByKey[key] {
+            if !routeMatchesBase {
+                detailWork = nil
+            } else if detailWork == nil, let key = readingKey, let fresh = worksByKey[key] {
                 detailWork = fresh
             }
         }
@@ -397,10 +408,7 @@ import AppKit
             openedNodeId = targetNodeId
             self.route = route; readNotice = nil; visibleNotice = nil; historyExpanded = true
             search = ""; workspace = []; nodeFilter = ""; selection = [targetKey]; selectionAfterRefresh = nil
-            let sameBase = identity.map {
-                URL(fileURLWithPath: route.base).resolvingSymlinksInPath().path == URL(fileURLWithPath: $0.base).resolvingSymlinksInPath().path
-            } ?? false
-            entries = []; events = []; detailWork = sameBase ? work(for: targetKey.session, nodeId: targetKey.nodeId) : nil; rename = nil; memberSession = nil; selectedWorkNodeId = nil
+            entries = []; events = []; detailWork = routeMatchesBase ? work(for: targetKey.session, nodeId: targetKey.nodeId) : nil; rename = nil; memberSession = nil; selectedWorkNodeId = nil
             historyRequest = nil; inspectRequest = nil; reading = false; next = nil; done = false; historyError = nil
             locate()
         } else {
@@ -484,7 +492,7 @@ import AppKit
     }
 
     func history(refreshCurrent: Bool = false) {
-        guard online, !reading, let session = readingSession else { return }
+        guard online, !reading, routeMatchesBase, let session = readingSession else { return }
         historyRetries += 1
         let request = UUID().uuidString; historyRequest = request; refreshingCurrent = refreshCurrent; reading = true; historyError = nil
         send?(.history(request: request, session: session, after: refreshCurrent ? nil : next, source: route?.notice.source ?? memberSession.map { AttentionSource(session: $0) }, nodeId: activeNodeId))
@@ -512,7 +520,7 @@ import AppKit
     }
 
     func readMemory(query: NoteReadQuery? = nil) {
-        guard online, !memoryReading, let session = memorySession else { return }
+        guard online, !memoryReading, routeMatchesBase, let session = memorySession else { return }
         let input = query ?? NoteReadQuery(path: noteQuery.path)
         if (input.path ?? "MEMORY.md") != (memory?.page?.path ?? noteQuery.path ?? "MEMORY.md") { memory = nil }
         noteQuery = input
@@ -552,13 +560,13 @@ import AppKit
     }
 
     func readKnowledge(offset: Int? = nil) {
-        guard online, !knowledgeReading, let session = memorySession else { return }
+        guard online, !knowledgeReading, routeMatchesBase, let session = memorySession else { return }
         let request = UUID().uuidString; knowledgeRequest = request; knowledgeReading = true; knowledgeError = nil
         send?(.knowledge(request: request, session: session, query: KnowledgeQuery(offset: offset), nodeId: activeNodeId)); expire(request)
     }
 
     func readSource(_ source: MemorySource, path: String? = nil, inputRef: String? = nil, knowledge: String? = nil, next: Bool = false) {
-        guard online, !memoryReading, let session = memorySession else { return }
+        guard online, !memoryReading, routeMatchesBase, let session = memorySession else { return }
         if !next { materialPages = [] }
         materialTarget = (source, path, inputRef, knowledge)
         inspectorVisible = true
@@ -606,7 +614,7 @@ import AppKit
     private func locate() {
         guard let route else { return }
         guard online, let identity else { historyError = "Magic Engine 未连接；已保留通知目标，可连接后重新读取。"; return }
-        guard URL(fileURLWithPath: route.base).resolvingSymlinksInPath().path == URL(fileURLWithPath: identity.base).resolvingSymlinksInPath().path else {
+        guard routeMatchesBase else {
             historyError = "通知属于另一数据位置：\(route.base)。请在设置中明确切换后读取。"; return
         }
         // Old callbacks may read their source, but must never acknowledge a new Engine instance.
@@ -687,7 +695,7 @@ import AppKit
     }
 
     private func acknowledgeViewedNotice() {
-        guard opened, online, active, let notice = readingNotice, notice.unread, visibleNotice == notice.id, let identity,
+        guard opened, online, active, routeMatchesBase, let notice = readingNotice, notice.unread, visibleNotice == notice.id, let identity,
               route == nil || route?.serviceInstance == identity.serviceInstance, readNotice != notice.id else { return }
         readNotice = notice.id
         send?(.read(serviceInstance: identity.serviceInstance, ids: [notice.id], nodeId: activeNodeId))
