@@ -100,11 +100,18 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   ctx.stopKillMs = stopKillMs
   ctx.keepAliveMs = keepAliveMs
 
-  const connections = createClientConnections(() => ctx.native.changed(), options.log, (executor) => {
-    for (const conn of ctx.connections.watching(executor)) {
-      ctx.replayQuestions(conn, executor.run.session, executor)
-    }
-  })
+  const connections = createClientConnections(
+    () => ctx.native.changed(),
+    options.log,
+    (executor) => {
+      for (const conn of ctx.connections.watching(executor)) {
+        ctx.replayQuestions(conn, executor.run.session, executor)
+      }
+    },
+    (executor, why) => {
+      ctx.stopPrewarmed?.(executor, why)
+    },
+  )
   ctx.connections = connections
   const { clients } = connections
 
@@ -616,16 +623,19 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
           : { ...stamped, pendingQuestion: { ...stamped.pendingQuestion, nodeId, nodeName } },
       }
     },
-    async stop(nodeId, session, gen) {
+    async stop(nodeId, session, gen, targetServiceInstance) {
       const remoteWork = remoteWorks.getRemoteWorks().find(
         (work) => work.origin?.nodeId === nodeId && work.session === session,
       )
       const peerInstance = remoteWorks.getPeerServiceInstance(nodeId)
       const workInstance = remoteWork?.origin?.serviceInstance
-      if (workInstance !== undefined && peerInstance !== undefined && workInstance !== peerInstance) {
+      if (
+        (targetServiceInstance !== undefined && peerInstance !== undefined && targetServiceInstance !== peerInstance)
+        || (workInstance !== undefined && peerInstance !== undefined && workInstance !== peerInstance)
+      ) {
         return { phase: 'unconfirmed', note: '远端工作所属 Engine 实例已变更，请刷新当前状态' }
       }
-      const expectedServiceInstance = workInstance ?? peerInstance
+      const expectedServiceInstance = targetServiceInstance ?? workInstance ?? peerInstance
       const res = await router.callRpc<{ readonly phase: StopPhase; readonly note?: string }>(
         nodeId,
         'native.stop',

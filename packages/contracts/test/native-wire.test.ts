@@ -61,4 +61,25 @@ test('ServiceIdentity.nodeId 与 native.delivered.receiver 可选字段校验', 
   expect(decodeNativeMessage(delivered)).toEqual(delivered)
   expect(decodeNativeMessage({ t: 'native.delivered', serviceInstance: 'svc-1', ids: ['n1'] })).toBeDefined()
   expect(decodeNativeMessage({ t: 'native.delivered', serviceInstance: 'svc-1', receiver: 42, ids: ['n1'] })).toBeUndefined()
+
+  // E-P1-8: native.stop 可选 targetServiceInstance 校验
+  const stopWithTarget = {
+    t: 'native.stop' as const,
+    request: 'req-1',
+    serviceInstance: 'entry-svc',
+    targetServiceInstance: 'worker-svc',
+    session: 's1',
+    nodeId: validNodeId,
+    gen: 3,
+  }
+  expect(decodeNativeMessage(stopWithTarget)).toEqual(stopWithTarget)
+  expect(decodeNativeMessage({
+    t: 'native.stop',
+    request: 'req-2',
+    serviceInstance: 'entry-svc',
+    session: 's1',
+    gen: 3,
+  })).toBeDefined()
+  expect(decodeNativeMessage({ ...stopWithTarget, targetServiceInstance: '   ' })).toBeUndefined()
+  expect(decodeNativeMessage({ ...stopWithTarget, targetServiceInstance: 123 })).toBeUndefined()
 })

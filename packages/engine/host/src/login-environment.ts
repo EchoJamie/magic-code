@@ -89,7 +89,10 @@ function capture(shell: string): Record<string, string> | undefined {
  * 最小 PATH 就是这种），以登录 PATH 为准并把调用方多出来的目录接在后面；若已经覆盖了
  * （终端里起的进程本就带着用户 PATH），尊重调用方那条。
  */
-function merge(inherited: Readonly<Record<string, string>>, login: Readonly<Record<string, string>>): Record<string, string> {
+export function mergeLoginEnvironment(
+  inherited: Readonly<Record<string, string>>,
+  login: Readonly<Record<string, string>>,
+): Record<string, string> {
   const merged: Record<string, string> = { ...login, ...inherited }
   const loginPath = login['PATH'] ?? ''
   const inheritedPath = inherited['PATH'] ?? ''
@@ -109,5 +112,29 @@ export function readLoginEnvironment(inherited: Readonly<Record<string, string>>
   const captured = capture(shell)
   return captured === undefined
     ? { env: inherited, shell, source: 'inherited' }
-    : { env: merge(inherited, captured), shell, source: 'login-shell' }
+    : { env: mergeLoginEnvironment(inherited, captured), shell, source: 'login-shell' }
+}
+
+/**
+ * 共享单次登录环境缓存（观察面与设置面共用）：
+ * - `MAGIC_SHELL_ENV=inherited` 时直接返回当前环境，不派生登录 shell；
+ * - 同 shell 仅采集一次，并通过 `mergeLoginEnvironment` 合并，保留登录 shell 的完整 `PATH`。
+ */
+export function createCachedLoginEnvironment(
+  reader: (inherited: Readonly<Record<string, string>>) => LoginEnvironment = readLoginEnvironment,
+): (inherited?: Readonly<Record<string, string>>) => Readonly<Record<string, string>> {
+  let cachedShell: string | undefined
+  let cachedLogin: Readonly<Record<string, string>> | undefined
+  return (inherited) => {
+    const own = inherited ?? Object.fromEntries(
+      Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+    )
+    if (own['MAGIC_SHELL_ENV'] === 'inherited') return own
+    const shell = shellOf(own)
+    if (cachedLogin === undefined || cachedShell !== shell) {
+      cachedShell = shell
+      cachedLogin = reader(own).env
+    }
+    return mergeLoginEnvironment(own, cachedLogin)
+  }
 }

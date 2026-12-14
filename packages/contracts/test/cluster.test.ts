@@ -82,6 +82,8 @@ describe('集群多路复用契约与校验（U143）', () => {
     expect(decodeClusterWireMessage({ t: 'rpc.chunk', id: 'r1', chunkId: 'rc1', index: 2, total: 2, data: 'a' }, { authenticated: true })).toBeUndefined()
     expect(decodeClusterWireMessage({ t: 'rpc.chunk', id: 'r1', chunkId: 'rc1', index: 0, total: 257, data: 'a' }, { authenticated: true })).toBeUndefined()
     expect(decodeClusterWireMessage({ t: 'rpc.chunk', id: 'r1', chunkId: 'rc1', index: 0, total: 1, data: '' }, { authenticated: true })).toBeUndefined()
+    expect(decodeClusterWireMessage({ t: 'stream.chunk', streamId: 's1', chunkId: 'c1', index: 0, total: 1, data: 'x'.repeat(CLUSTER_BUSINESS_MAX_FRAME_BYTES + 1) }, { authenticated: true })).toBeUndefined()
+    expect(decodeClusterWireMessage({ t: 'rpc.chunk', id: 'r1', chunkId: 'rc1', index: 0, total: 1, data: 'x'.repeat(CLUSTER_BUSINESS_MAX_FRAME_BYTES + 1) }, { authenticated: true })).toBeUndefined()
     expect(decodeClusterWireMessage({ t: 'stream.frame', streamId: 's1', payload: {}, extra: 1 }, { authenticated: true })).toBeUndefined()
   })
 

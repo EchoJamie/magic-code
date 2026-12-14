@@ -206,6 +206,10 @@ export function installLifecycle(ctx: ManagerContext): void {
         ctx.pushRuns()
         return
       case 'assembled':
+        if (executor.run.stopping) {
+          executor.link.send({ t: 'bye', why: '执行者在就绪前已取消' })
+          return
+        }
         if (message.session !== null && store.hasSession(message.session)) {
           executor.run.session = message.session
           // T1.1b：引擎受理首条输入建的会话行 workspace 留 NULL——执行者报出实际根后一次性锚定。
@@ -219,6 +223,10 @@ export function installLifecycle(ctx: ManagerContext): void {
         ctx.pushRuns()
         return
       case 'ready': {
+        if (executor.run.stopping) {
+          executor.link.send({ t: 'bye', why: '执行者在就绪前已取消' })
+          return
+        }
         executor.run.ready = true
         // 先完成接回快照握手（watermark 停在开跑前），再放行 ready 前排队命令与 wake 消费；
         // 否则首轮的 message.user 与首块 model.delta 会先于快照落入 watermark 之前被缓冲过滤丢弃。

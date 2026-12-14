@@ -174,7 +174,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
   let targetStatusRevision = 0
   const workContextListeners: ((context: WorkContextSnapshot) => void)[] = []
   const targetStatusListeners: ((status: TargetStatusEvent) => void)[] = []
-  const pendingSwitches = new Map<string, { readonly resolve: (res: SwitchTargetResult) => void; readonly timer: ReturnType<typeof setTimeout>; readonly targetRevAtSwitch: number }>()
+  const pendingSwitches = new Map<string, { readonly resolve: (res: SwitchTargetResult) => void; readonly timer: ReturnType<typeof setTimeout> }>()
   const pendingWorkspaceLists = new Map<string, { readonly resolve: (res: WorkspaceListResult) => void; readonly timer: ReturnType<typeof setTimeout> }>()
   const pendingWorkspaceValidates = new Map<string, { readonly resolve: (res: WorkspaceValidateResult) => void; readonly timer: ReturnType<typeof setTimeout> }>()
   let lateResumed: { gen: number; snapshot: RunSnapshot } | undefined
@@ -213,26 +213,26 @@ export async function connectManager(socketPath: string, options: ConnectOptions
         if (pending !== undefined) {
           clearTimeout(pending.timer)
           pendingSwitches.delete(message.requestId)
-          if (message.ok && message.context !== undefined) {
-            if (targetRevision === pending.targetRevAtSwitch) {
-              gen = null
-              target = null
-              targetRevision += 1
-              lateDetached = undefined
-              lateResumed = undefined
-              for (const listener of [...targetListeners]) listener(null)
-            }
-            latestWorkContext = message.context
-            workContextRevision += 1
-            if (latestTargetStatus !== undefined && latestTargetStatus.nodeId !== message.context.origin.nodeId) {
-              latestTargetStatus = undefined
-              targetStatusRevision += 1
-            }
-            for (const listener of [...workContextListeners]) listener(message.context)
-            pending.resolve({ ok: true, context: message.context })
-          } else {
-            pending.resolve({ ok: false, error: message.error ?? '目标切换失败' })
+        }
+        if (message.ok && message.context !== undefined) {
+          gen = null
+          target = null
+          targetRevision += 1
+          runRows = []
+          runRevision = -1
+          lateDetached = undefined
+          lateResumed = undefined
+          for (const listener of [...targetListeners]) listener(null)
+          latestWorkContext = message.context
+          workContextRevision += 1
+          if (latestTargetStatus !== undefined && latestTargetStatus.nodeId !== message.context.origin.nodeId) {
+            latestTargetStatus = undefined
+            targetStatusRevision += 1
           }
+          for (const listener of [...workContextListeners]) listener(message.context)
+          pending?.resolve({ ok: true, context: message.context })
+        } else {
+          pending?.resolve({ ok: false, error: message.error ?? '目标切换失败' })
         }
         return
       }
@@ -425,7 +425,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
           pendingSwitches.delete(requestId)
           resolve({ ok: false, error: '切换工作目标超时' })
         }, 15_000)
-        pendingSwitches.set(requestId, { resolve, timer, targetRevAtSwitch: targetRevision })
+        pendingSwitches.set(requestId, { resolve, timer })
         link.send({
           t: 'target.switch',
           requestId,

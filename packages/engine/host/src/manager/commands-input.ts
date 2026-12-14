@@ -84,7 +84,16 @@ export function installInputCommands(ctx: ManagerContext): {
         const fresh = inputs.get(command.ref)
         if (fresh === undefined || fresh.state !== 'pending') note = '输入已消费或已改变，未继续'
         else {
-          const executor = ctx.liveOf(session) ?? ctx.spawn({ session, explicit: true, cwd: member?.workspace[0] ?? conn.cwd, environment: conn.environment })
+          const env = conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
+            ? conn.localEnvironment
+            : conn.environment
+          const executor = ctx.liveOf(session) ?? ctx.spawn({
+            session,
+            explicit: true,
+            cwd: member?.workspace[0] ?? conn.cwd,
+            ...(member === undefined && conn.explicitWorkspace !== undefined ? { explicitWorkspace: conn.explicitWorkspace } : {}),
+            environment: env,
+          })
           if (executor === undefined) note = '当前执行者不可用，输入保留在待办'
           else {
             if (member === undefined) ctx.connections.bind(conn, executor)

@@ -8,7 +8,7 @@ import {
   type Wire,
 } from '@magic/contracts'
 import { loadConfig, loadPreferences, setPreferences } from '@magic/state'
-import { ARCHIVED_NOTE, controlLink, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readLoginEnvironment, readMemory, refresh, resumeLineText, workspaceOf, type Link } from '@magic/host'
+import { ARCHIVED_NOTE, controlLink, createCachedLoginEnvironment, createWorkEnvironment, linkOf, memoryWorkspace, query as observe, readMemory, refresh, resumeLineText, workspaceOf, type Link } from '@magic/host'
 import { readGitContext } from '@magic/resources'
 import { basename } from 'node:path'
 import { bindSessionReferences, materializeInputImages, stripInputImageData } from '@magic/conversation'
@@ -26,6 +26,7 @@ export function installCommands(ctx: ManagerContext): void {
   const { options, now, store, lastRuns, connections, sessions, mcpCatalog, compactions, control, collaboration, environments, collaborationInputs, questionRequests, diagnosticLog, identity } = ctx
   const { clients } = connections
   const { workRoot, isArchived, manageSession } = sessions
+  const workerObservationEnv = (ctx.workerEnvironment ??= createCachedLoginEnvironment())
   const read = installReadCommands(ctx)
   const settingsCommands = installSettingsCommands(ctx)
   const inputCommands = installInputCommands(ctx)
@@ -34,16 +35,6 @@ export function installCommands(ctx: ManagerContext): void {
     ...identity,
     nodeId: identity.nodeId ?? ctx.cluster.getSelfNodeId(),
   })
-
-  let cachedWorkerLoginEnv: Readonly<Record<string, string>> | undefined
-  const workerObservationEnv = (): Readonly<Record<string, string>> => {
-    const own = Object.fromEntries(
-      Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
-    )
-    if (own['MAGIC_SHELL_ENV'] === 'inherited') return own
-    cachedWorkerLoginEnv ??= readLoginEnvironment(own).env
-    return { ...cachedWorkerLoginEnv, ...own }
-  }
 
   const sendWelcomeRefusal = (link: Link<Wire>, refuse: string): void => {
     if (link.closed) return
@@ -82,17 +73,52 @@ export function installCommands(ctx: ManagerContext): void {
     }
   }
 
+  function stopPrewarmed(executor: Executor, why: string): void {
+    if (executor.run.stopping || executor.run.ended !== undefined) return
+    executor.run.stopping = true
+    if (executor.run.ready) {
+      send(executor, { t: 'bye', why })
+    } else {
+      const sent = executor.link.send({ t: 'bye', why })
+      executor.spawned.cancel()
+      if (!sent) executor.spawned.kill?.()
+    }
+    void ctx.runStops.escalateStop(executor)
+  }
+
   function detachForSwitch(conn: ClientConn): void {
-    if (conn.target !== undefined && conn.target.run.session === null && !conn.target.run.stopping) {
-      conn.target.run.stopping = true
-      send(conn.target, { t: 'bye', why: '切换目标，预热件让位' })
+    const prevTarget = conn.target
+    const prevSession = conn.selectedSession
+    if (prevTarget !== undefined && prevTarget.run.session === null && !prevTarget.run.stopping) {
+      stopPrewarmed(prevTarget, '切换目标，预热件让位')
+    }
+    if (!conn.link.closed) {
+      for (const [requestId, pending] of questionRequests) {
+        if (
+          (pending.kind === 'secret-auth' && prevTarget !== undefined && pending.executor === prevTarget)
+          || (pending.kind === 'choice-input' && prevSession !== null && pending.session === prevSession)
+        ) {
+          conn.link.send({ t: 'question.settled', requestId })
+        }
+      }
     }
     connections.detachSelection(conn)
+    for (const [requestId, pending] of questionRequests) {
+      if (pending.kind === 'secret-auth' && connections.watching(pending.executor).length === 0) {
+        cancelQuestion(requestId, pending.executor)
+      }
+    }
   }
 
   async function switchLocalTarget(
     conn: ClientConn,
-    input: { readonly workspace?: string; readonly session?: string; readonly environment?: Readonly<Record<string, string>> },
+    input: {
+      readonly workspace?: string
+      readonly session?: string
+      readonly environment?: Readonly<Record<string, string>>
+      readonly onBeforeAttach?: (context: import('@magic/contracts').WorkContextSnapshot) => void
+      readonly onAfterAttach?: (context: import('@magic/contracts').WorkContextSnapshot) => void
+    },
   ): Promise<{ readonly ok: true; readonly context: import('@magic/contracts').WorkContextSnapshot } | { readonly ok: false; readonly error: string }> {
     let nextCwd = conn.localCwd
     let nextExplicitWorkspace: string | undefined
@@ -103,7 +129,23 @@ export function installCommands(ctx: ManagerContext): void {
       nextExplicitWorkspace = check.resolvedPath
     }
 
-    detachForSwitch(conn)
+    const context = await buildWorkContextSnapshot({
+      magic: options.magic,
+      identity: identityWithNode(),
+      nodeName: ctx.nodeName,
+      cwd: nextCwd,
+      ...(nextExplicitWorkspace === undefined ? {} : { explicitWorkspace: nextExplicitWorkspace }),
+      ...(conn.switch === undefined ? {} : { switch: conn.switch }),
+      isRemote: false,
+    })
+    if (conn.link.closed) return { ok: false, error: '客户端已断开' }
+    if (ctx.stopped) return { ok: false, error: 'Magic Code 正在退出' }
+
+    if (input.onBeforeAttach !== undefined) {
+      input.onBeforeAttach(context)
+    } else {
+      detachForSwitch(conn)
+    }
     connections.updateCwd(conn, nextCwd, nextExplicitWorkspace)
     if (input.environment !== undefined) {
       connections.updateEnvironment(conn, input.environment)
@@ -134,15 +176,7 @@ export function installCommands(ctx: ManagerContext): void {
       if (conn.target === undefined && !ctx.stopped) ctx.spawnFresh(conn)
     }
 
-    const context = await buildWorkContextSnapshot({
-      magic: options.magic,
-      identity: identityWithNode(),
-      nodeName: ctx.nodeName,
-      cwd: conn.cwd,
-      ...(conn.explicitWorkspace === undefined ? {} : { explicitWorkspace: conn.explicitWorkspace }),
-      ...(conn.switch === undefined ? {} : { switch: conn.switch }),
-      isRemote: false,
-    })
+    input.onAfterAttach?.(context)
     return { ok: true, context }
   }
 
@@ -916,21 +950,36 @@ export function installCommands(ctx: ManagerContext): void {
         ctx.deliver(conn.target, accepted.command)
         return
       }
+      const effectiveEnv =
+        conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
+          ? conn.localEnvironment
+          : conn.environment
       const warm = conn.target
-      if (warm !== undefined && warm.run.session === null && !warm.run.stopping) {
+      const warmEnvStale =
+        conn.remotePeer === undefined
+        && warm !== undefined
+        && Object.keys(warm.network.env).length === 0
+        && Object.keys(effectiveEnv).length > 0
+      if (warm !== undefined && warm.run.session === null && !warm.run.stopping && !warmEnvStale) {
         // 预热件可能还在装配——ready 闸会丢帧，等它就位再送（30s 启动超时兜底）。
         if (!warm.run.ready) await ctx.control.waitUntilReady(warm).catch(() => undefined)
-        ctx.deliver(warm, { type: 'session.open', session: accepted.session })
-        ctx.deliver(warm, accepted.command)
-        ctx.deliver(warm, { type: 'session.list' })
-        return
+        if (!warm.exited && !warm.run.stopping && warm.run.ended === undefined) {
+          ctx.deliver(warm, { type: 'session.open', session: accepted.session })
+          ctx.deliver(warm, accepted.command)
+          ctx.deliver(warm, { type: 'session.list' })
+          return
+        }
+      }
+      if (warm !== undefined && warm.run.session === null && !warm.run.stopping && warmEnvStale) {
+        stopPrewarmed(warm, '调用方已递交执行环境，空环境预热件让位')
+        connections.unbind(conn)
       }
       const choice = accepted.command.type === 'input.submit' ? accepted.command.model : undefined
       const picked = choice ?? conn.switch
       const spawned = ctx.spawn({
         session: accepted.session,
         explicit: false,
-        environment: conn.remotePeer === undefined && Object.keys(conn.environment).length === 0 ? conn.localEnvironment : conn.environment,
+        environment: effectiveEnv,
         cwd: conn.cwd,
         ...(conn.explicitWorkspace === undefined ? {} : { explicitWorkspace: conn.explicitWorkspace }),
         ...(picked === undefined ? {} : { switch: picked }),
@@ -1210,6 +1259,7 @@ export function installCommands(ctx: ManagerContext): void {
 
   ctx.accept = accept
   ctx.acceptLink = acceptLink
+  ctx.stopPrewarmed = stopPrewarmed
   ctx.detachForSwitch = detachForSwitch
   ctx.switchLocalTarget = switchLocalTarget
   ctx.catalog = read.catalog

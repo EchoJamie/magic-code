@@ -43,7 +43,12 @@ type ConnectionState = {
 }
 
 /** 终端连接、执行代绑定与快照水位；断开连接不取消执行。 */
-export function createClientConnections(changed: () => void, log?: (line: string) => void, onBound?: (executor: Executor) => void) {
+export function createClientConnections(
+  changed: () => void,
+  log?: (line: string) => void,
+  onBound?: (executor: Executor) => void,
+  onRetirePrewarm?: (executor: Executor, why: string) => void,
+) {
   const clients = new Map<number, ConnectionState>()
   const snapshots = new WeakMap<Executor, { seq: number; asking: Map<number, number> }>()
   let nextConn = 1
@@ -87,8 +92,12 @@ export function createClientConnections(changed: () => void, log?: (line: string
     const conn = client as ConnectionState
     // **预热件让位**（三期）：换绑到别的执行者时，原本挂着的空白预热件就地请退（没干过活）。
     if (conn.target !== undefined && conn.target !== executor && conn.target.run.session === null && !conn.target.run.stopping) {
-      conn.target.run.stopping = true
-      send(conn.target, { t: 'bye', why: '连接已换绑，预热件让位' })
+      if (onRetirePrewarm !== undefined) {
+        onRetirePrewarm(conn.target, '连接已换绑，预热件让位')
+      } else {
+        conn.target.run.stopping = true
+        send(conn.target, { t: 'bye', why: '连接已换绑，预热件让位' })
+      }
     }
     // **第二读者只读**（T1.6 · N5）：执行器的写位已被另一窗口占着——本连接绑定为只读
     // 观察，明示占用方；不静默变成旁观者，更不能双写。写位随写者断开释放（后来者接管）。
@@ -254,8 +263,12 @@ export function createClientConnections(changed: () => void, log?: (line: string
       // **预热件让位**（三期）：目标转向**另一条会话**时，挂着会话的空白预热件请退；
       // 而开新会话（session=null）时**预热件保留配对**——首条消息仍由它接手。
       if (session !== null && conn.target !== undefined && conn.target.run.session === null && !conn.target.run.stopping) {
-        conn.target.run.stopping = true
-        send(conn.target, { t: 'bye', why: '连接已转向其它会话，预热件让位' })
+        if (onRetirePrewarm !== undefined) {
+          onRetirePrewarm(conn.target, '连接已转向其它会话，预热件让位')
+        } else {
+          conn.target.run.stopping = true
+          send(conn.target, { t: 'bye', why: '连接已转向其它会话，预热件让位' })
+        }
       }
       if (session === null && conn.target !== undefined && conn.target.run.session === null && !conn.target.run.stopping) {
         // 预热件不解绑：选中的会话清空，但连接与预热执行者的配对留着（下一句话还归它）。

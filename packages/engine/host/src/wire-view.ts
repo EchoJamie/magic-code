@@ -8,7 +8,7 @@
  * 不在这里决定「发不发」——那是产生侧的分批/分页与 `control-plane.ts` 的门面。
  */
 
-import type { Content, Entry } from '@magic/contracts'
+import type { Content, Entry, KernelEvent } from '@magic/contracts'
 
 const encoder = new TextEncoder()
 
@@ -93,4 +93,31 @@ export function fitEntryToWire(entry: Entry, maxBytes: number): { readonly entry
     bytes = next
   }
   return { entry: current, bytes }
+}
+
+/** 把单条附带事件（如 `native.history` 的 `source.event`）裁到预算内，避免单事件挤爆整页。 */
+export function clipEventForWire(event: KernelEvent, maxBytes: number): KernelEvent {
+  let current = event
+  let budget = maxBytes
+  for (let round = 0; round < 3 && wireBytesOf(current) > budget; round += 1) {
+    const half = Math.max(1, Math.floor(budget / 2))
+    const data = clipValue(current.data, half)
+    current = { ...current, data } as KernelEvent
+    budget = Math.max(1, Math.floor(budget / 2))
+  }
+  return current
+}
+
+/** 把一条附带事件裁到「装得进预算」：反复降档直到量出来的字节不再下降或已达标。 */
+export function fitEventToWire(event: KernelEvent, maxBytes: number): { readonly event: KernelEvent; readonly bytes: number } {
+  let current = clipEventForWire(event, maxBytes)
+  let bytes = wireBytesOf(current)
+  while (bytes > maxBytes) {
+    const tighter = clipEventForWire(current, Math.max(1, Math.floor(bytes / 2)))
+    const next = wireBytesOf(tighter)
+    if (next >= bytes) break
+    current = tighter
+    bytes = next
+  }
+  return { event: current, bytes }
 }

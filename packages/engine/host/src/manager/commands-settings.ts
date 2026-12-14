@@ -13,7 +13,7 @@ import {
 } from '@magic/contracts'
 import { resolveConnection } from '@magic/model'
 import { configStamp, loadConfig } from '@magic/state'
-import { createSettings, createWorkEnvironment, modelCatalog, providerCatalog, readLoginEnvironment } from '@magic/host'
+import { createCachedLoginEnvironment, createSettings, createWorkEnvironment, modelCatalog, providerCatalog } from '@magic/host'
 import type { ClientConn } from '../connections.ts'
 import type { ManagerContext } from './context.ts'
 
@@ -50,17 +50,10 @@ export function installSettingsCommands(ctx: ManagerContext): {
   const { options, now, store } = ctx
   const configPath = `${options.magic.base}/${CONFIG_FILE_NAME}`
   let queue = Promise.resolve()
-  let cachedWorkerLoginEnv: Readonly<Record<string, string>> | undefined
+  const workerEnv = (ctx.workerEnvironment ??= createCachedLoginEnvironment())
 
-  const settingsEnvironmentOf = (conn: ClientConn): Readonly<Record<string, string>> => {
-    if (conn.remotePeer === undefined) return conn.environment
-    const own = Object.fromEntries(
-      Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
-    )
-    if (own['MAGIC_SHELL_ENV'] === 'inherited') return own
-    cachedWorkerLoginEnv ??= readLoginEnvironment(own).env
-    return { ...cachedWorkerLoginEnv, ...own }
-  }
+  const settingsEnvironmentOf = (conn: ClientConn): Readonly<Record<string, string>> =>
+    conn.remotePeer === undefined ? conn.environment : workerEnv()
 
   const emitTo = <K extends EventKind>(conn: ClientConn, session: string, kind: K, data: EventDataOf[K]): void => {
     if (conn.link.closed) return

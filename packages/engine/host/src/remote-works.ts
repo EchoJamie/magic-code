@@ -147,12 +147,16 @@ export function createRemoteWorksAggregator(options: {
     }
 
     void router.openStream(nodeId, 'observer').then((opened) => {
+      if (closed || tokens.get(nodeId) !== token) {
+        if (opened.ok) opened.link.close()
+        return
+      }
       opening.delete(nodeId)
       if (!opened.ok) {
         scheduleRetry(nodeId, token)
         return
       }
-      if (closed || tokens.get(nodeId) !== token || cluster.getPeer(nodeId)?.state !== 'online') {
+      if (cluster.getPeer(nodeId)?.state !== 'online') {
         opened.link.close()
         return
       }

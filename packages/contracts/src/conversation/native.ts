@@ -183,7 +183,7 @@ export type NativeRequest =
   | { readonly t: 'native.runtime.read'; readonly request: string }
   | { readonly t: 'native.runtime.reconnect'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly gen: number; readonly name: string }
   | { readonly t: 'native.inspect'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly notice?: string }
-  | { readonly t: 'native.stop'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly gen: number }
+  | { readonly t: 'native.stop'; readonly request: string; readonly serviceInstance: string; readonly targetServiceInstance?: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly gen: number }
   | { readonly t: 'native.read'; readonly serviceInstance: string; readonly nodeId?: ClusterNodeId; readonly ids: readonly string[] }
   | { readonly t: 'native.delivered'; readonly serviceInstance: string; readonly nodeId?: ClusterNodeId; readonly receiver?: string; readonly ids: readonly string[] }
   | { readonly t: 'native.question.answer'; readonly request: string; readonly serviceInstance: string; readonly nodeId?: ClusterNodeId; readonly answer: QuestionAnswer }

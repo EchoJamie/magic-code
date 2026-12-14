@@ -2,7 +2,7 @@ import { memoryWorkspace, readMemory, readMemorySource } from '@magic/host'
 import { readSessionDisplayHistory } from '@magic/conversation'
 import { normalizeDataDir } from '@magic/host'
 import { CLUSTER_DEFAULT_HOST, CLUSTER_DEFAULT_PORT, CONTROL_DIRECTORY_LIMIT, CONTROL_FRAME_BUDGET_BYTES } from '@magic/contracts'
-import { fitEntryToWire, wireBytesOf } from './wire-view.ts'
+import { fitEntryToWire, fitEventToWire, wireBytesOf } from './wire-view.ts'
 import type { ClusterAction, ClusterNodeId, ClusterProjection, NativeProjection, NativeRequest, NativeResponse, NativeWork, NativeSession, QuestionAnswer, SessionManagement, SessionManagementResult, Entry, KernelEvent, ServiceIdentity, StopPhase, Wire } from '@magic/contracts'
 import type { ClusterActionOutcome } from './cluster.ts'
 import type { RecordsStore } from '@magic/data'
@@ -16,7 +16,7 @@ export type NativeRemoteRouter = {
   history(nodeId: ClusterNodeId, msg: Extract<NativeRequest, { t: 'native.history' }>): Promise<Omit<Extract<NativeResponse, { t: 'native.history.result' }>, 't' | 'request' | 'serviceInstance' | 'session'>>
   manage(nodeId: ClusterNodeId, items: readonly SessionManagement[]): Promise<readonly SessionManagementResult[]>
   inspect(nodeId: ClusterNodeId, session: string): Promise<{ readonly work?: NativeWork; readonly error?: string }>
-  stop(nodeId: ClusterNodeId, session: string, gen: number): Promise<{ readonly phase: StopPhase; readonly note?: string }>
+  stop(nodeId: ClusterNodeId, session: string, gen: number, targetServiceInstance?: string): Promise<{ readonly phase: StopPhase; readonly note?: string }>
   read(nodeId: ClusterNodeId, ids: readonly string[]): Promise<void>
   delivered(nodeId: ClusterNodeId, receiver: string, ids: readonly string[]): Promise<void>
   answerQuestion(nodeId: ClusterNodeId, answer: QuestionAnswer): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
@@ -70,22 +70,23 @@ export async function readNativeHistory(
     const anchor = message.source?.entry ?? message.source?.event
     const before = message.after === undefined && anchor !== undefined ? await store.readEntriesBack(session, anchor, 25) : []
     const from = message.after === undefined ? before[0]?.id ?? anchor ?? 0 : message.after + 1
+    const budget = CONTROL_FRAME_BUDGET_BYTES - 64 * 1024
+    const perEntryBudget = Math.floor(budget / 2)
+    const eventBudget = Math.max(1024, Math.floor(budget / 2) - 32 * 1024)
     const events: KernelEvent[] = []
     if (message.source?.event !== undefined) {
       const event = store.readEvent(session, message.source.event)
-      if (event !== undefined) events.push(event)
+      if (event !== undefined) events.push(fitEventToWire(event, eventBudget).event)
       if (events.length === 0) throw new Error('原事件暂不可达，请重新读取')
     }
-    const budget = CONTROL_FRAME_BUDGET_BYTES - 64 * 1024
     const entries: Entry[] = []
     let used = wireBytesOf({ ...targetHeader, entries: [], events })
     let done = true
     for await (const raw of readSessionDisplayHistory(store, session, { from })) {
-      const remaining = Math.max(1024, budget - used)
-      const fitted = fitEntryToWire(raw, Math.min(Math.floor(budget / 2), remaining))
-      if ((entries.length > 0 || events.length > 0) && used + fitted.bytes > budget) { done = false; break }
+      const fitted = fitEntryToWire(raw, perEntryBudget)
+      if (entries.length > 0 && used + fitted.bytes + 1 > budget) { done = false; break }
       entries.push(fitted.entry)
-      used += fitted.bytes
+      used += fitted.bytes + 1
       if (entries.length === 50) { done = false; break }
     }
     return {
@@ -139,7 +140,7 @@ export function createNativeServer(options: NativeServerOptions) {
   const runtimeRequests = new Map<Link, Map<string, { signature: string; result: Promise<NativeResponse> }>>()
   const engineStops = new Map<string, { signature: string; result: Promise<NativeResponse> }>()
   const stops = new Map<string, {
-    readonly session: string; readonly gen: number; readonly service: string; readonly nodeId?: ClusterNodeId; readonly links: Set<Link>
+    readonly session: string; readonly gen: number; readonly service: string; readonly nodeId?: ClusterNodeId; readonly targetServiceInstance?: string; readonly links: Set<Link>
     response?: Extract<NativeResponse, { t: 'native.stopped' }>
   }>()
   const buildProjection = async (scope: 'all' | 'local'): Promise<NativeProjection> => {
@@ -480,6 +481,7 @@ export function createNativeServer(options: NativeServerOptions) {
               || previous.gen !== message.gen
               || previous.service !== message.serviceInstance
               || previous.nodeId !== message.nodeId
+              || previous.targetServiceInstance !== message.targetServiceInstance
             ) {
               link.send({ t: 'native.error', reason: '停止请求标识已用于另一目标，请刷新后重试' })
             } else {
@@ -503,10 +505,11 @@ export function createNativeServer(options: NativeServerOptions) {
               gen: message.gen,
               service: message.serviceInstance,
               nodeId: message.nodeId,
+              ...(message.targetServiceInstance === undefined ? {} : { targetServiceInstance: message.targetServiceInstance }),
               links: new Set([link]),
             }
             stops.set(message.request, remoteStop)
-            void options.remote.stop(message.nodeId, message.session, message.gen).then(
+            void options.remote.stop(message.nodeId, message.session, message.gen, message.targetServiceInstance).then(
               res => {
                 remoteStop.response = {
                   t: 'native.stopped',

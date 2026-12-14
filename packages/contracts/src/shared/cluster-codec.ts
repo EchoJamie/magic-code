@@ -515,7 +515,10 @@ export function decodeClusterWireMessage(
         index >= 0 &&
         index < total &&
         typeof value['data'] === 'string' &&
-        value['data'].length > 0
+        value['data'].length > 0 &&
+        value['data'].length <= CLUSTER_BUSINESS_MAX_FRAME_BYTES &&
+        (value['data'].length <= CLUSTER_BUSINESS_MAX_FRAME_BYTES / 3 ||
+          new TextEncoder().encode(value['data']).byteLength <= CLUSTER_BUSINESS_MAX_FRAME_BYTES)
         ? (value as ClusterWireMessage)
         : undefined
     }
@@ -569,7 +572,10 @@ export function decodeClusterWireMessage(
         index >= 0 &&
         index < total &&
         typeof value['data'] === 'string' &&
-        value['data'].length > 0
+        value['data'].length > 0 &&
+        value['data'].length <= CLUSTER_BUSINESS_MAX_FRAME_BYTES &&
+        (value['data'].length <= CLUSTER_BUSINESS_MAX_FRAME_BYTES / 3 ||
+          new TextEncoder().encode(value['data']).byteLength <= CLUSTER_BUSINESS_MAX_FRAME_BYTES)
         ? (value as ClusterWireMessage)
         : undefined
     }

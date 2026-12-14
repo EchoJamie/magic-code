@@ -145,7 +145,7 @@ export function decodeNativeMessage(value: unknown): NativeRequest | NativeRespo
     case 'native.session.managed': valid = string(value.request) && string(value.serviceInstance) && Array.isArray(value.results) && value.results.every(v=>management(v)&&object(v)&&boolean(v.ok)&&optional(v.archived, boolean)&&optional(v.error,string)); break
     case 'native.refresh': valid = true; break
     case 'native.inspect': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && optional(value.notice, string); break
-    case 'native.stop': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.nodeId, isClusterNodeId) && integer(value.gen); break
+    case 'native.stop': valid = string(value.request) && string(value.serviceInstance) && optional(value.targetServiceInstance, v => string(v) && v.trim().length > 0) && string(value.session) && optional(value.nodeId, isClusterNodeId) && integer(value.gen); break
     case 'native.read': valid = string(value.serviceInstance) && optional(value.nodeId, isClusterNodeId) && strings(value.ids); break
     case 'native.delivered': valid = string(value.serviceInstance) && optional(value.nodeId, isClusterNodeId) && optional(value.receiver, string) && strings(value.ids); break
     case 'native.question.answer': valid = string(value.request) && string(value.serviceInstance) && optional(value.nodeId, isClusterNodeId) && questionAnswer(value.answer); break

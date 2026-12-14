@@ -319,20 +319,24 @@ describe('ClusterService + ClusterRouter 多路复用与分块集成测试', () 
     const s1 = await routerA.openStream(nodeBId, 'client')
     const s2 = await routerA.openStream(nodeBId, 'client')
     const s3 = await routerA.openStream(nodeBId, 'client')
-    if (!s1.ok || !s2.ok || !s3.ok) throw new Error('openStream 失败')
+    const s4 = await routerA.openStream(nodeBId, 'client')
+    const s5 = await routerA.openStream(nodeBId, 'client')
+    if (!s1.ok || !s2.ok || !s3.ok || !s4.ok || !s5.ok) throw new Error('openStream 失败')
 
-    // 故意制造 2 个未完成分块（到达对端并发上限 2），第 3 个并发分块被丢弃，但 120ms 超时清理后新传输恢复正常
+    // 故意制造 4 个未完成分块（到达对端并发上限 4），第 5 个并发分块被丢弃，但 120ms 超时清理后新传输恢复正常
     expect(clusterA.sendToPeer(nodeBId, { t: 'stream.chunk', streamId: s1.streamId, chunkId: 'c1', index: 0, total: 2, data: 'eyJ0Ij' })).toBe(true)
     expect(clusterA.sendToPeer(nodeBId, { t: 'stream.chunk', streamId: s2.streamId, chunkId: 'c2', index: 0, total: 2, data: 'eyJ0Ij' })).toBe(true)
+    expect(clusterA.sendToPeer(nodeBId, { t: 'stream.chunk', streamId: s3.streamId, chunkId: 'c3', index: 0, total: 2, data: 'eyJ0Ij' })).toBe(true)
+    expect(clusterA.sendToPeer(nodeBId, { t: 'stream.chunk', streamId: s4.streamId, chunkId: 'c4', index: 0, total: 2, data: 'eyJ0Ij' })).toBe(true)
     const droppedPayload = Buffer.from(JSON.stringify({ t: 'line', text: 'dropped-over-cap' }), 'utf8').toString('base64')
-    expect(clusterA.sendToPeer(nodeBId, { t: 'stream.chunk', streamId: s3.streamId, chunkId: 'c3', index: 0, total: 1, data: droppedPayload })).toBe(true)
+    expect(clusterA.sendToPeer(nodeBId, { t: 'stream.chunk', streamId: s5.streamId, chunkId: 'c5', index: 0, total: 1, data: droppedPayload })).toBe(true)
 
     await Bun.sleep(180)
     expect(delivered).toHaveLength(0)
 
     // 超时释放槽位后，新的单帧/分块恢复正常交付
     const recoveredPayload = Buffer.from(JSON.stringify({ t: 'line', text: 'recovered-after-timeout' }), 'utf8').toString('base64')
-    expect(clusterA.sendToPeer(nodeBId, { t: 'stream.chunk', streamId: s3.streamId, chunkId: 'c4', index: 0, total: 1, data: recoveredPayload })).toBe(true)
+    expect(clusterA.sendToPeer(nodeBId, { t: 'stream.chunk', streamId: s5.streamId, chunkId: 'c6', index: 0, total: 1, data: recoveredPayload })).toBe(true)
     await waitFor(() => delivered.some((m) => m.t === 'line' && m.text === 'recovered-after-timeout'))
   })
 })
