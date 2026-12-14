@@ -413,7 +413,7 @@ test('原生停止绑定当前输入代次，旧菜单不误停下一轮，同�
   }
 })
 
-test('ServiceIdentity.nodeId 只读读取 network.json（不自动创建，缺省省略，存在则按 Ed25519 SPKI DER 取 SHA-256）', async () => {
+test('ServiceIdentity.nodeId 只读读取 network.json（不自动创建，缺省省略，存在则按 SPKI DER 取 SHA-256）', async () => {
   const g1 = ground()
   const started1 = await startManager({ ...g1, launch: { spawn() { throw new Error('no spawn') } } })
   if (started1.role !== 'manager') throw new Error('启动失败')

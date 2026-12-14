@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { createPublicKey, generateKeyPairSync, randomBytes, X509Certificate } from 'node:crypto'
 import {
   CLUSTER_DEFAULT_PORT,
   CLUSTER_MAX_FRAME_BYTES,
@@ -19,6 +19,7 @@ import {
   buildHandshakeTranscript,
   clusterDnsNameOf,
   clusterNodeIdOf,
+  clusterNodeIdOfPublicKeyB64u,
   commitInboundPairing,
   commitOutboundPairing,
   ensureClusterIdentity,
@@ -27,6 +28,7 @@ import {
   importClusterInvite,
   loadNetworkFile,
   networkFilePathOf,
+  privateKeyPemOf,
   resetClusterPairing,
   setClusterListen,
   setClusterPeerEnabled,
@@ -125,12 +127,21 @@ describe('cluster-codec 校验', () => {
   })
 })
 
-describe('Ed25519 身份、X.509 DER 证书与握手摘要签名', () => {
-  test('生成节点身份并签发/校验自签名 X.509 v3 证书', () => {
+describe('ECDSA P-256 身份、X.509 DER 证书与握手摘要签名', () => {
+  test('生成 ECDSA P-256 节点身份并签发/校验自签名 X.509 v3 证书', () => {
     const { identity, nodeId } = generateClusterIdentity()
     expect(nodeId).toMatch(/^[0-9a-f]{64}$/)
     expect(clusterNodeIdOf(Buffer.from(identity.publicKey, 'base64url'))).toBe(nodeId)
     expect(clusterDnsNameOf(nodeId)).toBe(`n-${nodeId.slice(0, 32)}.${nodeId.slice(32)}.magic.invalid`)
+
+    const pub = createPublicKey({
+      key: Buffer.from(identity.publicKey, 'base64url'),
+      format: 'der',
+      type: 'spki',
+    })
+    expect(pub.asymmetricKeyType).toBe('ec')
+    expect(pub.asymmetricKeyDetails?.namedCurve).toBe('prime256v1')
+    expect(new X509Certificate(identity.certificate).verify(pub)).toBe(true)
 
     const ok = verifyClusterCertificate(identity.certificate, identity.publicKey, nodeId)
     expect(ok.ok).toBe(true)
@@ -204,6 +215,61 @@ describe('Ed25519 身份、X.509 DER 证书与握手摘要签名', () => {
     }
     const welcomeSig = signClusterHandshake(welcomeInput, bob.identity.privateKey)
     expect(verifyClusterHandshake(welcomeInput, welcomeSig, bob.identity.publicKey)).toBe(true)
+  })
+
+  test('拒绝非 P-256 的 EC 曲线，同时兼容历史 Ed25519 节点读取与验签', () => {
+    const unsupported = generateKeyPairSync('ec', { namedCurve: 'secp384r1' })
+    const unsupportedPubB64u = unsupported.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url')
+    const unsupportedNodeId = clusterNodeIdOf(unsupported.publicKey.export({ type: 'spki', format: 'der' }))
+    expect(() => clusterNodeIdOfPublicKeyB64u(unsupportedPubB64u)).toThrow('ECDSA P-256')
+    const alice = generateClusterIdentity()
+    expect(verifyClusterCertificate(alice.identity.certificate, unsupportedPubB64u, unsupportedNodeId).ok).toBe(false)
+
+    // 合成历史 Ed25519 节点身份（固定时间戳测试夹具），确保升级迁移前已有配置仍可校验与握手。
+    const legacyEd25519 = {
+      nowMs: 1_797_270_000_000,
+      nodeId: 'c1484ceb4d14958e18b11cc7f3d0a1ed59399842e64bd65be9904bfcada0d2e1',
+      publicKey: 'MCowBQYDK2VwAyEA8eDSRcI5MMV8ywATDy0KPG6APE7fUeKKHKj5SDqIoJ0',
+      privateKey: 'MC4CAQAwBQYDK2VwBCIEILeZ-_1Euy1kZcLLU75eGIlgyWhx_Yov47ugl0U34Jd5',
+      certificate: [
+        '-----BEGIN CERTIFICATE-----',
+        'MIIB6TCCAZugAwIBAgIBATAFBgMrZXAwXDFaMFgGA1UEAwxRbi1jMTQ4NGNlYjRk',
+        'MTQ5NThlMThiMTFjYzdmM2QwYTFlZC41OTM5OTg0MmU2NGJkNjViZTk5MDRiZmNh',
+        'ZGEwZDJlMS5tYWdpYy5pbnZhbGlkMB4XDTI2MTIxNDE3MzUwMFoXDTM2MTIxMTE3',
+        'NDAwMFowXDFaMFgGA1UEAwxRbi1jMTQ4NGNlYjRkMTQ5NThlMThiMTFjYzdmM2Qw',
+        'YTFlZC41OTM5OTg0MmU2NGJkNjViZTk5MDRiZmNhZGEwZDJlMS5tYWdpYy5pbnZh',
+        'bGlkMCowBQYDK2VwAyEA8eDSRcI5MMV8ywATDy0KPG6APE7fUeKKHKj5SDqIoJ2j',
+        'gYEwfzAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBhjBcBgNVHREEVTBT',
+        'glFuLWMxNDg0Y2ViNGQxNDk1OGUxOGIxMWNjN2YzZDBhMWVkLjU5Mzk5ODQyZTY0',
+        'YmQ2NWJlOTkwNGJmY2FkYTBkMmUxLm1hZ2ljLmludmFsaWQwBQYDK2VwA0EADNIl',
+        'esuWgDvqTHGRsWL2jPnwyWO3dU5bPAPSS6mhDvwsgtqQh6aeu1I63B1M6vqyFb4C',
+        'PN2i4ZLw7iMgq4kPAw==',
+        '-----END CERTIFICATE-----',
+      ].join('\n'),
+    }
+    expect(clusterNodeIdOfPublicKeyB64u(legacyEd25519.publicKey)).toBe(legacyEd25519.nodeId)
+    expect(privateKeyPemOf(legacyEd25519.privateKey)).toContain('BEGIN PRIVATE KEY')
+    expect(
+      verifyClusterCertificate(
+        legacyEd25519.certificate,
+        legacyEd25519.publicKey,
+        legacyEd25519.nodeId,
+        legacyEd25519.nowMs,
+      ).ok,
+    ).toBe(true)
+
+    const legacyTranscript = {
+      direction: 'hello' as const,
+      nonce: randomBytes(32).toString('base64url'),
+      expectedNodeId: alice.nodeId,
+      role: 'peer' as const,
+      publicKey: legacyEd25519.publicKey,
+      name: 'Legacy Node',
+      softwareVersion: '0.2.0',
+      accessKey: alice.identity.accessKey,
+    }
+    const legacySig = signClusterHandshake(legacyTranscript, legacyEd25519.privateKey)
+    expect(verifyClusterHandshake(legacyTranscript, legacySig, legacyEd25519.publicKey)).toBe(true)
   })
 })
 

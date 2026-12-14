@@ -1,7 +1,7 @@
 /**
  * 集群身份、X.509 DER 证书、握手签名与 `<magic.base>/network.json` 持久存储（U142）。
  *
- * - 密钥与证书完全基于 `node:crypto` Ed25519 + 纯 TS ASN.1 DER 构造，不调用外部 openssl 子进程。
+ * - 密钥与证书完全基于 `node:crypto` ECDSA P-256（兼容旧 Ed25519 读取）+ 纯 TS ASN.1 DER 构造，不调用外部 openssl 子进程。
  * - `network.json` 复用 `acquireFileLock` + `configStamp` + 0600 临时文件原子替换，不碰 `state-revision.json`。
  * - 文件损坏、版本不匹配、密钥/证书自检失败或无身份却含已配对节点时拒绝覆盖与重生身份，返回明确错误。
  */
@@ -71,14 +71,32 @@ export type ClusterHandshakeTranscriptInput = {
   readonly accessKey: string | null
 }
 
-// ══ ASN.1 DER & X.509 v3 证书构造（Ed25519）═══════════════════════════
+// ══ ASN.1 DER & X.509 v3 证书构造（ECDSA P-256，兼容 Ed25519）══════════════
 
+/** RFC 5758 §3.2: ecdsa-with-SHA256 (1.2.840.10045.4.3.2)，parameters 必须省略。 */
+const OID_ECDSA_WITH_SHA256 = Buffer.from([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02])
 const OID_ED25519 = Buffer.from([0x06, 0x03, 0x2b, 0x65, 0x70])
 const OID_CN = Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03])
 const OID_KEY_USAGE = Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x0f])
 const OID_SAN = Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x11])
 const OID_BASIC_CONSTRAINTS = Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x13])
 const DER_TRUE = Buffer.from([0x01, 0x01, 0xff])
+
+type ClusterKeyAlgorithm = 'ecdsa-p256' | 'ed25519'
+
+function clusterKeyAlgorithmOf(keyObj: KeyObject): ClusterKeyAlgorithm | undefined {
+  if (keyObj.asymmetricKeyType === 'ec') {
+    const curve = keyObj.asymmetricKeyDetails?.namedCurve
+    if (curve === 'prime256v1' || curve === 'P-256' || curve === 'secp256r1') {
+      return 'ecdsa-p256'
+    }
+    return undefined
+  }
+  if (keyObj.asymmetricKeyType === 'ed25519') {
+    return 'ed25519'
+  }
+  return undefined
+}
 
 function derLength(len: number): Buffer {
   if (len < 0x80) return Buffer.from([len])
@@ -139,12 +157,12 @@ export function clusterDnsNameOf(nodeId: ClusterNodeId): string {
 
 export function clusterNodeIdOfPublicKeyB64u(publicKeyB64u: string): ClusterNodeId {
   if (!isBase64Url(publicKeyB64u)) {
-    throw new Error('无效的 Ed25519 公钥编码')
+    throw new Error('无效的集群公钥编码')
   }
   const spkiDer = Buffer.from(publicKeyB64u, 'base64url')
   const keyObj = createPublicKey({ key: spkiDer, format: 'der', type: 'spki' })
-  if (keyObj.asymmetricKeyType !== 'ed25519') {
-    throw new Error('集群密钥必须是 Ed25519')
+  if (clusterKeyAlgorithmOf(keyObj) === undefined) {
+    throw new Error('集群密钥必须是 ECDSA P-256 或 Ed25519')
   }
   return clusterNodeIdOf(keyObj.export({ type: 'spki', format: 'der' }))
 }
@@ -168,8 +186,8 @@ export function privateKeyPemOf(privateKeyB64u: string): string {
     format: 'der',
     type: 'pkcs8',
   })
-  if (keyObj.asymmetricKeyType !== 'ed25519') {
-    throw new Error('集群私钥必须是 Ed25519')
+  if (clusterKeyAlgorithmOf(keyObj) === undefined) {
+    throw new Error('集群私钥必须是 ECDSA P-256 或 Ed25519')
   }
   return keyObj.export({ type: 'pkcs8', format: 'pem' }).toString()
 }
@@ -180,9 +198,13 @@ function buildClusterCertificatePem(
   nodeId: ClusterNodeId,
   nowMs = Date.now(),
 ): string {
+  const alg = clusterKeyAlgorithmOf(privateKey)
+  if (alg === undefined) {
+    throw new Error('集群私钥必须是 ECDSA P-256 或 Ed25519')
+  }
   const dnsName = clusterDnsNameOf(nodeId)
   const spkiDer = publicKey.export({ type: 'spki', format: 'der' })
-  const algId = derTlv(0x30, OID_ED25519)
+  const algId = derTlv(0x30, alg === 'ecdsa-p256' ? OID_ECDSA_WITH_SHA256 : OID_ED25519)
 
   const serial = randomBytes(16)
   serial[0] = (serial[0]! & 0x7f) | 0x01
@@ -228,7 +250,7 @@ function buildClusterCertificatePem(
     extensions,
   )
 
-  const signature = sign(null, tbs, privateKey)
+  const signature = sign(alg === 'ecdsa-p256' ? 'sha256' : null, tbs, privateKey)
   const certDer = derTlv(
     0x30,
     tbs,
@@ -242,7 +264,7 @@ export function generateClusterIdentity(): {
   readonly identity: ClusterIdentityRecord
   readonly nodeId: ClusterNodeId
 } {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
   const spkiDer = publicKey.export({ type: 'spki', format: 'der' })
   const pkcs8Der = privateKey.export({ type: 'pkcs8', format: 'der' })
   const nodeId = clusterNodeIdOf(spkiDer)
@@ -279,8 +301,8 @@ export function verifyClusterCertificate(
   } catch {
     return { ok: false, error: '无法解析预期公钥' }
   }
-  if (expectedKeyObj.asymmetricKeyType !== 'ed25519') {
-    return { ok: false, error: '集群公钥算法必须是 Ed25519' }
+  if (clusterKeyAlgorithmOf(expectedKeyObj) === undefined) {
+    return { ok: false, error: '集群公钥算法必须是 ECDSA P-256 或 Ed25519' }
   }
 
   const canonicalSpki = expectedKeyObj.export({ type: 'spki', format: 'der' })
@@ -421,10 +443,11 @@ export function signClusterHandshake(
     format: 'der',
     type: 'pkcs8',
   })
-  if (keyObj.asymmetricKeyType !== 'ed25519') {
-    throw new Error('集群私钥必须是 Ed25519')
+  const alg = clusterKeyAlgorithmOf(keyObj)
+  if (alg === undefined) {
+    throw new Error('集群私钥必须是 ECDSA P-256 或 Ed25519')
   }
-  return sign(null, transcript, keyObj).toString('base64url')
+  return sign(alg === 'ecdsa-p256' ? 'sha256' : null, transcript, keyObj).toString('base64url')
 }
 
 export function verifyClusterHandshake(
@@ -435,12 +458,17 @@ export function verifyClusterHandshake(
   if (!isBase64Url(signatureB64u) || !isBase64Url(publicKeyB64u)) return false
   try {
     const signature = Buffer.from(signatureB64u, 'base64url')
-    if (signature.byteLength !== 64) return false
     const spkiDer = Buffer.from(publicKeyB64u, 'base64url')
     const keyObj = createPublicKey({ key: spkiDer, format: 'der', type: 'spki' })
-    if (keyObj.asymmetricKeyType !== 'ed25519') return false
+    const alg = clusterKeyAlgorithmOf(keyObj)
+    if (alg === undefined) return false
+    if (alg === 'ed25519') {
+      if (signature.byteLength !== 64) return false
+    } else if (signature.byteLength < 8 || signature.byteLength > 72) {
+      return false
+    }
     const transcript = buildHandshakeTranscript(input)
-    return verify(null, transcript, keyObj, signature)
+    return verify(alg === 'ecdsa-p256' ? 'sha256' : null, transcript, keyObj, signature)
   } catch {
     return false
   }
@@ -481,8 +509,8 @@ function validateIdentityRecord(
       format: 'der',
       type: 'pkcs8',
     })
-    if (priv.asymmetricKeyType !== 'ed25519') {
-      return { ok: false, error: '本机集群私钥算法必须是 Ed25519' }
+    if (clusterKeyAlgorithmOf(priv) === undefined) {
+      return { ok: false, error: '本机集群私钥算法必须是 ECDSA P-256 或 Ed25519' }
     }
     derivedSpki = createPublicKey(priv).export({ type: 'spki', format: 'der' })
   } catch {

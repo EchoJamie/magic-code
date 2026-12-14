@@ -572,7 +572,7 @@ describe('TLS 钉扎防御、非法帧与重放/自连/地址更新/重置', () 
     const receivedFrames: string[] = []
     let upgradedCount = 0
 
-    // 用真实 Ed25519 私钥 PEM 起冒名 WSS 服务
+    // 用真实集群私钥 PEM 起冒名 WSS 服务
     const { privateKeyPemOf } = await import('@magic/state')
     const mitmPort = reservePort()
     const mitm = Bun.serve({
