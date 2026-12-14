@@ -1839,4 +1839,226 @@ describe('/target 跨节点工作区切换与远端状态展示 (U143)', () => {
 
     shell.dispose()
   })
+
+  test('R4-C-P0-1: 远端离线时提交思考 token 预算弹窗不产生僵尸弹窗锁死，Esc 正常退回且离线不可新开预算弹窗', () => {
+    const sent: Command[] = []
+    let emitEvent: ((ev: KernelEvent) => void) | undefined
+    const remoteContext: WorkContextSnapshot = {
+      origin: { nodeId: NODE_B, nodeName: 'mac-mini', dataLocation: '/Users/mini/.magic', serviceInstance: 'inst-b', isRemote: true },
+      workspace: ['/Users/mini/work/magic'],
+      projectRules: [],
+    }
+    const fakeTarget = makeFakeTargetPort(remoteContext)
+    const shell = createShell(
+      {
+        send: (cmd) => { sent.push(cmd) },
+        subscribe: (l) => { emitEvent = l; return () => {} },
+      },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: fakeTarget.port,
+        targetContext: remoteContext,
+        magicBase: '/tmp/mbp/.magic',
+        workspaceRoots: ['/Users/mini/work/magic'],
+      },
+    )
+
+    const budgetCatalog = {
+      stamp: 'stamp-budget',
+      entries: [{
+        provider: 'p-claude',
+        name: 'Claude',
+        protocol: 'messages',
+        cache: { snapshot: { provider: 'p-claude', scope: 's', fetchedAt: 1, models: [{ id: 'm-think', name: 'Think' }] } },
+        effectiveReasoning: {
+          'm-think': { disable: true, budget: { minTokens: 1024, maxTokens: 32768 } },
+        },
+      }],
+      configuredModels: { spell: { provider: 'p-claude', model: 'm-think' } },
+      current: { choice: 'spell', provider: 'p-claude', model: 'm-think', protocol: 'messages', endpoint: 'http://remote' },
+    }
+    emitEvent?.(event('session.state', {
+      active: 'sess-budget',
+      sessions: [{ id: 'sess-budget', title: '思考预算会话', at: 1, archived: false }],
+    }, { session: 'sess-budget' }))
+    sendText(shell, '/effort')
+    emitEvent?.(event('model.catalog', budgetCatalog as never))
+    const reasonDock = shell.getView().dock
+    expect(reasonDock.kind).toBe('picker')
+    const budgetIdx = reasonDock.kind === 'picker'
+      ? reasonDock.picker.rows.findIndex((r) => r.value === 'budget')
+      : -1
+    expect(budgetIdx).toBeGreaterThanOrEqual(0)
+    const curSel = reasonDock.kind === 'picker' ? reasonDock.picker.selected : 0
+    for (let i = 0; i < Math.abs(budgetIdx - curSel); i += 1) shell.key(budgetIdx > curSel ? DOWN : UP)
+    shell.key(ENTER) // 打开思考 token 预算 prompt
+    expect(shell.getView().dock.kind).toBe('prompt')
+
+    // 远端中途离线后提交合法预算：不得先 clear prompt 再早退锁死键盘！
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'offline', message: '断开' })
+    sent.length = 0
+    shell.key({ kind: 'paste', text: '4096' })
+    shell.key(ENTER)
+    expect(sent).toEqual([])
+    expect(shell.getView().toast?.tone).toBe('warn')
+    expect(shell.getView().dock.kind).toBe('prompt')
+
+    // 确认不是僵尸 prompt：可以继续编辑字符，且按 Esc 顺畅退回 model-reasoning
+    shell.key({ kind: 'backspace' })
+    const alivePrompt = shell.getView().dock
+    expect(alivePrompt.kind).toBe('prompt')
+    if (alivePrompt.kind === 'prompt') expect(alivePrompt.prompt.display).toBe('409')
+    shell.key(ESC)
+    const backPicker = shell.getView().dock
+    expect(backPicker.kind).toBe('picker')
+    if (backPicker.kind === 'picker') expect(backPicker.picker.source).toBe('model-reasoning')
+
+    // 离线态直接在 model-reasoning 里再点「budget」也应快速警告，不打开新 prompt
+    shell.key(ENTER)
+    expect(shell.getView().dock.kind).toBe('picker')
+    expect(shell.getView().toast?.tone).toBe('warn')
+
+    // 再按 Esc 顺畅回到 input
+    shell.key(ESC)
+    expect(shell.getView().dock.kind).toBe('input')
+
+    shell.dispose()
+  })
+
+  test('R4-C-P1-1: applyTargetStatus 离线时保留 models.onTargetOffline() 的 showEditor() 重绘，model-editor 不再残留「正在保存…」', () => {
+    let emitEvent: ((ev: KernelEvent) => void) | undefined
+    const remoteContext: WorkContextSnapshot = {
+      origin: { nodeId: NODE_B, nodeName: 'mac-mini', dataLocation: '/Users/mini/.magic', serviceInstance: 'inst-b', isRemote: true },
+      workspace: ['/Users/mini/work/magic'],
+      projectRules: [],
+    }
+    const fakeTarget = makeFakeTargetPort(remoteContext)
+    const shell = createShell(
+      { send: () => {}, subscribe: (l) => { emitEvent = l; return () => {} } },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: fakeTarget.port,
+        targetContext: remoteContext,
+        magicBase: '/tmp/mbp/.magic',
+        workspaceRoots: ['/Users/mini/work/magic'],
+      },
+    )
+
+    const entries = [{
+      provider: 'custom-p',
+      name: 'Custom P',
+      baseURL: 'http://127.0.0.1:8080/v1',
+      protocol: 'chat-completions',
+      auth: 'none',
+    }]
+    emitEvent?.(event('model.catalog', { entries, configuredModels: {}, stamp: 's1' } as never))
+    sendText(shell, '/model manage')
+    emitEvent?.(event('provider.catalog', { entries, vendors: [], stamp: 's1' } as never))
+    shell.key(ENTER) // provider-detail
+    shell.key(ENTER) // model-editor
+    const editorDock = shell.getView().dock
+    expect(editorDock.kind).toBe('picker')
+    const saveIdx = editorDock.kind === 'picker' ? editorDock.picker.rows.findIndex((r) => r.value === 'save') : -1
+    expect(saveIdx).toBeGreaterThanOrEqual(0)
+    for (let i = 0; i < saveIdx; i += 1) shell.key(DOWN)
+    shell.key(ENTER) // 保存中 -> hint 含「正在保存…」
+    const savingDock = shell.getView().dock
+    expect(savingDock.kind).toBe('picker')
+    if (savingDock.kind === 'picker') {
+      expect(savingDock.picker.hint).toContain('正在保存…')
+    }
+
+    // 远端离线：commit(next) 后才执行 models.onTargetOffline()，确保 view.dock 保留刷新后的离线提示而非被旧 next 覆盖回「正在保存…」
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'offline', message: '对端断开' })
+    const afterOfflineDock = shell.getView().dock
+    expect(afterOfflineDock.kind).toBe('picker')
+    if (afterOfflineDock.kind === 'picker') {
+      expect(afterOfflineDock.picker.source).toBe('model-editor')
+      expect(afterOfflineDock.picker.hint).not.toContain('正在保存…')
+      expect(afterOfflineDock.picker.hint).toContain('远端节点已离线，保存状态未确认；草稿已保留')
+    }
+
+    shell.dispose()
+  })
+
+  test('R4-C-P1-2: 迟到被动 target.switched 关闭 model-editor / provider-detail / session 等目标绑定浮层并保留 cluster 浮层', () => {
+    let emitEvent: ((ev: KernelEvent) => void) | undefined
+    let ctxListener: ((ctx: WorkContextSnapshot, meta?: { readonly switched?: boolean }) => void) | undefined
+    const remoteContext: WorkContextSnapshot = {
+      origin: { nodeId: NODE_B, nodeName: 'mac-mini', dataLocation: '/Users/mini/.magic', serviceInstance: 'inst-b', isRemote: true },
+      workspace: ['/Users/mini/work/magic'],
+      projectRules: [],
+    }
+    const port: TargetPort = {
+      currentContext: () => remoteContext,
+      currentStatus: () => undefined,
+      subscribeContext: (l) => { ctxListener = l; return () => { ctxListener = undefined } },
+      subscribeStatus: () => () => {},
+      listWorkspaces: async () => ({ ok: true, workspaces: [] }),
+      validateWorkspace: async (p) => ({ ok: true, resolvedPath: p }),
+      switchTarget: async () => ({ ok: true, context: localContext }),
+    }
+
+    const shell = createShell(
+      { send: () => {}, subscribe: (l) => { emitEvent = l; return () => {} } },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: port,
+        targetContext: remoteContext,
+        magicBase: '/tmp/mbp/.magic',
+        workspaceRoots: ['/Users/mini/work/magic'],
+      },
+    )
+
+    const entries = [{
+      provider: 'remote-p',
+      name: 'Remote P',
+      baseURL: 'http://127.0.0.1:8080/v1',
+      protocol: 'chat-completions',
+      auth: 'none',
+    }]
+
+    const pickerSource = (): string | null => {
+      const dock = shell.getView().dock
+      return dock.kind === 'picker' ? dock.picker.source : null
+    }
+
+    // 1) provider-detail 打开时收到迟到 target.switched -> 必须关回 input，且不残留 manageAt
+    emitEvent?.(event('model.catalog', { entries, configuredModels: {}, stamp: 'r1' } as never))
+    sendText(shell, '/model manage')
+    emitEvent?.(event('provider.catalog', { entries, vendors: [], stamp: 'r1' } as never))
+    shell.key(ENTER)
+    expect(pickerSource()).toBe('provider-detail')
+    ctxListener?.(localContext, { switched: true })
+    expect(shell.getView().dock.kind).toBe('input')
+    expect(shell.getView().targetContext).toEqual(localContext)
+
+    // 2) model-editor 打开时收到迟到 target.switched -> 必须关回 input
+    emitEvent?.(event('model.catalog', { entries, configuredModels: {}, stamp: 'r2' } as never))
+    sendText(shell, '/model manage')
+    emitEvent?.(event('provider.catalog', { entries, vendors: [], stamp: 'r2' } as never))
+    shell.key(ENTER) // provider-detail
+    shell.key(ENTER) // model-editor
+    expect(pickerSource()).toBe('model-editor')
+    ctxListener?.(remoteContext, { switched: true })
+    expect(shell.getView().dock.kind).toBe('input')
+
+    // 3) /resume session picker 打开时收到迟到 target.switched -> 必须关回 input
+    sendText(shell, '/resume')
+    emitEvent?.(event('session.state', {
+      active: 'sess-r1',
+      sessions: [{ id: 'sess-r1', title: '远端会话', at: 1, archived: false }],
+    }, { session: 'sess-r1' }))
+    expect(pickerSource()).toBe('session')
+    ctxListener?.(localContext, { switched: true })
+    expect(shell.getView().dock.kind).toBe('input')
+
+    // 4) /cluster 浮层不属于目标会话面 -> 收到 target.switched 时保持打开
+    sendText(shell, '/cluster')
+    expect(pickerSource()).toBe('cluster')
+    ctxListener?.(remoteContext, { switched: true })
+    expect(pickerSource()).toBe('cluster')
+
+    shell.dispose()
+  })
 })

@@ -317,6 +317,12 @@ export function createPathsSkillsController(deps: PathsSkillsControllerDeps) {
     deps.editAt(renamed.draft, renamed.caret, renamed.refs)
   }
 
+  const resetForTargetSwitch = (): void => {
+    referenceCatalog = null
+    referenceRequest = undefined
+    referenceFocus = undefined
+  }
+
   return {
     openSkillsPicker,
     bindSkill,
@@ -329,5 +335,6 @@ export function createPathsSkillsController(deps: PathsSkillsControllerDeps) {
     askPaths,
     receiveSessionReferences,
     identifyPicked,
+    resetForTargetSwitch,
   }
 }

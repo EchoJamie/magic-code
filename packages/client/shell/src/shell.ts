@@ -1206,10 +1206,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     waitsForSession = null
     taskMenu = null
     editingPending = null
-    const clearTargetDock = view.dock.kind === 'prompt' || isOverlayRoute(view.dock, 'target-node', 'target-workspace')
-    if (view.dock.kind === 'prompt') prompt.clear()
+    const clearTargetDock = view.dock.kind !== 'input' && !isOverlayRoute(view.dock, 'cluster', 'cluster-peer')
+    if (view.dock.kind === 'prompt') prompt.close()
     layers = []
     models.resetForTargetSwitch()
+    pathsSkills.resetForTargetSwitch()
     workPanel.clearPositions()
 
     const nextStatus = view.targetStatus?.nodeId === context.origin.nodeId ? view.targetStatus : null
@@ -1290,7 +1291,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (view.targetContext?.origin.nodeId !== status.nodeId) return
     const prevState = view.targetStatus?.nodeId === status.nodeId ? view.targetStatus.state : undefined
     let next: ShellView = { ...view, targetStatus: status }
-    if (status.state === 'reconnecting' || status.state === 'offline') {
+    const goingOffline = status.state === 'reconnecting' || status.state === 'offline'
+    if (goingOffline) {
       const hadManagementPending = managementPending !== null
       const wasWaitingExit = exitWait !== null || waitsForSession === 'exit' || waitsForSession === 'background'
       waiting = null
@@ -1302,7 +1304,6 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       waitsForSession = null
       sudoPassword = ''
       configPending.clear()
-      models.onTargetOffline()
       const wasActive =
         next.status.state === 'working'
         || next.status.state === 'retrying'
@@ -1373,6 +1374,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       )
     }
     commit(next)
+    // 先 commit 离线后的视图状态，再调用 models.onTargetOffline()：若 model-editor 正展示「正在保存…」，
+    // 其 showEditor() 重绘将落在已提交的离线视图之上，不会被旧 next.dock 覆盖回卡死文案。
+    if (goingOffline) models.onTargetOffline()
     if (status.state === 'online' && prevState !== 'online' && prevState !== undefined && connected && ready && options.settingsOnly !== true) {
       send({ type: 'session.list' })
       if (view.sessionId !== null) readHistory(view.sessionId)

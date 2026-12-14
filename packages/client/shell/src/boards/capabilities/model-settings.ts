@@ -59,7 +59,7 @@ export function createModelSettings(ui: {
   send: (command: Command) => void
   enterLayer: () => void
   popLayer: () => void
-  readonly prompt: Pick<ReturnType<typeof createPrompt>, 'open' | 'clear' | 'note'>
+  readonly prompt: Pick<ReturnType<typeof createPrompt>, 'open' | 'close' | 'clear' | 'note'>
   readonly isTargetOffline?: () => boolean
   /**
    * **还没有会话时，选择留在窗口自己身上**——返回 `true` 表示已落地、不必发命令。
@@ -198,6 +198,7 @@ export function createModelSettings(ui: {
 
   /** 思考那一屏——**行由能力描述长出来**（见 `reasoningRows`），说明照实说清它声明了什么。 */
   const openReasoningPicker = (pick: ModelRef): void => {
+    detailAt = pick
     const support = reasoningSupportOf(pick)
     const rows = reasoningRows(support, reasoningOf(pick) ?? null)
     present({
@@ -209,7 +210,10 @@ export function createModelSettings(ui: {
   }
 
   const applyReasoning = (setting: ReasoningSetting): void => {
-    if (offlineGuard('调整思考设置')) return
+    if (offlineGuard('调整思考设置')) {
+      ui.prompt.close()
+      return
+    }
     const target = collaborationModel
     collaborationModel = null
     present(null)
@@ -667,6 +671,7 @@ export function createModelSettings(ui: {
     }
     if (ui.picker.source === 'model-reasoning') {
       if (row.value === 'budget') {
+        if (offlineGuard('调整思考设置')) return true
         const budget = reasoningSupportOf(detailAt)?.budget
         if (budget === undefined) return true
         const current = reasoningOf(detailAt)
@@ -686,6 +691,7 @@ export function createModelSettings(ui: {
               ui.prompt.note('预算须为支持范围内的正整数；输入已保留')
               return
             }
+            if (offlineGuard('调整思考设置')) return
             ui.prompt.clear()
             applyReasoning({ mode: 'budget', budgetTokens: tokens })
           },
@@ -908,6 +914,8 @@ export function createModelSettings(ui: {
       opening = null
       collaborationModel = null
       modelScope = 'session'
+      manageAt = ''
+      detailAt = { provider: '', model: '' }
       if (savingEditor !== null) {
         savingEditor.draft.pending = false
         savingEditor = null
