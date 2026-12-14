@@ -362,10 +362,10 @@ export async function connectManager(socketPath: string, options: ConnectOptions
       ...(options.openRequest === undefined ? {} : { openRequest: options.openRequest }),
       ...(options.label === undefined ? {} : { label: options.label }),
       ...(options.session === undefined ? {} : { session: options.session }),
-      // **空白本地工作接入的环境随 hello 走**（三期 / U143）：`resume`（`session !== undefined`）
-      // 与远端启动（`nodeId !== undefined`）绝不在 hello 中携带调用方 environment；
-      // 远端切回本地（`/target local`）改为仅在本地 `target.switch` 时按需递交。
-      ...(options.nodeId === undefined && options.session === undefined ? { environment } : {}),
+      // **空白本地工作接入的环境随 hello 走**（三期 / U143）：`resume`（`session !== undefined`）、
+      // 远端启动（`nodeId !== undefined`）与未显式传入 `options.environment` 的观察连接绝不在 hello
+      // 中携带调用方 environment；远端切回本地（`/target local`）改为仅在本地 `target.switch` 时按需递交。
+      ...(options.nodeId === undefined && options.session === undefined && options.environment !== undefined ? { environment } : {}),
       ...(options.reattach === true ? { reattach: true } : {}),
       ...(options.switch === undefined ? {} : { switch: options.switch }),
     }, options.timeoutMs ?? 30_000)
@@ -433,7 +433,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
           ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
           ...(input.session === undefined ? {} : { session: input.session }),
           ...(input.mode === undefined ? {} : { mode: input.mode }),
-          ...(input.nodeId === undefined ? { environment } : {}),
+          ...(input.nodeId === undefined && options.environment !== undefined ? { environment } : {}),
         })
       })
     },
@@ -550,7 +550,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
     onClose: (listener) => { link.onClose((error) => listener(error ?? closeError)) },
     send: (cmd) => {
       const remote = latestWorkContext?.origin.isRemote === true
-      link.send({ t: 'cmd', gen, cmd, ...(!remote && establishesWork(cmd) ? { environment } : {}) })
+      link.send({ t: 'cmd', gen, cmd, ...(!remote && options.environment !== undefined && establishesWork(cmd) ? { environment } : {}) })
     },
     stop: (session, scope) => { link.send({ t: 'stop', session, scope }) },
     confirmStop: session => { link.send({ t: 'stop.confirm', session }) },

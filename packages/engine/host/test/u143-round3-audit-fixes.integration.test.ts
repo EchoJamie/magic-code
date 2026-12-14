@@ -2434,7 +2434,7 @@ describe('U143 Round 4 盲审全量修复回归测试（1 P0 + 3 P1）', () => {
     expect(freshCatalog.kind).toBe('model.catalog')
   })
 
-  test('Gate-1 回归：缺省 options.environment 的空白本地连接复原预热件不触发 warmEnvStale；resume 与远端 hello 仍严格不带 environment', async () => {
+  test('Gate-1 回归：未显式传 options.environment 时 hello/cmd/switch 对称省略且复用预热件；显式传入时空白本地带环境、resume/远端 hello 仍不带', async () => {
     const magic = makeTempMagic('gate1-default-env')
     const ws = join(magic.home, 'ws')
     mkdirSync(ws, { recursive: true })
@@ -2451,28 +2451,28 @@ describe('U143 Round 4 盲审全量修复回归测试（1 P0 + 3 P1）', () => {
     if (started.role !== 'manager') throw new Error('startManager gate1 failed')
     cleanups.push(async () => { started.manager.stop('test'); await started.manager.waitUntilExit() })
 
-    // 1) 缺省 options.environment 的本地空白连接：预热件带入默认 process.env，首条 input.submit 直接复用 spawns[0]
+    // 1) 未显式传 options.environment 的本地连接：hello 与 cmd 对称不带 environment，首条 input.submit 直接复用预热件 spawns[0]（不触发 warmEnvStale）
     const client = (await connectManager(started.manager.socketPath, {
       cwd: ws,
       expectedIdentity: started.manager.identity,
     }))!
     cleanups.push(() => client.close())
 
-    const warm = await waitUntil(() => launcher.spawns[0], 'default-env warm spawned')
-    expect(Object.keys(warm.request.environment).length).toBeGreaterThan(0)
-    await waitUntil(() => client.gen() === warm.request.gen, 'client bound to default-env warm')
+    const warm = await waitUntil(() => launcher.spawns[0], 'passive/omitted-env warm spawned')
+    expect(Object.keys(warm.request.environment).length).toBe(0)
+    await waitUntil(() => client.gen() === warm.request.gen, 'client bound to warm')
 
-    client.send({ type: 'input.submit', text: 'reuse default-env prewarm', ref: 'gate1-ref' })
+    client.send({ type: 'input.submit', text: 'reuse omitted-env prewarm', ref: 'gate1-ref' })
     await waitUntil(
       () => warm.received.some((m) => m.t === 'cmd' && m.cmd.type === 'session.open'),
-      'default-env warm adopted via session.open without warmEnvStale kill',
+      'omitted-env warm adopted via session.open without warmEnvStale kill',
     )
     expect(launcher.spawns.length).toBe(1)
     expect(warm.cancelled).toBe(false)
     expect(warm.killed).toBe(false)
     expect(warm.exited).toBe(false)
 
-    // 2) 缺省 options.environment 时：resume 与远端 hello 仍严格不带 environment；切回本地 target.switch 携带 environment，切远端不携带
+    // 2) Wire 层对称性校验（无 options.environment vs 显式 options.environment）
     const sockDir = mkdtempSync(join(tmpdir(), 'u143-gate1-mock-'))
     cleanups.push(() => rmSync(sockDir, { recursive: true, force: true }))
     const mockSock = join(sockDir, 'mgr.sock')
@@ -2524,23 +2524,47 @@ describe('U143 Round 4 盲审全量修复回归测试（1 P0 + 3 P1）', () => {
     })
     cleanups.push(() => srv.stop(true))
 
-    const cResume = (await connectManager(mockSock, { cwd: ws, session: 'existing-s', expectedIdentity: identity }))!
+    // 2a) 未传 options.environment：hello、cmd、local switch 全部对称省略 environment
+    const cOmitted = (await connectManager(mockSock, { cwd: ws, expectedIdentity: identity }))!
+    cleanups.push(() => cOmitted.close())
+    cOmitted.send({ type: 'input.submit', text: 'omitted-env cmd' })
+    await cOmitted.switchTarget({})
+    await waitUntil(() => seen.some((m) => m.t === 'cmd'), 'omitted-env cmd seen')
+    const omittedHello = seen.find((m) => m.t === 'hello')
+    const omittedCmd = seen.find((m) => m.t === 'cmd')
+    const omittedSwitch = seen.find((m) => m.t === 'target.switch')
+    expect(omittedHello?.t === 'hello' ? omittedHello.environment : 'unexpected').toBeUndefined()
+    expect(omittedCmd?.t === 'cmd' ? omittedCmd.environment : 'unexpected').toBeUndefined()
+    expect(omittedSwitch?.t === 'target.switch' ? omittedSwitch.environment : 'unexpected').toBeUndefined()
+
+    // 2b) 显式传 options.environment：空白本地 hello & cmd 带环境；resume / remote hello 不带；远端切回本地 switch 带、切远端不带
+    seen.length = 0
+    const explicitEnv = { GATE1_EXPLICIT_TOKEN: 'explicit-only' }
+    const cBlankExplicit = (await connectManager(mockSock, { cwd: ws, environment: explicitEnv, expectedIdentity: identity }))!
+    cleanups.push(() => cBlankExplicit.close())
+    cBlankExplicit.send({ type: 'input.submit', text: 'explicit-env cmd' })
+    await waitUntil(() => seen.some((m) => m.t === 'cmd'), 'explicit-env cmd seen')
+    const blankHello = seen.find((m) => m.t === 'hello')
+    const blankCmd = seen.find((m) => m.t === 'cmd')
+    expect(blankHello?.t === 'hello' ? blankHello.environment?.['GATE1_EXPLICIT_TOKEN'] : undefined).toBe('explicit-only')
+    expect(blankCmd?.t === 'cmd' ? blankCmd.environment?.['GATE1_EXPLICIT_TOKEN'] : undefined).toBe('explicit-only')
+
+    const cResume = (await connectManager(mockSock, { cwd: ws, session: 'existing-s', environment: explicitEnv, expectedIdentity: identity }))!
     cleanups.push(() => cResume.close())
     const resumeHello = seen.find((m) => m.t === 'hello' && m.session === 'existing-s')
     expect(resumeHello?.t === 'hello' ? resumeHello.environment : 'unexpected').toBeUndefined()
 
-    const cRemote = (await connectManager(mockSock, { cwd: ws, nodeId: remoteNodeId, expectedIdentity: identity }))!
+    const cRemote = (await connectManager(mockSock, { cwd: ws, nodeId: remoteNodeId, environment: explicitEnv, expectedIdentity: identity }))!
     cleanups.push(() => cRemote.close())
     const remoteHello = seen.find((m) => m.t === 'hello' && m.nodeId === remoteNodeId)
     expect(remoteHello?.t === 'hello' ? remoteHello.environment : 'unexpected').toBeUndefined()
 
-    // 切往远端 target.switch 不携带 environment；切回本地 target.switch 携带默认 environment
     await cRemote.switchTarget({ nodeId: remoteNodeId })
     await cRemote.switchTarget({})
     const switches = seen.filter((m): m is Extract<ClientToManager, { t: 'target.switch' }> => m.t === 'target.switch')
     expect(switches.length).toBe(2)
     expect(switches[0]!.environment).toBeUndefined()
-    expect(Object.keys(switches[1]!.environment ?? {}).length).toBeGreaterThan(0)
+    expect(switches[1]!.environment?.['GATE1_EXPLICIT_TOKEN']).toBe('explicit-only')
   })
 
   test('Gate-3 回归：target.switched 原子携带绑定 target(gen, session)，跨进程分包到达时 switchTarget() 解析瞬间 client.gen() 即非空', async () => {
