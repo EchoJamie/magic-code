@@ -937,6 +937,7 @@ export function createClusterGateway(ctx: ManagerContext, options?: ClusterGatew
         ...(message.environment === undefined ? {} : { environment: message.environment }),
         onBeforeAttach: (context) => {
           committed = true
+          ctx.connections.markTargetSwitched(conn)
           if (prevRemote !== undefined) closeRemoteState(prevRemote)
           else ctx.detachForSwitch(conn)
           if (!conn.link.closed) {
@@ -955,6 +956,7 @@ export function createClusterGateway(ctx: ManagerContext, options?: ClusterGatew
         return
       }
       if (!committed) {
+        ctx.connections.markTargetSwitched(conn)
         if (prevRemote !== undefined) closeRemoteState(prevRemote)
         if (!conn.link.closed) {
           conn.link.send({ t: 'target.switched', requestId: message.requestId, ok: true, context: switched.context })
@@ -1100,6 +1102,7 @@ export function createClusterGateway(ctx: ManagerContext, options?: ClusterGatew
         }
 
         // welcome 已确认有效：同步提交切换（拆除旧目标 → 挂入新目标 → 下发 switched）。
+        ctx.connections.markTargetSwitched(conn)
         const prevRemote = remoteStates.get(conn.id)
         if (prevRemote !== undefined) {
           closeRemoteState(prevRemote)

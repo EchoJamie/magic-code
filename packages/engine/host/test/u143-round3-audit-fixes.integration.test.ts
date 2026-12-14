@@ -1895,3 +1895,541 @@ describe('U143 Round 3 盲审全量修复回归测试（3 P0 + 5 P1 + onWorkCont
     unitClientLink.close()
   })
 })
+
+describe('U143 Round 4 盲审全量修复回归测试（1 P0 + 3 P1）', () => {
+  test('R4-E-P0-1：input.manage { action: retry } 必须拉起执行者并送达重试输入（同时保留成功 note）', async () => {
+    const magic = makeTempMagic('r4-p0-1-retry')
+    const ws = join(magic.home, 'ws')
+    mkdirSync(ws, { recursive: true })
+    const sid = 'r4-retry-session'
+
+    const preStore = createRecordsStore({ dataDir: magic.base, workspace: [ws] })
+    preStore.createSession(sid, Date.now())
+    const inputs = preStore.serviceFor(sid).inputs
+    inputs.accept({ text: 'retry this failed input', ref: 'failed-ref-1' }, Date.now())
+    inputs.fail('failed-ref-1', '上一代执行中断')
+    const failedRow = inputs.get('failed-ref-1')!
+    expect(failedRow.state).toBe('failed')
+    preStore.close()
+
+    const launcher = createControllableLauncher()
+    const started = await startManager({
+      paths: runPathsOf(magic, tmpdir()),
+      launch: launcher.launcher,
+      magic,
+      stopGraceMs: 200,
+      stopKillMs: 200,
+      clusterTimings: FAST_TIMINGS,
+    })
+    if (started.role !== 'manager') throw new Error('startManager r4-p0-1 failed')
+    cleanups.push(async () => { started.manager.stop('test'); await started.manager.waitUntilExit() })
+
+    const client = (await connectManager(started.manager.socketPath, {
+      cwd: ws,
+      session: sid,
+      environment: { R4_RETRY_TOKEN: 'from-local-retry' },
+      expectedIdentity: started.manager.identity,
+    }))!
+    cleanups.push(() => client.close())
+    const events: KernelEvent[] = []
+    client.onEvent((ev) => events.push(ev))
+
+    // 确认仅 resume 时未启动执行者
+    await Bun.sleep(40)
+    expect(launcher.spawns.length).toBe(0)
+
+    client.send({
+      type: 'input.manage',
+      action: 'retry',
+      ref: failedRow.ref,
+      revision: failedRow.revision,
+    })
+
+    const spawned = await waitUntil(
+      () => launcher.spawns.find((s) => s.request.session === sid),
+      'retry spawned executor for session',
+    )
+    expect(spawned.request.environment['R4_RETRY_TOKEN']).toBe('from-local-retry')
+
+    // 账本行已从 failed 转回 pending，且新拉起的执行者 ready 后收到 collaboration.wake 消费该待办
+    await waitUntil(
+      () => spawned.received.some((m) => m.t === 'collaboration.wake'),
+      'retry spawned executor received wake on ready',
+    )
+    const pendingEv = await waitUntil(
+      () => events.find((e) => e.kind === 'input.pending' && e.data.note !== undefined),
+      'input.pending emitted with retry success note',
+    )
+    if (pendingEv.kind !== 'input.pending') throw new Error('unexpected event kind')
+    expect(pendingEv.data.note).toContain('已重试')
+    expect(pendingEv.data.inputs.some((one) => one.ref === failedRow.ref && one.state === 'pending')).toBe(true)
+    await waitUntil(() => client.gen() === spawned.request.gen, 'client bound to retry-spawned executor')
+
+    // 若执行者已就绪在线，retry 还会直接送出 { type: 'input.manage', action: 'consume' } 命令帧
+    const liveStore = createRecordsStore({ dataDir: magic.base, workspace: [ws] })
+    cleanups.push(() => liveStore.close())
+    const liveInputs = liveStore.serviceFor(sid).inputs
+    liveInputs.accept({ text: 'retry while live', ref: 'failed-ref-live' }, Date.now())
+    liveInputs.fail('failed-ref-live', '失败待重试')
+    const liveFailedRow = liveInputs.get('failed-ref-live')!
+    client.send({
+      type: 'input.manage',
+      action: 'retry',
+      ref: liveFailedRow.ref,
+      revision: liveFailedRow.revision,
+    })
+    const deliveredConsume = await waitUntil(
+      () => spawned.received.find(
+        (m) => m.t === 'cmd' && m.cmd.type === 'input.manage' && m.cmd.action === 'consume' && m.cmd.ref === liveFailedRow.ref,
+      ),
+      'retry delivered consume command to live executor',
+    )
+    expect(deliveredConsume.t).toBe('cmd')
+  })
+
+  test('R4-E-P1-1：warm 装配期间提交 M1 → /new → 提交 M2，M1 唤醒后不得 unbind 窃取 warm 或孤立 M2', async () => {
+    const magic = makeTempMagic('r4-p1-1-m1m2')
+    const ws = join(magic.home, 'ws')
+    mkdirSync(ws, { recursive: true })
+
+    const launcher = createControllableLauncher({ deferReady: true })
+    const started = await startManager({
+      paths: runPathsOf(magic, tmpdir()),
+      launch: launcher.launcher,
+      magic,
+      stopGraceMs: 200,
+      stopKillMs: 200,
+      clusterTimings: FAST_TIMINGS,
+    })
+    if (started.role !== 'manager') throw new Error('startManager r4-p1-1 failed')
+    cleanups.push(async () => { started.manager.stop('test'); await started.manager.waitUntilExit() })
+
+    const client = (await connectManager(started.manager.socketPath, {
+      cwd: ws,
+      environment: { R4_WARM_ENV: 'present' },
+      expectedIdentity: started.manager.identity,
+    }))!
+    cleanups.push(() => client.close())
+
+    const warm = await waitUntil(() => launcher.spawns[0], 'initial unready warm spawned')
+    expect(warm.request.session).toBeNull()
+
+    // 1) M1 进入 await waitUntilReady(warm)
+    client.send({ type: 'input.submit', text: 'M1 stale prompt', ref: 'r4-m1-ref' })
+    await Bun.sleep(20)
+    // 2) /new 递增 selectionRevision 但保留 warm 配对
+    client.send({ type: 'session.new' })
+    await Bun.sleep(20)
+    // 3) M2 进入 await waitUntilReady(warm)
+    client.send({ type: 'input.submit', text: 'M2 active prompt', ref: 'r4-m2-ref' })
+    await Bun.sleep(20)
+
+    // 4) warm 就绪 → M1 应让出 warm 走后台 spawn（不 unbind conn），M2 正常采纳 warm 并保持 conn 绑定！
+    warm.emitReady()
+
+    await waitUntil(
+      () => warm.received.some((m) => m.t === 'cmd' && m.cmd.type === 'input.submit' && m.cmd.ref === 'r4-m2-ref'),
+      'warm adopted M2 instead of being stolen by stale M1',
+    )
+    expect(warm.received.some((m) => m.t === 'cmd' && m.cmd.type === 'input.submit' && m.cmd.ref === 'r4-m1-ref')).toBe(false)
+
+    const bgForM1 = await waitUntil(
+      () => launcher.spawns.find((s) => s !== warm && s.request.session !== null),
+      'stale M1 fell through to background spawn',
+    )
+    expect(bgForM1.request.session).not.toBe(warm.session)
+    bgForM1.emitReady()
+    await waitUntil(
+      () => bgForM1.received.some((m) => m.t === 'collaboration.wake'),
+      'background spawn for M1 received wake on ready',
+    )
+    const verifyStore = createRecordsStore({ dataDir: magic.base, workspace: [ws] })
+    cleanups.push(() => verifyStore.close())
+    expect(verifyStore.serviceFor(bgForM1.request.session!).inputs.get('r4-m1-ref')?.state).toBe('pending')
+
+    // 客户端必须仍然绑定在 warm（服务 M2），绝不被孤立或劫持到 M1
+    expect(client.gen()).toBe(warm.request.gen)
+  })
+
+  test('R4-E-P1-2：无关节点 peer.remove 与存活节点出站/入站 commitPairing 并发时，存活节点不滞留 connecting 也不被毒化进 attention', async () => {
+    // 1) 出站侧：存活节点 peerA 正处于 commitOutboundPairing 时，移除无关节点 peerB → peerA 必须重连上线而非滞留 connecting
+    const magicClient = makeTempMagic('r4-p1-2-out-client')
+    const magicPeerA = makeTempMagic('r4-p1-2-out-peerA')
+    const magicPeerB = makeTempMagic('r4-p1-2-out-peerB')
+    const ensA = await ensureClusterIdentity(magicPeerA)
+    const ensB = await ensureClusterIdentity(magicPeerB)
+    if (!ensA.ok || !ensB.ok) throw new Error('ensureClusterIdentity failed')
+    const peerAId = ensA.nodeId
+    const peerBId = ensB.nodeId
+    const identA = ensA.network.identity!
+    const identB = ensB.network.identity!
+    const portA = reservePort()
+    const deadPortB = reservePort()
+
+    const clientCluster = createClusterService({
+      magic: magicClient,
+      name: 'client-r4-out',
+      softwareVersion: SOFTWARE_VERSION,
+      timings: FAST_TIMINGS,
+    })
+    cleanups.push(() => clientCluster.close())
+    await clientCluster.start()
+
+    // 先导入无关离线节点 peerB
+    await clientCluster.applyAction({
+      type: 'invite.import',
+      invite: {
+        version: 1,
+        nodeId: peerBId,
+        publicKey: identB.publicKey,
+        certificate: identB.certificate,
+        accessKey: identB.accessKey,
+        suggestedEndpoint: `127.0.0.1:${deadPortB}`,
+      },
+    })
+
+    let connACount = 0
+    let removedBTriggered = false
+    const serverA = Bun.serve<{ nonce: string; connNo: number }>({
+      hostname: '127.0.0.1',
+      port: portA,
+      tls: {
+        cert: certificatePemOf(identA.certificate),
+        key: privateKeyPemOf(identA.privateKey),
+      },
+      fetch(req, srv) {
+        const url = new URL(req.url)
+        if (url.pathname !== CLUSTER_PATH) return new Response('Not Found', { status: 404 })
+        const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')
+        connACount += 1
+        if (srv.upgrade(req, { headers: { 'Sec-WebSocket-Protocol': CLUSTER_PROTOCOL }, data: { nonce, connNo: connACount } })) {
+          return undefined
+        }
+        return new Response('Bad', { status: 400 })
+      },
+      websocket: {
+        open(ws) {
+          ws.send(JSON.stringify({ t: 'challenge', nonce: ws.data.nonce }))
+        },
+        message(ws, raw) {
+          const msg = JSON.parse(typeof raw === 'string' ? raw : Buffer.from(raw as Uint8Array).toString('utf8')) as ClusterWireMessage
+          if (msg.t !== 'hello') return
+          const loaded = loadNetworkFile(magicClient)
+          const clientNodeId = loaded.ok ? loaded.nodeId! : ''
+          const sig = signClusterHandshake(
+            {
+              direction: 'welcome',
+              nonce: ws.data.nonce,
+              expectedNodeId: clientNodeId,
+              role: 'peer',
+              publicKey: identA.publicKey,
+              name: 'peerA',
+              softwareVersion: SOFTWARE_VERSION,
+              accessKey: null,
+            },
+            identA.privateKey,
+          )
+          ws.send(JSON.stringify({
+            t: 'welcome',
+            protocol: CLUSTER_PROTOCOL,
+            nodeId: peerAId,
+            publicKey: identA.publicKey,
+            certificate: identA.certificate,
+            name: 'peerA',
+            softwareVersion: SOFTWARE_VERSION,
+            signature: sig,
+          }))
+          if (ws.data.connNo === 1 && !removedBTriggered) {
+            removedBTriggered = true
+            // 在 peerA 刚发出 welcome 的瞬间移除无关节点 peerB，撞上客户端的 commitOutboundPairing
+            void clientCluster.applyAction({ type: 'peer.remove', nodeId: peerBId })
+          }
+        },
+      },
+    })
+    cleanups.push(() => serverA.stop(true))
+
+    await clientCluster.applyAction({
+      type: 'invite.import',
+      invite: {
+        version: 1,
+        nodeId: peerAId,
+        publicKey: identA.publicKey,
+        certificate: identA.certificate,
+        accessKey: identA.accessKey,
+        suggestedEndpoint: `127.0.0.1:${portA}`,
+      },
+    })
+
+    await waitUntil(
+      () => clientCluster.getPeer(peerBId) === undefined && clientCluster.getPeer(peerAId)?.state === 'online',
+      'peerA stays/recovers online after unrelated peerB removal during outbound handshake',
+    )
+    expect(clientCluster.getPeer(peerAId)?.state).toBe('online')
+    expect(clientCluster.getPeer(peerBId)).toBeUndefined()
+
+    // 2) 入站侧：存活节点 peerC 入站握手期间移除无关节点 peerD，服务端绝不向 peerC 发送致命 AUTH_FAILED
+    const magicSrv = makeTempMagic('r4-p1-2-in-srv')
+    const magicPeerC = makeTempMagic('r4-p1-2-in-peerC')
+    const magicPeerD = makeTempMagic('r4-p1-2-in-peerD')
+    const ensC = await ensureClusterIdentity(magicPeerC)
+    const ensD = await ensureClusterIdentity(magicPeerD)
+    if (!ensC.ok || !ensD.ok) throw new Error('ensureClusterIdentity C/D failed')
+    const srvPort = reservePort()
+    const deadPortD = reservePort()
+
+    const srvCluster = createClusterService({
+      magic: magicSrv,
+      name: 'srv-r4-in',
+      softwareVersion: SOFTWARE_VERSION,
+      timings: FAST_TIMINGS,
+    })
+    cleanups.push(() => srvCluster.close())
+    await srvCluster.start()
+    await srvCluster.applyAction({ type: 'listen.set', enabled: true, host: '127.0.0.1', port: srvPort })
+    const srvInvite = await srvCluster.applyAction({ type: 'invite.export', suggestedEndpoint: `127.0.0.1:${srvPort}` })
+    if (!srvInvite.ok || !srvInvite.invite || !srvInvite.encodedInvite) throw new Error('export srv invite failed')
+    const srvId = srvInvite.invite.nodeId
+
+    // 导入无关节点 peerD
+    await srvCluster.applyAction({
+      type: 'invite.import',
+      invite: {
+        version: 1,
+        nodeId: ensD.nodeId,
+        publicKey: ensD.network.identity!.publicKey,
+        certificate: ensD.network.identity!.certificate,
+        accessKey: ensD.network.identity!.accessKey,
+        suggestedEndpoint: `127.0.0.1:${deadPortD}`,
+      },
+    })
+
+    // 用真实 raw WebSocket 以 peerC 身份发 hello 并在同 tick 移除无关节点 peerD，断言绝不收到 AUTH_FAILED
+    const receivedErrors: string[] = []
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`wss://127.0.0.1:${srvPort}${CLUSTER_PATH}`, {
+        protocols: [CLUSTER_PROTOCOL],
+        tls: {
+          ca: certificatePemOf(srvInvite.invite!.certificate),
+          serverName: clusterDnsNameOf(srvId),
+          rejectUnauthorized: true,
+        },
+      })
+      cleanups.push(() => { try { ws.close() } catch {} })
+      ws.addEventListener('message', (ev) => {
+        const msg = JSON.parse(String(ev.data)) as ClusterWireMessage
+        if (msg.t === 'challenge') {
+          const sig = signClusterHandshake(
+            {
+              direction: 'hello',
+              nonce: msg.nonce,
+              expectedNodeId: srvId,
+              role: 'peer',
+              publicKey: ensC.network.identity!.publicKey,
+              name: 'peerC',
+              softwareVersion: SOFTWARE_VERSION,
+              accessKey: srvInvite.invite!.accessKey,
+            },
+            ensC.network.identity!.privateKey,
+          )
+          ws.send(JSON.stringify({
+            t: 'hello',
+            protocol: CLUSTER_PROTOCOL,
+            role: 'peer',
+            expectedNodeId: srvId,
+            publicKey: ensC.network.identity!.publicKey,
+            certificate: ensC.network.identity!.certificate,
+            name: 'peerC',
+            softwareVersion: SOFTWARE_VERSION,
+            accessKey: srvInvite.invite!.accessKey,
+            signature: sig,
+          }))
+          void srvCluster.applyAction({ type: 'peer.remove', nodeId: ensD.nodeId })
+        } else if (msg.t === 'error') {
+          receivedErrors.push(msg.code)
+        } else if (msg.t === 'welcome') {
+          ws.close(1000, 'done')
+        }
+      })
+      ws.addEventListener('close', () => resolve())
+      ws.addEventListener('error', (err) => reject(err))
+    })
+    expect(receivedErrors).not.toContain('AUTH_FAILED')
+
+    // 真实 ClusterService 客户端随后建连上线，绝无 attention 毒化
+    const peerCCluster = createClusterService({
+      magic: magicPeerC,
+      name: 'peerC-real',
+      softwareVersion: SOFTWARE_VERSION,
+      timings: FAST_TIMINGS,
+    })
+    cleanups.push(() => peerCCluster.close())
+    await peerCCluster.start()
+    await peerCCluster.applyAction({ type: 'invite.import', invite: srvInvite.encodedInvite })
+    await waitUntil(() => peerCCluster.getPeer(srvId)?.state === 'online', 'peerC came online cleanly')
+    expect(peerCCluster.getPeer(srvId)?.state).toBe('online')
+  })
+
+  test('R4-E-P1-3：本地在途 settings HTTP 请求在 /target remote-B 切换后完成时必须丢弃响应，绝不覆盖远端目录', async () => {
+    const magicEntry = makeTempMagic('r4-p1-3-entry')
+    const magicWorker = makeTempMagic('r4-p1-3-worker')
+    const entryWs = join(magicEntry.home, 'entry-ws')
+    const workerWs = join(magicWorker.home, 'worker-ws')
+    mkdirSync(entryWs, { recursive: true })
+    mkdirSync(workerWs, { recursive: true })
+
+    // 可控本地模拟上游 /models HTTP 服务：第一次请求挂起到切换远端后再放行
+    let holdNextHttp = true
+    let httpRequests = 0
+    let releaseFirstHttp: (() => void) | undefined
+    const mockModelsPort = reservePort()
+    const mockModelsServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: mockModelsPort,
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname.endsWith('/models')) {
+          httpRequests += 1
+          if (holdNextHttp) {
+            holdNextHttp = false
+            await new Promise<void>((resolve) => {
+              releaseFirstHttp = resolve
+            })
+          }
+          return Response.json({
+            data: [{ id: 'local-stale-model-r4' }],
+          })
+        }
+        return new Response('Not Found', { status: 404 })
+      },
+    })
+    cleanups.push(() => {
+      releaseFirstHttp?.()
+      mockModelsServer.stop(true)
+    })
+
+    mkdirSync(join(magicEntry.base, 'cache'), { recursive: true })
+    // 预置新鲜的 models.dev.json 缓存，避免任何外部网络访问，使测试 100% 确定性地命中本地 mockModelsServer
+    writeFileSync(
+      join(magicEntry.base, 'cache', 'models.dev.json'),
+      JSON.stringify({ fetchedAt: Date.now(), data: {} }),
+    )
+    writeFileSync(
+      join(magicEntry.base, 'config.json'),
+      JSON.stringify({
+        providers: {
+          custom_r4: {
+            baseURL: `http://127.0.0.1:${mockModelsPort}/v1`,
+            protocol: 'chat-completions',
+          },
+        },
+        models: { spell: { provider: 'custom_r4', model: 'local-stale-model-r4' } },
+      }),
+    )
+
+    const envKey = 'MAGIC_CUSTOM_R4_API_KEY'
+    const deadHttpsProxyPort = reservePort()
+    const prevKey = process.env[envKey]
+    const prevShell = process.env['MAGIC_SHELL_ENV']
+    process.env['MAGIC_SHELL_ENV'] = 'inherited'
+    process.env[envKey] = 'sk-r4-local-http'
+    cleanups.push(() => {
+      if (prevKey === undefined) delete process.env[envKey]
+      else process.env[envKey] = prevKey
+      if (prevShell === undefined) delete process.env['MAGIC_SHELL_ENV']
+      else process.env['MAGIC_SHELL_ENV'] = prevShell
+    })
+
+    const workerPort = reservePort()
+    const startedEntry = await startManager({
+      paths: runPathsOf(magicEntry, tmpdir()),
+      launch: createControllableLauncher().launcher,
+      magic: magicEntry,
+      nodeName: 'Entry-R4-P13',
+      stopGraceMs: 200,
+      stopKillMs: 200,
+      clusterTimings: FAST_TIMINGS,
+    })
+    const startedWorker = await startManager({
+      paths: runPathsOf(magicWorker, tmpdir()),
+      launch: createControllableLauncher().launcher,
+      magic: magicWorker,
+      nodeName: 'Worker-R4-P13',
+      stopGraceMs: 200,
+      stopKillMs: 200,
+      clusterTimings: FAST_TIMINGS,
+    })
+    if (startedEntry.role !== 'manager' || startedWorker.role !== 'manager') throw new Error('startManager pair failed')
+    cleanups.push(
+      async () => { startedEntry.manager.stop('test'); await startedEntry.manager.waitUntilExit() },
+      async () => { startedWorker.manager.stop('test'); await startedWorker.manager.waitUntilExit() },
+    )
+
+    // 配对 Entry <-> Worker
+    const adminW = (await connectManager(startedWorker.manager.socketPath, {
+      cwd: workerWs,
+      expectedIdentity: startedWorker.manager.identity,
+    }))!
+    const adminE = (await connectManager(startedEntry.manager.socketPath, {
+      cwd: entryWs,
+      expectedIdentity: startedEntry.manager.identity,
+    }))!
+    cleanups.push(() => adminW.close(), () => adminE.close())
+    const wRes: { requestId: string; ok: boolean; encodedInvite?: string }[] = []
+    adminW.onClusterResult((r) => wRes.push(r))
+    const eRes: { requestId: string; ok: boolean; nodeId?: string }[] = []
+    adminE.onClusterResult((r) => eRes.push(r))
+    const lReq = adminW.clusterAction({ type: 'listen.set', enabled: true, host: '127.0.0.1', port: workerPort })
+    await waitUntil(() => wRes.find((r) => r.requestId === lReq)?.ok, 'worker listening')
+    const xReq = adminW.clusterAction({ type: 'invite.export', suggestedEndpoint: `127.0.0.1:${workerPort}` })
+    const xOut = await waitUntil(() => wRes.find((r) => r.requestId === xReq), 'worker invite exported')
+    const iReq = adminE.clusterAction({ type: 'invite.import', invite: xOut.encodedInvite! })
+    const iOut = await waitUntil(() => eRes.find((r) => r.requestId === iReq), 'entry imported worker')
+    const workerNodeId = iOut.nodeId!
+    let online = false
+    adminE.onClusterState((c) => {
+      if (c.peers.some((p) => p.nodeId === workerNodeId && p.state === 'online')) online = true
+    })
+    adminE.readCluster()
+    await waitUntil(() => online, 'entry->worker online')
+
+    const client = (await connectManager(startedEntry.manager.socketPath, {
+      cwd: entryWs,
+      // 仅对 https://models.dev 走本地死代理快速失败（0 外部网络访问），http://127.0.0.1 直连本地 mockModelsServer
+      environment: {
+        [envKey]: 'sk-r4-local-http',
+        HTTPS_PROXY: `http://127.0.0.1:${deadHttpsProxyPort}`,
+        NO_PROXY: '127.0.0.1,localhost',
+      },
+      expectedIdentity: startedEntry.manager.identity,
+    }))!
+    cleanups.push(() => client.close())
+    const received: KernelEvent[] = []
+    client.onEvent((ev) => received.push(ev))
+
+    // 1) 在本地发起 model.refresh（命中本地 mockModelsServer /v1/models），等待 HTTP 请求挂起
+    client.send({ type: 'model.refresh', provider: 'custom_r4' })
+    await waitUntil(() => httpRequests === 1 && releaseFirstHttp !== undefined, 'local model.refresh HTTP in-flight')
+
+    // 2) 在途期间 /target 切到 Worker B
+    const sw = await client.switchTarget({ nodeId: workerNodeId, workspace: workerWs })
+    expect(sw.ok).toBe(true)
+    received.length = 0
+
+    // 3) 放行迟到的本地 HTTP 响应 → 必须被 emitTo 丢弃，绝不向已切到 Worker B 的客户端发出本地 model.catalog！
+    releaseFirstHttp!()
+    await Bun.sleep(120)
+    expect(received.some((e) => e.kind === 'model.catalog' || e.kind === 'provider.catalog')).toBe(false)
+
+    // 4) 对照：切回本地后再次发起 model.refresh（不切换目标）→ 正常收到本地 model.catalog
+    const swBack = await client.switchTarget({ workspace: entryWs })
+    expect(swBack.ok).toBe(true)
+    received.length = 0
+    client.send({ type: 'model.refresh', provider: 'custom_r4' })
+    const freshCatalog = await waitUntil(
+      () => received.find((e) => e.kind === 'model.catalog'),
+      'local model.refresh delivers catalog when not switched away',
+    )
+    expect(freshCatalog.kind).toBe('model.catalog')
+  })
+})

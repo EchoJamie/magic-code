@@ -59,8 +59,26 @@ export function installSettingsCommands(ctx: ManagerContext): {
     return workerEnv()
   }
 
-  const emitTo = <K extends EventKind>(conn: ClientConn, session: string, kind: K, data: EventDataOf[K]): void => {
+  type EmitGuard = {
+    readonly startedRemote: boolean
+    readonly startTargetSwitchRev: number
+  }
+
+  const captureEmitGuard = (conn: ClientConn): EmitGuard => ({
+    startedRemote: conn.remotePeer !== undefined || ctx.gateway?.isRemoteTargeted(conn.id) === true,
+    startTargetSwitchRev: ctx.connections?.targetSwitchRevision?.(conn) ?? 0,
+  })
+
+  const emitTo = <K extends EventKind>(
+    conn: ClientConn,
+    session: string,
+    kind: K,
+    data: EventDataOf[K],
+    guard: EmitGuard,
+  ): void => {
     if (conn.link.closed) return
+    if (!guard.startedRemote && ctx.gateway?.isRemoteTargeted(conn.id) === true) return
+    if ((ctx.connections?.targetSwitchRevision?.(conn) ?? 0) !== guard.startTargetSwitchRev) return
     conn.link.send({
       t: 'ev',
       gen: null,
@@ -85,7 +103,7 @@ export function installSettingsCommands(ctx: ManagerContext): {
     }
   }
 
-  async function execute(conn: ClientConn, command: SettingsWorkCommand): Promise<void> {
+  async function execute(conn: ClientConn, command: SettingsWorkCommand, guard: EmitGuard): Promise<void> {
     const session = conn.selectedSession ?? ''
     if (command.type === 'web.list') {
       try {
@@ -94,9 +112,9 @@ export function installSettingsCommands(ctx: ManagerContext): {
           ...(config.web === undefined ? {} : { provider: config.web.provider }),
           ...(config.models?.cantrip === undefined ? {} : { cantrip: config.models.cantrip }),
           note: '读的是已保存的配置；浏览不发起网页或模型调用',
-        })
+        }, guard)
       } catch (error) {
-        emitTo(conn, session, 'web.state', { note: error instanceof Error ? error.message : String(error) })
+        emitTo(conn, session, 'web.state', { note: error instanceof Error ? error.message : String(error) }, guard)
       }
       return
     }
@@ -106,13 +124,13 @@ export function installSettingsCommands(ctx: ManagerContext): {
     try {
       if (command.type === 'models.search') {
         try {
-          emitTo(conn, session, 'models.search', { query: command.query, ...(await settings.searchModelsDev(command.query)) })
+          emitTo(conn, session, 'models.search', { query: command.query, ...(await settings.searchModelsDev(command.query)) }, guard)
         } catch (error) {
           emitTo(conn, session, 'models.search', {
             query: command.query,
             matches: [],
             note: error instanceof Error ? error.message : String(error),
-          })
+          }, guard)
         }
         return
       }
@@ -165,26 +183,26 @@ export function installSettingsCommands(ctx: ManagerContext): {
             ...(config.models?.cantrip === undefined ? {} : { cantrip: config.models.cantrip }),
             ...(saved === undefined ? {} : { saved }),
             ...(note === undefined ? {} : { note }),
-          })
+          }, guard)
         } else {
           const afterSelection = await resolveSessionSelection(conn).catch(() => selection)
           const reader = await settings.catalog(afterSelection, afterSelection ? undefined : conn.switch)
           const result = { stamp: reader.stamp, ...(saved === undefined ? {} : { saved }) }
           if (command.type.startsWith('provider.')) {
-            emitTo(conn, session, 'provider.catalog', { ...providerCatalog(reader, note), ...result })
+            emitTo(conn, session, 'provider.catalog', { ...providerCatalog(reader, note), ...result }, guard)
           } else {
             emitTo(conn, session, 'model.catalog', {
               ...modelCatalog(reader, reader.configuredModels),
               ...result,
               ...(note === undefined ? {} : { note }),
-            })
+            }, guard)
           }
         }
       } catch (error) {
         const failure = [note, error instanceof Error ? error.message : String(error)].filter(Boolean).join('；')
-        if (command.type === 'web.configure') emitTo(conn, session, 'web.state', { saved: false, note: failure })
-        else if (command.type.startsWith('provider.')) emitTo(conn, session, 'provider.catalog', { entries: [], vendors: [], note: failure, saved: false })
-        else emitTo(conn, session, 'model.catalog', { entries: [], note: failure, saved: false })
+        if (command.type === 'web.configure') emitTo(conn, session, 'web.state', { saved: false, note: failure }, guard)
+        else if (command.type.startsWith('provider.')) emitTo(conn, session, 'provider.catalog', { entries: [], vendors: [], note: failure, saved: false }, guard)
+        else emitTo(conn, session, 'model.catalog', { entries: [], note: failure, saved: false }, guard)
       }
     } finally {
       await network.close()
@@ -195,18 +213,19 @@ export function installSettingsCommands(ctx: ManagerContext): {
     handleSettingsCommand(conn, command) {
       if (!SETTINGS_WORK_COMMANDS.has(command.type)) return false
       const workCommand = command as SettingsWorkCommand
+      const guard = captureEmitGuard(conn)
       if (workCommand.type === 'web.list' || workCommand.type === 'models.search') {
-        void execute(conn, workCommand)
+        void execute(conn, workCommand, guard)
         return true
       }
       queue = queue
-        .then(() => execute(conn, workCommand))
+        .then(() => execute(conn, workCommand, guard))
         .catch((error) => {
           const failure = error instanceof Error ? error.message : String(error)
           const session = conn.selectedSession ?? ''
-          if (workCommand.type === 'web.configure') emitTo(conn, session, 'web.state', { saved: false, note: failure })
-          else if (workCommand.type.startsWith('provider.')) emitTo(conn, session, 'provider.catalog', { entries: [], vendors: [], note: failure, saved: false })
-          else emitTo(conn, session, 'model.catalog', { entries: [], note: failure, saved: false })
+          if (workCommand.type === 'web.configure') emitTo(conn, session, 'web.state', { saved: false, note: failure }, guard)
+          else if (workCommand.type.startsWith('provider.')) emitTo(conn, session, 'provider.catalog', { entries: [], vendors: [], note: failure, saved: false }, guard)
+          else emitTo(conn, session, 'model.catalog', { entries: [], note: failure, saved: false }, guard)
         })
       return true
     },

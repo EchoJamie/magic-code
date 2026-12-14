@@ -37,6 +37,7 @@ type ConnectionState = {
   -readonly [K in keyof ClientConn]: ClientConn[K]
 } & {
   selectionRevision: number
+  targetSwitchRevision: number
   readRevision: number
   readingSession: string | null
   awaiting: number | null
@@ -230,6 +231,7 @@ export function createClientConnections(
         collaborationMember: undefined,
         target: undefined,
         selectionRevision: 0,
+        targetSwitchRevision: 0,
         awaiting: null,
         buffered: [],
         readRevision: 0,
@@ -243,6 +245,13 @@ export function createClientConnections(
     dropClient, bind, syncTarget, retrySnapshot, onSnapshot, publish, detach, watching,
     selectionRevision(client: ClientConn): number {
       return (client as ConnectionState).selectionRevision
+    },
+    targetSwitchRevision(client: ClientConn): number {
+      return (client as ConnectionState).targetSwitchRevision
+    },
+    markTargetSwitched(client: ClientConn): void {
+      const conn = client as ConnectionState
+      conn.targetSwitchRevision += 1
     },
     updateCwd(client: ClientConn, cwd: string, explicitWorkspace?: string): void {
       const conn = client as ConnectionState

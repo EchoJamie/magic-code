@@ -150,6 +150,7 @@ export function installCommands(ctx: ManagerContext): void {
     if (input.onBeforeAttach !== undefined) {
       input.onBeforeAttach(context)
     } else {
+      connections.markTargetSwitched(conn)
       detachForSwitch(conn)
     }
     connections.updateCwd(conn, nextCwd, nextExplicitWorkspace)
@@ -984,8 +985,12 @@ export function installCommands(ctx: ManagerContext): void {
         // 预热件可能还在装配——ready 闸会丢帧，等它就位再送（30s 启动超时兜底）。
         if (!warm.run.ready) await ctx.control.waitUntilReady(warm).catch(() => undefined)
         const detachedAfterWait = isDetached()
-        if (!warm.exited && warm.run.ended === undefined && isUnusedPrewarm(warm)) {
-          if (detachedAfterWait && conn.target === warm) connections.unbind(conn)
+        if (
+          !warm.exited
+          && warm.run.ended === undefined
+          && isUnusedPrewarm(warm)
+          && !(detachedAfterWait && conn.target === warm)
+        ) {
           ctx.deliver(warm, { type: 'session.open', session: accepted.session })
           ctx.deliver(warm, accepted.command)
           ctx.deliver(warm, { type: 'session.list' })

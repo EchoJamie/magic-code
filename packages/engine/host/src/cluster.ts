@@ -280,6 +280,8 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
   let closed = false
   let nextInboundConnId = 1
   let mutationEpoch = 0
+  let pairingResetEpoch = 0
+  const removedPeerEpochs = new Map<ClusterNodeId, number>()
   let opQueue: Promise<void> = Promise.resolve()
   let wakeWatchTimer: ReturnType<typeof setInterval> | undefined
   let lastWakeTickAt = now()
@@ -1362,7 +1364,8 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         ) {
           attempt.pendingPostWelcome.length = 0
           if (mutationEpoch !== capturedEpoch && !attempt.aborted) {
-            closeOutboundAttempt(attempt, 1000, 'mutation-superseded')
+            const thisPeerRemoved = (removedPeerEpochs.get(peer.nodeId) ?? 0) > capturedEpoch
+            closeOutboundAttempt(attempt, 1000, 'mutation-superseded', thisPeerRemoved)
           }
           return
         }
@@ -1803,6 +1806,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
               const capturedSelfId = selfNodeId
               const capturedAccessKey = network.identity.accessKey
               const capturedEpoch = mutationEpoch
+              const capturedPairingResetEpoch = pairingResetEpoch
               void commitInboundPairing(options.magic, {
                 nodeId: peerNodeId,
                 publicKey: msg.publicKey,
@@ -1813,8 +1817,23 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
                 conn.authenticating = false
                 if (conn.closed || closed) return
 
-                if (mutationEpoch !== capturedEpoch) {
+                if (pairingResetEpoch !== capturedPairingResetEpoch) {
                   sendInboundErrorAndClose(ws, conn, 'AUTH_FAILED')
+                  return
+                }
+
+                if (mutationEpoch !== capturedEpoch) {
+                  const thisPeerRemoved = (removedPeerEpochs.get(peerNodeId) ?? 0) > capturedEpoch
+                  if (thisPeerRemoved) {
+                    sendInboundErrorAndClose(ws, conn, 'AUTH_FAILED')
+                    return
+                  }
+                  conn.closed = true
+                  try {
+                    ws.close(1012, 'mutation-superseded')
+                  } catch {
+                    // ignore
+                  }
                   return
                 }
 
@@ -2103,6 +2122,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
 
     if (accessKeyRotated) {
       mutationEpoch += 1
+      pairingResetEpoch += 1
       for (const conn of inboundConns.values()) {
         if (conn.handshakeTimer !== undefined) {
           clearTimeout(conn.handshakeTimer)
@@ -2128,6 +2148,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
     for (const [nodeId, existing] of peers.entries()) {
       if (!nextIds.has(nodeId)) {
         mutationEpoch += 1
+        removedPeerEpochs.set(nodeId, mutationEpoch)
         closeAllPeerConns(existing, 'peer-removed')
         peers.delete(nodeId)
       }
@@ -2415,6 +2436,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
           }
           case 'peer.remove': {
             mutationEpoch += 1
+            removedPeerEpochs.set(action.nodeId, mutationEpoch)
             const res = await removeClusterPeer(options.magic, action.nodeId)
             if (!res.ok) {
               return { ok: false, error: res.error, projection: buildProjection() }
@@ -2424,6 +2446,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
           }
           case 'pairing.reset': {
             mutationEpoch += 1
+            pairingResetEpoch += 1
             for (const peer of peers.values()) {
               closeAllPeerConns(peer, 'pairing-reset')
               peer.summary = undefined
@@ -2517,6 +2540,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       }
       lastEmittedPeers.clear()
       lastEmittedEpochs.clear()
+      removedPeerEpochs.clear()
       peers.clear()
 
       for (const conn of inboundConns.values()) {
