@@ -245,10 +245,14 @@ export function isTargetOffline(view: Pick<ShellView, 'targetContext' | 'targetS
     && (view.targetStatus.state === 'offline' || view.targetStatus.state === 'reconnecting')
 }
 
+export type TargetContextMeta = {
+  readonly switched?: boolean
+}
+
 export type TargetPort = {
   readonly currentContext: () => WorkContextSnapshot | undefined
   readonly currentStatus: () => TargetStatusView | undefined
-  readonly subscribeContext: (listener: (context: WorkContextSnapshot) => void) => () => void
+  readonly subscribeContext: (listener: (context: WorkContextSnapshot, meta?: TargetContextMeta) => void) => () => void
   readonly subscribeStatus: (listener: (status: TargetStatusView) => void) => () => void
   readonly listWorkspaces: (nodeId?: ClusterNodeId) => Promise<
     | { readonly ok: true; readonly workspaces: readonly WorkspaceCandidate[] }

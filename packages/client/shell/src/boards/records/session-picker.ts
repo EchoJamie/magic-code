@@ -10,6 +10,8 @@ export function createSessionPicker(ui: {
   readonly view: Pick<ShellView, 'catalog' | 'runs' | 'sessionId' | 'collaboration'>
   readonly picker: SessionPicker | null
   readonly workspaceRoots?: readonly string[]
+  readonly isTargetOffline?: () => boolean
+  readonly toast?: (message: string, tone?: 'ok' | 'warn' | 'danger' | 'info') => void
   present: (picker: SessionPicker) => void
   notify: (message: string) => void
   send: (command: Command) => void
@@ -22,6 +24,10 @@ export function createSessionPicker(ui: {
   const sessionPositions = new Map<boolean, { id?: string; selected: number; detailTop?: number }>()
 
   const querySessions = (): void => {
+    if (ui.isTargetOffline?.() === true) {
+      ui.toast?.('远端节点当前不在线，无法读取会话目录；请按 Ctrl+R 重连或执行 /target 切换', 'warn')
+      return
+    }
     notify('正在读取会话目录…')
     send({ type: 'session.list', archived: sessionArchived })
   }
@@ -116,6 +122,10 @@ export function createSessionPicker(ui: {
   const toggleArchived = (): void => {
     const picker = ui.picker
     if (picker === null) return
+    if (ui.isTargetOffline?.() === true) {
+      ui.toast?.('远端节点当前不在线，无法切换归档会话视图；请按 Ctrl+R 重连或执行 /target 切换', 'warn')
+      return
+    }
     sessionPositions.set(sessionArchived, { id: picker.rows[picker.selected]?.value, selected: picker.selected, detailTop: picker.detailTop })
     sessionArchived = !sessionArchived
     const position = sessionPositions.get(sessionArchived)

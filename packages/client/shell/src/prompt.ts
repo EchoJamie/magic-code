@@ -91,8 +91,10 @@ export function createPrompt({ present, send, popLayer, onSubmit }: {
     }
     const command = held.submit(held.value)
     if (command !== null && onSubmit(command, held.value)) return
-    asking = null
-    present(null)
+    if (asking === held) {
+      asking = null
+      present(null)
+    }
     if (command !== null) send(command)
     return
   }

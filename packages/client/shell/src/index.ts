@@ -72,6 +72,7 @@ export type {
   ShellView,
   Stashed,
   StatusState,
+  TargetContextMeta,
   TargetPort,
   TargetStatusView,
   ToolRunState,

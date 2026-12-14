@@ -60,6 +60,7 @@ export function createModelSettings(ui: {
   enterLayer: () => void
   popLayer: () => void
   readonly prompt: Pick<ReturnType<typeof createPrompt>, 'open' | 'clear' | 'note'>
+  readonly isTargetOffline?: () => boolean
   /**
    * **还没有会话时，选择留在窗口自己身上**——返回 `true` 表示已落地、不必发命令。
    * 由外壳决定（它才知道有没有会话）；这里只管「先问一声，没落地才发」。
@@ -67,6 +68,12 @@ export function createModelSettings(ui: {
   readonly chooseInWindow: (request: ModelSwitchRequest) => boolean
 }) {
   const { present, receipt, send, enterLayer, popLayer } = ui
+
+  const offlineGuard = (action: string): boolean => {
+    if (ui.isTargetOffline?.() !== true) return false
+    ui.toast?.(`远端节点当前不在线，无法${action}；请按 Ctrl+R 重连或执行 /target 切换`, 'warn')
+    return true
+  }
 
   // 开页意图与保存回执分离：撤销开页不能丢弃已经送出的保存。
   let opening: 'model' | 'switch' | 'reasoning' | 'connect' | 'manage' | null = null
@@ -178,6 +185,7 @@ export function createModelSettings(ui: {
   }
 
   const requestVendorInfo = (pick: ModelRef): void => {
+    if (ui.isTargetOffline?.() === true) return
     const vendor = ui.view.models.find(one => one.provider === pick.provider)?.vendor
     if (!vendorQuery && vendor !== undefined && !ui.view.vendors.some(one => one.vendor === vendor)) {
       vendorQuery = true
@@ -201,6 +209,7 @@ export function createModelSettings(ui: {
   }
 
   const applyReasoning = (setting: ReasoningSetting): void => {
+    if (offlineGuard('调整思考设置')) return
     const target = collaborationModel
     collaborationModel = null
     present(null)
@@ -228,10 +237,12 @@ export function createModelSettings(ui: {
       return
     }
     if (value === 'refresh') {
+      if (offlineGuard('刷新模型列表')) return
       send({ type: 'model.refresh', provider: entry.provider })
       return
     }
     if (value === 'remove') {
+      if (offlineGuard('移除连接')) return
       send({ type: 'provider.remove', provider: entry.provider })
     }
   }
@@ -471,6 +482,7 @@ export function createModelSettings(ui: {
             ui.prompt.note('请输入型号名或供应商')
             return
           }
+          if (offlineGuard('检索 Models.dev 型号')) return
           modelsDevPending = { draft: held, query }
           popLayer()
           showEditor()
@@ -480,6 +492,7 @@ export function createModelSettings(ui: {
       return
     }
     if (key === 'save' || key === 'remove-override') {
+      if (offlineGuard(key === 'remove-override' ? '清除模型覆盖' : '保存配置')) return
       if (savingEditor !== null) {
         held.note = '上一笔保存尚未完成，请稍后重试'
         showEditor()
@@ -725,6 +738,7 @@ export function createModelSettings(ui: {
         ui.toast?.(message, 'warn')
         return true
       }
+      if (offlineGuard('切换模型档位')) return true
       if (collaborationModel !== null) send({ type: 'collaboration.configure', ...collaborationModel, model: { choice } })
       else if (!ui.chooseInWindow({ choice })) send({ type: 'model.switch', choice })
       collaborationModel = null
@@ -762,11 +776,16 @@ export function createModelSettings(ui: {
         return true
       }
       if (row.pick === undefined) {
-        if (row.value === 'connect' || row.value === 'manage' || row.value === 'refresh') send(request(row.value))
+        if (row.value === 'connect' || row.value === 'manage' || row.value === 'refresh') {
+          const actionLabel = row.value === 'refresh' ? '刷新模型列表' : row.value === 'connect' ? '接入模型连接' : '管理连接'
+          if (offlineGuard(actionLabel)) return true
+          send(request(row.value))
+        }
         return true
       }
       // 保存配置与应用工作选择是两个动作；首次明确开始才同时应用 Default。
       if (modelScope !== 'session') {
+        if (offlineGuard('保存模型档位映射')) return true
         if (mappingSave !== null) return true
         const choice = modelScope
         const first = Object.keys(ui.view.configuredModels).length === 0
@@ -884,6 +903,40 @@ export function createModelSettings(ui: {
       collaborationModel = state.collaborationModel
     },
     clearTarget: () => { opening = null; leaveContext(); collaborationModel = null },
+    /** 跨节点/工作区切换时彻底清理旧目标在途保存与草稿，防止锁死后续保存与档位映射。 */
+    resetForTargetSwitch: () => {
+      opening = null
+      collaborationModel = null
+      modelScope = 'session'
+      if (savingEditor !== null) {
+        savingEditor.draft.pending = false
+        savingEditor = null
+      }
+      mappingSave = null
+      modelsDevPending = null
+      modelsDevMatches = []
+      vendorQuery = false
+      catalogStamp = undefined
+      mappingStamp = undefined
+      editor = null
+      editorDrafts.clear()
+    },
+    /** 远端节点断线/重连时释放未确认的保存与映射锁，保留草稿以便恢复或切换后继续编辑。 */
+    onTargetOffline: () => {
+      opening = null
+      mappingSave = null
+      modelsDevPending = null
+      vendorQuery = false
+      if (savingEditor !== null) {
+        const held = savingEditor.draft
+        savingEditor = null
+        held.pending = false
+        held.note = '远端节点已离线，保存状态未确认；草稿已保留'
+        if (editor === held && ui.picker !== null && ui.picker.source === 'model-editor') {
+          showEditor()
+        }
+      }
+    },
     sessionScope: () => { leaveContext(); modelScope = 'session' },
     /** /model 的档位切换器：登记开页意图并读目录；选定在 `select` 的 model-choice 分支处理。 */
     openSwitcher: (): Command => {
@@ -936,6 +989,9 @@ export function createModelSettings(ui: {
       editorDrafts.clear()
       editor = null
       savingEditor = null
+      mappingSave = null
+      modelsDevPending = null
+      vendorQuery = false
     },
   }
 }

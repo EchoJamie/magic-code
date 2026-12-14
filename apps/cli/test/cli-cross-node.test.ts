@@ -23,7 +23,7 @@ import {
 } from '@magic/host'
 import { loadConfig, setClusterListen } from '@magic/state'
 import { connectTerminal, parseArgs, reconnectTerminal, resolveCliNodeTarget, runAppScript } from '../src/cli.ts'
-import { startupResumeNotes, terminalConnection, terminalOptions } from '../src/run/terminal.ts'
+import { clientTargetPort, startupResumeNotes, terminalConnection, terminalOptions } from '../src/run/terminal.ts'
 import { localLinks } from './executor-test-channel.ts'
 import { cliGround, fakeApp, waitFor } from './resident-cli-fixture.ts'
 
@@ -693,5 +693,66 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
       PATH: '/local/reopen/bin',
       LOCAL_REOPEN_SECRET: 'only-for-local-switch',
     })
+  })
+
+  test('R3-C-P1-3: terminalConnection 与 clientTargetPort 完整透传 onWorkContext 的 { switched: true } 元数据', () => {
+    const received: Array<{ readonly ctx: WorkContextSnapshot; readonly meta?: { readonly switched?: boolean } }> = []
+    let rawListener: ((ctx: WorkContextSnapshot, meta?: { readonly switched?: boolean }) => void) | undefined
+    const ctx: WorkContextSnapshot = {
+      origin: { nodeId: NODE_A, nodeName: 'local-mbp', dataLocation: '/tmp/.magic', serviceInstance: 'inst-a', isRemote: false },
+      workspace: ['/tmp/work'],
+      projectRules: [],
+    }
+    const stubClient: ManagerClient = {
+      conn: 1,
+      base: '/tmp/.magic',
+      identity: { protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION, source: softwareSource(), base: '/tmp/.magic', serviceInstance: 'inst-a' },
+      mcp: [],
+      evidencePaths: [],
+      resume: undefined,
+      workContext: ctx,
+      targetStatus: undefined,
+      onWorkContext: (listener: (c: WorkContextSnapshot, meta?: { readonly switched?: boolean }) => void) => {
+        rawListener = listener
+        return () => { rawListener = undefined }
+      },
+      onTargetStatus: () => () => {},
+      switchTarget: async () => ({ ok: true, context: ctx }),
+      listWorkspaces: async () => ({ ok: true, workspaces: [] }),
+      validateWorkspace: async (path) => ({ ok: true, resolvedPath: path }),
+      gen: () => null,
+      runs: () => [],
+      onRuns: () => {},
+      onResumed: () => {},
+      onTarget: () => {},
+      onDetached: () => {},
+      onEvent: () => {},
+      stop: () => {},
+      confirmStop: () => {},
+      onStopped: () => {},
+      unread: [],
+      onNotice: () => {},
+      onLine: () => {},
+      onQuestion: () => {},
+      answerQuestion: () => {},
+      onClose: () => {},
+      readCluster: () => {},
+      clusterAction: () => 'req-1',
+      onClusterState: () => () => {},
+      onClusterResult: () => () => {},
+      send: () => {},
+      markRead: () => {},
+      closed: false,
+      close: () => {},
+    }
+
+    const conn = terminalConnection(stubClient, async () => stubClient)
+    const port = clientTargetPort(conn.client)
+    const unsub = port.subscribeContext((next, meta) => {
+      received.push({ ctx: next, ...(meta === undefined ? {} : { meta }) })
+    })
+    rawListener?.(ctx, { switched: true })
+    expect(received).toEqual([{ ctx, meta: { switched: true } }])
+    unsub()
   })
 })

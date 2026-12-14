@@ -2,12 +2,13 @@ import type { Command, KernelEvent, SkillCatalogRow } from '@magic/contracts'
 import { pathHint, pathRows, sessionReferenceRows, skillHint, skillRows } from '../boards/capabilities/materials.ts'
 import { insertText, markerOf, removeRange, replaceWith, retype, type DraftRef } from '../components/inline.ts'
 import { isOverlayRoute } from '../store/overlaySlice.ts'
-import { closePicker, isTargetOffline, openPicker, picked, type PickerRow, type ShellView } from '../view.ts'
+import { closePicker, isTargetOffline, openPicker, picked, type PickerRow, type ShellView, type ToastState } from '../view.ts'
 
 export type PathsSkillsControllerDeps = {
   readonly getView: () => ShellView
   readonly commit: (next: ShellView) => void
   readonly send: (command: Command) => void
+  readonly showToast?: (message: string, tone?: ToastState['tone']) => void
   readonly withCompletion: (next: ShellView) => ShellView
   readonly caretAt: () => number
   readonly editAt: (draft: string, caret: number, refs: readonly DraftRef[]) => void
@@ -145,6 +146,12 @@ export function createPathsSkillsController(deps: PathsSkillsControllerDeps) {
 
   const tabPath = (): void => {
     const view = deps.getView()
+    if (isTargetOffline(view)) {
+      const nodeName = view.targetContext?.origin.nodeName ?? '远端节点'
+      const stateText = view.targetStatus?.state === 'reconnecting' ? '断线重连中' : '已离线'
+      deps.showToast?.(`远端节点 ${nodeName} ${stateText}，无法补全远端路径；请按 Ctrl+R 重连或执行 /target 切换`, 'warn')
+      return
+    }
     const anchor = view.dock.kind === 'picker' ? view.dock.picker.anchor : undefined
     const row = picked(view)
     const found = view.paths?.rows.find((one) => one.path === row?.value)
@@ -172,6 +179,12 @@ export function createPathsSkillsController(deps: PathsSkillsControllerDeps) {
     const anchor = view.dock.kind === 'picker' ? view.dock.picker.anchor : undefined
     const row = picked(view)
     if (row?.value === 'session:more' || row?.value === 'session:retry') {
+      if (isTargetOffline(view)) {
+        const nodeName = view.targetContext?.origin.nodeName ?? '远端节点'
+        const stateText = view.targetStatus?.state === 'reconnecting' ? '断线重连中' : '已离线'
+        deps.showToast?.(`远端节点 ${nodeName} ${stateText}，无法读取远端会话；请按 Ctrl+R 重连或执行 /target 切换`, 'warn')
+        return
+      }
       askReferenceSessions(
         view.dock.kind === 'picker' ? view.dock.picker.filter ?? '' : '',
         row.value === 'session:more' ? referenceCatalog?.next : undefined,

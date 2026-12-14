@@ -1459,4 +1459,384 @@ describe('/target 跨节点工作区切换与远端状态展示 (U143)', () => {
 
     shell.dispose()
   })
+
+  test('R3-C-P0-1: 远端离线与 /target 切目标释放 /model 保存锁与档位映射锁，且离线点击保存/映射/刷新快速失败不锁死', async () => {
+    const sent: Command[] = []
+    let emitEvent: ((ev: KernelEvent) => void) | undefined
+    const remoteContext: WorkContextSnapshot = {
+      origin: { nodeId: NODE_B, nodeName: 'mac-mini', dataLocation: '/Users/mini/.magic', serviceInstance: 'inst-b', isRemote: true },
+      workspace: ['/Users/mini/work/magic'],
+      projectRules: [],
+    }
+    const fakeTarget = makeFakeTargetPort(remoteContext)
+    const shell = createShell(
+      {
+        send: (cmd) => { sent.push(cmd) },
+        subscribe: (l) => { emitEvent = l; return () => {} },
+      },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: fakeTarget.port,
+        targetContext: remoteContext,
+        magicBase: '/tmp/mbp/.magic',
+        workspaceRoots: ['/Users/mini/work/magic'],
+      },
+    )
+
+    const sampleCatalog = {
+      stamp: 'stamp-1',
+      entries: [{
+        provider: 'custom-p',
+        name: 'Custom P',
+        baseURL: 'http://127.0.0.1:8080/v1',
+        protocol: 'chat-completions',
+        auth: 'none',
+        cache: { snapshot: { provider: 'custom-p', scope: 's', fetchedAt: 1, models: [{ id: 'm-1', name: 'M1' }] } },
+      }],
+      configuredModels: { cantrip: { provider: 'custom-p', model: 'm-1' } },
+      current: { choice: 'cantrip', provider: 'custom-p', model: 'm-1', protocol: 'chat-completions', endpoint: 'http://127.0.0.1:8080/v1' },
+    }
+    emitEvent?.(event('model.catalog', sampleCatalog as never))
+
+    // 1) 在 /model manage -> 编辑连接 -> 点击「保存」置 savingEditor 后远端中途离线
+    sendText(shell, '/model manage')
+    emitEvent?.(event('provider.catalog', { entries: sampleCatalog.entries, vendors: [], stamp: 'stamp-1' } as never))
+    shell.key(ENTER) // 进 provider-detail
+    shell.key(ENTER) // 进 model-editor（「编辑连接」）
+    const editorDock = shell.getView().dock
+    expect(editorDock.kind).toBe('picker')
+    const saveIdx = editorDock.kind === 'picker' ? editorDock.picker.rows.findIndex((r) => r.value === 'save') : -1
+    expect(saveIdx).toBeGreaterThanOrEqual(0)
+    for (let i = 0; i < saveIdx; i += 1) shell.key(DOWN)
+    sent.length = 0
+    shell.key(ENTER) // 触发 provider.save，置 savingEditor + held.pending
+    expect(sent.some((c) => c.type === 'provider.save')).toBe(true)
+
+    // 远端离线：必须释放 savingEditor 锁和 pending，且离线再次点击保存直接弹警告不发 RPC
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'offline', message: '对端断开' })
+    sent.length = 0
+    shell.key(ENTER)
+    expect(sent).toEqual([])
+    expect(shell.getView().toast?.tone).toBe('warn')
+
+    // 恢复在线后再次点击保存必须能重新发出 provider.save（绝不被永久锁死在「上一笔保存尚未完成」）
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'online' })
+    sent.length = 0
+    shell.key(ENTER)
+    expect(sent.some((c) => c.type === 'provider.save')).toBe(true)
+    // 结束本次编辑层
+    emitEvent?.(event('provider.catalog', { entries: sampleCatalog.entries, vendors: [], stamp: 'stamp-2', saved: true, note: '已保存' } as never))
+    shell.key(ESC)
+    shell.key(ESC)
+    shell.key(ESC)
+    expect(shell.getView().dock.kind).toBe('input')
+
+    // 2) 进入 /config -> 模型与连接 -> 编辑 cantrip 映射 -> 选中模型置 mappingSave，随后不等待回执直接 /target local
+    sendText(shell, '/config')
+    emitEvent?.(event('model.catalog', sampleCatalog as never))
+    emitEvent?.(event('mcp.catalog', { servers: [] } as never))
+    emitEvent?.(event('web.state', {} as never))
+    shell.key(ENTER) // 打开模型与连接（首行 model）
+    emitEvent?.(event('model.catalog', sampleCatalog as never))
+    const modelDock = shell.getView().dock
+    expect(modelDock.kind).toBe('picker')
+    const editCantripIdx = modelDock.kind === 'picker'
+      ? modelDock.picker.rows.findIndex((r) => r.value === 'edit:cantrip')
+      : -1
+    expect(editCantripIdx).toBeGreaterThanOrEqual(0)
+    const curSel = modelDock.kind === 'picker' ? modelDock.picker.selected : 0
+    for (let i = 0; i < Math.abs(editCantripIdx - curSel); i += 1) shell.key(editCantripIdx > curSel ? DOWN : UP)
+    shell.key(ENTER) // 进入 edit:cantrip 模型列表
+
+    // 离线态点击映射行应快速警告且不发 model.configure、不锁 mappingSave
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'reconnecting', message: '断链' })
+    sent.length = 0
+    shell.key(ENTER)
+    expect(sent).toEqual([])
+    expect(shell.getView().toast?.tone).toBe('warn')
+
+    // 恢复在线，点击映射行发 model.configure（置 mappingSave），不等回执直接退回输入行并 /target local
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'online' })
+    sent.length = 0
+    shell.key(ENTER)
+    expect(sent.some((c) => c.type === 'model.configure')).toBe(true)
+    shell.key(ESC)
+    shell.key(ESC)
+    shell.key(ESC)
+    expect(shell.getView().dock.kind).toBe('input')
+
+    sendText(shell, '/target local')
+    await flushMicrotasks()
+    expect(shell.getView().targetContext?.origin.isRemote).toBe(false)
+
+    // 切到本地后重新打开映射编辑并提交，必须能正常发出 model.configure（mappingSave 已随切目标释放）
+    sendText(shell, '/config')
+    emitEvent?.(event('model.catalog', sampleCatalog as never))
+    emitEvent?.(event('mcp.catalog', { servers: [] } as never))
+    emitEvent?.(event('web.state', {} as never))
+    shell.key(ENTER)
+    emitEvent?.(event('model.catalog', sampleCatalog as never))
+    const localModelDock = shell.getView().dock
+    const localEditIdx = localModelDock.kind === 'picker'
+      ? localModelDock.picker.rows.findIndex((r) => r.value === 'edit:cantrip')
+      : -1
+    const localCurSel = localModelDock.kind === 'picker' ? localModelDock.picker.selected : 0
+    for (let i = 0; i < Math.abs(localEditIdx - localCurSel); i += 1) shell.key(localEditIdx > localCurSel ? DOWN : UP)
+    shell.key(ENTER)
+    sent.length = 0
+    shell.key(ENTER)
+    expect(sent.some((c) => c.type === 'model.configure')).toBe(true)
+
+    shell.dispose()
+  })
+
+  test('R3-C-P1-1: 归档会话只读提示提交 /cluster add 与 /cluster reset-pairing 后，新打开的 prompt 保持打开不被立即关掉', () => {
+    let emitEvent: ((ev: KernelEvent) => void) | undefined
+    const shell = createShell(
+      { send: () => {}, subscribe: (l) => { emitEvent = l; return () => {} } },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: makeFakeTargetPort(localContext).port,
+        magicBase: '/tmp/mbp/.magic',
+        workspaceRoots: ['/Users/mbp/local-repo'],
+      },
+    )
+
+    emitEvent?.(event('session.state', {
+      active: 'sess-arch-cluster',
+      sessions: [{ id: 'sess-arch-cluster', title: '归档会话', at: 1, archived: true }],
+    }))
+    expect(shell.getView().archived).toBe(true)
+
+    // /cluster add -> 打开添加节点 prompt 且不被 submitAsk 立即抹成 input
+    shell.key({ kind: 'char', char: '/cluster add' })
+    shell.key(ENTER)
+    const addDock = shell.getView().dock
+    expect(addDock.kind).toBe('prompt')
+    if (addDock.kind === 'prompt') {
+      expect(addDock.prompt.label).not.toBe('只读会话命令')
+    }
+    shell.key(ESC)
+    expect(shell.getView().dock.kind).toBe('input')
+
+    // /cluster reset-pairing -> 打开重置配对确认 prompt 且保持打开
+    shell.key({ kind: 'char', char: '/cluster reset-pairing' })
+    shell.key(ENTER)
+    const resetDock = shell.getView().dock
+    expect(resetDock.kind).toBe('prompt')
+    if (resetDock.kind === 'prompt') {
+      expect(resetDock.prompt.label).not.toBe('只读会话命令')
+    }
+    shell.key(ESC)
+    expect(shell.getView().dock.kind).toBe('input')
+
+    shell.dispose()
+  })
+
+  test('R3-C-P1-2: 远端断线时 waitsForSession==="background" 与已打开三选菜单中选「转到后台」均干净退出', () => {
+    const remoteContext: WorkContextSnapshot = {
+      origin: { nodeId: NODE_B, nodeName: 'mac-mini', dataLocation: '/Users/mini/.magic', serviceInstance: 'inst-b', isRemote: true },
+      workspace: ['/Users/mini/work/magic'],
+      projectRules: [],
+    }
+
+    // 1) sessionId 尚未认出时选「转到后台」（waitsForSession = 'background'），随后远端断线 -> leaving: true
+    let emitEvent1: ((ev: KernelEvent) => void) | undefined
+    const fakeTarget1 = makeFakeTargetPort(remoteContext)
+    const shell1 = createShell(
+      { send: () => {}, subscribe: (l) => { emitEvent1 = l; return () => {} } },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: fakeTarget1.port,
+        targetContext: remoteContext,
+        magicBase: '/tmp/mbp/.magic',
+      },
+    )
+    emitEvent1?.(event('turn.start', { turn: 1 } as never))
+    expect(shell1.getView().sessionId).toBeNull()
+    shell1.key({ kind: 'ctrl+c' }) // 打开三选菜单
+    shell1.key(DOWN) // 选中「转到后台」
+    shell1.key(ENTER) // 挂起 waitsForSession = 'background'
+    expect(shell1.getView().leaving).toBe(false)
+    fakeTarget1.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'offline', message: '断开' })
+    expect(shell1.getView().leaving).toBe(true)
+    shell1.dispose()
+
+    // 2) 三选菜单已打开时远端离线，随后用户选择「转到后台」-> 关闭菜单并 leaving: true
+    let emitEvent2: ((ev: KernelEvent) => void) | undefined
+    const fakeTarget2 = makeFakeTargetPort(remoteContext)
+    const shell2 = createShell(
+      { send: () => {}, subscribe: (l) => { emitEvent2 = l; return () => {} } },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: fakeTarget2.port,
+        targetContext: remoteContext,
+        magicBase: '/tmp/mbp/.magic',
+      },
+    )
+    emitEvent2?.(event('session.state', {
+      active: 'sess-bg-2',
+      sessions: [{ id: 'sess-bg-2', title: '后台任务', at: 1, archived: false }],
+    }, { session: 'sess-bg-2' }))
+    emitEvent2?.(event('turn.start', { turn: 1 } as never, { session: 'sess-bg-2' }))
+    shell2.key({ kind: 'ctrl+c' }) // 打开三选菜单
+    fakeTarget2.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'reconnecting', message: '心跳超时' })
+    shell2.key(DOWN) // 选中「转到后台」
+    shell2.key(ENTER)
+    expect(shell2.getView().leaving).toBe(true)
+    shell2.dispose()
+  })
+
+  test('R3-C-P1-3: subscribeContext(..., { switched: true }) 在迟到同目标切换时强制重置且不与 onSwitched 重复重置', async () => {
+    let emitEvent: ((ev: KernelEvent) => void) | undefined
+    let ctxListener: ((ctx: WorkContextSnapshot, meta?: { readonly switched?: boolean }) => void) | undefined
+
+    const port: TargetPort = {
+      currentContext: () => localContext,
+      currentStatus: () => undefined,
+      subscribeContext: (l) => { ctxListener = l; return () => { ctxListener = undefined } },
+      subscribeStatus: () => () => {},
+      listWorkspaces: async () => ({ ok: true, workspaces: [] }),
+      validateWorkspace: async (p) => ({ ok: true, resolvedPath: p }),
+      switchTarget: async () => {
+        ctxListener?.(localContext, { switched: true })
+        return { ok: true, context: localContext }
+      },
+    }
+
+    const shell = createShell(
+      { send: () => {}, subscribe: (l) => { emitEvent = l; return () => {} } },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: port,
+        targetContext: localContext,
+        magicBase: '/tmp/mbp/.magic',
+        workspaceRoots: ['/Users/mbp/local-repo'],
+      },
+    )
+
+    // 1) 迟到的同目标 target.switched（例如超时后晚到、没有对应 onSwitched）：仅靠 { switched: true } 必须强制重置
+    emitEvent?.(event('session.state', {
+      active: 'sess-stale-1',
+      sessions: [{ id: 'sess-stale-1', title: '旧会话', at: 1, archived: false }],
+    }, { session: 'sess-stale-1' }))
+    const page0 = shell.getView().page
+    expect(shell.getView().sessionId).toBe('sess-stale-1')
+    ctxListener?.(localContext, { switched: true })
+    expect(shell.getView().sessionId).toBeNull()
+    expect(shell.getView().page).toBe(page0 + 1)
+
+    // 2) 正常同目标 /target 切换（先触发 subscribeContext(..., { switched: true })，随后 switchTarget resolve 调 onSwitched）：
+    //    只重置一次（page 只 +1，且只有一条「已切换工作目标」回执）
+    emitEvent?.(event('session.state', {
+      active: 'sess-stale-2',
+      sessions: [{ id: 'sess-stale-2', title: '旧会话 2', at: 2, archived: false }],
+    }, { session: 'sess-stale-2' }))
+    const page1 = shell.getView().page
+    sendText(shell, '/target local /Users/mbp/local-repo')
+    await flushMicrotasks()
+    expect(shell.getView().sessionId).toBeNull()
+    expect(shell.getView().page).toBe(page1 + 1)
+    const switchReceipts = shell.getView().settled.filter((r) => r.kind === 'receipt' && r.text.includes('已切换工作目标'))
+    expect(switchReceipts).toHaveLength(1)
+
+    shell.dispose()
+  })
+
+  test('R3-C-P1-4: 远端离线清理 turn 防恢复后误清屏，并守卫 @ tabPath、已打开 /resume Enter / Shift+Tab', () => {
+    const sent: Command[] = []
+    let emitEvent: ((ev: KernelEvent) => void) | undefined
+    const remoteContext: WorkContextSnapshot = {
+      origin: { nodeId: NODE_B, nodeName: 'mac-mini', dataLocation: '/Users/mini/.magic', serviceInstance: 'inst-b', isRemote: true },
+      workspace: ['/Users/mini/work/magic'],
+      projectRules: [],
+    }
+    const fakeTarget = makeFakeTargetPort(remoteContext)
+    const shell = createShell(
+      {
+        send: (cmd) => { sent.push(cmd) },
+        subscribe: (l) => { emitEvent = l; return () => {} },
+      },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: fakeTarget.port,
+        targetContext: remoteContext,
+        magicBase: '/tmp/mbp/.magic',
+        workspaceRoots: ['/Users/mini/work/magic'],
+      },
+    )
+
+    // 1) 在线执行 /clear 置 turn={kind:'new'}，未回包前远端断线 -> turn 被清零；恢复后 session.state 到达不会按旧 /clear 翻页清屏
+    emitEvent?.(event('session.state', {
+      active: 'sess-keep',
+      sessions: [
+        { id: 'sess-keep', title: '保留会话', at: 1, archived: false },
+        { id: 'sess-other', title: '另一会话', at: 2, archived: false },
+      ],
+    }, { session: 'sess-keep' }))
+    sendText(shell, '/clear')
+    const pageBeforeOffline = shell.getView().page
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'offline', message: '断链' })
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'online' })
+    emitEvent?.(event('session.state', {
+      active: 'sess-keep',
+      sessions: [
+        { id: 'sess-keep', title: '保留会话', at: 1, archived: false },
+        { id: 'sess-other', title: '另一会话', at: 2, archived: false },
+      ],
+    }, { session: 'sess-keep' }))
+    expect(shell.getView().page).toBe(pageBeforeOffline)
+
+    // 2) 在线打开 @ paths picker 并收到目录项后远端离线 -> 按 Tab（tabPath）快速警告且不发 paths.list / session.references
+    shell.key({ kind: 'char', char: '@' })
+    emitEvent?.(event('paths.catalog', {
+      query: '',
+      rows: [{ path: '/Users/mini/work/magic/src', display: 'src', kind: 'directory' }],
+    } as never))
+    expect(shell.getView().dock.kind).toBe('picker')
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'offline', message: '断开' })
+    sent.length = 0
+    shell.key({ kind: 'tab' })
+    expect(sent).toEqual([])
+    expect(shell.getView().toast?.tone).toBe('warn')
+    shell.key(ESC)
+    shell.key({ kind: 'ctrl+c' }) // 清草稿
+
+    // 3) 在线打开 /resume 后远端离线 -> Shift+Tab、Enter（切换会话）、Ctrl+G->查看记录 均快速警告、不设卡死 flash、不发 RPC
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'online' })
+    sendText(shell, '/resume')
+    emitEvent?.(event('session.state', {
+      active: 'sess-keep',
+      sessions: [
+        { id: 'sess-keep', title: '保留会话', at: 1, archived: false },
+        { id: 'sess-other', title: '另一会话', at: 2, archived: false },
+      ],
+    }, { session: 'sess-keep' }))
+    expect(shell.getView().dock.kind).toBe('picker')
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'reconnecting', message: '心跳超时' })
+
+    // Shift+Tab 切换归档视图
+    sent.length = 0
+    shell.key({ kind: 'shift+tab' })
+    expect(sent).toEqual([])
+    expect(shell.getView().flash).toBeNull()
+    expect(shell.getView().toast?.tone).toBe('warn')
+
+    // 选中另一会话按 Enter
+    shell.key(DOWN)
+    sent.length = 0
+    shell.key(ENTER)
+    expect(sent).toEqual([])
+    expect(shell.getView().dock.kind).toBe('picker')
+    expect(shell.getView().toast?.tone).toBe('warn')
+
+    // Ctrl+G 打开 session-actions -> 首项「查看记录」按 Enter 不发 history.read
+    shell.key({ kind: 'ctrl+g' })
+    sent.length = 0
+    shell.key(ENTER)
+    expect(sent).toEqual([])
+    expect(shell.getView().toast?.tone).toBe('warn')
+
+    shell.dispose()
+  })
 })

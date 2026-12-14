@@ -297,7 +297,8 @@ export function clientTargetPort(client: ManagerClient): TargetPort {
   return {
     currentContext: () => client.workContext,
     currentStatus: () => client.targetStatus,
-    subscribeContext: (listener: (context: WorkContextSnapshot) => void) => client.onWorkContext(listener),
+    subscribeContext: (listener: (context: WorkContextSnapshot, meta?: { readonly switched?: boolean }) => void) =>
+      client.onWorkContext((context: WorkContextSnapshot, meta?: { readonly switched?: boolean }) => listener(context, meta)),
     subscribeStatus: (listener: (status: TargetStatusEvent) => void) => client.onTargetStatus(listener),
     listWorkspaces: (nodeId?: ClusterNodeId) => client.listWorkspaces(nodeId),
     validateWorkspace: (path: string, nodeId?: ClusterNodeId) => client.validateWorkspace(path, nodeId),
@@ -666,13 +667,17 @@ export function terminalConnection(
     get resume() { return current.resume },
     get workContext() { return current.workContext },
     get targetStatus() { return current.targetStatus },
-    onWorkContext: (listener) => {
+    onWorkContext: (listener: (context: WorkContextSnapshot, meta?: { readonly switched?: boolean }) => void) => {
       let active = true
-      let unsub = current.onWorkContext((ctx) => { if (active) listener(ctx) })
+      let unsub = current.onWorkContext((ctx: WorkContextSnapshot, meta?: { readonly switched?: boolean }) => {
+        if (active) listener(ctx, meta)
+      })
       bindings.push((nextClient) => {
         if (!active) return
         unsub()
-        unsub = nextClient.onWorkContext((ctx) => { if (active && current === nextClient) listener(ctx) })
+        unsub = nextClient.onWorkContext((ctx: WorkContextSnapshot, meta?: { readonly switched?: boolean }) => {
+          if (active && current === nextClient) listener(ctx, meta)
+        })
       })
       return () => { active = false; unsub() }
     },
