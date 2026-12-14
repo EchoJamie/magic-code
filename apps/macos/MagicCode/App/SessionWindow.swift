@@ -313,6 +313,7 @@ import AppKit
     }
 
     func connect(identity: ServiceIdentity?, current: Bool, works: [NativeWork], onlinePeerIds: Set<String>? = nil, onlinePeerNames: [String: String]? = nil) {
+        let wasRouteMatchingBase = routeMatchesBase
         if self.identity?.serviceInstance != identity?.serviceInstance {
             disconnect()
             remoteNodeNames = [:]
@@ -356,11 +357,12 @@ import AppKit
         }
         if !routeMatchesBase {
             detailWork = nil
+            selectionAfterRefresh = nil
             if route != nil && !selection.isEmpty {
                 selection = []
             }
         } else {
-            if let route {
+            if let route, !wasRouteMatchingBase {
                 let key = routeKey(for: route)
                 if selection.isEmpty {
                     selection = [key]
@@ -379,15 +381,17 @@ import AppKit
 
     func updateCluster(identity: ServiceIdentity?, onlinePeerIds: Set<String>?, onlinePeerNames: [String: String]? = nil) {
         if let identity, self.identity?.serviceInstance == identity.serviceInstance {
+            let wasRouteMatchingBase = routeMatchesBase
             self.identity = identity
             normalizeLocalRoutingState()
             if !routeMatchesBase {
                 detailWork = nil
+                selectionAfterRefresh = nil
                 if route != nil && !selection.isEmpty {
                     selection = []
                 }
             } else {
-                if let route {
+                if let route, !wasRouteMatchingBase {
                     let key = routeKey(for: route)
                     if selection.isEmpty {
                         selection = [key]
@@ -416,6 +420,7 @@ import AppKit
         online = false; loading = false; reading = false; busy = false; governanceBusy = false
         memoryRequest = nil; memoryReading = false; knowledgeRequest = nil; knowledgeReading = false
         catalogRequest = nil; historyRequest = nil; inspectRequest = nil; manageRequest = nil; governanceRequest = nil
+        selectionAfterRefresh = nil
         visibleNotice = nil
     }
 
@@ -784,7 +789,9 @@ import AppKit
                     workspaceNodes[roots] = nodes
                 }
             }
-            if let pending = selectionAfterRefresh {
+            if route != nil && !routeMatchesBase {
+                selectionAfterRefresh = nil
+            } else if let pending = selectionAfterRefresh {
                 selection = normalizedKeys(pending)
                 selectionAfterRefresh = nil
                 openedNodeId = selection.count == 1 ? selection.first?.nodeId : nil

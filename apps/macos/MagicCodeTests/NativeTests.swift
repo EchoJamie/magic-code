@@ -3875,4 +3875,92 @@ extension NativeTests {
         XCTAssertEqual(coldBrowser.selected?.id, "k-collide")
         XCTAssertNil(coldBrowser.historyError)
     }
+
+    // MARK: - U143 Final Convergence Fixes (P1-1 & P1-2)
+
+    @MainActor func testFinalP1_1PendingSelectionAfterRefreshClearedAcrossBaseSwitchAndMismatchedSessionsResult() throws {
+        let localNodeId = String(repeating: "c", count: 64)
+        let baseA = "/Users/mbp/.magic"
+        let baseB = "/Users/mbp/other-home/.magic"
+        let identityA = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-a", base: baseA, nodeId: localNodeId)
+        let identityB = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-b", base: baseB, nodeId: localNodeId)
+
+        let notice = AttentionItem(id: "n-sar", session: "s-1", kind: .done, at: 500, detail: "通知", unread: true, deliveredTo: [], fact: "f-sar")
+        let workA = try changed(try work(), [
+            "session": "s-1", "title": "baseA 任务", "state": "idle", "affected": false, "gen": NSNull(), "archived": false, "terminalOpen": false,
+        ])
+        let rowB = NativeSession(id: "s-1", title: "baseB 同名会话", at: 500, workspace: ["/Users/mbp/proj"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
+
+        // 1. Pending selectionAfterRefresh from baseA (.inspected) MUST be cleared on base switch (connect(identityB)) so baseB's .sessionsResult never injects selection or wipes cross-base route.
+        let routeA = NoticeRoute(nodeId: localNodeId, base: baseA, serviceInstance: identityA.serviceInstance, session: "s-1", notice: notice)
+        var sent: [NativeRequest] = []
+        let browser = SessionBrowserModel()
+        browser.send = { sent.append($0) }
+        browser.connect(identity: identityA, current: true, works: [workA], onlinePeerIds: [])
+        browser.open(route: routeA)
+        let inspectReq = try XCTUnwrap(sent.compactMap { req -> String? in
+            if case let .inspect(request, _, _, _) = req { return request }
+            return nil
+        }.last)
+        // .inspected sets selectionAfterRefresh = [workA.routingKey] and triggers refresh() on baseA.
+        browser.receive(.inspected(request: inspectReq, work: workA, error: nil))
+
+        // Before baseA's .sessionsResult returns, Engine switches to baseB -> disconnect() + !routeMatchesBase MUST clear selectionAfterRefresh & selection.
+        sent.removeAll()
+        browser.connect(identity: identityB, current: true, works: [], onlinePeerIds: [])
+        XCTAssertTrue(browser.selection.isEmpty)
+        XCTAssertNil(browser.detailWork)
+        XCTAssertTrue(browser.historyError?.contains("另一数据位置") == true)
+
+        guard case let .sessions(catReqB, _, _, _, _) = sent.last else { return XCTFail("expected .sessions on baseB") }
+        browser.receive(.sessionsResult(request: catReqB, serviceInstance: identityB.serviceInstance, sessions: [rowB], total: 1, truncated: nil, error: nil))
+        XCTAssertTrue(browser.selection.isEmpty, "切基路径后旧 selectionAfterRefresh 不得在 baseB 的 .sessionsResult 恢复 selection")
+        XCTAssertEqual(browser.route, routeA)
+        XCTAssertTrue(browser.historyError?.contains("另一数据位置") == true)
+
+        // 2. Even if .managed sets selectionAfterRefresh while route != nil && !routeMatchesBase, .sessionsResult MUST discard it without writing selection or openedNodeId.
+        browser.manage([SessionManagement(session: "s-1", action: "restore", nodeId: nil)], request: "req-m")
+        sent.removeAll()
+        browser.receive(.managed(
+            request: "req-m",
+            serviceInstance: identityB.serviceInstance,
+            results: [SessionManagementResult(session: "s-1", action: "restore", title: nil, ok: true, archived: false, error: nil, nodeId: nil)]
+        ))
+        guard case let .sessions(catReqB2, _, _, _, _) = sent.last else { return XCTFail("expected .sessions after .managed") }
+        browser.receive(.sessionsResult(request: catReqB2, serviceInstance: identityB.serviceInstance, sessions: [rowB], total: 1, truncated: nil, error: nil))
+        XCTAssertTrue(browser.selection.isEmpty, "!routeMatchesBase 状态下 .sessionsResult 必须丢弃 selectionAfterRefresh，不得写入 selection")
+        XCTAssertEqual(browser.route, routeA)
+        browser.choose()
+        XCTAssertEqual(browser.route, routeA, "SwiftUI onChange(of: selection) 也不得因 selectionAfterRefresh 擦除跨基路径 route")
+    }
+
+    @MainActor func testFinalP1_2LiveProjectionConnectAndUpdateClusterDoNotSwallowUserDeselection() throws {
+        let localNodeId = String(repeating: "c", count: 64)
+        let baseA = "/Users/mbp/.magic"
+        let identityA = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-a", base: baseA, nodeId: localNodeId)
+        let notice = AttentionItem(id: "n-desel", session: "s-desel", kind: .done, at: 500, detail: "完成", unread: true, deliveredTo: [], fact: "f-desel")
+        let workA = try changed(try work(), [
+            "session": "s-desel", "title": "匹配任务", "state": "idle", "affected": false, "gen": NSNull(), "archived": false, "terminalOpen": false,
+        ])
+        let routeA = NoticeRoute(nodeId: localNodeId, base: baseA, serviceInstance: identityA.serviceInstance, session: "s-desel", notice: notice)
+
+        let browser = SessionBrowserModel()
+        browser.connect(identity: identityA, current: true, works: [workA], onlinePeerIds: [])
+        browser.open(route: routeA)
+        XCTAssertEqual(browser.selection, [workA.routingKey])
+
+        // User deselects (selection = []) while routeMatchesBase was already true -> live native.projection connect() & updateCluster() MUST NOT re-inject selection!
+        browser.selection = []
+        browser.connect(identity: identityA, current: true, works: [workA], onlinePeerIds: [])
+        XCTAssertTrue(browser.selection.isEmpty, "routeMatchesBase 原本即为 true 时，实时 projection 推送不得吞掉用户的取消选择")
+        browser.updateCluster(identity: identityA, onlinePeerIds: [])
+        XCTAssertTrue(browser.selection.isEmpty, "routeMatchesBase 原本即为 true 时，updateCluster 也不得吞掉用户的取消选择")
+
+        // Contrast: switching away to another base (!routeMatchesBase) and then back to baseA (transition !wasRouteMatchingBase -> routeMatchesBase) DOES hydrate selection.
+        let otherIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-other", base: "/Users/mbp/other/.magic", nodeId: localNodeId)
+        browser.connect(identity: otherIdentity, current: true, works: [], onlinePeerIds: [])
+        XCTAssertTrue(browser.selection.isEmpty)
+        browser.connect(identity: identityA, current: true, works: [workA], onlinePeerIds: [])
+        XCTAssertEqual(browser.selection, [workA.routingKey], "从 !routeMatchesBase 切回匹配基路径时应恢复 route 选中态")
+    }
 }
