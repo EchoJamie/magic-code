@@ -1,5 +1,9 @@
 const [component, output] = process.argv.slice(2);
 if (!['cli', 'engine'].includes(component) || !output) throw new Error('用法：build-components.mjs cli|engine <outfile>');
+const expectedBun = (await Bun.file('.bun-version').text()).trim();
+if (Bun.version !== expectedBun) {
+  throw new Error(`Bun 工具链版本不匹配：当前为 ${Bun.version}（${process.execPath}），.bun-version 锁定为 ${expectedBun}`);
+}
 const version = process.env.MAGIC_BUILD_VERSION ?? (await Bun.file('package.json').json()).version;
 // Ink imports node:process, so Bun's global process.env define does not fold its DEV guard.
 // Strip that optional debugger branch at build time; ship no DevTools or external JS dependencies.

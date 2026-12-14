@@ -2,6 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
+bash "$ROOT/scripts/check-bun-version.sh"
 PROFILE="${1:-terminal}"
 [[ "$PROFILE" == engine || "$PROFILE" == terminal ]] || { echo '用法：package-components.sh engine|terminal' >&2; exit 1; }
 OUTPUT="$ROOT/.artifacts/macos"

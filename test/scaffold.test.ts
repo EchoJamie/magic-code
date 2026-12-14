@@ -206,6 +206,8 @@ const SCRIPT_KINDS: Record<string, ts.ScriptKind> = {
 
 interface Manifest {
   name?: string
+  packageManager?: string
+  engines?: Record<string, string>
   dependencies?: Record<string, string>
   devDependencies?: Record<string, string>
   peerDependencies?: Record<string, string>
@@ -935,5 +937,36 @@ describe('可执行名', () => {
     expect(root.dependencies?.['@magic/cli']).toBeDefined()
     expect(bin?.magic).toBeDefined()
     expect(existsSync(join(ROOT, 'node_modules/.bin/magic'))).toBe(true)
+  })
+})
+
+describe('工具链确定性', () => {
+  test('Bun 版本在 .bun-version、.tool-versions、package.json、CI 与当前运行时完全一致', () => {
+    const versionFile = join(ROOT, '.bun-version')
+    const toolVersionsFile = join(ROOT, '.tool-versions')
+    const workflowFile = join(ROOT, '.github/workflows/macos.yml')
+
+    expect(existsSync(versionFile)).toBe(true)
+    expect(existsSync(toolVersionsFile)).toBe(true)
+    expect(existsSync(workflowFile)).toBe(true)
+
+    const expected = readFileSync(versionFile, 'utf8').trim()
+    expect(expected).toMatch(/^\d+\.\d+\.\d+$/)
+
+    const toolVersionsLines = readFileSync(toolVersionsFile, 'utf8')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== '' && !line.startsWith('#'))
+    expect(toolVersionsLines).toContain(`bun ${expected}`)
+
+    const root = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as Manifest
+    expect(root.packageManager).toBe(`bun@${expected}`)
+    expect(root.engines?.['bun']).toBe(expected)
+
+    const workflow = readFileSync(workflowFile, 'utf8')
+    expect(workflow).toContain("bun-version-file: '.bun-version'")
+    expect(workflow).not.toMatch(/^\s*bun-version:/m)
+
+    expect(Bun.version).toBe(expected)
   })
 })

@@ -2,6 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
+bash "$ROOT/scripts/check-bun-version.sh"
 OUTPUT="$ROOT/.artifacts/macos"
 CONFIGURATION="${MAGIC_CONFIGURATION:-Release}"
 DEVELOPER="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
@@ -31,8 +32,8 @@ trap cleanup EXIT
 python3 - "$TEMP/inputs.json" <<'PY'
 import hashlib, json, pathlib, sys
 patterns = ['packages/*/src/**/*', 'packages/*/package.json', 'packages/*/*/src/**/*', 'packages/*/*/package.json', 'apps/*/src/**/*', 'apps/*/package.json', 'apps/macos/MagicCode/**/*',
-            'apps/macos/MagicCode.xcodeproj/**/*', 'scripts/macos/build*', 'patches/*.patch',
-            'bun.lock', 'package.json', 'tsconfig.json', 'bunfig.toml']
+            'apps/macos/MagicCode.xcodeproj/**/*', 'scripts/macos/build*', 'scripts/check-bun-version.sh', 'patches/*.patch',
+            '.bun-version', '.tool-versions', 'bun.lock', 'package.json', 'tsconfig.json', 'bunfig.toml']
 inputs = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for pattern in patterns for p in pathlib.Path('.').glob(pattern) if p.is_file()}
 pathlib.Path(sys.argv[1]).write_text(json.dumps([patterns, inputs]))
 PY
