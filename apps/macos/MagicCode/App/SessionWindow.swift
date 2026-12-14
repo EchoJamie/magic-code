@@ -356,8 +356,19 @@ import AppKit
         }
         if !routeMatchesBase {
             detailWork = nil
-        } else if let key = readingKey, let fresh = worksByKey[key] {
-            detailWork = fresh
+            if route != nil && !selection.isEmpty {
+                selection = []
+            }
+        } else {
+            if let route {
+                let key = routeKey(for: route)
+                if selection.isEmpty {
+                    selection = [key]
+                }
+            }
+            if let key = readingKey, let fresh = worksByKey[key] {
+                detailWork = fresh
+            }
         }
         reconcileNodeFilter(catalogFiltered: !search.isEmpty || !workspace.isEmpty)
         if opened && current {
@@ -372,8 +383,19 @@ import AppKit
             normalizeLocalRoutingState()
             if !routeMatchesBase {
                 detailWork = nil
-            } else if detailWork == nil, let key = readingKey, let fresh = worksByKey[key] {
-                detailWork = fresh
+                if route != nil && !selection.isEmpty {
+                    selection = []
+                }
+            } else {
+                if let route {
+                    let key = routeKey(for: route)
+                    if selection.isEmpty {
+                        selection = [key]
+                    }
+                }
+                if detailWork == nil, let key = readingKey, let fresh = worksByKey[key] {
+                    detailWork = fresh
+                }
             }
         }
         if let onlinePeerNames {
@@ -407,7 +429,7 @@ import AppKit
             let targetKey = WorkKey(nodeId: targetNodeId, session: route.session)
             openedNodeId = targetNodeId
             self.route = route; readNotice = nil; visibleNotice = nil; historyExpanded = true
-            search = ""; workspace = []; nodeFilter = ""; selection = [targetKey]; selectionAfterRefresh = nil
+            search = ""; workspace = []; nodeFilter = ""; selection = routeMatchesBase ? [targetKey] : []; selectionAfterRefresh = nil
             entries = []; events = []; detailWork = routeMatchesBase ? work(for: targetKey.session, nodeId: targetKey.nodeId) : nil; rename = nil; memberSession = nil; selectedWorkNodeId = nil
             historyRequest = nil; inspectRequest = nil; reading = false; next = nil; done = false; historyError = nil
             locate()
@@ -474,10 +496,11 @@ import AppKit
     }
 
     func choose() {
+        if let route, !routeMatchesBase, selection.isEmpty { return }
         if selection.isEmpty { showCatalog() }
-        if let route, selection == Set([routeKey(for: route)]) { return }
+        if let route, routeMatchesBase, selection == Set([routeKey(for: route)]) { return }
         let selectedKey = selection.count == 1 ? selection.first : nil
-        if let route, routeKey(for: route) != selectedKey {
+        if let route, !routeMatchesBase || routeKey(for: route) != selectedKey {
             self.route = nil
             detailWork = nil
         }

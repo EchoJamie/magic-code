@@ -3534,14 +3534,17 @@ extension NativeTests {
         let localRow = NativeSession(id: "s-cold", title: "本机冷启任务", at: 500, workspace: ["/Users/mbp/proj"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
         let route = NoticeRoute(nodeId: localNodeId, base: identity.base, serviceInstance: identity.serviceInstance, session: "s-cold", notice: notice)
 
-        // 1. Cold-launch click on local notification BEFORE connect(): identity is nil, so selection & openedNodeId initially hold localNodeId.
+        // 1. Cold-launch click on local notification BEFORE connect(): identity is nil, so base is unverified (selection stays empty) while openedNodeId holds localNodeId.
         var sent: [NativeRequest] = []
         let browser = SessionBrowserModel()
         browser.send = { sent.append($0) }
         browser.open(route: route)
-        XCTAssertEqual(browser.selection, [WorkKey(nodeId: localNodeId, session: "s-cold")])
+        XCTAssertTrue(browser.selection.isEmpty, "未连接确认数据位置前不得把未校验的 route key 塞入 selection")
         XCTAssertEqual(browser.openedNodeId, localNodeId)
         XCTAssertNotNil(browser.historyError)
+        // SwiftUI onChange(of: selection) calling choose() while selection is empty MUST preserve pending cold-launch route.
+        browser.choose()
+        XCTAssertEqual(browser.route, route)
 
         // 2. connect(identity:) arrives with identity.nodeId == localNodeId -> MUST re-normalize selection & openedNodeId to nil and resolve detailWork/selected immediately!
         sent.removeAll()
@@ -3747,9 +3750,9 @@ extension NativeTests {
         XCTAssertNil(browser.selected, "即使当前数据位置 rows 含同名会话，跨数据位置通知的 selected 也必须保持 nil")
         XCTAssertTrue(browser.historyError?.contains("另一数据位置") == true)
 
-        // updateCluster adopting localNodeId normalizes routing keys, yet MUST still keep detailWork == nil, selected == nil, and mismatch historyError intact.
+        // updateCluster adopting localNodeId normalizes routing keys, yet MUST still keep selection empty, detailWork == nil, selected == nil, and mismatch historyError intact.
         browser.updateCluster(identity: pairedIdentity, onlinePeerIds: [])
-        XCTAssertEqual(browser.selection, [WorkKey(nodeId: nil, session: "s-shared")])
+        XCTAssertTrue(browser.selection.isEmpty, "跨数据位置通知不得向侧栏 selection 注入外部 key")
         XCTAssertNil(browser.detailWork, "跨数据位置通知在 updateCluster() 后也不得水合当前数据位置的同名 work")
         XCTAssertNil(browser.selected, "跨数据位置通知在 updateCluster() 后也不得解析到当前数据位置的同名 selected")
         XCTAssertTrue(browser.historyError?.contains("另一数据位置") == true)
@@ -3779,7 +3782,97 @@ extension NativeTests {
         let switchedIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-switched", base: otherBase, nodeId: localNodeId)
         matchingBrowser.connect(identity: switchedIdentity, current: true, works: [currentBaseWork], onlinePeerIds: [])
         XCTAssertNil(matchingBrowser.detailWork, "切换到另一数据位置后必须清理旧 detailWork")
+        XCTAssertTrue(matchingBrowser.selection.isEmpty, "切换到另一数据位置后必须清理旧 selection")
         XCTAssertNil(matchingBrowser.selected)
         XCTAssertTrue(matchingBrowser.historyError?.contains("另一数据位置") == true)
+    }
+
+    // MARK: - U143 Round 4 Audit Fix (R4-M-P1-1)
+
+    @MainActor func testR4MP1_1CrossBaseRouteDoesNotPolluteSelectionBulkArchiveOrSwitchView() throws {
+        let localNodeId = String(repeating: "c", count: 64)
+        let baseA = "/Users/mbp/.magic"
+        let baseB = "/Users/mbp/other-home/.magic"
+        let identityA = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-a", base: baseA, nodeId: localNodeId)
+
+        let notice = AttentionItem(id: "n-r4", session: "k-collide", kind: .done, at: 500, detail: "来自 baseB 的通知", unread: true, deliveredTo: [], fact: "f-r4")
+        let workK = try changed(try work(), [
+            "session": "k-collide", "title": "baseA 同名任务 K", "state": "idle", "affected": false, "gen": NSNull(), "archived": false, "terminalOpen": false,
+        ])
+        let rowK = NativeSession(id: "k-collide", title: "baseA 同名会话 K", at: 500, workspace: ["/Users/mbp/proj"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
+        let rowK2 = NativeSession(id: "k-other", title: "baseA 另一会话 K2", at: 600, workspace: ["/Users/mbp/proj"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
+        let keyK = rowK.routingKey
+        let keyK2 = rowK2.routingKey
+
+        let crossBaseRoute = NoticeRoute(nodeId: localNodeId, base: baseB, serviceInstance: "svc-b", session: "k-collide", notice: notice)
+
+        // 1. Connected to baseA with colliding row K and row K2 in sidebar.
+        var sent: [NativeRequest] = []
+        let browser = SessionBrowserModel()
+        browser.send = { sent.append($0) }
+        browser.connect(identity: identityA, current: true, works: [workK], onlinePeerIds: [])
+        browser.open(route: nil)
+        guard case let .sessions(catReq, _, _, _, _) = sent.last else { return XCTFail("expected .sessions") }
+        browser.receive(.sessionsResult(request: catReq, serviceInstance: identityA.serviceInstance, sessions: [rowK, rowK2], total: 2, truncated: nil, error: nil))
+
+        // Select rowK2 first, then open cross-base route for colliding key K.
+        browser.selection = [keyK2]
+        browser.choose()
+        sent.removeAll()
+        browser.open(route: crossBaseRoute)
+        XCTAssertTrue(browser.selection.isEmpty, "跨数据目录通知不得把碰撞的 keyK 写入 selection")
+        XCTAssertNil(browser.detailWork)
+        XCTAssertNil(browser.selected)
+        XCTAssertTrue(browser.historyError?.contains("另一数据位置") == true)
+        XCTAssertTrue(browser.eligible.isEmpty)
+
+        // SwiftUI .onChange(of: selection) firing choose() on [keyK2] -> [] transition MUST keep cross-base route & error visible.
+        browser.choose()
+        XCTAssertEqual(browser.route, crossBaseRoute)
+        XCTAssertTrue(browser.historyError?.contains("另一数据位置") == true)
+
+        // 2. Clicking colliding row K on baseA cleanly dismisses cross-base route and selects/inspects baseA's K.
+        sent.removeAll()
+        browser.selection = [keyK]
+        browser.choose()
+        XCTAssertNil(browser.route, "点击 baseA 碰撞行 K 后必须退出跨数据目录通知态")
+        XCTAssertNil(browser.historyError)
+        XCTAssertEqual(browser.selected?.id, "k-collide")
+        XCTAssertEqual(browser.detailWork?.session, "k-collide")
+        XCTAssertTrue(sent.contains {
+            if case let .inspect(_, session, _, nodeId) = $0 { return session == "k-collide" && nodeId == nil }
+            return false
+        }, "点击 baseA 碰撞行 K 后必须向 baseA 发起 native.inspect")
+
+        // 3. Re-open cross-base route: Cmd-selecting K2 from empty selection MUST NOT include colliding K in selection or eligible!
+        browser.open(route: crossBaseRoute)
+        XCTAssertTrue(browser.selection.isEmpty)
+        var cmdSelection = browser.selection
+        cmdSelection.insert(keyK2)
+        browser.selection = cmdSelection
+        browser.choose()
+        XCTAssertNil(browser.route)
+        XCTAssertEqual(browser.selection, [keyK2])
+        XCTAssertEqual(browser.eligible.map(\.routingKey), [keyK2], "批量归档候选不得混入未选中的碰撞行 K")
+
+        // 4. Re-open cross-base route: switchView round-trip MUST NOT leak colliding K into selection!
+        browser.open(route: crossBaseRoute)
+        XCTAssertTrue(browser.selection.isEmpty)
+        browser.switchView(true)
+        XCTAssertTrue(browser.selection.isEmpty)
+        browser.switchView(false)
+        XCTAssertTrue(browser.selection.isEmpty, "switchView 往返不得把跨数据目录碰撞行 K 泄漏进 selection")
+        XCTAssertNil(browser.route)
+
+        // 5. Cold-launch matching-base notification still hydrates selection = [K] and detailWork upon connect().
+        let matchingRoute = NoticeRoute(nodeId: localNodeId, base: baseA, serviceInstance: identityA.serviceInstance, session: "k-collide", notice: notice)
+        let coldBrowser = SessionBrowserModel()
+        coldBrowser.open(route: matchingRoute)
+        XCTAssertTrue(coldBrowser.selection.isEmpty)
+        coldBrowser.connect(identity: identityA, current: true, works: [workK], onlinePeerIds: [])
+        XCTAssertEqual(coldBrowser.selection, [keyK], "匹配数据位置的冷启通知在 connect() 后必须自动恢复 selection = [K]")
+        XCTAssertEqual(coldBrowser.detailWork?.routingKey, keyK)
+        XCTAssertEqual(coldBrowser.selected?.id, "k-collide")
+        XCTAssertNil(coldBrowser.historyError)
     }
 }
