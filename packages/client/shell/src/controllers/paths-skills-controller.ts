@@ -2,7 +2,7 @@ import type { Command, KernelEvent, SkillCatalogRow } from '@magic/contracts'
 import { pathHint, pathRows, sessionReferenceRows, skillHint, skillRows } from '../boards/capabilities/materials.ts'
 import { insertText, markerOf, removeRange, replaceWith, retype, type DraftRef } from '../components/inline.ts'
 import { isOverlayRoute } from '../store/overlaySlice.ts'
-import { closePicker, openPicker, picked, type PickerRow, type ShellView } from '../view.ts'
+import { closePicker, isTargetOffline, openPicker, picked, type PickerRow, type ShellView } from '../view.ts'
 
 export type PathsSkillsControllerDeps = {
   readonly getView: () => ShellView
@@ -62,6 +62,7 @@ export function createPathsSkillsController(deps: PathsSkillsControllerDeps) {
   }
 
   const askReferenceSessions = (query: string, offset?: number): void => {
+    if (isTargetOffline(deps.getView())) return
     referenceRequest = crypto.randomUUID()
     deps.send({
       type: 'session.references',
@@ -72,6 +73,7 @@ export function createPathsSkillsController(deps: PathsSkillsControllerDeps) {
   }
 
   const askPaths = (query: string): void => {
+    if (isTargetOffline(deps.getView())) return
     deps.send({ type: 'paths.list', query })
     askReferenceSessions(query)
   }
@@ -104,6 +106,7 @@ export function createPathsSkillsController(deps: PathsSkillsControllerDeps) {
   }
 
   const openPathsAt = (): void => {
+    if (isTargetOffline(deps.getView())) return
     const at = deps.caretAt()
     const anchor = { start: Math.max(0, at - 1), end: at }
     referenceFocus = undefined
@@ -214,7 +217,7 @@ export function createPathsSkillsController(deps: PathsSkillsControllerDeps) {
       }),
     )
 
-    if (kind === 'file') {
+    if (kind === 'file' && !isTargetOffline(view)) {
       deps.send({
         type: 'paths.identify',
         path: found.path,

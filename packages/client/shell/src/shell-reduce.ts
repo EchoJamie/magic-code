@@ -39,6 +39,7 @@ export type HistoryHost = {
 export function createHistoryAccumulator(host: HistoryHost): {
   readonly accumulate: (data: Extract<KernelEvent, { kind: 'session.history' }>['data']) => void
   readonly isRebuilding: () => boolean
+  readonly reset: () => void
 } {
   /** 重建的攒块——按 `session.history` 的 `data.session` 分（不是当下那条的直接丢）。 */
   let rebuildFor: import('@magic/contracts').SessionId | null = null
@@ -144,5 +145,10 @@ export function createHistoryAccumulator(host: HistoryHost): {
     if (trailing.length > 0) host.commit(mergeLiveRows(host.getView(), trailing))
   }
 
-  return { accumulate, isRebuilding: () => rebuildFor !== null }
+  const reset = (): void => {
+    rebuildFor = null
+    rebuildEntries = []
+  }
+
+  return { accumulate, isRebuilding: () => rebuildFor !== null, reset }
 }

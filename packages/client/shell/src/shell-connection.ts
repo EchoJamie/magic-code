@@ -66,6 +66,7 @@ export function createConnectionControl(host: ConnectionHost): {
   readonly hold: (snapshot: RunSnapshot) => void
   readonly draw: () => void
   readonly finishCurrent: () => void
+  readonly cancelPendingResume: () => void
 } {
   // —— 接回快照的收与画（原样搬入）——
 
@@ -84,6 +85,10 @@ export function createConnectionControl(host: ConnectionHost): {
     if (resumeTimer !== undefined) {
       clearTimeout(resumeTimer)
       resumeTimer = undefined
+    }
+    if (host.isDisposed()) {
+      pendingResume = null
+      return
     }
     if (pendingResume === null) return
     if (host.isRebuilding()) return // 记录区正在重建——等它铺完（`accumulate` 那一跳）
@@ -215,5 +220,5 @@ export function createConnectionControl(host: ConnectionHost): {
     host.commit(patchStatus(appendReceipt({ ...view, settled: view.settled.map(mark), rows: view.rows.map(mark) }, `连接已断开${why ? `（${why}）` : ''}，暂时无法确认任务状态。${waiting ? '停止尚未确认。' : ''}`), { state: 'lost', amount: null, hint: HINT_LOST }))
   }
 
-  return { reconnect, disconnect, hold, draw, finishCurrent }
+  return { reconnect, disconnect, hold, draw, finishCurrent, cancelPendingResume: clearResume }
 }

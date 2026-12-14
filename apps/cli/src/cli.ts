@@ -461,26 +461,39 @@ export async function runAppScript(args: Args & { readonly script: string }, opt
     disconnected = error ?? new Error('Magic Code 已退出，脚本已断开')
     rejectPending?.(disconnected)
   })
+  const remoteTargetLostError = (status: {
+    readonly nodeName: string
+    readonly state: 'online' | 'reconnecting' | 'offline'
+    readonly message?: string
+  }): Error | undefined => {
+    if (status.state !== 'offline' && status.state !== 'reconnecting') return undefined
+    const stateText = status.state === 'reconnecting' ? '连接已断开（重连中）' : '已离线'
+    return new Error(`远端节点 ${status.nodeName} ${stateText}${status.message ? `（${status.message}）` : ''}，脚本已中止`)
+  }
   const unsubTargetStatus = client.onTargetStatus((status) => {
     if (client.workContext?.origin.isRemote !== true) return
     if (client.workContext.origin.nodeId !== undefined && status.nodeId !== client.workContext.origin.nodeId) return
-    if (status.state === 'offline') {
-      disconnected = new Error(`远端节点 ${status.nodeName} 已离线${status.message ? `（${status.message}）` : ''}，脚本已中止`)
+    const err = remoteTargetLostError(status)
+    if (err !== undefined && disconnected === undefined) {
+      disconnected = err
       rejectPending?.(disconnected)
     }
   })
   if (
     client.workContext?.origin.isRemote === true
-    && client.targetStatus?.state === 'offline'
+    && client.targetStatus !== undefined
     && (client.workContext.origin.nodeId === undefined || client.targetStatus.nodeId === client.workContext.origin.nodeId)
   ) {
-    disconnected = new Error(`远端节点 ${client.targetStatus.nodeName} 已离线${client.targetStatus.message ? `（${client.targetStatus.message}）` : ''}，脚本已中止`)
+    disconnected = remoteTargetLostError(client.targetStatus)
   }
   client.onLine((line) => rejectPending?.(new Error(line)))
   const waitEvent = (matches: (event: KernelEvent) => boolean): Promise<KernelEvent> => {
     if (disconnected !== undefined) return Promise.reject(disconnected)
     return new Promise((resolve, reject) => {
+      let settled = false
       const finish = (event: KernelEvent | Error): void => {
+        if (settled) return
+        settled = true
         off()
         clearTimeout(timer)
         rejectPending = undefined
@@ -489,6 +502,7 @@ export async function runAppScript(args: Args & { readonly script: string }, opt
       }
       const off = transport.subscribe((event) => { if (matches(event)) finish(event) })
       const timer = setTimeout(() => finish(new Error('等待脚本命令完成超时')), script.timeoutMs ?? 120_000)
+      timer.unref?.()
       rejectPending = (error) => finish(error)
     })
   }
@@ -582,6 +596,37 @@ export async function connectTerminal(args: Args, options: AppConnectionOptions 
   })
 }
 
+/** 终端重连入口：携带调用方环境以支持重连后 `/target local`（远端/resume 握手阶段由 `client.ts` 省略 `hello.environment`）。 */
+export async function reconnectTerminal(
+  params: {
+    readonly magicBase: string
+    readonly session?: string | undefined
+    readonly target?: { readonly nodeId?: ClusterNodeId; readonly workspace?: string } | undefined
+    readonly switch?: ModelSwitchRequest | undefined
+  },
+  options: Omit<AppConnectionOptions, 'intent'> = {},
+): Promise<AppConnection> {
+  const { reopenApp } = await import('@magic/host')
+  const callerEnv = options.env ?? process.env
+  return reopenApp({
+    ...options,
+    env: callerEnv,
+    expectedInstance: options.expectedInstance ?? { base: params.magicBase },
+    timeoutMs: options.timeoutMs ?? 15_000,
+    connect: {
+      cwd: process.cwd(),
+      label: 'terminal',
+      reattach: true,
+      environment: callerEnv,
+      ...(options.connect ?? {}),
+      ...(params.target?.nodeId === undefined ? {} : { nodeId: params.target.nodeId }),
+      ...(params.target?.workspace === undefined ? {} : { workspace: params.target.workspace }),
+      ...(params.session === undefined ? {} : { session: params.session }),
+      ...(params.switch === undefined ? {} : { switch: params.switch }),
+    },
+  })
+}
+
 async function runTerminal(args: Args): Promise<number> {
   if (process.stdin.isTTY !== true) {
     console.error('外壳需要一个终端（stdin 不是 TTY）——请在终端里启动。')
@@ -602,15 +647,13 @@ async function runTerminal(args: Args): Promise<number> {
     const effectiveSession = effectiveResumeSession(client.resume, args.session)
     const modelInfo = remoteTarget ? undefined : await readModelInfo(loaded, magic, args.switch)
     const { runTui } = await import('@magic/shell')
-    const { connectApp } = await import('@magic/host')
     const connection = terminalConnection(client, async (session, target) => {
-      const reopened = await connectApp({ intent: 'observe', expectedInstance: { base: magic.base }, timeoutMs: 15_000, connect: {
-        cwd: process.cwd(), label: 'terminal', reattach: true,
-        ...(target?.nodeId === undefined ? {} : { nodeId: target.nodeId }),
-        ...(target?.workspace === undefined ? {} : { workspace: target.workspace }),
-        ...(session === undefined ? {} : { session }),
-        ...(args.switch === undefined ? {} : { switch: args.switch }),
-      } })
+      const reopened = await reconnectTerminal({
+        magicBase: magic.base,
+        session,
+        target,
+        switch: args.switch,
+      })
       return reopened.client
     }, effectiveSession)
     closingClient = connection.client

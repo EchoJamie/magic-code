@@ -2301,6 +2301,7 @@ function interruptedRows(view: ShellView): ShellView {
 }
 
 function foldRunState(view: ShellView): ShellView {
+  if (isTargetOffline(view)) return view
   const run = view.sessionId === null ? undefined : view.runs.find((one) => one.session === view.sessionId)
 
   // **那一代核销了 ⇒ 还在「运行中」的行改判成「已中断」**（见 `INTERRUPTED_TEXT`）。

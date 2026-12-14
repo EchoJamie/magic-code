@@ -22,9 +22,10 @@ import {
   type ManagerToExecutor,
 } from '@magic/host'
 import { loadConfig, setClusterListen } from '@magic/state'
-import { connectTerminal, parseArgs, resolveCliNodeTarget, runAppScript } from '../src/cli.ts'
+import { connectTerminal, parseArgs, reconnectTerminal, resolveCliNodeTarget, runAppScript } from '../src/cli.ts'
 import { startupResumeNotes, terminalConnection, terminalOptions } from '../src/run/terminal.ts'
 import { localLinks } from './executor-test-channel.ts'
+import { cliGround, fakeApp, waitFor } from './resident-cli-fixture.ts'
 
 const NODE_A = '1'.repeat(64)
 const NODE_B = '2'.repeat(64)
@@ -484,5 +485,213 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
     const startedAt = Date.now()
     await expect(scriptPromise).rejects.toThrow(/已离线/)
     expect(Date.now() - startedAt).toBeLessThan(4_000)
+  })
+
+  test('C-P1-2: 标准出站配对节点 (enabled=true) 中途崩溃进入 reconnecting 时，runAppScript 立即中止不死等 120s', async () => {
+    const entryMagic = makeTempMagic('script-reconn-entry')
+    const workerMagic = makeTempMagic('script-reconn-worker')
+    const portA = reservePort()
+    const portB = reservePort()
+    await setClusterListen(entryMagic, { host: '127.0.0.1', port: portA, enabled: true })
+    await setClusterListen(workerMagic, { host: '127.0.0.1', port: portB, enabled: true })
+
+    const workerWorkspace = join(workerMagic.base, 'remote-reconn-proj')
+    mkdirSync(workerWorkspace, { recursive: true })
+    const scriptFile = join(entryMagic.base, 'reconn.script.json')
+    await Bun.write(scriptFile, JSON.stringify({ inputs: ['hello'], timeoutMs: 30_000 }))
+
+    const hangingLauncher: ExecutorLauncher = {
+      spawn() {
+        const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
+        const exitListeners: Array<(reason: string) => void> = []
+        return {
+          link,
+          onExit(listener) { exitListeners.push(listener) },
+          cancel() {
+            agentLink.close()
+            link.close()
+            for (const l of exitListeners.splice(0)) l('cancelled')
+          },
+        }
+      },
+    }
+
+    const entryPaths = runPathsOf(entryMagic, tmpdir())
+    const workerPaths = runPathsOf(workerMagic, tmpdir())
+    const startedEntry = await startManager({ paths: entryPaths, magic: entryMagic, nodeName: 'entry-reconn', launch: hangingLauncher })
+    const startedWorker = await startManager({ paths: workerPaths, magic: workerMagic, nodeName: 'worker-reconn', launch: hangingLauncher })
+    if (startedEntry.role !== 'manager' || startedWorker.role !== 'manager') throw new Error('startManager failed')
+    let workerStopped = false
+    cleanups.push(async () => {
+      startedEntry.manager.stop('cleanup')
+      await startedEntry.manager.waitUntilExit()
+    }, async () => {
+      if (!workerStopped) {
+        startedWorker.manager.stop('cleanup')
+        await startedWorker.manager.waitUntilExit()
+      }
+    })
+
+    const obsWorker = await connectClusterObserver(workerMagic)
+    const obsEntry = await connectClusterObserver(entryMagic)
+    if (!obsWorker || !obsEntry) throw new Error('cluster observer unavailable')
+    cleanups.push(() => obsWorker.close(), () => obsEntry.close())
+
+    const exported = await obsWorker.applyAction({ type: 'invite.export' })
+    const workerNodeId = exported.nodeId ?? obsWorker.current().nodeId!
+    await obsEntry.applyAction({
+      type: 'invite.import',
+      invite: exported.encodedInvite!,
+      endpoint: `127.0.0.1:${portB}`,
+      label: 'reconn-worker',
+    })
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('peer online timeout')), 5_000)
+      const check = (p: ClusterProjection) => {
+        if (p.peers.some((peer) => peer.nodeId === workerNodeId && peer.state === 'online')) {
+          clearTimeout(timer)
+          unsub()
+          resolve()
+        }
+      }
+      const unsub = obsEntry.subscribe(check)
+      check(obsEntry.current())
+    })
+
+    const scriptPromise = runAppScript(
+      { ...parseArgs(['--node', 'reconn-worker', '--workspace', workerWorkspace, '--script', scriptFile]), script: scriptFile },
+      {
+        env: { MAGIC_HOME: entryMagic.home },
+        expectedInstance: { base: entryMagic.base },
+        home: entryMagic.home,
+        control: async () => ({
+          state: 'ready',
+          base: entryMagic.base,
+          alive: true,
+          record: {
+            ...startedEntry.manager.identity,
+            socket: entryPaths.socket,
+            lifecycle: 'standalone',
+            state: 'ready',
+            pid: process.pid,
+            startedAt: Date.now(),
+          },
+        }),
+      },
+    )
+
+    // 直接停掉 enabled=true 的远端节点（触发 target.status='reconnecting' 而非 'offline'）
+    setTimeout(() => {
+      workerStopped = true
+      startedWorker.manager.stop('simulated-crash')
+    }, 150)
+
+    const startedAt = Date.now()
+    await expect(scriptPromise).rejects.toThrow(/重连中|已离线/)
+    expect(Date.now() - startedAt).toBeLessThan(4_000)
+  })
+
+  test('C-P1-3: 远端冷启 terminalOptions 不泄漏远端 evidencePaths，且 reconnectTerminal 保留远端 hello 隐私并在 /target local 传递环境', async () => {
+    // 1) 远端冷启传入远端 client.evidencePaths，terminalOptions 必须改为本机 Entry logs 路径，避免 /target local 展示远端路径
+    const magic = makeTempMagic('evidence-local')
+    const cwd = join(magic.base, 'local-cwd')
+    mkdirSync(cwd, { recursive: true })
+    const loaded = loadConfig({ magic })
+    const remoteCtx: WorkContextSnapshot = {
+      origin: { nodeId: NODE_B, nodeName: 'mac-mini', dataLocation: '/Users/mini/.magic', serviceInstance: 'inst-b', isRemote: true },
+      workspace: ['/Users/mini/work/app'],
+      projectRules: [],
+    }
+    const stubRemoteClient: ManagerClient = {
+      conn: 1,
+      base: '/Users/mini/.magic',
+      identity: { protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION, source: softwareSource(), base: '/Users/mini/.magic', serviceInstance: 'inst-b' },
+      mcp: [],
+      evidencePaths: ['/Users/mini/.magic/logs/manager.log'],
+      resume: undefined,
+      workContext: remoteCtx,
+      targetStatus: undefined,
+      onWorkContext: () => () => {},
+      onTargetStatus: () => () => {},
+      switchTarget: async () => ({ ok: true, context: remoteCtx }),
+      listWorkspaces: async () => ({ ok: true, workspaces: [] }),
+      validateWorkspace: async (path) => ({ ok: true, resolvedPath: path }),
+      gen: () => null,
+      runs: () => [],
+      onRuns: () => {},
+      onResumed: () => {},
+      onTarget: () => {},
+      onDetached: () => {},
+      onEvent: () => {},
+      stop: () => {},
+      confirmStop: () => {},
+      onStopped: () => {},
+      unread: [],
+      onNotice: () => {},
+      onLine: () => {},
+      onQuestion: () => {},
+      answerQuestion: () => {},
+      onClose: () => {},
+      readCluster: () => {},
+      clusterAction: () => 'req-1',
+      onClusterState: () => () => {},
+      onClusterResult: () => () => {},
+      send: () => {},
+      markRead: () => {},
+      closed: false,
+      close: () => {},
+    }
+
+    const opts = await terminalOptions({ client: stubRemoteClient, loaded, magic, cwd })
+    expect(opts.evidencePaths).toEqual([join(magic.base, 'logs')])
+    expect(opts.evidencePaths).not.toContain('/Users/mini/.magic/logs/manager.log')
+
+    // 2) reconnectTerminal 在远端重连时 hello 不携带 environment，但切回 /target local 时 target.switch 携带调用方 environment
+    const g = cliGround()
+    const server = fakeApp(g, (link, hello) => {
+      link.send({
+        ...server.welcome,
+        workContext: hello.nodeId !== undefined ? remoteCtx : undefined,
+      })
+      link.onMessage((msg) => {
+        if (msg.t === 'target.switch') {
+          link.send({
+            t: 'target.switched',
+            requestId: msg.requestId,
+            ok: true,
+            context: {
+              origin: { nodeId: NODE_A, nodeName: 'local-mbp', dataLocation: g.base, serviceInstance: g.identity.serviceInstance, isRemote: false },
+              workspace: [g.root],
+              projectRules: [],
+            },
+          })
+        }
+      })
+    })
+    cleanups.push(() => { server.close(); g.close() })
+    g.publish()
+
+    const reopened = await reconnectTerminal(
+      { magicBase: g.base, target: { nodeId: NODE_B, workspace: '/Users/mini/work/app' } },
+      {
+        home: g.home,
+        env: { PATH: '/local/reopen/bin', LOCAL_REOPEN_SECRET: 'only-for-local-switch' },
+      },
+    )
+    cleanups.push(() => reopened.client.close())
+
+    const hello = server.messages.find((m) => m.t === 'hello')
+    expect(hello).toBeDefined()
+    expect(hello).not.toHaveProperty('environment')
+    expect(JSON.stringify(hello)).not.toContain('only-for-local-switch')
+
+    const switched = await reopened.client.switchTarget({ workspace: g.root })
+    expect(switched.ok).toBe(true)
+    await waitFor(() => server.messages.some((m) => m.t === 'target.switch'))
+    const switchMsg = server.messages.find((m) => m.t === 'target.switch')
+    expect(switchMsg?.t === 'target.switch' ? switchMsg.environment : undefined).toMatchObject({
+      PATH: '/local/reopen/bin',
+      LOCAL_REOPEN_SECRET: 'only-for-local-switch',
+    })
   })
 })

@@ -71,7 +71,7 @@ export function createPrompt({ present, send, popLayer, onSubmit }: {
   const editAsk = (value: string, caret: number): void => {
     const held = asking
     if (held === null) return
-    held.change?.(value)
+    if (value !== held.value) held.change?.(value)
     asking = { ...held, value, caret: Math.max(0, Math.min(caret, value.length)) }
     present(promptViewOf(asking))
   }

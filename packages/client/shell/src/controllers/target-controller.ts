@@ -284,7 +284,6 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
   const performSwitch = async (
     nodeId: ClusterNodeId | undefined,
     workspace: string | undefined,
-    options: { readonly isCancelled?: () => boolean } = {},
   ): Promise<boolean> => {
     if (deps.target === undefined) {
       deps.showToast('当前连接不支持工作目标切换', 'warn')
@@ -294,7 +293,10 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
       deps.showToast('Engine 未连接；草稿保留，按 Ctrl+R 重连', 'warn')
       return false
     }
-    if (switchInFlight) return false
+    if (switchInFlight) {
+      deps.showToast('正在切换工作目标，请稍候…', 'info')
+      return false
+    }
     switchInFlight = true
     try {
       const res = await deps.target.switchTarget({
@@ -302,11 +304,11 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
         ...(workspace === undefined ? {} : { workspace }),
         mode: 'new',
       })
-      if (options.isCancelled?.() === true) return false
       if (!res.ok) {
         deps.showToast(res.error, 'warn')
         return false
       }
+      // Engine 已提交该次切换：无论期间用户是否按 Esc 或编辑输入，都必须同步收口 UI，绝不丢弃已提交结果导致前后端失步。
       deps.closePrompt()
       deps.collapseToInput()
       deps.onSwitched(res.context)
@@ -316,9 +318,7 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
       )
       return true
     } catch (error) {
-      if (options.isCancelled?.() !== true) {
-        deps.showToast(error instanceof Error ? error.message : String(error), 'warn')
-      }
+      deps.showToast(error instanceof Error ? error.message : String(error), 'warn')
       return false
     } finally {
       switchInFlight = false
@@ -362,10 +362,14 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
       placeholder: targetNodeId === undefined ? '例如 /Users/name/project' : '输入远端节点上的工作区目录路径',
       submit: () => null,
       change: () => {
-        // 用户修改路径后作废旧在途校验/切换，允许直接重新提交。
+        // 用户修改路径后仅作废提交前的路径校验（validateWorkspace），不作废已进入 Engine 的 switchTarget。
         if (customPromptToken === promptToken) inFlightCustomReq = null
       },
       local: (raw: string) => {
+        if (switchInFlight) {
+          deps.showToast('正在切换工作目标，请稍候…', 'info')
+          return
+        }
         if (inFlightCustomReq !== null) return
         const candidate = raw.trim()
         if (candidate === '') {
@@ -374,7 +378,7 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
         }
         const reqToken = ++customRequestSeq
         inFlightCustomReq = reqToken
-        const isCancelled = (): boolean =>
+        const isValidateCancelled = (): boolean =>
           inFlightCustomReq !== reqToken
           || customPromptToken !== promptToken
           || deps.getView().dock.kind !== 'prompt'
@@ -382,14 +386,15 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
         void (async () => {
           try {
             const check = await deps.target?.validateWorkspace(candidate, targetNodeId)
-            if (isCancelled() || check === undefined) return
+            if (isValidateCancelled() || check === undefined) return
             if (!check.ok) {
               deps.showToast(check.error, 'warn')
               return
             }
-            await performSwitch(targetNodeId, check.resolvedPath, { isCancelled })
+            // 进入提交态：Engine 收到 switchTarget 后将实际切目标，不再受后续 Esc/编辑静默丢弃。
+            await performSwitch(targetNodeId, check.resolvedPath)
           } catch (error) {
-            if (!isCancelled()) {
+            if (!isValidateCancelled()) {
               deps.showToast(error instanceof Error ? error.message : String(error), 'warn')
             }
           } finally {

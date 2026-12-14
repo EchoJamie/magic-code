@@ -237,8 +237,9 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
     stopped: (listener) => client.onStopped((report) => listener(report)),
     // **强制确认已停**（N11 · T3.3）——外壳的确认盒过了风险句才发；语义＝停止追踪。
     confirmStop: (session) => client.confirmStop(session),
-    // **证据目录**（§六 · T3.3）——welcome 帧带来的路径，设置页与失败详情的取材。
-    evidencePaths: client.evidencePaths,
+    // **证据目录**（§六 · T3.3）——冷启远端节点时 welcome.evidencePaths 来自远端，
+    // 需锚定本机 Entry 的日志目录，避免后续 `/target local` 误把远端日志路径当成本机路径展示。
+    evidencePaths: remoteOrigin !== undefined ? [join(inputs.magic.base, 'logs')] : client.evidencePaths,
     // **管理者说的那句话**（U50 接上）——U48 起了这条线、U49 没用上，屏上一直没有它
     // （「这一代已经过去了」「起不了执行者」那些话全落在空气里）。
     lines: (listener) => client.onLine((text) => {

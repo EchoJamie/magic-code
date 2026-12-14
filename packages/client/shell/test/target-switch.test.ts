@@ -9,6 +9,7 @@ import type {
   Command,
   KernelEvent,
   RunRow,
+  RunSnapshot,
   WorkContextSnapshot,
   WorkspaceCandidate,
 } from '@magic/contracts'
@@ -430,11 +431,19 @@ describe('/target 跨节点工作区切换与远端状态展示 (U143)', () => {
     let runListener: ((rows: readonly RunRow[], revision?: number) => void) | undefined
     let currentRuns: readonly RunRow[] = []
     const fakeTarget = makeFakeTargetPort(localContext)
+    const targetPort: TargetPort = {
+      ...fakeTarget.port,
+      switchTarget: async (input) => {
+        // 模拟真实 client.ts 在 target.switched 到达时清零旧目标 runRows
+        currentRuns = []
+        return fakeTarget.port.switchTarget(input)
+      },
+    }
     const shell = createShell(
       { send: () => {}, subscribe: () => () => {} },
       {
         cluster: makeFakeClusterPort(sampleProjection).port,
-        target: fakeTarget.port,
+        target: targetPort,
         magicBase: '/tmp/mbp/.magic',
         workspaceRoots: ['/Users/mbp/local-repo'],
         reopen: async () => {},
@@ -998,6 +1007,455 @@ describe('/target 跨节点工作区切换与远端状态展示 (U143)', () => {
     shell.key(ENTER)
     await flushMicrotasks()
     expect(resolveActiveOverlay(shell.getView())?.kind).toBe('target')
+
+    shell.dispose()
+  })
+
+  test('C-P0-1: 远端会话管理中离线不锁死键盘；中途离线清除 ◆ Waiting、支持 Ctrl+C / /exit / 停止并退出 且 Esc 不发 stop', async () => {
+    const sent: Command[] = []
+    const stops: Array<{ readonly session: string; readonly scope: string }> = []
+    let emitEvent: ((ev: KernelEvent) => void) | undefined
+    let runListener: ((rows: readonly RunRow[], revision?: number) => void) | undefined
+    let questionListener: ((ev: Parameters<NonNullable<Parameters<typeof createShell>[1]['question']>['subscribe']>[0] extends (e: infer E) => void ? E : never) => void) | undefined
+
+    const remoteContext: WorkContextSnapshot = {
+      origin: { nodeId: NODE_B, nodeName: 'mac-mini', dataLocation: '/Users/mini/.magic', serviceInstance: 'inst-b', isRemote: true },
+      workspace: ['/Users/mini/work/magic'],
+      projectRules: [],
+    }
+    const fakeTarget = makeFakeTargetPort(remoteContext)
+    const shell = createShell(
+      {
+        send: (cmd) => { sent.push(cmd) },
+        subscribe: (l) => { emitEvent = l; return () => {} },
+      },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: fakeTarget.port,
+        targetContext: remoteContext,
+        magicBase: '/tmp/mbp/.magic',
+        runs: { current: () => [], subscribe: (l) => { runListener = l } },
+        stop: (session, scope) => { stops.push({ session, scope }) },
+        question: {
+          subscribe: (l) => { questionListener = l },
+          answer: () => {},
+        },
+      },
+    )
+
+    // 1) 发起会话改名使 managementPending='session.rename'、flash='正在保存…'
+    emitEvent?.(event('session.state', {
+      active: 'sess-r1',
+      sessions: [{ id: 'sess-r1', title: '旧名', at: 1, archived: false, canArchive: true, workspace: ['/Users/mini/work/magic'] }],
+    }, { session: 'sess-r1' }))
+    sendText(shell, '/resume')
+    emitEvent?.(event('session.state', {
+      active: 'sess-r1',
+      sessions: [{ id: 'sess-r1', title: '旧名', at: 1, archived: false, canArchive: true, workspace: ['/Users/mini/work/magic'] }],
+    }, { session: 'sess-r1' }))
+    shell.key({ kind: 'ctrl+g' }) // 打开 session-actions
+    shell.key(DOWN) // 选中「改名」
+    shell.key(ENTER) // 打开重命名 prompt
+    expect(shell.getView().dock.kind).toBe('prompt')
+    shell.key({ kind: 'char', char: '2' })
+    shell.key(ENTER) // 置 managementPending='session.rename' & flash='正在保存…'
+    expect(shell.getView().flash).toBe('正在保存…')
+    // 此时输入被 managementPending 锁住
+    shell.key(ESC)
+    expect(shell.getView().dock.kind).toBe('prompt')
+
+    // 远端进入 reconnecting -> 必须清掉 managementPending 与 flash，键盘立刻恢复响应
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'reconnecting', message: '心跳超时' })
+    expect(shell.getView().flash).toBeNull()
+    // 离线态再按 Enter 提交重命名应快速警告而不重新锁死
+    sent.length = 0
+    shell.key(ENTER)
+    expect(sent).toEqual([])
+    expect(shell.getView().flash).toBeNull()
+    expect(shell.getView().toast?.tone).toBe('warn')
+    // 按 Esc 能顺畅逐层关闭 prompt -> session-actions -> session -> input，随后可正常敲 /target
+    shell.key(ESC)
+    shell.key(ESC)
+    shell.key(ESC)
+    expect(shell.getView().dock.kind).toBe('input')
+    sendText(shell, '/target')
+    await flushMicrotasks()
+    expect(resolveActiveOverlay(shell.getView())?.kind).toBe('target')
+    shell.key(ESC)
+
+    // 2) 恢复在线并进入 ◆ Waiting（协作成员 pendingDecisions > 0 + choice-input question + 运行中工具）
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'online' })
+    emitEvent?.(event('turn.start', { turn: 1 } as never, { session: 'sess-r1' }))
+    emitEvent?.(event('tool.call', { callId: 'c1', name: 'exec', args: { cmd: 'sleep 10' } } as never, { session: 'sess-r1' }))
+    emitEvent?.(event('collaboration.view', {
+      originSession: 'sess-r1',
+      collaboration: { collaborationId: 'col-1', coordinatorId: 'coord', state: 'active' },
+      members: [{
+        agent: { agentId: 'coord', sessionId: 'sess-r1', name: '协调者', role: 'coordinator', model: { provider: 'p', model: 'm' } },
+        pendingDecisions: 1,
+        runtime: { state: 'waiting' },
+      }],
+    } as never, { session: 'sess-r1' }))
+    questionListener?.({
+      kind: 'request',
+      question: {
+        kind: 'choice-input',
+        requestId: 'q-1',
+        session: 'sess-r1',
+        title: '确认方案',
+        summary: ['是否继续？'],
+        approveLabel: '同意开始执行',
+        feedbackLabel: '提出调整建议',
+      },
+    })
+    runListener?.([{ session: 'sess-r1', state: 'waiting', since: 1, startedAt: 1, workspace: ['/Users/mini/work/magic'], holds: true }], 1)
+    expect(shell.getView().question).not.toBeNull()
+    expect(renderOnce(shell.getView(), 120)).toContain('Waiting')
+
+    // 远端中途离线：必须清除 question、复位到 idle，StatusBar 不再卡在 ◆ Waiting
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'offline', message: '对端退出' })
+    expect(shell.getView().status.state).toBe('idle')
+    expect(shell.getView().question).toBeNull()
+    const renderedStatus = renderOnce(shell.getView(), 120)
+    expect(renderedStatus).not.toContain('Waiting')
+
+    // Esc 不应向离线远端发送无用 stop 帧
+    stops.length = 0
+    shell.key(ESC)
+    expect(stops).toEqual([])
+
+    // Ctrl+C 两次应走空闲退出路径（exitArmed -> exit: true），不再打开三选菜单卡死
+    expect(shell.key({ kind: 'ctrl+c' }).exit).toBe(false)
+    expect(shell.getView().exitArmed).toBe(true)
+    expect(shell.key({ kind: 'ctrl+c' }).exit).toBe(true)
+
+    // /exit 应直接退出（exit: true），不再打开三选菜单
+    shell.key({ kind: 'paste', text: '/exit' })
+    expect(shell.key(ENTER).exit).toBe(true)
+
+    // 3) 若用户已在断线前点击「停止并退出」（exitWait 挂起），远端中途断线时应立即 cleanly 退出（leaving: true）
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'online' })
+    emitEvent?.(event('agent.state', { state: 'thinking' } as never, { session: 'sess-r1' }))
+    runListener?.([{ session: 'sess-r1', state: 'running', since: 2, startedAt: 2, workspace: ['/Users/mini/work/magic'], holds: true }], 2)
+    shell.key({ kind: 'ctrl+c' }) // 打开三选菜单
+    shell.key(DOWN)
+    shell.key(DOWN)
+    shell.key(ENTER) // 选「停止并退出」-> 挂 exitWait
+    expect(shell.getView().leaving).toBe(false)
+    expect(stops.length).toBeGreaterThanOrEqual(1)
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'reconnecting', message: '对端崩溃' })
+    expect(shell.getView().leaving).toBe(true)
+
+    shell.dispose()
+
+    // 4) 若三选菜单已在断线前打开，随后远端离线，此时选择「停止并退出」也应干净退出（不发 stop）
+    const stops2: Array<{ readonly session: string; readonly scope: string }> = []
+    let emitEvent2: ((ev: KernelEvent) => void) | undefined
+    const fakeTarget2 = makeFakeTargetPort(remoteContext)
+    const shell2 = createShell(
+      { send: () => {}, subscribe: (l) => { emitEvent2 = l; return () => {} } },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: fakeTarget2.port,
+        targetContext: remoteContext,
+        magicBase: '/tmp/mbp/.magic',
+        stop: (session, scope) => { stops2.push({ session, scope }) },
+      },
+    )
+    emitEvent2?.(event('session.state', {
+      active: 'sess-r2',
+      sessions: [{ id: 'sess-r2', title: '任务二', at: 1, archived: false }],
+    }, { session: 'sess-r2' }))
+    emitEvent2?.(event('turn.start', { turn: 1 } as never, { session: 'sess-r2' }))
+    emitEvent2?.(event('agent.state', { state: 'thinking' } as never, { session: 'sess-r2' }))
+    shell2.key({ kind: 'ctrl+c' }) // 打开三选菜单
+    fakeTarget2.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'offline', message: '断开' })
+    shell2.key(DOWN)
+    shell2.key(DOWN)
+    shell2.key(ENTER) // 选「停止并退出」
+    expect(stops2).toEqual([])
+    expect(shell2.getView().leaving).toBe(true)
+    shell2.dispose()
+  })
+
+  test('C-P0-2: 自定义路径 prompt 光标 ←/→ 不取消提交；switchTarget 提交后按 Esc/编辑仍同步收口 UI；切目标中再按 Enter 给提示；被动切目标清残留 overlay', async () => {
+    let resolveValidate: ((res: { readonly ok: true; readonly resolvedPath: string } | { readonly ok: false; readonly error: string }) => void) | undefined
+    let resolveSwitch: ((res: { readonly ok: true; readonly context: WorkContextSnapshot } | { readonly ok: false; readonly error: string }) => void) | undefined
+    let ctxListener: ((ctx: WorkContextSnapshot) => void) | undefined
+    let validateCalls = 0
+    let switchCalls = 0
+    let currentCtx = localContext
+
+    const controlledPort: TargetPort = {
+      currentContext: () => currentCtx,
+      currentStatus: () => undefined,
+      subscribeContext: (l) => { ctxListener = l; return () => { ctxListener = undefined } },
+      subscribeStatus: () => () => {},
+      listWorkspaces: async () => ({ ok: true, workspaces: [{ path: '/Users/mini/work/magic', label: 'magic', source: 'recent' }] }),
+      validateWorkspace: async () => {
+        validateCalls += 1
+        return new Promise((resolve) => { resolveValidate = resolve })
+      },
+      switchTarget: async () => {
+        switchCalls += 1
+        return new Promise((resolve) => { resolveSwitch = resolve })
+      },
+    }
+
+    const shell = createShell(
+      { send: () => {}, subscribe: () => () => {} },
+      { cluster: makeFakeClusterPort(sampleProjection).port, target: controlledPort, magicBase: '/tmp/mbp/.magic', workspaceRoots: ['/Users/mbp/local-repo'] },
+    )
+
+    // 1) 光标 ←/→ 移动不得触发 change 取消校验/提交
+    sendText(shell, '/target mac-mini')
+    await flushMicrotasks()
+    shell.key(DOWN)
+    shell.key(ENTER) // 打开 custom prompt
+    shell.key({ kind: 'paste', text: '/Users/mini/cursor-ok' })
+    shell.key(ENTER)
+    expect(validateCalls).toBe(1)
+    shell.key(LEFT)
+    shell.key({ kind: 'right' })
+    resolveValidate?.({ ok: true, resolvedPath: '/Users/mini/cursor-ok' })
+    await flushMicrotasks()
+    expect(switchCalls).toBe(1)
+
+    // 2) switchTarget 在途（已提交至 Engine）时再按 Enter 应弹「正在切换工作目标，请稍候…」提示而非静默无反馈
+    shell.key({ kind: 'char', char: 'x' }) // 即使编辑文本，switchInFlight 期间再按 Enter 仍应明确提示
+    shell.key(ENTER)
+    expect(shell.getView().toast).toMatchObject({ message: '正在切换工作目标，请稍候…', tone: 'info' })
+    expect(validateCalls).toBe(1)
+
+    // 3) switchTarget WAN RTT 期间用户按 Esc 退回 picker，随后 switchTarget 返回 { ok: true } 仍必须同步收口 UI，绝不前后端失步
+    shell.key(ESC)
+    expect(shell.getView().dock.kind).toBe('picker')
+    const committedCtx: WorkContextSnapshot = {
+      origin: { nodeId: NODE_B, nodeName: 'mac-mini', dataLocation: '/Users/mini/.magic', serviceInstance: 'inst-b', isRemote: true },
+      workspace: ['/Users/mini/cursor-ok'],
+      projectRules: [],
+    }
+    currentCtx = committedCtx
+    resolveSwitch?.({ ok: true, context: committedCtx })
+    await flushMicrotasks()
+    expect(shell.getView().dock.kind).toBe('input')
+    expect(shell.getView().targetContext).toEqual(committedCtx)
+    expect(shell.getView().workspace).toBe('cursor-ok')
+
+    // 4) 被动 subscribeContext 在 target-* / custom prompt 打开时到达：必须清掉残留 overlay，不能空 layers 卡在屏上
+    sendText(shell, '/target mac-mini')
+    await flushMicrotasks()
+    shell.key(DOWN)
+    shell.key(ENTER)
+    expect(shell.getView().dock.kind).toBe('prompt')
+    const passiveLocalCtx: WorkContextSnapshot = {
+      origin: { nodeId: NODE_A, nodeName: 'macbook-pro', dataLocation: '/Users/mbp/.magic', serviceInstance: 'inst-a', isRemote: false },
+      workspace: ['/Users/mbp/passive-target'],
+      projectRules: [],
+    }
+    currentCtx = passiveLocalCtx
+    ctxListener?.(passiveLocalCtx)
+    expect(shell.getView().dock.kind).toBe('input')
+    expect(shell.getView().targetContext).toEqual(passiveLocalCtx)
+
+    shell.dispose()
+  })
+
+  test('C-P1-1: 同目标 /target 切换不再将新目标刚到达的 view.runs 抹成 []', async () => {
+    let runListener: ((rows: readonly RunRow[], revision?: number) => void) | undefined
+    const activeRow: RunRow = { session: 's-active', state: 'running', since: 10, startedAt: 10, workspace: ['/Users/mbp/local-repo'], holds: true }
+    let currentRuns: readonly RunRow[] = [activeRow]
+    let ctxListener: ((ctx: WorkContextSnapshot) => void) | undefined
+
+    const sameTargetPort: TargetPort = {
+      currentContext: () => localContext,
+      currentStatus: () => undefined,
+      subscribeContext: (l) => { ctxListener = l; return () => { ctxListener = undefined } },
+      subscribeStatus: () => () => {},
+      listWorkspaces: async () => ({ ok: true, workspaces: [] }),
+      validateWorkspace: async (p) => ({ ok: true, resolvedPath: p }),
+      switchTarget: async () => {
+        // 复现真实链路时序：服务端先发 target.switched（同目标）+ runs，随后 switchTarget Promise resolve 触发 applyTargetContext(ctx, true)
+        ctxListener?.(localContext)
+        currentRuns = [activeRow]
+        runListener?.([activeRow], 5)
+        return { ok: true, context: localContext }
+      },
+    }
+
+    const shell = createShell(
+      { send: () => {}, subscribe: () => () => {} },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: sameTargetPort,
+        targetContext: localContext,
+        magicBase: '/tmp/mbp/.magic',
+        workspaceRoots: ['/Users/mbp/local-repo'],
+        runs: { current: () => currentRuns, subscribe: (l) => { runListener = l } },
+      },
+    )
+
+    sendText(shell, '/target local /Users/mbp/local-repo')
+    await flushMicrotasks()
+    expect(shell.getView().runs).toEqual([activeRow])
+
+    // 同时确认 runRevisionSeen 已复位为 -1，后续更小 revision (1) 也能正常更新
+    const updatedRow: RunRow = { ...activeRow, state: 'waiting' }
+    currentRuns = [updatedRow]
+    runListener?.([updatedRow], 1)
+    expect(shell.getView().runs).toEqual([updatedRow])
+
+    shell.dispose()
+  })
+
+  test('C-P1-4: 远端离线还回未 ack 队列到草稿、守卫 @ 路径补全、守卫归档只读提示与已打开 /config 远端下钻', async () => {
+    const sent: Command[] = []
+    let emitEvent: ((ev: KernelEvent) => void) | undefined
+    const remoteContext: WorkContextSnapshot = {
+      origin: { nodeId: NODE_B, nodeName: 'mac-mini', dataLocation: '/Users/mini/.magic', serviceInstance: 'inst-b', isRemote: true },
+      workspace: ['/Users/mini/work/magic'],
+      projectRules: [],
+    }
+    const fakeTarget = makeFakeTargetPort(remoteContext)
+    const shell = createShell(
+      {
+        send: (cmd) => { sent.push(cmd) },
+        subscribe: (l) => { emitEvent = l; return () => {} },
+      },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: fakeTarget.port,
+        targetContext: remoteContext,
+        magicBase: '/tmp/mbp/.magic',
+        workspaceRoots: ['/Users/mini/work/magic'],
+      },
+    )
+
+    // 1) 提交一条未 ack 输入进 queued，随后远端进入 reconnecting -> 必须自动还回 draft 并清空未 ack 队列
+    sendText(shell, '尚未被远端确认的消息')
+    expect(shell.getView().queued).toHaveLength(1)
+    expect(shell.getView().draft).toBe('')
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'reconnecting', message: '断链' })
+    expect(shell.getView().queued).toEqual([])
+    expect(shell.getView().draft).toBe('尚未被远端确认的消息')
+
+    // 2) 远端离线时在草稿里输入 @foo 不打开 paths picker，也不发 paths.list / session.references
+    sent.length = 0
+    shell.key({ kind: 'ctrl+c' }) // 清草稿
+    shell.key({ kind: 'char', char: '@' })
+    shell.key({ kind: 'char', char: 'f' })
+    shell.key({ kind: 'char', char: 'o' })
+    shell.key({ kind: 'char', char: 'o' })
+    expect(shell.getView().dock.kind).toBe('input')
+    expect(shell.getView().draft).toBe('@foo')
+    expect(sent.filter((c) => c.type === 'paths.list' || c.type === 'session.references')).toEqual([])
+
+    // 2b) 在线打开 @ paths picker 后远端离线：继续输入应收起 picker、保留草稿且不再发 paths.list / session.references
+    shell.key({ kind: 'ctrl+c' })
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'online' })
+    shell.key({ kind: 'char', char: '@' })
+    expect(shell.getView().dock.kind).toBe('picker')
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'offline', message: '断开' })
+    sent.length = 0
+    shell.key({ kind: 'char', char: 'a' })
+    expect(shell.getView().dock.kind).toBe('input')
+    expect(shell.getView().draft).toBe('@a')
+    expect(sent.filter((c) => c.type === 'paths.list' || c.type === 'session.references')).toEqual([])
+
+    // 3) 已打开 /config 后远端离线：点击「模型与连接」「外部工具」「网页查询与搜索」快速警告，不压重复层、不发 RPC、不滞留 waiting
+    shell.key({ kind: 'ctrl+c' })
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'online' })
+    sendText(shell, '/config')
+    emitEvent?.(event('model.catalog', { entries: [], configuredModels: {} }))
+    emitEvent?.(event('mcp.catalog', { servers: [] } as never))
+    emitEvent?.(event('web.state', {} as never))
+    const cfgDock = shell.getView().dock
+    expect(cfgDock.kind).toBe('picker')
+    const cfgRows = cfgDock.kind === 'picker' ? cfgDock.picker.rows : []
+    fakeTarget.emitStatus({ nodeId: NODE_B, nodeName: 'mac-mini', state: 'offline', message: '对端离线' })
+    for (const targetValue of ['model', 'mcp', 'web']) {
+      sent.length = 0
+      const idx = cfgRows.findIndex((r) => r.value === targetValue)
+      expect(idx).toBeGreaterThanOrEqual(0)
+      const curDock = shell.getView().dock
+      const currentSelected = curDock.kind === 'picker' ? curDock.picker.selected : 0
+      const delta = idx - currentSelected
+      for (let i = 0; i < Math.abs(delta); i += 1) shell.key(delta > 0 ? DOWN : UP)
+      shell.key(ENTER)
+      expect(sent).toEqual([])
+      expect(shell.getView().toast?.tone).toBe('warn')
+      expect(shell.getView().dock.kind).toBe('picker')
+    }
+    // 未压重复层：单次 Esc 直接回到输入行
+    shell.key(ESC)
+    expect(shell.getView().dock.kind).toBe('input')
+
+    // 4) 归档会话屏在远端离线时：/resume 与 /memory 快速失败且不发 RPC，而 /target 与 /status 仍可用
+    emitEvent?.(event('session.state', {
+      active: 'sess-arch',
+      sessions: [{ id: 'sess-arch', title: '归档远端', at: 1, archived: true }],
+    }))
+    expect(shell.getView().archived).toBe(true)
+    for (const blocked of ['/resume', '/memory']) {
+      sent.length = 0
+      shell.key({ kind: 'char', char: blocked })
+      shell.key(ENTER)
+      expect(sent).toEqual([])
+      expect(shell.getView().toast?.tone).toBe('warn')
+      expect(shell.getView().dock.kind).toBe('input')
+    }
+    // 逃逸/本地命令 /status 与 /target 仍可正常工作
+    shell.key({ kind: 'char', char: '/status' })
+    shell.key(ENTER)
+    expect(shell.getView().dock.kind).toBe('picker')
+    shell.key(ESC)
+    shell.key({ kind: 'char', char: '/target' })
+    shell.key(ENTER)
+    await flushMicrotasks()
+    expect(resolveActiveOverlay(shell.getView())?.kind).toBe('target')
+
+    shell.dispose()
+  })
+
+  test('C-P1-5: 切目标时取消旧节点在途的 300ms resumed 快照定时器，绝不向新目标注入旧行或工作态', async () => {
+    let resumedListener: ((gen: number, snapshot: RunSnapshot) => void) | undefined
+    const fakeTarget = makeFakeTargetPort(localContext)
+    const shell = createShell(
+      { send: () => {}, subscribe: () => () => {} },
+      {
+        cluster: makeFakeClusterPort(sampleProjection).port,
+        target: fakeTarget.port,
+        targetContext: localContext,
+        magicBase: '/tmp/mbp/.magic',
+        workspaceRoots: ['/Users/mbp/local-repo'],
+        resumed: {
+          subscribe: (l) => { resumedListener = l },
+        },
+      },
+    )
+
+    // Node A 收到一份真实 RunSnapshot（启动 300ms RESUME_SETTLE_MS 定时器，若未取消将注入 assistant 行与 working 状态）
+    const nodeASnapshot: RunSnapshot = {
+      watermark: 42,
+      turnOpen: true,
+      text: '来自旧节点 A 的延迟快照内容',
+      tools: [],
+      model: 'M-A',
+      window: 200_000,
+    }
+    resumedListener?.(1, nodeASnapshot)
+
+    // 立即切换到 Node B
+    sendText(shell, '/target mac-mini /Users/mini/work/magic')
+    await flushMicrotasks()
+    expect(shell.getView().targetContext?.origin.nodeId).toBe(NODE_B)
+
+    // 等待超过 300ms 的 RESUME_SETTLE_MS，验证 Node A 的快照未注入 Node B
+    await Bun.sleep(360)
+    expect(shell.getView().rows).toEqual([])
+    expect(shell.getView().status.state).toBe('idle')
+    expect(shell.getView().status.model).toBeNull()
+    expect(shell.getView().settled.some((r) => r.kind === 'assistant' && r.text.includes('旧节点 A'))).toBe(false)
 
     shell.dispose()
   })

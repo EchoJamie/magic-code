@@ -13,7 +13,7 @@ import {
 import { STATUSLINE_TITLE } from '../shell-status.ts'
 import { isOverlayRoute } from '../store/overlaySlice.ts'
 import type { ShellView, ToastState } from '../view.ts'
-import { openPicker, picked } from '../view.ts'
+import { isTargetOffline, openPicker, picked } from '../view.ts'
 
 export const CONFIG_SPACE_TOGGLES = new Set(['motion', 'turnDuration', 'voice', 'theme', 'mode'])
 
@@ -169,6 +169,13 @@ export function createConfigController(deps: ConfigControllerDeps) {
 
   const selectConfigRow = (value: string): void => {
     const view = deps.getView()
+    if ((value === 'model' || value === 'mcp' || value === 'web') && isTargetOffline(view)) {
+      const nodeName = view.targetContext?.origin.nodeName ?? '远端节点'
+      const stateText = view.targetStatus?.state === 'reconnecting' ? '断线重连中' : '已离线'
+      const label = value === 'model' ? '模型与连接' : value === 'mcp' ? '外部工具' : '网页查询与搜索'
+      deps.showToast(`远端节点 ${nodeName} ${stateText}，无法打开「${label}」；请按 Ctrl+R 重连或执行 /target 切换`, 'warn')
+      return
+    }
     if (value === 'model') {
       deps.openModelSettings()
       return
