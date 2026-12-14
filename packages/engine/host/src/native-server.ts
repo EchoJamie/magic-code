@@ -220,8 +220,8 @@ export function createNativeServer(options: NativeServerOptions) {
       if (raw.t === 'hello' && raw.role === 'observer') {
         if (localObservers.has(link)) return true
         const identity = options.identity
-        if (raw.protocol !== identity.protocol || raw.version !== identity.version || raw.source !== identity.source || normalizeDataDir(raw.base) !== normalizeDataDir(identity.base)) {
-          link.send({ t: 'native.error', reason: 'App 与服务的版本、来源或数据位置不同，请退出原 App 后重试' })
+        if (raw.protocol !== identity.protocol || raw.source !== identity.source || normalizeDataDir(raw.base) !== normalizeDataDir(identity.base)) {
+          link.send({ t: 'native.error', reason: 'App 与服务的协议、来源或数据位置不兼容，请退出原 App 后重试' })
           link.close()
           return true
         }
@@ -248,7 +248,7 @@ export function createNativeServer(options: NativeServerOptions) {
             break
           }
           const target = message.identity, current = options.identity
-          if (target.protocol !== current.protocol || target.version !== current.version || target.source !== current.source || target.base !== current.base || target.serviceInstance !== current.serviceInstance || !options.engineStop) {
+          if (target.protocol !== current.protocol || target.source !== current.source || target.base !== current.base || target.serviceInstance !== current.serviceInstance || !options.engineStop) {
             link.send(failed('Engine 身份已改变，未停止当前服务')); break
           }
           // 动作的生命周期属于 Engine，不随本连接关闭取消。

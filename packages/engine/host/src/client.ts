@@ -370,8 +370,8 @@ export async function connectManager(socketPath: string, options: ConnectOptions
       ...(options.switch === undefined ? {} : { switch: options.switch }),
     }, options.timeoutMs ?? 30_000)
     if (welcome.workContext?.origin.isRemote === true) {
-      if (welcome.identity.protocol !== NATIVE_PROTOCOL || welcome.identity.version !== SOFTWARE_VERSION) {
-        throw new Error('远端 Magic Engine 协议或软件版本不匹配；请升级两端版本后重试')
+      if (welcome.identity.protocol !== NATIVE_PROTOCOL) {
+        throw new Error('远端 Magic Engine 协议不兼容；请升级两端版本后重试')
       }
       if (!isAbsolute(welcome.identity.base) || welcome.identity.serviceInstance === '') {
         throw new Error('远端 Magic Engine 服务信息不完整：缺少数据目录或实例标识')

@@ -6,7 +6,7 @@ import type { QuestionAnswer, QuestionRequest } from './question.ts'
 import type { RunNotice, RunState, StopPhase } from './runs.ts'
 import type { WorkNodeState } from './work-node.ts'
 
-/** App、CLI、内核同版发布。只认这一版，不协商或保留旧解码器。 */
+/** 兼容准入以原生协议号为准（不按软件版本字符串硬绑定）；`SOFTWARE_VERSION` 仅作展示与诊断信息。 */
 export const NATIVE_PROTOCOL = 4
 export const SOFTWARE_VERSION = '0.2.0'
 

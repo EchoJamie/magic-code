@@ -30,11 +30,17 @@ describe('Engine 发现与显式打开', () => {
       expect(actions).toEqual(['status', 'start'])
     } finally { server?.close(); g.close() }
   })
-  test('版本、来源和原数据实例变化在握手前拒绝', async () => {
+  test('同协议不同软件版本允许接入，协议、来源和原数据实例变化在握手前拒绝', async () => {
     const g = cliGround(), server = fakeApp(g)
     try {
+      g.publish({ ...g.discovery, version: '0.2.0+202612150144' })
+      const diffVersion = await connectApp({ home: g.home, enginePath: g.identity.source, env: {} })
+      expect(diffVersion.discovery.version).toBe('0.2.0+202612150144')
+      diffVersion.client.close()
+      server.messages.length = 0
+
       for (const [change, reason] of [
-        [{ version: 'other' }, '版本不匹配'], [{ source: '/another/runtime' }, '来源不匹配'],
+        [{ protocol: 999 }, '协议不兼容'], [{ source: '/another/runtime' }, '来源不匹配'],
       ] as const) {
         g.publish({ ...g.discovery, ...change })
         await expect(connectApp({ home: g.home, enginePath: g.identity.source, env: {} })).rejects.toThrow(reason)

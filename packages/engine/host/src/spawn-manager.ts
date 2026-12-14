@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
-import { NATIVE_PROTOCOL, SOFTWARE_VERSION, resolveMagicHome, type DiagnosticsChange, type HostDiscovery, type MagicHome } from '@magic/contracts'
+import { NATIVE_PROTOCOL, resolveMagicHome, type DiagnosticsChange, type HostDiscovery, type MagicHome } from '@magic/contracts'
 import { applyHostDiagnostics } from '@magic/host'
 import type { LoadedConfig } from '@magic/state'
 import { connectManager, executionEnvironment, type ConnectOptions, type ManagerClient } from './client.ts'
@@ -68,7 +68,7 @@ export async function connectApp(options: AppConnectionOptions = {}): Promise<Ap
   const current = selected.state === 'ready' || options.intent !== 'open' ? selected : await control('start')
   const discovery = current.record
   if (current.state !== 'ready' || !discovery) throw new Error(current.error ?? `Magic Engine ${current.state}；刷新与重连不会启动它`)
-  if (discovery.protocol !== NATIVE_PROTOCOL || discovery.version !== SOFTWARE_VERSION) throw new Error('Engine 版本不匹配')
+  if (discovery.protocol !== NATIVE_PROTOCOL) throw new Error('Engine 协议不兼容')
   const connected = await attach(discovery)
   if (!connected) throw new Error('Magic Engine 控制连接不可达')
   return connected

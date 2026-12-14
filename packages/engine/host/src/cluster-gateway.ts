@@ -1263,11 +1263,15 @@ export function createClusterGateway(ctx: ManagerContext, options?: ClusterGatew
       }
       if (
         message.protocol !== ctx.identity.protocol
-        || message.version !== ctx.identity.version
         || message.source !== ctx.identity.source
       ) {
         ctx.diagnosticLog.write('warn', 'client.refused', { ...ctx.identity, reason: 'identity-mismatch' })
-        link.send({ t: 'line', text: 'App 与终端版本或来源不同，请退出原版后重试' })
+        link.send({
+          t: 'line',
+          text: message.protocol !== ctx.identity.protocol
+            ? 'App 与终端协议不兼容，请升级组件后重试'
+            : 'App 与终端来源不同，请退出原版后重试',
+        })
         link.close()
         return { action: 'intercepted' }
       }

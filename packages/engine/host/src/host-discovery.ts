@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
-import { NATIVE_PROTOCOL, SOFTWARE_VERSION, resolveMagicHome } from '@magic/contracts'
+import { NATIVE_PROTOCOL, resolveMagicHome } from '@magic/contracts'
 import type { HostDiscovery, MagicHome, ServiceIdentity } from '@magic/contracts'
 import { loadConfig, type LoadedConfig } from '@magic/state'
 import { normalizeDataDir } from '@magic/host'
@@ -39,13 +39,13 @@ export function locateHost(options: HostLocationOptions): HostLocation {
   return { home: options.home, source, discoveryPath: options.discoveryPath ?? hostDiscoveryPath(options.home) }
 }
 
-/** 同版、同来源、同数据实例；有发现记录时还必须是同一Engine 代次。 */
+/** 同协议、同来源、同数据实例；有发现记录时还必须是同一 Engine 代次。 */
 export function assertHostIdentity(
   identity: ServiceIdentity,
   expected: Pick<ServiceIdentity, 'source'> & Partial<ServiceIdentity>,
 ): void {
-  if (!identity || identity.protocol !== NATIVE_PROTOCOL || identity.version !== SOFTWARE_VERSION) {
-    throw new Error('Magic Engine 协议或软件版本不匹配；请使用同版组件')
+  if (!identity || identity.protocol !== NATIVE_PROTOCOL) {
+    throw new Error('Magic Engine 协议不兼容；请升级组件后重试')
   }
   if (identity.source !== expected.source) {
     throw new Error(`Magic Code 软件来源不匹配：选定 Engine=${expected.source}，实际服务=${identity.source}`)

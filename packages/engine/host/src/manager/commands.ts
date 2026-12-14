@@ -281,11 +281,15 @@ export function installCommands(ctx: ManagerContext): void {
       if (ctx.stopped) { link.send({ t: 'line', text: 'Magic Code 正在退出' }); link.close(); return }
       if (
         message.protocol !== identity.protocol
-        || message.version !== identity.version
         || (!isRemotePeer && message.source !== identity.source)
       ) {
         diagnosticLog.write('warn', 'client.refused', { ...identity, reason: 'identity-mismatch' })
-        link.send({ t: 'line', text: 'App 与终端版本或来源不同，请退出原版后重试' })
+        link.send({
+          t: 'line',
+          text: message.protocol !== identity.protocol
+            ? 'App 与终端协议不兼容，请升级组件后重试'
+            : 'App 与终端来源不同，请退出原版后重试',
+        })
         link.close()
         return
       }

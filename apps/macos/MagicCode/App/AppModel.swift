@@ -264,8 +264,8 @@ enum AppLanguage: String, CaseIterable {
                 if action == "switch", let parent, result.base.map({ URL(fileURLWithPath: $0).resolvingSymlinksInPath() }) == parent.appendingPathComponent(".magic").resolvingSymlinksInPath() { selectedBase = parent; settingsSnapshot = nil; settingsError = nil; readSettings() }
                 if let base = result.base { runtimeBase = base; configPath = URL(fileURLWithPath: base).appendingPathComponent("config.json").path }
                 if let found = result.record {
-                    guard found.identity.protocol == expectedProtocol, found.version == expectedVersion,
-                          URL(fileURLWithPath: found.source).resolvingSymlinksInPath() == (try engineURL) else { throw WireError.invalid("Engine 来源或版本不匹配") }
+                    guard found.identity.protocol == expectedProtocol,
+                          URL(fileURLWithPath: found.source).resolvingSymlinksInPath() == (try engineURL) else { throw WireError.invalid("Engine 来源或协议不兼容") }
                     identity = found.identity
                 }
                 if action == "switch", result.state == "failed", let found = result.record, found.state == "ready" {

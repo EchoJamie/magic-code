@@ -92,10 +92,20 @@ describe('resident-cli 客户端握手与纯观察', () => {
     } finally { server.close(); g.close() }
   })
 
-  test('身份协议/版本/source/base/宿主/服务代次必须匹配；welcome 两份 base 不许自相矛盾', async () => {
+  test('同协议不同软件版本可正常接入；身份协议/source/base/宿主/服务代次必须匹配；welcome 两份 base 不许自相矛盾', async () => {
+    const gDiffVer = cliGround()
+    const serverDiffVer = fakeApp(gDiffVer, (link) =>
+      link.send({ ...serverDiffVer.welcome, identity: { ...gDiffVer.identity, version: '0.2.0+202612150144' } }),
+    )
+    try {
+      const client = (await connectManager(gDiffVer.discovery.socket, { expectedIdentity: gDiffVer.identity }))!
+      expect(client).toBeDefined()
+      expect(client.identity.version).toBe('0.2.0+202612150144')
+      client.close()
+    } finally { serverDiffVer.close(); gDiffVer.close() }
+
     for (const [patch, error] of [
-      [{ protocol: 999 }, '协议或软件版本不匹配'],
-      [{ version: 'wrong' }, '协议或软件版本不匹配'],
+      [{ protocol: 999 }, '协议不兼容'],
       [{ source: '/different/runtime' }, '软件来源不匹配'],
       [{ base: '/different/data' }, '数据实例不匹配'],
       [{ serviceInstance: 'new-service' }, 'Engine 实例不一致'],
@@ -120,7 +130,7 @@ describe('resident-cli 客户端握手与纯观察', () => {
       if (reply) link.send({ ...server.welcome, identity: undefined } as unknown as ManagerToClient)
     })
     try {
-      await expect(connectManager(g.discovery.socket)).rejects.toThrow('协议或软件版本不匹配')
+      await expect(connectManager(g.discovery.socket)).rejects.toThrow('协议不兼容')
       reply = false
       await expect(connectManager(g.discovery.socket, { timeoutMs: 15 })).rejects.toThrow('等待 Magic Code 握手超时')
       expect(await connectManager(`${g.discovery.socket}.missing`)).toBeUndefined()

@@ -19,6 +19,7 @@ import {
 import { createRecordsStore } from '@magic/data'
 import {
   connectClusterObserver,
+  connectManager,
   linkOf,
   runPathsOf,
   socketHandlers,
@@ -946,5 +947,148 @@ describe('U143 双 Engine 跨节点工作流与热插拔集成测试', () => {
       'obsA restored remote projection after reconnect',
     )
     expect(client.link.closed).toBe(false)
+  })
+
+  test('场景 7：同协议不同构建版本（如 MBP +0144 与 Mini +0206）跨节点客户端、connectManager 与 App 观察端均可互通，仅协议不兼容才拒绝', async () => {
+    const magicA = makeTempMagic('s7-a')
+    const magicB = makeTempMagic('s7-b')
+    const wsA = join(magicA.home, 'ws-a')
+    const wsB = join(magicB.home, 'ws-b')
+    mkdirSync(wsA, { recursive: true })
+    mkdirSync(wsB, { recursive: true })
+
+    const portB = reservePort()
+    const nodeA = await startNode(magicA, { nodeName: 'Entry-A' })
+    const nodeB = await startNode(magicB, { nodeName: 'Worker-B', listenPort: portB })
+    const { nodeB: nodeBId } = await pairTwoNodes(nodeA, nodeB, `127.0.0.1:${portB}`)
+
+    // 1. Entry 本地 hello 携带不同 build 版本号仍可直连（并能通过 gateway 接入远端节点）
+    const diffClient = await connectRawClient(nodeA.manager.socketPath)
+    diffClient.send({
+      t: 'hello',
+      role: 'client',
+      protocol: NATIVE_PROTOCOL,
+      version: '0.2.0+202612150144',
+      source: softwareSource(),
+      cwd: wsA,
+      nodeId: nodeBId,
+      workspace: wsB,
+    })
+    const welcomeDiff = await waitUntil(
+      () => diffClient.received.find((m): m is Extract<ManagerToClient, { t: 'welcome' }> => m.t === 'welcome'),
+      'diff-version remote welcome',
+    )
+    expect(welcomeDiff.refuse).toBeUndefined()
+    expect(welcomeDiff.workContext?.origin.isRemote).toBe(true)
+    expect(welcomeDiff.workContext?.origin.nodeId).toBe(nodeBId)
+
+    // 2. connectManager 也接受不同构建版本的远端 welcome（例如 0.2.0+202612150206 vs SOFTWARE_VERSION）
+    const fakeServer = await (async () => {
+      const fakeMagic = makeTempMagic('s7-fake')
+      const sock = join(fakeMagic.base, 'fake.sock')
+      mkdirSync(fakeMagic.base, { recursive: true })
+      const listener = Bun.listen({
+        unix: sock,
+        socket: socketHandlers((socket) => {
+          const l = linkOf<ClientToManager>(socket as never)
+          cleanups.push(() => l.close())
+          l.onMessage((msg) => {
+            if (msg.t === 'hello') {
+              l.send({
+                t: 'welcome',
+                identity: {
+                  protocol: NATIVE_PROTOCOL,
+                  version: '0.2.0+202612150206',
+                  source: '/remote/magic-engine',
+                  serviceInstance: 'remote-inst-diff-ver',
+                  base: fakeMagic.base,
+                  nodeId: nodeBId,
+                },
+                conn: 1,
+                base: fakeMagic.base,
+                mcp: [],
+                runs: [],
+                notices: [],
+                revision: 1,
+                workContext: {
+                  origin: {
+                    nodeId: nodeBId,
+                    nodeName: 'Worker-B',
+                    dataLocation: fakeMagic.base,
+                    serviceInstance: 'remote-inst-diff-ver',
+                    isRemote: true,
+                  },
+                  workspace: [wsB],
+                  projectRules: [],
+                },
+              })
+            }
+          })
+        }),
+      })
+      cleanups.push(() => listener.stop(true))
+      return { sock }
+    })()
+    const remoteCli = await connectManager(fakeServer.sock, {
+      nodeId: nodeBId,
+      expectedIdentity: {
+        protocol: NATIVE_PROTOCOL,
+        version: SOFTWARE_VERSION,
+        source: softwareSource(),
+        serviceInstance: 'entry-inst',
+        base: magicA.base,
+      },
+    })
+    expect(remoteCli).toBeDefined()
+    expect(remoteCli!.identity.version).toBe('0.2.0+202612150206')
+    remoteCli!.close()
+
+    // 3. 本地 App observer 不同 version 字符串同样允许接入并校验 native.engine.stop 协议门禁
+    const obsSock = await Bun.connect({ unix: nodeA.manager.socketPath, socket: socketHandlers() })
+    const obsLink = linkOf<NativeResponse>(obsSock) as unknown as Link<NativeRequest>
+    const obsMsgs: NativeResponse[] = []
+    obsLink.onMessage((raw) => obsMsgs.push(raw as unknown as NativeResponse))
+    cleanups.push(() => obsLink.close())
+    obsLink.send({
+      t: 'hello',
+      role: 'observer',
+      protocol: NATIVE_PROTOCOL,
+      version: '0.2.0+202612150144',
+      source: softwareSource(),
+      base: magicA.base,
+    })
+    const obsWelcome = await waitUntil(
+      () => obsMsgs.find((m): m is Extract<NativeResponse, { t: 'native.welcome' }> => m.t === 'native.welcome'),
+      'diff-version native.welcome',
+    )
+    expect(obsWelcome.identity.protocol).toBe(NATIVE_PROTOCOL)
+
+    // 4. 协议号不匹配时，本地与远端入口仍必须明确拒绝
+    const badProtoClient = await connectRawClient(nodeA.manager.socketPath)
+    badProtoClient.send({
+      t: 'hello',
+      role: 'client',
+      protocol: NATIVE_PROTOCOL + 1,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      cwd: wsA,
+    })
+    const protoErr = await waitUntil(
+      () => badProtoClient.received.find((m): m is Extract<ManagerToClient, { t: 'line' }> => m.t === 'line'),
+      'bad protocol refused',
+    )
+    expect(protoErr.text).toContain('协议不兼容')
+
+    // 5. native.engine.stop 仅凭 protocol/source/base/serviceInstance 校验，不因 version 字符串差异拒停
+    obsLink.send({
+      t: 'native.engine.stop',
+      request: 'stop-diff-ver',
+      identity: { ...obsWelcome.identity, version: '0.2.0+202612150144' },
+    })
+    const stopRes = await waitUntil(
+      () => obsMsgs.find((m): m is Extract<NativeResponse, { t: 'native.engine.result' }> => m.t === 'native.engine.result' && m.request === 'stop-diff-ver'),
+      'diff-version native.engine.stop accepted',
+    )
+    expect(stopRes.phase).toBe('accepted')
   })
 })
