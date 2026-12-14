@@ -94,8 +94,17 @@ export function wireOf(line: string): Wire | undefined {
     }
     if (t === 'target.switched') {
       const ctx = one.context as Record<string, unknown> | undefined
+      const tgt = one.target as Record<string, unknown> | undefined
+      const targetOk =
+        tgt === undefined ||
+        (tgt !== null &&
+          typeof tgt === 'object' &&
+          !Array.isArray(tgt) &&
+          (tgt.gen === null || (typeof tgt.gen === 'number' && Number.isInteger(tgt.gen))) &&
+          (tgt.session === null || typeof tgt.session === 'string'))
       return typeof one.requestId === 'string' && typeof one.ok === 'boolean' &&
         (ctx === undefined || (ctx !== null && typeof ctx === 'object' && !Array.isArray(ctx) && isWorkOrigin(ctx.origin) && Array.isArray(ctx.workspace) && ctx.workspace.every((w) => typeof w === 'string'))) &&
+        targetOk &&
         (one.error === undefined || typeof one.error === 'string')
         ? one as Wire : undefined
     }

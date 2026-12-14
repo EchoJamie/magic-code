@@ -215,14 +215,14 @@ export async function connectManager(socketPath: string, options: ConnectOptions
           pendingSwitches.delete(message.requestId)
         }
         if (message.ok && message.context !== undefined) {
-          gen = null
-          target = null
+          gen = message.target?.gen ?? null
+          target = message.target?.session ?? null
           targetRevision += 1
           runRows = []
           runRevision = -1
           lateDetached = undefined
           lateResumed = undefined
-          for (const listener of [...targetListeners]) listener(null)
+          for (const listener of [...targetListeners]) listener(target)
           latestWorkContext = message.context
           workContextRevision += 1
           if (latestTargetStatus !== undefined && latestTargetStatus.nodeId !== message.context.origin.nodeId) {
@@ -365,7 +365,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
       // **空白本地工作接入的环境随 hello 走**（三期 / U143）：`resume`（`session !== undefined`）
       // 与远端启动（`nodeId !== undefined`）绝不在 hello 中携带调用方 environment；
       // 远端切回本地（`/target local`）改为仅在本地 `target.switch` 时按需递交。
-      ...(options.nodeId === undefined && options.session === undefined && options.environment !== undefined ? { environment } : {}),
+      ...(options.nodeId === undefined && options.session === undefined ? { environment } : {}),
       ...(options.reattach === true ? { reattach: true } : {}),
       ...(options.switch === undefined ? {} : { switch: options.switch }),
     }, options.timeoutMs ?? 30_000)
@@ -433,7 +433,7 @@ export async function connectManager(socketPath: string, options: ConnectOptions
           ...(input.workspace === undefined ? {} : { workspace: input.workspace }),
           ...(input.session === undefined ? {} : { session: input.session }),
           ...(input.mode === undefined ? {} : { mode: input.mode }),
-          ...(input.nodeId === undefined && options.environment !== undefined ? { environment } : {}),
+          ...(input.nodeId === undefined ? { environment } : {}),
         })
       })
     },

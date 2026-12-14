@@ -66,6 +66,7 @@ export function installPlacement(ctx: ManagerContext): void {
   /** 真起一个——登记在**发车那一刻**（不是等它连上来）：两个窗口同时要同一条会话时，
    *  第二个必须**当场**看得见第一个，否则会各起一个。 */
   function spawn(input: SpawnInput): Executor | undefined {
+    if (ctx.stopped) return undefined
     if (input.session !== null && isArchived(input.session)) return undefined
     // **单活结构保证**（T1.6 · N5）：同会话已有**活**执行器 → 拒绝第二个
     // （普通会话补齐；协作成员另由 beginExecution 准入拦一层）。

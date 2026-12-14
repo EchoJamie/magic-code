@@ -984,6 +984,7 @@ export function installCommands(ctx: ManagerContext): void {
       if (warm !== undefined && isUnusedPrewarm(warm) && !warmEnvStale) {
         // 预热件可能还在装配——ready 闸会丢帧，等它就位再送（30s 启动超时兜底）。
         if (!warm.run.ready) await ctx.control.waitUntilReady(warm).catch(() => undefined)
+        if (ctx.stopped) return
         const detachedAfterWait = isDetached()
         if (
           !warm.exited
@@ -997,6 +998,7 @@ export function installCommands(ctx: ManagerContext): void {
           return
         }
       }
+      if (ctx.stopped) return
       const detached = isDetached()
       if (!detached && warm !== undefined && isUnusedPrewarm(warm) && warmEnvStale) {
         stopPrewarmed(warm, '调用方已递交执行环境，空环境预热件让位')

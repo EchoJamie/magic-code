@@ -253,7 +253,15 @@ export type ManagerToClient =
   | { readonly t: 'cluster.result'; readonly requestId: string; readonly ok: boolean; readonly projection: ClusterProjection; readonly encodedInvite?: string; readonly nodeId?: string; readonly error?: string }
   | { readonly t: 'target.context'; readonly context: WorkContextSnapshot }
   | { readonly t: 'target.status'; readonly nodeId: ClusterNodeId; readonly nodeName: string; readonly state: 'online' | 'reconnecting' | 'offline'; readonly message?: string }
-  | { readonly t: 'target.switched'; readonly requestId: string; readonly ok: boolean; readonly context?: WorkContextSnapshot; readonly error?: string }
+  | {
+      readonly t: 'target.switched'
+      readonly requestId: string
+      readonly ok: boolean
+      readonly context?: WorkContextSnapshot
+      /** 切换落定那一拍同步绑定的执行代次与会话（避免跨进程 UDS 读包拆分导致 `switchTarget()` 在尾随 `target` 帧到达前以 `gen=null` 解析）。 */
+      readonly target?: { readonly gen: number | null; readonly session: string | null }
+      readonly error?: string
+    }
   | { readonly t: 'workspace.list.result'; readonly requestId: string; readonly nodeId?: ClusterNodeId; readonly ok: boolean; readonly workspaces?: readonly WorkspaceCandidate[]; readonly error?: string }
   | { readonly t: 'workspace.validate.result'; readonly requestId: string; readonly nodeId?: ClusterNodeId; readonly ok: boolean; readonly resolvedPath?: string; readonly gitRepo?: string; readonly error?: string }
 

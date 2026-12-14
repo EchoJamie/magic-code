@@ -564,7 +564,13 @@ export function createClusterGateway(ctx: ManagerContext, options?: ClusterGatew
         return
       }
 
-      if (!state.attached) return
+      if (!state.attached) {
+        if (msg.t === 'target') {
+          state.remoteSession = msg.session
+          state.remoteGen = msg.gen
+        }
+        return
+      }
 
       if (msg.t === 'target') {
         state.remoteSession = msg.session
@@ -931,38 +937,92 @@ export function createClusterGateway(ctx: ManagerContext, options?: ClusterGatew
     if (targetNode === undefined) {
       const prevRemote = remoteStates.get(conn.id)
       let committed = false
-      const switched = await ctx.switchLocalTarget(conn, {
-        ...(message.workspace === undefined ? {} : { workspace: message.workspace }),
-        ...(message.session === undefined ? {} : { session: message.session }),
-        ...(message.environment === undefined ? {} : { environment: message.environment }),
-        onBeforeAttach: (context) => {
-          committed = true
-          ctx.connections.markTargetSwitched(conn)
-          if (prevRemote !== undefined) closeRemoteState(prevRemote)
-          else ctx.detachForSwitch(conn)
-          if (!conn.link.closed) {
-            conn.link.send({ t: 'target.switched', requestId: message.requestId, ok: true, context })
-            conn.link.send({ t: 'target.context', context })
+      let flushed = false
+      const capturedAttachFrames: Wire[] = []
+      let restoringSend: ((wire: Wire) => boolean) | undefined
+      const restoreLinkSend = (): void => {
+        if (restoringSend !== undefined) {
+          ;(conn.link as { send: (wire: Wire) => boolean }).send = restoringSend
+          restoringSend = undefined
+        }
+      }
+      const resolveBoundTarget = (): { readonly gen: number | null; readonly session: string | null } | undefined => {
+        if (conn.target !== undefined) {
+          return { gen: conn.target.run.gen, session: conn.target.run.session }
+        }
+        for (let i = capturedAttachFrames.length - 1; i >= 0; i -= 1) {
+          const frame = capturedAttachFrames[i]!
+          if (frame.t === 'target') {
+            return { gen: frame.gen, session: frame.session }
           }
-        },
-        onAfterAttach: () => {
+        }
+        if (conn.selectedSession !== null) {
+          return { gen: null, session: conn.selectedSession }
+        }
+        return undefined
+      }
+      const flushLocalSwitched = (context: WorkContextSnapshot): void => {
+        restoreLinkSend()
+        const boundTarget = resolveBoundTarget()
+        if (!conn.link.closed) {
+          conn.link.send({
+            t: 'target.switched',
+            requestId: message.requestId,
+            ok: true,
+            context,
+            ...(boundTarget === undefined ? {} : { target: boundTarget }),
+          })
+          conn.link.send({ t: 'target.context', context })
+          for (const frame of capturedAttachFrames) {
+            if (!conn.link.closed) conn.link.send(frame)
+          }
           if (!conn.link.closed) {
             conn.link.send({ t: 'runs', revision: ctx.currentRevision(), rows: ctx.runsView() })
           }
-        },
-      })
-      if (!switched.ok) {
-        if (!committed) failSwitch(switched.error)
-        return
-      }
-      if (!committed) {
-        ctx.connections.markTargetSwitched(conn)
-        if (prevRemote !== undefined) closeRemoteState(prevRemote)
-        if (!conn.link.closed) {
-          conn.link.send({ t: 'target.switched', requestId: message.requestId, ok: true, context: switched.context })
-          conn.link.send({ t: 'target.context', context: switched.context })
-          conn.link.send({ t: 'runs', revision: ctx.currentRevision(), rows: ctx.runsView() })
         }
+        capturedAttachFrames.length = 0
+      }
+
+      try {
+        const switched = await ctx.switchLocalTarget(conn, {
+          ...(message.workspace === undefined ? {} : { workspace: message.workspace }),
+          ...(message.session === undefined ? {} : { session: message.session }),
+          ...(message.environment === undefined ? {} : { environment: message.environment }),
+          onBeforeAttach: () => {
+            committed = true
+            ctx.connections.markTargetSwitched(conn)
+            if (prevRemote !== undefined) closeRemoteState(prevRemote)
+            else ctx.detachForSwitch(conn)
+            // 暂存本拍同步 retarget / spawnFresh 写入的新目标帧（target / line / question），
+            // 在 onAfterAttach 中把 boundTarget 原子附带在 target.switched 上，再按严格因果序冲刷。
+            if (!conn.link.closed && restoringSend === undefined) {
+              restoringSend = conn.link.send
+              ;(conn.link as { send: (wire: Wire) => boolean }).send = (wire: Wire): boolean => {
+                if (conn.link.closed) return false
+                capturedAttachFrames.push(wire)
+                return true
+              }
+            }
+          },
+          onAfterAttach: (context) => {
+            flushed = true
+            flushLocalSwitched(context)
+          },
+        })
+        if (!switched.ok) {
+          restoreLinkSend()
+          if (!committed) failSwitch(switched.error)
+          return
+        }
+        if (!committed) {
+          ctx.connections.markTargetSwitched(conn)
+          if (prevRemote !== undefined) closeRemoteState(prevRemote)
+        }
+        if (!flushed) {
+          flushLocalSwitched(switched.context)
+        }
+      } finally {
+        restoreLinkSend()
       }
       return
     }
@@ -1124,7 +1184,17 @@ export function createClusterGateway(ctx: ManagerContext, options?: ClusterGatew
           projectRules: [],
         }
         nextState.lastContext = context
-        conn.link.send({ t: 'target.switched', requestId: message.requestId, ok: true, context })
+        const remoteBoundTarget =
+          nextState.remoteGen !== null || nextState.remoteSession !== null
+            ? { gen: nextState.remoteGen, session: nextState.remoteSession }
+            : undefined
+        conn.link.send({
+          t: 'target.switched',
+          requestId: message.requestId,
+          ok: true,
+          context,
+          ...(remoteBoundTarget === undefined ? {} : { target: remoteBoundTarget }),
+        })
         conn.link.send({ t: 'target.context', context })
         conn.link.send({ t: 'target.status', nodeId: targetNode, nodeName, state: 'online' })
         conn.link.send({ t: 'runs', revision: welcome.revision, rows: welcome.runs })

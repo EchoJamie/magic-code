@@ -26,7 +26,7 @@ cp "$LOG" "$DIR/last-$SUITE.log"
 ls -t "$DIR"/"$SUITE"-[0-9]*.xml "$DIR"/"$SUITE"-[0-9]*.log 2>/dev/null | tail -n +31 | while read -r stale; do rm -f "$stale"; done
 
 if [[ "$CODE" != 0 ]]; then
-  echo "── 测试未全绿（退出码 $CODE）；失败详情见 $JUNIT（结构化）与 $LOG（全文）" >&2
+  echo "── 测试未全绿（退出码 ${CODE}）；失败详情见 $JUNIT（结构化）与 $LOG（全文）" >&2
 else
   echo "── 测试全绿；结果已记录：$JUNIT"
 fi

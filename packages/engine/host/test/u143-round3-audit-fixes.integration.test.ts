@@ -45,6 +45,7 @@ import {
   socketHandlers,
   softwareSource,
   startManager,
+  wireOf,
   type ClusterSendPriority,
   type ClusterService,
   type ClusterServiceTimings,
@@ -2431,5 +2432,278 @@ describe('U143 Round 4 盲审全量修复回归测试（1 P0 + 3 P1）', () => {
       'local model.refresh delivers catalog when not switched away',
     )
     expect(freshCatalog.kind).toBe('model.catalog')
+  })
+
+  test('Gate-1 回归：缺省 options.environment 的空白本地连接复原预热件不触发 warmEnvStale；resume 与远端 hello 仍严格不带 environment', async () => {
+    const magic = makeTempMagic('gate1-default-env')
+    const ws = join(magic.home, 'ws')
+    mkdirSync(ws, { recursive: true })
+
+    const launcher = createControllableLauncher()
+    const started = await startManager({
+      paths: runPathsOf(magic, tmpdir()),
+      launch: launcher.launcher,
+      magic,
+      stopGraceMs: 200,
+      stopKillMs: 200,
+      clusterTimings: FAST_TIMINGS,
+    })
+    if (started.role !== 'manager') throw new Error('startManager gate1 failed')
+    cleanups.push(async () => { started.manager.stop('test'); await started.manager.waitUntilExit() })
+
+    // 1) 缺省 options.environment 的本地空白连接：预热件带入默认 process.env，首条 input.submit 直接复用 spawns[0]
+    const client = (await connectManager(started.manager.socketPath, {
+      cwd: ws,
+      expectedIdentity: started.manager.identity,
+    }))!
+    cleanups.push(() => client.close())
+
+    const warm = await waitUntil(() => launcher.spawns[0], 'default-env warm spawned')
+    expect(Object.keys(warm.request.environment).length).toBeGreaterThan(0)
+    await waitUntil(() => client.gen() === warm.request.gen, 'client bound to default-env warm')
+
+    client.send({ type: 'input.submit', text: 'reuse default-env prewarm', ref: 'gate1-ref' })
+    await waitUntil(
+      () => warm.received.some((m) => m.t === 'cmd' && m.cmd.type === 'session.open'),
+      'default-env warm adopted via session.open without warmEnvStale kill',
+    )
+    expect(launcher.spawns.length).toBe(1)
+    expect(warm.cancelled).toBe(false)
+    expect(warm.killed).toBe(false)
+    expect(warm.exited).toBe(false)
+
+    // 2) 缺省 options.environment 时：resume 与远端 hello 仍严格不带 environment；切回本地 target.switch 携带 environment，切远端不携带
+    const sockDir = mkdtempSync(join(tmpdir(), 'u143-gate1-mock-'))
+    cleanups.push(() => rmSync(sockDir, { recursive: true, force: true }))
+    const mockSock = join(sockDir, 'mgr.sock')
+    const selfNodeId = 'c'.repeat(64)
+    const remoteNodeId = 'd'.repeat(64)
+    const identity = {
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      serviceInstance: 'mock-gate1',
+      base: magic.base,
+      nodeId: selfNodeId,
+    }
+    const localCtx: WorkContextSnapshot = {
+      origin: { nodeId: selfNodeId, nodeName: 'Local', dataLocation: magic.base, serviceInstance: 'mock-gate1', isRemote: false },
+      workspace: [ws],
+      projectRules: [],
+    }
+    const remoteCtx: WorkContextSnapshot = {
+      origin: { nodeId: remoteNodeId, nodeName: 'Remote', dataLocation: '/r/.magic', serviceInstance: 'r-svc', isRemote: true },
+      workspace: ['/r/ws'],
+      projectRules: [],
+    }
+    const seen: ClientToManager[] = []
+    const srv = Bun.listen({
+      unix: mockSock,
+      socket: socketHandlers((socket) => {
+        const link = linkOf<ClientToManager>(socket)
+        link.onMessage((msg) => {
+          seen.push(msg)
+          if (msg.t === 'hello') {
+            link.send({
+              t: 'welcome',
+              identity,
+              conn: 1,
+              base: magic.base,
+              mcp: [],
+              revision: 1,
+              runs: [],
+              notices: [],
+              workContext: msg.nodeId === remoteNodeId ? remoteCtx : localCtx,
+            })
+          } else if (msg.t === 'target.switch') {
+            const nextCtx = msg.nodeId === remoteNodeId ? remoteCtx : localCtx
+            link.send({ t: 'target.switched', requestId: msg.requestId, ok: true, context: nextCtx })
+          }
+        })
+      }),
+    })
+    cleanups.push(() => srv.stop(true))
+
+    const cResume = (await connectManager(mockSock, { cwd: ws, session: 'existing-s', expectedIdentity: identity }))!
+    cleanups.push(() => cResume.close())
+    const resumeHello = seen.find((m) => m.t === 'hello' && m.session === 'existing-s')
+    expect(resumeHello?.t === 'hello' ? resumeHello.environment : 'unexpected').toBeUndefined()
+
+    const cRemote = (await connectManager(mockSock, { cwd: ws, nodeId: remoteNodeId, expectedIdentity: identity }))!
+    cleanups.push(() => cRemote.close())
+    const remoteHello = seen.find((m) => m.t === 'hello' && m.nodeId === remoteNodeId)
+    expect(remoteHello?.t === 'hello' ? remoteHello.environment : 'unexpected').toBeUndefined()
+
+    // 切往远端 target.switch 不携带 environment；切回本地 target.switch 携带默认 environment
+    await cRemote.switchTarget({ nodeId: remoteNodeId })
+    await cRemote.switchTarget({})
+    const switches = seen.filter((m): m is Extract<ClientToManager, { t: 'target.switch' }> => m.t === 'target.switch')
+    expect(switches.length).toBe(2)
+    expect(switches[0]!.environment).toBeUndefined()
+    expect(Object.keys(switches[1]!.environment ?? {}).length).toBeGreaterThan(0)
+  })
+
+  test('Gate-3 回归：target.switched 原子携带绑定 target(gen, session)，跨进程分包到达时 switchTarget() 解析瞬间 client.gen() 即非空', async () => {
+    const magic = makeTempMagic('gate3-target-switched')
+    const ws = join(magic.home, 'ws')
+    mkdirSync(ws, { recursive: true })
+    const selfNodeId = 'e'.repeat(64)
+    const remoteNodeId = 'f'.repeat(64)
+    const localCtx: WorkContextSnapshot = {
+      origin: { nodeId: selfNodeId, nodeName: 'Local', dataLocation: magic.base, serviceInstance: 'mock-gate3', isRemote: false },
+      workspace: [ws],
+      projectRules: [],
+    }
+
+    // 1) wireOf 严格校验 target.switched 的可选 target 字段
+    expect(
+      wireOf(JSON.stringify({ t: 'target.switched', requestId: 'r1', ok: true, context: localCtx, target: { gen: 42, session: 's-42' } })),
+    ).toBeDefined()
+    expect(
+      wireOf(JSON.stringify({ t: 'target.switched', requestId: 'r2', ok: true, context: localCtx, target: { gen: null, session: null } })),
+    ).toBeDefined()
+    expect(
+      wireOf(JSON.stringify({ t: 'target.switched', requestId: 'r3', ok: true, context: localCtx, target: { gen: 'bad', session: null } })),
+    ).toBeUndefined()
+
+    // 2) 仅收到 target.switched（无尾随 target 帧，模拟跨进程 UDS 读包拆分）：switchTarget() 解析瞬间 gen/target 已落定
+    const sockDir = mkdtempSync(join(tmpdir(), 'u143-gate3-mock-'))
+    cleanups.push(() => rmSync(sockDir, { recursive: true, force: true }))
+    const mockSock = join(sockDir, 'mgr.sock')
+    const identity = {
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      serviceInstance: 'mock-gate3',
+      base: magic.base,
+      nodeId: selfNodeId,
+    }
+    const mockSrv = Bun.listen({
+      unix: mockSock,
+      socket: socketHandlers((socket) => {
+        const link = linkOf<ClientToManager>(socket)
+        link.onMessage((msg) => {
+          if (msg.t === 'hello') {
+            link.send({
+              t: 'welcome',
+              identity,
+              conn: 1,
+              base: magic.base,
+              mcp: [],
+              revision: 1,
+              runs: [],
+              notices: [],
+              workContext: localCtx,
+            })
+          } else if (msg.t === 'target.switch') {
+            // 故意只发 target.switched（不发尾随 target 帧），验证原子同步
+            link.send({
+              t: 'target.switched',
+              requestId: msg.requestId,
+              ok: true,
+              context: localCtx,
+              target: { gen: 42, session: msg.session ?? null },
+            })
+          }
+        })
+      }),
+    })
+    cleanups.push(() => mockSrv.stop(true))
+
+    const mockClient = (await connectManager(mockSock, { cwd: ws, expectedIdentity: identity }))!
+    cleanups.push(() => mockClient.close())
+    const seenTargets: (string | null)[] = []
+    mockClient.onTarget((s) => seenTargets.push(s))
+    await Bun.sleep(10)
+    seenTargets.length = 0
+
+    const swMock = await mockClient.switchTarget({ session: 'live-session-42', mode: 'resume' })
+    expect(swMock.ok).toBe(true)
+    expect(mockClient.gen()).toBe(42)
+    expect(seenTargets).toEqual(['live-session-42'])
+
+    // 3) 真实双节点端到端：从远端切回本地活跃会话（mode: 'resume'）与切本地空白工作区，解析瞬间 client.gen() 即为精确代次
+    const magicEntry = makeTempMagic('gate3-entry')
+    const magicWorker = makeTempMagic('gate3-worker')
+    const entryWs = join(magicEntry.home, 'entry-ws')
+    const workerWs = join(magicWorker.home, 'worker-ws')
+    mkdirSync(entryWs, { recursive: true })
+    mkdirSync(workerWs, { recursive: true })
+    const entryLauncher = createControllableLauncher()
+    const workerLauncher = createControllableLauncher()
+    const workerPort = reservePort()
+
+    const startedEntry = await startManager({
+      paths: runPathsOf(magicEntry, tmpdir()),
+      launch: entryLauncher.launcher,
+      magic: magicEntry,
+      nodeName: 'Entry-G3',
+      stopGraceMs: 200,
+      stopKillMs: 200,
+      clusterTimings: FAST_TIMINGS,
+    })
+    const startedWorker = await startManager({
+      paths: runPathsOf(magicWorker, tmpdir()),
+      launch: workerLauncher.launcher,
+      magic: magicWorker,
+      nodeName: 'Worker-G3',
+      stopGraceMs: 200,
+      stopKillMs: 200,
+      clusterTimings: FAST_TIMINGS,
+    })
+    if (startedEntry.role !== 'manager' || startedWorker.role !== 'manager') throw new Error('startManager pair failed')
+    cleanups.push(
+      async () => { startedEntry.manager.stop('test'); await startedEntry.manager.waitUntilExit() },
+      async () => { startedWorker.manager.stop('test'); await startedWorker.manager.waitUntilExit() },
+    )
+
+    const adminW = (await connectManager(startedWorker.manager.socketPath, { cwd: workerWs, expectedIdentity: startedWorker.manager.identity }))!
+    const adminE = (await connectManager(startedEntry.manager.socketPath, { cwd: entryWs, expectedIdentity: startedEntry.manager.identity }))!
+    cleanups.push(() => adminW.close(), () => adminE.close())
+    const wRes: { requestId: string; ok: boolean; encodedInvite?: string }[] = []
+    adminW.onClusterResult((r) => wRes.push(r))
+    const eRes: { requestId: string; ok: boolean; nodeId?: string }[] = []
+    adminE.onClusterResult((r) => eRes.push(r))
+    const lReq = adminW.clusterAction({ type: 'listen.set', enabled: true, host: '127.0.0.1', port: workerPort })
+    await waitUntil(() => wRes.find((r) => r.requestId === lReq)?.ok, 'worker listening')
+    const xReq = adminW.clusterAction({ type: 'invite.export', suggestedEndpoint: `127.0.0.1:${workerPort}` })
+    const xOut = await waitUntil(() => wRes.find((r) => r.requestId === xReq), 'worker invite exported')
+    const iReq = adminE.clusterAction({ type: 'invite.import', invite: xOut.encodedInvite! })
+    const iOut = await waitUntil(() => eRes.find((r) => r.requestId === iReq), 'entry imported worker')
+    const wNodeId = iOut.nodeId!
+    let online = false
+    adminE.onClusterState((c) => {
+      if (c.peers.some((p) => p.nodeId === wNodeId && p.state === 'online')) online = true
+    })
+    adminE.readCluster()
+    await waitUntil(() => online, 'entry->worker online')
+
+    // 先在 Entry 本地建立一个活跃会话
+    const e2eClient = (await connectManager(startedEntry.manager.socketPath, {
+      cwd: entryWs,
+      expectedIdentity: startedEntry.manager.identity,
+    }))!
+    cleanups.push(() => e2eClient.close())
+    e2eClient.send({ type: 'input.submit', text: 'establish active local session', ref: 'g3-local-1' })
+    const liveLocal = await waitUntil(
+      () => entryLauncher.spawns.find((s) => s.session !== null),
+      'local session established and live',
+    )
+    const liveLocalSid = liveLocal.session!
+    const liveLocalGen = liveLocal.request.gen
+
+    // 切往 Worker B，再切回本地活跃会话（mode: 'resume'）
+    expect((await e2eClient.switchTarget({ nodeId: wNodeId, workspace: workerWs })).ok).toBe(true)
+    const swBackResume = await e2eClient.switchTarget({ session: liveLocalSid, mode: 'resume' })
+    expect(swBackResume.ok).toBe(true)
+    // 关键断言：无需等待尾随 target 帧，switchTarget() 解析瞬间 client.gen() 即为 liveLocalGen！
+    expect(e2eClient.gen()).toBe(liveLocalGen)
+
+    // 再切到空白本地目标：解析瞬间 client.gen() 也立即可用（指向新预热件 gen，绝不为 null）
+    const swBlank = await e2eClient.switchTarget({ workspace: entryWs })
+    expect(swBlank.ok).toBe(true)
+    expect(e2eClient.gen()).not.toBeNull()
+    expect(e2eClient.gen()).not.toBe(liveLocalGen)
+    expect(remoteNodeId.length).toBe(64)
   })
 })
