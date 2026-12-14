@@ -3389,4 +3389,319 @@ extension NativeTests {
         try await eventually { finished }
         XCTAssertFalse(model.hasPendingStopRequests, "disconnectEngine 必须清空 stoppingRequests")
     }
+
+    // MARK: - U143 Round 2 Audit Fixes (M-P1-1..3 & E-P1-8)
+
+    @MainActor func testMP1_1InspectSelectionAndSessionsResultSyncOpenedNodeIdForLocalSession() throws {
+        let peerA = String(repeating: "a", count: 64)
+        let entryNodeId = String(repeating: "e", count: 64)
+        let identity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let originA = WorkOrigin(nodeId: peerA, nodeName: "Mac mini", dataLocation: "/Users/mini/.magic", serviceInstance: "svc-mini", isRemote: true)
+        let localRow = NativeSession(id: "s-local", title: "本机会话", at: 100, workspace: ["/Users/mbp/proj"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
+        let remoteRow = NativeSession(id: "s-remote", title: "远端会话", at: 200, workspace: ["/Users/mini/proj"], archived: false, canArchive: true, terminalOpen: false, state: .running, reason: nil, recentInput: nil, recentProgress: nil, origin: originA)
+
+        var sent: [NativeRequest] = []
+        let browser = SessionBrowserModel()
+        browser.send = { sent.append($0) }
+        browser.connect(identity: identity, current: true, works: [], onlinePeerIds: [peerA], onlinePeerNames: [peerA: "Mac mini"])
+
+        // 1. Seed openedNodeId = peerA via opening a remote session.
+        browser.open(session: "s-remote", nodeId: peerA)
+        XCTAssertEqual(browser.openedNodeId, peerA)
+
+        // 2. Restore a local session via .managed -> sets selectionAfterRefresh = [local], refreshes catalog while openedNodeId is still peerA.
+        browser.manage([SessionManagement(session: "s-local", action: "restore", nodeId: nil)], request: "req-restore")
+        sent.removeAll()
+        browser.receive(.managed(
+            request: "req-restore",
+            serviceInstance: identity.serviceInstance,
+            results: [SessionManagementResult(session: "s-local", action: "restore", title: nil, ok: true, archived: false, error: nil, nodeId: nil)]
+        ))
+        XCTAssertEqual(browser.openedNodeId, peerA, "在 .sessionsResult 回来前 openedNodeId 仍持旧远端节点")
+
+        guard case let .sessions(catReq, _, _, _, _) = sent.last else { return XCTFail("expected .sessions request after restore") }
+        sent.removeAll()
+        browser.receive(.sessionsResult(request: catReq, serviceInstance: identity.serviceInstance, sessions: [localRow, remoteRow], total: 2, truncated: nil, error: nil))
+
+        XCTAssertEqual(browser.selected?.id, "s-local")
+        XCTAssertNil(browser.selected?.remoteNodeId)
+        XCTAssertNil(browser.openedNodeId, ".sessionsResult 变更 selection 后必须同步清理过期的 openedNodeId")
+        XCTAssertNil(browser.activeNodeId)
+        let inspectReq = sent.compactMap { req -> (session: String, nodeId: String?)? in
+            if case let .inspect(_, session, _, nodeId) = req { return (session, nodeId) }
+            return nil
+        }.last
+        XCTAssertEqual(inspectReq?.session, "s-local")
+        XCTAssertNil(inspectReq?.nodeId, "本地会话的 inspectSelection 不得误用过期 openedNodeId 路由到远端节点")
+
+        // 3. When a previously selected remote row disappears from .sessionsResult, openedNodeId also clears cleanly.
+        browser.selection = [remoteRow.routingKey]
+        browser.choose()
+        XCTAssertEqual(browser.openedNodeId, peerA)
+        sent.removeAll()
+        browser.refresh()
+        guard case let .sessions(catReq2, _, _, _, _) = sent.last else { return XCTFail("expected .sessions") }
+        browser.receive(.sessionsResult(request: catReq2, serviceInstance: identity.serviceInstance, sessions: [localRow], total: 1, truncated: nil, error: nil))
+        XCTAssertTrue(browser.selection.isEmpty)
+        XCTAssertNil(browser.openedNodeId)
+        XCTAssertNil(browser.activeNodeId)
+    }
+
+    @MainActor func testMP1_2ReconcileNodeFilterPreservesOnlinePeerAcrossTabSwitchesAndEmptyArchivedView() throws {
+        let peerA = String(repeating: "a", count: 64)
+        let peerB = String(repeating: "b", count: 64)
+        let entryNodeId = String(repeating: "e", count: 64)
+        let identity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let originA = WorkOrigin(nodeId: peerA, nodeName: "Mac mini", dataLocation: "/Users/mini/.magic", serviceInstance: "svc-mini", isRemote: true)
+        let localRow = NativeSession(id: "s-local", title: "本机会话", at: 100, workspace: ["/Users/mbp/proj"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
+        let localArchived = NativeSession(id: "s-local-arch", title: "本机已归档", at: 150, workspace: ["/Users/mbp/proj"], archived: true, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
+        let remoteRowA = NativeSession(id: "s-remote", title: "远端会话 A", at: 200, workspace: ["/Users/mini/proj"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: originA)
+
+        var sent: [NativeRequest] = []
+        let browser = SessionBrowserModel()
+        browser.send = { sent.append($0) }
+        browser.connect(identity: identity, current: true, works: [], onlinePeerIds: [peerA, peerB], onlinePeerNames: [peerA: "Mac mini", peerB: "Studio"])
+        browser.open(route: nil)
+        guard case let .sessions(initialReq, _, _, _, _) = sent.last else { return XCTFail("expected initial .sessions") }
+        browser.receive(.sessionsResult(request: initialReq, serviceInstance: identity.serviceInstance, sessions: [localRow, remoteRowA], total: 2, truncated: nil, error: nil))
+
+        // Select online peerA and switch to "已归档" (which clears rows = [] and sets loading = true).
+        browser.nodeFilter = peerA
+        browser.setCatalogFilter(.archived)
+        XCTAssertTrue(browser.archived)
+        XCTAssertTrue(browser.loading)
+        XCTAssertTrue(browser.rows.isEmpty)
+
+        // Projection update arriving mid-switch (loading && rows.isEmpty) MUST keep nodeFilter for online peerA.
+        browser.connect(identity: identity, current: true, works: [], onlinePeerIds: [peerA, peerB], onlinePeerNames: [peerA: "Mac mini", peerB: "Studio"])
+        XCTAssertEqual(browser.nodeFilter, peerA, "切标签加载中在线对端的 nodeFilter 不得被清空")
+        XCTAssertTrue(browser.showsNodePicker)
+        XCTAssertEqual(browser.nodeFilterLabel(for: peerA), "Mac mini")
+
+        // Archived catalog returns 0 archived sessions for peerA (only local archived row).
+        guard case let .sessions(archReq, archivedFlag, _, _, _) = sent.last else { return XCTFail("expected archived .sessions") }
+        XCTAssertEqual(archivedFlag, true)
+        browser.receive(.sessionsResult(request: archReq, serviceInstance: identity.serviceInstance, sessions: [localArchived], total: 1, truncated: nil, error: nil))
+        XCTAssertFalse(browser.loading)
+        XCTAssertEqual(browser.nodeFilter, peerA, "在线对端在已归档标签下有 0 条记录时不得清空 nodeFilter")
+        XCTAssertTrue(browser.availableRemoteNodes.isEmpty)
+        XCTAssertTrue(browser.showsNodePicker, "nodeFilter 非空时节点选择器必须保持渲染")
+        XCTAssertEqual(browser.nodeFilterLabel(for: peerA), "Mac mini", "rows 为空时节点选择器仍须显示在线对端名称")
+        XCTAssertTrue(browser.displayedRows.isEmpty)
+        XCTAssertEqual(browser.emptyStateText, "没有匹配的会话")
+
+        // When onlinePeerIds is present and non-empty, "local" filter also survives empty archived view.
+        browser.nodeFilter = "local"
+        browser.refresh()
+        guard case let .sessions(archReq2, _, _, _, _) = sent.last else { return XCTFail("expected refreshed archived .sessions") }
+        browser.receive(.sessionsResult(request: archReq2, serviceInstance: identity.serviceInstance, sessions: [], total: 0, truncated: nil, error: nil))
+        XCTAssertEqual(browser.nodeFilter, "local")
+        browser.connect(identity: identity, current: true, works: [], onlinePeerIds: [peerA, peerB], onlinePeerNames: [peerA: "Mac mini", peerB: "Studio"])
+        XCTAssertEqual(browser.nodeFilter, "local")
+
+        // Peer going offline MUST still reset nodeFilter via authoritative onlinePeerIds.
+        browser.nodeFilter = peerA
+        browser.updateCluster(identity: identity, onlinePeerIds: [peerB], onlinePeerNames: [peerB: "Studio"])
+        XCTAssertEqual(browser.nodeFilter, "", "对端离线后 nodeFilter 必须立即复位")
+
+        // Fallback when onlinePeerIds == nil: skip resetting while loading && rows.isEmpty, reset once loaded without peer.
+        let noClusterBrowser = SessionBrowserModel()
+        var noClusterSent: [NativeRequest] = []
+        noClusterBrowser.send = { noClusterSent.append($0) }
+        noClusterBrowser.connect(identity: identity, current: true, works: [], onlinePeerIds: nil)
+        noClusterBrowser.open(route: nil)
+        guard case let .sessions(req1, _, _, _, _) = noClusterSent.last else { return XCTFail("expected .sessions") }
+        noClusterBrowser.receive(.sessionsResult(request: req1, serviceInstance: identity.serviceInstance, sessions: [localRow, remoteRowA], total: 2, truncated: nil, error: nil))
+        noClusterBrowser.nodeFilter = peerA
+        noClusterBrowser.switchView(true)
+        XCTAssertTrue(noClusterBrowser.loading && noClusterBrowser.rows.isEmpty)
+        noClusterBrowser.connect(identity: identity, current: true, works: [], onlinePeerIds: nil)
+        XCTAssertEqual(noClusterBrowser.nodeFilter, peerA, "onlinePeerIds 为 nil 且 loading && rows.isEmpty 时不得提前清空")
+        guard case let .sessions(req2, _, _, _, _) = noClusterSent.last else { return XCTFail("expected archived .sessions") }
+        noClusterBrowser.receive(.sessionsResult(request: req2, serviceInstance: identity.serviceInstance, sessions: [localArchived], total: 1, truncated: nil, error: nil))
+        XCTAssertEqual(noClusterBrowser.nodeFilter, "", "onlinePeerIds 为 nil 且加载完成后无该远端节点时走兜底复位")
+    }
+
+    @MainActor func testMP1_3ColdLaunchLocalNotificationReNormalizesSelectionAndOpenedNodeIdOnConnectAndClusterAdopt() throws {
+        let localNodeId = String(repeating: "c", count: 64)
+        let identity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: localNodeId)
+        let baseWork = try work()
+        let notice = AttentionItem(id: "n-cold", session: "s-cold", kind: .done, at: 500, detail: "本地完成", unread: true, deliveredTo: [], fact: "f-cold")
+        let localWork = try changed(baseWork, [
+            "session": "s-cold", "title": "本机冷启任务", "state": "idle", "affected": false, "gen": NSNull(), "archived": false, "terminalOpen": false,
+            "currentNotice": JSONSerialization.jsonObject(with: JSONEncoder().encode(notice)),
+        ])
+        let localRow = NativeSession(id: "s-cold", title: "本机冷启任务", at: 500, workspace: ["/Users/mbp/proj"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
+        let route = NoticeRoute(nodeId: localNodeId, base: identity.base, serviceInstance: identity.serviceInstance, session: "s-cold", notice: notice)
+
+        // 1. Cold-launch click on local notification BEFORE connect(): identity is nil, so selection & openedNodeId initially hold localNodeId.
+        var sent: [NativeRequest] = []
+        let browser = SessionBrowserModel()
+        browser.send = { sent.append($0) }
+        browser.open(route: route)
+        XCTAssertEqual(browser.selection, [WorkKey(nodeId: localNodeId, session: "s-cold")])
+        XCTAssertEqual(browser.openedNodeId, localNodeId)
+        XCTAssertNotNil(browser.historyError)
+
+        // 2. connect(identity:) arrives with identity.nodeId == localNodeId -> MUST re-normalize selection & openedNodeId to nil and resolve detailWork/selected immediately!
+        sent.removeAll()
+        browser.connect(identity: identity, current: true, works: [localWork], onlinePeerIds: [])
+        XCTAssertEqual(browser.selection, [WorkKey(nodeId: nil, session: "s-cold")], "connect 采纳本机 nodeId 后 selection 必须归一化为 local")
+        XCTAssertNil(browser.openedNodeId, "connect 采纳本机 nodeId 后 openedNodeId 必须归一化为 nil")
+        XCTAssertNil(browser.activeNodeId)
+        XCTAssertNil(browser.historyError, "connect 后重新 locate 必须清除离线阶段残留的 historyError")
+        XCTAssertEqual(browser.detailWork?.routingKey, WorkKey(nodeId: nil, session: "s-cold"))
+        XCTAssertEqual(browser.selected?.id, "s-cold", "冷启本地通知必须立即解析到 selected，不能卡在「正在定位通知来源」")
+
+        // SwiftUI onChange(of: selection) calling choose() MUST recognize routeKey match and preserve route & detailWork.
+        browser.choose()
+        XCTAssertEqual(browser.route, route)
+        XCTAssertEqual(browser.detailWork?.session, "s-cold")
+
+        let locateInspect = sent.compactMap { req -> (request: String, session: String, nodeId: String?)? in
+            if case let .inspect(request, session, _, nodeId) = req { return (request, session, nodeId) }
+            return nil
+        }.last
+        XCTAssertEqual(locateInspect?.session, "s-cold")
+        XCTAssertNil(locateInspect?.nodeId, "本机冷启通知 locate 必须以 nodeId == nil 发送 native.inspect")
+
+        // .inspected normalizes openedNodeId and triggers local history load; .sessionsResult resolves to localRow.
+        sent.removeAll()
+        browser.receive(.inspected(request: try XCTUnwrap(locateInspect?.request), work: localWork, error: nil))
+        XCTAssertNil(browser.openedNodeId)
+        XCTAssertEqual(browser.selection, [WorkKey(nodeId: nil, session: "s-cold")])
+        XCTAssertTrue(sent.contains {
+            if case let .history(_, session, _, _, nodeId) = $0 { return session == "s-cold" && nodeId == nil }
+            return false
+        }, ".inspected 后必须以 nodeId == nil 拉取本机历史")
+
+        if case let .sessions(catReq, _, _, _, _) = sent.first(where: { if case .sessions = $0 { return true }; return false }) {
+            browser.receive(.sessionsResult(request: catReq, serviceInstance: identity.serviceInstance, sessions: [localRow], total: 1, truncated: nil, error: nil))
+            XCTAssertEqual(browser.selected?.id, "s-cold")
+            XCTAssertNil(browser.openedNodeId)
+        } else {
+            XCTFail("expected .sessions request after .inspected")
+        }
+
+        // 3. updateCluster adopting identity.nodeId also re-normalizes selectedByView & selectionAfterRefresh.
+        let prePairIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: nil)
+        let browser2 = SessionBrowserModel()
+        browser2.connect(identity: prePairIdentity, current: true, works: [localWork])
+        browser2.open(route: route)
+        XCTAssertEqual(browser2.selection, [WorkKey(nodeId: localNodeId, session: "s-cold")])
+        browser2.switchView(true) // stashes unnormalized selection into selectedByView[false]
+        browser2.updateCluster(identity: identity, onlinePeerIds: [])
+        browser2.switchView(false) // restores from selectedByView[false]
+        XCTAssertEqual(browser2.selection, [WorkKey(nodeId: nil, session: "s-cold")], "updateCluster 采纳本机 nodeId 后 selectedByView 也必须完成归一化")
+        XCTAssertNil(browser2.openedNodeId)
+    }
+
+    @MainActor func testEP1_8StopWireAndAppModelTargetServiceInstanceForRemoteAndLocalWork() async throws {
+        let peerA = String(repeating: "a", count: 64)
+
+        // 1. Wire JSON encoding/decoding: remote .stop includes targetServiceInstance; local .stop omits it.
+        let remoteStop = NativeRequest.stop(
+            request: "r-remote",
+            serviceInstance: "svc-entry",
+            session: "s-remote",
+            gen: 3,
+            nodeId: peerA,
+            targetServiceInstance: "svc-mini"
+        )
+        let remoteData = try JSONEncoder().encode(remoteStop)
+        let remoteJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: remoteData) as? [String: Any])
+        XCTAssertEqual(remoteJSON["t"] as? String, "native.stop")
+        XCTAssertEqual(remoteJSON["serviceInstance"] as? String, "svc-entry")
+        XCTAssertEqual(remoteJSON["nodeId"] as? String, peerA)
+        XCTAssertEqual(remoteJSON["targetServiceInstance"] as? String, "svc-mini")
+        XCTAssertEqual(try JSONDecoder().decode(NativeRequest.self, from: remoteData), remoteStop)
+
+        let localStop = NativeRequest.stop(
+            request: "r-local",
+            serviceInstance: "svc-entry",
+            session: "s-local",
+            gen: 1,
+            nodeId: nil,
+            targetServiceInstance: nil
+        )
+        let localData = try JSONEncoder().encode(localStop)
+        let localJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: localData) as? [String: Any])
+        XCTAssertEqual(localJSON["t"] as? String, "native.stop")
+        XCTAssertEqual(localJSON["serviceInstance"] as? String, "svc-entry")
+        XCTAssertNil(localJSON["nodeId"])
+        XCTAssertFalse(localJSON.keys.contains("targetServiceInstance"), "本地 native.stop 不得携带 targetServiceInstance")
+        XCTAssertEqual(try JSONDecoder().decode(NativeRequest.self, from: localData), localStop)
+
+        XCTAssertThrowsError(try JSONDecoder().decode(NativeRequest.self, from: Data("""
+        {"t":"native.stop","request":"r","serviceInstance":"svc-entry","session":"s1","gen":1,"nodeId":"\(peerA)","targetServiceInstance":"   "}
+        """.utf8)))
+
+        // 2. End-to-end AppModel.stop(_:): remote stop sends Entry serviceInstance + Worker targetServiceInstance; local stop omits targetServiceInstance.
+        let baseWork = try work()
+        let remoteOriginDict: [String: Any] = [
+            "nodeId": peerA,
+            "nodeName": "Mac mini",
+            "dataLocation": "/Users/mini/.magic",
+            "serviceInstance": "svc-mini",
+            "isRemote": true,
+        ]
+        let remoteRunning = try changed(baseWork, [
+            "session": "r-stop-target", "title": "远端运行", "state": "running", "affected": true, "gen": 4, "origin": remoteOriginDict,
+        ])
+        let localRunning = try changed(baseWork, [
+            "session": "l-stop-target", "title": "本机运行", "state": "running", "affected": true, "gen": 2,
+        ])
+        let staleRemoteOriginDict: [String: Any] = [
+            "nodeId": peerA,
+            "nodeName": "Mac mini",
+            "dataLocation": "/Users/mini/.magic",
+            "serviceInstance": "svc-mini-stale",
+            "isRemote": true,
+        ]
+        let staleRemoteRunning = try changed(baseWork, [
+            "session": "r-stop-target", "title": "远端旧实例", "state": "running", "affected": true, "gen": 4, "origin": staleRemoteOriginDict,
+        ])
+
+        let (model, room) = try controlledModel(options: ["observerControl": true])
+        defer { model.systemQuit {} }
+
+        model.start()
+        try await eventually { model.isCurrent }
+        let entryService = try XCTUnwrap(model.identity).serviceInstance
+        let remoteDict = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(remoteRunning)) as? [String: Any])
+        let localDict = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(localRunning)) as? [String: Any])
+        try observerCommand(room, [
+            "message": [
+                "t": "native.projection",
+                "projection": ["serviceInstance": entryService, "revision": 2, "accepting": true, "works": [localDict, remoteDict]],
+            ],
+        ])
+        try await eventually { model.works.count == 2 }
+
+        // Stale remote instance must be refused locally before sending.
+        model.stop(staleRemoteRunning)
+        XCTAssertEqual(model.actionMessage, "工作已结束或状态已改变，请重新核对。")
+
+        model.stop(remoteRunning)
+        model.stop(localRunning)
+        try await eventually {
+            let stopMessages = traces(room).compactMap { $0["message"] as? [String: Any] }.filter { $0["t"] as? String == "native.stop" }
+            return stopMessages.count == 2
+        }
+
+        let stopMessages = traces(room).compactMap { $0["message"] as? [String: Any] }.filter { $0["t"] as? String == "native.stop" }
+        let remoteMsg = try XCTUnwrap(stopMessages.first(where: { $0["session"] as? String == "r-stop-target" }))
+        XCTAssertEqual(remoteMsg["serviceInstance"] as? String, entryService)
+        XCTAssertEqual(remoteMsg["nodeId"] as? String, peerA)
+        XCTAssertEqual(remoteMsg["targetServiceInstance"] as? String, "svc-mini")
+
+        let localMsg = try XCTUnwrap(stopMessages.first(where: { $0["session"] as? String == "l-stop-target" }))
+        XCTAssertEqual(localMsg["serviceInstance"] as? String, entryService)
+        XCTAssertNil(localMsg["nodeId"])
+        XCTAssertFalse(localMsg.keys.contains("targetServiceInstance"))
+
+        var finished = false
+        model.requestQuit { finished = true }
+        try await eventually { finished }
+    }
 }

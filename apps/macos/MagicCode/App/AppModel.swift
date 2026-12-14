@@ -348,7 +348,13 @@ enum AppLanguage: String, CaseIterable {
             // A valid handshake restores the connection even when its snapshot is unchanged.
             if shutdownRequest == nil, let current = self.projection { phase = current.accepting ? .ready : .stopping }
             let effectiveIdentity = self.identity ?? received
-            sessions.connect(identity: effectiveIdentity, current: isCurrent, works: self.projection?.works ?? [], onlinePeerIds: onlinePeerIds(from: self.projection?.cluster))
+            sessions.connect(
+                identity: effectiveIdentity,
+                current: isCurrent,
+                works: self.projection?.works ?? [],
+                onlinePeerIds: onlinePeerIds(from: self.projection?.cluster),
+                onlinePeerNames: onlinePeerNames(from: self.projection?.cluster)
+            )
             if pendingWakeClusterReconnect {
                 pendingWakeClusterReconnect = false
                 triggerWakeClusterReconnect()
@@ -407,7 +413,11 @@ enum AppLanguage: String, CaseIterable {
             clusterBusy = !clusterRequests.isEmpty
             cluster = projection
             adoptClusterNodeId(projection.nodeId)
-            sessions.updateCluster(identity: identity, onlinePeerIds: onlinePeerIds(from: projection))
+            sessions.updateCluster(
+                identity: identity,
+                onlinePeerIds: onlinePeerIds(from: projection),
+                onlinePeerNames: onlinePeerNames(from: projection)
+            )
             if ok {
                 clusterError = nil
                 if isPairingReset {
@@ -570,6 +580,18 @@ enum AppLanguage: String, CaseIterable {
     private func onlinePeerIds(from cluster: ClusterProjection?) -> Set<String>? {
         cluster.map { Set($0.peers.filter { $0.state == .online }.map(\.nodeId)) }
     }
+    private func onlinePeerNames(from cluster: ClusterProjection?) -> [String: String]? {
+        cluster.map {
+            Dictionary(
+                $0.peers.filter { $0.state == .online }.map { peer in
+                    let label = peer.label?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let display = (label?.isEmpty == false) ? label! : peer.name
+                    return (peer.nodeId, display)
+                },
+                uniquingKeysWith: { _, last in last }
+            )
+        }
+    }
     private func adoptClusterNodeId(_ clusterNodeId: String?) {
         guard let existing = identity, let clusterNodeId, existing.nodeId != clusterNodeId else { return }
         identity = ServiceIdentity(
@@ -588,7 +610,13 @@ enum AppLanguage: String, CaseIterable {
         adoptClusterNodeId(value.cluster?.nodeId)
         if configurationChanged { readSettings() }
         list.update(value.works, interacting: panelVisible)
-        sessions.connect(identity: identity, current: value.accepting, works: value.works, onlinePeerIds: onlinePeerIds(from: value.cluster))
+        sessions.connect(
+            identity: identity,
+            current: value.accepting,
+            works: value.works,
+            onlinePeerIds: onlinePeerIds(from: value.cluster),
+            onlinePeerNames: onlinePeerNames(from: value.cluster)
+        )
         if shutdownRequest == nil { phase = value.accepting ? .ready : .stopping }
         if let identity, notificationGeneration == identity.serviceInstance { notifications.observe(value, identity: identity) }
     }
@@ -644,12 +672,21 @@ enum AppLanguage: String, CaseIterable {
     }
     func stop(_ work: NativeWork) {
         guard isCurrent, let gen = work.gen, let service = identity?.serviceInstance,
-              let current = works.first(where: { $0.routingKey == work.routingKey }), current.gen == gen, current.affected else {
+              let current = works.first(where: { $0.routingKey == work.routingKey }),
+              current.gen == gen, current.affected,
+              (!work.isRemote || current.origin?.serviceInstance == work.origin?.serviceInstance) else {
             actionMessage = "工作已结束或状态已改变，请重新核对。"; return
         }
         let request = UUID().uuidString; stoppingRequests[request] = work.session
         actionMessage = "正在停止任务…"
-        observer?.send(.stop(request: request, serviceInstance: service, session: work.session, gen: gen, nodeId: work.remoteNodeId))
+        observer?.send(.stop(
+            request: request,
+            serviceInstance: service,
+            session: work.session,
+            gen: gen,
+            nodeId: work.remoteNodeId,
+            targetServiceInstance: work.isRemote ? work.origin?.serviceInstance : nil
+        ))
     }
     func panelVisibility(_ visible: Bool) {
         panelVisible = visible; list.update(works, interacting: visible)

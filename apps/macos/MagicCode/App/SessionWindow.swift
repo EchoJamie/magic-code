@@ -89,16 +89,46 @@ import AppKit
     @Published private(set) var active = false
     private var visibleNotice: String?
     private var readNotice: String?
-    private var openedNodeId: String?
+    private(set) var openedNodeId: String?
     private var worksByKey: [WorkKey: NativeWork] = [:]
     private var selectedByView: [Bool: Set<WorkKey>] = [:]
     private var selectionAfterRefresh: Set<WorkKey>?
     private var workspaceNodes: [[String]: [String]] = [:]
     private var onlinePeerIds: Set<String>?
+    private var remoteNodeNames: [String: String] = [:]
 
     private func normalizedNodeId(_ nodeId: String?) -> String? {
         guard let nodeId, nodeId != identity?.nodeId else { return nil }
         return nodeId
+    }
+
+    private func normalizedKey(_ key: WorkKey) -> WorkKey {
+        WorkKey(nodeId: normalizedNodeId(key.nodeId), session: key.session)
+    }
+
+    private func normalizedKeys(_ keys: Set<WorkKey>) -> Set<WorkKey> {
+        Set(keys.map(normalizedKey))
+    }
+
+    private func normalizeLocalRoutingState() {
+        guard identity?.nodeId != nil else { return }
+        openedNodeId = normalizedNodeId(openedNodeId)
+        let normalizedSelection = normalizedKeys(selection)
+        if normalizedSelection != selection {
+            selection = normalizedSelection
+        }
+        for (view, keys) in selectedByView {
+            let normalized = normalizedKeys(keys)
+            if normalized != keys {
+                selectedByView[view] = normalized
+            }
+        }
+        if let pending = selectionAfterRefresh {
+            let normalized = normalizedKeys(pending)
+            if normalized != pending {
+                selectionAfterRefresh = normalized
+            }
+        }
     }
 
     func routeKey(for route: NoticeRoute) -> WorkKey {
@@ -145,6 +175,20 @@ import AppKit
         !availableRemoteNodes.isEmpty
     }
 
+    var showsNodePicker: Bool {
+        hasRemoteSessions || !nodeFilter.isEmpty
+    }
+
+    func nodeFilterLabel(for nodeId: String) -> String {
+        if let found = availableRemoteNodes.first(where: { $0.id == nodeId }) {
+            return found.name
+        }
+        if let known = remoteNodeNames[nodeId], !known.isEmpty {
+            return known
+        }
+        return "筛选节点（\(String(nodeId.prefix(8)))）"
+    }
+
     var emptyStateText: String {
         if !search.isEmpty || !workspace.isEmpty || !nodeFilter.isEmpty {
             return "没有匹配的会话"
@@ -185,16 +229,24 @@ import AppKit
     private func reconcileNodeFilter(catalogFiltered: Bool) {
         guard !nodeFilter.isEmpty else { return }
         if nodeFilter == "local" {
-            if !hasRemoteSessions && (!catalogFiltered || onlinePeerIds?.isEmpty == true) {
+            if let onlinePeerIds {
+                if onlinePeerIds.isEmpty && !hasRemoteSessions {
+                    nodeFilter = ""
+                }
+                return
+            }
+            if !(loading && rows.isEmpty) && !catalogFiltered && !hasRemoteSessions {
                 nodeFilter = ""
             }
             return
         }
-        if let onlinePeerIds, !onlinePeerIds.contains(nodeFilter) {
-            nodeFilter = ""
+        if let onlinePeerIds {
+            if !onlinePeerIds.contains(nodeFilter) {
+                nodeFilter = ""
+            }
             return
         }
-        if !catalogFiltered && (!hasRemoteSessions || !availableRemoteNodes.contains(where: { $0.id == nodeFilter })) {
+        if !(loading && rows.isEmpty) && !catalogFiltered && (!hasRemoteSessions || !availableRemoteNodes.contains(where: { $0.id == nodeFilter })) {
             nodeFilter = ""
         }
     }
@@ -253,11 +305,25 @@ import AppKit
         }
     }
 
-    func connect(identity: ServiceIdentity?, current: Bool, works: [NativeWork], onlinePeerIds: Set<String>? = nil) {
-        if self.identity?.serviceInstance != identity?.serviceInstance { disconnect() }
+    func connect(identity: ServiceIdentity?, current: Bool, works: [NativeWork], onlinePeerIds: Set<String>? = nil, onlinePeerNames: [String: String]? = nil) {
+        if self.identity?.serviceInstance != identity?.serviceInstance {
+            disconnect()
+            remoteNodeNames = [:]
+        }
         let previousWorksByKey = worksByKey
         let previousRemoteNodeIds = Set(previousWorksByKey.values.compactMap(\.remoteNodeId))
         self.identity = identity; online = current
+        normalizeLocalRoutingState()
+        if let onlinePeerNames {
+            for (nodeId, name) in onlinePeerNames {
+                remoteNodeNames[nodeId] = name
+            }
+        }
+        for work in works {
+            if let nodeId = work.remoteNodeId, let name = work.remoteNodeName {
+                remoteNodeNames[nodeId] = name
+            }
+        }
         if let onlinePeerIds {
             self.onlinePeerIds = onlinePeerIds
         } else if !current {
@@ -291,9 +357,18 @@ import AppKit
         }
     }
 
-    func updateCluster(identity: ServiceIdentity?, onlinePeerIds: Set<String>?) {
+    func updateCluster(identity: ServiceIdentity?, onlinePeerIds: Set<String>?, onlinePeerNames: [String: String]? = nil) {
         if let identity, self.identity?.serviceInstance == identity.serviceInstance {
             self.identity = identity
+            normalizeLocalRoutingState()
+            if detailWork == nil, let key = readingKey, let fresh = worksByKey[key] {
+                detailWork = fresh
+            }
+        }
+        if let onlinePeerNames {
+            for (nodeId, name) in onlinePeerNames {
+                remoteNodeNames[nodeId] = name
+            }
         }
         if let onlinePeerIds {
             self.onlinePeerIds = onlinePeerIds
@@ -398,7 +473,7 @@ import AppKit
             self.route = nil
             detailWork = nil
         }
-        openedNodeId = selectedKey?.nodeId
+        openedNodeId = normalizedNodeId(selectedKey?.nodeId)
         resetMemory()
         inspectRequest = nil; readNotice = nil; memberSession = nil; selectedWorkNodeId = nil
         entries = []; events = []; next = nil; done = false; historyError = nil; historyRequest = nil; reading = false; historyRetries = 0; rename = nil; visibleNotice = nil
@@ -523,7 +598,7 @@ import AppKit
     private func inspectSelection() {
         guard route == nil, online, let selected, inspectRequest == nil else { return }
         let request = UUID().uuidString; inspectRequest = request
-        send?(.inspect(request: request, session: selected.id, notice: nil, nodeId: selected.remoteNodeId ?? openedNodeId)); expire(request)
+        send?(.inspect(request: request, session: selected.id, notice: nil, nodeId: selected.remoteNodeId)); expire(request)
     }
 
     func retryLocation() { locate() }
@@ -535,8 +610,9 @@ import AppKit
             historyError = "通知属于另一数据位置：\(route.base)。请在设置中明确切换后读取。"; return
         }
         // Old callbacks may read their source, but must never acknowledge a new Engine instance.
+        historyError = nil
         let request = UUID().uuidString; inspectRequest = request
-        let targetNodeId = route.nodeId == identity.nodeId ? nil : route.nodeId
+        let targetNodeId = normalizedNodeId(route.nodeId)
         send?(.inspect(request: request, session: route.session, notice: nil, nodeId: targetNodeId)); expire(request)
     }
 
@@ -665,6 +741,9 @@ import AppKit
             }
             rows = kept + added
             for row in sessions {
+                if let nodeId = row.remoteNodeId, let name = row.remoteNodeName {
+                    remoteNodeNames[nodeId] = name
+                }
                 guard let roots = row.workspace, !roots.isEmpty else { continue }
                 if !workspaces.contains(roots) { workspaces.append(roots) }
                 let label = row.remoteNodeName ?? "本机"
@@ -674,17 +753,22 @@ import AppKit
                     workspaceNodes[roots] = nodes
                 }
             }
-            if let pending = selectionAfterRefresh { selection = pending; selectionAfterRefresh = nil }
+            if let pending = selectionAfterRefresh {
+                selection = normalizedKeys(pending)
+                selectionAfterRefresh = nil
+                openedNodeId = selection.count == 1 ? selection.first?.nodeId : nil
+            }
             let catalogFiltered = !search.isEmpty || !workspace.isEmpty
             reconcileNodeFilter(catalogFiltered: catalogFiltered)
             if route == nil {
                 selection.formIntersection(Set(rows.map(\.routingKey)))
+                openedNodeId = selected?.remoteNodeId
                 detailWork = selected.flatMap { work(for: $0.id, nodeId: $0.remoteNodeId) }
                 inspectSelection()
                 if historyExpanded && selected != nil && entries.isEmpty && !done && !reading && historyRetries < 3 && historyError == nil { history() }
             } else if let remoteId = detailWork?.remoteNodeId {
                 let peerOfflineByCluster = onlinePeerIds.map { !$0.contains(remoteId) } ?? false
-                if peerOfflineByCluster || (!catalogFiltered && !availableRemoteNodes.contains(where: { $0.id == remoteId }) && !rows.contains(where: { $0.remoteNodeId == remoteId })) {
+                if peerOfflineByCluster || (onlinePeerIds == nil && !catalogFiltered && !availableRemoteNodes.contains(where: { $0.id == remoteId }) && !rows.contains(where: { $0.remoteNodeId == remoteId })) {
                     detailWork = nil
                 }
             }
@@ -692,6 +776,7 @@ import AppKit
             guard request == inspectRequest, online else { return }; inspectRequest = nil
             guard let work, work.routingKey == readingKey else { historyError = error ?? "来源会话暂不可达"; return }
             detailWork = work
+            openedNodeId = normalizedNodeId(work.remoteNodeId)
             if route != nil {
                 archived = work.archived; catalogFilter = work.archived ? .archived : .all
                 selection = [work.routingKey]; selectionAfterRefresh = selection
@@ -785,7 +870,7 @@ struct SessionWindow: View {
                 }
             }
             .frame(maxWidth: 180)
-            if model.hasRemoteSessions || !model.nodeFilter.isEmpty {
+            if model.showsNodePicker {
                 Picker("节点", selection: $model.nodeFilter) {
                     Text("全部节点").tag("")
                     Text("本机").tag("local")
@@ -794,7 +879,7 @@ struct SessionWindow: View {
                     }
                     if !model.nodeFilter.isEmpty && model.nodeFilter != "local" &&
                         !model.availableRemoteNodes.contains(where: { $0.id == model.nodeFilter }) {
-                        Text("筛选节点（\(String(model.nodeFilter.prefix(8)))）").tag(model.nodeFilter)
+                        Text(model.nodeFilterLabel(for: model.nodeFilter)).tag(model.nodeFilter)
                     }
                 }
                 .frame(maxWidth: 120)
@@ -921,7 +1006,7 @@ struct SessionWindow: View {
                             Text(model.workspaceLabel(for: roots)).tag(roots)
                         }
                     }.labelsHidden().frame(maxWidth: 150)
-                    if model.hasRemoteSessions || !model.nodeFilter.isEmpty {
+                    if model.showsNodePicker {
                         Picker("节点", selection: $model.nodeFilter) {
                             Text("全部节点").tag("")
                             Text("本机").tag("local")
@@ -930,7 +1015,7 @@ struct SessionWindow: View {
                             }
                             if !model.nodeFilter.isEmpty && model.nodeFilter != "local" &&
                                 !model.availableRemoteNodes.contains(where: { $0.id == model.nodeFilter }) {
-                                Text("筛选节点（\(String(model.nodeFilter.prefix(8)))）").tag(model.nodeFilter)
+                                Text(model.nodeFilterLabel(for: model.nodeFilter)).tag(model.nodeFilter)
                             }
                         }.labelsHidden().frame(maxWidth: 110)
                     }

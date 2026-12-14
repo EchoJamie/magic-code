@@ -889,7 +889,7 @@ enum NativeRequest: Codable, Equatable {
     case runtimeRead(request: String)
     case runtimeReconnect(request: String, serviceInstance: String, session: String, gen: Int, name: String, nodeId: String? = nil)
     case inspect(request: String, session: String, notice: String?, nodeId: String? = nil)
-    case stop(request: String, serviceInstance: String, session: String, gen: Int, nodeId: String? = nil)
+    case stop(request: String, serviceInstance: String, session: String, gen: Int, nodeId: String? = nil, targetServiceInstance: String? = nil)
     case read(serviceInstance: String, ids: [String], nodeId: String? = nil)
     case delivered(serviceInstance: String, receiver: String?, ids: [String], nodeId: String? = nil)
     case sessions(request: String, archived: Bool?, workspace: [String]?, search: String?, nodeId: String? = nil)
@@ -900,7 +900,7 @@ enum NativeRequest: Codable, Equatable {
     case resolveCollaboration(request: String, serviceInstance: String, session: String, delegation: Int, action: String, nodeId: String? = nil)
     case clusterAction(request: String, serviceInstance: String, action: ClusterAction)
     private enum Keys: String, CodingKey {
-        case query, path, cursor, limit, inputRef, offset, knowledge, after, archived, items, search, workspace, t, role, `protocol`, version, source, base, request, session, notice, serviceInstance, gen, ids, receiver, name, identity, idleOnly
+        case query, path, cursor, limit, inputRef, offset, knowledge, after, archived, items, search, workspace, t, role, `protocol`, version, source, base, request, session, notice, serviceInstance, targetServiceInstance, gen, ids, receiver, name, identity, idleOnly
         case answer, action, text, delegation, nodeId
     }
     init(from decoder: Decoder) throws {
@@ -921,7 +921,19 @@ enum NativeRequest: Codable, Equatable {
         case "native.engine.stop": self = .engineStop(request: try c.decode(String.self, forKey: .request), identity: try c.decode(ServiceIdentity.self, forKey: .identity), idleOnly: try c.decodeOptional(Bool.self, forKey: .idleOnly))
         case "native.refresh": self = .refresh
         case "native.inspect": self = .inspect(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), notice: try c.decodeOptional(String.self, forKey: .notice), nodeId: nodeId)
-        case "native.stop": self = .stop(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), gen: try c.decode(Int.self, forKey: .gen), nodeId: nodeId)
+        case "native.stop":
+            let targetServiceInstance = try c.decodeOptional(String.self, forKey: .targetServiceInstance)
+            if let targetServiceInstance, targetServiceInstance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw WireError.invalid("目标服务实例标识无效")
+            }
+            self = .stop(
+                request: try c.decode(String.self, forKey: .request),
+                serviceInstance: try c.decode(String.self, forKey: .serviceInstance),
+                session: try c.decode(String.self, forKey: .session),
+                gen: try c.decode(Int.self, forKey: .gen),
+                nodeId: nodeId,
+                targetServiceInstance: targetServiceInstance
+            )
         case "native.read": self = .read(serviceInstance: try c.decode(String.self, forKey: .serviceInstance), ids: try c.decode([String].self, forKey: .ids), nodeId: nodeId)
         case "native.delivered": self = .delivered(serviceInstance: try c.decode(String.self, forKey: .serviceInstance), receiver: try c.decodeOptional(String.self, forKey: .receiver), ids: try c.decode([String].self, forKey: .ids), nodeId: nodeId)
         case "native.question.answer":
@@ -1005,13 +1017,14 @@ enum NativeRequest: Codable, Equatable {
             try c.encode(session, forKey: .session)
             try c.encodeIfPresent(notice, forKey: .notice)
             try c.encodeIfPresent(nodeId, forKey: .nodeId)
-        case let .stop(request, serviceInstance, session, gen, nodeId):
+        case let .stop(request, serviceInstance, session, gen, nodeId, targetServiceInstance):
             try c.encode("native.stop", forKey: .t)
             try c.encode(request, forKey: .request)
             try c.encode(serviceInstance, forKey: .serviceInstance)
             try c.encode(session, forKey: .session)
             try c.encode(gen, forKey: .gen)
             try c.encodeIfPresent(nodeId, forKey: .nodeId)
+            try c.encodeIfPresent(targetServiceInstance, forKey: .targetServiceInstance)
         case let .read(serviceInstance, ids, nodeId):
             try c.encode("native.read", forKey: .t)
             try c.encode(serviceInstance, forKey: .serviceInstance)
