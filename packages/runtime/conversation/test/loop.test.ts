@@ -215,8 +215,10 @@ describe('主循环 · 提示词装配', () => {
 })
 
 describe('主循环 · 同轮多工具', () => {
-  test('并发发起——三条命令同时在跑；回填按调用序', async () => {
+  test('串行发起——多条 exec 命令按调用序严格串行执行；回填按调用序', async () => {
     const timeline: string[] = []
+    let active = 0
+    let maxConcurrent = 0
     const stage = makeStage({
       turns: [
         {
@@ -231,10 +233,12 @@ describe('主循环 · 同轮多工具', () => {
       handlers: {
         exec: async (call) => {
           const command = String(call.args.command)
+          active += 1
+          maxConcurrent = Math.max(maxConcurrent, active)
           timeline.push(`开始 ${command}`)
-          // 真并发的话这里会交错：三条都开始，再按注册序结束
           await new Promise((resolve) => setTimeout(resolve, 0))
           timeline.push(`结束 ${command}`)
+          active -= 1
           return { ok: true, output: `跑了 ${command}` }
         },
       },
@@ -242,12 +246,13 @@ describe('主循环 · 同轮多工具', () => {
 
     expect(await run(makeLoopRuntime(stage), '三件事')).toBe('settled')
 
+    expect(maxConcurrent).toBe(1)
     expect(timeline).toEqual([
       '开始 a',
-      '开始 b',
-      '开始 c',
       '结束 a',
+      '开始 b',
       '结束 b',
+      '开始 c',
       '结束 c',
     ])
 
@@ -509,8 +514,8 @@ describe('主循环 · D6（空 assistant 条目）', () => {
         { text: '读完了' },
       ],
       definitions: [
-        { name: 'read', summary: '读', parameters: {}, danger: { level: 'light' } },
-        { name: 'grep', summary: '搜', parameters: {}, danger: { level: 'light' } },
+        { name: 'read', summary: '读', parameters: {}, danger: { level: 'light' }, readOnly: true },
+        { name: 'grep', summary: '搜', parameters: {}, danger: { level: 'light' }, readOnly: true },
       ],
       handlers: {
         read: async () => {

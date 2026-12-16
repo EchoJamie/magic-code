@@ -13,19 +13,19 @@ const dependencySchema = { type: 'array', items: { type: 'object', required: ['i
 /** 咨询成员只装配读工具；写入端口同时校验身份，避免仅靠工具列表阻止越权。 */
 export function defineKnowledgeTools(access: KnowledgeAccess, writable: boolean): readonly ToolDefinition[] {
   const search = defineTool({
-    spec: { name: 'knowledge_search', summary: '查找当前范围的知识；可改写中文别称/英文查找词，不给查询则按主题分页发现。候选须核对成立条件后采用。', danger: { level: 'light' },
+    spec: { name: 'knowledge_search', summary: '查找当前范围的知识；可改写中文别称/英文查找词，不给查询则按主题分页发现。候选须核对成立条件后采用。', danger: { level: 'light' }, readOnly: true,
       parameters: { type: 'object', properties: { query: { type: 'string' }, topic: { type: 'string' }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 100 } } } },
     prepare(args) { return args as KnowledgeQuery & Record<string, unknown> },
     run(query) { try { const page = access.search(query); return { ok: true, output: JSON.stringify({ ...page, knowledge: page.items.map(({ id, revision }) => ({ id, revision })) }) } } catch (error) { return refused(knowledgeSearchFailedOutput(reasonOf(error))) } },
   })
   const read = defineTool({
-    spec: { name: 'knowledge_read', summary: '按真实 id 精读最新知识、修订、条件及来源。纠正前必须先读；待判断或失效内容不能直接采用。', danger: { level: 'light' },
+    spec: { name: 'knowledge_read', summary: '按真实 id 精读最新知识、修订、条件及来源。纠正前必须先读；待判断或失效内容不能直接采用。', danger: { level: 'light' }, readOnly: true,
       parameters: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } } },
     prepare(args) { return { id: requiredText(args.id, 'id') } },
     run({ id }) { const item = access.read(id); return item === undefined ? refused(knowledgeReadMissOutput('知识不存在或不在当前范围')) : { ok: true, output: JSON.stringify({ ...item, knowledge: [{ id: item.id, revision: item.revision }] }) } },
   })
   const source = defineTool({
-    spec: { name: 'knowledge_source', summary: '读取所选知识的一条具体证据，可按返回 next 继续分页；不会开放来源会话的其他历史。', danger: { level: 'light' },
+    spec: { name: 'knowledge_source', summary: '读取所选知识的一条具体证据，可按返回 next 继续分页；不会开放来源会话的其他历史。', danger: { level: 'light' }, readOnly: true,
       parameters: { type: 'object', required: ['id', 'session', 'entry'], properties: { id: { type: 'string' }, ...sourceProperties, limit: { type: 'integer', minimum: 1 } } } },
     prepare(args) {
       const id = requiredText(args.id, 'id')

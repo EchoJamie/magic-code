@@ -25,6 +25,9 @@ import { byteLength } from './blobs.ts'
 import {
   editAmbiguousOutput,
   editDoneOutput,
+  editItemAmbiguousOutput,
+  editItemNotFoundOutput,
+  editItemSameOutput,
   editTooLargeOutput,
   missingRequiredFieldOutput,
   OUTPUT_CONTENT_REQUIRED,
@@ -38,8 +41,8 @@ import {
   writeDoneOutput,
 } from './messages.ts'
 import { defineTool } from './registry.ts'
-import type { ToolDefinition, ToolRunResult } from './registry.ts'
-import { refused, reasonOf, rowOf } from './toolkit.ts'
+import type { ToolDefinition, ToolRunContext, ToolRunResult } from './registry.ts'
+import { refused, reasonOf, specFromRow } from './toolkit.ts'
 
 // ══ read ══════════════════════════════════════════════════════════════
 
@@ -108,10 +111,8 @@ function composeRead(result: ReadResult): string {
 
 /** 造 `read` 的工具定义。 */
 export function defineReadTool(): ToolDefinition {
-  const row = rowOf('read')
-
   return defineTool({
-    spec: { name: row.name, summary: row.summary, parameters: READ_PARAMETERS, danger: row.danger },
+    spec: specFromRow('read', READ_PARAMETERS),
 
     prepare(args) {
       const path = requireText('read', 'path', args, READ_PARAMETERS.required, OUTPUT_PATH_REQUIRED)
@@ -163,10 +164,8 @@ const WRITE_PARAMETERS = {
  * 不可绕过（技术方案 · 工具域规则）。
  */
 export function defineWriteTool(): ToolDefinition {
-  const row = rowOf('write')
-
   return defineTool({
-    spec: { name: row.name, summary: row.summary, parameters: WRITE_PARAMETERS, danger: row.danger },
+    spec: specFromRow('write', WRITE_PARAMETERS),
 
     prepare(args) {
       const path = requireText('write', 'path', args, WRITE_PARAMETERS.required, OUTPUT_PATH_REQUIRED)
@@ -189,10 +188,28 @@ export function defineWriteTool(): ToolDefinition {
 
 // ══ edit ══════════════════════════════════════════════════════════════
 
+const EDIT_ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    old: {
+      type: 'string',
+      minLength: 1,
+      description: '该处待替换原文（非空，含缩进与换行，逐字符比对）——须在当前文本状态中唯一出现',
+    },
+    new: {
+      type: 'string',
+      description: '该处替换为——空串＝删除该段',
+    },
+  },
+  required: ['old', 'new'],
+  additionalProperties: false,
+} as const
+
 const EDIT_PARAMETERS = {
   type: 'object',
   description:
-    '串替换编辑：old 必须在文件中**唯一**出现，否则整个调用不改动文件并报错（要改多处就先给足上下文、逐个改）。',
+    '串替换编辑：支持单处替换 { path, old, new } 或同文件多处原子替换 { path, edits: [{ old, new }, ...] }（两种写法二选一，不可混用）。' +
+    '每处 old 必须在当前文本中唯一出现；多处替换按顺序在内存中依次应用，任一项失配、匹配多处或 old === new 时整体不改动文件并报错。',
   properties: {
     path: {
       type: 'string',
@@ -200,14 +217,20 @@ const EDIT_PARAMETERS = {
     },
     old: {
       type: 'string',
-      description: '待替换的原文——须在文件中唯一出现（含缩进与换行，逐字符比对）',
+      description: '单处替换时的待替换原文——须在文件中唯一出现（含缩进与换行，逐字符比对）；与 edits 二选一',
     },
     new: {
       type: 'string',
-      description: '替换为——空串＝删除该段',
+      description: '单处替换时的目标文本——空串＝删除该段；需与 old 成对提供',
+    },
+    edits: {
+      type: 'array',
+      minItems: 1,
+      description: '同文件多处原子替换列表——按顺序依次应用；任一项失败则整体回滚不写入。与顶层 old/new 二选一',
+      items: EDIT_ITEM_SCHEMA,
     },
   },
-  required: ['path', 'old', 'new'],
+  required: ['path'],
   additionalProperties: false,
 } as const
 
@@ -268,43 +291,119 @@ function requireString(
   return value
 }
 
+type EditStep = { readonly old: string; readonly new: string }
+
+const EDIT_SINGLE_REQUIRED = ['path', 'old', 'new'] as const
+
+function parseEditSteps(raw: unknown): readonly EditStep[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error('参数错误（edit）：edits 须为非空数组')
+  }
+  return raw.map((item, index) => {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      throw new Error(`参数错误（edit）：edits[${index}] 须为包含 old 与 new 的对象`)
+    }
+    const record = item as Readonly<Record<string, unknown>>
+    const old = record['old']
+    if (old === undefined) throw new Error(`参数错误（edit）：edits[${index}] 缺少必填字段 old`)
+    if (!isText(old)) throw new Error(`参数错误（edit）：edits[${index}].old 须为非空字符串`)
+
+    const replacement = record['new']
+    if (replacement === undefined) throw new Error(`参数错误（edit）：edits[${index}] 缺少必填字段 new`)
+    if (typeof replacement !== 'string') throw new Error(`参数错误（edit）：edits[${index}].new 须为字符串`)
+
+    return { old, new: replacement }
+  })
+}
+
+async function readForEdit(
+  sandbox: ToolRunContext['sandbox'],
+  path: string,
+  signal: AbortSignal | undefined,
+): Promise<{ readonly ok: true; readonly content: string } | { readonly ok: false; readonly output: string }> {
+  let current = await sandbox.read(path, { maxBytes: EDIT_MAX_READ_BYTES })
+  if (current.note === undefined) {
+    if (current.truncated === true) return { ok: false, output: editTooLargeOutput(EDIT_MAX_READ_BYTES) }
+    return { ok: true, content: current.content }
+  }
+  let full = current.content
+  while (current.truncated === true) {
+    if (signal?.aborted) return { ok: false, output: '已取消——文件未改' }
+    const nextFrom = current.note?.next
+    if (nextFrom === undefined || nextFrom <= current.note!.from || byteLength(full) > EDIT_MAX_READ_BYTES) {
+      return { ok: false, output: editTooLargeOutput(EDIT_MAX_READ_BYTES) }
+    }
+    current = await sandbox.read(path, { from: nextFrom })
+    full += current.content
+  }
+  if (byteLength(full) > EDIT_MAX_READ_BYTES) {
+    return { ok: false, output: editTooLargeOutput(EDIT_MAX_READ_BYTES) }
+  }
+  return { ok: true, content: full }
+}
+
+function applyEditsSequentially(
+  original: string,
+  edits: readonly EditStep[],
+  mode: 'single' | 'multi',
+): { readonly ok: true; readonly text: string } | { readonly ok: false; readonly output: string } {
+  let text = original
+  for (const [index, item] of edits.entries()) {
+    if (item.old === item.new) {
+      return { ok: false, output: mode === 'single' ? OUTPUT_EDIT_SAME : editItemSameOutput(index) }
+    }
+    const count = countOccurrences(text, item.old)
+    if (count === 0) {
+      return { ok: false, output: mode === 'single' ? OUTPUT_EDIT_NOT_FOUND : editItemNotFoundOutput(index) }
+    }
+    if (count > 1) {
+      return { ok: false, output: mode === 'single' ? editAmbiguousOutput(count) : editItemAmbiguousOutput(index, count) }
+    }
+    const position = text.indexOf(item.old)
+    text = replaceOnce(text, item.old, item.new, position)
+  }
+  return { ok: true, text }
+}
+
 /** 造 `edit` 的工具定义。 */
 export function defineEditTool(): ToolDefinition {
-  const row = rowOf('edit')
-
   return defineTool({
-    spec: { name: row.name, summary: row.summary, parameters: EDIT_PARAMETERS, danger: row.danger },
+    spec: specFromRow('edit', EDIT_PARAMETERS),
 
     prepare(args) {
-      const path = requireText('edit', 'path', args, EDIT_PARAMETERS.required, OUTPUT_PATH_REQUIRED)
-      const old = requireText('edit', 'old', args, EDIT_PARAMETERS.required, OUTPUT_OLD_REQUIRED)
-      const replacement = requireString('edit', 'new', args, EDIT_PARAMETERS.required, OUTPUT_NEW_REQUIRED)
+      const hasEdits = args['edits'] !== undefined
+      const path = requireText('edit', 'path', args, hasEdits ? EDIT_PARAMETERS.required : EDIT_SINGLE_REQUIRED, OUTPUT_PATH_REQUIRED)
+      if (hasEdits) {
+        if (args['old'] !== undefined || args['new'] !== undefined) {
+          throw new Error('参数错误（edit）：edits 与顶层 old/new 不可同时提供——单处改用 { path, old, new }，多处改用 { path, edits }')
+        }
+        return { path, mode: 'multi' as const, edits: parseEditSteps(args['edits']) }
+      }
+
+      const old = requireText('edit', 'old', args, EDIT_SINGLE_REQUIRED, OUTPUT_OLD_REQUIRED)
+      const replacement = requireString('edit', 'new', args, EDIT_SINGLE_REQUIRED, OUTPUT_NEW_REQUIRED)
       if (replacement === old) throw new Error(OUTPUT_EDIT_SAME)
 
-      return { path, old, new: replacement }
+      return { path, mode: 'single' as const, edits: [{ old, new: replacement }] }
     },
-    async run({ path, old, new: replacement }, ctx): Promise<ToolRunResult> {
+    async run({ path, mode, edits }, ctx): Promise<ToolRunResult> {
       try {
-        if (ctx.sandbox.edit !== undefined) {
-          await ctx.sandbox.edit(path, old, replacement)
+        if (mode === 'single' && ctx.sandbox.edit !== undefined) {
+          const first = edits[0]!
+          await ctx.sandbox.edit(path, first.old, first.new)
           return { ok: true, output: editDoneOutput(path) }
         }
         // 显式放大读取上限（沙箱缺省 64 KiB 对源码文件偏小）——见 EDIT_MAX_READ_BYTES
-        const current = await ctx.sandbox.read(path, { maxBytes: EDIT_MAX_READ_BYTES })
+        const read = await readForEdit(ctx.sandbox, path, ctx.signal)
+        if (!read.ok) return refused(read.output)
 
-        // 放大之后**仍**截断 ⇒ 改完写回去会抹掉文件尾巴。**先拒**——这是唯一一处
-        // 「宁可做不成也不能做错」的分支（截断是读取上限，不是文件的问题）。
-        if (current.truncated === true) return refused(editTooLargeOutput(EDIT_MAX_READ_BYTES))
+        const applied = applyEditsSequentially(read.content, edits, mode)
+        if (!applied.ok) return refused(applied.output)
 
-        const count = countOccurrences(current.content, old)
-        if (count === 0) return refused(OUTPUT_EDIT_NOT_FOUND)
-        if (count > 1) return refused(editAmbiguousOutput(count))
-
-        const index = current.content.indexOf(old)
         if (ctx.signal?.aborted) return refused('已取消——文件未改')
-        await ctx.sandbox.write(path, { text: replaceOnce(current.content, old, replacement, index) }, { expectedContent: current.content })
+        await ctx.sandbox.write(path, { text: applied.text }, { expectedContent: read.content })
 
-        return { ok: true, output: editDoneOutput(path) }
+        return { ok: true, output: editDoneOutput(path, edits.length) }
       } catch (error) {
         /**
          * 原文照回填（不再缀 `编辑失败：`）——**这一支原先形制不一样**：读 / 写 / 列目录

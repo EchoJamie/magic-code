@@ -55,7 +55,7 @@ import {
 } from './messages.ts'
 import { defineTool } from './registry.ts'
 import type { ToolDefinition, ToolRunContext, ToolRunResult } from './registry.ts'
-import { refused, rowOf } from './toolkit.ts'
+import { refused, specFromRow } from './toolkit.ts'
 
 /**
  * 输出上限常量——每道流各 64 KiB（**每道流各自计**照 U05 口径）。
@@ -280,9 +280,8 @@ async function authenticateSudo(
 
 /** 造 `exec` 的工具定义。 */
 export function defineExecTool(): ToolDefinition {
-  const row = rowOf('exec')
   return defineTool({
-    spec: { name: row.name, summary: row.summary, parameters: EXEC_PARAMETERS_WITH_BACKGROUND, danger: row.danger },
+    spec: specFromRow('exec', EXEC_PARAMETERS_WITH_BACKGROUND),
     prepare(args) {
       const command = args.command
       if (typeof command !== 'string' || command.trim() === '') throw new Error(execNoCommandOutput(Object.keys(args)))

@@ -10,7 +10,16 @@
 
 import { describe, expect, test } from 'bun:test'
 import { TOOLSET_V1 } from '@magic/contracts'
+import { defineAgentTools } from '../src/agent-tools.ts'
+import { defineBackgroundTools } from '../src/background-tools.ts'
 import type { ToolDefinition } from '../src/index.ts'
+import { defineKnowledgeTools } from '../src/knowledge-tools.ts'
+import { defineSourceTool } from '../src/memory-tools.ts'
+import { definePlanTools } from '../src/plan-tools.ts'
+import { defineSkillTool } from '../src/skill-tool.ts'
+import { defineWebFetchTool } from '../src/web-fetch-tool.ts'
+import { defineWebSearchTool } from '../src/web-search-tool.ts'
+import { defineWorktreeTools } from '../src/worktree-tools.ts'
 import { makeToolDeps } from './helpers.ts'
 
 /** 一个最小的自定义工具——验「注册」这条机制真的通。 */
@@ -56,8 +65,8 @@ describe('定义与注册', () => {
     expect(keysOf('read')).toEqual({ properties: ['from', 'lines', 'path'], required: ['path'] })
     expect(keysOf('write')).toEqual({ properties: ['path', 'content'], required: ['path', 'content'] })
     expect(keysOf('edit')).toEqual({
-      properties: ['path', 'old', 'new'],
-      required: ['path', 'old', 'new'],
+      properties: ['path', 'old', 'new', 'edits'],
+      required: ['path'],
     })
     expect(keysOf('grep')).toEqual({ properties: ['pattern', 'path', 'include', 'context'], required: ['pattern'] })
     expect(keysOf('glob')).toEqual({ properties: ['pattern', 'path'], required: ['pattern'] })
@@ -140,6 +149,61 @@ describe('定义与注册', () => {
   test('注册：重名即拒——不静默覆盖（覆盖＝最难查的一类假绿）', () => {
     const log: string[] = []
     expect(() => makeToolDeps({ tools: [pokeTool(log), pokeTool(log)] })).toThrow(/重名/)
+  })
+
+  test('只读元数据：所有只读工具标记 readOnly:true，写/命令/状态变更工具绝不标记', () => {
+    const webRef = () => ({
+      ok: true as const,
+      web: {
+        fetchPage: async () => ({ ok: false as const, reason: 'stub' }),
+        search: async () => ({ ok: false as const, reason: 'stub' }),
+      },
+      provider: 'deepseek',
+      scope: 'test',
+    })
+    const { runtime } = makeToolDeps({
+      tools: [
+        ...definePlanTools({ readPlan: async () => ({ entry: null, plan: null }), readHistory: async () => ({ entries: [] }) }),
+        defineSourceTool(async () => ({ source: { session: 's', entry: 1 }, kind: 'user', text: '', speaker: 'user', total: 0, complete: true })),
+        defineWebFetchTool({ web: webRef }),
+        defineWebSearchTool({ web: webRef }),
+        ...defineKnowledgeTools({ search: () => ({ items: [], total: 0 }), read: () => undefined, source: async () => ({ source: { session: 's', entry: 1 }, kind: 'user', text: '', speaker: 'user', total: 0, complete: true, knowledge: [] }), update: async () => ({ ok: false, reason: 'nope' }) }, true),
+        ...defineAgentTools({ request: async () => ({ ok: true, value: {} }) }),
+        ...defineWorktreeTools({ currentSession: () => 's', list: async () => ({ primaryRoot: '/', activeRoot: '/', activeWorktreeId: null, multiRepo: false, repos: [], worktrees: [] }), create: async () => ({ ok: false, activeRoot: '/' }), switchTo: async () => ({ ok: false, activeRoot: '/' }), leave: async () => ({ ok: false, activeRoot: '/' }), remove: async () => ({ ok: false, activeRoot: '/' }) }),
+        defineSkillTool({ discover: async () => ({ skills: [], problems: [] }), readMain: async () => ({ ok: false, reason: 'nope' }), readReference: async () => ({ ok: false, reason: 'nope' }) }),
+        ...defineBackgroundTools(),
+      ],
+    })
+
+    const byName = new Map(runtime.definitions().map(spec => [spec.name, spec.readOnly]))
+    const expectedReadOnly = [
+      'read', 'grep', 'glob', 'ls',
+      'plan_read', 'history_read', 'source_read',
+      'web_fetch', 'web_search',
+      'knowledge_search', 'knowledge_read', 'knowledge_source',
+      'agent_list', 'agent_output', 'worktree_list', 'skill',
+    ]
+    for (const name of expectedReadOnly) {
+      expect(byName.has(name), `${name} missing`).toBe(true)
+      expect(byName.get(name), name).toBe(true)
+    }
+
+    const expectedNonReadOnly = [
+      'exec', 'write', 'edit',
+      'plan_update', 'knowledge_update',
+      'background_stop', 'background_wait',
+      'consult_arcane', 'create_agent', 'send_message', 'deliver_work', 'respond_task', 'stop_agent', 'work_graph',
+      'worktree_create', 'worktree_switch', 'worktree_leave', 'worktree_remove',
+    ]
+    for (const name of expectedNonReadOnly) {
+      expect(byName.has(name), `${name} missing`).toBe(true)
+      expect(byName.get(name), name).toBeUndefined()
+    }
+
+    // work_graph 仅在 graphReadOnly:true（worker 只读视角）时才标记 readOnly:true
+    const workerGraph = defineAgentTools({ request: async () => ({ ok: true, value: {} }) }, { graphReadOnly: true })
+      .find(tool => tool.spec.name === 'work_graph')
+    expect(workerGraph?.spec.readOnly).toBe(true)
   })
 
   test('注册：名为空即拒——定义面不许出现无名工具', () => {

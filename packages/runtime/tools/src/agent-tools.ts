@@ -52,7 +52,7 @@ export function defineAgentTools(client: CollaborationClient, options?: AgentToo
         { op: { enum: ['read'], description: '只读查图（可省略）' } }, [], args => {
           if (args.op !== undefined && args.op !== 'read') throw new Error('worker 仅可只读查看工作图（op 只能为 read 或省略）')
           return { action: 'graph.read' }
-        })
+        }, true)
     : tool('work_graph', '工作图编辑（仅协调者）：立骨架（批量建节点，含验收标准 expects、上游依赖 dependsOn、声明读写范围 readPaths/writePaths 与可选验证命令 verify）、编辑节点、pass 翻转（验收）、重开、清空（仅未授权画图阶段可用）、读图。节点两态 working/pass；pass 冻结（重开是显式动作，不级联下游）。读图（read）与建/改回执均自带 validation 预检结果，并行节点存在写-写或读-写重叠时请补 dependsOn 或拆清路径。下游就绪后机制按节点规格自动实例化 worker，不需要你再用 create_agent 分派——你只画图、验收（pass）。节点 tools 省略时继承常规 worker 工具集（自动屏蔽 background 类与造/控权工具）。',
         { op: { enum: ['create', 'edit', 'pass', 'reopen', 'clear', 'read'] },
           operationId: operationIdSchema,
@@ -68,7 +68,7 @@ export function defineAgentTools(client: CollaborationClient, options?: AgentToo
 
   return [
     consultWithAvailability,
-    tool('agent_list', '查看本次协作的成员名册、角色、委派与工作图节点轻量状态索引；不创建成员、不读取会话正文。', {}, [], () => ({ action: 'list' })),
+    tool('agent_list', '查看本次协作的成员名册、角色、委派与工作图节点轻量状态索引；不创建成员、不读取会话正文。', {}, [], () => ({ action: 'list' }), true),
     tool('agent_output', '按需单点读取指定成员的最近输出（裁剪思考与工具执行过程，不广播、不启动成员）。已 pass/退役成员的结论已在交付与验收记录中，无需重复读取。',
       { member: text, mode: { enum: ['lastRun', 'recent'] }, limit: { type: 'integer', minimum: 1, maximum: 20 } },
       ['member'], args => ({
@@ -76,7 +76,7 @@ export function defineAgentTools(client: CollaborationClient, options?: AgentToo
         member: required(args, 'member'),
         ...(args.mode === undefined ? {} : { mode: args.mode === 'recent' ? 'recent' as const : 'lastRun' as const }),
         ...(args.limit === undefined ? {} : { limit: number(args, 'limit') }),
-      })),
+      }), true),
     tool('create_agent', '主会话就单件事务委托一个独立子智能体（与工作图 DAG 无关，可与工作图并存）。有依赖关系的多步复杂任务请用 work_graph。说明职责、修改范围、结果和约束；成员继承本工作区，先接受再执行。重试可传原 operationId。',
       { operationId: operationIdSchema, name: text, role: { ...text, description: '可选：仅填系统已配置的预定义角色名；无匹配角色请省略，勿将任务描述填在此处' }, responsibility: text, scope: text, body: bodySchema, model: modelSchema, modelReason: text },
       ['name', 'responsibility', 'scope', 'body'], args => {
@@ -138,8 +138,8 @@ export function defineAgentTools(client: CollaborationClient, options?: AgentToo
     graphTool,
   ]
 
-  function tool(name: string, summary: string, properties: Record<string, unknown>, requiredFields: readonly string[], parse: (args: Readonly<Record<string, unknown>>) => CollaborationRequest): ToolDefinition {
-    return defineTool({ spec: { name, summary, parameters: { type: 'object', properties, required: requiredFields, additionalProperties: false }, danger: { level: 'light' } },
+  function tool(name: string, summary: string, properties: Record<string, unknown>, requiredFields: readonly string[], parse: (args: Readonly<Record<string, unknown>>) => CollaborationRequest, readOnly = false): ToolDefinition {
+    return defineTool({ spec: { name, summary, parameters: { type: 'object', properties, required: requiredFields, additionalProperties: false }, danger: { level: 'light' }, ...(readOnly ? { readOnly: true } : {}) },
       prepare(args) {
         const unknown = Object.keys(args).filter(key => !Object.hasOwn(properties, key))
         if (unknown.length > 0) {

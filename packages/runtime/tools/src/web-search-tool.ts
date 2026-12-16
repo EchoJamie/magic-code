@@ -48,6 +48,7 @@ export const WEB_SEARCH_SPEC: ToolSpec = {
   summary: '联网搜索（一次查询 → 逐条摘要 → 由主 Agent 综合）',
   parameters: WEB_SEARCH_PARAMETERS,
   danger: { level: 'gated', reason: 'outbound' },
+  readOnly: true,
 }
 
 export type WebSearchDeps = {

@@ -7,17 +7,29 @@
  * 静默退化成一份手抄。
  */
 
-import type { ToolSetRow } from '@magic/contracts'
+import type { JsonSchema, ToolSetRow, ToolSpec } from '@magic/contracts'
 import { TOOLSET_V1 } from '@magic/contracts'
 import type { ToolRunResult } from './registry.ts'
 
-/** 取工具集 v1 的某一行（名称 / 描述 / 危险归类）。 */
+/** 取工具集 v1 的某一行（名称 / 描述 / 危险归类 / 可选只读标记）。 */
 export function rowOf(name: string): ToolSetRow {
   const row = TOOLSET_V1.find((candidate) => candidate.name === name)
   if (row === undefined) {
     throw new Error(`工具集 v1 表里没有 ${name} —— 契约的冻结行被动过了`)
   }
   return row
+}
+
+/** 按工具集 v1 冻结行组装 `ToolSpec`（同源透传 `readOnly`）。 */
+export function specFromRow(name: string, parameters: JsonSchema): ToolSpec {
+  const row = rowOf(name)
+  return {
+    name: row.name,
+    summary: row.summary,
+    parameters,
+    danger: row.danger,
+    ...(row.readOnly === true ? { readOnly: true } : {}),
+  }
 }
 
 /**

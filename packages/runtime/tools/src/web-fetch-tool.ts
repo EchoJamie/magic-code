@@ -138,6 +138,7 @@ export function defineWebFetchTool(deps: WebFetchDeps): ToolDefinition {
       parameters: WEB_FETCH_PARAMETERS,
       // 静态声明外发方向（U129 起非 exec 工具由 createPermissionGate 默认放行，该字段不送模型）
       danger: { level: 'gated', reason: 'outbound' },
+      readOnly: true,
     },
     // **服务身份由装配写死**，模型自报不作数
     via: WEB_SERVICE_HOST,

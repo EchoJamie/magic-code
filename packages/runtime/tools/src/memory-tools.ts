@@ -20,7 +20,7 @@ export function defineSourceTool(
   const required = isText(options?.defaultSession) ? ['entry'] : ['session', 'entry']
   return defineTool({
     spec: { name: 'source_read', summary: '读取本会话或已受理固定引用范围的真实来源正文',
-      parameters: { ...source, required, properties: { ...sourceProperties, limit: { type: 'integer', minimum: 1, maximum: 32000 } } }, danger: { level: 'light' } },
+      parameters: { ...source, required, properties: { ...sourceProperties, limit: { type: 'integer', minimum: 1, maximum: 32000 } } }, danger: { level: 'light' }, readOnly: true },
     prepare(args) {
       const rawSession = args['session']
       let session: string

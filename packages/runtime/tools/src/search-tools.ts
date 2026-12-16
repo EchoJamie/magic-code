@@ -26,7 +26,7 @@ import {
 } from './messages.ts'
 import { defineTool } from './registry.ts'
 import type { ToolDefinition, ToolRunContext, ToolRunResult } from './registry.ts'
-import { refused, reasonOf, rowOf } from './toolkit.ts'
+import { refused, reasonOf, specFromRow } from './toolkit.ts'
 
 /** 命中上限——条（实现级常量；`grep` 的「输出截断」按它）。 */
 export const SEARCH_MAX_RESULTS = 200
@@ -232,10 +232,8 @@ function prepareSearch(tool: 'grep' | 'glob', args: Readonly<Record<string, unkn
 
 /** 造 `grep` 的工具定义。 */
 export function defineGrepTool(): ToolDefinition {
-  const row = rowOf('grep')
-
   return defineTool({
-    spec: { name: row.name, summary: row.summary, parameters: GREP_PARAMETERS, danger: row.danger },
+    spec: specFromRow('grep', GREP_PARAMETERS),
     prepare(args) {
       const parsed = prepareSearch('grep', args)
       try { new RegExp(parsed.pattern) } catch { throw new Error('参数错误：pattern 须为有效的 JavaScript 正则') }
@@ -260,10 +258,8 @@ export function defineGrepTool(): ToolDefinition {
 
 /** 造 `glob` 的工具定义。 */
 export function defineGlobTool(): ToolDefinition {
-  const row = rowOf('glob')
-
   return defineTool({
-    spec: { name: row.name, summary: row.summary, parameters: GLOB_PARAMETERS, danger: row.danger },
+    spec: specFromRow('glob', GLOB_PARAMETERS),
     prepare: (args) => prepareSearch('glob', args),
     run: (args, ctx) => runSearch(args, ctx, 'glob'),
   })
@@ -271,10 +267,8 @@ export function defineGlobTool(): ToolDefinition {
 
 /** 造 `ls` 的工具定义。 */
 export function defineLsTool(): ToolDefinition {
-  const row = rowOf('ls')
-
   return defineTool({
-    spec: { name: row.name, summary: row.summary, parameters: LS_PARAMETERS, danger: row.danger },
+    spec: specFromRow('ls', LS_PARAMETERS),
 
     prepare(args) {
       const scope = args['path']

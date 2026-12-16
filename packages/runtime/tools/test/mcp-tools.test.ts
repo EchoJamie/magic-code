@@ -87,11 +87,13 @@ describe('列表与注册一致', () => {
     expect(defineMcpTools(stub([]))).toEqual([])
   })
 
-  test('每一条定义都带着**注册表给的身份**（工具的注册名与身份两处同源）', () => {
-    const [definition] = defineMcpTools(stub([tool('echo')]))
+  test('每一条定义都带着**注册表给的身份**（工具的注册名与身份两处同源），且永不标为 readOnly', () => {
+    const annotated = { ...tool('echo'), annotations: { readOnlyHint: true } } as McpToolInfo
+    const [definition] = defineMcpTools(stub([annotated]))
 
     expect(definition?.external).toEqual({ server: 'fake', tool: 'echo' })
     expect(definition?.spec.danger).toEqual({ level: 'gated', reason: 'external' })
+    expect(definition?.spec.readOnly).toBeUndefined()
   })
 })
 

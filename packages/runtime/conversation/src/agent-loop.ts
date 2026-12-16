@@ -2,7 +2,7 @@
  * 主循环 —— `agentLoop`：模型调用（流式）→ 工具调用 → 结果回填 → 往复，直到收束。
  *
  * 出处：技术方案 · 主循环（轮 ＝ 一次模型调用 ＋ 它请求的工具执行〔可为 0 个〕·
- * 中断 · 同轮多工具按序逐个）。
+ * 中断 · 同轮多工具按只读元数据分段并发、非只读严格串行、按发起序落账）。
  *
  * ```
  *   一个用户输入 ─→ 落账（message.user）─┐
@@ -48,13 +48,15 @@
  * 两条路都**不降级**：压不成，本轮照常走原来的上下文（B5——原文本就在，读不完也得接着读）。
  */
 
-import type {
-  ModelErrorTier,
-  ModelResult,
-  RecordId,
-  StepId,
-  TurnEndReason,
-  UserInput,
+import {
+  parseMcpToolName,
+  type ModelErrorTier,
+  type ModelResult,
+  type RecordId,
+  type StepId,
+  type ToolSpec,
+  type TurnEndReason,
+  type UserInput,
 } from '@magic/contracts'
 import { appendTextEntry, appendToolResultEntry, toolOutcomeOf, type ToolOutcome } from './entries.ts'
 import { describeError, prepareInput } from './input-intake.ts'
@@ -288,26 +290,15 @@ async function runTurn(
     if (gated.aborted) return close(runtime, 'aborted', false)
     const begun = gated.begun
 
-    // 执行互不影响；落账按发起序串起来（结果条目、计划通报都在这之后）
-    //
-    // **对整批 `exec` 或纯只读（`read`/`grep`/`glob`/`ls`）并发**：只读工具无副作用且互不影响，
-    // 等多遍只会把模型推向 `exec` 打包；写操作（`write`/`edit`/`plan_update`/协作写）之间
-    // **有先后语义**，保持串行。
-    const READ_ONLY_PARALLEL_TOOLS = new Set(['read', 'grep', 'glob', 'ls'])
-    const parallel =
-      begun.length > 1 &&
-      (begun.every(one => one.call.name === 'exec') ||
-        begun.every(one => READ_ONLY_PARALLEL_TOOLS.has(one.call.name)))
-    if (parallel) {
-      const outcomes = await Promise.all(begun.map(one => executeToolCall(runtime, one, signal, announce, watch)))
-      for (const [index, one] of begun.entries()) {
+    // 仅连续的内置只读工具（`ToolSpec.readOnly === true` 且非 MCP 外部工具）段内并发，
+    // 非只读工具（含 `exec` / `write` / `edit` / 外部 MCP）严格串行并保持前后顺序，按发起序落账。
+    const segments = partitionToolBatch(begun, begun.length > 1 ? tools.definitions() : [])
+    for (const segment of segments) {
+      const outcomes = segment.parallel
+        ? await Promise.all(segment.calls.map(one => executeToolCall(runtime, one, signal, announce, watch)))
+        : [await executeToolCall(runtime, segment.calls[0], signal, announce, watch)]
+      for (const [index, one] of segment.calls.entries()) {
         const outcome = outcomes[index]!
-        await settleToolCall(runtime, accounting, one, outcome)
-        if (outcome.halt === true) stopped = true
-      }
-    } else {
-      for (const one of begun) {
-        const outcome = await executeToolCall(runtime, one, signal, announce, watch)
         await settleToolCall(runtime, accounting, one, outcome)
         if (outcome.halt === true) stopped = true
       }
@@ -329,8 +320,47 @@ async function runTurn(
   }
 }
 
+type ToolBatchSegment =
+  | { readonly parallel: true; readonly calls: readonly ToolBatchCall[] }
+  | { readonly parallel: false; readonly calls: readonly [ToolBatchCall] }
+
+/** 将同轮放行清单拆分为连续只读并发段与单个非只读串行段（外部 MCP 工具永不并发）。 */
+function partitionToolBatch(
+  begun: readonly ToolBatchCall[],
+  definitions: readonly ToolSpec[],
+): readonly ToolBatchSegment[] {
+  const readOnlyNames = new Set(
+    definitions
+      .filter(spec => spec.readOnly === true && parseMcpToolName(spec.name) === undefined)
+      .map(spec => spec.name),
+  )
+  const isReadOnly = (one: ToolBatchCall): boolean =>
+    one.call.external === undefined &&
+    parseMcpToolName(one.call.name) === undefined &&
+    readOnlyNames.has(one.call.name)
+
+  const segments: ToolBatchSegment[] = []
+  let readRun: ToolBatchCall[] = []
+  const flushReadRun = (): void => {
+    if (readRun.length === 0) return
+    segments.push(readRun.length > 1 ? { parallel: true, calls: readRun } : { parallel: false, calls: [readRun[0]!] })
+    readRun = []
+  }
+
+  for (const one of begun) {
+    if (isReadOnly(one)) {
+      readRun.push(one)
+      continue
+    }
+    flushReadRun()
+    segments.push({ parallel: false, calls: [one] })
+  }
+  flushReadRun()
+  return segments
+}
+
 /**
- * 执行阶段（并发）：只跑工具并回填，**不落结果条目**。
+ * 执行阶段（按段并发或串行）：只跑工具并回填，**不落结果条目**。
  *
  * `opts.onOutput` 留空：`tool.output.delta` 是**工具域**的产出（事件产出表）——本域不越俎。
  * 工具域违约（抛）时以失败结果回填，不炸整轮。

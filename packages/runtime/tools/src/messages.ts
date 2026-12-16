@@ -323,12 +323,22 @@ export const editTooLargeOutput = (limitBytes: number): string =>
 /** 新旧文本相同——没有要改的（照实说，别写一遍骗一次「已替换」）。 */
 export const OUTPUT_EDIT_SAME = 'old 与 new 相同——无需修改'
 
+export const editItemNotFoundOutput = (index: number): string =>
+  `第 ${index + 1} 项修改（edits[${index}]）未找到待替换文本——文件未改\n模型可做：先 read 确认原文，再照原文修正 edits[${index}].old`
+
+export const editItemAmbiguousOutput = (index: number, count: number): string =>
+  `第 ${index + 1} 项修改（edits[${index}]）的待替换文本出现多处——无法唯一定位，文件未改（出现 ${count} 处）\n` +
+  `模型可做：给足上下文（含前后文）让 edits[${index}].old 唯一`
+
+export const editItemSameOutput = (index: number): string =>
+  `第 ${index + 1} 项修改（edits[${index}]）的 old 与 new 相同——无需修改，文件未改`
+
 // —— 成功回执 ——
 
 export const writeDoneOutput = (path: string, bytes: number): string =>
   `已写入 ${path}（${bytes} 字节）`
 
-export const editDoneOutput = (path: string): string => `已替换 1 处（${path}）`
+export const editDoneOutput = (path: string, count = 1): string => `已替换 ${count} 处（${path}）`
 
 // —— 失败回填 ——
 //

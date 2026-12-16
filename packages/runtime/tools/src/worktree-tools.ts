@@ -105,6 +105,7 @@ export function defineWorktreeTools(host: WorktreeToolHost): readonly ToolDefini
       name: 'worktree_list',
       summary: '发现当前项目下的 Git 仓库与全部 worktree 列表及占用状态',
       danger: { level: 'light' },
+      readOnly: true,
       parameters: {
         type: 'object',
         description: '列出现有 Git 仓库及各自 worktree（标注当前/占用/空闲与托管来源）。',

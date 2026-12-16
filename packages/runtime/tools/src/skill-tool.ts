@@ -99,6 +99,7 @@ export function defineSkillTool(skills: Skills): ToolDefinition {
       parameters: SKILL_PARAMETERS,
       // 声明的是**方向**（只读材料）；判定归权限域（`analyze.ts`）
       danger: { level: 'light' },
+      readOnly: true,
     },
 
     prepare(args) {

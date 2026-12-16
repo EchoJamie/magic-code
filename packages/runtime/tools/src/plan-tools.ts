@@ -207,6 +207,7 @@ function readTool(reader: PlanReader): ToolDefinition {
       summary: '取当前会话的计划笔记（目标、步骤清单与辅助笔记）',
       parameters: PLAN_READ_PARAMETERS,
       danger: { level: 'light' },
+      readOnly: true,
     },
 
     prepare: args => args,
@@ -228,6 +229,7 @@ function historyTool(reader: PlanReader): ToolDefinition {
       summary: '读当前会话的一段实际记录（默认从当前上下文之前翻起）',
       parameters: HISTORY_READ_PARAMETERS,
       danger: { level: 'light' },
+      readOnly: true,
     },
 
     prepare(args) {

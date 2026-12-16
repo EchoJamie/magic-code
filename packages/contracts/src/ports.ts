@@ -2109,16 +2109,18 @@ export type DangerClass =
  */
 export type JsonSchema = Readonly<Record<string, unknown>>
 
-/** 工具规格——定义随每次调用送模型（名称 · 描述 · 参数模式 · 危险归类）。 */
+/** 工具规格——定义随每次调用送模型（名称 · 描述 · 参数模式 · 危险归类 · 可选只读并发标记）。 */
 export type ToolSpec = {
   readonly name: string
   readonly summary: string
   readonly parameters: JsonSchema
   readonly danger: DangerClass
+  /** 工具本身无副作用、可与同批只读调用并发执行（仅内置可信工具声明；MCP 外部工具永不标记）。 */
+  readonly readOnly?: boolean
 }
 
 /**
- * 工具集规格表的行——**只列静态可判的部分**（名称 / 语义 / 危险归类）；
+ * 工具集规格表的行——**只列静态可判的部分**（名称 / 语义 / 危险归类 / 可选只读标记）；
  * 参数模式由各工具实现时给出。
  */
 export type ToolSetRow = Omit<ToolSpec, 'parameters'>
@@ -2131,7 +2133,7 @@ export type ToolSetRow = Omit<ToolSpec, 'parameters'>
  * - `read` —— `path` · `from?`（从第几行起，1 起）· `lines?`（最多多少行）；
  *   **普通文件与工作笔记同一套**（早先只有笔记能分页，且按字符偏移）
  * - `write` —— `path` · `content`（**整写**——不是追加；空串＝写空文件）
- * - `edit` —— `path` · `old` · `new`（`old` 须在文件中**唯一**出现；`new` 空串＝删除）
+ * - `edit` —— `path` · `old` · `new` 或 `edits`（`[{ old, new }, ...]` 原子多处替换；`old` 须在当前文本中**唯一**出现；`new` 空串＝删除）
  * - `grep` —— `pattern`（正则）· `path?`（搜索起点）
  * - `glob` —— `pattern`（glob 模式）· `path?`
  * - `ls` —— `path?`
@@ -2156,16 +2158,16 @@ export const TOOLSET_V1 = [
       '缺省等满两分钟还没结束就转后台；dev server/watch 这类持续服务适合 background:true，命令不用加 nohup 或末尾 &。',
     danger: { level: 'by-call', note: '按命令解析' },
   },
-  { name: 'read', summary: '读文件（按行分段）', danger: { level: 'light' } },
+  { name: 'read', summary: '读文件（按行分段）', danger: { level: 'light' }, readOnly: true },
   {
     name: 'write',
     summary: '新建 / 整写文件',
     danger: { level: 'by-call', note: '新建＝轻；覆盖＝必闸' },
   },
   { name: 'edit', summary: '串替换增量编辑（唯一定位 · 失配即报）', danger: { level: 'light' } },
-  { name: 'grep', summary: '内容搜索（正则 · 输出截断）', danger: { level: 'light' } },
-  { name: 'glob', summary: '文件名匹配', danger: { level: 'light' } },
-  { name: 'ls', summary: '列目录', danger: { level: 'light' } },
+  { name: 'grep', summary: '内容搜索（正则 · 输出截断）', danger: { level: 'light' }, readOnly: true },
+  { name: 'glob', summary: '文件名匹配', danger: { level: 'light' }, readOnly: true },
+  { name: 'ls', summary: '列目录', danger: { level: 'light' }, readOnly: true },
 ] as const satisfies readonly ToolSetRow[]
 
 /** 压缩调用在开始时取得的独立模型；容量与配置来处都属于这次解析。 */

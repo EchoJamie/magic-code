@@ -546,4 +546,203 @@ describe('edit —— 唯一定位 · 失配即报', () => {
     const written = sandbox.writes[0]?.data
     expect(written !== undefined && 'text' in written && written.text.endsWith('TAIL\n')).toBe(true)
   })
+
+  test('edits[] 多处原子替换：在内存中依次应用并只写回一次，回执报总替换数', async () => {
+    const { runtime, sandbox } = makeToolDeps({
+      sandbox: makeFauxSandbox({ files: { '/work/proj/a.ts': ORIGINAL } }),
+    })
+
+    const result = await runtime.invoke(
+      {
+        id: 'c-multi',
+        name: 'edit',
+        args: {
+          path: '/work/proj/a.ts',
+          edits: [
+            { old: 'const a = 1', new: 'const a = 10' },
+            { old: 'const c = 3', new: 'const c = 30' },
+          ],
+        },
+      },
+      {},
+    )
+
+    expect(result.ok).toBe(true)
+    expect(result.output).toBe('已替换 2 处（/work/proj/a.ts）')
+    expect(sandbox.reads).toHaveLength(1)
+    expect(sandbox.writes).toEqual([
+      { path: '/work/proj/a.ts', data: { text: 'const a = 10\nconst b = 2\nconst c = 30\n' } },
+    ])
+  })
+
+  test('edits[] 支持链式先后替换、空串删除与字面量 $&', async () => {
+    const { runtime, sandbox } = makeToolDeps({
+      sandbox: makeFauxSandbox({ files: { '/work/proj/a.ts': 'alpha\nbeta\ngamma\n' } }),
+    })
+
+    const result = await runtime.invoke(
+      {
+        id: 'c-seq',
+        name: 'edit',
+        args: {
+          path: '/work/proj/a.ts',
+          edits: [
+            { old: 'alpha', new: 'ALPHA' },
+            { old: 'ALPHA\nbeta', new: 'HEAD($&)' },
+            { old: 'gamma\n', new: '' },
+          ],
+        },
+      },
+      {},
+    )
+
+    expect(result.ok).toBe(true)
+    expect(result.output).toBe('已替换 3 处（/work/proj/a.ts）')
+    expect(sandbox.writes).toEqual([
+      { path: '/work/proj/a.ts', data: { text: 'HEAD($&)\n' } },
+    ])
+  })
+
+  test('edits[] 原子回滚：第 2 项未找到、匹配多处或 old === new 时整体不写回，报错标明失败项索引', async () => {
+    const initial = 'one = 1\ntwo = 2\ntwo = 2\n'
+    const cases = [
+      {
+        name: '第 2 项未找到',
+        edits: [{ old: 'one = 1', new: 'one = 11' }, { old: 'missing = 9', new: 'x' }],
+        match: /edits\[1\].*未找到/,
+      },
+      {
+        name: '第 2 项匹配多处',
+        edits: [{ old: 'one = 1', new: 'one = 11' }, { old: 'two = 2', new: 'two = 22' }],
+        match: /edits\[1\].*出现多处.*出现 2 处/,
+      },
+      {
+        name: '第 2 项 old 与 new 相同',
+        edits: [{ old: 'one = 1', new: 'one = 11' }, { old: 'two = 2', new: 'two = 2' }],
+        match: /edits\[1\].*old 与 new 相同/,
+      },
+    ] as const
+
+    for (const item of cases) {
+      const { runtime, sandbox } = makeToolDeps({
+        sandbox: makeFauxSandbox({ files: { '/work/proj/a.ts': initial } }),
+      })
+      const result = await runtime.invoke(
+        { id: 'c-rollback', name: 'edit', args: { path: '/work/proj/a.ts', edits: item.edits } },
+        {},
+      )
+      expect(result.ok, item.name).toBe(false)
+      expect(result.output, item.name).toMatch(item.match)
+      expect(sandbox.writes, item.name).toEqual([])
+    }
+  })
+
+  test('edits[] 参数校验：禁止与顶层 old/new 混用，空数组或非法条目在 prepare 拦截且不碰沙箱', async () => {
+    const invalidCases = [
+      { path: '/work/proj/a.ts', old: 'const a = 1', edits: [{ old: 'const b = 2', new: 'const b = 3' }] },
+      { path: '/work/proj/a.ts', new: 'const a = 2', edits: [{ old: 'const b = 2', new: 'const b = 3' }] },
+      { path: '/work/proj/a.ts', edits: [] },
+      { path: '/work/proj/a.ts', edits: ['bad'] },
+      { path: '/work/proj/a.ts', edits: [{ old: '', new: 'x' }] },
+      { path: '/work/proj/a.ts', edits: [{ old: 'const a = 1', new: 123 }] },
+      { path: '/work/proj/a.ts', edits: [{ new: 'x' }] },
+    ]
+
+    for (const args of invalidCases) {
+      const { runtime, sandbox, gate } = makeToolDeps({
+        sandbox: makeFauxSandbox({ files: { '/work/proj/a.ts': ORIGINAL } }),
+      })
+      const result = await runtime.invoke({ id: 'c-bad', name: 'edit', args }, {})
+      expect(result.ok).toBe(false)
+      expect(result.output).toContain('参数错误')
+      expect(sandbox.reads).toEqual([])
+      expect(sandbox.writes).toEqual([])
+      expect(gate.requests).toEqual([])
+    }
+  })
+
+  test('edits[] 大文件超限仍拒写，含 sandbox.edit 的工作笔记沙箱对多处编辑走原子读写路径', async () => {
+    const truncated = {
+      ...makeFauxSandbox(),
+      read: () => Promise.resolve({ content: 'const a = 1\n', truncated: true }),
+    }
+    const largeDeps = makeToolDeps({ sandbox: truncated })
+    const largeRes = await largeDeps.runtime.invoke(
+      { id: 'c-big', name: 'edit', args: { path: 'huge.ts', edits: [{ old: 'const a = 1', new: 'const a = 2' }] } },
+      {},
+    )
+    expect(largeRes.ok).toBe(false)
+    expect(largeRes.output).toContain('文件超长')
+    expect(largeDeps.sandbox.writes).toEqual([])
+
+    let noteText = 'line 1\nline 2\n'
+    let singleEditCalls = 0
+    const noteWrites: Array<{ text: string; expectedContent?: string }> = []
+    const noteSandbox = {
+      ...makeFauxSandbox(),
+      read: async (_path: string, opts?: { from?: number }) => {
+        if (opts?.from === 2) {
+          return {
+            content: 'line 2\n',
+            note: { session: 's1', path: 'MEMORY.md', absolute: '/work/proj/MEMORY.md', text: 'line 2\n', from: 2, through: 2, totalLines: 2, complete: true },
+          }
+        }
+        return {
+          content: 'line 1\n',
+          truncated: true,
+          note: { session: 's1', path: 'MEMORY.md', absolute: '/work/proj/MEMORY.md', text: 'line 1\n', from: 1, through: 1, totalLines: 2, complete: false, next: 2 },
+        }
+      },
+      write: async (_path: string, data: { text: string } | { bytes: Uint8Array }, opts?: { expectedContent?: string }) => {
+        if ('text' in data) {
+          noteText = data.text
+          noteWrites.push({ text: data.text, expectedContent: opts?.expectedContent })
+        }
+      },
+      edit: async () => {
+        singleEditCalls += 1
+      },
+    }
+
+    const noteDeps = makeToolDeps({ sandbox: noteSandbox })
+    const failMulti = await noteDeps.runtime.invoke(
+      { id: 'c-note-fail', name: 'edit', args: { path: 'MEMORY.md', edits: [{ old: 'line 1', new: 'L1' }, { old: 'missing', new: 'x' }] } },
+      {},
+    )
+    expect(failMulti.ok).toBe(false)
+    expect(singleEditCalls).toBe(0)
+    expect(noteWrites).toEqual([])
+    expect(noteText).toBe('line 1\nline 2\n')
+
+    const okMulti = await noteDeps.runtime.invoke(
+      { id: 'c-note-ok', name: 'edit', args: { path: 'MEMORY.md', edits: [{ old: 'line 1', new: 'L1' }, { old: 'line 2', new: 'L2' }] } },
+      {},
+    )
+    expect(okMulti.ok).toBe(true)
+    expect(okMulti.output).toBe('已替换 2 处（/work/proj/MEMORY.md）')
+    expect(singleEditCalls).toBe(0)
+    expect(noteWrites).toEqual([{ text: 'L1\nL2\n', expectedContent: 'line 1\nline 2\n' }])
+
+    const okSingle = await noteDeps.runtime.invoke(
+      { id: 'c-note-single', name: 'edit', args: { path: 'MEMORY.md', old: 'L1', new: 'L1b' } },
+      {},
+    )
+    expect(okSingle.ok).toBe(true)
+    expect(singleEditCalls).toBe(1)
+  })
+
+  test('EDIT_PARAMETERS schema 与描述同时说明单处替换与 edits[] 多处原子替换', () => {
+    const { runtime } = makeToolDeps()
+    const parameters = runtime.definitions().find(definition => definition.name === 'edit')?.parameters as {
+      description?: string
+      required?: readonly string[]
+      properties?: Record<string, { type?: string; description?: string; minItems?: number }>
+    } | undefined
+
+    expect(parameters?.required).toEqual(['path'])
+    expect(parameters?.description).toContain('edits')
+    expect(parameters?.properties?.['edits']?.type).toBe('array')
+    expect(parameters?.properties?.['edits']?.minItems).toBe(1)
+    expect(parameters?.properties?.['old']?.description).toContain('edits 二选一')
+  })
 })
