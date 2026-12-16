@@ -1,3 +1,7 @@
+import type { QuestionAnswer } from '@magic/contracts'
+import { sanitizeForDisplay } from '@magic/contracts'
+import { stepLeft, stepRight } from '../components/composer.ts'
+import type { ShellKey } from '../input.ts'
 import type { OverlayLoading, Picker, PromptState, QuestionPrompt, ShellView } from '../view.ts'
 
 export type { OverlayLoading }
@@ -215,4 +219,105 @@ export function peekOverlay<T>(stack: readonly T[]): T | undefined {
 
 export function clearOverlayStack<T>(): readonly T[] {
   return []
+}
+
+export type ChoiceQuestionStep =
+  | { readonly kind: 'update'; readonly question: Extract<QuestionPrompt, { readonly kind: 'choice-input' }> }
+  | { readonly kind: 'answer'; readonly answer: Extract<QuestionAnswer, { readonly kind: 'choice-input' }> }
+  | { readonly kind: 'consume' }
+
+const CHOICE_QUESTION_PASSTHROUGH_KEYS = new Set<ShellKey['kind']>([
+  'ctrl+c',
+  'ctrl+o',
+  'ctrl+t',
+  'readerTop',
+  'voice',
+  'ctrl+r',
+])
+
+/**
+ * Pure state machine for `choice-input` question prompt: returns `null` when
+ * the key should pass through to global/session navigation handlers.
+ */
+export function reduceChoiceQuestionKey(
+  question: Extract<QuestionPrompt, { readonly kind: 'choice-input' }>,
+  input: ShellKey,
+): ChoiceQuestionStep | null {
+  if (CHOICE_QUESTION_PASSTHROUGH_KEYS.has(input.kind)) return null
+  if (input.kind === 'up' || input.kind === 'down') {
+    return {
+      kind: 'update',
+      question: { ...question, selected: question.selected === 0 ? 1 : 0, note: undefined },
+    }
+  }
+  if (input.kind === 'char') {
+    return {
+      kind: 'update',
+      question: { ...question, selected: 1, feedback: question.feedback + input.char, note: undefined },
+    }
+  }
+  if (input.kind === 'paste') {
+    const cleaned = input.text.replace(/[\r\n]+/g, ' ')
+    if (cleaned === '') return { kind: 'consume' }
+    return {
+      kind: 'update',
+      question: { ...question, selected: 1, feedback: question.feedback + cleaned, note: undefined },
+    }
+  }
+  if (input.kind === 'backspace') {
+    const next = [...question.feedback].slice(0, -1).join('')
+    return { kind: 'update', question: { ...question, feedback: next, note: undefined } }
+  }
+  if (input.kind === 'escape') {
+    if (question.feedback !== '' || question.selected === 1 || question.note !== undefined) {
+      return { kind: 'update', question: { ...question, selected: 0, feedback: '', note: undefined } }
+    }
+    return { kind: 'consume' }
+  }
+  if (input.kind === 'enter') {
+    const text = question.feedback.trim()
+    if (question.selected === 0 && text === '') {
+      return {
+        kind: 'answer',
+        answer: { kind: 'choice-input', requestId: question.requestId, action: 'approve' },
+      }
+    }
+    if (text !== '') {
+      return {
+        kind: 'answer',
+        answer: { kind: 'choice-input', requestId: question.requestId, action: 'feedback', text },
+      }
+    }
+    return {
+      kind: 'update',
+      question: { ...question, note: '请输入调整建议，或按 ↑ 选择同意开始执行' },
+    }
+  }
+  return { kind: 'consume' }
+}
+
+export type FilterableKeyStep =
+  | { readonly kind: 'move'; readonly caret: number }
+  | { readonly kind: 'edit'; readonly query: string; readonly caret: number }
+
+/** Pure key transition for filterable pickers (`paths`, `skills`, `session`, `config`, `memory/knowledge`). */
+export function reduceFilterablePickerKey(
+  query: string,
+  caret: number,
+  input: ShellKey,
+): FilterableKeyStep | null {
+  if (input.kind === 'left' || input.kind === 'right') {
+    return {
+      kind: 'move',
+      caret: input.kind === 'left' ? stepLeft(query, caret) : stepRight(query, caret),
+    }
+  }
+  if (input.kind === 'char' || input.kind === 'paste' || input.kind === 'backspace' || input.kind === 'delete') {
+    const from = input.kind === 'backspace' ? stepLeft(query, caret) : caret
+    const to = input.kind === 'delete' ? stepRight(query, caret) : caret
+    const text = input.kind === 'char' ? input.char : input.kind === 'paste' ? sanitizeForDisplay(input.text) : ''
+    const next = query.slice(0, from) + text + query.slice(to)
+    return { kind: 'edit', query: next, caret: from + text.length }
+  }
+  return null
 }

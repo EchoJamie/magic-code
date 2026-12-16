@@ -105,6 +105,12 @@ export function routeOverlayKey(
   }
 }
 
+const READER_ALLOWED_KEYS = new Set<ShellKey['kind']>(['left', 'escape', 'ctrl+c', 'ctrl+o', 'tab'])
+
+export function isReaderPassthroughKey(key: ShellKey): boolean {
+  return READER_ALLOWED_KEYS.has(key.kind)
+}
+
 /** Global shortcut resolver active outside blocking/editor overlays. */
 export function routeGlobalShortcut(
   key: ShellKey,
