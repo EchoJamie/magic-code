@@ -136,10 +136,10 @@ export function defineWebFetchTool(deps: WebFetchDeps): ToolDefinition {
       name: 'web_fetch',
       summary: '取网页（服务代读 → 按问题提炼 → 只回答案）',
       parameters: WEB_FETCH_PARAMETERS,
-      // **声明的是方向**（外发 ⇒ 必闸）；判定与「总是允许按 {目标域 × 中转域}」都在权限域
+      // 静态声明外发方向（U129 起非 exec 工具由 createPermissionGate 默认放行，该字段不送模型）
       danger: { level: 'gated', reason: 'outbound' },
     },
-    // **服务身份由装配写死**，模型自报不作数；审批卡据此写清「谁去取」
+    // **服务身份由装配写死**，模型自报不作数
     via: WEB_SERVICE_HOST,
     get unavailable() {
       const service = deps.web()

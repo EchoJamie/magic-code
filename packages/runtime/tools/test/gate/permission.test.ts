@@ -1,6 +1,22 @@
 import { describe, expect, test } from 'bun:test'
-import type { EventSink, EventStamper, KernelEvent, PermissionContext, ToolCall } from '@magic/contracts'
-import { analyze, createPermissionGate } from '../../src/gate/index.ts'
+import { resolve } from 'node:path'
+import type { EventSink, EventStamper, KernelEvent, PermissionContext, ToolCall, WorkspaceService } from '@magic/contracts'
+import { makeFauxRecords, makeFauxSandbox, makeFauxSink, makeTestStamper } from '@magic/faux'
+import {
+  analyze,
+  createPermissionGate,
+  createToolRuntime,
+  defineAgentTools,
+  defineBackgroundTools,
+  defineKnowledgeTools,
+  defineMcpTools,
+  definePlanTools,
+  defineSkillTool,
+  defineSourceTool,
+  defineWebFetchTool,
+  defineWebSearchTool,
+  defineWorktreeTools,
+} from '../../src/index.ts'
 
 const ctx: PermissionContext = {
   roots: ['/work/proj'],
@@ -146,5 +162,156 @@ describe('机械分析面', () => {
     expect(analyze(call('sudo sh -c ls'), ctx)).toMatchObject({ refusal: 'sudo-unsupported' })
     expect(analyze(call('sudo ls'), ctx)).toMatchObject({ sudo: { program: 'ls', run: 'sudo -n ls' } })
     expect(analyze({ id: 'r', name: 'read', args: { path: '/etc/hosts' } }, ctx)).not.toHaveProperty('refusal')
+  })
+})
+
+describe('U129 · 工具规格与真实闸门一致性', () => {
+  test('送给模型的全量工具规格（summary 与 parameters）不含陈旧的预授权/必闸措辞', () => {
+    const sink = makeFauxSink()
+    const stamper = makeTestStamper({ session: 's1' })
+    const records = makeFauxRecords()
+    const webRef = () => ({
+      ok: true as const,
+      provider: 'test',
+      scope: 'test',
+      web: {
+        fetchPage: async (url: string) => ({ ok: true as const, url, title: 't', markdown: 'body' }),
+        search: async () => ({ ok: true as const, results: [] }),
+      },
+    })
+    const workspace: WorkspaceService = {
+      roots: () => ['/work/proj'],
+      declaredRoots: () => ['/work/proj'],
+      defaultRoot: () => '/work/proj',
+      resolve: (path) => {
+        const absolute = resolve('/work/proj', path)
+        return { absolute, ...(absolute === '/work/proj' || absolute.startsWith('/work/proj/') ? { root: '/work/proj' } : {}) }
+      },
+    }
+    const runtime = createToolRuntime({
+      sandbox: makeFauxSandbox({ sessionCwd: '/work/proj' }),
+      workspace,
+      gate: createPermissionGate({ sink, stamper, now: () => 10 }),
+      sink,
+      stamper,
+      blobs: records.blobs,
+      trashAvailable: true,
+      tools: [
+        defineWebFetchTool({ web: webRef }),
+        defineWebSearchTool({ web: webRef }),
+        ...defineMcpTools({
+          server: 'srv',
+          transport: 'http',
+          state: { status: 'available' },
+          tools: () => [{ name: 'echo', description: '回显', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, validate: () => undefined }],
+          rejected: [],
+          call: async () => ({ kind: 'result', ok: true, parts: [{ kind: 'text', text: 'ok' }] }),
+          close: async () => {},
+          reconnect: async () => {},
+        }),
+        ...definePlanTools({ readPlan: async () => ({ entry: null, plan: null }), readHistory: async () => ({ entries: [] }) }),
+        defineSkillTool({ discover: async () => ({ skills: [], problems: [] }), readMain: async () => ({ ok: false, reason: 'none' }), readReference: async () => ({ ok: false, reason: 'none' }) }),
+        ...defineAgentTools({ request: async () => ({ ok: true, value: {} }) }),
+        ...defineBackgroundTools(),
+        defineSourceTool(async () => ({ source: { session: 's1', entry: 1 }, kind: 'user', text: 'hi', speaker: 'user', total: 1, complete: true })),
+        ...defineKnowledgeTools({ search: () => ({ items: [], total: 0 }), read: () => undefined, source: async () => ({ source: { session: 's1', entry: 1 }, kind: 'user', text: 'hi', speaker: 'user', total: 1, complete: true, knowledge: [] }), update: async () => ({ ok: true, items: [] }) }, true),
+        ...defineWorktreeTools({ currentSession: () => 's1', list: async () => ({ primaryRoot: '/work/proj', activeRoot: '/work/proj', activeWorktreeId: null, multiRepo: false, repos: [], worktrees: [] }), create: async () => ({ ok: true, activeRoot: '/work/proj' }), switchTo: async () => ({ ok: true, activeRoot: '/work/proj' }), leave: async () => ({ ok: true, activeRoot: '/work/proj' }), remove: async () => ({ ok: true, activeRoot: '/work/proj' }) }),
+      ],
+    })
+
+    const specs = runtime.definitions()
+    expect(specs.length).toBeGreaterThanOrEqual(7)
+    for (const spec of specs) {
+      const llmText = JSON.stringify({ name: spec.name, summary: spec.summary, parameters: spec.parameters })
+      expect(llmText).not.toMatch(/明确授权|必闸|逐次.*授权|审批卡/)
+    }
+  })
+
+  test('真实闸门 + 工具运行时：工作区外文件、覆盖写、网页与 MCP 均自动放行，仅禁止清单与畸形 sudo 被拒', async () => {
+    const sink = makeFauxSink()
+    const stamper = makeTestStamper({ session: 's1' })
+    const records = makeFauxRecords()
+    const sandbox = makeFauxSandbox({
+      sessionCwd: '/work/proj',
+      files: { '/outside/note.txt': 'old\n', '/work/proj/a.txt': 'hello\n' },
+      dirs: { '/outside': [{ name: 'note.txt', kind: 'file', size: 4 }] },
+      hits: [{ path: '/outside/note.txt', line: 1, text: 'old' }],
+    })
+    const webRef = () => ({
+      ok: true as const,
+      provider: 'test',
+      scope: 'test',
+      web: {
+        fetchPage: async (url: string) => ({ ok: true as const, url, title: 't', markdown: '# title\nok' }),
+        search: async () => ({ ok: true as const, results: [] }),
+      },
+    })
+    const mcpTool = { name: 'echo', description: '回显', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, validate: () => undefined }
+    const workspace: WorkspaceService = {
+      roots: () => ['/work/proj'],
+      declaredRoots: () => ['/work/proj'],
+      defaultRoot: () => '/work/proj',
+      resolve: (path) => {
+        const absolute = resolve('/work/proj', path)
+        return { absolute, ...(absolute === '/work/proj' || absolute.startsWith('/work/proj/') ? { root: '/work/proj' } : {}) }
+      },
+    }
+    const runtime = createToolRuntime({
+      sandbox,
+      workspace,
+      gate: createPermissionGate({ sink, stamper, now: () => 10 }),
+      sink,
+      stamper,
+      blobs: records.blobs,
+      trashAvailable: true,
+      tools: [
+        defineWebFetchTool({ web: webRef, distiller: () => ({ distill: async () => ({ ok: true as const, answer: 'ans', model: 'm' }) }) }),
+        defineWebSearchTool({ web: webRef }),
+        ...defineMcpTools({
+          server: 'srv',
+          transport: 'stdio',
+          state: { status: 'available' },
+          tools: () => [mcpTool],
+          rejected: [],
+          call: async (_tool, args) => ({ kind: 'result', ok: true, parts: [{ kind: 'text', text: String(args['text'] ?? '') }] }),
+          close: async () => {},
+          reconnect: async () => {},
+        }),
+      ],
+    })
+
+    const allowedCalls = [
+      { id: 'c1', name: 'read', args: { path: '/outside/note.txt' } },
+      { id: 'c2', name: 'write', args: { path: '/outside/note.txt', content: 'new\n' } },
+      { id: 'c3', name: 'edit', args: { path: '/outside/note.txt', old: 'new', new: 'edited' } },
+      { id: 'c4', name: 'grep', args: { pattern: 'old', path: '/outside' } },
+      { id: 'c5', name: 'glob', args: { pattern: '*.txt', path: '/outside' } },
+      { id: 'c6', name: 'ls', args: { path: '/outside' } },
+      { id: 'c7', name: 'web_fetch', args: { url: 'https://example.com/a', prompt: 'q' } },
+      { id: 'c8', name: 'web_search', args: { query: 'magic' } },
+      { id: 'c9', name: 'mcp__srv__echo', args: { text: 'pong' } },
+      { id: 'c10', name: 'exec', args: { description: '普通命令', command: 'chmod 755 a.txt' } },
+    ]
+    for (const item of allowedCalls) {
+      const res = await runtime.invoke(item, {})
+      expect(res.ok, `${item.id} (${item.name}): ${res.output}`).toBe(true)
+    }
+
+    const rejectedCalls = [
+      { id: 'r1', name: 'exec', args: { description: '删文件', command: 'rm -rf tmp' } },
+      { id: 'r2', name: 'exec', args: { description: '擦除文件', command: 'shred secret' } },
+      { id: 'r3', name: 'exec', args: { description: '安全删除', command: 'srm secret' } },
+      { id: 'r4', name: 'exec', args: { description: '切用户', command: 'su - root' } },
+      { id: 'r5', name: 'exec', args: { description: '套 shell 的 sudo', command: 'sudo sh -c id' } },
+    ]
+    for (const item of rejectedCalls) {
+      const res = await runtime.invoke(item, {})
+      expect(res.ok).toBe(false)
+      expect(res.output).toContain('已拒绝')
+    }
+
+    const decisions = sink.events.filter((e) => e.kind === 'tool.decision')
+    expect(decisions.slice(0, allowedCalls.length).every((e) => e.data.decision === 'approve' && e.data.decider === 'auto')).toBe(true)
+    expect(decisions.slice(allowedCalls.length).every((e) => e.data.decision === 'reject' && e.data.decider === 'kernel')).toBe(true)
   })
 })

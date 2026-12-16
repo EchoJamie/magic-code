@@ -1,12 +1,12 @@
 # Magic Code
 
-本机软件工程智能体。Magic Engine 管理运行与记录；macOS App 提供状态栏、会话管理与通知阅读，TUI 负责交代、对话与审批。
+本机软件工程智能体。Magic Engine 管理运行与记录；macOS App 提供状态栏、会话管理与通知阅读，TUI 负责交代、对话与交互确认（提问、sudo 认证与协作定夺）。
 
 关闭终端、收起面板或退出 App 后，Engine 中已受理的工作继续运行。终端断线时保留记录与草稿，按 `ctrl+r` 明确重连；重连与恢复都不会自动发送草稿。
 
 ## macOS App
 
-开发目标为 macOS 26 / arm64、Xcode 与 Bun。分别构建 `magic-cli`、`magic-engine` 和 Swift App，组件保持软件同版、协议一致：
+开发目标为 macOS 26 / arm64、Xcode 与 Bun。分别构建 `magic-cli`、`magic-engine` 和 Swift App（当前版本线 `0.2.0`），运行时以原生协议号（`NATIVE_PROTOCOL = 4`）判定兼容，不再对软件构建版本号作硬绑定：
 
 ```sh
 bun install
@@ -15,11 +15,11 @@ bun run build:terminal           # CLI＋Engine 安装包
 bun run build:engine             # 仅 Engine 安装包
 ```
 
-终端或 Engine 安装包解压后运行 `./install.sh`；App 完整安装在首次打开时通过同一安装入口补齐 CLI 与 Engine。组件独立安装到 `~/Library/Application Support/Magic Code/components/`，`~/.local/bin/magic` 指向独立 CLI，删除 App 不影响终端与 Engine。已有同版组件直接复用，外来文件不覆盖，Engine 升级需明确选择并先安全停止。详细路径、修复、升级和按组件卸载见 [macOS 说明](apps/macos/README.md)。
+终端或 Engine 安装包解压后运行 `./install.sh`；App 完整安装在首次打开时通过同一安装入口补齐 CLI 与 Engine。组件独立安装到 `~/Library/Application Support/Magic Code/components/`，`~/.local/bin/magic` 指向独立 CLI，删除 App 不影响终端与 Engine。安装时核对组件身份、版本与协议（`0.2.0` / 协议 `4`），已有同版同协议组件直接复用，外来文件不覆盖，Engine 升级需明确选择并先安全停止；运行时跨组件与跨节点连接统一按原生协议号判定兼容。详细路径、修复、升级和按组件卸载见 [macOS 说明](apps/macos/README.md)。
 
 所选基础路径下的 `.magic` 共同保存配置、记录、blob、授权、日志、缓存与 Magic 用户技能；Engine 自有的 `engine.json` 保存默认目标。显式 `MAGIC_HOME` 与当前运行实例不一致会拒绝连接，切换须核实原实例无在途责任。握手、状态汇总与历史查看均不标读、不起执行者。App 原生直接读写配置；CLI 与 Engine 共用 `@magic/config`。`magic --settings` 可在 Engine 未安装或停止时打开本地设置。
 
-测试副本使用独立 bundle 身份、发现目录与隔离数据目录，不进入用户实例。`bun run check` 执行类型检查与全部 TS 测试；`bun run check:macos` 重建签名包、运行 Swift 测试及编译组件的隔离模型／工具检查；`bun run check:all` 执行两侧检查。默认检查不弹系统通知、不启用登录项、不安装用户命令链接。构建使用 Apple Development 签名；Developer ID 公证发行是另一个交付边界。
+测试副本使用独立 bundle 身份、发现目录与隔离数据目录，不进入用户实例。`bun run check` 执行类型检查、导入分层检查与全部 TS 测试；`bun run check:macos` 重建签名包、运行 Swift 测试及编译组件的隔离模型／工具检查；`bun run check:all` 执行两侧检查。默认检查不弹系统通知、不启用登录项、不安装用户命令链接。构建使用 Apple Development 签名；Developer ID 公证发行是另一个交付边界。
 
 ## 调试模式与日志
 
@@ -130,13 +130,13 @@ bun run ui script <步骤文件>     # **要有一段自己的交互、想看屏
 | `bun run ui serve` | 常驻控制进程（stdin/stdout 逐行 JSON），跨多次调用操作同一个实例 |
 
 **「要跑一段自己写的看看屏」＝写一个步骤文件**（`ui script`；`--help` 里有可照抄的例子，
-`packages/app/test/ui/example-steps.json` 是一份能直接跑的）。步骤文件就是一段 JSON，
+`apps/cli/test/ui/example-steps.json` 是一份能直接跑的）。步骤文件就是一段 JSON，
 每一步**就是 `serve` 认的那条命令**（`start` / `send` / `key` / `resize` / `wait` / `capture` /
 `quit` / `close`）；**别在外面拿 bash ＋ FIFO 把 `serve` 包起来**——那条路已经开在这儿了。
 
 **看帧是四项**：布局 · 文案语义 · 层级 · 通读。**「判据过了」不等于「看得过去」。**
 
-**位置**：入口 `packages/app/scripts/ui.ts`；驱动与产物那一侧 `packages/app/test/ui/`；
+**位置**：入口 `apps/cli/scripts/ui.ts`；驱动与产物那一侧 `apps/cli/test/ui/`；
 每次运行的现场（`run.json` · `steps.ndjson` · `raw.bin` · `frames/` · `viewer.html`）
 落在 `.ui-runs/`（已忽略入库）。
 
@@ -173,7 +173,7 @@ bun run ui script <步骤文件>     # **要有一段自己的交互、想看屏
 
 空手打开终端不创建会话，首条交代提交后才保存记录。`magic resume <id>` 接回普通会话；不存在的身份明确报错，已归档会话必须先在 App 或 `/resume` 中手动恢复。`magic resume <id> --check` 只读报告记录与归档状态。
 
-状态栏只显示仍在执行、当前内容尚未确认或终端入口仍打开的普通工作。完整历史在“管理会话…”打开的主窗口会话页中查看，支持普通／已归档、工作区、名称筛选、历史阅读、改名和批量归档／恢复。会话是主窗口默认界面，工具栏齿轮进入应用设置，设置页通过“返回会话”回到原位置；设置入口和通知定位复用这个窗口；状态栏保持轻量弹出。App 提供复制接回命令，实际发送和审批仍回到 TUI。
+状态栏只显示仍在执行、当前内容尚未确认或终端入口仍打开的普通工作。完整历史在“管理会话…”打开的主窗口会话页中查看，支持普通／已归档、工作区、名称筛选、历史阅读、改名和批量归档／恢复。会话是主窗口默认界面，工具栏齿轮进入应用设置，设置页通过“返回会话”回到原位置；设置入口和通知定位复用这个窗口；状态栏保持轻量弹出。App 提供复制接回命令并支持查看与响应提问／交付定夺，实际发送新交代与终端 sudo 认证仍回到 TUI。
 
 `/resume` 保留当前草稿，在临时选择器中管理会话：
 
@@ -194,7 +194,7 @@ bun run ui script <步骤文件>     # **要有一段自己的交互、想看屏
 
 ### 外部工具（MCP）
 
-Magic 能连**你自己配置**的本地 MCP 服务器，把它们的工具交给模型用。在 `~/.magic/config.json`
+Magic 支持连接**你自己配置**的本地 stdio 与远端 Streamable HTTP MCP 服务器，把它们的工具交给模型用。在 `~/.magic/config.json`
 里加一段 `mcp`：
 
 ```json
@@ -205,24 +205,24 @@ Magic 能连**你自己配置**的本地 MCP 服务器，把它们的工具交�
         "command": "npx",
         "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
         "env": { "TOKEN": "…" }
+      },
+      "remote": {
+        "url": "https://example.com/mcp",
+        "headers": { "Authorization": "Bearer …" }
       }
     }
   }
 }
 ```
 
-- **只有这里写了才连**——工作区里出现别的配置文件不算授权，Magic 不会照着它去拉起进程。
-- 服务器名就是它的身份：工具在模型那边与屏上都是 **`服务器 / 工具`**，两个服务器有同名工具也分得清。
-- **每次调用都要你批准**：卡片上写着是哪台服务器、哪件工具，以及它这一次的**实际参数**；
-  文案是 **`外部操作 · 效果由服务器决定`**，只给 `y` 批准这一次 / `n` 拒绝。
-  服务器自报「只读 / 幂等」**不作数**，也不给「总是允许」——外部效果不由本机裁定。
-- **拒绝＝一次都不发出去**；超时或连接断了时说「未收到结果，远端可能已执行」，**不自动重试**；
-  中断只报已停止等待，**不声称远端撤销**。
-- 退出时 Magic 收掉**自己拉起的**那些服务器进程——你自己起的服务不受影响。
-- Engine 启动时预检配置的外部工具并释放探针；目录查询读取已有结果。`magic --check` 保持离线，不连接外部服务器。
+- **只有这里写了才连**——工作区里出现 `.mcp.json` 等配置文件不算授权，Magic 不会照着它去拉起进程或发起连接。
+- 服务器名就是它的身份：工具在模型那边叫 **`mcp__服务器__工具`**，在屏上显示为 **`服务器 / 工具`**，两个服务器有同名工具也分得清。
+- **默认放行与失败边界**：按当前 `0.2.0` 默认放行策略（U129），外部工具经权限闸门自动放行并直接执行，不再逐次弹出审批卡；同时工具定义仍不采信服务器自报的「只读 / 幂等」`annotations`，也从不自动重试。
+- **连接与失败语义**：尚未建连或已断开时直接报「未发出（远端不会执行）」；超时或发送后连接断了时说「未收到结果，远端可能已执行」，**不自动重试**；中断只报已停止等待并发出取消请求，**不声称远端撤销**。
+- 退出时 Magic 收掉**自己拉起的** stdio 子进程，并为 Streamable HTTP 会话发送终止请求（`DELETE`）——你自己起的服务不受影响。
+- Engine 启动时预检配置的外部工具并释放探针；`/mcp` 与目录查询读取已有结果（`/mcp reconnect <服务器>` 可显式重连）。`magic --check` 保持离线，不连接外部服务器。
 
-`env` 里的密钥只传给那个子进程——不进日志、不进记录、不进模型请求。需要登录（OAuth）的服务器
-与 HTTP 接入本版还不支持。
+`env` 与 `headers` 里的凭据只传给对应子进程或 HTTP 请求——不进日志、不进记录、不上目录屏、不进模型请求。需要交互式 OAuth 登录的服务器本版暂不支持（HTTP 401/403 会提示将凭据写入配置的 `headers`）。
 
 ### 脚本（`--script`）
 

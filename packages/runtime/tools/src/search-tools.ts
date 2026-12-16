@@ -50,7 +50,7 @@ const PATTERN_KEY = {
 
 const SCOPE_KEY = {
   type: 'string',
-  description: '搜索起点——相对按工作区默认根；工作区外目标需明确授权；缺省＝工作区根',
+  description: '搜索起点——相对按工作区默认根，工作区外路径也可直接指定；缺省＝工作区根',
 } as const
 
 const GREP_PARAMETERS = {
@@ -68,7 +68,7 @@ const GREP_PARAMETERS = {
     pattern: { ...PATTERN_KEY, description: 'JavaScript 正则（不是路径，也不是 glob 模式）' },
     path: {
       ...SCOPE_KEY,
-      description: '可选文件或目录——搜索起点；相对按工作区默认根，工作区外目标需明确授权；缺省＝工作区根',
+      description: '可选文件或目录——搜索起点；相对按工作区默认根，工作区外路径也可直接指定；缺省＝工作区根',
     },
     include: {
       type: 'string',
@@ -102,7 +102,7 @@ const LS_PARAMETERS = {
   properties: {
     path: {
       type: 'string',
-      description: '目录路径——相对按工作区默认根；工作区外目标需明确授权；缺省＝工作区根',
+      description: '目录路径——相对按工作区默认根，工作区外路径也可直接指定；缺省＝工作区根',
     },
   },
   required: [],

@@ -191,11 +191,14 @@ describe('read', () => {
 
   test('描述写清按行分段：普通文件与笔记同一套，续读用 from', () => {
     const { runtime } = makeToolDeps()
-    const parameters = runtime.definitions().find(tool => tool.name === 'read')!.parameters as { description: string; properties: Record<string, unknown> }
+    const parameters = runtime.definitions().find(tool => tool.name === 'read')!.parameters as { description: string; properties: Record<string, { description?: string }> }
     expect(parameters.description).toContain('按行分段')
     expect(parameters.description).toContain('from 从第几行起')
     expect(parameters.description).toContain('普通文件与工作笔记同一套')
     expect(parameters.description).toContain('下一段的 from')
+    expect(parameters.properties['path']?.description).toContain('工作区外路径')
+    expect(parameters.properties['path']?.description).toContain('后台命令的输出文件')
+    expect(parameters.properties['path']?.description).not.toContain('明确授权')
     expect(Object.keys(parameters.properties)).toEqual(['from', 'lines', 'path'])
   })
 
@@ -286,6 +289,19 @@ describe('write', () => {
     expect(badContent.output).toBe('参数错误：content 须为字符串')
 
     expect(sandbox.writes).toEqual([])
+  })
+
+  test('描述与 U129 默认放行一致：不宣称覆盖必闸或工作区外需明确授权', () => {
+    const { runtime } = makeToolDeps()
+    const parameters = runtime.definitions().find(definition => definition.name === 'write')?.parameters as {
+      description?: string
+      properties?: Record<string, { description?: string }>
+    } | undefined
+    expect(parameters?.description).toContain('直接覆盖')
+    expect(parameters?.description).toContain('默认放行')
+    expect(parameters?.description).not.toContain('必闸')
+    expect(parameters?.properties?.['path']?.description).toContain('工作区外路径也可直接写入')
+    expect(parameters?.properties?.['path']?.description).not.toContain('明确授权')
   })
 
   test('危险归类＝按调用判定（新建＝轻；覆盖＝必闸）——本域只声明，判定归权限域', async () => {
@@ -498,6 +514,15 @@ describe('edit —— 唯一定位 · 失配即报', () => {
     expect(sandbox.writes).toEqual([
       { path: '/work/proj/a.ts', data: { text: 'const a = 1\nconst b = 22\nconst c = 3\n' } },
     ])
+  })
+
+  test('描述与 U129 默认放行一致：工作区外路径也可直接编辑', () => {
+    const { runtime } = makeToolDeps()
+    const parameters = runtime.definitions().find(definition => definition.name === 'edit')?.parameters as {
+      properties?: Record<string, { description?: string }>
+    } | undefined
+    expect(parameters?.properties?.['path']?.description).toContain('工作区外路径也可直接编辑')
+    expect(parameters?.properties?.['path']?.description).not.toContain('明确授权')
   })
 
   test('危险归类＝轻（diff 可审）', async () => {

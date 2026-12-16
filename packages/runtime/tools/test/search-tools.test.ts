@@ -169,7 +169,7 @@ describe('grep', () => {
     }
   })
 
-  test('描述写清 pattern 是正则、path 是可选文件或目录（D64）', () => {
+  test('描述写清 pattern 是正则、path 是可选文件或目录，且与 U129 默认放行一致（D64）', () => {
     const { runtime } = makeToolDeps()
     const spec = runtime.definitions().find((definition) => definition.name === 'grep')
     const parameters = spec?.parameters as {
@@ -179,6 +179,8 @@ describe('grep', () => {
     expect(parameters?.properties?.['pattern']?.description).toContain('正则')
     expect(parameters?.properties?.['pattern']?.description).toContain('不是路径')
     expect(parameters?.properties?.['path']?.description).toContain('可选文件或目录')
+    expect(parameters?.properties?.['path']?.description).toContain('工作区外路径也可直接指定')
+    expect(parameters?.properties?.['path']?.description).not.toContain('明确授权')
   })
 
   test('include 与 context 透传给沙箱，上下文行用 -行号- 格式化，非法参数在审批前报', async () => {
@@ -273,6 +275,15 @@ describe('glob', () => {
     expect(sandbox.matches).toEqual([])
   })
 
+  test('描述与 U129 默认放行一致：工作区外路径也可直接指定', () => {
+    const { runtime } = makeToolDeps()
+    const parameters = runtime.definitions().find(definition => definition.name === 'glob')?.parameters as {
+      properties?: Record<string, { description?: string }>
+    } | undefined
+    expect(parameters?.properties?.['path']?.description).toContain('工作区外路径也可直接指定')
+    expect(parameters?.properties?.['path']?.description).not.toContain('明确授权')
+  })
+
   test('危险归类＝轻', async () => {
     const { runtime } = makeToolDeps()
     const spec = runtime.definitions().find((definition) => definition.name === 'glob')
@@ -346,6 +357,15 @@ describe('ls', () => {
 
     expect(result.output).toBe('参数错误：path 须为非空字符串')
     expect(sandbox.lists).toEqual([])
+  })
+
+  test('描述与 U129 默认放行一致：工作区外路径也可直接指定', () => {
+    const { runtime } = makeToolDeps()
+    const parameters = runtime.definitions().find(definition => definition.name === 'ls')?.parameters as {
+      properties?: Record<string, { description?: string }>
+    } | undefined
+    expect(parameters?.properties?.['path']?.description).toContain('工作区外路径也可直接指定')
+    expect(parameters?.properties?.['path']?.description).not.toContain('明确授权')
   })
 
   test('危险归类＝轻', async () => {
