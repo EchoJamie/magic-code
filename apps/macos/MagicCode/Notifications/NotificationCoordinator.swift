@@ -58,17 +58,22 @@ struct NoticeDelivery: Equatable {
     private var displayed: [WorkKey: (identifier: String, source: String)] = [:]
     private let removeDelivery: ([String]) -> Void
     private var timer: Task<Void, Never>?
+    private var timerToken: UUID?
     private(set) var nodeId: String?
     private var base: String?
     private var serviceInstance: String?
     private let center: UNUserNotificationCenter?
     private let sendDelivery: (NoticeDelivery) async throws -> Void
+    private let coalescingDelay: Duration
+    private let sleepForCoalescing: (Duration) async throws -> Void
     // The authorization surface is a pair of closures: production reads them from the system center,
     // the collector port (no center) is driven by its caller.
     private var statusProvider: () async -> UNAuthorizationStatus
     private var requester: () async throws -> Bool
     init(center: UNUserNotificationCenter = .current()) {
         self.center = center
+        coalescingDelay = .seconds(2)
+        sleepForCoalescing = { try await Task.sleep(for: $0) }
         statusProvider = { await center.notificationSettings().authorizationStatus }
         requester = { try await center.requestAuthorization(options: [.alert, .sound, .badge]) }
         sendDelivery = { delivery in
@@ -94,8 +99,12 @@ struct NoticeDelivery: Equatable {
     init(send: @escaping (NoticeDelivery) async throws -> Void,
          status: @escaping () async -> UNAuthorizationStatus = { .authorized },
          request: @escaping () async throws -> Bool = { false },
-         remove: @escaping ([String]) -> Void = { _ in }) {
+         remove: @escaping ([String]) -> Void = { _ in },
+         coalescingDelay: Duration = .seconds(2),
+         sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         center = nil; sendDelivery = send; removeDelivery = remove
+        self.coalescingDelay = coalescingDelay
+        self.sleepForCoalescing = sleep
         statusProvider = status; requester = request; super.init()
     }
 
@@ -195,7 +204,7 @@ struct NoticeDelivery: Equatable {
         disconnect(); self.nodeId = nodeId; self.base = base; seen = []
     }
     func disconnect() {
-        timer?.cancel(); timer = nil; pending = [:]; current = [:]; serviceInstance = nil
+        timer?.cancel(); timer = nil; timerToken = nil; pending = [:]; current = [:]; serviceInstance = nil
         removeDelivery(displayed.values.map(\.identifier)); displayed = [:]
     }
     func beginConnection(_ projection: NativeProjection, identity: ServiceIdentity) {
@@ -233,12 +242,28 @@ struct NoticeDelivery: Equatable {
         guard timer == nil, !pending.isEmpty else { return }
         let acknowledge = delivered
         let acknowledgeForKey = deliveredForKey
+        let scheduleToken = UUID()
+        timerToken = scheduleToken
+        let delay = coalescingDelay
+        let sleep = sleepForCoalescing
         timer = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            do { try await sleep(delay) } catch {
+                if let self, self.timerToken == scheduleToken {
+                    self.timer = nil
+                    self.timerToken = nil
+                }
+                return
+            }
             guard let self else { return }
-            defer { if self.serviceInstance == identity.serviceInstance { self.timer = nil; self.schedule(identity) } }
+            defer {
+                if self.timerToken == scheduleToken && self.serviceInstance == identity.serviceInstance {
+                    self.timer = nil
+                    self.timerToken = nil
+                    self.schedule(identity)
+                }
+            }
             if self.awaitingRequest { _ = await self.enableExplicitly() }
-            guard !Task.isCancelled, self.serviceInstance == identity.serviceInstance else { return }
+            guard !Task.isCancelled, self.timerToken == scheduleToken, self.serviceInstance == identity.serviceInstance else { return }
             guard self.enabled else { self.pending = [:]; return }
             let candidates = self.pending; self.pending = [:]
             let refreshed: [NativeWork]
@@ -249,7 +274,7 @@ struct NoticeDelivery: Equatable {
             } else {
                 refreshed = Array(self.current.values)
             }
-            guard !Task.isCancelled, self.serviceInstance == identity.serviceInstance else { return }
+            guard !Task.isCancelled, self.timerToken == scheduleToken, self.serviceInstance == identity.serviceInstance else { return }
             for work in refreshed {
                 let workKey = work.routingKey
                 guard let notice = self.visibleReason(work), !notice.deliveredTo.contains(self.receiverId),
@@ -267,7 +292,7 @@ struct NoticeDelivery: Equatable {
                     if self.deliveryAudit?(delivery) == false { self.failure?("系统验收尚未授权或已达到本轮次数上限"); continue }
                     #endif
                     try await self.sendDelivery(delivery)
-                    guard !Task.isCancelled, self.serviceInstance == identity.serviceInstance,
+                    guard !Task.isCancelled, self.timerToken == scheduleToken, self.serviceInstance == identity.serviceInstance,
                           self.current[workKey].flatMap(self.visibleReason)?.id == notice.id else {
                         if self.deliveryTokens[delivery.identifier] == token { self.removeDelivery([delivery.identifier]) }; continue
                     }

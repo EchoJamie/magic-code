@@ -470,6 +470,26 @@ final class NativeTests: XCTestCase {
         while !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), "没有观察到所需事实", file: file, line: line)
     }
+    @MainActor private func awaitTask(_ task: Task<Void, Never>, seconds: Double = 30, description: @autoclosure () -> String,
+                                      file: StaticString = #filePath, line: UInt = #line) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { await task.value }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw WireError.invalid("等待异步任务超时")
+            }
+            do {
+                _ = try await group.next()
+                group.cancelAll()
+            } catch {
+                group.cancelAll()
+                task.cancel()
+                await task.value
+                XCTFail(description(), file: file, line: line)
+                throw error
+            }
+        }
+    }
     private func traces(_ room: URL) -> [[String: Any]] {
         guard let text = try? String(contentsOf: room.appendingPathComponent("trace.jsonl"), encoding: .utf8) else { return [] }
         return text.split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
@@ -875,6 +895,56 @@ final class NativeTests: XCTestCase {
         try await row(.darkAqua, name: "u103-menu-bar-dark")
     }
     @MainActor func testReconnectSeedsUnreadFactsAndCancelsOfflineBatch() async throws {
+        final class CoalescingGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
+            private(set) var durations: [Duration] = []
+            private(set) var cancelledCount = 0
+
+            var startedCount: Int {
+                lock.withLock { durations.count }
+            }
+
+            func wait(_ duration: Duration) async throws {
+                let id = UUID()
+                try Task.checkCancellation()
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                        enum Outcome { case wait, cancelled }
+                        let outcome: Outcome = lock.withLock {
+                            durations.append(duration)
+                            if Task.isCancelled {
+                                cancelledCount += 1
+                                return .cancelled
+                            }
+                            waiters.append((id, continuation))
+                            return .wait
+                        }
+                        if outcome == .cancelled {
+                            continuation.resume(throwing: CancellationError())
+                        }
+                    }
+                } onCancel: {
+                    let continuation: CheckedContinuation<Void, any Error>? = lock.withLock {
+                        if let index = waiters.firstIndex(where: { $0.id == id }) {
+                            cancelledCount += 1
+                            return waiters.remove(at: index).continuation
+                        }
+                        return nil
+                    }
+                    continuation?.resume(throwing: CancellationError())
+                }
+            }
+
+            func releaseNext() -> Bool {
+                let continuation: CheckedContinuation<Void, any Error>? = lock.withLock {
+                    waiters.isEmpty ? nil : waiters.removeFirst().continuation
+                }
+                continuation?.resume(returning: ())
+                return continuation != nil
+            }
+        }
+
         let first = try work()
         let identity = ServiceIdentity(protocol: 1, version: "0.0.0", source: "/tmp/helper", serviceInstance: "s", base: "/tmp/data")
         func projection(_ ids: [String], revision: Int) throws -> NativeProjection {
@@ -882,16 +952,25 @@ final class NativeTests: XCTestCase {
             return NativeProjection(serviceInstance: "s", revision: revision, accepting: true, works: [try changed(first, ["currentNotice": JSONSerialization.jsonObject(with: JSONEncoder().encode(notice))])])
         }
         var sent: [NoticeDelivery] = []
-        let notifications = NotificationCoordinator(send: { sent.append($0) })
+        let gate = CoalescingGate()
+        let notifications = NotificationCoordinator(send: { sent.append($0) }, sleep: { try await gate.wait($0) })
         notifications.enabled = true
         notifications.beginConnection(try projection(["old"], revision: 1), identity: identity)
         notifications.observe(try projection(["old", "queued"], revision: 2), identity: identity)
+        try await eventually { gate.startedCount == 1 }
         notifications.disconnect()
+        try await eventually { gate.cancelledCount == 1 }
         notifications.beginConnection(try projection(["old", "queued", "offline"], revision: 3), identity: identity)
         notifications.observe(try projection(["old", "queued", "offline"], revision: 4), identity: identity)
-        try await Task.sleep(for: .milliseconds(2100)); XCTAssertTrue(sent.isEmpty)
+        await Task.yield()
+        XCTAssertEqual(gate.startedCount, 1, "重连水位已吸收 offline，不应重新启动合并计时器")
+        XCTAssertTrue(sent.isEmpty)
         notifications.observe(try projection(["old", "queued", "offline", "live"], revision: 5), identity: identity)
-        try await Task.sleep(for: .milliseconds(2100)); XCTAssertEqual(sent.count, 1)
+        try await eventually { gate.startedCount == 2 }
+        XCTAssertTrue(gate.releaseNext())
+        try await eventually { sent.count == 1 }
+        XCTAssertEqual(sent.map(\.route.notice.id), ["live"])
+        XCTAssertEqual(gate.durations, [.seconds(2), .seconds(2)])
         notifications.disconnect()
     }
     @MainActor func testNotificationCollectorTwoSecondsAndReadCancellation() async throws {
@@ -915,7 +994,7 @@ final class NativeTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(1100))
         XCTAssertTrue(sent.isEmpty, "明确已读应撤销尚未发出的提醒")
         notifications.observe(NativeProjection(serviceInstance: "s", revision: 4, accepting: true, works: [try row(id: "second")]), identity: identity)
-        try await Task.sleep(for: .milliseconds(2100))
+        try await eventually { sent.count == 1 && acknowledged == ["second"] }
         XCTAssertEqual(sent.count, 1); XCTAssertEqual(acknowledged, ["second"])
         notifications.observe(NativeProjection(serviceInstance: "s", revision: 5, accepting: true, works: [try row(id: "second")]), identity: identity)
         XCTAssertEqual(sent.count, 1, "投递事实去重，不调用业务已读")
@@ -1198,31 +1277,46 @@ final class NativeTests: XCTestCase {
     @MainActor func testCLIInstallationCommitsCandidateOnlyAfterSuccess() async throws {
         let room = try temp()
         let model = AppModel(appURL: helperApp, validationRoot: room, notificationPort: NotificationCoordinator(send: { _ in XCTFail("安装命令不得发送通知") }))
-        defer { model.requestQuit {} }
+        addTeardownBlock {
+            await model.teardownForTesting(cancelInstall: true)
+        }
         let preferences = try XCTUnwrap(UserDefaults(suiteName: "\(room.path)/MagicCode.Validation"))
         let original = model.cliDirectory
-        model.installCLI()
-        try await eventually { !model.engineBusy }
+        let initialInstall = try XCTUnwrap(model.installCLI())
+        XCTAssertTrue(model.engineBusy)
+        try await awaitTask(initialInstall, description: "初始 CLI 安装超时（actionMessage=\(model.actionMessage ?? "nil")）")
+        XCTAssertFalse(model.engineBusy)
+        XCTAssertTrue(model.actionMessage?.contains("组件安装已完成") == true, model.actionMessage ?? "nil")
         XCTAssertEqual(preferences.string(forKey: "cliDirectory"), original)
         XCTAssertEqual(URL(fileURLWithPath: original).appendingPathComponent("magic").resolvingSymlinksInPath(), try model.cliURL)
 
         let blocked = room.appendingPathComponent("occupied-bin")
         let sentinel = Data("user-owned command".utf8)
         try PrivateFiles.write(sentinel, to: blocked.appendingPathComponent("magic"), mode: 0o600)
-        model.installCLI(at: blocked.path)
-        try await eventually { !model.engineBusy }
+        let blockedInstall = try XCTUnwrap(model.installCLI(at: blocked.path))
+        XCTAssertTrue(model.engineBusy)
+        try await awaitTask(blockedInstall, description: "被占用目录 CLI 安装超时（actionMessage=\(model.actionMessage ?? "nil")）")
+        XCTAssertFalse(model.engineBusy)
         XCTAssertEqual(model.cliDirectory, original, "安装失败不能替换当前目录")
         XCTAssertEqual(preferences.string(forKey: "cliDirectory"), original, "安装失败不能持久化候选目录")
-        XCTAssertTrue(model.actionMessage?.contains("已被其他文件占用") == true)
+        XCTAssertTrue(model.actionMessage?.contains("已被其他文件占用") == true, model.actionMessage ?? "nil")
         XCTAssertEqual(try Data(contentsOf: blocked.appendingPathComponent("magic")), sentinel)
         XCTAssertEqual(URL(fileURLWithPath: model.cliDirectory).appendingPathComponent("magic").resolvingSymlinksInPath(), try model.cliURL)
 
         let candidate = room.appendingPathComponent("new-bin")
-        model.installCLI(at: candidate.path)
-        try await eventually { !model.engineBusy }
+        let candidateInstall = try XCTUnwrap(model.installCLI(at: candidate.path))
+        XCTAssertTrue(model.engineBusy)
+        try await awaitTask(candidateInstall, description: "候选目录 CLI 安装超时（actionMessage=\(model.actionMessage ?? "nil")）")
+        XCTAssertFalse(model.engineBusy)
+        XCTAssertTrue(model.actionMessage?.contains("组件安装已完成") == true, model.actionMessage ?? "nil")
         XCTAssertEqual(model.cliDirectory, candidate.path)
         XCTAssertEqual(preferences.string(forKey: "cliDirectory"), candidate.path)
         XCTAssertEqual(candidate.appendingPathComponent("magic").resolvingSymlinksInPath(), try model.cliURL)
+
+        try await eventually { !model.settingsBusy }
+        var finished = false
+        model.requestQuit { finished = true }
+        try await eventually { finished }
     }
 
     @MainActor func testSettingsWriteReceiptsSurviveQueuedReadsAndConflictRecovery() async throws {

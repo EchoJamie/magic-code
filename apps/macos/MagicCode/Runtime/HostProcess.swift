@@ -18,6 +18,42 @@ struct EngineClusterCLIResult: Codable, Equatable {
     let error: String?
 }
 
+private final class ProcessCancellationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func setProcess(_ process: Process) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if cancelled { return false }
+        self.process = process
+        return true
+    }
+
+    func clear() {
+        lock.lock()
+        process = nil
+        lock.unlock()
+    }
+
+    func cancel() {
+        let target: Process? = lock.withLock {
+            cancelled = true
+            return process
+        }
+        if let target, target.isRunning {
+            target.terminate()
+        }
+    }
+}
+
 /// App 只调用选定 Engine 的管理入口；平台托管与收尾责任由 Engine 持有。
 enum EngineControl {
     static func run(engine: URL, action: String, home: URL, parent: URL? = nil,
@@ -39,24 +75,36 @@ enum EngineControl {
         return try JSONDecoder().decode(EngineClusterCLIResult.self, from: data)
     }
     static func executeAsync(_ executable: URL, _ arguments: [String], input: Data? = nil) async throws -> (Int32, Data) {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do { continuation.resume(returning: try execute(executable, arguments, input: input)) }
-                catch { continuation.resume(throwing: error) }
+        let cancellation = ProcessCancellationBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do { continuation.resume(returning: try execute(executable, arguments, input: input, cancellation: cancellation)) }
+                    catch { continuation.resume(throwing: error) }
+                }
             }
+        } onCancel: {
+            cancellation.cancel()
         }
     }
     static func execute(_ executable: URL, _ arguments: [String], input: Data? = nil) throws -> (Int32, Data) {
+        try execute(executable, arguments, input: input, cancellation: nil)
+    }
+    private static func execute(_ executable: URL, _ arguments: [String], input: Data?, cancellation: ProcessCancellationBox?) throws -> (Int32, Data) {
         let process = Process(), output = Pipe()
         process.executableURL = executable; process.arguments = arguments
         process.standardOutput = output; process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
         let pipe = input.map { _ in Pipe() }
         if let pipe { process.standardInput = pipe }
+        guard cancellation?.setProcess(process) ?? true else { throw CancellationError() }
+        defer { cancellation?.clear() }
         try process.run()
+        if cancellation?.isCancelled == true, process.isRunning { process.terminate() }
         if let pipe, let input { try pipe.fileHandleForWriting.write(contentsOf: input); try pipe.fileHandleForWriting.close() }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        if cancellation?.isCancelled == true { throw CancellationError() }
         return (process.terminationStatus, data)
     }
 }

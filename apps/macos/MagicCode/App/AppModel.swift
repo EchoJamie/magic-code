@@ -110,6 +110,10 @@ enum AppLanguage: String, CaseIterable {
     private var noticeInspections: [String: (key: WorkKey, identity: ServiceIdentity, continuation: CheckedContinuation<NativeWork?, Never>)] = [:]
     private var stoppingRequests: [String: String] = [:]
     private var reconnectTask: Task<Void, Never>?
+    private var installTask: Task<Void, Never>?
+    private var settingsTask: Task<Void, Never>?
+    private var isQuitting = false
+    private var cleanExitCompleted = false
     private var reconnectAttempts = 0
     private var notificationGeneration: String?
     private var cleanExit: (() -> Void)?
@@ -508,6 +512,7 @@ enum AppLanguage: String, CaseIterable {
     }
     func clearModelsDevSearch() { modelsDevMatches = []; modelsDevNote = nil }
     private func callSettings(action: SettingsValue?, stamp: String?, key: String?, preview: SettingsValue?) {
+        guard !isQuitting else { return }
         let request = UUID().uuidString
         let base = effectiveBase.appendingPathComponent(".magic").path
         let path = URL(fileURLWithPath: base).appendingPathComponent("config.json").path
@@ -517,16 +522,18 @@ enum AppLanguage: String, CaseIterable {
         settingsBusy = true
         var environment = ProcessInfo.processInfo.environment
         if isValidation { environment = ["HOME": userHome.path, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"] }
-        Task {
+        settingsTask = Task {
             defer {
+                settingsTask = nil
                 settingsBusy = false
-                if queuedSettingsRead || queuedSettingsPreview != nil {
+                if !isQuitting, !Task.isCancelled, queuedSettingsRead || queuedSettingsPreview != nil {
                     let preview = queuedSettingsPreview; queuedSettingsPreview = nil; queuedSettingsRead = false
                     readSettings(preview: preview)
                 }
             }
             do {
                 let result = try await SettingsCall.run(metadataURL: appURL.appendingPathComponent("Contents/Resources/settings-data.json"), request: .object(fields), environment: environment)
+                guard !isQuitting, !Task.isCancelled else { return }
                 guard result.request == request, result.base == base, result.configPath == path else { throw WireError.invalid(result.error ?? "设置返回的目标不一致") }
                 guard effectiveBase.appendingPathComponent(".magic").path == base else { throw WireError.invalid("所选数据位置已改变；原位置的结果未应用到新页面，请重新读取") }
                 // 刷新可修复读失败，但不能覆盖尚需用户处理的写失败或保存回执。
@@ -547,10 +554,14 @@ enum AppLanguage: String, CaseIterable {
                         if args.contains("--debug") { action["debugMode"] = .bool(true) }
                         if args.contains("--no-debug") { action["debugMode"] = .bool(false) }
                         if let at = args.firstIndex(of: "--log-level"), args.indices.contains(at + 1) { action["logLevel"] = .string(args[at + 1]) }
-                        Task { @MainActor in self.applySettings(.object(action), stamp: snapshot.stamp, key: "diagnostics") }
+                        Task { @MainActor in
+                            guard !self.isQuitting else { return }
+                            self.applySettings(.object(action), stamp: snapshot.stamp, key: "diagnostics")
+                        }
                     }
                 }
             } catch {
+                guard !isQuitting, !Task.isCancelled else { return }
                 if action != nil || settingsError == nil || !settingsErrorFromWrite {
                     settingsError = error.localizedDescription
                     settingsErrorFromWrite = action != nil
@@ -644,7 +655,10 @@ enum AppLanguage: String, CaseIterable {
         cleanExit = onClean; confirmQuit()
     }
     func confirmQuit() {
-        reconnectTask?.cancel(); disconnectEngine(); finishQuit()
+        isQuitting = true
+        reconnectTask?.cancel(); reconnectTask = nil
+        settingsTask?.cancel(); settingsTask = nil
+        disconnectEngine(); finishQuit()
     }
     func systemQuit(onClean: @escaping () -> Void) { requestQuit(onClean: onClean) }
     func stopConfirmationTitle(for work: NativeWork) -> String {
@@ -1021,22 +1035,32 @@ enum AppLanguage: String, CaseIterable {
         do { if value { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }; refreshLogin() }
         catch { actionMessage = error.localizedDescription; refreshLogin() }
     }
-    func installCLI(at directory: String? = nil, upgrade: Bool = false) {
-        guard !engineBusy else { return }
+    @discardableResult
+    func installCLI(at directory: String? = nil, upgrade: Bool = false) -> Task<Void, Never>? {
+        guard !engineBusy, !isQuitting else { return installTask }
         let candidate = directory ?? cliDirectory
         engineBusy = true
-        Task {
-            defer { engineBusy = false }
+        let task = Task {
+            defer {
+                engineBusy = false
+                installTask = nil
+            }
             do {
                 let installed = try await ComponentInstallation.install(app: appURL, home: userHome, bin: candidate,
                     legacyParent: defaults.string(forKey: "baseDirectory"), upgrade: upgrade)
+                guard !Task.isCancelled, !isQuitting else { return }
                 guard let command = installed.command else { throw WireError.invalid("终端组件安装未完成") }
                 cliDirectory = URL(fileURLWithPath: command).deletingLastPathComponent().path
                 defaults.set(cliDirectory, forKey: "cliDirectory"); defaults.removeObject(forKey: "baseDirectory")
                 actionMessage = "组件安装已完成：\(command)"
                 readSettings()
-            } catch { actionMessage = error.localizedDescription }
+            } catch {
+                guard !Task.isCancelled, !isQuitting else { return }
+                actionMessage = error.localizedDescription
+            }
         }
+        installTask = task
+        return task
     }
     func uninstallIntegration(onQuitRequest: @escaping @MainActor () -> Void = { NSApp.terminate(nil) }) {
         removingIntegration = true
@@ -1049,7 +1073,10 @@ enum AppLanguage: String, CaseIterable {
             }
             validationEvent("app.clean-exit", detail: "")
             fileLog.write(.info, "app.stopped")
-            fileLog.close { [weak self] in self?.cleanExit?() }
+            fileLog.close { [weak self] in
+                self?.cleanExitCompleted = true
+                self?.cleanExit?()
+            }
         } catch { phase = .fault("App 系统集成移除失败：\(error.localizedDescription)"); onUnconfirmedShutdown?() }
     }
     private func recordDiagnostic(_ text: String) {
@@ -1069,6 +1096,24 @@ enum AppLanguage: String, CaseIterable {
 
 #if DEBUG
 extension AppModel {
+    func teardownForTesting(cancelInstall: Bool = false) async {
+        if cleanExitCompleted { return }
+        if cancelInstall {
+            installTask?.cancel()
+        }
+        if let task = installTask {
+            await task.value
+        }
+        isQuitting = true
+        settingsTask?.cancel()
+        if let task = settingsTask {
+            await task.value
+        }
+        await withCheckedContinuation { continuation in
+            requestQuit { continuation.resume() }
+        }
+    }
+
     nonisolated static func systemTestRoot(bundle: Bundle) -> URL? {
         guard let id = bundle.bundleIdentifier, id.hasPrefix("com.magiccode.validation."), id.hasSuffix(".dev"),
               let path = bundle.object(forInfoDictionaryKey: "MagicSystemTestRoot") as? String else { return nil }
