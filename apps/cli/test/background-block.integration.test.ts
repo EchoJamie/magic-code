@@ -46,18 +46,22 @@ async function until(probe: () => boolean, timeoutMs = 10_000): Promise<void> {
   if (!probe()) throw new Error('等不到那一下——超时了')
 }
 
-/** 迄今为止每一趟请求的**系统提示**（按调用序）——这一块只住在这儿。 */
-function systemsAt(stage: ReturnType<typeof makeStage>): string[] {
-  return systemsOf(lastModel(stage))
+/** 迄今为止每一趟请求的动态运行态尾块（按调用序）——后台块只住在这儿，绝不进静态系统前缀。 */
+function tailsAt(stage: ReturnType<typeof makeStage>): string[] {
+  return tailsOf(lastModel(stage))
 }
 
 /** 同上的取法，但网关显式给（多会话那一支：一条链一个替身，得指名道姓）。 */
-function systemsOf(gateway: { readonly requests: readonly { readonly messages: readonly ModelMessage[] }[] }): string[] {
+function tailsOf(gateway: { readonly requests: readonly { readonly messages: readonly ModelMessage[] }[] }): string[] {
   return gateway.requests.map((request) => {
     const first: ModelMessage | undefined = request.messages[0]
-    return first !== undefined && first.role === 'system' && typeof first.content === 'string'
-      ? first.content
-      : ''
+    if (first?.role === 'system' && typeof first.content === 'string' && first.content.includes(HEADING)) {
+      throw new Error('静态系统提示词不得包含后台命令动态块')
+    }
+    const last: ModelMessage | undefined = request.messages.at(-1)
+    if (last === undefined || last.role !== 'user' || typeof last.content !== 'string') return ''
+    const marker = last.content.indexOf('【当前运行态】')
+    return marker >= 0 ? last.content.slice(marker) : ''
   })
 }
 
@@ -121,16 +125,16 @@ describe('① 在跑的在请求里 · ② 跑完就没有了 · ⑤ 不进记�
       await shell.submit('起一条后台命令')
       await until(() => eventsOfKind(shell.events, 'turn.end').length >= 3)
 
-      const systems = systemsAt(stage)
-      expect(systems.length).toBe(3)
+      const tails = tailsAt(stage)
+      expect(tails.length).toBe(3)
 
       // —— ① 交出去那**之前**那一趟：还没有在跑的（块不出现） ——
-      expect(systems[0]).not.toContain(HEADING)
+      expect(tails[0]).not.toContain(HEADING)
 
       // —— ① 交出去**之后**那一趟：那一块里有它（三件齐） ——
       const done = eventsOfKind(shell.events, 'exec.background.done')[0]
       const outputPath = done?.data.outputPath ?? ''
-      const during = systems[1] ?? ''
+      const during = tails[1] ?? ''
       expect(during).toContain(HEADING)
       // 逐字：编号（与 U70 回执同一个词）· 命令 · **还在跑** · 输出在哪儿
       expect(blockLine(during, 'bg-1')).toBe(
@@ -138,7 +142,7 @@ describe('① 在跑的在请求里 · ② 跑完就没有了 · ⑤ 不进记�
       )
 
       // —— ② 它跑完之后的下一趟：那一块**没有它了**（不是还在列着） ——
-      const after = systems[2] ?? ''
+      const after = tails[2] ?? ''
       expect(after).not.toContain(HEADING)
       expect(after).not.toContain('bg-1')
       // 而且这一趟确实是「跑完那一声」带起来的（顺序：先摘账、后投递）
@@ -190,8 +194,8 @@ describe('④ 反面：每会话一份（A 的在跑命令不进 B 的请求）'
       if (a === undefined) throw new Error('首条消息之后该有会话了')
       const chainA1 = stage.models[0]
       if (chainA1 === undefined) throw new Error('一条链该有一个替身网关')
-      expect(systemsOf(chainA1)[1]).toContain(HEADING)
-      expect(blockLine(systemsOf(chainA1)[1] ?? '', 'bg-1')).toContain('sleep 60')
+      expect(tailsOf(chainA1)[1]).toContain(HEADING)
+      expect(blockLine(tailsOf(chainA1)[1] ?? '', 'bg-1')).toContain('sleep 60')
 
       // —— 换到 B（新会话，自己的链）——
       shell.send({ type: 'session.new' })
@@ -203,7 +207,7 @@ describe('④ 反面：每会话一份（A 的在跑命令不进 B 的请求）'
       const chainB = stage.models[1]
       if (chainB === undefined) throw new Error('换会话该另起一个替身网关（一条链一份）')
 
-      const inB = systemsOf(chainB)[1] ?? ''
+      const inB = tailsOf(chainB)[1] ?? ''
       // ⚠️ B 自己那条在列（`bg-2`）——**A 那条一个字都没有**：不是「列出来了但标着别人的」
       expect(blockLine(inB, 'bg-2')).toContain('sleep 60')
       expect(inB).not.toContain('bg-1')
@@ -217,7 +221,7 @@ describe('④ 反面：每会话一份（A 的在跑命令不进 B 的请求）'
       const chainA2 = stage.models[0]
       expect(stage.models).toHaveLength(2)
       if (chainA2 === undefined) throw new Error('原会话执行链应保留')
-      const backInA = systemsOf(chainA2)[2] ?? ''
+      const backInA = tailsOf(chainA2)[2] ?? ''
       // 回到同一会话不会重建执行链或重复启动命令；原有归属仍在。
       expect(blockLine(backInA, 'bg-1')).toContain('sleep 60')
       expect(backInA).not.toContain('bg-2')
@@ -229,7 +233,7 @@ describe('④ 反面：每会话一份（A 的在跑命令不进 B 的请求）'
       for (const id of ['bg-1', 'bg-2']) expect((await background.stop(id)).ok).toBe(true)
       await until(() => eventsOfKind(shell.events, 'turn.end').length >= before + 2)
 
-      const afterStop = systemsOf(chainA2).at(-1) ?? ''
+      const afterStop = tailsOf(chainA2).at(-1) ?? ''
       expect(afterStop).not.toContain(HEADING)
 
       shell.dispose()
@@ -256,14 +260,19 @@ describe('⑤ 每请求重算（压缩碰不到它）', () => {
         // 收尾：停掉之后那一声带起来的一轮
         { text: '知道它停了' },
       ]
-      const systems: string[] = []
+      const tails: string[] = []
       let mainCalls = 0
       const assembly = stage.assemble({
         modelGateway: stamper => ({ stream(request, options) {
           const system = request.messages[0]
-          const text = system?.role === 'system' && typeof system.content === 'string' ? system.content : ''
-          const auxiliary = text.startsWith('这是当前模型的独立接续准备')
-          if (!auxiliary) systems.push(text)
+          const sysText = system?.role === 'system' && typeof system.content === 'string' ? system.content : ''
+          const auxiliary = sysText.startsWith('这是当前模型的独立接续准备')
+          const last = request.messages.at(-1)
+          const tailText = last?.role === 'user' && typeof last.content === 'string' ? last.content : ''
+          if (!auxiliary) {
+            expect(sysText).not.toContain(HEADING)
+            tails.push(tailText)
+          }
           return createFauxGateway({ stamper, turns: [auxiliary ? continuationTurn(request) : turns[mainCalls++]!] }).stream(request, options)
         } }),
         // 触发与近段都压到脚本体量（实现级常量——装配期入参，与 U19 那支同一手法）
@@ -274,7 +283,7 @@ describe('⑤ 每请求重算（压缩碰不到它）', () => {
 
       await shell.submit('起一条后台命令')
       await until(() => eventsOfKind(shell.events, 'turn.end').length >= 2)
-      expect(systems[1]).toContain(HEADING)
+      expect(tails[1]).toContain(HEADING)
 
       await shell.submit('再来一件')
       await until(() => eventsOfKind(shell.events, 'turn.end').length >= 3)
@@ -283,7 +292,7 @@ describe('⑤ 每请求重算（压缩碰不到它）', () => {
       expect(eventsOfKind(shell.events, 'context.compacted').length).toBeGreaterThanOrEqual(1)
 
       // 压完那一趟：那一块照旧在（它是每请求现算的，不进条目流，压缩碰不到）
-      const afterCompact = systems.at(-1) ?? ''
+      const afterCompact = tails.at(-1) ?? ''
       expect(afterCompact).toContain(HEADING)
       expect(afterCompact).toContain('sleep 60')
       expect(afterCompact).toContain('还在跑')

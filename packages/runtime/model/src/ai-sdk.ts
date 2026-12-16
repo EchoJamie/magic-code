@@ -1,4 +1,5 @@
 /** SDK 协议接缝：模型域持有历史、认证和供应商差异，业务只消费统一流。 */
+import { createHash } from 'node:crypto'
 import { jsonSchema, streamText, tool } from 'ai'
 import type { JSONSchema7, JSONValue, ModelMessage as AiSdkMessage, ToolSet, UserContent } from 'ai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
@@ -50,10 +51,99 @@ function reasoningParts(state: ReasoningState | undefined, text: string | undefi
         ? { redactedData: item.data as string } : { signature: typeof item.signature === 'string' ? item.signature : '' } } }
   })
 }
+const RUNTIME_STATE_MARKER = '【当前运行态】'
+const COMPACT_INSTRUCTION_MARKER = '【系统交接整理指令'
+const ANTHROPIC_EPHEMERAL_CACHE: Record<string, Record<string, JSONValue>> = {
+  anthropic: { cacheControl: { type: 'ephemeral' } },
+}
+
+function stripDynamicTail(text: string): string {
+  if (text === RUNTIME_STATE_MARKER || text.startsWith(`${RUNTIME_STATE_MARKER}\n`)) return ''
+  const marker = `\n\n${RUNTIME_STATE_MARKER}\n`
+  const index = text.lastIndexOf(marker)
+  return index >= 0 ? text.slice(0, index) : text
+}
+
+function isDynamicTailText(text: string): boolean {
+  return text === RUNTIME_STATE_MARKER
+    || text.startsWith(`${RUNTIME_STATE_MARKER}\n`)
+    || text.startsWith(`\n\n${RUNTIME_STATE_MARKER}\n`)
+    || text.includes(`\n\n${RUNTIME_STATE_MARKER}\n`)
+    || text.startsWith(COMPACT_INSTRUCTION_MARKER)
+}
+
+function hasDynamicTail(message: ModelMessage): boolean {
+  if (message.role !== 'user') return false
+  if (typeof message.content === 'string') return isDynamicTailText(message.content)
+  const last = message.content.at(-1)
+  return last?.type === 'text' && isDynamicTailText(last.text)
+}
+
+function isAnthropicCacheable(message: ModelMessage): boolean {
+  switch (message.role) {
+    case 'system': return false
+    case 'user': return message.content.length > 0
+    case 'tool': return true
+    case 'assistant': return message.content.length > 0 || (message.toolCalls?.length ?? 0) > 0
+  }
+}
+
+function anthropicCacheIndex(nonSystem: readonly ModelMessage[]): number {
+  if (nonSystem.length < 2) return -1
+  const last = nonSystem.length - 1
+  const start = hasDynamicTail(nonSystem[last]!) ? last - 1 : last
+  for (let index = start; index >= 0; index--) {
+    if (isAnthropicCacheable(nonSystem[index]!)) return index
+  }
+  return -1
+}
+
+function hashUserContent(hash: ReturnType<typeof createHash>, content: UserMessageContent): void {
+  if (typeof content === 'string') {
+    hash.update(stripDynamicTail(content))
+    return
+  }
+  for (let index = 0; index < content.length; index++) {
+    const part = content[index]!
+    if (part.type === 'text') {
+      const text = index === content.length - 1 ? stripDynamicTail(part.text) : part.text
+      if (text !== '') {
+        hash.update('text:')
+        hash.update(text)
+        hash.update('\0')
+      }
+    } else {
+      hash.update(`image:${part.mime}:`)
+      hash.update(part.data)
+      hash.update('\0')
+    }
+  }
+}
+
+/** 生成稳定的会话级 Prompt Cache Key（静态系统前缀 + 首条用户输入，忽略每轮动态尾块）。 */
+function computePromptCacheKey(request: ModelRequest): string {
+  const hash = createHash('sha256')
+  const systemText = request.messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n')
+  hash.update(systemText)
+  hash.update('\0')
+  const firstUser = request.messages.find(m => m.role === 'user')
+  if (firstUser !== undefined && firstUser.role === 'user') {
+    hashUserContent(hash, firstUser.content)
+  }
+  return `magic:${hash.digest('hex').slice(0, 24)}`
+}
+
 function toAiSdkMessages(messages: readonly ModelMessage[], options: VendorStreamerOptions, model: string): AiSdkMessage[] {
-  return messages.filter(message => message.role !== 'system').map((message): AiSdkMessage => {
+  const nonSystem = messages.filter(message => message.role !== 'system')
+  const cacheIndex = options.protocol === 'messages' ? anthropicCacheIndex(nonSystem) : -1
+  return nonSystem.map((message, index): AiSdkMessage => {
+    const cacheOptions = index === cacheIndex ? ANTHROPIC_EPHEMERAL_CACHE : undefined
     switch (message.role) {
-      case 'user': return { role: 'user', content: toUserContent(message.content) }
+      case 'user': return {
+        role: 'user',
+        content: toUserContent(message.content),
+        ...(cacheOptions === undefined ? {} : { providerOptions: cacheOptions }),
+      }
       case 'assistant': {
         const state = sameSource(message.reasoningState, options, model) ? message.reasoningState : undefined
         const details = options.protocol === 'chat-completions' ? state?.details : undefined
@@ -62,16 +152,34 @@ function toAiSdkMessages(messages: readonly ModelMessage[], options: VendorStrea
           ...(message.content ? [{ type: 'text' as const, text: message.content }] : []),
           ...(message.toolCalls ?? []).map(call => ({ type: 'tool-call' as const, toolCallId: call.id, toolName: call.name, input: call.args })),
         ]
-        return { role: 'assistant', content: content.length ? content : message.content,
-          ...(details === undefined ? {} : { providerOptions: { openaiCompatible: { reasoning_details: details as JSONValue[] } } }) }
+        const providerOptions = {
+          ...(details === undefined ? {} : { openaiCompatible: { reasoning_details: details as JSONValue[] } }),
+          ...(cacheOptions ?? {}),
+        }
+        return {
+          role: 'assistant',
+          content: content.length ? content : message.content,
+          ...(Object.keys(providerOptions).length === 0 ? {} : { providerOptions }),
+        }
       }
-      case 'tool': return { role: 'tool', content: [{ type: 'tool-result', toolCallId: message.callId, toolName: message.name,
-        output: { type: message.ok ? 'text' : 'error-text', value: message.output } }] }
+      case 'tool': return {
+        role: 'tool',
+        content: [{ type: 'tool-result', toolCallId: message.callId, toolName: message.name,
+          output: { type: message.ok ? 'text' : 'error-text', value: message.output } }],
+        ...(cacheOptions === undefined ? {} : { providerOptions: cacheOptions }),
+      }
     }
   })
 }
-function toAiSdkTools(specs: readonly ToolSpec[]): ToolSet {
-  return Object.fromEntries(specs.map(spec => [spec.name, tool({ description: spec.summary, inputSchema: jsonSchema(spec.parameters as JSONSchema7) })]))
+function toAiSdkTools(specs: readonly ToolSpec[], protocol: ModelProtocol): ToolSet {
+  return Object.fromEntries(specs.map((spec, index) => [
+    spec.name,
+    tool({
+      description: spec.summary,
+      inputSchema: jsonSchema(spec.parameters as JSONSchema7),
+      ...(protocol === 'messages' && index === specs.length - 1 ? { providerOptions: ANTHROPIC_EPHEMERAL_CACHE } : {}),
+    }),
+  ]))
 }
 
 /** SDK 不能表示的原协议数据在本接缝回填；不把第三方私有字段套给另一协议。 */
@@ -135,21 +243,31 @@ export function createVendorStreamer(options: VendorStreamerOptions): VendorStre
       ? createAnthropic({ baseURL: options.baseURL, apiKey: sdkKey, fetch: fetch as typeof globalThis.fetch }).messages(request.model)
       : createOpenAICompatible({ name: options.providerId, baseURL: options.baseURL, apiKey: sdkKey, fetch: fetch as typeof globalThis.fetch,
           includeUsage: true,
-          convertUsage: usage => ({
-            inputTokens: { total: usage?.prompt_tokens ?? undefined, noCache: undefined, cacheRead: usage?.prompt_tokens_details?.cached_tokens ?? undefined, cacheWrite: undefined },
-            outputTokens: { total: usage?.completion_tokens ?? undefined, text: undefined, reasoning: usage?.completion_tokens_details?.reasoning_tokens ?? undefined },
-            raw: (usage ?? undefined) as Record<string, JSONValue> | undefined,
-          }),
+          convertUsage: usage => {
+            const rawUsage = usage as { readonly prompt_cache_hit_tokens?: unknown } | undefined
+            const cacheHit = typeof rawUsage?.prompt_cache_hit_tokens === 'number' ? rawUsage.prompt_cache_hit_tokens : undefined
+            return {
+              inputTokens: { total: usage?.prompt_tokens ?? undefined, noCache: undefined, cacheRead: usage?.prompt_tokens_details?.cached_tokens ?? cacheHit, cacheWrite: undefined },
+              outputTokens: { total: usage?.completion_tokens ?? undefined, text: undefined, reasoning: usage?.completion_tokens_details?.reasoning_tokens ?? undefined },
+              raw: (usage ?? undefined) as Record<string, JSONValue> | undefined,
+            }
+          },
           transformRequestBody: options.adapter?.transformRequestBody,
           metadataExtractor: CHAT_REASONING_METADATA,
         }).chatModel(request.model)
-    const instructions = request.messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n')
-    const providerOptions: Record<string, Record<string, JSONValue>> | undefined = protocol === 'responses' ? { openai: { store: false, systemMessageMode: 'system' } }
+    const systemText = request.messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n')
+    const instructions = !systemText
+      ? undefined
+      : protocol === 'messages'
+        ? { role: 'system' as const, content: systemText, providerOptions: ANTHROPIC_EPHEMERAL_CACHE }
+        : systemText
+    const providerOptions: Record<string, Record<string, JSONValue>> | undefined = protocol === 'responses'
+      ? { openai: { store: false, systemMessageMode: 'system', promptCacheKey: computePromptCacheKey(request) } }
       : protocol === 'messages' ? { anthropic: {} }
       : params === undefined ? undefined : { [options.providerId]: params }
-    const result = streamText({ model, ...(instructions ? { instructions } : {}),
+    const result = streamText({ model, ...(instructions === undefined ? {} : { instructions }),
       messages: toAiSdkMessages(request.messages, options, request.model),
-      ...(request.tools?.length ? { tools: toAiSdkTools(request.tools) } : {}),
+      ...(request.tools?.length ? { tools: toAiSdkTools(request.tools, protocol) } : {}),
       maxOutputTokens: maxOutputTokens ?? MAX_COMPLETION_TOKENS,
       providerOptions,
       include: { rawChunks: true }, maxRetries: 0, onError: () => undefined,

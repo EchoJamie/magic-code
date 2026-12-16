@@ -31,6 +31,7 @@ import {
 } from './prune.ts'
 
 export const COMPACTION_HANDOFF_PREFIX = '【较早历史的压缩交接'
+export const RUNTIME_STATE_HEADING = '【当前运行态】'
 
 /** 真实用户交代（排除内核通知、本地局部回显以及旧版伪装成 user 的交接材料）。 */
 export function isRealUserEntry(entry: Entry): boolean {
@@ -62,8 +63,10 @@ export type AssembleContextInput = {
   readonly records: RecordsService
   /** 会话——条目按会话读（`readEntries` 的分束键）。 */
   readonly session: SessionId
-  /** 系统提示词全文——由提示词部件装配好后传入（本文件不认知提示词的段结构）。 */
+  /** 静态系统提示词全文——由提示词部件装配好后传入（本文件不认知提示词的段结构）。 */
   readonly systemPrompt: string
+  /** 每轮动态运行态尾块——只拼在出站消息最末尾（不进静态 system、不落记录）。 */
+  readonly dynamicTail?: string | undefined
   /**
    * 当前模型的输入预算（token）——给了就在装配完成后核对（D74 的装配兜底）：
    * 超了先折叠较早的工具结果，再裁最早的完整交互；仍超就拒绝发送，不把超限交给供应商。
@@ -330,7 +333,45 @@ export async function assembleContext(
   input.onIncluded?.(projected)
   input.onUserEntries?.(users)
   input.onKnowledge?.([...supplied.values()])
-  return fitBudget(messages, input.budget, toolMeta, input.onBudgetPressure)
+  const tailBlock = formatDynamicTail(input.dynamicTail)
+  const lastBeforeFit = messages.at(-1)
+  const tailIsAppendedToUser = lastBeforeFit?.role === 'user' && (
+    typeof lastBeforeFit.content === 'string' ? lastBeforeFit.content.length > 0 : lastBeforeFit.content.length > 0
+  )
+  const tailTokens = tailBlock === undefined ? 0 : estimateTokens(tailIsAppendedToUser ? `\n\n${tailBlock}` : tailBlock)
+  const fitted = fitBudget(messages, input.budget, toolMeta, input.onBudgetPressure, tailTokens)
+  return appendDynamicTail(fitted, tailBlock)
+}
+
+function formatDynamicTail(dynamicTail: string | undefined): string | undefined {
+  if (dynamicTail === undefined) return undefined
+  const trimmed = dynamicTail.trim()
+  if (trimmed === '') return undefined
+  return trimmed.startsWith(RUNTIME_STATE_HEADING)
+    ? trimmed
+    : `${RUNTIME_STATE_HEADING}\n${trimmed}`
+}
+
+/** 将动态尾块只附在出站消息最末尾：末尾已是 user 则合入该消息，否则作为非持久化 user 尾消息追加，确保各协议角色交替合法且前缀字节不变。 */
+function appendDynamicTail(
+  messages: readonly ModelMessage[],
+  tailBlock: string | undefined,
+): readonly ModelMessage[] {
+  if (tailBlock === undefined) return messages
+  const last = messages.at(-1)
+  if (last === undefined || last.role !== 'user') {
+    return [...messages, { role: 'user', content: tailBlock }]
+  }
+  const updated: ModelMessage = typeof last.content === 'string'
+    ? { role: 'user', content: last.content === '' ? tailBlock : `${last.content}\n\n${tailBlock}` }
+    : {
+        role: 'user',
+        content: [
+          ...last.content,
+          { type: 'text', text: last.content.length === 0 ? tailBlock : `\n\n${tailBlock}` },
+        ],
+      }
+  return [...messages.slice(0, -1), updated]
 }
 
 /**
@@ -345,12 +386,13 @@ function fitBudget(
   budget: number | undefined,
   toolMeta: readonly { index: number; entryId: RecordId; chars: number }[],
   onBudgetPressure?: (pressure: BudgetPressure) => void,
+  tailTokens = 0,
 ): readonly ModelMessage[] {
   if (budget === undefined) return messages
   // 工具定义与本轮新增不在这份消息里，留一份与压缩同一口径的余量。
   const room = Math.max(0, budget - preparationReserve(budget))
   let kept: ModelMessage[] = [...messages]
-  const total = () => kept.reduce((sum, message) => sum + messageTokens(message), 0)
+  const total = () => kept.reduce((sum, message) => sum + messageTokens(message), 0) + tailTokens
   const initial = total()
   if (initial <= room) return kept
 

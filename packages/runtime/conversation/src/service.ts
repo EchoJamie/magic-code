@@ -66,7 +66,7 @@ import { createRefDelivery } from './refs.ts'
 import { createRulesDelivery } from './rules.ts'
 import { createSkillsDelivery } from './skills.ts'
 import { createSessionTitleService } from './session-title.ts'
-import { buildTurnSystemPrompt } from './turn-cycle.ts'
+import { buildStaticSystemPrompt } from './turn-cycle.ts'
 
 /**
  * 装配期构造入参——一切「谁来实现」的选择由装配根给出（本域不知道背后是谁：
@@ -306,7 +306,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     records: deps.records, session: deps.session, gateway: deps.continuationGateway ?? deps.gateway,
     ...(deps.capacity ? { capacity: deps.capacity } : {}),
     preparePrefix: async (signal) => {
-      const systemPrompt = await buildTurnSystemPrompt(runtime, signal)
+      const systemPrompt = await buildStaticSystemPrompt(runtime, signal)
       const budget = deps.capacity?.().inputBudget
       const pruneRoom = budget === undefined ? undefined : Math.max(0, budget - preparationReserve(budget))
       const messages = await assembleContext({

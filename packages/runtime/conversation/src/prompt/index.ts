@@ -39,5 +39,5 @@ export type { PromptBlockId, PromptVars } from './assembly.ts'
 
 export { renderProjectRulesBlock, withProjectRules } from './rules.ts'
 
-export { withBackgroundRuns } from './background.ts'
-export { withWorktreeContext } from './worktree.ts'
+export { renderBackgroundBlock, withBackgroundRuns } from './background.ts'
+export { renderWorktreeBlock, withWorktreeContext } from './worktree.ts'

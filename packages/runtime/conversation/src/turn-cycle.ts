@@ -14,8 +14,7 @@ import { assembleContext, rawTextOf, type BudgetPressure } from './context.ts'
 import { collaborationPrompt } from './work-coordination.ts'
 import { KNOWLEDGE_MATERIAL_TOOLS, knowledgeOutputReferences } from './knowledge-material.ts'
 import { appendToolCallEntry, appendToolResultEntry } from './entries.ts'
-import { withBackgroundRuns } from './prompt/background.ts'
-import { withWorktreeContext } from './prompt/worktree.ts'
+import { renderBackgroundBlock, renderWorktreeBlock } from './prompt/index.ts'
 import { readPlanOf } from './plan.ts'
 import { needsReviewText, overflowText } from './rules.ts'
 import { RESPONSE_EVENTS } from './receipt-accounts.ts'
@@ -32,28 +31,14 @@ async function withSkills(runtime: LoopRuntime, base: string, signal?: AbortSign
   return (await runtime.skills?.promptFor(base, signal)) ?? base
 }
 
-/**
- * 后台命令那一块（U89）——**每请求现取**（`runtime.background()` 是一次现读，不是快照）。
- *
- * ⚠️ 它在**每一趟请求**上都算一次，包括超限重发那一趟——那正是要的：重发时的实况
- * 可能已经变了（命令在这一轮里跑完了）。
- */
-function withBackground(runtime: LoopRuntime, base: string): string {
-  return runtime.background === undefined ? base : withBackgroundRuns(base, runtime.background())
-}
-
-function withWorktree(runtime: LoopRuntime, base: string): string {
-  return runtime.worktree === undefined ? base : withWorktreeContext(base, runtime.worktree())
-}
-
-/** 计划属于常驻材料：旧段被压缩后，目标、步骤与下一步仍每请求在场。 */
-function withPlan(runtime: LoopRuntime, base: string): string {
+/** 计划属于每轮动态运行态材料：旧段被压缩后，目标、步骤与下一步仍每请求在场，但不破坏静态系统前缀。 */
+function renderPlanBlock(runtime: LoopRuntime): string | undefined {
   const { plan } = readPlanOf(runtime.records, runtime.session)
-  if (plan === null) return base
+  if (plan === null) return undefined
   const goal = plan.goal === undefined || plan.goal.trim() === '' ? '' : `目标：${plan.goal}\n`
   const steps = plan.steps.length === 0 ? '步骤：无\n' : `步骤：\n${plan.steps.map(step => `- [${step.status}] ${step.text}`).join('\n')}\n`
   const notes = plan.notes.trim() === '' ? '' : `备注：${plan.notes}\n`
-  return `${base}\n\n【当前计划】\n${goal}${steps}${notes}`.trimEnd()
+  return `【当前计划】\n${goal}${steps}${notes}`.trimEnd()
 }
 
 // ══ 轮账务（边界方案 §七 B4 + B5）═════════════════════════════════════
@@ -148,28 +133,54 @@ export async function beforeTurn(runtime: LoopRuntime, signal: AbortSignal): Pro
 }
 
 /**
- * 构造单轮业务系统提示词——同时供同前缀内联压缩复用，保证系统前缀字节级一致（Prompt Cache 命中）。
- * 次序＝环境块 → 规约块 → 技能目录块 → 后台命令块 → 协作提示 → 当前计划。
+ * 构造静态系统提示词前缀——核心四段 ＋ 环境块 ＋ 项目规约 ＋ 技能目录。
+ * 跨轮字节完全一致，同时供同前缀内联压缩复用（Prompt Cache 命中）。
+ */
+export async function buildStaticSystemPrompt(
+  runtime: LoopRuntime,
+  signal?: AbortSignal,
+): Promise<string> {
+  return await withSkills(runtime, await withRules(runtime, signal), signal)
+}
+
+/**
+ * 构造每轮动态运行态尾块——后台命令 ＋ 当前工作树 ＋ 动态协作上下文 ＋ 当前计划。
+ * 每请求现取且不进静态 `system` 与数据库条目，由 `assembleContext` 附在出站消息最末尾。
+ */
+export async function buildDynamicTurnTail(
+  runtime: LoopRuntime,
+  onKnowledge?: (refs: readonly import('@magic/contracts').KnowledgeReference[]) => void,
+): Promise<string | undefined> {
+  const background = runtime.background === undefined ? undefined : renderBackgroundBlock(runtime.background())?.text
+  const worktree = runtime.worktree === undefined ? undefined : renderWorktreeBlock(runtime.worktree())?.text
+  const collaboration = (await collaborationPrompt('', runtime.collaboration, refs => onKnowledge?.(refs))).trim()
+  const plan = renderPlanBlock(runtime)
+  const parts = [background, worktree, collaboration === '' ? undefined : collaboration, plan]
+    .filter((part): part is string => part !== undefined && part !== '')
+  return parts.length === 0 ? undefined : parts.join('\n\n')
+}
+
+/** 同时构造静态系统前缀与每轮动态运行态尾块。 */
+export async function buildTurnPromptParts(
+  runtime: LoopRuntime,
+  signal?: AbortSignal,
+  onKnowledge?: (refs: readonly import('@magic/contracts').KnowledgeReference[]) => void,
+): Promise<{ readonly staticSystem: string; readonly dynamicTail: string | undefined }> {
+  const staticSystem = await buildStaticSystemPrompt(runtime, signal)
+  const dynamicTail = await buildDynamicTurnTail(runtime, onKnowledge)
+  return { staticSystem, dynamicTail }
+}
+
+/**
+ * 构造单轮完整业务提示词（兼容直接调用方：将静态系统前缀与动态尾块拼合）。
  */
 export async function buildTurnSystemPrompt(
   runtime: LoopRuntime,
   signal?: AbortSignal,
   onKnowledge?: (refs: readonly import('@magic/contracts').KnowledgeReference[]) => void,
 ): Promise<string> {
-  return withPlan(
-    runtime,
-    await collaborationPrompt(
-      withWorktree(
-        runtime,
-        withBackground(
-          runtime,
-          await withSkills(runtime, await withRules(runtime, signal), signal),
-        ),
-      ),
-      runtime.collaboration,
-      refs => onKnowledge?.(refs),
-    ),
-  )
+  const { staticSystem, dynamicTail } = await buildTurnPromptParts(runtime, signal, onKnowledge)
+  return dynamicTail === undefined ? staticSystem : `${staticSystem}\n\n${dynamicTail}`
 }
 
 /**
@@ -202,6 +213,11 @@ export async function prepareModelContext(
     let included: readonly number[] = []
     let userEntries: readonly RecordId[] = []
     let pressure: BudgetPressure | undefined
+    const { staticSystem, dynamicTail } = await buildTurnPromptParts(
+      runtime,
+      signal,
+      refs => accounting.provide(refs),
+    )
     const assembly = await assembleContext({
       knowledge: runtime.knowledge,
       onKnowledge: refs => accounting.provide(refs),
@@ -214,7 +230,8 @@ export async function prepareModelContext(
       onIncluded: ids => { included = ids },
       onUserEntries: ids => { userEntries = ids },
       session: runtime.session,
-      systemPrompt: await buildTurnSystemPrompt(runtime, signal, refs => accounting.provide(refs)),
+      systemPrompt: staticSystem,
+      dynamicTail,
     }).then(messages => ({ ok: true as const, messages }), (error: unknown) => ({ ok: false as const, reason: error instanceof Error ? error.message : String(error) }))
 
     if (signal.aborted || runtime.collaboration?.admit() !== undefined) return { kind: 'aborted' }

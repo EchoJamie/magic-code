@@ -38,9 +38,12 @@ describe('计划是常驻材料', () => {
       const request = lastModel(stage).requests.at(-1)!
       const system = request.messages[0]
       if (system?.role !== 'system' || typeof system.content !== 'string') throw new Error('首个消息不是系统提示')
-      expect(system.content).toContain('【当前计划】')
-      expect(system.content).toContain('完成 X')
-      expect(system.content).toContain('第一步')
+      expect(system.content).not.toContain('【当前计划】')
+      const tail = request.messages.at(-1)
+      if (tail?.role !== 'user' || typeof tail.content !== 'string') throw new Error('末尾消息不是用户运行态上下文')
+      expect(tail.content).toContain('【当前计划】')
+      expect(tail.content).toContain('完成 X')
+      expect(tail.content).toContain('第一步')
       shell.dispose()
       assembly.close()
     } finally {

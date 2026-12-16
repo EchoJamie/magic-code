@@ -15,7 +15,7 @@ function refLabel(git: GitContext): string {
   return git.shortSha === undefined ? 'detached' : `@${git.shortSha}`
 }
 
-function renderWorktreeBlock(info: WorktreePromptInfo | undefined): PromptBlock | undefined {
+export function renderWorktreeBlock(info: WorktreePromptInfo | undefined): PromptBlock | undefined {
   if (info === undefined) return undefined
 
   if (info.activeRoot !== info.primaryRoot) {
