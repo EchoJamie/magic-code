@@ -525,7 +525,7 @@ if (jsonMode) {
 
     if (process.env.RG_HANG_READY_FILE) {
       writeFileSync(process.env.RG_HANG_READY_FILE, 'ready')
-      await new Promise((resolve) => setTimeout(resolve, 10_000))
+      await new Promise((resolve) => setTimeout(resolve, 20_000))
     }
   }
   process.exit(matchedAny ? 0 : 1)
@@ -718,15 +718,24 @@ describe('match 三层策略 —— Tier 1 (PATH rg)', () => {
     const prevHang = process.env.RG_HANG_READY_FILE
     process.env.RG_HANG_READY_FILE = readyFile
     try {
+      let settled = false
       const pending = box.match('needle', { mode: 'grep', signal: controller.signal })
-      const deadline = Date.now() + 2000
-      while (!existsSync(readyFile) && Date.now() < deadline) {
-        await Bun.sleep(5)
+      void pending.finally(() => {
+        settled = true
+      })
+      try {
+        const deadline = Date.now() + 10_000
+        while (!existsSync(readyFile) && !settled && Date.now() < deadline) {
+          await Bun.sleep(5)
+        }
+        expect(existsSync(readyFile)).toBe(true)
+        controller.abort()
+        const hits = await pending
+        expect(hits.length).toBeLessThanOrEqual(1)
+      } finally {
+        if (!controller.signal.aborted) controller.abort()
+        await pending.catch(() => {})
       }
-      expect(existsSync(readyFile)).toBe(true)
-      controller.abort()
-      const hits = await pending
-      expect(hits.length).toBeLessThanOrEqual(1)
     } finally {
       if (prevHang === undefined) delete process.env.RG_HANG_READY_FILE
       else process.env.RG_HANG_READY_FILE = prevHang
