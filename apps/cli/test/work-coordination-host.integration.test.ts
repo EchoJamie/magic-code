@@ -18,13 +18,13 @@ test('真实宿主退出再开：target 接回原工作，只读不执行；明�
     if (call.model === 'entry-model') {
       if (call.index === 0) return spawnMember
       if (call.index === 1) return { text: '已派出，等成员核对结果后唤醒我。' }
+      if (call.index === 2) return { text: '收到进度 checkpoint，继续等成员核对完成。' }
       // resume 后的那一趟：宿主已换新，挂到 release——迟到的响应不复活已停止的旧代
       await lateMember.promise
       return { text: resumedText }
     }
     if (call.model === 'member-model') {
-      // accept 直接返回：工具结果即成员对委派的响应终态（挂住 = accept 不生效，见 2026-11-24 行为）
-      if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'accept', delegation: f.delegation()!.delegationId, response: 'accept' } }
+      if (call.index === 0) return { tool: 'board', args: { action: 'post', content: '@coordinator [checkpoint] 正在独立核对兼容性' } }
       await lateMember.promise
       return { text: 'OLD_HTTP：停止之后才返回，不能重新推进。' }
     }
@@ -46,8 +46,9 @@ test('真实宿主退出再开：target 接回原工作，只读不执行；明�
   const exits: { gen: number; reason: string }[] = []
   try {
     f.shell.key({ kind: 'paste', text: '派出核对后等待成员结果。' }); f.shell.key({ kind: 'enter' })
-    await f.wait('成员已接受且入口让出', () => f.collaboration() !== undefined &&
-      f.requests().length === 2 && f.requests('member-model').length === 2)
+    await f.wait('成员已报进展且双方挂起或让出', () => f.collaboration() !== undefined &&
+      f.requests().length >= 2 && f.requests('member-model').length === 2 &&
+      f.messages().some(m => m.sender === 'worker-a'))
     const origin = f.session()!
     const work = f.collaboration()!
     const member = f.member()!
@@ -60,10 +61,8 @@ test('真实宿主退出再开：target 接回原工作，只读不执行；明�
     await f.wait('旧客户端收到宿主关闭', () => client.closed)
     expect(f.manager.executors()).toEqual([])
     expect(f.agentExits).toHaveLength(2)
-    // 停止不写状态：协作保持 open、成员保持 active——被掐断的是运行与未收委派。
-    expect(f.store.collaboration.getCollaboration(work.collaborationId)?.state).toBe('open')
-    expect(f.store.collaboration.getAgent(member.agentId)?.reachability).toBe('active')
-    expect(f.store.collaboration.listExecutions(work.collaborationId).every(call => call.state === 'finished')).toBe(true)
+    expect(f.store.collaboration.collabForSession(origin)?.collabId).toBe(work.collabId)
+    expect(f.store.collaboration.getMember(work.collabId, member.name)).toBeDefined()
 
     const launch = createAgentLauncher()
     const started = await startManager({ paths: runPathsOf(f.magic, tmpdir()), magic: f.magic,
@@ -80,32 +79,29 @@ test('真实宿主退出再开：target 接回原工作，只读不执行；明�
     client.send({ type: 'collaboration.read' })
     lateMember.release()
     await f.wait('只读历史与协作记录经新连接返回', () => events.some(event => event.kind === 'session.history' && event.session === origin && event.data.done)
-      && events.some(event => event.kind === 'collaboration.view' && event.data.originSession === origin && event.data.collaboration?.state === 'open'))
+      && events.some(event => event.kind === 'collaboration.view' && event.data.originSession === origin && event.data.collabId === work.collabId))
+    const beforeReopenEntryCalls = f.requests().length
     expect(reopened.executors()).toEqual([])
-    expect(f.requests()).toHaveLength(2)
     expect(f.requests('member-model')).toHaveLength(2)
-    expect(f.store.collaboration.getCollaboration(work.collaborationId)?.state).toBe('open')
-    expect(f.store.collaboration.getAgent(member.agentId)?.reachability).toBe('active')
+    expect(f.store.collaboration.getMember(work.collabId, member.name)).toBeDefined()
 
-    // **resume 只切界面**（2026-11-24 裁定）：不发请求、不复活成员、协作状态原样——
-    // 继续一件已停的工作靠直接打字（新一代接管原工作），不需要任何「继续」入口。
-    client.send({ type: 'collaboration.resume' })
+    // 只读读取不启动执行者、不复活成员——继续一件已停的工作靠直接打字（新一代接管原工作）。
+    client.send({ type: 'collaboration.read' })
     expect(reopened.executors()).toEqual([])
-    expect(f.requests()).toHaveLength(2)
+    expect(f.requests()).toHaveLength(beforeReopenEntryCalls)
     expect(f.requests('member-model')).toHaveLength(2)
-    expect(f.store.collaboration.getCollaboration(work.collaborationId)?.state).toBe('open')
-    expect(f.store.collaboration.getAgent(member.agentId)?.reachability).toBe('active')
+    expect(f.store.collaboration.collabForSession(origin)?.collabId).toBe(work.collabId)
+    expect(f.store.collaboration.getMember(work.collabId, member.name)).toBeDefined()
 
     const input = 'REOPEN_EXPLICIT_INPUT：继续原工作核对，不另开会话。'
     client.send({ type: 'input.submit', text: input, ref: 'reopen-input' })
     await f.wait('接回后的明确输入返回原窗口接收回执', () => events.some(event => event.kind === 'input.settled' && event.data.ref === 'reopen-input'))
     const accepted = events.find(event => event.kind === 'input.settled' && event.data.ref === 'reopen-input')!
     expect(accepted).toMatchObject({ session: origin, data: { ref: 'reopen-input', ok: true } })
-    // **新一代只有一趟**（resume 不再启动运行）；明确输入触发的第 3 次请求。
-    // 执行者常驻（三期）：重开的连接活着 ⇒ 第 3 趟跑完也不退出，由保活规则持有。
-    await f.wait('原入口新一代请求完成', () => f.requests().length === 3 && reopened!.executors().length === 1)
-    expect(requestText(f.requests()[2])).toContain(input)
-    expect(requestText(f.requests()[2])).toContain('派出核对后等待成员结果。')
+    // **新一代只有一趟**：明确输入触发的新请求。
+    await f.wait('原入口新一代请求完成', () => f.requests().length === beforeReopenEntryCalls + 1 && reopened!.executors().length === 1)
+    expect(requestText(f.requests()[beforeReopenEntryCalls])).toContain(input)
+    expect(requestText(f.requests()[beforeReopenEntryCalls])).toContain('派出核对后等待成员结果。')
     // 请求发出 ≠ 回合完成——等回复**落账**这个事实本身，再读库断言。
     await f.wait('接回后的回复落账', async () => {
       const rows = await Array.fromAsync(f.store.readEntries(origin))
@@ -115,7 +111,7 @@ test('真实宿主退出再开：target 接回原工作，只读不执行；明�
     expect(entries.some(entry => entry.kind === 'assistant' && 'text' in entry.content && entry.content.text === resumedText)).toBe(true)
     expect(entries.filter(entry => entry.kind === 'user' && 'text' in entry.content && entry.content.text === input)).toHaveLength(1)
     expect((await f.store.listSessions()).map(session => session.id).sort()).toEqual([origin, member.sessionId].sort())
-    expect(f.store.collaboration.collaborationForSession(origin)?.collaborationId).toBe(work.collaborationId)
+    expect(f.store.collaboration.collabForSession(origin)?.collabId).toBe(work.collabId)
     expect(f.requests('member-model')).toHaveLength(2)
     // 常驻：重开后的管理者在测试期内不发生执行者退场（退出由收尾统一收）
     expect(exits).toEqual([])
@@ -123,7 +119,7 @@ test('真实宿主退出再开：target 接回原工作，只读不执行；明�
     const evidence = process.env['MAGIC_COLLAB_RUN_EVIDENCE']
     if (evidence) { const dir = resolve(evidence); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'host-reopen-result.json'), JSON.stringify({
       oldIdentity: f.manager.identity, newIdentity: reopened.identity, targets, reconnectSessions, events, exits, entries,
-      collaboration: f.store.collaboration.getCollaboration(work.collaborationId),
+      members: f.store.collaboration.listMembers(work.collabId),
     }, null, 2)) }
   } finally {
     try {

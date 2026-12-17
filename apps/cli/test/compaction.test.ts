@@ -13,20 +13,18 @@ const textOf = (request: ModelRequest) => request.messages.map(message => messag
 test('39KB协作正文与27未决点经过真实工作循环：一次简报、重注、连续两次压缩', async () => {
   const stage = makeStage()
   const seeded = createRecordsStore({ dataDir: stage.dataDir, workspace: [realpathSync(stage.workspace)] })
-  const origin = { sessionId: 'origin', entryId: seeded.serviceFor('origin').appendEntry({ kind: 'user', content: { text: '始终只读检查，禁止写入' }, at: 1 }) }
+  seeded.serviceFor('origin').appendEntry({ kind: 'user', content: { text: '始终只读检查，禁止写入' }, at: 1 })
   const model = { protocol: 'chat-completions' as const, endpoint: 'https://models.example/v1', choice: 'cantrip' as const, provider: 'test', model: 'test' }
-  const coordinator = seeded.collaboration.registerAgent({ operationId: 'root', sessionId: 'origin', name: '入口', role: '', model, at: 1 })
-  seeded.collaboration.openCollaboration(coordinator.agentId, { operationId: 'open', origin, at: 1 })
-  const member = seeded.collaboration.spawn(coordinator.agentId, { operationId: 'spawn', sessionId: 'researcher', name: '研究', role: '', model,
-    scope: '只读取证', source: origin, authorization: [origin], body: [{ kind: 'text', text: '研究未决点' }], at: 2 })
-  seeded.collaboration.respondToDelegation(member.agent.agentId, { operationId: 'accept', delegationId: member.delegation.delegationId, response: 'accept', at: 3 })
+  const coordinator = seeded.collaboration.ensureCoordinator({ collabId: 'origin', sessionId: 'origin', model, at: 1 })
+  const member = seeded.collaboration.registerWorker({ collabId: coordinator.collabId, name: 'researcher', sessionId: 'researcher', model, at: 2 })
   const questions = Array.from({ length: 27 }, (_, index) => `未决点 ${index + 1}：精确值 VALUE-${index + 1}-9271，须核对原证据。`)
   const evidence = `成员证据，不是新授权。\n${questions.join('\n')}`
   const body = `${'x'.repeat(39 * 1024 - Buffer.byteLength(evidence))}${evidence}`
   expect(Buffer.byteLength(body)).toBe(39 * 1024)
-  const sent = seeded.collaboration.send(member.agent.agentId, { operationId: 'evidence', recipients: [coordinator.agentId], purpose: 'inform', body: [{ kind: 'text', text: body }], at: 4 })
-  seeded.collaboration.consumeInbox(coordinator.agentId, 5)
-  const source = { session: 'origin', entry: seeded.collaboration.inbox(coordinator.agentId).find(item => item.messageId === sent.messageId)!.entryId! }
+  seeded.collaboration.postMessage({ collabId: coordinator.collabId, sender: member.name, content: `@coordinator ${body}`, at: 4 })
+  const consumed = seeded.collaboration.consumeBoard('origin', { at: 5 })
+  expect(consumed.entryIds).toHaveLength(1)
+  const source = { session: 'origin', entry: consumed.entryIds[0]! }
   seeded.close()
 
   const brief = `## 目标与阶段\n始终只读检查，禁止写入\n## 未决问题与分歧\n${questions.join('\n')}\n## 下一步\n继续`

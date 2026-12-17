@@ -45,8 +45,8 @@ import type { ContextPolicy, SessionInstance } from '@magic/conversation'
 import { createConversationService, createPlanReader, materializeInputImages } from '@magic/conversation'
 import {
   type BackgroundRegistry,
-  createWorktreePort,
   createWorkspaceService,
+  createWorktreePort,
   readGitContext,
   reapOwned,
 } from '@magic/resources'
@@ -55,7 +55,7 @@ import { basename, sep } from 'node:path'
 import type { FetchLike, ModelInfoService, ModelRegistry, ModelSwitchResult } from '@magic/model'
 import { selectModel } from '@magic/model'
 import type { RecordsStore } from '@magic/data'
-import { createRecordsStore } from '@magic/data'
+import { createRecordsStore, readSessionSummary } from '@magic/data'
 import type { LoadedConfig } from '@magic/state'
 import { loadConfig } from '@magic/state'
 import {
@@ -216,17 +216,29 @@ export function assemble(options: AssembleOptions): Assembly {
   const loaded = options.config ?? loadConfig({ magic })
   const now = options.now ?? Date.now
   const startup = options.session
-  // 先读持久身份，再建立执行边界。此查询不创建会话，也不采信后来变更的全局根。
-  const savedAgent = (() => {
-    if (startup === undefined) return undefined
+  // 先读持久身份与会话持久化工作区，再建立执行边界。此查询不创建会话，也不采信后来变更的全局根。
+  const savedMeta = (() => {
+    if (startup === undefined) return { member: undefined, workspace: undefined as readonly string[] | undefined }
     const lookup = options.records ?? createRecordsStore({ dataDir: magic.base, workspace: [options.cwd] })
-    try { return lookup.collaboration.agentForSession(startup) }
+    try {
+      const member = lookup.collaboration.getMemberBySession(startup)
+      if (member === undefined) return { member: undefined, workspace: undefined as readonly string[] | undefined }
+      let persistedWorkspace: readonly string[] | undefined
+      try {
+        persistedWorkspace = readSessionSummary(magic.base, startup)?.workspace
+          ?? (member.collabId !== startup ? readSessionSummary(magic.base, member.collabId)?.workspace : undefined)
+      } catch {
+        persistedWorkspace = undefined
+      }
+      return { member, workspace: persistedWorkspace }
+    }
     finally { if (!options.records) lookup.close() }
   })()
+  const savedAgent = savedMeta.member
 
-  const workspace = savedAgent === undefined
-    ? workspaceOf(loaded, options.cwd, options.explicitWorkspace)
-    : createWorkspaceService({ roots: savedAgent.workspace })
+  const workspace = savedMeta.workspace !== undefined && savedMeta.workspace.length > 0
+    ? createWorkspaceService({ roots: savedMeta.workspace })
+    : workspaceOf(loaded, options.cwd, options.explicitWorkspace)
 
   // 共享资源构造归编排域（shared-resources.ts）；这里只交入参与收把手。
   let lastGitKey: string | undefined
@@ -252,8 +264,9 @@ export function assemble(options: AssembleOptions): Assembly {
     onAfterEmit: handleAfterEmit,
   })
   const { network, environment, fetch, lifetime, signal, ledger, backgroundRuns, sandbox, mcp, mcpTools, projectRules, skills, materials, recordsStore, hub, sink } = resources
-  if (options.activeWorktreeRoot !== undefined && existsSync(options.activeWorktreeRoot)) {
-    try { sandbox.setActiveRoot?.(options.activeWorktreeRoot) } catch { /* 继承路径失效时保持 Primary */ }
+  const resolvedWorktree = options.activeWorktreeRoot ?? savedAgent?.worktreePath
+  if (resolvedWorktree !== undefined && existsSync(resolvedWorktree)) {
+    try { sandbox.setActiveRoot?.(resolvedWorktree) } catch { /* 继承路径失效时保持 Primary */ }
   }
   const executionId = options.executionId ?? crypto.randomUUID()
   const localWorktreePort = createWorktreePort({
@@ -499,7 +512,6 @@ export function assemble(options: AssembleOptions): Assembly {
       sandbox, projectRules, skills, materials, mcpTools,
       worktree: worktreeHost,
       goal: recordsStore.goal,
-      workGraph: recordsStore.workGraph,
       setTitle: options.aiTitle === true
         ? (session, title, at) => {
           recordsStore.setSessionTitle(session, title, at)
@@ -519,7 +531,6 @@ export function assemble(options: AssembleOptions): Assembly {
         },
         cantrip: modelDomain.source.cantrip,
         canDistill: () => { modelDomain.source.sync(); return modelDomain.source.configured?.cantrip !== undefined },
-        canConsult: () => { modelDomain.source.sync(); return modelDomain.source.configured?.arcane !== undefined },
         connections: () => Object.keys(modelDomain.source.providers).length,
         webSource: modelDomain.source.webSource,
       },
@@ -554,8 +565,8 @@ export function assemble(options: AssembleOptions): Assembly {
     // 记录域**读面**（窄口）：会话未定时也要能读（目录 / 首条消息 / 重建展示）
     records: {
       listSessions: async query => (await recordsStore.listSessions(query)).filter(row => {
-        const collaboration = recordsStore.collaboration.collaborationForSession(row.id)
-        return collaboration === undefined || collaboration.originSessionId === row.id
+        const member = recordsStore.collaboration.getMemberBySession(row.id)
+        return member === undefined || member.name === 'coordinator'
       }),
       readEntries: recordsStore.readEntries,
       readEntriesBack: recordsStore.readEntriesBack,
@@ -849,83 +860,20 @@ export function assemble(options: AssembleOptions): Assembly {
     hasPendingInput: () => [...chains.values()].some(one => one.service.busy()),
     hasPendingLedgerInput: () => [...chains.values()].some(one => one.records.inputs.list().some(row => row.state === 'pending')),
     wakeCollaboration: () => { if (chain === undefined) { pendingWake = true; return } chain.service.wake() },
-    /** 消费信号（T2.1：engine 受理落账后发信号帧，正文以账本为准）——
-     * 消费流（裁定 · 信号先于出队）：读账本 pending → 协作成员请求 run 级准入
-     * （beginExecution 经帧）→ 请求 dequeue（engine 唯一写权，现读 revision，撤回竞态
-     * SQL 原子判负）→ 回执里的行入队消费。失败/未出队的行留账本（对账兜底，不重复消费）。 */
-    consumeLedgerInputs: async (shared = false) => {
+    /** 消费信号：engine 受理 inputs 后唤醒执行者消费 pending 队列。 */
+    consumeLedgerInputs: async () => {
       const active = chain
       if (active === undefined) { pendingWake = true; return }
       const pending = active.records.inputs.list().filter(row => row.state === 'pending' && row.entry === undefined)
       if (pending.length === 0) { active.service.wake(); return }
-      const refs = pending.map(row => row.ref)
-
-      // **run 级准入**（协作成员；普通会话无协作身份，跳过）——beginExecution 一次，
-      // 不随每个工具调用重复（T2.2 降频）。准入失败＝这一轮没有开始执行（N14），留账待再试。
-      const agent = recordsStore.collaboration.agentForSession(active.session)
-      const work = recordsStore.collaboration.collaborationForSession(active.session)
-      const acceptedDelegation = work === undefined || agent === undefined ? undefined
-        : recordsStore.collaboration.listDelegations(work.collaborationId)
-          .find(d => d.assigneeId === agent.agentId && d.state === 'accepted')
-      // work 模式下**不带绑定**的非协调成员会被「active delegation binding required」拒绝
-      // ——委派未到 accepted 的成员进不了这一闸，真正的准入由循环内既有的 admit 承担
-      // （prepareModelContext / gateToolBatch 各自按 coordination / work 带绑定复核）。
-      const canBind = work !== undefined && agent !== undefined
-        && (acceptedDelegation !== undefined || agent.purpose === 'consultation' || agent.agentId === work.coordinatorId)
-      if (work !== undefined && agent !== undefined && options.collaboration !== undefined && canBind) {
-        try {
-          const reply = await options.collaboration(active.session, {
-            action: 'beginExecution', operationId: `run:${executionId}:${crypto.randomUUID()}`,
-            at: now(), runId: executionId, kind: 'model',
-            // 2026-11-24 准入口径：咨询执行者的执行就是协调形态（答询本身），
-            // 其余成员带 accepted delegation 走 work；purpose 与跳过判据同源读出。
-            mode: agent.purpose === 'consultation' ? 'coordination' : 'work',
-            // 成员必须带委派绑定——否则 work 模式下会被误拒。
-            ...(agent.purpose === 'consultation' || acceptedDelegation === undefined ? {}
-              : { delegationId: acceptedDelegation.delegationId }),
-          })
-          // **准入回执必须核**（P0 修复）：宿主侧对拒绝返回 `{ ok:false }` 而不抛
-          // ——只 try/catch 会把「未准入」当成「已准入」继续出队消费。
-          if (!reply.ok) return
-        } catch { return /* 准入帧失败＝未准入：行留 pending，用户可「立即再试」 */ }
-      }
-
-      // **「下一件」的收束自查**（边界方案 M2 · 外循环的推进决策归执行者）：purpose=next
-      // 的行要等这项工作的委派/待答收束后才可出队——判据读同一账本（出队前的现场），
-      // 引擎 dequeue 只剩账面事务（出队没成的行留账，对账器再敲门，本执行者再自查）。
-      const nextHeld = work !== undefined
-        && recordsStore.collaboration.listDelegations(work.collaborationId).some(d =>
-          !['received', 'rejected', 'cancelled'].includes(d.state)
-          || (d.deliveryMessageId !== undefined && d.receivedAt === undefined))
-      const eligibleRefs = nextHeld
-        ? refs.filter(ref => pending.find(row => row.ref === ref)?.purpose !== 'next')
-        : refs
-
-      // **出队收敛到消费点**（U114 撤回修复）：这里不再请求 dequeue——排队中的行保持
-      // 账本 pending，因为 pending 是「撤回」与 UI「待带入」视图的事实依据。此前信号
-      // 一到就把行 dequeue 成 executing，而撤回只允许撤 pending（N18）——排队行的可撤
-      // 资格在受理后即刻关闭，UI 却仍显示待带入、撤回仍可点，用户看到的撤回全是假的。
-      // 消费时的出队并入 consume 事务（prepareInput 的 consume 接 pending 直通）；撤回
-      // 与消费的竞态由账本 SQL 原子判负——withdrawn 的行 dequeue/consume 都不命中，
-      // drain 取件查账本即跳过（该检查现成）。
       for (const row of pending) {
-        if (!eligibleRefs.includes(row.ref)) continue
-        // **shared 位随信号走 ＋ 台账行持久位兜底**（边界方案 §四#1 · P0 修复）：shared
-        // 信号消费的行按补充入队——除进入本会话自己的轮外，还要经协作边界把同一份条目
-        // 发布给成员。信号帧会丢（对账补发 / ready 补发的 wake 不带 shared），故判定
-        // 落在**行上的 shared 位**（engine 受理时写入），帧只作加速信号。
-        if (shared || row.input.shared === true) await active.service.supplement(row.input, true)
-        else conversation.submit(row.input)
+        conversation.submit(row.input)
       }
       active.service.wake()
     },
-    supplementCollaboration: async (input, shared) => {
-      // **会话链未开不再抛**（边界方案 T2.1：删 throw 路径）——抛会让执行者把自己收摊
-      // （执行者侧 trackOperation 的失败路径发 done 并走 closeOut），而协作输入在 engine
-      // 侧账本仍持有（受理前移：T1.1 起 engine 先 `inputs.accept` 再发帧），对账器会补发
-      // wake 补消费。执行者活着、账本为真源，信号丢了不丢输入。
+    supplementCollaboration: async (input) => {
       if (chain === undefined) return
-      await chain.service.supplement(input, shared)
+      await chain.service.supplement(input, false)
     },
     shell,
     // **活跃**那条（切换之后跟着变）——**`undefined` ＝ 还没有会话**（空手打开，

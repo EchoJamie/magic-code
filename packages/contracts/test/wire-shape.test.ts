@@ -1,12 +1,13 @@
 /**
- * 帧协议契约测试（边界方案 §四）——锁帧形状，防「正文回流」。
+ * 帧协议契约测试——锁帧形状与新协作域请求结构。
  */
 import { expect, test } from 'bun:test'
 import type { ExecutorToManager, ManagerToExecutor } from '../src/scheduling/run-wire.ts'
 
-test('collaboration.input 帧已退化为信号：不再携带正文（正文只存账本）', () => {
-  const signal: ManagerToExecutor = { t: 'collaboration.input', shared: true }
+test('collaboration.input 帧仅携带唤醒信号：无正文也不带 legacy shared 字段', () => {
+  const signal: ManagerToExecutor = { t: 'collaboration.input' }
   expect('input' in signal).toBe(false)
+  expect('shared' in signal).toBe(false)
 })
 
 test('heartbeat 帧存在；watermark/settled 可缺省（缺省＝没有这一件，不拿 0 冒充）', () => {
@@ -18,20 +19,22 @@ test('heartbeat 帧存在；watermark/settled 可缺省（缺省＝没有这一�
   expect('settled' in full).toBe(true)
 })
 
-test('输入动作表：retry/consume 已入契约；continue 保留为旧名', () => {
-  // 类型层动作集合由 InputManage 联合承载——这里锁运行时可序列化的形状。
+test('输入动作表：retry/consume 已入契约', () => {
   const retry: import('../src/conversation/input.ts').InputManage = { type: 'input.manage', action: 'retry', ref: 'r', revision: 1 }
   const consume: import('../src/conversation/input.ts').InputManage = { type: 'input.manage', action: 'consume', ref: 'r', revision: 1 }
   expect(retry.action).toBe('retry')
   expect(consume.action).toBe('consume')
 })
 
-test('协作账本写操作：dequeue 已入契约（pending→executing 唯一触发路径，只由执行者请求）', () => {
-  const request: import('../src/conversation/work-coordination-control.ts').CollaborationRequest = {
-    action: 'dequeue', operationId: 'op-1', refs: ['r-1', 'r-2'], at: 1,
+test('协作工具协议：仅保留 agent 与 board 两个正交域', () => {
+  const spawn: import('../src/conversation/work-coordination-control.ts').CollaborationRequest = {
+    domain: 'agent', action: 'spawn', name: 'parser', brief: 'Inspect lexer', workspace: 'worktree', readonly: true,
   }
-  expect(request.action).toBe('dequeue')
-  expect(request.refs).toEqual(['r-1', 'r-2'])
+  const post: import('../src/conversation/work-coordination-control.ts').CollaborationRequest = {
+    domain: 'board', action: 'post', content: '@coordinator [done] #1 ok',
+  }
+  expect(spawn.domain).toBe('agent')
+  expect(post.domain).toBe('board')
 })
 
 test('input.rejected 帧：执行者拒收显式回执带 (session,ref,kind)', () => {

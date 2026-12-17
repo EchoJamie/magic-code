@@ -1,5 +1,5 @@
 import type {
-  AgentIdentity,
+  CollabMember,
   KernelEvent,
   StopPhase,
   StopScope,
@@ -31,18 +31,12 @@ export function installLifecycle(ctx: ManagerContext): void {
   const activeCollaboratorsOf = (rootSession: string): readonly string[] => {
     const group = captureCollaborationNative(store.collaboration, [rootSession]).groups[0] as CollaborationNativeGroup | undefined
     if (group === undefined) return []
-    const collab = group.collaboration
     return group.members
       .filter(m => {
-        if (m.agentId === collab.coordinatorId) return false
+        if (m.name === 'coordinator') return false
         const live = ctx.liveOf(m.sessionId)
         if (live !== undefined && live.run.ended === undefined) return true
-        if (m.reachability === 'historical') return false
-        return group.delegations.some(d =>
-          d.assigneeId === m.agentId
-          && (!['received', 'rejected', 'cancelled'].includes(d.state)
-            || (d.deliveryMessageId !== undefined && d.receivedAt === undefined)),
-        )
+        return m.state === 'working'
       })
       .map(m => m.name)
   }
@@ -68,20 +62,17 @@ export function installLifecycle(ctx: ManagerContext): void {
       const run = ctx.liveOf(session)?.run ?? lastRuns.get(session)
       return run === undefined ? null : stopGeneration(run)
     }
-    const work = group.collaboration
     // 只是停止目标的版本，不另存工作状态；任何成员换代或新输入使旧菜单失效。
     const signature = JSON.stringify([
-      work.state,
       group.members.map(member => {
         const run = ctx.liveOf(member.sessionId)?.run ?? lastRuns.get(member.sessionId)
-        return [member.agentId, member.reachability, run === undefined ? null : stopGeneration(run)]
+        return [member.name, member.state, run === undefined ? null : stopGeneration(run)]
       }),
-      group.delegations.map(item => [item.delegationId, item.state]),
     ])
-    const previous = collaborationStopVersions.get(work.collaborationId)
+    const previous = collaborationStopVersions.get(group.collabId)
     if (previous?.signature === signature) return previous.gen
     const gen = ctx.nextStopGeneration++
-    collaborationStopVersions.set(work.collaborationId, { signature, gen })
+    collaborationStopVersions.set(group.collabId, { signature, gen })
     return gen
   }
 
@@ -103,28 +94,35 @@ export function installLifecycle(ctx: ManagerContext): void {
     })
   }
 
-  async function startMember(agent: AgentIdentity): Promise<void> {
+  async function startMember(member: CollabMember): Promise<void> {
     if (ctx.stopped) throw new Error('后台服务正在退出')
-    if (isArchived(agent.sessionId)) throw new Error(ARCHIVED_NOTE)
-    let existing = ctx.liveOf(agent.sessionId)
-    if (existing?.run.stopping) { await cancelMembers([agent.sessionId]); existing = ctx.liveOf(agent.sessionId) }
-    const previous = lastRuns.get(agent.sessionId)
+    if (isArchived(member.sessionId)) throw new Error(ARCHIVED_NOTE)
+    let existing = ctx.liveOf(member.sessionId)
+    if (existing?.run.stopping) { await cancelMembers([member.sessionId]); existing = ctx.liveOf(member.sessionId) }
+    const previous = lastRuns.get(member.sessionId)
     if (existing === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) throw new Error('该成员上一次执行的资源尚未确认释放')
     if (ctx.stopped) throw new Error('后台服务正在退出')
-    if (isArchived(agent.sessionId)) throw new Error(ARCHIVED_NOTE)
-    const rootSession = workRoot(agent.sessionId)
-    const wtId = store.worktrees.getSessionActiveWorktree(rootSession)
+    if (isArchived(member.sessionId)) throw new Error(ARCHIVED_NOTE)
+    const rootSession = workRoot(member.sessionId)
+    const wtSession = member.workspaceMode === 'worktree' ? member.sessionId : rootSession
+    const wtId = store.worktrees.getSessionActiveWorktree(wtSession)
     const activeWt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
     const activeWorktreeRoot = activeWt !== undefined && activeWt.state === 'active' && existsSync(activeWt.path)
       ? activeWt.path
-      : undefined
+      : member.workspaceMode === 'worktree' && member.worktreePath !== undefined && existsSync(member.worktreePath)
+        ? member.worktreePath
+        : undefined
+    const metas = await store.listSessions({ ids: [member.sessionId, rootSession] })
+    const cwd = metas.find(s => s.id === member.sessionId)?.workspace?.[0]
+      ?? metas.find(s => s.id === rootSession)?.workspace?.[0]
+      ?? ''
     const executor = existing ?? ctx.spawn({
-      session: agent.sessionId, explicit: true,
-      cwd: agent.workspace[0] ?? '',
+      session: member.sessionId, explicit: true,
+      cwd,
       ...(activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot }),
     })
     if (executor === undefined) throw new Error('无法启动成员执行者')
-    for (const conn of clients.values()) if (conn.selectedSession === agent.sessionId && conn.target !== executor) connections.bind(conn, executor)
+    for (const conn of clients.values()) if (conn.selectedSession === member.sessionId && conn.target !== executor) connections.bind(conn, executor)
     if (executor.run.ready) return
     return control.waitUntilReady(executor)
   }
@@ -162,23 +160,6 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'collaboration.request': {
         const session = executor.run.session
         if (session === null) { send(executor, { t: 'collaboration.reply', requestId: message.requestId, reply: { ok: false, reason: '执行身份尚未绑定' } }); return }
-        if (message.request.action === 'dequeue') {
-          // **dequeue**（T1.1 增补）：pending→executing 的唯一触发路径——执行者
-          // beginExecution（准入）后请求。engine 自己绝不先 dequeue 再发信号。
-          // revision 从账面现读（dequeue 只从 pending；与撤回的竞态由 SQL 原子判负）。
-          // **纯事务**（边界方案 M2）：「下一件」的收束自查在执行者侧（外循环的推进
-          // 决策归执行者）——引擎这里不再做任何「该不该出」的裁决。
-          const records = store.serviceFor(session)
-          const dequeued: string[] = []
-          for (const ref of message.request.refs) {
-            const row = records.inputs.get(ref)
-            if (row === undefined) continue
-            if (records.inputs.dequeue(ref, row.revision)) dequeued.push(ref)
-          }
-          send(executor, { t: 'collaboration.reply', requestId: message.requestId, reply: { ok: true, value: { dequeued } } })
-          ctx.pushRuns()
-          return
-        }
         void collaboration.request(session, message.request).then(reply => {
           send(executor, { t: 'collaboration.reply', requestId: message.requestId, reply })
         })
@@ -426,7 +407,6 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'agent.state':
         run.busy = event.data.state !== 'waiting'
         if (!run.busy && stopContent.get(run)?.stop !== undefined) queueMicrotask(() => { void ctx.notifyStop(run, stopContent.get(run)!.stop!).catch(error => options.log?.(String(error))) })
-        if (!run.busy && run.session !== null) ctx.ensureGraphQuestion(run.session)
         break
       case 'turn.start':
         stopContent.set(run, {})
@@ -502,17 +482,22 @@ export function installLifecycle(ctx: ManagerContext): void {
 
     connections.publish(executor, event)
 
-    const shared = event.session === undefined ? undefined : store.collaboration.collaborationForSession(event.session)
+    const shared = event.session === undefined ? undefined : store.collaboration.collabForSession(event.session)
     if (shared !== undefined && event.kind === 'turn.end' && event.data.reason === 'settled' && !event.data.continues) {
-      void collaboration.settled(event.session!, event.turn).catch(error => options.log?.(`咨询回报尚未核实：${String(error)}`))
+      void collaboration.settled(event.session!, event.turn ?? undefined).catch(error => options.log?.(`成员结算尚未更新：${String(error)}`))
     }
-    if (shared !== undefined && ((event.kind === 'turn.end' && event.data.reason === 'error') || event.kind === 'error')) {
-      const reason = event.kind === 'error' ? event.data.message : '成员本轮执行失败，需要核对停点'
-      const memberName = store.collaboration.agentForSession(event.session!)?.name ?? '成员'
-      // 成员轮次失败：停点簿以**发起会话**的名义记一笔（detail 自带成员名）——
-      // 协调者的界面看得到，不再依赖「恰好有人在等」（2026-11-22 裁定：失败与交付对称推送）。
-      ctx.notify(shared.originSessionId, 'failed', `${event.session!}@${at}`, `${memberName}：${reason}`)
-      void collaboration.failed(event.session!, reason).catch(error => options.log?.(`失败回报尚未核实：${String(error)}`))
+    if (shared !== undefined && event.kind === 'agent.state' && event.data.state === 'waiting') {
+      void collaboration.settled(event.session!).catch(error => options.log?.(`成员等待状态尚未更新：${String(error)}`))
+    }
+    if (shared !== undefined && (
+      (event.kind === 'turn.end' && event.data.reason === 'error')
+      || event.kind === 'error'
+      || (event.kind === 'model.error' && event.data.tier !== 'transient')
+    )) {
+      const reason = event.kind === 'error' || event.kind === 'model.error'
+        ? event.data.message
+        : '成员本轮执行失败，请检查状态'
+      void collaboration.failed(event.session!, reason).catch(error => options.log?.(`成员失败状态尚未记录：${String(error)}`))
     }
     if (shared !== undefined && ['agent.state', 'turn.start', 'turn.end', 'tool.decision', 'message.assistant', 'message.user', 'model.usage'].includes(event.kind)) {
       collaboration.changed()

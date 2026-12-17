@@ -2410,19 +2410,25 @@ extension NativeTests {
         XCTAssertEqual(work.queuedInputs, 2)
         XCTAssertEqual(work.goal?.text, "完成阶段 2 协议扩展并通过全部测试")
         XCTAssertEqual(work.goal?.verdicts.first?.verdict, "continue")
-        XCTAssertEqual(work.plan?.goal, "推进 DAG 执行并核验")
+        XCTAssertEqual(work.plan?.goal, "推进 Board 任务执行与核验")
         XCTAssertEqual(work.plan?.steps.count, 2)
-        XCTAssertEqual(work.workGraph?.nodes.count, 2)
-        XCTAssertEqual(work.workGraph?.nodes[0].displayState, .passed)
-        XCTAssertEqual(work.workGraph?.nodes[1].displayState, .ready)
-        XCTAssertEqual(work.workGraph?.nodes[0].verification?.satisfied, ["单测通过"])
-        XCTAssertEqual(work.workGraph?.nodes[0].verification?.commandChecks?.first?.exitCode, 0)
-        XCTAssertEqual(work.workGraph?.nodes[0].usage?.totalTokens, 1600)
-        XCTAssertEqual(work.pendingDeliveries?.first?.delegationId, 2)
-        XCTAssertEqual(work.members?.last?.retired, true)
+        XCTAssertEqual(work.board?.collabId, "session-dag")
+        XCTAssertEqual(work.board?.tasks.count, 3)
+        XCTAssertEqual(work.board?.tasks[0].status, .done)
+        XCTAssertEqual(work.board?.tasks[1].status, .inProgress)
+        XCTAssertEqual(work.board?.tasks[2].blocked, true)
+        XCTAssertEqual(work.board?.messages.count, 2)
+        XCTAssertEqual(work.board?.messages[1].mentions, ["coordinator"])
+        XCTAssertEqual(work.members?.count, 2)
+        XCTAssertEqual(work.members?[1].role, "verifier")
+        XCTAssertEqual(work.members?[1].collabState, .working)
+        XCTAssertEqual(work.members?[1].workspaceMode, .worktree)
+        XCTAssertEqual(work.members?[1].worktreePath, "/tmp/magic-code-wt-a")
+        XCTAssertEqual(work.members?[1].model, "spell")
+        XCTAssertEqual(work.members?[1].taskId, "n2")
         if case .choiceInput(let qId, _, let title, _, _, _, _, _)? = work.pendingQuestion {
             XCTAssertEqual(qId, "q-confirm-1")
-            XCTAssertEqual(title, "开工确认（工作图 · 2 个节点）")
+            XCTAssertEqual(title, "方案选择确认")
         } else {
             XCTFail("应解码出 choice-input")
         }
@@ -2439,7 +2445,6 @@ extension NativeTests {
             .answerQuestion(request: "r2", serviceInstance: "s1", answer: .choiceApprove(requestId: "q2")),
             .answerQuestion(request: "r3", serviceInstance: "s1", answer: .choiceFeedback(requestId: "q2", text: "补充单测")),
             .toggleGoal(request: "r4", serviceInstance: "s1", session: "sess-1", action: "set", text: "完成提交"),
-            .resolveCollaboration(request: "r5", serviceInstance: "s1", session: "sess-1", delegation: 3, action: "receive"),
         ]
         for req in requests {
             let encoded = try JSONEncoder().encode(req)
@@ -2453,24 +2458,24 @@ extension NativeTests {
         let projResp = try JSONDecoder().decode(NativeResponse.self, from: projData)
         guard case .projection(let proj) = projResp else { return XCTFail("应解码为 phase2 projection") }
         let work = try XCTUnwrap(proj.works.first)
-        let graph = try XCTUnwrap(work.workGraph)
+        let board = try XCTUnwrap(work.board)
 
         // 1. 拓扑分层与循环防御
-        let layers = WorkGraphLayout.topologicalLayers(nodes: graph.nodes)
-        XCTAssertEqual(layers.map { $0.map(\.nodeId) }, [["n1"], ["n2"]])
+        let layers = WorkGraphLayout.topologicalLayers(tasks: board.tasks)
+        XCTAssertEqual(layers.map { $0.map(\.id) }, [["n1"], ["n2"], ["n3"]])
 
-        let cyclicA = NativeWorkNode(nodeId: "a", scope: "A", expects: "A", state: .working, displayState: .ready, dependsOn: ["b"], tools: ["read"], readPaths: nil, writePaths: nil, verify: nil, assigneeSession: nil, assigneeName: nil, delegationId: nil, delivery: nil, verification: nil, usage: nil)
-        let cyclicB = NativeWorkNode(nodeId: "b", scope: "B", expects: "B", state: .working, displayState: .pending, dependsOn: ["a"], tools: ["read", "edit"], readPaths: nil, writePaths: ["src"], verify: ["bun test"], assigneeSession: nil, assigneeName: nil, delegationId: nil, delivery: nil, verification: nil, usage: nil)
-        let cyclicLayers = WorkGraphLayout.topologicalLayers(nodes: [cyclicA, cyclicB])
-        XCTAssertEqual(Set(cyclicLayers.flatMap { $0.map(\.nodeId) }), Set(["a", "b"]))
+        let cyclicA = NativeBoardTask(id: "a", title: "A", status: .pending, dependsOn: ["b"], owner: nil, note: nil, blocked: true)
+        let cyclicB = NativeBoardTask(id: "b", title: "B", status: .inProgress, dependsOn: ["a"], owner: "worker-b", note: nil, blocked: false)
+        let cyclicLayers = WorkGraphLayout.topologicalLayers(tasks: [cyclicA, cyclicB])
+        XCTAssertEqual(Set(cyclicLayers.flatMap { $0.map(\.id) }), Set(["a", "b"]))
 
-        // 2. 进度汇总与空图防御
-        let summary = WorkGraphLayout.progressSummary(graph)
-        XCTAssertEqual(summary.passed, 1)
-        XCTAssertEqual(summary.total, 2)
-        XCTAssertEqual(WorkGraphLayout.progressBadgeText(graph), "图 1/2")
-        let emptyGraph = NativeWorkGraph(collaborationId: "empty", authorized: false, nodes: [])
-        XCTAssertNil(WorkGraphLayout.progressBadgeText(emptyGraph))
+        // 2. 进度汇总与空看板防御
+        let summary = WorkGraphLayout.progressSummary(board)
+        XCTAssertEqual(summary.done, 1)
+        XCTAssertEqual(summary.total, 3)
+        XCTAssertEqual(WorkGraphLayout.progressBadgeText(board), "任务 1/3")
+        let emptyBoard = NativeBoard(collabId: "empty", tasks: [], messages: [])
+        XCTAssertNil(WorkGraphLayout.progressBadgeText(emptyBoard))
 
         // 3. /goal 时长格式化
         let baseMs: Double = 1_790_400_000_000
@@ -2485,20 +2490,21 @@ extension NativeTests {
         let doneGoal = NativeGoalSummary(text: "目标", setAt: 1000, status: "done", elapsedMs: 180_000, activeSince: nil, verdicts: [])
         XCTAssertEqual(WorkGraphLayout.goalBadgeText(doneGoal, nowMs: 999_999_000), "🎯 ✓ 3m")
 
-        // 4. Token 消耗、只读/核验角标、question 摘要与 Git 上下文共生（I2）
-        let n1Usage = try XCTUnwrap(graph.nodes[0].usage)
-        XCTAssertEqual(WorkGraphLayout.formatTokenUsage(n1Usage), "3 次 · 1.6k tok")
-        XCTAssertEqual(WorkGraphLayout.nodeRoleBadges(graph.nodes[0]), ["核验(1)"])
-        XCTAssertEqual(WorkGraphLayout.nodeRoleBadges(cyclicA), ["只读"])
-        XCTAssertEqual(work.pendingQuestion?.shortSummary, "开工确认（工作图 · 2 个节点） · n1 · 拆分接口与单测")
+        // 4. 成员角标、question 摘要与 Git 上下文共生（I2）
+        let workerMember = try XCTUnwrap(work.members?[1])
+        XCTAssertEqual(WorkGraphLayout.memberBadges(workerMember), ["verifier", "worktree", "spell", "#n2"])
+        let readonlyMember = NativeMember(session: "s-ro", name: "scout", state: .idle, role: "research", collabState: .waiting, workspaceMode: .inherit, readonly: true, lastError: "quota exceeded")
+        XCTAssertEqual(WorkGraphLayout.memberBadges(readonlyMember), ["research", "只读"])
+        XCTAssertEqual(readonlyMember.lastError, "quota exceeded")
+        XCTAssertEqual(work.pendingQuestion?.shortSummary, "方案选择确认 · n1 · 拆分接口与单测")
         XCTAssertEqual(NativePendingQuestion.secretAuth(requestId: "sq-1", command: "sudo launchctl").shortSummary, "等待 sudo 认证 · sudo launchctl")
 
         let workWithGit = try changed(work, ["git": ["branch": "feat/dag", "shortSha": "abc1234", "repoName": "magic-code", "isWorktree": true, "path": "/tmp/wt"]])
         XCTAssertEqual(workWithGit.git?.displayLabel, "⑂ magic-code · feat/dag")
         XCTAssertEqual(workWithGit.goal?.text, work.goal?.text)
-        XCTAssertEqual(workWithGit.workGraph?.nodes.count, 2)
+        XCTAssertEqual(workWithGit.board?.tasks.count, 3)
 
-        // 5. SessionBrowserModel 节点选中与清理周期
+        // 5. SessionBrowserModel 任务选中与清理周期
         let (model, messages) = browser(works: [workWithGit])
         let row = NativeSession(background: workWithGit.background, id: workWithGit.session, title: workWithGit.title, at: workWithGit.since,
                                 workspace: workWithGit.workspace, archived: false, canArchive: false, terminalOpen: false,
@@ -2506,13 +2512,13 @@ extension NativeTests {
         try catalog(model, messages, [row])
         model.selection = [row.routingKey]
         model.choose()
-        XCTAssertNil(model.selectedWorkNodeId)
-        model.selectWorkNode("n1")
+        XCTAssertNil(model.selectedBoardTaskId)
+        model.selectBoardTask("n1")
         XCTAssertTrue(model.inspectorVisible)
-        XCTAssertEqual(model.selectedWorkNode?.nodeId, "n1")
-        XCTAssertEqual(model.selectedWorkNode?.verification?.satisfied, ["单测通过"])
+        XCTAssertEqual(model.selectedBoardTask?.id, "n1")
+        XCTAssertEqual(model.selectedBoardTask?.note, "已完成并验证")
         model.choose()
-        XCTAssertNil(model.selectedWorkNodeId)
+        XCTAssertNil(model.selectedBoardTaskId)
     }
 
     @MainActor func testPhase2GovernanceInteractiveActionsAndSecretClearing() throws {
@@ -2596,30 +2602,8 @@ extension NativeTests {
             return XCTFail("应发送 toggleGoal stop 请求")
         }
         model.receive(.actionResult(request: "req-goal-stop", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已停止 /goal", error: nil))
-
-        // collaboration receive & abandon
-        model.resolveCollaboration(session: "s1", delegation: 7, action: "receive", request: "req-recv")
-        if case let .resolveCollaboration(req, _, session, delegation, action, _)? = messages.requests.last {
-            XCTAssertEqual(req, "req-recv")
-            XCTAssertEqual(session, "s1")
-            XCTAssertEqual(delegation, 7)
-            XCTAssertEqual(action, "receive")
-        } else {
-            return XCTFail("应发送 resolveCollaboration receive 请求")
-        }
-        model.receive(.actionResult(request: "req-recv", serviceInstance: testIdentity.serviceInstance, ok: false, note: nil, error: "该请求已结束或不存在"))
         XCTAssertFalse(model.governanceBusy)
-        XCTAssertEqual(model.operationMessage, "该请求已结束或不存在")
-
-        model.resolveCollaboration(session: "s1", delegation: 8, action: "abandon", request: "req-aban")
-        if case let .resolveCollaboration(_, _, _, delegation, action, _)? = messages.requests.last {
-            XCTAssertEqual(delegation, 8)
-            XCTAssertEqual(action, "abandon")
-        } else {
-            return XCTFail("应发送 resolveCollaboration abandon 请求")
-        }
-        model.receive(.actionResult(request: "req-aban", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已放弃认收", error: nil))
-        XCTAssertEqual(model.operationMessage, "已放弃认收")
+        XCTAssertEqual(model.operationMessage, "已停止 /goal")
     }
 
     func testClusterWireRoundTripAndValidation() throws {

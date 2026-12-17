@@ -1,50 +1,45 @@
 import SwiftUI
 
-extension NativeWorkNodeDisplayState {
+extension NativeBoardTaskStatus {
     var title: String {
         switch self {
-        case .pending: return "待前置"
-        case .ready: return "就绪"
-        case .running: return "执行中"
-        case .awaitingReview: return "待验收"
-        case .rework: return "返工"
-        case .passed: return "已通过"
+        case .pending: return "待处理"
+        case .inProgress: return "进行中"
+        case .done: return "已完成"
         }
     }
 
     var symbol: String {
         switch self {
-        case .pending: return "clock"
-        case .ready: return "circle.dotted"
-        case .running: return "arrow.trianglehead.2.clockwise.rotate.90"
-        case .awaitingReview: return "checklist"
-        case .rework: return "arrow.uturn.backward.circle"
-        case .passed: return "checkmark.circle.fill"
+        case .pending: return "circle.dotted"
+        case .inProgress: return "arrow.trianglehead.2.clockwise.rotate.90"
+        case .done: return "checkmark.circle.fill"
         }
     }
 
     var color: Color {
         switch self {
         case .pending: return .secondary
-        case .ready: return MagicStyle.accent
-        case .running: return MagicStyle.accent
-        case .awaitingReview: return MagicStyle.warning
-        case .rework: return MagicStyle.danger
-        case .passed: return MagicStyle.success
+        case .inProgress: return MagicStyle.accent
+        case .done: return MagicStyle.success
         }
     }
 }
 
-extension NativeDelegationState {
+extension NativeCollabState {
     var title: String {
         switch self {
-        case .queued: return "排队中"
-        case .clarification: return "待澄清"
-        case .accepted: return "已接单"
-        case .rejected: return "已退回"
-        case .delivered: return "已交付"
-        case .received: return "已认收"
-        case .cancelled: return "已取消"
+        case .working: return "工作中"
+        case .waiting: return "等待中"
+        case .stopped: return "已停止"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .working: return MagicStyle.accent
+        case .waiting: return MagicStyle.warning
+        case .stopped: return .secondary
         }
     }
 }
@@ -64,49 +59,49 @@ extension NativePendingQuestion {
 }
 
 enum WorkGraphLayout {
-    static func topologicalLayers(nodes: [NativeWorkNode]) -> [[NativeWorkNode]] {
-        guard !nodes.isEmpty else { return [] }
-        let byId = Dictionary(nodes.map { ($0.nodeId, $0) }, uniquingKeysWith: { first, _ in first })
+    static func topologicalLayers(tasks: [NativeBoardTask]) -> [[NativeBoardTask]] {
+        guard !tasks.isEmpty else { return [] }
+        let byId = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var memo: [String: Int] = [:]
 
-        func depth(of nodeId: String, visiting: inout Set<String>) -> Int {
-            if let cached = memo[nodeId] { return cached }
-            guard let node = byId[nodeId] else { return 0 }
-            visiting.insert(nodeId)
+        func depth(of taskId: String, visiting: inout Set<String>) -> Int {
+            if let cached = memo[taskId] { return cached }
+            guard let task = byId[taskId] else { return 0 }
+            visiting.insert(taskId)
             var maxParentDepth = -1
-            for dep in node.dependsOn where byId[dep] != nil {
+            for dep in task.dependsOn where byId[dep] != nil {
                 if visiting.contains(dep) { continue }
                 maxParentDepth = max(maxParentDepth, depth(of: dep, visiting: &visiting))
             }
-            visiting.remove(nodeId)
+            visiting.remove(taskId)
             let result = maxParentDepth + 1
-            memo[nodeId] = result
+            memo[taskId] = result
             return result
         }
 
         var maxDepth = 0
-        for node in nodes {
+        for task in tasks {
             var visiting = Set<String>()
-            maxDepth = max(maxDepth, depth(of: node.nodeId, visiting: &visiting))
+            maxDepth = max(maxDepth, depth(of: task.id, visiting: &visiting))
         }
 
-        var buckets = Array(repeating: [NativeWorkNode](), count: maxDepth + 1)
-        for node in nodes {
-            let layer = memo[node.nodeId] ?? 0
-            buckets[layer].append(node)
+        var buckets = Array(repeating: [NativeBoardTask](), count: maxDepth + 1)
+        for task in tasks {
+            let layer = memo[task.id] ?? 0
+            buckets[layer].append(task)
         }
         return buckets.filter { !$0.isEmpty }
     }
 
-    static func progressSummary(_ graph: NativeWorkGraph) -> (passed: Int, total: Int) {
-        let passed = graph.nodes.filter { $0.state == .pass }.count
-        return (passed, graph.nodes.count)
+    static func progressSummary(_ board: NativeBoard) -> (done: Int, total: Int) {
+        let done = board.tasks.filter { $0.status == .done }.count
+        return (done, board.tasks.count)
     }
 
-    static func progressBadgeText(_ graph: NativeWorkGraph) -> String? {
-        guard !graph.nodes.isEmpty else { return nil }
-        let summary = progressSummary(graph)
-        return "图 \(summary.passed)/\(summary.total)"
+    static func progressBadgeText(_ board: NativeBoard) -> String? {
+        guard !board.tasks.isEmpty else { return nil }
+        let summary = progressSummary(board)
+        return "任务 \(summary.done)/\(summary.total)"
     }
 
     static func formatElapsedMs(_ elapsedMs: Double) -> String {
@@ -139,36 +134,22 @@ enum WorkGraphLayout {
         }
     }
 
-    static func formatTokenUsage(_ usage: NativeWorkNodeUsage) -> String {
-        func formatCount(_ value: Double) -> String {
-            if value >= 1_000_000 {
-                return String(format: "%.1fM", value / 1_000_000)
-            }
-            if value >= 1_000 {
-                return String(format: "%.1fk", value / 1_000)
-            }
-            return "\(Int(value))"
-        }
-
-        if let total = usage.totalTokens {
-            return "\(usage.calls) 次 · \(formatCount(total)) tok"
-        }
-        if usage.inputTokens != nil || usage.outputTokens != nil {
-            let summed = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)
-            return "\(usage.calls) 次 · \(formatCount(summed)) tok"
-        }
-        return "\(usage.calls) 次调用"
-    }
-
-    static func nodeRoleBadges(_ node: NativeWorkNode) -> [String] {
+    static func memberBadges(_ member: NativeMember) -> [String] {
         var badges: [String] = []
-        let writeEmpty = (node.writePaths ?? []).isEmpty
-        let hasMutatingTool = node.tools.contains { ["write", "edit", "exec", "bash", "shell"].contains($0.lowercased()) }
-        if writeEmpty && !hasMutatingTool {
+        if let role = member.role, !role.isEmpty {
+            badges.append(role)
+        }
+        if member.readonly == true {
             badges.append("只读")
         }
-        if let verify = node.verify, !verify.isEmpty {
-            badges.append("核验(\(verify.count))")
+        if member.workspaceMode == .worktree {
+            badges.append("worktree")
+        }
+        if let model = member.model, !model.isEmpty {
+            badges.append(model)
+        }
+        if let taskId = member.taskId, !taskId.isEmpty {
+            badges.append("#\(taskId)")
         }
         return badges
     }
@@ -572,36 +553,38 @@ struct GoalVerdictsPopoverView: View {
 }
 
 struct WorkGraphTopologyView: View {
-    let graph: NativeWorkGraph
-    let selectedNodeId: String?
-    let onSelectNode: (NativeWorkNode) -> Void
+    let board: NativeBoard
+    let selectedTaskId: String?
+    let onSelectTask: (NativeBoardTask) -> Void
 
     var body: some View {
-        let layers = WorkGraphLayout.topologicalLayers(nodes: graph.nodes)
-        let summary = WorkGraphLayout.progressSummary(graph)
+        let layers = WorkGraphLayout.topologicalLayers(tasks: board.tasks)
+        let summary = WorkGraphLayout.progressSummary(board)
 
-        SettingsCard(title: "工作图 DAG") {
+        SettingsCard(title: "协作任务 DAG") {
             HStack(spacing: 8) {
-                MagicBadge(text: "已通过 \(summary.passed)/\(summary.total)", color: summary.passed == summary.total ? MagicStyle.success : MagicStyle.accent)
-                MagicBadge(text: graph.authorized ? "已授权开工" : "待确认开工", color: graph.authorized ? MagicStyle.success : MagicStyle.warning)
+                MagicBadge(
+                    text: "已完成 \(summary.done)/\(summary.total)",
+                    color: summary.done == summary.total ? MagicStyle.success : MagicStyle.accent
+                )
                 Spacer()
-                Text("点击节点在右侧检查器查看 expects / 路径边界 / 独立核验")
+                Text("点击任务在右侧检查器查看依赖、负责人与备注")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
 
             ScrollView(.horizontal, showsIndicators: true) {
                 HStack(alignment: .top, spacing: 12) {
-                    ForEach(Array(layers.enumerated()), id: \.offset) { index, layerNodes in
+                    ForEach(Array(layers.enumerated()), id: \.offset) { index, layerTasks in
                         VStack(alignment: .leading, spacing: 10) {
                             Text("第 \(index + 1) 层")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                            ForEach(layerNodes) { node in
-                                WorkNodeCardView(
-                                    node: node,
-                                    selected: selectedNodeId == node.nodeId,
-                                    onTap: { onSelectNode(node) }
+                            ForEach(layerTasks) { task in
+                                BoardTaskCardView(
+                                    task: task,
+                                    selected: selectedTaskId == task.id,
+                                    onTap: { onSelectTask(task) }
                                 )
                             }
                         }
@@ -614,7 +597,7 @@ struct WorkGraphTopologyView: View {
                                     .foregroundStyle(.tertiary)
                                 Spacer()
                             }
-                            .frame(minHeight: 110)
+                            .frame(minHeight: 90)
                         }
                     }
                 }
@@ -624,73 +607,55 @@ struct WorkGraphTopologyView: View {
     }
 }
 
-private struct WorkNodeCardView: View {
-    let node: NativeWorkNode
+private struct BoardTaskCardView: View {
+    let task: NativeBoardTask
     let selected: Bool
     let onTap: () -> Void
 
     var body: some View {
-        let roleBadges = WorkGraphLayout.nodeRoleBadges(node)
+        let badgeColor: Color = task.blocked && task.status == .pending ? MagicStyle.warning : task.status.color
+        let badgeTitle = task.blocked && task.status == .pending ? "阻塞中" : task.status.title
 
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Text(node.nodeId)
+                    Text(task.id)
                         .font(.caption.monospaced().weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
                     HStack(spacing: 4) {
-                        Image(systemName: node.displayState.symbol)
+                        Image(systemName: task.status.symbol)
                             .font(.system(size: 10, weight: .semibold))
-                        Text(node.displayState.title)
+                        Text(badgeTitle)
                             .font(.system(size: 11, weight: .medium))
                     }
-                    .foregroundStyle(node.displayState.color)
+                    .foregroundStyle(badgeColor)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(node.displayState.color.opacity(0.12), in: Capsule())
+                    .background(badgeColor.opacity(0.12), in: Capsule())
                 }
 
-                Text(node.scope)
+                Text(task.title)
                     .font(.callout.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
 
-                if !node.dependsOn.isEmpty {
-                    Text("前置: \(node.dependsOn.joined(separator: ", "))")
+                if !task.dependsOn.isEmpty {
+                    Text("前置: \(task.dependsOn.joined(separator: ", "))")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
 
-                if !roleBadges.isEmpty || node.verification != nil {
-                    HStack(spacing: 6) {
-                        ForEach(roleBadges, id: \.self) { badge in
-                            MagicBadge(text: badge, color: .secondary)
-                        }
-                        if let v = node.verification {
-                            MagicBadge(
-                                text: "✓\(v.satisfied.count) ✗\(v.missing.count) ?\(v.uncertain.count)",
-                                color: !v.missing.isEmpty ? MagicStyle.danger : !v.uncertain.isEmpty ? MagicStyle.warning : MagicStyle.success
-                            )
-                        }
-                    }
-                }
-
                 Divider()
 
                 HStack {
-                    Label(node.assigneeName ?? "未分配", systemImage: "person")
+                    Label(task.owner ?? "未分配", systemImage: "person")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer()
-                    if let usage = node.usage {
-                        Text(WorkGraphLayout.formatTokenUsage(usage))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                    }
                 }
             }
             .padding(12)
@@ -703,15 +668,12 @@ private struct WorkNodeCardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("work-node-\(node.nodeId)")
+        .accessibilityIdentifier("board-task-\(task.id)")
     }
 }
 
-struct WorkNodeInspectorCard: View {
-    let node: NativeWorkNode
-    let onClear: () -> Void
-    let onOpenMemberSession: ((String) -> Void)?
-    @State private var expandedCheckIndices: Set<Int> = []
+struct BoardMessagesCard: View {
+    let messages: [NativeBoardMessage]
 
     private static let timestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -720,216 +682,103 @@ struct WorkNodeInspectorCard: View {
     }()
 
     var body: some View {
-        SettingsCard(title: "节点详情 · \(node.nodeId)") {
-            HStack(spacing: 8) {
-                MagicBadge(text: node.displayState.title, color: node.displayState.color)
-                Text("持久态: \(node.state.rawValue)")
-                    .font(.caption2.monospaced())
+        SettingsCard(title: "看板消息（\(messages.count)）") {
+            if messages.isEmpty {
+                Text("看板暂无协调消息。")
+                    .font(.callout)
                     .foregroundStyle(.secondary)
+            } else {
+                ForEach(messages) { message in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text("#\(message.seq)")
+                                .font(.caption2.monospaced().weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Text(message.sender)
+                                .font(.callout.weight(.medium))
+                            ForEach(message.mentions, id: \.self) { mention in
+                                MagicBadge(text: "@\(mention)", color: MagicStyle.accent)
+                            }
+                            Spacer()
+                            Text(Self.timestampFormatter.string(from: Date(timeIntervalSince1970: message.createdAt / 1000)))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                        Text(message.content)
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    .padding(.vertical, 4)
+                    if message.id != messages.last?.id { Divider() }
+                }
+            }
+        }
+    }
+}
+
+struct WorkTaskInspectorCard: View {
+    let task: NativeBoardTask
+    let members: [NativeMember]
+    let onClear: () -> Void
+    let onOpenMemberSession: ((String) -> Void)?
+
+    var body: some View {
+        let ownerMember = task.owner.flatMap { owner in members.first(where: { $0.name == owner }) }
+
+        SettingsCard(title: "任务详情 · \(task.id)") {
+            HStack(spacing: 8) {
+                MagicBadge(text: task.status.title, color: task.status.color)
+                if task.blocked && task.status != .done {
+                    MagicBadge(text: "等待前置", color: MagicStyle.warning)
+                }
                 Spacer()
-                Button("收起节点", action: onClear)
+                Button("收起任务", action: onClear)
                     .controlSize(.small)
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("职责范围（scope）")
+                Text("任务标题")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text(node.scope)
+                Text(task.title)
                     .font(.callout)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("预期产出（expects）")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text(node.expects)
-                    .font(.callout)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+            if !task.dependsOn.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("前置依赖")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(task.dependsOn.joined(separator: ", "))
+                        .font(.caption2.monospaced())
+                        .textSelection(.enabled)
+                }
             }
 
-            if let name = node.assigneeName {
+            if let owner = task.owner {
                 HStack {
-                    LabeledContent("执行成员", value: name)
+                    LabeledContent("负责成员", value: owner)
                     Spacer()
-                    if let session = node.assigneeSession, let onOpenMemberSession {
+                    if let session = ownerMember?.session, let onOpenMemberSession {
                         Button("查看对话") { onOpenMemberSession(session) }
                             .controlSize(.small)
                     }
                 }
             }
 
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("权限与路径边界")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                if !node.tools.isEmpty {
-                    Text("工具: \(node.tools.joined(separator: ", "))")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-
-                pathList(label: "readPaths", paths: node.readPaths, emptyFallback: "未限定")
-                pathList(label: "writePaths", paths: node.writePaths, emptyFallback: "无写入路径（只读）")
-
-                if let verify = node.verify, !verify.isEmpty {
-                    pathList(label: "verify 命令", paths: verify, emptyFallback: "无")
-                }
-            }
-
-            if let delivery = node.delivery {
-                Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("交付包")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        MagicBadge(text: delivery.state.title, color: MagicStyle.accent)
-                    }
-                    if let conclusion = delivery.conclusion, !conclusion.isEmpty {
-                        Text(conclusion)
-                            .font(.callout)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let artifacts = delivery.artifacts, !artifacts.isEmpty {
-                        pathList(label: "交付产物", paths: artifacts, emptyFallback: "无")
-                    }
-                    if let unresolved = delivery.unresolved, !unresolved.isEmpty {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("未决事项")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(MagicStyle.warning)
-                            ForEach(unresolved, id: \.self) { item in
-                                Text("• \(item)")
-                                    .font(.caption)
-                                    .foregroundStyle(MagicStyle.warning)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let verification = node.verification {
-                Divider()
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("无上下文核验（DeliveryVerification）")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(Self.timestampFormatter.string(from: Date(timeIntervalSince1970: verification.at / 1000)))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                    }
-
-                    verificationGroup(title: "已满足", items: verification.satisfied, symbol: "checkmark.circle.fill", color: MagicStyle.success)
-                    verificationGroup(title: "缺失", items: verification.missing, symbol: "xmark.circle.fill", color: MagicStyle.danger)
-                    verificationGroup(title: "存疑", items: verification.uncertain, symbol: "questionmark.circle.fill", color: MagicStyle.warning)
-
-                    if let checks = verification.commandChecks, !checks.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("verify 命令实测")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            ForEach(Array(checks.enumerated()), id: \.offset) { index, check in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 6) {
-                                        Text(check.command)
-                                            .font(.caption.monospaced())
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                        Spacer()
-                                        MagicBadge(
-                                            text: "exit \(check.exitCode)",
-                                            color: check.exitCode == 0 ? MagicStyle.success : MagicStyle.danger
-                                        )
-                                        if !check.output.isEmpty {
-                                            Button(expandedCheckIndices.contains(index) ? "收起" : "输出") {
-                                                if expandedCheckIndices.contains(index) {
-                                                    expandedCheckIndices.remove(index)
-                                                } else {
-                                                    expandedCheckIndices.insert(index)
-                                                }
-                                            }
-                                            .buttonStyle(.borderless)
-                                            .font(.caption2)
-                                        }
-                                    }
-                                    if expandedCheckIndices.contains(index), !check.output.isEmpty {
-                                        Text(check.output)
-                                            .font(.caption2.monospaced())
-                                            .foregroundStyle(.secondary)
-                                            .textSelection(.enabled)
-                                            .padding(6)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .background(MagicStyle.subtle, in: RoundedRectangle(cornerRadius: 6))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let usage = node.usage {
+            if let note = task.note, !note.isEmpty {
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("节点资源消耗")
+                    Text("状态备注")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                    Text(WorkGraphLayout.formatTokenUsage(usage))
-                        .font(.caption.monospacedDigit())
-                    if usage.inputTokens != nil || usage.outputTokens != nil {
-                        Text("输入 \(Int(usage.inputTokens ?? 0)) · 输出 \(Int(usage.outputTokens ?? 0))")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func pathList(label: String, paths: [String]?, emptyFallback: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-            if let paths, !paths.isEmpty {
-                ForEach(paths, id: \.self) { path in
-                    Text(path)
-                        .font(.caption2.monospaced())
+                    Text(note)
+                        .font(.callout)
                         .textSelection(.enabled)
-                        .foregroundStyle(.primary)
-                }
-            } else {
-                Text(emptyFallback)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func verificationGroup(title: String, items: [String], symbol: String, color: Color) -> some View {
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 3) {
-                Label("\(title)（\(items.count)）", systemImage: symbol)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(color)
-                ForEach(items, id: \.self) { item in
-                    Text("• \(item)")
-                        .font(.caption)
                         .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
                 }
             }
         }

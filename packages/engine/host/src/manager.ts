@@ -1,8 +1,9 @@
 import { CONFIG_FILE_NAME, NATIVE_PROTOCOL, NETWORK_FILE_NAME, PENDING_INPUT_LIMIT, PREFERENCES_FILE_NAME, SOFTWARE_VERSION, diagnosticsOf } from '@magic/contracts'
 import type { ClusterNodeId, McpCatalogRow, NativeSession, NativeWork, SessionManagementResult, StopPhase } from '@magic/contracts'
 import { loadConfig, loadNetworkFile, loadPreferences, watchConfig, watchNetwork, watchPreferences } from '@magic/state'
+import { resolveManagedModel } from './agent-models.ts'
 import { createRecordsStore, prepareRecordsDir } from '@magic/data'
-import { ARCHIVED_NOTE, reconcile, refresh, runRowOf } from '@magic/host'
+import { ARCHIVED_NOTE, reconcile, refresh } from '@magic/host'
 import type { McpProbeRow, RunRecord, StoredRun, WorkEnvironment } from '@magic/host'
 import type { Socket } from 'bun'
 import { existsSync } from 'node:fs'
@@ -212,11 +213,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   ctx.admissionClosed = false
 
   const collaborationInputs = new Map<string, { conn: ClientConn; session: string; target: string; ref?: string }>()
-  /**
-   * 统一在途 question 请求（D7）：
-   * - `secret-auth`（原 sudo 认证）：`requestId → 发起它的执行者`，密码不在这里留痕；
-   * - `choice-input`（如开工确认）：`requestId → 关联协作与会话`，切换会话/重连可重放恢复。
-   */
   const questionRequests: ManagerContext['questionRequests'] = new Map()
   ctx.collaborationInputs = collaborationInputs
   ctx.questionRequests = questionRequests
@@ -258,19 +254,57 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   ctx.control = control
 
   const collaboration = createManagedCollaboration({
-    store, magic: options.magic, now, environment: session => ctx.environmentFor(session)?.env ?? {}, accepting: () => !ctx.stopped,
-    notify: (session, fact) => {
-      for (const conn of clients.values()) if (conn.selectedSession === session) conn.link.send({ t: 'notice', notice: { id: `collab-escape:${crypto.randomUUID()}`, session, kind: 'needs-you', at: now(), unread: true, detail: fact } })
+    store,
+    now,
+    accepting: () => !ctx.stopped,
+    loadConfig: async () => loadConfig({ magic: options.magic }).config,
+    newSession: async ({ originSession, at }) => {
+      const id = crypto.randomUUID()
+      store.createSession(id, at)
+      const originMeta = (await store.listSessions({ ids: [originSession] }))[0]
+      if (originMeta !== undefined && originMeta.workspace !== undefined && originMeta.workspace.length > 0) {
+        store.anchorSessionWorkspace(id, originMeta.workspace)
+      }
+      return id
     },
-    start: agent => ctx.startMember(agent),
+    resolveModel: async ({ session, defaults, role, roleName, config }) => {
+      const loaded = loadConfig({ magic: options.magic })
+      const resolvedRoleName = roleName ?? (role === undefined
+        ? undefined
+        : Object.entries(loaded.config?.agentRoles ?? {}).find(([, v]) => JSON.stringify(v) === JSON.stringify(role))?.[0])
+      return resolveManagedModel({
+        magic: options.magic,
+        environment: ctx.environmentFor(session)?.env ?? {},
+        ...(defaults === undefined ? {} : { defaults }),
+        ...(resolvedRoleName === undefined ? {} : { role: resolvedRoleName }),
+        ...(config === undefined ? {} : { model: config }),
+      })
+    },
+    primaryRootOf: async session => {
+      const liveRoot = ctx.liveOf(session)?.run.workspace[0]
+      if (liveRoot !== undefined) return liveRoot
+      const metaRoot = (await store.listSessions({ ids: [session] }))[0]?.workspace?.[0]
+      if (metaRoot !== undefined) return metaRoot
+      return [...clients.values()].find(c => c.selectedSession !== null && sessions.workRoot(c.selectedSession) === session)?.cwd
+    },
+    createWorktree: async ({ session, primaryRoot, branch }) => {
+      const res = await ctx.worktree.create({
+        session,
+        workRoot: session,
+        primaryRoot,
+        branch,
+        createBranch: true,
+        switchTo: true,
+      })
+      if (!res.ok || res.worktree === undefined) return { ok: false, reason: res.error ?? '创建 worktree 失败' }
+      return { ok: true, path: res.worktree.path }
+    },
+    memberRun: session => ctx.rows().find(r => r.session === session),
+    start: member => { void ctx.startMember(member).catch(error => options.log?.(`启动成员失败：${String(error)}`)) },
     wake: session => { if (sessions.isArchived(session)) return; const live = ctx.liveOf(session); if (live !== undefined) send(live, { t: 'collaboration.wake' }) },
-    cancel: ids => ctx.cancelMembers(ids),
-    input: (session, input, shared) => {
+    input: (session, input) => {
       const records = store.serviceFor(session)
-      // **受理前移**（边界方案 §四#1/§五）：拒收与受理都是 engine 落账——帧只是加速信号。
-      // shared 位落进行载荷（P0 修复）：执行者侧的判定以账本行为准，
-      // 对账/ready 补发的 wake 帧不带 shared 也不会把补充错当普通交代。
-      const durable = { ...input, ref: input.ref ?? crypto.randomUUID(), ...(shared ? { shared: true as const } : {}) }
+      const durable = { ...input, ref: input.ref ?? crypto.randomUUID() }
       const rejectWith = (reason: string, kind: 'capacity' | 'closing' | 'archived'): never => {
         records.inputs.reject(durable, reason, now(), kind)
         const error = new Error(reason) as Error & { rejectedKind?: 'capacity' | 'closing' | 'archived' }
@@ -278,11 +312,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
         throw error
       }
       if (sessions.isArchived(session)) rejectWith(ARCHIVED_NOTE, 'archived')
-      // 容量：每会话 pending 上限（PENDING_INPUT_LIMIT）——到限当场拒，原稿留输入位。
       if (records.inputs.list().filter(one => one.state === 'pending').length >= PENDING_INPUT_LIMIT) rejectWith('待办已满', 'capacity')
-      // 受理即落账（事务性发件箱：受理事实持久存在；同 ref 幂等，执行者侧 enqueue 再
-      // accept 不冲突）。落账后送达失败不再是受理失败——成员没起/失联时等它起来消费，
-      // 对账器兜底（界面只说「已受理，重启后自动继续」，N25）。
       records.inputs.accept(durable, now())
       const live = ctx.liveOf(session)
       if (live === undefined || live.link.closed) return
@@ -290,21 +320,33 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       refresh(live.run, now())
       ctx.clearTurnNotice(session)
       ctx.stopGenerations.set(live.run, ctx.nextStopGeneration++)
-      // 帧已退化为信号（正文在账上）；shared 位随信号走（消费侧据此走 publish 语义）。
-      send(live, { t: 'collaboration.input', shared })
+      send(live, { t: 'collaboration.input' })
     },
-    configure: async (session, model) => {
+    configureExecutor: async (session, model) => {
       const live = ctx.liveOf(session)
-      if (live === undefined) return
+      if (live === undefined) return undefined
       await control.configure(live, model)
+      return model
     },
-    runs: () => [...executors].map(e => runRowOf(e.run)),
-    decisions: () => 0,
+    stopExecutor: async (session) => {
+      const live = ctx.liveOf(session)
+      if (live !== undefined) await ctx.cancelMembers([session])
+    },
+    notify: (session, kind, group, detail) => {
+      ctx.notify(session, kind, group, detail)
+    },
     changed: () => {
       ctx.releaseEnvironments()
-      ctx.native.changed(); for (const conn of clients.values()) void ctx.publishCollaboration(conn)
-      for (const executor of executors) { const session = executor.run.session; if (session !== null && !sessions.isArchived(session) && store.serviceFor(session).inputs.list().some(one => one.state === 'pending' && one.purpose === 'next')) send(executor, { t: 'collaboration.wake' }) }
+      ctx.native.changed()
+      for (const conn of clients.values()) void ctx.publishCollaboration(conn)
+      for (const executor of executors) {
+        const session = executor.run.session
+        if (session !== null && !sessions.isArchived(session) && store.serviceFor(session).inputs.list().some(one => one.state === 'pending' && one.purpose === 'next')) {
+          send(executor, { t: 'collaboration.wake' })
+        }
+      }
     },
+    log: options.log,
   })
   ctx.collaboration = collaboration
   const recovering = collaboration.recover()
@@ -411,10 +453,10 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     const notice = ctx.reconcileNotice(root)
     const run = ctx.liveOf(root)?.run ?? lastRuns.get(root)
     const pendingQ = [...questionRequests.values()].find(q => {
-      const s = q.kind === 'secret-auth' ? q.executor.run.session : q.session
+      const s = q.executor.run.session
       return s != null && sessions.workRoot(s) === root
     })
-    const action = pendingQ === undefined ? undefined : pendingQ.kind === 'secret-auth' ? '等待 sudo 认证' : '等待确认开工'
+    const action = pendingQ === undefined ? undefined : '等待 sudo 认证'
     const baseWork = {
       session: root, title: summary.title ?? '未命名工作', workspace: summary.workspace ?? [],
       archived: summary.archived, canArchive: pendingQ === undefined ? summary.canArchive : false,
@@ -455,26 +497,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       ctx.pushRuns(true)
       return { ok: true, note: answer.cancelled ? '已取消认证' : '已提交认证' }
     }
-    if (answer.kind !== 'choice-input') return { ok: false, error: '请求与回答类型不匹配' }
-    if (answer.action === 'feedback' && answer.text.trim() === '') {
-      return { ok: false, error: '请填写调整建议内容' }
-    }
-    questionRequests.delete(answer.requestId)
-    const root = sessions.workRoot(pending.session)
-    if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
-      store.attention.clear(root)
-    }
-    for (const watcher of connections.clients.values()) {
-      if (watcher.selectedSession === pending.session) watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
-    }
-    if (answer.action === 'approve') {
-      collaboration.authorizeGraph(pending.collaborationId)
-    } else {
-      await collaboration.command(pending.session, { type: 'collaboration.input', input: { text: answer.text.trim() } })
-    }
-    ctx.native.changed()
-    ctx.pushRuns(true)
-    return { ok: true, note: answer.action === 'approve' ? '已确认开工' : '已提交调整建议' }
+    return { ok: false, error: '请求与回答类型不匹配' }
   }
 
   ctx.toggleNativeGoal = async ({ session, action, text }) => {
@@ -549,18 +572,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     }
     ctx.native.changed()
     return { ok: true, note }
-  }
-
-  ctx.resolveNativeCollaboration = async ({ session, delegation, action }) => {
-    const root = sessions.workRoot(session)
-    await collaboration.command(root, {
-      type: action === 'receive' ? 'collaboration.receive' : 'collaboration.abandon',
-      requestId: crypto.randomUUID(),
-      delegation,
-    })
-    ctx.native.changed()
-    ctx.pushRuns(true)
-    return { ok: true, note: action === 'receive' ? '已认收交付' : '已放弃认收' }
   }
 
   ctx.stopWorkForNative = (session, gen, report) => {
@@ -715,14 +726,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       )
       return res.ok ? res.result : { ok: false, error: res.error }
     },
-    async resolveCollaboration(nodeId, input) {
-      const res = await router.callRpc<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>(
-        nodeId,
-        'native.collaboration.resolve',
-        input as Record<string, unknown>,
-      )
-      return res.ok ? res.result : { ok: false, error: res.error }
-    },
     async runtimeReconnect(nodeId, input) {
       const res = await router.callRpc<Awaited<ReturnType<NonNullable<NativeRemoteRouter['runtimeReconnect']>>>>(
         nodeId,
@@ -764,7 +767,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     inspect: ctx.inspectWork,
     answerQuestion: ctx.answerNativeQuestion,
     toggleGoal: ctx.toggleNativeGoal,
-    resolveCollaboration: ctx.resolveNativeCollaboration,
     stop: ctx.stopWorkForNative,
     ...(options.log === undefined ? {} : { log: options.log }),
   })

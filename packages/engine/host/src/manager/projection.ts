@@ -151,7 +151,7 @@ export function installProjection(ctx: ManagerContext): void {
 
   /** 连接真源仍是 clients；执行者结束不影响正在查看该会话的终端。 */
   function terminalClients(session: string): ClientConn[] {
-    const origin = store.collaboration.collaborationForSession(session)?.originSessionId ?? session
+    const origin = store.collaboration.collabForSession(session)?.collabId ?? session
     return [...clients.values()].filter(conn => !conn.link.closed &&
       (conn.selectedSession !== null && workRoot(conn.selectedSession) === origin))
   }
@@ -159,7 +159,7 @@ export function installProjection(ctx: ManagerContext): void {
   function pendingQuestionsByRoot(): Map<string, { readonly action: string; readonly question: QuestionRequest }> {
     const map = new Map<string, { readonly action: string; readonly question: QuestionRequest }>()
     for (const q of ctx.questionRequests.values()) {
-      const rawSession = q.kind === 'secret-auth' ? q.executor.run.session : q.session
+      const rawSession = q.executor.run.session
       if (rawSession == null) continue
       map.set(workRoot(rawSession), {
         action: q.kind === 'secret-auth' ? '等待 sudo 认证' : '等待确认开工',

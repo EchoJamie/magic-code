@@ -314,19 +314,6 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
       })
     }),
 
-    ctx.router.registerRpcHandler('native.collaboration.resolve', async (_peer, params) => {
-      if (ctx.stopped || !ctx.available) {
-        return { ok: false, error: '远端 Engine 正在退出，请刷新状态' }
-      }
-      const session = requireString(params, 'session')
-      const delegation = params['delegation']
-      const action = params['action']
-      if (typeof delegation !== 'number' || !Number.isInteger(delegation) || (action !== 'receive' && action !== 'abandon')) {
-        throw new ClusterRpcError('INVALID_PARAMS', '非法的 collaboration.resolve 参数')
-      }
-      return ctx.resolveNativeCollaboration({ session, delegation, action })
-    }),
-
     ctx.router.registerRpcHandler('native.runtime.read', () => ctx.runtime.read()),
 
     ctx.router.registerRpcHandler('native.runtime.reconnect', async (_peer, params) => {

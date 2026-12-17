@@ -401,16 +401,6 @@ export function reduce(
       return appendReceipt(goalView, `（/goal：${causeText}——${gv.reason}）`)
     }
 
-    case 'deliver.verified': {
-      const v = event.data.verification
-      const parts = [
-        v.satisfied.length > 0 ? `满足 ${v.satisfied.length}` : '',
-        v.missing.length > 0 ? `缺项 ${v.missing.length}` : '',
-        v.uncertain.length > 0 ? `存疑 ${v.uncertain.length}` : '',
-      ].filter(Boolean)
-      return appendReceipt(view, `（交付核验 · ${v.nodeId}：${parts.join(' · ') || '无差异'}）`)
-    }
-
     default:
       return assertNever(event)
   }
@@ -514,11 +504,11 @@ function reduceSessionState(view: ShellView, data: SessionStateData, turn: PageT
   const turned = data.note === undefined && (turn === 'new' || (turn === 'open' ? view.sessionId !== active : switched))
   const member = view.collaboration?.members.find(
     (one) =>
-      one.agent.sessionId === active && one.agent.agentId !== view.collaboration?.collaboration?.coordinatorId,
+      one.member.sessionId === active && one.member.name !== 'coordinator',
   )
   const title =
     data.sessions.find((row) => row.id === data.active)?.title ??
-    member?.agent.name ??
+    member?.member.name ??
     (active === view.sessionId ? view.status.session : null)
 
   const usage = turn === 'new' ? 0 : null

@@ -79,7 +79,7 @@ export function validateSelection(input: { readonly models: ModelRegistry; reado
 export async function resolveManagedModel(input: {
   readonly magic: MagicHome
   readonly environment: Readonly<Record<string, string>>
-  readonly defaults: AgentModelConfig
+  readonly defaults?: AgentModelConfig
   readonly role?: string
   readonly model?: ModelSwitchRequest
 }): Promise<AgentModelConfig> {

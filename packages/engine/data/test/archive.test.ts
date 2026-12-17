@@ -3,7 +3,6 @@ import { Database } from 'bun:sqlite'
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createRecordsStore, readSessionSummary } from '../src/index.ts'
-import { fixture } from './work-coordination-fixture.ts'
 import { databasePathOf, removeDataDir, tempDataDir } from './tmp.ts'
 
 test('归档/恢复持久化且不改内容时间、正文、标题和工作区', async () => {
@@ -46,23 +45,31 @@ test('归档/恢复持久化且不改内容时间、正文、标题和工作区'
 })
 
 test('协作成员从入口派生管理属性，只写入口一行且恢复不修改协作事实', async () => {
-  const f = fixture()
+  const dir = tempDataDir()
+  const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
   try {
-    const worker = f.spawn('member')
-    f.store.serviceFor('member').appendEntry({ kind: 'assistant', content: { text: '成员保存记录' }, at: 10 })
-    const work = f.records.collaborationForSession('member')
-    f.store.setSessionArchived('member', true)
-    expect(f.store.isSessionArchived('origin')).toBe(true)
-    expect(f.store.isSessionArchived('member')).toBe(true)
-    expect((await f.store.listSessions({ archived: true })).map(row => row.id).sort()).toEqual(['member', 'origin'])
-    const db = new Database(databasePathOf(f.dir), { readonly: true })
+    store.collaboration.ensureCoordinator({ collabId: 'origin', sessionId: 'origin', at: 1 })
+    store.collaboration.registerWorker({
+      collabId: 'origin',
+      name: 'worker',
+      sessionId: 'member',
+      workspaceMode: 'inherit',
+      readonly: false,
+      at: 2,
+    })
+    store.serviceFor('member').appendEntry({ kind: 'assistant', content: { text: '成员保存记录' }, at: 10 })
+    const work = store.collaboration.collabForSession('member')
+    store.setSessionArchived('member', true)
+    expect(store.isSessionArchived('origin')).toBe(true)
+    expect(store.isSessionArchived('member')).toBe(true)
+    expect((await store.listSessions({ archived: true })).map(row => row.id).sort()).toEqual(['member', 'origin'])
+    const db = new Database(databasePathOf(dir), { readonly: true })
     try { expect(db.query('SELECT id,archived FROM sessions ORDER BY id').all()).toEqual([{ id: 'member', archived: 0 }, { id: 'origin', archived: 1 }]) }
     finally { db.close() }
-    f.store.setSessionArchived('origin', false)
-    expect(f.store.isSessionArchived('member')).toBe(false)
-    expect(f.records.collaborationForSession('member')).toEqual(work)
-    expect(worker).toBeDefined()
-  } finally { f.close() }
+    store.setSessionArchived('origin', false)
+    expect(store.isSessionArchived('member')).toBe(false)
+    expect(store.collaboration.collabForSession('member')).toEqual(work)
+  } finally { store.close(); removeDataDir(dir) }
 })
 
 test('归档写失败保留状态；readonly 查询不新建文件或改变已有库', () => {

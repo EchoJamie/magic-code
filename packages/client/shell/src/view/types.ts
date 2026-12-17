@@ -1,6 +1,6 @@
 import type {
   AgentId,
-  AgentMessage,
+  BoardMessage,
   BlobRef,
   ClusterAction,
   ClusterNodeId,
@@ -384,7 +384,7 @@ export type ShellView = {
   readonly compactions: readonly { session: SessionId; at: number; state: import('@magic/contracts').CompactState }[]
   readonly sessionId: SessionId | null
   readonly catalog: readonly SessionSummary[]
-  readonly messages?: readonly AgentMessage[]
+  readonly messages?: readonly BoardMessage[]
   readonly runs: readonly RunRow[]
   readonly skills: SkillsCatalog | null
   readonly paths: PathsCatalog | null

@@ -2,7 +2,7 @@ import { Box, Text } from 'ink'
 import { useTheme } from '../../../theme/context.tsx'
 import type { QuestionPrompt, ShellView } from '../../../view.ts'
 import { clip } from '../../composer/TextEditor.tsx'
-import { WorkGraphView, groupNodesByStage } from '../../content/WorkGraphView.tsx'
+import { WorkGraphView, groupTasksByStage } from '../../content/WorkGraphView.tsx'
 import { ConfirmCard, type ConfirmOption } from '../../primitives/ConfirmCard.tsx'
 import type { KeyHintItem } from '../../primitives/KeyHints.tsx'
 
@@ -19,7 +19,7 @@ const HINTS: readonly KeyHintItem[] = [
   { key: '↑↓', label: 'select' },
   { key: 'Enter', label: 'submit' },
   { key: 'Type', label: 'feedback' },
-  { key: 'Esc', label: 'clear' },
+  { key: 'Esc', label: 'cancel' },
 ]
 
 export function questionOverlayHeight(
@@ -28,11 +28,11 @@ export function questionOverlayHeight(
   rows: number,
 ): number {
   const compact = rows <= 14
-  const workNodes = view.collaboration?.workGraph ?? []
-  const bodyRows = workNodes.length > 0
+  const tasks = view.collaboration?.tasks ?? []
+  const bodyRows = tasks.length > 0
     ? (() => {
-        const stages = groupNodesByStage(workNodes)
-        return 1 + 1 + stages.length + workNodes.length + 1 + 2
+        const stages = groupTasksByStage(tasks)
+        return 1 + stages.length + tasks.length + 1
       })()
     : Math.min(question.summary.length, 6) + (question.summary.length > 6 ? 1 : 0)
   const sections = 1 + (bodyRows > 0 ? 1 : 0) + 1 + (question.note ? 1 : 0) + 1
@@ -40,18 +40,13 @@ export function questionOverlayHeight(
   return 1 + bodyRows + 2 + (question.note ? 1 : 0) + 1 + gaps
 }
 
-/**
- * WorkGraph DAG approval & choice confirmation card (Scenario 6d):
- * reuses `<ConfirmCard>` + `<WorkGraphView mode="confirm" />` when DAG nodes exist,
- * otherwise displays structured summary items cleanly.
- */
 export function QuestionOverlay({ question, view, columns, rows }: QuestionOverlayProps) {
   const theme = useTheme()
   const compact = rows <= 14
-  const workNodes = view.collaboration?.workGraph ?? []
-  const stages = workNodes.length > 0 ? groupNodesByStage(workNodes) : []
-  const meta = workNodes.length > 0
-    ? `${workNodes.length} nodes  ${stages.length} stages`
+  const tasks = view.collaboration?.tasks ?? []
+  const stages = tasks.length > 0 ? groupTasksByStage(tasks) : []
+  const meta = tasks.length > 0
+    ? `${tasks.length} tasks  ${stages.length} stages`
     : undefined
 
   const options: readonly ConfirmOption[] = [
@@ -82,12 +77,12 @@ export function QuestionOverlay({ question, view, columns, rows }: QuestionOverl
       note={question.note}
       hints={HINTS}
     >
-      {workNodes.length > 0 ? (
+      {tasks.length > 0 ? (
         <WorkGraphView
-          nodes={workNodes}
+          tasks={tasks}
           mode="confirm"
           members={view.collaboration?.members}
-          authorized={view.collaboration?.workGraphAuthorized === true}
+          messages={view.collaboration?.messages}
           columns={width}
         />
       ) : question.summary.length > 0 ? (
@@ -98,7 +93,7 @@ export function QuestionOverlay({ question, view, columns, rows }: QuestionOverl
             </Text>
           ))}
           {question.summary.length > 6 ? (
-            <Text color={theme.text.muted}>{`… +${question.summary.length - 6} nodes`}</Text>
+            <Text color={theme.text.muted}>{`... (+${question.summary.length - 6} more)`}</Text>
           ) : null}
         </Box>
       ) : null}

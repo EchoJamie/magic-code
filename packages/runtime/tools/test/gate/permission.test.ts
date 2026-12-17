@@ -53,7 +53,7 @@ describe('默认放行', () => {
 
   test('非 exec 工具（读 / 写 / 外部工具 / 表外工具）一律放行', async () => {
     const { gate } = harness()
-    for (const name of ['read', 'write', 'edit', 'grep', 'web_fetch', 'mcp__server__tool', 'agent_list']) {
+    for (const name of ['read', 'write', 'edit', 'grep', 'web_fetch', 'mcp__server__tool', 'board']) {
       expect(await gate.decide({ id: name, name, args: { path: '/etc/hosts' } }, ctx, 1)).toBe('approve')
     }
   })

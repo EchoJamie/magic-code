@@ -176,7 +176,7 @@ describe('定义与注册', () => {
       'read', 'grep', 'glob', 'ls',
       'history_read',
       'web_fetch', 'web_search',
-      'agent_list', 'agent_output', 'worktree_list', 'skill',
+      'worktree_list', 'skill',
     ]
     for (const name of expectedReadOnly) {
       expect(byName.has(name), `${name} missing`).toBe(true)
@@ -187,7 +187,7 @@ describe('定义与注册', () => {
       'exec', 'write', 'edit',
       'plan',
       'background_stop', 'background_wait',
-      'consult_arcane', 'create_agent', 'send_message', 'deliver_work', 'respond_task', 'stop_agent', 'work_graph',
+      'agent', 'board',
       'worktree_create', 'worktree_switch', 'worktree_leave', 'worktree_remove',
     ]
     for (const name of expectedNonReadOnly) {
@@ -199,10 +199,9 @@ describe('定义与注册', () => {
       .find(tool => tool.spec.name === 'plan')
     expect(roPlan?.spec.readOnly).toBe(true)
 
-    // work_graph 仅在 graphReadOnly:true（worker 只读视角）时才标记 readOnly:true
-    const workerGraph = defineAgentTools({ request: async () => ({ ok: true, value: {} }) }, { graphReadOnly: true })
-      .find(tool => tool.spec.name === 'work_graph')
-    expect(workerGraph?.spec.readOnly).toBe(true)
+    // worker 角色仅暴露 board，且不可注册 coordinator 专属的 agent 工具
+    const workerTools = defineAgentTools({ request: async () => ({ ok: true, value: {} }) }, { isCoordinator: false })
+    expect(workerTools.map(tool => tool.spec.name)).toEqual(['board'])
   })
 
   test('注册：名为空即拒——定义面不许出现无名工具', () => {

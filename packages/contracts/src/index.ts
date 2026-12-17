@@ -45,7 +45,6 @@ export type * from './conversation/work-coordination-control.ts'
 
 export * from './conversation/input.ts'
 export * from './conversation/goal.ts'
-export * from './conversation/work-node.ts'
 export * from './conversation/question.ts'
 export * from './conversation/state.ts'
 

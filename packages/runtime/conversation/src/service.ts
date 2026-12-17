@@ -77,8 +77,6 @@ export type ConversationDeps = {
   readonly capacity?: () => import('./organize.ts').PreparationCapacity
   readonly onInput?: (input: UserInput) => void
   readonly collaboration?: CollaborationBoundary | undefined
-  readonly purpose?: 'consultation' | undefined
-  readonly consultationAvailable?: boolean | undefined
   /** 会话——条目按会话读；信封的 `session` 由铸造器持（装配按会话实例构造，两处同源）。 */
   readonly session: SessionId
   /** 当前模型身份（用后留痕到 steps.provider/model）；缺省不记。 */
@@ -173,16 +171,6 @@ export type ConversationDeps = {
    * 缺省＝这条会话不做 /goal（行为与加它之前一字不动）。
    */
   readonly goal?: GoalStore | undefined
-  /**
-   * 工作图最小面（停轮轻协议的适用判据＋/goal 图进度标签的数据源）。
-   * 结构化最小面——运行时域不依赖 @magic/data，只认这个形状。
-   */
-  readonly workGraph?: {
-    readonly nodeByAgent: (agentId: string) => { readonly nodeId: string } | undefined
-    readonly listNodes: (collaborationId: string) => readonly { readonly state: string }[]
-    readonly isAuthorized?: ((collaborationId: string) => boolean) | undefined
-    readonly validate?: ((collaborationId: string) => import('@magic/contracts').WorkGraphValidation) | undefined
-  } | undefined
 }
 
 /**
@@ -292,7 +280,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
       let changed = false
       for (const next of supplements.splice(0)) {
         try {
-          const prepared = await prepareInput(runtime, next.input, entry => deps.collaboration?.userInput?.(entry, next.shared), state.current?.signal)
+          const prepared = await prepareInput(runtime, next.input, entry => deps.collaboration?.userInput?.(entry), state.current?.signal)
           changed ||= prepared !== undefined
         } finally { next.done() }
       }
@@ -381,8 +369,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     // waitingForDelegations 上时不会再有条目落账——把「pending 非空」当「还有输入要落」
     // 会让压缩永远等不到边界，而 startDrainIfIdle / wake 又闸在 compactPending 上，
     // 双方互相卡死（busy 恒真）。此时放行压缩；队列继续等委派收束。
-    const heldForDelegations = !state.running && waitingForDelegations(pending[0]?.input)
-    if (!operation.signal.aborted && (supplements.length > 0 || inserts.length > 0 || (pending.length > 0 && !heldForDelegations))) return Promise.resolve()
+    if (!operation.signal.aborted && (supplements.length > 0 || inserts.length > 0 || pending.length > 0)) return Promise.resolve()
     compactFlight = Promise.resolve().then(async () => {
       const base = { requestId: operation.request.requestId, ...(operation.request.focus === undefined ? {} : { focus: operation.request.focus }), accepted: true as const }
       try {
@@ -413,7 +400,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
 
   const runtime: LoopRuntime = {
     session: deps.session,
-    systemPrompt: buildSystemPrompt(deps.prompt, deps.purpose, deps.consultationAvailable) + (deps.notes ? `\n\n自身工作笔记目录：${deps.notes.directory}。它是本次长会话的持久化工作记忆（不会被上下文压缩覆盖），进入新上下文或恢复工作时通过 read/ls 读取 MEMORY.md，通过 plan 取得独立计划；阶段完成后可将旧细节精简为结论。此目录只供自身笔记文件工具使用，不扩大业务权限或 exec 范围；没有笔记时使用原始记录，不强制建文件。` : ''),
+    systemPrompt: buildSystemPrompt(deps.prompt) + (deps.notes ? `\n\n自身工作笔记目录：${deps.notes.directory}。它是本次长会话的持久化工作记忆（不会被上下文压缩覆盖），进入新上下文或恢复工作时通过 read/ls 读取 MEMORY.md，通过 plan 取得独立计划；阶段完成后可将旧细节精简为结论。此目录只供自身笔记文件工具使用，不扩大业务权限或 exec 范围；没有笔记时使用原始记录，不强制建文件。` : ''),
     gateway: deps.gateway,
     tools: deps.tools,
     records: deps.records,
@@ -457,7 +444,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     let changed = false
     for (const next of inserts.splice(0)) {
       try {
-        const prepared = await prepareInput(runtime, next.input, entry => deps.collaboration?.userInput?.(entry, next.shared), state.current?.signal)
+        const prepared = await prepareInput(runtime, next.input, entry => deps.collaboration?.userInput?.(entry), state.current?.signal)
         changed ||= prepared !== undefined
       } finally { next.done() }
     }
@@ -498,17 +485,12 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     }
     sink.emit(stamper.stamp('agent.state', { state: 'resumed' }))
 
-    let graphPreflightRetries = 0
     try {
       for (;;) {
         if (state.closed || controller.signal.aborted) break
         // 包括阶段整理等待期间受理的补充；每次消费前统一收取。
         pending.unshift(...supplements.splice(0))
         if (pending.length === 0) break
-        const first=pending[0]?.input
-        // **圈尾闸 · 轮队列层**（边界方案 §七 C）：待答责任未收束 ⇒ 这条工作周期暂停
-        //（进程层的对应闸已归管理者组级保活判——「运行中」= busy/turnActive/后台/账上待办）。
-        if (waitingForDelegations(first)) break
         const queued = pending.shift()!
         let input = queued.input
         if (input?.ref !== undefined) {
@@ -536,8 +518,6 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
           }
         }
 
-        if (input !== undefined && input.notice !== true) graphPreflightRetries = 0
-        const beforeTurnEntryId = deps.records.readEntriesBack(deps.session, undefined, 1).at(-1)?.id ?? 0
         const outcome = await agentLoop(runtime, input, controller.signal, async entry => {
           try {
             // 合并进来的后续行指向同一条条目（账本上不再重复落条目），排队条随之清空。
@@ -547,7 +527,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
             }
             if (mergedExtras.length > 0) sink.emit(stamper.stamp('input.pending', { inputs: pendingViews(deps.records.inputs.list()) }))
             try {
-              await deps.collaboration?.userInput?.(entry,queued.shared)
+              await deps.collaboration?.userInput?.(entry)
               // **首条真实交代落账**——条件成立就后台起一次 AI 标题（fire-and-forget，
               // 不阻塞轮次；notice 输入不算用户开场白，见 `session-title.ts`）
               if (titles !== undefined && input !== undefined && input.notice !== true) titles.onUserEntry(input.text)
@@ -569,42 +549,16 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
 
         const hasMechanismWait = (): boolean => {
           if (deps.background !== undefined && deps.background().length > 0) return true
-          const work = deps.records.collaboration.collaborationForSession(deps.session)
-          if (work === undefined) return false
-          const member = deps.records.collaboration.agentForSession(deps.session)
-          if (member !== undefined && member.agentId !== work.coordinatorId) return true
-          if (deps.workGraph?.isAuthorized?.(work.collaborationId) === false
-            && deps.workGraph.listNodes(work.collaborationId).length > 0) return true
-          return deps.records.collaboration.listDelegations(work.collaborationId).some(one =>
-            one.delegatorId === work.coordinatorId && ['queued', 'clarification', 'accepted'].includes(one.state))
-        }
-
-        // **协调者工作图机械预检 Hook**——未授权的非空工作图存在依赖/环/expects/并行读写重叠时，
-        // 在提交给用户开工确认前先发出「系统机械预检提示」（最多连续 2 次安全阀，避免与用户确认混淆或死循环）。
-        if (pending.length === 0 && deps.workGraph !== undefined) {
-          const work = deps.records.collaboration.collaborationForSession(deps.session)
-          const actor = work === undefined ? undefined : deps.records.collaboration.agentForSession(deps.session)
-          if (work !== undefined && actor?.agentId === work.coordinatorId
-            && deps.workGraph.isAuthorized?.(work.collaborationId) === false
-            && deps.workGraph.listNodes(work.collaborationId).length > 0) {
-            const v = deps.workGraph.validate?.(work.collaborationId)
-            if (v !== undefined && !v.ok && graphPreflightRetries < 2) {
-              graphPreflightRetries++
-              pending.unshift({
-                input: {
-                  text: `〔工作图机械预检未通过，尚未提交给用户确认〕以下问题会导致图无法流转或并行读写冲突，请用 work_graph(edit) 修正：\n${v.issues.map(i => `- ${i.detail}`).join('\n')}`,
-                  notice: true as const,
-                },
-                shared: false,
-              })
-              continue
-            }
-            if (v?.ok === true) graphPreflightRetries = 0
-          }
+          const collab = deps.records.collaboration.collabForSession(deps.session)
+          if (collab === undefined) return false
+          if (collab.self.name !== 'coordinator') return false
+          return deps.records.collaboration.listMembers(collab.collabId).some(
+            m => m.name !== 'coordinator' && m.state === 'working',
+          )
         }
 
         // /goal 轮末判决（外部观测监工）——队列空（即将回到等待输入）且非机制性等待让出才判：
-        // 用户/排队输入在先，用户在场时不代跑；后台命令/协作成员在途时不判。判「继续」→
+        // 用户/排队输入在先，用户在场时不代跑；后台命令/运行中 worker 在途时不判。判「继续」→
         // 以判决注记合成一条通知输入续跑；判「结束」→ goal.changed 事件带 lastVerdict。
         if (pending.length === 0 && goalGate !== undefined && goalGate.current()?.status === 'active' && !hasMechanismWait()) {
           const verdict = await goalGate.onTurnSettled()
@@ -614,49 +568,6 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
           }
           if (verdict !== undefined) sink.emit(stamper.stamp('goal.changed', { goal: goalGate.current(), lastVerdict: verdict }))
         }
-
-        const hasAgentMessageExitSince = (floorId: number): boolean => {
-          let before: number | undefined
-          for (;;) {
-            const entries = deps.records.readEntriesBack(deps.session, before, 100)
-            for (let i = entries.length - 1; i >= 0; i--) {
-              const entry = entries[i]!
-              if (entry.id <= floorId) return false
-              if (entry.kind !== 'tool-call') continue
-              const payload = entry.payload as { name?: string; args?: { action?: string; response?: string } } | undefined
-              if (payload?.name === 'deliver_work' || payload?.name === 'send_message') return true
-              if (payload?.name === 'respond_task' && payload.args?.response !== 'accept') return true
-              if (payload?.name !== 'agent_message') continue
-              const action = payload.args?.action
-              if (action === 'deliver' || action === 'send' || (action === 'respond' && payload.args?.response !== 'accept')) {
-                return true
-              }
-            }
-            if (entries.length < 100 || entries[0]!.id <= floorId) return false
-            before = entries[0]!.id
-          }
-        }
-
-        // **worker 停轮轻协议**（T4 · A10）：**绑定工作图的成员**（非协调者）停轮时，
-        // 本轮既未交付（deliver_work）也未上抛求助（send_message / respond_task clarify|reject）→
-        // 机械轻提示续跑（判据是账本工具事实，不是模型自评）。未绑图的协作成员与普通
-        // 会话不适用（各自原有收轮语义不变）；与 /goal 判决相互独立。
-        if (pending.length === 0) {
-          const work = deps.records.collaboration.collaborationForSession(deps.session)
-          const member = work === undefined ? undefined : deps.records.collaboration.agentForSession(deps.session)
-          if (work !== undefined && member !== undefined && member.agentId !== work.coordinatorId
-            && deps.workGraph?.nodeByAgent(member.agentId) !== undefined) {
-            const delegations = deps.records.collaboration.listDelegations(work.collaborationId)
-              .filter(one => one.assigneeId === member.agentId)
-            const settledByState = delegations.length > 0
-              && delegations.every(one => ['delivered', 'received', 'rejected', 'cancelled'].includes(one.state))
-            if (!settledByState && !hasAgentMessageExitSince(beforeTurnEntryId)) {
-              pending.unshift({ input: { text: '（工作图纪律：本轮既未交付也未上抛——份内工作完成就用 deliver_work 交付；受阻或需要改图就用 send_message 说明卡在哪。不要空转。）', notice: true as const }, shared: false })
-              continue
-            }
-          }
-        }
-
       }
     } catch (error) {
       // 兜底（保险 · 正常不可达：循环各处已各自兜底）——走到这里＝扇出 / 铸造器本身炸了。
@@ -680,19 +591,8 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
 
   function wake(): void {
     if (state.closed || deps.collaboration === undefined || pending.some(one=>one.input===undefined) || state.current?.signal.aborted===true) return
-    if (!state.running && waitingForDelegations(pending[0]?.input)) return
-    // **哨兵排到队尾**（U114）：排在已排队的真实输入之后——收件箱消费是背景推进，
-    // 插队首会让对账器每秒补插的哨兵把排队的交代永远压在第二位（饿死，U114 复现实锤）。
     pending.push({input:undefined,shared:false})
     if (!state.running && compactPending === undefined) startDrain()
-  }
-  function waitingForDelegations(input:UserInput|undefined):boolean {
-    if(input?.purpose!=='next')return false
-    const work=deps.records.collaboration.collaborationForSession(deps.session)
-    if(work===undefined)return false
-    const member=deps.records.collaboration.agentForSession(deps.session)
-    return deps.records.collaboration.listDelegations(work.collaborationId).some(one=>
-      (member?.agentId===work.coordinatorId || one.assigneeId===member?.agentId) && !['received','rejected','cancelled'].includes(one.state))
   }
   return {
     compact(request, signal, started) {

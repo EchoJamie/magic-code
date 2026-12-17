@@ -113,8 +113,8 @@ export function createModelSettings(ui: {
     if (collaborationModel === null) return ui.view.modelCurrent
     return (
       collaborationModel.member === undefined
-        ? ui.view.collaboration?.collaboration?.defaultModel
-        : ui.view.collaboration?.members.find((one) => one.agent.agentId === collaborationModel?.member)?.agent.model
+        ? ui.view.collaboration?.members.find((one) => one.member.name === 'coordinator')?.member.model
+        : ui.view.collaboration?.members.find((one) => one.member.sessionId === collaborationModel?.member || one.member.name === collaborationModel?.member)?.member.model
     ) ?? null
   }
 
@@ -205,7 +205,7 @@ export function createModelSettings(ui: {
       source: 'model-reasoning',
       selected: Math.max(0, rows.findIndex((row) => row.current)),
       rows,
-      hint: [reasoningHint(support), collaborationModel === null ? '回车＝把这一条用到当前模型上' : `回车＝保存到${collaborationModel.member === undefined ? '后续派生默认' : ui.view.collaboration?.members.find((one) => one.agent.agentId === collaborationModel?.member)?.agent.name ?? '该成员'}`].join('\n'),
+      hint: [reasoningHint(support), collaborationModel === null ? '回车＝把这一条用到当前模型上' : `回车＝保存到${collaborationModel.member === undefined ? '协作默认' : ui.view.collaboration?.members.find((one) => one.member.sessionId === collaborationModel?.member || one.member.name === collaborationModel?.member)?.member.name ?? '该成员'}`].join('\n'),
     })
   }
 
@@ -575,8 +575,8 @@ export function createModelSettings(ui: {
   }
 
   const modelTarget = (): string => collaborationModel === null ? '当前工作'
-    : collaborationModel.member === undefined ? '后续派生默认'
-      : ui.view.collaboration?.members.find(one => one.agent.agentId === collaborationModel?.member)?.agent.name ?? '该成员'
+    : collaborationModel.member === undefined ? '协作默认'
+      : ui.view.collaboration?.members.find(one => one.member.sessionId === collaborationModel?.member || one.member.name === collaborationModel?.member)?.member.name ?? '该成员'
 
   const modelPickerHint = (note: string): string => {
     if (Object.keys(ui.view.configuredModels).length === 0) return [

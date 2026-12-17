@@ -33,7 +33,7 @@ export function createSessionManagement(input: {
   changed: (data: EventDataOf['session.changed']) => void
 }) {
   const { store, now, liveOf, lastRuns, accepting, terminalOpen, onArchived, changed } = input
-  const workRoot = (session: string): string => store.collaboration.collaborationForSession(session)?.originSessionId ?? session
+  const workRoot = (session: string): string => store.collaboration.collabForSession(session)?.collabId ?? session
   const admissions = new Map<string, number>()
   const isArchived = (session: string): boolean => store.isSessionArchived(workRoot(session))
   function canArchive(session: string): boolean {
@@ -45,28 +45,13 @@ export function createSessionManagement(input: {
       const executor = liveOf(member)
       const run = executor?.run ?? lastRuns.get(member)
       if (run !== undefined && !canArchiveRun(run)) return false
-      // T1.2：queued 帧缓冲已删（待办落账、帧只是信号）——归档资格只看账上真正的待办。
       if (executor !== undefined && store.serviceFor(member).inputs.list().some(
         input => input.state === 'pending' && input.reason === undefined,
       )) return false
     }
     if (group !== undefined) {
-      if (group.executions.some(e => e.state !== 'finished')) return false
-      // 收尾态已退役（2026-12-08）——账面判据无条件适用：工作做完＝委派了结、节点
-      // pass、资源确认；终局只属于归档。
-      const nodes = store.workGraph.listNodes(group.collaboration.collaborationId)
-      if (nodes.length > 0 && store.workGraph.isAuthorized(group.collaboration.collaborationId)
-        && !store.workGraph.allPassed(group.collaboration.collaborationId)) return false
-      if (group.delegations.some(d => !['received', 'rejected', 'cancelled'].includes(d.state) || (d.deliveryMessageId !== undefined && d.receivedAt === undefined))) return false
-      // 未读信件只挡「还有活委派的成员」（他们可能回来消费）；委派已作废的成员不会再
-      // 有读者——停止后死工作的未读信件不挡归档（终局资格由账面待办判，不看读指针）。
-      const deadWork = (agentId: string): boolean => {
-        const own = group.delegations.filter(d => d.assigneeId === agentId)
-        return own.length > 0 && own.every(d => d.state === 'cancelled' || d.state === 'rejected')
-      }
-      if (group.members.some(member => !deadWork(member.agentId) && store.collaboration.inbox(member.agentId).some(
-        item => item.state === 'pending' && store.collaboration.readMessage(member.agentId, item.messageId)?.purpose !== 'receipt',
-      ))) return false
+      if (group.members.some(member => member.state === 'working')) return false
+      if (group.members.some(member => member.state !== 'stopped' && store.collaboration.unreadMessages(member.sessionId).hasMention)) return false
     }
     return true
   }
@@ -84,7 +69,6 @@ export function createSessionManagement(input: {
         const archived = item.action === 'archive'
         if (isArchived(session) !== archived) {
           if (archived && !canArchive(session)) throw new Error('工作仍在执行、等待输入消费或资源状态待确认，暂不能归档')
-          // 资格核定到持久提交不让出事件循环，与输入受理共用 Engine 顺序。
           store.setSessionArchived(session, archived)
           if (archived) {
             store.attention.clear(session)

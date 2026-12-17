@@ -76,7 +76,7 @@ export async function stopRuntime(name: string, respond: (call: HttpCall) => Mod
       if (direction === 'executor-to-manager') {
         if (message.t === 'bound') row.session = message.session
         if (row.session === null && message.t === 'ev' && message.event.session !== null) row.session = message.event.session
-        if (holdDelivery && gated === undefined && message.t === 'collaboration.request' && message.request.action === 'deliver') {
+        if (holdDelivery && gated === undefined && message.t === 'collaboration.request' && message.request.action === 'post') {
           holdRequest = true; holdControl = true
           gated = { packet, releaseRequest: () => release('request'), releaseControl: () => release('control') }
           mark('delivery-rpc-held', { gen: row.gen, session: row.session, packet: packet.order })
@@ -119,9 +119,10 @@ export async function stopRuntime(name: string, respond: (call: HttpCall) => Mod
     events.push(event)
   })
   client.onLine(line => mark('client-line', line))
-  const collaboration = () => { const id = shell.getView().sessionId; return id === null ? undefined : store.collaboration.collaborationForSession(id) }
-  const members = () => { const work = collaboration(); return work === undefined ? [] : store.collaboration.listMembers(work.collaborationId) }
-  const delegations = () => { const work = collaboration(); return work === undefined ? [] : store.collaboration.listDelegations(work.collaborationId) }
+  const collaboration = () => { const id = shell.getView().sessionId; return id === null ? undefined : store.collaboration.collabForSession(id) }
+  const members = () => { const work = collaboration(); return work === undefined ? [] : store.collaboration.listMembers(work.collabId) }
+  const messages = () => { const work = collaboration(); return work === undefined ? [] : store.collaboration.readMessages(work.collabId) }
+  const tasks = () => { const work = collaboration(); return work === undefined ? [] : store.collaboration.listTasks(work.collabId) }
   // kind/why 只在真实 ended 后落盘；摘要比对原启动 token，不把认证凭据输出到证据。
   const storedRuns = () => readRuns(paths).map(({ executionId, ...run }) => ({
     ...run, tokenHash: executionId === undefined ? undefined : tokenHash(executionId),
@@ -141,7 +142,7 @@ export async function stopRuntime(name: string, respond: (call: HttpCall) => Mod
     for (let i = 0; i < (at - dock.picker.selected + dock.picker.rows.length) % dock.picker.rows.length; i++) shell.key({ kind: 'down' })
     shell.key({ kind: 'enter' })
   }
-  return { root, workspace, manager, store, client, shell, calls, events, commands, stops, errors, launches, packets, journal, mark, wait, pick, collaboration, members, delegations, storedRuns,
+  return { root, workspace, manager, store, client, shell, calls, events, commands, stops, errors, launches, packets, journal, mark, wait, pick, collaboration, members, messages, tasks, storedRuns,
     gate: () => gated,
     async openStop() {
       // 整体停止唯一入口：Ctrl+C 三选（入口会话的「停止当前工作」＝掐断全部运行）。
@@ -150,11 +151,10 @@ export async function stopRuntime(name: string, respond: (call: HttpCall) => Mod
     },
     async snapshot() {
       const work = collaboration()
-      return { collaboration: work, members: members(), delegations: delegations(),
-        messages: work && store.collaboration.listMessages(work.coordinatorId),
+      return { collaboration: work, members: members(), messages: messages(), tasks: tasks(),
         entries: Object.fromEntries(await Promise.all(members().map(async agent => [agent.sessionId, await Array.fromAsync(store.readEntries(agent.sessionId))]))),
         runs: manager.runs(), storedRuns: storedRuns(),
-        executions: work && store.collaboration.listExecutions(work.collaborationId), remainingExecutors: manager.executors() }
+        remainingExecutors: manager.executors() }
     },
     async close() {
       gated?.releaseRequest(); gated?.releaseControl()

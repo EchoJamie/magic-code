@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Box, Text } from 'ink'
 import { render } from 'ink-testing-library'
-import type { WorkNode } from '@magic/contracts'
+import type { BoardMessage, BoardTask, CollaborationMemberView } from '@magic/contracts'
 import { ThemeProvider, useTheme } from '../src/theme/context.tsx'
 import {
   detectTerminalAppearance,
@@ -32,7 +32,7 @@ import { CodeBlock } from '../src/ui/content/CodeBlock.tsx'
 import { DiffView } from '../src/ui/content/DiffView.tsx'
 import { MarkdownView } from '../src/ui/content/MarkdownView.tsx'
 import { MermaidView } from '../src/ui/content/MermaidView.tsx'
-import { groupNodesByStage, linkedNodesOf, WorkGraphView } from '../src/ui/content/WorkGraphView.tsx'
+import { groupTasksByStage, linkedTasksOf, WorkGraphView } from '../src/ui/content/WorkGraphView.tsx'
 import { plain } from './screen.ts'
 
 function renderPlain(node: React.ReactElement, mode: 'dark' | 'light' | 'ansi' | 'no-color' = 'dark'): string {
@@ -51,21 +51,17 @@ function assertNoBoxBordersOrIdeographicPadding(frame: string): void {
   expect(frame).not.toContain('　')
 }
 
-function makeWorkNode(
-  nodeId: string,
-  overrides: Partial<WorkNode> = {},
-): WorkNode {
+function makeBoardTask(
+  id: string,
+  overrides: Partial<BoardTask> = {},
+): BoardTask {
   return {
-    nodeId,
-    collaborationId: 'collab-1',
-    scope: `Task ${nodeId}`,
-    expects: `Verify ${nodeId}`,
-    state: 'working',
+    id,
+    collabId: 'collab-1',
+    title: `Task ${id}`,
+    status: 'pending',
     dependsOn: [],
-    at: 1000,
-    instantiateSpec: {
-      tools: ['read', 'grep'],
-    },
+    updatedAt: 1000,
     ...overrides,
   }
 }
@@ -396,81 +392,104 @@ describe('T1 Content adapters, renderers, and WorkGraphView', () => {
   })
 
   test('WorkGraphView groups stages, computes linkage, switches live/confirm modes, zero ASCII connectors', () => {
-    const nodes: readonly WorkNode[] = [
-      makeWorkNode('N1', { state: 'pass', scope: 'Audit shell' }),
-      makeWorkNode('N2', { state: 'pass', scope: 'Check contracts' }),
-      makeWorkNode('N3', {
+    const tasks: readonly BoardTask[] = [
+      makeBoardTask('N1', { status: 'done', title: 'Audit shell' }),
+      makeBoardTask('N2', { status: 'done', title: 'Check contracts' }),
+      makeBoardTask('N3', {
         dependsOn: ['N1'],
-        scope: 'Implement theme',
-        assignee: { agentId: 'coder-1', agentSession: 'sess-1' },
-        instantiateSpec: { tools: ['read', 'edit', 'bash'], writePaths: ['src/theme'], verify: ['bun test'] },
+        title: 'Implement theme',
+        owner: 'coder-1',
+        status: 'in_progress',
       }),
-      makeWorkNode('N4', {
+      makeBoardTask('N4', {
         dependsOn: ['N1', 'N2'],
-        scope: 'Migrate StatusBar',
-        expects: 'Run integration tests',
-        instantiateSpec: { tools: ['read', 'edit'], writePaths: ['src/ui'] },
+        title: 'Migrate StatusBar',
+        note: 'Run integration tests',
       }),
-      makeWorkNode('N5', {
+      makeBoardTask('N5', {
         dependsOn: ['N3', 'N4'],
-        scope: 'Final verify',
-        instantiateSpec: { tools: ['read', 'bash'], verify: ['bun run check'] },
+        title: 'Final verify',
       }),
     ]
 
-    const stages = groupNodesByStage(nodes)
-    expect(stages.map((s) => s.nodes.map((n) => n.nodeId))).toEqual([
+    const stages = groupTasksByStage(tasks)
+    expect(stages.map((s) => s.tasks.map((n) => n.id))).toEqual([
       ['N1', 'N2'],
       ['N3', 'N4'],
       ['N5'],
     ])
 
-    // Cycle safety guard
-    const cyclic: readonly WorkNode[] = [
-      makeWorkNode('A', { dependsOn: ['B'] }),
-      makeWorkNode('B', { dependsOn: ['A'] }),
+    const cyclic: readonly BoardTask[] = [
+      makeBoardTask('A', { dependsOn: ['B'] }),
+      makeBoardTask('B', { dependsOn: ['A'] }),
     ]
-    expect(groupNodesByStage(cyclic).length).toBeGreaterThan(0)
+    expect(groupTasksByStage(cyclic).length).toBeGreaterThan(0)
 
-    const linked = linkedNodesOf(nodes, 'N4')
+    const linked = linkedTasksOf(tasks, 'N4')
     expect([...linked.upstream].sort()).toEqual(['N1', 'N2'])
     expect([...linked.downstream]).toEqual(['N5'])
+
+    const members: readonly CollaborationMemberView[] = [
+      {
+        member: {
+          collabId: 'collab-1',
+          name: 'coder-1',
+          sessionId: 'sess-1',
+          role: 'coder',
+          state: 'working',
+          workspaceMode: 'worktree',
+          worktreePath: '/tmp/wt-coder-1',
+          readonly: false,
+          taskId: 'N3',
+          readSeq: 1,
+          lastPostSeq: 0,
+          updatedAt: 1000,
+        },
+        merged: { state: 'running', action: 'editing' },
+      },
+    ]
+    const messages: readonly BoardMessage[] = [
+      { collabId: 'collab-1', seq: 1, sender: 'coordinator', content: '@coder-1 work on N3', mentions: ['coder-1'], createdAt: 1000 },
+    ]
 
     const liveFrame = renderPlain(
       <Box width={96}>
         <WorkGraphView
           mode="live"
-          nodes={nodes}
-          selectedNodeId="N4"
-          authorized
-          nodeUsage={{ N3: { inputTokens: 10000, outputTokens: 8400, totalTokens: 18400, calls: 2, reportedCalls: 2 } }}
+          tasks={tasks}
+          selectedTaskId="N4"
+          members={members}
+          messages={messages}
         />
       </Box>,
     )
     assertNoBoxBordersOrIdeographicPadding(liveFrame)
+    expect(liveFrame).toContain('Roster (1)')
+    expect(liveFrame).toContain('@coder-1')
     expect(liveFrame).toContain('Stage 1 2/2')
     expect(liveFrame).toContain('Stage 2 0/2')
     expect(liveFrame).toContain('root')
     expect(liveFrame).toContain(`${SYMBOLS.arrowLeft} N1 N2`)
     expect(liveFrame).toContain(`${SYMBOLS.arrowUp} upstream`)
     expect(liveFrame).toContain(`${SYMBOLS.arrowDown} downstream`)
-    expect(liveFrame).toContain('18.4k')
     expect(liveFrame).toContain('depends: N1, N2')
     expect(liveFrame).toContain('unlocks: N5')
-    expect(liveFrame).toContain('expects: Run integration tests')
+    expect(liveFrame).toContain('note: Run integration tests')
+    expect(liveFrame).toContain('Board (1)')
+    expect(liveFrame).toContain('#1 @coordinator')
 
     const confirmFrame = renderPlain(
       <Box width={96}>
         <WorkGraphView
           mode="confirm"
-          nodes={nodes}
-          selectedNodeId="N4"
+          tasks={tasks}
+          selectedTaskId="N4"
         />
       </Box>,
     )
     assertNoBoxBordersOrIdeographicPadding(confirmFrame)
-    expect(confirmFrame).toContain('Stage 1 2 nodes')
-    expect(confirmFrame).toContain('read-only')
-    expect(confirmFrame).toContain('edit+test')
+    expect(confirmFrame).toContain('Stage 1 (2)')
+    expect(confirmFrame).toContain('Stage 2 (2)')
+    expect(confirmFrame).toContain('Stage 3 (1)')
   })
 })

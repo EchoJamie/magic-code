@@ -38,8 +38,8 @@ export function installKeepAlive(ctx: ManagerContext): void {
   function groupKey(executor: Executor): string {
     const session = executor.run.session
     if (session === null) return `fresh:${executor.executionId}`
-    const work = store.collaboration.collaborationForSession(session)
-    return work?.originSessionId ?? session
+    const work = store.collaboration.collabForSession(session)
+    return work?.collabId ?? session
   }
 
   function sweep(): void {

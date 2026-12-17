@@ -4,7 +4,7 @@ import type { KernelEvent } from './events.ts'
 import type { Entry, PlanStep, SessionSummary } from './entries.ts'
 import type { QuestionAnswer, QuestionRequest } from './question.ts'
 import type { RunNotice, RunState, StopPhase } from './runs.ts'
-import type { WorkNodeState } from './work-node.ts'
+import type { BoardTaskStatus, CollabMemberState, CollabWorkspaceMode } from './work-coordination.ts'
 
 /** 兼容准入以原生协议号为准（不按软件版本字符串硬绑定）；`SOFTWARE_VERSION` 仅作展示与诊断信息。 */
 export const NATIVE_PROTOCOL = 4
@@ -24,72 +24,45 @@ export type AttentionItem = RunNotice & {
   readonly fact: string
 }
 
-/** 同拍捕获的只读成员摘要；不含全文、模型配置或执行入口。 */
+/** 同拍捕获的只读成员摘要；用于跨端名册展示。 */
 export type NativeMember = {
   readonly session: string
   readonly name: string
   readonly state: RunState
+  readonly role?: string
+  readonly collabState?: CollabMemberState
+  readonly workspaceMode?: CollabWorkspaceMode
+  readonly worktreePath?: string
+  readonly model?: string
+  readonly readonly?: boolean
+  readonly taskId?: string
+  readonly lastError?: string
   readonly action?: string
   readonly reason?: string
-  readonly retired?: boolean
 }
 
-/** 纯派生工作图 6 态（§2.2：绝不落库，只按状态/绑定/委派/核验纯派生）。 */
-export type NativeWorkNodeDisplayState = 'pending' | 'ready' | 'running' | 'awaiting-review' | 'rework' | 'passed'
-
-export type NativeWorkNodeDelivery = {
-  readonly state: 'queued' | 'clarification' | 'accepted' | 'rejected' | 'delivered' | 'received' | 'cancelled'
-  readonly conclusion?: string
-  readonly artifacts?: readonly string[]
-  readonly unresolved?: readonly string[]
-  readonly deliveredAt?: number
-  readonly receivedAt?: number
-}
-
-export type NativeVerificationCommandCheck = {
-  readonly command: string
-  readonly exitCode: number
-  readonly output: string
-}
-
-export type NativeWorkNodeVerification = {
-  readonly at: number
-  readonly satisfied: readonly string[]
-  readonly missing: readonly string[]
-  readonly uncertain: readonly string[]
-  readonly commandChecks?: readonly NativeVerificationCommandCheck[]
-}
-
-export type NativeWorkNodeUsage = {
-  readonly calls: number
-  readonly inputTokens?: number
-  readonly outputTokens?: number
-  readonly totalTokens?: number
-}
-
-export type NativeWorkNode = {
-  readonly nodeId: string
-  readonly scope: string
-  readonly expects: string
-  readonly state: WorkNodeState
-  readonly displayState: NativeWorkNodeDisplayState
+export type NativeBoardTask = {
+  readonly id: string
+  readonly title: string
+  readonly status: BoardTaskStatus
   readonly dependsOn: readonly string[]
-  readonly tools: readonly string[]
-  readonly readPaths?: readonly string[]
-  readonly writePaths?: readonly string[]
-  readonly verify?: readonly string[]
-  readonly assigneeSession?: string
-  readonly assigneeName?: string
-  readonly delegationId?: number
-  readonly delivery?: NativeWorkNodeDelivery
-  readonly verification?: NativeWorkNodeVerification
-  readonly usage?: NativeWorkNodeUsage
+  readonly owner?: string
+  readonly note?: string
+  readonly blocked: boolean
 }
 
-export type NativeWorkGraph = {
-  readonly collaborationId: string
-  readonly authorized: boolean
-  readonly nodes: readonly NativeWorkNode[]
+export type NativeBoardMessage = {
+  readonly seq: number
+  readonly sender: string
+  readonly content: string
+  readonly mentions: readonly string[]
+  readonly createdAt: number
+}
+
+export type NativeBoard = {
+  readonly collabId: string
+  readonly tasks: readonly NativeBoardTask[]
+  readonly messages: readonly NativeBoardMessage[]
 }
 
 export type NativeGoalSummary = {
@@ -108,17 +81,6 @@ export type NativePlanSummary = {
 }
 
 export type NativePendingQuestion = QuestionRequest
-
-export type NativePendingDelivery = {
-  readonly delegationId: number
-  readonly memberName: string
-  readonly memberSession: string
-  readonly scope: string
-  readonly conclusion?: string
-  readonly artifacts?: readonly string[]
-  readonly deliveredAt?: number
-  readonly nodeId?: string
-}
 
 /** 原生状态栏展示的 Git 分支摘要（同源于 `GitContext`）。 */
 export type NativeGitContext = {
@@ -149,11 +111,10 @@ export type NativeWork = {
   readonly currentNotice?: AttentionItem
   readonly members?: readonly NativeMember[]
   readonly git?: NativeGitContext
-  readonly workGraph?: NativeWorkGraph
+  readonly board?: NativeBoard
   readonly goal?: NativeGoalSummary
   readonly plan?: NativePlanSummary
   readonly pendingQuestion?: NativePendingQuestion
-  readonly pendingDeliveries?: readonly NativePendingDelivery[]
   readonly queuedInputs?: number
   readonly origin?: WorkOrigin
 }
@@ -190,7 +151,6 @@ export type NativeRequest =
   | { readonly t: 'native.delivered'; readonly serviceInstance: string; readonly nodeId?: ClusterNodeId; readonly receiver?: string; readonly ids: readonly string[] }
   | { readonly t: 'native.question.answer'; readonly request: string; readonly serviceInstance: string; readonly nodeId?: ClusterNodeId; readonly answer: QuestionAnswer }
   | { readonly t: 'native.goal.toggle'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }
-  | { readonly t: 'native.collaboration.resolve'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly delegation: number; readonly action: 'receive' | 'abandon' }
   | { readonly t: 'native.cluster.action'; readonly request: string; readonly serviceInstance: string; readonly action: ClusterAction }
 
 export type NativeResponse =

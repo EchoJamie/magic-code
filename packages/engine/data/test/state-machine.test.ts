@@ -181,8 +181,8 @@ describe('构造与引导分离', () => {
       seedOldDatabase(dir, '3')
       const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
       try {
-        // A3：不删不重建——老数据原样可读，版本已到 6。
-        expect(versionOf(dir)).toBe('10')
+        // A3：不删不重建——老数据原样可读，版本已到当前 schema。
+        expect(versionOf(dir)).toBe('11')
         expect(store.serviceFor('s-old').inputs.get('r-old')?.input).toMatchObject({ text: '用户原稿' })
         // 新列可用：老行上写新字段。
         store.runs.setBlocked('run-old', { kind: 'awaiting-receipt', since: 9 }, 10)
@@ -221,39 +221,34 @@ describe('构造与引导分离', () => {
       prepareRecordsDir(dir) // 已是 v5：幂等零动作
       expect(existsSync(join(dir, 'records.db'))).toBe(true) // 原库还在——没被备份移走
       expect(existsSync(backupRoot)).toBe(false) // 没有备份目录
-      expect(versionOf(dir)).toBe('10')
+      expect(versionOf(dir)).toBe('11')
     } finally {
       removeDataDir(dir)
       rmSync(backupRoot, { recursive: true, force: true })
     }
   })
 
-  test('v4 库原地迁移归一旧语义残留：suspended 成员还原 active，stopped 协作还原 open', () => {
+  test('v4 库原地迁移至 v11：清理旧协作表并保留会话、输入与运行数据', () => {
     const dir = tempDataDir()
     try {
       const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
-      const model = { protocol: 'chat-completions' as const, endpoint: 'http://test/v1', choice: 'cantrip' as const, provider: 'test', model: 't' }
-      const originEntry = store.serviceFor('s').appendEntry({ kind: 'user', content: { text: '原工作' }, at: 1 })
-      const origin = { sessionId: 's', entryId: originEntry }
-      const root = store.collaboration.registerAgent({ operationId: 'root', sessionId: 's', name: '入口', role: '', model, at: 1 })
-      const work = store.collaboration.openCollaboration(root.agentId, { operationId: 'open', origin, at: 2 })
-      const member = store.collaboration.spawn(root.agentId, { operationId: 'm', sessionId: 'member', name: '成员', role: '', model, scope: 'x', source: origin, authorization: [origin], body: [{ kind: 'text', text: '干' }], at: 3 })
+      store.serviceFor('s-old').inputs.accept({ text: '用户原稿', ref: 'r-old' }, 1)
       store.close()
-      // 把库改写成旧语义的现场：版本回 4、成员挂起、协作已停止（旧 stop() 的写入形态）。
       const db = new Database(join(dir, 'records.db'))
       try {
-        db.query("UPDATE ledger_members SET data = json_set(data, '$.reachability', 'suspended')").run()
-        db.query("UPDATE ledgers SET data = json_set(json_set(data, '$.state', 'stopped'), '$.reason', '用户停止')").run()
-        db.query("UPDATE records_meta SET value='4' WHERE key='schema_version'").run()
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS ledgers (id TEXT PRIMARY KEY, origin_session TEXT NOT NULL UNIQUE, data TEXT NOT NULL, created_at INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS ledger_members (ledger TEXT NOT NULL, session TEXT NOT NULL, id TEXT, data TEXT NOT NULL, joined_at INTEGER NOT NULL);
+          INSERT INTO ledgers VALUES ('c1', 's-old', '{"state":"stopped","reason":"用户停止"}', 1);
+          INSERT INTO ledger_members VALUES ('c1', 'member', 'a1', '{"reachability":"suspended"}', 1);
+          UPDATE records_meta SET value = '4' WHERE key = 'schema_version';
+        `)
       } finally { db.close() }
       const reopened = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
       try {
-        expect(versionOf(dir)).toBe('10')
-        // 归一＝还原为「未写状态的原样」：成员 active、协作 open、无 reason 残留。
-        expect(reopened.collaboration.getAgent(member.agent.agentId)?.reachability).toBe('active')
-        const c = reopened.collaboration.getCollaboration(work.collaborationId)!
-        expect(c.state).toBe('open')
-        expect(c).not.toHaveProperty('reason')
+        expect(versionOf(dir)).toBe('11')
+        expect(reopened.serviceFor('s-old').inputs.get('r-old')?.input).toMatchObject({ text: '用户原稿' })
+        expect(reopened.collaboration.collabForSession('s-old')).toBeUndefined()
       } finally { reopened.close() }
     } finally { removeDataDir(dir) }
   })

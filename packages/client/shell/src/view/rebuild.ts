@@ -1,4 +1,4 @@
-import type { AgentMessage, CollaborationView, Entry, RunSnapshot, SnapshotTool } from '@magic/contracts'
+import type { BoardMessage, CollaborationView, Entry, RunSnapshot, SnapshotTool } from '@magic/contracts'
 import type { TurnTimingEvent } from '@magic/contracts'
 import { foldRound, type RoundTiming } from '../boards/conversation/round.ts'
 import { messageRows } from '../boards/conversation/work-graph.ts'
@@ -32,7 +32,7 @@ const RECENT_GROUPS = 5
 export function rebuild(
   view: ShellView,
   entries: readonly Entry[],
-  options: { readonly collapseTools?: boolean; readonly timing?: readonly TurnTimingEvent[]; readonly messages?: readonly AgentMessage[] } = {},
+  options: { readonly collapseTools?: boolean; readonly timing?: readonly TurnTimingEvent[]; readonly messages?: readonly BoardMessage[] } = {},
 ): ShellView {
   const projected = view
 
@@ -74,7 +74,7 @@ function rebuildRows(
   entries: readonly Entry[],
   collapseTools = true,
   rounds: readonly RoundTiming[] = [],
-  messages?: readonly AgentMessage[],
+  messages?: readonly BoardMessage[],
   snapshot?: CollaborationView,
 ): readonly LogRow[] {
   const rows: LogRow[] = []
@@ -90,10 +90,22 @@ function rebuildRows(
       continue
     }
     if (entry.kind === 'agent-message') {
-      const payload = entry.payload as { readonly messageId?: number } | undefined
-      const message = messages?.find((one) => one.messageId === payload?.messageId)
-      const body = message === undefined ? undefined : messageRows(snapshot, [message])[0]
-      if (body !== undefined) rows.push({ kind: 'output', key: `am:${payload?.messageId ?? entry.id}`, lines: body.lines })
+      const payload = entry.payload as { readonly collabId?: string; readonly seq?: number; readonly sender?: string; readonly messageId?: number } | undefined
+      if (payload?.seq !== undefined) {
+        const fromBoard = messages?.find((one) => one.seq === payload.seq)
+        const msg: BoardMessage = fromBoard ?? {
+          collabId: payload.collabId ?? snapshot?.collabId ?? '',
+          seq: payload.seq,
+          sender: payload.sender ?? 'member',
+          content: contentTextOf(entry),
+          mentions: [],
+          createdAt: entry.at,
+        }
+        const body = messageRows(snapshot, [msg])[0]
+        if (body !== undefined) rows.push({ kind: 'output', key: body.key, lines: body.lines })
+      } else if (payload?.messageId !== undefined) {
+        rows.push({ kind: 'receipt', key: `am:${payload.messageId ?? entry.id}`, text: `（历史协作消息 #${payload.messageId}）` })
+      }
       pendingAt = -1
       continue
     }

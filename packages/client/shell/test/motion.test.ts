@@ -70,7 +70,14 @@ function waitingView() {
   return event('collaboration.view', {
     ...collaborationFixture,
     members: collaborationFixture.members.map((member, index) =>
-      index === 0 ? { ...member, pendingDecisions: 1 } : member,
+      index === 1
+        ? {
+            ...member,
+            member: { ...member.member, state: 'waiting', lastError: '等待确认' },
+            runtime: undefined,
+            merged: { state: 'waiting', reason: '等待确认' },
+          }
+        : member,
     ),
   })
 }

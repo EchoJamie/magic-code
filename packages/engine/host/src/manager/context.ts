@@ -1,5 +1,5 @@
 import type {
-  AgentIdentity,
+  CollabMember,
   AttentionItem,
   BackgroundView,
   ClientToManager,
@@ -195,8 +195,7 @@ export type ManagerContext = {
   collaborationInputs: Map<string, { conn: ClientConn; session: string; target: string; ref?: string }>
   questionRequests: Map<
     string,
-    | { readonly kind: 'secret-auth'; readonly executor: Executor; readonly question: Extract<QuestionRequest, { kind: 'secret-auth' }> }
-    | { readonly kind: 'choice-input'; readonly collaborationId: import('@magic/contracts').CollaborationId; readonly session: import('@magic/contracts').SessionId; readonly question: Extract<QuestionRequest, { kind: 'choice-input' }> }
+    { readonly kind: 'secret-auth'; readonly executor: Executor; readonly question: Extract<QuestionRequest, { kind: 'secret-auth' }> }
   >
   control: Control
   collaboration: Collaboration
@@ -224,7 +223,6 @@ export type ManagerContext = {
   inspectWork(session: string): Promise<NativeWork | undefined>
   answerNativeQuestion(answer: import('@magic/contracts').QuestionAnswer): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   toggleNativeGoal(input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
-  resolveNativeCollaboration(input: { readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   stopWorkForNative(session: string, gen: number, report: (phase: StopPhase, note?: string) => void): void
   closeConfigWatch: () => Promise<void>
   closePreferencesWatch: () => Promise<void>
@@ -245,7 +243,7 @@ export type ManagerContext = {
   // —— 停止与运行事实 ——
   releaseEnvironments(): void
   environmentFor(session: string): import('@magic/host').WorkEnvironment | undefined
-  startMember(agent: AgentIdentity): Promise<void>
+  startMember(member: CollabMember): Promise<void>
   cancelMembers(sessions: readonly string[]): Promise<void>
 
   // —— 投影 ——
@@ -307,7 +305,6 @@ export type ManagerContext = {
   dropConnection(id: number): void
   answerQuestion(conn: ClientConn, message: Extract<ClientToManager, { t: 'question.answer' }>): void
   cancelQuestion(requestId: string, executor?: Executor): void
-  ensureGraphQuestion(session: string): void
   clearSessionQuestion(session: string): void
   replayQuestions(conn: ClientConn, session: string | null, executor?: Executor): void
 

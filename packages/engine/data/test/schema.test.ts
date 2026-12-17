@@ -236,7 +236,7 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
       } finally { again.close() }
     } finally { removeDataDir(dir) }
   })
-  test('新库包含 schema v6 的记录、执行、账本与 worktree 表，并写入当前 schema_version', () => {
+  test('新库包含 schema v11 的记录、执行、Board 协作与 worktree 表，并写入当前 schema_version', () => {
     const dir = tempDataDir()
     try {
       const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
@@ -255,10 +255,10 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
 
         expect(tables).toEqual([
           'attention_deliveries', 'attention_items',
+          'board_messages', 'board_tasks', 'collab_members',
           'entries', 'events', 'goal_state', 'goal_verdicts', 'inputs',
-          'ledger_deliveries', 'ledger_entries', 'ledger_members', 'ledger_operations', 'ledger_refs', 'ledgers',
           'projects', 'records_meta', 'run_journal', 'runs', 'sessions', 'steps', 'turns',
-          'work_graph_meta', 'work_nodes', 'work_verifications', 'worktrees',
+          'worktrees',
         ])
         expect(db.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()).toEqual({
           value: SCHEMA_VERSION,
@@ -484,7 +484,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
       prepareRecordsDir(dir)
       const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
-        expect(SCHEMA_VERSION).toBe('10')
+        expect(SCHEMA_VERSION).toBe('11')
         expect(migrated.readPlan(SESSION)).toEqual({ entry: null, plan: null })
         const plan = { goal: '第一阶段', steps: [{ text: '迁移完成', status: 'completed' as const }], notes: 'ok' }
         migrated.serviceFor(SESSION).writePlan(SESSION, { entry: 7, plan })
@@ -521,6 +521,79 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           elapsedMs: 17_000,
           activeSince: null,
         })
+      } finally { migrated.close() }
+    } finally { removeDataDir(dir) }
+  })
+
+  test('v10 库经 prepareRecordsDir + createRecordsStore 原地迁移至 v11：退役 9 张旧协作表，新建 3 张 Board 表并 100% 保留 sessions/turns/entries/events', async () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      const service = store.serviceFor(SESSION)
+      const turnId = service.allocateTurn(T0)
+      const userId = service.appendEntry({ kind: 'user', turn: turnId, content: { text: '保留的用户问题' }, at: T0 })
+      const asstId = service.appendEntry({ kind: 'assistant', turn: turnId, content: { text: '保留的回答' }, at: T0 + 10 })
+      service.endTurn(turnId, 'completed', T0 + 10)
+      service.appendEvent({
+        id: service.nextId(),
+        session: SESSION,
+        turn: turnId,
+        at: T0 + 10,
+        kind: 'turn.end',
+        data: { reason: 'settled' },
+      })
+      store.close()
+
+      const v10 = new Database(databasePathOf(dir))
+      try {
+        v10.exec(`
+          DROP TABLE board_messages;
+          DROP TABLE board_tasks;
+          DROP TABLE collab_members;
+          CREATE TABLE work_nodes (node_id TEXT PRIMARY KEY, collab_id TEXT NOT NULL, scope TEXT NOT NULL, expects TEXT NOT NULL, state TEXT NOT NULL);
+          CREATE TABLE work_graph_meta (collab_id TEXT PRIMARY KEY, authorized_at INTEGER);
+          CREATE TABLE work_verifications (delegation_id TEXT NOT NULL, node_id TEXT NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL);
+          CREATE TABLE ledgers (id TEXT PRIMARY KEY, origin_session TEXT NOT NULL UNIQUE, data TEXT NOT NULL, created_at INTEGER NOT NULL);
+          CREATE TABLE ledger_members (ledger TEXT NOT NULL, session TEXT NOT NULL, id TEXT, data TEXT NOT NULL, joined_at INTEGER NOT NULL);
+          CREATE TABLE ledger_entries (id INTEGER PRIMARY KEY, ledger TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL);
+          CREATE TABLE ledger_deliveries (position INTEGER PRIMARY KEY, recipient TEXT NOT NULL, ledger_entry INTEGER NOT NULL);
+          CREATE TABLE ledger_operations (id TEXT PRIMARY KEY, actor TEXT NOT NULL, kind TEXT NOT NULL, result TEXT NOT NULL);
+          CREATE TABLE ledger_refs (entry INTEGER NOT NULL, ledger_entry INTEGER NOT NULL);
+          INSERT INTO work_nodes VALUES ('n1', 'c1', 's', 'e', 'working');
+          INSERT INTO ledgers VALUES ('c1', '${SESSION}', '{"state":"open"}', ${T0});
+          INSERT INTO entries (id, session, turn_id, kind, content_kind, content_text, payload, at, source)
+          VALUES (999, '${SESSION}', ${turnId}, 'agent-message', 'text', '', '{"messageId":1,"collaborationId":"c1","senderId":"a1"}', ${T0 + 5}, 'worker-old');
+          UPDATE records_meta SET value = '10' WHERE key = 'schema_version';
+        `)
+      } finally { v10.close() }
+
+      prepareRecordsDir(dir)
+      const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      try {
+        const entries = await Array.fromAsync(migrated.readEntries(SESSION))
+        expect(entries.map(e => e.id)).toEqual([userId, asstId, 999])
+        expect(entries[0]?.content).toEqual({ text: '保留的用户问题' })
+        expect(entries[1]?.content).toEqual({ text: '保留的回答' })
+
+        const events = await Array.fromAsync(migrated.readEvents(SESSION))
+        expect(events).toHaveLength(1)
+        expect(events[0]?.kind).toBe('turn.end')
+        expect(migrated.hasSession(SESSION)).toBe(true)
+
+        const db = new Database(databasePathOf(dir), { readonly: true })
+        try {
+          const tableNames = db
+            .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .all()
+            .map(r => r.name)
+          for (const retired of ['work_nodes', 'work_graph_meta', 'work_verifications', 'ledgers', 'ledger_members', 'ledger_entries', 'ledger_deliveries', 'ledger_operations', 'ledger_refs']) {
+            expect(tableNames).not.toContain(retired)
+          }
+          expect(tableNames).toContain('collab_members')
+          expect(tableNames).toContain('board_messages')
+          expect(tableNames).toContain('board_tasks')
+          expect(db.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()?.value).toBe('11')
+        } finally { db.close() }
       } finally { migrated.close() }
     } finally { removeDataDir(dir) }
   })

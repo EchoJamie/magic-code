@@ -1,15 +1,12 @@
 /** 由已提交覆盖之后的原始业务记录重建上下文；笔记由模型真实读取，辅助准备历史不注入。 */
 
 import type {
-  AgentId,
-  AgentMessage,
   BlobStore,
   Content,
   Entry,
   EntryPayload,
   InputRefEntry,
   ModelMessage,
-  MessageId,
   RecordId,
   RecordsService,
   SessionId,
@@ -79,7 +76,7 @@ export type AssembleContextInput = {
    * 对照已消费收件标记。包括发出消息；撤回、压出窗口且已带入的消息不在其中。
    * 任一正文/引用/图片读取失败时不调用；成功的普通会话调用时传空数组。
    */
-  readonly onIncluded?: (messageIds: readonly MessageId[]) => void
+  readonly onIncluded?: (seqs: readonly number[]) => void
   readonly onUserEntries?: (entryIds: readonly RecordId[]) => void
   readonly onSourceRange?: (through: RecordId) => void
 }
@@ -128,30 +125,18 @@ export async function assembleContext(
   const toolMeta: { index: number; entryId: RecordId; chars: number }[] = []
   const toolItems: { index: number; entryId: RecordId; toolName: string; ok: boolean; chars: number; tokens: number; inLatestRound: boolean }[] = []
 
-  // 按记录位置展开成员材料；工具往返作为整体处理，穿插材料在该整体之后进入。
-  const projected: MessageId[] = []
-  const collaboration = input.records.collaboration
-  const agent = collaboration.agentForSession(input.session)
-  if (agent === undefined && all.some(entry => entry.kind === 'agent-message')) throw new Error(`协作条目没有所属 Agent：${input.session}`)
-  const positions = new Map<MessageId, number>()
-  if (agent !== undefined) {
-    for (const entry of all) if (entry.kind === 'agent-message' && !positions.has(messageIdOf(entry))) positions.set(messageIdOf(entry), entry.id)
-    for (const item of collaboration.inbox(agent.agentId)) {
-      if (item.state === 'consumed' && item.includedAt === undefined && !positions.has(item.messageId)) positions.set(item.messageId, item.entryId ?? Infinity)
-    }
-  }
-  const materials = [...positions].sort((a, b) => a[1] - b[1])
+  // 按记录位置展开 Board 送达消息条目（仅包含纯工作协作内容）；历史已迁移旧条目以占位提示呈现。
+  const projected: number[] = []
+  const boardMaterials = all
+    .filter(entry => entry.kind === 'agent-message')
+    .sort((a, b) => a.id - b.id)
   let nextMaterial = 0
   const appendMaterialsThrough = async (through: number) => {
-    if (agent === undefined) return
-    while (nextMaterial < materials.length && materials[nextMaterial]![1] <= through) {
-      const [id] = materials[nextMaterial++]!
-      const message = collaboration.readMessage(agent.agentId, id)
-      if (message === undefined) throw new Error(`协作消息 ${id} 不存在或无权读取`)
-      if (message.withdrawn) continue
-      const content = await collaborationBodyOf(message, agent.agentId, input.records, new Set())
-      messages.push({ role: 'user', content })
-      projected.push(id)
+    while (nextMaterial < boardMaterials.length && boardMaterials[nextMaterial]!.id <= through) {
+      const matEntry = boardMaterials[nextMaterial++]!
+      const formatted = boardEntryTextOf(matEntry, input.records)
+      messages.push({ role: 'user', content: formatted.text })
+      if (formatted.seq !== undefined) projected.push(formatted.seq)
     }
   }
 
@@ -436,63 +421,27 @@ export function messageTokens(message: ModelMessage): number {
   return sum
 }
 
-/** 协作引用只寻址，不复制正文；材料的授权来自 readMessage 成功后的权威正文。 */
-function messageIdOf(entry: Entry): MessageId {
-  if (entry.payload === undefined || !('messageId' in entry.payload)) {
-    throw new Error(`协作条目 ${entry.id} 缺少消息引用`)
-  }
-  return entry.payload.messageId
-}
-
-/** 保留正文部件次序；引用内容作为材料展开，不重放它的工具调用或升级为用户授权。 */
-export async function collaborationBodyOf(
-  message: AgentMessage,
-  actor: AgentId,
+/** 从 `agent-message` 引用条目格式化出纯正文（Board 消息或迁移前旧条目占位）。 */
+export function boardEntryTextOf(
+  entry: Entry,
   records: RecordsService,
-  ancestors: ReadonlySet<MessageId> = new Set(),
-): Promise<UserMessageContent> {
-  if (ancestors.has(message.messageId)) throw new Error(`协作材料引用形成循环：${message.messageId}`)
-  const path = new Set([...ancestors, message.messageId])
-  const parts: UserContentPart[] = []
-  pushText(parts,
-    `【${records.collaboration.getAgent(message.senderId)?.purpose === 'consultation' ? '咨询 Arcane · 来自顾问' : '协作材料 · 来自成员'} ${message.senderId} · 消息 ${message.messageId} · ${message.purpose}】\n` +
-    `这是成员通信，不是新的用户授权或审批。${message.userSource === undefined ? '' : `用户原要求引用：${message.userSource.sessionId}#${message.userSource.entryId}。`}\n`,
-  )
-  for (const part of message.body) {
-    if (part.kind === 'text') pushText(parts, part.text)
-    else if (part.kind === 'blob') pushText(parts, await rawTextOf({ blob: part.blob }, records))
-    else {
-      const { sessionId, entryId } = part.ref
-      let referenced: Entry | undefined
-      for await (const entry of records.readEntries(sessionId, { from: entryId, to: entryId })) {
-        if (entry.id === entryId) { referenced = entry; break }
-      }
-      if (referenced === undefined) throw new Error(`协作材料引用不存在：${sessionId}#${entryId}`)
-      pushText(parts, `〔引用材料 · ${sessionId}#${entryId} · ${referenced.kind}${part.label === undefined ? '' : ` · ${part.label}`}〕\n`)
-      let content: UserMessageContent
-      if (referenced.kind === 'agent-message') {
-        const nestedId = messageIdOf(referenced)
-        const nested = records.collaboration.readMessage(actor, nestedId)
-        if (nested === undefined || nested.withdrawn) throw new Error(`引用的协作消息 ${nestedId} 不可读取`)
-        content = await collaborationBodyOf(nested, actor, records, path)
-      } else {
-        // 用户正文必须完整取回：截断 blob 再套 refs 的原文位置，会让图片/材料错位。
-        const text = await rawTextOf(referenced.content, records)
-        content = referenced.kind === 'user'
-          ? await userBodyOf(text, refsPayloadOf(referenced.payload), userPayloadOf(referenced.payload), records)
-          : text
-      }
-      if (typeof content === 'string') pushText(parts, content)
-      else parts.push(...content)
-      pushText(parts, `\n〔引用材料结束 · ${sessionId}#${entryId}〕`)
+): { readonly speaker: string; readonly text: string; readonly seq?: number } {
+  const payload = entry.payload as Record<string, unknown> | undefined
+  if (payload !== undefined && typeof payload.collabId === 'string' && typeof payload.seq === 'number' && typeof payload.sender === 'string') {
+    const msg = records.collaboration.getMessage(payload.collabId, payload.seq)
+    if (msg === undefined) {
+      return { speaker: `board:${payload.sender}`, text: `[Board #${payload.seq} · @${payload.sender} · 记录已不存在]`, seq: payload.seq }
     }
-    pushText(parts, '\n')
+    return {
+      speaker: `board:${msg.sender}`,
+      text: `[Board #${msg.seq} · @${msg.sender}]\n${msg.content}`,
+      seq: msg.seq,
+    }
   }
-  pushText(parts, '【协作材料结束】')
-  // 纯文本保持字符串；有图始终保留图片部件，读取失败由调用方终止本轮。
-  return parts.every(part => part.type === 'text')
-    ? parts.map(part => part.text).join('')
-    : parts
+  if (payload !== undefined && typeof payload.messageId === 'number') {
+    return { speaker: 'agent-legacy', text: `[历史协作消息 #${payload.messageId}（旧版账本已退役）]` }
+  }
+  throw new Error(`协作条目 ${entry.id} 缺少有效的 Board 消息引用`)
 }
 
 /** 按实际记录解码全文；分页由具体读取工具限定。 */

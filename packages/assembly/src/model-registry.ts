@@ -7,12 +7,13 @@
  * 会话链、事件汇与记录域仍归装配编排（index.ts）——本域经 `ModelDomainDeps` 拿到它们的把手。
  */
 import type {
-  AgentIdentity,
   AgentModelConfig,
+  CollabMember,
   EventDataOf,
   EventSink,
   EventStamper,
   MagicHome,
+  ModelChoice,
   ModelGateway,
   ModelSwitchRequest,
   PrefsSetRequest,
@@ -26,9 +27,10 @@ import type { LoadedConfig } from '@magic/state'
 import { loadConfig, loadPreferences } from '@magic/state'
 import { providerRemovedNote, resolveModelChoice, validateSelection, modelCatalog, providerCatalog } from '@magic/host'
 import type { ModelCatalogReader } from '@magic/host'
-import type { RecordsStore } from '@magic/data'
+import { readSessionSummary } from '@magic/data'
 import type { AgentSession } from './agent-assembly/session.ts'
 import { createModelConfiguration } from './agent-assembly/model-configuration.ts'
+import type { RecordsStore } from '@magic/data'
 
 /** 注册表缺席时那条切换结果的缘由（注入了替身网关＝这批装配换不了模型）。 */
 const NO_REGISTRY = '本次装配没有供应商注册表（注入了替身网关）'
@@ -55,7 +57,7 @@ export type ModelDomainDeps = {
   readonly modelGateway?: ((stamper: EventStamper) => ModelGateway) | undefined
   /** 显式接续的会话与它的持久身份（开局选择只用于首次构造）。 */
   readonly startup?: SessionId | undefined
-  readonly savedAgent?: AgentIdentity | undefined
+  readonly savedAgent?: CollabMember | undefined
 }
 
 export type ModelDomain = {
@@ -115,10 +117,31 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     // 历史接回＝会话里真有历史条目（hasEntries 含 continuation；同步读面——构造是同步的）。
     // 引擎受理先行的空会话（账行在、条目空）不算接回，走宽松默认档；真接回缺档位仍报错。
     const resumed = deps.startup !== undefined && recordsStore.hasEntries(deps.startup)
-    if (resumed && savedAgent === undefined) {
+    const sessionSummary = resumed ? (() => {
+      try { return readSessionSummary(magic.base, deps.startup!) } catch { return undefined }
+    })() : undefined
+    const resumedFromSession = sessionSummary?.model !== undefined && sessionSummary.modelProvider !== undefined
+      ? (() => {
+          const provider = sessionSummary.modelProvider
+          const model = sessionSummary.model
+          const matchedTier = (['cantrip', 'spell', 'arcane'] as const).find(tier => {
+            const ref = modelSource.configured?.[tier]
+            return ref?.provider === provider && ref.model === model
+          })
+          return {
+            choice: matchedTier ?? modelSource.defaultTier ?? ('cantrip' as ModelChoice),
+            provider,
+            model,
+          }
+        })()
+      : undefined
+    const savedSelection = savedAgent?.model ?? resumedFromSession
+    if (resumed && savedAgent === undefined && savedSelection === undefined) {
       throw new Error('该工作缺少已保存的模型组合，无法按历史接回——请在 /config · 模型与连接 配置模型档位，/model 切到档位后继续；历史记录已保留')
     }
-    const initial = savedAgent === undefined ? resolveModelChoice({ providers: modelSource.providers, configuredModels: modelSource.configured, defaultTier: modelSource.defaultTier, modelInfoOf: modelSource.knownModel }) : { ok: true as const, selection: savedAgent.model }
+    const initial = savedSelection === undefined
+      ? resolveModelChoice({ providers: modelSource.providers, configuredModels: modelSource.configured, defaultTier: modelSource.defaultTier, modelInfoOf: modelSource.knownModel })
+      : { ok: true as const, selection: savedSelection }
     initialModels = modelSource.registry(initial.ok ? initial.selection : undefined, forwardStamper)
   }
 
@@ -161,16 +184,16 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     } else if (models === undefined) {
       // 注册表缺席（注入了替身网关）＝如实报「这批装配换不了模型」——同样是一条**切换结果**
       result = { ok: false, reason: NO_REGISTRY }
-    } else if (recordsStore.collaboration.agentForSession(session.session)?.purpose === 'consultation') {
-      result = { ok: false, reason: '咨询固定使用启动时解析的 Arcane，不开放成员换模' }
     } else if (!checked.ok) {
       result = checked
     } else {
       try {
         const candidate = modelSource.registry(checked.selection, session.stamper)
-        const identity = recordsStore.collaboration.agentForSession(session.session)
-        // 持久更新失败不发布新网关；入口与成员都只改自己的身份，不碰协作派生默认。
-        if (identity !== undefined) recordsStore.collaboration.updateAgent(identity.agentId, { model: checked.selection })
+        const identity = recordsStore.collaboration.getMemberBySession(session.session)
+        // 持久更新失败不发布新网关；入口与成员都只改自己的模型，不碰协作其他成员。
+        if (identity !== undefined) {
+          recordsStore.collaboration.updateMemberModel(identity.collabId, identity.name, checked.selection, now())
+        }
         session.models = candidate
         result = checked
       } catch (error) {
@@ -210,7 +233,8 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
       // 主会话切档成功 ⇒ 开局档位记录跟着走（新会话从这次的选择继续）；成员不写记录。
       // 落笔失败不动摇已完成的切换——如实报一声，不吞掉。信封**同步预铸**：
       // 写回是异步的，回调时链条可能已收摊，那时再铸会炸。
-      if (result.selection.choice !== undefined && recordsStore.collaboration.agentForSession(session.session) === undefined) {
+      const currentMember = recordsStore.collaboration.getMemberBySession(session.session)
+      if (result.selection.choice !== undefined && (currentMember === undefined || currentMember.name === 'coordinator')) {
         const recordMiss = forwardStamper.stamp('error', { message: '模型已切换，但开局档位记录未写回（配置可能被并发修改）；下次切档会再试' })
         void modelSource.persistDefaultTier(result.selection.choice).then(ok => {
           if (!ok) { try { sink.emit(recordMiss) } catch { /* 收摊后的迟到通知无处可去 */ } }

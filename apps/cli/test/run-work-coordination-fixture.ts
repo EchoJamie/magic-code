@@ -158,10 +158,11 @@ export async function collaborationRuntime(
     events.push(item)
   })
   const session = () => shell.getView().sessionId
-  const collaboration = () => { const id = session(); return id === null ? undefined : store.collaboration.collaborationForSession(id) }
-  const members = () => { const row = collaboration(); return row === undefined ? [] : store.collaboration.listMembers(row.collaborationId) }
-  const member = () => members().find(one => one.agentId !== collaboration()?.coordinatorId)
-  const delegation = () => { const row = collaboration(); return row === undefined ? undefined : store.collaboration.listDelegations(row.collaborationId)[0] }
+  const collaboration = () => { const id = session(); return id === null ? undefined : store.collaboration.collabForSession(id) }
+  const members = () => { const row = collaboration(); return row === undefined ? [] : store.collaboration.listMembers(row.collabId) }
+  const member = () => members().find(one => one.name !== 'coordinator')
+  const messages = () => { const row = collaboration(); return row === undefined ? [] : store.collaboration.readMessages(row.collabId) }
+  const tasks = () => { const row = collaboration(); return row === undefined ? [] : store.collaboration.listTasks(row.collabId) }
   const wait = async (what: string, ok: () => boolean | Promise<boolean>, timeoutMs = 12000): Promise<void> => {
     const until = Date.now() + timeoutMs
     while (!(await ok())) {
@@ -182,17 +183,17 @@ export async function collaborationRuntime(
     for (const window of windows) { window.shell.dispose(); window.client.close() }
   }
   return { root, magic, workspace, dataDir, port: server.port, calls, titles, foreign, errors, events, commands, lines, agentExits, manager, store, client, shell, closeWindows,
-    session, collaboration, members, member, delegation, wait, pick,
+    session, collaboration, members, member, messages, tasks, wait, pick,
     requests: (model = 'entry-model') => calls.filter(call => call.model === model),
     /** 走 `Tab` → 协作列表 → Enter，切进成员子会话（与 `/resume` 同一条会话通路）。 */
     async openMember(target = shell) {
-      const session = member()!.sessionId
+      const targetSession = member()!.sessionId
       // Tab 开协作列表的前提是协作快照已到 TUI；受理完成的视图推送晚于「成员执行中」判据（异步通道下不再同步先到），先等快照再按 Tab。
-      await wait('协作快照已到界面', () => target.getView().collaboration?.collaboration !== undefined)
+      await wait('协作快照已到界面', () => target.getView().collaboration?.collabId !== undefined)
       target.key({ kind: 'tab' })
       await wait('协作列表', () => { const dock = target.getView().dock; return dock.kind === 'picker' && dock.picker.source === 'collaboration' })
-      pick(member()!.agentId, target)
-      await wait('进入成员子会话', () => target.getView().sessionId === session)
+      pick(targetSession, target)
+      await wait('进入成员子会话', () => target.getView().sessionId === targetSession)
     },
     async openWindow() {
       const another = await connectManager(manager.socketPath, { cwd: workspace, session: session()!, label: `${name}-second`,
@@ -209,7 +210,7 @@ export async function collaborationRuntime(
       windows.push(window)
       another.send({ type: 'session.list' })
       another.send({ type: 'collaboration.read' })
-      await wait('第二个 TUI 接回原工作', () => shell.getView().sessionId === session() && shell.getView().collaboration?.collaboration !== undefined)
+      await wait('第二个 TUI 接回原工作', () => shell.getView().sessionId === session() && shell.getView().collaboration?.collabId !== undefined)
       return window
     },
     async close() {
@@ -230,6 +231,6 @@ export async function collaborationRuntime(
   }
 }
 
-export const spawnMember: ModelReply = { tool: 'create_agent', args: { operationId: 'spawn-member', name: '实现', responsibility: '独立检查回调', scope: '回调兼容',
-  body: [{ kind: 'text', text: '核对回调兼容；先判断是否接受，问题明确回报入口。' }], model: { choice: 'spell' }, modelReason: '独立执行回调兼容检查' } }
+export const spawnMember: ModelReply = { tool: 'agent', args: { action: 'spawn', name: 'worker-a',
+  brief: '核对回调兼容；完成后请通过 board post @coordinator 汇报结论。', model: { choice: 'spell' } } }
 export const requestText = (call: HttpCall | undefined): string => JSON.stringify(call?.body['messages'])

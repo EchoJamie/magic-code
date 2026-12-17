@@ -92,102 +92,103 @@ struct AttentionItem: Codable, Equatable, Identifiable {
     let fact: String
     var source: AttentionSource? = nil
 }
+enum NativeCollabState: String, Codable { case working, waiting, stopped }
+enum NativeWorkspaceMode: String, Codable { case inherit, worktree }
+
 struct NativeMember: Codable, Equatable, Identifiable {
     let session: String
     let name: String
     let state: RunState
+    let role: String?
+    let collabState: NativeCollabState?
+    let workspaceMode: NativeWorkspaceMode?
+    let worktreePath: String?
+    let model: String?
+    let readonly: Bool?
+    let taskId: String?
+    let lastError: String?
     let action: String?
     let reason: String?
-    let retired: Bool?
     var id: String { session }
-    private enum CodingKeys: String, CodingKey { case session, name, state, action, reason, retired }
-    init(session: String, name: String, state: RunState, action: String? = nil, reason: String? = nil, retired: Bool? = nil) {
-        self.session = session; self.name = name; self.state = state; self.action = action; self.reason = reason; self.retired = retired
+    private enum CodingKeys: String, CodingKey {
+        case session, name, state, role, collabState, workspaceMode, worktreePath, model, readonly, taskId, lastError, action, reason
+    }
+    init(
+        session: String,
+        name: String,
+        state: RunState,
+        role: String? = nil,
+        collabState: NativeCollabState? = nil,
+        workspaceMode: NativeWorkspaceMode? = nil,
+        worktreePath: String? = nil,
+        model: String? = nil,
+        readonly: Bool? = nil,
+        taskId: String? = nil,
+        lastError: String? = nil,
+        action: String? = nil,
+        reason: String? = nil
+    ) {
+        self.session = session
+        self.name = name
+        self.state = state
+        self.role = role
+        self.collabState = collabState
+        self.workspaceMode = workspaceMode
+        self.worktreePath = worktreePath
+        self.model = model
+        self.readonly = readonly
+        self.taskId = taskId
+        self.lastError = lastError
+        self.action = action
+        self.reason = reason
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         session = try c.decode(String.self, forKey: .session)
         name = try c.decode(String.self, forKey: .name)
         state = try c.decode(RunState.self, forKey: .state)
+        role = try c.decodeOptional(String.self, forKey: .role)
+        collabState = try c.decodeOptional(NativeCollabState.self, forKey: .collabState)
+        workspaceMode = try c.decodeOptional(NativeWorkspaceMode.self, forKey: .workspaceMode)
+        worktreePath = try c.decodeOptional(String.self, forKey: .worktreePath)
+        model = try c.decodeOptional(String.self, forKey: .model)
+        readonly = try c.decodeOptional(Bool.self, forKey: .readonly)
+        taskId = try c.decodeOptional(String.self, forKey: .taskId)
+        lastError = try c.decodeOptional(String.self, forKey: .lastError)
         action = try c.decodeOptional(String.self, forKey: .action)
         reason = try c.decodeOptional(String.self, forKey: .reason)
-        retired = try c.decodeOptional(Bool.self, forKey: .retired)
     }
 }
 
-enum NativeWorkNodeState: String, Codable { case working, pass }
-enum NativeWorkNodeDisplayState: String, Codable {
-    case pending, ready, running, rework, passed
-    case awaitingReview = "awaiting-review"
-}
-enum NativeDelegationState: String, Codable { case queued, clarification, accepted, rejected, delivered, received, cancelled }
-
-struct NativeWorkNodeDelivery: Codable, Equatable {
-    let state: NativeDelegationState
-    let conclusion: String?
-    let artifacts: [String]?
-    let unresolved: [String]?
-    let deliveredAt: Double?
-    let receivedAt: Double?
+enum NativeBoardTaskStatus: String, Codable {
+    case pending
+    case inProgress = "in_progress"
+    case done
 }
 
-struct NativeVerificationCommandCheck: Codable, Equatable {
-    let command: String
-    let exitCode: Int
-    let output: String
-}
-
-struct NativeWorkNodeVerification: Codable, Equatable {
-    let at: Double
-    let satisfied: [String]
-    let missing: [String]
-    let uncertain: [String]
-    let commandChecks: [NativeVerificationCommandCheck]?
-}
-
-struct NativeWorkNodeUsage: Codable, Equatable {
-    let calls: Int
-    let inputTokens: Double?
-    let outputTokens: Double?
-    let totalTokens: Double?
-    private enum Keys: String, CodingKey { case calls, inputTokens, outputTokens, totalTokens }
-    init(calls: Int, inputTokens: Double? = nil, outputTokens: Double? = nil, totalTokens: Double? = nil) {
-        self.calls = calls; self.inputTokens = inputTokens; self.outputTokens = outputTokens; self.totalTokens = totalTokens
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: Keys.self)
-        calls = try c.decode(Int.self, forKey: .calls)
-        if calls < 0 { throw WireError.invalid("调用次数无效") }
-        inputTokens = try c.decodeOptional(Double.self, forKey: .inputTokens)
-        outputTokens = try c.decodeOptional(Double.self, forKey: .outputTokens)
-        totalTokens = try c.decodeOptional(Double.self, forKey: .totalTokens)
-    }
-}
-
-struct NativeWorkNode: Codable, Equatable, Identifiable {
-    let nodeId: String
-    let scope: String
-    let expects: String
-    let state: NativeWorkNodeState
-    let displayState: NativeWorkNodeDisplayState
+struct NativeBoardTask: Codable, Equatable, Identifiable {
+    let id: String
+    let title: String
+    let status: NativeBoardTaskStatus
     let dependsOn: [String]
-    let tools: [String]
-    let readPaths: [String]?
-    let writePaths: [String]?
-    let verify: [String]?
-    let assigneeSession: String?
-    let assigneeName: String?
-    let delegationId: Int?
-    let delivery: NativeWorkNodeDelivery?
-    let verification: NativeWorkNodeVerification?
-    let usage: NativeWorkNodeUsage?
-    var id: String { nodeId }
+    let owner: String?
+    let note: String?
+    let blocked: Bool
 }
 
-struct NativeWorkGraph: Codable, Equatable {
-    let collaborationId: String
-    let authorized: Bool
-    let nodes: [NativeWorkNode]
+struct NativeBoardMessage: Codable, Equatable, Identifiable {
+    let seq: Int
+    let sender: String
+    let content: String
+    let mentions: [String]
+    let createdAt: Double
+    var id: Int { seq }
+}
+
+struct NativeBoard: Codable, Equatable {
+    let collabId: String
+    let tasks: [NativeBoardTask]
+    let messages: [NativeBoardMessage]
 }
 
 struct NativeGoalVerdict: Codable, Equatable {
@@ -215,18 +216,6 @@ struct NativePlanSummary: Codable, Equatable {
     let goal: String?
     let steps: [NativePlanStep]
     let notes: String
-}
-
-struct NativePendingDelivery: Codable, Equatable, Identifiable {
-    let delegationId: Int
-    let memberName: String
-    let memberSession: String
-    let scope: String
-    let conclusion: String?
-    let artifacts: [String]?
-    let deliveredAt: Double?
-    let nodeId: String?
-    var id: Int { delegationId }
 }
 
 enum NativePendingQuestion: Codable, Equatable {
@@ -429,16 +418,15 @@ struct NativeWork: Codable, Equatable, Identifiable {
     let currentNotice: AttentionItem?
     let members: [NativeMember]?
     let git: NativeGitContext?
-    let workGraph: NativeWorkGraph?
+    let board: NativeBoard?
     let goal: NativeGoalSummary?
     let plan: NativePlanSummary?
     let pendingQuestion: NativePendingQuestion?
-    let pendingDeliveries: [NativePendingDelivery]?
     let queuedInputs: Int?
     let origin: WorkOrigin?
     private enum Keys: String, CodingKey {
         case background, session, title, workspace, state, action, reason, since, gen, affected, archived, canArchive, terminalOpen, currentNotice, members, git
-        case workGraph, goal, plan, pendingQuestion, pendingDeliveries, queuedInputs, origin
+        case board, goal, plan, pendingQuestion, queuedInputs, origin
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -459,11 +447,10 @@ struct NativeWork: Codable, Equatable, Identifiable {
         currentNotice = try c.decodeOptional(AttentionItem.self, forKey: .currentNotice)
         members = try c.decodeOptional([NativeMember].self, forKey: .members)
         git = try c.decodeOptional(NativeGitContext.self, forKey: .git)
-        workGraph = try c.decodeOptional(NativeWorkGraph.self, forKey: .workGraph)
+        board = try c.decodeOptional(NativeBoard.self, forKey: .board)
         goal = try c.decodeOptional(NativeGoalSummary.self, forKey: .goal)
         plan = try c.decodeOptional(NativePlanSummary.self, forKey: .plan)
         pendingQuestion = try c.decodeOptional(NativePendingQuestion.self, forKey: .pendingQuestion)
-        pendingDeliveries = try c.decodeOptional([NativePendingDelivery].self, forKey: .pendingDeliveries)
         queuedInputs = try c.decodeOptional(Int.self, forKey: .queuedInputs)
         if let queuedInputs, queuedInputs < 0 { throw WireError.invalid("排队输入数量无效") }
         origin = try c.decodeOptional(WorkOrigin.self, forKey: .origin)
@@ -486,11 +473,10 @@ struct NativeWork: Codable, Equatable, Identifiable {
         try c.encodeIfPresent(currentNotice, forKey: .currentNotice)
         try c.encodeIfPresent(members, forKey: .members)
         try c.encodeIfPresent(git, forKey: .git)
-        try c.encodeIfPresent(workGraph, forKey: .workGraph)
+        try c.encodeIfPresent(board, forKey: .board)
         try c.encodeIfPresent(goal, forKey: .goal)
         try c.encodeIfPresent(plan, forKey: .plan)
         try c.encodeIfPresent(pendingQuestion, forKey: .pendingQuestion)
-        try c.encodeIfPresent(pendingDeliveries, forKey: .pendingDeliveries)
         try c.encodeIfPresent(queuedInputs, forKey: .queuedInputs)
         try c.encodeIfPresent(origin, forKey: .origin)
     }
@@ -874,11 +860,10 @@ enum NativeRequest: Codable, Equatable {
     case manage(request: String, serviceInstance: String, items: [SessionManagement])
     case answerQuestion(request: String, serviceInstance: String, answer: NativeQuestionAnswer, nodeId: String? = nil)
     case toggleGoal(request: String, serviceInstance: String, session: String, action: String, text: String?, nodeId: String? = nil)
-    case resolveCollaboration(request: String, serviceInstance: String, session: String, delegation: Int, action: String, nodeId: String? = nil)
     case clusterAction(request: String, serviceInstance: String, action: ClusterAction)
     private enum Keys: String, CodingKey {
         case query, path, cursor, limit, inputRef, offset, after, archived, items, search, workspace, t, role, `protocol`, version, source, base, request, session, notice, serviceInstance, targetServiceInstance, gen, ids, receiver, name, identity, idleOnly
-        case answer, action, text, delegation, nodeId
+        case answer, action, text, nodeId
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -916,8 +901,6 @@ enum NativeRequest: Codable, Equatable {
             self = .answerQuestion(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), answer: try c.decode(NativeQuestionAnswer.self, forKey: .answer), nodeId: nodeId)
         case "native.goal.toggle":
             self = .toggleGoal(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), action: try c.decode(String.self, forKey: .action), text: try c.decodeOptional(String.self, forKey: .text), nodeId: nodeId)
-        case "native.collaboration.resolve":
-            self = .resolveCollaboration(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), session: try c.decode(String.self, forKey: .session), delegation: try c.decode(Int.self, forKey: .delegation), action: try c.decode(String.self, forKey: .action), nodeId: nodeId)
         case "native.cluster.action":
             self = .clusterAction(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), action: try c.decode(ClusterAction.self, forKey: .action))
         default: throw DecodingError.dataCorruptedError(forKey: .t, in: c, debugDescription: "不支持的协议消息")
@@ -1018,14 +1001,6 @@ enum NativeRequest: Codable, Equatable {
             try c.encode(session, forKey: .session)
             try c.encode(action, forKey: .action)
             try c.encodeIfPresent(text, forKey: .text)
-            try c.encodeIfPresent(nodeId, forKey: .nodeId)
-        case let .resolveCollaboration(request, serviceInstance, session, delegation, action, nodeId):
-            try c.encode("native.collaboration.resolve", forKey: .t)
-            try c.encode(request, forKey: .request)
-            try c.encode(serviceInstance, forKey: .serviceInstance)
-            try c.encode(session, forKey: .session)
-            try c.encode(delegation, forKey: .delegation)
-            try c.encode(action, forKey: .action)
             try c.encodeIfPresent(nodeId, forKey: .nodeId)
         case let .clusterAction(request, serviceInstance, action):
             try c.encode("native.cluster.action", forKey: .t)

@@ -1,7 +1,7 @@
 import type { EventKind, KernelEvent } from '@magic/contracts'
 import { configReasoningOf, reasoningText } from '../boards/capabilities/models.ts'
 import type { createModelSettings } from '../boards/capabilities/model-settings.ts'
-import { memberForSession, memberState } from '../boards/conversation/work-graph.ts'
+import { memberForSession } from '../boards/conversation/work-graph.ts'
 import type { createMemoryPicker } from '../boards/records/memory-picker.ts'
 import type { createSessionPicker } from '../boards/records/session-picker.ts'
 import { isOverlayRoute } from '../store/overlaySlice.ts'
@@ -163,7 +163,7 @@ export function createEventRouter(deps: EventRouterDeps) {
       const target =
         view.inputMember === undefined
           ? view.sessionId
-          : view.collaboration?.members.find((one) => one.agent.agentId === view.inputMember)?.agent.sessionId
+          : view.collaboration?.members.find((one) => one.member.sessionId === view.inputMember || one.member.name === view.inputMember)?.member.sessionId
       if (target != null && event.session !== target) return
       const shown = new Set(
         [...view.settled, ...view.rows]
@@ -191,24 +191,11 @@ export function createEventRouter(deps: EventRouterDeps) {
       const data = event.data
       const sameWork =
         data.originSession === view.sessionId ||
-        data.members.some((one) => one.agent.sessionId === view.sessionId) ||
+        data.members.some((one) => one.member.sessionId === view.sessionId) ||
         view.collaboration?.originSession === data.originSession
       if (view.sessionId !== null && !sameWork) return
-      const previous = view.collaboration
       deps.commit({ ...view, collaboration: data, ...(data.messages === undefined ? {} : { messages: data.messages }) })
       deps.workPanel.appendCollaborationMessages(data)
-      for (const member of data.members) {
-        if (member.agent.purpose !== 'consultation' || member.delegation?.deliveryMessageId === undefined) continue
-        if (previous?.members.some((one) => one.delegation?.deliveryMessageId === member.delegation?.deliveryMessageId)) {
-          continue
-        }
-        deps.commit(
-          appendReceipt(
-            deps.getView(),
-            `咨询 Arcane · 来自顾问 · ${memberState(member)} · 打开该子会话查看原始建议`,
-          ),
-        )
-      }
       if (data.note !== undefined) deps.commit(appendReceipt(deps.getView(), data.note))
       const latest = deps.getView()
       if (deps.overlay.getCollaborationQuery() !== null) {

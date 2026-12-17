@@ -94,16 +94,12 @@ export function installCommands(ctx: ManagerContext): void {
 
   function detachForSwitch(conn: ClientConn): void {
     const prevTarget = conn.target
-    const prevSession = conn.selectedSession
     if (prevTarget !== undefined && isUnusedPrewarm(prevTarget)) {
       stopPrewarmed(prevTarget, '切换目标，预热件让位')
     }
     if (!conn.link.closed) {
       for (const [requestId, pending] of questionRequests) {
-        if (
-          (pending.kind === 'secret-auth' && prevTarget !== undefined && pending.executor === prevTarget)
-          || (pending.kind === 'choice-input' && prevSession !== null && pending.session === prevSession)
-        ) {
+        if (pending.kind === 'secret-auth' && prevTarget !== undefined && pending.executor === prevTarget) {
           conn.link.send({ t: 'question.settled', requestId })
         }
       }
@@ -538,7 +534,7 @@ export function installCommands(ctx: ManagerContext): void {
       return
     }
     const session = conn.selectedSession
-    const execution = command.type === 'input.submit' || command.type === 'collaboration.input' || command.type === 'collaboration.resume' || (command.type === 'input.manage' && command.action !== 'list')
+    const execution = command.type === 'input.submit' || command.type === 'collaboration.input' || (command.type === 'input.manage' && command.action !== 'list')
     if (session !== null && execution && isArchived(session)) {
       const input = command.type === 'input.submit' ? command : command.type === 'collaboration.input' ? command.input : undefined
       if (input !== undefined) {
@@ -562,7 +558,7 @@ export function installCommands(ctx: ManagerContext): void {
       const needsRefBind = input?.local !== true && input?.refs?.some(ref => ref.kind === 'session' || ref.kind === 'note')
       if (input !== undefined && (needsRefBind || needsImageMaterialize)) {
         const target = command.type === 'collaboration.input' && command.member !== undefined
-          ? store.collaboration.getAgent(command.member)?.sessionId : session
+          ? store.collaboration.getMemberBySession(command.member)?.sessionId : session
         try {
           for (const ref of input.refs ?? []) {
             if (ref.kind !== 'note') continue
@@ -905,7 +901,7 @@ export function installCommands(ctx: ManagerContext): void {
       return
     }
     const originSession = conn.selectedSession
-    const activeCollaboration = originSession == null ? undefined : store.collaboration.collaborationForSession(originSession)
+    const activeCollaboration = originSession == null ? undefined : store.collaboration.collabForSession(originSession)
     // 用户交代（新的一条交代 / 协作里的一句话 / 队列管理）**不验代次，按会话状态路由**：
     // 无目标 → 明确继续起下一代；忙 → 既有的排队；刚完成 → 收旧起新——三条正路各按
     // **会话此刻的状态**处理，本来就不需要窗口证明「它看到的是第几代」。世代视图是
@@ -942,15 +938,15 @@ export function installCommands(ctx: ManagerContext): void {
     const localInput = command.type === 'input.submit' && command.local === true ? command : command.type === 'collaboration.input' && command.input.local === true ? command.input : undefined
     if (localInput !== undefined) {
       const origin = conn.selectedSession
-      const work = origin === null ? undefined : store.collaboration.collaborationForSession(origin)
+      const work = origin === null ? undefined : store.collaboration.collabForSession(origin)
       const member = command.type === 'collaboration.input' ? command.member : undefined
-      const session = member === undefined ? origin : work === undefined ? undefined : store.collaboration.listMembers(work.collaborationId).find(one => one.agentId === member)?.sessionId
+      const session = member === undefined ? origin : work === undefined ? undefined : store.collaboration.listMembers(work.collabId).find(one => one.sessionId === member || one.name === member)?.sessionId
       if (session != null) { const records = store.serviceFor(session); records.appendEvent({ session, id: records.nextId(), turn: null, at: now(), kind: 'input.local', data: { text: localInput.text, refs: localInput.refs ?? [], ref: localInput.ref ?? crypto.randomUUID() } }) }
       return
     }
 
     if (command.type.startsWith('collaboration.')) {
-      if (conn.selectedSession !== null && (command.type === 'collaboration.resume' || command.type === 'collaboration.input') && ctx.environmentFor(conn.selectedSession) === undefined) environments.set(workRoot(conn.selectedSession), createWorkEnvironment(conn.environment))
+      if (conn.selectedSession !== null && command.type === 'collaboration.input' && ctx.environmentFor(conn.selectedSession) === undefined) environments.set(workRoot(conn.selectedSession), createWorkEnvironment(conn.environment))
       await collaborationCommand(conn, command as CollaborationCommand)
       return
     }
@@ -959,19 +955,20 @@ export function installCommands(ctx: ManagerContext): void {
     // **输入账**（T1.7）：input.manage 各支（edit/withdraw/continue|consume/retry）在 commands-input.ts。
     if (command.type === 'input.manage') { await inputCommands.handleInputManage(conn, command); return }
     // 当前会话是子会话时，输入只发给这条子会话；入口会话默认只给入口自己（不再广播给成员）。
-    const currentAgent = originSession == null ? undefined : store.collaboration.agentForSession(originSession)
+    const currentAgent = originSession == null ? undefined : store.collaboration.collabForSession(originSession)?.self
     const subSession = activeCollaboration === undefined || currentAgent === undefined
-      || currentAgent.agentId === activeCollaboration.coordinatorId ? undefined : currentAgent
-    if (activeCollaboration !== undefined && command.type === 'input.submit') {
-      if (subSession !== undefined) await collaborationCommand(conn, { type: 'collaboration.input', member: subSession.agentId, input: command })
+      || currentAgent.name === 'coordinator' ? undefined : currentAgent
+    if (activeCollaboration !== undefined && command.type === 'input.submit'
+      && (subSession !== undefined || store.collaboration.listMembers(activeCollaboration.collabId).length > 1 || activeCollaboration.self.state === 'stopped')) {
+      if (subSession !== undefined) await collaborationCommand(conn, { type: 'collaboration.input', member: subSession.sessionId, input: command })
       else await collaborationCommand(conn, { type: 'collaboration.input', input: command })
       return
     }
     // `turn.interrupt`（轻）不在此改写协作范围：它只中断当前会话这一轮——
-    // 协作里的重停只从停止请求的重档（collaboration/delegation）到达（见 `stopRun`）。
+    // 协作里的重停只从停止请求的重档（collaboration/worker）到达（见 `stopRun`）。
     if (activeCollaboration !== undefined && subSession !== undefined && command.type === 'model.switch') {
       // 复用现有会话模型入口，但落点只在这个成员：持久写回成员身份并配置它的执行者。
-      await collaborationCommand(conn, { type: 'collaboration.configure', member: subSession.agentId, model: command })
+      await collaborationCommand(conn, { type: 'collaboration.configure', member: subSession.name, model: command })
       return
     }
 
@@ -981,8 +978,8 @@ export function installCommands(ctx: ManagerContext): void {
         // 同一份协作里的入口与子会话各有执行者：换的是窗口看哪一条，不停正在跑的那一代。
         const from = conn.target.run.session
         const sameWork = from !== null
-          && store.collaboration.collaborationForSession(from)?.collaborationId !== undefined
-          && store.collaboration.collaborationForSession(from)?.collaborationId === store.collaboration.collaborationForSession(command.session)?.collaborationId
+          && store.collaboration.collabForSession(from)?.collabId !== undefined
+          && store.collaboration.collabForSession(from)?.collabId === store.collaboration.collabForSession(command.session)?.collabId
         if (sameWork) { ctx.retarget(conn, command.session); return }
         ctx.deliver(conn.target, command)
         return
@@ -1170,19 +1167,16 @@ export function installCommands(ctx: ManagerContext): void {
     let inputKey: string | undefined
     if (command.type === 'collaboration.input') {
       inputKey = command.input.ref ?? crypto.randomUUID()
-      const work = store.collaboration.collaborationForSession(session)
-      const target = command.shared === true || command.member === undefined ? work?.originSessionId
-        : store.collaboration.getAgent(command.member)?.sessionId
+      const work = store.collaboration.collabForSession(session)
+      const target = command.member === undefined
+        ? work?.collabId
+        : store.collaboration.listMembers(work?.collabId ?? session).find(one => one.sessionId === command.member || one.name === command.member)?.sessionId
       collaborationInputs.set(inputKey, { conn, session, target: target ?? session, ...(command.input.ref === undefined ? {} : { ref: command.input.ref }) })
       submitted = { ...command, input: { ...command.input, ref: inputKey } }
     }
     try {
       const view = await collaboration.command(session, submitted)
       if (submitted.type === 'collaboration.read' && submitted.member !== conn.collaborationMember) return
-      if (command.type === 'collaboration.resume') {
-        const live = ctx.liveOf(view.originSession)
-        if (live !== undefined && conn.target !== live) connections.bind(conn, live)
-      }
       ctx.collaborationEvent(conn, view)
     }
     catch (error) {
@@ -1216,40 +1210,36 @@ export function installCommands(ctx: ManagerContext): void {
   }
 
   /**
-   * **停止的两路**（2026-12-07 裁定）：
-   * - **轻停**（`turn`/`run`）——只停这一条会话的执行者，**永不改写**成协作停止；
-   *   入口上的停止就是停入口自己，与协作里的其他成员无关。
-   * - **重停**（`collaboration`/`delegation`）——按协作账面撤范围：整件（入口＋全部成员、
-   *   作废未收委派）或这份委派及其派生闭包；只从三选菜单的显式选择到达。
-   *   会话不在协作里时，「整件工作」就是这条运行本身。
+   * **停止的两路**：
+   * - **轻停**（`turn`/`run`）——只停这一条会话的执行者。
+   * - **重停**（`collaboration`/`worker`）——停止整组协作或指定单个 worker，不删未合入的 worktree。
    */
   function stopRun(conn: Pick<ClientConn, 'id'>, session: string, scope: StopScope): void {
-    if (scope !== 'collaboration' && scope !== 'delegation') {
+    if (scope !== 'collaboration' && scope !== 'worker') {
       ctx.runStops.stopExecution(conn, session, scope)
       return
     }
-    const work = store.collaboration.collaborationForSession(session)
+    const work = store.collaboration.collabForSession(session)
     if (work === undefined) {
       ctx.runStops.stopExecution(conn, session, scope)
       return
     }
-    const agent = store.collaboration.agentForSession(session)
-    const delegation = scope === 'delegation'
-      ? store.collaboration.listDelegations(work.collaborationId).find(d => d.assigneeId === agent?.agentId && d.state === 'accepted')?.delegationId
-      : undefined
-    if (scope === 'delegation' && delegation === undefined) {
-      ctx.reportStop(conn.id, session, scope, 'unconfirmed', '此成员没有当前委派，无法推断停止范围')
+    if (scope === 'worker' && work.self.name === 'coordinator') {
+      ctx.reportStop(conn.id, session, scope, 'unconfirmed', '当前目标不是协作成员，无法按单成员范围停止')
       return
     }
     store.attention.clear(workRoot(session))
     ctx.reportStop(conn.id, session, scope, 'accepted')
-    void collaboration.command(work.originSessionId, { type: 'collaboration.stop', ...(delegation === undefined ? {} : { delegation }) }).then(
+    void collaboration.command(work.collabId, {
+      type: 'collaboration.stop',
+      ...(scope === 'worker' ? { member: work.self.name } : {}),
+    }).then(
       () => ctx.reportStop(conn.id, session, scope, 'done'),
       error => ctx.reportStop(conn.id, session, scope, 'unconfirmed', String(error)),
     )
   }
 
-  /** 一个窗口走了：仅收掉再没人看着的 secret-auth 请求；choice-input 留在会话上不销毁。 */
+  /** 一个窗口走了：收掉再没人看着的 secret-auth 请求。 */
   function dropConnection(id: number): void {
     ctx.gateway?.unregisterLocalConn(id)
     connections.dropClient(id)
@@ -1280,105 +1270,29 @@ export function installCommands(ctx: ManagerContext): void {
       ctx.pushRuns(true)
       return
     }
-    if (answer.kind !== 'choice-input' || conn.selectedSession !== pending.session || conn.readonlyObserver === true) return
-    questionRequests.delete(answer.requestId)
-    const root = workRoot(pending.session)
-    if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
-      store.attention.clear(root)
-    }
-    for (const watcher of clients.values()) {
-      if (watcher.selectedSession === pending.session) watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
-    }
-    if (answer.action === 'approve') {
-      collaboration.authorizeGraph(pending.collaborationId)
-    } else {
-      const text = answer.text.trim()
-      if (text !== '') {
-        void collaborationCommand(conn, { type: 'collaboration.input', input: { text } })
-      }
-    }
-    ctx.native.changed()
-    ctx.pushRuns(true)
+    return
   }
 
   function cancelQuestion(requestId: string, executor?: Executor): void {
     const pending = questionRequests.get(requestId)
     if (pending === undefined) return
     questionRequests.delete(requestId)
-    if (pending.kind === 'secret-auth') {
-      const target = executor ?? pending.executor
-      const root = workRoot(target.run.session ?? '')
-      if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${requestId}`) {
-        store.attention.clear(root)
-      }
-      send(target, { t: 'question.answer', answer: { kind: 'secret-auth', requestId, cancelled: true } })
-      for (const watcher of connections.watching(target)) {
-        watcher.link.send({ t: 'question.settled', requestId })
-      }
-      ctx.native.changed()
-      ctx.pushRuns(true)
-      return
-    }
-    const root = workRoot(pending.session)
-    if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${requestId}`) {
+    const target = executor ?? pending.executor
+    const root = workRoot(target.run.session ?? '')
+    if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${requestId}`) {
       store.attention.clear(root)
     }
-    for (const watcher of clients.values()) {
-      if (watcher.selectedSession === pending.session) watcher.link.send({ t: 'question.settled', requestId })
+    send(target, { t: 'question.answer', answer: { kind: 'secret-auth', requestId, cancelled: true } })
+    for (const watcher of connections.watching(target)) {
+      watcher.link.send({ t: 'question.settled', requestId })
     }
     ctx.native.changed()
     ctx.pushRuns(true)
   }
 
-  function ensureGraphQuestion(session: string): void {
-    const pending = collaboration.pendingGraphConfirm(session)
-    if (pending === undefined) return
-    if (!pending.validation.ok) {
-      ctx.notify(
-        session,
-        'needs-you',
-        `graph-preflight:${pending.collaborationId}`,
-        `工作图预检未通过（${pending.validation.issues.length} 项），请修正后再确认开工：${pending.validation.issues[0]?.detail ?? ''}`,
-      )
-      ctx.pushRuns(true)
-      return
-    }
-    for (const existing of questionRequests.values()) {
-      if (existing.kind === 'choice-input' && existing.collaborationId === pending.collaborationId) return
-    }
-    const requestId = `graph-confirm:${pending.collaborationId}:${crypto.randomUUID()}`
-    const question = {
-      kind: 'choice-input' as const,
-      requestId,
-      session,
-      title: `开工确认（工作图 · ${pending.nodes.length} 个节点）`,
-      summary: pending.nodes.map(n => `${n.nodeId} · ${n.scope}（验收：${n.expects}）`),
-      approveLabel: '同意并开始执行',
-      feedbackLabel: '提出调整建议',
-    }
-    questionRequests.set(requestId, { kind: 'choice-input', collaborationId: pending.collaborationId, session, question })
-    for (const watcher of clients.values()) {
-      if (watcher.selectedSession === session) watcher.link.send({ t: 'question.request', question })
-    }
-    ctx.notify(session, 'needs-you', `question:${requestId}`, `工作图已就绪（${pending.nodes.length} 个节点），等待确认开工`)
-    ctx.pushRuns(true)
-  }
+  function clearSessionQuestion(_session: string): void {}
 
-  function clearSessionQuestion(session: string): void {
-    for (const [requestId, pending] of questionRequests) {
-      if (pending.kind !== 'choice-input' || pending.session !== session) continue
-      questionRequests.delete(requestId)
-      const root = workRoot(session)
-      if (store.attention.list({ sessions: [root] })[0]?.fact === `question:${requestId}`) {
-        store.attention.clear(root)
-      }
-      for (const watcher of clients.values()) {
-        if (watcher.selectedSession === session) watcher.link.send({ t: 'question.settled', requestId })
-      }
-    }
-  }
-
-  function replayQuestions(conn: ClientConn, session: string | null, executor?: Executor): void {
+  function replayQuestions(conn: ClientConn, _session: string | null, executor?: Executor): void {
     if (executor !== undefined) {
       for (const pending of questionRequests.values()) {
         if (pending.kind === 'secret-auth' && pending.executor === executor) {
@@ -1386,15 +1300,6 @@ export function installCommands(ctx: ManagerContext): void {
         }
       }
     }
-    if (session === null) return
-    let hasChoice = false
-    for (const pending of questionRequests.values()) {
-      if (pending.kind === 'choice-input' && pending.session === session) {
-        hasChoice = true
-        conn.link.send({ t: 'question.request', question: pending.question })
-      }
-    }
-    if (!hasChoice) ensureGraphQuestion(session)
   }
 
   ctx.accept = accept
@@ -1412,7 +1317,6 @@ export function installCommands(ctx: ManagerContext): void {
   ctx.dropConnection = dropConnection
   ctx.answerQuestion = answerQuestion
   ctx.cancelQuestion = cancelQuestion
-  ctx.ensureGraphQuestion = ensureGraphQuestion
   ctx.clearSessionQuestion = clearSessionQuestion
   ctx.replayQuestions = replayQuestions
 }

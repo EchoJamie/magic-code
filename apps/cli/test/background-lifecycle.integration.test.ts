@@ -107,9 +107,8 @@ test('Engine 整体停止先取消接续资格，迟到终态只记录，不唤�
 }, 30000)
 
 
-test('主会话可托管独立后台任务并派生 delegate 成员；成员无法启停后台、造人或看图，主后台仍可单独停止', async () => {
+test('主会话可托管独立后台任务并派生 worker 成员；成员无法启停后台或造控，主后台仍可单独停止', async () => {
   const f = await collaborationRuntime('u124-main-only-background', async call => {
-    const delegation = f.delegation()?.delegationId
     if (call.model === 'entry-model') {
       if (call.index === 0) return { tool: 'exec', args: { description: '测试命令', command: 'sleep 60', background: true } }
       if (call.index === 1) return spawnMember
@@ -117,17 +116,18 @@ test('主会话可托管独立后台任务并派生 delegate 成员；成员无�
       if (call.index === 3) return { tool: 'background_wait', args: { ids: ['bg-1'] } }
       return { text: '尊重用户停止，后台任务已收尾。' }
     }
-    if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'accept', delegation, response: 'accept' } }
-    if (call.index === 1) return { tool: 'exec', args: { description: '成员尝试后台', command: 'echo no-bg', background: true } }
-    if (call.index === 2) return { tool: 'deliver_work', args: { operationId: 'delivered', delegation, conclusion: '成员不能启后台，已前台完成', artifacts: [], verified: ['核对通过'], unresolved: [] } }
+    if (call.index === 0) return { tool: 'exec', args: { description: '成员尝试后台', command: 'echo no-bg', background: true } }
+    if (call.index === 1) return { tool: 'board', args: { action: 'post', content: '@coordinator [done] 成员不能启后台，已前台完成' } }
     return { text: '成员交付完成。' }
   })
   try {
     f.client.send({ type: 'input.submit', text: '主起后台，成员独立核对' })
-    await f.wait('主进入后台等待且成员已交付', () => f.delegation()?.state === 'delivered' && f.shell.getView().background?.waiting.length === 1)
+    await f.wait('主进入后台等待且成员已上板汇报', () =>
+      f.messages().some(m => m.content.includes('成员不能启后台')) &&
+      f.shell.getView().background?.waiting.length === 1)
     const memberReq = f.requests('member-model')[0]!
     const memberTools = (memberReq.body['tools'] as { function: { name: string } }[]).map(tool => tool.function.name)
-    for (const forbidden of ['background_stop', 'background_wait', 'create_agent', 'stop_agent', 'work_graph']) {
+    for (const forbidden of ['background_stop', 'background_wait', 'agent']) {
       expect(memberTools).not.toContain(forbidden)
     }
     const memberEntries = await Array.fromAsync(f.store.readEntries(f.member()!.sessionId))

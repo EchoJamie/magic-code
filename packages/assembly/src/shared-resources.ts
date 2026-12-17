@@ -60,8 +60,8 @@ export type SharedResourcesDeps = {
   readonly loaded: LoadedConfig
   /** 工作区（由 index 按 savedAgent 判定后交进来；资源构造共用它）。 */
   readonly workspace: WorkspaceService
-  /** 持久身份——咨询成员不接 MCP 服务器（成员自足，不共享宿主的外部连接表）。 */
-  readonly savedAgent?: { readonly purpose?: 'consultation' } | undefined
+  /** 持久身份——只读 worker 不接外部 MCP 服务器（避免隐式写副作用）。 */
+  readonly savedAgent?: import('@magic/contracts').CollabMember | undefined
   /** 控制广播出错的上抛口——由 index 接线（要引用会话链域的 chain 与 sink）。 */
   readonly onHubError: (error: unknown) => void
   /** 广播与落库之后的旁路钩子（用于外循环边界按需刷新 git.state 等）。 */
@@ -123,7 +123,7 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
   const mcp: McpServers = createMcpServers({
     environment, cwd: workspace.defaultRoot(), signal, fetch: network.fetch,
     process: createBunProcessPort(),
-    servers: deps.savedAgent?.purpose === 'consultation' ? {} : loaded.config.mcp?.servers ?? {},
+    servers: deps.savedAgent?.readonly === true ? {} : loaded.config.mcp?.servers ?? {},
     ledger,
     ...(options.mcpTimeouts?.connectTimeoutMs === undefined
       ? {}

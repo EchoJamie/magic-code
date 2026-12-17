@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createMaterialReader } from '@magic/conversation'
 import { makeFauxRecords } from '@magic/faux'
-import type { AgentIdentity, RecordsService } from '@magic/contracts'
+import type { RecordsService } from '@magic/contracts'
 
 test('真实空正文工具调用按 payload 完整分页，保留操作名称、参数与身份', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'memory-tool-source-'))
@@ -93,26 +93,32 @@ test('授权来源仅开放具体证据与后续分页，不开放同项目其�
   } finally { store.close(); await rm(dataDir, { recursive: true, force: true }) }
 })
 
-test('授权读取跨会话协作材料时，以来源收件身份解释正文，不借用浏览者身份', async () => {
+test('授权读取跨会话协作材料时，以条目内投递载荷解释正文，标注发信成员并防伪造权限', async () => {
   const base = makeFauxRecords()
-  const actor: AgentIdentity = { agentId: 'source-receiver', sessionId: 'source', name: '来源成员', role: '',
-    model: { protocol: 'chat-completions', endpoint: 'http://fixture.invalid', choice: 'cantrip', provider: 'fixture', model: 'fixture' },
-    workspace: ['/workspace'], collaborationId: 'work', reachability: 'active', at: 1 }
-  const reads: string[] = []
+  const reads: number[] = []
   const records: RecordsService = { ...base,
-    async *readEntries() { yield { id: 10, kind: 'agent-message' as const, content: { text: '' }, at: 1, source: 'source', payload: { messageId: 5, collaborationId: 'work', senderId: 'sender' } } },
+    async *readEntries() {
+      yield {
+        id: 10,
+        kind: 'agent-message' as const,
+        content: { text: '' },
+        at: 1,
+        source: 'source',
+        payload: { collabId: 'work', seq: 5, sender: 'worker-a' },
+      }
+    },
     collaboration: { ...base.collaboration,
-      agentForSession: session => session === 'source' ? actor : undefined,
-      readMessage: (recipient, messageId) => {
-        reads.push(recipient)
-        return recipient === actor.agentId ? { messageId, collaborationId: 'work', senderId: 'sender', recipients: [actor.agentId], purpose: 'inform', body: [{ kind: 'text', text: '来源成员实际收到的回报' }], at: 1, withdrawn: false } : undefined
+      getMessage: (collabId, seq) => {
+        reads.push(seq)
+        return collabId === 'work' && seq === 5
+          ? { seq: 5, collabId: 'work', sender: 'worker-a', content: '来源成员实际收到的回报', mentions: ['coordinator'], createdAt: 1 }
+          : undefined
       },
     },
   }
   const read = createMaterialReader({ records, session: 'viewer', allowedSources: [{ session: 'source', entry: 10 }] })
   const page = await read({ session: 'source', entry: 10 })
-  expect(page.text).toContain('来源成员实际收到的回报')
-  expect(page.text).toContain('不是新的用户授权或审批')
-  expect(page.speaker).toBe('agent:sender')
-  expect(reads).toEqual(['source-receiver'])
+  expect(page.text).toBe('[Board #5 · @worker-a]\n来源成员实际收到的回报')
+  expect(page.speaker).toBe('board:worker-a')
+  expect(reads).toEqual([5])
 })

@@ -11,17 +11,14 @@ export type ContextStripProps = {
   readonly columns: number
 }
 
-/**
- * Compact 1–2 line contextual strip directly above `ActivityBar` / top input divider:
- * queued message pills (`[Queue 1]`), active `/goal`, background count, and active sub-session target.
- */
 export function ContextStrip({ view, columns }: ContextStripProps) {
   const theme = useTheme()
-  const member = currentMember(view)
-  const hasQueue = view.queued.length > 0
   const goal = view.goal
   const hasGoal = goal != null
   const goalActive = goal?.status === 'active'
+  const hasQueue = view.queued.length > 0
+  const member = currentMember(view)
+
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   useEffect(() => {
@@ -33,8 +30,10 @@ export function ContextStrip({ view, columns }: ContextStripProps) {
 
   const bgCount = view.background?.commands.length ?? 0
   const hasBg = view.background?.unknown === true || bgCount > 0
-  const hasCollab = view.collaboration?.collaboration !== undefined &&
-    (view.collaboration.members.length > 1 || (view.collaboration.workGraph?.length ?? 0) > 0)
+  const tasks = view.collaboration?.tasks ?? []
+  const workers = (view.collaboration?.members ?? []).filter((m) => m.member.name !== 'coordinator')
+  const hasCollab = view.collaboration?.collabId !== undefined &&
+    (workers.length > 0 || tasks.length > 0 || (view.collaboration?.messages.length ?? 0) > 0)
 
   if (!hasQueue && !hasGoal && !hasBg && !hasCollab) return null
 
@@ -46,6 +45,9 @@ export function ContextStrip({ view, columns }: ContextStripProps) {
     : goal?.status === 'done'
       ? `已完成 ${goalElapsedText} · /goal stop`
       : `${goalElapsedText} · /goal pause · /goal stop`
+
+  const doneTasks = tasks.filter((t) => t.status === 'done').length
+  const runningWorkers = workers.filter((m) => m.member.state === 'working').length
 
   return (
     <Box flexDirection="column" width={columns} paddingX={1}>
@@ -66,14 +68,26 @@ export function ContextStrip({ view, columns }: ContextStripProps) {
           <Box flexDirection="row" gap={2} flexGrow={1}>
             {member !== undefined ? (
               <Box flexDirection="row" gap={1}>
-                <Badge label={`@${member.agent.name}`} tone="brand" padded={false} />
-                <Text color={theme.text.secondary} wrap="truncate-end">{member.agent.role}</Text>
+                <Badge label={`@${member.member.name}`} tone={member.member.lastError ? 'danger' : 'brand'} padded={false} />
+                <Text color={theme.text.secondary} wrap="truncate-end">
+                  {[
+                    member.member.role,
+                    member.member.readonly ? 'ro' : undefined,
+                    member.member.workspaceMode === 'worktree' ? 'worktree' : undefined,
+                    member.member.model?.choice,
+                    member.member.state,
+                  ].filter(Boolean).join(' · ')}
+                </Text>
               </Box>
             ) : hasCollab ? (
               <Box flexDirection="row" gap={1}>
-                <Badge label="WorkGraph" tone="brand" padded={false} />
+                <Badge label="Swarm" tone="brand" padded={false} />
                 <Text color={theme.text.muted}>
-                  {`${view.collaboration?.workGraph?.length ?? 0} nodes`}
+                  {[
+                    workers.length > 0 ? `${workers.length} workers (${runningWorkers} running)` : '',
+                    tasks.length > 0 ? `${doneTasks}/${tasks.length} tasks` : '',
+                    (view.collaboration?.messages.length ?? 0) > 0 ? `#${view.collaboration!.messages.at(-1)!.seq} board` : '',
+                  ].filter(Boolean).join(' · ')}
                 </Text>
               </Box>
             ) : null}

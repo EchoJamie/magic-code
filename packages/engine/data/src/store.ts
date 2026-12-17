@@ -1,6 +1,5 @@
 import { createCoverageRecords } from './coverage.ts'
 import { createGoalRecords, type GoalRecords } from './goal.ts'
-import { createWorkGraphRecords, type WorkGraphRecords } from './work-graph.ts'
 import {initInputSchema,createInputRecords} from './inputs.ts'
 import type { CollaborationRecords } from '@magic/contracts'
 import { createCollaborationRecords } from './work-coordination.ts'
@@ -69,7 +68,6 @@ import { scanForRecovery, type RecoveryScan } from './recovery.ts'
 import { createIdSpace } from './ids.ts'
 import { acquireDataLock, prepareDataDir, schemaVersionOf } from './bootstrap.ts'
 import { createRunRecords } from './runs.ts'
-import { createLedgerRecords } from './ledger.ts'
 import { createWorktreeStore } from './worktrees.ts'
 import {
   ENTRIES_TABLE,
@@ -114,9 +112,8 @@ function sessionSelect(where = ''): string {
   return `SELECT s.id, COALESCE((SELECT MAX(e.at) FROM ${ENTRIES_TABLE} e WHERE e.session=s.id), s.at) AS at,
     s.title, s.workspace, COALESCE(root.archived, s.archived) AS archived, s.model, s.model_provider
     FROM ${SESSIONS_TABLE} s
-    LEFT JOIN ledger_members agent ON agent.session=s.id
-    LEFT JOIN ledgers collaboration ON collaboration.id=agent.ledger
-    LEFT JOIN ${SESSIONS_TABLE} root ON root.id=collaboration.origin_session
+    LEFT JOIN collab_members member ON member.session_id=s.id
+    LEFT JOIN ${SESSIONS_TABLE} root ON root.id=member.collab_id
     ${where} ORDER BY at DESC, s.id ASC`
 }
 
@@ -198,8 +195,6 @@ export type RecordsStore = {
   /** 注意事项与记录共库；读取不标读，确认只作用于具体事项 id。 */
   readonly attention: AttentionStore
   readonly collaboration: CollaborationRecords
-  /** 协作账本——独立记录流，成员记录引用它（见 `ledger.ts`）。 */
-  readonly ledger: import('./ledger.ts').LedgerRecords
   /** 执行状态与恢复索引——不是会话事实（见 `runs.ts` 头注）。 */
   readonly runs: import('./runs.ts').RunRecords
   /**
@@ -318,8 +313,6 @@ export type RecordsStore = {
   writePlan(session: SessionId, snapshot: PlanSnapshot): void
   /** /goal 外部观测监工的持久面——目标状态与判决轨迹（会话级；见 goal.ts）。 */
   goal: GoalRecords
-  /** 工作图持久面——节点事实、就绪计算与交付核验记录（见 work-graph.ts）。 */
-  workGraph: WorkGraphRecords
   /** Project 与 Git Worktree 台账（schema v6 起）。 */
   worktrees: import('@magic/contracts').WorktreeStore
   /**
@@ -371,7 +364,7 @@ export function prepareRecordsDir(dataDir: string): void {
   if (version === SCHEMA_VERSION) return
   const releaseLock = acquireDataLock(dir)
   try {
-    if (version === '3' || version === '4' || version === '5' || version === '6' || version === '7' || version === '8' || version === '9') {
+    if (version === '3' || version === '4' || version === '5' || version === '6' || version === '7' || version === '8' || version === '9' || version === '10') {
       const db = new Database(databasePath)
       try { initSchema(db, databasePath) } finally { db.close() }
       return
@@ -409,7 +402,6 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   const blobs = createBlobStore(blobsDir)
   const attention = createAttentionStore(db)
   const runs = createRunRecords(db)
-  const ledger = createLedgerRecords(db)
   const worktrees = createWorktreeStore(db)
 
   // —— T1.1b：引擎受理首条输入时的建行/锚定口（workspace 留 NULL，由执行者 assembled 一次性锚定）——
@@ -516,9 +508,8 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   const selectArchiveRoot = db.query<{ id: string; archived: number }, [string]>(`
     SELECT COALESCE(root.id, s.id) AS id, COALESCE(root.archived, s.archived) AS archived
     FROM ${SESSIONS_TABLE} s
-    LEFT JOIN ledger_members agent ON agent.session=s.id
-    LEFT JOIN ledgers collaboration ON collaboration.id=agent.ledger
-    LEFT JOIN ${SESSIONS_TABLE} root ON root.id=collaboration.origin_session
+    LEFT JOIN collab_members member ON member.session_id=s.id
+    LEFT JOIN ${SESSIONS_TABLE} root ON root.id=member.collab_id
     WHERE s.id=?`)
   const updateArchived = db.query<never, [number, string]>(`UPDATE ${SESSIONS_TABLE} SET archived=? WHERE id=?`)
   const setSessionArchived = db.transaction((session: SessionId, archived: boolean): void => {
@@ -926,11 +917,9 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   return {
     paths: { database: databasePath, blobs: blobsDir },
     goal: createGoalRecords(db),
-    workGraph: createWorkGraphRecords(db),
     worktrees,
     attention,
     collaboration,
-    ledger,
     runs,
 
     serviceFor(session: SessionId): RecordsService {

@@ -93,12 +93,43 @@ test('单会话只给一句提示，真正展开才注完整协作指导', async
   expect(plain).toContain(COLLABORATION_HINT)
   expect(plain).not.toContain('收到结果要核验')
   const collab = await collaborationPrompt('base', boundary())
-  expect(collab).toContain('收到结果要核验')
-  expect(collab).toContain('git add -A')
-  expect(collab).toContain('git add .')
+  expect(collab).toBe('base\n\n当前职责：验证。')
+  expect(collab).not.toContain('git add -A')
 })
 
-test('共同补充发布失败如实保留已落账原文，归还原ref且不请求模型', async () => {
+test('用户打断插入（consumeInserts）优先于 worker board 消费且不中止已发起工具', async () => {
+  const order: string[] = []
+  let boardNotified = false
+  const stage = makeStage({
+    turns: [
+      { toolCalls: [{ name: 'exec', args: { command: 'step-1' } }] },
+      { text: '先按用户新指令调整' },
+    ],
+    handlers: { exec: () => { boardNotified = true; return { ok: true, output: 'step-1 ok' } } },
+  })
+  const runtime = makeLoopRuntime(stage, {
+    consumeInserts: async () => {
+      order.push('user-insert')
+      return false
+    },
+    collaboration: boundary({
+      consume: async () => {
+        order.push('board-consume')
+        const was = boardNotified
+        boardNotified = false
+        return was
+      },
+    }),
+  })
+  expect(await agentLoop(runtime, { text: '初始任务' }, new AbortController().signal)).toBe('settled')
+  // Turn1 prepareModelContext: user-insert 先于 board-consume；工具批间 gateToolBatch 不触发 user-insert；
+  // Turn2 prepareModelContext: user-insert 再次严格先于 board-consume 执行。
+  expect(order.slice(0, 2)).toEqual(['user-insert', 'board-consume'])
+  expect(order[2]).toBe('board-consume')
+  expect(order.slice(3, 5)).toEqual(['user-insert', 'board-consume'])
+})
+
+test('补充发布失败如实保留已落账原文，归还原ref且不请求模型', async () => {
   const stage = makeStage({ turns: [{ text: '不应请求模型' }] })
   const service = createConversationSession({ session: 's',  prompt: stage.promptVars,
     gateway: stage.gateway, tools: stage.toolDomain, records: stage.records, sink: stage.sink, stamper: stage.stamper,

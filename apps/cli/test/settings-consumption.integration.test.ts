@@ -12,7 +12,7 @@ test('原生保存后新成员采用新档位与独立思考，入口和已有�
     if (call.model === 'member-model') { await held.promise; return { text: '原成员保留原组合' } }
     if (call.model === 'descendant-model') { await newHeld.promise; return { text: '新角色采用已保存档位' } }
     if (call.index === 0) return spawnMember
-    if (call.index === 2) return { tool: 'create_agent', args: { operationId: 'u116-new-member', name: '新审查者', role: 'reviewer', responsibility: '检查新配置的实际消费', scope: '只读设置事实', body: [{ kind: 'text', text: '依据当前配置独立检查' }] } }
+    if (call.index === 2) return { tool: 'agent', args: { action: 'spawn', name: 'reviewer-a', role: 'reviewer', brief: '依据当前配置独立检查新配置的实际消费' } }
     return { text: '入口仍保持 entry-model' }
   })
   const identity = f.manager.identity
@@ -45,20 +45,24 @@ test('原生保存后新成员采用新档位与独立思考，入口和已有�
     expect((await request({ type: 'role.save', id: 'reviewer', role: { name: '审查者', instructions: '根据实际依据审查', tools: [], model: { choice: 'spell', reasoning: { mode: 'off' } } } })).error).toBeUndefined()
     expect((await request({ type: 'prefs.set', motionStyle: 'off' })).error).toBeUndefined()
     await f.wait('动态偏好采用', () => f.events.some(e => e.kind === 'prefs.state' && e.data.spinnerStyle === 'off'))
-    const current = f.store.collaboration.getAgent(oldMember.agentId)!
-    expect(current.model.model).toBe('member-model'); expect(current.model.choice).toBe('spell')
+    const current = f.store.collaboration.getMember(f.collaboration()!.collabId, oldMember.name)!
+    expect(current.model?.model).toBe('member-model'); expect(current.model?.choice).toBe('spell')
     expect(f.requests('descendant-model')).toHaveLength(0)
     await f.wait('入口空闲可接下一项', () => f.manager.runs().find(one => one.session === f.session())?.state === 'idle')
     f.client.send({ type: 'input.submit', text: '再按 reviewer 角色创建一个成员检查。' })
     await f.wait('新成员出站采用已保存型号', () => f.requests('descendant-model').length === 1)
     const fresh = f.members().find(one => one.role === 'reviewer')!
-    expect(fresh.model.choice).toBe('spell'); expect(fresh.model.reasoning).toEqual({ mode: 'off' })
+    expect(fresh.model?.choice).toBe('spell'); expect(fresh.model?.reasoning).toEqual({ mode: 'off' })
     const body = f.requests('descendant-model')[0]!.body
     expect(body.reasoning_effort).toBe('none')
     const toolNames = (body.tools as { function: { name: string } }[]).map(tool => tool.function.name)
-    expect(toolNames).toEqual(['read', 'write', 'edit', 'grep', 'glob', 'ls', 'plan', 'consult_arcane', 'agent_list', 'agent_output', 'send_message', 'deliver_work', 'respond_task']) // delegate 对齐子执行者：屏蔽 create_agent / stop_agent / work_graph / background_*；自身笔记和计划可用。
+    expect(toolNames).toContain('board')
+    expect(toolNames).toContain('plan')
+    expect(toolNames).not.toContain('agent')
+    expect(toolNames).not.toContain('background_stop')
+    expect(toolNames).not.toContain('background_wait')
     expect(f.requests('member-model')).toHaveLength(1); expect(f.requests('entry-model').length).toBeGreaterThanOrEqual(3)
-    expect(f.store.collaboration.getAgent(f.collaboration()!.coordinatorId)?.model.model).toBe('entry-model')
+    expect(f.store.collaboration.getMember(f.collaboration()!.collabId, 'coordinator')?.model?.model).toBe('entry-model')
     const evidence = process.env['MAGIC_SETTINGS_EVIDENCE']
     if (evidence) writeFileSync(evidence, JSON.stringify({ entry: 'native.settings.apply → manager → actual member executor → local HTTP', existingModel: current.model, newModel: fresh.model, requests: f.calls.map(({model,body}) => ({model, thinking:body.thinking, reasoning_effort:body.reasoning_effort, toolCount:Array.isArray(body.tools)?body.tools.length:0})), baseChangeBlocked:true, preferencesAdopted:true }, null, 2))
   } finally { held.release(); newHeld.release(); link.close(); await f.close() }

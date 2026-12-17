@@ -782,11 +782,6 @@ enum AppLanguage: String, CaseIterable {
             .toggleGoal(request: request, serviceInstance: service, session: session, action: action, text: text, nodeId: nodeId)
         }
     }
-    func resolveCollaboration(session: String, delegation: Int, action: String, nodeId: String? = nil) {
-        sendGovernanceRequest { request, service in
-            .resolveCollaboration(request: request, serviceInstance: service, session: session, delegation: delegation, action: action, nodeId: nodeId)
-        }
-    }
     func readOfflineCluster() {
         guard !isCurrent else { return }
         let url: URL

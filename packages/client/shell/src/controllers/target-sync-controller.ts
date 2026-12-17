@@ -117,7 +117,7 @@ export function createTargetSyncController(deps: TargetSyncControllerDeps) {
   /** 无会话期间在本地窗口记录模型选择；有会话时返回 false 交由内核切换。 */
   const chooseInWindow = (request: ModelSwitchRequest): boolean => {
     const view = deps.getView()
-    if (view.sessionId !== null || view.collaboration?.collaboration !== undefined) return false
+    if (view.sessionId !== null || view.collaboration?.collabId !== undefined) return false
     const choice = request.choice ?? view.modelChoice?.choice
     const reasoning = request.reasoning ?? view.modelChoice?.reasoning
     const configured = choice === undefined ? undefined : view.configuredModels[choice]
@@ -370,7 +370,7 @@ export function createTargetSyncController(deps: TargetSyncControllerDeps) {
     const view = deps.getView()
     const forHere =
       notice.session === view.sessionId ||
-      view.collaboration?.members.some((one) => one.agent.sessionId === notice.session) === true
+      view.collaboration?.members.some((one) => one.member.sessionId === notice.session) === true
     if (!forHere) {
       deps.commit({
         ...view,

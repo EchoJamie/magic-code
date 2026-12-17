@@ -80,7 +80,7 @@ export function createTaskExitController(deps: TaskExitControllerDeps) {
   const workInFlight = (view: ShellView = deps.getView()): boolean => {
     if (view.status.state === 'lost' || isTargetOffline(view)) return false
     if (inFlight(view)) return true
-    const memberSessions = new Set(view.collaboration?.members.map((one) => one.agent.sessionId) ?? [])
+    const memberSessions = new Set(view.collaboration?.members.map((one) => one.member.sessionId) ?? [])
     return view.runs.some((one) => memberSessions.has(one.session) && ACTIVE_RUN_STATES.has(one.state))
   }
 
@@ -90,12 +90,12 @@ export function createTaskExitController(deps: TaskExitControllerDeps) {
     const id = view.sessionId
     const row = id === null ? undefined : view.runs.find((one) => one.session === id)
     if (row !== undefined && (row.background ?? 0) > 0) return true
-    const memberSessions = new Set(view.collaboration?.members.map((one) => one.agent.sessionId) ?? [])
+    const memberSessions = new Set(view.collaboration?.members.map((one) => one.member.sessionId) ?? [])
     return view.runs.some((one) => memberSessions.has(one.session) && ACTIVE_RUN_STATES.has(one.state))
   }
 
   const heavyScope = (view: ShellView = deps.getView()): StopScope =>
-    currentMember(view) === undefined ? 'collaboration' : 'delegation'
+    currentMember(view) === undefined ? 'collaboration' : 'worker'
 
   const stopExitClock = (): void => {
     if (exitArmTimer === undefined) return
@@ -126,14 +126,14 @@ export function createTaskExitController(deps: TaskExitControllerDeps) {
       ? TASK_ROWS
       : [
           {
-            label: '停止这份委派',
-            meta: '停止该委派及其派生闭包；其他委派保留',
+            label: '停止该成员',
+            meta: '停止该成员执行；其他成员与未合入 worktree 保留',
             current: false,
             value: 'stop',
             oneLine: true,
           },
           { label: '转到后台', meta: '退出界面，任务继续运行', current: false, value: 'background', oneLine: true },
-          { label: '停止并退出', meta: '停止这份委派并退出 Magic', current: false, value: 'stop-exit', oneLine: true },
+          { label: '停止并退出', meta: '停止该成员并退出 Magic', current: false, value: 'stop-exit', oneLine: true },
         ]
 
   const taskPickerOf = (view: ShellView, asked: boolean, selected = 0): Picker => ({
@@ -304,8 +304,8 @@ export function createTaskExitController(deps: TaskExitControllerDeps) {
     const view = deps.getView()
     const sub = currentMember(view)
     const title =
-      report.scope === 'delegation' && sub !== undefined && report.session === view.sessionId
-        ? `${sub.agent.name} · 委派「${sub.delegation?.scope ?? sub.agent.responsibility ?? sub.agent.role}」及派生闭包`
+      report.scope === 'worker' && sub !== undefined && report.session === view.sessionId
+        ? `@${sub.member.name}${sub.member.role ? ` (${sub.member.role})` : ''}`
         : report.scope === 'collaboration' && view.collaboration !== undefined && report.session === view.sessionId
           ? `${deps.nameOfSession(report.session)} · 整件工作（入口与全部协作者）`
           : deps.nameOfSession(report.session)

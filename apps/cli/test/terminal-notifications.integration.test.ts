@@ -99,14 +99,11 @@ test('通知按具体会话绑定：切换、clear、多窗口、结束后仍查
 
     const records = store.collaboration
     const model = { protocol: 'chat-completions' as const, endpoint: 'https://models.example/v1', choice: 'cantrip' as const, provider: 'test', model: 'test' }
-    const origin = { sessionId: 'a', entryId: store.serviceFor('a').appendEntry({ kind: 'user', content: { text: '原工作' }, at: 2 }) }
-    const coordinator = records.registerAgent({ operationId: 'register', sessionId: 'a', name: '协调', role: '', model, at: 3 })
-    records.openCollaboration(coordinator.agentId, { operationId: 'open', origin, at: 4 })
+    store.serviceFor('a').appendEntry({ kind: 'user', content: { text: '原工作' }, at: 2 })
+    const coordinator = records.ensureCoordinator({ collabId: 'a', sessionId: 'a', model, at: 3 })
     for (const sessionId of ['c', 'd']) {
-      records.spawn(coordinator.agentId, { operationId: `spawn:${sessionId}`, sessionId, name: sessionId, role: '', model,
-        body: [{ kind: 'text', text: '独立责任' }], scope: sessionId, source: origin, authorization: [origin], at: 5 })
+      records.registerWorker({ collabId: coordinator.collabId, name: sessionId, sessionId, model, at: 5 })
       store.setSessionTitle(sessionId, sessionId, 5)
-
     }
     await connect('c')
     const memberView = await inspect('a')

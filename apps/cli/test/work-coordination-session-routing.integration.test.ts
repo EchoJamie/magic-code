@@ -4,8 +4,7 @@ import { collaborationRuntime, requestText, spawnMember } from './run-work-coord
 test('读取旧协作与clear并发：迟到快照不能把新工作接回旧协作', async () => {
   const f = await collaborationRuntime('clear-query-race', call => {
     if (call.model === 'entry-model') return call.index === 0 ? spawnMember : { text: '本轮交代已处理' }
-    if (call.index === 0) return { tool: 'respond_task', args: { operationId: 'accept',
-      delegation: f.delegation()!.delegationId, response: 'accept' } }
+    if (call.index === 0) return { tool: 'board', args: { action: 'post', content: '成员独立推进并等待补充' } }
     return { text: '成员独立推进' }
   })
   try {
@@ -25,7 +24,7 @@ test('读取旧协作与clear并发：迟到快照不能把新工作接回旧协
       if (switched() && event.kind === 'collaboration.view' && event.data.originSession === oldSession) staleViews.push(event.data.originSession)
     })
     // 两条命令连续发出：第一条只读尚在装配结果，第二条已经切换目标。
-    f.client.send({ type: 'collaboration.read', member: member.agentId })
+    f.client.send({ type: 'collaboration.read', member: member.sessionId })
     f.client.send({ type: 'session.new' })
     await f.wait('已清空当前工作', () => targets.at(-1) === null && f.shell.getView().sessionId === null)
     expect(switched()).toBe(true)
@@ -36,8 +35,7 @@ test('读取旧协作与clear并发：迟到快照不能把新工作接回旧协
     await f.wait('新交代进入独立请求并确认新会话', () => f.requests().length === 3 && f.session() !== null && f.session() !== oldSession)
     expect(requestText(f.requests()[2])).toContain('NEW_WORK_ONLY')
     expect(requestText(f.requests()[2])).not.toContain('OLD_WORK_ORIGIN')
-    expect(f.store.collaboration.collaborationForSession(f.session()!)).toBeUndefined()
-    expect(f.store.collaboration.listConstraints(work.collaborationId)).toEqual([])
-    expect(f.store.collaboration.listMembers(work.collaborationId)).toHaveLength(2)
+    expect(f.store.collaboration.collabForSession(f.session()!)).toBeUndefined()
+    expect(f.store.collaboration.listMembers(work.collabId)).toHaveLength(2)
   } finally { await f.close() }
 }, 30000)

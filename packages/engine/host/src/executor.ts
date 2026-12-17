@@ -547,11 +547,10 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
           rejectPendingInputs(archived ? 'archived' : 'closing')
           return
         }
-        // **不 void 掉**（P0 修复）：串行排队 ＋ 生命周期跟踪——失败落诊断（账本行留 pending，
-        // 对账器会再敲门），收尾路径等它落定，不再留下没人认领的在途消费。
-        const shared = message.t === 'collaboration.input' && message.shared === true
+        // **不 void 掉**（P0 修复）：串行排队 ＋ 生命周期跟踪——失败落诊断（看板消费由
+        // 边界原子完成），收尾路径等它落定，不再留下没人认领的在途消费。
         consumption = consumption
-          .then(() => assembly.consumeLedgerInputs(shared))
+          .then(() => assembly.consumeLedgerInputs())
           .catch(error => { diagnosticLog?.write('warn', 'consume.ledger-inputs.failed', { reason: String(error) }) })
         trackOperation(consumption)
         return

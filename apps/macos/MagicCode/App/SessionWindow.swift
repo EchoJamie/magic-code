@@ -8,7 +8,7 @@ import AppKit
         var title: String {
             switch self {
             case .conversation: return "对话动态"
-            case .workGraph: return "工作图与成员"
+            case .workGraph: return "协作看板"
             case .plan: return "计划笔记"
             case .memory: return "记忆与知识"
             }
@@ -65,7 +65,7 @@ import AppKit
     private var materialTarget: (source: MemorySource, path: String?, inputRef: String?)?
     @Published var historyExpanded = false
     @Published private(set) var memberSession: String?
-    @Published var selectedWorkNodeId: String?
+    @Published var selectedBoardTaskId: String?
     @Published private(set) var governanceBusy = false
     @Published var rename: String?
     var send: ((NativeRequest) -> Void)?
@@ -294,14 +294,14 @@ import AppKit
         return detailWork
     }
 
-    var selectedWorkNode: NativeWorkNode? {
-        guard let selectedWorkNodeId else { return nil }
-        return detailWork?.workGraph?.nodes.first(where: { $0.nodeId == selectedWorkNodeId })
+    var selectedBoardTask: NativeBoardTask? {
+        guard let selectedBoardTaskId else { return nil }
+        return detailWork?.board?.tasks.first(where: { $0.id == selectedBoardTaskId })
     }
 
-    func selectWorkNode(_ nodeId: String?) {
-        selectedWorkNodeId = nodeId
-        if nodeId != nil {
+    func selectBoardTask(_ taskId: String?) {
+        selectedBoardTaskId = taskId
+        if taskId != nil {
             inspectorVisible = true
         }
     }
@@ -429,7 +429,7 @@ import AppKit
             openedNodeId = targetNodeId
             self.route = route; readNotice = nil; visibleNotice = nil; historyExpanded = true
             search = ""; workspace = []; nodeFilter = ""; selection = routeMatchesBase ? [targetKey] : []; selectionAfterRefresh = nil
-            entries = []; events = []; detailWork = routeMatchesBase ? work(for: targetKey.session, nodeId: targetKey.nodeId) : nil; rename = nil; memberSession = nil; selectedWorkNodeId = nil
+            entries = []; events = []; detailWork = routeMatchesBase ? work(for: targetKey.session, nodeId: targetKey.nodeId) : nil; rename = nil; memberSession = nil; selectedBoardTaskId = nil
             historyRequest = nil; inspectRequest = nil; reading = false; next = nil; done = false; historyError = nil
             locate()
         } else {
@@ -451,7 +451,7 @@ import AppKit
         archived = false
         catalogFilter = .all
         selectedTab = .conversation
-        selectedWorkNodeId = nil
+        selectedBoardTaskId = nil
         compactDetail = true
         selectionAfterRefresh = nil
         selection = [targetKey]
@@ -505,7 +505,7 @@ import AppKit
         }
         openedNodeId = normalizedNodeId(selectedKey?.nodeId)
         resetMemory()
-        inspectRequest = nil; readNotice = nil; memberSession = nil; selectedWorkNodeId = nil
+        inspectRequest = nil; readNotice = nil; memberSession = nil; selectedBoardTaskId = nil
         entries = []; events = []; next = nil; done = false; historyError = nil; historyRequest = nil; reading = false; historyRetries = 0; rename = nil; visibleNotice = nil
         detailWork = selectedKey.flatMap { work(for: $0.session, nodeId: $0.nodeId) }
         inspectSelection()
@@ -656,13 +656,6 @@ import AppKit
         let nodeId = activeNodeId
         sendGovernance(request: request) { service in
             .toggleGoal(request: request, serviceInstance: service, session: session, action: action, text: text, nodeId: nodeId)
-        }
-    }
-
-    func resolveCollaboration(session: String, delegation: Int, action: String, request: String = UUID().uuidString) {
-        let nodeId = activeNodeId
-        sendGovernance(request: request) { service in
-            .resolveCollaboration(request: request, serviceInstance: service, session: session, delegation: delegation, action: action, nodeId: nodeId)
         }
     }
 
@@ -1124,7 +1117,7 @@ struct SessionWindow: View {
                                         .foregroundStyle(MagicStyle.accent)
                                         .lineLimit(1)
                                 }
-                                if let graph = liveWork?.workGraph, let badge = WorkGraphLayout.progressBadgeText(graph) {
+                                if let board = liveWork?.board, let badge = WorkGraphLayout.progressBadgeText(board) {
                                     Text("· \(badge)").lineLimit(1)
                                 }
                                 if row.terminalOpen {
@@ -1457,90 +1450,38 @@ struct SessionWindow: View {
     @ViewBuilder
     private func workGraphTab(_ row: NativeSession) -> some View {
         let liveWork = model.work(for: row.id, nodeId: row.remoteNodeId)
-        let graph = liveWork?.workGraph
-        let deliveries = liveWork?.pendingDeliveries ?? []
+        let board = liveWork?.board
         let members = liveWork?.members ?? []
-        let retiredMembers = members.filter { $0.retired == true || ($0.retired == nil && $0.state != .running && $0.state != .waiting && $0.state != .stopping) }
-        let retiredIds = Set(retiredMembers.map(\.id))
-        let activeMembers = members.filter { !retiredIds.contains($0.id) }
+        let stoppedMembers = members.filter { $0.collabState == .stopped || ($0.collabState == nil && $0.state == .stopped) }
+        let stoppedIds = Set(stoppedMembers.map(\.id))
+        let activeMembers = members.filter { !stoppedIds.contains($0.id) }
         let queuedCount = liveWork?.queuedInputs ?? 0
         let bgValue = liveWork?.background ?? row.background
 
-        if let graph, !graph.nodes.isEmpty {
-            WorkGraphTopologyView(graph: graph, selectedNodeId: model.selectedWorkNodeId) { node in
-                model.selectWorkNode(node.nodeId)
+        if let board, !board.tasks.isEmpty {
+            WorkGraphTopologyView(board: board, selectedTaskId: model.selectedBoardTaskId) { task in
+                model.selectBoardTask(task.id)
             }
-        } else if members.isEmpty {
-            SettingsCard(title: "工作图与协作成员") {
-                Text("当前会话尚未建立工作图，也尚未派遣协作成员。")
+        } else if board == nil && members.isEmpty {
+            SettingsCard(title: "协作看板与成员") {
+                Text("当前会话尚未建立协作看板，也尚未派遣协作成员。")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
 
-        if !deliveries.isEmpty {
-            SettingsCard(title: "待处理交付（\(deliveries.count)）") {
-                ForEach(deliveries) { delivery in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(delivery.memberName).font(.callout.weight(.medium))
-                            if let nodeId = delivery.nodeId {
-                                MagicBadge(text: nodeId, color: MagicStyle.accent)
-                            }
-                            Spacer()
-                            if let deliveredAt = delivery.deliveredAt {
-                                Text(Date(timeIntervalSince1970: deliveredAt / 1000), style: .relative)
-                                    .font(.caption2).foregroundStyle(.tertiary)
-                            }
-                        }
-                        Text("职责: \(delivery.scope)")
-                            .font(.caption).foregroundStyle(.secondary)
-                        if let conclusion = delivery.conclusion, !conclusion.isEmpty {
-                            Text(conclusion)
-                                .font(.callout)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                        }
-                        if let artifacts = delivery.artifacts, !artifacts.isEmpty {
-                            Text("产物: \(artifacts.joined(separator: ", "))")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 8) {
-                            Button("认收") {
-                                model.resolveCollaboration(session: row.id, delegation: delivery.delegationId, action: "receive")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(!model.online || model.governanceBusy)
-                            .accessibilityIdentifier("delivery-receive-\(delivery.delegationId)")
-
-                            Button("放弃", role: .destructive) {
-                                model.resolveCollaboration(session: row.id, delegation: delivery.delegationId, action: "abandon")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(!model.online || model.governanceBusy)
-                            .accessibilityIdentifier("delivery-abandon-\(delivery.delegationId)")
-
-                            Spacer()
-                        }
-                        .padding(.top, 2)
-                    }
-                    .padding(.vertical, 4)
-                    if delivery.id != deliveries.last?.id { Divider() }
-                }
-            }
-        }
-
         if !activeMembers.isEmpty {
-            SettingsCard(title: "活跃成员（\(activeMembers.count)）") {
+            SettingsCard(title: "协作成员（\(activeMembers.count)）") {
                 ForEach(activeMembers) { member in memberRow(member) }
             }
         }
 
-        if !retiredMembers.isEmpty {
-            SettingsCard(title: "已退役成员（\(retiredMembers.count)）") {
-                ForEach(retiredMembers) { member in memberRow(member) }
+        if let board {
+            BoardMessagesCard(messages: board.messages)
+        }
+
+        if !stoppedMembers.isEmpty {
+            SettingsCard(title: "已停止成员（\(stoppedMembers.count)）") {
+                ForEach(stoppedMembers) { member in memberRow(member) }
             }
         }
 
@@ -1557,18 +1498,38 @@ struct SessionWindow: View {
     }
 
     private func memberRow(_ member: NativeMember) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        let badges = WorkGraphLayout.memberBadges(member)
+        let badgeTitle = member.collabState?.title ?? member.state.title
+        let badgeColor = member.collabState?.color ?? member.state.color
+
+        return HStack(alignment: .top, spacing: 10) {
             Text(member.state.mark).foregroundStyle(member.state.color)
             VStack(alignment: .leading, spacing: 3) {
-                HStack {
+                HStack(spacing: 6) {
                     Text(member.name).font(.callout.weight(.medium))
-                    MagicBadge(text: member.retired == true ? "已退役" : member.state.title, color: member.retired == true ? .secondary : member.state.color)
+                    MagicBadge(text: badgeTitle, color: badgeColor)
+                    ForEach(badges, id: \.self) { badge in
+                        MagicBadge(text: badge, color: .secondary)
+                    }
+                }
+                if let worktreePath = member.worktreePath, !worktreePath.isEmpty {
+                    Text("Worktree: \(worktreePath)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
                 if let action = member.action, action != member.state.title {
                     Text(action).font(.caption).foregroundStyle(.secondary)
                 }
                 if let reason = member.reason, reason != member.action, reason != member.state.title {
                     Text(reason).font(.caption).foregroundStyle(.secondary)
+                }
+                if let lastError = member.lastError, !lastError.isEmpty {
+                    Label(lastError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(MagicStyle.danger)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer()
@@ -1715,10 +1676,11 @@ struct SessionWindow: View {
                     Button { model.inspectorVisible = false } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
                 }
 
-                if let node = model.selectedWorkNode {
-                    WorkNodeInspectorCard(
-                        node: node,
-                        onClear: { model.selectWorkNode(nil) },
+                if let task = model.selectedBoardTask {
+                    WorkTaskInspectorCard(
+                        task: task,
+                        members: model.detailWork?.members ?? [],
+                        onClear: { model.selectBoardTask(nil) },
                         onOpenMemberSession: { session in model.chooseMember(session) }
                     )
                 }

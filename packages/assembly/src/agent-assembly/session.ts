@@ -48,8 +48,6 @@ import { dirname, join } from 'node:path'
 import type { bindModelChoice } from '@magic/host'
 import { createBackgroundSession } from '../background-session.ts'
 import { createCollaborationBoundary } from '../work-coordination-boundary.ts'
-import { verifyDelivery } from '../delivery-verify.ts'
-import { validateWorkGraph } from '@magic/contracts'
 import type { LoadedConfig } from '@magic/state'
 import { noModelRefusal } from '@magic/host'
 import type { WorkEnvironment } from '@magic/host'
@@ -104,26 +102,18 @@ export function createAgentSession(input: {
   sandbox: Sandbox
   projectRules: ProjectRules
   skills: Skills
-  /** 工作树工具宿主机桥接（按会话接入；咨询身份不注册）。 */
+  /** 工作树工具宿主机桥接（按会话接入；仅协调者/普通会话注册）。 */
   worktree?: WorktreeToolHost | undefined
   /** AI 标题写面（可选）——生产入口接 `recordsStore.setSessionTitle`；不接＝不做（既有用例不受影响）。 */
   setTitle: ((session: SessionId, title: string, at: Timestamp) => void) | undefined
   /** /goal 持久面（可选）——生产入口接 `recordsStore.goal`；不接＝这条会话不做 /goal。 */
   goal: import('@magic/contracts').GoalStore | undefined
-  /** 工作图最小面（可选）——生产入口接 `recordsStore.workGraph`；停轮轻协议判据＋factory 模板。 */
-  workGraph?: {
-    readonly nodeByAgent: (agentId: string) => import('@magic/contracts').WorkNode | undefined
-    readonly listNodes: (collaborationId: string) => readonly import('@magic/contracts').WorkNode[]
-    readonly isAuthorized?: (collaborationId: string) => boolean
-    readonly verificationsFor?: (delegationId: string) => readonly import('@magic/contracts').DeliveryVerification[]
-  } | undefined
   materials: Materials
   mcpTools: () => readonly ToolDefinition[]
   model: {
     create: (selection: AgentModelConfig | undefined, stamper: EventStamper) => ModelRegistry | undefined
     cantrip: (stamper: EventStamper) => ReturnType<typeof bindModelChoice>
     canDistill: () => boolean
-    canConsult?: () => boolean
     connections: () => number
     /** 网页服务读数（U94）——每次工具调用现取；未配置 / 缺凭据给一句可处置的话。 */
     webSource: () => WebServiceRef
@@ -136,13 +126,9 @@ export function createAgentSession(input: {
     signal, network, executionId, backgroundRuns,
     sandbox, projectRules, skills, materials, mcpTools, model, goal,
   } = input
-  const identity = recordsStore.collaboration.agentForSession(session)
-  if (identity !== undefined) {
-    if (JSON.stringify(identity.workspace) !== JSON.stringify(workspace.roots())) {
-      throw new Error('成员工作区与本执行实例不同——须在成员持久工作区接回')
-    }
-  }
-  const consulting = identity?.purpose === 'consultation'
+  const identity = recordsStore.collaboration.getMemberBySession(session)
+  const isWorker = identity !== undefined && identity.name !== 'coordinator'
+  const isReadonlyWorker = isWorker && identity.readonly
   const records = recordsStore.serviceFor(session)
   const notes = createWorkingNotes(input.magic.base, session)
   const noteToolNames = ['read', 'write', 'edit', 'ls', 'grep', 'glob']
@@ -184,37 +170,29 @@ export function createAgentSession(input: {
     records,
     session,
   })
-  const origin = consulting && identity.createdBy !== undefined ? recordsStore.collaboration.getAgent(identity.createdBy) : undefined
-  if (consulting && origin === undefined) throw new Error('咨询缺少可信的发起会话')
-  const originRole = origin?.role ? loaded.config.agentRoles?.[origin.role] : undefined
-  if (origin?.role && originRole === undefined) throw new Error(`未知发起角色「${origin.role}」`)
-  const sourceReader = origin === undefined ? planReader : createPlanReader({
-    records: recordsStore.serviceFor(origin.sessionId), session: origin.sessionId,
-  })
-  const planTools = definePlanTools(sourceReader, { writable: !consulting })
+  const planTools = definePlanTools(planReader, { writable: !isReadonlyWorker })
   const currentRole = (): AgentRoleConfig | undefined => {
-    const actor = recordsStore.collaboration.agentForSession(session)
-    if (actor?.purpose === 'consultation' || !actor?.role) return undefined
+    const actor = recordsStore.collaboration.getMemberBySession(session)
+    if (!actor?.role) return undefined
     const role = Object.hasOwn(loaded.config.agentRoles ?? {}, actor.role) ? loaded.config.agentRoles?.[actor.role] : undefined
     if (role === undefined) throw new Error(`未知角色「${actor.role}」`)
     return role
   }
-  const boundWorkNode = identity === undefined ? undefined : (input.workGraph ?? recordsStore.workGraph)?.nodeByAgent(identity.agentId)
-  const initialProfile = resolveAgentProfile({
-    identity, workNode: boundWorkNode, consulting, originRoleTools: originRole?.tools,
-  })
-  const profileOf = () => resolveAgentProfile({
-    identity, workNode: boundWorkNode, consulting, roleTools: currentRole()?.tools, originRoleTools: originRole?.tools,
-  })
+  const initialProfile = resolveAgentProfile({ member: identity })
+  const profileOf = () => {
+    const member = recordsStore.collaboration.getMemberBySession(session)
+    const role = member?.role && Object.hasOwn(loaded.config.agentRoles ?? {}, member.role)
+      ? loaded.config.agentRoles?.[member.role]
+      : undefined
+    return resolveAgentProfile({ member, roleTools: role?.tools })
+  }
   const coordination = collaboration === undefined ? undefined : createCollaborationBoundary({
-    records: recordsStore.collaboration, workGraph: input.workGraph ?? recordsStore.workGraph, session, runId: executionId,
+    records: recordsStore.collaboration,
+    session,
     ownNoteCall,
     model: () => opened.models?.current() as AgentModelConfig | undefined,
-    tools: () => tools.definitions().map(tool => tool.name),
-    now, changed: () => collaborationChanged?.(),
-    // **账本写经帧**（T2.2）：装配接了协作通道（executor 形态）就走 engine 唯一写者；
-    // 直写留给单机 cli 形态（engine 与执行者同体）。
-    ...(collaboration === undefined ? {} : { write: request => collaboration(session, request) }),
+    now,
+    changed: () => collaborationChanged?.(),
   })
   const background = !initialProfile.enableBackground || backgroundRuns === undefined ? undefined : createBackgroundSession({
     runs: backgroundRuns, session, execution: executionId,
@@ -234,78 +212,12 @@ export function createAgentSession(input: {
       return accepted
     },
   })
-  /** 薄证据核对：`sessionId#entryId` 形制的引用在账上是否存在（核验器无工具，核对在装配侧）。 */
-  const entryExists = async (ref: string): Promise<boolean> => {
-    const match = /^(.+)#(\d+)$/.exec(ref)
-    if (match === null) return false
-    const [, refSession, refEntry] = match
-    for await (const entry of records.readEntries(refSession as import('@magic/contracts').SessionId, { from: Number(refEntry), to: Number(refEntry) })) {
-      if (entry.id === Number(refEntry)) return true
-    }
-    return false
-  }
-  const agentTools = consulting || collaboration === undefined ? [] : defineAgentTools({
-    request: async (request) => {
-      if (request.action === 'deliver' && (background?.waiting() || records.inputs.list().some(
-        row => row.input.background !== undefined && (row.state === 'pending' || row.state === 'consumed'),
-      ))) {
-        return Promise.resolve({ ok: false as const, reason: '仍有后台结果等待或尚未处理，不能交付最终结果' })
-      }
-      coordination?.actor()
-      const reply = await collaboration!(session, request)
-      const projected = coordination === undefined ? reply : await coordination.projectReply(request, reply)
-      // **交付核验（T4 轻档 ＋ 阶段二重档方案 A）**——deliver 成功后、协调者验收前，由独立无上下文核验器
-      // 整理客观差距清单：输入只有（节点 expects＋交付包＋产物存在性/verify 命令结果），**不含双方
-      // 聊天历史**。核验不翻 pass、不打回（决定在协调者）；记录落 work_verifications，
-      // 并将核验调用用量归集到对应 nodeId（§8.3）。
-      if (request.action === 'deliver' && projected.ok) {
-        try {
-          const node = recordsStore.workGraph.nodeByDelegation(String(request.delegation))
-          if (node !== undefined) {
-            const rootCwd = sandbox.activeRoot?.() ?? workspace.roots()[0]
-            const verification = await verifyDelivery({
-              gateway: fixed, node, pack: request,
-              evidenceExists: ref => entryExists(ref),
-              checkFile: async (path) => {
-                try {
-                  const res = await sandbox.read(path, { lines: 30, maxBytes: 4096 })
-                  return { exists: true, snippet: res.content }
-                } catch {
-                  return { exists: false }
-                }
-              },
-              runCommand: async (command) => {
-                const res = await sandbox.exec(command, { ...(rootCwd === undefined ? {} : { cwd: rootCwd }), timeoutMs: 30_000 })
-                return res.ok
-                  ? { exitCode: res.exit, output: [res.stdout, res.stderr].filter(Boolean).join('\n') }
-                  : { exitCode: 1, output: [res.message, 'stdout' in res ? res.stdout : '', 'stderr' in res ? res.stderr : ''].filter(Boolean).join('\n') }
-              },
-              workspaceDiff: async () => {
-                const res = await sandbox.exec('git status --short', { ...(rootCwd === undefined ? {} : { cwd: rootCwd }), timeoutMs: 10_000 })
-                return res.ok && res.exit === 0 ? res.stdout : undefined
-              },
-              now,
-            })
-            recordsStore.workGraph.appendVerification(verification)
-            if (verification.usage !== undefined) {
-              sink.emit(stamper.stamp('model.usage', {
-                ...verification.usage,
-                ...(node.assignee?.delegationId === undefined ? {} : { delegationId: node.assignee.delegationId }),
-                nodeId: node.nodeId,
-              }))
-            }
-            sink.emit(stamper.stamp('deliver.verified', { verification }))
-          }
-        } catch { /* 核验失败不拦交付本身——验收证据缺一张，协调者按无核验记录处置 */ }
-      }
-      return projected
-    },
-  }, {
-    graphReadOnly: initialProfile.kind === 'dag-worker',
-    ...(model.canConsult === undefined
-      ? {}
-      : { consultUnavailable: () => model.canConsult!() ? undefined : 'Arcane 尚未配置——去 /model → 模型档位设置' }),
-  })
+  const agentTools = collaboration === undefined
+    ? []
+    : defineAgentTools(
+        { request: request => collaboration(session, request) },
+        { isCoordinator: !isWorker },
+      )
 
   const isAgentTool = (name: string) => (AGENT_TOOL_NAMES as readonly string[]).includes(name)
     && agentTools.some(tool => tool.spec.name === name)
@@ -313,7 +225,7 @@ export function createAgentSession(input: {
     isAgentTool: isAgentTool(name),
     isNoteTool: false,
   })
-  const toolVisible = (name: string) => noteToolNames.includes(name) || businessToolVisible(name)
+  const toolVisible = (name: string) => (isReadonlyWorker ? false : noteToolNames.includes(name)) || businessToolVisible(name)
   const businessAllowed = (call: import('@magic/contracts').ToolCall) => ownNoteCall(call) || businessToolVisible(call.name)
   const skillTool = defineSkillTool(skills)
   const worktreeTools = input.worktree === undefined ? [] : defineWorktreeTools(input.worktree)
@@ -360,8 +272,8 @@ export function createAgentSession(input: {
     // 大块转存经记录域公开面（blob 写权唯一归它）
     blobs: records.blobs,
     tools: () => {
-      return consulting ? [...planTools, webFetchTool]
-        // 咨询只保留 Fetch——新增 Search 不自动扩大咨询的授权面；DAG worker 不注册 background 工具（D8）
+      return isReadonlyWorker
+        ? [skillTool, ...planTools, webFetchTool, webSearchTool, ...worktreeTools, ...agentTools]
         : [skillTool, ...planTools, webFetchTool, webSearchTool, ...worktreeTools, ...mcpTools(), ...agentTools, ...(initialProfile.enableBackground ? defineBackgroundTools() : [])]
     },
 
@@ -372,13 +284,26 @@ export function createAgentSession(input: {
   })
   const validateRoleTools = (): void => {
     const known = new Set(rawTools.definitions().map(tool => tool.name))
-    // 网页工具 / Arcane 咨询 / 后台工具按配置、数据存量或 Profile 可能未注册——角色里点名它们
-    // 不该把整条会话变成「未知工具」错误：它们是已知内置名，只是对当前 Profile/时刻不暴露。
-    known.add('web_fetch')
-    known.add('web_search')
-    known.add('consult_arcane')
-    known.add('background_stop')
-    known.add('background_wait')
+    // 保留 agentRoles 校验：接受新工具名（agent / board / plan / background_* / worktree_* / web_* / skill / history_read），
+    // 并明确剔除已退役旧工具名（work_graph / deliver_work / respond_task / consult_arcane / create_agent / stop_agent / send_message / agent_list / agent_output / knowledge_* / source_read / plan_read / plan_update）。
+    for (const builtin of [
+      'agent',
+      'board',
+      'plan',
+      'history_read',
+      'skill',
+      'web_fetch',
+      'web_search',
+      'background_stop',
+      'background_wait',
+      'worktree_list',
+      'worktree_create',
+      'worktree_switch',
+      'worktree_leave',
+      'worktree_remove',
+    ]) {
+      known.add(builtin)
+    }
     for (const name of currentRole()?.tools ?? []) {
       if (!known.has(name)) throw new Error(`角色引用未知或不可用工具「${name}」`)
     }
@@ -394,8 +319,8 @@ export function createAgentSession(input: {
   const roleRules: ProjectRules = {
     async load(targets, operationSignal) {
       validateRoleTools()
-      const role = consulting ? originRole : currentRole()
-      const actor = recordsStore.collaboration.agentForSession(session)
+      const role = currentRole()
+      const actor = recordsStore.collaboration.getMemberBySession(session)
       const base = role?.guidanceFiles === undefined ? (await projectRules.load(targets, operationSignal)) : (await createProjectRules({
         workspace,
         sources: [...(loaded.config.rules?.sources ?? []), ...role.guidanceFiles],
@@ -408,7 +333,7 @@ export function createAgentSession(input: {
       const add = (path: string, name: string, text: string) => documents.push({
         kind: 'source', path, name, text, root: null, scope: null, paths: [],
       })
-      if (role !== undefined) add(`${loaded.path}#agentRoles.${consulting ? origin!.role : actor!.role}`, `角色：${role.name}`, role.instructions)
+      if (role !== undefined && actor?.role) add(`${loaded.path}#agentRoles.${actor.role}`, `角色：${role.name}`, role.instructions)
       const catalog = role?.skills?.length ? (await skills.discover(operationSignal)).skills : []
       for (const reference of role?.skills ?? []) {
         const matches = catalog.filter(skill => skill.path === reference || skill.name === reference)
@@ -425,42 +350,30 @@ export function createAgentSession(input: {
   const fixed = sessionModels ?? modelGateway?.(stamper) ?? missingGateway()
   const gateway: ModelGateway = {
     stream: (request, streamOptions) => {
-      // 检查最终请求，覆盖经共享约束引入的其他会话图片，不能只检查本次输入 refs。
+      // 检查最终请求，确保带入材料与成员模型能力一致。
       if (currentAcceptsImages() === false && request.messages.some(message => message.role === 'user'
         && typeof message.content !== 'string' && message.content.some(part => part.type === 'image'))) {
         throw new Error('当前成员模型明确不支持图片；请切换支持图片的模型或移除图片')
       }
       const finish = coordination?.begin()
-      const actor = recordsStore.collaboration.agentForSession(session)
-      const delegation = actor?.collaborationId === undefined ? undefined
-        : recordsStore.collaboration.listDelegations(actor.collaborationId)
-          .find(one => one.assigneeId === actor.agentId && one.state === 'accepted')
+      const actor = recordsStore.collaboration.getMemberBySession(session)
       try {
         const stream = (opened.models ?? fixed).stream(request, streamOptions)
-        let responseText = ''
         const events = (async function*() {
           for await (const event of stream.events) {
-            if (event.kind === 'model.delta' && event.data.channel === 'text') responseText += event.data.text
-            yield event.kind === 'model.usage' && (delegation !== undefined || boundWorkNode !== undefined)
+            yield event.kind === 'model.usage' && actor !== undefined
               ? {
                   ...event,
                   data: {
                     ...event.data,
-                    ...(delegation === undefined ? {} : { delegationId: delegation.delegationId }),
-                    ...(boundWorkNode === undefined ? {} : { nodeId: boundWorkNode.nodeId }),
+                    member: actor.name,
+                    ...(actor.taskId === undefined ? {} : { taskId: actor.taskId }),
                   },
                 }
               : event
           }
         })()
-        const result = stream.result.then(value => {
-          if (consulting && (!value.complete || value.finishReason === 'length' || value.finishReason === 'content-filter'
-            || value.finishReason === 'error' || value.finishReason === 'other')) {
-            throw new Error(`咨询回复未完整结束（${value.finishReason ?? '流中断'}）`)
-          }
-          if (consulting && !value.toolCalls?.length && responseText.trim() === '') throw new Error('咨询返回空正文，未形成建议')
-          return value
-        }).finally(() => finish?.())
+        const result = stream.result.finally(() => finish?.())
         return { ...stream, events, result }
       } catch (error) { finish?.(); throw error }
     },
@@ -469,8 +382,6 @@ export function createAgentSession(input: {
   const service = createConversationSession({
     onInput: () => background?.cancelWait(),
     collaboration: coordination?.boundary,
-    purpose: identity?.purpose,
-    consultationAvailable: agentTools.some(tool => tool.spec.name === 'consult_arcane' && tool.unavailable === undefined) && toolVisible('consult_arcane'),
     session,
     notes,
     continuationGateway: { stream: (request, options) => (opened.models ?? fixed).stream(request, options) },
@@ -511,16 +422,8 @@ export function createAgentSession(input: {
     },
     // AI 标题写面——与改名同一份落点（docs/会话标题方案.md）；入口不接＝不做，见 ConversationDeps
     ...(input.setTitle === undefined ? {} : { setTitle: input.setTitle }),
-    // /goal 持久面（外部观测监工，动态 hook）——仅主会话入口接入（D8）
+    // /goal 持久面（外部观测监工，动态 hook）——仅 coordinator / 普通会话接入（扁平两层下 worker 不弹用户确认）
     ...(initialProfile.enableGoal && goal !== undefined ? { goal } : {}),
-    // 工作图绑定查询＋预检验证（未接＝不做纪律检查与预检）
-    ...(input.workGraph === undefined ? {} : {
-      workGraph: {
-        ...input.workGraph,
-        isAuthorized: id => input.workGraph!.isAuthorized?.(id) ?? recordsStore.workGraph.isAuthorized(id),
-        validate: id => validateWorkGraph(input.workGraph!.listNodes(id)),
-      },
-    }),
   })
 
   const opened: AgentSession = { background, session, records, gate, tools, service, stamper, roleRules, models: sessionModels, setGoal: service.setGoal }

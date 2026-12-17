@@ -1,134 +1,71 @@
 import { describe, expect, test } from 'bun:test'
-import type { AgentIdentity, WorkNode } from '@magic/contracts'
-import {
-  DAG_WORKER_CORE_TOOLS,
-  DAG_WORKER_FORBIDDEN_TOOLS,
-  DELEGATE_FORBIDDEN_TOOLS,
-  resolveAgentProfile,
-} from '../src/agent-assembly/factory.ts'
+import { READONLY_WORKER_TOOL_NAMES, type CollabMember } from '@magic/contracts'
+import { resolveAgentProfile, WORKER_CORE_TOOLS, WORKER_FORBIDDEN_TOOLS } from '../src/agent-assembly/factory.ts'
 
-const baseIdentity: AgentIdentity = {
-  agentId: 'agent-1',
-  sessionId: 's-worker',
-  name: 'worker:n1',
-  role: '',
-  model: {
-    protocol: 'chat-completions',
-    endpoint: 'https://models.example/v1',
-    choice: 'cantrip',
-    provider: 'test',
-    model: 'entry',
-  },
-  workspace: ['/w'],
-  collaborationId: 'c1',
-  createdBy: 'coord-1',
-  reachability: 'active',
-  at: 1,
+const baseWorker: CollabMember = {
+  collabId: 'coord-sess',
+  name: 'parser',
+  sessionId: 'worker-sess',
+  state: 'working',
+  workspaceMode: 'inherit',
+  readonly: false,
+  readSeq: 0,
+  lastPostSeq: 0,
+  updatedAt: 1,
 }
 
-function workNodeOf(tools: readonly string[]): WorkNode {
-  return {
-    nodeId: 'n1',
-    collaborationId: 'c1',
-    scope: '实现接口',
-    expects: '测试通过',
-    state: 'working',
-    dependsOn: [],
-    assignee: { agentId: 'agent-1', agentSession: 's-worker', delegationId: 1 },
-    at: 1,
-    instantiateSpec: { tools },
-  }
-}
+describe('AgentFactory · 两层扁平协作配置解析', () => {
+  test('coordinator 启用 background 与 /goal，放行全部工具', () => {
+    const coord = resolveAgentProfile({ member: undefined })
+    expect(coord.kind).toBe('coordinator')
+    expect(coord.enableBackground).toBe(true)
+    expect(coord.enableGoal).toBe(true)
+    expect(coord.canInvokeExternal).toBe(true)
+    expect(coord.toolVisible('agent', { isAgentTool: true, isNoteTool: false })).toBe(true)
+    expect(coord.toolVisible('board', { isAgentTool: true, isNoteTool: false })).toBe(true)
+  })
 
-describe('AgentFactory · 模板化装配解析（D8）', () => {
-  test('dag-worker 禁 background 与 /goal，并硬拦截禁注册工具', () => {
-    const profile = resolveAgentProfile({
-      identity: baseIdentity,
-      workNode: workNodeOf([]),
-      consulting: false,
-    })
-    expect(profile.kind).toBe('dag-worker')
-    expect(profile.enableBackground).toBe(false)
-    expect(profile.enableGoal).toBe(false)
-    for (const forbidden of DAG_WORKER_FORBIDDEN_TOOLS) {
-      expect(profile.toolVisible(forbidden, { isAgentTool: true, isNoteTool: false })).toBe(false)
+  test('worker 禁用 background / /goal 与 coordinator 专属工具，保留 board 与常规工具', () => {
+    const worker = resolveAgentProfile({ member: baseWorker })
+    expect(worker.kind).toBe('worker')
+    expect(worker.enableBackground).toBe(false)
+    expect(worker.enableGoal).toBe(false)
+    for (const forbidden of WORKER_FORBIDDEN_TOOLS) {
+      expect(worker.toolVisible(forbidden, { isAgentTool: forbidden === 'agent', isNoteTool: false })).toBe(false)
     }
-    // tools 为空数组时继承常规 worker 默认工具集
-    for (const allowed of ['exec', 'read', 'write', 'edit', 'grep', 'glob', 'ls', 'web_fetch', 'web_search', 'skill']) {
-      expect(profile.toolVisible(allowed, { isAgentTool: false, isNoteTool: false })).toBe(true)
+    for (const allowed of ['exec', 'read', 'write', 'edit', 'grep', 'glob', 'ls', 'skill', 'worktree_list', 'web_fetch', 'web_search']) {
+      expect(worker.toolVisible(allowed, { isAgentTool: false, isNoteTool: false })).toBe(true)
     }
-    for (const core of DAG_WORKER_CORE_TOOLS) {
-      expect(profile.toolVisible(core, { isAgentTool: core.startsWith('agent_') || ['send_message', 'deliver_work', 'respond_task', 'work_graph'].includes(core), isNoteTool: false })).toBe(true)
-    }
-    expect(profile.toolVisible('worktree_list', { isAgentTool: false, isNoteTool: false })).toBe(true)
-    for (const wtMut of ['worktree_create', 'worktree_switch', 'worktree_leave', 'worktree_remove']) {
-      expect(profile.toolVisible(wtMut, { isAgentTool: false, isNoteTool: false })).toBe(false)
+    for (const core of WORKER_CORE_TOOLS) {
+      expect(worker.toolVisible(core, { isAgentTool: core === 'board', isNoteTool: false })).toBe(true)
     }
   })
 
-  test('dag-worker 配置节点白名单 tools 时仅放行白名单＋保底核心工具，且禁注册项依然被硬拦', () => {
-    const profile = resolveAgentProfile({
-      identity: baseIdentity,
-      workNode: workNodeOf(['read', 'grep', 'create_agent', 'background_wait']),
-      consulting: false,
+  test('worker 传入 agentRoles 工具清单时按角色交集裁剪且硬拦禁注册项', () => {
+    const worker = resolveAgentProfile({
+      member: baseWorker,
+      roleTools: ['read', 'grep', 'agent', 'background_wait', 'worktree_create'],
     })
-    expect(profile.toolVisible('read', { isAgentTool: false, isNoteTool: false })).toBe(true)
-    expect(profile.toolVisible('grep', { isAgentTool: false, isNoteTool: false })).toBe(true)
-    expect(profile.toolVisible('write', { isAgentTool: false, isNoteTool: false })).toBe(false)
-    expect(profile.toolVisible('exec', { isAgentTool: false, isNoteTool: false })).toBe(false)
-    expect(profile.toolVisible('send_message', { isAgentTool: true, isNoteTool: false })).toBe(true)
-    expect(profile.toolVisible('deliver_work', { isAgentTool: true, isNoteTool: false })).toBe(true)
-    expect(profile.toolVisible('plan', { isAgentTool: false, isNoteTool: false })).toBe(true)
-    // 即使节点显式写了禁注册工具，依然硬拦截
-    expect(profile.toolVisible('create_agent', { isAgentTool: true, isNoteTool: false })).toBe(false)
-    expect(profile.toolVisible('stop_agent', { isAgentTool: true, isNoteTool: false })).toBe(false)
-    expect(profile.toolVisible('background_wait', { isAgentTool: false, isNoteTool: false })).toBe(false)
+    expect(worker.toolVisible('read', { isAgentTool: false, isNoteTool: false })).toBe(true)
+    expect(worker.toolVisible('grep', { isAgentTool: false, isNoteTool: false })).toBe(true)
+    expect(worker.toolVisible('board', { isAgentTool: true, isNoteTool: false })).toBe(true)
+    expect(worker.toolVisible('write', { isAgentTool: false, isNoteTool: false })).toBe(false)
+    expect(worker.toolVisible('agent', { isAgentTool: true, isNoteTool: false })).toBe(false)
+    expect(worker.toolVisible('background_wait', { isAgentTool: false, isNoteTool: false })).toBe(false)
+    expect(worker.toolVisible('worktree_create', { isAgentTool: false, isNoteTool: false })).toBe(false)
   })
 
-  test('main 模板启用 background 与 /goal 动态 hook，并屏蔽 worker 专用工具；delegate 对齐子执行者边界', () => {
-    const main = resolveAgentProfile({
-      identity: undefined,
-      workNode: undefined,
-      consulting: false,
-    })
-    expect(main.kind).toBe('main')
-    expect(main.enableBackground).toBe(true)
-    expect(main.enableGoal).toBe(true)
-    expect(main.toolVisible('create_agent', { isAgentTool: true, isNoteTool: false })).toBe(true)
-    expect(main.toolVisible('stop_agent', { isAgentTool: true, isNoteTool: false })).toBe(true)
-    expect(main.toolVisible('deliver_work', { isAgentTool: true, isNoteTool: false })).toBe(false)
-    expect(main.toolVisible('respond_task', { isAgentTool: true, isNoteTool: false })).toBe(false)
-
-    const delegate = resolveAgentProfile({
-      identity: baseIdentity,
-      workNode: undefined,
-      consulting: false,
-      roleTools: ['read', 'exec', ...DELEGATE_FORBIDDEN_TOOLS],
-    })
-    expect(delegate.kind).toBe('delegate')
-    expect(delegate.enableBackground).toBe(false)
-    expect(delegate.enableGoal).toBe(false)
-    for (const forbidden of DELEGATE_FORBIDDEN_TOOLS) {
-      expect(delegate.toolVisible(forbidden, { isAgentTool: forbidden === 'create_agent' || forbidden === 'stop_agent' || forbidden === 'work_graph', isNoteTool: false })).toBe(false)
+  test('readonly-worker 严格限于只读工具 + board，禁写与外连 MCP', () => {
+    const ro = resolveAgentProfile({ member: { ...baseWorker, readonly: true } })
+    expect(ro.kind).toBe('readonly-worker')
+    expect(ro.enableBackground).toBe(false)
+    expect(ro.enableGoal).toBe(false)
+    expect(ro.canInvokeExternal).toBe(false)
+    for (const name of READONLY_WORKER_TOOL_NAMES) {
+      expect(ro.toolVisible(name, { isAgentTool: name === 'board', isNoteTool: false })).toBe(true)
     }
-    expect(delegate.toolVisible('plan', { isAgentTool: false, isNoteTool: false })).toBe(true)
-    for (const allowed of ['agent_list', 'agent_output', 'send_message', 'deliver_work', 'respond_task']) {
-      expect(delegate.toolVisible(allowed, { isAgentTool: true, isNoteTool: false })).toBe(true)
+    for (const blocked of ['write', 'edit', 'exec', 'agent', 'mcp__srv__tool', 'worktree_create']) {
+      expect(ro.toolVisible(blocked, { isAgentTool: blocked === 'agent', isNoteTool: false })).toBe(false)
     }
-  })
-
-  test('consultation 模板保持只读咨询边界', () => {
-    const consult = resolveAgentProfile({
-      identity: { ...baseIdentity, purpose: 'consultation' },
-      workNode: undefined,
-      consulting: true,
-    })
-    expect(consult.kind).toBe('consultation')
-    expect(consult.enableBackground).toBe(false)
-    expect(consult.enableGoal).toBe(false)
-    expect(consult.canInvokeExternal).toBe(false)
-    expect(consult.toolVisible('read', { isAgentTool: false, isNoteTool: false })).toBe(true)
-    expect(consult.toolVisible('plan', { isAgentTool: false, isNoteTool: false })).toBe(true)
-    expect(consult.toolVisible('write', { isAgentTool: false, isNoteTool: false })).toBe(false)
   })
 })

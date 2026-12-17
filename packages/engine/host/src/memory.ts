@@ -61,12 +61,11 @@ export async function readReferenceSessions(store: RecordsStore, command: Sessio
   const catalog = await readSessionCatalog(store, undefined, {})
   const needle = command.query.trim().toLocaleLowerCase()
   const matches = catalog.map(session => {
-    const agent = store.collaboration.agentForSession(session.id)
-    const work = store.collaboration.collaborationForSession(session.id)
-    const member = agent === undefined || work === undefined || session.id === work.originSessionId ? undefined : {
-      name: agent.name,
-      originSession: work.originSessionId,
-      originTitle: catalog.find(one => one.id === work.originSessionId)?.title ?? '未命名工作',
+    const collab = store.collaboration.collabForSession(session.id)
+    const member = collab === undefined || session.id === collab.collabId ? undefined : {
+      name: collab.self.name,
+      originSession: collab.collabId,
+      originTitle: catalog.find(one => one.id === collab.collabId)?.title ?? '未命名工作',
     }
     return { ...session, ...(member === undefined ? {} : { member }) }
   }).filter(session => needle === '' || [session.title ?? '', ...(session.workspace ?? []), session.member?.name ?? '', session.member?.originTitle ?? ''].some(value => value.toLocaleLowerCase().includes(needle)))

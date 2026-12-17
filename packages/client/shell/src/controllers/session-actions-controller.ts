@@ -110,17 +110,6 @@ export function createSessionActionsController(deps: SessionActionsControllerDep
       ...(!archived && view.runs.find((one) => one.session === session)?.blocked?.kind === 'awaiting-settlement'
         ? [collaborationRow('confirm-stop', '强制确认已停', '停止追踪：不保证执行器已停')]
         : []),
-      ...(!archived && view.runs.find((one) => one.session === session)?.blocked?.kind === 'awaiting-receipt'
-        ? (view.collaboration?.delegations ?? [])
-            .filter(
-              (one) =>
-                one.state === 'delivered' && one.deliveryMessageId !== undefined && one.receivedAt === undefined,
-            )
-            .flatMap((one) => [
-              collaborationRow(`receive:${one.delegationId}`, '认收', '确认已收到这份交付'),
-              collaborationRow(`abandon:${one.delegationId}`, '放弃（记未完成）', '不算完成，也不再阻塞'),
-            ])
-        : []),
       ...(session === view.sessionId && archived ? [collaborationRow('draft', '查看／复制原草稿')] : []),
     ]
     if (push) deps.enterLayer()
@@ -328,16 +317,6 @@ export function createSessionActionsController(deps: SessionActionsControllerDep
         return NONE
       }
       deps.openSession(sessionTarget, nameOfSession(sessionTarget))
-      return NONE
-    }
-    if (value.startsWith('receive:') || value.startsWith('abandon:')) {
-      const [kind, raw] = value.split(':')
-      deps.send({
-        type: kind === 'receive' ? 'collaboration.receive' : 'collaboration.abandon',
-        requestId: crypto.randomUUID(),
-        delegation: Number(raw),
-      })
-      deps.popLayer()
       return NONE
     }
     if (value === 'confirm-stop') {

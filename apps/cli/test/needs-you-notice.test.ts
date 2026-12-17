@@ -42,7 +42,7 @@ async function setup() {
   const model = { protocol: 'chat-completions' as const, endpoint: 'https://models.example/v1', choice: 'cantrip' as const, provider: 'controlled', model: 'entry-model' }
   store.setSessionTitle('s-main', '主会话', 1)
   store.serviceFor('s-main').appendEntry({ kind: 'user', content: { text: '启动 DAG' }, at: 1 })
-  const coord = store.collaboration.registerAgent({ operationId: 'reg-coord', sessionId: 's-main', name: '入口', role: '', model, at: 2 })
+  const coord = store.collaboration.ensureCoordinator({ collabId: 's-main', sessionId: 's-main', model, at: 2 })
 
   const launches: { readonly request: ExecutorSpawn; readonly link: Link<ManagerToExecutor> }[] = []
   const started = await startManager({
@@ -114,37 +114,23 @@ async function setup() {
 }
 
 describe('needs-you 与 notice 消息提醒兼容性', () => {
-  test('choice-input 开工确认与 secret-auth 推 needs-you notice 与 waiting 状态，作答后撤下', async () => {
+  test('secret-auth 推 needs-you notice 与 waiting 状态，取消后撤下；board 任务不阻塞工作', async () => {
     const f = await setup()
     try {
-      // 1. 先放一张有冲突的未授权图 → agent.state='waiting' 只出 graph-preflight needs-you 提醒，不出同意开工卡
-      const collab = f.store.collaboration.openCollaboration(f.coord.agentId, {
-        operationId: 'c-ny', at: 10, origin: { sessionId: 's-main', entryId: 1 },
-      })
-      f.store.workGraph.addNodes(collab.collaborationId, [
-        { nodeId: 'n1', scope: '改 a', expects: '通过', dependsOn: [], tools: ['read', 'write'], writePaths: ['src/a.ts'] },
-        { nodeId: 'n2', scope: '再改 a', expects: '通过', dependsOn: [], tools: ['read', 'write'], writePaths: ['src/a.ts'] },
-      ])
+      // 1. 建立 board_tasks 不再产生 graph-preflight 或审批阻塞
+      f.store.collaboration.mutateTasks(f.coord.collabId, {
+        op: 'create',
+        tasks: [
+          { id: 'n1', title: '改 a', dependsOn: [] },
+          { id: 'n2', title: '再改 a', dependsOn: ['n1'] },
+        ],
+      }, 10)
       f.emit('agent.state', { state: 'waiting' })
-      await until(() => f.notices.some(n => n.kind === 'needs-you') && f.store.attention.list({ sessions: ['s-main'] }).some(a => a.fact.startsWith('graph-preflight:')))
+      await Bun.sleep(40)
       expect(f.questions.some(q => q.question.kind === 'choice-input')).toBe(false)
+      expect(f.store.attention.list({ sessions: ['s-main'] }).some(a => a.fact.startsWith('graph-preflight:'))).toBe(false)
 
-      // 2. 补上依赖修通图 → 再收轮 → 推 choice-input + question: needs-you 提醒 + NativeWork waiting
-      f.store.workGraph.editNode('n2', { dependsOn: ['n1'] })
-      f.emit('turn.start', {}, 2)
-      f.emit('agent.state', { state: 'waiting' }, 2)
-      await until(() => f.questions.some(q => q.question.kind === 'choice-input'))
-      const qChoice = f.questions.find(q => q.question.kind === 'choice-input')!.question
-      await until(() => f.store.attention.list({ sessions: ['s-main'] }).some(n => n.fact === `question:${qChoice.requestId}`))
-      const inspectedChoice = await f.inspectMain()
-      expect(inspectedChoice?.state).toBe('waiting')
-      expect(inspectedChoice?.currentNotice?.kind).toBe('needs-you')
-
-      // 作答 feedback 后撤下该 needs-you 提醒（不遗留旧提醒）
-      f.client.answerQuestion({ kind: 'choice-input', requestId: qChoice.requestId, action: 'feedback', text: '再拆分一点' })
-      await until(() => f.store.attention.list({ sessions: ['s-main'] }).every(a => a.fact !== `question:${qChoice.requestId}`))
-
-      // 3. secret-auth（sudo）→ needs-you notice + NativeWork waiting；取消后撤下
+      // 2. secret-auth（sudo）→ needs-you notice + NativeWork waiting；取消后撤下
       f.launch.link.send({ t: 'question.request', question: { kind: 'secret-auth', requestId: 'sudo-ny-1', command: 'sudo ls' } })
       await until(() => f.store.attention.list({ sessions: ['s-main'] }).some(n => n.fact === 'question:sudo-ny-1'))
       const inspectedSudo = await f.inspectMain()

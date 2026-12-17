@@ -30,7 +30,22 @@ test('阶段 2 治理请求与工作图派生态非法载荷拒绝解码', () =>
   expect(decodeNativeMessage({ t: 'native.goal.toggle', request: 'g3', serviceInstance: 's', session: 'sess', action: 'pause' })).toBeDefined()
   expect(decodeNativeMessage({ t: 'native.goal.toggle', request: 'g4', serviceInstance: 's', session: 'sess', action: 'resume' })).toBeDefined()
   expect(decodeNativeMessage({ t: 'native.goal.toggle', request: 'g5', serviceInstance: 's', session: 'sess', action: 'stop' })).toBeDefined()
-  expect(decodeNativeMessage({ t: 'native.collaboration.resolve', request: 'c1', serviceInstance: 's', session: 'sess', delegation: 'bad', action: 'receive' })).toBeUndefined()
+  expect(decodeNativeMessage({ t: 'native.collaboration.resolve', request: 'c1', serviceInstance: 's', session: 'sess', delegation: 1, action: 'receive' })).toBeUndefined()
+  expect(decodeNativeMessage({
+    t: 'native.projection',
+    projection: {
+      serviceInstance: 's', revision: 1, accepting: true,
+      works: [{
+        session: 'sess', title: 't', workspace: [], state: 'idle', since: 1, gen: null,
+        affected: false, archived: false, canArchive: true, terminalOpen: false,
+        board: {
+          collabId: 'sess',
+          tasks: [{ id: 'n1', title: 'bad status', status: 'failed', dependsOn: [], blocked: false }],
+          messages: [],
+        },
+      }],
+    },
+  })).toBeUndefined()
   expect(decodeNativeMessage({
     t: 'native.projection',
     projection: {
@@ -40,7 +55,7 @@ test('阶段 2 治理请求与工作图派生态非法载荷拒绝解码', () =>
         affected: false, archived: false, canArchive: true, terminalOpen: false,
         workGraph: {
           collaborationId: 'c1', authorized: true,
-          nodes: [{ nodeId: 'n1', scope: 's', expects: 'e', state: 'working', displayState: 'failed', dependsOn: [], tools: [] }],
+          nodes: [],
         },
       }],
     },

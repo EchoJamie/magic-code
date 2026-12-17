@@ -25,14 +25,11 @@
  */
 
 export { createRecordsStore, prepareRecordsDir, readSessionSummary, DATABASE_FILE } from './store.ts'
+export { SCHEMA_VERSION } from './schema.ts'
 export type { RecordsStore, RecordsStoreOptions } from './store.ts'
-export { createWorkGraphRecords } from './work-graph.ts'
-export type { WorkGraphRecords } from './work-graph.ts'
 export type { AttentionStore } from './attention.ts'
 export { createRunRecords } from './runs.ts'
 export type { RunRecord, RunRecords, RunJournalEntry, RunState } from './runs.ts'
-export { createLedgerRecords } from './ledger.ts'
-export type { Ledger, LedgerEntry, LedgerId, LedgerMember, LedgerRecords } from './ledger.ts'
 
 export { isToolCallEntry, isToolResultEntry } from './entries.ts'
 export type { ToolCallEntry, ToolResultEntry } from './entries.ts'

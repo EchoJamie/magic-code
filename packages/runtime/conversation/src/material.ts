@@ -1,17 +1,14 @@
 import type { Entry, InputRef, MaterialPage, MemorySource, RecordsService, SessionId, UserMessageContent } from '@magic/contracts'
-import { collaborationBodyOf, rawTextOf, refsPayloadOf, userBodyOf, userPayloadOf } from './context.ts'
+import { boardEntryTextOf, rawTextOf, refsPayloadOf, userBodyOf, userPayloadOf } from './context.ts'
 
 /** 同一份材料解释用于来源分页和压缩；不读取 assistant 的 reasoning 载荷。 */
 export async function materialTextOf(entry: Entry, records: RecordsService, session: SessionId): Promise<{ text: string; speaker: string }> {
   let content: UserMessageContent
   let speaker: string = entry.kind
   if (entry.kind === 'agent-message') {
-    const actor = records.collaboration.agentForSession(session)
-    if (actor === undefined || entry.payload === undefined || !('messageId' in entry.payload)) throw new Error(`协作来源 ${session}#${entry.id} 缺少身份`)
-    const message = records.collaboration.readMessage(actor.agentId, entry.payload.messageId)
-    if (message === undefined || message.withdrawn) throw new Error(`协作来源 ${session}#${entry.id} 不可读取`)
-    speaker = `agent:${message.senderId}`
-    content = await collaborationBodyOf(message, actor.agentId, records, new Set())
+    const formatted = boardEntryTextOf(entry, records)
+    speaker = formatted.speaker
+    content = formatted.text
   } else if (entry.kind === 'tool-call') {
     if (entry.payload === undefined || !('name' in entry.payload)) throw new Error(`工具调用来源 ${session}#${entry.id} 缺少操作载荷`)
     content = `${entry.payload.name} ${JSON.stringify(entry.payload.args)}`

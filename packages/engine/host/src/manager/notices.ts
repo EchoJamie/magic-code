@@ -1,5 +1,4 @@
 import type { AttentionItem, BackgroundView, CollaborationView, Command, KernelEvent, NoticeKind } from '@magic/contracts'
-import { validateWorkGraph } from '@magic/contracts'
 import { noticeKey } from '@magic/host'
 import { readSessionDisplayHistory } from '@magic/conversation'
 import type { ClientConn } from '../connections.ts'
@@ -17,8 +16,8 @@ export function installNotices(ctx: ManagerContext): void {
     const runs = [...current.values()].filter(run => run.session !== null && workRoot(run.session) === root
       && (run.ended === undefined || run.reclaimPending || run.reclaimNote !== undefined))
     const commands = runs.flatMap(run => (run.backgroundView?.commands ?? []).filter(command => command.execution === run.executionId && command.session === run.session).map(command => {
-      const member = command.session === root ? undefined : store.collaboration.agentForSession(command.session)
-      return { ...command, ...(member ? { member: member.name, agent: member.agentId } : {}) }
+      const member = command.session === root ? undefined : store.collaboration.getMemberBySession(command.session)
+      return { ...command, ...(member ? { member: member.name, agent: member.sessionId } : {}) }
     })).sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || `${a.execution}:${a.id}`.localeCompare(`${b.execution}:${b.id}`))
     return {
       commands, waiting: runs.flatMap(run => run.backgroundView?.waiting ?? []),
@@ -59,7 +58,7 @@ export function installNotices(ctx: ManagerContext): void {
   function collaborationEvent(conn: ClientConn, view: CollaborationView): boolean {
     const selected = conn.selectedSession
     if (conn.link.closed || selected == null ||
-      (store.collaboration.collaborationForSession(selected)?.originSessionId ?? selected) !== view.originSession) return false
+      (store.collaboration.collabForSession(selected)?.collabId ?? selected) !== view.originSession) return false
     return conn.link.send({
       t: 'ev', gen: conn.target?.gen ?? null, event: {
         kind: 'collaboration.view', data: view, session: view.originSession,
@@ -71,7 +70,7 @@ export function installNotices(ctx: ManagerContext): void {
   /** D68：任何把「当前会话自身」当成要查看成员的请求都按没有选择处理。 */
   function viewingSelfGuard(conn: ClientConn, member: string | undefined): string | undefined {
     if (member === undefined || conn.selectedSession === null) return member
-    if (store.collaboration.getAgent(member)?.sessionId !== conn.selectedSession) return member
+    if (member !== conn.selectedSession) return member
     connections.selectMember(conn, undefined)
     return undefined
   }
@@ -85,7 +84,7 @@ export function installNotices(ctx: ManagerContext): void {
       const member = viewingSelfGuard(conn, conn.collaborationMember)
       const view = await ctx.collaboration.view(session, member)
       if (member !== conn.collaborationMember) return
-      if (view.collaboration !== undefined) collaborationEvent(conn, view)
+      if (view.collabId !== undefined) collaborationEvent(conn, view)
     } catch { /* 离开或停止过程中不启动新的执行。 */ }
   }
 
@@ -98,8 +97,7 @@ export function installNotices(ctx: ManagerContext): void {
     const event = source?.event === undefined ? undefined : store.readEvent(source.session, source.event)
     const boundary = source === undefined ? undefined : store.latestEvent(source.session, ['turn.start', 'turn.end', 'message.user'])
     let valid = !isArchived(root) && source !== undefined && workRoot(source.session) === root
-    // `needs-you` 只保留仍有实据支持的在途请求：question 挂起、/goal(needs-you)、预检/实例化阻塞、或协作交付/成员故障；
-    // 旧代遗留的无实据 `needs-you`（如 legacy U129）照旧判定失效并清除。
+    // `needs-you` 只保留仍有实据支持的在途请求：question 挂起、/goal(needs-you)。
     if (notice.kind === 'needs-you') {
       if (notice.fact.startsWith('question:')) {
         valid = !isArchived(root) && ctx.questionRequests.has(notice.fact.slice('question:'.length))
@@ -107,38 +105,16 @@ export function installNotices(ctx: ManagerContext): void {
         const goal = store.goal.getGoal(root)
         valid &&= event?.kind === 'goal.changed' && goal !== null && goal.status !== 'done'
           && (boundary === undefined || (boundary.kind !== 'turn.start' && boundary.kind !== 'message.user') || boundary.id <= event.id)
-      } else if (notice.fact.startsWith('graph-preflight:')) {
-        const collabId = notice.fact.slice('graph-preflight:'.length)
-        const nodes = store.workGraph.listNodes(collabId)
-        valid = !isArchived(root) && nodes.length > 0 && !store.workGraph.isAuthorized(collabId) && !validateWorkGraph(nodes).ok
-      } else if (notice.id.startsWith('graph-instantiate:') || notice.fact.startsWith('graph-instantiate:')) {
-        const nodeId = (notice.id.startsWith('graph-instantiate:') ? notice.id : notice.fact).slice('graph-instantiate:'.length)
-        const node = store.workGraph.getNode(nodeId)
-        valid = !isArchived(root) && node !== undefined && node.state === 'working' && node.assignee === undefined
-      } else if (notice.id.startsWith('collab-deliver:')) {
-        const delegationId = Number(notice.id.slice('collab-deliver:'.length))
-        const collab = store.collaboration.collaborationForSession(root)
-        const delegation = Number.isInteger(delegationId) && collab !== undefined
-          ? store.collaboration.listDelegations(collab.collaborationId).find(d => d.delegationId === delegationId)
-          : undefined
-        valid = !isArchived(root) && delegation !== undefined && delegation.state === 'delivered' && delegation.deliveryMessageId !== undefined && delegation.receivedAt === undefined
-      } else if (notice.id.startsWith('collab-fail:')) {
-        valid = !isArchived(root) && store.collaboration.collaborationForSession(root) !== undefined
       } else {
         valid = false
       }
     } else if (notice.kind === 'done') {
-      if (notice.id.startsWith('graph-all-passed:')) {
-        const collabId = notice.id.slice('graph-all-passed:'.length)
-        const nodes = store.workGraph.listNodes(collabId)
-        valid = !isArchived(root) && nodes.length > 0 && store.workGraph.allPassed(collabId)
-      } else {
-        valid &&= event?.kind === 'turn.end' && event.data.reason === 'settled' && !event.data.continues && boundary?.id === event.id && canArchive(root)
-      }
+      valid &&= event?.kind === 'turn.end' && event.data.reason === 'settled' && !event.data.continues && boundary?.id === event.id && canArchive(root)
     } else if (event !== undefined) valid &&= (event.kind === 'error' || event.kind === 'model.error' || event.kind === 'turn.end') && boundary?.kind === 'turn.end' && boundary.data.reason === 'error' && (event.turn === boundary.turn || event.id === boundary.id)
     else if (notice.kind === 'failed' && source !== undefined && source.session !== root && source.event === undefined) {
-      valid &&= store.collaboration.agentForSession(source.session) !== undefined
-        && (boundary === undefined || boundary.kind === 'turn.end')
+      const member = store.collaboration.getMemberBySession(source.session)
+      valid &&= member !== undefined
+        && (member.lastError !== undefined || boundary === undefined || boundary.kind === 'turn.end')
     } else {
       const run = lastRuns.get(source?.session ?? root) ?? ctx.liveOf(root)?.run
       valid &&= run?.ended?.kind === 'crashed' && notice.fact === `${run.gen}@${run.ended.at}`
@@ -166,7 +142,7 @@ export function installNotices(ctx: ManagerContext): void {
     const origin = source ?? { session, ...(typeof fact === 'number' ? { event: fact } : {}) }
     const notice = {
       id: noticeKey(session, kind, fact), session: root, source: origin, kind, fact: String(fact), at, unread: true, deliveredTo: [],
-      detail: `${session === root ? '' : `${store.collaboration.agentForSession(session)?.name ?? '成员'}：`}${detail ?? '本轮已结束，原内容暂不可用'}`,
+      detail: `${session === root ? '' : `${store.collaboration.getMemberBySession(session)?.name ?? '成员'}：`}${detail ?? '本轮已结束，原内容暂不可用'}`,
     }
     if (!store.attention.put(notice)) return
     for (const conn of ctx.terminalClients(root)) conn.link.send({ t: 'notice', notice })
@@ -191,9 +167,9 @@ export function installNotices(ctx: ManagerContext): void {
     if (ctx.stopContent.get(run) !== content || run.lastTurnAt !== at || run.turnActive || run.busy || run.backgroundView?.waiting.length || isArchived(session)) return
     const existing = store.attention.list({ sessions: [workRoot(session)] })[0]
     if (kind === 'done' && existing?.kind === 'needs-you' && reconcileNotice(session) !== undefined) return
-    const group = store.collaboration.collaborationForSession(session)
-    if (group !== undefined && kind === 'done' && (group.originSessionId !== session
-      || store.collaboration.listDelegations(group.collaborationId).some(one => !['received', 'rejected', 'cancelled'].includes(one.state))
+    const group = store.collaboration.collabForSession(session)
+    if (group !== undefined && kind === 'done' && (group.collabId !== session
+      || store.collaboration.listMembers(group.collabId).some(one => one.name !== 'coordinator' && one.state === 'working')
       || backgroundView(session).waiting.length > 0)) return
     notify(session, kind, stop.id, detail ?? (kind === 'failed' ? '本轮无法继续，具体错误暂不可用' : '本轮已结束，回复内容暂不可用'),
       { session, event: kind === 'failed' ? content?.event ?? stop.id : stop.id, ...(kind === 'done' && content?.entry !== undefined ? { entry: content.entry } : {}) }, stop.at)

@@ -123,10 +123,6 @@ export function createSubmissionController<LayerSnapshot>(deps: SubmissionContro
       deps.commit({ ...view, flash: '这一句（含附件）太长，单条消息装不下——请拆成几条，或压缩图片后再试' })
       return NONE
     }
-    if (currentMember(view)?.agent.purpose === 'consultation') {
-      deps.showToast('咨询子会话只供查看；相关纠正请补充给原工作', 'warn')
-      return NONE
-    }
 
     const ref = crypto.randomUUID()
     deps.setLastSubmit({ ref, text, refs })
@@ -160,10 +156,10 @@ export function createSubmissionController<LayerSnapshot>(deps: SubmissionContro
     }
     const sub = currentMember(view)
     deps.send(
-      view.collaboration?.collaboration === undefined
+      view.collaboration?.collabId === undefined
         ? { type: 'input.submit', ...input }
         : sub !== undefined
-          ? { type: 'collaboration.input', member: sub.agent.agentId, input }
+          ? { type: 'collaboration.input', member: sub.member.sessionId, input }
           : { type: 'collaboration.input', input, ...(view.inputMember === undefined ? {} : { member: view.inputMember }) },
     )
     return NONE

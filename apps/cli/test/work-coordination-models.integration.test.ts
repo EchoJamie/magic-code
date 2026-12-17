@@ -13,7 +13,6 @@ import { attachShell } from '../src/shell.ts'
 import { magicAt, tempDir, removeDir } from './tmp.ts'
 
 type Wire = { route: string; body: Record<string, unknown> }
-const readerTools = ['read', 'write', 'edit', 'grep', 'glob', 'ls', 'plan']
 function setup(rolePatch: Partial<AgentRoleConfig> = {}, image?: boolean) {
   const root = tempDir('magic-collaboration-models-')
   const magic = magicAt(root)
@@ -56,41 +55,31 @@ function setup(rolePatch: Partial<AgentRoleConfig> = {}, image?: boolean) {
   } } }
   writeFileSync(configPath, JSON.stringify(config))
   const store = createRecordsStore({ dataDir, workspace: [realpathSync(workspace)] })
-  const origin = { sessionId: 'origin', entryId: store.serviceFor('origin').appendEntry({ kind: 'user', content: { text: '原始目标' }, at: 1 }) }
-  const coordinator = store.collaboration.registerAgent({ operationId: 'register', sessionId: 'origin', name: '入口', role: '', model: { choice: 'cantrip', provider: 'ds', model: 'entry-model', protocol: 'chat-completions', endpoint: providers.ds.baseURL, reasoning: { mode: 'off' } }, at: 2 })
-  const collaboration = store.collaboration.openCollaboration(coordinator.agentId, { operationId: 'open', origin, at: 3 })
-  const { agent, delegation } = store.collaboration.spawn(coordinator.agentId, { operationId: 'spawn', sessionId: 'member', name: '成员', role: 'reader', responsibility: 'PERSISTED_RESPONSIBILITY', model: { choice: 'cantrip', provider: 'mm', model: 'member-model', protocol: 'chat-completions', endpoint: providers.mm.baseURL, reasoning: { mode: 'default' } }, body: [{ kind: 'text', text: '按职责审查' }], scope: '只读工作', source: origin, authorization: [origin], at: 4 })
-  store.collaboration.respondToDelegation(agent.agentId, { operationId: 'accept', delegationId: delegation.delegationId, response: 'accept', at: 5 })
-  // 协作通道的替身——模拟 engine 的 **registry 段**（T1.1 后这些账本写经帧；engine
-  // 处理器就是调同一份 store 方法，见 actions/collaboration.ts 与 lifecycle.ts 的 dequeue）；
-  // 模型可见的协作操作仍拒（本用例不发送协作请求）。
+  store.serviceFor('origin').appendEntry({ kind: 'user', content: { text: '原始目标' }, at: 1 })
+  const coordinator = store.collaboration.ensureCoordinator({
+    collabId: 'origin',
+    sessionId: 'origin',
+    model: { choice: 'cantrip', provider: 'ds', model: 'entry-model', protocol: 'chat-completions', endpoint: providers.ds.baseURL, reasoning: { mode: 'off' } },
+    at: 2,
+  })
+  const agent = store.collaboration.registerWorker({
+    collabId: coordinator.collabId,
+    name: 'worker-a',
+    sessionId: 'member',
+    role: 'reader',
+    model: { choice: 'cantrip', provider: 'mm', model: 'member-model', protocol: 'chat-completions', endpoint: providers.mm.baseURL, reasoning: { mode: 'default' } },
+    at: 4,
+  })
   const registryStub = (session: string) => async (_from: string, request: CollaborationRequest): Promise<CollaborationReply> => {
     const records = store.collaboration
-    const actor = records.agentForSession(session)
-    if (actor === undefined) return { ok: false, reason: '成员身份未登记' }
-    if (request.action === 'consumeInbox') return { ok: true, value: records.consumeInbox(actor.agentId, request.at, request.limit) }
-    if (request.action === 'markIncluded') {
-      records.markIncluded(actor.agentId, request.messageIds, request.at)
-      return { ok: true, value: { included: request.messageIds.length } }
+    const found = records.collabForSession(session)
+    if (found === undefined) return { ok: false, reason: '成员身份未登记' }
+    if (request.domain === 'board' && request.action === 'post') {
+      const message = records.postMessage({ collabId: found.collabId, sender: found.self.name, content: request.content, at: Date.now() })
+      return { ok: true, value: { message, woken: [] } }
     }
-    if (request.action === 'beginExecution') return { ok: true, value: records.beginExecution(actor.agentId, {
-      operationId: request.operationId, at: request.at,
-      ...(request.delegationId === undefined ? {} : { delegationId: request.delegationId }),
-      runId: request.runId, kind: request.kind, ...(request.mode === undefined ? {} : { mode: request.mode }),
-    }) }
-    if (request.action === 'finishExecution') { records.finishExecution(request.execution, request.reason); return { ok: true, value: { finished: request.execution } } }
-    if (request.action === 'publishConstraint') return { ok: true, value: records.publishConstraint(actor.agentId, request) }
-    if (request.action === 'registerIdentity') {
-      if (request.session !== actor.sessionId) return { ok: false, reason: '执行身份与连接不符，未登记' }
-      return { ok: true, value: { agentId: actor.agentId, name: actor.name } }
-    }
-    if (request.action === 'dequeue') {
-      const inputs = store.serviceFor(session).inputs
-      const dequeued = request.refs.filter((ref: string) => {
-        const revision = inputs.get(ref)?.revision
-        return revision !== undefined && inputs.dequeue(ref, revision)
-      })
-      return { ok: true, value: { dequeued } }
+    if (request.domain === 'board' && request.action === 'read') {
+      return { ok: true, value: { messages: records.readMessages(found.collabId), tasks: records.listTasks(found.collabId) } }
     }
     return { ok: false, reason: '本用例不发送协作请求' }
   }
@@ -99,7 +88,7 @@ function setup(rolePatch: Partial<AgentRoleConfig> = {}, image?: boolean) {
     collaborationChanged,
     ...(coordinate ? { collaboration: registryStub(session) } : {}),
   })
-  return { root, magic, workspace, changed, dataDir, guide, skillDir, seen, store, agent, delegation, coordinator, collaboration, config, configPath, providers, open,
+  return { root, magic, workspace, changed, dataDir, guide, skillDir, seen, store, agent, coordinator, config, configPath, providers, open,
     usage(value: Record<string, unknown> | undefined) { usage = value },
     onRequest(callback: () => void) { onRequest = callback },
     tool(name: string, args: Record<string, unknown>) { nextTool = { name, args } },
@@ -127,7 +116,6 @@ describe('成员主机装配', () => {
       expect(f.seen[0]?.route).toBe('/mm/chat/completions')
       expect(f.seen[0]?.body['model']).toBe('member-model')
       expect(texts(f.seen[0])).toContain('ROLE_INSTRUCTIONS')
-      expect(texts(f.seen[0])).toContain('PERSISTED_RESPONSIBILITY')
       expect(texts(f.seen[0])).toContain('ORIGINAL_WORKSPACE_RULE')
       expect(texts(f.seen[0])).not.toContain('MUST_NOT_LOAD_CHANGED_WORKSPACE')
       expect(texts(f.seen[0])).toContain('GUIDANCE_CURRENT_A')
@@ -138,7 +126,9 @@ describe('成员主机装配', () => {
       expect(texts(f.seen.at(-1))).not.toContain('CHANGED_FILE')
       const tools = f.seen[0]?.body['tools'] as { function: { name: string } }[]
       expect(tools.some(tool => tool.function.name === 'read')).toBe(true)
-      expect(tools.filter(tool => !['agent_list', 'agent_output', 'create_agent', 'send_message', 'deliver_work', 'respond_task', 'stop_agent', 'consult_arcane', 'work_graph'].includes(tool.function.name)).map(tool => tool.function.name)).toEqual(readerTools)
+      expect(tools.map(tool => tool.function.name)).toContain('board')
+      expect(tools.map(tool => tool.function.name)).not.toContain('agent')
+      expect(tools.map(tool => tool.function.name)).not.toContain('exec')
       writeFileSync(f.guide, 'GUIDANCE_CURRENT_B')
       writeFileSync(join(f.skillDir, 'SKILL.md'), '---\nname: review\ndescription: review things\n---\nREQUIRED_SKILL_CURRENT_B')
       await shell.submit('再检查一次', 3000)
@@ -163,7 +153,7 @@ describe('成员主机装配', () => {
         await shell.submit('第二句', 3000)
         expect(f.seen.at(-1)?.route).toBe('/mm/changed/chat/completions')
         expect(app.models?.current()?.endpoint).toBe(`${f.providers.mm.baseURL}/changed`)
-        expect(f.store.collaboration.getAgent(f.agent.agentId)?.model).toEqual(f.agent.model)
+        expect(f.store.collaboration.getMember(f.coordinator.collabId, f.agent.name)?.model).toEqual(f.agent.model)
       } finally { shell.dispose(); app.close() }
     } finally { f.close() }
   })
@@ -176,17 +166,17 @@ describe('成员主机装配', () => {
         f.store.serviceFor('member').appendEntry({ kind: 'user', content: { text: '保留旧工作原文' }, at: 10 })
         f.store.setSessionTitle('member', '旧工作标题', 11)
         f.store.setSessionArchived('member', true)
-        const row = db.query<{ data: string }, [string]>('SELECT data FROM ledger_members WHERE session = ?').get('member')!
-        const legacy = JSON.parse(row.data)
-        delete legacy.model[missing]
-        db.query('UPDATE ledger_members SET data = ? WHERE session = ?').run(JSON.stringify(legacy, null, 2), 'member')
+        const row = db.query<{ model_json: string }, [string]>('SELECT model_json FROM collab_members WHERE session_id = ?').get('member')!
+        const legacy = JSON.parse(row.model_json)
+        delete legacy[missing]
+        db.query('UPDATE collab_members SET model_json = ? WHERE session_id = ?').run(JSON.stringify(legacy, null, 2), 'member')
         // 新默认本身有效，也不能据此补造旧工作的模型来源。
         writeFileSync(f.configPath, JSON.stringify({ ...f.config, models: { ...f.config.models, default: { provider: 'ds', model: 'entry-model' } } }))
         // 元数据里的 next_id 会因装配预取递增；这里只看条目、会话与成员身份有没有变。
         const snapshot = () => ({
           entries: db.query('SELECT * FROM entries ORDER BY id').all(),
           sessions: db.query('SELECT * FROM sessions ORDER BY id').all(),
-          agents: db.query('SELECT * FROM ledger_members ORDER BY id').all(),
+          agents: db.query('SELECT * FROM collab_members ORDER BY name').all(),
         })
         const before = snapshot(), config = readFileSync(f.configPath)
         let requests = 0
@@ -210,9 +200,9 @@ describe('成员主机装配', () => {
           } finally { shell.dispose() }
         } finally { app?.close() }
         // 旧字段保留：没有补写、没有迁移。
-        const after = JSON.parse(db.query<{ data: string }, [string]>('SELECT data FROM ledger_members WHERE session = ?').get('member')!.data)
-        expect(Object.hasOwn(after.model, missing)).toBe(false)
-        expect(f.store.collaboration.getAgent(f.agent.agentId)?.model).toMatchObject({
+        const after = JSON.parse(db.query<{ model_json: string }, [string]>('SELECT model_json FROM collab_members WHERE session_id = ?').get('member')!.model_json)
+        expect(Object.hasOwn(after, missing)).toBe(false)
+        expect(f.store.collaboration.getMember(f.coordinator.collabId, f.agent.name)?.model).toMatchObject({
           choice: 'cantrip', provider: 'mm', model: 'member-model',
         })
       } finally { db.close(); f.close() }
@@ -245,15 +235,15 @@ describe('成员主机装配', () => {
       const f = setup()
       const db = new Database(f.store.paths.database)
       try {
-        const row = db.query<{ data: string }, [string]>('SELECT data FROM ledger_members WHERE session = ?').get('member')!
-        const legacy = JSON.parse(row.data)
+        const row = db.query<{ model_json: string }, [string]>('SELECT model_json FROM collab_members WHERE session_id = ?').get('member')!
+        const legacy = JSON.parse(row.model_json)
         let config: Record<string, unknown> = f.config
         if (missing === 'endpoint') {
-          delete legacy.model.endpoint
+          delete legacy.endpoint
           // 官方连接不给地址、又指了一个不存在的区域 ⇒ 当前配置确实没有有效服务地址。
           config = { ...f.config, providers: { ...f.providers, mm: { vendor: 'minimax', region: 'nowhere', protocol: 'chat-completions', apiKey: 'local-only-mm' } } }
-        } else legacy.model[missing] = missing === 'provider' ? '' : ' '
-        db.query('UPDATE ledger_members SET data = ? WHERE session = ?').run(JSON.stringify(legacy, null, 2), 'member')
+        } else legacy[missing] = missing === 'provider' ? '' : ' '
+        db.query('UPDATE collab_members SET model_json = ? WHERE session_id = ?').run(JSON.stringify(legacy, null, 2), 'member')
         writeFileSync(f.configPath, JSON.stringify(config))
         const before = db.serialize()
         let requests = 0
@@ -282,20 +272,21 @@ describe('成员主机装配', () => {
       expect(existsSync(join(f.workspace, 'forbidden.txt'))).toBe(false)
       expect(existsSync(join(f.changed, 'forbidden.txt'))).toBe(false)
       expect(shell.events.some(event => event.kind === 'tool.result' && !event.data.ok)).toBe(true)
-      expect((f.seen[0]?.body['tools'] as { function: { name: string } }[]).map(tool => tool.function.name)).toEqual(readerTools)
+      expect((f.seen[0]?.body['tools'] as { function: { name: string } }[]).map(tool => tool.function.name)).toEqual([
+        'read', 'write', 'edit', 'grep', 'glob', 'ls', 'plan', 'history_read',
+      ])
     } finally { shell.dispose(); app.close(); f.close() }
   })
 
   test('两成员装配并行异构出站，切换只改本人后续请求和身份', async () => {
     const f = setup()
-    const peer = f.store.collaboration.spawn(f.coordinator.agentId, {
-      operationId: 'spawn-peer', sessionId: 'peer', name: '另一成员', role: 'reader', responsibility: '独立审查',
+    const peer = f.store.collaboration.registerWorker({
+      collabId: f.coordinator.collabId,
+      name: 'worker-b',
+      sessionId: 'peer',
+      role: 'reader',
       model: { choice: 'cantrip', provider: 'ds', model: 'peer-model', protocol: 'chat-completions' as const, endpoint: f.providers.ds.baseURL, reasoning: { mode: 'level', level: 'high' } },
-      body: [{ kind: 'text', text: '检查另一部分' }], scope: '只读工作',
-      source: f.collaboration.origin, authorization: [f.collaboration.origin], at: 6,
-    })
-    f.store.collaboration.respondToDelegation(peer.agent.agentId, {
-      operationId: 'accept-peer', delegationId: peer.delegation.delegationId, response: 'accept', at: 7,
+      at: 6,
     })
     const first = f.open()
     const second = f.open('peer')
@@ -317,12 +308,11 @@ describe('成员主机装配', () => {
       await Promise.all([a.submit('AFTER_SWITCH_A', 3000), b.submit('AFTER_SWITCH_B', 3000)])
       expect(f.seen.find(one => one.body['model'] === 'switched-member')?.body['reasoning_effort']).toBe('low')
       expect(f.seen.findLast(one => one.body['model'] === 'peer-model')?.body['reasoning_effort']).toBe('high')
-      expect(second.models?.current()).toEqual(peer.agent.model)
-      expect(f.store.collaboration.getAgent(peer.agent.agentId)?.model).toEqual(peer.agent.model)
-      expect(f.store.collaboration.getCollaboration(f.collaboration.collaborationId)?.defaultModel).toEqual(f.collaboration.defaultModel)
+      expect(second.models?.current()).toEqual(peer.model)
+      expect(f.store.collaboration.getMember(f.coordinator.collabId, peer.name)?.model).toEqual(peer.model)
       const evidence = process.env['MAGIC_ASSEMBLY_ISOLATION_EVIDENCE']
       if (evidence) writeFileSync(evidence, JSON.stringify({ kind: 'local-controlled-two-member-assembly',
-        identities: f.store.collaboration.listMembers(f.collaboration.collaborationId), requests: f.seen }, null, 2))
+        identities: f.store.collaboration.listMembers(f.coordinator.collabId), requests: f.seen }, null, 2))
     } finally { a.dispose(); b.dispose(); first.close(); second.close(); f.close() }
   })
 
@@ -362,28 +352,26 @@ describe('成员主机装配', () => {
       for (const request of [{}, { provider: 'missing' }, { provider: 'unknown' }, { reasoning: { mode: 'off' as const } }]) {
         expect(app.applyModel(request as unknown as AgentModelConfig).ok).toBe(false)
         expect(app.models).toBe(before)
-        expect(f.store.collaboration.getAgent(f.agent.agentId)?.model).toEqual(f.agent.model)
+        expect(f.store.collaboration.getMember(f.coordinator.collabId, f.agent.name)?.model).toEqual(f.agent.model)
       }
-      const update = app.records.collaboration.updateAgent
-      app.records.collaboration.updateAgent = () => { throw new Error('模拟持久更新失败') }
+      const update = app.records.collaboration.updateMemberModel
+      app.records.collaboration.updateMemberModel = () => { throw new Error('模拟持久更新失败') }
       expect(app.applyModel({ choice: 'cantrip', provider: 'ds', model: 'another', protocol: 'chat-completions' as const, endpoint: f.providers.ds.baseURL, reasoning: { mode: 'off' } }).ok).toBe(false)
       expect(app.models).toBe(before)
-      app.records.collaboration.updateAgent = update
+      app.records.collaboration.updateMemberModel = update
       const changed = { choice: 'cantrip' as const, provider: 'ds', model: 'another', protocol: 'chat-completions' as const, endpoint: f.providers.ds.baseURL, reasoning: { mode: 'off' as const } }
       expect(app.applyModel(changed).ok).toBe(true)
-      expect(f.store.collaboration.getAgent(f.agent.agentId)?.model).toEqual(changed)
+      expect(f.store.collaboration.getMember(f.coordinator.collabId, f.agent.name)?.model).toEqual(changed)
       app.close()
       app = f.open()
       await app.ready(); await app.boot()
       expect(app.models?.current()).toEqual(changed)
-      expect(f.store.collaboration.getCollaboration(f.collaboration.collaborationId)?.defaultModel).toEqual(f.collaboration.defaultModel)
       app.close()
       app = f.open('origin')
       await app.ready(); await app.boot()
       expect(app.applyModel({ choice: 'spell', provider: 'mm', model: 'entry-changed', protocol: 'chat-completions', endpoint: f.providers.mm.baseURL }).ok).toBe(true)
-      expect(f.store.collaboration.getAgent(f.coordinator.agentId)?.model.model).toBe('entry-changed')
-      expect(f.store.collaboration.getAgent(f.agent.agentId)?.model).toEqual(changed)
-      expect(f.store.collaboration.getCollaboration(f.collaboration.collaborationId)?.defaultModel).toEqual(f.collaboration.defaultModel)
+      expect(f.store.collaboration.getMember(f.coordinator.collabId, 'coordinator')?.model?.model).toBe('entry-changed')
+      expect(f.store.collaboration.getMember(f.coordinator.collabId, f.agent.name)?.model).toEqual(changed)
       expect(f.seen).toEqual([])
     } finally { app.close(); f.close() }
   })
@@ -397,26 +385,22 @@ describe('成员主机装配', () => {
       const model = { choice: 'cantrip' as const, provider: 'ds', model: 'committed', protocol: 'chat-completions' as const, endpoint: f.providers.ds.baseURL, reasoning: { mode: 'off' as const } }
       expect(app.applyModel(model)).toEqual({ ok: true, selection: model })
       expect(app.models?.current()).toEqual(model)
-      expect(f.store.collaboration.getAgent(f.agent.agentId)?.model).toEqual(model)
+      expect(f.store.collaboration.getMember(f.coordinator.collabId, f.agent.name)?.model).toEqual(model)
       expect(shell.events.some(event => event.kind === 'error' && event.data.message.includes('通知失败'))).toBe(true)
     } finally { shell.dispose(); app.close(); f.close() }
   })
 
-  test('用量沿原事件记录，绑定请求开始时的委派，缺项与无用量不补零', async () => {
+  test('用量沿原事件记录，缺项与无用量不补零', async () => {
     const f = setup()
     const app = f.open('member', false)
     const shell = attachShell(app.shell)
     try {
       await app.ready(); await app.boot()
       f.usage({ prompt_tokens: 7 })
-      f.onRequest(() => f.store.collaboration.deliver(f.agent.agentId, {
-        operationId: 'delivered-during-request', delegationId: f.delegation.delegationId,
-        body: [{ kind: 'text', text: '请求期间委派状态已变' }], at: 20,
-      }))
       await shell.submit('留下实际用量', 3000)
       const events = shell.events.filter(event => event.kind === 'model.usage')
       expect(events).toHaveLength(1)
-      expect(events[0]?.data).toMatchObject({ delegationId: f.delegation.delegationId, inputTokens: 7 })
+      expect(events[0]?.data).toMatchObject({ inputTokens: 7 })
       expect(events[0]?.data.outputTokens).toBeUndefined()
       expect(events[0]?.data.totalTokens).toBeUndefined()
       const persisted = []
@@ -427,7 +411,7 @@ describe('成员主机装配', () => {
         prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 0 } })
       await shell.submit('明确报告零用量', 3000)
       expect(shell.events.filter(event => event.kind === 'model.usage').at(-1)?.data).toEqual({
-        inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, reasoningTokens: 0,
+        inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, reasoningTokens: 0, member: 'worker-a',
       })
       f.usage({ prompt_tokens: 3, completion_tokens: 2, total_tokens: 9 })
       await shell.submit('保留供应商总量定义', 3000)
@@ -456,7 +440,7 @@ describe('成员主机装配', () => {
     } finally { shell.dispose(); app.close(); f.close() }
   })
 
-  test('delegate 成员不装配后台能力与图/造控工具，exec(background:true) 明确拒绝且不阻塞正常收尾', async () => {
+  test('worker 成员不装配后台能力与 agent 工具，exec(background:true) 明确拒绝且不阻塞正常收尾', async () => {
     const f = setup({ tools: ['exec'] })
     const app = f.open()
     const shell = attachShell(app.shell)
@@ -467,51 +451,46 @@ describe('成员主机装配', () => {
       expect(app.background?.running()).toEqual([])
       const tools = f.seen[0]?.body['tools'] as { function: { name: string } }[]
       const toolNames = tools.map(tool => tool.function.name)
-      for (const forbidden of ['background_stop', 'background_wait', 'create_agent', 'stop_agent', 'work_graph']) {
+      for (const forbidden of ['background_stop', 'background_wait', 'agent']) {
         expect(toolNames).not.toContain(forbidden)
       }
+      expect(toolNames).toContain('board')
       const refused = shell.events.find(event => event.kind === 'tool.result' && !event.data.ok)
       expect(refused).toBeDefined()
       expect(JSON.stringify(refused)).toContain('没有接后台能力')
-      const records = f.store.collaboration
-      expect(records.listExecutions(f.collaboration.collaborationId).every(one => one.state === 'finished')).toBe(true)
-      records.deliver(f.agent.agentId, { operationId: 'report', delegationId: f.delegation.delegationId, body: [{ kind: 'text', text: '仅前台完成' }], at: 10 })
-      records.receiveDelivery(f.coordinator.agentId, f.delegation.delegationId, 11)
     } finally { shell.dispose(); app.close(); f.close() }
   })
 
-  test('共享约束中的其他会话图片参与成员能力检查，支持时才进入实际请求', async () => {
+  test('其他会话或自身输入图片参与成员能力检查，支持时才进入实际请求', async () => {
     for (const supported of [false, true]) {
       const f = setup({}, supported)
       const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64')
-      const origin = f.store.serviceFor('origin')
-      const blob = await origin.blobs.put(bytes)
-      const source = { sessionId: 'origin', entryId: origin.appendEntry({ kind: 'user', at: 7, content: { text: '检查 Image#1' }, payload: { refs: [
-        { kind: 'image', at: 3, marker: 'Image#1', source: '/original-reference.png', label: '原始图片', name: 'reference.png', mime: 'image/png', blob },
-      ] } }) }
-      const constraint = f.store.collaboration.publishConstraint(f.coordinator.agentId, {
-        operationId: 'shared-image', source, body: [{ kind: 'entry', ref: source }], at: 8,
-      })
+      const memberStore = f.store.serviceFor('member')
+      const blob = await memberStore.blobs.put(bytes)
       const app = f.open()
       const shell = attachShell(app.shell)
       try {
         await app.ready(); await app.boot()
-        await shell.submit('根据共享约束检查', 3000)
-        const item = f.store.collaboration.inbox(f.agent.agentId).find(one => one.messageId === constraint.messageId)
+        await app.supplementCollaboration({
+          text: '检查 Image#1',
+          refs: [{ kind: 'image', at: 3, marker: 'Image#1', source: '/original-reference.png', label: '原始图片', name: 'reference.png', mime: 'image/png', blob }],
+        }, false)
+        await new Promise(resolve => setTimeout(resolve, 100))
         if (supported) {
           expect(JSON.stringify(f.seen.at(-1)?.body['messages'])).toContain('data:image/png;base64,')
-          expect(item?.includedAt).toBeDefined()
         } else {
           expect(f.seen).toEqual([])
-          expect(shell.events.some(event => event.kind === 'error' && event.data.message.includes('不支持图片'))).toBe(true)
-          expect(item?.includedAt).toBeUndefined()
+          expect(shell.events.some(event =>
+            (event.kind === 'error' && event.data.message.includes('不支持图片')) ||
+            (event.kind === 'input.settled' && !event.data.ok && event.data.reason?.includes('不支持图片') === true),
+          )).toBe(true)
           expect(app.models?.current()).toEqual(f.agent.model)
         }
       } finally { shell.dispose(); app.close(); f.close() }
     }
   })
 
-  test('supplementCollaboration 原样交付输入 ref 和材料引用，共享约束引用已接收原文', async () => {
+  test('supplementCollaboration 原样交付输入 ref 和材料引用', async () => {
     const f = setup()
     const app = f.open('origin')
     const shell = attachShell(app.shell)
@@ -519,19 +498,13 @@ describe('成员主机装配', () => {
       await app.ready(); await app.boot()
       const idle = shell.until(event => event.kind === 'agent.state' && event.data.state === 'waiting', 3000)
       await app.supplementCollaboration({ text: '检查 @same.txt', ref: 'supplement-reference',
-        refs: [{ kind: 'file', source: join(f.workspace, 'same.txt'), at: 3, marker: '@same.txt' }] }, true)
+        refs: [{ kind: 'file', source: join(f.workspace, 'same.txt'), at: 3, marker: '@same.txt' }] }, false)
       await idle
       expect(shell.events.some(event => event.kind === 'input.settled' && event.data.ref === 'supplement-reference' && event.data.ok)).toBe(true)
       expect(texts(f.seen.at(-1))).toContain('检查 @same.txt')
-      const constraints = f.store.collaboration.listConstraints(f.collaboration.collaborationId)
-      expect(constraints).toHaveLength(1)
-      const message = f.store.collaboration.readMessage(f.coordinator.agentId, constraints[0]!.messageId)
-      expect(message?.userSource?.sessionId).toBe('origin')
-      if (message?.userSource === undefined) throw new Error('共享约束须保留原始用户来源')
-      expect(message.body).toEqual([{ kind: 'entry', ref: message.userSource }])
       const entries = []
       for await (const entry of app.records.readEntries('origin')) entries.push(entry)
-      expect(entries.find(entry => entry.id === message?.userSource?.entryId)?.payload).toMatchObject({
+      expect(entries.find(entry => entry.kind === 'user' && (entry.content as { text?: string }).text === '检查 @same.txt')?.payload).toMatchObject({
         refs: [{ kind: 'file', source: realpathSync(join(f.workspace, 'same.txt')), at: 3, marker: '@same.txt' }],
       })
     } finally { shell.dispose(); app.close(); f.close() }
@@ -555,7 +528,7 @@ describe('manager 模型预检只读已有缓存', () => {
       expect(await resolveManagedModel({ environment: {}, magic: f.magic, defaults, model: { reasoning: { mode: 'level', level: 'low' } } })).toEqual({ ...defaults, reasoning: { mode: 'level', level: 'low' } })
       await expect(resolveManagedModel({ environment: {}, magic: f.magic, defaults, role: 'unknown' })).rejects.toThrow('未知角色')
       await expect(resolveManagedModel({ environment: {}, magic: f.magic, defaults, model: { choice: 'spell', reasoning: { mode: 'off' } } })).rejects.toThrow('未知')
-      f.store.collaboration.updateAgent(f.agent.agentId, { model: defaults })
+      f.store.collaboration.updateMemberModel(f.coordinator.collabId, f.agent.name, defaults, 10)
       expect(() => f.open()).toThrow('不支持思考档位')
       expect(f.seen).toEqual([])
     } finally { f.close() }

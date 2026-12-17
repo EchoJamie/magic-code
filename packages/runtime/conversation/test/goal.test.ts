@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 import type { GoalObject, GoalStore, GoalVerdict, KernelEvent, ModelGateway, ModelRequest, ModelResult, SessionId } from '@magic/contracts'
-import { createFauxGateway, makeFauxToolRuntime, makeTestStamper } from '@magic/faux'
 import { createGoalGate, TRAJECTORY_AFTER } from '../src/goal.ts'
 import { createConversationSession } from '../src/service.ts'
 import { makeStage, waitUntilIdle } from './support/harness.ts'
@@ -215,9 +214,9 @@ describe('A4 · createGoalGate 真实判决器环回测试', () => {
   })
 })
 
-describe('ConversationSession：/goal 机制性等待让出豁免 & worker 停轮轻协议', () => {
-  test('存在运行中后台命令或协调者在途委派时，轮末跳过 /goal 判决', async () => {
-    const stage = makeStage({ turns: [{ text: '启动后台并等待' }, { text: '委派已发出，等待成员' }] })
+describe('ConversationSession：/goal 机制性等待让出豁免', () => {
+  test('存在运行中后台命令或运行中 worker 时，轮末跳过 /goal 判决', async () => {
+    const stage = makeStage({ turns: [{ text: '启动后台并等待' }, { text: 'worker 已派出，等待结果' }] })
     let judgeCalls = 0
     const continuationGateway: ModelGateway = {
       stream() {
@@ -227,14 +226,16 @@ describe('ConversationSession：/goal 机制性等待让出豁免 & worker 停�
     }
     const store = memoryGoalStore()
     let bgRunning = [{ command: 'sleep 10' }]
-    let activeDelegations = [{ delegatorId: 'coord', assigneeId: 'w1', state: 'accepted' }]
+    let workerState: 'working' | 'waiting' = 'working'
     const records = {
       ...stage.records,
       collaboration: {
         ...stage.records.collaboration,
-        collaborationForSession: () => ({ collaborationId: 'c1', coordinatorId: 'coord' }),
-        agentForSession: () => ({ agentId: 'coord', sessionId: 'test-session' }),
-        listDelegations: () => activeDelegations,
+        collabForSession: () => ({ collabId: 'test-session', self: { name: 'coordinator', sessionId: 'test-session' } }),
+        listMembers: () => [
+          { collabId: 'test-session', name: 'coordinator', sessionId: 'test-session', state: 'working' },
+          { collabId: 'test-session', name: 'worker-1', sessionId: 'worker-s', state: workerState },
+        ],
       },
     } as never
     const session = createConversationSession({
@@ -256,121 +257,13 @@ describe('ConversationSession：/goal 机制性等待让出豁免 & worker 停�
     await waitUntilIdle(stage.sink)
     expect(judgeCalls).toBe(0)
 
-    // 场景 2：后台命令结束，但协调者仍有在途 accepted 委派 → 仍跳过 /goal
+    // 场景 2：后台命令结束，但协调者仍有在途 working worker → 仍跳过 /goal
     bgRunning = []
     session.submit({ text: '下一步' })
     await waitUntilIdle(stage.sink)
     expect(judgeCalls).toBe(0)
 
-    // 验证：无后台且委派已收束（received）时恢复判决（此处不需再续跑，检查一次即可）
-    activeDelegations = [{ delegatorId: 'coord', assigneeId: 'w1', state: 'received' }]
-  })
-
-  test('worker 停轮轻协议：未 deliver/求助触发 1 次轻提示；deliver 后正常收轮，不死循环', async () => {
-    const stamper = makeTestStamper()
-    const stage = makeStage({
-      turns: [
-        // Turn 1: worker 只调用了 accept 但紧接着纯文本收轮（未 deliver_work 也未 send_message）
-        { toolCalls: [{ name: 'respond_task', args: { delegation: 1, response: 'accept' } }] },
-        { text: '我先写一段纯文本总结' },
-        // Turn 2 (被轻提示唤醒后): worker 调用 deliver_work 并收尾
-        { toolCalls: [{ name: 'deliver_work', args: { delegation: 1, conclusion: '搞定' } }] },
-        { text: '已正式交付' },
-      ],
-      handlers: {
-        respond_task: () => ({ ok: true, output: 'ok' }),
-        deliver_work: () => ({ ok: true, output: 'ok' }),
-      },
-      definitions: [
-        { name: 'respond_task', summary: '回应任务', parameters: {}, danger: { level: 'light' } },
-        { name: 'deliver_work', summary: '交付结果', parameters: {}, danger: { level: 'light' } },
-      ],
-    })
-    const fauxTools = makeFauxToolRuntime({
-      definitions: [
-        { name: 'respond_task', summary: '回应任务', parameters: {}, danger: { level: 'light' } },
-        { name: 'deliver_work', summary: '交付结果', parameters: {}, danger: { level: 'light' } },
-      ],
-      handlers: {
-        respond_task: () => ({ ok: true, output: 'ok' }),
-        deliver_work: () => ({ ok: true, output: 'ok' }),
-      },
-    })
-    void fauxTools
-    void stamper
-
-    const records = {
-      ...stage.records,
-      collaboration: {
-        ...stage.records.collaboration,
-        collaborationForSession: () => ({ collaborationId: 'c1', coordinatorId: 'coord' }),
-        agentForSession: () => ({ agentId: 'worker-1', sessionId: 'worker-s' }),
-        listDelegations: () => [{ assigneeId: 'worker-1', delegatorId: 'coord', state: 'accepted' }],
-      },
-    } as never
-
-    const session = createConversationSession({
-      session: 'worker-s',
-      prompt: stage.promptVars,
-      gateway: stage.gateway,
-      tools: stage.toolDomain,
-      records,
-      sink: stage.sink,
-      stamper: stage.stamper,
-      workGraph: {
-        nodeByAgent: agentId => agentId === 'worker-1' ? { nodeId: 'n1' } : undefined,
-        listNodes: () => [{ state: 'working' }],
-      },
-    })
-
-    session.submit({ text: '开始执行节点 n1' })
-    await waitUntilIdle(stage.sink)
-
-    // 刚好请求了 4 次模型（Turn1 accept -> Turn1 text -> 被轻提示续跑 -> Turn2 deliver -> Turn2 text），没有死循环
-    expect(stage.gateway.requests).toHaveLength(4)
-    expect(JSON.stringify(stage.gateway.requests[2])).toContain('工作图纪律')
-    expect(stage.tools.calls.map(c => c.name)).toEqual(['respond_task', 'deliver_work'])
-  })
-
-  test('worker 直接调用 deliver_work 后收轮不触发轻提示（修复 runtime.turn===undefined 死循环）', async () => {
-    const stage = makeStage({
-      turns: [
-        { toolCalls: [{ name: 'deliver_work', args: { delegation: 1, conclusion: '完成' } }] },
-        { text: '已交付给协调者' },
-      ],
-      handlers: { deliver_work: () => ({ ok: true, output: 'ok' }) },
-      definitions: [{ name: 'deliver_work', summary: '交付结果', parameters: {}, danger: { level: 'light' } }],
-    })
-    const records = {
-      ...stage.records,
-      collaboration: {
-        ...stage.records.collaboration,
-        collaborationForSession: () => ({ collaborationId: 'c1', coordinatorId: 'coord' }),
-        agentForSession: () => ({ agentId: 'worker-1', sessionId: 'worker-s' }),
-        listDelegations: () => [{ assigneeId: 'worker-1', delegatorId: 'coord', state: 'accepted' }],
-      },
-    } as never
-
-    const session = createConversationSession({
-      session: 'worker-s',
-      prompt: stage.promptVars,
-      gateway: stage.gateway,
-      tools: stage.toolDomain,
-      records,
-      sink: stage.sink,
-      stamper: stage.stamper,
-      workGraph: {
-        nodeByAgent: agentId => agentId === 'worker-1' ? { nodeId: 'n1' } : undefined,
-        listNodes: () => [{ state: 'working' }],
-      },
-    })
-
-    session.submit({ text: '干活并交付' })
-    await waitUntilIdle(stage.sink)
-
-    // 只跑这一轮（2 次模型调用：tool-call + text），绝不再被轻提示续跑
-    expect(stage.gateway.requests).toHaveLength(2)
-    expect(createFauxGateway).toBeDefined()
+    workerState = 'waiting'
   })
 
   test('解耦 workGraph：/goal 判决器薄事实标签不再耦合工作图进度，仅保留真实工具轨迹', async () => {
@@ -491,107 +384,5 @@ describe('ConversationSession：/goal 机制性等待让出豁免 & worker 停�
     }
     expect(last?.verdict).toBe('continue')
     expect(last?.reason).toContain('实质进展')
-  })
-
-  test('协调者工作图机械预检 Hook：未授权图有冲突时先发系统自修提示、不惊动 /goal；修通后停轮等用户确认；最多 2 次安全阀', async () => {
-    let valid = false
-    let goalCalled = false
-    const stage = makeStage({
-      turns: [
-        { text: '先画完初版工作图' },
-        { text: '收到机械预检提示，已补充 dependsOn 解决写-写冲突' },
-      ],
-    })
-    const goalStore: GoalStore = {
-      getGoal: () => ({ text: '不该越过未授权图执行判决', setAt: 1, status: 'active', elapsedMs: 0, activeSince: 1 }),
-      setGoal: () => {},
-      pauseGoal: () => null,
-      resumeGoal: () => null,
-      finishGoal: () => null,
-      clearGoal: () => {},
-      appendVerdict: () => { goalCalled = true },
-      verdictsSince: () => [],
-    }
-    const records = {
-      ...stage.records,
-      collaboration: {
-        ...stage.records.collaboration,
-        collaborationForSession: () => ({ collaborationId: 'c-pre', coordinatorId: 'coord' }),
-        agentForSession: () => ({ agentId: 'coord', sessionId: 'coord-s' }),
-        listDelegations: () => [],
-      },
-    } as never
-    const continuationGateway: ModelGateway = {
-      stream() {
-        goalCalled = true
-        return {
-          events: (async function* () {
-            yield { kind: 'model.delta', data: { channel: 'text', text: '{"verdict":"continue","reason":"不应运行"}' } } as KernelEvent
-          })(),
-          result: Promise.resolve({ finishReason: 'stop', complete: true }),
-        }
-      },
-    }
-    const session = createConversationSession({
-      session: 'coord-s',
-      prompt: stage.promptVars,
-      gateway: stage.gateway,
-      continuationGateway,
-      tools: stage.toolDomain,
-      records,
-      sink: stage.sink,
-      stamper: stage.stamper,
-      goal: goalStore,
-      workGraph: {
-        nodeByAgent: () => undefined,
-        listNodes: () => [{ state: 'working' }],
-        isAuthorized: () => false,
-        validate: () => {
-          if (valid) return { ok: true, issues: [] }
-          valid = true
-          return {
-            ok: false,
-            issues: [{ kind: 'path-conflict', nodes: ['a', 'b'], path: 'src/x.ts', detail: '并行节点 a 与 b 写-写重叠（src/x.ts）' }],
-          }
-        },
-      },
-    })
-
-    session.submit({ text: '帮我拆图并修 x.ts' })
-    await waitUntilIdle(stage.sink)
-
-    // 第 1 轮画图后触发机械预检提示（明确标明「尚未提交给用户确认」），第 2 轮修通后正常停轮，且 /goal 保持让出
-    expect(stage.gateway.requests).toHaveLength(2)
-    expect(goalCalled).toBe(false)
-    const secondUser = stage.gateway.requests[1]!.messages.at(-1)!
-    const secondText = 'content' in secondUser ? String(secondUser.content) : ''
-    expect(secondText).toContain('〔工作图机械预检未通过，尚未提交给用户确认〕')
-    expect(secondText).toContain('并行节点 a 与 b 写-写重叠')
-
-    // 验证最多 2 次安全阀：持续无效时不陷入死循环
-    const stageCap = makeStage({
-      turns: [{ text: 't1' }, { text: 't2' }, { text: 't3' }, { text: 't4' }],
-    })
-    const capped = createConversationSession({
-      session: 'coord-s-cap',
-      prompt: stageCap.promptVars,
-      gateway: stageCap.gateway,
-      tools: stageCap.toolDomain,
-      records,
-      sink: stageCap.sink,
-      stamper: stageCap.stamper,
-      workGraph: {
-        nodeByAgent: () => undefined,
-        listNodes: () => [{ state: 'working' }],
-        isAuthorized: () => false,
-        validate: () => ({
-          ok: false,
-          issues: [{ kind: 'cycle', nodes: ['a', 'b'], detail: '存在环路' }],
-        }),
-      },
-    })
-    capped.submit({ text: '再试一张坏图' })
-    await waitUntilIdle(stageCap.sink)
-    expect(stageCap.gateway.requests).toHaveLength(3) // 初轮 1 次 + 最多 2 次预检续跑
   })
 })

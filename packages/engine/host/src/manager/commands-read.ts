@@ -162,11 +162,10 @@ export function installReadCommands(ctx: ManagerContext): {
         ...(started ? (lastBudget === undefined ? {} : { contextWindow: lastBudget })
           : (lastUsage.contextWindow === undefined ? {} : { contextWindow: lastUsage.contextWindow })),
       }
-      // 子会话正文里的 `agent-message` 条目只带引用；正文随末块交给外壳并入正文。
-      const agent = store.collaboration.agentForSession(session)
-      const work = agent === undefined ? undefined : store.collaboration.collaborationForSession(session)
-      const messages = agent === undefined || work === undefined || agent.agentId === work.coordinatorId
-        ? [] : store.collaboration.listMessages(agent.agentId)
+      // 子会话正文里的 `agent-message` 条目内联保存消息；共享看板消息一并下发以便外壳展示。
+      const work = store.collaboration.collabForSession(session)
+      const messages = work === undefined || session === work.collabId
+        ? [] : store.collaboration.readMessages(work.collabId)
       /**
        * 历史分块的**必达发送**——连接层在欠账超限时拒发（backpressure，「产生侧下次
        * 重试或降级」）；历史是重建的**必达面**：丢一帧＝外壳重建永远挂起（接回只见

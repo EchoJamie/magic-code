@@ -39,12 +39,12 @@ export function createSessionPicker(ui: {
         .filter(session => session.archived === sessionArchived)
         .filter((session) =>
           session.id === ui.view.collaboration?.originSession ||
-          !ui.view.collaboration?.members.some((one) => one.agent.sessionId === session.id)),
+          !ui.view.collaboration?.members.some((one) => one.member.sessionId === session.id)),
       active: ui.view.sessionId,
       here: ui.workspaceRoots,
       runs: ui.view.runs.filter((run) =>
         run.session === ui.view.collaboration?.originSession ||
-        !ui.view.collaboration?.members.some((one) => one.agent.sessionId === run.session)),
+        !ui.view.collaboration?.members.some((one) => one.member.sessionId === run.session)),
       scope: sessionScope,
       query: sessionQuery,
     })
@@ -57,7 +57,7 @@ export function createSessionPicker(ui: {
     const head = [
       sessionQuery === '' ? '' : `筛选「${sessionQuery}」`,
       `${sessionArchived ? '已归档' : '普通'} · ${sessionScope === 'here' ? '本工作区' : '全部工作区'} · Tab 换范围 · Shift+Tab 换视图`,
-      ui.view.collaboration?.collaboration !== undefined && selected?.value === ui.view.sessionId ? '→ 查看本次协作' : '',
+      ui.view.collaboration?.collabId !== undefined && selected?.value === ui.view.sessionId ? '→ 查看本次协作' : '',
     ]
       .filter((piece) => piece !== '')
       .join(' · ')

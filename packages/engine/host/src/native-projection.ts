@@ -1,6 +1,10 @@
 import type {
-  NativeGitContext, NativeGoalSummary, NativePendingQuestion,
-  NativePlanSummary, NativeWork, RunRow,
+  NativeGitContext,
+  NativeGoalSummary,
+  NativePendingQuestion,
+  NativePlanSummary,
+  NativeWork,
+  RunRow,
 } from '@magic/contracts'
 import { CONTROL_DIRECTORY_LIMIT, CONTROL_PREVIEW_TEXT_BYTES } from '@magic/contracts'
 import { readSessionCatalog } from '@magic/conversation'
@@ -9,8 +13,8 @@ import { readGitContext } from '@magic/resources'
 import { existsSync } from 'node:fs'
 import { clipTextBytes } from './wire-view.ts'
 import {
-  buildWorkGraphNative, captureCollaborationNative,
-  collectPendingDeliveries, collectWorkNodeUsage,
+  buildBoardNative,
+  captureCollaborationNative,
 } from './work-coordination-native.ts'
 
 export type ProjectionOptions = {
@@ -36,7 +40,7 @@ function toNativeGit(dir: string): NativeGitContext | undefined {
   }
 }
 
-/** 富化单条工作投影：挂载工作图、待认收交付、/goal、PlanNote、挂起 question 与排队数。 */
+/** 富化单条工作投影：挂载共享看板、/goal、PlanNote、挂起 question 与排队数。 */
 export async function enrichNativeWork(
   store: RecordsStore,
   work: NativeWork,
@@ -44,23 +48,7 @@ export async function enrichNativeWork(
 ): Promise<NativeWork> {
   const session = work.session
   const group = captureCollaborationNative(store.collaboration, [session]).groups[0]
-
-  let workGraph = work.workGraph
-  let pendingDeliveries = work.pendingDeliveries
-  let members = work.members
-  if (group !== undefined) {
-    const nodes = store.workGraph.listNodes(group.collaboration.collaborationId)
-    const usage = nodes.length === 0 ? undefined : await collectWorkNodeUsage(store, group, nodes)
-    workGraph = buildWorkGraphNative(store, group, nodes, usage)
-    const deliveries = collectPendingDeliveries(store, group, nodes)
-    if (deliveries.length > 0) pendingDeliveries = deliveries
-    if (members !== undefined && nodes.length > 0) {
-      const passedSessions = new Set(
-        nodes.filter(n => n.state === 'pass' && n.assignee !== undefined).map(n => n.assignee!.agentSession),
-      )
-      members = members.map(m => passedSessions.has(m.session) && m.state === 'idle' ? { ...m, retired: true } : m)
-    }
-  }
+  const board = group === undefined ? work.board : buildBoardNative(store, group)
 
   let goalSummary: NativeGoalSummary | undefined = work.goal
   const rawGoal = store.goal.getGoal(session)
@@ -89,12 +77,10 @@ export async function enrichNativeWork(
 
   return {
     ...work,
-    ...(members === undefined ? {} : { members }),
-    ...(workGraph === undefined ? {} : { workGraph }),
+    ...(board === undefined ? {} : { board }),
     ...(goalSummary === undefined ? {} : { goal: goalSummary }),
     ...(planSummary === undefined ? {} : { plan: planSummary }),
     ...(options?.pendingQuestion === undefined ? {} : { pendingQuestion: options.pendingQuestion }),
-    ...(pendingDeliveries === undefined || pendingDeliveries.length === 0 ? {} : { pendingDeliveries }),
     ...(queuedInputs > 0 ? { queuedInputs } : {}),
   }
 }
@@ -108,7 +94,6 @@ export async function projectWorks(
 ): Promise<readonly NativeWork[]> {
   const candidates = options?.candidates ?? runs.map(run => run.session)
   const bySession = new Map(runs.map(run => [run.session, run]))
-  // 与运行事实同拍取得身份和资格，不能在异步读摘要后给旧运行换上新代次。
   const facts = new Map(candidates.map(session => [session, {
     gen: generation(session),
     terminalOpen: options?.terminalOpen(session) ?? false,

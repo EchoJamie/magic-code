@@ -75,7 +75,7 @@ export function AppView({
       ? Math.min(Math.max(1, view.dock.picker.rows.length), COMPLETION_VISIBLE_COUNT) + 2
       : 0
   const contextLines = (view.goal != null ? 1 : 0) +
-    (view.background?.unknown === true || (view.background?.commands.length ?? 0) > 0 || (view.collaboration?.collaboration !== undefined && (view.collaboration.members.length > 1 || (view.collaboration.workGraph?.length ?? 0) > 0)) ? 1 : 0) +
+    (view.background?.unknown === true || (view.background?.commands.length ?? 0) > 0 || (view.collaboration?.collabId !== undefined && (view.collaboration.members.length > 1 || view.collaboration.tasks.length > 0 || view.collaboration.messages.length > 0)) ? 1 : 0) +
     view.queued.length +
     (view.round?.end === null || view.voice != null ? 1 : 0)
   const planLines = plan.height

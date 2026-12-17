@@ -74,10 +74,7 @@ export function commandSubjectOf(command: Command): string {
     case 'collaboration.read':
     case 'collaboration.input':
     case 'collaboration.stop':
-    case 'collaboration.resume':
     case 'collaboration.configure':
-    case 'collaboration.receive':
-    case 'collaboration.abandon':
       return `协作命令：${command.type}`
     case 'input.manage': return { kind: 'input.manage', command } as never
     case 'input.submit':
@@ -342,16 +339,14 @@ describe('通道回环——命令进 · 事件出', () => {
     const requests: readonly Command[] = [
       { type: 'collaboration.read', member: 'worker' },
       { type: 'collaboration.input', member: 'worker', input: { text: '读 @api.ts', refs: [{ kind: 'file', at: 2, marker: '@api.ts', source: '/project/api.ts' }], ref: 'draft-1' } },
-      { type: 'collaboration.input', shared: true, input: { text: '接口保持兼容' } },
-      { type: 'collaboration.stop', delegation: 42 },
+      { type: 'collaboration.stop', member: 'worker' },
       { type: 'collaboration.stop' },
-      { type: 'collaboration.resume' },
       { type: 'collaboration.configure', member: 'worker', model: { choice: 'cantrip', reasoning: { mode: 'default' } } },
       { type: 'collaboration.configure', model: { choice: 'cantrip' } },
     ]
     for (const command of requests) shell.send(command)
     expect(commands).toEqual([...requests])
-    const snapshot: KernelEvent = { id: 1, session: 'origin', turn: null, at: 0, kind: 'collaboration.view', data: { originSession: 'origin', members: [], delegations: [], constraints: [] } }
+    const snapshot: KernelEvent = { id: 1, session: 'origin', turn: null, at: 0, kind: 'collaboration.view', data: { originSession: 'origin', members: [], messages: [], tasks: [] } }
     hub.emit(snapshot)
     expect(events).toEqual([snapshot])
     expect(JSON.parse(JSON.stringify(events))).toEqual(events)

@@ -12,8 +12,9 @@ const strings = (v: unknown): boolean => Array.isArray(v) && v.every(string)
 const optional = (v: unknown, check: (v: unknown) => boolean): boolean => v === undefined || check(v)
 
 const RUN_STATES = ['running', 'waiting', 'stopping', 'stopped', 'idle', 'unknown']
-const DISPLAY_STATES = ['pending', 'ready', 'running', 'awaiting-review', 'rework', 'passed']
-const DELEGATION_STATES = ['queued', 'clarification', 'accepted', 'rejected', 'delivered', 'received', 'cancelled']
+const COLLAB_STATES = ['working', 'waiting', 'stopped']
+const WORKSPACE_MODES = ['inherit', 'worktree']
+const BOARD_TASK_STATUSES = ['pending', 'in_progress', 'done']
 
 function identity(v: unknown): boolean {
   return object(v) && integer(v.protocol) && string(v.version) && string(v.source) &&
@@ -35,39 +36,38 @@ function attention(v: unknown): boolean {
 function member(v: unknown): boolean {
   return object(v) && string(v.session) && string(v.name) &&
     RUN_STATES.includes(String(v.state)) &&
-    optional(v.action, string) && optional(v.reason, string) && optional(v.retired, boolean)
+    optional(v.role, string) &&
+    optional(v.collabState, s => COLLAB_STATES.includes(String(s))) &&
+    optional(v.workspaceMode, m => WORKSPACE_MODES.includes(String(m))) &&
+    optional(v.worktreePath, string) &&
+    optional(v.model, string) &&
+    optional(v.readonly, boolean) &&
+    optional(v.taskId, string) &&
+    optional(v.lastError, string) &&
+    optional(v.action, string) &&
+    optional(v.reason, string) &&
+    v.retired === undefined
 }
 function gitContext(v: unknown): boolean {
   return object(v) && (v.branch === null || string(v.branch)) && optional(v.shortSha, string) &&
     string(v.repoName) && boolean(v.isWorktree) && string(v.path)
 }
-function nodeDelivery(v: unknown): boolean {
-  return object(v) && DELEGATION_STATES.includes(String(v.state)) &&
-    optional(v.conclusion, string) && optional(v.artifacts, strings) && optional(v.unresolved, strings) &&
-    optional(v.deliveredAt, number) && optional(v.receivedAt, number)
+function boardTask(v: unknown): boolean {
+  return object(v) && string(v.id) && string(v.title) &&
+    BOARD_TASK_STATUSES.includes(String(v.status)) &&
+    strings(v.dependsOn) &&
+    optional(v.owner, string) &&
+    optional(v.note, string) &&
+    boolean(v.blocked)
 }
-function commandCheck(v: unknown): boolean {
-  return object(v) && string(v.command) && integer(v.exitCode) && string(v.output)
+function boardMessage(v: unknown): boolean {
+  return object(v) && integer(v.seq) && string(v.sender) && string(v.content) &&
+    strings(v.mentions) && number(v.createdAt)
 }
-function nodeVerification(v: unknown): boolean {
-  return object(v) && number(v.at) && strings(v.satisfied) && strings(v.missing) && strings(v.uncertain) &&
-    optional(v.commandChecks, arr => Array.isArray(arr) && arr.every(commandCheck))
-}
-function nodeUsage(v: unknown): boolean {
-  return object(v) && background(v.calls) &&
-    optional(v.inputTokens, number) && optional(v.outputTokens, number) && optional(v.totalTokens, number)
-}
-function workNode(v: unknown): boolean {
-  return object(v) && string(v.nodeId) && string(v.scope) && string(v.expects) &&
-    ['working', 'pass'].includes(String(v.state)) && DISPLAY_STATES.includes(String(v.displayState)) &&
-    strings(v.dependsOn) && strings(v.tools) &&
-    optional(v.readPaths, strings) && optional(v.writePaths, strings) && optional(v.verify, strings) &&
-    optional(v.assigneeSession, string) && optional(v.assigneeName, string) && optional(v.delegationId, integer) &&
-    optional(v.delivery, nodeDelivery) && optional(v.verification, nodeVerification) && optional(v.usage, nodeUsage)
-}
-function workGraph(v: unknown): boolean {
-  return object(v) && string(v.collaborationId) && boolean(v.authorized) &&
-    Array.isArray(v.nodes) && v.nodes.every(workNode)
+function board(v: unknown): boolean {
+  return object(v) && string(v.collabId) &&
+    Array.isArray(v.tasks) && v.tasks.every(boardTask) &&
+    Array.isArray(v.messages) && v.messages.every(boardMessage)
 }
 function goalVerdict(v: unknown): boolean {
   return object(v) && number(v.at) && ['continue', 'end'].includes(String(v.verdict)) &&
@@ -93,10 +93,6 @@ function pendingQuestion(v: unknown): boolean {
   }
   return false
 }
-function pendingDelivery(v: unknown): boolean {
-  return object(v) && integer(v.delegationId) && string(v.memberName) && string(v.memberSession) && string(v.scope) &&
-    optional(v.conclusion, string) && optional(v.artifacts, strings) && optional(v.deliveredAt, number) && optional(v.nodeId, string)
-}
 function questionAnswer(v: unknown): boolean {
   if (!object(v) || !string(v.requestId)) return false
   if (v.kind === 'secret-auth') return optional(v.secret, string) && (v.cancelled === undefined || v.cancelled === true)
@@ -112,11 +108,11 @@ function work(v: unknown): boolean {
     optional(v.action, string) && optional(v.reason, string) && number(v.since) && (v.gen === null || integer(v.gen)) &&
     boolean(v.affected) && boolean(v.archived) && boolean(v.canArchive) && boolean(v.terminalOpen) &&
     optional(v.currentNotice, attention) && optional(v.members, arr => Array.isArray(arr) && arr.every(member)) &&
-    optional(v.git, gitContext) && optional(v.workGraph, workGraph) && optional(v.goal, goalSummary) &&
+    optional(v.git, gitContext) && optional(v.board, board) && optional(v.goal, goalSummary) &&
     optional(v.plan, planSummary) && optional(v.pendingQuestion, pendingQuestion) &&
-    optional(v.pendingDeliveries, arr => Array.isArray(arr) && arr.every(pendingDelivery)) &&
     optional(v.queuedInputs, background) &&
-    optional(v.origin, isWorkOrigin)
+    optional(v.origin, isWorkOrigin) &&
+    v.workGraph === undefined && v.pendingDeliveries === undefined
 }
 function projection(v: unknown): boolean {
   return object(v) && string(v.serviceInstance) && integer(v.revision) && boolean(v.accepting) &&
@@ -151,10 +147,6 @@ export function decodeNativeMessage(value: unknown): NativeRequest | NativeRespo
     case 'native.goal.toggle':
       valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.nodeId, isClusterNodeId) &&
         (['pause', 'resume', 'stop'].includes(String(value.action)) || (value.action === 'set' && string(value.text) && value.text.trim().length > 0))
-      break
-    case 'native.collaboration.resolve':
-      valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.nodeId, isClusterNodeId) &&
-        integer(value.delegation) && ['receive', 'abandon'].includes(String(value.action))
       break
     case 'native.cluster.action':
       valid = string(value.request) && string(value.serviceInstance) && decodeClusterAction(value.action) !== undefined

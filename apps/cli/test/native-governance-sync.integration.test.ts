@@ -59,11 +59,9 @@ async function setupSyncHarness() {
   }
   store.setSessionTitle('s-main', '主会话', 1)
   store.serviceFor('s-main').appendEntry({ kind: 'user', content: { text: '启动协作' }, at: 1 })
-  const coord = store.collaboration.registerAgent({
-    operationId: 'reg-coord-sync',
+  const coord = store.collaboration.ensureCoordinator({
+    collabId: 's-main',
     sessionId: 's-main',
-    name: '协调者',
-    role: '',
     model,
     at: 2,
   })
@@ -309,42 +307,18 @@ describe('阶段 2 · Native 与 Terminal 并发轻量治理同步', () => {
         f.latestWork()?.goal === undefined
       )
 
-      // 3. choice-input 开工确认联动：触发未授权工作图等待确认 → App 点击同意开工 → 终端 settled + workGraph.authorized = true
-      const collab = f.store.collaboration.openCollaboration(f.coord.agentId, {
-        operationId: 'sync-collab-1',
-        at: 10,
-        origin: { sessionId: 's-main', entryId: 1 },
-      })
-      f.store.workGraph.addNodes(collab.collaborationId, [
-        { nodeId: 'n1', scope: '拆分实现', expects: '单测全绿', dependsOn: [], tools: ['read', 'edit'], writePaths: ['packages/a.ts'] },
-      ])
-      f.emit('turn.start', {}, 2)
-      f.emit('agent.state', { state: 'waiting' }, 2)
+      // 3. Board tasks 实时同步进入 NativeWork.board（无任何审批阻塞锁）
+      f.store.collaboration.mutateTasks(f.coord.collabId, {
+        op: 'create',
+        tasks: [{ id: 'n1', title: '拆分实现', dependsOn: [] }],
+      }, 10)
+      f.observer.send({ t: 'native.refresh' })
 
-      await until(() => {
-        const work = f.latestWork()
-        return work?.pendingQuestion?.kind === 'choice-input' &&
-          f.terminalQuestions.some(q => q.kind === 'request' && q.question.kind === 'choice-input')
-      })
+      await until(() => f.latestWork()?.board?.tasks.length === 1)
 
-      const choiceQ = f.latestWork()!.pendingQuestion!
-      expect(choiceQ.kind).toBe('choice-input')
-      const approveReq = 'gov-choice-approve'
-      f.observer.send({
-        t: 'native.question.answer',
-        request: approveReq,
-        serviceInstance: f.manager.identity.serviceInstance,
-        answer: { kind: 'choice-input', requestId: choiceQ.requestId, action: 'approve' },
-      })
-
-      await until(() =>
-        f.responses.some(r => r.t === 'native.action.result' && r.request === approveReq) &&
-        f.terminalQuestions.some(q => q.kind === 'settled' && q.requestId === choiceQ.requestId)
-      )
-
-      const afterApprove = await f.inspectMain()
-      expect(afterApprove?.workGraph?.authorized).toBe(true)
-      expect(afterApprove?.pendingQuestion).toBeUndefined()
+      const afterBoard = await f.inspectMain()
+      expect(afterBoard?.board?.tasks[0]).toMatchObject({ id: 'n1', title: '拆分实现', status: 'pending' })
+      expect(afterBoard?.pendingQuestion).toBeUndefined()
     } finally {
       await f.cleanup()
     }

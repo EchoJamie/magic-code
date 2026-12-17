@@ -22,8 +22,8 @@ export function installPlacement(ctx: ManagerContext): void {
       // 环境保留判据＝归档判据（收尾态已退役，closed 没了）：work 存在且 originSession
       // 未归档 ⇒ 保留；已归档（或根本没有协作账）且无在用执行者、无自有进程/reclaimPending
       // ⇒ 释放——既不能泄漏环境，也不能误收未归档工作的环境。
-      const work = store.collaboration.collaborationForSession(root)
-      if (work !== undefined && !isArchived(work.originSessionId)) continue
+      const work = store.collaboration.collabForSession(root)
+      if (work !== undefined && !isArchived(work.collabId)) continue
       if ([...lastRuns.values()].some(run => run.session !== null && workRoot(run.session) === root && (run.owned.length > 0 || run.reclaimPending))) continue
       environments.delete(root)
       const closing = network.close()

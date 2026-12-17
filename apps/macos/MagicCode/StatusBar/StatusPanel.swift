@@ -292,7 +292,7 @@ struct StatusPanel: View {
                         .foregroundStyle(MagicStyle.accent)
                         .lineLimit(1)
                 }
-                if let graph = work.workGraph, let badge = WorkGraphLayout.progressBadgeText(graph) {
+                if let board = work.board, let badge = WorkGraphLayout.progressBadgeText(board) {
                     Text("· \(badge)").lineLimit(1)
                 }
                 if let count = stale ? "后台待确认" : work.backgroundText {

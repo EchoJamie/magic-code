@@ -1,39 +1,51 @@
 import { expect, test } from 'bun:test'
 import { createCollaborationActions } from '@magic/host'
-import type { CollaborationRequest } from '@magic/contracts'
+import type { WorkCoordinationRequest } from '@magic/contracts'
 import { createRecordsStore } from '@magic/data'
 import { removeDir, tempDir } from './tmp.ts'
 
-test('首次派生模型预检失败不展开协作；修正后重试只登记和启动同一成员', async () => {
+test('首次派生模型预检失败不登记 worker；修正后 spawn 只登记和启动一次', async () => {
   const dir = tempDir('magic-collaboration-actions-')
   const store = createRecordsStore({ dataDir: dir, workspace: [dir] })
   const records = store.collaboration
   const sessionId = 'origin'
-  const entryId = store.serviceFor(sessionId).appendEntry({ kind: 'user', content: { text: '检查同一份工作' }, at: 1 })
+  store.serviceFor(sessionId).appendEntry({ kind: 'user', content: { text: '检查同一份工作' }, at: 1 })
   const model = { protocol: 'chat-completions' as const, endpoint: 'https://models.example/v1', choice: 'cantrip' as const, provider: 'test', model: 'entry' }
-  const actor = records.registerAgent({ operationId: 'identity', sessionId, name: '入口', role: '', model, at: 2 })
   let available = false
   const starts: string[] = []
-  const actions = createCollaborationActions({ records, now: Date.now,
-    origin: async () => ({ sessionId, entryId }),
+  let seq = 0
+  const actions = createCollaborationActions({
+    records,
+    now: Date.now,
+    loadConfig: async () => ({ dataDir: dir, workspaceRoots: [dir], providers: {} }),
+    newSession: async () => `worker-session-${++seq}`,
+    primaryRootOf: () => dir,
     resolveModel: async () => { if (!available) throw new Error('所选模型不可用'); return model },
-    start: async member => { starts.push(member.agentId) }, wake: () => undefined,
-    cancel: async () => undefined, changed: () => undefined,
+    start: async member => { starts.push(member.sessionId) },
+    wake: () => undefined,
+    configure: async (_member, next) => next,
+    stopMember: async () => undefined,
+    changed: () => undefined,
   })
-  const request: CollaborationRequest = { action: 'spawn', operationId: 'one-member', name: '检查者',
-    responsibility: '独立检查', scope: '已交代的工作', body: [{ kind: 'text', text: '检查并回报' }] }
+  const request: WorkCoordinationRequest = {
+    domain: 'agent',
+    action: 'spawn',
+    name: 'checker',
+    brief: '独立检查已交代的工作并 @coordinator 回报',
+  }
   try {
-    expect(await actions.request(actor.agentId, request)).toEqual({ ok: false, reason: '所选模型不可用' })
-    expect(records.collaborationForSession(sessionId)).toBeUndefined()
+    await expect(actions.handle(sessionId, request)).rejects.toThrow('所选模型不可用')
+    expect(records.getMember(sessionId, 'checker')).toBeUndefined()
     expect(starts).toEqual([])
 
     available = true
-    const first = await actions.request(actor.agentId, request)
-    expect(first.ok).toBe(true)
-    expect(await actions.request(actor.agentId, request)).toEqual(first)
-    const collaboration = records.collaborationForSession(sessionId)!
-    expect(records.listMembers(collaboration.collaborationId)).toHaveLength(2)
-    expect(records.listDelegations(collaboration.collaborationId)).toHaveLength(1)
+    const first = await actions.handle(sessionId, request)
+    expect(first).toBeDefined()
+    await expect(actions.handle(sessionId, request)).rejects.toThrow('已存在')
+    const collaboration = records.collabForSession(sessionId)!
+    expect(records.listMembers(collaboration.collabId)).toHaveLength(2)
+    expect(records.readMessages(collaboration.collabId)).toHaveLength(1)
+    expect(records.readMessages(collaboration.collabId)[0]?.mentions).toContain('checker')
     expect(starts).toHaveLength(1)
   } finally { store.close(); removeDir(dir) }
 })

@@ -34,7 +34,7 @@ describe('Schema v5 → 当前 迁移与 WorktreeStore', () => {
       prepareRecordsDir(dir)
       const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
-        expect(SCHEMA_VERSION).toBe('10')
+        expect(SCHEMA_VERSION).toBe('11')
         expect(await store.listSessions()).toEqual([
           { id: 's-old', at: T0, title: '历史会话', workspace: ROOTS, archived: false },
         ])

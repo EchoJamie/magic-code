@@ -56,25 +56,23 @@ export function createWorkPanelController(deps: WorkPanelControllerDeps) {
       group: '工作级',
     })
     const rows = [
-      ...(snapshot?.collaboration ? graphRows(snapshot) : []),
-      ...(snapshot?.collaboration ? memberRows(snapshot, view.sessionId) : []),
-      ...(snapshot?.collaboration
+      ...(snapshot?.collabId !== undefined ? graphRows(snapshot) : []),
+      ...(snapshot?.collabId !== undefined ? memberRows(snapshot, view.sessionId) : []),
+      ...(snapshot?.collabId !== undefined
         ? [
-            workRow('whole', '回到主会话', '恢复入口草稿；输入只发给入口自己'),
-            workRow('constraints', '共同补充的带入情况'),
-            workRow('default-model', '后续派生的默认模型', '三档直选，选定即生效'),
+            workRow('whole', '回到主会话', '恢复协调者会话；输入仅发给协调者'),
           ]
         : []),
     ]
-    const preselected = selected ?? (member === undefined ? undefined : snapshot?.collaboration?.coordinatorId)
+    const preselected = selected ?? (member === undefined ? undefined : 'whole')
     deps.commit(
       openPicker(view, {
         source: 'collaboration',
-        title: '整件工作 · 子会话',
+        title: '整件工作 · 协作看板',
         tabs: workTabs('collaboration'),
         rows,
         selected: Math.max(0, rows.findIndex((row) => row.value === preselected)),
-        hint: `${snapshot?.collaboration ? '浏览列表不切输入 · Enter 进入子会话或执行操作' : '没有协作成员'}\nTab/Shift+Tab 切换 · ↑↓ 选择 · Enter 打开 · Esc 返回`,
+        hint: `${snapshot?.collabId !== undefined ? '浏览看板不切输入 · Enter 进入子会话或执行操作' : '没有协作成员或看板任务'}\nTab/Shift+Tab 切换 · ↑↓ 选择 · Enter 打开 · Esc 返回`,
       }),
     )
   }
@@ -146,48 +144,30 @@ export function createWorkPanelController(deps: WorkPanelControllerDeps) {
     )
   }
 
-  const configureCollaboration = (): void => {
-    deps.enterLayer()
-    deps.targetCollaborationModel()
-    deps.setWaiting(null)
-  }
-
   const collaborationAction = (row: PickerRow): void => {
     const view = deps.getView()
     const snapshot = view.collaboration
-    if (snapshot?.collaboration === undefined || view.dock.kind !== 'picker') return
-    const member = snapshot.members.find((one) => one.agent.agentId === row.value)
+    if (snapshot?.collabId === undefined || view.dock.kind !== 'picker') return
+    const member = snapshot.members.find((one) => one.member.sessionId === row.value || one.member.name === row.value)
     if (member !== undefined) {
-      openSession(member.agent.sessionId, member.agent.name)
+      openSession(member.member.sessionId, `@${member.member.name}`)
+      return
+    }
+    if (row.value.startsWith('task:')) {
+      const taskId = row.value.slice('task:'.length)
+      const task = snapshot.tasks.find((one) => one.id === taskId)
+      const owner = task?.owner === undefined ? undefined : snapshot.members.find((one) => one.member.name === task.owner)
+      if (owner !== undefined) {
+        openSession(owner.member.sessionId, `@${owner.member.name}`)
+      }
       return
     }
     if (row.value === 'whole') {
       openSession(
         snapshot.originSession,
-        snapshot.members.find((one) => one.agent.agentId === snapshot.collaboration?.coordinatorId)?.agent.name ?? '整件工作',
+        '整件工作',
       )
       return
-    }
-    if (row.value === 'default-model') {
-      configureCollaboration()
-      return
-    }
-    if (row.value === 'constraints') {
-      openRecords(
-        'constraints',
-        '共同补充 · 带入不代表已遵守',
-        snapshot.constraints.map((constraint, index) => ({
-          kind: 'output',
-          key: String(constraint.messageId),
-          lines: [
-            `共同补充 ${index + 1}`,
-            ...constraint.states.map(
-              (state) =>
-                `${snapshot.members.find((one) => one.agent.agentId === state.agentId)?.agent.name ?? '成员'}：${state.state === 'included' ? '已带入后续请求' : '已接收 / 待带入'}`,
-            ),
-          ],
-        })),
-      )
     }
   }
 

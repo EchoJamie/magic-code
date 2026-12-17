@@ -56,8 +56,11 @@ test('空闲会话主动压缩：断开继续，重连同请求不重放，摘�
     }
     const brief = `## 目标与阶段\n继续已存工作\n## 证据位置\n${originalIds.slice(0, 4).map(id => `${session}#${id}`).join('\n')}`
     turns.push({ kind: 'text', text: brief, chunks: 1, chunkDelayMs: 0, beforeChunk: async () => { summaryReached = true; await summaryGate } })
-    store.collaboration.registerAgent({ operationId: 'seed-agent', sessionId: session, name: '已存工作', role: '',
-      model: { protocol: 'chat-completions', endpoint: fixture.baseURL, choice: 'cantrip', provider: 'local', model }, at: 1,
+    store.collaboration.ensureCoordinator({
+      collabId: session,
+      sessionId: session,
+      model: { protocol: 'chat-completions', endpoint: fixture.baseURL, choice: 'cantrip', provider: 'local', model },
+      at: 1,
     })
     const launcher = createAgentLauncher()
     const started = await startManager({ paths, magic, stopGraceMs: 1_000, stopKillMs: 1_000, keepAliveMs: 800, launch: {
@@ -181,13 +184,10 @@ test('成员忙时主动压缩固定提交目标，切回整体后查询和取�
     const model = { protocol: 'chat-completions' as const, endpoint: (JSON.parse(await Bun.file(join(f.magic.base, 'config.json')).text()).providers.controlled.baseURL as string),
       choice: 'cantrip' as const, provider: 'controlled', model: 'entry-model' }
     const rootRecords = f.store.serviceFor('origin')
-    const origin = { sessionId: 'origin', entryId: rootRecords.appendEntry({ kind: 'user', at: 1, content: { text: '整体原始要求' } }) }
-    const coordinator = f.store.collaboration.registerAgent({ operationId: 'root', sessionId: 'origin', name: '整体', role: '', model, at: 1 })
-    f.store.collaboration.openCollaboration(coordinator.agentId, { operationId: 'open', origin, at: 1 })
-    const member = f.store.collaboration.spawn(coordinator.agentId, { operationId: 'member', sessionId: 'member', name: '成员', role: '', model,
-      scope: '成员工作', source: origin, authorization: [origin], body: [{ kind: 'text', text: '成员原工作' }], at: 2 })
-    f.store.collaboration.respondToDelegation(member.agent.agentId, { operationId: 'accept', delegationId: member.delegation.delegationId, response: 'accept', at: 3 })
-    f.store.collaboration.consumeInbox(member.agent.agentId, 4)
+    rootRecords.appendEntry({ kind: 'user', at: 1, content: { text: '整体原始要求' } })
+    const coordinator = f.store.collaboration.ensureCoordinator({ collabId: 'origin', sessionId: 'origin', model, at: 1 })
+    const member = f.store.collaboration.registerWorker({ collabId: coordinator.collabId, name: 'worker-a', sessionId: 'member', model, at: 2 })
+    f.store.serviceFor(member.sessionId).appendEntry({ kind: 'user', content: { text: '成员原工作' }, at: 3 })
     const memberRecords = f.store.serviceFor('member')
     f.client.send({ type: 'session.open', session: 'member' })
     await f.wait('进入成员会话', () => f.shell.getView().sessionId === 'member')

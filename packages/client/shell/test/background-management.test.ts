@@ -20,7 +20,7 @@ function fixture(collaboration = true) {
   let background: BackgroundView = { commands, waiting: [] }
   const shell = createShell({ ...spy.transport, send(command) {
     spy.transport.send(command)
-    if (command.type === 'collaboration.read') spy.emit(event('collaboration.view', collaboration ? collaborationFixture : { originSession: 'origin', members: [], delegations: [], constraints: [] }, { session: 'origin' }))
+    if (command.type === 'collaboration.read') spy.emit(event('collaboration.view', collaboration ? collaborationFixture : { originSession: 'origin', members: [], messages: [], tasks: [] }, { session: 'origin' }))
     if (command.type === 'background.list') spy.emit(event('background.state', background, { session: 'origin' }))
   } }, { magicBase: '/test/.magic', copyText: async text => { copied.push(text) } })
   spy.emit(event('session.state', { active: 'origin', sessions: [{ id: 'origin', archived: false, at: 1 }] }, { session: 'origin' }))
@@ -112,13 +112,28 @@ test('未确认停止保留原因和重试，失联数量未知；明确后台�
 
 test('成员明确等待后台时整件工作不转圈；常驻服务与实际前台工作分别呈现', () => {
   const f = fixture()
-  const members = collaborationFixture.members.map(member => member.agent.agentId === 'worker'
-    ? { ...member, runtime: { ...member.runtime!, background: 1, backgroundWaiting: true as const, action: undefined } } : member)
+  const members = collaborationFixture.members.map(member => member.member.name === 'worker'
+    ? {
+        ...member,
+        member: { ...member.member, state: 'waiting' as const },
+        runtime: { ...member.runtime!, background: 1, backgroundWaiting: true as const, action: undefined },
+        merged: { state: 'idle' as const },
+      }
+    : member)
   f.spy.emit(event('collaboration.view', { ...collaborationFixture, members }, { session: 'origin' }))
   f.update({ commands, waiting: ['member'] })
   expect(collaborationStatus(f.shell.getView()).state).toBe('background')
-  f.spy.emit(event('collaboration.view', { ...collaborationFixture, members: members.map(member => member.agent.agentId === 'coordinator'
-    ? { ...member, runtime: { ...member.runtime!, state: 'running' as const, action: '正在执行独立步骤' } } : member) }, { session: 'origin' }))
+  f.spy.emit(event('collaboration.view', {
+    ...collaborationFixture,
+    members: members.map(member => member.member.name === 'coordinator'
+      ? {
+          ...member,
+          member: { ...member.member, state: 'working' as const },
+          runtime: { ...member.runtime!, state: 'running' as const, action: '正在执行独立步骤' },
+          merged: { state: 'running' as const, action: '正在执行独立步骤' },
+        }
+      : member),
+  }, { session: 'origin' }))
   expect(collaborationStatus(f.shell.getView()).state).toBe('working')
 })
 
@@ -134,7 +149,7 @@ test('模型编辑中后台与协作更新不抢焦点，逐层返回刷新编�
   f.pick('custom'); f.pick('name')
   f.shell.key({ kind: 'paste', text: '本地连接草稿' })
   const prompt = f.shell.getView().dock
-  const updated = { ...collaborationFixture, members: collaborationFixture.members.map(member => ({ ...member, agent: { ...member.agent, name: `${member.agent.name}已更新` } })) }
+  const updated = { ...collaborationFixture, members: collaborationFixture.members.map(member => ({ ...member, member: { ...member.member, name: `${member.member.name}已更新` } })) }
   f.spy.emit(event('collaboration.view', updated, { session: 'origin' }))
   f.update({ commands: [commands[1]!], waiting: [] })
   expect(f.shell.getView().dock).toEqual(prompt)

@@ -1089,13 +1089,24 @@ describe('/target 跨节点工作区切换与远端状态展示 (U143)', () => {
     emitEvent?.(event('tool.call', { callId: 'c1', name: 'exec', args: { cmd: 'sleep 10' } } as never, { session: 'sess-r1' }))
     emitEvent?.(event('collaboration.view', {
       originSession: 'sess-r1',
-      collaboration: { collaborationId: 'col-1', coordinatorId: 'coord', state: 'active' },
+      collabId: 'col-1',
+      tasks: [],
+      messages: [],
       members: [{
-        agent: { agentId: 'coord', sessionId: 'sess-r1', name: '协调者', role: 'coordinator', model: { provider: 'p', model: 'm' } },
-        pendingDecisions: 1,
-        runtime: { state: 'waiting' },
+        member: {
+          collabId: 'col-1',
+          name: 'coordinator',
+          sessionId: 'sess-r1',
+          state: 'waiting',
+          workspaceMode: 'inherit',
+          readonly: false,
+          readSeq: 0,
+          lastPostSeq: 0,
+          updatedAt: 0,
+        },
+        merged: { state: 'waiting' },
       }],
-    } as never, { session: 'sess-r1' }))
+    }, { session: 'sess-r1' }))
     questionListener?.({
       kind: 'request',
       question: {

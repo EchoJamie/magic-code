@@ -441,11 +441,11 @@ export const crashedOutput = (message: string): string =>
   `工具执行异常：${message}\n模型可做：换一种做法或修正后重试\n需要用户：无（异常已自动留证在执行器日志，报障时一并给）`
 
 /**
- * 协作请求失败（`agent_*` 五件）——reason 是协作层给的原委，本域不替它改口径；
- * 统一在末尾补「模型可做」（§7.2 审计表 agent_* 行：reason 带原因，补建议动作统一）。
+ * 协作请求失败（`agent` / `board`）——reason 是协作层给的原委，本域不替它改口径；
+ * 统一在末尾补「模型可做」。
  */
 export const agentFailedOutput = (reason: string): string =>
-  `${reason}\n模型可做：核对成员与委派状态（agent_list）、修正参数后重试`
+  `${reason}\n模型可做：核对成员与看板状态（agent status / board read）、修正参数后重试`
 
 /** `skill` 读失败（§7.2）：端口 reason 带原因，补「模型可做」。 */
 export const skillReadFailedOutput = (reason: string): string =>

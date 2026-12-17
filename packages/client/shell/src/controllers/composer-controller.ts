@@ -350,7 +350,7 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
       const sameCollaboration =
         prior.collaboration !== undefined &&
         (prior.collaboration.originSession === active ||
-          prior.collaboration.members.some((one) => one.agent.sessionId === active))
+          prior.collaboration.members.some((one) => one.member.sessionId === active))
       inputContexts.clear()
       const createdFromBlank =
         before === null &&

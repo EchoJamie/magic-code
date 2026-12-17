@@ -94,19 +94,8 @@ export type UserInput = {
    * 缺省（普通回车）＝队列按序：当前工作收束后按序处理。
    */
   readonly insert?: true
-  /**
-   * **队列合并的随行行**（消费侧内部传递，一期）——处理时并入这条消息的后续
-   * 排队行的 ref；`message.user` 事件按它把整组合并的输入行告知外壳。
-   * **不落账本语义**：只随合并后的那条输入走到消费点。
-   */
+  /** 输入队列的合并随行 ref（仅消费侧传递，不落账本语义）。 */
   readonly mergedRefs?: readonly string[]
-  /**
-   * **共同补充**（协作边界 · T2.1）——engine 受理 shared 补充时随行落账，消费侧据此
-   * 走「补充发布」语义。**shared 位持久在台账行上**，不依赖唤醒帧传参：对账补发与
-   * ready 补发的 `collaboration.wake` 帧不带 shared，没有这一位就会把同一份补充
-   * 错按普通交代消费（成员看不到约束）。缺省 ＝ 普通交代。
-   */
-  readonly shared?: true
   readonly text: string
   /**
    * 本次交代带上的材料——**有序**（按各自在正文里的位置），可为空。

@@ -369,13 +369,8 @@ export type ManagerToExecutor =
   | { readonly t: 'worktree.reply'; readonly requestId: string; readonly reply: import('../worktree/ports.ts').WorktreeOperationReply }
   | { readonly t: 'collaboration.wake' }
   | { readonly t: 'collaboration.configure'; readonly requestId: string; readonly model: AgentModelConfig }
-  /**
-   * **协作输入的消费信号**（边界方案 §四#1：帧退化为信号，不再携带正文）——
-   * **正文只存账本**（engine 发帧前已 `inputs.accept` 落 pending）；执行者收到即消费
-   * 自己账上的待办（与 `collaboration.wake` 同形的信号，多一位 `shared`：这份输入是
-   * 走「用户来源共同约束」通道进协作账本的——消费侧据此走 publish 语义）。
-   */
-  | { readonly t: 'collaboration.input'; readonly shared: boolean }
+  /** 引擎已受理 inputs 队列的消费唤醒信号（正文留在账本）。 */
+  | { readonly t: 'collaboration.input' }
   | { readonly t: 'cmd'; readonly cmd: Command }
   /** **要一份接回快照**——管理者在把某个窗口挂到这一代上时发（见 `ManagerToClient` 的 `resumed`）。 */
   | { readonly t: 'snapshot'; readonly seq: number }

@@ -97,7 +97,17 @@ export async function engineCall(input: EngineCall, expectedSource = softwareSou
   const store = createRecordsStore({ dataDir: found.base, workspace: [] })
   const notes: string[] = []
   try {
-    store.collaboration.stop({ kind: 'host' }, 'Engine 已停止', Date.now())
+    const at = Date.now()
+    for (const summary of await store.listSessions()) {
+      const found = store.collaboration.collabForSession(summary.id)
+      if (found?.self.state === 'working') {
+        store.collaboration.updateMemberState(summary.id, {
+          state: found.self.name === 'coordinator' ? 'waiting' : 'stopped',
+          at,
+          ...(found.self.name === 'coordinator' ? {} : { lastError: 'Engine 已停止' }),
+        })
+      }
+    }
     const runs = [...readRuns(paths)]
     for (let i = 0; i < runs.length; i++) {
       const run = runs[i]!, result = await reclaim(run.owned ?? [])

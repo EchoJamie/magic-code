@@ -361,7 +361,7 @@ export function createSlashRouter(host: SlashHost): (
       if (arg !== '') {
         host.models.clearTarget()
         const effortMember = currentMember(from)
-        if (effortMember !== undefined) host.models.target(effortMember.agent.agentId)
+        if (effortMember !== undefined) host.models.target(effortMember.member.sessionId)
         // 纯校验（声明了什么就认什么）；结果按会话状态落：没有会话留在窗口，有会话发切换
         const outcome = host.models.validateReasoningArg(arg)
         if (!outcome.ok) return only(appendReceipt(cleared, outcome.note))
@@ -374,7 +374,7 @@ export function createSlashRouter(host: SlashHost): (
       if (!(from.dock.kind === 'picker' && from.dock.picker.source === 'model-reasoning')) {
         host.models.clearTarget()
         const effortMember = currentMember(from)
-        if (effortMember !== undefined) host.models.target(effortMember.agent.agentId)
+        if (effortMember !== undefined) host.models.target(effortMember.member.sessionId)
       }
       host.setWaiting(null)
       return only({ ...cleared, loading: { command: '/effort', label: 'Loading reasoning capabilities…' } }, host.models.openReasoning())
@@ -385,7 +385,7 @@ export function createSlashRouter(host: SlashHost): (
       // 切换器已开着 ⇒ 原样刷新，不动作用对象；否则登记作用对象（子会话只改该成员）。
       if (!(from.dock.kind === 'picker' && from.dock.picker.source === 'model-choice')) {
         host.models.clearTarget()
-        if (member !== undefined) host.models.target(member.agent.agentId)
+        if (member !== undefined) host.models.target(member.member.sessionId)
       }
 
       // 先登记开页意图，外层落下草稿后再发送；同步回执不能被旧视图覆盖。

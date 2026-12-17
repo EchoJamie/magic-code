@@ -1,42 +1,68 @@
 import { expect, test } from 'bun:test'
 import { createRecordsStore } from '@magic/data'
-import { createManagedCollaboration } from '@magic/host'
-import { captureCollaborationNative, mergeCollaborationNative } from '@magic/host'
-import { projectWorks } from '@magic/host'
-import { tempDir, removeDir } from './tmp.ts'
+import { captureCollaborationNative, createManagedCollaboration, mergeCollaborationNative, projectWorks } from '@magic/host'
+import { removeDir, tempDir } from './tmp.ts'
 
-for (const completed of [false, true]) test(`宿主恢复 ${completed ? '已落账尚未投递' : '中断未完成'}，补存回报不重发模型`, async () => {
-  const dir = tempDir('magic-consult-recovery-')
-  const store = createRecordsStore({ dataDir: dir, workspace: [dir] })
-  const r = store.collaboration
-  const origin = { sessionId: 'origin', entryId: store.serviceFor('origin').appendEntry({ kind: 'user', content: { text: '原工作' }, at: 1 }) }
-  const model = { protocol: 'chat-completions' as const, endpoint: 'https://models.example/v1', choice: 'arcane' as const, provider: 'controlled', model: 'test', reasoning: { mode: 'default' as const } }
-  const root = r.registerAgent({ operationId: 'root', sessionId: 'origin', name: '原工作', role: '', model, at: 1 })
-  const work = r.openCollaboration(root.agentId, { operationId: 'open', origin, at: 1 })
-  const spawned = r.spawn(root.agentId, { operationId: 'spawn', sessionId: 'advisor', name: '咨询 Arcane', role: '', purpose: 'consultation', model,
-    body: [{ kind: 'text', text: '问题' }], source: origin, authorization: [origin], scope: '证据查证', at: 1 })
-  r.respondToDelegation(spawned.agent.agentId, { operationId: 'accept', delegationId: spawned.delegation.delegationId, response: 'accept', at: 1 })
-  const rec = store.serviceFor('advisor')
-  const entry = rec.appendEntry({ kind: 'assistant', content: { text: completed ? '完整建议原件' : '半截内容' }, at: 2 })
-  rec.appendEvent({ kind: 'message.assistant', data: { entry }, id: rec.nextId(), session: 'advisor', turn: 1, at: 2 })
-  if (completed) rec.appendEvent({ kind: 'turn.end', data: { reason: 'settled' }, id: rec.nextId(), session: 'advisor', turn: 1, at: 3 })
-  let starts = 0
-  let wakes = 0
-  const host = createManagedCollaboration({ environment: () => ({}), store, magic: { home: dir, base: dir }, now: Date.now, accepting: () => true,
-    start: async () => { starts++ }, wake: () => { wakes++ }, cancel: async () => undefined, input() {}, configure: async () => undefined,
-    runs: () => [], decisions: () => 0, changed() {} })
-  try {
-    await host.recover()
-    const delivery = r.getDelegation(spawned.delegation.delegationId)!
-    expect(delivery.deliveryMessageId).toBeDefined()
-    expect(r.getCollaboration(work.collaborationId)?.state).toBe('open')
-    expect(starts).toBe(0); expect(wakes).toBe(0)
-    const msg = r.readMessage(root.agentId, delivery.deliveryMessageId!)!
-    expect(msg.body.some(part => part.kind === 'entry')).toBe(completed)
-    if (!completed) expect(delivery.reason).toContain('不会自动重发')
-    await host.recover()
-    expect(r.inbox(root.agentId).filter(one => one.messageId === delivery.deliveryMessageId)).toHaveLength(1)
-    const snapshot = captureCollaborationNative(r, ['origin', 'advisor'])
-    expect(mergeCollaborationNative(await projectWorks(store, [], () => null), snapshot)).toHaveLength(1)
-  } finally { host.shutdown('测试结束'); store.close(); removeDir(dir) }
-})
+for (const hadAssistant of [false, true]) {
+  test(`宿主恢复（${hadAssistant ? '已有半成品输出' : '尚未产出生效正文'}）：中断成员落 stopped＋lastError 且严格保持看板纯洁`, async () => {
+    const dir = tempDir('magic-worker-recovery-')
+    const store = createRecordsStore({ dataDir: dir, workspace: [dir] })
+    const r = store.collaboration
+    const model = { protocol: 'chat-completions' as const, endpoint: 'https://models.example/v1', choice: 'arcane' as const, provider: 'controlled', model: 'test', reasoning: { mode: 'default' as const } }
+    store.serviceFor('origin').appendEntry({ kind: 'user', content: { text: '原工作' }, at: 1 })
+    const root = r.ensureCoordinator({ collabId: 'origin', sessionId: 'origin', model, at: 1 })
+    const scout = r.registerWorker({ collabId: root.collabId, name: 'scout', sessionId: 'scout-sess', readonly: true, model, at: 1 })
+    r.postMessage({ collabId: root.collabId, sender: 'coordinator', content: '@scout 请查证问题', at: 1 })
+
+    const rec = store.serviceFor(scout.sessionId)
+    if (hadAssistant) {
+      const entry = rec.appendEntry({ kind: 'assistant', content: { text: '半截内容' }, at: 2 })
+      rec.appendEvent({ kind: 'message.assistant', data: { entry }, id: rec.nextId(), session: scout.sessionId, turn: 1, at: 2 })
+    }
+
+    let starts = 0
+    let wakes = 0
+    const notices: { session: string; kind: string; detail?: string }[] = []
+    const host = createManagedCollaboration({
+      store,
+      loadConfig: async () => ({ dataDir: dir, workspaceRoots: [dir], providers: {} }),
+      newSession: async () => 'unused',
+      resolveModel: async () => model,
+      primaryRootOf: () => dir,
+      memberRun: () => undefined,
+      accepting: () => true,
+      now: Date.now,
+      start: () => { starts++ },
+      wake: () => { wakes++ },
+      input: () => undefined,
+      configureExecutor: async (_s, next) => next,
+      stopExecutor: async () => undefined,
+      notify: (session, kind, _group, detail) => { notices.push({ session, kind, detail }) },
+      changed: () => undefined,
+    })
+
+    try {
+      await host.recover()
+      // 恢复不自动重启中断成员，也不重发模型请求
+      expect(starts).toBe(0)
+      expect(wakes).toBe(0)
+      const memberAfter = r.getMember(root.collabId, 'scout')!
+      expect(memberAfter.state).toBe('stopped')
+      expect(memberAfter.lastError).toBeDefined()
+      // 看板纯洁性：board_messages 绝不注入系统报错（仍只有最初协调者那 1 条派工帖）
+      expect(r.readMessages(root.collabId)).toHaveLength(1)
+      // 幂等再恢复一次，状态一致且不产生脏消息
+      await host.recover()
+      expect(r.readMessages(root.collabId)).toHaveLength(1)
+
+      const snapshot = captureCollaborationNative(r, ['origin', scout.sessionId])
+      const merged = mergeCollaborationNative(await projectWorks(store, [], () => null), snapshot)
+      expect(merged).toHaveLength(1)
+      expect(merged[0]?.members?.find(m => m.name === 'scout')?.lastError).toBe(memberAfter.lastError)
+    } finally {
+      host.shutdown('测试结束')
+      store.close()
+      removeDir(dir)
+    }
+  })
+}

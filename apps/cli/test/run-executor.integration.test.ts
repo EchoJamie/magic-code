@@ -82,8 +82,10 @@ function seedSession(g: Ground, session: string, title: string): void {
   const records = createRecordsStore({ dataDir: g.dataDir, workspace: [realpathSync(g.ws)] })
   try {
     const at = Date.now()
-    records.collaboration.registerAgent({
-      operationId: `seed-${session}`, sessionId: session, name: title, role: '', at,
+    records.collaboration.ensureCoordinator({
+      collabId: session,
+      sessionId: session,
+      at,
       model: { choice: 'cantrip', provider: 'x', model: 'm', protocol: 'chat-completions', endpoint: g.fixture.baseURL },
     })
     records.setSessionTitle(session, title, at)

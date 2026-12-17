@@ -1515,44 +1515,9 @@ describe('U143 Round 2 盲审全量修复回归测试（6 P0 + 8 P1）', () => {
     })
     await waitUntil(() => questionEvents.some((e) => e.kind === 'request' && e.id === 'sudo-req-1'), 'secret-auth received')
 
-    // 同时在该会话上登记一个 pending choice-input（通过真实协作工作图待确认开工），验证切换目标时一并下发 question.settled
-    const storeForChoice = createRecordsStore({ dataDir: magic2.base, workspace: [wsQ1] })
-    cleanups.push(() => storeForChoice.close())
-    const graphSession = exec1.session!
-    const e1 = storeForChoice.serviceFor(graphSession).appendEntry({ kind: 'user', content: { text: 'plan' }, at: Date.now() })
-    const coord = storeForChoice.collaboration.registerAgent({
-      operationId: 'op-reg-choice',
-      sessionId: graphSession,
-      name: '协调者',
-      role: 'origin',
-      model: { choice: 'spell', provider: 'openai', model: 'gpt-5', protocol: 'responses', endpoint: 'https://example.invalid/v1' },
-      at: Date.now(),
-    })
-    const createdCollab = storeForChoice.collaboration.openCollaboration(coord.agentId, {
-      operationId: 'op-open-choice',
-      origin: { sessionId: graphSession, entryId: e1 },
-      at: Date.now(),
-    })
-    storeForChoice.workGraph.addNodes(createdCollab.collaborationId, [
-      {
-        nodeId: 'n1',
-        scope: '验证任务',
-        expects: '通过',
-        dependsOn: [],
-        tools: ['read'],
-      },
-    ])
-    // 触发一次会话重选让 Manager 为该会话发出 choice-input 问题
-    c2.send({ type: 'session.open', session: graphSession })
-    const choiceReq = await waitUntil(
-      () => questionEvents.find((e) => e.kind === 'request' && e.id.startsWith('graph-confirm:')),
-      'choice-input received',
-    )
-
     const swQ = await c2.switchTarget({ workspace: wsQ2 })
     expect(swQ.ok).toBe(true)
     await waitUntil(() => questionEvents.some((e) => e.kind === 'settled' && e.id === 'sudo-req-1'), 'secret-auth settled on switch')
-    await waitUntil(() => questionEvents.some((e) => e.kind === 'settled' && e.id === choiceReq.id), 'choice-input settled on switch')
     await waitUntil(
       () => exec1.received.some((m) => m.t === 'question.answer' && m.answer.kind === 'secret-auth' && m.answer.requestId === 'sudo-req-1' && m.answer.cancelled === true),
       'unwatched secret-auth cancelled on executor',

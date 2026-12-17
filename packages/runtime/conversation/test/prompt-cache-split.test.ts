@@ -78,12 +78,11 @@ describe('静态系统前缀与动态尾块拆分', () => {
     expect(parts.staticSystem).toBe(initialStatic)
     expect(parts.staticSystem).not.toContain('还在跑的后台命令')
     expect(parts.staticSystem).not.toContain('当前工作树')
-    expect(parts.staticSystem).not.toContain('本次协作')
+    expect(parts.staticSystem).not.toContain('当前职责：实现 Prompt Caching。')
     expect(parts.staticSystem).not.toContain('【当前计划】')
 
     expect(parts.dynamicTail).toContain('## 还在跑的后台命令')
     expect(parts.dynamicTail).toContain('## 当前工作树')
-    expect(parts.dynamicTail).toContain('## 本次协作')
     expect(parts.dynamicTail).toContain('当前职责：实现 Prompt Caching。')
     expect(parts.dynamicTail).toContain('【当前计划】')
     expect(parts.dynamicTail).toContain('完成缓存改造')

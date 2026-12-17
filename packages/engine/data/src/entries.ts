@@ -78,9 +78,19 @@ export function assertEntryShape(entry: NewEntry): void {
     return
   }
   if (entry.kind === 'agent-message') {
-    const p = entry.payload
-    if (!p || !('messageId' in p) || !Number.isSafeInteger(p.messageId) || typeof p.collaborationId !== 'string' || typeof p.senderId !== 'string' || !('text' in entry.content) || entry.content.text !== '' || !entry.source) {
-      throw new Error('agent-message requires a sourced message reference without copied body')
+    const p = entry.payload as Record<string, unknown> | undefined
+    const isBoardRef =
+      p !== undefined &&
+      typeof p.collabId === 'string' &&
+      Number.isSafeInteger(p.seq) &&
+      typeof p.sender === 'string'
+    const isLegacyRef =
+      p !== undefined &&
+      Number.isSafeInteger(p.messageId) &&
+      typeof p.collaborationId === 'string' &&
+      typeof p.senderId === 'string'
+    if ((!isBoardRef && !isLegacyRef) || !('text' in entry.content) || entry.content.text !== '' || !entry.source) {
+      throw new Error('agent-message requires a sourced board/message reference without copied body')
     }
     return
   }

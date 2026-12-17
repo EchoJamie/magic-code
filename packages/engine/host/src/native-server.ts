@@ -20,7 +20,6 @@ export type NativeRemoteRouter = {
   delivered(nodeId: ClusterNodeId, receiver: string, ids: readonly string[]): Promise<void>
   answerQuestion(nodeId: ClusterNodeId, answer: QuestionAnswer): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   toggleGoal(nodeId: ClusterNodeId, input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
-  resolveCollaboration(nodeId: ClusterNodeId, input: { readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   runtimeReconnect?(nodeId: ClusterNodeId, input: { readonly session: string; readonly gen: number; readonly name: string }): Promise<{ readonly mcp?: readonly { readonly session: string; readonly gen: number | null; readonly servers: readonly unknown[] }[]; readonly canChangeData?: boolean; readonly note?: string; readonly error?: string }>
 }
 
@@ -51,7 +50,7 @@ export async function readNativeHistory(
   const targetHeader = { t: 'native.history.result' as const, request: message.request, serviceInstance, session: message.session }
   try {
     const session = message.source?.session ?? message.session
-    const root = (id: string) => store.collaboration.collaborationForSession(id)?.originSessionId ?? id
+    const root = (id: string) => store.collaboration.collabForSession(id)?.collabId ?? id
     if (!store.hasSession(session) || root(session) !== root(message.session)) throw new Error('来源不属于该会话或已不可达')
     const anchor = message.source?.entry ?? message.source?.event
     const before = message.after === undefined && anchor !== undefined ? await store.readEntriesBack(session, anchor, 25) : []
@@ -106,7 +105,6 @@ export type NativeServerOptions = {
   readonly runtime?: { read(): Promise<Pick<Extract<NativeResponse, { t: 'native.runtime.result' }>, 'mcp' | 'canChangeData'>>; reconnect(session: string, gen: number, name: string): Promise<string> }
   readonly answerQuestion?: (answer: QuestionAnswer) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   readonly toggleGoal?: (input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
-  readonly resolveCollaboration?: (input: { readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   readonly cluster?: () => ClusterProjection
   readonly applyClusterAction?: (action: ClusterAction) => Promise<ClusterActionOutcome>
   readonly remote?: NativeRemoteRouter
@@ -545,8 +543,7 @@ export function createNativeServer(options: NativeServerOptions) {
           break
         }
         case 'native.question.answer':
-        case 'native.goal.toggle':
-        case 'native.collaboration.resolve': {
+        case 'native.goal.toggle': {
           const reply = (res: { readonly ok: boolean; readonly note?: string; readonly error?: string }) => {
             if (!link.closed) {
               link.send({
@@ -569,14 +566,8 @@ export function createNativeServer(options: NativeServerOptions) {
               void options.remote.answerQuestion(message.nodeId, message.answer).then(reply, () => reply({ ok: false, error: '处理远端挂起问题失败' }))
               break
             }
-            if (message.t === 'native.goal.toggle') {
-              void options.remote.toggleGoal(message.nodeId, {
-                session: message.session, action: message.action, ...(message.text === undefined ? {} : { text: message.text }),
-              }).then(reply, err => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }))
-              break
-            }
-            void options.remote.resolveCollaboration(message.nodeId, {
-              session: message.session, delegation: message.delegation, action: message.action,
+            void options.remote.toggleGoal(message.nodeId, {
+              session: message.session, action: message.action, ...(message.text === undefined ? {} : { text: message.text }),
             }).then(reply, err => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }))
             break
           }
@@ -587,20 +578,11 @@ export function createNativeServer(options: NativeServerOptions) {
               .then(reply, () => reply({ ok: false, error: '处理挂起问题失败' }))
             break
           }
-          if (message.t === 'native.goal.toggle') {
-            if (!options.toggleGoal) { reply({ ok: false, error: '当前服务不支持切换 /goal' }); break }
-            void options.toggleGoal({
-              session: message.session,
-              action: message.action,
-              ...(message.text === undefined ? {} : { text: message.text }),
-            }).then(reply, err => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }))
-            break
-          }
-          if (!options.resolveCollaboration) { reply({ ok: false, error: '当前服务不支持处理交付认收' }); break }
-          void options.resolveCollaboration({
+          if (!options.toggleGoal) { reply({ ok: false, error: '当前服务不支持切换 /goal' }); break }
+          void options.toggleGoal({
             session: message.session,
-            delegation: message.delegation,
             action: message.action,
+            ...(message.text === undefined ? {} : { text: message.text }),
           }).then(reply, err => reply({ ok: false, error: err instanceof Error ? err.message : String(err) }))
           break
         }

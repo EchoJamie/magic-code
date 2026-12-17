@@ -261,7 +261,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       const target =
         view.inputMember === undefined
           ? view.sessionId
-          : view.collaboration?.members.find((one) => one.agent.agentId === view.inputMember)?.agent.sessionId
+          : view.collaboration?.members.find((one) => one.member.sessionId === view.inputMember || one.member.name === view.inputMember)?.member.sessionId
       if (ref.kind === 'note' && ref.session !== target) {
         showToast(
           `所选笔记属于 ${sessionActions.nameOfSession(ref.session)}；请回到该对象交代，原草稿与发送目标保留。`,
@@ -325,7 +325,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     openModelSettings: () => {
       const member = currentMember(view)
       if (member === undefined) models.sessionScope()
-      else models.target(member.agent.agentId)
+      else models.target(member.member.sessionId)
       overlay.enterLayer()
       overlay.setWaiting(null)
       send(models.request('model'))
@@ -829,7 +829,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
           return NONE
         }
         if (view.completion !== null) composer.pickCompletion()
-        else if (view.collaboration?.collaboration !== undefined || view.background !== undefined) {
+        else if (view.collaboration?.collabId !== undefined || view.background !== undefined) {
           workPanel.readCollaboration()
         }
         return NONE

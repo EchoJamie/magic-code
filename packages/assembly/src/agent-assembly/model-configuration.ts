@@ -136,7 +136,10 @@ export function createModelConfiguration(input: {
    * 历史里的 `protocol`／`endpoint` 只作诊断元数据（D63）：缺这两项不妨碍接回，
    * 来源按**当前配置**重新解析；缺连接或型号时点名缺项与下一步，不要求「重新选择模型」。
    */
-  const registryOf = (selection: AgentModelConfig | undefined, stamper: EventStamper): ModelRegistry => {
+  const registryOf = (
+    selection: (Omit<AgentModelConfig, 'protocol' | 'endpoint'> & Partial<import('@magic/contracts').ModelSource>) | undefined,
+    stamper: EventStamper,
+  ): ModelRegistry => {
     const registry = createModelRegistry({
       providers: providerBook,
       // 下一次请求按当前配置组装：取连接资料前先看外部有没有改过（见 `syncProviderBook`）

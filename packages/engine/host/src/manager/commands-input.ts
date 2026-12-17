@@ -40,11 +40,10 @@ export function installInputCommands(ctx: ManagerContext): {
 
   async function handleInputManage(conn: ClientConn, command: Extract<Command, { readonly type: 'input.manage' }>): Promise<boolean> {
     const origin = conn.selectedSession
-    const work = origin === null ? undefined : store.collaboration.collaborationForSession(origin)
-    const member = command.member === undefined ? undefined : work === undefined ? undefined : store.collaboration.listMembers(work.collaborationId).find(one => one.agentId === command.member)
+    const work = origin === null ? undefined : store.collaboration.collabForSession(origin)
+    const member = command.member === undefined ? undefined : work === undefined ? undefined : store.collaboration.listMembers(work.collabId).find(one => one.name === command.member || one.sessionId === command.member)
     const session = command.member === undefined ? origin : member?.sessionId
     if (session == null) { conn.link.send({ t: 'line', text: '当前输入目标不存在，未修改' }); return true }
-    if (member?.purpose === 'consultation' && command.action !== 'list') { conn.link.send({ t: 'line', text: '咨询详情只供查看；相关纠正请补充给原工作' }); return true }
     const inputs = store.serviceFor(session).inputs
     let note: string | undefined
     if (command.action === 'edit') {
@@ -92,10 +91,11 @@ export function installInputCommands(ctx: ManagerContext): {
           const env = conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
             ? conn.localEnvironment
             : conn.environment
+          const meta = member === undefined ? undefined : (await store.listSessions({ ids: [session] }))[0]
           const executor = ctx.liveOf(session) ?? ctx.spawn({
             session,
             explicit: true,
-            cwd: member?.workspace[0] ?? conn.cwd,
+            cwd: meta?.workspace?.[0] ?? conn.cwd,
             ...(member === undefined && conn.explicitWorkspace !== undefined ? { explicitWorkspace: conn.explicitWorkspace } : {}),
             environment: env,
           })

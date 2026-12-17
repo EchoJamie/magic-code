@@ -33,20 +33,18 @@ async function fixture(deps: { pendingRefs?: () => readonly string[] } = {}) {
         commands.push(message)
         if (message.t === 'snapshot') agentLink.send({ t: 'snapshot', seq: message.seq, snapshot: { watermark: 0, turnOpen: false, tools: [] } })
         if (message.t === 'collaboration.wake') {
-          // 与真实执行者同构：wake 后从共享账本读 pending（正文以账本为准），请求 dequeue。
+          // 与真实执行者同构：wake 后从共享账本读 pending 并完成出队消费。
           const session = request.session
           if (session === null) return
-          const refs = deps.pendingRefs?.() ?? store.serviceFor(session).inputs.list()
+          const records = store.serviceFor(session)
+          const refs = deps.pendingRefs?.() ?? records.inputs.list()
             .filter(row => row.state === 'pending').map(row => row.ref)
-          agentLink.send({ t: 'collaboration.request', requestId: `u123-consume-${commands.length}`, request: { action: 'dequeue', operationId: `op:dequeue-${commands.length}`, refs, at: Date.now() } })
-        }
-        if (message.t === 'collaboration.reply' && message.reply.ok) {
-          const dequeued = (message.reply as { readonly value?: { readonly dequeued?: readonly string[] } }).value?.dequeued ?? []
-          for (const ref of dequeued) {
-            if (request.session === null) break
-            const records = store.serviceFor(request.session)
+          for (const ref of refs) {
             const row = records.inputs.get(ref)
-            if (row !== undefined) records.inputs.consume(ref, row.revision, { kind: 'user', content: { text: row.input.text }, at: Date.now() })
+            if (row !== undefined && records.inputs.dequeue(ref, row.revision)) {
+              const next = records.inputs.get(ref)
+              if (next !== undefined) records.inputs.consume(next.ref, next.revision, { kind: 'user', content: { text: next.input.text }, at: Date.now() })
+            }
           }
         }
         if (message.t === 'bye') for (const end of endings) end(message.why)
@@ -161,8 +159,8 @@ test('输入先受理：启动与投递消费间隙都拒归档，结束后才�
     f.event('a', 'turn.start', {})
     f.event('a', 'turn.end', { reason: 'aborted' })
     f.event('a', 'agent.state', { state: 'waiting' })
-    const agentA = f.store.collaboration.agentForSession('a')?.agentId ?? 'a'
-    void agentA
+    const memberA = f.store.collaboration.getMemberBySession('a')?.name ?? 'a'
+    void memberA
     expect((await f.manage([{ session: 'a', action: 'archive' }])).results[0]?.ok).toBe(true)
     expect(f.store.isSessionArchived('a')).toBe(true)
   } finally { await f.close() }
@@ -263,28 +261,25 @@ test('协作归档按根原子核资格，成员执行未收尾阻塞；恢复�
   try {
     const records = f.store.collaboration
     const model = { protocol: 'chat-completions' as const, endpoint: 'https://models.example/v1', choice: 'cantrip' as const, provider: 'test', model: 'test' }
-    const origin = { sessionId: 'a', entryId: f.store.serviceFor('a').appendEntry({ kind: 'user', content: { text: '根交代' }, at: 2 }) }
-    const coordinator = records.registerAgent({ operationId: 'root', sessionId: 'a', name: '协调', role: '', model, at: 3 })
-    const work = records.openCollaboration(coordinator.agentId, { operationId: 'open', origin, at: 4 })
-    const child = records.spawn(coordinator.agentId, { operationId: 'member', sessionId: 'member', name: '成员', role: '', model, body: [{ kind: 'text', text: '核对' }], scope: '核对', source: origin, authorization: [origin], at: 5 })
-    records.respondToDelegation(child.agent.agentId, { operationId: 'accept', delegationId: child.delegation.delegationId, response: 'accept', at: 6 })
-    records.beginExecution(child.agent.agentId, { operationId: 'execution', runId: 'controlled-run', kind: 'model', delegationId: child.delegation.delegationId, at: 7 })
+    f.store.serviceFor('a').appendEntry({ kind: 'user', content: { text: '根交代' }, at: 2 })
+    const coordinator = records.ensureCoordinator({ collabId: 'a', sessionId: 'a', model, at: 3 })
+    records.updateMemberState(coordinator.sessionId, { state: 'waiting', at: 3 })
+    const child = records.registerWorker({ collabId: coordinator.collabId, name: 'member', sessionId: 'member', model, at: 5 })
+    f.store.serviceFor('member').appendEntry({ kind: 'user', content: { text: '核对' }, at: 5 })
     expect((await f.manage([{ session: 'member', action: 'archive' }])).results[0]).toMatchObject({ session: 'a', ok: false })
-    records.stop({ kind: 'collaboration', collaborationId: work.collaborationId }, '已结束', 8)
-    records.finishExecution('execution')
+    records.updateMemberState(child.sessionId, { state: 'stopped', at: 8 })
     expect((await f.manage([{ session: 'member', action: 'archive' }])).results[0]).toMatchObject({ session: 'a', ok: true, archived: true })
     expect(f.store.isSessionArchived('member')).toBe(true)
     const client = await f.connect('a', true)
     const events: KernelEvent[] = []
     client.onEvent(event => events.push(event))
-    client.send({ type: 'collaboration.resume' })
+    client.send({ type: 'collaboration.read' })
     client.send({ type: 'collaboration.input', input: { text: '迟到交代', ref: 'late' } })
     await until(() => events.some(event => event.kind === 'input.settled' && event.data.ref === 'late'))
     expect(f.launches).toHaveLength(0)
-    // 停止不写状态：协作保持 open；归档（终局）资格由「委派已作废＋执行已收尾」判。
-    expect(records.getCollaboration(work.collaborationId)?.state).toBe('open')
+    expect(records.collabForSession('a')?.collabId).toBe(coordinator.collabId)
     expect((await f.manage([{ session: 'member', action: 'restore' }])).results[0]?.ok).toBe(true)
-    expect(records.getCollaboration(work.collaborationId)?.state).toBe('open')
+    expect(records.collabForSession('a')?.collabId).toBe(coordinator.collabId)
     expect(f.launches).toHaveLength(0)
   } finally { await f.close() }
 })
@@ -323,16 +318,15 @@ test('普通目录当前关注优先，归档目录按内容时间；开放协�
     await until(() => f.store.serviceFor('a').inputs.list().every(row => row.state === 'consumed' || row.state === 'included'))
     const records = f.store.collaboration
     const model = { protocol: 'chat-completions' as const, endpoint: 'https://models.example/v1', choice: 'cantrip' as const, provider: 'test', model: 'test' }
-    const origin = { sessionId: 'a', entryId: f.store.serviceFor('a').appendEntry({ kind: 'user', content: { text: '独立协调' }, at: Date.now() }) }
-    const agent = records.registerAgent({ operationId: 'root', sessionId: 'a', name: '协调', role: '', model, at: Date.now() })
-    const work = records.openCollaboration(agent.agentId, { operationId: 'open', origin, at: Date.now() })
+    f.store.serviceFor('a').appendEntry({ kind: 'user', content: { text: '独立协调' }, at: Date.now() })
+    const agent = records.ensureCoordinator({ collabId: 'a', sessionId: 'a', model, at: Date.now() })
     f.event('a', 'turn.start', {})
     const entry = f.store.serviceFor('a').appendEntry({ kind: 'assistant', content: { text: '等待下一次交代的实际说明。' }, at: Date.now() })
     f.event('a', 'message.assistant', { entry })
     f.event('a', 'turn.end', { reason: 'settled' })
     f.event('a', 'agent.state', { state: 'waiting' })
     await until(() => f.store.attention.list({ sessions: ['a'] })[0]?.kind === 'done')
-    expect(records.getCollaboration(work.collaborationId)?.state).toBe('open')
+    expect(records.collabForSession('a')?.collabId).toBe(agent.collabId)
     expect((await f.inspect()).work?.currentNotice?.detail).toBe('等待下一次交代的实际说明。')
   } finally { await f.close() }
 })

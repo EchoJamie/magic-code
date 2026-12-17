@@ -28,7 +28,7 @@
  */
 import type { Database } from 'bun:sqlite'
 
-export const SCHEMA_VERSION = '10'
+export const SCHEMA_VERSION = '11'
 
 export const SESSIONS_TABLE = 'sessions'
 export const PROJECTS_TABLE = 'projects'
@@ -44,9 +44,9 @@ export const RUNS_TABLE = 'runs'
 export const RUN_JOURNAL_TABLE = 'run_journal'
 export const GOAL_TABLE = 'goal_state'
 export const GOAL_VERDICTS_TABLE = 'goal_verdicts'
-export const WORK_NODES_TABLE = 'work_nodes'
-export const WORK_GRAPH_META_TABLE = 'work_graph_meta'
-export const WORK_VERIFICATIONS_TABLE = 'work_verifications'
+export const COLLAB_MEMBERS_TABLE = 'collab_members'
+export const BOARD_MESSAGES_TABLE = 'board_messages'
+export const BOARD_TASKS_TABLE = 'board_tasks'
 
 /**
  * 会话工作区列——**建立时锚定的那组根**（JSON 一列）。
@@ -250,106 +250,47 @@ CREATE TABLE IF NOT EXISTS goal_verdicts (
 );
 CREATE INDEX IF NOT EXISTS goal_verdicts_by_session ON goal_verdicts (session, id);
 
--- 工作图：节点事实（会话级；独立于对话条目流——状态不进执行者上下文）。
-CREATE TABLE IF NOT EXISTS work_nodes (
-  node_id     TEXT PRIMARY KEY,
-  collab_id   TEXT NOT NULL,
-  scope       TEXT NOT NULL,
-  expects     TEXT NOT NULL,
-  state       TEXT NOT NULL CHECK (state IN ('working', 'pass')),
-  depends_on  TEXT NOT NULL DEFAULT '[]',
-  assignee_id TEXT,
-  delegation_id TEXT,
-  at          INTEGER NOT NULL,
-  passed_at   INTEGER,
-  spec        TEXT NOT NULL DEFAULT '{}'
+-- 协作内核（schema v11 · MAGIC-19）：3 张瘦表替代旧 9 张 work_nodes/ledger* 表。
+CREATE TABLE IF NOT EXISTS ${COLLAB_MEMBERS_TABLE} (
+  collab_id      TEXT    NOT NULL,
+  name           TEXT    NOT NULL,
+  session_id     TEXT    NOT NULL UNIQUE,
+  role           TEXT,
+  state          TEXT    NOT NULL CHECK (state IN ('working', 'waiting', 'stopped')),
+  workspace_mode TEXT    NOT NULL CHECK (workspace_mode IN ('inherit', 'worktree')),
+  worktree_path  TEXT,
+  model_json     TEXT,
+  readonly       INTEGER NOT NULL DEFAULT 0 CHECK (readonly IN (0, 1)),
+  task_id        TEXT,
+  read_seq       INTEGER NOT NULL DEFAULT 0,
+  last_post_seq  INTEGER NOT NULL DEFAULT 0,
+  last_error     TEXT,
+  updated_at     INTEGER NOT NULL,
+  PRIMARY KEY (collab_id, name)
 );
-CREATE INDEX IF NOT EXISTS work_nodes_by_collab ON work_nodes (collab_id);
-CREATE INDEX IF NOT EXISTS work_nodes_by_delegation ON work_nodes (delegation_id);
+CREATE INDEX IF NOT EXISTS collab_members_by_session ON ${COLLAB_MEMBERS_TABLE} (session_id);
 
--- 工作图元状态（图级阶段：authorized_at NULL＝画图阶段，非空＝执行阶段；一次性单向切入）。
-CREATE TABLE IF NOT EXISTS work_graph_meta (
-  collab_id     TEXT PRIMARY KEY,
-  authorized_at INTEGER
-);
-
--- 交付核验轻档记录（T4）——独立无上下文核验的输出；与 goal 判决记录分开存储。
-CREATE TABLE IF NOT EXISTS work_verifications (
-  delegation_id TEXT NOT NULL,
-  node_id     TEXT NOT NULL,
-  at          INTEGER NOT NULL,
-  data        TEXT NOT NULL,
-  PRIMARY KEY (delegation_id, at)
+CREATE TABLE IF NOT EXISTS ${BOARD_MESSAGES_TABLE} (
+  collab_id      TEXT    NOT NULL,
+  seq            INTEGER NOT NULL,
+  sender         TEXT    NOT NULL,
+  content        TEXT    NOT NULL,
+  mentions_json  TEXT    NOT NULL DEFAULT '[]',
+  created_at     INTEGER NOT NULL,
+  PRIMARY KEY (collab_id, seq)
 );
 
--- 协作账本：独立记录流；成员会话用自己的记录流引用账本条目。
-CREATE TABLE IF NOT EXISTS ledgers (
-  id            TEXT PRIMARY KEY,
-  origin_session TEXT NOT NULL UNIQUE,
-  title         TEXT,
-  data          TEXT    NOT NULL,
-  created_at    INTEGER NOT NULL,
-  archived      INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))
+CREATE TABLE IF NOT EXISTS ${BOARD_TASKS_TABLE} (
+  id              TEXT    NOT NULL,
+  collab_id       TEXT    NOT NULL,
+  title           TEXT    NOT NULL,
+  depends_on_json TEXT    NOT NULL DEFAULT '[]',
+  owner           TEXT,
+  status          TEXT    NOT NULL CHECK (status IN ('pending', 'in_progress', 'done')),
+  note            TEXT,
+  updated_at      INTEGER NOT NULL,
+  PRIMARY KEY (collab_id, id)
 );
-
-CREATE TABLE IF NOT EXISTS ledger_members (
-  ledger     TEXT    NOT NULL,
-  session    TEXT    NOT NULL,
-  id         TEXT,
-  role       TEXT,
-  data       TEXT    NOT NULL,
-  joined_at  INTEGER NOT NULL,
-  PRIMARY KEY (ledger, session)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS ledger_members_by_id ON ledger_members(id);
-CREATE INDEX IF NOT EXISTS ledger_members_by_session ON ledger_members(session);
-
-CREATE TABLE IF NOT EXISTS ledger_entries (
-  id       INTEGER PRIMARY KEY,
-  ledger   TEXT    NOT NULL,
-  seq      INTEGER NOT NULL,
-  actor    TEXT,
-  turn_id  INTEGER,
-  kind     TEXT    NOT NULL,
-  at       INTEGER NOT NULL,
-  data     TEXT    NOT NULL,
-  UNIQUE (ledger, seq)
-);
-CREATE INDEX IF NOT EXISTS ledger_entries_by_ledger ON ledger_entries (ledger, id);
-CREATE INDEX IF NOT EXISTS ledger_entries_by_kind ON ledger_entries (ledger, kind, id);
-
--- 收件（原 inbox）：账本条目发给某成员后的送达/消费状态。
-CREATE TABLE IF NOT EXISTS ledger_deliveries (
-  position     INTEGER PRIMARY KEY AUTOINCREMENT,
-  recipient    TEXT    NOT NULL,
-  ledger_entry INTEGER NOT NULL,
-  state        TEXT    NOT NULL DEFAULT 'pending',
-  entry        INTEGER,
-  consumed_at  INTEGER,
-  included_at  INTEGER,
-  UNIQUE(recipient, ledger_entry)
-);
-CREATE INDEX IF NOT EXISTS ledger_deliveries_by_recipient ON ledger_deliveries(recipient, position);
-
--- 幂等操作结果（原 operations）。
-CREATE TABLE IF NOT EXISTS ledger_operations (
-  id     TEXT PRIMARY KEY,
-  actor  TEXT NOT NULL,
-  kind   TEXT NOT NULL,
-  result TEXT NOT NULL
-);
-
--- 一个成员只许一条已接受的委派。
-CREATE UNIQUE INDEX IF NOT EXISTS ledger_one_accepted_delegation
-  ON ledger_entries(json_extract(data, '$.assigneeId'))
-  WHERE kind='delegation' AND json_extract(data, '$.state')='accepted';
-
-CREATE TABLE IF NOT EXISTS ledger_refs (
-  entry         INTEGER NOT NULL,
-  ledger_entry  INTEGER NOT NULL,
-  PRIMARY KEY (entry, ledger_entry)
-);
-CREATE INDEX IF NOT EXISTS ledger_refs_by_ledger_entry ON ledger_refs (ledger_entry);
 `
 
 /**
@@ -478,6 +419,26 @@ function migrateV9toV10(db: Database): void {
       db.exec(`UPDATE ${GOAL_TABLE} SET active_since = set_at WHERE status = 'active' AND active_since IS NULL`)
     }
   }
+  db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('10', SCHEMA_VERSION_KEY)
+}
+
+const RETIRED_COLLAB_TABLES: readonly string[] = [
+  'work_nodes',
+  'work_graph_meta',
+  'work_verifications',
+  'ledgers',
+  'ledger_members',
+  'ledger_entries',
+  'ledger_deliveries',
+  'ledger_operations',
+  'ledger_refs',
+]
+
+/** v10 → v11：退役 9 张旧协作/工作图/账本表，新建 3 张 Board 瘦表；完整保留 sessions / turns / entries / events。 */
+function migrateV10toV11(db: Database): void {
+  for (const table of RETIRED_COLLAB_TABLES) {
+    db.exec(`DROP TABLE IF EXISTS ${table}`)
+  }
   db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run(SCHEMA_VERSION, SCHEMA_VERSION_KEY)
 }
 
@@ -497,7 +458,7 @@ export function initSchema(db: Database, databasePath: string): void {
       ? db.query<{ value: string }, [string]>(`SELECT value FROM ${META_TABLE} WHERE key = ?`).get(SCHEMA_VERSION_KEY)
       : null
     if (meta?.value === '3') {
-      // v3 → v4 → v5 → v6 → v7 → v8 → v9 → v10：additive 变更原地迁移（A3：用户数据原样保留，不备份不移走）。
+      // v3 → v11：additive 变更原地迁移，保留用户会话/条目/事件数据。
       migrateV3toV4(db)
       migrateV4toV5(db)
       migrateV5toV6(db)
@@ -505,41 +466,44 @@ export function initSchema(db: Database, databasePath: string): void {
       migrateV7toV8(db)
       migrateV8toV9(db)
       migrateV9toV10(db)
+      migrateV10toV11(db)
     } else if (meta?.value === '4') {
-      // v4 → v5 → v6 → v7 → v8 → v9 → v10：挂起残留值归一＋工作树台账可空补齐。
       migrateV4toV5(db)
       migrateV5toV6(db)
       migrateV6toV7(db)
       migrateV7toV8(db)
       migrateV8toV9(db)
       migrateV9toV10(db)
+      migrateV10toV11(db)
     } else if (meta?.value === '5') {
-      // v5 → v6 → v7 → v8 → v9 → v10：additive 新增 projects / worktrees 表与 sessions.active_worktree。
       migrateV5toV6(db)
       migrateV6toV7(db)
       migrateV7toV8(db)
       migrateV8toV9(db)
       migrateV9toV10(db)
+      migrateV10toV11(db)
     } else if (meta?.value === '6') {
-      // v6 → v7 → v8 → v9 → v10：sessions.model / model_provider 可空列（会话最近真实用过的模型）。
       migrateV6toV7(db)
       migrateV7toV8(db)
       migrateV8toV9(db)
       migrateV9toV10(db)
+      migrateV10toV11(db)
     } else if (meta?.value === '7') {
-      // v7 → v8 → v9 → v10：收尾生命周期退役——closing/closed 协作归一为 open（reachability 保持原值）。
       migrateV7toV8(db)
       migrateV8toV9(db)
       migrateV9toV10(db)
+      migrateV10toV11(db)
     } else if (meta?.value === '8') {
-      // v8 → v9 → v10：通知投递状态按接收端拆表——既有 `delivered = 1` 原地迁移至 `attention_deliveries`。
       migrateV8toV9(db)
       migrateV9toV10(db)
+      migrateV10toV11(db)
     } else if (meta?.value === '9') {
-      // v9 → v10：sessions.plan 瞬时列 ＋ goal_state.status/elapsed_ms/active_since。
       migrateV9toV10(db)
+      migrateV10toV11(db)
+    } else if (meta?.value === '10') {
+      migrateV10toV11(db)
     } else if (meta?.value !== SCHEMA_VERSION) {
-      throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3/v4/v5/v6/v7/v8/v9 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
+      throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3..v10 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
     }
     // 已确认结构（或刚迁移完）：补齐本 schema 内新增的表（仍不 ALTER 已有列）。
     db.exec(DDL)
@@ -553,6 +517,9 @@ export function initSchema(db: Database, databasePath: string): void {
     assertColumns(db, ATTENTION_DELIVERIES_TABLE, ['notice_id', 'receiver', 'delivered_at'], databasePath)
     assertColumns(db, 'inputs', ['session', 'ref', 'body', 'purpose', 'at', 'revision', 'state', 'entry', 'turn', 'reason', 'failed_from', 'rejected_kind'], databasePath)
     assertColumns(db, RUNS_TABLE, ['id', 'pid', 'proc_started_at', 'socket', 'session', 'turn_id', 'step_id', 'state', 'started_at', 'updated_at', 'ended_at', 'stop_reason', 'exit_code', 'background', 'generation', 'workspace', 'kind', 'last_turn', 'owned', 'blocked_kind', 'blocked_by', 'blocked_since'], databasePath)
+    assertColumns(db, COLLAB_MEMBERS_TABLE, ['collab_id', 'name', 'session_id', 'role', 'state', 'workspace_mode', 'worktree_path', 'model_json', 'readonly', 'task_id', 'read_seq', 'last_post_seq', 'last_error', 'updated_at'], databasePath)
+    assertColumns(db, BOARD_MESSAGES_TABLE, ['collab_id', 'seq', 'sender', 'content', 'mentions_json', 'created_at'], databasePath)
+    assertColumns(db, BOARD_TASKS_TABLE, ['id', 'collab_id', 'title', 'depends_on_json', 'owner', 'status', 'note', 'updated_at'], databasePath)
   }).immediate()
 }
 
