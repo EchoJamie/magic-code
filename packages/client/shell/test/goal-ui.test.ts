@@ -109,4 +109,93 @@ describe('A5 & A6 · /goal 顶栏展示、命令四态与 composer argHint', () 
     expect(shell.getView().goal).toBeNull()
     expect(screenAfterStop).toContain('节点个人计划')
   })
+
+  test('会话切换（/clear、/resume、session.state 切会话）清空旧 view.goal；接回后由 goal.changed 恢复且不产生重复回执；空白开张与拒切保留当前 goal', () => {
+    const spy = createSpyTransport()
+    const shell = createShell(spy.transport, { magicBase: '/test/.magic' })
+    shells.push(shell)
+
+    // 1) 空白页通过 /goal 开张，随后首个 session.state(null -> s1, turn=null) 到来时必须保留 view.goal
+    const startAt = Date.now() - 3_000
+    shell.key({ kind: 'paste', text: '/goal 完成目标 A' })
+    shell.key({ kind: 'enter' })
+    spy.emit(event('goal.changed', {
+      goal: { text: '完成目标 A', setAt: startAt, status: 'active', elapsedMs: 0, activeSince: startAt },
+    }, { session: 's1' }))
+    expect(shell.getView().goal?.text).toBe('完成目标 A')
+
+    spy.emit(event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 1 }] }, { session: 's1' }))
+    expect(shell.getView().sessionId).toBe('s1')
+    expect(shell.getView().goal?.text).toBe('完成目标 A')
+
+    // 2) 运行中 /clear 被拒（note !== undefined）不清空当前 goal
+    shell.key({ kind: 'paste', text: '/clear' })
+    shell.key({ kind: 'enter' })
+    spy.emit(event('session.state', {
+      active: 's1',
+      sessions: [{ archived: false, id: 's1', at: 1 }],
+      note: '正在跑一轮',
+    }, { session: 's1' }))
+    expect(shell.getView().goal?.text).toBe('完成目标 A')
+
+    // 3) 正常 /clear（turn='new'）立即清空 view.goal，顶栏隐去
+    shell.key({ kind: 'paste', text: '/clear' })
+    shell.key({ kind: 'enter' })
+    spy.emit(event('session.state', { active: '', sessions: [{ archived: false, id: 's1', at: 1 }] }, { session: '' }))
+    expect(shell.getView().sessionId).toBeNull()
+    expect(shell.getView().goal).toBeNull()
+    const clearedScreen = plain(renderToString(h(AppView, { view: shell.getView(), columns: 100, rows: 30 }), { columns: 100 }))
+    expect(clearedScreen).not.toContain('完成目标 A')
+
+    // 4) 通过 /resume 选择 s2，切回后收到 s2 的 goal.changed（无 lastVerdict），无重复回执
+    spy.emit(event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 1 }, { archived: false, id: 's2', at: 2 }] }, { session: 's1' }))
+    spy.emit(event('goal.changed', {
+      goal: { text: '目标一', setAt: startAt, status: 'active', elapsedMs: 0, activeSince: startAt },
+    }, { session: 's1' }))
+    expect(shell.getView().goal?.text).toBe('目标一')
+
+    shell.key({ kind: 'paste', text: '/resume' })
+    shell.key({ kind: 'enter' })
+    spy.emit(event('session.state', {
+      active: 's1',
+      sessions: [{ archived: false, id: 's1', at: 1, title: '会话一' }, { archived: false, id: 's2', at: 2, title: '会话二' }],
+    }, { session: 's1' }))
+    shell.key({ kind: 'down' })
+    shell.key({ kind: 'enter' })
+    expect(spy.commands.some(c => c.type === 'session.open' && c.session === 's2')).toBe(true)
+
+    // session.open 答复 session.state(active='s2') 时先清掉 s1 残留的 view.goal
+    spy.emit(event('session.state', {
+      active: 's2',
+      sessions: [{ archived: false, id: 's1', at: 1, title: '会话一' }, { archived: false, id: 's2', at: 2, title: '会话二' }],
+    }, { session: 's2' }))
+    expect(shell.getView().sessionId).toBe('s2')
+    expect(shell.getView().goal).toBeNull()
+
+    // 随后 history.read 补发 s2 的持久化 paused goal（不带 lastVerdict，不写重复回执）
+    const receiptsBeforeHydrate = shell.getView().settled.filter(r => r.kind === 'receipt').length
+    spy.emit(event('session.history', { session: 's2', entries: [], done: true }, { session: 's2' }))
+    spy.emit(event('goal.changed', {
+      goal: { text: '目标二（暂停中）', setAt: startAt, status: 'paused', elapsedMs: 42_000, activeSince: null },
+    }, { session: 's2' }))
+    expect(shell.getView().goal).toEqual({
+      text: '目标二（暂停中）',
+      setAt: startAt,
+      status: 'paused',
+      elapsedMs: 42_000,
+      activeSince: null,
+    })
+    expect(shell.getView().settled.filter(r => r.kind === 'receipt').length).toBe(receiptsBeforeHydrate)
+    const resumedScreen = plain(renderToString(h(AppView, { view: shell.getView(), columns: 100, rows: 30 }), { columns: 100 }))
+    expect(resumedScreen).toContain('Goal ⏸')
+    expect(resumedScreen).toContain('目标二（暂停中）')
+
+    // 5) 切换到无目标的 s3（即使没有 turn 标记，switched===true）：旧 view.goal 必须清零
+    spy.emit(event('session.state', {
+      active: 's3',
+      sessions: [{ archived: false, id: 's3', at: 3, title: '无目标会话' }],
+    }, { session: 's3' }))
+    expect(shell.getView().sessionId).toBe('s3')
+    expect(shell.getView().goal).toBeNull()
+  })
 })

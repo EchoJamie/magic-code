@@ -242,6 +242,12 @@ export function installReadCommands(ctx: ManagerContext): {
         // 末包再大也不会把「读完了」这件事挤掉。
         if (entries.length > 0) await send(false)
         await send(true)
+        // Hydrate /goal after session.history done so switched/resumed/reconnected views get the
+        // persisted goal without emitting lastVerdict (which would duplicate chat receipt lines).
+        if (connections.historyCurrent(conn, revision) && conn.selectedSession === session && !conn.link.closed) {
+          const goal = store.goal.getGoal(session)
+          conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session, kind: 'goal.changed', data: { goal } } })
+        }
         const notice = ctx.reconcileNotice(workRoot(session))
         if (conn.selectedSession === session && notice?.unread) conn.link.send({ t: 'notice', notice })
       }

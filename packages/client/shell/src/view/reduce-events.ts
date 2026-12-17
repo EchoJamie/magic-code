@@ -531,6 +531,7 @@ function reduceSessionState(view: ShellView, data: SessionStateData, turn: PageT
         page: view.page + 1,
         plan: { entry: null, plan: null },
         planCollapsed: false,
+        goal: null,
       }
     : base
 
