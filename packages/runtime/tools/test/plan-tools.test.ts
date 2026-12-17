@@ -46,41 +46,72 @@ async function run(reader: PlanReader, name: string, args: Readonly<Record<strin
 }
 
 describe('独立计划与历史工具的形态', () => {
-  test('更新与读取名字齐，且权限域与装配按同一串名字认它们', () => {
+  test('工具名收敛为 plan 与 history_read，且只读模式标记 readOnly', () => {
     const { reader } = stubReader()
     expect(definePlanTools(reader).map((tool) => tool.spec.name)).toEqual([
-      'plan_update',
-      'plan_read',
+      'plan',
       'history_read',
     ])
-    expect([...PLAN_TOOL_NAMES]).toEqual(['plan_update', 'plan_read', 'history_read'])
+    expect([...PLAN_TOOL_NAMES]).toEqual(['plan', 'history_read'])
+    expect(definePlanTools(reader).find(t => t.spec.name === 'plan')?.spec.readOnly).toBeUndefined()
+    expect(definePlanTools(reader, { writable: false }).find(t => t.spec.name === 'plan')?.spec.readOnly).toBe(true)
   })
 
-  test('读取工具的静态归类都是 light（只动协作笔记与会话记录，不碰工作区）', () => {
+  test('读取与更新工具的静态归类都是 light（只动独立计划与会话记录，不碰工作区）', () => {
     const { reader } = stubReader()
     for (const tool of definePlanTools(reader)) expect(tool.spec.danger.level).toBe('light')
   })
-
-
 })
 
-describe('plan_read', () => {
-  test('有笔记：回执带**完整正文**（模型据此接着干活）', async () => {
+describe('plan（读取与更新收口）', () => {
+  test('有笔记：无参读取回执带**完整正文**（模型据此接着干活）', async () => {
     const { reader } = stubReader()
-    const result = await run(reader, 'plan_read')
+    const result = await run(reader, 'plan')
 
     expect(result.ok).toBe(true)
     expect(result.output).toContain('定位登录失败提示')
     expect(result.output).toContain('覆盖四个失败分支')
     expect(result.output).toContain('约束：保留已输入内容')
     expect(result.output).toContain('#7')
-    // **查询结果不带更新载荷**（契约：只有更新那件的成功结果能带）
+    // **查询结果不带更新载荷**（契约：只有更新那次的成功结果能带）
     expect(result.plan).toBeUndefined()
+  })
+
+  test('action="read" 同理读取；带上 steps/goal/notes 拒绝混用', async () => {
+    const { reader } = stubReader()
+    expect((await run(reader, 'plan', { action: 'read' })).output).toContain('#7')
+    const mixed = await run(reader, 'plan', { action: 'read', steps: [] })
+    expect(mixed.ok).toBe(false)
+    expect(mixed.output).toContain('不接受 steps')
+  })
+
+  test('传入 steps（或 action="update"）执行整体替换更新并返回 plan 载荷', async () => {
+    const { reader } = stubReader({ entry: 7, plan: { ...PLAN, goal: '原目标' } })
+    const updated = await run(reader, 'plan', {
+      steps: [{ text: '实现单工具收口', status: 'in_progress' }],
+    })
+    expect(updated.ok).toBe(true)
+    expect(updated.plan).toEqual({
+      goal: '原目标',
+      steps: [{ text: '实现单工具收口', status: 'in_progress' }],
+      notes: '约束：保留已输入内容',
+    })
+    const cleared = await run(reader, 'plan', { action: 'update', goal: '   ', steps: [], notes: '' })
+    expect(cleared.ok).toBe(true)
+    expect(cleared.plan).toEqual({ steps: [], notes: '' })
+  })
+
+  test('只读模式（writable: false）允许读但拒绝写入', async () => {
+    const { reader } = stubReader()
+    const roTool = definePlanTools(reader, { writable: false }).find(one => one.spec.name === 'plan')!
+    const readRes = await roTool.run(roTool.prepare({}), { sandbox: undefined as never, signal: undefined, onOutput: undefined })
+    expect(readRes.ok).toBe(true)
+    expect(() => roTool.prepare({ steps: [{ text: '越权写', status: 'pending' }] })).toThrow(/只读模式/)
   })
 
   test('没有过计划：如实说没有（不编一份空的）', async () => {
     const { reader } = stubReader({ entry: null, plan: null })
-    const result = await run(reader, 'plan_read')
+    const result = await run(reader, 'plan')
 
     expect(result.ok).toBe(true)
     expect(result.output).toContain('还没有计划')
@@ -89,7 +120,7 @@ describe('plan_read', () => {
 
   test('清空过：说清「已清空 ＋ 记在哪一条」，并指出过程仍可回查', async () => {
     const { reader } = stubReader({ entry: 9, plan: null })
-    const result = await run(reader, 'plan_read')
+    const result = await run(reader, 'plan')
 
     expect(result.output).toContain('已清空')
     expect(result.output).toContain('#9')
@@ -99,7 +130,7 @@ describe('plan_read', () => {
 
 test('计划读取仍带目标投影', async () => {
   const { reader } = stubReader({ entry: 7, plan: { ...PLAN, goal: '修好登录失败提示' } })
-  expect((await run(reader, 'plan_read')).output).toContain('目标：修好登录失败提示')
+  expect((await run(reader, 'plan')).output).toContain('目标：修好登录失败提示')
 })
 
 describe('history_read', () => {

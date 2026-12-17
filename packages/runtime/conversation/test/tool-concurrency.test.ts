@@ -19,7 +19,7 @@ const spec = (name: string, readOnly?: boolean): ToolSpec => ({
 })
 
 describe('主循环 · ToolSpec.readOnly 分段并发与串行顺序', () => {
-  test('混合只读工具（read + plan_read + web_fetch）同段并发执行，且按原调用序落账与回填', async () => {
+  test('混合只读工具（read + plan[readOnly] + web_fetch）同段并发执行，且按原调用序落账与回填', async () => {
     const timeline: string[] = []
     let active = 0
     let maxConcurrent = 0
@@ -31,7 +31,7 @@ describe('主循环 · ToolSpec.readOnly 分段并发与串行顺序', () => {
         {
           toolCalls: [
             { name: 'read', args: { path: 'a.ts' } },
-            { name: 'plan_read', args: {} },
+            { name: 'plan', args: {} },
             { name: 'web_fetch', args: { url: 'https://example.com', prompt: 'summary' } },
           ],
         },
@@ -39,7 +39,7 @@ describe('主循环 · ToolSpec.readOnly 分段并发与串行顺序', () => {
       ],
       definitions: [
         spec('read', true),
-        spec('plan_read', true),
+        spec('plan', true),
         spec('web_fetch', true),
       ],
       handlers: {
@@ -55,13 +55,13 @@ describe('主循环 · ToolSpec.readOnly 分段并发与串行顺序', () => {
           active -= 1
           return { ok: true, output: 'read-result' }
         },
-        plan_read: async () => {
+        plan: async () => {
           active += 1
           maxConcurrent = Math.max(maxConcurrent, active)
-          timeline.push('enter:plan_read')
+          timeline.push('enter:plan')
           if (active === 3) allEntered.resolve()
           await allEntered.promise
-          timeline.push('exit:plan_read')
+          timeline.push('exit:plan')
           active -= 1
           return { ok: true, output: 'plan-result' }
         },
@@ -82,7 +82,7 @@ describe('主循环 · ToolSpec.readOnly 分段并发与串行顺序', () => {
     const outcome = await agentLoop(makeLoopRuntime(stage), { text: '并发查三份只读材料' }, new AbortController().signal)
     expect(outcome).toBe('settled')
     expect(maxConcurrent).toBe(3)
-    expect(timeline.slice(0, 3)).toEqual(['enter:read', 'enter:plan_read', 'enter:web_fetch'])
+    expect(timeline.slice(0, 3)).toEqual(['enter:read', 'enter:plan', 'enter:web_fetch'])
 
     const toolMessages = (stage.gateway.requests[1]?.messages ?? []).filter(m => m.role === 'tool')
     expect(toolMessages.map(m => (m.role === 'tool' ? m.output : ''))).toEqual([
@@ -219,32 +219,34 @@ describe('主循环 · ToolSpec.readOnly 分段并发与串行顺序', () => {
     ])
   })
 
-  test('同批 plan_update 后跟 plan_read：先落账再读，plan_read 读到最新计划', async () => {
+  test('同批 plan 更新后跟 plan 读取：先落账 sessions.plan 再读，读到最新计划', async () => {
+    let runtime!: ReturnType<typeof makeLoopRuntime>
     const stage = makeStage({
       turns: [
         {
           toolCalls: [
-            { name: 'plan_update', args: { steps: [{ text: '步骤一', status: 'in_progress' }] } },
-            { name: 'plan_read', args: {} },
+            { name: 'plan', args: { steps: [{ text: '步骤一', status: 'in_progress' }] } },
+            { name: 'plan', args: {} },
           ],
         },
         { text: '已确认计划' },
       ],
-      definitions: [spec('plan_update'), spec('plan_read', true)],
+      definitions: [spec('plan')],
       handlers: {
-        plan_update: async (call) => {
-          const plan = { steps: call.args['steps'] as PlanNote['steps'], notes: '' }
-          return { ok: true, output: '已更新', plan }
-        },
-        plan_read: async () => {
-          const reader = createPlanReader({ records: stage.records, session: 's' })
+        plan: async (call) => {
+          if (Array.isArray(call.args['steps'])) {
+            const plan = { steps: call.args['steps'] as PlanNote['steps'], notes: '' }
+            return { ok: true, output: '已更新', plan }
+          }
+          const reader = createPlanReader({ records: stage.records, session: runtime.session })
           const snapshot = await reader.readPlan()
           return { ok: true, output: JSON.stringify(snapshot.plan) }
         },
       },
     })
+    runtime = makeLoopRuntime(stage)
 
-    expect(await agentLoop(makeLoopRuntime(stage), { text: '更新并读取计划' }, new AbortController().signal)).toBe('settled')
+    expect(await agentLoop(runtime, { text: '更新并读取计划' }, new AbortController().signal)).toBe('settled')
     const toolMessages = (stage.gateway.requests[1]?.messages ?? []).filter(m => m.role === 'tool')
     expect(toolMessages[1]?.role === 'tool' ? toolMessages[1].output : '').toContain('步骤一')
   })

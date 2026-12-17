@@ -11,8 +11,32 @@ function memoryGoalStore(): GoalStore {
   return {
     getGoal: session => goals.get(session) ?? null,
     setGoal: (session, goal) => {
-      goals.set(session, goal)
+      const status = goal.status ?? 'active'
+      const elapsedMs = goal.elapsedMs ?? 0
+      const activeSince = goal.activeSince !== undefined ? goal.activeSince : (status === 'active' ? goal.setAt : null)
+      goals.set(session, { text: goal.text, setAt: goal.setAt, status, elapsedMs, activeSince })
       verdicts.set(session, [])
+    },
+    pauseGoal: (session, at) => {
+      const current = goals.get(session)
+      if (!current || current.status !== 'active') return current ?? null
+      const next: GoalObject = { ...current, status: 'paused', elapsedMs: current.elapsedMs + Math.max(0, at - (current.activeSince ?? at)), activeSince: null }
+      goals.set(session, next)
+      return next
+    },
+    resumeGoal: (session, at) => {
+      const current = goals.get(session)
+      if (!current || current.status !== 'paused') return current ?? null
+      const next: GoalObject = { ...current, status: 'active', activeSince: at }
+      goals.set(session, next)
+      return next
+    },
+    finishGoal: (session, at) => {
+      const current = goals.get(session)
+      if (!current || current.status === 'done') return current ?? null
+      const next: GoalObject = { ...current, status: 'done', elapsedMs: current.status === 'active' ? current.elapsedMs + Math.max(0, at - (current.activeSince ?? at)) : current.elapsedMs, activeSince: null }
+      goals.set(session, next)
+      return next
     },
     clearGoal: session => {
       goals.delete(session)
@@ -69,13 +93,13 @@ describe('A4 · createGoalGate 真实判决器环回测试', () => {
     ]
     const { gateway, requests } = scriptGateway((_req, i) => ({ text: answers[i] }))
     const store = memoryGoalStore()
-    let tick = 100
+    let nowMs = 100
     const gate = createGoalGate({
       session: 'test-session' as SessionId,
       gateway,
       goal: store,
       records: stage.records,
-      now: () => ++tick,
+      now: () => (nowMs += 100),
     })
 
     // 未设 goal 时不判
@@ -83,25 +107,43 @@ describe('A4 · createGoalGate 真实判决器环回测试', () => {
 
     gate.setGoal('完成重构')
 
-    // 1. 伪等待 → continue
+    // 1. 伪等待 → continue（保持 active）
     stage.records.appendEntry({ kind: 'assistant', content: { text: '主体完成，剩余 3 项要继续吗' }, at: 2 })
     const v1 = await gate.onTurnSettled()
     expect(v1).toMatchObject({ verdict: 'continue', reason: '继续推进剩余 3 项' })
+    expect(gate.current()?.status).toBe('active')
     const sys = messageText(requests[0]!.messages[0]!)
     expect(sys).not.toContain('第零问')
     expect(sys).toContain('第一问')
 
-    // 2. 真等待 → end/needs-you
+    // 2. 真等待 → end/needs-you（等待期间仍保持 active 计时不停表）
     stage.records.appendEntry({ kind: 'assistant', content: { text: '两条路线已列出，等你选 A 或 B' }, at: 3 })
     const v2 = await gate.onTurnSettled()
     expect(v2).toMatchObject({ verdict: 'end', cause: 'needs-you', reason: '等你对方案 A/B 取舍' })
+    expect(gate.current()?.status).toBe('active')
+    expect(gate.current()?.activeSince).not.toBeNull()
 
-    // 3. 声称完成且闭合 → end/done
+    // pause 仅冻结计时，resume 续跑计时
+    const paused = gate.pauseGoal()
+    expect(paused?.status).toBe('paused')
+    expect(paused?.elapsedMs).toBeGreaterThan(0)
+    expect(paused?.activeSince).toBeNull()
+    expect(await gate.onTurnSettled()).toBeUndefined()
+    const resumed = gate.resumeGoal()
+    expect(resumed?.status).toBe('active')
+    expect(resumed?.elapsedMs).toBe(paused?.elapsedMs)
+    expect(resumed?.activeSince).not.toBeNull()
+
+    // 3. 声称完成且闭合 → end/done（状态切为 done 并冻结计时）
     stage.records.appendEntry({ kind: 'assistant', content: { text: '重构完成，全部测试通过' }, at: 4 })
     const v3 = await gate.onTurnSettled()
     expect(v3).toMatchObject({ verdict: 'end', cause: 'done', reason: '全部测试通过，目标达成' })
+    expect(gate.current()?.status).toBe('done')
+    expect(gate.current()?.activeSince).toBeNull()
+    expect(await gate.onTurnSettled()).toBeUndefined()
 
-    // 4. 声称完成但未闭合 → continue
+    // 4. 新目标后声称完成但未闭合 → continue
+    gate.setGoal('补充单测')
     stage.records.appendEntry({ kind: 'assistant', content: { text: '代码改好了，还没跑测试' }, at: 5 })
     const v4 = await gate.onTurnSettled()
     expect(v4).toMatchObject({ verdict: 'continue', reason: '补充回归测试' })
@@ -167,7 +209,7 @@ describe('A4 · createGoalGate 真实判决器环回测试', () => {
     expect(exited).toMatchObject({ verdict: 'end', cause: 'needs-you', reason: '多轮原地打转，请介入' })
     expect(messageText(requests.at(-1)!.messages[1]!)).toContain('轨迹判：连续多轮继续')
 
-    gate.clearGoal()
+    gate.stopGoal()
     expect(gate.current()).toBeNull()
     expect(await gate.onTurnSettled()).toBeUndefined()
   })
@@ -331,35 +373,54 @@ describe('ConversationSession：/goal 机制性等待让出豁免 & worker 停�
     expect(createFauxGateway).toBeDefined()
   })
 
-  test('A12 · 正交组合：/goal 判决器薄事实标签读取图通过比例，且 /goal 不注入协调者上下文', async () => {
+  test('解耦 workGraph：/goal 判决器薄事实标签不再耦合工作图进度，仅保留真实工具轨迹', async () => {
     const stage = makeStage()
-    stage.records.appendEntry({ kind: 'user', content: { text: '推进多步 DAG 任务' }, at: 1 })
-    stage.records.appendEntry({ kind: 'assistant', content: { text: '节点 n1 已提交，n2 进行中' }, at: 2 })
+    stage.records.appendEntry({ kind: 'user', content: { text: '推进多步任务' }, at: 1 })
+    stage.records.appendEntry({ kind: 'tool-call', content: { text: '' }, payload: { id: 'c1', name: 'exec', args: {} }, at: 2 })
+    stage.records.appendEntry({ kind: 'assistant', content: { text: '已跑完检查' }, at: 3 })
     const { gateway, requests } = scriptGateway(() => ({
-      text: '{"verdict":"continue","reason":"工作图尚有 1 个节点未通过"}',
+      text: '{"verdict":"continue","reason":"继续补全剩余步骤"}',
     }))
-    const records = {
-      ...stage.records,
-      collaboration: {
-        ...stage.records.collaboration,
-        collaborationForSession: () => ({ collaborationId: 'collab-a12', coordinatorId: 'coord' }),
-      },
-    } as never
     const store = memoryGoalStore()
     let tick = 100
     const gate = createGoalGate({
       session: 'coord-session' as SessionId,
       gateway,
       goal: store,
-      records,
-      workGraph: { listNodes: () => [{ state: 'pass' }, { state: 'working' }] },
+      records: stage.records,
       now: () => ++tick,
     })
     gate.setGoal('秘密托管目标文案')
     const verdict = await gate.onTurnSettled()
     expect(verdict?.verdict).toBe('continue')
     const judgePrompt = messageText(requests[0]!.messages[1]!)
-    expect(judgePrompt).toContain('工作图：1/2 通过')
+    expect(judgePrompt).not.toContain('工作图：')
+    expect(judgePrompt).toContain('工具：exec')
+  })
+
+  test('异步判决期间若外部执行 pause/stop，判决返回后不覆盖状态也不续跑', async () => {
+    const stage = makeStage()
+    stage.records.appendEntry({ kind: 'assistant', content: { text: '干完一轮' }, at: 2 })
+    const store = memoryGoalStore()
+    let gateRef!: ReturnType<typeof createGoalGate>
+    const gateway: ModelGateway = {
+      stream() {
+        gateRef.pauseGoal()
+        return scriptGateway(() => ({ text: '{"verdict":"continue","reason":"不应生效"}' })).gateway.stream({ messages: [] }, {})
+      },
+    }
+    let tick = 100
+    gateRef = createGoalGate({
+      session: 'race-s' as SessionId,
+      gateway,
+      goal: store,
+      records: stage.records,
+      now: () => (tick += 50),
+    })
+    gateRef.setGoal('竞态安全测试')
+    expect(await gateRef.onTurnSettled()).toBeUndefined()
+    expect(gateRef.current()?.status).toBe('paused')
+    expect(store.verdictsSince('race-s' as SessionId, 0)).toHaveLength(0)
   })
 
   test('轨迹判退出：连续 TRAJECTORY_AFTER 次 continue 后触发轨迹判，判原地打转即 end/needs-you 退出', async () => {
@@ -442,8 +503,11 @@ describe('ConversationSession：/goal 机制性等待让出豁免 & worker 停�
       ],
     })
     const goalStore: GoalStore = {
-      getGoal: () => ({ text: '不该越过未授权图执行判决', setAt: 1 }),
+      getGoal: () => ({ text: '不该越过未授权图执行判决', setAt: 1, status: 'active', elapsedMs: 0, activeSince: 1 }),
       setGoal: () => {},
+      pauseGoal: () => null,
+      resumeGoal: () => null,
+      finishGoal: () => null,
       clearGoal: () => {},
       appendVerdict: () => { goalCalled = true },
       verdictsSince: () => [],

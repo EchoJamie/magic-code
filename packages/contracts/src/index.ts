@@ -60,5 +60,4 @@ export type { ModelProtocol, ProviderAuth, ModelSource, VendorProtocol } from '.
 export type { BackgroundChange, BackgroundTarget, BackgroundCommand, BackgroundView, BackgroundCommandRequest } from './conversation/background.ts'
 
 export type * from './conversation/memory.ts'
-export type * from './conversation/knowledge.ts'
 export type { NoteReadQuery, NoteLink, NotePage, NoteState, WorkingNotes, ContextCoverage, CoverageRecords } from './conversation/notes.ts'

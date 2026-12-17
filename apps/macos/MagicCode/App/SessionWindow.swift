@@ -55,20 +55,14 @@ import AppKit
     @Published var memoryFocus: String?
     @Published var memoryExpanded = false
     @Published private(set) var memory: NoteState?
-    @Published private(set) var knowledge: [MemoryKnowledge] = []
     @Published private(set) var memoryReading = false
     @Published private(set) var memoryError: String?
     @Published private(set) var materialPages: [MaterialPage] = []
-    @Published private(set) var knowledgeNext: Int?
     private var memoryRequest: String?
     private var noteQuery = NoteReadQuery()
     private var noteHistory: [(notes: NoteState?, query: NoteReadQuery, focus: String?)] = []
     @Published private(set) var canBackNote = false
-    @Published var knowledgeExpanded = false
-    @Published private(set) var knowledgeReading = false
-    @Published private(set) var knowledgeError: String?
-    private var knowledgeRequest: String?
-    private var materialTarget: (source: MemorySource, path: String?, inputRef: String?, knowledge: String?)?
+    private var materialTarget: (source: MemorySource, path: String?, inputRef: String?)?
     @Published var historyExpanded = false
     @Published private(set) var memberSession: String?
     @Published var selectedWorkNodeId: String?
@@ -418,7 +412,7 @@ import AppKit
 
     func disconnect() {
         online = false; loading = false; reading = false; busy = false; governanceBusy = false
-        memoryRequest = nil; memoryReading = false; knowledgeRequest = nil; knowledgeReading = false
+        memoryRequest = nil; memoryReading = false
         catalogRequest = nil; historyRequest = nil; inspectRequest = nil; manageRequest = nil; governanceRequest = nil
         selectionAfterRefresh = nil
         visibleNotice = nil
@@ -541,10 +535,9 @@ import AppKit
     var memorySession: String? { memberSession ?? route?.notice.source?.session ?? selected?.id ?? route?.session }
 
     private func resetMemory() {
-        memoryRequest = nil; memoryReading = false; memory = nil; knowledge = []; knowledgeNext = nil
+        memoryRequest = nil; memoryReading = false; memory = nil
         materialPages = []; materialTarget = nil; memoryError = nil; memoryFocus = nil
         noteHistory = []; noteQuery = NoteReadQuery(); canBackNote = false
-        knowledgeRequest = nil; knowledgeReading = false; knowledgeError = nil; knowledgeExpanded = false
     }
 
     func readMemory(query: NoteReadQuery? = nil) {
@@ -587,19 +580,13 @@ import AppKit
         }
     }
 
-    func readKnowledge(offset: Int? = nil) {
-        guard online, !knowledgeReading, routeMatchesBase, let session = memorySession else { return }
-        let request = UUID().uuidString; knowledgeRequest = request; knowledgeReading = true; knowledgeError = nil
-        send?(.knowledge(request: request, session: session, query: KnowledgeQuery(offset: offset), nodeId: activeNodeId)); expire(request)
-    }
-
-    func readSource(_ source: MemorySource, path: String? = nil, inputRef: String? = nil, knowledge: String? = nil, next: Bool = false) {
+    func readSource(_ source: MemorySource, path: String? = nil, inputRef: String? = nil, next: Bool = false) {
         guard online, !memoryReading, routeMatchesBase, let session = memorySession else { return }
         if !next { materialPages = [] }
-        materialTarget = (source, path, inputRef, knowledge)
+        materialTarget = (source, path, inputRef)
         inspectorVisible = true
         let request = UUID().uuidString; memoryRequest = request; memoryReading = true; memoryError = nil
-        send?(.memorySource(request: request, session: session, source: source, path: path, inputRef: inputRef, knowledge: knowledge, nodeId: activeNodeId)); expire(request)
+        send?(.memorySource(request: request, session: session, source: source, path: path, inputRef: inputRef, nodeId: activeNodeId)); expire(request)
     }
 
     var showingSource: Bool { materialTarget != nil }
@@ -607,12 +594,12 @@ import AppKit
     func nextSource() {
         guard let target = materialTarget, let offset = materialPages.last?.next else { return }
         var source = target.source; source.offset = offset
-        readSource(source, path: target.path, inputRef: target.inputRef, knowledge: target.knowledge, next: true)
+        readSource(source, path: target.path, inputRef: target.inputRef, next: true)
     }
 
     func retrySource() {
         guard let target = materialTarget else { readMemory(); return }
-        readSource(target.source, path: target.path, inputRef: target.inputRef, knowledge: target.knowledge, next: true)
+        readSource(target.source, path: target.path, inputRef: target.inputRef, next: true)
     }
 
     func backSource() {
@@ -733,7 +720,6 @@ import AppKit
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(8))
             guard let self else { return }
-            if self.knowledgeRequest == request { self.knowledgeRequest = nil; self.knowledgeReading = false; self.knowledgeError = "知识读取超时，已读内容保留，请重试。" }
             if self.memoryRequest == request { self.memoryRequest = nil; self.memoryReading = false; self.memoryError = "读取超时，已读内容保留，请重试。" }
             if self.catalogRequest == request { self.catalogRequest = nil; self.loading = false; self.error = "目录读取超时，请重试。" }
             if self.historyRequest == request || self.inspectRequest == request {
@@ -759,10 +745,6 @@ import AppKit
                 if materialPages.last?.source == material.source { materialPages[materialPages.count - 1] = material }
                 else { materialPages.append(material) }
             }
-        case let .knowledgeResult(request, service, session, knowledge, error):
-            guard request == knowledgeRequest, service == identity?.serviceInstance, session == memorySession, online else { return }
-            knowledgeRequest = nil; knowledgeReading = false; knowledgeError = error
-            if let knowledge { self.knowledge = knowledge.items; knowledgeNext = knowledge.next }
         case let .sessionsResult(request, service, sessions, _, _, error):
             guard request == catalogRequest, service == identity?.serviceInstance, online else { return }
             catalogRequest = nil; loading = false; self.error = error
@@ -862,7 +844,6 @@ struct SessionWindow: View {
     @FocusState private var searchFocused: Bool
     @State private var ordinaryPosition = ScrollPosition(idType: WorkKey.self)
     @State private var archivedPosition = ScrollPosition(idType: WorkKey.self)
-    @State private var selectedKnowledgeId: String?
 
     var body: some View {
         GeometryReader { geometry in
@@ -889,7 +870,6 @@ struct SessionWindow: View {
         .onChange(of: model.selectedTab) { _, tab in
             if tab == .memory {
                 if model.memory == nil { model.readMemory() }
-                if model.knowledge.isEmpty { model.readKnowledge() }
             }
         }
         .onChange(of: model.memoryExpanded) { _, expanded in if expanded, model.memory == nil { model.readMemory() } }
@@ -1312,9 +1292,14 @@ struct SessionWindow: View {
                 .labelsHidden()
 
                 if let goal = liveWork?.goal {
-                    GoalTopBarView(goal: goal, busy: model.governanceBusy, online: model.online) {
-                        model.toggleGoal(session: row.id, action: "clear")
-                    }
+                    GoalTopBarView(
+                        goal: goal,
+                        busy: model.governanceBusy,
+                        online: model.online,
+                        onPause: { model.toggleGoal(session: row.id, action: "pause") },
+                        onResume: { model.toggleGoal(session: row.id, action: "resume") },
+                        onStop: { model.toggleGoal(session: row.id, action: "stop") }
+                    )
                 }
 
                 if let question = liveWork?.pendingQuestion {
@@ -1650,40 +1635,6 @@ struct SessionWindow: View {
                     .id("memory:" + path)
                 }
             }
-
-            Divider()
-
-            HStack {
-                Text("适用知识").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Button("刷新") { model.readKnowledge() }.controlSize(.mini).disabled(!model.online || model.knowledgeReading)
-            }
-
-            if model.knowledgeReading {
-                ProgressView().controlSize(.small)
-            } else if model.knowledge.isEmpty {
-                Text(model.knowledgeError ?? "尚无适用知识").font(.caption).foregroundStyle(.tertiary)
-            } else {
-                ForEach(model.knowledge) { item in
-                    Button {
-                        selectedKnowledgeId = item.id
-                        model.memoryFocus = item.id
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.topic).font(.callout.weight(.medium)).lineLimit(1)
-                            Text(item.scope.label).font(.caption2).foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(selectedKnowledgeId == item.id ? MagicStyle.accent.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .id("memory:" + item.id)
-                }
-                if let next = model.knowledgeNext {
-                    Button("更多适用知识") { model.readKnowledge(offset: next) }.font(.caption).disabled(!model.online || model.knowledgeReading)
-                }
-            }
         }
     }
 
@@ -1700,27 +1651,7 @@ struct SessionWindow: View {
     @ViewBuilder
     private var memoryContentColumn: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let knowledgeId = selectedKnowledgeId, let item = model.knowledge.first(where: { $0.id == knowledgeId }) {
-                HStack {
-                    Button("返回笔记", systemImage: "chevron.left") { selectedKnowledgeId = nil }.buttonStyle(.borderless)
-                    Spacer()
-                }
-                Text(item.topic).font(.title3.weight(.semibold)).textSelection(.enabled)
-                Text("\(item.scope.label) · \(memoryNature(item.evidence, item.status)) · 修订 \(item.revision)")
-                    .font(.caption).foregroundStyle(.secondary)
-                MarkdownBlockView(text: item.conclusion) { code in model.copyNote(code, label: "代码块") }
-                Text("适用条件：" + item.conditions).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                if !item.sources.isEmpty {
-                    Divider()
-                    Text("来源引用（在右侧检查器查看原文）").font(.caption).foregroundStyle(.secondary)
-                    ForEach(Array(item.sources.enumerated()), id: \.offset) { index, source in
-                        Button("查看来源 \(index + 1) · 记录 \(source.entry)") {
-                            model.readSource(source, knowledge: item.id)
-                        }
-                        .disabled(!model.online || model.memoryReading)
-                    }
-                }
-            } else if let page = model.memory?.page {
+            if let page = model.memory?.page {
                 if model.canBackNote {
                     HStack(spacing: 6) {
                         Button("返回上一笔记", systemImage: "chevron.left") { model.backNote() }.buttonStyle(.borderless)
@@ -1902,12 +1833,6 @@ struct SessionWindow: View {
 
     private func memorySpeaker(_ speaker: String) -> String {
         speaker.hasPrefix("agent:") ? "协作成员 " + speaker.dropFirst(6) : memoryKind(speaker)
-    }
-
-    private func memoryNature(_ evidence: String, _ status: String) -> String {
-        let nature = ["fact": "事实", "hypothesis": "假设", "unresolved": "未决"][evidence] ?? evidence
-        let state = ["active": "有效", "resolved": "已解决", "invalid": "失效", "pending": "待确认", "forgotten": "已遗忘"][status] ?? status
-        return nature + " · " + state
     }
 }
 

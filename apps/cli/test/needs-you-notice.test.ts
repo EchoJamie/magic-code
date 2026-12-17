@@ -169,7 +169,7 @@ describe('needs-you 与 notice 消息提醒兼容性', () => {
       f.store.goal.setGoal('s-main', { text: '完成改造', setAt: 10 })
       f.emit('turn.start', {}, 1)
       f.emit('goal.changed', {
-        goal: { text: '完成改造', setAt: 10 },
+        goal: { text: '完成改造', setAt: 10, status: 'active', elapsedMs: 0, activeSince: 10 },
         lastVerdict: { at: 20, verdict: 'end', cause: 'needs-you', reason: '需要你提供 API 密钥' },
       }, 1)
       await until(() => f.store.attention.list({ sessions: ['s-main'] }).some(n => n.fact.startsWith('goal:needs-you:')))

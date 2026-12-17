@@ -9,7 +9,6 @@ import type { RecordsStore } from '@magic/data'
 import type { Link } from '@magic/host'
 
 export type NativeRemoteRouter = {
-  knowledge(nodeId: ClusterNodeId, msg: Extract<NativeRequest, { t: 'native.knowledge' }>): Promise<Omit<Extract<NativeResponse, { t: 'native.knowledge.result' }>, 't' | 'request' | 'serviceInstance' | 'session'>>
   memory(nodeId: ClusterNodeId, msg: Extract<NativeRequest, { t: 'native.memory' | 'native.memory.source' }>): Promise<Omit<Extract<NativeResponse, { t: 'native.memory.result' }>, 't' | 'request' | 'serviceInstance' | 'session'>>
   sessions(nodeId: ClusterNodeId, query: { readonly archived?: boolean; readonly workspace?: readonly string[]; readonly search?: string }): Promise<{ readonly sessions?: readonly NativeSession[]; readonly total?: number; readonly truncated?: true; readonly error?: string }>
   sessionsAll(query: { readonly archived?: boolean; readonly workspace?: readonly string[]; readonly search?: string }): Promise<readonly NativeSession[]>
@@ -20,22 +19,9 @@ export type NativeRemoteRouter = {
   read(nodeId: ClusterNodeId, ids: readonly string[]): Promise<void>
   delivered(nodeId: ClusterNodeId, receiver: string, ids: readonly string[]): Promise<void>
   answerQuestion(nodeId: ClusterNodeId, answer: QuestionAnswer): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
-  toggleGoal(nodeId: ClusterNodeId, input: { readonly session: string; readonly action: 'set' | 'clear'; readonly text?: string }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
+  toggleGoal(nodeId: ClusterNodeId, input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   resolveCollaboration(nodeId: ClusterNodeId, input: { readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   runtimeReconnect?(nodeId: ClusterNodeId, input: { readonly session: string; readonly gen: number; readonly name: string }): Promise<{ readonly mcp?: readonly { readonly session: string; readonly gen: number | null; readonly servers: readonly unknown[] }[]; readonly canChangeData?: boolean; readonly note?: string; readonly error?: string }>
-}
-
-export async function readNativeKnowledge(
-  store: RecordsStore,
-  session: string,
-  query: Extract<NativeRequest, { t: 'native.knowledge' }>['query'],
-): Promise<{ readonly knowledge?: Extract<NativeResponse, { t: 'native.knowledge.result' }>['knowledge']; readonly error?: string }> {
-  try {
-    const workspace = await memoryWorkspace(store, session, [])
-    return { knowledge: store.forWorkspace(workspace).knowledge.search(query ?? {}) }
-  } catch (error) {
-    return { error: String(error) }
-  }
 }
 
 export async function readNativeMemory(
@@ -119,7 +105,7 @@ export type NativeServerOptions = {
   readonly stop: (session: string, gen: number, report: (phase: StopPhase, note?: string) => void) => void
   readonly runtime?: { read(): Promise<Pick<Extract<NativeResponse, { t: 'native.runtime.result' }>, 'mcp' | 'canChangeData'>>; reconnect(session: string, gen: number, name: string): Promise<string> }
   readonly answerQuestion?: (answer: QuestionAnswer) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
-  readonly toggleGoal?: (input: { readonly session: string; readonly action: 'set' | 'clear'; readonly text?: string }) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
+  readonly toggleGoal?: (input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   readonly resolveCollaboration?: (input: { readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   readonly cluster?: () => ClusterProjection
   readonly applyClusterAction?: (action: ClusterAction) => Promise<ClusterActionOutcome>
@@ -298,18 +284,6 @@ export function createNativeServer(options: NativeServerOptions) {
           })()
           owned.set(message.request, { signature, result })
           void result.then(response => { if (!link.closed) link.send(response) })
-          break
-        }
-        case 'native.knowledge': {
-          const target = { t: 'native.knowledge.result' as const, request: message.request, serviceInstance: options.identity.serviceInstance, session: message.session }
-          if (isRemoteNode(message.nodeId)) {
-            if (!options.remote) { link.send({ ...target, error: '当前服务不支持跨节点查询' }); break }
-            void options.remote.knowledge(message.nodeId, message)
-              .then(res => { if (!link.closed) link.send({ ...target, ...res }) }, err => { if (!link.closed) link.send({ ...target, error: String(err) }) })
-            break
-          }
-          void readNativeKnowledge(options.store, message.session, message.query)
-            .then(res => { if (!link.closed) link.send({ ...target, ...res }) })
           break
         }
         case 'native.memory':

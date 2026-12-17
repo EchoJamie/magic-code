@@ -1,6 +1,6 @@
 import { materialTextOf } from './material.ts'
 /**
- * 计划从真实 plan_update 工具结果读取。
+ * 计划从 sessions.plan 瞬时列 O(1) 读写。
  * 历史分页沿已提交覆盖边界读取原始材料。
  */
 
@@ -17,33 +17,13 @@ import type {
 } from '@magic/contracts'
 import { toolCallPayloadOf } from './context.ts'
 
-/**
- * 历史回查定位摘要的反向扫描页大小。
- */
-const SCAN_CHUNK = 256
-
-/** 一页最多几条记录（设计定的数——回查是「看一眼」，不是把历史搬回来）。 */
-export const HISTORY_PAGE_ENTRIES = 10
-
-/** 一条记录先给多少字符（超出的部分标明截断 ＋ 续读位置）。 */
-export const HISTORY_ENTRY_CHARS = 2000
-
-/** 一页正文合计上限（字符）——条数与字符数两道闸，谁先到算谁。 */
-const HISTORY_PAGE_CHARS = 8000
-
-/** 当前计划独立保存，读取不迁移或修改记录。 */
+/** 当前计划独立保存在 sessions.plan，O(1) 读写。 */
 export function readPlanOf(records: RecordsService, session: SessionId): PlanSnapshot {
-  let before: number | undefined
-  for (;;) {
-    const entries = records.readEntriesBack(session, before, SCAN_CHUNK)
-    for (const entry of entries.toReversed()) {
-      if (entry.kind === 'tool-result' && entry.payload !== undefined && 'plan' in entry.payload && entry.payload.ok && entry.payload.plan !== undefined) {
-        return { entry: entry.id, plan: entry.payload.plan }
-      }
-    }
-    if (entries.length < SCAN_CHUNK) return { entry: null, plan: null }
-    before = entries[0]!.id
-  }
+  return records.readPlan(session)
+}
+
+export function writePlanOf(records: RecordsService, session: SessionId, snapshot: PlanSnapshot): void {
+  records.writePlan(session, snapshot)
 }
 
 // ══ 历史回查 ═════════════════════════════════════════════════════════
@@ -74,6 +54,15 @@ function argsLineOf(args: Readonly<Record<string, unknown>>): string {
   }
 }
 
+/** 一页最多几条记录（设计定的数——回查是「看一眼」，不是把历史搬回来）。 */
+export const HISTORY_PAGE_ENTRIES = 10
+
+/** 一条记录先给多少字符（超出的部分标明截断 ＋ 续读位置）。 */
+export const HISTORY_ENTRY_CHARS = 2000
+
+/** 一页正文合计上限（字符）——条数与字符数两道闸，谁先到算谁。 */
+const HISTORY_PAGE_CHARS = 8000
+
 /** 一条条目 → 节选（`offset` 起，至多 `HISTORY_ENTRY_CHARS` 字符）＋ 续读位置。 */
 async function historyEntryOf(
   entry: Entry,
@@ -84,13 +73,11 @@ async function historyEntryOf(
   const full = await entryTextOf(entry, records, session)
   const text = full.slice(offset, offset + HISTORY_ENTRY_CHARS)
   const more = offset + text.length < full.length
-  const knowledge = (await materialTextOf(entry, records, session)).knowledge
 
   return {
     id: entry.id,
     kind: entry.kind,
     text,
-    ...(knowledge.length ? { knowledge } : {}),
     ...(more ? { truncated: true as const, nextOffset: offset + text.length } : {}),
   }
 }

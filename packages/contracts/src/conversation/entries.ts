@@ -28,8 +28,6 @@ export type EntryKind =
 export type ToolCallPayload = {
   readonly id: string
   readonly name: string
-  /** 与助手正文同源：生成本次参数的实际请求所提供的知识。 */
-  readonly knowledge?: readonly import('./knowledge.ts').KnowledgeReference[]
   /** 工具各自的参数模式。 */
   readonly args: Readonly<Record<string, unknown>>
 }
@@ -75,7 +73,7 @@ export type PlanNote = {
    *
    * 可选：**不给＝没有目标**，清单上那一行不出现（不留空表头）。
    *
-   * ⚠️ **空白在写面就收掉了**（`plan_update` 的参数解析：`goal` 空白 ⇒ 与没给同义，
+   * ⚠️ **空白在写面就收掉了**（`plan` 更新参数解析：`goal` 空白 ⇒ 与没给同义，
    * **整个键不写进来**）——故读到的那一份里**在场就是有内容**，读侧判「键在不在场」即可，
    * 不必各处再判一遍它是不是空的（判据两处写，迟早两处对不上）。
    */
@@ -85,7 +83,7 @@ export type PlanNote = {
 }
 
 /**
- * **当前计划笔记的读数**（U34 · `plan_read` 的产物）——内容 ＋ 它落在哪条记录上。
+ * **当前计划笔记的读数**（U34 · `plan` 读出的产物）——内容 ＋ 它落在哪条记录上。
  *
  * `entry` 是**这份内容的记录位置**（回查线索：模型需要复核或接着往前翻时用它）：
  * - 没建立过（也没清空过）＝ `entry: null` ＋ `plan: null`；
@@ -96,8 +94,6 @@ export type PlanNote = {
  * 前者为 `null`，后者有值。界面上「没有清单」与「刚清空」因此不会混。
  */
 export type PlanSnapshot = {
-  /** 计划投影中实际返回事项的知识关系。 */
-  readonly knowledge?: readonly import('./knowledge.ts').KnowledgeReference[]
   /** 工作记忆的修订；entry 仅作为来源定位。旧记录投影尚无此字段。 */
   readonly revision?: number
   readonly entry: RecordId | null
@@ -109,8 +105,6 @@ export type PlanSnapshot = {
  * 不带 `call` 引用（同上）。
  */
 export type ToolResultPayload = {
-  /** 工具结果实际提供的知识身份；不表示工作事项已经采用。 */
-  readonly knowledge?: readonly import('./knowledge.ts').KnowledgeReference[]
   readonly background?: import('../ports.ts').BackgroundWait | import('../ports.ts').BackgroundFinish
   readonly ok: boolean
   /** 内联或 blob 引用。 */
@@ -251,14 +245,10 @@ export type UsedSkillEntry = UsedSkill & {
  * 此处是**材料来源**。两个「来源」在同一张表上撞了名，但空格分明（同 `UserPayload.skills`
  * 那条注的老话）。
  */
-export type InputRefEntry = InputRefPlace & {
-  /** 本份引用实际展开材料的知识修订，按 part 保留来源关系。 */
-  readonly knowledge?: readonly import('./knowledge.ts').KnowledgeReference[]
-} &
+export type InputRefEntry = InputRefPlace &
   (
     | { readonly kind: 'session'; readonly source: SessionId; readonly through: RecordId; readonly label: string; readonly text: string }
     | { readonly kind: 'note'; readonly source: string; readonly session: SessionId; readonly label: string; readonly text: string }
-    | { readonly kind: 'memory'; readonly source: string; readonly scope: { readonly kind: 'session'; readonly session: SessionId } | import('./knowledge.ts').KnowledgeScope; readonly revision: number; readonly label: string; readonly text: string }
     | {
         readonly kind: 'skill'
         /** 技能名——`skill.used` 回执与模型取引用都用它（`UsedSkill.name`）。 */
@@ -384,12 +374,9 @@ export type UserPayload = {
  * 旧的仅含 reasoning 的记录继续可读；无思考时可仅保存本次请求提供的知识身份。
  */
 export type AssistantPayload = {
-  /** 本次请求实际提供的知识；与工作事项实际采用分开记录。 */
-  readonly knowledge?: readonly import('./knowledge.ts').KnowledgeReference[]
-} & (
-  | { readonly reasoning: string; readonly reasoningState?: ReasoningState }
-  | { readonly knowledge: readonly import('./knowledge.ts').KnowledgeReference[]; readonly reasoning?: never; readonly reasoningState?: never }
-)
+  readonly reasoning: string
+  readonly reasoningState?: ReasoningState
+}
 
 /** 仅回传给同一连接、同一模型；details 原样存储，不参与正文显示。 */
 export type ReasoningState = import('../shared/model.ts').ModelSource & {

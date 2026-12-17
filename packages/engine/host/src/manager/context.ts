@@ -223,7 +223,7 @@ export type ManagerContext = {
   native: Native
   inspectWork(session: string): Promise<NativeWork | undefined>
   answerNativeQuestion(answer: import('@magic/contracts').QuestionAnswer): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
-  toggleNativeGoal(input: { readonly session: string; readonly action: 'set' | 'clear'; readonly text?: string }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
+  toggleNativeGoal(input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   resolveNativeCollaboration(input: { readonly session: string; readonly delegation: number; readonly action: 'receive' | 'abandon' }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   stopWorkForNative(session: string, gen: number, report: (phase: StopPhase, note?: string) => void): void
   closeConfigWatch: () => Promise<void>

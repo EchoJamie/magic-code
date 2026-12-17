@@ -15,6 +15,8 @@
  */
 import type { SessionId } from '../shared/ids.ts'
 
+export type GoalStatus = 'active' | 'paused' | 'done'
+
 export type GoalObject = {
   /**
    * **目标文本**——判决器判「反馈与目标的差距」的唯一依据。
@@ -24,12 +26,18 @@ export type GoalObject = {
    */
   readonly text: string
   /**
-   * **设置时刻**（epoch ms）——计时起点（用户可见「运行了多久」）。
+   * **设置时刻**（epoch ms）——首次设定该目标的时刻。
    *
-   * 换目标（未 clear 直接重设）＝计时重置，且旧目标关联的判决记录一并失效
+   * 换目标（未 stop 直接重设）＝计时重置，且旧目标关联的判决记录一并失效
    * （旧记录对新目标无轨迹意义）。
    */
   readonly setAt: number
+  /** 外层监工状态：active（计时中且轮末自动判定）/ paused（仅停监工、冻结计时）/ done（目标完成、冻结计时）。 */
+  readonly status: GoalStatus
+  /** 截至当前周期前已累计的真实墙钟运行毫秒数（含 needs-you 等待期；仅 paused 冻结，done/stop 停表）。 */
+  readonly elapsedMs: number
+  /** 当前 active 段的起点时刻（epoch ms）；paused / done 时为 null。 */
+  readonly activeSince: number | null
 }
 
 /**
@@ -60,21 +68,33 @@ export type GoalVerdict = {
 }
 
 /**
- * **goal 生命周期动作**——`/goal` 命令三态落账的动作位。
+ * **goal 生命周期动作**——`/goal` 命令落账的动作位。
  *
- * - `set`：设置（或换）目标——计时起点＝`setAt`；
- * - `clear`：解除目标模式——goal 清除、**判决记录一并清空**（「同一件事」的基准消失），
- *   轮末闸随之停止（无 goal 不判）。
+ * - `set`：设置（或换）目标——`elapsedMs=0`、`activeSince=setAt`、`status='active'`；
+ * - `pause`：仅暂停外层监工并冻结累计时长——**不中止运行中轮次**；
+ * - `resume`：恢复外层监工并续跑计时；
+ * - `stop`：解除目标模式——goal 清除、**判决记录一并清空**，轮末闸停止（**不中止运行中轮次**）。
  */
-export type GoalAction = 'set' | 'clear'
+export type GoalAction = 'set' | 'pause' | 'resume' | 'stop'
 
 /**
  * **goal 持久面**（engine/data 实现为 `goal_state` / `goal_verdicts` 两表；
  * 运行时与装配经此端口读写，不碰对话条目流）。
  */
+export type GoalInput = {
+  readonly text: string
+  readonly setAt: number
+  readonly status?: GoalStatus
+  readonly elapsedMs?: number
+  readonly activeSince?: number | null
+}
+
 export type GoalStore = {
   getGoal(session: SessionId): GoalObject | null
-  setGoal(session: SessionId, goal: GoalObject): void
+  setGoal(session: SessionId, goal: GoalInput): void
+  pauseGoal(session: SessionId, at: number): GoalObject | null
+  resumeGoal(session: SessionId, at: number): GoalObject | null
+  finishGoal(session: SessionId, at: number): GoalObject | null
   clearGoal(session: SessionId): void
   appendVerdict(session: SessionId, verdict: GoalVerdict): void
   verdictsSince(session: SessionId, sinceAt: number): readonly GoalVerdict[]

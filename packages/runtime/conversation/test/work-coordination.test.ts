@@ -22,7 +22,7 @@ test('批内中止：已发起的调用补「没跑」结果条目，台账不�
     { id: 'c2', name: 'exec', args: { command: 'second' } },
   ]
   // 中止落在两笔之间：第一笔已过闸落条目（begun），第二笔的批内自查撞上中止。
-  const outcome = await gateToolBatch(runtime, calls, controller.signal, [])
+  const outcome = await gateToolBatch(runtime, calls, controller.signal)
   expect(outcome.aborted).toBe(true)
   expect(outcome.begun).toHaveLength(1)
   const kinds = stage.records.entries.map(entry => entry.kind)

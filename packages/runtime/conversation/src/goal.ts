@@ -121,11 +121,10 @@ async function feedbackOf(records: RecordsService, session: SessionId): Promise<
   }
 }
 
-/** 薄事实标签（v1）——工具调用一行摘要＋图进度（正交组合：图存在时报 n/m 通过）。事实由记录域观测，非被判定方自报。 */
+/** 薄事实标签（v1）——工具调用一行摘要。事实由记录域观测，非被判定方自报。 */
 function thinLabelsOf(
   records: RecordsService,
   session: SessionId,
-  workGraph: { readonly listNodes: (collaborationId: string) => readonly { readonly state: string }[] } | undefined,
 ): readonly string[] {
   const names: string[] = []
   let before: number | undefined
@@ -142,12 +141,7 @@ function thinLabelsOf(
     if (entries.length < 256) break
     before = entries[0]!.id
   }
-  // 图进度（正交组合 · T6）：协作存在且图有节点 → 报通过比例；否则「未展开」。
-  const work = records.collaboration.collaborationForSession(session)
-  const nodes = work === undefined || workGraph === undefined ? [] : workGraph.listNodes(work.collaborationId)
-  const graphLabel = nodes.length === 0 ? '工作图：未展开'
-    : `工作图：${nodes.filter(n => n.state === 'pass').length}/${nodes.length} 通过`
-  return [graphLabel, ...(names.length === 0 ? [] : [`工具：${names.join('、')}`])]
+  return names.length === 0 ? [] : [`工具：${names.join('、')}`]
 }
 
 /** /goal 的持久面读写与轮末判决（接了 goal 持久面才生效；缺省＝不做，行为一字不动）。 */
@@ -156,11 +150,15 @@ export type GoalGate = {
   current(): GoalObject | null
   /** 设置（或换）目标——持久面落账，返回生效后的目标。 */
   setGoal(text: string): GoalObject
-  /** 解除目标模式。 */
-  clearGoal(): void
+  /** 仅暂停外层监工并冻结计时（不中止运行中轮次）。 */
+  pauseGoal(): GoalObject | null
+  /** 恢复外层监工并续跑计时。 */
+  resumeGoal(): GoalObject | null
+  /** 停止并清除外层监工与判决记录（不中止运行中轮次）。 */
+  stopGoal(): void
   /**
    * 轮末判决（回到等待输入之前调用）——判「继续」返回判决（调用方据此合成输入续跑）；
-   * 判「结束」返回；无 goal 返回 undefined。
+   * 判「结束」返回；无 goal 或已暂停/已完成返回 undefined。
    */
   onTurnSettled(): Promise<GoalVerdict | undefined>
 }
@@ -170,8 +168,6 @@ export function createGoalGate(deps: {
   readonly gateway: ModelGateway
   readonly goal: GoalStore
   readonly records: RecordsService
-  /** 图进度标签的数据源（正交组合；未接＝标签恒「未展开」，行为与此前一致）。 */
-  readonly workGraph?: { readonly listNodes: (collaborationId: string) => readonly { readonly state: string }[] } | undefined
   readonly now: () => number
 }): GoalGate {
   /** 轨迹判时的收尾材料——自述不可信，用判决轨迹摘要＋目标差距说话。 */
@@ -230,21 +226,37 @@ export function createGoalGate(deps: {
     current: () => deps.goal.getGoal(deps.session),
 
     setGoal(text) {
-      const goal = { text, setAt: deps.now() }
+      const now = deps.now()
+      const goal: GoalObject = { text, setAt: now, status: 'active', elapsedMs: 0, activeSince: now }
       deps.goal.setGoal(deps.session, goal)
       return goal
     },
 
-    clearGoal() {
+    pauseGoal() {
+      return deps.goal.pauseGoal(deps.session, deps.now())
+    },
+
+    resumeGoal() {
+      return deps.goal.resumeGoal(deps.session, deps.now())
+    },
+
+    stopGoal() {
       deps.goal.clearGoal(deps.session)
     },
 
     async onTurnSettled() {
       const goal = deps.goal.getGoal(deps.session)
-      if (goal === null) return undefined
+      if (goal === null || goal.status !== 'active') return undefined
 
-      const labels = thinLabelsOf(deps.records, deps.session, deps.workGraph)
+      const isStillSameActiveGoal = (): boolean => {
+        const latest = deps.goal.getGoal(deps.session)
+        return latest !== null && latest.status === 'active' && latest.setAt === goal.setAt
+      }
+
+      const labels = thinLabelsOf(deps.records, deps.session)
       const verdict = await ask(goal, await feedbackOf(deps.records, deps.session), labels)
+      // 异步判决返回前若已被 /goal pause / /goal stop / 重设目标，绝不覆盖外层状态或续跑。
+      if (!isStillSameActiveGoal()) return undefined
       deps.goal.appendVerdict(deps.session, verdict)
 
       // 轨迹判——连续 TRAJECTORY_AFTER 次「继续」才做（判决轨迹摘要 vs 目标；仍由判决器判，
@@ -257,11 +269,17 @@ export function createGoalGate(deps: {
             `多轮推进判决摘要：${trajectorySummary(trail)}`,
             [...labels, '轨迹判：连续多轮继续——判断是否在原地打转'],
           )
+          if (!isStillSameActiveGoal()) return undefined
           deps.goal.appendVerdict(deps.session, trajectory)
-          if (trajectory.verdict === 'end') return trajectory
+          if (trajectory.verdict === 'end') {
+            if (trajectory.cause === 'done') deps.goal.finishGoal(deps.session, trajectory.at)
+            return trajectory
+          }
           return { ...trajectory, verdict: 'continue', at: deps.now() }
         }
+        return verdict
       }
+      if (verdict.cause === 'done') deps.goal.finishGoal(deps.session, verdict.at)
       return verdict
     },
   }

@@ -1,7 +1,7 @@
 import type { AgentMessage, CollaborationMemberView, CollaborationUsage, CollaborationView, Delegation, SessionId } from '@magic/contracts'
 import { sanitizeForDisplay } from '@magic/contracts'
 import { MARKS } from './marks.ts'
-import { durationText } from './round.ts'
+import { durationText, goalElapsedMs } from './round.ts'
 import type { PickerRow, ShellStatus, ShellView } from '../../view.ts'
 
 const clean = (text: string): string => sanitizeForDisplay(text).replace(/\s+/g, ' ').trim()
@@ -164,7 +164,8 @@ const workState: Record<'open', string> = {
 }
 
 export function collaborationHeader(view: ShellView): readonly string[] {
-  const goalLine = view.goal == null ? [] : [clean(`goal · ${view.goal.text} · 运行 ${durationText(Date.now() - view.goal.setAt)}`)]
+  const goalStatusText = view.goal?.status === 'paused' ? '已暂停' : view.goal?.status === 'done' ? '已达成' : '运行'
+  const goalLine = view.goal == null ? [] : [clean(`goal · ${view.goal.text} · ${goalStatusText} ${durationText(goalElapsedMs(view.goal))}`)]
   const summary = collaborationSummary(view.collaboration)
   const background = view.background?.unknown ? ['后台命令数量待确认 · /ps'] : view.background?.commands.length ? [`${view.background.commands.length} 个后台命令运行中 · /ps`] : []
   if (summary === undefined) return [...goalLine, ...background]

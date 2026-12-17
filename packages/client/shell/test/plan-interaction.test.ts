@@ -531,10 +531,10 @@ describe('三个辅助工具的工具卡', () => {
   const result = (id: number, ok: boolean, text: string) =>
     event('tool.result', { call: id, ok, output: { text } })
 
-  test('成功的 `plan_update` / `plan_read` / `history_read` 都不上屏', async () => {
+  test('成功的 `plan` / `history_read` 都不上屏', async () => {
     const stage = createStage()
 
-    for (const [at, name] of ['plan_update', 'plan_read', 'history_read'].entries()) {
+    for (const [at, name] of ['plan', 'history_read'].entries()) {
       stage.feed([call(at + 1, name), result(at + 1, true, '好')])
     }
 
@@ -542,23 +542,22 @@ describe('三个辅助工具的工具卡', () => {
     expect(rowsOf(stage).length).toBeGreaterThan(0)
     const frame = await stage.screen({ columns: 200, rows: 40 })
 
-    expect(frame.has('plan_update')).toBe(false)
-    expect(frame.has('plan_read')).toBe(false)
+    expect(frame.has('plan')).toBe(false)
     expect(frame.has('history_read')).toBe(false)
   })
 
   test('失败的那一次**照旧可见**（默认不画 ≠ 不认）', async () => {
     const stage = createStage()
 
-    stage.feed([call(1, 'plan_update'), result(1, false, '落账失败')])
+    stage.feed([call(1, 'plan'), result(1, false, '落账失败')])
 
     const frame = await stage.screen({ columns: 200, rows: 40 })
 
-    expect(frame.has('plan_update')).toBe(true)
+    expect(frame.has('plan')).toBe(true)
     expect(frame.has('落账失败')).toBe(true)
   })
 
-  test('别的工具一行不少（只静那三个）', async () => {
+  test('别的工具一行不少（只静那两个）', async () => {
     const stage = createStage()
 
     stage.feed([call(1, 'exec'), result(1, true, 'hello')])
@@ -576,7 +575,7 @@ describe('三个辅助工具的工具卡', () => {
 
 describe('返修① · 辅助工具详情可查', () => {
   const call = (id: number) =>
-    event('tool.call', { name: 'plan_update', args: { plan: { steps: [], notes: '' } } }, { id })
+    event('tool.call', { name: 'plan', args: { steps: [], notes: '' } }, { id })
   const result = (id: number) =>
     event('tool.result', { call: id, ok: true, output: { text: 'UPDATE_DETAIL_ABC' } })
 
@@ -586,13 +585,12 @@ describe('返修① · 辅助工具详情可查', () => {
     stage.feed([event('turn.start', {}), call(20), result(20)])
     const quiet = await stage.screen({ columns: 100, rows: 40 })
 
-    expect(quiet.has('plan_update')).toBe(false)
     expect(quiet.has('UPDATE_DETAIL_ABC')).toBe(false)
 
     // ⚠️ **U110 起「详情可查」在查看那一屏上**（内联恒折：`ctrl+o` 是开那一屏）
     const shown = await showScreen(stage.shell.getView(), { columns: 100, rows: 40 })
 
-    expect(shown.has('plan_update')).toBe(true)
+    expect(shown.has('plan')).toBe(true)
     expect(shown.has('UPDATE_DETAIL_ABC')).toBe(true)
   })
 
@@ -618,7 +616,7 @@ describe('返修① · 辅助工具详情可查', () => {
         session: 'session-test',
         done: true,
         entries: [
-          entry(1, 'tool-call', { id: 'call-plan', name: 'plan_update', args: {} }),
+          entry(1, 'tool-call', { id: 'call-plan', name: 'plan', args: {} }),
           entry(2, 'tool-result', { ok: true, output: { text: 'UPDATE_DETAIL_ABC' } }),
         ],
       }),
@@ -754,9 +752,9 @@ describe('复验 · 历史分组不重新印出辅助调用', () => {
     for (let at = 0; at < 6; at += 1) {
       entries.push(entry(id, 'assistant', undefined, `round${at}`))
       id += 1
-      entries.push(...pair(id, 'plan_update'))
+      entries.push(...pair(id, 'plan'))
       id += 2
-      entries.push(...pair(id, 'plan_read'))
+      entries.push(...pair(id, 'history_read'))
       id += 2
     }
 
@@ -787,8 +785,8 @@ describe('复验 · 历史分组不重新印出辅助调用', () => {
     const rows = stage.shell.getView().settled
 
     expect(rows.some((row) => row.kind === 'toolgroup')).toBe(false)
-    expect(drawn(stage)).not.toContain('plan_update')
-    expect(drawn(stage)).not.toContain('plan_read')
+    expect(drawn(stage)).not.toContain('plan 回执')
+    expect(drawn(stage)).not.toContain('history_read')
     expect(drawn(stage)).not.toContain('次工具调用')
 
     // **记录本身完整**：行都在（只是默认不画），正文一字不少
@@ -801,7 +799,7 @@ describe('复验 · 历史分组不重新印出辅助调用', () => {
     const frame = await small.screen({ columns: 100, rows: 40 })
 
     expect(frame.has('次工具调用')).toBe(false)
-    expect(frame.has('plan_update')).toBe(false)
+    expect(frame.has('plan 回执')).toBe(false)
     expect(frame.has('round0')).toBe(true)
   })
 
@@ -817,16 +815,16 @@ describe('复验 · 历史分组不重新印出辅助调用', () => {
     const entries: readonly Entry[] = [
       entry(1, 'assistant', undefined, 'round0'),
       ...pair(2, 'exec'),
-      ...pair(4, 'plan_update'),
-      ...pair(6, 'plan_read'),
+      ...pair(4, 'plan'),
+      ...pair(6, 'history_read'),
       ...fillers(100),
     ]
     const stage = rebuild(entries)
 
     expect(stage.shell.getView().settled.some((row) => row.kind === 'toolgroup')).toBe(false)
     expect(drawn(stage)).toContain('exec')
-    expect(drawn(stage)).not.toContain('plan_update')
-    expect(drawn(stage)).not.toContain('plan_read')
+    expect(drawn(stage)).not.toContain('plan 回执')
+    expect(drawn(stage)).not.toContain('history_read')
   })
 
   test('混合段（两条普通 ＋ 一条辅助）⇒ 收成一条，**只算那两条普通的**', () => {
@@ -834,7 +832,7 @@ describe('复验 · 历史分组不重新印出辅助调用', () => {
       entry(1, 'assistant', undefined, 'round0'),
       ...pair(2, 'exec'),
       ...pair(4, 'ls'),
-      ...pair(6, 'plan_read'),
+      ...pair(6, 'plan'),
       ...fillers(100),
     ]
     const stage = rebuild(entries)
@@ -842,21 +840,21 @@ describe('复验 · 历史分组不重新印出辅助调用', () => {
 
     expect(groups.map((row) => row.names)).toEqual([['exec', 'ls']])
     expect(drawn(stage)).toContain('2 次工具调用（exec · ls）')
-    expect(drawn(stage)).not.toContain('plan_read')
+    expect(drawn(stage)).not.toContain('plan 回执')
   })
 
   test('**失败**的辅助调用照旧可见，也不被从分组里抹掉', () => {
     const entries: readonly Entry[] = [
       entry(1, 'assistant', undefined, 'round0'),
       ...pair(2, 'grep'),
-      ...pair(4, 'plan_update', false),
+      ...pair(4, 'plan', false),
       ...fillers(100),
     ]
     const stage = rebuild(entries)
     const groups = stage.shell.getView().settled.filter((row) => row.kind === 'toolgroup')
 
-    expect(drawn(stage)).toContain('plan_update')
+    expect(drawn(stage)).toContain('plan')
     // 看得见的两条都算进去：失败的不被抹掉（`quietRowHidden` 只遮跑成了的）
-    expect(groups.map((row) => row.names)).toEqual([['grep', 'plan_update']])
+    expect(groups.map((row) => row.names)).toEqual([['grep', 'plan']])
   })
 })

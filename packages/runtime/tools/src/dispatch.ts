@@ -324,7 +324,6 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
         output: outcome.output,
         callRef,
         content,
-        ...(outcome.knowledge === undefined ? {} : { knowledge: outcome.knowledge }),
         ...(read === undefined ? {} : { read }),
         // **交付身份原样过手**（U33）——有就带、没有就不带（不补 `undefined` 占位）
         ...(outcome.skill === undefined ? {} : { skill: outcome.skill }),

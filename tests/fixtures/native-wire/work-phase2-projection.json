@@ -75,6 +75,9 @@
           "goal": {
             "text": "完成阶段 2 协议扩展并通过全部测试",
             "setAt": 1790399900000,
+            "status": "active",
+            "elapsedMs": 0,
+            "activeSince": 1790399900000,
             "verdicts": [
               { "at": 1790400030000, "verdict": "continue", "reason": "n2 尚未执行" }
             ]

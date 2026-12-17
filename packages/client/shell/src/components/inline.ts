@@ -299,7 +299,6 @@ export function deleteRange(
 function wireOf(ref: DraftRef): InputRef {
   if (ref.kind === 'session') return { kind: 'session', at: ref.start, marker: ref.marker, source: ref.source, ...(ref.through === undefined ? {} : { through: ref.through }) }
   if (ref.kind === 'note') return { kind: 'note', at: ref.start, marker: ref.marker, source: ref.source, session: ref.session }
-  if (ref.kind === 'memory') return { kind: 'memory', at: ref.start, marker: ref.marker, source: ref.source, scope: ref.scope, revision: ref.revision }
   if (ref.kind === 'skill') {
     return { kind: 'skill', at: ref.start, marker: ref.marker, name: ref.name, source: ref.source }
   }
@@ -354,7 +353,7 @@ export function wire(refs: readonly DraftRef[]): readonly InputRef[] {
  */
 export function markerOf(
   part:
-    | { readonly kind: 'skill' | 'file' | 'dir' | 'session' | 'memory'; readonly name: string }
+    | { readonly kind: 'skill' | 'file' | 'dir' | 'session'; readonly name: string }
     | { readonly kind: 'image'; readonly n: number },
 ): string {
   if (part.kind === 'skill') return `/${part.name}`

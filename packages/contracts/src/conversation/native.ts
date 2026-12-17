@@ -1,5 +1,5 @@
 import type { ClusterAction, ClusterNodeId, ClusterProjection, WorkOrigin } from '../shared/cluster.ts'
-import type { GoalVerdict } from './goal.ts'
+import type { GoalStatus, GoalVerdict } from './goal.ts'
 import type { KernelEvent } from './events.ts'
 import type { Entry, PlanStep, SessionSummary } from './entries.ts'
 import type { QuestionAnswer, QuestionRequest } from './question.ts'
@@ -95,6 +95,9 @@ export type NativeWorkGraph = {
 export type NativeGoalSummary = {
   readonly text: string
   readonly setAt: number
+  readonly status: GoalStatus
+  readonly elapsedMs: number
+  readonly activeSince: number | null
   readonly verdicts: readonly GoalVerdict[]
 }
 
@@ -171,7 +174,6 @@ export type SessionManagement = { readonly session: string; readonly action: 'ar
 export type SessionManagementResult = SessionManagement & { readonly ok: boolean; readonly archived?: boolean; readonly error?: string }
 
 export type NativeRequest =
-  | { readonly t: 'native.knowledge'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly query?: import('./knowledge.ts').KnowledgeQuery }
   | ({ readonly t: 'native.memory'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId } & import('./notes.ts').NoteReadQuery)
   | ({ readonly t: 'native.memory.source'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId } & Omit<import('./control.ts').MemorySourceRead, 'type' | 'requestId' | 'session'>)
   | { readonly t: 'native.sessions'; readonly request: string; readonly nodeId?: ClusterNodeId; readonly archived?: boolean; readonly workspace?: readonly string[]; readonly search?: string }
@@ -187,12 +189,11 @@ export type NativeRequest =
   | { readonly t: 'native.read'; readonly serviceInstance: string; readonly nodeId?: ClusterNodeId; readonly ids: readonly string[] }
   | { readonly t: 'native.delivered'; readonly serviceInstance: string; readonly nodeId?: ClusterNodeId; readonly receiver?: string; readonly ids: readonly string[] }
   | { readonly t: 'native.question.answer'; readonly request: string; readonly serviceInstance: string; readonly nodeId?: ClusterNodeId; readonly answer: QuestionAnswer }
-  | { readonly t: 'native.goal.toggle'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly action: 'set' | 'clear'; readonly text?: string }
+  | { readonly t: 'native.goal.toggle'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }
   | { readonly t: 'native.collaboration.resolve'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly delegation: number; readonly action: 'receive' | 'abandon' }
   | { readonly t: 'native.cluster.action'; readonly request: string; readonly serviceInstance: string; readonly action: ClusterAction }
 
 export type NativeResponse =
-  | { readonly t: 'native.knowledge.result'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly knowledge?: import('./knowledge.ts').KnowledgePage; readonly error?: string }
   | { readonly t: 'native.memory.result'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly notes?: import('./notes.ts').NoteState; readonly material?: import('./memory.ts').MaterialPage; readonly error?: string }
   | { readonly t: 'native.sessions.result'; readonly request: string; readonly serviceInstance: string; readonly sessions?: readonly NativeSession[]; readonly total?: number; readonly truncated?: true; readonly error?: string }
   | { readonly t: 'native.history.result'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly entries?: readonly Entry[]; readonly events?: readonly KernelEvent[]; readonly next?: number; readonly done: boolean; readonly truncated?: true; readonly error?: string }

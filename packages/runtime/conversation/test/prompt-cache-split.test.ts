@@ -61,16 +61,18 @@ describe('静态系统前缀与动态尾块拆分', () => {
       },
     }
     collabText = '当前职责：实现 Prompt Caching。'
-    stage.records.appendEntry({
+    const planNote = { goal: '完成缓存改造', steps: [{ text: '拆分前后缀', status: 'in_progress' as const }], notes: '不改契约' }
+    const planEntry = stage.records.appendEntry({
       kind: 'tool-result',
       content: { text: '已保存计划' },
       payload: {
         ok: true,
         output: { text: '已保存计划' },
-        plan: { goal: '完成缓存改造', steps: [{ text: '拆分前后缀', status: 'in_progress' }], notes: '不改契约' },
+        plan: planNote,
       },
       at: AT,
     })
+    stage.records.writePlan(runtime.session, { entry: planEntry, plan: planNote })
 
     const parts = await buildTurnPromptParts(runtime)
     expect(parts.staticSystem).toBe(initialStatic)
@@ -202,12 +204,12 @@ describe('静态系统前缀与动态尾块拆分', () => {
     let branch = 'main'
     const stage = makeStage({
       turns: [
-        { toolCalls: [{ name: 'plan_update', args: { goal: '步骤一' } }] },
+        { toolCalls: [{ name: 'plan', args: { goal: '步骤一', steps: [{ text: '步骤一', status: 'in_progress' }] } }] },
         { toolCalls: [{ name: 'exec', args: { command: 'echo hi' } }] },
         { text: '全部完成' },
       ],
       handlers: {
-        plan_update: () => {
+        plan: () => {
           bgRuns = [{ id: 'bg-1', command: 'bun dev', outputPath: '/tmp/bg-1.log' }]
           branch = 'feat/next'
           return {

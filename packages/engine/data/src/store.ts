@@ -1,8 +1,6 @@
 import { createCoverageRecords } from './coverage.ts'
 import { createGoalRecords, type GoalRecords } from './goal.ts'
 import { createWorkGraphRecords, type WorkGraphRecords } from './work-graph.ts'
-import { createKnowledgeRecords } from './knowledge.ts'
-import { initKnowledgeSchema } from './knowledge-schema.ts'
 import {initInputSchema,createInputRecords} from './inputs.ts'
 import type { CollaborationRecords } from '@magic/contracts'
 import { createCollaborationRecords } from './work-coordination.ts'
@@ -48,6 +46,7 @@ import type {
   EventKind,
   KernelEvent,
   NewEntry,
+  PlanSnapshot,
   RecordId,
   RecordsService,
   ResumeCandidate,
@@ -196,8 +195,6 @@ export type RecordsStoreOptions = {
  * 会话实例经 `serviceFor` 取（条目写入的会话来处，见文件头注）。
  */
 export type RecordsStore = {
-  /** 绑定该视图的规范工作区根集合；查询和遗忘不创建会话。 */
-  readonly knowledge: import('@magic/contracts').KnowledgeRecords
   /** 注意事项与记录共库；读取不标读，确认只作用于具体事项 id。 */
   readonly attention: AttentionStore
   readonly collaboration: CollaborationRecords
@@ -315,6 +312,10 @@ export type RecordsStore = {
   setSessionTitle(session: SessionId, title: string, at: Timestamp): void
   /** 会话最近真实用过的模型（`model.call.start` 落账）——resume 后 `model.list` 自答与 /resume 列表的取材口。 */
   setSessionModel(session: SessionId, model: string, provider: string | undefined): void
+  /** 读取会话 `sessions.plan` 瞬时列（O(1)）；未设置过返回 `{ entry: null, plan: null }`。 */
+  readPlan(session: SessionId): PlanSnapshot
+  /** 写入会话 `sessions.plan` 瞬时列（O(1)）。 */
+  writePlan(session: SessionId, snapshot: PlanSnapshot): void
   /** /goal 外部观测监工的持久面——目标状态与判决轨迹（会话级；见 goal.ts）。 */
   goal: GoalRecords
   /** 工作图持久面——节点事实、就绪计算与交付核验记录（见 work-graph.ts）。 */
@@ -346,7 +347,7 @@ export type RecordsStore = {
 /**
  * 引导旧库——**engine 启动一次**的事（边界方案 §八修法③：构造与引导分离）。
  *
- * - **v3…v8 库**：additive 变更 → 独占锁内经 `initSchema` **原地迁移**到当前版本，
+ * - **v3…v9 库**：additive 变更 → 独占锁内经 `initSchema` **原地迁移**到当前版本，
  *   用户数据原样保留（A3：记录库不删不重建；无法安全补齐才报错）。
  *   ⚠️ 白名单必须随 `initSchema` 的可迁移版本同步扩——2026-12-08 收口发现 v6/v7
  *   曾被漏在这里：库在启动路径直接落 `prepareDataDir` 备份重建，`initSchema` 的
@@ -370,7 +371,7 @@ export function prepareRecordsDir(dataDir: string): void {
   if (version === SCHEMA_VERSION) return
   const releaseLock = acquireDataLock(dir)
   try {
-    if (version === '3' || version === '4' || version === '5' || version === '6' || version === '7' || version === '8') {
+    if (version === '3' || version === '4' || version === '5' || version === '6' || version === '7' || version === '8' || version === '9') {
       const db = new Database(databasePath)
       try { initSchema(db, databasePath) } finally { db.close() }
       return
@@ -402,7 +403,6 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     db.exec('PRAGMA journal_mode = WAL')
     db.exec('PRAGMA synchronous = NORMAL')
     initInputSchema(db)
-    initKnowledgeSchema(db)
   } catch (error) { db.close(); throw error }
   mkdirSync(blobsDir, { recursive: true })
   const ids = createIdSpace(db)
@@ -890,6 +890,25 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     upsertModel.run(session, Date.now(), model, provider ?? null)
   }
 
+  const selectSessionPlan = db.query<{ plan: string | null }, [string]>(
+    `SELECT plan FROM ${SESSIONS_TABLE} WHERE id = ?`,
+  )
+  const upsertPlan = db.query<never, [string, number, string | null, string | null]>(
+    `INSERT INTO ${SESSIONS_TABLE} (id, at, workspace, plan) VALUES (?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET plan=excluded.plan`,
+  )
+  function readPlan(session: SessionId): PlanSnapshot {
+    assertSessionId(session)
+    const row = selectSessionPlan.get(session)
+    if (row === null || row.plan === null) return { entry: null, plan: null }
+    return JSON.parse(row.plan) as PlanSnapshot
+  }
+  function writePlan(session: SessionId, snapshot: PlanSnapshot): void {
+    assertSessionId(session)
+    const encoded = snapshot.entry === null && snapshot.plan === null ? null : JSON.stringify(snapshot)
+    upsertPlan.run(session, Date.now(), workspaceColumn, encoded)
+  }
+
   /**
    * 恢复扫描——两侧各读一遍（分页读，见 `READ_CHUNK`），判定交给 `scanForRecovery`。
    * 先事件后条目：判据在事件侧（链引用），条目侧只补配对。
@@ -906,7 +925,6 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
 
   return {
     paths: { database: databasePath, blobs: blobsDir },
-    knowledge: createKnowledgeRecords(db, workspace),
     goal: createGoalRecords(db),
     workGraph: createWorkGraphRecords(db),
     worktrees,
@@ -934,6 +952,8 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
         // 在途识别（恢复 ①）——**端口面**（U25）：恢复的编排搬去应用层之后，消费方
         // 够不着 `RecordsStore` 那把把手（域外只认端口）。与 `readEvents` 同例：方法收 id。
         scanInFlight: (sessionId) => runRecoveryScan(sessionId),
+        readPlan,
+        writePlan,
         listSessions,
         blobs,
       }
@@ -957,6 +977,8 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     setSessionArchived: (session, archived) => setSessionArchived.immediate(session, archived),
     setSessionTitle,
     setSessionModel,
+    readPlan,
+    writePlan,
     appendEvent: (event) => appendEvent(event.session, event),
     recoveryScan: runRecoveryScan,
 

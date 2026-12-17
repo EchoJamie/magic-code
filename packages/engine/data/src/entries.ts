@@ -119,7 +119,7 @@ export function assertEntryShape(entry: NewEntry): void {
   if (entry.kind === 'assistant') {
     if (entry.payload !== undefined && !isAssistantPayload(entry.payload)) {
       throw new Error(
-        'assistant 载荷只接受 reasoning 字符串、伴随思考的 reasoningState 和实际提供的 knowledge 引用',
+        'assistant 载荷只接受 reasoning 字符串与伴随思考的 reasoningState',
       )
     }
     return
@@ -195,7 +195,6 @@ function isToolCallPayload(payload: unknown): payload is ToolCallPayload {
 function isToolResultPayload(payload: unknown): payload is ToolResultPayload {
   if (!isRecord(payload)) return false
   if (typeof payload['ok'] !== 'boolean' || !isContent(payload['output'])) return false
-  if (payload['knowledge'] !== undefined && !isKnowledgeReferences(payload['knowledge'])) return false
 
   // 计划更新那一位（U34）——**只增不改的兼容位**：给了就得是那一份（或 `null` ＝ 清空），
   // 没给照旧什么都不多。与 `user` 条目那条硬闸同一个姿势：**放行两种形状，不是放行一切形状**
@@ -240,22 +239,10 @@ function isPlanStepStatus(value: unknown): boolean {
   return value === 'pending' || value === 'in_progress' || value === 'completed'
 }
 
-/** 助手和工具结果采用同一知识身份形状；不从正文或 blob 推断依赖。 */
-function isKnowledgeReferences(value: unknown): boolean {
-  return Array.isArray(value) && value.length > 0 && value.every(reference =>
-    isRecord(reference) && Object.keys(reference).every(key => key === 'id' || key === 'revision' || key === 'provided')
-    && typeof reference['id'] === 'string' && reference['id'].trim() !== ''
-    && Number.isSafeInteger(reference['revision']) && Number(reference['revision']) > 0
-    && (reference['provided'] === undefined || reference['provided'] === true))
-}
-
-/** 思考协议数据与实际提供的知识引用各自可选；知识元数据不伪造思考。 */
+/** 思考协议数据。 */
 function isAssistantPayload(payload: unknown): payload is AssistantPayload {
   if (!isRecord(payload)) return false
-  if (Object.keys(payload).some((key) => !['reasoning', 'reasoningState', 'knowledge'].includes(key))) return false
-  const knowledge = payload['knowledge']
-  if (knowledge !== undefined && !isKnowledgeReferences(knowledge)) return false
-  if (payload['reasoning'] === undefined) return knowledge !== undefined && payload['reasoningState'] === undefined
+  if (Object.keys(payload).some((key) => !['reasoning', 'reasoningState'].includes(key))) return false
   if (typeof payload['reasoning'] !== 'string') return false
   const state = payload['reasoningState']
   if (state === undefined) return true // 旧记录
@@ -333,7 +320,7 @@ function isUsedSkills(skills: unknown): boolean {
 
 /**
  * 新形（U36 · U37）：每一处**位置（`at` 数字 ＋ `marker` 字符串）＋ 身份（`source`）**，
- * 外加**该支自己的内容字段**；会话引用保留固定上界，记忆纠正保留所选范围和修订。
+ * 外加**该支自己的内容字段**；会话引用保留固定上界。
  *
  * | kind | 还必须有 |
  * | --- | --- |
@@ -373,14 +360,6 @@ function isInputRefs(refs: unknown): boolean {
       && !String(item['source']).startsWith('/') && !String(item['source']).split('/').some(part => !part || part === '.' || part === '..')
     if (kind === 'session') return Number.isSafeInteger(item['through']) && Number(item['through']) >= 0
       && typeof item['label'] === 'string' && typeof item['text'] === 'string'
-    if (kind === 'memory') {
-      const scope = item['scope']
-      return Number.isSafeInteger(item['revision']) && Number(item['revision']) >= 0
-        && typeof item['label'] === 'string' && typeof item['text'] === 'string' && isRecord(scope)
-        && (scope['kind'] === 'session' && typeof scope['session'] === 'string' && scope['session'] !== ''
-          || scope['kind'] === 'user'
-          || scope['kind'] === 'project' && Array.isArray(scope['workspace']) && scope['workspace'].every(root => typeof root === 'string'))
-    }
     if (kind !== 'skill' && kind !== 'file' && kind !== 'dir') return false
     // 正文在场时必须真是字符串（不在场＝自读那一版，合法）
     if (item['text'] !== undefined && typeof item['text'] !== 'string') return false

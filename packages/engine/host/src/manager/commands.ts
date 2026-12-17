@@ -559,13 +559,12 @@ export function installCommands(ctx: ManagerContext): void {
     try {
       const input = command.type === 'input.submit' ? command : command.type === 'collaboration.input' ? command.input : undefined
       const needsImageMaterialize = input?.local !== true && input?.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))
-      const needsRefBind = input?.local !== true && input?.refs?.some(ref => ref.kind === 'session' || ref.kind === 'memory' || ref.kind === 'note')
+      const needsRefBind = input?.local !== true && input?.refs?.some(ref => ref.kind === 'session' || ref.kind === 'note')
       if (input !== undefined && (needsRefBind || needsImageMaterialize)) {
         const target = command.type === 'collaboration.input' && command.member !== undefined
           ? store.collaboration.getAgent(command.member)?.sessionId : session
         try {
           for (const ref of input.refs ?? []) {
-            if (ref.kind === 'memory' && ref.scope.kind === 'session') throw new Error('旧事项引用不适用于工作笔记；请重新查看并选择')
             if (ref.kind !== 'note') continue
             if (ref.session !== target || target == null) throw new Error('纠正对象与发送目标不一致；请回到原目标交代')
             const latest = await readMemory(store, target, [], { path: ref.source })
@@ -732,14 +731,107 @@ export function installCommands(ctx: ManagerContext): void {
       return
     }
     if (command.type === 'background.list' || command.type === 'background.stop') { ctx.backgroundCommand(conn, command); return }
-    // **/goal 外部观测监工**——目标设定与解除（engine 直写 goal 持久面，不经执行器；
+    // **/goal 外部观测监工**——目标设定 / 暂停 / 恢复 / 停止（engine 直写 goal 持久面，
     // 目标不注入执行者上下文，判决器轮末由 runtime 读 goal 持久面）。
-    if (command.type === 'goal.set' || command.type === 'goal.clear') {
-      const session = command.session
-      if (command.type === 'goal.clear') store.goal.clearGoal(session)
-      else store.goal.setGoal(session, { text: command.text, setAt: now() })
-      const goal = store.goal.getGoal(session)
-      conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session, kind: 'goal.changed', data: { goal } } })
+    // pause / stop 仅作用于外层监工与计时，绝不中断正在运行中的轮次；
+    // set / resume 若当前处于空闲（Ready）则立即投递输入触发执行，若运行中则静默生效。
+    if (command.type === 'goal.set' || command.type === 'goal.pause' || command.type === 'goal.resume' || command.type === 'goal.stop') {
+      const broadcastGoal = (goalSession: string, goal: import('@magic/contracts').GoalObject | null, at: number) => {
+        const sent = new Set<number>()
+        if (!conn.link.closed) {
+          conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at, session: goalSession, kind: 'goal.changed', data: { goal } } })
+          sent.add(conn.id)
+        }
+        for (const watcher of clients.values()) {
+          if (!sent.has(watcher.id) && !watcher.link.closed && watcher.selectedSession === goalSession) {
+            watcher.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at, session: goalSession, kind: 'goal.changed', data: { goal } } })
+          }
+        }
+        ctx.native.changed()
+      }
+      const isRunning = (goalSession: string): boolean => {
+        const live = ctx.liveOf(goalSession)
+        return live !== undefined && (live.run.busy || live.run.turnActive || (live.run.ended === undefined && !live.run.ready))
+      }
+      const submitKickoffIfIdle = async (goalSession: string, text: string, notice?: true) => {
+        if (isRunning(goalSession)) return
+        const kickoff: Extract<Command, { readonly type: 'input.submit' }> = {
+          type: 'input.submit',
+          text,
+          ...(notice === undefined ? {} : { notice }),
+        }
+        if (conn.selectedSession === goalSession) {
+          await onCommand(conn, null, kickoff)
+          return
+        }
+        if (!store.hasSession(goalSession)) return
+        const ref = crypto.randomUUID()
+        const acceptedCmd = { ...kickoff, ref }
+        store.serviceFor(goalSession).inputs.accept(acceptedCmd, now())
+        await dispatchAcceptedSubmit(conn, { command: acceptedCmd, session: goalSession }, false)
+      }
+      const requested = command.session ?? conn.selectedSession
+      if (requested !== null && store.hasSession(requested) && isArchived(requested)) {
+        conn.link.send({ t: 'line', text: ARCHIVED_NOTE })
+        return
+      }
+      if (command.type === 'goal.stop') {
+        if (requested !== null) store.goal.clearGoal(requested)
+        broadcastGoal(requested ?? '', null, now())
+        return
+      }
+      if (command.type === 'goal.pause') {
+        if (requested === null) {
+          conn.link.send({ t: 'line', text: '当前会话尚未设定 /goal' })
+          return
+        }
+        const ts = now()
+        const goal = store.goal.pauseGoal(requested, ts)
+        broadcastGoal(requested, goal, ts)
+        return
+      }
+      if (command.type === 'goal.resume') {
+        if (requested === null) {
+          conn.link.send({ t: 'line', text: '当前会话尚未设定 /goal' })
+          return
+        }
+        const current = store.goal.getGoal(requested)
+        if (current === null) {
+          conn.link.send({ t: 'line', text: '当前会话尚未设定 /goal；请先执行 /goal <目标>' })
+          return
+        }
+        if (current.status === 'done') {
+          conn.link.send({ t: 'line', text: '当前 /goal 已完成；请使用 /goal <新目标> 开启新目标，或 /goal stop 清除' })
+          return
+        }
+        if (current.status !== 'paused') {
+          broadcastGoal(requested, current, now())
+          return
+        }
+        const ts = now()
+        const resumed = store.goal.resumeGoal(requested, ts)
+        broadcastGoal(requested, resumed, ts)
+        await submitKickoffIfIdle(requested, '（/goal 恢复执行：请继续推进当前目标）', true)
+        return
+      }
+      const trimmed = command.text.trim()
+      if (trimmed === '') {
+        conn.link.send({ t: 'line', text: '目标内容不能为空' })
+        return
+      }
+      if (requested === null) {
+        const accepted = inputCommands.acceptInput(conn, { type: 'input.submit', text: trimmed })
+        if (accepted === undefined) return
+        const ts = now()
+        store.goal.setGoal(accepted.session, { text: trimmed, setAt: ts })
+        broadcastGoal(accepted.session, store.goal.getGoal(accepted.session), ts)
+        await dispatchAcceptedSubmit(conn, accepted, true)
+        return
+      }
+      const ts = now()
+      store.goal.setGoal(requested, { text: trimmed, setAt: ts })
+      broadcastGoal(requested, store.goal.getGoal(requested), ts)
+      await submitKickoffIfIdle(requested, trimmed)
       return
     }
 
@@ -954,92 +1046,7 @@ export function installCommands(ctx: ManagerContext): void {
       // T1.1b：会话 id 生成移到引擎——建会话行 → 受理落账 → 交给执行者。
       const accepted = inputCommands.acceptInput(conn, command)
       if (accepted === undefined) return
-      // **预热配对**（三期）：连接上挂着的空白执行者收编——会话已由 engine 建好，
-      // 让它打开后接着处理，不再另起一代。
-      // **同代继续**（三期）：连接上的执行者正看着这条会话——直接送，不再绕 spawn/重复唤醒
-      if (conn.target?.run.session === accepted.session && !conn.target.run.stopping) {
-        ctx.deliver(conn.target, accepted.command)
-        return
-      }
-      const effectiveEnv =
-        conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
-          ? conn.localEnvironment
-          : conn.environment
-      // await waitUntilReady(warm) 之前捕获本次输入所属的原工作区/环境与连接选态代次，
-      // 避免等待期间发生 /target 切换、远端附着或断连后被 fallthrough 的 spawn 劫持连接或串目录。
-      const capturedCwd = conn.cwd
-      const capturedExplicitWorkspace = conn.explicitWorkspace
-      const capturedSwitch = conn.switch
-      const capturedSelectionRevision = connections.selectionRevision(conn)
-      const warm = conn.target
-      const warmEnvStale =
-        conn.remotePeer === undefined
-        && warm !== undefined
-        && Object.keys(warm.network.env).length === 0
-        && Object.keys(effectiveEnv).length > 0
-      // 注意：若仅因 warm 自身启动崩溃触发 retire -> connections.detach(warm) 清空了 conn.target，
-      // selectionRevision 不变且连接仍属本地未切换，此时允许 fallthrough spawn 后正常绑定；
-      // 一旦发生 /target 切换、/resume、/new、远端附着或连接关闭，selectionRevision / remote / closed / target 必变，绝不劫持连接。
-      const isDetached = (): boolean =>
-        conn.link.closed
-        || ctx.gateway?.isRemoteTargeted(conn.id) === true
-        || connections.selectionRevision(conn) !== capturedSelectionRevision
-        || (conn.target !== undefined && conn.target !== warm)
-      if (warm !== undefined && isUnusedPrewarm(warm) && !warmEnvStale) {
-        // 预热件可能还在装配——ready 闸会丢帧，等它就位再送（30s 启动超时兜底）。
-        if (!warm.run.ready) await ctx.control.waitUntilReady(warm).catch(() => undefined)
-        if (ctx.stopped) return
-        const detachedAfterWait = isDetached()
-        if (
-          !warm.exited
-          && warm.run.ended === undefined
-          && isUnusedPrewarm(warm)
-          && !(detachedAfterWait && conn.target === warm)
-        ) {
-          ctx.deliver(warm, { type: 'session.open', session: accepted.session })
-          ctx.deliver(warm, accepted.command)
-          ctx.deliver(warm, { type: 'session.list' })
-          return
-        }
-      }
-      if (ctx.stopped) return
-      const detached = isDetached()
-      if (!detached && warm !== undefined && isUnusedPrewarm(warm) && warmEnvStale) {
-        stopPrewarmed(warm, '调用方已递交执行环境，空环境预热件让位')
-        connections.unbind(conn)
-      }
-      const choice = accepted.command.type === 'input.submit' ? accepted.command.model : undefined
-      const picked = choice ?? capturedSwitch
-      const spawned = ctx.spawn({
-        session: accepted.session,
-        explicit: false,
-        environment: effectiveEnv,
-        cwd: capturedCwd,
-        ...(capturedExplicitWorkspace === undefined ? {} : { explicitWorkspace: capturedExplicitWorkspace }),
-        ...(picked === undefined ? {} : { switch: picked }),
-      })
-      if (spawned === undefined) {
-        // duplicate（旧代活者）不是受理失败：受理的输入由活执行器继续——**立即消费信号**
-        // （拒绝 spawn 的同时直接向活执行器发 wake，不等对账器的 5s 冷却）。
-        const live = ctx.liveOf(accepted.session)
-        if (live !== undefined) {
-          // 与 deliver 的 input.submit 支同责：新输入推进停止代次（旧菜单不得误停新一轮），
-          // 在途格与呈现同步——wake 只是信号，代次推进在受理侧完成。
-          live.run.busy = true
-          refresh(live.run, now())
-          ctx.stopGenerations.set(live.run, ctx.nextStopGeneration++)
-          if (live.run.session !== null) ctx.clearTurnNotice(live.run.session)
-          send(live, { t: 'collaboration.wake' })
-          if (!detached) conn.link.send({ t: 'line', text: '会话正在运行中，新消息已接收并将继续处理' })
-          return
-        }
-        // 非 duplicate 的真资源失败（archived/环境不可用等）：输入留账上，对账器兜底。
-        if (!detached) conn.link.send({ t: 'line', text: '暂时无法启动执行进程——这条消息已记录，会在恢复后自动继续' })
-        return
-      }
-      if (!detached) connections.bind(conn, spawned)
-      ctx.deliver(spawned, accepted.command)
-      ctx.deliver(spawned, { type: 'session.list' })
+      await dispatchAcceptedSubmit(conn, accepted, true)
       return
     }
     const target = conn.target ?? ctx.spawnFresh(conn)
@@ -1049,6 +1056,105 @@ export function installCommands(ctx: ManagerContext): void {
     }
 
     ctx.deliver(target, command)
+  }
+
+  async function dispatchAcceptedSubmit(
+    conn: ClientConn,
+    accepted: { readonly command: Command; readonly session: string },
+    bindToConn: boolean,
+  ): Promise<void> {
+    if (conn.target?.run.session === accepted.session && !conn.target.run.stopping) {
+      ctx.deliver(conn.target, accepted.command)
+      return
+    }
+    const existingLive = ctx.liveOf(accepted.session)
+    if (existingLive !== undefined && !existingLive.run.stopping && (!bindToConn || conn.target === undefined)) {
+      if (!existingLive.run.ready) await ctx.control.waitUntilReady(existingLive).catch(() => undefined)
+      if (ctx.stopped || existingLive.exited || existingLive.run.ended !== undefined) return
+      if (bindToConn && !conn.link.closed && conn.selectedSession === accepted.session) connections.bind(conn, existingLive)
+      ctx.deliver(existingLive, accepted.command)
+      return
+    }
+    const effectiveEnv =
+      conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
+        ? conn.localEnvironment
+        : conn.environment
+    // await waitUntilReady(warm) 之前捕获本次输入所属的原工作区/环境与连接选态代次，
+    // 避免等待期间发生 /target 切换、远端附着或断连后被 fallthrough 的 spawn 劫持连接或串目录。
+    const capturedCwd = conn.cwd
+    const capturedExplicitWorkspace = conn.explicitWorkspace
+    const capturedSwitch = conn.switch
+    const capturedSelectionRevision = connections.selectionRevision(conn)
+    const warm = bindToConn ? conn.target : undefined
+    const warmEnvStale =
+      conn.remotePeer === undefined
+      && warm !== undefined
+      && Object.keys(warm.network.env).length === 0
+      && Object.keys(effectiveEnv).length > 0
+    // 注意：若仅因 warm 自身启动崩溃触发 retire -> connections.detach(warm) 清空了 conn.target，
+    // selectionRevision 不变且连接仍属本地未切换，此时允许 fallthrough spawn 后正常绑定；
+    // 一旦发生 /target 切换、/resume、/new、远端附着或连接关闭，selectionRevision / remote / closed / target 必变，绝不劫持连接。
+    const isDetached = (): boolean =>
+      !bindToConn
+      || conn.link.closed
+      || ctx.gateway?.isRemoteTargeted(conn.id) === true
+      || connections.selectionRevision(conn) !== capturedSelectionRevision
+      || (conn.target !== undefined && conn.target !== warm)
+    if (warm !== undefined && isUnusedPrewarm(warm) && !warmEnvStale) {
+      // 预热件可能还在装配——ready 闸会丢帧，等它就位再送（30s 启动超时兜底）。
+      if (!warm.run.ready) await ctx.control.waitUntilReady(warm).catch(() => undefined)
+      if (ctx.stopped) return
+      const detachedAfterWait = isDetached()
+      if (
+        !warm.exited
+        && warm.run.ended === undefined
+        && isUnusedPrewarm(warm)
+        && !(detachedAfterWait && conn.target === warm)
+      ) {
+        ctx.deliver(warm, { type: 'session.open', session: accepted.session })
+        ctx.deliver(warm, accepted.command)
+        ctx.deliver(warm, { type: 'session.list' })
+        return
+      }
+    }
+    if (ctx.stopped) return
+    const detached = isDetached()
+    if (!detached && warm !== undefined && isUnusedPrewarm(warm) && warmEnvStale) {
+      stopPrewarmed(warm, '调用方已递交执行环境，空环境预热件让位')
+      connections.unbind(conn)
+    }
+    const choice = accepted.command.type === 'input.submit' ? accepted.command.model : undefined
+    const picked = choice ?? capturedSwitch
+    const spawned = ctx.spawn({
+      session: accepted.session,
+      explicit: false,
+      environment: effectiveEnv,
+      cwd: capturedCwd,
+      ...(capturedExplicitWorkspace === undefined ? {} : { explicitWorkspace: capturedExplicitWorkspace }),
+      ...(picked === undefined ? {} : { switch: picked }),
+    })
+    if (spawned === undefined) {
+      // duplicate（旧代活者）不是受理失败：受理的输入由活执行器继续——**立即消费信号**
+      // （拒绝 spawn 的同时直接向活执行器发 wake，不等对账器的 5s 冷却）。
+      const live = ctx.liveOf(accepted.session)
+      if (live !== undefined) {
+        // 与 deliver 的 input.submit 支同责：新输入推进停止代次（旧菜单不得误停新一轮），
+        // 在途格与呈现同步——wake 只是信号，代次推进在受理侧完成。
+        live.run.busy = true
+        refresh(live.run, now())
+        ctx.stopGenerations.set(live.run, ctx.nextStopGeneration++)
+        if (live.run.session !== null) ctx.clearTurnNotice(live.run.session)
+        send(live, { t: 'collaboration.wake' })
+        if (!detached) conn.link.send({ t: 'line', text: '会话正在运行中，新消息已接收并将继续处理' })
+        return
+      }
+      // 非 duplicate 的真资源失败（archived/环境不可用等）：输入留账上，对账器兜底。
+      if (!detached) conn.link.send({ t: 'line', text: '暂时无法启动执行进程——这条消息已记录，会在恢复后自动继续' })
+      return
+    }
+    if (!detached) connections.bind(conn, spawned)
+    ctx.deliver(spawned, accepted.command)
+    ctx.deliver(spawned, { type: 'session.list' })
   }
 
   async function collaborationCommand(conn: ClientConn, command: CollaborationCommand): Promise<void> {

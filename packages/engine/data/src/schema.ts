@@ -28,7 +28,7 @@
  */
 import type { Database } from 'bun:sqlite'
 
-export const SCHEMA_VERSION = '9'
+export const SCHEMA_VERSION = '10'
 
 export const SESSIONS_TABLE = 'sessions'
 export const PROJECTS_TABLE = 'projects'
@@ -70,7 +70,8 @@ CREATE TABLE IF NOT EXISTS ${SESSIONS_TABLE} (
   archived        INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
   active_worktree TEXT,
   model           TEXT,
-  model_provider  TEXT
+  model_provider  TEXT,
+  plan            TEXT
 );
 
 CREATE TABLE IF NOT EXISTS ${PROJECTS_TABLE} (
@@ -231,9 +232,12 @@ CREATE INDEX IF NOT EXISTS journal_by_run ON ${RUN_JOURNAL_TABLE} (run, seq);
 
 -- /goal 外部观测监工：目标状态与判决轨迹（会话级，独立于对话条目流——目标不进执行者上下文）。
 CREATE TABLE IF NOT EXISTS goal_state (
-  session TEXT PRIMARY KEY,
-  text    TEXT    NOT NULL,
-  set_at  INTEGER NOT NULL
+  session      TEXT    PRIMARY KEY,
+  text         TEXT    NOT NULL,
+  set_at       INTEGER NOT NULL,
+  status       TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'done')),
+  elapsed_ms   INTEGER NOT NULL DEFAULT 0,
+  active_since INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS goal_verdicts (
@@ -445,6 +449,35 @@ function migrateV8toV9(db: Database): void {
        SELECT id, 'local', at FROM ${ATTENTION_TABLE} WHERE delivered = 1`,
     ).run()
   }
+  db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('9', SCHEMA_VERSION_KEY)
+}
+
+/** v9 → v10：sessions.plan 瞬时列 ＋ goal_state.status/elapsed_ms/active_since（既有 active 行按 set_at 起计时）。 */
+function migrateV9toV10(db: Database): void {
+  const sessionCols = new Set(
+    db.query<{ name: string }, []>(`PRAGMA table_info(${SESSIONS_TABLE})`).all().map(row => row.name),
+  )
+  if (!sessionCols.has('plan')) {
+    db.exec(`ALTER TABLE ${SESSIONS_TABLE} ADD COLUMN plan TEXT`)
+  }
+  const tables = new Set(
+    db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name),
+  )
+  if (tables.has(GOAL_TABLE)) {
+    const goalCols = new Set(
+      db.query<{ name: string }, []>(`PRAGMA table_info(${GOAL_TABLE})`).all().map(row => row.name),
+    )
+    if (!goalCols.has('status')) {
+      db.exec(`ALTER TABLE ${GOAL_TABLE} ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'done'))`)
+    }
+    if (!goalCols.has('elapsed_ms')) {
+      db.exec(`ALTER TABLE ${GOAL_TABLE} ADD COLUMN elapsed_ms INTEGER NOT NULL DEFAULT 0`)
+    }
+    if (!goalCols.has('active_since')) {
+      db.exec(`ALTER TABLE ${GOAL_TABLE} ADD COLUMN active_since INTEGER`)
+      db.exec(`UPDATE ${GOAL_TABLE} SET active_since = set_at WHERE status = 'active' AND active_since IS NULL`)
+    }
+  }
   db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run(SCHEMA_VERSION, SCHEMA_VERSION_KEY)
 }
 
@@ -464,44 +497,54 @@ export function initSchema(db: Database, databasePath: string): void {
       ? db.query<{ value: string }, [string]>(`SELECT value FROM ${META_TABLE} WHERE key = ?`).get(SCHEMA_VERSION_KEY)
       : null
     if (meta?.value === '3') {
-      // v3 → v4 → v5 → v6 → v7 → v8 → v9：additive 变更原地迁移（A3：用户数据原样保留，不备份不移走）。
+      // v3 → v4 → v5 → v6 → v7 → v8 → v9 → v10：additive 变更原地迁移（A3：用户数据原样保留，不备份不移走）。
       migrateV3toV4(db)
       migrateV4toV5(db)
       migrateV5toV6(db)
       migrateV6toV7(db)
       migrateV7toV8(db)
       migrateV8toV9(db)
+      migrateV9toV10(db)
     } else if (meta?.value === '4') {
-      // v4 → v5 → v6 → v7 → v8 → v9：挂起残留值归一＋工作树台账可空补齐。
+      // v4 → v5 → v6 → v7 → v8 → v9 → v10：挂起残留值归一＋工作树台账可空补齐。
       migrateV4toV5(db)
       migrateV5toV6(db)
       migrateV6toV7(db)
       migrateV7toV8(db)
       migrateV8toV9(db)
+      migrateV9toV10(db)
     } else if (meta?.value === '5') {
-      // v5 → v6 → v7 → v8 → v9：additive 新增 projects / worktrees 表与 sessions.active_worktree。
+      // v5 → v6 → v7 → v8 → v9 → v10：additive 新增 projects / worktrees 表与 sessions.active_worktree。
       migrateV5toV6(db)
       migrateV6toV7(db)
       migrateV7toV8(db)
       migrateV8toV9(db)
+      migrateV9toV10(db)
     } else if (meta?.value === '6') {
-      // v6 → v7 → v8 → v9：sessions.model / model_provider 可空列（会话最近真实用过的模型）。
+      // v6 → v7 → v8 → v9 → v10：sessions.model / model_provider 可空列（会话最近真实用过的模型）。
       migrateV6toV7(db)
       migrateV7toV8(db)
       migrateV8toV9(db)
+      migrateV9toV10(db)
     } else if (meta?.value === '7') {
-      // v7 → v8 → v9：收尾生命周期退役——closing/closed 协作归一为 open（reachability 保持原值）。
+      // v7 → v8 → v9 → v10：收尾生命周期退役——closing/closed 协作归一为 open（reachability 保持原值）。
       migrateV7toV8(db)
       migrateV8toV9(db)
+      migrateV9toV10(db)
     } else if (meta?.value === '8') {
-      // v8 → v9：通知投递状态按接收端拆表——既有 `delivered = 1` 原地迁移至 `attention_deliveries`。
+      // v8 → v9 → v10：通知投递状态按接收端拆表——既有 `delivered = 1` 原地迁移至 `attention_deliveries`。
       migrateV8toV9(db)
+      migrateV9toV10(db)
+    } else if (meta?.value === '9') {
+      // v9 → v10：sessions.plan 瞬时列 ＋ goal_state.status/elapsed_ms/active_since。
+      migrateV9toV10(db)
     } else if (meta?.value !== SCHEMA_VERSION) {
-      throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3/v4/v5/v6/v7/v8 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
+      throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3/v4/v5/v6/v7/v8/v9 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
     }
     // 已确认结构（或刚迁移完）：补齐本 schema 内新增的表（仍不 ALTER 已有列）。
     db.exec(DDL)
-    assertColumns(db, SESSIONS_TABLE, ['id', 'at', 'title', 'workspace', 'archived', 'active_worktree', 'model', 'model_provider'], databasePath)
+    assertColumns(db, SESSIONS_TABLE, ['id', 'at', 'title', 'workspace', 'archived', 'active_worktree', 'model', 'model_provider', 'plan'], databasePath)
+    assertColumns(db, GOAL_TABLE, ['session', 'text', 'set_at', 'status', 'elapsed_ms', 'active_since'], databasePath)
     assertColumns(db, PROJECTS_TABLE, ['id', 'primary_root', 'name', 'created_at', 'updated_at'], databasePath)
     assertColumns(db, WORKTREES_TABLE, ['id', 'project_id', 'repo_common_dir', 'repo_name', 'alias', 'path', 'branch', 'managed', 'owner_work_root', 'state', 'created_at', 'updated_at'], databasePath)
     assertColumns(db, ENTRIES_TABLE, ['id', 'session', 'turn_id', 'kind', 'content_kind', 'content_text', 'content_blob', 'payload', 'at', 'source'], databasePath)

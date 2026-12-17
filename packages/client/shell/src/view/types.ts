@@ -239,9 +239,9 @@ export type CommandSpec = {
 export const COMMANDS: readonly CommandSpec[] = [
   { name: '/connect', summary: '重连当前会话并刷新，保留草稿' },
   { name: '/clear', summary: '新建会话并清屏，保留历史记录' },
-  { name: '/goal', summary: '设定全局目标（外部观测监工；/goal clear 解除）', argHint: '[<condition> | clear]' },
+  { name: '/goal', summary: '设定全局目标（外部观测监工；pause 暂停 / stop 解除）', argHint: '[<condition> | pause | stop]' },
   { name: '/ps', summary: '查看协作成员与后台命令' },
-  { name: '/memory', summary: '查看工作笔记与适用知识' },
+  { name: '/memory', summary: '查看工作笔记与会话引用' },
   { name: '/compact', summary: '压缩当前会话，可附本次重点' },
   { name: '/resume', summary: '查看记录或接回工作' },
   { name: '/rename', summary: '修改当前会话名称' },

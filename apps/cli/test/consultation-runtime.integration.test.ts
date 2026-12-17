@@ -36,7 +36,7 @@ test('同批立即受理与独立写入、定向种子、自行取证、幂等�
     expect(requestText(first)).not.toContain('关键证据-实际读取-8391')
     expect(requestText(first)).toContain('相关约束：保持只读')
     expect(requestText(first)).not.toContain('维护计划笔记')
-    expect((first.body.tools as { function: { name: string } }[]).map(one => one.function.name).sort()).toEqual([...CONSULTATION_TOOL_NAMES, 'write', 'edit', 'source_read'].sort())
+    expect((first.body.tools as { function: { name: string } }[]).map(one => one.function.name).sort()).toEqual([...CONSULTATION_TOOL_NAMES, 'write', 'edit'].sort())
     expect(f.members()).toHaveLength(2)
     advisor.release()
     await f.wait('结果带入主模型与顾问进程退出', () => f.requests().length >= 4 && f.member()!.reachability === 'historical' && !f.manager.executors().some(one => one.session === f.member()!.sessionId))
@@ -50,14 +50,14 @@ test('同批立即受理与独立写入、定向种子、自行取证、幂等�
   } finally { advisor.release(); final.release(); await f.close() }
 }, 20000)
 
-for (const name of ['write', 'edit', 'exec', 'plan_update', 'create_agent', 'consult_arcane', 'mcp__fake__read']) {
+for (const name of ['write', 'edit', 'exec', 'plan', 'create_agent', 'consult_arcane', 'mcp__fake__read']) {
   test(`顾问伪造 ${name} 实际分发拒绝，合法 read 继续`, async () => {
     const f = await collaborationRuntime(`u115-deny-${name}`, call => {
       if (call.kind === 'agent') return call.index === 0 ? consult : { text: '原执行者保留责任。' }
       if (call.index === 0) return { tool: name, args: { path: 'probe.txt', content: '不应写入', old: '原值', new: '不应修改', cmd: 'touch probe-exec.txt', steps: [],
         operationId: 'recursive', question: '再咨询', name: '伪造成员', responsibility: '修改', scope: '任意', body: [{ kind: 'text', text: '伪造' }] } }
       if (call.index === 1) {
-        expect(requestText(call)).toMatch(/不允许|没有开放|未执行|拒绝|不存在|找不到|未知/)
+        expect(requestText(call)).toMatch(/不允许|没有开放|未执行|拒绝|不存在|找不到|未知|只读/)
         return { tool: 'read', args: { path: 'probe.txt' } }
       }
       expect(requestText(call)).toContain('原值')
@@ -104,12 +104,12 @@ test('plan/history 绑定发起 Session，主计划不自动入种子，跨独�
   }
   const f = await collaborationRuntime('u115-record-source', async call => {
     if (call.kind === 'agent') {
-      if (call.index === 0) return { tool: 'plan_update', args: { goal: 'MAIN-PLAN-ONLY-592', steps: [], notes: '主计划仅按需查询' } }
+      if (call.index === 0) return { tool: 'plan', args: { goal: 'MAIN-PLAN-ONLY-592', steps: [], notes: '主计划仅按需查询' } }
       if (call.index === 1) return consult
       return { text: '原工作保持计划与责任。' }
     }
     expect(call.kind).toBe('advisor')
-    if (call.index === 0) { expect(requestText(call)).not.toContain('MAIN-PLAN-ONLY-592'); return { tool: 'plan_read', args: {} } }
+    if (call.index === 0) { expect(requestText(call)).not.toContain('MAIN-PLAN-ONLY-592'); return { tool: 'plan', args: { action: 'read' } } }
     if (call.index === 1) { expect(requestText(call)).toContain('MAIN-PLAN-ONLY-592'); return { tool: 'history_read', args: { entry: await originEntry() } } }
     if (call.index === 2) { expect(requestText(call)).toContain('ORIGIN-HISTORY-EVIDENCE-771'); return { tool: 'history_read', args: { entry: foreignEntry } } }
     expect(requestText(call)).not.toContain('FOREIGN-SECRET-991')

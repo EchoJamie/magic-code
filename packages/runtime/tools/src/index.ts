@@ -59,13 +59,13 @@ export type { ToolDefinition, ToolRunContext, ToolRunResult } from './registry.t
 export { defineSkillTool } from './skill-tool.ts'
 
 /**
- * **计划与历史三件**（U34）——`options.tools` 追加出口上的又一束。
+ * **计划与历史工具**（U34）——`options.tools` 追加出口上的又一束（`plan` 与 `history_read`）。
  *
- * 与 `skill` 同一处境（它要的依赖不在本域默认七件的射程里）：三件读写的是**同会话的
- * 协作笔记与会话记录**，而「当前计划是哪一条、活动窗口从哪儿划」是对话域的判断——
- * 故由装配把那一对只读回调（`PlanReader`，按会话绑定）造好递进来。
+ * 与 `skill` 同一处境（它要的依赖不在本域默认七件的射程里）：两件读写的是**同会话的
+ * 独立计划与会话记录**，而「当前计划快照、活动窗口从哪儿划」是对话域的判断——
+ * 故由装配把那一对回调（`PlanReader`，按会话绑定）造好递进来。
  *
- * ⚠️ **三个名字与放行规则同源**（`PLAN_TOOL_NAMES`）：权限域的分析表要显式认这三格、
+ * ⚠️ **名字与放行规则同源**（`PLAN_TOOL_NAMES`）：权限域的分析表要显式认这两格、
  * 装配另按名字追加放行规则——名字散在各处时，改名会静默只改一半。
  */
 export { definePlanTools, PLAN_TOOL_NAMES } from './plan-tools.ts'
@@ -87,9 +87,6 @@ export type { WebSearchDeps } from './web-search-tool.ts'
 
 export { AGENT_TOOL_NAMES, defineAgentTools } from './agent-tools.ts'
 export { defineBackgroundTools } from './background-tools.ts'
-
-export { defineSourceTool } from './memory-tools.ts'
-export { defineKnowledgeTools, KNOWLEDGE_TOOL_NAMES } from './knowledge-tools.ts'
 export { defineWorktreeTools, WORKTREE_TOOL_NAMES, type WorktreeToolHost } from './worktree-tools.ts'
 
 /**

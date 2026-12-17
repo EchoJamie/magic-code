@@ -300,7 +300,7 @@ export type FilterableKeyStep =
   | { readonly kind: 'move'; readonly caret: number }
   | { readonly kind: 'edit'; readonly query: string; readonly caret: number }
 
-/** Pure key transition for filterable pickers (`paths`, `skills`, `session`, `config`, `memory/knowledge`). */
+/** Pure key transition for filterable pickers (`paths`, `skills`, `session`, `config`). */
 export function reduceFilterablePickerKey(
   query: string,
   caret: number,

@@ -47,7 +47,7 @@ import Foundation
                         failure = "笔记缺少来源链接"; return
                     }
                     pending = "source-0"
-                    connection.send(.memorySource(request: pending, session: input.session, source: source, path: input.path, inputRef: nil, knowledge: nil))
+                    connection.send(.memorySource(request: pending, session: input.session, source: source, path: input.path, inputRef: nil))
                 } else if let material {
                     if let next = material.next {
                         guard next > (material.source.offset ?? 0), !material.complete else {
@@ -56,7 +56,7 @@ import Foundation
                         var source = material.source
                         source.offset = next
                         pending = "source-\(next)"
-                        connection.send(.memorySource(request: pending, session: input.session, source: source, path: input.path, inputRef: nil, knowledge: nil))
+                        connection.send(.memorySource(request: pending, session: input.session, source: source, path: input.path, inputRef: nil))
                     } else {
                         guard material.complete else { failure = "来源未完成且缺少下一页"; return }
                         finished = true

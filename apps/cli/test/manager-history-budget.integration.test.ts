@@ -129,18 +129,20 @@ test('plan.read 单独取计划：全文下发，零裁剪', async () => {
   const session = 'plan'
   store.setSessionTitle(session, session, 1)
   const service = store.serviceFor(session)
-  service.appendEntry({
+  const plan = {
+    goal: '验证计划全文下发',
+    steps: Array.from({ length: 12 }, (_, index) => ({ text: `第${index + 1}步：这一步的说明足够长，落在旧 2KiB 均分预算里必然被截断——修复后必须一字不少。`.repeat(2), status: 'pending' as const })),
+    notes: '约束 · 已确认事实 · 未解决问题 · 回查线索：这条备注也要完整。',
+  }
+  const entry = service.appendEntry({
     kind: 'tool-result', at: 1,
     content: { text: '已更新' },
     payload: {
       ok: true, output: { text: '已更新' },
-      plan: {
-        goal: '验证计划全文下发',
-        steps: Array.from({ length: 12 }, (_, index) => ({ text: `第${index + 1}步：这一步的说明足够长，落在旧 2KiB 均分预算里必然被截断——修复后必须一字不少。`.repeat(2), status: 'pending' as const })),
-        notes: '约束 · 已确认事实 · 未解决问题 · 回查线索：这条备注也要完整。',
-      },
+      plan,
     },
   })
+  store.writePlan(session, { entry, plan })
 
   const started = await startManager({ magic, paths, stopGraceMs: 10, stopKillMs: 10,
     launch: { spawn() { throw new Error('读计划不能起执行者') } } })

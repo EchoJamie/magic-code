@@ -14,7 +14,7 @@ import { mcpToolLabel, parseMcpToolName } from '@magic/contracts'
 import type { DraftRef } from '../components/inline.ts'
 import type { LogRow, QueuedInputView, ShellView, UserImage } from './types.ts'
 
-const PLAN_TOOLS: ReadonlySet<string> = new Set(['plan_read', 'plan_update', 'history_read'])
+const PLAN_TOOLS: ReadonlySet<string> = new Set(['plan', 'history_read'])
 
 export function toolNameOf(name: string): string {
   const external = parseMcpToolName(name)

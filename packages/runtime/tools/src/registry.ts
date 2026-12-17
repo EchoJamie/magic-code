@@ -65,7 +65,6 @@ export type ToolRunContext = {
 
 /** 执行体的产出——终值（`ok` 与**面向模型的文本**）。记录侧形态由分发按大块转存定。 */
 export type ToolRunResult = {
-  readonly knowledge?: readonly import('@magic/contracts').KnowledgeReference[]
   readonly ok: boolean
   readonly output: string
   /**

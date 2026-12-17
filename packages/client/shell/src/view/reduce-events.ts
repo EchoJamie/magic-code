@@ -344,8 +344,6 @@ export function reduce(
     case 'memory.state':
     case 'memory.source':
     case 'memory.tidy.state':
-    case 'knowledge.state':
-    case 'knowledge.forgotten':
       return view
     case 'compact.state': {
       const previous = view.compactions.find(

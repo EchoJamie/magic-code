@@ -10,6 +10,7 @@ import type { AgentId, Command, KernelEvent } from '@magic/contracts'
 import { reasoningText } from './boards/capabilities/models.ts'
 import { createModelSettings } from './boards/capabilities/model-settings.ts'
 import { currentMember, workTabs } from './boards/conversation/work-graph.ts'
+import { durationText, goalElapsedMs } from './boards/conversation/round.ts'
 import type { DraftRef } from './components/inline.ts'
 import { statusRows } from './shell-status.ts'
 import { COMMANDS, appendOutput, appendReceipt, isTargetOffline, openPicker, type PageTurn, type ShellView } from './view.ts'
@@ -182,7 +183,12 @@ export function createSlashRouter(host: SlashHost): (
                     : word === '/model' ? ['model.list']
                       : word === '/effort' ? (arg === '' ? ['model.list'] : [])
                         : word === '/wt' ? (arg === 'leave' ? ['worktree.leave'] : ['worktree.list'])
-                          : word === '/goal' ? ['goal.set', 'goal.clear']
+                          : word === '/goal' ? (
+                            arg.trim() === 'stop' ? ['goal.stop']
+                              : arg.trim() === 'pause' ? ['goal.pause']
+                                : arg.trim() === '' ? (from.goal?.status === 'paused' ? ['goal.resume'] : [])
+                                  : ['goal.set']
+                          )
                             : []
     const offline = (): { next: ShellView; commands: readonly Command[]; leaving: boolean } =>
       only({ ...cleared, toast: { message: 'Engine 未连接；草稿保留，按 Ctrl+R 重连', tone: 'warn' as const } })
@@ -272,16 +278,53 @@ export function createSlashRouter(host: SlashHost): (
     }
 
     if (word === '/goal') {
-      // 三态：`/goal <目标>` 设置（计时起点=设置时刻）／`/goal clear` 解除／裸命令=本地用法提示。
-      // 目标不注入执行者上下文——命令到执行器落 goal 持久面（独立两表），判决器轮末读取；
-      // 外壳据 `goal.changed` 事件刷新独立顶栏。
-      if (arg === 'clear') {
-        if (from.sessionId === null) return only({ ...cleared, toast: { message: '还没有会话——先交代一句开张', tone: 'warn' as const } })
-        return only(cleared, { type: 'goal.clear', session: from.sessionId })
+      // 四态交互：
+      // - `/goal <目标>`：设置并开启（空闲立即执行，运行中不中断）；
+      // - `/goal pause`：仅暂停外层监工与计时（不中断运行中轮次）；
+      // - `/goal stop`：解除外层监工并清除轨迹（不中断运行中轮次）；
+      // - `/goal`（空）：无目标仅用法提示；已暂停则恢复；运行中/已完成展示当前目标与真实用时。
+      const trimmedGoalArg = arg.trim()
+      if (trimmedGoalArg === 'stop') {
+        if (from.sessionId === null && from.goal == null) {
+          return only({ ...cleared, toast: { message: '当前尚未设定 /goal', tone: 'warn' as const } })
+        }
+        return only(cleared, { type: 'goal.stop', ...(from.sessionId === null ? {} : { session: from.sessionId }) })
       }
-      if (arg === '') return only({ ...cleared, toast: { message: '认得的用法：/goal <目标> · /goal clear', tone: 'warn' as const } })
-      if (from.sessionId === null) return only({ ...cleared, toast: { message: '还没有会话——先交代一句开张', tone: 'warn' as const } })
-      return only(cleared, { type: 'goal.set', session: from.sessionId, text: arg })
+      if (trimmedGoalArg === 'pause') {
+        if (from.goal == null) {
+          return only({ ...cleared, toast: { message: '当前尚未设定 /goal', tone: 'warn' as const } })
+        }
+        if (from.goal.status === 'done') {
+          return only({ ...cleared, toast: { message: '当前 /goal 已完成，无需暂停', tone: 'info' as const } })
+        }
+        if (from.goal.status === 'paused') {
+          return only({ ...cleared, toast: { message: '当前 /goal 已暂停；输入 /goal 恢复执行', tone: 'info' as const } })
+        }
+        return only(cleared, { type: 'goal.pause', ...(from.sessionId === null ? {} : { session: from.sessionId }) })
+      }
+      if (trimmedGoalArg === '') {
+        if (from.goal == null) {
+          return only({ ...cleared, toast: { message: '认得的用法：/goal <目标> · /goal pause · /goal stop', tone: 'warn' as const } })
+        }
+        if (from.goal.status === 'paused') {
+          return only(cleared, { type: 'goal.resume', ...(from.sessionId === null ? {} : { session: from.sessionId }) })
+        }
+        const elapsed = durationText(goalElapsedMs(from.goal))
+        const statusLabel = from.goal.status === 'done' ? '已达成' : '进行中'
+        const hintLine = from.goal.status === 'done'
+          ? '用法：/goal <新目标> 开启新目标 · /goal stop 清除'
+          : '用法：/goal pause 暂停外层监工 · /goal stop 清除'
+        return only(appendOutput(cleared, '/goal 状态', [
+          `目标：${from.goal.text}`,
+          `状态：${statusLabel} · 真实用时 ${elapsed}`,
+          hintLine,
+        ]))
+      }
+      return only(cleared, {
+        type: 'goal.set',
+        ...(from.sessionId === null ? {} : { session: from.sessionId }),
+        text: trimmedGoalArg,
+      })
     }
 
     if (word === '/exit') {

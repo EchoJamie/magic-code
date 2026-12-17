@@ -40,7 +40,7 @@ export async function readMemorySource(store: RecordsStore, command: Omit<Memory
   if (command.session !== undefined && !store.hasSession(command.session)) throw new Error('浏览会话已不可读取')
   const records = command.session === undefined ? undefined : store.serviceFor(command.session)
   const source = command.source
-  if ([command.path, command.inputRef, command.knowledge].filter(value => value !== undefined).length !== 1) throw new Error('请指定一份明确的来源依据')
+  if ([command.path, command.inputRef].filter(value => value !== undefined).length !== 1) throw new Error('请指定一份明确的来源依据')
   let allowed = false
   if (command.path !== undefined) {
     if (!command.session) throw new Error('笔记来源缺少会话身份')
@@ -51,9 +51,6 @@ export async function readMemorySource(store: RecordsStore, command: Omit<Memory
   } else if (command.inputRef !== undefined && command.path === undefined) {
     const input = records?.inputs.get(command.inputRef)
     allowed = input !== undefined && ['consumed', 'included'].includes(input.state) && input.input.refs?.some(ref => ref.kind === 'session' && ref.source === source.session && ref.through !== undefined && source.entry <= ref.through) === true
-  } else if (command.knowledge !== undefined && command.path === undefined && command.inputRef === undefined) {
-    const item = store.knowledge.read(command.knowledge)
-    allowed = item?.sources.some(one => one.session === source.session && one.entry === source.entry && one.part === source.part && (source.offset ?? 0) >= (one.offset ?? 0)) === true
   }
   if (!allowed) throw new Error('该来源不在所选笔记会话或已受理引用的允许范围内')
   if (!store.hasSession(source.session)) throw new Error('来源会话已不可读取')

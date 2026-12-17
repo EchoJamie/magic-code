@@ -9,22 +9,11 @@
  *   无轨迹意义）；`clearGoal` 同语义并解除目标。
  */
 import type { Database, SQLQueryBindings } from 'bun:sqlite'
-import type { GoalObject, GoalVerdict, SessionId } from '@magic/contracts'
+import type { GoalObject, GoalStatus, GoalStore, GoalVerdict, SessionId } from '@magic/contracts'
 import { GOAL_TABLE, GOAL_VERDICTS_TABLE } from './schema.ts'
 
 /** /goal 持久面——目标状态与判决轨迹的读写（engine 唯一写者的组成部分）。 */
-export type GoalRecords = {
-  /** 当前目标（未设置＝null）。 */
-  getGoal(session: SessionId): GoalObject | null
-  /** 设置（或换）目标——旧判决轨迹一并清空（换目标同 clear 的轨迹语义）。 */
-  setGoal(session: SessionId, goal: GoalObject): void
-  /** 解除目标模式——goal 清除、判决记录一并清空。 */
-  clearGoal(session: SessionId): void
-  /** 追加一条判决（轨迹账——轨迹判与「无进展退出」的输入）。 */
-  appendVerdict(session: SessionId, verdict: GoalVerdict): void
-  /** 目标设置以来的判决轨迹（时间正序；`sinceAt` 给 goal 的 setAt）。 */
-  verdictsSince(session: SessionId, sinceAt: number): readonly GoalVerdict[]
-}
+export type GoalRecords = GoalStore
 
 export function createGoalRecords(db: Database): GoalRecords {
   type Binding = SQLQueryBindings
@@ -41,16 +30,69 @@ export function createGoalRecords(db: Database): GoalRecords {
     }
   }
 
+  function readGoalRow(session: SessionId): GoalObject | null {
+    const row = get<{ text: string; set_at: number; status: GoalStatus; elapsed_ms: number; active_since: number | null }>(
+      `SELECT text, set_at, status, elapsed_ms, active_since FROM ${GOAL_TABLE} WHERE session = ?`,
+      session,
+    )
+    return row === undefined ? null : {
+      text: row.text,
+      setAt: row.set_at,
+      status: row.status,
+      elapsedMs: row.elapsed_ms,
+      activeSince: row.active_since,
+    }
+  }
+
   return {
-    getGoal(session) {
-      const row = get<{ text: string; set_at: number }>(`SELECT text, set_at FROM ${GOAL_TABLE} WHERE session = ?`, session)
-      return row === undefined ? null : { text: row.text, setAt: row.set_at }
-    },
+    getGoal: readGoalRow,
     setGoal(session, goal) {
+      const status = goal.status ?? 'active'
+      const elapsedMs = goal.elapsedMs ?? 0
+      const activeSince = goal.activeSince !== undefined ? goal.activeSince : (status === 'active' ? goal.setAt : null)
       db.transaction(() => {
-        run(`INSERT INTO ${GOAL_TABLE} (session, text, set_at) VALUES (?,?,?)
-             ON CONFLICT(session) DO UPDATE SET text = excluded.text, set_at = excluded.set_at`, session, goal.text, goal.setAt)
+        run(
+          `INSERT INTO ${GOAL_TABLE} (session, text, set_at, status, elapsed_ms, active_since) VALUES (?,?,?,?,?,?)
+           ON CONFLICT(session) DO UPDATE SET
+             text = excluded.text,
+             set_at = excluded.set_at,
+             status = excluded.status,
+             elapsed_ms = excluded.elapsed_ms,
+             active_since = excluded.active_since`,
+          session, goal.text, goal.setAt, status, elapsedMs, activeSince,
+        )
         run(`DELETE FROM ${GOAL_VERDICTS_TABLE} WHERE session = ?`, session)
+      }).immediate()
+    },
+    pauseGoal(session, at) {
+      return db.transaction(() => {
+        const current = readGoalRow(session)
+        if (current === null || current.status !== 'active') return current
+        const elapsedMs = current.elapsedMs + Math.max(0, at - (current.activeSince ?? at))
+        const updated: GoalObject = { ...current, status: 'paused', elapsedMs, activeSince: null }
+        run(`UPDATE ${GOAL_TABLE} SET status = 'paused', elapsed_ms = ?, active_since = NULL WHERE session = ?`, elapsedMs, session)
+        return updated
+      }).immediate()
+    },
+    resumeGoal(session, at) {
+      return db.transaction(() => {
+        const current = readGoalRow(session)
+        if (current === null || current.status !== 'paused') return current
+        const updated: GoalObject = { ...current, status: 'active', activeSince: at }
+        run(`UPDATE ${GOAL_TABLE} SET status = 'active', active_since = ? WHERE session = ?`, at, session)
+        return updated
+      }).immediate()
+    },
+    finishGoal(session, at) {
+      return db.transaction(() => {
+        const current = readGoalRow(session)
+        if (current === null || current.status === 'done') return current
+        const elapsedMs = current.status === 'active'
+          ? current.elapsedMs + Math.max(0, at - (current.activeSince ?? at))
+          : current.elapsedMs
+        const updated: GoalObject = { ...current, status: 'done', elapsedMs, activeSince: null }
+        run(`UPDATE ${GOAL_TABLE} SET status = 'done', elapsed_ms = ?, active_since = NULL WHERE session = ?`, elapsedMs, session)
+        return updated
       }).immediate()
     },
     clearGoal(session) {

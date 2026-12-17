@@ -1229,7 +1229,7 @@ const KEY_ARGS: Readonly<Record<string, readonly string[]>> = {
   grep: ['pattern', 'path'],
   glob: ['pattern', 'path'],
   ls: ['path'],
-  plan_update: ['goal'],
+  plan: ['goal', 'action'],
   skill: ['name'],
   web_fetch: ['url'],
   web_search: ['query'],

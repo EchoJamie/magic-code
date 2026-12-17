@@ -20,7 +20,7 @@ export function continuationTurn(request: ModelRequest, summarize: (text: string
   const sources = results.filter(result => result.name === 'history_read')
   if (!sources.length) return { thinking: '先取真实材料', toolCalls: [
     ...ranges.map(({ entry, offset }) => ({ name: 'history_read', args: { entry, offset } })),
-    { name: 'plan_read', args: {} },
+    { name: 'plan', args: { action: 'read' } },
     { name: 'ls', args: { path: directory } },
   ] }
   const path = join(directory, 'MEMORY.md')

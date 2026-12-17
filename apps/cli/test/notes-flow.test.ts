@@ -22,8 +22,8 @@ test('真实装配：自身笔记六工具独立于工作区，计划只更新�
       { toolCalls: [{ name: 'edit', args: { path, old: '尚未核对', new: '已核对输入，焦点未验' } }] },
       { toolCalls: [{ name: 'read', args: { path, from: 1, lines: 1 } }] },
       { toolCalls: [{ name: 'read', args: { path, from: 2 } }] },
-      { toolCalls: [{ name: 'plan_update', args: { steps: [{ text: '核对焦点', status: 'pending' }] } }] },
-      { toolCalls: [{ name: 'plan_update', args: { steps: [] } }] },
+      { toolCalls: [{ name: 'plan', args: { steps: [{ text: '核对焦点', status: 'pending' }] } }] },
+      { toolCalls: [{ name: 'plan', args: { steps: [] } }] },
       { text: '已保存笔记，计划步骤已清空' },
     ]
     return createFauxGateway({ stamper, turns: [turns[calls++]!] }).stream(request, options)
@@ -33,13 +33,13 @@ test('真实装配：自身笔记六工具独立于工作区，计划只更新�
     await shell.submit('保存本次约束并记录验证范围')
     expect(eventsOfKind(shell.events, 'error')).toEqual([])
     const calls = eventsOfKind(shell.events, 'tool.call')
-    expect(eventsOfKind(shell.events, 'tool.decision').map(event => calls.find(call => call.id === event.data.call)?.data.name)).toEqual(['plan_update', 'plan_update'])
+    expect(eventsOfKind(shell.events, 'tool.decision').map(event => calls.find(call => call.id === event.data.call)?.data.name)).toEqual(['plan', 'plan'])
     expect(eventsOfKind(shell.events, 'tool.result').filter(event => !event.data.ok)).toEqual([])
     expect(app.workspaceRoots).toEqual([await realpath(stage.workspace)])
     expect(await readFile(join(stage.dataDir, 'notes', app.session!, 'MEMORY.md'), 'utf8')).toBe('约束：保留用户输入\n验证：已核对输入，焦点未验')
     expect((await createPlanReader({ records: app.records.serviceFor(app.session!), session: app.session! }).readPlan()).plan?.steps).toEqual([])
     const names = requests[0]!.tools!.map(tool => tool.name)
-    expect(names).toContain('plan_update')
+    expect(names).toContain('plan')
     expect(names).not.toContain('memory_update')
     expect(names).not.toContain('memory_read')
     expect(textOf(requests[4]!)).toContain('焦点未验')

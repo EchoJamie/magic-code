@@ -10,7 +10,6 @@ import {
   CONTROL_DIRECTORY_LIMIT,
   type AttentionItem,
   type ClusterNodeId,
-  type KnowledgeQuery,
   type MemorySource,
   type NoteReadQuery,
   type QuestionAnswer,
@@ -20,7 +19,7 @@ import {
 } from '@magic/contracts'
 import { ClusterRpcError } from './cluster-router.ts'
 import type { ManagerContext, NativeSessionsQuery } from './manager/context.ts'
-import { readNativeHistory, readNativeKnowledge, readNativeMemory } from './native-server.ts'
+import { readNativeHistory, readNativeMemory } from './native-server.ts'
 import { localWorkOriginOf, listNodeWorkspaces, validateTargetWorkspace } from './work-context.ts'
 
 function requireString(params: Record<string, unknown>, key: string): string {
@@ -113,12 +112,6 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
       return { resolution }
     }),
 
-    ctx.router.registerRpcHandler('native.knowledge', (_peer, params) => {
-      const session = requireString(params, 'session')
-      const query = isPlainObject(params['query']) ? (params['query'] as KnowledgeQuery) : undefined
-      return readNativeKnowledge(ctx.store, session, query)
-    }),
-
     ctx.router.registerRpcHandler('native.memory', (_peer, params) => {
       const session = requireString(params, 'session')
       const rest = { ...params }
@@ -156,7 +149,6 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
         ...(typeof rawSource['offset'] === 'number' ? { offset: rawSource['offset'] } : {}),
       }
       const path = optionalString(params, 'path')
-      const knowledge = optionalString(params, 'knowledge')
       const inputRef = optionalString(params, 'inputRef')
       const item = optionalString(params, 'item')
       const rawLimit = params['limit']
@@ -169,7 +161,6 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
         session,
         source,
         ...(path === undefined ? {} : { path }),
-        ...(knowledge === undefined ? {} : { knowledge }),
         ...(inputRef === undefined ? {} : { inputRef }),
         ...(item === undefined ? {} : { item }),
         ...(rawLimit === undefined ? {} : { limit: rawLimit }),
@@ -312,7 +303,7 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
       }
       const session = requireString(params, 'session')
       const action = params['action']
-      if (action !== 'set' && action !== 'clear') {
+      if (action !== 'set' && action !== 'pause' && action !== 'resume' && action !== 'stop') {
         throw new ClusterRpcError('INVALID_PARAMS', '非法的 goal action 参数')
       }
       const text = optionalString(params, 'text')

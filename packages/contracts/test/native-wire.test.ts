@@ -26,6 +26,10 @@ test('旧 dataDir 协议与已撤除的 data.set 动作不再解码', () => {
 test('阶段 2 治理请求与工作图派生态非法载荷拒绝解码', () => {
   expect(decodeNativeMessage({ t: 'native.question.answer', request: 'q1', answer: { kind: 'secret-auth', requestId: 'r1', secret: 'x' } })).toBeUndefined()
   expect(decodeNativeMessage({ t: 'native.goal.toggle', request: 'g1', serviceInstance: 's', session: 'sess', action: 'set', text: '   ' })).toBeUndefined()
+  expect(decodeNativeMessage({ t: 'native.goal.toggle', request: 'g2', serviceInstance: 's', session: 'sess', action: 'clear' })).toBeUndefined()
+  expect(decodeNativeMessage({ t: 'native.goal.toggle', request: 'g3', serviceInstance: 's', session: 'sess', action: 'pause' })).toBeDefined()
+  expect(decodeNativeMessage({ t: 'native.goal.toggle', request: 'g4', serviceInstance: 's', session: 'sess', action: 'resume' })).toBeDefined()
+  expect(decodeNativeMessage({ t: 'native.goal.toggle', request: 'g5', serviceInstance: 's', session: 'sess', action: 'stop' })).toBeDefined()
   expect(decodeNativeMessage({ t: 'native.collaboration.resolve', request: 'c1', serviceInstance: 's', session: 'sess', delegation: 'bad', action: 'receive' })).toBeUndefined()
   expect(decodeNativeMessage({
     t: 'native.projection',

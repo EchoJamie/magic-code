@@ -263,18 +263,48 @@ describe('阶段 2 · Native 与 Terminal 并发轻量治理同步', () => {
         f.latestWork()?.goal?.text === '保持全量测试绿灯'
       )
 
-      // 2. Native 停止 /goal → Terminal 与投影同步清空
-      const clearReq = 'gov-goal-clear'
+      // 2. Native 暂停 / resume / 停止 /goal → Terminal 与投影同步更新与清空
+      const pauseReq = 'gov-goal-pause'
       f.observer.send({
         t: 'native.goal.toggle',
-        request: clearReq,
+        request: pauseReq,
         serviceInstance: f.manager.identity.serviceInstance,
         session: 's-main',
-        action: 'clear',
+        action: 'pause',
       })
 
       await until(() =>
-        f.responses.some(r => r.t === 'native.action.result' && r.request === clearReq) &&
+        f.responses.some(r => r.t === 'native.action.result' && r.request === pauseReq) &&
+        f.terminalEvents.some(ev => ev.kind === 'goal.changed' && ev.data.goal?.status === 'paused') &&
+        f.latestWork()?.goal?.status === 'paused'
+      )
+
+      const resumeReq = 'gov-goal-resume'
+      f.observer.send({
+        t: 'native.goal.toggle',
+        request: resumeReq,
+        serviceInstance: f.manager.identity.serviceInstance,
+        session: 's-main',
+        action: 'resume',
+      })
+
+      await until(() =>
+        f.responses.some(r => r.t === 'native.action.result' && r.request === resumeReq) &&
+        f.terminalEvents.some(ev => ev.kind === 'goal.changed' && ev.data.goal?.status === 'active' && ev.data.goal.activeSince !== null) &&
+        f.latestWork()?.goal?.status === 'active'
+      )
+
+      const stopReq = 'gov-goal-stop'
+      f.observer.send({
+        t: 'native.goal.toggle',
+        request: stopReq,
+        serviceInstance: f.manager.identity.serviceInstance,
+        session: 's-main',
+        action: 'stop',
+      })
+
+      await until(() =>
+        f.responses.some(r => r.t === 'native.action.result' && r.request === stopReq) &&
         f.terminalEvents.some(ev => ev.kind === 'goal.changed' && ev.data.goal === null) &&
         f.latestWork()?.goal === undefined
       )

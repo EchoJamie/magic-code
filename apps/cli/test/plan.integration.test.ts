@@ -28,7 +28,7 @@ describe('计划是常驻材料', () => {
     const stage = makeStage()
     try {
       const assembly = stage.assemble({ turns: [
-        { toolCalls: [{ name: 'plan_update', args: { goal: '完成 X', steps: [{ text: '第一步', status: 'pending' }], notes: '备注' } }] },
+        { toolCalls: [{ name: 'plan', args: { goal: '完成 X', steps: [{ text: '第一步', status: 'pending' }], notes: '备注' } }] },
         { text: '已更新' },
         { text: '继续' },
       ] })
@@ -53,7 +53,7 @@ describe('计划是常驻材料', () => {
 })
 
 describe('权限是窄的', () => {
-  test('判轻的一件都不问（`plan_read` / `read` 都在内）；**禁止清单里的照拒**', async () => {
+  test('判轻的一件都不问（`plan` / `read` 都在内）；**禁止清单里的照拒**', async () => {
     const stage = makeStage()
     const requests: KernelEvent[] = []
 
@@ -62,7 +62,7 @@ describe('权限是窄的', () => {
         turns: [
           {
             toolCalls: [
-              { name: 'plan_read', args: {} },
+              { name: 'plan', args: {} },
               { name: 'read', args: { path: 'src/login.ts' } },
               // U129：第三件取**禁止清单**里的删除——前两件默认放行，只有它被内核拒。
               { name: 'exec', args: { description: '测试命令', command: 'rm -rf build' } },

@@ -51,7 +51,6 @@ export function installInputCommands(ctx: ManagerContext): {
       try {
         let input = await bindSessionReferences(command.input, store)
         for (const ref of input.refs ?? []) {
-          if (ref.kind === 'memory' && ref.scope.kind === 'session') throw new Error('旧事项引用已退出使用')
           if (ref.kind !== 'note') continue
           if (ref.session !== session) throw new Error('纠正对象与发送目标不一致')
           if (!(await readMemory(store, session, [], { path: ref.source })).notes?.page) throw new Error('所选笔记已不可读取；原稿保留')

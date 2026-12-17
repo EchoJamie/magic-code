@@ -21,6 +21,6 @@ for (const covered of [false, true]) test(`固定引用首次提供最近 8 条�
     expect(input).toContain('历史要求 19。')
     expect(input.match(/· user · user/g)).toHaveLength(8)
     expect(input).toContain(`未带入的未覆盖记录范围：#1 至 #${ids[12]! - 1}`)
-    expect(input).toContain('source_read 指定 session=source、entry=记录编号')
+    expect(input).toContain('不能据本次节选判断这些材料不存在')
   } finally { shell.dispose(); app.close(); stage.dispose() }
 })

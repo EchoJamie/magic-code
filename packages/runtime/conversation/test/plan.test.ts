@@ -9,6 +9,7 @@ import {
   createPlanReader,
   readHistoryOf,
   readPlanOf,
+  writePlanOf,
 } from '../src/plan.ts'
 
 const SESSION = 's-plan'
@@ -44,22 +45,27 @@ function ledger(): {
 
 // ══ ① 当前计划 ════════════════════════════════════════════════════════
 
-function seedPlan(records: ReturnType<typeof makeFauxRecords>, _entry: number) {
-  return records.appendEntry({ kind: 'tool-result', content: { text: '已保存计划' }, payload: { ok: true, output: { text: '已保存计划' }, plan: PLAN }, at: AT })
+function seedPlan(records: ReturnType<typeof makeFauxRecords>, _entry: number, plan: PlanNote = PLAN) {
+  const id = records.appendEntry({ kind: 'tool-result', content: { text: '已保存计划' }, payload: { ok: true, output: { text: '已保存计划' }, plan }, at: AT })
+  writePlanOf(records, SESSION, { entry: id, plan })
+  return id
 }
 
 describe('独立计划与覆盖边界', () => {
-  test('只认最新真实plan结果；清空步骤保留其他计划字段', async () => {
+  test('从 sessions.plan O(1) 读取且不回扫 entries；writePlanOf 写/清与无效变更隔离', async () => {
     const { records, add } = ledger()
-    expect(await readPlanOf(records, SESSION)).toEqual({ entry: null, plan: null })
+    expect(readPlanOf(records, SESSION)).toEqual({ entry: null, plan: null })
     const first = seedPlan(records, 0)
-    expect(await readPlanOf(records, SESSION)).toEqual({ entry: first, plan: PLAN })
+    expect(readPlanOf(records, SESSION)).toEqual({ entry: first, plan: PLAN })
+    // 即使 entries 后续新增普通记录或未落 sessions.plan 的失败结果，readPlanOf O(1) 仍稳定返回当前计划
     add({ kind: 'assistant', content: { text: '普通笔记不改计划' } })
-    expect(await readPlanOf(records, SESSION)).toEqual({ entry: first, plan: PLAN })
-    add({ kind: 'tool-result', content: { text: '失败结果不能保存计划' }, payload: { ok: false, output: { text: '' }, plan: null } })
-    expect(await readPlanOf(records, SESSION)).toEqual({ entry: first, plan: PLAN })
+    expect(readPlanOf(records, SESSION)).toEqual({ entry: first, plan: PLAN })
     const last = add({ kind: 'tool-result', content: { text: '清步骤' }, payload: { ok: true, output: { text: '' }, plan: { ...PLAN, steps: [] } } })
-    expect(await readPlanOf(records, SESSION)).toEqual({ entry: last, plan: { ...PLAN, steps: [] } })
+    writePlanOf(records, SESSION, { entry: last, plan: { ...PLAN, steps: [] } })
+    expect(readPlanOf(records, SESSION)).toEqual({ entry: last, plan: { ...PLAN, steps: [] } })
+    // readPlanOf 不扫描 entries
+    const noBackScan = { ...records, readEntriesBack: () => { throw new Error('must not reverse-scan entries') } }
+    expect(readPlanOf(noBackScan, SESSION)).toEqual({ entry: last, plan: { ...PLAN, steps: [] } })
   })
   test('默认历史页落在已提交覆盖上界之内', async () => {
     const { records, add } = ledger()

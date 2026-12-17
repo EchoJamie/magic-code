@@ -2154,11 +2154,11 @@ extension NativeTests {
         model.receive(.memoryResult(request: request, serviceInstance: testIdentity.serviceInstance, session: session, notes: snapshot, material: nil, error: nil))
         XCTAssertEqual(model.memory, snapshot)
         model.readSource(source, path: path)
-        guard case .memorySource(let sourceRequest, _, _, let id, _, _, _) = messages.requests.last else { return XCTFail("缺少来源命令") }
+        guard case .memorySource(let sourceRequest, _, _, let id, _, _) = messages.requests.last else { return XCTFail("缺少来源命令") }
         XCTAssertEqual(id, path)
         model.receive(.memoryResult(request: sourceRequest, serviceInstance: testIdentity.serviceInstance, session: session, notes: nil, material: MaterialPage(source: source, speaker: "用户", kind: "user", text: "前段", total: 4, complete: false, next: 2), error: nil))
         model.nextSource()
-        guard case .memorySource(let nextRequest, _, let nextSource, _, _, _, _) = messages.requests.last else { return XCTFail("缺少分页命令") }
+        guard case .memorySource(let nextRequest, _, let nextSource, _, _, _) = messages.requests.last else { return XCTFail("缺少分页命令") }
         XCTAssertEqual(nextSource.offset, 2)
         model.receive(.memoryResult(request: nextRequest, serviceInstance: testIdentity.serviceInstance, session: session, notes: nil, material: nil, error: "暂不可读"))
         XCTAssertEqual(model.materialPages.last?.text, "前段")
@@ -2170,7 +2170,7 @@ extension NativeTests {
         XCTAssertNil(model.memory)
         XCTAssertTrue(messages.reads.isEmpty)
     }
-    @MainActor func testNoteContinuationChangeKeepsContentAndKnowledgeFailureIsIndependent() throws {
+    @MainActor func testNoteContinuationChangeKeepsContentAndNoteNavigationPreservesFocus() throws {
         let (model, messages) = browser()
         try catalog(model, messages, [sessionRow()])
         model.selection = [WorkKey(session: "one")]; model.choose(); model.memoryExpanded = true; model.readMemory()
@@ -2178,7 +2178,6 @@ extension NativeTests {
         let page = NotePage(session: session, path: "MEMORY.md", absolute: "/isolated/notes/MEMORY.md", text: "旧片段 👩🏽‍💻 é", from: 1, through: 4, totalLines: 30, complete: false, next: 5, cursor: "host-cursor", links: [])
         let notes = NoteState(directory: "/isolated/notes", path: page.path, status: "ready", files: [page.path], page: page)
         model.receive(.memoryResult(request: request, serviceInstance: testIdentity.serviceInstance, session: session, notes: notes, material: nil, error: nil))
-        XCTAssertFalse(messages.requests.contains { if case .knowledge = $0 { return true }; return false })
         model.nextNote()
         guard case .memory(let continuation, _, let query, _) = messages.requests.last else { return XCTFail("缺少笔记续读命令") }
         XCTAssertEqual(query, NoteReadQuery(path: "MEMORY.md", from: 5, cursor: "host-cursor"))
@@ -2199,11 +2198,7 @@ extension NativeTests {
         model.readMemory()
         guard case .memory(let restoredRequest, _, _, _) = messages.requests.last else { return XCTFail("缺少恢复重读命令") }
         model.receive(.memoryResult(request: restoredRequest, serviceInstance: testIdentity.serviceInstance, session: session, notes: notes, material: nil, error: nil))
-        model.readKnowledge()
-        guard case .knowledge(let knowledgeRequest, _, _, _) = messages.requests.last else { return XCTFail("知识入口未独立请求") }
-        model.receive(.knowledgeResult(request: knowledgeRequest, serviceInstance: testIdentity.serviceInstance, session: session, knowledge: nil, error: "知识不可读"))
         XCTAssertEqual(model.memory?.page?.text, page.text); XCTAssertNil(model.memoryError)
-        XCTAssertEqual(model.knowledgeError, "知识不可读")
         model.memoryFocus = "theme"
         model.openNote("主题.md")
         guard case .memory(let late, _, _, _) = messages.requests.last else { return XCTFail("缺少主题读取") }
@@ -2251,7 +2246,7 @@ extension NativeTests {
             model.followNoteLink(page.links[0], index: 0)
             XCTAssertTrue(model.inspectorVisible, "查看来源在右侧检查器打开，不顶替笔记正文")
             XCTAssertEqual(model.memory?.page?.path, path)
-            guard case .memorySource(let sourceRequest, _, let source, _, _, _, _) = messages.requests.last else { return XCTFail("缺少来源读取请求") }
+            guard case .memorySource(let sourceRequest, _, let source, _, _, _) = messages.requests.last else { return XCTFail("缺少来源读取请求") }
             let excerpt = "来源原话：先核对条件，再判断是否适用于当前任务。\n这是原用户交代，不替代当前工作的授权。\n" + String(repeating: "保留已验证结果与未决问题的区别。", count: 8)
             model.receive(.memoryResult(request: sourceRequest, serviceInstance: testIdentity.serviceInstance, session: session, notes: nil, material: MaterialPage(source: source, speaker: "用户", kind: "user", text: excerpt, total: 5000, complete: false, next: excerpt.count), error: nil))
             try await assertFrameRender(window, name: "u131-memory-source-\(Int(width))")
@@ -2484,7 +2479,11 @@ extension NativeTests {
         XCTAssertEqual(WorkGraphLayout.formatDuration(fromMs: baseMs, nowMs: baseMs + 120 * 60_000), "2h")
         XCTAssertEqual(WorkGraphLayout.formatDuration(fromMs: baseMs, nowMs: baseMs + 125 * 60_000), "2h 5m")
         let goal = try XCTUnwrap(work.goal)
-        XCTAssertEqual(WorkGraphLayout.goalBadgeText(goal, nowMs: goal.setAt + 14 * 60_000), "🎯 14m")
+        XCTAssertEqual(WorkGraphLayout.goalBadgeText(goal, nowMs: (goal.activeSince ?? goal.setAt) + 14 * 60_000), "🎯 14m")
+        let pausedGoal = NativeGoalSummary(text: "目标", setAt: 1000, status: "paused", elapsedMs: 120_000, activeSince: nil, verdicts: [])
+        XCTAssertEqual(WorkGraphLayout.goalBadgeText(pausedGoal, nowMs: 999_999_000), "🎯 ⏸ 2m")
+        let doneGoal = NativeGoalSummary(text: "目标", setAt: 1000, status: "done", elapsedMs: 180_000, activeSince: nil, verdicts: [])
+        XCTAssertEqual(WorkGraphLayout.goalBadgeText(doneGoal, nowMs: 999_999_000), "🎯 ✓ 3m")
 
         // 4. Token 消耗、只读/核验角标、question 摘要与 Git 上下文共生（I2）
         let n1Usage = try XCTUnwrap(graph.nodes[0].usage)
@@ -2552,7 +2551,7 @@ extension NativeTests {
         XCTAssertEqual(model.operationMessage, "已提交认证")
         XCTAssertFalse((model.operationMessage ?? "").contains("top-secret-pw"))
 
-        // /goal set & clear
+        // /goal set, pause, resume & stop
         model.toggleGoal(session: "s1", action: "set", text: "完成全量回归", request: "req-goal-set")
         if case let .toggleGoal(req, _, session, action, text, _)? = messages.requests.last {
             XCTAssertEqual(req, "req-goal-set")
@@ -2565,16 +2564,38 @@ extension NativeTests {
         model.receive(.actionResult(request: "req-goal-set", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已设定 /goal", error: nil))
         XCTAssertFalse(model.governanceBusy)
 
-        model.toggleGoal(session: "s1", action: "clear", request: "req-goal-clear")
+        model.toggleGoal(session: "s1", action: "pause", request: "req-goal-pause")
         if case let .toggleGoal(req, _, session, action, text, _)? = messages.requests.last {
-            XCTAssertEqual(req, "req-goal-clear")
+            XCTAssertEqual(req, "req-goal-pause")
             XCTAssertEqual(session, "s1")
-            XCTAssertEqual(action, "clear")
+            XCTAssertEqual(action, "pause")
             XCTAssertNil(text)
         } else {
-            return XCTFail("应发送 toggleGoal clear 请求")
+            return XCTFail("应发送 toggleGoal pause 请求")
         }
-        model.receive(.actionResult(request: "req-goal-clear", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已解除 /goal", error: nil))
+        model.receive(.actionResult(request: "req-goal-pause", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已暂停 /goal", error: nil))
+
+        model.toggleGoal(session: "s1", action: "resume", request: "req-goal-resume")
+        if case let .toggleGoal(req, _, session, action, text, _)? = messages.requests.last {
+            XCTAssertEqual(req, "req-goal-resume")
+            XCTAssertEqual(session, "s1")
+            XCTAssertEqual(action, "resume")
+            XCTAssertNil(text)
+        } else {
+            return XCTFail("应发送 toggleGoal resume 请求")
+        }
+        model.receive(.actionResult(request: "req-goal-resume", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已恢复 /goal", error: nil))
+
+        model.toggleGoal(session: "s1", action: "stop", request: "req-goal-stop")
+        if case let .toggleGoal(req, _, session, action, text, _)? = messages.requests.last {
+            XCTAssertEqual(req, "req-goal-stop")
+            XCTAssertEqual(session, "s1")
+            XCTAssertEqual(action, "stop")
+            XCTAssertNil(text)
+        } else {
+            return XCTFail("应发送 toggleGoal stop 请求")
+        }
+        model.receive(.actionResult(request: "req-goal-stop", serviceInstance: testIdentity.serviceInstance, ok: true, note: "已停止 /goal", error: nil))
 
         // collaboration receive & abandon
         model.resolveCollaboration(session: "s1", delegation: 7, action: "receive", request: "req-recv")

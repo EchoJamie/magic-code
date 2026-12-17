@@ -140,7 +140,6 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
         const authorization = accepted?.authorization ?? [collaboration.origin]
         const scope = accepted === undefined ? {} : { parentDelegationId: accepted.delegationId }
         let value: unknown
-        let knowledge: readonly import('@magic/contracts').KnowledgeReference[] = []
         switch (request.action) {
           case 'consult':
           case 'spawn': {
@@ -210,7 +209,6 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
               for (const recipient of message.recipients) deps.wake(recipient)
             }
             value = { message, delivery: message.recipients.map(agentId => ({ agentId, state: 'received' })) }
-            knowledge = message.body.flatMap(part => part.knowledge ?? [])
             break
           }
           case 'respond': {
@@ -244,7 +242,6 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
               for (const recipient of message.recipients) deps.wake(recipient)
             }
             value = message
-            knowledge = message.body.flatMap(part => part.knowledge ?? [])
             break
           }
           case 'receive': value = records.receiveDelivery(actorId, request.delegation, at); break
@@ -324,7 +321,6 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
             const messages = request.discussion === true ? records.listDiscussion(actorId, request.message)
               : [records.readMessage(actorId, request.message)].filter((message): message is import('@magic/contracts').AgentMessage => message !== undefined)
             value = request.discussion === true ? messages : messages[0]
-            knowledge = messages.flatMap(message => message.body.flatMap(part => part.knowledge ?? []))
             break
           }
           case 'stop': {
@@ -372,7 +368,7 @@ export function createCollaborationActions(deps: CollaborationActionsDeps) {
             break
         }
         deps.changed()
-        return { ok: true, value, ...(knowledge.length ? { knowledge } : {}) }
+        return { ok: true, value }
       } catch (error) {
         deps.changed()
         return { ok: false, reason: messageOf(error) }

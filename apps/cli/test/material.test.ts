@@ -74,8 +74,8 @@ test('明确会话引用仅允许首次上界内来源，源会话后来追加�
   } finally { store.close(); await rm(dataDir, { recursive: true, force: true }) }
 })
 
-test('所选知识仅开放具体证据与后续分页，不开放同项目其他条目或证据前段', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'knowledge-source-'))
+test('授权来源仅开放具体证据与后续分页，不开放同项目其他条目或证据前段', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'material-source-'))
   const store = createRecordsStore({ dataDir, workspace: [dataDir] })
   try {
     const records = store.serviceFor('target')

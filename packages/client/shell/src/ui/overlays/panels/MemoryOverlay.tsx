@@ -35,12 +35,12 @@ export function memoryOverlayHeight(picker: Picker, columns: number, rows: numbe
   return computePanelLayout(picker, columns, rows, { maxDetailLines: 8 }).totalHeight
 }
 
-/** `/memory` Working Notes & Knowledge inline panel with keyword filtering and inline preview. */
+/** `/memory` Working Notes inline panel with inline preview. */
 export function MemoryOverlay({ picker, columns, rows }: MemoryOverlayProps) {
   const layout = computePanelLayout(picker, columns, rows, { maxDetailLines: 8 })
-  const isKnowledgeSearch = picker.memory?.mode === 'knowledge' || picker.filter !== undefined
+  const isFilterable = picker.filter !== undefined
   const query = picker.filter ?? ''
-  const hints = isKnowledgeSearch
+  const hints = isFilterable
     ? HINTS_SEARCH
     : layout.detail.lines.length > 0
       ? HINTS_DETAIL
@@ -51,7 +51,7 @@ export function MemoryOverlay({ picker, columns, rows }: MemoryOverlayProps) {
       divider={false}
       compact={layout.compact}
       title={picker.title ?? 'Memory'}
-      rightHeader={isKnowledgeSearch ? <FilterInput query={query} focused placeholder="_" /> : undefined}
+      rightHeader={isFilterable ? <FilterInput query={query} focused placeholder="_" /> : undefined}
       width={columns}
       hints={hints}
     >
@@ -60,8 +60,8 @@ export function MemoryOverlay({ picker, columns, rows }: MemoryOverlayProps) {
         items={layout.items}
         selectedIndex={picker.selected}
         visibleCount={layout.visibleCount}
-        highlightQuery={isKnowledgeSearch ? query : undefined}
-        emptyText={isKnowledgeSearch && query !== '' ? `No notes matching "${query}"` : 'No memory items'}
+        highlightQuery={isFilterable ? query : undefined}
+        emptyText={isFilterable && query !== '' ? `No notes matching "${query}"` : 'No memory items'}
       />
       <NoteLines lines={layout.noteLines} />
     </InlinePanel>

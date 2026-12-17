@@ -447,26 +447,6 @@ export const crashedOutput = (message: string): string =>
 export const agentFailedOutput = (reason: string): string =>
   `${reason}\n模型可做：核对成员与委派状态（agent_list）、修正参数后重试`
 
-/**
- * 知识四件（`knowledge_search` / `knowledge_read` / `knowledge_source`）的失败回填
- * （§7.2 审计表 knowledge×4 行）。access 层的失败 reason 多数已带动作指引
- * （「纠正前须先精读…」「请重新读取」——`conversation/src/knowledge.ts`），原样带出；
- * 缺建议的三支在此补「模型可做」。`knowledge_update` 的失败输出是 JSON 报文
- * （reason 字段已带指引），不在其后追加纯文本分段——追加会毁掉 JSON 可解析性。
- */
-export const knowledgeSearchFailedOutput = (reason: string): string =>
-  `${reason}\n模型可做：改写查找词（中文别称/英文）或按 topic 分页发现后重试`
-
-export const knowledgeReadMissOutput = (reason: string): string =>
-  `${reason}\n模型可做：用 knowledge_search 查到真实 id 后重试`
-
-export const knowledgeSourceFailedOutput = (reason: string): string =>
-  `${reason}\n模型可做：按 knowledge_read 返回的 sources 给来源定位（session/entry/part）`
-
-/** `source_read` 失败（§7.2）：error.message 带原因，补「模型可做」。 */
-export const sourceReadFailedOutput = (reason: string): string =>
-  `${reason}\n模型可做：核对引用来源是否可达`
-
 /** `skill` 读失败（§7.2）：端口 reason 带原因，补「模型可做」。 */
 export const skillReadFailedOutput = (reason: string): string =>
   `${reason}\n模型可做：核对技能名与主文路径`

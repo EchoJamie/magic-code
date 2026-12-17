@@ -109,8 +109,8 @@ enum WorkGraphLayout {
         return "图 \(summary.passed)/\(summary.total)"
     }
 
-    static func formatDuration(fromMs startMs: Double, nowMs: Double = Date().timeIntervalSince1970 * 1000) -> String {
-        let seconds = max(0, Int((nowMs - startMs) / 1000))
+    static func formatElapsedMs(_ elapsedMs: Double) -> String {
+        let seconds = max(0, Int(elapsedMs / 1000))
         if seconds < 60 { return "<1m" }
         let minutes = seconds / 60
         if minutes < 60 { return "\(minutes)m" }
@@ -119,8 +119,24 @@ enum WorkGraphLayout {
         return rem == 0 ? "\(hours)h" : "\(hours)h \(rem)m"
     }
 
+    static func formatDuration(fromMs startMs: Double, nowMs: Double = Date().timeIntervalSince1970 * 1000) -> String {
+        formatElapsedMs(max(0, nowMs - startMs))
+    }
+
+    static func goalElapsedMs(_ goal: NativeGoalSummary, nowMs: Double = Date().timeIntervalSince1970 * 1000) -> Double {
+        if goal.status == "active", let since = goal.activeSince {
+            return goal.elapsedMs + max(0, nowMs - since)
+        }
+        return goal.elapsedMs
+    }
+
     static func goalBadgeText(_ goal: NativeGoalSummary, nowMs: Double = Date().timeIntervalSince1970 * 1000) -> String {
-        "🎯 \(formatDuration(fromMs: goal.setAt, nowMs: nowMs))"
+        let elapsedText = formatElapsedMs(goalElapsedMs(goal, nowMs: nowMs))
+        switch goal.status {
+        case "paused": return "🎯 ⏸ \(elapsedText)"
+        case "done": return "🎯 ✓ \(elapsedText)"
+        default: return "🎯 \(elapsedText)"
+        }
     }
 
     static func formatTokenUsage(_ usage: NativeWorkNodeUsage) -> String {
@@ -176,7 +192,9 @@ struct GoalTopBarView: View {
     let goal: NativeGoalSummary
     var busy: Bool = false
     var online: Bool = true
-    var onClear: (() -> Void)? = nil
+    var onPause: (() -> Void)? = nil
+    var onResume: (() -> Void)? = nil
+    var onStop: (() -> Void)? = nil
     @State private var showVerdicts = false
 
     var body: some View {
@@ -190,10 +208,20 @@ struct GoalTopBarView: View {
                     Text("托管目标 /goal")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(MagicStyle.accent)
-                    TimelineView(.periodic(from: .now, by: 30)) { context in
-                        Text("已运行 \(WorkGraphLayout.formatDuration(fromMs: goal.setAt, nowMs: context.date.timeIntervalSince1970 * 1000))")
+                    if goal.status == "paused" {
+                        Text("已暂停 · 累计 \(WorkGraphLayout.formatElapsedMs(WorkGraphLayout.goalElapsedMs(goal)))")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
+                    } else if goal.status == "done" {
+                        Text("已达成 · 用时 \(WorkGraphLayout.formatElapsedMs(WorkGraphLayout.goalElapsedMs(goal)))")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    } else {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            Text("已运行 \(WorkGraphLayout.formatElapsedMs(WorkGraphLayout.goalElapsedMs(goal, nowMs: context.date.timeIntervalSince1970 * 1000)))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Text(goal.text)
@@ -216,9 +244,27 @@ struct GoalTopBarView: View {
             }
             .accessibilityIdentifier("goal-verdicts-button")
 
-            if let onClear {
+            if goal.status == "active", let onPause {
+                Button("暂停 /goal") {
+                    onPause()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!online || busy)
+                .accessibilityIdentifier("goal-pause-button")
+            } else if goal.status == "paused", let onResume {
+                Button("恢复 /goal") {
+                    onResume()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!online || busy)
+                .accessibilityIdentifier("goal-resume-button")
+            }
+
+            if let onStop {
                 Button("停止 /goal") {
-                    onClear()
+                    onStop()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)

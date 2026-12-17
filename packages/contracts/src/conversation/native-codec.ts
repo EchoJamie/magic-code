@@ -75,6 +75,7 @@ function goalVerdict(v: unknown): boolean {
 }
 function goalSummary(v: unknown): boolean {
   return object(v) && string(v.text) && number(v.setAt) &&
+    ['active', 'paused', 'done'].includes(String(v.status)) && number(v.elapsedMs) && (v.activeSince === null || number(v.activeSince)) &&
     Array.isArray(v.verdicts) && v.verdicts.every(goalVerdict)
 }
 function planStep(v: unknown): boolean {
@@ -133,10 +134,8 @@ export function decodeNativeMessage(value: unknown): NativeRequest | NativeRespo
     case 'native.runtime.reconnect': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.nodeId, isClusterNodeId) && integer(value.gen) && string(value.name); break
     case 'native.runtime.result': valid = string(value.request) && string(value.serviceInstance) && optional(value.mcp, Array.isArray) && optional(value.canChangeData, boolean) && optional(value.error, string) && optional(value.note, string); break
     case 'native.sessions': valid = string(value.request) && optional(value.nodeId, isClusterNodeId) && optional(value.archived, boolean) && optional(value.workspace,strings) && optional(value.search,string); break
-    case 'native.knowledge': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && optional(value.query, object); break
-    case 'native.knowledge.result': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.knowledge, object) && optional(value.error, string); break
     case 'native.memory': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && optional(value.offset, background) && optional(value.path, string) && optional(value.limit, background) && optional(value.cursor, string); break
-    case 'native.memory.source': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && object(value.source) && string(value.source.session) && background(value.source.entry) && optional(value.source.part, v => Number.isSafeInteger(v) && (v as number) >= -1) && optional(value.source.offset, background) && optional(value.path, string) && optional(value.knowledge, string) && optional(value.inputRef, string) && optional(value.limit, background); break
+    case 'native.memory.source': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && object(value.source) && string(value.source.session) && background(value.source.entry) && optional(value.source.part, v => Number.isSafeInteger(v) && (v as number) >= -1) && optional(value.source.offset, background) && optional(value.path, string) && optional(value.inputRef, string) && optional(value.limit, background); break
     case 'native.memory.result': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.notes, object) && optional(value.material, object) && optional(value.error, string); break
     case 'native.history': valid = string(value.request) && string(value.session) && optional(value.nodeId, isClusterNodeId) && optional(value.after,integer) && optional(value.source,source); break
     case 'native.session.manage': valid = string(value.request) && string(value.serviceInstance) && Array.isArray(value.items) && value.items.every(management); break
@@ -151,7 +150,7 @@ export function decodeNativeMessage(value: unknown): NativeRequest | NativeRespo
     case 'native.question.answer': valid = string(value.request) && string(value.serviceInstance) && optional(value.nodeId, isClusterNodeId) && questionAnswer(value.answer); break
     case 'native.goal.toggle':
       valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.nodeId, isClusterNodeId) &&
-        (value.action === 'clear' || (value.action === 'set' && string(value.text) && value.text.trim().length > 0))
+        (['pause', 'resume', 'stop'].includes(String(value.action)) || (value.action === 'set' && string(value.text) && value.text.trim().length > 0))
       break
     case 'native.collaboration.resolve':
       valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.nodeId, isClusterNodeId) &&

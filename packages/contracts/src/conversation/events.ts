@@ -151,8 +151,6 @@ export type EventKind =
   | 'memory.state'
   | 'memory.source'
   | 'memory.tidy.state'
-  | 'knowledge.state'
-  | 'knowledge.forgotten'
   | 'compact.state'
   | 'session.changed'
   | 'session.managed'
@@ -425,7 +423,7 @@ export type EventDataOf = {
     readonly inputBudget?: number
   }
   'model.call.end': EmptyPayload
-  'memory.model': { readonly purpose: 'organize' | 'compact' | 'knowledge' | 'memory-tidy'; readonly model?: string; readonly provider?: string; readonly durationMs: number; readonly usage?: import('../ports.ts').ModelUsage; readonly finishReason?: import('../ports.ts').ModelFinishReason; readonly ok: boolean }
+  'memory.model': { readonly purpose: 'organize' | 'compact' | 'memory-tidy'; readonly model?: string; readonly provider?: string; readonly durationMs: number; readonly usage?: import('../ports.ts').ModelUsage; readonly finishReason?: import('../ports.ts').ModelFinishReason; readonly ok: boolean }
   'model.usage': {
     /** 宿主在本次请求开始时绑定的委派；缺省表示当时没有已接受的委派。 */
     readonly delegationId?: DelegationId
@@ -768,7 +766,7 @@ export type EventDataOf = {
   /**
    * 实际当前计划投影，来源记录号不充当工作记忆修订。
    *
-   * `requestId` 只在**读侧答复**（`plan.read`）时给——实时通报（`plan_update` 落账后）
+   * `requestId` 只在**读侧答复**（`plan.read`）时给——实时通报（`plan` 更新落账后）
    * 不带；外壳收到哪条都照单全收，它只是对账用的号，不改变语义。
    *
    * `entry: null` 只出现在读侧答复「还没建立过计划」时（实时通报总有落账记录）。
@@ -904,8 +902,6 @@ export type EventDataOf = {
     readonly focus?: string
     readonly reason?: string
   }
-  'knowledge.state': { readonly requestId: string; readonly session?: SessionId; readonly workspace: readonly string[]; readonly page?: import('./knowledge.ts').KnowledgePage; readonly item?: import('./knowledge.ts').Knowledge; readonly error?: string }
-  'knowledge.forgotten': { readonly requestId: string; readonly session?: SessionId; readonly result?: import('./knowledge.ts').KnowledgeForgetResult; readonly error?: string }
   'compact.state': import('./control.ts').CompactState
   // 控制 · 技能——**技能目录**（U33 · 终端入口）。`skills.list` 的答复。
   // **不落库**：与 `model.catalog` / `grants.catalog` 同一条——它是**读出来的**
@@ -1141,8 +1137,6 @@ export const TRANSIENT_EVENT_KINDS: readonly EventKind[] = [
   'memory.state',
   'memory.source',
   'memory.tidy.state',
-  'knowledge.state',
-  'knowledge.forgotten',
   // 选定那一条的认出结果同列的理由（U62）：与 `paths.catalog` 同一条——它是**读出来的**
   // （内容就在盘上），且这一问只是「这一条是什么」的当场答复（问几次都不混）。
   // 那一处引用到底带了什么材料同样**另有痕**（`user` 条目的载荷 `refs`：位置 · 来源 ·

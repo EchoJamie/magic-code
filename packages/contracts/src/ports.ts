@@ -304,6 +304,10 @@ export interface RecordsService {
    * 本方法是**一次扫描的结论**（恢复只要那几笔在途）。两者不同物，不是一个方法的别名。
    */
   scanInFlight(session: SessionId): Promise<RecoveryScan>
+  /** 读取会话当前瞬时计划（`sessions.plan` O(1) 读取）；未设置过返回 `{ entry: null, plan: null }`。 */
+  readPlan(session: SessionId): PlanSnapshot
+  /** 写入会话当前瞬时计划（`sessions.plan` O(1) 落账）。 */
+  writePlan(session: SessionId, snapshot: PlanSnapshot): void
   listSessions(): Promise<readonly SessionSummary[]>
   /** put / get——**写权唯一**（各域大块转存皆经此）。 */
   blobs: BlobStore
@@ -1238,7 +1242,6 @@ export type HistoryQuery = {
  * ⚠️ **不许把节选伪报成全文**（工单明写）：`text` 只到上限为止，超出部分由上面那两位说话。
  */
 export type HistoryEntry = {
-  readonly knowledge?: readonly import('./conversation/knowledge.ts').KnowledgeReference[]
   readonly id: RecordId
   readonly kind: EntryKind
   readonly text: string
@@ -1267,7 +1270,7 @@ export type HistoryPage = {
  * ## 为什么在对话域而不在工具域
  *
  * 两件都有「**当前上下文到哪儿了**」这一层判断，而那是对话域的专利：
- * - `readPlan` —— 当前计划 ＝ 最近一条成功且含 `plan` 的工具结果（**记录即真源**）；
+ * - `readPlan` —— 当前计划 ＝ `sessions.plan` 直接读数（O(1)）；
  * - `readHistory` —— 缺位置时从已提交覆盖上界向前读取，与上下文装配共享同一覆盖事实。
  *
  * 故工具域只拿这一对**只读回调**：它不认识记录、不认识上下文，也不经 shell 访问数据库
@@ -1515,8 +1518,6 @@ export type ToolCall = {
  * `callRef` 同理——条目侧 `tool-result` 的 `call` 字段取它，**四事件才串得成一条链**。
  */
 export type ToolResult = {
-  /** 工具实际返回材料的知识关系；不由模型填写。 */
-  readonly knowledge?: readonly import('./conversation/knowledge.ts').KnowledgeReference[]
   readonly ok: boolean
   /** 面向模型的文本（按上限截断）。 */
   readonly output: string

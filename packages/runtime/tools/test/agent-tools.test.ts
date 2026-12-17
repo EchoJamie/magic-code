@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test'
 import { makeFauxSandbox } from '@magic/faux'
 import { defineAgentTools } from '../src/agent-tools.ts'
-import { defineSourceTool } from '../src/memory-tools.ts'
 
 test('consult_arcane 只收问题、材料和独立思考，不接受身份/档位/授权扩张', async () => {
   const calls: unknown[] = []
@@ -70,26 +69,4 @@ test('agent 工具省略 operationId 时自动生成并填入请求，显式传�
   expect(workerGraph.prepare({})).toEqual({ action: 'graph.read' })
   expect(() => workerGraph.prepare({ op: 'create' })).toThrow(/只读查看/)
   expect(workerTools.find(one => one.spec.name === 'consult_arcane')?.unavailable).toBe('Arcane 未配置')
-})
-
-test('source_read 支持 defaultSession 缺省当前会话，并校验必填字段与回显收到的键', async () => {
-  const reads: unknown[] = []
-  const strictTool = defineSourceTool(async source => {
-    reads.push(source)
-    return { source, kind: 'user', text: 'ok', speaker: 'user', total: 2, complete: true }
-  })
-  expect(() => strictTool.prepare({ entry: 1 })).toThrow(/缺少必填字段 session.*本次收到的键：entry/)
-  expect(() => strictTool.prepare({ session: 's1' })).toThrow(/缺少必填字段 entry.*本次收到的键：session/)
-  expect(() => strictTool.prepare({ session: 's1', entry: 0 })).toThrow(/entry 须为正整数记录号/)
-  const prepared = strictTool.prepare({ session: 's1', entry: 5, part: -1, limit: 100 })
-  const res = await strictTool.run(prepared, { sandbox: makeFauxSandbox(), signal: undefined, onOutput: undefined })
-  expect(res.ok).toBe(true)
-  expect(reads).toEqual([{ session: 's1', entry: 5, part: -1, limit: 100 }])
-
-  const defaultTool = defineSourceTool(async source => {
-    reads.push(source)
-    return { source, kind: 'user', text: 'ok', speaker: 'user', total: 2, complete: true }
-  }, { defaultSession: 'current-s' })
-  expect(defaultTool.prepare({ entry: 9 })).toEqual({ session: 'current-s', entry: 9 })
-  expect(() => defaultTool.prepare({})).toThrow(/缺少必填字段 entry/)
 })

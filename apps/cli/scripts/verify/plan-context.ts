@@ -67,15 +67,15 @@ try {
     // 「工具调用那一趟 → 结果回填 → 再走一趟」，故每多一次工具往返就多一段。
     turns: [
       // ① 建计划（这一趟的答复把用量顶过阈值，好让下一次提交开跑前压一次）
-      { toolCalls: [{ name: 'plan_update', args: { plan: PLAN } }], usage: { inputTokens: 500, outputTokens: 20 } },
+      { toolCalls: [{ name: 'plan', args: PLAN }], usage: { inputTokens: 500, outputTokens: 20 } },
       { text: '记下了。先定位登录失败那一条提示。', usage: { inputTokens: 500, outputTokens: 20 } },
       // ② 压缩（内核自己的那一次调用）→ 回查历史 → **压完再读一次笔记** → 收尾那一趟
       { text: '摘要：改登录失败提示，已定位、正在覆盖失败分支；约束是保留用户已输入内容。' },
       { toolCalls: [{ name: 'history_read', args: {} }], usage: { inputTokens: 30, outputTokens: 20 } },
-      { toolCalls: [{ name: 'plan_read', args: {} }], usage: { inputTokens: 30, outputTokens: 20 } },
+      { toolCalls: [{ name: 'plan', args: { action: 'read' } }], usage: { inputTokens: 30, outputTokens: 20 } },
       { text: '回查过了：第一句交代是「把登录失败提示改清楚」，笔记也还在。' },
       // ③ 收尾：清空
-      { toolCalls: [{ name: 'plan_update', args: { plan: null } }], usage: { inputTokens: 30, outputTokens: 20 } },
+      { toolCalls: [{ name: 'plan', args: { steps: [], notes: '' } }], usage: { inputTokens: 30, outputTokens: 20 } },
       { text: '这件事收了，清单撤了。' },
     ],
     // 阈值与近段压到脚本体量（装配期入参，不是用户配置）——为的是在一段短会话里真看见压缩
@@ -102,7 +102,7 @@ try {
   // —— 对照：重开同一条会话（读得到）vs 空手另开一条（读不到）——
   const reopened = stage.assemble({
     turns: [
-      { toolCalls: [{ name: 'plan_read', args: {} }] },
+      { toolCalls: [{ name: 'plan', args: { action: 'read' } }] },
       { text: '（重开那一条的答复）' },
     ],
     session,
@@ -115,7 +115,7 @@ try {
 
   const fresh = stage.assemble({
     turns: [
-      { toolCalls: [{ name: 'plan_read', args: {} }] },
+      { toolCalls: [{ name: 'plan', args: { action: 'read' } }] },
       { text: '（新会话那一条的答复）' },
     ],
   })

@@ -71,10 +71,6 @@ export function createControlHub(onError?: (error: unknown) => void): ControlHub
       case 'memory.read':
       case 'memory.tidy':
       case 'memory.source':
-      case 'knowledge.query':
-      case 'knowledge.read':
-      case 'knowledge.forget':
-      case 'knowledge.forget-result':
       case 'compact.request':
       case 'compact.query':
       case 'compact.cancel':
@@ -183,8 +179,10 @@ export function createControlHub(onError?: (error: unknown) => void): ControlHub
       case 'provider.remove':
         return target.onProviderRemove(command.provider)
       case 'goal.set':
-      case 'goal.clear':
-        // 外部观测监工的目标设定（slash 指令）——原样转手（可选路由：旧装配可不接）
+      case 'goal.pause':
+      case 'goal.resume':
+      case 'goal.stop':
+        // 外部观测监工的目标控制（slash 指令）——原样转手（可选路由：旧装配可不接）
         return target.onGoal?.(command)
       case 'git.refresh':
         return target.onGitRefresh?.()
