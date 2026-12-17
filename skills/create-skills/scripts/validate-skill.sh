@@ -660,15 +660,15 @@ check_ref_path() {
   md_dir=$3
   md_file=$4
 
-  # Trim surrounding whitespace and <...>
+  # Trim surrounding whitespace
   clean=$(printf '%s' "$raw" | LC_ALL=C sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-  case "$clean" in
-    \<*\>) clean=${clean#\<}; clean=${clean%\>} ;;
-  esac
 
   if [ "$kind" = "LINK" ]; then
-    # Strip optional markdown link title ("title" or 'title')
-    clean=$(printf '%s' "$clean" | LC_ALL=C sed -e 's/[[:space:]]\+"[^"]*"$//' -e "s/[[:space:]]\+'[^']*'$//")
+    # Strip optional markdown link title ("title" or 'title') before unwrapping <...>
+    clean=$(printf '%s' "$clean" | LC_ALL=C sed -e 's/[[:space:]][[:space:]]*"[^"]*"[[:space:]]*$//' -e "s/[[:space:]][[:space:]]*'[^']*'[[:space:]]*$//" -e 's/[[:space:]]*$//')
+    case "$clean" in
+      \<*\>) clean=${clean#\<}; clean=${clean%\>} ;;
+    esac
     # Strip #fragment and ?query
     clean=${clean%%\#*}
     clean=${clean%%\?*}
@@ -677,6 +677,9 @@ check_ref_path() {
       http://*|https://*|mailto:*|tel:*|data:*) return 0 ;;
     esac
   else
+    case "$clean" in
+      \<*\>) clean=${clean#\<}; clean=${clean%\>} ;;
+    esac
     # Skip documentation placeholders and template tokens
     case "$clean" in
       *\<*|*\>*|*xxx*|*'*'*) return 0 ;;
