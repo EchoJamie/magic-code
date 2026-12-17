@@ -6,7 +6,7 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 
 | 作用域 | 文件位置 | 存放内容 |
 | --- | --- | --- |
-| Engine / 实例全局配置 | `<magicBase>/config.json`（默认 `~/.magic/config.json`） | `providers`、`models`、`defaultTier`、`web`、`workspaceRoots`、`rules`、`skills`、`mcp`、`agentRoles`、`debugMode`、`logLevel`、`ackTimeoutMs` |
+| Engine / 实例全局配置 | `<magicBase>/config.json`（默认 `~/.magic/config.json`） | `providers`、`models`、`defaultTier`、`web`、`workspaceRoots`、`rules`、`skills`、`mcp`、`agentRoles`、`debugMode`、`logLevel` |
 | 客户端界面偏好 | `<magicBase>/preferences.json` | `statusLine`、`theme`、`motion`、`turnDuration`、`inputMode`、`experimental.voice`（跨节点连接时留在入口本机） |
 | 仓库内项目级规约 | `<workspace>/AGENTS.md`（回退 `CLAUDE.md`）、`.magic/rules/*.md`（覆盖同名 `.claude/rules/*.md`） | 始终生效的项目约束与路径限定规则（可通过 frontmatter `paths:` 限定命中路径） |
 | 仓库内项目级技能 | `<workspace>/.magic/skills/`、`<workspace>/.agents/skills/` | 优先级高于用户目录的按需专项技能 |
@@ -27,7 +27,6 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 | `mcp` | 对象 | `{ "servers": { ... } }` 外部 MCP 工具配置 |
 | `agentRoles` | 对象 | 多智能体 Worker 角色模板，供 `agent({ action: "spawn", role })` 使用 |
 | `debugMode` / `logLevel` | 布尔 / 枚举 | 调试窗口开关与日志等级（`error` / `warn` / `info` / `debug` / `trace`） |
-| `ackTimeoutMs` | 正整数 | 交付超时阈值（毫秒，默认 24 小时） |
 
 ## 3. `agentRoles` 角色配置规范
 

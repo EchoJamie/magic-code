@@ -276,12 +276,6 @@ export type MagicConfig = {
    * 外部工具就一件都出不来，且不报错。
    */
   readonly mcp?: McpConfig
-  /**
-   * **交付待确认超时**（N9 · 边界方案时限总表）——委派 delivered 未 received 到这个
-   * 时限后呈现「已交付，未认收（超时）」，不再算等待中阻塞态；仍可手动认收/放弃。
-   * **缺省 24h**；毫秒。超时是呈现态推导（按 deliveredAt 计算），不在账上落终局。
-   */
-  readonly ackTimeoutMs?: number
 }
 
 /** 个人／界面偏好（落盘于 `<magic.base>/preferences.json`，独立于 `MagicConfig`）。 */
@@ -420,6 +414,3 @@ export type TurnDurationMode = 'elapsed' | 'active'
 
 /** 输入提交的缺省方式（一期）：`queue` 队列按序 · `insert` 打断插入。 */
 export type InputMode = 'queue' | 'insert'
-
-/** 交付待确认超时的缺省值（N9）——24h，可经 `MagicConfig.ackTimeoutMs` 配置。 */
-export const ACK_TIMEOUT_MS_DEFAULT = 24 * 60 * 60 * 1000

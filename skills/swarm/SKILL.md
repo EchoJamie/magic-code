@@ -31,7 +31,7 @@ disable-model-invocation: false
 1. **所有权边界**：明确它负责哪些目录／文件／问题，以及**严禁修改**的范围（避免两位 Worker 碰同一文件）。
 2. **上下文与约束**：贴入必要接口约定、配置项或用户要求，或引用已有看板消息 `#seq`。
 3. **完成标准（Done）**：可验证的交付物（命令、测试、结论格式），以及完成后如何汇报（`[done]` + `@coordinator`）。
-4. **命名规范**：`name` 使用简短职责代号（如 `api-worker`、`ui-tests`、`verifier`，1-24 位小写字母/数字/`-`/`_`，不能为 `all` 或 `coordinator`）。
+4. **命名规范**：`name` 使用简短职责代号（如 `api-worker`、`ui-tests`、`verifier`，1-32 位小写字母/数字/`-`/`_`，不能为 `all` 或 `coordinator`）。
 
 ## 4. 看板通信规范：`#seq` 引用与 `@mention` 唤醒门铃
 

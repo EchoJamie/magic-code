@@ -123,7 +123,6 @@ extension SettingsValue {
         case "diagnostics.set":
             return (v["source"] == nil || ["app", "cli"].contains(self["source"].text)) && (v["debugMode"] != nil || v["logLevel"] != nil) && (v["debugMode"] == nil || self["debugMode"] == .bool(true) || self["debugMode"] == .bool(false)) && (v["logLevel"] == nil || LogLevel(rawValue: self["logLevel"].text) != nil)
         case "prefs.set":
-            if v["ackTimeoutMs"] != nil { return false }
             if let style = v["motionStyle"], !["starburst", "dots", "breathe", "off"].contains(style.text) { return false }
             if let voice = v["voice"], voice != .bool(true) && voice != .bool(false) { return false }
             if let duration = v["turnDuration"], !["elapsed", "active"].contains(duration.text) { return false }
@@ -139,9 +138,6 @@ extension SettingsValue {
                 if let color = status.object["color"], color != .bool(true) && color != .bool(false) { return false }
             }
             return true
-        case "coordination.set":
-            guard let ack = v["ackTimeoutMs"] else { return false }
-            return ack == .null || (ack.number.map { $0 > 0 && $0.rounded() == $0 && $0.isFinite } == true)
         case "mcp.save":
             let server = self["server"]
             let validServer = server.object.keys.allSatisfy { server["url"] == .null ? ["command", "args"].contains($0) : $0 == "url" }

@@ -6,19 +6,16 @@ struct AdvancedSettingsPage: View {
     @ObservedObject var drafts: SettingsDrafts
     @State private var selectedBaseTarget: URL?
     @State private var confirmIntegrationRemoval = false
-    @State private var ackTimeoutError: String?
 
     private var baseTarget: URL { selectedBaseTarget ?? model.effectiveBase }
     private var canChangeBase: Bool { !model.engineBusy && (!model.isCurrent || model.canChangeData) }
 
     var body: some View {
         let rootsDraft = drafts.draft("roots", .object(["roots": snapshot.configuration["workspaceRoots"]]), stamp: snapshot.stamp)
-        let ackInitial: String = snapshot.configuration["ackTimeoutMs"].number.map { String(Int($0)) } ?? ""
         let diagnosticsDraft = drafts.draft("diagnostics", .object([
             "type": .string("diagnostics.set"),
             "debugMode": .bool(model.diagnostics.debugMode),
-            "logLevel": .string(model.diagnostics.logLevel.rawValue),
-            "ackTimeoutMs": .string(ackInitial)
+            "logLevel": .string(model.diagnostics.logLevel.rawValue)
         ]), stamp: snapshot.stamp)
 
         VStack(alignment: .leading, spacing: 20) {
@@ -49,7 +46,7 @@ struct AdvancedSettingsPage: View {
             WorkspaceRootsSection(model: model, snapshot: snapshot, drafts: drafts, draft: rootsDraft)
                 .id("roots")
 
-            DiagnosticsSection(model: model, snapshot: snapshot, drafts: drafts, draft: diagnosticsDraft, ackTimeoutError: $ackTimeoutError)
+            DiagnosticsSection(model: model, snapshot: snapshot, drafts: drafts, draft: diagnosticsDraft)
                 .id("diagnostics")
 
             SettingsCard(title: "证据目录（evidencePaths）") {
@@ -149,7 +146,6 @@ private struct DiagnosticsSection: View {
     let snapshot: SettingsSnapshot
     let drafts: SettingsDrafts
     @ObservedObject var draft: SettingsDraft
-    @Binding var ackTimeoutError: String?
 
     var body: some View {
         SettingsCard(title: "诊断与日志") {
@@ -167,26 +163,6 @@ private struct DiagnosticsSection: View {
                 ForEach(LogLevel.allCases, id: \.rawValue) { Text($0.rawValue).tag($0.rawValue) }
             }.accessibilityIdentifier("log-level")
 
-            HStack {
-                Text("交付确认超时（ackTimeoutMs，留空默认）").font(.callout)
-                Spacer()
-                TextField("毫秒正整数", text: draft.field("ackTimeoutMs"))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 120)
-                Button("保存超时") {
-                    let trimmed = draft.value["ackTimeoutMs"].text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
-                        ackTimeoutError = nil
-                        model.applySettings(.object(["type": .string("coordination.set"), "ackTimeoutMs": .null]), stamp: snapshot.stamp, key: "ack-timeout")
-                    } else if let ms = Int(trimmed), ms > 0 {
-                        ackTimeoutError = nil
-                        model.applySettings(.object(["type": .string("coordination.set"), "ackTimeoutMs": .number(Double(ms))]), stamp: snapshot.stamp, key: "ack-timeout")
-                    } else {
-                        ackTimeoutError = "ackTimeoutMs 须为正整数或留空。"
-                    }
-                }.disabled(model.settingsBusy)
-            }
-            if let ackTimeoutError { Text(ackTimeoutError).font(.caption).foregroundStyle(MagicStyle.danger) }
             if !snapshot.configuration["diagnosticsNote"].text.isEmpty {
                 Text(snapshot.configuration["diagnosticsNote"].text).font(.caption).foregroundStyle(.secondary)
             }

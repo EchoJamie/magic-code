@@ -10,7 +10,7 @@ import type { FetchLike, ModelInfoService } from '@magic/model'
 import { createModelInfoService, resolveConnection, selectModel, vendorCatalog } from '@magic/model'
 import { searchModelsDev as searchModelsDevCatalog } from '@magic/model'
 import { loadConfig, loadPreferences, parseConfig, webReferenceProblem, type LoadedConfig } from '@magic/state'
-import { editConfigFile, saveProvider, removeProvider, configureModel, saveDefaultTier, configureWeb, setCoordination, setPreferences } from '@magic/state'
+import { editConfigFile, saveProvider, removeProvider, configureModel, saveDefaultTier, configureWeb, setPreferences } from '@magic/state'
 import { createFileModelInfoCache } from './model-cache.ts'
 import { createModelsDevResource } from './models-dev-resource.ts'
 import { configStamp } from '@magic/state'
@@ -69,7 +69,6 @@ export function createSettings(context: SettingsContext) {
       inputMode: prefs.inputMode ?? 'queue',
       turnDuration: prefs.turnDuration ?? 'elapsed',
       experimental: prefs.experimental ?? {},
-      ...(config.ackTimeoutMs === undefined ? {} : { ackTimeoutMs: config.ackTimeoutMs }),
       mcp: { servers }, rules: raw.rules ?? {}, skills: raw.skills ?? {},
       ...(raw.workspaceRoots === undefined ? {} : { workspaceRoots: raw.workspaceRoots }),
       statusLine: prefs.statusLine ?? { cells: ['session', 'branch', 'model', 'context'], color: true },
@@ -165,7 +164,6 @@ export function createSettings(context: SettingsContext) {
       case 'model.configure': outcome = await configureModel({ ...input, request: action }); break
       case 'model.defaultTier': outcome = await saveDefaultTier({ path: configPath, expectedStamp: stamp, tier: action.tier }); break
       case 'web.configure': outcome = await configureWeb({ ...input, provider: action.provider }); break
-      case 'coordination.set': outcome = await setCoordination({ ...input, ackTimeoutMs: action.ackTimeoutMs }); break
       case 'model.refresh': {
         const providers = loaded.config.providers
         if (!providers[action.provider]) throw new Error('连接已不存在，请重新读取')
@@ -229,7 +227,6 @@ export function createSettings(context: SettingsContext) {
     if (action.type.startsWith('model.') || action.type.startsWith('provider.')) return '已保存；之后解析模型配置时采用，已有 Agent 的选择保留' + cacheNote
     if (action.type.startsWith('role.')) return '已保存；后续创建采用，已有成员保留'
     if (action.type === 'web.configure') return '已保存；下一次工具调用采用，已有工作保持原配置'
-    if (action.type === 'coordination.set') return '已保存；运行中的入口随后采用，离线入口下次启动采用'
     return '已保存；下次装配时采用，已有工作保持原配置'
   }
   async function catalog(selection?: ModelSelectionRef, request?: ModelSwitchRequest) {

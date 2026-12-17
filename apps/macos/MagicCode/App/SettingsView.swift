@@ -43,7 +43,7 @@ struct SettingsSearchItem: Identifiable {
         .init(id: "cluster", category: "cluster", title: "节点与集群", words: "cluster nodeId 监听 固定端口 邀请 配对 节点 热插拔 重连"),
         .init(id: "data", category: "advanced", title: "数据基础目录", words: "config.json base 位置"),
         .init(id: "roots", category: "advanced", title: "工作区根目录", words: "workspaceRoots 根目录"),
-        .init(id: "diagnostics", category: "advanced", title: "诊断与证据目录", words: "debug 日志 logLevel ackTimeoutMs evidencePaths 移除 卸载")
+        .init(id: "diagnostics", category: "advanced", title: "诊断与证据目录", words: "debug 日志 logLevel evidencePaths 移除 卸载")
     ]
 }
 

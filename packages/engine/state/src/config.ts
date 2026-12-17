@@ -682,7 +682,6 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
   const mcp = raw['mcp'] === undefined ? undefined : asMcpConfig(raw['mcp'], path)
   if (raw.debugMode !== undefined && typeof raw.debugMode !== 'boolean') throw new ConfigError(path, 'debugMode 须是布尔值')
   if (raw.logLevel !== undefined && !isLogLevel(raw.logLevel)) throw new ConfigError(path, 'logLevel 须是 error / warn / info / debug / trace')
-  const ackTimeoutMs = asContextWindow(raw['ackTimeoutMs'], path, 'ackTimeoutMs')
 
   return {
     path,
@@ -705,7 +704,6 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
       ...(agentRoles === undefined ? {} : { agentRoles }),
       ...(raw.debugMode === undefined ? {} : { debugMode: raw.debugMode as boolean }),
       ...(raw.logLevel === undefined ? {} : { logLevel: raw.logLevel as import('@magic/contracts').LogLevel }),
-      ...(ackTimeoutMs === undefined ? {} : { ackTimeoutMs }),
     },
     providerId,
     provider,

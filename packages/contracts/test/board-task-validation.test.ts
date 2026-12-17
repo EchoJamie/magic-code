@@ -2,9 +2,12 @@ import { describe, expect, test } from 'bun:test'
 import { isValidMemberSlug, parseBoardMentions, validateBoardTasks } from '../src/conversation/work-coordination.ts'
 
 describe('MAGIC-19 · Board 纯函数契约校验', () => {
-  test('isValidMemberSlug 拒绝 all / coordinator 与非法格式，接受短 slug', () => {
+  test('isValidMemberSlug 拒绝 all / coordinator 与非法格式，接受 1-32 位 slug', () => {
+    expect(isValidMemberSlug('a')).toBe(true)
     expect(isValidMemberSlug('parser')).toBe(true)
     expect(isValidMemberSlug('worker-1_a')).toBe(true)
+    expect(isValidMemberSlug('a'.repeat(32))).toBe(true)
+    expect(isValidMemberSlug('a'.repeat(33))).toBe(false)
     expect(isValidMemberSlug('all')).toBe(false)
     expect(isValidMemberSlug('coordinator')).toBe(false)
     expect(isValidMemberSlug('')).toBe(false)

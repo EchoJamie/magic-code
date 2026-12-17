@@ -44,7 +44,6 @@ final class NativeSettings {
         configuration["models"] = migratedModels(raw.object["models"])
         configuration["web"] = raw.object["web"] ?? .object([:])
         configuration["workspaceRoots"] = raw.object["workspaceRoots"]
-        configuration["ackTimeoutMs"] = raw.object["ackTimeoutMs"]
         let sources = [("rules", "sources"), ("rules", "linkSources"), ("skills", "sources")].flatMap { section, key in
             raw[section][key].array.map { source -> SettingsValue in
                 let expanded = expand(source.text), resolved = SettingsFile.canonical(expanded)
@@ -130,7 +129,7 @@ final class NativeSettings {
         } catch { cacheNote = "；模型缓存未能更新，请重新刷新列表" }
         if type.hasPrefix("model.") || type.hasPrefix("provider.") { return "已保存；之后解析模型配置时采用，已有 Agent 的选择保留" + cacheNote }
         if type.hasPrefix("role.") { return "已保存；后续创建采用，已有成员保留" + cacheNote }
-        if ["diagnostics.set", "coordination.set"].contains(type) { return "已保存；运行中的入口随后采用，离线入口下次启动采用" + cacheNote }
+        if type == "diagnostics.set" { return "已保存；运行中的入口随后采用，离线入口下次启动采用" + cacheNote }
         return "已保存；下次装配时采用，已有工作保持原配置" + cacheNote
     }
     private func editedPreferences(_ raw: SettingsValue, action: SettingsValue) throws -> SettingsValue {
@@ -213,9 +212,6 @@ final class NativeSettings {
             var providers = raw["providers"], entry = providers[provider], overrides = entry["modelOverrides"]
             overrides.put(action["model"].text, action["override"] == .null ? nil : action["override"])
             entry.put("modelOverrides", overrides); providers.put(provider, entry); next.put("providers", providers)
-        case "coordination.set":
-            let ack = action["ackTimeoutMs"]
-            next.put("ackTimeoutMs", ack == .null ? nil : ack)
         case "diagnostics.set":
             for key in ["debugMode", "logLevel"] { if let value = action.object[key] { next.put(key, value) } }
         case "mcp.save", "mcp.remove":

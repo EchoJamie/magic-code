@@ -137,7 +137,6 @@ enum SettingsValidation {
         }
         if let debug = raw.object["debugMode"] { try require(debug.isBool, "debugMode") }
         if let level = raw.object["logLevel"] { try require(["error", "warn", "info", "debug", "trace"].contains(level.text), "logLevel") }
-        if let ackTimeoutMs = raw.object["ackTimeoutMs"] { try positive(ackTimeoutMs, "ackTimeoutMs") }
     }
     /// 个人／界面偏好文件的形制校验（`<magic.base>/preferences.json`）。
     static func preferences(_ raw: SettingsValue) throws {

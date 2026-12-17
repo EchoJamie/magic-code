@@ -58,7 +58,6 @@ test('TS 与 Swift 按同一文件格式交叉编辑，字段校验、凭据隐�
     { type: 'mcp.save', name: 'local', server: { command: 'echo', args: ['中文'] }, secrets: { PRIVATE_TOKEN: 'MCP_SECRET_SENTINEL' } },
     { type: 'sources.set', source: 'rules.sources', paths: ['~/规则', '/tmp/来源'] },
     { type: 'workspace.set', roots: [g.home] },
-    { type: 'coordination.set', ackTimeoutMs: 3600000 },
     { type: 'prefs.set', statusLine: { cells: ['workspace', 'model'], color: false }, motionStyle: 'off', theme: { preset: 'warm-carbon' } },
     { type: 'prefs.set', theme: { mode: 'light' } },
     { type: 'prefs.set', theme: { preset: 'crisp-obsidian' } },
@@ -66,7 +65,6 @@ test('TS 与 Swift 按同一文件格式交叉编辑，字段校验、凭据隐�
     { type: 'provider.save', provider: 'local', name: '重命名', apiKey: 'KEY_SECRET_SENTINEL' },
     { type: 'model.override', provider: 'local', model: '原始型号/Case-Sensitive', override: null },
     { type: 'role.remove', id: 'review' }, { type: 'mcp.remove', name: 'local' },
-    { type: 'coordination.set', ackTimeoutMs: null },
     { type: 'workspace.set', roots: null }, { type: 'prefs.set', motionStyle: 'starburst' },
   ]
   writeFileSync(g.configPath, JSON.stringify({ future: { nested: ['保留', { enabled: true }] } }), { mode: 0o600 })

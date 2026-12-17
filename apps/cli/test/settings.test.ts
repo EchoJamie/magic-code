@@ -9,7 +9,7 @@ import { saveProvider } from '@magic/state'
 import { createSettings, type SettingsContext } from '@magic/host'
 import { configStamp } from '@magic/state'
 import { cliGround } from './resident-cli-fixture.ts'
-import type { SettingsAction } from '@magic/contracts'
+import { settingsAction, type SettingsAction } from '@magic/contracts'
 const cleanups: (() => void)[] = []
 afterEach(() => { while (cleanups.length) cleanups.pop()!() })
 function setup() {
@@ -100,7 +100,7 @@ test('首次文件新建/同mtime内容外改/两入口旧快照/损坏JSON均�
   await expect(g.settings.read()).rejects.toThrow('合法 JSON')
   try { await g.settings.read() } catch (error) { expect(String(error)).not.toContain('SENTINEL_BROKEN_KEY') }
   const stamp = configStamp(g.config)
-  await expect(g.settings.apply({ type: 'coordination.set', ackTimeoutMs: 60000 }, stamp)).rejects.toThrow()
+  await expect(g.settings.apply({ type: 'diagnostics.set', debugMode: true }, stamp)).rejects.toThrow()
   expect(readFileSync(g.config, 'utf8')).toBe('{"apiKey":"SENTINEL_BROKEN_KEY",')
   const path = join(g.base, 'new.json')
   const missing = null
@@ -166,16 +166,19 @@ test('自由 ID 和敏感名称按自己的键保存，不命中对象原型', a
   expect(JSON.stringify(await g.settings.read())).not.toContain('SENTINEL_PROTO')
 })
 
-test('残留 dataDir 无论类型都不出现在设置中，保存其它字段保留原始键', async () => {
+test('残留 dataDir 与已退役 ackTimeoutMs 无论类型都不出现在设置中，保存其它字段保留原始键', async () => {
   for (const dataDir of ['/obsolete', 7, null, { old: true }]) {
     const g = setup()
-    writeFileSync(g.config, JSON.stringify({ providers: {}, dataDir, unrelated: { keep: true } }))
+    writeFileSync(g.config, JSON.stringify({ providers: {}, dataDir, ackTimeoutMs: 3600000, unrelated: { keep: true } }))
     const snapshot = await g.settings.read()
     expect(snapshot.base).toBe(g.base)
     expect(snapshot.configuration).not.toHaveProperty('dataDir')
+    expect(snapshot.configuration).not.toHaveProperty('ackTimeoutMs')
+    expect(settingsAction({ type: 'coordination.set', ackTimeoutMs: 3600000 })).toBe(false)
     await g.apply({ type: 'prefs.set', motionStyle: 'off' })
     const saved = JSON.parse(readFileSync(g.config, 'utf8'))
     expect(saved.dataDir).toEqual(dataDir)
+    expect(saved.ackTimeoutMs).toBe(3600000)
     expect(saved.unrelated).toEqual({ keep: true })
   }
 })

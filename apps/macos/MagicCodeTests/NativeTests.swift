@@ -2277,6 +2277,7 @@ extension NativeTests {
         let legacy: [String: Any] = [
             "providers": ["ds": ["vendor": "deepseek"]],
             "models": ["default": ["provider": "ds", "model": "deepseek-chat"]],
+            "ackTimeoutMs": 3600000,
         ]
         try PrivateFiles.write(JSONSerialization.data(withJSONObject: legacy), to: URL(fileURLWithPath: configPath), mode: 0o600)
 
@@ -2284,15 +2285,17 @@ extension NativeTests {
         XCTAssertTrue(metadata["vendors"].array.contains { $0["vendor"].text == "glm" })
         XCTAssertEqual(metadata["preview"]["cells"].array.map(\.text), ["session", "branch", "model", "reasoning", "context", "workspace"])
 
-        // 禁止 default 作为模型档位或角色模型选项
+        // 禁止 default 作为模型档位或角色模型选项，且已退役 coordination.set 不再被动作校验接受
         XCTAssertFalse(SettingsValue.object(["type": .string("model.configure"), "choice": .string("default"), "provider": .string("ds"), "model": .string("deepseek-chat")]).validSettingsAction)
         XCTAssertFalse(SettingsValue.object(["type": .string("model.clear"), "choice": .string("default")]).validSettingsAction)
+        XCTAssertFalse(SettingsValue.object(["type": .string("coordination.set"), "ackTimeoutMs": .number(3600000)]).validSettingsAction)
         XCTAssertThrowsError(try SettingsValidation.config(.object(["providers": .object(["ds": .object(["vendor": .string("deepseek")])]), "agentRoles": .object(["r": .object(["name": .string("R"), "instructions": .string("I"), "model": .object(["choice": .string("default")])])])])))
 
         let baseReq = SettingsValue.object(["request": .string("r1"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath)])
         let readResult = try await SettingsCall.run(metadataURL: helperApp.appendingPathComponent("Contents/Resources/settings-data.json"), request: baseReq, environment: [:])
         let snap = try XCTUnwrap(readResult.snapshot)
         XCTAssertEqual(snap.configuration["models"]["default"], .null)
+        XCTAssertEqual(snap.configuration["ackTimeoutMs"], .null)
         XCTAssertEqual(snap.configuration["models"]["cantrip"]["model"], .string("deepseek-chat"))
         XCTAssertEqual(snap.configuration["models"]["spell"]["model"], .string("deepseek-chat"))
         XCTAssertEqual(snap.configuration["models"]["arcane"]["model"], .string("deepseek-chat"))
@@ -2300,7 +2303,7 @@ extension NativeTests {
         XCTAssertEqual(snap.configuration["inputMode"], .string("queue"))
         XCTAssertEqual(snap.configuration["turnDuration"], .string("elapsed"))
 
-        // 写入 defaultTier、inputMode、turnDuration、voice、ackTimeoutMs 与 branch 状态行格
+        // 写入 defaultTier、inputMode、turnDuration、voice 与 branch 状态行格
         let prefsReq = SettingsValue.object([
             "request": .string("r2"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath),
             "stamp": snap.preferencesStamp.map(SettingsValue.string) ?? .null,
@@ -2320,31 +2323,21 @@ extension NativeTests {
         XCTAssertEqual(prefsSnap.configuration["experimental"]["voice"], .bool(true))
         XCTAssertEqual(prefsSnap.configuration["statusLine"]["cells"], .strings(["session", "branch", "model"]))
 
-        let coordReq = SettingsValue.object([
-            "request": .string("r2b"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath),
-            "stamp": prefsSnap.stamp.map(SettingsValue.string) ?? .null,
-            "action": .object(["type": .string("coordination.set"), "ackTimeoutMs": .number(3600000)]),
-        ])
-        let coordResult = try await SettingsCall.run(metadataURL: helperApp.appendingPathComponent("Contents/Resources/settings-data.json"), request: coordReq, environment: [:])
-        XCTAssertTrue(coordResult.saved)
-        let coordSnap = try XCTUnwrap(coordResult.snapshot)
-        XCTAssertEqual(coordSnap.configuration["ackTimeoutMs"], .number(3600000))
-
         let tierReq = SettingsValue.object([
             "request": .string("r3"), "home": .string(room.path), "base": .string(base.path), "configPath": .string(configPath),
-            "stamp": coordSnap.stamp.map(SettingsValue.string) ?? .null,
+            "stamp": prefsSnap.stamp.map(SettingsValue.string) ?? .null,
             "action": .object(["type": .string("model.defaultTier"), "tier": .string("arcane")]),
         ])
         let tierResult = try await SettingsCall.run(metadataURL: helperApp.appendingPathComponent("Contents/Resources/settings-data.json"), request: tierReq, environment: [:])
         XCTAssertTrue(tierResult.saved)
         XCTAssertEqual(tierResult.snapshot?.configuration["defaultTier"], .string("arcane"))
         let savedConfig = try SettingsFile.read(configPath)
+        XCTAssertEqual(savedConfig.object["ackTimeoutMs"], .number(3600000))
         XCTAssertNil(savedConfig.object["statusLine"])
         XCTAssertNil(savedConfig.object["turnDuration"])
         XCTAssertNil(savedConfig.object["inputMode"])
         XCTAssertNil(savedConfig.object["experimental"])
-        let savedPrefs = try SettingsFile.read(try XCTUnwrap(coordSnap.preferencesPath))
-        XCTAssertNil(savedPrefs.object["ackTimeoutMs"])
+        let savedPrefs = try SettingsFile.read(try XCTUnwrap(prefsSnap.preferencesPath))
         XCTAssertNil(savedPrefs.object["providers"])
     }
 

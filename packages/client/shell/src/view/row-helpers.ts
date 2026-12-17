@@ -18,6 +18,7 @@ const PLAN_TOOLS: ReadonlySet<string> = new Set(['plan', 'history_read'])
 
 export function toolNameOf(name: string): string {
   const external = parseMcpToolName(name)
+  // 'consult_arcane' 仅保留用于 v11 之前历史转录回放时的显示名映射；该工具已退役。
   return external === undefined ? (name === 'consult_arcane' ? '咨询 Arcane' : name) : mcpToolLabel(external)
 }
 

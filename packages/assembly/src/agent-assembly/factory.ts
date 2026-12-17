@@ -46,7 +46,7 @@ export function resolveAgentProfile(input: {
       canInvokeExternal: true,
       toolVisible: (name, context) => {
         if (context.isNoteTool) return true
-        if (input.roleTools === undefined || input.roleTools.length === 0) return true
+        if (input.roleTools === undefined) return true
         return input.roleTools.includes(name)
       },
     }
@@ -54,8 +54,8 @@ export function resolveAgentProfile(input: {
 
   if (input.member.readonly) {
     const allowedReadonly = new Set(
-      input.roleTools !== undefined && input.roleTools.length > 0
-        ? READONLY_WORKER_TOOL_NAMES.filter(n => n === 'board' || n === 'history_read' || n === 'plan' || input.roleTools!.includes(n))
+      input.roleTools !== undefined
+        ? READONLY_WORKER_TOOL_NAMES.filter(n => WORKER_CORE_TOOLS.includes(n) || input.roleTools!.includes(n))
         : READONLY_WORKER_TOOL_NAMES,
     )
     return {
@@ -71,7 +71,7 @@ export function resolveAgentProfile(input: {
     }
   }
 
-  const allowedRoleTools = input.roleTools === undefined || input.roleTools.length === 0
+  const allowedRoleTools = input.roleTools === undefined
     ? undefined
     : new Set([...input.roleTools, ...WORKER_CORE_TOOLS])
 

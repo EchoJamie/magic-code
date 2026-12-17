@@ -26,7 +26,6 @@ export type SettingsAction =
       readonly turnDuration?: import('./config.ts').TurnDurationMode
       readonly inputMode?: import('./config.ts').InputMode
     }
-  | { readonly type: 'coordination.set'; readonly ackTimeoutMs: number | null }
   | { readonly type: 'mcp.save'; readonly name: string; readonly server: McpServerConfig; readonly secrets: Readonly<Record<string, string | null>> }
   | { readonly type: 'mcp.remove'; readonly name: string }
   | { readonly type: 'sources.set'; readonly source: 'rules.sources' | 'rules.linkSources' | 'skills.sources'; readonly paths: readonly string[] }

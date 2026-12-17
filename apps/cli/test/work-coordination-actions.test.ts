@@ -47,5 +47,9 @@ test('首次派生模型预检失败不登记 worker；修正后 spawn 只登记
     expect(records.readMessages(collaboration.collabId)).toHaveLength(1)
     expect(records.readMessages(collaboration.collabId)[0]?.mentions).toContain('checker')
     expect(starts).toHaveLength(1)
+
+    const slug32 = 'a'.repeat(32)
+    await expect(actions.handle(sessionId, { domain: 'agent', action: 'spawn', name: slug32, brief: '边界 32 位代号测试' })).resolves.toBeDefined()
+    await expect(actions.handle(sessionId, { domain: 'agent', action: 'spawn', name: 'a'.repeat(33), brief: '超长 33 位代号测试' })).rejects.toThrow('1-32')
   } finally { store.close(); removeDir(dir) }
 })

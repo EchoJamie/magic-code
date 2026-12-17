@@ -99,7 +99,7 @@ export function createCollaborationActions(deps: CollaborationActionsDeps): Coll
       case 'spawn': {
         const name = request.name.trim()
         if (!isValidMemberSlug(name)) {
-          throw new Error(`成员代号 "${request.name}" 不合法：不能使用 all / coordinator，且须为 1-24 位小写字母、数字、连字符或下划线`)
+          throw new Error(`成员代号 "${request.name}" 不合法：不能使用 all / coordinator，且须为 1-32 位小写字母、数字、连字符或下划线`)
         }
         if (records.getMember(collabId, name) !== undefined) {
           throw new Error(`成员 @${name} 已存在；若该成员处于 waiting 状态，可通过 board(post) 发送 @${name} 唤醒复用`)

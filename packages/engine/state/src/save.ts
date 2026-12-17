@@ -313,23 +313,3 @@ export async function configureWeb(input: {
     },
   })
 }
-
-/** 保存协调超时配置（`ackTimeoutMs`，落盘于 `config.json`）。 */
-export async function setCoordination(input: {
-  readonly path: string
-  readonly expectedStamp?: string | null
-  readonly validate?: (raw: Record<string, unknown>) => void
-  readonly ackTimeoutMs: number | null
-}): Promise<SaveOutcome> {
-  return editConfigFile({
-    path: input.path,
-    ...(input.expectedStamp === undefined ? {} : { expectedStamp: input.expectedStamp }),
-    ...(input.validate === undefined ? {} : { validate: input.validate }),
-    update(raw) {
-      const next: Record<string, unknown> = { ...raw }
-      if (input.ackTimeoutMs === null) delete next['ackTimeoutMs']
-      else next['ackTimeoutMs'] = input.ackTimeoutMs
-      return { ok: true, raw: next }
-    },
-  })
-}
