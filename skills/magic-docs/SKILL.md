@@ -1,0 +1,39 @@
+---
+name: magic-docs
+description: Magic Code 用户与智能体自助运维、配置与排障手册。当用户询问或排查 MCP 服务器接入（mcp.servers）、Skills 发现优先级与加载故障、agentRoles 角色配置与协同、模型档位（cantrip/spell/arcane）与推理设置、跨节点集群配对（/cluster、/target）、Engine 后台服务与诊断、默认放行权限边界、16 个内置工具或 20 个终端斜杠命令（/goal、/memory、/wt、/ps 等）时加载。
+disable-model-invocation: false
+---
+
+# Magic Code 自助参考手册
+
+本手册用于回答 Magic Code 的配置、使用、运维与故障排查问题。**严格按需加载**下表对应的 `references/` 专题文件，避免一次读入无关章节；回答时仅依据已核实的手册事实与当前机器实际状态，不猜测未查证的配置或路径。
+
+## 专题索引（按需读取）
+
+调用 `skill` 工具时传入 `name: "magic-docs"` 与对应 `relative`：
+
+| 专题文件 | 适用场景与核心内容 |
+| --- | --- |
+| `references/mcp.md` | `config.json` 中 `mcp.servers` 配置、`stdio` 与 Streamable HTTP 接入差异、工具命名与权限边界、`/mcp` 与连不上/工具缺失排查 |
+| `references/skills.md` | 5 级发现优先级、同名去重规则、`disable-model-invocation` 双路径展开与隐藏、frontmatter 与尺寸上限、20 个保留命令冲突、加载失败排查 |
+| `references/roles-and-config.md` | 全局 `<magicBase>/config.json` 与 `preferences.json`、仓库规约（`AGENTS.md` / `.magic/rules`）与 `agentRoles` 配置字段、`agent({ action: "spawn", role })` 解析规则 |
+| `references/models-and-cluster.md` | 供应商认证与环境变量、`cantrip`/`spell`/`arcane` 档位与独立 `reasoning`、`/model` 与 `/effort`、Engine `launchd` 服务与日志诊断、MBP <-> Mac mini 跨节点配对与 `/target` |
+| `references/tools-and-commands.md` | 16 个内置工具（含 `background`、`worktree`、协作 `agent`/`board` 等）参数与权限边界、默认放行与 `trash`/`sudo` 规则、20 个 TUI 命令（含 `/goal` 行为与计时）、快捷键与 CLI 参数 |
+
+## 核心路径与数据落点约定
+
+- **Magic 基础目录（`<magicBase>`）**：默认 `~/.magic/`；若设置环境变量 `MAGIC_HOME`，或通过 App/安装选择自定义父目录，则落于 `<选定父目录>/.magic/`。
+  - `config.json`：引擎与工作配置（供应商、模型档位、网页服务、工作区根、规约/技能补充来源、MCP、`agentRoles`、诊断级别）。
+  - `preferences.json`：当前入口设备的终端个人偏好（状态行、主题、明暗、动效、本轮耗时口径、回车提交模式、实验性语音开关）。
+  - `network.json`：引擎集群节点身份证书、监听配置与已配对对端列表。
+  - `skills/`：用户级 Magic 原生技能目录（随 `<magicBase>` 移动）。
+  - `logs/`：Engine 管理者与执行者 JSONL 诊断日志（单文件上限 10 MiB，目录保留目标 100 MiB）。
+- **外部兼容用户技能目录**：`~/.agents/skills/` 固定位于系统 `$HOME` 下，不随 `MAGIC_HOME` 迁移。
+- **App 与服务元数据目录**（macOS）：`~/Library/Application Support/Magic Code/` 保存独立安装的 `components/`、`components.json`、`engine.json`（默认数据父目录）及 `runtime/`（`host.json` 与 `engine.plist`）。
+
+## 高频自检与诊断入口
+
+- **离线配置与技能体检**：`magic --check`（只读检查 `config.json`、工作区根、项目规约与技能发现，不连接模型或 MCP）。
+- **Engine 服务启停**：`magic engine status` / `magic engine start` / `magic engine stop`。
+- **本地离线改配**：`magic --settings`（不启动 Engine 即可调整本地配置）。
+- **终端内状态与排障命令**：`/status`（会话与工作区）、`/mcp`（外部工具连接与拒收原因）、`/skills`（可见与可触发技能）、`/cluster status`（集群监听与对端链路）、`/target status`（当前工作节点与工作区）。

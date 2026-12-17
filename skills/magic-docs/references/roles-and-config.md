@@ -1,0 +1,83 @@
+# 全局配置、项目规约与 `agentRoles` 角色模板
+
+## 1. 全局配置与项目级边界
+
+Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材料”，**不会**在代码仓库中加载项目级 `config.json`：
+
+| 作用域 | 文件位置 | 存放内容 |
+| --- | --- | --- |
+| Engine / 实例全局配置 | `<magicBase>/config.json`（默认 `~/.magic/config.json`） | `providers`、`models`、`defaultTier`、`web`、`workspaceRoots`、`rules`、`skills`、`mcp`、`agentRoles`、`debugMode`、`logLevel`、`ackTimeoutMs` |
+| 客户端界面偏好 | `<magicBase>/preferences.json` | `statusLine`、`theme`、`motion`、`turnDuration`、`inputMode`、`experimental.voice`（跨节点连接时留在入口本机） |
+| 仓库内项目级规约 | `<workspace>/AGENTS.md`（回退 `CLAUDE.md`）、`.magic/rules/*.md`（覆盖同名 `.claude/rules/*.md`） | 始终生效的项目约束与路径限定规则（可通过 frontmatter `paths:` 限定命中路径） |
+| 仓库内项目级技能 | `<workspace>/.magic/skills/`、`<workspace>/.agents/skills/` | 优先级高于用户目录的按需专项技能 |
+
+> 当工作区目录同时存在独立的 `AGENTS.md` 与 `CLAUDE.md` 时，默认采用 `AGENTS.md` 并在 `magic --check` 诊断中说明；若需同时引入落选文件或仓外共享规约，可在 `config.json` 的 `rules.sources` 中显式列出路径。若仓内规约软链接到仓外文件，需在 `rules.linkSources` 放行该链接目标（仅放行读取，不改变其作用范围）。
+
+## 2. `config.json` 常用顶层键速览
+
+| 键 | 类型 | 说明 |
+| --- | --- | --- |
+| `providers` | 对象 | 连接配置表，键为自定义连接 ID（含 `vendor`/`region` 或自定义 `baseURL`/`protocol`/`auth`/`apiKey`/`modelOverrides`） |
+| `models` | 对象 | `cantrip` / `spell` / `arcane` 三档映射到 `{ provider, model }` |
+| `defaultTier` | 字符串 | 开局默认档位：`cantrip` / `spell` / `arcane`（默认 `cantrip`），随 `/model` 切档更新 |
+| `web` | 对象 | `{ "provider": "<DeepSeek官方连接ID>" }`，供 `web_search` 与 `web_fetch` 使用 |
+| `workspaceRoots` | 字符串数组 | 显式接管工作区根列表（第一项为默认根；支持 `~`）；缺省则使用启动目录 |
+| `rules` | 对象 | `{ "sources"?: string[], "linkSources"?: string[] }` 补充规约与放行链接目标 |
+| `skills` | 对象 | `{ "sources"?: string[] }` 补充技能目录（优先级最低） |
+| `mcp` | 对象 | `{ "servers": { ... } }` 外部 MCP 工具配置 |
+| `agentRoles` | 对象 | 多智能体 Worker 角色模板，供 `agent({ action: "spawn", role })` 使用 |
+| `debugMode` / `logLevel` | 布尔 / 枚举 | 调试窗口开关与日志等级（`error` / `warn` / `info` / `debug` / `trace`） |
+| `ackTimeoutMs` | 正整数 | 交付超时阈值（毫秒，默认 24 小时） |
+
+## 3. `agentRoles` 角色配置规范
+
+在 `<magicBase>/config.json` 中通过 `agentRoles.<roleId>` 定义角色模板。角色用于表达职责与上下文收窄边界，**不授予超出工具与权限闸门之外的权限**。
+
+```json
+{
+  "agentRoles": {
+    "verifier": {
+      "name": "独立核验者",
+      "instructions": "仅做只读代码审查与边界核验，所有结论必须给出文件路径与实测依据。",
+      "guidanceFiles": ["roles/verifier-checklist.md", "~/team/review-rules.md"],
+      "skills": ["code-review"],
+      "tools": ["read", "grep", "glob", "ls", "board", "history_read", "plan"],
+      "model": {
+        "choice": "arcane",
+        "reasoning": { "mode": "level", "level": "high" }
+      }
+    }
+  }
+}
+```
+
+### 字段详解
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `name` | 是 | 角色可读名称（非空字符串） |
+| `instructions` | 是 | 角色职责指令（非空字符串），每次模型请求时注入该成员的规约上下文 |
+| `guidanceFiles` | 否 | 补充指导文件路径数组；**相对路径以 `config.json` 所在目录（`<magicBase>`）为基准解析**，`~` 展开为系统 `$HOME`。与 `rules.sources` 合并加载；**严格校验**：任意文件缺失、不可读或超限将直接阻止该成员发起模型请求 |
+| `skills` | 否 | 引用当前已发现技能的 `name` 或精确路径；其 `SKILL.md` 正文会在每次请求时动态预加载进该成员上下文。找不到或存在多来源歧义时阻止启动 |
+| `tools` | 否 | 可用工具白名单；缺省时不额外收窄（按 Worker / `readonly` 默认集裁剪），**空数组 `[]` 表示禁用业务工具**（仍保留协作核心工具 `board`、`plan`、`history_read` 与自身工作笔记读写）。只能写当前有效的工具名，写入未知或已退役工具名会直接报错 |
+| `model` | 否 | `{ "choice"?: "cantrip" \| "spell" \| "arcane", "reasoning"?: ... }`；在图形界面设置中为角色配置 `model` 时须明确选择档位（不可选 `"default"`） |
+
+## 4. `agent({ action: "spawn", role })` 如何合并生效
+
+当协调者调用 `agent({ action: "spawn", name, brief, role, workspace, model, readonly, taskId })` 派生 Worker 时：
+
+1. **身份与配置叠加**：Worker 在目标工作区（或独立 `worktree`）中运行并正常加载项目 `AGENTS.md`/`.magic/rules`，同时叠加全局 `agentRoles.<role>` 的 `instructions`、`guidanceFiles` 与 `skills`（均动态读取，磁盘改动下一轮即生效）。
+2. **工具裁剪交集**：
+   - 扁平两层架构下，`agent` 与 `background` 永远仅归协调者，`worktree` 对 Worker 仅开放 `action: "list"`。
+   - 若指定 `readonly: true`，工具严格收窄为只读文件/检索、网页、`skill`、`plan`、`history_read`、`board` 与 `worktree`（只读 `list`），禁用 `exec`、`write`、`edit` 与外部 `mcp__*` 工具。
+   - 若同时配置了 `role.tools`，取角色清单与上述安全边界的交集，并保留 `board`、`plan`、`history_read`。
+3. **模型选择优先级**：
+   - `spawn` 显式传入的 `model.choice` 覆盖 `role.model.choice`；
+   - 若 `spawn` 仅传入 `model.reasoning` 未传 `choice`，保留 `role.model.choice` 并应用新的 `reasoning`；
+   - 若 `spawn` 未传 `model`，采用 `role.model`；角色也未指定时回退协调者当前有效模型或全局 `defaultTier`。
+
+## 5. 角色排障
+
+- **`未知角色「xxx」`**：`spawn` 传入的 `role` 键名不在 `<magicBase>/config.json` 的 `agentRoles` 中（区分大小写）。
+- **`角色引用未知或不可用工具「xxx」`**：`role.tools` 包含了不存在或未定义的工具名；请核对是否使用了当前 16 个内置工具名或已配置的 `mcp__服务器__工具`。
+- **`角色指导文件未完整加载` / `角色技能不可读`**：检查 `guidanceFiles` 相对 `<magicBase>` 的路径是否存在，以及 `skills` 引用名是否在当前工作区/用户技能目录中可被 `magic --check` 发现。

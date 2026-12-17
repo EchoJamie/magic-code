@@ -1,0 +1,81 @@
+# 内置工具、权限边界与终端命令手册
+
+## 1. 16 个内置工具总览
+
+协调者／普通会话拥有全部 **16 个**内置工具；当 `config.json` 未配置 `web` 时，`web_search` 与 `web_fetch` 不注册（共 **14 个**）。多智能体协同中，`agent` 与 `background` 仅归协调者。
+
+### 文件、搜索与命令执行（7 个）
+
+| 工具 | 用途与关键参数 | 说明 |
+| --- | --- | --- |
+| `exec` | 执行 shell 命令：`command`、`description`（<=50 字）、`timeoutMs`（默认 `120000` 毫秒；`null` 为无限等待）、`background`（布尔，仅协调者可用后台执行） | 前台超时未结束时自动转入后台并返回 `id` 与输出文件路径（`null` 除外）；长驻服务设 `background: true` 且不加 `nohup`/`&`；`timeoutMs` 与 `background` 不可同时传入 |
+| `read` | 按行读取文件：`path`、`from`（起始行，1 起）、`lines`（行数） | 支持工作区外路径、后台输出日志及自身工作笔记 |
+| `write` | 新建或整写文件：`path`、`content` | 覆盖写入，不自动创建上级目录 |
+| `edit` | 精确串替换：`path` + `{ old, new }` **或** `{ edits: [{ old, new }, ...] }` | 两形二选一不可混用；每处 `old` 必须唯一匹配；`edits` 在内存中按序原子应用，任一失配则整体回滚（文件读取上限 `1 MiB`） |
+| `grep` | 按 JS 正则搜文本：`pattern`、`path?`、`include?`（glob 过滤）、`context?`（上下文行数） | 返回 `路径:行号: 原文`；上限 `200` 条命中 / `64 KiB` |
+| `glob` | 按文件名 glob 匹配：`pattern`（如 `**/*.ts`）、`path?` | 仅列文件，不列目录 |
+| `ls` | 列目录：`path?` | 目录带尾斜杠，文件带字节数 |
+
+### 网页查询与搜索（2 个，需配置 `web.provider`）
+
+| 工具 | 用途与关键参数 | 说明 |
+| --- | --- | --- |
+| `web_search` | 联网搜索摘要：`query`（1–128 字符） | 返回标题、URL、日期与摘要（非原文），**不依赖 `cantrip`** |
+| `web_fetch` | 代读网页并按问题提炼：`url`、`prompt` | 缓存原始 Markdown 15 分钟并由 `cantrip` 提炼答案；**未配置 `models.cantrip` 时会阻断执行** |
+
+### 技能、计划与历史（3 个）
+
+| 工具 | 用途与关键参数 | 说明 |
+| --- | --- | --- |
+| `skill` | 读取技能：`name`、`relative?` | 仅传 `name` 读主文（`disable-model-invocation: true` 时拒绝）；带 `relative` 读技能目录内相对路径文件 |
+| `plan` | 单会话瞬态计划：`action?: "read" \| "update"`、`goal?`、`steps?`、`notes?` | 传 `{}` 或 `action: "read"` 读取；传 `steps` 整体替换步骤；收尾清空步骤不影响工作笔记 `MEMORY.md` |
+| `history_read` | 回查会话原始记录：`before?` **或** `entry?` + `offset?` | 用于上下文压缩后核对早先用户输入、工具调用与实际结果 |
+
+### 协作、后台与工作树（4 个）
+
+| 工具 | 权限边界 | 动作与关键参数 |
+| --- | --- | --- |
+| `agent` | 仅协调者 | `action: "spawn" \| "status" \| "model" \| "stop"`：`spawn`（`name`, `brief`, `role?`, `workspace?: "inherit"\|"worktree"`, `model?`, `readonly?`, `taskId?`）自动发 `@name brief` 上板；`status` 查名册/游标/worktree/`last_error`；`model` 为 `waiting` 成员原位切换模型保留上下文；`stop` 停止指定或全部运行中 Worker（不隐式删除未合入 worktree） |
+| `board` | 全员可读发；`tasks` 写仅限协调者 | `action: "post" \| "read" \| "tasks"`：`post`（`content` 支持 `@name`/`@coordinator`/`@all` 唤醒与 `#seq` 引用）；`read`（`since?` 增量读取并附带任务快照）；`tasks`（`op: "create" \| "update" \| "clear"`, `tasks` / `task` 维护轻量无审批 DAG） |
+| `background` | 仅协调者 | `action: "wait" \| "stop"`：`wait` 传入 `ids` 非空去重数组让出当前轮次直到任一目标变化；`stop` 传入 `id` 停止本会话后台命令 |
+| `worktree` | 协调者全动作；Worker 仅 `list` | **始终静态注册**（非 Git 目录或多仓父目录亦可调用）。`action: "list" \| "create" \| "switch" \| "leave" \| "remove"`，按动作搭配 `repo?`、`branch?`、`base?`、`alias?`、`createBranch?`、`target?`、`force?`、`forceExternal?` |
+
+## 2. 权限与安全策略（默认放行 + 硬禁止清单）
+
+- **默认放行**：未被禁止清单命中的工具调用与命令直接执行，不再逐次弹出审批确认。
+- **删除族硬拒绝 → 改用 `trash`**：`rm`、`rmdir`、`unlink`、`shred`、`srm`、`remove`（含经 `env`/`command`/`sudo` 等包装调用）以及 `find` 的 `-delete` / `-exec` / `-execdir` / `-ok` 会被直接拦截，提示改用可恢复的 `trash`。
+- **`su` 硬拒绝**：禁止交互式 `su` 切换用户；需以其他用户执行单条命令时使用单行 `sudo -u <用户> <命令>`。
+- **`sudo` 单行短命令约束**：
+  - 只接受整条命令以 `sudo` 开头的**单行简单命令**；禁止换行、`;`/`&&`/`||`/`|` 多段拼接、here-doc（`<<`）、命令/变量替换（`$(...)`/`...`/`${...}`）、包裹 shell（`sh -c` / `bash -c`）、解释器或脚本，以及 `-S`/`-n`/`-v`/`-k`/`-i`/`-s`/`-e`/`-l`/`-b` 等保留旗标。
+  - 密码由终端专用密码提示框输入，不进入模型上下文或日志，认证后自动以 `sudo -n` 执行。
+- **未拦截的不可逆操作由智能体自律把关**：`mv`、文件覆盖重定向、`sed -i`、`chmod`/`chown`、`git reset --hard`/`clean -fd`/`push --force`、工作区外写入及外发操作会直接执行；执行前应主动评估可逆性并在高风险时先与用户确认。
+
+## 3. 20 个终端内置斜杠命令
+
+| 命令 | 作用与用法 |
+| --- | --- |
+| `/goal` | 外部目标监工：<br>- `/goal <目标>`：设置目标；会话处于 `Ready` 空闲态时**立即自动启动执行**，已在 `running` 时热更新目标不打断当前轮。<br>- `/goal pause`：仅暂停外层监工与计时，**绝不中止或影响正在运行的当前轮**。<br>- `/goal`（无参数）：无目标时显示用法提示；`paused` 状态时恢复监工与计时（空闲则立即提交续跑输入）；运行中/已完成时展示当前目标与真实耗时。<br>- `/goal stop`：解除外层监工并清除轨迹，**绝不中止或影响正在运行的当前轮**。<br>- **真实墙钟计时**：从开启起持续累计实际墙钟时间（**包含 `needs-you` 等待期间**），仅在 `/goal pause` 冻结、在 `done` 或 `/goal stop` 停表，重启 Engine 后保留，显示于状态条与 macOS App。 |
+| `/memory` | `/memory` 只读查看当前会话 `MEMORY.md` 工作笔记、主题文件与引用（支持插入 `@纠正[...]` 到草稿）；`/memory tidy [重点]` 请求整理工作笔记。`MEMORY.md` 跨 `/compact` 持久保留 |
+| `/compact [重点]` | 压缩当前会话上下文（使用 `cantrip` 关闭思考）；已有压缩状态时单独输入 `/compact` 可查看压缩列表 |
+| `/ps` | 打开「整件工作」浮层，按 `Tab` / `Shift+Tab` 在「协作看板」与「后台命令」间切换 |
+| `/wt [leave]` | `/wt` 查看当前项目仓库与 worktree 状态；`/wt leave` 退出当前挂载的 worktree 回到主工作区（保留目录） |
+| `/model [子命令]` | 切换模型档位（`Cantrip`/`Spell`/`Arcane`）；支持 `/model connect`、`/model manage`、`/model refresh [连接]` |
+| `/effort [参数]` | 设置当前会话或选中成员的思考等级（`default` / `off` / 档位 / token 预算） |
+| `/skills [关键词]` | 浏览或筛选可用技能，选中后插入草稿 |
+| `/mcp [服务器\|reconnect <服务器>]` | 查看 MCP 服务器与工具状态，或显式重连指定服务器 |
+| `/web` | 选择网页查询与搜索使用的 DeepSeek 官方连接 |
+| `/config` | 打开设置面板（模型与连接、外部工具、网页服务、状态行、动效图标、本轮耗时口径、数据目录与工作区根、主题、明暗、实验性语音输入） |
+| `/cluster [子命令]` | 管理引擎集群互联（`status`/`enable`/`disable`/`port`/`export`/`add`/`edit`/`pause`/`resume`/`remove`/`reconnect`/`reset-pairing`） |
+| `/target [节点\|local] [路径]` | 查看或切换工作节点与工作区（`/target status` 查当前目标；`/target local` 回本机） |
+| `/resume` | 浏览/搜索普通与已归档会话（`Tab` 切工作区，`Shift+Tab` 切普通/归档，`Ctrl+G` 管理） |
+| `/rename <名称>` | 修改当前会话名称 |
+| `/clear` | 新建空会话并清屏（保留历史记录） |
+| `/connect` | 重连当前会话并刷新状态（保留输入草稿） |
+| `/status` | 只读查看当前会话名、ID、工作区与最近一次压缩 |
+| `/exit` | 退出终端界面（后台/运行中任务给出三选处理方式） |
+| `/help` | 在记录区打印命令列表、参数用法与快捷键说明 |
+
+### 常用终端快捷键与 CLI 入口
+
+- **快捷键**：`Enter` 发送 · `Shift+Enter` 换行 · `Alt+Enter` 选择输入用途 · `Tab` 补全 · `Esc` 返回/停止当前运行并保留草稿 · `Ctrl+R` 重连 · `Ctrl+O` 查看记录 · `Ctrl+T` 展开/收起计划 · `Ctrl+P`/`Ctrl+N` 召回历史输入 · `Ctrl+C` 工作中选停止/转后台/退出，空闲 1 秒内连按两次退出界面。
+- **CLI 命令**：`magic` · `magic resume <id>` · `magic cluster` · `magic engine status|start|stop` · `magic --model <cantrip|spell|arcane>` · `magic --node <节点> --workspace <路径>` · `magic --check` · `magic --settings` · `magic --script <file>` · `magic --debug|--no-debug --log-level <level>`。

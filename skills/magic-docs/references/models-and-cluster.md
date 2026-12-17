@@ -1,0 +1,94 @@
+# 模型档位、Engine 服务与跨节点集群
+
+## 1. 供应商接入与认证
+
+在 `<magicBase>/config.json` 的 `providers.<id>` 配置模型连接（`<id>` 为用户自定义连接标识，同一家可配置多条独立连接）：
+
+- **官方适配（`vendor`）**：目前内置 `deepseek`、`minimax` 等官方适配；只需填写 `"vendor"`（可选 `"region"` / `"protocol"`），官方端点由适配提供。
+- **自定义接入（无 `vendor`）**：必须填写 `"baseURL"`，并可选 `"protocol"`（`responses`、`messages`、`chat-completions`，缺省为 `responses`）与 `"auth"`（`bearer`、`api-key`、`none`）。
+- **密钥来源**：优先读取条目中的 `apiKey`（建议文件权限 `600`）；若为空或省略，则回退读取环境变量 `MAGIC_<连接ID大写与下划线化>_API_KEY`（如 `my-vendor` 对应 `MAGIC_MY_VENDOR_API_KEY`）。密钥永不写入日志或会话记录。
+
+### 模型元数据与 `modelOverrides`
+
+模型规格（输入/输出/上下文窗口）、能力（`chat`、`image`、`tools`）与思考能力按以下优先级取值：**不按型号前缀猜能力**。
+
+1. `providers.<id>.modelOverrides.<精确型号ID>`（用户显式覆盖：`limits`、`capabilities`、`reasoningSupport`、`traits`）
+2. 供应商模型列表接口返回的实时规格
+3. 本地 `Models.dev` 缓存（`<magicBase>/cache/models.dev.json`，按需或 `/model refresh` 刷新）
+4. 缺省保持**未知**（例如图片支持状态未知时照常发送并如实报错；仅明确声明 `capabilities.image: false` 时在发送前拦截并提示换模或移图）
+
+## 2. 三档模型与独立思考设置
+
+- **三档工作模型（`models`）**：
+  - `cantrip`：轻量快速档；**网页提炼（`web_fetch`）与上下文压缩（`/compact`）固定使用此档并关闭思考**。
+  - `spell`：主力日常开发档。
+  - `arcane`：高强度复杂分析与深度审查档。
+- **`defaultTier` 记录**：记录开局默认使用的档位（`cantrip` / `spell` / `arcane`，缺省为 `cantrip`）。每次通过 `/model` 切档会更新此记录。**`"default"` 不是独立档位名**，`--model` 参数与 `models` 配置键仅接受 `cantrip` / `spell` / `arcane`。
+- **独立思考强度（`reasoning`）**：与 `models` 映射解耦，挂在会话或成员维度：
+  - `default`：不发送思考参数，由服务端决定。
+  - `off`：显式关闭思考（与 `default` 不同）。
+  - `level`：指定模型声明的推理档位（如 `low`、`medium`、`high` 等，仅接受该模型声明的合法值）。
+  - `budget`：指定 `budgetTokens` 正整数预算。
+- **常用入口**：
+  - `/model`：切换档位，或进入 `/model connect`（接入新连接）、`/model manage`（管理连接与三档映射）、`/model refresh [连接ID]`（刷新远端模型列表与 Models.dev 资料）。在协作成员会话视图中只修改该成员。
+  - `/effort [参数]`：打开思考等级选择器或直接设置思考等级。
+  - `magic --model <cantrip|spell|arcane>`：命令行指定启动档位。
+
+## 3. Magic Engine 后台服务与诊断
+
+Magic Engine 是独立于 TUI 与 macOS App 的常驻宿主进程：退出终端或关闭 App 窗口后，已受理的会话、后台命令与协作成员继续运行。
+
+- **macOS `launchd` 托管**：由当前登录会话的 `launchd`（`gui/<uid>`）按需启动并托管，异常退出自动拉起、正常停止返回 0；元数据与 plist 位于 `~/Library/Application Support/Magic Code/`（不影响非托管手动进程）。
+- **服务控制命令**：
+  - `magic engine status`：查看 Engine 运行状态与实际数据实例路径。
+  - `magic engine start` / `magic engine stop`：显式启动或安全停止本机 Engine。
+  - 若需底层服务操作（如切换默认数据父目录 `switch --parent` 或移除系统任务 `remove`），可调用组件二进制 `~/Library/Application Support/Magic Code/components/magic-engine service status|start|stop|switch|remove`。
+- **诊断与调试**：
+  - `magic --debug --log-level <error|warn|info|debug|trace>` / `magic --no-debug`：持久化保存调试开关与日志等级，并即时生效于运行中 Engine。
+  - 日志落盘于 `<magicBase>/logs/`（JSONL 结构化事件，不含对话正文与凭据）。
+
+## 4. 跨节点集群互联（如 MBP <-> Mac mini）
+
+集群互联允许本机 TUI 或 App 安全连接另一台机器上的 Magic Engine，直接在远端工作区浏览、创建或接回会话。
+
+- **安全机制**：双向质询签名握手 + ECDSA P-256 证书指纹钉扎（TLS）+ 一次性接入密钥；拓扑与凭据保存在 `<magicBase>/network.json`。固定监听端口默认 `0.0.0.0:47471`（端口被占用时不回退随机端口）。
+
+### MBP <-> Mac mini 配对步骤
+
+1. **在工作机（如 Mac mini）开启 Engine 与监听并导出邀请码**：
+   - 确认 Engine 在线：`magic engine start`
+   - 在 Mac mini 终端运行 `magic cluster`（或会话内 `/cluster`，亦支持离线操作 `network.json`）：
+     - `/cluster enable`（默认监听 `0.0.0.0:47471`，可用 `/cluster port <端口>` 修改）
+     - `/cluster export <Mac-mini-IP或Tailscale地址>:47471`（生成一次性邀请码，不含私钥）
+2. **在随身机（如 MBP）导入邀请码**：
+   - 在 MBP 终端运行 `magic cluster` 或会话内 `/cluster add`，依次填写：
+     - 对端地址：`host:port`（如 `100.64.0.12:47471`）
+     - 邀请码：粘贴 Mac mini 导出的邀请码（掩码输入，不落日志）
+     - 备注名（可选）：如 `mac-mini`
+   - 如需命令行非交互导入，可调用 `~/Library/Application Support/Magic Code/components/magic-engine`，并通过标准输入传入避免凭据出现在进程参数中：
+     `printf '%s' '<邀请码>' | ~/Library/Application\ Support/Magic\ Code/components/magic-engine cluster add --stdin --endpoint 100.64.0.12:47471 --label mac-mini`
+3. **验证连通性**：运行 `/cluster status` 或 `magic-engine cluster status`（调用上述组件路径），确认对端状态为 `在线`（`online`）。
+
+### 切换目标节点与远端工作区（`/target` 与 `--node`）
+
+- **终端内热切换**：
+  - `/target`：打开节点与工作区选择器（选择 `本机` 或在线对端节点，再选择候选工作区或输入自定义远端路径）。
+  - `/target <节点名|备注|前缀|节点ID> [远端路径]`：直切目标节点与工作区。
+  - `/target local [本机路径]`：切回本机节点。
+  - `/target status`：查看当前工作节点、远端/本机状态、工作区与链路状态。
+- **命令行直连启动**：
+  - `magic --node mac-mini --workspace ~/project`
+  - `magic --node mac-mini resume <会话ID>`
+- **跨节点配置与偏好边界**：切至远端节点后，模型供应商、MCP、规则、`config.json` 均使用**远端节点**的配置；TUI 主题、状态行、回车模式等 `preferences.json` 仍使用**入口本机**配置，且远端会话禁止远程修改目标机的 `/cluster` 拓扑。
+
+### 集群常见报错与排查
+
+| 状态 / 错误码 | 含义与处理方式 |
+| --- | --- |
+| `offline` / `reconnecting` | 对端 Engine 未启动、网络不可达或防火墙拦截端口 `47471`。在目标机确认 `magic engine status`，用 `/cluster reconnect [nodeId]` 重试 |
+| `AUTH_FAILED` | 接入密钥或签名核验失败（常见于对端重置了配对）。在对端重新 `/cluster export`，本机移除或重新导入邀请码 |
+| `IDENTITY_MISMATCH` / `TLS_VERIFICATION_FAILED` | 对端证书公钥与本地记录不一致或地址连错设备。确认 `host:port` 未接错机器，然后 `/cluster remove <nodeId>` 后重新导入最新邀请码 |
+| `SELF_CONNECTION` | 对端地址指向了当前节点自身，请修正 `/cluster edit <nodeId> <host:port>` |
+| `PROTOCOL_ERROR` | 双方 Engine 协议版本不兼容，请升级两端 `magic-engine` 至同协议版本 |
+| `STORE_UNAVAILABLE` | `<magicBase>/network.json` 损坏或权限异常，检查文件读写权限与 JSON 完整性 |
+| 需要彻底废除旧配对 | 执行 `/cluster reset-pairing` 轮换本机接入密钥并断开全部已配对连接 |
