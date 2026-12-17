@@ -1275,3 +1275,74 @@ describe('回执只在**真回来**之后（真实网关）', () => {
     }
   })
 })
+
+describe('disable-model-invocation 与用户 `/name` 直接展开', () => {
+  test('`disable-model-invocation: true`：隐藏出系统提示词、禁读主文、放行引用与用户 `/name` 显式展开', async () => {
+    const stage = makeStage()
+    try {
+      put(
+        stage.workspace,
+        '.magic/skills/deploy/SKILL.md',
+        '---\nname: deploy\ndescription: 发布生产服务\ndisable-model-invocation: true\n---\n\n发布主文：先检查健康状态，再看 references/checklist.md。\n',
+      )
+      put(stage.workspace, '.magic/skills/deploy/references/checklist.md', '清单内容：确认回滚点。')
+      put(stage.workspace, '.magic/skills/normal/SKILL.md', skillText('normal', '普通可见技能', '普通正文。'))
+
+      const deployPath = realSkill(stage, 'deploy')
+
+      // 1) 系统提示词仅包含 normal，不包含 deploy 与（来源 …）；静态前缀跨轮不变
+      const assembly = stage.assemble({
+        turns: [
+          { toolCalls: [{ name: 'skill', args: { name: 'deploy' } }] },
+          { toolCalls: [{ name: 'skill', args: { name: 'deploy', relative: 'references/checklist.md' } }] },
+          { text: '已确认' },
+        ],
+      })
+      const shell = attachShell(assembly.shell)
+
+      // skills.list 仍包含 deploy（供用户显式触发）
+      const catalog = await askSkills(shell)
+      expect(catalog.data.skills.map((row) => row.name)).toEqual(['deploy', 'normal'])
+
+      const done = waitIdle(shell, 1)
+      shell.send({
+        type: 'input.submit',
+        text: '/deploy 执行本次发布',
+        refs: [{ kind: 'skill', at: 0, marker: '/deploy', name: 'deploy', source: deployPath }],
+        ref: 'deploy-1',
+      })
+      await done
+      shell.dispose()
+
+      const requests = lastModel(stage).requests
+      const sys0 = requests[0]?.messages[0]?.role === 'system' ? requests[0].messages[0].content : ''
+      const sys1 = requests[1]?.messages[0]?.role === 'system' ? requests[1].messages[0].content : ''
+      expect(sys0).toBe(sys1)
+      expect(sys0).toContain('- `normal`：普通可见技能')
+      expect(sys0).not.toContain('（来源')
+      expect(sys0).not.toContain('`deploy`')
+      expect(sys0).not.toContain('发布生产服务')
+
+      // 用户消息直接展开了主文（不含 front-matter），且记录正文保持精简
+      const firstUser = textOfUser(requests[0]?.messages.find((m) => m.role === 'user'))
+      expect(firstUser).toContain('〔本次技能 · deploy〕\n发布主文：先检查健康状态，再看 references/checklist.md。\n\n〔技能完 · deploy〕')
+      expect(firstUser).not.toContain('disable-model-invocation')
+      expect(userRows(assembly)[0]?.content_text).toBe('/deploy 执行本次发布')
+
+      // 工具结果：主文调用被拒，配套引用放行
+      const results = eventsOfKind(shell.events, 'tool.result')
+      expect(results.map((event) => event.data.ok)).toEqual([false, true])
+      expect(requestText(stage, 2)).toContain('清单内容：确认回滚点。')
+
+      // 仅报一次 skill.used，且无 input.unread
+      const used = eventsOfKind(shell.events, 'skill.used')
+      expect(used).toHaveLength(1)
+      expect(used[0]?.data.skills.map((one) => one.name)).toEqual(['deploy'])
+      expect(eventsOfKind(shell.events, 'input.unread')).toEqual([])
+
+      assembly.close()
+    } finally {
+      stage.dispose()
+    }
+  })
+})

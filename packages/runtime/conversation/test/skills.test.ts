@@ -147,26 +147,37 @@ describe('送达：取主文', () => {
 // ══ 目录块 ═══════════════════════════════════════════════════════════
 
 describe('目录块', () => {
-  /**
-   * **行上不带技能目录的路径**（U58 收）：曾经「同名两个来源」才把目录补在行尾，
-   * 好让模型把目录交给 `skill` 工具的 `source` 参数指明取哪一份；同名只留一条之后，
-   * 那个参数与这一截一起收掉（`@magic/tools` 的 `skill-tool.ts`）——
-   * **名字就是完整的地址**，模型用 `{"name": "…"}` 取就够了。
-   *
-   * 来源那一句（`（来源 项目 .magic/skills）`）照旧留：它是「这一份从哪儿来」，
-   * 与同名与否无关（同块首那句「来自这个项目与这台机器」）。
-   */
-  test('行上只有名称 ＋ 描述 ＋ 来源；**不带技能目录路径**（模型按名字取）', () => {
+  test('行上只有名称 ＋ 描述；**不带来源后缀与目录路径**（模型按名字取）', () => {
     const body = renderSkillsBlock({ skills: [PDF], problems: [] })?.body ?? ''
 
-    expect(body).toContain('`pdf`')
-    expect(body).toContain('（来源 项目 .magic/skills）')
+    expect(body).toContain('- `pdf`：处理 PDF：抽文本、填表、合并')
+    expect(body).not.toContain('（来源')
     expect(body).not.toContain('/ws/.magic/skills/pdf')
+    expect(body).toContain('用户以 `/技能名` 显式点名时，该技能的正文会直接随那次交代展开在用户消息里')
 
     // 同名清单（真实来源给不出，这里只证明**块也不因为同名多印什么**）
     const same: Skill[] = [PDF, { ...PDF, path: '/home/me/.magic/skills/pdf', source: 'user' }]
     const twins = renderSkillsBlock({ skills: same, problems: [] })?.body ?? ''
     expect(twins).not.toContain('/home/me/.magic/skills/pdf')
+  })
+
+  test('`disableModelInvocation: true` 从 `## 可用技能` 过滤；全被过滤且无错时不接块', () => {
+    const hidden: Skill = { ...PDF, name: 'deploy', description: '发布生产环境', disableModelInvocation: true }
+
+    const mixed = renderSkillsBlock({ skills: [PDF, hidden], problems: [] })
+    expect(mixed?.body).toContain('`pdf`')
+    expect(mixed?.body).not.toContain('`deploy`')
+    expect(mixed?.body).not.toContain('发布生产环境')
+
+    expect(renderSkillsBlock({ skills: [hidden], problems: [] })).toBeUndefined()
+    expect(withSkillsCatalog(SYSTEM, { skills: [hidden], problems: [] })).toBe(SYSTEM)
+
+    const onlyBroken = renderSkillsBlock({
+      skills: [hidden],
+      problems: [{ path: '/ws/.magic/skills/broken', kind: 'error', message: '没有 SKILL.md' }],
+    })
+    expect(onlyBroken?.body).toContain('没能读进来的技能')
+    expect(onlyBroken?.body).not.toContain('以下技能是可用的专项做法')
   })
 
   test('坏的照报（`error`）· 取舍不报（`choice`）', () => {

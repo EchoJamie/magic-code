@@ -35,6 +35,10 @@
  * 「Magic 自身第一」用在这儿：`.magic/skills` 是主，`.agents/skills` 是**兼容入口**；
  * 用户点名的目录是补充（与 `ProjectRule.kind` 把 `source` 排最后同一条理由）。
  *
+ * **容错解析**：仅解析核心 `name` / `description` 与可选布尔 `disable-model-invocation`
+ * （缺省 `false`），其余上游扩展字段（`allowed-tools` / `user-invocable` / `license` /
+ * `metadata` 等）宽容忽略且不授予任何权限。
+ *
  * ## 同名只留一条（2026-09-25 用户定）
  *
  * **一个名字在发现结果里只出现一次。** 由头：同名技能**很可能是同一份**（项目里放了一份、
@@ -95,8 +99,6 @@ import { isInside } from './workspace.ts'
  * 数值本身是**实现级常量**（方向已有，量级归实现）。
  */
 type SkillLimits = {
-  /** 发现面的**份数上限**——超出的报成 `problems`（不静默丢，见 `collect`）。 */
-  readonly maxSkills: number
   /**
    * 发现时读 `SKILL.md` **头部**的字节上限——front-matter 落在这里面。
    *
@@ -122,7 +124,6 @@ type SkillLimits = {
  * 由作者拆到 `references/` 去（那正是规范推荐的做法）。
  */
 const DEFAULT_SKILL_LIMITS: SkillLimits = {
-  maxSkills: 64,
   maxMetadataBytes: 8 * 1024,
   maxFileBytes: 256 * 1024,
   maxMaterialChars: 20_000,
@@ -233,24 +234,16 @@ async function discover(options: SkillsOptions, limits: SkillLimits): Promise<Sk
    * 被盖住是产品按设计做的选择，不是「读不懂」那一类。
    */
   const kept = new Set<string>()
-  /** 到上限之后还剩几个没看——**如实计数并报出来**，不静默截。 */
-  let skipped = 0
 
   for (const at of sourceDirs(options)) {
     options.signal?.throwIfAborted()
     for (const candidate of (await childrenOf(at, problems, options.signal))) {
       options.signal?.throwIfAborted()
       if (seen.has(candidate.dir)) continue
-      // **先去重再判上限**：同一个实体经两处进来只算一个，不该占两个名额
       seen.add(candidate.dir)
 
-      if (skills.length >= limits.maxSkills) {
-        skipped += 1
-        continue
-      }
-
       options.signal?.throwIfAborted()
-    const one = (await readOne(candidate.dir, candidate.place, at, problems, limits))
+      const one = (await readOne(candidate.dir, candidate.place, at, problems, limits))
       // 读不懂的那一份**不占名字**：它没被认下，同名的下一份照样可以顶上来
       if (one === undefined) continue
       if (kept.has(one.name)) continue
@@ -258,17 +251,6 @@ async function discover(options: SkillsOptions, limits: SkillLimits): Promise<Sk
       kept.add(one.name)
       skills.push(one)
     }
-  }
-
-  if (skipped > 0) {
-    problems.push({
-      path: `skills 各来源`,
-      kind: 'error',
-      message:
-        `技能数量到了上限 ${limits.maxSkills}，另外 ${skipped} 个没再看——` +
-        `上限之外的那些**这一趟一个都没发现**（不是它们不存在）。` +
-        `要收窄的话，先把用不上的技能目录挪走。`,
-    })
   }
 
   return { skills, problems }
@@ -461,6 +443,16 @@ async function readOne(
     return undefined
   }
 
+  const disableModelInvocation = front.fields['disable-model-invocation']
+  if (disableModelInvocation !== undefined && typeof disableModelInvocation !== 'boolean') {
+    problems.push({
+      path: file,
+      kind: 'error',
+      message: '`disable-model-invocation` 须为布尔值（`true` 或 `false`）',
+    })
+    return undefined
+  }
+
   return {
     name,
     description,
@@ -468,6 +460,7 @@ async function readOne(
     source: at.source,
     origin: at.origin,
     label: sourceLabelOf(at.source, at.origin, name, place),
+    ...(disableModelInvocation === true ? { disableModelInvocation: true } : {}),
   }
 }
 

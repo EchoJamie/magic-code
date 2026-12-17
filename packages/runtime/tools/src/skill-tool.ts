@@ -70,7 +70,7 @@ const SKILL_PARAMETERS = {
   properties: {
     name: {
       type: 'string',
-      description: '技能名称——取系统提示词「可用技能」一节里列的那个名字',
+      description: '技能名称——取系统提示词「可用技能」一节里列的那个名字，或用户以 /技能名 显式触发的技能',
     },
     relative: {
       type: 'string',
@@ -118,6 +118,13 @@ export function defineSkillTool(skills: Skills): ToolDefinition {
       const target = (await resolve(skills, name, ctx.signal))
       if (typeof target === 'string') return refused(target)
 
+      if (relative === undefined && target.disableModelInvocation === true) {
+        return refused(
+          `技能「${name}」已设置 disable-model-invocation，禁止模型自主调用主文；` +
+          `须由用户通过 /${name} 显式触发（若用户已触发并需要读取配套文件，可传入 relative）`,
+        )
+      }
+
       const read: SkillRead =
         relative === undefined
           ? (await skills.readMain(target.name, target.path, ctx.signal))
@@ -148,16 +155,26 @@ async function resolve(
   skills: Skills,
   name: string,
   signal?: AbortSignal,
-): Promise<{ readonly name: string; readonly path: string } | string> {
+): Promise<{ readonly name: string; readonly path: string; readonly disableModelInvocation?: boolean } | string> {
   // **一次发现，两处用**（挑与报）——现扫本就是每次调用的代价，别为了报错再扫一遍
   const catalog = (await skills.discover(signal)).skills
   const found = catalog.find((skill) => skill.name === name)
-  if (found !== undefined) return { name, path: found.path }
+  if (found !== undefined) {
+    return {
+      name,
+      path: found.path,
+      ...(found.disableModelInvocation === true ? { disableModelInvocation: true } : {}),
+    }
+  }
 
-  const known = [...new Set(catalog.map((skill) => skill.name))]
+  if (catalog.length === 0) {
+    return `没有「${name}」这个技能——这台机器上这次一个技能都没发现（技能清单见系统提示词的「可用技能」一节）`
+  }
+
+  const known = [...new Set(catalog.filter((skill) => skill.disableModelInvocation !== true).map((skill) => skill.name))]
 
   return known.length === 0
-    ? `没有「${name}」这个技能——这台机器上这次一个技能都没发现（技能清单见系统提示词的「可用技能」一节）`
+    ? `没有「${name}」这个技能——当前没有可供模型自主调用的技能（技能清单见系统提示词的「可用技能」一节）`
     : `没有「${name}」这个技能。可用的有：${known.join(' · ')}`
 }
 

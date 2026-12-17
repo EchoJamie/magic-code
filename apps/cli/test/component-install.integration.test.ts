@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/contracts'
-import { installComponents, uninstallComponent, type ComponentInspector, type CopyVerifier } from '@magic/engine'
+import { installComponents, syncShippedSkills, uninstallComponent, type ComponentInspector, type CopyVerifier } from '@magic/engine'
 import { componentDirectory, readComponents } from '@magic/host'
 
 function ground() {
@@ -118,4 +118,85 @@ test('卸载按组件归属处理，保留 Engine、用户数据和外来命令'
     expect(readFileSync(join(data, 'config.json'), 'utf8')).toBe('{"retained":true}')
     expect(JSON.parse(readFileSync(selected, 'utf8'))).toEqual({ parent: g.home })
   } finally { g.close() }
+})
+
+test('syncShippedSkills 仅同步随装技能目录（替换旧版本并清理已删文件），保留用户自定义技能与隐藏文件', () => {
+  const root = realpathSync(mkdtempSync('/tmp/magic-skills-sync-'))
+  try {
+    const source = join(root, 'shipped')
+    const magicBase = join(root, 'home', '.magic')
+    const targetSkills = join(magicBase, 'skills')
+
+    // 预置用户自定义技能、旧版随装技能（含将被删除的旧文件）以及隐藏文件
+    mkdirSync(join(targetSkills, 'custom-user-skill'), { recursive: true })
+    writeFileSync(join(targetSkills, 'custom-user-skill', 'SKILL.md'), '---\nname: custom-user-skill\ndescription: user\n---\nuser body\n')
+    mkdirSync(join(targetSkills, 'shipped-a', 'references'), { recursive: true })
+    writeFileSync(join(targetSkills, 'shipped-a', 'SKILL.md'), 'old-version')
+    writeFileSync(join(targetSkills, 'shipped-a', 'references', 'stale.md'), 'should-be-removed')
+
+    // sourceDir 含两个技能目录与隐藏文件/普通文件（应忽略）
+    mkdirSync(join(source, 'shipped-a', 'references'), { recursive: true })
+    writeFileSync(join(source, 'shipped-a', 'SKILL.md'), 'new-version')
+    writeFileSync(join(source, 'shipped-a', 'references', 'guide.md'), 'fresh-guide')
+    mkdirSync(join(source, 'shipped-b'), { recursive: true })
+    writeFileSync(join(source, 'shipped-b', 'SKILL.md'), 'shipped-b')
+    writeFileSync(join(source, '.gitkeep'), '')
+    writeFileSync(join(source, 'README.txt'), 'not-a-dir')
+
+    syncShippedSkills(source, magicBase)
+
+    expect(readFileSync(join(targetSkills, 'shipped-a', 'SKILL.md'), 'utf8')).toBe('new-version')
+    expect(readFileSync(join(targetSkills, 'shipped-a', 'references', 'guide.md'), 'utf8')).toBe('fresh-guide')
+    expect(existsSync(join(targetSkills, 'shipped-a', 'references', 'stale.md'))).toBe(false)
+    expect(readFileSync(join(targetSkills, 'shipped-b', 'SKILL.md'), 'utf8')).toBe('shipped-b')
+    // 用户自定义目录完好无损，隐藏文件与非目录文件未被复制
+    expect(readFileSync(join(targetSkills, 'custom-user-skill', 'SKILL.md'), 'utf8')).toBe('---\nname: custom-user-skill\ndescription: user\n---\nuser body\n')
+    expect(existsSync(join(targetSkills, '.gitkeep'))).toBe(false)
+    expect(existsSync(join(targetSkills, 'README.txt'))).toBe(false)
+
+    // 不存在的 sourceDir 或空目录静默跳过，不报错也不破坏目标
+    syncShippedSkills(join(root, 'missing-source'), magicBase)
+    expect(existsSync(join(targetSkills, 'custom-user-skill', 'SKILL.md'))).toBe(true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('installComponents 从 payload/skills 与 Resources/skills 解析并同步随装技能，保留用户自定义目录', async () => {
+  // 1) payload/skills 路径（CLI tarball 形态）
+  const g1 = ground()
+  try {
+    mkdirSync(join(g1.home, '.magic', 'skills', 'user-own'), { recursive: true })
+    writeFileSync(join(g1.home, '.magic', 'skills', 'user-own', 'SKILL.md'), 'keep-me')
+    mkdirSync(join(g1.payload, 'skills', 'official-one'), { recursive: true })
+    writeFileSync(join(g1.payload, 'skills', 'official-one', 'SKILL.md'), 'official-v1')
+
+    await installComponents({ ...g1, profile: 'terminal' }, g1.inspect)
+    expect(readFileSync(join(g1.home, '.magic', 'skills', 'official-one', 'SKILL.md'), 'utf8')).toBe('official-v1')
+    expect(readFileSync(join(g1.home, '.magic', 'skills', 'user-own', 'SKILL.md'), 'utf8')).toBe('keep-me')
+  } finally {
+    g1.close()
+  }
+
+  // 2) ../Resources/skills 路径（macOS App bundle 形态：Contents/Helpers + Contents/Resources/skills）
+  const root2 = realpathSync(mkdtempSync('/tmp/magic-app-install-'))
+  try {
+    const home = join(root2, 'home')
+    const contents = join(root2, 'Magic Code.app', 'Contents')
+    const payload = join(contents, 'Helpers')
+    const resourcesSkills = join(contents, 'Resources', 'skills')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(payload, { recursive: true })
+    mkdirSync(join(resourcesSkills, 'app-shipped'), { recursive: true })
+    writeFileSync(join(resourcesSkills, 'app-shipped', 'SKILL.md'), 'from-app-bundle')
+    for (const kind of ['engine', 'cli']) {
+      writeFileSync(join(payload, `magic-${kind}`), kind === 'engine' ? '#!/bin/sh\nprintf \'{"state":"stopped"}\\n\'\n' : 'controlled-cli', { mode: 0o755 })
+    }
+    const inspect: ComponentInspector = async (_path, component) => ({ component, version: SOFTWARE_VERSION, protocol: NATIVE_PROTOCOL })
+
+    await installComponents({ home, payload, profile: 'app' }, inspect)
+    expect(readFileSync(join(home, '.magic', 'skills', 'app-shipped', 'SKILL.md'), 'utf8')).toBe('from-app-bundle')
+  } finally {
+    rmSync(root2, { recursive: true, force: true })
+  }
 })

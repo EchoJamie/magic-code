@@ -793,7 +793,9 @@ export type SkillSource = 'project' | 'user' | 'configured'
  *
  * **格式依据**＝Agent Skills 规范（`SKILL.md`：YAML front-matter 的 `name` / `description`
  * ＋ Markdown 正文）。**Magic 定义选择、权限与生命周期，外部格式只作适配**——
- * 故上游的 `allowed-tools` 等扩展**一个都不进这里**：它们不授予 Magic 的任何权限。
+ * `disable-model-invocation` 控制模型是否可主动发现并调用该技能（缺省 `false`）；
+ * 上游的 `allowed-tools` / `user-invocable` / `license` / `metadata` 等扩展字段宽容忽略，
+ * 不授予 Magic 的任何权限。
  */
 export type Skill = {
   /**
@@ -833,6 +835,8 @@ export type Skill = {
    * `@magic/resources` 的 `sourceLabelOf`。
    */
   readonly label: string
+  /** 是否禁止模型自主调用（`disable-model-invocation`，缺省 `false`）；仍可通过用户 `/name` 显式触发。 */
+  readonly disableModelInvocation?: boolean
 }
 
 /**

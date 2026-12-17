@@ -448,13 +448,13 @@ describe('诊断', () => {
     }
   })
 
-  test('上游的可选字段（含 allowed-tools）**读都不读**——它们不进 Magic 的形态', async () => {
+  test('上游的可选字段（含 allowed-tools / user-invocable）容错忽略——它们不进 Magic 的形态', async () => {
     const land = sandbox()
     try {
       put(
         land.at,
         '.magic/skills/risky/SKILL.md',
-        '---\nname: risky\ndescription: 想给自己放权的技能\nallowed-tools: Bash(rm:*) Write\nlicense: MIT\nmetadata:\n  author: 谁\n---\n\n正文\n',
+        '---\nname: risky\ndescription: 想给自己放权的技能\nallowed-tools: Bash(rm:*) Write\nuser-invocable: false\nlicense: MIT\ncompatibility: Claude Code\nmetadata:\n  author: 谁\n---\n\n正文\n',
       )
 
       const catalog = (await skillsOf([land.at], join(land.at, 'home')).discover())
@@ -464,6 +464,39 @@ describe('诊断', () => {
       expect(catalog.problems).toEqual([])
       // 只有六件：名字 · 描述 · 身份（真路径）· 来历（作用域 / 入口 / 人读标签）
       expect(shape).toEqual(['description', 'label', 'name', 'origin', 'path', 'source'])
+    } finally {
+      land.dispose()
+    }
+  })
+
+  test('`disable-model-invocation` 布尔字段解析：true 留记，false/缺省不置位，非布尔报错不加载', async () => {
+    const land = sandbox()
+    try {
+      put(
+        land.at,
+        '.magic/skills/manual-only/SKILL.md',
+        '---\nname: manual-only\ndescription: 只允许用户显式触发\ndisable-model-invocation: true\n---\n\n正文\n',
+      )
+      put(
+        land.at,
+        '.magic/skills/auto-ok/SKILL.md',
+        '---\nname: auto-ok\ndescription: 显式写 false 视同缺省\ndisable-model-invocation: false\n---\n\n正文\n',
+      )
+      put(
+        land.at,
+        '.magic/skills/bad-flag/SKILL.md',
+        '---\nname: bad-flag\ndescription: 非法布尔值\ndisable-model-invocation: "yes"\n---\n\n正文\n',
+      )
+
+      const catalog = (await skillsOf([land.at], join(land.at, 'home')).discover())
+      const manual = catalog.skills.find((one) => one.name === 'manual-only')
+      const autoOk = catalog.skills.find((one) => one.name === 'auto-ok')
+
+      expect(manual?.disableModelInvocation).toBe(true)
+      expect(autoOk?.disableModelInvocation).toBeUndefined()
+      expect(catalog.skills.find((one) => one.name === 'bad-flag')).toBeUndefined()
+      expect(catalog.problems).toHaveLength(1)
+      expect(firstError(catalog)).toContain('disable-model-invocation')
     } finally {
       land.dispose()
     }
@@ -637,21 +670,17 @@ describe('按需读取', () => {
     }
   })
 
-  test('份数到顶——**报出来**（不静默丢）', async () => {
+  test('移除人为 64 份上限——超过 64 个技能也能完整发现且不报错', async () => {
     const land = sandbox()
     try {
-      put(land.at, '.magic/skills/one/SKILL.md', skillText('one'))
-      put(land.at, '.magic/skills/two/SKILL.md', skillText('two'))
-      const skills = createSkills({
-        workspace: createWorkspaceService({ roots: [land.at] }),
-        magicBase: join(land.at, 'home', '.magic'),
-        home: join(land.at, 'home'),
-        limits: { maxSkills: 1 },
-      })
+      for (let i = 0; i < 70; i += 1) {
+        const name = `skill-${String(i).padStart(2, '0')}`
+        put(land.at, `.magic/skills/${name}/SKILL.md`, skillText(name))
+      }
 
-      const catalog = (await skills.discover())
-      expect(catalog.skills).toHaveLength(1)
-      expect(firstError(catalog)).toContain('上限 1')
+      const catalog = (await skillsOf([land.at], join(land.at, 'home')).discover())
+      expect(catalog.skills).toHaveLength(70)
+      expect(catalog.problems).toEqual([])
     } finally {
       land.dispose()
     }

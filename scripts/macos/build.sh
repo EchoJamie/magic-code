@@ -32,7 +32,7 @@ trap cleanup EXIT
 python3 - "$TEMP/inputs.json" <<'PY'
 import hashlib, json, pathlib, sys
 patterns = ['packages/*/src/**/*', 'packages/*/package.json', 'packages/*/*/src/**/*', 'packages/*/*/package.json', 'apps/*/src/**/*', 'apps/*/package.json', 'apps/macos/MagicCode/**/*',
-            'apps/macos/MagicCode.xcodeproj/**/*', 'scripts/macos/build*', 'scripts/check-bun-version.sh', 'patches/*.patch',
+            'apps/macos/MagicCode.xcodeproj/**/*', 'skills/**/*', 'scripts/macos/build*', 'scripts/check-bun-version.sh', 'patches/*.patch',
             '.bun-version', '.tool-versions', 'bun.lock', 'package.json', 'tsconfig.json', 'bunfig.toml']
 inputs = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for pattern in patterns for p in pathlib.Path('.').glob(pattern) if p.is_file()}
 pathlib.Path(sys.argv[1]).write_text(json.dumps([patterns, inputs]))
@@ -51,6 +51,13 @@ ditto "$OUTPUT/DerivedData/Build/Products/$CONFIGURATION/$NAME.app" "$APP"
 mkdir -p "$APP/Contents/Helpers"
 cp "$TEMP/components/magic-cli" "$TEMP/components/magic-engine" "$APP/Contents/Helpers/"
 bun scripts/macos/build-settings-data.ts "$APP/Contents/Resources/settings-data.json"
+if [[ -d "$ROOT/skills" ]]; then
+  while IFS= read -r -d '' skill_dir; do
+    [[ -d "$skill_dir" ]] || continue
+    mkdir -p "$APP/Contents/Resources/skills"
+    cp -R -L "$skill_dir" "$APP/Contents/Resources/skills/$(basename "$skill_dir")"
+  done < <(find "$ROOT/skills" -mindepth 1 -maxdepth 1 ! -name '.*' -print0)
+fi
 /usr/libexec/PlistBuddy -c "Set :MagicProtocolVersion $PROTOCOL" "$APP/Contents/Info.plist"
 codesign --force --options runtime --entitlements "$ROOT/apps/macos/MagicCode/Resources/MagicCode.entitlements" --timestamp=none --sign "$IDENTITY" "$APP"
 python3 - "$TEMP/inputs.json" <<'PY'

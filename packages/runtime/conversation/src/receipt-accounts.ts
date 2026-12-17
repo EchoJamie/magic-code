@@ -111,33 +111,32 @@ function identityOf(skill: UsedSkill): string {
 }
 
 /**
- * **一次交代里「引用了、但没被读过」的那几份**（U63）。
+ * **一次交代里「引用了、但没被读过」的那几份**（U63）——仅追踪 `@文件` / `@目录`。
  *
  * ## 认「读过」的判据是结构化的，不是比字符串
  *
- * 两处证据，各按各自的身份：
- * - **技能**——工具结果上那一位 `skill.name`（`ToolResult.skill`，U33 起就有的那条通道）；
- * - **文件 / 目录**——工具结果上的**落点**（`ToolResult.read`：已归位的真路径 ＋ 读多宽）。
+ * **文件 / 目录**——工具结果上的**落点**（`ToolResult.read`：已归位的真路径 ＋ 读多宽）。
  *
  * ⚠️ **为什么不让对话域拿模型的原话去比**：模型给的是相对写法（`src/login.ts`），
  * 材料记的是真路径（`/ws/src/login.ts`）——中间那一步归位只有沙箱那一层做得对。
  * 靠字符串比对的话，改个写法就认不出（错向「说它没读」——一句当场为假的话）。
  *
- * ## 只看那几份「自读」的
+ * ## 只看那几份「自读」的 `@文件` / `@目录`
  *
- * 图片、以及工作区外那份只读附件**照旧引用即进**（它们的条目里带着正文）——
- * 那几份随请求展开，没有「读没读」这回事，不进这份账。
+ * 用户显式 `/技能名`、图片、以及工作区外那份只读附件**直接随请求展开**——
+ * 没有「引用了却没读」这回事，不进这份账。
  *
  * ## 一份材料被同一句话引用两次
  *
- * 按**身份**记（技能是名字、文件是目录是那一条真路径），故同一份读一次就算读过
+ * 按**身份**记（文件或目录是那一条真路径），故同一份读一次就算读过
  * （设计：「重复引用也不能因按身份去重而丢掉出现位置」说的是**位置**，账是另一回事）；
  * 报出来时按 `marker` 去重，免得同一串字在那一行里出现两遍。
  */
 export function createMaterialWatch(refs: readonly InputRefEntry[]): MaterialWatch {
-  // 自读那一份＝没有条目正文的那几支（见契约 `InputRefEntry`：正文在＝引用即进）
+  // 自读那一份＝没有条目正文的 `@文件` / `@目录`（技能已随请求直接展开，不进未读账）
   const watched = refs.filter(
-    (ref): ref is TextRefEntry => ref.kind !== 'image' && ref.text === undefined,
+    (ref): ref is Exclude<TextRefEntry, { kind: 'skill' }> =>
+      ref.kind !== 'image' && ref.kind !== 'skill' && ref.text === undefined,
   )
   const done = new Set<string>()
 
@@ -145,14 +144,10 @@ export function createMaterialWatch(refs: readonly InputRefEntry[]): MaterialWat
     see(outcome): void {
       if (!outcome.ok) return
 
-      // 技能——身份由工具交回（名字即完整地址，同名在发现那一层已只剩一条）
-      if (outcome.skill !== undefined) done.add(skillKey(outcome.skill.name))
-
       const at = outcome.read
       if (at === undefined) return
 
       for (const ref of watched) {
-        if (ref.kind === 'skill') continue
         if (touched(ref.source, at)) done.add(placeKey(ref.source))
       }
     },
@@ -160,22 +155,13 @@ export function createMaterialWatch(refs: readonly InputRefEntry[]): MaterialWat
     unread(): readonly string[] {
       const markers: string[] = []
       for (const ref of watched) {
-        if (done.has(identityKeyOf(ref))) continue
+        if (done.has(placeKey(ref.source))) continue
         if (!markers.includes(ref.marker)) markers.push(ref.marker)
       }
 
       return markers
     },
   }
-}
-
-/** 一份材料的身份键——技能按名字，文件 / 目录按那条真路径（两处都用整串比，不拼前缀误伤）。 */
-function identityKeyOf(ref: TextRefEntry): string {
-  return ref.kind === 'skill' ? skillKey(ref.name) : placeKey(ref.source)
-}
-
-function skillKey(name: string): string {
-  return `skill\0${name}`
 }
 
 function placeKey(source: string): string {

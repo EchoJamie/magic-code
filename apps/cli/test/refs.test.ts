@@ -127,12 +127,7 @@ test.each([false, true])('真实受理回执与持久消费一致：提供引用
 // ══ 工单的示例场景 ════════════════════════════════════════════════════
 
 describe('「先读 @需求.md，再按 /review 检查 @src/login.ts」', () => {
-  /**
-   * ⚠️ **本组 U63 改判**：三支（文件 / 目录 / 技能）的送达方式从「引用即进」（正文随请求
-   * 展开在那一处引用之后）改成「**模型按需自读**」——请求里只有引用那几个字，正文由模型
-   * 自己用 `read` / `ls` / `skill` 去取。故下面断的是「**一个字都没展开**」＋「**收了尾**」。
-   */
-  test('从真实输入到模型请求：引用原样留在句子里，三份正文一个都没展开', async () => {
+  test('从真实输入到模型请求：@文件留在原位自读，用户显式 /技能 直接展开且不报未读', async () => {
     const stage = makeStage()
     try {
       put(stage.workspace, '需求.md', '要求：先看登录逻辑。')
@@ -156,35 +151,37 @@ describe('「先读 @需求.md，再按 /review 检查 @src/login.ts」', () => 
       await sendAndWait(shell, { text, refs, ref: 'draft-1' })
       shell.dispose()
 
-      // —— 模型请求：那句原话**整句连着**，三份材料一个字都不在里面 ——
+      // —— 模型请求：@文件不展开；/review 的正文（无 front-matter）直接展开在原位 ——
       const said = userText(stage, 0)
-      expect(said).toContain(text) // 引用留在原位——它是用户表达的一部分
+      expect(said).toContain('先读 @需求.md，再按 /review\n〔本次技能 · review〕\n逐条核对清单。\n〔技能完 · review〕\n 检查 @src/login.ts')
+      expect(said).not.toContain('description: 检查改动')
       expect(said).not.toContain('要求：先看登录逻辑。')
-      expect(said).not.toContain('逐条核对清单。')
       expect(said).not.toContain('export const login = () => 1')
 
-      // —— 真记录：位置 ＋ 身份在，**正文不在**（它由模型自己取，落在工具条目里）——
+      // —— 真记录：文件无正文（自读），技能保留去掉 front-matter 的正文 ——
       const rows = userRows(assembly)
       expect(rows).toHaveLength(1)
+      expect(rows[0]?.content_text).toBe(text)
       const payload = payloadOf(rows[0] as { payload: string | null })
-      expect(payload.refs?.map((ref) => [ref.kind, ref.at, ref.marker])).toEqual([
-        ['file', 3, '@需求.md'],
-        ['skill', 13, '/review'],
-        ['file', 26, '@src/login.ts'],
+      expect(payload.refs?.map((ref) => [ref.kind, ref.at, ref.marker, ref.text])).toEqual([
+        ['file', 3, '@需求.md', undefined],
+        ['skill', 13, '/review', '逐条核对清单。'],
+        ['file', 26, '@src/login.ts', undefined],
       ])
-      expect(payload.refs?.every((ref) => ref.text === undefined)).toBe(true)
       expect(payload.refs?.[0]?.source).toBe(need)
       expect(payload.refs?.[1]?.source).toBe(review) // 技能那一份取自**读回来的**那一份
       expect(payload.refs?.[2]?.source).toBe(login)
-      // **没有技能时一字不多**的旧形也不在了：这一条只写 `refs`
       expect(rows[0]?.payload).not.toContain('"skills"')
 
-      // —— 收束时**说了话**（工单第 3 条）：模型一个工具都没调 ⇒ 三份都没读 ——
+      // —— 已直接展开的技能上报 skill.used；未读账仅报未读的 @文件 ——
+      const used = shell.events.filter((event) => event.kind === 'skill.used')
+      expect(used).toHaveLength(1)
+      expect(used[0]?.kind === 'skill.used' && used[0].data.skills.map((one) => one.name)).toEqual(['review'])
+
       const unread = shell.events.filter((event) => event.kind === 'input.unread')
       expect(unread).toHaveLength(1)
       expect(unread[0]?.kind === 'input.unread' && unread[0].data.markers).toEqual([
         '@需求.md',
-        '/review',
         '@src/login.ts',
       ])
     } finally {
@@ -532,10 +529,11 @@ describe('输入历史：召回整份草稿，重新提交时才读当前材料'
       await until(() => lastModel(stage).requests.length >= 1, '第一次模型请求')
 
       const first = userText(stage, 0)
-      // 引用留在原位（那一句原话逐字在），而**正文一个都没展开**（U63：按需自读）
-      expect(first).toContain('先读 @a.txt，再按 /review 检查')
+      // @文件不展开；/review 直接展开正文在原位
+      expect(first).toContain('先读 @a.txt，再按 /review')
+      expect(first).toContain('逐条核对清单。')
+      expect(first).toContain(' 检查')
       expect(first).not.toContain('第一版')
-      expect(first).not.toContain('逐条核对清单。')
 
       // —— 改源文件：**已发送的那一份**不该被改写 ——
       put(stage.workspace, 'a.txt', '第二版')
@@ -566,25 +564,25 @@ describe('输入历史：召回整份草稿，重新提交时才读当前材料'
       await until(() => lastModel(stage).requests.length >= 2, '第二次模型请求')
       await until(() => userRows(assembly).length === 2, '第二条条目落账')
 
-      // ① 实际模型输入：召回回来的那一句**逐字在**（正文与引用都在原处），正文仍不展开
+      // ① 实际模型输入：召回回来的那一句在，@文件仍不展开，/review 照旧直接展开
       const second = lastUserText(stage, 1)
       expect(second).toContain('再看一遍')
       expect(second).toContain('@a.txt')
       expect(second).toContain('/review')
+      expect(second).toContain('逐条核对清单。')
       expect(second).not.toContain('第一版')
       expect(second).not.toContain('第二版')
-      expect(second).not.toContain('逐条核对清单。')
 
       // ② 记录：两笔各自留着**自己的那一处引用**（位置 ＋ 身份），历史不被改写
       const rows = userRows(assembly)
       const [one, two] = rows.map((row) => payloadOf(row as { payload: string | null }))
       expect(one?.refs?.map((ref) => [ref.kind, ref.at, ref.marker, ref.text])).toEqual([
         ['file', 3, '@a.txt', undefined],
-        ['skill', 13, '/review', undefined],
+        ['skill', 13, '/review', '逐条核对清单。'],
       ])
       expect(two?.refs?.map((ref) => [ref.kind, ref.at, ref.marker, ref.text])).toEqual([
         ['file', 3, '@a.txt', undefined],
-        ['skill', 13, '/review', undefined],
+        ['skill', 13, '/review', '逐条核对清单。'],
       ])
       // 技能那一处的身份取自**读回来的那一份**（两次都一样）
       expect(one?.refs?.[1]?.source).toBe(two?.refs?.[1]?.source)
@@ -863,17 +861,18 @@ describe('自读：账认得出「读了哪一份」', () => {
     }
   })
 
-  test('技能：显式引用**不再随请求展开**；模型读了才回「本次使用技能」', async () => {
+  test('技能：显式 /review 直接展开在用户消息并报 skill.used，不进未读账；仍可再用 skill 工具读引用', async () => {
     const stage = makeStage()
     try {
       put(
         stage.workspace,
         '.magic/skills/review/SKILL.md',
-        '---\nname: review\ndescription: 检查改动\n---\n\n逐条核对清单。',
+        '---\nname: review\ndescription: 检查改动\n---\n\n逐条核对清单。参考 references/checklist.md。',
       )
+      put(stage.workspace, '.magic/skills/review/references/checklist.md', '细节清单：检查边界与测试。')
       const review = realpathSync(join(stage.workspace, '.magic/skills/review'))
 
-      // ① 模型**不读**：正文不进请求，回执一条都不发，收束时说「没读」
+      // ① 用户显式 /review：无需模型调 skill 主文，正文直接展开在用户消息，回执报一次，且不报 input.unread
       const quiet = stage.assemble({ turns: [{ text: '好' }] })
       const shellA = attachShell(quiet.shell)
       await sendAndWait(shellA, {
@@ -883,13 +882,15 @@ describe('自读：账认得出「读了哪一份」', () => {
       })
       shellA.dispose()
 
-      expect(userText(stage, 0)).not.toContain('逐条核对清单。')
-      expect(shellA.events.filter((event) => event.kind === 'skill.used')).toEqual([])
-      expect(unreadOf(shellA.events)).toEqual(['/review'])
+      expect(userText(stage, 0)).toContain('〔本次技能 · review〕\n逐条核对清单。参考 references/checklist.md。\n〔技能完 · review〕')
+      const usedA = shellA.events.filter((event) => event.kind === 'skill.used')
+      expect(usedA).toHaveLength(1)
+      expect(usedA[0]?.kind === 'skill.used' && usedA[0].data.skills.map((one) => one.name)).toEqual(['review'])
+      expect(unreadOf(shellA.events)).toEqual([])
 
-      // ② 模型**读了**（真走 `skill` 工具）：下一趟请求里才有正文，回执照说
+      // ② 再读配套引用（relative）：引用正文进工具结果，且 skill.used 不重复报第二遍
       const loud = stage.assemble({
-        turns: [{ toolCalls: [{ name: 'skill', args: { name: 'review' } }] }, { text: '照它做' }],
+        turns: [{ toolCalls: [{ name: 'skill', args: { name: 'review', relative: 'references/checklist.md' } }] }, { text: '照它做' }],
       })
       const shellB = attachShell(loud.shell)
       await sendAndWait(shellB, {
@@ -899,18 +900,16 @@ describe('自读：账认得出「读了哪一份」', () => {
       })
       shellB.dispose()
 
-      // 正文落在**工具那一趟**（模型自己取回来的那份）
       const messages = lastModel(stage).requests[1]?.messages ?? []
       const toolText = messages
         .filter((message) => message.role === 'tool')
         .map((message) => ('output' in message ? message.output : ''))
         .join('\n')
-      expect(toolText).toContain('逐条核对清单。')
+      expect(toolText).toContain('细节清单：检查边界与测试。')
 
-      const used = shellB.events.filter((event) => event.kind === 'skill.used')
-      expect(used).toHaveLength(1)
-      expect(used[0]?.kind === 'skill.used' && used[0].data.skills.map((one) => one.name)).toEqual(['review'])
-      // 读了就不报「没读」
+      const usedB = shellB.events.filter((event) => event.kind === 'skill.used')
+      expect(usedB).toHaveLength(1)
+      expect(usedB[0]?.kind === 'skill.used' && usedB[0].data.skills.map((one) => one.name)).toEqual(['review'])
       expect(unreadOf(shellB.events)).toEqual([])
     } finally {
       stage.dispose()

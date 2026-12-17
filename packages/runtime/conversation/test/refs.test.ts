@@ -25,9 +25,12 @@ import type {
   Skills,
 } from '@magic/contracts'
 import { makeFauxRecords } from '@magic/faux'
+import { agentLoop } from '../src/agent-loop.ts'
 import { assembleContext, inlineOf, refsPayloadOf } from '../src/context.ts'
 import type { TextRefEntry } from '../src/context.ts'
+import { createMaterialWatch } from '../src/receipt-accounts.ts'
 import { createRefDelivery } from '../src/refs.ts'
+import { makeLoopRuntime, makeStage } from './support/harness.ts'
 
 const AT = 1_700_000_000_000
 const SYSTEM = '## 身份\n你是 Magic Code。'
@@ -126,10 +129,10 @@ describe('送达：按位置取齐', () => {
       ['file', 21, '@src/login.ts'],
     ])
 
-    // **正文不随引用落账**（U63 · 送达方式按类型分）：这三支都是「模型按需自读」，
-    // 取这一趟是为了**校验**（三份都取到了，故这一条跑得下去）——正文由模型自己用工具取，
-    // 落在工具条目里。留存的是**位置 ＋ 身份**（下方那几件）。
-    expect(loaded.refs.every((ref) => textOfRef(ref) === undefined)).toBe(true)
+    // **文件保持自读（无正文），用户显式技能直接保留去掉 front-matter 的正文**
+    expect(textOfRef(loaded.refs[0])).toBeUndefined()
+    expect(textOfRef(loaded.refs[1])).toBe('逐条核对清单。')
+    expect(textOfRef(loaded.refs[2])).toBeUndefined()
 
     // 技能名与来源**取读回来的那一份**（外壳带过来的只是正文里那几个字）
     const skill = loaded.refs[1]
@@ -624,5 +627,46 @@ describe('图片引用：字节落 blob，装配成图像部件', () => {
 
     // 抛（不是「少一张图照跑」）——调用方按「这一轮出错」处置
     await expect(assembleContext({ records, session: 's1', systemPrompt: SYSTEM })).rejects.toThrow()
+  })
+})
+
+describe('显式 /skill 直接展开：未读账仅追 @文件/@目录，回执走 selected 通道', () => {
+  test('createMaterialWatch 忽略 skill 引用，仅追踪 @file 与 @dir', () => {
+    const watch = createMaterialWatch([
+      { kind: 'file', at: 0, marker: '@a.ts', source: '/ws/a.ts', label: 'a.ts' },
+      { kind: 'dir', at: 6, marker: '@src/', source: '/ws/src', label: 'src' },
+      { kind: 'skill', at: 12, marker: '/review', name: 'review', source: REVIEW.path, label: REVIEW.label },
+    ])
+
+    expect(watch.unread()).toEqual(['@a.ts', '@src/'])
+    watch.see({ ok: true, text: 'ok', content: { text: 'ok' }, read: { path: '/ws/a.ts', covers: 'exact' } })
+    expect(watch.unread()).toEqual(['@src/'])
+  })
+
+  test('agentLoop 对用户 /review 直接展开在用户消息并报 skill.used（仅一次），静态系统前缀不变', async () => {
+    const stage = makeStage({ turns: [{ text: '已完成检查' }] })
+    const runtime = makeLoopRuntime(stage, {
+      refs: createRefDelivery({ skills: stubSkills() }),
+    })
+
+    const outcome = await agentLoop(
+      runtime,
+      { text: '请按 /review 看看', refs: [skillRef(3, '/review')] },
+      new AbortController().signal,
+    )
+
+    expect(outcome).toBe('settled')
+    expect(stage.gateway.requests).toHaveLength(1)
+    const req = stage.gateway.requests[0]!
+    expect(req.messages[0]).toEqual({ role: 'system', content: runtime.systemPrompt })
+    const userText = textOfUser(req.messages.find((one) => one.role === 'user'))
+    expect(userText).toContain('〔本次技能 · review〕\n逐条核对清单。\n〔技能完 · review〕')
+    expect(stage.sink.events.filter((e) => e.kind === 'input.unread')).toEqual([])
+
+    const used = stage.sink.events.filter((e) => e.kind === 'skill.used')
+    expect(used).toHaveLength(1)
+    if (used[0]?.kind === 'skill.used') {
+      expect(used[0].data.skills).toEqual([{ name: 'review', source: REVIEW.path, label: REVIEW.label }])
+    }
   })
 })

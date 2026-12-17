@@ -50,12 +50,14 @@
 
 import {
   parseMcpToolName,
+  type InputRefEntry,
   type ModelErrorTier,
   type ModelResult,
   type RecordId,
   type StepId,
   type ToolSpec,
   type TurnEndReason,
+  type UsedSkill,
   type UserInput,
 } from '@magic/contracts'
 import { appendTextEntry, appendToolResultEntry, toolOutcomeOf, type ToolOutcome } from './entries.ts'
@@ -127,9 +129,15 @@ export async function agentLoop(
   if(signal.aborted)return 'aborted'
   const prepared = await prepareInput(runtime, input, accepted, signal)
   if (prepared === undefined) return 'rejected'
-  const announce = createAnnouncer(runtime, prepared.skills)
+  const selectedSkills: readonly UsedSkill[] = [
+    ...prepared.skills,
+    ...prepared.refs
+      .filter((ref): ref is Extract<InputRefEntry, { kind: 'skill' }> => ref.kind === 'skill' && ref.text !== undefined)
+      .map((ref) => ({ name: ref.name, source: ref.source, label: ref.label })),
+  ]
+  const announce = createAnnouncer(runtime, selectedSkills)
 
-  // **这一轮引用了、却还没被读过的**（U63）——收束时报一声（见 `finish`）。
+  // **这一轮引用了、却还没被读过的**（`@文件`/`@目录`）——收束时报一声（见 `finish`）。
   const watch = createMaterialWatch(prepared.refs)
   const inputFrom = prepared.entry ?? ((await runtime.records.readEntriesBack(runtime.session, undefined, 1)).at(-1)?.id ?? 0) + 1
 

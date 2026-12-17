@@ -141,4 +141,39 @@ describe('skill 工具', () => {
     expect((await run(port, { name: 'pdf', relative: 7 })).output).toContain('relative')
     expect(asked).toEqual([])
   })
+
+  test('`disableModelInvocation: true` 的技能拒绝读主文（`relative` 缺省），但允许读取配套引用', async () => {
+    const disabled: Skill = {
+      ...PDF,
+      name: 'deploy',
+      path: '/sk/deploy',
+      disableModelInvocation: true,
+    }
+    const { port, asked } = stubSkills([PDF, disabled], (_name, _path, relative) =>
+      relative === undefined
+        ? { ok: true, material: { skill: disabled, text: '不应读出的主文' } }
+        : { ok: true, material: { skill: disabled, text: '部署检查清单' } },
+    )
+
+    const blocked = await run(port, { name: 'deploy' })
+    expect(blocked.ok).toBe(false)
+    expect(blocked.output).toContain('disable-model-invocation')
+    expect(asked).toEqual([])
+
+    const ref = await run(port, { name: 'deploy', relative: 'references/checklist.md' })
+    expect(ref.ok).toBe(true)
+    expect(ref.output).toContain('部署检查清单')
+    expect('skill' in ref ? ref.skill : undefined).toBeUndefined()
+    expect(asked).toEqual(['ref:deploy@/sk/deploy/references/checklist.md'])
+
+    // 报错列表不泄露已禁用模型自主调用的技能名
+    const miss = await run(port, { name: 'nope' })
+    expect(miss.ok).toBe(false)
+    expect(miss.output).toContain('pdf')
+    expect(miss.output).not.toContain('deploy')
+
+    const allDisabled = await run(stubSkills([disabled]).port, { name: 'nope' })
+    expect(allDisabled.ok).toBe(false)
+    expect(allDisabled.output).toContain('没有可供模型自主调用的技能')
+  })
 })

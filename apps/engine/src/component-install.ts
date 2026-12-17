@@ -1,8 +1,8 @@
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, type Dirent } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { NATIVE_PROTOCOL, SOFTWARE_VERSION, type HostDiscovery } from '@magic/contracts'
+import { NATIVE_PROTOCOL, SOFTWARE_VERSION, resolveMagicHome, type HostDiscovery } from '@magic/contracts'
 import { acquireFileLock } from '@magic/state'
 import { componentDirectory, componentSource, privateDirectory, readComponents, readJSON, writePrivateJSON, type Components } from '@magic/host'
 import { acquireServiceLock, controlService } from '@magic/host'
@@ -74,6 +74,52 @@ export async function uninstallComponent(homePath: string, kind: ComponentKind, 
       // Engine 的安装位置保留为缺失目标，客户端准确报告未安装，后续安装沿原位置修复。
     } finally { release() }
   } finally { lock.release() }
+}
+
+/**
+ * 将随装技能目录（`sourceDir`）中的非隐藏技能子目录同步到 `<magicBase>/skills/<name>`。
+ * 只覆盖/替换 `sourceDir` 中存在的同名技能目录，绝不触碰用户自定义的其他目录。
+ */
+export function syncShippedSkills(sourceDir: string, magicBase: string): void {
+  let entries: Dirent[]
+  try {
+    if (!statSync(sourceDir).isDirectory()) return
+    entries = readdirSync(sourceDir, { withFileTypes: true })
+  } catch {
+    return
+  }
+
+  const skillNames: string[] = []
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue
+    try {
+      if (statSync(join(sourceDir, entry.name)).isDirectory()) skillNames.push(entry.name)
+    } catch {
+      // 忽略坏软链等不可读项
+    }
+  }
+  if (skillNames.length === 0) return
+
+  const targetRoot = join(magicBase, 'skills')
+  mkdirSync(targetRoot, { recursive: true })
+  for (const name of skillNames) {
+    const src = join(sourceDir, name)
+    const dest = join(targetRoot, name)
+    const temp = join(targetRoot, `.${name}.${process.pid}.${crypto.randomUUID()}.tmp`)
+    try {
+      cpSync(src, temp, { recursive: true, dereference: true })
+      rmSync(dest, { recursive: true, force: true })
+      renameSync(temp, dest)
+    } finally {
+      rmSync(temp, { recursive: true, force: true })
+    }
+  }
+}
+
+function existingDirectory(candidates: readonly string[]): string | undefined {
+  return candidates.find((dir) => {
+    try { return statSync(dir).isDirectory() } catch { return false }
+  })
 }
 
 /** 组合安装只补齐缺项；替换已有组件须逐项明确授权，Engine 先停止并移除所属任务。 */
@@ -178,6 +224,13 @@ export async function installComponents(options: InstallOptions, inspect: Compon
         try { symlinkSync(destinations.cli!, temp); renameSync(temp, command) } finally { rmSync(temp, { force: true }) }
         registered = { ...registered!, command }; writePrivateJSON(manifest, registered)
         if (realpathSync(command) !== realpathSync(destinations.cli!)) throw new Error('终端命令未指向已安装 CLI，请修复安装')
+      }
+      const shippedSkillsDir = existingDirectory([
+        join(options.payload, 'skills'),
+        join(dirname(options.payload), 'Resources', 'skills'),
+      ])
+      if (shippedSkillsDir !== undefined) {
+        syncShippedSkills(shippedSkillsDir, resolveMagicHome({}, home).base)
       }
       trace('全部装配完成')
       return { profile: options.profile, components: registered!, reused, installed: replace, ...(command ? { command } : {}) }
