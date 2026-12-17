@@ -200,3 +200,25 @@ test('installComponents 从 payload/skills 与 Resources/skills 解析并同步�
     rmSync(root2, { recursive: true, force: true })
   }
 })
+
+test('installComponents 遵循 engine.json 自定义 parent，将随装技能同步到目标 .magic/skills', async () => {
+  const g = ground()
+  try {
+    const customParent = join(g.root, 'custom-magic-parent')
+    const engineMetaDir = componentDirectory(g.home)
+    mkdirSync(engineMetaDir, { recursive: true })
+    writeFileSync(join(engineMetaDir, 'engine.json'), JSON.stringify({ parent: customParent }))
+    mkdirSync(join(customParent, '.magic', 'skills', 'user-kept'), { recursive: true })
+    writeFileSync(join(customParent, '.magic', 'skills', 'user-kept', 'SKILL.md'), 'user-custom')
+    mkdirSync(join(g.payload, 'skills', 'shipped-custom-parent'), { recursive: true })
+    writeFileSync(join(g.payload, 'skills', 'shipped-custom-parent', 'SKILL.md'), 'synced-to-parent')
+
+    await installComponents({ ...g, profile: 'terminal' }, g.inspect)
+
+    expect(readFileSync(join(customParent, '.magic', 'skills', 'shipped-custom-parent', 'SKILL.md'), 'utf8')).toBe('synced-to-parent')
+    expect(readFileSync(join(customParent, '.magic', 'skills', 'user-kept', 'SKILL.md'), 'utf8')).toBe('user-custom')
+    expect(existsSync(join(g.home, '.magic', 'skills', 'shipped-custom-parent'))).toBe(false)
+  } finally {
+    g.close()
+  }
+})

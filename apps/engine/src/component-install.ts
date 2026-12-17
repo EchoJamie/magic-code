@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { NATIVE_PROTOCOL, SOFTWARE_VERSION, resolveMagicHome, type HostDiscovery } from '@magic/contracts'
 import { acquireFileLock } from '@magic/state'
-import { componentDirectory, componentSource, privateDirectory, readComponents, readJSON, writePrivateJSON, type Components } from '@magic/host'
+import { componentDirectory, componentSource, privateDirectory, readComponents, readJSON, selectedParent, writePrivateJSON, type Components } from '@magic/host'
 import { acquireServiceLock, controlService } from '@magic/host'
 import { normalizeDataDir } from '@magic/host'
 
@@ -230,7 +230,7 @@ export async function installComponents(options: InstallOptions, inspect: Compon
         join(dirname(options.payload), 'Resources', 'skills'),
       ])
       if (shippedSkillsDir !== undefined) {
-        syncShippedSkills(shippedSkillsDir, resolveMagicHome({}, home).base)
+        syncShippedSkills(shippedSkillsDir, resolveMagicHome({ MAGIC_HOME: selectedParent(home) }, home).base)
       }
       trace('全部装配完成')
       return { profile: options.profile, components: registered!, reused, installed: replace, ...(command ? { command } : {}) }
