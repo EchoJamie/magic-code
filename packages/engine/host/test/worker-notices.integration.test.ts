@@ -107,6 +107,9 @@ type FakeExecutorHandle = {
 async function createHostHarness(options?: {
   readonly seedBeforeStart?: (store: ReturnType<typeof createRecordsStore>, rootDir: string) => void
   readonly rootSession?: string
+  readonly exitReasonOnBye?: (why: string) => string
+  readonly keepAliveMs?: number
+  readonly probeIntervalMs?: number
 }) {
   const rootDir = mkdtempSync(join(tmpdir(), 'magic-worker-notices-'))
   const magic = resolveMagicHome({}, rootDir)
@@ -154,7 +157,7 @@ async function createHostHarness(options?: {
           executorLink.send({ t: 'snapshot', seq: msg.seq, snapshot: { watermark: 0, turnOpen: false, tools: [] } })
         }
         if (msg.t === 'bye') {
-          handle.emitExit(msg.why)
+          handle.emitExit(options?.exitReasonOnBye ? options.exitReasonOnBye(msg.why) : msg.why)
         }
       })
 
@@ -178,6 +181,8 @@ async function createHostHarness(options?: {
     paths,
     stopGraceMs: 20,
     stopKillMs: 20,
+    ...(options?.keepAliveMs === undefined ? {} : { keepAliveMs: options.keepAliveMs }),
+    ...(options?.probeIntervalMs === undefined ? {} : { probeIntervalMs: options.probeIntervalMs }),
     launch: launcher,
   })
   if (started.role !== 'manager') throw new Error(`startManager failed: ${started.role}`)
@@ -261,23 +266,35 @@ async function createHostHarness(options?: {
     }
   }
 
-  cleanups.push(async () => {
+  let cleaned = false
+  const closeAllClients = () => {
     for (const c of clients) c?.close()
+  }
+  const shutdownAndClose = async (why = '测试收尾') => {
+    closeAllClients()
     observer.close()
-    manager.stop('测试收尾')
+    manager.stop(why)
     await manager.waitUntilExit()
     store.close()
+  }
+  cleanups.push(async () => {
+    if (cleaned) return
+    cleaned = true
+    await shutdownAndClose('测试收尾')
     rmSync(rootDir, { recursive: true, force: true })
   })
 
   return {
     rootDir,
+    magic,
     rootSession,
     store,
     manager,
     spawns,
     responses,
     connectClient,
+    closeAllClients,
+    shutdownAndClose,
     spawnWorker,
     emitEvent,
     inspectRoot,
@@ -575,5 +592,181 @@ describe('Worker 失败通知保留与同组轮次隔离回归测试（真实 Ma
     client.send({ type: 'input.submit', text: '用户显式接管继续', ref: 'explicit-user-1' })
     await until(() => f.store.attention.list({ sessions: [f.rootSession] }).length === 0, 'explicit user input on root cleared notice')
     f.consumePending(f.rootSession)
+  })
+
+  test('5. 真实退出码文案（子进程退出（0））下 agent(stop) 与 stopExecution 均不产生假 failed 通知或 lastError', async () => {
+    const f = await createHostHarness({
+      exitReasonOnBye: () => '子进程退出（0）',
+    })
+    const client = await f.connectClient()
+    const liveNotices: RunNotice[] = []
+    client.onNotice((n) => liveNotices.push(n))
+
+    client.send({ type: 'input.submit', text: '启动两位 worker 测试正常停止', ref: 'boot-5' })
+    await until(() => f.manager.executors().some((e) => e.session === f.rootSession), 'coordinator ready')
+    const coord = f.spawns.find((s) => s.request.session === f.rootSession)!
+    f.consumePending(f.rootSession)
+
+    // (A) worker 'bob' 处于 working 态时由 coordinator 调用 agent(stop)
+    const { member: bob, handle: bobHandle } = await f.spawnWorker(coord, 'bob')
+    f.consumePending(bob.sessionId)
+    f.emitEvent(bobHandle, bob.sessionId, 'turn.start', {}, 1)
+    await until(() => f.manager.runs().find((r) => r.session === bob.sessionId)?.state === 'running', 'bob running')
+
+    const stopReplies: unknown[] = []
+    coord.link.onMessage((msg) => {
+      if (msg.t === 'collaboration.reply' && msg.requestId === 'stop-bob') stopReplies.push(msg.reply)
+    })
+    coord.link.send({
+      t: 'collaboration.request',
+      requestId: 'stop-bob',
+      request: { domain: 'agent', action: 'stop', name: 'bob' },
+    })
+    await until(() => stopReplies.length === 1 && bobHandle.exited, 'bob stopped via agent(stop)')
+    await until(() => !f.manager.executors().some((e) => e.session === bob.sessionId), 'bob executor retired')
+
+    const bobAfter = f.store.collaboration.getMember(f.rootSession, 'bob')!
+    expect(bobAfter.state).toBe('stopped')
+    expect(bobAfter.lastError).toBeUndefined()
+    expect(f.store.attention.list({ sessions: [f.rootSession] })).toEqual([])
+    expect(liveNotices.filter((n) => n.kind === 'failed')).toEqual([])
+    expect((await f.inspectRoot())?.currentNotice).toBeUndefined()
+
+    // (B) worker 'carol' 处于 waiting 态，先通过 agent(stop) 全停，再恢复后通过 stopExecution('run') 停止
+    const { member: carol, handle: carolHandle } = await f.spawnWorker(coord, 'carol')
+    f.consumePending(carol.sessionId)
+    f.emitEvent(carolHandle, carol.sessionId, 'turn.start', {}, 1)
+    f.emitEvent(carolHandle, carol.sessionId, 'turn.end', { reason: 'settled' }, 1)
+    f.emitEvent(carolHandle, carol.sessionId, 'agent.state', { state: 'waiting' }, 1)
+    await until(() => f.store.collaboration.getMember(f.rootSession, 'carol')?.state === 'waiting', 'carol waiting')
+
+    coord.link.send({
+      t: 'collaboration.request',
+      requestId: 'stop-all-waiting',
+      request: { domain: 'agent', action: 'stop' },
+    })
+    await until(() => carolHandle.exited && !f.manager.executors().some((e) => e.session === carol.sessionId), 'carol stopped via agent(stop) all')
+    expect(f.store.collaboration.getMember(f.rootSession, 'carol')?.state).toBe('stopped')
+    expect(f.store.collaboration.getMember(f.rootSession, 'carol')?.lastError).toBeUndefined()
+    expect(f.store.attention.list({ sessions: [f.rootSession] })).toEqual([])
+
+    // 通过 collaboration.input 拉起 carol（working 态）后，直接对 carol 会话发起 client.stop(session, 'run')（stopExecution）
+    client.send({ type: 'collaboration.input', member: carol.sessionId, input: { text: '继续干活', ref: 'carol-resume-1' } })
+    await until(() => f.manager.executors().some((e) => e.session === carol.sessionId), 'carol restarted')
+    const carolHandle2 = f.spawns.findLast((s) => s.request.session === carol.sessionId)!
+    f.consumePending(carol.sessionId)
+    f.emitEvent(carolHandle2, carol.sessionId, 'turn.start', {}, 2)
+    await until(() => f.manager.runs().find((r) => r.session === carol.sessionId)?.state === 'running', 'carol running')
+
+    client.stop(carol.sessionId, 'run')
+    await until(() => carolHandle2.exited && f.store.collaboration.getMember(f.rootSession, 'carol')?.state === 'stopped', 'carol stopped via stopExecution')
+    await Bun.sleep(30)
+    expect(f.store.collaboration.getMember(f.rootSession, 'carol')?.lastError).toBeUndefined()
+    expect(f.store.attention.list({ sessions: [f.rootSession] })).toEqual([])
+    expect(liveNotices.filter((n) => n.kind === 'failed')).toEqual([])
+    expect((await f.inspectRoot())?.currentNotice).toBeUndefined()
+  })
+
+  test('6. 真实退出码文案（子进程退出（0））下 keepAliveSweep 回收 waiting worker 与 manager.stop(shutdown) 均不产生假 failed 通知，而真实崩溃仍告警', async () => {
+    // (A) keepAliveSweep 回收 waiting worker
+    const fKeep = await createHostHarness({
+      exitReasonOnBye: () => '子进程退出（0）',
+      keepAliveMs: 40,
+      probeIntervalMs: 15,
+    })
+    const clientKeep = await fKeep.connectClient()
+    clientKeep.send({ type: 'input.submit', text: '测试保活回收', ref: 'boot-keep' })
+    await until(() => fKeep.manager.executors().some((e) => e.session === fKeep.rootSession), 'coord keep ready')
+    const coordKeep = fKeep.spawns.find((s) => s.request.session === fKeep.rootSession)!
+    fKeep.consumePending(fKeep.rootSession)
+
+    const { member: keeper, handle: keeperHandle } = await fKeep.spawnWorker(coordKeep, 'keeper')
+    fKeep.consumePending(keeper.sessionId)
+    fKeep.emitEvent(keeperHandle, keeper.sessionId, 'turn.start', {}, 1)
+    fKeep.emitEvent(keeperHandle, keeper.sessionId, 'turn.end', { reason: 'settled' }, 1)
+    fKeep.emitEvent(keeperHandle, keeper.sessionId, 'agent.state', { state: 'waiting' }, 1)
+    fKeep.emitEvent(coordKeep, fKeep.rootSession, 'turn.start', {}, 1)
+    fKeep.emitEvent(coordKeep, fKeep.rootSession, 'turn.end', { reason: 'settled' }, 1)
+    fKeep.emitEvent(coordKeep, fKeep.rootSession, 'agent.state', { state: 'waiting' }, 1)
+    await until(
+      () => fKeep.store.collaboration.getMember(fKeep.rootSession, 'keeper')?.state === 'waiting'
+        && fKeep.manager.runs().every((r) => r.state === 'idle'),
+      'group idle and keeper waiting',
+    )
+
+    // 断开全部客户端连接后触发保活回收
+    fKeep.closeAllClients()
+    await until(() => fKeep.manager.clients() === 0, 'all clients disconnected')
+    await until(
+      () => keeperHandle.exited && fKeep.store.collaboration.getMember(fKeep.rootSession, 'keeper')?.state === 'stopped',
+      'keepAliveSweep retired waiting worker',
+    )
+    await Bun.sleep(30)
+    expect(fKeep.store.collaboration.getMember(fKeep.rootSession, 'keeper')?.lastError).toBeUndefined()
+    expect(fKeep.store.attention.list({ sessions: [fKeep.rootSession] })).toEqual([])
+    const reconnectAfterKeep = await fKeep.connectClient()
+    expect(reconnectAfterKeep.unread).toEqual([])
+    expect((await fKeep.inspectRoot())?.currentNotice).toBeUndefined()
+
+    // (B) manager.stop(shutdown) 时仍有 working 与 waiting worker：真实退出文案 '子进程退出（0）' 不写 lastError 也不留 failed 通知
+    const fShut = await createHostHarness({
+      exitReasonOnBye: () => '子进程退出（0）',
+    })
+    const clientShut = await fShut.connectClient()
+    clientShut.send({ type: 'input.submit', text: '测试正常停机', ref: 'boot-shut' })
+    await until(() => fShut.manager.executors().some((e) => e.session === fShut.rootSession), 'coord shut ready')
+    const coordShut = fShut.spawns.find((s) => s.request.session === fShut.rootSession)!
+    fShut.consumePending(fShut.rootSession)
+
+    const { member: w1, handle: w1Handle } = await fShut.spawnWorker(coordShut, 'w-working')
+    const { member: w2, handle: w2Handle } = await fShut.spawnWorker(coordShut, 'w-waiting')
+    fShut.consumePending(w1.sessionId)
+    fShut.consumePending(w2.sessionId)
+    fShut.emitEvent(w1Handle, w1.sessionId, 'turn.start', {}, 1)
+    fShut.emitEvent(w2Handle, w2.sessionId, 'turn.start', {}, 1)
+    fShut.emitEvent(w2Handle, w2.sessionId, 'turn.end', { reason: 'settled' }, 1)
+    fShut.emitEvent(w2Handle, w2.sessionId, 'agent.state', { state: 'waiting' }, 1)
+    await until(
+      () => fShut.manager.runs().find((r) => r.session === w1.sessionId)?.state === 'running'
+        && fShut.store.collaboration.getMember(fShut.rootSession, 'w-waiting')?.state === 'waiting',
+      'shutdown workers in working & waiting states',
+    )
+
+    await fShut.shutdownAndClose('正常停机')
+    const checkStore = createRecordsStore({ dataDir: fShut.magic.base, workspace: [fShut.rootDir] })
+    try {
+      const m1 = checkStore.collaboration.getMember(fShut.rootSession, 'w-working')!
+      const m2 = checkStore.collaboration.getMember(fShut.rootSession, 'w-waiting')!
+      expect(m1.state).toBe('stopped')
+      expect(m1.lastError).toBeUndefined()
+      expect(m2.state).toBe('stopped')
+      expect(m2.lastError).toBeUndefined()
+      expect(checkStore.attention.list({ sessions: [fShut.rootSession] })).toEqual([])
+    } finally {
+      checkStore.close()
+    }
+
+    // (C) 真实未受控异常退出（无 stopping，子进程退出（1））依然必须告警并记录 lastError
+    const fCrash = await createHostHarness({
+      exitReasonOnBye: () => '子进程退出（0）',
+    })
+    const clientCrash = await fCrash.connectClient()
+    clientCrash.send({ type: 'input.submit', text: '测试真实崩溃', ref: 'boot-crash' })
+    await until(() => fCrash.manager.executors().some((e) => e.session === fCrash.rootSession), 'coord crash ready')
+    const coordCrash = fCrash.spawns.find((s) => s.request.session === fCrash.rootSession)!
+    fCrash.consumePending(fCrash.rootSession)
+
+    const { member: crasher, handle: crashHandle } = await fCrash.spawnWorker(coordCrash, 'crasher')
+    fCrash.consumePending(crasher.sessionId)
+    fCrash.emitEvent(crashHandle, crasher.sessionId, 'turn.start', {}, 1)
+    await until(() => fCrash.manager.runs().find((r) => r.session === crasher.sessionId)?.state === 'running', 'crasher running')
+    crashHandle.emitExit('子进程退出（1）')
+
+    await until(() => {
+      const m = fCrash.store.collaboration.getMember(fCrash.rootSession, 'crasher')
+      const n = fCrash.store.attention.list({ sessions: [fCrash.rootSession] })[0]
+      return m?.state === 'stopped' && m.lastError === '子进程退出（1）' && n?.kind === 'failed'
+    }, 'true crash still records failed notice')
+    expect((await fCrash.inspectRoot())?.currentNotice?.detail).toBe('crasher：执行进程已退出：子进程退出（1）')
   })
 })

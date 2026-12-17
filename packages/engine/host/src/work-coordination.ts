@@ -17,6 +17,7 @@ import type {
 } from '@magic/contracts'
 import type { RecordsStore } from '@magic/data'
 import { createCollaborationActions } from './actions/work-coordination.ts'
+import type { EndKind } from './facts.ts'
 import { mergeMemberState } from './work-coordination-native.ts'
 
 export type ManagedCollaborationHost = {
@@ -299,7 +300,7 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
       host.changed()
     },
 
-    async executorExited(session: SessionId, _executionId: number | string, why: string): Promise<void> {
+    async executorExited(session: SessionId, _executionId: number | string, why: string, endedKind?: EndKind): Promise<void> {
       const found = records.collabForSession(session)
       if (found === undefined) return
       const at = now()
@@ -311,7 +312,15 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
         return
       }
       if (found.self.state === 'stopped') return
-      const abnormal = !why.includes('收到停止') && !why.includes('用户/协调者停止') && !why.includes('停止整组协作')
+      // Real child launchers emit generic exit reasons like '子进程退出（0）'; trust endedKind
+      // whenever available so planned stops/keep-alive/shutdown never emit false failed notices.
+      const abnormal = endedKind !== undefined
+        ? endedKind === 'crashed'
+        : !why.includes('收到停止')
+          && !why.includes('用户/协调者停止')
+          && !why.includes('停止整组协作')
+          && !why.includes('保活宽限到期')
+          && !why.includes('被协调者停止')
       records.updateMemberState(session, {
         state: 'stopped',
         at,

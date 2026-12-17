@@ -32,7 +32,7 @@ export function installStopping(ctx: ManagerContext): {
     onSettled(run, note) {
       if (note === undefined && run.ended !== undefined && !run.reclaimPending && run.reclaimNote === undefined &&
         run.session !== null && run.executionId !== undefined && !ctx.storeClosed && !ctx.settledRuns.has(run)) {
-        void ctx.collaboration.executorExited(run.session, run.executionId, run.ended.why)
+        void ctx.collaboration.executorExited(run.session, run.executionId, run.ended.why, run.ended.kind)
         ctx.settledRuns.add(run)
       }
     },

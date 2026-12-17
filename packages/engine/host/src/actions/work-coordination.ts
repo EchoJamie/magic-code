@@ -229,6 +229,37 @@ export function createCollaborationActions(deps: CollaborationActionsDeps): Coll
       }
 
       case 'stop': {
+        const stopTargets = async (targets: readonly CollabMember[]): Promise<CollabMember[]> => {
+          if (targets.length === 0) return []
+          // Persist stopped state before stopping executors so concurrent board posts and exit
+          // settlement immediately observe the planned stop without false failure notices.
+          for (const target of targets) {
+            records.updateMemberState(target.sessionId, { state: 'stopped', at, lastError: null })
+          }
+          deps.changed?.()
+          const results = await Promise.allSettled(
+            targets.map(async (target) => deps.stopMember(collabId, target)),
+          )
+          const failures = results.flatMap((result, index) =>
+            result.status === 'rejected'
+              ? [{ target: targets[index]!, reason: result.reason }]
+              : [],
+          )
+          if (failures.length > 0) {
+            deps.changed?.()
+            if (failures.length === 1) {
+              const err = failures[0]!.reason
+              throw err instanceof Error ? err : new Error(String(err))
+            }
+            throw new Error(
+              failures
+                .map(f => `@${f.target.name}: ${f.reason instanceof Error ? f.reason.message : String(f.reason)}`)
+                .join('；'),
+            )
+          }
+          return targets.map(target => records.getMember(collabId, target.name) ?? target)
+        }
+
         if (request.name !== undefined) {
           if (request.name === 'coordinator') {
             throw new Error('不能通过 agent(stop) 停止协调者自身')
@@ -237,22 +268,11 @@ export function createCollaborationActions(deps: CollaborationActionsDeps): Coll
           if (target === undefined) {
             throw new Error(`未找到成员 @${request.name}`)
           }
-          await deps.stopMember(collabId, target)
-          records.updateMemberState(target.sessionId, { state: 'stopped', at, lastError: null })
-          deps.changed?.()
-          const updated = records.getMember(collabId, target.name) ?? target
-          return { stopped: [updated] }
+          return { stopped: await stopTargets([target]) }
         }
 
         const targets = records.listMembers(collabId).filter(m => m.name !== 'coordinator' && m.state !== 'stopped')
-        const stopped: CollabMember[] = []
-        for (const target of targets) {
-          await deps.stopMember(collabId, target)
-          records.updateMemberState(target.sessionId, { state: 'stopped', at, lastError: null })
-          stopped.push(records.getMember(collabId, target.name) ?? target)
-        }
-        deps.changed?.()
-        return { stopped }
+        return { stopped: await stopTargets(targets) }
       }
     }
   }
