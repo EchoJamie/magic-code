@@ -86,8 +86,15 @@ export { defineWebSearchTool, WEB_SEARCH_MAX_QUERY_CHARS, WEB_SEARCH_PARAMETERS,
 export type { WebSearchDeps } from './web-search-tool.ts'
 
 export { AGENT_TOOL_NAMES, defineAgentTools } from './agent-tools.ts'
-export { defineBackgroundTools } from './background-tools.ts'
-export { defineWorktreeTools, WORKTREE_TOOL_NAMES, type WorktreeToolHost } from './worktree-tools.ts'
+export { BACKGROUND_TOOL_NAME, defineBackgroundTool, defineBackgroundTools } from './background-tools.ts'
+export {
+  defineWorktreeTool,
+  defineWorktreeTools,
+  WORKTREE_TOOL_NAME,
+  WORKTREE_TOOL_NAMES,
+  type WorktreeToolHost,
+  type WorktreeToolsOptions,
+} from './worktree-tools.ts'
 
 /**
  * **exec-gate**（0.2.0 · 原 `@magic/permission`）——invoke 外层的机械分析与默认放行。

@@ -484,7 +484,7 @@ export function assemble(options: AssembleOptions): Assembly {
               if (bgs.length > 0) {
                 return {
                   ok: false,
-                  error: `worktree「${hit.alias}」（${hit.path}）尚有运行中的后台命令（${bgs.map(b => `${b.id}: ${b.command}`).join('；')}），请先等待结束或使用 background_stop 停止后再移除`,
+                  error: `worktree「${hit.alias}」（${hit.path}）尚有运行中的后台命令（${bgs.map(b => `${b.id}: ${b.command}`).join('；')}），请先等待结束或使用 background(action: "stop") 停止后再移除`,
                 }
               }
             }

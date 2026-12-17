@@ -1234,6 +1234,10 @@ const KEY_ARGS: Readonly<Record<string, readonly string[]>> = {
   web_fetch: ['url'],
   web_search: ['query'],
   history_read: ['entry', 'before'],
+  agent: ['action', 'name'],
+  board: ['action'],
+  background: ['action', 'id'],
+  worktree: ['action', 'target', 'branch', 'repo'],
 }
 
 /**

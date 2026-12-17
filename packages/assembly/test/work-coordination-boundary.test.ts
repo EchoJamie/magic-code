@@ -54,9 +54,15 @@ test('collaborationBoundary · 协调者态势与 worker 极简启动协议、@m
 
     // 两层 + 只读闸门
     expect(workerB.admit({ id: '1', name: 'agent', args: {} })).toContain('worker 不允许')
+    expect(workerB.admit({ id: '1b', name: 'background', args: { action: 'wait', ids: ['bg-1'] } })).toContain('worker 不允许')
     expect(workerB.admit({ id: '2', name: 'write', args: {} })).toContain('只读 worker 禁止')
     expect(workerB.admit({ id: '3', name: 'board', args: {} })).toBeUndefined()
     expect(workerB.admit({ id: '4', name: 'read', args: {} })).toBeUndefined()
+    expect(workerB.admit({ id: '5', name: 'worktree', args: { action: 'list' } })).toBeUndefined()
+    for (const blockedAction of ['create', 'switch', 'leave', 'remove']) {
+      expect(workerB.admit({ id: `5-${blockedAction}`, name: 'worktree', args: { action: blockedAction } })).toContain('仅允许 worktree(action: "list")')
+    }
+    expect(workerB.admit({ id: '5-missing', name: 'worktree', args: {} })).toContain('仅允许 worktree(action: "list")')
 
     // 未点名进度帖不打断 worker；@verifier 帖子正常消费投递
     store.collaboration.postMessage({ collabId: 'coord', sender: 'coordinator', content: '记录一次状态', at: 12 })

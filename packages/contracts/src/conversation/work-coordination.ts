@@ -133,7 +133,8 @@ export type AgentMessagePayload = BoardDeliveryPayload | LegacyAgentMessagePaylo
 
 /**
  * 只读 worker 许可工具白名单（覆盖调研、独立核验及原 `consult_arcane` 能力）：
- * 仅允许只读查询 + `board` + 只读/会话内自省工具；禁止 `agent` / `exec` / `write` / `edit` / `worktree_*` 写操作 / `background_*`。
+ * 仅允许只读查询 + `board` + 只读/会话内自省工具（`worktree` 仅限 `action: "list"`）；
+ * 禁止 `agent` / `exec` / `write` / `edit` / `background` / `worktree` 变更操作。
  */
 export const READONLY_WORKER_TOOL_NAMES: readonly string[] = [
   'read',
@@ -143,21 +144,16 @@ export const READONLY_WORKER_TOOL_NAMES: readonly string[] = [
   'history_read',
   'plan',
   'skill',
-  'worktree_list',
+  'worktree',
   'web_fetch',
   'web_search',
   'board',
 ]
 
-/** 仅 coordinator 可用的工具（worker 严禁注册或越权调用）。 */
+/** 仅 coordinator 可用的整工具（worker 严禁注册或越权调用；另 `worktree` 非 `list` 动作亦由边界拦截）。 */
 export const COORDINATOR_ONLY_TOOL_NAMES: readonly string[] = [
   'agent',
-  'background_stop',
-  'background_wait',
-  'worktree_create',
-  'worktree_switch',
-  'worktree_leave',
-  'worktree_remove',
+  'background',
 ]
 
 const MEMBER_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/

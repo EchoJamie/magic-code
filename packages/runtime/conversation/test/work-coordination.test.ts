@@ -38,17 +38,26 @@ test('批内中止：已发起的调用补「没跑」结果条目，台账不�
 
 test('批次中补充：已发起的调用如实完成，新交代在下一轮开始前重新判断', async () => {
   let fresh = false
+  let injected = false
   const stage = makeStage({ turns: [
     { toolCalls: [{ name: 'exec', args: { command: 'first' } }, { name: 'exec', args: { command: 'stale' } }] },
     { text: '已按新约束重新判断' },
   ], handlers: { exec: () => { fresh = true; return { ok: true, output: 'first finished' } } } })
-  const port = boundary({ consume: async () => { const value = fresh; fresh = false; return value } })
+  const port = boundary({
+    consume: async () => {
+      const value = fresh
+      fresh = false
+      if (value) injected = true
+      return value
+    },
+    context: async () => injected ? '新交代：请按新约束重新判断。' : '当前职责：验证。',
+  })
   expect(await agentLoop(makeLoopRuntime(stage, { collaboration: port }), { text: '工作' }, new AbortController().signal)).toBe('settled')
   // **并发发起**：两件都已起跑——在途到达的新交代撤不回已发起的动作，如实完成
   expect(stage.tools.calls.map(call => call.args.command)).toEqual(['first', 'stale'])
   expect(stage.sink.byKind('tool.result').map(event => event.data.notExecuted === true)).toEqual([false, false])
   expect(stage.gateway.requests).toHaveLength(2)
-  expect(JSON.stringify(stage.gateway.requests[1])).toContain('重新判断')
+  expect(JSON.stringify(stage.gateway.requests[1])).toContain('新交代：请按新约束重新判断')
 })
 
 test('停止准入：已发起的调用完成，下一模型请求不再发起', async () => {

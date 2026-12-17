@@ -400,7 +400,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
 
   const runtime: LoopRuntime = {
     session: deps.session,
-    systemPrompt: buildSystemPrompt(deps.prompt) + (deps.notes ? `\n\n自身工作笔记目录：${deps.notes.directory}。它是本次长会话的持久化工作记忆（不会被上下文压缩覆盖），进入新上下文或恢复工作时通过 read/ls 读取 MEMORY.md，通过 plan 取得独立计划；阶段完成后可将旧细节精简为结论。此目录只供自身笔记文件工具使用，不扩大业务权限或 exec 范围；没有笔记时使用原始记录，不强制建文件。` : ''),
+    systemPrompt: buildSystemPrompt(deps.prompt) + (deps.notes ? `\n\n自身工作笔记目录：${deps.notes.directory}（持久跨压缩工作记忆，按需读写 MEMORY.md；仅限自身笔记工具使用，不扩大业务或 exec 权限）。` : ''),
     gateway: deps.gateway,
     tools: deps.tools,
     records: deps.records,

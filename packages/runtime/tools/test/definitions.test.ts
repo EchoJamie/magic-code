@@ -172,11 +172,12 @@ describe('定义与注册', () => {
     })
 
     const byName = new Map(runtime.definitions().map(spec => [spec.name, spec.readOnly]))
+    expect(runtime.definitions()).toHaveLength(16)
     const expectedReadOnly = [
       'read', 'grep', 'glob', 'ls',
       'history_read',
       'web_fetch', 'web_search',
-      'worktree_list', 'skill',
+      'skill',
     ]
     for (const name of expectedReadOnly) {
       expect(byName.has(name), `${name} missing`).toBe(true)
@@ -186,9 +187,9 @@ describe('定义与注册', () => {
     const expectedNonReadOnly = [
       'exec', 'write', 'edit',
       'plan',
-      'background_stop', 'background_wait',
+      'background',
       'agent', 'board',
-      'worktree_create', 'worktree_switch', 'worktree_leave', 'worktree_remove',
+      'worktree',
     ]
     for (const name of expectedNonReadOnly) {
       expect(byName.has(name), `${name} missing`).toBe(true)
@@ -198,6 +199,10 @@ describe('定义与注册', () => {
     const roPlan = definePlanTools({ readPlan: async () => ({ entry: null, plan: null }), readHistory: async () => ({ entries: [] }) }, { writable: false })
       .find(tool => tool.spec.name === 'plan')
     expect(roPlan?.spec.readOnly).toBe(true)
+
+    const roWorktree = defineWorktreeTools({ currentSession: () => 's', list: async () => ({ primaryRoot: '/', activeRoot: '/', activeWorktreeId: null, multiRepo: false, repos: [], worktrees: [] }), create: async () => ({ ok: false, activeRoot: '/' }), switchTo: async () => ({ ok: false, activeRoot: '/' }), leave: async () => ({ ok: false, activeRoot: '/' }), remove: async () => ({ ok: false, activeRoot: '/' }) }, { readOnly: true })
+      .find(tool => tool.spec.name === 'worktree')
+    expect(roWorktree?.spec.readOnly).toBe(true)
 
     // worker 角色仅暴露 board，且不可注册 coordinator 专属的 agent 工具
     const workerTools = defineAgentTools({ request: async () => ({ ok: true, value: {} }) }, { isCoordinator: false })

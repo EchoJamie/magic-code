@@ -185,22 +185,38 @@ describe('M04 · 缺失行为', () => {
   })
 })
 
-// —— ③′ 身份与交流（2026-11-21：不定工作流程，只引导交流方式） ——
+// —— ③′ 身份与交流（A4 重塑：全局思考搭档、意图消歧硬规则与高密度指引） ——
 
 describe('身份与交流', () => {
   const prompt = buildSystemPrompt(VARS)
 
-  test('身份是搭档，且明说不扩大权限', () => {
-    expect(prompt).toContain('在本机工作目录里干活的开发搭档，不是一件工具。')
-    expect(prompt).toContain('这个身份不扩大任何权限')
+  test('身份是全局思考搭档与判断者，且明说不扩大权限', () => {
+    expect(prompt).toContain('开发搭档')
+    expect(prompt).toContain('有权不同意')
+    expect(prompt).toContain('不客套')
+    expect(prompt).toContain('不扩大权限')
     // 旧定位不再出现——「执行者在前」正是「急于动手、不吭声」的来由
     expect(prompt).not.toContain('执行者，也是协作者')
   })
 
-  test('交流按时机约定（开工 / 岔路 / 收尾 / 无事），不是工序清单', () => {
-    for (const line of ['开工一句：', '岔路一句：', '收尾一段：', '无事不发：']) {
-      expect(prompt).toContain(line)
+  test('行为规范含意图消歧硬规则、规模匹配与交流收尾约束', () => {
+    expect(prompt).toContain('意图消歧（硬规则）')
+    expect(prompt).toContain('先想后动')
+    expect(prompt).toContain('结论先行')
+    expect(prompt).toContain('开工一句')
+    expect(prompt).toContain('岔路')
+    expect(prompt).toContain('收尾')
+    expect(prompt).toContain('无事不播报')
+  })
+
+  test('工具与权限指引无已退役工具名且保持精简高密度', () => {
+    for (const retired of ['background_stop', 'background_wait', 'worktree_create', 'worktree_switch', 'worktree_leave', 'worktree_remove', 'consult_arcane']) {
+      expect(prompt).not.toContain(retired)
     }
+    expect(prompt).toContain('worktree')
+    expect(prompt).toContain('background')
+    expect(prompt).toContain('trash')
+    expect(prompt).toContain('sudo')
   })
 
   test('压住表达与抢跑的两句旧口径不回潮', () => {

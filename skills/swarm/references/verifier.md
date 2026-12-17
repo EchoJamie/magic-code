@@ -4,7 +4,7 @@
 
 ## 为什么需要只读验证者
 
-- **工具收窄边界**：`agent({ action: "spawn", ..., readonly: true })` 会把 Worker 的工具严格收敛为**只读文件检查、只读搜索与 `board`**，同时禁用编辑工具、写入工具、普通终端写操作、外部 MCP 服务器与子派生，既无法篡改被测代码，也无需额外工作树成本（`workspace: "inherit"` 或直接读取被测 worktree 路径）。
+- **工具收窄边界**：`agent({ action: "spawn", ..., readonly: true })` 会把 Worker 的工具严格收敛为只读工具集（`read` / `grep` / `glob` / `ls` / `history_read` / 只读 `plan` / `skill` / 仅限 `action: "list"` 的 `worktree` / `web_fetch` / `web_search`）与 `board`，同时禁用 `write`、`edit`、`exec`、`background`、`agent`、外部 MCP 服务器与 `worktree` 变更操作，既无法篡改被测代码，也无需额外工作树成本（`workspace: "inherit"` 或直接读取被测 worktree 路径）。
 - **代替已退役的独立咨询工具**：以往的只读高阶咨询（如独立只读审计）现在统一通过 `agent(spawn, readonly: true, model: ...)` 完成。
 
 ## 派发验证者的 Brief 模板

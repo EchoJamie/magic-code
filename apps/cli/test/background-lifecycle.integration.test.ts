@@ -11,7 +11,7 @@ test('Engine 无 TUI：只等待有限测试，完成自动进入原会话一次
       { tool: 'exec', args: { description: '测试命令', command: 'sleep 60', background: true } },
       { tool: 'exec', args: { description: '测试命令', command: `while [ ! -f ${quote(join(f.workspace, 'finish'))} ]; do sleep 0.02; done; printf TEST_DONE`, background: true } },
     ] }
-    if (call.index === 1) return { tool: 'background_wait', args: { ids: ['bg-2'] } }
+    if (call.index === 1) return { tool: 'background', args: { action: 'wait', ids: ['bg-2'] } }
     return { text: '测试结果已经处理，服务继续运行。' }
   })
   try {
@@ -45,7 +45,7 @@ test('Engine 用户只停选定命令，过期或跨工作身份失败，停止�
   const f = await collaborationRuntime('u124-stop', call => call.index === 0 ? { tools: [
     { tool: 'exec', args: { description: '测试命令', command: 'sleep 60', background: true } },
     { tool: 'exec', args: { description: '测试命令', command: 'sleep 60', background: true } },
-  ] } : call.index === 1 ? { tool: 'background_wait', args: { ids: ['bg-2'] } } : { text: '已理解用户停止，继续其他工作。' })
+  ] } : call.index === 1 ? { tool: 'background', args: { action: 'wait', ids: ['bg-2'] } } : { text: '已理解用户停止，继续其他工作。' })
   try {
     f.client.send({ type: 'input.submit', text: '两个命令，仅等第二个' })
     await f.wait('后台等待', () => f.shell.getView().background?.waiting.length === 1)
@@ -72,7 +72,7 @@ test('Engine 用户只停选定命令，过期或跨工作身份失败，停止�
 test('Engine 模型停止结果已承接，不再产生第二条完成输入；读快照不调用模型', async () => {
   const f = await collaborationRuntime('u124-model-stop', call => call.index === 0
     ? { tool: 'exec', args: { description: '测试命令', command: 'sleep 60', background: true } }
-    : call.index === 1 ? { tool: 'background_stop', args: { id: 'bg-1' } } : { text: '已停止。' })
+    : call.index === 1 ? { tool: 'background', args: { action: 'stop', id: 'bg-1' } } : { text: '已停止。' })
   try {
     f.client.send({ type: 'input.submit', text: '启动并主动停止' })
     await f.wait('本轮结束', () => f.calls.length === 3 && f.manager.runs()[0]?.state === 'idle')
@@ -91,7 +91,7 @@ test('Engine 模型停止结果已承接，不再产生第二条完成输入；�
 test('Engine 整体停止先取消接续资格，迟到终态只记录，不唤醒模型', async () => {
   const f = await collaborationRuntime('u124-scope-stop', call => call.index === 0
     ? { tool: 'exec', args: { description: '测试命令', command: 'sleep 60', background: true } }
-    : { tool: 'background_wait', args: { ids: ['bg-1'] } })
+    : { tool: 'background', args: { action: 'wait', ids: ['bg-1'] } })
   try {
     f.client.send({ type: 'input.submit', text: '等待后台测试' })
     await f.wait('等待', () => f.manager.runs().some(one => one.backgroundWaiting))
@@ -113,7 +113,7 @@ test('主会话可托管独立后台任务并派生 worker 成员；成员无法
       if (call.index === 0) return { tool: 'exec', args: { description: '测试命令', command: 'sleep 60', background: true } }
       if (call.index === 1) return spawnMember
       if (call.index === 2) return { text: '主后台已启动，等待成员检查完成。' }
-      if (call.index === 3) return { tool: 'background_wait', args: { ids: ['bg-1'] } }
+      if (call.index === 3) return { tool: 'background', args: { action: 'wait', ids: ['bg-1'] } }
       return { text: '尊重用户停止，后台任务已收尾。' }
     }
     if (call.index === 0) return { tool: 'exec', args: { description: '成员尝试后台', command: 'echo no-bg', background: true } }
@@ -127,7 +127,7 @@ test('主会话可托管独立后台任务并派生 worker 成员；成员无法
       f.shell.getView().background?.waiting.length === 1)
     const memberReq = f.requests('member-model')[0]!
     const memberTools = (memberReq.body['tools'] as { function: { name: string } }[]).map(tool => tool.function.name)
-    for (const forbidden of ['background_stop', 'background_wait', 'agent']) {
+    for (const forbidden of ['background', 'background_stop', 'background_wait', 'agent']) {
       expect(memberTools).not.toContain(forbidden)
     }
     const memberEntries = await Array.fromAsync(f.store.readEntries(f.member()!.sessionId))
@@ -145,7 +145,7 @@ test('主会话可托管独立后台任务并派生 worker 成员；成员无法
 test('陈旧详情停止仍从持久终态回已经结束，不重启执行者（三期：实例常驻）', async () => {
   const f = await collaborationRuntime('u124-ended-target', call => call.index === 0
     ? { tool: 'exec', args: { description: '测试命令', command: `while [ ! -f ${quote(join(f.workspace, 'finished'))} ]; do sleep 0.02; done`, background: true } }
-    : call.index === 1 ? { tool: 'background_wait', args: { ids: ['bg-1'] } } : { text: '完成已处理。' })
+    : call.index === 1 ? { tool: 'background', args: { action: 'wait', ids: ['bg-1'] } } : { text: '完成已处理。' })
   try {
     f.client.send({ type: 'input.submit', text: '等一个有限命令' })
     await f.wait('已等待', () => f.shell.getView().background?.waiting.length === 1)

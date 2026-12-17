@@ -114,10 +114,11 @@ test('内置 swarm 技能与 /swarm 入口、worktree 隔离、agentRoles、原�
         expect(names).toContain('read')
         expect(names).toContain('grep')
         expect(names).toContain('board')
-        for (const forbidden of ['write', 'edit', 'exec', 'agent', 'background_stop', 'background_wait']) {
+        for (const forbidden of ['write', 'edit', 'exec', 'agent', 'background', 'background_stop', 'background_wait']) {
           expect(names).not.toContain(forbidden)
         }
         expect(READONLY_WORKER_TOOL_NAMES).toContain('read')
+        expect(READONLY_WORKER_TOOL_NAMES).toContain('worktree')
         return { tool: 'board', args: { action: 'read', since: 0 } }
       }
       if (turn === 1) {
@@ -131,6 +132,12 @@ test('内置 swarm 技能与 /swarm 入口、worktree 隔离、agentRoles、原�
     const turn = coordinatorTurn.value++
     if (turn === 0) {
       expect(call.model).toBe('entry-model')
+      const coordTools = toolNamesOf(call)
+      expect(coordTools).toHaveLength(16)
+      expect(coordTools).toContain('background')
+      expect(coordTools).toContain('worktree')
+      expect(coordTools).toContain('web_fetch')
+      expect(coordTools).toContain('web_search')
       // /swarm 入口真实注入了随装 swarm SKILL.md，且允许继续读取 references/verifier.md
       expect(reqText).toContain('多智能体协同编排（Swarm Coordinator）')
       return { tool: 'skill', args: { name: 'swarm', relative: 'references/verifier.md' } }

@@ -33,7 +33,7 @@ describe('AgentFactory · 两层扁平协作配置解析', () => {
     for (const forbidden of WORKER_FORBIDDEN_TOOLS) {
       expect(worker.toolVisible(forbidden, { isAgentTool: forbidden === 'agent', isNoteTool: false })).toBe(false)
     }
-    for (const allowed of ['exec', 'read', 'write', 'edit', 'grep', 'glob', 'ls', 'skill', 'worktree_list', 'web_fetch', 'web_search']) {
+    for (const allowed of ['exec', 'read', 'write', 'edit', 'grep', 'glob', 'ls', 'skill', 'worktree', 'web_fetch', 'web_search']) {
       expect(worker.toolVisible(allowed, { isAgentTool: false, isNoteTool: false })).toBe(true)
     }
     for (const core of WORKER_CORE_TOOLS) {
@@ -44,15 +44,15 @@ describe('AgentFactory · 两层扁平协作配置解析', () => {
   test('worker 传入 agentRoles 工具清单时按角色交集裁剪且硬拦禁注册项', () => {
     const worker = resolveAgentProfile({
       member: baseWorker,
-      roleTools: ['read', 'grep', 'agent', 'background_wait', 'worktree_create'],
+      roleTools: ['read', 'grep', 'agent', 'background', 'worktree'],
     })
     expect(worker.toolVisible('read', { isAgentTool: false, isNoteTool: false })).toBe(true)
     expect(worker.toolVisible('grep', { isAgentTool: false, isNoteTool: false })).toBe(true)
     expect(worker.toolVisible('board', { isAgentTool: true, isNoteTool: false })).toBe(true)
+    expect(worker.toolVisible('worktree', { isAgentTool: false, isNoteTool: false })).toBe(true)
     expect(worker.toolVisible('write', { isAgentTool: false, isNoteTool: false })).toBe(false)
     expect(worker.toolVisible('agent', { isAgentTool: true, isNoteTool: false })).toBe(false)
-    expect(worker.toolVisible('background_wait', { isAgentTool: false, isNoteTool: false })).toBe(false)
-    expect(worker.toolVisible('worktree_create', { isAgentTool: false, isNoteTool: false })).toBe(false)
+    expect(worker.toolVisible('background', { isAgentTool: false, isNoteTool: false })).toBe(false)
   })
 
   test('readonly-worker 严格限于只读工具 + board，禁写与外连 MCP', () => {
@@ -64,7 +64,7 @@ describe('AgentFactory · 两层扁平协作配置解析', () => {
     for (const name of READONLY_WORKER_TOOL_NAMES) {
       expect(ro.toolVisible(name, { isAgentTool: name === 'board', isNoteTool: false })).toBe(true)
     }
-    for (const blocked of ['write', 'edit', 'exec', 'agent', 'mcp__srv__tool', 'worktree_create']) {
+    for (const blocked of ['write', 'edit', 'exec', 'agent', 'background', 'mcp__srv__tool']) {
       expect(ro.toolVisible(blocked, { isAgentTool: blocked === 'agent', isNoteTool: false })).toBe(false)
     }
   })
