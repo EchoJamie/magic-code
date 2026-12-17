@@ -10,7 +10,7 @@ import AppKit
             case .conversation: return "对话动态"
             case .workGraph: return "协作看板"
             case .plan: return "计划笔记"
-            case .memory: return "记忆与知识"
+            case .memory: return "记忆笔记"
             }
         }
     }
@@ -1658,7 +1658,7 @@ struct SessionWindow: View {
             } else if model.memoryReading {
                 ProgressView("正在读取笔记…")
             } else {
-                Text("选择左侧笔记文件或适用知识查看正文；在终端使用 /memory 可编辑。").font(.callout).foregroundStyle(.secondary)
+                Text("选择左侧笔记文件查看正文；在终端使用 /memory 可编辑。").font(.callout).foregroundStyle(.secondary)
             }
 
             if let error = model.memoryError {
