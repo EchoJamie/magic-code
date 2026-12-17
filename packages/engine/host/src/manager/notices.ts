@@ -113,8 +113,12 @@ export function installNotices(ctx: ManagerContext): void {
     } else if (event !== undefined) valid &&= (event.kind === 'error' || event.kind === 'model.error' || event.kind === 'turn.end') && boundary?.kind === 'turn.end' && boundary.data.reason === 'error' && (event.turn === boundary.turn || event.id === boundary.id)
     else if (notice.kind === 'failed' && source !== undefined && source.session !== root && source.event === undefined) {
       const member = store.collaboration.getMemberBySession(source.session)
-      valid &&= member !== undefined
-        && (member.lastError !== undefined || boundary === undefined || boundary.kind === 'turn.end')
+      const run = lastRuns.get(source.session)
+      const live = ctx.liveOf(source.session)
+      valid &&= member !== undefined && (
+        member.lastError !== undefined
+        || (live === undefined && run?.ended?.kind === 'crashed' && notice.fact === `${run.gen}@${run.ended.at}` && member.state !== 'stopped')
+      )
     } else {
       const run = lastRuns.get(source?.session ?? root) ?? ctx.liveOf(root)?.run
       valid &&= run?.ended?.kind === 'crashed' && notice.fact === `${run.gen}@${run.ended.at}`
@@ -127,10 +131,14 @@ export function installNotices(ctx: ManagerContext): void {
     return notice
   }
 
-  function clearTurnNotice(session: string): void {
+  function clearTurnNotice(session: string, clearOptions?: { readonly explicit?: boolean }): void {
     const root = workRoot(session)
     const current = store.attention.list({ sessions: [root] })[0]
-    if (current?.kind === 'needs-you' && current.source?.session !== session) return
+    if (current === undefined) return
+    const owner = current.source?.session ?? current.session
+    if (session !== root && owner !== session) return
+    if (current.kind === 'needs-you' && owner !== session) return
+    if (current.kind === 'failed' && owner !== session && !(session === root && clearOptions?.explicit === true)) return
     store.attention.clear(root)
   }
 
@@ -138,11 +146,25 @@ export function installNotices(ctx: ManagerContext): void {
   function notify(session: string, kind: NoticeKind, fact: string | number, detail?: string, source?: { session: string; event?: number; entry?: number }, at = now()): void {
     const root = workRoot(session)
     if (isArchived(root)) return
-    if (session !== root && kind !== 'needs-you') return
+    if (session !== root && kind !== 'needs-you' && kind !== 'failed') return
     const origin = source ?? { session, ...(typeof fact === 'number' ? { event: fact } : {}) }
+    const memberName = session === root ? undefined : store.collaboration.getMemberBySession(session)?.name
+    const prefix = session === root ? '' : `${memberName ?? '成员'}：`
+    const rawDetail = detail ?? '本轮已结束，原内容暂不可用'
+    const normalizedDetail = (() => {
+      if (prefix === '') return rawDetail
+      if (rawDetail.startsWith(prefix)) return rawDetail
+      if (memberName !== undefined && rawDetail.startsWith(`@${memberName}`)) {
+        const after = rawDetail.slice(memberName.length + 1)
+        if (after === '' || after.startsWith('：') || after.startsWith(':') || /^\s/.test(after)) {
+          return `${memberName}：${after.replace(/^[：:\s]+/, '')}`
+        }
+      }
+      return `${prefix}${rawDetail}`
+    })()
     const notice = {
       id: noticeKey(session, kind, fact), session: root, source: origin, kind, fact: String(fact), at, unread: true, deliveredTo: [],
-      detail: `${session === root ? '' : `${store.collaboration.getMemberBySession(session)?.name ?? '成员'}：`}${detail ?? '本轮已结束，原内容暂不可用'}`,
+      detail: normalizedDetail,
     }
     if (!store.attention.put(notice)) return
     for (const conn of ctx.terminalClients(root)) conn.link.send({ t: 'notice', notice })
@@ -168,9 +190,11 @@ export function installNotices(ctx: ManagerContext): void {
     const existing = store.attention.list({ sessions: [workRoot(session)] })[0]
     if (kind === 'done' && existing?.kind === 'needs-you' && reconcileNotice(session) !== undefined) return
     const group = store.collaboration.collabForSession(session)
-    if (group !== undefined && kind === 'done' && (group.collabId !== session
-      || store.collaboration.listMembers(group.collabId).some(one => one.name !== 'coordinator' && one.state === 'working')
-      || backgroundView(session).waiting.length > 0)) return
+    if (group !== undefined && group.collabId !== session) return
+    if (group !== undefined && kind === 'done' && (
+      store.collaboration.listMembers(group.collabId).some(one => one.name !== 'coordinator' && one.state === 'working')
+      || backgroundView(session).waiting.length > 0
+    )) return
     notify(session, kind, stop.id, detail ?? (kind === 'failed' ? '本轮无法继续，具体错误暂不可用' : '本轮已结束，回复内容暂不可用'),
       { session, event: kind === 'failed' ? content?.event ?? stop.id : stop.id, ...(kind === 'done' && content?.entry !== undefined ? { entry: content.entry } : {}) }, stop.at)
   }

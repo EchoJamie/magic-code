@@ -192,9 +192,9 @@ export function installPlacement(ctx: ManagerContext): void {
       executor.run.busy = true
       refresh(executor.run, now())
       ctx.stopGenerations.set(executor.run, ctx.nextStopGeneration++)
-      if (executor.run.session !== null) ctx.clearTurnNotice(executor.run.session)
+      if (executor.run.session !== null) ctx.clearTurnNotice(executor.run.session, { explicit: true })
     }
-    if (command.type === 'turn.interrupt' && executor.run.session !== null) ctx.clearTurnNotice(executor.run.session)
+    if (command.type === 'turn.interrupt' && executor.run.session !== null) ctx.clearTurnNotice(executor.run.session, { explicit: true })
     send(executor, { t: 'cmd', cmd: command })
   }
 

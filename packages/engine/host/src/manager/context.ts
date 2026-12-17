@@ -267,7 +267,7 @@ export type ManagerContext = {
   viewingSelfGuard(conn: ClientConn, member: string | undefined): string | undefined
   publishCollaboration(conn: ClientConn): Promise<void>
   reconcileNotice(session: string): AttentionItem | undefined
-  clearTurnNotice(session: string): void
+  clearTurnNotice(session: string, options?: { readonly explicit?: boolean }): void
   notify(session: string, kind: NoticeKind, fact: string | number, detail?: string, source?: { session: string; event?: number; entry?: number }, at?: number): void
   notifyStop(run: RunRecord, event: KernelEvent): Promise<void>
 

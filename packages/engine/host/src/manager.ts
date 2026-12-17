@@ -318,7 +318,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       if (live === undefined || live.link.closed) return
       live.run.busy = true
       refresh(live.run, now())
-      ctx.clearTurnNotice(session)
+      ctx.clearTurnNotice(session, { explicit: true })
       ctx.stopGenerations.set(live.run, ctx.nextStopGeneration++)
       send(live, { t: 'collaboration.input' })
     },
@@ -332,8 +332,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       const live = ctx.liveOf(session)
       if (live !== undefined) await ctx.cancelMembers([session])
     },
-    notify: (session, kind, group, detail) => {
-      ctx.notify(session, kind, group, detail)
+    notify: (session, kind, group, detail, source) => {
+      ctx.notify(session, kind, group, detail, source)
     },
     changed: () => {
       ctx.releaseEnvironments()

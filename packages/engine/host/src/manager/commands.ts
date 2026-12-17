@@ -359,7 +359,14 @@ export function installCommands(ctx: ManagerContext): void {
         runs: ctx.runsView(),
         // 汇总只读；具体事项另行确认已读。条数与正文都要有上限——
         // welcome 是握手帧，不能等 wire 的绝对上限来兜。
-        notices: welcomeNotices(store.attention.list().filter((one) => one.unread)),
+        notices: welcomeNotices(
+          store.attention.list()
+            .filter((one) => one.unread)
+            .map((one) => one.kind === 'failed' && one.source !== undefined && one.source.session !== one.session
+              ? ctx.reconcileNotice(one.session)
+              : one)
+            .filter((one): one is NonNullable<typeof one> => one !== undefined),
+        ),
         workContext,
       })
       if (message.openRequest !== undefined && !isRemotePeer) {
@@ -1140,7 +1147,7 @@ export function installCommands(ctx: ManagerContext): void {
         live.run.busy = true
         refresh(live.run, now())
         ctx.stopGenerations.set(live.run, ctx.nextStopGeneration++)
-        if (live.run.session !== null) ctx.clearTurnNotice(live.run.session)
+        if (live.run.session !== null) ctx.clearTurnNotice(live.run.session, { explicit: true })
         send(live, { t: 'collaboration.wake' })
         if (!detached) conn.link.send({ t: 'line', text: '会话正在运行中，新消息已接收并将继续处理' })
         return

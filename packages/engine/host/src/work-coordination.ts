@@ -43,7 +43,13 @@ export type ManagedCollaborationHost = {
   readonly input: (session: SessionId, input: UserInput) => void
   readonly configureExecutor: (session: SessionId, model: AgentModelConfig) => Promise<AgentModelConfig | undefined>
   readonly stopExecutor: (session: SessionId, reason: string) => Promise<void>
-  readonly notify: (session: SessionId, kind: 'done' | 'failed', group: string, detail?: string) => void
+  readonly notify: (
+    session: SessionId,
+    kind: 'done' | 'failed',
+    group: string,
+    detail?: string,
+    source?: { readonly session: SessionId; readonly event?: number; readonly entry?: number },
+  ) => void
   readonly changed: () => void
   readonly accepting: () => boolean
   readonly log?: (line: string) => void
@@ -271,10 +277,10 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
       }
     },
 
-    async settled(session: SessionId, _turn?: number): Promise<void> {
+    async settled(session: SessionId, turn?: number): Promise<void> {
       const found = records.collabForSession(session)
       if (found === undefined) return
-      if (found.self.state === 'working') {
+      if (found.self.state === 'working' || (turn !== undefined && found.self.state !== 'stopped')) {
         records.updateMemberState(session, { state: 'waiting', at: now(), lastError: null })
         host.changed()
       }
@@ -284,10 +290,11 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
       // 看板纯洁性硬约束：系统错误/配额耗尽/停顿绝不注入 board_messages，仅记录在成员状态与系统告警中。
       const found = records.collabForSession(session)
       if (found === undefined) return
+      const at = now()
       const nextState = host.memberRun(session) !== undefined ? 'waiting' : 'stopped'
-      records.updateMemberState(session, { state: nextState, at: now(), lastError: reason })
+      records.updateMemberState(session, { state: nextState, at, lastError: reason })
       if (found.self.name !== 'coordinator') {
-        host.notify(found.collabId, 'failed', `${session}@${now()}`, `@${found.self.name}：${reason}`)
+        host.notify(session, 'failed', `${session}@${at}`, reason, { session })
       }
       host.changed()
     },
@@ -295,9 +302,10 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
     async executorExited(session: SessionId, _executionId: number | string, why: string): Promise<void> {
       const found = records.collabForSession(session)
       if (found === undefined) return
+      const at = now()
       if (found.self.name === 'coordinator') {
         if (found.self.state === 'working') {
-          records.updateMemberState(session, { state: 'waiting', at: now(), lastError: null })
+          records.updateMemberState(session, { state: 'waiting', at, lastError: null })
           host.changed()
         }
         return
@@ -306,11 +314,11 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
       const abnormal = !why.includes('收到停止') && !why.includes('用户/协调者停止') && !why.includes('停止整组协作')
       records.updateMemberState(session, {
         state: 'stopped',
-        at: now(),
+        at,
         lastError: abnormal ? why : null,
       })
       if (abnormal) {
-        host.notify(found.collabId, 'failed', `${session}@${now()}`, `@${found.self.name} 执行进程已退出：${why}`)
+        host.notify(session, 'failed', `${session}@${at}`, `执行进程已退出：${why}`, { session })
       }
       host.changed()
     },
@@ -327,7 +335,7 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
           records.updateMemberState(summary.id, { state: 'waiting', at, lastError: null })
         } else {
           records.updateMemberState(summary.id, { state: 'stopped', at, lastError: '后台服务已重启，成员执行已中断' })
-          host.notify(found.collabId, 'failed', `${summary.id}@${at}`, `@${found.self.name} 因服务重启中断`)
+          host.notify(summary.id, 'failed', `${summary.id}@${at}`, '因服务重启中断', { session: summary.id })
         }
         affectedRoots.add(found.collabId)
       }

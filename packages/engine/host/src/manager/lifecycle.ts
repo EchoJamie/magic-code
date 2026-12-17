@@ -408,6 +408,9 @@ export function installLifecycle(ctx: ManagerContext): void {
         run.busy = event.data.state !== 'waiting'
         if (!run.busy && stopContent.get(run)?.stop !== undefined) queueMicrotask(() => { void ctx.notifyStop(run, stopContent.get(run)!.stop!).catch(error => options.log?.(String(error))) })
         break
+      case 'message.user':
+        if (run.session !== null) ctx.clearTurnNotice(run.session, { explicit: true })
+        break
       case 'turn.start':
         stopContent.set(run, {})
         if (run.session !== null) {
@@ -433,8 +436,12 @@ export function installLifecycle(ctx: ManagerContext): void {
         run.lastTurnAt = event.at
         if (run.session !== null) {
           const current = store.attention.list({ sessions: [workRoot(run.session)] })[0]
-          // 同一停点重放或活在途的 `needs-you` 保留；新一轮 `turn.start` 清除旧原因。
-          if (current?.kind !== 'needs-you' && (current?.source?.session !== event.session || current.fact !== String(event.id))) {
+          const sameTurnError = event.data.reason === 'error'
+            && stopContent.get(run)?.error !== undefined
+            && current?.kind === 'failed'
+            && current.source?.session === event.session
+          // 同一停点重放、本轮错误通知或活在途的 `needs-you` 保留；新一轮 `turn.start` 清除旧原因。
+          if (!sameTurnError && current?.kind !== 'needs-you' && (current?.source?.session !== event.session || current.fact !== String(event.id))) {
             ctx.clearTurnNotice(run.session)
           }
           if (!event.data.continues && (event.data.reason === 'settled' || event.data.reason === 'error')) queueMicrotask(() => { void ctx.notifyStop(run, event).catch(error => options.log?.(`当前原因读取失败：${String(error)}`)) })
@@ -490,7 +497,7 @@ export function installLifecycle(ctx: ManagerContext): void {
       void collaboration.settled(event.session!).catch(error => options.log?.(`成员等待状态尚未更新：${String(error)}`))
     }
     if (shared !== undefined && (
-      (event.kind === 'turn.end' && event.data.reason === 'error')
+      (event.kind === 'turn.end' && event.data.reason === 'error' && stopContent.get(run)?.error === undefined)
       || event.kind === 'error'
       || (event.kind === 'model.error' && event.data.tier !== 'transient')
     )) {
@@ -556,12 +563,16 @@ export function installLifecycle(ctx: ManagerContext): void {
     ctx.pushRuns(true)
 
     if (executor.run.ended?.kind === 'crashed' && executor.run.session !== null) {
-      ctx.notify(
-        executor.run.session,
-        'failed',
-        `${executor.gen}@${executor.run.ended.at}`,
-        `异常退出：${reason}`,
-      )
+      const collab = store.collaboration.collabForSession(executor.run.session)
+      const isWorker = collab !== undefined && collab.self.name !== 'coordinator'
+      if (!isWorker || executor.run.owned.length > 0) {
+        ctx.notify(
+          executor.run.session,
+          'failed',
+          `${executor.gen}@${executor.run.ended.at}`,
+          `异常退出：${reason}`,
+        )
+      }
     }
 
     ctx.afterEnd(executor.run)
