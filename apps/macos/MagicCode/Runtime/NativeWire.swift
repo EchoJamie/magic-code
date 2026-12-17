@@ -1019,7 +1019,6 @@ enum NativeResponse: Codable, Equatable {
     case projection(projection: NativeProjection)
     case inspected(request: String, work: NativeWork?, error: String?)
     case stopped(request: String, session: String, phase: StopPhase, note: String?)
-    case attached(request: String, session: String?)
     case runtimeResult(request: String, serviceInstance: String, mcp: [SettingsValue]?, canChangeData: Bool?, error: String?, note: String?)
     case engineResult(request: String, phase: EngineStopPhase, error: String?)
     case actionResult(request: String, serviceInstance: String, ok: Bool, note: String?, error: String?)
@@ -1041,7 +1040,6 @@ enum NativeResponse: Codable, Equatable {
         case "native.projection": self = .projection(projection: try c.decode(NativeProjection.self, forKey: .projection))
         case "native.inspected": self = .inspected(request: try c.decode(String.self, forKey: .request), work: try c.decodeOptional(NativeWork.self, forKey: .work), error: try c.decodeOptional(String.self, forKey: .error))
         case "native.stopped": self = .stopped(request: try c.decode(String.self, forKey: .request), session: try c.decode(String.self, forKey: .session), phase: try c.decode(StopPhase.self, forKey: .phase), note: try c.decodeOptional(String.self, forKey: .note))
-        case "native.attached": self = .attached(request: try c.decode(String.self, forKey: .request), session: try c.decode(String?.self, forKey: .session))
         case "native.runtime.result": self = .runtimeResult(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), mcp: try c.decodeOptional([SettingsValue].self, forKey: .mcp), canChangeData: try c.decodeOptional(Bool.self, forKey: .canChangeData), error: try c.decodeOptional(String.self, forKey: .error), note: try c.decodeOptional(String.self, forKey: .note))
         case "native.engine.result": self = .engineResult(request: try c.decode(String.self, forKey: .request), phase: try c.decode(EngineStopPhase.self, forKey: .phase), error: try c.decodeOptional(String.self, forKey: .error))
         case "native.action.result": self = .actionResult(request: try c.decode(String.self, forKey: .request), serviceInstance: try c.decode(String.self, forKey: .serviceInstance), ok: try c.decode(Bool.self, forKey: .ok), note: try c.decodeOptional(String.self, forKey: .note), error: try c.decodeOptional(String.self, forKey: .error))
@@ -1118,10 +1116,6 @@ enum NativeResponse: Codable, Equatable {
             try c.encode(session, forKey: .session)
             try c.encode(phase, forKey: .phase)
             try c.encodeIfPresent(note, forKey: .note)
-        case let .attached(request, session):
-            try c.encode("native.attached", forKey: .t)
-            try c.encode(request, forKey: .request)
-            try c.encode(session, forKey: .session)
         case let .runtimeResult(request, serviceInstance, mcp, canChangeData, error, note):
             try c.encode("native.runtime.result", forKey: .t); try c.encode(request, forKey: .request)
             try c.encode(serviceInstance, forKey: .serviceInstance)

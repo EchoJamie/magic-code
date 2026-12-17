@@ -11,7 +11,7 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 | 仓库内项目级规约 | `<workspace>/AGENTS.md`（回退 `CLAUDE.md`）、`.magic/rules/*.md`（覆盖同名 `.claude/rules/*.md`） | 始终生效的项目约束与路径限定规则（可通过 frontmatter `paths:` 限定命中路径） |
 | 仓库内项目级技能 | `<workspace>/.magic/skills/`、`<workspace>/.agents/skills/` | 优先级高于用户目录的按需专项技能 |
 
-> 当工作区目录同时存在独立的 `AGENTS.md` 与 `CLAUDE.md` 时，默认采用 `AGENTS.md` 并在 `magic --check` 诊断中说明；若需同时引入落选文件或仓外共享规约，可在 `config.json` 的 `rules.sources` 中显式列出路径。若仓内规约软链接到仓外文件，需在 `rules.linkSources` 放行该链接目标（仅放行读取，不改变其作用范围）。
+> 当工作区目录同时存在独立的 `AGENTS.md` 与 `CLAUDE.md` 时，默认采用 `AGENTS.md` 并在 `magic doctor` 诊断中说明；若需同时引入落选文件或仓外共享规约，可在 `config.json` 的 `rules.sources` 中显式列出路径。若仓内规约软链接到仓外文件，需在 `rules.linkSources` 放行该链接目标（仅放行读取，不改变其作用范围）。
 
 ## 2. `config.json` 常用顶层键速览
 
@@ -79,4 +79,4 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 
 - **`未知角色「xxx」`**：`spawn` 传入的 `role` 键名不在 `<magicBase>/config.json` 的 `agentRoles` 中（区分大小写）。
 - **`角色引用未知或不可用工具「xxx」`**：`role.tools` 包含了不存在或未定义的工具名；请核对是否使用了当前 16 个内置工具名或已配置的 `mcp__服务器__工具`。
-- **`角色指导文件未完整加载` / `角色技能不可读`**：检查 `guidanceFiles` 相对 `<magicBase>` 的路径是否存在，以及 `skills` 引用名是否在当前工作区/用户技能目录中可被 `magic --check` 发现。
+- **`角色指导文件未完整加载` / `角色技能不可读`**：检查 `guidanceFiles` 相对 `<magicBase>` 的路径是否存在，以及 `skills` 引用名是否在当前工作区/用户技能目录中可被 `magic doctor` 发现。

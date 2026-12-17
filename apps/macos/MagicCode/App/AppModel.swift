@@ -400,7 +400,7 @@ enum AppLanguage: String, CaseIterable {
             actionMessage = note ?? (phase == .accepted ? "正在停止任务…" : phase == .done ? "任务已停止" : "尚未确认停止，请查看当前状态")
             if phase != .accepted { stoppingRequests.removeValue(forKey: request) }
             observer?.send(.refresh)
-        case .attached, .engineResult: break
+        case .engineResult: break
         case .actionResult(let request, let service, let ok, let note, let error):
             guard service == identity?.serviceInstance else { return }
             governanceRequests.remove(request)

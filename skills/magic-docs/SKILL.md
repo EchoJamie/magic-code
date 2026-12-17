@@ -33,7 +33,6 @@ disable-model-invocation: false
 
 ## 高频自检与诊断入口
 
-- **离线配置与技能体检**：`magic --check`（只读检查 `config.json`、工作区根、项目规约与技能发现，不连接模型或 MCP）。
+- **离线配置与技能体检**：`magic doctor`（只读检查 `config.json`、工作区根、项目规约与技能发现，不连接模型或 MCP）。
 - **Engine 服务启停**：`magic engine status` / `magic engine start` / `magic engine stop`。
-- **本地离线改配**：`magic --settings`（不启动 Engine 即可调整本地配置）。
 - **终端内状态与排障命令**：`/status`（会话与工作区）、`/mcp`（外部工具连接与拒收原因）、`/skills`（可见与可触发技能）、`/cluster status`（集群监听与对端链路）、`/target status`（当前工作节点与工作区）。
