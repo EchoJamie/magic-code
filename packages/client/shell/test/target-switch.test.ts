@@ -512,7 +512,7 @@ describe('/target 跨节点工作区切换与远端状态展示 (U143)', () => {
     emitEvent?.(event('skills.catalog', { skills: [{ name: 'demo', description: 'd', path: '/a', label: 'demo' }], problems: [] } as never))
     emitEvent?.(event('mcp.catalog', { servers: [{ server: 's1', transport: 'stdio', state: { status: 'ready' }, tools: [], rejected: [] }] } as never))
     emitEvent?.(event('web.state', { provider: 'deepseek' } as never))
-    emitEvent?.(event('goal.changed', { goal: { text: 'ship it', setAt: 1 } } as never))
+    emitEvent?.(event('goal.changed', { goal: { text: 'ship it', setAt: 1, status: 'active', elapsedMs: 0, activeSince: 1 } } as never))
     emitEvent?.(event('model.usage', { inputTokens: 12_345, outputTokens: 100 } as never))
     // 写入输入历史
     sendText(shell, '本地历史输入')

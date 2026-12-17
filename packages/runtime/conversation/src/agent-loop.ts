@@ -61,6 +61,7 @@ import {
   type UserInput,
 } from '@magic/contracts'
 import { appendTextEntry, appendToolResultEntry, toolOutcomeOf, type ToolOutcome } from './entries.ts'
+import { writePlanOf } from './plan.ts'
 import { describeError, prepareInput } from './input-intake.ts'
 import { createAnnouncer, createMaterialWatch } from './receipt-accounts.ts'
 import {
@@ -277,7 +278,6 @@ async function runTurn(
             reasoning: thinking,
             ...(result.reasoningState === undefined ? {} : { reasoningState: result.reasoningState }),
           },
-          accounting.references,
         )
     if (assistantId !== undefined) {
       sink.emit(stamper.stamp('message.assistant', { entry: assistantId }))
@@ -294,7 +294,7 @@ async function runTurn(
     // ⚠️ **`halt` 只决定还开不开下一轮**——批里已经发起的命令撤不回来（并发之后「尚未执行
     // 的暂停」这句话就不成立了）。
     let stopped = false
-    const gated = await gateToolBatch(runtime, calls, signal, accounting.references)
+    const gated = await gateToolBatch(runtime, calls, signal)
     if (gated.aborted) return close(runtime, 'aborted', false)
     const begun = gated.begun
 
@@ -305,9 +305,9 @@ async function runTurn(
       const outcomes = segment.parallel
         ? await Promise.all(segment.calls.map(one => executeToolCall(runtime, one, signal, announce, watch)))
         : [await executeToolCall(runtime, segment.calls[0], signal, announce, watch)]
-      for (const [index, one] of segment.calls.entries()) {
+      for (const [index] of segment.calls.entries()) {
         const outcome = outcomes[index]!
-        await settleToolCall(runtime, accounting, one, outcome)
+        settleToolCall(runtime, outcome)
         if (outcome.halt === true) stopped = true
       }
     }
@@ -395,15 +395,15 @@ async function executeToolCall(
   }
 }
 
-/** 收账阶段（按发起序）：结果条目 ＋ 计划通报（条目成功追加之后才发）。 */
-async function settleToolCall(
+/** 收账阶段（按发起序）：结果条目 ＋ sessions.plan 更新 ＋ 计划通报（条目成功追加之后才发）。 */
+function settleToolCall(
   runtime: LoopRuntime,
-  accounting: ReturnType<typeof createTurnAccounting>,
-  started: ToolBatchCall,
   outcome: ToolOutcome,
-): Promise<void> {
-  const resultKnowledge = await accounting.resultKnowledge(started.call, outcome)
-  const resultId = appendToolResultEntry(entryLogOf(runtime), outcome, resultKnowledge)
+): void {
+  const resultId = appendToolResultEntry(entryLogOf(runtime), outcome)
+  if (outcome.ok && outcome.plan !== undefined) {
+    writePlanOf(runtime.records, runtime.session, { entry: resultId, plan: outcome.plan })
+  }
   announcePlan(runtime, outcome, resultId)
 }
 

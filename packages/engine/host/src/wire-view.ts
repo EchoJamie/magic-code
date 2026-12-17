@@ -63,7 +63,7 @@ export function clipValue(value: unknown, maxBytes: number): unknown {
 /**
  * 把一条历史记录压进预算——**所有字段**都受约束，不只是正文与工具输出。
  *
- * `tool-call.args`、`assistant.reasoning`、`user.refs[].text`、`plan`/`knowledge`
+ * `tool-call.args`、`assistant.reasoning`、`user.refs[].text`、`plan`
  * 都能单独把一条记录撑到 MB 级。每轮把预算减半，最多三轮；三轮后仍超就交给
  * 门面兜底（连接不会被砍）。
  */

@@ -28,10 +28,8 @@ export const DAG_WORKER_CORE_TOOLS = [
   'respond_task',
   'work_graph',
   'worktree_list',
-  'plan_read',
-  'plan_update',
+  'plan',
   'history_read',
-  'source_read',
 ] as const
 
 const MAIN_FORBIDDEN_TOOLS = new Set<string>(['deliver_work', 'respond_task'])
@@ -45,7 +43,7 @@ export type AgentProfile = {
   readonly enableGoal: boolean
   readonly workNode?: WorkNode | undefined
   readonly canInvokeExternal: boolean
-  readonly toolVisible: (name: string, context: { readonly isAgentTool: boolean; readonly isKnowledgeTool: boolean; readonly isNoteTool: boolean }) => boolean
+  readonly toolVisible: (name: string, context: { readonly isAgentTool: boolean; readonly isNoteTool: boolean }) => boolean
 }
 
 export function resolveAgentProfile(input: {
@@ -63,9 +61,7 @@ export function resolveAgentProfile(input: {
       enableBackground: false,
       enableGoal: false,
       canInvokeExternal: false,
-      toolVisible: (name, ctx) => {
-        if (name === 'source_read') return true
-        if (ctx.isKnowledgeTool) return name !== 'knowledge_update'
+      toolVisible: (name) => {
         return CONSULTATION_TOOL_NAMES.includes(name)
           && (originRoleTools === undefined || originRoleTools.includes(name))
       },
@@ -87,8 +83,7 @@ export function resolveAgentProfile(input: {
         if (nodeTools.length > 0) {
           return nodeTools.includes(name) && (roleTools === undefined || roleTools.includes(name))
         }
-        // tools 为空数组时继承常规 worker 默认工具集（除禁注册项与全局知识写入外按角色规则放行）
-        if (ctx.isKnowledgeTool) return name !== 'knowledge_update'
+        // tools 为空数组时继承常规 worker 默认工具集（除禁注册项外按角色规则放行）
         if (ctx.isAgentTool) return true
         return roleTools === undefined || roleTools.includes(name)
       },
@@ -107,9 +102,7 @@ export function resolveAgentProfile(input: {
       canInvokeExternal: true,
       toolVisible: (name, ctx) => {
         if (DELEGATE_FORBIDDEN_SET.has(name)) return false
-        if (ctx.isNoteTool || name === 'source_read') return true
-        if (name === 'plan_read' || name === 'plan_update') return true
-        if (ctx.isKnowledgeTool) return name !== 'knowledge_update'
+        if (ctx.isNoteTool || name === 'plan') return true
         if (roleTools === undefined || roleTools.includes(name)) return true
         return ctx.isAgentTool
       },
@@ -123,9 +116,7 @@ export function resolveAgentProfile(input: {
     canInvokeExternal: true,
     toolVisible: (name, ctx) => {
       if (MAIN_FORBIDDEN_TOOLS.has(name)) return false
-      if (ctx.isNoteTool || name === 'source_read') return true
-      if (name === 'plan_read' || name === 'plan_update') return true
-      if (ctx.isKnowledgeTool) return true
+      if (ctx.isNoteTool || name === 'plan') return true
       if (roleTools === undefined || roleTools.includes(name)) return true
       if ((name === 'background_stop' || name === 'background_wait') && roleTools.includes('exec')) return true
       return ctx.isAgentTool

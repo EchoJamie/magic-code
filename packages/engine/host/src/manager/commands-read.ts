@@ -66,7 +66,7 @@ export function welcomeNotices<T extends { readonly detail?: string }>(notices: 
 export const READONLY_COMMANDS = new Set([
   'session.list', 'session.open', 'session.new', 'session.references', 'history.read', 'plan.read',
   'model.list', 'models.search', 'provider.list', 'web.list', 'skills.list',
-  'paths.list', 'paths.identify', 'image.export', 'mcp.list', 'knowledge.query', 'knowledge.read',
+  'paths.list', 'paths.identify', 'image.export', 'mcp.list',
   'memory.read', 'memory.source', 'collaboration.read', 'compact.query', 'git.refresh', 'worktree.list',
 ])
 
@@ -267,31 +267,6 @@ export function installReadCommands(ctx: ManagerContext): {
         return readMemorySource(store.forWorkspace(workspace), command)
       })().then(page => ({ page }), error => ({ error: String(error) }))
       if (!conn.link.closed) conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: command.session ?? '', kind: 'memory.source', data: { requestId: command.requestId, ...(command.session === undefined ? {} : { session: command.session }), ...result } } })
-      return true
-    }
-    if (command.type === 'knowledge.query' || command.type === 'knowledge.read') {
-      const data = await (async () => {
-        const workspace = await memoryWorkspace(store, command.session, command.session === undefined ? workspaceOf(loadConfig({ magic: options.magic }), conn.cwd, conn.explicitWorkspace).roots() : [])
-        const knowledge = store.forWorkspace(workspace).knowledge
-        if (command.type === 'knowledge.query') return { workspace, page: knowledge.search(command.query) }
-        const item = knowledge.read(command.id)
-        if (item === undefined) throw new Error('知识已不可读取或不在当前范围')
-        return { workspace, item }
-      })().catch(error => ({ workspace: [], error: String(error) }))
-      if (!conn.link.closed) conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: command.session ?? '', kind: 'knowledge.state', data: { requestId: command.requestId, ...(command.session === undefined ? {} : { session: command.session }), ...data } } })
-      return true
-    }
-    if (command.type === 'knowledge.forget' || command.type === 'knowledge.forget-result') {
-      const data = await (async () => {
-        const workspace = await memoryWorkspace(store, command.session, command.session === undefined ? workspaceOf(loadConfig({ magic: options.magic }), conn.cwd, conn.explicitWorkspace).roots() : [])
-        const knowledge = store.forWorkspace(workspace).knowledge
-        const current = knowledge.read(command.id)
-        if (current !== undefined && (current.scope.kind !== command.scope.kind || (current.scope.kind === 'project'
-          && command.scope.kind === 'project' && JSON.stringify(current.scope.workspace) !== JSON.stringify(command.scope.workspace)))) throw new Error('知识范围与所见对象不一致，未执行遗忘')
-        const request = { requestId: command.requestId, id: command.id, expectedRevision: command.expectedRevision }
-        return { result: command.type === 'knowledge.forget' ? knowledge.forget(request) : knowledge.forgetResult(request) }
-      })().catch(error => ({ error: String(error) }))
-      if (!conn.link.closed) conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: command.session ?? '', kind: 'knowledge.forgotten', data: { requestId: command.requestId, ...(command.session === undefined ? {} : { session: command.session }), ...data } } })
       return true
     }
     if (command.type === 'history.read') {

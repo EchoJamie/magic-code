@@ -73,7 +73,6 @@ import { buildStaticSystemPrompt } from './turn-cycle.ts'
  * 模型域 / 工具域 / 记录域皆经契约端口）。
  */
 export type ConversationDeps = {
-  readonly knowledge?: import('@magic/contracts').KnowledgeRecords
   readonly notes?: import('@magic/contracts').WorkingNotes
   readonly capacity?: () => import('./organize.ts').PreparationCapacity
   readonly onInput?: (input: UserInput) => void
@@ -221,8 +220,8 @@ export type ConversationSession = {
   /** 同一压缩链；忙时等待完整交互边界，空闲时不启动业务循环。 */
   compact(request: { requestId: string; focus?: string }, signal: AbortSignal, started: () => void): Promise<CompactState>
   /** 显式整理精简工作笔记 MEMORY.md；不修改上下文覆盖边界。 */
-  tidyMemory(request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>  /** /goal 命令的写面（目标设定与解除；见 goalGate）。 */
-  setGoal(request: { action: 'set'; text: string } | { action: 'clear' }): void
+  tidyMemory(request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>  /** /goal 命令的写面（目标设定、暂停、恢复与停止；见 goalGate）。 */
+  setGoal(request: { action: 'set'; text: string } | { action: 'pause' | 'resume' | 'stop' }): void
   /** 收件唤起，不伪造用户消息。 */
   wake(): void
   supplement(input: UserInput, shared: boolean): Promise<void>
@@ -310,7 +309,6 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
       const budget = deps.capacity?.().inputBudget
       const pruneRoom = budget === undefined ? undefined : Math.max(0, budget - preparationReserve(budget))
       const messages = await assembleContext({
-        knowledge: runtime.knowledge,
         records: deps.records,
         session: deps.session,
         systemPrompt,
@@ -340,7 +338,6 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
   const goalGate = deps.goal === undefined ? undefined : createGoalGate({
     session: deps.session, gateway: deps.continuationGateway ?? deps.gateway,
     goal: deps.goal, records: deps.records, now: deps.now ?? Date.now,
-    ...(deps.workGraph === undefined ? {} : { workGraph: deps.workGraph }),
   })
 
   /**
@@ -364,7 +361,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
    * （`deps.skills` 与 `deps.materials`）——两形读的是同一棵树，不会各说一套。
    */
   const refs = createRefDelivery({
-    records: deps.records, session: deps.session, knowledge: deps.knowledge, notes: deps.notes,
+    records: deps.records, session: deps.session, notes: deps.notes,
     skills: deps.skills,
     materials: deps.materials,
     // 图片的字节要进记录（U37）——写权唯一归记录域，故经它的公开面
@@ -415,9 +412,8 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
   }
 
   const runtime: LoopRuntime = {
-    knowledge: deps.knowledge,
     session: deps.session,
-    systemPrompt: buildSystemPrompt(deps.prompt, deps.purpose, deps.consultationAvailable) + (deps.notes ? `\n\n自身工作笔记目录：${deps.notes.directory}。它是本次长会话的持久化工作记忆（不会被上下文压缩覆盖），进入新上下文或恢复工作时通过 read/ls 读取 MEMORY.md，通过 plan_read 取得独立计划；阶段完成后可将旧细节精简为结论。此目录只供自身笔记文件工具使用，不扩大业务权限或 exec 范围；没有笔记时使用原始记录，不强制建文件。` : ''),
+    systemPrompt: buildSystemPrompt(deps.prompt, deps.purpose, deps.consultationAvailable) + (deps.notes ? `\n\n自身工作笔记目录：${deps.notes.directory}。它是本次长会话的持久化工作记忆（不会被上下文压缩覆盖），进入新上下文或恢复工作时通过 read/ls 读取 MEMORY.md，通过 plan 取得独立计划；阶段完成后可将旧细节精简为结论。此目录只供自身笔记文件工具使用，不扩大业务权限或 exec 范围；没有笔记时使用原始记录，不强制建文件。` : ''),
     gateway: deps.gateway,
     tools: deps.tools,
     records: deps.records,
@@ -610,9 +606,9 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         // /goal 轮末判决（外部观测监工）——队列空（即将回到等待输入）且非机制性等待让出才判：
         // 用户/排队输入在先，用户在场时不代跑；后台命令/协作成员在途时不判。判「继续」→
         // 以判决注记合成一条通知输入续跑；判「结束」→ goal.changed 事件带 lastVerdict。
-        if (pending.length === 0 && goalGate !== undefined && goalGate.current() !== null && !hasMechanismWait()) {
+        if (pending.length === 0 && goalGate !== undefined && goalGate.current()?.status === 'active' && !hasMechanismWait()) {
           const verdict = await goalGate.onTurnSettled()
-          if (verdict !== undefined && verdict.verdict === 'continue') {
+          if (verdict !== undefined && verdict.verdict === 'continue' && goalGate.current()?.status === 'active') {
             pending.unshift({ input: { text: `（/goal 判决：继续——${verdict.reason}）`, notice: true as const }, shared: false })
             continue
           }
@@ -724,13 +720,16 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
       }, { requestId: request.requestId, focus: request.focus, signal })
     },
     /**
-     * /goal 命令的写面（三态中的两态；外壳负责裸命令的用法提示）——
-     * 持久面落账（goal.set / goal.clear），判决轨迹随语义清空，并广播 goal.changed。
+     * /goal 命令的写面——持久面落账（set / pause / resume / stop），不中止运行中轮次，并广播 goal.changed。
      */
-    setGoal(request: { action: 'set'; text: string } | { action: 'clear' }): void {
+    setGoal(request: { action: 'set'; text: string } | { action: 'pause' | 'resume' | 'stop' }): void {
       if (goalGate === undefined || state.closed) return
-      if (request.action === 'clear') goalGate.clearGoal()
-      else goalGate.setGoal(request.text)
+      switch (request.action) {
+        case 'stop': goalGate.stopGoal(); break
+        case 'pause': goalGate.pauseGoal(); break
+        case 'resume': goalGate.resumeGoal(); break
+        case 'set': goalGate.setGoal(request.text); break
+      }
       sink.emit(stamper.stamp('goal.changed', { goal: goalGate.current() }))
     },
     supplement(input, shared) {

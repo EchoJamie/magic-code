@@ -1,5 +1,4 @@
 import type { RecordId, SessionId } from '../shared/ids.ts'
-import type { KnowledgeReference } from './knowledge.ts'
 
 /** 原文身份；part 省略为完整材料，-1 为真实 user 原始正文，非负为引用序号。offset 定位该段，不代表文件当前内容。 */
 export type MemorySource = { readonly session: SessionId; readonly entry: RecordId; readonly part?: number; readonly offset?: number }
@@ -15,11 +14,8 @@ export type SummaryPayload = {
   readonly memoryRevision?: number
   readonly previousSummary: RecordId | null
   readonly sources: readonly MemorySource[]
-  /** 历史摘要材料中实际出现的知识来源。 */
-  readonly knowledge?: readonly KnowledgeReference[]
 }
 export type MaterialPage = {
-  readonly knowledge?: readonly KnowledgeReference[]
   readonly source: MemorySource
   readonly speaker: string
   readonly kind: string

@@ -64,7 +64,5 @@ export type { CollaborationBoundary } from './work-coordination.ts'
 
 export { createMaterialReader, materialTextOf } from './material.ts'
 
-export { createKnowledgeAccess } from './knowledge.ts'
-
 export { bindSessionReferences, materializeInputImages, stripInputImageData } from './refs.ts'
 export { substantiveEntries } from './organize.ts'

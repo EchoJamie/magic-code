@@ -13,7 +13,7 @@ import { attachShell } from '../src/shell.ts'
 import { magicAt, tempDir, removeDir } from './tmp.ts'
 
 type Wire = { route: string; body: Record<string, unknown> }
-const readerTools = ['read', 'write', 'edit', 'grep', 'glob', 'ls', 'source_read', 'plan_update', 'plan_read']
+const readerTools = ['read', 'write', 'edit', 'grep', 'glob', 'ls', 'plan']
 function setup(rolePatch: Partial<AgentRoleConfig> = {}, image?: boolean) {
   const root = tempDir('magic-collaboration-models-')
   const magic = magicAt(root)

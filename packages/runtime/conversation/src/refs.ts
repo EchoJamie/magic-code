@@ -53,7 +53,6 @@ import {
   type RecordsService,
   type SessionId,
   type UserInput,
-  type KnowledgeAccess,
   type SkillRead,
   type Skills,
 } from '@magic/contracts'
@@ -201,7 +200,6 @@ export function createRefDelivery(sources: {
   readonly blobs?: BlobStore | undefined
   readonly records?: RecordsService
   readonly session?: SessionId
-  readonly knowledge?: Pick<KnowledgeAccess, 'read'>
   readonly notes?: import('@magic/contracts').WorkingNotes
 }): RefDelivery {
   async function readNote(ref: Extract<InputRef, { kind: 'note' }>): Promise<InputRefEntry> {
@@ -219,7 +217,6 @@ export function createRefDelivery(sources: {
     if (records === undefined) throw new Error('会话引用未接记录读取服务')
     const read = createMaterialReader({ records, session: ref.source })
     const pieces: string[] = [head]
-    const knowledge = new Map<string, import('@magic/contracts').KnowledgeReference>()
     try {
       const recent = await records.readEntriesBack(ref.source, ref.through + 1, 32)
       // 新覆盖条目只记文件位置，不是可供引用的历史摘要正文。
@@ -244,34 +241,18 @@ export function createRefDelivery(sources: {
       }
       const selected = candidates.slice(-8)
       if (candidates.length > selected.length) {
-        pieces.push(`未带入的未覆盖记录范围：#${coveredThrough + 1} 至 #${selected[0]!.id - 1}。首次仅选最近 8 条；需要该范围原文时，用 source_read 指定 session=${ref.source}、entry=记录编号，按 offset/limit 分页读取，不能据本次节选判断这些材料不存在。`)
+        pieces.push(`未带入的未覆盖记录范围：#${coveredThrough + 1} 至 #${selected[0]!.id - 1}。首次仅选最近 8 条；以上节选已按固定上界交付，不能据本次节选判断这些材料不存在。`)
       }
       for (const entry of [...(summary === undefined ? [] : [summary]), ...selected]) {
         try {
           const page = await read({ session: ref.source, entry: entry.id, limit: entry.kind === 'summary' ? 8000 : 2000 })
-          for (const reference of page.knowledge ?? []) knowledge.set(`${reference.id}\0${reference.revision}`, reference)
           pieces.push(`〔来源 ${ref.source}#${entry.id} · ${page.speaker} · ${entry.kind}${page.complete ? '' : ' · 节选，仍有后续内容'}〕\n${page.text}`)
         } catch (error) { pieces.push(`〔来源 ${ref.source}#${entry.id} 未取得：${messageOf(error)}〕`) }
       }
       if (recent.length === 0) pieces.push('该固定范围内没有已保存正文。')
-      else pieces.push('以上仅为已有总结和最近未覆盖材料；节选及已覆盖原文可用 source_read 按来源身份与 offset/limit 分页读取，不能超出固定上界，也不能读取源会话当前工作记忆。')
+      else pieces.push('以上仅为已有总结和最近未覆盖材料；不能超出固定上界，也不能读取源会话当前工作记忆。')
     } catch (error) { pieces.push(`已受理该引用，但材料暂不可取：${messageOf(error)}。不要要求重发整条交代。`) }
-    return { kind: 'session', at: ref.at, marker: ref.marker, source: ref.source, through: ref.through, label, text: pieces.join('\n\n'), ...(knowledge.size ? { knowledge: [...knowledge.values()] } : {}) }
-  }
-
-  function readCorrection(ref: Extract<InputRef, { kind: 'memory' }>): InputRefEntry {
-    let text: string
-    let knowledge: readonly import('@magic/contracts').KnowledgeReference[] = []
-    if (ref.scope.kind === 'session') throw new Error('旧事项引用已退出使用，请重新选择实际笔记')
-    {
-      if (sources.knowledge === undefined) throw new Error('知识纠正未接读取服务')
-      const item = sources.knowledge.read(ref.source)
-      if (item !== undefined) knowledge = [{ id: item.id, revision: item.revision }]
-      if (item !== undefined && JSON.stringify(item.scope) !== JSON.stringify(ref.scope)) throw new Error('知识纠正范围已改变；请重新查看并选择')
-      text = item === undefined ? '所选知识已不存在或不在当前范围；未执行纠正。' :
-        `请先核对这条知识的最新内容再处理普通纠正；尚未更新时不能称已修正。所见修订 ${ref.revision}，当前修订 ${item.revision}${ref.revision === item.revision ? '' : '（内容已变化）'}。\n主题：${item.topic}\n结论：${item.conclusion}\n成立条件：${item.conditions}\n性质：${item.evidence}；状态：${item.status}\n来源：${item.sources.map(source => `${source.session}#${source.entry}`).join('、')}`
-    }
-    return { ...ref, label: ref.marker, text, ...(knowledge.length ? { knowledge } : {}) }
+    return { kind: 'session', at: ref.at, marker: ref.marker, source: ref.source, through: ref.through, label, text: pieces.join('\n\n') }
   }
   /**
    * 取一份技能主文——名字与来源**两件缺一不可**（只给名字的话，同名两条会静默取到
@@ -442,8 +423,8 @@ export function createRefDelivery(sources: {
 
       for (let i = 0; i < ordered.length; i += 1) {
         const ref = ordered[i]!
-        if (ref.kind === 'session' || ref.kind === 'memory' || ref.kind === 'note') {
-          try { refs2.push(ref.kind === 'session' ? await readSession(ref) : ref.kind === 'note' ? await readNote(ref) : readCorrection(ref)) }
+        if (ref.kind === 'session' || ref.kind === 'note') {
+          try { refs2.push(ref.kind === 'session' ? await readSession(ref) : await readNote(ref)) }
           catch (error) { return { ok: false, reason: messageOf(error) } }
           continue
         }

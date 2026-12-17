@@ -141,7 +141,7 @@ export type McpServerView = {
 export type Assembly = {
   compact(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal, started: () => void): Promise<import('@magic/contracts').CompactState>
   tidyMemory(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>
-  setGoal(session: string, request: { action: 'set'; text: string } | { action: 'clear' }): void
+  setGoal(session: string, request: { action: 'set'; text: string } | { action: 'pause' | 'resume' | 'stop' }): void
   refreshSettings(): void
   reconnectMcp(server: string): Promise<string>
   /** 当前执行实例仍有明确输入消费意图；遗留持久输入不算自动继续授权。 */

@@ -19,33 +19,33 @@ function outcomesOf(events: readonly KernelEvent[]): Map<string, boolean> {
     const call = calls.get(event.data.call)
     if (call === undefined) continue
     const path = typeof call.args['path'] === 'string' ? `:${call.args['path']}` : ''
-    out.set(`${call.name}${path}`, event.data.ok)
+    const action = typeof call.args['action'] === 'string' ? `:${call.args['action']}` : ''
+    out.set(`${call.name}${action}${path}`, event.data.ok)
   }
   return out
 }
 
-for (const limited of [false, true]) test(`可信用途优先于普通全工具角色，原许可交集 ${limited}，完整协作执行链允许知识读取且禁止实际写入`, async () => {
-  const stage = makeStage({ config: { agentRoles: { all: { name: '普通全工具角色', instructions: '可以修改', tools: ['read', 'write', 'exec', 'plan_update'] },
+for (const limited of [false, true]) test(`可信用途优先于普通全工具角色，原许可交集 ${limited}，完整协作执行链允许只读计划历史且禁止实际写入`, async () => {
+  const stage = makeStage({ config: { agentRoles: { all: { name: '普通全工具角色', instructions: '可以修改', tools: ['read', 'write', 'exec', 'plan'] },
     origin: { name: '发起角色', instructions: '查证', ...(limited ? { tools: ['read'] } : {}) } } } })
   const store = createRecordsStore({ dataDir: stage.dataDir, workspace: [realpathSync(stage.workspace)] })
   const r = store.collaboration
   const model = { protocol: 'chat-completions' as const, endpoint: 'https://models.example/v1', choice: 'cantrip' as const, provider: 'test', model: 'test' }
-  const entryId = store.serviceFor('origin').appendEntry({ kind: 'user', content: { text: '用户原工作' }, at: 1 })
-  const root = r.registerAgent({ operationId: 'root', sessionId: 'origin', name: '原工作', role: 'origin', model, at: 1 })
+  const entryId = store.serviceFor('origin').appendEntry({ kind: 'user', content: { text: '用户原工作证据' }, at: 1 })
   const origin = { sessionId: 'origin', entryId }
+  store.writePlan('origin', { entry: entryId, plan: { goal: 'ORIGIN-PLAN-GOAL', steps: [], notes: '主计划' } })
+  const root = r.registerAgent({ operationId: 'root', sessionId: 'origin', name: '原工作', role: 'origin', model, at: 1 })
   r.openCollaboration(root.agentId, { operationId: 'open', origin, at: 1 })
   const advisor = r.spawn(root.agentId, { operationId: 'spawn', sessionId: 'advisor', name: '咨询', role: 'all', purpose: 'consultation', model,
     scope: '查证', source: origin, authorization: [origin], body: [{ kind: 'text', text: '只读问题' }], at: 1 })
   r.respondToDelegation(advisor.agent.agentId, { operationId: 'accept', delegationId: advisor.delegation.delegationId, response: 'accept', at: 1 })
   writeFileSync(join(stage.workspace, 'probe.txt'), '原值')
   store.serviceFor('advisor').appendEntry({ kind: 'user', content: { text: '只读核对并维护自身记忆' }, at: 2 })
-  expect(store.knowledge.write([{ id: 'known', expectedRevision: 0, scope: { kind: 'project', workspace: [realpathSync(stage.workspace)] }, topic: '已知', terms: [], conclusion: '已有可复用认识', conditions: '核对后使用', evidence: 'fact', status: 'active', sources: [{ session: 'origin', entry: entryId }], dependencies: [] }]).ok).toBe(true)
   store.close()
   const turns: readonly FauxTurn[] = [{ toolCalls: [
-    { name: 'knowledge_search', args: {} },
-    { name: 'knowledge_read', args: { id: 'known' } },
-    { name: 'knowledge_source', args: { id: 'known', session: 'origin', entry: entryId } },
-    { name: 'knowledge_update', args: { id: 'known', expectedRevision: 1, changes: { conclusion: '越权修改' } } },
+    { name: 'plan', args: { action: 'read' } },
+    { name: 'plan', args: { action: 'update', steps: [{ text: '越权修改', status: 'pending' }] } },
+    { name: 'history_read', args: { entry: entryId } },
     { name: 'write', args: { path: 'probe.txt', content: '错误副作用' } }, { name: 'read', args: { path: 'probe.txt' } },
     { name: 'write', args: { path: join(stage.dataDir, 'notes', 'advisor', 'MEMORY.md'), content: '只读核对' } },
     { name: 'write', args: { path: join(stage.dataDir, 'notes', 'origin', 'MEMORY.md'), content: '越权写入' } },
@@ -72,13 +72,11 @@ for (const limited of [false, true]) test(`可信用途优先于普通全工具�
     await shell.submit('查证')
     expect(readFileSync(join(stage.workspace, 'probe.txt'), 'utf8')).toBe('原值')
     const outputs = shell.events.filter(event => event.kind === 'tool.result')
-    expect(outputs).toHaveLength(8)
+    expect(outputs).toHaveLength(7)
     const outcomes = outcomesOf(shell.events)
-    expect(outcomes.size).toBe(8)
-    expect(outcomes.get('knowledge_search')).toBe(true)
-    expect(outcomes.get('knowledge_read')).toBe(true)
-    expect(outcomes.get('knowledge_source')).toBe(true)
-    expect(outcomes.get('knowledge_update')).toBe(false)
+    expect(outcomes.get('plan:read')).toBe(!limited)
+    expect(outcomes.get('plan:update')).toBe(false)
+    expect(outcomes.get('history_read')).toBe(!limited)
     expect(outcomes.get('write:probe.txt')).toBe(false)
     expect(outcomes.get('read:probe.txt')).toBe(true)
     expect(outcomes.get(`write:${join(stage.dataDir, 'notes', 'advisor', 'MEMORY.md')}`)).toBe(true)
@@ -87,11 +85,17 @@ for (const limited of [false, true]) test(`可信用途优先于普通全工具�
     expect(existsSync(join(stage.dataDir, 'notes', 'origin', 'MEMORY.md'))).toBe(false)
     expect(JSON.stringify(gateway!.requests)).toContain('原值')
     const names = gateway!.requests[0]!.tools!.map(tool => tool.name)
-    expect(names).toContain('knowledge_search')
-    expect(names).toContain('knowledge_read')
-    expect(names).toContain('knowledge_source')
-    expect(names).not.toContain('knowledge_update')
-    expect(app.records.knowledge.read('known')?.conclusion).toBe('已有可复用认识')
+    if (!limited) {
+      expect(names).toContain('plan')
+      expect(names).toContain('history_read')
+      expect(JSON.stringify(gateway!.requests)).toContain('用户原工作证据')
+      expect(JSON.stringify(gateway!.requests)).toContain('ORIGIN-PLAN-GOAL')
+    } else {
+      expect(names).toContain('read')
+      expect(names).not.toContain('plan')
+      expect(names).not.toContain('history_read')
+    }
+    expect(app.records.readPlan('origin').plan?.goal).toBe('ORIGIN-PLAN-GOAL')
     const evidence = process.env['MAGIC_CONSULT_ASSEMBLY_EVIDENCE']
     if (evidence) {
       mkdirSync(evidence, { recursive: true })

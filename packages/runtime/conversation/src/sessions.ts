@@ -476,9 +476,26 @@ export function createConversationService(deps: SessionHostDeps): SessionHost {
     },
 
     goal(command: import('@magic/contracts').GoalCommand): void {
-      // 目标落活跃会话的持久面（goal.set / goal.clear）；判决轨迹随语义清空。
-      // /goal 不创建会话（开张是交代的动作）——空手时的拒绝由装配的接线说清。
-      active?.service.setGoal(command.type === 'goal.set' ? { action: 'set', text: command.text } : { action: 'clear' })
+      // 目标落活跃会话的持久面（goal.set / goal.pause / goal.resume / goal.stop）。
+      if (active === undefined) return
+      if (command.type === 'goal.set') {
+        active.service.setGoal({ action: 'set', text: command.text })
+        if (!active.service.busy()) active.service.submit({ text: command.text })
+        return
+      }
+      if (command.type === 'goal.pause') {
+        active.service.setGoal({ action: 'pause' })
+        return
+      }
+      if (command.type === 'goal.resume') {
+        const before = active.service.busy()
+        active.service.setGoal({ action: 'resume' })
+        if (!before && !active.service.busy()) {
+          active.service.submit({ text: '（/goal 恢复执行：请继续推进当前目标）', notice: true })
+        }
+        return
+      }
+      active.service.setGoal({ action: 'stop' })
     },
 
     // **可缺**：空手打开时还没有会话（首条消息才开张）

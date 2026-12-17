@@ -3,7 +3,7 @@ import type {
   NativePlanSummary, NativeWork, RunRow,
 } from '@magic/contracts'
 import { CONTROL_DIRECTORY_LIMIT, CONTROL_PREVIEW_TEXT_BYTES } from '@magic/contracts'
-import { createPlanReader, readSessionCatalog } from '@magic/conversation'
+import { readSessionCatalog } from '@magic/conversation'
 import type { RecordsStore } from '@magic/data'
 import { readGitContext } from '@magic/resources'
 import { existsSync } from 'node:fs'
@@ -68,12 +68,15 @@ export async function enrichNativeWork(
     goalSummary = {
       text: rawGoal.text,
       setAt: rawGoal.setAt,
+      status: rawGoal.status,
+      elapsedMs: rawGoal.elapsedMs,
+      activeSince: rawGoal.activeSince,
       verdicts: store.goal.verdictsSince(session, rawGoal.setAt),
     }
   }
 
   let planSummary: NativePlanSummary | undefined = work.plan
-  const planSnapshot = await createPlanReader({ records: store.serviceFor(session), session }).readPlan().catch(() => ({ entry: null, plan: null }))
+  const planSnapshot = store.readPlan(session)
   if (planSnapshot.plan !== null) {
     planSummary = {
       ...(planSnapshot.plan.goal === undefined ? {} : { goal: planSnapshot.plan.goal }),

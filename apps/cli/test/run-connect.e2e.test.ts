@@ -35,7 +35,7 @@ for (const canonicalHome of [false, true]) for (const how of ['shutdown', 'signa
     const evidence = evidenceRoot === undefined ? tempDir('magic-connect-') : join(evidenceRoot, `${homeForm}-${how}-${crypto.randomUUID()}`)
     mkdirSync(evidence, { recursive: true })
     const fixture = startFixture({ turns: [
-      { kind: 'tool', name: 'plan_update', args: PLAN },
+      { kind: 'tool', name: 'plan', args: PLAN },
       { kind: 'text', text: 'CONNECT_HISTORY_COMPLETE' },
     ] })
     const sandbox = createSandbox({ baseURL: fixture.baseURL })

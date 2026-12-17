@@ -917,7 +917,7 @@ describe('U143 审计修复回归测试（P0-E1..E7 + 关键 P1）', () => {
     expect(totalBytes).toBeLessThanOrEqual(CONTROL_FRAME_BUDGET_BYTES)
   })
 
-  test('P0-E7：跨节点 native.memory.source 完整透传 source / path / knowledge / limit 并返回原文材料', async () => {
+  test('P0-E7：跨节点 native.memory.source 完整透传 source / path / limit 并返回原文材料', async () => {
     const magicA = makeTempMagic('e7-a')
     const magicB = makeTempMagic('e7-b')
     const wsB = join(magicB.home, 'ws-mem')

@@ -481,21 +481,74 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     if (!store.hasSession(session)) return { ok: false, error: '会话不存在' }
     const root = sessions.workRoot(session)
     if (sessions.isArchived(root)) return { ok: false, error: '会话已归档，请先恢复' }
-    if (action === 'clear') {
+    const ts = now()
+    let note: string
+    let kickoff: { readonly text: string; readonly notice?: true } | undefined
+    if (action === 'stop') {
       store.goal.clearGoal(root)
+      note = '已停止 /goal'
+    } else if (action === 'pause') {
+      store.goal.pauseGoal(root, ts)
+      note = '已暂停 /goal'
+    } else if (action === 'resume') {
+      const current = store.goal.getGoal(root)
+      if (current === null) return { ok: false, error: '当前会话尚未设定 /goal' }
+      if (current.status === 'done') return { ok: false, error: '当前 /goal 已完成，请重新设定目标' }
+      if (current.status === 'paused') {
+        store.goal.resumeGoal(root, ts)
+        kickoff = { text: '（/goal 恢复执行：请继续推进当前目标）', notice: true }
+      }
+      note = '已恢复 /goal'
     } else {
       const trimmed = (text ?? '').trim()
       if (trimmed === '') return { ok: false, error: '目标内容不能为空' }
-      store.goal.setGoal(root, { text: trimmed, setAt: now() })
+      store.goal.setGoal(root, { text: trimmed, setAt: ts })
+      kickoff = { text: trimmed }
+      note = '已设定 /goal'
     }
     const goal = store.goal.getGoal(root)
     for (const conn of connections.clients.values()) {
       if (!conn.link.closed && conn.selectedSession === root) {
-        conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: root, kind: 'goal.changed', data: { goal } } })
+        conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: ts, session: root, kind: 'goal.changed', data: { goal } } })
+      }
+    }
+    if (kickoff !== undefined) {
+      const live = ctx.liveOf(root)
+      const isRunning = live !== undefined && (live.run.busy || live.run.turnActive || (live.run.ended === undefined && !live.run.ready))
+      if (!isRunning) {
+        const ref = crypto.randomUUID()
+        const inputCmd: Extract<import('@magic/contracts').Command, { readonly type: 'input.submit' }> & { readonly ref: string } = {
+          type: 'input.submit',
+          text: kickoff.text,
+          ref,
+          ...(kickoff.notice === undefined ? {} : { notice: kickoff.notice }),
+        }
+        store.serviceFor(root).inputs.accept(inputCmd, ts)
+        if (live !== undefined && !live.run.stopping) {
+          ctx.deliver(live, inputCmd)
+        } else {
+          const meta = (await store.listSessions({ ids: [root] }))[0]
+          const ws = meta?.workspace ?? []
+          const watcher = [...connections.clients.values()].find(c => c.selectedSession === root)
+          const spawned = ctx.spawn({
+            session: root,
+            explicit: false,
+            cwd: ws[0] ?? watcher?.cwd ?? process.cwd(),
+            ...(ws.length === 0 && watcher?.explicitWorkspace !== undefined ? { explicitWorkspace: watcher.explicitWorkspace } : {}),
+            environment: watcher?.environment ?? watcher?.localEnvironment ?? {},
+          })
+          if (spawned !== undefined) {
+            for (const client of connections.clients.values()) {
+              if (client.selectedSession === root && client.target !== spawned) connections.bind(client, spawned)
+            }
+            ctx.deliver(spawned, inputCmd)
+            ctx.deliver(spawned, { type: 'session.list' })
+          }
+        }
       }
     }
     ctx.native.changed()
-    return { ok: true, note: action === 'clear' ? '已解除 /goal' : '已设定 /goal' }
+    return { ok: true, note }
   }
 
   ctx.resolveNativeCollaboration = async ({ session, delegation, action }) => {
@@ -525,14 +578,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   }
 
   const nativeRemote: NativeRemoteRouter = {
-    async knowledge(nodeId, msg) {
-      const res = await router.callRpc<{ readonly knowledge?: import('@magic/contracts').KnowledgePage; readonly error?: string }>(
-        nodeId,
-        'native.knowledge',
-        { session: msg.session, ...(msg.query === undefined ? {} : { query: msg.query }) },
-      )
-      return res.ok ? res.result : { error: res.error }
-    },
     async memory(nodeId, msg) {
       if (msg.t === 'native.memory.source') {
         const res = await router.callRpc<Awaited<ReturnType<NativeRemoteRouter['memory']>>>(

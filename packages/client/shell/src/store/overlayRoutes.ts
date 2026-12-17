@@ -36,7 +36,7 @@ export function overlayCapabilitiesOf(dock: ShellView['dock']): OverlayCapabilit
   }
   const route = dock.picker.source
   return {
-    filterable: FILTERABLE_ROUTES.has(route) || dock.picker.memory?.mode === 'knowledge',
+    filterable: FILTERABLE_ROUTES.has(route),
     leftNavigatesBack: !LEFT_BLOCKED_ROUTES.has(route),
     isPsTab: PS_TAB_ROUTES.has(route),
     isPathCompletion: route === 'paths',

@@ -40,7 +40,6 @@ export type InputOutcome = TurnEndReason | 'rejected'
  * 每个字段都是一件「不知道自己是谁的」依赖：模型 / 工具 / 记录皆经端口，实现在别处。
  */
 export type LoopRuntime = {
-  readonly knowledge?: import('@magic/contracts').KnowledgeRecords
   readonly collaboration?: CollaborationBoundary | undefined
   /** 会话——条目按会话读（信封的 `session` 由铸造器持，两处同源）。 */
   readonly session: SessionId

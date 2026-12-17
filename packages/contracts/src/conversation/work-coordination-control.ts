@@ -67,7 +67,7 @@ type CollaborationOperation =
   /** 预检工作图（依赖完整性/DAG 无环/expects/并行读写路径重叠，全部成员只读可调）。 */
   | { readonly action: 'graph.validate' }
 
-export type WorkCoordinationReply = { readonly ok: true; readonly value: unknown; readonly knowledge?: readonly import('./knowledge.ts').KnowledgeReference[] } | { readonly ok: false; readonly reason: string }
+export type WorkCoordinationReply = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly reason: string }
 export type CollaborationReply = WorkCoordinationReply
 export type WorkCoordinationClient = { request(input: WorkCoordinationRequest): Promise<WorkCoordinationReply> }
 export type CollaborationClient = WorkCoordinationClient

@@ -162,8 +162,6 @@ describe('判据 3 · 不落库清单', () => {
       'input.pending',
       'input.settled',
       'input.unread',
-      'knowledge.forgotten',
-      'knowledge.state',
       'mcp.catalog',
       'memory.source',
       'memory.state',
@@ -257,9 +255,7 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
 
         expect(tables).toEqual([
           'attention_deliveries', 'attention_items',
-          'entries', 'events', 'goal_state', 'goal_verdicts', 'inputs', 'knowledge', 'knowledge_forgetting',
-          'knowledge_search', 'knowledge_search_config', 'knowledge_search_content', 'knowledge_search_data',
-          'knowledge_search_docsize', 'knowledge_search_idx',
+          'entries', 'events', 'goal_state', 'goal_verdicts', 'inputs',
           'ledger_deliveries', 'ledger_entries', 'ledger_members', 'ledger_operations', 'ledger_refs', 'ledgers',
           'projects', 'records_meta', 'run_journal', 'runs', 'sessions', 'steps', 'turns',
           'work_graph_meta', 'work_nodes', 'work_verifications', 'worktrees',
@@ -455,11 +451,77 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
 
       const snapshot = new Database(databasePathOf(dir), { readonly: true })
       try {
-        expect(snapshot.query("SELECT value FROM records_meta WHERE key='schema_version'").get()).toEqual({ value: '9' })
+        expect(snapshot.query("SELECT value FROM records_meta WHERE key='schema_version'").get()).toEqual({ value: SCHEMA_VERSION })
         expect(snapshot.query("SELECT notice_id, receiver, delivered_at FROM attention_deliveries").all()).toEqual([
           { notice_id: 'n-delivered', receiver: 'local', delivered_at: T0 + 1 },
         ])
       } finally { snapshot.close() }
+    } finally { removeDataDir(dir) }
+  })
+
+  test('v9 库经 prepareRecordsDir + createRecordsStore 原地迁移至 v10：sessions.plan 与 goal_state 计时/状态完整保留与生命周期切换', async () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      store.serviceFor(SESSION).appendEntry({ kind: 'user', content: { text: 'v9 会话' }, at: T0 })
+      store.close()
+
+      const v9 = new Database(databasePathOf(dir))
+      try {
+        v9.exec(`
+          DROP TABLE goal_state;
+          CREATE TABLE goal_state (
+            session TEXT PRIMARY KEY,
+            text    TEXT    NOT NULL,
+            set_at  INTEGER NOT NULL
+          );
+          INSERT INTO goal_state (session, text, set_at) VALUES ('${SESSION}', '完成端到端重构', ${T0});
+          ALTER TABLE sessions DROP COLUMN plan;
+          UPDATE records_meta SET value = '9' WHERE key = 'schema_version';
+        `)
+      } finally { v9.close() }
+
+      prepareRecordsDir(dir)
+      const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      try {
+        expect(SCHEMA_VERSION).toBe('10')
+        expect(migrated.readPlan(SESSION)).toEqual({ entry: null, plan: null })
+        const plan = { goal: '第一阶段', steps: [{ text: '迁移完成', status: 'completed' as const }], notes: 'ok' }
+        migrated.serviceFor(SESSION).writePlan(SESSION, { entry: 7, plan })
+        expect(migrated.readPlan(SESSION)).toEqual({ entry: 7, plan })
+
+        expect(migrated.goal.getGoal(SESSION)).toEqual({
+          text: '完成端到端重构',
+          setAt: T0,
+          status: 'active',
+          elapsedMs: 0,
+          activeSince: T0,
+        })
+        const paused = migrated.goal.pauseGoal(SESSION, T0 + 5_000)
+        expect(paused).toEqual({
+          text: '完成端到端重构',
+          setAt: T0,
+          status: 'paused',
+          elapsedMs: 5_000,
+          activeSince: null,
+        })
+        const resumed = migrated.goal.resumeGoal(SESSION, T0 + 20_000)
+        expect(resumed).toEqual({
+          text: '完成端到端重构',
+          setAt: T0,
+          status: 'active',
+          elapsedMs: 5_000,
+          activeSince: T0 + 20_000,
+        })
+        const finished = migrated.goal.finishGoal(SESSION, T0 + 32_000)
+        expect(finished).toEqual({
+          text: '完成端到端重构',
+          setAt: T0,
+          status: 'done',
+          elapsedMs: 17_000,
+          activeSince: null,
+        })
+      } finally { migrated.close() }
     } finally { removeDataDir(dir) }
   })
 })

@@ -242,11 +242,11 @@ describe('T4 · all 13 mid-tier inline panels render border-free with height par
         needle: 'Web Search & Fetch',
       },
       {
-        name: 'MemoryOverlay (knowledge search + preview)',
+        name: 'MemoryOverlay (notes filter + preview)',
         view: viewWithPicker({
           source: 'memory',
-          title: '适用知识',
-          memory: { mode: 'knowledge' },
+          title: '工作笔记',
+          memory: { mode: 'work' },
           filter: 'auth',
           rows: SAMPLE_ROWS,
           detail: ['MEMORY.md', '/tmp/.magic/MEMORY.md', 'Prefer token rotation tests'],

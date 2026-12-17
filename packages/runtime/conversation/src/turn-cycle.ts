@@ -10,16 +10,14 @@
  */
 import type { ModelErrorTier, RecordId, ToolCall } from '@magic/contracts'
 import { pendingViews } from '@magic/contracts'
-import { assembleContext, rawTextOf, type BudgetPressure } from './context.ts'
+import { assembleContext, type BudgetPressure } from './context.ts'
 import { collaborationPrompt } from './work-coordination.ts'
-import { KNOWLEDGE_MATERIAL_TOOLS, knowledgeOutputReferences } from './knowledge-material.ts'
 import { appendToolCallEntry, appendToolResultEntry } from './entries.ts'
 import { renderBackgroundBlock, renderWorktreeBlock } from './prompt/index.ts'
 import { readPlanOf } from './plan.ts'
 import { needsReviewText, overflowText } from './rules.ts'
 import { RESPONSE_EVENTS } from './receipt-accounts.ts'
 import { entryLogOf, type Announcer, type LoopRuntime } from './loop-runtime.ts'
-import type { ToolOutcome } from './entries.ts'
 
 // ══ 提示词材料链（边界方案 §七 B3）═══════════════════════════════════
 
@@ -44,48 +42,29 @@ function renderPlanBlock(runtime: LoopRuntime): string | undefined {
 // ══ 轮账务（边界方案 §七 B4 + B5）═════════════════════════════════════
 
 /**
- * 一轮的边界账务——回执（哪些输入真进了请求）与知识记账（哪些材料被提供/产出）。
+ * 一轮的边界账务——回执（哪些输入真进了请求）。
  *
- * **每轮造一份**：`owed` 每趟请求重置（超限重发那一趟照旧只报一次回执）、
- * 知识引用每趟重聚合（原文 `providedKnowledge` 的口径：按 `id\0revision` 去重、
- * 保留首次出现的次序）。
+ * **每轮造一份**：`owed` 每趟请求重置（超限重发那一趟照旧只报一次回执）。
  */
 /** 一轮的边界账务（显式接口——避免 ReturnType 自引用）。 */
 export type TurnAccounting = {
-  /** 每趟模型调用开头重置——超限重发那一趟的知识聚合与回执都从头记账（原口径）。 */
+  /** 每趟模型调用开头重置——超限重发那一趟的回执从头记账（原口径）。 */
   newPass(): void
-  /** 装配/协作提示提供的知识引用——按 `id\0revision` 去重、保留首次出现次序。 */
-  provide(references: readonly import('@magic/contracts').KnowledgeReference[]): void
-  /** 本趟已聚合的知识引用——落 assistant 条目与工具批都带它。 */
-  readonly references: readonly import('@magic/contracts').KnowledgeReference[]
   /** 装配结果登记——回执 flush 时按它核销「已送达」的输入。 */
   registerResponseScope(included: readonly number[], userEntries: readonly RecordId[]): void
   /** 流式事件过账——返回 true ＝「这一次请求真回来了」（回执在这一刻还上）。 */
   onStreamEvent(event: { readonly kind: string }): boolean
-  /** 工具结果的知识引用——知识材料工具的产出由本模块归属。 */
-  resultKnowledge(
-    call: ToolCall,
-    outcome: Pick<ToolOutcome, 'knowledge' | 'content'>,
-  ): Promise<readonly import('@magic/contracts').KnowledgeReference[]>
 }
 
 export function createTurnAccounting(runtime: LoopRuntime, announce: Announcer): TurnAccounting {
-  const refs = new Map<string, import('@magic/contracts').KnowledgeReference>()
   let owed = true
   let included: readonly number[] = []
   let userEntries: readonly RecordId[] = []
 
   return {
-    /** 每趟模型调用开头重置——超限重发那一趟的知识聚合与回执都从头记账（原口径）。 */
+    /** 每趟模型调用开头重置——超限重发那一趟的回执从头记账（原口径）。 */
     newPass() {
-      refs.clear()
       owed = true
-    },
-    provide(references: readonly import('@magic/contracts').KnowledgeReference[]) {
-      for (const reference of references) refs.set(`${reference.id}\0${reference.revision}`, reference)
-    },
-    get references() {
-      return [...refs.values()]
     },
     /** 装配结果登记——回执 flush 时按它核销「已送达」的输入。 */
     registerResponseScope(includedIds: readonly number[], userEntriesIds: readonly RecordId[]): void {
@@ -112,12 +91,6 @@ export function createTurnAccounting(runtime: LoopRuntime, announce: Announcer):
       runtime.collaboration?.requested(included)
       announce.flush()
       return true
-    },
-    /** 工具结果的知识引用——知识材料工具的产出由本模块归属（边界方案 §七 B5）。 */
-    async resultKnowledge(call: ToolCall, outcome: Pick<ToolOutcome, 'knowledge' | 'content'>) {
-      return outcome.knowledge ?? (KNOWLEDGE_MATERIAL_TOOLS.has(call.name)
-        ? knowledgeOutputReferences(call.name, await rawTextOf(outcome.content, runtime.records))
-        : [])
     },
   }
 }
@@ -149,11 +122,10 @@ export async function buildStaticSystemPrompt(
  */
 export async function buildDynamicTurnTail(
   runtime: LoopRuntime,
-  onKnowledge?: (refs: readonly import('@magic/contracts').KnowledgeReference[]) => void,
 ): Promise<string | undefined> {
   const background = runtime.background === undefined ? undefined : renderBackgroundBlock(runtime.background())?.text
   const worktree = runtime.worktree === undefined ? undefined : renderWorktreeBlock(runtime.worktree())?.text
-  const collaboration = (await collaborationPrompt('', runtime.collaboration, refs => onKnowledge?.(refs))).trim()
+  const collaboration = (await collaborationPrompt('', runtime.collaboration)).trim()
   const plan = renderPlanBlock(runtime)
   const parts = [background, worktree, collaboration === '' ? undefined : collaboration, plan]
     .filter((part): part is string => part !== undefined && part !== '')
@@ -164,10 +136,9 @@ export async function buildDynamicTurnTail(
 export async function buildTurnPromptParts(
   runtime: LoopRuntime,
   signal?: AbortSignal,
-  onKnowledge?: (refs: readonly import('@magic/contracts').KnowledgeReference[]) => void,
 ): Promise<{ readonly staticSystem: string; readonly dynamicTail: string | undefined }> {
   const staticSystem = await buildStaticSystemPrompt(runtime, signal)
-  const dynamicTail = await buildDynamicTurnTail(runtime, onKnowledge)
+  const dynamicTail = await buildDynamicTurnTail(runtime)
   return { staticSystem, dynamicTail }
 }
 
@@ -177,9 +148,8 @@ export async function buildTurnPromptParts(
 export async function buildTurnSystemPrompt(
   runtime: LoopRuntime,
   signal?: AbortSignal,
-  onKnowledge?: (refs: readonly import('@magic/contracts').KnowledgeReference[]) => void,
 ): Promise<string> {
-  const { staticSystem, dynamicTail } = await buildTurnPromptParts(runtime, signal, onKnowledge)
+  const { staticSystem, dynamicTail } = await buildTurnPromptParts(runtime, signal)
   return dynamicTail === undefined ? staticSystem : `${staticSystem}\n\n${dynamicTail}`
 }
 
@@ -216,11 +186,8 @@ export async function prepareModelContext(
     const { staticSystem, dynamicTail } = await buildTurnPromptParts(
       runtime,
       signal,
-      refs => accounting.provide(refs),
     )
     const assembly = await assembleContext({
-      knowledge: runtime.knowledge,
-      onKnowledge: refs => accounting.provide(refs),
       // 装配兜底：压缩没做成时，请求也不能以超限的形式发出去（D74）。
       budget: runtime.capacity?.().inputBudget,
       onBudgetPressure: info => { pressure = info },
@@ -294,7 +261,6 @@ export async function gateToolBatch(
   runtime: LoopRuntime,
   calls: readonly ToolCall[],
   signal: AbortSignal,
-  knowledge: readonly import('@magic/contracts').KnowledgeReference[],
 ): Promise<{ readonly begun: readonly ToolBatchCall[]; readonly aborted: boolean }> {
   const validForPreflight =
     runtime.tools.validate === undefined
@@ -329,15 +295,15 @@ export async function gateToolBatch(
     rejudging = (await runtime.collaboration?.consume()) === true || rejudging
     const refusal = runtime.collaboration?.admit(call)
     if (refusal !== undefined || rejudging) {
-      withhold(runtime, call, refusal ?? '收到新的协作交代，本次尚未执行的调用已暂停；先重新判断。', knowledge)
+      withhold(runtime, call, refusal ?? '收到新的协作交代，本次尚未执行的调用已暂停；先重新判断。')
       continue
     }
     if (heldText !== undefined && runtime.tools.validate?.(call) === undefined) {
-      withhold(runtime, call, heldText, knowledge)
+      withhold(runtime, call, heldText)
       continue
     }
     // 调用条目**按发起序**先落（与结果条目成对，回放/在途识别都靠它）
-    begun.push(beginToolCall(runtime, call, knowledge))
+    begun.push(beginToolCall(runtime, call))
   }
   return { begun, aborted: false }
 }
@@ -351,9 +317,8 @@ export type ToolBatchCall = {
 function beginToolCall(
   runtime: LoopRuntime,
   call: ToolCall,
-  knowledge: readonly import('@magic/contracts').KnowledgeReference[],
 ): ToolBatchCall {
-  return { call, entry: appendToolCallEntry(entryLogOf(runtime), call, knowledge) }
+  return { call, entry: appendToolCallEntry(entryLogOf(runtime), call) }
 }
 
 /** 扣下一次调用——落账一对条目 ＋ 发一对事件，**不碰工具域**（连闸门都没问）。 */
@@ -361,11 +326,10 @@ function withhold(
   runtime: LoopRuntime,
   call: ToolCall,
   text: string,
-  knowledge: readonly import('@magic/contracts').KnowledgeReference[],
 ): void {
   const log = entryLogOf(runtime)
 
-  appendToolCallEntry(log, call, knowledge)
+  appendToolCallEntry(log, call)
   // **不成形时那段原文随行**（U84）——与工具域那一条同一形（见 `@magic/tools` 的
   // `toolCallEvent`）：本域不 import 工具域（域间只经契约），故这一位在两处各自成形，
   // 但字段名与判据只有契约那一份。扣下的这一批**同样**可能是坏参数——

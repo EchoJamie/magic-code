@@ -1,4 +1,4 @@
-import type { TurnDurationMode, TurnTimingEvent, TurnEndReason } from '@magic/contracts'
+import type { GoalObject, TurnDurationMode, TurnTimingEvent, TurnEndReason } from '@magic/contracts'
 
 /** 只投影事件事实；没有计时器，也不保存逐秒读数。 */
 export type RoundTiming = {
@@ -53,6 +53,13 @@ export function roundDuration(round: RoundTiming, mode: TurnDurationMode, now: n
 export function durationText(ms: number): string {
   const seconds = Math.floor(ms / 1000)
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`
+}
+
+/** `/goal` 的真实墙钟运行耗时（含 `needs-you` 等待，仅 `paused` 冻结、`done` 停表）。 */
+export function goalElapsedMs(goal: Pick<GoalObject, 'status' | 'elapsedMs' | 'activeSince'>, nowMs: number = Date.now()): number {
+  return goal.status === 'active' && goal.activeSince !== null
+    ? goal.elapsedMs + Math.max(0, nowMs - goal.activeSince)
+    : goal.elapsedMs
 }
 
 export function roundSummary(round: RoundTiming, mode: TurnDurationMode): string | null {

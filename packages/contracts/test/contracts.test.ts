@@ -250,6 +250,8 @@ export function recordsServiceIsImplementable(): void {
     readEvents: () => (async function* (): AsyncIterable<KernelEvent> {})(),
     // 在途识别（恢复 ① · U25）——「干净会话」就是一条也说不出：空扫描
     scanInFlight: async (session) => ({ session, openTurn: null, lastTurn: null, calls: [] }),
+    readPlan: () => ({ entry: null, plan: null }),
+    writePlan: () => {},
     listSessions: async () => [],
     blobs: {
       put: async () => 'blob_1',
@@ -604,8 +606,6 @@ describe('事件契约', () => {
       'memory.state',
       'memory.source',
       'memory.tidy.state',
-      'knowledge.state',
-      'knowledge.forgotten',
       // U62：认出选定那一条的答复同列——**同一条判据的第七处**（内容就在盘上，不在库里），
       // 且它只是「这一条是什么」的**当场答复**（问几次都不混，落库只会把这句答复存 N 遍）。
       // 那一处引用到底带了什么材料另有痕：`user` 条目的载荷 `refs`（含图片那份 blob）。

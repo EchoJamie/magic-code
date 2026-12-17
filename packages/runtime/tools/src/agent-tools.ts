@@ -155,9 +155,8 @@ export function defineAgentTools(client: CollaborationClient, options?: AgentToo
         const resolved = withOperationId(request, context.entry)
         try {
           const reply = await client.request({ ...resolved, ...(context.entry === undefined ? {} : { generatedFrom: context.entry }) })
-          return reply.ok ? { ok: true, output: (resolved.action === 'consult' ? '咨询受理回执（不表示顾问已完成）：\n' : '') + JSON.stringify(reply.value),
-            ...(reply.knowledge === undefined ? {} : { knowledge: reply.knowledge }),
-          } : { ok: false, output: agentFailedOutput(reply.reason) }
+          return reply.ok ? { ok: true, output: (resolved.action === 'consult' ? '咨询受理回执（不表示顾问已完成）：\n' : '') + JSON.stringify(reply.value) }
+            : { ok: false, output: agentFailedOutput(reply.reason) }
         } catch (error) { return { ok: false, output: agentFailedOutput(error instanceof Error ? error.message : String(error)) } }
       },
     })

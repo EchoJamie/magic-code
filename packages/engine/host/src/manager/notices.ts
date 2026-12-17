@@ -104,7 +104,8 @@ export function installNotices(ctx: ManagerContext): void {
       if (notice.fact.startsWith('question:')) {
         valid = !isArchived(root) && ctx.questionRequests.has(notice.fact.slice('question:'.length))
       } else if (notice.fact.startsWith('goal:needs-you:')) {
-        valid &&= event?.kind === 'goal.changed' && store.goal.getGoal(root) !== null
+        const goal = store.goal.getGoal(root)
+        valid &&= event?.kind === 'goal.changed' && goal !== null && goal.status !== 'done'
           && (boundary === undefined || (boundary.kind !== 'turn.start' && boundary.kind !== 'message.user') || boundary.id <= event.id)
       } else if (notice.fact.startsWith('graph-preflight:')) {
         const collabId = notice.fact.slice('graph-preflight:'.length)

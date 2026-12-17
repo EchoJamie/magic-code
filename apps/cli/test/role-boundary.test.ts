@@ -24,26 +24,23 @@ function outcomesOf(events: readonly KernelEvent[]): Map<string, boolean> {
   return out
 }
 
-for (const state of ['accepted', 'queued', 'stopped'] as const) test(`显式read角色的普通成员经完整协作链读取三种知识并维护自身记忆，生命周期 ${state}`, async () => {
+for (const state of ['accepted', 'queued', 'stopped'] as const) test(`显式read角色的普通成员经完整协作链读取历史与计划并维护自身记忆，生命周期 ${state}`, async () => {
   const stage = makeStage({ config: { agentRoles: { reader: { name: '查证', instructions: '只读核对业务材料', tools: ['read'] } } } })
   const store = createRecordsStore({ dataDir: stage.dataDir, workspace: [realpathSync(stage.workspace)] })
   const model = { protocol: 'chat-completions' as const, endpoint: 'https://models.example/v1', choice: 'cantrip' as const, provider: 'test', model: 'test' }
   const rootSource = store.serviceFor('origin').appendEntry({ kind: 'user', content: { text: '用户原工作证据' }, at: 1 })
   const origin = { sessionId: 'origin', entryId: rootSource }
+  store.writePlan('origin', { entry: rootSource, plan: { goal: 'ORIGIN-PLAN', steps: [], notes: '' } })
   const root = store.collaboration.registerAgent({ operationId: 'root', sessionId: 'origin', name: '入口', role: '', model, at: 1 })
   const collaboration = store.collaboration.openCollaboration(root.agentId, { operationId: 'open', origin, at: 1 })
   const member = store.collaboration.spawn(root.agentId, { operationId: 'spawn', sessionId: 'member', name: '普通成员', role: 'reader', model,
-    scope: '只读查证', source: origin, authorization: [origin], body: [{ kind: 'text', text: '核对知识' }], at: 1 })
+    scope: '只读查证', source: origin, authorization: [origin], body: [{ kind: 'text', text: '核对证据' }], at: 1 })
   store.serviceFor('member').appendEntry({ kind: 'user', content: { text: '只读核对要求' }, at: 1 })
   if (state !== 'queued') store.collaboration.respondToDelegation(member.agent.agentId, { operationId: 'accept', delegationId: member.delegation.delegationId, response: 'accept', at: 1 })
-  expect(store.knowledge.write([{ id: 'known', expectedRevision: 0, scope: { kind: 'project', workspace: [realpathSync(stage.workspace)] },
-    topic: '已知', terms: [], conclusion: '可复用认识', conditions: '核对条件', evidence: 'fact', status: 'active', sources: [{ session: 'origin', entry: rootSource }], dependencies: [] }]).ok).toBe(true)
   store.close()
   writeFileSync(join(stage.workspace, 'probe.txt'), '原值')
   const turns: FauxTurn[] = [{ toolCalls: [
-    { name: 'knowledge_search', args: {} },
-    { name: 'knowledge_read', args: { id: 'known' } },
-    { name: 'knowledge_source', args: { id: 'known', session: 'origin', entry: rootSource } },
+    { name: 'plan', args: { goal: 'MEMBER-PLAN', steps: [{ text: '核对证据', status: 'in_progress' }], notes: '' } },
     { name: 'write', args: { path: join(stage.dataDir, 'notes', 'member', 'MEMORY.md'), content: '只读核对要求' } },
     { name: 'read', args: { path: 'probe.txt' } },
     { name: 'write', args: { path: 'probe.txt', content: '越权修改' } },
@@ -72,25 +69,21 @@ for (const state of ['accepted', 'queued', 'stopped'] as const) test(`显式read
   } })
   const shell = attachShell(app.shell)
   try {
-    await shell.submit('核对知识并维护自身记忆')
+    await shell.submit('核对证据并维护自身记忆')
     expect(requests.length).toBeGreaterThan(0)
     const names = requests[0]!.tools!.map(tool => tool.name)
-    for (const name of ['knowledge_search', 'knowledge_read', 'knowledge_source', 'write']) expect(names).toContain(name)
+    for (const name of ['plan', 'write', 'read']) expect(names).toContain(name)
     const outputs = eventsOfKind(shell.events, 'tool.result')
     const outcomes = outcomesOf(shell.events)
     if (state === 'accepted') {
-      expect(outcomes.get('knowledge_search')).toBe(true)
-      expect(outcomes.get('knowledge_read')).toBe(true)
-      expect(outcomes.get('knowledge_source')).toBe(true)
+      expect(outcomes.get('plan')).toBe(true)
       expect(outcomes.get(`write:${join(stage.dataDir, 'notes', 'member', 'MEMORY.md')}`)).toBe(true)
       expect(outcomes.get('read:probe.txt')).toBe(true)
       expect(outcomes.get('write:probe.txt')).toBe(false)
-      const results = requests.flatMap(request => request.messages).filter(message => message.role === 'tool')
-      expect(results.some(message => message.role === 'tool' && message.name === 'knowledge_source' && message.output.includes('用户原工作证据'))).toBe(true)
+      expect(app.records.readPlan('member').plan?.goal).toBe('MEMBER-PLAN')
+      expect(app.records.readPlan('origin').plan?.goal).toBe('ORIGIN-PLAN')
     } else if (state === 'queued') {
-      expect(outcomes.get('knowledge_search')).toBe(false)
-      expect(outcomes.get('knowledge_read')).toBe(false)
-      expect(outcomes.get('knowledge_source')).toBe(false)
+      expect(outcomes.get('plan')).toBe(true)
       expect(outcomes.get(`write:${join(stage.dataDir, 'notes', 'member', 'MEMORY.md')}`)).toBe(true)
       expect(outcomes.get('read:probe.txt')).toBe(false)
       expect(outcomes.get('write:probe.txt')).toBe(false)

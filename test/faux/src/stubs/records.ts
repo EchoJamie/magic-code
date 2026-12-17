@@ -22,6 +22,7 @@ import type {
   EntryRange,
   KernelEvent,
   NewEntry,
+  PlanSnapshot,
   RecordId,
   RecordsService,
   RecoveryScan,
@@ -93,6 +94,7 @@ export function makeFauxRecords(options: FauxRecordsOptions = {}): FauxRecords {
   }
 
   const pendingInputs = new Map<string, StoredInput>()
+  const plans = new Map<SessionId, PlanSnapshot>()
   let prunedThrough: RecordId | null = null
   return {
     coverage: {
@@ -209,6 +211,12 @@ export function makeFauxRecords(options: FauxRecordsOptions = {}): FauxRecords {
       }
 
       return typeof scripted === 'function' ? scripted(sessionId) : scripted
+    },
+
+    readPlan: (sessionId: SessionId): PlanSnapshot => plans.get(sessionId) ?? { entry: null, plan: null },
+    writePlan: (sessionId: SessionId, snapshot: PlanSnapshot): void => {
+      if (snapshot.entry === null && snapshot.plan === null) plans.delete(sessionId)
+      else plans.set(sessionId, snapshot)
     },
 
     listSessions: async (): Promise<readonly SessionSummary[]> => options.sessions ?? [],

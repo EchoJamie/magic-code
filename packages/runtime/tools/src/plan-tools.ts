@@ -20,23 +20,49 @@ import { historyReadFailedOutput } from './messages.ts'
  * 挂在工具定义旁边而不是散在各处：改名时改一处就够（另一处漏了，放行规则会静默失效，
  * 而那正是「每次都弹卡」或「悄悄免审」两头之一）。
  */
-const PLAN_READ_TOOL = 'plan_read'
-const PLAN_UPDATE_TOOL = 'plan_update'
+const PLAN_TOOL = 'plan'
 const HISTORY_READ_TOOL = 'history_read'
 
 /** 独立计划与历史工具名——装配与权限域共用。 */
 export const PLAN_TOOL_NAMES: readonly string[] = [
-  PLAN_UPDATE_TOOL,
-  PLAN_READ_TOOL,
+  PLAN_TOOL,
   HISTORY_READ_TOOL,
 ]
 
 // ══ 参数模式 ══════════════════════════════════════════════════════════
 
-const PLAN_READ_PARAMETERS = {
+const PLAN_PARAMETERS = {
   type: 'object',
-  description: '取当前会话的计划笔记（目标、步骤清单与辅助笔记）。没有建立过就如实说没有。',
-  properties: {},
+  description:
+    '读取或更新当前会话的计划笔记。不传参数（或 action="read"）读取当前计划；' +
+    '传入 steps（或 action="update"）整体替换步骤，goal/notes 不传时保留，空字符串时清除。清步骤不会删除工作笔记。',
+  properties: {
+    action: { type: 'string', enum: ['read', 'update'], description: '动作：read 读取当前计划（省略参数时默认）；update 更新计划' },
+    goal: { type: 'string', description: '当前目标' },
+    steps: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          text: { type: 'string' },
+          status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] },
+        },
+        required: ['text', 'status'],
+        additionalProperties: false,
+      },
+    },
+    notes: { type: 'string', description: '少量计划补充；认识和依据维护在工作笔记中' },
+  },
+  required: [],
+  additionalProperties: false,
+} as const
+
+const PLAN_READONLY_PARAMETERS = {
+  type: 'object',
+  description: '读取当前会话的计划笔记（目标、步骤清单与辅助笔记）。没有建立过就如实说没有。',
+  properties: {
+    action: { type: 'string', enum: ['read'], description: '只读动作：read（可省略）' },
+  },
   required: [],
   additionalProperties: false,
 } as const
@@ -95,7 +121,7 @@ function planTextOf(plan: PlanNote): string {
 }
 
 /** 没建立过计划时的回执——**如实说没有**，不编一份空的。 */
-const NO_PLAN = '这个会话还没有计划。需要时用 plan_update 更新目标与步骤。'
+const NO_PLAN = '这个会话还没有计划。需要时用 plan 工具提交 steps 更新目标与步骤。'
 
 /** 读取回执保留计划正文；宿主不另造计划消息。 */
 function readReceipt(snapshot: PlanSnapshot): string {
@@ -163,61 +189,70 @@ function kindLabelOf(entry: HistoryEntry): string {
 // ══ 读面 ═════════════════════════════════════════════════════════════
 
 /**
- * 造计划与历史读取工具。`reader` 是**会话绑定**的（装配按会话各造一份）——故两个工具实例
+ * 造计划与历史读取工具。`reader` 是**会话绑定**的（装配按会话各造一份）——故两件工具实例
  * 也按会话各造一份：它们手里的读写范围就是那一条会话，模型给不出第二条。
  */
-export function definePlanTools(reader: PlanReader): readonly ToolDefinition[] {
-  return [updateTool(reader), readTool(reader), historyTool(reader)]
+export function definePlanTools(
+  reader: PlanReader,
+  options?: { readonly writable?: boolean },
+): readonly ToolDefinition[] {
+  return [planTool(reader, options?.writable !== false), historyTool(reader)]
 }
 
-const PLAN_UPDATE_PARAMETERS = {
-  type: 'object',
-  description: '独立更新当前计划。steps 整体替换；goal/notes 不给时保留，空字符串时清除。清步骤不会删除工作笔记。',
-  properties: {
-    goal: { type: 'string', description: '当前目标' },
-    steps: { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] } }, required: ['text', 'status'], additionalProperties: false } },
-    notes: { type: 'string', description: '少量计划补充；认识和依据维护在工作笔记中' },
-  },
-  required: ['steps'], additionalProperties: false,
-} as const
+type PlanCall =
+  | { readonly action: 'read' }
+  | { readonly action: 'update'; readonly steps: readonly PlanStep[]; readonly goal?: string; readonly notes?: string }
 
-function updateTool(reader: PlanReader): ToolDefinition {
-  return defineTool({
-    spec: { name: PLAN_UPDATE_TOOL, summary: '更新当前目标、步骤及进展', parameters: PLAN_UPDATE_PARAMETERS, danger: { level: 'light' } },
-    prepare(args) {
-      if (!Array.isArray(args.steps) || args.steps.some(step => !step || typeof step.text !== 'string' || !step.text.trim() || !['pending', 'in_progress', 'completed'].includes(step.status))) throw new Error('steps 必须包含有效的 text 和 status')
-      if (args.goal !== undefined && typeof args.goal !== 'string') throw new Error('goal 必须是文字')
-      if (args.notes !== undefined && typeof args.notes !== 'string') throw new Error('notes 必须是文字')
-      return args as { steps: PlanStep[]; goal?: string; notes?: string }
-    },
-    async run(args) {
-      const previous = (await reader.readPlan()).plan
-      const goal = (args.goal ?? previous?.goal)?.trim()
-      const notes = args.notes ?? previous?.notes ?? ''
-      const plan = { ...(goal ? { goal } : {}), steps: args.steps, notes }
-      return { ok: true, output: planTextOf(plan), plan }
-    },
-  })
+function parsePlanCall(args: Readonly<Record<string, unknown>>, writable: boolean): PlanCall {
+  const action = args.action
+  if (action !== undefined && action !== 'read' && action !== 'update') {
+    throw new Error('action 仅支持 read 或 update')
+  }
+  const hasMutationField = args.steps !== undefined || args.goal !== undefined || args.notes !== undefined
+  const wantsUpdate = action === 'update' || (action === undefined && hasMutationField)
+  if (action === 'read' && hasMutationField) {
+    throw new Error('action="read" 读取计划时不接受 steps / goal / notes')
+  }
+  if (!wantsUpdate) return { action: 'read' }
+  if (!writable) throw new Error('只读模式只能读取计划，不能修改计划')
+  if (!Array.isArray(args.steps) || args.steps.some(step => !step || typeof step.text !== 'string' || !step.text.trim() || !['pending', 'in_progress', 'completed'].includes(step.status))) {
+    throw new Error(args.steps === undefined ? '更新计划须提供 steps 数组（仅读取请传 {} 或 action="read"）' : 'steps 必须包含有效的 text 和 status')
+  }
+  if (args.goal !== undefined && typeof args.goal !== 'string') throw new Error('goal 必须是文字')
+  if (args.notes !== undefined && typeof args.notes !== 'string') throw new Error('notes 必须是文字')
+  return {
+    action: 'update',
+    steps: args.steps as readonly PlanStep[],
+    ...(args.goal === undefined ? {} : { goal: args.goal }),
+    ...(args.notes === undefined ? {} : { notes: args.notes }),
+  }
 }
 
-function readTool(reader: PlanReader): ToolDefinition {
+function planTool(reader: PlanReader, writable: boolean): ToolDefinition {
   return defineTool({
     spec: {
-      name: PLAN_READ_TOOL,
-      summary: '取当前会话的计划笔记（目标、步骤清单与辅助笔记）',
-      parameters: PLAN_READ_PARAMETERS,
+      name: PLAN_TOOL,
+      summary: writable ? '读取或更新当前目标、步骤及进展' : '读取当前会话的计划笔记（只读）',
+      parameters: writable ? PLAN_PARAMETERS : PLAN_READONLY_PARAMETERS,
       danger: { level: 'light' },
-      readOnly: true,
+      ...(writable ? {} : { readOnly: true }),
     },
-
-    prepare: args => args,
-    async run(): Promise<ToolRunResult> {
-      try {
-        const snapshot = await reader.readPlan()
-        return { ok: true, output: readReceipt(snapshot), ...(snapshot.knowledge === undefined ? {} : { knowledge: snapshot.knowledge }) }
-      } catch (error) {
-        return refused(`计划读取失败：${reasonOf(error)}`)
+    prepare: args => parsePlanCall(args, writable),
+    async run(call): Promise<ToolRunResult> {
+      const parsed = call as PlanCall
+      if (parsed.action === 'read') {
+        try {
+          const snapshot = await reader.readPlan()
+          return { ok: true, output: readReceipt(snapshot) }
+        } catch (error) {
+          return refused(`计划读取失败：${reasonOf(error)}`)
+        }
       }
+      const previous = (await reader.readPlan()).plan
+      const goal = (parsed.goal ?? previous?.goal)?.trim()
+      const notes = parsed.notes ?? previous?.notes ?? ''
+      const plan: PlanNote = { ...(goal ? { goal } : {}), steps: parsed.steps, notes }
+      return { ok: true, output: planTextOf(plan), plan }
     },
   })
 }
@@ -240,7 +275,7 @@ function historyTool(reader: PlanReader): ToolDefinition {
     async run(query): Promise<ToolRunResult> {
       try {
         const page = await reader.readHistory(query)
-        return { ok: true, output: historyReceipt(page), knowledge: page.entries.flatMap(entry => entry.knowledge ?? []) }
+        return { ok: true, output: historyReceipt(page) }
       } catch (error) {
         return refused(historyReadFailedOutput(reasonOf(error)))
       }

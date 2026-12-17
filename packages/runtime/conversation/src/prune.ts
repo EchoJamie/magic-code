@@ -8,13 +8,8 @@ const PRUNE_PLACEHOLDER_TOKENS = 32
 
 /** 高信号控制/记忆类工具结果不参与微压缩归档。 */
 export const EXEMPT_PRUNE_TOOLS: ReadonlySet<string> = new Set([
-  'plan_read',
-  'plan_update',
+  'plan',
   'skill',
-  'knowledge_read',
-  'knowledge_search',
-  'knowledge_update',
-  'knowledge_forget',
 ])
 
 export type PrunableToolItem = {
@@ -27,7 +22,7 @@ export type PrunableToolItem = {
 }
 
 export function prunedToolPlaceholder(toolName: string, chars: number, entryId: RecordId): string {
-  return `【较早工具结果已折叠 · ${toolName} · ${chars} 字符 · 会话记录#${entryId}（需原文可用 source_read(entry=${entryId}) 回查）】`
+  return `【较早工具结果已折叠 · ${toolName} · ${chars} 字符 · 会话记录#${entryId}（需原文可用 history_read(entry=${entryId}) 回查）】`
 }
 
 /**

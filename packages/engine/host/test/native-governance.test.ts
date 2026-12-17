@@ -77,16 +77,22 @@ test('enrichNativeWork 完整挂载 workGraph / DeliveryVerification / usage / g
     const workerSession = 'sess-w1'
     const svcRoot = store.serviceFor(root)
     const entry1 = svcRoot.appendEntry({ kind: 'user', content: { text: '开始工作' }, at: 100 })
-    svcRoot.appendEntry({
+    const planPayload = {
+      goal: 'PlanGoal 独立文案',
+      steps: [{ text: '步骤一', status: 'completed' as const }, { text: '步骤二', status: 'in_progress' as const }],
+      notes: '注意边界',
+    }
+    const planEntry = svcRoot.appendEntry({
       kind: 'tool-result',
       content: { text: 'plan saved' },
       at: 110,
       payload: {
         ok: true,
         output: { text: 'plan saved' },
-        plan: { goal: 'PlanGoal 独立文案', steps: [{ text: '步骤一', status: 'completed' }, { text: '步骤二', status: 'in_progress' }], notes: '注意边界' },
+        plan: planPayload,
       },
     })
+    store.writePlan(root, { entry: planEntry, plan: planPayload })
     svcRoot.inputs.accept({ ref: 'in-1', text: '排队一条', purpose: 'next' }, 120)
 
     store.goal.setGoal(root, { text: '/goal 外部监督目标', setAt: 105 })
@@ -147,6 +153,9 @@ test('enrichNativeWork 完整挂载 workGraph / DeliveryVerification / usage / g
     })
 
     expect(enriched.goal?.text).toBe('/goal 外部监督目标')
+    expect(enriched.goal?.status).toBe('active')
+    expect(enriched.goal?.elapsedMs).toBe(0)
+    expect(enriched.goal?.activeSince).toBe(105)
     expect(enriched.goal?.verdicts).toHaveLength(1)
     expect(enriched.plan?.goal).toBe('PlanGoal 独立文案')
     expect(enriched.plan?.steps).toHaveLength(2)

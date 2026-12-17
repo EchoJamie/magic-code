@@ -46,7 +46,7 @@ export type AgentMessage = {
   readonly recipients: readonly AgentId[]
   readonly purpose: MessagePurpose
   /** 部件关系由记录域从实际材料取得，发送参数不能自报。 */
-  readonly body: readonly (MessagePart & { readonly knowledge?: readonly import('./knowledge.ts').KnowledgeReference[] })[]
+  readonly body: readonly MessagePart[]
   readonly generatedFrom?: EntryReference
   readonly replyTo?: MessageId
   /** 首条讨论消息自身作根；后续消息显式沿用。 */
@@ -56,7 +56,7 @@ export type AgentMessage = {
   readonly at: Timestamp
   readonly withdrawn: boolean
 }/** 条目只含引用，content 为 {text:''}，正文须经 readMessage 读取。source 仍是发送方 SessionId。 */
-export type AgentMessagePayload = { readonly messageId: MessageId; readonly collaborationId: CollaborationId; readonly senderId: AgentId; readonly knowledge?: readonly import('./knowledge.ts').KnowledgeReference[] }
+export type AgentMessagePayload = { readonly messageId: MessageId; readonly collaborationId: CollaborationId; readonly senderId: AgentId }
 export type InboxItem = {
   /** 数据库持久入队序号；不可用 messageId 代替。 */
   readonly position: number
@@ -150,7 +150,7 @@ export type DelegateInput = OperationInput & {
   readonly authorization: readonly EntryReference[]
   readonly parentDelegationId?: DelegationId
 }
-export const CONSULTATION_TOOL_NAMES: readonly string[] = ['read', 'grep', 'glob', 'ls', 'history_read', 'plan_read', 'web_fetch']
+export const CONSULTATION_TOOL_NAMES: readonly string[] = ['read', 'grep', 'glob', 'ls', 'history_read', 'plan', 'web_fetch']
 
 export type SpawnAgentInput = Omit<DelegateInput, 'assigneeId'> & {
   readonly purpose?: 'consultation'

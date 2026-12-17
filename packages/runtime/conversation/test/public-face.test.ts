@@ -22,7 +22,6 @@ describe('公开面', () => {
       'bindSessionReferences',
       'createConversationService',
       'createConversationSession',
-      'createKnowledgeAccess',
       'createMaterialReader',
       'createPlanReader',
       'materialTextOf',

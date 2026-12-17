@@ -6,7 +6,6 @@ import type {
   InboxItem, MessagePart, OperationResult, SharedConstraint,
 } from '@magic/contracts'
 import { entryParamsOf } from './entries.ts'
-import { mergeKnowledgeReferences, sourceKnowledgeReferences } from './knowledge-memory.ts'
 import type { IdSpace } from './ids.ts'
 
 /** All mutations take the SQLite write lock before reading admission or inbox state. */
@@ -161,9 +160,7 @@ export function createCollaborationRecords(db: Database, workspace: readonly str
     const existing = get<{ id: number }>("SELECT id FROM entries WHERE session=? AND kind='agent-message' AND json_extract(payload,'$.messageId')=?", recipient.sessionId, m.messageId)
     if (existing) return existing.id
     const id = nextId()
-    const knowledge = mergeKnowledgeReferences(m.body.flatMap(part => part.knowledge ?? []))
-    const payload: AgentMessagePayload = { messageId: m.messageId, collaborationId: m.collaborationId, senderId: m.senderId,
-      ...(knowledge.length ? { knowledge } : {}) }
+    const payload: AgentMessagePayload = { messageId: m.messageId, collaborationId: m.collaborationId, senderId: m.senderId }
     const params = entryParamsOf(id, recipient.sessionId, { kind: 'agent-message', content: { text: '' }, payload, source: agent(m.senderId).sessionId, at })
     db.query(`INSERT INTO entries(id,session,kind,content_kind,content_text,content_blob,payload,at,source) VALUES ($id,$session,$kind,$contentKind,$contentText,$contentBlob,$payload,$at,$source)`).run(params)
     return id
@@ -181,16 +178,9 @@ export function createCollaborationRecords(db: Database, workspace: readonly str
     if (generatedFrom !== undefined) {
       if (generatedFrom.sessionId !== agent(actor).sessionId || !get("SELECT 1 FROM entries WHERE session=? AND id=? AND kind='tool-call'", generatedFrom.sessionId, generatedFrom.entryId)) throw new Error('message generation source is not the sender tool call')
     }
-    const generated = generatedFrom === undefined ? [] : sourceKnowledgeReferences(db, [{ session: generatedFrom.sessionId, entry: generatedFrom.entryId }])
-    return body.map(part => {
-      const knowledge = part.kind === 'entry' ? mergeKnowledgeReferences([
-        ...sourceKnowledgeReferences(db, [{ session: part.ref.sessionId, entry: part.ref.entryId }]), ...(part.label === undefined ? [] : generated),
-      ]) : generated
-      // 显式构造正文，忽略发送方附加的依赖字段；关系只从实际来源取得。
-      const material: MessagePart = part.kind === 'entry' ? { kind: 'entry', ref: part.ref, ...(part.label === undefined ? {} : { label: part.label }) }
-        : part.kind === 'blob' ? { kind: 'blob', blob: part.blob } : { kind: 'text', text: part.text }
-      return { ...material, ...(knowledge.length ? { knowledge } : {}) }
-    })
+    return body.map(part => part.kind === 'entry'
+      ? { kind: 'entry', ref: part.ref, ...(part.label === undefined ? {} : { label: part.label }) }
+      : part.kind === 'blob' ? { kind: 'blob', blob: part.blob } : { kind: 'text', text: part.text })
   }
   function createMessage(actor: string, input: Omit<AgentMessage, 'messageId' | 'collaborationId' | 'senderId' | 'withdrawn'>, late = false, root = false): AgentMessage {
     const c = scopeFor(actor)
@@ -422,8 +412,6 @@ export function createCollaborationRecords(db: Database, workspace: readonly str
       validBody(body, collaboration(m.collaborationId), actor)
       const updated = { ...m, body: messageBody(actor, body, m.generatedFrom) }
       saveMessage(updated)
-      const knowledge = mergeKnowledgeReferences(updated.body.flatMap(part => part.knowledge ?? []))
-      run("UPDATE entries SET payload=json_set(payload,'$.knowledge',json(?)) WHERE kind='agent-message' AND json_extract(payload,'$.messageId')=?", JSON.stringify(knowledge), id)
       return true
     }) },
     withdrawMessage(actor, id) { return tx(() => {

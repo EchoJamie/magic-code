@@ -1,5 +1,3 @@
-import { createKnowledgeAccess, createMaterialReader } from '@magic/conversation'
-import { defineKnowledgeTools, KNOWLEDGE_TOOL_NAMES, defineSourceTool } from '@magic/tools'
 import type {
   AgentModelConfig,
   AgentRoleConfig,
@@ -112,7 +110,7 @@ export function createAgentSession(input: {
   setTitle: ((session: SessionId, title: string, at: Timestamp) => void) | undefined
   /** /goal 持久面（可选）——生产入口接 `recordsStore.goal`；不接＝这条会话不做 /goal。 */
   goal: import('@magic/contracts').GoalStore | undefined
-  /** 工作图最小面（可选）——生产入口接 `recordsStore.workGraph`；停轮轻协议判据＋/goal 图进度标签＋factory 模板。 */
+  /** 工作图最小面（可选）——生产入口接 `recordsStore.workGraph`；停轮轻协议判据＋factory 模板。 */
   workGraph?: {
     readonly nodeByAgent: (agentId: string) => import('@magic/contracts').WorkNode | undefined
     readonly listNodes: (collaborationId: string) => readonly import('@magic/contracts').WorkNode[]
@@ -193,18 +191,7 @@ export function createAgentSession(input: {
   const sourceReader = origin === undefined ? planReader : createPlanReader({
     records: recordsStore.serviceFor(origin.sessionId), session: origin.sessionId,
   })
-  const planTools = definePlanTools(sourceReader).filter(tool => !consulting || tool.spec.name !== 'plan_update')
-  const knowledge = recordsStore.knowledge
-  let knowledgeActive = false
-  const hasKnowledge = (): boolean => knowledgeActive || (knowledgeActive =
-    knowledge.search({ limit: 1 }).items.length > 0
-    || records.inputs.list().some(row => row.input.refs?.some(ref => ref.kind === 'memory')))
-  const knowledgeMaterial = (source: import('@magic/contracts').MemorySource & { readonly limit?: number }, evidence?: readonly import('@magic/contracts').MemorySource[]) => {
-    const references = records.inputs.list().filter(row => row.state === 'consumed' || row.state === 'included')
-      .flatMap(row => row.input.refs?.filter((ref): ref is Extract<import('@magic/contracts').InputRef, { kind: 'session' }> => ref.kind === 'session') ?? [])
-    return createMaterialReader({ records, session, references, ...(evidence === undefined ? {} : { allowedSources: evidence }) })(source)
-  }
-  const knowledgeTools = defineKnowledgeTools(createKnowledgeAccess({ records: knowledge, writable: !consulting, material: knowledgeMaterial }), !consulting)
+  const planTools = definePlanTools(sourceReader, { writable: !consulting })
   const currentRole = (): AgentRoleConfig | undefined => {
     const actor = recordsStore.collaboration.agentForSession(session)
     if (actor?.purpose === 'consultation' || !actor?.role) return undefined
@@ -221,7 +208,7 @@ export function createAgentSession(input: {
   })
   const coordination = collaboration === undefined ? undefined : createCollaborationBoundary({
     records: recordsStore.collaboration, workGraph: input.workGraph ?? recordsStore.workGraph, session, runId: executionId,
-    materials: records, knowledge: recordsStore.knowledge, ownNoteCall,
+    ownNoteCall,
     model: () => opened.models?.current() as AgentModelConfig | undefined,
     tools: () => tools.definitions().map(tool => tool.name),
     now, changed: () => collaborationChanged?.(),
@@ -320,18 +307,12 @@ export function createAgentSession(input: {
       : { consultUnavailable: () => model.canConsult!() ? undefined : 'Arcane 尚未配置——去 /model → 模型档位设置' }),
   })
 
-  const isKnowledgeTool = (name: string) => (KNOWLEDGE_TOOL_NAMES as readonly string[]).includes(name)
   const isAgentTool = (name: string) => (AGENT_TOOL_NAMES as readonly string[]).includes(name)
     && agentTools.some(tool => tool.spec.name === name)
   const businessToolVisible = (name: string): boolean => profileOf().toolVisible(name, {
     isAgentTool: isAgentTool(name),
-    isKnowledgeTool: isKnowledgeTool(name),
     isNoteTool: false,
   })
-  const sourceTool = defineSourceTool(source => {
-    const references = records.inputs.list().filter(row => row.state === 'consumed' || row.state === 'included').flatMap(row => row.input.refs?.filter((ref): ref is Extract<import('@magic/contracts').InputRef, { kind: 'session' }> => ref.kind === 'session') ?? [])
-    return createMaterialReader({ records, session, references })(source)
-  }, { defaultSession: session })
   const toolVisible = (name: string) => noteToolNames.includes(name) || businessToolVisible(name)
   const businessAllowed = (call: import('@magic/contracts').ToolCall) => ownNoteCall(call) || businessToolVisible(call.name)
   const skillTool = defineSkillTool(skills)
@@ -379,10 +360,9 @@ export function createAgentSession(input: {
     // 大块转存经记录域公开面（blob 写权唯一归它）
     blobs: records.blobs,
     tools: () => {
-      const visibleKnowledge = hasKnowledge() ? knowledgeTools : []
-      return consulting ? [sourceTool, ...visibleKnowledge, ...planTools, webFetchTool]
+      return consulting ? [...planTools, webFetchTool]
         // 咨询只保留 Fetch——新增 Search 不自动扩大咨询的授权面；DAG worker 不注册 background 工具（D8）
-        : [skillTool, sourceTool, ...visibleKnowledge, ...planTools, webFetchTool, webSearchTool, ...worktreeTools, ...mcpTools(), ...agentTools, ...(initialProfile.enableBackground ? defineBackgroundTools() : [])]
+        : [skillTool, ...planTools, webFetchTool, webSearchTool, ...worktreeTools, ...mcpTools(), ...agentTools, ...(initialProfile.enableBackground ? defineBackgroundTools() : [])]
     },
 
     trashAvailable: commandOnPath('trash', network.env),
@@ -392,14 +372,13 @@ export function createAgentSession(input: {
   })
   const validateRoleTools = (): void => {
     const known = new Set(rawTools.definitions().map(tool => tool.name))
-    // 网页工具 / Arcane 咨询 / 知识库 / 后台工具按配置、数据存量或 Profile 可能未注册——角色里点名它们
+    // 网页工具 / Arcane 咨询 / 后台工具按配置、数据存量或 Profile 可能未注册——角色里点名它们
     // 不该把整条会话变成「未知工具」错误：它们是已知内置名，只是对当前 Profile/时刻不暴露。
     known.add('web_fetch')
     known.add('web_search')
     known.add('consult_arcane')
     known.add('background_stop')
     known.add('background_wait')
-    for (const name of KNOWLEDGE_TOOL_NAMES) known.add(name)
     for (const name of currentRole()?.tools ?? []) {
       if (!known.has(name)) throw new Error(`角色引用未知或不可用工具「${name}」`)
     }
@@ -488,7 +467,6 @@ export function createAgentSession(input: {
   }
 
   const service = createConversationSession({
-    knowledge,
     onInput: () => background?.cancelWait(),
     collaboration: coordination?.boundary,
     purpose: identity?.purpose,

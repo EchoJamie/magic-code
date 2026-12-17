@@ -13,8 +13,6 @@ import { TOOLSET_V1 } from '@magic/contracts'
 import { defineAgentTools } from '../src/agent-tools.ts'
 import { defineBackgroundTools } from '../src/background-tools.ts'
 import type { ToolDefinition } from '../src/index.ts'
-import { defineKnowledgeTools } from '../src/knowledge-tools.ts'
-import { defineSourceTool } from '../src/memory-tools.ts'
 import { definePlanTools } from '../src/plan-tools.ts'
 import { defineSkillTool } from '../src/skill-tool.ts'
 import { defineWebFetchTool } from '../src/web-fetch-tool.ts'
@@ -164,10 +162,8 @@ describe('定义与注册', () => {
     const { runtime } = makeToolDeps({
       tools: [
         ...definePlanTools({ readPlan: async () => ({ entry: null, plan: null }), readHistory: async () => ({ entries: [] }) }),
-        defineSourceTool(async () => ({ source: { session: 's', entry: 1 }, kind: 'user', text: '', speaker: 'user', total: 0, complete: true })),
         defineWebFetchTool({ web: webRef }),
         defineWebSearchTool({ web: webRef }),
-        ...defineKnowledgeTools({ search: () => ({ items: [], total: 0 }), read: () => undefined, source: async () => ({ source: { session: 's', entry: 1 }, kind: 'user', text: '', speaker: 'user', total: 0, complete: true, knowledge: [] }), update: async () => ({ ok: false, reason: 'nope' }) }, true),
         ...defineAgentTools({ request: async () => ({ ok: true, value: {} }) }),
         ...defineWorktreeTools({ currentSession: () => 's', list: async () => ({ primaryRoot: '/', activeRoot: '/', activeWorktreeId: null, multiRepo: false, repos: [], worktrees: [] }), create: async () => ({ ok: false, activeRoot: '/' }), switchTo: async () => ({ ok: false, activeRoot: '/' }), leave: async () => ({ ok: false, activeRoot: '/' }), remove: async () => ({ ok: false, activeRoot: '/' }) }),
         defineSkillTool({ discover: async () => ({ skills: [], problems: [] }), readMain: async () => ({ ok: false, reason: 'nope' }), readReference: async () => ({ ok: false, reason: 'nope' }) }),
@@ -178,9 +174,8 @@ describe('定义与注册', () => {
     const byName = new Map(runtime.definitions().map(spec => [spec.name, spec.readOnly]))
     const expectedReadOnly = [
       'read', 'grep', 'glob', 'ls',
-      'plan_read', 'history_read', 'source_read',
+      'history_read',
       'web_fetch', 'web_search',
-      'knowledge_search', 'knowledge_read', 'knowledge_source',
       'agent_list', 'agent_output', 'worktree_list', 'skill',
     ]
     for (const name of expectedReadOnly) {
@@ -190,7 +185,7 @@ describe('定义与注册', () => {
 
     const expectedNonReadOnly = [
       'exec', 'write', 'edit',
-      'plan_update', 'knowledge_update',
+      'plan',
       'background_stop', 'background_wait',
       'consult_arcane', 'create_agent', 'send_message', 'deliver_work', 'respond_task', 'stop_agent', 'work_graph',
       'worktree_create', 'worktree_switch', 'worktree_leave', 'worktree_remove',
@@ -199,6 +194,10 @@ describe('定义与注册', () => {
       expect(byName.has(name), `${name} missing`).toBe(true)
       expect(byName.get(name), name).toBeUndefined()
     }
+
+    const roPlan = definePlanTools({ readPlan: async () => ({ entry: null, plan: null }), readHistory: async () => ({ entries: [] }) }, { writable: false })
+      .find(tool => tool.spec.name === 'plan')
+    expect(roPlan?.spec.readOnly).toBe(true)
 
     // work_graph 仅在 graphReadOnly:true（worker 只读视角）时才标记 readOnly:true
     const workerGraph = defineAgentTools({ request: async () => ({ ok: true, value: {} }) }, { graphReadOnly: true })

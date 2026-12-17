@@ -47,7 +47,6 @@ export type InputRef = InputRefPlace &
   (
     | { readonly kind: 'note'; readonly source: string; readonly session: SessionId }
     | { readonly kind: 'session'; readonly source: SessionId; readonly through?: RecordId }
-    | { readonly kind: 'memory'; readonly source: string; readonly scope: { readonly kind: 'session'; readonly session: SessionId } | import('./knowledge.ts').KnowledgeScope; readonly revision: number }
     | { readonly kind: 'skill'; readonly name: string; readonly source: string }
     | { readonly kind: 'file'; readonly source: string; readonly external?: true }
     | { readonly kind: 'dir'; readonly source: string; readonly external?: true }
@@ -210,13 +209,8 @@ export type MemorySourceRead = {
   /** 当前会话笔记内的历史链接；不扩大历史授权范围。 */
   readonly path?: string
   readonly inputRef?: string
-  readonly knowledge?: string
   readonly limit?: number
 }
-export type KnowledgeCommand =
-  | { readonly type: 'knowledge.query'; readonly requestId: string; readonly session?: SessionId; readonly query?: import('./knowledge.ts').KnowledgeQuery }
-  | { readonly type: 'knowledge.read'; readonly requestId: string; readonly session?: SessionId; readonly id: string }
-  | { readonly type: 'knowledge.forget' | 'knowledge.forget-result'; readonly requestId: string; readonly session?: SessionId; readonly scope: import('./knowledge.ts').KnowledgeScope; readonly id: string; readonly expectedRevision: number }
 export type CompactState = {
   /** 本次至少一次笔记保存成功；不表示历史覆盖已提交。 */
   readonly notesSaved?: boolean
@@ -263,15 +257,17 @@ export type SessionRename = {
 }
 
 /**
- * `goal.set` / `goal.clear`——**外部观测监工的目标设定**（slash 指令）。
+ * `goal.set` / `goal.pause` / `goal.resume` / `goal.stop`——**外部观测监工的目标控制**（slash 指令）。
  *
  * `text` 为用户给出的原文（截断归对话域）。目标**不注入执行者上下文**——
- * 命令到执行器后落 goal 持久面（独立两表），判决器轮末读取；外壳据
+ * 命令落 goal 持久面（独立两表），判决器轮末读取；外壳据
  * `goal.changed` 事件刷新独立顶栏。
  */
-export type GoalSet = { readonly type: 'goal.set'; readonly session: SessionId; readonly text: string }
-export type GoalClear = { readonly type: 'goal.clear'; readonly session: SessionId }
-export type GoalCommand = GoalSet | GoalClear
+export type GoalSet = { readonly type: 'goal.set'; readonly session?: SessionId; readonly text: string }
+export type GoalPause = { readonly type: 'goal.pause'; readonly session?: SessionId }
+export type GoalResume = { readonly type: 'goal.resume'; readonly session?: SessionId }
+export type GoalStop = { readonly type: 'goal.stop'; readonly session?: SessionId }
+export type GoalCommand = GoalSet | GoalPause | GoalResume | GoalStop
 /** 会话命令四支——控制域**原样转手**给对话域（它不认识会话）。 */
 export type SessionArchive = { readonly type: 'session.archive' | 'session.restore'; readonly session: SessionId }
 export type SessionCommand = SessionList | SessionNew | SessionOpen | SessionRename | SessionArchive
@@ -538,7 +534,6 @@ export type Command = import('./background.ts').BackgroundCommandRequest
   | MemoryRead
   | MemoryTidy
   | MemorySourceRead
-  | KnowledgeCommand
   | CompactCommand
   | HistoryRead
   | PlanRead

@@ -272,6 +272,8 @@ function brokenRecords(base: FauxRecords): RecordsService {
     readEntriesBack: (session, before, limit) => base.readEntriesBack(session, before, limit),
     readEvents: (session) => base.readEvents(session),
     scanInFlight: (session) => base.scanInFlight(session),
+    readPlan: (session) => base.readPlan(session),
+    writePlan: (session, snapshot) => base.writePlan(session, snapshot),
     listSessions: () => base.listSessions(),
   }
 }

@@ -39,8 +39,7 @@ test('真实 Swift→Engine→笔记文件及历史→Swift 分页读取，无 A
     const notes = createWorkingNotes(base, 'native-memory')
     const notePath = join(notes.directory, 'MEMORY.md')
     await notes.bindTarget(notes.resolve(notePath)!, 'write').sandbox.write(notePath, { text: `# 工作笔记\n保留原始要求。\n[原文](native-memory#${entry})` })
-    expect(store.knowledge.write([{ id: 'native-knowledge', expectedRevision: 0, scope: { kind: 'project', workspace: [workspace] }, topic: '原生桥', terms: [], conclusion: '真实 SQLite 样本', conditions: '隔离测试', evidence: 'fact', status: 'active', sources: [source], dependencies: [] }]).ok).toBe(true)
-    const before = await notes.read(), knowledge = store.knowledge.search(), entries = await Array.fromAsync(records.readEntries('native-memory'))
+    const before = await notes.read(), entries = await Array.fromAsync(records.readEntries('native-memory'))
     store.close(); store = undefined
 
     const started = await startManager({ magic: { home, base }, paths, launch: { spawn() { launches++; throw new Error('只读原生桥不得启动 Agent') } } })
@@ -90,7 +89,6 @@ test('真实 Swift→Engine→笔记文件及历史→Swift 分页读取，无 A
 
     store = createRecordsStore({ dataDir: base, workspace: [workspace] })
     expect(await createWorkingNotes(base, 'native-memory').read()).toEqual(before)
-    expect(store.knowledge.search()).toEqual(knowledge)
     expect(await Array.fromAsync(store.readEntries('native-memory'))).toEqual(entries)
     expect(await store.listSessions()).toHaveLength(1)
   } finally {

@@ -65,10 +65,6 @@ export function commandSubjectOf(command: Command): string {
     case 'memory.read':
     case 'memory.tidy':
     case 'memory.source':
-    case 'knowledge.query':
-    case 'knowledge.read':
-    case 'knowledge.forget':
-    case 'knowledge.forget-result':
     case 'compact.request':
     case 'compact.query':
     case 'compact.cancel':
@@ -103,8 +99,10 @@ export function commandSubjectOf(command: Command): string {
       // 第 19 轮读侧一支——不给孩子条＝读当下这条
       return `读历史：${command.session ?? '（当下这条）'}`
     case 'goal.set':
-    case 'goal.clear':
-      // 外部观测监工的目标设定（slash 指令）
+    case 'goal.pause':
+    case 'goal.resume':
+    case 'goal.stop':
+      // 外部观测监工的目标控制（slash 指令）
       return `goal 目标设定：${command.type}`
     case 'git.refresh':
       return '刷新 Git 状态'

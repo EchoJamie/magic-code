@@ -66,7 +66,6 @@ const CLUSTER_RPC_METHODS: readonly ClusterRpcMethod[] = [
   'native.read',
   'native.delivered',
   'native.session.manage',
-  'native.knowledge',
   'native.memory',
   'native.memory.source',
   'native.question.answer',

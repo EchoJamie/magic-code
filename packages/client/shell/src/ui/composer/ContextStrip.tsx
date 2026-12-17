@@ -1,6 +1,8 @@
+import { useEffect, useState } from 'react'
 import { Box, Text } from 'ink'
 import type { ShellView } from '../../view.ts'
 import { useTheme } from '../../theme/context.tsx'
+import { durationText, goalElapsedMs } from '../../boards/conversation/round.ts'
 import { currentMember } from '../../boards/conversation/work-graph.ts'
 import { Badge } from '../primitives/Badge.tsx'
 
@@ -17,7 +19,18 @@ export function ContextStrip({ view, columns }: ContextStripProps) {
   const theme = useTheme()
   const member = currentMember(view)
   const hasQueue = view.queued.length > 0
-  const hasGoal = view.goal != null
+  const goal = view.goal
+  const hasGoal = goal != null
+  const goalActive = goal?.status === 'active'
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (!goalActive) return
+    setNowMs(Date.now())
+    const timer = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [goalActive])
+
   const bgCount = view.background?.commands.length ?? 0
   const hasBg = view.background?.unknown === true || bgCount > 0
   const hasCollab = view.collaboration?.collaboration !== undefined &&
@@ -25,16 +38,25 @@ export function ContextStrip({ view, columns }: ContextStripProps) {
 
   if (!hasQueue && !hasGoal && !hasBg && !hasCollab) return null
 
+  const goalElapsedText = goal != null ? durationText(goalElapsedMs(goal, nowMs)) : ''
+  const goalTone = goal?.status === 'paused' ? 'warn' : goal?.status === 'done' ? 'ok' : 'purple'
+  const goalLabel = goal?.status === 'paused' ? 'Goal ⏸' : goal?.status === 'done' ? 'Goal ✓' : 'Goal'
+  const goalMeta = goal?.status === 'paused'
+    ? `已暂停 ${goalElapsedText} · /goal 恢复 · /goal stop`
+    : goal?.status === 'done'
+      ? `已完成 ${goalElapsedText} · /goal stop`
+      : `${goalElapsedText} · /goal pause · /goal stop`
+
   return (
     <Box flexDirection="column" width={columns} paddingX={1}>
-      {hasGoal && view.goal != null ? (
+      {hasGoal && goal != null ? (
         <Box flexDirection="row" justifyContent="space-between">
           <Box flexDirection="row" gap={1} flexGrow={1}>
-            <Badge label="Goal" tone="purple" padded={false} />
-            <Text color={theme.text.secondary} wrap="truncate-end">{view.goal.text}</Text>
+            <Badge label={goalLabel} tone={goalTone} padded={false} />
+            <Text color={theme.text.secondary} wrap="truncate-end">{goal.text}</Text>
           </Box>
           <Box flexShrink={0}>
-            <Text color={theme.text.muted}>/goal clear</Text>
+            <Text color={theme.text.muted}>{goalMeta}</Text>
           </Box>
         </Box>
       ) : null}

@@ -28,10 +28,10 @@ describe('一级批量单调微压缩（prune）', () => {
     expect(JSON.stringify(messages)).toContain('a'.repeat(1_500))
   })
 
-  test('达到批量阈值后一次性推进水位，保护最新轮/失败输出/豁免工具，占位指路 source_read', async () => {
+  test('达到批量阈值后一次性推进水位，保护最新轮/失败输出/豁免工具，占位指路 history_read', async () => {
     const records = makeFauxRecords()
     const oldExecId = appendToolRound(records, 'old_exec', 'exec', 'x'.repeat(10_000))
-    const oldPlanId = appendToolRound(records, 'old_plan', 'plan_read', 'p'.repeat(5_000))
+    const oldPlanId = appendToolRound(records, 'old_plan', 'plan', 'p'.repeat(5_000))
     const oldFailId = appendToolRound(records, 'old_fail', 'exec', 'e'.repeat(5_000), false)
     const oldExec2Id = appendToolRound(records, 'old_exec_2', 'exec', 'z'.repeat(4_000))
     for (let i = 1; i <= 5; i++) {
@@ -47,8 +47,8 @@ describe('一级批量单调微压缩（prune）', () => {
     const toolOutputs = messages.filter(m => m.role === 'tool').map(m => m.output)
     const oldExecOut = toolOutputs.find(o => o.includes(`会话记录#${oldExecId}`))
     expect(oldExecOut).toContain('较早工具结果已折叠')
-    expect(oldExecOut).toContain('source_read')
-    // plan_read 与失败输出、以及最新一轮始终保留原文（即使位于水位之下）
+    expect(oldExecOut).toContain('history_read')
+    // plan 与失败输出、以及最新一轮始终保留原文（即使位于水位之下）
     expect(toolOutputs.some(o => o === 'p'.repeat(5_000))).toBe(true)
     expect(toolOutputs.some(o => o === 'e'.repeat(5_000))).toBe(true)
     expect(toolOutputs.at(-1)).toBe('t'.repeat(3_800))
