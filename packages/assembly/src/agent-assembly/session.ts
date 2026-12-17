@@ -226,9 +226,16 @@ export function createAgentSession(input: {
     isNoteTool: false,
   })
   const toolVisible = (name: string) => (isReadonlyWorker ? false : noteToolNames.includes(name)) || businessToolVisible(name)
-  const businessAllowed = (call: import('@magic/contracts').ToolCall) => ownNoteCall(call) || businessToolVisible(call.name)
+  const businessAllowed = (call: import('@magic/contracts').ToolCall) => {
+    if (ownNoteCall(call)) return true
+    if (!businessToolVisible(call.name)) return false
+    if (isWorker && call.name === 'worktree') {
+      return typeof call.args?.['action'] === 'string' && call.args['action'].trim() === 'list'
+    }
+    return true
+  }
   const skillTool = defineSkillTool(skills)
-  const worktreeTools = input.worktree === undefined ? [] : defineWorktreeTools(input.worktree)
+  const worktreeTools = input.worktree === undefined ? [] : defineWorktreeTools(input.worktree, { readOnly: isWorker })
   const refLabelOf = (git: GitContext): string =>
     git.branch ?? (git.shortSha === undefined ? 'detached' : `@${git.shortSha}`)
 
@@ -284,8 +291,8 @@ export function createAgentSession(input: {
   })
   const validateRoleTools = (): void => {
     const known = new Set(rawTools.definitions().map(tool => tool.name))
-    // 保留 agentRoles 校验：接受新工具名（agent / board / plan / background_* / worktree_* / web_* / skill / history_read），
-    // 并明确剔除已退役旧工具名（work_graph / deliver_work / respond_task / consult_arcane / create_agent / stop_agent / send_message / agent_list / agent_output / knowledge_* / source_read / plan_read / plan_update）。
+    // 保留 agentRoles 校验：接受新工具名（agent / board / plan / background / worktree / web_* / skill / history_read），
+    // 并明确剔除已退役旧工具名（work_graph / deliver_work / respond_task / consult_arcane / create_agent / stop_agent / send_message / agent_list / agent_output / knowledge_* / source_read / plan_read / plan_update / background_stop / background_wait / worktree_list / worktree_create / worktree_switch / worktree_leave / worktree_remove）。
     for (const builtin of [
       'agent',
       'board',
@@ -294,13 +301,8 @@ export function createAgentSession(input: {
       'skill',
       'web_fetch',
       'web_search',
-      'background_stop',
-      'background_wait',
-      'worktree_list',
-      'worktree_create',
-      'worktree_switch',
-      'worktree_leave',
-      'worktree_remove',
+      'background',
+      'worktree',
     ]) {
       known.add(builtin)
     }

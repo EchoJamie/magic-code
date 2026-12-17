@@ -254,7 +254,7 @@ export function createWorktreePort(deps: WorktreePortDeps): WorktreePort {
         error: `分支「${target}」在多个仓库或工作树中命中，请通过 repo 或 alias 消歧（${byBranch.map(v => `${v.repoName}:${v.alias}`).join('、')}）`,
       }
     }
-    return { ok: false, error: `未找到对应 worktree「${target}」；如需新建请调用 worktree_create` }
+    return { ok: false, error: `未找到对应 worktree「${target}」；如需新建请调用 worktree(action: "create")` }
   }
 
   return {
@@ -399,7 +399,7 @@ export function createWorktreePort(deps: WorktreePortDeps): WorktreePort {
       if (targetView.isMain) {
         return {
           ok: false,
-          error: `「${input.target}」为主工作树（${targetView.path}）；如需退出 worktree 回到主工作区请使用 worktree_leave`,
+          error: `「${input.target}」为主工作树（${targetView.path}）；如需退出 worktree 回到主工作区请使用 worktree(action: "leave")`,
         }
       }
 
@@ -521,7 +521,7 @@ export function createWorktreePort(deps: WorktreePortDeps): WorktreePort {
       if (bgRuns.length > 0) {
         return {
           ok: false,
-          error: `worktree「${record.alias}」（${record.path}）尚有运行中的后台命令（${bgRuns.map(r => `${r.id}: ${r.command}`).join('；')}），请先等待结束或使用 background_stop 停止后再移除`,
+          error: `worktree「${record.alias}」（${record.path}）尚有运行中的后台命令（${bgRuns.map(r => `${r.id}: ${r.command}`).join('；')}），请先等待结束或使用 background(action: "stop") 停止后再移除`,
         }
       }
 

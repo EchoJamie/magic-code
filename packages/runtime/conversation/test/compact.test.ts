@@ -385,7 +385,7 @@ test('agentLoop 遇装配预算压力时先触发自动压缩；压缩失败时�
   {
     const stage = makeStage()
     stage.records.appendEntry({ kind: 'user', content: { text: '第一件事' }, at: 1 })
-    stage.records.appendEntry({ kind: 'assistant', content: { text: 'x'.repeat(6_000) }, at: 2 })
+    stage.records.appendEntry({ kind: 'assistant', content: { text: 'x'.repeat(14_000) }, at: 2 })
     const mainRequests: ModelRequest[] = []
     let compactCalls = 0
     const gateway: ModelGateway = {
@@ -425,7 +425,7 @@ test('agentLoop 遇装配预算压力时先触发自动压缩；压缩失败时�
   {
     const stage = makeStage()
     stage.records.appendEntry({ kind: 'user', content: { text: '第一件事' }, at: 1 })
-    stage.records.appendEntry({ kind: 'assistant', content: { text: 'x'.repeat(6_000) }, at: 2 })
+    stage.records.appendEntry({ kind: 'assistant', content: { text: 'x'.repeat(14_000) }, at: 2 })
     const mainRequests: ModelRequest[] = []
     let compactCalls = 0
     const gateway: ModelGateway = {

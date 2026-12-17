@@ -67,12 +67,14 @@ test('readonly worker 并发派生、上下文隔离、自行取证、@coordinat
     if (scoutFirst) {
       expect(requestText(scoutFirst)).not.toContain('NOT-FOR-SCOUT-915')
       const toolNames = (scoutFirst.body['tools'] as { function: { name: string } }[]).map(t => t.function.name).sort()
-      for (const forbidden of ['write', 'edit', 'exec', 'agent', 'background_stop', 'background_wait']) {
+      for (const forbidden of ['write', 'edit', 'exec', 'agent', 'background', 'background_stop', 'background_wait']) {
         expect(toolNames).not.toContain(forbidden)
       }
       expect(toolNames).toContain('read')
       expect(toolNames).toContain('board')
+      expect(toolNames).toContain('worktree')
       expect(READONLY_WORKER_TOOL_NAMES).toContain('read')
+      expect(READONLY_WORKER_TOOL_NAMES).toContain('worktree')
     }
     scoutLatch.release()
     finalLatch.release()

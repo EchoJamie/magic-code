@@ -14,7 +14,7 @@ const ui = await createUiSession({ columns: 200, rows: 40, label: 'background-co
   { kind: 'tool', name: 'exec', args: { description: '测试命令', command: `while [ ! -f '${finish}' ]; do sleep 0.02; done; printf 后台测试完成`, background: true }, following: [
     { name: 'exec', args: { description: '测试命令', command: 'sleep 90 # 中文常驻服务', background: true } },
   ] },
-  { kind: 'tool', name: 'background_wait', args: { ids: ['bg-1'] } },
+  { kind: 'tool', name: 'background', args: { action: 'wait', ids: ['bg-1'] } },
   { kind: 'text', text: 'U124_RESULT_RECEIVED', chunks: 1, chunkDelayMs: 0 },
   { kind: 'text', text: 'U124_USER_STOP_UNDERSTOOD', chunks: 1, chunkDelayMs: 0 },
 ] })

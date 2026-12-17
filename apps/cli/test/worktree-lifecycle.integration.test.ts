@@ -95,7 +95,7 @@ describe('WorktreePort 真实 Git 仓集成闭环', () => {
           branch: 'feat/work-graph-goal',
         })
         expect(dupCreate.ok).toBe(false)
-        expect(dupCreate.error).toContain('worktree_switch')
+        expect(dupCreate.error).toContain('worktree(action: "switch")')
 
         // 3. switch 遇不存在目标不静默新建
         const missSwitch = await port.switchTo({
@@ -105,7 +105,7 @@ describe('WorktreePort 真实 Git 仓集成闭环', () => {
           target: 'nonexistent-branch',
         })
         expect(missSwitch.ok).toBe(false)
-        expect(missSwitch.error).toContain('worktree_create')
+        expect(missSwitch.error).toContain('worktree(action: "create")')
 
         // 4. s2 尝试切入被 s1 占用的 worktree 被拒
         const conflictSwitch = await port.switchTo({

@@ -231,13 +231,13 @@ export async function gitCreateWorktree(opts: {
   if (conflict !== undefined) {
     return {
       ok: false,
-      error: `分支「${opts.branch}」已检出在 ${conflict.path}，请改用 worktree_switch 切入或更换分支名`,
+      error: `分支「${opts.branch}」已检出在 ${conflict.path}，请改用 worktree(action: "switch") 切入或更换分支名`,
     }
   }
   if (existsSync(opts.targetPath)) {
     return {
       ok: false,
-      error: `目标路径已存在：${opts.targetPath}；不静默复用已有目录，请改用 worktree_switch 或指定新的 alias`,
+      error: `目标路径已存在：${opts.targetPath}；不静默复用已有目录，请改用 worktree(action: "switch") 或指定新的 alias`,
     }
   }
 

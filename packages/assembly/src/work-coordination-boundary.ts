@@ -95,6 +95,12 @@ export function createCollaborationBoundary(input: {
       if (coordinatorOnlySet.has(call.name)) {
         return `扁平两层协作约束：worker 不允许调用「${call.name}」`
       }
+      if (call.name === 'worktree') {
+        const action = typeof call.args?.['action'] === 'string' ? call.args['action'].trim() : undefined
+        if (action !== 'list') {
+          return `扁平两层协作约束：worker 仅允许 worktree(action: "list")，不允许「worktree(${action ?? '未指定'})」`
+        }
+      }
       if (self.readonly && call.external === undefined && ownNoteCall?.(call) !== true && !readonlySet.has(call.name)) {
         return `只读 worker 禁止调用非只读工具「${call.name}」`
       }

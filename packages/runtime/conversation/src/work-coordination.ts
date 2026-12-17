@@ -14,7 +14,7 @@ export type CollaborationBoundary = {
   userInput?(entry: RecordId): void | Promise<void>
 }
 
-export const COLLABORATION_HINT = '小事直接做；确需并行拆分、worktree 隔离或独立核验时，按 swarm 技能经 agent/board 协作。'
+export const COLLABORATION_HINT = '规模匹配：简单或强耦合任务单线内联推进（多步则配 `plan`）；确需并行拆分、`worktree` 隔离或独立只读核验时，加载 `swarm` 技能（或 `/swarm`）由协调者经 `agent`/`board` 派发 Worker。'
 
 export async function collaborationPrompt(base: string, boundary?: CollaborationBoundary): Promise<string> {
   const context = await boundary?.context()

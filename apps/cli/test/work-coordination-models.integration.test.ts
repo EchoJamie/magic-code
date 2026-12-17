@@ -451,7 +451,7 @@ describe('成员主机装配', () => {
       expect(app.background?.running()).toEqual([])
       const tools = f.seen[0]?.body['tools'] as { function: { name: string } }[]
       const toolNames = tools.map(tool => tool.function.name)
-      for (const forbidden of ['background_stop', 'background_wait', 'agent']) {
+      for (const forbidden of ['background', 'background_stop', 'background_wait', 'agent']) {
         expect(toolNames).not.toContain(forbidden)
       }
       expect(toolNames).toContain('board')

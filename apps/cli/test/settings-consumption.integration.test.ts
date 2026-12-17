@@ -59,6 +59,7 @@ test('原生保存后新成员采用新档位与独立思考，入口和已有�
     expect(toolNames).toContain('board')
     expect(toolNames).toContain('plan')
     expect(toolNames).not.toContain('agent')
+    expect(toolNames).not.toContain('background')
     expect(toolNames).not.toContain('background_stop')
     expect(toolNames).not.toContain('background_wait')
     expect(f.requests('member-model')).toHaveLength(1); expect(f.requests('entry-model').length).toBeGreaterThanOrEqual(3)

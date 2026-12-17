@@ -20,7 +20,7 @@ function fixture(background = false) {
     requests.push(wire)
     const tool = !background ? undefined : index === 0
       ? { name: 'exec', args: { description: '测试命令', command: `while [ ! -f '${releasePath}' ]; do sleep 0.02; done; printf A_BACKGROUND_DONE`, background: true } }
-      : index === 1 ? { name: 'background_wait', args: { ids: ['bg-1'] } } : undefined
+      : index === 1 ? { name: 'background', args: { action: 'wait', ids: ['bg-1'] } } : undefined
     const delta = tool ? { tool_calls: [{ index: 0, id: `call-${index}`, type: 'function', function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] }
       : { content: `reply:${wire.path}:${wire.model}` }
     const chunk = (delta: unknown, finish?: string) => `data: ${JSON.stringify({ id: `response-${index}`, object: 'chat.completion.chunk', created: 1, model: wire.model,

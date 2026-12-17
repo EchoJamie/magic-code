@@ -27,7 +27,7 @@ const ALL_WORKER_SAFE_DEFAULTS = new Set([
   'glob',
   'ls',
   'skill',
-  'worktree_list',
+  'worktree',
   'web_fetch',
   'web_search',
   ...WORKER_CORE_TOOLS,
