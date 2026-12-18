@@ -2,8 +2,8 @@
  * 规约的送达 —— 判据：**副作用之前送到 · 同一份材料不循环拦 · 重审后只执行一次**。
  *
  * 本文件咬**对话域这一半**：什么时候送、拦在哪儿、拦完怎么接上。上游（从盘上读得到什么）
- * 归执行域，判据在 `packages/execution/test/rules.test.ts`；真装配那一跳在
- * `apps/cli/test/rules.test.ts`。
+ * 归资源层，判据在 `packages/coding/test/resources/rules.test.ts`；真装配那一跳在
+ * `apps/cli/test/rules-skills.e2e.test.ts`。
  *
  * 判定法：`ProjectRules` 用**桩**（本域只认端口，读盘不是它的事），看的是三样——
  * ① **模型真收到的那份请求**（`gateway.requests[i].messages` 的首条系统消息）；

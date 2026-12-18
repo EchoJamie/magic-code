@@ -12,7 +12,7 @@
  * **已滚出的历史不动**（它们在 `Static` 里，见 `components/app.ts`）。
  *
  * `exitOnCtrlC: false` —— Ctrl+C 归**外壳**判（空闲＝按两次退出 · **有在途工作＝开「当前任务
- * 去向」三选**，起；见 `shell.ts` 的 `exitOrInterrupt`）。
+ * 去向」三选**；见 `shell.ts` 的 `exitOrInterrupt`）。
  */
 
 import { render } from 'ink'

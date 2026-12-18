@@ -169,7 +169,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
  *
  * 其余照抄（`PATH` 等）——子进程仍要是**真的那个 `bun`**。
  *
- * ⚠️ **色彩两件都要钉**（2026-09-22 ·  独立复核实测）：`FORCE_COLOR=3` **单独拧不动真彩**
+ * ⚠️ **色彩两件都要钉**（2026-09-22 独立复核实测）：`FORCE_COLOR=3` **单独拧不动真彩**
  * ——`TERM=xterm-256color` 之下 chalk 把 3 档**降到 2 档**（`chalk.hex('#56b6c2')` 出来的是
  * `38;5;116`，最近的 256 色），只有 `COLORTERM=truecolor` 在才给真彩
  * （实测三组：`FORCE_COLOR=3` 无 COLORTERM ⇒ level 2；加 `COLORTERM=truecolor` ⇒ level 3；

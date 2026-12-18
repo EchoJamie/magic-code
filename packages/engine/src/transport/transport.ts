@@ -13,7 +13,7 @@
  * | 外壳侧（`ControlTransport`） | 发命令（外壳 → 内核） | 收事件（内核 → 外壳） |
  * | 内核侧（`KernelTransport`） | 出事件（内核 → 外壳） | 收命令（外壳 → 内核） |
  *
- * 两端形态皆在契约（`@magic/protocol` · `ports.ts`）——本域不另立。
+ * 两端形态皆在契约（`@magic/protocol`）——本域不另立。
  */
 
 import type { ControlTransport, KernelTransport } from '@magic/protocol'
@@ -26,7 +26,7 @@ export type { Unsubscribe }
 export type InProcessTransportPair = {
   /** 内核侧一端（契约 `KernelTransport`）——交给 `ControlHub.attach`。 */
   readonly kernel: KernelTransport
-  /** 外壳侧一端（契约 `ControlTransport`）——交给外壳（/）。 */
+  /** 外壳侧一端（契约 `ControlTransport`）——交给外壳。 */
   readonly shell: ControlTransport
 }
 

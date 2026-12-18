@@ -1,5 +1,5 @@
 /**
- * 契约包测试（M01 · 契约包重组）。
+ * 契约包测试（`@magic/protocol` 公开协议与类型）。
  *
  * 契约是**纯类型层**——运行时几无可断言之物，故这里做三件事：
  * 1. **类型层探针**——判别联合收窄 · 信封构造面 · 端口可实现（由 tsc 校验；
@@ -45,7 +45,7 @@ import type {
 
 // ══ 类型层探针（tsc 校验；运行时无操作）══════════════════════════════
 
-/** 判别联合视图——按 `kind` 自动收窄 `data`（M01 补锚 3）。 */
+/** 判别联合视图——按 `kind` 自动收窄 `data`。 */
 export function kernelEventNarrowsByKind(): void {
   const events: readonly KernelEvent[] = [
     {
@@ -161,7 +161,7 @@ export function kernelTransportIsImplementable(): void {
   off()
 }
 
-// —— 第 10 轮补锚（波次 2 ·  /  共同报出的缺口）——
+// —— 工具结果字段补锚 ——
 
 /** 工具结果——**载两样输出 ＋ 链引用**，三字段皆必填。 */
 export function toolResultCarriesThreeParts(): void {
@@ -211,7 +211,7 @@ export function entryRangeIsOptional(): void {
   void range
 }
 
-// —— 端口内类型（M01 第 2 轮 · v0 锚定）——
+// —— 端口内类型 ——
 
 /** 模型消息——判别联合按 `role` 收窄。 */
 export function modelMessageNarrowsByRole(): void {

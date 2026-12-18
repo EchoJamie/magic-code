@@ -10,7 +10,7 @@ import { makeFauxRecords } from '../support/faux/index.ts'
  * 「切过去之后 submit 落在谁身上」一眼可断。
  *
  * 记录域替身**自持一份**（`@magic/faux` 的记录桩是**单会话**的——`readEntries` 不分束，
- * 而本单元要验的正是按会话分束；域内测试自持替身，同 对条目载荷的做法）。
+ * 而本单元要验的正是按会话分束；域内测试自持替身，延续既有测法对条目载荷的做法）。
  */
 
 import { describe, expect, test } from 'bun:test'

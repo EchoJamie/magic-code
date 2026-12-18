@@ -9,8 +9,8 @@
  * 收掉了（它的唯一由头就是同名），故这里改成咬「**按名字取，取到次序里靠前的那一份**」。
  *
  * 本文件用**桩 `Skills` 端口**（工具域不碰文件系统，边界归执行域）——真盘上的那条路
- * 由 `packages/execution/test/skills.test.ts`（来源面）与
- * `apps/cli/test/skills.test.ts`（真装配 · 真工具）各咬一半。
+ * 由 `packages/agent-core/test/resources/skills.test.ts`（来源面）与
+ * `apps/cli/test/rules-skills.e2e.test.ts`（真装配 · 真工具）各咬一半。
  */
 
 import { describe, expect, test } from 'bun:test'

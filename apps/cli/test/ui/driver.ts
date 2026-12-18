@@ -25,7 +25,7 @@
  *    子进程一个字节都不吐）；**补一发 `SIGWINCH` 才刷新**。故三件必须同序做：
  *    `pty.resize` → `vt.resize` → `SIGWINCH`。
  * 2. **正文与回车分两次写**——「与手打同形」：人敲完一句再按回车，本来就是两下。
- *    ⚠️ **这条不再是绕开缺陷**（它是）：那时挤在同一次写里，回车会丢
+ *    ⚠️ **这条不再是为了绕开缺陷**：早先挤在同一次写里时，回车会丢
  *    （`/exit\r` 整块被 Ink 当一串正文），故 `send()` 与 `key('enter')` 非得分两写不可。
  *    现在**挤一块也算数**了——正面那一形由 `scenarios.ts` 的 `packed-enter` 专门钉着。
  *    这里仍按两次写：它照旧是常态动作，判据不该靠「挤块也行了」才过。
@@ -155,7 +155,7 @@ export type UiAnchors = {
   /**
    * **那一句话在屏上作数多久**（毫秒）——`quit()` 等它的**上界**。
    *
-   * 由头：产品那边那道门**只开一小会儿**（有它，缩到 1 秒），过了就「再按一次」成了
+   * 由头：产品那边那道门**只开一小会儿**（窗口很短，超时会失效），过了就「再按一次」成了
    * **新的一次**——收尾的第二下若落在门外，应用根本不会退，`close()` 只能杀，报出来的
    * 缘由就与产品行为无关了。故这一等**必须有界**，且明显短于那个窗口。
    *
@@ -508,8 +508,8 @@ async function useHost(sandbox: Sandbox, evidence: string, cli: string, ownedByD
   }
   // ⚠️ **这一行是「借用次数」的那一半**（确保准确维护借用计数）：少了它，
   //  `shared.users` 永远是 0，下面 `--shared.users` 减到 -1，`!== 0` 当场早退 ⇒ **宿主一次
-  //  都不核销**——真进程漏在机器上、`host/host.json` 永不落盘（10 条用例一起红）。原文见
-  //  组合线 `d61fe88` 的 `useHost`（那一行本来就在 `if (shared === undefined)` 之后）。
+  //  都不核销——真进程漏在机器上、`host/host.json` 永不落盘（10 条用例一起红）。这一递增必须
+  //  紧接在 `if (shared === undefined)` 之后执行。
   shared.users += 1
   let host: Awaited<ReturnType<typeof startResidentHost>>
   try { host = await shared.ready } catch (error) {

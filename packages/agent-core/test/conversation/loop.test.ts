@@ -134,7 +134,7 @@ describe('主循环 · Faux 全链', () => {
 
     await run(makeLoopRuntime(stage), '你好')
 
-    // 「模型域被测试钉死不调 beginTurn」（M02 备案）——接上时得自己调
+    // 模型层被测试钉死不调 beginTurn——接上时得自己调
     expect(stage.stamper.turns).toEqual([1, undefined])
     // 输入在轮外；轮内事件都带本轮号
     expect(stage.sink.byKind('message.user')[0]?.turn).toBeNull()

@@ -7,7 +7,7 @@
  *
  * **公开面三件**（技术方案 · 代码治理 · 边界纪律：「域包的 exports 只出**端口实现 ＋
  * 装配期构造入参形态**；域内读取面 / 内部视图 / 测试辅助不上公开面」——
- * 本条由 `ConversationService` 时**定形**，见 M04 回报待决 2）：
+ * 本条随 `ConversationService` 抽离时**定形**）：
  *
  * | 件 | 落点 |
  * | --- | --- |
@@ -17,7 +17,7 @@
  *
  * **不出去**：提示词部件的读取面（`buildSystemPrompt` / `splitSystemPrompt` / `renderSection` …）·
  * Context 装配（`assembleContext`）· 主循环（`agentLoop`）· 条目落账（`./entries.ts`）。
- * 它们只在域内用（域外深链 `@magic/agent-core 对话层/src/…` 由守护拦下）——**没出，就没承诺**：
+ * 它们只在域内用（域外深链 `packages/agent-core/src/conversation/…` 由守护拦下）——**没出，就没承诺**：
  * 形态要改随时可改，不必当公开契约待。
  *
  * 域内引用一律相对路径；协议类型来自 `@magic/protocol`，进程内端口定义在 `../ports.ts`。
@@ -26,13 +26,12 @@
 // —— 端口实现 ＋ 装配期构造入参形态 ——
 
 /**
- * 「端口实现」在 是**两件合起来**：
+ * 本模块的「端口实现」包含**两件**：
  * - `createConversationService` —— **会话主面**，`ConversationService`（含多会话的
  *   新建 / 切换 / 列表 / 改名 / 恢复）的落地；单活跃，`submit` / `interrupt` 转发给活跃那条；
  * - `createConversationSession` —— **一条会话的实例**，装配的 `open` 工厂按会话各造一份。
  *
- * 两件的名与实一一对应（`createConversationService` 就是单会话实例，起
- * 那个位置归主面——端口名跟着端口走）。
+ * 两件的名与实一一对应（`createConversationSession` 管单条会话实例，`createConversationService` 管会话主面——端口名跟着端口走）。
  */
 export { createConversationService, PREVIEW_LIMIT, summarize, readSessionCatalog, readSessionDisplayHistory, readSessionImageExport } from './sessions.ts'
 export type { SessionHost, SessionHostDeps, SessionInstance } from './sessions.ts'

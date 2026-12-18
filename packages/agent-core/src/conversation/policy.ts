@@ -14,7 +14,7 @@ const DEFAULT_COMPACT_AT_FRACTION = 0.85
 
 /**
  * **压缩触发阈值（绝对 token 数）**——**窗长没声明时**的退路（`providers.<id>.contextWindow`
- * 缺省不给，见 的注）。
+ * 缺省不给，见 `@magic/protocol` 中 `contextWindow` 字段的注）。
  *
  * 不编一个「大概是 200k」的窗长：那是替用户猜他的模型。取一个**保守的下限**——
  * 多数端点容得下 128k，故 120k 作为「该收了」的信号；真压早了只是白跑一次摘要，

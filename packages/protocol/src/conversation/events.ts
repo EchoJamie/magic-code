@@ -72,7 +72,7 @@ export type Decider = 'user' | 'auto' | 'kernel'
  *
  * ⇒ **还得你点 ＝ `total - auto - kernel`**（不另存一位：数出来的三个，第四个是差）。
  *
- * ⚠️ **`kernel` 那一格 的**：从前"没问就拒"也落在 `auto` 上——
+ * ⚠️ **把 `kernel` 单列出来的缘由**：从前"没问就拒"也落在 `auto` 上——
  * 于是这一本账（口径是「**没问就放行**」）会把**拒**读成**放行**，正好反着。
  * 分开之后，`auto` 只数真的放行过的那一些。
  *
@@ -618,7 +618,7 @@ export type EventDataOf = {
      * 子会话的协作消息（末块才给）。
      *
      * `agent-message` 条目只带引用；正文由这里按 `messageId` 并回正文，避免为一条
-     * 讨论重读成员完整历史（/）。主会话与普通会话不给。
+     * 讨论重读成员完整历史。主会话与普通会话不给。
      */
     readonly messages?: readonly BoardMessage[]
     /**

@@ -418,7 +418,7 @@ export function createConversationService(deps: SessionHostDeps): SessionHost {
    * - **认下水位于开工位**——`ConversationSession.rebuild`（记账，不发事件）。
    * - **界面重建展示**——`announce` 发一条 `session.state`。**这一条不能省**：
    *   接续一条旧会话时外壳得**知道**自己落在哪条上（否则状态行写着「新会话」，
-   *   而屏上正重建着别人家的记录）；外壳据 `active` 重开一屏（路）。
+   *   而屏上正重建着别人家的记录）；外壳据 `active` 重开一屏。
    *   它**不落库**（瞬时类快照），干净会话也照发——「你在这儿」不是「恢复的痕迹」。
    *
    * 忙时切不动：与 `session.open` 同一道闸（半途切＝一轮的事记到两条会话上），

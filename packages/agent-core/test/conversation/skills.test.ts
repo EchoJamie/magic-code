@@ -167,7 +167,7 @@ describe('目录块', () => {
   })
 
   // 来源标签的**产出**在执行域（发现那一刻的归类，见 `Skill.label`）——本文件只用不产，
-  // 故它那一组判据在 `packages/execution/test/skills.test.ts`。
+  // 故它那一组判据在 `packages/agent-core/test/resources/skills.test.ts`。
 
   test('没有可说的就不接块（一个都没发现、也没出过问题）', () => {
     expect(renderSkillsBlock({ skills: [], problems: [] })).toBeUndefined()

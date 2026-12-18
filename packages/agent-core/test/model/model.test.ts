@@ -9,7 +9,7 @@
  *
  * 契约消费姿势：**构造经注入的 `EventStamper` · 消费用 `KernelEvent` ＋
  * `if (e.kind === '…')` 自动收窄**。事件带信封（`id` / `session` / `turn` / `at`）——
- * 信封由铸造器盖（M01-3 锚定「产出方铸」），逐条比不得；`payloads()` 剥掉信封只比
+ * 信封由铸造器盖（产出方铸），逐条比不得；`payloads()` 剥掉信封只比
  * `kind` ＋ `data`，信封本身另有用例专钉。
  */
 
@@ -68,8 +68,8 @@ function testStamper(session = 'test-session', turn: TurnId | null = null): Even
   const turns: (TurnId | undefined)[] = []
   return {
     turns,
-    // 泛型 `K` 与 `data: EventDataOf[K]` 的对应关系 TS 无法在函数体内自证（构造面的固有限制，
-    // M01-3 备案同此）；真实实现由装配提供四件后自然成立，此处桩用一次断言收口。
+    // 泛型 `K` 与 `data: EventDataOf[K]` 的对应关系 TS 无法在函数体内自证（构造面的固有限制）；
+    // 真实实现由装配提供四件后自然成立，此处桩用一次断言收口。
     stamp: <K extends EventKind>(kind: K, data: EventDataOf[K]): KernelEvent =>
       ({
         id: (next += 1),

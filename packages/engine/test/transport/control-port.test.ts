@@ -1,9 +1,9 @@
 /**
- * M03 · 控制域（搬自旧）测试 —— 验收：**通道回环：命令进 · 事件出**。
+ * 控制面传输端口测试 —— 验收：**通道回环：命令进 · 事件出**。
  *
  * 与旧版的分别：**一切经端口**——域侧只认 `ControlHub`（`bind` / `attach` / `emit`），
  * 外壳侧只认 `ControlTransport`（`send` / `subscribe`）；旧的 `createControlChannel`
- * 直接调用姿势已收进实现内部，测试不再碰（工作分解 · M03：对外只经两个端口）。
+ * 直接调用姿势已收进实现内部，测试不再碰（领域纪律：对外只经两个端口）。
  *
  * 六组：
  * 1. 回环——命令进 → 路由 → 事件出 → 订阅方收到（验收句本身）；
@@ -13,7 +13,7 @@
  * 5. 可序列化——订阅方收到的是**纯数据**；非纯数据在**投递前**被拦（点名路径）；
  * 6. 跨进程留缝——JSON 文本往返后喂进通道，原样到达对端（第二站 / 第三站）。
  *
- * 桩路由＝/ 位前的占位：本单元只验**通道**，不验循环与裁决。
+ * 桩路由仅作测试占位：本单元只验**通道**，不验循环与裁决。
  */
 
 import { describe, expect, test } from 'bun:test'
@@ -166,8 +166,8 @@ export function commandSubjectOf(command: Command): string {
 }
 
 /**
- * 事件按 `kind` **自动收窄**——M01 判别联合视图带来的姿势（旧结构此处须 `as` 强转）。
- * 本探针是 M03 判据「消费不走强转」的编译期证据。
+ * 事件按 `kind` **自动收窄**——判别联合视图带来的姿势（旧结构此处须 `as` 强转）。
+ * 本探针是「消费不走强转」的编译期证据。
  */
 export function kernelEventNarrowsByKind(event: KernelEvent): number {
   if (event.kind === 'tool.decision') {

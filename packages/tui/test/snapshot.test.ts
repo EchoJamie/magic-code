@@ -1008,12 +1008,12 @@ describe('slash 候选（纯函数级）', () => {
    *
    * ⚠️ **三变**：这一条判过「同名只列一条」（初版）与「同一档同名各占
    * 一条、带来源」。**两个口径都随「同名只留一条」作废**——同名在**发现那一层**
-   * 收成一条（`execution/src/skills.ts`），候选栏这一处只剩「把那一份列出来」；
+   * 收成一条（`packages/agent-core/src/resources/skills.ts`），候选栏这一处只剩「把那一份列出来」；
    * 来源那一格也一并收掉（它的由头是同名并存）。
    *
    * ⚠️ **这一处不按名字去重**：去重是发现那一层的事，两处各判一遍必然分叉（教训）。
    * 故喂一份带同名的清单它就照列两条——真实来源（`skills.discover`）不会给出那种清单；
-   * 同名谁赢由 `packages/execution/test/skills.test.ts` 咬。
+   * 同名谁赢由 `packages/agent-core/test/resources/skills.test.ts` 咬。
    */
   test('技能名进候选：按名筛 · 一个名字一条（名称 ＋ 简述）· 内置命令不让位', async () => {
     const { matchCommands } = await import('../src/view.ts')

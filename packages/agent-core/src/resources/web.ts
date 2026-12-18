@@ -1,7 +1,7 @@
 /**
  * **网页服务**（`WebSource`）——两项网页工具共用的 DeepSeek 取材实现。
  *
- * 出处：需求 与《DeepSeek 网页工具接入方案》。本文件只做**出网与结构校验**：
+ * 出处：《DeepSeek 网页工具接入方案》。本文件只做**出网与结构校验**：
  *
  * - `fetchPage(url)` —— `POST /v1/tools/fetch`，返回标题与 Markdown 正文；
  * - `search(query)` —— `POST /v1/tools/search`（`need_content=false`），返回逐条资料。
