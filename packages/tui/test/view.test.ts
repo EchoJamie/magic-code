@@ -1,0 +1,480 @@
+/**
+ * 视图模型（缺陷轮 II 重画）——**事件 → 一屏**的判据。
+ *
+ * 逐类覆盖：流式三通道 · 工具链（跑 / 完 / 被拒）· 回执与输出 ·
+ * 状态行五态 · 会话与重建。取景一律走**真归约**（`reduce`），不手搓视图对象。
+ */
+
+import { describe, expect, test } from 'bun:test'
+import type { Entry } from '@magic/protocol'
+import {
+  HINT_IDLE,
+  HINT_WORKING,
+  appendEcho,
+  appendOutput,
+  appendReceipt,
+  createView,
+  isSessionRow,
+  rebuild,
+  reduce,
+} from '../src/view.ts'
+import type { LogRow, ShellView } from '../src/view.ts'
+import { event } from './events.ts'
+
+const viewed = (events: readonly Parameters<typeof reduce>[1][], from: ShellView = createView()): ShellView =>
+  // 逐条归约（写成箭头而不是直接传 `reduce`：那支现在还有一个可省的第三参，
+  //  `Array.reduce` 会把**下标**塞进去）
+  events.reduce((view, event) => reduce(view, event), from)
+
+/**
+ * 屏上的全部行（**定局那侧 ＋ 本轮**）。
+ *
+ * 第 21 轮起行分两侧：回执 / 命令输出 / 重建的内容走「定局」（写一次即入 scrollback），
+ * 只有还在流式的那些留在本轮。断言「屏上有没有」时两处一起看。
+ *
+ * ⚠️ **不含启动字标**（TUI Banner）——**原锚**是「`settled` ＋ `rows` 原样」；
+ * **为何变**：字标现在恒在 `settled[0]`（启动印一次，见 `src/banner.ts`）；
+ * **新锚**是把那一行滤掉：本文件断言的全是**记录区的内容与骨架**
+ * （「进了什么 / 重建回来什么 / 会话之间怎么切」），字标是**开局就在那儿**的装帧、
+ * 不属于任何一条会话内容——它自己的判据在 `banner.test.ts`。
+ * 不滤的话，「记录区什么都不进」那类句子全要被一个恒在的装饰行顶红。
+ */
+const onScreen = (view: ShellView): readonly LogRow[] =>
+  [...view.settled, ...view.rows].filter((row) => row.kind !== 'banner')
+
+/** 一屏里的记录行 kind（断言骨架用）。 */
+const kindsOf = (view: ShellView): readonly string[] => onScreen(view).map((row) => row.kind)
+
+const rowAt = (view: ShellView, index: number): LogRow | undefined => onScreen(view)[index]
+
+// ══ 流式 ═════════════════════════════════════════════════════════════
+
+describe('流式（model.delta 三通道）', () => {
+  test('正文与思考各成块——交替出现即分块', () => {
+    const view = viewed([
+      event('model.delta', { channel: 'text', text: '先看' }),
+      event('model.delta', { channel: 'text', text: '一下。' }),
+      event('model.delta', { channel: 'thinking', text: '想' }),
+      event('model.delta', { channel: 'text', text: '好。' }),
+    ])
+
+    expect(kindsOf(view)).toEqual(['assistant', 'thinking', 'assistant'])
+    expect(rowAt(view, 0)).toMatchObject({ text: '先看一下。' })
+    expect(rowAt(view, 1)).toMatchObject({ text: '想' })
+  })
+
+  test('工具调用增量按供应商侧 id 分组——同轮两次调用不成一行', () => {
+    const view = viewed([
+      event('model.delta', { channel: 'toolcall', name: 'ls', id: 'c1', text: '{"path"' }),
+      event('model.delta', { channel: 'toolcall', name: 'ls', id: 'c1', text: ':"."}' }),
+      event('model.delta', { channel: 'toolcall', name: 'read', id: 'c2', text: '{"path":"a"}' }),
+    ])
+
+    const tools = view.rows.filter((row) => row.kind === 'tool')
+    expect(tools).toHaveLength(2)
+    expect(tools[0]).toMatchObject({ name: 'ls', argsText: '{"path":"."}' })
+    expect(tools[1]).toMatchObject({ name: 'read' })
+  })
+
+  test('无 id 的增量并进最老的未配对工具行', () => {
+    const view = viewed([
+      event('model.delta', { channel: 'toolcall', name: 'ls', text: '{"a"' }),
+      event('model.delta', { channel: 'toolcall', text: ':1}' }),
+    ])
+
+    expect(onScreen(view)).toHaveLength(1)
+    expect(rowAt(view, 0)).toMatchObject({ argsText: '{"a":1}' })
+  })
+})
+
+// ══ 工具链 ═══════════════════════════════════════════════════════════
+
+describe('工具链（call → 询问 → 裁决 → 结果）', () => {
+  test('`tool.call` 认领流式前情并落定参数——call 与 id 同指', () => {
+    const view = viewed([
+      event('model.delta', { channel: 'toolcall', name: 'ls', id: 'tc1', text: '{"path":"."}' }),
+      event('tool.call', { name: 'ls', args: { path: '.' } }, { id: 71 }),
+    ])
+
+    expect(onScreen(view)).toHaveLength(1)
+    expect(rowAt(view, 0)).toMatchObject({ kind: 'tool', call: 71, name: 'ls', state: 'running' })
+  })
+
+  test('结果落定——`ok: false` 记失败，输出按行摊开', () => {
+    const view = viewed([
+      event('tool.call', { name: 'ls', args: {} }, { id: 71 }),
+      event('tool.result', { call: 71, ok: false, output: { text: '第一行\n第二行' } }, { id: 72 }),
+    ])
+
+    expect(rowAt(view, 0)).toMatchObject({ state: 'failed', output: ['第一行', '第二行'] })
+  })
+
+  test('被拒的裁决把工具行记成「未执行」', () => {
+    const view = viewed([
+      event('tool.call', { name: 'ls', args: {} }, { id: 71 }),
+      event('tool.decision', { call: 71, decision: 'reject', decider: 'user', elapsedMs: 900 }),
+      event('tool.result', { call: 71, ok: false, output: { text: '（未获批准，未执行）' } }),
+    ])
+
+    // 被拒＝**未执行**（与「失败」两码事）；耗时走**墙钟**（发起 → 落地），
+    // 不是裁决耗时（`tool.decision.elapsedMs` 是「提示 → 答复」那一段——第 22 轮改）
+    expect(rowAt(view, 0)).toMatchObject({ state: 'rejected' })
+  })
+
+  test('规约扣下的调用记成「未执行」——**认结果带来的那一位，不认文案**（不报耗时）', () => {
+    // 两个事件错开四个 id（`at` 跟着 id 走）：旧画法在这儿算得出一个 `4ms`——
+    // 那只是「两个事件背靠背发出」的间隔，不是这次调用的账（当时画成 `✗ 4ms · 未执行`）
+    //
+    // 文案**故意换一句**（2026-09-20 三轮裁）：判据若还压在正文首行上，这条用例当场红——
+    // 「未执行」四个字只是给人看的，说这一笔是什么状态的是 `notExecuted` 那一位
+    // （产生处写：`@magic/conversation` 的 `withholds`）。
+    const view = viewed([
+      event('tool.call', { name: 'write', args: { path: 'src/a' } }, { id: 71 }),
+      event(
+        'tool.result',
+        { call: 71, ok: false, notExecuted: true, output: { text: '扣住了 · 换个说法也行\n（为什么、怎么办）' } },
+        { id: 75 },
+      ),
+    ])
+
+    expect(rowAt(view, 0)).toMatchObject({ state: 'unexecuted', elapsedMs: null })
+    // 正文照收——屏上只取**首行**那一句，后头那段展开（`ctrl+o`）看得到
+    expect(rowAt(view, 0)).toMatchObject({ output: ['扣住了 · 换个说法也行', '（为什么、怎么办）'] })
+  })
+
+  test('**正文里写着「未执行」不算数**：真跑过、失败了的照旧画失败并保留耗时', () => {
+    // 本轮的真反例（真 app/Faux 在 `app/test/rules.test.ts` 里咬住它）：`exec` 真跑了一次、
+    // 真写下了文件、真 `exit 1`，只是它的输出第一行恰好是「未执行后续步骤：…」。
+    // 旧判据（首行以「未执行」起头）把这一笔画成了「没跑」——耗时被抹掉、叉也换了。
+    const view = viewed([
+      event('tool.call', { name: 'exec', args: { command: 'run.sh' } }, { id: 81 }),
+      event(
+        'tool.result',
+        { call: 81, ok: false, output: { text: '未执行后续步骤：前一步已经写入，但校验失败\n\n[exit 1]' } },
+        { id: 85 },
+      ),
+    ])
+
+    expect(rowAt(view, 0)).toMatchObject({ state: 'failed', elapsedMs: 4 })
+
+    // 对照：真失败换成一句不相干的话，结论一字不变（耗时与叉都只看 `ok`）
+    const plain = viewed([
+      event('tool.call', { name: 'write', args: { path: 'src/a' } }, { id: 91 }),
+      event('tool.result', { call: 91, ok: false, output: { text: '写入失败：磁盘满' } }, { id: 95 }),
+    ])
+    expect(rowAt(plain, 0)).toMatchObject({ state: 'failed', elapsedMs: 4 })
+  })
+
+  test('外部工具——注册名不照抄到记录行上，写成 `服务器 / 工具`', () => {
+    // 注册名（`mcp__fake__echo`）是**编码**（跨服务器唯一）；给人看的是 `服务器 / 工具`。
+    // 流式那一路（模型还没报完名字）与 `tool.call` 那一路都要同一个写法。
+    const streamed = viewed([
+      event('model.delta', { channel: 'toolcall', name: 'mcp__fake__echo', id: 'tc1', text: '{"text"' }),
+    ])
+    expect(rowAt(streamed, 0)).toMatchObject({ name: 'fake / echo' })
+
+    const called = viewed([
+      event('model.delta', { channel: 'toolcall', name: 'mcp__fake__echo', id: 'tc1', text: '{"text"' }),
+      event('tool.call', { name: 'mcp__fake__echo', args: { text: 'x' } }, { id: 71 }),
+    ])
+    expect(rowAt(called, 0)).toMatchObject({ name: 'fake / echo', call: 71 })
+
+    // 内置工具名照旧（`exec` 就写 `exec`）
+    const builtin = viewed([event('tool.call', { name: 'exec', args: { command: 'ls' } }, { id: 72 })])
+    expect(rowAt(builtin, 0)).toMatchObject({ name: 'exec' })
+  })
+
+  /**
+   * ⚠️ **U82 改判**：这一条原先是「结果只留 blob 引用」——`output` 里留着
+   * `（大块转存 blob_7）` 那串**引用本身**，屏上也就把它原样印给了用户（`D40`：
+   * 用户读成「有个转储文件」）。现在引用**一个字都不上屏**，且**先前流式攒下的正文
+   * 不再被它换掉**——大块那一行因此仍带着正文（展开才出的那条既有路径照旧画得出来）。
+   */
+  test('大块转存——引用不落进显示行，流式攒下的正文留着', () => {
+    const view = viewed([
+      event('tool.call', { name: 'ls', args: {} }, { id: 71 }),
+      event('tool.output.delta', { call: 71, channel: 'stdout', text: '第一行\n第二行' }),
+      event('tool.result', { call: 71, ok: true, output: { blob: 'blob_7' } }),
+    ])
+
+    const row = rowAt(view, 0)
+    expect(row).toMatchObject({ output: ['第一行', '第二行'], bulk: true })
+    expect(JSON.stringify(row)).not.toContain('大块转存')
+  })
+
+  /**
+   * **不流式的工具**（`read` 那一类）转存之后行里没有正文——那也说「大块」，
+   * 只是没有行数可报（`bulk` 到位、`output` 是空的）。限度如实记，见 `view.ts` 那条注。
+   */
+  test('大块转存而没攒下正文——仍是「大块」，正文一份都没有（不编）', () => {
+    const view = viewed([
+      event('tool.call', { name: 'read', args: {} }, { id: 71 }),
+      event('tool.result', { call: 71, ok: true, output: { blob: 'blob_7' } }),
+    ])
+
+    expect(rowAt(view, 0)).toMatchObject({ output: [], bulk: true })
+  })
+
+  /** 内联那一支**一个字不动**：正文照旧是结果正文（不被大块那一支改动碰到）。 */
+  test('内联结果照旧——正文取结果正文，不带大块那一位', () => {
+    const view = viewed([
+      event('tool.call', { name: 'ls', args: {} }, { id: 72 }),
+      event('tool.result', { call: 72, ok: true, output: { text: '小结果' } }),
+    ])
+
+    expect(rowAt(view, 0)).toMatchObject({ output: ['小结果'] })
+    expect(rowAt(view, 0)).not.toHaveProperty('bulk')
+  })
+
+  /**
+   * **重建那一屏也不印内部 id**（U82 · 工单 ① 点名的那两处之一，`contentTextOf`）。
+   *
+   * 走到那一支的是**长正文**的条目：越过 8192 字符的用户交代 / 助手正文（写侧转存）。
+   * 原先屏上落的是 `（大块转存 <sha256>）`——与工具结果那一路同一种病。
+   */
+  test('重建：长正文的条目**不印那串引用**（说「长、没铺全」）', () => {
+    const entries: readonly Entry[] = [
+      { id: 1, kind: 'user', content: { blob: 'blob_long' }, at: 0 },
+      { id: 2, kind: 'assistant', content: { blob: 'blob_long2' }, at: 1 },
+      { id: 3, kind: 'user', content: { text: '短的那条照旧' }, at: 2 },
+    ]
+
+    const view = rebuild(createView(), entries)
+    const said = onScreen(view).map((row) => JSON.stringify(row)).join('\\n')
+
+    expect(said).not.toContain('大块转存')
+    expect(said).not.toContain('blob_long')
+    expect(said).toContain('（这一条很长，屏幕上没铺全）')
+    // 短的那条一个字不动
+    expect(said).toContain('短的那条照旧')
+  })
+
+  test('执行输出增量按行攒——末行继续接', () => {
+    const view = viewed([
+      event('tool.call', { name: 'ls', args: {} }, { id: 71 }),
+      event('tool.output.delta', { call: 71, channel: 'stdout', text: 'a\nb' }),
+      event('tool.output.delta', { call: 71, channel: 'stdout', text: 'c\nd' }),
+    ])
+
+    expect(rowAt(view, 0)).toMatchObject({ output: ['a', 'bc', 'd'] })
+  })
+})
+
+
+// ══ 状态行 ═══════════════════════════════════════════════════════════
+
+describe('状态行（五态固定词）', () => {
+  test('空闲 → 工作中 → 空闲：状态词与右位提示同起同落', () => {
+    const idle = createView()
+    expect(idle.status).toMatchObject({ state: 'idle', hint: HINT_IDLE })
+
+    const working = reduce(idle, event('turn.start', {}))
+    expect(working.status).toMatchObject({ state: 'working', hint: HINT_WORKING })
+
+    const done = reduce(working, event('turn.end', { reason: 'settled' }))
+    expect(done.status).toMatchObject({ state: 'idle', hint: HINT_IDLE })
+  })
+
+  test('退避重试——状态词换掉，右位报「几秒后重发」', () => {
+    const view = reduce(createView(), event('model.retry', { attempt: 2, delayMs: 1600, tier: 'transient' }))
+
+    expect(view.status.state).toBe('retrying')
+    expect(view.status.amount).toBe('2/3')
+    expect(view.status.hint).toContain('1.6s')
+  })
+
+  test('模型名与用量随事件更新——③ 与 ④ 各自到位', () => {
+    const view = viewed([
+      event('model.call.start', { choice: 'cantrip', model: 'MiniMax-M3', provider: 'minimax' }),
+      event('model.usage', { inputTokens: 3100, outputTokens: 40 }),
+    ])
+
+    expect(view.status.model).toBe('Cantrip')
+    expect(view.status.usage).toBe(3100)
+  })
+
+  test('出错 ⇒ `▲ 出错`；再开工 ⇒ 回「工作中」', () => {
+    const failed = reduce(createView(), event('model.error', { tier: 'terminal', message: '停' }))
+    expect(failed.status.state).toBe('error')
+
+    const again = reduce(failed, event('turn.start', {}))
+    expect(again.status.state).toBe('working')
+  })
+
+  test('**一次性的事走 Toast**——换模型成功＝瞬态 Toast，不进状态行与记录区', () => {
+    const view = reduce(
+      createView(),
+      event('model.switched', { choice: 'cantrip', ok: true, provider: 'minimax-m2', model: 'MiniMax-M2' }),
+    )
+
+    expect(onScreen(view)).toHaveLength(0)
+    expect(view.toast?.message).toContain('Cantrip')
+    expect(view.toast?.tone).toBe('ok')
+    expect(view.status.model).toBe('Cantrip')
+  })
+})
+
+// ══ 会话与重建 ═══════════════════════════════════════════════════════
+
+describe('会话与重建', () => {
+  const state = (active: string, sessions: readonly { id: string; title?: string }[]) =>
+    event('session.state', {
+      active,
+      sessions: sessions.map((row) => ({ archived: false, id: row.id, at: 0, ...(row.title === undefined ? {} : { title: row.title }) })),
+    })
+
+  test('目录与当前会话落进视图——② 显示标题', () => {
+    const view = reduce(createView(), state('s1', [{ id: 's1', title: '时区修正' }]))
+
+    expect(view.status.session).toBe('时区修正')
+    expect(view.catalog.map((row) => row.id)).toEqual(['s1'])
+  })
+
+  test('没有标题的会话——② 不编一个出来（屏上显示「新会话」由渲染层兜）', () => {
+    const view = reduce(createView(), state('s1', [{ id: 's1' }]))
+
+    expect(view.status.session).toBeNull()
+    expect(view.catalog).toHaveLength(1)
+  })
+
+  test('**换了会话 ⇒ 记录区清空**（换一条＝换一屏，重建随后铺上）', () => {
+    const before = reduce(appendEcho(createView(), '甲的事'), state('s1', [{ id: 's1' }]))
+    const after = reduce(before, state('s2', [{ id: 's1' }, { id: 's2' }]))
+
+    expect(after.rows).toEqual([])
+    expect(after.sessionId).toBe('s2')
+  })
+
+  test('同一会话再报一次（问目录 / 改名）**不清屏**', () => {
+    const before = reduce(appendEcho(createView(), '甲的事'), state('s1', [{ id: 's1' }]))
+    const again = reduce(before, state('s1', [{ id: 's1', title: '改过的' }]))
+
+    expect(again.rows).toHaveLength(1)
+  })
+
+  test('重建：条目配对成行（工具两条并一行）、屏上痕迹不回', () => {
+    const entries: readonly Entry[] = [
+      { id: 1, kind: 'user', content: { text: '看看有什么' }, at: 0 },
+      { id: 2, kind: 'assistant', content: { text: '我列一下。' }, at: 1 },
+      { id: 3, kind: 'tool-call', content: { text: '' }, payload: { id: 'call-fixture-1', name: 'ls', args: { path: '.' } }, at: 2 },
+      { id: 4, kind: 'tool-result', content: { text: 'a.txt\nb.txt' }, payload: { ok: true, output: { text: 'a.txt\nb.txt' } }, at: 3 },
+      { id: 5, kind: 'assistant', content: { text: '两个文件。' }, at: 4 },
+    ]
+
+    const view = rebuild(createView(), entries)
+
+    expect(kindsOf(view)).toEqual(['user', 'assistant', 'tool', 'assistant'])
+    expect(rowAt(view, 2)).toMatchObject({ kind: 'tool', name: 'ls', output: ['a.txt', 'b.txt'], state: 'ok' })
+    expect(view.rows.every(isSessionRow)).toBe(true)
+  })
+
+  test('重建也认「未执行」——同一条结果，切了会话回来长一个样（不退回「失败」）', () => {
+    // 条目载荷与事件数据**是同一份东西**（`ToolResultPayload` 对齐 `EventDataOf['tool.result']`），
+    // 故重建这一路读的就是产生处写下的那一位——两路同判不靠再对一遍文案
+    const entries: readonly Entry[] = [
+      { id: 1, kind: 'assistant', content: { text: '我先写。' }, at: 0 },
+      { id: 2, kind: 'tool-call', content: { text: '' }, payload: { id: 'call-fixture-2', name: 'write', args: { path: 'src/a' } }, at: 1 },
+      {
+        id: 3,
+        kind: 'tool-result',
+        content: { text: '扣住了 · 换个说法也行' },
+        payload: { ok: false, notExecuted: true, output: { text: '扣住了 · 换个说法也行' } },
+        at: 2,
+      },
+      { id: 4, kind: 'tool-call', content: { text: '' }, payload: { id: 'call-fixture-3', name: 'exec', args: { command: 'run.sh' } }, at: 3 },
+      {
+        id: 5,
+        kind: 'tool-result',
+        content: { text: '未执行后续步骤：前一步已经写入，但校验失败' },
+        payload: { ok: false, output: { text: '未执行后续步骤：前一步已经写入，但校验失败' } },
+        at: 4,
+      },
+    ]
+
+    const view = rebuild(createView(), entries)
+
+    // 事件那一路与重建这一路**同判**——否则切回一条旧会话，同一行会从「没跑」变回「失败」，
+    // 屏上的样子取决于从哪条路进来，那不成话
+    expect(rowAt(view, 1)).toMatchObject({ kind: 'tool', state: 'unexecuted', elapsedMs: null })
+    // 对照：正文同样以「未执行」起头、**没带那一位**的那笔，重建回来照旧是失败
+    expect(rowAt(view, 2)).toMatchObject({ kind: 'tool', state: 'failed' })
+  })
+
+  test('重建不吃屏上痕迹——回执与命令输出不进', () => {
+    const withTraces = appendOutput(appendReceipt(createView(), '已切到 #2'), '可用命令', ['/help　这张表'])
+    const view = rebuild(withTraces, [{ id: 1, kind: 'user', content: { text: '重新来' }, at: 0 }])
+
+    expect(kindsOf(view)).toEqual(['user'])
+  })
+})
+
+// ══ 屏上痕迹 ═════════════════════════════════════════════════════════
+
+describe('屏上痕迹（不落库 · 不重建）', () => {
+  test('回执行有 `·` 标记；命令输出是无标记的 dim 块', () => {
+    const view = appendOutput(appendReceipt(createView(), '已切到 #2'), '可用命令', ['/help　这张表'])
+
+    expect(rowAt(view, 0)).toMatchObject({ kind: 'receipt', text: '已切到 #2' })
+    expect(rowAt(view, 1)).toMatchObject({ kind: 'output', lines: ['可用命令', '/help　这张表'] })
+    expect(isSessionRow(rowAt(view, 0) as LogRow)).toBe(false)
+    expect(isSessionRow(rowAt(view, 1) as LogRow)).toBe(false)
+  })
+})
+
+// ══ 补：回显配平 · 陌生引用 · 错误分档 · 折叠与收拢 ═══════════════════
+
+describe('队列条与并入上屏', () => {
+  test('`message.user`——排队条整组上屏：合并成一条记录行，条目从队列摘除', () => {
+    const queued = { ...createView(), queued: [
+      { ref: 'a', text: '看下目录' },
+      { ref: 'b', text: '再看配置' },
+    ] }
+
+    const paired = reduce(queued, event('message.user', { entry: 7, refs: ['a', 'b'] }))
+    const userRows = paired.rows.filter(row => row.kind === 'user')
+    expect(userRows).toHaveLength(1)
+    expect(userRows[0]).toMatchObject({ kind: 'user', text: '看下目录\n\n再看配置', entry: 7, inputRef: 'a' })
+    expect(paired.queued).toEqual([])
+  })
+
+  test('没有排队条可配（重建场景）——**不编一行出来**', () => {
+    const view = reduce(createView(), event('message.user', { entry: 7 }))
+
+    expect(onScreen(view)).toEqual([])
+  })
+
+  test('陌生 call 的结果 / 裁决——静默忽略（不炸、不新建行）', () => {
+    const view = viewed([
+      event('tool.result', { call: 999, ok: true, output: { text: 'x' } }),
+      event('tool.decision', { call: 998, decision: 'approve', decider: 'user', elapsedMs: 1 }),
+    ])
+
+    expect(onScreen(view)).toEqual([])
+  })
+})
+
+describe('错误分档（措辞进记录区）', () => {
+  test('三档各说各的话，且状态行转 `▲ 出错`', () => {
+    const tiers = ['transient', 'context-limit', 'terminal'] as const
+
+    for (const tier of tiers) {
+      const view = reduce(createView(), event('model.error', { tier, message: '炸了' }))
+      expect(view.status.state).toBe('error')
+      expect(rowAt(view, 0)).toMatchObject({ kind: 'receipt' })
+    }
+
+    expect(rowAt(reduce(createView(), event('model.error', { tier: 'transient', message: 'x' })), 0)).toMatchObject({
+      text: '模型错误（瞬时）：x',
+    })
+    expect(rowAt(reduce(createView(), event('model.error', { tier: 'context-limit', message: 'x' })), 0)).toMatchObject({
+      text: '模型错误（超限）：x',
+    })
+  })
+
+  test('内核自身异常（`error`）——同样进记录区当回执，不占状态行', () => {
+    const view = reduce(createView(), event('error', { message: '装配错了' }))
+
+    expect(rowAt(view, 0)).toMatchObject({ kind: 'receipt', text: '内核异常：装配错了' })
+    expect(view.status.state).toBe('error')
+  })
+})

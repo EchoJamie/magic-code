@@ -20,10 +20,11 @@
 
 import { Database } from 'bun:sqlite'
 import { existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { expandHome, resolveMagicHome, TRANSIENT_EVENT_KINDS } from '@magic/contracts'
+import { resolve } from 'node:path'
+import { expandHome, resolveMagicHome, TRANSIENT_EVENT_KINDS } from '@magic/protocol'
 import { homedir } from 'node:os'
-import { DATABASE_FILE } from '@magic/data'
+
+const DATABASE_FILE = 'records.db'
 
 // —— 入参 ——
 
@@ -151,15 +152,13 @@ function describeEvent(row: EventRow): string {
       return `模型 ${String(data['model'] ?? '')}`
     case 'model.usage':
       return `用量 in ${String(data['inputTokens'])} / out ${String(data['outputTokens'])}`
-    // 失败那一条要**自己就把话说完**（U84）：哪条连接、哪个模型、什么错——
-    // 不指望读的人回翻同一条调用前面的 `model.call.start` 去拼
+    // 失败记录保留完整信息（哪条连接、哪个模型、什么错），无需回翻前面的 model.call.start
     case 'model.error':
       return (
         `${whereOf(data)}分档 ${String(data['tier'])}：${inline(String(data['message'] ?? ''), 48)}`
       )
     case 'tool.call': {
-      // 参数不成形时，这里把供应商给的**原文**一并摆出来（U84）——
-      // 条目里那格只会是 `args: {}`，光看它会以为模型压根没给参数
+      // 参数不成形时展示供应商原始输出，避免仅看到空参数 `{}` 产生误判
       const raw = data['rawArgs']
       const shown = `${String(data['name'])} ${inline(JSON.stringify(data['args'] ?? {}), 48)}`
       return raw === undefined
@@ -202,7 +201,7 @@ function describeEntry(row: EntryRow): string {
 function assertDatabase(path: string): void {
   if (!existsSync(path)) {
     throw new Error(
-      `记录库不在 ${path}——先跑一次 magic（或 magic --script <文件>）让它落盘；` +
+      `记录库不在 ${path}——先跑一次 magic 让它落盘；` +
         `若数据落在别处，用 --db <路径> 指认。`,
     )
   }
