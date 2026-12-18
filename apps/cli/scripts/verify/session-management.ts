@@ -3,15 +3,14 @@ import { strict as assert } from 'node:assert'
 import { mkdtempSync, rmSync, writeFileSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { KernelEvent } from '@magic/contracts'
-import { createRecordsStore, readSessionSummary } from '@magic/data'
+import type { KernelEvent } from '@magic/protocol'
+import { createRecordsStore, readSessionSummary } from '@magic/engine'
 import { readDatabase } from '../../test/support.ts'
 import { createUiSession, type UiSession } from '../../test/ui/driver.ts'
 import { createSandbox } from '../../test/ui/sandbox.ts'
 import { startFixture } from '../../test/ui/fixture.ts'
 import { startResidentHost } from '../../test/resident-host-fixture.ts'
-import { connectManager, hostDiscoveryPath, type ManagerClient } from '@magic/host'
-import { readEngineState } from '@magic/host'
+import { connectManager, hostDiscoveryPath, readEngineDiscoveryRecord, type ManagerClient } from '@magic/tui'
 
 for (const columns of [100, 200]) {
   const artifacts = mkdtempSync(join(tmpdir(), 'u123-pty-'))
@@ -31,11 +30,11 @@ for (const columns of [100, 200]) {
     store.setSessionArchived('u123-old', true)
     for (const sessionId of ['u123-current', 'u123-old']) {
       store.collaboration.registerAgent({ operationId: `seed-${sessionId}`, sessionId, name: '入口', role: '',
-        model: { protocol: 'chat-completions', endpoint: fixture.baseURL, choice: 'default', provider: 'local', model: 'MiniMax-M3' }, at: 1 })
+        model: { protocol: 'chat-completions', endpoint: fixture.baseURL, choice: 'spell', provider: 'local', model: 'MiniMax-M3' }, at: 1 })
     }
     store.close()
     host = await startResidentHost(sandbox, join(artifacts, 'host'))
-    const identity = readEngineState(hostDiscoveryPath(sandbox.home))!
+    const identity = readEngineDiscoveryRecord(hostDiscoveryPath(sandbox.home))!
     admin = (await connectManager(identity.socket, { expectedIdentity: identity, cwd: sandbox.workspace }))!
     const events: KernelEvent[] = []
     admin.onEvent(event => events.push(event))

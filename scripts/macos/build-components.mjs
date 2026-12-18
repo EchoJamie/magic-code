@@ -7,6 +7,7 @@ if (Bun.version !== expectedBun) {
 const version = process.env.MAGIC_BUILD_VERSION ?? (await Bun.file('package.json').json()).version;
 // Ink imports node:process, so Bun's global process.env define does not fold its DEV guard.
 // Strip that optional debugger branch at build time; ship no DevTools or external JS dependencies.
+let softwareVersionApplied = false
 const result = await Bun.build({
   entrypoints: [`apps/${component === 'engine' ? 'engine' : 'cli'}/src/${component}.ts`],
   metafile: true,
@@ -16,10 +17,13 @@ const result = await Bun.build({
   plugins: [{
     name: 'software-version',
     setup(build) {
-      build.onLoad({ filter: /\/contracts\/src\/conversation\/native\.ts$/ }, async ({ path }) => ({
-        contents: (await Bun.file(path).text()).replace(/export const SOFTWARE_VERSION = '[^']+'/, `export const SOFTWARE_VERSION = ${JSON.stringify(version)}`),
-        loader: 'ts',
-      }));
+      build.onLoad({ filter: /\/protocol\/src\/conversation\/native\.ts$/ }, async ({ path }) => {
+        softwareVersionApplied = true
+        return {
+          contents: (await Bun.file(path).text()).replace(/export const SOFTWARE_VERSION = '[^']+'/, `export const SOFTWARE_VERSION = ${JSON.stringify(version)}`),
+          loader: 'ts',
+        }
+      });
     },
   }, {
     name: 'ink-production',
@@ -35,11 +39,14 @@ if (!result.success) {
   for (const log of result.logs) console.error(log);
   process.exit(1);
 }
+if (!softwareVersionApplied) {
+  throw new Error('software-version 插件未命中 /protocol/src/conversation/native.ts');
+}
 
 // 核对实际进入产物的模块；元数据只用于本次检查，不留下额外构建报告。
 const forbidden = component === 'engine'
-  ? /(?:packages\/tui\/|node_modules\/(?:ink|react|react-reconciler)\/)/
-  : /packages\/app\/src\/(?:assembly\.ts|agent-assembly\/|run\/(?:host-runtime|manager|executor|engine-call|engine-service)\.ts)/;
+  ? /(?:^|\/)(?:packages\/tui\/|apps\/cli\/|node_modules\/(?:ink|react|react-reconciler)\/)/
+  : /(?:^|\/)(?:packages\/(?:engine|agent-core|coding)\/|apps\/engine\/|node_modules\/(?:ai|@ai-sdk\/|@modelcontextprotocol\/sdk)\/)/;
 if (!result.metafile) throw new Error('构建未返回依赖元数据');
 let bundled = 0;
 for (const artifact of Object.values(result.metafile.outputs)) {

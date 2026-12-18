@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from 'bun:test'
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { diagnosticsOf, decodeNativeMessage, settingsAction } from '@magic/contracts'
-import { loadConfig } from '@magic/state'
+import { diagnosticsOf, decodeNativeMessage, settingsAction } from '@magic/protocol'
+import { loadConfig } from '@magic/engine'
 import { parseArgs } from '../src/cli.ts'
-import { saveDiagnostics } from '@magic/host'
-import { DiagnosticLog } from '@magic/host'
-import { configStamp } from '@magic/state'
+import { saveDiagnostics } from '@magic/engine'
+import { DiagnosticLog } from '@magic/engine'
+import { configStamp } from '@magic/engine'
 import { cliGround } from './resident-cli-fixture.ts'
 const cleanups: (() => void)[] = []
 afterEach(() => { while (cleanups.length) cleanups.pop()!() })

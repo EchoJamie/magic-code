@@ -14,10 +14,10 @@
 import { describe, expect, test } from 'bun:test'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { createView, reduce } from '@magic/shell'
-import type { ShellView } from '@magic/shell'
+import { createView, reduce } from '@magic/tui'
+import type { ShellView } from '@magic/tui'
 
-import { attachShell } from '../src/index.ts'
+import { attachShell } from '@magic/faux'
 import { makeStage } from './support.ts'
 
 describe('真装配 · 「没跑」与「跑了没成」分得开（2026-09-20 三轮裁）', () => {

@@ -26,12 +26,30 @@
  */
 
 import { describe, expect, test } from 'bun:test'
+import { join } from 'node:path'
 import { createFauxGateway, type FauxTurn } from '@magic/faux'
 import { continuationTurn } from './notes-support.ts'
-import type { BackgroundRuns, ModelMessage } from '@magic/contracts'
-import { attachShell } from '../src/index.ts'
-import type { ShellHandle } from '../src/shell.ts'
-import { eventsOfKind, lastModel, makeStage, readDatabase } from './support.ts'
+import { createBackgroundRuns, createCodingExtension, createWorkspaceService, type BackgroundRegistry } from '@magic/coding'
+import type { ModelMessage } from '@magic/protocol'
+import { attachShell } from '@magic/faux'
+import type { ShellHandle } from '@magic/faux'
+import { DEFAULT_CODING_INJECTION, eventsOfKind, lastModel, makeStage, readDatabase, type StageAssembleOptions } from './support.ts'
+
+function assembleTracked(stage: ReturnType<typeof makeStage>, options: StageAssembleOptions = {}) {
+  const background = createBackgroundRuns({
+    dir: join(stage.root, 'bg'),
+    workspace: createWorkspaceService({ roots: [stage.workspace] }),
+  })
+  const assembly = stage.assemble({
+    ...options,
+    coding: {
+      ...DEFAULT_CODING_INJECTION,
+      coding: createCodingExtension({ backgroundRuns: background }),
+      codingFactory: (extOpts) => createCodingExtension({ ...extOpts, backgroundRuns: background }),
+    },
+  })
+  return { assembly, background }
+}
 
 /** 那一块的标题（`prompt/assembly.ts` 的 `BACKGROUND_HEADING`）——按它认「块在不在」。 */
 const HEADING = '## 还在跑的后台命令'
@@ -86,11 +104,10 @@ function sentText(messages: readonly ModelMessage[]): string {
  * 装配没接那一形（`background === undefined`）时**什么都没有可收**——那不是「收了但没成」，
  * 是压根没有这一件。
  */
-async function reapBackground(assembly: { readonly background?: BackgroundRuns } | undefined): Promise<void> {
-  const runs = assembly?.background
-  if (runs === undefined) return
+async function reapBackground(background: BackgroundRegistry | undefined): Promise<void> {
+  if (background === undefined) return
 
-  for (const run of runs.running()) await runs.stop(run.id)
+  for (const run of background.running()) await background.stop(run.id)
 }
 
 /** 等一条 `session.state`（会话命令的答复——命令面只发不收）。 */
@@ -118,8 +135,8 @@ describe('① 在跑的在请求里 · ② 跑完就没有了 · ⑤ 不进记�
         // ③ 由「跑完」那一声带起来的那一轮
         { text: '看到它跑完了' },
       ]
-      const assembly = stage.assemble({ turns })
-      reap = () => reapBackground(assembly)
+      const { assembly, background } = assembleTracked(stage, { turns })
+      reap = () => reapBackground(background)
       const shell = attachShell(assembly.shell)
 
       await shell.submit('起一条后台命令')
@@ -183,8 +200,8 @@ describe('④ 反面：每会话一份（A 的在跑命令不进 B 的请求）'
         { text: '知道它停了' },
         { text: '知道它停了' },
       ]
-      const assembly = stage.assemble({ turns })
-      reap = () => reapBackground(assembly)
+      const { assembly, background } = assembleTracked(stage, { turns })
+      reap = () => reapBackground(background)
       const shell = attachShell(assembly.shell)
 
       // —— A：起一条 ——
@@ -227,8 +244,6 @@ describe('④ 反面：每会话一份（A 的在跑命令不进 B 的请求）'
       expect(backInA).not.toContain('bg-2')
 
       // —— 停掉 ⇒ 那一块里就没有它了（②在「被停」这条路上同样成立）——
-      const background = assembly.background
-      if (background === undefined) throw new Error('这次装配没接后台那一形')
       const before = eventsOfKind(shell.events, 'turn.end').length
       for (const id of ['bg-1', 'bg-2']) expect((await background.stop(id)).ok).toBe(true)
       await until(() => eventsOfKind(shell.events, 'turn.end').length >= before + 2)
@@ -262,7 +277,7 @@ describe('⑤ 每请求重算（压缩碰不到它）', () => {
       ]
       const tails: string[] = []
       let mainCalls = 0
-      const assembly = stage.assemble({
+      const { assembly, background } = assembleTracked(stage, {
         modelGateway: stamper => ({ stream(request, options) {
           const system = request.messages[0]
           const sysText = system?.role === 'system' && typeof system.content === 'string' ? system.content : ''
@@ -278,7 +293,7 @@ describe('⑤ 每请求重算（压缩碰不到它）', () => {
         // 触发与近段都压到脚本体量（实现级常量——装配期入参，与 U19 那支同一手法）
         context: { compactAtTokens: 100, nearTokens: 0 },
       })
-      reap = () => reapBackground(assembly)
+      reap = () => reapBackground(background)
       const shell = attachShell(assembly.shell)
 
       await shell.submit('起一条后台命令')
@@ -297,8 +312,6 @@ describe('⑤ 每请求重算（压缩碰不到它）', () => {
       expect(afterCompact).toContain('sleep 60')
       expect(afterCompact).toContain('还在跑')
 
-      const background = assembly.background
-      if (background === undefined) throw new Error('这次装配没接后台那一形')
       await background.stop('bg-1')
       await until(() => eventsOfKind(shell.events, 'turn.end').length >= 4)
 

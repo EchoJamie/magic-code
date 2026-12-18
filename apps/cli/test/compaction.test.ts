@@ -1,11 +1,12 @@
 /** 真配置、记录、工具与对话循环；受控模型验证一次简报、重注与连续压缩接线。 */
 import { expect, test } from 'bun:test'
-import type { ModelRequest } from '@magic/contracts'
+import type { ModelRequest } from '@magic/agent-core'
 import { realpathSync } from 'node:fs'
-import { createRecordsStore } from '@magic/data'
-import { createMaterialReader } from '@magic/conversation'
+import { createRecordsStore } from '@magic/engine'
+import { createMaterialReader } from '@magic/agent-core'
 import { createFauxGateway } from '@magic/faux'
-import { attachShell, type Assembly } from '../src/index.ts'
+import { attachShell } from '@magic/faux'
+import type { Assembly } from '@magic/engine'
 import { eventsOfKind, makeStage, readDatabase } from './support.ts'
 
 const textOf = (request: ModelRequest) => request.messages.map(message => message.role === 'tool' ? message.output : message.content).join('\n')

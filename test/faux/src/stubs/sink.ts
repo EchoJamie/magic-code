@@ -8,7 +8,8 @@
  * （契约的判别联合视图 `KernelEvent` 直接可用）。
  */
 
-import type { EventEnvelope, EventKind, EventSink, KernelEvent } from '@magic/contracts'
+import type { EventEnvelope, EventKind, KernelEvent } from '@magic/protocol'
+import type { EventSink } from '@magic/agent-core'
 
 /** 事件扇出桩的观察面。 */
 export type FauxSink = EventSink & {

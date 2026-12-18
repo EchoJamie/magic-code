@@ -7,8 +7,11 @@
  *
  * 真实引擎的执行者一律独立子进程（`createProcessLauncher`）；生产代码里不存在同进程形态。
  */
-import type { ExecutorSpawn, ExecutorSpawned, ExecutorLauncher, ExecutorToManager, ManagerToExecutor, Wire, Link } from '@magic/host'
-import { runExecutor } from '@magic/host'
+import type { ExecutorSpawn, ExecutorSpawned, ExecutorLauncher } from '@magic/engine'
+import type { ExecutorToManager, ManagerToExecutor, Wire } from '@magic/protocol'
+import type { Link } from '@magic/tui'
+import { runExecutor } from '@magic/engine'
+import { DEFAULT_CODING_INJECTION } from './support.ts'
 
 /** Engine 内部通道，不建立 socket、生命握手或心跳。 */
 export function localLinks<A extends Wire, B extends Wire>(): [Link<A>, Link<B>] {
@@ -61,6 +64,7 @@ export function createAgentLauncher(): ExecutorLauncher {
         ...request,
         link: agentLink,
         signal: controller.signal,
+        coding: DEFAULT_CODING_INJECTION,
       }))
         .then(outcome => outcome.kind === 'ok' ? '执行实例已释放' : outcome.reason,
           error => `执行实例失败：${error instanceof Error ? error.message : String(error)}`)

@@ -15,13 +15,13 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { KernelEvent } from '@magic/contracts'
-import type { Assembly } from '../src/index.ts'
+import type { KernelEvent } from '@magic/protocol'
+import type { Assembly } from '@magic/engine'
 import { eventsOfKind, lastModel, makeStage } from './support.ts'
 
 /** 假服务器（都用真进程）：stdio 那一台与 U39 的 HTTP 那一台。 */
-const STDIO_SERVER = join(import.meta.dir, '..', '..', '..', 'packages', 'runtime', 'mcp', 'test', 'support', 'fake-server.ts')
-const HTTP_SERVER = join(import.meta.dir, '..', '..', '..', 'packages', 'runtime', 'mcp', 'test', 'support', 'fake-http-server.ts')
+const STDIO_SERVER = join(import.meta.dir, '..', '..', '..', 'packages', 'agent-core', 'test', 'mcp', 'support', 'fake-server.ts')
+const HTTP_SERVER = join(import.meta.dir, '..', '..', '..', 'packages', 'agent-core', 'test', 'mcp', 'support', 'fake-http-server.ts')
 
 const scraps: string[] = []
 const running: Bun.Subprocess[] = []

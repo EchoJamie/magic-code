@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test'
-import type { ModelRequest } from '@magic/contracts'
+import type { ModelRequest } from '@magic/agent-core'
 import { createFauxGateway, type FauxTurn } from '@magic/faux'
-import { attachShell, type Assembly } from '../src/index.ts'
+import { attachShell } from '@magic/faux'
+import type { Assembly } from '@magic/engine'
 import { makeStage } from './support.ts'
 const textOf = (request: ModelRequest) => JSON.stringify(request.messages)
 

@@ -24,7 +24,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { CONFIG_FILE_NAME, MAGIC_DIR, PREFERENCES_FILE_NAME } from '@magic/contracts'
+import { CONFIG_FILE_NAME, MAGIC_DIR, PREFERENCES_FILE_NAME } from '@magic/protocol'
 import { removeDir, tempDir, validConfig, writeConfig } from '../tmp.ts'
 import { MAGIC_ANCHORS } from './anchors.ts'
 import type { UiAnchors } from './driver.ts'

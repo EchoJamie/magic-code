@@ -17,10 +17,11 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { EventStamper, KernelEvent, ModelGateway } from '@magic/contracts'
-import { createModelGateway } from '@magic/model'
-import { attachShell } from '../src/index.ts'
-import type { ShellHandle } from '@magic/cli'
+import type { EventStamper, ModelGateway } from '@magic/agent-core'
+import type { KernelEvent } from '@magic/protocol'
+import { createModelGateway } from '@magic/agent-core'
+import { attachShell } from '@magic/faux'
+import type { ShellHandle } from '@magic/faux'
 import { makeStage, readDatabase, type RawDatabase, type Stage } from './support.ts'
 
 // —— 夹具 ——

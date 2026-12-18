@@ -2,8 +2,9 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createRecordsStore } from '@magic/data'
-import { projectWorks } from '@magic/host'
+import { createRecordsStore } from '@magic/engine'
+import { readGitContext } from '@magic/coding'
+import { projectWorks } from '@magic/engine'
 
 test('异步目录读取途中换代，旧运行状态不能被新停止代次重新命名', async () => {
   const root = mkdtempSync(join(tmpdir(), 'native-projection-race-'))
@@ -53,6 +54,7 @@ test('projectWorks 填充 NativeWork.git 并在非 Git 目录省掉 git 字段',
       candidates: ['s-git', 's-plain'],
       terminalOpen: () => false,
       canArchive: () => true,
+      readGit: readGitContext,
     })
     const gitWork = works.find(w => w.session === 's-git')
     const plainWork = works.find(w => w.session === 's-plain')

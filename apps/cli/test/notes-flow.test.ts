@@ -1,11 +1,13 @@
 import { expect, test } from 'bun:test'
 import { readFile, writeFile, unlink, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { ModelRequest } from '@magic/contracts'
+import type { ModelRequest } from '@magic/agent-core'
 import { createFauxGateway, type FauxTurn } from '@magic/faux'
-import { createWorkingNotes } from '@magic/resources'
-import { createPlanReader } from '@magic/conversation'
-import { attachShell, type Assembly } from '../src/index.ts'
+import { createWorkingNotes } from '@magic/agent-core'
+import { createNoteSandbox } from '@magic/coding'
+import { createPlanReader } from '@magic/agent-core'
+import { attachShell } from '@magic/faux'
+import type { Assembly } from '@magic/engine'
 import { eventsOfKind, makeStage } from './support.ts'
 
 const textOf = (request: ModelRequest) => JSON.stringify(request.messages)
@@ -60,7 +62,7 @@ test('普通纠正提交读取最新正文，实际 edit 保存；缺失或错�
   try {
     await shell.submit('建立隔离工作')
     const session = app.session!, notes = createWorkingNotes(stage.dataDir, session), path = join(notes.directory, 'MEMORY.md')
-    await notes.bindTarget(notes.resolve(path)!, 'write').sandbox.write(path, { text: '最初内容' })
+    await createNoteSandbox(notes).bindTarget(notes.resolve(path)!, 'write').sandbox.write(path, { text: '最初内容' })
     await writeFile(path, '外部更新：焦点未验\n独立约束仍保留')
     const refs = [{ kind: 'note' as const, session, source: 'MEMORY.md', at: 0, marker: '@笔记' }]
     await shell.submit({ text: '@笔记 已确认焦点，修正这一处', refs })

@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test'
 import { readFileSync, writeFileSync } from 'node:fs'
-import type { ModelProtocol, ProviderAuth } from '@magic/contracts'
-import { attachShell, type Assembly, type ShellHandle } from '../src/index.ts'
+import type { ModelProtocol, ProviderAuth } from '@magic/protocol'
+import { attachShell, type ShellHandle } from '@magic/faux'
+import type { Assembly } from '@magic/engine'
 import { eventsOfKind, makeStage, readDatabase } from './support.ts'
 
 const protocols = ['responses', 'messages', 'chat-completions'] as const

@@ -2,14 +2,15 @@ import { describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentModelConfig, AgentRoleConfig, CollaborationReply, CollaborationRequest, ModelInfoSnapshot } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import { assemble } from '@magic/assembly'
-import { resolveManagedModel } from '@magic/host'
-import { loadConfig } from '@magic/state'
-import { cacheAccessFor } from '@magic/host'
-import { createFileModelInfoCache } from '@magic/host'
-import { attachShell } from '../src/shell.ts'
+import type { AgentModelConfig, AgentRoleConfig, CollaborationReply, CollaborationRequest, ModelInfoSnapshot } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { assemble } from '@magic/engine'
+import { DEFAULT_CODING_INJECTION } from './support.ts'
+import { resolveManagedModel } from '@magic/engine'
+import { loadConfig } from '@magic/engine'
+import { cacheAccessFor } from '@magic/engine'
+import { createFileModelInfoCache } from '@magic/engine'
+import { attachShell } from '@magic/faux'
 import { magicAt, tempDir, removeDir } from './tmp.ts'
 
 type Wire = { route: string; body: Record<string, unknown> }
@@ -85,6 +86,7 @@ function setup(rolePatch: Partial<AgentRoleConfig> = {}, image?: boolean) {
   }
   const open = (session = 'member', coordinate = true, collaborationChanged?: () => void) => assemble({
     cwd: changed, session, magic, config: loadConfig({ path: configPath, magic }),
+    coding: DEFAULT_CODING_INJECTION,
     collaborationChanged,
     ...(coordinate ? { collaboration: registryStub(session) } : {}),
   })
@@ -183,6 +185,7 @@ describe('成员主机装配', () => {
         let app: ReturnType<typeof assemble> | undefined
         try {
           app = assemble({ cwd: f.changed, session: 'member', magic: f.magic, records: f.store,
+            coding: DEFAULT_CODING_INJECTION,
             config: loadConfig({ path: f.configPath, magic: f.magic }),
             modelFetch: (input, init) => { requests++; return fetch(input, init) },
           })
@@ -448,7 +451,11 @@ describe('成员主机装配', () => {
       await app.ready(); await app.boot()
       f.tool('exec', { description: '测试命令', command: 'echo never-background', background: true })
       await shell.submit('尝试启动后台任务', 3000)
-      expect(app.background?.running()).toEqual([])
+      const bgPromise = shell.until(event => event.kind === 'background.state', 3000)
+      shell.send({ type: 'background.list' })
+      const bgState = await bgPromise
+      if (bgState.kind !== 'background.state') throw new Error('应返回后台状态')
+      expect(bgState.data.commands).toEqual([])
       const tools = f.seen[0]?.body['tools'] as { function: { name: string } }[]
       const toolNames = tools.map(tool => tool.function.name)
       for (const forbidden of ['background', 'background_stop', 'background_wait', 'agent']) {

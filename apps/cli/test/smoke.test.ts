@@ -14,8 +14,8 @@
 
 import { describe, expect, test } from 'bun:test'
 
-import { attachShell } from '../src/index.ts'
-import type { KernelEvent } from '@magic/contracts'
+import { attachShell } from '@magic/faux'
+import type { KernelEvent } from '@magic/protocol'
 import type { FauxTurn } from '@magic/faux'
 import { eventsOfKind, makeStage, readDatabase } from './support.ts'
 

@@ -3,8 +3,8 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { ExecutorToManager } from '@magic/contracts'
-import { createSudoAuth } from '@magic/host'
+import type { ExecutorToManager } from '@magic/protocol'
+import { createSudoAuth } from '@magic/engine'
 
 function harness(validate?: Parameters<typeof createSudoAuth>[0]['validate']) {
   const sent: ExecutorToManager[] = []
@@ -34,7 +34,7 @@ describe('sudo 认证端口（question secret-auth 分支）', () => {
   })
 
   test('密码只交给认证那一跳（带 cwd / env），不写回消息', async () => {
-    const seen: { password: string; cwd: string; env?: Readonly<Record<string, string>> }[] = []
+    const seen: { password: string; cwd: string | undefined; env?: Readonly<Record<string, string>> }[] = []
     const { port, request, sent } = harness(async (password, input) => {
       seen.push({ password, cwd: input.cwd, ...(input.env === undefined ? {} : { env: input.env }) })
       return { ok: false, detail: 'Sorry, try again.' }

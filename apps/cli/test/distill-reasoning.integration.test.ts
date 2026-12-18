@@ -1,9 +1,10 @@
 /** U113：辅助调用固定 Cantrip，关闭思考且与主选择隔离。 */
 
 import { describe, expect, test } from 'bun:test'
-import type { PageFetch, WebSource } from '@magic/contracts'
-import type { ShellHandle } from '../src/index.ts'
-import { attachShell } from '../src/index.ts'
+import type { PageFetch } from '@magic/protocol'
+import type { WebSource } from '@magic/agent-core'
+import type { ShellHandle } from '@magic/faux'
+import { attachShell } from '@magic/faux'
 import { eventsOfKind, makeStage } from './support.ts'
 import { FAKE_API_KEY } from './ui/sandbox.ts'
 import { startFixture } from './ui/fixture.ts'

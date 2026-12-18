@@ -6,20 +6,20 @@ import { join } from 'node:path'
 
 import { parseArgs, connectTerminal } from '../src/cli.ts'
 import { cliGround, fakeApp } from './resident-cli-fixture.ts'
-import { reopenApp } from '@magic/host'
+import { reopenApp } from '@magic/tui'
 
 describe('resident-cli 短路径与终端接回参数', () => {
 
-  test('--open-request UUID 与 session/switch 通过真实 hello 转交，不伪造 session', async () => {
+  test('session/switch 通过真实 hello 转交，不伪造 session；退役 --open-request 被拒绝', async () => {
     const g = cliGround()
     const server = fakeApp(g)
-    const request = 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE'
     try {
       g.publish()
-      const parsed = parseArgs(['resume', 'session-real', '--open-request', request, '--model', 'spell'])
+      const parsed = parseArgs(['resume', 'session-real', '--model', 'spell'])
       const connection = await connectTerminal(parsed, { home: g.home, env: { PATH: '/work/bin', API_KEY: 'do-not-send' } })
       const hello = server.messages.find((message) => message.t === 'hello')!
-      expect(hello).toMatchObject({ t: 'hello', session: 'session-real', openRequest: request, switch: { choice: 'spell' } })
+      expect(hello).toMatchObject({ t: 'hello', session: 'session-real', switch: { choice: 'spell' } })
+      expect(hello).not.toHaveProperty('openRequest')
       expect(JSON.stringify(hello)).not.toContain('do-not-send')
       connection.client.close()
 
@@ -28,6 +28,8 @@ describe('resident-cli 短路径与终端接回参数', () => {
       expect(last).not.toHaveProperty('session')
       expect(last).not.toHaveProperty('openRequest')
       blank.client.close()
+
+      expect(() => parseArgs(['--open-request', 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE'])).toThrow('不认得的参数')
     } finally { server.close(); g.close() }
   })
 

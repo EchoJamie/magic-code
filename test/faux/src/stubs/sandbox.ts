@@ -16,15 +16,14 @@
  */
 
 import type {
-  ExecOptions,
   ExecResult,
   ListEntry,
   MatchHit,
   MatchOptions,
   ReadResult,
-  Sandbox,
   WriteData,
-} from '@magic/contracts'
+} from '@magic/protocol'
+import type { ExecOptions, Sandbox } from '@magic/coding'
 
 /** `exec` 的编程形态——按命令查表，或按调用算（函数）。 */
 export type FauxExecScript =

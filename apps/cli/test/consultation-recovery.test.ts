@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
-import { createRecordsStore } from '@magic/data'
-import { captureCollaborationNative, createManagedCollaboration, mergeCollaborationNative, projectWorks } from '@magic/host'
+import { createRecordsStore } from '@magic/engine'
+import { captureCollaborationNative, createManagedCollaboration, mergeCollaborationNative, projectWorks } from '@magic/engine'
 import { removeDir, tempDir } from './tmp.ts'
 
 for (const hadAssistant of [false, true]) {

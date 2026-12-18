@@ -13,22 +13,9 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { KernelEvent } from '@magic/contracts'
-import {
-  actionOf,
-  blocksNewRun,
-  endKindOf,
-  isProgress,
-  newRunRecord,
-  progressOf,
-  reconcile,
-  refresh,
-  runRowOf,
-  runStateOf,
-  stopReasonOf,
-  tailOf,
-} from '@magic/host'
-import type { RunRecord } from '@magic/host'
+import type { KernelEvent } from '@magic/protocol'
+import { actionOf, blocksNewRun, endKindOf, isProgress, newRunRecord, progressOf, reconcile, refresh, runRowOf, runStateOf, stopReasonOf, tailOf } from '@magic/engine'
+import type { RunRecord } from '@magic/engine'
 
 /** 一条记录——各支只动它关心的那几格（其余照「刚发车」的样子）。 */
 function record(over: Partial<RunRecord> = {}): RunRecord {

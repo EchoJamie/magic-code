@@ -19,8 +19,8 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { KernelEvent } from '@magic/contracts'
-import { attachShell } from '../src/index.ts'
+import type { KernelEvent } from '@magic/protocol'
+import { attachShell } from '@magic/faux'
 import { eventsOfKind, lastModel, makeStage } from './support.ts'
 
 describe('计划是常驻材料', () => {

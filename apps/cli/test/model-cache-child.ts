@@ -9,8 +9,8 @@
  *   MC_DIR=<数据目录> MC_ACCESS=<接入身份> bun apps/cli/test/model-cache-child.ts
  */
 
-import { createModelInfoService } from '@magic/model'
-import { createFileModelInfoCache } from '@magic/host'
+import { createModelInfoService } from '@magic/agent-core'
+import { createFileModelInfoCache } from '@magic/engine'
 
 const dir = process.env['MC_DIR']
 if (dir === undefined || dir.length === 0) {

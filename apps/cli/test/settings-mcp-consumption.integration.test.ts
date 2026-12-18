@@ -1,13 +1,13 @@
 import { expect, test } from 'bun:test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createSettings } from '@magic/host'
-import { attachShell } from '../src/shell.ts'
+import { createSettings } from '@magic/engine'
+import { attachShell } from '@magic/faux'
 import { makeStage } from './support.ts'
 import { magicAt } from './tmp.ts'
 
-const stdioFile = join(import.meta.dir, '../../../packages/runtime/mcp/test/support/fake-server.ts')
-const httpFile = join(import.meta.dir, '../../../packages/runtime/mcp/test/support/fake-http-server.ts')
+const stdioFile = join(import.meta.dir, '../../../packages/agent-core/test/mcp/support/fake-server.ts')
+const httpFile = join(import.meta.dir, '../../../packages/agent-core/test/mcp/support/fake-http-server.ts')
 test('原生设置动作保存 stdio/HTTP，下次真装配采用，旧工作不热换；浏览零MCP请求', async () => {
   const stage = makeStage(), httpLog = join(stage.root, 'http.jsonl'), stdioLog = join(stage.root, 'stdio.jsonl')
   const child = Bun.spawn([process.execPath,httpFile],{env:{...process.env,FAKE_MCP_HTTP_PORT:'0',FAKE_MCP_HTTP_LOG:httpLog},stdin:'ignore',stdout:'pipe',stderr:'ignore'})

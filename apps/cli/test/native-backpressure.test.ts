@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { linkOf } from '@magic/host'
+import { linkOf } from '@magic/engine'
 
 test('慢原生观察者合并中间完整投影，控制回执和已开始帧完整保留', () => {
   let writable = false

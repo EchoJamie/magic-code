@@ -8,7 +8,8 @@
  * 路径内（不可绕过），坏调用该以「拒绝 / 失败」回填给模型——炸掉循环不是工具域该干的事。
  */
 
-import type { OutputDelta, RecordId, ToolCall, ToolResult, ToolRuntime, ToolSpec } from '@magic/contracts'
+import type { OutputDelta, RecordId, ToolCall, ToolResult, ToolSpec } from '@magic/protocol'
+import type { ToolRuntime } from '@magic/agent-core'
 
 /**
  * 工具处理器的返回——`ok` ＋ `output`（**面向模型的文本**）两样。

@@ -15,8 +15,8 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { KernelEvent } from '@magic/contracts'
-import type { Assembly } from '../src/index.ts'
+import type { KernelEvent } from '@magic/protocol'
+import type { Assembly } from '@magic/engine'
 import { eventsOfKind, makeStage } from './support.ts'
 
 /** 一条只读命令（机械分析判轻）——默认通。 */

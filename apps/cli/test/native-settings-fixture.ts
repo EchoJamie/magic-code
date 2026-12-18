@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, renameSync, rmSync, readFileSync, writeFileSyn
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { SettingsAction, SettingsPreview, SettingsSnapshot } from '@magic/contracts'
+import type { SettingsAction, SettingsPreview, SettingsSnapshot } from '@magic/protocol'
 
 type Request = { request: string; home: string; base: string; configPath: string; stamp?: string | null; action?: SettingsAction; preview?: SettingsPreview; modelsDevSearch?: { query: string; limit?: number } }
 type Result = { request: string; base: string; configPath: string; saved: boolean; note?: string; snapshot?: SettingsSnapshot; error?: string; modelsDev?: { matches: readonly Record<string, unknown>[]; note?: string } }

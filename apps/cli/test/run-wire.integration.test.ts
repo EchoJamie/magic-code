@@ -3,10 +3,10 @@
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import type { Socket } from 'bun'
-import { linkOf, socketHandlers } from '@magic/host'
-import type { LinkHooks } from '@magic/host'
-import type { Wire } from '@magic/contracts'
-import { WIRE_MESSAGE_BUDGET_BYTES } from '@magic/contracts'
+import { linkOf, socketHandlers } from '@magic/tui'
+import type { LinkHooks } from '@magic/tui'
+import type { Wire } from '@magic/protocol'
+import { WIRE_MESSAGE_BUDGET_BYTES } from '@magic/protocol'
 import { removeDir, tempDir } from './tmp.ts'
 
 /** 等一个条件成立（默认 5 秒）——轮询是用例的事，产品那几跳都是事件驱动的。 */

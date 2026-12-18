@@ -2,12 +2,12 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { MODELS_DEV_TTL_MS, MODELS_DEV_URL } from '@magic/model'
-import { createModelsDevResource, MODELS_DEV_CACHE_FILE } from '@magic/host'
-import { createSettings } from '@magic/host'
-import { configStamp } from '@magic/state'
-import { managedModelChoices, resolveManagedModel } from '@magic/host'
-import type { ModelCatalogRow } from '@magic/contracts'
+import { MODELS_DEV_TTL_MS, MODELS_DEV_URL } from '@magic/agent-core'
+import { createModelsDevResource, MODELS_DEV_CACHE_FILE } from '@magic/engine'
+import { createSettings } from '@magic/engine'
+import { configStamp } from '@magic/engine'
+import { managedModelChoices, resolveManagedModel } from '@magic/engine'
+import type { ModelCatalogRow } from '@magic/protocol'
 
 const id = 'MiniMax-M3.1-Flash'
 const catalog = (output = 512_000) => ({ 'minimax-cn': { api: 'https://api.minimax.cn/anthropic/v1', models: {
@@ -115,7 +115,8 @@ test('设置与只读模型预检共用资源：正式型号有规格，Preview 
 })
 
 test('真实装配读取缓存规格，实际请求使用 512000；重新装配按文件新值计算预算', async () => {
-  const { assemble, attachShell, loadConfig } = await import('../src/index.ts')
+  const { assemble, loadConfig } = await import('@magic/engine')
+  const { attachShell } = await import('@magic/faux')
   const base = mkdtempSync(join(tmpdir(), 'magic-models-dev-request-')), path = join(base, 'config.json')
   const magic = { base, home: base }, sent: Record<string, unknown>[] = []
   const fetcher = async (url: unknown, init?: RequestInit) => {

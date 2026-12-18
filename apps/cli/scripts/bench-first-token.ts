@@ -28,8 +28,8 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { KernelEvent } from '@magic/contracts'
-import { resolveMagicHome } from '@magic/contracts'
+import type { KernelEvent } from '@magic/protocol'
+import { resolveMagicHome } from '@magic/protocol'
 
 /** 真配置的落点——**统一基础路径**下的那一份（U42：跟着 `MAGIC_HOME` 走，不再写死 `~/.magic`）。 */
 const REAL_CONFIG = `${resolveMagicHome(process.env, homedir()).base}/config.json`
@@ -53,7 +53,8 @@ export async function firstTokenOnce(prompt: string): Promise<FirstToken> {
   // ——真家里那几样一处都不碰（本探针的硬规矩，见文件头注）。
   const magic = resolveMagicHome({}, home)
 
-  const { assemble, loadConfig, attachShell } = await import('../src/index.ts')
+  const { assemble, loadConfig } = await import('@magic/engine')
+  const { attachShell } = await import('@magic/faux')
 
   try {
     const assembly = assemble({

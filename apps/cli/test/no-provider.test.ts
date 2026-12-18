@@ -2,8 +2,8 @@
 
 import { describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
-import { loadConfig } from '../src/index.ts'
-import { noModelAdvice, noModelRefusal, providerRemovedNote } from '@magic/host'
+import { loadConfig } from '@magic/engine'
+import { noModelAdvice, noModelRefusal, providerRemovedNote } from '@magic/engine'
 import { createSandbox } from './ui/sandbox.ts'
 import { magicAt } from './tmp.ts'
 

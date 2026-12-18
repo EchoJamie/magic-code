@@ -12,15 +12,17 @@
 
 import { describe, expect, test } from 'bun:test'
 import type {
-  EventSink,
   KernelEvent,
+  ToolCall,
+  ToolSpec,
+} from '@magic/protocol'
+import type {
+  EventSink,
   PermissionGate,
   RecordsService,
-  Sandbox,
-  ToolCall,
   ToolRuntime,
-  ToolSpec,
-} from '@magic/contracts'
+} from '@magic/agent-core'
+import type { Sandbox } from '@magic/coding'
 import {
   makeFauxPermissionGate,
   makeFauxRecords,

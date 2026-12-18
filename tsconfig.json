@@ -21,8 +21,8 @@
     "jsx": "react-jsx",
     "jsxImportSource": "react",
     "paths": {
-      "highlight.js": ["./packages/client/shell/src/ui/content/adapters/highlight-js.d.ts"]
+      "highlight.js": ["./packages/tui/src/ui/content/adapters/highlight-js.d.ts"]
     }
   },
-  "include": ["packages/**/src", "packages/**/test", "packages/**/scripts/verify", "packages/**/scripts/bench-*.ts", "apps/*/src", "apps/*/test", "test"]
+  "include": ["packages/*/src", "packages/*/test", "packages/*/scripts/verify", "packages/*/scripts/bench-*.ts", "apps/*/src", "apps/*/test", "test"]
 }

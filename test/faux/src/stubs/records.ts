@@ -1,4 +1,3 @@
-import type { StoredInput } from '@magic/contracts'
 /**
  * 记录域桩 —— `RecordsService` 的内存实现（**测试替身**，不是记录域）。
  *
@@ -15,20 +14,23 @@ import type { StoredInput } from '@magic/contracts'
  */
 
 import type {
-  CollaborationRecords,
   BlobRef,
-  BlobStore,
   Entry,
   EntryRange,
   KernelEvent,
   NewEntry,
   PlanSnapshot,
   RecordId,
-  RecordsService,
   RecoveryScan,
   SessionId,
   SessionSummary,
-} from '@magic/contracts'
+  StoredInput,
+} from '@magic/protocol'
+import type {
+  BlobStore,
+  CollaborationRecords,
+  RecordsService,
+} from '@magic/agent-core'
 
 export type FauxRecordsOptions = {
   /** 协作测试须明确注入真实端口或脚本桩，不在通用桩内复制状态机。 */

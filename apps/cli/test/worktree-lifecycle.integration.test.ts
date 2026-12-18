@@ -7,8 +7,8 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createRecordsStore } from '@magic/data'
-import { createWorktreePort, inspectRepo, readGitContext } from '@magic/resources'
+import { createRecordsStore } from '@magic/engine'
+import { createWorktreePort, inspectRepo, readGitContext } from '@magic/coding'
 
 async function runGitCmd(cwd: string, args: readonly string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn(['git', ...args], {

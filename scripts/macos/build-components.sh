@@ -12,11 +12,11 @@ bash "$ROOT/scripts/check-bun-version.sh"
 # 二进制的 `__info_plist`，否则系统不给这条进程授权；硬运行时下还必须有
 # `com.apple.security.device.audio-input`（见 `Voice.entitlements`）。
 if [[ "$PROFILE" == terminal ]]; then
-  VOICE_OUT="$ROOT/packages/client/local-capabilities/voice/build"
+  VOICE_OUT="$ROOT/packages/tui/voice/build"
   mkdir -p "$VOICE_OUT"
-  swiftc -O "$ROOT/packages/client/local-capabilities/voice/main.swift" \
-    "$ROOT/packages/client/local-capabilities/voice/Hotkey.swift" -o "$VOICE_OUT/magic-voice.bin" \
-    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$ROOT/packages/client/local-capabilities/voice/Info.plist"
+  swiftc -O "$ROOT/packages/tui/voice/main.swift" \
+    "$ROOT/packages/tui/voice/Hotkey.swift" -o "$VOICE_OUT/magic-voice.bin" \
+    -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$ROOT/packages/tui/voice/Info.plist"
   codesign --force --options runtime --timestamp=none --sign "${MAGIC_SIGN_IDENTITY:-Apple Development: echojamieee@outlook.com (9JHY98AJMC)}" \
     --entitlements apps/macos/MagicCode/Resources/Voice.entitlements "$VOICE_OUT/magic-voice.bin"
   codesign --verify --strict --verbose=2 "$VOICE_OUT/magic-voice.bin"

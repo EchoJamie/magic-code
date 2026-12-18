@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { KernelEvent } from '@magic/contracts'
+import type { KernelEvent } from '@magic/protocol'
 import { makeStage } from './support.ts'
 
 describe('assembly · git.state 按需现读与边界刷新', () => {

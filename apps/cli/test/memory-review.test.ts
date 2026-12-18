@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
-import { bindSessionReferences } from '@magic/conversation'
-import { attachShell } from '../src/index.ts'
+import { bindSessionReferences } from '@magic/agent-core'
+import { attachShell } from '@magic/faux'
 import { makeStage, lastModel } from './support.ts'
 
 for (const covered of [false, true]) test(`固定引用首次提供最近 8 条真实原文，新覆盖标记不充当历史摘要（覆盖=${covered}）`, async () => {

@@ -27,8 +27,8 @@
 
 import { describe, expect, test } from 'bun:test'
 import type { FauxTurn } from '@magic/faux'
-import type { ModelMessage } from '@magic/contracts'
-import { attachShell } from '../src/index.ts'
+import type { ModelMessage } from '@magic/protocol'
+import { attachShell } from '@magic/faux'
 
 import { eventsOfKind, lastModel, makeStage } from './support.ts'
 

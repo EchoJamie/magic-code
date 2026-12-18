@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import type { AttentionItem, NativeWork, RunRow } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import { captureCollaborationNative, mergeCollaborationNative, projectWorks } from '@magic/host'
+import type { AttentionItem, NativeWork, RunRow } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { captureCollaborationNative, mergeCollaborationNative, projectWorks } from '@magic/engine'
 import { removeDir, tempDir } from './tmp.ts'
 
 function fixture() {

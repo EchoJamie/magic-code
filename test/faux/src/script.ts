@@ -9,7 +9,7 @@
  * 模型说了什么、调了什么、错在哪一档。
  */
 
-import type { ModelErrorTier, ModelUsage } from '@magic/contracts'
+import type { ModelErrorTier, ModelUsage } from '@magic/protocol'
 
 /** 一段文本——字符串 ＝ 一条增量；数组 ＝ 多条增量（测流式渲染「一段段来」）。 */
 export type FauxText = string | readonly string[]

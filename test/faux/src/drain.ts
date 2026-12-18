@@ -9,7 +9,8 @@
  * 泛型留着聚合结果的**具体类型**——拿真实现的流来 drain 也照旧精确。
  */
 
-import type { KernelEvent, ModelResult } from '@magic/contracts'
+import type { KernelEvent } from '@magic/protocol'
+import type { ModelResult } from '@magic/agent-core'
 
 /** 可 drain 的流——契约 `ModelStream` 的结构（接受任何实现，含真实现）。 */
 export type DrainableStream<R extends ModelResult> = {

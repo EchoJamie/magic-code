@@ -26,8 +26,8 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { ShellHandle } from '@magic/cli'
-import { attachShell } from '../src/index.ts'
+import type { ShellHandle } from '@magic/faux'
+import { attachShell } from '@magic/faux'
 import { eventsOfKind, makeStage, readDatabase, type Stage } from './support.ts'
 import { FAKE_API_KEY } from './ui/sandbox.ts'
 import { startFixture } from './ui/fixture.ts'

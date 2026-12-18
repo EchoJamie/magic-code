@@ -2,19 +2,14 @@ import { describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { ExecutorToManager, KernelEvent, ManagerToExecutor } from '@magic/contracts'
-import { resolveMagicHome } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import {
-  connectApp,
-  connectManager,
-  runPathsOf,
-  startManager,
-  type ExecutorSpawn,
-  type Link,
-} from '@magic/host'
-import { createWorktreePort } from '@magic/resources'
-import { createShell } from '@magic/shell'
+import type { ExecutorToManager, KernelEvent, ManagerToExecutor } from '@magic/protocol'
+import { resolveMagicHome } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { DEFAULT_CODING_INJECTION } from './support.ts'
+import { connectApp, connectManager, runPathsOf, type Link } from '@magic/tui'
+import { startManager, type ExecutorSpawn } from '@magic/engine'
+import { createWorktreePort } from '@magic/coding'
+import { createShell } from '@magic/tui'
 import { clientTransport, terminalOptions } from '../src/run/terminal.ts'
 import { localLinks } from './executor-test-channel.ts'
 import { cliGround, fakeApp, waitFor } from './resident-cli-fixture.ts'
@@ -58,9 +53,7 @@ describe('U141 · Git 状态与工作区元信息收归工作侧控制面读面'
       const connected = await connectApp({ home: g.home, env: {} })
       const options = await terminalOptions({
         client: connected.client,
-        loaded: connected.loaded,
         magic: connected.magic,
-        cwd: repo,
       })
 
       expect(options.gitState).toBeUndefined()
@@ -143,6 +136,7 @@ describe('U141 · Git 状态与工作区元信息收归工作侧控制面读面'
       const started = await startManager({
         paths,
         magic,
+        coding: DEFAULT_CODING_INJECTION,
         stopGraceMs: 20,
         stopKillMs: 20,
         launch: {

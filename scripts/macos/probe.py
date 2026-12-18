@@ -236,7 +236,7 @@ def probe(app):
             )
             assert doctor_res.returncode == 0, doctor_res.stdout + doctor_res.stderr
             doctor_out = doctor_res.stdout
-            assert '配置' in doctor_out and '工作区' in doctor_out and '技能' in doctor_out, doctor_out
+            assert '配置' in doctor_out and '工作区' in doctor_out and ('Skills' in doctor_out or '技能' in doctor_out), doctor_out
 
             # 3. Start isolated_host and verify magic-cli engine status + 4. Unix socket roundtrip
             with isolated_host(engine, room, env) as discovery:

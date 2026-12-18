@@ -1,5 +1,6 @@
 import type {
   BackgroundChange,
+  BackgroundStop,
   BackgroundView,
   GitContext,
   ResolvedPath,
@@ -92,6 +93,8 @@ export interface CodingSessionPlugin {
   readonly formatRules: (base: string, load: RulesLoad) => string
   readonly tailBlocks: readonly (() => string | undefined)[]
   readonly hasBackgroundWait?: () => boolean
+  readonly stopBackground?: (id: string) => Promise<BackgroundStop>
+  readonly setActiveRoot?: (root: string | null) => void
   readonly close?: () => Promise<void> | void
 }
 
@@ -111,6 +114,8 @@ export interface EngineCodingExtension {
     readonly stamper: EventStamper
     readonly env?: Readonly<Record<string, string>>
     readonly readonlyWorker?: boolean
+    readonly worktreeReadOnly?: boolean
+    readonly activeWorktreeRoot?: string | undefined
     readonly enableBackground?: boolean
     readonly sudo?: SudoValidator
     readonly isolation?: WorkspaceIsolation

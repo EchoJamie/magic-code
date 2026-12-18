@@ -181,6 +181,14 @@ export function hostDiscoveryPath(home: string): string {
   return join(home, 'Library/Application Support', 'Magic Code', 'runtime/host.json')
 }
 
+/** 仅在尚未写 components.json 时，解析同目录打包的 magic-engine（供独立 CLI 离线 doctor 诊断使用）。 */
+export function bundledSiblingEngine(home: string): string | undefined {
+  if (!Bun.isStandaloneExecutable) return undefined
+  if (readComponents(home) !== undefined) return undefined
+  const sibling = join(dirname(realpathSync(process.execPath)), 'magic-engine')
+  return existsSync(sibling) ? realpathSync(sibling) : undefined
+}
+
 /** 客户端只读定位选定 Engine（读 components.json 或源码开发入口）。 */
 export function locateHost(options: HostLocationOptions): HostLocation {
   const installed = options.enginePath ?? readComponents(options.home)?.engine

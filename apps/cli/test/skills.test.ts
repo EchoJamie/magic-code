@@ -15,14 +15,19 @@
 import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { EventStamper, KernelEvent, ModelGateway, ModelMessage, SkillRef } from '@magic/contracts'
-import { createModelGateway } from '@magic/model'
+import type { EventStamper, ModelGateway } from '@magic/agent-core'
+import type { InputRef, KernelEvent, ModelMessage } from '@magic/protocol'
+import { createModelGateway } from '@magic/agent-core'
 // 机械分析面（`@magic/permission` 出口 ③）——**供外壳预览与测试直取**（见其头注）。
 // U76 起判轻的不再过闸、也**不发请求事件**，故「这一格判轻」这件事只剩它答得出（见用例里的注）。
-import { attachShell, runShellScript } from '../src/index.ts'
-import type { ShellHandle } from '@magic/cli'
+import { attachShell, runShellScript } from '@magic/faux'
+import type { ShellHandle } from '@magic/faux'
 import { eventsOfKind, lastModel, makeStage, readDatabase, type Stage } from './support.ts'
 import { removeDir, tempDir } from './tmp.ts'
+
+function skillRefs(skills: readonly { readonly name: string; readonly path: string }[]): readonly InputRef[] {
+  return skills.map((s) => ({ kind: 'skill', name: s.name, source: s.path, at: 0, marker: '' }))
+}
 
 /**
  * 等「回到等待输入」攒够几次——无人值守里最省事的收场判据。
@@ -46,12 +51,13 @@ function waitIdle(shell: ShellHandle, times: number): Promise<void> {
 /** 递一条结构化交代并等它跑完（外壳侧不用 `submit`——那里只发纯文本）。 */
 function sendAndWait(
   shell: ShellHandle,
-  input: { readonly text: string; readonly skills?: readonly SkillRef[]; readonly ref?: string },
+  input: { readonly text: string; readonly skills?: readonly { readonly name: string; readonly path: string }[]; readonly ref?: string },
 ): Promise<void> {
   const before = shell.events.filter(
     (event: KernelEvent) => event.kind === 'agent.state' && event.data.state === 'waiting',
   ).length
-  shell.send({ type: 'input.submit', ...input })
+  const { skills, ...rest } = input
+  shell.send({ type: 'input.submit', ...rest, ...(skills === undefined ? {} : { refs: skillRefs(skills) }) })
   return waitIdle(shell, before + 1)
 }
 
@@ -391,7 +397,7 @@ describe('显式选定：随交代一并送达', () => {
       const assembly = stage.assemble({ turns: [{ text: '照它做' }] })
       const shell = attachShell(assembly.shell)
 
-      const skills: readonly SkillRef[] = [{ name: 'pdf', path }]
+      const skills = [{ name: 'pdf', path }]
       await sendAndWait(shell, { text: '照它做', skills, ref: 'draft-1' })
       shell.dispose()
 
@@ -400,7 +406,7 @@ describe('显式选定：随交代一并送达', () => {
       const user = messages.filter((message) => message.role === 'user')
       expect(user).toHaveLength(1)
       const said = textOfUser(user[0])
-      expect(said).toContain('〔本次使用技能：pdf（来源 项目 .magic/skills）〕')
+      expect(said).toContain('〔本次技能 · pdf〕')
       expect(said).toContain('先数页数，再抽文本')
       // 交代本身在材料之后——「先把这份技能摆上，再是这个任务」
       expect(said.indexOf('先数页数')).toBeLessThan(said.indexOf('照它做'))
@@ -424,8 +430,8 @@ describe('显式选定：随交代一并送达', () => {
       const rows = userRows(assembly)
       expect(rows).toHaveLength(1)
       const payload = JSON.parse(rows[0]?.payload ?? '{}')
-      expect(payload.skills[0]).toMatchObject({ name: 'pdf', source: realSkill(stage, 'pdf'), label: '项目 .magic/skills' })
-      expect(payload.skills[0].text).toContain('先数页数')
+      expect(payload.refs[0]).toMatchObject({ name: 'pdf', source: realSkill(stage, 'pdf'), label: '项目 .magic/skills' })
+      expect(payload.refs[0].text).toContain('先数页数')
       // 正文装的是**用户的话**——技能材料没混进正文（屏上那一行仍是他说的话）
       expect(rows[0]?.content_text).toBe('照它做')
 
@@ -551,7 +557,8 @@ describe('回执只报一次（返工）', () => {
       expect(lastModel(stage).requests.length).toBeGreaterThanOrEqual(3)
       expect(eventsOfKind(shell.events, 'skill.used')).toHaveLength(1)
       expect(eventsOfKind(shell.events, 'input.settled').map((event) => event.data)).toEqual([
-        { ref:'one-ref',ok:true,stage:'accepted' }, { ref:'one-ref',ok:true,stage:'included' },
+        { ref: 'one-ref', ok: true, stage: 'accepted', refs: skillRefs([{ name: 'test', path }]) },
+        { ref: 'one-ref', ok: true, stage: 'included' },
       ])
 
       assembly.close()
@@ -657,12 +664,12 @@ describe('失效与排队', () => {
       shell.send({
         type: 'input.submit', purpose:'next',
         text: '照 alpha 做',
-        skills: [{ name: 'alpha', path: projectSkill(stage, 'alpha') }],
+        refs: skillRefs([{ name: 'alpha', path: projectSkill(stage, 'alpha') }]),
       })
       shell.send({
         type: 'input.submit', purpose:'next',
         text: '照 doomed 做',
-        skills: [{ name: 'doomed', path: doomed }],
+        refs: skillRefs([{ name: 'doomed', path: doomed }]),
         ref: 'draft-bad',
       })
       shell.send({ type: 'input.submit', purpose:'next', text: '第三件' })
@@ -714,8 +721,8 @@ describe('失效与排队', () => {
       const assembly = stage.assemble({ turns: [{ text: '甲做完了' }, { text: '乙也做完了' }] })
       const shell = attachShell(assembly.shell)
 
-      shell.send({ type: 'input.submit', purpose:'next', text: '做甲', skills: [{ name: 'alpha', path: alpha }] })
-      shell.send({ type: 'input.submit', purpose:'next', text: '做乙', skills: [{ name: 'beta', path: beta }] })
+      shell.send({ type: 'input.submit', purpose:'next', text: '做甲', refs: skillRefs([{ name: 'alpha', path: alpha }]) })
+      shell.send({ type: 'input.submit', purpose:'next', text: '做乙', refs: skillRefs([{ name: 'beta', path: beta }]) })
       await waitDrain(shell, 2)
       shell.dispose()
 
@@ -729,8 +736,8 @@ describe('失效与排队', () => {
 
       const second = requestText(stage, 1)
       expect(second).toContain('乙的做法')
-      expect(second).toContain('〔本次使用技能：beta（来源 项目 .magic/skills）〕')
-      expect(second).toContain('〔本次使用技能：alpha（来源 项目 .magic/skills）〕')
+      expect(second).toContain('〔本次技能 · beta〕')
+      expect(second).toContain('〔本次技能 · alpha〕')
 
       // 两条回执各报各的（没有串成同一条）
       const used = eventsOfKind(shell.events, 'skill.used')
@@ -739,10 +746,10 @@ describe('失效与排队', () => {
       // 记录里两条各自的载荷（身份与正文都随自己那条）
       const rows = userRows(assembly)
       const payloads = rows.map((row) => JSON.parse(row.payload ?? '{}'))
-      expect(payloads[0].skills[0]).toMatchObject({ name: 'alpha', source: realSkill(stage, 'alpha') })
-      expect(payloads[0].skills[0].text).toContain('甲的做法')
-      expect(payloads[1].skills[0]).toMatchObject({ name: 'beta', source: realSkill(stage, 'beta') })
-      expect(payloads[1].skills[0].text).toContain('乙的做法')
+      expect(payloads[0].refs[0]).toMatchObject({ name: 'alpha', source: realSkill(stage, 'alpha') })
+      expect(payloads[0].refs[0].text).toContain('甲的做法')
+      expect(payloads[1].refs[0]).toMatchObject({ name: 'beta', source: realSkill(stage, 'beta') })
+      expect(payloads[1].refs[0].text).toContain('乙的做法')
 
       assembly.close()
     } finally {
@@ -775,7 +782,7 @@ describe('停下时清掉的排队输入', () => {
       shell.send({
         type: 'input.submit',
         text: '排队那句',
-        skills: [{ name: 'test', path }],
+        refs: skillRefs([{ name: 'test', path }]),
         ref: 'queued-ref',
       })
       shell.send({ type: 'turn.interrupt' })
@@ -809,7 +816,7 @@ describe('历史不被材料刷新重写', () => {
       shell.dispose()
 
       const firstPayload = JSON.parse(userRows(assembly)[0]?.payload ?? '{}')
-      expect(firstPayload.skills[0].text).toContain('第一版：先写提纲')
+      expect(firstPayload.refs[0].text).toContain('第一版：先写提纲')
 
       assembly.close()
 
@@ -828,12 +835,12 @@ describe('历史不被材料刷新重写', () => {
       // ——不记版本串（2026-09-21 用户已定），「当时用的是哪一份」由**正文本身**答
       const rows = userRows(reopened)
       const old = JSON.parse(rows[0]?.payload ?? '{}')
-      expect(old.skills[0].text).toContain('第一版：先写提纲')
-      expect(old.skills[0].text).not.toContain('第二版')
+      expect(old.refs[0].text).toContain('第一版：先写提纲')
+      expect(old.refs[0].text).not.toContain('第二版')
       const fresh = JSON.parse(rows[1]?.payload ?? '{}')
-      expect(fresh.skills[0].text).toContain('第二版：先写结论')
+      expect(fresh.refs[0].text).toContain('第二版：先写结论')
       // 身份没变（同一项技能、同一份来源）——变的是内容，材料动态读取本就是如此
-      expect(fresh.skills[0]).toMatchObject({ name: old.skills[0].name, source: old.skills[0].source })
+      expect(fresh.refs[0]).toMatchObject({ name: old.refs[0].name, source: old.refs[0].source })
 
       reopened.close()
     } finally {
@@ -871,8 +878,8 @@ describe('历史不被材料刷新重写', () => {
 
       // 重建读到的那一份仍是**当时**的正文（历史不被材料刷新改写）
       const userEntry = read.find((entry) => (entry as { kind?: string }).kind === 'user')
-      const payload = userEntry?.payload as { skills?: { text: string }[] } | undefined
-      expect(payload?.skills?.[0]?.text).toContain('当时的那一版')
+      const payload = userEntry?.payload as { refs?: { text: string }[] } | undefined
+      expect(payload?.refs?.[0]?.text).toContain('当时的那一版')
       expect(JSON.stringify(payload)).not.toContain('后来改的那一版')
 
       assembly.close()
@@ -1002,7 +1009,7 @@ describe('`--script` 的结构化步骤', () => {
 
       const assembly = stage.assemble({ turns: [{ text: '照它做完了' }] })
       const script = {
-        inputs: [{ input: { text: '照它做', skills: [{ name: 'pdf', path }], ref: 'draft-1' } }],
+        inputs: [{ input: { text: '照它做', refs: skillRefs([{ name: 'pdf', path }]), ref: 'draft-1' } }],
       }
 
       const handle = await runShellScript(assembly.shell, script)
@@ -1015,7 +1022,10 @@ describe('`--script` 的结构化步骤', () => {
       const used = eventsOfKind(handle.events, 'skill.used')
       expect(used.map((event) => event.data.skills.map((one) => one.name))).toEqual([['pdf']])
       const settled = eventsOfKind(handle.events, 'input.settled')
-      expect(settled.map((event) => event.data)).toEqual([{ ref: 'draft-1', ok: true, stage:'accepted' }, { ref:'draft-1',ok:true,stage:'included' }])
+      expect(settled.map((event) => event.data)).toEqual([
+        { ref: 'draft-1', ok: true, stage: 'accepted', refs: skillRefs([{ name: 'pdf', path }]) },
+        { ref: 'draft-1', ok: true, stage: 'included' },
+      ])
 
       handle.dispose()
       assembly.close()
@@ -1194,7 +1204,7 @@ describe('回执只在**真回来**之后（真实网关）', () => {
       expect(eventsOfKind(shell.events, 'skill.used')).toEqual([])
       // **收下归收下**（输入确实进了会话）——模型那边的失败不撤销它，也不诱导用户重发
       expect(eventsOfKind(shell.events, 'input.settled').map((event) => event.data)).toEqual([
-        { ref: 'local-ref', ok: true, stage:'accepted' },
+        { ref: 'local-ref', ok: true, stage: 'accepted', refs: skillRefs([{ name: 'test', path }]) },
       ])
 
       assembly.close()
@@ -1224,7 +1234,7 @@ describe('回执只在**真回来**之后（真实网关）', () => {
       expect(eventsOfKind(shell.events, 'skill.used')).toEqual([])
       // 但输入已被会话收下（落账过了）——这一条不该被模型那边的中止抹掉
       expect(eventsOfKind(shell.events, 'input.settled').map((event) => event.data)).toEqual([
-        { ref: 'stop-ref', ok: true, stage:'accepted' },
+        { ref: 'stop-ref', ok: true, stage: 'accepted', refs: skillRefs([{ name: 'test', path }]) },
       ])
 
       assembly.close()

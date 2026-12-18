@@ -2,12 +2,12 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resolveMagicHome, type NativeResponse, type NativeWork, type RunNotice } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import { runPathsOf } from '@magic/host'
-import { startManager } from '@magic/host'
-import { connectManager, type ManagerClient } from '@magic/host'
-import { linkOf, socketHandlers } from '@magic/host'
+import { resolveMagicHome, type NativeResponse, type NativeWork, type RunNotice } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { runPathsOf } from '@magic/tui'
+import { startManager } from '@magic/engine'
+import { connectManager, type ManagerClient } from '@magic/tui'
+import { linkOf, socketHandlers } from '@magic/tui'
 
 async function until(check: () => boolean) {
   const deadline = Date.now() + 3000
@@ -121,7 +121,7 @@ test('通知按具体会话绑定：切换、clear、多窗口、结束后仍查
 })
 
 test('终端接回显示原结果后标读，不追加完成回执，仅影响当前会话，断开后退出状态栏候选', async () => {
-  const { runTui } = await import('@magic/shell')
+  const { runTui } = await import('@magic/tui')
   const { clientTransport } = await import('../src/run/terminal.ts')
   const { PassThrough } = await import('node:stream')
   const root = mkdtempSync(join(tmpdir(), 'resume-notice-read-'))

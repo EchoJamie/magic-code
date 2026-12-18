@@ -7,9 +7,10 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CONTROL_FRAME_BUDGET_BYTES, resolveMagicHome, type NativeResponse } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import { linkOf, runPathsOf, socketHandlers, startManager } from '@magic/host'
+import { CONTROL_FRAME_BUDGET_BYTES, resolveMagicHome, type NativeResponse } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { linkOf, runPathsOf, socketHandlers } from '@magic/tui'
+import { startManager } from '@magic/engine'
 
 async function until(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs

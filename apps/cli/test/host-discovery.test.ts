@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { locateHost, readHostDiscovery, selectedHostConfig } from '@magic/host'
-import { connectApp } from '@magic/host'
+import { locateHost, readHostDiscovery, selectedHostMagic } from '@magic/tui'
+import { connectApp } from '@magic/tui'
 import { cliGround } from './resident-cli-fixture.ts'
 
 describe('Engine 发现与显式打开', () => {
@@ -25,20 +25,13 @@ describe('Engine 发现与显式打开', () => {
     try {
       mkdirSync(join(g.home, '.magic'))
       writeFileSync(join(g.home, '.magic/config.json'), 'bad default config')
-      const selected = selectedHostConfig(g.discovery, { home: g.home, cwd: g.root, env: {} })
-      expect(selected.magic.base).toBe(g.base)
-      expect(selected.loaded.path).toBe(join(g.base, 'config.json'))
-      expect(selected.loaded.config).not.toHaveProperty('dataDir')
+      const selected = selectedHostMagic(g.discovery, { home: g.home, cwd: g.root, env: {} })
+      expect(selected.base).toBe(g.base)
       for (const configured of ['selected', dirname(g.base), '  selected/  ']) {
-        expect(selectedHostConfig(g.discovery, { home: g.home, cwd: g.root, env: { MAGIC_HOME: configured } }).magic.base).toBe(g.base)
+        expect(selectedHostMagic(g.discovery, { home: g.home, cwd: g.root, env: { MAGIC_HOME: configured } }).base).toBe(g.base)
       }
-      // 原预期 → 新预期：消息里原来同时报**基础目录**与数据目录两半；U109 把守卫收窄成
-      // **只比数据实例**（设计 `:99`/`:97` 说的就是「数据实例」「数据目录」）之后，消息里
-      // 报的是**真正被比的那一位**。依据：U109 裁决（守卫只比 `dataDir`）。
-      // **没变弱**：两条判据仍是「以那个理由拒绝」，且报出的正是**判据本身**——原来那两半里
-      // 有一半（基础目录）根本不该参与比较。
-      expect(() => selectedHostConfig(g.discovery, { home: g.home, cwd: g.root, env: { MAGIC_HOME: 'elsewhere' } })).toThrow('CLI 基础目录=')
-      expect(() => selectedHostConfig(g.discovery, { home: g.home, cwd: g.root, env: { MAGIC_HOME: 'elsewhere' } })).toThrow('Engine 基础目录=')
+      expect(() => selectedHostMagic(g.discovery, { home: g.home, cwd: g.root, env: { MAGIC_HOME: 'elsewhere' } })).toThrow('CLI 基础目录=')
+      expect(() => selectedHostMagic(g.discovery, { home: g.home, cwd: g.root, env: { MAGIC_HOME: 'elsewhere' } })).toThrow('Engine 基础目录=')
     } finally { g.close() }
   })
   test('未发布发现记录时也先核终端显式实例，差异不启动 Engine', async () => {

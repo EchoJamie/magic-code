@@ -2,29 +2,12 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  NATIVE_PROTOCOL,
-  SOFTWARE_VERSION,
-  resolveMagicHome,
-  type ClusterProjection,
-  type MagicHome,
-  type WorkContextSnapshot,
-} from '@magic/contracts'
-import {
-  connectClusterObserver,
-  runPathsOf,
-  softwareSource,
-  startManager,
-  type ExecutorLauncher,
-  type ExecutorToManager,
-  type Manager,
-  type ManagerClient,
-  type ManagerToExecutor,
-} from '@magic/host'
-import { loadConfig, setClusterListen } from '@magic/state'
-import { connectTerminal, parseArgs, reconnectTerminal, resolveCliNodeTarget, runAppScript } from '../src/cli.ts'
+import { NATIVE_PROTOCOL, SOFTWARE_VERSION, resolveMagicHome, type ClusterProjection, type MagicHome, type WorkContextSnapshot } from '@magic/protocol'
+import { connectClusterObserver, runPathsOf, softwareSource, type ManagerClient } from '@magic/tui'
+import { startManager, type ExecutorLauncher, type Manager } from '@magic/engine'
+import { setClusterListen } from '@magic/engine'
+import { connectTerminal, parseArgs, reconnectTerminal, resolveCliNodeTarget } from '../src/cli.ts'
 import { clientTargetPort, startupResumeNotes, terminalConnection, terminalOptions } from '../src/run/terminal.ts'
-import { localLinks } from './executor-test-channel.ts'
 import { cliGround, fakeApp, waitFor } from './resident-cli-fixture.ts'
 
 const NODE_A = '1'.repeat(64)
@@ -184,7 +167,6 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
     const magic = makeTempMagic('term-opts')
     const cwd = join(magic.base, 'local-cwd')
     mkdirSync(cwd, { recursive: true })
-    const loaded = loadConfig({ magic })
 
     const remoteCtx: WorkContextSnapshot = {
       origin: { nodeId: NODE_B, nodeName: 'mac-mini', dataLocation: '/m', serviceInstance: 'i-b', isRemote: true },
@@ -198,6 +180,7 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
       identity: { protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION, source: softwareSource(), base: '/m', serviceInstance: 'i-b' },
       mcp: [],
       evidencePaths: [],
+      preferences: undefined,
       resume: undefined,
       workContext: ctx,
       targetStatus: undefined,
@@ -243,11 +226,7 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
 
     const opts = await terminalOptions({
       client: stubClient(remoteCtx, false),
-      loaded,
       magic,
-      cwd,
-      modelInfo: () => ({ id: 'test-model', name: 'Test', limits: { maxInputTokens: 128000 } }),
-      switch: { choice: 'spell' },
     })
     expect(opts.workspaceRoots).toEqual(['/Users/mini/work/app'])
     expect(opts.targetContext).toEqual(remoteCtx)
@@ -263,9 +242,7 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
     }
     const optsWithModel = await terminalOptions({
       client: stubClient(remoteWithModel, false),
-      loaded,
       magic,
-      cwd,
     })
     expect(optsWithModel.modelChoice).toBe('spell')
     expect(optsWithModel.workspaceRoots).toEqual(['/Users/mini/work/app'])
@@ -387,216 +364,9 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
     expect(entryMgr.identity.serviceInstance).not.toBe(workerMgr.identity.serviceInstance)
   })
 
-  test('runAppScript 在远端节点中途离线时立即报错中止而非死等 120s', async () => {
-    const entryMagic = makeTempMagic('script-entry')
-    const workerMagic = makeTempMagic('script-worker')
-    const portA = reservePort()
-    const portB = reservePort()
-    await setClusterListen(entryMagic, { host: '127.0.0.1', port: portA, enabled: true })
-    await setClusterListen(workerMagic, { host: '127.0.0.1', port: portB, enabled: true })
-
-    const workerWorkspace = join(workerMagic.base, 'remote-script-proj')
-    mkdirSync(workerWorkspace, { recursive: true })
-    const scriptFile = join(entryMagic.base, 'test.script.json')
-    await Bun.write(scriptFile, JSON.stringify({ inputs: ['hello'], timeoutMs: 30_000 }))
-
-    const hangingLauncher: ExecutorLauncher = {
-      spawn() {
-        const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
-        const exitListeners: Array<(reason: string) => void> = []
-        return {
-          link,
-          onExit(listener) { exitListeners.push(listener) },
-          cancel() {
-            agentLink.close()
-            link.close()
-            for (const l of exitListeners.splice(0)) l('cancelled')
-          },
-        }
-      },
-    }
-
-    const entryPaths = runPathsOf(entryMagic, tmpdir())
-    const workerPaths = runPathsOf(workerMagic, tmpdir())
-    const startedEntry = await startManager({ paths: entryPaths, magic: entryMagic, nodeName: 'entry-script', launch: hangingLauncher })
-    const startedWorker = await startManager({ paths: workerPaths, magic: workerMagic, nodeName: 'worker-script', launch: hangingLauncher })
-    if (startedEntry.role !== 'manager' || startedWorker.role !== 'manager') throw new Error('startManager failed')
-    cleanups.push(async () => {
-      startedEntry.manager.stop('cleanup')
-      await startedEntry.manager.waitUntilExit()
-    }, async () => {
-      startedWorker.manager.stop('cleanup')
-      await startedWorker.manager.waitUntilExit()
-    })
-
-    const obsWorker = await connectClusterObserver(workerMagic)
-    const obsEntry = await connectClusterObserver(entryMagic)
-    if (!obsWorker || !obsEntry) throw new Error('cluster observer unavailable')
-    cleanups.push(() => obsWorker.close(), () => obsEntry.close())
-
-    const exported = await obsWorker.applyAction({ type: 'invite.export' })
-    const workerNodeId = exported.nodeId ?? obsWorker.current().nodeId!
-    await obsEntry.applyAction({
-      type: 'invite.import',
-      invite: exported.encodedInvite!,
-      endpoint: `127.0.0.1:${portB}`,
-      label: 'script-worker',
-    })
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('peer online timeout')), 5_000)
-      const check = (p: ClusterProjection) => {
-        if (p.peers.some((peer) => peer.nodeId === workerNodeId && peer.state === 'online')) {
-          clearTimeout(timer)
-          unsub()
-          resolve()
-        }
-      }
-      const unsub = obsEntry.subscribe(check)
-      check(obsEntry.current())
-    })
-
-    // 启动脚本后暂停对端节点触发 target.status='offline'，验证 runAppScript 立即中止而非死等 120s
-    const scriptPromise = runAppScript(
-      { ...parseArgs(['--node', 'script-worker', '--workspace', workerWorkspace, '--script', scriptFile]), script: scriptFile },
-      {
-        env: { MAGIC_HOME: entryMagic.home },
-        expectedInstance: { base: entryMagic.base },
-        home: entryMagic.home,
-        control: async () => ({
-          state: 'ready',
-          base: entryMagic.base,
-          alive: true,
-          record: {
-            ...startedEntry.manager.identity,
-            socket: entryPaths.socket,
-            lifecycle: 'standalone',
-            state: 'ready',
-            pid: process.pid,
-            startedAt: Date.now(),
-          },
-        }),
-      },
-    )
-
-    setTimeout(() => {
-      void obsEntry.applyAction({ type: 'peer.enabled', nodeId: workerNodeId, enabled: false })
-    }, 150)
-
-    const startedAt = Date.now()
-    await expect(scriptPromise).rejects.toThrow(/已离线/)
-    expect(Date.now() - startedAt).toBeLessThan(4_000)
-  })
-
-  test('C-P1-2: 标准出站配对节点 (enabled=true) 中途崩溃进入 reconnecting 时，runAppScript 立即中止不死等 120s', async () => {
-    const entryMagic = makeTempMagic('script-reconn-entry')
-    const workerMagic = makeTempMagic('script-reconn-worker')
-    const portA = reservePort()
-    const portB = reservePort()
-    await setClusterListen(entryMagic, { host: '127.0.0.1', port: portA, enabled: true })
-    await setClusterListen(workerMagic, { host: '127.0.0.1', port: portB, enabled: true })
-
-    const workerWorkspace = join(workerMagic.base, 'remote-reconn-proj')
-    mkdirSync(workerWorkspace, { recursive: true })
-    const scriptFile = join(entryMagic.base, 'reconn.script.json')
-    await Bun.write(scriptFile, JSON.stringify({ inputs: ['hello'], timeoutMs: 30_000 }))
-
-    const hangingLauncher: ExecutorLauncher = {
-      spawn() {
-        const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
-        const exitListeners: Array<(reason: string) => void> = []
-        return {
-          link,
-          onExit(listener) { exitListeners.push(listener) },
-          cancel() {
-            agentLink.close()
-            link.close()
-            for (const l of exitListeners.splice(0)) l('cancelled')
-          },
-        }
-      },
-    }
-
-    const entryPaths = runPathsOf(entryMagic, tmpdir())
-    const workerPaths = runPathsOf(workerMagic, tmpdir())
-    const startedEntry = await startManager({ paths: entryPaths, magic: entryMagic, nodeName: 'entry-reconn', launch: hangingLauncher })
-    const startedWorker = await startManager({ paths: workerPaths, magic: workerMagic, nodeName: 'worker-reconn', launch: hangingLauncher })
-    if (startedEntry.role !== 'manager' || startedWorker.role !== 'manager') throw new Error('startManager failed')
-    let workerStopped = false
-    cleanups.push(async () => {
-      startedEntry.manager.stop('cleanup')
-      await startedEntry.manager.waitUntilExit()
-    }, async () => {
-      if (!workerStopped) {
-        startedWorker.manager.stop('cleanup')
-        await startedWorker.manager.waitUntilExit()
-      }
-    })
-
-    const obsWorker = await connectClusterObserver(workerMagic)
-    const obsEntry = await connectClusterObserver(entryMagic)
-    if (!obsWorker || !obsEntry) throw new Error('cluster observer unavailable')
-    cleanups.push(() => obsWorker.close(), () => obsEntry.close())
-
-    const exported = await obsWorker.applyAction({ type: 'invite.export' })
-    const workerNodeId = exported.nodeId ?? obsWorker.current().nodeId!
-    await obsEntry.applyAction({
-      type: 'invite.import',
-      invite: exported.encodedInvite!,
-      endpoint: `127.0.0.1:${portB}`,
-      label: 'reconn-worker',
-    })
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('peer online timeout')), 5_000)
-      const check = (p: ClusterProjection) => {
-        if (p.peers.some((peer) => peer.nodeId === workerNodeId && peer.state === 'online')) {
-          clearTimeout(timer)
-          unsub()
-          resolve()
-        }
-      }
-      const unsub = obsEntry.subscribe(check)
-      check(obsEntry.current())
-    })
-
-    const scriptPromise = runAppScript(
-      { ...parseArgs(['--node', 'reconn-worker', '--workspace', workerWorkspace, '--script', scriptFile]), script: scriptFile },
-      {
-        env: { MAGIC_HOME: entryMagic.home },
-        expectedInstance: { base: entryMagic.base },
-        home: entryMagic.home,
-        control: async () => ({
-          state: 'ready',
-          base: entryMagic.base,
-          alive: true,
-          record: {
-            ...startedEntry.manager.identity,
-            socket: entryPaths.socket,
-            lifecycle: 'standalone',
-            state: 'ready',
-            pid: process.pid,
-            startedAt: Date.now(),
-          },
-        }),
-      },
-    )
-
-    // 直接停掉 enabled=true 的远端节点（触发 target.status='reconnecting' 而非 'offline'）
-    setTimeout(() => {
-      workerStopped = true
-      startedWorker.manager.stop('simulated-crash')
-    }, 150)
-
-    const startedAt = Date.now()
-    await expect(scriptPromise).rejects.toThrow(/重连中|已离线/)
-    expect(Date.now() - startedAt).toBeLessThan(4_000)
-  })
-
   test('C-P1-3: 远端冷启 terminalOptions 不泄漏远端 evidencePaths，且 reconnectTerminal 保留远端 hello 隐私并在 /target local 传递环境', async () => {
     // 1) 远端冷启传入远端 client.evidencePaths，terminalOptions 必须改为本机 Entry logs 路径，避免 /target local 展示远端路径
     const magic = makeTempMagic('evidence-local')
-    const cwd = join(magic.base, 'local-cwd')
-    mkdirSync(cwd, { recursive: true })
-    const loaded = loadConfig({ magic })
     const remoteCtx: WorkContextSnapshot = {
       origin: { nodeId: NODE_B, nodeName: 'mac-mini', dataLocation: '/Users/mini/.magic', serviceInstance: 'inst-b', isRemote: true },
       workspace: ['/Users/mini/work/app'],
@@ -608,6 +378,7 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
       identity: { protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION, source: softwareSource(), base: '/Users/mini/.magic', serviceInstance: 'inst-b' },
       mcp: [],
       evidencePaths: ['/Users/mini/.magic/logs/manager.log'],
+      preferences: undefined,
       resume: undefined,
       workContext: remoteCtx,
       targetStatus: undefined,
@@ -642,7 +413,7 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
       close: () => {},
     }
 
-    const opts = await terminalOptions({ client: stubRemoteClient, loaded, magic, cwd })
+    const opts = await terminalOptions({ client: stubRemoteClient, magic })
     expect(opts.evidencePaths).toEqual([join(magic.base, 'logs')])
     expect(opts.evidencePaths).not.toContain('/Users/mini/.magic/logs/manager.log')
 
@@ -709,6 +480,7 @@ describe('CLI 跨节点参数与节点解析 (U143)', () => {
       identity: { protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION, source: softwareSource(), base: '/tmp/.magic', serviceInstance: 'inst-a' },
       mcp: [],
       evidencePaths: [],
+      preferences: undefined,
       resume: undefined,
       workContext: ctx,
       targetStatus: undefined,

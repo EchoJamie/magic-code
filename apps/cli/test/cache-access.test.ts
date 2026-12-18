@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { cacheAccessFor } from '../src/index.ts'
-import { connectionScopeChanged } from '@magic/host'
+import { cacheAccessFor } from '@magic/engine'
+import { connectionScopeChanged } from '@magic/engine'
 
 /**
  * 缓存身份的锚（2026-11-24 裁定，取代 U41 的「按接入隔离/配置指纹」）：
@@ -37,7 +37,7 @@ describe('身份＝连接的数据来源（端点 ＋ 协议）', () => {
 })
 
 describe('范围变化的判据（connectionScopeChanged）', () => {
-  const base: import('@magic/contracts').ProviderConfig = { vendor: 'deepseek', baseURL: 'https://api.deepseek.com', protocol: 'chat-completions', apiKey: 'k' }
+  const base: import('@magic/protocol').ProviderConfig = { vendor: 'deepseek', baseURL: 'https://api.deepseek.com', protocol: 'chat-completions', apiKey: 'k' }
 
   test('端点 / 协议 / 官方归属或区域变了 ⇒ 换范围（落另一份文件）', () => {
     expect(connectionScopeChanged(base, { ...base, baseURL: 'https://api.deepseek.com/v2' })).toBe(true)

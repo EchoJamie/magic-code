@@ -1,13 +1,13 @@
 import { afterEach, expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ModelCatalogRow, SettingsAction } from '@magic/contracts'
-import { createSettings } from '@magic/host'
-import { connectionScopeChanged } from '@magic/host'
-import { attachShell } from '../src/index.ts'
+import type { ModelCatalogRow, SettingsAction } from '@magic/protocol'
+import { createSettings } from '@magic/engine'
+import { connectionScopeChanged } from '@magic/engine'
+import { attachShell } from '@magic/faux'
 import { tempDir, removeDir } from './tmp.ts'
 import { makeStage } from './support.ts'
-import { MODELS_DEV_URL } from '@magic/model'
+import { MODELS_DEV_URL } from '@magic/agent-core'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup() })

@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/contracts'
-import { installComponents, syncShippedSkills, uninstallComponent, type ComponentInspector, type CopyVerifier } from '@magic/engine'
-import { componentDirectory, readComponents } from '@magic/host'
+import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/protocol'
+import { installComponents, syncShippedSkills, uninstallComponent, type ComponentInspector, type CopyVerifier } from '../../engine/src/component-install.ts'
+import { componentDirectory, readComponents } from '@magic/tui'
 
 function ground() {
   const root = realpathSync(mkdtempSync('/tmp/magic-install-')), home = join(root, 'home'), payload = join(root, 'payload')

@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { attachShell } from '../src/index.ts'
+import { attachShell } from '@magic/faux'
 import { lastModel, makeStage } from './support.ts'
 
 /** 一条合格的网页服务连接（官方 DeepSeek，无自定义地址）。 */

@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
-import type { AgentRoleConfig, ProviderConfig, ModelSwitchRequest } from '@magic/contracts'
+import type { AgentRoleConfig, ProviderConfig, ModelSwitchRequest } from '@magic/protocol'
 import { drainStream, makeTestStamper } from '@magic/faux'
-import { createAgentModels, validateSelection } from '@magic/host'
+import { createAgentModels, validateSelection } from '@magic/engine'
 
 type Seen = { route: string; body: Record<string, unknown> }
 function endpoint() {

@@ -1,15 +1,17 @@
 import { afterEach, expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, statSync, writeFileSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
-import { createRecordsStore } from '@magic/data'
-import { createWorkspaceService, createSkills } from '@magic/resources'
-import { resolveModelChoice } from '@magic/host'
-import { loadConfig, loadPreferences } from '@magic/state'
-import { saveProvider } from '@magic/state'
-import { createSettings, type SettingsContext } from '@magic/host'
-import { configStamp } from '@magic/state'
+import { createRecordsStore } from '@magic/engine'
+import { createWorkspaceService } from '@magic/coding'
+import { createSkills } from '@magic/agent-core'
+import { resolveModelChoice } from '@magic/engine'
+import { loadConfig, loadPreferences } from '@magic/engine'
+import { saveProvider } from '@magic/engine'
+import { createSettings, type SettingsContext } from '@magic/engine'
+import { configStamp } from '@magic/engine'
 import { cliGround } from './resident-cli-fixture.ts'
-import { settingsAction, type SettingsAction } from '@magic/contracts'
+import { DEFAULT_CODING_INJECTION } from './support.ts'
+import { settingsAction, type SettingsAction } from '@magic/protocol'
 const cleanups: (() => void)[] = []
 afterEach(() => { while (cleanups.length) cleanups.pop()!() })
 function setup() {
@@ -17,7 +19,7 @@ function setup() {
   mkdirSync(workspace)
   const store = createRecordsStore({ dataDir: g.dataDir, workspace: [] })
   cleanups.push(() => { store.close(); g.close() })
-  const context: SettingsContext = { magic: { base: g.base, home: g.home }, environment: {}, fetch: async () => new Response('{}') }
+  const context: SettingsContext = { magic: { base: g.base, home: g.home }, environment: {}, fetch: async () => new Response('{}'), coding: DEFAULT_CODING_INJECTION }
   const settings = createSettings(context)
   return { ...g, workspace, config, preferences, store, settings, context,
     apply: async (action: SettingsAction) => {
@@ -49,7 +51,7 @@ test('六类设置的实际配置消费：连接/映射/材料/角色/根/呈现
   expect(config.agentRoles?.reviewer?.tools).toEqual([])
   const workspace = createWorkspaceService({ roots: config.workspaceRoots! })
   expect(workspace.defaultRoot()).toBe(g.workspace)
-  expect((await createSkills({ workspace, home: g.home, magicBase: g.base, sources: config.skills!.sources! }).discover()).skills.some(s => s.name === 'demo')).toBe(true)
+  expect((await createSkills({ roots: () => workspace.roots(), home: g.home, magicBase: g.base, sources: config.skills!.sources! }).discover()).skills.some(s => s.name === 'demo')).toBe(true)
   const snapshot = await g.settings.read()
   expect(snapshot.sources).toHaveLength(3); expect(snapshot.sources[0]?.problem).toBeDefined()
   expect(snapshot.configuration).not.toHaveProperty('untouched'); expect(g.raw().untouched).toEqual({ keep: 1 })

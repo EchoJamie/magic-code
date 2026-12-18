@@ -6,7 +6,8 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { ModelGateway, WorkspaceService } from '@magic/contracts'
+import type { ModelGateway } from '@magic/agent-core'
+import type { WorkspaceService } from '@magic/coding'
 import { createFauxGateway, makeFauxWorkspace, makeTestStamper } from '../src/index.ts'
 import type { FauxGateway, FauxWorkspace, FauxWorkspaceOptions } from '../src/index.ts'
 

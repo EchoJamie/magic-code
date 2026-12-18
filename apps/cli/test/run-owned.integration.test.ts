@@ -13,14 +13,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import {
-  createProcessLedger,
-  groupAlive,
-  reapOwned,
-  sameProcess,
-  signalGroup,
-  startTimeOf,
-} from '@magic/resources'
+import { createProcessLedger, groupAlive, reapOwned, sameProcess, signalGroup, startTimeOf } from '@magic/agent-core'
 
 /** 起一组真进程（自成一组，组长 ＝ 返回的那个 pid）——用例自己收尾，不留残骸。 */
 function spawnGroup(script: string): { readonly pid: number; kill(): void } {
@@ -62,7 +55,7 @@ describe('自有进程的账与收尾', () => {
     try {
       const parent = (await startTimeOf(group.pid))
       expect(parent).toBeDefined()
-      const source = new URL('../../../packages/runtime/resources/src/groups.ts', import.meta.url).pathname
+      const source = new URL('../../../packages/agent-core/src/resources/groups.ts', import.meta.url).pathname
       const child = Bun.spawn([process.execPath, '-e',
         `import { startTimeOf } from ${JSON.stringify(source)}; console.log(await startTimeOf(${group.pid}))`,
       ], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })

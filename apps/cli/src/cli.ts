@@ -124,8 +124,10 @@ export function resolveCliNodeTarget(
 
 export function parseArgs(argv: readonly string[]): Args {
   if (argv.some((arg) => arg === '--help' || arg === '-h') || argv[0] === 'help') return { help: true }
-  const hasVersion = argv.some((arg) => arg === '--version' || arg === '-v')
-  if (hasVersion) {
+  const isVersion =
+    (argv.length === 1 && (argv[0] === '--version' || argv[0] === '-v')) ||
+    (argv.length === 2 && argv.includes('--json') && (argv.includes('--version') || argv.includes('-v')))
+  if (isVersion) {
     return { help: false, version: true, versionJson: argv.includes('--json') }
   }
 

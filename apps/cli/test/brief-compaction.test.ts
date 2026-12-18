@@ -1,6 +1,6 @@
 /** A+B 融合压缩：同前缀内联压缩、原子落库 summary、不覆盖 MEMORY.md；/memory tidy 独立整理笔记。 */
 import { expect, test } from 'bun:test'
-import type { ModelRequest } from '@magic/contracts'
+import type { ModelRequest } from '@magic/agent-core'
 import { notesFixture } from './notes-support.ts'
 
 const handoffRequest = (request: ModelRequest) => {

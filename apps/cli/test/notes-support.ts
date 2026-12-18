@@ -1,10 +1,12 @@
-import type { ModelRequest, ModelGateway, EventStamper, KernelEvent } from '@magic/contracts'
+import type { ModelRequest, ModelGateway, EventStamper } from '@magic/agent-core'
+import type { KernelEvent } from '@magic/protocol'
 import { createFauxGateway, type FauxTurn } from '@magic/faux'
-import { createRecordsStore } from '@magic/data'
-import { createWorkingNotes, createWorkspaceService, createSandbox } from '@magic/resources'
-import { createToolRuntime } from '@magic/tools'
-import { createConversationSession } from '@magic/conversation'
-import { createStamper } from '@magic/assembly'
+import { createRecordsStore } from '@magic/engine'
+import { createWorkingNotes } from '@magic/agent-core'
+import { createCodingToolExtension, createSandbox, createWorkspaceService, defineToolsetV1 } from '@magic/coding'
+import { createToolRuntime } from '@magic/agent-core'
+import { createConversationSession } from '@magic/agent-core'
+import { createStamper } from '@magic/engine'
 import { tempDir, removeDir } from './tmp.ts'
 import { join } from 'node:path'
 
@@ -65,8 +67,15 @@ export function notesFixture(options: {
   } }
   const gateway = options.gateway?.(base) ?? base
   const workspace = createWorkspaceService({ roots: [dir] }), sandbox = createSandbox({ workspace })
-  const toolRuntime = (current = notes) => createToolRuntime({ workspace, sandbox, notes: current,
-    gate: { decide: async () => 'reject' }, stamper, sink: { emit() {} }, blobs: records.blobs, trashAvailable: false })
+  const gate = { decide: async () => 'reject' as const }
+  const toolRuntime = (current = notes) => createToolRuntime({
+    gate,
+    stamper,
+    sink: { emit() {} },
+    blobs: records.blobs,
+    tools: defineToolsetV1(),
+    extension: createCodingToolExtension({ workspace, sandbox, notes: current, gate, trashAvailable: false }),
+  })
   const service = createConversationSession({ session, records, notes, tools: toolRuntime(), gateway, stamper, sink,
     capacity: () => ({ inputBudget: options.budget ?? 32000, maxOutputTokens: 4096, identity: 'test-current' }),
     context: { nearTokens: 0 }, prompt: { cwd: dir, shell: '/bin/sh', platform: 'darwin', date: '2026-10-27' } })

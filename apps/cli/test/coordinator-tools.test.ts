@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import { createRecordsStore } from '@magic/data'
-import { attachShell } from '../src/index.ts'
+import { createRecordsStore } from '@magic/engine'
+import { attachShell } from '@magic/faux'
 import { lastModel, makeStage } from './support.ts'
 
 const COORDINATOR_16_TOOLS = [

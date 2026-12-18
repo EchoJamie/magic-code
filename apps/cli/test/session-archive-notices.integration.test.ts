@@ -2,14 +2,16 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resolveMagicHome, type EventDataOf, type EventKind, type KernelEvent, type NativeRequest, type NativeResponse, type SessionManagement, type Wire } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import { startManager, type ExecutorSpawn, type ExecutorToManager, type Link, type ManagerToExecutor } from '@magic/host'
+import { resolveMagicHome, type EventDataOf, type EventKind, type KernelEvent, type NativeRequest, type NativeResponse, type SessionManagement, type Wire } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { startManager, type ExecutorSpawn } from '@magic/engine'
+import type { ExecutorToManager, ManagerToExecutor } from '@magic/protocol'
+import type { Link } from '@magic/tui'
 import { localLinks } from './executor-test-channel.ts'
-import { connectManager, type ManagerClient } from '@magic/host'
-import { runPathsOf } from '@magic/host'
-import { linkOf, socketHandlers } from '@magic/host'
-import { canArchiveRun, newRunRecord, refresh } from '@magic/host'
+import { connectManager, type ManagerClient } from '@magic/tui'
+import { runPathsOf } from '@magic/tui'
+import { linkOf, socketHandlers } from '@magic/tui'
+import { canArchiveRun, newRunRecord, refresh } from '@magic/engine'
 
 async function until(predicate: () => boolean) {
   const deadline = Date.now() + 3000
@@ -197,7 +199,7 @@ test('只读分页和旧通知 inspect 可达普通历史与归档目标，不�
 test('两类通知保留长原文、换行及组合字符，不在显示前生成截短摘要', async () => {
   const f = await fixture()
   try {
-    const client = await f.connect(), received: import('@magic/contracts').RunNotice[] = []
+    const client = await f.connect(), received: import('@magic/protocol').RunNotice[] = []
     client.onNotice(notice => received.push(notice))
     client.send({ type: 'input.submit', text: '开始' })
     await until(() => f.launches.length === 1)

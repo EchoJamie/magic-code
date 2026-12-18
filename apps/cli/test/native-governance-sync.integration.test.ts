@@ -8,28 +8,11 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  resolveMagicHome,
-  type EventDataOf,
-  type EventKind,
-  type KernelEvent,
-  type NativeRequest,
-  type NativeResponse,
-  type NativeWork,
-  type QuestionRequest,
-} from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import {
-  connectManager,
-  linkOf,
-  runPathsOf,
-  socketHandlers,
-  startManager,
-  type ExecutorSpawn,
-  type ExecutorToManager,
-  type Link,
-  type ManagerToExecutor,
-} from '@magic/host'
+import { resolveMagicHome, type EventDataOf, type EventKind, type KernelEvent, type NativeRequest, type NativeResponse, type NativeWork, type QuestionRequest } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { connectManager, linkOf, runPathsOf, socketHandlers, type Link } from '@magic/tui'
+import { startManager, type ExecutorSpawn } from '@magic/engine'
+import type { ExecutorToManager, ManagerToExecutor } from '@magic/protocol'
 import { localLinks } from './executor-test-channel.ts'
 
 async function until(predicate: () => boolean) {

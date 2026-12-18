@@ -8,7 +8,7 @@
 import { describe, expect, test } from 'bun:test'
 import { existsSync, realpathSync } from 'node:fs'
 
-import { attachShell } from '../src/index.ts'
+import { attachShell } from '@magic/faux'
 import { eventsOfKind, kindTrail, lastModel, makeStage, readDatabase } from './support.ts'
 import { removeDir, tempDir } from './tmp.ts'
 

@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { EventKind, KernelEvent } from '@magic/contracts'
+import type { EventKind, KernelEvent } from '@magic/protocol'
 import { makeTestStamper } from '../src/index.ts'
 
 /** 缺省时钟——固定的（测试要可复现，「当下」由注入说了算）。 */

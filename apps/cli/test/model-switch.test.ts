@@ -17,11 +17,14 @@
 import { describe, expect, test } from 'bun:test'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { EventStamper, KernelEvent, ModelGateway } from '@magic/contracts'
-import { assemble, attachShell, loadConfig, runShellScript } from '../src/index.ts'
-import type { Assembly } from '../src/index.ts'
+import type { EventStamper, ModelGateway } from '@magic/agent-core'
+import type { KernelEvent } from '@magic/protocol'
+import { assemble, loadConfig } from '@magic/engine'
+import { attachShell, runShellScript } from '@magic/faux'
+import type { Assembly } from '@magic/engine'
 import { readDatabase } from './support.ts'
 import { magicAt, removeDir, tempDir, validConfig, writeConfig } from './tmp.ts'
+import { DEFAULT_CODING_INJECTION } from './support.ts'
 
 // ═══════════════════════════════════════════════════════════════════════
 // 夹具 —— 两个条目，两个假端点
@@ -116,6 +119,7 @@ function stage(): {
         cwd: workspace,
         config: loadConfig({ path: configPath, magic: magicAt(root) }),
         magic: magicAt(root),
+        coding: DEFAULT_CODING_INJECTION,
         prompt: { platform: 'darwin', date: '2026-09-18' },
         ...(modelFetch === undefined ? {} : { modelFetch }),
         ...(modelGateway === undefined ? {} : { modelGateway }),

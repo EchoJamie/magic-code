@@ -11,9 +11,11 @@
 import { describe, expect, test } from 'bun:test'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { KernelEvent, ModelCatalogRow } from '@magic/contracts'
-import { MAX_COMPLETION_TOKENS, MODELS_DEV_URL, resolveModelSource } from '@magic/model'
-import { assemble, attachShell, loadConfig } from '../src/index.ts'
+import type { KernelEvent, ModelCatalogRow } from '@magic/protocol'
+import { MAX_COMPLETION_TOKENS, MODELS_DEV_URL, resolveModelSource } from '@magic/agent-core'
+import { assemble, loadConfig } from '@magic/engine'
+import { attachShell } from '@magic/faux'
+import { DEFAULT_CODING_INJECTION } from './support.ts'
 import { magicAt, removeDir, tempDir, writeConfig } from './tmp.ts'
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -130,6 +132,7 @@ describe('一条连接的闭环', () => {
     try {
       const assembly = assemble({
         cwd: land.workspace,
+        coding: DEFAULT_CODING_INJECTION,
         config: loadConfig({ path: land.configPath, magic: magicAt(land.root) }),
         modelFetch: vendor.fetch,
         magic: magicAt(land.root),
@@ -266,6 +269,7 @@ describe('一条连接的闭环', () => {
     try {
       const assembly = assemble({
         cwd: land.workspace,
+        coding: DEFAULT_CODING_INJECTION,
         config: loadConfig({ path: land.configPath, magic: magicAt(land.root) }),
         modelFetch: vendor.fetch,
         magic: magicAt(land.root),
@@ -335,6 +339,7 @@ describe('一条连接的闭环', () => {
 
       const assembly = assemble({
         cwd: land.workspace,
+        coding: DEFAULT_CODING_INJECTION,
         config: loadConfig({ path: configPath, magic: magicAt(land.root) }),
         modelFetch: vendor.fetch,
         magic: magicAt(land.root),
@@ -369,6 +374,7 @@ describe('一条连接的闭环', () => {
     try {
       const assembly = assemble({
         cwd: land.workspace,
+        coding: DEFAULT_CODING_INJECTION,
         config: loadConfig({ path: land.configPath, magic: magicAt(land.root) }),
         modelFetch: vendor.fetch,
         magic: magicAt(land.root),
@@ -423,6 +429,7 @@ describe('一条连接的闭环', () => {
 
       const assembly = assemble({
         cwd: land.workspace,
+        coding: DEFAULT_CODING_INJECTION,
         config: loadConfig({ path: configPath, magic: magicAt(land.root) }),
         modelFetch: vendor.fetch,
         magic: magicAt(land.root),
@@ -495,6 +502,7 @@ describe('一条连接的闭环', () => {
     try {
       const assembly = assemble({
         cwd: land.workspace,
+        coding: DEFAULT_CODING_INJECTION,
         config: loadConfig({ path: configPath, magic: magicAt(land.root) }),
         modelFetch: vendor.fetch,
         magic: magicAt(land.root),
@@ -587,6 +595,7 @@ async function outboundBodyOf(
   try {
     const assembly = assemble({
       cwd: land.workspace,
+      coding: DEFAULT_CODING_INJECTION,
       config: loadConfig({ path: land.configPath, magic: magicAt(land.root) }),
       modelFetch: vendor.fetch,
       magic: magicAt(land.root),

@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test'
 import { existsSync, realpathSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { KernelEvent } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
+import type { KernelEvent } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
 import { createFauxGateway, type FauxTurn } from '@magic/faux'
-import { attachShell } from '../src/index.ts'
+import { attachShell } from '@magic/faux'
 import { makeStage } from './support.ts'
 
 function outcomesOf(events: readonly KernelEvent[]): Map<string, boolean> {

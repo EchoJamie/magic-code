@@ -94,7 +94,7 @@ export async function bootOnce(): Promise<BootStages> {
   writeFileSync(
     configPath,
     JSON.stringify({
-      models: {default: {provider: "bench", model: 'm'}, cantrip: {provider: "bench", model: 'm'}, spell: {provider: "bench", model: 'm'}, arcane: {provider: "bench", model: 'm'}},
+      models: { cantrip: { provider: 'bench', model: 'm' }, spell: { provider: 'bench', model: 'm' }, arcane: { provider: 'bench', model: 'm' } },
       providers: { bench: { vendor: 'minimax', baseURL: 'http://127.0.0.1:1/v1', apiKey: 'sk-bench-not-used' } },
       dataDir: join(root, 'data'),
     }),
@@ -102,13 +102,13 @@ export async function bootOnce(): Promise<BootStages> {
 
   // **统一基础路径**（U42）——这一处手写两件（`MAGIC_HOME` 不设时就是家目录下的 `.magic`）。
   // 为什么不 import 解析器：本文件量的是**加载耗时**，顶上多拉一个包会把这笔账记歪
-  // （`T0` 之前的那一段不计量，而 `@magic/contracts` 本来是在下面那次动态 import 里才进来的）。
+  // （`T0` 之前的那一段不计量，而 `@magic/protocol` 本来是在下面那次动态 import 里才进来的）。
   const magic = { home: root, base: join(root, '.magic') } as const
 
   const beforeImport = Bun.nanoseconds()
   // 动态 import——静态 import 会被提升到模块顶部，那一段就量不到了
-  const { assemble, loadConfig } = await import('../src/index.ts')
-  const { runTui } = await import('@magic/shell')
+  const { assemble, loadConfig } = await import('@magic/engine')
+  const { runTui } = await import('@magic/tui')
   const loaded = Bun.nanoseconds()
 
   try {

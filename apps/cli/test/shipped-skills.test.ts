@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { syncShippedSkills } from '@magic/engine'
-import { createSkills, createWorkspaceService } from '@magic/resources'
-import { COMMANDS } from '@magic/shell'
+import { syncShippedSkills } from '../../engine/src/component-install.ts'
+import { createSkills } from '@magic/agent-core'
+import { COMMANDS } from '@magic/tui'
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..')
 const SHIPPED_SKILLS_DIR = join(REPO_ROOT, 'skills')
@@ -111,7 +111,7 @@ describe('shipped skills (`skills/`)', () => {
       expect(existsSync(staleFile)).toBe(false)
 
       const skills = createSkills({
-        workspace: createWorkspaceService({ roots: [workspaceDir] }),
+        roots: () => [workspaceDir],
         magicBase,
         home,
         sources: [],

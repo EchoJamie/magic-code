@@ -74,8 +74,11 @@ export type AgentSession = {
   readonly stamper: EngineEventStamper
   readonly backgroundView: () => BackgroundView
   readonly stopBackground: (id: string) => Promise<BackgroundStop>
+  readonly setActiveRoot: (root: string | null) => void
   readonly close: () => Promise<void> | void
 }
+
+const NOTE_TOOL_NAMES = new Set(['read', 'write', 'edit', 'ls', 'grep', 'glob'])
 
 export function createAgentSession(input: {
   readonly session: SessionId
@@ -91,6 +94,7 @@ export function createAgentSession(input: {
   readonly recordsStore: RecordsStore
   readonly workspace: WorkspaceResolver
   readonly isolation: WorkspaceIsolation | undefined
+  readonly activeWorktreeRoot?: string | undefined
   readonly sudoAuth: SudoValidator | undefined
   readonly sink: EventSink
   readonly now: () => Timestamp
@@ -209,6 +213,8 @@ export function createAgentSession(input: {
     stamper,
     env: network.env,
     readonlyWorker: isReadonlyWorker,
+    worktreeReadOnly: isWorker,
+    ...(input.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: input.activeWorktreeRoot }),
     enableBackground: initialProfile.enableBackground,
     ...(sudoAuth === undefined ? {} : { sudo: sudoAuth }),
     ...(isolation === undefined ? {} : { isolation }),
@@ -327,7 +333,7 @@ export function createAgentSession(input: {
       const defs = allToolDefs()
       return rawTools.definitions().filter((spec) => {
         const def = defs.find(d => d.spec.name === spec.name)
-        return (!isReadonlyWorker && codingPlugin.tools.some(t => t.spec.name === spec.name && !t.access?.coordinatorOnly)) ||
+        return (!isReadonlyWorker && NOTE_TOOL_NAMES.has(spec.name)) ||
           businessToolVisible(spec.name, def)
       })
     },
@@ -460,38 +466,10 @@ export function createAgentSession(input: {
   attachedService = service
 
   const stopBackground = async (id: string): Promise<BackgroundStop> => {
-    const bgTool = codingPlugin.tools.find(tool => tool.spec.name === 'background')
-    if (bgTool === undefined) {
+    if (codingPlugin.stopBackground === undefined) {
       return { ok: false, reason: '当前运行环境未启用后台命令控制' }
     }
-    const call: ToolCall = { id: crypto.randomUUID(), name: 'background', args: { action: 'stop', id } }
-    const callRef = records.nextId()
-    const prepared = await codingPlugin.toolExtension.prepare?.({
-      call,
-      definition: bgTool,
-      callRef,
-      opts: { signal },
-    })
-    try {
-      const outcome = await bgTool.run(
-        { action: 'stop', id },
-        {
-          signal,
-          onOutput: () => {},
-          ...(prepared?.context === undefined ? {} : { extensions: prepared.context }),
-        },
-      )
-      if (!outcome.ok) {
-        return { ok: false, reason: typeof outcome.output === 'string' ? outcome.output : '停止后台命令失败' }
-      }
-      try {
-        return JSON.parse(typeof outcome.output === 'string' ? outcome.output : '{}') as BackgroundStop
-      } catch {
-        return { ok: true, note: typeof outcome.output === 'string' ? outcome.output : `${id} 已停止` }
-      }
-    } finally {
-      await prepared?.release?.()
-    }
+    return codingPlugin.stopBackground(id)
   }
 
   const opened: AgentSession = {
@@ -506,6 +484,7 @@ export function createAgentSession(input: {
     stamper,
     backgroundView: () => latestBackgroundView,
     stopBackground,
+    setActiveRoot: (root) => codingPlugin.setActiveRoot?.(root),
     close: () => codingPlugin.close?.(),
   }
   return opened

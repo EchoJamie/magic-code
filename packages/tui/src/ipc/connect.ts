@@ -20,6 +20,7 @@ import {
 import { connectManager, executionEnvironment, type ConnectOptions, type ManagerClient } from './client.ts'
 import {
   assertHostIdentity,
+  bundledSiblingEngine,
   componentDirectory,
   locateHost,
   normalizeDataDir,
@@ -199,7 +200,12 @@ export function reopenApp(options: Omit<AppConnectionOptions, 'intent'> = {}): P
 /** 核验 Engine 版本协议后，透传参数调用 `magic-engine doctor` 并返回退出码。 */
 export async function runEngineDoctor(options: EngineDoctorOptions = {}): Promise<number> {
   const home = options.home ?? homedir()
-  const location = locateHost({ ...options, home })
+  const fallbackEngine = options.enginePath === undefined ? bundledSiblingEngine(home) : undefined
+  const location = locateHost({
+    ...options,
+    home,
+    ...(fallbackEngine === undefined ? {} : { enginePath: fallbackEngine }),
+  })
   const baseCmd = engineCommandArgs(location)
   const env = options.env ?? process.env
 

@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import type { KernelEvent, ManagerToClient, RunNotice, RunSnapshot } from '@magic/contracts'
-import { createShell } from '@magic/shell'
-import { connectManager, executionEnvironment } from '@magic/host'
-import { connectApp } from '@magic/host'
+import type { KernelEvent, ManagerToClient, RunNotice, RunSnapshot } from '@magic/protocol'
+import { createShell } from '@magic/tui'
+import { connectManager, executionEnvironment } from '@magic/tui'
+import { connectApp } from '@magic/tui'
 import { clientTransport, effectiveResumeSession, terminalOptions, terminalConnection } from '../src/run/terminal.ts'
 import { cliGround, fakeApp, waitFor } from './resident-cli-fixture.ts'
 
@@ -161,9 +161,9 @@ describe('resident-cli 客户端握手与纯观察', () => {
       g.publish()
       // 观察接入不带 environment（三期契约照旧）——connect 不再传
       const passive = await connectApp({ home: g.home, env })
-      const options = (await terminalOptions({ client: passive.client, loaded: passive.loaded, magic: passive.magic, cwd: g.root }))
+      const options = (await terminalOptions({ client: passive.client, magic: passive.magic }))
       expect(options.receipts?.join(' ')).toContain('1')
-      const configured = (await terminalOptions({ client: passive.client, loaded: passive.loaded, preferences: { motion: { style: 'off' }, statusLine: { cells: [], color: false } }, magic: passive.magic, cwd: g.root }))
+      const configured = (await terminalOptions({ client: passive.client, preferences: { motion: { style: 'off' }, statusLine: { cells: [], color: false } }, magic: passive.magic }))
       expect(configured.spinnerStyle).toBe('off')
       expect(configured.statusLine).toEqual({ cells: [], color: false })
       expect(server.messages[0]).not.toHaveProperty('environment')
@@ -223,7 +223,7 @@ test('detached只核销executor；稳定连接仅明确reopen，新client接全�
       expect(session).toBe('real-session')
       return (await connectManager(b.discovery.socket, { session }))!
     })
-    const options = (await terminalOptions({ client: connection.client, loaded: initial.loaded, magic: initial.magic, cwd: a.root, reopen: connection.reopen }))
+    const options = (await terminalOptions({ client: connection.client, magic: initial.magic, reopen: connection.reopen }))
     const shell = createShell(options.transport, { magicBase: '/test/.magic', detached: options.detached, reopen: options.reopen })
     options.onGone?.(() => shell.hostGone())
     const detaches: string[] = []
@@ -355,7 +355,7 @@ test('welcome.resume 暴露解析结果；missing/ambiguous 时 openingSession �
     const matched = await connectApp({ home: g.home, env: {}, connect: { session: '44c5' } })
     expect(matched.client.resume).toMatchObject({ status: 'matched', session: '44c5e3f4-0000-0000-0000-000000000001' })
     expect(effectiveResumeSession(matched.client.resume, '44c5')).toBe('44c5e3f4-0000-0000-0000-000000000001')
-    const matchedOpts = await terminalOptions({ client: matched.client, loaded: matched.loaded, magic: matched.magic, cwd: g.root, session: '44c5e3f4-0000-0000-0000-000000000001' })
+    const matchedOpts = await terminalOptions({ client: matched.client, magic: matched.magic, session: '44c5e3f4-0000-0000-0000-000000000001' })
     expect(matchedOpts.openingSession).toBe('44c5e3f4-0000-0000-0000-000000000001')
     expect(matchedOpts.startupNotes?.[0]).toMatchObject({ tone: 'info', text: expect.stringContaining('已按前缀 44c5 匹配并接回会话 44c5e3f4') })
     matched.client.close()
@@ -368,7 +368,7 @@ test('welcome.resume 暴露解析结果；missing/ambiguous 时 openingSession �
       reconnectArg = session
       return (await connectManager(g.discovery.socket))!
     }, 's-typo')
-    const missingOpts = await terminalOptions({ client: conn.client, loaded: missing.loaded, magic: missing.magic, cwd: g.root, session: effectiveResumeSession(missing.client.resume, 's-typo') })
+    const missingOpts = await terminalOptions({ client: conn.client, magic: missing.magic, session: effectiveResumeSession(missing.client.resume, 's-typo') })
     expect(missingOpts.openingSession).toBeUndefined()
     expect(missingOpts.startupNotes?.[0]).toMatchObject({ tone: 'warn', text: expect.stringContaining('没有这条会话：s-typo') })
     // 验证握手下发的同义 line 已被 terminalOptions 订阅拦截，不重复冒泡

@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Command, EventDataOf, EventKind, ProviderConfig } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import { modelSpecOf, resolveConnection } from '@magic/model'
-import { cacheAccessFor } from '@magic/host'
-import { createFileModelInfoCache } from '@magic/host'
-import { query, type ObservationContext } from '@magic/host'
+import type { Command, EventDataOf, EventKind, ProviderConfig } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { modelSpecOf, resolveConnection } from '@magic/agent-core'
+import { cacheAccessFor } from '@magic/engine'
+import { createFileModelInfoCache } from '@magic/engine'
+import { query, type ObservationContext } from '@magic/engine'
 import { cliGround } from './resident-cli-fixture.ts'
+import { DEFAULT_CODING_INJECTION } from './support.ts'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { while (cleanups.length) cleanups.pop()!() })
@@ -18,7 +19,7 @@ function ground() {
   const store = createRecordsStore({ dataDir: g.dataDir, workspace: [] })
   cleanups.push(() => { store.close(); g.close() })
   const context: ObservationContext = {
-    magic: { base: g.base, home: g.home }, cwd: workspace, store, mcp: [], now: () => 172_800_000,
+    magic: { base: g.base, home: g.home }, cwd: workspace, store, mcp: [], coding: DEFAULT_CODING_INJECTION, now: () => 172_800_000,
   }
   return { ...g, workspace, store, context, configure(providers: Record<string, ProviderConfig>, other = {}) {
     writeFileSync(join(g.base, 'config.json'), JSON.stringify({ dataDir: g.dataDir, providers, ...other }))

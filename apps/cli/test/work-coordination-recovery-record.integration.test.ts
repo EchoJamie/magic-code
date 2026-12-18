@@ -1,11 +1,13 @@
 import { expect, test } from 'bun:test'
 import { tmpdir } from 'node:os'
-import { createRecordsStore } from '@magic/data'
-import { connectManager, type ManagerClient } from '@magic/host'
-import { readRuns, startManager, type ExecutorSpawn, type ExecutorToManager, type Link, type ManagerToExecutor } from '@magic/host'
+import { createRecordsStore } from '@magic/engine'
+import { connectManager, type ManagerClient } from '@magic/tui'
+import { readRuns, startManager, type ExecutorSpawn } from '@magic/engine'
+import type { ExecutorToManager, ManagerToExecutor } from '@magic/protocol'
+import type { Link } from '@magic/tui'
 import { localLinks } from './executor-test-channel.ts'
-import { reconcile, STORED_RUNS_LIMIT } from '@magic/host'
-import { runPathsOf } from '@magic/host'
+import { reconcile, STORED_RUNS_LIMIT } from '@magic/engine'
+import { runPathsOf } from '@magic/tui'
 import { magicAt, tempDir, removeDir } from './tmp.ts'
 
 test('持久执行身份：未核销代次不受最近历史条数截断，重启核对仍保留原 token', async () => {

@@ -24,12 +24,12 @@ import type {
   Decision,
   DecisionId,
   PermissionContext,
-  PermissionGate,
   RecordId,
   RefusalKind,
   SudoPlan,
   ToolCall,
-} from '@magic/contracts'
+} from '@magic/protocol'
+import type { PermissionGate } from '@magic/agent-core'
 
 /** 自动答复——常量，或按调用算（要看参数的用例）。 */
 export type FauxDecider =

@@ -17,15 +17,15 @@
         "test/*-child.ts"
       ]
     },
-    "packages/client/shell": {
+    "packages/tui": {
       "entry": [
         "scripts/verify/**/*.ts",
         "scripts/bench-*.ts"
       ]
     },
-    "packages/runtime/mcp": {
+    "packages/agent-core": {
       "entry": [
-        "test/support/*.ts"
+        "test/mcp/support/*.ts"
       ]
     }
   }

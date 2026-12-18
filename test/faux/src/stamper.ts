@@ -20,13 +20,13 @@
 import type {
   EventDataOf,
   EventKind,
-  EventStamper,
   KernelEvent,
   RecordId,
   SessionId,
   Timestamp,
   TurnId,
-} from '@magic/contracts'
+} from '@magic/protocol'
+import type { EventStamper } from '@magic/agent-core'
 
 /** 缺省时钟——**固定的**：测试要可复现，「当下」由注入说了算（与 M02 的桩同值）。 */
 export const FIXED_AT: Timestamp = 1_700_000_000_000

@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
-import { createConversationSession } from '@magic/conversation'
-import { createModelGateway } from '@magic/model'
-import { createRecordsStore } from '@magic/data'
+import { createConversationSession } from '@magic/agent-core'
+import { createModelGateway } from '@magic/agent-core'
+import { createRecordsStore } from '@magic/engine'
 import { makeFauxSink, makeFauxToolRuntime, makeTestStamper } from '@magic/faux'
-import type { Entry } from '@magic/contracts'
+import type { Entry } from '@magic/protocol'
 import { tempDir, removeDir } from './tmp.ts'
 
 test('分离思考经真实记录库、工具回填和会话重建后逐字段保留', async () => {

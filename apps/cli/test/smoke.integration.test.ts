@@ -14,7 +14,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { realpathSync } from 'node:fs'
-import { attachShell } from '../src/index.ts'
+import { attachShell } from '@magic/faux'
 
 import type { FauxTurn } from '@magic/faux'
 import { eventsOfKind, kindTrail, lastModel, makeStage, readDatabase } from './support.ts'

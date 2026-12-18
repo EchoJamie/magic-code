@@ -15,10 +15,10 @@
 import { expect, test } from 'bun:test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { COMMANDS } from '@magic/shell'
-import { syncShippedSkills } from '@magic/engine'
-import { READONLY_WORKER_TOOL_NAMES } from '@magic/contracts'
-import { createSkills, createWorkspaceService } from '@magic/resources'
+import { COMMANDS } from '@magic/tui'
+import { syncShippedSkills } from '../../engine/src/component-install.ts'
+import { READONLY_WORKER_TOOL_NAMES } from '@magic/engine'
+import { createSkills } from '@magic/agent-core'
 import { collaborationRuntime, latch, requestText } from './run-work-coordination-fixture.ts'
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..')
@@ -239,7 +239,7 @@ test('内置 swarm 技能与 /swarm 入口、worktree 隔离、agentRoles、原�
     const skillsApi = createSkills({
       magicBase: f.magic.base,
       home: f.root,
-      workspace: createWorkspaceService({ roots: [f.workspace] }),
+      roots: () => [f.workspace],
       sources: [],
     })
     const catalog = await skillsApi.discover()

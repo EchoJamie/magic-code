@@ -14,6 +14,9 @@
     "@magic/tui": "workspace:*"
   },
   "devDependencies": {
+    "@magic/agent-core": "workspace:*",
+    "@magic/coding": "workspace:*",
+    "@magic/engine": "workspace:*",
     "@magic/faux": "workspace:*",
     "@xterm/headless": "^6.0.0"
   }

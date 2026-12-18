@@ -8,8 +8,9 @@
 import { describe, expect, test } from 'bun:test'
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { EventDataOf, EventKind, KernelEvent } from '@magic/contracts'
-import { ConfigError, attachShell, createStamper } from '../src/index.ts'
+import type { EventDataOf, EventKind, KernelEvent } from '@magic/protocol'
+import { ConfigError, createStamper } from '@magic/engine'
+import { attachShell } from '@magic/faux'
 import { eventsOfKind, makeStage } from './support.ts'
 import { removeDir, tempDir } from './tmp.ts'
 

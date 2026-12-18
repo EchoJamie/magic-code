@@ -1,18 +1,18 @@
 import { describe, expect, test } from 'bun:test'
-import { readRuns } from '@magic/host'
+import { readRuns } from '@magic/engine'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createRecordsStore } from '@magic/data'
-import type { KernelEvent, ManagerToClient, RunNotice, NativeResponse } from '@magic/contracts'
-import { connectManager } from '@magic/host'
-import type { ManagerClient } from '@magic/host'
-import { createProcessLauncher } from '@magic/host'
+import { createRecordsStore } from '@magic/engine'
+import type { KernelEvent, ManagerToClient, RunNotice, NativeResponse } from '@magic/protocol'
+import { connectManager } from '@magic/tui'
+import type { ManagerClient } from '@magic/tui'
+import { createProcessLauncher } from '@magic/engine'
 import { createAgentLauncher } from './executor-test-channel.ts'
-import { startManager } from '@magic/host'
-import type { Manager } from '@magic/host'
-import { linkOf, socketHandlers } from '@magic/host'
-import { runPathsOf } from '@magic/host'
+import { startManager } from '@magic/engine'
+import type { Manager } from '@magic/engine'
+import { linkOf, socketHandlers } from '@magic/tui'
+import { runPathsOf } from '@magic/tui'
 import { removeDir, tempDir } from './tmp.ts'
 import { startFixture, type Fixture, type FixtureTurn } from './ui/fixture.ts'
 import { attentionFacts } from './resident-attention-fixture.ts'
@@ -677,11 +677,10 @@ describe('收缩与异常', () => {
 })
 
 test('在途执行者动态调整诊断等级，代次与审批保持；错误等级不继续记 trace', async () => {
-  const { applyHostDiagnostics } = await import('@magic/host')
+  const { configStamp, saveDiagnostics } = await import('@magic/engine')
   const { readdirSync } = await import('node:fs')
-  const { configStamp } = await import('@magic/state')
   const g = ground('live-diagnostics'), manager = await standUp(g), client = await open(g, manager, 'diagnostics')
-  const discovery = { ...manager.identity, app: '/test.app', base: g.magic.base, socket: manager.socketPath }
+  const configPath = join(g.magic.base, 'config.json')
   const observer = linkOf<NativeResponse>(await Bun.connect({ unix: manager.socketPath, socket: socketHandlers() }) as never)
   let adopted: string | null = null
   observer.onMessage(message => { if (message.t === 'native.welcome' || message.t === 'native.projection') adopted = message.projection.configuration?.stamp ?? null })
@@ -690,13 +689,13 @@ test('在途执行者动态调整诊断等级，代次与审批保持；错误�
     client.send({ type: 'input.submit', text: 'PRIVATE_DIAGNOSTICS_INPUT' })
     await waitFor('真实执行者待答', () => manager.runs().some(row => row.state === 'running'))
     const before = manager.executors()
-    expect(await applyHostDiagnostics(discovery, { debugMode: true, logLevel: 'trace' })).toContain('已保存')
+    expect(await saveDiagnostics(g.magic, { debugMode: true, logLevel: 'trace' }, configStamp(configPath))).toEqual({ debugMode: true, logLevel: 'trace' })
     expect(manager.executors()).toEqual(before); expect(manager.runs().some(row => row.state === 'running')).toBe(true)
     const readLogs = () => readdirSync(join(g.dataDir, 'logs')).filter(n => n.startsWith(`executor-${process.pid}-`)).map(n => readFileSync(join(g.dataDir, 'logs', n), 'utf8')).join('')
     await waitFor('trace 消息已落盘', () => readLogs().includes('control.settings.sync'))
     let catalogs = 0
     client.onEvent(event => { if (event.kind === 'model.catalog') catalogs++ })
-    expect(await applyHostDiagnostics(discovery, { debugMode: false, logLevel: 'error' })).toContain('已保存')
+    expect(await saveDiagnostics(g.magic, { debugMode: false, logLevel: 'error' }, configStamp(configPath))).toEqual({ debugMode: false, logLevel: 'error' })
     const saved = configStamp(join(g.magic.base, 'config.json'))
     await waitFor('降低日志等级已实际采用', () => adopted === saved)
     const filtered = readLogs()
@@ -715,7 +714,7 @@ test('配置文件争锁与大输出期间仍能查询并独立停止另一工�
     { kind: 'text', text: '后台输出继续' },
     { kind: 'tool', name: 'exec', args: { description: '测试命令', command: 'sleep 30' } },
   ])
-  const { acquireFileLock } = await import('@magic/state')
+  const { acquireFileLock } = await import('@magic/engine')
   const manager = await standUp(g)
   const a = (await connectManager(manager.socketPath, { cwd: g.ws, environment: g.environment, }))!
   const b = (await connectManager(manager.socketPath, { cwd: g.ws, environment: g.environment, }))!

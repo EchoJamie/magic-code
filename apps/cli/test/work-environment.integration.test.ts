@@ -3,7 +3,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
-import { createWorkEnvironment } from '@magic/host'
+import { createWorkEnvironment } from '@magic/engine'
 
 test('响应头到达后取消或远端断流，挂起的读取必须结束', async () => {
   let upstream: ServerResponse | undefined
@@ -92,7 +92,7 @@ test('工作使用各自代理快照；小写优先，缺项与 NO_PROXY 不落�
     expect(Object.isFrozen(first.env)).toBe(true)
     // Bun 会缓存原生 fetch 的全局代理；异常 Engine 环境放进独立进程，避免污染其它测试。
     const child = Bun.spawn([process.execPath, '-e', `
-      import {createWorkEnvironment} from ${JSON.stringify(join(import.meta.dir, '../../../packages/engine/host/src/work-environment.ts'))};
+      import {createWorkEnvironment} from ${JSON.stringify(join(import.meta.dir, '../../../packages/engine/src/host/work-environment.ts'))};
       const work = createWorkEnvironment({});
       try { if (await (await work.fetch(Bun.argv[1])).text() !== 'ok') process.exitCode = 1 }
       finally { await work.close() }

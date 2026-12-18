@@ -1,20 +1,18 @@
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
-import { acquireFileLock, configStamp, editConfigFile } from '@magic/state'
+import { acquireFileLock, configStamp, editConfigFile } from '@magic/engine'
 import { expect, test } from 'bun:test'
-import { createWorkspaceService } from '@magic/resources'
 import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import type { KernelEvent, SettingsAction, SettingsSnapshot, ModelCatalogRow } from '@magic/contracts'
-import { startManager } from '@magic/host'
-import { runPathsOf } from '@magic/host'
-import { connectManager } from '@magic/host'
+import type { KernelEvent, SettingsAction, SettingsSnapshot, ModelCatalogRow } from '@magic/protocol'
+import { startManager } from '@magic/engine'
+import { runPathsOf } from '@magic/tui'
+import { connectManager } from '@magic/tui'
 import { clientTransport } from '../src/run/terminal.ts'
-import { terminalSettings } from '@magic/host'
 import { nativeModelsDevCatalog, holdNativeSettingsLock, runNativeSettings } from './native-settings-fixture.ts'
-import { createSettings } from '@magic/host'
-import { statusLinePreview } from '@magic/shell'
+import { createSettings } from '@magic/engine'
+import { statusLinePreview } from '@magic/tui'
 import { cliGround, waitFor } from './resident-cli-fixture.ts'
 
 test('Swift 原生配置保存与真实 Engine 动态采用、TUI 本地保存、双入口冲突；不装配 Agent', async () => {
@@ -24,7 +22,7 @@ test('Swift 原生配置保存与真实 Engine 动态采用、TUI 本地保存�
   const manager = started.manager
   const client = await connectManager(manager.socketPath, { cwd: g.root })
   if (!client) throw new Error('TUI 连接失败')
-  const events: KernelEvent[] = [], terminal = terminalSettings(clientTransport(client), magic, createWorkspaceService({ roots: [g.root] }))
+  const events: KernelEvent[] = [], terminal = clientTransport(client)
   terminal.subscribe(e => events.push(e))
   const request = (action?: SettingsAction, stamp?: string | null) => runNativeSettings({ request: crypto.randomUUID(), home: g.home, base: g.base, configPath: path, ...(action ? { action, stamp } : {}) }, {})
   try {

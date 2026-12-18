@@ -1,11 +1,12 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import type { NativeResponse } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import { createWorkingNotes } from '@magic/resources'
-import { startManager, type Manager } from '@magic/host'
-import { runPathsOf } from '@magic/host'
+import type { NativeResponse } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { createWorkingNotes } from '@magic/agent-core'
+import { createNoteSandbox } from '@magic/coding'
+import { startManager, type Manager } from '@magic/engine'
+import { runPathsOf } from '@magic/tui'
 
 test('真实 Swift→Engine→笔记文件及历史→Swift 分页读取，无 Agent，退出关闭 socket', async () => {
   const root = mkdtempSync('/tmp/magic-mn-'), repository = resolve(import.meta.dir, '../../..')
@@ -38,7 +39,7 @@ test('真实 Swift→Engine→笔记文件及历史→Swift 分页读取，无 A
     const source = { session: 'native-memory', entry }
     const notes = createWorkingNotes(base, 'native-memory')
     const notePath = join(notes.directory, 'MEMORY.md')
-    await notes.bindTarget(notes.resolve(notePath)!, 'write').sandbox.write(notePath, { text: `# 工作笔记\n保留原始要求。\n[原文](native-memory#${entry})` })
+    await createNoteSandbox(notes).bindTarget(notes.resolve(notePath)!, 'write').sandbox.write(notePath, { text: `# 工作笔记\n保留原始要求。\n[原文](native-memory#${entry})` })
     const before = await notes.read(), entries = await Array.fromAsync(records.readEntries('native-memory'))
     store.close(); store = undefined
 

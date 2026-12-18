@@ -2,11 +2,11 @@
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/contracts'
-import type { ClientToManager, HostDiscovery, ManagerToClient, ServiceIdentity } from '@magic/contracts'
-import { hostDiscoveryPath } from '@magic/host'
-import { softwareSource } from '@magic/host'
-import { linkOf, socketHandlers, type Link } from '@magic/host'
+import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/protocol'
+import type { ClientToManager, HostDiscovery, ManagerToClient, ServiceIdentity } from '@magic/protocol'
+import { hostDiscoveryPath } from '@magic/tui'
+import { softwareSource } from '@magic/tui'
+import { linkOf, socketHandlers, type Link } from '@magic/tui'
 
 /** 供假服务与专用 stdin 真宿主共用；value 允许非法夹具以覆盖拒绝路径。 */
 function publishHostDiscovery(path: string, value: unknown): void {

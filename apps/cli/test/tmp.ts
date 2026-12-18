@@ -7,8 +7,8 @@
 import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { MagicHome } from '@magic/contracts'
-import { resolveMagicHome } from '@magic/contracts'
+import type { MagicHome } from '@magic/protocol'
+import { resolveMagicHome } from '@magic/protocol'
 
 /** 造一个空目录（`mkdtemp`——名字不撞车）。 */
 export function tempDir(prefix = 'magic-app-'): string {

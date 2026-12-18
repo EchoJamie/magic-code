@@ -3,10 +3,10 @@ import { describe, expect, test } from 'bun:test'
 import { FAKE_API_KEY } from './ui/sandbox.ts'
 import { startFixture } from './ui/fixture.ts'
 import type { Fixture, FixtureRequest } from './ui/fixture.ts'
-import type { ProviderConfig } from '@magic/contracts'
+import type { ProviderConfig } from '@magic/protocol'
 import { makeTestStamper } from '@magic/faux'
-import { createPageDistiller } from '@magic/model'
-import { bindModelChoice } from '@magic/host'
+import { createPageDistiller } from '@magic/agent-core'
+import { bindModelChoice } from '@magic/engine'
 const chatsOf = (fixture: Fixture): readonly FixtureRequest[] => fixture.requests().filter(request => request.path.endsWith('/chat/completions'))
 
 describe('D56 · 内务绑定与提炼出站', () => {

@@ -1,8 +1,8 @@
 /** 从公开会话入口取得下一次模型请求，用于验证真实记录的上下文送达。 */
-import type { ModelRequest, RecordsService } from '@magic/contracts'
-import { createConversationSession } from '@magic/conversation'
+import type { ModelRequest, RecordsService } from '@magic/agent-core'
+import { createConversationSession } from '@magic/agent-core'
 import { createFauxGateway, makeFauxSink, makeFauxToolRuntime } from '@magic/faux'
-import { createStamper } from '@magic/assembly'
+import { createStamper } from '@magic/engine'
 
 export async function requestFromStoredSession(input: {
   records: RecordsService

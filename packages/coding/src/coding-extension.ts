@@ -1,4 +1,4 @@
-import { accessSync, constants } from 'node:fs'
+import { accessSync, constants, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { GitContext, ToolCall } from '@magic/protocol'
 import type {
@@ -130,6 +130,9 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
         ...(shell === undefined ? {} : { shell }),
         ...(extOptions.ledger === undefined ? {} : { ledger: extOptions.ledger }),
       })
+      if (input.activeWorktreeRoot !== undefined && existsSync(input.activeWorktreeRoot)) {
+        try { sandbox.setActiveRoot?.(input.activeWorktreeRoot) } catch { /* 继承路径失效时保持 Primary */ }
+      }
 
       const gate = createPermissionGate({
         sink: input.sink,
@@ -206,7 +209,7 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
           ? []
           : defineWorktreeTools(
               createWorktreeHost(input.session, primaryRoot, sandbox, input.isolation),
-              { readOnly: input.readonlyWorker === true },
+              { readOnly: input.readonlyWorker === true || input.worktreeReadOnly === true },
             )
 
       const tools = [
@@ -239,7 +242,13 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
         promptSections: renderCodingSections,
         formatRules: withProjectRules,
         tailBlocks,
-        ...(bgSession === undefined ? {} : { hasBackgroundWait: () => bgSession.port.running().length > 0 }),
+        setActiveRoot: (root) => sandbox.setActiveRoot?.(root),
+        ...(bgSession === undefined
+          ? {}
+          : {
+              hasBackgroundWait: () => bgSession.port.running().length > 0,
+              stopBackground: (id) => bgSession.stop(id),
+            }),
         close() {
           closed = true
         },

@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'bun:test'
-import { createRecordsStore } from '@magic/data'
-import { createManagedCollaboration, createSessionManagement } from '@magic/host'
+import { createRecordsStore } from '@magic/engine'
+import { createManagedCollaboration, createSessionManagement } from '@magic/engine'
 import { magicAt, removeDir, tempDir } from './tmp.ts'
 
 test('board_tasks：无环检查、唯一 ID、blocked 派生与 clear 解绑成员 taskId', () => {

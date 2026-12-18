@@ -29,10 +29,6 @@ import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { startFixture } from './ui/fixture.ts'
-import { MAGIC_ANCHORS } from './ui/anchors.ts'
-import { startResidentHost } from './resident-host-fixture.ts'
-import { readDatabase } from './support.ts'
 import { removeDir, tempDir, validConfig, writeConfig } from './tmp.ts'
 
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts')
@@ -178,14 +174,14 @@ describe('MAGIC_HOME 下的真 CLI', () => {
       const before = snapshot(room.home)
       const newBefore = snapshot(room.base)
       const dataBefore = snapshot(room.base, dataDir)
-      const result = await runCli({ room, magic: room.base, args: ['--check'] })
+      const result = await runCli({ room, magic: room.base, args: ['doctor'] })
 
       expect(result.exitCode).toBe(0)
       // 读的是新树那一份配置（老树那一份连碰都没碰）
       expect(result.stdout).toContain(newConfig)
       expect(result.stdout).not.toContain(oldConfig)
       // 数据从新基址派生
-      expect(result.stdout).toContain(`数据落点　${join(room.base, '.magic')}`)
+      expect(result.stdout).toContain(`数据落点：${join(realpathSync(room.base), '.magic')}`)
       // 供应商与用户技能也取自新树（老树那两样一个字都不该露头）
       expect(result.stdout).toContain('NEW-MODEL')
       expect(result.stdout).not.toContain('OLD-MODEL')
@@ -206,9 +202,9 @@ describe('MAGIC_HOME 下的真 CLI', () => {
     try {
       plantTree(room.base, { provider: 'fresh', model: 'NEW-MODEL', config: { dataDir: { invalid: true } } })
       const before = snapshot(room.base)
-      const result = await runCli({ room, magic: '../base', args: ['--check'] })
+      const result = await runCli({ room, magic: '../base', args: ['doctor'] })
       expect(result.exitCode).toBe(0)
-      expect(result.stdout).toContain(`数据落点　${join(realpathSync(room.ws), '..', 'base', '.magic')}`)
+      expect(result.stdout).toContain(`数据落点：${join(realpathSync(room.ws), '..', 'base', '.magic')}`)
       expect(snapshot(room.base)).toEqual(before)
       expect(existsSync(join(room.home, 'Library/Application Support/Magic Code/runtime/host.json'))).toBe(false)
     } finally { room.dispose() }
@@ -222,11 +218,11 @@ describe('MAGIC_HOME 下的真 CLI', () => {
 
       const before = snapshot(room.home)
       const newBefore = snapshot(room.base)
-      const result = await runCli({ room, magic: room.base, args: ['--check'] })
+      const result = await runCli({ room, magic: room.base, args: ['doctor'] })
 
       expect(result.exitCode).toBe(0)
       const database = join(room.base, '.magic', 'records.db')
-      expect(result.stdout).toContain(`数据落点　${join(room.base, '.magic')}`)
+      expect(result.stdout).toContain(`数据落点：${join(realpathSync(room.base), '.magic')}`)
       expect(existsSync(database)).toBe(false)
       expect(existsSync(join(room.base, '.magic', 'blobs'))).toBe(false)
 
@@ -248,10 +244,10 @@ describe('MAGIC_HOME 下的真 CLI', () => {
       const before = snapshot(room.home)
       const newBefore = snapshot(room.base)
 
-      const result = await runCli({ room, magic: room.base, args: ['--check'] })
+      const result = await runCli({ room, magic: room.base, args: ['doctor'] })
 
       expect(result.exitCode).toBe(0)
-      expect(result.stdout).toContain(`数据落点　${join(room.base, '.magic')}`)
+      expect(result.stdout).toContain(`数据落点：${join(realpathSync(room.base), '.magic')}`)
       // 「写死了就绕得过」不是一条路：老地方不许因此冒出一个库来
       expect(existsSync(join(room.home, '.magic', 'records.db'))).toBe(false)
       expect(existsSync(join(room.base, '.magic', 'records.db'))).toBe(false)
@@ -276,14 +272,13 @@ describe('MAGIC_HOME 下的真 CLI', () => {
       mkdirSync(join(room.base, '.magic'), { recursive: true })
       writeFileSync(join(room.base, '.magic', 'config.json'), '{ 这不是 JSON }', 'utf8')
 
-      const result = await runCli({ room, magic: room.base, args: ['--check'] })
+      const result = await runCli({ room, magic: room.base, args: ['doctor'] })
 
       expect(result.exitCode).toBe(1)
-      expect(result.stderr).toContain('配置有问题')
-      expect(result.stderr).toContain(join(room.base, '.magic', 'config.json'))
+      expect(result.stdout).toContain('配置错误')
+      expect(result.stdout).toContain(join(room.base, '.magic', 'config.json'))
       // 老树那份配置**不许被顺手拿来顶上**（那正是「悄悄回老地方」）
-      expect(result.stderr).not.toContain(join(room.home, '.magic', 'config.json'))
-      expect(result.stdout).toBe('')
+      expect(result.stdout).not.toContain(join(room.home, '.magic', 'config.json'))
     } finally {
       room.dispose()
     }
@@ -293,25 +288,24 @@ describe('MAGIC_HOME 下的真 CLI', () => {
     const room = makeRoom()
     try {
       plantTree(room.home, { provider: 'old', model: 'OLD-MODEL' })
-      // 新树缺 apiKey，离线调用域内纯解析即可诊断，不需要构造网关。
+      // 新树缺 apiKey，doctor 离线诊断即可检查
       plantTree(room.base, {
         provider: 'fresh',
         model: 'NEW-MODEL',
         config: { providers: { fresh: { protocol: 'chat-completions', baseURL: 'http://127.0.0.1:9/v1' } } },
       })
 
-      const result = await runCli({ room, magic: room.base, args: ['--check'] })
+      const result = await runCli({ room, magic: room.base, args: ['doctor'] })
 
-      expect(result.exitCode).toBe(1)
-      expect(result.stderr).toContain('缺 apiKey')
-      expect(result.stderr).toContain(join(room.base, '.magic', 'config.json'))
-      // 写死的那串老落点不许再出现在提示里（`MAGIC_HOME` 指到别处时它是指错地方）
-      expect(result.stderr).not.toContain('~/.magic')
-      expect(result.stderr).toContain('MAGIC_FRESH_API_KEY')
+      expect(result.exitCode).toBe(0)
+      expect(result.stdout).toContain('API Key 缺失')
+      expect(result.stdout).toContain(join(room.base, '.magic', 'config.json'))
+      expect(result.stdout).not.toContain('~/.magic')
+      expect(result.stdout).toContain('MAGIC_FRESH_API_KEY')
       expect(existsSync(join(room.base, '.magic', 'records.db'))).toBe(false)
 
       const key = 'sk-fake-u42-environment-not-a-real-key'
-      const fromEnv = await runCli({ room, magic: room.base, args: ['--check'], env: { MAGIC_FRESH_API_KEY: key } })
+      const fromEnv = await runCli({ room, magic: room.base, args: ['doctor'], env: { MAGIC_FRESH_API_KEY: key } })
       expect(fromEnv.exitCode).toBe(0)
       expect(fromEnv.stdout).toContain('环境变量 MAGIC_FRESH_API_KEY')
       expect(fromEnv.stdout + fromEnv.stderr).not.toContain(key)
@@ -320,7 +314,7 @@ describe('MAGIC_HOME 下的真 CLI', () => {
     }
   })
 
-  test('离线密钥诊断跟随本次供应商；未选备用条目不阻断，环境回退不泄露值', async () => {
+  test('离线密钥诊断覆盖全部供应商，环境回退不泄露值', async () => {
     const room = makeRoom()
     try {
       const config = plantTree(room.base, { provider: 'fresh', model: 'NEW-MODEL', config: {
@@ -332,63 +326,16 @@ describe('MAGIC_HOME 下的真 CLI', () => {
         },
       } })
       const before = snapshot(room.base)
-      expect((await runCli({ room, magic: room.base, args: ['--check'] })).exitCode).toBe(0)
-      const missing = await runCli({ room, magic: room.base, args: ['--check', '--model', 'cantrip'] })
-      expect(missing.exitCode).toBe(1)
-      expect(missing.stderr).toContain('供应商「spare」缺 apiKey')
-      expect(missing.stderr).toContain(config)
-      expect(missing.stderr).toContain('MAGIC_SPARE_API_KEY')
+      const missing = await runCli({ room, magic: room.base, args: ['doctor'] })
+      expect(missing.exitCode).toBe(0)
+      expect(missing.stdout).toContain(config)
+      expect(missing.stdout).toContain('API Key 缺失（MAGIC_SPARE_API_KEY）')
       const key = 'sk-fake-u42-spare-not-a-real-key'
-      const available = await runCli({ room, magic: room.base, args: ['--check', '--model', 'cantrip'], env: { MAGIC_SPARE_API_KEY: key } })
+      const available = await runCli({ room, magic: room.base, args: ['doctor'], env: { MAGIC_SPARE_API_KEY: key } })
       expect(available.exitCode).toBe(0)
-      expect(available.stdout).toContain('本次走 spare（SPARE-MODEL）')
+      expect(available.stdout).toContain('API Key 来自环境变量 MAGIC_SPARE_API_KEY')
       expect(available.stdout + available.stderr).not.toContain(key)
       expect(snapshot(room.base)).toEqual(before)
     } finally { room.dispose() }
-  })
-
-  test('真跑一段脚本——**写**落新树（老树一个字节都不多）', async () => {
-    const fixture = startFixture({ turns: [{ kind: 'text', text: '收到，我在。' }] })
-    const room = makeRoom()
-    let host: Awaited<ReturnType<typeof startResidentHost>> | undefined
-    try {
-      plantTree(room.home, { provider: 'old', model: 'OLD-MODEL', baseURL: fixture.baseURL })
-      const configPath = plantTree(room.base, { provider: 'fresh', model: 'NEW-MODEL', baseURL: fixture.baseURL })
-
-      const scriptPath = join(room.root, 'script.json')
-      writeFileSync(scriptPath, JSON.stringify({ inputs: ['说一句话'] }), 'utf8')
-
-      const before = snapshot(room.home)
-      host = await startResidentHost({ root: room.root, home: room.home, workspace: room.ws,
-        dataDir: join(room.base, '.magic'), configPath, grantsPath: join(room.base, '.magic', 'grants.json'),
-        env: environment(room, room.base), anchors: MAGIC_ANCHORS, dispose: room.dispose,
-      }, process.env['MAGIC_CLI_EVIDENCE'] === undefined ? undefined : join(process.env['MAGIC_CLI_EVIDENCE'], `u42-host-${crypto.randomUUID()}`))
-      const result = await runCli({ room, magic: room.base, args: ['--script', scriptPath] })
-
-      expect(result.exitCode, result.stderr).toBe(0)
-      // 请求真发出去了（链子走通，不是「什么都没跑所以没写」）
-      expect(fixture.requests().length).toBeGreaterThan(0)
-
-      // **写**在新树：库与 blob 都在
-      const database = join(room.base, '.magic', 'records.db')
-      expect(existsSync(database)).toBe(true)
-      expect(existsSync(join(room.base, '.magic', 'blobs'))).toBe(true)
-      expect(result.stdout).toContain('条目 2 条')
-      const db = readDatabase(database)
-      try {
-        expect(db.sessions).toHaveLength(1)
-        expect(db.entries.filter((entry) => entry.kind === 'user').map((entry) => entry.content_text)).toEqual(['说一句话'])
-        expect(db.entries.some((entry) => entry.kind === 'assistant' && entry.content_text === '收到，我在。')).toBe(true)
-      } finally { db.close() }
-      expect(process.kill(host.pid, 0)).toBe(true)
-
-      // 老树：一个字节都没多（也没少）
-      expect(existsSync(join(room.home, '.magic', 'records.db'))).toBe(false)
-      expect(snapshot(room.home)).toEqual(before)
-    } finally {
-      await host?.close()
-      await fixture.stop()
-      room.dispose()
-    }
   })
 })

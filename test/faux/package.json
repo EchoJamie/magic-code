@@ -9,6 +9,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@magic/contracts": "workspace:*"
+    "@magic/agent-core": "workspace:*",
+    "@magic/coding": "workspace:*",
+    "@magic/protocol": "workspace:*"
   }
 }

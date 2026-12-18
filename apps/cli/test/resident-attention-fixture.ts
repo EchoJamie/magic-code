@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { join } from 'node:path'
-import type { AttentionItem } from '@magic/contracts'
+import type { AttentionItem } from '@magic/protocol'
 
 /** 观察运行中的 Engine 数据库；不初始化 schema 或争抢写锁。 */
 export function attentionFacts(dataDir: string, _workspace: string): readonly AttentionItem[] {

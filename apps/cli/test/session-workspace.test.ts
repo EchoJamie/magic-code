@@ -13,7 +13,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { realpathSync } from 'node:fs'
-import { attachShell } from '../src/index.ts'
+import { attachShell } from '@magic/faux'
 import { assemblyTuiOptions } from './support.ts'
 import { makeStage, readDatabase } from './support.ts'
 import { removeDir, tempDir } from './tmp.ts'

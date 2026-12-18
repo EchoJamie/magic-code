@@ -18,8 +18,8 @@
 
 import { existsSync, renameSync, writeFileSync } from 'node:fs'
 import { createAgentLauncher } from './executor-test-channel.ts'
-import { runPathsOf } from '@magic/host'
-import { startManager } from '@magic/host'
+import { runPathsOf } from '@magic/tui'
+import { startManager } from '@magic/engine'
 
 const [home, base, tmpdir, readyFile, goFile, resultFile] = process.argv.slice(2)
 if (

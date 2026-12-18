@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
-import type { BackgroundChange, BackgroundFinish, BackgroundRunning, BackgroundRuns, BackgroundStartOptions, BackgroundView } from '@magic/contracts'
-import { createBackgroundSession } from '@magic/assembly'
+import type { BackgroundChange, BackgroundFinish, BackgroundRunning, BackgroundView } from '@magic/protocol'
+import type { BackgroundRuns, BackgroundStartOptions } from '@magic/coding'
+import { createBackgroundSession } from '@magic/coding'
 
 function fixture() {
   const live = new Map<string, BackgroundRunning>()

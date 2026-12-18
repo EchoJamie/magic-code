@@ -21,4 +21,4 @@ playground/*
 .artifacts/
 
 # 打包时编出来的语音助手（build-components.sh 生成，由 CLI 单文件内嵌）
-packages/client/local-capabilities/voice/build/
+packages/tui/voice/build/

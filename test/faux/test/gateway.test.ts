@@ -14,7 +14,8 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { KernelEvent, ModelGateway, ModelRequest } from '@magic/contracts'
+import type { KernelEvent } from '@magic/protocol'
+import type { ModelGateway, ModelRequest } from '@magic/agent-core'
 import {
   createFauxGateway,
   drainStream,

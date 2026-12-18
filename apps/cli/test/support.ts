@@ -14,12 +14,30 @@
 import { Database } from 'bun:sqlite'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { KernelEvent } from '@magic/contracts'
+import type { KernelEvent } from '@magic/protocol'
 import type { FauxGateway, FauxTurn } from '@magic/faux'
 import { createFauxGateway } from '@magic/faux'
-import type { Assembly, AssembleOptions } from '../src/index.ts'
-import { assemble, loadConfig } from '../src/index.ts'
+import { createCodingExtension, createWorktreePort, validateSudoPassword } from '@magic/coding'
+import type {
+  AssembleOptions,
+  Assembly,
+  CodingExtensionFactoryOptions,
+  CodingInjection,
+  WorktreeIsolationDeps,
+} from '@magic/engine'
+import { assemble, FALLBACK_WORKSPACE_ISOLATION, loadConfig } from '@magic/engine'
+import type { RunTuiOptions } from '@magic/tui'
 import { magicAt, removeDir, tempDir, validConfig, writeConfig } from './tmp.ts'
+
+export const DEFAULT_CODING_INJECTION: CodingInjection = {
+  coding: createCodingExtension(),
+  codingFactory: (factoryOptions: CodingExtensionFactoryOptions) => createCodingExtension(factoryOptions),
+  createWorkspaceIsolation: (deps: WorktreeIsolationDeps) => ({
+    ...createWorktreePort(deps),
+    promptInfo: FALLBACK_WORKSPACE_ISOLATION.promptInfo,
+  }),
+  sudoValidator: validateSudoPassword,
+}
 
 /** 一段「交代一件事、它跑一条命令」的 Faux 脚本——冒烟的标准剧本。 */
 const SMOKE_TURNS: readonly FauxTurn[] = [
@@ -100,6 +118,7 @@ export function makeStage(options: StageOptions = {}): Stage {
           return gateway
         },
         prompt: { platform: 'darwin', date: '2026-09-18' },
+        coding: DEFAULT_CODING_INJECTION,
         ...rest,
       })
     },
@@ -190,7 +209,7 @@ export function readDatabase(databasePath: string): RawDatabase {
 }
 
 /** 进程内装配用例的界面适配；正式 CLI 的接线由 terminalOptions 集成用例验证。 */
-export async function assemblyTuiOptions(assembly: import('@magic/assembly').Assembly): Promise<import('@magic/shell').RunTuiOptions> {
+export async function assemblyTuiOptions(assembly: Assembly): Promise<RunTuiOptions> {
   return {
     transport: assembly.shell, boot: () => assembly.boot(), contextWindow: assembly.contextWindow,
     workspaceRoots: assembly.workspaceRoots, dataDir: assembly.magic.base, magicBase: assembly.magic.base,

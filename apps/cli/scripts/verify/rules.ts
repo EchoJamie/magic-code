@@ -2,8 +2,8 @@
 import { EventEmitter } from 'node:events'
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { attachShell } from '../../src/index.ts'
-import type { Assembly } from '../../src/index.ts'
+import { attachShell } from '@magic/faux'
+import type { Assembly } from '@magic/engine'
 import { assemblyTuiOptions } from '../../test/support.ts'
 import { makeStage } from '../../test/support.ts'
 import type { StageAssembleOptions } from '../../test/support.ts'
@@ -98,7 +98,7 @@ async function shoot(
 ): Promise<void> {
   const tty = new CaptureTty()
   const stdin = new FakeStdin()
-  const { runTui } = await import('@magic/shell')
+  const { runTui } = await import('@magic/tui')
 
   const handle = await runTui({
     ...(await assemblyTuiOptions(assembly)),
@@ -139,7 +139,7 @@ async function shoot(
 /** 跑一次 `--check`（沙地由调用方摆好），把那一屏落成文本。 */
 function checkShot(out: string, name: string, workspace: string, home: string): void {
   const run = Bun.spawnSync({
-    cmd: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts'), '--check'],
+    cmd: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts'), 'doctor', '--workspace', workspace],
     cwd: workspace,
     env: { ...process.env, HOME: home, FORCE_COLOR: '0' },
   })

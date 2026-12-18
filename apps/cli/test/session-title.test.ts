@@ -10,8 +10,8 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { ModelRequest } from '@magic/contracts'
-import { attachShell } from '../src/index.ts'
+import type { ModelRequest } from '@magic/agent-core'
+import { attachShell } from '@magic/faux'
 import { makeStage } from './support.ts'
 
 /** 标题请求的判据——两则消息，system 首条以命名指令开头（与 `title.ts` 同源）。 */

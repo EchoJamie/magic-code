@@ -9,9 +9,9 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { KernelEvent, ModelMessage, SessionSummary, UserMessageContent } from '@magic/contracts'
-import { attachShell } from '../src/shell.ts'
-import type { ShellHandle } from '../src/shell.ts'
+import type { KernelEvent, ModelMessage, SessionSummary, UserMessageContent } from '@magic/protocol'
+import { attachShell } from '@magic/faux'
+import type { ShellHandle } from '@magic/faux'
 import { makeStage } from './support.ts'
 import type { Stage } from './support.ts'
 import { readDatabase } from './support.ts'

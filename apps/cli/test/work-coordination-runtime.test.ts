@@ -1,11 +1,11 @@
 import { expect, test } from 'bun:test'
-import { createConversationSession } from '@magic/conversation'
-import type { ConversationSession } from '@magic/conversation'
-import { createRecordsStore } from '@magic/data'
+import { createConversationSession } from '@magic/agent-core'
+import type { ConversationSession } from '@magic/agent-core'
+import { createRecordsStore } from '@magic/engine'
 import { createFauxGateway, makeFauxSink, makeFauxToolRuntime, makeTestStamper } from '@magic/faux'
 import type { FauxTurn, FauxToolHandler } from '@magic/faux'
-import { createCollaborationBoundary } from '@magic/assembly'
-import { createManagedCollaboration } from '@magic/host'
+import { createCollaborationBoundary } from '@magic/engine'
+import { createManagedCollaboration } from '@magic/engine'
 import { tempDir, removeDir } from './tmp.ts'
 
 function fixture() {

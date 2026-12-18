@@ -15,14 +15,14 @@
 
 import { describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import type { KernelEvent } from '@magic/contracts'
+import type { KernelEvent } from '@magic/protocol'
 import type { PathLike } from 'node:fs'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { connectManager } from '@magic/host'
-import { readRecord, startManager } from '@magic/host'
-import type { ExecutorLauncher, Manager } from '@magic/host'
-import { runPathsOf } from '@magic/host'
+import { connectManager } from '@magic/tui'
+import { readRecord, startManager } from '@magic/engine'
+import type { ExecutorLauncher, Manager } from '@magic/engine'
+import { runPathsOf } from '@magic/tui'
 import { removeDir } from './tmp.ts'
 
 /** 这一段用不到执行者——真起执行者的是第二段那几条用例。 */

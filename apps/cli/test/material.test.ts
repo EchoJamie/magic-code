@@ -1,11 +1,11 @@
 import { expect, test } from 'bun:test'
-import { createRecordsStore } from '@magic/data'
+import { createRecordsStore } from '@magic/engine'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createMaterialReader } from '@magic/conversation'
+import { createMaterialReader } from '@magic/agent-core'
 import { makeFauxRecords } from '@magic/faux'
-import type { RecordsService } from '@magic/contracts'
+import type { RecordsService } from '@magic/agent-core'
 
 test('真实空正文工具调用按 payload 完整分页，保留操作名称、参数与身份', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'memory-tool-source-'))

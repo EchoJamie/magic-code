@@ -9,7 +9,8 @@
  * （相对按默认根 · 绝对须落根内）。阶段 1 语义＝**单根**。
  */
 
-import type { ResolvedPath, WorkspaceService } from '@magic/contracts'
+import type { ResolvedPath } from '@magic/protocol'
+import type { WorkspaceService } from '@magic/coding'
 import { isAbsolute, resolve as resolvePath, sep } from 'node:path'
 
 /** 工作区桩的观察面。 */

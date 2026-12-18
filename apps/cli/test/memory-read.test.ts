@@ -1,13 +1,14 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
-import { createRecordsStore } from '@magic/data'
-import { createWorkingNotes } from '@magic/resources'
-import { createMaterialReader } from '@magic/conversation'
-import type { Wire } from '@magic/contracts'
-import { createNativeServer } from '@magic/host'
-import { readMemory, readMemorySource } from '@magic/host'
+import { createRecordsStore } from '@magic/engine'
+import { createWorkingNotes } from '@magic/agent-core'
+import { createNoteSandbox } from '@magic/coding'
+import { createMaterialReader } from '@magic/agent-core'
+import type { Wire } from '@magic/protocol'
+import { createNativeServer } from '@magic/engine'
+import { readMemory, readMemorySource } from '@magic/engine'
 import { tempDir, removeDir } from './tmp.ts'
-import type { Link } from '@magic/host'
+import type { Link } from '@magic/tui'
 
 test('原生真实记忆读面与来源分页不创建会话或触发执行，归档仍可读，来源权限不扩大', async () => {
   const dir = tempDir('magic-memory-native-')
@@ -31,7 +32,7 @@ test('原生真实记忆读面与来源分页不创建会话或触发执行，�
     const entry = records.appendEntry({ kind: 'user', content: { text: '原文材料需要分页读取' }, at: 1 })
     const other = store.serviceFor('other').appendEntry({ kind: 'assistant', content: { text: '没有授权的另一条材料' }, at: 2 })
     const notes = createWorkingNotes(dir, 'session'), path = join(notes.directory, 'MEMORY.md')
-    await notes.bindTarget(notes.resolve(path)!, 'write').sandbox.write(path, { text: `[来源](session#${entry})` })
+    await createNoteSandbox(notes).bindTarget(notes.resolve(path)!, 'write').sandbox.write(path, { text: `[来源](session#${entry})` })
     store.setSessionArchived('session', true)
     server.receive(link, { t: 'hello', role: 'observer', ...identity })
     const before = await store.listSessions()

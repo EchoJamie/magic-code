@@ -3,17 +3,19 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { KernelEvent, NativeResponse, RunSnapshot, Wire } from '@magic/contracts'
-import { resolveMagicHome } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import { ensureClusterIdentity } from '@magic/state'
-import { spawnOwned, reapOwned } from '@magic/resources'
-import { startManager, type ExecutorSpawn, type ExecutorToManager, type Link, type ManagerOptions, type ManagerToExecutor } from '@magic/host'
+import type { KernelEvent, NativeResponse, RunSnapshot, Wire } from '@magic/protocol'
+import { resolveMagicHome } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { ensureClusterIdentity } from '@magic/engine'
+import { spawnOwned, reapOwned } from '@magic/agent-core'
+import { startManager, type ExecutorSpawn, type ManagerOptions } from '@magic/engine'
+import type { ExecutorToManager, ManagerToExecutor } from '@magic/protocol'
+import type { Link } from '@magic/tui'
 import { localLinks } from './executor-test-channel.ts'
-import { runPathsOf } from '@magic/host'
-import { connectManager } from '@magic/host'
+import { runPathsOf } from '@magic/tui'
+import { connectManager } from '@magic/tui'
 import { terminalConnection } from '../src/run/terminal.ts'
-import { linkOf, socketHandlers } from '@magic/host'
+import { linkOf, socketHandlers } from '@magic/tui'
 
 async function waitFor(check: () => boolean) {
   const deadline = Date.now() + 3000
@@ -351,9 +353,9 @@ test('原生停止绑定当前输入代次，旧菜单不误停下一轮，同�
   const g = ground()
   const store = createRecordsStore({ dataDir: g.dataDir, workspace: [g.root] })
   const records = store.serviceFor('history-session')
-  const expected: import('@magic/contracts').Entry[] = []
+  const expected: import('@magic/protocol').Entry[] = []
   for (let i = 0; i < 14; i++) {
-    const entries: import('@magic/contracts').NewEntry[] = [
+    const entries: import('@magic/protocol').NewEntry[] = [
       { kind: 'user', content: { text: `第${i}次交代\n保留原文` }, at: 10 + i * 4 },
       { kind: 'assistant', content: { text: `第${i}次答复` }, at: 11 + i * 4 },
       { kind: 'tool-call', content: { text: 'exec: echo fixture' }, payload: { id: 'call-fixture-1', name: 'exec', args: { description: '测试命令', command: 'echo fixture' } }, at: 12 + i * 4 },
@@ -361,7 +363,7 @@ test('原生停止绑定当前输入代次，旧菜单不误停下一轮，同�
     ]
     for (const entry of entries) expected.push({ ...entry, id: records.appendEntry(entry) })
   }
-  const finished: import('@magic/contracts').KernelEvent = { id: records.nextId(), session: 'history-session', turn: null, at: 100, kind: 'turn.end', data: { reason: 'settled' } }
+  const finished: import('@magic/protocol').KernelEvent = { id: records.nextId(), session: 'history-session', turn: null, at: 100, kind: 'turn.end', data: { reason: 'settled' } }
   store.appendEvent(finished)
   store.attention.put({ id: 'history-done', session: 'history-session', kind: 'done', at: 100, fact: String(finished.id), source: { session: 'history-session', event: finished.id }, unread: true, deliveredTo: [] })
   let spawns = 0
@@ -369,7 +371,7 @@ test('原生停止绑定当前输入代次，旧菜单不误停下一轮，同�
   if (started.role !== 'manager') throw new Error('启动失败')
   const socket = await Bun.connect({ unix: g.paths.socket, socket: socketHandlers() })
   const link = linkOf(socket as never)
-  const chunks: { entries: readonly import('@magic/contracts').Entry[]; done: boolean }[] = []
+  const chunks: { entries: readonly import('@magic/protocol').Entry[]; done: boolean }[] = []
   const active: string[] = []
   link.onMessage((message) => {
     if (message.t !== 'ev') return

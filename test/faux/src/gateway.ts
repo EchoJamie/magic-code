@@ -20,15 +20,17 @@
  */
 
 import type {
-  EventStamper,
   KernelEvent,
   ModelErrorTier,
   ModelFinishReason,
+  ToolCall,
+} from '@magic/protocol'
+import type {
+  EventStamper,
   ModelGateway,
   ModelRequest,
   ModelResult,
-  ToolCall,
-} from '@magic/contracts'
+} from '@magic/agent-core'
 import type { FauxToolCall, FauxTurn } from './script.ts'
 import { argsJsonOf, toPieces } from './script.ts'
 

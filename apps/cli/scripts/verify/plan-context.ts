@@ -1,8 +1,8 @@
 /** 导出本地模型夹具收到的计划上下文、记录和事件，供人工核对。 */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ModelMessage, PlanNote } from '@magic/contracts'
-import { attachShell } from '../../src/index.ts'
+import type { ModelMessage, PlanNote } from '@magic/protocol'
+import { attachShell } from '@magic/faux'
 import type { Stage } from '../../test/support.ts'
 import { lastModel, makeStage, readDatabase } from '../../test/support.ts'
 

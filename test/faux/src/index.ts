@@ -70,3 +70,14 @@ export type { FauxWorkspace, FauxWorkspaceOptions } from './stubs/workspace.ts'
 
 export { drainStream } from './drain.ts'
 export type { DrainableStream } from './drain.ts'
+
+// —— 测试用脚本外壳驱动 ——
+
+export { attachShell, runShellScript } from './shell.ts'
+export type {
+  AttachShellOptions,
+  ShellHandle,
+  ShellScript,
+  ShellStep,
+  ShellSwitch,
+} from './shell.ts'

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import type { OwnedProcess } from '@magic/contracts'
+import type { OwnedProcess } from '@magic/protocol'
 import { latch, spawnMember, type ModelReply } from './run-work-coordination-fixture.ts'
 import { alive, stopRuntime, type StopRuntime } from './run-work-coordination-stop-fixture.ts'
 

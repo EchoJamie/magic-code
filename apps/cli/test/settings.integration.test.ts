@@ -1,14 +1,14 @@
 import { afterEach, expect, test } from 'bun:test'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createRecordsStore } from '@magic/data'
+import { createRecordsStore } from '@magic/engine'
 
-import { createSettings, type SettingsContext } from '@magic/host'
+import { createSettings, type SettingsContext } from '@magic/engine'
 
 import { cliGround } from './resident-cli-fixture.ts'
 import { nativeModelsDevCatalog } from './native-settings-fixture.ts'
-import type { SettingsAction } from '@magic/contracts'
-import type { ModelCatalogRow } from '@magic/contracts'
+import type { SettingsAction } from '@magic/protocol'
+import type { ModelCatalogRow } from '@magic/protocol'
 const cleanups: (() => void)[] = []
 afterEach(() => { while (cleanups.length) cleanups.pop()!() })
 function setup() {

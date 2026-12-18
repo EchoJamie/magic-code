@@ -31,7 +31,7 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
   const sockets = new Set<Duplex>()
   const traffic: Record<string, string> = { A: '', B: '', C: '' }
   const fixtures = new Map<string, ReturnType<typeof startFixture>>()
-  const httpMcp = Bun.spawn([process.execPath, join(import.meta.dir, '../../../packages/runtime/mcp/test/support/fake-http-server.ts')], {
+  const httpMcp = Bun.spawn([process.execPath, join(import.meta.dir, '../../../packages/agent-core/test/mcp/support/fake-http-server.ts')], {
     env: { HOME: sandbox.home, PATH: '/usr/bin:/bin', FAKE_MCP_HTTP_MODE: 'json' }, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore',
   })
   // 端口回执是**唯一的启动事实**——必须有上限：子进程崩了/慢了就永远等不到
@@ -85,7 +85,7 @@ test('两个真实终端共享 Engine；网络、工具与 MCP 环境隔离，�
     // 存在先于内容到达——负载下读到半截 JSON（实测：Unexpected EOF）。
     const probe = (kind: string) => `#!${process.execPath}\nimport {writeFileSync,renameSync} from 'node:fs'; const target=${JSON.stringify(join(sandbox.root, `${kind}-${label}.json`))}, temporary=target + '.part'; writeFileSync(temporary, JSON.stringify({cwd:process.cwd(),env:process.env})); renameSync(temporary, target);\n`
     writeFileSync(join(bin, 'env-probe'), probe('tool'), { mode: 0o755 })
-    writeFileSync(join(bin, 'mcp-probe'), probe('mcp') + `await import(${JSON.stringify(join(import.meta.dir, '../../../packages/runtime/mcp/test/support/fake-server.ts'))});\n`, { mode: 0o755 })
+    writeFileSync(join(bin, 'mcp-probe'), probe('mcp') + `await import(${JSON.stringify(join(import.meta.dir, '../../../packages/agent-core/test/mcp/support/fake-server.ts'))});\n`, { mode: 0o755 })
     const url = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`
     envs[label] = { PATH: bin + ':/usr/bin:/bin', MAGIC_LOCAL_API_KEY: label, MAGIC_WEB_API_KEY: label, WORK_MARK: label, NODE_EXTRA_CA_CERTS: cert,
       http_proxy: url, https_proxy: url, all_proxy: '', no_proxy: '', HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '', NO_PROXY: '' }

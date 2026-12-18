@@ -16,15 +16,15 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { KernelEvent } from '@magic/contracts'
+import type { KernelEvent } from '@magic/protocol'
 import type { FauxTurn } from '@magic/faux'
-import type { Assembly } from '../src/index.ts'
-import { attachShell } from '../src/shell.ts'
+import type { Assembly } from '@magic/engine'
+import { attachShell } from '@magic/faux'
 import { eventsOfKind, lastModel, makeStage, readDatabase } from './support.ts'
 import type { Stage } from './support.ts'
 
 /** 假服务器（真进程 · 官方 SDK 的服务器面）——与适配器用例同一个夹具。 */
-const FAKE_SERVER = join(import.meta.dir, '..', '..', '..', 'packages', 'runtime', 'mcp', 'test', 'support', 'fake-server.ts')
+const FAKE_SERVER = join(import.meta.dir, '..', '..', '..', 'packages', 'agent-core', 'test', 'mcp', 'support', 'fake-server.ts')
 
 /** 一块只用一次就删的目录（放日志、放「用户自己的进程」的脚本）。 */
 const scraps: string[] = []

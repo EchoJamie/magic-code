@@ -9,9 +9,9 @@
 import { describe, expect, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { CONFIG_FILE_NAME, MAGIC_DIR, apiKeyEnvVarOf, resolveMagicHome } from '@magic/contracts'
-import { ConfigError, describeConfig, loadConfig } from '../src/index.ts'
-import { loadPreferences } from '@magic/state'
+import { CONFIG_FILE_NAME, MAGIC_DIR, apiKeyEnvVarOf, resolveMagicHome } from '@magic/protocol'
+import { ConfigError, describeConfig, loadConfig } from '@magic/engine'
+import { loadPreferences } from '@magic/engine'
 import { magicAt, removeDir, tempDir, validConfig, writeConfig } from './tmp.ts'
 
 /** 家目录——注入值（契约层的展开函数不读环境，故由调用方给）。 */

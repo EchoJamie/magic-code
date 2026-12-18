@@ -17,10 +17,12 @@
  */
 
 import { describe, expect, test } from 'bun:test'
+import { join } from 'node:path'
+import { createBackgroundRuns, createCodingExtension, createWorkspaceService } from '@magic/coding'
 import type { FauxTurn } from '@magic/faux'
-import { attachShell } from '../src/index.ts'
-import type { ShellHandle } from '../src/shell.ts'
-import { eventsOfKind, lastModel, makeStage, readDatabase } from './support.ts'
+import { attachShell } from '@magic/faux'
+import type { ShellHandle } from '@magic/faux'
+import { DEFAULT_CODING_INJECTION, eventsOfKind, lastModel, makeStage, readDatabase } from './support.ts'
 
 /** 后台命令吐的那一行——回读输出文件与「模型看到了什么」都按它认。 */
 const MARK = 'BG_OUTPUT_MARK'
@@ -64,7 +66,18 @@ describe('后台那一形（全链）', () => {
         // ③ 由「跑完」那一条唤醒的那一轮
         { text: '看到后台跑完了' },
       ]
-      const assembly = stage.assemble({ turns })
+      const background = createBackgroundRuns({
+        dir: join(stage.root, 'bg'),
+        workspace: createWorkspaceService({ roots: [stage.workspace] }),
+      })
+      const assembly = stage.assemble({
+        turns,
+        coding: {
+          ...DEFAULT_CODING_INJECTION,
+          coding: createCodingExtension({ backgroundRuns: background }),
+          codingFactory: (extOpts) => createCodingExtension({ ...extOpts, backgroundRuns: background }),
+        },
+      })
       const shell = attachShell(assembly.shell)
 
       await shell.submit('起一条后台命令')
@@ -142,7 +155,18 @@ describe('后台那一形（全链）', () => {
         { text: '交了' },
         { text: '看到了' },
       ]
-      const assembly = stage.assemble({ turns })
+      const background = createBackgroundRuns({
+        dir: join(stage.root, 'bg'),
+        workspace: createWorkspaceService({ roots: [stage.workspace] }),
+      })
+      const assembly = stage.assemble({
+        turns,
+        coding: {
+          ...DEFAULT_CODING_INJECTION,
+          coding: createCodingExtension({ backgroundRuns: background }),
+          codingFactory: (extOpts) => createCodingExtension({ ...extOpts, backgroundRuns: background }),
+        },
+      })
       const shell = attachShell(assembly.shell)
 
       await shell.submit('把构建交出去')
@@ -171,7 +195,18 @@ describe('后台那一形（全链）', () => {
         // 停掉之后那一轮（唤醒模型的那一条）
         { text: '知道它停了' },
       ]
-      const assembly = stage.assemble({ turns })
+      const background = createBackgroundRuns({
+        dir: join(stage.root, 'bg'),
+        workspace: createWorkspaceService({ roots: [stage.workspace] }),
+      })
+      const assembly = stage.assemble({
+        turns,
+        coding: {
+          ...DEFAULT_CODING_INJECTION,
+          coding: createCodingExtension({ backgroundRuns: background }),
+          codingFactory: (extOpts) => createCodingExtension({ ...extOpts, backgroundRuns: background }),
+        },
+      })
       const shell = attachShell(assembly.shell)
 
       await shell.submit('起个服务')
@@ -183,8 +218,6 @@ describe('后台那一形（全链）', () => {
       expect(eventsOfKind(shell.events, 'exec.background.done').length).toBe(0)
 
       // —— 按 id 停（第五格） ——
-      const background = assembly.background
-      if (background === undefined) throw new Error('这次装配没接后台那一形')
       const stopped = await background.stop('bg-1')
       expect(stopped.ok).toBe(true)
 

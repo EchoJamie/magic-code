@@ -1,10 +1,12 @@
 import { expect, test } from 'bun:test'
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { KernelEvent, ModelRequest } from '@magic/contracts'
+import type { KernelEvent } from '@magic/protocol'
+import type { ModelRequest } from '@magic/agent-core'
 import { createFauxGateway, type FauxTurn } from '@magic/faux'
-import { createRecordsStore } from '@magic/data'
-import { attachShell, type Assembly } from '../src/index.ts'
+import { createRecordsStore } from '@magic/engine'
+import { attachShell } from '@magic/faux'
+import type { Assembly } from '@magic/engine'
 import { makeStage } from './support.ts'
 
 /** 按调用（名 ＋ 路径）取结果——并发与「扣下」都会让事件顺序不再等于调用顺序。 */

@@ -2,9 +2,10 @@
 import { EventEmitter } from 'node:events'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { SkillRef, UserInput } from '@magic/contracts'
-import { attachShell } from '../../src/index.ts'
-import type { Assembly, ShellHandle } from '../../src/index.ts'
+import type { InputRef, UserInput } from '@magic/protocol'
+import { attachShell } from '@magic/faux'
+import type { ShellHandle } from '@magic/faux'
+import type { Assembly } from '@magic/engine'
 import { assemblyTuiOptions } from '../../test/support.ts'
 import { makeStage } from '../../test/support.ts'
 import type { StageAssembleOptions } from '../../test/support.ts'
@@ -90,7 +91,7 @@ async function shoot(
 ): Promise<void> {
   const tty = new CaptureTty()
   const stdin = new FakeStdin()
-  const { runTui } = await import('@magic/shell')
+  const { runTui } = await import('@magic/tui')
 
   const handle = await runTui({
     ...(await assemblyTuiOptions(assembly)),
@@ -127,7 +128,7 @@ async function shoot(
  */
 function checkShot(out: string, name: string, workspace: string, home: string): void {
   const run = Bun.spawnSync({
-    cmd: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts'), '--check'],
+    cmd: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts'), 'doctor', '--workspace', workspace],
     cwd: workspace,
     env: { ...process.env, HOME: home, FORCE_COLOR: '0' },
   })
@@ -151,9 +152,9 @@ export async function explicitFrame(out: string): Promise<void> {
     ).replace(/\/SKILL\.md$/, '')
 
     const assembly = stage.assemble({ turns: [{ text: '照它做，先数页数。' }] } satisfies StageAssembleOptions)
-    const skills: readonly SkillRef[] = [{ name: 'pdf', path }]
+    const refs: readonly InputRef[] = [{ kind: 'skill', name: 'pdf', source: path, at: 0, marker: '/pdf' }]
 
-    await shoot(assembly, { text: '把这份 PDF 处理一下', skills, ref: 'draft-1' }, '本次使用技能', out, 'explicit')
+    await shoot(assembly, { text: '/pdf 把这份 PDF 处理一下', refs, ref: 'draft-1' }, '本次使用技能', out, 'explicit')
   } finally {
     stage.dispose()
   }
@@ -176,7 +177,13 @@ export async function missingFrame(out: string): Promise<void> {
 
     const assembly = stage.assemble({ turns: [{ text: '（这一轮不该发生）' }] } satisfies StageAssembleOptions)
 
-    await shoot(assembly, { text: '照它做', skills: [{ name: 'doomed', path: dir }], ref: 'draft-bad' }, '没送出', out, 'missing')
+    await shoot(
+      assembly,
+      { text: '/doomed 照它做', refs: [{ kind: 'skill', name: 'doomed', source: dir, at: 0, marker: '/doomed' }], ref: 'draft-bad' },
+      '没送出',
+      out,
+      'missing',
+    )
   } finally {
     stage.dispose()
   }

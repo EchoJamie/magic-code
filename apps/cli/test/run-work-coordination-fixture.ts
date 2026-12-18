@@ -2,17 +2,17 @@
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { Command, KernelEvent } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import { createShell } from '@magic/shell'
-import { connectManager } from '@magic/host'
-import { type ExecutorLauncher } from '@magic/host'
+import type { Command, KernelEvent } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { createShell } from '@magic/tui'
+import { connectManager } from '@magic/tui'
+import type { ExecutorLauncher } from '@magic/engine'
 import { createAgentLauncher } from './executor-test-channel.ts'
-import { startManager } from '@magic/host'
-import { runPathsOf } from '@magic/host'
+import { startManager } from '@magic/engine'
+import { runPathsOf } from '@magic/tui'
 import { terminalOptions } from '../src/run/terminal.ts'
 import { isTitleModelCall } from './ui/fixture.ts'
-import { loadConfig } from '@magic/state'
+import { DEFAULT_CODING_INJECTION } from './support.ts'
 import { magicAt, removeDir, tempDir } from './tmp.ts'
 
 export type ModelReply = ({ readonly text: string } | { readonly tool: string; readonly args: Record<string, unknown> } | { readonly tools: readonly { readonly tool: string; readonly args: Record<string, unknown> }[] }) & { readonly finish?: string; readonly usage?: Record<string, number>; readonly httpStatus?: number; readonly malformed?: true }
@@ -132,7 +132,7 @@ export async function collaborationRuntime(
   }))
   const paths = runPathsOf(magic, tmpdir())
   const launcher = options.launch ?? createAgentLauncher()
-  const started = await startManager({ paths, magic, launch: { spawn(request) {
+  const started = await startManager({ paths, magic, coding: DEFAULT_CODING_INJECTION, launch: { spawn(request) {
     const child = launcher.spawn({ ...request })
     agentStarts.push({ gen: request.gen, session: request.session, at: Date.now() })
     child.onExit(reason => agentExits.push({ gen: request.gen, at: Date.now(), reason }))
@@ -148,7 +148,7 @@ export async function collaborationRuntime(
     manager.stop('连接失败'); await manager.waitUntilExit(); store.close(); server.stop(true); removeDir(root)
     throw new Error('客户端连不上管理者')
   }
-  const terminal = (await terminalOptions({ client, cwd: workspace, magic, loaded: loadConfig({ path: configPath, magic }) }))
+  const terminal = (await terminalOptions({ client, magic }))
   const transport = terminal.transport
   const shell = createShell({ ...transport, send(command) { commands.push(command); transport.send(command) } }, terminal)
   terminal.onGone?.(() => shell.hostGone())
@@ -201,7 +201,7 @@ export async function collaborationRuntime(
       if (another === undefined) throw new Error('第二个 TUI 连不上同一管理者')
       const commands: Command[] = []
       const events: KernelEvent[] = []
-      const options = (await terminalOptions({ client: another, cwd: workspace, magic, loaded: loadConfig({ path: configPath, magic }), session: session()! }))
+      const options = (await terminalOptions({ client: another, magic, session: session()! }))
       const transport = options.transport
       const shell = createShell({ ...transport, send(command) { commands.push(command); transport.send(command) } }, options)
       options.onGone?.(() => shell.hostGone())

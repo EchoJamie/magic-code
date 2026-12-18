@@ -27,14 +27,8 @@ function put(where: string, relative: string, text: string): string {
   return path
 }
 
-describe('真 CLI 帧 · `--check` 那一行', () => {
-  /**
-   * ⚠️ **显式超时**（U41 补）：这一条起的是**真 CLI 子进程**（冷启动 ＋ 全链装配），
-   * 而全量跑是上百个文件并发——挂钟抖动下 5 秒的缺省判据会偶发不够
-   *（实测：一次全量跑里这一条红、单跑与重跑都绿；同一条在基线上也是 5 秒判据）。
-   * 它钉的是**输出内容**，不是启动速度——放宽挂钟不改判据。
-   */
-  test('报「有几份、都是什么来源」；没进来的那几条一并列出来', async () => {
+describe('真 CLI 帧 · doctor 项目规约诊断', () => {
+  test('报「有几份、有多少 error」；没进来的那几条一并列出来', async () => {
     const home = tempDir('magic-cli-rules-')
     mkdirSync(join(home, '.magic'), { recursive: true })
     writeConfig(join(home, '.magic'), validConfig({ dataDir: join(home, 'data') }))
@@ -44,7 +38,7 @@ describe('真 CLI 帧 · `--check` 那一行', () => {
       put(home, '.magic/rules/one.md', '一条原生规则')
       put(home, '.magic/rules/bad.md', '---\npaths:\n  - "src/{a,}/**"\n---\n读不懂的')
 
-      const proc = Bun.spawn([process.execPath, CLI, '--check'], {
+      const proc = Bun.spawn([process.execPath, CLI, 'doctor'], {
         cwd: home,
         env: { ...process.env, HOME: home, FORCE_COLOR: '0' },
         stdout: 'pipe',
@@ -53,11 +47,7 @@ describe('真 CLI 帧 · `--check` 那一行', () => {
       const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
 
       expect(exitCode).toBe(0)
-      expect(stdout).toContain('项目规约　')
-      expect(stdout).toContain('目录规约 1')
-      expect(stdout).toContain('原生规则 1')
-      // 没进来的那几条**一条一行**列在下面（堆成一句长跑会横着冲出屏幕）
-      expect(stdout).toContain('有 1 条没进来')
+      expect(stdout).toContain('项目规约：2 份文档，1 条 error')
       expect(stdout).toContain('大括号里有一项是空的')
     } finally {
       removeDir(home)
@@ -65,8 +55,6 @@ describe('真 CLI 帧 · `--check` 那一行', () => {
   }), { timeout: 20_000 }
 
   test('目录读不动：**具体是哪一处、为什么**照说（不是「规约太多」那种含糊话）', async () => {
-    // 四轮退回：停批的触发有三种（份数 / 总量到顶 · 目录读不动 · 层级太深），三类共用
-    // 回执那一句「没读完整」——**是哪一种由这一屏说**，用户照着它去改。
     const home = tempDir('magic-cli-rules-')
     mkdirSync(join(home, '.magic'), { recursive: true })
     writeConfig(join(home, '.magic'), validConfig({ dataDir: join(home, 'data') }))
@@ -76,7 +64,7 @@ describe('真 CLI 帧 · `--check` 那一行', () => {
       put(home, '.magic/rules/locked/required.md', '读不动的那一份')
       chmodSync(locked, 0)
 
-      const proc = Bun.spawn([process.execPath, CLI, '--check'], {
+      const proc = Bun.spawn([process.execPath, CLI, 'doctor'], {
         cwd: home,
         env: { ...process.env, HOME: home, FORCE_COLOR: '0' },
         stdout: 'pipe',
@@ -85,9 +73,8 @@ describe('真 CLI 帧 · `--check` 那一行', () => {
       const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
 
       expect(exitCode).toBe(0)
-      expect(stdout).toContain('项目规约　无（') // 一份都没能进来
-      expect(stdout).toContain('有 1 条没进来')
-      expect(stdout).toContain('目录读不动') // **具体缘由**：哪一处、为什么（不是「多到装不下」）
+      expect(stdout).toContain('项目规约：0 份文档，1 条 error')
+      expect(stdout).toContain('目录读不动')
       expect(stdout).toContain('locked')
     } finally {
       chmodSync(locked, 0o700)
@@ -95,13 +82,13 @@ describe('真 CLI 帧 · `--check` 那一行', () => {
     }
   })
 
-  test('一份规约都没有时明说「怎么才有」——不留白让人以为是漏配', async () => {
+  test('一份规约都没有时如实报 0 份', async () => {
     const home = tempDir('magic-cli-rules-')
     mkdirSync(join(home, '.magic'), { recursive: true })
     writeConfig(join(home, '.magic'), validConfig({ dataDir: join(home, 'data') }))
 
     try {
-      const proc = Bun.spawn([process.execPath, CLI, '--check'], {
+      const proc = Bun.spawn([process.execPath, CLI, 'doctor'], {
         cwd: home,
         env: { ...process.env, HOME: home, FORCE_COLOR: '0' },
         stdout: 'pipe',
@@ -110,7 +97,7 @@ describe('真 CLI 帧 · `--check` 那一行', () => {
       const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
 
       expect(exitCode).toBe(0)
-      expect(stdout).toContain('项目规约　无（')
+      expect(stdout).toContain('项目规约：0 份文档')
     } finally {
       removeDir(home)
     }

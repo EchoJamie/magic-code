@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
-import { createCollaborationActions } from '@magic/host'
-import type { WorkCoordinationRequest } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
+import { createCollaborationActions } from '@magic/engine'
+import type { WorkCoordinationRequest } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
 import { removeDir, tempDir } from './tmp.ts'
 
 test('首次派生模型预检失败不登记 worker；修正后 spawn 只登记和启动一次', async () => {

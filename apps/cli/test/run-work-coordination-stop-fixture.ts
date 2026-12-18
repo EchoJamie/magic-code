@@ -1,19 +1,20 @@
 /** 停止回环专用：生产 manager/launcher/executor，进程内原始消息连接的顺序屏障。 */
-import { readRuns } from '@magic/host'
+import { readRuns } from '@magic/engine'
 import { createHash } from 'node:crypto'
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { Command, KernelEvent, OwnedProcess } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import { createShell } from '@magic/shell'
-import { loadConfig } from '@magic/state'
-import { connectManager } from '@magic/host'
+import type { Command, KernelEvent, OwnedProcess } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { createShell } from '@magic/tui'
+import { connectManager } from '@magic/tui'
 import { createAgentLauncher } from './executor-test-channel.ts'
-import { startManager } from '@magic/host'
-import { runPathsOf } from '@magic/host'
+import { startManager } from '@magic/engine'
+import { runPathsOf } from '@magic/tui'
 import { terminalOptions } from '../src/run/terminal.ts'
-import type { ExecutorToManager, ManagerToExecutor, Link } from '@magic/host'
+import type { ExecutorToManager, ManagerToExecutor } from '@magic/protocol'
+import type { Link } from '@magic/tui'
+import { DEFAULT_CODING_INJECTION } from './support.ts'
 import { magicAt, removeDir, tempDir } from './tmp.ts'
 import { callKindOf, type HttpCall, type ModelReply } from './run-work-coordination-fixture.ts'
 
@@ -61,7 +62,7 @@ export async function stopRuntime(name: string, respond: (call: HttpCall) => Mod
   }))
   const paths = runPathsOf(magic, tmpdir())
   const launcher = createAgentLauncher()
-  const started = await startManager({ paths, magic, stopGraceMs: 3000, stopKillMs: 1000, launch: { spawn(request) {
+  const started = await startManager({ paths, magic, coding: DEFAULT_CODING_INJECTION, stopGraceMs: 3000, stopKillMs: 1000, launch: { spawn(request) {
     const row: Launch = { gen: request.gen, tokenHash: tokenHash(request.executionId), session: request.session, owned: [] }
     launches.push(row)
     let holdRequest = false, holdControl = false
@@ -112,7 +113,7 @@ export async function stopRuntime(name: string, respond: (call: HttpCall) => Mod
   const stops: { session: string; scope: string }[] = []
   const innerStop = client.stop.bind(client)
   client.stop = (session, scope) => { stops.push({ session, scope: String(scope) }); return innerStop(session, scope) }
-  const terminal = (await terminalOptions({ client, cwd: workspace, magic, loaded: loadConfig({ path: configPath, magic }) }))
+  const terminal = (await terminalOptions({ client, magic }))
   const shell = createShell({ ...terminal.transport, send(command) { commands.push(command); terminal.transport.send(command) } }, terminal)
   terminal.onGone?.(() => shell.hostGone())
   client.onEvent(event => {

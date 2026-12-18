@@ -180,13 +180,12 @@ export function assemble(options: AssembleOptions): Assembly {
     : workspaceOf(loaded, options.cwd, options.explicitWorkspace, codingInjection)
 
   const activeRoots = new Map<SessionId, string | null>()
-  const currentActiveRoot = (): string | undefined => {
-    const sid = chain?.session
+  const currentActiveRoot = (sid: SessionId | undefined = chain?.session): string | undefined => {
     if (sid !== undefined) {
       const tracked = activeRoots.get(sid)
       if (tracked !== undefined) return tracked ?? undefined
     }
-    const candidate = options.activeWorktreeRoot ?? savedAgent?.worktreePath
+    const candidate = options.activeWorktreeRoot ?? (sid === undefined || sid === startup ? savedAgent?.worktreePath : undefined)
     return candidate !== undefined && existsSync(candidate) ? candidate : undefined
   }
 
@@ -461,6 +460,7 @@ export function assemble(options: AssembleOptions): Assembly {
       chain = previous
       return previous
     }
+    const initialActiveRoot = currentActiveRoot(session)
     const opened = createAgentSession({
       session,
       magic,
@@ -475,6 +475,7 @@ export function assemble(options: AssembleOptions): Assembly {
       recordsStore,
       workspace,
       isolation: createSessionIsolation(session),
+      ...(initialActiveRoot === undefined ? {} : { activeWorktreeRoot: initialActiveRoot }),
       sudoAuth: options.sudoAuth,
       sink,
       now,
@@ -726,6 +727,7 @@ export function assemble(options: AssembleOptions): Assembly {
       const primaryRoot = workspace.defaultRoot()
       const sid = targetSession ?? chain?.session ?? ''
       if (sid === '') {
+        chain?.setActiveRoot(null)
         emitGitState(true)
         sink.emit(stampOrEphemeral('worktree.catalog', {
           primaryRoot,
@@ -757,6 +759,7 @@ export function assemble(options: AssembleOptions): Assembly {
         return
       }
       activeRoots.set(sid, null)
+      chains.get(sid)?.setActiveRoot(null)
       emitGitState(true)
       const bgs = prevRoot !== primaryRoot ? bgRunningInside(prevRoot) : []
       const note = bgs.length > 0
@@ -882,6 +885,15 @@ export function assemble(options: AssembleOptions): Assembly {
           const next = rec.reconcile.activeRoot
           if (next !== primaryRoot) {
             activeRoots.set(startup, next)
+            const target = chains.get(startup)
+            if (target !== undefined) {
+              try {
+                target.setActiveRoot(next)
+              } catch {
+                target.setActiveRoot(null)
+                activeRoots.set(startup, null)
+              }
+            }
           }
           fallbackNotice = rec.reconcile.fallbackReason
         }

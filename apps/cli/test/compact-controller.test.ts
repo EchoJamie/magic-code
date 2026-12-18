@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test'
 import { notesFixture } from './notes-support.ts'
-import type { KernelEvent, ModelGateway } from '@magic/contracts'
-import { createCompactController } from '@magic/host'
+import type { KernelEvent } from '@magic/protocol'
+import type { ModelGateway } from '@magic/agent-core'
+import { createCompactController } from '@magic/engine'
 
 function held(base: ModelGateway) {
   let release!: () => void

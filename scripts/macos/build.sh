@@ -13,7 +13,7 @@ VERSION="$(python3 -c 'import json; print(json.load(open("package.json"))["versi
 DMG="$OUTPUT/$NAME-$VERSION-arm64.dmg"
 PROTOCOL="$(python3 - <<'PY'
 import re, pathlib, sys
-source = pathlib.Path('packages/contracts/src/conversation/native.ts').read_text()
+source = pathlib.Path('packages/protocol/src/conversation/native.ts').read_text()
 print(re.search(r'NATIVE_PROTOCOL = ([0-9]+)', source).group(1))
 PY
 )"
@@ -31,7 +31,7 @@ trap cleanup EXIT
 # 输入清单仅用于本次同版检查，构建后清理。
 python3 - "$TEMP/inputs.json" <<'PY'
 import hashlib, json, pathlib, sys
-patterns = ['packages/*/src/**/*', 'packages/*/package.json', 'packages/*/*/src/**/*', 'packages/*/*/package.json', 'apps/*/src/**/*', 'apps/*/package.json', 'apps/macos/MagicCode/**/*',
+patterns = ['packages/*/src/**/*', 'packages/*/package.json', 'packages/*/voice/*.swift', 'packages/*/voice/Info.plist', 'apps/*/src/**/*', 'apps/*/package.json', 'apps/macos/MagicCode/**/*',
             'apps/macos/MagicCode.xcodeproj/**/*', 'skills/**/*', 'scripts/macos/build*', 'scripts/check-bun-version.sh', 'patches/*.patch',
             '.bun-version', '.tool-versions', 'bun.lock', 'package.json', 'tsconfig.json', 'bunfig.toml']
 inputs = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for pattern in patterns for p in pathlib.Path('.').glob(pattern) if p.is_file()}

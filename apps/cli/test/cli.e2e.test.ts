@@ -1,9 +1,8 @@
-/** CLI 真子进程：help/version/离线 check 不启动 App，不开库或运行外部工具。 */
+/** CLI 真子进程：help/version/doctor 不启动服务、不开库或运行 MCP 工具，退役参数拒绝。 */
 
 import { describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createRecordsStore } from '@magic/data'
 import { removeDir, tempDir, validConfig, writeConfig } from './tmp.ts'
 
 import { cliGround } from './resident-cli-fixture.ts'
@@ -11,7 +10,7 @@ import { cliGround } from './resident-cli-fixture.ts'
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts')
 
 describe('resident-cli 短路径与终端接回参数', () => {
-  test('help/version 无需可用配置或 App，离线 check 不执行 MCP 或创建库', async () => {
+  test('help/version 无需可用配置或 App，doctor 不执行 MCP 或创建库', async () => {
     const g = cliGround()
     try {
       mkdirSync(join(g.home, '.magic'))
@@ -28,7 +27,7 @@ describe('resident-cli 短路径与终端接回参数', () => {
         forbidden: { command: process.execPath, args: ['-e', `await Bun.write(${JSON.stringify(marker)}, "started")`] },
       } } })
       writeFileSync(config, body)
-      expect((await run(g.home, '--check')).exitCode).toBe(0)
+      expect((await run(g.home, 'doctor')).exitCode).toBe(0)
       expect(existsSync(marker)).toBe(false)
       expect(existsSync(join(g.dataDir, 'records.db'))).toBe(false)
       expect(existsSync(join(g.home, '.magic/run'))).toBe(false)
@@ -36,27 +35,29 @@ describe('resident-cli 短路径与终端接回参数', () => {
 
       const prefs = join(g.home, '.magic/preferences.json')
       writeFileSync(prefs, JSON.stringify({ inputMode: 'queue', motion: { style: 'dots' } }))
-      const validPrefsCheck = await run(g.home, '--check')
+      const validPrefsCheck = await run(g.home, 'doctor')
       expect(validPrefsCheck.exitCode).toBe(0)
       expect(validPrefsCheck.stdout).toContain(prefs)
 
       writeFileSync(prefs, '{bad json')
-      const badPrefsCheck = await run(g.home, '--check')
+      const badPrefsCheck = await run(g.home, 'doctor')
       expect(badPrefsCheck.exitCode).toBe(1)
-      expect(badPrefsCheck.stderr).toContain('preferences.json')
+      expect(badPrefsCheck.stdout).toContain('preferences.json')
     } finally { g.close() }
   })
 
-  test('终端请求 UUID 缺失、非法或用于离线路径时直接拒绝', async () => {
+  test('已退役标志（--check/--script/--settings/--open-request）均明确拒绝', async () => {
     const home = tempDir('magic-cli-')
     try {
       for (const argv of [
-        ['--open-request'], ['--open-request', 'not-a-uuid'],
-        ['--open-request', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', '--check'],
+        ['--check'],
+        ['--script', 'nope.json'],
+        ['--settings'],
+        ['--open-request', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'],
       ]) {
         const result = await run(home, ...argv)
         expect(result.exitCode).toBe(1)
-        expect(result.stderr).toContain('--open-request')
+        expect(result.stderr).toContain('不认得的参数')
       }
     } finally { removeDir(home) }
   })
@@ -114,7 +115,7 @@ describe('入口 magic', () => {
         expect(result.stdout).toBe(results[0]!.stdout)
         expect(result.stdout).toContain('magic —— 软件工程智能体')
         expect(result.stdout).toContain('magic [选项]')
-        expect(result.stdout).toContain('--script <file>')
+        expect(result.stdout).toContain('magic doctor')
         expect(result.stdout).toContain('示例：')
       }
     } finally {
@@ -148,35 +149,35 @@ describe('入口 magic', () => {
     }
   })
 
-    test('配置坏了——报「配置有问题」并退 1', async () => {
+    test('配置坏了——doctor 报配置错误并退 1', async () => {
     const home = tempDir('magic-cli-')
     try {
       mkdirSync(join(home, '.magic'), { recursive: true })
       writeFileSync(join(home, '.magic', 'config.json'), '{ 这不是 JSON }', 'utf8')
 
-      const result = await run(home, '--check')
+      const result = await run(home, 'doctor')
 
       expect(result.exitCode).toBe(1)
-      expect(result.stderr).toContain('配置有问题')
-      expect(result.stderr).toContain('config.json')
+      expect(result.stdout).toContain('配置错误')
+      expect(result.stdout).toContain('config.json')
     } finally {
       removeDir(home)
     }
   })
 
-    test('还没有配置——不报「配置有问题」（首次运行要能进入接入流程）', async () => {
+    test('还没有配置——doctor 正常返回 0 而不报配置错误', async () => {
     const home = tempDir('magic-cli-')
     try {
-      const result = await run(home)
+      const result = await run(home, 'doctor')
 
+      expect(result.exitCode).toBe(0)
       expect(result.stderr).not.toContain('配置有问题')
     } finally {
       removeDir(home)
     }
   })
 
-  test('离线检查——配置如实报告，数据落点不创建', async () => {
-    // dataDir 用**加载器展开得了的**写法的反面也用上：这里直接给绝对路径
+  test('doctor 诊断——配置如实报告，数据落点不创建', async () => {
     const { home, dataDir } = (() => {
       const home = tempDir('magic-cli-')
       mkdirSync(join(home, '.magic'), { recursive: true })
@@ -186,30 +187,17 @@ describe('入口 magic', () => {
     })()
 
     try {
-      // 无参现在是「起真外壳」（要 TTY，测试跑不了）——自检改由 `--check` 触发
-      const result = await run(home, '--check')
+      const result = await run(home, 'doctor')
 
       expect(result.stderr).toBe('')
       expect(result.exitCode).toBe(0)
-      expect(result.stdout).toContain('离线配置检查')
-      expect(result.stdout).toContain(dataDir)
-      // 模型名与「key 来处」都在自检里；key 本身不在（密钥纪律）
+      expect(result.stdout).toContain(`数据落点：${realpathSync(dataDir)}`)
       expect(result.stdout).toContain('MiniMax-M3')
       expect(result.stdout).toContain('key 取自配置文件')
       expect(result.stdout).not.toContain('sk-test-not-a-real-key')
-      // 外壳位如实交代（真外壳归 U09）
-      expect(result.stdout).toContain('外部工具　未连接（离线检查）')
-      // 工具集：**从契约的冻结行现取**（第 18 轮补锚——此行曾写死「exec（阶段 1 唯一工具）」，
-      // 工具集 v1 到站后它成了假话）；七件按表的次序
-      expect(result.stdout).not.toContain('工具集')
-
-      // 会话（U27 · 随批小修 6）：无会话是**常态**（D5：启动＝新会话，空手打开）——
-      // 回执得说人话。**未处理的值不许印出来**：此前这里印的是字面 `undefined`（验收装置的瑕疵）。
-      // 「整份回执里没有 `undefined`」是**跨行**的判据——将来哪一行再漏一个未处理值，这条也拦得住。
-      expect(result.stdout).not.toContain('会话请求')
+      expect(result.stdout).toContain('外部工具：')
       expect(result.stdout).not.toContain('undefined')
 
-      // 离线只读：库与 blob 目录都不创建
       expect(existsSync(join(dataDir, 'records.db'))).toBe(false)
       expect(existsSync(join(dataDir, 'blobs'))).toBe(false)
     } finally {
@@ -217,14 +205,7 @@ describe('入口 magic', () => {
     }
   })
 
-
-  test('**坏根**退 1 且是「配置有问题：」一行话——不是三段内部栈', async () => {
-    // 由头（本轮实测）：`workspaceRoots` 是**用户手写在配置文件里**的东西——路径打错
-    // 一个字母就是配置事故。而执行域抛的是普通 `Error`（它不该认识 `ConfigError`），
-    // 裸抛出去用户拿到的是「一句 error: ＋ 三段栈」，栈里还写着给开发者看的设计出处。
-    // 故装配根转一道（`openWorkspace`），入口那条一行话的通道才接得上。
-    //
-    // ⚠️ **这条是守护**：倒回「裸抛」它当场红（`配置有问题：` 不见了、`at ` 栈出来）。
+  test('坏工作区根——doctor 退 1 且清楚定位，不是内部栈', async () => {
     const home = tempDir('magic-cli-')
     mkdirSync(join(home, '.magic'), { recursive: true })
     writeConfig(
@@ -233,28 +214,13 @@ describe('入口 magic', () => {
     )
 
     try {
-      const result = await run(home, '--check')
+      const result = await run(home, 'doctor')
 
       expect(result.exitCode).toBe(1)
-      expect(result.stderr).toContain('配置有问题：')
-      expect(result.stderr).toContain('工作区根须是绝对路径')
-      expect(result.stderr).toContain('第 1 条') // 多条根下用户得知道改哪一行
-      // 栈是「说成程序异常」的样子——这一行把「报得有人看得懂」钉住
+      expect(result.stdout).toContain('工作区：错误')
+      expect(result.stdout).toContain('工作区根须是绝对路径')
+      expect(result.stdout).toContain('第 1 条')
       expect(result.stderr).not.toContain('at normalizeRoot')
-      expect(result.stdout).toBe('') // 自检一步都没走完，别印半份
-    } finally {
-      removeDir(home)
-    }
-  })
-
-  test('`--script` 指向不存在的文件——退 1 并点名', async () => {
-    const { home } = stageWithConfig()
-
-    try {
-      const result = await run(home, '--script', join(home, 'nope.json'))
-
-      expect(result.exitCode).toBe(1)
-      expect(result.stderr).toContain('脚本文件不存在')
     } finally {
       removeDir(home)
     }
@@ -268,12 +234,11 @@ describe('夹具沙箱化（D24）', () => {
 
     try {
       expect(first.dataDir).not.toBe(second.dataDir)
-      // 第几遍跑、之前跑过什么版本，都不该改这一遍的颜色
       for (const sandbox of [first, second]) {
-        const result = await run(sandbox.home, '--check')
+        const result = await run(sandbox.home, 'doctor')
 
         expect(result.exitCode).toBe(0)
-        expect(existsSync(join(sandbox.dataDir, 'records.db'))).toBe(false) // 只读检查不创建库
+        expect(existsSync(join(sandbox.dataDir, 'records.db'))).toBe(false)
       }
     } finally {
       removeDir(first.home)
@@ -302,53 +267,28 @@ function twoProviders(): Record<string, unknown> {
 }
 
 describe('入口 magic · 换模型的启动参数', () => {
-  test('自检报供应商表——几条、当前走哪条', async () => {
-    const { home, dataDir } = stageWithConfig(twoProviders())
+  test('doctor 报供应商表——几条、当前默认选中哪条', async () => {
+    const { home } = stageWithConfig(twoProviders())
 
     try {
-      const result = await run(home, '--check')
+      const result = await run(home, 'doctor')
 
       expect(result.exitCode).toBe(0)
-      expect(result.stdout).toContain('供应商表　2 条——alpha（alpha） · beta（beta）')
-      expect(result.stdout).toContain('当前走 alpha')
+      expect(result.stdout).toContain('供应商（2）：')
+      expect(result.stdout).toContain('alpha:')
+      expect(result.stdout).toContain('beta:')
+      expect(result.stdout).toContain('默认选中：alpha/alpha-1')
       expect(result.stdout).not.toContain('sk-alpha-key12')
-      void dataDir
     } finally {
       removeDir(home)
     }
   })
 
-  test('`--provider` 开局选中另一条——自检里如实说「本次走」', async () => {
+  test('不认识的档位——退 1，缘由点名可选档位', async () => {
     const { home } = stageWithConfig(twoProviders())
 
     try {
-      const result = await run(home, '--check', '--model', 'cantrip')
-
-      expect(result.exitCode).toBe(0)
-      expect(result.stdout).toContain('—— 本次走 beta（beta-1）')
-      expect(result.stdout).toContain('当前走 beta（beta-1）')
-    } finally {
-      removeDir(home)
-    }
-  })
-
-  test('`--provider` 单给时取该条目的默认模型；`--model` 可单独用（同条目换模型）', async () => {
-    const { home } = stageWithConfig(twoProviders())
-
-    try {
-      const byModel = await run(home, '--check', '--model', 'spell')
-      expect(byModel.exitCode).toBe(0)
-      expect(byModel.stdout).toContain('—— 本次走 alpha（alpha-1）')
-    } finally {
-      removeDir(home)
-    }
-  })
-
-  test('不认识的条目——退 1，缘由点名已注册的（打错字当场看得见有哪些）', async () => {
-    const { home } = stageWithConfig(twoProviders())
-
-    try {
-      const result = await run(home, '--check', '--model', 'betta')
+      const result = await run(home, '--model', 'betta')
 
       expect(result.exitCode).toBe(1)
       expect(result.stderr).toContain('--model 只能选择 cantrip / spell / arcane')
@@ -357,11 +297,11 @@ describe('入口 magic · 换模型的启动参数', () => {
     }
   })
 
-  test('选项缺值——退 1（`--provider --check` 这类笔误不被当成名字）', async () => {
+  test('选项缺值——退 1（`--model` 后面紧跟标志不被当成档位名）', async () => {
     const { home } = stageWithConfig(twoProviders())
 
     try {
-      const result = await run(home, '--model', '--check')
+      const result = await run(home, '--model', '--debug')
 
       expect(result.exitCode).toBe(1)
       expect(result.stderr).toContain('--model 缺值')
@@ -370,14 +310,15 @@ describe('入口 magic · 换模型的启动参数', () => {
     }
   })
 
-  test('帮助列出启动选项，脚本格式指向 README', async () => {
+  test('帮助列出启动选项与子命令', async () => {
     const home = tempDir('magic-cli-')
     try {
       const result = await run(home, '--help')
 
       expect(result.stdout).not.toContain('--provider')
       expect(result.stdout).toContain('--model <tier>')
-      expect(result.stdout).toContain('README.md「脚本（--script）」')
+      expect(result.stdout).toContain('magic cluster')
+      expect(result.stdout).toContain('magic engine status|start|stop')
     } finally {
       removeDir(home)
     }
@@ -408,66 +349,17 @@ describe('入口 magic · 接续（`resume` · 恢复入口）', () => {
     }
   })
 
-  test('`--check resume` 只展示请求，不装载会话', async () => {
-    const { home, dataDir } = stageWithConfig()
-
-    // 库里先**真**有一条会话（会话是**首写即建**的，D5——不写库＝不在库里）
-    const store = createRecordsStore({ dataDir, workspace: [home] })
-    store.setSessionTitle('s-picked-by-user', '真有一条', Date.now())
-    store.close()
-
-    try {
-      const result = await run(home, '--check', 'resume', 's-picked-by-user')
-
-      expect(result.stderr).toBe('')
-      expect(result.exitCode).toBe(0)
-      expect(result.stdout).toContain('s-picked-by-user')
-      // 空手那条话不出现——这次**有**会话（用户点了名）
-      expect(result.stdout).not.toContain('还没有会话')
-    } finally {
-      removeDir(home)
-    }
-  })
-
-    test('离线检查报告无记录，也不创建同名会话', async () => {
+  test('选项缺值——退 1（`resume` 缺 id 或紧跟开关）', async () => {
     const { home } = stageWithConfig()
 
     try {
-      const result = await run(home, '--check', 'resume', 's-typo')
+      const missing = await run(home, 'resume')
+      expect(missing.exitCode).toBe(1)
+      expect(missing.stderr).toContain('resume 缺值')
 
-      expect(result.exitCode).toBe(0)
-      expect(result.stdout).toContain('s-typo（未找到保存记录）')
-      expect(existsSync(join(home, 'data/records.db'))).toBe(false)
-    } finally {
-      removeDir(home)
-    }
-  })
-
-  test('--check 可读归档状态，不恢复或改写记录', async () => {
-    const { home, dataDir } = stageWithConfig()
-    const store = createRecordsStore({ dataDir, workspace: [home] })
-    store.setSessionTitle('archived-work', '原记录', Date.now())
-    store.setSessionArchived('archived-work', true)
-    store.close()
-    const database = join(dataDir, 'records.db')
-    const before = readFileSync(database)
-    try {
-      const result = await run(home, 'resume', 'archived-work', '--check')
-      expect(result.exitCode).toBe(0)
-      expect(result.stdout).toContain('已归档；需明确恢复后才能接回')
-      expect(readFileSync(database)).toEqual(before)
-      expect(existsSync(join(dataDir, 'run'))).toBe(false)
-    } finally { removeDir(home) }
-  })
-
-  test('选项缺值——退 1（`resume --check` 这类笔误不被当成 id）', async () => {
-    const { home } = stageWithConfig()
-
-    try {
-      const result = await run(home, 'resume', '--check')
-
-      expect(result.exitCode).toBe(1)
-      expect(result.stderr).toContain('resume 缺值')
+      const flag = await run(home, 'resume', '--debug')
+      expect(flag.exitCode).toBe(1)
+      expect(flag.stderr).toContain('resume 缺值')
     } finally {
       removeDir(home)
     }
@@ -490,7 +382,7 @@ describe('入口 magic · 已移除的 `--allow-all`', () => {
   test('传入 `--allow-all` 是坏参数', async () => {
     const home = tempDir('magic-cli-')
     try {
-      const result = await run(home, '--allow-all', '--check')
+      const result = await run(home, '--allow-all')
       expect(result.exitCode).toBe(1)
       expect(result.stderr).toContain('不认得的参数「--allow-all」')
     } finally {

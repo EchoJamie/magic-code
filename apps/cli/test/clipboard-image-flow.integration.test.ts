@@ -5,10 +5,10 @@
 import { describe, expect, test } from 'bun:test'
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import type { KernelEvent } from '@magic/contracts'
-import { prepareClipboardImage, saveImageFile } from '@magic/client'
-import { createShell } from '@magic/shell'
-import { attachShell } from '../src/index.ts'
+import type { KernelEvent } from '@magic/protocol'
+import { prepareClipboardImage, saveImageFile } from '@magic/tui'
+import { createShell } from '@magic/tui'
+import { attachShell } from '@magic/faux'
 import { makeStage } from './support.ts'
 
 const PNG = new Uint8Array(

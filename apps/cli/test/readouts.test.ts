@@ -19,14 +19,16 @@
 import { describe, expect, test } from 'bun:test'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import type { EventStamper, KernelEvent, ModelGateway } from '@magic/contracts'
+import type { EventStamper, ModelGateway } from '@magic/agent-core'
+import type { KernelEvent } from '@magic/protocol'
 import { createFauxGateway } from '@magic/faux'
-import { assemble, attachShell, loadConfig } from '../src/index.ts'
+import { assemble, loadConfig } from '@magic/engine'
+import { attachShell } from '@magic/faux'
 // 接线取件（照 `model-switch.test.ts` 取 `scriptOptions` 的先例）——不是写着同样内容的字面量
 import { assemblyTuiOptions } from './support.ts'
-import type { Assembly } from '../src/index.ts'
+import type { Assembly } from '@magic/engine'
 import { readDatabase } from './support.ts'
-import { configureModel } from '@magic/state'
+import { configureModel } from '@magic/engine'
 import { magicAt, removeDir, tempDir, validConfig, writeConfig } from './tmp.ts'
 
 // ═══════════════════════════════════════════════════════════════════════

@@ -37,7 +37,7 @@ function skillText(name: string, description: string, body: string): string {
   return `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}\n`
 }
 
-describe('真 CLI 帧 · `--check` 那一行', () => {
+describe('真 CLI 帧 · doctor 技能诊断', () => {
   test('报「发现了哪些、有哪些没读进来」——坏的那一条**指明来源与缘由**', async () => {
     const home = tempDir('magic-cli-skills-')
     mkdirSync(join(home, '.magic'), { recursive: true })
@@ -47,7 +47,7 @@ describe('真 CLI 帧 · `--check` 那一行', () => {
       put(home, '.magic/skills/pdf/SKILL.md', skillText('pdf', '处理 PDF', '正文'))
       put(home, '.magic/skills/broken/SKILL.md', '---\nname: broken\n---\n\n没有 description\n')
 
-      const proc = Bun.spawn([process.execPath, CLI, '--check'], {
+      const proc = Bun.spawn([process.execPath, CLI, 'doctor'], {
         cwd: home,
         env: { ...process.env, HOME: home, FORCE_COLOR: '0' },
         stdout: 'pipe',
@@ -56,11 +56,9 @@ describe('真 CLI 帧 · `--check` 那一行', () => {
       const [stdout, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
 
       expect(exitCode).toBe(0)
-      expect(stdout).toContain('技能　　　')
-      // 发现到的照报（名字 ＋ 来源）
-      expect(stdout).toContain('pdf（项目 .magic/skills）')
-      // 坏的那一条**一条两行**（路径一行、缘由一行）——用户照着去改
-      expect(stdout).toContain('有 1 个没读进来')
+      expect(stdout).toContain('Skills（1）：')
+      expect(stdout).toContain('pdf [project/magic]')
+      expect(stdout).toContain('加载失败/提示（1）：')
       expect(stdout).toContain('broken')
       expect(stdout).toContain('description')
     } finally {
@@ -68,13 +66,13 @@ describe('真 CLI 帧 · `--check` 那一行', () => {
     }
   })
 
-  test('一个技能都没有：说清「放哪儿就来」，不留白', async () => {
+  test('一个技能都没有：如实报未发现', async () => {
     const home = tempDir('magic-cli-skills-')
     mkdirSync(join(home, '.magic'), { recursive: true })
     writeConfig(join(home, '.magic'), validConfig({ dataDir: join(home, 'data') }))
 
     try {
-      const proc = Bun.spawn([process.execPath, CLI, '--check'], {
+      const proc = Bun.spawn([process.execPath, CLI, 'doctor'], {
         cwd: home,
         env: { ...process.env, HOME: home, FORCE_COLOR: '0' },
         stdout: 'pipe',
@@ -83,7 +81,8 @@ describe('真 CLI 帧 · `--check` 那一行', () => {
       const stdout = await new Response(proc.stdout).text()
       await proc.exited
 
-      expect(stdout).toContain('技能　　　无（放 .magic/skills/<名称>/SKILL.md 就来')
+      expect(stdout).toContain('Skills（0）：')
+      expect(stdout).toContain('（未发现 Skill）')
     } finally {
       removeDir(home)
     }

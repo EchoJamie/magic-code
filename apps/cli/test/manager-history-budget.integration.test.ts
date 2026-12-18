@@ -13,10 +13,11 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PREVIEW_LIMIT } from '@magic/conversation'
-import { CONTROL_FRAME_BUDGET_BYTES, resolveMagicHome, WIRE_MESSAGE_BUDGET_BYTES, type KernelEvent } from '@magic/contracts'
-import { createRecordsStore } from '@magic/data'
-import { connectManager, runPathsOf, startManager } from '@magic/host'
+import { PREVIEW_LIMIT } from '@magic/agent-core'
+import { CONTROL_FRAME_BUDGET_BYTES, resolveMagicHome, WIRE_MESSAGE_BUDGET_BYTES, type KernelEvent } from '@magic/protocol'
+import { createRecordsStore } from '@magic/engine'
+import { connectManager, runPathsOf } from '@magic/tui'
+import { startManager } from '@magic/engine'
 
 async function until(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
-import { createCollaborationActions } from '@magic/host'
-import { createRecordsStore } from '@magic/data'
+import { createCollaborationActions } from '@magic/engine'
+import { createRecordsStore } from '@magic/engine'
 import { removeDir, tempDir } from './tmp.ts'
 
 function setupActions() {
