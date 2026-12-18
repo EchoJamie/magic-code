@@ -43,7 +43,7 @@ function ofRow(row: InputRow): StoredInput {
 }
 
 /**
- * 输入七态状态机（边界方案 §五）——**每迁移一个写者**：
+ * 输入七态状态机——**每迁移一个写者**：
  * - 受理/拒收/出队/撤回/失败/重试/并入：engine（本模块，manager 进程持有写权）；
  * - 消费：executor（`consume` 与落条目同一事务，同时写 `turn`——`turn` 只在这一处写，
  *   消费前写 `turn` 的任何路径都违规，见反向断言）。

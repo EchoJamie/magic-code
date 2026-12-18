@@ -4,7 +4,7 @@ import { INPUT_PREVIEW_TEXT_BYTES } from '../shared/control-budget.ts'
 export type InputPurpose = 'current' | 'next'
 
 /**
- * 输入七态（边界方案 §五）——每迁移唯一写者：
+ * 输入七态——每迁移唯一写者：
  * - `pending`（受理，engine）→ `executing`（engine 的 `dequeue`，准入通过后出队）
  *   → `consumed`（executor 的 `consume`，与落条目同一事务，同时写 `turn`）→ `included`（engine）；
  * - `rejected`（engine：受理即拒不经 pending，或已受理后 closing/archived 的 `rejectPending`）；

@@ -116,8 +116,8 @@ export const OUTPUT_INVALID_ARGS = '参数解析不出——未执行\n模型可
  * `exec` 的命令字段取不到（键名锚定单一键 `command`——写错的键名不该被猜中）。
  *
  * **说清「收到了什么」**：空的参数与「键写错了」是两件事，而这一句多半出现在模型
- * 真以为给了命令的时候。未声明的键在外层先被拦下（`@magic/agent-core` `tools/registry.ts` 的未知键检查），
- * 走到这里的通常是**一个参数都没有**，或者 `command` 给了空串 / 非字符串——收到的键
+ * 真以为给了命令的时候。参数准备只校验必填键、不拦截多余键，未给参数或把命令写进
+ * 别的键里（或 `command` 给了空串 / 非字符串）都会走到这里——把实际收到的键
  * 摆出来，模型才知道差在哪一步。
  */
 export const execNoCommandOutput = (keys: readonly string[]): string =>

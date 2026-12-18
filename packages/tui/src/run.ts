@@ -284,7 +284,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     kittyKeyboard: { mode: 'enabled', flags: ['disambiguateEscapeCodes'] },
   })
 
-  // ——**终端断流**（P0）——
+  // ——**终端断流**——
   //
   // 窗口关了 / 管道断了：`stdin` 抬 `end` ＋ `close`（真跑实测：关掉 PTY master 后 1ms 内到）。
   // 产品原先**不消费**它，于是卡在一条**走不到的等待**上：`Ink` 在没有退出信号时的兜底是

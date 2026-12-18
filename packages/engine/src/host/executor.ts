@@ -47,7 +47,7 @@ const TRANSIENT: ReadonlySet<EventKind> = new Set(TRANSIENT_EVENT_KINDS)
 const SNAPSHOT_TEXT_LIMIT = 100_000
 
 /**
- * **心跳周期**（边界方案 §五）——每 5s 发一帧 `heartbeat`，**与业务事件解耦**：
+ * **心跳周期**——每 5s 发一帧 `heartbeat`，**与业务事件解耦**：
  * 进程活着就发（空闲、忙、长思考都发），engine 据它维护 `lastSeen` 判活租约
  * （3 周期无心跳 → 收尾为可见结局）。水位与持久事件计数随帧带出（可合并的上报兜底）；
  * 两者是**当下读数**，不带判活语义——判活只看「帧到没到」。

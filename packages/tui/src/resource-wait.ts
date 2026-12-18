@@ -1,5 +1,5 @@
 /**
- * 资源等待与等待成本的**用户文案与动作映射**——《边界方案》§3.3 动作表与 §3.1 等待成本
+ * 资源等待与等待成本的**用户文案与动作映射**——等待动作表与等待成本提示文案
  * 的唯一实现处。
  *
  * `quotaClass` / `waitClass` 由 engine 计算并随投影下发，**前端禁止自判**：这里只做
@@ -7,7 +7,7 @@
  *
  * 权威枚举在 `@magic/protocol`（`QuotaClass` / `WaitClass`）。本模块按宽容
  * `string` 收值：引擎新增资源类型而前端映射未跟上时，**不崩溃、不编动作**，显示通用
- * 「资源不足」（《边界方案》§3.3 扩展规则的契约测试锁点）。
+ * 「资源不足」（扩展规则的契约测试锁点）。
  *
  * 未知类型为什么不给动作：要求「文案里的动作名在当前状态下真有那条迁移」——
  * 映射表没有的类型，动作无从谈起；等映射表加行（契约加值 → 表加行 → 前端跟动作），
@@ -62,7 +62,7 @@ export function resourceWaitOf(quotaClass: QuotaClass | string, context: QuotaWa
     case 'input-capacity':
       return { label: '待办已满', actions: [{ kind: 'resubmit', label: '一键重发' }] }
     default:
-      // 未知 quotaClass：通用文案、无专属动作——《边界方案》§3.3 契约测试锁的就是这一行。
+      // 未知 quotaClass：通用文案、无专属动作——契约测试锁的就是这一行。
       return { label: '资源不足', actions: [] }
   }
 }

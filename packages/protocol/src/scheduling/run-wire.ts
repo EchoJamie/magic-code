@@ -343,17 +343,17 @@ export type ExecutorToManager =
    */
   | { readonly t: 'ledger.owned'; readonly owned: readonly import('../shared/process.ts').OwnedProcess[] }
   /**
-   * **心跳**（边界方案 §四#2/§五）——executor 每 5s 发一次；engine 维护
+   * **心跳**——executor 每 5s 发一次；engine 维护
    * `lastSeen`（判活租约）。判据是「心跳缺失 3 周期」不是「无事件」，长思考不触发。
    *
-   * 水位与已落定条数随心跳同帧带出（§3.1：上报兜底 5s 与心跳同周期，可合并帧）——
+   * 水位与已落定条数随心跳同帧带出（上报兜底 5s 与心跳同周期，可合并帧）——
    * `watermark` ＝ 最后一条事件 id；`settled` ＝ appendEvent 持久事件计数。
    * 两个都可缺省：纯判活心跳不带（缺省＝没有这一件，不拿 0 冒充）。
    */
   | { readonly t: 'heartbeat'; readonly watermark?: RecordId; readonly settled?: number }
   /**
-   * **拒收显式回执**（§四#7）——执行者在 closing/archived 分支对拒收输入回话：
-   * engine 据它把已受理的 pending 行转 rejected（rejectPending，§五「已受理后拒」）。
+   * **拒收显式回执**——执行者在 closing/archived 分支对拒收输入回话：
+   * engine 据它把已受理的 pending 行转 rejected（`rejectPending`）。
    * 受理**时**就已可见的 archived/closing 拒收不经这条（engine 直接落 rejected）；
    * 这条兜住受理之后才发生的状态变化。
    */

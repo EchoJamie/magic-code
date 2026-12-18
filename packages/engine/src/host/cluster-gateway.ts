@@ -18,16 +18,20 @@ import type {
   ClusterNodeId,
   ClusterPeerConnectionState,
   ClusterPeerStatus,
+  MagicHome,
   ManagerToClient,
   ResumeCandidate,
   ResumeResolution,
+  RunRow,
+  ServiceIdentity,
   Wire,
   WorkContextSnapshot,
   WorkOrigin,
   WorkspaceCandidate,
 } from '@magic/protocol'
 import type { ClientConn } from './connections.ts'
-import type { ManagerContext } from './manager/context.ts'
+import type { ClusterRouter } from './cluster-router.ts'
+import type { DiagnosticLog } from './diagnostic-log.ts'
 import type { Link } from './wire.ts'
 import { listNodeWorkspaces, validateTargetWorkspace } from './work-context.ts'
 
@@ -87,7 +91,32 @@ type RemoteConnState = {
   onFirstClose?: (why: string) => void
 }
 
-export function createClusterGateway(ctx: ManagerContext, options?: ClusterGatewayOptions): ClusterGateway {
+export type ClusterGatewayContext = {
+  readonly identity: ServiceIdentity
+  readonly cluster: ReturnType<typeof import('./cluster.ts').createClusterService>
+  readonly options: { readonly magic: MagicHome }
+  readonly currentRevision: () => number
+  readonly now: () => number
+  readonly stopped: boolean
+  readonly router: ClusterRouter
+  readonly store: ReturnType<typeof import('../data/index.ts').createRecordsStore>
+  readonly runsView: () => readonly RunRow[]
+  readonly connections: ReturnType<typeof import('./connections.ts').createClientConnections>
+  readonly diagnosticLog: DiagnosticLog
+  readonly switchLocalTarget: (
+    conn: ClientConn,
+    input: {
+      readonly workspace?: string
+      readonly session?: string
+      readonly environment?: Readonly<Record<string, string>>
+      readonly onBeforeAttach?: (context: WorkContextSnapshot) => void
+      readonly onAfterAttach?: (context: WorkContextSnapshot) => void
+    },
+  ) => Promise<{ readonly ok: true; readonly context: WorkContextSnapshot } | { readonly ok: false; readonly error: string }>
+  readonly detachForSwitch: (conn: ClientConn) => void
+}
+
+export function createClusterGateway(ctx: ClusterGatewayContext, options?: ClusterGatewayOptions): ClusterGateway {
   const switchTimeoutMs = options?.switchTimeoutMs ?? REMOTE_SWITCH_TIMEOUT_MS
   const reattachWelcomeTimeoutMs = options?.reattachWelcomeTimeoutMs ?? REATTACH_WELCOME_TIMEOUT_MS
   const resolvePeerTimeoutMs = options?.resolvePeerTimeoutMs ?? RESOLVE_PEER_RPC_TIMEOUT_MS
