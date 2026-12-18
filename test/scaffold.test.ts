@@ -81,7 +81,7 @@ const LAYER1_FORBIDDEN_UI_FILES = new Set([
   'index.ts',
 ])
 const LAYER1_UI_SPECIFIER =
-  /(?:^|\/)(?:apps\/cli\/test\/)?ui(?:\/(?:driver|fixture|sandbox|control|scenarios|index))?(?:\.[cm]?[tj]sx?)?$/
+  /(?:^|\/)apps\/cli\/test\/ui(?:\/(?:driver|fixture|sandbox|control|scenarios|index)(?:\.[cm]?[tj]sx?)?)?$/
 const LAYER1_FORBIDDEN_BUN_APIS = new Set([
   'spawn',
   'spawnSync',
@@ -370,8 +370,24 @@ function isForbiddenUiImport(specifier: string, filePath: string): boolean {
   const normalized = specifier.replaceAll('\\', '/')
   if (LAYER1_UI_SPECIFIER.test(normalized)) return true
   const landing = landingOf(specifier, filePath)
-  if (landing === undefined || !landing.startsWith(UI_DIR_PREFIX)) return false
-  return LAYER1_FORBIDDEN_UI_FILES.has(basename(landing))
+  if (landing !== undefined) {
+    return landing.startsWith(UI_DIR_PREFIX) && LAYER1_FORBIDDEN_UI_FILES.has(basename(landing))
+  }
+  if (specifier.startsWith('.') || specifier.startsWith('/')) {
+    const resolvedPosix = toPosix(resolve(dirname(filePath), specifier))
+    const uiPrefixPosix = toPosix(UI_DIR_PREFIX)
+    const uiDirPosix = uiPrefixPosix.slice(0, -1)
+    if (resolvedPosix === uiDirPosix) return true
+    if (resolvedPosix.startsWith(uiPrefixPosix)) {
+      const targetName = basename(resolvedPosix)
+      return (
+        LAYER1_FORBIDDEN_UI_FILES.has(targetName) ||
+        LAYER1_FORBIDDEN_UI_FILES.has(`${targetName}.ts`) ||
+        LAYER1_FORBIDDEN_UI_FILES.has(`${targetName}.tsx`)
+      )
+    }
+  }
+  return false
 }
 
 function layer1ViolationsOf(filePath: string, source: string): string[] {
@@ -870,6 +886,8 @@ describe('红线 ③：两层测试体系与红线守卫', () => {
       `// Bun.spawn(['git']); import 'node:child_process'`,
       `import { expect, test } from 'bun:test'`,
       `import { mkdtempSync } from 'node:fs'`,
+      `import '../src/ui'`,
+      `import '../src/ui/index.ts'`,
       `const msg = "Bun.sleep(100) and node:http"`,
       `setTimeout(() => {}, 10)`,
     ].join('\n')
