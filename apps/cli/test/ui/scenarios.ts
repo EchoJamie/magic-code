@@ -653,7 +653,7 @@ const isolationRepeatParallel: Scenario = {
 /**
  * 直读记录库里的**工具结果**——「结果真到了」不靠屏上的字、也不靠模型之后复述。
  *
- * 库里那一条的载荷是 `{ok, output:{text}}`（记录域写的，见 `smoke.test.ts` 同款读法）。
+ * 库里那一条的载荷是 `{ok, output:{text}}`（记录域写入格式）。
  * 应用还在跑，故以**只读**打开（WAL 下并发读是安全的）。
  */
 function toolResultsOf(session: UiSession): readonly { readonly ok: boolean; readonly text: string }[] {
@@ -1052,17 +1052,25 @@ async function waitScreen(
   }
 }
 
-export const SCENARIOS: readonly Scenario[] = [
+export const PRODUCT_SCENARIOS: readonly Scenario[] = [
   bootInputExit,
   drawerOpenClose,
   modelStreamApproval,
   mcpUnderscoreName,
-  missingTextFailure,
-  assistantAcrossCalls,
-  isolationRepeatParallel,
   stopNotRollback,
   exitCommand,
   packedEnter,
+]
+
+export const HARNESS_SCENARIOS: readonly Scenario[] = [
+  missingTextFailure,
+  assistantAcrossCalls,
+  isolationRepeatParallel,
+]
+
+export const SCENARIOS: readonly Scenario[] = [
+  ...PRODUCT_SCENARIOS,
+  ...HARNESS_SCENARIOS,
 ]
 
 export function scenarioNames(): readonly ScenarioName[] {

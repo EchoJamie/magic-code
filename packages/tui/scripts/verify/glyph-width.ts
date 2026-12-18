@@ -54,7 +54,7 @@ async function main(): Promise<void> {
     await Bun.write(Bun.stdout, `${text}\n`)
   }
 
-  await say('# U112 · 字形复核（三把尺子对着量）')
+  await say('# 字形复核（三把尺子对着量）')
   await say('')
   await say('| 记号 | 用途 | 码点 | 名字 | 类别 | east_asian_width | displayWidth | 终端摆了几格 |')
   await say('| --- | --- | --- | --- | --- | --- | --- | --- |')

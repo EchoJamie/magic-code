@@ -1,5 +1,5 @@
 /**
- * 界面验收 · **帧核对**（D30）——把一趟现场里的 `raw.bin` **按字节水位**重放成屏，拿它跟存下来的帧对。
+ * 界面验收 · **帧核对**——把一趟现场里的 `raw.bin` **按字节水位**重放成屏，拿它跟存下来的帧对。
  *
  * 它回答的是那一句：**「这一帧的屏，是不是它自己标注的字节数那一点的样子？」**
  * 判据据此判错时，先拿它把「帧落后于自己标注的字节数」与「应用真没画出来」分开。
@@ -7,11 +7,11 @@
  * ## 四种用法
  *
  * ```bash
- * bun apps/cli/scripts/frame-audit.ts <现场目录> verify               # 逐帧核对（最常用）
- * bun apps/cli/scripts/frame-audit.ts <现场目录> screen <水位>         # 那个水位上屏是什么样
- * bun apps/cli/scripts/frame-audit.ts <现场目录> scan <帧文件>         # 找「这一帧像哪个水位」
- * bun apps/cli/scripts/frame-audit.ts <现场目录> sweep <起> <止> <串>  # 某串什么时候在屏上
- * bun apps/cli/scripts/frame-audit.ts <现场目录> fixed <水位>          # 用**仓里那台 VT** 喂到该水位
+ * bun apps/cli/scripts/verify/frame-audit.ts <现场目录> verify               # 逐帧核对（最常用）
+ * bun apps/cli/scripts/verify/frame-audit.ts <现场目录> screen <水位>         # 那个水位上屏是什么样
+ * bun apps/cli/scripts/verify/frame-audit.ts <现场目录> scan <帧文件>         # 找「这一帧像哪个水位」
+ * bun apps/cli/scripts/verify/frame-audit.ts <现场目录> sweep <起> <止> <串>  # 某串什么时候在屏上
+ * bun apps/cli/scripts/verify/frame-audit.ts <现场目录> fixed <水位>          # 用**仓里那台 VT** 喂到该水位
  * ```
  *
  * ## 四条口径必须与驱动一致（不然工具本身会骗人）

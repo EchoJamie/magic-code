@@ -7,11 +7,21 @@
  *
  * 真实引擎的执行者一律独立子进程（`createProcessLauncher`）；生产代码里不存在同进程形态。
  */
-import type { ExecutorSpawn, ExecutorSpawned, ExecutorLauncher } from '@magic/engine'
+import type { CodingInjection, ExecutorSpawn, ExecutorSpawned, ExecutorLauncher, WorktreeIsolationDeps, CodingExtensionFactoryOptions } from '@magic/engine'
+import { FALLBACK_WORKSPACE_ISOLATION, runExecutor } from '@magic/engine'
 import type { ExecutorToManager, ManagerToExecutor, Wire } from '@magic/protocol'
 import type { Link } from '@magic/tui'
-import { runExecutor } from '@magic/engine'
-import { DEFAULT_CODING_INJECTION } from './support.ts'
+import { createCodingExtension, createWorktreePort, validateSudoPassword } from '@magic/coding'
+
+export const DEFAULT_CODING_INJECTION: CodingInjection = {
+  coding: createCodingExtension(),
+  codingFactory: (factoryOptions: CodingExtensionFactoryOptions) => createCodingExtension(factoryOptions),
+  createWorkspaceIsolation: (deps: WorktreeIsolationDeps) => ({
+    ...createWorktreePort(deps),
+    promptInfo: FALLBACK_WORKSPACE_ISOLATION.promptInfo,
+  }),
+  sudoValidator: validateSudoPassword,
+}
 
 /** Engine 内部通道，不建立 socket、生命握手或心跳。 */
 export function localLinks<A extends Wire, B extends Wire>(): [Link<A>, Link<B>] {

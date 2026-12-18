@@ -9,7 +9,7 @@ import { rendered, show } from '../../test/screen.ts'
 
 const SCREEN = { columns: 100, rows: 40 } as const
 
-/** 一句已用量（原型状态行 ④ 的样例数）。 */
+/** 一句已用量（状态行样例数）。 */
 const used = () => event('model.usage', { inputTokens: 3_100, outputTokens: 6 })
 
 /** 一次**真跑**——分母随之落定（`inputBudget` 就是那一刻的有效输入预算）。 */
@@ -34,7 +34,7 @@ async function save(out: string, name: string, shell: Shell): Promise<void> {
 async function main(): Promise<void> {
   const at = process.argv.indexOf('--out')
   const out = process.argv[at + 1] ?? ''
-  if (at === -1 || out === '') throw new Error('用法：bun frames-window.ts --out <目录>')
+  if (at === -1 || out === '') throw new Error('用法：bun packages/tui/scripts/verify/window-layout.ts --out <目录>')
 
   mkdirSync(out, { recursive: true })
 

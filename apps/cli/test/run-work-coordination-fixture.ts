@@ -7,12 +7,11 @@ import { createRecordsStore } from '@magic/engine'
 import { createShell } from '@magic/tui'
 import { connectManager } from '@magic/tui'
 import type { ExecutorLauncher } from '@magic/engine'
-import { createAgentLauncher } from './executor-test-channel.ts'
+import { createAgentLauncher, DEFAULT_CODING_INJECTION } from './executor-test-channel.ts'
 import { startManager } from '@magic/engine'
 import { runPathsOf } from '@magic/tui'
 import { terminalOptions } from '../src/run/terminal.ts'
 import { isTitleModelCall } from './ui/fixture.ts'
-import { DEFAULT_CODING_INJECTION } from './support.ts'
 import { magicAt, removeDir, tempDir } from './tmp.ts'
 
 export type ModelReply = ({ readonly text: string } | { readonly tool: string; readonly args: Record<string, unknown> } | { readonly tools: readonly { readonly tool: string; readonly args: Record<string, unknown> }[] }) & { readonly finish?: string; readonly usage?: Record<string, number>; readonly httpStatus?: number; readonly malformed?: true }
