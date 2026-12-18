@@ -1,11 +1,11 @@
-import { isClusterNodeId, isClusterPort, parseClusterEndpoint, type ClusterAction } from '@magic/contracts'
+import { isClusterNodeId, isClusterPort, parseClusterEndpoint, type ClusterAction } from '@magic/protocol'
 import {
   applyOfflineClusterAction,
   connectClusterObserver,
   readOfflineClusterProjection,
   resolveClusterMagicHome,
   type ClusterActionOutcomeView,
-} from '@magic/host'
+} from '@magic/engine'
 
 const CLUSTER_USAGE =
   '用法：magic-engine cluster <status|enable|disable|port|export|add|edit|pause|resume|remove|reconnect|reset-pairing> [选项]'

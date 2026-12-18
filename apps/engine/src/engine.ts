@@ -1,7 +1,20 @@
 #!/usr/bin/env bun
 import { homedir } from 'node:os'
-import { NATIVE_PROTOCOL, SOFTWARE_VERSION, type ServiceIdentity } from '@magic/contracts'
-import { controlService, type ServiceAction } from '@magic/host'
+import { NATIVE_PROTOCOL, SOFTWARE_VERSION, type ServiceIdentity } from '@magic/protocol'
+import { controlService, FALLBACK_WORKSPACE_ISOLATION, type CodingInjection, type ServiceAction } from '@magic/engine'
+
+async function createAppCodingInjection(): Promise<CodingInjection> {
+  const { createCodingExtension, createWorktreePort, validateSudoPassword } = await import('@magic/coding')
+  return {
+    coding: createCodingExtension(),
+    codingFactory: (options) => createCodingExtension(options),
+    createWorkspaceIsolation: (deps) => ({
+      ...createWorktreePort(deps),
+      promptInfo: FALLBACK_WORKSPACE_ISOLATION.promptInfo,
+    }),
+    sudoValidator: validateSudoPassword,
+  }
+}
 
 /** Engine 是独立产物；CLI 和 App 仅调用此管理入口。 */
 export async function engineMain(argv: readonly string[]): Promise<number> {
@@ -38,20 +51,24 @@ export async function engineMain(argv: readonly string[]): Promise<number> {
     console.log(JSON.stringify({ removed: component, dataPreserved: true })); return 0
   }
   if (argv[0] === 'serve') {
-    const { runEngine } = await import('@magic/host')
-    try { return await runEngine(argv.slice(1)) }
+    const { runEngine } = await import('@magic/engine')
+    try { return await runEngine(argv.slice(1), await createAppCodingInjection()) }
     catch (error) { console.error(`Engine 启动失败：${String(error)}`); return 0 }
   }
   if (argv[0] === 'executor') {
-    const { runExecutorProcess } = await import('@magic/host')
-    return runExecutorProcess(argv.slice(1))
+    const { runExecutorProcess } = await import('@magic/engine')
+    return runExecutorProcess(argv.slice(1), await createAppCodingInjection())
+  }
+  if (argv[0] === 'doctor') {
+    const { runDoctorCommand } = await import('./doctor.ts')
+    return await runDoctorCommand(argv.slice(1))
   }
   if (argv[0] === 'cluster') {
     const { runClusterCommand } = await import('./cluster.ts')
     return await runClusterCommand(argv.slice(1))
   }
   if (argv[0] !== 'service' || !['status', 'start', 'stop', 'switch', 'remove'].includes(argv[1] ?? '')) {
-    console.error('用法：magic-engine install --payload <目录> --profile engine|terminal|app | uninstall --component engine|cli | serve … | cluster … | service status|start|stop|switch|remove [--home <路径>] [--parent <路径>]')
+    console.error('用法：magic-engine install --payload <目录> --profile engine|terminal|app | uninstall --component engine|cli | serve … | doctor … | cluster … | service status|start|stop|switch|remove [--home <路径>] [--parent <路径>]')
     return 1
   }
   const fields: Record<string, string> = {}
@@ -75,3 +92,4 @@ if (import.meta.main) {
 
 export * from './component-install.ts'
 export * from './cluster.ts'
+export * from './doctor.ts'

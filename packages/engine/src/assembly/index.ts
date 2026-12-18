@@ -1,0 +1,909 @@
+/** 装配入口：构造共享资源，按会话建立执行链，绑定控制与恢复端口。 */
+import type {
+  AgentModelConfig,
+  BackgroundView,
+  CollaborationReply,
+  CollaborationRequest,
+  CompactState,
+  ControlTransport,
+  EventDataOf,
+  EventKind,
+  GitStateEventData,
+  KernelEvent,
+  MagicHome,
+  McpConnectionState,
+  McpToolRejection,
+  ModelSwitchRequest,
+  RulesLoad,
+  SessionId,
+  SkillCatalog,
+  Timestamp,
+  UserInput,
+  WorktreeOperation,
+  WorktreeOperationReply,
+} from '@magic/protocol'
+import { pendingViews } from '@magic/protocol'
+import {
+  createConversationService,
+  createPlanReader,
+  materializeInputImages,
+  reapOwned,
+  selectModel,
+  type ContextPolicy,
+  type EventStamper,
+  type FetchLike,
+  type ModelGateway,
+  type ModelInfoService,
+  type ModelRegistry,
+  type ModelSwitchResult,
+  type ProcessLedger,
+  type SessionInstance,
+  type SudoValidator,
+  type WebSource,
+  type WorkspaceIsolation,
+} from '@magic/agent-core'
+import { existsSync } from 'node:fs'
+import { basename, sep } from 'node:path'
+import {
+  FALLBACK_WORKSPACE_ISOLATION,
+  normalizeCodingInjection,
+  type CodingOrInjection,
+} from '../coding-defaults.ts'
+import { createRecordsStore, readSessionSummary, type RecordsStore } from '../data/index.ts'
+import { loadConfig, type LoadedConfig } from '../state/index.ts'
+import { createInProcessTransportPair } from '../transport/index.ts'
+import { createActions, type SessionPorts } from '../host/actions/index.ts'
+import { mcpCatalog, noticesOf, pathsCatalog, skillsCatalog, workspaceOf } from '../host/observation.ts'
+import type { WorkEnvironment } from '../host/work-environment.ts'
+import type { EngineEventStamper } from './agent-assembly/events.ts'
+import { createAgentSession, type AgentSession, type EnvironmentVars } from './agent-assembly/session.ts'
+import { createModelDomain } from './model-registry.ts'
+import { createSharedResources } from './shared-resources.ts'
+
+export type { EnvironmentVars } from './agent-assembly/session.ts'
+export { createStamper } from './agent-assembly/events.ts'
+export { workspaceOf } from '../host/observation.ts'
+export * from './work-coordination-boundary.ts'
+
+export type WorktreeArbitrator = (session: SessionId, request: WorktreeOperation) => Promise<WorktreeOperationReply>
+
+export type AssembleOptions = {
+  readonly coding?: CodingOrInjection | undefined
+  readonly ledger?: ProcessLedger
+  readonly environment?: Readonly<Record<string, string>>
+  readonly network?: WorkEnvironment
+  readonly signal?: AbortSignal
+
+  readonly records?: RecordsStore
+
+  readonly collaboration?: ((session: SessionId, request: CollaborationRequest) => Promise<CollaborationReply>) | undefined
+  readonly collaborationChanged?: (() => void) | undefined
+  readonly executionId?: string | undefined
+  readonly cwd: string
+  readonly explicitWorkspace?: string | undefined
+  readonly config?: LoadedConfig | undefined
+
+  readonly modelGateway?: ((stamper: EventStamper) => ModelGateway) | undefined
+  readonly modelFetch?: FetchLike | undefined
+  readonly webSource?: WebSource | undefined
+  readonly session?: SessionId | undefined
+  readonly now?: (() => Timestamp) | undefined
+
+  readonly context?: Partial<ContextPolicy> | undefined
+  readonly prompt?: EnvironmentVars | undefined
+  readonly magic: MagicHome
+
+  readonly mcpTimeouts?:
+    | { readonly connectTimeoutMs?: number; readonly callTimeoutMs?: number }
+    | undefined
+
+  readonly sudoAuth?: SudoValidator | undefined
+  readonly aiTitle?: true | undefined
+
+  readonly worktreeArbitrator?: WorktreeArbitrator | undefined
+  readonly activeWorktreeRoot?: string | undefined
+}
+
+export type McpServerView = {
+  readonly server: string
+  readonly transport: 'stdio' | 'http'
+  readonly state: McpConnectionState
+  readonly tools: readonly string[]
+  readonly rejected: readonly McpToolRejection[]
+}
+
+export type Assembly = {
+  compact(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal, started: () => void): Promise<CompactState>
+  tidyMemory(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>
+  setGoal(session: string, request: { action: 'set'; text: string } | { action: 'pause' | 'resume' | 'stop' }): void
+  refreshSettings(): void
+  reconnectMcp(server: string): Promise<string>
+  hasPendingInput(): boolean
+  hasPendingLedgerInput(): boolean
+  wakeCollaboration(): void
+  supplementCollaboration(input: UserInput, shared: boolean): Promise<void>
+  consumeLedgerInputs(shared?: boolean): Promise<void>
+  readonly applyModel: (selection: AgentModelConfig) => ModelSwitchResult
+  readonly switchModel: (request: ModelSwitchRequest) => ModelSwitchResult
+  readonly modelInfo: ModelInfoService
+  readonly shell: ControlTransport
+  readonly session: SessionId | undefined
+  readonly config: LoadedConfig
+  readonly magic: MagicHome
+  readonly models: ModelRegistry | undefined
+  readonly records: RecordsStore
+  readonly paths: { readonly database: string; readonly blobs: string }
+  notices(): Promise<readonly string[]>
+  readonly mcpServers: () => readonly McpServerView[]
+  ready(): Promise<void>
+  shutdown(): Promise<void>
+  readonly contextWindow: number | null
+  readonly readRules: (targets?: readonly string[]) => Promise<RulesLoad>
+  readonly readSkills: () => Promise<SkillCatalog>
+  readonly workspaceRoots: readonly string[]
+  boot(): Promise<void>
+  close(): void
+  readonly ledger: ProcessLedger
+}
+
+export function assemble(options: AssembleOptions): Assembly {
+  const magic = options.magic
+  const loaded = options.config ?? loadConfig({ magic })
+  const now = options.now ?? Date.now
+  const startup = options.session
+  const codingInjection = normalizeCodingInjection(options.coding)
+
+  const savedMeta = (() => {
+    if (startup === undefined) return { member: undefined, workspace: undefined as readonly string[] | undefined }
+    const lookup = options.records ?? createRecordsStore({ dataDir: magic.base, workspace: [options.cwd] })
+    try {
+      const member = lookup.collaboration.getMemberBySession(startup)
+      if (member === undefined) return { member: undefined, workspace: undefined as readonly string[] | undefined }
+      let persistedWorkspace: readonly string[] | undefined
+      try {
+        persistedWorkspace = readSessionSummary(magic.base, startup)?.workspace
+          ?? (member.collabId !== startup ? readSessionSummary(magic.base, member.collabId)?.workspace : undefined)
+      } catch {
+        persistedWorkspace = undefined
+      }
+      return { member, workspace: persistedWorkspace }
+    } finally {
+      if (!options.records) lookup.close()
+    }
+  })()
+  const savedAgent = savedMeta.member
+
+  const workspace = savedMeta.workspace !== undefined && savedMeta.workspace.length > 0
+    ? codingInjection.workspaceResolver?.create({ roots: savedMeta.workspace })
+      ?? codingInjection.coding?.workspace.create({ roots: savedMeta.workspace })
+      ?? workspaceOf({ ...loaded, config: { ...loaded.config, workspaceRoots: [...savedMeta.workspace] } }, options.cwd, undefined, codingInjection)
+    : workspaceOf(loaded, options.cwd, options.explicitWorkspace, codingInjection)
+
+  const activeRoots = new Map<SessionId, string | null>()
+  const currentActiveRoot = (): string | undefined => {
+    const sid = chain?.session
+    if (sid !== undefined) {
+      const tracked = activeRoots.get(sid)
+      if (tracked !== undefined) return tracked ?? undefined
+    }
+    const candidate = options.activeWorktreeRoot ?? savedAgent?.worktreePath
+    return candidate !== undefined && existsSync(candidate) ? candidate : undefined
+  }
+
+  let lastGitKey: string | undefined
+  const execCallIds = new Set<number>()
+  const handleAfterEmit = (event: KernelEvent): void => {
+    if (event.kind === 'tool.call' && event.data.name === 'exec') execCallIds.add(event.id)
+    if (event.kind === 'turn.start' || event.kind === 'turn.end') {
+      emitGitState(false)
+      return
+    }
+    if (event.kind === 'tool.result' && (execCallIds.delete(event.data.call) || event.data.cwd !== undefined)) {
+      emitGitState(false)
+    }
+  }
+
+  const resources = createSharedResources({
+    options: {
+      ledger: options.ledger,
+      environment: options.environment,
+      network: options.network,
+      signal: options.signal,
+      records: options.records,
+      modelFetch: options.modelFetch,
+      executionId: options.executionId,
+      mcpTimeouts: options.mcpTimeouts,
+    },
+    coding: codingInjection,
+    magic,
+    loaded,
+    workspace,
+    getActiveRoot: currentActiveRoot,
+    savedAgent,
+    onHubError: onHubErrorOf,
+    onAfterEmit: handleAfterEmit,
+  })
+  const { coding, network, fetch, lifetime, ledger, mcp, mcpTools, projectRules, skills, materials, recordsStore, hub, sink } = resources
+
+  const executionId = options.executionId ?? crypto.randomUUID()
+  const baseIsolation: WorkspaceIsolation =
+    codingInjection.workspaceIsolation ??
+    codingInjection.createWorkspaceIsolation?.({
+      magicBase: magic.base,
+      store: recordsStore.worktrees,
+      now,
+    }) ??
+    FALLBACK_WORKSPACE_ISOLATION
+
+  const runWorktreeOp = async (session: SessionId, request: WorktreeOperation): Promise<WorktreeOperationReply> => {
+    if (options.worktreeArbitrator !== undefined) return options.worktreeArbitrator(session, request)
+    try {
+      switch (request.action) {
+        case 'list':
+          return { ok: true, list: await baseIsolation.list(request) }
+        case 'create':
+          return baseIsolation.create
+            ? { ok: true, mutation: await baseIsolation.create(request.input) }
+            : { ok: false, reason: '当前运行环境不支持新建 worktree' }
+        case 'switch':
+          return baseIsolation.switchTo
+            ? { ok: true, mutation: await baseIsolation.switchTo(request.input) }
+            : { ok: false, reason: '当前运行环境不支持切换 worktree' }
+        case 'leave':
+          return baseIsolation.leave
+            ? { ok: true, mutation: await baseIsolation.leave(request.input) }
+            : { ok: false, reason: '当前运行环境不支持离开 worktree' }
+        case 'remove':
+          return baseIsolation.remove
+            ? { ok: true, mutation: await baseIsolation.remove(request.input) }
+            : { ok: false, reason: '当前运行环境不支持移除 worktree' }
+        case 'reconcile':
+          return { ok: true, reconcile: await baseIsolation.reconcileSession(request) }
+      }
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  const backgroundViews = new Map<SessionId, BackgroundView>()
+  const bgRunningInside = (dir: string) => {
+    const prefix = dir.endsWith(sep) ? dir : dir + sep
+    return [...backgroundViews.values()].flatMap(view =>
+      view.commands.filter(r => r.cwd !== undefined && (r.cwd === dir || r.cwd.startsWith(prefix))),
+    )
+  }
+
+  const stampOrEphemeral = <K extends EventKind>(
+    kind: K,
+    data: EventDataOf[K],
+  ): KernelEvent => chain !== undefined
+    ? chain.stamper.stamp(kind, data)
+    : ({ id: 0, session: '', turn: null, at: now(), kind, data } as KernelEvent)
+
+  const readCurrentGitState = (): GitStateEventData => {
+    const primaryRoot = workspace.defaultRoot()
+    const activeRoot = currentActiveRoot() ?? primaryRoot
+    const git = coding.git.readContext(activeRoot)
+    const primaryIsGit = activeRoot === primaryRoot ? git !== null : coding.git.readContext(primaryRoot) !== null
+    return { primaryRoot, activeRoot, git, primaryIsGit }
+  }
+
+  const emitGitState = (force = false): void => {
+    if (chain === undefined) return
+    const data = readCurrentGitState()
+    const key = JSON.stringify(data)
+    if (!force) {
+      if (lastGitKey === undefined && data.git === null) {
+        lastGitKey = key
+        return
+      }
+      if (key === lastGitKey) return
+    }
+    lastGitKey = key
+    sink.emit(chain.stamper.stamp('git.state', data))
+  }
+
+  const emitGitStateForConnection = (force = false): void => {
+    if (chain === undefined) {
+      const data = readCurrentGitState()
+      const key = JSON.stringify(data)
+      if (!force && key === lastGitKey) return
+      lastGitKey = key
+      sink.emit(stampOrEphemeral('git.state', data))
+      return
+    }
+    emitGitState(force)
+  }
+
+  const forwardStamper: EngineEventStamper = {
+    stamp: (kind, data) => requireActiveStamper().stamp(kind, data),
+    beginTurn: (turn) => requireActiveStamper().beginTurn(turn),
+    beginStep: (step) => requireActiveStamper().beginStep?.(step),
+    setGeneration: (generation) => requireActiveStamper().setGeneration?.(generation),
+  }
+
+  const requireActiveStamper = (): EngineEventStamper => {
+    if (chain === undefined) {
+      throw new Error('信封铸造器还没就位——装配次序错了（会话链要先开一条）')
+    }
+    return chain.stamper
+  }
+
+  function onHubErrorOf(error: unknown): void {
+    if (chain === undefined) throw error
+    sink.emit(chain.stamper.stamp('error', { message: `控制操作失败：${error instanceof Error ? error.message : String(error)}` }))
+  }
+
+  let chain: AgentSession | undefined
+  const chains = new Map<SessionId, AgentSession>()
+  let pendingWake = false
+
+  const modelDomain = createModelDomain({
+    loaded,
+    magic,
+    environment: network.env,
+    fetch,
+    now,
+    coding: codingInjection,
+    sink,
+    forwardStamper,
+    chain: () => chain,
+    recordsStore,
+    collaborationChanged: options.collaborationChanged,
+    ensureSession: () => ensureSession(),
+    requireActiveStamper: () => requireActiveStamper(),
+    modelGateway: options.modelGateway,
+    startup,
+    savedAgent,
+  })
+  const modelInfo = modelDomain.info
+
+  const createSessionIsolation = (session: SessionId): WorkspaceIsolation => ({
+    promptInfo: (info) => baseIsolation.promptInfo(info),
+    async reconcileSession(req) {
+      const reply = await runWorktreeOp(session, { action: 'reconcile', ...req })
+      if (!reply.ok || reply.reconcile === undefined) {
+        return { activeRoot: req.primaryRoot, worktreeId: null, git: null }
+      }
+      activeRoots.set(session, reply.reconcile.activeRoot === req.primaryRoot ? null : reply.reconcile.activeRoot)
+      return reply.reconcile
+    },
+    async list(req) {
+      const reply = await runWorktreeOp(session, { action: 'list', ...req })
+      if (!reply.ok || reply.list === undefined) throw new Error(reply.ok ? 'worktree.list 应答缺数据' : reply.reason)
+      return reply.list
+    },
+    async create(req) {
+      const reply = await runWorktreeOp(session, { action: 'create', input: req })
+      if (!reply.ok || reply.mutation === undefined) return { ok: false, error: reply.ok ? '操作失败' : reply.reason }
+      if (reply.mutation.ok) {
+        const next = reply.mutation.activeRoot ?? req.primaryRoot
+        activeRoots.set(session, next === req.primaryRoot ? null : next)
+        emitGitState(true)
+      }
+      return reply.mutation
+    },
+    async switchTo(req) {
+      const prevRoot = currentActiveRoot() ?? req.primaryRoot
+      const reply = await runWorktreeOp(session, { action: 'switch', input: req })
+      if (!reply.ok || reply.mutation === undefined) return { ok: false, error: reply.ok ? '操作失败' : reply.reason }
+      if (reply.mutation.ok) {
+        const next = reply.mutation.activeRoot ?? req.primaryRoot
+        activeRoots.set(session, next === req.primaryRoot ? null : next)
+        emitGitState(true)
+        if (prevRoot !== req.primaryRoot && next !== prevRoot && !reply.mutation.warning) {
+          const bgs = bgRunningInside(prevRoot)
+          if (bgs.length > 0) {
+            return {
+              ...reply.mutation,
+              warning: `提醒：旧工作树 ${prevRoot} 尚有后台命令运行中（${bgs.map(b => b.id).join('、')}），未强行终止`,
+            }
+          }
+        }
+      }
+      return reply.mutation
+    },
+    async leave(req) {
+      const prevRoot = currentActiveRoot() ?? req.primaryRoot
+      const reply = await runWorktreeOp(session, { action: 'leave', input: req })
+      if (!reply.ok || reply.mutation === undefined) return { ok: false, error: reply.ok ? '操作失败' : reply.reason }
+      if (reply.mutation.ok) {
+        activeRoots.set(session, null)
+        emitGitState(true)
+        if (prevRoot !== req.primaryRoot && !reply.mutation.warning) {
+          const bgs = bgRunningInside(prevRoot)
+          if (bgs.length > 0) {
+            return {
+              ...reply.mutation,
+              warning: `提醒：已退回主工作区，工作树 ${prevRoot} 尚有后台命令运行中（${bgs.map(b => b.id).join('、')}）`,
+            }
+          }
+        }
+      }
+      return reply.mutation
+    },
+    async remove(req) {
+      const primaryRoot = req.primaryRoot
+      const activeRoot = currentActiveRoot() ?? primaryRoot
+      const target = req.target ?? activeRoot
+      if (target === primaryRoot) {
+        return { ok: false, error: '当前位于主工作区（Primary），请传入具体 worktree 别名或路径' }
+      }
+      const listed = await runWorktreeOp(session, { action: 'list', session, primaryRoot, activeRoot })
+      if (listed.ok && listed.list !== undefined) {
+        const hit = listed.list.worktrees.find(w =>
+          !w.isMain && (w.id === target || w.alias === target || w.path === target || w.branch === target),
+        )
+        if (hit !== undefined) {
+          const bgs = bgRunningInside(hit.path)
+          if (bgs.length > 0) {
+            return {
+              ok: false,
+              error: `worktree「${hit.alias}」（${hit.path}）尚有运行中的后台命令（${bgs.map(b => `${b.id}: ${b.command}`).join('；')}），请先等待结束或使用 background(action: "stop") 停止后再移除`,
+            }
+          }
+        }
+      }
+      const reply = await runWorktreeOp(session, { action: 'remove', input: { ...req, target } })
+      if (!reply.ok || reply.mutation === undefined) return { ok: false, error: reply.ok ? '操作失败' : reply.reason }
+      if (reply.mutation.ok) {
+        const next = reply.mutation.activeRoot ?? primaryRoot
+        activeRoots.set(session, next === primaryRoot ? null : next)
+        emitGitState(true)
+      }
+      return reply.mutation
+    },
+  })
+
+  const open = (session: SessionId): SessionInstance => {
+    const previous = chains.get(session)
+    if (previous !== undefined) {
+      chain = previous
+      return previous
+    }
+    const opened = createAgentSession({
+      session,
+      magic,
+      coding,
+      context: options.context,
+      prompt: options.prompt,
+      webSource: options.webSource,
+      modelGateway: options.modelGateway,
+      collaboration: options.collaboration,
+      collaborationChanged: options.collaborationChanged,
+      loaded,
+      recordsStore,
+      workspace,
+      isolation: createSessionIsolation(session),
+      sudoAuth: options.sudoAuth,
+      sink,
+      now,
+      signal: resources.signal,
+      network,
+      projectRules,
+      skills,
+      materials,
+      mcpTools,
+      goal: recordsStore.goal,
+      onBackgroundChanged: (view) => {
+        backgroundViews.set(session, view)
+      },
+      setTitle: options.aiTitle === true
+        ? (targetSession, title, at) => {
+            recordsStore.setSessionTitle(targetSession, title, at)
+            void conversation.announceTitleWritten()
+          }
+        : undefined,
+      model: {
+        create: (selection, stamper) => {
+          const current = modelDomain.modelsOf()
+          return current === undefined ? undefined : modelDomain.source.registry(selection ?? current.current(), stamper)
+        },
+        cantrip: modelDomain.source.cantrip,
+        canDistill: () => { modelDomain.source.sync(); return modelDomain.source.configured?.cantrip !== undefined },
+        connections: () => Object.keys(modelDomain.source.providers).length,
+        webSource: modelDomain.source.webSource,
+      },
+    })
+    chains.set(session, opened)
+    chain = opened
+    lastGitKey = undefined
+    if (pendingWake) { pendingWake = false; opened.service.wake() }
+    sink.emit(opened.stamper.stamp('background.state', opened.backgroundView()))
+    return opened
+  }
+
+  const actionPorts = (): SessionPorts => {
+    const current = active()
+    return {
+      session: current.session,
+      records: current.records,
+      tools: current.tools,
+      stamper: current.stamper,
+    }
+  }
+
+  const active = (): AgentSession => {
+    if (chain === undefined) throw new Error('会话链还没开——装配次序错了')
+    return chain
+  }
+
+  const conversation = createConversationService({
+    session: startup,
+    open,
+    records: {
+      listSessions: async query => (await recordsStore.listSessions(query)).filter(row => {
+        const member = recordsStore.collaboration.getMemberBySession(row.id)
+        return member === undefined || member.name === 'coordinator'
+      }),
+      readEntries: recordsStore.readEntries,
+      readEntriesBack: recordsStore.readEntriesBack,
+      readEvents: session => recordsStore.serviceFor(session).readEvents(session),
+      blobs: recordsStore.blobs,
+    },
+    readPlan: session => createPlanReader({ records: recordsStore.serviceFor(session), session }).readPlan(),
+    setTitle: (session, title, at) => recordsStore.setSessionTitle(session, title, at),
+    sink,
+    now,
+  })
+
+  const actions = createActions({ conversation, sink, now, coding })
+
+  const ensureSession = async (): Promise<void> => {
+    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
+  }
+
+  const listSkills = async (): Promise<void> => {
+    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
+    sink.emit(requireActiveStamper().stamp('skills.catalog', await skillCatalogOf()))
+  }
+
+  const listPaths = async (query: string): Promise<void> => {
+    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
+    sink.emit(requireActiveStamper().stamp('paths.catalog', await pathsCatalog(materials, query)))
+  }
+
+  const identifyPath = async (path: string, external?: true): Promise<void> => {
+    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
+
+    let image: EventDataOf['paths.identified']['image']
+    try {
+      const found = await materials.load([
+        { kind: 'file', source: path, ...(external === true ? { external: true as const } : {}) },
+      ])
+      const material = found.ok ? found.materials[0] : undefined
+
+      image =
+        material === undefined || material.kind !== 'image'
+          ? undefined
+          : {
+              mime: material.mime,
+              name: material.name,
+              bytes: material.bytes.length,
+              blob: await recordsStore.blobs.put(material.bytes),
+              label: material.label,
+            }
+    } catch {
+      image = undefined
+    }
+
+    sink.emit(
+      requireActiveStamper().stamp('paths.identified', {
+        path,
+        ...(image === undefined ? {} : { image }),
+      }),
+    )
+  }
+
+  const skillCatalogOf = async (): Promise<EventDataOf['skills.catalog']> => skillsCatalog(await skills.discover())
+
+  const listMcp = async (note?: string): Promise<void> => {
+    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
+    sink.emit(requireActiveStamper().stamp('mcp.catalog', mcpCatalogOf(note)))
+  }
+
+  const mcpServers = (): readonly McpServerView[] =>
+    mcp.connections.map((connection) => ({
+      server: connection.server,
+      transport: connection.transport,
+      state: connection.state,
+      tools: connection.tools().map((tool) => tool.name),
+      rejected: connection.rejected,
+    }))
+
+  const mcpCatalogOf = (note?: string): EventDataOf['mcp.catalog'] => mcpCatalog(mcpServers(), note)
+
+  const reconnectMcp = async (server: string): Promise<string> => {
+    const connection = await mcp.reconnect(server)
+    if (connection === undefined) return `没有配这一台：「${server}」——配置里 mcp.servers 的条目名才是身份`
+    return connection.state.status === 'available' ? `已重连「${server}」` : `重连没成：「${server}」`
+  }
+
+  const readRules = async (targets: readonly string[] = []): Promise<RulesLoad> => (await (chain?.roleRules ?? projectRules).load(targets))
+  const readSkills = async (): Promise<SkillCatalog> => (await skills.discover())
+
+  hub.bind({
+    onBackground: async command => {
+      if (command.type === 'background.list') {
+        if (chain) sink.emit(chain.stamper.stamp('background.state', chain.backgroundView()))
+      } else {
+        const outcome = command.target.execution !== executionId
+          ? { ok: false as const, reason: '执行实例已重启或切换' }
+          : await chains.get(command.target.session)?.stopBackground(command.target.id) ?? { ok: false as const, reason: '目标会话不存在' }
+        if (chain) sink.emit(chain.stamper.stamp('background.state', { ...chain.backgroundView(), result: { target: command.target, outcome } }))
+      }
+    },
+    onInputManage: (command) => {
+      if (command.action === 'edit' && command.input.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {
+        void (async () => {
+          const materialized = await materializeInputImages(command.input, recordsStore.blobs)
+          if (!materialized.ok) {
+            const activeSession = conversation.active()
+            const inputs = activeSession === undefined ? [] : pendingViews(recordsStore.serviceFor(activeSession).inputs.list())
+            sink.emit(stampOrEphemeral('input.pending', { inputs, note: `未修改输入：${materialized.reason}` }))
+            return
+          }
+          conversation.manage({ ...command, input: materialized.input })
+        })()
+        return
+      }
+      conversation.manage(command)
+    },
+    onInput: (input) => {
+      modelDomain.source.sync()
+      if (input.local !== true && input.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {
+        void (async () => {
+          const materialized = await materializeInputImages(input, recordsStore.blobs)
+          if (!materialized.ok) {
+            const activeSession = conversation.active()
+            sink.emit(
+              activeSession !== undefined && chain !== undefined
+                ? chain.stamper.stamp('input.settled', { ...(input.ref === undefined ? {} : { ref: input.ref }), ok: false, reason: materialized.reason })
+                : { id: 0, session: activeSession ?? '', turn: null, at: now(), kind: 'input.settled', data: { ...(input.ref === undefined ? {} : { ref: input.ref }), ok: false, reason: materialized.reason } },
+            )
+            return
+          }
+          conversation.submit(materialized.input)
+        })()
+        return
+      }
+      conversation.submit(input)
+    },
+    onInterrupt: () => conversation.interrupt(),
+    onModelSwitch: (request) => modelDomain.switchModel(request),
+    onSession: (command) => conversation.handle(command),
+    onGoal: (command) => { void conversation.goal(command) },
+    onHistoryRead: (session) => conversation.readHistory(session),
+    onPlanRead: (session, requestId) => conversation.readPlanSnapshot(session, requestId),
+    onModelList: () => modelDomain.listModels(),
+    onModelRefresh: (provider) => modelDomain.refreshModels(provider),
+    onModelConfigure: (request) => modelDomain.saveModelSettings({ ...request, type: 'model.configure' }),
+    onModelOverride: (request) => modelDomain.saveModelSettings(request),
+    onPrefsSet: (request) => modelDomain.setPrefsCommand(request),
+    onWebList: () => modelDomain.listWeb(),
+    onWebConfigure: (provider) => modelDomain.configureWebCommand(provider),
+    onProviderList: () => modelDomain.listProviders(),
+    onProviderSave: (request) => modelDomain.saveModelSettings({ ...request, type: 'provider.save' }),
+    onProviderRemove: (provider) => modelDomain.removeProviderCommand(provider),
+    onSkillList: () => listSkills(),
+    onPathList: (query) => listPaths(query),
+    onPathIdentify: (path, external) => identifyPath(path, external),
+    onImageExport: (blob, name, mime, session) => conversation.exportImage(blob, name, mime, session),
+    onMcpList: () => listMcp(),
+    onMcpReconnect: async (server) => { const note = await reconnectMcp(server); await listMcp(note) },
+    onGitRefresh: () => emitGitStateForConnection(true),
+    onWorktreeList: async (requestId) => {
+      const primaryRoot = workspace.defaultRoot()
+      const activeRoot = currentActiveRoot() ?? primaryRoot
+      const sid = chain?.session
+      const reply = sid === undefined
+        ? { ok: true as const, list: await baseIsolation.list({ session: '', primaryRoot, activeRoot }) }
+        : await runWorktreeOp(sid, { action: 'list', session: sid, primaryRoot, activeRoot })
+      if (!reply.ok || reply.list === undefined) {
+        sink.emit(stampOrEphemeral('worktree.catalog', {
+          ...(requestId === undefined ? {} : { requestId }),
+          primaryRoot,
+          activeRoot,
+          projectName: basename(primaryRoot) || primaryRoot,
+          multiRepo: false,
+          repos: [],
+          worktrees: [],
+          error: reply.ok ? '读取 worktree 清单失败' : reply.reason,
+        }))
+        return
+      }
+      sink.emit(stampOrEphemeral('worktree.catalog', {
+        ...(requestId === undefined ? {} : { requestId }),
+        primaryRoot: reply.list.primaryRoot,
+        activeRoot: reply.list.activeRoot,
+        projectName: basename(reply.list.primaryRoot) || reply.list.primaryRoot,
+        multiRepo: reply.list.multiRepo,
+        repos: reply.list.repos,
+        worktrees: reply.list.worktrees,
+      }))
+    },
+    onWorktreeLeave: async (targetSession) => {
+      const primaryRoot = workspace.defaultRoot()
+      const sid = targetSession ?? chain?.session ?? ''
+      if (sid === '') {
+        emitGitState(true)
+        sink.emit(stampOrEphemeral('worktree.catalog', {
+          primaryRoot,
+          activeRoot: primaryRoot,
+          projectName: basename(primaryRoot) || primaryRoot,
+          multiRepo: false,
+          repos: [],
+          worktrees: [],
+          note: `当前未在会话中，活跃目录位于主工作区：${primaryRoot}`,
+        }))
+        return
+      }
+      const prevRoot = currentActiveRoot() ?? primaryRoot
+      const reply = await runWorktreeOp(sid, {
+        action: 'leave',
+        input: { session: sid, primaryRoot, workRoot: sid },
+      })
+      if (!reply.ok || reply.mutation === undefined || !reply.mutation.ok) {
+        const err = !reply.ok ? reply.reason : (reply.mutation?.error ?? '离开 worktree 失败')
+        sink.emit(stampOrEphemeral('worktree.catalog', {
+          primaryRoot,
+          activeRoot: prevRoot,
+          projectName: basename(primaryRoot) || primaryRoot,
+          multiRepo: false,
+          repos: [],
+          worktrees: [],
+          error: err,
+        }))
+        return
+      }
+      activeRoots.set(sid, null)
+      emitGitState(true)
+      const bgs = prevRoot !== primaryRoot ? bgRunningInside(prevRoot) : []
+      const note = bgs.length > 0
+        ? `已退出 worktree 并回到主工作区：${primaryRoot}（提醒：旧树 ${prevRoot} 尚有后台命令 ${bgs.map(b => b.id).join('、')} 在运行）`
+        : reply.mutation.warning
+          ? `已退出 worktree 并回到主工作区：${primaryRoot}（${reply.mutation.warning}）`
+          : `已退出 worktree，当前活跃目录已回到主工作区：${primaryRoot}`
+      sink.emit(stampOrEphemeral('worktree.catalog', {
+        primaryRoot,
+        activeRoot: primaryRoot,
+        projectName: basename(primaryRoot) || primaryRoot,
+        multiRepo: false,
+        repos: [],
+        worktrees: [],
+        note,
+      }))
+    },
+  })
+
+  const { kernel, shell } = createInProcessTransportPair()
+  hub.attach(kernel)
+
+  return {
+    refreshSettings: () => modelDomain.refreshSettings(),
+    reconnectMcp,
+    compact: (session, request, signal, started) => {
+      const target = chains.get(session)
+      if (target === undefined) return Promise.resolve({ requestId: request.requestId, state: 'failed', reason: '目标会话未装配，未执行压缩' })
+      return target.service.compact(request, signal, started)
+    },
+    tidyMemory: (session, request, signal) => {
+      const target = chains.get(session)
+      if (target === undefined) return Promise.resolve({ requestId: request.requestId, ...(request.focus === undefined ? {} : { focus: request.focus }), state: 'failed', reason: '目标会话未装配，未整理笔记' })
+      return target.service.tidyMemory(request, signal)
+    },
+    setGoal: (session, request) => {
+      const target = chains.get(session)
+      if (target === undefined) return
+      target.service.setGoal(request)
+    },
+    hasPendingInput: () => [...chains.values()].some(one => one.service.busy()),
+    hasPendingLedgerInput: () => [...chains.values()].some(one => one.records.inputs.list().some(row => row.state === 'pending')),
+    wakeCollaboration: () => { if (chain === undefined) { pendingWake = true; return } chain.service.wake() },
+    consumeLedgerInputs: async () => {
+      const activeChain = chain
+      if (activeChain === undefined) { pendingWake = true; return }
+      const pending = activeChain.records.inputs.list().filter(row => row.state === 'pending' && row.entry === undefined)
+      if (pending.length === 0) { activeChain.service.wake(); return }
+      for (const row of pending) {
+        conversation.submit(row.input)
+      }
+      activeChain.service.wake()
+    },
+    supplementCollaboration: async (input) => {
+      if (chain === undefined) return
+      await chain.service.supplement(input, false)
+    },
+    shell,
+    get session(): SessionId | undefined {
+      return conversation.active()
+    },
+    config: loaded,
+    magic,
+    get models() { return modelDomain.modelsOf() },
+    modelInfo,
+    switchModel: modelDomain.switchModel,
+    applyModel: modelDomain.applyModel,
+    records: recordsStore,
+    paths: recordsStore.paths,
+    readRules,
+    readSkills,
+    async notices(): Promise<readonly string[]> {
+      return noticesOf(
+        (await readRules()).problems,
+        mcp.connections,
+      )
+    },
+    mcpServers,
+    ready: async () => {
+      await modelInfo.warmup()
+      const models = modelDomain.modelsOf()
+      const selection = models?.current()
+      if (models !== undefined && selection !== undefined) {
+        const checked = selectModel({ providers: modelDomain.source.providers, modelInfoOf: modelDomain.source.knownModel }, selection)
+        if (!checked.ok) throw new Error(`成员模型配置不可用：${checked.reason}`)
+      }
+      await mcp.ready()
+    },
+    shutdown: async () => {
+      const startsClosed = ledger.close?.()
+      lifetime.abort()
+      const reap = async () => {
+        const reclaim = async () => {
+          const results = await Promise.all(ledger.list().map(owned => reapOwned(owned)))
+          for (const result of results) if (result.kind !== 'gone' && result.kind !== 'reaped') throw new Error(result.note)
+        }
+        await reclaim()
+        await startsClosed
+        await reclaim()
+      }
+      const results = await Promise.allSettled([
+        reap(),
+        hub.shutdown(),
+        ...Array.from(chains.values(), value => value.service.shutdown()),
+        ...Array.from(chains.values(), value => value.close()),
+        mcp.shutdown(),
+      ])
+      if (options.network === undefined) await network.close()
+      const failures = results.filter((one): one is PromiseRejectedResult => one.status === 'rejected')
+      if (failures.length) throw new AggregateError(failures.map(one => one.reason), '执行实例未完成收尾')
+    },
+    ledger,
+    get contextWindow(): number | null {
+      return modelDomain.contextWindowOf(modelDomain.modelsOf())
+    },
+    workspaceRoots: workspace.roots(),
+    boot: async () => {
+      let fallbackNotice: string | undefined
+      if (startup !== undefined && options.activeWorktreeRoot === undefined) {
+        const primaryRoot = workspace.defaultRoot()
+        const rec = await runWorktreeOp(startup, { action: 'reconcile', session: startup, primaryRoot })
+        if (rec.ok && rec.reconcile !== undefined) {
+          const next = rec.reconcile.activeRoot
+          if (next !== primaryRoot) {
+            activeRoots.set(startup, next)
+          }
+          fallbackNotice = rec.reconcile.fallbackReason
+        }
+      }
+      if (startup !== undefined) await actions.recover(actionPorts())
+      emitGitState(fallbackNotice !== undefined)
+      if (fallbackNotice !== undefined && chain !== undefined) {
+        sink.emit(chain.stamper.stamp('worktree.catalog', {
+          primaryRoot: workspace.defaultRoot(),
+          activeRoot: currentActiveRoot() ?? workspace.defaultRoot(),
+          projectName: basename(workspace.defaultRoot()) || workspace.defaultRoot(),
+          multiRepo: false,
+          repos: [],
+          worktrees: [],
+          note: fallbackNotice,
+        }))
+      }
+    },
+    close: () => {
+      modelDomain.suspend()
+      chain = undefined
+      recordsStore.close()
+    },
+  }
+}

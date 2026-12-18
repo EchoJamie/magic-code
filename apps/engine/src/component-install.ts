@@ -2,11 +2,21 @@ import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, read
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { NATIVE_PROTOCOL, SOFTWARE_VERSION, resolveMagicHome, type HostDiscovery } from '@magic/contracts'
-import { acquireFileLock } from '@magic/state'
-import { componentDirectory, componentSource, privateDirectory, readComponents, readJSON, selectedParent, writePrivateJSON, type Components } from '@magic/host'
-import { acquireServiceLock, controlService } from '@magic/host'
-import { normalizeDataDir } from '@magic/host'
+import { NATIVE_PROTOCOL, SOFTWARE_VERSION, resolveMagicHome, type HostDiscovery } from '@magic/protocol'
+import {
+  acquireFileLock,
+  acquireServiceLock,
+  componentDirectory,
+  componentSource,
+  controlService,
+  normalizeDataDir,
+  privateDirectory,
+  readComponents,
+  readJSON,
+  selectedParent,
+  writePrivateJSON,
+  type Components,
+} from '@magic/engine'
 
 export type ComponentKind = 'engine' | 'cli'
 export type ComponentIdentity = { component: ComponentKind; version: string; protocol: number }

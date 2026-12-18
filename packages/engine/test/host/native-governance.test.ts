@@ -1,0 +1,209 @@
+import { expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { NativeWork, QuestionAnswer, ServiceIdentity, Wire } from '@magic/protocol'
+import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/protocol'
+import { createRecordsStore, prepareRecordsDir } from '../../src/data/index.ts'
+import { createNativeServer, enrichNativeWork, mergeCollaborationNative, captureCollaborationNative, type Link } from '../../src/index.ts'
+
+const MODEL = { protocol: 'chat-completions' as const, endpoint: 'https://x/v1', choice: 'cantrip' as const, provider: 'p', model: 'm' }
+
+function makeIdentity(base: string): ServiceIdentity {
+  return {
+    protocol: NATIVE_PROTOCOL,
+    version: SOFTWARE_VERSION,
+    source: '/tmp/magic-engine',
+    serviceInstance: 'srv-phase2-1',
+    base,
+  }
+}
+
+function makeTempStore(): { store: ReturnType<typeof createRecordsStore>; base: string; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'magic-native-gov-'))
+  const base = join(dir, '.magic')
+  prepareRecordsDir(base)
+  const store = createRecordsStore({ dataDir: base, workspace: ['/tmp/ws'] })
+  return {
+    store,
+    base,
+    cleanup: () => {
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    },
+  }
+}
+
+function fakeLink(): { sent: Wire[]; link: Link; trigger: (msg: Wire) => void } {
+  const sent: Wire[] = []
+  let onMsg: ((msg: Wire) => void) | undefined
+  return {
+    sent,
+    trigger: msg => onMsg?.(msg),
+    link: {
+      send: msg => { sent.push(msg); return true },
+      onMessage: fn => { onMsg = fn },
+      onClose: () => {},
+      close: () => {},
+      get closed() { return false },
+    },
+  }
+}
+
+test('enrichNativeWork 完整挂载 board / members / goal / plan / queuedInputs / pendingQuestion', async () => {
+  const { store, cleanup } = makeTempStore()
+  try {
+    const root = 'sess-root'
+    const workerSession = 'sess-w1'
+    const svcRoot = store.serviceFor(root)
+    svcRoot.appendEntry({ kind: 'user', content: { text: '开始工作' }, at: 100 })
+    const planPayload = {
+      goal: 'PlanGoal 独立文案',
+      steps: [{ text: '步骤一', status: 'completed' as const }, { text: '步骤二', status: 'in_progress' as const }],
+      notes: '注意边界',
+    }
+    const planEntry = svcRoot.appendEntry({
+      kind: 'tool-result',
+      content: { text: 'plan saved' },
+      at: 110,
+      payload: {
+        ok: true,
+        output: { text: 'plan saved' },
+        plan: planPayload,
+      },
+    })
+    store.writePlan(root, { entry: planEntry, plan: planPayload })
+    svcRoot.inputs.accept({ ref: 'in-1', text: '排队一条', purpose: 'next' }, 120)
+
+    store.goal.setGoal(root, { text: '/goal 外部监督目标', setAt: 105 })
+    store.goal.appendVerdict(root, { at: 150, verdict: 'continue', reason: '仍有待完成任务' })
+
+    store.collaboration.ensureCoordinator({ collabId: root, sessionId: root, model: MODEL, at: 100 })
+    store.collaboration.mutateTasks(root, {
+      op: 'create',
+      tasks: [
+        { id: 't1', title: '改代码', owner: 'alice', status: 'in_progress' },
+        { id: 't2', title: '独立验证', dependsOn: ['t1'], status: 'pending' },
+      ],
+    }, 105)
+    store.collaboration.registerWorker({
+      collabId: root,
+      name: 'alice',
+      sessionId: workerSession,
+      role: 'implementer',
+      workspaceMode: 'worktree',
+      worktreePath: '/tmp/ws-alice',
+      model: MODEL,
+      readonly: false,
+      taskId: 't1',
+      at: 115,
+    })
+    store.collaboration.postMessage({
+      collabId: root,
+      sender: 'coordinator',
+      content: '@alice 请修改核心代码',
+      at: 116,
+    })
+    store.collaboration.postMessage({
+      collabId: root,
+      sender: 'alice',
+      content: '@coordinator [done] 已改完核心逻辑 #1',
+      at: 135,
+    })
+
+    const baseWork: NativeWork = {
+      session: root, title: '主会话', workspace: ['/tmp/ws'], state: 'waiting', since: 100, gen: 1,
+      affected: true, archived: false, canArchive: false, terminalOpen: false,
+    }
+    const snapshot = captureCollaborationNative(store.collaboration, [root])
+    const merged = mergeCollaborationNative([baseWork], snapshot)[0]!
+    const enriched = await enrichNativeWork(store, merged, {
+      pendingQuestion: { kind: 'secret-auth', requestId: 'q-sudo', command: 'sudo ls' },
+    })
+
+    expect(enriched.goal?.text).toBe('/goal 外部监督目标')
+    expect(enriched.goal?.status).toBe('active')
+    expect(enriched.goal?.elapsedMs).toBe(0)
+    expect(enriched.goal?.activeSince).toBe(105)
+    expect(enriched.goal?.verdicts).toHaveLength(1)
+    expect(enriched.plan?.goal).toBe('PlanGoal 独立文案')
+    expect(enriched.plan?.steps).toHaveLength(2)
+    expect(enriched.queuedInputs).toBe(1)
+    expect(enriched.pendingQuestion).toEqual({ kind: 'secret-auth', requestId: 'q-sudo', command: 'sudo ls' })
+    expect(enriched.board?.tasks).toHaveLength(2)
+    expect(enriched.board?.tasks[1]?.blocked).toBe(true)
+    expect(enriched.board?.messages).toHaveLength(2)
+    expect(enriched.board?.messages[1]?.mentions).toEqual(['coordinator'])
+    const alice = enriched.members?.find(m => m.name === 'alice')
+    expect(alice?.role).toBe('implementer')
+    expect(alice?.workspaceMode).toBe('worktree')
+    expect(alice?.worktreePath).toBe('/tmp/ws-alice')
+    expect(alice?.taskId).toBe('t1')
+  } finally {
+    cleanup()
+  }
+})
+
+test('createNativeServer 秘文隔离：native.question.answer 不写日志不回显且精确转交处理器', async () => {
+  const { store, base, cleanup } = makeTempStore()
+  const logs: string[] = []
+  const records: string[] = []
+  const forwarded: QuestionAnswer[] = []
+  const toggled: unknown[] = []
+  const identity = makeIdentity(base)
+  try {
+    const server = createNativeServer({
+      identity,
+      store,
+      accepting: () => true,
+      inspect: async () => undefined,
+      works: async () => [],
+      sessions: async () => [],
+      manage: item => ({ ...item, ok: true }),
+      stop: () => {},
+      record: (level, event, req) => records.push(`${level}:${event}:${req}`),
+      log: msg => logs.push(msg),
+      async answerQuestion(answer) {
+        forwarded.push(answer)
+        return { ok: true, note: '已提交认证' }
+      },
+      async toggleGoal(input) {
+        toggled.push(input)
+        return { ok: true, note: '已设定 /goal' }
+      },
+    })
+
+    const { link, sent } = fakeLink()
+    server.receive(link, {
+      t: 'hello', role: 'observer', protocol: identity.protocol, version: identity.version, source: identity.source, base: identity.base,
+    })
+    await new Promise(r => setTimeout(r, 10))
+
+    const secretSentinel = 'TOP_SECRET_SUDO_PW_987654'
+    server.receive(link, {
+      t: 'native.question.answer',
+      request: 'req-sec-1',
+      serviceInstance: identity.serviceInstance,
+      answer: { kind: 'secret-auth', requestId: 'q-1', secret: secretSentinel },
+    })
+    await new Promise(r => setTimeout(r, 10))
+
+    expect(forwarded).toEqual([{ kind: 'secret-auth', requestId: 'q-1', secret: secretSentinel }])
+    const actionRes = sent.find(m => m.t === 'native.action.result' && m.request === 'req-sec-1')
+    expect(actionRes).toEqual({
+      t: 'native.action.result', request: 'req-sec-1', serviceInstance: identity.serviceInstance, ok: true, note: '已提交认证',
+    })
+    expect(JSON.stringify(logs)).not.toContain(secretSentinel)
+    expect(JSON.stringify(records)).not.toContain(secretSentinel)
+    expect(JSON.stringify(sent)).not.toContain(secretSentinel)
+
+    server.receive(link, {
+      t: 'native.goal.toggle', request: 'req-g-1', serviceInstance: identity.serviceInstance, session: 's1', action: 'set', text: '目标A',
+    })
+    await new Promise(r => setTimeout(r, 10))
+    expect(toggled).toEqual([{ session: 's1', action: 'set', text: '目标A' }])
+    server.close()
+  } finally {
+    cleanup()
+  }
+})

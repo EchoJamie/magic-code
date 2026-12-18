@@ -1,5 +1,5 @@
 {
-  "name": "@magic/engine",
+  "name": "@magic/engine-app",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -12,8 +12,9 @@
     "magic-engine": "./src/engine.ts"
   },
   "dependencies": {
-    "@magic/contracts": "workspace:*",
-    "@magic/host": "workspace:*",
-    "@magic/state": "workspace:*"
+    "@magic/agent-core": "workspace:*",
+    "@magic/coding": "workspace:*",
+    "@magic/engine": "workspace:*",
+    "@magic/protocol": "workspace:*"
   }
 }

@@ -1,0 +1,1379 @@
+import {
+  CONFIG_FILE_NAME,
+  NATIVE_PROTOCOL,
+  NETWORK_FILE_NAME,
+  PENDING_INPUT_LIMIT,
+  PREFERENCES_FILE_NAME,
+  SOFTWARE_VERSION,
+  diagnosticsOf,
+  type ClusterNodeId,
+  type McpCatalogRow,
+  type McpProbeRow,
+  type NativeSession,
+  type NativeWork,
+  type SessionManagementResult,
+  type StopPhase,
+  type WorkOrigin,
+} from '@magic/protocol'
+import { loadConfig, loadNetworkFile, loadPreferences, watchConfig, watchNetwork, watchPreferences } from '../state/index.ts'
+import { createRecordsStore, prepareRecordsDir } from '../data/index.ts'
+import { FALLBACK_WORKSPACE_ISOLATION } from '../coding-defaults.ts'
+import { resolveManagedModel } from './agent-models.ts'
+import { ARCHIVED_NOTE, createSessionManagement } from './session-management.ts'
+import { reconcile, refresh, type RunRecord, type StoredRun } from './facts.ts'
+import type { WorkEnvironment } from './work-environment.ts'
+import type { Socket } from 'bun'
+import { existsSync } from 'node:fs'
+import { hostname } from 'node:os'
+import { join } from 'node:path'
+import { ensureRunDir, normalizeDataDir, tightenSocket } from './paths.ts'
+import { DiagnosticLog } from './diagnostic-log.ts'
+import { createClientConnections } from './connections.ts'
+import { createExecutorControl, sendToExecutor as send, type Executor } from './executor-control.ts'
+import { createCompactController } from './compact.ts'
+import { createManagedCollaboration } from './work-coordination.ts'
+import { captureCollaborationNative, mergeCollaborationNative } from './work-coordination-native.ts'
+import { enrichNativeWork } from './native-projection.ts'
+import { createNativeServer, type NativeRemoteRouter } from './native-server.ts'
+import { createClusterService } from './cluster.ts'
+import { createClusterRouter } from './cluster-router.ts'
+import { createRemoteWorksAggregator } from './remote-works.ts'
+import { installClusterBridge } from './cluster-bridge.ts'
+import { createClusterGateway } from './cluster-gateway.ts'
+import { localWorkOriginOf } from './work-context.ts'
+import { socketHandlers } from './wire.ts'
+import { softwareSource } from './runtime-launch.ts'
+import { RECORD_VERSION, clearStale, readRecord, readRuns, writeRecord, type ManagerRecord } from './run-store.ts'
+import type { Manager, ManagerContext, ManagerOptions, StartResult } from './manager/context.ts'
+import { installNotices } from './manager/notices.ts'
+import { installProjection } from './manager/projection.ts'
+import { installPlacement } from './manager/placement.ts'
+import { installCommands } from './manager/commands.ts'
+import { installLifecycle } from './manager/lifecycle.ts'
+import { installKeepAlive } from './manager/keep-alive.ts'
+
+export type { Manager, ManagerOptions, StartResult } from './manager/context.ts'
+export type { ExecutorLauncher, ExecutorSpawn, ExecutorSpawned } from './launch.ts'
+
+const BIND_ATTEMPTS = 3
+const PROBE_INTERVAL_MS = 5_000
+const STOP_GRACE_MS = 8_000
+const STOP_KILL_MS = 3_000
+
+function uninitialized(name: string): never {
+  throw new Error(`Manager 模块「${name}」尚未完成初始化`)
+}
+
+type ManagerState = {
+  readonly options: ManagerOptions
+  readonly paths: ManagerOptions['paths']
+  readonly now: () => number
+  readonly probeIntervalMs: number
+  readonly stopGraceMs: number
+  readonly stopKillMs: number
+  readonly keepAliveMs: number
+  readonly executors: Set<Executor>
+  readonly lastRuns: Map<string, RunRecord>
+  readonly server: ReturnType<typeof Bun.listen>
+  readonly store: ManagerContext['store']
+  readonly identity: ManagerContext['identity']
+  readonly nodeName: string
+  readonly diagnosticLog: DiagnosticLog
+  readonly record: ManagerRecord
+  readonly mcpCatalog: readonly McpCatalogRow[]
+  readonly probed: readonly McpProbeRow[]
+  readonly environments: Map<string, WorkEnvironment>
+  readonly closingEnvironments: Set<Promise<void>>
+  readonly stopReports: ManagerContext['stopReports']
+  readonly stopGenerations: ManagerContext['stopGenerations']
+  readonly collaborationStopVersions: ManagerContext['collaborationStopVersions']
+  readonly stopContent: ManagerContext['stopContent']
+  readonly settledRuns: ManagerContext['settledRuns']
+  readonly collaborationInputs: ManagerContext['collaborationInputs']
+  readonly questionRequests: ManagerContext['questionRequests']
+  readonly evidencePaths: () => readonly string[]
+  readonly exited: Promise<void>
+  readonly settle: () => void
+  readonly flags: {
+    nextGen: number
+    nextStopRequest: number
+    nextStopGeneration: number
+    available: boolean
+    stopped: boolean
+    storeClosed: boolean
+    admissionClosed: boolean
+    shutdownInFlight: Promise<void> | undefined
+    configuration: ManagerContext['configuration']
+    pushTimer: ReturnType<typeof setTimeout> | undefined
+    saveTimer: ReturnType<typeof setTimeout> | undefined
+    closeConfigWatch: () => Promise<void>
+    closePreferencesWatch: () => Promise<void>
+    closeNetworkWatch: () => Promise<void>
+    reconcileTimer: ReturnType<typeof setInterval> | undefined
+  }
+}
+
+type ManagerLateHooks = {
+  keepAliveSweep: ManagerContext['keepAliveSweep']
+  worktree: ManagerContext['worktree']
+  manager: ManagerContext['manager']
+  runtime: ManagerContext['runtime']
+  native: ManagerContext['native']
+  gateway: ManagerContext['gateway']
+  unsubscribeCluster: ManagerContext['unsubscribeCluster']
+  runStops: ManagerContext['runStops']
+  inspectWork: ManagerContext['inspectWork']
+  answerNativeQuestion: ManagerContext['answerNativeQuestion']
+  toggleNativeGoal: ManagerContext['toggleNativeGoal']
+  stopWorkForNative: ManagerContext['stopWorkForNative']
+  confirmStop: ManagerContext['confirmStop']
+  releaseEnvironments: ManagerContext['releaseEnvironments']
+  environmentFor: ManagerContext['environmentFor']
+  startMember: ManagerContext['startMember']
+  cancelMembers: ManagerContext['cancelMembers']
+  rows: ManagerContext['rows']
+  runsView: ManagerContext['runsView']
+  currentRevision: ManagerContext['currentRevision']
+  pushRuns: ManagerContext['pushRuns']
+  saveRuns: ManagerContext['saveRuns']
+  publishPreferences: ManagerContext['publishPreferences']
+  terminalClients: ManagerContext['terminalClients']
+  localNativeWorks: ManagerContext['localNativeWorks']
+  nativeWorks: ManagerContext['nativeWorks']
+  nativeSessions: ManagerContext['nativeSessions']
+  backgroundView: ManagerContext['backgroundView']
+  publishBackground: ManagerContext['publishBackground']
+  backgroundCommand: ManagerContext['backgroundCommand']
+  collaborationEvent: ManagerContext['collaborationEvent']
+  viewingSelfGuard: ManagerContext['viewingSelfGuard']
+  publishCollaboration: ManagerContext['publishCollaboration']
+  reconcileNotice: ManagerContext['reconcileNotice']
+  clearTurnNotice: ManagerContext['clearTurnNotice']
+  notify: ManagerContext['notify']
+  notifyStop: ManagerContext['notifyStop']
+  accept: ManagerContext['accept']
+  acceptLink: ManagerContext['acceptLink']
+  detachForSwitch: ManagerContext['detachForSwitch']
+  switchLocalTarget: ManagerContext['switchLocalTarget']
+  workerEnvironment: ManagerContext['workerEnvironment']
+  stopPrewarmed: ManagerContext['stopPrewarmed']
+  catalog: ManagerContext['catalog']
+  pushGitState: ManagerContext['pushGitState']
+  readHistory: ManagerContext['readHistory']
+  onCommand: ManagerContext['onCommand']
+  acceptCommand: ManagerContext['acceptCommand']
+  collaborationCommand: ManagerContext['collaborationCommand']
+  stopRun: ManagerContext['stopRun']
+  liveOf: ManagerContext['liveOf']
+  spawnFresh: ManagerContext['spawnFresh']
+  spawn: ManagerContext['spawn']
+  retarget: ManagerContext['retarget']
+  bindEnvironment: ManagerContext['bindEnvironment']
+  deliver: ManagerContext['deliver']
+  dropConnection: ManagerContext['dropConnection']
+  answerQuestion: ManagerContext['answerQuestion']
+  cancelQuestion: ManagerContext['cancelQuestion']
+  clearSessionQuestion: ManagerContext['clearSessionQuestion']
+  replayQuestions: ManagerContext['replayQuestions']
+  onExecutorMessage: ManagerContext['onExecutorMessage']
+  markStopping: ManagerContext['markStopping']
+  onEvent: ManagerContext['onEvent']
+  retire: ManagerContext['retire']
+  afterEnd: ManagerContext['afterEnd']
+  reportStop: ManagerContext['reportStop']
+  workStopGeneration: ManagerContext['workStopGeneration']
+  stop: ManagerContext['stop']
+  beginStop: ManagerContext['beginStop']
+  shutdown: ManagerContext['shutdown']
+}
+
+export async function startManager(options: ManagerOptions): Promise<StartResult> {
+  const { paths } = options
+  const now = options.now ?? Date.now
+
+  ensureRunDir(paths.dir)
+
+  for (let attempt = 0; attempt < BIND_ATTEMPTS; attempt += 1) {
+    const bound = await bindManager(options, now)
+    if (bound !== undefined) return { role: 'manager', manager: bound }
+
+    if (await someoneListens(paths.socket)) {
+      return { role: 'existing', record: readRecord(paths) }
+    }
+
+    if (!(await someoneListens(paths.socket))) clearStale(paths.socket)
+  }
+
+  return { role: 'failed', reason: `连着 ${BIND_ATTEMPTS} 次都没能占住 ${paths.socket}` }
+}
+
+function readValidatedNodeId(magic: ManagerOptions['magic']): string | undefined {
+  const loaded = loadNetworkFile(magic)
+  return loaded.ok ? loaded.nodeId : undefined
+}
+
+async function bindManager(options: ManagerOptions, now: () => number): Promise<Manager | undefined> {
+  const { paths } = options
+  const probeIntervalMs = options.probeIntervalMs ?? PROBE_INTERVAL_MS
+  const stopGraceMs = options.stopGraceMs ?? STOP_GRACE_MS
+  const stopKillMs = options.stopKillMs ?? STOP_KILL_MS
+  const keepAliveMs = options.keepAliveMs ?? 30 * 60_000
+  const HEARTBEAT_TIMEOUT_MS = 15_000
+  const RECONCILE_INTERVAL_MS = 1_000
+  const WAKE_COOLDOWN_MS = 5_000
+
+  let settle: () => void = () => {}
+  const exited = new Promise<void>((resolve) => {
+    settle = resolve
+  })
+
+  const lateHooks: ManagerLateHooks = {
+    keepAliveSweep: () => {},
+    worktree: FALLBACK_WORKSPACE_ISOLATION,
+    manager: {
+      identity: {
+        protocol: NATIVE_PROTOCOL,
+        version: SOFTWARE_VERSION,
+        source: softwareSource(),
+        serviceInstance: '',
+        base: options.magic.base,
+      },
+      ready: async () => {},
+      record: { pid: process.pid, at: 0, dataDir: options.magic.base, socket: paths.socket, v: RECORD_VERSION },
+      socketPath: paths.socket,
+      clients: () => 0,
+      executors: () => [],
+      runs: () => [],
+      stop: () => {},
+      waitUntilExit: () => exited,
+    },
+    runtime: {
+      read: () => uninitialized('runtime.read'),
+      reconnect: () => uninitialized('runtime.reconnect'),
+    },
+    native: {
+      changed: () => {},
+      acceptClusterObserver: () => uninitialized('native.acceptClusterObserver'),
+      close: () => {},
+      receive: () => false,
+    },
+    gateway: undefined,
+    unsubscribeCluster: () => {},
+    runStops: {
+      stopExecution: () => uninitialized('runStops.stopExecution'),
+      settleStop: () => uninitialized('runStops.settleStop'),
+      reclaimStale: () => uninitialized('runStops.reclaimStale'),
+      reclaimRun: () => uninitialized('runStops.reclaimRun'),
+      escalateStop: () => uninitialized('runStops.escalateStop'),
+      drainReclaims: () => uninitialized('runStops.drainReclaims'),
+    },
+    inspectWork: () => uninitialized('inspectWork'),
+    answerNativeQuestion: () => uninitialized('answerNativeQuestion'),
+    toggleNativeGoal: () => uninitialized('toggleNativeGoal'),
+    stopWorkForNative: () => uninitialized('stopWorkForNative'),
+    confirmStop: () => uninitialized('confirmStop'),
+    releaseEnvironments: () => uninitialized('releaseEnvironments'),
+    environmentFor: () => undefined,
+    startMember: () => uninitialized('startMember'),
+    cancelMembers: () => uninitialized('cancelMembers'),
+    rows: () => [],
+    runsView: () => [],
+    currentRevision: () => 0,
+    pushRuns: () => {},
+    saveRuns: () => {},
+    publishPreferences: () => {},
+    terminalClients: () => [],
+    localNativeWorks: () => uninitialized('localNativeWorks'),
+    nativeWorks: () => uninitialized('nativeWorks'),
+    nativeSessions: () => uninitialized('nativeSessions'),
+    backgroundView: () => ({ commands: [], waiting: [] }),
+    publishBackground: () => {},
+    backgroundCommand: () => {},
+    collaborationEvent: () => false,
+    viewingSelfGuard: () => undefined,
+    publishCollaboration: () => Promise.resolve(),
+    reconcileNotice: () => undefined,
+    clearTurnNotice: () => {},
+    notify: () => {},
+    notifyStop: () => Promise.resolve(),
+    accept: (socket) => { socket.end() },
+    acceptLink: () => {},
+    detachForSwitch: () => {},
+    switchLocalTarget: () => uninitialized('switchLocalTarget'),
+    workerEnvironment: undefined,
+    stopPrewarmed: undefined,
+    catalog: () => Promise.resolve(),
+    pushGitState: () => Promise.resolve(),
+    readHistory: () => Promise.resolve(),
+    onCommand: () => Promise.resolve(),
+    acceptCommand: () => Promise.resolve(),
+    collaborationCommand: () => Promise.resolve(),
+    stopRun: () => {},
+    liveOf: () => undefined,
+    spawnFresh: () => undefined,
+    spawn: () => undefined,
+    retarget: () => {},
+    bindEnvironment: () => {},
+    deliver: () => {},
+    dropConnection: () => {},
+    answerQuestion: () => {},
+    cancelQuestion: () => {},
+    clearSessionQuestion: () => {},
+    replayQuestions: () => {},
+    onExecutorMessage: () => {},
+    markStopping: () => {},
+    onEvent: () => {},
+    retire: () => {},
+    afterEnd: () => {},
+    reportStop: () => {},
+    workStopGeneration: () => null,
+    stop: () => {},
+    beginStop: () => uninitialized('beginStop'),
+    shutdown: () => uninitialized('shutdown'),
+  }
+
+  let server: ReturnType<typeof Bun.listen>
+  try {
+    server = Bun.listen({
+      unix: paths.socket,
+      socket: socketHandlers(socket => lateHooks.accept(socket as Socket<unknown>)),
+    })
+  } catch {
+    return undefined
+  }
+
+  let store: ReturnType<typeof createRecordsStore>
+  let savedRuns: readonly StoredRun[]
+  let initialConfig: ReturnType<typeof loadConfig>
+  try {
+    prepareRecordsDir(options.magic.base)
+    store = createRecordsStore({ dataDir: options.magic.base, workspace: [], busyTimeoutMs: 5_000 })
+    savedRuns = readRuns(paths)
+    initialConfig = loadConfig({ magic: options.magic })
+  } catch (error) {
+    server.stop(true)
+    clearStale(paths.socket)
+    throw new Error(`记录库不可用：${String(error)}`)
+  }
+
+  tightenSocket(paths.socket)
+
+  const nodeId = readValidatedNodeId(options.magic)
+  const identity: ManagerContext['identity'] = {
+    protocol: NATIVE_PROTOCOL,
+    version: SOFTWARE_VERSION,
+    source: softwareSource(),
+    serviceInstance: crypto.randomUUID(),
+    base: options.magic.base,
+    ...(nodeId === undefined ? {} : { nodeId }),
+  }
+  const nodeName = options.nodeName ?? (hostname() || 'magic-node')
+  const diagnosticLog = new DiagnosticLog('manager', options.magic.base, diagnosticsOf(initialConfig.config).logLevel)
+  diagnosticLog.write('info', 'manager.started', identity)
+  const record: ManagerRecord = {
+    pid: process.pid,
+    at: now(),
+    dataDir: normalizeDataDir(options.magic.base),
+    socket: paths.socket,
+    v: RECORD_VERSION,
+  }
+  writeRecord(paths, record)
+
+  const executors = new Set<Executor>()
+  const lastRuns = new Map<string, RunRecord>()
+  for (const stored of savedRuns) {
+    const run = reconcile(stored, now())
+    lastRuns.set(run.session ?? run.executionId!, run)
+    if (run.ended !== undefined && run.owned.length > 0) {
+      run.reclaimPending = true
+      refresh(run, now())
+    }
+  }
+
+  const mcpCatalog: readonly McpCatalogRow[] = Object.entries(options.mcp ?? {}).map(([serverName, config]) => ({
+    server: serverName,
+    transport: 'url' in config ? 'http' : 'stdio',
+    state: { status: 'idle' },
+    tools: [],
+    rejected: [],
+  }))
+  const probed: readonly McpProbeRow[] = mcpCatalog.map(row => ({ server: row.server, state: row.state, rejected: 0 }))
+
+  const state: ManagerState = {
+    options,
+    paths,
+    now,
+    probeIntervalMs,
+    stopGraceMs,
+    stopKillMs,
+    keepAliveMs,
+    executors,
+    lastRuns,
+    server,
+    store,
+    identity,
+    nodeName,
+    diagnosticLog,
+    record,
+    mcpCatalog,
+    probed,
+    environments: new Map(),
+    closingEnvironments: new Set(),
+    stopReports: new Map(),
+    stopGenerations: new WeakMap(),
+    collaborationStopVersions: new Map(),
+    stopContent: new WeakMap(),
+    settledRuns: new WeakSet(),
+    collaborationInputs: new Map(),
+    questionRequests: new Map(),
+    evidencePaths: () => [join(options.magic.base, 'logs')],
+    exited,
+    settle: () => settle(),
+    flags: {
+      nextGen: 1,
+      nextStopRequest: -1,
+      nextStopGeneration: 1,
+      available: false,
+      stopped: false,
+      storeClosed: false,
+      admissionClosed: false,
+      shutdownInFlight: undefined,
+      configuration: { stamp: null, preferencesStamp: null },
+      pushTimer: undefined,
+      saveTimer: undefined,
+      closeConfigWatch: async () => {},
+      closePreferencesWatch: async () => {},
+      closeNetworkWatch: async () => {},
+      reconcileTimer: undefined,
+    },
+  }
+
+  const connections = createClientConnections(
+    () => lateHooks.native.changed(),
+    options.log,
+    (executor) => {
+      for (const conn of connections.watching(executor)) {
+        lateHooks.replayQuestions(conn, executor.run.session, executor)
+      }
+    },
+    (executor, why) => {
+      lateHooks.stopPrewarmed?.(executor, why)
+    },
+  )
+  const { clients } = connections
+
+  const sessions = createSessionManagement({
+    store,
+    now,
+    liveOf: session => lateHooks.liveOf(session),
+    lastRuns,
+    accepting: () => !state.flags.stopped,
+    terminalOpen: session => lateHooks.terminalClients(session).length > 0,
+    onArchived(session) {
+      for (const executor of executors) {
+        if (executor.run.session !== null && sessions.workRoot(executor.run.session) === session) {
+          state.stopContent.delete(executor.run)
+        }
+      }
+    },
+    changed(data) {
+      for (const conn of clients.values()) {
+        if (lateHooks.gateway?.isRemoteTargeted(conn.id)) continue
+        conn.link.send({
+          t: 'ev',
+          gen: null,
+          event: { id: 0, at: now(), turn: null, session: data.session, kind: 'session.changed', data },
+        })
+      }
+      lateHooks.native.changed()
+    },
+  })
+
+  const compactions = createCompactController({
+    store,
+    now,
+    publish: event => {
+      for (const conn of clients.values()) {
+        if (conn.selectedSession === event.session) conn.link.send({ t: 'ev', gen: null, event })
+      }
+    },
+  })
+
+  const control = createExecutorControl(executor => {
+    executor.run.stopping = true
+    send(executor, { t: 'bye', why: '成员启动超时' })
+    void lateHooks.runStops.escalateStop(executor)
+  })
+
+  const collaboration = createManagedCollaboration({
+    store,
+    now,
+    accepting: () => !state.flags.stopped,
+    loadConfig: async () => loadConfig({ magic: options.magic }).config,
+    newSession: async ({ originSession, at }) => {
+      const id = crypto.randomUUID()
+      store.createSession(id, at)
+      const originMeta = (await store.listSessions({ ids: [originSession] }))[0]
+      if (originMeta !== undefined && originMeta.workspace !== undefined && originMeta.workspace.length > 0) {
+        store.anchorSessionWorkspace(id, originMeta.workspace)
+      }
+      return id
+    },
+    resolveModel: async ({ session, defaults, role, roleName, config }) => {
+      const loaded = loadConfig({ magic: options.magic })
+      const resolvedRoleName = roleName ?? (role === undefined
+        ? undefined
+        : Object.entries(loaded.config?.agentRoles ?? {}).find(([, v]) => JSON.stringify(v) === JSON.stringify(role))?.[0])
+      return resolveManagedModel({
+        magic: options.magic,
+        environment: lateHooks.environmentFor(session)?.env ?? {},
+        ...(defaults === undefined ? {} : { defaults }),
+        ...(resolvedRoleName === undefined ? {} : { role: resolvedRoleName }),
+        ...(config === undefined ? {} : { model: config }),
+      })
+    },
+    primaryRootOf: async session => {
+      const liveRoot = lateHooks.liveOf(session)?.run.workspace[0]
+      if (liveRoot !== undefined) return liveRoot
+      const metaRoot = (await store.listSessions({ ids: [session] }))[0]?.workspace?.[0]
+      if (metaRoot !== undefined) return metaRoot
+      return [...clients.values()].find(c => c.selectedSession !== null && sessions.workRoot(c.selectedSession) === session)?.cwd
+    },
+    createWorktree: async ({ session, primaryRoot, branch }) => {
+      const res = lateHooks.worktree.create === undefined
+        ? { ok: false as const, error: '当前运行环境不支持创建 worktree' }
+        : await lateHooks.worktree.create({
+            session,
+            workRoot: session,
+            primaryRoot,
+            branch,
+            createBranch: true,
+            switchTo: true,
+          })
+      if (!res.ok || res.worktree === undefined) return { ok: false, reason: res.error ?? '创建 worktree 失败' }
+      return { ok: true, path: res.worktree.path }
+    },
+    memberRun: session => lateHooks.rows().find(r => r.session === session),
+    start: member => { void lateHooks.startMember(member).catch(error => options.log?.(`启动成员失败：${String(error)}`)) },
+    wake: session => {
+      if (sessions.isArchived(session)) return
+      const live = lateHooks.liveOf(session)
+      if (live !== undefined) send(live, { t: 'collaboration.wake' })
+    },
+    input: (session, input) => {
+      const records = store.serviceFor(session)
+      const durable = { ...input, ref: input.ref ?? crypto.randomUUID() }
+      const rejectWith = (reason: string, kind: 'capacity' | 'closing' | 'archived'): never => {
+        records.inputs.reject(durable, reason, now(), kind)
+        const error = new Error(reason) as Error & { rejectedKind?: 'capacity' | 'closing' | 'archived' }
+        error.rejectedKind = kind
+        throw error
+      }
+      if (sessions.isArchived(session)) rejectWith(ARCHIVED_NOTE, 'archived')
+      if (records.inputs.list().filter(one => one.state === 'pending').length >= PENDING_INPUT_LIMIT) rejectWith('待办已满', 'capacity')
+      records.inputs.accept(durable, now())
+      const live = lateHooks.liveOf(session)
+      if (live === undefined || live.link.closed) return
+      live.run.busy = true
+      refresh(live.run, now())
+      lateHooks.clearTurnNotice(session, { explicit: true })
+      state.stopGenerations.set(live.run, state.flags.nextStopGeneration++)
+      send(live, { t: 'collaboration.input' })
+    },
+    configureExecutor: async (session, model) => {
+      const live = lateHooks.liveOf(session)
+      if (live === undefined) return undefined
+      await control.configure(live, model)
+      return model
+    },
+    stopExecutor: async (session) => {
+      const live = lateHooks.liveOf(session)
+      if (live !== undefined) await lateHooks.cancelMembers([session])
+    },
+    notify: (session, kind, group, detail, source) => {
+      lateHooks.notify(session, kind, group, detail, source)
+    },
+    changed: () => {
+      lateHooks.releaseEnvironments()
+      lateHooks.native.changed()
+      for (const conn of clients.values()) void lateHooks.publishCollaboration(conn)
+      for (const executor of executors) {
+        const session = executor.run.session
+        if (session !== null && !sessions.isArchived(session) && store.serviceFor(session).inputs.list().some(one => one.state === 'pending' && one.purpose === 'next')) {
+          send(executor, { t: 'collaboration.wake' })
+        }
+      }
+    },
+    log: options.log,
+  })
+
+  const cluster = createClusterService({
+    magic: options.magic,
+    name: nodeName,
+    softwareVersion: SOFTWARE_VERSION,
+    dataLocation: normalizeDataDir(options.magic.base),
+    ...(options.clusterTimings === undefined ? {} : { timings: options.clusterTimings }),
+    log: (level, event, fields) => {
+      diagnosticLog.write(level, event, {
+        ...identity,
+        ...(typeof fields?.['reason'] === 'string' ? { reason: fields['reason'] } : {}),
+        ...(typeof fields?.['code'] === 'string' ? { kind: fields['code'] } : {}),
+      })
+    },
+  })
+
+  const router = createClusterRouter({
+    cluster,
+    log: (level, event, fields) => {
+      diagnosticLog.write(level, event, {
+        ...identity,
+        ...(typeof fields?.['reason'] === 'string' ? { reason: fields['reason'] } : {}),
+        ...(typeof fields?.['code'] === 'string' ? { kind: fields['code'] } : {}),
+      })
+    },
+  })
+
+  const remoteWorks = createRemoteWorksAggregator({
+    cluster,
+    router,
+    onChanged: () => lateHooks.native.changed('local-only'),
+  })
+
+  const probe = setInterval(() => {
+    for (const executor of executors) executor.ledger.list()
+    lateHooks.keepAliveSweep()
+    lateHooks.releaseEnvironments()
+    lateHooks.pushRuns()
+  }, probeIntervalMs)
+  probe.unref?.()
+
+  const ctx: ManagerContext = {
+    options: state.options,
+    paths: state.paths,
+    now: state.now,
+    probeIntervalMs: state.probeIntervalMs,
+    stopGraceMs: state.stopGraceMs,
+    stopKillMs: state.stopKillMs,
+    keepAliveMs: state.keepAliveMs,
+    get keepAliveSweep() { return lateHooks.keepAliveSweep },
+    set keepAliveSweep(value) { lateHooks.keepAliveSweep = value },
+
+    connections,
+    executors: state.executors,
+    lastRuns: state.lastRuns,
+    get nextGen() { return state.flags.nextGen },
+    set nextGen(value) { state.flags.nextGen = value },
+    get available() { return state.flags.available },
+    set available(value) { state.flags.available = value },
+    get stopped() { return state.flags.stopped },
+    set stopped(value) { state.flags.stopped = value },
+    get storeClosed() { return state.flags.storeClosed },
+    set storeClosed(value) { state.flags.storeClosed = value },
+    settle: state.settle,
+    exited: state.exited,
+
+    server: state.server,
+    store: state.store,
+    identity: state.identity,
+    diagnosticLog: state.diagnosticLog,
+    record: state.record,
+    mcpCatalog: state.mcpCatalog,
+    probed: state.probed,
+
+    environments: state.environments,
+    closingEnvironments: state.closingEnvironments,
+    sessions,
+    compactions,
+
+    collaborationInputs: state.collaborationInputs,
+    questionRequests: state.questionRequests,
+    control,
+    collaboration,
+    get worktree() { return lateHooks.worktree },
+    set worktree(value) { lateHooks.worktree = value },
+
+    get pushTimer() { return state.flags.pushTimer },
+    set pushTimer(value) { state.flags.pushTimer = value },
+    get saveTimer() { return state.flags.saveTimer },
+    set saveTimer(value) { state.flags.saveTimer = value },
+
+    get manager() { return lateHooks.manager },
+    set manager(value) { lateHooks.manager = value },
+    stopReports: state.stopReports,
+    get nextStopRequest() { return state.flags.nextStopRequest },
+    set nextStopRequest(value) { state.flags.nextStopRequest = value },
+    get nextStopGeneration() { return state.flags.nextStopGeneration },
+    set nextStopGeneration(value) { state.flags.nextStopGeneration = value },
+    stopGenerations: state.stopGenerations,
+    collaborationStopVersions: state.collaborationStopVersions,
+    stopContent: state.stopContent,
+    settledRuns: state.settledRuns,
+
+    nodeName: state.nodeName,
+    get runtime() { return lateHooks.runtime },
+    set runtime(value) { lateHooks.runtime = value },
+    get configuration() { return state.flags.configuration },
+    set configuration(value) { state.flags.configuration = value },
+    get native() { return lateHooks.native },
+    set native(value) { lateHooks.native = value },
+    get inspectWork() { return lateHooks.inspectWork },
+    set inspectWork(value) { lateHooks.inspectWork = value },
+    get answerNativeQuestion() { return lateHooks.answerNativeQuestion },
+    set answerNativeQuestion(value) { lateHooks.answerNativeQuestion = value },
+    get toggleNativeGoal() { return lateHooks.toggleNativeGoal },
+    set toggleNativeGoal(value) { lateHooks.toggleNativeGoal = value },
+    get stopWorkForNative() { return lateHooks.stopWorkForNative },
+    set stopWorkForNative(value) { lateHooks.stopWorkForNative = value },
+    get closeConfigWatch() { return state.flags.closeConfigWatch },
+    set closeConfigWatch(value) { state.flags.closeConfigWatch = value },
+    get closePreferencesWatch() { return state.flags.closePreferencesWatch },
+    set closePreferencesWatch(value) { state.flags.closePreferencesWatch = value },
+    cluster,
+    router,
+    remoteWorks,
+    get gateway() { return lateHooks.gateway },
+    set gateway(value) { lateHooks.gateway = value },
+    get unsubscribeCluster() { return lateHooks.unsubscribeCluster },
+    set unsubscribeCluster(value) { lateHooks.unsubscribeCluster = value },
+    get closeNetworkWatch() { return state.flags.closeNetworkWatch },
+    set closeNetworkWatch(value) { state.flags.closeNetworkWatch = value },
+    get runStops() { return lateHooks.runStops },
+    set runStops(value) { lateHooks.runStops = value },
+    probe,
+    get reconcileTimer() { return state.flags.reconcileTimer },
+    set reconcileTimer(value) { state.flags.reconcileTimer = value },
+    evidencePaths: state.evidencePaths,
+    get confirmStop() { return lateHooks.confirmStop },
+    set confirmStop(value) { lateHooks.confirmStop = value },
+    get shutdownInFlight() { return state.flags.shutdownInFlight },
+    set shutdownInFlight(value) { state.flags.shutdownInFlight = value },
+    get admissionClosed() { return state.flags.admissionClosed },
+    set admissionClosed(value) { state.flags.admissionClosed = value },
+
+    get releaseEnvironments() { return lateHooks.releaseEnvironments },
+    set releaseEnvironments(value) { lateHooks.releaseEnvironments = value },
+    get environmentFor() { return lateHooks.environmentFor },
+    set environmentFor(value) { lateHooks.environmentFor = value },
+    get startMember() { return lateHooks.startMember },
+    set startMember(value) { lateHooks.startMember = value },
+    get cancelMembers() { return lateHooks.cancelMembers },
+    set cancelMembers(value) { lateHooks.cancelMembers = value },
+
+    get rows() { return lateHooks.rows },
+    set rows(value) { lateHooks.rows = value },
+    get runsView() { return lateHooks.runsView },
+    set runsView(value) { lateHooks.runsView = value },
+    get currentRevision() { return lateHooks.currentRevision },
+    set currentRevision(value) { lateHooks.currentRevision = value },
+    get pushRuns() { return lateHooks.pushRuns },
+    set pushRuns(value) { lateHooks.pushRuns = value },
+    get saveRuns() { return lateHooks.saveRuns },
+    set saveRuns(value) { lateHooks.saveRuns = value },
+    get publishPreferences() { return lateHooks.publishPreferences },
+    set publishPreferences(value) { lateHooks.publishPreferences = value },
+    get terminalClients() { return lateHooks.terminalClients },
+    set terminalClients(value) { lateHooks.terminalClients = value },
+    get localNativeWorks() { return lateHooks.localNativeWorks },
+    set localNativeWorks(value) { lateHooks.localNativeWorks = value },
+    get nativeWorks() { return lateHooks.nativeWorks },
+    set nativeWorks(value) { lateHooks.nativeWorks = value },
+    get nativeSessions() { return lateHooks.nativeSessions },
+    set nativeSessions(value) { lateHooks.nativeSessions = value },
+
+    get backgroundView() { return lateHooks.backgroundView },
+    set backgroundView(value) { lateHooks.backgroundView = value },
+    get publishBackground() { return lateHooks.publishBackground },
+    set publishBackground(value) { lateHooks.publishBackground = value },
+    get backgroundCommand() { return lateHooks.backgroundCommand },
+    set backgroundCommand(value) { lateHooks.backgroundCommand = value },
+    get collaborationEvent() { return lateHooks.collaborationEvent },
+    set collaborationEvent(value) { lateHooks.collaborationEvent = value },
+    get viewingSelfGuard() { return lateHooks.viewingSelfGuard },
+    set viewingSelfGuard(value) { lateHooks.viewingSelfGuard = value },
+    get publishCollaboration() { return lateHooks.publishCollaboration },
+    set publishCollaboration(value) { lateHooks.publishCollaboration = value },
+    get reconcileNotice() { return lateHooks.reconcileNotice },
+    set reconcileNotice(value) { lateHooks.reconcileNotice = value },
+    get clearTurnNotice() { return lateHooks.clearTurnNotice },
+    set clearTurnNotice(value) { lateHooks.clearTurnNotice = value },
+    get notify() { return lateHooks.notify },
+    set notify(value) { lateHooks.notify = value },
+    get notifyStop() { return lateHooks.notifyStop },
+    set notifyStop(value) { lateHooks.notifyStop = value },
+
+    get accept() { return lateHooks.accept },
+    set accept(value) { lateHooks.accept = value },
+    get acceptLink() { return lateHooks.acceptLink },
+    set acceptLink(value) { lateHooks.acceptLink = value },
+    get detachForSwitch() { return lateHooks.detachForSwitch },
+    set detachForSwitch(value) { lateHooks.detachForSwitch = value },
+    get switchLocalTarget() { return lateHooks.switchLocalTarget },
+    set switchLocalTarget(value) { lateHooks.switchLocalTarget = value },
+    get workerEnvironment() { return lateHooks.workerEnvironment },
+    set workerEnvironment(value) { lateHooks.workerEnvironment = value },
+    get stopPrewarmed() { return lateHooks.stopPrewarmed },
+    set stopPrewarmed(value) { lateHooks.stopPrewarmed = value },
+    get catalog() { return lateHooks.catalog },
+    set catalog(value) { lateHooks.catalog = value },
+    get pushGitState() { return lateHooks.pushGitState },
+    set pushGitState(value) { lateHooks.pushGitState = value },
+    get readHistory() { return lateHooks.readHistory },
+    set readHistory(value) { lateHooks.readHistory = value },
+    get onCommand() { return lateHooks.onCommand },
+    set onCommand(value) { lateHooks.onCommand = value },
+    get acceptCommand() { return lateHooks.acceptCommand },
+    set acceptCommand(value) { lateHooks.acceptCommand = value },
+    get collaborationCommand() { return lateHooks.collaborationCommand },
+    set collaborationCommand(value) { lateHooks.collaborationCommand = value },
+    get stopRun() { return lateHooks.stopRun },
+    set stopRun(value) { lateHooks.stopRun = value },
+
+    get liveOf() { return lateHooks.liveOf },
+    set liveOf(value) { lateHooks.liveOf = value },
+    get spawnFresh() { return lateHooks.spawnFresh },
+    set spawnFresh(value) { lateHooks.spawnFresh = value },
+    get spawn() { return lateHooks.spawn },
+    set spawn(value) { lateHooks.spawn = value },
+    get retarget() { return lateHooks.retarget },
+    set retarget(value) { lateHooks.retarget = value },
+    get bindEnvironment() { return lateHooks.bindEnvironment },
+    set bindEnvironment(value) { lateHooks.bindEnvironment = value },
+    get deliver() { return lateHooks.deliver },
+    set deliver(value) { lateHooks.deliver = value },
+    get dropConnection() { return lateHooks.dropConnection },
+    set dropConnection(value) { lateHooks.dropConnection = value },
+    get answerQuestion() { return lateHooks.answerQuestion },
+    set answerQuestion(value) { lateHooks.answerQuestion = value },
+    get cancelQuestion() { return lateHooks.cancelQuestion },
+    set cancelQuestion(value) { lateHooks.cancelQuestion = value },
+    get clearSessionQuestion() { return lateHooks.clearSessionQuestion },
+    set clearSessionQuestion(value) { lateHooks.clearSessionQuestion = value },
+    get replayQuestions() { return lateHooks.replayQuestions },
+    set replayQuestions(value) { lateHooks.replayQuestions = value },
+
+    get onExecutorMessage() { return lateHooks.onExecutorMessage },
+    set onExecutorMessage(value) { lateHooks.onExecutorMessage = value },
+    get markStopping() { return lateHooks.markStopping },
+    set markStopping(value) { lateHooks.markStopping = value },
+    get onEvent() { return lateHooks.onEvent },
+    set onEvent(value) { lateHooks.onEvent = value },
+    get retire() { return lateHooks.retire },
+    set retire(value) { lateHooks.retire = value },
+    get afterEnd() { return lateHooks.afterEnd },
+    set afterEnd(value) { lateHooks.afterEnd = value },
+    get reportStop() { return lateHooks.reportStop },
+    set reportStop(value) { lateHooks.reportStop = value },
+    get workStopGeneration() { return lateHooks.workStopGeneration },
+    set workStopGeneration(value) { lateHooks.workStopGeneration = value },
+    get stop() { return lateHooks.stop },
+    set stop(value) { lateHooks.stop = value },
+    get beginStop() { return lateHooks.beginStop },
+    set beginStop(value) { lateHooks.beginStop = value },
+    get shutdown() { return lateHooks.shutdown },
+    set shutdown(value) { lateHooks.shutdown = value },
+  }
+
+  const recovering = collaboration.recover()
+
+  installProjection(ctx)
+  installPlacement(ctx)
+  installKeepAlive(ctx)
+  installNotices(ctx)
+  installLifecycle(ctx)
+  installCommands(ctx)
+
+  ctx.runtime = {
+    read: async () => {
+      const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping)
+      await Promise.all(current.map(executor => control.settings(executor, undefined, true)))
+      return {
+        canChangeData: !(await ctx.localNativeWorks()).some(work => work.affected) && executors.size === 0,
+        mcp: current.flatMap(executor => executor.run.session === null ? [] : [{
+          session: executor.run.session,
+          gen: ctx.workStopGeneration(executor.run.session),
+          servers: control.servers(executor) ?? [],
+        }]),
+      }
+    },
+    reconnect: async (session: string, gen: number, name: string) => {
+      const executor = ctx.liveOf(session)
+      if (executor === undefined || ctx.workStopGeneration(session) !== gen || executor.run.stopping) {
+        throw new Error('该会话已结束或已重启，未重连')
+      }
+      return control.settings(executor, name)
+    },
+  }
+
+  ctx.unsubscribeCluster = cluster.subscribe((projection) => {
+    if (projection.nodeId !== undefined && identity.nodeId !== projection.nodeId) {
+      identity.nodeId = projection.nodeId
+      options.onIdentityChanged?.({ ...identity })
+    }
+    ctx.native.changed('local-only')
+    for (const conn of clients.values()) {
+      if (!conn.link.closed) conn.link.send({ t: 'cluster.state', cluster: projection })
+    }
+  })
+
+  const stampPeerOrigin = <T extends { readonly origin?: WorkOrigin }>(
+    item: T,
+    peerNodeId: ClusterNodeId,
+  ): T => {
+    const peer = cluster.getPeer(peerNodeId)
+    const peerName = peer?.label ?? peer?.name ?? peer?.summary?.name ?? peerNodeId.slice(0, 8)
+    return {
+      ...item,
+      origin: {
+        nodeId: peerNodeId,
+        nodeName: peerName,
+        dataLocation: item.origin?.dataLocation ?? peer?.summary?.dataLocation ?? '~/.magic',
+        serviceInstance: item.origin?.serviceInstance ?? remoteWorks.getPeerServiceInstance(peerNodeId) ?? `remote-${peerNodeId.slice(0, 12)}`,
+        isRemote: true,
+      },
+    }
+  }
+
+  ctx.inspectWork = async (session) => {
+    if (!store.hasSession(session)) return undefined
+    const root = sessions.workRoot(session)
+    const summary = (await ctx.nativeSessions({ ids: [root], archived: sessions.isArchived(root) }))[0]
+    if (summary === undefined) return undefined
+    const notice = ctx.reconcileNotice(root)
+    const run = ctx.liveOf(root)?.run ?? lastRuns.get(root)
+    const pendingQ = [...state.questionRequests.values()].find(q => {
+      const s = q.executor.run.session
+      return s != null && sessions.workRoot(s) === root
+    })
+    const action = pendingQ === undefined ? undefined : '等待 sudo 认证'
+    const baseWork = {
+      session: root,
+      title: summary.title ?? '未命名工作',
+      workspace: summary.workspace ?? [],
+      archived: summary.archived,
+      canArchive: pendingQ === undefined ? summary.canArchive : false,
+      terminalOpen: summary.terminalOpen,
+      state: pendingQ === undefined ? summary.state : 'waiting' as const,
+      since: run?.since ?? summary.at,
+      gen: ctx.workStopGeneration(root),
+      affected: pendingQ !== undefined || (!summary.archived && !summary.canArchive),
+      origin: localWorkOriginOf({
+        identity: { ...identity, nodeId: identity.nodeId ?? cluster.getSelfNodeId() },
+        nodeName,
+        base: options.magic.base,
+        isRemote: false,
+      }),
+      ...(action === undefined ? {} : { action }),
+      ...(summary.reason === undefined ? {} : { reason: summary.reason }),
+      ...(notice === undefined ? {} : { currentNotice: notice }),
+    }
+    return enrichNativeWork(store, baseWork, {
+      ...(pendingQ === undefined ? {} : { pendingQuestion: pendingQ.question }),
+    })
+  }
+
+  ctx.answerNativeQuestion = async (answer) => {
+    const pending = state.questionRequests.get(answer.requestId)
+    if (pending === undefined) return { ok: false, error: '该请求已结束或不存在' }
+    if (pending.kind === 'secret-auth') {
+      if (answer.kind !== 'secret-auth') return { ok: false, error: '请求与回答类型不匹配' }
+      state.questionRequests.delete(answer.requestId)
+      const root = sessions.workRoot(pending.executor.run.session ?? '')
+      if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
+        store.attention.clear(root)
+      }
+      send(pending.executor, { t: 'question.answer', answer })
+      for (const watcher of connections.watching(pending.executor)) {
+        watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
+      }
+      ctx.native.changed()
+      ctx.pushRuns(true)
+      return { ok: true, note: answer.cancelled ? '已取消认证' : '已提交认证' }
+    }
+    return { ok: false, error: '请求与回答类型不匹配' }
+  }
+
+  ctx.toggleNativeGoal = async ({ session, action, text }) => {
+    if (!store.hasSession(session)) return { ok: false, error: '会话不存在' }
+    const root = sessions.workRoot(session)
+    if (sessions.isArchived(root)) return { ok: false, error: '会话已归档，请先恢复' }
+    const ts = now()
+    let note: string
+    let kickoff: { readonly text: string; readonly notice?: true } | undefined
+    if (action === 'stop') {
+      store.goal.clearGoal(root)
+      note = '已停止 /goal'
+    } else if (action === 'pause') {
+      store.goal.pauseGoal(root, ts)
+      note = '已暂停 /goal'
+    } else if (action === 'resume') {
+      const current = store.goal.getGoal(root)
+      if (current === null) return { ok: false, error: '当前会话尚未设定 /goal' }
+      if (current.status === 'done') return { ok: false, error: '当前 /goal 已完成，请重新设定目标' }
+      if (current.status === 'paused') {
+        store.goal.resumeGoal(root, ts)
+        kickoff = { text: '（/goal 恢复执行：请继续推进当前目标）', notice: true }
+      }
+      note = '已恢复 /goal'
+    } else {
+      const trimmed = (text ?? '').trim()
+      if (trimmed === '') return { ok: false, error: '目标内容不能为空' }
+      store.goal.setGoal(root, { text: trimmed, setAt: ts })
+      kickoff = { text: trimmed }
+      note = '已设定 /goal'
+    }
+    const goal = store.goal.getGoal(root)
+    for (const conn of connections.clients.values()) {
+      if (!conn.link.closed && conn.selectedSession === root) {
+        conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: ts, session: root, kind: 'goal.changed', data: { goal } } })
+      }
+    }
+    if (kickoff !== undefined) {
+      const live = ctx.liveOf(root)
+      const isRunning = live !== undefined && (live.run.busy || live.run.turnActive || (live.run.ended === undefined && !live.run.ready))
+      if (!isRunning) {
+        const ref = crypto.randomUUID()
+        const inputCmd = {
+          type: 'input.submit' as const,
+          text: kickoff.text,
+          ref,
+          ...(kickoff.notice === undefined ? {} : { notice: kickoff.notice }),
+        }
+        store.serviceFor(root).inputs.accept(inputCmd, ts)
+        if (live !== undefined && !live.run.stopping) {
+          ctx.deliver(live, inputCmd)
+        } else {
+          const meta = (await store.listSessions({ ids: [root] }))[0]
+          const ws = meta?.workspace ?? []
+          const watcher = [...connections.clients.values()].find(c => c.selectedSession === root)
+          const spawned = ctx.spawn({
+            session: root,
+            explicit: false,
+            cwd: ws[0] ?? watcher?.cwd ?? process.cwd(),
+            ...(ws.length === 0 && watcher?.explicitWorkspace !== undefined ? { explicitWorkspace: watcher.explicitWorkspace } : {}),
+            environment: watcher?.environment ?? watcher?.localEnvironment ?? {},
+          })
+          if (spawned !== undefined) {
+            for (const client of connections.clients.values()) {
+              if (client.selectedSession === root && client.target !== spawned) connections.bind(client, spawned)
+            }
+            ctx.deliver(spawned, inputCmd)
+            ctx.deliver(spawned, { type: 'session.list' })
+          }
+        }
+      }
+    }
+    ctx.native.changed()
+    return { ok: true, note }
+  }
+
+  ctx.stopWorkForNative = (session, gen, report) => {
+    if (ctx.workStopGeneration(session) !== gen) {
+      report('unconfirmed', '目标工作已结束或已重启，请刷新当前状态')
+      ctx.native.changed()
+      return
+    }
+    const id = ctx.nextStopRequest--
+    ctx.stopReports.set(id, (phase, note) => {
+      report(phase, note)
+      if (phase !== 'accepted') ctx.stopReports.delete(id)
+    })
+    ctx.stopRun({ id }, session, 'run')
+  }
+
+  const nativeRemote: NativeRemoteRouter = {
+    async memory(peerNodeId, msg) {
+      if (msg.t === 'native.memory.source') {
+        const res = await router.callRpc<Awaited<ReturnType<NativeRemoteRouter['memory']>>>(
+          peerNodeId,
+          'native.memory.source',
+          msg as unknown as Record<string, unknown>,
+        )
+        return res.ok ? res.result : { error: res.error }
+      }
+      const res = await router.callRpc<Awaited<ReturnType<NativeRemoteRouter['memory']>>>(
+        peerNodeId,
+        'native.memory',
+        msg as unknown as Record<string, unknown>,
+      )
+      return res.ok ? res.result : { error: res.error }
+    },
+    async sessions(peerNodeId, query) {
+      const res = await router.callRpc<{ readonly sessions?: readonly NativeSession[]; readonly total?: number; readonly truncated?: true; readonly error?: string }>(
+        peerNodeId,
+        'native.sessions',
+        query as Record<string, unknown>,
+      )
+      if (!res.ok) return { error: res.error }
+      return {
+        ...res.result,
+        ...(res.result.sessions === undefined
+          ? {}
+          : { sessions: res.result.sessions.map((session) => stampPeerOrigin(session, peerNodeId)) }),
+      }
+    },
+    async sessionsAll(query) {
+      const online = cluster.getProjection().peers.filter((peer) => peer.state === 'online')
+      if (online.length === 0) return []
+      const results = await Promise.allSettled(
+        online.map(async (peer) => ({
+          nodeId: peer.nodeId,
+          res: await router.callRpc<{ readonly sessions?: readonly NativeSession[] }>(
+            peer.nodeId,
+            'native.sessions',
+            query as Record<string, unknown>,
+          ),
+        })),
+      )
+      const combined: NativeSession[] = []
+      for (const entry of results) {
+        if (entry.status !== 'fulfilled' || !entry.value.res.ok) continue
+        for (const session of entry.value.res.result.sessions ?? []) {
+          combined.push(stampPeerOrigin(session, entry.value.nodeId))
+        }
+      }
+      return combined
+    },
+    async history(peerNodeId, msg) {
+      const res = await router.callRpc<Awaited<ReturnType<NativeRemoteRouter['history']>>>(
+        peerNodeId,
+        'native.history',
+        {
+          session: msg.session,
+          ...(msg.after === undefined ? {} : { after: msg.after }),
+          ...(msg.source === undefined ? {} : { source: msg.source }),
+        },
+      )
+      return res.ok ? res.result : { done: true, error: res.error }
+    },
+    async manage(peerNodeId, items) {
+      const res = await router.callRpc<{ readonly results: readonly SessionManagementResult[] }>(
+        peerNodeId,
+        'native.session.manage',
+        { items },
+      )
+      if (!res.ok) return items.map((item) => ({ ...item, ok: false, error: res.error }))
+      return res.result.results
+    },
+    async inspect(peerNodeId, session) {
+      const res = await router.callRpc<{ readonly work?: NativeWork; readonly error?: string }>(
+        peerNodeId,
+        'native.inspect',
+        { session },
+      )
+      if (!res.ok) return { error: res.error }
+      if (res.result.work === undefined) return res.result
+      const stamped = stampPeerOrigin(res.result.work, peerNodeId)
+      const peer = cluster.getPeer(peerNodeId)
+      const peerName = peer?.label ?? peer?.name ?? peer?.summary?.name ?? peerNodeId.slice(0, 8)
+      return {
+        work: stamped.pendingQuestion === undefined
+          ? stamped
+          : { ...stamped, pendingQuestion: { ...stamped.pendingQuestion, nodeId: peerNodeId, nodeName: peerName } },
+      }
+    },
+    async stop(peerNodeId, session, gen, targetServiceInstance) {
+      const remoteWork = remoteWorks.getRemoteWorks().find(
+        (work) => work.origin?.nodeId === peerNodeId && work.session === session,
+      )
+      const peerInstance = remoteWorks.getPeerServiceInstance(peerNodeId)
+      const workInstance = remoteWork?.origin?.serviceInstance
+      if (
+        (targetServiceInstance !== undefined && peerInstance !== undefined && targetServiceInstance !== peerInstance)
+        || (workInstance !== undefined && peerInstance !== undefined && workInstance !== peerInstance)
+      ) {
+        return { phase: 'unconfirmed', note: '远端工作所属 Engine 实例已变更，请刷新当前状态' }
+      }
+      const expectedServiceInstance = targetServiceInstance ?? workInstance ?? peerInstance
+      const res = await router.callRpc<{ readonly phase: StopPhase; readonly note?: string }>(
+        peerNodeId,
+        'native.stop',
+        {
+          session,
+          gen,
+          ...(expectedServiceInstance === undefined ? {} : { serviceInstance: expectedServiceInstance }),
+        },
+        45_000,
+      )
+      return res.ok ? res.result : { phase: 'unconfirmed', note: res.error }
+    },
+    async read(peerNodeId, ids) {
+      await router.callRpc(peerNodeId, 'native.read', { ids })
+    },
+    async delivered(peerNodeId, receiver, ids) {
+      await router.callRpc(peerNodeId, 'native.delivered', { receiver, ids })
+    },
+    async answerQuestion(peerNodeId, answer) {
+      const res = await router.callRpc<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>(
+        peerNodeId,
+        'native.question.answer',
+        { answer },
+      )
+      return res.ok ? res.result : { ok: false, error: '处理远端挂起问题失败' }
+    },
+    async toggleGoal(peerNodeId, input) {
+      const res = await router.callRpc<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>(
+        peerNodeId,
+        'native.goal.toggle',
+        input as Record<string, unknown>,
+      )
+      return res.ok ? res.result : { ok: false, error: res.error }
+    },
+    async runtimeReconnect(peerNodeId, input) {
+      const res = await router.callRpc<Awaited<ReturnType<NonNullable<NativeRemoteRouter['runtimeReconnect']>>>>(
+        peerNodeId,
+        'native.runtime.reconnect',
+        input as Record<string, unknown>,
+      )
+      return res.ok ? res.result : { error: res.error }
+    },
+  }
+
+  ctx.native = createNativeServer({
+    configuration: () => ctx.configuration,
+    evidencePaths: state.evidencePaths,
+    cluster: () => cluster.getProjection(),
+    applyClusterAction: action => cluster.applyAction(action),
+    identity,
+    store,
+    accepting: () => !ctx.stopped,
+    runtime: ctx.runtime,
+    async engineStop(request, idleOnly) {
+      if (idleOnly) {
+        const list = await store.listSessions()
+        const groups = captureCollaborationNative(store.collaboration, list.map(session => session.id))
+        const working = [...executors].some(one => one.run.session !== null || one.run.busy || one.run.turnActive)
+        if (working || [...lastRuns.values()].some(run => run.owned.length > 0 || run.ended === undefined) || mergeCollaborationNative([], groups).some(work => work.affected)) {
+          throw new Error('仍有未结束的工作任务或资源，不能切换数据目录')
+        }
+      }
+      const completion = ctx.beginStop('停止 Magic Engine')
+      return (async () => {
+        await options.engineState?.('stopping', request)
+        try { await completion; await options.engineState?.('stopped', request) }
+        catch (error) { await options.engineState?.('failed', request, String(error)); throw error }
+      })()
+    },
+    record: (level, event, request) => diagnosticLog.write(level, event, { ...identity, request }),
+    works: () => ctx.nativeWorks(),
+    localWorks: () => ctx.localNativeWorks(),
+    sessions: query => ctx.nativeSessions(query),
+    manage: sessions.manageSession,
+    remote: nativeRemote,
+    inspect: ctx.inspectWork,
+    answerQuestion: ctx.answerNativeQuestion,
+    toggleGoal: ctx.toggleNativeGoal,
+    stop: ctx.stopWorkForNative,
+    ...(options.log === undefined ? {} : { log: options.log }),
+  })
+  installClusterBridge(ctx)
+  ctx.gateway = createClusterGateway(ctx)
+
+  ctx.closeConfigWatch = watchConfig(`${options.magic.base}/${CONFIG_FILE_NAME}`, () => loadConfig({ magic: options.magic }), async loaded => {
+    const diagnostics = diagnosticsOf(loaded.config)
+    diagnosticLog.setLevel(diagnostics.logLevel)
+    const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping)
+    await Promise.all(current.map(async executor => {
+      await control.settings(executor, undefined, false, diagnostics)
+      await control.settings(executor)
+    }))
+    ctx.configuration = {
+      stamp: loaded.stamp ?? null,
+      ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
+    }
+    ctx.native.changed()
+  }, error => {
+    ctx.configuration = { ...ctx.configuration, error: String(error) }
+    ctx.native.changed()
+    diagnosticLog.write('error', 'configuration.apply.failed', identity)
+    options.log?.(`配置采用失败：${String(error)}`)
+  })
+
+  ctx.closePreferencesWatch = watchPreferences(`${options.magic.base}/${PREFERENCES_FILE_NAME}`, () => loadPreferences({ magic: options.magic }), async loaded => {
+    ctx.publishPreferences()
+    ctx.configuration = { ...ctx.configuration, preferencesStamp: loaded.stamp ?? null }
+    ctx.native.changed()
+  }, error => {
+    diagnosticLog.write('error', 'preferences.apply.failed', identity)
+    options.log?.(`偏好配置采用失败：${String(error)}`)
+  })
+
+  ctx.manager = {
+    identity,
+    ready: async () => {},
+    record,
+    socketPath: paths.socket,
+    clients: () => ctx.connections.clients.size,
+    executors: () =>
+      [...executors]
+        .filter((one) => one.run.ended === undefined)
+        .map((one) => ({ session: one.run.session, gen: one.gen })),
+    runs: () => ctx.rows(),
+    stop: why => ctx.stop(why),
+    waitUntilExit: () => ctx.exited,
+  }
+
+  const reconcileTimer = setInterval(() => {
+    for (const executor of executors) {
+      if (executor.run.ended !== undefined || !executor.run.ready) continue
+      const session = executor.run.session
+      if (session === null || sessions.isArchived(session)) continue
+      const records = store.serviceFor(session)
+      const executing = records.inputs.list().filter(one => one.state === 'executing')
+      const lastSeen = executor.lastSeenAt
+      if (executing.length > 0 && lastSeen !== undefined && now() - lastSeen > HEARTBEAT_TIMEOUT_MS) {
+        diagnosticLog.write('warn', 'reconcile.input-failed', {
+          ...identity,
+          session,
+          reason: '执行中断/无进展',
+          count: executing.length,
+        })
+        for (const row of executing) records.inputs.fail(row.ref, '执行中断/无进展')
+        ctx.saveRuns()
+        ctx.pushRuns()
+        continue
+      }
+      const hasPending = records.inputs.list().some(one => one.state === 'pending')
+      const lastWake = executor.lastWakeAt
+      if (hasPending && !executor.run.busy && (lastWake === undefined || now() - lastWake >= WAKE_COOLDOWN_MS)) {
+        executor.lastWakeAt = now()
+        diagnosticLog.write('debug', 'reconcile.redeliver', { ...identity, session })
+        send(executor, { t: 'collaboration.wake' })
+      }
+    }
+  }, RECONCILE_INTERVAL_MS)
+  reconcileTimer.unref?.()
+  ctx.reconcileTimer = reconcileTimer
+
+  await recovering
+  await compactions.recover()
+  await Promise.all([...lastRuns.values()].map(async run => {
+    if (run.ended === undefined) return
+    const note = run.owned.length > 0 ? await ctx.runStops.reclaimRun(run) : undefined
+    ctx.runStops.settleStop(run, note)
+  }))
+  ctx.available = true
+  await cluster.start()
+  if (!ctx.stopped) {
+    ctx.closeNetworkWatch = watchNetwork(
+      join(options.magic.base, NETWORK_FILE_NAME),
+      () => cluster.reload(),
+      error => {
+        diagnosticLog.write('error', 'cluster.network.watch-failed', identity)
+        options.log?.(`集群网络文件监听失败：${String(error)}`)
+      },
+    )
+  }
+  options.log?.(`管理者就位 pid=${ctx.manager.record.pid} socket=${paths.socket}`)
+  return ctx.manager
+}
+
+async function someoneListens(socketPath: string): Promise<boolean> {
+  if (!existsSync(socketPath)) return false
+  try {
+    const socket = await Bun.connect({ unix: socketPath, socket: socketHandlers() })
+    socket.end()
+    return true
+  } catch {
+    return false
+  }
+}
