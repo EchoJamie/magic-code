@@ -17,7 +17,7 @@ import type { ModelChoice, ReasoningSetting } from '../shared/model.ts'
 import type { CollaborationCommand } from './work-coordination-control.ts'
 
 /**
- * **正文里的引用**（U36）——文件 / 目录 / 技能 / 图片，**留在用户说的那个位置**。
+ * **正文里的引用**——文件 / 目录 / 技能 / 图片，**留在用户说的那个位置**。
  *
  * 与 `InputRefEntry`（记录侧）的分工：这里只有**位置 ＋ 身份**——正文是那一句原话
  * （引用文字就在里面），材料本身**到真实提交那一刻才取**（文件读当前内容、技能取主文）。
@@ -292,13 +292,13 @@ export type ModelList = { readonly type: 'model.list' }
  * **无参**——问的就是「都发现了哪些」。技能是**随用户编辑变的目录**，故这条命令
  * **每按一次问一次**（发现面自己每次现扫）：读到的就是那一下的当前内容。
  *
- * ⚠️ **不是「选定技能」**——选定只绑定草稿（`UserInput.skills` 带的是身份），
+ * ⚠️ **不是「选定技能」**——选定只绑定草稿（随 `UserInput.refs` 提交），
  * 主文到真实提交那一刻才取。读侧命令只管「有什么、在哪儿」。
  */
 export type SkillList = { readonly type: 'skills.list' }
 
 /**
- * `paths.list`——**路径候选的读侧命令**（U36 · 正文里的 `@`）。
+ * `paths.list`——**路径候选的读侧命令**（正文里的 `@`）。
  *
  * **由头**：`@` 要边打边列候选（「`src/lo` 有哪几条」），而那要**看文件系统**——
  * 外壳不碰盘（域与外壳都只经控制面说话），故与 `model.list` / `grants.list` /

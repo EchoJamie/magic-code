@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { READONLY_WORKER_TOOL_NAMES, createRecordsStore, readRuns, runExecutor, runPathsOf, startManager, type Link } from '@magic/engine'
+import { createRecordsStore, readRuns, runExecutor, runPathsOf, startManager, type Link } from '@magic/engine'
 import type { ExecutorToManager, KernelEvent, ManagerToExecutor, OwnedProcess } from '@magic/protocol'
 import { collaborationRuntime, connectHeadlessManager, localLinks, requestText, type ScriptCall, type ScriptReply } from './support/runtime.ts'
 import { DEFAULT_CODING_INJECTION, magicAt, removeDir, tempDir } from './support/stage.ts'
@@ -49,7 +49,7 @@ const SPAWN_DESCENDANT: ScriptReply = {
   args: { action: 'spawn', name: 'worker-b', brief: '核对细节后通过 board post @coordinator 回报入口', model: { choice: 'arcane' } },
 }
 
-function callKindOf(body: Record<string, unknown>): 'agent' | 'advisor' | 'internal' {
+function callKindOf(body: Record<string, unknown>): 'agent' | 'internal' {
   const messages = Array.isArray(body['messages']) ? (body['messages'] as { role?: unknown; content?: unknown }[]) : []
   const last = messages.at(-1)
   if (last?.role === 'user' && typeof last.content === 'string' && last.content.startsWith('【系统交接整理指令')) return 'internal'
@@ -57,13 +57,12 @@ function callKindOf(body: Record<string, unknown>): 'agent' | 'advisor' | 'inter
     .filter((one) => one.role === 'system')
     .map((one) => (typeof one.content === 'string' ? one.content : JSON.stringify(one.content)))
     .join('\n')
-  if (system.includes('Arcane 只读顾问')) return 'advisor'
   if (system.includes('## 身份')) return 'agent'
   return 'internal'
 }
 
 async function stopRuntime(
-  respond: (call: ScriptCall & { readonly kind: 'agent' | 'advisor' | 'internal' }) => ScriptReply | Promise<ScriptReply>,
+  respond: (call: ScriptCall & { readonly kind: 'agent' | 'internal' }) => ScriptReply | Promise<ScriptReply>,
   holdDelivery = false,
 ) {
   const root = realpathSync(tempDir('magic-stop-'))
@@ -76,7 +75,7 @@ async function stopRuntime(
     journal.push({ order, at: Date.now(), kind, data })
     return order
   }
-  const calls: (ScriptCall & { readonly kind: 'agent' | 'advisor' | 'internal' })[] = []
+  const calls: (ScriptCall & { readonly kind: 'agent' | 'internal' })[] = []
   const events: KernelEvent[] = []
   const errors: string[] = []
   const launches: Launch[] = []
@@ -514,10 +513,12 @@ describe('只读 worker 执行边界、工具伪造拒绝与同批写入隔离',
       })
       writeFileSync(join(f.workspace, 'probe.txt'), '原值')
       try {
-        expect(READONLY_WORKER_TOOL_NAMES).toContain('read')
-        expect(READONLY_WORKER_TOOL_NAMES).toContain('worktree')
         f.client.send({ type: 'input.submit', text: '请只读 worker 查证' })
         await f.wait('完成读取', () => f.requests('member-model').length >= 3 && f.manager.runs().every((r) => r.state === 'idle'))
+        const memberTools = ((f.requests('member-model')[0]?.body['tools'] as { function?: { name?: string }; name?: string }[] | undefined) ?? [])
+          .map((tool) => tool.function?.name ?? tool.name)
+        expect(memberTools).toContain('read')
+        expect(memberTools).toContain('worktree')
         expect(readFileSync(join(f.workspace, 'probe.txt'), 'utf8')).toBe('原值')
         expect(existsSync(join(f.workspace, 'bad.txt'))).toBe(false)
       } finally {

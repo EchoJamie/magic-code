@@ -135,8 +135,7 @@ export function defineReadTool(): ToolDefinition {
         const window = from === undefined && lines === undefined ? undefined : { ...(from === undefined ? {} : { from }), ...(lines === undefined ? {} : { lines }) }
         return { ok: true, output: composeRead(await sandbox.read(path, window)) }
       } catch (error) {
-        // 原样回填：沙箱那句已是**一整句**（名分 ＋ 路径 ＋ 原委），本域不再加前缀
-        // （U83 · D41——「写入失败：写入失败（path）：…」就是把一条事实说了两遍）
+        // 原样回填：沙箱那句已是**一整句**（名分 ＋ 路径 ＋ 原委），不再叠加「失败」前缀造成重复表述
         return refused(reasonOf(error))
       }
     },

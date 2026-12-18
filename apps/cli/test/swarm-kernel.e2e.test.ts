@@ -15,7 +15,6 @@ import { expect, test } from 'bun:test'
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { COMMANDS } from '@magic/tui'
-import { READONLY_WORKER_TOOL_NAMES } from '@magic/engine'
 import { createSkills } from '@magic/agent-core'
 import { collaborationRuntime, latch, requestText } from './run-work-coordination-fixture.ts'
 
@@ -73,6 +72,7 @@ test('内置 swarm 技能与 /swarm 入口、worktree 隔离、agentRoles、原�
         expect(reqText).toContain('t-impl')
         expect(reqText).toContain('在隔离 worktree 新建 impl-result.txt')
         expect(reqText).not.toContain('USER_PRIVATE_SECRET_991')
+        expect(toolNamesOf(call)).toContain('worktree')
         return { tool: 'write', args: { path: 'impl-result.txt', content: 'WT_ARTIFACT_CONTENT_V1' } }
       }
       if (turn === 1) {
@@ -101,11 +101,9 @@ test('内置 swarm 技能与 /swarm 入口、worktree 隔离、agentRoles、原�
         expect(names).toContain('read')
         expect(names).toContain('grep')
         expect(names).toContain('board')
-        for (const forbidden of ['write', 'edit', 'exec', 'agent', 'background']) {
+        for (const forbidden of ['write', 'edit', 'exec', 'agent', 'background', 'worktree']) {
           expect(names).not.toContain(forbidden)
         }
-        expect(READONLY_WORKER_TOOL_NAMES).toContain('read')
-        expect(READONLY_WORKER_TOOL_NAMES).toContain('worktree')
         return { tool: 'board', args: { action: 'read', since: 0 } }
       }
       if (turn === 1) {

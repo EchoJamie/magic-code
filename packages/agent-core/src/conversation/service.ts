@@ -338,23 +338,22 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
   const rules = deps.rules === undefined ? undefined : createRulesDelivery(deps.rules, deps.formatRules)
 
   /**
-   * **技能送达**（U33）——按会话实例各造一份（它不存状态，「各一份」只是跟着运行时走）。
+   * **技能送达**——按会话实例各造一份（它不存状态，「各一份」只是跟着运行时走）。
    * 不给技能来源＝不造（见 `ConversationDeps.skills`）。
    */
   const skills = deps.skills === undefined ? undefined : createSkillsDelivery(deps.skills)
 
   /**
-   * **引用送达**（U36）——正文里带位置的那一份（技能 / 文件 / 目录一并）。
+   * **引用送达**——正文里按位置带上的材料（技能 / 文件 / 目录 / 图片）。
    *
-   * 与 `skills` 各管一形：旧形（`UserInput.skills`，无位置）走上面那一份、照旧统一前置；
-   * 新形（`UserInput.refs`）走这一份、**按位置展开**。两份都由同一对来源面喂
-   * （`deps.skills` 与 `deps.materials`）——两形读的是同一棵树，不会各说一套。
+   * 技能与文件材料均由同一对来源面供给（`deps.skills` 与 `deps.materials`），
+   * 与 `skill` 工具按需读取共享同一棵树。
    */
   const refs = createRefDelivery({
     records: deps.records, session: deps.session, notes: deps.notes,
     skills: deps.skills,
     materials: deps.materials,
-    // 图片的字节要进记录（U37）——写权唯一归记录域，故经它的公开面
+    // 图片的字节要进记录——写权唯一归记录域，故经它的公开面
     blobs: deps.records.blobs,
   })
 

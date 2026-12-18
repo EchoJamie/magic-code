@@ -22,7 +22,7 @@
  * ## 为什么**不带**路径与来源
  *
  * 路径与本机来源标签对模型选用技能没有信息量——一个名字对应发现结果里留下来的唯一一份，
- * 模型用名字取就够了。真实路径与来源标签保留在回执账（`UsedSkill`）、日志和 `magic --check` 中。
+ * 模型用名字取就够了。真实路径与来源标签保留在回执账（`UsedSkill`）、日志和 `magic doctor` 中。
  */
 
 import type { Skill, SkillCatalog, SkillProblem } from '@magic/protocol'

@@ -49,9 +49,8 @@ import type {
   TurnId,
 } from '@magic/protocol'
 
-// `InFlightCall` / `RecoveryScan` 的**形态归契约**（U25）：恢复的消费方是应用层
-// （`@magic/host`），而应用层只认 `@magic/contracts`——再让每个消费方各持一份镜像
-// （U15 时对话域就是这么干的）＝ N 处形态各写一遍、靠接线处对齐。形搬到契约，两处同源。
+// `InFlightCall` / `RecoveryScan` 的形态统一放在协议包 `@magic/protocol`，
+// 供数据层与引擎宿主层共用同一源定义，避免跨层各持一份镜像。
 export type { InFlightCall, RecoveryScan }
 
 /** 扫描入参——事件与条目由调用方读好后交进来（本函数**纯**：不碰库、不碰 fs）。 */

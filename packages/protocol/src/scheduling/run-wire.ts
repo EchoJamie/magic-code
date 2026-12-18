@@ -63,7 +63,7 @@ export type ClientToManager =
       readonly diagnostics?: DiagnosticsChange
       readonly label?: string
       /**
-       * **显式接续**那条会话（`magic resume <id>`，U25 的恢复入口）。
+       * **显式接续**那条会话（`magic resume <id>` 的恢复入口）。
        *
        * 由窗口在这一跳说，而不是等它后来发 `session.open`：接续是**开局就定下**的目标
        * ——界面一起来就该落在那条会话上（开屏、读历史、恢复都在它上面）。晚一步说，

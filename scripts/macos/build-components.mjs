@@ -8,6 +8,7 @@ const version = process.env.MAGIC_BUILD_VERSION ?? (await Bun.file('package.json
 // Ink imports node:process, so Bun's global process.env define does not fold its DEV guard.
 // Strip that optional debugger branch at build time; ship no DevTools or external JS dependencies.
 let softwareVersionApplied = false
+let inkProductionApplied = false
 const result = await Bun.build({
   entrypoints: [`apps/${component === 'engine' ? 'engine' : 'cli'}/src/${component}.ts`],
   metafile: true,
@@ -28,10 +29,13 @@ const result = await Bun.build({
   }, {
     name: 'ink-production',
     setup(build) {
-      build.onLoad({ filter: /\/ink\/build\/(ink|reconciler)\.js$/ }, async ({ path }) => ({
-        contents: (await Bun.file(path).text()).replaceAll("process.env['DEV'] === 'true'", 'false'),
-        loader: 'js',
-      }));
+      build.onLoad({ filter: /\/ink\/build\/(ink|reconciler)\.js$/ }, async ({ path }) => {
+        inkProductionApplied = true
+        return {
+          contents: (await Bun.file(path).text()).replaceAll("process.env['DEV'] === 'true'", 'false'),
+          loader: 'js',
+        }
+      });
     },
   }],
 });
@@ -41,6 +45,9 @@ if (!result.success) {
 }
 if (!softwareVersionApplied) {
   throw new Error('software-version 插件未命中 /protocol/src/conversation/native.ts');
+}
+if (component === 'cli' && !inkProductionApplied) {
+  throw new Error('ink-production 插件未命中 ink/build/(ink|reconciler).js');
 }
 
 // 核对实际进入产物的模块；元数据只用于本次检查，不留下额外构建报告。

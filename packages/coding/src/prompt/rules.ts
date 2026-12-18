@@ -68,7 +68,7 @@ export function renderProjectRulesBlock(input: {
 
   // **只说「坏了」的那一类**（`error`）——取舍那类（原生顶掉兼容、AGENTS 顶掉 CLAUDE）
   // 是**产品按设计做的选择**，对模型没有信息：它不需要知道「另有一份没生效的规则」。
-  // 说给模型听，只会让它去猜那份没生效的写了什么。那类归 `--check` 与启动回执说给用户。
+  // 说给模型听，只会让它去猜那份没生效的写了什么。那类归 `magic doctor` 与启动回执说给用户。
   const broken = problems.filter((problem) => problem.kind === 'error')
   if (broken.length > 0) {
     parts.push(

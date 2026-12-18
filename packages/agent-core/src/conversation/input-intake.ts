@@ -1,8 +1,7 @@
 /** 输入受理 —— 从 agent-loop.ts 按职责拆出（行为不变）。
  *
- * 这一份职责：一条交代**开轮之前**的全部闸门与落账——发不出去拦（U60）、引用取不到拦
- * （U36）、图片与模型不配拦（U37）、技能取不到拦（U33）、落账与回执（`message.user` /
- * `input.settled` / `input.pending`）。轮循环本体（`agent-loop.ts`）只在准备完成后接管。
+ * 这一份职责：一条交代**开轮之前**的全部闸门与落账——发不出去拦、引用取不到拦、
+ * 图片与模型不配拦、技能取不到拦、落账与回执（`message.user` / `input.settled` / `input.pending`）。
  */
 import type {
   InputRef,
@@ -34,7 +33,7 @@ export async function prepareInput(
   if (stored !== undefined) input = input?.mergedRefs === undefined ? stored.input : { ...stored.input, text: input.text, mergedRefs: input.mergedRefs }
 
 
-  // **此刻发得出去吗**（U60）——拦在**头一件**上（见 `LoopRuntime.submitRefusal`：
+  // **此刻发得出去吗**——拦在**头一件**上（见 `LoopRuntime.submitRefusal`：
   // 发不出去就不该先开一轮、也不该白读那几份材料）。
   const blocked = runtime.submitRefusal?.()
   if (blocked !== undefined) {
@@ -103,9 +102,9 @@ export async function prepareInput(
     return undefined
   }
 
-  // **收下了**（U33）——完整输入（正文 ＋ 技能正文）已经落进会话，**落账那一刻就成立**。
+  // **收下了**——完整输入（正文 ＋ 引用材料）已经落进会话，**落账那一刻就成立**。
   //
-  // ⚠️ 它与 `skill.used` **不是同一件事**（2026-09-21 规划裁）：这一条说的是「会话收下了」，
+  // ⚠️ 它与 `skill.used` **不是同一件事**：这一条说的是「会话收下了」，
   // 那一条说的是「送进了模型」。故此后模型那边再怎么失败（SDK 参数错 / 网络断 / 被停止），
   // **照模型失败报**（`model.error` · `turn.end{reason:'error'}`），**不撤销这一条**、
   // 也不暗示用户重发——已经进了会话的话，重发就是把同一件事说两遍。
@@ -114,17 +113,14 @@ export async function prepareInput(
   // **回执的兑现点**（收下 ＋ **真读到的**技能）——**按「这一次交代」记一份账，跨轮不重来**
   // （见 `createAnnouncer`：首轮报过一次就不再报，工具轮再多也只有那一次）。
   //
-  // ⚠️ **只有旧形（无位置的 `skills`）预支在这里**（U63 改）：那些材料**随请求展开**
-  // （照旧统一摆在正文之前），故「送进了模型」当场成立。**正文里的技能引用（U36）不预支**——
-  // 它的送达方式改成了「模型按需自读」：引用了**不等于**看过了，只有模型真用 `skill` 工具
-  // 取回来、那一份进了下一趟请求，才谈得上「本次使用技能」（与「没读也要有痕迹」那一半
-  // 同源，见 `createMaterialWatch`）。
+  // 正文里的技能引用不预支 `skill.used`：引用了**不等于**看过了，只有模型真用 `skill` 工具
+  // 取回来、那一份进了下一趟请求，才谈得上「本次使用技能」（与「没读也要有痕迹」同源，见 `createMaterialWatch`）。
   return { refs: delivery.refs, ...(acceptedEntry === undefined ? {} : { entry: acceptedEntry }),
     ...(input === undefined || input.notice ? {} : { latestInput: input.text }) }
 }
 
 /**
- * **带图的那一条，当前模型吃不吃得下**（U37）——`undefined` ＝放行。
+ * **带图的那一条，当前模型吃不吃得下**——`undefined` ＝放行。
  *
  * 只在**明确不支持**时回一句拒绝的缘由（设计：那种情形要「保留输入，提示换模型或移除图片」）。
  * 三种情形各有各的话，用户看完就知道下一步动哪儿：
@@ -152,7 +148,7 @@ function imageRefusal(
 }
 
 /**
- * 取齐这一条交代里的引用（U36）——**没接引用送达＝没有引用可取**。
+ * 取齐这一条交代里的引用——**没接引用送达＝没有引用可取**。
  *
  * 三态收在一处：给了引用但这次装配没接送达（`rejected`，与「取不到」同一条出口——
  * 那正是「丢掉材料继续跑」）· 取不到（`rejected`）· 取齐了。

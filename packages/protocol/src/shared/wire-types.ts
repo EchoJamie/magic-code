@@ -460,7 +460,6 @@ export type CommandRoutes = {
 }
 
 export type ControlTransport = {
-  readonly offlineCommands?: readonly Command['type'][]
   send(command: Command): void
   subscribe(listener: (event: KernelEvent) => void): () => void
 }

@@ -12,7 +12,6 @@ import {
   type ToolAccessPolicy,
   type ToolDefinition,
 } from '@magic/agent-core'
-import { defaultToolAccessOf } from './agent-assembly/factory.ts'
 
 export type { CollaborationBoundaryHandle }
 
@@ -27,32 +26,13 @@ export function createCollaborationBoundary(input: {
   readonly changed: () => void
   readonly now: () => Timestamp
 }): CollaborationBoundaryHandle {
-  const lookupAccess = (name: string): ToolAccessPolicy | undefined => {
-    const direct = input.accessOf?.(name)
-    if (direct !== undefined) return direct
-    const defs = typeof input.tools === 'function' ? input.tools() : input.tools
-    const found = defs?.find((def) => def.spec.name === name)?.access
-    if (found !== undefined) return found
-    return input.tools === undefined ? defaultToolAccessOf(name) : undefined
-  }
-
   return createCoreCollaborationBoundary({
     records: input.records,
     session: input.session,
     ...(input.tools === undefined ? {} : { tools: input.tools }),
-    accessOf: lookupAccess,
+    ...(input.accessOf === undefined ? {} : { accessOf: input.accessOf }),
     ...(input.ownNoteCall === undefined ? {} : { ownNoteCall: input.ownNoteCall }),
-    toolExtension: (call, member) => {
-      const custom = input.toolExtension?.(call, member)
-      if (custom !== undefined) return custom
-      if (member.name !== 'coordinator' && call.name === 'worktree') {
-        const action = typeof call.args?.['action'] === 'string' ? call.args['action'].trim() : undefined
-        if (action !== 'list') {
-          return `扁平两层协作约束：worker 仅允许 worktree(action: "list")，不允许「worktree(${action ?? '未指定'})」`
-        }
-      }
-      return undefined
-    },
+    ...(input.toolExtension === undefined ? {} : { toolExtension: input.toolExtension }),
     ...(input.model === undefined ? {} : { model: input.model }),
     changed: input.changed,
     now: input.now,

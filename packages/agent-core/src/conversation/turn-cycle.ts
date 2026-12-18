@@ -75,7 +75,7 @@ export function createTurnAccounting(runtime: LoopRuntime, announce: Announcer):
      * 不算——首轮假阳性事故的教训见 agent-loop.ts 的注）。
      */
     onStreamEvent(event: { readonly kind: EventKind; readonly data?: unknown }): boolean {
-      // 用量读数是压缩的触发凭据（分子/分母一次到齐——D10 口径），先过账再判回执。
+      // 用量读数是压缩的触发凭据（分子/分母一次到齐），先过账再判回执。
       if (event.kind === 'model.usage') runtime.compact?.observe((event as { readonly data: { readonly inputTokens?: number | undefined; readonly contextWindow?: number | undefined } }).data)
       if (!owed || !RESPONSE_EVENTS.has(event.kind)) return false
       owed = false

@@ -24,7 +24,7 @@ export type ModelReply = ({ readonly text: string } | { readonly tool: string; r
  * 或测试把 Arcane 指到主模型）时，交错顺序一变，同一份请求体就会拿到不同的 index，
  * 用例便按「第几步」误判。
  */
-export type CallKind = 'agent' | 'advisor' | 'internal'
+export type CallKind = 'agent' | 'internal'
 export type HttpCall = { readonly at: number; readonly model: string; readonly kind: CallKind; readonly index: number; readonly body: Record<string, unknown> }
 export function latch() {
   let release!: () => void
@@ -44,7 +44,6 @@ export function callKindOf(body: Record<string, unknown>): CallKind {
   if (last?.role === 'user' && typeof last.content === 'string' && last.content.startsWith('【系统交接整理指令')) return 'internal'
   const system = messages.filter(one => one.role === 'system')
     .map(one => typeof one.content === 'string' ? one.content : JSON.stringify(one.content)).join('\n')
-  if (system.includes('Arcane 只读顾问')) return 'advisor'
   // ⚠️ 认**段结构**（`## 身份` 是冻结的四段之一），不认身份段的具体措辞——
   // 措辞属实现级、随内核迭代（2026-11-21 身份段从「单机开发智能体」改成搭档，
   // 认措辞的写法当场把主 Agent 判成 internal，咨询用例全线等不到结果）。

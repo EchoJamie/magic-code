@@ -136,7 +136,7 @@ function summaryOf(row: SessionRow): SessionSummary {
   }
 }
 
-/** CLI --check 只读单项元数据，不创建目录、库或执行者。 */
+/** `magic doctor` 等只读体检只读单项元数据，不创建目录、库或执行者。 */
 export function readSessionSummary(dataDir: string, session: SessionId): SessionSummary | undefined {
   assertSessionId(session)
   const path = join(assertPlainDataDir(dataDir), DATABASE_FILE)

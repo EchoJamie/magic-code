@@ -7,6 +7,10 @@ import { matchIn } from './resources/match.ts'
 const PAGE_CHARS = 8000
 const NOTE_TOOL_NAMES = new Set(['read', 'write', 'edit', 'ls', 'grep', 'glob'])
 
+export function isNoteToolName(name: string): boolean {
+  return NOTE_TOOL_NAMES.has(name)
+}
+
 export type NoteSandbox = {
   bindTarget(target: ResolvedPath, tool: string, signal?: AbortSignal): { sandbox: Sandbox; release(): Promise<void> }
 }

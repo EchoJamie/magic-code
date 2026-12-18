@@ -258,4 +258,43 @@ describe('validate-skill.sh (`*.system.test.ts`)', () => {
       expect(rValid.stderr).toBe('')
     })
   })
+
+  test('回归边界：block scalar 内缩进 ---、指向技能根目录的软链、不存在的相对 Markdown 链接', () =>
+    withTempWorkspace(async (root) => {
+      const pipeWithDash = createSkillDir(
+        root,
+        'pipe-dash',
+        '---\nname: pipe-dash\ndescription: |\n  第一行\n  ---\n  第二行\n---\n\n正文。\n',
+      )
+      const foldedWithDash = createSkillDir(
+        root,
+        'folded-dash',
+        '---\nname: folded-dash\ndescription: >\n  第一句\n  ---\n  第二句\n---\n\n正文。\n',
+      )
+
+      const selfLink = createSkillDir(
+        root,
+        'self-link',
+        '---\nname: self-link\ndescription: self symlink\n---\n\nSee [root](root-alias).\n',
+      )
+      symlinkSync('.', join(selfLink, 'root-alias'))
+
+      const missingTarget = createSkillDir(
+        root,
+        'missing-link',
+        '---\nname: missing-link\ndescription: missing ref\n---\n\nSee [missing](references/does-not-exist.md).\n',
+      )
+
+      const [rPipe, rFolded, rSelf, rMissing] = await Promise.all([
+        runValidator(pipeWithDash),
+        runValidator(foldedWithDash),
+        runValidator(selfLink),
+        runValidator(missingTarget),
+      ])
+      expect(rPipe.code, rPipe.stderr).toBe(0)
+      expect(rFolded.code, rFolded.stderr).toBe(0)
+      expect(rSelf.code, rSelf.stderr).toBe(0)
+      expect(rMissing.code).not.toBe(0)
+      expect(rMissing.stderr).toContain('missing reference target')
+    }))
 })

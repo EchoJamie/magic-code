@@ -173,12 +173,12 @@ export function resolveCodingPorts(
     git,
     rules,
     materials,
+    ...(base?.knownToolNames === undefined ? {} : { knownToolNames: base.knownToolNames }),
+    ...(base?.mayAffectGitState === undefined ? {} : { mayAffectGitState: base.mayAffectGitState }),
     createSession: createSession ?? (() => ({
       tools: [],
       gate: {
         decide: async () => 'reject',
-        answer: () => {},
-        cancelAll: () => {},
       },
       toolExtension: {},
       ownNoteCall: () => false,

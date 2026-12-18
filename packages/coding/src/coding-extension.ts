@@ -8,7 +8,7 @@ import type {
   WorkspaceIsolation,
 } from '@magic/agent-core'
 import { createBackgroundSession } from './background-session.ts'
-import { ownNoteCall as createOwnNoteCall } from './note-sandbox.ts'
+import { isNoteToolName, ownNoteCall as createOwnNoteCall } from './note-sandbox.ts'
 import type { BackgroundRuns, Sandbox } from './ports.ts'
 import { renderBackgroundBlock } from './prompt/background.ts'
 import { withProjectRules } from './prompt/rules.ts'
@@ -20,11 +20,12 @@ import { createProjectRules } from './resources/rules.ts'
 import { createSandbox } from './resources/sandbox.ts'
 import { createWorkspaceService } from './resources/workspace.ts'
 import { readGitContext } from './resources/worktree/git-read.ts'
-import { defineBackgroundTools } from './tools/background-tools.ts'
+import { BACKGROUND_TOOL_NAME, defineBackgroundTools } from './tools/background-tools.ts'
 import { createCodingToolExtension } from './tools/extension.ts'
+import { EXEC_TOOL_NAME } from './tools/exec-tool.ts'
 import { createPermissionGate } from './tools/gate/index.ts'
 import { defineToolsetV1 } from './tools/toolset.ts'
-import { defineWorktreeTools, type WorktreeToolHost } from './tools/worktree-tools.ts'
+import { WORKTREE_TOOL_NAME, defineWorktreeTools, type WorktreeToolHost } from './tools/worktree-tools.ts'
 
 export type CodingExtensionOptions = {
   readonly shell?: string | undefined
@@ -121,6 +122,12 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
     materials: {
       create: (opts) => createMaterials({ workspace: opts.workspace }),
     },
+    knownToolNames: [
+      ...defineToolsetV1().map((tool) => tool.spec.name),
+      BACKGROUND_TOOL_NAME,
+      WORKTREE_TOOL_NAME,
+    ],
+    mayAffectGitState: (toolName) => toolName === EXEC_TOOL_NAME,
     createSession(input): CodingSessionPlugin {
       const env = input.env
       const shell = extOptions.shell ?? env?.['SHELL']
@@ -239,6 +246,7 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
         gate,
         toolExtension,
         ownNoteCall,
+        isNoteTool: isNoteToolName,
         promptSections: renderCodingSections,
         formatRules: withProjectRules,
         tailBlocks,

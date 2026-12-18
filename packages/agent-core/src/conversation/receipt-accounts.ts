@@ -1,9 +1,9 @@
 /** 一次交代的回执账 —— 从 agent-loop.ts 按职责拆出（行为不变）。
  *
  * 两本账与一份判据：
- * - **技能回执账**（`createAnnouncer`，U33）——`skill.used` 每个身份只报一次，
+ * - **技能回执账**（`createAnnouncer`）——`skill.used` 每个身份只报一次，
  *   且都在「带着那份材料的请求**真回来**之后」；
- * - **材料账**（`createMaterialWatch`，U63）——「引用了、却没被读过」收束时要说出来；
+ * - **材料账**（`createMaterialWatch`）——「引用了、却没被读过」收束时要说出来；
  * - **「请求真回来了」的判据**（`RESPONSE_EVENTS`）——只认产出方是供应商流的那三种事件。
  */
 import type { EventKind, InputRefEntry, UsedSkill } from '@magic/protocol'
@@ -11,7 +11,7 @@ import type { TextRefEntry } from './context.ts'
 import type { Announcer, LoopRuntime, MaterialWatch } from './loop-runtime.ts'
 
 /**
- * **「这一次请求真回来了」的证据事件**（U33 · 回执的兑现判据）——只认这三种。
+ * **「这一次请求真回来了」的证据事件**（回执的兑现判据）——只认这三种。
  *
  * 判据是**产出方**：这三种**只能来自供应商的流式响应**——
  * - `model.delta` —— 供应商给的增量（正文 / 思考 / 工具调用）；

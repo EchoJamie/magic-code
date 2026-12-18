@@ -89,6 +89,7 @@ export interface CodingSessionPlugin {
   readonly gate: PermissionGate
   readonly toolExtension: ToolRuntimeExtension
   readonly ownNoteCall: (call: ToolCall) => boolean
+  readonly isNoteTool?: (name: string) => boolean
   readonly promptSections: () => readonly PromptSection[]
   readonly formatRules: (base: string, load: RulesLoad) => string
   readonly tailBlocks: readonly (() => string | undefined)[]
@@ -106,6 +107,8 @@ export interface EngineCodingExtension {
   readonly git: GitObserver
   readonly rules: RulesProvider
   readonly materials: MaterialsProvider
+  readonly knownToolNames?: readonly string[]
+  readonly mayAffectGitState?: (toolName: string) => boolean
   createSession(input: {
     readonly session: SessionId
     readonly workspace: WorkspaceResolver

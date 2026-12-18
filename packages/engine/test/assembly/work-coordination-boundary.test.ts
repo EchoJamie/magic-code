@@ -2,10 +2,33 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ToolAccessPolicy, ToolDefinition } from '@magic/agent-core'
 import { createRecordsStore } from '../../src/data/index.ts'
 import { createCollaborationBoundary } from '../../src/assembly/work-coordination-boundary.ts'
 
-test('collaborationBoundary · 协调者态势与 worker 极简启动协议、@mention 消费及只读/两层硬闸', async () => {
+function toolDef(name: string, access?: ToolAccessPolicy): ToolDefinition {
+  return {
+    spec: { name, summary: name, danger: { level: 'light' }, parameters: { type: 'object', properties: {} } },
+    ...(access === undefined ? {} : { access }),
+    prepare: (args) => args,
+    run: () => ({ ok: true, output: 'ok' }),
+  }
+}
+
+const SAMPLE_TOOLS: readonly ToolDefinition[] = [
+  toolDef('agent', { coordinatorOnly: true }),
+  toolDef('coord_only', { coordinatorOnly: true }),
+  toolDef('board', { readonlyWorker: true }),
+  toolDef('read_only', { readonlyWorker: true }),
+  toolDef('write_op', { readonlyWorker: false }),
+  toolDef('scoped_op', {
+    readonlyWorker: true,
+    admitWorker: (call) =>
+      call.args['action'] === 'list' ? undefined : `worker 仅允许 scoped_op(action: "list")，不允许「${String(call.args['action'] ?? '未指定')}」`,
+  }),
+]
+
+test('collaborationBoundary · 协调者态势与 worker 极简启动协议、@mention 消费及基于 ToolAccessPolicy 硬闸', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'magic-boundary-'))
   const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
   try {
@@ -30,6 +53,7 @@ test('collaborationBoundary · 协调者态势与 worker 极简启动协议、@m
     const coordB = createCollaborationBoundary({
       records: store.collaboration,
       session: 'coord',
+      tools: SAMPLE_TOOLS,
       changed: () => { changes++ },
       now: () => 10,
     }).boundary
@@ -37,6 +61,7 @@ test('collaborationBoundary · 协调者态势与 worker 极简启动协议、@m
     const workerB = createCollaborationBoundary({
       records: store.collaboration,
       session: 'w-ver',
+      tools: SAMPLE_TOOLS,
       changed: () => { changes++ },
       now: () => 11,
     }).boundary
@@ -52,26 +77,26 @@ test('collaborationBoundary · 协调者态势与 worker 极简启动协议、@m
     expect(workerCtx).toContain('隔离工作树：/tmp/wt-ver')
     expect(workerCtx).toContain('绑定任务：t1')
 
-    // 两层 + 只读闸门
-    expect(workerB.admit({ id: '1', name: 'agent', args: {} })).toContain('worker 不允许')
-    expect(workerB.admit({ id: '1b', name: 'background', args: { action: 'wait', ids: ['bg-1'] } })).toContain('worker 不允许')
-    expect(workerB.admit({ id: '2', name: 'write', args: {} })).toContain('只读 worker 禁止')
-    expect(workerB.admit({ id: '3', name: 'board', args: {} })).toBeUndefined()
-    expect(workerB.admit({ id: '4', name: 'read', args: {} })).toBeUndefined()
-    expect(workerB.admit({ id: '5', name: 'worktree', args: { action: 'list' } })).toBeUndefined()
-    for (const blockedAction of ['create', 'switch', 'leave', 'remove']) {
-      expect(workerB.admit({ id: `5-${blockedAction}`, name: 'worktree', args: { action: blockedAction } })).toContain('仅允许 worktree(action: "list")')
-    }
-    expect(workerB.admit({ id: '5-missing', name: 'worktree', args: {} })).toContain('仅允许 worktree(action: "list")')
+    expect(coordB.admit({ id: 'c1', name: 'coord_only', args: {} })).toBeUndefined()
+    expect(coordB.admit({ id: 'c2', name: 'scoped_op', args: { action: 'create' } })).toBeUndefined()
 
-    // 未点名进度帖不打断 worker；@verifier 帖子正常消费投递
+    expect(workerB.admit({ id: '1', name: 'agent', args: {} })).toContain('worker 不允许')
+    expect(workerB.admit({ id: '1b', name: 'coord_only', args: {} })).toContain('worker 不允许')
+    expect(workerB.admit({ id: '2', name: 'write_op', args: {} })).toContain('只读 worker 禁止')
+    expect(workerB.admit({ id: '3', name: 'board', args: {} })).toBeUndefined()
+    expect(workerB.admit({ id: '4', name: 'read_only', args: {} })).toBeUndefined()
+    expect(workerB.admit({ id: '5', name: 'scoped_op', args: { action: 'list' } })).toBeUndefined()
+    for (const blockedAction of ['create', 'switch', 'leave', 'remove']) {
+      expect(workerB.admit({ id: `5-${blockedAction}`, name: 'scoped_op', args: { action: blockedAction } })).toContain('仅允许 scoped_op(action: "list")')
+    }
+    expect(workerB.admit({ id: '5-missing', name: 'scoped_op', args: {} })).toContain('仅允许 scoped_op(action: "list")')
+
     store.collaboration.postMessage({ collabId: 'coord', sender: 'coordinator', content: '记录一次状态', at: 12 })
     expect(await workerB.consume()).toBe(false)
     store.collaboration.postMessage({ collabId: 'coord', sender: 'coordinator', content: '@verifier 检查 t1', at: 13 })
     expect(await workerB.consume()).toBe(true)
     expect(changes).toBe(1)
 
-    // stopped 后准入拦截
     store.collaboration.updateMemberState('w-ver', { state: 'stopped', at: 14, lastError: 'stopped' })
     expect(workerB.admit()).toContain('已停止')
   } finally {

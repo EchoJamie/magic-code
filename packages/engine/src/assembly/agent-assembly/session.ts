@@ -78,8 +78,6 @@ export type AgentSession = {
   readonly close: () => Promise<void> | void
 }
 
-const NOTE_TOOL_NAMES = new Set(['read', 'write', 'edit', 'ls', 'grep', 'glob'])
-
 export function createAgentSession(input: {
   readonly session: SessionId
   readonly magic: MagicHome
@@ -277,11 +275,7 @@ export function createAgentSession(input: {
   const businessAllowed = (call: ToolCall): boolean => {
     if (codingPlugin.ownNoteCall(call)) return true
     const def = allToolDefs().find(d => d.spec.name === call.name)
-    if (!businessToolVisible(call.name, def)) return false
-    if (isWorker && call.name === 'worktree') {
-      return typeof call.args?.['action'] === 'string' && call.args['action'].trim() === 'list'
-    }
-    return true
+    return businessToolVisible(call.name, def)
   }
 
   const rawTools = createToolRuntime({
@@ -316,10 +310,14 @@ export function createAgentSession(input: {
       'skill',
       'web_fetch',
       'web_search',
-      'background',
-      'worktree',
     ]) {
       known.add(builtin)
+    }
+    for (const name of coding.knownToolNames ?? []) {
+      known.add(name)
+    }
+    for (const tool of codingPlugin.tools) {
+      known.add(tool.spec.name)
     }
     for (const name of currentRole()?.tools ?? []) {
       if (!known.has(name)) throw new Error(`角色引用未知或不可用工具「${name}」`)
@@ -333,7 +331,7 @@ export function createAgentSession(input: {
       const defs = allToolDefs()
       return rawTools.definitions().filter((spec) => {
         const def = defs.find(d => d.spec.name === spec.name)
-        return (!isReadonlyWorker && NOTE_TOOL_NAMES.has(spec.name)) ||
+        return (!isReadonlyWorker && (codingPlugin.isNoteTool?.(spec.name) ?? false)) ||
           businessToolVisible(spec.name, def)
       })
     },

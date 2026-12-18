@@ -5,7 +5,7 @@
  * 出处：技术方案 · 工具「阶段 1 集」——命令执行：**经沙箱 · 工作目录约束**；危险归类
  * **按命令解析**（按调用判定）；输出上限为常量（超限截断；大块转存归调用方）。
  *
- * ⚠️ **超时不是常量、是参数**（U69，用户 2026-09-25 定）——原先这里钉着
+ * ⚠️ **超时不是常量、是参数**——原先这里钉着
  * `EXEC_TIMEOUT_MS = 120_000`，条条命令都拿它掐。撤掉的理由：「这条命令该等多久」
  * **只有发起那件事的模型知道**（它知道自己在跑 `ls` 还是在跑一次构建）——由它按手上的事给，
  * **不填＝一直等**。理由与代价见设计 ·工具执行与权限「超时」那两条。
@@ -23,11 +23,9 @@
  * **工作目录**：**始终是会话目录**（命令里的 `cd` 会更新它，见 `command` 的说明）——
  * 没有「这一次换个目录」的参数：换目录就写进命令里，一处状态，不必两条路。
  *
- * **超时那一把**（U69）——`timeoutMs` 是**唯一**一处「模型自己定系统量」的参数：它知道手上
- * 这件事是 `ls` 还是一次构建，别人替不了它（见 `EXEC_PARAMETERS` 里那一项的描述）。
+ * **超时参数**——`timeoutMs` 由模型按任务耗时自主指定；
  *
- * **后台那一形**（U70）——`background` 这个布尔位把这一条命令**交出去**：不占着这一轮，
- * 进程接着跑，回执给「id ＋ 输出文件路径」（设计 · 工具执行与权限 · 六格）。本文件只做
+ * **后台执行**——`background` 布尔位将命令交给后台管理继续运行。本文件只做
  * **发起那一格**：起 · 停归执行域（`BackgroundRuns`），「跑完回一条给模型」归装配那一层
  * （登记在进程真退出时发）——三条界线都在各自那一处写着，此处不重复判。
  *
@@ -63,16 +61,16 @@ import {
 import { refused, specFromRow } from './toolkit.ts'
 
 /**
- * 输出上限常量——每道流各 64 KiB（**每道流各自计**照 U05 口径）。
+ * 输出上限常量——每道流各 64 KiB（每道流各自独立计数）。
  *
- * ⚠️ **超时那一件没有对应的常量了**（U69 撤的）——那是**参数**，不是常量，见文件头注。
+ * 超时通过 `timeoutMs` 参数传入（默认 120s），不是编译期固定拦截常量。
  *
- * 注意它**不是**大块转存的阈值（见 `blobs.ts` 头注）：上限管「命令能产出多少」——
+ * 注意它**不是**大块转存的阈值：上限管「命令能产出多少」——
  * 超了截断；阈值管「记录怎么存」——超了转存。两者互不代替。
  *
- * ⚠️ **这个数管「留多少」，不管「留哪一头」**——越限时留哪一头归沙箱（U93：**头尾都留**，
- * 中段省掉并在省略处写明，见 `execution/src/exec.ts` 的 `drain`）。要动这个数**另议**。
+ * 越限时按头尾均等保留，中段省略并写明省略字节数。
  */
+export const EXEC_TOOL_NAME = 'exec' as const
 export const EXEC_MAX_OUTPUT_BYTES = 64 * 1024
 
 /**
@@ -133,13 +131,9 @@ export const EXEC_PARAMETERS = {
 } as const
 
 /**
- * **`exec` 的这一形另外那一位**（U70）——后台那一形的发起（六格的第一格）。
+ * **`exec` 后台扩展参数**——在基础参数上叠加 `background` 开关。
  *
- * ## 为什么是**叠加**，不是往 `EXEC_PARAMETERS` 里添一笔
- *
- * `EXEC_PARAMETERS` 这一个对象**归 U69 拥有**（它在那儿添超时那一项）——两单各改一遍
- * 同一个对象，迟早在那处撞车。故本单元只**在自己这一层叠上自己那一项**：命令那个键
- * 仍是 `EXEC_PARAMETERS` 里的 `command`（这一轮已从 `cmd` 改名），`background` 是这一形自己的开关。
+ * 命令字段沿用 `command`，`background` 仅控制是否转入后台运行。
  *
  * ## 描述里要说清的三件
  *
@@ -259,7 +253,7 @@ function readTimeout(value: unknown): { readonly ms: number | null; readonly giv
 const DEFAULT_TIMEOUT_MS = 120_000
 
 /**
- * **sudo 专用认证**（U129）——密码只交给认证端口，工具域从不持有它。
+ * **sudo 专用认证**——密码只交给认证端口，工具域从不持有它。
  *
  * 认证通过才返回 `ok`；取消与失败各说各的，**都不启动原命令**、也不自动重试。
  */
@@ -287,7 +281,7 @@ async function authenticateSudo(
 export function defineExecTool(): ToolDefinition {
   return defineTool({
     access: { readonlyWorker: false },
-    spec: specFromRow('exec', EXEC_PARAMETERS_WITH_BACKGROUND),
+    spec: specFromRow(EXEC_TOOL_NAME, EXEC_PARAMETERS_WITH_BACKGROUND),
     prepare(args) {
       const command = args.command
       if (typeof command !== 'string' || command.trim() === '') throw new Error(execNoCommandOutput(Object.keys(args)))

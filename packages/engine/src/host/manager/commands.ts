@@ -352,7 +352,7 @@ export function installCommands(ctx: ManagerContext): void {
         }
       }
 
-      if (!isRemotePeer && message.switch !== undefined) {
+      if (message.switch !== undefined) {
         try {
           const loaded = loadConfig({ magic: options.magic })
           const offlineFetch = (async () => {

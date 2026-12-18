@@ -1,7 +1,7 @@
 import { reapOwned, spawnOwned, type ProcessLedger } from '@magic/agent-core'
 import { assertIdentity } from './workspace.ts'
 /**
- * **后台运行登记**（U70）——`exec` 的「后台」那一形的实现体。
+ * **后台运行登记**——`exec` 与后台控制共用的登记表与生命周期管理。
  *
  * 出处：设计 · 工具执行与权限「**`exec` 有「后台」那一形**」——命令**交出去就不占着这一轮**，
  * 进程接着跑（dev server · watch · 长时间构建）。六格里本文件管**第一格（发起）**

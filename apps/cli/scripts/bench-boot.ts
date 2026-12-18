@@ -1,5 +1,5 @@
 /**
- * 启动基准（U21 · **测量装置**，不是用例——`bun test` 不收它）。
+ * 启动基准（**测量装置**，不是用例——`bun test` 不收它）。
  *
  * ## 量什么
  *
@@ -89,7 +89,7 @@ export async function bootOnce(): Promise<BootStages> {
   const root = join(tmpdir(), `magic-boot-${process.pid}-${Math.round(T0)}`)
   mkdirSync(join(root, 'ws'), { recursive: true })
 
-  // 真配置（写到临时家目录里，走 `loadConfig` —— 与 `--check` 同一条路）
+  // 真配置（写到临时家目录里，与产品共用同一套 `loadConfig` 解析路径）
   const configPath = join(root, 'config.json')
   writeFileSync(
     configPath,
@@ -100,7 +100,7 @@ export async function bootOnce(): Promise<BootStages> {
     }),
   )
 
-  // **统一基础路径**（U42）——这一处手写两件（`MAGIC_HOME` 不设时就是家目录下的 `.magic`）。
+  // **统一基础路径**——这一处手写两件（`MAGIC_HOME` 不设时就是家目录下的 `.magic`）。
   // 为什么不 import 解析器：本文件量的是**加载耗时**，顶上多拉一个包会把这笔账记歪
   // （`T0` 之前的那一段不计量，而 `@magic/protocol` 本来是在下面那次动态 import 里才进来的）。
   const magic = { home: root, base: join(root, '.magic') } as const

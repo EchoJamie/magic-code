@@ -134,14 +134,14 @@ export type SkillsOptions = {
   readonly signal?: AbortSignal
   readonly roots: () => readonly string[]
   /**
-   * **Magic 基础目录**（U42）——用户那一类里**原生那处**的来处（`<基础目录>/skills`）。
+   * **Magic 基础目录**——用户那一类里**原生那处**的来处（`<基础目录>/skills`）。
    * 由装配给（本文件不读环境变量，同 `createProjectRules` 不读 `rules.sources` 之外的配置）。
    */
   readonly magicBase: string
   /**
    * **家目录**（`~`）——用户那一类里**兼容那处**的来处（`<home>/.agents/skills`）。
    *
-   * 与 `magicBase` 分开两个入参，是因为它们**不再是同一个目录**（U42）：Magic 自己的东西
+   * 与 `magicBase` 分开两个入参，是因为它们**不是同一个目录**：Magic 自己的东西
    * 从基础目录派生（`MAGIC_HOME` 一旦指了别处，它就跟着走），而 `.agents` 是 Agent Skills
    * 的外部约定、不是 Magic 的目录——设计里「外部兼容材料不属于此次重定位」。
    */
@@ -473,10 +473,10 @@ async function readOne(
  * 它，那几处印它的由头是「同名并存时把两份分开」；同名**只留一条**之后（见文件头注），
  * 那个由头没了，界面就不再显示来源（设计 · 技能调用：「来源优先级是内部规则」）。
  * **标签本身照旧产出**——它现在的用处是**记录与诊断**：会话里留着当时用的是哪一份
- * （那是依据，不是显示）· `magic --check` 里逐条报得出 · 模型手上那份材料抬头
+ * （那是依据，不是显示）· `magic doctor` 里逐条报得出 · 模型手上那份材料抬头
  * 用它说清「这一份是从哪儿来的」。
  *
- * ## 第三段：**只在名字没说的时候补**（U33 独立验收退回①）
+ * ## 第三段：**只在名字没说的时候补**
  *
  * `name` 取 front-matter 那一个、**不取目录名**（见文件头注）——于是「同一个作用域、
  * 同一个入口下两份同名的技能」当时是真能出现的：`.magic/skills/first` 与 `.magic/skills/second`

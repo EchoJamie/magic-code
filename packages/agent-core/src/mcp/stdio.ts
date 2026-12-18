@@ -73,7 +73,7 @@ export function createStdioConnection(options: StdioConnectionOptions): StdioCon
 }
 
 /**
- * **起不来**那句缘由——**说人话**（这一句会上屏：开屏回执与 `--check` 都读它）。
+ * **起不来**那句缘由——**说人话**（这一句会上屏：开屏回执与 `magic doctor` 都读它）。
  *
  * 拉不起一个进程时，Node 抛的是 `ENOENT: no such file or directory, posix_spawn '…'`
  * ——那是给写代码的人看的。而这一类失败恰恰是 MCP 最常见的配置事故：命令写错、包里没装。

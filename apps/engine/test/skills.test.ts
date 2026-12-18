@@ -469,7 +469,7 @@ describe('回执去重、排队失效、中断保留与历史快照', () => {
     }
   })
 
-  test('改写源文件不影响既有条目和 history.read 复原；目录越界拒读；加载 skills.sources 与 --script 与纯文本', async () => {
+  test('改写源文件不影响既有条目和 history.read 复原；目录越界拒读；加载 skills.sources 与纯文本', async () => {
     {
       const stage = makeStage()
       try {

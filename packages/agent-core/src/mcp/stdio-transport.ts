@@ -1,6 +1,6 @@
 import type { ProcessHandle, ProcessPort, ProcessLedger } from '../ports.ts'
 /**
- * 自有 stdio 传输 —— **归属在启动那一刻就定死**（U38 返工 A 补正）。
+ * 自有 stdio 传输 —— **归属在启动那一刻就定死**。
  *
  * ## 为什么自己写这一层（而不是用 SDK 的 `StdioClientTransport`）
  *

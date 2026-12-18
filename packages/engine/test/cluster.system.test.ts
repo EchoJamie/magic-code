@@ -1253,6 +1253,16 @@ describe('Manager ClusterService 装配、NativeServer 集群桥接与跨节点�
       expect(e).toBeInstanceOf(ManagerRefused)
       expect((e as Error).message).toContain('工作区不可用')
     }
+    try {
+      await connectManager(nodeA.manager.socketPath, { cwd: magicA.home, nodeId: nodeBId, switch: { choice: 'arcane' }, expectedIdentity: nodeA.manager.identity })
+      throw new Error('should have refused remote model switch')
+    } catch (e) {
+      expect(e).toBeInstanceOf(ManagerRefused)
+      expect((e as Error).message).toContain('换模型不成功')
+    }
+    const cRemoteSwitchOk = (await connectManager(nodeA.manager.socketPath, { cwd: magicA.home, nodeId: nodeBId, switch: { choice: 'cantrip' }, expectedIdentity: nodeA.manager.identity }))!
+    cleanups.push(() => cRemoteSwitchOk.close())
+    expect(cRemoteSwitchOk.workContext?.origin.isRemote).toBe(true)
 
     // 3) 无 --node resume 唯一命中与多节点歧义（保留真实 at）
     const cUniq = (await connectManager(nodeA.manager.socketPath, { cwd: magicA.home, session: 'uniq-mini', expectedIdentity: nodeA.manager.identity }))!

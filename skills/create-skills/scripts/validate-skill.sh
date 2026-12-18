@@ -61,7 +61,7 @@ fi
 find "$skill_real" -type l | while IFS= read -r link_path; do
   target_real=$(realpath "$link_path" 2>/dev/null) || fail "broken symlink inside skill directory: $link_path"
   case "$target_real" in
-    "$skill_real/"*) ;;
+    "$skill_real"|"$skill_real/"*) ;;
     *) fail "symlink escapes skill directory: $link_path -> $target_real" ;;
   esac
 done || exit 1
@@ -325,7 +325,7 @@ NR == 1 {
 }
 {
   sub(/\r$/, "", $0)
-  if (trim($0) == "---") {
+  if ($0 ~ /^---[ \t]*$/) {
     if (mode == "dquote" || mode == "squote") {
       yaml_err("unterminated quoted scalar before closing ---")
     }
@@ -599,7 +599,7 @@ BEGIN {
   sub(/\r$/, "", $0)
   if (!fm_done) {
     if (NR == 1) { sub(/^\357\273\277/, "", $0); next }
-    if ($0 ~ /^[ \t]*---[ \t]*$/) { fm_done = 1 }
+    if ($0 ~ /^---[ \t\r]*$/) { fm_done = 1 }
     next
   }
   if ($0 ~ /^[ \t]*```/) {
@@ -718,9 +718,11 @@ check_ref_path() {
   if [ -e "$candidate" ] || [ -L "$candidate" ]; then
     resolved=$(realpath "$candidate" 2>/dev/null) || fail "broken reference target in $md_file: $raw"
     case "$resolved" in
-      "$skill_real/"*) ;;
+      "$skill_real"|"$skill_real/"*) ;;
       *) fail "reference target escapes skill directory in $md_file: $raw -> $resolved" ;;
     esac
+  elif [ "$kind" = "LINK" ]; then
+    fail "missing reference target in $md_file: $raw"
   fi
 }
 

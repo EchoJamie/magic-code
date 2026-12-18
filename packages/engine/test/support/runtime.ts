@@ -252,7 +252,7 @@ export type ScriptReply =
 export type EngineScriptCall = {
   readonly at: number
   readonly model: string
-  readonly kind: 'agent' | 'advisor' | 'internal'
+  readonly kind: 'agent' | 'internal'
   readonly index: number
   readonly body: Record<string, unknown>
 }
@@ -292,14 +292,13 @@ export async function collaborationEngineRuntime(
     const messages = Array.isArray(body['messages']) ? body['messages'] as { role?: unknown; content?: unknown }[] : []
     return messages.some(one => one.role === 'system' && typeof one.content === 'string' && one.content.startsWith('根据这次编码会话'))
   }
-  const callKindOf = (body: Record<string, unknown>): 'agent' | 'advisor' | 'internal' => {
+  const callKindOf = (body: Record<string, unknown>): 'agent' | 'internal' => {
     const messages = Array.isArray(body['messages']) ? body['messages'] as { role?: unknown; content?: unknown }[] : []
     const last = messages.at(-1)
     if (last?.role === 'user' && typeof last.content === 'string' && last.content.startsWith('【系统交接整理指令')) return 'internal'
     const system = messages.filter(one => one.role === 'system')
       .map(one => (typeof one.content === 'string' ? one.content : JSON.stringify(one.content)))
       .join('\n')
-    if (system.includes('Arcane 只读顾问')) return 'advisor'
     if (system.includes('## 身份')) return 'agent'
     return 'internal'
   }

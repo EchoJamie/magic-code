@@ -190,9 +190,10 @@ export function assemble(options: AssembleOptions): Assembly {
   }
 
   let lastGitKey: string | undefined
+  let gitSensitiveTool: ((toolName: string) => boolean) | undefined
   const execCallIds = new Set<number>()
   const handleAfterEmit = (event: KernelEvent): void => {
-    if (event.kind === 'tool.call' && event.data.name === 'exec') execCallIds.add(event.id)
+    if (event.kind === 'tool.call' && gitSensitiveTool?.(event.data.name) === true) execCallIds.add(event.id)
     if (event.kind === 'turn.start' || event.kind === 'turn.end') {
       emitGitState(false)
       return
@@ -223,6 +224,7 @@ export function assemble(options: AssembleOptions): Assembly {
     onAfterEmit: handleAfterEmit,
   })
   const { coding, network, fetch, lifetime, ledger, mcp, mcpTools, projectRules, skills, materials, recordsStore, hub, sink } = resources
+  gitSensitiveTool = coding.mayAffectGitState
 
   const executionId = options.executionId ?? crypto.randomUUID()
   const baseIsolation: WorkspaceIsolation =

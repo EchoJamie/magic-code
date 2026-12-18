@@ -699,7 +699,7 @@ describe('Claude 兼容入口 —— 同一套机制，原生优先', () => {
       expect(namesOf(load)).toEqual([`magic-rules:.magic${'/'}rules${'/'}shared.md`])
       // 原锚：`problems` 为空（同实体被物理去重**悄悄**吞掉）。为何变（2026-09-20 裁）：
       // 原生占位现在跑在物理去重**之前**，故「这个相对名归 Magic 那份」这句话说得出来——
-      // 一条 `choice`（不是错误、不报警），用户在 `--check` 里查得着「我那条为什么没在管」。
+      // 一条 `choice`（不是错误、不报警），用户在 `magic doctor` 里查得着「我那条为什么没在管」。
       expect(load.problems.map((problem) => problem.kind)).toEqual(['choice'])
       expect(saidSomething(load, '原生优先')).toBe(true)
     } finally {

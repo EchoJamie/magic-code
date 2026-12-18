@@ -1,5 +1,5 @@
 /**
- * 首字延迟（U21 · **测量装置**）——「回车 → 第一个字到手」。
+ * 首字延迟（**测量装置**）——「回车 → 第一个字到手」。
  *
  * ## 这一跳拆成两段，别混作一谈
  *
@@ -31,7 +31,7 @@ import { join } from 'node:path'
 import type { KernelEvent } from '@magic/protocol'
 import { resolveMagicHome } from '@magic/protocol'
 
-/** 真配置的落点——**统一基础路径**下的那一份（U42：跟着 `MAGIC_HOME` 走，不再写死 `~/.magic`）。 */
+/** 真配置的落点——**统一基础路径**下的那一份（跟着 `MAGIC_HOME` 走，不再写死 `~/.magic`）。 */
 const REAL_CONFIG = `${resolveMagicHome(process.env, homedir()).base}/config.json`
 
 export type FirstToken = {
@@ -49,7 +49,7 @@ export async function firstTokenOnce(prompt: string): Promise<FirstToken> {
   // **复制**配置（不是改写真的那份）；`dataDir: "~/.magic"` 展开到临时家
   writeFileSync(join(home, '.magic', 'config.json'), readFileSync(REAL_CONFIG))
 
-  // **这一趟的基址就是临时家**（U42）：配置、`~` 展开、用户技能与授权全落在它底下
+  // **这一趟的基址就是临时家**：配置、`~` 展开、用户技能与授权全落在它底下
   // ——真家里那几样一处都不碰（本探针的硬规矩，见文件头注）。
   const magic = resolveMagicHome({}, home)
 

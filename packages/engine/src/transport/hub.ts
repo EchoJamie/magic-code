@@ -142,12 +142,12 @@ export function createControlHub(onError?: (error: unknown) => void): ControlHub
         // 名字是配置里的身份，只有装配那份配置说了算（同 `grants.revoke` 的缺省之例）。
         return target.onMcpReconnect(command.server)
       case 'model.refresh':
-        // 显式刷新模型信息（U41）——**原样转手**给**装配**（模型信息缓存与在途获取在它那一层，
+        // 显式刷新模型信息——**原样转手**给**装配**（模型信息缓存与在途获取在它那一层，
         // 同 `model.list` 之于注册表）。缺省那条连接由装配按「当下选中」解释，本域不猜。
         return target.onModelRefresh(command.provider)
       case 'models.search':
         // Models.dev 检索（手动对位）——读的是**本地资料**（`<base>/cache/models.dev.json`），
-        // 归设置那一侧：外壳在 `terminalSettings` 里**本地处置**（离线设置也一样）。
+        // 归设置那一侧：外壳在本地设置界面里直接处置（离线设置也一样）。
         // 真从这里进来时如实说，不静默丢弃。
         throw new Error('该操作由设置界面在本地处置')
       case 'model.override':
@@ -155,7 +155,7 @@ export function createControlHub(onError?: (error: unknown) => void): ControlHub
       case 'model.configure':
         return target.onModelConfigure(command)
       case 'web.list':
-        // 网页服务读数（U94）——归装配（配置读在它那一层）；答复走 `web.state`。
+        // 网页服务读数——归装配（配置读在它那一层）；答复走 `web.state`。
         return target.onWebList()
       case 'web.configure':
         // 设置 / 清除网页服务引用——控制域只带话，校验与落盘都在装配。

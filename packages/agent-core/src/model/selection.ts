@@ -85,7 +85,7 @@ export function selectModel(options: {
   let source: import('@magic/protocol').ModelSource
   try { source = resolveModelSource(config, model) } catch (error) { return { ok: false, reason: error instanceof Error ? error.message : String(error) } }
   const known = modelInfoOf?.(provider, model)
-  // 对话能力不是硬闸门（D65／协议闭环）：选择照旧成立，能力留给真实请求时解析。
+  // 对话能力不是硬闸门：选择照旧成立，能力留给真实请求时解析。
   const failure = reasoningFailure(config, model, reasoning, known)
   if (failure !== undefined) return { ok: false, reason: failure }
   const selection: ModelSelection = Object.freeze({ choice, provider, model, ...source,

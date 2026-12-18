@@ -72,7 +72,7 @@ type TransportDriver = {
   readonly kind: 'stdio' | 'http'
   /** 造一条**新**传输（每一趟起手各一条）。**造了不等于连了**。 */
   open(): OwnedTransport
-  /** 起手那一趟失败 → 一句人话（会上屏：开屏回执与 `--check` 都读它）。 */
+  /** 起手那一趟失败 → 一句人话（会上屏：开屏回执与 `magic doctor` 都读它）。 */
   startupReason(error: unknown): string
   /** 这条连接**自己没了**时那句缘由（stdio 是「服务器退出了」，HTTP 是「连不上了」）。 */
   readonly goneReason: string

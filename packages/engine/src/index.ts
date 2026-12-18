@@ -54,9 +54,6 @@ export type {
 export {
   resolveAgentProfile,
   WORKER_CORE_TOOLS,
-  WORKER_FORBIDDEN_TOOLS,
-  COORDINATOR_ONLY_TOOL_NAMES,
-  READONLY_WORKER_TOOL_NAMES,
   type AgentProfile,
   type AgentProfileKind,
   type ToolVisibilityContext,

@@ -45,7 +45,7 @@ const ALLOWED_EXTERNAL: Record<string, readonly string[]> = {
 
 const TEST_ONLY_DEP = '@magic/faux'
 const TEST_ONLY_DEPS: Record<string, readonly string[]> = {
-  '@magic/cli': ['@magic/agent-core', '@magic/coding', '@magic/engine', '@magic/engine-app'],
+  '@magic/cli': ['@magic/agent-core', '@magic/coding', '@magic/engine'],
 }
 
 const PROTOCOL_SUBPATHS = [
