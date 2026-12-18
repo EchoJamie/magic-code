@@ -6,10 +6,10 @@ test('持久受理去重，重开可查；编辑撤回与消费单一胜者',()=
  let store: ReturnType<typeof createRecordsStore> | undefined
  try {
   store=createRecordsStore({dataDir,workspace:['/isolated']})
-  let inputs=store.serviceFor('u114').inputs
+  let inputs=store.serviceFor('s-inputs').inputs
   expect(inputs.accept({text:'original',ref:'same',purpose:'next'},1)).toMatchObject({state:'pending',revision:0})
   expect(inputs.accept({text:'duplicate',ref:'same'},2).input.text).toBe('original')
-  store.close();store=createRecordsStore({dataDir,workspace:['/isolated']});inputs=store.serviceFor('u114').inputs
+  store.close();store=createRecordsStore({dataDir,workspace:['/isolated']});inputs=store.serviceFor('s-inputs').inputs
   expect(inputs.list()).toHaveLength(1)
   expect(inputs.edit('same',0,{text:'edited',purpose:'next'})).toBe(true)
   expect(inputs.consume('same',0,{kind:'user',content:{text:'original'},at:3})).toBeUndefined()

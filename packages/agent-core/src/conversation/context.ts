@@ -822,7 +822,6 @@ function materialBlockOf(ref: TextRefEntry, body: string): string {
 }
 
 /**
-/**
  * 技能材料摆成块（**旧形**——`UserPayload.skills`，无位置的那一份）。
  *
  * 抬头给三件：名字（模型要用它取引用）、来源（同名时靠它分得开）、以及一句

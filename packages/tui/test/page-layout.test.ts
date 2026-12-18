@@ -187,7 +187,7 @@ describe('之二 · 两条分隔线划开哪两块（挪正下沿那条）', () 
     }
   })
 
-  test('**输入行夹在当中 · 状态行在下线之下**——三块一眼分得开（的位置）', async () => {
+  test('**输入行夹在当中 · 状态行在下线之下**——三块一眼分得开（状态行位于下沿线下方）', async () => {
     const frame = await createStage().screen(WIDE)
     const [top, bottom] = rulesOf(frame) as [number, number]
     const composer = frame.screen.lines.findLastIndex((line) => line.includes('❯'))

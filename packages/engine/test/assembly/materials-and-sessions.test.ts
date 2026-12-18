@@ -294,8 +294,8 @@ describe('分离思考记录往返、AI 标题装配接线与会话工作区锚�
     }
 
     {
-      const first = tempDir('magic-u26-first-')
-      const second = tempDir('magic-u26-second-')
+      const first = tempDir('magic-mat-first-')
+      const second = tempDir('magic-mat-second-')
       const stage = makeEngineStage({ config: { workspaceRoots: [first, second] } })
       try {
         const assembly = stage.assemble({ turns: [{ text: '好' }] })

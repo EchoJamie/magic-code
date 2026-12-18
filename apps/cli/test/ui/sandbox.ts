@@ -30,7 +30,7 @@ import { MAGIC_ANCHORS } from './anchors.ts'
 import type { UiAnchors } from './driver.ts'
 
 /** 假的 key——**故意一眼看得出是假的**（真要有人把它抄去用，抄不坏任何东西）。 */
-export const FAKE_API_KEY = 'sk-fake-u40-not-a-real-key'
+export const FAKE_API_KEY = 'sk-fake-test-not-a-real-key'
 
 /** 起不了夹具时指的那个端点（`127.0.0.1:9` ＝ 丢弃端口，连不上、也不出网）。 */
 const DEAD_BASE_URL = 'http://127.0.0.1:9/v1'
@@ -99,7 +99,7 @@ export type SandboxOptions = {
  * 工作区根须**已存在**（执行域取 realpath——宁可在装配期响亮失败），故 `ws/` 在这儿建。
  */
 export function createSandbox(options: SandboxOptions = {}): Sandbox {
-  const root = tempDir('magic-u40-')
+  const root = tempDir('magic-ui-')
   const home = join(root, 'home')
   const workspace = join(root, 'ws')
   const configPath = join(home, MAGIC_DIR, CONFIG_FILE_NAME)

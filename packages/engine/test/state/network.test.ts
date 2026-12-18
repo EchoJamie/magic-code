@@ -31,7 +31,7 @@ import {
 const temps: string[] = []
 
 function makeTempMagic(label = 'magic'): MagicHome {
-  const root = mkdtempSync(join(tmpdir(), `u142-${label}-`))
+  const root = mkdtempSync(join(tmpdir(), `magic-net-${label}-`))
   temps.push(root)
   return resolveMagicHome({ MAGIC_HOME: root }, root)
 }

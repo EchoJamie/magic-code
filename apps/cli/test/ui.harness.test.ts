@@ -51,7 +51,7 @@ describe('VT 光标显隐与查看页翻帧', () => {
   })
 
   test('查看页：帧里说「藏着」就不画那个黄框，元信息写明「隐藏」', () => {
-    const dir = tempDir('magic-u40-view-')
+    const dir = tempDir('magic-ui-view-')
     const html = viewerOf(dir, [
       { step: 1, label: '藏着', hidden: true },
       { step: 2, label: '显示着', hidden: false },
@@ -86,7 +86,7 @@ describe('VT 光标显隐与查看页翻帧', () => {
   })
 
   test('查看页翻帧沿全局检查点：末尾无帧那一步也能往回翻，前后往返一致', () => {
-    const dir = tempDir('magic-u40-nav-')
+    const dir = tempDir('magic-ui-nav-')
     // 三步取过帧（1 / 3 / 5），末尾第 7 步（close 之后）**没有**帧——首轮实测卡在这儿
     const html = viewerOf(dir, [
       { step: 1, label: '第一帧', hidden: false },

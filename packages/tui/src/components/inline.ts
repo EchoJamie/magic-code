@@ -251,7 +251,7 @@ export function replaceWith(
  * 往左一格——引用**作为整体**跨过（设计：左右越过引用）。
  *
  * 判据取「插入点正落在某处引用的尾巴上」：那一下退到它的**开头**（跨过整处）。
- * 其余情形仍是字素（与  同一把尺子，中文 / emoji 不切坏）。
+ * 其余情形仍是字素（与 `stepLeft` / `stepRight` 同一把尺子，中文 / emoji 不切坏）。
  */
 export function stepLeftOver(refs: readonly DraftRef[], text: string, at: number): number {
   const hit = refEndingAt(refs, at)

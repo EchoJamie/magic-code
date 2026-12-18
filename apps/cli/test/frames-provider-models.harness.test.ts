@@ -9,7 +9,7 @@ import { describe, expect, test } from 'bun:test'
 import { startProviderFixture } from '../scripts/frames-provider-models.fixture.ts'
 import type { ProviderFixture } from '../scripts/frames-provider-models.fixture.ts'
 
-const KEY = 'sk-fake-u41-not-a-real-key'
+const KEY = 'sk-fake-test-not-a-real-key'
 
 /** 起一台、跑一段、**一定停服**（端口跟着释放——判据 6 的同一条纪律）。 */
 async function withFixture(

@@ -73,7 +73,7 @@ export const OUTPUT_CANCELED_BEFORE_RUN = '已取消——未执行'
 export const OUTPUT_CANCELED_RUNNING = '已取消——命令被中止'
 
 /**
- * 超时——命令**跑过了、被掐断**（（exec 超时说成「未能执行」且丢掉已有输出））。
+ * 超时——命令**跑过了、被掐断**（旧实现将 exec 超时说成「未能执行」且丢掉已有输出）。
  *
  * 三处与旧报文的不同，各有各的由头：
  * - **不说「未能执行」**——它**跑了**（用户那次是 `swift package resolve`，正在下载依赖），
@@ -351,7 +351,7 @@ export const editDoneOutput = (path: string, count = 1): string => `已替换 ${
 //
 // 例外原本是**搜索那一支**（`grep` / `glob`）：`glob` 的措辞仍原样留在这里——沙箱那句
 // 「目录不存在 / 不是目录」已经带了名分，再缀「搜索失败：」就是同一类前缀重复。
-// `grep` 那一支已改用：改用下面 `grepFailedOutput`（不再重复名分，并补上调用形状），
+// `grep` 那一支已改用下面 `grepFailedOutput`（不再重复名分，并补上调用形状），
 // 故 `glob` 仍是这一行唯一的用户；留着它是「只改 grep」这条边界的落点。
 
 /** glob 沙箱失败——沙箱原句只带名分（§7.2 确认：`namedFailure` 不含建议），建议动作在此补。 */

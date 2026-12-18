@@ -1084,7 +1084,7 @@ function verdictOf(
   // **失败那一行保头也保尾**——它跟上面两支的**形状不同**：被拒 / 被扣下那两句
   // 把「为什么 ＋ 用什么」写在**头里**（`messages.ts` 的 `refusalOutput` 明写「第一行要能
   // 独立读」，`rules.ts` 那两句也是「未执行 · 由此往下读」），而失败这句的**收梢那一句**
-  // （「该怎么办」）落在最后那几个字上——仅靠单次前缀仍不够，指引需要展开才，指引要展开才
+  // （「该怎么办」）落在最后那几个字上——仅靠单次前缀仍不够，指引需要展开才
   // 看得见。故这一支另给一把尺子（头也留、尾也留，见 `truncateMid`）。
   if (row.state === 'failed') {
     return { mark: MARKS.fail, color: PALETTE.danger, text: failedLineOf(row.output) }

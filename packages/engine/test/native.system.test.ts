@@ -674,7 +674,7 @@ describe('needs-you 兼容、并发治理同步与终端在场态', () => {
       await waitUntil(() => f.latestWork()?.board?.tasks.length === 1, 'board sync')
       expect((await f.inspectMain())?.board?.tasks[0]).toMatchObject({ id: 'n1', title: '拆分实现', status: 'pending' })
 
-      f.store.attention.put({ id: 'legacy-u129', session: 's-main', kind: 'needs-you', fact: 'unknown-legacy', at: 5, unread: true, deliveredTo: [] })
+      f.store.attention.put({ id: 'legacy-n1', session: 's-main', kind: 'needs-you', fact: 'unknown-legacy', at: 5, unread: true, deliveredTo: [] })
       expect((await f.inspectMain())?.currentNotice).toBeUndefined()
 
       f.store.goal.setGoal('s-main', { text: '完成改造', setAt: 10 })

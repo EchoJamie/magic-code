@@ -371,7 +371,7 @@ describe('失败那一行——保头也保尾', () => {
 
   test('长路径——**尾部那句指引在折叠态也读得到**（中段省掉、留 `…`）', async () => {
     const stage = live()
-    stage.feed(failure('/var/folders/z9/qq6xk2pj7d7g0v_8tqp1hlz80000gn/T/u93-no-dir/u93-new.txt'))
+    stage.feed(failure('/var/folders/z9/qq6xk2pj7d7g0v_8tqp1hlz80000gn/T/log-no-dir/log-new.txt'))
 
     const frame = await stage.screen({ columns: 100, rows: 40 })
     const line = frame.textAt(frame.rowOf('写入失败'))

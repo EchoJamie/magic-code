@@ -1278,7 +1278,7 @@ describe('Manager ClusterService 装配、NativeServer 集群桥接与跨节点�
     await waitUntil(() => termB.received.some((m) => m.t === 'welcome'), 'termB welcome')
     termB.send({ t: 'cmd', gen: null, cmd: { type: 'input.submit', text: 'check', ref: 'termB-1' } })
     const spawnS1 = await waitUntil(() => nodeB.spawns.find((s) => s.session === 'remote-s1'), 'spawn remote-s1')
-    spawnS1.emit({ t: 'question.request', question: { kind: 'secret-auth', requestId: 'q-d1', command: 'sudo ls', session: 'remote-s1' } })
+    spawnS1.emit({ t: 'question.request', question: { kind: 'secret-auth', requestId: 'q-auth-1', command: 'sudo ls', session: 'remote-s1' } })
 
     const obsA = await connectRawObserver(cleanups, nodeA.manager, magicA.base)
     const obsB = await connectRawObserver(cleanups, nodeB.manager, magicB.base)

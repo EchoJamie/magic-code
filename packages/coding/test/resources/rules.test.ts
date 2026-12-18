@@ -1191,7 +1191,7 @@ describe('扫描入口「没看成」——不静默、且不许声称完整（2
 
 describe('用户点名要加载的来源没归位成功 —— 同一个根因，另一个入口（2026-09-20 五轮退回）', () => {
   /**
-   * 本轮复现的那一处（规划侧装置 `/tmp/mc-u32-review2-UUmrXQ/fifth-round.ts` 的 `source` 场景）：
+   * 本轮复现的那一处（外部目录权限 `000` 场景）：
    * `rules.sources` 点名的外部目录设成 000 之后，`resolveSources` 报得出 `EACCES`，却把它从
    * `resolved` 里**丢掉**——`scanSource` 压根不跑，而 `load()` 照旧交回 `truncated=false`。
    * 真装配那一头据此放行、真写成功（实测 `before=true`）：底下那份规约**一次都没看过**。

@@ -112,10 +112,10 @@ export function createSettings(context: SettingsContext) {
       return '诊断设置已保存；运行中的入口随后采用，离线入口下次启动采用'
     }
     const currentInfo = modelInfo(loaded)
-    // 网页配置的保存与浏览不触发任何模型侧请求（U94）；其余设置沿用原有缓存预热。
+    // 网页配置的保存与浏览不触发任何模型侧请求；其余设置沿用原有缓存预热。
     if (action.type !== 'web.configure') await currentInfo.warmup()
     const snapshots = Object.entries(loaded.config.providers).map(([provider, config]) => ({ provider, config, snapshot: currentInfo.peek(provider).snapshot }))
-    // 角色保存只判结构与明显冲突（D65）：档位是否配置、地址／协议能否解析、
+    // 角色保存只判结构与明显冲突（档位是否配置、地址／协议能否解析），
     // 对话与思考能力都留给创建成员或真实请求时解析。形制（字段、枚举、类型）
     // 由下方 `parseConfig` 校验；这里只多守一条——写了 model 就要指明档位。
     if (action.type === 'role.save' && action.role.model !== undefined) {

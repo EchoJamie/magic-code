@@ -1,5 +1,5 @@
 /**
- * M02 · 模型域 —— 单元测试（工作分解 · 迁移轨道 M02；沿用旧  判据）。
+ * 模型子域单元测试（均不经网络验证）。
  *
  * 分三层，**都不经网络**：
  * 1. **归一**——直接喂假的流式 chunk（`VendorStreamPart`），断言内核事件序列与聚合结果；
@@ -1765,7 +1765,7 @@ describe('端口形态', () => {
     expect(injected.turns).toEqual([])
   })
 
-  test('Faux 可直接实现 ModelGateway（的界面）', async () => {
+  test('Faux 可直接实现 ModelGateway 接口', async () => {
     const stamper = testStamper()
 
     async function* scripted(): AsyncIterable<KernelEvent> {

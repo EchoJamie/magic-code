@@ -100,7 +100,7 @@ export type SessionHostDeps = {
    * 按下回车时才建立」；空手打开不占存储、不浪费 id、不把列表塞满空壳）。
    *
    * 给的两种场合：显式接续（启动参数给的 id）与测试。**装配的默认启动不给**
-   * （启动＝新会话，不接续——）。
+   * （启动＝新会话，不接续）。
    */
   readonly session?: SessionId | undefined
   /**

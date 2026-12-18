@@ -596,9 +596,8 @@ async function walk(
  * ## 没归位成功的条目**也是扫描入口**（2026-09-20 五轮裁）
  *
  * 旧写法在这儿只 `problems.push` 一句就把来源**丢掉**——`resolved` 里没有它，
- * `scanSource` 压根不会跑，而 `load()` 照旧交回 `truncated=false`。实测（规划侧装置
- * `/tmp/mc-u32-review2-UUmrXQ/fifth-round.ts` 的 `source` 场景）：`rules.sources` 点名的
- * 外部目录设成 000 之后，`load()` 报得出 `EACCES`，却**照样声称这份材料是全的**，
+ * `scanSource` 压根不会跑，而 `load()` 照旧交回 `truncated=false`。实测（隔离权限验证
+ * 目录中）：`rules.sources` 点名的外部目录设成 000 之后，`load()` 报得出 `EACCES`，却**照样声称这份材料是全的**，
  * 消费方据此放行、真写成功——底下那份规约**一次都没看过**。
  * 「报一句错」与「回来的是不是全的」是两件事，与 `tryLook` 那条线**同一个出口**：
  * 没归位成功 ⇒ 认「读不完整」（消费方据此停批）。

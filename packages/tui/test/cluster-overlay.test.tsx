@@ -112,7 +112,7 @@ describe('TUI /cluster 视图与独立模式', () => {
 
     const fake = makeFakeClusterPort(initial)
     let sentCommands = 0
-    const root = mkdtempSync(join(tmpdir(), 'u142-tui-'))
+    const root = mkdtempSync(join(tmpdir(), 'magic-cluster-tui-'))
     try {
       const magic = resolveMagicHome({ MAGIC_HOME: root }, root)
       const shell = createShell(
@@ -174,7 +174,7 @@ describe('TUI /cluster 视图与独立模式', () => {
       peers: [],
     })
     let sentCommands = 0
-    const root = mkdtempSync(join(tmpdir(), 'u142-tui-slash-'))
+    const root = mkdtempSync(join(tmpdir(), 'magic-cluster-tui-slash-'))
     try {
       const magic = resolveMagicHome({ MAGIC_HOME: root }, root)
       const shell = createShell(
@@ -223,7 +223,7 @@ describe('TUI /cluster 视图与独立模式', () => {
     let current: ClusterProjection | undefined
     const listeners = new Set<(p: ClusterProjection) => void>()
     const actions: ClusterAction[] = []
-    const root = mkdtempSync(join(tmpdir(), 'u142-tui-port-'))
+    const root = mkdtempSync(join(tmpdir(), 'magic-cluster-tui-port-'))
     try {
       const magic = resolveMagicHome({ MAGIC_HOME: root }, root)
       const shell = createShell(
@@ -306,7 +306,7 @@ describe('TUI /cluster 视图与独立模式', () => {
       ],
     }
     const listeners = new Set<(p: ClusterProjection) => void>()
-    const root = mkdtempSync(join(tmpdir(), 'u142-tui-remove-'))
+    const root = mkdtempSync(join(tmpdir(), 'magic-cluster-tui-remove-'))
     try {
       const magic = resolveMagicHome({ MAGIC_HOME: root }, root)
       const shell = createShell(

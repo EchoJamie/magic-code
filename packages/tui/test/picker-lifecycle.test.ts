@@ -50,7 +50,7 @@ function takes(stage: Stage, steps: readonly (() => void)[]): readonly ShellView
   return views
 }
 
-/** 屏上「字标画幅首行」出现几次——**重复印一份就是两次**（这就是  的第一句）。 */
+/** 屏上「字标画幅首行」出现几次——**重复印一份就是两次**（绝不允许重印字标）。 */
 function bannerCopies(frame: Frame): number {
   const art = `  ${MAGIC_WORDMARK[0]}`
 

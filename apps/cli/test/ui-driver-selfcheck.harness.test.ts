@@ -56,8 +56,8 @@ describe('工具自证', () => {
 describe('常驻测试宿主的归属', () => {
 
   test('宿主起手失败也收回本轮资源，保留宿主错误证据', async () => {
-    const runs = tempDir('magic-u40-host-failure-')
-    const checkout = tempDir('magic-u40-missing-checkout-')
+    const runs = tempDir('magic-ui-host-failure-')
+    const checkout = tempDir('magic-ui-missing-checkout-')
     try {
       await expect(createUiSession({ artifacts: runs, checkout, turns: HELLO })).rejects.toThrow('隔离 Engine 未就绪')
       const runDir = join(runs, readdirSync(runs)[0]!)
@@ -212,7 +212,7 @@ type ProbeState = { phase: string; bytes: number; frame1End: number; frame2End?:
 
 describe('取帧与字节数同刻', () => {
   test('取帧只认**画完的整帧**：应用正写在半截时取的帧，不许是那半截', async () => {
-    const dir = tempDir('magic-d30-framing-')
+    const dir = tempDir('magic-ui-framing-')
     const statePath = join(dir, 'probe.json')
     const session = await createUiSession({ artifacts,
       label: '帧同步-整帧',
@@ -296,7 +296,7 @@ describe('沙地外借：收摊不动别人的东西', () => {
   ]
 
   test('外借的沙地与夹具：收摊不删不停，第二趟还能起在同一条上', async () => {
-    const runs = tempDir('magic-u40-borrow-runs-')
+    const runs = tempDir('magic-ui-borrow-runs-')
     const fixture = startFixture({ turns: [{ kind: 'text', text: '收到' }] })
     const sandbox = createSandbox({ baseURL: fixture.baseURL })
 
@@ -329,8 +329,8 @@ describe('沙地外借：收摊不动别人的东西', () => {
   }, 60_000)
 
   test('起手失败那条路：本趟的进程清干净、**外借的沙地与夹具原封不动**', async () => {
-    const runs = tempDir('magic-u40-borrow-boot-')
-    const stash = tempDir('magic-u40-borrow-pid-')
+    const runs = tempDir('magic-ui-borrow-boot-')
+    const stash = tempDir('magic-ui-borrow-pid-')
     const pidFile = join(stash, 'stall.pid')
     // 探针：**一个字节都不吐**——起手那一跳必然超时（同上面那条「起手失败也清干净」）。
     // pid 落盘同样原子化（存在先于内容的窗口在负载下会读到半截）。

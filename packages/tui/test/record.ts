@@ -11,10 +11,10 @@
  * **录一段老提交的字节**（红证据的来源）——只让 `packages/tui/src` 变旧，其余原样：
  *
  * ```bash
- * git worktree add --detach /tmp/u23-old <提交>
- * ln -s "$PWD/node_modules" /tmp/u23-old/node_modules      # contracts / faux 在该区间零改动，挂过来等价
- * cp packages/tui/test/{terminal,record}.ts /tmp/u23-old/packages/tui/test/
- * cd /tmp/u23-old && bun run packages/tui/test/record.ts <标签>
+ * git worktree add --detach /tmp/tui-old <提交>
+ * ln -s "$PWD/node_modules" /tmp/tui-old/node_modules      # protocol / faux 在该区间零改动，挂过来等价
+ * cp packages/tui/test/{terminal,record}.ts /tmp/tui-old/packages/tui/test/
+ * cd /tmp/tui-old && bun run packages/tui/test/record.ts <标签>
  * ```
  *
  * ⚠️ **本文件要与 `terminal.ts` 一起拷**——它俩是这套东西的全部，不含别的测试侧依赖，
@@ -79,17 +79,17 @@ type Painted = {
  * 造一轮流式：从**空态**起，逐步长出来。
  *
  * 为什么从空态起：空态是整个生命周期里最高的一帧（十几行），
- * 后面内容一变短，**擦行数算错**就露馅——的残影正是这个形态。
+ * 后面内容一变短，**擦行数算错**就露馅——重绘残影正是这个形态。
  */
 function streaming(body: string, thinking: string): Painted {
-  const stamper = makeTestStamper({ session: 'u23', turn: 1 })
+  const stamper = makeTestStamper({ session: 'rec-s1', turn: 1 })
   const frames: ShellView[] = [createView()]
 
   let view = appendEcho(createView(), UTTERANCE)
   frames.push(view)
 
   view = reduce(view, stamper.stamp('turn.start', {}))
-  view = reduce(view, stamper.stamp('model.call.start', { choice: 'cantrip', model: 'u23-model' }))
+  view = reduce(view, stamper.stamp('model.call.start', { choice: 'cantrip', model: 'rec-model' }))
   frames.push(view)
 
   // 思考与正文都按小块流（真模型就是这么吐的）——**一帧就是一帧**，不合并。
@@ -135,12 +135,12 @@ function headOf(body: string): string {
 
 /** 空态起、长出两行内容——`mismatch` 用它，够画出一条分隔线与一行状态行就行。 */
 function shortTurn(): Painted {
-  const stamper = makeTestStamper({ session: 'u23', turn: 1 })
+  const stamper = makeTestStamper({ session: 'rec-s1', turn: 1 })
   const body = '工作区基本为空。'
 
   let view = appendEcho(createView(), UTTERANCE)
   view = reduce(view, stamper.stamp('turn.start', {}))
-  view = reduce(view, stamper.stamp('model.call.start', { choice: 'cantrip', model: 'u23-model' }))
+  view = reduce(view, stamper.stamp('model.call.start', { choice: 'cantrip', model: 'rec-model' }))
   view = reduce(view, stamper.stamp('model.delta', { channel: 'text', text: body }))
 
   return {

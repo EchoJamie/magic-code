@@ -172,7 +172,7 @@ export async function recoverSession(runtime: RecoveryRuntime): Promise<Recovery
     runtime.stamper.beginTurn(undefined)
   }
 
-  // 回到等待输入（收束 / 中止 / 出错都回到这里——）
+  // 回到等待输入（收束 / 中止 / 出错都回到这里）
   runtime.sink.emit(runtime.stamper.stamp('agent.state', { state: 'waiting' }))
 
   return {

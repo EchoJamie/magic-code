@@ -4,7 +4,7 @@
  * 一个不碰网络、不要 key 的模型：喂它一段脚本（`FauxTurn[]`），它按**真实接缝的不变式**
  * 吐出一串内核事件 ＋ 聚合结果。循环 / 恢复 / 渲染因此无 key 可测。
  *
- * **不变式照真实现**（技术方案 · 模型策略 · 接缝自留：`@magic/model` 的 `normalize.ts` 文件头）——
+ * **不变式照真实现**（技术方案 · 模型策略 · 接缝自留：`@magic/agent-core` 模型子域 `normalize.ts` 文件头）——
  * Faux 与真实现**必须同形**，否则拿 Faux 测出来的绿是假绿：
  * ① 首条恒为 `model.call.start`；
  * ② 中段零至多条 `model.delta`（思考 → 正文 → 工具调用）；
@@ -68,7 +68,7 @@ export type FauxStream = {
 /**
  * Faux 网关——契约端口 `ModelGateway` 的落地。
  *
- * 两处放宽（与模型域 `@magic/model` 的 `ModelGateway` 同法——**结构超集**）：
+ * 两处放宽（与模型子域 `@magic/agent-core` 的 `ModelGateway` 同法——**结构超集**）：
  * ① `options` 可省（测试里多半不关心中断信号）；
  * ② 聚合结果是 `FauxResult`（契约四项 ＋ 内容视图）。
  * 消费者按契约端口取用即可；换插真实现时两边同形。

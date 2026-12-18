@@ -159,7 +159,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
   const finished = new Map<string, true>()
   let seq = 0
 
-  /** 把目录立起来——`0700`，一层不多一层不少（已存在时也收一次 mode，见  的同一条理由）。 */
+  /** 把目录立起来——`0700`，一层不多一层不少（已存在时也收一次权限，保证本机安全隔离）。 */
   const ensureDir = (): void => {
     mkdirSync(dir, { recursive: true, mode: DIR_MODE })
     try {

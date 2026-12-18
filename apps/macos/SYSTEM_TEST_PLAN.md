@@ -58,7 +58,7 @@
 
 ```sh
 xcrun swiftc -O scripts/macos/dock-cmdtab-probe.swift -o /tmp/dock-cmdtab-probe
-/tmp/dock-cmdtab-probe --app ".artifacts/macos/Magic Code.app" --root /private/tmp/u104-accept --out .artifacts/macos/u104
+/tmp/dock-cmdtab-probe --app ".artifacts/macos/Magic Code.app" --root /private/tmp/dock-cmdtab-accept --out .artifacts/macos/dock-cmdtab
 ```
 
 App 以 `--validation-root` 隔离启动，装置自己起、自己收（不给 `--pid` 时）。四态各留真帧：无窗口（Dock 无图标＋Cmd+Tab 走遍一圈都到不了它）、面板（Dock 无图标＋一条策略切换都没多）、设置窗口（Dock 有图标＋Cmd+Tab 走到它）、关掉（回 accessory，Dock 与 Cmd+Tab 里都没了）。读数 `<root>/activation-policy.json`（`policy`／`presentWindows`／**只记真切换的** `changes`）由 App 每 0.5 秒写一次，供装置核对；`system-state.json` 在系统验收身份下同样带这三项。

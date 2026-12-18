@@ -14,7 +14,7 @@
  * 归类在机制侧。**继续** → 以判决注记合成一条输入继续跑（外部判决器代替人的角色）；
  * **结束** → goal.changed 事件带 lastVerdict，外壳呈现。
  *
- * 三条护栏照 `@magic/model` 的 `distill.ts` 与 `session-title.ts` 同法：
+ * 三条护栏照 `../model/distill.ts` 与 `session-title.ts` 同法：
  * 1. **不带任何工具**（结构上发不出工具调用）；
  * 2. **不是会话的一轮**（不消耗协调者轮次；判决记录落 goal 持久面，不落对话条目流）；
  * 3. **网关由装配给**（与压缩摘要同路：`continuationGateway ?? gateway`）。

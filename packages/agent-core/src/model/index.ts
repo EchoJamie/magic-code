@@ -1,5 +1,5 @@
 /**
- * `@magic/model` —— 模型域公开面（技术方案 · 领域划分：模型域）。
+ * `@magic/agent-core` 模型子域公开面（技术方案 · 领域划分：模型子域）。
  *
  * 职责：**模型接入接缝**——注册 · 流式归一 · 错误分档 · 用量 · 模型特征标记。
  * 对外端口：**`ModelGateway`**（`stream(req, opts) → { events; result }`）。
@@ -8,7 +8,7 @@
  * - **只依赖 `@magic/protocol`**（＋许可外部库：AI SDK）——域之间互不 import、域不认知外壳与装配；
  * - **供应商细节不出域**（防腐层）——端点常量 · 字段改写 · SDK chunk 形态皆封在域内；
  * - **key 永不入事件与记录**——只在装配层解析（`resolveApiKey`），产出的一切文本先过 `redactSecrets`；
- * - 不碰文件系统、不读配置文件（配置加载是  的活）。
+ * - 不碰文件系统、不读配置文件（配置加载由 `@magic/engine` 状态层负责）。
  *
  * 出口五件：
  * ① **端口装配**——`createModelGateway`（单条目）· **`createModelRegistry`**（多条目的注册表 ＋ 运行时切换）；

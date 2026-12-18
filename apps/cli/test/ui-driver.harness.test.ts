@@ -182,7 +182,7 @@ describe('常驻测试宿主的归属', () => {
   // ⚠️ 标题原为「…最后一窗才核销」——那是**旧口径**（按归属改判后不再是它）。
   // 改成说清**谁**核销，免得标题与下面那段判据打架。
   test('同一外借沙地的并发窗口共用一个自有宿主，核销落在沙地的主人收摊那一拍', async () => {
-    const runs = tempDir('magic-u40-host-share-')
+    const runs = tempDir('magic-ui-host-share-')
     const fixture = startFixture({ turns: HELLO })
     const sandbox = createSandbox({ baseURL: fixture.baseURL })
     const windows: UiSession[] = []
@@ -235,7 +235,7 @@ describe('常驻测试宿主的归属', () => {
   }, 60_000)
 
   test('已有明确 owner 的宿主只连接，窗口关闭不替 owner 停宿主', async () => {
-    const runs = tempDir('magic-u40-host-borrow-')
+    const runs = tempDir('magic-ui-host-borrow-')
     const fixture = startFixture({ turns: HELLO })
     const sandbox = createSandbox({ baseURL: fixture.baseURL })
     const host = await startResidentHost(sandbox, join(runs, 'owner'))
@@ -392,7 +392,7 @@ function stepsOf(runDir: string): Record<string, unknown>[] {
 
 describe('助手入口（常驻控制进程 · stdin ←→ stdout 逐行 JSON）', () => {
   test('跨多次写操作同一实例（同一 PID、现场保持）；close 清场', async () => {
-    const dir = tempDir('magic-u40-ctl-')
+    const dir = tempDir('magic-ui-ctl-')
     const serve = Bun.spawn(
       [process.execPath, 'apps/cli/scripts/ui.ts', 'serve', '--out', join(dir, 'runs')],
       { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
@@ -461,7 +461,7 @@ describe('助手入口（常驻控制进程 · stdin ←→ stdout 逐行 JSON�
   }, 90_000)
 
   test('SIGTERM：收摊走人，常驻进程自己退场（不留孤儿、不吊在那儿）', async () => {
-    const dir = tempDir('magic-u40-term-')
+    const dir = tempDir('magic-ui-term-')
     const serve = Bun.spawn(
       [process.execPath, 'apps/cli/scripts/ui.ts', 'serve', '--out', join(dir, 'runs')],
       { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
@@ -487,7 +487,7 @@ describe('助手入口（常驻控制进程 · stdin ←→ stdout 逐行 JSON�
   }, 90_000)
 
   test('控制通道 EOF：收摊走人，自起的应用一个不留', async () => {
-    const dir = tempDir('magic-u40-eof-')
+    const dir = tempDir('magic-ui-eof-')
     const serve = Bun.spawn(
       [process.execPath, 'apps/cli/scripts/ui.ts', 'serve', '--out', join(dir, 'runs')],
       { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
@@ -540,7 +540,7 @@ describe('断流退出与清场', () => {
   }, 60_000)
 
   test('收摊重入：第二路进来也要**等收完**，不许把「已开始」当「已完成」', async () => {
-    const dir = tempDir('magic-d26-reentry-')
+    const dir = tempDir('magic-ui-reentry-')
     const serve = Bun.spawn(
       [process.execPath, 'apps/cli/scripts/ui.ts', 'serve', '--out', join(dir, 'runs')],
       { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
@@ -580,7 +580,7 @@ describe('断流退出与清场', () => {
   }, 90_000)
 
   test('控制端 stdout 断了——serve 收摊退场，自起的应用一个不留', async () => {
-    const dir = tempDir('magic-d26-pipe-')
+    const dir = tempDir('magic-ui-pipe-')
     const serve = Bun.spawn(
       [process.execPath, 'apps/cli/scripts/ui.ts', 'serve', '--out', join(dir, 'runs')],
       { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },

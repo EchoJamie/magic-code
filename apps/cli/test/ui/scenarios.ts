@@ -229,8 +229,8 @@ const drawerOpenClose: Scenario = {
       // 两条目——`/model` 的抽屉才有「有项」可言
       config: {
         providers: {
-          local: { vendor: 'minimax', protocol: 'chat-completions', baseURL: 'http://127.0.0.1:9/v1', apiKey: 'sk-fake-u40' },
-          backup: { vendor: 'minimax', protocol: 'chat-completions', baseURL: 'http://127.0.0.1:9/v1', apiKey: 'sk-fake-u40' },
+          local: { vendor: 'minimax', protocol: 'chat-completions', baseURL: 'http://127.0.0.1:9/v1', apiKey: 'sk-fake-test' },
+          backup: { vendor: 'minimax', protocol: 'chat-completions', baseURL: 'http://127.0.0.1:9/v1', apiKey: 'sk-fake-test' },
         },
       },
       ...where(options),
@@ -393,7 +393,7 @@ const mcpUnderscoreName: Scenario = {
   title: '下划线开头的合法工具名：进得了模型工具表，也真调得动',
   anchors: 'MCP 名称字符集边界反例：官方口径只要求字符集（字母/数字/下划线/连字符/点），不要求首字符',
   story: async (ui, options) => {
-    const dir = mkdtempSync(join(tmpdir(), 'magic-u38-under-'))
+    const dir = mkdtempSync(join(tmpdir(), 'magic-mcp-under-'))
     const log = join(dir, 'fake.jsonl')
 
     const session = await ui.open({
