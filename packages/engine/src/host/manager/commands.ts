@@ -621,7 +621,7 @@ export function installCommands(ctx: ManagerContext): void {
   }
 
   async function onCommand(conn: ClientConn, gen: number | null, command: Command): Promise<void> {
-    // **第二读者只读**（T1.6 · N5）：这条会话的执行器被另一窗口占为写者——本连接
+    // **第二读者只读**：这条会话的执行器被另一窗口占为写者——本连接
     // 明示占用方且写类命令一律拒（读面照常；不能静默变成「以为在操作实则被忽略」）。
     if (conn.readonlyObserver === true && !READONLY_COMMANDS.has(command.type)
       && !(command.type === 'input.manage' && command.action === 'list')) {
@@ -638,7 +638,7 @@ export function installCommands(ctx: ManagerContext): void {
       const input = command.type === 'input.submit' ? command : command.type === 'collaboration.input' ? command.input : undefined
       if (input !== undefined) {
         if (command.type === 'input.submit') {
-          // **拒收落账**（T1.1）：不经 pending 直接落 rejected 行，原稿留账可 retry；回执 (session,ref)。
+          // **拒收落账**：不经 pending 直接落 rejected 行，原稿留账可 retry；回执 (session,ref)。
           const ref = command.ref ?? crypto.randomUUID()
           store.serviceFor(session).inputs.reject(stripInputImageData({ ...command, ref }), ARCHIVED_NOTE, now(), 'archived')
           conn.link.send({ t: 'ev', gen: null, event: { id: 0, at: now(), turn: null, session, kind: 'input.settled', data: { ok: false, ref, reason: ARCHIVED_NOTE, rejectedKind: 'archived' } } })
@@ -692,7 +692,7 @@ export function installCommands(ctx: ManagerContext): void {
   }
 
   async function acceptCommand(conn: ClientConn, gen: number | null, command: Command): Promise<void> {
-    // **读面先走**（T1.7）：纯读分发/目录/历史在 commands-read.ts——归不了读面才进写面。
+    // **读面先走**：纯读分发/目录/历史在 commands-read.ts——归不了读面才进写面。
     if (await read.handleReadCommand(conn, command)) return
     if (settingsCommands.handleSettingsCommand(conn, command)) return
     if ((command.type === 'git.refresh' || command.type === 'worktree.list') && conn.target !== undefined && conn.target.run.session !== null) {
@@ -1054,7 +1054,7 @@ export function installCommands(ctx: ManagerContext): void {
     }
     if (command.type === 'session.new') connections.selectMember(conn, undefined)
 
-    // **输入账**（T1.7）：input.manage 各支（edit/withdraw/continue|consume/retry）在 commands-input.ts。
+    // **输入账**：input.manage 各支（edit/withdraw/continue|consume/retry）在 commands-input.ts。
     if (command.type === 'input.manage') { await inputCommands.handleInputManage(conn, command); return }
     // 当前会话是子会话时，输入只发给这条子会话；入口会话默认只给入口自己（不再广播给成员）。
     const currentAgent = originSession == null ? undefined : store.collaboration.collabForSession(originSession)?.self
@@ -1142,7 +1142,7 @@ export function installCommands(ctx: ManagerContext): void {
     }
 
     if (command.type === 'input.submit') {
-      // T1.1b：会话 id 生成移到引擎——建会话行 → 受理落账 → 交给执行者。
+      // 会话 id 生成由引擎承担——建会话行 → 受理落账 → 交给执行者。
       const accepted = inputCommands.acceptInput(conn, command)
       if (accepted === undefined) return
       await dispatchAcceptedSubmit(conn, accepted, true)
@@ -1296,7 +1296,7 @@ export function installCommands(ctx: ManagerContext): void {
   }
 
   /**
-   * **强制确认已停**（N11 · 停止追踪语义）：unconfirmed 的退出命令——核销为已停、
+   * **强制确认已停**（停止追踪语义）：unconfirmed 的退出命令——核销为已停、
    * 停止重试回收；⚠️ 不保证执行器已停（原命令的副作用可能仍在发生——确认框已明示）。
    */
   function confirmStop(conn: Pick<ClientConn, 'id' | 'link'>, session: string): void {

@@ -1,4 +1,4 @@
-/** T1.6 · N5：第二读者只读语义（连接层）——写位唯一、只读明示、写者离开释放。 */
+/** 连接层第二读者只读语义——写位唯一、只读明示、写者离开释放。 */
 import { expect, test } from 'bun:test'
 import type { ExecutorToManager, Link, Wire } from '../../src/index.ts'
 import type { ClientToManager } from '@magic/protocol'
@@ -56,7 +56,7 @@ test('第二读者只读：明示占用方、标记只读；写者离开后写�
   expect(returning.readonlyObserver).toBeUndefined()
 })
 
-test('只读观察者断开：不解除同目标其它观察者的保护（P0 回归——写位仍在写者手里）', () => {
+test('只读观察者断开：不解除同目标其它观察者的保护（写位仍在写者手里）', () => {
   const connections = createClientConnections(() => {})
   const executor = fakeExecutor(2, 's-2')
   const writer = clientOf(connections, 'tui-a')

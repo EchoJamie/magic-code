@@ -30,7 +30,7 @@ export type RunRecord = {
   readonly kind?: string
   readonly lastTurn?: string
   readonly owned?: unknown
-  /** 阻塞态（账本三字段的形状：kind/by/since；engine 写，重启后计时保留——P33）。 */
+  /** 阻塞态（账本三字段的形状：kind/by/since；engine 写，重启后计时保留）。 */
   readonly blocked?: BlockedState
 }
 

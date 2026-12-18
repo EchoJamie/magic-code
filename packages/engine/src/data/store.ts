@@ -200,7 +200,7 @@ export type RecordsStore = {
   /** 执行状态与恢复索引——不是会话事实（见 `runs.ts` 头注）。 */
   readonly runs: import('./runs.ts').RunRecords
   /**
-   * **建会话行**（T1.1b · 受理前移）——首条输入由引擎受理时，会话行由引擎先建
+   * **建会话行**（引擎受理前移）——首条输入由引擎受理时，会话行由引擎先建
    * （不冲突：记录仍因首条真实交代才存在）。`workspace` 留 NULL（归属未记录），
    * 待执行者 `assembled` 报出实际根后由 `anchorSessionWorkspace` **一次性锚定**。
    * 已存在（同 id）无事（幂等）。
@@ -229,7 +229,7 @@ export type RecordsStore = {
     limit: number,
   ): readonly Entry[]
   /**
-   * **会话有无历史条目**（含 `continuation`）——接回/新开的语义分界（T4 裁定：
+   * **会话有无历史条目**（含 `continuation`）——接回/新开的语义分界（裁定：
    * 装配档位自查用）。engine 受理先行的空会话返回 `false`；压缩过的会话
    * （只有 continuation）返回 `true`——压缩产物同样是历史。
    * 同步读（装配期可用）；不创建会话。
@@ -244,7 +244,7 @@ export type RecordsStore = {
   /** 最近用过的工作区列表（按主根去重，依最近活跃时间降序）。 */
   listRecentWorkspaces(limit?: number): readonly { readonly path: string; readonly lastUsedAt: number; readonly sessionCount: number }[]
   /**
-   * **裁决的历史累计**（`B10` 口径的跨会话面）——本工作区的会话们走过的全部裁决，
+   * **裁决的历史累计**（跨会话口径）——本工作区的会话们走过的全部裁决，
    * 按 `decider` 分成两格（见 `DecisionHistory`）。
    *
    * 由头：权限域那个 `GateTally` 是**本会话**的数（闸门按会话实例构造），只够看
@@ -343,7 +343,7 @@ export type RecordsStore = {
  * 引导旧库——**engine 启动一次**的事（边界方案 §八修法③：构造与引导分离）。
  *
  * - **v3…v9 库**：additive 变更 → 独占锁内经 `initSchema` **原地迁移**到当前版本，
- *   用户数据原样保留（A3：记录库不删不重建；无法安全补齐才报错）。
+ *   用户数据原样保留（记录库不删不重建；无法安全补齐才报错）。
  *   ⚠️ 白名单必须随 `initSchema` 的可迁移版本同步扩——2026-12-08 收口发现 v6/v7
  *   曾被漏在这里：库在启动路径直接落 `prepareDataDir` 备份重建，`initSchema` 的
  *   迁移分支成了死代码（v7 库一升级，会话/协作全部「消失」）。
@@ -351,7 +351,7 @@ export type RecordsStore = {
  *   两个会话并发首跑时后到者直接撞死在「记录库已被进程占用」（多终端共享 Engine
  *   的并发场景实锤，2026-11-26）。
  * - **其余（v2/半建/坏库）**：无法安全补齐——备份移走后由 `createRecordsStore`
- *   重建（A3 允许的唯一重建路径）。
+ *   重建（无法原地迁移时允许的唯一重建路径）。
  *
  * ⚠️ 只有 engine 启动路径调它（`manager.ts`）；执行者与其它连接一律
  * `createRecordsStore`（零锁连接，见下）——它们不该备份任何人的数据。
@@ -406,7 +406,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   const runs = createRunRecords(db)
   const worktrees = createWorktreeStore(db)
 
-  // —— T1.1b：引擎受理首条输入时的建行/锚定口（workspace 留 NULL，由执行者 assembled 一次性锚定）——
+  // —— 引擎受理首条输入时的建行/锚定口（workspace 留 NULL，由执行者 assembled 一次性锚定）——
   const createSessionRow = db.query<never, [string, number]>(
     `INSERT INTO ${SESSIONS_TABLE} (id, at) VALUES (?, ?) ON CONFLICT(id) DO NOTHING`,
   )
@@ -815,7 +815,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   }
 
   /** 在不在库里（见 `RecordsStore.hasSession`）——一行存在即「在」。 */
-  /** `hasEntries` 的读句——含 continuation（T4 裁定：压缩产物同样是历史）。 */
+  /** `hasEntries` 的读句——含 continuation（压缩产物同样算作历史条目）。 */
   const selectAnyEntry = db.query<{ id: number }, [string]>(
     `SELECT id FROM ${ENTRIES_TABLE} WHERE session = ? LIMIT 1`,
   )

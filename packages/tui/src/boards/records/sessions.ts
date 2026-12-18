@@ -210,17 +210,17 @@ export function runDetail(
   if (row.action !== undefined && !active) said.push(row.action)
   said.push(`已持续 ${elapsedLabel(now - row.since)}`)
   // **失联/降级**（unknown）：给「最后已知」的那一拍——自称「最后已知」（最多丢一个上报
-  // 周期，不写「当时」；P32/Q4③）。
+  // 周期，不写「当时」）。
   if (row.state === 'unknown' && row.lastKnownAt !== undefined) said.push(`最后已知 ${clockLabel(row.lastKnownAt)}`)
-  // **等待成本来自字段**（P29）：文案即呈现；`none`/缺席不给等待暗示。
+  // **等待成本来自字段**：文案即呈现；`none`/缺席不给等待暗示。
   const wait = waitLineOf(row)
   if (wait !== undefined) said.push(wait)
-  // **资源等待按映射表给文案与动作**（P30）：前端不自判；占用方会话原样带出。
+  // **资源等待按映射表给文案与动作**：前端不自判；占用方会话原样带出。
   if (row.quotaClass !== undefined) {
     const resource = resourceWaitLine(resourceWaitOf(row.quotaClass, { occupantSessions: row.occupantSessions }))
     if (resource !== undefined) said.push(resource)
   }
-  // **阻塞态**（P33）：谁在等谁/等了多久/退出动作/收敛规则——来自账本字段（§3.6 逐行）。
+  // **阻塞态**：谁在等谁/等了多久/退出动作/收敛规则——来自账本字段（§3.6 逐行）。
   for (const line of blockedLinesOf(row.blocked, now)) said.push(line)
   if (row.progress !== undefined) {
     // 有「此刻在做的事」时不再复述进展（那多半就是同一件事的开头）——

@@ -81,7 +81,7 @@ export type RunRow = {
    * （设计：「不能重复启动同会话」）。外壳据它把「接回」与「重开」分开说。
    */
   readonly holds: boolean
-  /** 等待类别——engine 计算（P29：等待成本由 engine 算，前端不自判）。 */
+  /** 等待类别——engine 计算（等待成本由 engine 算，前端不自判）。 */
   readonly waitClass?: WaitClass
   /** 主会话的入口轮正等着这一格（engine 计算，随投影带出）。 */
   readonly awaitedByEntry?: boolean
@@ -91,7 +91,7 @@ export type RunRow = {
   readonly occupantSessions?: readonly SessionId[]
   /** 最后已知时刻（毫秒）——失联/降级 unknown 时给；呈现「最后已知」按它算。 */
   readonly lastKnownAt?: number
-  /** 阻塞态（账本三字段投影：kind/by/since；重启后计时保留，P33）。 */
+  /** 阻塞态（账本三字段投影：kind/by/since；重启后计时保留）。 */
   readonly blocked?: BlockedState
 }
 

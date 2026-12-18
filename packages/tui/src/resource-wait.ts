@@ -3,14 +3,13 @@
  * 的唯一实现处。
  *
  * `quotaClass` / `waitClass` 由 engine 计算并随投影下发，**前端禁止自判**：这里只做
- * 「字段 → 文案/动作」的纯映射，不重算等待成本（P29），不发明引擎内部状态词（N25——
- * 用户文案只说交代的命运）。
+ * 「字段 → 文案/动作」的纯映射，不重算等待成本，不发明引擎内部状态词（用户文案只说交代的命运）。
  *
- * 权威枚举在 `@magic/protocol`（T0.1 已落地：`QuotaClass` / `WaitClass`）。本模块按宽容
+ * 权威枚举在 `@magic/protocol`（`QuotaClass` / `WaitClass`）。本模块按宽容
  * `string` 收值：引擎新增资源类型而前端映射未跟上时，**不崩溃、不编动作**，显示通用
- * 「资源不足」（P30 兜底，《边界方案》§3.3 扩展规则的契约测试锁点）。
+ * 「资源不足」（《边界方案》§3.3 扩展规则的契约测试锁点）。
  *
- * 未知类型为什么不给动作：P31 要求「文案里的动作名在当前状态下真有那条迁移」——
+ * 未知类型为什么不给动作：要求「文案里的动作名在当前状态下真有那条迁移」——
  * 映射表没有的类型，动作无从谈起；等映射表加行（契约加值 → 表加行 → 前端跟动作），
  * 不在这里发明迁移。
  */
@@ -18,7 +17,7 @@
 import type { BlockedState, QuotaClass, WaitClass } from '@magic/protocol'
 import { elapsedLabel } from './boards/settings/time.ts'
 
-/** 动作的稳定 token——渲染层按它接真实命令（T3.1 接线），不按中文文案判。 */
+/** 动作的稳定 token——渲染层按它接真实命令，不按中文文案判。 */
 export type ResourceActionKind = 'wait' | 'preempt' | 'switch-model' | 'await-quota' | 'resubmit'
 
 export type ResourceAction = {
@@ -80,11 +79,11 @@ export function resourceWaitLine(wait: ResourceWait | undefined): string | undef
 }
 
 /**
- * **等待成本那一行**（P29）——委派在等结局／咨询只读／告知不必等，**文案来自字段**：
+ * **等待成本那一行**——委派在等结局／咨询只读／告知不必等，**文案来自字段**：
  * `blocking` → 「请稍候，等它结局」；`advisory` → 「只读，可以不等」；`none` → **不给
  * 等待暗示**（缺席即呈现，不写「无需等待」那类反向句）；字段缺席（旧投影/还没算）＝
  * 不呈现。`awaitedByEntry` 由 engine 与 `waitClass` 配套下发（blocking 即「入口在等」），
- * 文案已含其意，不单独造句——两个客户端对同一字段的文案必须同源（P29 验收）。
+ * 文案已含其意，不单独造句——两个客户端对同一字段的文案必须同源。
  */
 export function waitLineOf(wait: { readonly waitClass?: WaitClass; readonly awaitedByEntry?: boolean } | undefined): string | undefined {
   switch (wait?.waitClass) {
@@ -96,10 +95,9 @@ export function waitLineOf(wait: { readonly waitClass?: WaitClass; readonly awai
 }
 
 /**
- * **阻塞态呈现**（P33 · 《架构师职责裁定草案》§3.6 阻塞态表）——谁在等谁、等了多久、
+ * **阻塞态呈现**——谁在等谁、等了多久、
  * 退出动作、收敛规则，**全部来自 `blocked` 字段**（engine 落账本，重启计时保留）。
- * 返回若干段（详情行按 `·` 拼）；未知类别只报「阻塞中」与时长，**不编退出动作**（P31：
- * 文案里的动作名必须有真迁移）。
+ * 返回若干段（详情行按 `·` 拼）；未知类别只报「阻塞中」与时长，**不编退出动作**（文案里的动作名必须有真迁移）。
  *
  * `awaiting-resource` 返回空——它由 `quotaClass` 那条资源动作行呈现（§3.6 的资源两行
  * 与 §3.3 映射表同源，不重复出两遍）。

@@ -467,14 +467,14 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
   const tidyControllers = new Map<string, AbortController>()
 
   /**
-   * **消费信号的串行链**（P0 修复）——`consumeLedgerInputs` 是异步多步（准入 → 出队 →
+   * **消费信号的串行链**——`consumeLedgerInputs` 是异步多步（准入 → 出队 →
    * 入队消费，一条可跨越整轮），并发跑两个会双读账本、重复出队。wake/input 帧接在同一条
    * 链上逐个跑，并经 `trackOperation` 记入在途责任（收尾会等它，失败有诊断可查）。
    */
   let consumption: Promise<void> = Promise.resolve()
 
   /**
-   * **closing/archived 的拒收回执**（§四#7 · T2.1）——账本里还没消费的 pending 行逐条
+   * **closing/archived 的拒收回执**——账本里还没消费的 pending 行逐条
    * 发 `input.rejected`：engine 据它 `rejectPending`（只认执行者自己会话），原稿留在账上
    * （rejected 行可 retry——用户恢复会话后重新提交即继续）。普通输入与协作补充的待办
    * 都在账本上，一并收尾——它们等不到这一代消费了。
@@ -548,12 +548,12 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         link.send({ t: 'collaboration.configured', requestId: message.requestId, result: assembly.applyModel(message.model) })
         return
       /**
-       * **消费信号**（T2.1 · §四#1）——engine 受理即落账（`inputs.accept`），帧退化为信号
+       * **消费信号**——engine 受理即落账（`inputs.accept`），帧退化为信号
        * （不再携带正文；`collaboration.wake` 与 `collaboration.input` 语义合并）。
        * 响应＝把账本里 pending 的输入捞出来消费（正文从账本读，`consumeLedgerInputs`），
        * 并唤起协作收件箱。
        *
-       * **closing/archived 显式回执**（§四#7）——受理之后才发生的状态变化由这条兜住：
+       * **closing/archived 显式回执**——受理之后才发生的状态变化由这条兜住：
        * 账本里 pending 的输入逐条回执（engine `rejectPending` 转 rejected，原稿留账可 retry）。
        * 受理时就已可见的拒收不经这里（engine 受理时直接落 rejected）。
        */
@@ -564,7 +564,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
           rejectPendingInputs(archived ? 'archived' : 'closing')
           return
         }
-        // **不 void 掉**（P0 修复）：串行排队 ＋ 生命周期跟踪——失败落诊断（看板消费由
+        // **不 void 掉**：串行排队 ＋ 生命周期跟踪——失败落诊断（看板消费由
         // 边界原子完成），收尾路径等它落定，不再留下没人认领的在途消费。
         consumption = consumption
           .then(() => assembly.consumeLedgerInputs())

@@ -7,7 +7,15 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ProjectRecord, SessionId, WorktreeRecord } from '@magic/protocol'
-import { createWorktreePort, inspectRepo, readGitContext, type WorktreeStore } from '@magic/coding'
+import {
+  createBackgroundRuns,
+  createSandbox,
+  createWorktreePort,
+  createWorkspaceService,
+  inspectRepo,
+  readGitContext,
+  type WorktreeStore,
+} from '@magic/coding'
 
 function createMemoryWorktreeStore(): WorktreeStore {
   const projects = new Map<string, ProjectRecord>()
@@ -174,6 +182,44 @@ describe('WorktreePort 真实 Git 仓系统边界', () => {
       expect(bgBlockedRm.error).not.toContain('bg-sibling')
       expect(bgBlockedRm.error).not.toContain('dup.log')
       bgCheckRuns = []
+
+      const bgDir = mkdtempSync(join(tmpdir(), 'magic-wt-bg-'))
+      try {
+        const workspace = createWorkspaceService({ roots: [realRepo] })
+        const sandbox = createSandbox({ workspace })
+        const runs = createBackgroundRuns({ dir: bgDir, workspace })
+        sandbox.setActiveRoot?.(wtPath)
+
+        const adopted = await sandbox.exec('sleep 30', {
+          timeoutMs: 80,
+          onTimeout: 'background',
+          adopt: (run) => runs.adopt(run),
+        })
+        if (adopted.ok || adopted.reason !== 'timeout' || !('background' in adopted) || !adopted.background) {
+          throw new Error('应当超时转后台')
+        }
+        try {
+          const running = runs.running()
+          expect(running).toHaveLength(1)
+          expect(running[0]?.cwd).toBe(wtPath)
+
+          const liveAdoptBlocked = await port.remove({
+            session: 's2',
+            primaryRoot: realRepo,
+            workRoot: 's2',
+            target: 'feat-work-graph-goal',
+            runningBackgrounds: running.flatMap((one) =>
+              one.cwd === undefined ? [] : [{ id: one.id, command: one.command, cwd: one.cwd }],
+            ),
+          })
+          expect(liveAdoptBlocked.ok).toBe(false)
+          expect(liveAdoptBlocked.error).toContain(`${adopted.background.id}: sleep 30`)
+        } finally {
+          await runs.stop(adopted.background.id)
+        }
+      } finally {
+        rmSync(bgDir, { recursive: true, force: true })
+      }
 
       const cleanRm = await port.remove({
         session: 's2',

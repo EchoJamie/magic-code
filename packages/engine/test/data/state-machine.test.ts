@@ -1,5 +1,5 @@
 /**
- * T0.2 新迁移单测——输入七态状态机（failedFrom / retry 分离 / 拒收落账）、
+ * 数据迁移单测——输入七态状态机（failedFrom / retry 分离 / 拒收落账）、
  * 阻塞三字段落账本（重启计时保留）、构造与引导分离（prepareRecordsDir / createRecordsStore）。
  */
 import { Database } from 'bun:sqlite'
@@ -181,7 +181,7 @@ describe('构造与引导分离', () => {
       seedOldDatabase(dir, '3')
       const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
       try {
-        // A3：不删不重建——老数据原样可读，版本已到当前 schema。
+        // 不删不重建——老数据原样可读，版本已到当前 schema。
         expect(versionOf(dir)).toBe('11')
         expect(store.serviceFor('s-old').inputs.get('r-old')?.input).toMatchObject({ text: '用户原稿' })
         // 新列可用：老行上写新字段。
@@ -195,7 +195,7 @@ describe('构造与引导分离', () => {
     const dir = tempDataDir()
     const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
     try {
-      // 受理先行的空会话（T1.1b）：账行在、entries 空 ⇒ false（走宽松档）。
+      // 受理先行的空会话：账行在、entries 空 ⇒ false（走宽松档）。
       const inputs = store.serviceFor('s-empty').inputs
       inputs.accept({ text: '受理先行', ref: 'r1' }, 1)
       expect(store.hasEntries('s-empty')).toBe(false)
@@ -259,7 +259,7 @@ describe('构造与引导分离', () => {
     try {
       seedOldDatabase(dir, '2')
       expect(() => createRecordsStore({ dataDir: dir, workspace: ['/w'] })).toThrow(/结构不符/)
-      prepareRecordsDir(dir) // 引导：备份移走（A3 允许的唯一重建路径）
+      prepareRecordsDir(dir) // 引导：备份移走（无法原地迁移时允许的唯一重建路径）
       expect(existsSync(join(dir, 'records.db'))).toBe(false)
       expect(existsSync(backupRoot)).toBe(true)
       const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })

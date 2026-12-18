@@ -80,7 +80,7 @@ function errorTextOf(error: unknown, limit: number): string {
     chunks.push(trimmed)
   }
 
-  /** cause 链（限深 3）：子进程/网络层错误的根因常挂在 `cause` 上（undici 的 fetch failed→ECONNRESET 那条）——只看 message 会把根因整条丢掉（T4 e2e 诊断）。 */
+  /** cause 链（限深 3）：子进程/网络层错误的根因常挂在 `cause` 上（undici 的 fetch failed→ECONNRESET 那条）——只看 message 会把根因整条丢掉。 */
   const pushCause = (error: unknown, depth: number): void => {
     if (depth > 3) return
     const cause = (error as { readonly cause?: unknown })?.cause
@@ -187,7 +187,7 @@ export function redactSecrets(text: string, secret?: string | undefined): string
 
 /** 归一后的错误消息——已脱敏、已限长，可直接进事件 / 记录 / 屏幕。 */
 export function describeModelError(error: unknown, secret?: string | undefined): string {
-  // **先脱敏再截断**（P0 修复）：先按上限切片会让恰好跨上限的凭据残片漏过匹配
+  // **先脱敏再截断**：先按上限切片会让恰好跨上限的凭据残片漏过匹配
   // （完整串匹配不到、通用令牌特征也够不上剩余长度），前缀就原样进了记录 / 事件。
   const raw = redactSecrets(errorTextOf(error, Number.MAX_SAFE_INTEGER), secret).trim().slice(0, MESSAGE_TEXT_LIMIT)
   const message = raw.length > 0 ? raw : '模型调用失败（未提供错误详情）'

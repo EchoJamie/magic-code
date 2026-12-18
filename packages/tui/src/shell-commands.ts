@@ -1,8 +1,7 @@
 /**
  * 命令解析——`/help` 文案、命令串引用、交代正文的纯解析，以及 **slash 分发**（`runSlash`）。
  *
- * T3.4 SRP 拆分自 `shell.ts` 搬出：阶段一搬静态面（纯搬移）；阶段三搬分发
- * （`createSlashRouter`——原先闭包直摸的外壳状态改经 `SlashHost` 取存器进出，
+ * 从 `shell.ts` 拆出的静态解析与命令分发层（`createSlashRouter`——外壳状态经 `SlashHost` 取存器进出，
  * 接线写法与既有 picker 工厂同一模式，行为不变）。
  * 这一层**返回待发的命令、自己不 `send`**（顺序由外壳的 `submit` 决定，见那段注）。
  */

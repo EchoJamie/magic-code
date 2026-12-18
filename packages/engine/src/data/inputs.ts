@@ -46,7 +46,7 @@ function ofRow(row: InputRow): StoredInput {
  * 输入七态状态机（边界方案 §五）——**每迁移一个写者**：
  * - 受理/拒收/出队/撤回/失败/重试/并入：engine（本模块，manager 进程持有写权）；
  * - 消费：executor（`consume` 与落条目同一事务，同时写 `turn`——`turn` 只在这一处写，
- *   消费前写 `turn` 的任何路径都违规，见 P2 反向断言）。
+ *   消费前写 `turn` 的任何路径都违规，见反向断言）。
  */
 export function createInputRecords(
   db: Database,
@@ -87,7 +87,7 @@ export function createInputRecords(
       return db.query("UPDATE inputs SET body=?,revision=revision+1 WHERE session=? AND ref=? AND revision=? AND state='pending'")
         .run(JSON.stringify({ ...input, ref, purpose: get(ref)?.purpose ?? 'current' }), session, ref, revision).changes === 1
     },
-    /** pending → withdrawn。**只从 pending**（N18：不存在 executing→withdrawn 迁移）。 */
+    /** pending → withdrawn。**只从 pending**（不存在 executing→withdrawn 迁移）。 */
     withdraw(ref, revision) {
       return db.query("UPDATE inputs SET state='withdrawn',failed_from=NULL,revision=revision+1 WHERE session=? AND ref=? AND revision=? AND state='pending'")
         .run(session, ref, revision).changes === 1
@@ -106,7 +106,7 @@ export function createInputRecords(
       return db.transaction(() => {
         const row = get(ref)
         // 合法来源：executing（状态机终版）。pending 是过渡期执行者直通消费的现状路径，
-        // 待执行者侧（T2.3）改为「正文从账本读」后收窄为 executing-only。
+        // 正文改为从账本读取后，该迁移分支已收窄为 executing-only。
         if ((row?.state !== 'executing' && row?.state !== 'pending') || row.revision !== revision) return undefined
         const id = append(entry)
         db.query("UPDATE inputs SET state='consumed',entry=?,turn=?,revision=revision+1,failed_from=NULL WHERE session=? AND ref=? AND state IN ('pending','executing')")
@@ -127,7 +127,7 @@ export function createInputRecords(
     hold(ref, reason) {
       db.query("UPDATE inputs SET reason=? WHERE session=? AND ref=? AND state='pending'").run(reason ?? null, session, ref)
     },
-    /** pending/executing → failed；`failedFrom` 记失败前状态（G3/M4：retry 按 it 区分文案）。 */
+    /** pending/executing → failed；`failedFrom` 记失败前状态（`retry` 按 `failedFrom` 区分文案）。 */
     fail(ref, reason) {
       db.query("UPDATE inputs SET state='failed',failed_from=state,reason=?,revision=revision+1 WHERE session=? AND ref=? AND state IN ('pending','executing')")
         .run(reason, session, ref)

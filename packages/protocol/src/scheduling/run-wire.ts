@@ -111,10 +111,10 @@ export type ClientToManager =
    */
   | { readonly t: 'stop'; readonly session: SessionId; readonly scope: StopScope }
   /**
-   * **强制确认已停**（N11 · T1.6b）：停止走到 `unconfirmed`（执行器是否真停**未证实**）
+   * **强制确认已停**：停止走到 `unconfirmed`（执行器是否真停**未证实**）
    * 之后的退出命令。语义＝**停止追踪**：engine 把这条运行核销为已停、不再重试回收；
    * ⚠️ **不保证执行器已停**——它原命令的副作用可能仍在发生。确认框必须把这句
-   * 风险说给用户（N11 定案文案），engine 据确认落账与诊断，不再另问。
+   * 风险说给用户，engine 据确认落账与诊断，不再另问。
    */
   | { readonly t: 'stop.confirm'; readonly session: SessionId }
   | { readonly t: 'bye'; readonly why: string }

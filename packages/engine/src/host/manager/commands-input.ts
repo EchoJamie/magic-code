@@ -1,7 +1,7 @@
 /**
- * **输入账**（T1.7 SRP 拆分）——输入受理（事务性发件箱的落账）与 input.manage 各支
- * （账本迁移与立即消费/重试）的分治件。从 `commands.ts` 搬移（acceptInput 纯搬移；
- * input.manage 补齐契约 retry/consume 两支的 engine 路由——T1.1 契约闭环）；依赖同走
+ * **输入账**——输入受理（事务性发件箱的落账）与 input.manage 各支
+ * （账本迁移与立即消费/重试）的分治件。从 `commands.ts` 搬移（acceptInput 保持原逻辑；
+ * input.manage 补齐 retry/consume 两支的 engine 路由）；依赖同走
  * `ManagerContext`（与 `installCommands` 同形）。
  */
 import type { ManagerContext } from './context.ts'
@@ -13,7 +13,7 @@ import { readMemory } from '../memory.ts'
 
 export function installInputCommands(ctx: ManagerContext): {
   /**
-   * **受理前移**（T1.1/T1.1b · 事务性发件箱）：deliver 前把输入落账。返回 `undefined`
+   * **受理前移**（事务性发件箱）：deliver 前把输入落账。返回 `undefined`
    * ＝ 已拒（回执已发，容量），调用方直接返回。
    */
   readonly acceptInput: (conn: ClientConn, command: Extract<Command, { readonly type: 'input.submit' }>) => { readonly command: Command; readonly session: string } | undefined
@@ -64,7 +64,7 @@ export function installInputCommands(ctx: ManagerContext): {
     }
     if (command.action === 'withdraw') note = inputs.withdraw(command.ref, command.revision) ? '已撤回未消费输入' : '输入已消费或已改变，未撤回'
     // **立即消费**（consume，continue 为旧名同语义）与 **重试**（retry，failed/rejected→pending
-    // 后重新送达——T1.1 契约的 engine 路由闭环）。两者的送达路径与 continue 相同。
+    // 后重新送达）。两者的送达路径与 continue 相同。
     if (command.action === 'continue' || command.action === 'consume' || command.action === 'retry') {
       const row = inputs.get(command.ref)
       let shouldDeliver = false

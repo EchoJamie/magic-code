@@ -60,7 +60,7 @@ export type DecisionWeight = 'light' | 'heavy'
 export type Decider = 'user' | 'auto' | 'kernel'
 
 /**
- * **裁决的历史累计**（`B10` 口径的**跨会话**面）——按 `decider` 分出来的三格。
+ * **裁决的历史累计**（**跨会话**口径）——按 `decider` 分出来的三格。
  *
  * 由头：本会话的 `grants.catalog`（`decisions`）只够看「**这一趟**顺不顺」；
  * **看「这个项目值不值得配规则」得跨会话**。

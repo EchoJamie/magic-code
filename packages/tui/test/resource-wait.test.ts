@@ -2,10 +2,10 @@ import { describe, expect, test } from 'bun:test'
 import { blockedLinesOf, resourceWaitLine, resourceWaitOf, waitLineOf } from '../src/resource-wait.ts'
 
 /**
- * T3.5 契约测试（先行的那一半）——《边界方案》§3.3 动作映射表逐行 + 未知 quotaClass 兜底。
+ * 配额等待动作映射表契约测试——各配额类别动作映射 + 未知 quotaClass 兜底。
  *
  * 已知三值按表给文案与动作；**未知值不崩溃、显示通用「资源不足」、不编动作**。
- * 权威枚举落地（contracts T0.1）后，这里补「枚举值与映射表同步」的断言。
+ * 校验 `@magic/protocol` 配额等待枚举与动作映射表保持同步。
  */
 describe('quotaClass → 用户文案与动作（边界方案 §3.3）', () => {
   test('executor：等执行资源，等／抢占（preemptible 时），占用方会话原样带出', () => {
@@ -50,7 +50,7 @@ describe('quotaClass → 用户文案与动作（边界方案 §3.3）', () => {
       const line = resourceWaitLine(resourceWaitOf(unknown))
       expect(line).toBe('资源不足')
     }
-    // 已知值的整句：文案 + 动作一步可达（P31——出路跟着错误一起出现）。
+    // 已知值的整句：文案 + 动作一步可达（出路跟着错误一起出现）。
     expect(resourceWaitLine(resourceWaitOf('input-capacity'))).toBe('待办已满 可做：一键重发')
     expect(resourceWaitLine(resourceWaitOf('executor', { preemptible: true, occupantSessions: ['s1'] })))
       .toBe('等执行资源 （占用：s1） 可做：等／抢占')
@@ -58,7 +58,7 @@ describe('quotaClass → 用户文案与动作（边界方案 §3.3）', () => {
   })
 })
 
-describe('waitLineOf——等待成本来自字段（P29）', () => {
+describe('waitLineOf——等待成本来自字段', () => {
   test('blocking：请稍候等结局；advisory：只读可以不等', () => {
     expect(waitLineOf({ waitClass: 'blocking' })).toBe('请稍候，等它结局')
     expect(waitLineOf({ waitClass: 'advisory' })).toBe('只读，可以不等')
@@ -75,7 +75,7 @@ describe('waitLineOf——等待成本来自字段（P29）', () => {
   })
 })
 
-describe('blockedLinesOf——阻塞态表逐行（P33 · 裁定草案 §3.6）', () => {
+describe('blockedLinesOf——阻塞态表逐行', () => {
   const now = 10_000
 
   test('等批准：谁在等谁 + 批准／拒绝 + 等了多久', () => {
@@ -94,7 +94,7 @@ describe('blockedLinesOf——阻塞态表逐行（P33 · 裁定草案 §3.6）'
     expect(lines[1]).toContain('入口结束自动认收')
   })
 
-  test('等核销：如实说「执行器可能仍在收尾」——不冒充已停（P7）', () => {
+  test('等核销：如实说「执行器可能仍在收尾」——不冒充已停', () => {
     const lines = blockedLinesOf({ kind: 'awaiting-settlement', since: 4_000 }, now)
     expect(lines.join(' ')).toContain('停止还没确认完成')
     expect(lines.join(' ')).toContain('可能仍在收尾')
@@ -106,7 +106,7 @@ describe('blockedLinesOf——阻塞态表逐行（P33 · 裁定草案 §3.6）'
     expect(lines.join(' ')).toContain('未确认完成')
   })
 
-  test('未知类别：只报阻塞与时长，不编动作（P31：动作名必须有真迁移）', () => {
+  test('未知类别：只报阻塞与时长，不编动作（动作名必须有真迁移）', () => {
     const lines = blockedLinesOf({ kind: 'awaiting-something-new' as never, since: 4_000 }, now)
     expect(lines).toEqual(['阻塞中 · 已等 6 秒'])
     expect(lines.join(' ')).not.toContain('可做')

@@ -43,7 +43,7 @@ export function acceptInput(bundle: QueueBundle, input: UserInput, shared: boole
   if (state.closed) { done(); return }
   const durable = { ...input, ref: input.ref ?? crypto.randomUUID() }
   try {
-    // **入队按 ref 去重**（回修复）：账本行保持 pending 期间，对账器每次敲门都会
+    // **入队按 ref 去重**：账本行保持 pending 期间，对账器每次敲门都会
     // 把同一行重新 submit——账本受理幂等（ON CONFLICT 不动行），但内存队列会每秒堆积一份、
     // 回执帧每秒重发一遍。排队中的同 ref 只保留队列里那一份（在 pending 帧发出前拦下）。
     if (bundle.pending.some(one => one.input?.ref === durable.ref)) { done(); return }
@@ -54,7 +54,7 @@ export function acceptInput(bundle: QueueBundle, input: UserInput, shared: boole
       : { ref: durable.ref, ok: true, stage: row.state === 'included' ? 'included' : 'accepted', ...(row.input.refs === undefined ? {} : { refs: row.input.refs }) }))
     sink.emit(stamper.stamp('input.pending', { inputs: pendingViews(deps.records.inputs.list()) }))
     if (existing !== undefined && existing.state !== 'pending' && existing.state !== 'executing') { done(); return }
-    // ⚠️ **executing 也放行**（T2.1 dequeue 流）：那是本执行者刚出队的行——准入与 dequeue
+    // ⚠️ **executing 也放行**（出队消费流）：那是本执行者刚出队的行——准入与 dequeue
     // 在信号点完成（见 assembly 的 `consumeLedgerInputs`），消费动作（inputs.consume 与
     // 落条目原子）在落账时发生。单活执行者前提下，executing 行只属于这一代。
     deps.onInput?.(row.input)
@@ -75,11 +75,11 @@ export function acceptInput(bundle: QueueBundle, input: UserInput, shared: boole
  * 输入管理命令——四支各归各的账本迁移与文案（原 `manage` 的判定与执行）。
  *
  * - **edit / withdraw**：只对 pending（账本按 revision 校验）；
- * - **retry**（N14 · 契约）：只从 failed/rejected 起，**按 `failedFrom` 分文案**（G3/M4）——
+ * - **retry**（契约约束）：只从 failed/rejected 起，**按 `failedFrom` 分文案**——
  *   执行前失败的重提是「重试」；执行中重提＝「重新执行（可能重复副作用）」——那一轮
  *   跑过什么无从判定，重提是把同一次调用再发一遍；
  * - **consume**（旧名 `continue` 并入）：只对 pending——清除 hold、立即入队消费。
- *   准入失败（N14）的出路是**再消费一次**，不是把失败当重试。
+ *   准入失败的出路是**再消费一次**，不是把失败当重试。
  */
 export function manageInput(bundle: QueueBundle, command: InputManage): void {
   const { deps, sink, stamper, state } = bundle
@@ -108,7 +108,7 @@ export function manageInput(bundle: QueueBundle, command: InputManage): void {
   sink.emit(stamper.stamp('input.pending', { inputs: pendingViews(inputs.list()), ...(note === undefined ? {} : { note }) }))
 }
 
-/** retry 的 note 按 `failedFrom` 分（G3/M4）——执行中重提要明说副作用可能重复。 */
+/** retry 的 note 按 `failedFrom` 分——执行中重提要明说副作用可能重复。 */
 function retryNoteOf(row: StoredInput): string {
   return row.failedFrom === 'executing'
     ? '已重新入队——重新执行（可能重复副作用；先前那一轮跑到哪一步无从判定，先核对再继续）'

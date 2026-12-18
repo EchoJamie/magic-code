@@ -3,7 +3,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BackgroundFinish, BackgroundStart } from '@magic/protocol'
@@ -195,6 +195,37 @@ describe('超时转后台（沙箱交给后台登记）', () => {
     if (rNoAdopt.ok || rNoAdopt.reason !== 'timeout') throw new Error('应当超时')
     expect('background' in rNoAdopt ? rNoAdopt.background : undefined).toBeUndefined()
     expect(rNoAdopt.cleanup?.confirmed).toBe(true)
+  })
+
+  test('超时转后台 adopt 保留传入的独立工作目录 cwd（如 worktree），不回退到 defaultRoot', async () => {
+    const land = freshLand()
+    const wtRoot = join(land.root, 'wt')
+    mkdirSync(wtRoot, { recursive: true })
+    const realWt = realpathSync(wtRoot)
+    const { runs } = runsOn(land)
+    const workspace = createWorkspaceService({ roots: [land.workspace] })
+    const sandbox = createSandbox({ workspace })
+    sandbox.setActiveRoot?.(realWt)
+
+    const result = await sandbox.exec('sleep 30', {
+      cwd: '.',
+      timeoutMs: 80,
+      onTimeout: 'background',
+      adopt: (run) => runs.adopt!(run),
+    })
+    if (result.ok || result.reason !== 'timeout' || !('background' in result) || !result.background) {
+      throw new Error('应当超时转后台')
+    }
+
+    try {
+      const active = runs.running()
+      expect(active).toHaveLength(1)
+      expect(active[0]?.id).toBe(result.background.id)
+      expect(active[0]?.cwd).toBe(realWt)
+      expect(active[0]?.cwd).not.toBe(workspace.defaultRoot())
+    } finally {
+      await runs.stop(result.background.id)
+    }
   })
 })
 

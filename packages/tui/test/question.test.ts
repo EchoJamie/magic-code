@@ -1,5 +1,5 @@
 /**
- * A14 · 统一 `question` 交互组件（`secret-auth` 并入 sudoAuth ＋ `choice-input` 开工确认）。
+ * 统一 `question` 交互组件（`secret-auth` 并入 sudoAuth ＋ `choice-input` 开工确认）。
  */
 import { describe, expect, test } from 'bun:test'
 import { renderToString } from 'ink'
@@ -31,7 +31,7 @@ function questionRig() {
   }
 }
 
-describe('A14 · 统一 question 交互组件', () => {
+describe('统一 question 交互组件', () => {
   test('choice-input：渲染节点摘要、默认 Enter 发 approve、直接打字回车发 feedback、Esc 只清建议不销毁卡片', () => {
     const rig = questionRig()
     rig.emitQuestion({

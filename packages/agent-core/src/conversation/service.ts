@@ -251,7 +251,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
   let flight: Promise<void> = Promise.resolve()
 
   /**
-   * **队列状态束**（T2.5 第四刀 · 分治的载体）——消费队列的共享可变状态收拢一处，
+   * **队列状态束**——消费队列的共享可变状态收拢一处，
    * 供输入受理（`input-ledger.ts`）与队列本体（本文件）共用：布尔位按对象属性共享
    * （原始值传参不共享），队列数组按引用共享。
    */
@@ -366,7 +366,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     if (compactFlight !== undefined) return compactFlight
     const operation = compactPending
     if (operation === undefined) return Promise.resolve()
-    // **「下一件」被委派收束持有的停顿就是边界**（P0 修复）：轮队列停在
+    // **「下一件」被委派收束持有的停顿就是边界**：轮队列停在
     // waitingForDelegations 上时不会再有条目落账——把「pending 非空」当「还有输入要落」
     // 会让压缩永远等不到边界，而 startDrainIfIdle / wake 又闸在 compactPending 上，
     // 双方互相卡死（busy 恒真）。此时放行压缩；队列继续等委派收束。
@@ -497,7 +497,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         let input = queued.input
         if (input?.ref !== undefined) {
           const stored = deps.records.inputs.get(input.ref)
-          // **executing 也消费**（T1.1b/T2.1 dequeue 流）：那是本执行者刚出队的行，
+          // **executing 也消费**（出队消费流）：那是本执行者刚出队的行，
           // 消费迁移（executing→consumed，与落条目原子）归执行者——单活执行者前提下
           // executing 行只属于这一代；其余终态（consumed/withdrawn/failed…）不重放。
           if (stored?.state !== 'pending' && stored?.state !== 'executing') { queued.done?.(); continue }

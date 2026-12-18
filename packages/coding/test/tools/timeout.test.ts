@@ -59,7 +59,7 @@ describe('超时与取消同一口径', () => {
 
     const outcome = await deps.runtime.invoke(execCall('x'), {})
 
-    // 三段式（N19）：超时句之后紧跟「模型可做 / 需要用户」两段，输出正文在其后
+    // 三段式回执：超时句之后紧跟「模型可做 / 需要用户」两段，输出正文在其后
     expect(outcome.output).toBe(
       '已超时——命令跑过了、被掐断（2000ms 到点）\n' +
       '模型可做：核对这条命令的副作用（可能已执行了一部分）\n' +

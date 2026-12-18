@@ -1,5 +1,5 @@
 /**
- * **停止编排**（T1.7 SRP 拆分）——runStops 装配、停止标记、engine 整体停止/收尾的
+ * **停止编排**——runStops 装配、停止标记、engine 整体停止/收尾的
  * 分治件。从 `lifecycle.ts` 搬移，行为不变；执行者生命周期与帧分发留在 `lifecycle.ts`。
  * 依赖同走 `ManagerContext`（与 `installLifecycle` 同形）。
  */
@@ -26,7 +26,7 @@ export function installStopping(ctx: ManagerContext): {
   ctx.runStops = createRunStops({
     now, liveOf: session => ctx.liveOf(session), lastRuns, stopGraceMs: ctx.stopGraceMs, stopKillMs: ctx.stopKillMs,
     deliver: (executor, command) => ctx.deliver(executor, command),
-    // reportStop 的挂载在本安装之后——按值绑定会在构造期拿到 undefined（T4 停止链回归根因），延迟转发。
+    // reportStop 的挂载在本安装之后——按值绑定会在构造期拿到 undefined，延迟转发。
     reportStop: (id, session, scope, phase, note) => ctx.reportStop(id, session, scope, phase, note),
     changed: (immediate = false) => { ctx.saveRuns(immediate); ctx.pushRuns() },
     log: options.log,

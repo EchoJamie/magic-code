@@ -286,7 +286,7 @@ CREATE TABLE IF NOT EXISTS ${BOARD_TASKS_TABLE} (
 `
 
 /**
- * v3→v4 原地迁移——全部是**可空新增列**（A3：记录库不删不重建；无法安全补齐才报错）。
+ * v3→v4 原地迁移——全部是**可空新增列**（记录库不删不重建；无法安全补齐才报错）。
  * 表缺席（半建库）交给后续建表；表在而列缺才 ALTER。幂等：列已存在即跳过。
  */
 const V3_TO_V4_COLUMNS: readonly { readonly table: string; readonly column: string; readonly ddl: string }[] = [
@@ -351,7 +351,7 @@ function migrateV6toV7(db: Database): void {
 }
 
 /** v7 → v8：closeCollaboration 生命周期退役——协作只剩 `open` 一态（终局只属于归档）。
- * 旧库残留的 closing/closed 归一为 open；成员 reachability 保持迁移前原值（用户数据原样保留，A3）。 */
+ * 旧库残留的 closing/closed 归一为 open；成员 reachability 保持迁移前原值（用户数据原样保留）。 */
 function migrateV7toV8(db: Database): void {
   const tables = new Set(
     db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name),

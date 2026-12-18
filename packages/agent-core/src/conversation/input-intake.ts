@@ -25,7 +25,7 @@ export async function prepareInput(
 ): Promise<{ refs: readonly InputRefEntry[]; entry?: RecordId; latestInput?: string } | undefined> {
   signal?.throwIfAborted()
   const stored = input?.ref === undefined ? undefined : runtime.records.inputs.get(input.ref)
-  // **executing 也进**（T1.1b/T2.1 dequeue 流）：本执行者刚出队的行在此落账消费
+  // **executing 也进**（出队消费流）：本执行者刚出队的行在此落账消费
   // （inputs.consume 接 pending/executing 两源，executing→consumed 归执行者）。
   if (input?.ref !== undefined && stored?.state !== 'pending' && stored?.state !== 'executing') return undefined
   // **队列合并**（一期）：带 mergedRefs 的输入，正文以调用方拼接的合并稿为准
@@ -82,7 +82,7 @@ export async function prepareInput(
         ...(input.mergedRefs === undefined && input.ref === undefined ? {} : { refs: [input.ref, ...(input.mergedRefs ?? [])].filter((ref): ref is string => ref !== undefined) }),
       }))
       if(input.ref!==undefined)runtime.sink.emit(runtime.stamper.stamp('input.pending',{inputs:pendingViews(runtime.records.inputs.list())}))
-      // **共同约束的发布要真等**（P0 修复）：`userInput` 经帧的写现在返回 Promise——
+      // **共同约束的发布要真等**：`userInput` 经帧的写现在返回 Promise——
       // 失败在这里上抛，走 refuse（回执 ok:false）与 error 事件。输入此刻已被消费
       // （`inputs.fail` 对 consumed 是空操作），条目照旧保留（如实保留已落账原文）；
       // 但要把刚占的轮号还回去——脏 `runtime.turn` 会让下一个交代挂在一条从没跑过的轮上。

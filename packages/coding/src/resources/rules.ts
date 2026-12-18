@@ -515,7 +515,7 @@ async function walk(
     // 「也写进」不是啰嗦：用户可能正处在「已经点了名、只是点的是它的上一层」这个场景里，
     // 少了这个「也」，「请把真身写进 rules.linkSources」读起来像在让他做他已经做过的事
     // ⚠️ 报的是 `linkSources` 而不是 `sources`（2026-09-20 裁）：这里要的是「**放行这条路**」，
-    // 不是「把这一摊都当规约读进来」——两个键的分水岭见 `contracts/config.ts` 那段注。
+    // 不是「把这一摊都当规约读进来」——两个键的分水岭见 `@magic/protocol` `shared/config.ts` 那段注。
     problems.push({
       path: dir,
       kind: 'error',

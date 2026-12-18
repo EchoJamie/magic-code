@@ -151,7 +151,7 @@ export function installLifecycle(ctx: ManagerContext): void {
     })))
   }
 
-  // **停止编排**（T1.7）：runStops 装配/停止标记/整体停止收尾在 lifecycle-stopping.ts。
+  // **停止编排**：runStops 装配/停止标记/整体停止收尾在 lifecycle-stopping.ts。
   const stopping = installStopping(ctx)
   const { stopExecution } = stopping.runStops
 
@@ -198,7 +198,7 @@ export function installLifecycle(ctx: ManagerContext): void {
         }
         if (message.session !== null && store.hasSession(message.session)) {
           executor.run.session = message.session
-          // T1.1b：引擎受理首条输入建的会话行 workspace 留 NULL——执行者报出实际根后一次性锚定。
+          // 引擎受理首条输入建的会话行 workspace 留 NULL——执行者报出实际根后一次性锚定。
           if (message.workspace.length > 0) store.anchorSessionWorkspace(message.session, message.workspace)
         }
         executor.run.workspace = message.workspace
@@ -224,7 +224,7 @@ export function installLifecycle(ctx: ManagerContext): void {
         executor.run.action = undefined
         refresh(executor.run, now())
         executor.lastSeenAt = now()
-        // T1.2：ready 后补发消费信号（queued 缓冲已删）——账本为真源，执行者从账上捞待办。
+        // ready 后补发消费信号（不依赖帧缓冲）——账本为真源，执行者从账上捞待办。
         executor.lastWakeAt = now()
         send(executor, { t: 'collaboration.wake' })
         ctx.saveRuns()
@@ -246,7 +246,7 @@ export function installLifecycle(ctx: ManagerContext): void {
         return
       }
       case 'heartbeat':
-        // **心跳租约**（T1.2）——heartbeat 与 ev 都是「活着」的证据，都刷新 lastSeen。
+        // **心跳租约**——heartbeat 与 ev 都是「活着」的证据，都刷新 lastSeen。
         executor.lastSeenAt = now()
         return
       case 'ev':
@@ -354,7 +354,7 @@ export function installLifecycle(ctx: ManagerContext): void {
 
   /** 一条内核事件——**广播给盯着这一代的窗口**，顺带把登记里那几格更新到与内核一致。 */
   function onEvent(executor: Executor, event: KernelEvent): void {
-    // kernel.error 补 tier+消息首句（T4 诊断缺口：错误归因在日志里整条为空，查无可查）——
+    // kernel.error 补 tier+消息首句（错误归因需记入日志，便于排查）——
     // 错误文本是代码生成的（classify/describe 脱敏后），属于 diagnostic-log 的「代码内短句」许可。
     const isError = event.kind === 'error'
     diagnosticLog.write(isError ? 'error' : 'trace', `kernel.${event.kind}`, {
@@ -406,7 +406,7 @@ export function installLifecycle(ctx: ManagerContext): void {
       run.session = event.session
     }
     // **会话落位即锚定工作区**（三期）：预热件采纳会话的那一拍，它 boot 时报过的
-    // 实际根就是这条会话的根——否则会话行的 workspace 一直是 NULL（T1.1b 受理建行留空）。
+    // 实际根就是这条会话的根——否则会话行的 workspace 一直是 NULL（受理建行时留空）。
     if (run.session !== null && executor.run.workspace.length > 0) {
       const anchored = (store as unknown as { anchorSessionWorkspace?: (session: string, workspace: readonly string[]) => void }).anchorSessionWorkspace
       anchored?.call(store, run.session, executor.run.workspace)

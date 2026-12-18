@@ -85,7 +85,7 @@ export type InputManage = { readonly member?: import('../shared/ids.ts').AgentId
   | { readonly type: 'input.manage'; readonly action: 'edit'; readonly ref: string; readonly revision: number; readonly input: UserInput }
   | { readonly type: 'input.manage'; readonly action: 'withdraw'; readonly ref: string; readonly revision: number }
   /**
-   * **立即消费**（pending 下触发 consume/drain，非 retry——N14：准入失败的动作是再送一次，
+   * **立即消费**（pending 下触发 consume/drain，非 retry——准入失败的动作是再送一次，
    * 不是把失败当重试）。`retry` 只从 failed/rejected 起。
    */
   | { readonly type: 'input.manage'; readonly action: 'retry' | 'consume'; readonly ref: string; readonly revision: number }

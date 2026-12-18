@@ -1,8 +1,7 @@
 /**
  * diff 渲染件——**改了什么，看得见**。
  *
- * 出处：`对表.md`·阶段 3 差距 1（diff 审阅）＋ B7（首站＝**unified**：`+`/`−` 行；
- * 不做 side-by-side、**不引语法高亮**——「少而稳」的依赖纪律）＋ B8（就近渲染已知形态）。
+ * diff 呈现采用 **unified** 形态（`+`/`−` 行，不做 side-by-side、**不引语法高亮**，遵循极简依赖纪律），就近渲染已知形态。
  *
  * 两件事，两条路：
  * - **认**（`diffRowsOf`）——工具输出里**本来就是** diff 文本（`exec` 跑 `git diff` 那类）；
@@ -45,7 +44,7 @@ const CONTEXT = 3
  * （`git diff` / `diff -u` 都出），认它不误伤。
  *
  * 已知限度（照实记）：**没有 `@@` 的 diff 认不出**（比如只截了后半段、或二进制文件的
- * `Binary files … differ`）——那类就按原文铺（B8：不做全量，保持原文是允许的落法）。
+ * `Binary files … differ`）——那类就按原文铺（不做全量解析，保持原文是允许的落法）。
  */
 export function looksLikeDiff(lines: readonly string[]): boolean {
   return lines.some((line) => line.startsWith('@@'))

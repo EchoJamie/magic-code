@@ -656,7 +656,7 @@ describe('错误分档', () => {
     expect(message.split('unknown model').length - 1).toBe(1)
   })
 
-  test('cause 链进报错文本——子进程/网络层错误的根因不再丢（T4 e2e 诊断）', () => {
+  test('cause 链进报错文本——子进程/网络层错误的根因不再丢', () => {
     const root = new Error('ECONNRESET')
     const wrapped = apiError({ statusCode: undefined, message: 'fetch failed', cause: root })
     const message = describeModelError(wrapped)

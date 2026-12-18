@@ -333,7 +333,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
         id,
         command: request.command,
         outputPath,
-        cwd: workspace.defaultRoot(),
+        cwd: request.cwd ?? workspace.defaultRoot(),
         pgid: request.proc.pid,
         startedAt: request.startedAt,
         proc: request.proc,

@@ -244,7 +244,7 @@ export function createNativeServer(options: NativeServerOptions) {
           engineStops.set(message.request, { signature, result })
           link.send({ t: 'native.engine.result', request: message.request, phase: 'accepted' })
           void result.then(response => link.send(response))
-          // **落定即摘除**（P1 修复）：去重只服务在途窗口（同 id 重放回执）；
+          // **落定即摘除**：去重只服务在途窗口（同 id 重放回执）；
           // 落定后重发的同名请求走新流程——engineStop 幂等（beginStop 有 in-flight 闸），
           // 不摘除则 Map 按停止请求数无界增长。
           void result.finally(() => { engineStops.delete(message.request) })

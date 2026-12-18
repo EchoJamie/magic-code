@@ -20,13 +20,13 @@ export type Executor = {
   readonly run: RunRecord
   readonly spawned: ExecutorSpawned
   exited: boolean
-  /** 当前**写连接**（T1.6 · N5）：第一个绑定它的窗口；写者断开释放，后来者接管写位。 */
+  /** 当前**写连接**：第一个绑定它的窗口；写者断开释放，后来者接管写位。 */
   writerConn?: number
   readonly link: Link<ExecutorToManager>
-  /** 诊断留痕（T1.5：manager DiagnosticLog 的定向计数通道；发送失败/超时类在此分计）。 */
+  /** 诊断留痕（manager DiagnosticLog 的定向计数通道；发送失败/超时类在此分计）。 */
   readonly diagnostic: (level: 'debug' | 'warn' | 'error', event: string, data?: Record<string, unknown>) => void
   /**
-   * **最后已知活跃时刻**（T1.2 心跳租约）——收到 `heartbeat` 或 `ev` 帧即刷新；
+   * **最后已知活跃时刻**（心跳租约）——收到 `heartbeat` 或 `ev` 帧即刷新；
    * 对账器据它判「executing 超 15s（3 心跳）无进展」→ failed。缺省＝还没有过心跳（不判死）。
    */
   lastSeenAt?: number
@@ -35,32 +35,25 @@ export type Executor = {
 }
 
 /**
- * 发送。**ready 前一律不发**（T1.2 送达链重构）：待办已落账（受理前移），帧只是
+ * 发送。**ready 前一律不发**：待办已落账（受理前移），帧只是
  * 加速信号——ready 后由 ready 处理与对账器补发消费信号，执行者从账本捞待办。
  * 连接层未绑定（子进程未连回）同样不发；有回执的请求（settings/compact）由各自
- * 超时兜底给「未确认」与出路（N22）。
- * 发送失败（通道拒收）按帧类分计（T1.5）：wake 用 `wake.write-fail`，其余 `send.write-fail`。
- */
-/**
- * 发送。**ready 前一律不发**（T1.2 送达链重构）：待办已落账（受理前移），帧只是
- * 加速信号——ready 后由 ready 处理与对账器补发消费信号，执行者从账本捞待办。
- * 连接层未绑定（子进程未连回）同样不发；有回执的请求（settings/compact）由各自
- * 超时兜底给「未确认」与出路（N22）。
+ * 超时兜底给「未确认」与出路。
  *
- * ⚠️ **snapshot 是例外**（T4 回归根因）：bind 的快照握手等的就是这一帧的回执——
+ * ⚠️ **snapshot 是例外**：bind 的快照握手等的就是这一帧的回执——
  * ready 门把它丢了，连接的 `awaiting` 永卡，执行者的事件流全部停在缓冲里，窗口
  * 收到的只剩旁路（pushRuns/notice/detached）——「提交中」卡死、回复永不渲染。
  * ready 前的快照＝空水位（fresh 执行器还没消费任何东西），与 bind 的时序语义一致；
  * 重绑到运行中的执行器时它已 ready，不走这条例外。
  * `worktree.reply` 同理：执行者 `assembly.boot()` 在 `ready` 之前会发 `reconcile` 仲裁请求，需放行回执以免启动死锁。
- * 发送失败（通道拒收）按帧类分计（T1.5）：wake 用 `wake.write-fail`，其余 `send.write-fail`。
+ * 发送失败（通道拒收）按帧类分计：wake 用 `wake.write-fail`，其余 `send.write-fail`。
  */
 const pendingCommands = new Map<number, { executor: import('./executor-control.ts').Executor; frames: ManagerToExecutor[] }>()
 
 export function sendToExecutor(executor: Executor, message: ManagerToExecutor): void {
   if (executor.run.ended !== undefined) return
   if (!executor.run.ready && message.t !== 'snapshot' && message.t !== 'worktree.reply') {
-    // **普通命令帧按代排队**（R2 正解）：无账本的命令（history.read / git.refresh 等）
+    // **普通命令帧按代排队**：无账本的命令（history.read / git.refresh 等）
     // ready 前送达不再静默丢弃——ready 时刻原序补发；执行者退出随代清空。
     if (message.t === 'cmd') {
       let bucket = pendingCommands.get(executor.gen)
@@ -83,14 +76,14 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
   const compactions = new Map<string, { executor: Executor; started: () => void; resolve: (state: import('@magic/protocol').CompactState) => void; reject: (error: Error) => void }>()
   /** ready 闸门前送达会被丢弃的压缩请求——按代排队，ready 时刻补发。 */
   const pendingCompacts = new Map<number, { request: { requestId: string; focus?: string }; signal: AbortSignal; started: () => void }[]>()
-  /** ready 闸门前送达会被丢弃的换模请求——按代排队，ready 时刻补发（P1 修复：此前既不排队
+  /** ready 闸门前送达会被丢弃的换模请求——按代排队，ready 时刻补发（此前既不排队
    * 也无超时，配置悬到 retire 才落定；常规路径 startMember 先等 ready，缺口只在竞态窗口）。 */
   const pendingConfigures = new Map<number, { requestId: string; model: AgentModelConfig }[]>()
   const tidies = new Map<string, { executor: Executor; resolve: (state: import('@magic/protocol').EventDataOf['memory.tidy.state']) => void; reject: (error: Error) => void }>()
   const pendingTidies = new Map<number, { request: { requestId: string; focus?: string }; signal: AbortSignal }[]>()
   /** ready 闸门前送达的普通命令帧——按代排队，ready 时刻补发。
    *  这些帧不落账（`history.read` 等控制读数）：受理前移的账本只覆盖输入待办；
-   *  对无账本的命令帧，这里排队是它们唯一的送达保障（R2 的正解——不丢、不静默）。 */
+   *  对无账本的命令帧，这里排队是它们唯一的送达保障（不丢、不静默）。 */
   const pendingCommands = new Map<number, { executor: Executor; frames: ManagerToExecutor[] }>()
   const configurationWaiters = new Map<string, { executor: Executor; resolve: () => void; reject: (error: Error) => void }>()
   const readyWaiters = new Map<number, { resolve: () => void; reject: (reason: Error) => void; timer: ReturnType<typeof setTimeout> }>()
@@ -268,7 +261,7 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
           sendToExecutor(executor, { t: 'memory.tidy', request: item.request })
         }
       }
-      // **普通命令帧补发**（R2 正解）：ready 位已落，排队中的无账本命令原序放行。
+      // **普通命令帧补发**：ready 位已落，排队中的无账本命令原序放行。
       const queuedCommands = pendingCommands.get(executor.gen)
       if (queuedCommands !== undefined && queuedCommands.executor === executor) {
         pendingCommands.delete(executor.gen)

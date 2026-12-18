@@ -351,10 +351,10 @@ describe('接回的那一份「此刻」', () => {
   })
 })
 
-describe('投影字段上详情（T3.1 · 字段缺席＝与从前一字不差）', () => {
+describe('投影字段上详情（字段缺席＝与从前一字不差）', () => {
   const now = 1_000 + 192_000
 
-  test('waitClass=blocking：请稍候等结局——文案来自字段，不重算（P29）', () => {
+  test('waitClass=blocking：请稍候等结局——文案来自字段，不重算', () => {
     const said = runDetail(run('s-1', 'running', { since: 1_000, waitClass: 'blocking' }), now, { inActiveSection: true })
     expect(said).toContain('请稍候，等它结局')
   })
@@ -373,7 +373,7 @@ describe('投影字段上详情（T3.1 · 字段缺席＝与从前一字不差�
     expect(none).toBe(runDetail(run('s-1', 'running', { since: 1_000 }), now, { inActiveSection: true }))
   })
 
-  test('quotaClass：按映射表给文案与动作，占用方会话原样带出（P30）', () => {
+  test('quotaClass：按映射表给文案与动作，占用方会话原样带出', () => {
     const said = runDetail(run('s-1', 'waiting', {
       since: 1_000,
       quotaClass: 'executor',
@@ -388,20 +388,20 @@ describe('投影字段上详情（T3.1 · 字段缺席＝与从前一字不差�
     expect(full).not.toContain('换模型') // 并发/容量类不给「换模型」——给错动作与不给同罪
   })
 
-  test('unknown + lastKnownAt：自称「最后已知」，绝不冒充已停/空闲（P7/P32）', () => {
+  test('unknown + lastKnownAt：自称「最后已知」，绝不冒充已停/空闲', () => {
     const said = runDetail(run('s-1', 'unknown', { since: 1_000, lastKnownAt: 900_000 }), now, { inActiveSection: true })
     expect(said).toContain('最后已知')
     expect(said).not.toContain('已停止')
     expect(said).not.toContain('空闲')
   })
 
-  test('blocked：阻塞态行跟着字段走（P33）', () => {
+  test('blocked：阻塞态行跟着字段走', () => {
     const said = runDetail(run('s-1', 'waiting', { since: 1_000, blocked: { kind: 'awaiting-approval', by: 'entry-1', since: 190_000 } }), now, { inActiveSection: true })
     expect(said).toContain('等批准（entry-1）')
     expect(said).toContain('批准／拒绝')
   })
 
-  test('runs 修订：旧拍后到不回写——跳号合法、单调判弃（P26/P2①）', () => {
+  test('runs 修订：旧拍后到不回写——跳号合法、单调判弃', () => {
     const feed = createRunsFeed()
     const stage = createStage({ runsFeed: feed })
     const rowsA: readonly RunRow[] = [run('s-9', 'running', { since: 5_000 })]

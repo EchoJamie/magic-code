@@ -890,7 +890,7 @@ function rowBody(
  * 不该比 Agent 的话更抢眼）＋ 工具名上色 ＋ 参数 dim；跑起来换 `⟳` ＋ **真耗时**；
  * 结果**同组缩进一行**。
  *
- * **就近渲染已知形态**（`对表.md`·B8——「工具输出渲染是主战场」）：
+ * **就近渲染已知形态**（「工具输出渲染是主战场」）：
  * - **参数**（`argTextOf`）——已知的笨重形态（`edit` / `write` 的整段正文）只报**路径**，
  *   不再把 JSON 大团铺上屏；其余原样（不追全量）；
  * - **结果**（`verdictOf`）——按形态出摘要：diff 报增删行数 · 列表报项数 · 读文件报行数 ·
@@ -1133,7 +1133,7 @@ function bulkSummaryOf(row: Extract<LogRow, { kind: 'tool' }>, expanded: boolean
 /** 工具的**列表类**（结果一条一行，故「几行」＝「几项」）——名字取自工具集 v1 的冻结行。 */
 const LIST_TOOLS: readonly string[] = ['ls', 'grep', 'glob']
 
-/** 成功结果的摘要——按已知形态出（B8）。 */
+/** 成功结果的摘要——按已知形态出。 */
 function summaryOf(row: Extract<LogRow, { kind: 'tool' }>): string {
   const lines = nonEmptyLines(row.output)
   if (lines.length === 0) return '完成'

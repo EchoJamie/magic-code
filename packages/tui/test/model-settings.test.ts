@@ -18,7 +18,7 @@
  * 多了 `cache` / `name` / `vendor` / `region`）, `current` 也可以缺席。列表的取材于是从
  * 「配置条目」换成「**连接 ＋ 各自缓存里的模型**」——这正是本项要拆掉的旧约束
  * （「每增加一个型号先增加一条配置」）。凡因这次改形而换锚的判据，都在那条下面写了
- * 「原锚 / 为何变 / 新锚」三条（`对表.md` 的规矩）。
+ * 「原锚 / 为何变 / 新锚」三条记录变更锚点。
  */
 
 import { describe, expect, test } from 'bun:test'
@@ -505,7 +505,7 @@ describe('⑪ 管理：改名 / 更新认证 / 刷新 / 移除', () => {
     stage.feed([event('provider.catalog', { entries: [], vendors: [], note: '已移除 personal' })])
 
     // **退回输入行**（不是一张空的一览）：明细的主语没了，这一屏就立不住；
-    // 而空一览是「0 行接管着输入」那号死胡同（`openPicker` 的 P0）
+    // 而空一览是「0 行接管着输入」那号死胡同
     expect(stage.shell.getView().dock.kind).toBe('input')
     const receipts = stage.shell.getView().settled.filter((row) => row.kind === 'receipt')
     expect(receipts.some((row) => row.kind === 'receipt' && row.text.includes('已移除'))).toBe(true)

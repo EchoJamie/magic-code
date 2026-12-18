@@ -121,9 +121,9 @@ export type RunTuiOptions = {
   readonly openingSession?: string | undefined
   /** **停一条运行**（两路）——轻停只停这一条会话，重停（整件/闭包）只从三选到达。见 `ShellOptions.stop`。 */
   readonly stop?: ((session: SessionId, scope: StopScope) => void) | undefined
-  /** **强制确认已停**（N11 · T3.3）——外壳确认盒过了风险句才发。见 `ShellOptions.confirmStop`。 */
+  /** **强制确认已停**——外壳确认盒过了风险句才发。见 `ShellOptions.confirmStop`。 */
   readonly confirmStop?: ((session: SessionId) => void) | undefined
-  /** **证据目录**（§六 · T3.3）——welcome 帧带来的路径。见 `ShellOptions.evidencePaths`。 */
+  /** **证据目录**——welcome 帧带来的路径。见 `ShellOptions.evidencePaths`。 */
   readonly evidencePaths?: readonly string[] | undefined
   /** **停止走到了哪一拍**——受理 / 已核销 / 没能证实，各落一行回执。见 `ShellOptions.stopped`。 */
   readonly stopped?: ((listener: (report: StopReport) => void) => void) | undefined

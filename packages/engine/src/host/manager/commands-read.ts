@@ -1,5 +1,5 @@
 /**
- * **读面命令**（T1.7 SRP 拆分）——不碰执行器、不落写账的分发与目录/历史读面。
+ * **读面命令**——不碰执行器、不落写账的分发与目录/历史读面。
  *
  * 从 `commands.ts` 分治出来（命令路由 vs 读面处理）：`installCommands` 保留路由壳与
  * 写面，这一份只做「读」——纯函数与读侧 if 链整体搬移，行为不变（同一提交纪律）。
@@ -62,7 +62,7 @@ export function welcomeNotices<T extends { readonly detail?: string }>(notices: 
   })
 }
 
-/** 纯读命令集——只读观察连接（T1.6）放行这些，其余一律拒。 */
+/** 纯读命令集——只读观察连接放行这些，其余一律拒。 */
 export const READONLY_COMMANDS = new Set([
   'session.list', 'session.open', 'session.new', 'session.references', 'history.read', 'plan.read',
   'model.list', 'models.search', 'provider.list', 'web.list', 'skills.list',

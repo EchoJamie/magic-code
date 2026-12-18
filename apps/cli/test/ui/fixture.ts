@@ -1,5 +1,5 @@
 /**
- * 界面验收 · 本地模型夹具（U40）——**loopback HTTP/SSE 接真模型适配链**。
+ * 界面验收 · 本地模型夹具——**loopback HTTP/SSE 接真模型适配链**。
  *
  * ## 为什么是 HTTP，而不是进程内的替身网关
  *
@@ -19,7 +19,7 @@
  * 「这一趟模型说什么」按请求次序取——第 n 次请求用第 n 个回合，**用完了重复最后一个**。
  * 三形：
  * - `text`——流式吐一段字（可分块 ＋ 块间延时：**中间屏取样**要的就是这段「长出来的过程」）；
- *   另可带 `reasoning`（U64：思考那一份要随历史轮**回传**；U65：给了它就是「思考走独立通道」
+ *   另可带 `reasoning`（思考那一份要随历史轮**回传**，或标明「思考走独立通道」
  *   那一形）——两单各有一处判据要它，见那个字段的注；
  * - `tool`——请求一个工具调用（走真闸门 → 裁决卡 → 真执行 → 再回模型）；
  * - `http`——甩一个错状态（判据要的失败现场）。
@@ -31,12 +31,12 @@ export type FixtureTurn =
       readonly kind: 'text'
       readonly text: string
       /**
-       * **这一回合模型回的思考**（U64 起）——按 DeepSeek 那一路的 `reasoning_content` 流出去
-       * （思考在前、正文在后，与真端点同序）。两单各有一处判据要它：
+       * **这一回合模型回的思考**——按 DeepSeek 那一路的 `reasoning_content` 流出去
+       * （思考在前、正文在后，与真端点同序）。两类常见断言会用到它：
        *
-       * - **U64**：那份思考**不进屏**、但要随历史轮**回传**（U41 的口径）——而「回传与否」
+       * - **随历史回传**：那份思考**不进屏**、但要随历史轮**回传**——而「回传与否」
        *   只有看**下一次请求的正文**才知道（见 `FixtureRequest.assistantReasoning`）；
-       * - **U65**：给了它，这个模型就是「**思考走独立通道**」那一类——思考**不在正文里**，
+       * - **思考独立通道**：给了它，这个模型就是「**思考走独立通道**」那一类——思考**不在正文里**，
        *   故正文里就算出现 `<think>` 字样，那也是正文、**一个字都不许切**。
        *   不给＝MiniMax 那一形（思考内嵌在正文里，由生效标记 / 探针裁定）。
        *
@@ -61,8 +61,8 @@ export type FixtureTurn =
        *
        * 真供应商的一回合可以**又说话又调工具**（正文分块流完，紧跟着 `tool_calls`），
        * 而这一档原先只会发 `tool_calls` ⇒ 留帧装置造不出
-       * 「`我先看看。` ＋ `▸ ls …`」那一形（U67 的块交界有一半落在它上面）。
-       * （U112：助手正文无记号、顶格；工具行身份是 `▸`。）
+       * 「`我先看看。` ＋ `▸ ls …`」那一形（测块交界时常用这一形态）。
+       * （助手正文无记号、顶格；工具行身份是 `▸`。）
        * 给了 `text` 就照 `text` 那一档的折法**先流一段正文**，再发工具调用。
        *
        * ⚠️ **不给＝一个字都没有**——这一形也是要的：「模型一句话都没说就调工具」时屏上是
@@ -87,7 +87,7 @@ export type FixtureRequest = {
   /** 最后一条 user 正文（截断）——「实际发出去的是什么」的物证。 */
   readonly lastUser: string
   /**
-   * 最后一条 user 消息里**图像部件**的个数（U37）——「图真到了端点上吗」的物证。
+   * 最后一条 user 消息里**图像部件**的个数——「图真到了端点上吗」的物证。
    *
    * `lastUser` 只拼文字那几件（图没有文字），故「带图了没有」得另报一个数：
    * 判据要是只看正文，把图丢在取件层也照样绿。
@@ -96,15 +96,15 @@ export type FixtureRequest = {
   /** 这次请求带了工具吗（工具调用那一路要它）。 */
   readonly tools: number
   /**
-   * 请求体里**最后一条 assistant 消息**的 `reasoning_content`（U64）——「上一轮那份思考
-   * **真回传了吗**」的物证（U41 的口径：不回传则 400）。
+   * 请求体里**最后一条 assistant 消息**的 `reasoning_content`——「上一轮那份思考
+   * **真回传了吗**」的物证（推理模型协议要求回传，不回传则 400）。
    *
    * 没有那一位＝`undefined`（**不编一个空串**：空串是「回了空的」，与「压根没带」两回事）。
    * 取**最后一条**：判据问的是「紧接着的上一轮那条」，而更早那些手写的假历史不在这个提问里。
    */
   readonly assistantReasoning: string | undefined
   /**
-   * **出站请求体原样**（U72）——上面那几格是给它做的常见读法，这一格是**物证本身**。
+   * **出站请求体原样**——上面那几格是给它做的常见读法，这一格是**物证本身**。
    *
    * 由头：有几条判据问的是「这个键在不在」（如「那次调用**不带任何工具**」——
    * `'tools' in body === false`）。上面那几格答不了这类问题：`tools: 0` 与
@@ -177,7 +177,7 @@ export function startFixture(options: FixtureOptions): Fixture {
       const body = await readBody(req)
       const messages = Array.isArray(body['messages']) ? (body['messages'] as unknown[]) : []
       const tools = Array.isArray(body['tools']) ? (body['tools'] as unknown[]).length : 0
-      // ⚠️ **只有「对话」那一跳吃剧本**（U64）：接了 `vendor` 的连接会先来一发
+      // ⚠️ **只有「对话」那一跳吃剧本**：接了 `vendor` 的连接会先来一发
       // `GET /models` 刷能力表——它不是一次对话，却会把第 0 个回合**吃掉**，
       // 于是「第一轮模型说了什么」整个错位一格（实测栽在这儿：带思考那一回合被
       // 目录刷新领走，对话拿到的是留给下一轮的那段没思考的话，本单的要害当场没被验到）。
@@ -245,7 +245,7 @@ async function readBody(req: Request): Promise<Record<string, unknown>> {
   }
 }
 
-/** 最后一条 user 消息里的图像部件数（U37）——`image_url` 那一形（OpenAI 兼容的出站形态）。 */
+/** 最后一条 user 消息里的图像部件数——`image_url` 那一形（OpenAI 兼容的出站形态）。 */
 function imagesOf(messages: readonly unknown[]): number {
   for (let at = messages.length - 1; at >= 0; at -= 1) {
     const message = messages[at]
@@ -263,7 +263,7 @@ function imagesOf(messages: readonly unknown[]): number {
 }
 
 /**
- * 最后一条 assistant 消息带回来的思考（U64）——**两种形制都认**：
+ * 最后一条 assistant 消息带回来的思考——**两种形制都认**：
  * `reasoning_content` 那一格（OpenAI 兼容的出站形态，模型域用例钉的就是它），
  * 或 content 数组里的 `reasoning` 部件（取件层若换了形制，这里也照样读得出）。
  *
@@ -352,7 +352,7 @@ async function streamText(
 ): Promise<void> {
   const size = Math.ceil(text.length / Math.max(1, chunks))
 
-  // 思考在前（真端点就是这个序：`reasoning_content` 先流完，正文才开始 · U64）。
+  // 思考在前（真端点就是这个序：`reasoning_content` 先流完，正文才开始）。
   // **没给思考时一个字节都不多**——既有那些回合的帧与加它之前逐帧同形。
   if (reasoning !== undefined && reasoning.length > 0) {
     const thinkingSize=Math.max(1,Math.ceil(reasoning.length/Math.max(1,chunks)))

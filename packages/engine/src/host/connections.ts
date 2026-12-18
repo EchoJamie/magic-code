@@ -20,7 +20,7 @@ export type ClientConn = Readonly<{
   /** 执行者停止后仍保留用户正在查看的会话。 */
   selectedSession: string | null
   /**
-   * **只读观察**（T1.6 · N5）：这条会话的执行器已被另一窗口占为写者——本连接明示
+   * **只读观察**：这条会话的执行器已被另一窗口占为写者——本连接明示
    * 「已在别处运行」，写类命令一律拒（不能静默变成旁观者，更不能双写）。
    */
   readonlyObserver?: true
@@ -74,7 +74,7 @@ export function createClientConnections(
     // 写者离开时释放执行器写位（后来者 bind 接管为写者）。
     if (conn.target !== undefined && conn.target.writerConn === conn.id) {
       conn.target.writerConn = undefined
-      // **观察保护只随写位一起解除**（P0 修复）：写位还在别人手里时，一个只读观察者
+      // **观察保护只随写位一起解除**：写位还在别人手里时，一个只读观察者
       // 断开不得解除同目标其它连接的保护——否则剩下的「只读浏览」窗口能发出写命令，
       // 与仍在场的写者构成双写。
       for (const other of clients.values()) {
@@ -113,7 +113,7 @@ export function createClientConnections(
         send(conn.target, { t: 'bye', why: '连接已换绑，预热件让位' })
       }
     }
-    // **第二读者只读**（T1.6 · N5）：执行器的写位已被另一窗口占着——本连接绑定为只读
+    // **第二读者只读**：执行器的写位已被另一窗口占着——本连接绑定为只读
     // 观察，明示占用方；不静默变成旁观者，更不能双写。写位随写者断开释放（后来者接管）。
     if (executor.writerConn !== undefined && executor.writerConn !== client.id) {
       conn.readonlyObserver = true
@@ -147,7 +147,7 @@ export function createClientConnections(
   }
 
   /**
-   * **重发快照请求**（T4 回归根因）——bind 在执行者 ready 前发起的快照握手会被链路
+   * **重发快照请求**——bind 在执行者 ready 前发起的快照握手会被链路
    * 拒发（`send.write-fail`，此刻子进程链路尚未可用），`awaiting` 因此永卡，执行者的
    * 事件流全部停在缓冲里，窗口收到的只剩旁路（pushRuns/notice/detached）。
    * ready 那一拍重发：对所有仍在本执行者上等快照的连接各补一枪（此刻链路必然可用）。

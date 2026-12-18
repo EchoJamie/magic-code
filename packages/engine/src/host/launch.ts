@@ -74,7 +74,7 @@ export type ExecutorSpawned = {
 /**
  * **待认领通道**——发车那一刻建，子进程连上来（`executor.hello` 配对）才绑定真连接。
  *
- * T1.2 送达链重构：**绑定前不缓冲任何帧**——待办已落账（受理前移），帧只是加速信号，
+ * 送达链设计：**绑定前不缓冲任何帧**——待办已落账（受理前移），帧只是加速信号，
  * 绑定前的发送一律拒绝（返回 `false`）；ready 后由 ready 处理与对账器补发消费信号。
  * （原先的 256 帧缓冲与溢出判死已删：缓冲让「账本为真源」变成两处真相。）
  */
@@ -176,7 +176,7 @@ export function createProcessLauncher(options: ProcessLauncherOptions = {}): Exe
           env: childEnv(request.environment),
           stdin: 'ignore', stdout: 'ignore', stderr: 'pipe',
         })
-        // **stderr 转发必填**（T1.5 · §六）：executor 的每一句 stderr 都有处可查——
+        // **stderr 转发必填**：executor 的每一句 stderr 都有处可查——
         // 独立文件落盘（`<base>/logs/executor-stderr-<pid>.log`，10MiB 轮转，同配额纪律）
         // **不依赖注入链**（serve 模式下 log 可能未接，缺省也落）；管理者另传 log 时双写转发。
         const stderrStream = child.stderr

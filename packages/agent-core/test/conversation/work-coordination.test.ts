@@ -13,7 +13,7 @@ function boundary(overrides: Partial<CollaborationBoundary> = {}): Collaboration
     requested: () => undefined, ...overrides }
 }
 
-test('批内中止：已发起的调用补「没跑」结果条目，台账不留无结果的调用（P0 回归）', async () => {
+test('批内中止：已发起的调用补「没跑」结果条目，台账不留无结果的调用', async () => {
   const stage = makeStage()
   const controller = new AbortController()
   const runtime = makeLoopRuntime(stage, { collaboration: boundary({ consume: async () => { controller.abort(); return false } }) })

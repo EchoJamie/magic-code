@@ -1,4 +1,4 @@
-/** 控制面待确认请求的生命周期（P1 回归）：ready 前排队并补发、退出/收代就地落定、排队期撤销即时收口。 */
+/** 控制面待确认请求的生命周期：ready 前排队并补发、退出/收代就地落定、排队期撤销即时收口。 */
 import { expect, test } from 'bun:test'
 import type { ManagerToExecutor } from '../../src/index.ts'
 import { newRunRecord, refresh } from '../../src/index.ts'
@@ -24,7 +24,7 @@ function fakeExecutor(ready: boolean): { readonly executor: Executor; readonly s
 
 const model: AgentModelConfig = { provider: 'p', model: 'm', choice: 'spell' } as AgentModelConfig
 
-test('未就绪的换模排队，ready 时刻补发（P1 回归——此前既不排队也无超时）', async () => {
+test('未就绪的换模排队，ready 时刻补发（此前既不排队也无超时）', async () => {
   const { executor, sent } = fakeExecutor(false)
   const control = createExecutorControl(() => {})
   const configuring = control.configure(executor, model)
@@ -38,7 +38,7 @@ test('未就绪的换模排队，ready 时刻补发（P1 回归——此前既�
   await expect(configuring).resolves.toBeUndefined()
 })
 
-test('未就绪排队的压缩在执行者退出时就地拒绝（P1 回归——不再悬挂）', async () => {
+test('未就绪排队的压缩在执行者退出时就地拒绝（不再悬挂）', async () => {
   const { executor, sent } = fakeExecutor(false)
   const control = createExecutorControl(() => {})
   const state = control.compact(executor, { requestId: 'c1' }, new AbortController().signal, () => {})

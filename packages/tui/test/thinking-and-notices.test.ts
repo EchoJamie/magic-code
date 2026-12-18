@@ -208,9 +208,9 @@ describe('思考自成一块', () => {
   })
 })
 
-// ══ ④ P27 逃逸口：**别的会话需要你**——范围收窄不等于看不见 ═══════════════════════
+// ══ ④ 逃逸口：**别的会话需要你**——范围收窄不等于看不见 ═══════════════════════
 
-describe('P27 逃逸口（别的会话需要你）', () => {
+describe('逃逸口（别的会话需要你）', () => {
   test('他处通知进 escapes，不进记录区；空闲右位给一行出口（/resume）', () => {
     const spy = createSpyTransport()
     let notify: (n: RunNotice) => void = () => {}
@@ -242,7 +242,7 @@ describe('P27 逃逸口（别的会话需要你）', () => {
     notify({ ...notice('needs-you'), session: 's-2', id: 'ny:2' })
     notify({ ...notice('failed'), session: 's-3', id: 'fl:3' })
     expect(shell.getView().escapes?.length).toBe(2)
-    // 多条：报数，不列流水（P27 一行最小噪声）。
+    // 多条：报数，不列流水（一行最小噪声）。
     expect(escapeHintOf({ escapes: shell.getView().escapes })).toContain('（还有 1 条）')
   })
 

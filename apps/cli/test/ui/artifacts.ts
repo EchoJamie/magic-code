@@ -1,5 +1,5 @@
 /**
- * 界面验收 · 现场产物（U40）——**成功失败都留同一套东西**。
+ * 界面验收 · 现场产物——**成功失败都留同一套东西**。
  *
  * ## 一次运行一个目录，谁都不许覆盖谁
  *
@@ -33,7 +33,7 @@ const RAW_LIMIT_BYTES = 8 * 1024 * 1024
 /**
  * 一帧（写进 `frames/*.json` 的那份）——**够画出这一屏**，且与尺寸无关地自洽。
  *
- * ## 帧要能自证（U51 第八条）
+ * ## 帧要能自证
  *
  * 一张帧文件**离开这一趟现场**（贴进回报、发给别人看）之后，还得说得清**它是谁画的**：
  *
@@ -60,7 +60,7 @@ export type FrameRecord = {
   readonly dirty: boolean
   /** 取这一帧时这份现场是不是已经截断（截了就不是完整证据）。 */
   readonly truncated: boolean
-  /** **屏对应的**字节水位（与屏同刻取，D30）—— `frame-audit verify` 拿它重放对帧。 */
+  /** **屏对应的**字节水位（与屏同刻取）—— `frame-audit verify` 拿它重放对帧。 */
   readonly bytes: number
   /** 同一刻应用**一共**写出了多少字节（含还没上屏的半截帧）——与 `bytes` 不是一回事。 */
   readonly written: number
@@ -253,7 +253,7 @@ export function createArtifacts(options: ArtifactsOptions): Artifacts {
     frame: (frame, plain) => {
       flush()
       frameCount += 1
-      // **帧自证的那三格从运行信息里补**（U51 第八条）：同一个提交 / 脏标记 / 截断状态
+      // **帧自证的那三格从运行信息里补**：同一个提交 / 脏标记 / 截断状态
       // 不许在两张帧上写出两个值——故只此一处取，调用方只给「只有它知道」的那几格。
       const record: FrameRecord = {
         ...frame,
@@ -363,7 +363,7 @@ function readJsonLines<T>(path: string): T[] {
 }
 
 /**
- * 一趟现场**自证的那一行**（U51 第八条）——命令行每跑完一趟都打它。
+ * 一趟现场**自证的那一行**——命令行每跑完一趟都打它。
  *
  * 三件必须一眼看得见：**哪个提交**（脏不脏）· **什么尺寸** · **有没有截断**。
  * 由头是这一条：**不能默默给一份过期的读数**——旧提交的帧、截断了的现场，

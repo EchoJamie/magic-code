@@ -45,7 +45,7 @@
  * - **上下文超限错误**——`model.error{tier:'context-limit'}`：压一次、**本轮重发**
  *   （不换模型）。只给一次机会（压完还超限＝这条会话确实塞不下了，如实停下报告）。
  *
- * 两条路都**不降级**：压不成，本轮照常走原来的上下文（B5——原文本就在，读不完也得接着读）。
+ * 两条路都**不降级**：压不成，本轮照常走原来的上下文（原文本就在，读不完也得接着读）。
  */
 
 import {
@@ -229,7 +229,7 @@ async function runTurn(
         if (event.kind === 'model.delta' && event.data.channel === 'thinking') thinking += event.data.text
         // 用量过账（压缩阈值读数）与回执偿还都在账务模块里（`onStreamEvent`：判「这次请求
         // 真回来了」并报收）；`model.error` 是本轮定论信号（不变式 ④：其后无事件）。
-        // ⚠️ 每条事件只过账一次（P0 修复：此前同一段里调了两次）。
+        // ⚠️ 每条事件只过账一次（避免同一段里重复落账）。
         accounting.onStreamEvent(event)
         if (event.kind === 'model.error') {
           errored = true

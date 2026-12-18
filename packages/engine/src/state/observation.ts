@@ -181,7 +181,7 @@ export async function query(command: Command, context: ObservationContext): Prom
     const reader = await readModelCatalog(loaded, context.magic, context.selection, context.switch, now, undefined, context.env)
     if (command.type !== 'model.list') return stamp('provider.catalog', { ...providerCatalog(reader), stamp: loaded.stamp })
     const data = modelCatalog(reader, loaded.config.models)
-    // **会话事实优先**（T2）：`sessions.model` 是这条会话最近一次真实调用的落账（真源是
+    // **会话事实优先**：`sessions.model` 是这条会话最近一次真实调用的落账（真源是
     // 「真跑过的那一次」，与状态行哲学同一条）——resume 后管理者的自答据此报**会话真实
     // 模型**（状态栏开屏即正确），而非连接级/配置级档位。protocol/endpoint 按记录的
     // 供应商现解析；档位沿用现算值（记录不存档位——档位是选择路径，不是会话事实）。

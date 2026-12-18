@@ -8,7 +8,7 @@
 
 
 /**
- * 这一格在等什么——**engine 计算**（只有 engine 知道主会话是否在等该成员；P29）。
+ * 这一格在等什么——**engine 计算**（只有 engine 知道主会话是否在等该成员）。
  * 变更随投影推送。
  */
 export type WaitClass = 'blocking' | 'advisory' | 'none'
@@ -24,7 +24,7 @@ export type QuotaClass = 'executor' | 'model' | 'input-capacity'
 export type NoticeReasonCode = 'needs-answer' | 'failed' | 'completed' | 'resource-starved' | 'needs-attention'
 
 /**
- * 阻塞态——原因 × 谁等谁 × 退出动作 × 收敛规则（P33：可退出、不无声停留）。
+ * 阻塞态——原因 × 谁等谁 × 退出动作 × 收敛规则（可退出、不无声停留）。
  * **落账本**（engine 写，重启后计时保留）；进入阻塞态写、退出清。
  *
  * ⚠️ **单槽**：`BlockedState` 一次只持一种阻塞。同一会话可能同时存在多种等待

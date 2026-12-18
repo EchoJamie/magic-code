@@ -17,7 +17,7 @@ import { needsReviewText, overflowText } from './rules.ts'
 import { RESPONSE_EVENTS } from './receipt-accounts.ts'
 import { entryLogOf, type Announcer, type LoopRuntime } from './loop-runtime.ts'
 
-// ══ 提示词材料链（边界方案 §七 B3）═══════════════════════════════════
+// ══ 提示词材料链 ════════════════════════════════════════════════════════
 
 async function withRules(runtime: LoopRuntime, signal?: AbortSignal): Promise<string> {
   return (await runtime.rules?.promptFor(runtime.systemPrompt, signal)) ?? runtime.systemPrompt
@@ -37,7 +37,7 @@ function renderPlanBlock(runtime: LoopRuntime): string | undefined {
   return `【当前计划】\n${goal}${steps}${notes}`.trimEnd()
 }
 
-// ══ 轮账务（边界方案 §七 B4 + B5）═════════════════════════════════════
+// ══ 轮账务 ══════════════════════════════════════════════════════════════
 
 /**
  * 一轮的边界账务——回执（哪些输入真进了请求）。
@@ -93,9 +93,9 @@ export function createTurnAccounting(runtime: LoopRuntime, announce: Announcer):
   }
 }
 
-// ══ 轮前闸（边界方案 §七 B1 轮前 + B2 阈值）══════════════════════════
+// ══ 轮前闸（轮前检查 + 阈值判断）════════════════════════════════════════
 
-/** 轮起的一次性前置：用量达阈值 → 压了再跑（「撞上超限要白搭一次调用」，B5）。 */
+/** 轮起的一次性前置：用量达阈值 → 压了再跑（避免撞上超限白搭一次调用）。 */
 export async function beforeTurn(runtime: LoopRuntime, signal: AbortSignal): Promise<void> {
   const compact = runtime.compact
   if (compact !== undefined && compact.needed()) {
@@ -210,7 +210,7 @@ export async function prepareModelContext(
   }
 }
 
-/** 超限处置（B2 的第二条触发路径）——`context-limit` 压一次、本轮重发（只给一次机会）。 */
+/** 超限处置（`context-limit` 触发路径）——压一次、本轮重发（只给一次机会）。 */
 export async function afterModelError(
   runtime: LoopRuntime,
   tier: ModelErrorTier | undefined,
@@ -239,7 +239,7 @@ export function admitted(runtime: LoopRuntime): boolean {
   return runtime.collaboration?.admit() === undefined
 }
 
-// ══ 工具批前闸（边界方案 §七 B1 批前 + B6 规约预查）══════════════════
+// ══ 工具批前闸（批前检查 + 规约预查）════════════════════════════════════
 
 /**
  * 一批工具调用的**批前裁决**——哪些执行、哪些扣下（含扣下的账目书写）。
@@ -276,7 +276,7 @@ export async function gateToolBatch(
   const begun: ToolBatchCall[] = []
   for (const call of calls) {
     if (signal.aborted) {
-      // **中止收口**（P0 修复）：此前迭代已放进 begun 的调用，条目已经落在台账上
+      // **中止收口**：此前迭代已放进 begun 的调用，条目已经落在台账上
       // （beginToolCall）——就此返回会让它们永远「有调用无结果」（在途语义被中止批量制造）。
       // 补一条「没跑」的结果条目配平；不发 `tool.result` 事件——`tool.call` 事件从未
       // 发出，屏上本就没有这几件在飞的东西可清。
