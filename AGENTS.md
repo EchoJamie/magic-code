@@ -13,9 +13,14 @@
 
 - 提交前跑 `bun run check:commit`（typecheck + check:imports + test:fast；pre-commit 自动执行）。
 - 合并前跑 `bun run check`（含 check:imports）；Swift／原生／打包改动加 `bun run check:macos`；发布前跑 `bun run check:all`。
-- 大范围回归（多文件、目录、全仓）**必须带 bun 原生并行参数**：`bun test --parallel <路径>`（文件级 worker，缺省按核数）——这是执行的底线，不是推荐。推荐走自带结果落盘的入口：`bun run check`（全量）/ `test:integration` / `test:e2e`，JUnit 与日志落 `.artifacts/test-results/`，失败定位先读落盘记录。不带 `--parallel` 的多文件运行属于执行错误，其结果不作为合入或合并的结论。
+- 大范围回归（多文件、目录、全仓）**必须带 bun 原生并行参数**：`bun test --parallel <路径>`（文件级 worker，缺省按核数）——这是执行的底线，不是推荐。推荐走自带结果落盘的入口：`bun run check`（全量）/ `test:fast` / `test:system` / `test:e2e` / `test:harness`，JUnit 与日志落 `.artifacts/test-results/`，失败定位先读落盘记录。不带 `--parallel` 的多文件运行属于执行错误，其结果不作为合入或合并的结论。
 - CI 只在 PR／手动触发；直接合并 `main` 时在本地补跑完整门禁。
 - 新工作树先 `bun install`；新增 workspace 包后 `bun install --force`。
+
+## 编码与注释（童子军规则）
+
+- 新增代码与触碰的热点代码**严禁写 `Uxx`／`Dxx` 等历史流水日记**；注释只写当前不变量与非显而易见的「为什么」，并顺手清理触碰区域已过时的流水注释。
+- 测试严格遵守两层红线（`rules/TESTING.md`）：层 1（`*.test.ts`）严禁真实子进程、网络/HTTP、真 PTY、`Bun.sleep` 与全栈装配；层 2 黄金 E2E（`*.e2e.test.ts`）全仓场景总计 `<= 15`。
 
 ## 安全与隔离
 
@@ -34,3 +39,8 @@
 - 显示与请求解析使用同一来源；兜底值在界面标出来源。
 - 保存／选择阶段允许先配置后校正；请求前对明确不支持的能力说明具体原因。
 - 官方支持提示表只记录已核实事实；未核实能力按兜底处理并显示来源。
+
+## 文档与自带技能同步
+
+- **`skills/magic-docs/`（及 `skills/create-skills/` 等自带技能与校验脚本）随产品需求、命令、配置与工具面变更同步维护，严禁与代码行为漂移。**
+- 改动自带技能或校验脚本时，使用零依赖脚本 `sh skills/create-skills/scripts/validate-skill.sh <技能目录>` 自检，并保持 `test/shipped-skills.test.ts` 与 `test/validate-skill.system.test.ts` 全绿。

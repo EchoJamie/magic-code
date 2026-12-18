@@ -12,8 +12,9 @@ bash scripts/macos/verify.sh
 ```
 
 - `build.sh`：typecheck、分别编译 CLI 与 Engine 并检查实际 bundle 依赖、Xcode 构建 App、Apple Development 签名与 DMG。默认 Release（当前版本线 `0.2.0`）；产物为 `.artifacts/macos/Magic Code.app`（覆盖同一路径）和 `.artifacts/macos/Magic Code-0.2.0+<YYYYMMDDHHMM>-arm64.dmg`（按构建时间戳命名，同版本串覆盖同一路径）。可通过 `MAGIC_CONFIGURATION`、`MAGIC_SIGN_IDENTITY` 指定已有构建配置和身份。使用中的包或镜像不会被覆盖。
-- `verify.sh`：签名核验、隔离 HOME 下直接运行编译版 Engine、受控模型与真实工具、客户端离开及明确停止的资源核销；存在同版 DMG 时核验镜像。不启动图形 App 或加载 launchd 任务。
+- `verify.sh`：签名核验（`codesign --verify --deep --strict`），调用 `python3 -B scripts/macos/probe.py "$APP"` 在隔离 HOME 与纯净 `PATH=/usr/bin:/bin` 下检验 `magic-cli --version --json`、`magic-cli doctor`、`magic-cli engine status`，以及编译版 Engine 受控模型与工具闭环、客户端断连保活与服务停止资源核销；存在同版 DMG 时核验镜像。不启动图形 App 或加载 launchd 任务。
 - `check.sh`：Xcode 原生测试，包含共享 wire corpus、App 状态机、独立编译 Engine、原生离线设置，以及原生窗口测试。Xcode 构建可能向 LaunchServices 登记构建包；窗口及系统验证应在当前任务授权范围内运行。
+- 两层 TS 回归与原生联动：根目录执行 `bun run test:fast`（层 1 `< 5s`）、`bun run test:system` / `bun run test:e2e`（层 2，`<= 15` E2E 场景）、`bun run test:harness`（层外替身设施）、`bun run check`（`typecheck` + `check:imports` + 层 1/层 2 全量）及 `bun run check:macos` / `bun run check:all`。
 
 构建通过命令级 `DEVELOPER_DIR` 选择 Xcode，默认 `/Applications/Xcode.app/Contents/Developer`。两份 Bun 程序内嵌运行所需模块，不依赖安装全局 Bun。`bun.lock` 与 `patches/undici@7.29.1.patch` 固定网络依赖及 Bun 流取消修复。仅两份 Bun 程序带 JIT entitlement。Apple Development 签名和镜像核验不代表 Developer ID 公证发行。
 
@@ -35,7 +36,7 @@ bash scripts/macos/verify.sh
 - launchd 任务加载到 `gui/<uid>`，plist 位于用户私有 runtime 目录，不放入自动加载的 LaunchAgents。`KeepAlive.SuccessfulExit=false` 恢复异常退出；正常停止返回 0。任务参数固定包来源、所选父目录和生命周期身份，不保存 TUI 环境。
 - Engine 使用 `serve` 启动，持有发现发布、一个记录库连接、进程内 Agent 异步实例与工具归属。Agent 不对应独立 executor 进程。工具通过统一启动屏障，在 PID／启动时间和持久归属登记完成后执行。
 - Engine 自己发布 `~/Library/Application Support/Magic Code/runtime/host.json`。残留文件不等于在线；状态以实际进程与握手为准。App 退出不删除发现、不关闭 Engine。`native.stop` 停具体工作，`native.engine.stop` 停整个 Engine，均核对目标身份。
-- 正常工作入口自动启动未运行的 Engine；`magic --settings` 直接打开本地设置，不连接或启动 Engine，即使 Engine 未安装也可编辑。`magic engine status`、刷新、重连及设置专用入口只查询。公开 CLI 控制为 `magic engine status|start|stop`；明确停止命令直接执行，不再追加终端确认。
+- 正常工作入口自动启动未运行的 Engine；图形端可在 App 中打开设置窗口，终端内通过 `/config` 打开设置或运行 `magic cluster`，离线配置与技能体检使用 `magic doctor`。`magic engine status`、刷新、重连及诊断入口只查询不启执行者。公开 CLI 控制为 `magic engine status|start|stop`；明确停止命令直接执行，不再追加终端确认。
 - 全范围停止关闭准入、取消各 Agent 并收妥工具后才成功。失联时短控制先移除系统任务，再复用 TS 资源回收。停止发起者离开不挂断该操作。重启只核旧资源与中断状态，不自动续跑。
 - TUI 首次提交／明确继续携带其启动时继承的环境与 cwd。正在运行的工作及成员共享不可变环境与专属网络连接；接回不替换环境，完成后继续可用新环境，工作区与数据实例保持原归属。
 
@@ -45,7 +46,7 @@ bash scripts/macos/verify.sh
 
 长期窗口可见时，`LongLivedWindows` 将 App 切换为 `.regular`，提供 Dock 与 Cmd+Tab；全部关闭后返回菜单栏 `.accessory`。瞬时菜单面板不改变此策略。已有工作展示／复制固定工作区与数据实例的 `magic resume ID`，不自动开终端或继续工作；菜单栏面板不提供终端启动入口，会话窗口保留“复制接回命令”，由用户在所选终端执行。
 
-Engine 与 CLI 共用 `@magic/config`；App 通过 Swift 文件 API 直接读取、校验和保存同一份配置，不依赖 CLI 或 Engine、不打开业务记录库。两端使用相同的规范化文件锁、元数据指纹与原子保存协议，旧草稿拒绝覆盖。供应商静态资料在构建时生成 App 资源，列表刷新由原生 URLSession 执行；没有 settings helper。保存结果与运行采用分别呈现。实例切换在旧 Engine 内核实无责任并关闭准入，再停止、移除旧任务、提交选择；原先已停止则保持停止，提交后新启动失败保留新选择。
+Engine 与 CLI 共用 `@magic/protocol`（配置 Schema）与 `@magic/engine`（规范化文件锁、元数据指纹与原子保存）；App 通过 Swift 文件 API 直接读取、校验和保存同一份配置，不依赖 CLI 或 Engine、不打开业务记录库。两端使用相同的锁定与原子保存协议，旧草稿拒绝覆盖。供应商静态资料在构建时生成 App 资源，列表刷新由原生 URLSession 执行；没有 settings helper。保存结果与运行采用分别呈现。实例切换在旧 Engine 内核实无责任并关闭准入，再停止、移除旧任务、提交选择；原先已停止则保持停止，提交后新启动失败保留新选择。
 
 Engine 保存提醒事项与未读事实，只有在线 App 投递系统通知。每次连接的首次快照只建立水位，不补发离线事项；断连取消尚未提交的合并批次。提醒偏好、系统权限、TUI 绑定抑制和送达／已读分离仍生效。 在前台打开会话详情即确认对应提醒已读，不要求展开历史；终端接回在历史成功显示并呈现提醒后确认已读。查看与已读不会批准操作或继续执行。状态栏分别显示“结果待查看”和“终端已连接”，分组随当前状态更新。
 
@@ -60,7 +61,7 @@ python3 -B scripts/macos/engine-system.py --run /private/tmp/magic-system-test-.
 python3 -B scripts/macos/verify.py '/path/to/Debug/Magic Code.app'
 ```
 
-`components-probe.py <App> [--legacy-app <旧 App>]` 在临时用户根验证三种安装组合、运行实例复用、删除 App 后脚本执行与接回、按组件升级卸载和已签名旧安装转换；它加载独立 launchd 任务。
+`scripts/macos/probe.py <App>` 是打包二进制统一探针（由 `verify.sh` 调用）：在隔离临时根与纯净 `PATH=/usr/bin:/bin` 下检验 `magic-cli --version --json`、`magic-cli doctor`、`magic-cli engine status`，以及编译版 Engine Socket 闭环、受控模型与工具执行、客户端断连保活和整个工作进程组回收。
 
 `engine-system.py` 检查并发 CLI 启动、异常恢复、旧代请求、非默认实例与可识别启动错误；`verify.py` 检查 App 退出／强杀不停止 Engine、重开复用同代，以及明确停止。`idle-probe.py` 检查真实 App 与独立 Engine 的空闲活动。
 
@@ -68,4 +69,4 @@ python3 -B scripts/macos/verify.py '/path/to/Debug/Magic Code.app'
 
 ## Wire
 
-TS 权威定义在 `packages/contracts/src/conversation/native.ts`；Swift 与 TS 共用 `tests/fixtures/native-wire/*.json`。合法样本保持形状，非法字段及未知变体拒绝。当前 family 为 `NativeRequest`、`NativeResponse`、`HostDiscovery`、`SettingsRequest`、`SettingsResult`；不保留旧 App 宿主生命协议。
+TS 权威定义在 `packages/protocol/src/conversation/native.ts`；Swift 与 TS 共用 `tests/fixtures/native-wire/*.json`。合法样本保持形状，非法字段及未知变体拒绝。当前 family 为 `NativeRequest`、`NativeResponse`、`HostDiscovery`、`SettingsRequest`、`SettingsResult`；不保留旧 App 宿主生命协议。

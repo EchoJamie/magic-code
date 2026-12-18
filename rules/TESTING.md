@@ -36,20 +36,27 @@
 
 ## 3. 按真实依赖分层，按功能命名
 
-| 类型 | 位置与命名 | 适用边界 |
+Magic Code 测试采用**两层体系 + 层外设施自测**：层 1 为高速进程内回归（`< 5s`），层 2 为包/应用级真实 OS 边界（`*.system.test.ts`）与全链路黄金端到端（`*.e2e.test.ts`，全仓总场景 `<= 15`），层外为替身与驱动设施自测（`*.harness.test.ts`）。
+
+| 层级与类型 | 位置与命名 | 适用边界与红线 |
 | --- | --- | --- |
-| 快速回归 | `packages/<层>/<包>/test/<功能>.test.ts` 或 `apps/<app>/test/<功能>.test.ts`；仓库约束放在 `test/` | 纯逻辑、契约、状态机、组件渲染，以及廉价、确定的隔离文件或数据库操作 |
-| 集成回归 | `<功能>.integration.test.ts` | 真实子进程、socket、HTTP、协议、并发和资源生命周期；包括这些测试设施本身的验证 |
-| 端到端回归 | `<功能>.e2e.test.ts` | 从真实 CLI、Engine、PTY 等入口执行产品流程，验证多层接线与用户行为 |
+| 层 1 · 快速回归 | `packages/<包>/test/<功能>.test.ts(x)`、`apps/<app>/test/<功能>.test.ts(x)`；仓库守护放在 `test/` | 纯逻辑、契约、单包状态机、组件渲染，以及廉价、确定的隔离临时文件或内存/本地 SQLite 操作。**硬红线**：禁止真实子进程、网络/HTTP、真 PTY 与 `Bun.sleep`（允许 `setTimeout` 用于假时钟/微任务/TUI 短定时器），**严禁通过全栈 `assemble()` + `runTui()` 组装产品链充当快测** |
+| 层 2 · 系统边界 | `<功能>.system.test.ts(x)` | 包级与应用级真实 OS 物理边界：真实子进程、Socket、HTTP/SSE、PTY、MCP 外部进程、进程组回收、文件锁与生命周期验证 |
+| 层 2 · 黄金端到端 | `<功能>.e2e.test.ts(x)` | 从真实 CLI、Engine、PTY 等入口执行产品黄金流程，验证跨进程接线与用户行为；**全仓 `*.e2e.test.*` 的 `test()` 总场景数 `<= 15`** |
+| 层外 · 夹具与设施 | `<功能>.harness.test.ts(x)` 或 `test/faux/test/*.harness.test.ts` | 测试替身包与 PTY/模型驱动设施自身的验证；由 `bun run test:harness` 单独执行，不进入默认 `bun run test` / `bun run check` |
 | macOS 原生验证 | 沿用 `apps/macos/` 现有测试与 `scripts/macos/` 入口 | Swift/AppKit、原生协议、编译组件和打包检查，见 [macOS 说明](../apps/macos/README.md) |
-| 辅助检查 | `apps/cli/scripts/verify/<功能>.ts` 或 `packages/<层>/<包>/scripts/verify/<功能>.ts` | 人工查看画面、交互录制、专项诊断；不由 `bun test` 自动运行 |
-| 性能测量 | `apps/cli/scripts/bench-<指标>.ts` 或 `packages/<层>/<包>/scripts/bench-<指标>.ts` | 启动、首 token、渲染等测量；与正确性回归分开 |
+| 辅助检查 | `apps/cli/scripts/verify/<功能>.ts` 或 `packages/<包>/scripts/verify/<功能>.ts` | 人工查看画面、交互录制、专项诊断；不由 `bun test` 自动运行 |
+| 性能测量 | `apps/cli/scripts/bench-*.ts` 或 `packages/<包>/scripts/bench-*.ts` | 启动、首 token、渲染等测量；与正确性回归分开 |
 
-分层依据是用例实际经过的边界，不是文件原名、用例数量或某一次耗时。进程内的装配测试不必因为涉及多个模块就升为集成测试；真实进程测试按真实边界保留在集成层。混合文件只在确有不同依赖边界时拆分，保持业务包归属。
+**分层与封堵红线**（由 [test/scaffold.test.ts](../test/scaffold.test.ts) AST 与文件名守卫强制执行）：
 
-文件名描述能力，例如 `model-selection.test.ts`、`input-delivery.integration.test.ts`、`session-management.ts`。`describe` / `test` 标题描述场景和预期，例如“恢复会话后保留草稿，另行发送才提交”。不以任务编号、日期、整改批次或“最终验收”命名。注释解释必要的约束与同步条件，不记录操作流水。
+- **禁止旧命名与双后缀**：全仓禁止存在任何 `*.integration.test.*` 或双后缀测试文件（如 `*.e2e.integration.test.ts`、`*.system.e2e.test.ts`）。
+- **层 1 硬禁真实 I/O 边界**：所有层 1 文件（`*.test.ts` / `*.test.tsx`，排除 `*.system.*` / `*.e2e.*` / `*.harness.*` 及 `test/faux/`）严禁导入 `node:child_process` / `child_process`、`node:net` / `net`、`node:http` / `http`、`node:https` / `https` 或真 PTY/模型服务器夹具（`apps/cli/test/ui/{driver,fixture,sandbox}` 等），严禁调用 `Bun.spawn`、`Bun.spawnSync`、`Bun.serve`、`Bun.listen`、`Bun.connect`、`Bun.sleep`、`Bun.sleepSync`。
+- **封死全栈装配进 `test:fast`**：层 1 单测只测对应包/模块的窄边界与协议契约；需要全栈 `assemble()` + `runTui()` 或多进程协同的场景必须下沉为单包单元断言或保留在层 2（`*.system.test.ts` / `*.e2e.test.ts`），不得在 `test:fast` 里靠全栈装配模拟端到端。
 
-新增或搬移文件时，核对导入、脚本命令、文档引用和类型检查范围。集成与端到端测试由 `scripts/test-layer.ts` 在 `test/`、`packages/`、`apps/` 下按后缀收集；新增目录时确认落在这些根内。
+分层依据是用例实际经过的边界，不是文件原名、用例数量或某一次耗时。文件名描述能力，例如 `model-selection.test.ts`、`input-delivery.system.test.ts`、`session-management.ts`。`describe` / `test` 标题描述场景和预期，例如“恢复会话后保留草稿，另行发送才提交”。不以任务编号、日期、整改批次或 `Uxx`/`Dxx` 流水命名；注释只解释当前不变量与非显而易见的“为什么”。
+
+新增或搬移文件时，核对导入、脚本命令、文档引用和类型检查范围。各层测试由 [scripts/test-layer.ts](../scripts/test-layer.ts) 在 `test/`、`packages/`、`apps/` 下统一收集。
 
 ## 4. 提交门禁与完整回归各负其责
 
@@ -57,21 +64,24 @@
 
 | 命令或入口 | 检查范围 |
 | --- | --- |
-| `bun test <测试文件>` | 开发中的定向验证；集成与端到端文件同样可单独运行 |
-| `bun run test:fast` | 排除集成和端到端文件的快速回归 |
-| `bun run test:integration` / `bun run test:e2e` | 各自层级的回归 |
-| `bun run check:commit` | 当前工作区的类型检查、导入分层检查与快速回归 |
-| `bun run check:imports` | 导入方向、层边界与包表守护；不跑测试 |
+| `bun test <测试文件>` | 开发中的定向验证；`system`、`e2e` 与 `harness` 文件同样可单独运行 |
+| `bun run test:fast` | 层 1 快速回归（排除 `*.system.test.*`、`*.e2e.test.*`、`*.harness.test.*` 与 `test/faux/`，全仓目标 `< 5s`） |
+| `bun run test:system` | 层 2 包/应用级真实 OS 系统边界回归 |
+| `bun run test:e2e` | 层 2 全链路黄金端到端回归（全仓 `<= 15` 场景） |
+| `bun run test:harness` | 层外测试替身与驱动设施自测（不进默认 `test` / `check`） |
+| `bun run test` | 层 1 + 层 2 全部产品回归（`fast + system + e2e`，不含 `harness`） |
+| `bun run check:commit` | 当前工作区的类型检查、导入与红线检查、层 1 快速回归 |
+| `bun run check:imports` | 5 包 + 2 TS App + `test/faux` 单向 DAG、`@magic/protocol` 纯净性、写入边界与两层测试红线守护（`test/scaffold.test.ts`）；不跑其他测试 |
 | Git pre-commit | **暂存快照**的依赖安装与 `check:commit`，不是工作区的重复检查 |
-| `bun run check` | 类型检查、导入分层检查与全部 TypeScript 测试 |
-| `bun run check:macos` | 重建包、原生测试与编译组件验证 |
+| `bun run check` | 类型检查、导入与红线检查、层 1 + 层 2 全部 TypeScript 测试 |
+| `bun run check:macos` | 重建包、原生测试与 `probe.py` 打包组件检查 |
 | `bun run check:all` | TypeScript 与 macOS 两侧完整检查 |
 
-测试以**文件级并行 worker** 运行（`--parallel`，见 `package.json` 的 `test` / `test:fast`）；`check` / `check:commit` 经由同一入口继承。**默认预算按层给**：快速层用 bun 缺省 5s（进程内用例够用）；全量运行与集成/端到端层 `--timeout=60000`——真实进程（引擎、PTY、Git）的启动风暴不进断言窗口，步级等待自负责归因。每次运行的结果由 [test-record.sh](../scripts/test-record.sh) 双份落盘到 `.artifacts/test-results/`：结构化 JUnit（含失败消息与堆栈）与全文日志，`last-<套件>.*` 固定名指向最近一次，滚动保留 30 份。**失败定位先读结果文件**（事后可查，不依赖重跑）；这些文件在忽略目录内，不进提交。
+测试经由 [scripts/test-layer.ts](../scripts/test-layer.ts) 收集后以**文件级并行 worker** 运行（`--parallel`）；`check` / `check:commit` 经由同一入口继承。**默认预算按层给**：层 1（`test:fast`）使用 bun 缺省 5s（进程内用例够用）；`system` / `e2e` / `harness` 与全量 `test` 使用 `--timeout=60000`——真实进程（引擎、PTY、Git）的启动风暴不进断言窗口，步级等待自负责归因。每次运行的结果由 [test-record.sh](../scripts/test-record.sh) 双份落盘到 `.artifacts/test-results/`：结构化 JUnit（含失败消息与堆栈）与全文日志，`last-<套件>.*` 固定名指向最近一次，滚动保留 30 份。**失败定位先读结果文件**（事后可查，不依赖重跑）；这些文件在忽略目录内，不进提交。
 
 开发时先运行与改动有关的用例，必要检查通过后再扩大范围。代码合并前运行完整 TypeScript 回归；原生、协议或打包变更还须完成相应 macOS 检查。PR 工作流保留完整 TypeScript 与 macOS 检查。仅修改文档时检查内容、链接和差异，不重复执行无关的全量测试。
 
-pre-commit 从 Git 暂存区生成独立快照，执行 `bun install --offline --frozen-lockfile --ignore-scripts`，再运行快速门禁。快照中的 workspace 依赖指向快照本身；链接工作区 `node_modules` 会让未暂存的修复掩盖暂存版本的错误。[门禁回归](../test/pre-commit.integration.test.ts) 验证这条隔离边界。
+pre-commit 从 Git 暂存区生成独立快照，执行 `bun install --offline --frozen-lockfile --ignore-scripts`，再运行快速门禁。快照中的 workspace 依赖指向快照本身；链接工作区 `node_modules` 会让未暂存的修复掩盖暂存版本的错误。[门禁回归](../test/pre-commit.system.test.ts) 验证这条隔离边界。
 
 门禁失败时区分测试失败、暂存内容不完整、依赖与锁文件不一致、离线缓存缺失。工作区与暂存版本分别核对。按实际原因修正后重跑；测试增删按第 8 节维护规则处理。
 
@@ -85,7 +95,7 @@ pre-commit 从 Git 暂存区生成独立快照，执行 `bun install --offline -
 - 竞态用例应控制同一会话或同一对象上的交错，例如发起请求后切换会话，再释放旧响应。两个独立对象各自通过不能证明迟到响应不会串会话。
 - 调整超时前确认原时间预算不足且等待目标正确。
 
-例如，[咨询边界测试](../apps/cli/test/consultation-boundaries.integration.test.ts) 暂停顾问响应，等待入口完成独立动作后的下一次请求，再同时检查顾问尚未完成和文件正文确已写入。它验证的是执行顺序与实际副作用。
+例如，在协作咨询边界用例中暂停顾问响应，等待入口完成独立动作后的下一次请求，再同时检查顾问尚未完成和文件正文确已写入。它验证的是执行顺序与实际副作用。
 
 终端测试应等待目标区域的真实状态，断言不依赖通用提示文字或历史记录中的同名文本。只有文案、布局本身属于契约时才逐字或逐行断言；快照保持必要范围，并排除无关的时间、随机路径等波动。
 
@@ -95,7 +105,7 @@ pre-commit 从 Git 暂存区生成独立快照，执行 `bun install --offline -
 
 共用夹具留在 `test/`，辅助脚本复用它们。仅由一个辅助脚本使用的夹具与该脚本放在一起。测试可以引入无顶层执行副作用的辅助函数；业务结果由自动断言判定，人工检查入口用于观察。生产代码不依赖测试夹具或辅助脚本。
 
-优先使用已有设施，例如 [应用装配夹具](../apps/cli/test/support.ts)、[协作运行夹具](../apps/cli/test/run-collaboration-fixture.ts) 和 [UI 驱动](../apps/cli/test/ui/driver.ts)。跨用例抽取应有真实复用点与清楚的资源归属，不为少量重复增加通用测试框架。
+优先使用共用测试替身 [Faux 替身包](../test/faux/src/index.ts)（`@magic/faux`）或各包 `test/support/`；层 2 端到端与 `bun run ui` 复用 [UI 驱动](../apps/cli/test/ui/driver.ts) 与 [UI 沙箱](../apps/cli/test/ui/sandbox.ts)（严禁在层 1 用例中引入）。跨用例抽取应有真实复用点与清楚的资源归属，不为少量重复增加通用测试框架。
 
 - 使用独立临时目录、合成配置和本地受控模型。隔离工作区、HOME、Magic 数据与发现路径；清理会将测试导向用户实例或真实供应商的继承环境。可复用 [UI 沙箱](../apps/cli/test/ui/sandbox.ts)。
 - 夹具必须满足当前有效契约。例如接回历史会话时，保存该会话所需的模型组合。

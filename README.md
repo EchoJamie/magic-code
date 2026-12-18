@@ -17,9 +17,9 @@ bun run build:engine             # 仅 Engine 安装包
 
 终端或 Engine 安装包解压后运行 `./install.sh`；App 完整安装在首次打开时通过同一安装入口补齐 CLI 与 Engine。组件独立安装到 `~/Library/Application Support/Magic Code/components/`，`~/.local/bin/magic` 指向独立 CLI，删除 App 不影响终端与 Engine。安装时核对组件身份、版本与协议（`0.2.0` / 协议 `4`），已有同版同协议组件直接复用，外来文件不覆盖，Engine 升级需明确选择并先安全停止；运行时跨组件与跨节点连接统一按原生协议号判定兼容。详细路径、修复、升级和按组件卸载见 [macOS 说明](apps/macos/README.md)。
 
-所选基础路径下的 `.magic` 共同保存配置、记录、blob、授权、日志、缓存与 Magic 用户技能；Engine 自有的 `engine.json` 保存默认目标。显式 `MAGIC_HOME` 与当前运行实例不一致会拒绝连接，切换须核实原实例无在途责任。握手、状态汇总与历史查看均不标读、不起执行者。App 原生直接读写配置；CLI 与 Engine 共用 `@magic/config`。`magic --settings` 可在 Engine 未安装或停止时打开本地设置。
+所选基础路径下的 `.magic` 共同保存配置、记录、blob、授权、日志、缓存与 Magic 用户技能；Engine 自有的 `engine.json` 保存默认目标。显式 `MAGIC_HOME` 与当前运行实例不一致会拒绝连接，切换须核实原实例无在途责任。握手、状态汇总与历史查看均不标读、不起执行者。App 原生直接读写配置；CLI 与 Engine 共用 `@magic/protocol` 配置 Schema（状态加载与文件锁落在 `@magic/engine`）。终端内通过 `/config` 打开设置，离线配置与技能体检使用 `magic doctor`。
 
-测试副本使用独立 bundle 身份、发现目录与隔离数据目录，不进入用户实例。`bun run check` 执行类型检查、导入分层检查与全部 TS 测试；`bun run check:macos` 重建签名包、运行 Swift 测试及编译组件的隔离模型／工具检查；`bun run check:all` 执行两侧检查。默认检查不弹系统通知、不启用登录项、不安装用户命令链接。构建使用 Apple Development 签名；Developer ID 公证发行是另一个交付边界。
+测试副本使用独立 bundle 身份、发现目录与隔离数据目录，不进入用户实例。`bun run check` 执行类型检查、导入与测试红线检查（`check:imports`）与全部层 1/层 2 TS 测试；`bun run check:macos` 重建签名包、运行 Swift 测试及 `scripts/macos/probe.py` 打包二进制检查；`bun run check:all` 执行两侧检查。默认检查不弹系统通知、不启用登录项、不安装用户命令链接。构建使用 Apple Development 签名；Developer ID 公证发行是另一个交付边界。
 
 ## 调试模式与日志
 
@@ -30,50 +30,42 @@ magic --debug --log-level debug
 magic --no-debug --log-level info
 ```
 
-App 可执行文件同样接受这些参数。显式参数保存当前实例 `config.json` 的 `debugMode` / `logLevel`，无参数沿用保存值；与 `--check` 不能组合。调试模式不改变数据、凭据、工作区或操作权限，Release 同样支持。
+App 可执行文件同样接受这些参数。显式参数保存当前实例 `config.json` 的 `debugMode` / `logLevel`，无参数沿用保存值。调试模式不改变数据、凭据、工作区或操作权限，Release 同样支持。
 
 日志写入所选 `.magic` 目录下的 `logs/`，设置中可复制路径或在 Finder 打开。App、管理者和执行者各写 JSONL 文件，等级为 `error / warn / info / debug / trace`。只记录结构化事件和已有标识，不复制凭据、对话或工具正文。单文件 10 MiB，目录保留目标 100 MiB，活动文件优先保留；退出排空最多等待两秒。
 
 ## 开发
 
 - **研发规则**：分支、合并与提交见 `rules/分支维护与研发流程.md`；测试分层与门禁见 `rules/TESTING.md`；代理常驻约束见 `AGENTS.md`。
-- **规划材料**（外部）：Obsidian「Magic」工作区 · `Magic Code/`——`进度跟踪/当前基线.md`（代码基线与已知缺口）· `进度跟踪/需求设计.base`（在途视图）· `需求设计/`（U/D 正文）· `现状/latest/`（按功能维护的当前行为）。
+- **规划材料**（外部）：Obsidian「Magic」工作区 · `Magic Code/`——`进度跟踪/当前基线.md`（代码基线与已知缺口）· `进度跟踪/需求设计.base`（在途视图）· `需求设计/`（设计正文）· `现状/latest/`（按功能维护的当前行为）。
 - **工作分解**：单元 · 契约 · 并行切分 · 集成顺序——开发以此为基准。
 - **`playground/`**：试跑区——给 Agent 练手的临时目录，内容不入库。
 
 ## 仓库结构
 
-Bun workspaces 分包：应用入口、装配层、引擎宿主、客户端、运行时域与测试层。
+Bun workspaces 采用 **5 包 + 2 TS App + 原生客户端 + `test/faux`**：
 
-包间只经**契约**交互——共享语言、跨域端口与 wire 编解码落在 `packages/contracts/`。
-依赖方向按 `test/scaffold.test.ts` 的包表：域包 → contracts；外壳 → contracts；应用层与装配根按包表跨域；`faux` 只依赖 contracts。越界由 `bun run check:imports` 拦截。
+包间只经**协议契约**交互——纯 Wire 编解码、配置 Schema 与共享值类型落在 `packages/protocol/`（`@magic/protocol`，零业务、零 I/O、零运行时依赖）。
+依赖方向按 `test/scaffold.test.ts` 的单向 DAG：`@magic/agent-core` 与 `@magic/tui` 各自仅依赖 `@magic/protocol`；`@magic/coding` 与 `@magic/engine` 依赖 `@magic/protocol` 与 `@magic/agent-core`（`@magic/engine` 严禁依赖 `@magic/coding` 或 `@magic/tui`）；`@magic/engine-app` 组合 `@magic/coding` 注入 `@magic/engine`；`@magic/cli` 生产面仅依赖 `@magic/protocol` 与 `@magic/tui`；`test/faux` 为非域测试替身。越界由 `bun run check:imports` 拦截。
 
 | 包 | 职责 |
 | --- | --- |
-| `apps/cli` | CLI 入口、TUI 接线、设置与脚本 |
-| `apps/engine` | Engine 进程入口与组件安装 |
+| `apps/cli` | 极薄 CLI 入口、终端重连与 `magic` 命令（生产面仅 `@magic/protocol` + `@magic/tui`） |
+| `apps/engine` | `@magic/engine-app`：Engine 进程入口、`magic-engine` CLI、组件安装与 `doctor`（装配 `@magic/coding`） |
 | `apps/macos` | SwiftUI/AppKit 客户端、状态栏、通知、Terminal 与设置 |
-| `packages/assembly` | 装配根——会话链、模型配置、后台会话与协作边界 |
-| `packages/contracts` | 共享语言、跨域端口与原生 wire 编解码；零运行时依赖 |
-| `packages/client/shell` | TUI 外壳与各显示板；只认契约 |
-| `packages/client/transport` | 控制面传输与 hub |
-| `packages/client/local-capabilities` | 客户端本地能力（剪贴板等） |
-| `packages/engine/data` | 记录与数据服务——库、schema、ledger、runs（**写权唯一**） |
-| `packages/engine/host` | Engine 宿主——manager、run-store、设置、观察与 native server |
-| `packages/engine/state` | 配置状态——修订、订阅、锁、指纹与原子保存 |
-| `packages/runtime/conversation` | 对话域——主循环、上下文、提示词与整理 |
-| `packages/runtime/model` | 模型域——供应商适配、协议与 Models.dev |
-| `packages/runtime/resources` | 执行域——沙箱、工作区、后台命令与规约来源 |
-| `packages/runtime/tools` | 工具域——机制、注册、分发与权限闸门 |
-| `packages/runtime/mcp` | MCP 接入与工具桥 |
-| `test/faux` | **测试层 · 非域**——Faux Provider ＋ 共享测试替身 |
+| `packages/protocol` | `@magic/protocol`：跨端 Wire 编解码、配置/偏好 Schema 与共享值类型；零 I/O、零运行时依赖 |
+| `packages/agent-core` | `@magic/agent-core`：通用 Agent 底座——模型适配、MCP 接入、对话循环、工具运行时、记忆笔记与协作编排 |
+| `packages/coding` | `@magic/coding`：编程域扩展——文件/搜索/命令/worktree/后台工具、沙箱、权限闸门与规约材料 |
+| `packages/engine` | `@magic/engine`：守护进程宿主——manager、runs、配置状态、控制面传输、记录库（`bun:sqlite` 与 `blobs/` 写权唯一）与异步装配 |
+| `packages/tui` | `@magic/tui`：终端界面外壳、渲染、交互面板与本地诊断/IPC 连接 |
+| `test/faux` | `@magic/faux`：**测试层 · 非域**——Faux Provider、共享测试替身与 `attachShell` 等夹具 |
 
 仓库级研发文档：
 
 | 路径 | 职责 |
 | --- | --- |
 | `rules/分支维护与研发流程.md` | 分支模型、版本线、合并与提交规则 |
-| `rules/TESTING.md` | 测试分层、门禁与夹具规范 |
+| `rules/TESTING.md` | 两层测试体系、门禁与夹具规范 |
 | `AGENTS.md` | 代理常驻约束（高频、精炼） |
 
 ## 常用命令
@@ -83,33 +75,31 @@ bun install                     # 装依赖（prepare 顺带配置 git 钩子）
 
 # 产品路径
 magic                           # 连接选定 Engine，打开交互界面
-magic --settings                # 只打开本地设置，不启动 Engine
-magic engine status|start|stop   # 查询、启动或明确停止 Engine
+magic doctor                    # 离线只读检查配置、工作区、规约、技能与外部工具状态（支持 --workspace / --json）
+magic cluster                   # 打开引擎集群互联管理视图（支持 --home / --parent）
+magic engine status|start|stop  # 查询、启动或明确停止 Engine
 magic -h                        # 显示帮助（也可用 magic --help 或 magic help）
-magic resume <id>            # 只读接回已有会话（id 见 /resume），明确输入后继续
-magic --model <选择>             # default / cantrip / spell / arcane
+magic resume <id>               # 只读接回已有会话（id 见 /resume），明确输入后继续
+magic --model <选择>            # cantrip / spell / arcane
 
-# 下面两条不是日常用法
-magic --check                   # 离线只读检查配置与路径，不启动 App、模型或工具
-magic --script <文件>           # 连接同一 Engine 跑脚本，打印事件轨迹（JSONL）与摘要
-
-# 开发
-bun run check:commit            # 提交门禁：typecheck + 快速回归
-bun run check                   # 合并回归：typecheck + 全部 TS 测试
+# 开发（两层测试体系 + 层外 harness）
+bun run check:commit            # 提交门禁：typecheck + check:imports + test:fast
+bun run check                   # 合并回归：typecheck + check:imports + test（层 1 + 层 2）
 bun run typecheck
-bun run test:fast               # 纯逻辑、契约、组件与廉价隔离 I/O
-bun run test:integration        # 真实进程、协议与生命周期
-bun run test:e2e                # 真实 CLI / Engine / PTY 全链路
-bun run test                    # 全部 TS 测试
+bun run test:fast               # 层 1：纯逻辑、契约、组件与廉价隔离 I/O（< 5s）
+bun run test:system             # 层 2：包/应用级真实 OS 边界（子进程、Socket、HTTP、PTY）
+bun run test:e2e                # 层 2：黄金端到端全链路（<= 15 场景）
+bun run test:harness            # 层外：测试替身与驱动设施自测（不进默认 test / check）
+bun run test                    # 层 1 + 层 2 全部产品回归（fast + system + e2e）
 
 # 界面验收（研发设施，不是产品命令）
 bun run ui --help               # 它是什么、四条子命令怎么跑
-bun run ui script <步骤文件>     # **要有一段自己的交互、想看屏** ⇒ 这条
+bun run ui script <步骤文件>    # **要有一段自己的交互、想看屏** ⇒ 这条
 ```
 
 ### 测试与辅助脚本
 
-新增、修改或清理测试前，参照 [测试开发指南](rules/TESTING.md)：按行为选择测试层级，区分快速提交门禁与完整回归，复用夹具，并同步维护辅助脚本与产物清理。自动测试位于 `packages/**/test/` 与 `apps/*/test/`，人工检查位于 `apps/cli/scripts/verify/`，性能测量位于 `apps/cli/scripts/bench-*.ts`。
+新增、修改或清理测试前，参照 [测试开发指南](rules/TESTING.md)：按行为选择两层归属，区分快速提交门禁与完整回归，复用 `@magic/faux` 等夹具，并同步维护辅助脚本与产物清理。自动测试位于 `packages/*/test/`、`apps/*/test/` 与 `test/`，人工检查位于 `apps/cli/scripts/verify/` 与 `packages/tui/scripts/verify/`，性能测量位于 `apps/cli/scripts/bench-*.ts`。
 
 ### 界面验收工具（`bun run ui`）
 
@@ -119,7 +109,7 @@ bun run ui script <步骤文件>     # **要有一段自己的交互、想看屏
 按键**经真 PTY** 送进去、屏上的字**从写出的字节里读**（`@xterm/headless`）——模型那头是
 环回夹具（合成假 key，一个付费请求都不发），每一次运行一套隔离的 HOME / 库 / 工作区。
 
-**四条子命令，§要哪半取哪半**：
+**四条子命令，要哪半取哪半**：
 
 | 命令 | 给什么 |
 | --- | --- |
@@ -140,19 +130,19 @@ bun run ui script <步骤文件>     # **要有一段自己的交互、想看屏
 每次运行的现场（`run.json` · `steps.ndjson` · `raw.bin` · `frames/` · `viewer.html`）
 落在 `.ui-runs/`（已忽略入库）。
 
-### 换模型（阶段 2）
+### 换模型
 
-**开局**——`--model default|cantrip|spell|arcane` 选择已配置来源，缺省使用 Default。
+**开局**——`--model cantrip|spell|arcane` 选择已配置档位，缺省使用配置中的 `defaultTier`（默认 `cantrip`）。
 
-**工作中**——`/model` 分别显示默认模型 Default、模型档位 Cantrip / Spell / Arcane、当前对象的模型选择和独立思考等级。实际供应商与型号只在映射编辑层选择。首次“使用此模型开始”设置 Default 并填充尚未配置的三档；日后修改各项互不连改，保存配置不切换已有 Agent。
+**工作中**——`/model` 分别显示当前开局默认档位（`defaultTier`）、三档模型映射 Cantrip / Spell / Arcane、当前对象的模型选择和独立思考等级。实际供应商与型号只在映射编辑层选择。首次接入时按配置向导设置档位映射；日后修改各项互不连改，保存配置不切换已有 Agent。
 
 配置示例（密钥也可来自 `MAGIC_DEEPSEEK_API_KEY`）：
 
 ```json
 {
   "providers": { "deepseek": { "vendor": "deepseek" } },
+  "defaultTier": "cantrip",
   "models": {
-    "default": { "provider": "deepseek", "model": "deepseek-chat" },
     "cantrip": { "provider": "deepseek", "model": "deepseek-chat" },
     "spell": { "provider": "deepseek", "model": "deepseek-reasoner" },
     "arcane": { "provider": "deepseek", "model": "deepseek-reasoner" }
@@ -160,18 +150,18 @@ bun run ui script <步骤文件>     # **要有一段自己的交互、想看屏
 }
 ```
 
-执行选择只接受小写标识；`--provider` 与原始型号均拒绝。思考偏好仅归 Agent/角色选择，型号覆盖不再保存 `reasoning` 默认。型号的容量/能力覆盖位于 `providers.<连接>.modelOverrides.<型号>`。网页提炼与压缩独立使用 Cantrip，关闭思考且无工具；失败保留原始记录并报告实际原因。
+执行选择只接受小写标识（`cantrip` / `spell` / `arcane`）；`--provider` 与原始型号均拒绝。思考偏好仅归 Agent/角色选择，型号覆盖不再保存 `reasoning` 默认。型号的容量/能力覆盖位于 `providers.<连接>.modelOverrides.<型号>`。网页提炼与压缩独立使用 Cantrip，关闭思考且无工具；失败保留原始记录并报告实际原因。
 
 模型规格按用户覆盖、供应商接口、Models.dev 的次序逐项取值；渠道与精确型号均须匹配，缺项保持未知。Models.dev 资料保存在当前 Magic 基础路径的 `cache/models.dev.json`，有效期 1 小时，使用时从文件解析并按需更新；设置页和 `/model` 的刷新入口可立即更新资料。刷新失败保留旧缓存，目录中的型号不会自动加入供应商列表。
 
 **自定义渠道的型号名对不上公共目录时**（渠道常把 model 改成自己的写法）：在「型号规格与覆盖」里按名字检索 Models.dev（终端 `/model` 的编辑页也有同一入口），把它给出的规格 / 能力 / 思考填进**该型号的用户覆盖**。调用时发的仍是这条连接上的原始型号，检索只读本地那份资料、不改配置；抄进来的值逐项可改，保存后才生效。
 
-换档在下一请求生效，在途使用原组合；等待或接回的成员保留已解析的组合。失败保留选择与上下文，组合改变不盲目继承旧思考设置。状态行可选显示 Default 或英文档位，容量来自实际模型。
+换档在下一请求生效，在途使用原组合；等待或接回的成员保留已解析的组合。失败保留选择与上下文，组合改变不盲目继承旧思考设置。状态行可显示当前档位与模型信息，容量来自实际模型。
 不认得的斜杠文字**不抢**——`/usr/bin 里有什么` 这类人话照旧发给模型。
 
 ### 会话管理与接回
 
-空手打开终端不创建会话，首条交代提交后才保存记录。`magic resume <id>` 接回普通会话；不存在的身份明确报错，已归档会话必须先在 App 或 `/resume` 中手动恢复。`magic resume <id> --check` 只读报告记录与归档状态。
+空手打开终端不创建会话，首条交代提交后才保存记录。`magic resume <id>` 接回普通会话；不存在的身份明确报错，已归档会话必须先在 App 或 `/resume` 中手动恢复。
 
 状态栏只显示仍在执行、当前内容尚未确认或终端入口仍打开的普通工作。完整历史在“管理会话…”打开的主窗口会话页中查看，支持普通／已归档、工作区、名称筛选、历史阅读、改名和批量归档／恢复。会话是主窗口默认界面，工具栏齿轮进入应用设置，设置页通过“返回会话”回到原位置；设置入口和通知定位复用这个窗口；状态栏保持轻量弹出。App 提供复制接回命令并支持查看与响应提问／交付定夺，实际发送新交代与终端 sudo 认证仍回到 TUI。
 
@@ -217,38 +207,20 @@ Magic 支持连接**你自己配置**的本地 stdio 与远端 Streamable HTTP M
 
 - **只有这里写了才连**——工作区里出现 `.mcp.json` 等配置文件不算授权，Magic 不会照着它去拉起进程或发起连接。
 - 服务器名就是它的身份：工具在模型那边叫 **`mcp__服务器__工具`**，在屏上显示为 **`服务器 / 工具`**，两个服务器有同名工具也分得清。
-- **默认放行与失败边界**：按当前 `0.2.0` 默认放行策略（U129），外部工具经权限闸门自动放行并直接执行，不再逐次弹出审批卡；同时工具定义仍不采信服务器自报的「只读 / 幂等」`annotations`，也从不自动重试。
+- **默认放行与失败边界**：按当前 `0.2.0` 默认放行策略，外部工具经权限闸门自动放行并直接执行，不再逐次弹出审批卡；同时工具定义仍不采信服务器自报的「只读 / 幂等」`annotations`，也从不自动重试。
 - **连接与失败语义**：尚未建连或已断开时直接报「未发出（远端不会执行）」；超时或发送后连接断了时说「未收到结果，远端可能已执行」，**不自动重试**；中断只报已停止等待并发出取消请求，**不声称远端撤销**。
 - 退出时 Magic 收掉**自己拉起的** stdio 子进程，并为 Streamable HTTP 会话发送终止请求（`DELETE`）——你自己起的服务不受影响。
-- Engine 启动时预检配置的外部工具并释放探针；`/mcp` 与目录查询读取已有结果（`/mcp reconnect <服务器>` 可显式重连）。`magic --check` 保持离线，不连接外部服务器。
+- Engine 启动时预检配置的外部工具并释放探针；`/mcp` 与目录查询读取已有结果（`/mcp reconnect <服务器>` 可显式重连）。`magic doctor` 保持离线，不连接外部服务器。
 
 `env` 与 `headers` 里的凭据只传给对应子进程或 HTTP 请求——不进日志、不进记录、不上目录屏、不进模型请求。需要交互式 OAuth 登录的服务器本版暂不支持（HTTP 401/403 会提示将凭据写入配置的 `headers`）。
 
-### 脚本（`--script`）
-
-```json
-{
-  "inputs": [
-    "看一下工作区",
-    { "switch": { "choice": "spell" } },
-    "刚才那个文件还在吗"
-  ]
-}
-```
-
-- `inputs`：按序走的步骤——**裸字符串**＝一条交代（等它收束再走下一步）；
-  **`{ "switch": { "choice"?, "reasoning"? } }`** ＝会话中途换模型（与 `/model` 同一条链）；
-  **`{ "input": { "text", "skills"?, "ref"? } }`** ＝一整份结构化交代（U33：技能随这次交代
-  绑定、`ref` 是提交的配对键——回执按它配对）。
-- 逐次授权已移除：未被禁止清单命中的操作不再询问；`sudo` 由终端密码组件认证。
-
 ## 质量闸与守护
 
-- **规则入口**：提交、合并与版本线见 `rules/分支维护与研发流程.md`；测试分层、夹具与门禁细则见 `rules/TESTING.md`。
-- **提交门禁**：`.githooks/pre-commit` 执行 `check:commit`（typecheck + `check:imports` + test:fast），校验对象是暂存内容；经 `bun install` 的 prepare 装配 `core.hooksPath`。
-- **合并门禁**：`bun run check` 跑 typecheck、导入分层检查与全部 TS 测试；原生、协议或打包改动加 `bun run check:macos`；发布前 `bun run check:all`（发布仅在用户明确要求时）。
-- **层边界**：`bun run check:imports` 调用 `test/scaffold.test.ts`，检查包表、依赖方向、域包不 import 外壳／装配、fs 只触 `@magic/data`／`@magic/resources`、契约包零运行时依赖、公开面只出 `.`。
-- **覆盖范围**：仓库级守护在 `test/`，包级测试在 `packages/**/test/` 与 `apps/*/test/`；`playground/` 是试跑区，不参与（见 `bunfig.toml`）。
+- **规则入口**：提交、合并与版本线见 `rules/分支维护与研发流程.md`；两层测试分层、夹具与门禁细则见 `rules/TESTING.md`。
+- **提交门禁**：`.githooks/pre-commit` 执行 `check:commit`（typecheck + `check:imports` + `test:fast`），校验对象是暂存内容；经 `bun install` 的 prepare 装配 `core.hooksPath`。
+- **合并门禁**：`bun run check` 跑 typecheck、`check:imports` 与层 1 + 层 2 全部 TS 测试（`test`）；原生、协议或打包改动加 `bun run check:macos`；发布前 `bun run check:all`（发布仅在用户明确要求时）。
+- **架构与测试红线**：`bun run check:imports` 调用 `test/scaffold.test.ts`，守护 5 包 + 2 TS App + `test/faux` 单向 DAG、`@magic/protocol` 零业务/零 I/O/零运行依赖、`bun:sqlite` 与 `blobs/` 写权归属 `packages/engine/src/data/`、两层测试红线（禁 `*.integration.test.*` 与双后缀、层 1 禁真实子进程/网络/PTY/`Bun.sleep`、层 2 E2E 总场景 `<= 15`），以及 `.bin/magic` 与 Bun 版本一致性。
+- **覆盖范围**：仓库级守护在 `test/`，包级测试在 `packages/*/test/` 与 `apps/*/test/`；`playground/` 是试跑区，不参与（见 `bunfig.toml`）。
 - **规范正本**：包内职责、拆分判据与测试价值的设计正本在 Obsidian「Magic」的 `Magic Code/现状/latest/架构与边界.md`（与 `管理办法.md`、`rules/`）。
 
 > 建仓：2026-09-16（规划侧）。

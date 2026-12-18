@@ -1,34 +1,70 @@
 /**
- * 按测试层收集用例——目录层级随 0.2.0 搬迁变化，不把包路径写死在 package.json。
+ * 按测试层收集并执行用例，不将包路径写死在 package.json。
  *
- * 用法：bun scripts/test-layer.ts integration|e2e
+ * 用法：bun scripts/test-layer.ts fast|system|e2e|harness|all
  */
-import { readdirSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { readdirSync, type Dirent } from 'node:fs'
+import { join, relative, sep } from 'node:path'
+
+type Suite = 'fast' | 'system' | 'e2e' | 'harness' | 'all'
+
+const SUITES: ReadonlySet<string> = new Set<Suite>(['fast', 'system', 'e2e', 'harness', 'all'])
+const TEST_FILE = /\.test\.tsx?$/
+const LAYER_SUFFIX = /\.(system|e2e|harness)\.test\.tsx?$/
 
 const root = join(import.meta.dir, '..')
-const suite = process.argv[2]
-if (suite !== 'integration' && suite !== 'e2e') {
-  console.error('用法：bun scripts/test-layer.ts integration|e2e')
+const rawSuite = process.argv[2]
+if (rawSuite === undefined || !SUITES.has(rawSuite)) {
+  console.error('用法：bun scripts/test-layer.ts fast|system|e2e|harness|all')
   process.exit(2)
 }
+const suite = rawSuite as Suite
 
-const suffix = `.${suite}.test.ts`
 const roots = ['test', 'packages', 'apps']
 const files: string[] = []
 
-function walk(path: string): void {
-  let entries
+function toPosix(path: string): string {
+  return sep === '/' ? path : path.replaceAll(sep, '/')
+}
+
+function matchesSuite(rel: string, name: string, target: Suite): boolean {
+  if (!TEST_FILE.test(name)) return false
+  const inFaux = rel === 'test/faux' || rel.startsWith('test/faux/')
+  const isSystem = name.endsWith('.system.test.ts') || name.endsWith('.system.test.tsx')
+  const isE2e = name.endsWith('.e2e.test.ts') || name.endsWith('.e2e.test.tsx')
+  const isHarness = name.endsWith('.harness.test.ts') || name.endsWith('.harness.test.tsx')
+  const isFast = !LAYER_SUFFIX.test(name) && !inFaux
+
+  switch (target) {
+    case 'fast':
+      return isFast
+    case 'system':
+      return isSystem
+    case 'e2e':
+      return isE2e
+    case 'harness':
+      return isHarness
+    case 'all':
+      return isFast || isSystem || isE2e
+  }
+}
+
+function walk(dir: string): void {
+  let entries: Dirent[]
   try {
-    entries = readdirSync(path, { withFileTypes: true })
+    entries = readdirSync(dir, { withFileTypes: true })
   } catch {
     return
   }
   for (const entry of entries) {
     if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue
-    const child = join(path, entry.name)
-    if (entry.isDirectory()) walk(child)
-    else if (entry.isFile() && entry.name.endsWith(suffix)) files.push(relative(root, child))
+    const child = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      walk(child)
+    } else if (entry.isFile()) {
+      const rel = toPosix(relative(root, child))
+      if (matchesSuite(rel, entry.name, suite)) files.push(rel)
+    }
   }
 }
 
@@ -41,9 +77,13 @@ if (files.length === 0) {
 }
 
 console.log(`运行 ${files.length} 个 ${suite} 测试`)
-// **委托统一入口**——并行与结果落盘由 test-record.sh 提供（文件级 worker + 双份落盘），
-// 与 `test` / `test:fast` 同一投递方式：分层收集在这里，运行纪律不另起一套。
-// 真实进程层（子进程/PTY/Git 风暴）的预算按层给足：bun 默认 5s 只够进程内用例，
-// 风暴下的累计墙钟不该进断言窗口（见 rules/TESTING.md 第 1 章）。
-const child = Bun.spawn(['bash', join(root, 'scripts', 'test-record.sh'), suite, '--parallel', '--timeout=60000', ...files], { cwd: root, stdio: ['inherit', 'inherit', 'inherit'] })
+const args =
+  suite === 'fast'
+    ? [suite, '--parallel', ...files]
+    : [suite, '--parallel', '--timeout=60000', ...files]
+
+const child = Bun.spawn(['bash', join(root, 'scripts', 'test-record.sh'), ...args], {
+  cwd: root,
+  stdio: ['inherit', 'inherit', 'inherit'],
+})
 process.exit(await child.exited)
