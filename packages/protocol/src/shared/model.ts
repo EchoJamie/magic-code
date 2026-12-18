@@ -182,7 +182,7 @@ export type ModelInfo = {
   readonly reasoning?: ReasoningSupport
   /**
    * **正文与思考的通道特征**——决定归一要不要把内嵌的 `<think>…</think>` 切到
-   * `thinking` 通道（形态与判据见 `ports.ts` · `ModelTraits`，「**键在即接管**」）。
+   * `thinking` 通道（形态与判据见 `./wire-types.ts` · `ModelTraits`，「**键在即接管**」）。
    *
    * 它随模型信息一起走（由供应商适配按**该家 + 精确型号**补，或按该模型的用户覆盖给），
    * 而不是按裸型号名在域里查一张跨供应商的表——这正是必须避免的做法。
@@ -279,7 +279,7 @@ export type ProviderModelOverride = {
   readonly limits?: ModelLimits
   /**
    * 模型特征标记覆盖（旧字段 `traits` 的新落点）——判据仍是「**键在即接管**」
-   * （含 `{}` ＝显式声明无特征）。形态见 `ports.ts` · `ModelTraits`。
+   * （含 `{}` ＝显式声明无特征）。形态见 `./wire-types.ts` · `ModelTraits`。
    */
   readonly traits?: ModelTraits
   /**

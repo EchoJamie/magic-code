@@ -34,7 +34,7 @@ bash scripts/macos/verify.sh
 
 - `magic-engine service status|start|stop|switch|remove` 提供查询和生命周期控制；改变生命周期的操作共用私有锁，App 与 CLI 直接调用此入口。`switch --parent <路径>` 修改 Engine 自有的默认目标；`remove` 完成安全停止并移除系统任务，保留组件和数据。
 - launchd 任务加载到 `gui/<uid>`，plist 位于用户私有 runtime 目录，不放入自动加载的 LaunchAgents。`KeepAlive.SuccessfulExit=false` 恢复异常退出；正常停止返回 0。任务参数固定包来源、所选父目录和生命周期身份，不保存 TUI 环境。
-- Engine 使用 `serve` 启动，持有发现发布、一个记录库连接、进程内 Agent 异步实例与工具归属。Agent 不对应独立 executor 进程。工具通过统一启动屏障，在 PID／启动时间和持久归属登记完成后执行。
+- Engine 使用 `serve` 启动，持有发现发布、一个记录库连接与调度/worktree 仲裁，并为各活跃工作拉起独立的 `executor` 子进程（`magic-engine executor`，持有各自执行环境、会话与活跃工作区归属）。工具通过统一启动屏障，在 PID／启动时间和持久归属登记完成后执行。
 - Engine 自己发布 `~/Library/Application Support/Magic Code/runtime/host.json`。残留文件不等于在线；状态以实际进程与握手为准。App 退出不删除发现、不关闭 Engine。`native.stop` 停具体工作，`native.engine.stop` 停整个 Engine，均核对目标身份。
 - 正常工作入口自动启动未运行的 Engine；图形端可在 App 中打开设置窗口，终端内通过 `/config` 打开设置或运行 `magic cluster`，离线配置与技能体检使用 `magic doctor`。`magic engine status`、刷新、重连及诊断入口只查询不启执行者。公开 CLI 控制为 `magic engine status|start|stop`；明确停止命令直接执行，不再追加终端确认。
 - 全范围停止关闭准入、取消各 Agent 并收妥工具后才成功。失联时短控制先移除系统任务，再复用 TS 资源回收。停止发起者离开不挂断该操作。重启只核旧资源与中断状态，不自动续跑。

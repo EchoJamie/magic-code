@@ -153,6 +153,7 @@ export type WorktreeRemoveInput = {
   readonly repo?: string
   readonly force?: boolean
   readonly forceExternal?: boolean
+  readonly runningBackgrounds?: readonly { readonly id: string; readonly command: string; readonly cwd: string }[]
 }
 
 /** 瞬时事件 `worktree.catalog` 的载荷（`/wt` 与 `/wt leave` 答复）。 */

@@ -11,9 +11,10 @@ import {
   createModelGateway,
   type ModelRequest,
   type RecordsService,
+  type WorkspaceIsolation,
 } from '@magic/agent-core'
 import { attachShell, makeFauxRecords, makeFauxSink, makeFauxToolRuntime, makeTestStamper } from '@magic/faux'
-import type { Entry, KernelEvent } from '@magic/protocol'
+import type { BackgroundView, Entry, KernelEvent, WorktreeOperation } from '@magic/protocol'
 import { createRecordsStore } from '../../src/index.ts'
 import { makeEngineStage, readDatabase, removeDir, tempDir } from '../support/faux-stage.ts'
 
@@ -428,6 +429,82 @@ describe('分离思考记录往返、AI 标题装配接线与会话工作区锚�
         assembly.close()
         stage.dispose()
       }
+    }
+  })
+
+  test('assembly worktree.remove 不做冗余预拦截与 pre-list，将带 cwd 的 runningBackgrounds 透传给 worktreeArbitrator', async () => {
+    const stage = makeEngineStage()
+    const ops: WorktreeOperation[] = []
+    let isolation: WorkspaceIsolation | undefined
+    let notifyBackground: ((view: BackgroundView) => void) | undefined
+
+    const assembly = stage.assemble({
+      coding: {
+        codingSession: (ctx) => {
+          isolation = ctx.isolation
+          notifyBackground = ctx.backgroundStateChanged
+          return {
+            tools: [],
+            gate: { decide: async () => 'approve' },
+            toolExtension: {},
+            ownNoteCall: () => false,
+            promptSections: () => [],
+            formatRules: (text) => text,
+            tailBlocks: [],
+          }
+        },
+      },
+      worktreeArbitrator: async (_session, request) => {
+        ops.push(request)
+        if (request.action === 'reconcile') {
+          return { ok: true, reconcile: { activeRoot: request.primaryRoot, worktreeId: null, git: null } }
+        }
+        if (request.action === 'remove') {
+          return { ok: true, mutation: { ok: false, error: 'delegated-to-coding' } }
+        }
+        return { ok: false, reason: `unexpected:${request.action}` }
+      },
+    })
+
+    const shell = attachShell(assembly.shell)
+    try {
+      await shell.submit('触发开局会话')
+      expect(isolation).toBeDefined()
+      expect(notifyBackground).toBeDefined()
+
+      notifyBackground!({
+        commands: [
+          { id: 'bg-1', command: 'bun run dev', outputPath: '/tmp/bg1.log', startedAt: 1, session: 's1', execution: 'e1', cwd: '/repo/wt' },
+          { id: 'bg-no-cwd', command: 'sleep 5', outputPath: '/tmp/bg2.log', startedAt: 2, session: 's1', execution: 'e1' },
+        ],
+        waiting: [],
+      })
+
+      ops.length = 0
+      const res = await isolation!.remove!({
+        session: 's1',
+        primaryRoot: stage.workspace,
+        workRoot: 's1',
+        target: stage.workspace,
+      })
+      expect(res).toEqual({ ok: false, error: 'delegated-to-coding' })
+      expect(ops).toEqual([
+        {
+          action: 'remove',
+          input: {
+            session: 's1',
+            primaryRoot: stage.workspace,
+            workRoot: 's1',
+            target: stage.workspace,
+            runningBackgrounds: [{ id: 'bg-1', command: 'bun run dev', cwd: '/repo/wt' }],
+          },
+        },
+      ])
+    } finally {
+      shell.dispose()
+      await assembly.shutdown()
+      assembly.close()
+      stage.dispose()
     }
   })
 })

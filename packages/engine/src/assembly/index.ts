@@ -427,25 +427,19 @@ export function assemble(options: AssembleOptions): Assembly {
       const primaryRoot = req.primaryRoot
       const activeRoot = currentActiveRoot() ?? primaryRoot
       const target = req.target ?? activeRoot
-      if (target === primaryRoot) {
-        return { ok: false, error: '当前位于主工作区（Primary），请传入具体 worktree 别名或路径' }
-      }
-      const listed = await runWorktreeOp(session, { action: 'list', session, primaryRoot, activeRoot })
-      if (listed.ok && listed.list !== undefined) {
-        const hit = listed.list.worktrees.find(w =>
-          !w.isMain && (w.id === target || w.alias === target || w.path === target || w.branch === target),
-        )
-        if (hit !== undefined) {
-          const bgs = bgRunningInside(hit.path)
-          if (bgs.length > 0) {
-            return {
-              ok: false,
-              error: `worktree「${hit.alias}」（${hit.path}）尚有运行中的后台命令（${bgs.map(b => `${b.id}: ${b.command}`).join('；')}），请先等待结束或使用 background(action: "stop") 停止后再移除`,
-            }
-          }
-        }
-      }
-      const reply = await runWorktreeOp(session, { action: 'remove', input: { ...req, target } })
+      const runningBackgrounds = [...backgroundViews.values()].flatMap(view =>
+        view.commands
+          .filter((r): r is typeof r & { readonly cwd: string } => r.cwd !== undefined)
+          .map(r => ({ id: r.id, command: r.command, cwd: r.cwd })),
+      )
+      const reply = await runWorktreeOp(session, {
+        action: 'remove',
+        input: {
+          ...req,
+          target,
+          ...(runningBackgrounds.length > 0 ? { runningBackgrounds } : {}),
+        },
+      })
       if (!reply.ok || reply.mutation === undefined) return { ok: false, error: reply.ok ? '操作失败' : reply.reason }
       if (reply.mutation.ok) {
         const next = reply.mutation.activeRoot ?? primaryRoot

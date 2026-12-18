@@ -240,7 +240,7 @@ export function createRulesDelivery(
 /**
  * 一次工具调用**静态可推**的目标路径。
  *
- * 工具集 v1 的参数键是**契约冻结**的（`ports.ts` · 参数键全表）：`read` / `write` / `edit`
+ * 工具集 v1 的参数键由 `@magic/coding` 冻结（参见 `TOOLSET_V1` 参数键表）：`read` / `write` / `edit`
  * 按 `path`；`grep` / `glob` / `ls` 的 `path` 可选（缺省＝默认根——那一层在会话开局就送达了，
  * 故缺席不必另补）。键名不带方言，取不到就该没有。
  *

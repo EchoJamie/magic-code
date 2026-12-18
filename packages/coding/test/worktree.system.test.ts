@@ -103,12 +103,14 @@ describe('WorktreePort 真实 Git 仓系统边界', () => {
       const store = createMemoryWorktreeStore()
       let clock = 1_000
       let busyCollabs: readonly string[] = []
+      let bgCheckRuns: readonly { readonly id: string; readonly command: string }[] = []
 
       const port = createWorktreePort({
         magicBase,
         store,
         now: () => (clock += 10),
         activeCollaboratorCheck: workRoot => (workRoot === 's1' ? busyCollabs : []),
+        runningBackgroundCheck: () => bgCheckRuns,
       })
 
       const created = await port.create({ session: 's1', primaryRoot: realRepo, workRoot: 's1', branch: 'feat/work-graph-goal' })
@@ -152,7 +154,37 @@ describe('WorktreePort 真实 Git 仓系统边界', () => {
       expect(dirtyRm.error).toContain('dirty.txt')
 
       rmSync(join(wtPath, 'dirty.txt'))
-      const cleanRm = await port.remove({ session: 's2', primaryRoot: realRepo, workRoot: 's2', target: 'feat-work-graph-goal' })
+      bgCheckRuns = [{ id: 'bg-dup', command: 'tail -f app.log' }]
+      const bgBlockedRm = await port.remove({
+        session: 's2',
+        primaryRoot: realRepo,
+        workRoot: 's2',
+        target: 'feat-work-graph-goal',
+        runningBackgrounds: [
+          { id: 'bg-other', command: 'sleep 30', cwd: realRepo },
+          { id: 'bg-sibling', command: 'sleep 30', cwd: `${wtPath}-sibling` },
+          { id: 'bg-dup', command: 'tail -f dup.log', cwd: wtPath },
+          { id: 'bg-sub', command: 'bun run watch', cwd: join(wtPath, 'packages/app') },
+        ],
+      })
+      expect(bgBlockedRm.ok).toBe(false)
+      expect(bgBlockedRm.error).toContain('bg-dup: tail -f app.log')
+      expect(bgBlockedRm.error).toContain('bg-sub: bun run watch')
+      expect(bgBlockedRm.error).not.toContain('bg-other')
+      expect(bgBlockedRm.error).not.toContain('bg-sibling')
+      expect(bgBlockedRm.error).not.toContain('dup.log')
+      bgCheckRuns = []
+
+      const cleanRm = await port.remove({
+        session: 's2',
+        primaryRoot: realRepo,
+        workRoot: 's2',
+        target: 'feat-work-graph-goal',
+        runningBackgrounds: [
+          { id: 'bg-other', command: 'sleep 30', cwd: realRepo },
+          { id: 'bg-sibling', command: 'sleep 30', cwd: `${wtPath}-sibling` },
+        ],
+      })
       expect(cleanRm.ok).toBe(true)
       expect(cleanRm.activeRoot).toBe(realRepo)
       expect(existsSync(wtPath)).toBe(false)

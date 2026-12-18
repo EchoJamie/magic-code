@@ -1,30 +1,22 @@
 /**
- * 记录库 schema——一次建齐；**additive 变更原地迁移，不删不重建**（A3）。
+ * 记录库 schema——一次建齐；**additive 变更原地迁移，不删不重建**。
  *
- * 版本 8（2026-12-08，收尾生命周期退役）：协作只剩 `open` 一态——「收尾中/已收尾」
- * 停靠态撤销（工作做完＝账面事实，收束归协调者，终局只属于归档）。旧库残留的
- * closing/closed 协作归一为 open，成员 reachability 保持迁移前原值（A3）。
+ * - 版本 11：引入极简 Board 协作表（`collab_members` / `board_messages` / `board_tasks`）
+ *   与 `projects` / `worktrees` / `sessions.active_worktree` / `goal_*`；
+ * - 版本 8（收尾生命周期退役）：协作只剩 `open` 一态，旧库残留状态归一为 `open`；
+ * - 版本 5（停止语义重整）：旧库残留的 `suspended` 成员值归一为 `active`、`stopped` 协作归一为 `open`；
+ * - 版本 4：`inputs` 加 `failed_from`、`runs` 加阻塞三列 `blocked_kind`/`blocked_by`/`blocked_since`，
+ *   由 `initSchema` 原地 `ALTER` 补齐、用户数据原样保留；「备份移走」只留给无法安全补齐的旧库。
+ *   不识别的版本直接拒绝，不猜、不双读。
  *
- * 版本 5（2026-11-27，停止语义重整）：停止运行不再写任何状态——成员不再有挂起值、
- * 协作不再有 `stopped` 态（进行中 → 归档终局两段式）。旧库残留的 `suspended` 成员值
- * 归一为 `active`、`stopped` 协作归一为 `open`（用户数据原样保留，A3）。
- *
- * 版本 4（2026-11-27，边界方案 T0.2）：`inputs` 加 `failed_from`（失败前状态，
- * G3/M4）；`runs` 加阻塞三列 `blocked_kind`/`blocked_by`/`blocked_since`（P33，
- * 重启后计时保留）。v3 → v4 全部是可空新增列，由 `initSchema` 原地 ALTER 补齐、
- * 用户数据原样保留；「备份移走」只留给无法安全补齐的库（v2/半建/坏库）。
- * 不识别的版本拒绝，不猜、不双读。
- *
- * 列口径以《0.2.0 迁移执行计划》§2 为准：
- * - `turns`：id、session、seq、status、started_at、ended_at、run、generation；
- * - `steps`：id、turn、seq、status、started_at、ended_at、provider、model；
- * - `entries`：正文与引用，`turn_id`；
- * - `events`：turn_id、step_id、generation；
- * - `inputs`：待提交输入，`turn`、`failed_from`；
- * - `attention_items`：未读/通知；
- * - `records_meta`：schema_version = 5、next_id；
+ * 当前主要表结构（`schema_version = 11`）：
+ * - `sessions` / `turns` / `steps` / `entries` / `events`：会话、轮次、步骤、条目与事件日志；
+ * - `projects` / `worktrees`：项目级与 worktree 状态及占用仲裁；
+ * - `inputs` / `attention_items` / `attention_deliveries`：待提交输入队列、未读提醒与投递记录；
+ * - `records_meta`：`schema_version = 11`、`next_id`；
  * - `runs` / `run_journal`：执行状态（含阻塞三列）与恢复索引；
- * - 协作 ledger：ledgers / ledger_members / ledger_entries / ledger_refs。
+ * - `goal_state` / `goal_verdicts`：`/goal` 外部监工状态与判决轨迹；
+ * - `collab_members` / `board_messages` / `board_tasks`：协作名册、消息板与任务板。
  */
 import type { Database } from 'bun:sqlite'
 
@@ -212,7 +204,7 @@ CREATE TABLE IF NOT EXISTS ${RUNS_TABLE} (
   kind        TEXT,
   last_turn   TEXT,
   owned       TEXT,
-  -- 阻塞态三字段（P33）：engine 写，进入阻塞态写、退出清；重启后「等了多久」由 since 算。
+  -- 阻塞态三字段：engine 写，进入阻塞态写、退出清；重启后「等了多久」由 since 算。
   blocked_kind   TEXT,
   blocked_by     TEXT,
   blocked_since  INTEGER

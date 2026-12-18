@@ -71,7 +71,7 @@ function distillerOn(model: string, fetch: typeof globalThis.fetch) {
     env: {},
   })
 
-  return createPageDistiller({ gateway,  })
+  return createPageDistiller({ gateway })
 }
 
 const PAGE = '# 定价\n\n标准版每月 12 元。'

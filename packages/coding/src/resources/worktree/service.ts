@@ -516,7 +516,16 @@ export function createWorktreePort(deps: WorktreePortDeps): WorktreePort {
         }
       }
 
-      const bgRuns = deps.runningBackgroundCheck?.(record.path) ?? []
+      const recordPath = safeReal(record.path)
+      const bgMap = new Map<string, { readonly id: string; readonly command: string }>()
+      for (const run of deps.runningBackgroundCheck?.(record.path) ?? []) {
+        bgMap.set(run.id, run)
+      }
+      for (const run of input.runningBackgrounds ?? []) {
+        if (!isInside(safeReal(run.cwd), recordPath)) continue
+        if (!bgMap.has(run.id)) bgMap.set(run.id, { id: run.id, command: run.command })
+      }
+      const bgRuns = [...bgMap.values()]
       if (bgRuns.length > 0) {
         return {
           ok: false,

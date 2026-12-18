@@ -244,9 +244,8 @@ export type ModelCatalogRow = {
  * 描述」是同一条规矩：外壳列个候选不该把仓库里所有技能的主文读一遍，主文到真实提交那一刻
  * 才取（`Skills.readMain`）。
  *
- * 形态为什么不直接借端口侧的 `SkillCatalog`：`events` 是共享语言的地基，而那个类型在
- * `ports.ts`（它反过来 import 本文件）——`events → ports → events` 会绕成一个环。故此处
- * 照列一排（同 `ModelCatalogRow` 之于注册表条目）：
+ * 形态为什么不直接复用 `../shared/wire-types.ts` 的 `SkillCatalog`：事件面独立表达
+ * 终端可见的只读行载荷（同 `ModelCatalogRow` 之于注册表条目），不与传输/发现内部耦合：
  * **事件面上只出现读得出来的那几格**。
  */
 export type SkillCatalogRow = {
@@ -274,10 +273,9 @@ export type SkillCatalogRow = {
    * 而外壳只看得到一个数组，**分不出「排在前头」与「同一档里并列」**。并列时不能静默挑一个
    * （那等于随目录顺序蒙），故把这两格带上：外壳据它们判「唯一确定没有」。
    *
-   * ⚠️ **两个联合在此**照写**，不 import 端口侧那两个名字**（`SkillSource` / `SkillOrigin`）：
-   * 本文件被 `ports.ts` import，反向再引会绕成一个环；而共享语言里 `export *` 出去的同名
-   * 两份会**静默消失**（含糊导出），谁也用不成。两处同形是**一件事的两个入口**
-   * （端口侧是「发现面怎么说的」、事件面是「读出来的是哪几格」），不是两个概念
+   * ⚠️ **两个联合在此照写，不从 `../shared/wire-types.ts` 直接引入重名别称**（避免 `export *`
+   * 导出歧义，也让事件面独立表达可读行）：两处同形是**一件事的两个入口**
+   * （发现面怎么说的 vs. 事件面读出来的是哪几格），不是两个概念
    * ——同 `SessionSummary.workspace` 之于配置的 `WorkspaceRoots`。
    */
   readonly source: 'project' | 'user' | 'configured'
@@ -285,7 +283,7 @@ export type SkillCatalogRow = {
 }
 
 /**
- * **一处技能没能照常进来**——形态同端口侧 `SkillProblem`（同一条环的由头，见 `SkillCatalogRow`）。
+ * **一处技能没能照常进来**——形态对照 `../shared/wire-types.ts` 的 `SkillProblem`（见 `SkillCatalogRow`）。
  *
  * 两类的分量不同（端口侧那条注写全了）：`error` 是**坏了**（用户必须知道，
  * 因为他写的那份压根没生效），`choice` 是**有意的取舍**（同名被顶掉——产品按设计做的选择，
@@ -333,9 +331,9 @@ export type PathCatalogRow = {
  * ⚠️ **地址与请求头不在此列**：`url` / `headers` 里的东西可能是凭据（`Authorization` 一类），
  * 而这一行会经控制面、落进外壳的视图；查询屏报**名字**就够了（名字就是身份）。
  *
- * ⚠️ **状态与拒收两处是照写的联合 / 对象**，不 import `mcp.ts` 的 `McpConnectionState` /
- * `McpToolRejection`——由头与 `SkillCatalogRow` 那段同一条：本文件被 `ports.ts`（它反过来
- * import `mcp.ts`）import，反向再引会绕成一个环。
+ * ⚠️ **状态与拒收两处是照写的联合 / 对象**，对应 `../shared/mcp.ts` 的 `McpConnectionState` /
+ * `McpToolRejection`——由头与 `SkillCatalogRow` 那段相同：事件面自持纯数据载荷形态，不与
+ * 其他子模块互相耦合。
  */
 export type McpCatalogRow = {
   /** 配置里的条目名（`mcp.servers` 的键）——**身份**。 */
