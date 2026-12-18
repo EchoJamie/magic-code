@@ -1,5 +1,5 @@
 /**
- * 界面验收 · 隔离沙地（U40）——**一次运行自己的一整套落点**。
+ * 界面验收 · 隔离沙地——**一次运行自己的一整套落点**。
  *
  * ## 为什么要整块换，而不是只换几个路径
  *
@@ -9,7 +9,7 @@
  * `resolveMagicHome()` 的缺省那一支），故这一层其实只做一件事：**给子进程一个换过的
  * `HOME` ＋ 一个换过的 cwd**，配置 / 数据 / 授权 / 工作区就都落在 `mkdtemp` 出来的那一块里了。
  *
- * ⚠️ **换 `HOME` 挡不住 `MAGIC_HOME`**（U42）：那一位一旦在环境里，Magic 整棵树就绕过
+ * ⚠️ **换 `HOME` 挡不住 `MAGIC_HOME`**：那一位一旦在环境里，Magic 整棵树就绕过
  * 这块沙地。故子进程的环境里**把它剔掉**（同 `MAGIC_*_API_KEY` 的处置）。
  *
  * ⚠️ **不复制用户真实配置**（那是把真 key 抄进临时目录——还得记得删）。这里写的是
@@ -18,7 +18,7 @@
  * 「不继承真实供应商凭据」这一条只有在这一步办得到。
  *
  * ⚠️ **别把「换 HOME」当成可选项**：`bun test` 起在用户自己的 shell 里，少换这一处，
- * 用例就会去动他**真的** `~/.magic`（U22 在进程内装配那一层踩过一次，见 `support.ts`
+ * 用例就会去动他**真的** `~/.magic`（在进程内装配那一层踩过一次，见 `support.ts`
  * 的 `makeStage` 注）。
  */
 
@@ -51,7 +51,7 @@ export type Sandbox = {
   /** 交给子进程的环境（已剔凭据、已换 HOME）。 */
   readonly env: Record<string, string>
   /**
-   * **被测对象那一侧的词汇**（U51 第九条）——驱动那几步要等的词由它给（见 `anchors.ts`）。
+   * **被测对象那一侧的词汇**——驱动那几步要等的词由它给（见 `anchors.ts`）。
    *
    * 挂在沙地上是有由头的：沙地本来就是**这一趟跑的是谁**那份适配器（配置 · 库 · 工作区 ·
    * 环境都是照它写的），锚是同一件事的另一面。于是**没显式传锚的那条路**（`scenarios.ts`
@@ -60,7 +60,7 @@ export type Sandbox = {
    */
   readonly anchors: UiAnchors
   /**
-   * 收摊。**可能是异步的**（U109）：沙地被**外借**时，驱动会给它挂一层——主人收摊这一拍
+   * 收摊。**可能是异步的**：沙地被**外借**时，驱动会给它挂一层——主人收摊这一拍
    * 顺手把挂在它上面的共享宿主核销掉（归属见 `driver.ts` 的 `useHost`）。故调用方要
    * `await`，否则「主人收了 ⇒ 宿主没了」这条判据会读到还没落地的那一刻。
    */
@@ -79,7 +79,7 @@ export type SandboxOptions = {
   /** 个人偏好文件（`<magic.base>/preferences.json`）里额外写的键。 */
   readonly preferences?: Record<string, unknown>
   /**
-   * **这一趟有没有接供应商**（U60）——「0 供应商」那一形原先造不出来。
+   * **这一趟有没有接供应商**——「0 供应商」那一形原先造不出来。
    *
    * - `'local'`（缺省）：合成那一条（见文件头注）——**既有场景走的就是它，一字不动**；
    * - `'none'`：**干净机器那一形**——配置文件**根本不落**。加载器对「文件不在」走的是
@@ -104,7 +104,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
   const workspace = join(root, 'ws')
   const configPath = join(home, MAGIC_DIR, CONFIG_FILE_NAME)
   /**
-   * **0 供应商那一形**（U60）——配置文件不落，`dataDir` 也就没有那一行可读。
+   * **0 供应商那一形**——配置文件不落，`dataDir` 也就没有那一行可读。
    *
    * 于是它**只剩一个来源**：加载器给空配置补的那一个（`magic.base` ＝ `$HOME/.magic`）。
    * 这里照实跟它对齐（不是「随手挑一个」）：`SessionFacts.dataDir`、产物档案、以及
@@ -161,7 +161,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
  * 子进程环境——**父环境照抄，然后摘掉三处不该传下去的、钉死两处色彩口径**。
  *
  * - `MAGIC_*_API_KEY`——真凭据。剔了它，`resolveApiKey` 就只剩配置里那把假 key 可用；
- * - `MAGIC_HOME`（U42）——**换 `HOME` 换不掉它**：那一位指哪儿，Magic 那一整棵树
+ * - `MAGIC_HOME`——**换 `HOME` 换不掉它**：那一位指哪儿，Magic 那一整棵树
  *   （配置 / 数据 / 授权 / 用户技能）就跟到哪儿，于是子进程会**绕过这块沙地**去读开发者
  *   真那份。沙地要的是「另一个终端」，不是「另一位开发者的机器」；
  * - `NO_COLOR`——它会让 chalk 落到 0 档，而帧要留色（`FORCE_COLOR` 已显式拧到 3 档）；
@@ -169,7 +169,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
  *
  * 其余照抄（`PATH` 等）——子进程仍要是**真的那个 `bun`**。
  *
- * ⚠️ **色彩两件都要钉**（2026-09-22 · U36 独立复核实测）：`FORCE_COLOR=3` **单独拧不动真彩**
+ * ⚠️ **色彩两件都要钉**（2026-09-22 ·  独立复核实测）：`FORCE_COLOR=3` **单独拧不动真彩**
  * ——`TERM=xterm-256color` 之下 chalk 把 3 档**降到 2 档**（`chalk.hex('#56b6c2')` 出来的是
  * `38;5;116`，最近的 256 色），只有 `COLORTERM=truecolor` 在才给真彩
  * （实测三组：`FORCE_COLOR=3` 无 COLORTERM ⇒ level 2；加 `COLORTERM=truecolor` ⇒ level 3；

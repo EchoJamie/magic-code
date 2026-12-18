@@ -9,7 +9,7 @@ export type ShellKey =
   | { readonly kind: 'tab' }
   | { readonly kind: 'shift+tab' }
   | { readonly kind: 'ctrl+g' }
-  /** 轻点右 ⌥（U135）——开／停一次语音输入。**不是** Ink 报出来的键：
+  /** 轻点右 ⌥——开／停一次语音输入。**不是** Ink 报出来的键：
    *  `rightalt` 不在 Ink 的 `Key` 里，这一下由 `run.ts` 在最外层看住原始序列再递进来。 */
   | { readonly kind: 'voice' }
   | { readonly kind: 'backspace' }
@@ -66,7 +66,7 @@ export function toShellKeys(
     readonly tab?: boolean
   },
 ): readonly ShellKey[] {
-  // **焦点上报**（DECSET 1004 · D75）——`CSI I` / `CSI O`。Ink 剥了 ESC，交上来的就是
+  // **焦点上报**（DECSET 1004）——`CSI I` / `CSI O`。Ink 剥了 ESC，交上来的就是
   // `[I` / `[O`；落到最后那一支会变成两个**正文字母**（`[` 与 `I`），草稿里凭空多一串。
   // 认键之前先剥（只剥行首那几条，见 `stripFocusReports`），后面的分支一个都不用改。
   input = stripFocusReports(input)
@@ -78,18 +78,18 @@ export function toShellKeys(
   if (key.ctrl === true && input === 'g') return [{ kind: 'ctrl+g' }]
   if (key.ctrl === true && input === 'o') return [{ kind: 'ctrl+o' }]
   if (key.ctrl === true && input === 'r') return [{ kind: 'ctrl+r' }]
-  // `Ctrl T`——收起/展开当前清单（U34）。两条来路同形：裸控制码 `\x14`（Ink 解成
+  // `Ctrl T`——收起/展开当前清单。两条来路同形：裸控制码 `\x14`（Ink 解成
   // `ctrl＋字母 t`）与 kitty 协议下的 `CSI 116;5u`（`use-input` 那两支都归到 `input === 't'`）。
   if (key.ctrl === true && input === 't') return [{ kind: 'ctrl+t' }]
-  // `Ctrl X` / `Ctrl W`——会话列表里停选中的那一条（U50）：整体 / 局部两档。
+  // `Ctrl X` / `Ctrl W`——会话列表里停选中的那一条：整体 / 局部两档。
   // 只在 `/resume` 那一屏有意义（见 `shell.ts` 那两个键的注），别处按下去是无声的。
   if (key.ctrl === true && input === 'x') return [{ kind: 'ctrl+x' }]
   if (key.ctrl === true && input === 'w') return [{ kind: 'ctrl+w' }]
-  // `Ctrl V`——取剪贴板里的图（U107）。**这个键必须落在 `other` 那一支之前认下来**
+  // `Ctrl V`——取剪贴板里的图。**这个键必须落在 `other` 那一支之前认下来**
   // （同下面 `Ctrl A` / `Ctrl E` 那条注的由头：落到 `other` 就没人接了）。
   // 两条来路同形（裸控制码 `\x16` 与 kitty 协议下的 `CSI 22;5u`）——与 `Ctrl T` 同一处置。
   if (key.ctrl === true && input === 'v') return [{ kind: 'ctrl+v' }]
-  // **`Ctrl A` / `Ctrl E`——行首 / 行末**（U85）。原型 · 键盘那一节没列这一对，可它是
+  // **`Ctrl A` / `Ctrl E`——行首 / 行末**。原型 · 键盘那一节没列这一对，可它是
   // **readline 的老面孔**（用户真跑时按下去发现没有）：与 `←` `→` 同一族的插入点移动，
   // 只是**一步跨到行首 / 行末**。语义与落点见 `shell.ts` 的 `lineStart` / `lineEnd`。
   //
@@ -108,14 +108,14 @@ export function toShellKeys(
   if (input === '\n') return [{ kind: 'newline' }]
 
   if (key.return === true) return [{ kind: 'enter' }]
-  // ⚠️ **退格与前向删除是两个键**（U31）——早先并成「退格」，插入点一动就露馅：
+  // ⚠️ **退格与前向删除是两个键**——早先并成「退格」，插入点一动就露馅：
   //    两个键删的是**两边**（`⌫` 删插入点左边、`delete` 删右边）
   if (key.backspace === true) return [{ kind: 'backspace' }]
   if (key.delete === true) return [{ kind: 'delete' }]
   if (key.escape === true) return [{ kind: 'escape' }]
   if (key.upArrow === true) return [{ kind: 'up' }]
   if (key.downArrow === true) return [{ kind: 'down' }]
-  // 左右键（U31）——Ink 给的形态：`input === ''` ＋ `key.leftArrow / rightArrow`
+  // 左右键——Ink 给的形态：`input === ''` ＋ `key.leftArrow / rightArrow`
   if (key.leftArrow === true) return [{ kind: 'left' }]
   if (key.rightArrow === true) return [{ kind: 'right' }]
 

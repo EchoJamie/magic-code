@@ -208,7 +208,7 @@ export function installCommands(ctx: ManagerContext): void {
 
   function accept(socket: Socket<unknown>): void {
     /**
-     * **这条连接上的坏事要留痕**（D75）：`terminate` 那一路对端只看到「没原因」，
+     * **这条连接上的坏事要留痕**：`terminate` 那一路对端只看到「没原因」，
      * 而这一层原先是**一处都不写**——「连不上却查不到」正是这么来的。
      */
     const rawLink = linkOf<Wire>(socket, {

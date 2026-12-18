@@ -12,7 +12,7 @@
  * **已滚出的历史不动**（它们在 `Static` 里，见 `components/app.ts`）。
  *
  * `exitOnCtrlC: false` —— Ctrl+C 归**外壳**判（空闲＝按两次退出 · **有在途工作＝开「当前任务
- * 去向」三选**，U100 起；见 `shell.ts` 的 `exitOrInterrupt`）。
+ * 去向」三选**，起；见 `shell.ts` 的 `exitOrInterrupt`）。
  */
 
 import { render } from 'ink'
@@ -41,10 +41,10 @@ export type RunTuiOptions = {
   readonly stdin?: NodeJS.ReadStream | undefined
   readonly stdout?: NodeJS.WriteStream | undefined
   /**
-   * **上下文窗总量**（④ 的分母 · U20 留的位）——装配把**缺省条目声明的**那个数递进来
+   * **上下文窗总量**（④ 的分母 ·  留的位）——装配把**缺省条目声明的**那个数递进来
    * （`providers.<id>.contextWindow`），屏上 ④ 才一开局就是 `12.4k/200k`。
    *
-   * 不给 / 条目没声明 ⇒ `null` ⇒ 只报已用量——**不编一个总量**（`D10` 那条判据）。
+   * 不给 / 条目没声明 ⇒ `null` ⇒ 只报已用量——**不编一个总量**（`判据）。
    * 另有一条来路：`/model` 跑过一次之后由 `model.catalog` 定（那一路要**换过模型**才对得上）。
    */
   readonly statusLine?: ShellOptions['statusLine']
@@ -64,25 +64,25 @@ export type RunTuiOptions = {
    */
   readonly modelChoice?: ModelChoice | undefined
   /**
-   * **本进程的工作区**（U26）——`/resume` 那一屏据它认「别的项目」（分组头 ＋ 压暗）。
+   * **本进程的工作区**——`/resume` 那一屏据它认「别的项目」（分组头 ＋ 压暗）。
    * 装配把执行域的 `roots()` 递进来；**不给＝不知道自己在哪儿**（一组都不压暗）。
    * 见 `ShellOptions.workspaceRoots`。
    */
   readonly workspaceRoots?: readonly string[] | undefined
   /**
-   * **数据目录**（U71 · `/config` 第 4 行那一格）——已解析的绝对路径。
+   * **数据目录**（`/config` 第 4 行那一格）——已解析的绝对路径。
    * 见 `ShellOptions.dataDir`。
    */
   readonly dataDir?: string | undefined
-  /** **系统家目录**（U71 · 只用来把屏上的路径缩成 `~/…`）。见 `ShellOptions.home`。 */
+  /** **系统家目录**（只用来把屏上的路径缩成 `~/…`）。见 `ShellOptions.home`。 */
   readonly home?: string | undefined
   /**
-   * **Magic 的落点**（U100 · `MagicHome.base`）——转后台留接回入口时明确携带
+   * **Magic 的落点**（`MagicHome.base`）——转后台留接回入口时明确携带
    * 其父目录为 `MAGIC_HOME`。见 `ShellOptions.magicBase`。
    */
   readonly magicBase: string
   /**
-   * **启动那几句要说的话**（U22 · 审计第 13 条）——装配把话备好（`Assembly.notices`：
+   * **启动那几句要说的话**——装配把话备好（`Assembly.notices`：
    * 被拒的权限规则 / 授权文件读不懂），外壳开局落成记录区里的一行回执。
    *
    * 不给 / 空数组＝启动一句多余的话都不说（常态）。见 `ShellOptions.receipts`。
@@ -90,7 +90,7 @@ export type RunTuiOptions = {
   readonly receipts?: readonly string[] | undefined
   readonly startupNotes?: ShellOptions['startupNotes'] | undefined
   /**
-   * **外面那一头（运行管理者）没了**（U48 · **U100 改判**）——订阅它；回调一响，把这件事
+   * **外面那一头（运行管理者）没了**（**判**）——订阅它；回调一响，把这件事
    * **交给外壳如实说**。
    *
    * ⚠️ **不再「窗口自己退」**（原锚：「那条连接一断，界面就没有任何可接的东西了，留着
@@ -99,18 +99,18 @@ export type RunTuiOptions = {
    * 空转的代价由此处认下：这一屏此刻**只负责说清与离开**（状态那一格改成「状态待确认」、
    * 输入不受理、`ctrl+c` 两下走）。
    *
-   * ⚠️ **与 stdin 断开那条（D26）是两条独立的**「这一头没人了」：一条是**终端**没了
+   * ⚠️ **与 stdin 断开那条是两条独立的**「这一头没人了」：一条是**终端**没了
    * （那一头已经没人在看、也没人在按，收摊），一条是**内核**没了（这一头的人还在看）。
    */
   readonly onGone?: ((listener: (why?: string) => void) => void) | undefined
   /**
-   * **运行事实的来路**（U49）——`/resume` 那一屏每一行的状态据它来。
+   * **运行事实的来路**——`/resume` 那一屏每一行的状态据它来。
    *
    * 由管理者推（**服务状态**，不是内核事件）：不给 ⇒ 那一屏照旧只有目录，一行状态都不标。
    * 见 `ShellOptions.runs`。
    */
   readonly runs?: RunFeed | undefined
-  /** **接回快照的来路**（U49）——挂到某一代上之后取来那一代的「此刻」。见 `ShellOptions.resumed`。 */
+  /** **接回快照的来路**——挂到某一代上之后取来那一代的「此刻」。见 `ShellOptions.resumed`。 */
   readonly resumed?: ResumeFeed | undefined
   /**
    * **这一趟开局就接的那条会话**（`resume <id>`）——只用于**开屏那张摘要**：
@@ -119,24 +119,24 @@ export type RunTuiOptions = {
    * 拿不到就不给 ⇒ 摘要照常数全部——**不猜**（那一位本来就是可省的开局参数）。
    */
   readonly openingSession?: string | undefined
-  /** **停一条运行**（U50；2026-12-07 起两路）——轻停只停这一条会话，重停（整件/闭包）只从三选到达。见 `ShellOptions.stop`。 */
+  /** **停一条运行**（两路）——轻停只停这一条会话，重停（整件/闭包）只从三选到达。见 `ShellOptions.stop`。 */
   readonly stop?: ((session: SessionId, scope: StopScope) => void) | undefined
   /** **强制确认已停**（N11 · T3.3）——外壳确认盒过了风险句才发。见 `ShellOptions.confirmStop`。 */
   readonly confirmStop?: ((session: SessionId) => void) | undefined
   /** **证据目录**（§六 · T3.3）——welcome 帧带来的路径。见 `ShellOptions.evidencePaths`。 */
   readonly evidencePaths?: readonly string[] | undefined
-  /** **停止走到了哪一拍**（U50）——受理 / 已核销 / 没能证实，各落一行回执。见 `ShellOptions.stopped`。 */
+  /** **停止走到了哪一拍**——受理 / 已核销 / 没能证实，各落一行回执。见 `ShellOptions.stopped`。 */
   readonly stopped?: ((listener: (report: StopReport) => void) => void) | undefined
-  /** **管理者说的那句话**（U50 接上）——见 `ShellOptions.lines`。 */
+  /** **管理者说的那句话**（接上）——见 `ShellOptions.lines`。 */
   readonly lines?: ((listener: (text: string) => void) => void) | undefined
-  /** **刚刚发生了一件事**（U50）——完成 / 失败 / 需要你。见 `ShellOptions.notices`。 */
+  /** **刚刚发生了一件事**——完成 / 失败 / 需要你。见 `ShellOptions.notices`。 */
   readonly markRead?: ((ids: readonly string[]) => void) | undefined
   readonly notices?: ((listener: (notice: RunNotice) => void) => void) | undefined
-  /** **统一 question 交互通道**（D7 · 并入原 sudoAuth）——请求与答复走 UI↔Engine 瞬时通道。 */
+  /** **统一 question 交互通道**（并入原 sudoAuth）——请求与答复走 UI↔Engine 瞬时通道。 */
   readonly question?: QuestionFeed | undefined
-  /** **语音输入**（U135）——装配把本机能力递进来；不给＝这台机器上没有语音入口。 */
+  /** **语音输入**——装配把本机能力递进来；不给＝这台机器上没有语音入口。 */
   readonly voice?: ShellOptions['voice'] | undefined
-  /** **实验性 · 语音输入开着没有**（D75）——缺省关，此后随 `prefs.state` 走。 */
+  /** **实验性 · 语音输入开着没有**——缺省关，此后随 `prefs.state` 走。 */
   readonly voiceEnabled?: boolean | undefined
   readonly pasteClipboardImage?: ShellOptions['pasteClipboardImage'] | undefined
   readonly saveExportedImage?: ShellOptions['saveExportedImage'] | undefined
@@ -213,17 +213,17 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     inputReady: options.boot === undefined,
   })
 
-  // **右 ⌥ 那一下**（U135）——不走终端：终端默认编码里没有裸修饰键，报它就得改键盘协议，
+  // **右 ⌥ 那一下**——不走终端：终端默认编码里没有裸修饰键，报它就得改键盘协议，
   // 而那个协议位会毁掉输入法。改由本机只读监听（`CGEvent` listen-only）取，监听器随 TUI 启停。
   //
-  // ⚠️ **那一下是系统级的**（D75）：同一下按键，每个 Magic 窗口的监听都听得见。故先开
+  // ⚠️ **那一下是系统级的**：同一下按键，每个 Magic 窗口的监听都听得见。故先开
   //    终端的**焦点上报**（DECSET 1004），只有「这一屏此刻拿焦点」时才认——三条规矩
   //    （未知不触发 · 按下与松开要在同一屏 · 退出复原）都在 `focus.ts` 里。
   //
   // ⚠️ 上报是**从 stdin 进来的字节**，与 Ink 读的是同一根流：我们只认、不消费
   //    （`feed` 不动流）；Ink 那一头交上来的 `[I` / `[O` 由 `input.ts` 剥掉，不进草稿。
   /**
-   * **这一跳接不接**（D75 · `/config` 的「实验性功能 › 语音输入」）——**缺省不接**。
+   * **这一跳接不接**（`/config` 的「实验性功能 › 语音输入」）——**缺省不接**。
    *
    * 开着才起监听器、才开焦点上报（`?1004h`）；关着时一件事都不做（连字节都不发）。
    * 开与关**随屏上的读数走**（`view.voiceEnabled`）：`/config` 里一按，落定读数经
@@ -263,7 +263,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     alternateScreen: false,
     // Ctrl+C 由外壳判（空闲＝按两次退出 / 有在途工作＝开三选——见 `shell.ts`）
     exitOnCtrlC: false,
-    // **键盘协议**（U20 · 差距 4）——`shift+回车` 要**分得出来**，只能靠它。
+    // **键盘协议**（差距 4）——`shift+回车` 要**分得出来**，只能靠它。
     //
     // 由头：裸终端里 `shift+回车` 与 `回车` 常常发的是同一个 `\r`，外壳**无从分辨**；
     // kitty 键盘协议（Ghostty / kitty / WezTerm 等）让它报成独立的 `CSI 13;2u`。
@@ -274,17 +274,17 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     //    （pty 里真跑过：应答被终端的回显吃掉、协议没开起来，`shift+回车` 当场与 `回车` 同形）。
     //     `enabled` 是无条件推一把（`CSI > 1 u`）：支持的终端照办，**不支持的终端按规范忽略
     //     未知 CSI**——退化成今天的样子（`shift+回车` ＝ `回车`），不会更坏。退出时 Ink 弹回。
-    // ⚠️ **不要加 `reportEventTypes`**（U135 撞过一次）：开了它，终端会把**松键**也报上来，
+    // ⚠️ **不要加 `reportEventTypes`**（撞过一次）：开了它，终端会把**松键**也报上来，
     //    而松键那一串照样带着正文（`CSI 97;1:3u` → `text: 'a'`），Ink 的 `useInput` 认不出
     //    「这是松手」——于是**每按一个字都落两遍**（按下一次、松手一次）。
     //    要的只是「裸修饰键按下了」，那一条 `reportAllKeysAsEscapeCodes` 就够了。
-    // ⚠️ **不要加 reportAllKeysAsEscapeCodes / reportEventTypes**（U135 撞过两次）：
+    // ⚠️ **不要加 reportAllKeysAsEscapeCodes / reportEventTypes**（撞过两次）：
     //    前者让终端把输入法组字时的按键也送进来（空格不再选候选），后者把松键也当按键。
     //    语音键不走终端编码——由本机只读监听（`CGEvent` listen-only）取得，见 `voice.ts`。
     kittyKeyboard: { mode: 'enabled', flags: ['disambiguateEscapeCodes'] },
   })
 
-  // ——**终端断流**（D26 · P0）——
+  // ——**终端断流**（P0）——
   //
   // 窗口关了 / 管道断了：`stdin` 抬 `end` ＋ `close`（真跑实测：关掉 PTY master 后 1ms 内到）。
   // 产品原先**不消费**它，于是卡在一条**走不到的等待**上：`Ink` 在没有退出信号时的兜底是
@@ -292,7 +292,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
   // 「可读（EOF）」的就绪态时，Bun 的事件循环每次都立刻转回来，那个回调**永远不会来**。
   // 实测（独立监督）：断开 3 秒 CPU 时间涨 5.0 秒、再 4 秒又涨 6.6 秒，状态 `R`，不退出。
   //
-  // ## U100 起这一跳只剩「收摊」（那半套等待删掉了）
+  // ## 这一跳只剩「收摊」（那半套等待删掉了）
   //
   // 旧写法走的是「收尾语义」：空闲＝退出 · **工作中／有待答＝替用户发一次中断**，然后等它
   // 收束（有界 5 秒：一份自订订阅 ＋ 一只兜底计时器 ＋ `ending`/`unmounted` 两道闸）。而设计
@@ -320,7 +320,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
   /**
    * 终端没了（或外面让我们收摊）——**收摊那一件只走一遍**（`unmounted` 守门）。
    *
-   * ⚠️ **U100 起这里不再问外壳**：旧写法走 `Shell.hangUp()`——那一跳会**替用户发一次中断**
+   * ⚠️ **这里不再问外壳**：旧写法走 `Shell.hangUp()`——那一跳会**替用户发一次中断**
    * （「工作中／有待答 ⇒ 取消这一轮」）。设计 2026-09-21 裁掉的就是那件事：**关窗口只是
    * 离开界面，不是取消工作**。于是那一问没有了对象，`hangUp` 一并删掉（一个常量方法留着
    * 只是给旧分工留个壳）。断流这一跳从此只剩：**终端这一头没人了 ⇒ 收摊**。
@@ -332,7 +332,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
 
   /** 把这一组监听摘掉——**两条出口共用这一份清单**（正常收尾 / `boot` 抛错）。 */
   const unhook = (): void => {
-    // 语音那一跳收尾（D75 第三条）：监听器停掉、焦点模式复原——**两条出口共用这一处**
+    // 语音那一跳收尾：监听器停掉、焦点模式复原——**两条出口共用这一处**
     unsubscribeVoice()
     applyVoice(false)
     for (const event of ['end', 'close', 'error'] as const) stdin.off(event, onTerminalGone)

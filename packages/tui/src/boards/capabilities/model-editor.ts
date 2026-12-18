@@ -8,7 +8,7 @@ export const protocolLabel = (value: string): string => protocols.find(one => on
 type ProtocolResolution = { readonly protocol: ModelProtocol; readonly fallback: boolean }
 
 /**
- * 该型号实际会用的协议——**显示与请求共用这一个解析**（D62）。
+ * 该型号实际会用的协议——**显示与请求共用这一个解析**。
  *
  * 显式协议 → 官方提示里第一个支持该型号的协议 → 固定优先级兜底。
  * 自定义连接没写协议时返回 `undefined`（＝还没选，不伪造默认值）。
@@ -35,7 +35,7 @@ export function protocolDisplay(entry: ModelCatalogRow | undefined, vendor: Vend
 }
 
 /**
- * 这条连接**应当直接落下的官方协议**（U126 协议优先级：Responses → Messages → Chat）。
+ * 这条连接**应当直接落下的官方协议**（协议优先级：Responses → Messages → Chat）。
  *
  * - 已映射的型号全都支持某一协议 ⇒ 取优先级最高的那一项；
  * - 没有共同协议 ⇒ 取优先级最高、且至少支持一个已映射型号的那项（保存不再因兼容性拒绝，界面会标出兜底来源）；

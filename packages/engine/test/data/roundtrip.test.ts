@@ -1,5 +1,5 @@
 /**
- * U02 · 记录库 —— **判据 1（落取回环）· 判据 5（独立验证：直读库表断言）**。
+ * 记录库 —— **判据 1（落取回环）· 判据 5（独立验证：直读库表断言）**。
  *
  * 判据 1：造 4 类条目（user / assistant / tool-call 含载荷 / tool-result 含 output）
  * ＋ 4 类事件 → 读回**逐字段相等**（连键集一起比——多一个字段同样是差异）。
@@ -17,7 +17,7 @@ import type { AssistantPayload, Entry, EventDataOf, EventEnvelope, EventKind, Ke
 import { createRecordsStore } from '../../src/data/index.ts'
 import { databasePathOf, removeDataDir, tempDataDir } from './tmp.ts'
 
-/** 工作区根（U26 起 `createRecordsStore` 必给）——本文件与归属无关，取一件固定的即可。 */
+/** 工作区根（`createRecordsStore` 必给）——本文件与归属无关，取一件固定的即可。 */
 const ROOTS = ['/work/alpha']
 
 const SESSION: SessionId = 's-0001'

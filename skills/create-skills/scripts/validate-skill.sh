@@ -577,16 +577,39 @@ extract_refs() {
   md_file=$1
   skip_frontmatter=$2
   LC_ALL=C awk -v skip_fm="$skip_frontmatter" '
-function strip_inline_code(s,    out, i, n, ch, in_code) {
+function strip_inline_code(s,    out, i, n, j, k, p, q, found) {
   out = ""
-  in_code = 0
   n = length(s)
-  for (i = 1; i <= n; i++) {
-    ch = substr(s, i, 1)
-    if (ch == "`") {
-      in_code = !in_code
-    } else if (!in_code) {
-      out = out ch
+  i = 1
+  while (i <= n) {
+    if (substr(s, i, 1) != "`") {
+      out = out substr(s, i, 1)
+      i++
+      continue
+    }
+    j = i
+    while (j <= n && substr(s, j, 1) == "`") j++
+    k = j - i
+    found = 0
+    p = j
+    while (p <= n) {
+      if (substr(s, p, 1) != "`") {
+        p++
+        continue
+      }
+      q = p
+      while (q <= n && substr(s, q, 1) == "`") q++
+      if (q - p == k) {
+        found = q
+        break
+      }
+      p = q
+    }
+    if (found > 0) {
+      i = found
+    } else {
+      out = out substr(s, i, k)
+      i = j
     }
   }
   return out
@@ -673,7 +696,8 @@ check_ref_path() {
     clean=${clean%%\#*}
     clean=${clean%%\?*}
     [ -z "$clean" ] && return 0
-    case "$clean" in
+    lower_clean=$(printf '%s' "$clean" | LC_ALL=C tr 'A-Z' 'a-z')
+    case "$lower_clean" in
       http://*|https://*|mailto:*|tel:*|data:*) return 0 ;;
     esac
   else
@@ -693,7 +717,8 @@ check_ref_path() {
     fi
   fi
 
-  case "$clean" in
+  lower_ref=$(printf '%s' "$clean" | LC_ALL=C tr 'A-Z' 'a-z')
+  case "$lower_ref" in
     /*|'~'|'~/'*|file://*)
       fail "absolute or home path reference not allowed in $md_file: $raw"
       ;;

@@ -40,14 +40,14 @@ export type FauxPermissionGateOptions = {
   /** 给了就自动答复；不给则人工（`decide` 挂起，等 `resolve`）。 */
   readonly auto?: FauxDecider
   /**
-   * **内核直接拒的那一笔**（U77）——给了就：`decide` 答 `reject`，且 `refusalOf` 回这一条。
+   * **内核直接拒的那一笔**——给了就：`decide` 答 `reject`，且 `refusalOf` 回这一条。
    *
    * 由头：删除那一类**不问、直接拒**（设计 · 权限「`rm` 直接拒，指路 `trash`」），
    * 而工具域要按**拒的理由**挑措辞（指路 ／ 不给替代）。桩要能把这一形造出来，
    * 否则「内核拒」与「用户拒」在测试里长得一模一样——而它们要说的不是同一句话。
    */
   readonly refusal?: RefusalKind
-  /** U129：把这一次当作形状合格的 sudo 短命令。 */
+  /** 把这一次当作形状合格的 sudo 短命令。 */
   readonly sudo?: SudoPlan
 }
 
@@ -68,7 +68,7 @@ type FauxPermissionAnswer = {
   readonly decision: Decision
   /**
    * 答复上的**「总是允许」位**——桩**只留痕、不据此记忆**：
-   * 那一笔账（U22 起是**工作区级授权**，落 `~/.magic/grants.json`）是权限域真实现的事
+   * 那一笔账（是**工作区级授权**，落 `~/.magic/grants.json`）是权限域真实现的事
    * （桩替它记住＝两套语义，测试会照着桩的错样子写）。
    */
   readonly remember?: boolean
@@ -82,7 +82,7 @@ export type FauxPermissionGate = PermissionGate & {
   readonly pending: readonly DecisionId[]
   /** 已答复的裁决（按答复序）。 */
   readonly answers: readonly FauxPermissionAnswer[]
-  /** 旧人工门桩的答复口——U129 起真闸门不再询问；只留给仍按人工回路写的旧测试。 */
+  /** 旧人工门桩的答复口——真闸门不再询问；只留给仍按人工回路写的旧测试。 */
   resolve(requestId: DecisionId, decision: Decision, opts?: { remember?: boolean }): void
 }
 
@@ -113,7 +113,7 @@ export function makeFauxPermissionGate(
     async decide(call: ToolCall, ctx: PermissionContext, callRef: RecordId): Promise<Decision> {
       requests.push({ call, ctx, callRef })
 
-      // **内核直接拒**（U77）——与自动放行同一姿势：不问，当场给答复
+      // **内核直接拒**——与自动放行同一姿势：不问，当场给答复
       if (options.refusal !== undefined) return 'reject'
 
       const auto = options.auto
@@ -130,7 +130,7 @@ export function makeFauxPermissionGate(
       })
     },
 
-    // U77 · 契约那一位（可选口）：给了 `refusal` 就答得出来
+    // 契约那一位（可选口）：给了 `refusal` 就答得出来
     refusalOf(): RefusalKind | undefined {
       return options.refusal
     },

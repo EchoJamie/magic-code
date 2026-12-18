@@ -38,7 +38,7 @@
  * （上下文超限）**归本域**：压一次再重发（见下）；终态档一律停下报告用户
  * （`turn.end{reason:'error'}` ＋ 模型域的 `model.error` 已在事件流里）。
  *
- * ## 压缩的两条触发路径（阶段 3 · U19）
+ * ## 压缩的两条触发路径（阶段 3）
  *
  * - **用量达阈值**——开一轮之前问一次（`shouldCompact()`）：上一次调用报回的用量到了
  *   阈值就先压后跑。**先压后跑**而不是「撞了再压」，是因为撞上超限要白搭一次调用。
@@ -82,7 +82,7 @@ export { prepareInput } from './input-intake.ts'
 export { entryLogOf } from './loop-runtime.ts'
 
 /**
- * 收场那一句——**「引用了、却没被读过」要说出来**（U63 · 设计 2026-09-25 补的那半条）。
+ * 收场那一句——**「引用了、却没被读过」要说出来**（的那半条）。
  *
  * 由头：文件 / 目录 / 技能的送达方式改成了「模型按需自读」，于是**「引用了」不等于
  * 「看过了」**。只配「读了要说」（`skill.used` 那一条）不够：模型没读时那一轮结束
@@ -109,7 +109,7 @@ function finish(runtime: LoopRuntime, watch: MaterialWatch, outcome: InputOutcom
  * 返回**这次交代的收场**：`settled`（收束 · 回到等待输入）· `aborted`（被中止）·
  * `error`（出错 / 内核自身异常）· **`rejected`**（这一条**压根没跑**，见下）。
  *
- * ## `rejected`——选定的材料取不到时，这一条不跑（U33 技能 / U36 文件目录同理）
+ * ## `rejected`——选定的材料取不到时，这一条不跑（技能 /  文件目录同理）
  *
  * 「不跑」是三层意思，三层都要做到：
  * - **不落 `user` 条目**（没有「用户说了什么」这回事——那句话内核没接住）；
@@ -161,7 +161,7 @@ async function runTurn(
    * 报什么、报几次由账自己判，故逐条调也无妨。
    */
   announce: Announcer,
-  /** 「引用了、却没被读过」那份账（U63）——每次工具返回都记一笔，收束时问一次。 */
+  /** 「引用了、却没被读过」那份账——每次工具返回都记一笔，收束时问一次。 */
   watch: MaterialWatch,
   inputFrom: RecordId,
   initialInput: string | undefined,

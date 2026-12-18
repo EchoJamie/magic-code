@@ -36,7 +36,7 @@ export function isRealUserEntry(entry: Entry): boolean {
 }
 
 /**
- * 引用表里**文本那几支**（技能 / 文件 / 目录）——`inlineOf` 的入参面（U37）。
+ * 引用表里**文本那几支**（技能 / 文件 / 目录）——`inlineOf` 的入参面。
  *
  * 拿它当类型而不是再判一次 `ref.kind !== 'image'`：**图片根本进不了那条只产出字符串的路**
  * （字节放不进 `string`）。走错路 tsc 当场报，不必等运行期去发现「有一张图被当成了空文本」。
@@ -61,7 +61,7 @@ export type AssembleContextInput = {
   /** 每轮动态运行态尾块——只拼在出站消息最末尾（不进静态 system、不落记录）。 */
   readonly dynamicTail?: string | undefined
   /**
-   * 当前模型的输入预算（token）——给了就在装配完成后核对（D74 的装配兜底）：
+   * 当前模型的输入预算（token）——给了就在装配完成后核对（的装配兜底）：
    * 超了先折叠较早的工具结果，再裁最早的完整交互；仍超就拒绝发送，不把超限交给供应商。
    */
   readonly budget?: number | undefined

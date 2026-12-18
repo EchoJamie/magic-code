@@ -26,7 +26,7 @@ export type { Unsubscribe }
 export type InProcessTransportPair = {
   /** 内核侧一端（契约 `KernelTransport`）——交给 `ControlHub.attach`。 */
   readonly kernel: KernelTransport
-  /** 外壳侧一端（契约 `ControlTransport`）——交给外壳（U09 / U11）。 */
+  /** 外壳侧一端（契约 `ControlTransport`）——交给外壳（/）。 */
   readonly shell: ControlTransport
 }
 

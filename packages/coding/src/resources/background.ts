@@ -10,17 +10,17 @@ import { assertIdentity } from './workspace.ts'
  * | 那一格 | 落在哪儿 |
  * | --- | --- |
  * | 发起 | `start` —— 起进程组、开输出文件、回 id ＋ 路径，**当场返回** |
- * | 还在跑的那些 | `running()` —— 读面（U89）：照 `live` 现读，**只列真没退出的** |
+ * | 还在跑的那些 | `running()` —— 读面：照 `live` 现读，**只列真没退出的** |
  * | 交接 | `onFinish` —— 它**真退出了**才响一次（dev server 一直挂着就一直不响） |
  * | 取输出 | **不在本文件**：模型用既有的 `read` 读那个文件（权限闸门认这处只读落点） |
- * | 停 | `stop(id)` —— 按**进程组**收，走 U50 那套收尾 |
+ * | 停 | `stop(id)` —— 按**进程组**收，走 尾 |
  *
  * ## 三件与在轮内的 `exec` **同源**（不是另写一套）
  *
  * - **经 shell 跑**（`sh -c`）——「命令不存在」于是成为 exit 127，不是启动失败；
  * - **自成进程组**（`detached`）——收命时按**组**收，连孙进程一起（设计：「不许留一窝
  *   逃逸的孤儿」）；故「按 id 停」落到实处就是「按组停」；
- * - **记账**（`ProcessLedger`，U50）——起的这一组记一笔：执行者被 `SIGKILL` 时它自己来
+ * - **记账**（`ProcessLedger`）——起的这一组记一笔：执行者被 `SIGKILL` 时它自己来
  *   不及收尾，**管理者照着登记来收**。后台进程尤其要记：它比发起它的那一轮活得久。
  *
  * ## 两处**刻意不同**
@@ -58,7 +58,7 @@ import type {
 const SHELL = 'sh'
 
 /**
- * 运行目录的权限——`0700`（同 U48 的运行目录那一手：**本机 socket 限该用户访问**靠的是
+ * 运行目录的权限——`0700`（同 的运行目录那一手：**本机 socket 限该用户访问**靠的是
  * 目录 mode）。后台输出照着办：它可能带着命令吐出来的任何东西（含密钥一类），
  * 不该比运行目录本身更宽。
  */
@@ -96,7 +96,7 @@ export type BackgroundOptions = {
   readonly dir: string
   /** 工作区端口——cwd 的解析规则**与沙箱同源**（相对按默认根，真实 cwd 由工具入口裁决）。 */
   readonly workspace: WorkspaceService
-  /** 归属账（U50）——与沙箱、MCP 传输共用同一本（「哪些进程是我们起的」只该有一本账）。 */
+  /** 归属账——与沙箱、MCP 传输共用同一本（「哪些进程是我们起的」只该有一本账）。 */
   readonly ledger?: ProcessLedger | undefined
 }
 
@@ -159,7 +159,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
   const finished = new Map<string, true>()
   let seq = 0
 
-  /** 把目录立起来——`0700`，一层不多一层不少（已存在时也收一次 mode，见 U48 的同一条理由）。 */
+  /** 把目录立起来——`0700`，一层不多一层不少（已存在时也收一次 mode，见  的同一条理由）。 */
   const ensureDir = (): void => {
     mkdirSync(dir, { recursive: true, mode: DIR_MODE })
     try {

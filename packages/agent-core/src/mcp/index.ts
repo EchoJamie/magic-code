@@ -80,7 +80,7 @@ export type McpServersOptions = {
   /** 一次调用的上限（毫秒）——缺省 `MCP_CALL_TIMEOUT_MS`。 */
   readonly callTimeoutMs?: number
   /**
-   * **归属账**（U50）——stdIO 那几条连接起来的进程组记它一笔。
+   * **归属账**——stdIO 那几条连接起来的进程组记它一笔。
    *
    * 由装配造一本、**两处共用**（沙箱的每一条命令与这里的每一条服务器）：会话跑起来之后
    * 「哪些进程是我们的」只该有一本账（见契约 `ProcessLedger`）。HTTP 那几条没有本机进程，

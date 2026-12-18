@@ -11,7 +11,7 @@ import { reasoningFailure } from './selection.ts'
  * 密钥纪律（共享语言 · 配置形制）：key 只在**本层向下**流动——解析一次、交给取件层，
  * 并作为脱敏种子交给归一（错误消息里若混进 key，先被换掉）。key **不进事件、不进结果**。
  *
- * 配置加载（读 `~/.magic/config.json`、展开 `~/.magic`）**不在这里**——那是 U11 的活；
+ * 配置加载（读 `~/.magic/config.json`、展开 `~/.magic`）**不在这里**——那是 的活；
  * 本层只吃已解析好的 `ProviderConfig`（本域不碰文件系统）。
  *
  * 本文件造的是**单条目**的网关；「多条目的注册表 ＋ 运行时切换」在 `registry.ts`
@@ -51,7 +51,7 @@ export class MissingApiKeyError extends Error {
   readonly envVar: string
 
   /**
-   * `configPath`——**实际读的那一份配置文件**（U42）。给得出就说它，给不出只报「配置文件」。
+   * `configPath`——**实际读的那一份配置文件**。给得出就说它，给不出只报「配置文件」。
    *
    * 由头：配置文件的落点随 `MAGIC_HOME` 走（`<基础目录>/config.json`），写死一句
    * 「`~/.magic/config.json`」在 `MAGIC_HOME` 指到别处时是**指错地方**——用户照着那串

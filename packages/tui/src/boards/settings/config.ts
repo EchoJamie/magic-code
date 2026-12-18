@@ -32,7 +32,7 @@ type ConfigItem = {
   readonly name: string
   /**
    * **归在哪一组**（`PickerRow.group`）——只有**实验性功能**这一组有值：那几项默认关、
-   * 边界明确、随时可能改口径，单列一栏（D75）。常态设置不给这一格（不加组头）。
+   * 边界明确、随时可能改口径，单列一栏。常态设置不给这一格（不加组头）。
    */
   readonly group?: string
 }
@@ -48,7 +48,7 @@ const CONFIG_ITEMS: readonly ConfigItem[] = [
   // 主题与明暗**拆成两行**（2026-12-04 裁：六档循环太反人类）——各三档，回车切
   { key: 'theme', name: '主题' },
   { key: 'mode', name: '明暗' },
-  // —— 实验性功能（D75）：默认关、边界写在 meta 里（`仅 Ghostty`）——
+  // —— 实验性功能：默认关、边界写在 meta 里（`仅 Ghostty`）——
   { key: 'voice', name: '语音输入', group: '实验性功能' },
 ]
 

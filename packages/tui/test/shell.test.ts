@@ -57,7 +57,7 @@ function live(options: Omit<ShellOptions, 'magicBase'> = {}) {
 const ENTER: ShellKey = { kind: 'enter' }
 
 /**
- * **打 `/` 那一下，外壳先问一次技能目录**（U33）——`skills.list`。
+ * **打 `/` 那一下，外壳先问一次技能目录**——`skills.list`。
  *
  * 为什么要问：输入行的候选要按技能名筛（`/ui` 能认出 `/ui-review`），而技能目录在外壳
  * 够不着的那一头，只能问（见 `shell.ts` 的 `askSkills`）。**每屏只问一次**，故它出现在
@@ -77,7 +77,7 @@ describe('交代（输入 → input.submit）', () => {
     expect(app.view().draft).toBe('看下目录')
 
     app.press(ENTER)
-    // `ref` ＝ 提交的配对键（U33）：`input.settled` 按它认回这份草稿（失败时原样还回来）
+    // `ref` ＝ 提交的配对键：`input.settled` 按它认回这份草稿（失败时原样还回来）
     expect(app.commands()).toEqual([{ type: 'input.submit', text: '看下目录', purpose: 'current', ref: expect.any(String) }])
     // **并入才显示**（一期）：提交只进队列条，记录区还没有这一行
     expect(app.view().queued.map(one => one.text)).toEqual(['看下目录'])
@@ -121,7 +121,7 @@ describe('交代（输入 → input.submit）', () => {
     app.press({ kind: 'up' })
     expect(app.view().draft).toBe('第一条')
 
-    // U110：内联的「展开位」整条撤了——`ctrl+o` 只回一个「开查看那一屏」的信号
+    // 内联的「展开位」整条撤了——`ctrl+o` 只回一个「开查看那一屏」的信号
     // （那一屏怎么开、怎么画全在组件那一侧，见 `components/app.ts`；备用屏与键在 `src/screen.ts`）。
     const before = app.view()
     expect(app.press({ kind: 'ctrl+o' })).toEqual({ exit: false, screen: true })
@@ -157,7 +157,7 @@ describe('slash（纯输出型 / 交互配置型）', () => {
 
   test('`/model refresh [连接]`——刷新意图，不进记录区', () => {
     // **原锚**：`/model <条目>` ＝ 直接发一条 `model.switch { provider }`（换到那个条目）。
-    // **为何变**（U41 · 2026-09-23）：列表的取材从「配置条目」换成「模型」，同一个词
+    // **为何变**：列表的取材从「配置条目」换成「模型」，同一个词
     //   现在既可能是连接也可能是模型——按字面猜一个再切过去，猜错就是「换到了另一个
     //   模型上」而用户以为只是敲了个名字。故那条直达**取消**，`/model` 后面改认**子动作**
     //   （`refresh` / `connect` / `manage`——设计：三个动作沿 `/model` 展开）。
@@ -185,7 +185,7 @@ describe('slash（纯输出型 / 交互配置型）', () => {
    * 未注册 slash 保持普通正文并提交。
    *
    * ⚠️ **原锚是 `/grants`**（那时内核还没有它，它正是「不认得」的那个例子）。
-   * `U22` 到站后 `/grants` **真存在了**，故换一个**真的不认得**的（`/nope`）——
+   * `` 到站后 `/grants` **真存在了**，故换一个**真的不认得**的（`/nope`）——
    * 判据本身（说一句、不发命令）一字不改，换的只是那件道具。
    */
   test('未注册 slash 保持普通正文并提交', () => {
@@ -246,7 +246,7 @@ describe('选择器（`/resume` · `/model`）', () => {
   })
 
   /**
-   * 选定之后**不再当场发回执**（U44）——回执挪到**答复**那一侧。
+   * 选定之后**不再当场发回执**——回执挪到**答复**那一侧。
    *
    * 由头：换会话要**翻页**（清可见屏），而清屏发生在「页号一变」那一瞬——选定那一刻写下的
    * 字会被一并推进 scrollback，新那一页的界上就没有它了。故这里连着判两跳：
@@ -283,7 +283,7 @@ describe('选择器（`/resume` · `/model`）', () => {
     expect(app.view().toast).toMatchObject({ message: '已切到 甲的事', tone: 'info' })
   })
 
-  /** 内核忙时切不动（`BUSY_NOTE`）——**不说「已切到」**，照内核那句说（U44 接上 `note`）。 */
+  /** 内核忙时切不动（`BUSY_NOTE`）——**不说「已切到」**，照内核那句说（接上 `note`）。 */
   test('答复带 `note`（切不动）——留的是那句 note，不冒「已切到」', () => {
     const app = live()
 
@@ -320,11 +320,11 @@ describe('选择器（`/resume` · `/model`）', () => {
   })
 
   /**
-   * ⚠️ **本条 2026-09-19 改过**（阶段 3 批 2 · 接 D10 的读数）——原锚钉的是**当时的形状**
+   * ⚠️ **本条 2026-09-19 改过**（阶段 3 批 2 · 接  的读数）——原锚钉的是**当时的形状**
    * （发空参的 `model.switch`、拿**失败缘由**当列表说明）。
    *
    * - **原锚**：`command: model.switch`（空参）＋ `model.switched{ok:false}` 开选择器；
-   * - **规格为什么变**：D10 立了**读侧命令** `model.list`（答复 `model.catalog`，**不落库**），
+   * - **规格为什么变**：立了**读侧命令** `model.list`（答复 `model.catalog`，**不落库**），
    *   并给了**注册表全量**——契约注里明写这条与 `model.switch` 的分工：「读面不该以
    *   『换失败了』作答，也不该因此落库一笔」；
    * - **新锚**：`/model` 不带参数 ⇒ 发 `model.list`；答复 `model.catalog` 开选择器，
@@ -360,7 +360,7 @@ describe('选择器（`/resume` · `/model`）', () => {
   })
 
   /**
-   * 阶段 3 批 2 · **顺序判据**（接 D10 的读数时查出来的）。
+   * 阶段 3 批 2 · **顺序判据**（接  的读数时查出来的）。
    *
    * 钉的规格＝「先接订阅、后放开输入」那条**顺序纪律**在「命令 → 答复」这一跳上的另一面：
    * 答复可能在 `send` **之内**就回来——进程内传输是**直连**的（`createInProcessTransportPair`
@@ -385,7 +385,7 @@ describe('选择器（`/resume` · `/model`）', () => {
               { provider: 'minimax-m2', cache: { snapshot: { provider: 'minimax-m2', scope: 'fixture', fetchedAt: 1, models: [{ id: 'MiniMax-M2' }] } }, },
             ],
             current: { protocol: 'chat-completions', endpoint: 'https://fixture.invalid/v1', choice: 'cantrip' as const, provider: 'minimax', model: 'MiniMax-M3' },
-            // 分母随答复来（U41 返修：按 `current` 算的那一格，不从默认行推算）
+            // 分母随答复来（按 `current` 算的那一格，不从默认行推算）
             currentInputBudget: 200_000,
           })
           for (const listener of [...listeners]) listener(reply)
@@ -408,7 +408,7 @@ describe('选择器（`/resume` · `/model`）', () => {
     expect(commands.map((command) => command.type)).toEqual(['skills.list', 'input.submit', 'model.list'])
     expect(view.dock.kind).toBe('picker') // **没被盖回输入区**
     expect(view.models).toHaveLength(2) // 条目表留住了
-    // ④ 的分母也留住了——**数值来自答复那一格**（U41 返修：按 `current` 算，不从默认行推算）
+    // ④ 的分母也留住了——**数值来自答复那一格**（按 `current` 算，不从默认行推算）
     expect(view.status.window).toBe(200_000)
   })
 })
@@ -434,7 +434,7 @@ describe('Ctrl+C（空闲按两次退出 · 有在途工作开三选）', () => 
     expect(idle.view().exitArmed).toBe(false)
     expect(idle.view().draft).toBe('甲') // 那一个字正常落进草稿
 
-    // U125：有稿先清空；清稿不计入双按退出。
+    // 有稿先清空；清稿不计入双按退出。
     expect(idle.press({ kind: 'ctrl+c' }).exit).toBe(false)
     expect(idle.view().draft).toBe('')
     expect(idle.view().exitArmed).toBe(false)
@@ -454,7 +454,7 @@ describe('Ctrl+C（空闲按两次退出 · 有在途工作开三选）', () => 
   })
 
   /**
-   * ⚠️ **U100 改判**（原锚 / 为何变 / 新锚）——下面三条原先都锚在 `turn.interrupt` 上。
+   * ⚠️ **判**（原锚 / 为何变 / 新锚）——下面三条原先都锚在 `turn.interrupt` 上。
    *
    * - **原锚**：工作中／接管中那一下**替用户发一次中断**，且「门当场撤掉」。
    * - **为何变**：有在途工作那一下从「替用户决定」改成「**把问题摆出来**」（设计 · 会话与
@@ -491,7 +491,7 @@ describe('Ctrl+C（空闲按两次退出 · 有在途工作开三选）', () => 
 
 })
 
-// ══ `/exit`（U52）══════════════════════════════════════════════════════
+// ══ `/exit`══════════════════════════════════════════════════════
 
 /**
  * **`/exit` 一次就走**（设计 · 命令行与配置的会话入口表 ＋ 会话与运行管理的
@@ -518,7 +518,7 @@ describe('/exit（退场：与 Ctrl+C 同一门，只少空闲的双击）', () 
   }
 
   /**
-   * **停止那条线的假来路**（U50 的形：`stop` 发意图、`stopped` 回报告）。
+   * **停止那条线的假来路**（`stop` 发意图、`stopped` 回报告）。
    *
    * 它就是外壳与「本机管理者」之间的那两格——用例据此**按拍子**把报告喂回去，
    * 判「等到了没有」。
@@ -572,12 +572,12 @@ describe('/exit（退场：与 Ctrl+C 同一门，只少空闲的双击）', () 
 
     expect(run(app, '/exit').exit).toBe(false) // 开的是门，不是退场
     expect(app.view().dock).toMatchObject({ picker: { source: 'task' } })
-    // 打开本身不改变执行（U100 同一条：没有倒计时或自动确认）
+    // 打开本身不改变执行（同一条：没有倒计时或自动确认）
     expect(wire.asked).toEqual([])
   })
 
   /**
-   * **首条消息正跑着的那几百毫秒**（U52 在真 PTY 上撞到的）：这一轮在跑，而外壳手上
+   * **首条消息正跑着的那几百毫秒**（在真 PTY 上撞到的）：这一轮在跑，而外壳手上
    * **还没有会话 id**（`session.state` 那一声答复还没到）。
    *
    * 2026-12-08 裁定：`/exit` 此刻与 Ctrl+C 同一门——**照样开三选**，不猜一条、也不降级成
@@ -688,7 +688,7 @@ describe('/exit（退场：与 Ctrl+C 同一门，只少空闲的双击）', () 
     })
 
     /**
-     * ⚠️ **U100 改判**（原锚 / 为何变 / 新锚）——
+     * ⚠️ **判**（原锚 / 为何变 / 新锚）——
      *
      * - **原锚**：「停不掉：如实说『没能停掉…』，**也照样放行**」（由头是「不把用户卡在这儿」）。
      * - **为何变**：2026-09-26 规划裁决——「**停止未完成时留在界面如实说明**；不得自动退场
@@ -867,7 +867,7 @@ describe('会话命令的其余分支', () => {
   /**
    * `/clear`——**回执就是清屏本身**，不另发文案（设计 · 命令行与配置）。
    *
-   * ⚠️ **U43 补条那句 `· 已开一条新会话` 随之作废**（工单明文）：换个会话要翻页，
+   * ⚠️ **条那句 `· 已开一条新会话` 随之作废**（工单明文）：换个会话要翻页，
    * 屏上那一下**已经说明了一切**，再补一句「开了」就是把同一件事说两遍。
    */
   test('`/clear`——发 `session.new`；记录区**一行都不添**', () => {
@@ -962,7 +962,7 @@ describe('选择器选定模型', () => {
 
     app.type('/model ')
     app.press(ENTER)
-    // 条目表回来了才开选择器（D10 的读侧答复）——选定那一步与入口无关，故这条判据不变
+    // 条目表回来了才开选择器（的读侧答复）——选定那一步与入口无关，故这条判据不变
     app.spy.emit(
       event('model.catalog', {
         entries: [{ provider: 'minimax', cache: { snapshot: { provider: 'minimax', scope: 'test', fetchedAt: 1, models: [{ id: 'MiniMax-M3' }] } } }],
@@ -975,7 +975,7 @@ describe('选择器选定模型', () => {
     app.press(ENTER)
 
     // **原锚**：`{ type: 'model.switch', provider: 'minimax' }`（选择键＝条目名一件）。
-    // **为何变**（U41）：选择键是**连接 id ＋ 精确模型 id** 两件（设计明文——合法的两条
+    // **为何变**：选择键是**连接 id ＋ 精确模型 id** 两件（设计明文——合法的两条
     //   连接可以有同名模型，只报连接名认不出是谁）。契约的 `ModelSwitchRequest.model`
     //   本来就是给这个用的。
     // **新锚**：两件一起给。

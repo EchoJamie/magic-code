@@ -174,7 +174,7 @@ const EXEC_PARAMETERS_WITH_BACKGROUND = {
  *
  * ⚠️ 但**「失败」不止一种**：`ok:false` 只说明「这一趟没有一次成功的执行」，
  * 它**不区分**「跑了但没成」与「压根没跑」——那件事由 `reason` 说，措辞遂分两支
- * （见下面的注释）。把两者合成一句话，就是 D39 那个坑。
+ * （见下面的注释）。把两者合成一句话，就是 坑。
  */
 function composeOutcome(result: ExecResult, cwd: string | undefined): ToolRunResult {
   if (!result.ok && result.reason === 'spawn') return refused(`exec 未能执行（spawn）：${result.message}`)

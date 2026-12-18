@@ -1,7 +1,7 @@
 /**
- * `web_fetch` —— **取网页：DeepSeek 代读 → Markdown 缓存 → 按问题提炼 → 只交答案**（U72 · U94）。
+ * `web_fetch` —— **取网页：DeepSeek 代读 → Markdown 缓存 → 按问题提炼 → 只交答案**。
  *
- * ## 链路（U94 定稿）
+ * ## 链路
  *
  * `参数准备 → 权限裁决 → DeepSeek Fetch → Markdown 缓存 → Cantrip 按 prompt 一次提炼 → 答案与来源`
  *
@@ -29,7 +29,7 @@ import { refused } from './toolkit.ts'
 const WEB_CACHE_MAX_ENTRIES = 32
 
 /**
- * 装配在**每次调用开始时**给的网页服务读数（U94）。
+ * 装配在**每次调用开始时**给的网页服务读数。
  *
  * `ok: false` 带的是**给模型看的一句话**：未配置 / 缺凭据 / 引用已失效。两项网页工具
  * 据此决定是否送进模型工具表（`unavailable`），在途旧调用也能拿到同一条原因。

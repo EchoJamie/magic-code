@@ -11,7 +11,7 @@ export type SettingsAction =
   | { readonly type: 'provider.remove'; readonly provider: string }
   | ({ readonly type: 'model.configure' } & ModelConfigureRequest)
   | { readonly type: 'model.defaultTier'; readonly tier: import('./model.ts').ModelChoice }
-  /** 网页服务连接（U94）——`provider: null` ＝ 清除引用（两项网页工具随之不可用）。 */
+  /** 网页服务连接——`provider: null` ＝ 清除引用（两项网页工具随之不可用）。 */
   | { readonly type: 'web.configure'; readonly provider: string | null }
   | { readonly type: 'model.clear'; readonly choice: string }
   | { readonly type: 'model.override'; readonly provider: string; readonly model: string; readonly override: ProviderModelOverride | null }
@@ -20,7 +20,7 @@ export type SettingsAction =
       readonly type: 'prefs.set'
       readonly statusLine?: StatusLineConfig
       readonly theme?: ThemeConfig
-      /** 动效图标风格（U112 · 2026-12-04）——`off` ＝ 无图标。 */
+      /** 动效图标风格——`off` ＝ 无图标。 */
       readonly motionStyle?: SpinnerStyle
       readonly voice?: boolean
       readonly turnDuration?: import('./config.ts').TurnDurationMode

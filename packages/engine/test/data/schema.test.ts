@@ -1,5 +1,5 @@
 /**
- * U02 · 记录库 —— **判据 3（不落库清单）· 判据 4（schema）· 判据 6（数据落点）**。
+ * 记录库 —— **判据 3（不落库清单）· 判据 4（schema）· 判据 6（数据落点）**。
  *
  * 判据 3：`model.delta` · `tool.output.delta` 不落库（按 `TRANSIENT_EVENT_KINDS`）——
  * 且**别的 kind 照落**（清单是白名单式的排除，不是「什么都不写」）。
@@ -26,7 +26,7 @@ import {
 const SESSION = 's-schema'
 const T0 = 1_700_000_000_000
 
-/** 工作区根（U26 起 `createRecordsStore` 必给）——本文件量的是库表结构，与归属无关。 */
+/** 工作区根（`createRecordsStore` 必给）——本文件量的是库表结构，与归属无关。 */
 const ROOTS = ['/work/alpha']
 
 /** 条目的内联正文——`Content` 是两选一，测试里按判别取文本（取不到即空串）。 */
@@ -96,58 +96,58 @@ describe('判据 3 · 不落库清单', () => {
   test('不落库清单＝契约常量（一字不差）', () => {
     // 第 17 轮补锚：`model.retry` 与两个实时增量同列——退避期间那个「正在等」是实时信号、
     // 不是重放事实；重试次数另落 `ModelCallResult.attempts`，故不落库不丢信息。
-    // U16 补锚：`session.state` 同列；第 19 轮：`session.history` 同列（读出来的，不是过程事实）——它是**快照**（此刻有哪些会话、当前在哪条），
+    // 锚：`session.state` 同列；第 19 轮：`session.history` 同列（读出来的，不是过程事实）——它是**快照**（此刻有哪些会话、当前在哪条），
     // 而重放要的是过程；落库只会把同一张表存 N 遍、重放时越读越乱。
-    // D10 · 第 3 样补锚：`model.catalog` 同列——**原锚**是「读出来的不落库」（表在内存里，
+    // 第 3 样补锚：`model.catalog` 同列——**原锚**是「读出来的不落库」（表在内存里，
     // 不在库里）；**为何变**：模型面也开了一条读面（`/model` 要看注册表全量）；
     // **新锚**：同一判据多一格，字面一个没动（记录域拦它的那一道因此照样生效）。
-    // U22 补锚：`grants.catalog` 同列——**还是同一条判据**（授权表在盘上的 `grants.json` 里、
+    // 锚：`grants.catalog` 同列——**还是同一条判据**（授权表在盘上的 `grants.json` 里、
     // 不在库里）；`/grants` 也是反复看的抽屉，落库＝把同一张表存 N 遍。
-    // U33 补锚：`skill.used`（依据在**条目载荷**里，同「读出来的不落库」）＋
+    // 锚：`skill.used`（依据在**条目载荷**里，同「读出来的不落库」）＋
     // `input.settled`（一次答复，同 `session.state`；配对键是外壳给的，落库就没人认领了）。
-    // U33 · 终端入口补锚：`skills.catalog`——**原锚**是「读出来的不落库」那一条；
+    // 终端入口补锚：`skills.catalog`——**原锚**是「读出来的不落库」那一条；
     // **为何变**：技能也开了一条读面（`/skills` 要看目录，同 `/model` 之于注册表）；
     // **新锚**：同一判据多一格（十条），字面规则一个没动——记录域拦它的那一道照样生效。
-    // U36 补锚：`paths.catalog`——**还是同一条判据**（目录本来就在盘上，`@` 要看的是它的现况）；
+    // 锚：`paths.catalog`——**还是同一条判据**（目录本来就在盘上，`@` 要看的是它的现况）；
     // 且它是**边打边问**的动作（每改一个字问一次），落库只会把观测淹掉。
-    // U39 补锚：`mcp.catalog`——同 `skills.catalog` 那条（读出来的不落库 ＋ 反复看）；
+    // 锚：`mcp.catalog`——同 `skills.catalog` 那条（读出来的不落库 ＋ 反复看）；
     // 重连这个动作也不落库（它不产生外部效果）。
-    // U34 补锚：`plan.changed`——**原锚**是「读出来的不落库」那一条；
+    // 锚：`plan.changed`——**原锚**是「读出来的不落库」那一条；
     // **为何变**：计划也开了一条读面（计划笔记要落进界面，更新完就报一声）；
     // **新锚**：同一判据多一格，字面规则一个没动——记录域拦它的那一道照样生效。
-    // U41 补锚：`provider.catalog`——同 `model.catalog` 那条（配置本来就在盘上，
+    // 锚：`provider.catalog`——同 `model.catalog` 那条（配置本来就在盘上，
     // 管理页看的就是它）；保存 / 移除这个动作也不落库（痕在配置文件里）。
     // **新锚**：十四条（两单各加一条，各自那条判据都没松）。
-    // U111 撤锚：U37 补的那一条 `attachments.catalog` 随 `/attachments` 整条撤掉——
+    // 锚：的那一条 `attachments.catalog` 随 `/attachments` 整条撤掉——
     // **判据一个字没动**（它当年也是「读出来的不落库」），撤的是那条命令面自己。
     // 下面各条补锚的**序数照当时记**（都是「那一条加进来时是第几条」的写法）。
-    // U63 补锚：`input.unread`——同 `skill.used` 那条（依据在**条目**里：引用了哪几份在
+    // 锚：`input.unread`——同 `skill.used` 那条（依据在**条目**里：引用了哪几份在
     // `UserPayload.refs`，读没读在工具条目里；落库＝把同一件事存第二遍）。
-    // U62 补锚：`paths.identified`——同 `paths.catalog` 那一条（**读出来的**不落库：
+    // 锚：`paths.identified`——同 `paths.catalog` 那一条（**读出来的**不落库：
     // 内容就在盘上，这一问只是「选定的这一条是什么」的当场答复，问几次都不混）。
     // 那一处引用到底带了什么材料同样**另有痕**（`user` 条目的载荷 `refs`，含图片那份 blob）。
     // **新锚**：十六条，字面规则一个没动。
-    // U70 补锚：`exec.background.done`——同 `skill.used` / `input.unread` 那一条
+    // 锚：`exec.background.done`——同 `skill.used` / `input.unread` 那一条
     // （依据在**条目**里：那条 `user` 条目载荷带着 `notice`，重放读它就说得清
     // 「当时跑过哪条后台命令、结局如何」）；这一条本身只是**给屏的实时通报**。
     // **新锚**：十七条，字面规则一个没动。
-    // U107 补锚：`input.pasted`——同 `paths.identified` 那一条（**一次动作的当场答复**，
+    // 锚：`input.pasted`——同 `paths.identified` 那一条（**一次动作的当场答复**，
     // 成败两种都不是记录：取到的那一份字节**另有痕**（`user` 条目的载荷 `refs` 里那个
     // blob），没取到那一句更是「当时按了一下、剪贴板里没图」的一刻）。
     // **新锚**：十八条，字面规则一个没动。
-    // U110 补锚：`image.exported`——同 `input.pasted` 那一条（一次动作的当场答复）。
-    // U112 补锚：`prefs.state`——同 `provider.catalog` 那一条（界面偏好那两格的**写盘答复**，
+    // 锚：`image.exported`——同 `input.pasted` 那一条（一次动作的当场答复）。
+    // 锚：`prefs.state`——同 `provider.catalog` 那一条（界面偏好那两格的**写盘答复**，
     // 痕在配置文件的 `statusLine` / `motion` 里；落库＝把同一份读数存第二遍）。
-    // U41 补锚：`models.search`——同 `model.catalog` 那条（资料在盘上的 `models.dev.json` 里，
+    // 锚：`models.search`——同 `model.catalog` 那条（资料在盘上的 `models.dev.json` 里，
     // 检索是**边问边看**的动作，问几次都不混）。
-    // **当前**：U111 撤掉 U37 那条 ＋ U110 补回导出那条 ＋ 本单这条。
+    // **当前**：掉 ＋ 回导出那条 ＋ 本单这条。
 
     expect([...TRANSIENT_EVENT_KINDS].sort()).toEqual([
       'background.state',
       'collaboration.view',
       'exec.background.done',
       'git.state',
-      // U110（本单追加）：导出原图的答复同列——一次动作的当场答复。
+      // （本单追加）：导出原图的答复同列——一次动作的当场答复。
       'image.exported',
       'input.pending',
       'input.settled',
@@ -174,7 +174,7 @@ describe('判据 3 · 不落库清单', () => {
       'skill.used',
       'skills.catalog',
       'tool.output.delta',
-      // U94：网页服务读数的答复——痕在配置文件的 `web.provider` 里，读配置就有。
+      // 网页服务读数的答复——痕在配置文件的 `web.provider` 里，读配置就有。
       'web.state',
       'worktree.catalog',
     ])

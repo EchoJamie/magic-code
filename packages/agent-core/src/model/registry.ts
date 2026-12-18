@@ -29,7 +29,7 @@ function errorStream(stamper: EventStamper, model: string, message: string): Mod
   const detail = { tier: 'terminal' as const, message }
   const events = (async function* (): AsyncGenerator<KernelEvent> {
     yield modelCallStart(stamper, model)
-    // 「哪个模型」照样报（U84）——这一条是「没走到任何一条连接」，故**没有 `provider` 那一位**：
+    // 「哪个模型」照样报——这一条是「没走到任何一条连接」，故**没有 `provider` 那一位**：
     // 缺它就是「一条都没选中」这件事本身，不是没记
     yield modelErrorEvent(stamper, detail.tier, detail.message, { model })
   })()
@@ -55,7 +55,7 @@ export type ModelRegistryOptions = {
   /** 配置里的 `providers` 原样（形制见共享语言 · 配置形制）——也是 `providersOf` 缺席时的回落。 */
   readonly providers: Readonly<Record<string, ProviderConfig>>
   /**
-   * **当下的连接资料**（D63）——给了就按需现取，而不是认构造时的那一份快照。
+   * **当下的连接资料**——给了就按需现取，而不是认构造时的那一份快照。
    *
    * 「下一次请求按当前配置重新组装」靠它：每个 `stream()` 在启动那一刻取一次连接资料、
    * 重新解析来源并固定下来；进行中的请求不受之后的变化影响。
@@ -76,7 +76,7 @@ export type ModelRegistryOptions = {
   /** 环境变量来源——缺省 `process.env`。 */
   readonly env?: Readonly<Record<string, string | undefined>> | undefined
   /**
-   * **实际读的那一份配置文件**（U42）——只往下递给缺 key 那句提示用
+   * **实际读的那一份配置文件**——只往下递给缺 key 那句提示用
    * （见 `MissingApiKeyError`：配置文件落点随 `MAGIC_HOME` 走，不能写死一处）。
    */
   readonly configPath?: string | undefined

@@ -149,7 +149,7 @@ describe('makeFauxSandbox', () => {
     const sandbox = makeFauxSandbox({
       exec: {
         'ls': { ok: true, exit: 0, stdout: 'a.txt\n', stderr: '' },
-        // 超时那一支**带上已产出的输出**（U69）——桩照契约的形态给，不给旧形那一份
+        // 超时那一支**带上已产出的输出**——桩照契约的形态给，不给旧形那一份
         boom: { ok: false, reason: 'timeout', message: '超时', timeoutMs: 300, stdout: '半截', stderr: '' },
       },
     })

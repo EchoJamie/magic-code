@@ -7,7 +7,7 @@
  *
  * **公开面三件**（技术方案 · 代码治理 · 边界纪律：「域包的 exports 只出**端口实现 ＋
  * 装配期构造入参形态**；域内读取面 / 内部视图 / 测试辅助不上公开面」——
- * 本条由 U04 落 `ConversationService` 时**定形**，见 M04 回报待决 2）：
+ * 本条由 `ConversationService` 时**定形**，见 M04 回报待决 2）：
  *
  * | 件 | 落点 |
  * | --- | --- |
@@ -26,12 +26,12 @@
 // —— 端口实现 ＋ 装配期构造入参形态 ——
 
 /**
- * 「端口实现」在 U16 之后是**两件合起来**：
+ * 「端口实现」在 是**两件合起来**：
  * - `createConversationService` —— **会话主面**，`ConversationService`（含多会话的
  *   新建 / 切换 / 列表 / 改名 / 恢复）的落地；单活跃，`submit` / `interrupt` 转发给活跃那条；
  * - `createConversationSession` —— **一条会话的实例**，装配的 `open` 工厂按会话各造一份。
  *
- * 两件的名与实一一对应（U04 时 `createConversationService` 就是单会话实例，U16 起
+ * 两件的名与实一一对应（`createConversationService` 就是单会话实例，起
  * 那个位置归主面——端口名跟着端口走）。
  */
 export { createConversationService, PREVIEW_LIMIT, summarize, readSessionCatalog, readSessionDisplayHistory, readSessionImageExport } from './sessions.ts'
@@ -41,7 +41,7 @@ export { createConversationSession } from './service.ts'
 export type { ConversationDeps, ConversationSession, RebuildReport } from './service.ts'
 
 /**
- * **计划与历史的只读面**（U34）——契约端口 `PlanReader` 的落地（按会话绑定）。
+ * **计划与历史的只读面**——契约端口 `PlanReader` 的落地（按会话绑定）。
  *
  * 为什么由本域出而不是工具域自己读：两件都有「当前上下文到哪儿了」这一层判断
  * （当前计划是哪一条 · 活动窗口从哪儿划），而那是本域的专利（见 `./plan.ts` 头注）。

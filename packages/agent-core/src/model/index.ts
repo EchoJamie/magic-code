@@ -8,7 +8,7 @@
  * - **只依赖 `@magic/contracts`**（＋许可外部库：AI SDK）——域之间互不 import、域不认知外壳与装配；
  * - **供应商细节不出域**（防腐层）——端点常量 · 字段改写 · SDK chunk 形态皆封在域内；
  * - **key 永不入事件与记录**——只在装配层解析（`resolveApiKey`），产出的一切文本先过 `redactSecrets`；
- * - 不碰文件系统、不读配置文件（配置加载是 U11 的活）。
+ * - 不碰文件系统、不读配置文件（配置加载是  的活）。
  *
  * 出口五件：
  * ① **端口装配**——`createModelGateway`（单条目）· **`createModelRegistry`**（多条目的注册表 ＋ 运行时切换）；
@@ -40,7 +40,7 @@ export { createModelGateway, MissingApiKeyError, resolveApiKey } from './gateway
 export type { ModelGatewayOptions } from './gateway.ts'
 
 /**
- * **提炼面**（U72）——「取网页」那一次按问题提炼的调用。
+ * **提炼面**——「取网页」那一次按问题提炼的调用。
  *
  * 公开面里只有这两件：**怎么造它**（`createPageDistiller`，给一条网关 ＋ 一个型号名）
  * 与**造它的入参**。⚠️ 那条护栏（不带任何工具）不出现在这两件里的任何一格——
@@ -64,7 +64,7 @@ export type {
   ProviderEntry,
 } from './registry.ts'
 
-// —— ①之三 模型信息（U41：缓存与时效策略 · 供应商适配）——
+// —— ①之三 模型信息（缓存与时效策略 · 供应商适配）——
 //
 // ⚠️ **适配本身不上公开面**（`VendorAdapter` / `MINIMAX_VENDOR` / `DEEPSEEK_VENDOR`
 // 都是域内件，装配只见 `ProviderConfig.vendor` 这个名字）：出去的只有「一份可用读数」
@@ -72,7 +72,7 @@ export type {
 
 export { createModelInfoService, resolveConnection, modelSpecOf } from './model-info.ts'
 
-// 内置供应商与官方区域的**读面**（U41 返修）——界面「接入」时据此列；
+// 内置供应商与官方区域的**读面**——界面「接入」时据此列；
 // 适配本身仍不上公开面（出去的是归一后的 `VendorInfo`，见 `vendors.ts`）
 export { vendorCatalog, resolveModelSource, authOf, PROTOCOLS } from './vendors.ts'
 export type { ModelConnection, ModelInfoService, ModelInfoServiceOptions } from './model-info.ts'
@@ -94,8 +94,8 @@ export {
 
 export { classifyModelError, describeModelError, isAbortError, redactSecrets } from './errors.ts'
 
-// 容量（上下文窗总量 · U30）——按精确型号的内置表 ＋ 覆盖判定。
-// ⚠️ **旧的「窗长表」出口已撤**（U41 返修）：分母改由 `ModelRegistry.capacityOf` 一次解析，
+// 容量（上下文窗总量）——按精确型号的内置表 ＋ 覆盖判定。
+// ⚠️ **旧的「窗长表」出口已撤**：分母改由 `ModelRegistry.capacityOf` 一次解析，
 // 经事件给外壳（`model.switched` / `model.call.start` 的 `inputBudget`）。这两件留着——
 // 它们是域内的容量资料与**兼容接入**那条路的判定（别按「没人调」删掉）。
 

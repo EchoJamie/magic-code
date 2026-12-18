@@ -1,5 +1,5 @@
 /**
- * 主循环 —— `agentLoop`（U04 判据 · 主循环与上下文）。
+ * 主循环 —— `agentLoop`（判据 · 主循环与上下文）。
  *
  * 判据逐条钉在此处：
  * - **Faux 全链**——调用 → 工具 → 回填 → 收束，走通一轮与多轮；
@@ -26,7 +26,7 @@ function idleSignal(): AbortSignal {
 /**
  * 跑一串轮并等它收场——用例的开场白。
  *
- * ⚠️ 收场类型自 U33 起是 `InputOutcome`（`TurnEndReason` ＋ 一种**没开轮的** `rejected`：
+ * ⚠️ 收场类型自 是 `InputOutcome`（`TurnEndReason` ＋ 一种**没开轮的** `rejected`：
  * 显式选定的技能取不到时这一条压根不跑）。纯文本交代**永远取不到** `rejected`——
  * 这个函数只喂 `{ text }`，故它那三种轮次收场的断言语义一字未变。
  */

@@ -1,11 +1,11 @@
 /**
- * 命令分解 —— `exec` 的机械分析（U129 · 默认放行与禁止清单）。
+ * 命令分解 —— `exec` 的机械分析（默认放行与禁止清单）。
  *
  * **默认放行**：未被禁止清单命中的命令不拦、不问。这一层只回答两件事：
  *
  * ```
  *   禁止   rm / shred / srm 那族（不可逆；回执指路 trash）· su（切换身份）
- *   专用   sudo —— 只接受单行短命令；形状合规的走 U129 的专用认证
+ * 专用   sudo —— 只接受单行短命令；形状合规的走 的专用认证
  * ```
  *
  * 其余（改权限 / 属主 / ACL、覆盖、移动、破坏性 git、越界、外发、判不出来的）**一律放行**
@@ -25,9 +25,9 @@ import type { RefusalKind, SudoPlan } from '@magic/protocol'
 // —— 词表 ——
 
 /**
- * 删除那一族——**直接拒**，回执统一指路 `trash`（U129）。
+ * 删除那一族——**直接拒**，回执统一指路 `trash`。
  *
- * `shred` / `srm` 也在其中：U129 要求「`rm`／`shred`／`srm` 统一拒绝并提示改用 `trash`」。
+ * `shred` / `srm` 也在其中：要求「`rm`／`shred`／`srm` 统一拒绝并提示改用 `trash`」。
  */
 const DELETE = ['rm', 'rmdir', 'unlink', 'shred', 'srm', 'remove']
 
@@ -37,7 +37,7 @@ const SU = ['su']
 /**
  * 包装词——跳过它们继续找真正的程序词（删除隔着包装也认得出）。
  *
- * `sudo` **不在这里**：它是 U129 的专用条目，要单独看形状与目标程序。
+ * `sudo` **不在这里**：它是 的专用条目，要单独看形状与目标程序。
  */
 const WRAPPERS = ['env', 'command', 'nohup', 'time', 'nice', 'stdbuf', 'setsid', 'ionice', 'exec', 'doas']
 
@@ -267,7 +267,7 @@ export type SegmentAnalysis = {
   readonly raw: string
   /** 去掉包装词之后真正的程序词（材料与判定共用的那一格）。 */
   readonly program: string | undefined
-  /** 这一段要直接拒吗、理由是哪一条（U129）。 */
+  /** 这一段要直接拒吗、理由是哪一条。 */
   readonly refusal: RefusalKind | undefined
   /** 拒的具体缘由（`sudo-unsupported` 时给出命中的那种写法）。 */
   readonly detail: string | undefined

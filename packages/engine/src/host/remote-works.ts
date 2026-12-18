@@ -1,5 +1,5 @@
 /**
- * 远端节点工作状态聚合器（U143）。
+ * 远端节点工作状态聚合器。
  *
  * 订阅 `ClusterService.onPeerState` 与 `ClusterService.onPeerConnectionReplaced`：
  * - 对端进入 `online` 时自动开启只读 `observer` 流，实时接收其本地工作投影，

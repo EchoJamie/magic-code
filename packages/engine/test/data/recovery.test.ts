@@ -1,5 +1,5 @@
 /**
- * U15 · 记录域 —— **恢复查询面**（在途识别）。
+ * 记录域 —— **恢复查询面**（在途识别）。
  *
  * 技术方案 · 记录 ·「恢复（阶段 2 · 细部）」①：在途识别＝有 `tool.call` 无 `tool.result`；
  * 领域划分：「恢复的查询面（在途识别）由记录域提供」。
@@ -9,7 +9,7 @@
  *    裁决轨迹）；② **中断的轮**——有 `turn.start` 无 `turn.end`（③「记中止」的落点）
  *    与**轮号水位**（轮号续跑）；③ **扫描只读不判 + 了结后不复现**（恢复跑第二遍不再处置）。
  *
- * 前两条走**真库**（落进去、读回来——U02 判据 5 的姿势：断言的是落盘事实）；
+ * 前两条走**真库**（落进去、读回来——判据 5 的姿势：断言的是落盘事实）；
  * 配对与边界几条直取纯函数（`scanForRecovery`）——它们要的是**手造的**事件 / 条目形态，
  * 而真库的写入侧硬闸不允许造出坏形态。
  */
@@ -20,7 +20,7 @@ import type { RecordsService } from '@magic/agent-core'
 import { createRecordsStore, scanForRecovery } from '../../src/data/index.ts'
 import { removeDataDir, tempDataDir } from './tmp.ts'
 
-/** 工作区根（U26 起 `createRecordsStore` 必给）——本文件与归属无关，取一件固定的即可。 */
+/** 工作区根（`createRecordsStore` 必给）——本文件与归属无关，取一件固定的即可。 */
 const ROOTS = ['/work/alpha']
 
 const SESSION = 's-recovery'

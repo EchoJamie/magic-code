@@ -3,7 +3,7 @@
  *
  * 本文件是**接缝的内核**，且刻意做成**纯函数**：喂进一串流式 chunk，产出内核事件序列 +
  * 聚合结果，不碰网络、不碰配置、不碰 key。故循环 / 渲染所依赖的归一规则，
- * 用**假的流式响应**即可测（工作分解 · U03 测试策略）。
+ * 用**假的流式响应**即可测（工作分解 ·  测试策略）。
  *
  * ⚠️ `VendorStreamPart` 是取件层形态，**只在接缝内部流通**；越过这一层的是 `KernelEvent`。
  *
@@ -54,7 +54,7 @@ type RetryStreamPart = {
   readonly attempt: number
   /** 即将等的时长（毫秒）。 */
   readonly delayMs: number
-  /** 策略的上限（总尝试次数，含首次）——状态行 `2/3` 的分母（缺陷 D10 · 第 2 样）。 */
+  /** 策略的上限（总尝试次数，含首次）——状态行 `2/3` 的分母（第 2 样）。 */
   readonly maxAttempts: number
 }
 
@@ -77,13 +77,13 @@ export type NormalizeOptions = Partial<ModelSource> & {
   /** 显式通道声明；未声明就保留正文，不从模型名或内容推断。 */
   readonly traits?: ModelTraits | undefined
   /**
-   * **上下文窗口总量**（token）——`model.usage` 上那个分母（缺陷 D10 · 第 1 样）。
+   * **上下文窗口总量**（token）——`model.usage` 上那个分母（第 1 样）。
    * 由网关从条目配置传入（`ProviderConfig.contextWindow`）。**缺省 ＝ 不给分母**——
    * 归一不会为它编一个数（没声明就没有这一位）。
    */
   readonly contextWindow?: number | undefined
   /**
-   * **这次调用的有效输入预算**（U41 返修）——写进 `model.call.start`，让外壳在请求
+   * **这次调用的有效输入预算**——写进 `model.call.start`，让外壳在请求
    * **开始**那一刻就有分母（不必等整轮收束的 `model.usage`）。与 `contextWindow`
    * 是**同一个数**（同一次解析），只是两个时点各报一次。
    */
@@ -103,7 +103,7 @@ type PendingToolCall = {
   args: Readonly<Record<string, unknown>> | undefined
   invalid: boolean
   /**
-   * **不成形时那段原文**（U84）——`undefined` ＝没给参数（或参数收成了，用不着它）。
+   * **不成形时那段原文**——`undefined` ＝没给参数（或参数收成了，用不着它）。
    * 已截断、已脱敏（见 `rawOf`）。
    */
   raw: string | undefined
@@ -185,7 +185,7 @@ function toFinishReason(reason: FinishReason | string | undefined): ModelFinishR
 }
 
 /**
- * 用量归一（U41 改形）——**各字段分别允许未知**。
+ * 用量归一（形）——**各字段分别允许未知**。
  *
  * 撤销了原先「缺一个就补零」的简化：**服务端明确返回 0 才是 0**，没回来就是**不知道**
  * （设计 · 模型与上下文「用量归一」）。全部字段都缺才返回 `undefined`——那一次不发
@@ -225,7 +225,7 @@ function toUsage(usage: LanguageModelUsage | undefined): ModelUsage | undefined 
 }
 
 /**
- * **不成形参数的原文上限**（字符）——U84，缺陷 D42「参数解析不出把原文丢了」。
+ * **不成形参数的原文上限**（字符）—— 「参数解析不出把原文丢了」。
  *
  * 取的是一段能**认清成因**的量：够看见这串东西的头部与断点（是 JSON 断在半路？
  * 是个字符串？是个数组？），又不会让一条坏调用把记录撑成必须翻页的东西。

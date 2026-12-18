@@ -1,5 +1,5 @@
 /**
- * U70 · `exec` 的**后台那一形**（工具域那一半）——参数 · 回执 · 不绕闸门。
+ * `exec` 的**后台那一形**（工具域那一半）——参数 · 回执 · 不绕闸门。
  *
  * 落在这里的判据（设计 · 工具执行与权限「`exec` 有「后台」那一形」）：
  * - **第一格 · 发起**——`exec` 的一个布尔参数**（不新造工具）**；给了它，这一条命令
@@ -39,7 +39,7 @@ function fakeRuns(options: {
         stopped.push(id)
         return options.stop ?? { ok: true, note: '已停掉' }
       },
-      // **读面**（U89）——工具域一个字都不读它（这一支只管「起」与「停」）；
+      // **读面**——工具域一个字都不读它（这一支只管「起」与「停」）；
       // 它在这儿是因为**端口上就在**（谁实现 `BackgroundRuns` 谁就得答这一面）。
       running: () => [],
     },
@@ -145,8 +145,8 @@ describe('前台那一形一字不动', () => {
   })
 
   test('参数模式仍是叠在 EXEC_PARAMETERS 之上——那个对象本身没被改（它归 ）', () => {
-    // ⚠️ **判的是「关系」，不是一份冻结的键名**（U69 合入时改的这条）：
-    // 原写法把键名写死（`['cmd']` / `['cmd','background']`），U69 往 `EXEC_PARAMETERS`
+    // ⚠️ **判的是「关系」，不是一份冻结的键名**（合入时改的这条）：
+    // 原写法把键名写死（`['cmd']` / `['cmd','background']`），往 `EXEC_PARAMETERS`
     // 里添了 `timeoutMs` 之后它当场红——**红的不是"叠加被破了"，是"名单过期了"**。
     // 这个用例真正要守的是**叠加关系**：`background` 不进那个对象，只叠在送给模型的那一份上。
     expect(Object.keys(EXEC_PARAMETERS.properties)).not.toContain('background')

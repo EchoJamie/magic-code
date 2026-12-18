@@ -17,7 +17,7 @@ import type { ModelChoice } from '../shared/model.ts'
 import type { StatusLineConfig } from '../shared/config.ts'
 import type { Content, Entry, PlanNote, SessionSummary, UsedSkill } from './entries.ts'
 import type { BlobRef, RecordId, SessionId, StepId, Timestamp, TurnId } from '../shared/ids.ts'
-// 模型面的两格（U41）——连线与缓存读数自 `model.ts`（两边都是 `import type`，编译期擦除）
+// 模型面的两格——连线与缓存读数自 `model.ts`（两边都是 `import type`，编译期擦除）
 import type { ModelInfoRead, ReasoningSetting, VendorInfo } from '../shared/model.ts'
 import type { CollaborationView } from './work-coordination-control.ts'
 import type { BoardMessage } from './work-coordination.ts'
@@ -50,7 +50,7 @@ export type DecisionWeight = 'light' | 'heavy'
  *
  * - `user`——**人答的**（外壳上那一下 `y` / `n`）；
  * - `auto`——**没问就放行**（规则或授权命中 · 判定为轻）；
- * - `kernel`——**没问就拒**（内核按名单自己定的，**没有人被问过**——U77 起删除那一类就是它）。
+ * - `kernel`——**没问就拒**（内核按名单自己定的，**没有人被问过**——删除那一类就是它）。
  *
  * ⚠️ **`kernel` 与 `auto` 分开，不是名字好听**：下面那本历史账（`DecisionHistory`）
  * 的口径是「**没问**就怎样」——两者都"没问"，但一个是**放行**、一个是**拒**。
@@ -60,20 +60,20 @@ export type DecisionWeight = 'light' | 'heavy'
 export type Decider = 'user' | 'auto' | 'kernel'
 
 /**
- * **裁决的历史累计**（U28 · `B10` 口径的**跨会话**面）——按 `decider` 分出来的三格。
+ * **裁决的历史累计**（`B10` 口径的**跨会话**面）——按 `decider` 分出来的三格。
  *
- * 由头（`交接/进度台账.md` · 随批小修 12 · `U22` 待决 1 规划侧裁「要」）：
+ * 由头（`交接/进度台账.md` · 随批小修 12 · `` 待决 1 规划侧裁「要」）：
  * 本会话那个数（`grants.catalog` 的 `decisions`）只够看「**这一趟**顺不顺」；
  * **看「这个项目值不值得配规则」得跨会话**。
  *
  * **读数三格**（`decider` 在事件上，它分得开这三类）：
  * - `total` ＝走过的裁决数（库里的 `tool.decision` 事件数——`decide` 每次都落一条）；
  * - `auto` ＝其中**没问就放行**的（`decider: 'auto'`：规则或授权命中、判定为轻）；
- * - `kernel` ＝其中**没问就拒**的（`decider: 'kernel'`：内核按名单自己拒的——U77 起删除那一类）。
+ * - `kernel` ＝其中**没问就拒**的（`decider: 'kernel'`：内核按名单自己拒的——删除那一类）。
  *
  * ⇒ **还得你点 ＝ `total - auto - kernel`**（不另存一位：数出来的三个，第四个是差）。
  *
- * ⚠️ **`kernel` 那一格 U77 补的**：从前"没问就拒"也落在 `auto` 上——
+ * ⚠️ **`kernel` 那一格 的**：从前"没问就拒"也落在 `auto` 上——
  * 于是这一本账（口径是「**没问就放行**」）会把**拒**读成**放行**，正好反着。
  * 分开之后，`auto` 只数真的放行过的那一些。
  *
@@ -85,7 +85,7 @@ export type Decider = 'user' | 'auto' | 'kernel'
 export type DecisionHistory = {
   readonly total: number
   readonly auto: number
-  /** **没问就拒**的（`decider: 'kernel'`）——U77 起删除那一类。 */
+  /** **没问就拒**的（`decider: 'kernel'`）——删除那一类。 */
   readonly kernel: number
 }
 
@@ -122,18 +122,18 @@ export type EventKind =
   | 'tool.result'
   // tool · 实时——执行输出增量；**不落库**
   | 'tool.output.delta'
-  // exec · 后台——**交出去的那条命令跑完了**（U70）；**不落库**
+  // exec · 后台——**交出去的那条命令跑完了**；**不落库**
   | 'exec.background.done'
   | 'background.state'
   // model · 会话——换模型的**结果**（用户命令）；**落库**
   | 'model.switched'
-  // skill——**技能材料真的送进了模型**（U33）；**不落库**（依据在条目载荷里）
+  // skill——**技能材料真的送进了模型**；**不落库**（依据在条目载荷里）
   | 'skill.used'
-  // 控制 · 输入——**完整输入已被会话收下**（或没成，U33）；**不落库**
+  // 控制 · 输入——**完整输入已被会话收下**（或没成）；**不落库**
   | 'input.local'
   | 'input.pending'
   | 'input.settled'
-  // 控制 · 输入——**本次交代里引用了、却没被读过的材料**（U63）；**不落库**
+  // 控制 · 输入——**本次交代里引用了、却没被读过的材料**；**不落库**
   | 'input.unread'
   | 'plan.changed'
   // goal——**外部观测监工的目标状态变化**（/goal 三态）；**不落库**（goal 持久面两表为准）
@@ -142,9 +142,9 @@ export type EventKind =
   | 'model.catalog'
   // 控制 · 模型——**Models.dev 检索的答复**（手动对位用）；**不落库**
   | 'models.search'
-  // 控制 · 供应商——**管理面的读侧答复**（U41）：`provider.list` / 保存 / 移除的回话；**不落库**
+  // 控制 · 供应商——**管理面的读侧答复**：`provider.list` / 保存 / 移除的回话；**不落库**
   | 'provider.catalog'
-  // session——会话面（阶段 2 · U16）：此刻有哪些会话、当前在哪条；**不落库**
+  // session——会话面（阶段 2）：此刻有哪些会话、当前在哪条；**不落库**
   | 'session.state'
   | 'session.references'
   | 'memory.state'
@@ -156,19 +156,19 @@ export type EventKind =
   | 'collaboration.view'
   // 控制 · 会话——外壳**重建展示**的条目块（读侧命令的答复）；**不落库**
   | 'session.history'
-  // 控制 · 技能——**技能目录**（U33）：`skills.list` 的答复；**不落库**
+  // 控制 · 技能——**技能目录**：`skills.list` 的答复；**不落库**
   | 'skills.catalog'
-  // 控制 · 路径——**路径候选**（U36）：`paths.list` 的答复；**不落库**
+  // 控制 · 路径——**路径候选**：`paths.list` 的答复；**不落库**
   | 'paths.catalog'
-  // 控制 · 路径——**选定那一条认出来了**（U62）：`paths.identify` 的答复；**不落库**
+  // 控制 · 路径——**选定那一条认出来了**：`paths.identify` 的答复；**不落库**
   | 'paths.identified'
-  // 控制 · 输入——**导出原图那一下的答复**（U110）：`image.export` 的答复；**不落库**
+  // 控制 · 输入——**导出原图那一下的答复**：`image.export` 的答复；**不落库**
   | 'image.exported'
-  // 控制 · 外部工具——**外部服务器的一屏**（U39）：`mcp.list` / `mcp.reconnect` 的答复；**不落库**
+  // 控制 · 外部工具——**外部服务器的一屏**：`mcp.list` / `mcp.reconnect` 的答复；**不落库**
   | 'mcp.catalog'
-  // 控制 · 界面偏好——**`prefs.set` 的回话**（U112）：那一趟写成了没有、写成了什么；**不落库**
+  // 控制 · 界面偏好——**`prefs.set` 的回话**：那一趟写成了没有、写成了什么；**不落库**
   | 'prefs.state'
-  // 控制 · 网页服务——**`web.list` / `web.configure` 的答复**（U94）；**不落库**
+  // 控制 · 网页服务——**`web.list` / `web.configure` 的答复**；**不落库**
   | 'web.state'
   // Git / Worktree——按需现读的分支上下文与工作树清单；**不落库**
   | 'git.state'
@@ -193,12 +193,12 @@ export type OutputDelta = {
 }
 
 /**
- * 模型面的一行——`model.catalog` 的载荷（缺陷 D10 · 第 3 样；U41 改形）。
+ * 模型面的一行——`model.catalog` 的载荷（第 3 样；形）。
  *
  * 名字不取 `ModelEntry`：本项目里「条目」专职记录域的 `Entry`（`Entry` / `NewEntry`），
  * 两个「条目」在同一份契约里撞脸＝日后必混。
  *
- * **一行 ＝ 一条连接**（不是一条「配置条目 ＋ 它的型号」）——U41 起型号来自供应商接口的
+ * **一行 ＝ 一条连接**（不是一条「配置条目 ＋ 它的型号」）——型号来自供应商接口的
  * 缓存（`cache.snapshot.models`），配置里的 `model` 只是**用户默认选择**，可以没有。
  */
 export type ModelCatalogRow = {
@@ -220,7 +220,7 @@ export type ModelCatalogRow = {
    */
   readonly vendor?: string
   /**
-   * 该连接**管理面**的几格（U41；与模型选择面共用这一行——管理页与选择器说的是
+   * 该连接**管理面**的几格（；与模型选择面共用这一行——管理页与选择器说的是
    * 同一批连接，分成两种行只会让两处各写一套「这条连接长什么样」）。
    */
   readonly region?: string
@@ -239,7 +239,7 @@ export type ModelCatalogRow = {
 }
 
 /**
- * 技能目录的一行——`skills.catalog` 的载荷（U33 · 终端入口）。
+ * 技能目录的一行——`skills.catalog` 的载荷（终端入口）。
  *
  * **只有元数据**（名称 / 简述 / 来源身份），**不含正文**——与端口侧的「启动只发现名称与
  * 描述」是同一条规矩：外壳列个候选不该把仓库里所有技能的主文读一遍，主文到真实提交那一刻
@@ -301,7 +301,7 @@ export type SkillProblemRow = {
 }
 
 /**
- * 路径候选的一行——`paths.catalog` 的载荷（U36 · 正文里的 `@`）。
+ * 路径候选的一行——`paths.catalog` 的载荷（正文里的 `@`）。
  *
  * **只有「有这么一条吗、它是文件还是目录」**——不读内容、不带大小：正常输入只显示
  * 足以辨认的路径，大小与读取细节只在影响发送或排错时出现（设计 · 文件与图片）。
@@ -316,7 +316,7 @@ export type PathCatalogRow = {
   readonly display: string
   readonly kind: 'file' | 'directory'
   /**
-   * **工作区之外**（U36）——这一条不在任何根里。
+   * **工作区之外**——这一条不在任何根里。
    *
    * 选定它＝用户明确选的那一个**只读附件**（取文件内容读一次，**不扩大工具的可写根**）。
    * 目录不进候选（外部目录的递归列出不属于「单个外部材料」），故这里只有文件会是 `true`
@@ -326,7 +326,7 @@ export type PathCatalogRow = {
 }
 
 /**
- * 一台外部服务器的**当下读数**——`mcp.catalog` 的载荷一行（U39）。
+ * 一台外部服务器的**当下读数**——`mcp.catalog` 的载荷一行。
  *
  * 三件都是**读出来的**：身份与工具表取自连接自己（发现的结果），状态同理
  * （`McpConnection.state`）——不另立一本账，也不后台轮询。
@@ -412,7 +412,7 @@ export type EventDataOf = {
      */
     readonly provider?: string
     /**
-     * **这一次调用的有效输入预算**（token · U41 返修）——与 `model.usage.contextWindow`
+     * **这一次调用的有效输入预算**（token）——与 `model.usage.contextWindow`
      * **同一个数**（同一次解析），只是**更早**给：外壳在请求开始那一刻就能把分母摆上，
      * 不必等整轮收束。
      *
@@ -445,13 +445,13 @@ export type EventDataOf = {
     readonly reasoningTokens?: number
     /**
      * **上下文窗口总量**（token）——`inputTokens/outputTokens` 之外，状态行
-     * `12.4k/200k` 的**分母**（缺陷 D10 · 第 1 样）。
+     * `12.4k/200k` 的**分母**（第 1 样）。
      *
      * **分母跟着分子走**：两者同刻同源（都在这一次调用的收束那一刻落定），外壳因此
      * 不会拿一个滞后的分母配一个新分子。来处＝`providers.<id>.contextWindow`
      * （配置加键——见其注）。
      *
-     * ⚠️ **模型域的内置容量表（U30）不落这一位**：本条只认条目自己的声明——这个数还喂
+     * ⚠️ **模型域的内置容量表不落这一位**：本条只认条目自己的声明——这个数还喂
      * 压缩阈值（`@magic/conversation`），内置表落这儿会连带改压缩行为（那是另一笔账）。
      * 上屏那一格的分母不走本条：它走条目的读数出口（见 `ModelCatalogRow` 与装配面）。
      *
@@ -463,9 +463,9 @@ export type EventDataOf = {
     readonly contextWindow?: number
   }
   /**
-   * 请求失败（U84）——**一条就把「哪一家、哪个模型、什么错」答完**。
+   * 请求失败——**一条就把「哪一家、哪个模型、什么错」答完**。
    *
-   * 由头（缺陷 D44「请求失败零留痕」）：报错之后要查「是哪条连接、哪个模型出的」，
+   * 由头（「请求失败零留痕」）：报错之后要查「是哪条连接、哪个模型出的」，
    * 此前只能翻**同一轮前一条** `model.call.start` 去拼——那要求读的人知道有那一条、
    * 且它还在近旁（换一轮、日志只截一段就拼不出来了）。**记录要自持**：一条错误记录，
    * 四件齐全（第四件「什么时候」在信封的 `at` 上）。
@@ -474,7 +474,7 @@ export type EventDataOf = {
    * 与加这两位之前逐字同形）——它们是**记录**，不是判定：没有任何一处按它们改行为。
    *
    * ⚠️ **不进模型上下文**：它是事件（已发生的过程），条目才是重放真源、才进装配——
-   * 失败那一轮不该因为「记了一笔」而污染后续请求（U84 的硬边界，用例咬住）。
+   * 失败那一轮不该因为「记了一笔」而污染后续请求（的硬边界，用例咬住）。
    */
   'model.error': {
     readonly tier: ModelErrorTier
@@ -499,7 +499,7 @@ export type EventDataOf = {
     /** 工具各自的参数模式。 */
     readonly args: Readonly<Record<string, unknown>>
     /**
-     * **参数不成形时，供应商给的原文**（U84 · 缺陷 D42「参数解析不出把原文丢了」）。
+     * **参数不成形时，供应商给的原文**（「参数解析不出把原文丢了」）。
      *
      * 只在**给了、但收不成参数对象**时在场（`args` 因此是空对象）：
      * - **压根没给**（零参 / 空参数串）⇒ 没有这一位，且照常是「不是坏参数」——
@@ -550,7 +550,7 @@ export type EventDataOf = {
     readonly text: string
   }
   /**
-   * **交出去的那条命令跑完了**（U70）——给**屏**的那一声，不是给模型那一句。
+   * **交出去的那条命令跑完了**——给**屏**的那一声，不是给模型那一句。
    *
    * 两件事分开（设计 · 工具执行与权限 · `exec` 的后台那一形）：
    * - **给模型**的那一条走**交代通道**（一条 `user` 条目，载荷带 `notice`）——它要进上下文，
@@ -584,7 +584,7 @@ export type EventDataOf = {
     /** 第几次尝试即将开工（**从 2 起**——第 1 次是首发，谈不上「重试」）。 */
     readonly attempt: number
     /**
-     * **重试上限**（总尝试次数，含首次）——状态行 `2/3` 的**分母**（缺陷 D10 · 第 2 样）。
+     * **重试上限**（总尝试次数，含首次）——状态行 `2/3` 的**分母**（第 2 样）。
      *
      * 分母跟着分子走：`attempt` 与 `maxAttempts` 出自**同一个** `RetryPolicy`，外壳因此
      * 不必自钉一个常量（钉了就是编的——策略改了它不知道）。要关重试就说 `maxAttempts: 1`
@@ -619,7 +619,7 @@ export type EventDataOf = {
      * 子会话的协作消息（末块才给）。
      *
      * `agent-message` 条目只带引用；正文由这里按 `messageId` 并回正文，避免为一条
-     * 讨论重读成员完整历史（D68 / U130）。主会话与普通会话不给。
+     * 讨论重读成员完整历史（/）。主会话与普通会话不给。
      */
     readonly messages?: readonly BoardMessage[]
     /**
@@ -659,7 +659,7 @@ export type EventDataOf = {
     readonly provider?: string
     readonly model?: string
     /**
-     * **落地后的有效输入预算**（token · U41 返修）——换模型**当下**就要换的那个分母。
+     * **落地后的有效输入预算**（token）——换模型**当下**就要换的那个分母。
      *
      * ⚠️ **每次成功切换都带**（未知时**不带**）：外壳据「在不在」**清空**上一次的分母
      * ——换到一个没有窗长依据的模型时，沿用旧模型的容量就是**报错一个数**。
@@ -669,7 +669,7 @@ export type EventDataOf = {
     /** 没换成的缘由（**说给人听**的一句话，含已注册的条目名）。 */
     readonly reason?: string
   }
-  // skill——**一次技能材料真的进了上下文**（U33）。**两种选用共用它**：
+  // skill——**一次技能材料真的进了上下文**。**两种选用共用它**：
   // 用户显式选定（随交代提交）与模型按描述自主选用（经受限读取入口），
   // 「实际使用给一次简短回执」是同一句话，不该有两种说法。
   //
@@ -686,7 +686,7 @@ export type EventDataOf = {
     /** 这一次实际送达的技能。空数组＝不可能出现（产出方只在送到之后发）。 */
     readonly skills: readonly UsedSkill[]
   }
-  // 控制 · 输入——**完整输入已被会话收下**（U33）。两格：收下了 / 没收下。
+  // 控制 · 输入——**完整输入已被会话收下**。两格：收下了 / 没收下。
   //
   // **它说的是「会话收下了这份完整输入」**（正文 ＋ 随它绑定的技能材料已经落进记录），
   // **不是「模型用上了」**——后者是 `skill.used`（见上）。两件**分开报**（2026-09-21 规划裁）：
@@ -730,7 +730,7 @@ export type EventDataOf = {
      */
     readonly rejectedKind?: 'capacity' | 'closing' | 'archived'
     /**
-     * **这一份草稿还回输入行吗**（U60）——缺省还（U33 起的老规矩：没送出就不丢稿）。
+     * **这一份草稿还回输入行吗**——缺省还（老规矩：没送出就不丢稿）。
      *
      * `false` 只有一个由头：**下一步要敲的是一条命令**（还没接供应商时得先去
      * `/model connect`）——稿子还回输入行的话，那条命令会接在稿子尾巴上
@@ -742,7 +742,7 @@ export type EventDataOf = {
      */
     readonly keepDraft?: boolean
   }
-  // 控制 · 输入——**本次交代里引用了、却没被读过的材料**（U63）。**不落库**。
+  // 控制 · 输入——**本次交代里引用了、却没被读过的材料**。**不落库**。
   //
   // **由头**（设计 · 终端交互 · 2026-09-25 补的那半条）：文件 / 目录 / 技能的送达方式改成
   // 「模型按需自读」之后，**「引用了」不等于「看过了」**——只配「读了要说」那一半不够：
@@ -781,7 +781,7 @@ export type EventDataOf = {
     readonly entry: RecordId | null
     readonly plan: PlanNote | null
   }
-  // 控制 · 模型——**读侧命令（`model.list`）的答复**（缺陷 D10 · 第 3 样）。
+  // 控制 · 模型——**读侧命令（`model.list`）的答复**（第 3 样）。
   // 外壳的 `/model` 要的是**注册表全量**（含从未调用过的条目），而外壳够不着注册表
   // （那是装配的把手）——与 `session.history` 同一处境、同一走法：**命令进、事件出**。
   // **不落库**：它是**读出来的**（注册表本来就在内存里），落库＝把同一张表存 N 遍
@@ -800,7 +800,7 @@ export type EventDataOf = {
      */
     readonly current?: ModelSelectionRef
     /**
-     * **当前选择的有效输入预算**（token · U41 返修）——外壳要的那个分母。
+     * **当前选择的有效输入预算**（token）——外壳要的那个分母。
      *
      * ⚠️ **别拿 `entries` 里某一行的 `contextWindow` 顶替**：那一行说的是**该连接的默认
      * 模型**多长，而当前选中完全可以是**同一条连接下的另一个模型**（`model.switch { model }`）
@@ -824,7 +824,7 @@ export type EventDataOf = {
     /** 一句话说明——资料从哪来 / 为什么空（缺缓存、刷新失败、模型没匹配上）。 */
     readonly note?: string
   }
-  // 控制 · 供应商——**管理面的读侧答复**（U41）：`provider.list` 的答复，以及
+  // 控制 · 供应商——**管理面的读侧答复**：`provider.list` 的答复，以及
   // `provider.save` / `provider.remove` 之后的回话（照 `mcp.reconnect` 之于 `mcp.catalog`
   // 的姿势——动作的**结果**就是那一屏的新状态，不另立一条「保存成功」）。
   // **不落库**：与 `model.catalog` 同一条——它是**读出来的**（配置本来就在盘上）。
@@ -834,7 +834,7 @@ export type EventDataOf = {
     /** 连接一览（配置顺序）——与 `model.catalog` 的 `entries` **同一行形态**。 */
     readonly entries: readonly ModelCatalogRow[]
     /**
-     * **内置供应商与官方区域**（U41 返修）——界面「接入」时列的就是它。
+     * **内置供应商与官方区域**——界面「接入」时列的就是它。
      *
      * 放进这一屏而不是另立一条命令／kind：它是**接入那一屏**的一半（另一半是「你已经接了
      * 哪些」），分开问两次只会让界面在两次答复之间出现半张表。**不带状态**（内置资料，
@@ -849,7 +849,7 @@ export type EventDataOf = {
      */
     readonly note?: string
   }
-  // session——会话面（阶段 2 · U16）。**查询答复 ＋ 变更通报**两种时机共用一个 kind：
+  // session——会话面（阶段 2）。**查询答复 ＋ 变更通报**两种时机共用一个 kind：
   // 外壳问一次（`session.list`）、内核切一条（`session.new` / `session.open`）都回这一条
   // ——三处各立一个 kind 只会让渲染侧写三遍同一段（列表 ＋ 当前）。
   'collaboration.view': CollaborationView
@@ -897,7 +897,7 @@ export type EventDataOf = {
     readonly reason?: string
   }
   'compact.state': import('./control.ts').CompactState
-  // 控制 · 技能——**技能目录**（U33 · 终端入口）。`skills.list` 的答复。
+  // 控制 · 技能——**技能目录**（终端入口）。`skills.list` 的答复。
   // **不落库**：与 `model.catalog` / `grants.catalog` 同一条——它是**读出来的**
   // （技能目录本来就在盘上），落库＝把同一张表存 N 遍；且 `/skills` 是**反复看**的动作
   // （选择器），每按一下留一笔「问过」只会污染观测。重放要的是「当时用了哪一份材料」
@@ -917,7 +917,7 @@ export type EventDataOf = {
     /** 一句话说明——只在有事要说时给。不给＝表自明。 */
     readonly note?: string
   }
-  // 控制 · 路径——**路径候选**（U36）。`paths.list` 的答复。
+  // 控制 · 路径——**路径候选**。`paths.list` 的答复。
   // **不落库**：与 `model.catalog` / `skills.catalog` 同一条——它是**读出来的**
   // （目录本来就在盘上），落库＝把同一张表存 N 遍；且它是**边打边问**的动作
   // （每改一个字问一次），留痕只会把观测淹掉。当时到底带了哪份材料**另有痕**
@@ -931,7 +931,7 @@ export type EventDataOf = {
     readonly note?: string
   }
   /**
-   * **选定那一条认出来了**——`paths.identify` 的答复（U62 · 图片的名字）。
+   * **选定那一条认出来了**——`paths.identify` 的答复（图片的名字）。
    *
    * 有意答得**只有这一件**：它是不是一张图（不是 ⇒ 什么都不用说，照 `@路径` 那个块走）。
    * 是的话给**内容身份**与那几格人读的东西——外壳据此把那一处写成 `Image#N`。
@@ -964,7 +964,7 @@ export type EventDataOf = {
     }
   }
   /**
-   * **导出原图那一下的答复**（U110）——`image.export` 的结果。
+   * **导出原图那一下的答复**——`image.export` 的结果。
    *
    * 两支互斥，且**必须给一支**：
    * - **`data`**（连同 `name` / `mime`）——工作侧校验会话归属后返回的 base64 原始字节，由客户端落本地临时文件；
@@ -984,7 +984,7 @@ export type EventDataOf = {
     /** **没导成**——一句给人看的话。与 `data` 互斥。 */
     readonly problem?: string
   }
-  // 控制 · 外部工具——**外部服务器的一屏**（U39）。`mcp.list` / `mcp.reconnect` 的答复。
+  // 控制 · 外部工具——**外部服务器的一屏**。`mcp.list` / `mcp.reconnect` 的答复。
   // **不落库**：同 `model.catalog` / `grants.catalog` / `skills.catalog`——它是**读出来的**
   // （状态挂在连接上、工具表是发现的结果），落库＝把同一份读数存 N 遍；且 `/mcp` 是
   // **反复看**的动作（连接断了就再看一次），每按一下留一笔「问过」只会污染观测。
@@ -1001,7 +1001,7 @@ export type EventDataOf = {
     readonly note?: string
   }
   /**
-   * **界面偏好那两格**（U112）——`prefs.set` 的回话：**这一趟写成了什么**。
+   * **界面偏好那两格**——`prefs.set` 的回话：**这一趟写成了什么**。
    *
    * 两条：
    * - **报的是落定之后那一份**（不是用户递进来的那一份）：写不成时（配置文件被外面改过、
@@ -1020,7 +1020,7 @@ export type EventDataOf = {
     readonly themeMode?: import('../shared/config.ts').ThemeModeChoice
     /** 动效图标风格（`MagicConfig.motion.style`）——缺省＝ starburst。 */
     readonly spinnerStyle?: import('../shared/config.ts').SpinnerStyle
-    /** 实验性 · 语音输入（`MagicConfig.experimental.voice`）——缺省＝关（D75）。 */
+    /** 实验性 · 语音输入（`MagicConfig.experimental.voice`）——缺省＝关。 */
     readonly voice?: boolean
     /** 输入提交的缺省方式（`MagicConfig.inputMode`）——缺省＝队列按序（一期）。 */
     readonly inputMode?: import('../shared/config.ts').InputMode
@@ -1095,7 +1095,7 @@ export const TRANSIENT_EVENT_KINDS: readonly EventKind[] = [
   'model.delta',
   'model.retry',
   'tool.output.delta',
-  // 后台命令结束的回执同列的理由（U70）：它是**一次实时通报**——同一件事的**条目**已经
+  // 后台命令结束的回执同列的理由：它是**一次实时通报**——同一件事的**条目**已经
   // 落进会话了（那条 `user` 条目，载荷带 `notice`），落库＝把同一件事存第二遍。
   // 重放要的是「当时跑过哪些后台命令、结果如何」（读条目就有），不是「屏上闪了一句什么」。
   'exec.background.done',
@@ -1111,19 +1111,19 @@ export const TRANSIENT_EVENT_KINDS: readonly EventKind[] = [
   // 落库＝把同一段内容存第二遍（长会话还会把库撑成两倍）。重放要的是「发生过什么」，
   // 不是「某人问过一次」。
   'session.history',
-  // 模型面读答案同列的理由（D10 · 第 3 样）：与 `session.history` 同一条——它是
+  // 模型面读答案同列的理由（第 3 样）：与 `session.history` 同一条——它是
   // **读出来的**（注册表本来就在内存里），落库＝把同一张表存 N 遍；且外壳的 `/model`
   // 是**反复看**的动作（原型里就是拿它当选择器），每次按一下往库里留一笔「问过」
   // 只会污染观测。重放要的是「换过什么模型」（`model.switched` 落着），不是「看过几眼」。
   'model.catalog',
   // Models.dev 检索同列的理由：同上——资料在盘上，检索是边问边看的动作。
   'models.search',
-  // 技能目录同列的理由（U33 · 终端入口）：与 `model.catalog` 同一条——它是**读出来的**
+  // 技能目录同列的理由（终端入口）：与 `model.catalog` 同一条——它是**读出来的**
   // （技能目录本来就在盘上），落库＝把同一张表存 N 遍；且 `/skills` 是**反复看**的动作
   // （选择器），每按一下留一笔「问过」只会污染观测。当时到底用了哪一份材料**另有痕**
   // （`user` 条目的载荷：名字 · 来源 · 正文），重放读的是那份。
   'skills.catalog',
-  // 路径候选同列的理由（U36 · 正文里的 `@`）：与 `skills.catalog` 同一条——它是**读出来的**
+  // 路径候选同列的理由（正文里的 `@`）：与 `skills.catalog` 同一条——它是**读出来的**
   // （目录本来就在盘上），且是**边打边问**的动作（每改一个字问一次），留痕只会把观测淹掉。
   // 当时带了哪份材料**另有痕**：`user` 条目的载荷 `refs`（位置 · 来源 · 实际交付内容）。
   'paths.catalog',
@@ -1131,48 +1131,48 @@ export const TRANSIENT_EVENT_KINDS: readonly EventKind[] = [
   'memory.state',
   'memory.source',
   'memory.tidy.state',
-  // 选定那一条的认出结果同列的理由（U62）：与 `paths.catalog` 同一条——它是**读出来的**
+  // 选定那一条的认出结果同列的理由：与 `paths.catalog` 同一条——它是**读出来的**
   // （内容就在盘上），且这一问只是「这一条是什么」的当场答复（问几次都不混）。
   // 那一处引用到底带了什么材料同样**另有痕**（`user` 条目的载荷 `refs`：位置 · 来源 ·
   // 实际交付内容，含图片那一份 blob），重放读的是那份。
   'paths.identified',
-  // 导出原图同列的理由（U110）：那份字节与名字 / 类型本来就躺在 `user` 条目的载荷里
+  // 导出原图同列的理由：那份字节与名字 / 类型本来就躺在 `user` 条目的载荷里
   // （读记录就有），这一条只是把记录字节取回客户端的当场答复。
   'image.exported',
-  // 技能使用回执同列的理由（U33）：它是**读出来的**——依据本来就在条目载荷里
+  // 技能使用回执同列的理由：它是**读出来的**——依据本来就在条目载荷里
   // （`UserPayload.refs` / 旧形的 `skills`：名字 · 来源 · 正文），落库＝把同一件事存第二遍。
   // 重放要的是「当时用了哪一份材料」（读条目就有），不是「当时屏上闪了一句什么」。
   'skill.used',
-  // 提交收场同列的理由（U33）：它是**一次收下 / 没跑的答复**，与 `session.state` 同类
+  // 提交收场同列的理由：它是**一次收下 / 没跑的答复**，与 `session.state` 同类
   // ——重放要的是过程（`turn.*` 与条目），不是「某人提交过一次」。且它是**异步答复**：
   // 落库之后，恢复时读到的旧回执会与当下的草稿状态对不上（它的配对键是外壳给的，
   // 跨进程重开就没人认领了）。
   'input.settled',
   'input.pending',
-  // 未读材料回执同列的理由（U63）：与 `skill.used` 同一条——它是**读出来的**
+  // 未读材料回执同列的理由：与 `skill.used` 同一条——它是**读出来的**
   // （引用了哪几份在 `UserPayload.refs` 里，读没读在工具条目里），落库＝把同一件事存第二遍。
   // 重放要的是「当时到底读了什么」（读条目就有），不是「屏上闪过一句什么」。
   'input.unread',
-  // 外部服务器一屏同列的理由（U39）：与 `model.catalog` 同一条——它是**读出来的**
+  // 外部服务器一屏同列的理由：与 `model.catalog` 同一条——它是**读出来的**
   // （状态挂在连接上、工具表是发现的结果），落库＝把同一份读数存 N 遍；
   // 且 `/mcp` 是**反复看**的动作，每按一下留一笔「问过」只会污染观测。
   // 重连这个动作也不落库：它不产生外部效果（重放要的是「发生过什么」）。
   'mcp.catalog',
-  // 计划变更同列的理由（U34）：它是**条目载账之后的一声通报**——内容本来就在条目载荷里
+  // 计划变更同列的理由：它是**条目载账之后的一声通报**——内容本来就在条目载荷里
   // （`ToolResultPayload.plan`），落库＝把同一件事存第二遍。重放要的是「当时计划是什么」
   // （读条目就有），不是「屏上闪了一下」；且它是**此刻的读数**，落库之后恢复时读到的旧通报
   // 会与当下的清单打架（同 `session.state` 那条：快照落库，重放时越读越乱）。
   'plan.changed',
-  // 供应商管理面同列的理由（U41）：与 `model.catalog` 同一条——它是**读出来的**
+  // 供应商管理面同列的理由：与 `model.catalog` 同一条——它是**读出来的**
   // （配置本来就在盘上），落库＝把同一份读数存 N 遍。**保存与移除的动作也不是事件**：
   // 它们的痕在配置文件里（少了一条 / 多了一条），重放要的是「发生过什么」，
   // 不是「某人看过一次管理页」。
   'provider.catalog',
-  // 界面偏好同列的理由（U112）：与 `provider.catalog` 同一条——它是**写盘的答复**
+  // 界面偏好同列的理由：与 `provider.catalog` 同一条——它是**写盘的答复**
   // （痕在配置文件里：`statusLine` / `motion` 那两格），落库＝把同一条读数存第二遍。
   // 重放要的是「当时配成什么样」（读配置就有），不是「某人在哪一屏上点过一下」。
   'prefs.state',
-  // 网页服务读数同列的理由（U94）：与 `prefs.state` 同一条——痕在配置文件里
+  // 网页服务读数同列的理由：与 `prefs.state` 同一条——痕在配置文件里
   // （`web.provider`），落库＝把同一份读数存第二遍。
   'web.state',
   // Git / Worktree 状态同列的理由：它是磁盘与仓库状态的此刻快照（按需现读），

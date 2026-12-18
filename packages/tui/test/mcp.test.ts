@@ -1,5 +1,5 @@
 /**
- * U39 · **外部服务器一屏**（`/mcp`）——规格即测试。
+ * **外部服务器一屏**（`/mcp`）——规格即测试。
  *
  * 出处：设计 · MCP 接入「查询、审批与失败恢复」——「`/mcp` 纯查询已配置身份、连接状态和
  * 工具数；`/mcp <服务器>` 看工具/错误。状态区分连接中、可用、不可用、未获启动授权；
@@ -83,7 +83,7 @@ describe('`/mcp` · 查询那一屏', () => {
     app.type('/mcp ')
     app.press(ENTER)
 
-    // 头一条是打 `/` 那一下的技能目录查询（U33：每屏只发一次）——被测的是后面那条
+    // 头一条是打 `/` 那一下的技能目录查询（每屏只发一次）——被测的是后面那条
     expect(app.spy.commands).toEqual([{ type: 'skills.list' }, {"local":true,ref:expect.any(String),"refs":[],"text":"/mcp ","type":"input.submit"}, { type: 'mcp.list' }])
     expect(app.rows()).toEqual([{"echoed":true,"key":"user.echo:0","kind":"user","text":"/mcp "}])
     expect(app.picker()).toBeUndefined() // 读数没回来之前不开（「拿不到的不编」）
@@ -130,7 +130,7 @@ describe('`/mcp` · 查询那一屏', () => {
     const app = live()
     open(app)
 
-    // ⚠️ U61 起这一句多了 `← 退`（接管屏里 `←` 弹一层、`esc` 全收——两个动作两个键）；
+    // ⚠️ 这一句多了 `← 退`（接管屏里 `←` 弹一层、`esc` 全收——两个动作两个键）；
     //    本句问的那半句（**不说「回车 定」**）一个字没变。
     expect(app.view().status.hint).toBe('')
     expect(app.picker()?.hint).toContain('Esc back')

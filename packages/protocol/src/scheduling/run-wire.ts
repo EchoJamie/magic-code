@@ -21,7 +21,7 @@ import type {
 } from '../index.ts'
 
 /**
- * **一台外部服务器的预检读数**（U48 第六段）——**探针的结论，不是工具连接的状态**。
+ * **一台外部服务器的预检读数**——**探针的结论，不是工具连接的状态**。
  *
  * 两件事都叫「连 MCP」，但目的、生命周期、归属都不同（设计 · MCP 接入）：
  * 探针答的是「**此刻**配的东西通不通」、归**本机服务（管理者）**、连接 → 报状态 → **断开**；
@@ -37,7 +37,7 @@ export type McpProbeRow = {
   readonly rejected: number
 }
 
-/** 客户端当前锁定目标机器的只读工作上下文快照（U143）。 */
+/** 客户端当前锁定目标机器的只读工作上下文快照。 */
 export type WorkContextSnapshot = {
   readonly origin: WorkOrigin
   readonly workspace: readonly string[]
@@ -91,7 +91,7 @@ export type ClientToManager =
       readonly workspace?: string
       /**
        * **启动目录**——窗口在哪儿起的。执行者按它算工作区默认根
-       * （配置没写 `workspaceRoots` 时「启动目录＝默认根」，U18 那条`??`）。
+       * （配置没写 `workspaceRoots` 时「启动目录＝默认根」，`??`）。
        * 它是**窗口的属性**，而窗口是客户端：不给的话执行者只能拿管理者自己那一份，
        * 于是「在 A 目录敲 magic」会落到管理者当初被唤起时的目录上。
        */
@@ -100,7 +100,7 @@ export type ClientToManager =
   /** `gen` ＝ 这个窗口认的执行者代次（`null` ＝ 还没认过任何一代）。 */
   | { readonly t: 'cmd'; readonly gen: number | null; readonly cmd: Command; readonly environment?: Readonly<Record<string, string>> }
   /**
-   * **停止某一条运行**（U50）——**止于管理者**，不转给执行者（它不是内核命令）。
+   * **停止某一条运行**——**止于管理者**，不转给执行者（它不是内核命令）。
    *
    * 为什么走这一条而不是 `cmd`：停止是**运行管理**的事——「按明确选择的整体或局部范围
    * 编排」要的正是应用层那一眼（谁在跑、哪一代、手上握着哪几组进程）。内核一个字的运行
@@ -120,7 +120,7 @@ export type ClientToManager =
   | { readonly t: 'bye'; readonly why: string }
   | { readonly t: 'read'; readonly ids: readonly string[] }
   /**
-   * **统一 question 交互答复**（D7 · 并入原 sudo 瞬时通道）。
+   * **统一 question 交互答复**（并入原 sudo 瞬时通道）。
    *
    * ⚠️ `secret-auth` 的 `secret` **不进入会话、事件流、日志或模型上下文**。
    */
@@ -164,7 +164,7 @@ export type ManagerToClient =
       /** 数据目录的规范形（管理者就是按它认的自己这一摊）。 */
       readonly base: string
       /**
-       * **这一摊的外部工具预检读数**（U48 第六段）——管理者启动时那一趟探针的结论。
+       * **这一摊的外部工具预检读数**——管理者启动时那一趟探针的结论。
        *
        * 窗口据它落开屏那一句（「外部工具服务器「broken」连不上：<缘由>」）。它是**服务
        * 状态**的一部分：接上管理者就读得到，与有没有会话、有没有执行者无关
@@ -183,11 +183,11 @@ export type ManagerToClient =
        * 为什么由管理者在这一跳回绝：它手上才有库（那条会话在不在**只有库说了算**），
        * 而窗口那一侧按设计**不开库**。回绝之后连接当场关——窗口拿不到一个可用的
        * 连接，就只能如实报错退场，而这正是「打错一个字母报错退场，不静默开一条空的」
-       * 那条（U28）要的形态。
+       * 那条要的形态。
        */
       readonly refuse?: string
       /**
-       * **这一摊的运行事实**（U49）——此刻有哪几条会话在跑、各自什么状态。
+       * **这一摊的运行事实**——此刻有哪几条会话在跑、各自什么状态。
        *
        * 为什么随 `welcome` 一起下来：它是**服务状态**的一部分（同 `mcp` 那一格），
        * 与「这个窗口眼下在看哪条会话」无关——开屏那张摘要说的是**这一摊**有几项在跑。
@@ -203,7 +203,7 @@ export type ManagerToClient =
   /** 当前工作事项的来源与内容；终端关联实际呈现后确认已读，不追加同义回执。 */
   | { readonly t: 'notice'; readonly notice: RunNotice }
   /**
-   * **运行事实变了**（U49）——管理者按需推（有了就推，不带请求）。
+   * **运行事实变了**——管理者按需推（有了就推，不带请求）。
    *
    * 为什么是**推**而不是等窗口问：那张表的用处一半在「我不用问就知道它在等我」。
    * 让窗口轮询等于把「多久问一次」变成用户等待的下界；而事实是管理者手上现成的。
@@ -211,7 +211,7 @@ export type ManagerToClient =
    */
   | { readonly t: 'runs'; readonly revision: number; readonly rows: readonly RunRow[] }
   /**
-   * **接回的那一份快照**（U49）——同一代次的「此刻」＋ 事件水位。
+   * **接回的那一份快照**——同一代次的「此刻」＋ 事件水位。
    *
    * ⚠️ **它必须先于水位之后的事件到达**：管理者是先订阅并缓冲、拿到快照才放行的
    * （见 `manager.ts` 的 `bind`）。窗口收到它就照它把在飞的那几件画回去。
@@ -222,7 +222,7 @@ export type ManagerToClient =
    * （`null` ＝ 那条执行者还没开张）。
    *
    * 为什么要有这一条：代次是**窗口认的**（它发命令时得带上），而换目标是管理者做的
-   * ——不告诉它换成了哪一代，它下一步发的命令就会被当成过期的那一代（U48 第三段）。
+   * ——不告诉它换成了哪一代，它下一步发的命令就会被当成过期的那一代。
    * 它也是外壳「我现在在看哪条会话」那条读数的**权威来处**。
    */
   | { readonly t: 'target'; readonly gen: number | null; readonly session: string | null }
@@ -231,12 +231,12 @@ export type ManagerToClient =
    *
    * ⚠️ **窗口不是跟着死**：它下一次发命令时管理者会按需要起新的一代（见 `onCommand`）。
    * 但**它手上那个代次必须先作废**——不作废的话，它带着旧号发的下一条命令会被当成
-   * 「过期连接误操作」挡下来（U48 第三段那条判据），而它其实只是想接着干。
+   * 「过期连接误操作」挡下来（判据），而它其实只是想接着干。
    * 「什么时候该忘掉旧号」这件事只有管理者说了算，故由这一条说。
    */
   | { readonly t: 'detached'; readonly why: string }
   /**
-   * **停止走到了哪一拍**（U50）——回执**回给发起的那个窗口**（其余窗口看运行事实）。
+   * **停止走到了哪一拍**——回执**回给发起的那个窗口**（其余窗口看运行事实）。
    *
    * 为什么按会话 ＋ 范围报、不报一句现成的话：**说给用户的那句话要带上那条会话的标题**，
    * 而标题只有窗口手上有（目录在它那儿，管理者只读得到「这条会话在不在」）。故管理者报
@@ -285,7 +285,7 @@ export type ExecutorToManager =
   | { readonly t: 'collaboration.configured'; readonly requestId: string; readonly result: { readonly ok: true } | { readonly ok: false; readonly reason: string } }
   | {
       readonly t: 'assembled'
-      /** **开工那条会话**（显式接续时就有）；`null` ＝ 还没开张（首条消息按下回车才建立，D5）。 */
+      /** **开工那条会话**（显式接续时就有）；`null` ＝ 还没开张（首条消息按下回车才建立）。 */
       readonly session: string | null
       /** 工作区整组根（规范形 · 声明序）——登记里要它。 */
       readonly workspace: readonly string[]
@@ -298,7 +298,7 @@ export type ExecutorToManager =
    */
   | { readonly t: 'ready' }
   | { readonly t: 'ev'; readonly event: KernelEvent }
-  /** **跑起来之后才开张**（D5 那条路）——补一条登记，管理者据以把它挂到会话名下。 */
+  /** **跑起来之后才开张**（首次输入建立会话）——补一条登记，管理者据以把它挂到会话名下。 */
   | { readonly t: 'bound'; readonly session: string }
   /**
    * **自己开始收摊了**（收缩那条路）——管理者据以把它记成「停止中」，**不再等它**。
@@ -309,7 +309,7 @@ export type ExecutorToManager =
    */
   | { readonly t: 'done'; readonly why: string }
   /**
-   * **已受理停止、正在退出资源**（U49）——`bye` 那条路（管理者收摊 / 到点没退）与
+   * **已受理停止、正在退出资源**——`bye` 那条路（管理者收摊 / 到点没退）与
    * 信号那条路都经它说一声。
    *
    * 与 `done` 分开：`done` 是**自己决定**收的（手上已无执行责任），这一条是**别人叫它
@@ -318,7 +318,7 @@ export type ExecutorToManager =
    */
   | { readonly t: 'stopping'; readonly why: string }
   /**
-   * **接回快照**（U49）——回答管理者那一条 `snapshot`（按 `seq` 配对）。
+   * **接回快照**——回答管理者那一条 `snapshot`（按 `seq` 配对）。
    *
    * 它**在同一个事件循环里现算**（收到就答，中间不 await）：这样「水位之后的事件」与
    * 「快照里已含的内容」之间不可能夹进一条——事件 id 单调，凡 id 大于水位的都还没发生。

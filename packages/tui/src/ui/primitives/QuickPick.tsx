@@ -56,7 +56,7 @@ export function quickPickHeightOf(options: {
 }
 
 /**
- * Light-tier in-place quick-select overlay (D8): compact header, SelectList, and KeyHints.
+ * Light-tier in-place quick-select overlay : compact header, SelectList, and KeyHints.
  */
 export function QuickPick<T>({
   title,

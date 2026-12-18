@@ -5,7 +5,7 @@
  * ```
  *   ① 在途识别        —— 有 tool.call 无 tool.result（**记录域的查询面**给：`records.scanInFlight`）
  *   ② 处置            —— ★ 首站**不自动重放**（见下）：一律交用户裁决（重跑 / 记失败）
- *   ③ 未完成流式消息  —— 丢弃（半截正文本就不落账——U04 既定行为）＋ 记中止
+ *  ③ 未完成流式消息  —— 丢弃（半截正文本就不落账——既定行为）＋ 记中止
  *   ④ 未答复裁决      —— 按「拒绝」落账（保守）
  *   ⑤ 上下文由条目重建 —— 不在本文件：归对话域的**重建面**（`ConversationService.rebuild`），
  *                          由 `./index.ts` 的用例入口接着走（本文件只管①②③④）
@@ -15,9 +15,9 @@
  *
  * 恢复**不是任何一个域的能力**，是**跨域的一次协同**：记录域出「哪几笔在途」（查询），
  * 对话域出「重建面」（⑤），处置那三步要落条目（记录域）、铸事件（`EventSink`）、
- * 必要时经工具域重放。U15 时它整段长在对话域里——于是对话域既是核心域（ReAct 的
+ * 必要时经工具域重放。时它整段长在对话域里——于是对话域既是核心域（ReAct 的
  * 领域逻辑）又兼编排者，**「域之上」那一层一直空着**（审计第 1 条：恢复入口没有归处）。
- * U25 把这一层立起来，恢复是它的第一个真用例。
+ * 把这一层立起来，恢复是它的第一个真用例。
  *
  * ## ② 恢复不重放任何调用
  *
@@ -152,7 +152,7 @@ export async function recoverSession(runtime: RecoveryRuntime): Promise<Recovery
     }
   }
 
-  // 起——本实例的第一次开工（U04 口径：`agent.start` 在**首次干活前**发）
+  // 起——本实例的第一次开工（`agent.start` 在**首次干活前**发）
   runtime.sink.emit(runtime.stamper.stamp('agent.start', {}))
 
   const dispositions: CallDisposition[] = []
@@ -172,7 +172,7 @@ export async function recoverSession(runtime: RecoveryRuntime): Promise<Recovery
     runtime.stamper.beginTurn(undefined)
   }
 
-  // 回到等待输入（收束 / 中止 / 出错都回到这里——U04 口径）
+  // 回到等待输入（收束 / 中止 / 出错都回到这里——）
   runtime.sink.emit(runtime.stamper.stamp('agent.state', { state: 'waiting' }))
 
   return {

@@ -7,7 +7,7 @@
  *
  * ⚠️ 内容视图是**域内聚合**（不在契约里）：`ModelResult` 载「怎么结束的」，
  * 内容由归一另外拼出，供循环与渲染取用。`toolCalls` **不在此列**——已升格进契约
- * `ModelResult`（M01-3 补锚），面向端口者（U04）据以回填，不必解析事件流。
+ * `ModelResult`（M01-3 补锚），面向端口者据以回填，不必解析事件流。
  */
 
 import type {
@@ -73,7 +73,7 @@ export type ModelStream = {
 export type ModelStreamOptions = {
   readonly signal?: AbortSignal
   /**
-   * **这一次采用的思考设置**（U41）——由注册表按选中态给（换了模型而没显式指定时，
+   * **这一次采用的思考设置**——由注册表按选中态给（换了模型而没显式指定时，
    * 取的是**目标模型**的默认，见 `registry.ts` 的 `use`）。
    *
    * 缺省 ＝ 模型默认（**不发送任何思考参数**）。映射成该供应商的原生参数在取件层
@@ -91,7 +91,7 @@ export type ModelStreamOptions = {
  * **消费者按契约端口取用即可**；供应商细节不出本域。
  *
  * 实现两处：`createModelGateway`（取件层：AI SDK 接 OpenAI 兼容端点）·
- * Faux（U12：注入固定事件序列，无 key 可测循环 / 恢复 / 渲染）。
+ * Faux（注入固定事件序列，无 key 可测循环 / 恢复 / 渲染）。
  */
 export interface ModelGateway extends ModelGatewayPort {
   stream(request: ModelRequest, options?: ModelStreamOptions): ModelStream

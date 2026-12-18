@@ -121,7 +121,7 @@ export function createCompactor(deps: CompactorDeps): Compactor {
         const all = substantiveEntries(await Array.fromAsync(deps.records.readEntries(deps.session, { from: (before.coveredThrough ?? 0) + 1 })))
         const first = all[0]?.id
         if (first === undefined) {
-          // 没有材料同样是「交接没做成」，自动路径也要说出来（D74）。
+          // 没有材料同样是「交接没做成」，自动路径也要说出来。
           deps.sink.emit(deps.stamper.stamp('error', { message: '交接未完成：没有可交接的材料（这一轮还没开始工作）。原始历史已保留。' }))
           if (compact === undefined) deps.sink.emit(deps.stamper.stamp('compact.state', { requestId: `auto:${deps.now()}`, accepted: true, trigger: 'auto', state: 'no-material', reason: '没有可交接的材料' }))
           return { ok: false, kind: 'no-material', reason: '没有可交接的材料（这一轮还没开始工作）', canContinue: true }

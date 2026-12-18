@@ -296,5 +296,34 @@ describe('validate-skill.sh (`*.system.test.ts`)', () => {
       expect(rSelf.code, rSelf.stderr).toBe(0)
       expect(rMissing.code).not.toBe(0)
       expect(rMissing.stderr).toContain('missing reference target')
+
+      // 多反引号行内代码跨度、未闭合反引号与大小写不敏感协议 URI
+      const backticksAndSchemes = createSkillDir(
+        root,
+        'backticks-schemes',
+        '---\nname: backticks-schemes\ndescription: backticks and URI case\n---\n\nSee ``[x](missing.md)``, ``[a](m1.md) `tick` [b](m2.md)``, [ok](references/guide.md#sec), [up](HTTPS://example.com), [m](Mailto:dev@example.com).\n',
+        { 'references/guide.md': 'Guide.\n' },
+      )
+      const unclosedTickWithMissing = createSkillDir(
+        root,
+        'unclosed-tick',
+        '---\nname: unclosed-tick\ndescription: unclosed tick should not swallow link\n---\n\nExample `unclosed backtick and [real](missing.md).\n',
+      )
+      const upperFileUri = createSkillDir(
+        root,
+        'upper-file-uri',
+        '---\nname: upper-file-uri\ndescription: reject FILE://\n---\n\nSee [bad](FILE:///etc/passwd).\n',
+      )
+
+      const [rBtOk, rUnclosedMissing, rUpperFile] = await Promise.all([
+        runValidator(backticksAndSchemes),
+        runValidator(unclosedTickWithMissing),
+        runValidator(upperFileUri),
+      ])
+      expect(rBtOk.code, rBtOk.stderr).toBe(0)
+      expect(rUnclosedMissing.code).not.toBe(0)
+      expect(rUnclosedMissing.stderr).toContain('missing reference target')
+      expect(rUpperFile.code).not.toBe(0)
+      expect(rUpperFile.stderr).toContain('absolute or home path')
     }))
 })

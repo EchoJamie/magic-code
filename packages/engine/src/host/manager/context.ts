@@ -113,7 +113,7 @@ export type Manager = {
   /** 这一摊里活着的执行者（按会话归）。 */
   executors(): readonly { readonly session: string | null; readonly gen: number }[]
   /**
-   * **这一摊此刻的运行事实**（U49）——与推给窗口的那一份**同一处产出**（`rows()`）。
+   * **这一摊此刻的运行事实**——与推给窗口的那一份**同一处产出**（`rows()`）。
    *
    * 给验收装置一个不必起窗口就能读的读数（同 `clients()` / `executors()` 的姿势）。
    */

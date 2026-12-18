@@ -6,10 +6,10 @@
  *
  * | kind | 正文（`content`） | 载荷（`payload`） |
  * | --- | --- | --- |
- * | `user` | **用户的话**（超阈值转 blob） | ——，或随这次交代送出去的技能材料（U33） |
- * | `assistant` | 正文（超阈值转 blob） | ——，或供应商要求回传的那份思考（U41：`{ reasoning, reasoningState? }`，没思考就整个键不写） |
+ * | `user` | **用户的话**（超阈值转 blob） | ——，或随这次交代送出去的技能材料 |
+ * | `assistant` | 正文（超阈值转 blob） | ——，或供应商要求回传的那份思考（`{ reasoning, reasoningState? }`，没思考就整个键不写） |
  * | `tool-call` | 空 | `{ id, name, args }`——**重放真源** |
- * | `tool-result` | **面向模型的文本**（工具域截好的那份） | `{ ok, output }`——**记录侧形态**，与 `tool.result` 事件的 `output` 同物；读技能的那件另带交付身份（U33） |
+ * | `tool-result` | **面向模型的文本**（工具域截好的那份） | `{ ok, output }`——**记录侧形态**，与 `tool.result` 事件的 `output` 同物；读技能的那件另带交付身份 |
  * | `summary` | 摘要全文（超阈值同样转 blob） | ——（阶段 3 压缩的产物，见 `./compact.ts`） |
  *
  * **工具结果为什么两个字段各载一样**（第 2 轮 · 契约补锚）——契约 `ToolResult` 载**两样输出**：
@@ -20,7 +20,7 @@
  *
  * `tool-call` 条目的正文则留空：那次调用没有「给模型看的文本」（调用本身在助手消息里）。
  *
- * **`at` 由调用方给**——记录域不取时钟（U02 备案）；本域取时钟只经 `now` 一处，
+ * **`at` 由调用方给**——记录域不取时钟；本域取时钟只经 `now` 一处，
  * 装配时可注入固定钟（测试可复现）。
  */
 
@@ -72,7 +72,7 @@ export type ToolOutcome = {
   /** 记录侧形态——条目载荷（与该次 `tool.result` 事件的 `output` 同物）。 */
   readonly content: Content
   /**
-   * **这次调用交付了一份技能主文**（U33）——只有读技能的那件工具会带（从 `ToolResult` 原样过来）。
+   * **这次调用交付了一份技能主文**——只有读技能的那件工具会带（从 `ToolResult` 原样过来）。
    *
    * 落进条目载荷，为的是**自主选用那一路也留下来源身份**：没有它的话，
    * 日后要认「这一轮读的是哪个技能」就只能去抠回填正文的抬头（那是拿一句给人看的文案
@@ -80,7 +80,7 @@ export type ToolOutcome = {
    */
   readonly skill?: UsedSkill
   /**
-   * **这一次调用交付了一份计划更新**（U34）——从 `ToolResult.plan` 原样过来
+   * **这一次调用交付了一份计划更新**——从 `ToolResult.plan` 原样过来
    * （见契约那一格：`null` ＝ 清空，与「没有这一位」分得开）。
    *
    * 它落进条目载荷（`ToolResultPayload.plan`），而**条目落账是它唯一的写点**：
@@ -94,14 +94,14 @@ export type ToolOutcome = {
    */
   readonly notExecuted?: true
   /**
-   * **这一趟读到哪儿了**（U63）——从 `ToolResult.read` 原样过来（见契约那一格）。
+   * **这一趟读到哪儿了**——从 `ToolResult.read` 原样过来（见契约那一格）。
    *
    * **不进条目载荷**：它记的是「这一轮怎么走的」（供「引用了却没读过」那条回执当场判），
    * 而工具条目本身就在记录里——重放要的是「读了什么」，不是「当时报没报过落点」。
    */
   readonly read?: ToolResult['read']
   /**
-   * **这一轮停在这儿**（U72）——从 `ToolResult.halt` 原样过来（见契约那一格）。
+   * **这一轮停在这儿**——从 `ToolResult.halt` 原样过来（见契约那一格）。
    *
    * ⚠️ **不落条目载荷**（照 `skill` / `read` 的先例）：它是「这一轮怎么收的」的当下事实，
    * 依据自有别处（那条工具结果条目就在记录里，说得出同一件事）。它的去处只有一个——
@@ -128,9 +128,9 @@ export function toolOutcomeOf(result: ToolResult): ToolOutcome {
     ...(result.skill === undefined ? {} : { skill: result.skill }),
     // 计划载荷同理——⚠️ 判 `undefined`（不在场）而非真假：`null` 是**清空**
     ...(result.plan === undefined ? {} : { plan: result.plan }),
-    // 读到哪儿了（U63）——同一条过手姿势
+    // 读到哪儿了——同一条过手姿势
     ...(result.read === undefined ? {} : { read: result.read }),
-    // 这一轮停在这儿（U72）——同一条（判 `true`：这一位是**声明**，不是可假的值）
+    // 这一轮停在这儿——同一条（判 `true`：这一位是**声明**，不是可假的值）
     ...(result.halt === true ? { halt: true as const } : {}),
     ...(result.background === undefined ? {} : { background: result.background }),
     // 这一笔之后在哪——有就带（状态区与回放看同一份）
@@ -143,7 +143,7 @@ export function toolOutcomeOf(result: ToolResult): ToolOutcome {
 /**
  * 正文条目（`user` / `assistant`）——落账并回 id（事件按它引用这条内容）。
  *
- * `payload` **只有 `assistant` 用得上**（U41：供应商要求回传的那份思考）——
+ * `payload` **只有 `assistant` 用得上**（供应商要求回传的那份思考）——
  * 给了才写那一位，不给就与加它之前逐字同形（旧记录照读）。
  */
 export async function appendTextEntry(
@@ -171,7 +171,7 @@ export async function appendTextEntry(
 }
 
 /**
- * **用户交代**条目（U33 起，U36 加成）——正文是用户的话，载荷是随它一起送出去的材料。
+ * **用户交代**条目（成）——正文是用户的话，载荷是随它一起送出去的材料。
  *
  * 两处各归其位（与工具条目**反着来**，理由见契约 `UsedSkillEntry`）：用户条目的正文
  * 用户自己也要读（屏上那一行就是他说的话），几 KB 的技能正文拼进去，恢复会话时那面墙
@@ -179,8 +179,8 @@ export async function appendTextEntry(
  *
  * ## 两个键：`refs`（新形）与 `skills`（旧形）
  *
- * - `refs`（U36）——**带位置**、有序，正文里那一句原话照着次序展开（见 `InputRefEntry`）；
- * - `skills`（U33 旧形）——**只有旧调用方**（无人值守脚本的 `{ skills }`）还走它，
+ * - `refs`——**带位置**、有序，正文里那一句原话照着次序展开（见 `InputRefEntry`）；
+ * - `skills`（旧形）——**只有旧调用方**（无人值守脚本的 `{ skills }`）还走它，
  *   照旧不带位置。两形**不互相转换**：给旧输入编一个 `at: 0` 就是伪造原插入点。
  *
  * **一份材料都没有时一字不多**（两个数组都空就不写 `payload` 这个键）：纯文本交代的条目
@@ -244,7 +244,7 @@ export function appendToolCallEntry(log: EntryLog, call: ToolCall): RecordId {
  * `notExecuted` **只在这一处往载荷里写**，且只在给出来时写（缺省不留位——与事件侧同口径：
  * 「没这一位」本身就是一条信息，别拿 `false` 占位）。
  *
- * **计划更新也在这儿落地**（U34）——「工具只核对参数、由对话域一次落账」这句话的落点：
+ * **计划更新也在这儿落地**——「工具只核对参数、由对话域一次落账」这句话的落点：
  * 更新工具交回载荷（`ToolOutcome.plan`），结果与计划字段**同一次**进这条条目；
  * 写入侧的硬闸（`@magic/data`）照旧把关，形状不对连条目都落不下去。
  * ⚠️ **清空要写出 `plan: null` 这个键**（不是省略）——省略就是「这次跟计划无关」。

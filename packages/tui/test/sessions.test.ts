@@ -43,7 +43,7 @@ function live() {
     key: (kind: 'enter' | 'down' | 'escape') => shell.key({ kind } as never),
     rows: () => [...shell.getView().settled, ...shell.getView().rows],
     // ⚠️ 取景**先归一化**（`plain`——剥掉 ANSI）：这一层量的是文字与布局，
-    // 而色是环境给的（缺陷 D17）。理由与做法见 `screen.ts` 文件头。
+    // 而色是环境给的。理由与做法见 `screen.ts` 文件头。
     screen: (columns = COLUMNS, rows = ROWS) =>
       plain(renderToString(h(AppView, { view: shell.getView(), columns, rows }), { columns })),
   }
@@ -168,7 +168,7 @@ describe('状态行 · 可配与降级', () => {
     )
 
   /**
-   * **锚（① 状态）**——U112 起那一行分两层：
+   * **锚（① 状态）**——行分两层：
    *
    * - **锚**：永不省、不可配（「① 状态永不省」）；
    * - **锚之后**：用户挑的那几格（挑哪几格、什么顺序、上不上色）。
@@ -246,7 +246,7 @@ function leftOf(text: string): string {
   return text.split(/\s{2,}/)[0] ?? ''
 }
 
-// ⚠️ **删掉过一节**（U31 三轮）：『空态判定（缺陷 D3）』——它量的是开机那句引导语
+// ⚠️ **删掉过一节**：『空态判定』——它量的是开机那句引导语
 //    （`你按下第一次回车时才建立`）在不在。那句 2026-09-20 由用户定删（没有动作价值，
 //    原型早已删掉，见 `app.ts` 的注）⇒ 判据没了载体，那一节随之去掉；
 //    `createView` 那个 import 只被它用着，一并不再引入。

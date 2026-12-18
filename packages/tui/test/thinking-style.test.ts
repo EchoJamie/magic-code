@@ -3,7 +3,7 @@ import { BREATH_MS } from '../src/motion.ts'
 import { event, TEST_AT } from './events.ts'
 import { createStage, showScreen } from './screen.ts'
 
-// U125 替换思考标签、局部计时与呼吸；工具及计划动效仍由各自规格测试覆盖。
+// 替换思考标签、局部计时与呼吸；工具及计划动效仍由各自规格测试覆盖。
 describe('思考块 · 静态细竖线', () => {
   for (const style of ['starburst', 'off'] as const) {
     test(`流式与收束均静态，动效风格=${style}`, async () => {

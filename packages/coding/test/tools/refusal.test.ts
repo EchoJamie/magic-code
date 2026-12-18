@@ -1,4 +1,4 @@
-/** 禁止清单回执（U129）——删除族统一指路 `trash`；`su` 与不合格 sudo 各有话说。 */
+/** 禁止清单回执——删除族统一指路 `trash`；`su` 与不合格 sudo 各有话说。 */
 
 import { describe, expect, test } from 'bun:test'
 import { execCall, makeToolDeps } from './helpers.ts'

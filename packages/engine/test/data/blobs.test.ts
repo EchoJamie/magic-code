@@ -1,5 +1,5 @@
 /**
- * U02 · 记录库 —— **判据 2（blob 往返 ＋ 写权唯一）**。
+ * 记录库 —— **判据 2（blob 往返 ＋ 写权唯一）**。
  *
  * 往返：大负载落 `blobs/` 文件 → 读回引用一致（条目只存引用，字节不进条目表）。
  * 写权唯一：全仓 `packages/ x /src` 里，**字面量 `'blobs'` 只许出现在本包**——
@@ -18,7 +18,7 @@ import type { Entry } from '@magic/protocol'
 import { createRecordsStore } from '../../src/data/index.ts'
 import { removeDataDir, tempDataDir } from './tmp.ts'
 
-/** 工作区根（U26 起 `createRecordsStore` 必给）——本文件与归属无关，取一件固定的即可。 */
+/** 工作区根（`createRecordsStore` 必给）——本文件与归属无关，取一件固定的即可。 */
 const ROOTS = ['/work/alpha']
 
 /** 从本测试目录向上找仓库根（含 packages/ 与根 package.json），不随包层级写死。 */

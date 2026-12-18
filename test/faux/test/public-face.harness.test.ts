@@ -1,7 +1,7 @@
 /**
  * 公开面检查（M01 第 10 轮补）。
  *
- * U04 / U06 均报：`FauxGateway` 类型此前**漏了转出**——消费者只能写
+ * / 均报：`FauxGateway` 类型此前**漏了转出**——消费者只能写
  * `ReturnType<typeof createFauxGateway>` 绕。本文件钉住「公开面出得全」。
  */
 

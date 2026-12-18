@@ -1,5 +1,5 @@
 /**
- * M02 · 模型域 —— 单元测试（工作分解 · 迁移轨道 M02；沿用旧 U03 判据）。
+ * M02 · 模型域 —— 单元测试（工作分解 · 迁移轨道 M02；沿用旧  判据）。
  *
  * 分三层，**都不经网络**：
  * 1. **归一**——直接喂假的流式 chunk（`VendorStreamPart`），断言内核事件序列与聚合结果；
@@ -298,7 +298,7 @@ describe('归一 · 思考与工具调用', () => {
       ]),
     )
 
-    // `rawArgs` 是 U84 加的（缺陷 D42）：判据一并**收紧**——坏在哪一串要拿得出来
+    // `rawArgs` 是 的：判据一并**收紧**——坏在哪一串要拿得出来
     expect(result.toolCalls).toEqual([
       { id: 'call-x', name: 'exec', args: {}, invalid: true, rawArgs: '{"command": ' },
     ])
@@ -429,7 +429,7 @@ describe('归一 · 错误与中断', () => {
 
     expect(events).toHaveLength(3)
     expect(events[0]?.kind).toBe('model.call.start')
-    // `model` 是 U84 加的（缺陷 D44）：这一条要**自己就答完「哪个模型出的错」**
+    // `model` 是 的：这一条要**自己就答完「哪个模型出的错」**
     expect(payloads(events.slice(2))).toEqual([
       {
         kind: 'model.error',

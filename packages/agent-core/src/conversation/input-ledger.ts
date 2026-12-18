@@ -10,7 +10,7 @@ import type { EventSink, EventStamper } from '../ports.ts'
 import type { ConversationDeps } from './service.ts'
 import { messageOf } from './input-intake.ts'
 
-/** 队列的一件——整份输入（U33）＋ 共享标志 ＋ 兑现回调。 */
+/** 队列的一件——整份输入＋ 共享标志 ＋ 兑现回调。 */
 export type QueueItem = { input: UserInput | undefined; shared: boolean; done?: () => void }
 /** 协作补充的一件——在模型/工具边界消费（不在轮中途插条目）。 */
 export type SupplementItem = { input: UserInput; shared: boolean; done: () => void }
@@ -43,7 +43,7 @@ export function acceptInput(bundle: QueueBundle, input: UserInput, shared: boole
   if (state.closed) { done(); return }
   const durable = { ...input, ref: input.ref ?? crypto.randomUUID() }
   try {
-    // **入队按 ref 去重**（U114 撤回修复）：账本行保持 pending 期间，对账器每次敲门都会
+    // **入队按 ref 去重**（回修复）：账本行保持 pending 期间，对账器每次敲门都会
     // 把同一行重新 submit——账本受理幂等（ON CONFLICT 不动行），但内存队列会每秒堆积一份、
     // 回执帧每秒重发一遍。排队中的同 ref 只保留队列里那一份（在 pending 帧发出前拦下）。
     if (bundle.pending.some(one => one.input?.ref === durable.ref)) { done(); return }

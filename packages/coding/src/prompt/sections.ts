@@ -72,7 +72,7 @@ const SECTION_BODIES: Readonly<Record<PromptSectionId, string>> = {
     '- 完成前核查：宣称完成前对照原始目标逐项核对真实产物与命令结果；做了什么、测了什么、什么未测要分清，不把未验证推断写成已完成。',
   ),
 
-  // ④ 权限姿态（U129：默认放行 ＋ 禁止清单 ＋ 单行 sudo ＋ 不可逆自查）
+  // ④ 权限姿态（默认放行 ＋ 禁止清单 ＋ 单行 sudo ＋ 不可逆自查）
   permission: body(
     '- 默认放行：未命中禁止清单的调用与命令直接执行；不可逆操作（覆盖、重命名/移动、改权限、破坏性 git `reset --hard`/`clean -fd`/强推、区外读写、对外推送上传）无人代拦，动手前自行判断并必要时先确认。',
     '- 禁止清单（内核直接拒）：`rm`/`shred`/`srm`/`rmdir`/`unlink`/`find -delete` 等不可逆删除（改用 `trash` 进废纸篓）；`su`（改用单条 `sudo -u 用户 命令`）。',

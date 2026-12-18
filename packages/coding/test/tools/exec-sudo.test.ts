@@ -1,5 +1,5 @@
 /**
- * `exec` 的 sudo 专用认证（U129）——**认证先于执行**，失败时原命令一个字节都不跑。
+ * `exec` 的 sudo 专用认证——**认证先于执行**，失败时原命令一个字节都不跑。
  */
 
 import { describe, expect, test } from 'bun:test'

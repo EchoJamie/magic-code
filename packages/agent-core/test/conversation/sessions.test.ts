@@ -1,6 +1,6 @@
 import { makeFauxRecords } from '../support/faux/index.ts'
 /**
- * U16 · **会话主面**（`createConversationService`）——列表 / 新建 / 切换 / 改名 · 单活跃。
+ * **会话主面**（`createConversationService`）——列表 / 新建 / 切换 / 改名 · 单活跃。
  *
  * 这一层只管**编排**：开哪条、切到哪条、目录长什么样、忙时怎么办。
  * 「装载上下文」不在这一层——上下文每轮由条目重建（`context.ts`），换一条会话的实例
@@ -10,7 +10,7 @@ import { makeFauxRecords } from '../support/faux/index.ts'
  * 「切过去之后 submit 落在谁身上」一眼可断。
  *
  * 记录域替身**自持一份**（`@magic/faux` 的记录桩是**单会话**的——`readEntries` 不分束，
- * 而本单元要验的正是按会话分束；域内测试自持替身，同 U04 对条目载荷的做法）。
+ * 而本单元要验的正是按会话分束；域内测试自持替身，同 对条目载荷的做法）。
  */
 
 import { describe, expect, test } from 'bun:test'
@@ -71,10 +71,10 @@ function makeLedger(rows: readonly LedgerRow[]): Ledger {
         if (row?.first === undefined) return
         yield { id: 1, kind: 'user', content: { text: row.first }, at: row.at + 1 }
       })(),
-    // 倒序、有界读（U34）——本文件的用例不验回查，空即可
+    // 倒序、有界读——本文件的用例不验回查，空即可
     readEntriesBack: (): readonly Entry[] => [],
     readEvents: (): AsyncIterable<KernelEvent> => (async function* (): AsyncIterable<KernelEvent> {})(),
-    // 在途识别（恢复 ① · U25）——本文件的用例不验扫描，一律「干净会话」
+    // 在途识别（恢复 ①）——本文件的用例不验扫描，一律「干净会话」
     scanInFlight: async (session: SessionId) => ({ session, openTurn: null, lastTurn: null, calls: [] }),
     readPlan: () => ({ entry: null, plan: null }),
     writePlan: () => {},

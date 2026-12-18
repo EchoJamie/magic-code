@@ -63,7 +63,7 @@ export type InputRef = InputRefPlace &
  * 用户输入。
  * 命令负载与 `ConversationService.submit` 入参**同一形态**——两处不各立一份。
  *
- * **一次交代＝正文 ＋ 它里面的引用**（U36 起）——整份随 FIFO 排队、整份落账，
+ * **一次交代＝正文 ＋ 它里面的引用**——整份随 FIFO 排队、整份落账，
  * 不在「取出时才拼一个当下的材料」：忙时两条交代各带各的材料，出队后不能被串成同一条。
  *
  * **引用在正文里的位置是用户表达的一部分**——「先读 @需求.md，再按 /review 检查
@@ -101,7 +101,7 @@ export type UserInput = {
    */
   readonly ref?: string
   /**
-   * **这一条是内核自己投的，不是用户说的**（U70）——当前只有一件：后台命令跑完了，
+   * **这一条是内核自己投的，不是用户说的**——当前只有一件：后台命令跑完了，
    * 内核把那条「跑完了 ＋ 输出在哪儿」投进它自己那条会话。
    *
    * 走的是**同一条交代通道**（它要让模型看见，而模型认的正是这一条），代价只是这一位：
@@ -151,7 +151,7 @@ export type ModelSwitchRequest = {
  */
 export type ModelSwitch = { readonly type: 'model.switch' } & ModelSwitchRequest
 
-// —— 会话面（阶段 2 · U16 · 技术方案 · 会话与多会话）——
+// —— 会话面（阶段 2 · 技术方案 · 会话与多会话）——
 //
 // 四支与别的命令**同一条路**：外壳发命令 → 控制面传输 → 控制域 → 对话域
 // （即便同进程也走协议——「不走内部直调」是并行开发与后续换壳的共同地基）。
@@ -240,7 +240,7 @@ export type SessionCommand = SessionList | SessionNew | SessionOpen | SessionRen
 /**
  * `history.read`——**读侧命令**（阶段 2 补 · 技术方案 · 领域划分：「读面走控制面」）。
  *
- * **由头**：外壳**重建展示**（恢复第 5 条 / D1 切换后的重画）要条目，而**外壳够不着记录域**
+ * **由头**：外壳**重建展示**（恢复第 5 条 /  切换后的重画）要条目，而**外壳够不着记录域**
  * （域不认知外壳）。给外壳注入一个只读端口同进程能跑，但**第二站跨进程时不通**——
  * **控制面是唯一一直通的路**（跨设备也一样）。故读也走命令面，答复走事件（`session.history`）。
  *
@@ -268,7 +268,7 @@ export type PlanRead = {
 }
 
 /**
- * `model.list`——**模型条目表的读侧命令**（缺陷 D10 · 第 3 样）。
+ * `model.list`——**模型条目表的读侧命令**（第 3 样）。
  *
  * **由头**：外壳的 `/model` 要列出**注册表全量**（含从未调用过的条目），而外壳够不着
  * 注册表（那是装配的把手）——与 `history.read` 同一处境（外壳够不着记录域）：
@@ -283,7 +283,7 @@ export type PlanRead = {
 export type ModelList = { readonly type: 'model.list' }
 
 /**
- * `skills.list`——**技能目录的读侧命令**（U33 · 终端入口）。
+ * `skills.list`——**技能目录的读侧命令**（终端入口）。
  *
  * **由头**：`/skills` 要列**当下发现的**技能（名称 / 简述 / 来源），而外壳够不着执行域的
  * 发现面（那是装配的把手）——与 `model.list` / `grants.list` 同一处境：
@@ -315,7 +315,7 @@ export type SkillList = { readonly type: 'skills.list' }
 export type PathList = { readonly type: 'paths.list'; readonly query: string }
 
 /**
- * `paths.identify`——**认一认「我选定的这一条」**（U62 · 图片的名字）。
+ * `paths.identify`——**认一认「我选定的这一条」**（图片的名字）。
  *
  * **由头**：图片的**名字**是 `Image#N`（设计 · 文件与图片「图片的身份与名字」），
  * 而名字要**指认得出来**——同一张图（同内容）在一段输入里必须是同一个名字，
@@ -330,7 +330,7 @@ export type PathList = { readonly type: 'paths.list'; readonly query: string }
  * 这一条只在**回车选定之后**发——那正是设计说的那个「用户的动作」。
  *
  * ⚠️ **只认得出「是 / 不是图片」与它的身份，不改这次交代的送达**：材料怎么到模型那条
- * 归别处（U63 那一面）；这里问到的身份，是**块上的名字**据以取号的那一件。
+ * 归别处（面）；这里问到的身份，是**块上的名字**据以取号的那一件。
  *
  * `path` ＝选定的**真路径**（`PathCatalogRow.path`，身份就是它）；
  * `external` ＝那一条在不在工作区里（用户在候选里看到的那一格，**原样带过来**——
@@ -343,9 +343,9 @@ export type PathIdentify = {
 }
 
 /**
- * 命令目录（首站 ＋ 阶段 2 的 `model.switch` / 会话四支 / 读侧两支 ＋ U22 的授权两支
- * ＋ U33 的技能目录一支 ＋ U36 的路径候选一支 ＋ U62 的认出选定那一条）——外壳发往内核的全部消息。
- * `mcp.list`——**外部服务器的一屏**（U39）。
+ * 命令目录（首站 ＋ 阶段 2 的 `model.switch` / 会话四支 / 读侧两支 ＋ 的授权两支
+ * ＋ 的技能目录一支 ＋ 的路径候选一支 ＋ 的认出选定那一条）——外壳发往内核的全部消息。
+ * `mcp.list`——**外部服务器的一屏**。
  *
  * **由头**：`/mcp` 要列已配置的身份、连接状态与工具数，而外壳够不着那一束连接
  * （生命周期是装配编排的）——与 `model.list` / `grants.list` / `skills.list` 同一处境：
@@ -357,7 +357,7 @@ export type PathIdentify = {
 export type McpList = { readonly type: 'mcp.list' }
 
 /**
- * `mcp.reconnect`——**显式重连一台外部服务器**（U39）。
+ * `mcp.reconnect`——**显式重连一台外部服务器**。
  *
  * 与 `grants.revoke` 同一个姿势：**不是读面**，而是一次用户动作（`/mcp reconnect <服务器>`）；
  * 答复照走 `mcp.catalog`——重连之后那一屏要能立刻说清新的状态与工具表。
@@ -372,7 +372,7 @@ export type McpReconnect = {
 }
 
 /**
- * **导出原图**（U110）——把记录里那张图的字节取回客户端，由客户端落盘并给出本地路径。
+ * **导出原图**——把记录里那张图的字节取回客户端，由客户端落盘并给出本地路径。
  *
  * 答复走事件（`image.exported`，**不落库**）：工作侧按会话归属校验后回传 base64 字节，客户端本地写盘。
  */
@@ -389,12 +389,12 @@ export type ImageExport = {
 }
 
 /**
- * 命令目录（首站 ＋ 阶段 2 的 `model.switch` / 会话四支 / 读侧两支 ＋ U22 的授权两支
- * ＋ U33 的技能目录一支 ＋ U39 的外部服务器两支 ＋ U113 的 `model.configure` ＋ U107 的剪贴板取图
- * ＋ U110 的导出原图）
+ * 命令目录（首站 ＋ 阶段 2 的 `model.switch` / 会话四支 / 读侧两支 ＋ 的授权两支
+ * ＋ 的技能目录一支 ＋ 的外部服务器两支 ＋ 的 `model.configure` ＋ 的剪贴板取图
+ * ＋ 的导出原图）
  * ——外壳发往内核的全部消息。
  */
-/** **显式刷新模型信息**（U41）——答复走 `model.catalog`，先回旧缓存再回刷新后的一份。 */
+/** **显式刷新模型信息**——答复走 `model.catalog`，先回旧缓存再回刷新后的一份。 */
 export type ModelRefresh = {
   readonly type: 'model.refresh'
   readonly provider?: string
@@ -414,11 +414,11 @@ export type ModelsSearch = {
   readonly query: string
 }
 
-/** 连接一览（**管理面读侧** · U41）——答复走 `provider.catalog`（不落库）。 */
+/** 连接一览（**管理面读侧**）——答复走 `provider.catalog`（不落库）。 */
 export type ProviderList = { readonly type: 'provider.list' }
 
 /**
- * 保存一条连接（U41）——**接入 / 改名 / 更新认证 / 改地址**共一个动作。
+ * 保存一条连接——**接入 / 改名 / 更新认证 / 改地址**共一个动作。
  *
  * `apiKey` **缺省 ＝ 不动已存的那个**；给了空串 ＝ 清除（回到环境变量回退）。
  */
@@ -438,13 +438,13 @@ export type ProviderSaveRequest = {
   readonly apiKey?: string
 }
 
-/** 移除一条连接（U41）——**不静默级联**。 */
+/** 移除一条连接——**不静默级联**。 */
 export type ProviderRemove = {
   readonly type: 'provider.remove'
   readonly provider: string
 }
 
-/** **设为默认**（U41）——写配置里的默认选择，**不改当下**。 */
+/** **设为默认**——写配置里的默认选择，**不改当下**。 */
 export type ModelConfigure = { readonly type: 'model.configure' } & ModelConfigureRequest
 export type ModelConfigureRequest = {
   readonly expectedStamp?: string | null
@@ -454,10 +454,10 @@ export type ModelConfigureRequest = {
   readonly initialize?: boolean
 }
 
-/** **读网页服务配置**（U94）——答复走 `web.state`。 */
+/** **读网页服务配置**——答复走 `web.state`。 */
 export type WebList = { readonly type: 'web.list' }
 
-/** **设置网页服务连接**（U94）——`provider: null` ＝ 清除引用。 */
+/** **设置网页服务连接**——`provider: null` ＝ 清除引用。 */
 export type WebConfigure = {
   readonly type: 'web.configure'
   readonly expectedStamp?: string | null
@@ -474,12 +474,12 @@ export type PrefsSet = { readonly type: 'prefs.set' } & PrefsSetRequest
 export type PrefsSetRequest = {
   readonly statusLine?: StatusLineConfig
   readonly theme?: ThemeConfig
-  /** 动效图标风格（U112 · 2026-12-04）——`off` ＝ 无图标。 */
+  /** 动效图标风格——`off` ＝ 无图标。 */
   readonly motionStyle?: SpinnerStyle
   readonly turnDuration?: import('../shared/config.ts').TurnDurationMode
   /** 输入提交的缺省方式（一期）：`queue` 队列按序（缺省）· `insert` 打断插入。 */
   readonly inputMode?: import('../shared/config.ts').InputMode
-  /** 实验性 · 语音输入开关（`MagicConfig.experimental.voice` · D75）。 */
+  /** 实验性 · 语音输入开关（`MagicConfig.experimental.voice`）。 */
   readonly voice?: boolean
 }
 

@@ -105,7 +105,7 @@ const STATUS_LABEL: Readonly<Record<PlanStep['status'], string>> = {
  * 空的两处**如实说空**，不留一行空白让读的人猜「是不是没抄全」：
  * 没有步骤就说「（还没有步骤）」，**没有目标 / 笔记就不占一行**。
  *
- * 次序与界面**同一份**（U90）：目标在先（清单上那一行顶格）、步骤在后。
+ * 次序与界面**同一份**：目标在先（清单上那一行顶格）、步骤在后。
  */
 function planTextOf(plan: PlanNote): string {
   const lines: string[] = []

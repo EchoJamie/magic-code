@@ -34,7 +34,7 @@ export const RESPONSE_EVENTS: ReadonlySet<EventKind> = new Set<EventKind>([
 ])
 
 /**
- * **一次交代的技能回执账**（U33）——只记 `skill.used`，**每个身份只报一次**：
+ * **一次交代的技能回执账**——只记 `skill.used`，**每个身份只报一次**：
  *
  * | 报什么 | 什么时候 |
  * | --- | --- |
@@ -111,7 +111,7 @@ function identityOf(skill: UsedSkill): string {
 }
 
 /**
- * **一次交代里「引用了、但没被读过」的那几份**（U63）——仅追踪 `@文件` / `@目录`。
+ * **一次交代里「引用了、但没被读过」的那几份**——仅追踪 `@文件` / `@目录`。
  *
  * ## 认「读过」的判据是结构化的，不是比字符串
  *

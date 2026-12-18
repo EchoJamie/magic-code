@@ -45,7 +45,7 @@ export function writeConfig(dir: string, body: unknown): string {
 }
 
 /**
- * **统一基础路径**（U42）——用例一律**显式**给基址，不读进程环境。
+ * **统一基础路径**——用例一律**显式**给基址，不读进程环境。
  *
  * 给的是空环境：家目录＝传入的那一处，Magic 的东西落在它下面的 `.magic` 里
  * （`resolveMagicHome({}, home)`）；要用 `MAGIC_HOME` 那条路，就把环境显式传进去

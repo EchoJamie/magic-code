@@ -1,7 +1,7 @@
-// magic-voice —— 录音与本地转写（U135）
+// magic-voice —— 录音与本地转写
 //
 // 一条进程只做一件事：开着麦克风收一句中文，端侧转成文字，按行吐 JSON 事件。
-// 外壳那头（`packages/client/local-capabilities/src/voice.ts`）只读 stdout 的行。
+// 外壳那头（`packages/tui/src/voice.ts`）只读 stdout 的行。
 //
 // 事件（一行一个 JSON 对象）：
 //   {"type":"started"}                       采音已起
@@ -75,11 +75,11 @@ while argumentIndex < arguments.count {
   argumentIndex += 1
 }
 
-// —— 只听按键（U135 的新取法）——
+// —— 只听按键 ——
 // 右 ⌥ 单独按下再松开＝一次；中途按了别的键、或同时带别的修饰键就不算。
 // 实现在 `Hotkey.swift`（listen-only 的 event tap，只看不改、不吞键、不记录内容）。
 if listenMode {
-  // 两次上报（D75）：`down` 是按下、`up` 是松开且整次干净——外壳拿这两半配对，
+  // 两次上报：`down` 是按下、`up` 是松开且整次干净——外壳拿这两半配对，
   // 认「同一个窗口里按下又松开」才算一次轻点（见 `focus.ts`）。
   hotkeyHandler = { phase in emit(["type": "hotkey", "phase": phase]) }
   guard startHotkeyListener() else { fail("input-monitoring") }

@@ -1,5 +1,5 @@
 /**
- * U06 · 定义与注册 —— 机制的第一件（定义 · 注册）。
+ * 义与注册 —— 机制的第一件（定义 · 注册）。
  *
  * 判据（任务书 · 退出条件）——
  * - **危险归类**：`exec` 声明为 `by-call`（按命令解析）；**实际的按调用判定归权限域**
@@ -41,7 +41,7 @@ describe('定义与注册', () => {
   test('definitions() 出七件——顺序与名称 / 描述 / 危险归类逐字段照工具集 v1 的冻结表', () => {
     const { runtime } = makeToolDeps()
 
-    // 一件不漏、一件不多、次序照表（U13 到站后默认集＝工具集 v1）
+    // 一件不漏、一件不多、次序照表（到站后默认集＝工具集 v1）
     expect(
       runtime.definitions().map((d) => ({ name: d.name, summary: d.summary, danger: d.danger })),
     ).toEqual(

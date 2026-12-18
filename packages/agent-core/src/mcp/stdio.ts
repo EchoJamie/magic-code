@@ -37,7 +37,7 @@ export type StdioConnectionOptions = {
   readonly config: McpStdioConfig
   readonly connectTimeoutMs?: number
   readonly callTimeoutMs?: number
-  /** **归属账**（U50）——这一条连接起来的进程组记它一笔（见 `OwnedStdioOptions.ledger`）。 */
+  /** **归属账**——这一条连接起来的进程组记它一笔（见 `OwnedStdioOptions.ledger`）。 */
   readonly ledger?: ProcessLedger | undefined
 }
 

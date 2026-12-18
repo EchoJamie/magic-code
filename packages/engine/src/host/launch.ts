@@ -31,7 +31,7 @@ export type ExecutorSpawn = {
   readonly executionId: string
   /** 管理者实际监听的地址，不由执行者按自己的环境重新计算。 */
   readonly socket: string
-  /** 开工那条会话（显式接续时就有）；`null` ＝ 让它自己开张（D5）。 */
+  /** 开工那条会话（显式接续时就有）；`null` ＝ 让它自己开张。 */
   readonly session: string | null
   /** **启动目录**——工作区默认根（配置没写 `workspaceRoots` 时就是它）。 */
   readonly cwd: string

@@ -1,5 +1,5 @@
 /**
- * Worker 侧集群入站桥接器（U143）。
+ * Worker 侧集群入站桥接器。
  *
  * 将 `ClusterRouter` 收到的 RPC 请求与多路逻辑流（`'client'` / `'observer'`）
  * 映射到本机 `ManagerContext` 与 `NativeServer`，从而让远端节点通过集群通道

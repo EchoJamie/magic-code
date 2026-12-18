@@ -15,7 +15,7 @@ import type { ModelRef, ProviderModelOverride, ModelProtocol, ProviderAuth } fro
 import type { ModelSwitchRequest } from '../conversation/control.ts'
 
 /**
- * **Magic 基础目录的末段名**（U42）——统一基础路径 ＝ `<MAGIC_HOME 或 $HOME>` ＋ 它。
+ * **Magic 基础目录的末段名**——统一基础路径 ＝ `<MAGIC_HOME 或 $HOME>` ＋ 它。
  *
  * 这一串是**布局**（「Magic 的东西都在 `.magic` 底下」），不是某个绝对路径：
  * 由入口调用 `resolveMagicHome` 解析，再按发起 cwd 确定绝对路径。
@@ -23,7 +23,7 @@ import type { ModelSwitchRequest } from '../conversation/control.ts'
 export const MAGIC_DIR = '.magic'
 
 /**
- * **配置文件名**（U42 起是**名字**，不再是 `~/.magic/config.json` 那个绝对路径）。
+ * **配置文件名**（是**名字**，不再是 `~/.magic/config.json` 那个绝对路径）。
  *
  * 落点由基础目录 ＋ 本名拼出——见 `resolveMagicHome`。别在别处再写一份
  * `'.magic/config.json'`：那样 `MAGIC_HOME` 一改，改动就漏了那一处。
@@ -34,7 +34,7 @@ export const CONFIG_FILE_NAME = 'config.json'
 export const PREFERENCES_FILE_NAME = 'preferences.json'
 
 /**
- * **统一基础路径**（U42）——解析出来的两件，一起往下传。
+ * **统一基础路径**——解析出来的两件，一起往下传。
  *
  * **为什么是两件而不是一件**：`MAGIC_HOME` 换的是 **Magic 自己的落点**，不是**家目录**。
  * 用户写在配置里的 `~/work` 照旧指他真那个家（「不修改系统 HOME」是这一条的由头），
@@ -53,7 +53,7 @@ export type MagicHome = {
 }
 
 /**
- * **统一基础路径的解析出口**（U42 · 设计「命令行与配置 · MAGIC_HOME：统一基础路径」）——
+ * **统一基础路径的解析出口**（「命令行与配置 · MAGIC_HOME：统一基础路径」）——
  * 由读取环境或已保存选择的入口调用，下游只接收结果。
  *
  * - `MAGIC_HOME` 给了（非空）就用它，否则用家目录；两种情形下**都在其下追加 `.magic`**；

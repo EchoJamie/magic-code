@@ -8,7 +8,7 @@
  * 口径三条：
  * - **说清「没做」还是「做了但失败」**——「未执行」与「跑了、非 0」是两件事，模型据此
  *   决定重试还是改法；
- *   ⚠️ **U69 补上第三件**：「**做了，但没跑完**」（超时 / 取消）——它**跑过了**、话也说了，
+ *  ⚠️ **上第三件**：「**做了，但没跑完**」（超时 / 取消）——它**跑过了**、话也说了，
  *   故既不许说成「没做」（伪造零副作用），也不许把已产出的输出丢掉。三件各有各的说法。
  * - **不吞原因**——沙箱给的 `reason` / `message` 原样带出（本域不替执行域改口径）；
  * - **不夹带判定**——危险归类归权限域，这里的措辞不出现「危险 / 安全」一类结论。
@@ -20,7 +20,7 @@ import type { RefusalKind } from '@magic/protocol'
 export const OUTPUT_REJECTED = '已拒绝——未执行'
 
 /**
- * **禁止清单命中后的回执**（U129）——三支，措辞不同。
+ * **禁止清单命中后的回执**——三支，措辞不同。
  *
  * - `irreversible`：`rm` / `shred` / `srm` 那类删除不可逆，**统一指路 `trash`**；
  * - `su`：切换用户身份并交互输入密码，内核不放这条路；
@@ -58,7 +58,7 @@ export const refusalOutput = (kind: RefusalKind, trashAvailable: boolean, detail
   }
 
   // ⚠️ **只承诺验到的那一件事**（进废纸篓、能捞回）：设计原本还写着「也能『放回原处』」，
-  // 但那一份依据（`~/.Trash/.DS_Store` 里那条原始路径）**本机没能验证**（U77 实测：
+  // 但那一份依据（`~/.Trash/.DS_Store` 里那条原始路径）**本机没能验证**（实测：
   // 它由 Finder 决定何时刷盘，等了 40 秒没观察到）——**没证的半句不写进承诺里**。
   return [
     '已拒绝——`rm` / `shred` / `srm` 那类删除不可逆；改用 `trash`（它把东西挪进废纸篓，能捞回）。',
@@ -69,11 +69,11 @@ export const refusalOutput = (kind: RefusalKind, trashAvailable: boolean, detail
 /** 取消发生在执行之前（入口即中止，或闸门在途被中止）——不执行。 */
 export const OUTPUT_CANCELED_BEFORE_RUN = '已取消——未执行'
 
-/** 取消发生在执行之中——命令被信号中止（U05 口径：命令被终止＝命令失败一例）。 */
+/** 取消发生在执行之中——命令被信号中止（命令被终止＝命令失败一例）。 */
 export const OUTPUT_CANCELED_RUNNING = '已取消——命令被中止'
 
 /**
- * 超时——命令**跑过了、被掐断**（U69 修 [[缺陷/D39 exec 超时说成「未能执行」且丢掉已有输出]]）。
+ * 超时——命令**跑过了、被掐断**（（exec 超时说成「未能执行」且丢掉已有输出））。
  *
  * 三处与旧报文的不同，各有各的由头：
  * - **不说「未能执行」**——它**跑了**（用户那次是 `swift package resolve`，正在下载依赖），
@@ -145,7 +145,7 @@ export const OUTPUT_SUDO_CANCELED = '已取消 sudo 认证——命令未执行'
 export const sudoAuthFailedOutput = (detail?: string): string =>
   `sudo 认证没通过——命令未执行${detail === undefined || detail.trim() === '' ? '' : `（${detail.trim()}）`}；可以再发起一次重试`
 
-// —— `exec` 的后台那一形（U70）——
+// —— `exec` 的后台那一形——
 
 /**
  * 这次装配**没有接后台能力**——`background` 用不了。
@@ -376,7 +376,7 @@ export const grepFailedOutput = (reason: string): string =>
   `${reason.startsWith('搜索失败') ? reason : `搜索失败：${reason}`}；` +
   'pattern 是正则，path 是可选文件或目录（缺省＝工作区根）；正确调用：grep(pattern, path?)'
 
-// —— 外部工具（MCP · U38）——
+// —— 外部工具（MCP）——
 //
 // 措辞的两条口径（交互约束 ·「MCP 查询、审批与失败恢复」）：
 // - **不称远端撤销**——取消只报「已停止等待 / 已发取消请求」这个实际结果；

@@ -17,13 +17,13 @@ import { createCollaborationRecords } from './work-coordination.ts'
  * 这与设计的其它条款同向：装配按会话实例构造（`EventStamper` 亦然）· 构造与资源引用
  * 按实例化设计（多智能体预留：多会话并行＝多实例）。见回报「待决」。
  *
- * **U16 补的三件**（会话面——技术方案 · 会话与多会话）：
+ * **的三件**（会话面——技术方案 · 会话与多会话）：
  * - `latestSession()`——启动流转「接着最近一条」的取材口（与 `listSessions` 同一个序）；
  * - `setSessionTitle()`——**改过的标题**落 `sessions.title` 列（默认标题由对话域现算，不落库）；
  * - `appendEvent(event)`——**按信封分束**的落库口（多会话之后扇出是进程级的，
  *   装配不必再维护一份「哪条会话用哪个实例」）。
  *
- * **U26 补的一件**（会话归属工作区——词典 · Workspace / Session）：
+ * **的一件**（会话归属工作区——词典 · Workspace / Session）：
  * `sessions` 加 `workspace` 列，**建立时锚定 · 随记录持久**——锚定落在 `ensureSession`
  * 那一句（首写即建会话，就是「首条消息按下回车」那一下）；`ON CONFLICT DO NOTHING`
  * 保证此后换目录再开同一会话也改不动它。**为何归属随构造而落**、**为何记整组根**，

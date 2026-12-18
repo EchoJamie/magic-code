@@ -1,5 +1,5 @@
 /**
- * **查看那一屏**（U110 · 设计 · 终端交互「查看：另开一屏」）——**纯的那一半**。
+ * **查看那一屏**（终端交互「查看：另开一屏」）——**纯的那一半**。
  *
  * ## 这一屏是什么
  *
@@ -29,7 +29,7 @@ import type { LogRow, UserImage } from '../../view.ts'
 const INDENT = '  '
 
 /**
- * **一屏上的一处材料**（U110）——它落在第几行，以及它是哪一张图。
+ * **一屏上的一处材料**——它落在第几行，以及它是哪一张图。
  *
  * 两格缺一不可：「第几行」是给光标与反显用的（选中＝选中那一行），「哪一张」是给两个
  * 动作用的（放回输入要 `blob` / 位置，导出要 `blob` / 名字 / 类型）。
@@ -91,7 +91,7 @@ export function screenLayout(
     //    再走一遍单条的分段账**（单条恒为「不留」），那样块与块之间那一整行就全没了。
     lines.push(...rowLines(row, { columns, expanded: true, spaced, turnDuration: options.turnDuration }))
 
-    // **材料行**（U110）——紧跟在它那条交代后面（「材料按它在交代里的原位置出现」：
+    // **材料行**——紧跟在它那条交代后面（「材料按它在交代里的原位置出现」：
     // 每一处在正文里的位置由那句原话自己写着，这一行是**对那一处的认领**）。
     if (row.kind !== 'user' || row.images === undefined) return
     const materialColor = resolveTheme().text.muted

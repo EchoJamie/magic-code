@@ -66,7 +66,7 @@ export type LoopRuntime = {
   readonly now: () => Timestamp
   readonly blobThreshold: number
   /**
-   * 压缩器（阶段 3 · U19）——**不接线＝不压缩**（首站无压缩那几轮的行为一字不动；
+   * 压缩器（阶段 3）——**不接线＝不压缩**（首站无压缩那几轮的行为一字不动；
    * 用例只想验循环时也不必拖一个压缩器进来）。真装配一律给（见 `./service.ts`）。
    *
    * 「近段」保留多少**不从别处另给**——压缩器按当前输入预算推导（`nearTokens` 只给受控场景）。
@@ -79,19 +79,19 @@ export type LoopRuntime = {
    */
   consumeInserts?: (() => Promise<boolean>) | undefined
   /**
-   * 当前模型的输入预算——压缩闭环与装配兜底共用这一读数（D74）。
+   * 当前模型的输入预算——压缩闭环与装配兜底共用这一读数。
    * 不给＝不核对预算：压缩只压一次，装配照旧全量（旧行为，供只验循环的用例）。
    */
   readonly capacity?: (() => { readonly inputBudget?: number | undefined }) | undefined
   /**
-   * 项目规约的送达账（U32）——**不接线＝不加载规约**（没有规约的那些工作区行为一字不动；
+   * 项目规约的送达账——**不接线＝不加载规约**（没有规约的那些工作区行为一字不动；
    * 用例只想验循环时也不必拖一份规约进来）。真装配一律给（见 `./service.ts`）。
    *
    * 它是**有状态**的（作用域 ＋ 最近一次请求送达的那份材料），故按会话实例各造一份——见其注。
    */
   readonly rules?: RulesDelivery | undefined
   /**
-   * 技能送达（U33）——**不接线＝既发现也不加载技能**（没有技能的那些工作区行为一字不动）。
+   * 技能送达——**不接线＝既发现也不加载技能**（没有技能的那些工作区行为一字不动）。
    * 真装配一律给（见 `./service.ts`）。
    *
    * 与 `rules` 不同，它**不存状态**：目录每趟现扫、主文取一次用一次（执行域那一条
@@ -99,7 +99,7 @@ export type LoopRuntime = {
    */
   readonly skills?: SkillsDelivery | undefined
   /**
-   * **引用送达**（U36）——正文里的 `@文件` / `@目录` / `/技能` 各取各的那一份。
+   * **引用送达**——正文里的 `@文件` / `@目录` / `/技能` 各取各的那一份。
    *
    * **不接线＝带引用的一律不跑**（`rejected`）：那种装配压根取不到材料，静默丢掉引用继续
    * 就是「把用户那句话删掉一半」。它与 `skills` 那一支不重叠——旧形（无位置）走 `skills`，
@@ -107,7 +107,7 @@ export type LoopRuntime = {
    */
   readonly refs?: RefDelivery | undefined
   /**
-   * **当前模型吃不吃图**（U37）——三态：`true` 明确支持 · `false` **明确不支持** ·
+   * **当前模型吃不吃图**——三态：`true` 明确支持 · `false` **明确不支持** ·
    * `undefined` **不知道**（缺省）。
    *
    * 由装配给（它握着注册表与模型信息缓存——本域不认识模型）。用途只有一个：
@@ -121,7 +121,7 @@ export type LoopRuntime = {
    */
   readonly acceptsImages?: (() => boolean | undefined) | undefined
   /**
-   * **这一条交代此刻发得出去吗**（U60）——发不出去就回一句**给人看的话**
+   * **这一条交代此刻发得出去吗**——发不出去就回一句**给人看的话**
    * （`undefined` ＝发得出去）。
    *
    * 与 `acceptsImages` 同一个姿势、同一条理由：本域不认识供应商，而「此刻有没有可走的
@@ -149,7 +149,7 @@ export type TurnOutcome = {
 }
 
 /**
- * **一次交代里「引用了、但没被读过」的那几份**（U63）——见 `createMaterialWatch`。
+ * **一次交代里「引用了、但没被读过」的那几份**——见 `createMaterialWatch`。
  */
 export type MaterialWatch = {
   /** 一次工具调用回来了——按结果记「哪几份材料这一趟被读到了」。 */

@@ -1,9 +1,9 @@
 /**
- * U06 · 取消 —— 三个时点的中止，各归各位。
+ * 取消 —— 三个时点的中止，各归各位。
  *
- * 口径（U05 已锚 · 任务书复述）——`signal` 中止 → 沙箱侧 `ok:true` ＋ exit 137
+ * 口径（已锚 · 任务书复述）——`signal` 中止 → 沙箱侧 `ok:true` ＋ exit 137
  * （**命令被信号终止＝命令失败一例**）；**取消事实由 `signal.aborted` 判定**；
- * 超时才是 `ok:false, reason:'timeout'`。U07 备案把闸门那一环的交接交给本域：
+ * 超时才是 `ok:false, reason:'timeout'`。备案把闸门那一环的交接交给本域：
  * 「工具域可经 `invoke` 的 `signal` **竞速**」。
  *
  * 三个时点：
@@ -72,7 +72,7 @@ describe('取消', () => {
     expect(deps.sandbox.execs[0]?.opts.signal).toBe(controller.signal) // 信号确实传到沙箱
     expect(outcome.ok).toBe(false)
     expect(outcome.output).toBe('已取消——命令被中止\n半截\n[已取消 · /work/proj]')
-    // 取消前已产出的输出照常带回（U05 口径）——增量也照发
+    // 取消前已产出的输出照常带回——增量也照发
     expect(deps.sink.byKind('tool.output.delta')).toHaveLength(1)
   })
 

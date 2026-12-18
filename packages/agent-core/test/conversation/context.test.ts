@@ -1,9 +1,9 @@
 /**
- * Context 装配 —— **由会话条目重建模型消息**（U04 判据 · 上下文装配）。
+ * Context 装配 —— **由会话条目重建模型消息**（判据 · 上下文装配）。
  *
  * 装配四步，判据逐条钉在此处：
  * ① 系统提示词即 `role:'system'` 的**首条**消息；
- * ② **定边界**——压过的会话：旧段由一条 `summary` 顶掉、近段与新增照旧（阶段 3 · U19，
+ * ② **定边界**——压过的会话：旧段由一条 `summary` 顶掉、近段与新增照旧（阶段 3 · ，
  *    见下文「摘要 ＋ 近段原文」那一组）；
  * ③ 余下条目按序展开——助手消息带 `toolCalls`，工具结果即 `role:'tool'`
  *    （`callId` / `name` / `ok` / `output`）；
@@ -40,7 +40,7 @@ function textOfMessage(message: ModelMessage): string {
   return message.role === 'tool' ? message.output : textOfContent(message.content)
 }
 
-/** 一条模型消息的正文（U37 起可能是**部件串**——带图那条）——只取文字那几件。 */
+/** 一条模型消息的正文（可能是**部件串**——带图那条）——只取文字那几件。 */
 function textOfContent(content: UserMessageContent): string {
   return typeof content === 'string'
     ? content

@@ -100,7 +100,7 @@ export type SessionHostDeps = {
    * 按下回车时才建立」；空手打开不占存储、不浪费 id、不把列表塞满空壳）。
    *
    * 给的两种场合：显式接续（启动参数给的 id）与测试。**装配的默认启动不给**
-   * （启动＝新会话，不接续——D4）。
+   * （启动＝新会话，不接续——）。
    */
   readonly session?: SessionId | undefined
   /**
@@ -109,7 +109,7 @@ export type SessionHostDeps = {
    * 每次切换都会调一次：单活跃，所以旧实例就此搁下（**不缓存**——「一个活跃会话」是结构，
    * 不是计数；代价如实记：**在途询问**随旧实例搁下，切回来不复原）。
    *
-   * ⚠️ **授权不在此列**（U22）：`a` 记下的东西落在**工作区级**账本里（装配持着、跨会话共用），
+   * ⚠️ **授权不在此列**：`a` 记下的东西落在**工作区级**账本里（装配持着、跨会话共用），
    * 与「哪一束实例」无关——故「切回来」不影响它（技术方案 · 权限「授权的落点」）。
    */
   readonly open: (session: SessionId) => SessionInstance
@@ -165,7 +165,7 @@ export type SessionHost = Omit<ConversationService, 'rebuild'> & {
    */
   readPlanSnapshot(session?: SessionId, requestId?: string): Promise<void>
   /**
-   * **导出原图**（`image.export` 的落点 · U110）——校验目标/当前会话条目确实引用了该 `blob`，
+   * **导出原图**（`image.export` 的落点）——校验目标/当前会话条目确实引用了该 `blob`，
    * 再从记录 blob 库读取原始字节并通过 `image.exported` 回传 base64 给客户端写盘（**不落库**）。
    */
   exportImage(blob: BlobRef, name: string, mime: string, session?: SessionId): Promise<void>
@@ -205,7 +205,7 @@ export function createConversationService(deps: SessionHostDeps): SessionHost {
    * 会话目录——最近在前，**只列落过账的**。
    *
    * 第 19 轮改：先前把「还没落账的当前会话」前置进目录（那时为了让 `/resume` 那张列表刚建完
-   * 看得见自己）；D5 裁决「空壳不该把列表塞满」，故撤掉——**没写过条目的会话不在列**，
+   * 看得见自己）；裁决「空壳不该把列表塞满」，故撤掉——**没写过条目的会话不在列**，
    * 它只在状态行的「当前」位上示人（`session.state.active`）。
    */
   async function catalog(): Promise<readonly SessionSummary[]> {
@@ -389,7 +389,7 @@ export function createConversationService(deps: SessionHostDeps): SessionHost {
   }
 
   /**
-   * **导出原图**（「查看原图」· U110）——校验会话归属后从记录 blob 库读取字节，
+   * **导出原图**（「查看原图」）——校验会话归属后从记录 blob 库读取字节，
    * 以 base64 回传给客户端（客户端本地落盘）。绝不信任未归属当前/目标会话的跨会话 blob 读取。
    */
   async function exportImage(blob: BlobRef, name: string, mime: string, session?: SessionId): Promise<void> {
@@ -410,7 +410,7 @@ export function createConversationService(deps: SessionHostDeps): SessionHost {
   }
 
   /**
-   * 重建面（恢复 ⑤ · U25）——**装载 ＋ 认下水位与开工位 ＋ 让外壳知道自己在哪条会话上**。
+   * 重建面（恢复 ⑤）——**装载 ＋ 认下水位与开工位 ＋ 让外壳知道自己在哪条会话上**。
    *
    * 三件事各有着落：
    * - **装载**——`switchTo`：目标不是当下这条就换过去（已经是它＝无事）。单活跃，
@@ -418,7 +418,7 @@ export function createConversationService(deps: SessionHostDeps): SessionHost {
    * - **认下水位于开工位**——`ConversationSession.rebuild`（记账，不发事件）。
    * - **界面重建展示**——`announce` 发一条 `session.state`。**这一条不能省**：
    *   接续一条旧会话时外壳得**知道**自己落在哪条上（否则状态行写着「新会话」，
-   *   而屏上正重建着别人家的记录）；外壳据 `active` 重开一屏（D1 那条路）。
+   *   而屏上正重建着别人家的记录）；外壳据 `active` 重开一屏（路）。
    *   它**不落库**（瞬时类快照），干净会话也照发——「你在这儿」不是「恢复的痕迹」。
    *
    * 忙时切不动：与 `session.open` 同一道闸（半途切＝一轮的事记到两条会话上），

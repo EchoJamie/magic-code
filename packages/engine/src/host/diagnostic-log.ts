@@ -11,7 +11,7 @@ import { LOG_LEVELS, isLogLevel, type LogLevel } from '@magic/protocol'
 export type LogFields = Partial<Record<'hostInstance' | 'serviceInstance' | 'session' | 'run' | 'request', string>> & {
   count?: number
   /**
-   * **连接这一层的诊断位**（D75 补）：`conn` 是窗口编号、`bytes` 是涉事字节数、
+   * **连接这一层的诊断位**：`conn` 是窗口编号、`bytes` 是涉事字节数、
    * `by` 说谁先断、`reason` 只放**代码内生成的短码或短句**
    * （`identity-mismatch` / `send-backlog` 一类）——它不来自用户、供应商或工具输出，
    * 日志里不留内容这条规矩不变。

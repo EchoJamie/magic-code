@@ -1,5 +1,5 @@
 /**
- * 技能 —— **来源面**（U33）：发现 · 读取 · 去重 · 诊断。
+ * 技能 —— **来源面**：发现 · 读取 · 去重 · 诊断。
  *
  * 契约那头是 `Skills`（`@magic/contracts`）。本文件只答「**有什么、在哪儿、读到的是什么**」；
  * 「选哪些、什么时候送进上下文」归对话侧（显式选定随提交、模型自主选用经受限读取入口）。
@@ -26,7 +26,7 @@
  *
  * 1. **项目**——各工作区根下的 `<root>/.magic/skills`（`magic`）与 `<root>/.agents/skills`
  *    （`agents`）；
- * 2. **用户**——`<Magic 基础目录>/skills`（原 `~/.magic/skills`，U42 起随 `MAGIC_HOME` 走）
+ * 2. **用户**——`<Magic 基础目录>/skills`（原 `~/.magic/skills`，随 `MAGIC_HOME` 走）
  *    与 `<home>/.agents/skills`；
  * 3. **补充**——用户显式配置的 `skills.sources` 点名的目录（`configured`）。
  *
@@ -270,7 +270,7 @@ function sourceDirs(options: SkillsOptions): readonly SourceDir[] {
     }
   }
 
-  // **用户那一类的两处不同源**（U42）：项目那两处是**同一个目录名**的两种入口，用户这
+  // **用户那一类的两处不同源**：项目那两处是**同一个目录名**的两种入口，用户这
   // 两处不是——原生那处在 **Magic 基础目录**下（`MAGIC_HOME` 一改它就跟着走），兼容那处
   // （`.agents`）仍在**家目录**下。次序即优先级没变（原生在前）。
   //

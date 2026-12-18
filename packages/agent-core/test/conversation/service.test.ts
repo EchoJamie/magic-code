@@ -1,5 +1,5 @@
 /**
- * `ConversationService` —— 端口实现（U04 判据 · 中断路径 · 回到等待输入）。
+ * `ConversationService` —— 端口实现（判据 · 中断路径 · 回到等待输入）。
  *
  * 三件事钉在此处：
  * - **公开面**——装配期构造入参 → 端口实现；消费者按契约 `ConversationService` 取用；
@@ -51,7 +51,7 @@ function depsOf(stage: Stage, overrides: Partial<ConversationDeps> = {}): Conver
 describe('ConversationService · 公开面', () => {
   test('端口实现可按契约取用（结构兼容由编译期钉住）', () => {
     const stage = makeStage()
-    // U16 起端口 `ConversationService` 归**会话主面**（`sessions.ts`）；本文件测的是
+    // 端口 `ConversationService` 归**会话主面**（`sessions.ts`）；本文件测的是
     // **一条会话的实例**（`ConversationSession`）——单会话那一半。
     const service: ConversationSession = createConversationSession(depsOf(stage))
 

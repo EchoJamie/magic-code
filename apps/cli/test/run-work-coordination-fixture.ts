@@ -18,7 +18,7 @@ export type ModelReply = ({ readonly text: string } | { readonly tool: string; r
 /**
  * 这次模型调用属于哪类执行上下文。
  *
- * **序号按（类型，型号）分开计**（见 `index`）：主 Agent 的续跑、顾问的首轮、压缩/提炼这类
+ * **序号按（类型，型号）分开计**（见 `index`）：主 Agent 的续跑与压缩/提炼这类
  * 内务调用可以交错到达，但它们是**各自的会话**，不能共用一个计数器。
  * 早先只按 model id 计数，遇到两类同型号（如 `default` 与 `cantrip` 都是 entry-model，
  * 或测试把 Arcane 指到主模型）时，交错顺序一变，同一份请求体就会拿到不同的 index，
@@ -124,7 +124,7 @@ export async function collaborationRuntime(
   const configPath = join(magic.base, 'config.json')
   writeFileSync(configPath, JSON.stringify({ dataDir, workspaceRoots: [workspace], models: options.models ?? {default: {provider: "controlled", model: 'entry-model'}, cantrip: {provider: "controlled", model: 'entry-model'}, spell: {provider: "controlled", model: 'member-model'}, arcane: {provider: "controlled", model: 'descendant-model'}},
     providers: { controlled: { protocol: 'chat-completions', modelOverrides: Object.fromEntries(['entry-model', 'member-model', 'descendant-model', 'changed-model'].map(id => [id, { reasoningSupport: { disable: true, levels: ['low', 'high'] } }])), baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: 'local-controlled-only' },
-      // U94：顾问的只读工具面仍含 `web_fetch`——它需要一条已配置的网页服务连接。
+      // 供网页查询工具（`web_fetch`）测试使用的可控连接配置。
       web: { vendor: 'deepseek', apiKey: 'web-controlled-only' } },
     web: { provider: 'web' },
   }))

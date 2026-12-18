@@ -7,7 +7,7 @@ PROFILE="${2:-terminal}"
 mkdir -p "$OUTPUT"
 cd "$ROOT"
 bash "$ROOT/scripts/check-bun-version.sh"
-# **语音助手**（U135）——先编出来，`magic-cli` 打包时把它**嵌进单文件**（不另放一个产物）。
+# **语音助手**——先编出来，`magic-cli` 打包时把它**嵌进单文件**（不另放一个产物）。
 # 采音与端侧转写在 Swift 里，外壳只读它的 stdout。麦克风／语音识别的用途说明要烤进
 # 二进制的 `__info_plist`，否则系统不给这条进程授权；硬运行时下还必须有
 # `com.apple.security.device.audio-input`（见 `Voice.entitlements`）。

@@ -1,10 +1,10 @@
 /**
  * **④ 的分母跟不跟得上** —— 规格即测试（外壳那半）。
  *
- * 出处：`交接/工单/U30.md`（依据 `进度台账` 的「换模型分母滞后」）；缺陷原样：
+ * 出处：`交接/工单/.md`（依据 `进度台账` 的「换模型分母滞后」）；缺陷原样：
  * `model.switched` 只换 ③，④ 还是**前一个模型**的分母 ⇒ 屏上「新分子配旧分母」。
  *
- * ## 2026-09-23（U41 返修）**换了机制，判据一条没松**
+ * ## 2026-09-23**换了机制，判据一条没松**
  *
  * - **原锚**：外壳拿装配递进来的**窗长表**（`registry.windowTable → assembly → tui`）
  *   按「条目 ＋ 模型」自己查；表外＝未知。
@@ -20,7 +20,7 @@
  * 以及「查表只认自有键，`toString` 不当模型名」——后者是**外壳查表**才有的风险；
  * 现在数值来自内核，外壳一个键都不查（用例改钉「内核没给 ⇒ 清空」）。
  *
- * 取景沿用 U24/U20 那一套（真外壳 → 真终端 → 读屏）：`show()` 画一屏回来读状态行。
+ * 取景沿用 /那一套（真外壳 → 真终端 → 读屏）：`show()` 画一屏回来读状态行。
  */
 
 import { describe, expect, test } from 'bun:test'
@@ -74,7 +74,7 @@ describe('换过模型之后的分母', () => {
     land.feed([event('model.switched', { choice: 'cantrip', ok: true, provider: 'mm2', model: 'MiniMax-M2', inputBudget: 32_768 })])
 
     const after = await land.screen()
-    // ③ 那一格（模型名）自 U112 起**不在默认状态行里**（可配，默认只有 `session` 与
+    // ③ 那一格（模型名）自 **不在默认状态行里**（可配，默认只有 `session` 与
     // `context`），故「③ 换了没有」按视图那一格核——与同文件那两条它处用例同一个读法。
     expect(land.shell.getView().status.model).toBe('Cantrip')
     expect(after.statusLine).toContain('3.1k/33k')

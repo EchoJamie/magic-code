@@ -15,7 +15,7 @@ const ESC = { kind: 'escape' } as const
 
 /**
  * 草稿上一处引用的**名字**（技能与图片各有各的 `name`，文件 / 目录没有）——
- * U37 起 `DraftRef` 是判别联合，`name` 只在那两支上（见其类型注）。
+ * `DraftRef` 是判别联合，`name` 只在那两支上（见其类型注）。
  */
 function nameOf(ref: DraftRef | undefined): string | undefined {
   return ref !== undefined && (ref.kind === 'skill' || ref.kind === 'image') ? ref.name : undefined

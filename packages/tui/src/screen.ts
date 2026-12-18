@@ -1,5 +1,5 @@
 /**
- * **查看那一屏**（U110）——**终端的那一半**：备用屏、键、画。
+ * **查看那一屏**——**终端的那一半**：备用屏、键、画。
  *
  * ## 它怎么拿到终端
  *
@@ -101,14 +101,14 @@ export type ScreenHost = {
   readonly retry?: (() => void) | undefined
   readonly startTop?: number | undefined
   /**
-   * **加入本次输入**（U110）——把选中的那一处材料放回输入行。
+   * **加入本次输入**——把选中的那一处材料放回输入行。
    *
    * 由 `components/app.ts` 那一头接（它握着外壳：放回稿子是外壳的事）。这一屏**就此退出**
    * ——用户要的是接着打字，不是继续看。
    */
   readonly attach?: ((material: UserImage) => void) | undefined
   /**
-   * **导出原图**（U110）——把那一张的字节落到一个本地文件上。
+   * **导出原图**——把那一张的字节落到一个本地文件上。
    *
    * 也由那一头接（字节在内核那一侧，要发一条命令）；这一屏**不退出**——出路是一条回执，
    * 而这条回执落的是**记录区**，也就是这一屏正在画的东西。
@@ -180,13 +180,13 @@ export async function runScreen(host: ScreenHost): Promise<number> {
           state = await handToEditor(stdout, raw, layout, state)
           nudge()
         }
-        // **加入本次输入**（U110）——交给外壳放回稿子，这一屏**就此退出**
+        // **加入本次输入**——交给外壳放回稿子，这一屏**就此退出**
         // （用户要的是接着打字；留在这一屏上看不见自己那句话）
         if (step.kind === 'attach') {
           host.attach?.(step.material)
           closing = true
         }
-        // **导出原图**（U110）——发一条命令（字节在内核那一侧）；这一屏不退出，
+        // **导出原图**——发一条命令（字节在内核那一侧）；这一屏不退出，
         // 回执到了它会跟着重画（`subscribe` 那一头）
         if (step.kind === 'export') host.exportImage?.(step.material)
       }

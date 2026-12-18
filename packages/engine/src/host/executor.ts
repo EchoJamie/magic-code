@@ -77,14 +77,14 @@ export type ExecutorOptions = {
   readonly ledger: ProcessLedger
   readonly environment: Readonly<Record<string, string>>
   readonly signal: AbortSignal
-  /** **显式接续**那条会话（`magic resume` 同义物）；`null` ＝ 还没开张（D5）。 */
+  /** **显式接续**那条会话（`magic resume` 同义物）；`null` ＝ 还没开张。 */
   readonly session: string | null
   /** **启动目录**——窗口在哪儿起的（配置没写 `workspaceRoots` 时它就是默认根）。 */
   readonly cwd: string
   /** 显式指定的目标工作区路径（`--workspace` / `/target <path>`），优先于 `config.workspaceRoots`。 */
   readonly explicitWorkspace?: string | undefined
   /**
-   * **统一基础路径**（U42）——配置 / 授权 / 用户技能都从它派生。
+   * **统一基础路径**——配置 / 授权 / 用户技能都从它派生。
    *
    * ⚠️ **由管理者给，不从环境解析**：`MAGIC_HOME` 只说得清「Magic 落在哪」，而
    * `home`（`~/…` 展开到哪）与 `base` 是两件——测试沙地指到临时目录时，执行者若照
@@ -191,9 +191,9 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       ...(explicitWorkspace === undefined ? {} : { explicitWorkspace }),
       config,
       magic,
-      // **显式接续**：给了 id 就是那条会话；不给＝一个会话都不开（D5）
+      // **显式接续**：给了 id 就是那条会话；不给＝一个会话都不开
       ...(options.session === null ? {} : { session: options.session }),
-      // sudo 专用认证（U129）——密码通道由这一代执行者自己的 UI 连接承载
+      // sudo 专用认证——密码通道由这一代执行者自己的 UI 连接承载
       sudoAuth: sudo.auth,
       // AI 标题（docs/会话标题方案.md）——写面归装配（它自己的记录库），入口只给门
       aiTitle: true,

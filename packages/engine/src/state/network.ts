@@ -1,5 +1,5 @@
 /**
- * 集群身份、X.509 DER 证书、握手签名与 `<magic.base>/network.json` 持久存储（U142）。
+ * 集群身份、X.509 DER 证书、握手签名与 `<magic.base>/network.json` 持久存储。
  *
  * - 密钥与证书完全基于 `node:crypto` ECDSA P-256（兼容旧 Ed25519 读取）+ 纯 TS ASN.1 DER 构造，不调用外部 openssl 子进程。
  * - `network.json` 复用 `acquireFileLock` + `configStamp` + 0600 临时文件原子替换，不碰 `state-revision.json`。

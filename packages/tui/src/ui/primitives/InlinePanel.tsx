@@ -23,7 +23,7 @@ export type InlinePanelProps = {
 }
 
 /**
- * Borderless mid-tier inline panel container (D8): top hairline divider, header or TabBar,
+ * Borderless mid-tier inline panel container : top hairline divider, header or TabBar,
  * immediate in-place loading indicator (I8), content body, and Flexbox KeyHints footer.
  */
 export function InlinePanel({
