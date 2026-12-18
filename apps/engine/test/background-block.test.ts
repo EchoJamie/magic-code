@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { ModelMessage } from '@magic/protocol'
-import { attachShell, type FauxTurn } from './support/faux.ts'
+import { attachShell, type FauxTurn } from '@magic/faux'
 import { lastModel, makeStage } from './support/stage.ts'
 
 const HEADING = '## 还在跑的后台命令'

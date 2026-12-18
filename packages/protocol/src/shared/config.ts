@@ -150,7 +150,7 @@ export type ProviderConfig = {
 export type WorkspaceRoots = readonly string[]
 
 /**
- * 项目规约段（**阶段 3 加键** · U32）——两个键，管**两件不同的事**。
+ * 项目规约段（**阶段 3 加键**）——两个键，管**两件不同的事**。
  *
  * ## `sources` —— **主动加载**的补充规约
  *
@@ -196,7 +196,7 @@ export type RulesConfig = {
 }
 
 /**
- * 技能段（**阶段 3 加键** · U33）——**补充的技能目录**。
+ * 技能段（**阶段 3 加键**）——**补充的技能目录**。
  *
  * 默认的技能来源已经有两处，都不必配置：工作区根下的 `.magic/skills` / `.agents/skills`，
  * 与用户目录下的同两个（见 `SkillSource`）。这一键接住的是第三种情形：
@@ -231,7 +231,7 @@ export type AgentRoleConfig = {
 
 
 /**
- * **网页服务连接**（U94）——两项网页工具共用的那一条 DeepSeek 连接。
+ * **网页服务连接**——两项网页工具共用的那一条 DeepSeek 连接。
  *
  * 只存**连接引用**（`providers` 的键），凭据与地址仍归那一条连接：网页服务不另存一份
  * key，也不从主模型推导。键缺省＝未配置网页服务；此时两项网页工具都不送入模型工具表。
@@ -257,16 +257,16 @@ export type MagicConfig = {
    */
   readonly defaultTier?: 'cantrip' | 'spell' | 'arcane'
   readonly providers: Readonly<Record<string, ProviderConfig>>
-  /** 网页服务连接（U94）——见 `WebConfig`；键缺省＝两项网页工具都不可用。 */
+  /** 网页服务连接——见 `WebConfig`；键缺省＝两项网页工具都不可用。 */
   readonly web?: WebConfig
   /** 工作区根列表（阶段 3）——见 `WorkspaceRoots`；**键缺省＝启动目录单根**。 */
   readonly workspaceRoots?: WorkspaceRoots
-  /** 项目规约段（阶段 3 · U32）——见 `RulesConfig`；**键缺省＝只有两处默认来源**。 */
+  /** 项目规约段（阶段 3）——见 `RulesConfig`；**键缺省＝只有两处默认来源**。 */
   readonly rules?: RulesConfig
-  /** 技能段（阶段 3 · U33）——见 `SkillsConfig`；**键缺省＝只有默认两处来源**。 */
+  /** 技能段（阶段 3）——见 `SkillsConfig`；**键缺省＝只有默认两处来源**。 */
   readonly skills?: SkillsConfig
   /**
-   * **外部工具服务器**（U38 · 两种接入见 U39）——见 `McpConfig`（形制在 `mcp.ts`）。
+   * **外部工具服务器**（两种接入见 `mcp.ts`）——见 `McpConfig`（形制在 `mcp.ts`）。
    *
    * **键在即连那几条**：这是「用户显式配置」的唯一落点——**只有配置里写了才去拉起进程 /
    * 连那个地址**。工作区里出现 `.mcp.json` 一类文件**不算授权**（设计明文：仓库出现配置
@@ -280,11 +280,11 @@ export type MagicConfig = {
 
 /** 个人／界面偏好（落盘于 `<magic.base>/preferences.json`，独立于 `MagicConfig`）。 */
 export type UserPreferences = {
-  /** **状态行放哪几格**（U112）——见 `StatusLineConfig`。**键缺省＝默认那条**。 */
+  /** **状态行放哪几格**——见 `StatusLineConfig`。**键缺省＝默认那条**。 */
   readonly statusLine?: StatusLineConfig
   /** **主题配色**（2026-12-04）——见 `ThemeConfig`。**键缺省＝ Crisp Obsidian ＋ auto**。 */
   readonly theme?: ThemeConfig
-  /** **界面动效**（U112）——见 `MotionConfig`。**键缺省＝按常态（有动效）**。 */
+  /** **界面动效**——见 `MotionConfig`。**键缺省＝按常态（有动效）**。 */
   readonly motion?: MotionConfig
   readonly turnDuration?: TurnDurationMode
   /**
@@ -292,12 +292,12 @@ export type UserPreferences = {
    * **回车走这里配的缺省，option+回车走另一种**。键缺省 ＝ `queue`。
    */
   readonly inputMode?: InputMode
-  /** **实验性功能**（D75）——见 `ExperimentalConfig`。**键缺省＝全关**。 */
+  /** **实验性功能**——见 `ExperimentalConfig`。**键缺省＝全关**。 */
   readonly experimental?: ExperimentalConfig
 }
 
 /**
- * **状态行那几个可配的格**（U112）——**一列具名项，用户勾**（设计 · 终端交互
+ * **状态行那几个可配的格**——**一列具名项，用户勾**（设计 · 终端交互
  * 「状态行可配置：给一列可选项，不给脚本」）。
  *
  * ⛔ **不做**「跑一条命令、把会话 JSON 喂给它」那种：那要先定死「我们对外提供什么」，
@@ -335,10 +335,10 @@ export type StatusLineConfig = {
 }
 
 /**
- * **界面动效的口子**（`MagicConfig.motion` · U112）。
+ * **界面动效的口子**（`MagicConfig.motion`）。
  *
  * ⚠️ **只管动效，不管读完**：秒数照旧走（那是一个**读数**，停掉就是把屏上那句话弄成假的）；
- * 停的是**呼吸**（进行中那一格一暗一亮的那个）。见 `@magic/shell` 的 `motion.ts`。
+ * 停的是**呼吸**（进行中那一格一暗一亮的那个）。见 `@magic/tui` 的 `motion.ts`。
  */
 export type MotionConfig = {
   /**
@@ -348,7 +348,7 @@ export type MotionConfig = {
   readonly style?: SpinnerStyle
 }
 
-/** **动效图标的风格**（U112 · 2026-12-04）——`@magic/shell` 的 `Spinner` 按它选帧。 */
+/** **动效图标的风格**——`@magic/tui` 的 `Spinner` 按它选帧。 */
 export type SpinnerStyle = 'starburst' | 'dots' | 'breathe' | 'off'
 
 /** **主题预设**（2026-12-04 · 拆出可配面）——解析降级档（`ansi`/`no-color`）不在可配列。 */
@@ -367,7 +367,7 @@ export type ThemeConfig = {
 }
 
 /**
- * **实验性功能那一组**（`MagicConfig.experimental` · D75）——`/config` 里单独一栏
+ * **实验性功能那一组**（`MagicConfig.experimental`）——`/config` 里单独一栏
  * 「实验性功能」，`/config` 只能在这儿开关。
  *
  * 为什么单开一组：这些能力**默认关**、边界明确、随时可能改口径或不做了——混在常态设置里，
@@ -379,7 +379,7 @@ export type ExperimentalConfig = {
   /**
    * **语音输入（右 ⌥）**——缺省 `false`（关）。
    *
-   * 边界（D75 / U135）：**只覆盖本机 Ghostty**。它靠终端的焦点上报（DECSET 1004）判
+   * 边界：**只覆盖本机 Ghostty**。它靠终端的焦点上报（DECSET 1004）判
    * 「这一屏有没有焦点」——不报焦点的终端（macOS Terminal.app、Linux console…）里
    * 这一项开了也不会响应（判不出来就不触发）。权限另算：要「输入监控」。
    */

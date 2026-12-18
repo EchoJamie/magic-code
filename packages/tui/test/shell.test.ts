@@ -962,7 +962,7 @@ describe('选择器选定模型', () => {
 
     app.type('/model ')
     app.press(ENTER)
-    // 条目表回来了才开选择器（的读侧答复）——选定那一步与入口无关，故这条判据不变
+    // 条目表回来了才开选择器（`model.catalog` 的读侧答复）——选定那一步与入口无关，故这条判据不变
     app.spy.emit(
       event('model.catalog', {
         entries: [{ provider: 'minimax', cache: { snapshot: { provider: 'minimax', scope: 'test', fetchedAt: 1, models: [{ id: 'MiniMax-M3' }] } } }],

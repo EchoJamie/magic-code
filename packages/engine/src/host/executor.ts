@@ -1,4 +1,4 @@
-import type { WorkEnvironment } from './work-environment.ts'
+import type { WorkEnvironment } from '../state/work-environment.ts'
 import { diagnosticsOf, validDiagnosticsChange } from '@magic/protocol'
 import { DiagnosticLog } from './diagnostic-log.ts'
 import type { RecordsStore } from '../data/index.ts'
@@ -249,7 +249,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
   })
 
   /**
-   * **此刻这一轮长什么样**（U49）——**接回快照**的取材（设计 · 状态可信度、独占与重新连接 ③）。
+   * **此刻这一轮长什么样**——**接回快照**的取材（设计 · 状态可信度、独占与重新连接 ③）。
    *
    * 为什么得由执行者攒：流式增量（`model.delta` / `tool.output.delta`）**不落库**
    * （记录域那条「不逐条落库」的规矩），故**记录里根本没有它们**——一个刚接回来的窗口
@@ -446,7 +446,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     options.log?.(`执行进程已退出（${why}）`)
 
     /**
-     * **先说一声「我受理了、正在退资源」**（U49）——那一格就是**停止中**。
+     * **先说一声「我受理了、正在退资源」**——那一格就是**停止中**。
      *
      * 它必须**排在收尾两跳之前**：那两跳（等外部服务器释放、再关库）可能要几秒，而
      * 那几秒里这一代既不是「在跑」也不是「已经没了」——正是设计说的「**已受理停止，
@@ -577,7 +577,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         assembly.shell.send(message.cmd)
         return
       /**
-       * **接回快照**（U49）——**当场答，中间一步都不 await**。
+       * **接回快照**——**当场答，中间一步都不 await**。
        *
        * 那条纪律是这一整条链成立的前提：水位（`live.lastId`）与快照里的内容必须是
        * **同一刻**的。中间只要让出一次事件循环，就可能有一条事件既进了水位、又没进快照

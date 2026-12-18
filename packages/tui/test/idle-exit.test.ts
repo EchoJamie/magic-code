@@ -72,7 +72,7 @@ describe('空闲按一次 Ctrl+C ⇒ 不退出，那一行在**状态行之下**
     expect(before.has(HINT_EXIT_ARMED)).toBe(false)
     expect(after.has(HINT_EXIT_ARMED)).toBe(true)
 
-    // —— 落哪（U68 的要害）——
+    // —— 落哪——
     const hint = after.rowOf(HINT_EXIT_ARMED)
     const status = after.statusRow
     // ① **在状态行之下**——不是上面，也不是两条线之间
@@ -105,7 +105,7 @@ describe('空闲按一次 Ctrl+C ⇒ 不退出，那一行在**状态行之下**
     stage.press(ARM)
     const after = await stage.screen(WIDE)
 
-    // 两条线之间那一块**一行不多**（U46 那版在这儿 +1——那正是「挤进输入区」）
+    // 两条线之间那一块**一行不多**（避免把提示行挤进输入区）
     expect(after.dock.length).toBe(before.dock.length)
     // 输入行与状态行**都在原来的行号上**（屏只在下头多长出一行）
     expect(after.rowOf(IDLE_COMPOSER)).toBe(before.rowOf(IDLE_COMPOSER))
@@ -146,7 +146,7 @@ describe('空闲按一次 Ctrl+C ⇒ 不退出，那一行在**状态行之下**
   })
 })
 
-// ══ 二 · 时限 1.5 秒（U68 加的 · 原先写着「不加时限」）═══════════════════
+// ══ 二 · 时限 1.5 秒═══════════════════
 
 describe('1.5 秒的时限', () => {
   test('**到点自己撤**——那一行没了、屏上回到常态（连「再按」那道门一起取消）', async () => {
@@ -256,9 +256,9 @@ describe('两次之间**任何别的输入** ⇒ 那一行没了、也不再退�
   })
 })
 
-// ══ 四 · 工作中那一半：**改判成三选**（U100）═══════════════════════════
+// ══ 四 · 工作中那一半：**改判成三选**═══════════════════════════
 //
-// ⚠️ **U100 的判据搬到 `work-exit.test.ts`**（那一单自己的文件）：三选那一屏、身份守护、
+// ⚠️ **工作中断三选的判据位于 `work-exit.test.ts`**（那一单自己的文件）：三选那一屏、身份守护、
 // 后台命令算在途、失联那一档都在那儿。本文件此后只管**这个键**本身（空闲按两次那条路）
 // 与它那一行的位置、时限、可清性——那几条一个字没改。
 

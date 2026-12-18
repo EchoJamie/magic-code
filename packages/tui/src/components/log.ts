@@ -1,7 +1,7 @@
 import { roundSummary } from '../boards/conversation/round.ts'
 import { clip, inkWidth } from './composer.ts'
 /**
- * 记录区（缺陷轮 III）——**内联渲染**下的纯日志。
+ * 记录区——**内联渲染**下的纯日志。
  *
  * 三条规矩（原型 · 组件规格 ＋ 密度节）：
  * - **三类行各有其形**（记号只在两处：**行首身份 · 行尾/行内状态**）：
@@ -10,15 +10,12 @@ import { clip, inkWidth } from './composer.ts'
  *   ⚠️ **同一个字形不许兼两个角色**（`marks.ts` 那条规矩）：`·` 因此从「回执的记号」
  *   退回**只做分隔符**；
  * - **密度**：**块内不插空行**（分层靠标记 / 缩进 / 明暗）· **相邻两块之间留一整行**
- *  （全：块＝一条用户发言 / 一条助手发言 / 一个工具组，见下面「分段」那一节
- *   ——早先只判「这一条是不是用户消息」，只留了**一半**）；
- *   **空内容不渲染**（的外壳侧双保险）；工具结果与工具行同组缩进；思考默认折一行；
+ *   （块＝一条用户发言 / 一条助手发言 / 一个工具组，见下面「分段」那一节）；
+ *   **空内容不渲染**（外壳侧双保险）；工具结果与工具行同组缩进；思考默认折一行；
  * - **助手正文走 Markdown**——五样（粗体 · 行内代码 · 代码块 · 列表 · 标题）在
  *   `../markdown.ts` 里解析成显示行，本文件只负责折行与挂缩进（换皮不动解析）；
- * - **一行一个 `<Text>`、行内不写换行**——⚠️ 这正是 **的根因**：
- *   早先每行 `<Text>` 里又写了一个 `'\n'`，而 Ink 的竖排 Box **本来就一个子节点一行**
- *   ⇒ 每行实际占两行 ⇒ Ink 以为的帧高只有实际的一半 ⇒ 重绘「上移 N 行」擦不干净
- *   ⇒ 旧行留在屏上、新行又画一遍（同一段出现两遍）。**换行归 Box。**
+ * - **一行一个 `<Text>`、行内不写换行**——⚠️ 换行必须交给竖排 Box（每行一个 `<Text>`）：
+ *   若在单个 `<Text>` 内写 `'\n'`，会导致 Ink 计算帧高少算行数，重绘擦行时留下旧行残影。
  *
  * `rowLines` 是纯函数（一条行 → 显示行）——快照与用例直接拿它取景，不起 Ink。
  */
@@ -72,7 +69,7 @@ const INDENT = '  '
  * 一层两级：**工具行**在 `INDENT`（2 列），**它的结果**（正文块 / diff）在 `RESULT_INDENT`
  * （4 列）——四级台阶读起来才是「这一行在动手／这几行是它的产出」。
  *
- * ## 为什么定在 4（而不是  初稿的 2）
+ * ## 为什么定在 4（而不是最初的 2）
  *
  * 初稿把 `resultBody` 的正文块也放到 2 列（照界面原型那句 `padding-left:2ch`），
  * 于是**同一屏两级不一致**：正文块 2 列、而 `diffLines`（`edit` 改成了的那一段）4 列——
@@ -91,12 +88,12 @@ export type LogRowProps = {
   readonly row: LogRow
   readonly columns: number
   readonly expanded: boolean
-  /** **与管理者断了**（U100）——见 `toolLines` 那一处注；缺省 `false`（常态）。 */
+  /** **与管理者断了**——见 `toolLines` 那一处注；缺省 `false`（常态）。 */
   readonly lost?: boolean
   /** 这条行之前留不留一行分段（上一块与这一块不同＝留，见「分段」一节）。 */
   readonly spaced: boolean
   /**
-   * **开头跳过几个显示行**（U31 三轮退回）——缺省 0（整条照画）。
+   * **开头跳过几个显示行**——缺省 0（整条照画）。
    *
    * 只有活动区的头一条会用上：**它自己就比预算高**时（单条长记录 / 一段长 diff），
    * 屏上只画它**末尾**那几行——留一条溢出预算的整行，整个动态帧就顶满终端，
@@ -113,7 +110,7 @@ export type LogRowProps = {
   readonly turnDuration?: 'elapsed' | 'active'
   readonly now?: number | null
   /**
-   * **减少动效**（U112）——`true` ＝ 状态那一位**不呼吸**（画原色、定住）。
+   * **减少动效**——`true` ＝ 状态那一位**不呼吸**（画原色、定住）。
    *
    * ⚠️ **与 `now` 是两件事**：`now` 还兼着「跑到第几秒了」那个**读数**，减少动效**不停读数**
    * （停掉就是把屏上那句话弄成假的）。故由活壳另给这一格，不靠把 `now` 置空来表达。
@@ -124,7 +121,7 @@ export type LogRowProps = {
 /**
  * 一条记录行 → 一屏上的若干行。
  *
- * ⚠️ **每条显示行各是一个 `<Text>`、行内不写 `'\n'`**——见文件头注（D11 的根因与修法）。
+ * ⚠️ **每条显示行各是一个 `<Text>`、行内不写 `'\n'`**——见文件头注（避免 Ink 帧高误算导致残影）。
  */
 export function LogRowView({
   row,
@@ -146,7 +143,7 @@ export function LogRowView({
     { key: `row:${row.key}`, style: { flexDirection: 'column', width:columns } },
     ...lines.map((line) => {
       // ⚠️ **空行得给一个「有东西」的孩子**——Ink 7 会把内容为空串的 `<Text>` 整行丢掉
-      // ⇒ 正文里的段落空行被**静默吃掉**（缺陷 D19。**根因在这里，不在 `markdown.ts`**：
+      // ⇒ 正文里的段落空行被**静默吃掉**（**防止段落空行被吞掉，根因不在这里而在行布局**：
       // 那边把空行好好地交出来了）。一格空格就够，肉眼仍是空行。
       const children =
         line.spacer === true || line.segments.length === 0
@@ -155,7 +152,7 @@ export function LogRowView({
               h(Text, { key: `s:${at}`, color: piece.color, bold: piece.bold }, piece.text),
             )
 
-      // **背景要铺满整行**（缺陷 D21）——`<Text>` 的 `backgroundColor` 只涂**文字那几格**，
+      // **背景要铺满整行**——`<Text>` 的 `backgroundColor` 只涂**文字那几格**，
       // 于是短句子看着像**块小补丁**（规格要的是「一眼看出这句是我说的」）。
       // 铺满得靠一个 `width: '100%'` 的容器来承这个背景；没有背景的行不多套这一层。
       return line.background === undefined
@@ -173,7 +170,7 @@ export function LogRowView({
  * 记录行 → 显示行（纯函数）。
  * `spaced` ＝ 这条之前留一行分段（**上一块与这一块不同**，见文件头「密度」那一条）。
  *
- * **带缓存**（U21 · 增量重绘）——一屏上一条行在一帧里会被问两遍（活动区的行数预算
+ * **带缓存**（增量重绘）——一屏上一条行在一帧里会被问两遍（活动区的行数预算
  * 与真渲染各一次），而流式时同一行还会被**逐帧**问下去。两处的答案只由
  * **行的内容 ＋ 四个参数**决定，故记下来即可：
  *
@@ -190,9 +187,9 @@ export function rowLines(
     readonly spaced?: boolean
     readonly turnDuration?: 'elapsed' | 'active'
   readonly now?: number | null
-    /** **与管理者断了**（U100）——由 `view.status.state === 'lost'` 给（见 `toolLines` 的注）。 */
+    /** **与管理者断了**——由 `view.status.state === 'lost'` 给（见 `toolLines` 的注）。 */
     readonly lost?: boolean
-    /** **减少动效**（U112）——见 `LogRowProps.still`。 */
+    /** **减少动效**——见 `LogRowProps.still`。 */
     readonly still?: boolean
   },
 ): readonly LogLine[] {
@@ -220,7 +217,7 @@ const BANNER_GAP_BOTTOM: LogLine = { key: 'r:n:pad:bottom', segments: [], spacer
 /**
  * 显示行的几个参数合成一个键（`now` 参与——跑动中的那行每滴答一次就该重算一次）。
  *
- * ⚠️ **`lost` 也必须进这个键**（U100 合前复核）：它换掉的是那一行的**行数**（失联时
+ * ⚠️ **`lost` 也必须进这个键**：它换掉的是那一行的**行数**（失联时
  * 不画活动/耗时那一条副行）——不进键的话，失联前后的两份算的是同一把钥匙，
  * 会把失联前「⟳ 运行中」那一份**原样带回来**。
  */
@@ -242,7 +239,7 @@ type RowCache = { readonly key: string; readonly lines: readonly LogLine[] }
 const rowCache = new WeakMap<LogRow, RowCache>()
 
 /**
- * 助手正文的**增量折行**（U21 · 增量重绘）——挂在 `markdownStream` 的定稿前缀之上。
+ * 助手正文的**增量折行**（增量重绘）——挂在 `markdownStream` 的定稿前缀之上。
  *
  * ## 为什么还要一层
  *
@@ -481,7 +478,7 @@ function drawDiagram(source: string, width: number): readonly DiagramRow[] | nul
   }
 }
 
-// ══ 分段：块与块之间留一整行（U67）══════════════════════════════════
+// ══ 分段：块与块之间留一整行══════════════════════════════════
 
 /** **走一遍攒下的两格**：上一条画得出来的行 ＋ 上一块的块别（分段那笔账的全部输入）。 */
 export type SpacerContext = {
@@ -703,7 +700,7 @@ export function logLines(
     readonly turnDuration?: 'elapsed' | 'active'
   readonly now?: number | null
     readonly lost?: boolean
-    /** **减少动效**（U112）——见 `LogRowProps.still`。 */
+    /** **减少动效**——见 `LogRowProps.still`。 */
     readonly still?: boolean
   },
 ): readonly LogLine[] {
@@ -721,9 +718,9 @@ function rowBody(
     readonly expanded: boolean
     readonly turnDuration?: 'elapsed' | 'active'
   readonly now?: number | null
-    /** **与管理者断了**（U100）——见 `toolLines` 那一处注。 */
+    /** **与管理者断了**——见 `toolLines` 那一处注。 */
     readonly lost?: boolean
-    /** **减少动效**（U112）——见 `LogRowProps.still`。 */
+    /** **减少动效**——见 `LogRowProps.still`。 */
     readonly still?: boolean
   },
 ): readonly LogLine[] {
@@ -787,10 +784,10 @@ function rowBody(
         key: 'r:u',
         background: USER_BG,
         hang: INDENT,
-        bodyColor: PALETTE.fg, // 续行＝正文原色（缺陷 D22）——别让折下去那截比首行暗
+        bodyColor: PALETTE.fg, // 续行＝正文原色——别让折下去那截比首行暗
       })
 
-      // **随这条交代送出去的技能**（U33）——**只有重建那一趟才有**（见 `LogRow` 那两格注：
+      // **随这条交代送出去的技能**——**只有重建那一趟才有**（见 `LogRow` 那两格注：
       // 恢复后屏上没别的地方说这件事，而当场发的那一次另有草稿材料行与使用回执）。
       //
       // 形态取**草稿上那一行**的写法（`技能：名称 · 来源`），只是不带「（待发送）」
@@ -813,16 +810,16 @@ function rowBody(
     }
 
     case 'assistant': {
-      // **空内容不渲染**（D6 的外壳侧双保险）——模型只发工具调用、不吐正文的那一轮
+      // **空内容不渲染**（外壳侧双保险）——模型只发工具调用、不吐正文的那一轮
       const body = trimBlank(row.text)
       if (body.trim() === '') return []
 
-      // **正文是 Markdown**（缺陷 D14）——五样渲染 ＋ 流式容忍都在 `markdown.ts` 里，
+      // **正文是 Markdown**——五样渲染 ＋ 流式容忍都在 `markdown.ts` 里，
       // 这里只做「显示行 → 折好的行」。
-      // **统一悬挂缩进**（缺陷 D20）——首行的标记占 2 列 ⇒ **正文与所有折行都从第 3 列起**；
+      // **统一悬挂缩进**——首行的标记占 2 列 ⇒ **正文与所有折行都从第 3 列起**；
       // markdown 自己的悬挂（列表按标记宽度）再叠在这条基线上。
       //
-      // 折行**按前缀增量**（U21 · 增量重绘）——见 `assistantLines` 的注。
+      // 折行**按前缀增量**（增量重绘）——见 `assistantLines` 的注。
       return assistantLines(row.key, body, columns, expanded)
     }
 
@@ -837,7 +834,7 @@ function rowBody(
     }
 
     case 'tool':
-      // **安静的工具行**（U34 · 计划读写与历史回查那三个）：**默认不占地方，展开就照常画**。
+      // **安静的工具行**（计划读写与历史回查那三个）：**默认不占地方，展开就照常画**。
       //
       // 「默认不另刷一串工具卡或重复计划全文」（设计）——它们的成功结果与计划本身说的是同一
       // 件事，再铺一张卡就是同一件事说两遍。
@@ -907,7 +904,7 @@ function toolLines(
   expanded: boolean,
   now: number | null,
   /**
-   * **与管理者断了**（U100 合前复核 · 呈现补）——由**现有的 `lost` 状态**驱动（不新增事实）。
+   * **与管理者断了**（呈现补）——由**现有的 `lost` 状态**驱动（不新增事实）。
    *
    * 那一档：那一行**不再画活动/耗时那一条副行**（既不报秒数，也不写「运行中」）——
    * 此刻那一件**在不在跑、跑没跑完，我们一概不知道**；说「运行中」是冒充，说「已停止」
@@ -915,7 +912,7 @@ function toolLines(
    * 头一行与既有输出照旧画（内容不擦）。
    */
   lost = false,
-  /** **减少动效**（U112）——状态那一位不呼吸（见 `LogRowProps.still`）。 */
+  /** **减少动效**——状态那一位不呼吸（见 `LogRowProps.still`）。 */
   still = false,
 ): readonly LogLine[] {
   const running = row.state === 'running'
@@ -923,7 +920,7 @@ function toolLines(
   const body = resultBody(row, expanded)
 
   /**
-   * **头一行**：`▸ ● 工具名(关键参数)`——**身份记号 ＋ 状态位 ＋ 名字**（U112）。
+   * **头一行**：`▸ ● 工具名(关键参数)`——**身份记号 ＋ 状态位 ＋ 名字**。
    *
    * 记号那一套骨架（设计 · 终端交互「符号 ＋ 动效：一套」）：**身份位不动，状态位在它右边**。
    * `▸`（身份）**永不参与动效**；「跑到哪一步了」那一位紧挨着它落在**右边**——
@@ -937,7 +934,7 @@ function toolLines(
   const head = toolHead(row.name, args, statusBit(row, expanded, running, still ? null : now), columns)
 
   /**
-   * **在等裁决的那一笔：那一行不说「跑了多久」**（U66 · 设计 · 终端交互「工具那行的计时
+   * **在等裁决的那一笔：那一行不说「跑了多久」**（设计 · 终端交互「工具那行的计时
    * 只算执行本身」）。
    *
    * 由头：**在等你 ≠ 在执行**（「等待你」在运行事实那张表里本就是独立一档）。卡片挂着时
@@ -1021,7 +1018,7 @@ function toolHead(name: string, args: string, bit: StatusBit, columns: number): 
 }
 
 /**
- * **那一位状态**——进行中在动、成/败**定住**（U112 · 三条例的②）。
+ * **那一位状态**——进行中在动、成/败**定住**（三条例的②）。
  *
  * | 处在哪一步 | 那一位 |
  * | --- | --- |
@@ -1073,7 +1070,7 @@ function verdictOf(
     return { mark: MARKS.warn, color: PALETTE.warn, text: firstLineOf(row.output) ?? '未执行' }
   }
   /**
-   * **已停止 · 结果未确认**（U100 合前复核 · 呈现补）——那一代核销了，这一笔的 `tool.result`
+   * **已停止 · 结果未确认**（呈现补）——那一代核销了，这一笔的 `tool.result`
    * 不会再来；屏幕上那一行于是不能再冒充「运行中」。
    *
    * 标记取 `!`（warn）：说的是「**这一笔要你再看一眼**」，**不是**失败、也不是「未执行」
@@ -1084,26 +1081,26 @@ function verdictOf(
     return { mark: MARKS.warn, color: PALETTE.warn, text: INTERRUPTED_TEXT }
   }
 
-  // **失败那一行保头也保尾**（U93）——它跟上面两支的**形状不同**：被拒 / 被扣下那两句
+  // **失败那一行保头也保尾**——它跟上面两支的**形状不同**：被拒 / 被扣下那两句
   // 把「为什么 ＋ 用什么」写在**头里**（`messages.ts` 的 `refusalOutput` 明写「第一行要能
   // 独立读」，`rules.ts` 那两句也是「未执行 · 由此往下读」），而失败这句的**收梢那一句**
-  // （「该怎么办」）落在最后那几个字上——`D41` 那一半只解决到「名分一次」，指引要展开才
+  // （「该怎么办」）落在最后那几个字上——仅靠单次前缀仍不够，指引需要展开才，指引要展开才
   // 看得见。故这一支另给一把尺子（头也留、尾也留，见 `truncateMid`）。
   if (row.state === 'failed') {
     return { mark: MARKS.fail, color: PALETTE.danger, text: failedLineOf(row.output) }
   }
 
-  // **大块结果另有一句话要说**（U82）——有多大、屏上有没有铺全、正文去哪儿看
+  // **大块结果另有一句话要说**——有多大、屏上有没有铺全、正文去哪儿看
   const bulk = bulkSummaryOf(row, expanded)
 
   return { mark: MARKS.ok, color: PALETTE.ok, text: bulk ?? summaryOf(row) }
 }
 
 /**
- * **大块结果那一行**（U82）——记录里存的是引用（越过 8 KiB）时，屏上说什么。
+ * **大块结果那一行**——记录里存的是引用（越过 8 KiB）时，屏上说什么。
  *
- * 三条都得说到（工单 U82 · ①）：
- * - **不出现任何内部 id**——那串 sha256 原样印出来，用户读成「有个转储文件」（`D40` 现场）；
+ * 三条都得说到：
+ * - **不出现任何内部 id**——那串 sha256 原样印出来，用户读成「有个转储文件」；
  * - **看得出「这块内容大、没全带回来」**——「大块输出」是这块大，`（屏幕上没铺全）`
  *   是没全带回来（折叠时正文确实不在屏上）；
  * - **有路看到内容**——正文就在这一行里（`output`），`ctrl+o` 展开即见（既有那一条展开键，
@@ -1114,11 +1111,11 @@ function verdictOf(
  * - **展开**：正文就在下面——此时只报规模，不再说「没铺全」（那句话此刻不再为真）。
  *
  * ⚠️ **「展开即见」有一个既有的窗口**：`ctrl+o` 只对**还在活动区**的行管用——已定局的行
- * 进 `<Static>`，**写一次就不再重绘**（U72 的留帧记过同一条：「按了等于没按」）。
+ * 进 `<Static>`，**写一次就不再重绘**（避免静态区只写一次导致后续状态冻结）。
  * 故这一行**不印「按 ctrl+o」这种指路的话**：定局之后那句话就是个跑不了的入口
  * （`AGENTS.md`：「指一个跑不了的入口，比不指更坏」）。限度如实记在回报里。
  *
- * ⚠️ **行数取自 `row.output`**：那是**流式攒下的正文本身**（U82 起大块结果不再被引用换掉），
+ * ⚠️ **行数取自 `row.output`**：那是**流式攒下的正文本身**（大块结果全文留在 `row.output`），
  * 数它＝数屏上真画得出来的行数——**不编一个数**。
  *
  * ⚠️ **没有正文就不报行数**：不流式的工具（`read` 那一类）转存之后行里没有正文
@@ -1154,7 +1151,7 @@ function summaryOf(row: Extract<LogRow, { kind: 'tool' }>): string {
   }
 
   // `read` 与 `skill` 回的都是**一整份文档**——报**行数**才有信息（末行是文档的最后一句话，
-  // 与「读到了什么」没关系）。`skill` 是 U33 加的读取入口，与 `read` 同一处境，故同一处置。
+  // 与「读到了什么」没关系）。`skill` 与 `read` 同一处境，故同一处置。
   if (row.name === 'read' || row.name === 'skill') return `${lines.length} 行`
 
   return lines[lines.length - 1] as string
@@ -1176,7 +1173,7 @@ function diffStat(rows: readonly DiffRow[]): string {
 }
 
 /**
- * 工具行的**参数**那一格——**关键参数，不是原始 JSON**（U112）。
+ * 工具行的**参数**那一格——**关键参数，不是原始 JSON**。
  *
  * 设计那句原文：「照参照面应是「**动作名＋括号里的关键参数**」（长参数裁），现在这一行
  * 读起来像**日志**，不像**动作**」。故这一格只答一件事：**这一次动手用的是哪一把**——
@@ -1210,7 +1207,7 @@ const isScalar = (value: unknown): value is string | number | boolean =>
   typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
 
 /**
- * **每件工具的关键参数**（U112）——行上要的是「这一次动手用的是哪一把」，不是整份 JSON。
+ * **每件工具的关键参数**——行上要的是「这一次动手用的是哪一把」，不是整份 JSON。
  *
  * 名字取自工具集 v1 的冻结行（`TOOLSET_V1`）＋本仓另几件（计划读写、技能、取网页、检索）。
  * 挑的是**参数里那一个说得清「这一次干的是什么」**的：`exec` 的命令、`read` 的路径、
@@ -1312,7 +1309,7 @@ function diffLines(rows: readonly DiffRow[], budget: number): readonly LogLine[]
   /**
    * 折住的那截**如实报行数**（不编、也不装作画全了）——后面跟着的是「去哪儿看」。
    *
-   * ⚠️ **这句话 2026-10-01 之前是跑不了的**（U110 改对）：原先印的是「（`ctrl+o` 展开）」，
+   * ⚠️ **这句话 2026-10-01 之前是跑不了的**：原先印的是「（`ctrl+o` 展开）」，
    * 而**就地展开对定局的行根本做不到**——画过的行进 `<Static>`、写一次就不再重绘，
    * 按下去等于没按（就是 `AGENTS.md` 那句「指一个跑不了的入口，比不指更坏」）。
    * 现在印的是「（`ctrl+o` 看全文）」：`ctrl+o` 开的是**查看那一屏**（`src/transcript.ts`），
@@ -1345,7 +1342,7 @@ const DIFF_PREVIEW = 16
 /**
  * 跑动中的墙钟（`⟳ 0.6s`）——**起算时刻**到此刻。没有钟 / 没有起算时刻 ⇒ `null`（不编）。
  *
- * ⚠️ 起算时刻不是「发起」那么简单了（U66）：人工批准那一档，它被挪到**批准那一刻**
+ * ⚠️ 起算时刻不是「发起」那么简单了：人工批准那一档，它被挪到**批准那一刻**
  * ——故这个数就是**真跑的那一段**（见 `view.ts` 的 `reduceVerdict`）。
 
  */
@@ -1360,7 +1357,7 @@ function liveClock(row: Extract<LogRow, { kind: 'tool' }>, now: number | null): 
 /**
  * 结果的首条非空行（**被拒 / 被扣下**那两句的缘由就在那儿）。
  *
- * ⚠️ **这一支只留头**（U93 起仍是）——那两句的形状是「**由前往后读**」：
+ * ⚠️ **这一支只留头**——那两句的形状是「**由前往后读**」：
  * `messages.ts` 的 `refusalOutput` 明写「第一行要能独立读（已拒绝 ＋ 为什么 ＋ 用什么）」，
  * `rules.ts` 的 `未执行 · …` 同理（「首行得自己读出没跑」）。要害在**前段**，中截反而会把
  * 「用什么」（`trash` 那一半）挤掉——**故这两支的尺子本单一个字不动**。
@@ -1376,11 +1373,11 @@ function truncateLine(text: string, width: number): string { return clip(text, w
 function failedLineOf(output: readonly string[]): string { return nonEmptyLines(output)[0] ?? '失败' }
 
 /**
- * 截到宽度——**保头也保尾**，中段省掉（U93 · `D41` 的「另一半」）。
+ * 截到宽度——**保头也保尾**，中段省掉（头尾截断策略）。
  *
  * ## 为什么不是「只留头」
  *
- * 失败那整句是这个形状（U83 定的措辞，一个字不许动）：
+ * 失败那整句是这个形状（固定失败措辞，不可改动）：
  *
  * ```
  * 写入失败（<路径>）：上级目录不存在——先建目录
@@ -1388,7 +1385,7 @@ function failedLineOf(output: readonly string[]): string { return nonEmptyLines(
  *
  * **要害全在后半截**：为什么（`：` 之后那句原委）＋ 该怎么办（`——` 之后那句指引）。
  * 而路径可以很长——按头裁 48 列时，屏上只剩「名分 ＋ 半个路径」，那句指引要 `ctrl+o`
- * 展开才看得到（`D41` 的「只解决了一半」，U83 如实报的）。折叠态只有一行时，这一行
+ * 展开才看得到。折叠态只有一行时，这一行
  * 得自己把「为什么 ＋ 该怎么办」读出来。
  *
  * ## 分配：**尾保 13 个字，余下的全给头**（量出来的，不是拍的）
@@ -1412,7 +1409,7 @@ function failedLineOf(output: readonly string[]): string { return nonEmptyLines(
  * 触发与预算都沿用 `truncateLine` 那一套：**按显示宽判**（`displayWidth > width` 才动手）、
  * **按码点切**（切出来的是字，不是列）。⚠️ 这一条是**实测逼出来的**：改成「按列切」时，
  * `已取消——已停止等待并发出取消请求（取消不等于远端撤销，未收到结果）` 那一句（36 个字、
- * 70 列）会**第一次被切**——而它正好是 U38 要屏上读到的那句（U40 的
+ * 70 列）会**第一次被切**——而它正好是审批取消后屏上要读到的那句（
  * `mcp-approval-edge` 那条判据当场红）。**本单要改的是「留哪一头」，不是那行留多少**——
  * 顺手把中文那类的可见字数砍半，就是把别人的判据切掉了。
  *
@@ -1440,7 +1437,7 @@ function truncateMid(text: string, width: number): string {
  * ⚠️ **首行的色段按「折好的那一行」切**（`firstLine(segments, wrapped[0])`），
  * **不是**按宽度把整段重切一遍 ✗——差别在换行上：`wrap` 会把 `\n` 切成新行，
  * 而按宽度重切会把换行**留在首行里**（宽度只数可见列 ✗）⇒ 首行在终端上自己再展开成几行，
- * 同时续行又把同一段画一遍 ⇒ **同一段正文出现两遍**（的根因）。
+ * 同时续行又把同一段画一遍 ⇒ **同一段正文出现两遍**。
  */
 function wrapSegments(
   segments: readonly Segment[],

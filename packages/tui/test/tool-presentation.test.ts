@@ -205,11 +205,11 @@ describe('差距 2 · 工具输出渲染——就近渲染已知形态', () => {
       event('tool.call', { name: 'exec', args: { command: 'cat t.md' } }, { id: 72 }),
       event('tool.result', { call: 72, ok: true, output: { text: '| a | b |\n| --- | --- |\n| 1 | 2 |' } }, { id: 73 }),
     ])
-    // ⚠️ U110：正文那一形去**查看那一屏**量（内联恒折）
+    // ⚠️ 正文那一形去**查看那一屏**量（内联恒折）
     const frame = await showScreen(table.shell.getView(), WIDE)
     // 首站**不渲染表格**（B8 的已知限度）——原样铺，且不上任何语义色
     expect(frame.has('| a | b |')).toBe(true)
-    // 工具结果正文**缩进 2 列**（U112；diff 块另走 4 列，不在此处）
+    // 工具结果正文**缩进 2 列**（diff 块另走 4 列，不在此处）
     expect(
       frame.cellsOf(frame.rowOf('| a | b |')).slice(2).every((cell) => cell.fg === null || cell.fg === PALETTE.dim),
     ).toBe(true)
@@ -330,7 +330,7 @@ describe('差距 5 · 上下文窗进度——`12.4k/200k`', () => {
     expect(line).toContain('12.4k/200k')
   })
 
-  test('窗总量**拿不到**（`D10` 的出口还没合入）——只报已用量，**不编一个总数**', async () => {
+  test('窗总量**拿不到**（未提供预算时）——只报已用量，**不编一个总数**', async () => {
     const stage = createStage()
     stage.feed([event('model.usage', { inputTokens: 12_400, outputTokens: 40 })])
 

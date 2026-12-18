@@ -18,10 +18,10 @@
 
 import { describe, expect, test } from 'bun:test'
 import type { Entry, KernelEvent } from '@magic/protocol'
-import { createActions } from '../../../src/host/actions/index.ts'
-import type { SessionPorts } from '../../../src/host/actions/index.ts'
+import { createActions } from '../../../src/actions/index.ts'
+import type { SessionPorts } from '../../../src/actions/index.ts'
 // 用例本体**不在公开面**（没出，就没承诺）——测试要看它，深链包内那一处
-import { recoverSession } from '../../../src/host/actions/recover.ts'
+import { recoverSession } from '../../../src/actions/recover.ts'
 import { SESSION, T0, callOf, jsonOf, payloadTextOf, resultsOf, runtimeOf, scanOf } from './support/harness.ts'
 import { makeStage } from './support/harness.ts'
 

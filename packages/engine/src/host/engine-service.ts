@@ -8,7 +8,7 @@ import {
   writePrivateJSON,
 } from './components.ts'
 import { engineCall, type EngineResult } from './engine-call.ts'
-import { fingerprintOf, normalizeDataDir } from './paths.ts'
+import { fingerprintOf, normalizeDataDir } from '../state/paths.ts'
 import { runtimeLaunch, softwareSource } from './runtime-launch.ts'
 
 export type ServiceAction = 'status' | 'start' | 'stop' | 'switch' | 'remove'

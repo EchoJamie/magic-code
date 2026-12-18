@@ -291,7 +291,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
       }
       live.set(id, run)
 
-      // 记账（U50）——**后台进程尤其要记**：它比发起它的那一轮活得久，
+      // 记账——**后台进程尤其要记**：它比发起它的那一轮活得久，
       // 执行者被杀时正是「没人认领的后台」最容易出现的那一形
       void Promise.all([commandExited, proc.exited]).then(
         ([exit]) => settle(run, exit),
@@ -364,7 +364,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
     },
 
     /**
-     * **还在跑的那些**（U89）——照 `live` 那本账现读一遍，按交出去的次序（`Map` 的插入序）。
+     * **还在跑的那些**——照 `live` 那本账现读一遍，按交出去的次序（`Map` 的插入序）。
      *
      * 三件事各归各位，这一跳一个都不多做：
      * - **不另立一本账**——`live` 就是「还站着」的账（`settle` 摘它、`start` 添它）；
@@ -399,7 +399,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
       delete run.failure
       const failed = (reason: string): BackgroundStop => { run.failure = reason; return { ok: false, reason } }
 
-      // **按组收**，走 U50 那套（有界等待 → TERM → 等 → KILL → 等），且**先核对身份**
+      // **按组收**，按进程组收尾（有界等待 → TERM → 等 → KILL → 等），且**先核对身份**
       // ——号会被系统回收再分配，核对不上就一个信号都不发
       const outcome = await reapOwned({ pgid: run.pgid, startedAt: run.startedAt, what: `exec(bg):${id}` })
 

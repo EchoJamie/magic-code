@@ -12,7 +12,7 @@
 import type { MagicHome, ModelSwitchRequest } from '@magic/protocol'
 import type { CodingOrInjection } from '../coding-defaults.ts'
 import { socketHandlers, linkOf, type Link, type ManagerToExecutor } from './wire.ts'
-import { createWorkEnvironment } from './work-environment.ts'
+import { createWorkEnvironment } from '../state/work-environment.ts'
 import { runExecutor } from './executor.ts'
 
 export type ExecutorProcessArgs = {

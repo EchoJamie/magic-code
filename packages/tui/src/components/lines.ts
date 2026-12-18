@@ -182,8 +182,8 @@ export function windowLabel(tokens: number): string {
 /**
  * 状态行 ④ 的用量——**有分母才写分母**（`12.4k/200k`）。
  *
- * 分母（上下文窗总量）是 `D10` 要从内核侧给的出口；**拿不到就只报已用量**（`12.4k`），
- * **不编一个 200k** —— 「拿不到的不编」在这条上是硬规矩（`D10` 那三条读数就是这么立起来的）。
+ * 分母（上下文窗总量）由内核侧提供；**拿不到就只报已用量**（`12.4k`），
+ * **不编一个 200k** —— 「拿不到的不编」在这条上是硬规矩（状态行相关读数均遵循此约定）。
  */
 export function usageLabel(used: number | null, window: number | null): string | null {
   if (used === null) return null

@@ -52,7 +52,7 @@ import type {
 } from '@magic/agent-core'
 import type { RecoveryReport } from './recover.ts'
 import { recoverSession } from './recover.ts'
-import type { CodingOrInjection } from '../../coding-defaults.ts'
+import type { CodingOrInjection } from '../coding-defaults.ts'
 
 /**
  * **一条会话的现场束**（各域端口 ＋ 这一条会话的实例件）——装配的 `open` 工厂产。

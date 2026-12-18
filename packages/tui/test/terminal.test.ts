@@ -103,7 +103,7 @@ describe('不重复 · 咬得住的证据', () => {
     const screen = await replay('leadblank@head')
 
     expect(duplicates(screen)).toEqual([])
-    // 正文只有一条显示行：标记与正文同行（D13 修法的判据）
+    // 正文只有一条显示行：标记与正文同行（防首行吞换行判据）
     expect(screen.lines.filter((line) => line.includes('甲乙丙丁'))).toEqual(['甲乙丙丁'])
   })
 })
@@ -131,7 +131,7 @@ describe('不空行 · 咬得住的证据', () => {
 
 describe('不夹空行 · 咬得住的证据（本轮的验收重头）', () => {
 
-  test('D19 不误伤——正文**该有的**段落空行照留（两边相等）', async () => {
+  test('不误伤——正文**该有的**段落空行照留（两边相等）', async () => {
     const screen = await screenOf(
       `› 说两段\r\n⏺ 第一段\r\n\r\n第二段\r\n${'─'.repeat(200)}`,
       { columns: 200, rows: 40 },
@@ -170,7 +170,7 @@ describe('不夹空行 · 咬得住的证据（本轮的验收重头）', () => 
   })
 
   test('段落分隔数怎么数：单个换行不算，前导空行不算', () => {
-    // 同一段里的折行——不是段落分隔（D11 就是靠这一条被抓的）
+    // 同一段里的折行——不是段落分隔（折行不能被误算为分段空行）
     expect(paragraphBreaks('一段\n又一段\n还一段')).toBe(0)
     // 段落之间那一个空行才算
     expect(paragraphBreaks('第一段\n\n第二段')).toBe(1)

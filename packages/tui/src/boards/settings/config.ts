@@ -168,7 +168,7 @@ export function configRows(input: {
   readonly themeMode?: ThemeMode
   readonly spinnerStyle: SpinnerStyle
   readonly turnDuration?: 'elapsed' | 'active'
-  /** 实验性 · 语音输入开着没有（`view.voiceEnabled` · D75）——缺省＝关。 */
+  /** 实验性 · 语音输入开着没有（`view.voiceEnabled`）——缺省＝关。 */
   readonly voice?: boolean
 
   /** 正在筛的词——空串＝全表。 */

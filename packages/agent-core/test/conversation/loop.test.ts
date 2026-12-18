@@ -26,7 +26,7 @@ function idleSignal(): AbortSignal {
 /**
  * 跑一串轮并等它收场——用例的开场白。
  *
- * ⚠️ 收场类型自 是 `InputOutcome`（`TurnEndReason` ＋ 一种**没开轮的** `rejected`：
+ * ⚠️ 收场类型为 `InputOutcome`（`TurnEndReason` ＋ 一种**没开轮的** `rejected`：
  * 显式选定的技能取不到时这一条压根不跑）。纯文本交代**永远取不到** `rejected`——
  * 这个函数只喂 `{ text }`，故它那三种轮次收场的断言语义一字未变。
  */
@@ -469,9 +469,9 @@ describe('主循环 · 大负载落 blob', () => {
   })
 })
 
-// ══ D6 · 空 assistant 条目（第 21 轮 · 缺陷轮 III）═════════════════════
+// ══ 空 assistant 条目 ══════════════════════════════════════════════
 
-describe('主循环 · D6（空 assistant 条目）', () => {
+describe('主循环 · 空 assistant 条目', () => {
   /** 条目 kind 序列（记录域桩留痕）。 */
   const entryKinds = (stage: Stage): readonly string[] => stage.records.entries.map((row) => row.kind)
 
@@ -497,7 +497,7 @@ describe('主循环 · D6（空 assistant 条目）', () => {
     expect(kindsOf(stage)).toContain('message.assistant')
 
     // **锚的实证**：第二次模型调用的上下文里，工具往返整段都在
-    // （锚一旦被 D6 误删，这里会退化成只有 system ＋ user）
+    // （若误删空条目护栏，这里会退化成只有 system ＋ user）
     expect(rolesOf(stage, 1)).toEqual(['system', 'user', 'assistant', 'tool'])
   })
 

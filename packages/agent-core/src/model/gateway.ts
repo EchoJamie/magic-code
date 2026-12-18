@@ -11,7 +11,7 @@ import { reasoningFailure } from './selection.ts'
  * 密钥纪律（共享语言 · 配置形制）：key 只在**本层向下**流动——解析一次、交给取件层，
  * 并作为脱敏种子交给归一（错误消息里若混进 key，先被换掉）。key **不进事件、不进结果**。
  *
- * 配置加载（读 `~/.magic/config.json`、展开 `~/.magic`）**不在这里**——那是 的活；
+ * 配置加载（读 `~/.magic/config.json`、展开 `~/.magic`）**不在这里**——那由配置/状态层负责；
  * 本层只吃已解析好的 `ProviderConfig`（本域不碰文件系统）。
  *
  * 本文件造的是**单条目**的网关；「多条目的注册表 ＋ 运行时切换」在 `registry.ts`
@@ -142,7 +142,7 @@ export function effectiveCapabilitiesOf(
 }
 
 /**
- * **一次解析出来的有效规格**（U41 返修）——**请求、显示、压缩共用这一份**。
+ * **一次解析出来的有效规格**——**请求、显示、压缩共用这一份**。
  *
  * 由头（设计 · 模型与上下文「统一消费」）：「模型域解析一次有效选择与令牌规格，
  * 为当前请求形成**不可变读数**，贯穿调用、事件和容量消费」；复核也点名此前
@@ -181,8 +181,8 @@ export function effectiveSpecOf(input: {
   /**
    * 输出上限的**兜底**（取件层常量，见 `ai-sdk.ts` 的 `MAX_COMPLETION_TOKENS`）。
    *
-   * ⚠️ **排在模型信息之后**：正路是 `limits.maxOutputTokens`（供应商接口真给的那一数，
-   * U91）；这里只在**一位都没有**时才落下来（今天：MiniMax 与兼容接入——见那条注里
+   * ⚠️ **排在模型信息之后**：正路是 `limits.maxOutputTokens`（供应商接口真给的那一数）；
+   * 这里只在**一位都没有**时才落下来（今天：MiniMax 与兼容接入——见那条注里
    * 「权宜」的由头）。
    */
   readonly fallbackOutputTokens?: number | undefined
@@ -279,7 +279,7 @@ export function createModelGateway(options: ModelGatewayOptions): ModelGateway {
     configPath: options.configPath,
   })
 
-  // **供应商适配**（U41）——有 `vendor` 却认不出＝**报错**：不悄悄当成兼容接入
+  // **供应商适配**——有 `vendor` 却认不出＝**报错**：不悄悄当成兼容接入
   // （那会拿官方域名去走旧协议），也不换一个「看上去像」的适配
   const adapter = config.vendor === undefined ? undefined : vendorOf(config.vendor)
   if (config.vendor !== undefined && adapter === undefined) {
@@ -310,7 +310,7 @@ export function createModelGateway(options: ModelGatewayOptions): ModelGateway {
       const context: ModelCallContext = { provider: providerId, model, request }
       const effective = applyRequestMiddleware(middleware, request, context)
 
-      // **本次请求的规格：解析一次、就地捕获**（U41 返修 · 独立复核的真反例）——
+      // **本次请求的规格：解析一次、就地捕获**（独立复核的真反例）——
       // 出站输出、`model.call.start`、`model.usage`、重试**全用这一份**；解析之后
       // 缓存 / 配置再怎么变，也影响不到已经在飞的那一趟。
       const known = options.modelInfoOf?.(model)

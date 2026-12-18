@@ -49,7 +49,7 @@ describe('状态行 · 栏位固定', () => {
 
     const line = (await stage.screen(WIDE)).statusLine
 
-    // ⚠️ **U112 改的那一格**：默认那一条（`STATUS_LINE_DEFAULT`）＝「会话名 · 上下文占用」，
+    // ⚠️ **状态行默认配置**：默认那一条（`STATUS_LINE_DEFAULT`）＝「会话名 · 上下文占用」，
     //    **模型那一格不再默认摆出来**（设计：默认那条不放配置回显，用户自己勾才算）。故
     //    ② 之后是上下文占用——「次序恒定」这条规格不变，只是那一列里少了一格。
     expect(line.startsWith(' ● Ready')).toBe(true) // ① 永远在第 ① 位（它是视觉锚）
@@ -58,14 +58,14 @@ describe('状态行 · 栏位固定', () => {
   })
 
   /**
-   * 阶段 3 批 2 · **接 D10 的读数**——④ 那格的**分母**。
+   * 阶段 3 批 2 · **有效输入预算读数**——④ 那格的**分母**。
    *
    * 钉的规格＝原型状态行的 ④：`3.1k/200k`（`对表.md`·差距 5「用量显示成 `已用/总量`」）。
    * 分母的来处是条目表的答复（`model.catalog`）——**当前那条**声明的 `contextWindow`。
    */
-  test('④ 用量报 `已用/总量`——分母取自答复里**当前选择**的有效输入预算（D10）', async () => {
-    // **原锚**（U30/D10）：分母取 `entries` 里**当前那条**的 `contextWindow`。
-    // **为何变**（U41 返修）：那一格是**该连接默认模型**的数，而当前选中可以是同一条连接下
+  test('④ 用量报 `已用/总量`——分母取自答复里**当前选择**的有效输入预算', async () => {
+    // **原锚**：分母取 `entries` 里**当前那条**的 `contextWindow`。
+    // **为何变**：那一格是**该连接默认模型**的数，而当前选中可以是同一条连接下
     //   的**另一个模型**——照它取就是拿错型号（复核点名）；答复另带**按 `current` 算**的
     //   `currentInputBudget`（与出站 / 用量 / 压缩同源，模型域一次解析）。
     // **新锚**：`currentInputBudget`。下面那行的 `contextWindow` 故意留着——
@@ -202,7 +202,7 @@ describe('slash 的两种走法', () => {
     expect(frame.statusLine).not.toContain('Esc back')
   })
 
-  test('提交之后**候选收起**（D23）——打字的伴生不该跟着提交留下', async () => {
+  test('提交之后**候选收起**——打字的伴生不该跟着提交留下', async () => {
     const stage = createStage()
     stage.type('/status')
     expect((await stage.screen(WIDE)).has('查看会话信息面板')).toBe(true)
@@ -295,7 +295,7 @@ describe('输入行 · 光标落在哪', () => {
     expect(frame.rawCellsOf(row).some((cell) => cell.inverse)).toBe(false)
   })
 
-  test('候选开着时回车先补全（U133）——只有斜杠的交代不会发出去', async () => {
+  test('候选开着时回车先补全——只有斜杠的交代不会发出去', async () => {
     const stage = createStage()
     stage.type('/c')
 
@@ -313,7 +313,7 @@ describe('输入行 · 光标落在哪', () => {
     expect(stage.commands().some((command) => command.type === 'input.submit')).toBe(false)
   })
 
-  test('候选开着时只对前缀补全——命令名打完就直接执行（U133 · U134）', async () => {
+  test('候选开着时只对前缀补全——命令名打完就直接执行', async () => {
     const prefix = createStage()
     prefix.type('/h')
     expect((await prefix.screen(WIDE)).has('Tab complete')).toBe(true)

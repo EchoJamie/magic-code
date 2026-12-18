@@ -286,7 +286,7 @@ function frameOf(cells: Awaited<ReturnType<typeof screenCells>>, columns: number
  * 规格说的是**用户看得见的那一屏**，所以取景从壳起、到屏止。
  */
 /**
- * **一份可推的运行事实**（U54）——`RunFeed` 那一形，外加一个「推」的把手给用例。
+ * **一份可推的运行事实**——`RunFeed` 那一形，外加一个「推」的把手给用例。
  *
  * 为什么用例要自己拿这个东西：真管理者**推**事实，而 `RunFeed.subscribe` 的监听在
  * `createShell` 构造那一刻就接上了（订阅之后不可换）——想演「事实变了」，就得从**订阅之前**
@@ -320,38 +320,38 @@ export function createRunsFeed(initial: readonly RunRow[] = []): RunsFeed {
 
 /** 取景台的入参——都可省（省了＝按「拿不到」办：没有窗总量、没有钟）。 */
 export type StageOptions = {
-  /** 上下文窗总量（状态行 ④ 的分母）——`D10` 的出口合入前没人传，故缺省 `null`。 */
+  /** 上下文窗总量（状态行 ④ 的分母）——未传入时缺省 `null`。 */
   readonly contextWindow?: number | null
-  /** 本进程的工作区（U26 · `/resume` 那一屏分组的取材）——不给＝不知道自己在哪儿。 */
+  /** 本进程的工作区（`/resume` 那一屏分组的取材）——不给＝不知道自己在哪儿。 */
   readonly workspaceRoots?: readonly string[]
-  /** 数据目录（U71 · `/config` 第 4 行那一格）——不给＝那一格空着。 */
+  /** 数据目录（`/config` 第 4 行那一格）——不给＝那一格空着。 */
   readonly dataDir?: string
-  /** 系统家目录（U71 · 只用来把屏上的路径缩成 `~/…`）——不给＝照原样写绝对路径。 */
+  /** 系统家目录（只用来把屏上的路径缩成 `~/…`）——不给＝照原样写绝对路径。 */
   readonly home?: string
-  /** **Magic 的落点**（U100 · `MagicHome.base`）——转后台那条接回入口按它决定带不带 `MAGIC_HOME`。 */
+  /** **Magic 的落点**（`MagicHome.base`）——转后台那条接回入口按它决定带不带 `MAGIC_HOME`。 */
   readonly magicBase?: string
-  /** 受理输入了没有（U25 那道闸）——`false` ＝ 启动中（回车不受理、命令一律丢弃）。 */
+  /** 受理输入了没有——`false` ＝ 启动中（回车不受理、命令一律丢弃）。 */
   readonly inputReady?: boolean
   /**
-   * **运行事实**（U49）——`/resume` 那一屏每一行的状态据它。
+   * **运行事实**——`/resume` 那一屏每一行的状态据它。
    *
    * 缺省不给 ⇒ 那一屏照旧只有目录、一行状态都不标（「拿不到的不编」，同 `workspaceRoots`）。
    */
   readonly runs?: readonly RunRow[]
   /**
-   * **运行事实的来路**（U54）——要**推**那一趟（事实变了 ⇒ 外壳跟着收尾）就走它。
+   * **运行事实的来路**——要**推**那一趟（事实变了 ⇒ 外壳跟着收尾）就走它。
    *
    * 与 `runs` 的分工：那一格给的是**构造那一刻的读数**（`current()` 一次，此后再不动），
-   * 只够验「列表按事实铺行」；而 D34 那条路要的恰恰是**此后的变化**——管理者停掉一条之后
+   * 只够验「列表按事实铺行」；而状态变更验证要的恰恰是**此后的变化**——管理者停掉一条之后
    * 推来新的一份。故这一格收一个**真 feed**：用例拿 `stage.pushRuns(...)` 推。
    */
   readonly runsFeed?: RunsFeed
   /** **开局就接的那条会话**（只作开屏摘要的排除项）。 */
   readonly openingSession?: string
-  /** **接回快照**（U49）——接上它之后喂一份进去，等于管理者刚把「此刻」推来了。 */
+  /** **接回快照**——接上它之后喂一份进去，等于管理者刚把「此刻」推来了。 */
   readonly resumed?: (listener: (gen: number, snapshot: RunSnapshot) => void) => void
   /**
-   * **接上「停止」那条线**（U100）——不给＝**这台壳背后没有服务**（`options.stop` 是 `undefined`，
+   * **接上「停止」那条线**——不给＝**这台壳背后没有服务**（`options.stop` 是 `undefined`，
    * 只有「用例 / 演示」那种空壳才是这样）。给了才谈得上「选定 ⇒ 发一条停止」。
    *
    * ⚠️ **回执不回**：`stopped` 那一头由用例自己按拍子喂（真管理者是异步回的），
@@ -359,10 +359,10 @@ export type StageOptions = {
    */
   readonly stop?: (session: SessionId, scope: StopScope) => void
   /**
-   * **状态行放哪几格 ＋ 上不上色**（U112 · `MagicConfig.statusLine`）——不给＝没配过（默认那条）。
+   * **状态行放哪几格 ＋ 上不上色**（`MagicConfig.statusLine`）——不给＝没配过（默认那条）。
    */
   readonly statusLine?: StatusLineConfig | undefined
-  /** **减少动效**（U112 · `MagicConfig.motion.reduced`）——不给＝没开。 */
+  /** **减少动效**（`MagicConfig.motion.reduced`）——不给＝没开。 */
   readonly spinnerStyle?: import("@magic/protocol").SpinnerStyle
   readonly gitState?: GitStateEventData | null | undefined
   readonly pasteClipboardImage?: import('../src/shell.ts').ShellOptions['pasteClipboardImage'] | undefined
@@ -380,13 +380,13 @@ export type Stage = {
   /** 投一串事件。 */
   feed(events: readonly KernelEvent[]): void
   /**
-   * **推一份新的运行事实**（U54）——只有给了 `StageOptions.runsFeed` 的那些台推得动
+   * **推一份新的运行事实**——只有给了 `StageOptions.runsFeed` 的那些台推得动
    * （别的台没有那条来路，推了就当没接运行事实）。
    */
   pushRuns(rows: readonly RunRow[]): void
   /** 发出去的命令（不含订阅动作）。 */
   commands(): readonly Command[]
-  /** **发出去的停止**（U100）——「停的是哪条、哪一档」，按发生序（见 `StageOptions.stop`）。 */
+  /** **发出去的停止**——「停的是哪条、哪一档」，按发生序（见 `StageOptions.stop`）。 */
   stops(): readonly { readonly session: SessionId; readonly scope: StopScope }[]
   /**
    * 给活壳一个「此刻」（毫秒）——跑动中的工具行据此报 `⟳ 0.6s`。
@@ -394,7 +394,7 @@ export type Stage = {
    */
   at(now: number | null): void
   /**
-   * 给活壳一个「**在等你那一次脉冲的起算时刻**」（毫秒 · U112）——与 `at()` 配着用：
+   * 给活壳一个「**在等你那一次脉冲的起算时刻**」（毫秒）——与 `at()` 配着用：
    * 同一个起算、几个「此刻」，就看得出那一位一路变亮。
    */
   pulseAt(at: number | null): void

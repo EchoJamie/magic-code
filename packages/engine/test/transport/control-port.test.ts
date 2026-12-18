@@ -81,7 +81,7 @@ export function commandSubjectOf(command: Command): string {
     case 'session.archive':
     case 'session.restore':
     case 'session.rename':
-      // U16 会话四支
+      // 会话管理四支
       return `会话命令：${command.type}`
     case 'history.read':
       // 第 19 轮读侧一支——不给孩子条＝读当下这条
@@ -101,54 +101,54 @@ export function commandSubjectOf(command: Command): string {
       // 当前计划读侧（2026-11-24）——答复走 `plan.changed`
       return `读计划：${command.session ?? '（当下这条）'}`
     case 'model.list':
-      // D10 读侧第二支——无参：问的就是「都有哪些」
+      // 读侧第二支——无参：问的就是「都有哪些」
       return '列模型条目'
     case 'skills.list':
-      // U33 技能读侧——无参：问的就是「都发现了哪些」
+      // 技能读侧——无参：问的就是「都发现了哪些」
       return '列技能目录'
     case 'paths.list':
-      // U36 路径候选——`@` 之后打的那一段原样递过来（解析归实现那一侧）
+      // 路径候选——`@` 之后打的那一段原样递过来（解析归实现那一侧）
       return `列路径候选：${command.query}`
     case 'paths.identify':
-      // U62 认出选定那一条——路径与「在不在工作区里」都原样递（判里外归实现那一侧）
+      // 认出选定那一条——路径与「在不在工作区里」都原样递（判里外归实现那一侧）
       return `认这一条：${command.path}${command.external === true ? '（工作区外）' : ''}`
     case 'image.export':
-      // U110 导出原图——带的是「哪一张」（字节所在 ＋ 人读那两格）
+      // 导出原图——带的是「哪一张」（字节所在 ＋ 人读那两格）
       return `导出原图：${command.name}`
     case 'mcp.list':
-      // U39 外部服务器读侧——无参：问的就是「配了哪些、各是什么状态」
+      // 外部服务器读侧——无参：问的就是「配了哪些、各是什么状态」
       return '列外部服务器'
     case 'mcp.reconnect':
-      // U39 显式重连——真的重走一趟起手与发现（不重放业务调用）
+      // 显式重连——真的重走一趟起手与发现（不重放业务调用）
       return `重连外部服务器：${command.server}`
     case 'model.refresh':
-      // U41 显式刷新——绕开有效期，明确要求现在就取一趟
+      // 显式刷新——绕开有效期，明确要求现在就取一趟
       return `刷新模型信息：${command.provider ?? '（当前那条）'}`
     case 'models.search':
       // 手动对位——按名字找 Models.dev 的候选（读本地资料，不改配置）
       return `检索 Models.dev：${command.query}`
     case 'model.override': return '保存模型信息'
     case 'model.configure':
-      // U41 设为默认——写**配置里的默认选择**（与 `model.switch` 改当下那一件分开）
+      // 设为默认——写**配置里的默认选择**（与 `model.switch` 改当下那一件分开）
       return `设为默认：${command.provider} / ${command.model}`
     case 'web.list':
-      // U94 网页服务读侧——无参：问的就是「当前选了哪条连接」
+      // 网页服务读侧——无参：问的就是「当前选了哪条连接」
       return '列网页服务'
     case 'web.configure':
-      // U94 设置网页服务引用——null ＝ 清除
+      // 设置网页服务引用——null ＝ 清除
       return `网页服务：${command.provider ?? '（未配置）'}`
     case 'prefs.set':
-      // U112 界面那两格——写**配置里 `statusLine` / `motion`**（与上面两条都不同一件事：
+      // 界面那两格——写**配置里 `statusLine` / `motion`**（与上面两条都不同一件事：
       // 它改的是「这一屏长什么样」，连一条会话、一件工具都不碰）
       return `界面偏好：${command.statusLine === undefined ? '' : '状态行'}${command.motionStyle === undefined ? '' : '动效图标'}`
     case 'provider.list':
-      // U41 管理面读侧——无参：问的就是「配了哪些连接」
+      // 管理面读侧——无参：问的就是「配了哪些连接」
       return '列供应商连接'
     case 'provider.save':
-      // U41 接入 / 改名 / 更新认证 / 改地址共一个动作
+      // 接入 / 改名 / 更新认证 / 改地址共一个动作
       return `保存供应商：${command.provider}`
     case 'provider.remove':
-      // U41 移除——有引用时不静默级联（缘由交回答复）
+      // 移除——有引用时不静默级联（缘由交回答复）
       return `移除供应商：${command.provider}`
     case 'session.list':
       return '列会话'
@@ -348,7 +348,7 @@ describe('通道回环——命令进 · 事件出', () => {
     const { kernel, shell } = createInProcessTransportPair()
     const seen: KernelEvent[] = []
 
-    // 桩主循环——U04 落位前的占位：收命令 → 推事件（正是通道要保证的那一段）
+    // 桩主循环：收命令 → 推事件（正是通道要保证的那一段）
     hub.bind(
       routesWith({
         onInput: (input) => {
@@ -480,11 +480,11 @@ describe('命令进——外壳 → 内核', () => {
     hub.bind(
       routesWith({
         onSkillList: () => seen.push('skills'),
-        // ⚠️ **这一条钉的是「路由真接上了」**：`paths.list` 是 U36 新加的一支，
+        // ⚠️ **这一条钉的是「路由真接上了」**：`paths.list` 作为新增读侧通道，
         // 漏接的话命令到此为止（外壳那边看着就是「`@` 按了没反应」——真 PTY 上就是这么抓到的：
         // 单元用例走的是间谍传输，压根不经过控制域，接没接上它看不见）。
         onPathList: (query) => seen.push(`paths:${query}`),
-        // U62 新加的一支（「认一认选定的那一条」）同理：漏接的话外壳选了一张图之后
+        // 新加的一支（「认一认选定的那一条」）同理：漏接的话外壳选了一张图之后
         // 那一处**永远不会变成 `Image#N`**（问出去没有回声），而单测走间谍传输看不见。
         onPathIdentify: (path, external) => seen.push(`identify:${path}:${external === true}`),
       }),

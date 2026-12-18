@@ -31,11 +31,11 @@ import {
   setPreferences,
   type LoadedConfig,
 } from '../../state/index.ts'
-import { bindModelChoice } from '../../host/agent-models.ts'
-import { cacheAccessFor, connectionScopeChanged } from '../../host/cache-access.ts'
-import { createFileModelInfoCache } from '../../host/model-cache.ts'
-import { createModelsDevResource } from '../../host/models-dev-resource.ts'
-import { createSettings } from '../../host/settings.ts'
+import { bindModelChoice } from '../../state/agent-models.ts'
+import { cacheAccessFor, connectionScopeChanged } from '../../state/cache-access.ts'
+import { createFileModelInfoCache } from '../../state/model-cache.ts'
+import { createModelsDevResource } from '../../state/models-dev-resource.ts'
+import { createSettings } from '../../state/settings.ts'
 
 /** 连接资料、配置水位与可重建缓存；每个 Agent 的模型选择由调用者独立持有。 */
 export function createModelConfiguration(input: {

@@ -67,7 +67,7 @@ export function installNotices(ctx: ManagerContext): void {
     })
   }
 
-  /** D68：任何把「当前会话自身」当成要查看成员的请求都按没有选择处理。 */
+  /** 任何把「当前会话自身」当成要查看成员的请求都按没有选择处理。 */
   function viewingSelfGuard(conn: ClientConn, member: string | undefined): string | undefined {
     if (member === undefined || conn.selectedSession === null) return member
     if (member !== conn.selectedSession) return member

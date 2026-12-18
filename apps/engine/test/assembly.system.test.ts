@@ -7,7 +7,7 @@ import { Database } from 'bun:sqlite'
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { KernelEvent } from '@magic/protocol'
-import { attachShell } from './support/faux.ts'
+import { attachShell } from '@magic/faux'
 import { eventsOfKind, kindTrail, lastModel, makeStage, readDatabase, removeDir, tempDir } from './support/stage.ts'
 
 const waitMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))

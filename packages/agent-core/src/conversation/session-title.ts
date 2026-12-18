@@ -36,7 +36,7 @@
  *   （`AssembleOptions.aiTitle` 门 → `agent-assembly/session.ts` 透传 → 生产入口 `executor.ts`）；
  *   **写入成功后广播一次目录**（装配闭包 → `sessions.ts` 的 `announceTitleWritten` 发一条
  *   `session.state`）——外壳状态行 ② 与页签的名字从这条事件来，没有它运行中的界面停在兜底值；
- * - **展示**——`packages/client/shell/src/session-title-tab.ts`（OSC 0 页签同步，
+ * - **展示**——`packages/tui/src/session-title-tab.ts`（OSC 0 页签同步，
  *   `ShellOptions.sessionTitleTab`）；
  * - **兜底与改名**——`sessions.ts` 的 `summarize` / `readSessionCatalog`（现算摘要与
  *   改名裁剪，先于本功能存在，是本功能的失败回退）。

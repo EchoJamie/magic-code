@@ -136,7 +136,7 @@ export function defineWebFetchTool(deps: WebFetchDeps): ToolDefinition {
       name: 'web_fetch',
       summary: '取网页（服务代读 → 按问题提炼 → 只回答案）',
       parameters: WEB_FETCH_PARAMETERS,
-      // 静态声明外发方向（U129 起非 exec 工具由 createPermissionGate 默认放行，该字段不送模型）
+      // 静态声明外发方向（非 exec 工具由 createPermissionGate 默认放行，该字段不送模型）
       danger: { level: 'gated', reason: 'outbound' },
       readOnly: true,
     },

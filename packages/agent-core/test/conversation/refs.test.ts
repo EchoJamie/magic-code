@@ -75,14 +75,14 @@ function fileRef(at: number, marker: string, source = '/ws/src/login.ts'): Input
 }
 
 /**
- * 一处引用（记录侧形态）的**文本**——U37 起 `InputRefEntry` 多了图片支（它没有 `text`，
+ * 一处引用（记录侧形态）的**文本**——`InputRefEntry` 包含图片分支（它没有 `text`，
  * 内容是字节），故取正文前先收窄（不 `as`）。
  */
 function textOfRef(ref: InputRefEntry | undefined): string | undefined {
   return ref === undefined || ref.kind === 'image' ? undefined : ref.text
 }
 
-/** 一条用户消息的正文（U37 起可能是**部件串**——带图那条）——只取文字那几件。 */
+/** 一条用户消息的正文（含图片时为**部件串**）——只取文字那几件。 */
 function textOfUser(message: ModelMessage | undefined): string {
   if (message === undefined || message.role !== 'user') return ''
   const content = message.content
@@ -423,7 +423,7 @@ describe('装配：走记录里那一份，不重读文件', () => {
   })
 })
 
-// ══ U37 · 图片：字节落 blob，进请求的是图像部件 ═════════════════════════
+// ══ 图片：字节落 blob，进请求的是图像部件 ═════════════════════════
 
 /** 判据：**图片不走文本那几条尺子**（字节原样落库 / 原样进请求），且**一路不回头读原文件**。 */
 describe('图片引用：字节落 blob，装配成图像部件', () => {

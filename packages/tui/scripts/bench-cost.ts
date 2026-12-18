@@ -85,13 +85,13 @@ const OPTS = { columns: COLUMNS, expanded: false } as const
 /**
  * 一个每轮都换的 key——逼出**冷**那一档（缓存键是行的 `key`，换 key ＝ 没得命中）。
  *
- * ⚠️ 这一档量的是**优化前**那个代价：`U21` 之前，每一帧都是这么算的。
+ * ⚠️ 这一档量的是**未启用行缓存**时的基准代价：每一帧都从头重算。
  * 只量热的一档是自欺——`rowLines` 撞上缓存会报 `0.000ms`，而那个数什么也没说。
  */
 let cold = 0
 
 export function run(): void {
-  console.log('【冷】每一帧都从头算（U21 之前的样子）——归因用')
+  console.log('【冷】每一帧都从头算（无行缓存基准）——归因用')
   console.log('正文行数    markdown()      rowLines()      AppView(1 帧)   显示行数')
 
   for (const lines of [50, 100, 200, 400, 800]) {

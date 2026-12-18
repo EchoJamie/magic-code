@@ -370,8 +370,8 @@ describe('场景 10 · `/model`（同一处、同一开合）', () => {
     ])
     app.type('/model ')
     app.key(ENTER)
-    // ⚠️ 本条 2026-09-19 改过（阶段 3 批 2 · 接  的读数）——开选择器的那条答复换了：
-    // 原先是「空参 `model.switch` 的失败缘由」（列表就着那句缘由拼）、现在是 的
+    // ⚠️ 开选择器的那条答复已迁移至全量目录读取：
+    // 原先是「空参 `model.switch` 的失败缘由」（列表就着那句缘由拼）、现在是
     //    **读侧答复 `model.catalog`**（注册表全量）。规格变的是**入口那条链**，
     //    「列表报条目与模型名」这句本身没变。
     app.feed([
@@ -492,7 +492,7 @@ describe('规格细节（渲染层）', () => {
    * - **新规格**——`collapseToolGroups` 的两条判据：**≥2 次才收** ＋ **末尾 `RECENT_GROUPS` 组不收**。
    *   数据因此要**够长**（七组）才看得见收拢——这正是判据本身要求的。
    */
-  test('**收拢**：更早的组并成一行摘要，**末尾五组**逐条展开（原型 · 场景 12 ＋ 缺陷 D18）', () => {
+  test('**收拢**：更早的组并成一行摘要，**末尾五组**逐条展开', () => {
     const app = live()
     app.feed([state(SESSION, [{ id: SESSION, title: '时区修正' }])])
 
@@ -579,7 +579,7 @@ describe('规格细节（渲染层）', () => {
     const lines = logLines(app.shell.getView().rows, { columns: 100, expanded: false })
     const user = lines.find((line) => line.segments.some((piece) => piece.text.includes('跑一下')))
     expect(user?.background).toBe('#131d23') // 整行淡青背景
-    // ⚠️ **U112 换锚**：原来跑起来那一行以 `⟳` 起头（旧：行首那枚标记随状态换形）。
+    // ⚠️ 原来跑起来那一行以 `⟳` 起头（旧：行首那枚标记随状态换形）。
     //    新形**行首恒是身份** `▸ 名(参数)`——「在跑」由**紧挨它右边那一位**说（这支用例只钉行首那一格）。
     expect(lines.some((line) => line.segments.some((piece) => piece.text.startsWith('▸')))).toBe(true)
   })
@@ -602,7 +602,7 @@ describe('规格细节（渲染层）', () => {
 })
 
 
-// ══ 场景 11 · slash 自动补全（D12）═══════════════════════════════════
+// ══ 场景 11 · slash 自动补全═══════════════════════════════════
 
 describe('场景 11 · slash 自动补全', () => {
   test('打 `/s` —— 候选列在输入行**上方**，前缀命中（`/skills` · `/status`）在前', () => {
@@ -649,7 +649,7 @@ describe('场景 11 · slash 自动补全', () => {
   })
 })
 
-// ══ 密度 ＋ D11 护栏 ═════════════════════════════════════════════════
+// ══ 密度与防重复护栏 ═════════════════════════════════════════════════
 
 describe('密度（原型 · 密度节）', () => {
   test('**块之间留一整行 · 块内紧凑**', () => {
@@ -668,7 +668,7 @@ describe('密度（原型 · 密度节）', () => {
     const lines = logLines(app.shell.getView().rows, { columns: 100, expanded: false })
     const spacers = lines.filter((line) => line.spacer === true).length
 
-    // ⚠️ **U67 改**——**原锚** `toBe(0)`（「首条用户消息之前不必分段：顶上没有东西」）。
+    // ⚠️ **原锚** `toBe(0)`（「首条用户消息之前不必分段：顶上没有东西」）。
     //    **为何变**：那一格判的是「顶上有没有东西」，而这一列里**顶上没有字标**（本轮的行）；
     //    真正的正题是**块与块之间**：这一列是 `› 跑一下` / `好。` / `▸ ✓ ls(.)` 三块，
     //    交界两处 ⇒ 两行。**新锚** `toBe(2)`。
@@ -683,7 +683,7 @@ describe('密度（原型 · 密度节）', () => {
     const spaced = logLines(withTwo, { columns: 100, expanded: false })
     const at = spaced.findIndex((line) => line.spacer === true)
 
-    // ⚠️ **U67 改**——**原锚** `toHaveLength(1)`（「只有乙之前那一条」）。
+    // ⚠️ **原锚** `toHaveLength(1)`（「只有乙之前那一条」）。
     //    **为何变**：同一条「之间」——`甲` 与 `嗯` **之间**也是一道交界，早先只做了后一半。
     //    **新锚** `toHaveLength(2)`；`at > 0` 照旧（甲之前顶上没有东西，不分）。
     expect(spaced.filter((line) => line.spacer === true)).toHaveLength(2)
@@ -700,12 +700,12 @@ describe('密度（原型 · 密度节）', () => {
 
     // 回执贴在前一块的尾巴上（`blockOf` 不长块），故它不把这一组切成两半
     expect(tight.filter((line) => line.spacer === true)).toHaveLength(0)
-    // ⚠️ **U112 换锚**：工具行头一行的形状变了——原锚 `● ls`（行首标记 ＋ 名字）＋
+    // ⚠️ 工具行头一行的形状变了——原锚 `● ls`（行首标记 ＋ 名字）＋
     //    `  ✓ 完成`（底下那条读数带勾）；新形是 `▸ ✓ ls`（状态位紧挨身份记号）＋ `  完成`。
     //    （2026-10-01 改定：状态位不再靠右摆，故中段那串填充空白也没了。）
     //    量内容时把行首那格缩进压成一格（下面这个 `shapeOf`），判据本身一字未变：
     //    **两行工具（各自缩进一级 ＋ 各自的完成态）、中间夹一条回执**。
-    //    ⚠️ **U112 又一条**：回执行也不带 `· ` 了（那个字形只做行内分隔）——只剩缩进一级。
+    //    ⚠️ 回执行也不带 `· ` 了（那个字形只做行内分隔）——只剩缩进一级。
     const shapeOf = (line: LogLine): string =>
       line.segments
         .map((piece) => piece.text)
@@ -720,7 +720,7 @@ describe('密度（原型 · 密度节）', () => {
     ])
   })
 
-  test('**空内容不渲染**（D6 的外壳侧重保险）——只发工具调用的那一轮不产生行', () => {
+  test('**空内容不渲染**（外壳侧双重保险）——只发工具调用的那一轮不产生行', () => {
     const app = live()
     app.feed([
       event('turn.start', {}),
@@ -730,7 +730,7 @@ describe('密度（原型 · 密度节）', () => {
 
     const lines = logLines(app.shell.getView().rows, { columns: 100, expanded: false })
 
-    // ⚠️ **U112 换锚**：原锚量的是「正文行上有没有 `⏺ ` 那个标记」——标记整个退场之后
+    // ⚠️ 原锚量的是「正文行上有没有 `⏺ ` 那个标记」——标记整个退场之后
     //    那条断言**恒真**（量不出任何东西）。判据本身没变：**那一轮不产生正文行**——
     //    改成量「有没有一条**内容为空白**的非分段行」（真多出一行正文时它一定带着那些空格，
     //    或者干脆是空串），并顺手确认那一条工具行**在**（不然「没有正文行」是空集好话）。
@@ -740,9 +740,9 @@ describe('密度（原型 · 密度节）', () => {
   })
 })
 
-// ══ D14 · 助手正文渲染 Markdown（缺陷轮 V）══════════════════════════════
+// ══ 助手正文渲染 Markdown══════════════════════════════
 
-describe('D14 · 记录区渲染 Markdown', () => {
+describe('记录区渲染 Markdown', () => {
   /** 助手正文喂进真链路 → 取**屏上会是什么**（显示行）。 */
   const bodyOf = (text: string, columns = 96): readonly LogLine[] => {
     const app = live()
@@ -758,7 +758,7 @@ describe('D14 · 记录区渲染 Markdown', () => {
     const lines = bodyOf('这是 **Magic Code** 的 `验收脚本`')
     const texts = textsOf(lines)
 
-    // ⚠️ **U112 换锚**：助手正文的 `⏺ ` 标记退场 ⇒ 正文**顶格**（原锚首行以 `⏺ ` 起头）。
+    // ⚠️ 助手正文的 `⏺ ` 标记退场 ⇒ 正文**顶格**（原锚首行以 `⏺ ` 起头）。
     expect(texts).toEqual(['  这是 Magic Code 的 验收脚本'])
     expect(texts.join('')).not.toContain('**')
     expect(texts.join('')).not.toContain('`')
@@ -787,25 +787,25 @@ describe('D14 · 记录区渲染 Markdown', () => {
   test('正文**不带标记前缀**（顶格起）；续行按各行的悬挂缩进挂（列表挂到符号之后）', () => {
     const texts = textsOf(bodyOf(`1. ${'甲'.repeat(20)}`, 30))
 
-    // ⚠️ **U112 换锚**：原锚是「`⏺ ` **只挂首行**」（第 1 行有标记、续行没有）。
+    // ⚠️ 原锚是「`⏺ ` **只挂首行**」（第 1 行有标记、续行没有）。
     //    标记整个退场之后那条断言恒真（量不出东西）⇒ 改成量**它原来想问的那件事**：
     //    正文行**顶格起**（不带任何前缀格），而续行只按**这一行自己的**悬挂缩进挂。
     expect(texts).toHaveLength(2)
     expect(texts[0]?.startsWith('  1. 甲')).toBe(true) // 第 1 列就是正文（没有标记那两格）
-    // D20：助手基线 0 列 ＋ 列表「按标记宽度」（`1. ` ＝ 3 列）⇒ 续行从第 4 列起。
+    // 助手基线 0 列 ＋ 列表「按标记宽度」（`1. ` ＝ 3 列）⇒ 续行从第 4 列起。
     expect(texts[1]?.startsWith('     ')).toBe(true)
     expect(texts[1]?.startsWith('      ')).toBe(false)
   })
 
   test('**流式中间帧**——未闭合的 `**` / 反引号 / 围栏**先按字面**（不闪不跳）', () => {
-    // 「未闭合的先按字面」是 D14 定死的那条细节（**现在还钉它**）；
-    // 非首行的悬挂归 D20（U112 后基线是 0 列，hang 只剩 markdown 自己那份）。
+    // 「未闭合的先按字面」是 Markdown 流式解析的固定细节（**现在还钉它**）；
+    // 非首行悬挂基线为 0 列，仅保留 markdown 自身缩进。
     expect(textsOf(bodyOf('这是 **Magic Co'))).toEqual(['  这是 **Magic Co'])
     expect(textsOf(bodyOf('跑 `m02-real'))).toEqual(['  跑 `m02-real'])
     expect(textsOf(bodyOf('```ts\nconst a = 1'))).toEqual(['  ```ts', '  const a = 1'])
   })
 
-  test('**整屏取景**——帧上见不到 `**` 与反引号（D14 的现象本身）', () => {
+  test('**整屏取景**——帧上见不到 `**` 与反引号', () => {
     const app = live()
     app.feed([state(SESSION, [{ id: SESSION, title: '验收' }])])
     app.feed([
@@ -831,7 +831,7 @@ describe('D14 · 记录区渲染 Markdown', () => {
 // - ****：正文**内部**的段落空行是内容，**一条不删**（「首尾裁、中间留」）
 // - ****：**统一悬挂**——首行标记占 N 列 ⇒ **正文与所有折行都从第 N+1 列起**
 
-describe('D18 / D19 / D20（缺陷轮 VI）', () => {
+describe('工具折叠、段落空行与统一悬挂缩进', () => {
   const bodyOf = (text: string, columns = 96): readonly LogLine[] => {
     const app = live()
     app.feed([event('model.delta', { channel: 'text', text })])
@@ -842,7 +842,7 @@ describe('D18 / D19 / D20（缺陷轮 VI）', () => {
   const textsOf = (lines: readonly LogLine[]): readonly string[] =>
     lines.map((line) => line.segments.map((piece) => piece.text).join(''))
 
-  test('D18① · **单次调用的组不收**——摘要占同样一行，还把参数丢了', () => {
+  test('**单次调用的组不收**——摘要占同样一行，还把参数丢了', () => {
     const app = live()
     app.feed([state(SESSION, [{ id: SESSION, title: '甲' }])])
 
@@ -871,11 +871,11 @@ describe('D18 / D19 / D20（缺陷轮 VI）', () => {
 
   // ⚠️ **换锚**：助手正文基线由 2 列改成 **0 列**（`⏺ ` 标记退场，正文**顶格**）。
   // 规格本身（**首行与所有折行同一起点、一致悬挂**）一字未改——变的是起点。
-  test('D20 · 助手正文**每一行都从第 1 列起**（一致悬挂）', () => {
+  test('助手正文**每一行都从第 1 列起**（一致悬挂）', () => {
     expect(textsOf(bodyOf('第一行\n第二行\n第三行'))).toEqual(['  第一行', '  第二行', '  第三行'])
   })
 
-  test('D20 · 用户消息的折行同样悬挂（`› ` 也占 2 列）', () => {
+  test('用户消息的折行同样悬挂（`› ` 也占 2 列）', () => {
     const lines = logLines([{ kind: 'user', key: 'u', text: '第一行\n第二行', echoed: false }], {
       columns: 96,
       expanded: false,
@@ -884,15 +884,15 @@ describe('D18 / D19 / D20（缺陷轮 VI）', () => {
     expect(textsOf(lines)).toEqual(['› 第一行', '  第二行'])
   })
 
-  test('D20 · 代码块挂在基线上（后基线 0 ＋ 它自己的缩进 2）', () => {
+  test('代码块挂在基线上（后基线 0 ＋ 它自己的缩进 2）', () => {
     expect(textsOf(bodyOf('看：\n\n```\nx\n```'))).toEqual(['  看：', '', '    x'])
   })
 
-  test('D19 · 正文**内部**的段落空行一条不删（「首尾裁、中间留」）', () => {
+  test('正文**内部**的段落空行一条不删（「首尾裁、中间留」）', () => {
     expect(textsOf(bodyOf('甲\n\n乙\n\n丙'))).toEqual(['  甲', '', '  乙', '', '  丙'])
   })
 
-  test('D19 · 段落空行**在屏上真的占一行**（走真 Ink，不是纯函数）', () => {
+  test('段落空行**在屏上真的占一行**（走真 Ink，不是纯函数）', () => {
     const app = live()
     app.feed([event('model.delta', { channel: 'text', text: '甲\n\n乙' })])
 
@@ -911,7 +911,7 @@ describe('D18 / D19 / D20（缺陷轮 VI）', () => {
 
   test('**分段行**（用户消息之前那一行）真的占一行——空段那条路的哨兵（原型 · 密度）', () => {
     // ⚠️ 这条钉的是 **Ink 那一跳**：`line.segments` 为空的行只有「分段」这一种，
-    // 而 **Ink 7 会把内容为空串的 `<Text>` 整行丢掉**（的根因，`LogRowView` 里修的）。
+    // 而 **Ink 7 会把内容为空串的 `<Text>` 整行丢掉**（`LogRowView` 中为此加了显式空行占位）。
     // 倒回 `['']` ⇒ 这条当场红（段落空行那条测不出来——的基线让它带上了色段）。
     const app = live()
     app.feed([state(SESSION, [{ id: SESSION, title: '甲' }])])
@@ -942,12 +942,12 @@ describe('D18 / D19 / D20（缺陷轮 VI）', () => {
     expect(lines.filter((line) => line.trim() === '')).toHaveLength(4)
   })
 
-  test('D19 · 首尾的空行仍然不渲染（那是模型的格式噪声）', () => {
+  test('首尾的空行仍然不渲染（那是模型的格式噪声）', () => {
     expect(textsOf(bodyOf('\n\n甲乙\n\n'))).toEqual(['  甲乙'])
   })
 })
 
-describe('D11 护栏（内联渲染的重复）', () => {
+describe('防重复渲染护栏（内联渲染）', () => {
   test('**一行一个 `<Text>`、行内不写换行**——行数就是行数（多写换行＝重绘擦不干净）', () => {
     const app = live()
     app.feed([state(SESSION, [{ id: SESSION, title: '甲的事' }])])
@@ -970,7 +970,7 @@ describe('D11 护栏（内联渲染的重复）', () => {
   })
 })
 
-describe('slash 候选（D12 · 纯函数级）', () => {
+describe('slash 候选（纯函数级）', () => {
   /**
    * ⚠️ **原锚**：`/g` 一条候选都不出（那会儿 `/grants` 内核还没有）。
    * **为何变**：`` 到站——`/grants` 进了命令表，`/g` 前缀命中它（打分 3）。
@@ -1057,9 +1057,9 @@ describe('slash 候选（D12 · 纯函数级）', () => {
   })
 })
 
-// ══ D13 · 活动区/定局区的「同一段画两遍」（第 22 轮）══════════════════
+// ══ 活动区/定局区防重复渲染══════════════════
 
-describe('D13 · 首行不吞换行（正文以 `\\n\\n` 开头那一形）', () => {
+describe('首行不吞换行（正文以 `\\n\\n` 开头那一形）', () => {
   test('正文以两个换行开头——**渲染成一行**（不是首行自己展开 ＋ 续行再画一遍）', () => {
     const app = live()
     app.feed([state(SESSION, [{ id: SESSION, title: '甲的事' }])])
@@ -1074,12 +1074,12 @@ describe('D13 · 首行不吞换行（正文以 `\\n\\n` 开头那一形）', ()
     const lines = logLines(app.shell.getView().rows, { columns: 96, expanded: false })
     const reply = lines.filter((line) => line.segments.some((piece) => piece.text.includes('甲乙丙丁')))
 
-    // 只有一条显示行带正文；且它**就是正文本身**（U112 后正文顶格，不再带 `⏺ ` 标记）
+    // 只有一条显示行带正文；且它**就是正文本身**（正文顶格，不带前缀标记）
     expect(reply).toHaveLength(1)
     expect(reply[0]?.segments.map((piece) => piece.text).join('')).toBe('  甲乙丙丁')
     // 首尾的空行**不渲染**（密度）
-    // ⚠️ **U67 补一句「不是分段那一行」**（`line.spacer !== true`）：这一句问的是**正文里**
-    //    有没有空行（D13 的形），而**分段行**（块与块之间那一行）本来就是一条空行、且
+    // ⚠️ **排除分段空行**（`line.spacer !== true`）：这一句问的是**正文里**
+    //    有没有空行，而**分段行**（块与块之间那一行）本来就是一条空行、且
     //    `segments` 为空 ⇒ 不加这一句会被它**假红**（拿它当「正文多出空行」）。
     //    **不是放宽判据**：正文那几条照样按原文逐字比（上面那两条），这里只是把「分段」
     //    从「正文的空行」里摘出去——两者是两回事。

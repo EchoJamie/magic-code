@@ -710,7 +710,7 @@ export function createModelSettings(ui: {
       return true
     }
     if (ui.picker.source === 'provider') {
-      enterLayer() // 进了明细那一屏（U61）——`←` 退回一览
+      enterLayer() // 进了明细那一屏——`←` 退回一览
       openManageDetail(row.value)
       return true
     }

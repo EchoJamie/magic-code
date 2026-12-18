@@ -127,7 +127,7 @@ export type ScreenState = {
   /** 停在第几处命中（`term` 为空时无意义）。 */
   readonly at: number
   /**
-   * **选中的那一处材料**（U110）——它在显示行里的下标；`null` ＝ 一处都没选。
+   * **选中的那一处材料**——它在显示行里的下标；`null` ＝ 一处都没选。
    *
    * 反正在**反向判据**上：**没选**的时候那两个动作（加入本次输入 / 导出原图）
    * **一个字都不出现**（底下那行照旧只报位置与翻页键）；选了才出来，且只作用于这一处。
@@ -176,7 +176,7 @@ export type ScreenStep =
   | { readonly kind: 'close' }
   | { readonly kind: 'edit' }
   /**
-   * **加入本次输入**（U110）——把选中的那一处材料放回输入行（**插回原位置**）。
+   * **加入本次输入**——把选中的那一处材料放回输入行（**插回原位置**）。
    *
    * ⚠️ 这一支**回对话**（那一屏就此退出）：用户要的就是「接着打字」——留在那一屏上
    * 看不见自己那句话。归谁做的分寸：放回输入行是**稿子**的事（`shell.ts` 的
@@ -184,7 +184,7 @@ export type ScreenStep =
    */
   | { readonly kind: 'attach'; readonly material: UserImage }
   /**
-   * **导出原图**（U110）——把那一张的字节落到一个本地文件上、把路径交回。
+   * **导出原图**——把那一张的字节落到一个本地文件上、把路径交回。
    *
    * ⚠️ 这一支**不回对话**：出路是一条回执（`image.exported` → 记录区那一行），
    * 而这一屏画的正是那条记录——**它就落在这儿**，用户接着看不用走。
@@ -272,7 +272,7 @@ export function screenKey(state: ScreenState, key: ScreenKey, layout: ScreenLayo
       return moved(turnBefore(layout.turns, state.top))
     case 'turnDown':
       return moved(turnAfter(layout.turns, state.top))
-    // —— 材料（U110）：`[` / `]` 上一条 / 下一条；回车＝加入本次输入；`e` ＝导出原图 ——
+    // —— 材料：`[` / `]` 上一条 / 下一条；回车＝加入本次输入；`e` ＝导出原图 ——
     case 'materialPrev':
       return pickNear(state, layout, -1)
     case 'materialNext':
@@ -374,7 +374,7 @@ function singleKey(state: ScreenState, text: string, layout: ScreenLayout): Scre
 }
 
 /**
- * 选中一处材料（U110）——`[` / `]` 走的那一支。
+ * 选中一处材料——`[` / `]` 走的那一支。
  *
  * 两条：
  * - **还没选过**（`picked === null`）——按**屏顶就近**取一条（往后＝屏顶及之下第一条，
@@ -410,7 +410,7 @@ function pickNear(state: ScreenState, layout: ScreenLayout, step: number): Scree
 }
 
 /**
- * 那两条动作（U110）——**只有选中了才给**（反向判据：没选的时候这两个动作不出现）。
+ * 那两条动作——**只有选中了才给**（反向判据：没选的时候这两个动作不出现）。
  *
  * 动作作用于**选中的那一处**，不是「离屏顶最近的那一处」——用户选的是哪一条，
  * 动的就是哪一条。

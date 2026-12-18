@@ -17,13 +17,13 @@ import { createCollaborationRecords } from './work-coordination.ts'
  * 这与设计的其它条款同向：装配按会话实例构造（`EventStamper` 亦然）· 构造与资源引用
  * 按实例化设计（多智能体预留：多会话并行＝多实例）。见回报「待决」。
  *
- * **的三件**（会话面——技术方案 · 会话与多会话）：
+ * **会话列表与事件写入**：
  * - `latestSession()`——启动流转「接着最近一条」的取材口（与 `listSessions` 同一个序）；
  * - `setSessionTitle()`——**改过的标题**落 `sessions.title` 列（默认标题由对话域现算，不落库）；
  * - `appendEvent(event)`——**按信封分束**的落库口（多会话之后扇出是进程级的，
  *   装配不必再维护一份「哪条会话用哪个实例」）。
  *
- * **的一件**（会话归属工作区——词典 · Workspace / Session）：
+ * **会话归属工作区**：
  * `sessions` 加 `workspace` 列，**建立时锚定 · 随记录持久**——锚定落在 `ensureSession`
  * 那一句（首写即建会话，就是「首条消息按下回车」那一下）；`ON CONFLICT DO NOTHING`
  * 保证此后换目录再开同一会话也改不动它。**为何归属随构造而落**、**为何记整组根**，
@@ -161,7 +161,7 @@ function parseWorkspace(column: string): readonly string[] {
 export type RecordsStoreOptions = {
   /**
    * 数据落点。**须是字面路径**——前导 `~` 的展开归配置加载器
-   * （`@magic/contracts` · `expandHome`），本库不展开（见 `assertPlainDataDir`）。
+   * （`@magic/protocol` · `expandHome`），本库不展开（见 `assertPlainDataDir`）。
    */
   readonly dataDir: string
   /**
@@ -171,20 +171,20 @@ export type RecordsStoreOptions = {
    */
   readonly busyTimeoutMs?: number
   /**
-   * **本进程工作的那个工作区**（U26）——会话**建立时锚定**的就是它：库里这一列只在
+   * **本进程工作的那个工作区**——会话**建立时锚定**的就是它：库里这一列只在
    * **建行那一次**写（`ON CONFLICT DO NOTHING`），故此后的启动目录改了也改不到它。
    *
    * 形态＝执行域 `roots()` 给的**那组根**（`realpath` 后的规范形 · 声明序，`[0]` 默认根）。
    * **为何是整组而不是默认根**：这一列的用处是**恢复回到原位**——只记默认根，多根工作区
-   * 就重建不回去（词典 · Workspace：「≥ 1 条路径的联合作用域」，`U18` 多根已落地）。
+   * 就重建不回去（词典 · Workspace：「≥ 1 条路径的联合作用域」）。
    *
    * **归属为何随构造而落、不由每次写入带**：工作区是**进程级**的（配置 `workspaceRoots`
    * 在则整组接管，缺省则回落启动目录——两者都在装配那一刻定死），同一进程里开的会话
    * 同属一个工作区。带上它写进本域，是为了让「建立时锚定」**有处可落**——建行的动作在
-   * 本域的事务里（首写即建会话，`D5`）。
+   * 本域的事务里（首写即建会话）。
    *
    * 本域**不当它是工作区**：只当作一列 JSON 存下、读回（根合不合格归执行域，
-   * 见 `@magic/contracts` · `WorkspaceRoots`：一个真源，别处不重判一遍）。
+   * 见 `@magic/protocol` · `WorkspaceRoots`：一个真源，别处不重判一遍）。
    */
   readonly workspace: readonly string[]
 }
@@ -201,7 +201,7 @@ export type RecordsStore = {
   readonly runs: import('./runs.ts').RunRecords
   /**
    * **建会话行**（T1.1b · 受理前移）——首条输入由引擎受理时，会话行由引擎先建
-   * （D5 不冲突：记录仍因首条真实交代才存在）。`workspace` 留 NULL（归属未记录），
+   * （不冲突：记录仍因首条真实交代才存在）。`workspace` 留 NULL（归属未记录），
    * 待执行者 `assembled` 报出实际根后由 `anchorSessionWorkspace` **一次性锚定**。
    * 已存在（同 id）无事（幂等）。
    */
@@ -218,7 +218,7 @@ export type RecordsStore = {
    */
   readEntries(session: SessionId, range?: EntryRange): AsyncIterable<Entry>
   /**
-   * **倒序、有界读**（U34）——`before` 之前（不含）最近的至多 `limit` 条，按记录序交回。
+   * **倒序、有界读**——`before` 之前（不含）最近的至多 `limit` 条，按记录序交回。
    *
    * 与 `readEntries` 同一条分工（域侧这一张按 id 直取，不必先造会话实例）；
    * 端口侧那一张见契约 `RecordsService.readEntriesBack`（判据与由头都写在那儿）。
@@ -244,7 +244,7 @@ export type RecordsStore = {
   /** 最近用过的工作区列表（按主根去重，依最近活跃时间降序）。 */
   listRecentWorkspaces(limit?: number): readonly { readonly path: string; readonly lastUsedAt: number; readonly sessionCount: number }[]
   /**
-   * **裁决的历史累计**（U28 · `B10` 口径的跨会话面）——本工作区的会话们走过的全部裁决，
+   * **裁决的历史累计**（`B10` 口径的跨会话面）——本工作区的会话们走过的全部裁决，
    * 按 `decider` 分成两格（见 `DecisionHistory`）。
    *
    * 由头：权限域那个 `GateTally` 是**本会话**的数（闸门按会话实例构造），只够看
@@ -252,7 +252,7 @@ export type RecordsStore = {
    * （`tool.decision` 事件本就在这儿，裁者在事件上）。
    *
    * **范围＝本工作区**：`dataDir` 是全局的（`~/.magic`），库里住着不止一个项目——
-   * 数进来的只有**归属对得上的那些会话**（`sessions.workspace` 那一列，U26）。
+   * 数进来的只有**归属对得上的那些会话**（`sessions.workspace` 那一列）。
    * ⚠️ **归属缺席的会话不计**（加列之前落账的那些：它们属于哪个工作区**无法知道**，
    * 拿当下这个顶上去就是编——同 `schema.ts` 里那条注）。
    *
@@ -263,9 +263,9 @@ export type RecordsStore = {
   /** 不传沿用构造时的工作区；管理者纯观察时可指定所选工作区，同一 SQL 口径。 */
   decisionHistory(workspace?: readonly string[]): DecisionHistory
   /**
-   * **这条会话在不在库里**（U28）——入口 `magic resume <id>` 那道校验的取材。
+   * **这条会话在不在库里**——入口 `magic resume <id>` 那道校验的取材。
    *
-   * 判据就是**库里有没有这一行**：会话**首写即建**（`D5`：首条消息按下回车才落库），
+   * 判据就是**库里有没有这一行**：会话**首写即建**（首条消息按下回车才落库），
    * 故「不在库里」就是「**没有这条会话**」——打错的 id、从没落过账的 id 都在此列
    * （`/clear` 之后没写过话的那条空壳也**不在**：它还没有可接的东西）。
    *
@@ -277,7 +277,7 @@ export type RecordsStore = {
   isSessionArchived(session: SessionId): boolean
   setSessionArchived(session: SessionId, archived: boolean): void
   /**
-   * **最近一条会话**——启动流转「接着最近一条」的取材口（U16）；库里没有会话则 `undefined`。
+   * **最近一条会话**——启动流转「接着最近一条」的取材口；库里没有会话则 `undefined`。
    *
    * 与 `listSessions()` 同一个序（`at` 降序、同刻按 id），故恒等于它的第一条
    * ——两处若各写一个序，启动落点与列表头名就会分叉。
@@ -285,7 +285,7 @@ export type RecordsStore = {
    */
   latestSession(): SessionId | undefined
   /**
-   * **按信封分束落一条事件**（U16）——给**装配的扇出**用。
+   * **按信封分束落一条事件**——给**装配的扇出**用。
    *
    * 由头：多会话之后扇出是**进程级**的（一个 `EventSink` 服务所有会话），而写事件原先
    * 只能经 `serviceFor(session)` 那条会话实例——扇出于是得自己维护「哪条会话用哪个实例」，
@@ -300,7 +300,7 @@ export type RecordsStore = {
   latestEvent(session: SessionId, kinds: readonly EventKind[]): KernelEvent | undefined
   appendEvent(event: KernelEvent): void
   /**
-   * **写会话标题**（U16 · 技术方案 · 会话与多会话：标题可改）——
+   * **写会话标题**（技术方案 · 会话与多会话：标题可改）——
    * 只存「改过的」，默认标题（首条消息摘要）由对话域现算。
    *
    * `at` 由调用方给（**记录域不取时钟**——同条目 / 事件的纪律）：目标会话还没有行时
@@ -323,9 +323,9 @@ export type RecordsStore = {
    *
    * 归本域的理由：两侧的来处都在库里（事件侧给裁决轨迹、条目侧给配对），
    * 而**判据只有一份**——放这儿，别家（应用层的恢复用例）就不必各写一遍。
-   * 扫描**只读不判**：处置（重放 / 落账）归应用层（`@magic/host`）。
+   * 扫描**只读不判**：处置（重放 / 落账）归应用层（`@magic/engine`）。
    *
-   * ⚠️ 与端口上的 `RecordsService.scanInFlight` 是**同一个函数的两张面孔**（U25）：
+   * ⚠️ 与端口上的 `RecordsService.scanInFlight` 是**同一个函数的两张面孔**：
    * 那是**生产路径**（恢复的编排搬去应用层之后，装配给它的就是这个端口面，见下 `serviceFor`）；
    * 域侧这一张留着给本包的用例与验收脚本用（按 id 直取，不必先造一个会话实例）。
    * 两处都指向 `runRecoveryScan` 一处实现——形态漂不了。
@@ -420,7 +420,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     const collaboration = createCollaborationRecords(db, workspace, ids)
   // —— 语句（`query` 走缓存；参数一律具名，免得列序漂移悄悄错位）——
   //
-  // 首写即建会话（D5：会话在首条消息时才建立）——**工作区就在这一句里锚下**，此后
+  // 首写即建会话（会话在首条消息时才建立）——**工作区就在这一句里锚下**，此后
   // `DO NOTHING`：换目录再开同一会话，那一次写入碰不到这一列（归属在建立时定死）。
   const workspaceColumn = JSON.stringify(workspace)
   const ensureSession = db.query<never, [string, number, string]>(
@@ -443,7 +443,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
       ORDER BY id
       LIMIT ?`,
   )
-  // 倒序取一页（U34）——同一张表、同一个 `(session, id)` 索引，只是换个方向走：
+  // 倒序取一页——同一张表、同一个 `(session, id)` 索引，只是换个方向走：
   // 「从后往前、找最近的 N 条」是当前计划与回查历史那两个读面的共同形状（见端口注）。
   const selectEntriesBack = db.query<EntryRow, [string, number, number]>(
     `SELECT id, session, turn_id, kind, content_kind, content_text, content_blob, payload, at, source
@@ -484,7 +484,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
         SET status = ?, ended_at = ?, provider = COALESCE(?, provider), model = COALESCE(?, model)
       WHERE session = ? AND turn = ? AND id = ? AND ended_at IS NULL`,
   )
-  // 历史累计（U28）：两条判据都在这一句里——**是裁决**（`kind`）× **是本工作区的会话**
+  // 历史累计：两条判据都在这一句里——**是裁决**（`kind`）× **是本工作区的会话**
   // （`sessions.workspace` 那一列，归属缺席的不进子查询）。全表扫一遍：`events` 上没有
   // kind 索引，而 `kind` 又不是分页条件——本读面是「开抽屉时问一次」，不逐帧跑。
   const selectDecisions = db.query<{ data: string }, [string]>(
@@ -684,7 +684,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   }
 
   /**
-   * 倒序、有界读（U34）——见契约 `RecordsService.readEntriesBack`。
+   * 倒序、有界读——见契约 `RecordsService.readEntriesBack`。
    *
    * **一次一句**（不是分页流）：调用方要的就是「最近的一页」，`limit` 当场封顶；
    * 返回时**翻回记录序**（id 升序）——调用方照常按「先发生先读」理解这一页，
@@ -793,7 +793,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   /**
    * 裁决的历史累计（见 `RecordsStore.decisionHistory` 那条注）——
    * **数出来的有三格**：走了几次裁决 · 其中几次**没问就放行**（`decider: 'auto'`）·
-   * 几次**没问就拒**（`decider: 'kernel'`，U77 起删除那一类）；
+   * 几次**没问就拒**（`decider: 'kernel'`）；
    * 「还得你点」是差，不另存一位（数得出的那几个存不存都行，差那一个不必再存一遍）。
    *
    * ⚠️ **`kernel` 与 `auto` 必须分开数**：这一本账的口径是「**没问**就怎样」——
@@ -940,7 +940,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
         readEntries: (sessionId, range) => readEntries(sessionId, range),
         readEntriesBack,
         readEvents: (sessionId) => readEvents(sessionId),
-        // 在途识别（恢复 ①）——**端口面**（U25）：恢复的编排搬去应用层之后，消费方
+        // 在途识别（恢复 ①）——**端口面**：恢复的编排搬去应用层之后，消费方
         // 够不着 `RecordsStore` 那把把手（域外只认端口）。与 `readEvents` 同例：方法收 id。
         scanInFlight: (sessionId) => runRecoveryScan(sessionId),
         readPlan,
@@ -998,7 +998,7 @@ function assertPlainDataDir(dataDir: string): string {
   if (dataDir === '~' || dataDir.startsWith('~/')) {
     throw new Error(
       `dataDir 含前导 \`~\`（${dataDir}）——记录库**不展开** \`~\`：展开归配置加载器` +
-        `（@magic/contracts · expandHome），库只写字面路径。直通运行时库会静默落到 ` +
+        `（@magic/protocol · expandHome），库只写字面路径。直通运行时库会静默落到 ` +
         `cwd 下的 \`~\` 目录（错误位置且不报错）——故此处拒绝。`,
     )
   }

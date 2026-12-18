@@ -12,7 +12,7 @@
  * 2. **等条件，不睡够**——每一步都等一个**屏上的**条件（固定 sleep 只用在「让流式
  *    多吐两块」这种**制造中间态**的地方）；
  * 3. **文案判据尽量取产品自己的常量**——`HINT_IDLE` 与 `placeholderOf` 是**出包**的
- *    （`@magic/shell` 的公开面），直接 import；`HINT_PICKER` / `HINT_DECIDE_LIGHT` **没出包**，
+ *    （`@magic/tui` 的公开面），直接 import；`HINT_PICKER` / `HINT_DECIDE_LIGHT` **没出包**，
  *    本单按**字面量**锚，并在判据的 `detail` 里写明原锚是什么（真要改这三处文案，
  *    判据会红——那正是 UI 验收工具该有的反应；届时连同本注释一起改）。
  *
@@ -178,7 +178,7 @@ const bootInputExit: Scenario = {
     await session.key('enter', { until: { text: '收到，我在。' }, timeoutMs: 4_000 })
     const answered = await session.capture({ label: '回话之后' })
     ui.check(answered.text.includes('❯ 你好'), '记录区留下了这次交代', '')
-    // U125：助手正文与用户正文从第 2 列开始。
+    // 助手正文与用户正文从第 2 列开始。
     ui.check(
       answered.lines.some((line) => line.startsWith('  收到，我在。')),
       '记录区留下了模型的答复',
@@ -193,8 +193,8 @@ const bootInputExit: Scenario = {
     const cleared = await session.capture({ label: '清空之后' })
     ui.check(!cleared.text.includes('待删'), '退格把草稿删干净了', '')
 
-    // —— 退出：空闲**按两次**走人（U46：第一下只印那一行、不退出）——
-    // ⚠️ **走 `quit()`，不在这儿自己写两下**（U68）：那道门**只开一小会儿**（1.5 秒），
+    // —— 退出：空闲**按两次**走人（第一下只印那一行、不退出）——
+    // ⚠️ **走 `quit()`，不在这儿自己写两下**：那道门**只开一小会儿**（1.5 秒），
     //    第二下必须落在门内——「等那一行上屏」等多久才算不误点，是**驱动那一层的账**
     //    （它照 `anchors.exitArmedWindowMs` 有界地等，见 `driver.ts` 的 `quit`）。
     await session.quit()
@@ -291,7 +291,7 @@ const modelStreamApproval: Scenario = {
 
     await session.send('跑一下')
     await session.wait({ text: '❯ 跑一下' })
-    // U129：`exec` 默认放行——没有裁决卡，等 `⎿` 结果行出现输出。
+    // `exec` 默认放行——没有裁决卡，等 `⎿` 结果行出现输出。
     await session.key('enter')
     await waitScreen(session, (lines) => hasToolDone(lines, 'hello-magic'), 10_000)
     const ran = await session.capture({ label: '工具跑完' })
@@ -354,7 +354,7 @@ const FAKE_MCP_SERVER = join(REPO_ROOT, 'packages', 'agent-core', 'test', 'mcp',
 /**
  * 等**第 `beyond + 1` 个**后代出现（有界——夹具自己写，别无限等）；交回它的 pid。
  *
- * ⚠️ **为什么要 `beyond`**（U48 第六段）：同一台服务器会被拉起**两次**——管理者的
+ * ⚠️ **为什么要 `beyond`**：同一台服务器会被拉起**两次**——管理者的
  * **预检**一次（连接 → 报状态 → 断开，探针）、执行者的**工具连接**一次（随会话存续）。
  * 判据要的是**后者**：只有它才该跟着服务器一起被收。而「取第一条」会拿到预检那条，
  * 那一条**按设计已经断开、早不在**了——不是收得不对，是问错了人。
@@ -368,7 +368,7 @@ const FAKE_MCP_SERVER = join(REPO_ROOT, 'packages', 'agent-core', 'test', 'mcp',
  * ⚠️ **别拿屏上那句「运行中」当「已经在跑」**：工具行在**待裁决**那一刻就画出来了，
  * 那句话**卡还挂着时就在屏上**——实测它在 **0ms** 命中、字节水位与批准前**同一个数**
  * （通过趟与失败趟的步骤形状**完全一样**，对照见
- * `验证/D28甲-D29-20260922/开发/取消就绪条件-对照/`）。失败那趟的 `ctrl+c` 因此打在
+ * 历史「取消就绪条件」对照记录）。失败那趟的 `ctrl+c` 因此打在
  * 「还没开始跑」上：**服务端收到 `slow` 比它晚 3.3ms** ⇒ 取消落空，后一步等「已取消」超时。
  */
 /** 服务器那边的调用流水（判据取它）。 */
@@ -391,7 +391,7 @@ function mcpCalls(log: string): readonly { readonly tool: string; readonly pid: 
 const mcpUnderscoreName: Scenario = {
   name: 'mcp-underscore-name',
   title: '下划线开头的合法工具名：进得了模型工具表，也真调得动',
-  anchors: 'U38 返工 C 的固定反例：官方口径只要求字符集（字母/数字/下划线/连字符/点），不要求首字符',
+  anchors: 'MCP 名称字符集边界反例：官方口径只要求字符集（字母/数字/下划线/连字符/点），不要求首字符',
   story: async (ui, options) => {
     const dir = mkdtempSync(join(tmpdir(), 'magic-u38-under-'))
     const log = join(dir, 'fake.jsonl')
@@ -421,7 +421,7 @@ const mcpUnderscoreName: Scenario = {
 
     await session.send('调那个下划线开头的')
     await session.wait({ text: '❯ 调那个下划线开头的' }, { timeoutMs: 10_000 })
-    // U129：外部工具默认放行，没有审批卡——等 `⎿` 结果行出现输出。
+    // 外部工具默认放行，没有审批卡——等 `⎿` 结果行出现输出。
     await session.key('enter')
     await waitScreen(session, (lines) => hasToolDone(lines, '下划线也调得到'), 20_000)
 
@@ -694,11 +694,11 @@ async function awaitToolResult(
 
 /** 六组场景的表——用例与命令行都从这儿取。 */
 // ═══════════════════════════════════════════════════════════════════════
-// 十 · 停止（U50）：停止不是回滚
+// 十 · 停止：停止不是回滚
 // ═══════════════════════════════════════════════════════════════════════
 
 /**
- * **停止不是回滚**（U50 · 设计「离开、停止与异常退出」末段与工单的验收）。
+ * **停止不是回滚**（设计「离开、停止与异常退出」末段与工单的验收）。
  *
  * > 停止**不是回滚**；已经发生的文件修改和远端操作**不能说成撤销**。
  *
@@ -713,13 +713,13 @@ async function awaitToolResult(
 const stopNotRollback: Scenario = {
   name: 'stop-not-rollback',
   title: '停止不是回滚 —— 真改过文件再停，产物原样在，没有一句话说撤销',
-  anchors: 'U50 验收「停止不是回滚」：造一次已经改过文件的停止，确认记录与回执不谎称撤销',
+  anchors: '「停止不是回滚」验收：造一次已经改过文件的停止，确认记录与回执不谎称撤销',
   story: async (ui, options) => {
     const written = '这一份是停止之前写下的'
     const streamed = '停我看看：这一句会一直长下去，长到按停为止。'
 
     const session = await ui.open({
-      label: 'U50-停止不是回滚',
+      label: '停止不是回滚',
       columns: 100,
       rows: 40,
       turns: [
@@ -733,7 +733,7 @@ const stopNotRollback: Scenario = {
 
     // —— 真改一次东西 ——
     await session.send('改点东西')
-    // U129：`write` 默认放行——没有裁决卡，直接等工具跑完并开始吐回话。
+    // `write` 默认放行——没有裁决卡，直接等工具跑完并开始吐回话。
     await session.key('enter', { until: { text: '停我看看' }, timeoutMs: 25_000 })
     const artifact = join(session.facts().workspace, '产物.txt')
     ui.check(existsSync(artifact), '那一笔真写下去了（停止之前，文件已经在）', artifact)
@@ -752,7 +752,7 @@ const stopNotRollback: Scenario = {
       stopped.text.slice(0, 400),
     )
 
-    // **那一屏不自相矛盾**（U54 · 缺陷 D34）——`/resume` 里 `ctrl+x` 停的正是**本窗这条**
+    // **那一屏不自相矛盾**——`/resume` 里 `ctrl+x` 停的正是**本窗这条**
     // 会话：执行者退场之后没人再报 `turn.end`，故从前那一格会一直写着「● 工作中」，
     // 与上面那句「停了」摆在同一屏上打架。修法是那一格改读管理者推的运行事实（`withRunFacts`）。
     //
@@ -780,7 +780,7 @@ const stopNotRollback: Scenario = {
 }
 
 /**
- * **U52 · `/exit`**——「**停掉当前这条会话，资源确认退出之后**才退界面」。
+ * **`/exit`**——「**停掉当前这条会话，资源确认退出之后**才退界面」。
  *
  * 三条判据各对工单里的一句话（判据名照抄工单，好对账）：
  *
@@ -792,7 +792,7 @@ const stopNotRollback: Scenario = {
  *
  * ⚠️ **还有一条是实测栽过才加上来的**：整批回执**只印一遍**。收摊若落在「写出去那几行」
  * 所属的**同一趟**重绘里，Ink 会把刚写出去的静态行**再写一遍**——真 PTY 上看得明明白白：
- * 那四条回执上下各一份（U52 开发时踩到，改法是**收摊挪到下一拍**，见 `app.ts` 那一处
+ * 那四条回执上下各一份（改法是**收摊挪到下一拍**，见 `app.ts` 那一处
  * `setTimeout`）。判据钉住它，免得哪一改又长回来。
  *
  * 两条路各走一趟：**空闲**（会话在、没在跑）与**工作中**（这一轮正长着）——
@@ -801,11 +801,11 @@ const stopNotRollback: Scenario = {
 const exitCommand: Scenario = {
   name: 'exit-command',
   title: '`/exit`：停掉这条会话再退出（一次就走 · 等了再退 · 回执只印一遍）',
-  anchors: 'U52 验收：`/exit` 一次就走；资源确认退出之后才退界面；回执点名且不重印',
+  anchors: '退出验收：`/exit` 一次就走；资源确认退出之后才退界面；回执点名且不重印',
   story: async (ui, options) => {
     // —— ① 空闲：会话在、这一轮早跑完了 ——
     const session = await ui.open({
-      label: 'U52-exit-空闲',
+      label: 'exit-空闲',
       columns: 100,
       rows: 40,
       turns: [{ kind: 'text', text: '收到，我在。', chunks: 2, chunkDelayMs: 120 }],
@@ -813,7 +813,7 @@ const exitCommand: Scenario = {
     })
 
     // ⚠️ **写一次、等这一下生效**（工单「界面验收工具」那处糖）。正文与回车仍**分两次写**
-    //    （见 `driver.ts` 文件头注 2）——挤一块从 U56 起也走得通，但常态动作照旧是两下。
+    //    （见 `driver.ts` 文件头注 2）——如今合并读取也走得通，但常态动作照旧是两下。
     //    锚带**前导空格**＝只认输入行那一格。
     await session.send('你好', { until: { text: ' ❯ 你好' }, timeoutMs: 15_000 })
     await session.key('enter')
@@ -854,7 +854,7 @@ const exitCommand: Scenario = {
     // —— ② 工作中：这一轮正长着，敲 `/exit` ——
     const tail = '这一句是最后一截，跑到这儿就说明那一轮跑完了。'
     const busy = await ui.open({
-      label: 'U52-exit-工作中',
+      label: 'exit-工作中',
       columns: 100,
       rows: 40,
       turns: [{ kind: 'text', text: `正文先长一会儿。${tail}`, chunks: 40, chunkDelayMs: 400 }],
@@ -899,9 +899,9 @@ const exitCommand: Scenario = {
       mid.lines.filter((line) => line.includes('· ')).join(' / '),
     )
 
-    // **那一屏不自相矛盾**（U54 · 缺陷 D34 的现场就是这一帧）——`/exit` 走的是**整体**那一档：
+    // **那一屏不自相矛盾**（避免「停了」与「工作中」同时出现）——`/exit` 走的是**整体**那一档：
     // 执行者退场之后没人再报 `turn.end`，故从前那一格会一直写着「● 工作中」，与上面那句
-    // 「停了」摆在同一屏上打架。⚠️ 这一帧**看得见**（U52 的回报当初记成「紧接着就退、看不见」，
+    // 「停了」摆在同一屏上打架。⚠️ 这一帧**看得见**（实际在紧接着退出前可见，
     // 不对），故判据照样钉在这儿。
     const leavingStatus = statusLineOf(mid.lines)
     ui.check(!leavingStatus.includes('Working'), '`/exit` 停完那一格不再写着「Working」', leavingStatus)
@@ -911,7 +911,7 @@ const exitCommand: Scenario = {
 }
 
 /**
- * **D35 · 正文与回车挤进同一个读块时，回车要有**——正反两面各钉住。
+ * **正文与回车挤进同一个读块时，回车要有**——正反两面各钉住。
  *
  * ## 这一场为什么必须用**一次写**
  *
@@ -928,12 +928,12 @@ const exitCommand: Scenario = {
  */
 const packedEnter: Scenario = {
   name: 'packed-enter',
-  title: '正文与回车挤进同一个读块：那一按要作数（D35），粘贴的多行不许被切碎',
-  anchors: 'U56 验收：一次写「正文＋回车」就提交；裸多行块与 bracketed 粘贴都原样进草稿',
+  title: '正文与回车挤进同一个读块：那一按要作数，粘贴的多行不许被切碎',
+  anchors: '输入提交验收：一次写「正文＋回车」就提交；裸多行块与 bracketed 粘贴都原样进草稿',
   story: async (ui, options) => {
     // —— ① 正面：正文与回车挤进同一个读块 ——
     const session = await ui.open({
-      label: 'U56-挤块-正面',
+      label: '挤块-正面',
       columns: 100,
       rows: 40,
       turns: [{ kind: 'text', text: '收到，我在。', chunks: 2, chunkDelayMs: 60 }],
@@ -967,7 +967,7 @@ const packedEnter: Scenario = {
 
     // —— ② 反面一：**裸多行块**（终端不认 bracketed paste 时，粘贴就是这样落进来的）——
     const raw = await ui.open({
-      label: 'U56-挤块-裸多行',
+      label: '挤块-裸多行',
       columns: 100,
       rows: 40,
       turns: [{ kind: 'text', text: '收到，我在。' }],
@@ -1000,7 +1000,7 @@ const packedEnter: Scenario = {
 
     // —— ③ 反面二：**真 bracketed 粘贴**（marker 那一对字节）——
     const paste = await ui.open({
-      label: 'U56-挤块-bracketed',
+      label: '挤块-bracketed',
       columns: 100,
       rows: 40,
       turns: [{ kind: 'text', text: '收到，我在。', chunks: 2, chunkDelayMs: 60 }],
@@ -1169,19 +1169,19 @@ function where(options: ScenarioOptions): { artifacts?: string; checkout?: strin
 const isRule = (line: string): boolean => /^─+$/u.test(line.trim())
 
 /**
- * 一帧里那**两条**分隔线各自的行号（U45 起是两条，见 `separatorOf`）。
+ * 一帧里那**两条**分隔线各自的行号（见 `separatorOf`）。
  *
  * - `top`——**记录区与交互区之间**那一条（记录区的顶边）；
- * - `bottom`——**输入区与状态行之间**那一条（U59 挪到这儿；U45 那会儿它在状态行**之下**）。
+ * - `bottom`——**输入区与状态行之间**那一条（此前曾位于状态行**之下**）。
  *
- * ⚠️ **认它们靠「这一帧最后的两条」**（U59 改的；U45 那版认的是「最后一条，且它下面是空白」）：
+ * ⚠️ **认它们靠「这一帧最后的两条」**（不再仅凭「最后一条且下面为空白」识别）：
  * 布局是 `… 记录区 → 上沿 → 交互区 → 下沿 → 状态行`，故这一帧的收尾就是那两条
- * ——**下沿下面还有状态行那一行**，正是 U45 那条旧判据（「它下面是空白」）不再成立的原因。
+ * ——**下沿下面还有状态行那一行**，正是「它下面是空白」旧判据不再成立的原因。
  * 照旧判据办的话，`top` 会取到下沿 ⇒ **整个交互区与状态行当场算进记录区**
  * （抽屉一开，「记录区」多出七八行；实测：空名录后 9 行 · 开抽屉后 16 行）。
  *
  * 只录了半屏（还没画到下沿，只有一条线）时 `bottom` 给 `-1`，那一条只能算顶边
- * ——与 U45 之前同一副面孔。改窗残影（旧分隔线还留在屏上，D27）落在**上面**，
+ * 改窗残影（旧分隔线还留在屏上）落在**上面**，
  * 而这两条是**这一帧最后画的两条**，故不受它影响（比旧判据还稳一点）。
  */
 function dividersOf(lines: readonly string[]): { readonly top: number; readonly bottom: number } {
@@ -1195,7 +1195,7 @@ function dividersOf(lines: readonly string[]): { readonly top: number; readonly 
  * 缓冲里的**记录区**（非空行）——「记录不丢不重」这类判据的取材。
  *
  * 取法是「**上沿**那条分隔线**之上**」：上沿以下就是**活动区**（输入行 / 抽屉 / 状态行），
- * 那里本来就该随操作变（抽屉开合动的正是它）；下沿那条（U45 加 · U59 挪）与它**之下**的
+ * 那里本来就该随操作变（抽屉开合动的正是它）；下沿那条与它**之下**的
  * 状态行属**收尾**，更不在记录区里。
  */
 function recordHistoryOf(capture: Capture): readonly string[] {

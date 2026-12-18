@@ -7,7 +7,7 @@
  *    多数用例照此拼装，不各写一份。
  *
  * ⚠️ 本目录是**测试面**：`@magic/faux` 只许出现在 `test/**`（技术方案 · 代码治理 ·
- * 测试面分面）——生产面（`src/**`）只许 `@magic/contracts`，守护拦。
+ * 测试面分面）——生产面（`src/**`）只许 `@magic/protocol`，守护拦。
  */
 
 import type { Content, KernelEvent, OutputDelta, PermissionContext, RecordId, ToolCall, ToolResult, ToolSpec } from '@magic/protocol'
@@ -91,7 +91,7 @@ function rejected(call: ToolCall, callRef: RecordId): ToolResult {
 }
 
 /**
- * 工具域替身（**测试台 · 不是生产代码**——真实现归 U06）。
+ * 工具域替身（**测试台 · 不是生产代码**——真实现归工具层。
  *
  * 按技术方案 · 工具「分发：模型请求 → 闸门 → 沙箱执行 → 结果回填」接线：
  *
@@ -99,7 +99,7 @@ function rejected(call: ToolCall, callRef: RecordId): ToolResult {
  *
  * **为何另起一个**——`@magic/faux` 的工具桩「只回结果、不发事件」（桩的底线是满足端口签名、
  * 不发明行为），而真工具域**要发** `tool.call` / `tool.result`（技术方案 · 领域划分 ·
- * 事件产出）。U04 的判据（拒绝只影响该调用 · 同轮按序）要在这条**与真装配同形**的接线下面验。
+ * 事件产出）。核心判据（拒绝只影响该调用 · 同轮按序）要在这条**与真装配同形**的接线下面验。
  *
  * **两处照契约补锚（第 2 轮）**——`ToolResult` 载两样输出：`content`（记录侧形态）进
  * `tool.result` 事件的 `output`；`callRef`（链引用）进事件的 `call` 与条目侧。替身扮演工具域，
@@ -239,7 +239,7 @@ export function makeLoopRuntime(stage: Stage, overrides: Partial<LoopRuntime> = 
 }
 
 /**
- * 造一个**接到这一束替身上的**压缩器（U19）——摘要走同一段 Faux 脚本。
+ * 造一个**接到这一束替身上的**压缩器——摘要走同一段 Faux 脚本。
  *
  * 缺省策略＝生产那一套（阈值高得在测试里自然不触发）；要验触发就传 `policy`
  * 把阈值压到脚本体量（如 `{ compactAtTokens: 10 }`）。

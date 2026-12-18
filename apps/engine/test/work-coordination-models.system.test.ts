@@ -11,7 +11,7 @@ import {
   resolveManagedModel,
 } from '@magic/engine'
 import type { AgentModelConfig, AgentRoleConfig, ModelInfoSnapshot } from '@magic/protocol'
-import { attachShell } from './support/faux.ts'
+import { attachShell } from '@magic/faux'
 import { directBoardHandler } from './support/runtime.ts'
 import { DEFAULT_CODING_INJECTION, removeDir, tempDir } from './support/stage.ts'
 

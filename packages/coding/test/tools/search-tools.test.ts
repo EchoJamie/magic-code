@@ -3,7 +3,7 @@
  *
  * 判据（任务书 · 退出条件）：**逐工具用例——六个工具各走通一遍**；**危险归类正确**
  * （三件皆轻，照契约冻结行声明）。真文件系统那一趟在 `playground/` 的冒烟脚本里
- * （本包 `test/**` 只许取 `@magic/contracts` ＋ `@magic/faux`）。
+ * （本包 `test/**` 只许取 `@magic/protocol` ＋ `@magic/faux`）。
  *
  * 本文件钉两件：**参数怎么摆到沙箱**（`mode` 判别式 / 起点 / 上限 / 取消）与
  * **结果怎么成文**（命中一行一条 · 空结果明说 · 取满上限不假装完整）。
@@ -143,10 +143,10 @@ describe('grep', () => {
     expect(sandbox.matches).toEqual([])
   })
 
-  test('路径与模式传反：失败一次说清两个键是什么并给出调用形状（D64）', async () => {
+  test('路径与模式传反：失败一次说清两个键是什么并给出调用形状', async () => {
     // 实测：模型把模式塞进 path，沙箱回「不是目录——模式 …」，模型只能再猜。
     // 判据：同一条失败里读得到「pattern 是正则 / path 是可选目录 / 须为目录 /
-    // grep(pattern, path?)」，且名分只出现一次（D41 的重复随搜索措辞一并收掉）。
+    // grep(pattern, path?)」，且名分只出现一次（禁止重复前缀随搜索措辞统一收口）。
     for (const reason of [
       '搜索失败（/work/proj/a.ts）：不是目录——模式 a.ts',
       '搜索失败（/work/proj/no-such）：目录不存在——模式 x',
@@ -169,7 +169,7 @@ describe('grep', () => {
     }
   })
 
-  test('描述写清 pattern 是正则、path 是可选文件或目录，且与 U129 默认放行一致（D64）', () => {
+  test('描述写清 pattern 是正则、path 是可选文件或目录，且与默认放行策略一致', () => {
     const { runtime } = makeToolDeps()
     const spec = runtime.definitions().find((definition) => definition.name === 'grep')
     const parameters = spec?.parameters as {
@@ -215,7 +215,7 @@ describe('grep', () => {
     expect(gate.requests).toHaveLength(1)
   })
 
-  test('有效调用照旧只经过既有权限判定一次（D64 只改错误文案）', async () => {
+  test('有效调用照旧只经过既有权限判定一次（不因错误文案调整而跳过或重复）', async () => {
     const { runtime, gate } = makeToolDeps()
 
     const result = await runtime.invoke({ id: 'c1', name: 'grep', args: { pattern: 'x' } }, {})
@@ -275,7 +275,7 @@ describe('glob', () => {
     expect(sandbox.matches).toEqual([])
   })
 
-  test('描述与 U129 默认放行一致：工作区外路径也可直接指定', () => {
+  test('描述与默认放行策略一致：工作区外路径也可直接指定', () => {
     const { runtime } = makeToolDeps()
     const parameters = runtime.definitions().find(definition => definition.name === 'glob')?.parameters as {
       properties?: Record<string, { description?: string }>
@@ -333,7 +333,7 @@ describe('ls', () => {
   })
 
   test('沙箱失败（目录不存在 / 是文件）→ ok:false ＋ 沙箱那句**逐字**回填（列目录归文件类）', async () => {
-    // `ls` 与 `grep` / `glob` 同在这个文件里，但**归文件类**（U83 · D41 只碰读 / 写 /
+    // `ls` 与 `grep` / `glob` 同在这个文件里，但**归文件类**（此前文件工具错误去重只覆盖读 / 写 /
     // 列目录 / 编辑）：沙箱那句 `列目录失败（path）：目录不存在` 已是一整句 ⇒ 原样回填。
     // ⚠️ 上面搜索那两支**不在本单的边界内**，它们的措辞一个字不动。
     const reason = '列目录失败（/w/no-such）：目录不存在'
@@ -359,7 +359,7 @@ describe('ls', () => {
     expect(sandbox.lists).toEqual([])
   })
 
-  test('描述与 U129 默认放行一致：工作区外路径也可直接指定', () => {
+  test('描述与默认放行策略一致：工作区外路径也可直接指定', () => {
     const { runtime } = makeToolDeps()
     const parameters = runtime.definitions().find(definition => definition.name === 'ls')?.parameters as {
       properties?: Record<string, { description?: string }>

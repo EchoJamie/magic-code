@@ -49,7 +49,7 @@ function refs(stage: Stage): readonly DraftRef[] {
 
 /**
  * 草稿上一处引用**是不是工作区外那份只读附件**——只有文件 / 图片那两支带这一位
- * （U37 起 `DraftRef` 是判别联合，见其类型注）。
+ * （`DraftRef` 为判别联合，见其类型注）。
  */
 function externalOf(ref: DraftRef | undefined): boolean | undefined {
   return ref !== undefined && (ref.kind === 'file' || ref.kind === 'image') ? ref.external === true : undefined

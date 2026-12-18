@@ -61,7 +61,7 @@ export type AssembleContextInput = {
   /** 每轮动态运行态尾块——只拼在出站消息最末尾（不进静态 system、不落记录）。 */
   readonly dynamicTail?: string | undefined
   /**
-   * 当前模型的输入预算（token）——给了就在装配完成后核对（的装配兜底）：
+   * 当前模型的输入预算（token）——给了就在装配完成后核对（装配兜底）：
    * 超了先折叠较早的工具结果，再裁最早的完整交互；仍超就拒绝发送，不把超限交给供应商。
    */
   readonly budget?: number | undefined
@@ -148,12 +148,12 @@ export async function assembleContext(
     await appendMaterialsThrough(entry.id - 1)
 
     if (entry.kind === 'user') {
-      // **材料随用户消息一起摆，且**在原位**（U36）——每一处引用在它被说出来的那个位置
+      // **材料随用户消息一起摆，且**在原位**——每一处引用在它被说出来的那个位置
       // 展开（正文一个字不剥、前后文字照旧指向各自的对象）。
       //
       // 两种载荷两形（见 `UserPayload`）：
-      // - `refs`（U36）——带位置，按位置展开（`inlineOf`）；
-      // - `skills`（U33 旧形）——没有位置，照旧统一摆在正文之前（旧记录按原样重放，
+      // - `refs`——带位置，按位置展开（`inlineOf`）；
+      // - `skills`（旧形）——没有位置，照旧统一摆在正文之前（旧记录按原样重放，
       //   不替它编一个插入点）。
       //
       // 两半都取自**这一条条目**（话在正文、材料在载荷），故重放时逐字复原模型当时看到
@@ -176,7 +176,7 @@ export async function assembleContext(
     }
 
     if (entry.kind === 'assistant') {
-      // 载荷里那份思考（U41 · `AssistantPayload`）——没有就没有
+      // 载荷里那份思考（`AssistantPayload`）——没有就没有
       const toolCalls: ToolCall[] = []
       const toolMessages: ModelMessage[] = []
 
@@ -249,7 +249,7 @@ export async function assembleContext(
         role: 'assistant',
         content: await rawTextOf(entry.content, input.records),
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
-        // **该次答复的思考**（U41）——载荷里留着就带回去（供应商要求回传时用得上，
+        // **该次答复的思考**——载荷里留着就带回去（供应商要求回传时用得上，
         // 送不送由模型域的适配决定）。不在条目里就一个字不加（旧记录照读）
         ...(reasoningPayloadOf(entry) ?? {}),
       })
@@ -346,7 +346,7 @@ function appendDynamicTail(
 }
 
 /**
- * 装配的预算兜底（D74）——请求发出之前核对，不把「超限」交给供应商当唯一防线。
+ * 装配的预算兜底——请求发出之前核对，不把「超限」交给供应商当唯一防线。
  *
  * 次序：折叠较早的、成功的、大的工具结果（原文位置写进占位）→ 裁最早的完整交互（至少留
  * 最后一段，并把裁掉的事实写进系统提示）→ 仍超就拒绝发送。压缩是主路径，这里只保证
@@ -488,7 +488,7 @@ function toolResultPayloadOf(payload: EntryPayload | undefined): ToolResultPaylo
 }
 
 /**
- * 用户条目的载荷 → **这一条是不是内核自己投的**（U70 · `UserPayload.notice`）。
+ * 用户条目的载荷 → **这一条是不是内核自己投的**（`UserPayload.notice`）。
  *
  * 判据只有 `=== true` 一种写法（契约那一位就是这么定的：写 `false` 是「说了但没带」的
  * 两种说法并存）。读它的两处都只为一件——**别把内核的话安到用户嘴里**：
@@ -499,7 +499,7 @@ export function noticeOf(payload: EntryPayload | undefined): boolean {
 }
 
 /**
- * 用户条目的载荷 → 技能材料（U33）——**只认三件齐全的**（名字 / 来源 / 正文）。
+ * 用户条目的载荷 → 技能材料——**只认三件齐全的**（名字 / 来源 / 正文）。
  *
  * 缺一件的那条**不当作材料**（当作没有）：它进不了模型眼前这件事，比多送半条要好——
  * 半条材料会让模型按一份内核都没看全的东西干活（同发现那一步「读不懂的不生效」）。
@@ -527,10 +527,10 @@ export function userPayloadOf(payload: EntryPayload | undefined): readonly UsedS
 }
 
 /**
- * 用户条目的载荷 → 引用表（U36）——**只认该支那几件齐全的**（位置 / 标记 / 来源，外加各支
+ * 用户条目的载荷 → 引用表——**只认该支那几件齐全的**（位置 / 标记 / 来源，外加各支
  * 自己的内容那几格：图片要 `mime` ＋ `blob`）。
  *
- * ⚠️ **`text` 是选配**（U63）：文件 / 目录 / 技能的送达方式改成了「模型按需自读」，
+ * ⚠️ **`text` 是选配**：文件 / 目录 / 技能的送达方式改成了「模型按需自读」，
  * 新记录里没有这一格（正文由模型自己取，落在工具条目里）；旧记录与工作区外那份只读附件
  * 带着它。**认条目时不拿它当齐全的判据**——否则新记录会被整条丢掉（比多送半条更坏）。
  *
@@ -556,7 +556,7 @@ export function refsPayloadOf(payload: EntryPayload | undefined): readonly Input
 
     const label = typeof item['label'] === 'string' ? item['label'] : ''
 
-    // **图片这一支先认**（U37）：它的内容那几格与别支不同（`mime` / `blob` 而不是 `text`），
+    // **图片这一支先认**：它的内容那几格与别支不同（`mime` / `blob` 而不是 `text`），
     // 故不能走下面「先要 `text` 字符串」那道公共闸——那会把每一张图都判成缺件丢掉
     if (item['kind'] === 'image') {
       const name = item['name']
@@ -578,7 +578,7 @@ export function refsPayloadOf(payload: EntryPayload | undefined): readonly Input
       continue
     }
 
-    // **正文是选配**（U63）——文件 / 目录 / 技能的送达方式改成了「模型按需自读」，
+    // **正文是选配**——文件 / 目录 / 技能的送达方式改成了「模型按需自读」，
     // 新记录里**没有这一格**（正文由模型自己取，落在工具条目里）。有它的是旧记录
     // （引用即进那一版）与工作区外那份只读附件——装配据「有没有正文」分两条路读
     // （见 `inlineOf`）。
@@ -636,7 +636,7 @@ export function refsPayloadOf(payload: EntryPayload | undefined): readonly Input
 }
 
 /**
- * **正文 ＋ 引用处的材料**——材料**展开在它被说出来的那个位置**（U36）。
+ * **正文 ＋ 引用处的材料**——材料**展开在它被说出来的那个位置**。
  *
  * 三条分寸：
  * - **正文一个字不剥**：`/review`、`@src/login.ts` 照旧留在句子里——前后文字指向哪件事
@@ -646,7 +646,7 @@ export function refsPayloadOf(payload: EntryPayload | undefined): readonly Input
  * - **位置越界一律夹回**（手改过的旧记录 / 越界数据）：宁可把材料摆在末尾，也不把它丢掉
  *   或插到一段文字中间。
  *
- * ## 只有带正文的那几条才展开（U63）
+ * ## 只有带正文的那几条才展开
  *
  * **自读那一版没有 `text`**——文件 / 目录 / 技能的送达方式改成了「模型按需自读」，
  * 正文不随请求展开：那几处**一个字都不加**，引用就留在正文里它原来的位置，模型据它
@@ -677,7 +677,7 @@ export function inlineOf(text: string, refs: readonly TextRefEntry[]): string {
 }
 
 /**
- * 一条 `user` 条目的正文 → **模型要收的那一份**（U37）——文字与图片**按用户排的次序**排开。
+ * 一条 `user` 条目的正文 → **模型要收的那一份**——文字与图片**按用户排的次序**排开。
  *
  * ## 什么时候是字符串、什么时候是部件串
  *
@@ -694,7 +694,7 @@ export function inlineOf(text: string, refs: readonly TextRefEntry[]): string {
  * 而不是它自己查出来的东西（同文件 / 技能那两处的抬头由头）；收尾那一道是**边界**——
  * 长材料之后接着的文字若没有边界，会被读成材料的一部分。
  *
- * ⚠️ **抬头写的是那块上的名字**（`marker` ＝ `Image#N`），**不是文件名**（U62）：
+ * ⚠️ **抬头写的是那块上的名字**（`marker` ＝ `Image#N`），**不是文件名**：
  * 正文里那一处写的就是这个编号，抬头若换个名字说同一张图，模型手上就**成了两个名字**
  * ——而这一对抬头 / 收尾的全部用处正是「这一块配得上前文哪一处」。文件名仍在
  * （`（来源 …）` 那半句，和条目载荷里的 `name`），但它是**出处**，不是那份材料叫什么。
@@ -735,7 +735,7 @@ export async function userBodyOf(
       continue
     }
 
-    // **自读那一版**（U63）：没有正文＝不展开、也不动游标——与 `inlineOf` 同一条（见其注）
+    // **自读那一版**：没有正文＝不展开、也不动游标——与 `inlineOf` 同一条（见其注）
     const block = blockOf(ref)
     if (block === undefined) continue
 
@@ -774,7 +774,7 @@ function imageTailOf(ref: Extract<InputRefEntry, { kind: 'image' }>): string {
 }
 
 /**
- * 一处引用的材料块——**自读那一版没有正文，故没有块**（U63）。
+ * 一处引用的材料块——**自读那一版没有正文，故没有块**。
  *
  * 它同时是「展开 / 不展开」那条分岔的**唯一收窄处**：`text` 在契约上可选，
  * 在这儿判一次、窄一次，两条装配路（`inlineOf` / `userBodyOf`）都只拿判完的结果。
@@ -823,13 +823,13 @@ function materialBlockOf(ref: TextRefEntry, body: string): string {
 
 /**
 /**
- * 技能材料摆成块（**U33 旧形**——`UserPayload.skills`，无位置的那一份）。
+ * 技能材料摆成块（**旧形**——`UserPayload.skills`，无位置的那一份）。
  *
  * 抬头给三件：名字（模型要用它取引用）、来源（同名时靠它分得开）、以及一句
  * 「以下是一份技能说明」——**技能说明与读出来的数据是两种东西**（工单明写），
  * 抬头就是那条分界线：模型据此知道这是**别人写好的做法**，不是它自己查出来的事实。
  *
- * ⚠️ **U36 起新写入不走这里**：正文里带位置的引用走 `inlineOf`（材料展开在那一处，
+ * ⚠️ **新写入不走这里**：正文里带位置的引用走 `inlineOf`（材料展开在那一处，
  * 抬头另有一形）。本函数留着只为**旧记录照原样重放**——旧条目的载荷里没有位置，
  * 材料本来就是统一前置的，硬套新形式等于替它编一个插入点。
  */

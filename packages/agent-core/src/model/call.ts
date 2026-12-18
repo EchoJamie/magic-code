@@ -1,7 +1,7 @@
 /**
  * 一次模型调用的**域内形态**——流 / 聚合结果 / 端口。
  *
- * 请求与消息的形制**已归契约**（`@magic/contracts` · 端口内类型：`ModelRequest` ·
+ * 请求与消息的形制**已归契约**（`@magic/protocol` · 端口内类型：`ModelRequest` ·
  * `ModelMessage` · `ModelFinishReason` · `ModelResult` · `ModelUsage` · `ModelTraits` ·
  * `ToolCall`），本文件只补契约未载的**内容视图**（正文 / 思考 / 错误 / 中止）。
  *

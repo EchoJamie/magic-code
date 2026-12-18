@@ -78,7 +78,7 @@ function open(
   over: {
     readonly entries?: readonly ModelCatalogRow[]
     readonly current?: ModelSelectionRef | null
-    /** 「取网页用的模型」那一格（U78）——不给＝**还没配**（答复上不给这一位）。 */
+    /** 「取网页用的模型」那一格——不给＝**还没配**（答复上不给这一位）。 */
     readonly mcp?: EventDataOf['mcp.catalog']
     readonly web?: EventDataOf['web.state']
   } = {},
@@ -152,7 +152,7 @@ describe('`/config` · 开屏', () => {
     stage.type('/config ')
     stage.press(ENTER)
 
-    // ⚠️ 头一条是打 `/` 那一下的技能目录查询（U33：输入行候选要它）——与这一屏无关
+    // ⚠️ 头一条是打 `/` 那一下的技能目录查询（输入行候选要它）——与这一屏无关
     expect(stage.commands()).toEqual([{ type: 'skills.list' }, {"local":true,ref:expect.any(String),"refs":[],"text":"/config ","type":"input.submit"}, { type: 'model.list' }, { type: 'mcp.list' }, { type: 'web.list' }])
 
     // 来一份：还差几份 ⇒ **不开**（少问一份，那一格就只能写「还没问到」，而「一眼看全」
@@ -170,13 +170,13 @@ describe('`/config` · 开屏', () => {
       '模型与连接',
       '外部工具',
       '网页查询与搜索',
-      '状态行', // U112 加的那行（状态行可配）——排在末行那份账之前
+      '状态行', // 状态行可配项——排在末行那份账之前
       '动效图标', // 2026-12-04：「减少动效」换成功风格四档
       '本轮耗时',
       '数据目录与工作区根',
       '主题', // 2026-12-04：「主题配色」拆成主题 ＋ 明暗两行（六档循环裁掉）
       '明暗',
-      '语音输入', // D75 · 实验性功能那一组
+      '语音输入', // 实验性功能那一组
     ])
     expect(statusHintOf(stage)).toBe('')
   })
@@ -273,7 +273,7 @@ describe('`/config` · 筛', () => {
     expect(hintOf(stage)).toBe(`筛选「外」——接着打收窄，退格删一个字\n${HINT_PICKER_CONFIG}`)
     stage.press(BACKSPACE)
 
-    // 九项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
+    // 九项常态设置 ＋ 实验性功能那一组下的「语音输入」
     expect(labelsOf(stage)).toHaveLength(10)
     expect(hintOf(stage)).toBe(HINT_PICKER_CONFIG)
     expect(statusHintOf(stage)).toBe('') // 抽屉照旧开着
@@ -302,7 +302,7 @@ describe('`/config` · 筛', () => {
 
     // 再开一次 ⇒ 全表（开一屏就是一屏新，筛词不跟着活下来）
     open(stage)
-    // 九项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
+    // 九项常态设置 ＋ 实验性功能那一组下的「语音输入」
     expect(labelsOf(stage)).toHaveLength(10)
     expect(hintOf(stage)).toBe(HINT_PICKER_CONFIG)
   })
@@ -355,7 +355,7 @@ describe('`/config` · 选中即进那一屏', () => {
   test('「数据目录与工作区根」⇒ 自己那一屏：一块输出，报的是**没缩过的全路径**', () => {
     const stage = live()
     open(stage)
-    for (let step = 0; step < 6; step += 1) stage.press(DOWN) // 末行（U94 起是第 7 行）
+    for (let step = 0; step < 6; step += 1) stage.press(DOWN) // 末行（位于第 7 行）
     stage.press(ENTER)
 
     // 收屏（回输入行），记录区里留一块
@@ -373,7 +373,7 @@ describe('`/config` · 选中即进那一屏', () => {
     // 列表那一格报个数（一格里摆不下两条全路径），它自己那一屏逐条写全
     expect(valueOf(stage, '数据目录与工作区根')).toBe('~/.magic · 2 个根 · Enter 查看路径')
 
-    for (let step = 0; step < 6; step += 1) stage.press(DOWN) // 末行（U94 起是第 7 行）
+    for (let step = 0; step < 6; step += 1) stage.press(DOWN) // 末行（位于第 7 行）
     stage.press(ENTER)
     expect(pickerOf(stage)?.detail).toEqual([
       `  数据目录  ${DATA_DIR}`,
@@ -391,7 +391,7 @@ describe('`/config` · 选中即进那一屏', () => {
 
     stage.press(LEFT)
     expect(pickerOf(stage)).toEqual(expect.objectContaining({ source: 'config' }))
-    // 九项常态设置 ＋ 实验性功能那一组下的「语音输入」（D75）
+    // 九项常态设置 ＋ 实验性功能那一组下的「语音输入」
     expect(labelsOf(stage)).toHaveLength(10)
   })
 })
@@ -404,10 +404,10 @@ describe('`/config` · 那一格写什么（纯函数）', () => {
     paths,
     models: ENTRIES,
     current: CURRENT,
-    // 缺省＝**还没配**（U94 那一格；要验配上了的形就显式给一个）
+    // 缺省＝**还没配**（要验配上了的形就显式给一个）
     web: null,
     mcp: MCP,
-    // U112 新增的两项：状态行**没配过**（`undefined` ＝ 走默认那条）＋ 动效缺省星芒。
+    // 界面偏好两项：状态行**没配过**（`undefined` ＝ 走默认那条）＋ 动效缺省星芒。
     statusLine: undefined,
     spinnerStyle: 'starburst',
     filter: '',

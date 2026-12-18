@@ -5,7 +5,7 @@
  * 对外端口：**`ModelGateway`**（`stream(req, opts) → { events; result }`）。
  *
  * 域纪律（技术方案 · 代码治理）：
- * - **只依赖 `@magic/contracts`**（＋许可外部库：AI SDK）——域之间互不 import、域不认知外壳与装配；
+ * - **只依赖 `@magic/protocol`**（＋许可外部库：AI SDK）——域之间互不 import、域不认知外壳与装配；
  * - **供应商细节不出域**（防腐层）——端点常量 · 字段改写 · SDK chunk 形态皆封在域内；
  * - **key 永不入事件与记录**——只在装配层解析（`resolveApiKey`），产出的一切文本先过 `redactSecrets`；
  * - 不碰文件系统、不读配置文件（配置加载是  的活）。

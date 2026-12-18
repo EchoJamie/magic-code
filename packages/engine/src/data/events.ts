@@ -1,7 +1,7 @@
 /**
  * 事件——行 ↔ 形态（判据 1 · 落取回环 ＋ 判据 3 · 不落库清单）。
  *
- * 出处：技术方案 · 记录（记录 schema v0 · 事件）· `@magic/contracts` · `events`。
+ * 出处：技术方案 · 记录（记录 schema v0 · 事件）· `@magic/protocol` · `events`。
  *
  * 两件事：
  * 1. **信封逐字段落列**（`id` / `session` / `turn` / `at` / `kind` / `data`）——

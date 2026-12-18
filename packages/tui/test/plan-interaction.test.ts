@@ -587,7 +587,7 @@ describe('返修① · 辅助工具详情可查', () => {
 
     expect(quiet.has('UPDATE_DETAIL_ABC')).toBe(false)
 
-    // ⚠️ **U110 起「详情可查」在查看那一屏上**（内联恒折：`ctrl+o` 是开那一屏）
+    // ⚠️ **「详情可查」在查看那一屏上**（内联恒折：`ctrl+o` 是开那一屏）
     const shown = await showScreen(stage.shell.getView(), { columns: 100, rows: 40 })
 
     expect(shown.has('plan')).toBe(true)

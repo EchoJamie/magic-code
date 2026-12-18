@@ -217,7 +217,7 @@ export async function removeProvider(input: {
       if (Object.values(configuredModels ?? {}).some(mapping => mapping.provider === input.provider)) {
         return { ok: false, reason: '连接仍被 Default 或档位引用，请先更换或清除映射' }
       }
-      // 网页服务引用（U94）——同一把「不静默级联」的尺子：删掉那条连接，
+      // 网页服务引用——同一把「不静默级联」的尺子：删掉那条连接，
       // 两项网页工具会一起坏掉，而配置里还写着它。点名引用，交给用户先改。
       if ((raw['web'] as { provider?: unknown } | undefined)?.provider === input.provider) {
         return { ok: false, reason: '连接仍被网页查询与搜索引用，请先在 /web（或设置里的工具接入）更换或清除' }
@@ -283,7 +283,7 @@ export async function saveDefaultTier(input: { path: string; expectedStamp?: str
 }
 
 /**
- * 保存网页服务连接（U94）——`provider: null` ＝ 清除引用。
+ * 保存网页服务连接——`provider: null` ＝ 清除引用。
  *
  * **只动 `web` 这一段**：连接的密钥、模型映射、授权原样不碰。引用是否合格
  * （存在 / DeepSeek 官方 / 无自定义地址）由调用方的 `validate`（`parseConfig`）判——

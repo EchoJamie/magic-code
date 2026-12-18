@@ -66,7 +66,7 @@ export function reasoningFailure(
 /**
  * 校验完整的运行选择；档位解析与继承只在宿主入口完成。
  *
- * `selected.protocol` / `selected.endpoint` 是**历史记录里的诊断元数据**（D63）：不参与解析、
+ * `selected.protocol` / `selected.endpoint` 是**历史记录里的诊断元数据**：不参与解析、
  * 不与当前连接比对。来源一律按**当前配置**重新解析——换了协议、地址或支持提示之后，
  * 下一次请求照当前配置组装，不要求重新选择模型。进行中的请求由调用方在启动时固定来源。
  */

@@ -39,7 +39,7 @@ import {
 import type { RecordsStore } from '../data/index.ts'
 import { resolveModelChoice } from './agent-models.ts'
 import { cacheAccessFor } from './cache-access.ts'
-import { ConfigError, loadConfig, type LoadedConfig } from '../state/index.ts'
+import { ConfigError, loadConfig, type LoadedConfig } from './index.ts'
 import { createFileModelInfoCache } from './model-cache.ts'
 import { createModelsDevResource } from './models-dev-resource.ts'
 

@@ -16,7 +16,7 @@ import type {
   WorkCoordinationRequest,
 } from '@magic/protocol'
 import type { RecordsStore } from '../data/index.ts'
-import { createCollaborationActions } from './actions/work-coordination.ts'
+import { createCollaborationActions } from '../actions/work-coordination.ts'
 import type { EndKind } from './facts.ts'
 import { mergeMemberState } from './work-coordination-native.ts'
 

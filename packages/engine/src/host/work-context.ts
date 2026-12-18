@@ -33,12 +33,12 @@ import {
   type CodingOrInjection,
 } from '../coding-defaults.ts'
 import { loadConfig } from '../state/index.ts'
-import { resolveModelChoice } from './agent-models.ts'
-import { cacheAccessFor } from './cache-access.ts'
-import { createFileModelInfoCache } from './model-cache.ts'
-import { createModelsDevResource } from './models-dev-resource.ts'
-import { noModelAdvice, workspaceOf } from './observation.ts'
-import { normalizeDataDir } from './paths.ts'
+import { resolveModelChoice } from '../state/agent-models.ts'
+import { cacheAccessFor } from '../state/cache-access.ts'
+import { createFileModelInfoCache } from '../state/model-cache.ts'
+import { createModelsDevResource } from '../state/models-dev-resource.ts'
+import { noModelAdvice, workspaceOf } from '../state/observation.ts'
+import { normalizeDataDir } from '../state/paths.ts'
 
 export type TargetWorkspaceValidation =
   | { readonly ok: true; readonly resolvedPath: string; readonly gitRepo?: string }

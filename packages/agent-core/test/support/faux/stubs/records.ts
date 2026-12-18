@@ -30,7 +30,7 @@ export type FauxRecordsOptions = {
    * **在途扫描的答案**（`scanInFlight`，恢复 ①）——缺省「干净会话」（无在途、无中断的轮）。
    *
    * 桩**不自己算**这个答案：判据（有 `tool.call` 无 `tool.result`）归记录域
-   * （`@magic/data` 的 `scanForRecovery`）。要验处置的用例把答案**给定**——
+   * （`@magic/engine 数据层` 的 `scanForRecovery`）。要验处置的用例把答案**给定**——
    * 与「桩只满足签名、不发明行为」的底线一致（同 `sessions` 那一项）。
    */
   readonly scan?: RecoveryScan | ((session: SessionId) => RecoveryScan)
@@ -171,7 +171,7 @@ export function makeFauxRecords(options: FauxRecordsOptions = {}): FauxRecords {
         }
       })(),
 
-    // 倒序、有界读（U34）——语义照真实现（`before` 不含 · 按记录序交回 · 一次封顶）：
+    // 倒序、有界读——语义照真实现（`before` 不含 · 按记录序交回 · 一次封顶）：
     // 桩在「哪些条目算数」上不发一言（那是调用方的判据），只答「之前最近的 N 条是哪几条」
     readEntriesBack: (
       _sessionId: SessionId,

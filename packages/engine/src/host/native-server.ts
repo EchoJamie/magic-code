@@ -4,7 +4,7 @@ import {
   readMemorySource,
 } from './memory.ts'
 import { readSessionDisplayHistory } from '@magic/agent-core'
-import { normalizeDataDir } from './paths.ts'
+import { normalizeDataDir } from '../state/paths.ts'
 import { CLUSTER_DEFAULT_HOST, CLUSTER_DEFAULT_PORT, CONTROL_DIRECTORY_LIMIT, CONTROL_FRAME_BUDGET_BYTES } from '@magic/protocol'
 import { fitEntryToWire, fitEventToWire, wireBytesOf } from './wire-view.ts'
 import type { ClusterAction, ClusterNodeId, ClusterProjection, NativeProjection, NativeRequest, NativeResponse, NativeWork, NativeSession, QuestionAnswer, SessionManagement, SessionManagementResult, Entry, KernelEvent, ServiceIdentity, StopPhase, Wire } from '@magic/protocol'

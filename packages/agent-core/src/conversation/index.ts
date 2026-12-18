@@ -17,7 +17,7 @@
  *
  * **不出去**：提示词部件的读取面（`buildSystemPrompt` / `splitSystemPrompt` / `renderSection` …）·
  * Context 装配（`assembleContext`）· 主循环（`agentLoop`）· 条目落账（`./entries.ts`）。
- * 它们只在域内用（域外深链 `@magic/conversation/src/…` 由守护拦下）——**没出，就没承诺**：
+ * 它们只在域内用（域外深链 `@magic/agent-core 对话层/src/…` 由守护拦下）——**没出，就没承诺**：
  * 形态要改随时可改，不必当公开契约待。
  *
  * 域内引用一律相对路径；协议类型来自 `@magic/protocol`，进程内端口定义在 `../ports.ts`。

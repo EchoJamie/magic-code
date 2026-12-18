@@ -90,7 +90,7 @@ describe('工具自证', () => {
       }
 
       // 目标字：开机那块**字标**（100 列 ＝ 块字版，起手就印在屏上）。
-      // ⚠️ **换过一次取材**（U31 三轮）：原锚用的是起手那句空态引导语——那句已由用户定删
+      // ⚠️ **换过一次取材**：原锚用的是起手那句空态引导语——那句已由用户定删
       //    （没有动作价值，原型早已删掉）。字标是这一屏上现在**唯一**起手就有、又一定会被
       //    两轮真回话顶进存档区的东西 ⇒ 判据（「`wait` 只查可见屏」）一个字没变。
       const needle = '█▄ ▄█  ▄▀▀▄'
@@ -267,7 +267,7 @@ describe('常驻测试宿主的归属', () => {
 // 退回四条—— 每条都是首轮验收**实测踩出来的**真故障，各留一个回归
 // ═══════════════════════════════════════════════════════════════════════
 
-describe('-2 · 退回的四处回归', () => {
+describe('UI 驱动 · 退回的四处回归', () => {
   test('写一次就是一次：`until` 只等待，不重放（超时留档，不重发动作）', async () => {
     const session = await createUiSession({ artifacts, label: '回归-只写一次', turns: HELLO })
 
@@ -334,7 +334,7 @@ describe('-2 · 退回的四处回归', () => {
 // 看帧补正—— 光标显隐取样 ＋ 查看页翻帧
 // ═══════════════════════════════════════════════════════════════════════
 
-describe('-2 · 光标显隐与翻帧', () => {
+describe('UI 驱动 · 光标显隐与翻帧', () => {
 
   test('真应用那一趟：跑的时候光标**显示在编辑位置上**（不是藏着）', async () => {
     const session = await createUiSession({ artifacts, label: '回归-真应用光标', turns: HELLO })
@@ -516,9 +516,9 @@ describe('助手入口（常驻控制进程 · stdin ←→ stdout 逐行 JSON�
 // 断流退出与清场（P0）—— 「终端没了」与「控制端没了」各留一个回归
 // ═══════════════════════════════════════════════════════════════════════
 
-describe('D26 · 断流退出与清场', () => {
+describe('断流退出与清场', () => {
   test('终端被抽掉（关窗口）——应用**自己**退出，不是我们杀的', async () => {
-    const session = await createUiSession({ artifacts, label: 'D26-抽掉终端', turns: [] })
+    const session = await createUiSession({ artifacts, label: '断流-抽掉终端', turns: [] })
     let report: Awaited<ReturnType<typeof session.close>> | undefined
 
     try {
@@ -548,7 +548,7 @@ describe('D26 · 断流退出与清场', () => {
 
     try {
       const lines = readerOf(serve.stdout)
-      const started = await call(serve, lines, { id: 1, cmd: 'start', label: 'D26-重入', turns: [] })
+      const started = await call(serve, lines, { id: 1, cmd: 'start', label: '断流-重入', turns: [] })
       expect(started['ok']).toBe(true)
       const runDir = started['runDir'] as string
 
@@ -588,7 +588,7 @@ describe('D26 · 断流退出与清场', () => {
 
     try {
       const lines = readerOf(serve.stdout)
-      const started = await call(serve, lines, { id: 1, cmd: 'start', label: 'D26-断管', turns: [] })
+      const started = await call(serve, lines, { id: 1, cmd: 'start', label: '断流-断管', turns: [] })
       expect(started['ok']).toBe(true)
       const pid = started['pid'] as number
 
@@ -602,7 +602,7 @@ describe('D26 · 断流退出与清场', () => {
       await Bun.sleep(100)
       // 收尾**已经开始**了：这一条不该再被受理——受理了就会晚于 `closeAll` 落地，
       // 而 `start` 会在那之后建起一个**没人再收**的会话（这条链已经不在收尾的视野里）
-      serve.stdin.write(`${JSON.stringify({ id: 3, cmd: 'start', label: 'D26-晚到' })}\n`)
+      serve.stdin.write(`${JSON.stringify({ id: 3, cmd: 'start', label: '断流-晚到' })}\n`)
       serve.stdin.flush()
 
       const code = await Promise.race([serve.exited, Bun.sleep(15_000).then(() => 'stuck')])
@@ -610,7 +610,7 @@ describe('D26 · 断流退出与清场', () => {
       expect(code).toBe(0)
       expect(() => process.kill(pid, 0)).toThrow()
       // 产物根下只有最初那一个现场——「晚到」那条一个目录都没留下
-      expect(readdirSync(join(dir, 'runs')).filter((name) => name.includes('D26-晚到'))).toEqual([])
+      expect(readdirSync(join(dir, 'runs')).filter((name) => name.includes('断流-晚到'))).toEqual([])
     } finally {
       serve.kill()
       await serve.exited.catch(() => {})

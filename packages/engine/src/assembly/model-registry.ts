@@ -27,8 +27,8 @@ import {
 import type { CodingOrInjection } from '../coding-defaults.ts'
 import { readSessionSummary, type RecordsStore } from '../data/index.ts'
 import { loadConfig, loadPreferences, type LoadedConfig } from '../state/index.ts'
-import { resolveModelChoice, validateSelection } from '../host/agent-models.ts'
-import { modelCatalog, providerCatalog, providerRemovedNote, type ModelCatalogReader } from '../host/observation.ts'
+import { resolveModelChoice, validateSelection } from '../state/agent-models.ts'
+import { modelCatalog, providerCatalog, providerRemovedNote, type ModelCatalogReader } from '../state/observation.ts'
 import { createModelConfiguration } from './agent-assembly/model-configuration.ts'
 import type { AgentSession } from './agent-assembly/session.ts'
 

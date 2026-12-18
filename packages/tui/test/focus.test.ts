@@ -25,7 +25,7 @@ function gate() {
   }
 }
 
-describe('语音那一下轻点的焦点准入（D75）', () => {
+describe('语音那一下轻点的焦点准入', () => {
   test('焦点未知时不触发——终端一次都没报过，就说不上是哪一屏', () => {
     const one = gate()
     expect(one.focus.focus()).toBe('unknown')

@@ -1,5 +1,5 @@
 /**
- * `@magic/mcp` —— **MCP 客户端适配器**。
+ * `@magic/agent-core MCP` —— **MCP 客户端适配器**。
  *
  * 本包**不是域**：它实现契约里的连接端口（`McpConnection`），把客户端藏在适配器之后。
  * 协议取官方 SDK；stdio 工具启动复用 execution 的登记后放行边界。
@@ -27,7 +27,7 @@
  * ④ 两条连接实现（用例与探针直接用得上）。
  *
  * **不出去的**：SDK 的类型与实例 · 传输细节 · 编解码 · 装配与工具域的接线
- * （工具定义在 `@magic/tools` 的 `defineMcpTools` 里合成——本包只管「连接」这一件事）。
+ * （工具定义在 `@magic/coding 工具层` 的 `defineMcpTools` 里合成——本包只管「连接」这一件事）。
  */
 
 import type { McpServerConfig } from '@magic/protocol'

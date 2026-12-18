@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createModelGateway, type EventStamper, type ModelGateway } from '@magic/agent-core'
 import type { InputRef, KernelEvent } from '@magic/protocol'
-import { attachShell, type ShellHandle } from './support/faux.ts'
+import { attachShell, type ShellHandle } from '@magic/faux'
 import { makeStage, readDatabase } from './support/stage.ts'
 
 describe('图片身份去重与模型失败留痕审计', () => {

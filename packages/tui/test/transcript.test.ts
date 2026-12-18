@@ -43,7 +43,7 @@ const topOf = (one: ScreenState): string => textOfLines([one.top >= 0 ? line(Str
 /** 造一条记录行（只造这一段用得着的那三形）。 */
 const userRow = (at: number, text: string): LogRow => ({ kind: 'user', key: `u${at}`, text, echoed: false })
 
-/** 带图的那一条交代（U110 那两条动作的主语就是它）。 */
+/** 带图的那一条交代（查看屏图片动作的主语就是它）。 */
 const imageOf = (n: number): UserImage => ({
   marker: `Image#${n}`,
   name: `第${n}张.png`,
@@ -61,7 +61,7 @@ const userWithImages = (at: number, text: string, images: readonly UserImage[]):
   images,
 })
 const assistantRow = (at: number, text: string): LogRow => ({ kind: 'assistant', key: `a${at}`, text })
-// 思考行 U112 起带它自己那一段的计时三格——这一层（查看那一屏）不看它们，
+// 思考行带它自己那一段的计时三格——这一层（查看那一屏）不看它们，
 // 给一个「已经收梢、没有起点」的形就够（与 `applyResume` 重放出来那一段同形）
 const thinkingRow = (at: number, text: string): LogRow => ({
   kind: 'thinking',
@@ -352,7 +352,7 @@ describe('一帧长什么样', () => {
   })
 })
 
-// ══ ⑥ 材料：选中与两条动作（U110 · 追加）═════════════════════════════
+// ══ ⑥ 材料：选中与两条动作（追加）═════════════════════════════
 
 describe('材料那一行', () => {
   /** 两条交代，头一条带两张图、第二条不带——材料行落位与「哪一条是主语」都看它。 */

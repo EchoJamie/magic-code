@@ -203,7 +203,7 @@ test.each([
   { content: '', reasoning_content: '只有思考', finish: 'stop' },
   { content: '  ', reasoning_content: '', finish: 'stop' },
   { content: '半截答案', reasoning_content: '思考', finish: 'length' },
-])('D56 · 空正文或未完整结束均不交付提炼答案：%j', async sample => {
+])('空正文或未完整结束均不交付提炼答案：%j', async sample => {
   const { fetch } = capture(() => sse(
     chunk('提炼型号', { choices: [{ index: 0, delta: { role: 'assistant', content: sample.content, reasoning_content: sample.reasoning_content } }] }),
     chunk('提炼型号', { choices: [{ index: 0, delta: {}, finish_reason: sample.finish }] }),

@@ -370,7 +370,7 @@ describe('exec 的 description：必填，最多 50 字', () => {
   })
 })
 
-describe('D58 · 无效调用不产生授权与执行', () => {
+describe('无效调用不产生授权与执行', () => {
   test('错误字段、参数形态、类型和组合均直接回填失败，原始调用与结果配对', async () => {
     const cases = [
       ['exec', { cmd: 'echo wrong' }], ['exec', {}], ['exec', { command: '  ' }], ['exec', { command: 1 }],

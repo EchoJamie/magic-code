@@ -13,7 +13,7 @@
  * 纪律：
  * - **消息是纯数据**——`send` / `publish` 投递前经 `assertSerializable` 校验（见 `serializable.ts`），
  *   不是纯数据就抛，**不投递**；
- * - 消息形态**不在本包另立**——`Command` / `KernelEvent` 以契约（`@magic/contracts`）为准；
+ * - 消息形态**不在本包另立**——`Command` / `KernelEvent` 以契约（`@magic/protocol`）为准；
  * - 订阅方抛错照常上抛（不吞——吞错掩盖缺陷）；投递按订阅快照，投递中的增退订不影响本轮。
  */
 

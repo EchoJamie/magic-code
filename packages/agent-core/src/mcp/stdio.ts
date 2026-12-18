@@ -30,7 +30,7 @@ export type StdioConnectionOptions = {
   readonly environment?: Readonly<Record<string, string>>
   readonly cwd?: string
   readonly signal?: AbortSignal
-  /** 起进程的端口——由装配注入（见 `@magic/contracts` 的 `ProcessPort`）。 */
+  /** 起进程的端口——由装配注入（见 `@magic/protocol` 的 `ProcessPort`）。 */
   readonly process: import('../ports.ts').ProcessPort
 
   readonly server: string

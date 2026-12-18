@@ -315,7 +315,7 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
     expect(fresh).toBeGreaterThan(Math.max(...oldIds))
 
     // 会话表不重复、列表照旧
-    // **原锚**：`[{ id, at }]`（摘要当时的全部字段）；**为何变**：U26 加了 `workspace`
+    // **原锚**：`[{ id, at }]`（摘要当时的全部字段）；现已包含 `workspace`
     // ——续写那一次**碰不到它**（`ON CONFLICT DO NOTHING`），故重开仍是首写锚下的那一组；
     // **新锚**：同一条规格（不重复 · 行原样），**全等照旧**。
     expect(await secondRun.listSessions()).toEqual([

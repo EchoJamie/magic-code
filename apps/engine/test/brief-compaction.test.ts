@@ -11,7 +11,7 @@ import {
 import { createCodingToolExtension, createSandbox, createWorkspaceService, defineToolsetV1 } from '@magic/coding'
 import { createRecordsStore, createStamper } from '@magic/engine'
 import type { KernelEvent } from '@magic/protocol'
-import { createFauxGateway, type FauxTurn } from './support/faux.ts'
+import { createFauxGateway, type FauxTurn } from '@magic/faux'
 import { removeDir, tempDir } from './support/stage.ts'
 
 function continuationTurn(request: ModelRequest): FauxTurn {

@@ -298,13 +298,13 @@ describe('归一 · 思考与工具调用', () => {
       ]),
     )
 
-    // `rawArgs` 是 的：判据一并**收紧**——坏在哪一串要拿得出来
+    // `rawArgs` 判据同步收紧——坏在哪一串要拿得出来
     expect(result.toolCalls).toEqual([
       { id: 'call-x', name: 'exec', args: {}, invalid: true, rawArgs: '{"command": ' },
     ])
   })
 
-  test('「没给参数」与「给了但不成形」分得开（缺陷 D42）', async () => {
+  test('「没给参数」与「给了但不成形」分得开', async () => {
     const { result } = await drain(
       normalize([
         { type: 'start' },
@@ -429,7 +429,7 @@ describe('归一 · 错误与中断', () => {
 
     expect(events).toHaveLength(3)
     expect(events[0]?.kind).toBe('model.call.start')
-    // `model` 是 的：这一条要**自己就答完「哪个模型出的错」**
+    // 这一条要**自己就答完「哪个模型出的错」**（带上 `model` 字段）
     expect(payloads(events.slice(2))).toEqual([
       {
         kind: 'model.error',
@@ -1205,9 +1205,9 @@ describe('思考的工具往返', () => {
   })
 
   /**
-   * **D45 那一形**（U95）：要求回传的那一家，**这一条助手消息没有思考** ⇒ 补上一句说明。
+   * **无思考占位的形态**：要求回传的那一家，**这一条助手消息没有思考** ⇒ 补上一句说明。
    *
-   * 「没有」不是「丢了」——模型那一轮真没产出思考（`reasoningTokens: 0`，U92 查穿的），
+   * 「没有」不是「丢了」——模型那一轮真没产出思考（`reasoningTokens: 0`），
    * 载荷按契约整个键不写，回传时自然拿不出来；而 DeepSeek 只认末尾那个助手回合带着它。
    * 故补一位**非空**的说明（空串会被 SDK 整键丢掉，等于没补）。
    *
@@ -1255,7 +1255,7 @@ describe('思考的工具往返', () => {
 
 describe('假端点回环 · 流式事件序列', () => {
   /**
-   * D10 · 第 1 样——状态行 `12.4k/200k` 的**分母**：条目配置声明了窗长，就**随用量一起到**
+   * 第 1 样——状态行 `12.4k/200k` 的**分母**：条目配置声明了窗长，就**随用量一起到**
    * （同一次调用、同一刻）；没声明，这一位**就不在**（拿不到就不显示，不编）。
    */
   test('窗长随用量一起出来——条目声明了才有（分母跟着分子走）', async () => {
@@ -1298,7 +1298,7 @@ describe('假端点回环 · 流式事件序列', () => {
       silent.stream({  messages: [{ role: 'user', content: '嗨' }] }),
     )
     const usage = withoutWindow.events.find((event) => event.kind === 'model.usage')
-    // **U41 改锚**：这一位以前「只有条目声明了才有」；现在说的是**有效容量**——
+    // **有效容量语义**：这一位以前「只有条目声明了才有」；现在说的是**有效容量**——
     // 用户声明 → 该家适配的缺项补充 → 未知（设计：「替换当前『内置表只供界面、事件容量
     // 只认配置』的分叉」「输入上限、预留输出与所显示分母须同口径」）。
     // MiniMax-M3 有官方窗长（该家适配的补充表），故**没声明也带着它**。
@@ -1800,7 +1800,7 @@ describe('端口形态', () => {
   })
 
   test('消费者按契约端口取用——只见 stream(req, opts) → { events; result }', () => {
-    // 类型层面：`createModelGateway` 的返回可赋给契约端口（`@magic/contracts` 的 `ModelGateway`）
+    // 类型层面：`createModelGateway` 的返回可赋给契约端口（`@magic/protocol` 的 `ModelGateway`）
     const gateway = createModelGateway({ model: MINIMAX_MODEL, providerId: 'minimax', config: CONFIG, apiKey: 'k', env: {}, stamper: testStamper() })
     const stream = gateway.stream(
       {  messages: [{ role: 'user', content: '嗨' }] },
@@ -1846,7 +1846,7 @@ describe('消息装配', () => {
 })
 
 // ═══════════════════════════════════════════════════════════════════════
-// 八 · 图片输入（U37）——**真请求体里的那些字节**
+// 八 · 图片输入——**真请求体里的那些字节**
 // ═══════════════════════════════════════════════════════════════════════
 
 /**

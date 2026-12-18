@@ -8,7 +8,7 @@ import {
   readEngineState,
   writeEngineState,
 } from './engine-state.ts'
-import { normalizeDataDir, runPathsOf } from './paths.ts'
+import { normalizeDataDir, runPathsOf } from '../state/paths.ts'
 import { softwareSource } from './runtime-launch.ts'
 import { linkOf, socketHandlers } from './wire.ts'
 import { readRuns, writeRuns } from './run-store.ts'

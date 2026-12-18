@@ -1,7 +1,7 @@
 /**
  * 条目——行 ↔ 形态（判据 1 · 落取回环）。
  *
- * 出处：技术方案 · 记录（记录 schema v0 · 条目）· `@magic/contracts` · `entries`。
+ * 出处：技术方案 · 记录（记录 schema v0 · 条目）· `@magic/protocol` · `entries`。
  *
  * 写入侧保留运行时硬闸 `assertEntryShape`（校验 SQLite 入库形态与外部 JSON），
  * 读取侧提供 `isToolCallEntry` / `isToolResultEntry` 运行时守卫校验库内历史行。
@@ -54,15 +54,12 @@ export type ToolResultEntry = Entry & {
  * | --- | --- |
  * | `tool-call` | **必须有** `{ id, name, args }` |
  * | `tool-result` | **必须有** `{ ok, output }` |
- * | `user` | **可有**（随这次交代送出去的技能材料；：带位置的引用；：说话人的标记 `notice`）；不带＝纯文本交代 |
+ * | `user` | **可有**（随交代送出的技能材料、带位置的引用、系统通知标记 `notice`）；不带＝纯文本交代 |
  * | `assistant` | **可有**（供应商要求回传的那份思考）——`{ reasoning, reasoningState? }` |
  * | 其余（`summary`） | **必须没有** |
  *
- * ⚠️ **`assistant` 那一格是 的**：了「思考进载荷」这条写入路径，而这张表
- * 还写着「其余必须没有」——于是**真实供应商第一次返回思考**时，那一轮的回复在收尾落账
- * 那一步当场抛掉（模型回完了，话却没落下来）。**由头是成立的**（那份思考是重放真源：
- * DeepSeek 带 tools 时不回传就 400），错的是这张表没跟上。
- * **开的只是一格，不是把门拆了**——别的形状照拒（见 `isAssistantPayload`）。
+ * ⚠️ **`assistant` 那一格允许附带思考载荷**：用于持久化「思考进载荷」，以便在
+ * 供应商带 tools 要求回传思考时完整重放；其余非预期字段仍照拒（见 `isAssistantPayload`）。
  *
  * **`user` 那一格是「只增不改」的落点**：加它之前落在库里的条目一条都不动
  * （没有载荷的 `user` 条目照读照认），而**没有材料的交代照样不带载荷**——
@@ -104,7 +101,7 @@ export function assertEntryShape(entry: NewEntry): void {
   if (entry.kind === 'tool-result') {
     if (!isToolResultPayload(entry.payload)) {
       throw new Error(
-        'tool-result 条目的载荷须为 { ok, output }（可选 { plan }——U34：更新笔记那件工具的计划载荷，' +
+        'tool-result 条目的载荷须为 { ok, output }（可选 { plan }：更新计划工具的载荷，' +
           '有值＝当前计划、null＝清空）——它是重放真源，不可省',
       )
     }
@@ -115,12 +112,10 @@ export function assertEntryShape(entry: NewEntry): void {
     if (entry.payload !== undefined && !isUserPayload(entry.payload)) {
       throw new Error(
         'user 条目的载荷只装这次交代带出去的材料——两形：`{ refs: [{ kind, at, marker, source, ' +
-          'label }] }`（U36：带位置的那一份；U37 另加图片那一支 `{ kind: "image", name, ' +
-          'mime, blob }`——它没有 text，内容是字节；U63 起文件 / 目录 / 技能的 `text` 也是选配：' +
-          '送达方式改成「模型按需自读」，正文由模型自己取）或 `{ skills: [{ name, source, label, ' +
-          'text }] }`（U33 旧形：无位置）；另可带 `notice: true`（U70：这一条是**内核自己' +
-          '投的**，不是用户说的——当前只有「后台命令跑完了」那一件）。别的东西没有位置' +
-          '（技术方案 · 记录 · 条目：载荷是重放真源，不是杂物抽屉）',
+          'label }] }`（带位置引用；图片分支 `{ kind: "image", name, mime, blob }` 不带 text，' +
+          '内容是字节；文件 / 目录 / 技能因由模型按需自读，text 为可选）或 `{ skills: [{ name, ' +
+          'source, label, text }] }`（旧形：无位置）；另可带 `notice: true`（内核自动投递的' +
+          '通知，当前用于后台命令结束通知）。别的东西没有位置（载荷是重放真源，不是杂物抽屉）',
       )
     }
     return
@@ -206,7 +201,7 @@ function isToolResultPayload(payload: unknown): payload is ToolResultPayload {
   if (!isRecord(payload)) return false
   if (typeof payload['ok'] !== 'boolean' || !isContent(payload['output'])) return false
 
-  // 计划更新那一位（U34）——**只增不改的兼容位**：给了就得是那一份（或 `null` ＝ 清空），
+  // 计划更新那一位——**只增不改的兼容位**：给了就得是那一份（或 `null` ＝ 清空），
   // 没给照旧什么都不多。与 `user` 条目那条硬闸同一个姿势：**放行两种形状，不是放行一切形状**
   // （计划笔记是模型据以接着干活的那份，形状坏了读侧就只能猜）。
   if (payload['background'] !== undefined && !isBackgroundResult(payload['background'])) return false
@@ -219,7 +214,7 @@ function isToolResultPayload(payload: unknown): payload is ToolResultPayload {
 }
 
 /**
- * 计划笔记的形状（U34 · **U90 加 `goal`**）——目标（可选）＋ 步骤（文字 ＋ 三格状态之一）
+ * 计划笔记的形状（含可选 `goal`）——目标（可选）＋ 步骤（文字 ＋ 三格状态之一）
  * ＋ 辅助笔记（字符串）。
  *
  * **只查结构，不查内容**：不查字数、不查步数、不查「是不是只有一个进行中」、不查模板
@@ -227,7 +222,7 @@ function isToolResultPayload(payload: unknown): payload is ToolResultPayload {
  *
  * ⚠️ **`goal` 是可选位**（不是「必须有、可以是空串」）：**缺在场与在场是两件事**——
  * 前者＝没有目标（清单上那一行不出现），后者＝有一句目标。因此这里放行**两种**形状，
- * 与 `plan` 那一位同一姿势（只增不改的兼容位：U90 之前写下的笔记里压根没有这个键）。
+ * 与 `plan` 那一位同一姿势（只增不改的兼容位：旧笔记记录中可能不含这个键）。
  */
 function isPlanNote(value: unknown): value is PlanNote {
   if (!isRecord(value)) return false
@@ -270,7 +265,7 @@ function isContent(value: unknown): value is Content {
 }
 
 /**
- * `user` 条目的载荷（U33 · U36）——**只认那两形**：`{ refs: [...] }` 与 `{ skills: [...] }`。
+ * `user` 条目的载荷——**只认那两形**：`{ refs: [...] }` 与 `{ skills: [...] }`。
  *
  * 两条判据，缺一不可：
  * - **只许这两个键**（可以只来一个，也可以两个都在）——载荷凭空多出别的键（比如把工具条目的
@@ -282,9 +277,9 @@ function isContent(value: unknown): value is Content {
  *
  * ## 两形的分工（为什么不是一种）
  *
- * - `refs`（**U36 起**）：带位置（`at` ＋ `marker`）、有序——正文里那一处处引用，
+ * - `refs`：带位置（`at` ＋ `marker`）、有序——正文里那一处处引用，
  *   每一处连同**它的身份与实际交付内容**；
- * - `skills`（U33 旧形）：**按绑定时序、没有位置**。旧记录照读；旧调用方
+ * - `skills`（旧形）：**按绑定时序、没有位置**。旧记录照读；旧调用方
  *   （无人值守脚本的 `{ skills }`）递进来的那一份也照旧落在这儿——**不替它编一个 `at`**。
  */
 function isUserPayload(payload: unknown): payload is UserPayload {
@@ -299,14 +294,14 @@ function isUserPayload(payload: unknown): payload is UserPayload {
   const refs = payload['refs']
   if (refs !== undefined && !isInputRefs(refs)) return false
 
-  // `notice`（U70）——**说话人**的标记（内核自己投的那一条：后台命令结束）。
+  // `notice`——**说话人**的标记（内核自己投的那一条：后台命令结束）。
   // 只有 `true` 这一种写法：写 `false` 是「说了但没带」的两种说法并存，同 `ToolResultPayload`
   // 那里 `notExecuted` 的口径（「没这一位」本身就是一条信息）。
   const background = payload['background']
   if (background !== undefined && (payload['notice'] !== true || !isBackgroundChange(background))) return false
   const notice = payload['notice']
   if (notice !== undefined && notice !== true) return false
-  // `handoff`（D74）——**说话人**的标记：这一条是压缩交接材料，不是用户交代。
+  // `handoff`——**说话人**的标记：这一条是压缩交接材料，不是用户交代。
   const handoff = payload['handoff']
   if (handoff !== undefined && handoff !== true) return false
 
@@ -314,7 +309,7 @@ function isUserPayload(payload: unknown): payload is UserPayload {
   return skills !== undefined || refs !== undefined || notice === true || handoff === true
 }
 
-/** 旧形（U33）：技能材料三件齐全（名字 / 来源 / 正文）。 */
+/** 旧形：技能材料三件齐全（名字 / 来源 / 正文）。 */
 function isUsedSkills(skills: unknown): boolean {
   if (!Array.isArray(skills)) return false
 
@@ -329,7 +324,7 @@ function isUsedSkills(skills: unknown): boolean {
 }
 
 /**
- * 新形（U36 · U37）：每一处**位置（`at` 数字 ＋ `marker` 字符串）＋ 身份（`source`）**，
+ * 新形：每一处**位置（`at` 数字 ＋ `marker` 字符串）＋ 身份（`source`）**，
  * 外加**该支自己的内容字段**；会话引用保留固定上界。
  *
  * | kind | 还必须有 |
@@ -338,7 +333,7 @@ function isUsedSkills(skills: unknown): boolean {
  * | `file` / `dir` | 就上面那三件（位置 ＋ 身份）——**自读那一版没有正文**，见下 |
  * | `image` | `name` ＋ `mime` ＋ **`blob`**（字节所在——**没有 `text`**：二进制不当文本） |
  *
- * ⚠️ **`text` 是选配，不能拿它当齐全的判据**（U63 改）。原先文件 / 目录 / 技能三支
+ * ⚠️ **`text` 是选配，不能拿它当齐全的判据**。原先文件 / 目录 / 技能三支
  * 「必须有 `text`」——那时送达方式是**引用即进**，正文随请求展开，没有正文就是坏数据。
  * 送达方式改成「**模型按需自读**」之后，这几支**本来就没有正文**（它由模型自己用工具取，
  * 落在工具条目里）：再拿 `text` 当闸，会把每一条新记录都判成坏数据、当场写入失败。
@@ -347,7 +342,7 @@ function isUsedSkills(skills: unknown): boolean {
  * ⚠️ **图片那一支不能拿 `text` 当判据**：它本来就没有正文（内容是字节）。收窄时先按 `kind`
  * 分岔，再各查各的那几件——「一个函数里一套字段表」正是当初把图挡在门外的原因
  * （写侧硬闸收得紧是对的，但收得**不对**就会把合法的一种形状判成坏数据）。
- * U63 这一处是同一个教训的第二次：**判据跟着形态走，不跟着「上一版长什么样」走**。
+ * 这里的原则一致：**判据跟着形态走，不跟着「上一版长什么样」走**。
  */
 function isInputRefs(refs: unknown): boolean {
   if (!Array.isArray(refs)) return false

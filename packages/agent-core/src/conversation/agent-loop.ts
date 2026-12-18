@@ -82,7 +82,7 @@ export { prepareInput } from './input-intake.ts'
 export { entryLogOf } from './loop-runtime.ts'
 
 /**
- * 收场那一句——**「引用了、却没被读过」要说出来**（的那半条）。
+ * 收场那一句——**「引用了、却没被读过」要说出来**。
  *
  * 由头：文件 / 目录 / 技能的送达方式改成了「模型按需自读」，于是**「引用了」不等于
  * 「看过了」**。只配「读了要说」（`skill.used` 那一条）不够：模型没读时那一轮结束
@@ -254,7 +254,7 @@ async function runTurn(
     const calls = result.toolCalls ?? []
     // 正文落账 ＋ `message.assistant`（事件只记「发生 + 引用」）
     //
-    // ⚠️ **D6：整轮什么都没产出（正文空 · 思考空 · 没有工具调用）⇒ 不落条目、不发事件**
+    // ⚠️ **整轮什么都没产出（正文空 · 思考空 · 没有工具调用）⇒ 不落条目、不发事件**
     // ——那种轮次毫无内容，落了就是条目流里的一行噪声、上下文里的一条空消息，
     // 屏上还会多一个孤零零的标记（外壳侧另有一道「空内容不渲染」的兜底）。
     //
@@ -263,7 +263,7 @@ async function runTurn(
     // （见 `context.ts`）；锚没了，这一轮的工具往返**整段进不了上下文**
     // （实测：第 2 次模型调用的 messages 里连 `role:'tool'` 都没有）。
     const blank = text.trim() === '' && thinking.trim() === '' && calls.length === 0 && result.reasoningState === undefined
-    // 思考**落进载荷**（U41）：DeepSeek 的思考模式在带 tools 时要求历史轮的
+    // 思考**落进载荷**：DeepSeek 的思考模式在带 tools 时要求历史轮的
     // `reasoning_content` 原样回传（不回则 400）。它**不进屏**（屏上那份走 `thinking`
     // 通道的展示），只在下一次请求装配时回到 assistant 消息上——带不带由适配决定
     // （设计：「不转发给其它供应商」），对话域只如实留痕。
@@ -381,9 +381,9 @@ async function executeToolCall(
 ): Promise<ToolOutcome> {
   try {
     const outcome = toolOutcomeOf(await runtime.tools.invoke(started.call, { signal, entry: { sessionId: runtime.session, entryId: started.entry } }))
-    // **模型自主取到一份技能主文**（U33）——记进回执账，等它进了下一趟请求再报
+    // **模型自主取到一份技能主文**——记进回执账，等它进了下一趟请求再报
     if (outcome.skill !== undefined) announce.deliver(outcome.skill)
-    // **这一趟读到了哪些材料**（U63）——记进那份账，收束时据此说「哪几份没读」
+    // **这一趟读到了哪些材料**——记进那份账，收束时据此说「哪几份没读」
     watch.see(outcome)
     return outcome
   } catch (error) {
@@ -407,7 +407,7 @@ function settleToolCall(
 }
 
 /**
- * **计划变更的通报**（U34）——**条目成功追加之后**才发（`appendToolResultEntry` 已经返回
+ * **计划变更的通报**——**条目成功追加之后**才发（`appendToolResultEntry` 已经返回
  * 才走到这里；它抛了就轮不到这一行）。
  *
  * 为什么是这个时机（设计 · 技术实现方案 3 的那一条）：

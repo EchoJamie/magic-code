@@ -11,7 +11,7 @@ import { removeDir, tempDir } from './tmp.ts'
 // 看帧补正—— 光标显隐取样 ＋ 查看页翻帧
 // ═══════════════════════════════════════════════════════════════════════
 
-describe('-2 · 光标显隐与翻帧', () => {
+describe('VT 光标显隐与查看页翻帧', () => {
   test('VT 取样带上光标真实显隐：显示 → 藏起 → 再显示 → 软复位回到显示', async () => {
     const vt = createVt({ columns: 200, rows: 40 })
 
@@ -203,7 +203,7 @@ function payloadOf(html: string): Record<string, unknown> {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// D30 · 切帧那一层自己的边界 —— **修法在相反情形下也得成立**
+// 切帧那一层自己的边界 —— **修法在相反情形下也得成立**
 // ═══════════════════════════════════════════════════════════════════════
 
 /**
@@ -213,7 +213,7 @@ function payloadOf(html: string): Record<string, unknown> {
 const BSU = `${String.fromCharCode(27)}[?2026h`
 const ESU = `${String.fromCharCode(27)}[?2026l`
 
-describe('D30 · 同步更新切帧的相反情形', () => {
+describe('同步更新切帧的相反情形', () => {
   test('不认这套协议的应用：没有标记就立刻落屏；像标记开头的半截先攒着，判明后照旧交', async () => {
     const vt = createVt({ columns: 200, rows: 40 })
     try {

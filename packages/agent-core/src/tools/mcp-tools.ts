@@ -6,7 +6,7 @@
  * 走的是同一个注册表、同一个闸门、同一条回填路——**没有第二套调度**。
  *
  * 三件事各归各家：
- * - **适配器**（`@magic/mcp`）说清了「服务器是谁、有哪些工具、调一次回来什么」；
+ * - **适配器**（`@magic/agent-core MCP`）说清了「服务器是谁、有哪些工具、调一次回来什么」；
  * - **本文件**把那个结果**翻成工具定义**（注册名 · 规格 · 危险归类 · 执行体）；
  * - **权限域**照旧按名字与身份判定轻重、出材料（它不认识 MCP，只认 `ToolCall.external`
  *   与名字的形态——见 `@magic/permission` 的 `analyze`）。
@@ -89,7 +89,7 @@ function specOf(
       : `${description.trim()}（来自 ${server}）`,
     parameters,
     // 静态危险归类仍保持 gated/external（见文件头注 1）——服务器自报的只读 / 幂等不作数；
-    // 运行时 U129 默认放行对非 exec 工具直接记 auto 放行，该字段不送给模型。
+    // 运行时默认对非 exec 工具直接记 auto 放行，该字段不送给模型。
     danger: { level: 'gated', reason: 'external' },
   }
 }

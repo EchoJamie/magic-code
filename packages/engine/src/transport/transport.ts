@@ -13,7 +13,7 @@
  * | 外壳侧（`ControlTransport`） | 发命令（外壳 → 内核） | 收事件（内核 → 外壳） |
  * | 内核侧（`KernelTransport`） | 出事件（内核 → 外壳） | 收命令（外壳 → 内核） |
  *
- * 两端形态皆在契约（`@magic/contracts` · `ports.ts`）——本域不另立。
+ * 两端形态皆在契约（`@magic/protocol` · `ports.ts`）——本域不另立。
  */
 
 import type { ControlTransport, KernelTransport } from '@magic/protocol'

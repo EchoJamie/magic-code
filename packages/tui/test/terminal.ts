@@ -297,7 +297,7 @@ export type RecordOptions = {
  * 录一段真字节——把 `frames` 逐帧画过去，收下 stdout 收到的全部字节。
  *
  * 帧序即真终端的时序：同一份视图**一次性画** 与 **流式长出来** 在屏上是两回事，
- * D11 那种残影只在后者出现。
+ * 重绘残影只在后者出现。
  */
 export async function record(frames: readonly ReactElement[], options: RecordOptions): Promise<string> {
   const first = frames[0]

@@ -67,7 +67,7 @@ export class DiagnosticLog {
     }
     if (Number.isSafeInteger(fields.count)) safe.count = fields.count
     /**
-     * **连接诊断位**（D75）——类型里加了还不够，`write` 必须真的把它们拷进落盘那一份。
+     * **连接诊断位**——类型里加了还不够，`write` 必须真的把它们拷进落盘那一份。
      * 上一版正是漏了这一步：日志里只剩事件名，`link.terminated` 没有 `reason`/`bytes`，
      * 「连不上」再次查不到原因。
      */

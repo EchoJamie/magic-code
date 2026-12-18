@@ -42,6 +42,9 @@
         "@magic/engine": "workspace:*",
         "@magic/protocol": "workspace:*",
       },
+      "devDependencies": {
+        "@magic/faux": "workspace:*",
+      },
     },
     "packages/agent-core": {
       "name": "@magic/agent-core",

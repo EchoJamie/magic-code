@@ -16,5 +16,8 @@
     "@magic/coding": "workspace:*",
     "@magic/engine": "workspace:*",
     "@magic/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@magic/faux": "workspace:*"
   }
 }

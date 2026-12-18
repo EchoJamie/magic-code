@@ -190,7 +190,7 @@ describe('① 行＝**模型**（主文案为模型名，副文案为连接名�
       conn('personal', { name: '个人号', model: 'MiniMax-M3', cache: cacheOf({ models: ['MiniMax-M3', 'MiniMax-Text-01'] }) }),
     ])
 
-    // **只看模型行**（`pick` 有值的那几行）——列表末尾还有几行**入口**（的），
+    // **只看模型行**（`pick` 有值的那几行）——列表末尾还有几行**入口**，
     // 它们不是「模型」，判据不该被它们带着走（`filter` 一处收口，下面几条同理）
     const rows = modelOnly(stage)
     expect(rows.map((row) => row.label)).toEqual(['MiniMax-M3', 'MiniMax-Text-01'])
@@ -512,7 +512,7 @@ describe('⑪ 管理：改名 / 更新认证 / 刷新 / 移除', () => {
   })
 })
 
-// ══ 四 · `/model` 内那三条入口行（U41 返修）═════════════════════════════
+// ══ 四 · `/model` 内那三条入口行═════════════════════════════
 
 describe('⑬ 入口行：在这一屏里就能连 / 管 / 刷（不必另打命令）', () => {
   /** 把选中挪到某一条入口行上（按标签找——不按下标写死，免得行序一变就错位）。 */
@@ -649,7 +649,7 @@ describe('⑥ 候选**每项一行**（设计 · 终端交互）', () => {
 
   test('**反例**：宽窗（100 列）下一个字都不截——上面那条不许把「截」变成无条件', async () => {
     // 对表：「修 A 要交 B 的反例」——窄窗那条修法最容易的过头是**宽窗也去截**
-    // （U33 的技能行二轮退回的正是这一形）。故同一份行，宽窗下必须原样全出。
+    // 。故同一份行，宽窗下必须原样全出。
     const stage = createStage()
     open(stage, one(LONG_MODEL))
 
@@ -672,7 +672,7 @@ describe('⑦ 选择器**高度有界**（设计 · 终端交互：高度有界 
   ]
 
   test('账与屏**同源**：候选超过半屏时，画出来的交互区行数 ＝ `dockHeightOf` 数的那几行', async () => {
-    // 账与屏分家＝矮终端上真光标高一行（U31 那一族的老病）。这一条在**两种验证宽度**上各量一遍
+    // 账与屏分家＝矮终端上真光标高一行。这一条在**两种验证宽度**上各量一遍
     // ——半屏预算随窗口变，两处必须一起变。
     const stage = createStage()
     open(stage, many)
@@ -681,7 +681,7 @@ describe('⑦ 选择器**高度有界**（设计 · 终端交互：高度有界 
     for (const columns of [200, 100]) {
       const frame = await stage.screen({ columns, rows: 40 })
 
-      // **U59 起两边都只数交互区**：下沿那条线挪到「输入区与状态行之间」之后，
+      // **两边都只数交互区**：下沿那条线挪到「输入区与状态行之间」之后，
       // `frame.dock` 切到下线为止、不含状态行，`dockHeightOf` 数的也是这些——**不必再 `+1`**
       expect(frame.dock.length).toBe(dockHeightOf(view, columns, 40))
     }
@@ -710,7 +710,7 @@ describe('⑦ 选择器**高度有界**（设计 · 终端交互：高度有界 
     for (const columns of [200, 100]) {
       const frame = await stage.screen({ columns, rows: 40 })
 
-      // U59：同上一条——`frame.dock` 与 `dockHeightOf` 现在都**只**数交互区
+      // 同上一条——`frame.dock` 与 `dockHeightOf` 现在都**只**数交互区
       expect(frame.dock.length).toBe(dockHeightOf(view, columns, 40))
     }
   })

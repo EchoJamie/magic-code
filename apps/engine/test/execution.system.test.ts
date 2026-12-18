@@ -5,7 +5,7 @@ import type { ModelRequest } from '@magic/agent-core'
 import { createBackgroundRuns, createCodingExtension, createWorkspaceService, type BackgroundRegistry } from '@magic/coding'
 import type { Assembly } from '@magic/engine'
 import type { ModelMessage, ModelProtocol, ProviderAuth } from '@magic/protocol'
-import { attachShell, createFauxGateway, type FauxTurn, type ShellHandle } from './support/faux.ts'
+import { attachShell, createFauxGateway, type FauxTurn, type ShellHandle } from '@magic/faux'
 import { collaborationRuntime, requestText } from './support/runtime.ts'
 import { DEFAULT_CODING_INJECTION, eventsOfKind, lastModel, makeStage, readDatabase, removeDir, tempDir, type StageAssembleOptions } from './support/stage.ts'
 

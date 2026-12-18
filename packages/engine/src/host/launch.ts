@@ -1,7 +1,7 @@
 import type { MagicHome, ModelSwitchRequest } from '@magic/protocol'
 import type { ProcessLedger } from '@magic/agent-core'
 import type { RecordsStore } from '../data/index.ts'
-import type { WorkEnvironment } from './work-environment.ts'
+import type { WorkEnvironment } from '../state/work-environment.ts'
 import type {
   ExecutorToManager,
   Link,

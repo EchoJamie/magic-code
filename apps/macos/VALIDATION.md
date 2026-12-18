@@ -99,4 +99,4 @@ helper为实际子进程、模型为生产AppModel/HostProcess/ObserverConnectio
 
 f017归档位于规划库 `Magic Code/验证/常驻App与状态栏/native/20260929-f0172b0/`；逐SHA复制必要日志/JSON/PTY/xcresult/输入与身份材料，不覆盖c78或native-review。二进制/App/DMG保留worktree，以manifest绝对路径/hash指向，不把数GB中间产物复制至规划库。
 
-本轮Bun暂存 `.a83d3e4a0c67a7d4-00000000.bun-build` 与已知Bun runtime临时文件SHA相同，核无构建在途/lsof占用后只清本轮文件，证据 `f017-bun-build-cleanup.json`。旧清理记录和所有失败反例继续保留。没有stage/commit/push/merge，不清工作树，不增加U100依赖。
+本轮Bun暂存 `.a83d3e4a0c67a7d4-00000000.bun-build` 与已知Bun runtime临时文件SHA相同，核无构建在途/lsof占用后只清本轮文件，证据 `f017-bun-build-cleanup.json`。旧清理记录和所有失败反例继续保留。没有stage/commit/push/merge，不清工作树，不增加额外依赖。

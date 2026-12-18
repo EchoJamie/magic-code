@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentModelConfig, SessionId } from '@magic/protocol'
 import { createRecordsStore } from '../../src/data/index.ts'
-import { createCollaborationActions } from '../../src/host/actions/work-coordination.ts'
+import { createCollaborationActions } from '../../src/actions/work-coordination.ts'
 import { createManagedCollaboration } from '../../src/host/work-coordination.ts'
 
 const MODEL: AgentModelConfig = {

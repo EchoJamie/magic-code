@@ -1,6 +1,6 @@
 import type { AgentModelConfig, Diagnostics, McpCatalogRow } from '@magic/protocol'
 import type { ProcessLedger } from '@magic/agent-core'
-import type { WorkEnvironment } from './work-environment.ts'
+import type { WorkEnvironment } from '../state/work-environment.ts'
 import type { RunRecord } from './facts.ts'
 import type { ExecutorSpawned } from './launch.ts'
 import type {

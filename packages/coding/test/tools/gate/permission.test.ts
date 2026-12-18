@@ -161,7 +161,7 @@ describe('机械分析面', () => {
   })
 })
 
-describe('U129 · 工具规格与真实闸门一致性', () => {
+describe('工具规格与真实闸门一致性', () => {
   test('送给模型的全量工具规格（summary 与 parameters）不含陈旧的预授权/必闸措辞', () => {
     const sink = makeFauxSink()
     const stamper = makeTestStamper({ session: 's1' })

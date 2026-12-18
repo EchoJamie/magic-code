@@ -1,5 +1,5 @@
 import { diagnosticsOf, parseDiagnosticsArgs, type Diagnostics, type DiagnosticsChange, type MagicHome } from '@magic/protocol'
-import { editConfigFile, loadConfig, parseConfig } from '../state/index.ts'
+import { editConfigFile, loadConfig, parseConfig } from './index.ts'
 
 export { parseDiagnosticsArgs }
 

@@ -1,5 +1,5 @@
 /**
- * **认图**——复用 `@magic/contracts` 的无依赖纯字节判据（不重复实现）。
+ * **认图**——复用 `@magic/protocol` 的无依赖纯字节判据（不重复实现）。
  */
 export {
   sniffImage,

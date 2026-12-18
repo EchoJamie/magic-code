@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'no
 import { join } from 'node:path'
 import { createModelGateway, type EventStamper, type ModelGateway } from '@magic/agent-core'
 import type { InputRef, KernelEvent, ModelMessage } from '@magic/protocol'
-import { attachShell, runShellScript, type ShellHandle } from './support/faux.ts'
+import { attachShell, runShellScript, type ShellHandle } from '@magic/faux'
 import { eventsOfKind, lastModel, makeStage, readDatabase, removeDir, tempDir, type Stage } from './support/stage.ts'
 
 function skillRefs(skills: readonly { readonly name: string; readonly path: string }[]): readonly InputRef[] {

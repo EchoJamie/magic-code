@@ -52,9 +52,9 @@ import {
 import { createRecordsStore, readSessionSummary, type RecordsStore } from '../data/index.ts'
 import { loadConfig, type LoadedConfig } from '../state/index.ts'
 import { createInProcessTransportPair } from '../transport/index.ts'
-import { createActions, type SessionPorts } from '../host/actions/index.ts'
-import { mcpCatalog, noticesOf, pathsCatalog, skillsCatalog, workspaceOf } from '../host/observation.ts'
-import type { WorkEnvironment } from '../host/work-environment.ts'
+import { createActions, type SessionPorts } from '../actions/index.ts'
+import { mcpCatalog, noticesOf, pathsCatalog, skillsCatalog, workspaceOf } from '../state/observation.ts'
+import type { WorkEnvironment } from '../state/work-environment.ts'
 import type { EngineEventStamper } from './agent-assembly/events.ts'
 import { createAgentSession, type AgentSession, type EnvironmentVars } from './agent-assembly/session.ts'
 import { createModelDomain } from './model-registry.ts'
@@ -62,7 +62,7 @@ import { createSharedResources } from './shared-resources.ts'
 
 export type { EnvironmentVars } from './agent-assembly/session.ts'
 export { createStamper } from './agent-assembly/events.ts'
-export { workspaceOf } from '../host/observation.ts'
+export { workspaceOf } from '../state/observation.ts'
 export * from './work-coordination-boundary.ts'
 
 export type WorktreeArbitrator = (session: SessionId, request: WorktreeOperation) => Promise<WorktreeOperationReply>

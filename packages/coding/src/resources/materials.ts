@@ -358,7 +358,7 @@ export function createMaterials(options: MaterialsOptions): Materials {
 
     async load(requests: readonly MaterialRequest[]): Promise<MaterialLoad> {
       const materials: Material[] = []
-      // 图片那一把尺子（见 `DEFAULT_IMAGE_TOTAL_BYTES`）——文本 U63 起不再随请求展开，
+      // 图片那一把尺子（见 `DEFAULT_IMAGE_TOTAL_BYTES`）——文本引用不再随请求展开，
       // 故**没有**「全部材料合计」这一条了（见 `DEFAULT_MATERIAL_BYTES` 的注）
       let imageBytes = 0
 
@@ -483,7 +483,7 @@ export function createMaterials(options: MaterialsOptions): Materials {
 
 // —— 读文件（有界 ＋ 文本 / 图片两条出口）——
 
-/** 一次文件读取的产物——文本一支（原样）或图片一支（U37 新开的那条出口）。 */
+/** 一次文件读取的产物——文本一支（原样）或图片一支（图片读取分支）。 */
 type ReadFile =
   | { readonly ok: true; readonly kind: 'text'; readonly text: string; readonly truncated: boolean }
   | {
@@ -574,7 +574,7 @@ async function readImage(
 }
 
 /**
- * **一份字节能不能当图送**（U107）——剪贴板那一条用（`clipboard.ts` 把字节取回来，
+ * **一份字节能不能当图送**——剪贴板那一条用（`clipboard.ts` 把字节取回来，
  * 这里判它能不能送）。
  *
  * 与按路径取图**同一把尺子**：认图（`sniffImage`）· 单张上限（`DEFAULT_IMAGE_BYTES`）·

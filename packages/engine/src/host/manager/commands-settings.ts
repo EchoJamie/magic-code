@@ -14,9 +14,9 @@ import {
 import { resolveConnection } from '@magic/agent-core'
 import { configStamp, loadConfig } from '../../state/index.ts'
 import { createCachedLoginEnvironment } from '../login-environment.ts'
-import { createSettings } from '../settings.ts'
-import { createWorkEnvironment } from '../work-environment.ts'
-import { modelCatalog, providerCatalog } from '../observation.ts'
+import { createSettings } from '../../state/settings.ts'
+import { createWorkEnvironment } from '../../state/work-environment.ts'
+import { modelCatalog, providerCatalog } from '../../state/observation.ts'
 import type { ClientConn } from '../connections.ts'
 import type { ManagerContext } from './context.ts'
 

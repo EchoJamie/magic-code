@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } fro
 import { join } from 'node:path'
 import type { EventDataOf, EventKind, KernelEvent, ModelMessage, UserMessageContent } from '@magic/protocol'
 import { ConfigError, createStamper, type Assembly } from '@magic/engine'
-import { attachShell, createFauxGateway, type FauxTurn } from './support/faux.ts'
+import { attachShell, createFauxGateway, type FauxTurn } from '@magic/faux'
 import { eventsOfKind, makeStage, readDatabase, removeDir, tempDir } from './support/stage.ts'
 
 describe('信封铸造器与装配工作区边界', () => {

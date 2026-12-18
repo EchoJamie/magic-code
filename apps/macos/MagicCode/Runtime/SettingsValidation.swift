@@ -162,7 +162,7 @@ enum SettingsValidation {
             if let voice = experimental.object["voice"] { try require(voice.isBool, "experimental.voice") }
         }
     }
-    /// 保存时的网页引用校验（U94）——与 `@magic/config` 的 `webReferenceProblem` 同一条尺子。
+    /// 保存时的网页引用校验——与 `@magic/engine` 的 `webReferenceProblem` 同一条尺子。
     static func webReference(_ raw: SettingsValue) throws {
         guard let web = raw.object["web"] else { return }
         let provider = web["provider"].text

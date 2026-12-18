@@ -127,7 +127,7 @@ describe('工具链（call → 询问 → 裁决 → 结果）', () => {
     //
     // 文案**故意换一句**（2026-09-20 三轮裁）：判据若还压在正文首行上，这条用例当场红——
     // 「未执行」四个字只是给人看的，说这一笔是什么状态的是 `notExecuted` 那一位
-    // （产生处写：`@magic/conversation` 的 `withholds`）。
+    // （产生处写：`@magic/agent-core 对话层` 的 `withholds`）。
     const view = viewed([
       event('tool.call', { name: 'write', args: { path: 'src/a' } }, { id: 71 }),
       event(

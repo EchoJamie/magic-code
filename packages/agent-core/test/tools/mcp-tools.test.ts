@@ -5,7 +5,7 @@
  * 变成注册定义；反过来，「查得到两件、只注册了一件」这种账在结构上不该存在。
  *
  * 这一层用**桩连接**（只实现契约 `McpConnection` 那几件）——不引适配器：
- * 适配器那一侧「什么该进 `tools()`」在 `@magic/mcp` 自己的用例里咬住，
+ * 适配器那一侧「什么该进 `tools()`」在 `@magic/agent-core MCP` 自己的用例里咬住，
  * 本文件只管「交出来的那一份怎么变成定义」。
  */
 
@@ -36,7 +36,7 @@ const tool = (name: string, description = 'probe'): McpToolInfo => ({
   parameters: { type: 'object', properties: {}, required: [] },
 })
 
-describe('D58 · 外部参数准备与注册身份', () => {
+describe('外部参数准备与注册身份', () => {
   test('缺 required 字段零审批零远端调用，有效参数只审批一次', async () => {
     let calls = 0
     const echo = { ...tool('echo'), validate: (args: Readonly<Record<string, unknown>>) =>
@@ -98,7 +98,7 @@ describe('列表与注册一致', () => {
   })
 })
 
-test('D58 · 不可编译 schema 不发送给模型，旧调用仍得到具体不可用原因', async () => {
+test('不可编译 schema 不发送给模型，旧调用仍得到具体不可用原因', async () => {
   const reason = '工具参数 schema 无法编译：不支持的引用'
   const bad = { ...tool('bad'), parameters: { $ref: 'https://invalid.example/schema' }, unavailable: reason, validate: () => reason }
   const deps = makeToolDeps({ tools: defineMcpTools(stub([tool('good'), bad])) })

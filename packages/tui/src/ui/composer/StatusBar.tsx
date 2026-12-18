@@ -194,7 +194,7 @@ function degradeLeftCells(
 }
 
 /**
- * Calm semantic status bar (D7 / I2 / Scenario 1–3 & 8):
+ * Calm semantic status bar (design spec D7 / I2 / Scenario 1–3 & 8):
  * - Zero `·` separators; uses Flexbox `gap={3}` for breathing room.
  * - Semantic colors (state anchor, `accent.brand` model, `accent.purple` branch,
  *   context escalation ≥75% warn & ≥90% danger).
@@ -291,9 +291,9 @@ export function StatusBar({
 }
 
 /**
- * Cross-platform macOS settings preview generator (D1 / I6):
+ * Cross-platform macOS settings preview generator (design spec D1 / I6):
  * Keeps the exact wire shape expected by `apps/macos/MagicCode/Runtime/NativeSettings.swift`
- * and `apps/cli/test/settings-native.integration.test.ts`.
+ * and `packages/tui/test/tui-main-zones.test.tsx`.
  */
 export function statusLinePreview(
   config: { readonly cells: readonly StatusLineCell[]; readonly color?: boolean },

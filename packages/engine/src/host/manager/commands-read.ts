@@ -29,7 +29,7 @@ import {
   readMemorySource,
   readReferenceSessions,
 } from '../memory.ts'
-import { workspaceOf } from '../observation.ts'
+import { workspaceOf } from '../../state/observation.ts'
 
 /** 单条历史记录装得下的预算——超过就裁正文（保留开头并注明），别让一条旧记录撑破连接。 */
 const HISTORY_ENTRY_BYTES = CONTROL_FRAME_BUDGET_BYTES / 2

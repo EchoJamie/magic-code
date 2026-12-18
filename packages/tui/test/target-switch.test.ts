@@ -176,7 +176,7 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 10))
 }
 
-describe('/target 跨节点工作区切换与远端状态展示 (U143)', () => {
+describe('/target 跨节点工作区切换与远端状态展示', () => {
   const sampleProjection: ClusterProjection = {
     nodeId: NODE_A,
     listen: { enabled: true, host: '0.0.0.0', port: 47471 },

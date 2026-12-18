@@ -216,7 +216,7 @@ async function runSearch(
     })
     return { ok: true, output: composeHits(hits, SEARCH_MAX_RESULTS) }
   } catch (error) {
-    // grep 那一支补上「键各是什么 ＋ 调用形状」（D64）；glob 措辞不动（见 messages.ts 注）
+    // grep 那一支补上「键各是什么 ＋ 调用形状」；glob 措辞不动（见 messages.ts 注）
     const reason = reasonOf(error)
     return refused(mode === 'grep' ? grepFailedOutput(reason) : searchFailedOutput(reason))
   }
@@ -292,7 +292,7 @@ export function defineLsTool(): ToolDefinition {
       } catch (error) {
         // ⚠️ **这一支不加前缀**（与上面 `grep` / `glob` 那一支不同）——列目录归**文件类**：
         // 沙箱那句 `列目录失败（path）：目录不存在` 已是一整句，本域再缀一次就是
-        // 「列目录失败：列目录失败（…）：…」（U83 · D41）。搜索那两支的措辞本单不动。
+        // 「列目录失败：列目录失败（…）：…」。搜索那两支的措辞本单不动。
         return refused(reasonOf(error))
       }
     },

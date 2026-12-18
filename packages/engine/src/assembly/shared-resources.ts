@@ -32,8 +32,8 @@ import {
   resolveCodingPorts,
   type CodingOrInjection,
 } from '../coding-defaults.ts'
-import { backgroundOutputDirOf, runPathsOf } from '../host/paths.ts'
-import { createWorkEnvironment, type WorkEnvironment } from '../host/work-environment.ts'
+import { backgroundOutputDirOf, runPathsOf } from '../state/paths.ts'
+import { createWorkEnvironment, type WorkEnvironment } from '../state/work-environment.ts'
 
 /** 瞬时类不落库（记录 schema 规则）。 */
 const TRANSIENT: ReadonlySet<EventKind> = new Set(TRANSIENT_EVENT_KINDS)

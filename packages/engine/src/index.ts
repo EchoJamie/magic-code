@@ -59,7 +59,7 @@ export {
   type ToolVisibilityContext,
 } from './assembly/agent-assembly/factory.ts'
 
-export * from './host/paths.ts'
+export * from './state/paths.ts'
 export * from './host/facts.ts'
 export * from './host/engine-state.ts'
 export * from './host/memory.ts'
@@ -71,15 +71,15 @@ export * from './host/control-plane.ts'
 export * from './host/sudo-auth.ts'
 export * from './host/reclaim.ts'
 export * from './host/run-store.ts'
-export * from './host/actions/index.ts'
-export * from './host/work-environment.ts'
+export * from './actions/index.ts'
+export * from './state/work-environment.ts'
 export * from './host/login-environment.ts'
 export * from './host/diagnostic-log.ts'
-export * from './host/model-cache.ts'
-export * from './host/cache-access.ts'
-export * from './host/models-dev-resource.ts'
-export * from './host/agent-models.ts'
-export * from './host/settings.ts'
+export * from './state/model-cache.ts'
+export * from './state/cache-access.ts'
+export * from './state/models-dev-resource.ts'
+export * from './state/agent-models.ts'
+export * from './state/settings.ts'
 export * from './host/components.ts'
 export {
   modelCatalogRows,
@@ -95,9 +95,9 @@ export {
   noModelRefusal,
   providerRemovedNote,
   noticesOf,
-} from './host/observation.ts'
-export type { ModelCatalogReader, ObservationContext } from './host/observation.ts'
-export * from './host/diagnostics.ts'
+} from './state/observation.ts'
+export type { ModelCatalogReader, ObservationContext } from './state/observation.ts'
+export * from './state/diagnostics.ts'
 export * from './host/native-server.ts'
 export * from './host/session-management.ts'
 export * from './host/work-coordination.ts'

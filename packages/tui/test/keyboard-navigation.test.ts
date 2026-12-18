@@ -96,7 +96,7 @@ const refsOf = (stage: Stage): readonly DraftRef[] => stage.shell.getView().refs
 // ══ 甲 · 清单站在分隔线之下 ═══════════════════════════════════════════
 
 describe('甲 · 清单与滚动记录分得开', () => {
-  test('清单在上沿那条线**之下**——不在记录那一侧（这就是 D43 那一句「看不出分隔」）', async () => {
+  test('清单在上沿那条线**之下**——不在记录那一侧（避免记录与清单混在一起看不出分隔）', async () => {
     const stage = createStage()
 
     stage.feed([

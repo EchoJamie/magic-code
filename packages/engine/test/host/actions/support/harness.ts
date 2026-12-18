@@ -1,9 +1,9 @@
 /**
  * 测试台 —— 恢复用例要的那一束（**测试面** · `@magic/faux` 只许出现在 `test/**`）。
  *
- * ⚠️ 与 `@magic/conversation` 测试台的 `makeToolDomain` 是同形的**第二份**：
+ * ⚠️ 与 `@magic/agent-core 对话层` 测试台的 `makeToolDomain` 是同形的**第二份**：
  * 域与域之间不得互 import（技术方案 · 代码治理），测试面同理——本包只认
- * `@magic/contracts` ＋ `@magic/faux`。两份都对「分发：请求 → 闸门 → 执行 → 回填」
+ * `@magic/protocol` ＋ `@magic/faux`。两份都对「分发：请求 → 闸门 → 执行 → 回填」
  * 那一条接线负责；集成面的那一次由装配层的用例与真跑覆盖。
  */
 

@@ -8,7 +8,7 @@ import {
   isWorkspaceCandidate,
 } from '../src/index.ts'
 
-describe('集群多路复用契约与校验（U143）', () => {
+describe('集群多路复用契约与校验', () => {
   test('认证前仅允许握手/控制帧且严格限制 64 KiB，拒绝 rpc/stream 帧', () => {
     expect(CLUSTER_MAX_FRAME_BYTES).toBe(CLUSTER_HANDSHAKE_MAX_FRAME_BYTES)
     expect(decodeClusterWireMessage({ t: 'ping', id: 'p1' })).toEqual({ t: 'ping', id: 'p1' })

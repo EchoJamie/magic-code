@@ -113,7 +113,7 @@ export async function ptyOnce(command: readonly string[]): Promise<PtyMeasure> {
 }
 
 /**
- * 收场：**连 `script` 下面那个被测进程一起**（D26 · 工单第 4 条）。
+ * 收场：**连 `script` 下面那个被测进程一起**（工单第 4 条）。
  *
  * 由头：`child.kill()` 杀的是 `script` 这一个进程——**被测的 CLI 是它的孩子**，
  * 只杀外壳就把它留在了机器上（旧那批残留里正有这种形状：父进程没了、自己 `PPID=1`、
@@ -163,7 +163,7 @@ async function reap(child: Bun.Subprocess): Promise<void> {
  * ⚠️ **别用 `ps -P`**：本机（macOS 26.6.2）的 `ps` 不认 `-P`
  * （`ps: illegal option -- P`，退出码 1）。本文件第一版正是那么写的，
  * 又把退出码扔了——名册恒为空，收场退化成「只杀 script 就算完」，
- * 正是 D26 要修的那种假回收。`pgrep -P` 在本机可用（实测）。
+ * 正是需要防范的假回收场景。`pgrep -P` 在本机可用（实测）。
  */
 async function descendantsOf(parent: number): Promise<readonly number[]> {
   const found: number[] = []

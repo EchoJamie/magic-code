@@ -545,7 +545,7 @@ export function installLifecycle(ctx: ManagerContext): void {
 
     const at = now()
     const kind = executor.run.stopping
-      ? // **收摊那一刻这一轮还开着**也算被打断（U50）：收尾那两跳可能抢在
+      ? // **收摊那一刻这一轮还开着**也算被打断：收尾那两跳可能抢在
       // `turn.end` 前面，光看 `lastTurn` 会把一次真停读成「当前空闲」
       endKindOf(executor.run.lastTurn, executor.run.turnActive)
       : executor.run.lastTurn === 'aborted'

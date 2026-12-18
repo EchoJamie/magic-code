@@ -94,14 +94,14 @@ function streaming(body: string, thinking: string): Painted {
 
   // 思考与正文都按小块流（真模型就是这么吐的）——**一帧就是一帧**，不合并。
   // ⚠️ 切块用 `[\s\S]` 而**不是 `.`**：`.` 不匹配换行，会把正文里的 `\n` **静默丢掉**——
-  // 那样 的 `\n\n` 前缀就没了、的多行正文也塌成一行，**标本当场失去意义**
+  // 那样首行 `\n\n` 前缀就没了、多行正文也塌成一行，**标本当场失去意义**
   // （实测踩过：改完场景红标本悄悄变绿，是不变量把这事抓出来的）。
   for (const piece of thinking.match(/[\s\S]{1,3}/g) ?? []) {
     view = reduce(view, stamper.stamp('model.delta', { channel: 'thinking', text: piece }))
     frames.push(view)
   }
 
-  // 正文按小块流——**首块带着正文原样的开头**（的 `\n\n` 就是在这里进来的）
+  // 正文按小块流——**首块带着正文原样的开头**（开头的 `\n\n` 就是在这里进来的）
   for (const piece of body.match(/[\s\S]{1,4}/g) ?? []) {
     view = reduce(view, stamper.stamp('model.delta', { channel: 'text', text: piece }))
     frames.push(view)
@@ -161,12 +161,12 @@ const LEADBLANK_BODY = '\n\n甲乙丙丁'
 export const SCENARIOS: readonly Scenario[] = [
   {
     name: 'stream',
-    about: '一轮普通流式（多行正文）——擦行数算错时，屏上会留下上一帧的残影（D11 的形态）',
+    about: '一轮普通流式（多行正文）——擦行数算错时，屏上会留下上一帧的残影',
     ...streaming(STREAM_BODY, '先列一下。'),
   },
   {
     name: 'leadblank',
-    about: '正文以 \\n\\n 开头（模型实测如此）——首行吞换行时，同一段正文会被画两遍（D13 的形态）',
+    about: '正文以 \\n\\n 开头（模型实测如此）——首行吞换行时，同一段正文会被画两遍',
     ...streaming(LEADBLANK_BODY, '写四个字就好。'),
   },
   {

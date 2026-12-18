@@ -26,7 +26,7 @@ import {
 } from '../state/index.ts'
 import { readEngineState } from './engine-state.ts'
 import { componentDirectory, componentSource, readComponents, selectedParent } from './components.ts'
-import { normalizeDataDir, runPathsOf } from './paths.ts'
+import { normalizeDataDir, runPathsOf } from '../state/paths.ts'
 import { softwareSource } from './runtime-launch.ts'
 import { linkOf, socketHandlers, type Link } from './wire.ts'
 

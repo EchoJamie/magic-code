@@ -80,7 +80,7 @@ function asTraits(value: unknown, path: string, field: string): ModelTraits {
 }
 
 /**
- * `contextWindow` 覆盖位（D10 · 第 1 样）——**可选**；给了就须是正整数（token）。
+ * `contextWindow` 覆盖位（第 1 样）——**可选**；给了就须是正整数（token）。
  *
  * ⚠️ **漏带＝静默失效**（同下面权限段那条教训）：配置里写了窗长而这里不接，
  * 状态行的分母**永远不出现**，且不报错——故这一行有测试钉着，别顺手删。
@@ -100,7 +100,7 @@ function asOptionalText(value: unknown, path: string, field: string): string | u
 }
 
 /**
- * 思考设置（U41）——四支判别（`ReasoningSetting`）。
+ * 思考设置——四支判别（`ReasoningSetting`）。
  *
  * 值本身**只判形制**（正整数 / 非空串）：「这个模型支不支持这一档」归模型域按能力判
  * （设计：能力描述只指导校验）——配置层没有能力表，不该在这儿猜。
@@ -346,7 +346,7 @@ function asWorkspaceRoots(value: unknown, path: string, home: string): readonly 
 }
 
 /**
- * 项目规约的一处名册（阶段 3 · U32）——判形制（须是非空字符串的数组）＋ **展开前导 `~`**。
+ * 项目规约的一处名册（阶段 3）——判形制（须是非空字符串的数组）＋ **展开前导 `~`**。
  *
  * 与 `workspaceRoots` 同一个姿势、同一个展开器：**只把用户写的那串变成它指的那个路径**。
  * 「存不存在 / 是文件还是目录」不在这里判——那要碰 fs，而归执行域（规约来源面）；
@@ -432,7 +432,7 @@ function asMcpStdioServer(raw: Record<string, unknown>, path: string, field: str
 }
 
 /**
- * HTTP 那一支——`{ url, headers? }`（Streamable HTTP · U39）。
+ * HTTP 那一支——`{ url, headers? }`（Streamable HTTP）。
  *
  * `headers` 的值**是凭据**（`Authorization` 一类）：这一层只判它是字符串表，
  * 不读、不打印、不进任何读数（查询那一屏报的是名字，不是地址与头）。
@@ -474,7 +474,7 @@ function asMcpHttpServer(raw: Record<string, unknown>, path: string, field: stri
 }
 
 /**
- * `mcp` 段 —— **用户显式配置的外部工具服务器**（U38）。
+ * `mcp` 段 —— **用户显式配置的外部工具服务器**。
  *
  * ⚠️ **形制在这儿判、语义（连得上连不上）在适配置那一趟**：这一层只答「写对了没有」——
  * 命令非空 · 名字合规矩 · 参数与环境是字符串。**不做任何事**：不探测可执行文件、不试连、
@@ -540,7 +540,7 @@ function asModels(value: unknown, path: string, providers: MagicConfig['provider
 }
 
 /**
- * 网页服务连接（U94）——**只存连接引用**，这里只判形制。
+ * 网页服务连接——**只存连接引用**，这里只判形制。
  *
  * ⚠️ **引用是否可用不在加载时判**：手工改出的悬空引用 / 不支持的连接**只让网页功能
  * 不可用**，不让其它正常工作因网页配置失效而全部停用（需求明文）。可用性在执行前
@@ -558,7 +558,7 @@ function asWeb(value: unknown, path: string): NonNullable<MagicConfig['web']> {
 }
 
 /**
- * **保存时的严格校验**（U94）——引用必须指向一条 DeepSeek 官方连接且地址固定。
+ * **保存时的严格校验**——引用必须指向一条 DeepSeek 官方连接且地址固定。
  *
  * 与加载时分开：加载要容忍手工改坏的引用（别让整份配置起不来），保存要拦住
  * 会把引用写坏的动作。返回 `undefined` ＝ 可用。
@@ -591,7 +591,7 @@ export function loadConfig(options: LoadConfigOptions): LoadedConfig {
   try {
     text = readFileSync(path, 'utf8')
   } catch (error) {
-    // **文件不在 ≠ 配置坏**（U41）：首次运行就是这样——照旧一声响会把人挡在门外，
+    // **文件不在 ≠ 配置坏**：首次运行就是这样——照旧一声响会把人挡在门外，
     // 而设计要的是「首次无配置允许进入接入流程」。故这里只放行 **ENOENT**
     // （文件根本没有）：空配置照常返回，用户接上供应商时**保存**才创建它。
     // 别的读失败（权限 / 是个目录…）照旧报——那不是「还没配」，那是真有问题。
@@ -632,7 +632,7 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
   const configuredModels = raw['models'] === undefined ? undefined : asModels(raw['models'], path, providers)
   // 开局档位记录（2026-11-22 裁定）：/model 切档时更新；新会话与未指定档位的工作落在它指向的档。
   const defaultTier = raw['defaultTier'] === undefined ? undefined : asModelChoice(raw['defaultTier'], path, 'defaultTier')
-  // 网页服务（U94）——引用一条已有的 DeepSeek 官方连接；不另存凭据。
+  // 网页服务——引用一条已有的 DeepSeek 官方连接；不另存凭据。
   const web = raw['web'] === undefined ? undefined : asWeb(raw['web'], path)
   const providerId = configuredModels === undefined ? undefined
     : configuredModels[defaultTier ?? 'cantrip']?.provider
@@ -646,7 +646,7 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
     ? undefined
     : asWorkspaceRoots(raw['workspaceRoots'], path, home)
 
-  // 项目规约段（阶段 3 · U32）——**用户显式点名的补充来源**。
+  // 项目规约段（阶段 3）——**用户显式点名的补充来源**。
   // ⚠️ **漏带＝静默失效**（同上面权限段与多根那两条教训）：配置里点了名而这里不接，
   // 那几份规约就悄悄读不进来——**且不报错**，用户对着一个「明明写了却没生效」的来源发呆。
   const rulesSegment = raw['rules'] === undefined ? undefined : asObject(raw['rules'], path, 'rules')
@@ -659,7 +659,7 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
   const ruleSources = rulesBook('sources')
   const ruleLinkSources = rulesBook('linkSources')
 
-  // 技能段（阶段 3 · U33）——**补充的技能目录**。形制与 `~` 展开同 `rules.sources`
+  // 技能段（阶段 3）——**补充的技能目录**。形制与 `~` 展开同 `rules.sources`
   // （`asRuleSources` 那个函数只管「数组 ＋ 展开」，两处共用；键名只管报错话）。
   // ⚠️ **漏带＝静默失效**（上面三条教训同款）：配置里点了名而这里不接，
   // 那份技能就悄悄发现不了——且不报错。
@@ -668,7 +668,7 @@ export function parseConfig(parsed: unknown, path: string, magic: MagicHome): Lo
     ? undefined
     : asRuleSources(skillsSegment['sources'], path, home, 'skills.sources')
 
-  // 外部工具服务器（U38）——**只有配置里写了才连**（这是「用户显式配置」的唯一落点）。
+  // 外部工具服务器——**只有配置里写了才连**（这是「用户显式配置」的唯一落点）。
   // ⚠️ **漏带＝静默失效**（同上面三条的教训）：配置里写了服务器而这里不接，
   // 外部工具一件都出不来、也不报错——用户对着「明明配了却没有」发呆。
   const mcp = raw['mcp'] === undefined ? undefined : asMcpConfig(raw['mcp'], path)

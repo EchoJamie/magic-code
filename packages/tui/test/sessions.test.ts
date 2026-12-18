@@ -98,7 +98,7 @@ describe('会话目录（选择器）', () => {
   })
 })
 
-describe('切换与重建（缺陷 D1）', () => {
+describe('切换与重建', () => {
   const entries: readonly Entry[] = [
     { id: 1, kind: 'user', content: { text: '甲那边的事' }, at: 0 },
     { id: 2, kind: 'assistant', content: { text: '好。' }, at: 1 },

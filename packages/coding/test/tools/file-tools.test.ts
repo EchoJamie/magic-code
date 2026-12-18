@@ -2,11 +2,11 @@
  * 文件类工具 —— `read` · `write` · `edit`（工具集 v1）。
  *
  * 判据（任务书 · 退出条件）：**逐工具用例——六个工具各走通一遍**（真文件系统在
- * `playground/` 的冒烟脚本里：本包 `test/**` 只许取 `@magic/contracts` ＋ `@magic/faux`）；
+ * `playground/` 的冒烟脚本里：本包 `test/**` 只许取 `@magic/protocol` ＋ `@magic/faux`）；
  * **`edit` 要覆盖唯一定位 · 失配即报**。
  *
  * 本文件钉的是**本域该做什么**：参数怎么摆、结果怎么成文、失败怎么回填。
- * 「与真沙箱接得上」由冒烟那一趟补（的先例：替身钉不住接缝）。
+ * 「与真沙箱接得上」由冒烟那一趟补（替身无法替代真实沙箱接缝）。
  */
 
 import { describe, expect, test } from 'bun:test'
@@ -120,7 +120,7 @@ describe('read', () => {
   })
 
   test('沙箱失败（越界 / 不存在）→ ok:false ＋ 沙箱那句**逐字**回填（不加前缀、不自造口径）', async () => {
-    // 沙箱抛的报文**本身是一整句**（名分 ＋ 路径 ＋ 原委）——U83 · D41 之前这里会在
+    // 沙箱抛的报文**本身是一整句**（名分 ＋ 路径 ＋ 原委）——此前这里会在
     // 前头再缀一个 `读取失败：`，屏上成了「读取失败：读取失败（path）：…」：同一条事实
     // 说两遍，有用的那句被淹在里头。⇒ 判据就是**一个字都不许动**。
     const reason = '读取失败（/etc/hosts）：文件不存在'
@@ -134,7 +134,7 @@ describe('read', () => {
 
     expect(result.ok).toBe(false)
     expect(result.output).toBe(reason)
-    // 名分只出现一次（U83 的判据本身）
+    // 名分只出现一次（禁止重复前缀的判据）
     expect(result.output.split('读取失败').length - 1).toBe(1)
     // 失败照样收链（请求 → 结果）——链不断，模型看得到「这一次没成」
     expect(sink.events.map((event) => event.kind)).toEqual(['tool.call', 'tool.result'])
@@ -202,7 +202,7 @@ describe('read', () => {
     expect(Object.keys(parameters.properties)).toEqual(['from', 'lines', 'path'])
   })
 
-  test('有效调用照旧只经过既有权限判定一次（D64 只改错误文案）', async () => {
+  test('有效调用照旧只经过既有权限判定一次（不因错误文案调整而跳过或重复）', async () => {
     const { runtime, gate } = makeToolDeps()
 
     const result = await runtime.invoke({ id: 'c1', name: 'read', args: { path: 'a.txt' } }, {})
@@ -250,7 +250,7 @@ describe('write', () => {
 
   test('沙箱失败（如上级目录不存在）→ ok:false ＋ 那一句原样带出（指引一个字不少）', async () => {
     // ⚠️ 这一条钉的是**内层那句指引**（「上级目录不存在——先建目录」）——它是这句话里
-    // 唯一能照做的东西，**逐字都在**；而名分**只有一次**（U83 · D41 之前是
+    // 唯一能照做的东西，**逐字都在**；而名分**只有一次**（此前是
     // 「写入失败：写入失败（path）：…」）。
     const reason = '写入失败（/w/no-dir/x.txt）：上级目录不存在——先建目录'
     const failing = {
@@ -291,7 +291,7 @@ describe('write', () => {
     expect(sandbox.writes).toEqual([])
   })
 
-  test('描述与 U129 默认放行一致：不宣称覆盖必闸或工作区外需明确授权', () => {
+  test('描述与默认放行策略一致：不宣称覆盖必闸或工作区外需明确授权', () => {
     const { runtime } = makeToolDeps()
     const parameters = runtime.definitions().find(definition => definition.name === 'write')?.parameters as {
       description?: string
@@ -443,7 +443,7 @@ describe('edit —— 唯一定位 · 失配即报', () => {
   })
 
   test('读不成（沙箱抛）→ ok:false ＋ 沙箱那句原样（这一支的形制与读/写/列目录齐）', async () => {
-    // U83 · D41：编辑这一支原先缀了 `编辑失败：`，于是成了「名分 ＋ 名分 ＋ 沙箱的话」
+    // 编辑这一支原先曾缀了 `编辑失败：`，于是成了「名分 ＋ 名分 ＋ 沙箱的话」
     // ——四条文件类里唯独它说两遍。现在与那三条同形：**沙箱那句话就是全部**，
     // 名分是「卡在哪一步」那一个（编辑＝读 → 改 → 写回），**只出现一次**。
     const reason = '读取失败（a.ts）：文件不存在'
@@ -516,7 +516,7 @@ describe('edit —— 唯一定位 · 失配即报', () => {
     ])
   })
 
-  test('描述与 U129 默认放行一致：工作区外路径也可直接编辑', () => {
+  test('描述与默认放行策略一致：工作区外路径也可直接编辑', () => {
     const { runtime } = makeToolDeps()
     const parameters = runtime.definitions().find(definition => definition.name === 'edit')?.parameters as {
       properties?: Record<string, { description?: string }>

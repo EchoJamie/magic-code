@@ -245,7 +245,7 @@ describe('列表（标题＝首条消息摘要 · 改过的取存值）', () => 
     expect(row?.title).not.toContain('\n')
   })
 
-  test('目录**只列落过账的**——没落账的当前会话不在里头（第 19 轮 · D5）', async () => {
+  test('目录**只列落过账的**——没落账的当前会话不在里头', async () => {
     const bench = makeBench({ session: A, rows: [{ id: B, at: T0, first: '别人的事' }] })
 
     const listed = await bench.host.listSessions()
@@ -293,7 +293,7 @@ describe('新建（session.new）', () => {
     if (after === undefined) throw new Error('新建之后该有会话了')
     expect(bench.opened).toEqual([A, after]) // 开局那条 ＋ 新开的这条
     expect(bench.lastState()?.active).toBe(after)
-    // **空壳不入目录**（第 19 轮 · D5）：还没落过账的会话不列——它只在 `active` 位上示人。
+    // **空壳不入目录**（第 19 轮）：还没落过账的会话不列——它只在 `active` 位上示人。
     // （先前这里断言「当前会话总在目录里」，为的是 `/session` 刚建完看得见自己；
     //   用户亲跑后裁决：空壳不该把列表塞满。）
     expect(bench.lastState()?.sessions.map((row) => row.id)).toEqual([A])
@@ -334,7 +334,7 @@ describe('切换（session.open——只是装载）', () => {
     await bench.host.handle({ type: 'session.open', session: 's-没见过的' })
 
     expect(bench.host.active()).toBe('s-没见过的')
-    // 它还没落过账 ⇒ **不在目录里**（目录只列库里的；`active` 另说——D5）
+    // 它还没落过账 ⇒ **不在目录里**（目录只列库里的；`active` 另说）
     expect(bench.lastState()?.sessions.map((row) => row.id)).toEqual([A])
   })
 })
@@ -505,7 +505,7 @@ describe('重建面（rebuild——恢复的第 ⑤ 步）', () => {
 
 // ══ 第 19 轮补锚的判据（缺陷轮 I）════════════════════════════════════
 
-describe('懒建立（D5）——首条消息才开张', () => {
+describe('懒建立——首条消息才开张', () => {
   test('不给开局会话＝**一条都不开**：不铸 id、不开实例', () => {
     const sink = makeFauxSink()
     const opened: SessionId[] = []
@@ -573,7 +573,7 @@ describe('懒建立（D5）——首条消息才开张', () => {
     })
 
     // 与「首条消息才开张」不冲突：这条路是**用户点名**了要哪条会话（`magic resume` / 接续），
-    // 不是空手打开（D5 免的是后者：不开张、不占存储、不把列表塞满空壳）
+    // 不是空手打开（即避免后者：不开张、不占存储、不把列表塞满空壳）
     const report = await host.rebuild('s-picked', { lastTurn: null, announced: false })
 
     expect(report.session).toBe('s-picked')
@@ -582,7 +582,7 @@ describe('懒建立（D5）——首条消息才开张', () => {
   })
 })
 
-describe('标题上限（D2）——**生成时就截**，不是呈现时截', () => {
+describe('标题上限——**生成时就截**，不是呈现时截', () => {
   test('现算那条：一行 · 到上限即止 · 带省略号', async () => {
     const long = '帮我看一下 src 下这几个文件为什么报错，另外把 README 也更新一下'
     const bench = makeBench({ session: A, rows: [{ id: A, at: T0, first: long }] })

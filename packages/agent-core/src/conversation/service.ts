@@ -48,8 +48,8 @@ import type {
  * 条目落账——域外本不该看见（深链由守护拦）。
  *
  * ⚠️ **恢复本域只做第 ⑤ 步**——① 在途识别（记录域的查询面）· ②③④ 处置
- * （重放 / 落账 / 记中止）由**应用层**（`@magic/actions`）编排。此前那五步全在本域
- * （的 `recovery.ts`），于是「对话域既当核心域、又兼编排者」——「域之上」那一层
+ * （重放 / 落账 / 记中止）由**应用层**（`@magic/engine` 的 `actions/`）编排。此前那五步全在本域
+ * 内部实现，于是「对话域既当核心域、又兼编排者」——「域之上」那一层
  * 因此一直空着（审计第 1 条：恢复入口没有归处）。
  */
 
@@ -539,7 +539,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         // 合并的后续行回到队首（这一条没跑成，它们按序各自再试）
         if (outcome !== 'settled' && mergedExtras.length > 0) pending.unshift(...mergedExtras.map(extra => extra.item))
         queued.done?.()
-        // **这一条没跑**（显式选定的技能取不到，U33）——停下的是**它**，不是这一队：
+        // **这一条没跑**（显式选定的技能取不到）——停下的是**它**，不是这一队：
         // 后面那几条没做错任何事，清掉＝静默吞了用户的交代（见 `InputOutcome` 的注）
         if (outcome === 'rejected') continue
         // 中止 / 出错＝停下：排队中的交代**不再续跑**（「回到等待输入」是当场的），
@@ -654,7 +654,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     interrupt(): void {
       state.current?.abort()
       compactPending?.controller.abort()
-      // 「停下」就是停下——排队那几条**保留并标为未执行**（U50 · 见 `holdQueued`）：
+      // 「停下」就是停下——排队那几条**保留并标为未执行**（见 `holdQueued`）：
       // 不丢、不接着跑、逐条说清它们还没轮到
       holdQueued()
     },
@@ -679,7 +679,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
      *
      * - **轮号水位**——记录里的最大轮号抬到这里（同一会话重启两回，不该把两轮都叫第 1 轮）。
      * - **开工位**——恢复那趟有活可干时，应用层已经替本实例发过 `agent.start`；认下它，
-     *   首次 `submit` 就**不再发第二遍**（U04 口径：`agent.start` 每个实例一条）。
+     *   首次 `submit` 就**不再发第二遍**（`agent.start` 每个实例一条）。
      *
      * **不发事件**：本面只是记账，过程流里那几笔归应用层（它编排了②③④）。
      */

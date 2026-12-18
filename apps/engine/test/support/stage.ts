@@ -13,7 +13,7 @@ import type {
   WorktreeIsolationDeps,
 } from '@magic/engine'
 import { assemble, FALLBACK_WORKSPACE_ISOLATION, loadConfig } from '@magic/engine'
-import { createFauxGateway, type FauxGateway, type FauxTurn } from './faux.ts'
+import { createFauxGateway, type FauxGateway, type FauxTurn } from '@magic/faux'
 
 export const tempDir = (prefix = 'magic-engine-app-'): string => mkdtempSync(join(tmpdir(), prefix))
 export const removeDir = (dir: string): void => rmSync(dir, { recursive: true, force: true })

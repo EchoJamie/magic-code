@@ -5,7 +5,7 @@ import type { ModelRequest } from '@magic/agent-core'
 import { createPlanReader, createWorkingNotes } from '@magic/agent-core'
 import { createNoteSandbox } from '@magic/coding'
 import type { Assembly } from '@magic/engine'
-import { attachShell, createFauxGateway, type FauxTurn } from './support/faux.ts'
+import { attachShell, createFauxGateway, type FauxTurn } from '@magic/faux'
 import { eventsOfKind, makeStage } from './support/stage.ts'
 
 const textOf = (request: ModelRequest) => JSON.stringify(request.messages)

@@ -115,26 +115,26 @@ export function createControlHub(onError?: (error: unknown) => void): ControlHub
         // 也不知道有哪些条目；答复走事件（`model.catalog`，不落库）——命令面只发不收。
         return target.onModelList()
       case 'skills.list':
-        // 技能目录（读侧 · U33）——**原样转手**给**装配**（执行域的发现面在它手里，
+        // 技能目录（读侧）——**原样转手**给**装配**（执行域的发现面在它手里，
         // 同 `model.list` 之于注册表）。本域不认识技能，答复走事件
         // （`skills.catalog`，不落库）——命令面只发不收。
         return target.onSkillList()
       case 'paths.list':
-        // 路径候选（读侧 · U36）——**原样转手**给**装配**（执行域的路径面在它手里，
+        // 路径候选（读侧）——**原样转手**给**装配**（执行域的路径面在它手里，
         // 同 `skills.list`）。本域不认识文件系统，答复走事件（`paths.catalog`，不落库）。
         return target.onPathList(command.query)
       case 'paths.identify':
-        // 认一认选定的那一条（U62 · 图片的名字）——同一条路（执行域的路径面在装配手里）。
+        // 认一认选定的那一条（图片的名字）——同一条路（执行域的路径面在装配手里）。
         // 本域不认识文件系统，**也不判里外**：`external` 是用户选定那一刻的事实，
         // 原样带过去（控制域只带话，不翻译）。
         // 答复走事件（`paths.identified`，不落库）。
         return target.onPathIdentify(command.path, command.external)
       case 'image.export':
-        // 导出原图（U110）——**原样转手**给**对话域**（记录里那份字节归它校验并读出，
+        // 导出原图——**原样转手**给**对话域**（记录里那份字节归它校验并读出，
         // 写盘由客户端完成）。本域不认识记录、也读不了字节，答复走事件（`image.exported`，不落库）。
         return target.onImageExport(command.blob, command.name, command.mime, command.session)
       case 'mcp.list':
-        // 外部服务器的一屏（读侧 · U39）——**原样转手**给**装配**（那一束连接是它编排的，
+        // 外部服务器的一屏（读侧）——**原样转手**给**装配**（那一束连接是它编排的，
         // 同 `model.list` 之于注册表）。本域不认识 MCP，答复走事件（`mcp.catalog`，不落库）。
         return target.onMcpList()
       case 'mcp.reconnect':
@@ -161,16 +161,16 @@ export function createControlHub(onError?: (error: unknown) => void): ControlHub
         // 设置 / 清除网页服务引用——控制域只带话，校验与落盘都在装配。
         return target.onWebConfigure(command.provider)
       case 'prefs.set':
-        // 界面的两格偏好（U112）——写配置里 `statusLine` / `motion` 那两格。控制域只带话：
+        // 界面的两格偏好——写配置里 `statusLine` / `motion` 那两格。控制域只带话：
         // 校验与落盘都在装配（同 `webfetch.set` 的站位）。
         // ⚠️ **它连一条会话、一件工具都不碰**：改的只是「这一屏长什么样」。
         return target.onPrefsSet(command)
       case 'provider.list':
-        // 管理面的连接一览（U41 读侧）——**归装配**（配置与凭据的读取都在它那一层，
+        // 管理面的连接一览（读侧）——**归装配**（配置与凭据的读取都在它那一层，
         // 同 `model.list` 之于注册表）。答复走事件（`provider.catalog`，不落库）。
         return target.onProviderList()
       case 'provider.save':
-        // 接入 / 改名 / 更新认证 / 改地址共一个动作（U41）——落盘归装配。
+        // 接入 / 改名 / 更新认证 / 改地址共一个动作——落盘归装配。
         // **凭据不在这里留痕**：只带话（同 `input.submit` 的姿势）。
         return target.onProviderSave(command)
       case 'provider.remove':
@@ -188,7 +188,7 @@ export function createControlHub(onError?: (error: unknown) => void): ControlHub
       case 'worktree.leave':
         return target.onWorktreeLeave?.(command.session)
       default: {
-        // **穷尽性**（U41 补）——契约加了命令而这里忘了接，过去是**静默丢弃**：
+        // **穷尽性**——契约加了命令而这里忘了接，过去是**静默丢弃**：
         // 实测 `model.default.set` 发出去一点回声都没有，用例干等三秒才超时。
         // 这一行让它变成**编译期**的事（加命令时 tsc 当场报）。
         const unhandled: never = command

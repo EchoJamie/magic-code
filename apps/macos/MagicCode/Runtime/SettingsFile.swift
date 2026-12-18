@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-/// 与 @magic/config 共用文件身份、O_EXCL 锁与原子替换协议。
+/// 与 `@magic/engine` 配置保存模块（`packages/engine/src/state/save.ts`）共用文件身份、O_EXCL 锁与原子替换协议。
 enum SettingsFile {
     static func canonical(_ path: String) -> String {
         if let pointer = realpath(path, nil) { defer { free(pointer) }; return String(cString: pointer) }

@@ -271,7 +271,7 @@ export function stopReasonOf(record: RunRecord): string | undefined {
           ? '这一轮出错了'
           : (record.ended?.why ?? '没跑完就停了')
 
-  // **收尾没收回来的那些要说出来**（U50）——「外部效果不明不伪报取消成功」：
+  // **收尾没收回来的那些要说出来**——「外部效果不明不伪报取消成功」：
   // 「已停止」三个字盖不住「还有一组进程站着」这件事，故缘由后面跟着它
   return record.reclaimNote === undefined ? base : `${base}（${record.reclaimNote}）`
 }
@@ -279,7 +279,7 @@ export function stopReasonOf(record: RunRecord): string | undefined {
 /**
  * 上一轮怎么收的 → 这一代的收法（**只用于「它自己退的」那条路**）。
  *
- * ⚠️ **U50 补了 `turnActive` 这一位**：光看 `lastTurn` 会漏掉最要紧的那一档——
+ * ⚠️ **必须检查 `turnActive` 这一位**：光看 `lastTurn` 会漏掉最要紧的那一档——
  *
  * > 用户按了停止，执行者收摊退出，而**那一轮的 `turn.end` 还没来得及落**
  * > （收尾那两跳抢在事件前面），于是 `lastTurn` 还是 `undefined` ⇒ 判成 `normal`
@@ -422,16 +422,16 @@ export function runRowOf(record: RunRecord): RunRow {
     since: record.since,
     startedAt: record.startedAt,
     ...(lastTurnAt === undefined ? {} : { lastTurnAt }),
-    // **action 只认 `record.action`**（U100）：后台那件事由下面 `background` 那一格给出，
+    // **action 只认 `record.action`**：后台那件事由下面 `background` 那一格给出，
     // 文案归 UI（`view.ts` 的 `还有 N 条后台命令在跑`）——判据不落在拼出来的句子上。
     ...(record.action === undefined ? {} : { action: record.action }),
     ...(record.progress === undefined ? {} : { progress: record.progress }),
     ...(record.output === undefined ? {} : { output: record.output }),
     ...(reason === undefined ? {} : { reason }),
-    // **上一轮怎么收的**（U50）——「当前空闲」那一行靠它说得出「上一轮被中断」：
+    // **上一轮怎么收的**——「当前空闲」那一行靠它说得出「上一轮被中断」：
     // 核销之前不叫「已停止」，而那件事不能就这么消失（用户得知道停点在哪）
     ...(record.lastTurn === undefined ? {} : { lastTurn: record.lastTurn }),
-    // **还有几条后台命令在跑**（U100）——缺席＝一条都没有（同本类型那条「缺席＝没有这一件」）
+    // **还有几条后台命令在跑**——缺席＝一条都没有（同本类型那条「缺席＝没有这一件」）
     ...(background === 0 ? {} : { background }),
     ...((record.ended === undefined && (!record.connected || record.backgroundView === undefined)) || record.reclaimPending || record.reclaimNote !== undefined ? { backgroundUnknown: true as const } : {}),
     ...(record.backgroundView?.waiting.length ? { backgroundWaiting: true as const } : {}),
@@ -441,7 +441,7 @@ export function runRowOf(record: RunRecord): RunRow {
 }
 
 /**
- * **这条会话还有几条后台命令在跑**（U100）——照**自有进程那一本账**现读。
+ * **这条会话还有几条后台命令在跑**——照**自有进程那一本账**现读。
  *
  * 判据落在账上那一位 `kind`（**产生处写位**：是谁起的，由起的那一方说），不切 `what`
  * 的字符串前缀——「拿显示文案当状态」是这一族里最容易蒙混过去的一种。
@@ -479,7 +479,7 @@ export type StoredRun = {
   readonly why?: string
   readonly kind?: EndKind
   /**
-   * 那一代当年手上握着的自有进程组（U50）——重启核对的另一半取材。
+   * 那一代当年手上握着的自有进程组——重启核对的另一半取材。
    *
    * 为什么它也要落盘：管理者**自己**没了的那条路上，新一代管理者起来时执行者多半也已经
    * 没了（或正在没），而它起的进程组可能还站着——不在盘上留一笔，那些就成了没人认领的后台
@@ -515,7 +515,7 @@ export const STORED_RUNS_LIMIT = 64
  * ⚠️ **限度（如实记）**：pid 会被复用。重启核对因此是**保守**的——一个复用了同一个号的
  * 无关进程会让那条会话停在「状态待确认」。这个方向是设计要的（「拿不准的不编」），
  * 且那种情形下唯一的影响是**暂时不能为这条会话另起一代**，而不是误报一个假状态。
- * 更深的句柄身份核对归 U50（「重启核对代次、句柄身份与在途事实」）。
+ * 更深的句柄身份核对见重启核对机制（「重启核对代次、句柄身份与在途事实」）。
  */
 export function alive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false
@@ -578,7 +578,7 @@ export function storedRunOf(record: RunRecord): StoredRun | undefined {
     since: record.since,
     ...(record.lastTurn === undefined ? {} : { lastTurn: record.lastTurn }),
     ...(record.ended === undefined ? {} : { why: record.ended.why, kind: record.ended.kind }),
-    // **自有进程组那一份也要落盘**（U50）：管理者自己没了的那条路上，新一代管理者起来时
+    // **自有进程组那一份也要落盘**：管理者自己没了的那条路上，新一代管理者起来时
     // 执行者多半也没了或正在没——不落这一笔，它起的那些进程就成了没人认领的后台
     ...(record.owned.length === 0 ? {} : { owned: record.owned }),
   }

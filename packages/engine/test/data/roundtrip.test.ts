@@ -6,7 +6,7 @@
  * 判据 5：断言**直读库表**——先关连接，再用裸 `bun:sqlite` 打开库文件，
  * 逐行逐列对账（不经 API 回读闭环，也不吃「内存里对」的假绿）。
  *
- * 端口姿势见 `@magic/contracts` · `RecordsService`。会话归属由**实例**承载
+ * 端口姿势见 `@magic/protocol` · `RecordsService`。会话归属由**实例**承载
  * （`store.serviceFor(session)`）——条目形态不带 session 字段，写入侧的归属只能由实例给；
  * 事件则自带 `session` 信封，两者须一致（见 `src/store.ts` 头注）。
  */
@@ -235,7 +235,7 @@ describe('判据 1 · 落取回环', () => {
       later.appendEntry({ kind: 'user', content: { text: '后来的' }, at: T0 + 20 })
 
       // **原锚**：列表＝「写入过的会话各现一次，最近在前」（全等断言）。
-      // **为何变**：U26 给摘要加了 `workspace`（会话归属工作区）——行多了一键。
+      // **结构**：摘要包含 `workspace`（会话归属工作区）——行多了一键。
       // **新锚**：同一条规格，**全等照旧**（不放宽成「只看 id 与 at」——那正是判据定松）。
       expect(await store.listSessions()).toEqual([
         { id: OTHER_SESSION, at: T0 + 20, workspace: ROOTS, archived: false },
@@ -267,7 +267,7 @@ describe('判据 1 · 落取回环', () => {
         } as unknown as NewEntry),
       ).toThrow(/tool-call/)
       // ⚠️ **原锚**：`user` 条目带**任何**载荷都拒（那时非工具条目一律不带载荷）。
-      // **为何变**：U33 起 `user` 条目可以带它自己的载荷——随这次交代送出去的技能材料。
+      // **结构**：`user` 条目可以带它自己的载荷——随这次交代送出去的技能材料。
       // **新锚**：装的**不是那一份**就拒（工具条目的载荷支照旧不许错位到 `user` 头上）。
       expect(() =>
         records.appendEntry({
@@ -278,7 +278,7 @@ describe('判据 1 · 落取回环', () => {
         } as unknown as NewEntry),
       ).toThrow(/user/)
 
-      // U37：图片那一支**收下**（它没有 `text`——内容是字节，落在 blob 里）——
+      // 图片那一支**收下**（它没有 `text`——内容是字节，落在 blob 里）——
       // 落取回环对得上，且**缺件的（少 blob / 少 mime）照拒**。
       const image: UserPayload = {
         refs: [
@@ -330,9 +330,9 @@ describe('判据 1 · 落取回环', () => {
       // **两形各归各位**：图片那一份与技能那一份都原样回来（次序即写入序）
       expect(back.map((entry) => entry.payload)).toEqual([image, material])
 
-      // U64：`assistant` 那一格**开**了——但开的是**一格**，不是「随便什么都能放」。
+      // `assistant` 那一格**开**了——但开的是**一格**，不是「随便什么都能放」。
       //
-      // 由头（U41）：DeepSeek 的思考模式在带 tools 时要求把历史轮的 `reasoning_content`
+      // 由头：DeepSeek 的思考模式在带 tools 时要求把历史轮的 `reasoning_content`
       // 原样回传（不回则 400）——那份思考**确实是重放真源**，故它在表里该有位置。
       // 思考回传与知识来源独立保存，不为知识元数据补造 reasoning。
       const reasoning = { reasoning: '先看清路径再动手' }
@@ -383,12 +383,12 @@ describe('判据 1 · 落取回环', () => {
         } as unknown as NewEntry),
       ).toThrow(/tool-result/)
 
-      // 工具结果的可选位 `plan`（U34）——**只增不改的兼容位**：给了照收、形状不对即拒。
+      // 工具结果的可选位 `plan`——**只增不改的兼容位**：给了照收、形状不对即拒。
       // 形状错的那几条：状态不在词表里 · 步骤不是对象 · notes 不是字符串。
       // ⚠️ 这些值**故意不是** `PlanNote`（要验的正是运行时那道硬闸），故此处只能落一次
       // 断言（类型层本来就拦得住它们——那道闸拦的是「库里的旧行 / 手写的 JSON」，不是本文件）。
-      // ⚠️ U90 加的一档：**目标那一格只有在场且是字符串才收**（缺在场＝没有目标，是合法的
-      //    形状——U90 之前写下的笔记里压根没有这个键，旧记录要照旧读得出来）。
+      // ⚠️ 兼容性：**目标那一格只有在场且是字符串才收**（缺在场＝没有目标，是合法的
+      //    形状——旧笔记记录中可能不含这个键，旧记录要照旧读得出来）。
       for (const broken of [
         { steps: [{ text: '一步', status: 'doing' }], notes: '' },
         { steps: ['一步'], notes: '' },
@@ -427,7 +427,7 @@ describe('判据 1 · 落取回环', () => {
   })
 
   /**
-   * U34 · **计划载荷的三态**：缺字段 / 有值 / `null`（清空）——落取回环逐字段相等。
+   * **计划载荷的三态**：缺字段 / 有值 / `null`（清空）——落取回环逐字段相等。
    *
    * 判据的重点在**缺字段与 `null` 分得开**（契约 `ToolResultPayload.plan` 那条注）：
    * 用真假判断把两者混在一起，读侧就分不出「这次清空了」与「这次跟计划无关」。
@@ -440,7 +440,7 @@ describe('判据 1 · 落取回环', () => {
       const at = T0 + 2
 
       const plan: PlanNote = {
-        goal: '让登录失败提示说得清是哪儿错了', // U90 起目标自带一格
+        goal: '让登录失败提示说得清是哪儿错了', // 目标字段自带一格
         steps: [
           { text: '定位登录失败提示', status: 'completed' },
           { text: '覆盖四个失败分支', status: 'in_progress' },
@@ -448,7 +448,7 @@ describe('判据 1 · 落取回环', () => {
         notes: '约束：保持已输入内容',
       }
 
-      // **U90 之前写下的那一形**（没有 `goal` 这一格）——旧记录照旧读得回来，
+      // **无 `goal` 的旧记录形态**（没有 `goal` 这一格）——旧记录照旧读得回来，
       // 「只增不改的兼容位」在这里是**实打实要过一道**的：库里的旧行就长这样。
       const legacy: PlanNote = { steps: [{ text: '老笔记里的一步', status: 'pending' }], notes: '老笔记' }
 
@@ -479,7 +479,7 @@ describe('判据 1 · 落取回环', () => {
   })
 
   /**
-   * U34 · **倒序、有界读**（`readEntriesBack`）——当前计划与回查历史共用的一条读面。
+   * **倒序、有界读**（`readEntriesBack`）——当前计划与回查历史共用的一条读面。
    *
    * 四条判据：`before` **不含**它自己 · 交回按**记录序**（升序）· `limit` 封顶 ·
    * 到头（没有更早的了）如实少给。跨会话不串线（`before` 取自别条会话也不越界）。

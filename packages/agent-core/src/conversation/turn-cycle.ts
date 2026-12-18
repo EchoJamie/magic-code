@@ -184,7 +184,7 @@ export async function prepareModelContext(
       signal,
     )
     const assembly = await assembleContext({
-      // 装配兜底：压缩没做成时，请求也不能以超限的形式发出去（D74）。
+      // 装配兜底：压缩没做成时，请求也不能以超限的形式发出去。
       budget: runtime.capacity?.().inputBudget,
       onBudgetPressure: info => { pressure = info },
       latestInput: runtime.records.inputs.list().filter(row => row.entry !== undefined && row.entry >= inputFrom
@@ -248,7 +248,7 @@ export function admitted(runtime: LoopRuntime): boolean {
  * - 协作准入拒绝（`admit(call)`）；
  * - 批内出现了新的协作交代（`consume()` 返回真——同一批里前几条已动、后几条被拦的
  *   话比整批重提更费解，故**整批一起拦**的口径沿旧）；
- * - 目标预查（U32）：这一批的目标上有还没送达的规约——一份不执行。
+ * - 目标预查：这一批的目标上有还没送达的规约——一份不执行。
  *
  * 批内每条发起前自查中止（与原实现同拍：consume/预查的间隙里也可能来中止）。
  */
@@ -325,7 +325,7 @@ function withhold(
   const log = entryLogOf(runtime)
 
   appendToolCallEntry(log, call)
-  // **不成形时那段原文随行**（U84）——与工具域那一条同一形（见 `@magic/tools` 的
+  // **不成形时那段原文随行**——与工具域那一条同一形（见 `@magic/coding 工具层` 的
   // `toolCallEvent`）：本域不 import 工具域（域间只经契约），故这一位在两处各自成形，
   // 但字段名与判据只有契约那一份。扣下的这一批**同样**可能是坏参数——
   // 「没执行」与「参数不成形」是两件事，后者照样要有据可查。

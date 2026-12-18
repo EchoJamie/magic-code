@@ -26,7 +26,7 @@ import {
   type WorkContextSnapshot,
   type WorkspaceCandidate,
 } from '@magic/protocol'
-import { normalizeDataDir } from '../../../src/host/paths.ts'
+import { normalizeDataDir } from '../../../src/state/paths.ts'
 import { softwareSource } from '../../../src/host/runtime-launch.ts'
 import { linkOf, socketHandlers, type Link, type ManagerToClient } from '../../../src/host/wire.ts'
 

@@ -23,7 +23,7 @@ import type {
 } from '@magic/protocol'
 import type { CollaborationNativeGroup } from '../work-coordination-native.ts'
 import type { CodingOrInjection } from '../../coding-defaults.ts'
-import type { RunPaths } from '../paths.ts'
+import type { RunPaths } from '../../state/paths.ts'
 import type { RunRecord } from '../facts.ts'
 import type { Socket } from 'bun'
 import type { ClientConn } from '../connections.ts'
@@ -190,7 +190,7 @@ export type ManagerContext = {
   probed: readonly McpProbeRow[]
 
   // —— 工作环境与会话 ——
-  environments: Map<string, import('../work-environment.ts').WorkEnvironment>
+  environments: Map<string, import('../../state/work-environment.ts').WorkEnvironment>
   closingEnvironments: Set<Promise<void>>
   sessions: Sessions
   compactions: Compactions
@@ -246,7 +246,7 @@ export type ManagerContext = {
 
   // —— 停止与运行事实 ——
   releaseEnvironments(): void
-  environmentFor(session: string): import('../work-environment.ts').WorkEnvironment | undefined
+  environmentFor(session: string): import('../../state/work-environment.ts').WorkEnvironment | undefined
   startMember(member: CollabMember): Promise<void>
   cancelMembers(sessions: readonly string[]): Promise<void>
 

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { KernelEvent } from '@magic/protocol'
 import type { ModelRequest } from '@magic/agent-core'
 import { createRecordsStore, type Assembly } from '@magic/engine'
-import { attachShell, createFauxGateway, type FauxTurn } from './support/faux.ts'
+import { attachShell, createFauxGateway, type FauxTurn } from '@magic/faux'
 import { makeStage, type Stage } from './support/stage.ts'
 
 function outcomesOf(events: readonly KernelEvent[]): Map<string, boolean> {

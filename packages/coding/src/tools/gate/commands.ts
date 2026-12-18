@@ -37,7 +37,7 @@ const SU = ['su']
 /**
  * 包装词——跳过它们继续找真正的程序词（删除隔着包装也认得出）。
  *
- * `sudo` **不在这里**：它是 的专用条目，要单独看形状与目标程序。
+ * `sudo` **不在这里**：它是独立权限条目，要单独看形状与目标程序。
  */
 const WRAPPERS = ['env', 'command', 'nohup', 'time', 'nice', 'stdbuf', 'setsid', 'ionice', 'exec', 'doas']
 
@@ -319,7 +319,7 @@ function findDeletes(args: readonly string[]): boolean {
 }
 
 /**
- * **sudo 形状检查**（U129）——合格给 `SudoPlan`，不合格给具体缘由。
+ * **sudo 形状检查**——合格给 `SudoPlan`，不合格给具体缘由。
  *
  * 只接受：整条命令就是一个 `sudo` 词开头的简单命令，目标不是 shell / 解释器 / 脚本。
  * **shell 重定向（`>` / `>>` / `<` / `2>` / `2>&1` 等）允许**——它由 shell 以当前用户执行，

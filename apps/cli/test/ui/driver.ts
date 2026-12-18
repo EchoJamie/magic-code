@@ -139,11 +139,10 @@ export type UiAnchors = {
    * ⚠️ 取**左位**那一格：状态行窄窗从右往左省，右位那句最先让位（46 列上还在、30 列上就没了，
    * 实测）——拿右位当条件，窄窗那一趟必然等到超时。
    *
-   * ⚠️ **多一条由头**：首条交代落账之后目录会回来一趟（`shell.ts` 的 `input.settled`
-   * 那一跳——回执要带标题），状态行左位于是从「新会话」换成**那条会话的真标题**；标题一长，
-   * 窄窗里右位那句按同一条口径让位。几支既有套件的窄窗那一趟原本拿右位那句当「空闲了没有」，
-   * 那一跳起会白等到超时——它们的意图是「它闲下来了」，
-   * 就该锚**这一格**。
+   * ⚠️ **边界说明**：首条交代落账之后目录会回来一趟（`packages/tui/src/shell.ts` 的 `input.settled`
+   * 回调会带回标题），状态行左位于是从「新会话」换成**那条会话的真标题**；标题一长，
+   * 窄窗里右位那句按同一口径让位。若断言等待右位文字作为空闲条件，窄窗下会超时——
+   * 应锚定**这一格**本身。
    */
   readonly idle: string
   /**
@@ -313,10 +312,10 @@ export type UiSession = {
   wait(condition: WaitCondition, options?: WaitOptions): Promise<WaitResult>
   capture(options?: { readonly label?: string }): Promise<Capture>
   /**
-   * **照产品的方式退出**（U46）——空闲 **连按两次 `ctrl+c`**：第一下**不退出**（只挂上
+   * **照产品的方式退出**——空闲 **连按两次 `ctrl+c`**：第一下**不退出**（只挂上
    * 「再按一次 ctrl+c 退出」那一行），第二下才走。
    *
-   * 为什么不写一句 `key('ctrl+c')` 就完事：「空闲按一次 ＝ 退出」自 U46 起**不再是产品行为**
+   * 为什么不写一句 `key('ctrl+c')` 就完事：「空闲按一次 ＝ 退出」已**不再是产品行为**
    * （设计 · 会话与运行管理：一个键在一个状态下只有一种走法，统一成按两次）。收尾那一段
    * 要判的正是「**应用自己走的**」（`close()` 报 `exit.by === 'app'`），那就得按它认的走完。
    *
@@ -325,7 +324,7 @@ export type UiSession = {
    */
   quit(): Promise<void>
   /**
-   * **把终端抽掉**（D26）——关掉 PTY master，**一个信号都不发**：终端窗口关了 /
+   * **把终端抽掉**——关掉 PTY master，**一个信号都不发**：终端窗口关了 /
    * 管道断了就是这一下。随后用 `close()` 看它是**自己走的**（`exit.by === 'app'`）
    * 还是被我们杀的——那正是「应用认不认得出终端没了」的判据。
    */
@@ -372,7 +371,7 @@ export type UiSessionOptions = {
   /**
    * **外借的沙地**——给了就用它，**收摊不删它**（它归借出方管）。
    *
-   * 由头（U34 联调收口）：一块沙地 ＝ 一份配置 ＋ 一个数据库 ＋ 一个工作区；
+   * 由头：一块沙地 ＝ 一份配置 ＋ 一个数据库 ＋ 一个工作区；
    * 「关掉应用、再开一个接着看」那条判据要的正是**同一个家目录**，而缺省那一条
    * 每趟 `mkdtemp` 一块新的——没有这个口子，只能另造一套终端驱动去复用，那正是
    * 要被删掉的那份重复（绕过同步帧、有界采样与运行档案）。
@@ -399,7 +398,7 @@ export type UiSessionOptions = {
   /** 子进程的 `FORCE_COLOR`（缺省 3）。 */
   readonly forceColor?: string
   /**
-   * **被测对象那一侧的词汇**（U51 第九条）——不给就取沙地那份（`Sandbox.anchors`）。
+   * **被测对象那一侧的词汇**——不给就取沙地那份（`Sandbox.anchors`）。
    *
    * 显式给它是为了**换被测命令**：新对象写一份新锚传进来，本层一行都不用改。
    */
@@ -407,9 +406,9 @@ export type UiSessionOptions = {
   /** 起手就等到的「应用已经挂上」判据——缺省等**首帧出现**（见 `waitForFrame`）。 */
   readonly skipReady?: boolean
   /**
-   * **额外灌进子进程的环境**（U100）——盖在沙地那一份之上（`sandbox.env` 仍是底）。
+   * **额外灌进子进程的环境**——盖在沙地那一份之上（`sandbox.env` 仍是底）。
    *
-   * 由头：U100 有一条判据要造**非默认 `MAGIC_HOME`** 的那一形（转后台留的接回入口得
+   * 由头：有一条判据要造**非默认 `MAGIC_HOME`** 的那一形（转后台留的接回入口得
    * 把那一格带上，否则复制到别的终端会接到**另一个库**）。沙地**故意**把 `MAGIC_HOME`
    * 剔掉（见 `sandbox.ts` 那条注），故这一形只能由用例显式给回来。
    */
@@ -478,7 +477,7 @@ const hosts = new Map<string, { ready: ReturnType<typeof startResidentHost>; use
 /**
  * 取一个共享宿主。
  *
- * ⚠️ **`ownedByDriver` 是这一处的关键判据**（U109 · 按**归属**分，不按「哪扇窗」）：
+ * ⚠️ **`ownedByDriver` 是这一处的关键判据**（按**归属**分，不按「哪扇窗」）：
  * 宿主归**造它的那一方**——驱动自己造的沙地 ⇒ 宿主归驱动，最后一扇窗收摊就核销；
  * **外借的沙地** ⇒ 宿主归**沙地的主人**，借用方结束**只释放自己那一份**，核销等主人
  * `dispose()`（见下面那段包装）。依据：`设计/会话与运行管理`「选择转后台、直接关终端或
@@ -495,11 +494,11 @@ async function useHost(sandbox: Sandbox, evidence: string, cli: string, ownedByD
       const dispose = sandbox.dispose.bind(sandbox)
       sandbox.dispose = async () => {
         const entry = hosts.get(sandbox.home)
-        // ⚠️ **`close()` 要 `await`**（U109 交接时漏了）：它是真进程的收尾（发停止、
+        // ⚠️ **`close()` 要 `await`**（避免遗漏异步进程收尾）：它是真进程的收尾（发停止、
         //    等退出、落 `host.json`），不 await 就等于把这段甩在后台——没收完主人就走了。
         //    更要紧的是它的**失败**（如证据目录已被主人删掉 ⇒ ENOENT）会变成一条
         //    **没人接的 rejection**，而 `bun test` 把那条账记在**当时恰好跑着的那条用例**
-        //    头上 ⇒ 一片**看着毫不相干**的用例（U48/U49 那几条）无辜变红。实测：漏这一下
+        //    头上 ⇒ 一片**看着毫不相干**的用例无辜变红。实测：漏这一下
         //    时 run-terminal 与 run-executor 并跑，run-executor 里必有一条红、且不带任何
         //    错误信息。故这里既 await 它，也让失败**顺着 `dispose()` 这条被 await 的路**抛给调用方。
         if (entry !== undefined) { hosts.delete(sandbox.home); await (await entry.ready).close() }
@@ -507,7 +506,7 @@ async function useHost(sandbox: Sandbox, evidence: string, cli: string, ownedByD
       }
     }
   }
-  // ⚠️ **这一行是「借用次数」的那一半**（U109 合成时被顺手删掉过，这里补回）：少了它，
+  // ⚠️ **这一行是「借用次数」的那一半**（确保准确维护借用计数）：少了它，
   //  `shared.users` 永远是 0，下面 `--shared.users` 减到 -1，`!== 0` 当场早退 ⇒ **宿主一次
   //  都不核销**——真进程漏在机器上、`host/host.json` 永不落盘（10 条用例一起红）。原文见
   //  组合线 `d61fe88` 的 `useHost`（那一行本来就在 `if (shared === undefined)` 之后）。
@@ -577,7 +576,7 @@ async function bootSession(options: UiSessionOptions, owned: Owned): Promise<UiS
 
   // 只为真实 CLI 场景准备专用测试宿主；自证探针不需要 App，外借宿主不进入清理清单。
   //
-  // ⚠️ **上面那句「外借宿主不进入清理清单」原先没落到实现上**（U109 修）：这一行原来
+  // ⚠️ **上面那句「外借宿主不进入清理清单」原先没落到实现上**：这一行原来
   // 无条件把宿主塞进 `owned` ⇒ 借来的沙地那扇窗一退，`Owned` 的收摊就把**别人的**宿主
   // 关了，连它发布的发现记录一起删。而「转后台」那条路正是**窗口走了、工作还在宿主里**
   // ——照接回那一行起来的第二条会话随即报「App 尚未发布就绪记录」。
@@ -599,7 +598,7 @@ async function bootSession(options: UiSessionOptions, owned: Owned): Promise<UiS
   let rawTail: string[] = []
   let rawTailBytes = 0
   /**
-   * 最近写出的字节尾巴——模拟「Ghostty 收到 `\x1b[?1004h` 的当下立即上报焦点」（D75）的
+   * 最近写出的字节尾巴——模拟「Ghostty 收到 `\x1b[?1004h` 的当下立即上报焦点」的
    * 触发器：真终端（xterm/kitty/Ghostty 同此）不等下一次焦点变化，模式一开就把当前状态
    * （`\x1b[I`）发回来。没有这一条，模拟器比 Ghostty 沉默，「启动即开语音」的回显回归
    * 测不出来。滚动 16 字节，序列跨块也认；触发即清——复原 `?1004l` 不触发，重开再报。
@@ -732,7 +731,7 @@ async function bootSession(options: UiSessionOptions, owned: Owned): Promise<UiS
 
       // 第一下按下去，**等那一行真上屏**（那就是「这一下落地了」的证据，也顺带判了产品真印了它）
       //
-      // ⚠️ **但这一等必须有界**（U68）：那道门**只开一小会儿**，等过头它就作废了——
+      // ⚠️ **但这一等必须有界**：那道门**只开一小会儿**，等过头它就作废了——
       //    第二下成了「新的一次」，应用不退，收尾只能靠 `close()` 杀，报出来的缘由就
       //    与产品行为无关了。故上界取**那个窗口的三分之二**（留出第二下自己要走的工夫）。
       //    等不到也照按（这一下按下去照样作数：那一字节先到了），只如实记一步。
@@ -807,7 +806,7 @@ async function bootSession(options: UiSessionOptions, owned: Owned): Promise<UiS
               total: screen.total,
               styles: painted.styles,
               lines: painted.lines,
-              // 与屏同刻那两格（D30）：`bytes` 是**屏对应的**水位
+              // 与屏同刻那两格：`bytes` 是**屏对应的**水位
               bytes,
               written: artifacts.bytes(),
             },
@@ -845,10 +844,10 @@ async function bootSession(options: UiSessionOptions, owned: Owned): Promise<UiS
 
     capture: async (captureOptions = {}) => {
       const label = captureOptions.label ?? '帧'
-      // ⚠️ **水位与屏必须同刻取**（D30）：先抓水位、**紧接着**抓 VT 那条队列——两条语句挨着，
+      // ⚠️ **水位与屏必须同刻取**：先抓水位、**紧接着**抓 VT 那条队列——两条语句挨着，
       //    中间没有 `await`，故随后读到的屏反映的正是这个水位之前的字节。
       //
-      //    反过来（先 `await settled()` 再读水位）就是 D30：`settled()` 等的是**它被调用那一刻**
+      //    反过来（先 `await settled()` 再读水位）会导致帧与字节水位竞争态：`settled()` 等的是**它被调用那一刻**
       //    已入队的那些；等它落地的这段时间里应用又写出来的字节会**算进水位、却还没进屏**
       //    （实测那一趟：帧的屏停在 34488，而帧上标注的是 35721）。实测也确认了「把水位改成
       //    在 `settled()` 之后、`screen()` 之前读」**不管用**——两条语句同处一个同步块，
@@ -881,7 +880,7 @@ async function bootSession(options: UiSessionOptions, owned: Owned): Promise<UiS
           total: screen.total,
           styles: painted.styles,
           lines: painted.lines,
-          // 与屏同刻那两格（D30）——`bytes` 与 `written` 的口径差见 `WaitCondition.writtenFrame`
+          // 与屏同刻那两格——`bytes` 与 `written` 的口径差见 `WaitCondition.writtenFrame`
           bytes,
           written: artifacts.bytes(),
         },

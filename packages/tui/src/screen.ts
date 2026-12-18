@@ -333,7 +333,7 @@ function paintStatus(layout: ScreenLayout, state: ScreenState, columns: number, 
     : `  /${state.term} 第 ${found === 0 ? 0 : state.at + 1}/${found} 处`
 
   /**
-   * **选中一处材料时才给那两条动作**（U110 · 反向判据）：没选的时候底下这行**一个字都不提**
+   * **选中一处材料时才给那两条动作**（反向判据）：没选的时候底下这行**一个字都不提**
    * 它们——照旧只报位置与翻页键；选了才出来，而且说的是**这一条**的名字。
    */
   const picked = state.picked === null ? undefined : layout.materials.find((one) => one.line === state.picked)

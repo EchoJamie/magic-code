@@ -77,14 +77,14 @@ describe('常驻测试宿主的归属', () => {
 })
 
 // ═══════════════════════════════════════════════════════════════════════
-// 退回四条（U40-2）—— 每条都是首轮验收**实测踩出来的**真故障，各留一个回归
+// 退回四条 —— 每条都是首轮验收**实测踩出来的**真故障，各留一个回归
 // ═══════════════════════════════════════════════════════════════════════
 
-describe('-2 · 退回的四处回归', () => {
+describe('驱动自检 · 退回的四处回归', () => {
 
   test('起手失败也清干净：子进程、端点、沙地一个不留，失败留档还在', async () => {
-    const runs = tempDir('magic-u40-boot-runs-')
-    const stash = tempDir('magic-u40-boot-pid-')
+    const runs = tempDir('magic-boot-runs-')
+    const stash = tempDir('magic-boot-pid-')
     const pidFile = join(stash, 'stall.pid')
     // 探针：**一个字节都不吐**——外壳永远画不出第一帧，起手那一跳必然超时。
     // pid 落盘用临时文件+改名：谓词只看存在，非原子写会让存在先于内容。
@@ -161,7 +161,7 @@ async function untilExists(path: string, timeoutMs: number): Promise<void> {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// D30 · 取帧与字节数同刻 —— 帧必须是应用**画完的整帧**，且与它自己记的字节数同刻
+// 取帧与字节数同刻 —— 帧必须是应用**画完的整帧**，且与它自己记的字节数同刻
 // ═══════════════════════════════════════════════════════════════════════
 
 /**
@@ -210,12 +210,12 @@ function framingProbe(statePath: string): string[] {
 
 type ProbeState = { phase: string; bytes: number; frame1End: number; frame2End?: number }
 
-describe('D30 · 取帧与字节数同刻', () => {
+describe('取帧与字节数同刻', () => {
   test('取帧只认**画完的整帧**：应用正写在半截时取的帧，不许是那半截', async () => {
     const dir = tempDir('magic-d30-framing-')
     const statePath = join(dir, 'probe.json')
     const session = await createUiSession({ artifacts,
-      label: 'D30-整帧',
+      label: '帧同步-整帧',
       command: framingProbe(statePath),
       columns: 100,
       rows: 40,
@@ -278,7 +278,7 @@ function captureStepsOf(runDir: string): Record<string, unknown>[] {
 }
 
 /**
- * U34 联调收口 · **沙地外借**（共用驱动加的那一个最小口子）。
+ * **沙地外借**（共用驱动最小借用口）。
  *
  * 联调要「关掉应用、再开一个接着看」——那要的是**同一个家目录**（同一份配置 / 数据库 /
  * 工作区），而缺省那一条每趟 `mkdtemp` 一块新的。这一组守两件：

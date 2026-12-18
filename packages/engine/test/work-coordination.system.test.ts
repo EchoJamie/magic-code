@@ -752,7 +752,7 @@ describe('会话首条选模型、宿主重开、路由竞态与 v10→v11 迁�
           [
             process.execPath,
             '-e',
-            `import {createWorkEnvironment} from ${JSON.stringify(join(import.meta.dir, '../src/host/work-environment.ts'))};
+            `import {createWorkEnvironment} from ${JSON.stringify(join(import.meta.dir, '../src/state/work-environment.ts'))};
              const work = createWorkEnvironment({});
              try { if (await (await work.fetch(Bun.argv[1])).text() !== 'ok') process.exitCode = 1 }
              finally { await work.close() }`,

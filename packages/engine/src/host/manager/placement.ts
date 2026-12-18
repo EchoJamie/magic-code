@@ -1,6 +1,6 @@
 import type { Command } from '@magic/protocol'
 import { ARCHIVED_NOTE } from '../session-management.ts'
-import { createWorkEnvironment } from '../work-environment.ts'
+import { createWorkEnvironment } from '../../state/work-environment.ts'
 import { createProcessLedger } from '@magic/agent-core'
 import { newRunRecord, refresh } from '../facts.ts'
 import type { ExecutorSpawned } from '../launch.ts'
@@ -13,7 +13,7 @@ export function installPlacement(ctx: ManagerContext): void {
   const { options, now, store, executors, lastRuns, environments, closingEnvironments, connections, sessions, diagnosticLog, identity } = ctx
   const { workRoot, isArchived } = sessions
 
-  function environmentFor(session: string): import('../work-environment.ts').WorkEnvironment | undefined {
+  function environmentFor(session: string): import('../../state/work-environment.ts').WorkEnvironment | undefined {
     return environments.get(workRoot(session))
   }
 
@@ -84,7 +84,7 @@ export function installPlacement(ctx: ManagerContext): void {
       }
     }
     const root = input.session === null ? undefined : workRoot(input.session)
-    let network: import('../work-environment.ts').WorkEnvironment
+    let network: import('../../state/work-environment.ts').WorkEnvironment
     try { network = (root === undefined ? undefined : environments.get(root)) ?? createWorkEnvironment(input.environment ?? {}) }
     catch (error) { options.log?.(`工作网络配置不可用：${String(error)}`); return undefined }
     const gen = ctx.nextGen

@@ -41,10 +41,10 @@ export type RunTuiOptions = {
   readonly stdin?: NodeJS.ReadStream | undefined
   readonly stdout?: NodeJS.WriteStream | undefined
   /**
-   * **上下文窗总量**（④ 的分母 ·  留的位）——装配把**缺省条目声明的**那个数递进来
-   * （`providers.<id>.contextWindow`），屏上 ④ 才一开局就是 `12.4k/200k`。
+   * **上下文窗总量**（状态行上下文用量分母）——装配把**缺省条目声明的**那个数递进来
+   * （`providers.<id>.contextWindow`），屏上状态行才一开局就是 `12.4k/200k`。
    *
-   * 不给 / 条目没声明 ⇒ `null` ⇒ 只报已用量——**不编一个总量**（`判据）。
+   * 不给 / 条目没声明 ⇒ `null` ⇒ 只报已用量——**不编一个总量**。
    * 另有一条来路：`/model` 跑过一次之后由 `model.catalog` 定（那一路要**换过模型**才对得上）。
    */
   readonly statusLine?: ShellOptions['statusLine']
