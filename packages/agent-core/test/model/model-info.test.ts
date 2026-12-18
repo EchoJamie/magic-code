@@ -49,7 +49,7 @@ describe('连接与调用共用地址校验（纯解析，无请求）', () => {
 })
 
 /** 等后台那一趟跑完（服务里的获取是 `void` 出去的，读面不等它）。 */
-const settle = (): Promise<void> => Bun.sleep(5)
+const settle = (): Promise<void> => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 function memoryCache(): ModelInfoCache & { readonly stored: Map<string, ModelInfoSnapshot> } {
   const stored = new Map<string, ModelInfoSnapshot>()

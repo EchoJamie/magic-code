@@ -23,6 +23,7 @@ import {
   type TargetPort,
   type TargetStatusView,
 } from '../src/index.ts'
+import { withFakeTimers } from './timers.ts'
 import { createSessionTitleTab } from '../src/session-title-tab.ts'
 import { resolveActiveOverlay } from '../src/store/overlaySlice.ts'
 import { selectStatusSlice, statusSliceEqual } from '../src/store/statusSlice.ts'
@@ -1445,24 +1446,26 @@ describe('/target 跨节点工作区切换与远端状态展示 (U143)', () => {
       },
     )
 
-    // Node A 收到一份真实 RunSnapshot（启动 300ms RESUME_SETTLE_MS 定时器，若未取消将注入 assistant 行与 working 状态）
-    const nodeASnapshot: RunSnapshot = {
-      watermark: 42,
-      turnOpen: true,
-      text: '来自旧节点 A 的延迟快照内容',
-      tools: [],
-      model: 'M-A',
-      window: 200_000,
-    }
-    resumedListener?.(1, nodeASnapshot)
+    await withFakeTimers(async (clock) => {
+      // Node A 收到一份真实 RunSnapshot（启动 300ms RESUME_SETTLE_MS 定时器，若未取消将注入 assistant 行与 working 状态）
+      const nodeASnapshot: RunSnapshot = {
+        watermark: 42,
+        turnOpen: true,
+        text: '来自旧节点 A 的延迟快照内容',
+        tools: [],
+        model: 'M-A',
+        window: 200_000,
+      }
+      resumedListener?.(1, nodeASnapshot)
 
-    // 立即切换到 Node B
-    sendText(shell, '/target mac-mini /Users/mini/work/magic')
-    await flushMicrotasks()
-    expect(shell.getView().targetContext?.origin.nodeId).toBe(NODE_B)
+      // 立即切换到 Node B
+      sendText(shell, '/target mac-mini /Users/mini/work/magic')
+      await clock.advance(10)
+      expect(shell.getView().targetContext?.origin.nodeId).toBe(NODE_B)
 
-    // 等待超过 300ms 的 RESUME_SETTLE_MS，验证 Node A 的快照未注入 Node B
-    await Bun.sleep(360)
+      // 等待超过 300ms 的 RESUME_SETTLE_MS，验证 Node A 的快照未注入 Node B
+      await clock.advance(360)
+    })
     expect(shell.getView().rows).toEqual([])
     expect(shell.getView().status.state).toBe('idle')
     expect(shell.getView().status.model).toBeNull()

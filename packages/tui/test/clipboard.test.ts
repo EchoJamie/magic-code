@@ -10,7 +10,9 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { IMAGE_TOTAL_MAX_BYTES, type KernelEvent, type PreparedClipboardImage, type SavedImage } from '@magic/protocol'
+import { createHash } from 'node:crypto'
+import { IMAGE_TOTAL_MAX_BYTES, validateImageBytes, type KernelEvent, type PreparedClipboardImage, type SavedImage } from '@magic/protocol'
+import { prepareClipboardImage } from '../src/clipboard.ts'
 import type { DraftRef } from '../src/components/inline.ts'
 import { createStage } from './screen.ts'
 import type { Stage } from './screen.ts'
@@ -47,8 +49,8 @@ function receiptOf(stage: Stage, text: string): boolean {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  await Bun.sleep(0)
-  await Bun.sleep(0)
+  await Promise.resolve()
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
 }
 
 describe('剪贴板取图（客户端内存态）', () => {
@@ -417,5 +419,65 @@ describe('剪贴板取图（客户端内存态）', () => {
       })
       expect((secondSubmit.refs?.[0] as { data?: string }).data).toBeUndefined()
     }
+  })
+})
+
+const VALID_PNG = new Uint8Array(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  ),
+)
+const TRUNCATED_PNG = VALID_PNG.slice(0, 40)
+
+describe('validateImageBytes 与 prepareClipboardImage（纯内存校验与指纹）', () => {
+  test('真图通过并返回 MIME；超 5 MiB、半截与非法字节按语义拒绝且不泄文件名', () => {
+    expect(validateImageBytes(VALID_PNG, '剪贴板里这一张')).toEqual({ ok: true, mime: 'image/png' })
+
+    const huge = new Uint8Array(5 * 1024 * 1024 + 1)
+    huge.set(VALID_PNG, 0)
+    const checkedHuge = validateImageBytes(huge, '剪贴板里这一张')
+    expect(checkedHuge.ok).toBe(false)
+    if (!checkedHuge.ok) {
+      expect(checkedHuge.reason).toContain('剪贴板里这一张')
+      expect(checkedHuge.reason).toContain('超过单张图片的上限 5 MiB')
+      expect(checkedHuge.reason).not.toContain('.png')
+    }
+
+    const checkedTruncated = validateImageBytes(TRUNCATED_PNG, '剪贴板里这一张')
+    expect(checkedTruncated.ok).toBe(false)
+    if (!checkedTruncated.ok) expect(checkedTruncated.reason).toContain('没传完的 PNG')
+
+    expect(validateImageBytes(new Uint8Array([1, 2, 3, 4]), '剪贴板里这一张').ok).toBe(false)
+  })
+
+  test('prepareClipboardImage 合法图片返回指纹/MIME/base64，无效与空剪贴板返回原因', async () => {
+    const got = await prepareClipboardImage(async () => ({ ok: true, bytes: VALID_PNG }))
+    expect(got).toEqual({
+      ok: true,
+      image: {
+        fingerprint: createHash('sha256').update(VALID_PNG).digest('hex'),
+        mime: 'image/png',
+        name: '剪贴板',
+        label: '剪贴板',
+        bytes: VALID_PNG.length,
+        dataBase64: Buffer.from(VALID_PNG).toString('base64'),
+      },
+    })
+
+    const truncated = await prepareClipboardImage(async () => ({ ok: true, bytes: TRUNCATED_PNG }))
+    expect(truncated.ok).toBe(false)
+    if (!truncated.ok) expect(truncated.reason).toContain('没传完的 PNG')
+
+    const huge = new Uint8Array(5 * 1024 * 1024 + 1)
+    huge.set(VALID_PNG, 0)
+    const over = await prepareClipboardImage(async () => ({ ok: true, bytes: huge }))
+    expect(over.ok).toBe(false)
+    if (!over.ok) expect(over.reason).toContain('超过单张图片的上限 5 MiB')
+
+    expect(await prepareClipboardImage(async () => ({ ok: false, reason: '剪贴板是空的' }))).toEqual({
+      ok: false,
+      reason: '剪贴板是空的',
+    })
   })
 })

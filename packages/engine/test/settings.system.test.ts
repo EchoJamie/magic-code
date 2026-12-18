@@ -1,0 +1,685 @@
+/**
+ * 设置真生效系统边界：HTTP 列表刷新与定制协议、TS/Swift 原生编辑一致性与锁互斥、
+ * Models.dev/代理一致、MCP 设置冷热消费，以及配置修改对在运行协作与执行者模型隔离。
+ */
+
+import { afterEach, describe, expect, test } from 'bun:test'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { connect } from 'node:net'
+import { join } from 'node:path'
+import { attachShell, createFauxGateway } from '@magic/faux'
+import type { KernelEvent, ModelCatalogRow, NativeResponse, SettingsAction, SettingsSnapshot } from '@magic/protocol'
+import {
+  acquireFileLock,
+  assemble,
+  configStamp,
+  createRecordsStore,
+  createSettings,
+  editConfigFile,
+  linkOf,
+  loadConfig,
+  runPathsOf,
+  socketHandlers,
+  startManager,
+  type SettingsContext,
+} from '../src/index.ts'
+import { magicAt, removeDir, tempDir, validConfig, writeConfig } from './support/faux-stage.ts'
+import { holdNativeSettingsLock, nativeModelsDevCatalog, runNativeSettings } from './support/native-settings.ts'
+import { collaborationEngineRuntime, connectManager, waitUntil } from './support/runtime.ts'
+
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  while (cleanups.length) cleanups.pop()!()
+})
+
+function setupSettings() {
+  const root = tempDir('magic-settings-sys-')
+  const magic = magicAt(root)
+  const workspace = join(root, 'workspace')
+  const config = join(magic.base, 'config.json')
+  mkdirSync(magic.base, { recursive: true })
+  mkdirSync(workspace, { recursive: true })
+  writeFileSync(config, JSON.stringify({ dataDir: magic.base, workspaces: [workspace] }))
+  const store = createRecordsStore({ dataDir: magic.base, workspace: [] })
+  cleanups.push(() => {
+    store.close()
+    removeDir(root)
+  })
+  const context: SettingsContext = {
+    magic,
+    environment: {},
+    fetch: (input, init) =>
+      String(input) === 'https://models.dev/api.json' ? Promise.resolve(Response.json(nativeModelsDevCatalog)) : fetch(input, init),
+  }
+  const settings = createSettings(context)
+  return {
+    root,
+    magic,
+    base: magic.base,
+    home: magic.home,
+    config,
+    settings,
+    apply: async (action: SettingsAction) => {
+      const snap = await settings.read()
+      return settings.apply(action, action.type === 'prefs.set' ? (snap.preferencesStamp ?? null) : snap.stamp)
+    },
+  }
+}
+
+function nativeGround() {
+  const home = mkdtempSync('/tmp/magic-sn-')
+  const base = join(home, '.magic')
+  const configPath = join(base, 'config.json')
+  mkdirSync(base)
+  return { home, base, configPath, request: crypto.randomUUID(), close: () => rmSync(home, { recursive: true, force: true }) }
+}
+
+describe('模型刷新设置与 MCP 消费分离', () => {
+  test('显式刷新供应商与自定义协议列表、保存映射偏好与 MCP 配置对旧实例隔离', async () => {
+    {
+      const g = setupSettings()
+      let requests = 0
+      const server = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch() {
+          requests++
+          return Response.json({ data: [{ id: 'deepseek-v4-pro' }, { id: 'deepseek-flash' }] })
+        },
+      })
+      cleanups.push(() => server.stop(true))
+      await g.apply({
+        type: 'provider.save',
+        provider: 'local',
+        vendor: 'deepseek',
+        baseURL: `http://127.0.0.1:${server.port}/v1`,
+        apiKey: 'SENTINEL_REFRESH',
+      })
+      await g.settings.read()
+      expect(requests).toBe(0)
+      await g.apply({ type: 'model.refresh', provider: 'local' })
+      expect(requests).toBe(1)
+      expect(JSON.stringify(await g.settings.read())).toContain('deepseek-v4-pro')
+      await g.apply({ type: 'model.configure', choice: 'cantrip', provider: 'local', model: 'deepseek-v4-pro' })
+      await g.apply({ type: 'prefs.set', motionStyle: 'off' })
+      const after = await g.settings.read()
+      expect(JSON.stringify(after.catalog)).toContain('deepseek-v4-pro')
+      expect(JSON.stringify(after)).not.toContain('SENTINEL_REFRESH')
+      expect(requests).toBe(1)
+    }
+
+    {
+      const g = setupSettings()
+      const calls: { url: string; authorization: string | null }[] = []
+      const server = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch(request) {
+          calls.push({ url: new URL(request.url).pathname, authorization: request.headers.get('authorization') })
+          return Response.json({ object: 'list', data: [{ id: 'Qwen-Flash', name: '快' }, { id: 'GLM' }] })
+        },
+      })
+      cleanups.push(() => server.stop(true))
+      await g.apply({
+        type: 'provider.save',
+        provider: 'relay',
+        baseURL: `http://127.0.0.1:${server.port}/api`,
+        protocol: 'responses',
+        auth: 'bearer',
+        apiKey: 'SENTINEL_RELAY',
+      })
+      await g.settings.read()
+      expect(calls).toEqual([])
+      const note = await g.apply({ type: 'model.refresh', provider: 'relay' })
+      expect(note).toContain('模型列表与 Models.dev 资料已刷新')
+      expect(calls).toEqual([{ url: '/api/models', authorization: 'Bearer SENTINEL_RELAY' }])
+      const row = (await g.settings.read()).catalog[0] as ModelCatalogRow
+      expect(row.modelInfo?.['Qwen-Flash']).toEqual({ id: 'Qwen-Flash', name: '快' })
+      expect(row.cache?.snapshot?.models.map((one) => one.id)).toEqual(['Qwen-Flash', 'GLM'])
+      expect(JSON.stringify(await g.settings.read())).not.toContain('SENTINEL_RELAY')
+    }
+
+    {
+      const stdioFile = join(import.meta.dir, '../../../packages/agent-core/test/mcp/support/fake-server.ts')
+      const httpFile = join(import.meta.dir, '../../../packages/agent-core/test/mcp/support/fake-http-server.ts')
+      const root = tempDir('magic-mcp-settings-')
+      const magic = magicAt(root)
+      const workspace = join(root, 'ws')
+      mkdirSync(magic.base, { recursive: true })
+      mkdirSync(workspace, { recursive: true })
+      const configPath = writeConfig(magic.base, validConfig({ dataDir: magic.base }))
+      const httpLog = join(root, 'http.jsonl')
+      const stdioLog = join(root, 'stdio.jsonl')
+      const child = Bun.spawn([process.execPath, httpFile], {
+        env: { ...process.env, FAKE_MCP_HTTP_PORT: '0', FAKE_MCP_HTTP_LOG: httpLog },
+        stdin: 'ignore',
+        stdout: 'pipe',
+        stderr: 'ignore',
+      })
+      const reader = child.stdout.getReader()
+      const first = await Promise.race([
+        reader.read(),
+        child.exited.then(() => {
+          throw new Error(`子进程提前退出（code=${child.exitCode}）`)
+        }),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('子进程 15s 未报端口')), 15_000)),
+      ])
+      const port = JSON.parse(new TextDecoder().decode(first.value)).port as number
+      reader.releaseLock()
+
+      const coreSession = () => ({
+        tools: [],
+        gate: { decide: async () => 'approve' as const, answer: () => {}, cancelAll: () => {} },
+        toolExtension: {},
+        ownNoteCall: () => false,
+        promptSections: () => [],
+        formatRules: (b: string) => b,
+        tailBlocks: [],
+      })
+      const openAssembly = (turns: readonly { toolCalls?: { name: string; args: Record<string, unknown> }[]; text?: string }[]) =>
+        assemble({
+          cwd: workspace,
+          magic,
+          config: loadConfig({ path: configPath, magic }),
+          coding: { codingSession: coreSession },
+          modelGateway: (stamper) => createFauxGateway({ stamper, turns }),
+        })
+
+      const old = openAssembly([])
+      const settings = createSettings({ magic, environment: {}, fetch: globalThis.fetch })
+      let configured: ReturnType<typeof openAssembly> | undefined
+      let next: ReturnType<typeof openAssembly> | undefined
+      try {
+        const save = async (action: Parameters<typeof settings.apply>[0]) =>
+          settings.apply(action, (await settings.read()).stamp)
+        await save({
+          type: 'mcp.save',
+          name: 'local',
+          server: { command: process.execPath, args: [stdioFile] },
+          secrets: { FAKE_MCP_LOG: stdioLog, FAKE_MCP_NAME: 'local', PRIVATE: 'DUMMY_STDIO' },
+        })
+        await save({
+          type: 'mcp.save',
+          name: 'remote',
+          server: { url: `http://127.0.0.1:${port}/mcp` },
+          secrets: { Authorization: 'DUMMY_HTTP' },
+        })
+        const read = await settings.read()
+        expect('mcp' in read).toBe(false)
+        expect(existsSync(httpLog)).toBe(false)
+        expect(existsSync(stdioLog)).toBe(false)
+        await old.ready()
+        expect(old.mcpServers()).toEqual([])
+
+        configured = openAssembly([
+          { toolCalls: [{ name: 'mcp__local__echo', args: { text: 'stdio真实调用' } }] },
+          { text: 'stdio已回填' },
+        ])
+        await configured.ready()
+        expect(configured.mcpServers().map((s) => [s.server, s.state.status])).toEqual([
+          ['local', 'available'],
+          ['remote', 'available'],
+        ])
+        const shell = attachShell(configured.shell)
+        await shell.submit('调用已配置的stdio服务器')
+        shell.dispose()
+        expect(readFileSync(stdioLog, 'utf8')).toContain('stdio真实调用')
+
+        await save({ type: 'mcp.remove', name: 'local' })
+        expect(configured.mcpServers().map((s) => s.server)).toEqual(['local', 'remote'])
+        next = openAssembly([
+          { toolCalls: [{ name: 'mcp__remote__echo', args: { text: 'http真实调用' } }] },
+          { text: 'HTTP已回填' },
+        ])
+        await next.ready()
+        expect(next.mcpServers().map((s) => s.server)).toEqual(['remote'])
+        const nextShell = attachShell(next.shell)
+        await nextShell.submit('调用保留的HTTP服务器')
+        nextShell.dispose()
+        expect(readFileSync(httpLog, 'utf8')).toContain('http真实调用')
+      } finally {
+        await old.close()
+        await configured?.close()
+        await next?.close()
+        child.kill()
+        await child.exited
+        removeDir(root)
+      }
+    }
+  }, 20_000)
+})
+
+describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
+  test('Swift 原生 prefs 保存实时广播与冲突拒收，不创建 Agent；多动作 TS/Swift 编辑与锁互斥一致', async () => {
+    {
+      const g = nativeGround()
+      const prefsPath = join(g.base, 'preferences.json')
+      writeFileSync(g.configPath, JSON.stringify({ dataDir: g.base }))
+      const started = await startManager({
+        paths: runPathsOf({ home: g.home, base: g.base }, '/tmp'),
+        magic: { home: g.home, base: g.base },
+        launch: {
+          spawn() {
+            throw new Error('设置不应创建 Agent')
+          },
+        },
+      })
+      if (started.role !== 'manager') throw new Error('管理者未启动')
+      const manager = started.manager
+      const client = await connectManager(manager.socketPath, { cwd: g.home })
+      if (!client) throw new Error('连接失败')
+      const events: KernelEvent[] = []
+      client.onEvent((e) => events.push(e))
+      const request = (action?: SettingsAction, stamp?: string | null) =>
+        runNativeSettings({ request: crypto.randomUUID(), home: g.home, base: g.base, configPath: g.configPath, ...(action ? { action, stamp } : {}) }, {})
+      try {
+        const before = (await request()).snapshot!
+        const saved = await request(
+          { type: 'prefs.set', statusLine: { cells: ['workspace', 'session'], color: false }, motionStyle: 'off' },
+          before.preferencesStamp ?? null,
+        )
+        expect(saved.saved).toBe(true)
+        await waitUntil(() => events.some((e) => e.kind === 'prefs.state' && e.data.spinnerStyle === 'off'), 'prefs.state off')
+        const content = readFileSync(prefsPath, 'utf8')
+        const conflict = await request({ type: 'prefs.set', motionStyle: 'starburst' }, before.preferencesStamp ?? null)
+        expect(conflict.saved).toBe(false)
+        expect(conflict.error).toContain('修改')
+        expect(readFileSync(prefsPath, 'utf8')).toBe(content)
+
+        events.length = 0
+        client.send({ type: 'prefs.set', motionStyle: 'starburst' })
+        await waitUntil(() => events.some((e) => e.kind === 'prefs.state' && e.data.spinnerStyle !== 'off'), 'prefs.state starburst')
+        expect((await request()).snapshot!.configuration.motion).toEqual({})
+
+        events.length = 0
+        writeFileSync(prefsPath, JSON.stringify({ ...JSON.parse(readFileSync(prefsPath, 'utf8')), statusLine: { cells: ['model', 'context'] } }))
+        await waitUntil(() => events.some((e) => e.kind === 'prefs.state' && e.data.statusLine?.cells[0] === 'model'), 'prefs file watch')
+        expect((await request()).snapshot!.configuration.statusLine).toEqual({ cells: ['model', 'context'] })
+        expect(manager.executors()).toEqual([])
+      } finally {
+        client.close()
+        manager.stop('settings 测试收尾')
+        await manager.waitUntilExit()
+        g.close()
+      }
+    }
+
+    {
+      const g = nativeGround()
+      const prefsPath = join(g.base, 'preferences.json')
+      const env = { MAGIC_LOCAL_API_KEY: 'ENV_SECRET_SENTINEL' }
+      const settings = createSettings({
+        magic: { base: g.base, home: g.home },
+        environment: env,
+        fetch: async () => {
+          throw new Error('本地编辑不得联网')
+        },
+      })
+      const actions: SettingsAction[] = [
+        { type: 'provider.save', provider: 'local', baseURL: 'http://localhost:9010/custom/v1', auth: 'none', protocol: 'responses' },
+        {
+          type: 'model.override',
+          provider: 'local',
+          model: '原始型号/Case-Sensitive',
+          override: {
+            limits: { maxContextTokens: 40000, maxInputTokens: 32000, maxOutputTokens: 8000 },
+            reasoningSupport: { disable: true, default: 'on', levels: ['minimal', 'low', 'private'], budget: { minTokens: 1024 } },
+          },
+        },
+        { type: 'model.configure', provider: 'local', model: '原始型号/Case-Sensitive', choice: 'cantrip', initialize: true },
+        { type: 'role.save', id: 'review', role: { name: '审查', instructions: '只检查指定内容', tools: [], model: { choice: 'spell', reasoning: { mode: 'off' } } } },
+        { type: 'mcp.save', name: 'local', server: { command: 'echo', args: ['中文'] }, secrets: { PRIVATE_TOKEN: 'MCP_SECRET_SENTINEL' } },
+        { type: 'sources.set', source: 'rules.sources', paths: ['~/规则', '/tmp/来源'] },
+        { type: 'workspace.set', roots: [g.home] },
+        { type: 'prefs.set', statusLine: { cells: ['workspace', 'model'], color: false }, motionStyle: 'off', theme: { preset: 'warm-carbon' } },
+        { type: 'prefs.set', theme: { mode: 'light' } },
+        { type: 'prefs.set', theme: { preset: 'crisp-obsidian' } },
+        { type: 'diagnostics.set', debugMode: true, logLevel: 'trace' },
+        { type: 'provider.save', provider: 'local', name: '重命名', apiKey: 'KEY_SECRET_SENTINEL' },
+        { type: 'model.override', provider: 'local', model: '原始型号/Case-Sensitive', override: null },
+        { type: 'role.remove', id: 'review' },
+        { type: 'mcp.remove', name: 'local' },
+        { type: 'workspace.set', roots: null },
+        { type: 'prefs.set', motionStyle: 'starburst' },
+      ]
+      writeFileSync(g.configPath, JSON.stringify({ future: { nested: ['保留', { enabled: true }] } }), { mode: 0o600 })
+      writeFileSync(prefsPath, JSON.stringify({ future: { retained: '保留偏好' } }), { mode: 0o600 })
+      try {
+        for (const action of actions) {
+          const targetPath = action.type === 'prefs.set' ? prefsPath : g.configPath
+          const before = readFileSync(targetPath, 'utf8')
+          await settings.apply(action, configStamp(targetPath))
+          const expected = JSON.parse(readFileSync(targetPath, 'utf8'))
+          writeFileSync(targetPath, before)
+          const result = await runNativeSettings({ ...g, action, stamp: configStamp(targetPath) }, env)
+          expect(result.error).toBeUndefined()
+          expect(result.saved).toBe(true)
+          expect(JSON.parse(readFileSync(targetPath, 'utf8'))).toEqual(expected)
+          expect(result.snapshot?.configuration).toEqual((await settings.read()).configuration)
+          expect(result.snapshot?.catalog).toEqual((await settings.read()).catalog)
+          expect(JSON.stringify(result)).not.toMatch(/(?:KEY|ENV|MCP)_SECRET_SENTINEL/)
+          expect(statSync(targetPath).mode & 0o777).toBe(0o600)
+        }
+        for (const action of [
+          { type: 'provider.save', provider: 'local', baseURL: 'https://user:password@example.com', apiKey: 'KEY_SECRET_SENTINEL' },
+          { type: 'model.override', provider: 'local', model: 'm', override: { limits: { maxInputTokens: 100, maxContextTokens: 50 } } },
+          { type: 'role.save', id: 'bad', role: { name: '错误', instructions: '保留草稿', model: { reasoning: { mode: 'off' } } } },
+        ] as SettingsAction[]) {
+          const before = readFileSync(g.configPath, 'utf8')
+          const stamp = configStamp(g.configPath)
+          await expect(settings.apply(action, stamp)).rejects.toThrow()
+          const result = await runNativeSettings({ ...g, action, stamp }, env)
+          expect(result.saved).toBe(false)
+          expect(result.error).toBeDefined()
+          expect(readFileSync(g.configPath, 'utf8')).toBe(before)
+          expect(JSON.stringify(result)).not.toContain('KEY_SECRET_SENTINEL')
+        }
+      } finally {
+        g.close()
+      }
+    }
+
+    {
+      const g = nativeGround()
+      const alias = join(g.home, 'alias')
+      writeFileSync(g.configPath, '{}')
+      symlinkSync(g.base, alias, 'dir')
+      try {
+        const req = { ...g, configPath: join(alias, 'config.json') }
+        const stamp = configStamp(g.configPath)
+        expect((await runNativeSettings(req)).snapshot?.stamp).toBe(stamp)
+        const held = await acquireFileLock(g.configPath)
+        try {
+          const blocked = await runNativeSettings({ ...req, stamp, action: { type: 'diagnostics.set', debugMode: true } })
+          expect(blocked.saved).toBe(false)
+          expect(blocked.error).toContain('正在写入')
+        } finally {
+          held.release()
+        }
+        const release = await holdNativeSettingsLock(req)
+        try {
+          const blocked = await editConfigFile({ path: g.configPath, expectedStamp: stamp, update: (raw) => ({ ok: true, raw: { ...raw, debugMode: true } }) })
+          expect(blocked.ok).toBe(false)
+          expect(readFileSync(g.configPath, 'utf8')).toBe('{}')
+        } finally {
+          await release()
+        }
+        expect((await runNativeSettings({ ...req, stamp, action: { type: 'diagnostics.set', debugMode: true } })).saved).toBe(true)
+        expect((await editConfigFile({ path: g.configPath, expectedStamp: stamp, update: (raw) => ({ ok: true, raw: { ...raw, debugMode: false } }) })).ok).toBe(false)
+      } finally {
+        g.close()
+      }
+    }
+  }, 60_000)
+
+  test('Models.dev 检索、跨端协议/代理缓存共享、坏 JSON 与指纹冲突及非拦截持久化', async () => {
+    {
+      const g = nativeGround()
+      const catalog = {
+        alibaba: {
+          api: 'https://dashscope.example/v1',
+          models: {
+            'qwen-flash': { id: 'qwen-flash', name: 'Qwen Flash', limit: { context: 128_000, output: 8_192 }, modalities: { input: ['text'], output: ['text'] }, tool_call: true, last_updated: '2026-09-01' },
+            'qwen-max': { id: 'qwen-max' },
+          },
+        },
+        zhipu: { models: { 'glm-4': { id: 'glm-4', name: '智谱四' }, 'GLM-4-Air': { id: 'GLM-4-Air', name: '空气' } } },
+      }
+      mkdirSync(join(g.base, 'cache'), { recursive: true })
+      writeFileSync(join(g.base, 'cache', 'models.dev.json'), JSON.stringify({ fetchedAt: 1_700_000_000_000, data: catalog }))
+      writeFileSync(g.configPath, JSON.stringify({ providers: { relay: { baseURL: 'https://relay.test/api', protocol: 'responses', auth: 'bearer', apiKey: 'SYNTHETIC' } } }))
+      const settings = createSettings({
+        magic: { base: g.base, home: g.home },
+        environment: {},
+        fetch: async () => {
+          throw new Error('检索不得联网')
+        },
+      })
+      try {
+        for (const query of ['glm', 'flash', 'qwen', 'nothing-here']) {
+          const native = await runNativeSettings({ ...g, modelsDevSearch: { query } })
+          const ts = await settings.searchModelsDev(query)
+          expect(native.modelsDev?.matches).toEqual(ts.matches)
+          expect(native.modelsDev?.note ?? undefined).toBe(ts.note)
+        }
+        rmSync(join(g.base, 'cache', 'models.dev.json'))
+        const missing = await runNativeSettings({ ...g, modelsDevSearch: { query: 'glm' } })
+        expect(missing.modelsDev?.note).toContain('尚未获取 Models.dev 资料')
+
+        const prefsPath = join(g.base, 'preferences.json')
+        await expect(runNativeSettings({ ...g, configPath: join(g.home, 'other.json') }, {})).rejects.toThrow('配置路径')
+        writeFileSync(g.configPath, '{ broken')
+        const bad = await runNativeSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'diagnostics.set', debugMode: true } }, {})
+        expect(bad.saved).toBe(false)
+        writeFileSync(g.configPath, '{}')
+        const read = await runNativeSettings(g, {})
+        writeFileSync(g.configPath, '{"debugMode":true}')
+        expect((await runNativeSettings({ ...g, stamp: read.snapshot!.stamp, action: { type: 'diagnostics.set', debugMode: false } }, {})).saved).toBe(false)
+        writeFileSync(prefsPath, '{ broken-prefs')
+        expect((await runNativeSettings({ ...g, stamp: configStamp(prefsPath), action: { type: 'prefs.set', motionStyle: 'off' } }, {})).saved).toBe(false)
+      } finally {
+        g.close()
+      }
+    }
+
+    {
+      const g = nativeGround()
+      const requests: string[] = []
+      let hold: Promise<void> | undefined
+      let release: (() => void) | undefined
+      const server = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        async fetch(request) {
+          requests.push(request.headers.get('authorization') ?? '')
+          if (hold) await hold
+          return Response.json({
+            data: [{ id: 'deepseek-chat', name: '受控列表', context_window: 64000, max_output_tokens: 4096, capabilities: { tools: true }, reasoning: { disable: true, default: 'off' } }],
+          })
+        },
+      })
+      const settings = createSettings({
+        magic: { base: g.base, home: g.home },
+        environment: {},
+        fetch: (input, init) => (String(input) === 'https://models.dev/api.json' ? Promise.resolve(Response.json(nativeModelsDevCatalog)) : fetch(input, init)),
+      })
+      const row = (snap: Pick<SettingsSnapshot, 'catalog'>) => snap.catalog[0] as ModelCatalogRow
+      const native = (action?: SettingsAction) =>
+        runNativeSettings({
+          ...g,
+          ...(action ? { action, stamp: action.type === 'prefs.set' ? configStamp(join(g.base, 'preferences.json')) : configStamp(g.configPath) } : {}),
+        })
+      try {
+        writeFileSync(g.configPath, JSON.stringify({ providers: { official: { vendor: 'deepseek', baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: 'FIRST_SECRET' } } }))
+        const refreshed = await native({ type: 'model.refresh', provider: 'official' })
+        expect(row(refreshed.snapshot!).cache?.snapshot?.models[0]?.limits?.maxContextTokens).toBe(64000)
+        expect(row(await settings.read()).cache).toEqual(row(refreshed.snapshot!).cache)
+
+        hold = new Promise<void>((r) => {
+          release = r
+        })
+        const late = native({ type: 'model.refresh', provider: 'official' })
+        await waitUntil(() => requests.length === 2, 'second refresh in flight')
+        expect((await native({ type: 'provider.save', provider: 'official', apiKey: 'SECOND_SECRET' })).saved).toBe(true)
+        release!()
+        await late
+        hold = undefined
+        expect(row((await native()).snapshot!).cache?.snapshot?.models[0]?.id).toBe('deepseek-chat')
+        await settings.apply({ type: 'model.refresh', provider: 'official' }, configStamp(g.configPath))
+        expect(requests).toEqual(['Bearer FIRST_SECRET', 'Bearer FIRST_SECRET', 'Bearer SECOND_SECRET'])
+        expect(JSON.stringify(await native())).not.toMatch(/FIRST_SECRET|SECOND_SECRET/)
+      } finally {
+        release?.()
+        await server.stop(true)
+        g.close()
+      }
+    }
+
+    {
+      const g = nativeGround()
+      const tunnels: string[] = []
+      const model = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ data: [{ id: 'deepseek-chat' }] }) })
+      const proxy = createServer()
+      proxy.on('connect', (request, client, head) => {
+        tunnels.push(request.url!)
+        const upstream = connect(model.port!, '127.0.0.1', () => {
+          client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+          if (head.length) upstream.write(head)
+          upstream.pipe(client)
+          client.pipe(upstream)
+        })
+        client.on('error', () => upstream.destroy())
+        upstream.on('error', () => client.destroy())
+      })
+      await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve))
+      const address = proxy.address() as { port: number }
+      const refresh = (baseURL: string, environment: Record<string, string>) => {
+        writeFileSync(g.configPath, JSON.stringify({ providers: { official: { vendor: 'deepseek', baseURL, apiKey: 'LOCAL_ONLY' } } }))
+        return runNativeSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'model.refresh', provider: 'official' } }, environment)
+      }
+      try {
+        expect((await refresh('http://native-models.invalid/v1', { http_proxy: `http://127.0.0.1:${address.port}`, NO_PROXY: '127.0.0.1' })).error).toBeUndefined()
+        expect(tunnels).toEqual(['native-models.invalid:80'])
+        expect((await refresh(`http://127.0.0.1:${model.port}/v1`, { HTTP_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1' })).error).toBeUndefined()
+        expect(tunnels).toHaveLength(1)
+        expect((await refresh('http://native-models.invalid/v1', { ALL_PROXY: 'http://127.0.0.1:1' })).error).toContain('模型列表刷新失败')
+      } finally {
+        proxy.closeAllConnections()
+        await new Promise<void>((resolve) => proxy.close(() => resolve()))
+        await model.stop(true)
+        g.close()
+      }
+    }
+
+    {
+      const g = nativeGround()
+      const id = 'MiniMax-M3.1-Flash'
+      const settings = createSettings({
+        magic: { base: g.base, home: g.home },
+        environment: {},
+        fetch: async () => {
+          throw new Error('新鲜资料应直接读文件')
+        },
+      })
+      try {
+        writeFileSync(
+          g.configPath,
+          JSON.stringify({
+            providers: {
+              official: { vendor: 'minimax', modelOverrides: { [`${id}-Preview`]: {} } },
+              private: { baseURL: 'https://private.invalid/v1', modelOverrides: { [id]: {} } },
+            },
+            models: { default: { provider: 'official', model: id } },
+          }),
+        )
+        const native = await runNativeSettings(g)
+        const row = native.snapshot!.catalog[0] as ModelCatalogRow
+        expect(row.modelInfo?.[id]?.limits).toEqual({ maxContextTokens: 1_000_000, maxOutputTokens: 512_000 })
+        expect(row.effectiveReasoning?.[id]).toEqual({ levels: ['low', 'medium', 'high', 'xhigh', 'max'] })
+        expect(row.modelInfo?.[`${id}-Preview`]).toBeUndefined()
+        expect((native.snapshot!.catalog[1] as ModelCatalogRow).modelInfo?.[id]).toBeUndefined()
+        const ts = (await settings.read()).catalog[0] as ModelCatalogRow
+        expect(row.modelInfo).toEqual(ts.modelInfo)
+
+        const file = join(g.base, 'cache/models.dev.json')
+        const cached = JSON.parse(readFileSync(file, 'utf8'))
+        cached.data['minimax-cn'].models[id].limit.output = 500_000
+        writeFileSync(file, JSON.stringify(cached))
+        expect(((await runNativeSettings(g)).snapshot!.catalog[0] as ModelCatalogRow).modelInfo?.[id]?.limits?.maxOutputTokens).toBe(500_000)
+
+        const saved = await runNativeSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'model.configure', provider: 'official', model: 'unlisted-model', choice: 'cantrip' } })
+        expect(saved.saved).toBe(true)
+        const blocked = await runNativeSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'model.refresh', provider: 'private' } })
+        expect(blocked.error).toContain('认证')
+        expect(((await runNativeSettings(g)).snapshot!.catalog[0] as ModelCatalogRow).modelInfo?.[id]?.limits?.maxOutputTokens).toBe(512_000)
+        expect(statSync(file).mode & 0o777).toBe(0o600)
+      } finally {
+        g.close()
+      }
+    }
+  }, 60_000)
+
+  test('原生设置保存后新成员采用新档位与思考参数，在运行成员与协调者保留旧组合且阻止切换数据目录', async () => {
+    const held = Promise.withResolvers<void>()
+    const newHeld = Promise.withResolvers<void>()
+    const f = await collaborationEngineRuntime('settings-consumption', async (call) => {
+      if (call.model === 'member-model') {
+        await held.promise
+        return { text: '原成员保留原组合' }
+      }
+      if (call.model === 'descendant-model') {
+        await newHeld.promise
+        return { text: '新角色采用已保存档位' }
+      }
+      if (call.index === 0) {
+        return {
+          tool: 'agent',
+          args: { action: 'spawn', name: 'worker-a', brief: '核对回调兼容', model: { choice: 'spell' } },
+        }
+      }
+      if (call.index === 2) {
+        return {
+          tool: 'agent',
+          args: { action: 'spawn', name: 'reviewer-a', role: 'reviewer', brief: '检查新配置消费' },
+        }
+      }
+      return { text: '入口仍保持 entry-model' }
+    })
+    const identity = f.manager.identity
+    const link = linkOf<NativeResponse>(await Bun.connect({ unix: f.manager.socketPath, socket: socketHandlers() }) as never)
+    const responses: NativeResponse[] = []
+    link.onMessage((v) => responses.push(v))
+    let stamp: string | null = null
+    let preferencesStamp: string | null = null
+    async function request(action?: SettingsAction) {
+      const targetStamp = action?.type === 'prefs.set' ? preferencesStamp : stamp
+      const result = await runNativeSettings(
+        { request: crypto.randomUUID(), home: f.root, base: identity.base, configPath: join(identity.base, 'config.json'), ...(action ? { stamp: targetStamp, action } : {}) },
+        {},
+      )
+      if (result.snapshot) {
+        stamp = result.snapshot.stamp
+        preferencesStamp = result.snapshot.preferencesStamp ?? null
+      }
+      return result
+    }
+    try {
+      link.send({ t: 'hello', role: 'observer', protocol: identity.protocol, version: identity.version, source: identity.source, base: identity.base })
+      await waitUntil(() => responses.some((v) => v.t === 'native.welcome'), 'welcome')
+      expect((await request()).snapshot).toBeDefined()
+      f.client.send({ type: 'input.submit', text: '先委派一个独立成员。' })
+      await waitUntil(() => f.requests('member-model').length === 1 && f.members().some((m) => m.name !== 'coordinator'), 'old member spawned')
+      const oldMember = f.members().find((m) => m.name !== 'coordinator')!
+
+      const runtimeReq = crypto.randomUUID()
+      link.send({ t: 'native.runtime.read', request: runtimeReq })
+      await waitUntil(() => responses.some((v) => v.t === 'native.runtime.result' && v.request === runtimeReq && v.canChangeData === false), 'canChangeData=false')
+
+      expect((await request({ type: 'model.configure', choice: 'spell', provider: 'controlled', model: 'descendant-model' })).error).toBeUndefined()
+      expect((await request({ type: 'model.configure', choice: 'cantrip', provider: 'controlled', model: 'descendant-model' })).error).toBeUndefined()
+      expect((await request({ type: 'role.save', id: 'reviewer', role: { name: '审查者', instructions: '按规则审查', tools: [], model: { choice: 'spell', reasoning: { mode: 'off' } } } })).error).toBeUndefined()
+      expect((await request({ type: 'prefs.set', motionStyle: 'off' })).error).toBeUndefined()
+      await waitUntil(() => f.events.some((e) => e.kind === 'prefs.state' && e.data.spinnerStyle === 'off'), 'prefs updated')
+
+      expect(f.store.collaboration.getMember(f.collaboration()!.collabId, oldMember.name)?.model?.model).toBe('member-model')
+      await waitUntil(() => f.manager.runs().find((one) => one.session === f.session())?.state === 'idle', 'coordinator idle')
+      f.client.send({ type: 'input.submit', text: '再按 reviewer 角色创建新成员检查。' })
+      await waitUntil(() => f.requests('descendant-model').length === 1, 'reviewer outbound')
+
+      const body = f.requests('descendant-model')[0]!.body
+      expect(body['reasoning_effort']).toBe('none')
+      const toolNames = (body['tools'] as { function: { name: string } }[]).map((tool) => tool.function.name)
+      expect(toolNames).toContain('board')
+      expect(toolNames).toContain('plan')
+      expect(toolNames).not.toContain('agent')
+      expect(toolNames).not.toContain('background')
+      expect(f.store.collaboration.getMember(f.collaboration()!.collabId, 'coordinator')?.model?.model).toBe('entry-model')
+    } finally {
+      held.resolve()
+      newHeld.resolve()
+      link.close()
+      await f.close()
+    }
+  }, 30_000)
+})

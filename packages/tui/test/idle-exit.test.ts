@@ -50,16 +50,13 @@ import { HINT_EXIT_ARMED } from '../src/view.ts'
 import { event } from './events.ts'
 import { createStage } from './screen.ts'
 import type { Frame, ScreenOptions } from './screen.ts'
+import { withFakeTimers } from './timers.ts'
 
 const WIDE: ScreenOptions = { columns: 100, rows: 40 }
 const ARM = { kind: 'ctrl+c' } as const
 /** 输入行那句空闲占位——量「输入行 ↔ 状态行那一对没被打断」用它当锚。 */
 const IDLE_COMPOSER = `❯ ${placeholderOf('idle')}`
 
-/** 睡过去——「时限」那两条判据真要等钟走完（`EXIT_ARM_MS` 是产品那一侧的数）。 */
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-
-/** 钟到点之后多给的余量（定时器不是实时的，判据要给 `setTimeout` 一点余地）。 */
 const SLACK_MS = 250
 
 // ══ 一 · 空闲：第一下不退出，那一行落在状态行之下 ══════════════════════
@@ -156,15 +153,15 @@ describe('1.5 秒的时限', () => {
     const stage = createStage()
     const before = await stage.screen(WIDE)
 
-    stage.press(ARM)
-    expect(stage.shell.getView().exitArmed).toBe(true)
-
-    await sleep(EXIT_ARM_MS + SLACK_MS)
+    await withFakeTimers(async (clock) => {
+      stage.press(ARM)
+      expect(stage.shell.getView().exitArmed).toBe(true)
+      await clock.advance(EXIT_ARM_MS + SLACK_MS)
+    })
     const after = await stage.screen(WIDE)
 
-    expect(stage.shell.getView().exitArmed).toBe(false) // 监听取消了
-    expect(after.has(HINT_EXIT_ARMED)).toBe(false) // 那一行自己撤了
-    // 屏上回到挂上之前那样：非空行数一样、状态行还在原处
+    expect(stage.shell.getView().exitArmed).toBe(false)
+    expect(after.has(HINT_EXIT_ARMED)).toBe(false)
     const filled = (frame: Frame): number => frame.screen.lines.filter((line) => line.trim() !== '').length
 
     expect(filled(after)).toBe(filled(before))
@@ -173,24 +170,23 @@ describe('1.5 秒的时限', () => {
 
   test('**超时之后再按是「新的一次」**——只重新挂上，**不退**', async () => {
     const stage = createStage()
-    stage.press(ARM)
-    await sleep(EXIT_ARM_MS + SLACK_MS)
-
-    // 这一下**不是**「第二次」：它重新起算
-    expect(stage.press(ARM).exit).toBe(false)
-    expect(stage.shell.getView().exitArmed).toBe(true)
+    await withFakeTimers(async (clock) => {
+      stage.press(ARM)
+      await clock.advance(EXIT_ARM_MS + SLACK_MS)
+      expect(stage.press(ARM).exit).toBe(false)
+      expect(stage.shell.getView().exitArmed).toBe(true)
+    })
     expect((await stage.screen(WIDE)).has(HINT_EXIT_ARMED)).toBe(true)
-
-    // 而这一次**在钟内**再按才走（「新的一次」也有它自己的 1.5 秒）
     expect(stage.press(ARM).exit).toBe(true)
   })
 
   test('**钟内的第二下照样走**（时限不是「更严」，是「回执该有的样子」）', async () => {
     const stage = createStage()
-    stage.press(ARM)
-    await sleep(EXIT_ARM_MS - SLACK_MS) // 还在钟内
-
-    expect(stage.press(ARM).exit).toBe(true)
+    await withFakeTimers(async (clock) => {
+      stage.press(ARM)
+      await clock.advance(EXIT_ARM_MS - SLACK_MS)
+      expect(stage.press(ARM).exit).toBe(true)
+    })
   })
 })
 
@@ -226,21 +222,19 @@ describe('两次之间**任何别的输入** ⇒ 那一行没了、也不再退�
   })
 
   test('**清掉之后那支钟也不再管这一格**：重新挂上的那一次，钟从新那一下起算', async () => {
-    // 由头：只清行、不收钟的话，第一支钟到点会把**后来重新挂上的**那一次误撤掉
-    // ——「明明刚按过，它却自己没了」。
     const stage = createStage()
-    stage.press(ARM)
-    await sleep(EXIT_ARM_MS / 2) // 老的那支钟走了一半
-    stage.type('甲') // 清掉（连钟一起）
-    stage.press(ARM) // U125：先清空草稿，不计双按退出
-    stage.press(ARM) // 重新挂上——这一支钟是**新起的**
+    await withFakeTimers(async (clock) => {
+      stage.press(ARM)
+      await clock.advance(EXIT_ARM_MS / 2)
+      stage.type('甲')
+      stage.press(ARM)
+      stage.press(ARM)
+      await clock.advance(EXIT_ARM_MS - EXIT_ARM_MS / 2 + SLACK_MS)
+    })
 
-    // 老钟的到点时刻（第一下之后 1.5s）落在这一段里；而新钟（第二下之后 1.5s）还没到
-    await sleep(EXIT_ARM_MS - EXIT_ARM_MS / 2 + SLACK_MS)
-
-    expect(stage.shell.getView().exitArmed).toBe(true) // 新挂着的那一次没被误撤
+    expect(stage.shell.getView().exitArmed).toBe(true)
     expect((await stage.screen(WIDE)).has(HINT_EXIT_ARMED)).toBe(true)
-    expect(stage.press(ARM).exit).toBe(true) // 而且它照旧作数
+    expect(stage.press(ARM).exit).toBe(true)
   })
 
   test('**不落记录、不进 scrollback**——它不是回执（回执印一次就清不掉了）', async () => {

@@ -23,6 +23,7 @@ import { ThemeProvider } from '../src/theme/context.tsx'
 import { resolveTheme } from '../src/theme/tokens.ts'
 import { OverlayHost } from '../src/ui/overlays/OverlayHost.tsx'
 import { createView, openPicker, openPrompt, type ShellView } from '../src/view.ts'
+import { withFakeTimers } from './timers.ts'
 import { event } from './events.ts'
 import { createSpyTransport } from './fakes.ts'
 import { plain } from './screen.ts'
@@ -85,18 +86,20 @@ describe('T3 · store slices & keymap', () => {
   })
 
   test('toastSlice auto-dismisses transient notifications', async () => {
-    let seen: string | null = 'initial'
-    const ctrl = createToastController({
-      durationMs: 25,
-      onChange: (toast) => {
-        seen = toast?.message ?? null
-      },
+    await withFakeTimers(async (clock) => {
+      let seen: string | null = 'initial'
+      const ctrl = createToastController({
+        durationMs: 25,
+        onChange: (toast) => {
+          seen = toast?.message ?? null
+        },
+      })
+      ctrl.show({ message: 'Switched model tier', tone: 'ok' })
+      expect(seen).toBe('Switched model tier')
+      await clock.advance(45)
+      expect(seen).toBeNull()
+      ctrl.dispose()
     })
-    ctrl.show({ message: 'Switched model tier', tone: 'ok' })
-    expect(seen).toBe('Switched model tier')
-    await Bun.sleep(45)
-    expect(seen).toBeNull()
-    ctrl.dispose()
   })
 
   test('keymap routes secret-auth exclusively, task quick pick 1-3, model manage shortcut, and global keys', () => {

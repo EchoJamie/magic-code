@@ -46,17 +46,18 @@ describe('「跑完了」那条回执', () => {
     const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} })
     const app = render(h(TuiApp, { shell }), { stdout: stdout as unknown as NodeJS.WriteStream,
       stdin: stdin as unknown as NodeJS.ReadStream, exitOnCtrlC: false, patchConsole: false, maxFps: 0 })
+    const waitTick = (ms = 5): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
     const until = async (check: () => boolean) => {
       const deadline = Date.now() + FRAME_TIMEOUT_MS
-      while (!check() && Date.now() < deadline) await Bun.sleep(5)
+      while (!check() && Date.now() < deadline) await waitTick(5)
       expect(check()).toBe(true)
     }
     try {
-      await app.waitUntilRenderFlush(); await Bun.sleep(10)
+      await app.waitUntilRenderFlush(); await waitTick(5)
       stdin.write('\u000f')
       await until(() => stdout.bytes().includes('\u001b[?1049h'))
       notify({ ...notice('done'), source: { session: 's1', entry: 100 } })
-      await app.waitUntilRenderFlush(); await Bun.sleep(10)
+      await app.waitUntilRenderFlush(); await waitTick(5)
       expect(marks).toEqual([])
       stdin.write('\u001b')
       await until(() => stdout.bytes().includes('\u001b[?1049l'))
@@ -66,7 +67,7 @@ describe('「跑完了」那条回执', () => {
       const next = { ...notice('done'), id: 'after-disconnect', source: { session: 's1', entry: 100 } }
       shell.disconnected('受控断线')
       notify(next)
-      await app.waitUntilRenderFlush(); await Bun.sleep(10)
+      await app.waitUntilRenderFlush(); await waitTick(5)
       expect(marks).toEqual([['done:1']])
       shell.key({ kind: 'ctrl+r' })
       await app.waitUntilRenderFlush()
@@ -92,9 +93,10 @@ describe('「跑完了」那条回执', () => {
     const stdout = new FakeTty(100, 40)
     const app = render(h(TuiApp, { shell }), { stdout: stdout as unknown as NodeJS.WriteStream,
       stdin: new FakeStdin() as unknown as NodeJS.ReadStream, exitOnCtrlC: false, patchConsole: false, maxFps: 0 })
+    const waitTick = (ms = 5): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
     const until = async (check: () => boolean) => {
       const deadline = Date.now() + FRAME_TIMEOUT_MS
-      while (!check() && Date.now() < deadline) await Bun.sleep(5)
+      while (!check() && Date.now() < deadline) await waitTick(5)
       expect(check()).toBe(true)
     }
     try {
@@ -109,7 +111,7 @@ describe('「跑完了」那条回执', () => {
       notify({ ...done, id: 'other-source', source: { session: 's2', entry: 100 } })
       notify({ ...done, id: 'empty-turn', source: { session: 's1', event: 101 } })
       notify({ ...done, id: 'missing-entry', source: { session: 's1', entry: 102 } })
-      await app.waitUntilRenderFlush(); await Bun.sleep(10)
+      await app.waitUntilRenderFlush(); await waitTick(5)
       expect(marks).toEqual([[done.id]])
       spy.emit(event('model.delta', { channel: 'text', text: '下一轮的完整回复' }, { session: 's1' }))
       spy.emit(event('message.assistant', { entry: 103 }, { session: 's1' }))

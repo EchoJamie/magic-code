@@ -1338,6 +1338,7 @@ describe('假端点回环 · 流式事件序列', () => {
       config: CONFIG,
       apiKey: 'test-key',
       fetch,
+      sleep: async () => {},
       env: {},
     })
 
@@ -1404,6 +1405,7 @@ describe('假端点回环 · 流式事件序列', () => {
       config: CONFIG,
       apiKey: 'test-key',
       fetch,
+      sleep: async () => {},
       env: {},
     })
 
@@ -1438,6 +1440,7 @@ describe('假端点回环 · 流式事件序列', () => {
       config: CONFIG,
       apiKey: 'test-key',
       fetch,
+      sleep: async () => {},
       env: {},
     })
 
@@ -1485,6 +1488,7 @@ describe('假端点回环 · 流式事件序列', () => {
       config: CONFIG,
       apiKey: 'test-key',
       fetch,
+      sleep: async () => {},
       env: {},
     })
 
@@ -1551,6 +1555,7 @@ describe('假端点回环 · 流式事件序列', () => {
       config: CONFIG,
       apiKey: 'test-key',
       fetch,
+      sleep: async () => {},
       env: {},
     })
 
@@ -1639,6 +1644,7 @@ describe('假端点回环 · 流式事件序列', () => {
       config: CONFIG,
       apiKey: 'test-key',
       fetch,
+      sleep: async () => {},
       env: {},
     })
 
@@ -1822,6 +1828,7 @@ describe('消息装配', () => {
       config: CONFIG,
       apiKey: 'test-key',
       fetch,
+      sleep: async () => {},
       env: {},
     })
 

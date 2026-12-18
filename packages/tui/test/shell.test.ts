@@ -13,6 +13,7 @@ import { createShell } from '../src/shell.ts'
 import type { ShellKey, ShellOptions } from '../src/shell.ts'
 import { event } from './events.ts'
 import { createSpyTransport } from './fakes.ts'
+import { withFakeTimers } from './timers.ts'
 
 /** 起一个壳 ＋ 间谍传输（`options` 给「停止那条线」这类外部来路——缺省＝一个都不接）。 */
 function live(options: Omit<ShellOptions, 'magicBase'> = {}) {
@@ -838,16 +839,18 @@ describe('重建（`session.history` 分块）', () => {
       resumed: { subscribe(listener) { resumeHandler = listener; return () => { resumeHandler = undefined } } },
     })
 
-    // **另一扇窗接回**：resumed 快照先到手（300ms settle 后落屏），此刻本窗没提交过任何
-    // 输入（lastSubmit 空、队列为空）——历史得照常读，不能把快照行误认成「空白页首输」。
-    resumeHandler?.(1, {
-      watermark: 4,
-      turnOpen: false,
-      text: '离开前那一句的尾巴',
-      tools: [],
-      thinking: '',
-    } as import('@magic/protocol').RunSnapshot)
-    await Bun.sleep(360)
+    await withFakeTimers(async (clock) => {
+      // **另一扇窗接回**：resumed 快照先到手（300ms settle 后落屏），此刻本窗没提交过任何
+      // 输入（lastSubmit 空、队列为空）——历史得照常读，不能把快照行误认成「空白页首输」。
+      resumeHandler?.(1, {
+        watermark: 4,
+        turnOpen: false,
+        text: '离开前那一句的尾巴',
+        tools: [],
+        thinking: '',
+      } as import('@magic/protocol').RunSnapshot)
+      await clock.advance(360)
+    })
 
     app.spy.emit(state1('s-resume'))
     expect(app.commands().some(cmd => cmd.type === 'history.read')).toBe(true)
