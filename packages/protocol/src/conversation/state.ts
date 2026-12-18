@@ -14,7 +14,7 @@
 export type WaitClass = 'blocking' | 'advisory' | 'none'
 
 /**
- * 资源等待的类别——**定死枚举 ＋ 动作映射表**（§3.3）：新增资源类型＝枚举加值 ＋
+ * 资源等待的类别——**定死枚举 ＋ 动作映射表**：新增资源类型＝枚举加值 ＋
  * 映射表加一行 ＋ 前端按新值映射动作。`executor` 类等待由 engine 给出
  * `occupantSessions`（占用方会话列表）；`model`/`input-capacity` 无占用方。
  */

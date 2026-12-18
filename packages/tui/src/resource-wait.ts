@@ -99,8 +99,8 @@ export function waitLineOf(wait: { readonly waitClass?: WaitClass; readonly awai
  * 退出动作、收敛规则，**全部来自 `blocked` 字段**（engine 落账本，重启计时保留）。
  * 返回若干段（详情行按 `·` 拼）；未知类别只报「阻塞中」与时长，**不编退出动作**（文案里的动作名必须有真迁移）。
  *
- * `awaiting-resource` 返回空——它由 `quotaClass` 那条资源动作行呈现（§3.6 的资源两行
- * 与 §3.3 映射表同源，不重复出两遍）。
+ * `awaiting-resource` 返回空——它由 `quotaClass` 那条资源动作行呈现（与配额动作
+ * 映射表同源，不重复出两遍）。
  */
 export function blockedLinesOf(blocked: BlockedState | undefined, now: number): readonly string[] {
   if (blocked === undefined) return []

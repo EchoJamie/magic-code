@@ -7,7 +7,7 @@ import { blockedLinesOf, resourceWaitLine, resourceWaitOf, waitLineOf } from '..
  * 已知三值按表给文案与动作；**未知值不崩溃、显示通用「资源不足」、不编动作**。
  * 校验 `@magic/protocol` 配额等待枚举与动作映射表保持同步。
  */
-describe('quotaClass → 用户文案与动作（边界方案 §3.3）', () => {
+describe('quotaClass → 用户文案与动作映射', () => {
   test('executor：等执行资源，等／抢占（preemptible 时），占用方会话原样带出', () => {
     const plain = resourceWaitOf('executor')
     expect(plain.label).toBe('等执行资源')

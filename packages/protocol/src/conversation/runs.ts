@@ -85,7 +85,7 @@ export type RunRow = {
   readonly waitClass?: WaitClass
   /** 主会话的入口轮正等着这一格（engine 计算，随投影带出）。 */
   readonly awaitedByEntry?: boolean
-  /** 资源等待类别（定死枚举＋§3.3 动作映射；未知值前端显示通用「资源不足」）。 */
+  /** 资源等待类别（定死枚举＋动作映射；未知值前端显示通用「资源不足」）。 */
   readonly quotaClass?: QuotaClass
   /** `executor` 类等待的占用方会话列表（engine 持有执行者登记，投影时带出）。 */
   readonly occupantSessions?: readonly SessionId[]

@@ -109,7 +109,7 @@ export const execMovedToBackground = (id: string, outputPath: string, boundMs: n
   `命令超过 ${boundMs}ms 还没结束，已转后台继续跑：编号 ${id}，输出写到 ${outputPath}。` +
   '跑完会有一条消息带这个路径回来，不用轮着读它等结束。'
 
-/** 参数解析不出（`ToolCall.invalid`）——模型侧没给成形的参数，不再往下走。补「模型可做」（§7.2）。 */
+/** 参数解析不出（`ToolCall.invalid`）——模型侧没给成形的参数，不再往下走。补「模型可做」。 */
 export const OUTPUT_INVALID_ARGS = '参数解析不出——未执行\n模型可做：对照工具的参数说明重新给成形参数'
 
 /**
@@ -131,7 +131,7 @@ export const execNoCommandOutput = (keys: readonly string[]): string =>
  * 这次装配**没有接 sudo 认证通道**——不执行。
  *
  * 不静默退回普通执行：sudo 在无 stdin 的条件下只会当场 EOF，模型会把它读成「命令失败」，
- * 而真正的原因是这一条路根本没接。三段式补「需要用户」（§7.2）：接不接通道归用户，
+ * 而真正的原因是这一条路根本没接。三段式补「需要用户」：接不接通道归用户，
  * 模型改不了——明说，别让它原地重试。
  */
 export const OUTPUT_SUDO_NO_CHANNEL =
@@ -162,7 +162,7 @@ export const OUTPUT_BACKGROUND_UNSUPPORTED =
  *
  * 分开说的由头同 `ExecResult` 那条口径：前者**什么都没在跑**，后者**有东西在跑**——
  * 模型／用户此后的处置完全不同（一个该改命令，一个该去看那个文件）。
- * 三段式补「模型可做」（§7.2）：起不来多半是命令本身或目录权限，核对归模型。
+ * 三段式补「模型可做」：起不来多半是命令本身或目录权限，核对归模型。
  */
 export const backgroundStartFailed = (reason: string): string =>
   `没能交出去：${reason}\n模型可做：检查命令与目录权限后重试`
@@ -297,13 +297,13 @@ export const outputBytesTruncated = (limit: number): string =>
 
 /**
  * 待替换文本不在文件里——失配即报，**不猜**（猜＝改错地方还说自己改了）。
- * 三段式补「模型可做」（§7.2）：先 read 再改是这一支的标准出路。
+ * 三段式补「模型可做」：先 read 再改是这一支的标准出路。
  */
 export const OUTPUT_EDIT_NOT_FOUND = '未找到待替换文本——文件未改\n模型可做：先 read 确认原文，再照原文给 old'
 
 /**
  * 出现多处——「唯一」是 `edit` 的全部语义，定位不了就不动（要改多处＝先给足上下文再改）。
- * 三段式补「模型可做」（§7.2）：给足上下文是这一支的出路。出现次数并进原因段
+ * 三段式补「模型可做」：给足上下文是这一支的出路。出现次数并进原因段
  * （建议段保持在报文最末，后缀不得插进分段中间）。
  */
 export const editAmbiguousOutput = (count: number): string =>
@@ -354,7 +354,7 @@ export const editDoneOutput = (path: string, count = 1): string => `已替换 ${
 // `grep` 那一支已改用下面 `grepFailedOutput`（不再重复名分，并补上调用形状），
 // 故 `glob` 仍是这一行唯一的用户；留着它是「只改 grep」这条边界的落点。
 
-/** glob 沙箱失败——沙箱原句只带名分（§7.2 确认：`namedFailure` 不含建议），建议动作在此补。 */
+/** glob 沙箱失败——沙箱原句只带名分（`namedFailure` 不含建议），建议动作在此补。 */
 export const searchFailedOutput = (reason: string): string =>
   `搜索失败：${reason}\n模型可做：核对 path 是已存在的目录、pattern 的 glob 语法（* 不跨目录，** 递归）`
 
@@ -432,11 +432,11 @@ export const externalPartNote = (
   `[${type} 部件${mimeType === undefined ? '' : `（${mimeType}）`}` +
   `${bytes === undefined ? '' : `：${bytes} 字节`}——本版不解析这类内容，未保留]`
 
-/** 工具名不在注册表内——不抛，照实回填（炸掉循环不是工具域该干的事）。补「模型可做」（§7.2）。 */
+/** 工具名不在注册表内——不抛，照实回填（炸掉循环不是工具域该干的事）。补「模型可做」。 */
 export const unknownToolOutput = (name: string): string =>
   `未注册的工具：${name}\n模型可做：核对工具名（看系统提示词的工具清单）后重发`
 
-/** 执行体自己抛了——同样以失败回填，报文带上原委。补「模型可做」（§7.2）；证据去向归用户（路径模型拿不到），报障时一并给。 */
+/** 执行体自己抛了——同样以失败回填，报文带上原委。补「模型可做」；证据去向归用户（路径模型拿不到），报障时一并给。 */
 export const crashedOutput = (message: string): string =>
   `工具执行异常：${message}\n模型可做：换一种做法或修正后重试\n需要用户：无（异常已自动留证在执行器日志，报障时一并给）`
 
@@ -447,10 +447,10 @@ export const crashedOutput = (message: string): string =>
 export const agentFailedOutput = (reason: string): string =>
   `${reason}\n模型可做：核对成员与看板状态（agent status / board read）、修正参数后重试`
 
-/** `skill` 读失败（§7.2）：端口 reason 带原因，补「模型可做」。 */
+/** `skill` 读失败：端口 reason 带原因，补「模型可做」。 */
 export const skillReadFailedOutput = (reason: string): string =>
   `${reason}\n模型可做：核对技能名与主文路径`
 
-/** `history_read` 失败（§7.2）：报文带原因，补「模型可做」。 */
+/** `history_read` 失败：报文带原因，补「模型可做」。 */
 export const historyReadFailedOutput = (reason: string): string =>
   `历史读取失败：${reason}\n模型可做：核对定位参数（before 往前翻页 / entry+offset 看单条）`

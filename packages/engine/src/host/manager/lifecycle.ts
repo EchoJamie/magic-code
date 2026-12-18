@@ -172,7 +172,7 @@ export function installLifecycle(ctx: ManagerContext): void {
       }
       case 'input.rejected': {
         // 执行者 closing/archived 分支的显式回执——engine 把已受理的 pending 行转
-        // rejected（§五「已受理后拒」）。只认执行者自己绑定会话的输入，不跨会话拒。
+        // rejected（「已受理后拒」语义）。只认执行者自己绑定会话的输入，不跨会话拒。
         if (message.session !== executor.run.session) return
         store.serviceFor(message.session).inputs.rejectPending(message.ref, message.reason, message.kind)
         ctx.pushRuns()

@@ -220,7 +220,7 @@ export function runDetail(
     const resource = resourceWaitLine(resourceWaitOf(row.quotaClass, { occupantSessions: row.occupantSessions }))
     if (resource !== undefined) said.push(resource)
   }
-  // **阻塞态**：谁在等谁/等了多久/退出动作/收敛规则——来自账本字段（§3.6 逐行）。
+  // **阻塞态**：谁在等谁/等了多久/退出动作/收敛规则——来自账本字段（按阻塞态逐行展示）。
   for (const line of blockedLinesOf(row.blocked, now)) said.push(line)
   if (row.progress !== undefined) {
     // 有「此刻在做的事」时不再复述进展（那多半就是同一件事的开头）——

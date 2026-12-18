@@ -42,10 +42,10 @@ export type GoalObject = {
  * **轮末判决的一条记录**——判决器（独立小模型）对「本轮收尾反馈 vs 目标差距」的
  * 两态判定。
  *
- * ⚠️ **判决器只出两态**（锚定 §3.1）：`continue` ＋推进注记，或 `end` ＋成因注记；
+ * ⚠️ **判决器只出两态**：`continue` ＋推进注记，或 `end` ＋成因注记；
  * **done / needs-you 的归类在机制侧按注记完成**（复用现有三类转换通知，不新增类别）。
  *
- * ⚠️ **本系统不设 max_retries / attempts / blocked**（锚定 §10.7）——「无进展退出」
+ * ⚠️ **本系统不设 max_retries / attempts / blocked**——「无进展退出」
  * 走轨迹判（判决记录摘要 vs 目标，仍由判决器判），与事件计数无关。
  */
 export type GoalVerdict = {

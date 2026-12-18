@@ -13,7 +13,7 @@ export type ShellStore = {
 
 /**
  * Fine-grained slice store wrapping `Shell` subscriptions so React subtrees only
- * re-render when their own selected slice changes (`store/` §6.1).
+ * re-render when their own selected slice changes.
  */
 export function createShellStore(shell: Pick<Shell, 'getView' | 'subscribe'>): ShellStore {
   return {

@@ -173,7 +173,7 @@ export type ManagerToClient =
       readonly mcp: readonly McpProbeRow[]
       /** **这一摊的投影修订**（单调递增可跳号）——runs 推送与之同源，TUI 按它判新旧。 */
       readonly revision: number
-      /** 证据目录路径列表（§3.1：仅路径不含正文）——设置页/取证直接读。 */
+      /** 证据目录路径列表（仅路径不含正文）——设置页/取证直接读。 */
       readonly evidencePaths?: readonly string[]
       /** `hello.session` 的权威解析结果（精确匹配 / 前缀唯一命中 / 歧义 / 不存在 / 已归档）。 */
       readonly resume?: ResumeResolution

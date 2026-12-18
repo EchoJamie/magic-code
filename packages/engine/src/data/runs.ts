@@ -51,7 +51,7 @@ export type RunRecords = {
   finish(id: RunId, input: { state: RunState; at: Timestamp; stopReason?: string; exitCode?: number }): void
   /**
    * 阻塞态定向更新（进入写、退出清 `undefined`）——不经全量 upsert，避免把并发更新
-   * 的其它列覆盖回旧值（§3.1：blocked 三字段落账本，重启后计时保留）。
+   * 的其它列覆盖回旧值（blocked 三字段落账本，重启后计时保留）。
    *
    * 两层关系：协作账本（ledgers/ledger_deliveries）是**等认收等事实的持久源**——
    * delivered 未 received、pending 未消费的权威事实在那；`runs.blocked` 是**投影面向

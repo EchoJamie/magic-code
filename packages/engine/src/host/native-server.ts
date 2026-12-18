@@ -102,7 +102,7 @@ export type NativeServerOptions = {
   readonly sessions: (query: { archived?: boolean; workspace?: readonly string[]; search?: string }) => Promise<readonly NativeSession[]>
   readonly manage: (item: SessionManagement) => SessionManagementResult
   readonly configuration?: () => NativeProjection['configuration']
-  /** 证据目录路径列表（§3.1：仅路径不含正文）——设置页「复制路径/Finder 打开」的取材。 */
+  /** 证据目录路径列表（仅路径不含正文）——设置页「复制路径/Finder 打开」的取材。 */
   readonly evidencePaths?: () => readonly string[]
   readonly engineStop?: (request: string, idleOnly: boolean) => Promise<void>
   readonly stop: (session: string, gen: number, report: (phase: StopPhase, note?: string) => void) => void
