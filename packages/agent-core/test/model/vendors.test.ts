@@ -15,6 +15,7 @@ import {
   MINIMAX_VENDOR,
   collectPages,
   listModelsOfProtocol,
+  listVendorModels,
   resolveModelSource,
   vendorCatalog,
   vendorIds,
@@ -63,7 +64,7 @@ describe('列表获取', () => {
   test('DeepSeek：`GET {base}/models`，`Bearer` 认证，归一出一串 `id`', async () => {
     const { fetch, seen } = capturing(listBody('deepseek-flash', 'deepseek-v4-pro'))
 
-    const models = await DEEPSEEK_VENDOR.listModels(ctxOf(fetch))
+    const models = await listVendorModels(DEEPSEEK_VENDOR, ctxOf(fetch))
 
     expect(models.map((one) => one.id)).toEqual(['deepseek-flash', 'deepseek-v4-pro'])
     // **收「调用真用得到」的那几格**：`owned_by` 那类既不调用也不呈现，收了只会让人
@@ -100,7 +101,7 @@ describe('列表获取', () => {
       ],
     })
 
-    const models = await DEEPSEEK_VENDOR.listModels(ctxOf(fetch))
+    const models = await listVendorModels(DEEPSEEK_VENDOR, ctxOf(fetch))
 
     expect(models).toEqual([{ id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', capabilities: { image: true }, reasoning: { levels: ['low', 'high', 'max'], defaultLevel: 'high' }, limits: { maxOutputTokens: 393_216, maxContextTokens: 1_048_576 } }])
   })
@@ -121,7 +122,7 @@ describe('列表获取', () => {
       ],
     })
 
-    const models = await DEEPSEEK_VENDOR.listModels(ctxOf(fetch))
+    const models = await listVendorModels(DEEPSEEK_VENDOR, ctxOf(fetch))
 
     expect(models).toEqual([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'e' }])
   })
@@ -138,7 +139,7 @@ describe('列表获取', () => {
       data: [{ id: 'MiniMax-M3', object: 'model', created: 1_780_272_000, owned_by: 'minimax' }],
     })
 
-    const models = await MINIMAX_VENDOR.listModels(ctxOf(fetch, 'https://api.minimax.cn/v1'))
+    const models = await listVendorModels(MINIMAX_VENDOR, ctxOf(fetch, 'https://api.minimax.cn/v1'))
 
     expect(models).toEqual([{ id: 'MiniMax-M3' }])
   })
@@ -146,7 +147,7 @@ describe('列表获取', () => {
   test('MiniMax：官方地址在 `/v1` 下', async () => {
     const { fetch, seen } = capturing(listBody('MiniMax-M3'))
 
-    await MINIMAX_VENDOR.listModels(ctxOf(fetch, 'https://api.minimax.cn/v1'))
+    await listVendorModels(MINIMAX_VENDOR, ctxOf(fetch, 'https://api.minimax.cn/v1'))
 
     expect(seen[0]?.url).toBe('https://api.minimax.cn/v1/models')
   })
@@ -154,9 +155,9 @@ describe('列表获取', () => {
   test('非 2xx ⇒ 抛，且**不带响应正文**（对面可能把凭据抄回来）', async () => {
     const { fetch } = capturing({ error: { message: 'Bearer sk-not-a-real-key 无效' } }, 401)
 
-    await expect(DEEPSEEK_VENDOR.listModels(ctxOf(fetch))).rejects.toThrow(/HTTP 401/)
+    await expect(listVendorModels(DEEPSEEK_VENDOR, ctxOf(fetch))).rejects.toThrow(/HTTP 401/)
     try {
-      await DEEPSEEK_VENDOR.listModels(ctxOf(fetch))
+      await listVendorModels(DEEPSEEK_VENDOR, ctxOf(fetch))
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error)
       expect(text).not.toContain('sk-not-a-real-key')
@@ -165,7 +166,7 @@ describe('列表获取', () => {
 
   test('响应不成形（没有 data 数组）⇒ 抛，不当成空列表', async () => {
     const { fetch } = capturing({ object: 'list' })
-    await expect(DEEPSEEK_VENDOR.listModels(ctxOf(fetch))).rejects.toThrow(/没有 data 数组/)
+    await expect(listVendorModels(DEEPSEEK_VENDOR, ctxOf(fetch))).rejects.toThrow(/没有 data 数组/)
   })
 })
 
@@ -386,7 +387,7 @@ describe('GLM：端点解析', () => {
   test('列表：`GET {base}/models`（Bearer），归一 `data[]`；认证随协议走 `x-api-key` 的部分由调用方定', async () => {
     const { fetch, seen } = capturing(listBody('glm-5.3', 'glm-5.2'))
 
-    const models = await GLM_VENDOR.listModels(ctxOf(fetch, 'https://open.bigmodel.cn/api/paas/v4'))
+    const models = await listVendorModels(GLM_VENDOR, ctxOf(fetch, 'https://open.bigmodel.cn/api/paas/v4'))
 
     expect(models.map((one) => one.id)).toEqual(['glm-5.3', 'glm-5.2'])
     expect(seen[0]?.url).toBe('https://open.bigmodel.cn/api/paas/v4/models')

@@ -1,4 +1,10 @@
-/** 仅供显式声明 inlineThinking 的兼容接口使用；未知协议保留正文，不按标签猜测。 */
+/**
+ * 仅供显式声明 inlineThinking 的兼容接口使用；未知协议保留正文，不按标签猜测。
+ *
+ * 保留本切分器而不使用 `ai@7.0.102` 的 `extractReasoningMiddleware`：
+ * 1) SDK 中间件的 `TransformStream` 没有 `flush()`，流末未闭合标签前缀（如 `正文<thi`）会被静默丢弃；
+ * 2) SDK 中间件包装的是 `LanguageModelV4`，而 Magic 归一器消费的是统一 `VendorStreamPart`（含测试假流）。
+ */
 
 /** 切出的增量——只可能是这两条通道（`toolcall` 不由此产出）。 */
 export type InlineDelta = {

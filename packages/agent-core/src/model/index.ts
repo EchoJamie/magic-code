@@ -104,11 +104,4 @@ export { classifyModelError, describeModelError, isAbortError, redactSecrets } f
 export { DEFAULT_RETRY_POLICY } from './retry.ts'
 export type { RetryPolicy, Sleeper } from './retry.ts'
 
-// —— 首接供应商常量（装配根取用；供应商细节本身仍是域内物，这里只出「默认值」）——
-
-export {
-  MAX_COMPLETION_TOKENS,
-  MINIMAX_BASE_URL,
-  MINIMAX_MODEL,
-  MINIMAX_PROVIDER_ID,
-} from './ai-sdk.ts'
+export { MAX_COMPLETION_TOKENS } from './ai-sdk.ts'

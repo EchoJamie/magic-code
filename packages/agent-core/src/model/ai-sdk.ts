@@ -13,9 +13,6 @@ import { CHAT_REASONING_METADATA } from './reasoning-metadata.ts'
 import { reasoningParams } from './vendors.ts'
 import type { VendorAdapter } from './vendors.ts'
 
-export const MINIMAX_PROVIDER_ID = 'minimax'
-export const MINIMAX_BASE_URL = 'https://api.minimaxi.com/v1'
-export const MINIMAX_MODEL = 'MiniMax-M3'
 /** 只有所有资料均缺少输出上限时使用的请求额度，不伪装成模型能力。 */
 export const MAX_COMPLETION_TOKENS = 4096
 export type FetchLike = (input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]) => Promise<Response>
@@ -183,20 +180,73 @@ function toAiSdkTools(specs: readonly ToolSpec[], protocol: ModelProtocol): Tool
   ]))
 }
 
-/** SDK 不能表示的原协议数据在本接缝回填；不把第三方私有字段套给另一协议。 */
-function restoreItems(body: Record<string, any>, request: VendorRequest, options: VendorStreamerOptions) {
-  const items = request.messages.flatMap(message => message.role === 'assistant' && sameSource(message.reasoningState, options, request.model)
-    ? message.reasoningState?.items ?? [] : [])
-  if (options.protocol === 'responses') {
+/** 统一构造出站认证头，避免 SDK 自行读取环境变量或发出双认证头。 */
+export function applyAuthHeaders(
+  initHeaders: NonNullable<Parameters<typeof globalThis.fetch>[1]>['headers'],
+  auth: ProviderAuth,
+  apiKey: string,
+): Headers {
+  const headers = new Headers(initHeaders)
+  headers.delete('authorization')
+  headers.delete('x-api-key')
+  if (auth === 'bearer') headers.set('authorization', `Bearer ${apiKey}`)
+  if (auth === 'api-key') headers.set('x-api-key', apiKey)
+  return headers
+}
+
+/** 构造各协议的原生 `providerOptions`，能交由 AI SDK 处理的字段不再经 fetch 改写请求体。 */
+export function buildProviderOptions(
+  request: ModelRequest,
+  protocol: ModelProtocol,
+  providerId: string,
+  params: Record<string, JSONValue> | undefined,
+): Record<string, Record<string, JSONValue>> | undefined {
+  if (protocol === 'responses') {
+    const effort = params?.reasoningEffort
+    return {
+      openai: {
+        store: false,
+        truncation: 'disabled',
+        systemMessageMode: 'system',
+        promptCacheKey: computePromptCacheKey(request),
+        ...(effort === undefined
+          ? {}
+          : { forceReasoning: true, reasoningEffort: effort, reasoningSummary: null }),
+      },
+    }
+  }
+  if (protocol === 'messages') {
+    const anthropic: Record<string, JSONValue> = {}
+    if (params?.thinking !== undefined) anthropic.thinking = params.thinking
+    if (params?.effort !== undefined) anthropic.effort = params.effort
+    return { anthropic }
+  }
+  return params === undefined ? undefined : { [providerId]: params }
+}
+
+function sameSourceReasoningItems(
+  request: VendorRequest,
+  options: VendorStreamerOptions,
+): readonly Readonly<Record<string, unknown>>[] {
+  return request.messages.flatMap(message =>
+    message.role === 'assistant' && sameSource(message.reasoningState, options, request.model)
+      ? message.reasoningState?.items ?? []
+      : [],
+  )
+}
+
+/** SDK 不能表示的原协议私有思考项在本接缝回填；不把第三方私有字段套给另一协议。 */
+export function restoreReasoningItems(
+  body: Record<string, any>,
+  protocol: ModelProtocol,
+  items: readonly Readonly<Record<string, unknown>>[],
+): void {
+  if (items.length === 0) return
+  if (protocol === 'responses' && Array.isArray(body.input)) {
     const originals = new Map(items.map(item => [item.id, item]))
-    body.input = body.input.map((item: Record<string, unknown>) => item.type === 'reasoning' && originals.has(item.id) ? originals.get(item.id) : item)
-    // 历史始终由 Magic 发送；不启用服务端持久化、接续、截断或压缩。
-    body.store = false
-    delete body.previous_response_id
-    delete body.conversation
-    delete body.context_management
-    body.truncation = 'disabled'
-  } else if (options.protocol === 'messages') {
+    body.input = body.input.map((item: Record<string, unknown>) =>
+      item.type === 'reasoning' && originals.has(item.id) ? originals.get(item.id) : item)
+  } else if (protocol === 'messages' && Array.isArray(body.messages)) {
     let index = 0
     for (const message of body.messages) if (message.role === 'assistant' && Array.isArray(message.content)) {
       message.content = message.content.map((part: Record<string, unknown>) =>
@@ -205,54 +255,128 @@ function restoreItems(body: Record<string, any>, request: VendorRequest, options
   }
 }
 
+/**
+ * 修正 `@ai-sdk/anthropic@4.0.54` 两处与 Magic 口径/兼容端点不符的改写：
+ * 1) SDK 会将 `budget_tokens` 额外叠加到 `max_tokens`（Magic 输出额度已包含思考）；
+ * 2) 当 `thinking.type === 'enabled'` 且未传 `budgetTokens`（如 DeepSeek/GLM Messages）时，
+ *    SDK 会自动填入 `budget_tokens: 1024`。
+ * 若上游 SDK 提供禁用自动叠加/默认预算的开关，可移除本补丁。
+ */
+export function patchAnthropicThinkingBody(
+  body: Record<string, any>,
+  params: Record<string, JSONValue> | undefined,
+  effectiveMaxTokens: number,
+): boolean {
+  const thinking = params?.thinking
+  if (typeof thinking !== 'object' || thinking === null || Array.isArray(thinking)) return false
+  if (thinking.type !== 'enabled') return false
+  let changed = false
+  if (body.max_tokens !== effectiveMaxTokens) {
+    body.max_tokens = effectiveMaxTokens
+    changed = true
+  }
+  if (thinking.budgetTokens === undefined && body.thinking && typeof body.thinking === 'object' && 'budget_tokens' in body.thinking) {
+    delete body.thinking.budget_tokens
+    changed = true
+  }
+  return changed
+}
+
+const GPT6_ALLOWED_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
+
+function needsResponsesEffortFallback(model: string, params: Record<string, JSONValue> | undefined): boolean {
+  const effort = params?.reasoningEffort
+  if (typeof effort !== 'string' || GPT6_ALLOWED_EFFORTS.has(effort)) return false
+  return /^gpt-(?:[6-9]|\d{2,})(?:[.-]|$)/.test(model)
+}
+
+/**
+ * 兜住 `@ai-sdk/openai@4.0.67` 对 `gpt-6+` 型号名的档位白名单剥离：
+ * 当自定义网关恰好使用 `gpt-6*` 型号名且显式配置了 `none` 等非白名单档位时，补回 `reasoning.effort`。
+ * 若上游 SDK 移除硬编码型号剥离，可删除本函数。
+ */
+export function patchResponsesReasoningIfStripped(
+  body: Record<string, any>,
+  params: Record<string, JSONValue> | undefined,
+): boolean {
+  const effort = params?.reasoningEffort
+  if (effort === undefined) return false
+  if (body.reasoning?.effort === effort) return false
+  body.reasoning = { ...(typeof body.reasoning === 'object' && body.reasoning !== null ? body.reasoning : {}), effort }
+  return true
+}
+
+/**
+ * 对齐 `@ai-sdk/openai-compatible` 默认 `convertOpenAICompatibleChatUsage` 的 `noCache`/`text` 计算，
+ * 并兼容 DeepSeek `prompt_cache_hit_tokens` 字段。
+ */
+export function convertOpenAICompatibleUsage(usage: {
+  readonly prompt_tokens?: number | null
+  readonly completion_tokens?: number | null
+  readonly prompt_tokens_details?: { readonly cached_tokens?: number | null } | null
+  readonly completion_tokens_details?: { readonly reasoning_tokens?: number | null } | null
+  readonly prompt_cache_hit_tokens?: unknown
+} | null | undefined) {
+  const promptTokens = usage?.prompt_tokens ?? undefined
+  const completionTokens = usage?.completion_tokens ?? undefined
+  const cacheHit = typeof usage?.prompt_cache_hit_tokens === 'number' ? usage.prompt_cache_hit_tokens : undefined
+  const cacheRead = usage?.prompt_tokens_details?.cached_tokens ?? cacheHit
+  const reasoning = usage?.completion_tokens_details?.reasoning_tokens ?? undefined
+  return {
+    inputTokens: {
+      total: promptTokens,
+      noCache: promptTokens !== undefined && cacheRead !== undefined ? Math.max(0, promptTokens - cacheRead) : promptTokens,
+      cacheRead,
+      cacheWrite: undefined,
+    },
+    outputTokens: {
+      total: completionTokens,
+      text: completionTokens !== undefined && reasoning !== undefined ? Math.max(0, completionTokens - reasoning) : completionTokens,
+      reasoning,
+    },
+    raw: (usage ?? undefined) as Record<string, JSONValue> | undefined,
+  }
+}
+
 export function createVendorStreamer(options: VendorStreamerOptions): VendorStreamer {
   return (request, streamOptions, maxOutputTokens) => {
     const mapped = reasoningParams(options.adapter, streamOptions?.reasoning, request.model, options.protocol)
     if (mapped !== undefined && 'gap' in mapped) throw new Error(mapped.gap)
     const params = mapped?.params
+    const protocol = options.protocol
+    const effectiveMaxTokens = maxOutputTokens ?? MAX_COMPLETION_TOKENS
+    const items = protocol === 'responses' || protocol === 'messages'
+      ? sameSourceReasoningItems(request, options)
+      : []
+    const anthropicThinking = params?.thinking
+    const needsAnthropicPatch = protocol === 'messages'
+      && typeof anthropicThinking === 'object'
+      && anthropicThinking !== null
+      && !Array.isArray(anthropicThinking)
+      && anthropicThinking.type === 'enabled'
+    const needsResponsesFallback = protocol === 'responses' && needsResponsesEffortFallback(request.model, params)
+    const needsBodyPatch = items.length > 0 || needsAnthropicPatch || needsResponsesFallback
     const fetch: FetchLike = async (url, init) => {
-      const headers = new Headers(init?.headers)
-      headers.delete('authorization')
-      headers.delete('x-api-key')
-      if (options.auth === 'bearer') headers.set('authorization', `Bearer ${options.apiKey}`)
-      if (options.auth === 'api-key') headers.set('x-api-key', options.apiKey)
-      const body = JSON.parse(String(init?.body))
-      restoreItems(body, request, options)
-      // 参数由模型域已核实的协议映射负责，SDK 的官方型号表不改写自定义原始型号的设置。
-      if (options.protocol === 'responses') {
-        body.max_output_tokens = maxOutputTokens ?? MAX_COMPLETION_TOKENS
-        if (params?.reasoningEffort !== undefined) body.reasoning = { effort: params.reasoningEffort }
-        else delete body.reasoning
-      } else if (options.protocol === 'messages') {
-        // SDK 会将 thinking budget 再加到 max_tokens；Magic 的输出额度已包含思考。
-        body.max_tokens = maxOutputTokens ?? MAX_COMPLETION_TOKENS
-        if (params?.thinking !== undefined) {
-          const { budgetTokens, ...thinking } = params.thinking as Record<string, JSONValue>
-          body.thinking = { ...thinking, ...(budgetTokens === undefined ? {} : { budget_tokens: budgetTokens }) }
-        } else delete body.thinking
-        if (params?.effort !== undefined) body.output_config = { ...body.output_config, effort: params.effort }
+      const headers = applyAuthHeaders(init?.headers, options.auth, options.apiKey)
+      if (!needsBodyPatch || typeof init?.body !== 'string') {
+        return (options.fetch ?? globalThis.fetch)(url, { ...init, headers })
       }
+      const body = JSON.parse(init.body) as Record<string, any>
+      if (items.length > 0) restoreReasoningItems(body, protocol, items)
+      if (needsAnthropicPatch) patchAnthropicThinkingBody(body, params, effectiveMaxTokens)
+      if (needsResponsesFallback) patchResponsesReasoningIfStripped(body, params)
       return (options.fetch ?? globalThis.fetch)(url, { ...init, headers, body: JSON.stringify(body) })
     }
     // Empty explicit strings stop SDK key resolution from consulting OPENAI_API_KEY / ANTHROPIC_API_KEY.
     // The fetch boundary above is the sole authority for all emitted authentication headers.
     const sdkKey = options.auth === 'none' ? '' : options.apiKey
-    const protocol = options.protocol
     const model = protocol === 'responses'
       ? createOpenAI({ baseURL: options.baseURL, apiKey: sdkKey, fetch: fetch as typeof globalThis.fetch }).responses(request.model)
       : protocol === 'messages'
       ? createAnthropic({ baseURL: options.baseURL, apiKey: sdkKey, fetch: fetch as typeof globalThis.fetch }).messages(request.model)
       : createOpenAICompatible({ name: options.providerId, baseURL: options.baseURL, apiKey: sdkKey, fetch: fetch as typeof globalThis.fetch,
           includeUsage: true,
-          convertUsage: usage => {
-            const rawUsage = usage as { readonly prompt_cache_hit_tokens?: unknown } | undefined
-            const cacheHit = typeof rawUsage?.prompt_cache_hit_tokens === 'number' ? rawUsage.prompt_cache_hit_tokens : undefined
-            return {
-              inputTokens: { total: usage?.prompt_tokens ?? undefined, noCache: undefined, cacheRead: usage?.prompt_tokens_details?.cached_tokens ?? cacheHit, cacheWrite: undefined },
-              outputTokens: { total: usage?.completion_tokens ?? undefined, text: undefined, reasoning: usage?.completion_tokens_details?.reasoning_tokens ?? undefined },
-              raw: (usage ?? undefined) as Record<string, JSONValue> | undefined,
-            }
-          },
+          convertUsage: convertOpenAICompatibleUsage,
           transformRequestBody: options.adapter?.transformRequestBody,
           metadataExtractor: CHAT_REASONING_METADATA,
         }).chatModel(request.model)
@@ -262,14 +386,11 @@ export function createVendorStreamer(options: VendorStreamerOptions): VendorStre
       : protocol === 'messages'
         ? { role: 'system' as const, content: systemText, providerOptions: ANTHROPIC_EPHEMERAL_CACHE }
         : systemText
-    const providerOptions: Record<string, Record<string, JSONValue>> | undefined = protocol === 'responses'
-      ? { openai: { store: false, systemMessageMode: 'system', promptCacheKey: computePromptCacheKey(request) } }
-      : protocol === 'messages' ? { anthropic: {} }
-      : params === undefined ? undefined : { [options.providerId]: params }
+    const providerOptions = buildProviderOptions(request, protocol, options.providerId, params)
     const result = streamText({ model, ...(instructions === undefined ? {} : { instructions }),
       messages: toAiSdkMessages(request.messages, options, request.model),
       ...(request.tools?.length ? { tools: toAiSdkTools(request.tools, protocol) } : {}),
-      maxOutputTokens: maxOutputTokens ?? MAX_COMPLETION_TOKENS,
+      maxOutputTokens: effectiveMaxTokens,
       providerOptions,
       include: { rawChunks: true }, maxRetries: 0, onError: () => undefined,
       ...(streamOptions?.signal === undefined ? {} : { abortSignal: streamOptions.signal }),

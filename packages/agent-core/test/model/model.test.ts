@@ -32,7 +32,6 @@ import type {
 } from '../../src/model/index.ts'
 import {
   MAX_COMPLETION_TOKENS,
-  MINIMAX_MODEL,
   MissingApiKeyError,
   classifyModelError,
   createModelGateway,
@@ -48,6 +47,8 @@ import {
   resolveApiKey,
 } from '../../src/model/index.ts'
 import { toKernelEvents } from '../../src/model/normalize.ts'
+
+const MINIMAX_MODEL = 'MiniMax-M3'
 
 // ═══════════════════════════════════════════════════════════════════════
 // 夹具 —— 假的流式 chunk（形态＝取件层 `TextStreamPart`）

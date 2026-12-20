@@ -98,8 +98,8 @@ export type VendorAdapter = {
    * 否则按区域取官方地址；**认不出返回 `undefined`**（调用方报错，不猜）。
    */
   baseURLOf(config: ProviderConfig, protocol?: ModelProtocol): string | undefined
-  /** **取完整列表**——分页全部成功才返回（见 `collectPages`）。 */
-  listModels(ctx: VendorRequestContext): Promise<readonly ModelInfo[]>
+  /** **取完整列表**（可选）：未实现时统一走 `listModelsOfProtocol`（`chat-completions` + `bearer` `GET /models`）。 */
+  listModels?(ctx: VendorRequestContext): Promise<readonly ModelInfo[]>
   /**
    * **取详情**（可选）——**没有详情接口的适配不给本方法**。
    *
@@ -262,6 +262,35 @@ export async function listModelsOfProtocol(ctx: VendorRequestContext & {
   })
 }
 
+export async function listVendorModels(adapter: VendorAdapter, ctx: VendorRequestContext): Promise<readonly ModelInfo[]> {
+  if (adapter.listModels !== undefined) return adapter.listModels(ctx)
+  return listModelsOfProtocol({ ...ctx, protocol: 'chat-completions', auth: 'bearer' })
+}
+
+function reasoningOffParams(protocol: ModelProtocol): { readonly params: Record<string, JSONValue> } {
+  return { params: protocol === 'responses' ? { reasoningEffort: 'none' } : { thinking: { type: 'disabled' } } }
+}
+
+function reasoningLevelParams(
+  protocol: ModelProtocol,
+  level: string,
+  opts: { readonly includeThinkingEnabled?: boolean } = {},
+): { readonly params: Record<string, JSONValue> } {
+  if (protocol === 'responses') return { params: { reasoningEffort: level } }
+  if (protocol === 'messages') {
+    return {
+      params: opts.includeThinkingEnabled
+        ? { thinking: { type: 'enabled' }, effort: level }
+        : { effort: level },
+    }
+  }
+  return {
+    params: opts.includeThinkingEnabled
+      ? { thinking: { type: 'enabled' }, reasoningEffort: level }
+      : { reasoningEffort: level },
+  }
+}
+
 export const PROTOCOLS = [
   { id: 'responses', label: 'Responses' },
   { id: 'messages', label: 'Anthropic Messages' },
@@ -342,11 +371,6 @@ export const MINIMAX_VENDOR: VendorAdapter = {
     return base.replace(/\/v1$/, '') + '/anthropic/v1'
   },
 
-  async listModels(ctx) {
-    const body = await getJson(ctx, '/models')
-    return collectPages(() => Promise.resolve({ models: toModelsOf(body) }))
-  },
-
   async retrieveModel(ctx, modelId) {
     const body = await getJson(ctx, `/models/${encodeURIComponent(modelId)}`)
     const one = toModelsOf({ data: [body] })
@@ -371,9 +395,11 @@ export const MINIMAX_VENDOR: VendorAdapter = {
   /** 格式分离不等于关闭思考；按实际型号支持的控制参数映射。 */
   reasoningOf(setting, model, protocol = 'chat-completions'): { readonly params: Record<string, JSONValue> } | { readonly gap: string } | undefined {
     if (setting.mode === 'default') return undefined
-    if (setting.mode === 'off') return { params: protocol === 'responses' ? { reasoningEffort: 'none' } : { thinking: { type: 'disabled' } } }
+    if (setting.mode === 'off') return reasoningOffParams(protocol)
     if (setting.mode === 'level'
-      && ['low', 'medium', 'high', 'xhigh', 'max'].includes(setting.level)) return { params: protocol === 'messages' ? { effort: setting.level } : { reasoningEffort: setting.level } }
+      && ['low', 'medium', 'high', 'xhigh', 'max'].includes(setting.level)) {
+      return reasoningLevelParams(protocol, setting.level)
+    }
     return { gap: `当前 MiniMax 模型「${model}」不支持该思考设置` }
   },
 }
@@ -402,11 +428,6 @@ export const DEEPSEEK_VENDOR: VendorAdapter = {
     return base.replace(/\/v1$/, '') + '/anthropic/v1'
   },
 
-  async listModels(ctx) {
-    const body = await getJson(ctx, '/models')
-    return collectPages(() => Promise.resolve({ models: toModelsOf(body) }))
-  },
-
   /**
    * 思考设置 → 原生参数。
    *
@@ -421,10 +442,10 @@ export const DEEPSEEK_VENDOR: VendorAdapter = {
         return undefined
       case 'off':
         // 官方支持的明确关闭（与 `default` 不是一回事：那是「说了别想」）
-        return { params: protocol === 'responses' ? { reasoningEffort: 'none' } : { thinking: { type: 'disabled' } } }
+        return reasoningOffParams(protocol)
       case 'level':
         return setting.level === 'low' || setting.level === 'high' || setting.level === 'max'
-          ? { params: protocol === 'messages' ? { thinking: { type: 'enabled' }, effort: setting.level } : protocol === 'responses' ? { reasoningEffort: setting.level } : { thinking: { type: 'enabled' }, reasoningEffort: setting.level } }
+          ? reasoningLevelParams(protocol, setting.level, { includeThinkingEnabled: true })
           : { gap: `DeepSeek 的思考档位只有 low / high / max——不认识「${setting.level}」` }
       case 'budget':
         return { gap: 'DeepSeek 官方没有思考预算（token）参数——只能选档位或用它的默认' }
@@ -483,11 +504,6 @@ export const GLM_VENDOR: VendorAdapter = {
     return base.replace(/\/api\/(coding\/)?paas\/v4$/, protocol === 'messages' ? '/api/anthropic' : '/api/v1')
   },
 
-  async listModels(ctx) {
-    const body = await getJson(ctx, '/models')
-    return collectPages(() => Promise.resolve({ models: toModelsOf(body) }))
-  },
-
   /**
    * 思考设置 → 原生参数（官方 thinking 文档 2026-11-22 现行）。
    *
@@ -519,20 +535,14 @@ export const GLM_VENDOR: VendorAdapter = {
     switch (setting.mode) {
       case 'off':
         if (forced) return { gap: `GLM-5.3 系模型「${model}」不支持关闭思考——请用思考档位调浅（low）` }
-        return { params: protocol === 'responses' ? { reasoningEffort: 'none' } : { thinking: { type: 'disabled' } } }
+        return reasoningOffParams(protocol)
 
       case 'level': {
         if (!supportsEffort) return { gap: `GLM 模型「${model}」不支持思考档位（reasoning_effort 仅 GLM-5.2 及以上——更早的型号只有开 / 关）` }
         // GLM-5.3 系只认三档（其余输入通用 API 直接报错）；5.2 及以上五档都收（服务端映射）
         const levels = forced ? ['low', 'high', 'max'] : ['low', 'medium', 'high', 'xhigh', 'max']
         if (!levels.includes(setting.level)) return { gap: `GLM 模型「${model}」的思考档位只有 ${levels.join(' / ')}——不认识「${setting.level}」` }
-        return {
-          params: protocol === 'messages'
-            ? { thinking: { type: 'enabled' }, effort: setting.level }
-            : protocol === 'responses'
-            ? { reasoningEffort: setting.level }
-            : { thinking: { type: 'enabled' }, reasoningEffort: setting.level },
-        }
+        return reasoningLevelParams(protocol, setting.level, { includeThinkingEnabled: true })
       }
 
       case 'budget':
@@ -600,12 +610,13 @@ export function reasoningParams(adapter: VendorAdapter | undefined, setting: Rea
   if (setting === undefined || setting.mode === 'default') return undefined
   if (adapter !== undefined) return adapter.reasoningOf(setting, model, protocol)
   if (protocol === 'messages') {
-    if (setting.mode === 'off') return { params: { thinking: { type: 'disabled' } } }
+    if (setting.mode === 'off') return reasoningOffParams(protocol)
     if (setting.mode === 'budget') return { params: { thinking: { type: 'enabled', budgetTokens: setting.budgetTokens } } }
     if (['low', 'medium', 'high', 'xhigh', 'max'].includes(setting.level)) return { params: { thinking: { type: 'adaptive' }, effort: setting.level } }
   } else {
-    if (setting.mode === 'off') return { params: { reasoningEffort: 'none' } }
-    if (setting.mode === 'level' && ['minimal', 'low', 'medium', 'high', 'xhigh'].includes(setting.level)) return { params: { reasoningEffort: setting.level } }
+    // 通用 OpenAI 兼容端点（Chat Completions 与 Responses）关闭思考统一使用 reasoningEffort: 'none'
+    if (setting.mode === 'off') return reasoningOffParams('responses')
+    if (setting.mode === 'level' && ['minimal', 'low', 'medium', 'high', 'xhigh'].includes(setting.level)) return reasoningLevelParams(protocol, setting.level)
   }
   return { gap: `协议「${protocol}」无法表达该思考设置` }
 }

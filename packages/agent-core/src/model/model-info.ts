@@ -49,7 +49,7 @@ import type {
 import type { ModelInfoCache } from '../ports.ts'
 import type { FetchLike } from './ai-sdk.ts'
 import { effectiveSpecOf, resolveApiKey } from './gateway.ts'
-import { authOf, listModelsOfProtocol, normalizeBaseURL, vendorOf } from './vendors.ts'
+import { authOf, listModelsOfProtocol, listVendorModels, normalizeBaseURL, vendorOf } from './vendors.ts'
 import type { VendorAdapter } from './vendors.ts'
 import { mergeModelInfo, modelsDevProvider, MODELS_DEV_TTL_MS } from './models-dev.ts'
 import type { ModelsDevResource } from './models-dev.ts'
@@ -238,7 +238,7 @@ function adapterOf(config: ProviderConfig): VendorAdapter | undefined {
 /** 这条连接的列表来源；**连地址都没有**才真的没有可取之处。 */
 function listerOf(connection: ModelConnection): Lister | undefined {
   const adapter = adapterOf(connection.config)
-  if (adapter !== undefined) return { id: adapter.id, list: ctx => adapter.listModels(ctx) }
+  if (adapter !== undefined) return { id: adapter.id, list: ctx => listVendorModels(adapter, ctx) }
   if (connection.baseURL.length === 0) return undefined
 
   const protocol = connection.config.protocol ?? 'responses'
