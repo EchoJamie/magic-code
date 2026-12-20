@@ -127,7 +127,7 @@ enum AppLanguage: String, CaseIterable {
          notificationPort: NotificationCoordinator? = nil) {
         self.appURL = appURL
         let bundle = Bundle(url: appURL) ?? Bundle.main
-        expectedVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
+        expectedVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0"
         expectedBuild = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
         expectedProtocol = bundle.object(forInfoDictionaryKey: "MagicProtocolVersion") as? Int ?? 4
         isValidation = validationRoot != nil
@@ -204,9 +204,10 @@ enum AppLanguage: String, CaseIterable {
     var hasPendingStopRequests: Bool { !stoppingRequests.isEmpty }
     var works: [NativeWork] { projection?.works ?? [] }
     var isCurrent: Bool { phase == .ready && projection != nil }
-    var appVersion: String { expectedVersion }
+    var appVersion: String { SoftwareVersionFormat.short(expectedVersion) }
     var appBuild: String { expectedBuild }
-    var appVersionDisplay: String { "Magic Code v\(expectedVersion) (Build \(expectedBuild))" }
+    var appVersionSummary: String { SoftwareVersionFormat.standard(version: expectedVersion, build: expectedBuild) }
+    var appVersionDisplay: String { "Magic Code \(appVersionSummary)" }
     var colorScheme: ColorScheme? { appearance.colorScheme }
     var effectiveLocale: Locale { language.effectiveLocale }
     var summary: String {

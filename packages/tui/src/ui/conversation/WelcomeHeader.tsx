@@ -1,4 +1,4 @@
-import { SOFTWARE_VERSION } from '@magic/protocol'
+import { SOFTWARE_BUILD, SOFTWARE_VERSION, formatSoftwareVersion } from '@magic/protocol'
 import { Box, Text } from 'ink'
 import { useTheme } from '../../theme/context.tsx'
 import { MAGIC_WORDMARK, SYMBOLS } from '../../theme/tokens.ts'
@@ -6,6 +6,7 @@ import { MAGIC_WORDMARK, SYMBOLS } from '../../theme/tokens.ts'
 export type WelcomeHeaderProps = {
   readonly columns: number
   readonly version?: string | undefined
+  readonly build?: string | undefined
   readonly modelLabel?: string | null | undefined
   readonly workspace?: string | null | undefined
   readonly home?: string | undefined
@@ -26,7 +27,8 @@ function shortenPath(path: string, home: string | undefined): string {
  */
 export function WelcomeHeader({
   columns,
-  version = `v${SOFTWARE_VERSION}`,
+  version,
+  build,
   modelLabel,
   workspace,
   home,
@@ -36,6 +38,12 @@ export function WelcomeHeader({
 
   if (columns < 12) return null
 
+  const effectiveBuild = (build ?? SOFTWARE_BUILD).trim()
+  const displayVersion = version ?? (
+    columns >= 72 && effectiveBuild !== ''
+      ? formatSoftwareVersion({ version: SOFTWARE_VERSION, build: effectiveBuild }, 'vstandard')
+      : formatSoftwareVersion({ version: SOFTWARE_VERSION }, 'vshort')
+  )
   const shortWorkspace = workspace != null && workspace !== '' ? shortenPath(workspace, home) : null
   const cleanBranch = branch != null && branch !== '' ? branch.replace(/^[⎇⑂]\s*/u, '') : null
   const gap = columns >= 72 ? 4 : 2
@@ -46,7 +54,7 @@ export function WelcomeHeader({
         <Box flexDirection="row" gap={2}>
           <Text color={theme.accent.brand} bold>MAGIC</Text>
           <Text color={theme.text.primary} bold>Magic Code</Text>
-          <Text color={theme.text.muted}>{version}</Text>
+          <Text color={theme.text.muted}>{displayVersion}</Text>
         </Box>
         {modelLabel != null && modelLabel !== '' ? (
           <Text color={theme.text.secondary} wrap="truncate-end">{modelLabel}</Text>
@@ -72,7 +80,7 @@ export function WelcomeHeader({
       <Box flexDirection="column" flexGrow={1} marginTop={rightTopPad}>
         <Box flexDirection="row" gap={2}>
           <Text color={theme.text.primary} bold>Magic Code</Text>
-          <Text color={theme.text.muted}>{version}</Text>
+          <Text color={theme.text.muted}>{displayVersion}</Text>
         </Box>
         {hasModel ? (
           <Text color={theme.text.secondary} wrap="truncate-end">{modelLabel}</Text>

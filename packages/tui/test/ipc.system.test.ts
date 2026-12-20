@@ -323,6 +323,14 @@ process.exit(1)
       { mode: 0o755 },
     )
     await expect(runEngineDoctor({ home: g.home, enginePath: mismatchEngine })).rejects.toThrow('版本或协议不匹配')
+
+    const buildMismatchEngine = join(g.root, 'build-mismatch-engine')
+    writeFileSync(
+      buildMismatchEngine,
+      `#!/usr/bin/env bun\nconsole.log(JSON.stringify({ component: 'engine', version: ${JSON.stringify(SOFTWARE_VERSION)}, build: '202612200001', protocol: ${NATIVE_PROTOCOL} }))\n`,
+      { mode: 0o755 },
+    )
+    await expect(runEngineDoctor({ home: g.home, enginePath: buildMismatchEngine })).rejects.toThrow('版本或协议不匹配')
   })
 
   test('createStandaloneClusterPort 离线调用 magic-engine cluster 并映射返回字段', async () => {

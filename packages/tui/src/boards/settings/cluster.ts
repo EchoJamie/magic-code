@@ -1,4 +1,4 @@
-import type { ClusterPeerConnectionState, ClusterPeerStatus, ClusterProjection } from '@magic/protocol'
+import { formatSoftwareVersion, type ClusterPeerConnectionState, type ClusterPeerStatus, type ClusterProjection } from '@magic/protocol'
 import type { PickerRow } from '../../view.ts'
 import { MARKS } from '../conversation/marks.ts'
 
@@ -94,7 +94,7 @@ export function clusterPeerDetailLines(peer: ClusterPeerStatus): readonly string
   if (peer.label) lines.push(`节点备注：${peer.label}`)
   if (peer.direction) lines.push(`连接方向：${peer.direction === 'outbound' ? '出站' : '入站'}`)
   if (peer.summary) {
-    lines.push(`对端版本：${peer.summary.softwareVersion} · 协议 ${peer.summary.clusterProtocol}`)
+    lines.push(`对端版本：${formatSoftwareVersion(peer.summary.softwareVersion, 'standard')} · 协议 ${peer.summary.clusterProtocol}`)
     lines.push(`数据落点：${peer.summary.dataLocation}`)
   }
   if (peer.lastError) {

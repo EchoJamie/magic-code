@@ -1,4 +1,4 @@
-import { NATIVE_PROTOCOL, SOFTWARE_VERSION, resolveMagicHome, type HostDiscovery } from '@magic/protocol'
+import { NATIVE_PROTOCOL, SOFTWARE_FULL_VERSION, resolveMagicHome, type HostDiscovery } from '@magic/protocol'
 import type { CodingOrInjection } from '../coding-defaults.ts'
 import { engineAlive, readEngineState } from './engine-state.ts'
 import { startTimeOf } from '@magic/agent-core'
@@ -23,7 +23,7 @@ export async function runEngine(argv: readonly string[], coding?: CodingOrInject
   const magic = resolveMagicHome({ MAGIC_HOME: parent }, home)
   const paths = runPathsOf(magic, tmpdir())
   let state: HostDiscovery = {
-    protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION, source, serviceInstance: crypto.randomUUID(),
+    protocol: NATIVE_PROTOCOL, version: SOFTWARE_FULL_VERSION, source, serviceInstance: crypto.randomUUID(),
     base: magic.base, socket: paths.socket, lifecycle, state: 'starting', pid: process.pid, startedAt: await startTimeOf(process.pid),
   }
   const publish = async () => {

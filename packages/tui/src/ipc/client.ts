@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path'
 import type { Socket } from 'bun'
 import {
   NATIVE_PROTOCOL,
-  SOFTWARE_VERSION,
+  SOFTWARE_FULL_VERSION,
   type ClientToManager,
   type ClusterAction,
   type ClusterNodeId,
@@ -395,7 +395,7 @@ export async function connectManager(
         t: 'hello',
         role: 'client',
         protocol: NATIVE_PROTOCOL,
-        version: SOFTWARE_VERSION,
+        version: SOFTWARE_FULL_VERSION,
         source: expected.source,
         cwd: options.cwd ?? process.cwd(),
         ...(options.diagnostics === undefined ? {} : { diagnostics: options.diagnostics }),

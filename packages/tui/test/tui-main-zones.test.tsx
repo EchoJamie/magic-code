@@ -43,7 +43,7 @@ describe('T2 main-screen zones and invariants', () => {
     const wide = renderDark(
       <WelcomeHeader
         columns={84}
-        version="v0.2.0"
+        version="v0.3.0"
         modelLabel="Claude Opus 4 · max"
         workspace="/Users/echo/repo/magic-code"
         home="/Users/echo"
@@ -55,14 +55,18 @@ describe('T2 main-screen zones and invariants', () => {
       expect(wide.plainText).toContain(line)
     }
     expect(wide.plainText).toContain('Magic Code')
+    expect(wide.plainText).toContain('v0.3.0')
     expect(wide.plainText).toContain('Claude Opus 4 · max')
     expect(wide.plainText).toContain('~/repo/magic-code')
     expect(wide.plainText).toContain('feat/tui-overhaul')
 
+    const wideBuilt = renderDark(<WelcomeHeader columns={84} build="202612210623" modelLabel="Spell" />)
+    expect(wideBuilt.plainText).toContain('v0.3.0 (202612210623)')
+
     const narrow60 = renderDark(
       <WelcomeHeader
         columns={60}
-        version="v0.2.0"
+        build="202612210623"
         modelLabel="Claude Opus 4 · max"
         workspace="/Users/echo/repo/magic-code"
         home="/Users/echo"
@@ -74,10 +78,18 @@ describe('T2 main-screen zones and invariants', () => {
       expect(narrow60.plainText).toContain(line)
     }
     expect(narrow60.plainText).toContain('Magic Code')
+    expect(narrow60.plainText).toContain('v0.3.0')
+    expect(narrow60.plainText).not.toContain('202612210623')
 
-    const compact = renderDark(<WelcomeHeader columns={32} modelLabel="Spell" />)
+    const compact = renderDark(<WelcomeHeader columns={32} build="202612210623" modelLabel="Spell" />)
     expect(compact.plainText).toContain('MAGIC')
     expect(compact.plainText).toContain('Magic Code')
+    expect(compact.plainText).toContain('v0.3.0')
+    expect(compact.plainText).not.toContain('202612210623')
+
+    const devWide = renderDark(<WelcomeHeader columns={84} build="" modelLabel="Spell" />)
+    expect(devWide.plainText).toContain('v0.3.0')
+    expect(devWide.plainText).not.toContain('(dev)')
 
     const tiny = renderDark(<WelcomeHeader columns={10} />)
     expect(tiny.plainText.trim()).toBe('')

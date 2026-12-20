@@ -8,7 +8,69 @@ import type { BoardTaskStatus, CollabMemberState, CollabWorkspaceMode } from './
 
 /** 兼容准入以原生协议号为准（不按软件版本字符串硬绑定）；`SOFTWARE_VERSION` 仅作展示与诊断信息。 */
 export const NATIVE_PROTOCOL = 4
-export const SOFTWARE_VERSION = '0.2.0'
+export const SOFTWARE_VERSION = '0.3.0'
+/** 打包时由 `scripts/macos/build-components.mjs` 注入的内部构建号（`YYYYMMDDHHMM`）；源码直跑态为空串。 */
+export const SOFTWARE_BUILD = ''
+
+export type ParsedSoftwareVersion = {
+  readonly version: string
+  readonly build?: string
+}
+
+export type SoftwareVersionStyle = 'short' | 'vshort' | 'standard' | 'vstandard' | 'semver'
+
+/** 解析 `"0.3.0+202612210623"` 或 `"0.3.0"` 为 `{ version, build }`。 */
+export function parseSoftwareVersion(raw: string): ParsedSoftwareVersion {
+  const trimmed = raw.trim()
+  const plus = trimmed.indexOf('+')
+  if (plus < 0) return { version: trimmed }
+  const version = trimmed.slice(0, plus).trim()
+  const build = trimmed.slice(plus + 1).trim()
+  return build.length > 0 ? { version, build } : { version }
+}
+
+/**
+ * 从同一对 `(version, build)` 派生不同显示形态：
+ * - `short`: `"0.3.0"`
+ * - `vshort`: `"v0.3.0"`
+ * - `standard`: `"0.3.0 (202612210623)"`；`build` 为空且 `devFallback` 为 true 时输出 `"0.3.0 (dev)"`，否则 `"0.3.0"`
+ * - `vstandard`: `"v0.3.0 (202612210623)"`（同 `standard`，带 `v` 前缀）
+ * - `semver`: `"0.3.0+202612210623"`（协议线与日志机器可读串；`build` 为空时 `"0.3.0"`）
+ */
+export function formatSoftwareVersion(
+  input: string | ParsedSoftwareVersion,
+  style: SoftwareVersionStyle = 'standard',
+  options: { readonly devFallback?: boolean } = {},
+): string {
+  const parsed: ParsedSoftwareVersion = typeof input === 'string'
+    ? parseSoftwareVersion(input)
+    : input.build !== undefined && input.build.trim().length > 0
+      ? { version: parseSoftwareVersion(input.version).version, build: input.build.trim() }
+      : parseSoftwareVersion(input.version)
+  const { version, build } = parsed
+  switch (style) {
+    case 'short':
+      return version
+    case 'vshort':
+      return `v${version}`
+    case 'semver':
+      return build ? `${version}+${build}` : version
+    case 'standard': {
+      const suffix = build ?? (options.devFallback ? 'dev' : undefined)
+      return suffix ? `${version} (${suffix})` : version
+    }
+    case 'vstandard': {
+      const suffix = build ?? (options.devFallback ? 'dev' : undefined)
+      return suffix ? `v${version} (${suffix})` : `v${version}`
+    }
+  }
+}
+
+/** 完整协议线版本串：打包态 `"0.3.0+YYYYMMDDHHMM"`，源码开发态 `"0.3.0"`。 */
+export const SOFTWARE_FULL_VERSION = formatSoftwareVersion(
+  { version: SOFTWARE_VERSION, build: SOFTWARE_BUILD },
+  'semver',
+)
 
 export type ServiceIdentity = {
   readonly protocol: number

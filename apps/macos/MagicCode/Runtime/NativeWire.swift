@@ -1,5 +1,31 @@
 import Foundation
 
+enum SoftwareVersionFormat {
+    static func parse(_ raw: String) -> (version: String, build: String?) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let plus = trimmed.firstIndex(of: "+") else { return (trimmed, nil) }
+        let version = String(trimmed[..<plus]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let build = String(trimmed[trimmed.index(after: plus)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (version, build.isEmpty ? nil : build)
+    }
+
+    static func short(_ raw: String) -> String {
+        parse(raw).version
+    }
+
+    static func standard(version: String, build: String?) -> String {
+        let parsed = parse(version)
+        let effectiveBuild = build?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBuild = (effectiveBuild?.isEmpty == false ? effectiveBuild : nil) ?? parsed.build
+        if let resolvedBuild { return "\(parsed.version) (\(resolvedBuild))" }
+        return parsed.version
+    }
+
+    static func standard(_ raw: String) -> String {
+        standard(version: raw, build: nil)
+    }
+}
+
 // Codable adapter for packages/protocol/src/conversation/native.ts; no fallback wire versions.
 struct ServiceIdentity: Codable, Equatable {
     let `protocol`: Int

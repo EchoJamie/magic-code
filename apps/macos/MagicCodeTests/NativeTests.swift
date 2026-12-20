@@ -2391,8 +2391,13 @@ extension NativeTests {
 
         let room = try temp()
         let model = AppModel(appURL: helperApp, validationRoot: room, notificationPort: NotificationCoordinator(send: { _ in }))
-        XCTAssertTrue(model.appVersionDisplay.contains("0.2.0"))
-        XCTAssertTrue(model.appVersionDisplay.contains("Build"))
+        XCTAssertEqual(model.appVersion, "0.3.0")
+        XCTAssertFalse(model.appVersion.contains("+"))
+        XCTAssertEqual(model.appVersionDisplay, "Magic Code 0.3.0 (\(model.appBuild))")
+        XCTAssertEqual(SoftwareVersionFormat.short("0.3.0+202612210623"), "0.3.0")
+        XCTAssertEqual(SoftwareVersionFormat.standard("0.3.0+202612210623"), "0.3.0 (202612210623)")
+        XCTAssertEqual(SoftwareVersionFormat.standard(version: "0.3.0", build: "202612210623"), "0.3.0 (202612210623)")
+        XCTAssertEqual(SoftwareVersionFormat.standard(version: "0.3.0", build: ""), "0.3.0")
     }
 
     @MainActor func testPhase2WireDecodingAndGovernanceRequests() throws {

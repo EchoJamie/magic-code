@@ -193,7 +193,7 @@ describe('/target 跨节点工作区切换与远端状态展示', () => {
           nodeId: NODE_B,
           name: 'mac-mini',
           dataLocation: '/Users/mini/.magic',
-          softwareVersion: '0.2.0',
+          softwareVersion: '0.3.0+202612210623',
           clusterProtocol: 'magic-cluster.v1',
         },
       },
@@ -872,7 +872,7 @@ describe('/target 跨节点工作区切换与远端状态展示', () => {
           enabled: true,
           state: 'online',
           endpoint: '192.168.1.20:47471',
-          summary: { nodeId: NODE_B, name: 'mac-mini', dataLocation: '/m', softwareVersion: '0.2.0', clusterProtocol: 'magic-cluster.v1' },
+          summary: { nodeId: NODE_B, name: 'mac-mini', dataLocation: '/m', softwareVersion: '0.3.0+202612210623', clusterProtocol: 'magic-cluster.v1' },
         },
       ],
     }
@@ -895,10 +895,12 @@ describe('/target 跨节点工作区切换与远端状态展示', () => {
     expect(renderedOverlay).toContain('当前')
     expect(renderedOverlay).toContain('本机节点')
 
-    // 移动焦点到远端节点，验证焦点行详情（节点 ID / 接入地址）显示
+    // 移动焦点到远端节点，验证焦点行详情（节点 ID / 接入地址 / 版本格式）显示
     shell.key(DOWN)
     const focusedOverlay = renderOnce(shell.getView(), 100)
     expect(focusedOverlay).toContain('192.168.1.20:47471')
+    expect(focusedOverlay).toContain('v0.3.0 · 在线')
+    expect(focusedOverlay).toContain('引擎版本：0.3.0 (202612210623)')
 
     // 集群推送新上线节点，打开中的 target-node 面板自动刷新
     fakeCluster.emit({

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { homedir } from 'node:os'
-import { NATIVE_PROTOCOL, SOFTWARE_VERSION, type ServiceIdentity } from '@magic/protocol'
+import { NATIVE_PROTOCOL, SOFTWARE_BUILD, SOFTWARE_VERSION, formatSoftwareVersion, type ServiceIdentity } from '@magic/protocol'
 import { controlService, FALLBACK_WORKSPACE_ISOLATION, type CodingInjection, type ServiceAction } from '@magic/engine'
 
 async function createAppCodingInjection(): Promise<CodingInjection> {
@@ -19,7 +19,16 @@ async function createAppCodingInjection(): Promise<CodingInjection> {
 /** Engine 是独立产物；CLI 和 App 仅调用此管理入口。 */
 export async function engineMain(argv: readonly string[]): Promise<number> {
   if (argv[0] === '--version') {
-    console.log(argv.includes('--json') ? JSON.stringify({ component: 'engine', version: SOFTWARE_VERSION, protocol: NATIVE_PROTOCOL }) : `magic-engine ${SOFTWARE_VERSION}`)
+    console.log(
+      argv.includes('--json')
+        ? JSON.stringify({
+            component: 'engine',
+            version: SOFTWARE_VERSION,
+            ...(SOFTWARE_BUILD ? { build: SOFTWARE_BUILD } : {}),
+            protocol: NATIVE_PROTOCOL,
+          })
+        : `magic-engine ${formatSoftwareVersion({ version: SOFTWARE_VERSION, build: SOFTWARE_BUILD }, 'standard', { devFallback: true })}`,
+    )
     return 0
   }
   if (argv[0] === 'install') {

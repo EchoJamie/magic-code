@@ -1,4 +1,4 @@
-import { NATIVE_PROTOCOL, SOFTWARE_VERSION, assertHostIdentity, resolveMagicHome, type HostDiscovery, type NativeResponse, type ServiceIdentity } from '@magic/protocol'
+import { NATIVE_PROTOCOL, SOFTWARE_FULL_VERSION, assertHostIdentity, resolveMagicHome, type HostDiscovery, type NativeResponse, type ServiceIdentity } from '@magic/protocol'
 import { createRecordsStore } from '../data/index.ts'
 import { isAbsolute } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -34,7 +34,7 @@ async function connect(found: HostDiscovery) {
         try { assertHostIdentity(message.identity, found, normalizeDataDir); resolve({ link, accepting: message.projection.accepting }) }
         catch (error) { link.close(); reject(error) }
       })
-      link.send({ t: 'hello', role: 'observer', protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION, source: found.source, base: found.base })
+      link.send({ t: 'hello', role: 'observer', protocol: NATIVE_PROTOCOL, version: SOFTWARE_FULL_VERSION, source: found.source, base: found.base })
     })
   } catch { return undefined }
 }
@@ -53,7 +53,7 @@ export async function engineCall(input: EngineCall, expectedSource = softwareSou
   if (input.action === 'prepare') {
     if (!input.lifecycle || !input.request) throw new Error('缺少启动实例标识')
     if (found && await engineAlive(found) !== false) throw new Error('旧 Engine 尚未确认停止')
-    const record: HostDiscovery = { protocol: NATIVE_PROTOCOL, version: SOFTWARE_VERSION, source: input.source,
+    const record: HostDiscovery = { protocol: NATIVE_PROTOCOL, version: SOFTWARE_FULL_VERSION, source: input.source,
       base: magic.base, serviceInstance: input.request, lifecycle: input.lifecycle, state: 'starting', socket: runPathsOf(magic, tmpdir()).socket }
     writeEngineState(input.discovery, record)
     return { state: 'starting', base: magic.base, record }

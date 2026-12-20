@@ -10,13 +10,18 @@
 
 import { describe, expect, test } from 'bun:test'
 import {
+  SOFTWARE_BUILD,
+  SOFTWARE_FULL_VERSION,
+  SOFTWARE_VERSION,
   TRANSIENT_EVENT_KINDS,
   apiKeyEnvVarOf,
   expandHome,
+  formatSoftwareVersion,
   isValidMcpToolName,
   mcpToolLabel,
   mcpToolName,
   parseMcpToolName,
+  parseSoftwareVersion,
 } from '../src/index.ts'
 import type {
   Command,
@@ -607,5 +612,36 @@ describe('会话契约（阶段 2 · 只增不改）', () => {
     expect(state.sessions[0]?.title).toBe('看看工作区里有什么')
     // 标题是可选位——没改过、也派生不出时缺席（不是空串占位）
     expect(state.sessions[1]?.title).toBeUndefined()
+  })
+})
+
+describe('软件版本解析与格式化', () => {
+  test('parseSoftwareVersion 兼容带 + 内部构建号与纯主版本', () => {
+    expect(parseSoftwareVersion('0.3.0+202612210623')).toEqual({ version: '0.3.0', build: '202612210623' })
+    expect(parseSoftwareVersion(' 0.3.0 + 202612210623 ')).toEqual({ version: '0.3.0', build: '202612210623' })
+    expect(parseSoftwareVersion('0.3.0')).toEqual({ version: '0.3.0' })
+    expect(parseSoftwareVersion('0.3.0+')).toEqual({ version: '0.3.0' })
+  })
+
+  test('formatSoftwareVersion 输出五种显示形态及 devFallback', () => {
+    const built = { version: '0.3.0', build: '202612210623' }
+    expect(formatSoftwareVersion(built, 'short')).toBe('0.3.0')
+    expect(formatSoftwareVersion(built, 'vshort')).toBe('v0.3.0')
+    expect(formatSoftwareVersion(built, 'standard')).toBe('0.3.0 (202612210623)')
+    expect(formatSoftwareVersion(built, 'vstandard')).toBe('v0.3.0 (202612210623)')
+    expect(formatSoftwareVersion(built, 'semver')).toBe('0.3.0+202612210623')
+
+    expect(formatSoftwareVersion('0.3.0+202612210623', 'short')).toBe('0.3.0')
+    expect(formatSoftwareVersion('0.3.0+202612210623', 'standard')).toBe('0.3.0 (202612210623)')
+    expect(formatSoftwareVersion({ version: '0.3.0+202612210623', build: '202612220001' }, 'standard')).toBe('0.3.0 (202612220001)')
+
+    expect(formatSoftwareVersion({ version: '0.3.0', build: '' }, 'standard')).toBe('0.3.0')
+    expect(formatSoftwareVersion({ version: '0.3.0', build: '' }, 'standard', { devFallback: true })).toBe('0.3.0 (dev)')
+    expect(formatSoftwareVersion({ version: '0.3.0' }, 'vstandard', { devFallback: true })).toBe('v0.3.0 (dev)')
+    expect(formatSoftwareVersion({ version: '0.3.0' }, 'semver')).toBe('0.3.0')
+
+    expect(SOFTWARE_FULL_VERSION).toBe(
+      formatSoftwareVersion({ version: SOFTWARE_VERSION, build: SOFTWARE_BUILD }, 'semver'),
+    )
   })
 })

@@ -269,3 +269,32 @@ test('syncShippedSkills 与 installComponents 同步随装技能目录，保留�
     g3.close()
   }
 })
+
+test('同主版本不同内部构建号在未指定升级时拒绝复用，显式升级后替换组件', async () => {
+  const g = ground()
+  try {
+    await installComponents({ ...g, profile: 'terminal' }, g.inspect)
+    const installedPaths = readComponents(g.home)!
+    const staleEngine = installedPaths.engine
+    const staleCli = installedPaths.cli!
+    const inspectStaleBuild: ComponentInspector = async (path, component) => ({
+      component,
+      version: SOFTWARE_VERSION,
+      protocol: NATIVE_PROTOCOL,
+      ...(path === staleEngine || path === staleCli ? { build: '202612200001' } : {}),
+    })
+
+    await expect(installComponents({ ...g, profile: 'terminal' }, inspectStaleBuild)).rejects.toThrow(
+      `engine 已安装 ${SOFTWARE_VERSION} (202612200001)（协议 ${NATIVE_PROTOCOL}），本次需要 ${SOFTWARE_VERSION}（协议 ${NATIVE_PROTOCOL}）；请明确升级该组件`,
+    )
+
+    const upgraded = await installComponents(
+      { ...g, profile: 'terminal', upgradeEngine: true, upgradeCLI: true },
+      inspectStaleBuild,
+    )
+    expect(upgraded.installed).toEqual(['engine', 'cli'])
+    expect(upgraded.reused).toEqual([])
+  } finally {
+    g.close()
+  }
+})

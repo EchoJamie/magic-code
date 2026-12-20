@@ -791,7 +791,7 @@ struct ClusterSettingsPage: View {
                                     .foregroundStyle(.secondary)
                                     .textSelection(.enabled)
                                 if let summary = peer.summary {
-                                    Text("版本 \(summary.softwareVersion) · 数据位置 \(summary.dataLocation)")
+                                    Text("版本 \(SoftwareVersionFormat.standard(summary.softwareVersion)) · 数据位置 \(summary.dataLocation)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .textSelection(.enabled)

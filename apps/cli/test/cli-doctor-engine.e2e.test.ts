@@ -81,6 +81,10 @@ describe('CLI / doctor / engine / cluster 跨进程黄金链路', () => {
         protocol: NATIVE_PROTOCOL,
       })
 
+      const verText = await runCli(home, ['--version'])
+      expect(verText.exitCode).toBe(0)
+      expect(verText.stdout.trim()).toBe(`magic ${SOFTWARE_VERSION} (dev)`)
+
       // 2. 退役参数与坏参数明确退 1，不建 .magic 目录
       for (const bad of [
         ['--check'],

@@ -4,7 +4,7 @@ import {
   NETWORK_FILE_NAME,
   PENDING_INPUT_LIMIT,
   PREFERENCES_FILE_NAME,
-  SOFTWARE_VERSION,
+  SOFTWARE_FULL_VERSION,
   diagnosticsOf,
   type ClusterNodeId,
   type McpCatalogRow,
@@ -233,7 +233,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     manager: {
       identity: {
         protocol: NATIVE_PROTOCOL,
-        version: SOFTWARE_VERSION,
+        version: SOFTWARE_FULL_VERSION,
         source: softwareSource(),
         serviceInstance: '',
         base: options.magic.base,
@@ -361,7 +361,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   const nodeId = readValidatedNodeId(options.magic)
   const identity: ManagerContext['identity'] = {
     protocol: NATIVE_PROTOCOL,
-    version: SOFTWARE_VERSION,
+    version: SOFTWARE_FULL_VERSION,
     source: softwareSource(),
     serviceInstance: crypto.randomUUID(),
     base: options.magic.base,
@@ -610,7 +610,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   const cluster = createClusterService({
     magic: options.magic,
     name: nodeName,
-    softwareVersion: SOFTWARE_VERSION,
+    softwareVersion: SOFTWARE_FULL_VERSION,
     dataLocation: normalizeDataDir(options.magic.base),
     ...(options.clusterTimings === undefined ? {} : { timings: options.clusterTimings }),
     log: (level, event, fields) => {

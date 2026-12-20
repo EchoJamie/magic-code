@@ -4,7 +4,7 @@ import {
   CLUSTER_DEFAULT_HOST,
   CLUSTER_DEFAULT_PORT,
   NATIVE_PROTOCOL,
-  SOFTWARE_VERSION,
+  SOFTWARE_FULL_VERSION,
   assertHostIdentity,
   resolveMagicHome,
   type ClusterAction,
@@ -228,7 +228,7 @@ export async function connectClusterObserver(
       t: 'hello',
       role: 'observer',
       protocol: NATIVE_PROTOCOL,
-      version: SOFTWARE_VERSION,
+      version: SOFTWARE_FULL_VERSION,
       source: target.source,
       base: magic.base,
     })

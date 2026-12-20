@@ -1,4 +1,4 @@
-import type { ClusterNodeId, ClusterPeerStatus, ClusterProjection, WorkContextSnapshot, WorkspaceCandidate } from '@magic/protocol'
+import { formatSoftwareVersion, type ClusterNodeId, type ClusterPeerStatus, type ClusterProjection, type WorkContextSnapshot, type WorkspaceCandidate } from '@magic/protocol'
 import type { Ask } from '../prompt.ts'
 import { isOverlayRoute } from '../store/overlaySlice.ts'
 import {
@@ -160,7 +160,7 @@ function formatTargetStatusLines(
 }
 
 function peerMetaText(peer: ClusterPeerStatus): string {
-  const ver = peer.summary?.softwareVersion ? `v${peer.summary.softwareVersion} · ` : ''
+  const ver = peer.summary?.softwareVersion ? `${formatSoftwareVersion(peer.summary.softwareVersion, 'vshort')} · ` : ''
   return `${ver}在线`
 }
 
@@ -210,7 +210,7 @@ export function createTargetController(deps: TargetControllerDeps): TargetContro
           `远端节点：${name}`,
           `节点 ID：${peer.nodeId}`,
           `接入地址：${peer.endpoint ?? '未知'}`,
-          ...(peer.summary?.softwareVersion ? [`引擎版本：${peer.summary.softwareVersion}`] : []),
+          ...(peer.summary?.softwareVersion ? [`引擎版本：${formatSoftwareVersion(peer.summary.softwareVersion, 'standard')}`] : []),
           '按 Enter 拉取该节点的近期工作区',
         ],
       })

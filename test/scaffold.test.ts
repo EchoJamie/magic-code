@@ -955,3 +955,21 @@ describe('工具链确定性', () => {
     expect(Bun.version).toBe(expected)
   })
 })
+
+describe('版本一致性', () => {
+  test('package.json、native.ts 与 project.pbxproj 主版本同版且源码态 SOFTWARE_BUILD 为空', () => {
+    const root = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version?: string }
+    expect(root.version).toMatch(/^\d+\.\d+\.\d+$/)
+
+    const nativeSource = readFileSync(join(ROOT, 'packages/protocol/src/conversation/native.ts'), 'utf8')
+    const swVersion = /export const SOFTWARE_VERSION = '([^']+)'/.exec(nativeSource)?.[1]
+    const swBuild = /export const SOFTWARE_BUILD = '([^']*)'/.exec(nativeSource)?.[1]
+    expect(swVersion).toBe(root.version)
+    expect(swBuild).toBe('')
+
+    const pbx = readFileSync(join(ROOT, 'apps/macos/MagicCode.xcodeproj/project.pbxproj'), 'utf8')
+    const marketingVersions = [...pbx.matchAll(/MARKETING_VERSION = "([^"]+)";/g)].map((m) => m[1])
+    expect(marketingVersions.length).toBeGreaterThan(0)
+    expect(new Set(marketingVersions)).toEqual(new Set([root.version]))
+  })
+})

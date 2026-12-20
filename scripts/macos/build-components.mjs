@@ -6,6 +6,7 @@ if (Bun.version !== expectedBun) {
   throw new Error(`Bun 工具链版本不匹配：当前为 ${Bun.version}（${process.execPath}），.bun-version 锁定为 ${expectedBun}`);
 }
 const version = process.env.MAGIC_BUILD_VERSION ?? (await Bun.file('package.json').json()).version;
+const buildNumber = process.env.MAGIC_BUILD_NUMBER ?? '';
 // Ink imports node:process, so Bun's global process.env define does not fold its DEV guard.
 // Strip that optional debugger branch at build time; ship no DevTools or external JS dependencies.
 let softwareVersionApplied = false
@@ -24,9 +25,17 @@ try {
       name: 'software-version',
       setup(build) {
         build.onLoad({ filter: /\/protocol\/src\/conversation\/native\.ts$/ }, async ({ path }) => {
+          const source = await Bun.file(path).text()
+          const versionRe = /export const SOFTWARE_VERSION = '[^']+'/
+          const buildRe = /export const SOFTWARE_BUILD = '[^']*'/
+          if (!versionRe.test(source) || !buildRe.test(source)) {
+            throw new Error('software-version 插件未找到 SOFTWARE_VERSION 或 SOFTWARE_BUILD 声明')
+          }
           softwareVersionApplied = true
           return {
-            contents: (await Bun.file(path).text()).replace(/export const SOFTWARE_VERSION = '[^']+'/, `export const SOFTWARE_VERSION = ${JSON.stringify(version)}`),
+            contents: source
+              .replace(versionRe, `export const SOFTWARE_VERSION = ${JSON.stringify(version)}`)
+              .replace(buildRe, `export const SOFTWARE_BUILD = ${JSON.stringify(buildNumber)}`),
             loader: 'ts',
           }
         });

@@ -6,6 +6,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import plistlib
 import shlex
 import socket
 import subprocess
@@ -85,6 +86,10 @@ def probe(app):
     engine = app / 'Contents/Helpers/magic-engine'
     assert cli.is_file(), f'missing helper: {cli}'
     assert engine.is_file(), f'missing helper: {engine}'
+    plist = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
+    plist_version = plist['CFBundleShortVersionString']
+    plist_build = str(plist['CFBundleVersion'])
+    plist_protocol = int(plist['MagicProtocolVersion'])
 
     with tempfile.TemporaryDirectory(prefix='magic-probe-', dir='/tmp') as temporary:
         room = Path(temporary).resolve()
@@ -204,16 +209,39 @@ def probe(app):
         reader = None
         owned_pids = []
         try:
-            # 1. magic-cli --version --json
+            # 1. magic-cli / magic-engine version parity with Info.plist
             version_res = subprocess.run(
                 [str(cli), '--version', '--json'],
                 cwd=room, env=env, capture_output=True, text=True, timeout=20,
             )
             assert version_res.returncode == 0, version_res.stdout + version_res.stderr
             version_info = json.loads(version_res.stdout)
-            assert version_info.get('component') == 'cli', version_info
-            assert isinstance(version_info.get('protocol'), int) and version_info['protocol'] > 0, version_info
-            assert isinstance(version_info.get('version'), str) and version_info['version'].strip(), version_info
+            assert version_info == {
+                'component': 'cli',
+                'version': plist_version,
+                'build': plist_build,
+                'protocol': plist_protocol,
+            }, (version_info, plist_version, plist_build, plist_protocol)
+
+            version_text_res = subprocess.run(
+                [str(cli), '--version'],
+                cwd=room, env=env, capture_output=True, text=True, timeout=20,
+            )
+            assert version_text_res.returncode == 0, version_text_res.stdout + version_text_res.stderr
+            assert version_text_res.stdout.strip() == f'magic {plist_version} ({plist_build})', version_text_res.stdout
+
+            engine_version_res = subprocess.run(
+                [str(engine), '--version', '--json'],
+                cwd=room, env=env, capture_output=True, text=True, timeout=20,
+            )
+            assert engine_version_res.returncode == 0, engine_version_res.stdout + engine_version_res.stderr
+            engine_version_info = json.loads(engine_version_res.stdout)
+            assert engine_version_info == {
+                'component': 'engine',
+                'version': plist_version,
+                'build': plist_build,
+                'protocol': plist_protocol,
+            }, (engine_version_info, plist_version, plist_build, plist_protocol)
 
             # Write isolated config with cantrip/spell/arcane only (no models.default).
             (room / '.magic').mkdir(mode=0o700, exist_ok=True)

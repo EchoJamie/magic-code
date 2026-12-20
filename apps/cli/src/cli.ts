@@ -8,7 +8,9 @@ import {
   ConfigError,
   NATIVE_PROTOCOL,
   PREFERENCES_FILE_NAME,
+  SOFTWARE_BUILD,
   SOFTWARE_VERSION,
+  formatSoftwareVersion,
   parseDiagnosticsArgs,
   parsePreferences,
   type ClusterNodeId,
@@ -472,8 +474,13 @@ async function main(): Promise<number> {
   if (args.version) {
     console.log(
       args.versionJson
-        ? JSON.stringify({ component: 'cli', version: SOFTWARE_VERSION, protocol: NATIVE_PROTOCOL })
-        : `magic ${SOFTWARE_VERSION}`,
+        ? JSON.stringify({
+            component: 'cli',
+            version: SOFTWARE_VERSION,
+            ...(SOFTWARE_BUILD ? { build: SOFTWARE_BUILD } : {}),
+            protocol: NATIVE_PROTOCOL,
+          })
+        : `magic ${formatSoftwareVersion({ version: SOFTWARE_VERSION, build: SOFTWARE_BUILD }, 'standard', { devFallback: true })}`,
     )
     return 0
   }

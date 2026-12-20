@@ -9,11 +9,20 @@ DEVELOPER="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 NAME="Magic Code"
 APP="$OUTPUT/$NAME.app"
 IDENTITY="${MAGIC_SIGN_IDENTITY:-Apple Development: echojamieee@outlook.com (9JHY98AJMC)}"
-VERSION="$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')+$(date +%Y%m%d%H%M)"
-DMG="$OUTPUT/$NAME-$VERSION-arm64.dmg"
-PROTOCOL="$(python3 - <<'PY'
-import re, pathlib, sys
+VERSION="$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')"
+BUILD="${MAGIC_BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
+DMG="$OUTPUT/$NAME-$VERSION-$BUILD-arm64.dmg"
+PROTOCOL="$(python3 - "$VERSION" "$BUILD" <<'PY'
+import pathlib, re, sys
+version, build = sys.argv[1], sys.argv[2]
+assert re.fullmatch(r'\d+\.\d+\.\d+', version), f'版本号须为 x.y.z：{version}'
+assert re.fullmatch(r'\d+', build), f'内部构建号须为纯数字：{build}'
 source = pathlib.Path('packages/protocol/src/conversation/native.ts').read_text()
+sw = re.search(r"export const SOFTWARE_VERSION = '([^']+)'", source).group(1)
+assert sw == version, f'SOFTWARE_VERSION ({sw}) 与 package.json ({version}) 不一致'
+pbx = pathlib.Path('apps/macos/MagicCode.xcodeproj/project.pbxproj').read_text()
+marketing = re.findall(r'MARKETING_VERSION = "([^"]+)";', pbx)
+assert marketing and all(v == version for v in marketing), f'project.pbxproj MARKETING_VERSION ({set(marketing)}) 与 package.json ({version}) 不一致'
 print(re.search(r'NATIVE_PROTOCOL = ([0-9]+)', source).group(1))
 PY
 )"
@@ -38,10 +47,10 @@ inputs = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for pattern in patt
 pathlib.Path(sys.argv[1]).write_text(json.dumps([patterns, inputs]))
 PY
 bun run typecheck
-MAGIC_SIGN_IDENTITY="$IDENTITY" MAGIC_BUILD_VERSION="$VERSION" bash scripts/macos/build-components.sh "$TEMP/components"
+MAGIC_SIGN_IDENTITY="$IDENTITY" MAGIC_BUILD_VERSION="$VERSION" MAGIC_BUILD_NUMBER="$BUILD" bash scripts/macos/build-components.sh "$TEMP/components"
 DEVELOPER_DIR="$DEVELOPER" xcodebuild -project apps/macos/MagicCode.xcodeproj -scheme MagicCode \
   -configuration "$CONFIGURATION" -derivedDataPath "$OUTPUT/DerivedData" -destination 'platform=macOS,arch=arm64' \
-  build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$VERSION" > "$TEMP/xcode-build.log" 2>&1 || { tail -80 "$TEMP/xcode-build.log"; exit 1; }
+  build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" > "$TEMP/xcode-build.log" 2>&1 || { tail -80 "$TEMP/xcode-build.log"; exit 1; }
 # 只替换本入口生成且未使用的产物。
 if [[ -d "$APP" ]] && lsof -t +D "$APP" > /dev/null 2>&1; then echo "构建包正在使用：$APP" >&2; exit 1; fi
 rm -rf "$APP"

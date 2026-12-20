@@ -11,7 +11,7 @@ bash scripts/macos/build.sh
 bash scripts/macos/verify.sh
 ```
 
-- `build.sh`：typecheck、分别编译 CLI 与 Engine 并检查实际 bundle 依赖、Xcode 构建 App、Apple Development 签名与 DMG。默认 Release（当前版本线 `0.2.0`）；产物为 `.artifacts/macos/Magic Code.app`（覆盖同一路径）和 `.artifacts/macos/Magic Code-0.2.0+<YYYYMMDDHHMM>-arm64.dmg`（按构建时间戳命名，同版本串覆盖同一路径）。可通过 `MAGIC_CONFIGURATION`、`MAGIC_SIGN_IDENTITY` 指定已有构建配置和身份。使用中的包或镜像不会被覆盖。
+- `build.sh`：typecheck、分别编译 CLI 与 Engine 并检查实际 bundle 依赖、Xcode 构建 App、Apple Development 签名与 DMG。默认 Release（当前版本线 `0.3.0`）；主版本写入 `CFBundleShortVersionString`（`MARKETING_VERSION`），内部构建号（`YYYYMMDDHHMM`）写入 `CFBundleVersion`（`CURRENT_PROJECT_VERSION`）与 TS `SOFTWARE_BUILD`。产物为 `.artifacts/macos/Magic Code.app`（覆盖同一路径）和 `.artifacts/macos/Magic Code-0.3.0-<YYYYMMDDHHMM>-arm64.dmg`（按构建时间戳命名，同版本串覆盖同一路径）。可通过 `MAGIC_CONFIGURATION`、`MAGIC_SIGN_IDENTITY`、`MAGIC_BUILD_NUMBER` 指定已有构建配置、身份与构建号。使用中的包或镜像不会被覆盖。
 - `verify.sh`：签名核验（`codesign --verify --deep --strict`），调用 `python3 -B scripts/macos/probe.py "$APP"` 在隔离 HOME 与纯净 `PATH=/usr/bin:/bin` 下检验 `magic-cli --version --json`、`magic-cli doctor`、`magic-cli engine status`，以及编译版 Engine 受控模型与工具闭环、客户端断连保活与服务停止资源核销；存在同版 DMG 时核验镜像。不启动图形 App 或加载 launchd 任务。
 - `check.sh`：Xcode 原生测试，包含共享 wire corpus、App 状态机、独立编译 Engine、原生离线设置，以及原生窗口测试。Xcode 构建可能向 LaunchServices 登记构建包；窗口及系统验证应在当前任务授权范围内运行。
 - 两层 TS 回归与原生联动：根目录执行 `bun run test:fast`（层 1 `< 5s`）、`bun run test:system` / `bun run test:e2e`（层 2，`<= 15` E2E 场景）、`bun run test:harness`（层外替身设施）、`bun run check`（`typecheck` + `check:imports` + 层 1/层 2 全量）及 `bun run check:macos` / `bun run check:all`。
@@ -20,13 +20,13 @@ bash scripts/macos/verify.sh
 
 ## 安装与组件归属
 
-`bun run build:terminal` 生成 `.artifacts/macos/magic-terminal-0.2.0-arm64.tar.gz`（CLI＋Engine），`bun run build:engine` 生成 `.artifacts/macos/magic-engine-0.2.0-arm64.tar.gz`（仅 Engine）。解包后运行 `./install.sh`；可用 `--bin <绝对路径>` 指定 `magic` 链接目录。安装本身不启动服务。App 完整安装在首次打开时通过相同安装入口配齐三者；设置中的“修复组件安装”补齐缺项。
+`bun run build:terminal` 生成 `.artifacts/macos/magic-terminal-0.3.0-<YYYYMMDDHHMM>-arm64.tar.gz`（CLI＋Engine），`bun run build:engine` 生成 `.artifacts/macos/magic-engine-0.3.0-<YYYYMMDDHHMM>-arm64.tar.gz`（仅 Engine）。解包后运行 `./install.sh`；可用 `--bin <绝对路径>` 指定 `magic` 链接目录。安装本身不启动服务。App 完整安装在首次打开时通过相同安装入口配齐三者；设置中的“修复组件安装”补齐缺项。
 
 用户级安装登记位于 `~/Library/Application Support/Magic Code/components.json`，默认组件位于同目录的 `components/`，默认命令为 `~/.local/bin/magic`。`engine.json` 保存默认数据父目录，runtime 目录保存可重建的发现与 launchd 定义。服务标签由规范化用户根生成，客户端的 `HOME` 或 App bundle 身份不改变它。
 
 终端安装不修改 shell 配置。若 `~/.local/bin` 尚未加入 `PATH`，可将它加入当前 shell 的 `PATH`，或通过 `--bin` 选择已有 `PATH` 中可写的目录；App 始终使用登记的绝对路径。
 
-安装核对签名来源、组件身份、版本与协议（`0.2.0` / 协议 `4`），复用已有同版同协议组件与数据目标，拒绝覆盖外来文件；运行时连接按原生协议号（`NATIVE_PROTOCOL = 4`）与来源判定兼容，不再对软件构建版本号作硬绑定。明确升级使用安装入口的 `--upgrade-cli`、`--upgrade-engine`；App 的组合升级会列出 CLI 与 Engine。Engine 替换前必须完成安全停止与任务移除。旧 `magic-runtime` 链接、所属 launchd 任务和原 App 选择只在能证明归属时转换，转换需明确升级。
+安装核对签名来源、组件身份、主版本、内部构建号与协议（`0.3.0` + `build` / 协议 `4`），复用已有同版同构建同协议组件与数据目标，拒绝覆盖外来文件；运行时连接按原生协议号（`NATIVE_PROTOCOL = 4`）与来源判定兼容，不再对软件构建版本号作硬绑定。明确升级使用安装入口的 `--upgrade-cli`、`--upgrade-engine`；App 的组合升级会列出 CLI 与 Engine。Engine 替换前必须完成安全停止与任务移除。旧 `magic-runtime` 链接、所属 launchd 任务和原 App 选择只在能证明归属时转换，转换需明确升级。
 
 卸载客户端不停止共享 Engine。App 的“移除集成”仅移除 App 登录集成；删除 App 后独立 CLI 与 Engine 仍可用。使用 `magic-engine uninstall --component cli` 或 `--component engine` 分别卸载已登记组件；Engine 卸载先安全停止，CLI 卸载只移除自身及指向它的命令链接。配置、记录和默认目标保留；Engine 缺失时客户端明确报告并可从原安装入口修复。
 

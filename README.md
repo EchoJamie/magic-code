@@ -6,7 +6,7 @@
 
 ## macOS App
 
-开发目标为 macOS 26 / arm64、Xcode 与 Bun。分别构建 `magic-cli`、`magic-engine` 和 Swift App（当前版本线 `0.2.0`），运行时以原生协议号（`NATIVE_PROTOCOL = 4`）判定兼容，不再对软件构建版本号作硬绑定：
+开发目标为 macOS 26 / arm64、Xcode 与 Bun。分别构建 `magic-cli`、`magic-engine` 和 Swift App（当前版本线 `0.3.0`，内部构建号 `YYYYMMDDHHMM` 写入 `CFBundleVersion` 与 `SOFTWARE_BUILD`），运行时以原生协议号（`NATIVE_PROTOCOL = 4`）判定兼容，不再对软件构建版本号作硬绑定：
 
 ```sh
 bun install
@@ -15,7 +15,7 @@ bun run build:terminal           # CLI＋Engine 安装包
 bun run build:engine             # 仅 Engine 安装包
 ```
 
-终端或 Engine 安装包解压后运行 `./install.sh`；App 完整安装在首次打开时通过同一安装入口补齐 CLI 与 Engine。组件独立安装到 `~/Library/Application Support/Magic Code/components/`，`~/.local/bin/magic` 指向独立 CLI，删除 App 不影响终端与 Engine。安装时核对组件身份、版本与协议（`0.2.0` / 协议 `4`），已有同版同协议组件直接复用，外来文件不覆盖，Engine 升级需明确选择并先安全停止；运行时跨组件与跨节点连接统一按原生协议号判定兼容。详细路径、修复、升级和按组件卸载见 [macOS 说明](apps/macos/README.md)。
+终端或 Engine 安装包解压后运行 `./install.sh`；App 完整安装在首次打开时通过同一安装入口补齐 CLI 与 Engine。组件独立安装到 `~/Library/Application Support/Magic Code/components/`，`~/.local/bin/magic` 指向独立 CLI，删除 App 不影响终端与 Engine。安装时核对组件身份、主版本、内部构建号与协议（`0.3.0` + `build` / 协议 `4`），已有同版同构建同协议组件直接复用，外来文件不覆盖，Engine 升级需明确选择并先安全停止；运行时跨组件与跨节点连接统一按原生协议号判定兼容。详细路径、修复、升级和按组件卸载见 [macOS 说明](apps/macos/README.md)。
 
 所选基础路径下的 `.magic` 共同保存配置、记录、blob、授权、日志、缓存与 Magic 用户技能；Engine 自有的 `engine.json` 保存默认目标。显式 `MAGIC_HOME` 与当前运行实例不一致会拒绝连接，切换须核实原实例无在途责任。握手、状态汇总与历史查看均不标读、不起执行者。App 原生直接读写配置；CLI 与 Engine 共用 `@magic/protocol` 配置 Schema（状态加载与文件锁落在 `@magic/engine`）。终端内通过 `/config` 打开设置，离线配置与技能体检使用 `magic doctor`。
 
@@ -207,7 +207,7 @@ Magic 支持连接**你自己配置**的本地 stdio 与远端 Streamable HTTP M
 
 - **只有这里写了才连**——工作区里出现 `.mcp.json` 等配置文件不算授权，Magic 不会照着它去拉起进程或发起连接。
 - 服务器名就是它的身份：工具在模型那边叫 **`mcp__服务器__工具`**，在屏上显示为 **`服务器 / 工具`**，两个服务器有同名工具也分得清。
-- **默认放行与失败边界**：按当前 `0.2.0` 默认放行策略，外部工具经权限闸门自动放行并直接执行，不再逐次弹出审批卡；同时工具定义仍不采信服务器自报的「只读 / 幂等」`annotations`，也从不自动重试。
+- **默认放行与失败边界**：按当前 `0.3.0` 默认放行策略，外部工具经权限闸门自动放行并直接执行，不再逐次弹出审批卡；同时工具定义仍不采信服务器自报的「只读 / 幂等」`annotations`，也从不自动重试。
 - **连接与失败语义**：尚未建连或已断开时直接报「未发出（远端不会执行）」；超时或发送后连接断了时说「未收到结果，远端可能已执行」，**不自动重试**；中断只报已停止等待并发出取消请求，**不声称远端撤销**。
 - 退出时 Magic 收掉**自己拉起的** stdio 子进程，并为 Streamable HTTP 会话发送终止请求（`DELETE`）——你自己起的服务不受影响。
 - Engine 启动时预检配置的外部工具并释放探针；`/mcp` 与目录查询读取已有结果（`/mcp reconnect <服务器>` 可显式重连）。`magic doctor` 保持离线，不连接外部服务器。

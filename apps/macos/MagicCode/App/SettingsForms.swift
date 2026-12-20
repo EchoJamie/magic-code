@@ -396,7 +396,7 @@ struct GeneralSettingsPage: View {
         }
         .onAppear { cliDraft = model.cliDirectory }
         .onChange(of: model.cliDirectory) { _, newValue in cliDraft = newValue }
-        .confirmationDialog("升级 CLI 与 Engine 到 App 所带版本 \(model.appVersion)？", isPresented: $upgrading, titleVisibility: .visible) {
+        .confirmationDialog("升级 CLI 与 Engine 到 App 所带版本 \(model.appVersionSummary)？", isPresented: $upgrading, titleVisibility: .visible) {
             Button("停止 Engine 并升级组件") { model.installCLI(at: activeCLIDir, upgrade: true) }
             Button("取消", role: .cancel) {}
         } message: {

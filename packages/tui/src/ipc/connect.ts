@@ -4,8 +4,11 @@ import {
   CLUSTER_DEFAULT_HOST,
   CLUSTER_DEFAULT_PORT,
   NATIVE_PROTOCOL,
+  SOFTWARE_BUILD,
+  SOFTWARE_FULL_VERSION,
   SOFTWARE_VERSION,
   encodeClusterInvite,
+  formatSoftwareVersion,
   isClusterProjection,
   resolveMagicHome,
   type ClusterAction,
@@ -224,7 +227,7 @@ export async function runEngineDoctor(options: EngineDoctorOptions = {}): Promis
     throw new Error(`无法检查 Magic Engine 版本：${versionErr.trim() || `退出码 ${versionCode}`}`)
   }
 
-  let versionInfo: { readonly component?: unknown; readonly version?: unknown; readonly protocol?: unknown }
+  let versionInfo: { readonly component?: unknown; readonly version?: unknown; readonly build?: unknown; readonly protocol?: unknown }
   try {
     versionInfo = JSON.parse(versionOut) as typeof versionInfo
   } catch {
@@ -233,10 +236,17 @@ export async function runEngineDoctor(options: EngineDoctorOptions = {}): Promis
   if (versionInfo.component !== 'engine') {
     throw new Error(`选定可执行组件不是 Magic Engine（component=${String(versionInfo.component)}）`)
   }
-  if (versionInfo.protocol !== NATIVE_PROTOCOL || versionInfo.version !== SOFTWARE_VERSION) {
+  const engineBuild = typeof versionInfo.build === 'string' ? versionInfo.build.trim() : ''
+  if (
+    versionInfo.protocol !== NATIVE_PROTOCOL ||
+    versionInfo.version !== SOFTWARE_VERSION ||
+    engineBuild !== SOFTWARE_BUILD
+  ) {
+    const cliLabel = formatSoftwareVersion({ version: SOFTWARE_VERSION, build: SOFTWARE_BUILD }, 'standard', { devFallback: true })
+    const engineLabel = formatSoftwareVersion({ version: String(versionInfo.version), build: engineBuild }, 'standard')
     throw new Error(
-      `Magic Engine 版本或协议不匹配：CLI=${SOFTWARE_VERSION} (protocol ${NATIVE_PROTOCOL})，` +
-        `Engine=${String(versionInfo.version)} (protocol ${String(versionInfo.protocol)})；请重新安装或升级组件`,
+      `Magic Engine 版本或协议不匹配：CLI=${cliLabel} (protocol ${NATIVE_PROTOCOL})，` +
+        `Engine=${engineLabel} (protocol ${String(versionInfo.protocol)})；请重新安装或升级组件`,
     )
   }
 
@@ -425,7 +435,7 @@ export async function connectClusterObserver(
       t: 'hello',
       role: 'observer',
       protocol: NATIVE_PROTOCOL,
-      version: SOFTWARE_VERSION,
+      version: SOFTWARE_FULL_VERSION,
       source: target.source,
       base: magic.base,
     })

@@ -2,7 +2,7 @@ import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, read
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { NATIVE_PROTOCOL, SOFTWARE_VERSION, resolveMagicHome, type HostDiscovery } from '@magic/protocol'
+import { NATIVE_PROTOCOL, SOFTWARE_BUILD, SOFTWARE_VERSION, formatSoftwareVersion, resolveMagicHome, type HostDiscovery } from '@magic/protocol'
 import {
   acquireFileLock,
   acquireServiceLock,
@@ -19,7 +19,7 @@ import {
 } from '@magic/engine'
 
 export type ComponentKind = 'engine' | 'cli'
-export type ComponentIdentity = { component: ComponentKind; version: string; protocol: number }
+export type ComponentIdentity = { component: ComponentKind; version: string; build?: string; protocol: number }
 export type ComponentInspector = (path: string, kind: ComponentKind) => Promise<ComponentIdentity>
 export type InstallOptions = {
   home: string; payload: string; profile: 'engine' | 'terminal' | 'app'; bin?: string
@@ -47,10 +47,20 @@ export const inspectComponent: ComponentInspector = async (path, kind) => {
   const result = await execute([path, '--version', '--json'])
   let value: Partial<ComponentIdentity>
   try { value = JSON.parse(result.out) } catch { throw new Error(`无法识别 ${kind} 组件，请检查安装来源`) }
-  if (result.code !== 0 || value.component !== kind || typeof value.version !== 'string' || typeof value.protocol !== 'number') throw new Error(`组件身份无效：${kind}`)
-  return { component: kind, version: value.version, protocol: value.protocol }
+  if (
+    result.code !== 0 ||
+    value.component !== kind ||
+    typeof value.version !== 'string' ||
+    (value.build !== undefined && typeof value.build !== 'string') ||
+    typeof value.protocol !== 'number'
+  ) throw new Error(`组件身份无效：${kind}`)
+  const build = typeof value.build === 'string' && value.build.trim().length > 0 ? value.build.trim() : undefined
+  return { component: kind, version: value.version, ...(build === undefined ? {} : { build }), protocol: value.protocol }
 }
-const compatible = (identity: ComponentIdentity) => identity.version === SOFTWARE_VERSION && identity.protocol === NATIVE_PROTOCOL
+const compatible = (identity: ComponentIdentity) =>
+  identity.version === SOFTWARE_VERSION &&
+  (identity.build ?? '') === SOFTWARE_BUILD &&
+  identity.protocol === NATIVE_PROTOCOL
 
 /** 只移除明确指定、已登记的组件；选择、配置与记录始终保留。 */
 export async function uninstallComponent(homePath: string, kind: ComponentKind, _inspect: ComponentInspector = inspectComponent): Promise<void> {
@@ -177,7 +187,12 @@ export async function installComponents(options: InstallOptions, inspect: Compon
         if (registered?.[kind] !== destination) throw new Error(`安装位置已有归属不明的文件，未覆盖：${destination}`)
         const identity = await inspect(destination, kind)
         const upgrade = kind === 'engine' ? options.upgradeEngine : options.upgradeCLI
-        if (!compatible(identity) && !upgrade) throw new Error(`${kind} 已安装 ${identity.version}（协议 ${identity.protocol}），本次需要 ${SOFTWARE_VERSION}（协议 ${NATIVE_PROTOCOL}）；请明确升级该组件`)
+        if (!compatible(identity) && !upgrade) {
+          throw new Error(
+            `${kind} 已安装 ${formatSoftwareVersion(identity, 'standard')}（协议 ${identity.protocol}），` +
+              `本次需要 ${formatSoftwareVersion({ version: SOFTWARE_VERSION, build: SOFTWARE_BUILD }, 'standard')}（协议 ${NATIVE_PROTOCOL}）；请明确升级该组件`,
+          )
+        }
         if (upgrade) replace.push(kind); else reused.push(kind)
       } else replace.push(kind)
     }
