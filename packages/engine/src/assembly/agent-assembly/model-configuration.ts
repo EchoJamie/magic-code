@@ -180,7 +180,7 @@ export function createModelConfiguration(input: {
     if (webConfig === undefined) {
       return {
         ok: false,
-        reason: '网页服务尚未配置——去 /web（或设置 · 工具接入）选择一条 DeepSeek 连接',
+        reason: '网页服务尚未配置——请通过 /web（或设置 · 工具接入）选择 DeepSeek 连接，或接入外部 MCP 网页工具；临时读取公开页面可改用 exec 跑 curl',
       }
     }
 
@@ -188,13 +188,13 @@ export function createModelConfiguration(input: {
     if (config === undefined) {
       return {
         ok: false,
-        reason: `网页服务引用的连接「${webConfig.provider}」已不存在——请重新选择网页服务`,
+        reason: `网页服务引用的连接「${webConfig.provider}」已不存在——请通过 /web 重新选择 DeepSeek 连接，或改用已接入的 MCP 网页工具`,
       }
     }
     if (config.vendor !== 'deepseek') {
       return {
         ok: false,
-        reason: `网页服务连接「${webConfig.provider}」不是 DeepSeek 官方连接——首版只接 DeepSeek`,
+        reason: `网页服务连接「${webConfig.provider}」不是 DeepSeek 官方连接——内置网页工具仅支持 DeepSeek，请通过 /web 切换连接或改用外部 MCP 网页工具`,
       }
     }
 
@@ -202,14 +202,14 @@ export function createModelConfiguration(input: {
     if (resolved.baseURL !== DEEPSEEK_WEB_ORIGIN) {
       return {
         ok: false,
-        reason: `网页服务连接「${webConfig.provider}」的有效地址不是固定的 ${DEEPSEEK_WEB_ORIGIN}——首版只接 DeepSeek 官方地址`,
+        reason: `网页服务连接「${webConfig.provider}」的有效地址不是固定的 ${DEEPSEEK_WEB_ORIGIN}——内置网页工具仅支持 DeepSeek 官方地址，请通过 /web 调整或改用外部 MCP 网页工具`,
       }
     }
     const apiKey = resolved.apiKey?.trim() ?? ''
     if (apiKey === '') {
       return {
         ok: false,
-        reason: `网页服务连接「${webConfig.provider}」缺少凭据——请在连接设置里填写 API Key，或设置对应的环境变量`,
+        reason: `网页服务连接「${webConfig.provider}」缺少凭据——请在 /model 连接设置中填写 API Key（或配置对应环境变量），也可改用外部 MCP 网页工具`,
       }
     }
 

@@ -67,14 +67,21 @@ describe('Fetch：完整读取与结构校验', () => {
     if (!got.ok) expect(got.reason).toContain('结构损坏')
   })
 
-  test('服务拒绝时按状态说人话，不断言原站状态', async () => {
-    const web = createWebSource({ apiKey: KEY, fetch: async () => json(404, {}) })
-    const result = await web.fetchPage('https://example.com/missing')
-
-    expect(result.ok).toBe(false)
-    if (!result.ok) {
-      expect(result.reason).toContain('404')
-      expect(result.reason).toContain('不代表原页面不存在')
+  test('服务拒绝时按状态说人话，不断言原站状态并给出可操作回退指引', async () => {
+    for (const [status, expected] of [
+      [401, ['401', '密钥', 'MCP']],
+      [402, ['402', '账户', 'MCP']],
+      [403, ['403', '权限或配额限制', 'MCP']],
+      [404, ['404', '不代表原页面不存在', 'MCP', 'curl']],
+      [429, ['429', '稍后再试', 'MCP']],
+      [503, ['503', '暂时不可用', 'MCP', 'curl']],
+    ] as const) {
+      const web = createWebSource({ apiKey: KEY, fetch: async () => json(status, {}) })
+      const result = await web.fetchPage('https://example.com/missing')
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        for (const fragment of expected) expect(result.reason).toContain(fragment)
+      }
     }
   })
 
@@ -96,7 +103,12 @@ describe('Fetch：完整读取与结构校验', () => {
 
     expect((await web.fetchPage('http://localhost:8080/x')).ok).toBe(false)
     expect((await web.fetchPage('https://127.0.0.1/x')).ok).toBe(false)
-    expect((await noKey.fetchPage('https://example.com/x')).ok).toBe(false)
+    const missingKey = await noKey.fetchPage('https://example.com/x')
+    expect(missingKey.ok).toBe(false)
+    if (!missingKey.ok) {
+      expect(missingKey.reason).toContain('API Key')
+      expect(missingKey.reason).toContain('MCP')
+    }
     expect(calls).toBe(0)
   })
 
