@@ -12,9 +12,7 @@
     "apps/cli": {
       "entry": [
         "scripts/verify/**/*.ts",
-        "scripts/bench-*.ts",
-        "test/support/*.ts",
-        "test/*-child.ts"
+        "scripts/bench-*.ts"
       ]
     },
     "packages/tui": {

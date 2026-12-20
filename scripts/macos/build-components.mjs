@@ -1,3 +1,4 @@
+import { readdirSync, rmSync } from 'node:fs';
 const [component, output] = process.argv.slice(2);
 if (!['cli', 'engine'].includes(component) || !output) throw new Error('用法：build-components.mjs cli|engine <outfile>');
 const expectedBun = (await Bun.file('.bun-version').text()).trim();
@@ -9,36 +10,47 @@ const version = process.env.MAGIC_BUILD_VERSION ?? (await Bun.file('package.json
 // Strip that optional debugger branch at build time; ship no DevTools or external JS dependencies.
 let softwareVersionApplied = false
 let inkProductionApplied = false
-const result = await Bun.build({
-  entrypoints: [`apps/${component === 'engine' ? 'engine' : 'cli'}/src/${component}.ts`],
-  metafile: true,
-  compile: { target: 'bun-darwin-arm64', outfile: output, autoloadDotenv: false, autoloadBunfig: false },
-  minify: { syntax: true },
-  define: { 'process.env.NODE_ENV': '"production"' },
-  plugins: [{
-    name: 'software-version',
-    setup(build) {
-      build.onLoad({ filter: /\/protocol\/src\/conversation\/native\.ts$/ }, async ({ path }) => {
-        softwareVersionApplied = true
-        return {
-          contents: (await Bun.file(path).text()).replace(/export const SOFTWARE_VERSION = '[^']+'/, `export const SOFTWARE_VERSION = ${JSON.stringify(version)}`),
-          loader: 'ts',
-        }
-      });
-    },
-  }, {
-    name: 'ink-production',
-    setup(build) {
-      build.onLoad({ filter: /\/ink\/build\/(ink|reconciler)\.js$/ }, async ({ path }) => {
-        inkProductionApplied = true
-        return {
-          contents: (await Bun.file(path).text()).replaceAll("process.env['DEV'] === 'true'", 'false'),
-          loader: 'js',
-        }
-      });
-    },
-  }],
-});
+const BUN_BUILD_TEMP = /^\..+\.bun-build$/
+const beforeTemps = new Set(readdirSync('.').filter((name) => BUN_BUILD_TEMP.test(name)))
+let result
+try {
+  result = await Bun.build({
+    entrypoints: [`apps/${component === 'engine' ? 'engine' : 'cli'}/src/${component}.ts`],
+    metafile: true,
+    compile: { target: 'bun-darwin-arm64', outfile: output, autoloadDotenv: false, autoloadBunfig: false },
+    minify: { syntax: true },
+    define: { 'process.env.NODE_ENV': '"production"' },
+    plugins: [{
+      name: 'software-version',
+      setup(build) {
+        build.onLoad({ filter: /\/protocol\/src\/conversation\/native\.ts$/ }, async ({ path }) => {
+          softwareVersionApplied = true
+          return {
+            contents: (await Bun.file(path).text()).replace(/export const SOFTWARE_VERSION = '[^']+'/, `export const SOFTWARE_VERSION = ${JSON.stringify(version)}`),
+            loader: 'ts',
+          }
+        });
+      },
+    }, {
+      name: 'ink-production',
+      setup(build) {
+        build.onLoad({ filter: /\/ink\/build\/(ink|reconciler)\.js$/ }, async ({ path }) => {
+          inkProductionApplied = true
+          return {
+            contents: (await Bun.file(path).text()).replaceAll("process.env['DEV'] === 'true'", 'false'),
+            loader: 'js',
+          }
+        });
+      },
+    }],
+  });
+} finally {
+  for (const name of readdirSync('.')) {
+    if (BUN_BUILD_TEMP.test(name) && !beforeTemps.has(name)) {
+      rmSync(name, { force: true });
+    }
+  }
+}
 if (!result.success) {
   for (const log of result.logs) console.error(log);
   process.exit(1);
