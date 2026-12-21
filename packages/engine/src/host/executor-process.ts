@@ -70,6 +70,8 @@ export async function runExecutorProcess(argv: readonly string[], coding?: Codin
   }
 }
 
+const DISCONNECT_HARD_EXIT_MS = 20_000
+
 async function runExecutorProcessInner(argv: readonly string[], coding?: CodingOrInjection): Promise<number> {
   let args: ExecutorProcessArgs
   try { args = parseArgs(argv) }
@@ -91,6 +93,13 @@ async function runExecutorProcessInner(argv: readonly string[], coding?: CodingO
 
   const socket = await Bun.connect({ unix: args.socket, socket: socketHandlers() })
   const link = linkOf(socket)
+  // 若管理者意外被 SIGKILL，socket 断开后仍确保执行者有界退出，不遗留 PPID=1 孤儿。
+  let disconnectForceExit: ReturnType<typeof setTimeout> | undefined
+  link.onClose(() => {
+    if (disconnectForceExit !== undefined) return
+    disconnectForceExit = setTimeout(() => { process.exit(1) }, DISCONNECT_HARD_EXIT_MS)
+    disconnectForceExit.unref()
+  })
   // 报到——配不上号（管理者不认识这个令牌）连接会被当场关掉，装配那头经 onClose 收摊。
   link.send({ t: 'executor.hello', executionId: args.executionId })
 
@@ -103,22 +112,26 @@ async function runExecutorProcessInner(argv: readonly string[], coding?: CodingO
 
   const environment = ownEnvironment()
 
-  const outcome = await runExecutor({
-    executionId: args.executionId,
-    environment,
-    link: link as unknown as Link<ManagerToExecutor>,
-    records: store,
-    ledger,
-    signal: controller.signal,
-    session: args.session,
-    cwd: args.cwd,
-    ...(args.explicitWorkspace === undefined ? {} : { explicitWorkspace: args.explicitWorkspace }),
-    magic,
-    ...(args.switch === undefined ? {} : { switch: args.switch }),
-    ...(args.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: args.activeWorktreeRoot }),
-    ...(coding === undefined ? {} : { coding }),
-  })
-  store.close()
-  if (outcome.kind !== 'ok') console.error(`[executor-child] 收场异常：${'reason' in outcome ? outcome.reason : ''}`);
-  return outcome.kind === 'ok' ? 0 : 1
+  try {
+    const outcome = await runExecutor({
+      executionId: args.executionId,
+      environment,
+      link: link as unknown as Link<ManagerToExecutor>,
+      records: store,
+      ledger,
+      signal: controller.signal,
+      session: args.session,
+      cwd: args.cwd,
+      ...(args.explicitWorkspace === undefined ? {} : { explicitWorkspace: args.explicitWorkspace }),
+      magic,
+      ...(args.switch === undefined ? {} : { switch: args.switch }),
+      ...(args.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: args.activeWorktreeRoot }),
+      ...(coding === undefined ? {} : { coding }),
+    })
+    if (outcome.kind !== 'ok') console.error(`[executor-child] 收场异常：${'reason' in outcome ? outcome.reason : ''}`);
+    return outcome.kind === 'ok' ? 0 : 1
+  } finally {
+    if (disconnectForceExit !== undefined) clearTimeout(disconnectForceExit)
+    store.close()
+  }
 }

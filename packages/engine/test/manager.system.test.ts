@@ -1420,3 +1420,181 @@ describe('协作通知路由、/goal 全生命周期与跨端上下文元数据�
     expect(store.collaboration.getMember(rootId, 'worker-fail')?.lastError).toContain('无法启动成员执行者')
   })
 })
+
+describe('隔离测试宿主的父进程死亡自动退出边界', () => {
+  test('runEngine --exit-on-stdin-eof 在父进程被 SIGKILL 时携子 executor 一并有界退出且零 PPID=1 孤儿', async () => {
+    const sb = makeSandbox('parent-eof-sigkill')
+    const runtimeDir = join(sb.root, 'runtime')
+    mkdirSync(runtimeDir, { recursive: true })
+    const discovery = join(runtimeDir, 'host.json')
+    const lifecycle = 'lc-' + crypto.randomUUID()
+    const src = softwareSource()
+
+    const parentScript = `
+      const child = Bun.spawn(${JSON.stringify([
+        process.execPath,
+        CHILD_HELPER,
+        'engine',
+        '--home',
+        sb.home,
+        '--parent',
+        sb.home,
+        '--discovery',
+        discovery,
+        '--source',
+        src,
+        '--lifecycle',
+        lifecycle,
+        '--exit-on-stdin-eof',
+      ])}, { stdin: 'pipe', stdout: 'ignore', stderr: 'ignore' })
+      const keep = child.stdin
+      setInterval(() => { void keep }, 1000)
+    `
+    const parentProc = Bun.spawn([process.execPath, '-e', parentScript], {
+      stdin: 'ignore',
+      stdout: 'ignore',
+      stderr: 'ignore',
+    })
+
+    const trackedPids = new Set<number>()
+    const pidAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const findProcessesFor = (needle: string): { pid: number; ppid: number; cmd: string }[] => {
+      const out = Bun.spawnSync(['/bin/ps', '-axo', 'pid=,ppid=,command='], { stdout: 'pipe', stderr: 'ignore' })
+      return new TextDecoder()
+        .decode(out.stdout)
+        .split('\n')
+        .map(line => line.trim())
+        .filter(Boolean)
+        .map(line => {
+          const match = /^(\d+)\s+(\d+)\s+(.*)$/.exec(line)
+          return match ? { pid: Number(match[1]), ppid: Number(match[2]), cmd: match[3]! } : undefined
+        })
+        .filter((row): row is { pid: number; ppid: number; cmd: string } => row !== undefined && row.cmd.includes(needle))
+    }
+
+    cleanups.push(async () => {
+      try { parentProc.kill('SIGKILL') } catch { /* exited */ }
+      await parentProc.exited.catch(() => {})
+      for (const pid of trackedPids) {
+        try { process.kill(pid, 'SIGKILL') } catch { /* exited */ }
+      }
+    })
+
+    const readyRecord = await waitUntil(() => {
+      const state = readEngineState(discovery)
+      return state?.state === 'ready' ? state : undefined
+    }, 'runEngine ready under test parent', 15_000)
+    const servePid = readyRecord.pid!
+    trackedPids.add(servePid)
+    expect(pidAlive(servePid)).toBe(true)
+
+    const client = (await connectManager(readyRecord.socket, { cwd: sb.ws, expectedIdentity: readyRecord }))!
+    cleanups.push(() => client.close())
+
+    const executorRow = await waitUntil(
+      () => findProcessesFor(sb.magic.base).find(row => row.ppid === servePid && row.cmd.includes('executor')),
+      'executor child spawned by serve',
+      15_000,
+    )
+    trackedPids.add(executorRow.pid)
+    expect(pidAlive(executorRow.pid)).toBe(true)
+
+    parentProc.kill('SIGKILL')
+    await parentProc.exited
+
+    await waitUntil(() => !pidAlive(servePid) && !pidAlive(executorRow.pid), 'serve and executor exited after parent SIGKILL', 15_000)
+    expect(findProcessesFor(sb.home)).toEqual([])
+    expect(readEngineState(discovery)?.state).toBe('stopped')
+  }, 30_000)
+
+  test('runEngine --parent-pid 与 --parent-started-at 在持有进程 SIGKILL 或启动时刻失配时自动收尾', async () => {
+    const sb = makeSandbox('parent-pid-watch')
+    const runtimeDir = join(sb.root, 'runtime')
+    mkdirSync(runtimeDir, { recursive: true })
+    const discovery = join(runtimeDir, 'host.json')
+    const src = softwareSource()
+
+    const owner = Bun.spawn([process.execPath, '-e', 'setInterval(() => {}, 1000)'], {
+      stdin: 'ignore',
+      stdout: 'ignore',
+      stderr: 'ignore',
+    })
+    cleanups.push(async () => {
+      try { owner.kill('SIGKILL') } catch { /* exited */ }
+      await owner.exited.catch(() => {})
+    })
+    const ownerStartedAt = await startTimeOf(owner.pid)
+    expect(ownerStartedAt).toBeDefined()
+
+    const serve = Bun.spawn(
+      [
+        process.execPath,
+        CHILD_HELPER,
+        'engine',
+        '--home',
+        sb.home,
+        '--parent',
+        sb.home,
+        '--discovery',
+        discovery,
+        '--source',
+        src,
+        '--lifecycle',
+        'lc-' + crypto.randomUUID(),
+        '--parent-pid',
+        String(owner.pid),
+        '--parent-started-at',
+        String(ownerStartedAt),
+      ],
+      { stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' },
+    )
+    cleanups.push(async () => {
+      try { serve.kill('SIGKILL') } catch { /* exited */ }
+      await serve.exited.catch(() => {})
+    })
+
+    await waitUntil(() => readEngineState(discovery)?.state === 'ready', 'parent-pid serve ready', 15_000)
+    owner.kill('SIGKILL')
+    await owner.exited
+    expect(await Promise.race([serve.exited, Bun.sleep(15_000).then(() => 'timeout')])).toBe(0)
+    expect(readEngineState(discovery)?.state).toBe('stopped')
+
+    // 启动时刻失配（模拟 PID 复用）：不得进入 ready，应直接收尾退出
+    const staleDiscovery = join(runtimeDir, 'host-stale.json')
+    const staleServe = Bun.spawn(
+      [
+        process.execPath,
+        CHILD_HELPER,
+        'engine',
+        '--home',
+        sb.home,
+        '--parent',
+        sb.home,
+        '--discovery',
+        staleDiscovery,
+        '--source',
+        src,
+        '--lifecycle',
+        'lc-' + crypto.randomUUID(),
+        '--parent-pid',
+        String(process.pid),
+        '--parent-started-at',
+        '1000',
+      ],
+      { stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' },
+    )
+    cleanups.push(async () => {
+      try { staleServe.kill('SIGKILL') } catch { /* exited */ }
+      await staleServe.exited.catch(() => {})
+    })
+    expect(await Promise.race([staleServe.exited, Bun.sleep(10_000).then(() => 'timeout')])).toBe(0)
+    expect(readEngineState(staleDiscovery)?.state).toBe('stopped')
+  }, 30_000)
+})

@@ -1,5 +1,5 @@
-/** 隔离 Engine；测试入口关闭不拥有其寿命，夹具结束时显式停止。 */
-import { mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
+/** 隔离 Engine；由显式 stdin EOF 守卫绑定测试父进程寿命，夹具结束时仍显式停止并留证。 */
+import { existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { hostDiscoveryPath } from '@magic/tui'
 import { engineCall, type EngineCall } from '@magic/engine'
@@ -14,13 +14,13 @@ export async function startResidentHost(sandbox: Sandbox, evidence = join(sandbo
     source: softwareSource(), discovery: discoveryPath }
   const evidenceStderr = join(evidence, 'host.stderr.log')
   const child = Bun.spawn([process.execPath, cli, 'serve', '--home', input.home, '--parent', input.parent,
-    '--source', input.source, '--discovery', discoveryPath, '--lifecycle', crypto.randomUUID()], {
-      cwd: sandbox.workspace, env: sandbox.env, stdin: 'ignore', stdout: 'ignore',
-      // stderr 落到证据文件而非管道：测试超时弃收时，孤儿进程**不握着 worker 的
-      // stdio**——否则整套运行在测试全绿后仍挂死（最后一个文件的管道等不到 EOF）。
+    '--source', input.source, '--discovery', discoveryPath, '--lifecycle', crypto.randomUUID(), '--exit-on-stdin-eof'], {
+      cwd: sandbox.workspace, env: sandbox.env, stdin: 'pipe', stdout: 'ignore',
+      // stderr 落到证据文件而非管道：测试超时弃收时，子进程不握着 worker 的
+      // stdout/stderr 管道；stdin 管道仅作父进程存活信道，父进程异常退出/SIGKILL 时内核立刻发 EOF。
       stderr: Bun.file(evidenceStderr),
     })
-  const errors = readFileSync(evidenceStderr, 'utf8')
+  const keepStdin = child.stdin
   let closed = false
   const closeT0 = Date.now()
   const closeTrace = (step: string) => { if (process.env.INSTALL_TRACE) console.error(`[host-close-trace] +${((Date.now() - closeT0) / 1000).toFixed(1)}s ${step}`) }
@@ -49,12 +49,12 @@ export async function startResidentHost(sandbox: Sandbox, evidence = join(sandbo
       if (!alreadyGone && (child.exitCode !== 0 || readEngineState(discoveryPath)?.state !== 'stopped')) throw new Error('隔离 Engine 未确认停止')
     } catch (error) { failure = error; throw error }
     finally {
+      try { keepStdin.end() } catch {}
       if (!gone()) { child.kill('SIGKILL'); await child.exited }
-      const diagnostic = await errors
+      if (!existsSync(evidenceStderr)) writeFileSync(evidenceStderr, '')
       // 测试断言及 UI 装置的读数，跟随调用者的临时运行目录统一清理。
       writeFileSync(join(evidence, 'host.json'), JSON.stringify({ pid: child.pid, code: child.exitCode, signal: child.signalCode,
         alreadyGone, state: readEngineState(discoveryPath), ...(failure === undefined ? {} : { error: String(failure) }) }))
-      writeFileSync(join(evidence, 'host.stderr.log'), diagnostic)
     }
   }
   try {
