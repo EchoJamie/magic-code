@@ -387,7 +387,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         if (compactPending === operation) compactPending = undefined
       } finally {
         compactFlight = undefined
-        if (!state.closed && !state.running && pending.length > 0) startDrain()
+        if (!state.closed && !state.running && (pending.length > 0 || inserts.length > 0 || supplements.length > 0)) startDrain()
       }
     })
     return compactFlight
@@ -490,8 +490,8 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     try {
       for (;;) {
         if (state.closed || controller.signal.aborted) break
-        // 包括阶段整理等待期间受理的补充；每次消费前统一收取。
-        pending.unshift(...supplements.splice(0))
+        // 包括阶段整理等待期间受理的插入与补充；每次消费前统一收取，插入优先于协作补充。
+        pending.unshift(...inserts.splice(0), ...supplements.splice(0))
         if (pending.length === 0) break
         const queued = pending.shift()!
         let input = queued.input
@@ -511,18 +511,21 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         if (input !== undefined && mergeableTextOf(input)) {
           for (;;) {
             const next = pending[0]
-            if (next === undefined || next.shared || next.input === undefined || !mergeableTextOf(next.input)) break
+            if (next === undefined || next.shared || next.input === undefined) break
             const row = next.input.ref === undefined ? undefined : deps.records.inputs.get(next.input.ref)
             if (row === undefined || (row.state !== 'pending' && row.state !== 'executing')) break
+            if (!mergeableTextOf(row.input)) break
             pending.shift()
             mergedExtras.push({ item: next, ref: row.ref, revision: row.revision })
-            input = { ...input, text: `${input.text}\n\n${next.input.text}`, mergedRefs: [...(input.mergedRefs ?? []), row.ref] }
+            input = { ...input, text: `${input.text}\n\n${row.input.text}`, mergedRefs: [...(input.mergedRefs ?? []), row.ref] }
           }
         }
 
+        let extrasAttached = false
         const outcome = await agentLoop(runtime, input, controller.signal, async entry => {
           try {
             // 合并进来的后续行指向同一条条目（账本上不再重复落条目），排队条随之清空。
+            extrasAttached = true
             for (const extra of mergedExtras) {
               const ok = deps.records.inputs.attach(extra.ref, extra.revision, entry, runtime.turn ?? null)
               if (ok) extra.item.done?.()
@@ -536,8 +539,10 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
             } finally { queued.done?.() }
           } finally { for (const extra of mergedExtras) extra.item.done?.() }
         })
-        // 合并的后续行回到队首（这一条没跑成，它们按序各自再试）
-        if (outcome !== 'settled' && mergedExtras.length > 0) pending.unshift(...mergedExtras.map(extra => extra.item))
+        // 仅在首条被拒绝且合并行尚未附加/消费时把后续行放回队首；已附加的不得回队以免被误标为未执行。
+        if (outcome === 'rejected' && !extrasAttached && mergedExtras.length > 0) {
+          pending.unshift(...mergedExtras.map(extra => extra.item))
+        }
         queued.done?.()
         // **这一条没跑**（显式选定的技能取不到）——停下的是**它**，不是这一队：
         // 后面那几条没做错任何事，清掉＝静默吞了用户的交代（见 `InputOutcome` 的注）
@@ -562,8 +567,9 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         // /goal 轮末判决（外部观测监工）——队列空（即将回到等待输入）且非机制性等待让出才判：
         // 用户/排队输入在先，用户在场时不代跑；后台命令/运行中 worker 在途时不判。判「继续」→
         // 以判决注记合成一条通知输入续跑；判「结束」→ goal.changed 事件带 lastVerdict。
-        if (pending.length === 0 && goalGate !== undefined && goalGate.current()?.status === 'active' && !hasMechanismWait()) {
-          const verdict = await goalGate.onTurnSettled()
+        if (pending.length === 0 && inserts.length === 0 && supplements.length === 0 && goalGate !== undefined && goalGate.current()?.status === 'active' && !hasMechanismWait()) {
+          const verdict = await goalGate.onTurnSettled(controller.signal)
+          if (controller.signal.aborted || state.closed) break
           if (verdict !== undefined && verdict.verdict === 'continue' && goalGate.current()?.status === 'active') {
             pending.unshift({ input: { text: `（/goal 判决：继续——${verdict.reason}）`, notice: true as const }, shared: false })
             continue

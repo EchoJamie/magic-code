@@ -1,4 +1,4 @@
-import type { WorkEnvironment } from '../state/work-environment.ts'
+import { createWorkEnvironment, type WorkEnvironment } from '../state/work-environment.ts'
 import { diagnosticsOf, validDiagnosticsChange } from '@magic/protocol'
 import { DiagnosticLog } from './diagnostic-log.ts'
 import type { RecordsStore } from '../data/index.ts'
@@ -62,7 +62,8 @@ type LiveTool = {
 }
 
 export type ExecutorOptions = {
-  readonly network: WorkEnvironment
+  /** 未提供时在采集登录环境后于执行者内部创建并在收尾时释放。 */
+  readonly network?: WorkEnvironment | undefined
   readonly link: Link<ManagerToExecutor>
   readonly executionId: string
   readonly records: RecordsStore
@@ -145,8 +146,10 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
   })
 
   let diagnosticLog: DiagnosticLog | undefined
+  let ownedNetwork: WorkEnvironment | undefined
   let assembly: Assembly
   try {
+    const network = options.network ?? (ownedNetwork = createWorkEnvironment(environment))
     const magic = options.magic
     let config = loadConfig({ magic })
     diagnosticLog = new DiagnosticLog('executor', options.magic.base, diagnosticsOf(config.config).logLevel)
@@ -168,7 +171,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     }
     assembly = assemble({
       executionId: options.executionId,
-      records: options.records, ledger: options.ledger, environment, network: { ...options.network, env: environment }, signal,
+      records: options.records, ledger: options.ledger, environment, network: { ...network, env: environment }, signal,
       prompt: { shell: login.shell },
       collaborationChanged: () => { link.send({ t: 'collaboration.changed' }) },
       collaboration: (_session, request) => new Promise(resolve => {
@@ -208,6 +211,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     link.send({ t: 'done', why: `装配没成：${reason}` })
     link.close()
     diagnosticLog?.write('error', 'executor.failed')
+    await ownedNetwork?.close().catch(() => undefined)
     await diagnosticLog?.close()
     return { kind: 'failed', reason }
   }
@@ -226,6 +230,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       link.send({ t: 'done', why: result.reason })
       await assembly.shutdown()
       assembly.close()
+      await ownedNetwork?.close().catch(() => undefined)
       link.close()
       return { kind: 'failed', reason: result.reason }
     }
@@ -441,6 +446,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     } finally {
       off()
       try { assembly.close() } catch { /* 仍须继续释放诊断日志与控制连接 */ }
+      await ownedNetwork?.close().catch(() => undefined)
       diagnosticLog?.write('info', 'executor.stopped')
       await diagnosticLog?.close().catch(() => undefined)
       link.close()

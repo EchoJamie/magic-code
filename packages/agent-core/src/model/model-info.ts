@@ -417,7 +417,9 @@ export function createModelInfoService(options: ModelInfoServiceOptions): ModelI
   const refreshMetadata = async (force = false): Promise<boolean> => {
     if (!options.metadata) return false
     const catalog = options.metadata.read().snapshot?.providers ?? {}
-    if (!force && !options.connections().some(c => modelsDevProvider(c.config, catalog) !== undefined)) return false
+    const connections = options.connections()
+    const needsBootstrap = Object.keys(catalog).length === 0 && connections.some(c => c.config.vendor !== undefined)
+    if (!force && !needsBootstrap && !connections.some(c => modelsDevProvider(c.config, catalog) !== undefined)) return false
     return options.metadata.refresh(force)
   }
 

@@ -435,6 +435,80 @@ describe('主循环 · 收场与兜底', () => {
       'tool-result',
       'assistant',
     ])
+    const callEntry = stage.records.entries.find(e => e.kind === 'tool-call')
+    const resultEntry = stage.records.entries.find(e => e.kind === 'tool-result')
+    expect((resultEntry?.payload as { call?: string } | undefined)?.call).toBe(
+      (callEntry?.payload as { id?: string } | undefined)?.id,
+    )
+  })
+
+  test('非调用方中止导致 result.aborted 时视为流中断错误，不把半截回复记作 settled', async () => {
+    const stage = makeStage()
+    const runtime = makeLoopRuntime(stage, {
+      gateway: {
+        stream: () => ({
+          events: (async function* () {
+            yield stage.stamper.stamp('model.call.start', { model: 'fake' })
+            yield stage.stamper.stamp('model.delta', { channel: 'text', text: '半截回答' })
+          })(),
+          result: Promise.resolve({
+            model: 'fake',
+            text: '半截回答',
+            thinking: '',
+            toolCalls: [],
+            aborted: true,
+            complete: true,
+          }),
+        }),
+      },
+    })
+
+    const outcome = await run(runtime, '你好')
+    expect(outcome).toBe('error')
+    expect(stage.sink.byKind('error')).toHaveLength(1)
+    expect(stage.sink.byKind('turn.end').map(e => e.data)).toEqual([{ reason: 'error' }])
+    expect(stage.records.entries.filter(e => e.kind === 'assistant')).toHaveLength(0)
+  })
+
+  test('批前 withhold 与中止补账均在 tool-result 载荷保留 call id', async () => {
+    const stage = makeStage({
+      turns: [{ toolCalls: [{ name: 'exec', args: { command: 'ls' } }, { name: 'exec', args: { command: 'pwd' } }] }],
+    })
+    const runtime = makeLoopRuntime(stage, {
+      collaboration: {
+        context: async () => undefined,
+        consume: async () => false,
+        requested: () => {},
+        admit: (call) => call ? '禁止执行' : undefined,
+      },
+    })
+
+    await run(runtime, '跑两条')
+    const callIds = stage.records.entries.filter(e => e.kind === 'tool-call').map(e => (e.payload as { id?: string }).id)
+    const resultCalls = stage.records.entries.filter(e => e.kind === 'tool-result').map(e => (e.payload as { call?: string }).call)
+    expect(resultCalls).toEqual(callIds)
+
+    const abortedStage = makeStage({
+      turns: [{ toolCalls: [{ name: 'exec', args: { command: 'ls' } }, { name: 'exec', args: { command: 'pwd' } }] }],
+    })
+    const controller = new AbortController()
+    let calls = 0
+    const abortedRuntime = makeLoopRuntime(abortedStage, {
+      collaboration: {
+        context: async () => undefined,
+        consume: async () => {
+          calls += 1
+          if (calls === 2) controller.abort()
+          return false
+        },
+        requested: () => {},
+        admit: () => undefined,
+      },
+    })
+    expect(await (await import('../../src/conversation/agent-loop.ts')).agentLoop(abortedRuntime, { text: '中止批' }, controller.signal)).toBe('aborted')
+    const abortedCallIds = abortedStage.records.entries.filter(e => e.kind === 'tool-call').map(e => (e.payload as { id?: string }).id)
+    const abortedResultCalls = abortedStage.records.entries.filter(e => e.kind === 'tool-result').map(e => (e.payload as { call?: string }).call)
+    expect(abortedResultCalls).toEqual(abortedCallIds)
   })
 })
 

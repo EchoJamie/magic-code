@@ -274,4 +274,91 @@ describe('信封铸造器与装配工作区边界', () => {
     expect(dangling).not.toContain('web_search')
     expect(dangling).toContain('exec')
   })
+
+  test('assemble 初始化抛错时触发清理且不关闭调用方传入的共享资源', async () => {
+    const stage = makeStage()
+    try {
+      let recordsClosed = 0
+      const borrowedRecords = stage.assemble().records
+      const wrappedRecords = {
+        ...borrowedRecords,
+        forWorkspace: () => wrappedRecords,
+        close: () => { recordsClosed += 1 },
+      }
+      expect(() => stage.assemble({
+        records: wrappedRecords as unknown as Assembly['records'],
+        coding: {
+          createWorkspaceIsolation: () => {
+            throw new Error('init-boom')
+          },
+        },
+      })).toThrow('init-boom')
+      expect(recordsClosed).toBe(0)
+      borrowedRecords.close()
+    } finally {
+      stage.dispose()
+    }
+  })
+
+  test('shutdown 会等待异步图片物化 onInput 完成，避免 close 后写库崩溃', async () => {
+    const stage = makeStage()
+    const base = stage.assemble()
+    const baseRecords = base.records
+    let releasePut!: () => void
+    const putGate = new Promise<void>(resolve => { releasePut = resolve })
+    let putStarted!: () => void
+    const putInFlight = new Promise<void>(resolve => { putStarted = resolve })
+    let putFinished = false
+    const wrappedRecords = {
+      ...baseRecords,
+      forWorkspace: () => wrappedRecords,
+      blobs: {
+        ...baseRecords.blobs,
+        put: async (data: Uint8Array | string) => {
+          putStarted()
+          await putGate
+          const ref = await baseRecords.blobs.put(data)
+          putFinished = true
+          return ref
+        },
+      },
+    }
+    const assembly = stage.assemble({
+      turns: [{ text: '收到了图' }],
+      records: wrappedRecords as unknown as Assembly['records'],
+    })
+    try {
+      const shell = attachShell(assembly.shell)
+      assembly.shell.send({
+        type: 'input.submit',
+        text: '看图 Image#1',
+        ref: 'img-1',
+        refs: [{
+          kind: 'image',
+          at: 3,
+          marker: 'Image#1',
+          source: 'a.png',
+          label: 'a.png',
+          name: 'a.png',
+          mime: 'image/png',
+          data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        }],
+      })
+      await putInFlight
+      let shutdownDone = false
+      const shutting = assembly.shutdown().then(() => { shutdownDone = true })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(shutdownDone).toBe(false)
+      expect(putFinished).toBe(false)
+
+      releasePut()
+      await shutting
+      expect(putFinished).toBe(true)
+      shell.dispose()
+      assembly.close()
+    } finally {
+      baseRecords.close()
+      stage.dispose()
+    }
+  })
 })

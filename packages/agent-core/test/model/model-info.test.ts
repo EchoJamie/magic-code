@@ -657,3 +657,57 @@ test('没有服务地址的自定义接入：不请求，显式刷新如实说�
   expect(refreshed.failure?.reason).toContain('没有可用的服务地址')
   expect(calls).toBe(0)
 })
+
+test('catalog 为空时仅对官方 vendor 连接触发 refreshMetadata(false)，跳过无 vendor 自定义连接与空连接', async () => {
+  let refreshes = 0
+  let snapshot: { readonly fetchedAt: number; readonly providers: Record<string, { readonly api?: string; readonly models: Record<string, { readonly id: string }> }> } | undefined
+  let currentConnections: readonly ModelConnection[] = []
+
+  const vendorConn = connectionOf({
+    id: 'glm-conn',
+    config: { vendor: 'glm', auth: 'none' },
+    baseURL: 'https://open.bigmodel.cn/api/paas/v4',
+    apiKey: undefined,
+  })
+  const customConn = connectionOf({
+    id: 'custom',
+    config: { baseURL: 'http://localhost:9010/custom/v1', protocol: 'chat-completions', auth: 'none' },
+    baseURL: 'http://localhost:9010/custom/v1',
+    apiKey: undefined,
+  })
+  const service = createModelInfoService({
+    connections: () => currentConnections,
+    cache: memoryCache(),
+    fetch: async () => new Response('[]', { status: 200 }),
+    now: () => 1_000_000,
+    metadata: {
+      read: () => (snapshot === undefined ? {} : { snapshot }),
+      refresh: async () => {
+        refreshes += 1
+        snapshot = {
+          fetchedAt: 1_000_000,
+          providers: { other: { api: 'https://other.example/v1', models: { 'm-1': { id: 'm-1' } } } },
+        }
+        return true
+      },
+    },
+  })
+
+  // 1. 空 catalog + 无连接：不触发刷新
+  await service.refreshMetadata(false)
+  expect(refreshes).toBe(0)
+
+  // 2. 空 catalog + 无 vendor 自定义连接：不触发刷新
+  currentConnections = [customConn]
+  await service.refreshMetadata(false)
+  expect(refreshes).toBe(0)
+
+  // 3. 空 catalog + 官方 vendor 连接（不在 MODELS_DEV_ALIASES 中，如 glm）：触发刷新
+  currentConnections = [vendorConn]
+  await service.refreshMetadata(false)
+  expect(refreshes).toBe(1)
+
+  // 4. catalog 非空且不匹配当前连接：不再自动刷新
+  await service.refreshMetadata(false)
+  expect(refreshes).toBe(1)
+})

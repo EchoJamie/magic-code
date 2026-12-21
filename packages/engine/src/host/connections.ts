@@ -71,20 +71,27 @@ export function createClientConnections(
   }
 
   function releaseTarget(conn: ConnectionState): void {
-    // 写者离开时释放执行器写位（后来者 bind 接管为写者）。
-    if (conn.target !== undefined && conn.target.writerConn === conn.id) {
-      conn.target.writerConn = undefined
-      // **观察保护只随写位一起解除**：写位还在别人手里时，一个只读观察者
-      // 断开不得解除同目标其它连接的保护——否则剩下的「只读浏览」窗口能发出写命令，
-      // 与仍在场的写者构成双写。
-      for (const other of clients.values()) {
-        if (other.target === conn.target && other.readonlyObserver === true) other.readonlyObserver = undefined
-      }
-    }
+    const prevTarget = conn.target
     conn.readonlyObserver = undefined
     conn.target = undefined
     conn.awaiting = null
     conn.buffered = []
+    // 写者离开时只将写位晋升给第一个仍在场的观察者，保持单写者互斥；无存活观察者才清空写位。
+    if (prevTarget !== undefined && prevTarget.writerConn === conn.id) {
+      let promoted: ConnectionState | undefined
+      for (const other of clients.values()) {
+        if (other !== conn && other.target === prevTarget && !other.link.closed) {
+          promoted = other
+          break
+        }
+      }
+      if (promoted !== undefined) {
+        prevTarget.writerConn = promoted.id
+        promoted.readonlyObserver = undefined
+      } else {
+        prevTarget.writerConn = undefined
+      }
+    }
   }
 
   function dropClient(id: number): void {
@@ -105,16 +112,20 @@ export function createClientConnections(
     const conn = client as ConnectionState
     conn.selectionRevision += 1
     // **预热件让位**（三期）：换绑到别的执行者时，原本挂着的空白预热件就地请退（没干过活）。
-    if (conn.target !== undefined && conn.target !== executor && isUnusedPrewarm(conn.target)) {
-      if (onRetirePrewarm !== undefined) {
-        onRetirePrewarm(conn.target, '连接已换绑，预热件让位')
-      } else {
-        conn.target.run.stopping = true
-        send(conn.target, { t: 'bye', why: '连接已换绑，预热件让位' })
+    if (conn.target !== undefined && conn.target !== executor) {
+      if (isUnusedPrewarm(conn.target)) {
+        if (onRetirePrewarm !== undefined) {
+          onRetirePrewarm(conn.target, '连接已换绑，预热件让位')
+        } else {
+          conn.target.run.stopping = true
+          send(conn.target, { t: 'bye', why: '连接已换绑，预热件让位' })
+        }
       }
+      // 换绑前先释放旧目标写位并至多晋升一个仍在场的观察者，避免旧会话写锁泄漏。
+      releaseTarget(conn)
     }
     // **第二读者只读**：执行器的写位已被另一窗口占着——本连接绑定为只读
-    // 观察，明示占用方；不静默变成旁观者，更不能双写。写位随写者断开释放（后来者接管）。
+    // 观察，明示占用方；不静默变成旁观者，更不能双写。写位随写者离开移交或释放。
     if (executor.writerConn !== undefined && executor.writerConn !== client.id) {
       conn.readonlyObserver = true
       const occupant = clients.get(executor.writerConn)
@@ -122,7 +133,7 @@ export function createClientConnections(
         t: 'line',
         text: `这条会话已在别处运行（占用方：${occupant?.source ?? `窗口 #${executor.writerConn}`}）——此处为只读浏览，发不出操作；要接管请先停掉那一处的运行`,
       })
-    } else if (executor.writerConn === undefined) {
+    } else {
       executor.writerConn = client.id
       conn.readonlyObserver = undefined
     }

@@ -1,4 +1,5 @@
 import {expect,test} from 'bun:test'
+import {prepareInput} from '../../src/conversation/input-intake.ts'
 import {createConversationSession} from '../../src/conversation/service.ts'
 import {makeStage,makeLoopRuntime,waitFor,waitUntilIdle} from './support/harness.ts'
 
@@ -48,4 +49,120 @@ test('本地命令记录不进入真正装配请求',async()=>{
  expect(stage.records.entries.some(entry=>entry.kind==='user'&&'text'in entry.content&&entry.content.text==='/help ')).toBe(false)
  expect(stage.sink.byKind('input.local')).toContainEqual(expect.objectContaining({data:{text:'/help ',refs:[],ref:'command'}}))
  expect(JSON.stringify(stage.gateway.requests[0]!.messages)).not.toContain('/help ')
+})
+
+test('prepareInput 在 revision 冲突重试时保留合并 tail 与 refs，头部不匹配时不附加 mergedRefs', async () => {
+  const stage = makeStage()
+  stage.records.inputs.accept({ text: 'old-head', ref: 'head' }, 1)
+  stage.records.inputs.accept({ text: 'second', ref: 'extra' }, 2)
+  const originalConsume = stage.records.inputs.consume
+  let attempts = 0
+  const records = {
+    ...stage.records,
+    inputs: {
+      ...stage.records.inputs,
+      consume: (ref: string, revision: number, entry: Parameters<typeof originalConsume>[2]) => {
+        attempts += 1
+        if (attempts === 1) {
+          stage.records.inputs.edit('head', revision, { text: 'edited-head' })
+          return undefined
+        }
+        return originalConsume(ref, revision, entry)
+      },
+    },
+  }
+  const runtime = makeLoopRuntime(stage, { records })
+  const prepared = await prepareInput(runtime, { text: 'old-head\n\nsecond', ref: 'head', mergedRefs: ['extra'] })
+  expect(prepared?.latestInput).toBe('edited-head\n\nsecond')
+  const userEntry = stage.records.entries.find(e => e.kind === 'user')
+  expect(userEntry?.content).toEqual({ text: 'edited-head\n\nsecond' })
+  const msgEvent = stage.sink.byKind('message.user')[0]
+  expect(msgEvent?.data.refs).toEqual(['head', 'extra'])
+
+  // 头部正文不以 stored.input.text + '\n\n' 开头时，不伪造附加 mergedRefs
+  const stage2 = makeStage()
+  stage2.records.inputs.accept({ text: 'orig-head', ref: 'h2' }, 1)
+  const origConsume2 = stage2.records.inputs.consume
+  let attempts2 = 0
+  const records2 = {
+    ...stage2.records,
+    inputs: {
+      ...stage2.records.inputs,
+      consume: (ref: string, revision: number, entry: Parameters<typeof origConsume2>[2]) => {
+        attempts2 += 1
+        if (attempts2 === 1) {
+          stage2.records.inputs.edit('h2', revision, { text: 'fresh-head' })
+          return undefined
+        }
+        return origConsume2(ref, revision, entry)
+      },
+    },
+  }
+  const runtime2 = makeLoopRuntime(stage2, { records: records2 })
+  const prepared2 = await prepareInput(runtime2, { text: 'unrelated-text', ref: 'h2', mergedRefs: ['ghost'] })
+  expect(prepared2?.latestInput).toBe('fresh-head')
+  expect(stage2.sink.byKind('message.user')[0]?.data.refs).toEqual(['h2'])
+})
+
+test('prepareInput 在落账返回 undefined、抛错或 accepted 抛错时回收新分配轮次，但不动已有轮次', async () => {
+  // 1) appendUserEntry 返回 undefined（admit 二次拒绝）
+  const ended1: { turn: number; status: string }[] = []
+  const stage1 = makeStage()
+  let admitCount = 0
+  const runtime1 = makeLoopRuntime(stage1, {
+    records: {
+      ...stage1.records,
+      endTurn: (turn, status) => { ended1.push({ turn, status }) },
+    },
+    collaboration: {
+      context: async () => undefined,
+      consume: async () => false,
+      requested: () => {},
+      admit: () => (++admitCount === 2 ? '拒绝' : undefined),
+    },
+  })
+  expect(await prepareInput(runtime1, { text: '会被拒' })).toBeUndefined()
+  expect(runtime1.turn).toBeUndefined()
+  expect(ended1).toEqual([{ turn: 1, status: 'aborted' }])
+
+  // 2) appendEntry 抛错
+  const ended2: { turn: number; status: string }[] = []
+  const stage2 = makeStage()
+  const runtime2 = makeLoopRuntime(stage2, {
+    records: {
+      ...stage2.records,
+      appendEntry: () => { throw new Error('写入失败') },
+      endTurn: (turn, status) => { ended2.push({ turn, status }) },
+    },
+  })
+  expect(await prepareInput(runtime2, { text: '会抛错' })).toBeUndefined()
+  expect(runtime2.turn).toBeUndefined()
+  expect(ended2).toEqual([{ turn: 1, status: 'failed' }])
+
+  // 3) accepted 抛错：回收本调用新分配的轮次
+  const ended3: { turn: number; status: string }[] = []
+  const stage3 = makeStage()
+  const runtime3 = makeLoopRuntime(stage3, {
+    records: {
+      ...stage3.records,
+      endTurn: (turn, status) => { ended3.push({ turn, status }) },
+    },
+  })
+  expect(await prepareInput(runtime3, { text: '发布失败' }, () => { throw new Error('发布失败') })).toBeUndefined()
+  expect(runtime3.turn).toBeUndefined()
+  expect(ended3).toEqual([{ turn: 1, status: 'failed' }])
+
+  // 4) 轮内已有 runtime.turn 时（补充输入），accepted 抛错不得清空或结束外层轮次
+  const ended4: { turn: number; status: string }[] = []
+  const stage4 = makeStage()
+  const runtime4 = makeLoopRuntime(stage4, {
+    turn: 42,
+    records: {
+      ...stage4.records,
+      endTurn: (turn, status) => { ended4.push({ turn, status }) },
+    },
+  })
+  expect(await prepareInput(runtime4, { text: '轮内补充失败' }, () => { throw new Error('补充发布失败') })).toBeUndefined()
+  expect(runtime4.turn).toBe(42)
+  expect(ended4).toEqual([])
 })

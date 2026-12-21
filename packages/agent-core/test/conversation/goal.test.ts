@@ -386,4 +386,53 @@ describe('ConversationSession：/goal 机制性等待让出豁免', () => {
     expect(last?.verdict).toBe('continue')
     expect(last?.reason).toContain('实质进展')
   })
+
+  test('goalGate 判决在途时 interrupt 会取消信号且不塞入僵尸续跑输入', async () => {
+    const stage = makeStage({ turns: [{ text: '首轮完成' }, { text: '不应执行' }] })
+    const store = memoryGoalStore()
+    let judgeStarted!: () => void
+    const judgeInFlight = new Promise<void>(resolve => { judgeStarted = resolve })
+    let releaseJudge!: () => void
+    const judgeRelease = new Promise<void>(resolve => { releaseJudge = resolve })
+    let seenSignal: AbortSignal | undefined
+    const continuationGateway: ModelGateway = {
+      stream(_request, options) {
+        seenSignal = options?.signal
+        judgeStarted()
+        return {
+          events: (async function* () {
+            await judgeRelease
+            yield { kind: 'model.delta', data: { channel: 'text', text: '{"verdict":"continue","reason":"僵尸续跑"}' } } as KernelEvent
+          })(),
+          result: judgeRelease.then(() => ({ finishReason: 'stop' as const, complete: true })),
+        }
+      },
+    }
+    const session = createConversationSession({
+      session: 'goal-cancel-s',
+      prompt: stage.promptVars,
+      gateway: stage.gateway,
+      continuationGateway,
+      tools: stage.toolDomain,
+      records: stage.records,
+      sink: stage.sink,
+      stamper: stage.stamper,
+      goal: store,
+    })
+    session.setGoal({ action: 'set', text: '长程任务' })
+
+    session.submit({ text: '开干' })
+    await judgeInFlight
+    expect(seenSignal?.aborted).toBe(false)
+
+    session.interrupt()
+    expect(seenSignal?.aborted).toBe(true)
+
+    releaseJudge()
+    await waitUntilIdle(stage.sink)
+
+    expect(store.verdictsSince('goal-cancel-s', 0)).toHaveLength(0)
+    expect(stage.gateway.requests).toHaveLength(1)
+    expect(stage.records.entries.filter(e => e.kind === 'user')).toHaveLength(1)
+  })
 })

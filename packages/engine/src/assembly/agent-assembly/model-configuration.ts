@@ -90,21 +90,36 @@ export function createModelConfiguration(input: {
     if (stamp === configStamp) return
     const reloaded = loadConfig({ path: loaded.path, magic })
     const previous = providerBook
-    providerBook = reloaded.config.providers
+    const nextProviders = reloaded.config.providers
+    const dropTargets = Object.entries(previous)
+      .filter(([provider, config]) => connectionScopeChanged(config, nextProviders[provider]))
+      .map(([provider, config]) => ({ provider, access: cacheAccessOf(provider, config) }))
+    // 先更新配置水位防重入递归，再保持 providerBook 指向旧范围以让 modelInfo.drop 作废旧 scope。
+    configStamp = stamp
+    const dropped = dropTargets.map(target => {
+      let task: Promise<void>
+      try {
+        task = modelInfo.drop(target.provider)
+      } catch (error) {
+        task = Promise.reject(error)
+      }
+      return task.then(
+        () => undefined,
+        async error => {
+          const fallback = await dropCacheQuietly(target)
+          const note = twoNotes(
+            `模型缓存未能更新：${error instanceof Error ? error.message : String(error)}`,
+            fallback,
+          )!
+          onError(note)
+          return note
+        },
+      )
+    })
+    providerBook = nextProviders
     configuredModels = reloaded.config.models
     defaultTier = reloaded.config.defaultTier
     webConfig = reloaded.config.web
-    configStamp = stamp
-    const dropped = Object.entries(previous)
-      .filter(([provider, config]) => connectionScopeChanged(config, providerBook[provider]))
-      .map(async ([provider]) => {
-        try { await modelInfo.drop(provider) }
-        catch (error) {
-          const note = `模型缓存未能更新：${error instanceof Error ? error.message : String(error)}`
-          onError(note)
-          return note
-        }
-      })
     return Promise.all(dropped).then(notes => twoNotes(...notes))
   }
 
@@ -261,34 +276,54 @@ export function createModelConfiguration(input: {
     return run
   }
 
-  async function remove(provider: string) {
-    const removed = providerBook[provider]
-    const removedTarget =
-      removed === undefined ? undefined : { provider, access: cacheAccessOf(provider, removed) }
+  function remove(provider: string) {
+    const run = configWrites.then(async () => {
+      const removed = providerBook[provider]
+      const removedTarget =
+        removed === undefined ? undefined : { provider, access: cacheAccessOf(provider, removed) }
 
-    const outcome = await removeProvider({
-      path: loaded.path,
-      expectedStamp: configStamp,
-      provider,
+      const outcome = await removeProvider({
+        path: loaded.path,
+        expectedStamp: configStamp,
+        provider,
+      })
+      if (!outcome.ok) {
+        return outcome
+      }
+
+      // 先推进 configStamp 防止 modelInfo.drop 读取 connections 时重入 syncProviderBook，
+      // 再在删除 providerBook 条目前对旧范围发起 drop。
+      configStamp = configStampOf(loaded.path)
+      let dropTask: Promise<void>
+      try {
+        dropTask = modelInfo.drop(provider)
+      } catch (error) {
+        dropTask = Promise.reject(error)
+      }
+      const dropResult = dropTask.then(
+        () => undefined,
+        error => {
+          const reason = error instanceof Error ? error.message : String(error)
+          onError(`模型缓存未能更新：${reason}`)
+          return `旧缓存没能清掉（${reason}）——它不会串进当前范围，但会占着磁盘`
+        },
+      )
+
+      const next = { ...providerBook }
+      delete next[provider]
+      providerBook = next
+      const reloaded = loadConfig({ path: loaded.path, magic }).config
+      configuredModels = reloaded.models
+      defaultTier = reloaded.defaultTier
+      webConfig = reloaded.web
+
+      const dropNote = await dropResult
+      const cleared = dropNote ?? await dropCacheQuietly(removedTarget)
+
+      return { ok: true as const, note: cleared }
     })
-    if (!outcome.ok) {
-      return outcome
-    }
-
-    configStamp = configStampOf(loaded.path)
-
-    const next = { ...providerBook }
-    delete next[provider]
-    providerBook = next
-    const reloaded = loadConfig({ path: loaded.path, magic }).config
-    configuredModels = reloaded.models
-    defaultTier = reloaded.defaultTier
-    webConfig = reloaded.web
-
-    modelInfo.drop(provider)
-    const cleared = await dropCacheQuietly(removedTarget)
-
-    return { ok: true as const, note: cleared }
+    configWrites = run.then(() => undefined, () => undefined)
+    return run
   }
 
   return {

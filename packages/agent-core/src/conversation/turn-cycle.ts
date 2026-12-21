@@ -282,7 +282,7 @@ export async function gateToolBatch(
       // 发出，屏上本就没有这几件在飞的东西可清。
       for (const started of begun) {
         appendToolResultEntry(entryLogOf(runtime), {
-          ok: false, text: `已停止：${started.call.name} 没有开始执行`, content: { text: `已停止：${started.call.name} 没有开始执行` }, notExecuted: true,
+          ok: false, text: `已停止：${started.call.name} 没有开始执行`, content: { text: `已停止：${started.call.name} 没有开始执行` }, notExecuted: true, call: started.call.id,
         })
       }
       return { begun, aborted: true }
@@ -339,7 +339,7 @@ function withhold(
   // **「没跑」由产生处写死**（`notExecuted`）：条目与事件**同源同带**——外壳实时看事件、
   // 切会话回来看条目，两路读的是这一位。此前谁都没记，下游只好拿结果正文首行去猜
   // （2026-09-20 三轮裁，改的正是那条正文协议）。
-  appendToolResultEntry(log, { ok: false, text, content: { text }, notExecuted: true })
+  appendToolResultEntry(log, { ok: false, text, content: { text }, notExecuted: true, call: call.id })
   runtime.sink.emit(
     runtime.stamper.stamp('tool.result', {
       call: opened.id,

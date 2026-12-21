@@ -430,11 +430,11 @@ export function createCollaborationRecords(
         if (member === undefined) return { messages: [], entryIds: [], hasMention: false }
         const { messages, hasMention } = readUnread(member)
         if (messages.length === 0) {
-          // 请求发出前失败时（尚无 assistant/tool/compact 后继条目），若末尾已有未响应的 @mention
+          // 请求发出前失败时（尚无 assistant/tool-call/tool-result/summary 后继条目），若末尾已有未响应的 @mention
           // `agent-message`，显式 re-wake 时仍须返回 hasMention=true 以便重试发送，不重复写 entries。
           const lastHandledId = get<{ maxId: number }>(
             `SELECT COALESCE(MAX(id), 0) AS maxId FROM ${ENTRIES_TABLE}
-              WHERE session = ? AND kind IN ('assistant', 'tool', 'compact')`,
+              WHERE session = ? AND kind IN ('assistant', 'tool-call', 'tool-result', 'summary')`,
             sessionId,
           )?.maxId ?? 0
           const trailing = all<{ payload: string | null }>(

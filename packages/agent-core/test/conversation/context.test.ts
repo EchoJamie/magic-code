@@ -393,4 +393,25 @@ describe('Context 装配 · blob 引用', () => {
     expect(user).toContain('TAIL_REQUIREMENT_PRESERVE')
     expect(user).not.toContain('截断')
   })
+
+  test('乱序 tool-result 依据 payload.call 精确配对到对应 tool-call', async () => {
+    const records = makeFauxRecords()
+    records.appendEntry({ kind: 'assistant', content: { text: '并发查询' }, at: AT })
+    records.appendEntry({ kind: 'tool-call', content: { text: '' }, payload: { id: 'call-1', name: 'read', args: { path: 'a.ts' } }, at: AT })
+    records.appendEntry({ kind: 'tool-call', content: { text: '' }, payload: { id: 'call-2', name: 'read', args: { path: 'b.ts' } }, at: AT })
+    records.appendEntry({ kind: 'tool-result', content: { text: 'result-for-2' }, payload: { ok: true, output: { text: 'result-for-2' }, call: 'call-2' }, at: AT })
+    records.appendEntry({ kind: 'tool-result', content: { text: 'result-for-1' }, payload: { ok: true, output: { text: 'result-for-1' }, call: 'call-1' }, at: AT })
+
+    const messages = await assembleContext({
+      records,
+      session: SESSION,
+      systemPrompt: SYSTEM_PROMPT,
+    })
+
+    const toolMsgs = messages.filter(m => m.role === 'tool')
+    expect(toolMsgs).toEqual([
+      { role: 'tool', callId: 'call-1', name: 'read', ok: true, output: 'result-for-1' },
+      { role: 'tool', callId: 'call-2', name: 'read', ok: true, output: 'result-for-2' },
+    ])
+  })
 })

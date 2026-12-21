@@ -179,6 +179,8 @@ export function assemble(options: AssembleOptions): Assembly {
       ?? workspaceOf({ ...loaded, config: { ...loaded.config, workspaceRoots: [...savedMeta.workspace] } }, options.cwd, undefined, codingInjection)
     : workspaceOf(loaded, options.cwd, options.explicitWorkspace, codingInjection)
 
+  let chain: AgentSession | undefined
+  let emitGitStateRef: ((force?: boolean) => void) | undefined
   const activeRoots = new Map<SessionId, string | null>()
   const currentActiveRoot = (sid: SessionId | undefined = chain?.session): string | undefined => {
     if (sid !== undefined) {
@@ -195,14 +197,15 @@ export function assemble(options: AssembleOptions): Assembly {
   const handleAfterEmit = (event: KernelEvent): void => {
     if (event.kind === 'tool.call' && gitSensitiveTool?.(event.data.name) === true) execCallIds.add(event.id)
     if (event.kind === 'turn.start' || event.kind === 'turn.end') {
-      emitGitState(false)
+      emitGitStateRef?.(false)
       return
     }
     if (event.kind === 'tool.result' && (execCallIds.delete(event.data.call) || event.data.cwd !== undefined)) {
-      emitGitState(false)
+      emitGitStateRef?.(false)
     }
   }
 
+  let handleHubError: ((error: unknown) => void) | undefined
   const resources = createSharedResources({
     options: {
       ledger: options.ledger,
@@ -220,10 +223,14 @@ export function assemble(options: AssembleOptions): Assembly {
     workspace,
     getActiveRoot: currentActiveRoot,
     savedAgent,
-    onHubError: onHubErrorOf,
+    onHubError: (error) => {
+      if (handleHubError === undefined) throw error
+      handleHubError(error)
+    },
     onAfterEmit: handleAfterEmit,
   })
   const { coding, network, fetch, lifetime, ledger, mcp, mcpTools, projectRules, skills, materials, recordsStore, hub, sink } = resources
+  try {
   gitSensitiveTool = coding.mayAffectGitState
 
   const executionId = options.executionId ?? crypto.randomUUID()
@@ -303,6 +310,7 @@ export function assemble(options: AssembleOptions): Assembly {
     lastGitKey = key
     sink.emit(chain.stamper.stamp('git.state', data))
   }
+  emitGitStateRef = emitGitState
 
   const emitGitStateForConnection = (force = false): void => {
     if (chain === undefined) {
@@ -330,13 +338,11 @@ export function assemble(options: AssembleOptions): Assembly {
     return chain.stamper
   }
 
-  function onHubErrorOf(error: unknown): void {
+  const chains = new Map<SessionId, AgentSession>()
+  handleHubError = (error) => {
     if (chain === undefined) throw error
     sink.emit(chain.stamper.stamp('error', { message: `控制操作失败：${error instanceof Error ? error.message : String(error)}` }))
   }
-
-  let chain: AgentSession | undefined
-  const chains = new Map<SessionId, AgentSession>()
   let pendingWake = false
 
   const modelDomain = createModelDomain({
@@ -632,7 +638,7 @@ export function assemble(options: AssembleOptions): Assembly {
     },
     onInputManage: (command) => {
       if (command.action === 'edit' && command.input.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {
-        void (async () => {
+        return (async () => {
           const materialized = await materializeInputImages(command.input, recordsStore.blobs)
           if (!materialized.ok) {
             const activeSession = conversation.active()
@@ -642,14 +648,13 @@ export function assemble(options: AssembleOptions): Assembly {
           }
           conversation.manage({ ...command, input: materialized.input })
         })()
-        return
       }
       conversation.manage(command)
     },
     onInput: (input) => {
       modelDomain.source.sync()
       if (input.local !== true && input.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {
-        void (async () => {
+        return (async () => {
           const materialized = await materializeInputImages(input, recordsStore.blobs)
           if (!materialized.ok) {
             const activeSession = conversation.active()
@@ -662,14 +667,13 @@ export function assemble(options: AssembleOptions): Assembly {
           }
           conversation.submit(materialized.input)
         })()
-        return
       }
       conversation.submit(input)
     },
     onInterrupt: () => conversation.interrupt(),
     onModelSwitch: (request) => modelDomain.switchModel(request),
     onSession: (command) => conversation.handle(command),
-    onGoal: (command) => { void conversation.goal(command) },
+    onGoal: (command) => conversation.goal(command),
     onHistoryRead: (session) => conversation.readHistory(session),
     onPlanRead: (session, requestId) => conversation.readPlanSnapshot(session, requestId),
     onModelList: () => modelDomain.listModels(),
@@ -913,5 +917,16 @@ export function assemble(options: AssembleOptions): Assembly {
       chain = undefined
       recordsStore.close()
     },
+  }
+  } catch (error) {
+    lifetime.abort()
+    void mcp.shutdown().catch(() => {})
+    if (options.records === undefined) {
+      try { recordsStore.close() } catch { /* ignore cleanup failure */ }
+    }
+    if (options.network === undefined) {
+      try { void network.close().catch(() => {}) } catch { /* ignore cleanup failure */ }
+    }
+    throw error
   }
 }

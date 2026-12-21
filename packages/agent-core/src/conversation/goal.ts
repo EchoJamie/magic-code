@@ -162,7 +162,7 @@ export type GoalGate = {
    * 轮末判决（回到等待输入之前调用）——判「继续」返回判决（调用方据此合成输入续跑）；
    * 判「结束」返回；无 goal 或已暂停/已完成返回 undefined。
    */
-  onTurnSettled(): Promise<GoalVerdict | undefined>
+  onTurnSettled(signal?: AbortSignal): Promise<GoalVerdict | undefined>
 }
 
 export function createGoalGate(deps: {
@@ -177,9 +177,12 @@ export function createGoalGate(deps: {
     return verdicts.slice(-TRAJECTORY_AFTER).map(one => one.reason).join('；')
   }
 
-  async function ask(goal: GoalObject, feedback: string, labels: readonly string[]): Promise<GoalVerdict> {
+  async function ask(goal: GoalObject, feedback: string, labels: readonly string[], signal?: AbortSignal): Promise<GoalVerdict> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+    const onAbort = () => controller.abort(signal?.reason)
+    if (signal?.aborted) controller.abort(signal.reason)
+    else signal?.addEventListener('abort', onAbort, { once: true })
     try {
       const stream = deps.gateway.stream(
         {
@@ -205,7 +208,7 @@ export function createGoalGate(deps: {
         if (event.kind === 'model.delta' && event.data.channel === 'text') answer += event.data.text
       }
       const settled = await stream.result
-      if (controller.signal.aborted || failed || settled.complete !== true) {
+      if (signal?.aborted || controller.signal.aborted || failed || settled.complete !== true) {
         return { at: deps.now(), verdict: 'end', cause: 'needs-you', reason: 'goal 判决器调用失败（本轮按结束处理，如实记录）' }
       }
       const parsed = verdictOf(answer)
@@ -221,6 +224,7 @@ export function createGoalGate(deps: {
       }
     } finally {
       clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
     }
   }
 
@@ -246,7 +250,8 @@ export function createGoalGate(deps: {
       deps.goal.clearGoal(deps.session)
     },
 
-    async onTurnSettled() {
+    async onTurnSettled(signal) {
+      if (signal?.aborted) return undefined
       const goal = deps.goal.getGoal(deps.session)
       if (goal === null || goal.status !== 'active') return undefined
 
@@ -256,9 +261,11 @@ export function createGoalGate(deps: {
       }
 
       const labels = thinLabelsOf(deps.records, deps.session)
-      const verdict = await ask(goal, await feedbackOf(deps.records, deps.session), labels)
-      // 异步判决返回前若已被 /goal pause / /goal stop / 重设目标，绝不覆盖外层状态或续跑。
-      if (!isStillSameActiveGoal()) return undefined
+      const feedback = await feedbackOf(deps.records, deps.session)
+      if (signal?.aborted || !isStillSameActiveGoal()) return undefined
+      const verdict = await ask(goal, feedback, labels, signal)
+      // 异步判决返回前若已被中止 / pause / stop / 重设目标，绝不覆盖外层状态或续跑。
+      if (signal?.aborted || !isStillSameActiveGoal()) return undefined
       deps.goal.appendVerdict(deps.session, verdict)
 
       // 轨迹判——连续 TRAJECTORY_AFTER 次「继续」才做（判决轨迹摘要 vs 目标；仍由判决器判，
@@ -270,8 +277,9 @@ export function createGoalGate(deps: {
             goal,
             `多轮推进判决摘要：${trajectorySummary(trail)}`,
             [...labels, '轨迹判：连续多轮继续——判断是否在原地打转'],
+            signal,
           )
-          if (!isStillSameActiveGoal()) return undefined
+          if (signal?.aborted || !isStillSameActiveGoal()) return undefined
           deps.goal.appendVerdict(deps.session, trajectory)
           if (trajectory.verdict === 'end') {
             if (trajectory.cause === 'done') deps.goal.finishGoal(deps.session, trajectory.at)

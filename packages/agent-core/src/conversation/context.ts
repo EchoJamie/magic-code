@@ -481,10 +481,10 @@ function toolResultPayloadOf(payload: EntryPayload | undefined): ToolResultPaylo
   const source: unknown = payload
   if (!isRecord(source)) return undefined
 
-  const { ok, output } = source
+  const { ok, output, call } = source
   if (typeof ok !== 'boolean' || !isContent(output)) return undefined
 
-  return { ok, output }
+  return { ok, output, ...(typeof call === 'string' && call !== '' ? { call } : {}) }
 }
 
 /**

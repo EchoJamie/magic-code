@@ -669,11 +669,22 @@ describe('错误分档', () => {
     expect(describeModelError(deep)).toContain('ECONNRESET')
   })
 
-  test('中断判定：AbortError 与 abort 措辞', () => {
+  test('中断判定：AbortError 与显式用户/信号 abort 措辞；排除网络中止错误', () => {
     const abort = new Error('This operation was aborted')
     abort.name = 'AbortError'
     expect(isAbortError(abort)).toBe(true)
+    expect(isAbortError(new DOMException('aborted', 'AbortError'))).toBe(true)
     expect(isAbortError(new Error('The user aborted a request.'))).toBe(true)
+    expect(isAbortError(new Error('request aborted by user'))).toBe(true)
+    expect(isAbortError(new Error('signal is aborted without reason'))).toBe(true)
+    expect(isAbortError(new Error('This operation was aborted'))).toBe(true)
+
+    for (const msg of ['ECONNABORTED', 'read ECONNABORTED', 'Connection aborted', 'TLS handshake aborted']) {
+      expect(isAbortError(new Error(msg))).toBe(false)
+    }
+    expect(classifyModelError(new Error('ECONNABORTED'))).toBe('transient')
+    expect(classifyModelError(new Error('read ECONNABORTED'))).toBe('transient')
+    expect(isAbortError(Object.assign(new Error('socket dropped'), { code: 'ECONNABORTED' }))).toBe(false)
     expect(isAbortError(new Error('Rate limit exceeded'))).toBe(false)
     expect(isAbortError(undefined)).toBe(false)
   })

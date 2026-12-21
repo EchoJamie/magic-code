@@ -665,4 +665,65 @@ describe('退避重试 · 与归一的接缝', () => {
 
     expect(parts.map((part) => part.type)).toEqual(['start', 'text-delta', 'text-delta'])
   })
+
+  test('message_start / text-start / reasoning-start 之后收到 overloaded_error 仍可重试且不重复吐块', async () => {
+    let call = 0
+    const rawStart: Part = { type: 'raw', rawValue: { type: 'message_start', message: { id: 'm1' } } }
+    const textStart: Part = { type: 'text-start', id: 't0' }
+    const reasoningStart: Part = { type: 'reasoning-start', id: 'r0' }
+    const streamer: VendorStreamer = () => {
+      call += 1
+      return call === 1
+        ? (async function* (): AsyncGenerator<VendorStreamPart> {
+            yield startPart
+            yield rawStart
+            yield reasoningStart
+            yield textStart
+            yield { type: 'error', error: new Error('overloaded_error: Overloaded') } as Part
+          })()
+        : (async function* (): AsyncGenerator<VendorStreamPart> {
+            yield startPart
+            yield rawStart
+            yield textStart
+            yield textPart('重试成功')
+          })()
+    }
+
+    const parts = await pullAll(
+      withTransientRetry(streamer, { sleep: () => Promise.resolve() })({
+        model: CONFIG.model,
+        messages: [{ role: 'user', content: '嗨' }],
+      }),
+    )
+
+    expect(call).toBe(2)
+    expect(parts.map(p => p.type)).toEqual(['retry', 'start', 'raw', 'text-start', 'text-delta'])
+    expect(parts[4]).toMatchObject({ type: 'text-delta', text: '重试成功' })
+  })
+
+  test('会发出思考增量的 Responses raw 块会立即定局，后续瞬时错误不再重试', async () => {
+    let call = 0
+    const reasoningRaw: Part = {
+      type: 'raw',
+      rawValue: { type: 'response.reasoning_text.delta', delta: '思考片段' },
+    }
+    const streamer: VendorStreamer = () => {
+      call += 1
+      return (async function* (): AsyncGenerator<VendorStreamPart> {
+        yield startPart
+        yield reasoningRaw
+        yield { type: 'error', error: new Error('overloaded_error') } as Part
+      })()
+    }
+
+    const parts = await pullAll(
+      withTransientRetry(streamer, { sleep: () => Promise.resolve() })({
+        model: CONFIG.model,
+        messages: [{ role: 'user', content: '嗨' }],
+      }),
+    )
+
+    expect(call).toBe(1)
+    expect(parts.map(p => p.type)).toEqual(['start', 'raw', 'error'])
+  })
 })

@@ -190,13 +190,14 @@ async function dispose(
   call: InFlightCall,
 ): Promise<CallDisposition> {
   const base = { call: call.call, entry: call.entry, name: call.name }
+  const modelCallId = await modelCallIdOf(runtime, call.entry)
 
   // ① ④ 未答复（含压根没问过）——没批准就谈不上重放
   if (call.decision === null) {
     return {
       ...base,
       action: { kind: 'not-replayed', why: 'unanswered' },
-      resultEntry: closeOut(runtime, call, failure(unansweredText(call))),
+      resultEntry: closeOut(runtime, call, failure(unansweredText(call)), modelCallId),
     }
   }
 
@@ -205,7 +206,7 @@ async function dispose(
     return {
       ...base,
       action: { kind: 'not-replayed', why: 'rejected' },
-      resultEntry: closeOut(runtime, call, failure(rejectedText(call))),
+      resultEntry: closeOut(runtime, call, failure(rejectedText(call)), modelCallId),
     }
   }
 
@@ -213,8 +214,18 @@ async function dispose(
   return {
     ...base,
     action: { kind: 'not-replayed', why: 'unconfirmed' },
-    resultEntry: closeOut(runtime, call, failure(unconfirmedText(call))),
+    resultEntry: closeOut(runtime, call, failure(unconfirmedText(call)), modelCallId),
   }
+}
+
+async function modelCallIdOf(runtime: RecoveryRuntime, entryId: RecordId | null): Promise<string | undefined> {
+  if (entryId === null) return undefined
+  for await (const entry of runtime.records.readEntries(runtime.session, { from: entryId, to: entryId })) {
+    if (entry.id !== entryId || entry.kind !== 'tool-call') continue
+    const id = (entry.payload as { readonly id?: unknown } | undefined)?.id
+    return typeof id === 'string' && id !== '' ? id : undefined
+  }
+  return undefined
 }
 
 /**
@@ -223,13 +234,17 @@ async function dispose(
  * 事件侧只在有链引用时铸（`call` 指回原笔的 `tool.call`）；没有就不编造（契约的价值取向：
  * 静默的哨兵比缺参更坏）——那半笔只补条目。
  */
-function closeOut(runtime: RecoveryRuntime, call: InFlightCall, outcome: ToolOutcome): RecordId {
+function closeOut(runtime: RecoveryRuntime, call: InFlightCall, outcome: ToolOutcome, modelCallId?: string): RecordId {
   const entry = runtime.records.appendEntry({
     kind: 'tool-result',
     // 正文＝**面向模型的那份**（与循环落账同源）
     content: { text: outcome.text },
-    // 载荷＝**记录侧形态**（与该次 `tool.result` 事件的 `output` 同物）
-    payload: { ok: outcome.ok, output: outcome.content },
+    // 载荷＝**记录侧形态**（与该次 `tool.result` 事件的 `output` 同物；带原始调用 id 以便并发后精确配对）
+    payload: {
+      ok: outcome.ok,
+      output: outcome.content,
+      ...(modelCallId === undefined || modelCallId === '' ? {} : { call: modelCallId }),
+    },
     at: runtime.now(),
   })
 

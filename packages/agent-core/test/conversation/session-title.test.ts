@@ -268,4 +268,40 @@ describe('AI 标题 · 竞争与缺省', () => {
     expect(bench.sink.byKind('model.usage').length).toBe(0)
     expect(bench.sink.byKind('model.call.start').length).toBe(1)
   })
+
+  test('listSessions 偶发抛错时不产生未处理拒绝，重置 running 后下一条自然重试', async () => {
+    let calls = 0
+    const stage = makeStage()
+    const dispatch = dispatchGateway(stage, [{ text: '恢复后生成标题' }], [{ text: '第一轮' }, { text: '第二轮' }])
+    const written: string[] = []
+    const records: RecordsService = {
+      ...stage.records,
+      listSessions: async () => {
+        calls += 1
+        if (calls === 1) throw new Error('瞬时读取失败')
+        return [{ id: DEFAULT_TEST_SESSION, at: FIXED_AT, archived: false }]
+      },
+    }
+    const service = createConversationSession({
+      session: DEFAULT_TEST_SESSION,
+      prompt: stage.promptVars,
+      gateway: dispatch.gateway,
+      tools: stage.toolDomain,
+      records,
+      sink: stage.sink,
+      stamper: stage.stamper,
+      now: () => FIXED_AT,
+      setTitle: (_session, title) => { written.push(title) },
+    })
+
+    service.submit({ text: '第一条交代' })
+    await waitUntilIdle(stage.sink)
+    await waitUntil(() => calls >= 1, '首次读取触发并失败')
+    expect(written).toEqual([])
+
+    service.submit({ text: '第二条交代' })
+    await waitUntilIdle(stage.sink)
+    await waitUntil(() => written.length === 1, '第二次重试成功写入')
+    expect(written).toEqual(['恢复后生成标题'])
+  })
 })

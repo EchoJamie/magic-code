@@ -12,7 +12,6 @@
 import type { MagicHome, ModelSwitchRequest } from '@magic/protocol'
 import type { CodingOrInjection } from '../coding-defaults.ts'
 import { socketHandlers, linkOf, type Link, type ManagerToExecutor } from './wire.ts'
-import { createWorkEnvironment } from '../state/work-environment.ts'
 import { runExecutor } from './executor.ts'
 
 export type ExecutorProcessArgs = {
@@ -106,7 +105,6 @@ async function runExecutorProcessInner(argv: readonly string[], coding?: CodingO
 
   const outcome = await runExecutor({
     executionId: args.executionId,
-    network: createWorkEnvironment(environment),
     environment,
     link: link as unknown as Link<ManagerToExecutor>,
     records: store,

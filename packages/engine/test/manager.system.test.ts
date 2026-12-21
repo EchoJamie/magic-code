@@ -1297,4 +1297,126 @@ describe('协作通知路由、/goal 全生命周期与跨端上下文元数据�
     expect(swRes.ok).toBe(true)
     expect(metaLog.some((m) => m.switched === true && m.ctx.origin.nodeId === nodeB.manager.identity.nodeId)).toBe(true)
   })
+
+  test('native.stop 命中协作根时按 collaboration 范围停止全部成员，startMember 失败会回滚 working 状态', async () => {
+    const sb = makeSandbox('collab-native-stop')
+    const rootId = 'collab-root-stop'
+    const workerId = 'collab-worker-stop'
+    const failWorkerId = 'collab-worker-fail'
+    const model = {
+      protocol: 'chat-completions' as const,
+      endpoint: 'https://example.invalid/v1',
+      choice: 'cantrip' as const,
+      provider: 'local',
+      model: 'm-fast',
+    }
+    const seed = createRecordsStore({ dataDir: sb.magic.base, workspace: [sb.ws] })
+    seed.createSession(rootId, 100)
+    seed.createSession(workerId, 101)
+    seed.createSession(failWorkerId, 102)
+    seed.collaboration.ensureCoordinator({ collabId: rootId, sessionId: rootId, model, at: 100 })
+    seed.collaboration.registerWorker({ collabId: rootId, name: 'worker-live', sessionId: workerId, model, at: 101 })
+    seed.collaboration.registerWorker({ collabId: rootId, name: 'worker-fail', sessionId: failWorkerId, model, at: 102 })
+    seed.collaboration.updateMemberState(rootId, { state: 'working', at: 103 })
+    seed.collaboration.updateMemberState(workerId, { state: 'working', at: 103 })
+    seed.collaboration.updateMemberState(failWorkerId, { state: 'waiting', at: 103 })
+    seed.close()
+
+    const controllable = createControllableLauncher({ deferReady: true })
+    const launched: ExecutorSpawn[] = []
+    let failNextWorker = false
+    const launcher: ExecutorLauncher = {
+      spawn(req) {
+        launched.push(req)
+        if (failNextWorker && req.session === failWorkerId) {
+          throw new Error('模拟成员进程启动失败')
+        }
+        return controllable.launcher.spawn(req)
+      },
+    }
+    const paths = runPathsOf(sb.magic, tmpdir())
+    const started = await startManager({ paths, magic: sb.magic, launch: launcher, stopGraceMs: 80, stopKillMs: 80 })
+    if (started.role !== 'manager') throw new Error('startManager failed')
+    const store = createRecordsStore({ dataDir: sb.magic.base, workspace: [sb.ws] })
+    cleanups.push(async () => {
+      started.manager.stop('done')
+      await started.manager.waitUntilExit()
+      store.close()
+      rmSync(paths.dir, { recursive: true, force: true })
+    })
+
+    const coordClient = (await connectManager(paths.socket, { cwd: sb.ws, session: rootId, expectedIdentity: started.manager.identity }))!
+    cleanups.push(() => coordClient.close())
+    const workerClient = (await connectManager(paths.socket, { cwd: sb.ws, session: workerId, expectedIdentity: started.manager.identity }))!
+    cleanups.push(() => workerClient.close())
+
+    coordClient.send({ type: 'input.submit', text: 'start coord', ref: 'c-1' })
+    workerClient.send({ type: 'input.submit', text: 'start worker', ref: 'w-1' })
+    const coordHandle = await waitUntil(() => controllable.spawns.find(h => h.request.session === rootId), 'coord spawned')
+    const workerHandle = await waitUntil(() => controllable.spawns.find(h => h.request.session === workerId), 'worker spawned')
+    coordHandle.emitReady()
+    workerHandle.emitReady()
+
+    const obsSocket = await Bun.connect({ unix: paths.socket, socket: socketHandlers() })
+    const obs = linkOf<NativeResponse>(obsSocket)
+    cleanups.push(() => obs.close())
+    const nativeFrames: NativeResponse[] = []
+    obs.onMessage(frame => nativeFrames.push(frame))
+    obs.send({
+      t: 'hello',
+      role: 'observer',
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: started.manager.identity.source,
+      base: sb.magic.base,
+    })
+    const welcome = await waitUntil(
+      () => nativeFrames.find((f): f is Extract<NativeResponse, { t: 'native.welcome' }> => f.t === 'native.welcome'),
+      'native.welcome',
+    )
+    const proj = await waitUntil(
+      () => nativeFrames.find((f): f is Extract<NativeResponse, { t: 'native.projection' }> =>
+        f.t === 'native.projection' && f.projection.works.some(w => w.session === rootId && w.gen !== null)),
+      'collab work gen',
+    )
+    const collabGen = proj.projection.works.find(w => w.session === rootId)!.gen!
+
+    obs.send({
+      t: 'native.stop',
+      request: 'stop-collab-1',
+      serviceInstance: welcome.identity.serviceInstance,
+      session: rootId,
+      gen: collabGen,
+    })
+
+    // 按 collaboration 范围停止时，worker 也必须收到 bye 并退场（而非只停协调者）
+    await waitUntil(() => workerHandle.received.some(m => m.t === 'bye'), 'worker received bye')
+    await waitUntil(() => coordHandle.received.some(m => m.t === 'bye'), 'coord received bye')
+    workerHandle.emitExit('stopped')
+    coordHandle.emitExit('stopped')
+    const stopped = await waitUntil(
+      () => nativeFrames.find((f): f is Extract<NativeResponse, { t: 'native.stopped' }> =>
+        f.t === 'native.stopped' && f.request === 'stop-collab-1' && f.phase !== 'accepted'),
+      'native.stopped done',
+    )
+    expect(stopped.phase).toBe('done')
+    expect(store.collaboration.getMember(rootId, 'worker-live')?.state).toBe('stopped')
+
+    // startMember 失败回滚：通过 collaboration.input 置为 working 并触发 spawn 抛错
+    failNextWorker = true
+    coordClient.send({
+      type: 'collaboration.input',
+      member: failWorkerId,
+      input: { text: 'wake doomed worker', ref: 'fail-1' },
+    })
+    await waitUntil(
+      () => launched.some(req => req.session === failWorkerId),
+      'doomed worker spawn attempted',
+    )
+    await waitUntil(
+      () => store.collaboration.getMember(rootId, 'worker-fail')?.state === 'stopped',
+      'doomed worker rolled back from working to stopped',
+    )
+    expect(store.collaboration.getMember(rootId, 'worker-fail')?.lastError).toContain('无法启动成员执行者')
+  })
 })

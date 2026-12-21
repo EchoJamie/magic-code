@@ -154,12 +154,24 @@ export function classifyModelError(error: unknown): ModelErrorTier {
  * 中断**不是**模型错误：接缝不发 `model.error`，由结果上的 `aborted` 标记，
  * 处置归主循环（`turn.end` 的 `aborted` 收束方式）。
  */
+const ABORT_MESSAGE_PATTERNS: readonly RegExp[] = [
+  /\b(?:this )?operation (?:was )?aborted\b/i,
+  /\bsignal (?:is |was )?aborted\b/i,
+  /\babort[\s_-]*signal\b/i,
+  /\bthe user aborted\b/i,
+  /\brequest aborted by (?:the )?user\b/i,
+  /\baborted by (?:the )?user\b/i,
+]
+
 export function isAbortError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false
-  const named = error as { name?: unknown; message?: unknown }
+  const named = error as { name?: unknown; message?: unknown; code?: unknown }
   if (named.name === 'AbortError') return true
+  if (named.code === 'ECONNABORTED') return false
   const message = typeof named.message === 'string' ? named.message : ''
-  return /abort(ed)?[\s_-]*(signal|request|error)?/i.test(message) && message.length < 200
+  if (message.length === 0 || message.length >= 200) return false
+  if (/\beconnaborted\b/i.test(message)) return false
+  return ABORT_MESSAGE_PATTERNS.some((pattern) => pattern.test(message))
 }
 
 // —— 脱敏 ——

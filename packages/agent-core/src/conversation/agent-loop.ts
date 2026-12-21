@@ -241,6 +241,11 @@ async function runTurn(
 
       // 被中止——半截流式消息**丢弃**，本轮就此收束
       if (signal.aborted) return close(runtime, 'aborted', false)
+      if ((result as { readonly aborted?: boolean }).aborted === true && !errored) {
+        sink.emit(stamper.stamp('error', { message: '模型流意外中断，未完成本次回复' }))
+        failed = true
+        return close(runtime, 'error', false)
+      }
       if (!errored) break
 
       // **触发：上下文超限**——压一次再重发（不换模型）。压成了才重发。
@@ -390,7 +395,7 @@ async function executeToolCall(
     // 端口承诺「结果，不是异常」（与沙箱同法）；抛了＝工具域违约。
     // 违约路径**编不出** `ToolResult`（链引用无从取得），故就地造落账形态：两样都内联
     const text = `工具调用异常：${describeError(error)}`
-    return { ok: false, text, content: { text } }
+    return { ok: false, text, content: { text }, call: started.call.id }
   }
 }
 

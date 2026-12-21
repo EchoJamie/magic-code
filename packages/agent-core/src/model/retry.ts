@@ -97,10 +97,27 @@ function abortDuringBackoff(): Error {
 /**
  * 不产事件的块——可以攒着、也可在重试时整批丢弃（丢弃＝当作没发生过）。
  *
- * 只列 `start` / `start-step` 两支（归一里它们本来就返回空）。**刻意取窄**：
- * 多攒一个块，就多一分「攒着的块其实有副作用」的风险；宁可少攒。
+ * 仅包含 `normalize.ts` 中不发出任何 `KernelEvent` 的块：
+ * `start` / `start-step` / `text-start` / `reasoning-start`，以及不产生思考增量的 `raw` 元数据块
+ * （排除 Responses 的 `response.reasoning_text.delta`，它在 `normalize.ts` 中会发出 `model.delta`）。
  */
-const HARMLESS_PART_TYPES: ReadonlySet<string> = new Set(['start', 'start-step'])
+const HARMLESS_PART_TYPES: ReadonlySet<string> = new Set([
+  'start',
+  'start-step',
+  'text-start',
+  'reasoning-start',
+])
+
+function isHarmlessPart(part: VendorStreamPart): boolean {
+  if (HARMLESS_PART_TYPES.has(part.type)) return true
+  if (part.type === 'raw') {
+    const raw = part.rawValue
+    if (typeof raw !== 'object' || raw === null) return true
+    const value = raw as { type?: unknown; delta?: unknown }
+    return !(value.type === 'response.reasoning_text.delta' && typeof value.delta === 'string')
+  }
+  return false
+}
 
 /** 值得重试吗——**只有瞬时档**；中断一律不重试（它不是错误，是用户按了停）。 */
 function isWorthRetrying(error: unknown): boolean {
@@ -201,7 +218,7 @@ export function withTransientRetry(
             }
 
             if (!committed) {
-              if (HARMLESS_PART_TYPES.has(part.type)) {
+              if (isHarmlessPart(part)) {
                 held.push(part)
                 continue
               }

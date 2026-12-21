@@ -187,9 +187,17 @@ export function installPlacement(ctx: ManagerContext): void {
 
   function bindEnvironment(executor: Executor, session: string | null): void {
     if (session === null) return
+    const root = workRoot(session)
     environments.delete(executor.executionId)
-    environments.set(workRoot(session), executor.network)
-
+    const previous = environments.get(root)
+    environments.set(root, executor.network)
+    if (previous !== undefined && previous !== executor.network && ![...executors].some(one => one.network === previous)) {
+      const closing = previous.close()
+      closingEnvironments.add(closing)
+      void closing
+        .catch(error => options.log?.(`工作网络连接尚未收妥：${String(error)}`))
+        .finally(() => { closingEnvironments.delete(closing) })
+    }
   }
 
   /** 送一条**命令**——`send` 的那一层皮（读起来仍是「送一条命令」）。 */

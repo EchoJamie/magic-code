@@ -410,4 +410,48 @@ describe('判据 ③ · 两侧配对与半笔（纯函数）', () => {
 
     expect(scan.calls).toEqual([])
   })
+
+  test('并发完成乱序结果按 payload.call 精确配对，仅缺结果的调用报落单', () => {
+    const keyedCall = (id: RecordId, callId: string, command: string): Entry => ({
+      id,
+      kind: 'tool-call',
+      content: { text: '' },
+      payload: { id: callId, name: 'exec', args: { command } },
+      at: T0,
+    })
+    const keyedResult = (id: RecordId, call: string): Entry => ({
+      id,
+      kind: 'tool-result',
+      content: { text: 'ok' },
+      payload: { ok: true, output: { text: 'ok' }, call },
+      at: T0,
+    })
+    const unkeyedResult = (id: RecordId): Entry => ({
+      id,
+      kind: 'tool-result',
+      content: { text: 'legacy' },
+      payload: { ok: true, output: { text: 'legacy' } },
+      at: T0,
+    })
+
+    const outOfOrder = scanForRecovery({
+      session: SESSION,
+      events: [],
+      entries: [keyedCall(1, 'c1', 'ls'), keyedCall(2, 'c2', 'pwd'), keyedResult(3, 'c2')],
+    })
+    expect(outOfOrder.calls.map(c => [c.entry, c.args['command']])).toEqual([[1, 'ls']])
+
+    const mixed = scanForRecovery({
+      session: SESSION,
+      events: [],
+      entries: [
+        keyedCall(1, 'c1', 'a'),
+        keyedCall(2, 'c2', 'b'),
+        keyedCall(3, 'c3', 'c'),
+        keyedResult(4, 'c3'),
+        unkeyedResult(5),
+      ],
+    })
+    expect(mixed.calls.map(c => [c.entry, c.args['command']])).toEqual([[2, 'b']])
+  })
 })

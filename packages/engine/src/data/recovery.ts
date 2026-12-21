@@ -148,42 +148,75 @@ function scanEvents(events: readonly KernelEvent[]): {
 
 type EntrySideCall = {
   readonly entry: RecordId
+  readonly modelCallId?: string
   readonly name: string
   readonly args: Readonly<Record<string, unknown>>
 }
 
 /**
- * 条目侧的落单调用——**第 i 个 `tool-call` 配第 i 个 `tool-result`**（顺序配对，见文件头注），
- * 配不满的那些即落单。
+ * 条目侧的落单调用——优先按 `tool-result.payload.call` 与 `tool-call.payload.id` 精确配对，
+ * 仅对缺 `call` 的旧结果条目回退按出现顺序配对。
  */
 function scanEntries(entries: readonly Entry[]): readonly EntrySideCall[] {
-  const callEntries: Entry[] = []
-  let results = 0
+  const callEntries: { readonly entry: Entry; readonly modelCallId?: string; readonly payload: { name: string; args: Readonly<Record<string, unknown>> } }[] = []
+  const keyedResults = new Map<string, number>()
+  let unkeyedResults = 0
 
   for (const entry of entries) {
-    if (entry.kind === 'tool-call') callEntries.push(entry)
-    else if (entry.kind === 'tool-result') results += 1
+    if (entry.kind === 'tool-call') {
+      const payload = callPayloadOf(entry)
+      if (payload === undefined) continue // 形态不符＝不是本域能认的调用（写入侧硬闸下不该出现）
+      callEntries.push({
+        entry,
+        ...(payload.id === undefined ? {} : { modelCallId: payload.id }),
+        payload: { name: payload.name, args: payload.args },
+      })
+    } else if (entry.kind === 'tool-result') {
+      const callKey = resultCallOf(entry)
+      if (callKey !== undefined) keyedResults.set(callKey, (keyedResults.get(callKey) ?? 0) + 1)
+      else unkeyedResults += 1
+    }
   }
 
-  const dangling: EntrySideCall[] = []
-  for (const entry of callEntries.slice(results)) {
-    const payload = callPayloadOf(entry)
-    if (payload === undefined) continue // 形态不符＝不是本域能认的调用（写入侧硬闸下不该出现）
-    dangling.push({ entry: entry.id, ...payload })
+  const remaining: typeof callEntries = []
+  for (const item of callEntries) {
+    const count = item.modelCallId === undefined ? 0 : (keyedResults.get(item.modelCallId) ?? 0)
+    if (count > 0) {
+      keyedResults.set(item.modelCallId!, count - 1)
+      continue
+    }
+    remaining.push(item)
   }
 
-  return dangling
+  return remaining.slice(unkeyedResults).map(item => ({
+    entry: item.entry.id,
+    ...(item.modelCallId === undefined ? {} : { modelCallId: item.modelCallId }),
+    ...item.payload,
+  }))
 }
 
 /** 拿 `tool-call` 条目的载荷——形态不符给 `undefined`（本包写入侧已硬闸，此处只作防御）。 */
-function callPayloadOf(entry: Entry): { name: string; args: Readonly<Record<string, unknown>> } | undefined {
+function callPayloadOf(entry: Entry): { id?: string; name: string; args: Readonly<Record<string, unknown>> } | undefined {
   const payload: unknown = entry.payload
   if (typeof payload !== 'object' || payload === null) return undefined
 
-  const { name, args } = payload as { name?: unknown; args?: unknown }
+  const { id, name, args } = payload as { id?: unknown; name?: unknown; args?: unknown }
   if (typeof name !== 'string' || typeof args !== 'object' || args === null) return undefined
 
-  return { name, args: args as Readonly<Record<string, unknown>> }
+  return {
+    ...(typeof id === 'string' && id !== '' ? { id } : {}),
+    name,
+    args: args as Readonly<Record<string, unknown>>,
+  }
+}
+
+/** 拿 `tool-result` 条目载荷中的模型调用 ID（缺省＝旧记录，回退位置配对）。 */
+function resultCallOf(entry: Entry): string | undefined {
+  const payload: unknown = entry.payload
+  if (typeof payload !== 'object' || payload === null) return undefined
+
+  const call = (payload as { call?: unknown }).call
+  return typeof call === 'string' && call !== '' ? call : undefined
 }
 
 // ══ 合并：一条在途调用一行 ══════════════════════════════════════════════

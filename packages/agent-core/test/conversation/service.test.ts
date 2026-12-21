@@ -251,6 +251,173 @@ describe('ConversationService · 兜底', () => {
   })
 })
 
+describe('ConversationService · inserts 排空、compact 与队列合并边界', () => {
+  test('tool halt 后到达的 insert 仍会被 drain 消费，且 compact 不会死锁', async () => {
+    let releaseTool!: () => void
+    const toolGate = new Promise<void>(resolve => { releaseTool = resolve })
+    const stage = makeStage({
+      turns: [
+        { toolCalls: [{ name: 'exec', args: { command: 'pause' } }] },
+        { text: '已处理插队输入' },
+        { text: '压缩摘要' },
+      ],
+      handlers: {
+        exec: async () => {
+          await toolGate
+          return { ok: true, output: 'halted', halt: true }
+        },
+      },
+    })
+    const service = createConversationSession(depsOf(stage))
+
+    service.submit({ text: '首轮', ref: 'first' })
+    await waitFor(() => stage.tools.calls.length === 1 ? true : undefined, '工具已进入执行')
+
+    service.submit({ text: '插队补充', ref: 'ins-1', insert: true })
+    const ac = new AbortController()
+    let started = false
+    const compactPromise = service.compact({ requestId: 'cmp-1' }, ac.signal, () => { started = true })
+
+    releaseTool()
+    const compactState = await compactPromise
+    await waitUntilIdle(stage.sink)
+
+    expect(stage.records.entries.filter(e => e.kind === 'user').map(e => e.content)).toEqual([
+      { text: '首轮' },
+      { text: '插队补充' },
+    ])
+    expect(started || compactState.state === 'no-material' || compactState.state === 'completed').toBe(true)
+    expect(compactState.state).not.toBe('failed')
+    expect(service.busy()).toBe(false)
+  })
+
+  test('mergedExtras 合并前重读账本最新内容：保留编辑后的正文，且改成非纯文本后不再并入', async () => {
+    let releaseTool!: () => void
+    const toolGate = new Promise<void>(resolve => { releaseTool = resolve })
+    const stage = makeStage({
+      turns: [
+        { toolCalls: [{ name: 'exec', args: { command: 'hold' } }] },
+        { text: '第一轮收束' },
+        { text: '处理合并' },
+        { text: '处理单独一条' },
+      ],
+      handlers: {
+        exec: async () => {
+          await toolGate
+          return { ok: true, output: 'ok' }
+        },
+      },
+    })
+    const service = createConversationSession(depsOf(stage))
+
+    service.submit({ text: '初始', ref: 'r0' })
+    await waitFor(() => stage.tools.calls.length === 1 ? true : undefined, '首轮工具执行中')
+
+    service.submit({ text: 'head', ref: 'r1' })
+    service.submit({ text: 'old-extra', ref: 'r2' })
+    service.submit({ text: 'was-mergeable', ref: 'r3' })
+
+    const r2 = stage.records.inputs.get('r2')!
+    stage.records.inputs.edit('r2', r2.revision, { text: 'edited-extra' })
+    const r3 = stage.records.inputs.get('r3')!
+    stage.records.inputs.edit('r3', r3.revision, { text: 'now-notice', notice: true })
+
+    releaseTool()
+    await waitUntilIdle(stage.sink)
+
+    const users = stage.records.entries.filter(e => e.kind === 'user').map(e => ('text' in e.content ? e.content.text : ''))
+    expect(users).toEqual(['初始', 'head\n\nedited-extra', 'now-notice'])
+  })
+
+  test('mergedExtras 已附加后遇到模型报错或中止时，不再回队也不被误标为未执行', async () => {
+    let releaseTool!: () => void
+    const toolGate = new Promise<void>(resolve => { releaseTool = resolve })
+    const stage = makeStage({
+      turns: [
+        { toolCalls: [{ name: 'exec', args: { command: 'hold' } }] },
+        { text: '第一轮结束' },
+        { error: { tier: 'terminal', message: '模型出错' } },
+      ],
+      handlers: {
+        exec: async () => {
+          await toolGate
+          return { ok: true, output: 'ok' }
+        },
+      },
+    })
+    const service = createConversationSession(depsOf(stage))
+
+    service.submit({ text: '开场', ref: 'r0' })
+    await waitFor(() => stage.tools.calls.length === 1 ? true : undefined, '首轮工具执行中')
+    service.submit({ text: 'head', ref: 'r1' })
+    service.submit({ text: 'extra', ref: 'r2' })
+
+    releaseTool()
+    await waitUntilIdle(stage.sink)
+
+    expect(stage.records.inputs.get('r2')?.state).toBe('consumed')
+    const r2Failures = stage.sink.byKind('input.settled').filter(e => e.data.ref === 'r2' && e.data.ok === false)
+    expect(r2Failures).toHaveLength(0)
+  })
+
+  test('mergedExtras 首条在落账前被拒绝时，后续合并行放回队首继续执行', async () => {
+    let releaseTool!: () => void
+    const toolGate = new Promise<void>(resolve => { releaseTool = resolve })
+    let refuseNextHead = false
+    const stage = makeStage({
+      turns: [
+        { toolCalls: [{ name: 'exec', args: { command: 'hold' } }] },
+        { text: '首轮完成' },
+        { text: '后续行完成' },
+      ],
+      handlers: {
+        exec: async () => {
+          await toolGate
+          return { ok: true, output: 'ok' }
+        },
+      },
+    })
+    const service = createConversationSession(depsOf(stage, {
+      collaboration: {
+        context: async () => undefined,
+        consume: async () => false,
+        requested: () => {},
+        admit: () => {
+          if (refuseNextHead) {
+            refuseNextHead = false
+            return '暂不准入首条'
+          }
+          return undefined
+        },
+      },
+    }))
+
+    service.submit({ text: '开场', ref: 'r0' })
+    await waitFor(() => stage.tools.calls.length === 1 ? true : undefined, '首轮工具执行中')
+    service.submit({ text: 'head', ref: 'r1' })
+    service.submit({ text: 'extra', ref: 'r2' })
+    await waitFor(() => stage.records.inputs.get('r2')?.state === 'pending' ? true : undefined, '两条已排队')
+    // 跳过 r0 第二轮收束时的 admit 检查：仅在 r1 的 prepareInput 阶段触发一次拒绝。
+    const origGet = stage.records.inputs.get
+    stage.records.inputs.get = (ref: string) => {
+      if (ref === 'r1') refuseNextHead = true
+      const row = origGet(ref)
+      return row
+    }
+
+    releaseTool()
+    await waitUntilIdle(stage.sink)
+    stage.records.inputs.get = origGet
+
+    expect(stage.records.inputs.get('r1')?.state).toBe('failed')
+    expect(stage.records.inputs.get('r2')?.state).toBe('included')
+    expect(stage.records.entries.filter(e => e.kind === 'user').map(e => ('text' in e.content ? e.content.text : ''))).toEqual([
+      '开场',
+      'extra',
+    ])
+  })
+})
+
 /** 记录桩：写入即炸——验内核自身异常的就近兜底（库坏掉时不许静默）。 */
 function brokenRecords(base: FauxRecords): RecordsService {
   return {

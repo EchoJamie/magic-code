@@ -86,6 +86,8 @@ describe('崩溃现场接续：装载、恢复与轮号延续', () => {
           'tool-call',
           'tool-result',
         ])
+        const toolResultRow = raw.entries.find((row) => row.session === session && row.kind === 'tool-result')
+        expect(JSON.parse(toolResultRow?.payload ?? '{}')).toMatchObject({ ok: false, call: 'call-fixture-1' })
         expect(raw.events.filter((row) => row.kind === 'tool.result')).toHaveLength(1)
       } finally {
         raw.close()

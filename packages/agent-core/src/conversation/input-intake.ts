@@ -7,6 +7,7 @@ import type {
   InputRef,
   InputRefEntry,
   RecordId,
+  TurnId,
   UserInput,
 } from '@magic/protocol'
 import { pendingViews } from '@magic/protocol'
@@ -57,12 +58,22 @@ export async function prepareInput(
 
   signal?.throwIfAborted()
   let acceptedEntry: RecordId | undefined
+  let allocatedTurn: TurnId | undefined
+  const releaseTurn = (status: 'aborted' | 'failed'): void => {
+    if (allocatedTurn === undefined) return
+    const turn = allocatedTurn
+    allocatedTurn = undefined
+    runtime.turn = undefined
+    try { runtime.records.endTurn(turn, status, runtime.now()) } catch { /* ignore when ledger write already failed */ }
+  }
   try {
     if (input !== undefined) {
       const refusal = runtime.collaboration?.admit()
       if (refusal !== undefined) { refuse(runtime, input, refusal); return undefined }
-      const allocatedTurn = runtime.turn === undefined
-      runtime.turn ??= runtime.nextTurnId()
+      if (runtime.turn === undefined) {
+        allocatedTurn = runtime.nextTurnId()
+        runtime.turn = allocatedTurn
+      }
       const entryId = await appendUserEntry(entryLogOf(runtime), input.text, {
         ...(input.ref === undefined ? {} : {ref:input.ref, revision:stored!.revision}),
         admit: () => runtime.collaboration?.admit(),
@@ -71,9 +82,18 @@ export async function prepareInput(
         ...(input.background === undefined ? {} : { background: input.background }),
       })
       if (entryId === undefined) {
+        releaseTurn('aborted')
         const latest = input.ref === undefined ? undefined : runtime.records.inputs.get(input.ref)
-        return latest?.state === 'pending' && latest.revision !== stored?.revision
-          ? prepareInput(runtime, latest.input, accepted, signal) : undefined
+        if (latest?.state === 'pending' && latest.revision !== stored?.revision) {
+          const tail = input.mergedRefs !== undefined && stored !== undefined && input.text.startsWith(`${stored.input.text}\n\n`)
+            ? input.text.slice(stored.input.text.length)
+            : undefined
+          const retryInput: UserInput = tail !== undefined && input.mergedRefs !== undefined
+            ? { ...latest.input, text: `${latest.input.text}${tail}`, mergedRefs: input.mergedRefs }
+            : latest.input
+          return prepareInput(runtime, retryInput, accepted, signal)
+        }
+        return undefined
       }
       acceptedEntry = entryId
       runtime.sink.emit(runtime.stamper.stamp('message.user', {
@@ -85,16 +105,17 @@ export async function prepareInput(
       // **共同约束的发布要真等**：`userInput` 经帧的写现在返回 Promise——
       // 失败在这里上抛，走 refuse（回执 ok:false）与 error 事件。输入此刻已被消费
       // （`inputs.fail` 对 consumed 是空操作），条目照旧保留（如实保留已落账原文）；
-      // 但要把刚占的轮号还回去——脏 `runtime.turn` 会让下一个交代挂在一条从没跑过的轮上。
+      // 但要把本次新分配的轮号收尾归还——脏 `runtime.turn` 会让下一个交代挂在一条从没跑过的轮上。
       try { await accepted?.(entryId) }
       catch (error) {
-        if (allocatedTurn) runtime.turn = undefined
+        releaseTurn(signal?.aborted ? 'aborted' : 'failed')
         refuse(runtime, input, `输入已保存，但共同补充未能发布（${messageOf(error)}）；未继续执行，原稿保留`)
         reportError(runtime, error)
         return undefined
       }
     }
   } catch (error) {
+    releaseTurn(signal?.aborted ? 'aborted' : 'failed')
     // 落账失败＝同样**没进会话**——配对一次 false（不给的话，给了 ref 的那一份草稿
     // 就永远等不到终态）
     refuse(runtime, input, `这一条没能记下来（${messageOf(error)}）——请重新发送`)

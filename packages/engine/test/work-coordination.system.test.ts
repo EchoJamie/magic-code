@@ -322,7 +322,20 @@ describe('会话首条选模型、宿主重开、路由竞态与 v10→v11 迁�
             const [managerLink, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
             const abort = new AbortController()
             const exits: ((r: string) => void)[] = []
-            void runExecutor({ ...request, link: agentLink, signal: abort.signal }).then(() => {
+            void runExecutor({
+              executionId: request.executionId,
+              environment: request.environment,
+              records: request.records,
+              ledger: request.ledger,
+              session: request.session,
+              cwd: request.cwd,
+              magic: request.magic,
+              ...(request.explicitWorkspace === undefined ? {} : { explicitWorkspace: request.explicitWorkspace }),
+              ...(request.switch === undefined ? {} : { switch: request.switch }),
+              ...(request.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: request.activeWorktreeRoot }),
+              link: agentLink,
+              signal: abort.signal,
+            }).then(() => {
               for (const cb of exits) cb('done')
             })
             return { link: managerLink, onExit: (cb) => exits.push(cb), cancel: () => abort.abort() }

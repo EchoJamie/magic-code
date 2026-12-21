@@ -553,7 +553,28 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       return { ok: true, path: res.worktree.path }
     },
     memberRun: session => lateHooks.rows().find(r => r.session === session),
-    start: member => { void lateHooks.startMember(member).catch(error => options.log?.(`启动成员失败：${String(error)}`)) },
+    hasLiveRun: session => {
+      for (const one of executors) {
+        if (one.run.ended === undefined && one.run.session === session) return true
+      }
+      return false
+    },
+    start: member => {
+      void lateHooks.startMember(member).catch(error => {
+        const reason = error instanceof Error ? error.message : String(error)
+        options.log?.(`启动成员失败：${reason}`)
+        if (state.flags.storeClosed) return
+        const found = store.collaboration.collabForSession(member.sessionId)
+        if (found !== undefined && found.self.state === 'working') {
+          store.collaboration.updateMemberState(member.sessionId, {
+            state: found.self.name === 'coordinator' ? 'waiting' : 'stopped',
+            at: now(),
+            lastError: reason,
+          })
+          collaboration.changed()
+        }
+      })
+    },
     wake: session => {
       if (sessions.isArchived(session)) return
       const live = lateHooks.liveOf(session)
@@ -1075,7 +1096,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       report(phase, note)
       if (phase !== 'accepted') ctx.stopReports.delete(id)
     })
-    ctx.stopRun({ id }, session, 'run')
+    const scope = store.collaboration.collabForSession(session) !== undefined ? 'collaboration' : 'run'
+    ctx.stopRun({ id }, session, scope)
   }
 
   const nativeRemote: NativeRemoteRouter = {

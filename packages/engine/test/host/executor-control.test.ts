@@ -112,3 +112,81 @@ test('同 gen 不同 executor 实例的 cmd 队列互相隔离，exited / retire
   control.ready(third.executor)
   expect(third.sent).toHaveLength(0)
 })
+
+test('ready 前 sendToExecutor 放行 bye 帧以立即取消装配，ended 后不再发送', () => {
+  const { executor, sent } = fakeExecutor(false)
+  sendToExecutor(executor, { t: 'bye', why: '成员启动超时' })
+  expect(sent).toEqual([{ t: 'bye', why: '成员启动超时' }])
+
+  executor.run.ended = { at: 2, why: '已退出', kind: 'aborted' }
+  sendToExecutor(executor, { t: 'bye', why: '重复停止' })
+  expect(sent).toHaveLength(1)
+})
+
+test('ready 前 settings/diagnostics 请求按执行者排队，ready 后按序补发，exited/retire 就地拒绝', async () => {
+  const first = fakeExecutor(false)
+  const second = fakeExecutor(false)
+  const control = createExecutorControl(() => {})
+
+  const diag = control.settings(first.executor, undefined, false, { debugMode: true, logLevel: 'debug' })
+  const inspect = control.settings(first.executor, undefined, true)
+  const sync = control.settings(first.executor)
+  const reconnect = control.settings(first.executor, 'srv-a')
+  const secondSync = control.settings(second.executor)
+
+  expect(first.sent).toHaveLength(0)
+  expect(second.sent).toHaveLength(0)
+
+  // second 退出不误伤同 gen 的 first 队列
+  control.retire(second.executor, '预热让位')
+  await expect(secondSync).rejects.toThrow('设置受理未确认')
+
+  first.executor.run.ready = true
+  control.ready(first.executor)
+  expect(first.sent.map(m => m.t)).toEqual([
+    'diagnostics.sync',
+    'settings.inspect',
+    'settings.sync',
+    'settings.reconnect',
+  ])
+  for (const msg of first.sent) {
+    const req = (msg as { readonly request: string }).request
+    control.synced(first.executor, { t: 'settings.synced', request: req, note: `ok:${msg.t}`, mcp: [] })
+  }
+  await expect(diag).resolves.toBe('ok:diagnostics.sync')
+  await expect(inspect).resolves.toBe('ok:settings.inspect')
+  await expect(sync).resolves.toBe('ok:settings.sync')
+  await expect(reconnect).resolves.toBe('ok:settings.reconnect')
+
+  const third = fakeExecutor(false)
+  const pendingThird = control.settings(third.executor, undefined, false, { debugMode: false, logLevel: 'info' })
+  control.exited(third.executor)
+  await expect(pendingThird).rejects.toThrow('设置受理未确认')
+})
+
+test('排队期撤销 compact 清除内部登记，tidyMemory 支持就绪前 abort 与 ready 补发前剔除', async () => {
+  const { executor, sent } = fakeExecutor(false)
+  const control = createExecutorControl(() => {})
+
+  const compactAbort = new AbortController()
+  const compactPromise = control.compact(executor, { requestId: 'c-abort' }, compactAbort.signal, () => {
+    throw new Error('已撤销的压缩不应触发 started')
+  })
+  compactAbort.abort()
+  await expect(compactPromise).resolves.toMatchObject({ requestId: 'c-abort', state: 'cancelled' })
+  // 迟到回执与 started 都不应命中已撤销登记
+  control.compactStarted(executor, 'c-abort')
+  control.compactResult(executor, 'c-abort', { requestId: 'c-abort', state: 'completed' } as never)
+
+  const tidyAbort = new AbortController()
+  const tidyPromise = control.tidyMemory(executor, { requestId: 't-abort', focus: 'notes' }, tidyAbort.signal)
+  tidyAbort.abort()
+  await expect(tidyPromise).rejects.toThrow('本次笔记整理中断')
+
+  const liveTidy = control.tidyMemory(executor, { requestId: 't-live' }, new AbortController().signal)
+  executor.run.ready = true
+  control.ready(executor)
+  expect(sent).toEqual([{ t: 'memory.tidy', request: { requestId: 't-live' } }])
+  control.tidyResult(executor, 't-live', { requestId: 't-live', state: 'completed' })
+  await expect(liveTidy).resolves.toEqual({ requestId: 't-live', state: 'completed' })
+})

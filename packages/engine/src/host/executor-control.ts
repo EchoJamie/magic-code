@@ -41,6 +41,7 @@ export type Executor = {
  * ready 前的快照＝空水位（fresh 执行器还没消费任何东西），与 bind 的时序语义一致；
  * 重绑到运行中的执行器时它已 ready，不走这条例外。
  * `worktree.reply` 同理：执行者 `assembly.boot()` 在 `ready` 之前会发 `reconcile` 仲裁请求，需放行回执以免启动死锁。
+ * `bye` 同理：启动超时与主动停止必须在 `ready` 前直达执行者，立即取消装配而不拖到强杀。
  * 发送失败（通道拒收）按帧类分计：wake 用 `wake.write-fail`，其余 `send.write-fail`。
  */
 /**
@@ -51,7 +52,7 @@ const pendingCommands = new WeakMap<Executor, ManagerToExecutor[]>()
 
 export function sendToExecutor(executor: Executor, message: ManagerToExecutor): void {
   if (executor.run.ended !== undefined) return
-  if (!executor.run.ready && message.t !== 'snapshot' && message.t !== 'worktree.reply') {
+  if (!executor.run.ready && message.t !== 'snapshot' && message.t !== 'worktree.reply' && message.t !== 'bye') {
     // **普通命令帧按执行者排队**：无账本的命令（history.read / git.refresh 等）
     // ready 前送达不再静默丢弃——ready 时刻原序补发；执行者退出/收代时清空。
     if (message.t === 'cmd') {
@@ -84,6 +85,8 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
   const readyWaiters = new Map<number, { resolve: () => void; reject: (reason: Error) => void; timer: ReturnType<typeof setTimeout> }>()
   const executorSettings = new WeakMap<Executor, readonly McpCatalogRow[]>()
   const settingsReplies = new Map<string, { executor: Executor; resolve: (note: string) => void; reject: (error: Error) => void }>()
+  /** ready 前到达的设置/诊断请求按执行者对象隔离排队，ready 时刻原序补发，退出/收代就地拒绝。 */
+  const pendingSettings = new WeakMap<Executor, { request: string; message: ManagerToExecutor }[]>()
 
   /** 执行者退出/收代：ready 前排队的请求**就地落定**，队列条目清掉——不再悬挂、不再累积。 */
   function dropQueuedPreReady(executor: Executor, note: string): void {
@@ -103,14 +106,35 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
         if (pending?.executor === executor) { tidies.delete(item.request.requestId); pending.reject(new Error(`${note}，本次笔记整理中断`)) }
       }
     }
+    const queuedSettings = pendingSettings.get(executor)
+    if (queuedSettings !== undefined) {
+      pendingSettings.delete(executor)
+      for (const item of queuedSettings) {
+        const pending = settingsReplies.get(item.request)
+        if (pending?.executor === executor) {
+          settingsReplies.delete(item.request)
+          pending.reject(new Error(`${note}，设置受理未确认；请重新读取`))
+        }
+      }
+    }
     pendingConfigures.delete(executor.gen)
     pendingCommands.delete(executor)
   }
   function settingsToExecutor(executor: Executor, server?: string, inspect = false, diagnostics?: Diagnostics): Promise<string> {
     return new Promise((resolve, reject) => {
+      if (executor.run.ended !== undefined) {
+        reject(new Error('执行实例已结束，设置受理未确认；请重新读取'))
+        return
+      }
       const request = crypto.randomUUID()
       const timeout = setTimeout(() => {
         settingsReplies.delete(request)
+        const queue = pendingSettings.get(executor)
+        if (queue !== undefined) {
+          const at = queue.findIndex(item => item.request === request)
+          if (at >= 0) queue.splice(at, 1)
+          if (queue.length === 0) pendingSettings.delete(executor)
+        }
         reject(new Error('执行者未确认设置受理，请重新读取当前事实'))
       }, diagnostics ? 5_000 : 30_000)
       settingsReplies.set(request, {
@@ -125,6 +149,15 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
           : server === undefined
             ? { t: 'settings.sync', request }
             : { t: 'settings.reconnect', request, server }
+      if (!executor.run.ready) {
+        let queue = pendingSettings.get(executor)
+        if (queue === undefined) {
+          queue = []
+          pendingSettings.set(executor, queue)
+        }
+        queue.push({ request, message })
+        return
+      }
       sendToExecutor(executor, message)
     })
   }
@@ -161,7 +194,10 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
             queue.splice(at, 1)
             if (queue.length === 0) pendingCompacts.delete(executor.gen)
             const pending = compactions.get(request.requestId)
-            if (pending?.executor === executor) pending.resolve({ requestId: request.requestId, state: 'cancelled', reason: '执行者就绪前撤销' })
+            if (pending?.executor === executor) {
+              compactions.delete(request.requestId)
+              pending.resolve({ requestId: request.requestId, state: 'cancelled', reason: '执行者就绪前撤销' })
+            }
             return
           }
           sendToExecutor(executor, { t: 'compact.cancel', requestId: request.requestId })
@@ -187,7 +223,25 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
     tidyMemory(executor: Executor, request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<import('@magic/protocol').EventDataOf['memory.tidy.state']> {
       signal.throwIfAborted()
       return new Promise((resolve, reject) => {
-        tidies.set(request.requestId, { executor, resolve, reject })
+        const abort = () => {
+          const queue = pendingTidies.get(executor.gen)
+          const at = queue?.findIndex(item => item.request.requestId === request.requestId) ?? -1
+          if (queue !== undefined && at >= 0) {
+            queue.splice(at, 1)
+            if (queue.length === 0) pendingTidies.delete(executor.gen)
+            const pending = tidies.get(request.requestId)
+            if (pending?.executor === executor) {
+              tidies.delete(request.requestId)
+              pending.reject(new Error('执行者就绪前撤销，本次笔记整理中断'))
+            }
+          }
+        }
+        tidies.set(request.requestId, {
+          executor,
+          resolve: state => { signal.removeEventListener('abort', abort); resolve(state) },
+          reject: error => { signal.removeEventListener('abort', abort); reject(error) },
+        })
+        signal.addEventListener('abort', abort, { once: true })
         if (!executor.run.ready) {
           const queue = pendingTidies.get(executor.gen) ?? []
           queue.push({ request, signal })
@@ -239,7 +293,14 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
       if (queued !== undefined) {
         pendingCompacts.delete(executor.gen)
         for (const item of queued) {
-          if (item.signal.aborted) continue
+          if (item.signal.aborted) {
+            const pending = compactions.get(item.request.requestId)
+            if (pending?.executor === executor) {
+              compactions.delete(item.request.requestId)
+              pending.resolve({ requestId: item.request.requestId, state: 'cancelled', reason: '执行者就绪前撤销' })
+            }
+            continue
+          }
           sendToExecutor(executor, { t: 'compact', request: item.request })
         }
       }
@@ -252,8 +313,23 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
       if (queuedTidies !== undefined) {
         pendingTidies.delete(executor.gen)
         for (const item of queuedTidies) {
-          if (item.signal.aborted) continue
+          if (item.signal.aborted) {
+            const pending = tidies.get(item.request.requestId)
+            if (pending?.executor === executor) {
+              tidies.delete(item.request.requestId)
+              pending.reject(new Error('执行者就绪前撤销，本次笔记整理中断'))
+            }
+            continue
+          }
           sendToExecutor(executor, { t: 'memory.tidy', request: item.request })
+        }
+      }
+      const queuedSettings = pendingSettings.get(executor)
+      if (queuedSettings !== undefined) {
+        pendingSettings.delete(executor)
+        for (const item of queuedSettings) {
+          if (settingsReplies.get(item.request)?.executor !== executor) continue
+          sendToExecutor(executor, item.message)
         }
       }
       // **普通命令帧补发**：ready 位已落，排队中的无账本命令原序放行。

@@ -136,12 +136,13 @@ export function createSessionTitleService(deps: {
   }
 
   async function attempt(text: string): Promise<void> {
-    // 触发时的权威判定：已命名（重启后读到存值）＝这件事早做过了
-    if (await storedTitle() !== undefined) { generated = true; return }
-
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
+      // 触发时的权威判定：已命名（重启后读到存值）＝这件事早做过了
+      if (await storedTitle() !== undefined) { generated = true; return }
+
+      const controller = new AbortController()
+      timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
       const stream = deps.gateway.stream(
         {
           messages: [
@@ -175,7 +176,7 @@ export function createSessionTitleService(deps: {
     } catch {
       // 失败静默——不写、不上屏、不进用量；派生摘要路径照旧兜底
     } finally {
-      clearTimeout(timer)
+      if (timer !== undefined) clearTimeout(timer)
       running = false
     }
   }

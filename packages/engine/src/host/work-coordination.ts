@@ -39,6 +39,8 @@ export type ManagedCollaborationHost = {
     readonly branch: string
   }) => Promise<{ readonly ok: true; readonly path: string } | { readonly ok: false; readonly reason: string }>
   readonly memberRun: (session: SessionId) => RunRow | undefined
+  /** 判断该会话当前是否有尚未结束的活执行者（区别于 lastRuns 中的历史行）。 */
+  readonly hasLiveRun?: (session: SessionId) => boolean
   readonly start: (member: CollabMember) => void
   readonly wake: (session: SessionId) => void
   readonly input: (session: SessionId, input: UserInput) => void
@@ -160,12 +162,19 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
     }
   }
 
+  function isMemberLive(session: SessionId): boolean {
+    if (host.hasLiveRun !== undefined) return host.hasLiveRun(session)
+    const run = host.memberRun(session)
+    return run !== undefined && (run.state === 'running' || run.state === 'waiting' || run.state === 'stopping')
+  }
+
   return {
     async request(actorSession: SessionId, req: WorkCoordinationRequest): Promise<WorkCoordinationReply> {
       if (closing || !host.accepting()) {
         return { ok: false, reason: '后台服务正在退出' }
       }
-      if (store.isSessionArchived(actorSession)) {
+      const workRoot = records.collabForSession(actorSession)?.collabId ?? actorSession
+      if (store.isSessionArchived(workRoot)) {
         return { ok: false, reason: '会话已归档' }
       }
       try {
@@ -182,7 +191,9 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
       if (cmd.type === 'collaboration.read') {
         return view(session, cmd.member)
       }
-      if (store.isSessionArchived(session)) {
+      const found = records.collabForSession(session)
+      const workRoot = found?.collabId ?? session
+      if (store.isSessionArchived(workRoot)) {
         throw new Error('会话已归档，请先恢复')
       }
       if (closing || !host.accepting()) {
@@ -190,7 +201,6 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
       }
 
       const at = now()
-      const found = records.collabForSession(session)
 
       switch (cmd.type) {
         case 'collaboration.input': {
@@ -292,7 +302,7 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
       const found = records.collabForSession(session)
       if (found === undefined) return
       const at = now()
-      const nextState = host.memberRun(session) !== undefined ? 'waiting' : 'stopped'
+      const nextState = isMemberLive(session) ? 'waiting' : 'stopped'
       records.updateMemberState(session, { state: nextState, at, lastError: reason })
       if (found.self.name !== 'coordinator') {
         host.notify(session, 'failed', `${session}@${at}`, reason, { session })
@@ -339,7 +349,7 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
       for (const summary of allSessions) {
         const found = records.collabForSession(summary.id)
         if (found === undefined || found.self.state !== 'working') continue
-        if (host.memberRun(summary.id) !== undefined) continue
+        if (isMemberLive(summary.id)) continue
         if (found.self.name === 'coordinator') {
           records.updateMemberState(summary.id, { state: 'waiting', at, lastError: null })
         } else {
