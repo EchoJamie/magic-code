@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -18,6 +18,7 @@ import {
   terminalConnection,
   terminalOptions,
 } from '../src/run/terminal.ts'
+import { sweepStaleTempDirs } from './tmp.ts'
 
 const NODE_A = '1'.repeat(64)
 const NODE_B = '2'.repeat(64)
@@ -368,6 +369,45 @@ describe('CLI 层 1：terminalOptions 与 terminalConnection 消费契约', () =
       expect(localSent).toEqual([{ type: 'session.list' }])
     } finally {
       rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('sweepStaleTempDirs 清扫无活宿主的过期临时目录，保留新鲜目录与存活宿主所在目录', () => {
+    const base = mkdtempSync(join(tmpdir(), 'magic-sweep-unit-'))
+    const oldDate = new Date(Date.now() - 48 * 60 * 60 * 1000)
+    try {
+      const staleEmpty = join(base, 'magic-ui-stale-empty')
+      const freshDir = join(base, 'magic-ui-fresh')
+      const staleLiveHost = join(base, 'magic-ui-stale-live')
+      const staleDeadHost = join(base, 'magic-ui-stale-dead')
+      for (const dir of [staleEmpty, freshDir, staleLiveHost, staleDeadHost]) mkdirSync(dir, { recursive: true })
+
+      const liveRuntime = join(staleLiveHost, 'home', 'Library/Application Support/Magic Code/runtime')
+      mkdirSync(liveRuntime, { recursive: true })
+      writeFileSync(
+        join(liveRuntime, 'host.json'),
+        JSON.stringify({ pid: process.pid, base: join(staleLiveHost, 'home', '.magic'), state: 'ready' }),
+        'utf8',
+      )
+
+      const deadRuntime = join(staleDeadHost, 'home', 'Library/Application Support/Magic Code/runtime')
+      mkdirSync(deadRuntime, { recursive: true })
+      writeFileSync(
+        join(deadRuntime, 'host.json'),
+        JSON.stringify({ pid: 999_999_999, base: join(staleDeadHost, 'home', '.magic'), state: 'ready' }),
+        'utf8',
+      )
+
+      for (const dir of [staleEmpty, staleLiveHost, staleDeadHost]) utimesSync(dir, oldDate, oldDate)
+
+      sweepStaleTempDirs('magic-ui-', 24 * 60 * 60 * 1000, base)
+
+      expect(existsSync(staleEmpty)).toBe(false)
+      expect(existsSync(staleDeadHost)).toBe(false)
+      expect(existsSync(freshDir)).toBe(true)
+      expect(existsSync(staleLiveHost)).toBe(true)
+    } finally {
+      rmSync(base, { recursive: true, force: true })
     }
   })
 })

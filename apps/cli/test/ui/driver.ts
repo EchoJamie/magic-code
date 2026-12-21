@@ -498,11 +498,13 @@ async function useHost(sandbox: Sandbox, evidence: string, cli: string, ownedByD
         //    等退出、落 `host.json`），不 await 就等于把这段甩在后台——没收完主人就走了。
         //    更要紧的是它的**失败**（如证据目录已被主人删掉 ⇒ ENOENT）会变成一条
         //    **没人接的 rejection**，而 `bun test` 把那条账记在**当时恰好跑着的那条用例**
-        //    头上 ⇒ 一片**看着毫不相干**的用例无辜变红。实测：漏这一下
-        //    时 run-terminal 与 run-executor 并跑，run-executor 里必有一条红、且不带任何
-        //    错误信息。故这里既 await 它，也让失败**顺着 `dispose()` 这条被 await 的路**抛给调用方。
-        if (entry !== undefined) { hosts.delete(sandbox.home); await (await entry.ready).close() }
-        await dispose()
+        //    头上 ⇒ 一片**看着毫不相干**的用例无辜变红。故这里既 await 它，
+        //    又把底层目录清扫放在 finally 中，避免宿主收尾失败时一并泄漏沙箱临时目录。
+        try {
+          if (entry !== undefined) { hosts.delete(sandbox.home); await (await entry.ready).close() }
+        } finally {
+          await dispose()
+        }
       }
     }
   }

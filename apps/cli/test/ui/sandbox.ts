@@ -25,7 +25,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CONFIG_FILE_NAME, MAGIC_DIR, PREFERENCES_FILE_NAME } from '@magic/protocol'
-import { removeDir, tempDir, validConfig, writeConfig } from '../tmp.ts'
+import { removeDir, sweepStaleTempDirs, tempDir, validConfig, writeConfig } from '../tmp.ts'
 import { MAGIC_ANCHORS } from './anchors.ts'
 import type { UiAnchors } from './driver.ts'
 
@@ -93,12 +93,18 @@ export type SandboxOptions = {
   readonly provider?: 'local' | 'none'
 }
 
+let sweptStaleSandboxes = false
+
 /**
  * 造一块沙地——**目录先建好**，配置按合成形制写死。
  *
  * 工作区根须**已存在**（执行域取 realpath——宁可在装配期响亮失败），故 `ws/` 在这儿建。
  */
 export function createSandbox(options: SandboxOptions = {}): Sandbox {
+  if (!sweptStaleSandboxes) {
+    sweptStaleSandboxes = true
+    sweepStaleTempDirs('magic-ui-')
+  }
   const root = tempDir('magic-ui-')
   const home = join(root, 'home')
   const workspace = join(root, 'ws')
