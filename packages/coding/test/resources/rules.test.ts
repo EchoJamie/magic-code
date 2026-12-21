@@ -1361,4 +1361,38 @@ describe('材料 —— 读的是当前那份文件，身份就是来源与范�
       box.dispose()
     }
   })
+
+  test('动态 sources / linkSources 函数在后续 load 中立即生效', async () => {
+    const box = sandbox()
+    try {
+      const ws = join(box.at, 'ws')
+      const extDir = join(box.at, 'ext-rules')
+      const linkDir = join(box.at, 'linked-rules')
+      mkdirSync(join(ws, '.magic/rules'), { recursive: true })
+      const extA = put(extDir, 'a.md', '规则 A')
+      const extB = put(extDir, 'b.md', '规则 B')
+      const linkedTarget = put(linkDir, 'shared.md', '外链规则内容')
+      symlinkSync(linkedTarget, join(ws, '.magic/rules/shared.md'))
+
+      let sources: readonly string[] = [extA]
+      let linkSources: readonly string[] = []
+      const rules = createProjectRules({
+        workspace: createWorkspaceService({ roots: [ws] }),
+        sources: () => sources,
+        linkSources: () => linkSources,
+      })
+
+      const first = await rules.load([])
+      expect(first.documents.map((d) => d.text)).toEqual(['规则 A'])
+      expect(saidSomething(first, 'rules.linkSources')).toBe(true)
+
+      sources = [extB]
+      linkSources = [linkDir]
+      const second = await rules.load([])
+      expect(second.documents.map((d) => d.text).sort()).toEqual(['外链规则内容', '规则 B'])
+      expect(second.problems).toEqual([])
+    } finally {
+      box.dispose()
+    }
+  })
 })

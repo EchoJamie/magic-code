@@ -99,6 +99,8 @@ export function createAgentSession(input: {
   readonly signal: AbortSignal
   readonly network: WorkEnvironment
   readonly projectRules: ProjectRules
+  readonly rulesSources?: (() => readonly string[]) | undefined
+  readonly rulesLinkSources?: (() => readonly string[]) | undefined
   readonly skills: Skills
   readonly materials: Materials
   readonly mcpTools: () => readonly ToolDefinition[]
@@ -132,6 +134,8 @@ export function createAgentSession(input: {
     signal,
     network,
     projectRules,
+    rulesSources,
+    rulesLinkSources,
     skills,
     materials,
     mcpTools,
@@ -346,8 +350,8 @@ export function createAgentSession(input: {
         ? (await projectRules.load(targets, operationSignal))
         : (await createRulesWithOptionalLinks(coding.rules, {
             workspace,
-            sources: [...(loaded.config.rules?.sources ?? []), ...role.guidanceFiles],
-            linkSources: loaded.config.rules?.linkSources ?? [],
+            sources: [...(rulesSources?.() ?? loaded.config.rules?.sources ?? []), ...role.guidanceFiles],
+            linkSources: rulesLinkSources?.() ?? loaded.config.rules?.linkSources ?? [],
             ...(operationSignal === undefined ? {} : { signal: operationSignal }),
           }).load(targets, operationSignal))
       if (role?.guidanceFiles?.length && (base.truncated || base.problems.some(problem => problem.kind === 'error'))) {

@@ -25,7 +25,7 @@ import {
 } from '@magic/agent-core'
 import { tmpdir } from 'node:os'
 import { createRecordsStore, type RecordsStore } from '../data/index.ts'
-import type { LoadedConfig } from '../state/index.ts'
+import { configStamp as configStampOf, loadConfig, type LoadedConfig } from '../state/index.ts'
 import { createControlHub } from '../transport/index.ts'
 import {
   createRulesWithOptionalLinks,
@@ -73,7 +73,10 @@ export type SharedResources = {
   readonly mcp: McpServers
   readonly mcpTools: () => readonly ToolDefinition[]
   readonly projectRules: ProjectRules
+  readonly rulesSources: () => readonly string[]
+  readonly rulesLinkSources: () => readonly string[]
   readonly skills: Skills
+  readonly syncSources: (reloaded: LoadedConfig) => void
   readonly materials: Materials
   readonly recordsStore: RecordsStore
   readonly hub: ReturnType<typeof createControlHub>
@@ -148,19 +151,60 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
     resolve: (path) => workspace.resolve(path),
   }
 
-  const projectRules = createRulesWithOptionalLinks(coding.rules, {
-    signal,
-    workspace: discoveryWorkspace,
-    sources: loaded.config.rules?.sources ?? [],
-    linkSources: loaded.config.rules?.linkSources ?? [],
-  })
+  let sourcesStamp = loaded.stamp === undefined ? configStampOf(loaded.path) : loaded.stamp
+  let currentRulesSources: readonly string[] = loaded.config.rules?.sources ?? []
+  let currentRulesLinkSources: readonly string[] = loaded.config.rules?.linkSources ?? []
+  let currentSkillsSources: readonly string[] = loaded.config.skills?.sources ?? []
+
+  const syncSources = (reloaded: LoadedConfig): void => {
+    sourcesStamp = reloaded.stamp === undefined ? configStampOf(reloaded.path) : reloaded.stamp
+    currentRulesSources = reloaded.config.rules?.sources ?? []
+    currentRulesLinkSources = reloaded.config.rules?.linkSources ?? []
+    currentSkillsSources = reloaded.config.skills?.sources ?? []
+  }
+
+  const refreshDynamicSources = (): void => {
+    const stamp = configStampOf(loaded.path)
+    if (stamp === sourcesStamp) return
+    try {
+      const reloaded = loadConfig({ path: loaded.path, magic })
+      syncSources({ ...reloaded, stamp })
+    } catch {
+      // 配置文件编辑中途暂不可解析时保留上一份有效来源，待配置恢复后自动切入最新值。
+    }
+  }
+
+  const rulesSources = (): readonly string[] => {
+    refreshDynamicSources()
+    return currentRulesSources
+  }
+  const rulesLinkSources = (): readonly string[] => {
+    refreshDynamicSources()
+    return currentRulesLinkSources
+  }
+  const skillsSources = (): readonly string[] => {
+    refreshDynamicSources()
+    return currentSkillsSources
+  }
+
+  const projectRules: ProjectRules = {
+    load: (targets, operationSignal) => {
+      refreshDynamicSources()
+      return createRulesWithOptionalLinks(coding.rules, {
+        signal,
+        workspace: discoveryWorkspace,
+        sources: currentRulesSources,
+        linkSources: currentRulesLinkSources,
+      }).load(targets, operationSignal)
+    },
+  }
 
   const skills = createSkills({
     signal,
     roots: discoveryRoots,
     magicBase: magic.base,
     home: magic.home,
-    sources: loaded.config.skills?.sources ?? [],
+    sources: skillsSources,
   })
 
   const materials = coding.materials.create({
@@ -196,7 +240,10 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
     mcp,
     mcpTools,
     projectRules,
+    rulesSources,
+    rulesLinkSources,
     skills,
+    syncSources,
     materials,
     recordsStore,
     hub,

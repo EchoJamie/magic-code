@@ -84,14 +84,16 @@ export type RulesOptions = {
   /**
    * **用户显式配置**的补充来源（`rules.sources`，`~` 已由配置加载器展开）——
    * 绝对路径，文件或目录。缺省＝一个都没有。**这些的正文会被读进来送进上下文**。
+   * 支持传入动态读取函数，使配置热更新后下一次加载立即生效。
    */
-  readonly sources?: readonly string[]
+  readonly sources?: readonly string[] | (() => readonly string[])
   /**
    * **允许规约符号链接跟出去读**的落点（`rules.linkSources`）——绝对路径，文件或目录。
    * 缺省＝一个都没有。**只放行来源**：写进来的是「这条路可以走」，不是「这份是规约」——
    * 正文不会因此被加载，作用范围也照旧是链接所在的那一处（见文件头注）。
+   * 支持传入动态读取函数，使配置热更新后下一次加载立即生效。
    */
-  readonly linkSources?: readonly string[]
+  readonly linkSources?: readonly string[] | (() => readonly string[])
   /** 上限覆盖位——缺省 `DEFAULT_RULES_LIMITS`（测试要把超限路径跑出来时用）。 */
   readonly limits?: Partial<RulesLimits> | undefined
 }
@@ -231,10 +233,12 @@ async function load(
    */
   const marks: Marks = { truncated: false, signal: options.signal === undefined ? signal : signal === undefined ? options.signal : AbortSignal.any([options.signal, signal]) }
   marks.signal?.throwIfAborted()
+  const rawSources = typeof options.sources === 'function' ? options.sources() : (options.sources ?? [])
+  const rawLinkSources = typeof options.linkSources === 'function' ? options.linkSources() : (options.linkSources ?? [])
   /** 补充来源（**读进来**的那一份名册）——它们同时也是「允许读」的一处。 */
-  const sources = (await resolveSources(options.sources ?? [], 'sources', problems, marks))
+  const sources = (await resolveSources(rawSources, 'sources', problems, marks))
   /** 放行名册（**只放行、不加载正文**）——跟出去之后读到的是什么就还是什么。 */
-  const linkSources = (await resolveSources(options.linkSources ?? [], 'linkSources', problems, marks))
+  const linkSources = (await resolveSources(rawLinkSources, 'linkSources', problems, marks))
   /** 白名单本体——**递归下探前先问它**：一份都不读的地方，连目录都不进（见 `walk`）。 */
   const allowed = (real: string): boolean =>
     isAllowed(real, roots, declared, [...sources, ...linkSources])

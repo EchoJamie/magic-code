@@ -5,13 +5,27 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { KernelEvent } from '@magic/protocol'
+import type { RulesProvider } from '@magic/agent-core'
+import type { ExecutorToManager, KernelEvent, ManagerToExecutor, NativeResponse } from '@magic/protocol'
 import { attachShell, createFauxGateway, type FauxTurn } from '@magic/faux'
-import { assemble, loadConfig, type Assembly } from '../src/index.ts'
+import {
+  assemble,
+  linkOf,
+  loadConfig,
+  runExecutor,
+  runPathsOf,
+  socketHandlers,
+  startManager,
+  type Assembly,
+  type ExecutorLauncher,
+  type ExecutorSpawn,
+  type ExecutorSpawned,
+} from '../src/index.ts'
 import { eventsOfKind, magicAt, readDatabase, validConfig, writeConfig } from './support/faux-stage.ts'
+import { connectManager, localLinks, waitUntil } from './support/runtime.ts'
 
 const STDIO_SERVER = join(import.meta.dir, '../../agent-core/test/mcp/support/fake-server.ts')
 const HTTP_SERVER = join(import.meta.dir, '../../agent-core/test/mcp/support/fake-http-server.ts')
@@ -384,4 +398,499 @@ describe('Streamable HTTP 共存、查询脱敏、显式重连与停机清理', 
       assembly.close()
     }
   }, 20_000)
+})
+
+describe('配置热加载：MCP 增量同步、进程归属账清理与管理者实时投影', () => {
+  test('stdio + HTTP 增量热更新：移除释放子进程与 ProcessLedger、未改动保活不断连、修改重连、并发同步去重不反超', async () => {
+    const dir = scrapDir()
+    const http = await serveHttp()
+    const root = scrapDir()
+    const magic = magicAt(root)
+    const workspace = join(root, 'ws')
+    mkdirSync(magic.base, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+
+    const dropLog = join(dir, 'drop.jsonl')
+    const keepEntry = stdioEntry(dir, 'keep')
+    const dropEntry = stdioEntry(dir, 'drop', { FAKE_MCP_MODE: 'descendants' })
+    const addedEntry = stdioEntry(dir, 'added')
+    const modifiedAddedEntry = stdioEntry(dir, 'added', { FAKE_MCP_MODE: 'under' })
+
+    const configPath = writeConfig(
+      magic.base,
+      validConfig({
+        dataDir: magic.base,
+        mcp: {
+          servers: {
+            keep: keepEntry,
+            drop: dropEntry,
+          },
+        },
+      }),
+    )
+
+    const requests: ReturnType<typeof createFauxGateway>[] = []
+    const assembly = assemble({
+      cwd: workspace,
+      magic,
+      config: loadConfig({ path: configPath, magic }),
+      coding: {
+        codingSession: ({ sink, stamper }) => ({
+          tools: [],
+          gate: {
+            decide: async (_call, _ctx, callRef) => {
+              sink.emit(stamper.stamp('tool.decision', { call: callRef, decision: 'approve', decider: 'auto', elapsedMs: 0 }))
+              return 'approve'
+            },
+          },
+          toolExtension: {},
+          ownNoteCall: () => false,
+          promptSections: () => [],
+          formatRules: (b) => b,
+          tailBlocks: [],
+        }),
+      },
+      modelGateway: (stamper) => {
+        const gw = createFauxGateway({
+          stamper,
+          turns: [
+            { toolCalls: [{ name: 'mcp__keep__echo', args: { text: '首轮保活' } }] },
+            { text: '首轮完成' },
+            {
+              toolCalls: [
+                { name: 'mcp__keep__echo', args: { text: '热更后保活' } },
+                { name: 'mcp__added__echo', args: { text: '新增 stdio' } },
+                { name: 'mcp__remote__echo', args: { text: '新增 http' } },
+              ],
+            },
+            { text: '次轮完成' },
+            { toolCalls: [{ name: 'mcp__added___echo', args: { text: '修改后新工具' } }] },
+            { text: '三轮完成' },
+          ],
+        })
+        requests.push(gw)
+        return gw
+      },
+    })
+
+    await assembly.ready()
+    const shell = attachShell(assembly.shell)
+    try {
+      await shell.submit('首轮验证保活与记录 PID')
+      const keepPidBefore = callsOf(join(dir, 'keep.jsonl'), 'echo')[0]?.['pid'] as number
+      expect(typeof keepPidBefore).toBe('number')
+
+      const dropDescendantPid = descendantPidOf(dropLog)
+      expect(typeof dropDescendantPid).toBe('number')
+      const ledgerBefore = assembly.ledger.list()
+      expect(ledgerBefore.some((one) => one.pgid === keepPidBefore)).toBe(true)
+      const dropOwned = ledgerBefore.find((one) => one.pgid !== keepPidBefore && one.kind === 'mcp')
+      expect(dropOwned).toBeDefined()
+
+      // 1) 移除 drop（含子后代）、保留 keep、新增 added(stdio) + remote(http)
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: {
+            servers: {
+              keep: keepEntry,
+              added: addedEntry,
+              remote: { url: http.url },
+            },
+          },
+        }),
+      )
+      await assembly.refreshSettings()
+
+      // drop 组长与后代均被收干净并从 ProcessLedger 摘除；keep 保持原 PID 不断开
+      await until(() => !alive(dropOwned!.pgid) && !alive(dropDescendantPid!), 'removed stdio server and descendant reaped')
+      expect(assembly.ledger.list().some((one) => one.pgid === dropOwned!.pgid)).toBe(false)
+      expect(assembly.ledger.list().some((one) => one.pgid === keepPidBefore)).toBe(true)
+
+      const catalogs = eventsOfKind(shell.events, 'mcp.catalog')
+      expect(catalogs.at(-1)?.data.servers.map((s) => [s.server, s.state.status])).toEqual([
+        ['keep', 'available'],
+        ['added', 'available'],
+        ['remote', 'available'],
+      ])
+
+      // 下一轮直接调用新增 stdio/http 工具，keep 仍由同一个 PID 响应
+      await shell.submit('热加载后调用新增工具')
+      const keepCalls = callsOf(join(dir, 'keep.jsonl'), 'echo')
+      expect(keepCalls).toHaveLength(2)
+      expect(keepCalls[1]?.['pid']).toBe(keepPidBefore)
+      expect(callsOf(join(dir, 'added.jsonl'), 'echo')).toHaveLength(1)
+      const addedOldPid = callsOf(join(dir, 'added.jsonl'), 'echo')[0]?.['pid'] as number
+      expect(callsOf(http.log, 'echo')).toHaveLength(1)
+
+      // 2) 修改 added 配置（切换 FAKE_MCP_MODE=under）→ 旧进程关闭并清账，新进程暴露 _echo
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: {
+            servers: {
+              keep: keepEntry,
+              added: modifiedAddedEntry,
+              remote: { url: http.url },
+            },
+          },
+        }),
+      )
+      await assembly.refreshSettings()
+      await until(() => !alive(addedOldPid), 'modified stdio old process reaped')
+      expect(assembly.ledger.list().some((one) => one.pgid === addedOldPid)).toBe(false)
+      expect(assembly.mcpServers().find((s) => s.server === 'added')?.tools).toEqual(['safe', '_echo'])
+
+      await shell.submit('调用修改后的 added 工具')
+      expect(callsOf(join(dir, 'added.jsonl'), '_echo')).toHaveLength(1)
+      expect(callsOf(join(dir, 'added.jsonl'), '_echo')[0]?.['pid']).not.toBe(addedOldPid)
+
+      // 3) 并发重叠 refreshSettings：慢配置被后续最终配置合并覆盖，旧配置不会反超，残留进程清零
+      const slowEntry = stdioEntry(dir, 'slow', { FAKE_MCP_DELAY_MS: '600' })
+      const finalEntry = stdioEntry(dir, 'final')
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: { servers: { keep: keepEntry, slow: slowEntry } },
+        }),
+      )
+      const syncSlow = assembly.refreshSettings()
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: { servers: { keep: keepEntry, final: finalEntry } },
+        }),
+      )
+      const syncFinal = assembly.refreshSettings()
+      await Promise.all([syncSlow, syncFinal])
+
+      expect(assembly.mcpServers().map((s) => [s.server, s.state.status])).toEqual([
+        ['keep', 'available'],
+        ['final', 'available'],
+      ])
+      // ProcessLedger 只剩 keep 与 final 两个活 stdio 进程组
+      expect(assembly.ledger.list().filter((one) => one.kind === 'mcp')).toHaveLength(2)
+      expect(assembly.ledger.list().some((one) => one.pgid === keepPidBefore)).toBe(true)
+    } finally {
+      shell.dispose()
+      await assembly.shutdown()
+      assembly.close()
+    }
+  }, 25_000)
+
+  test('Manager watchConfig 实时刷新空白窗口 /mcp、活会话 /mcp、原生投影，以及下一轮 MCP 与 rules/skills.sources（无需重启 Engine）', async () => {
+    const root = scrapDir()
+    const magic = magicAt(root)
+    const workspace = join(root, 'ws')
+    const extRulesDir = join(root, 'ext-rules')
+    const extSkillsDir = join(root, 'ext-skills')
+    mkdirSync(magic.base, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(extRulesDir, { recursive: true })
+    mkdirSync(join(extSkillsDir, 'hot-skill'), { recursive: true })
+
+    const hotRuleFile = join(extRulesDir, 'hot-rule.md')
+    writeFileSync(hotRuleFile, 'HOT_RULE_MANAGER_SENTINEL')
+    writeFileSync(
+      join(extSkillsDir, 'hot-skill/SKILL.md'),
+      '---\nname: hot-skill\ndescription: hot reloaded skill\n---\nhot skill body\n',
+    )
+
+    // 本地受控模型 HTTP 端点：记录每次请求体与工具表，按轮次返回 MCP 工具调用
+    const modelRequests: Record<string, unknown>[] = []
+    const chunk = (delta: Record<string, unknown>, finish?: string) =>
+      `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 1, model: 'm1', choices: [{ index: 0, delta, ...(finish ? { finish_reason: finish } : {}) }] })}\n\n`
+    const modelServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        if (req.method === 'GET') {
+          return Response.json({ data: [{ id: 'm1' }] })
+        }
+        const body = (await req.json()) as Record<string, unknown>
+        const messages = Array.isArray(body['messages']) ? (body['messages'] as { role?: unknown; content?: unknown }[]) : []
+        const isTitle = messages.some((m) => m.role === 'system' && typeof m.content === 'string' && m.content.startsWith('根据这次编码会话'))
+        const sse = (delta: Record<string, unknown>, finish: string) =>
+          new Response(chunk(delta) + chunk({}, finish) + 'data: [DONE]\n\n', {
+            headers: { 'content-type': 'text/event-stream' },
+          })
+        if (isTitle) return sse({ content: '测试会话标题' }, 'stop')
+        modelRequests.push(body)
+        const idx = modelRequests.length - 1
+        if (idx === 0) {
+          return sse(
+            { tool_calls: [{ index: 0, id: 'tc-1', type: 'function', function: { name: 'mcp__alpha__echo', arguments: JSON.stringify({ text: '一轮alpha' }) } }] },
+            'tool_calls',
+          )
+        }
+        if (idx === 1) return sse({ content: '一轮完成' }, 'stop')
+        if (idx === 2) {
+          return sse(
+            { tool_calls: [{ index: 0, id: 'tc-2', type: 'function', function: { name: 'mcp__beta__echo', arguments: JSON.stringify({ text: '二轮beta' }) } }] },
+            'tool_calls',
+          )
+        }
+        return sse({ content: '二轮完成' }, 'stop')
+      },
+    })
+
+    const baseConfig = (extra: Record<string, unknown> = {}) => ({
+      dataDir: magic.base,
+      workspaceRoots: [workspace],
+      models: {
+        default: { provider: 'ctrl', model: 'm1' },
+        cantrip: { provider: 'ctrl', model: 'm1' },
+      },
+      providers: {
+        ctrl: {
+          protocol: 'chat-completions',
+          baseURL: `http://127.0.0.1:${modelServer.port}/v1`,
+          apiKey: 'local-only',
+        },
+      },
+      ...extra,
+    })
+
+    writeFileSync(join(magic.base, 'config.json'), JSON.stringify(baseConfig({ mcp: { servers: {} } })))
+
+    const rulesProvider: RulesProvider = {
+      create: (opts) => ({
+        load: async () => ({
+          documents: (opts.sources ?? []).map((file) => ({
+            kind: 'source' as const,
+            path: file,
+            name: file,
+            text: readFileSync(file, 'utf8'),
+            root: null,
+            scope: null,
+            paths: [],
+          })),
+          problems: [],
+          truncated: false,
+        }),
+      }),
+    }
+    const launcher: ExecutorLauncher = {
+      spawn(request: ExecutorSpawn): ExecutorSpawned {
+        const controller = new AbortController()
+        const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
+        const done = Promise.resolve()
+          .then(() =>
+            runExecutor({
+              ...request,
+              link: agentLink,
+              signal: controller.signal,
+              coding: {
+                rulesProvider,
+                codingSession: ({ sink, stamper }) => ({
+                  tools: [],
+                  gate: {
+                    decide: async (_call, _ctx, callRef) => {
+                      sink.emit(stamper.stamp('tool.decision', { call: callRef, decision: 'approve', decider: 'auto', elapsedMs: 0 }))
+                      return 'approve'
+                    },
+                  },
+                  toolExtension: {},
+                  ownNoteCall: () => false,
+                  promptSections: () => [],
+                  formatRules: (base, load) =>
+                    load.documents.length === 0 ? base : `${base}\n\n${load.documents.map((d) => d.text).join('\n')}`,
+                  tailBlocks: [],
+                }),
+              },
+            }),
+          )
+          .then(
+            (outcome) => (outcome.kind === 'ok' ? '执行实例已释放' : outcome.reason),
+            (error) => `执行实例失败：${error instanceof Error ? error.message : String(error)}`,
+          )
+        return {
+          link,
+          onExit(listener) {
+            void done.then(listener)
+          },
+          cancel: () => controller.abort(),
+        }
+      },
+    }
+
+    const started = await startManager({
+      paths: runPathsOf(magic, tmpdir()),
+      magic,
+      launch: launcher,
+      stopGraceMs: 500,
+      stopKillMs: 500,
+    })
+    if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
+    const manager = started.manager
+
+    const client = await connectManager(manager.socketPath, {
+      cwd: workspace,
+      expectedIdentity: manager.identity,
+      environment: process.env,
+    })
+    if (!client) throw new Error('客户端连接失败')
+
+    const nativeLink = linkOf<NativeResponse>(
+      (await Bun.connect({ unix: manager.socketPath, socket: socketHandlers() })) as never,
+    )
+    const nativeMessages: NativeResponse[] = []
+    nativeLink.onMessage((msg) => nativeMessages.push(msg))
+
+    const events: KernelEvent[] = []
+    client.onEvent((event) => events.push(event))
+
+    try {
+      nativeLink.send({
+        t: 'hello',
+        role: 'observer',
+        protocol: manager.identity.protocol,
+        version: manager.identity.version,
+        source: manager.identity.source,
+        base: manager.identity.base,
+      })
+      await waitUntil(() => nativeMessages.some((m) => m.t === 'native.welcome'), 'native welcome')
+
+      // ① 空白窗口初始 /mcp 为空
+      client.send({ type: 'mcp.list' })
+      const blankEmpty = await waitUntil(
+        () => eventsOfKind(events, 'mcp.catalog').at(-1),
+        'initial blank mcp.catalog',
+      )
+      expect(blankEmpty.data.servers).toEqual([])
+
+      // ② 修改 config.json 新增 alpha → 空白窗口 /mcp 与原生投影实时反映 alpha 及可用状态
+      const alphaDir = scrapDir()
+      const alphaEntry = stdioEntry(alphaDir, 'alpha')
+      events.length = 0
+      writeFileSync(
+        join(magic.base, 'config.json'),
+        JSON.stringify(baseConfig({ mcp: { servers: { alpha: alphaEntry } } })),
+      )
+      await waitUntil(
+        () =>
+          eventsOfKind(events, 'mcp.catalog').some(
+            (e) => e.data.servers.some((s) => s.server === 'alpha' && s.state.status === 'available'),
+          ),
+        'blank window receives hot-reloaded alpha available',
+      )
+      events.length = 0
+      client.send({ type: 'mcp.list' })
+      const blankAfterAdd = await waitUntil(
+        () => eventsOfKind(events, 'mcp.catalog').at(-1),
+        'blank /mcp after add',
+      )
+      expect(blankAfterAdd.data.servers.map((s) => [s.server, s.state.status])).toEqual([['alpha', 'available']])
+
+      // ③ 提交首轮激活会话，调用 alpha 工具并记录其 PID
+      client.send({ type: 'input.submit', text: '首轮调用 alpha' })
+      await waitUntil(
+        () => eventsOfKind(events, 'turn.end').length >= 1,
+        'turn 1 completed',
+      )
+      expect(callsOf(join(alphaDir, 'alpha.jsonl'), 'echo')).toHaveLength(1)
+      const alphaPid = callsOf(join(alphaDir, 'alpha.jsonl'), 'echo')[0]?.['pid'] as number
+      expect(typeof alphaPid).toBe('number')
+
+      // ④ 不重启 Engine：编辑 config.json 移除 alpha、新增 beta，并新增 rules.sources 与 skills.sources
+      const betaDir = scrapDir()
+      const betaEntry = stdioEntry(betaDir, 'beta')
+      events.length = 0
+      writeFileSync(
+        join(magic.base, 'config.json'),
+        JSON.stringify(
+          baseConfig({
+            mcp: { servers: { beta: betaEntry } },
+            rules: { sources: [hotRuleFile] },
+            skills: { sources: [extSkillsDir] },
+          }),
+        ),
+      )
+
+      // 活会话收到广播 mcp.catalog，alpha 进程退出，原生 runtime.read 同步返回 beta
+      await waitUntil(
+        () =>
+          eventsOfKind(events, 'mcp.catalog').some(
+            (e) =>
+              e.data.servers.length === 1
+              && e.data.servers[0]?.server === 'beta'
+              && e.data.servers[0]?.state.status === 'available',
+          ),
+        'active session receives hot-reloaded beta',
+      )
+      await until(() => !alive(alphaPid), 'removed alpha stdio process exited')
+
+      // 活会话 /mcp 与 /skills 立即反映新配置
+      events.length = 0
+      client.send({ type: 'mcp.list' })
+      client.send({ type: 'skills.list' })
+      const activeMcp = await waitUntil(() => eventsOfKind(events, 'mcp.catalog').at(-1), 'active /mcp')
+      const activeSkills = await waitUntil(() => eventsOfKind(events, 'skills.catalog').at(-1), 'active /skills')
+      expect(activeMcp.data.servers.map((s) => [s.server, s.state.status])).toEqual([['beta', 'available']])
+      expect(activeSkills.data.skills.map((s) => s.name)).toContain('hot-skill')
+
+      // 原生运行态读取返回最新 beta（不再含 alpha）
+      const rtReq = crypto.randomUUID()
+      nativeLink.send({ t: 'native.runtime.read', request: rtReq })
+      const rtResult = await waitUntil(
+        () =>
+          nativeMessages.find(
+            (m): m is Extract<NativeResponse, { t: 'native.runtime.result' }> =>
+              m.t === 'native.runtime.result' && m.request === rtReq,
+          ),
+        'native runtime read',
+      )
+      expect(
+        rtResult.mcp?.some((entry) =>
+          entry.servers.map((s) => (s as { readonly server?: string }).server).join(',') === 'beta',
+        ),
+      ).toBe(true)
+
+      // ⑤ 新连接的空白客户端 welcome.mcp（ctx.probed）与原生 projection 均已同步为最新配置（不再冻结在启动态）
+      const latestProjection = await waitUntil(
+        () =>
+          [...nativeMessages]
+            .reverse()
+            .find(
+              (m): m is Extract<NativeResponse, { t: 'native.projection' }> =>
+                m.t === 'native.projection' && m.projection.configuration?.error === undefined && m.projection.configuration?.stamp !== null,
+            ),
+        'native projection updated',
+      )
+      expect(latestProjection.projection.configuration?.error).toBeUndefined()
+      const client2 = await connectManager(manager.socketPath, {
+        cwd: workspace,
+        expectedIdentity: manager.identity,
+        environment: process.env,
+      })
+      try {
+        expect(client2?.mcp.map((row) => [row.server, row.state.status])).toEqual([['beta', 'available']])
+      } finally {
+        client2?.close()
+      }
+
+      // ⑥ 同一活会话下一轮请求：带上热加载的 rules.sources + skills.sources，并调用 mcp__beta__echo
+      const turnsBefore = eventsOfKind(events, 'turn.end').length
+      client.send({ type: 'input.submit', text: '二轮调用 beta 并核对规约' })
+      await waitUntil(() => eventsOfKind(events, 'turn.end').length > turnsBefore, 'turn 2 completed')
+
+      const req2 = modelRequests[2]!
+      const req2Tools = ((req2['tools'] as { function: { name: string } }[] | undefined) ?? []).map((t) => t.function.name)
+      expect(req2Tools).toContain('mcp__beta__echo')
+      expect(req2Tools).not.toContain('mcp__alpha__echo')
+      expect(JSON.stringify(req2['messages'])).toContain('HOT_RULE_MANAGER_SENTINEL')
+      expect(JSON.stringify(req2['messages'])).toContain('hot-skill')
+      expect(callsOf(join(betaDir, 'beta.jsonl'), 'echo')).toHaveLength(1)
+    } finally {
+      nativeLink.close()
+      client.close()
+      manager.stop('热加载测试收尾')
+      await manager.waitUntilExit()
+      modelServer.stop(true)
+    }
+  }, 25_000)
 })

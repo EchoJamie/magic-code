@@ -71,7 +71,7 @@ export type ModelDomain = {
   readonly setPrefsCommand: (request: PrefsSetRequest) => Promise<void>
   readonly listWeb: () => Promise<void>
   readonly configureWebCommand: (provider: string | null) => Promise<void>
-  readonly refreshSettings: () => void
+  readonly refreshSettings: () => Promise<void>
   readonly contextWindowOf: (registry: ModelRegistry | undefined) => number | null
   readonly suspend: () => void
 }
@@ -437,7 +437,7 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     setPrefsCommand,
     listWeb,
     configureWebCommand,
-    refreshSettings: () => {
+    refreshSettings: async () => {
       const current = loadPreferences({ magic }).preferences
       statusLineConfig = current.statusLine
       turnDuration = current.turnDuration ?? 'elapsed'
@@ -447,6 +447,7 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
       experimentalVoice = current.experimental?.voice === true
       inputMode = current.inputMode ?? 'queue'
       modelSource.syncPreferences()
+      await modelSource.sync()
     },
     contextWindowOf,
     suspend: () => { initialModels = modelsOf() },

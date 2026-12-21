@@ -41,9 +41,9 @@ export async function runEngine(argv: readonly string[], coding?: CodingOrInject
   }
   await publish()
   try {
-    const loaded = loadConfig({ magic })
+    loadConfig({ magic })
     const started = await startManager({
-      paths, magic, launch: createProcessLauncher(), mcp: loaded.config.mcp?.servers ?? {},
+      paths, magic, launch: createProcessLauncher(),
       ...(coding === undefined ? {} : { coding }),
       onIdentityChanged: next => {
         state = { ...state, ...next }

@@ -214,6 +214,7 @@ export function installLifecycle(ctx: ManagerContext): void {
         executor.run.workspace = message.workspace
         executor.run.everConnected = true
         executor.run.connected = true
+        ctx.markExecutorMcpVersion?.(executor)
         refresh(executor.run, now())
         ctx.saveRuns(true)
         ctx.pushRuns()
@@ -252,6 +253,8 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'settings.synced': {
         diagnosticLog.write(message.error ? 'warn' : 'debug', 'settings.ack', { ...identity, request: message.request, run: String(executor.gen) })
         control.synced(executor, message)
+        ctx.refreshMcpProjection?.(true)
+        ctx.native.changed()
         return
       }
       case 'heartbeat':
@@ -383,7 +386,11 @@ export function installLifecycle(ctx: ManagerContext): void {
       for (const conn of clients.values()) if (conn.selectedSession !== null && workRoot(conn.selectedSession) === workRoot(event.session)) ctx.publishBackground(conn, event.data.result)
       return
     }
-    if (event.kind === 'mcp.catalog') control.observe(executor, event.data.servers)
+    if (event.kind === 'mcp.catalog') {
+      control.observe(executor, event.data.servers)
+      ctx.refreshMcpProjection?.(true)
+      ctx.native.changed()
+    }
     if (event.kind === 'input.settled' && event.data.ref !== undefined) {
       const owner = collaborationInputs.get(event.data.ref)
       if (owner !== undefined) {
@@ -570,6 +577,7 @@ export function installLifecycle(ctx: ManagerContext): void {
     refresh(executor.run, at)
 
     executors.delete(executor)
+    ctx.refreshMcpProjection?.(false)
 
     // **留一条「最近一次运行」**——列表上「当前/最近状态」那一格要它
     lastRuns.set(executor.run.session ?? executor.executionId, executor.run)

@@ -188,6 +188,12 @@ export type ManagerContext = {
   record: ManagerRecord
   mcpCatalog: readonly McpCatalogRow[]
   probed: readonly McpProbeRow[]
+  /** 依据当前最新配置与活执行者状态重算管理者侧 MCP 目录与探测投影。 */
+  refreshMcpProjection?: (broadcastToBlank?: boolean) => void
+  /** 若磁盘 config.json 指纹领先于 watcher 去抖窗口，立即补读最新 mcp.servers。 */
+  syncMcpCatalogFromDisk?: () => void
+  /** 标记新装配的执行者已读取的 MCP 配置代次，用于区分旧代陈旧状态。 */
+  markExecutorMcpVersion?: (executor: Executor) => void
 
   // —— 工作环境与会话 ——
   environments: Map<string, import('../../state/work-environment.ts').WorkEnvironment>
