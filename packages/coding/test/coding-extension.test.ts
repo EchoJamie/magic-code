@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { WorktreePromptInfo } from '@magic/protocol'
@@ -183,5 +183,69 @@ describe('createCodingExtension —— 向 agent-core / engine 注入编程能�
     p1.cancelBackgroundWait?.()
     expect(views.at(-1)?.waiting).toEqual([])
     await p1.close?.()
+  })
+
+  test('worktree host 传递 session 作为 workRoot，remove 默认 target 仍为活跃目录', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'magic-coding-ext-wt-'))
+    const wtDir = join(root, 'wt-active')
+    mkdirSync(wtDir, { recursive: true })
+    const realWtDir = realpathSync(wtDir)
+    dirs.push(root)
+    const workspace = createCodingExtension().workspace.create({ roots: [root] })
+    const sink = makeFauxSink()
+    const stamper = makeTestStamper({ session: 's-wt' })
+
+    const calls: Array<{ op: string; workRoot: string; target?: string }> = []
+    const isolation: WorkspaceIsolation = {
+      reconcileSession: async ({ primaryRoot }) => ({ activeRoot: primaryRoot, worktreeId: null, git: null }),
+      list: async ({ primaryRoot, activeRoot }) => ({
+        primaryRoot,
+        activeRoot,
+        activeWorktreeId: null,
+        multiRepo: false,
+        repos: [],
+        worktrees: [],
+      }),
+      create: async (input) => {
+        calls.push({ op: 'create', workRoot: input.workRoot })
+        return { ok: true, activeRoot: wtDir }
+      },
+      switchTo: async (input) => {
+        calls.push({ op: 'switch', workRoot: input.workRoot, target: input.target })
+        return { ok: true, activeRoot: wtDir }
+      },
+      leave: async (input) => {
+        calls.push({ op: 'leave', workRoot: input.workRoot })
+        return { ok: true, activeRoot: input.primaryRoot }
+      },
+      remove: async (input) => {
+        calls.push({ op: 'remove', workRoot: input.workRoot, target: input.target })
+        return { ok: true, activeRoot: input.primaryRoot }
+      },
+      promptInfo: ({ primaryRoot, activeRoot }) => ({ primaryRoot, activeRoot, git: null }),
+    }
+
+    const plugin = createCodingExtension().createSession({
+      session: 's-wt',
+      workspace,
+      sink,
+      stamper,
+      activeWorktreeRoot: wtDir,
+      isolation,
+    })
+    const tool = plugin.tools.find(t => t.spec.name === 'worktree')!
+    const ctx = {} as Parameters<typeof tool.run>[1]
+    await tool.run(tool.prepare({ action: 'create', branch: 'feat/a' }), ctx)
+    await tool.run(tool.prepare({ action: 'switch', target: 'feat-a' }), ctx)
+    await tool.run(tool.prepare({ action: 'remove' }), ctx)
+    await tool.run(tool.prepare({ action: 'leave' }), ctx)
+
+    expect(calls).toEqual([
+      { op: 'create', workRoot: 's-wt' },
+      { op: 'switch', workRoot: 's-wt', target: 'feat-a' },
+      { op: 'remove', workRoot: 's-wt', target: realWtDir },
+      { op: 'leave', workRoot: 's-wt' },
+    ])
+    await plugin.close?.()
   })
 })

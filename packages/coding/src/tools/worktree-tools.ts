@@ -19,6 +19,7 @@ export type WorktreeToolsOptions = {
 
 export type WorktreeToolHost = {
   readonly currentSession: () => string
+  readonly currentWorkRoot?: () => string
   readonly list: () => Promise<WorktreeListResult>
   readonly create: (input: {
     readonly branch: string
@@ -147,11 +148,12 @@ function refOfView(view: WorktreeView): string {
 
 function stateBadgeOf(view: WorktreeView, currentWorkRoot: string): string {
   if (view.isCurrent) return 'active(当前)'
-  if (view.ownerWorkRoot !== null && view.ownerWorkRoot !== currentWorkRoot) return `busy(占用:${view.ownerWorkRoot})`
-  return 'free(空闲)'
+  if (view.ownerWorkRoot === null) return 'free(空闲)'
+  if (view.ownerWorkRoot === currentWorkRoot) return 'busy(本组占用)'
+  return `busy(占用:${view.ownerWorkRoot})`
 }
 
-function formatListResult(data: WorktreeListResult, currentSession: string, repoFilter?: string): string {
+function formatListResult(data: WorktreeListResult, currentWorkRoot: string, repoFilter?: string): string {
   const repos = repoFilter === undefined ? data.repos : data.repos.filter(r => r.repoName === repoFilter)
   if (repos.length === 0) {
     return repoFilter === undefined
@@ -174,7 +176,7 @@ function formatListResult(data: WorktreeListResult, currentSession: string, repo
     for (const wt of items) {
       const originTag = wt.isMain ? '主树' : wt.managed ? '托管' : '外部'
       const flags = [
-        stateBadgeOf(wt, currentSession),
+        stateBadgeOf(wt, currentWorkRoot),
         originTag,
         ...(wt.locked ? ['locked'] : []),
         ...(wt.prunable ? ['prunable'] : []),
@@ -261,7 +263,7 @@ export function defineWorktreeTool(host: WorktreeToolHost, options?: WorktreeToo
         case 'list': {
           try {
             const res = await host.list()
-            return { ok: true, output: formatListResult(res, host.currentSession(), args.repo) }
+            return { ok: true, output: formatListResult(res, host.currentWorkRoot?.() ?? host.currentSession(), args.repo) }
           } catch (error) {
             return refused(`读取 worktree 列表失败：${reasonOf(error)}`)
           }

@@ -23,6 +23,8 @@ import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import { installStopping } from './lifecycle-stopping.ts'
 import type { ManagerContext } from './context.ts'
 
+const COLLABORATION_STOP_VERSIONS_LIMIT = 500
+
 /** 执行者交接、停止等待与最终收摊。 */
 export function installLifecycle(ctx: ManagerContext): void {
   const { options, now, store, executors, lastRuns, connections, sessions, control, collaboration, diagnosticLog, identity, stopReports, stopGenerations, stopContent, collaborationStopVersions, questionRequests, collaborationInputs } = ctx
@@ -77,7 +79,13 @@ export function installLifecycle(ctx: ManagerContext): void {
     const previous = collaborationStopVersions.get(group.collabId)
     if (previous?.signature === signature) return previous.gen
     const gen = ctx.nextStopGeneration++
+    collaborationStopVersions.delete(group.collabId)
     collaborationStopVersions.set(group.collabId, { signature, gen })
+    while (collaborationStopVersions.size > COLLABORATION_STOP_VERSIONS_LIMIT) {
+      const oldest = collaborationStopVersions.keys().next().value
+      if (oldest === undefined) break
+      collaborationStopVersions.delete(oldest)
+    }
     return gen
   }
 
@@ -175,6 +183,8 @@ export function installLifecycle(ctx: ManagerContext): void {
         // rejected（「已受理后拒」语义）。只认执行者自己绑定会话的输入，不跨会话拒。
         if (message.session !== executor.run.session) return
         store.serviceFor(message.session).inputs.rejectPending(message.ref, message.reason, message.kind)
+        const owner = collaborationInputs.get(message.ref)
+        if (owner !== undefined && owner.target === message.session) collaborationInputs.delete(message.ref)
         ctx.pushRuns()
         return
       }

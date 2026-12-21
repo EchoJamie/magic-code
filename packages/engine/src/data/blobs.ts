@@ -16,7 +16,7 @@
 
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { BlobStore } from '@magic/agent-core'
 
@@ -39,8 +39,13 @@ export function createBlobStore(root: string): BlobStore {
       if (existsSync(target)) return ref
 
       const temp = join(root, `.${ref}.${process.pid}-${tempSeq++}.tmp`)
-      await writeFile(temp, bytes)
-      await rename(temp, target)
+      try {
+        await writeFile(temp, bytes)
+        await rename(temp, target)
+      } catch (error) {
+        await unlink(temp).catch(() => {})
+        throw error
+      }
 
       return ref
     },

@@ -1,6 +1,6 @@
 import { createCoverageRecords } from './coverage.ts'
 import { createGoalRecords, type GoalRecords } from './goal.ts'
-import {initInputSchema,createInputRecords} from './inputs.ts'
+import { createInputRecords } from './inputs.ts'
 import type { CollaborationRecords } from '@magic/agent-core'
 import { createCollaborationRecords } from './work-coordination.ts'
 /**
@@ -87,6 +87,9 @@ import {
 /** 库文件名——`<dataDir>/records.db`（技术方案 · 记录 · 存储）。 */
 export const DATABASE_FILE = 'records.db'
 
+/** 写等待缺省毫秒数（WAL 多连接并发下避免瞬时 SQLITE_BUSY 直接失败）。 */
+export const DEFAULT_BUSY_TIMEOUT_MS = 5_000
+
 /**
  * 分页读的块大小——**keyset 分页**（按 id 往后挪），不用活游标：
  * `bun:sqlite` 的 `.iterate()` 在迭代期间独占连接，而「读日志」与「写日志」
@@ -137,7 +140,11 @@ function summaryOf(row: SessionRow): SessionSummary {
 }
 
 /** `magic doctor` 等只读体检只读单项元数据，不创建目录、库或执行者。 */
-export function readSessionSummary(dataDir: string, session: SessionId): SessionSummary | undefined {
+export function readSessionSummary(
+  dataDir: string,
+  session: SessionId,
+  busyTimeoutMs = DEFAULT_BUSY_TIMEOUT_MS,
+): SessionSummary | undefined {
   assertSessionId(session)
   const path = join(assertPlainDataDir(dataDir), DATABASE_FILE)
   try { statSync(path) } catch (error) {
@@ -146,6 +153,7 @@ export function readSessionSummary(dataDir: string, session: SessionId): Session
   }
   const db = new Database(path, { readonly: true })
   try {
+    db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`)
     assertCurrentSchema(db, path)
     const row = db.query<SessionRow, [string]>(sessionSelect('WHERE s.id=?')).get(session)
     return row === null ? undefined : summaryOf(row)
@@ -167,7 +175,7 @@ export type RecordsStoreOptions = {
   /**
    * **写等待**（`busy_timeout`，毫秒）——同一连接上 SQLite 遇到别的写者占锁时等多久。
    *
-   * 缺省 0（立刻报忙）。管理者与独立子进程并存写（WAL）时，应设置有界等待。
+   * 缺省 5000ms，管理者与独立子进程并存写（WAL）时做有界等待。
    */
   readonly busyTimeoutMs?: number
   /**
@@ -241,6 +249,8 @@ export type RecordsStore = {
    */
   readonly blobs: BlobStore
   listSessions(query?: SessionQuery): Promise<readonly SessionSummary[]>
+  /** 按会话 id 同步读单项摘要（复用当前连接，不另开只读库）。 */
+  readSessionSummary(session: SessionId): SessionSummary | undefined
   /** 最近用过的工作区列表（按主根去重，依最近活跃时间降序）。 */
   listRecentWorkspaces(limit?: number): readonly { readonly path: string; readonly lastUsedAt: number; readonly sessionCount: number }[]
   /**
@@ -357,7 +367,7 @@ export type RecordsStore = {
  * `createRecordsStore`（零锁连接，见下）——它们不该备份任何人的数据。
  * `initSchema` 对 v3 的原地迁移本身幂等，谁先连接谁补齐（engine 先启动是常规序）。
  */
-export function prepareRecordsDir(dataDir: string): void {
+export function prepareRecordsDir(dataDir: string, busyTimeoutMs = DEFAULT_BUSY_TIMEOUT_MS): void {
   const dir = assertPlainDataDir(dataDir)
   mkdirSync(dir, { recursive: true })
   const databasePath = join(dir, DATABASE_FILE)
@@ -368,7 +378,10 @@ export function prepareRecordsDir(dataDir: string): void {
   try {
     if (version === '3' || version === '4' || version === '5' || version === '6' || version === '7' || version === '8' || version === '9' || version === '10') {
       const db = new Database(databasePath)
-      try { initSchema(db, databasePath) } finally { db.close() }
+      try {
+        db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`)
+        initSchema(db, databasePath)
+      } finally { db.close() }
       return
     }
     prepareDataDir(dir)
@@ -393,11 +406,12 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   const databasePath = join(dataDir, DATABASE_FILE)
   const db = new Database(databasePath, { create: true })
   try {
-    db.exec(`PRAGMA busy_timeout = ${options.busyTimeoutMs ?? 0}`)
+    db.exec(`PRAGMA busy_timeout = ${options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS}`)
     initSchema(db, databasePath)
     db.exec('PRAGMA journal_mode = WAL')
     db.exec('PRAGMA synchronous = NORMAL')
-    initInputSchema(db)
+    // 切换 WAL 后补一次零阻塞 checkpoint，确保 -wal/-shm 立刻落盘，后续 readonly 直开不报 SQLITE_CANTOPEN。
+    db.exec('PRAGMA wal_checkpoint(PASSIVE)')
   } catch (error) { db.close(); throw error }
   mkdirSync(blobsDir, { recursive: true })
   const ids = createIdSpace(db)
@@ -958,6 +972,11 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     blobs,
 
     listSessions,
+    readSessionSummary: (session: SessionId): SessionSummary | undefined => {
+      assertSessionId(session)
+      const row = selectSessionById.get(session)
+      return row === null ? undefined : summaryOf(row)
+    },
     listRecentWorkspaces,
     latestSession,
     decisionHistory,

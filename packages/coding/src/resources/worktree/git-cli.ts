@@ -241,6 +241,19 @@ export async function gitCreateWorktree(opts: {
     }
   }
 
+  if (opts.branch.startsWith('-')) {
+    return {
+      ok: false,
+      error: `分支名「${opts.branch}」不能以 "-" 开头`,
+    }
+  }
+  if (opts.base !== undefined && opts.base.startsWith('-')) {
+    return {
+      ok: false,
+      error: `基线引用「${opts.base}」不能以 "-" 开头`,
+    }
+  }
+
   const branchRef = await runGit(inspected.mainRoot, ['show-ref', '--verify', '--quiet', `refs/heads/${opts.branch}`])
   const branchExists = branchRef.exitCode === 0
   if (opts.createBranch === true && branchExists) {
@@ -252,8 +265,8 @@ export async function gitCreateWorktree(opts: {
 
   mkdirSync(dirname(opts.targetPath), { recursive: true })
   const addArgs = !branchExists || opts.createBranch === true
-    ? ['worktree', 'add', '-b', opts.branch, opts.targetPath, opts.base ?? 'HEAD']
-    : ['worktree', 'add', opts.targetPath, opts.branch]
+    ? ['worktree', 'add', '-b', opts.branch, '--', opts.targetPath, opts.base ?? 'HEAD']
+    : ['worktree', 'add', '--', opts.targetPath, opts.branch]
   const added = await runGit(inspected.mainRoot, addArgs)
   if (added.exitCode !== 0) {
     return { ok: false, error: `创建 worktree 失败：${added.stderr.trim() || added.stdout.trim()}` }

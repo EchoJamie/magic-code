@@ -347,7 +347,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   try {
     prepareRecordsDir(options.magic.base)
     store = createRecordsStore({ dataDir: options.magic.base, workspace: [], busyTimeoutMs: 5_000 })
-    savedRuns = readRuns(paths)
+    savedRuns = readRuns(store)
     initialConfig = loadConfig({ magic: options.magic })
   } catch (error) {
     server.stop(true)
@@ -551,6 +551,19 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
           })
       if (!res.ok || res.worktree === undefined) return { ok: false, reason: res.error ?? '创建 worktree 失败' }
       return { ok: true, path: res.worktree.path }
+    },
+    removeWorktree: async ({ session, primaryRoot, target }) => {
+      if (lateHooks.worktree.remove === undefined) {
+        throw new Error('当前运行环境不支持移除 worktree')
+      }
+      const res = await lateHooks.worktree.remove({
+        session,
+        workRoot: session,
+        primaryRoot,
+        target,
+        force: true,
+      })
+      if (!res.ok) throw new Error(res.error ?? '移除 worktree 失败')
     },
     memberRun: session => lateHooks.rows().find(r => r.session === session),
     hasLiveRun: session => {

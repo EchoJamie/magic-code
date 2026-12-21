@@ -294,14 +294,14 @@ function safeRgIncludeGlob(include: string): string | undefined {
   return include.includes('/') ? `/${include}` : include
 }
 
-/** 逐段流式读取子进程 stdout（按 `\0` 或 `\n` 切分，避免多字节 UTF-8 跨块截断）。 */
-async function streamDelimited(
+/** 逐段流式读取子进程 stdout（按 `\0` 或 `\n` 切分，避免多字节 UTF-8 跨块截断与长行二次方拼接）。 */
+export async function streamDelimited(
   stdout: ReadableStream<Uint8Array>,
   delimiter: number,
   onRecord: (record: string) => boolean | Promise<boolean>,
 ): Promise<void> {
   const reader = stdout.getReader()
-  let pending: Buffer = Buffer.alloc(0)
+  const pendingChunks: Buffer[] = []
   try {
     while (true) {
       const { value, done } = await reader.read()
@@ -309,23 +309,32 @@ async function streamDelimited(
       if (value === undefined || value.byteLength === 0) continue
 
       const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
-      const combined = pending.length === 0 ? chunk : Buffer.concat([pending, chunk])
       let offset = 0
       while (true) {
-        const sepIdx = combined.indexOf(delimiter, offset)
+        const sepIdx = chunk.indexOf(delimiter, offset)
         if (sepIdx === -1) break
-        const record = combined.subarray(offset, sepIdx).toString('utf8')
+        let record: string
+        if (pendingChunks.length === 0) {
+          record = chunk.subarray(offset, sepIdx).toString('utf8')
+        } else {
+          if (sepIdx > offset) pendingChunks.push(chunk.subarray(offset, sepIdx))
+          record = (pendingChunks.length === 1 ? pendingChunks[0]! : Buffer.concat(pendingChunks)).toString('utf8')
+          pendingChunks.length = 0
+        }
         offset = sepIdx + 1
         if (!(await onRecord(record))) {
           await reader.cancel().catch(() => {})
           return
         }
       }
-      pending = offset < combined.length ? Buffer.from(combined.subarray(offset)) : Buffer.alloc(0)
+      if (offset < chunk.length) {
+        pendingChunks.push(Buffer.from(chunk.subarray(offset)))
+      }
     }
 
-    if (pending.length > 0) {
-      await onRecord(pending.toString('utf8'))
+    if (pendingChunks.length > 0) {
+      const tail = pendingChunks.length === 1 ? pendingChunks[0]! : Buffer.concat(pendingChunks)
+      await onRecord(tail.toString('utf8'))
     }
   } finally {
     reader.releaseLock()
@@ -891,7 +900,31 @@ type FileGrepItem = {
   readonly file: string
   readonly hits: readonly MatchHit[]
   readonly matchCount: number
-  readonly text?: string
+}
+
+function trimHitsToMatches(hits: readonly MatchHit[], remaining: number, ctx: number): MatchHit[] {
+  const out: MatchHit[] = []
+  let keptMatches = 0
+  let cutoffLine = -Infinity
+  for (const hit of hits) {
+    const line = hit.line
+    if (hit.context !== true) {
+      if (keptMatches < remaining) {
+        out.push(hit)
+        keptMatches += 1
+        if (line !== undefined) cutoffLine = line
+      } else if (ctx > 0 && line !== undefined && line <= cutoffLine + ctx) {
+        out.push({ path: hit.path, line, text: hit.text, context: true })
+      } else {
+        break
+      }
+    } else if (keptMatches < remaining || (ctx > 0 && line !== undefined && line <= cutoffLine + ctx)) {
+      out.push(hit)
+    } else {
+      break
+    }
+  }
+  return out
 }
 
 async function grepFilesBounded(
@@ -911,8 +944,24 @@ async function grepFilesBounded(
   let stopped = false
   const completed = new Map<number, FileGrepItem>()
   const hits: MatchHit[] = []
+  const waiters = new Set<() => void>()
+
+  const wakeWaiters = (): void => {
+    for (const resolve of waiters) resolve()
+    waiters.clear()
+  }
+
+  const waitForWindow = (): Promise<void> =>
+    new Promise<void>((resolve) => {
+      if (stopped || signal?.aborted || nextIdx - commitIdx < TRAVERSAL_CONCURRENCY) {
+        resolve()
+        return
+      }
+      waiters.add(resolve)
+    })
 
   const drain = (): void => {
+    const prevCommit = commitIdx
     while (completed.has(commitIdx)) {
       const item = completed.get(commitIdx)!
       completed.delete(commitIdx)
@@ -929,36 +978,42 @@ async function grepFilesBounded(
       if (item.matchCount <= remaining) {
         for (const hit of item.hits) hits.push(hit)
         matchCount += item.matchCount
-      } else if (ctx === 0) {
-        for (const hit of item.hits.slice(0, remaining)) hits.push(hit)
+      } else {
+        for (const hit of trimHitsToMatches(item.hits, remaining, ctx)) hits.push(hit)
         matchCount += remaining
-      } else if (item.text !== undefined) {
-        const trimmed = collectFileGrepHits(item.file, item.text, regex, ctx, remaining)
-        for (const hit of trimmed.hits) hits.push(hit)
-        matchCount += trimmed.matchCount
       }
 
       if (matchCount >= limit) stopped = true
     }
+    if (stopped || commitIdx !== prevCommit) wakeWaiters()
   }
+
+  const onAbort = (): void => {
+    wakeWaiters()
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
 
   const worker = async (): Promise<void> => {
     while (!stopped && !signal?.aborted) {
+      if (nextIdx >= files.length) return
+      if (nextIdx - commitIdx >= TRAVERSAL_CONCURRENCY) {
+        await waitForWindow()
+        continue
+      }
       const idx = nextIdx
-      if (idx >= files.length) return
       nextIdx += 1
 
       const file = files[idx]!
       let item: FileGrepItem = { file, hits: [], matchCount: 0 }
       try {
-        const text = await candidateText(file)
-        if (!stopped && !signal?.aborted && text !== undefined) {
-          const fileResult = collectFileGrepHits(file, text, regex, ctx, limit)
+        const remaining = limit - matchCount
+        const text = remaining > 0 ? await candidateText(file) : undefined
+        if (!stopped && !signal?.aborted && text !== undefined && remaining > 0) {
+          const fileResult = collectFileGrepHits(file, text, regex, ctx, remaining)
           item = {
             file,
             hits: fileResult.hits,
             matchCount: fileResult.matchCount,
-            ...(ctx > 0 && fileResult.matchCount > 1 ? { text } : {}),
           }
         }
       } finally {
@@ -969,9 +1024,14 @@ async function grepFilesBounded(
     }
   }
 
-  const workerCount = Math.min(TRAVERSAL_CONCURRENCY, files.length)
-  await Promise.all(Array.from({ length: workerCount }, () => worker()))
-  return { hits, matchCount }
+  try {
+    const workerCount = Math.min(TRAVERSAL_CONCURRENCY, files.length)
+    await Promise.all(Array.from({ length: workerCount }, () => worker()))
+    return { hits, matchCount }
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    wakeWaiters()
+  }
 }
 
 function collectFileGrepHits(

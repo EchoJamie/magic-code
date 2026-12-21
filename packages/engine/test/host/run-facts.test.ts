@@ -16,6 +16,7 @@ import {
   runRowOf,
   runStateOf,
   stopReasonOf,
+  storedRunOf,
   tailOf,
   type RunRecord,
 } from '../../src/index.ts'
@@ -226,6 +227,69 @@ describe('重启核对', () => {
 
     expect(done.state).toBe('idle')
     expect(done.since).toBe(1_500)
+  })
+
+  test('storedRunOf 不落空会话空白预热件，保留持有自有进程的未开张记录', () => {
+    const blank = newRunRecord({ gen: 4, executionId: 'prewarm-1', session: null, startedAt: 100, explicit: false })
+    expect(storedRunOf(blank)).toBeUndefined()
+
+    const orphan = newRunRecord({ gen: 5, executionId: 'orphan-1', session: null, startedAt: 100, explicit: false })
+    orphan.owned = [{ pgid: 777, startedAt: 100, kind: 'exec', what: 'sleep 10' }]
+    const stored = storedRunOf(orphan)
+    expect(stored?.session).toBeNull()
+    expect(stored?.owned).toEqual(orphan.owned)
+  })
+
+  test('reconcile 恢复已结束且 owned 为空的记录时重算陈旧状态，有 owned 时保留原状态', () => {
+    const staleNormal = reconcile(
+      {
+        session: 's-normal',
+        gen: 6,
+        startedAt: 1_000,
+        workspace: ['/w'],
+        state: 'stopping',
+        since: 1_500,
+        lastTurn: 'settled',
+        why: '正常退出',
+        kind: 'normal',
+      },
+      9_000,
+    )
+    expect(staleNormal.state).toBe('idle')
+    expect(staleNormal.since).toBe(9_000)
+
+    const staleAborted = reconcile(
+      {
+        session: 's-aborted',
+        gen: 7,
+        startedAt: 1_000,
+        workspace: ['/w'],
+        state: 'stopping',
+        since: 1_500,
+        why: '手动中断',
+        kind: 'aborted',
+      },
+      9_500,
+    )
+    expect(staleAborted.state).toBe('stopped')
+    expect(staleAborted.since).toBe(9_500)
+
+    const withOwned = reconcile(
+      {
+        session: 's-owned',
+        gen: 8,
+        startedAt: 1_000,
+        workspace: ['/w'],
+        state: 'stopping',
+        since: 1_500,
+        why: '退出待回收',
+        kind: 'normal',
+        owned: [{ pgid: 888, startedAt: 1_000, kind: 'exec', what: 'bg' }],
+      },
+      9_800,
+    )
+    expect(withOwned.state).toBe('stopping')
+    expect(withOwned.since).toBe(1_500)
   })
 })
 

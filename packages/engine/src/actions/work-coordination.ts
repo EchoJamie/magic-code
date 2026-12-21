@@ -37,6 +37,11 @@ export type CollaborationActionsDeps = {
     readonly primaryRoot: string
     readonly branch: string
   }) => Promise<{ readonly ok: true; readonly path: string } | { readonly ok: false; readonly reason: string }>
+  readonly removeWorktree?: (input: {
+    readonly session: SessionId
+    readonly primaryRoot: string
+    readonly target: string
+  }) => Promise<unknown>
   readonly primaryRootOf?: (sessionId: SessionId) => string | undefined | Promise<string | undefined>
   readonly start: (member: CollabMember) => void
   readonly wake: (session: SessionId) => void
@@ -145,6 +150,7 @@ export function createCollaborationActions(deps: CollaborationActionsDeps): Coll
         const workerSession = await deps.newSession({ originSession: collabId, at })
         assertNotStopped()
         let worktreePath: string | undefined
+        let createdWorktree: { readonly primaryRoot: string; readonly path: string } | undefined
         if (workspaceMode === 'worktree') {
           if (deps.createWorktree === undefined) {
             throw new Error('当前宿主环境不支持为成员创建独立 worktree')
@@ -159,21 +165,35 @@ export function createCollaborationActions(deps: CollaborationActionsDeps): Coll
             throw new Error(`为成员 @${name} 创建 worktree 失败：${wt.reason}`)
           }
           worktreePath = wt.path
+          createdWorktree = { primaryRoot, path: wt.path }
         }
-        assertNotStopped()
-
-        const worker = records.registerWorker({
-          collabId,
-          name,
-          sessionId: workerSession,
-          ...(request.role === undefined ? {} : { role: request.role }),
-          workspaceMode,
-          ...(worktreePath === undefined ? {} : { worktreePath }),
-          model,
-          readonly,
-          ...(request.taskId === undefined ? {} : { taskId: request.taskId }),
-          at,
-        })
+        let worker: CollabMember
+        try {
+          assertNotStopped()
+          worker = records.registerWorker({
+            collabId,
+            name,
+            sessionId: workerSession,
+            ...(request.role === undefined ? {} : { role: request.role }),
+            workspaceMode,
+            ...(worktreePath === undefined ? {} : { worktreePath }),
+            model,
+            readonly,
+            ...(request.taskId === undefined ? {} : { taskId: request.taskId }),
+            at,
+          })
+        } catch (error) {
+          if (createdWorktree !== undefined && deps.removeWorktree !== undefined) {
+            await deps.removeWorktree({
+              session: workerSession,
+              primaryRoot: createdWorktree.primaryRoot,
+              target: createdWorktree.path,
+            }).catch((rollbackError) => {
+              deps.log?.(`回滚成员 @${name} worktree 失败：${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`)
+            })
+          }
+          throw error
+        }
 
         if (request.taskId !== undefined) {
           records.mutateTasks(collabId, {

@@ -2,13 +2,14 @@ import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, read
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { NATIVE_PROTOCOL, SOFTWARE_BUILD, SOFTWARE_VERSION, formatSoftwareVersion, resolveMagicHome, type HostDiscovery } from '@magic/protocol'
+import { NATIVE_PROTOCOL, SOFTWARE_BUILD, SOFTWARE_VERSION, decodeHostDiscovery, formatSoftwareVersion, resolveMagicHome, type HostDiscovery } from '@magic/protocol'
 import {
   acquireFileLock,
   acquireServiceLock,
   componentDirectory,
   componentSource,
   controlService,
+  engineAlive,
   normalizeDataDir,
   privateDirectory,
   readComponents,
@@ -80,8 +81,18 @@ export async function uninstallComponent(homePath: string, kind: ComponentKind, 
     const release = await acquireServiceLock(home)
     try {
       if (kind === 'engine') {
-        const current = readJSON(join(directory, 'runtime/host.json'))
-        if (current && (!['stopped', 'failed'].includes(String(current.state)) || current.pid !== undefined)) throw new Error('Engine 停止尚未确认或已重新启动，未卸载')
+        const raw = readJSON(join(directory, 'runtime/host.json'))
+        if (raw !== undefined) {
+          const current = decodeHostDiscovery(raw)
+          if (
+            current === undefined
+            || !['stopped', 'failed'].includes(current.state)
+            || (current.pid !== undefined && current.startedAt === undefined)
+            || await engineAlive(current) !== false
+          ) {
+            throw new Error('Engine 停止尚未确认或已重新启动，未卸载')
+          }
+        }
       }
       if (kind === 'cli' && registered.command) {
         checkCommand(registered.command, path)
@@ -218,7 +229,17 @@ export async function installComponents(options: InstallOptions, inspect: Compon
         // 停止返回后，另一个客户端可能抢先启动；在服务锁内再次确认，不能覆盖活动实例。
         const current = readJSON(join(directory, 'runtime/host.json'))
         if (current !== undefined && !['stopped', 'failed'].includes(String(current.state))) throw new Error('Engine 在安装前重新启动，请明确停止后重试')
-        if (current !== undefined && current.pid !== undefined) throw new Error('旧 Engine 进程尚未确认完全退出，暂未替换')
+        const discovery = current === undefined ? undefined : decodeHostDiscovery(current)
+        if (
+          current !== undefined
+          && (
+            discovery === undefined
+            || (discovery.pid !== undefined && discovery.startedAt === undefined)
+            || await engineAlive(discovery) !== false
+          )
+        ) {
+          throw new Error('旧 Engine 进程尚未确认完全退出，暂未替换')
+        }
       }
       privateDirectory(join(directory, 'components'))
       for (const kind of kinds) {

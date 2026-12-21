@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { ToolAccessPolicy, ToolDefinition } from '@magic/agent-core'
 import { createRecordsStore } from '../../src/data/index.ts'
 import { createCollaborationBoundary } from '../../src/assembly/work-coordination-boundary.ts'
+import { createCollaborationActions } from '../../src/actions/work-coordination.ts'
 
 function toolDef(name: string, access?: ToolAccessPolicy): ToolDefinition {
   return {
@@ -99,6 +100,94 @@ test('collaborationBoundary · 协调者态势与 worker 极简启动协议、@m
 
     store.collaboration.updateMemberState('w-ver', { state: 'stopped', at: 14, lastError: 'stopped' })
     expect(workerB.admit()).toContain('已停止')
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('agent(spawn) 创建 worktree 后 assertNotStopped 或 registerWorker 抛错时回滚新建 worktree', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'magic-spawn-rb-'))
+  const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
+  try {
+    store.collaboration.ensureCoordinator({ collabId: 'coord', sessionId: 'coord', at: 1 })
+    const rolledBack: { session: string; primaryRoot: string; target: string }[] = []
+    let stopping = false
+    let seq = 0
+
+    const actions = createCollaborationActions({
+      now: () => ++seq,
+      records: store.collaboration,
+      loadConfig: async () => undefined,
+      newSession: async () => `w-rb-${++seq}`,
+      resolveModel: async () => ({
+        choice: 'cantrip',
+        protocol: 'chat-completions',
+        endpoint: 'https://models.example/v1',
+        provider: 'controlled',
+        model: 'm',
+      }),
+      primaryRootOf: () => '/w',
+      createWorktree: async ({ session }) => {
+        if (session === 'w-rb-2') stopping = true
+        return { ok: true, path: `/wt/${session}` }
+      },
+      removeWorktree: async (input) => {
+        rolledBack.push(input)
+      },
+      isCollabStopping: () => stopping,
+      start: () => undefined,
+      wake: () => undefined,
+      configure: async (_m, model) => model,
+      stopMember: async () => undefined,
+    })
+
+    // 1. assertNotStopped 在 createWorktree 之后抛错 → 回滚
+    await expect(actions.handle('coord', {
+      domain: 'agent',
+      action: 'spawn',
+      name: 'rb-stop',
+      brief: 'work',
+      workspace: 'worktree',
+    })).rejects.toThrow(/协作已停止/)
+    expect(rolledBack).toEqual([{ session: 'w-rb-2', primaryRoot: '/w', target: '/wt/w-rb-2' }])
+
+    // 2. registerWorker 抛错 → 同样回滚
+    stopping = false
+    const failingRecords = {
+      ...store.collaboration,
+      registerWorker: () => { throw new Error('db write failed') },
+    }
+    const failingActions = createCollaborationActions({
+      now: () => ++seq,
+      records: failingRecords,
+      loadConfig: async () => undefined,
+      newSession: async () => 'w-rb-reg',
+      resolveModel: async () => ({
+        choice: 'cantrip',
+        protocol: 'chat-completions',
+        endpoint: 'https://models.example/v1',
+        provider: 'controlled',
+        model: 'm',
+      }),
+      primaryRootOf: () => '/w',
+      createWorktree: async ({ session }) => ({ ok: true, path: `/wt/${session}` }),
+      removeWorktree: async (input) => {
+        rolledBack.push(input)
+      },
+      start: () => undefined,
+      wake: () => undefined,
+      configure: async (_m, model) => model,
+      stopMember: async () => undefined,
+    })
+    await expect(failingActions.handle('coord', {
+      domain: 'agent',
+      action: 'spawn',
+      name: 'rb-reg',
+      brief: 'work',
+      workspace: 'worktree',
+    })).rejects.toThrow('db write failed')
+    expect(rolledBack.at(-1)).toEqual({ session: 'w-rb-reg', primaryRoot: '/w', target: '/wt/w-rb-reg' })
   } finally {
     store.close()
     rmSync(dir, { recursive: true, force: true })

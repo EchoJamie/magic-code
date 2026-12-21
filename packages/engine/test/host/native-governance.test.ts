@@ -207,3 +207,128 @@ test('createNativeServer 秘文隔离：native.question.answer 不写日志不�
     cleanup()
   }
 })
+
+test('createNativeServer 落定后摘除 runtimeRequests，允许同 id 发起新请求而不永久堆积', async () => {
+  const { store, base, cleanup } = makeTempStore()
+  const identity = makeIdentity(base)
+  let releaseFirst!: () => void
+  let readCount = 0
+  try {
+    let notifyFirstStarted!: () => void
+    const firstStarted = new Promise<void>(resolve => { notifyFirstStarted = resolve })
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve })
+
+    const server = createNativeServer({
+      identity,
+      store,
+      accepting: () => true,
+      inspect: async () => undefined,
+      works: async () => [],
+      sessions: async () => [],
+      manage: item => ({ ...item, ok: true }),
+      stop: () => {},
+      runtime: {
+        async read() {
+          readCount++
+          if (readCount === 1) {
+            notifyFirstStarted()
+            await firstGate
+          }
+          return { canChangeData: true, mcp: [] }
+        },
+        async reconnect(_session, _gen, name) {
+          return `reconnected:${name}`
+        },
+      },
+    })
+
+    const { link, sent } = fakeLink()
+    server.receive(link, {
+      t: 'hello', role: 'observer', protocol: identity.protocol, version: identity.version, source: identity.source, base: identity.base,
+    })
+    await Promise.resolve()
+
+    server.receive(link, { t: 'native.runtime.read', request: 'rt-1' })
+    await firstStarted
+    // 在途窗口内同 id 不同签名仍应拒绝
+    server.receive(link, {
+      t: 'native.runtime.reconnect', request: 'rt-1', serviceInstance: identity.serviceInstance, session: 's1', gen: 1, name: 'm1',
+    })
+    expect(sent.some(m => m.t === 'native.runtime.result' && m.request === 'rt-1' && m.error === '请求标识已用于另一动作')).toBe(true)
+
+    releaseFirst()
+    // 等待原请求落定与 finally 摘除
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // 落定后同名 id 可用于另一动作（说明 runtimeRequests 已摘除）
+    server.receive(link, {
+      t: 'native.runtime.reconnect', request: 'rt-1', serviceInstance: identity.serviceInstance, session: 's1', gen: 1, name: 'm1',
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(sent.some(m => m.t === 'native.runtime.result' && m.request === 'rt-1' && m.note === 'reconnected:m1')).toBe(true)
+    server.close()
+  } finally {
+    cleanup()
+  }
+})
+
+test('createNativeServer changed() 在 flush 收尾微任务窗口内再次置脏时不丢推送', async () => {
+  const { store, base, cleanup } = makeTempStore()
+  const identity = makeIdentity(base)
+  try {
+    const revisions: number[] = []
+    let welcomeSeen = false
+    let server!: ReturnType<typeof createNativeServer>
+
+    server = createNativeServer({
+      identity,
+      store,
+      accepting: () => true,
+      inspect: async () => undefined,
+      works: async () => [],
+      sessions: async () => [],
+      manage: item => ({ ...item, ok: true }),
+      stop: () => {},
+    })
+
+    const localLink: Link = {
+      send: msg => {
+        if (msg.t === 'native.welcome') welcomeSeen = true
+        if (msg.t === 'native.projection') {
+          revisions.push(msg.projection.revision)
+          if (revisions.length === 1) {
+            // 排在 async IIFE resolve -> .catch() 与 .finally() 之间，精确命中收尾微任务窗口。
+            queueMicrotask(() => server.changed('local-only'))
+          }
+        }
+        return true
+      },
+      onMessage: () => {},
+      onClose: () => {},
+      close: () => {},
+      get closed() { return false },
+    }
+    server.receive(localLink, {
+      t: 'hello', role: 'observer', protocol: identity.protocol, version: identity.version, source: identity.source, base: identity.base,
+    })
+    for (let i = 0; i < 20 && !welcomeSeen; i++) await Promise.resolve()
+    expect(welcomeSeen).toBe(true)
+
+    server.changed('all')
+    for (let i = 0; i < 40 && revisions.length < 2; i++) await Promise.resolve()
+
+    expect(revisions).toHaveLength(2)
+    expect(revisions[1]!).toBeGreaterThan(revisions[0]!)
+    server.close()
+  } finally {
+    cleanup()
+  }
+})

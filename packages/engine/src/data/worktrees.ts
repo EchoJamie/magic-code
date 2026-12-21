@@ -116,6 +116,15 @@ export function createWorktreeStore(db: Database): WorktreeStore {
     `SELECT id, project_id, repo_common_dir, repo_name, alias, path, branch, managed, owner_work_root, state, created_at, updated_at
      FROM ${WORKTREES_TABLE} WHERE project_id = ? AND alias = ?`,
   )
+  const deleteRemovedConflictsStmt = db.query<never, {
+    $id: string
+    $projectId: string
+    $alias: string
+    $path: string
+  }>(
+    `DELETE FROM ${WORKTREES_TABLE}
+     WHERE state = 'removed' AND id != $id AND (path = $path OR (project_id = $projectId AND alias = $alias))`,
+  )
   const upsertWorktreeStmt = db.query<never, {
     $id: string
     $projectId: string
@@ -200,21 +209,31 @@ export function createWorktreeStore(db: Database): WorktreeStore {
       return row === null ? undefined : worktreeOfRow(row)
     },
     upsertWorktree(record) {
-      upsertWorktreeStmt.run({
-        $id: record.id,
-        $projectId: record.projectId,
-        $repoCommonDir: record.repoCommonDir,
-        $repoName: record.repoName,
-        $alias: record.alias,
-        $path: record.path,
-        $branch: record.branch,
-        $managed: record.managed ? 1 : 0,
-        $ownerWorkRoot: record.ownerWorkRoot,
-        $state: record.state,
-        $createdAt: record.createdAt,
-        $updatedAt: record.updatedAt,
-      })
-      return worktreeOfRow(selectWorktreeById.get(record.id)!)
+      return db.transaction(() => {
+        if (record.state === 'active') {
+          deleteRemovedConflictsStmt.run({
+            $id: record.id,
+            $projectId: record.projectId,
+            $alias: record.alias,
+            $path: record.path,
+          })
+        }
+        upsertWorktreeStmt.run({
+          $id: record.id,
+          $projectId: record.projectId,
+          $repoCommonDir: record.repoCommonDir,
+          $repoName: record.repoName,
+          $alias: record.alias,
+          $path: record.path,
+          $branch: record.branch,
+          $managed: record.managed ? 1 : 0,
+          $ownerWorkRoot: record.ownerWorkRoot,
+          $state: record.state,
+          $createdAt: record.createdAt,
+          $updatedAt: record.updatedAt,
+        })
+        return worktreeOfRow(selectWorktreeById.get(record.id)!)
+      })()
     },
     updateWorktreeBranch(id, branch, updatedAt) {
       updateBranchStmt.run(branch, updatedAt, id)

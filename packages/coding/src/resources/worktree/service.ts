@@ -325,33 +325,43 @@ export function createWorktreePort(deps: WorktreePortDeps): WorktreePort {
       const switchTo = input.switchTo !== false
       const ts = now()
 
-      const record = deps.store.transaction(() => {
-        // 若此前在另一棵 worktree 上，且无同 workRoot 其他会话持有它，释放旧 owner
-        const prevId = switchTo ? deps.store.getSessionActiveWorktree(input.session) : null
-        const id = `wt-${randomUUID().slice(0, 8)}`
-        const created = deps.store.upsertWorktree({
-          id,
-          projectId: synced.project.id,
-          repoCommonDir: repo.commonDir,
-          repoName: repo.repoName,
-          alias: chosenAlias,
-          path: realTarget,
-          branch: input.branch,
-          managed: true,
-          ownerWorkRoot: switchTo ? input.workRoot : null,
-          state: 'active',
-          createdAt: ts,
-          updatedAt: ts,
-        })
-        if (switchTo) {
-          deps.store.setSessionActiveWorktree(input.session, created.id)
-          if (prevId !== null && prevId !== created.id) {
-            const stillUsed = deps.store.listSessionsUsingWorktree(prevId)
-            if (stillUsed.length === 0) deps.store.setWorktreeOwner(prevId, null, ts)
+      let record: WorktreeRecord
+      try {
+        record = deps.store.transaction(() => {
+          // 若此前在另一棵 worktree 上，且无同 workRoot 其他会话持有它，释放旧 owner
+          const prevId = switchTo ? deps.store.getSessionActiveWorktree(input.session) : null
+          const id = `wt-${randomUUID().slice(0, 8)}`
+          const created = deps.store.upsertWorktree({
+            id,
+            projectId: synced.project.id,
+            repoCommonDir: repo.commonDir,
+            repoName: repo.repoName,
+            alias: chosenAlias,
+            path: realTarget,
+            branch: input.branch,
+            managed: true,
+            ownerWorkRoot: switchTo ? input.workRoot : null,
+            state: 'active',
+            createdAt: ts,
+            updatedAt: ts,
+          })
+          if (switchTo) {
+            deps.store.setSessionActiveWorktree(input.session, created.id)
+            if (prevId !== null && prevId !== created.id) {
+              const stillUsed = deps.store.listSessionsUsingWorktree(prevId)
+              if (stillUsed.length === 0) deps.store.setWorktreeOwner(prevId, null, ts)
+            }
           }
-        }
-        return created
-      })
+          return created
+        })
+      } catch (error) {
+        await gitRemoveWorktree({
+          mainRoot: repo.mainRoot,
+          targetPath: realTarget,
+          force: true,
+        }).catch(() => {})
+        throw error
+      }
 
       const git = readGitContext(realTarget, chosenAlias)
       return {

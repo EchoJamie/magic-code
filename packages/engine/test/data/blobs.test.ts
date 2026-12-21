@@ -10,8 +10,9 @@
  * 将来可移交守护扩面（见回报 · 备案）。
  */
 
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import * as fsPromises from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
 import ts from 'typescript'
 import type { Entry } from '@magic/protocol'
@@ -139,6 +140,22 @@ describe('判据 2 · blob 往返', () => {
 
       store.close()
     } finally {
+      removeDataDir(dir)
+    }
+  })
+
+  test('put 写入后 rename 失败时清理 .tmp 临时文件', async () => {
+    const dir = tempDataDir()
+    const renameSpy = spyOn(fsPromises, 'rename').mockRejectedValueOnce(new Error('rename failed'))
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      const records = store.serviceFor('s-blob')
+      await expect(records.blobs.put('rename-will-fail-payload')).rejects.toThrow('rename failed')
+      expect(renameSpy).toHaveBeenCalledTimes(1)
+      expect(readdirSync(join(dir, BLOBS_DIR))).toEqual([])
+      store.close()
+    } finally {
+      renameSpy.mockRestore()
       removeDataDir(dir)
     }
   })

@@ -16,6 +16,7 @@ import {
   readGitContext,
   type WorktreeStore,
 } from '@magic/coding'
+import { gitCreateWorktree } from '../src/resources/worktree/git-cli.ts'
 
 function createMemoryWorktreeStore(): WorktreeStore {
   const projects = new Map<string, ProjectRecord>()
@@ -341,6 +342,55 @@ describe('WorktreePort 真实 Git 仓系统边界', () => {
       else process.env['HOME'] = prevHome
       if (prevGlobal === undefined) delete process.env['GIT_CONFIG_GLOBAL']
       else process.env['GIT_CONFIG_GLOBAL'] = prevGlobal
+      rmSync(sandbox, { recursive: true, force: true })
+    }
+  })
+
+  test('gitCreateWorktree 拒绝前导 - 分支/基线；create() 在 DB 事务失败时回滚删掉新建磁盘 worktree', async () => {
+    const sandbox = mkdtempSync(join(tmpdir(), 'magic-wt-rb-'))
+    const repoDir = join(sandbox, 'repo')
+    const magicBase = join(sandbox, 'magic-home')
+    try {
+      await initRepo(repoDir, { 'README.md': 'init\n' })
+      const realRepo = realpathSync(repoDir)
+
+      const badBranch = await gitCreateWorktree({
+        mainRoot: realRepo,
+        targetPath: join(sandbox, 'wt-bad-branch'),
+        branch: '--detach',
+      })
+      expect(badBranch.ok).toBe(false)
+      expect(badBranch.error).toContain('不能以 "-" 开头')
+
+      const badBase = await gitCreateWorktree({
+        mainRoot: realRepo,
+        targetPath: join(sandbox, 'wt-bad-base'),
+        branch: 'feat/ok',
+        base: '--orphan',
+      })
+      expect(badBase.ok).toBe(false)
+      expect(badBase.error).toContain('不能以 "-" 开头')
+
+      const backing = createMemoryWorktreeStore()
+      let failUpsert = false
+      const flakyStore: WorktreeStore = {
+        ...backing,
+        upsertWorktree(record) {
+          if (failUpsert) throw new Error('simulated sqlite failure')
+          return backing.upsertWorktree(record)
+        },
+      }
+      const port = createWorktreePort({ magicBase, store: flakyStore })
+      failUpsert = true
+      await expect(
+        port.create({ session: 's-rb', primaryRoot: realRepo, workRoot: 's-rb', branch: 'feat/rollback', alias: 'rb' }),
+      ).rejects.toThrow('simulated sqlite failure')
+      const wtList = await git(realRepo, ['worktree', 'list', '--porcelain'])
+      expect(wtList).not.toContain('feat/rollback')
+      expect(wtList).not.toContain('/rb')
+      expect(backing.getWorktreeByAlias(backing.getProjectByRoot(realRepo)!.id, 'rb')).toBeUndefined()
+      expect(existsSync(join(realpathSync(magicBase), 'worktrees', backing.getProjectByRoot(realRepo)!.id, 'rb'))).toBe(false)
+    } finally {
       rmSync(sandbox, { recursive: true, force: true })
     }
   })

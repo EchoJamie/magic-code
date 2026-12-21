@@ -25,7 +25,8 @@ import {
   type ModelSwitchResult,
 } from '@magic/agent-core'
 import type { CodingOrInjection } from '../coding-defaults.ts'
-import { readSessionSummary, type RecordsStore } from '../data/index.ts'
+import { isSqliteBusyError } from '../data/schema.ts'
+import type { RecordsStore } from '../data/index.ts'
 import { loadConfig, loadPreferences, type LoadedConfig } from '../state/index.ts'
 import { resolveModelChoice, validateSelection } from '../state/agent-models.ts'
 import { modelCatalog, providerCatalog, providerRemovedNote, type ModelCatalogReader } from '../state/observation.ts'
@@ -119,7 +120,12 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   if (deps.modelGateway === undefined) {
     const resumed = deps.startup !== undefined && recordsStore.hasEntries(deps.startup)
     const sessionSummary = resumed ? (() => {
-      try { return readSessionSummary(magic.base, deps.startup!) } catch { return undefined }
+      try {
+        return recordsStore.readSessionSummary(deps.startup!)
+      } catch (error) {
+        if (isSqliteBusyError(error)) throw error
+        return undefined
+      }
     })() : undefined
     const resumedFromSession = sessionSummary?.model !== undefined && sessionSummary.modelProvider !== undefined
       ? (() => {

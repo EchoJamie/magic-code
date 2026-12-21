@@ -2,7 +2,6 @@ import { NATIVE_PROTOCOL, SOFTWARE_FULL_VERSION, assertHostIdentity, resolveMagi
 import { createRecordsStore } from '../data/index.ts'
 import { isAbsolute } from 'node:path'
 import { tmpdir } from 'node:os'
-import { readFileSync } from 'node:fs'
 import {
   engineAlive,
   readEngineState,
@@ -94,10 +93,7 @@ export async function engineCall(input: EngineCall, expectedSource = softwareSou
   // 仅在平台 bootout 后调用，仍独立核对原进程已停。
   if (await engineAlive(found) !== false && !(input.systemTaskRemoved && found.pid === undefined && found.state === 'starting')) throw new Error('原 Engine 未确认退出，不能接管资源归属')
   const paths = runPathsOf({ home: input.home, base: found.base }, tmpdir())
-  // 有文件却不可读时不能当作没有归属。
-  try { const raw = JSON.parse(readFileSync(paths.runs, 'utf8')); if (!Array.isArray(raw.runs)) throw new Error('运行归属记录无效') }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
-  const store = createRecordsStore({ dataDir: found.base, workspace: [] })
+  const store = createRecordsStore({ dataDir: found.base, workspace: [], busyTimeoutMs: 5_000 })
   const notes: string[] = []
   try {
     const at = Date.now()
@@ -111,11 +107,15 @@ export async function engineCall(input: EngineCall, expectedSource = softwareSou
         })
       }
     }
-    const runs = [...readRuns(paths)]
+    const runs = [...readRuns(store)]
     for (let i = 0; i < runs.length; i++) {
-      const run = runs[i]!, result = await reclaim(run.owned ?? [])
+      const run = runs[i]!
+      const owned = run.owned ?? []
+      const finished = run.why !== undefined && run.kind !== undefined && (run.state === 'idle' || run.state === 'stopped')
+      if (finished && owned.length === 0) continue
+      const result = await reclaim(owned)
       runs[i] = { ...run, owned: result.remaining, state: 'stopped', kind: 'aborted', why: result.notes.join('；') || 'Engine 已停止' }
-      writeRuns(paths, runs, Date.now()); notes.push(...result.notes)
+      writeRuns(paths, runs, Date.now(), store); notes.push(...result.notes)
     }
   } finally { store.close() }
   const record: HostDiscovery = { ...found, request: input.request, state: notes.length ? 'failed' : 'stopped', error: notes.length ? notes.join('；') : undefined }

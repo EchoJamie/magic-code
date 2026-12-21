@@ -23,7 +23,8 @@ export function initInputSchema(db: Database): void {
     state TEXT NOT NULL DEFAULT 'pending', entry INTEGER, turn INTEGER, reason TEXT,
     failed_from TEXT, rejected_kind TEXT,
     PRIMARY KEY(session,ref)
-  )`)
+  );
+  CREATE INDEX IF NOT EXISTS inputs_by_session_state ON inputs (session, state);`)
 }
 
 function ofRow(row: InputRow): StoredInput {
@@ -60,8 +61,8 @@ export function createInputRecords(
     return ofRow(row)
   }
   const list = (): StoredInput[] =>
-    (db.query('SELECT ref FROM inputs WHERE session=? ORDER BY at, rowid').all(session) as { ref: string }[])
-      .map(one => get(one.ref)!)
+    (db.query('SELECT * FROM inputs WHERE session=? ORDER BY at, rowid').all(session) as InputRow[])
+      .map(ofRow)
 
   return {
     get,

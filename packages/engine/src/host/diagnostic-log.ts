@@ -1,6 +1,19 @@
 import { chmod, lstat, mkdir, open, readdir, rename, stat, unlink, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 
+const MAX_DEAD_STDERR_FILES = 32
+const MAX_DEAD_STDERR_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+function isPidMissing(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
 function logFailure(error: unknown): string {
   const code = (error as NodeJS.ErrnoException)?.code
   return `日志写入失败${typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? `（${code}）` : ''}，请检查目录权限与磁盘空间`
@@ -102,27 +115,42 @@ export class DiagnosticLog {
     await this.prune()
   }
   private async prune(): Promise<void> {
-    const files = await Promise.all((await readdir(this.directory)).filter(name => /^(app|manager|executor)-.*\.jsonl$/.test(name)).map(async name => {
+    const now = Date.now()
+    const files = await Promise.all((await readdir(this.directory)).map(async name => {
+      if (name === 'manager-startup.jsonl') return undefined
+      const isJsonl = /^(app|manager|executor)-.*\.jsonl$/.test(name)
+      const stderrMatch = /^executor-stderr-(\d+)\.log$/.exec(name)
+      if (!isJsonl && stderrMatch === null) return undefined
       const path = join(this.directory, name)
       try {
         const info = await stat(path)
+        if (stderrMatch !== null) {
+          const dead = isPidMissing(Number(stderrMatch[1]))
+          return { path, name, size: info.size, time: info.mtimeMs, prunable: dead, isStderr: true }
+        }
         // A crashed writer has no open file; preserve active or reused PIDs conservatively.
         if (name.endsWith('.active.jsonl')) {
           const pid = Number(name.split('-')[1])
-          try { process.kill(pid, 0) } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-              const closed = path.replace('.active.jsonl', '.jsonl')
-              await rename(path, closed)
-              return { path: closed, name: name.replace('.active.jsonl', '.jsonl'), size: info.size, time: info.mtimeMs }
-            }
+          if (isPidMissing(pid)) {
+            const closed = path.replace('.active.jsonl', '.jsonl')
+            await rename(path, closed)
+            return { path: closed, name: name.replace('.active.jsonl', '.jsonl'), size: info.size, time: info.mtimeMs, prunable: true, isStderr: false }
           }
+          return { path, name, size: info.size, time: info.mtimeMs, prunable: false, isStderr: false }
         }
-        return { path, name, size: info.size, time: info.mtimeMs }
+        return { path, name, size: info.size, time: info.mtimeMs, prunable: true, isStderr: false }
       } catch { return undefined }
     }))
     const present = files.filter(f => f !== undefined)
     let total = present.reduce((sum, f) => sum + f.size, 0)
-    for (const file of present.filter(f => !f.name.endsWith('.active.jsonl')).sort((a, b) => a.time - b.time)) {
+    const deadStderr = present.filter(f => f.isStderr && f.prunable).sort((a, b) => a.time - b.time)
+    const removed = new Set<string>()
+    let removedCount = 0
+    for (const file of deadStderr) {
+      if (deadStderr.length - removedCount <= MAX_DEAD_STDERR_FILES && now - file.time <= MAX_DEAD_STDERR_AGE_MS) break
+      try { await unlink(file.path); total -= file.size; removed.add(file.path); removedCount++ } catch { /* another writer may have pruned it */ }
+    }
+    for (const file of present.filter(f => f.prunable && !removed.has(f.path)).sort((a, b) => a.time - b.time)) {
       if (total <= this.limits.total - this.limits.file) break
       try { await unlink(file.path); total -= file.size } catch { /* another writer may have pruned it */ }
     }

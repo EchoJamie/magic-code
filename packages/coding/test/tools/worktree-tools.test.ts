@@ -127,13 +127,58 @@ describe('worktree-tools · 单工具收口与动作校检', () => {
     expect(defs[0]?.spec.readOnly).toBeUndefined()
   })
 
-  test('action=list 标注 active/busy/free 与托管来源', async () => {
+  test('action=list 标注 active/busy/free 与托管来源，并按真实 workRoot 区分本组占用与他组占用', async () => {
     const def = defineWorktreeTool(fakeHost())
     const res = await def.run(def.prepare({ action: 'list' }), dummyCtx)
     expect(res.ok).toBe(true)
     expect(res.output).toContain('active(当前)')
     expect(res.output).toContain('busy(占用:s2)')
     expect(res.output).toContain('free(空闲)')
+
+    const groupDef = defineWorktreeTool(fakeHost({
+      currentSession: () => 'worker-session',
+      currentWorkRoot: () => 'collab-root',
+      list: async () => ({
+        primaryRoot: '/ws/proj',
+        activeRoot: '/ws/proj',
+        activeWorktreeId: null,
+        multiRepo: false,
+        repos: [{ repoName: 'proj', mainRoot: '/ws/proj', commonDir: '/ws/proj/.git', branch: 'main' }],
+        worktrees: [
+          {
+            id: 'wt-own',
+            projectId: 'proj-123',
+            repoCommonDir: '/ws/proj/.git',
+            repoName: 'proj',
+            alias: 'own-tree',
+            path: '/magic/worktrees/proj-123/own-tree',
+            branch: 'feat/own',
+            managed: true,
+            ownerWorkRoot: 'collab-root',
+            isMain: false,
+            isCurrent: false,
+          },
+          {
+            id: 'wt-other',
+            projectId: 'proj-123',
+            repoCommonDir: '/ws/proj/.git',
+            repoName: 'proj',
+            alias: 'other-tree',
+            path: '/magic/worktrees/proj-123/other-tree',
+            branch: 'feat/other',
+            managed: true,
+            ownerWorkRoot: 'other-collab',
+            isMain: false,
+            isCurrent: false,
+          },
+        ],
+      }),
+    }))
+    const groupRes = await groupDef.run(groupDef.prepare({ action: 'list' }), dummyCtx)
+    expect(groupRes.ok).toBe(true)
+    expect(groupRes.output).toContain('busy(本组占用)')
+    expect(groupRes.output).toContain('busy(占用:other-collab)')
+    expect(groupRes.output).not.toContain('free(空闲)')
   })
 
   test('action=create 参数校验与 submodule 部分失败透明汇报', async () => {

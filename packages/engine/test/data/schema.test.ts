@@ -15,7 +15,9 @@ import { join } from 'node:path'
 import { TRANSIENT_EVENT_KINDS, expandHome } from '@magic/protocol'
 import type { Entry, EventDataOf, EventEnvelope, EventKind, KernelEvent, RecordId } from '@magic/protocol'
 import { createRecordsStore, prepareRecordsDir, readSessionSummary } from '../../src/data/index.ts'
-import { SCHEMA_VERSION } from '../../src/data/schema.ts'
+import { SCHEMA_VERSION, initSchema } from '../../src/data/schema.ts'
+import { readRunsAt } from '../../src/data/run-snapshot.ts'
+import { DEFAULT_BUSY_TIMEOUT_MS } from '../../src/data/store.ts'
 import {
   databasePathOf,
   hasTildeDir,
@@ -586,5 +588,53 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
         } finally { db.close() }
       } finally { migrated.close() }
     } finally { removeDataDir(dir) }
+  })
+
+  test('initSchema 事务内原子建齐 inputs 表与 inputs_by_session_state 索引，默认 busyTimeoutMs=5000', () => {
+    expect(DEFAULT_BUSY_TIMEOUT_MS).toBe(5_000)
+    const dir = tempDataDir()
+    try {
+      const dbPath = databasePathOf(dir)
+      const db = new Database(dbPath, { create: true })
+      try {
+        initSchema(db, dbPath)
+        const tables = db
+          .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'")
+          .all()
+          .map(r => r.name)
+        const indexes = db
+          .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='inputs'")
+          .all()
+          .map(r => r.name)
+        expect(tables).toContain('inputs')
+        expect(indexes).toContain('inputs_by_session_state')
+      } finally {
+        db.close()
+      }
+    } finally {
+      removeDataDir(dir)
+    }
+  })
+
+  test('readRunsAt 与 readSessionSummary 不把 SQLITE_BUSY 静默吞成空状态或结构不符', () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      store.createSession(SESSION, T0)
+      store.close()
+
+      const writer = new Database(databasePathOf(dir))
+      try {
+        writer.exec('PRAGMA journal_mode = DELETE')
+        writer.exec('BEGIN EXCLUSIVE')
+        expect(() => readRunsAt(dir, 0)).toThrow(/locked|SQLITE_BUSY/i)
+        expect(() => readSessionSummary(dir, SESSION, 0)).toThrow(/locked|SQLITE_BUSY/i)
+        writer.exec('ROLLBACK')
+      } finally {
+        writer.close()
+      }
+    } finally {
+      removeDataDir(dir)
+    }
   })
 })

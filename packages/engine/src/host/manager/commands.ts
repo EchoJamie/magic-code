@@ -1350,6 +1350,9 @@ export function installCommands(ctx: ManagerContext): void {
   function dropConnection(id: number): void {
     ctx.gateway?.unregisterLocalConn(id)
     connections.dropClient(id)
+    for (const [key, owner] of collaborationInputs) {
+      if (owner.conn.id === id) collaborationInputs.delete(key)
+    }
     for (const [requestId, pending] of questionRequests) {
       if (pending.kind === 'secret-auth' && connections.watching(pending.executor).length === 0) {
         cancelQuestion(requestId, pending.executor)

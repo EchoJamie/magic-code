@@ -115,4 +115,99 @@ describe('Schema v5 → 当前 迁移与 WorktreeStore', () => {
       removeDataDir(dir)
     }
   })
+
+  test('create(alias: "foo") → remove → create(alias: "foo") 清理 removed tombstone，不撞 UNIQUE 冲突', () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      try {
+        const project = store.worktrees.ensureProject({
+          id: 'alpha-reuse',
+          primaryRoot: '/work/alpha',
+          name: 'alpha',
+          now: T0,
+        })
+
+        const first = store.worktrees.upsertWorktree({
+          id: 'wt-old',
+          projectId: project.id,
+          repoCommonDir: '/work/alpha/.git',
+          repoName: 'alpha',
+          alias: 'foo',
+          path: '/magic/worktrees/alpha-reuse/foo',
+          branch: 'feat/foo-1',
+          managed: true,
+          ownerWorkRoot: 's1',
+          state: 'active',
+          createdAt: T0,
+          updatedAt: T0,
+        })
+        store.worktrees.markWorktreeRemoved(first.id, T0 + 10)
+        expect(store.worktrees.getWorktree('wt-old')?.state).toBe('removed')
+
+        const second = store.worktrees.upsertWorktree({
+          id: 'wt-new',
+          projectId: project.id,
+          repoCommonDir: '/work/alpha/.git',
+          repoName: 'alpha',
+          alias: 'foo',
+          path: '/magic/worktrees/alpha-reuse/foo',
+          branch: 'feat/foo-2',
+          managed: true,
+          ownerWorkRoot: 's2',
+          state: 'active',
+          createdAt: T0 + 20,
+          updatedAt: T0 + 20,
+        })
+        expect(second.state).toBe('active')
+        expect(second.id).toBe('wt-new')
+        expect(store.worktrees.getWorktree('wt-old')).toBeUndefined()
+        expect(store.worktrees.listWorktrees(project.id)).toEqual([second])
+
+        // 分别按同 alias 不同 path、同 path 不同 alias 复用也会清掉旧 tombstone
+        store.worktrees.markWorktreeRemoved('wt-new', T0 + 30)
+        const sameAliasDiffPath = store.worktrees.upsertWorktree({
+          ...second,
+          id: 'wt-new-2',
+          path: '/magic/worktrees/alpha-reuse/foo-alt',
+          updatedAt: T0 + 40,
+        })
+        expect(store.worktrees.getWorktree('wt-new')).toBeUndefined()
+        expect(sameAliasDiffPath.id).toBe('wt-new-2')
+
+        store.worktrees.markWorktreeRemoved('wt-new-2', T0 + 50)
+        const samePathDiffAlias = store.worktrees.upsertWorktree({
+          ...sameAliasDiffPath,
+          id: 'wt-new-3',
+          alias: 'foo-renamed',
+          updatedAt: T0 + 60,
+        })
+        expect(store.worktrees.getWorktree('wt-new-2')).toBeUndefined()
+        expect(samePathDiffAlias.id).toBe('wt-new-3')
+
+        // 与 active 行冲突仍须报错，且不误删无关 removed tombstone
+        const tombstone = store.worktrees.upsertWorktree({
+          ...samePathDiffAlias,
+          id: 'wt-tombstone',
+          alias: 'bar',
+          path: '/magic/worktrees/alpha-reuse/bar',
+          state: 'removed',
+          ownerWorkRoot: null,
+          updatedAt: T0 + 70,
+        })
+        expect(() => store.worktrees.upsertWorktree({
+          ...samePathDiffAlias,
+          id: 'wt-conflict',
+          alias: tombstone.alias,
+          path: samePathDiffAlias.path,
+          state: 'active',
+        })).toThrow()
+        expect(store.worktrees.getWorktree('wt-tombstone')?.state).toBe('removed')
+      } finally {
+        store.close()
+      }
+    } finally {
+      removeDataDir(dir)
+    }
+  })
 })

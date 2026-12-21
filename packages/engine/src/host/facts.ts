@@ -555,6 +555,7 @@ export function reconcile(
     }
     record.state = stored.state
     record.since = stored.since
+    if (record.owned.length === 0) refresh(record, now)
     return record
   }
 
@@ -566,6 +567,7 @@ export function reconcile(
 
 /** 一条记录 → 落盘形（**未开张的执行者不落**——它还没有会话可挂）。 */
 export function storedRunOf(record: RunRecord): StoredRun | undefined {
+  if (record.session === null && record.owned.length === 0) return undefined
   return {
     session: record.session,
     gen: record.gen,

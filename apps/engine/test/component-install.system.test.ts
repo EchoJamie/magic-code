@@ -298,3 +298,50 @@ test('同主版本不同内部构建号在未指定升级时拒绝复用，显�
     g.close()
   }
 })
+
+test('host.json 校验使用 engineAlive：死 PID 允许卸载与升级，畸形/缺 startedAt/存活 PID 一律拒绝', async () => {
+  const { startTimeOf } = await import('@magic/agent-core')
+  const { SOFTWARE_FULL_VERSION } = await import('@magic/protocol')
+  const g = ground()
+  try {
+    await installComponents({ ...g, profile: 'engine' }, g.inspect)
+    const runtimeDir = join(componentDirectory(g.home), 'runtime')
+    mkdirSync(runtimeDir, { recursive: true })
+    const discovery = join(runtimeDir, 'host.json')
+    const baseDiscovery = {
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_FULL_VERSION,
+      source: join(componentDirectory(g.home), 'components/magic-engine'),
+      serviceInstance: 'svc-install-check',
+      base: join(g.home, '.magic'),
+      socket: join(runtimeDir, 'missing.sock'),
+      lifecycle: 'lc-install-check',
+      state: 'stopped' as const,
+    }
+
+    // 1. 畸形 host.json（缺字段）必须 fail closed
+    writeFileSync(discovery, JSON.stringify({ state: 'stopped' }))
+    await expect(installComponents({ ...g, profile: 'engine', upgradeEngine: true }, g.inspect)).rejects.toThrow('尚未确认完全退出')
+    await expect(uninstallComponent(g.home, 'engine', g.inspect)).rejects.toThrow('停止尚未确认')
+
+    // 2. 有 pid 但缺 startedAt 无法核对身份，必须 fail closed
+    writeFileSync(discovery, JSON.stringify({ ...baseDiscovery, pid: 999_999 }))
+    await expect(installComponents({ ...g, profile: 'engine', upgradeEngine: true }, g.inspect)).rejects.toThrow('尚未确认完全退出')
+    await expect(uninstallComponent(g.home, 'engine', g.inspect)).rejects.toThrow('停止尚未确认')
+
+    // 3. 存活进程（pid + 真实 startedAt 匹配）必须 fail closed
+    const selfStartedAt = await startTimeOf(process.pid)
+    expect(selfStartedAt).toBeDefined()
+    writeFileSync(discovery, JSON.stringify({ ...baseDiscovery, pid: process.pid, startedAt: selfStartedAt }))
+    await expect(installComponents({ ...g, profile: 'engine', upgradeEngine: true }, g.inspect)).rejects.toThrow('尚未确认完全退出')
+    await expect(uninstallComponent(g.home, 'engine', g.inspect)).rejects.toThrow('停止尚未确认')
+
+    // 4. 合法 stopped + 已退出的陈旧 PID（ESRCH）允许升级与卸载
+    writeFileSync(discovery, JSON.stringify({ ...baseDiscovery, pid: 999_999, startedAt: 1_000 }))
+    expect((await installComponents({ ...g, profile: 'engine', upgradeEngine: true }, g.inspect)).installed).toEqual(['engine'])
+    await uninstallComponent(g.home, 'engine', g.inspect)
+    expect(existsSync(readComponents(g.home)!.engine)).toBe(false)
+  } finally {
+    g.close()
+  }
+})

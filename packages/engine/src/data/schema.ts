@@ -29,6 +29,7 @@ export const TURNS_TABLE = 'turns'
 export const STEPS_TABLE = 'steps'
 export const ENTRIES_TABLE = 'entries'
 export const EVENTS_TABLE = 'events'
+export const INPUTS_TABLE = 'inputs'
 export const META_TABLE = 'records_meta'
 export const ATTENTION_TABLE = 'attention_items'
 export const ATTENTION_DELIVERIES_TABLE = 'attention_deliveries'
@@ -178,6 +179,23 @@ CREATE TABLE IF NOT EXISTS ${ATTENTION_DELIVERIES_TABLE} (
   PRIMARY KEY (notice_id, receiver)
 );
 CREATE INDEX IF NOT EXISTS attention_deliveries_by_receiver ON ${ATTENTION_DELIVERIES_TABLE} (receiver, notice_id);
+
+CREATE TABLE IF NOT EXISTS ${INPUTS_TABLE} (
+  session       TEXT    NOT NULL,
+  ref           TEXT    NOT NULL,
+  body          TEXT    NOT NULL,
+  purpose       TEXT    NOT NULL,
+  at            INTEGER NOT NULL,
+  revision      INTEGER NOT NULL DEFAULT 0,
+  state         TEXT    NOT NULL DEFAULT 'pending',
+  entry         INTEGER,
+  turn          INTEGER,
+  reason        TEXT,
+  failed_from   TEXT,
+  rejected_kind TEXT,
+  PRIMARY KEY (session, ref)
+);
+CREATE INDEX IF NOT EXISTS inputs_by_session_state ON ${INPUTS_TABLE} (session, state);
 
 CREATE TABLE IF NOT EXISTS ${META_TABLE} (
   key    TEXT PRIMARY KEY,
@@ -522,6 +540,15 @@ function assertColumns(db: Database, table: string, required: readonly string[],
   }
 }
 
+/** 判断错误是否为 SQLite 写锁/忙超时（不应被降级成空状态或结构不符）。 */
+export function isSqliteBusyError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const code = (error as { readonly code?: unknown }).code
+  if (typeof code === 'string' && code.startsWith('SQLITE_BUSY')) return true
+  const message = error instanceof Error ? error.message : String(error)
+  return message.includes('SQLITE_BUSY') || message.includes('database is locked')
+}
+
 /** 只读校验：旧库或半建库直接拒绝，读侧不猜结构。 */
 export function assertCurrentSchema(db: Database, databasePath: string): void {
   let row: { value: string } | null = null
@@ -529,7 +556,8 @@ export function assertCurrentSchema(db: Database, databasePath: string): void {
     row = db.query<{ value: string }, [string]>(
       `SELECT value FROM ${META_TABLE} WHERE key = ?`,
     ).get(SCHEMA_VERSION_KEY)
-  } catch {
+  } catch (error) {
+    if (isSqliteBusyError(error)) throw error
     // 连元数据表都没有——旧库 / 半建库，与版本不符同一结果。
   }
   if (row?.value !== SCHEMA_VERSION) {

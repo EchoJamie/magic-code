@@ -38,6 +38,11 @@ export type ManagedCollaborationHost = {
     readonly primaryRoot: string
     readonly branch: string
   }) => Promise<{ readonly ok: true; readonly path: string } | { readonly ok: false; readonly reason: string }>
+  readonly removeWorktree?: (input: {
+    readonly session: SessionId
+    readonly primaryRoot: string
+    readonly target: string
+  }) => Promise<unknown>
   readonly memberRun: (session: SessionId) => RunRow | undefined
   /** 判断该会话当前是否有尚未结束的活执行者（区别于 lastRuns 中的历史行）。 */
   readonly hasLiveRun?: (session: SessionId) => boolean
@@ -101,6 +106,7 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
     newSession: host.newSession,
     resolveModel: host.resolveModel,
     ...(host.createWorktree === undefined ? {} : { createWorktree: host.createWorktree }),
+    ...(host.removeWorktree === undefined ? {} : { removeWorktree: host.removeWorktree }),
     primaryRootOf: host.primaryRootOf,
     start: host.start,
     wake: host.wake,

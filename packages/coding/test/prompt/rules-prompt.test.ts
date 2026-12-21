@@ -96,7 +96,12 @@ describe('coding 项目规约块 —— 摆在系统提示词末尾，没有可�
     expect(unconditional?.body).not.toContain('适用')
   })
 
-  test('choice 类冲突裁决不进模型材料，error 类进材料', () => {
+  test('choice 类冲突裁决不进模型材料，仅含 choice 时不出空标题，error 类进材料', () => {
+    const base = buildSystemPrompt(PROMPT, { sections: renderCodingSections })
+    const choiceOnly = load([], [{ path: '/w/.claude/rules/style.md', message: '同根同名：原生优先', kind: 'choice' }])
+    expect(renderProjectRulesBlock(choiceOnly)).toBeUndefined()
+    expect(withProjectRules(base, choiceOnly)).toBe(base)
+
     const block = renderProjectRulesBlock({
       documents: [doc('AGENTS.md', '甲的约定', '/w')],
       problems: [{ path: '/w/.claude/rules/style.md', message: '同根同名：原生优先', kind: 'choice' }],

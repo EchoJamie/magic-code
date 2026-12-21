@@ -49,7 +49,7 @@ import {
   normalizeCodingInjection,
   type CodingOrInjection,
 } from '../coding-defaults.ts'
-import { createRecordsStore, readSessionSummary, type RecordsStore } from '../data/index.ts'
+import { createRecordsStore, type RecordsStore } from '../data/index.ts'
 import { loadConfig, type LoadedConfig } from '../state/index.ts'
 import { createInProcessTransportPair } from '../transport/index.ts'
 import { createActions, type SessionPorts } from '../actions/index.ts'
@@ -155,14 +155,14 @@ export function assemble(options: AssembleOptions): Assembly {
 
   const savedMeta = (() => {
     if (startup === undefined) return { member: undefined, workspace: undefined as readonly string[] | undefined }
-    const lookup = options.records ?? createRecordsStore({ dataDir: magic.base, workspace: [options.cwd] })
+    const lookup = options.records ?? createRecordsStore({ dataDir: magic.base, workspace: [options.cwd], busyTimeoutMs: 5_000 })
     try {
       const member = lookup.collaboration.getMemberBySession(startup)
       if (member === undefined) return { member: undefined, workspace: undefined as readonly string[] | undefined }
       let persistedWorkspace: readonly string[] | undefined
       try {
-        persistedWorkspace = readSessionSummary(magic.base, startup)?.workspace
-          ?? (member.collabId !== startup ? readSessionSummary(magic.base, member.collabId)?.workspace : undefined)
+        persistedWorkspace = lookup.readSessionSummary(startup)?.workspace
+          ?? (member.collabId !== startup ? lookup.readSessionSummary(member.collabId)?.workspace : undefined)
       } catch {
         persistedWorkspace = undefined
       }

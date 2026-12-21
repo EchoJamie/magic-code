@@ -172,6 +172,7 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
   const recordsStore = options.records?.forWorkspace(workspace.roots()) ?? createRecordsStore({
     dataDir: magic.base,
     workspace: workspace.roots(),
+    busyTimeoutMs: 5_000,
   })
 
   const hub = createControlHub(deps.onHubError)

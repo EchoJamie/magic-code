@@ -32,7 +32,7 @@ test('Engine 的工作区视图共用编号与连接；关闭一个视图不关�
 
 test('外部写锁立即返回操作失败；释放后不重放失败的输入', async () => {
   const dir = tempDataDir()
-  const owner = createRecordsStore({ dataDir: dir, workspace: [ALPHA] })
+  const owner = createRecordsStore({ dataDir: dir, workspace: [ALPHA], busyTimeoutMs: 0 })
   const other = new Database(databasePathOf(dir))
   try {
     other.exec('BEGIN IMMEDIATE')

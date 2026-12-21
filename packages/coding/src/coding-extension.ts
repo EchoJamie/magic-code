@@ -78,33 +78,29 @@ function createWorktreeHost(
       }),
     async create(input) {
       if (!isolation.create) return { ok: false, error: '当前运行环境不支持新建 worktree' }
-      const workRoot = sandbox.activeRoot?.() ?? workspacePrimaryRoot
-      const res = await isolation.create({ session, primaryRoot: workspacePrimaryRoot, workRoot, ...input })
+      const res = await isolation.create({ session, primaryRoot: workspacePrimaryRoot, workRoot: session, ...input })
       if (res.ok && res.activeRoot !== undefined) sandbox.setActiveRoot?.(res.activeRoot)
       return res
     },
     async switchTo(input) {
       if (!isolation.switchTo) return { ok: false, error: '当前运行环境不支持切换 worktree' }
-      const workRoot = sandbox.activeRoot?.() ?? workspacePrimaryRoot
-      const res = await isolation.switchTo({ session, primaryRoot: workspacePrimaryRoot, workRoot, ...input })
+      const res = await isolation.switchTo({ session, primaryRoot: workspacePrimaryRoot, workRoot: session, ...input })
       if (res.ok && res.activeRoot !== undefined) sandbox.setActiveRoot?.(res.activeRoot)
       return res
     },
     async leave() {
       if (!isolation.leave) return { ok: false, error: '当前运行环境不支持离开 worktree' }
-      const workRoot = sandbox.activeRoot?.() ?? workspacePrimaryRoot
-      const res = await isolation.leave({ session, primaryRoot: workspacePrimaryRoot, workRoot })
+      const res = await isolation.leave({ session, primaryRoot: workspacePrimaryRoot, workRoot: session })
       if (res.ok) sandbox.setActiveRoot?.(res.activeRoot ?? null)
       return res
     },
     async remove(input) {
       if (!isolation.remove) return { ok: false, error: '当前运行环境不支持移除 worktree' }
-      const workRoot = sandbox.activeRoot?.() ?? workspacePrimaryRoot
       const res = await isolation.remove({
         session,
         primaryRoot: workspacePrimaryRoot,
-        workRoot,
-        target: input.target ?? workRoot,
+        workRoot: session,
+        target: input.target ?? sandbox.activeRoot?.() ?? workspacePrimaryRoot,
         ...(input.repo === undefined ? {} : { repo: input.repo }),
         ...(input.force === undefined ? {} : { force: input.force }),
         ...(input.forceExternal === undefined ? {} : { forceExternal: input.forceExternal }),

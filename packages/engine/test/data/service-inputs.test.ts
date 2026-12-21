@@ -24,6 +24,14 @@ test('持久受理去重，重开可查；编辑撤回与消费单一胜者',()=
   inputs.accept({text:'withdrawn',ref:'withdraw'},5)
   expect(inputs.withdraw('withdraw',0)).toBe(true)
   expect(inputs.consume('withdraw',0,{kind:'user',content:{text:'withdrawn'},at:6})).toBeUndefined()
+  inputs.reject({text:'denied',ref:'denied',purpose:'next'},'busy',7,'capacity')
+  inputs.accept({text:'second-order',ref:'second',purpose:'next'},6)
+  expect(inputs.list().map(one=>[one.ref,one.state,one.at,one.rejectedKind??null])).toEqual([
+   ['same','included',1,null],
+   ['withdraw','withdrawn',5,null],
+   ['second','pending',6,null],
+   ['denied','rejected',7,'capacity'],
+  ])
  } finally {
   store?.close()
   removeDataDir(dataDir)

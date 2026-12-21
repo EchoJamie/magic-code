@@ -57,7 +57,11 @@ export function renderProjectRulesBlock(input: {
   readonly problems: readonly RulesProblem[]
 }): PromptBlock | undefined {
   const { documents, problems } = input
-  if (documents.length === 0 && problems.length === 0) return undefined
+  // **只说「坏了」的那一类**（`error`）——取舍那类（原生顶掉兼容、AGENTS 顶掉 CLAUDE）
+  // 是**产品按设计做的选择**，对模型没有信息：它不需要知道「另有一份没生效的规则」。
+  // 说给模型听，只会让它去猜那份没生效的写了什么。那类归 `magic doctor` 与启动回执说给用户。
+  const broken = problems.filter((problem) => problem.kind === 'error')
+  if (documents.length === 0 && broken.length === 0) return undefined
 
   const parts: string[] = []
 
@@ -66,10 +70,6 @@ export function renderProjectRulesBlock(input: {
     for (const rule of documents) parts.push(entryOf(rule))
   }
 
-  // **只说「坏了」的那一类**（`error`）——取舍那类（原生顶掉兼容、AGENTS 顶掉 CLAUDE）
-  // 是**产品按设计做的选择**，对模型没有信息：它不需要知道「另有一份没生效的规则」。
-  // 说给模型听，只会让它去猜那份没生效的写了什么。那类归 `magic doctor` 与启动回执说给用户。
-  const broken = problems.filter((problem) => problem.kind === 'error')
   if (broken.length > 0) {
     parts.push(
       '〔没能加载的规约〕\n' +

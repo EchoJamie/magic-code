@@ -16,6 +16,7 @@ import {
   matchIn,
   resetRgProbeCacheForTest,
   setMatchBackendOverrideForTest,
+  streamDelimited,
 } from '../../src/resources/match.ts'
 
 const roots: string[] = []
@@ -326,5 +327,55 @@ describe('match 并发 JS 遍历 + .gitignore', () => {
 
     await expect(matchIn(linkDir, 'needle', { mode: 'grep' })).rejects.toThrow(/操作目标已改变/)
     await expect(matchIn(linkDir, '**/*.ts', { mode: 'glob' })).rejects.toThrow(/操作目标已改变/)
+  })
+
+  test('streamDelimited 跨块多字节 UTF-8、空记录、无尾分隔符与提前停止均正确处理', async () => {
+    const utf8 = Buffer.from('头\n\n中文字段-长行' + 'a'.repeat(4096) + '\n尾', 'utf8')
+    const chunks: Uint8Array[] = []
+    for (let i = 0; i < utf8.length; i += 7) {
+      // 复用小切片模拟流跨块切开 UTF-8 字符与长行
+      chunks.push(new Uint8Array(utf8.subarray(i, i + 7)))
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk)
+        controller.close()
+      },
+    })
+    const seen: string[] = []
+    await streamDelimited(stream, 0x0a, (rec) => {
+      seen.push(rec)
+      return true
+    })
+    expect(seen).toEqual(['头', '', '中文字段-长行' + 'a'.repeat(4096), '尾'])
+
+    const earlyStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Buffer.from('one\ntwo\nthree\n'))
+        controller.close()
+      },
+    })
+    const earlySeen: string[] = []
+    await streamDelimited(earlyStream, 0x0a, (rec) => {
+      earlySeen.push(rec)
+      return rec !== 'two'
+    })
+    expect(earlySeen).toEqual(['one', 'two'])
+  })
+
+  test('多文件 grep 在 overlapping context 与 maxResults 截断时将越界匹配转为 context 行', async () => {
+    setMatchBackendOverrideForTest({ rgPath: null, disableGit: true })
+    const { box, root } = freshSandbox()
+    seed(root, '0-first.txt', 'hit-0')
+    seed(root, '1-second.txt', Array.from({ length: 16 }, (_, i) => (i === 9 || i === 11 ? `hit-${i + 1}` : `line-${i + 1}`)).join('\n'))
+    const hits = await box.match('hit-', { mode: 'grep', context: 2, maxResults: 2 })
+    expect(hits).toEqual([
+      { path: join(root, '0-first.txt'), line: 1, column: 1, text: 'hit-0' },
+      { path: join(root, '1-second.txt'), line: 8, text: 'line-8', context: true },
+      { path: join(root, '1-second.txt'), line: 9, text: 'line-9', context: true },
+      { path: join(root, '1-second.txt'), line: 10, column: 1, text: 'hit-10' },
+      { path: join(root, '1-second.txt'), line: 11, text: 'line-11', context: true },
+      { path: join(root, '1-second.txt'), line: 12, text: 'hit-12', context: true },
+    ])
   })
 })

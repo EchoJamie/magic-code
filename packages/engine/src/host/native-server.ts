@@ -149,12 +149,9 @@ export function createNativeServer(options: NativeServerOptions) {
     snapshots = next.catch(() => {})
     return next
   }
-  const changed = (scope: 'all' | 'local-only' = 'all'): void => {
-    if (closed) return
-    if (localObservers.size > 0) localDirty = true
-    if (scope === 'all' && clusterObservers.size > 0) clusterDirty = true
+  const flush = (): void => {
+    if (closed || pending !== undefined) return
     if (!localDirty && !clusterDirty) return
-    if (pending !== undefined) return
     pending = (async () => {
       while ((localDirty || clusterDirty) && !closed) {
         const pushLocal = localDirty && localObservers.size > 0
@@ -173,7 +170,20 @@ export function createNativeServer(options: NativeServerOptions) {
     })().catch((error) => {
       options.log?.(`状态读取失败：${String(error)}`)
       for (const link of [...localObservers, ...clusterObservers]) link.send({ t: 'native.error', reason: '无法读取当前工作状态' })
-    }).finally(() => { pending = undefined })
+    }).finally(() => {
+      pending = undefined
+      if (closed) return
+      if (localObservers.size === 0) localDirty = false
+      if (clusterObservers.size === 0) clusterDirty = false
+      if (localDirty || clusterDirty) flush()
+    })
+  }
+  const changed = (scope: 'all' | 'local-only' = 'all'): void => {
+    if (closed) return
+    if (localObservers.size > 0) localDirty = true
+    if (scope === 'all' && clusterObservers.size > 0) clusterDirty = true
+    if (!localDirty && !clusterDirty) return
+    flush()
   }
   const idsOf = (ids: readonly string[]) => ids.filter((id) => typeof id === 'string')
   const isRemoteNode = (nodeId: ClusterNodeId | undefined): nodeId is ClusterNodeId =>
@@ -283,6 +293,13 @@ export function createNativeServer(options: NativeServerOptions) {
           })()
           owned.set(message.request, { signature, result })
           void result.then(response => { if (!link.closed) link.send(response) })
+          // 落定即摘除：去重只服务在途窗口，避免长驻连接下按请求数无界增长。
+          void result.finally(() => {
+            if (owned.get(message.request)?.result === result) {
+              owned.delete(message.request)
+              if (owned.size === 0 && runtimeRequests.get(link) === owned) runtimeRequests.delete(link)
+            }
+          })
           break
         }
         case 'native.memory':
