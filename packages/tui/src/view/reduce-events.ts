@@ -30,6 +30,7 @@ import {
   foldRunState,
   hintKeepingDock,
   patchStatus,
+  pendingInputNotice,
   settle,
   windowBudgetForModel,
   withPlan,
@@ -275,7 +276,8 @@ export function reduce(
         pendingInputs: event.data.inputs,
         queued: hydrateQueuedFromPending(view.queued, event.data.inputs),
       }
-      return event.data.note === undefined ? nextView : appendReceipt(nextView, event.data.note)
+      const notice = event.data.note === undefined ? null : pendingInputNotice(event.data.note)
+      return notice === null ? nextView : { ...nextView, toast: notice }
     }
     case 'input.settled': {
       const item = event.data.ref === undefined ? undefined : view.queued.find((one) => one.ref === event.data.ref)

@@ -478,3 +478,29 @@ describe('错误分档（措辞进记录区）', () => {
     expect(view.status.state).toBe('error')
   })
 })
+
+describe('待消费输入回执路由（input.pending note 不污染 settled）', () => {
+  test('撤回成功与旧版撤回文案静默忽略；冲突与操作确认走 toast 且不写入 settled', () => {
+    const base = createView()
+
+    const clean = reduce(base, event('input.pending', { inputs: [] }))
+    expect(clean.settled).toEqual([])
+    expect(clean.toast).toBeNull()
+
+    const legacy = reduce(base, event('input.pending', { inputs: [], note: '已撤回未消费输入' }))
+    expect(legacy.settled).toEqual([])
+    expect(legacy.toast).toBeNull()
+
+    const conflict = reduce(base, event('input.pending', { inputs: [], note: '输入已消费或已改变，未撤回' }))
+    expect(conflict.settled).toEqual([])
+    expect(conflict.toast).toEqual({ message: '输入已消费或已改变，未撤回', tone: 'warn' })
+
+    const saved = reduce(base, event('input.pending', { inputs: [], note: '已保存未消费输入' }))
+    expect(saved.settled).toEqual([])
+    expect(saved.toast).toEqual({ message: '已保存未消费输入', tone: 'ok' })
+
+    const unknown = reduce(base, event('input.pending', { inputs: [], note: '其他临时说明' }))
+    expect(unknown.settled).toEqual([])
+    expect(unknown.toast).toEqual({ message: '其他临时说明', tone: 'info' })
+  })
+})

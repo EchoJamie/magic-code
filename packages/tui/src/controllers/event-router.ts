@@ -9,6 +9,7 @@ import {
   appendReceipt,
   hydrateQueuedFromPending,
   patchStatus,
+  pendingInputNotice,
   picked,
   reduce,
   type LogRow,
@@ -175,7 +176,8 @@ export function createEventRouter(deps: EventRouterDeps) {
       const queued = hydrateQueuedFromPending(filteredQueued, event.data.inputs)
       deps.commit({ ...view, pendingInputs: event.data.inputs, queued })
       if (isOverlayRoute(deps.getView().dock, 'input-pending')) deps.overlayPickers.openPendingInputs()
-      if (event.data.note !== undefined) deps.commit(appendReceipt(deps.getView(), event.data.note))
+      const notice = event.data.note === undefined ? null : pendingInputNotice(event.data.note)
+      if (notice !== null) deps.showToast(notice.message, notice.tone)
       return
     }
     if (event.kind === 'background.state') {

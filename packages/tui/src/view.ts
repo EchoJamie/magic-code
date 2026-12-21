@@ -71,6 +71,7 @@ export {
   hasPlan,
   isTargetOffline,
   patchStatus,
+  pendingInputNotice,
   presentedNoticeOf,
   settle,
   stateLabel,

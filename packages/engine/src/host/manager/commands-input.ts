@@ -62,7 +62,7 @@ export function installInputCommands(ctx: ManagerContext): {
         note = inputs.edit(command.ref, command.revision, input) ? '已保存未消费输入' : '输入已消费或已改变，未修改'
       } catch (error) { note = `未修改输入：${error instanceof Error ? error.message : String(error)}` }
     }
-    if (command.action === 'withdraw') note = inputs.withdraw(command.ref, command.revision) ? '已撤回未消费输入' : '输入已消费或已改变，未撤回'
+    if (command.action === 'withdraw' && !inputs.withdraw(command.ref, command.revision)) note = '输入已消费或已改变，未撤回'
     // **立即消费**（consume，continue 为旧名同语义）与 **重试**（retry，failed/rejected→pending
     // 后重新送达）。两者的送达路径与 continue 相同。
     if (command.action === 'continue' || command.action === 'consume' || command.action === 'retry') {

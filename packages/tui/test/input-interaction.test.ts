@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test'
+import { makeFauxRecords } from '@magic/faux'
+import { pendingViews } from '@magic/protocol'
 import { createStage } from './screen.ts'
 import { event } from './events.ts'
 import { parseScreenKeys } from '../src/screen.ts'
@@ -113,17 +115,114 @@ test('双模式提交：回车＝缺省（队列），option+回车＝另一种�
  expect(s.shell.getView().queued.map(one=>one.text)).toEqual(['工作稿','纠正一下','再排一条'])
 })
 
-test('option+上箭头整组撤回：多条合并成一条回输入框，账本行撤回',()=>{
- const s=createStage();s.type('第一条');s.press(enter)
- s.type('第二条');s.press(enter)
- expect(s.shell.getView().queued.map(one=>one.text)).toEqual(['第一条','第二条'])
- // 账本行回来（受理回执后的事件）——撤回要按行上的 revision 走
- const refs=s.shell.getView().queued.map(one=>one.ref)
- s.feed([event('input.pending',{inputs:refs.map((ref,index)=>({ref,input:{text:`第${['一','二'][index]}条`,ref},purpose:'current' as const,at:0,state:'pending' as const,revision:0}))})])
- s.press({kind:'alt+up'})
- expect(s.shell.getView().queued).toEqual([])
- expect(s.shell.getView().draft).toBe('第一条\n\n第二条')
- expect(s.commands().filter(c=>c.type==='input.manage'&&c.action==='withdraw')).toHaveLength(2)
+test('option+上箭头整组撤回：单条与多条合并回输入框，账本撤回且消息区零冗余回执',()=>{
+ const settledText = (view: ReturnType<ReturnType<typeof createStage>['shell']['getView']>) =>
+  view.settled.map(r => (r.kind === 'receipt' || r.kind === 'user' || r.kind === 'assistant' ? r.text : '')).join('\n')
+
+ // 1) 单条排队消息：Alt+↑ -> withdraw -> engine 回推 input.pending（无 note）-> 队列清空、草稿恢复、settled 零新增、无 toast
+ {
+  const records = makeFauxRecords()
+  const s = createStage()
+  const settledBefore = s.shell.getView().settled.length
+  s.type('单条排队'); s.press(enter)
+  const [ref] = s.shell.getView().queued.map(one => one.ref)
+  records.inputs.accept({ text: '单条排队', ref: ref! }, 1)
+  s.feed([event('input.pending', { inputs: pendingViews(records.inputs.list()) })])
+
+  s.press({ kind: 'alt+up' })
+  const withdraws = s.commands().filter(c => c.type === 'input.manage' && c.action === 'withdraw')
+  expect(withdraws).toHaveLength(1)
+  for (const cmd of withdraws) {
+   if (cmd.type !== 'input.manage' || cmd.action !== 'withdraw') continue
+   const ok = records.inputs.withdraw(cmd.ref, cmd.revision)
+   expect(ok).toBe(true)
+   s.feed([event('input.pending', { inputs: pendingViews(records.inputs.list()) })])
+  }
+
+  expect(records.inputs.get(ref!)?.state).toBe('withdrawn')
+  expect(s.shell.getView().queued).toEqual([])
+  expect(s.shell.getView().draft).toBe('单条排队')
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+  expect(settledText(s.shell.getView())).not.toContain('已撤回未消费输入')
+  expect(s.shell.getView().toast).toBeNull()
+ }
+
+ // 2) 多条排队消息：Alt+↑ -> 逐条 withdraw -> 合并回草稿、settled 零新增、无 toast（旧引擎若仍带「已撤回未消费输入」也静默忽略）
+ {
+  const records = makeFauxRecords()
+  const s = createStage()
+  const settledBefore = s.shell.getView().settled.length
+  s.type('第一条'); s.press(enter)
+  s.type('第二条'); s.press(enter)
+  expect(s.shell.getView().queued.map(one => one.text)).toEqual(['第一条', '第二条'])
+  const refs = s.shell.getView().queued.map(one => one.ref)
+  refs.forEach((ref, index) => records.inputs.accept({ text: `第${['一', '二'][index]}条`, ref }, index + 1))
+  s.feed([event('input.pending', { inputs: pendingViews(records.inputs.list()) })])
+
+  s.press({ kind: 'alt+up' })
+  const withdraws = s.commands().filter(c => c.type === 'input.manage' && c.action === 'withdraw')
+  expect(withdraws).toHaveLength(2)
+  for (const cmd of withdraws) {
+   if (cmd.type !== 'input.manage' || cmd.action !== 'withdraw') continue
+   expect(records.inputs.withdraw(cmd.ref, cmd.revision)).toBe(true)
+   s.feed([event('input.pending', { inputs: pendingViews(records.inputs.list()) })])
+  }
+
+  expect(refs.every(ref => records.inputs.get(ref)?.state === 'withdrawn')).toBe(true)
+  expect(s.shell.getView().queued).toEqual([])
+  expect(s.shell.getView().draft).toBe('第一条\n\n第二条')
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+  expect(settledText(s.shell.getView())).not.toContain('已撤回未消费输入')
+  expect(s.shell.getView().toast).toBeNull()
+
+  // 防御兼容：若旧引擎仍下发「已撤回未消费输入」，TUI 不写 settled 也不弹 toast
+  s.feed([event('input.pending', { inputs: [], note: '已撤回未消费输入' })])
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+  expect(s.shell.getView().toast).toBeNull()
+ }
+})
+
+test('撤回竞态冲突与其余 input.pending note 走底部 toast，不写入 view.settled', () => {
+ const s = createStage()
+ const settledBefore = s.shell.getView().settled.length
+ s.type('第一条'); s.press(enter)
+ s.type('第二条'); s.press(enter)
+ const refs = s.shell.getView().queued.map(one => one.ref)
+ s.feed([event('input.pending', {
+  inputs: refs.map((ref, index) => ({ ref, input: { text: `第${['一', '二'][index]}条`, ref }, purpose: 'current' as const, at: index + 1, state: 'pending' as const, revision: 0 })),
+ })])
+
+ // 模拟撤回竞态：第一条已被消费（冲突 note），第二条撤回成功（无 note），冲突 toast 应保留且 settled 零写入
+ s.press({ kind: 'alt+up' })
+ s.feed([
+  event('input.pending', { inputs: [], note: '输入已消费或已改变，未撤回' }),
+  event('input.pending', { inputs: [] }),
+ ])
+ expect(s.shell.getView().toast).toEqual({ message: '输入已消费或已改变，未撤回', tone: 'warn' })
+ expect(s.shell.getView().settled).toHaveLength(settledBefore)
+
+ // 全量审计到的 input.pending note 均路由至底部 toast，不污染 view.settled
+ const cases: readonly { readonly note: string; readonly tone: 'ok' | 'warn' | 'info' }[] = [
+  { note: '已保存未消费输入', tone: 'ok' },
+  { note: '输入已消费或已改变，未修改', tone: 'warn' },
+  { note: '未修改输入：所选笔记已不可读取；原稿保留', tone: 'warn' },
+  { note: '已重试，重新送达', tone: 'ok' },
+  { note: '已重新受理，重新送达', tone: 'ok' },
+  { note: '已重新入队——重试', tone: 'ok' },
+  { note: '已重试——它可能已执行过一部分，重新送达', tone: 'warn' },
+  { note: '已重新入队——重新执行（可能重复副作用；先前那一轮跑到哪一步无从判定，先核对再继续）', tone: 'warn' },
+  { note: '输入已消费或已改变，未重试', tone: 'warn' },
+  { note: '只有失败或被拒的输入才能重试——待办里的直接点「立即消费」', tone: 'warn' },
+  { note: '输入不在可重试状态（只从失败/被拒起）或已改变，未重试', tone: 'warn' },
+  { note: '输入已消费或已改变，未继续', tone: 'warn' },
+  { note: '输入不在待消费状态（立即消费只对未开始的输入），未消费', tone: 'warn' },
+  { note: '当前执行者不可用，输入保留在待办', tone: 'warn' },
+ ]
+ for (const item of cases) {
+  s.feed([event('input.pending', { inputs: [], note: item.note })])
+  expect(s.shell.getView().toast).toEqual({ message: item.note, tone: item.tone })
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+ }
 })
 
 test('延迟受理与拒绝如实还稿，已受理也保留配对身份且不盖后来编辑',async()=>{

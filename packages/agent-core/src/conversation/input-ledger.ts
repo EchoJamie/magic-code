@@ -87,7 +87,7 @@ export function manageInput(bundle: QueueBundle, command: InputManage): void {
   const inputs = deps.records.inputs
   let note: string | undefined
   if (command.action === 'edit') note = inputs.edit(command.ref, command.revision, command.input) ? '已保存未消费输入' : '输入已消费或已改变，未修改'
-  if (command.action === 'withdraw') note = inputs.withdraw(command.ref, command.revision) ? '已撤回未消费输入' : '输入已消费或已改变，未撤回'
+  if (command.action === 'withdraw' && !inputs.withdraw(command.ref, command.revision)) note = '输入已消费或已改变，未撤回'
   if (command.action === 'retry') {
     const row = inputs.get(command.ref)
     if (row !== undefined && row.revision === command.revision && inputs.retry(command.ref, command.revision)) {

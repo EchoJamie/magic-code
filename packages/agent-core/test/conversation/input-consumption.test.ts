@@ -166,3 +166,27 @@ test('prepareInput 在落账返回 undefined、抛错或 accepted 抛错时回�
   expect(runtime4.turn).toBe(42)
   expect(ended4).toEqual([])
 })
+
+test('manageInput 撤回成功不附带冗余 note，冲突时保留失败提示', () => {
+  const stage = makeStage()
+  const service = open(stage)
+  stage.records.inputs.accept({ text: '第一条', ref: 'q1' }, 1)
+  stage.records.inputs.accept({ text: '第二条', ref: 'q2' }, 2)
+
+  service.manage({ type: 'input.manage', action: 'withdraw', ref: 'q1', revision: 0 })
+  expect(stage.records.inputs.get('q1')?.state).toBe('withdrawn')
+  const firstEvent = stage.sink.byKind('input.pending').at(-1)
+  expect(firstEvent?.data.note).toBeUndefined()
+  expect(firstEvent?.data.inputs.map(one => one.ref)).toEqual(['q2'])
+
+  service.manage({ type: 'input.manage', action: 'withdraw', ref: 'q2', revision: 0 })
+  expect(stage.records.inputs.get('q2')?.state).toBe('withdrawn')
+  const secondEvent = stage.sink.byKind('input.pending').at(-1)
+  expect(secondEvent?.data.note).toBeUndefined()
+  expect(secondEvent?.data.inputs).toEqual([])
+
+  // 已撤回 / revision 过期再次撤回：明确下发冲突提示
+  service.manage({ type: 'input.manage', action: 'withdraw', ref: 'q1', revision: 0 })
+  const conflictEvent = stage.sink.byKind('input.pending').at(-1)
+  expect(conflictEvent?.data.note).toBe('输入已消费或已改变，未撤回')
+})
