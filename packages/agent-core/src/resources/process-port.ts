@@ -8,7 +8,7 @@ import { spawnOwned } from './process.ts'
 export function createBunProcessPort(): ProcessPort {
   return {
     async spawn(argv: readonly string[], options: ProcessSpawnOptions): Promise<ProcessHandle> {
-      const { process: child } = await spawnOwned(argv, {
+      const { process: child, startedAt } = await spawnOwned(argv, {
         cwd: options.cwd,
         env: options.env,
         stdout: 'pipe',
@@ -21,6 +21,7 @@ export function createBunProcessPort(): ProcessPort {
       })
       return {
         pid: child.pid,
+        startedAt,
         stdin: child.stdin === undefined ? null : {
           write: (data: string | Uint8Array) => child.stdin.write(data),
           flush: () => child.stdin.flush(),

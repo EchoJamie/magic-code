@@ -127,19 +127,22 @@ export function createRunStops(input: {
   function escalateStop(executor: Executor): Promise<void> {
     const existing = stoppingTasks.get(executor)
     if (existing !== undefined) return existing
-    const closingStarts = executor.ledger.close?.()
+    const inProcess = executor.spawned.kill === undefined
+    const closingStarts = inProcess ? executor.ledger.close?.() : undefined
     executor.spawned.cancel()
     const pending = (async () => {
       let note: string | undefined
-      try {
-        await reclaimRun(executor.run)
-        await closingStarts
-        note = await reclaimRun(executor.run)
-      } catch (error) { note = String(error) }
+      if (inProcess) {
+        try {
+          await reclaimRun(executor.run)
+          await closingStarts
+          note = await reclaimRun(executor.run)
+        } catch (error) { note = String(error) }
+      }
       const deadline = Date.now() + stopGraceMs + 2 * stopKillMs
       while (!executor.exited && executor.run.ended === undefined && Date.now() < deadline) await Bun.sleep(25)
       if (!executor.exited && executor.run.ended === undefined) {
-        if (executor.spawned.kill === undefined) {
+        if (inProcess) {
           // 进程内执行者没有最后一档（杀不得共享 Engine）——挂待核销，照旧收。
           note ??= '执行实例关闭尚未确认，未终止共享 Engine'
           executor.run.reclaimPending = true
@@ -150,7 +153,7 @@ export function createRunStops(input: {
           return
         }
         // **独立子进程：宽限过后可以真杀**——只带走它自己，不伤共享 Engine。
-        executor.spawned.kill()
+        executor.spawned.kill!()
         const killedDeadline = Date.now() + stopKillMs
         while (!executor.exited && executor.run.ended === undefined && Date.now() < killedDeadline) await Bun.sleep(25)
         if (!executor.exited && executor.run.ended === undefined) {
@@ -159,8 +162,8 @@ export function createRunStops(input: {
           executor.run.reclaimNote = note
           refresh(executor.run, now())
           changed(true)
+          settleStop(executor.run, note)
         }
-        settleStop(executor.run, note)
       }
     })().finally(() => stoppingTasks.delete(executor))
     stoppingTasks.set(executor, pending)

@@ -441,7 +441,7 @@ export async function runCommand(cmd: string, options: CommandOptions): Promise<
     }
 
     const reaped = await reapOwned({ pgid: proc.pid, startedAt: started.startedAt, what: 'exec' })
-    const confirmed = reaped.kind === 'reaped' || reaped.kind === 'gone'
+    const confirmed = reaped.kind === 'reaped' || reaped.kind === 'gone' || reaped.kind === 'stranger'
     const cleanup = { confirmed, ...('note' in reaped ? { note: reaped.note } : {}) }
     let drainTimer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([drained, new Promise<void>(resolve => {

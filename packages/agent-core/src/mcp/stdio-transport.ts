@@ -40,6 +40,7 @@ import { DEFAULT_INHERITED_ENV_VARS } from '@modelcontextprotocol/sdk/client/std
 import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 // using ProcessLedger from ../ports.ts
+import { reapOwned } from '../resources/groups.ts'
 import type { OwnedTransport } from './connection.ts'
 
 /** 关 stdin 之后等它自己退多久（毫秒）——到点即按组收。 */
@@ -90,6 +91,7 @@ export interface OwnedStdioTransport extends OwnedTransport {
 export function createOwnedStdioTransport(options: OwnedStdioOptions): OwnedStdioTransport {
   let child: ProcessHandle | undefined
   let pgid: number | undefined
+  let startedAt: number | undefined
   let closing: Promise<string | undefined> | undefined
   let closed = false
   const lifetime = new AbortController()
@@ -142,6 +144,7 @@ export function createOwnedStdioTransport(options: OwnedStdioOptions): OwnedStdi
     })
     child = spawned
     pgid = spawned.pid
+    startedAt = spawned.startedAt
     void pump(spawned)
     void watchExit(spawned)
   }
@@ -168,6 +171,31 @@ export function createOwnedStdioTransport(options: OwnedStdioOptions): OwnedStdi
     }
   }
 
+  async function reapTarget(
+    targetPgid: number,
+    targetStartedAt: number | undefined,
+  ): Promise<{ readonly note: string | undefined; readonly cleared: boolean }> {
+    if (targetStartedAt !== undefined) {
+      const outcome = await reapOwned(
+        { pgid: targetPgid, startedAt: targetStartedAt, what: `mcp:${options.command}` },
+        { settleMs: 0, termMs: GROUP_TERM_GRACE_MS, killMs: GROUP_KILL_GRACE_MS },
+      )
+      if (outcome.kind === 'reaped' || outcome.kind === 'gone' || outcome.kind === 'stranger') {
+        return { note: undefined, cleared: true }
+      }
+      if (outcome.kind === 'unprovable' && !leaderAlive(targetPgid)) {
+        // MCP 不走 COMMAND_GROUP，组长即服务器进程本身；它在 EOF 或崩溃后退出（ESRCH）时，
+        // 若仍有普通后代留在 -pgid，startTimeOf(pgid) 会是 undefined，而 POSIX 保证组未空前 pgid 不会被复用。
+        // 仅在确认组长已不存在（排除 ps 临时失败或仍存活的未知组长）时回落按组收尾；stranger 仍零信号直接放过。
+        const survivors = await reapGroup(targetPgid)
+        return { note: cleanupNote(survivors), cleared: survivors.length === 0 }
+      }
+      return { note: outcome.note, cleared: false }
+    }
+    const survivors = await reapGroup(targetPgid)
+    return { note: cleanupNote(survivors), cleared: survivors.length === 0 }
+  }
+
   /**
    * 组长退了 —— **不管是谁先走的**：组里还有谁就收谁。
    *
@@ -181,7 +209,16 @@ export function createOwnedStdioTransport(options: OwnedStdioOptions): OwnedStdi
     if (child === spawned) child = undefined
 
     // 自己走的（不是我们关的）⇒ 当场按组收（bounded，不阻塞谁）
-    if (closing === undefined) void reapGroup(spawned.pid)
+    if (closing === undefined) {
+      const targetPgid = spawned.pid
+      const targetStartedAt = spawned.startedAt
+      void reapTarget(targetPgid, targetStartedAt).then((result) => {
+        if (result.cleared && pgid === targetPgid && startedAt === targetStartedAt) {
+          pgid = undefined
+          startedAt = undefined
+        }
+      })
+    }
 
     if (!closed) {
       closed = true
@@ -201,7 +238,15 @@ export function createOwnedStdioTransport(options: OwnedStdioOptions): OwnedStdi
     const spawned = child
     if (spawned === undefined) {
       // 没起过 / 已经收过：**组还在就再确认一次**（组长崩了但组员还在的那种局面）
-      return pgid === undefined ? undefined : cleanupNote(await reapGroup(pgid))
+      if (pgid === undefined) return undefined
+      const targetPgid = pgid
+      const targetStartedAt = startedAt
+      const result = await reapTarget(targetPgid, targetStartedAt)
+      if (result.cleared && pgid === targetPgid && startedAt === targetStartedAt) {
+        pgid = undefined
+        startedAt = undefined
+      }
+      return result.note
     }
 
     // ① 优雅：关 stdin（规范里的头号信号——服务器收到 EOF 自己退）
@@ -215,7 +260,12 @@ export function createOwnedStdioTransport(options: OwnedStdioOptions): OwnedStdi
     await Promise.race([spawned.exited, sleep(STDIO_EXIT_GRACE_MS)])
 
     // ③ **按组收**：等不到就 TERM，再不退就 KILL（组内普通后代一并收走）
-    return cleanupNote(await reapGroup(spawned.pid))
+    const result = await reapTarget(spawned.pid, spawned.startedAt)
+    if (result.cleared && pgid === spawned.pid && startedAt === spawned.startedAt) {
+      pgid = undefined
+      startedAt = undefined
+    }
+    return result.note
   }
 
   return transport
@@ -225,6 +275,16 @@ export function createOwnedStdioTransport(options: OwnedStdioOptions): OwnedStdi
 function cleanupNote(survivors: readonly number[]): string | undefined {
   if (survivors.length === 0) return undefined
   return `有进程没能收掉（进程组 ${survivors.join(' ')}）`
+}
+
+/** 组长是否仍在（含 EPERM，仅 ESRCH 视作已退出）——避免 ps 临时失败时误动活着的未知组长。 */
+function leaderAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as { readonly code?: string }).code !== 'ESRCH'
+  }
 }
 
 /** 组还在不在——`kill(-pgid, 0)` 只探活：组里**还有成员**就成（组长没了也一样）。 */

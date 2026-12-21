@@ -26,12 +26,18 @@ export async function runEngine(argv: readonly string[], coding?: CodingOrInject
     protocol: NATIVE_PROTOCOL, version: SOFTWARE_FULL_VERSION, source, serviceInstance: crypto.randomUUID(),
     base: magic.base, socket: paths.socket, lifecycle, state: 'starting', pid: process.pid, startedAt: await startTimeOf(process.pid),
   }
-  const publish = async () => {
-    // 落账守卫：磁盘记录已被**别的生命周期**认领且其进程还活着时，晚到的落账让位——
-    // 垂死宿主的 stopping/stopped 不得覆盖新宿主的 ready（核销后旧账失效）。
-    const current = readEngineState(discovery)
-    if (current !== undefined && current.lifecycle !== lifecycle && await engineAlive(current) === true) return
-    writeEngineState(discovery, state)
+  let publishChain: Promise<void> = Promise.resolve()
+  const publish = (): Promise<void> => {
+    const snapshot = state
+    const task = publishChain.then(async () => {
+      // 落账守卫：磁盘记录已被**别的生命周期**认领且其进程还活着时，晚到的落账让位——
+      // 垂死宿主的 stopping/stopped 不得覆盖新宿主的 ready（核销后旧账失效）。
+      const current = readEngineState(discovery)
+      if (current !== undefined && current.lifecycle !== lifecycle && await engineAlive(current) === true) return
+      writeEngineState(discovery, snapshot)
+    })
+    publishChain = task.catch(() => undefined)
+    return task
   }
   await publish()
   try {

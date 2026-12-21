@@ -221,8 +221,13 @@ async function reapOnce(handle: ReapTarget, times: ReapTimes): Promise<ReapOutco
   await untilGroupGone(pgid, termMs)
   if (!groupAlive(pgid)) return { kind: 'reaped' }
 
-  const beforeKill = await identityFailure(handle)
-  if (beforeKill !== undefined) return beforeKill
+  const beforeKill = await startTimeOf(pgid)
+  if (!groupAlive(pgid)) return { kind: 'reaped' }
+  // 刚才的 SIGTERM 可能已收走我们核验过的组长，而普通后代仍在 -pgid；POSIX 保证组内还有成员时 pgid 不会被复用。
+  // 这里只在检测到组长身份变成别人（stranger）时停手，组长消失（undefined）仍继续升级 SIGKILL 收尾。
+  if (beforeKill !== undefined && !sameProcess(handle, beforeKill)) {
+    return { kind: 'stranger', note: `进程组 ${pgid} 的组长身份已改变，未发送信号` }
+  }
   signalGroup(pgid, 'SIGKILL')
   await untilGroupGone(pgid, killMs)
   return groupAlive(pgid)
@@ -284,6 +289,14 @@ export function createProcessLedger(persist?: (owned: readonly OwnedProcess[]) =
         kind: input.kind,
         what: input.what,
       })
+      persist?.([...open.values()])
+      announce()
+    },
+    remove(pgid, startedAt) {
+      const existing = open.get(pgid)
+      if (existing === undefined) return
+      if (startedAt !== undefined && !sameProcess(existing, startedAt)) return
+      open.delete(pgid)
       persist?.([...open.values()])
       announce()
     },

@@ -136,12 +136,18 @@ export function installPlacement(ctx: ManagerContext): void {
 
     environments.set(root ?? executionId, network)
     executors.add(executor)
+    let failing = false
     const failed = (error: unknown) => {
+      if (failing) return
+      failing = true
       executor.run.stopping = true
       executor.run.reclaimNote = `工作记录处理失败：${String(error)}`
       for (const conn of connections.watching(executor)) conn.link.send({ t: 'line', text: executor.run.reclaimNote })
-      executor.spawned.cancel()
       diagnosticLog.write('error', 'executor.record.failed', { ...identity, run: String(gen) })
+      if (!executor.exited && executor.run.ended === undefined) {
+        executor.link.send({ t: 'bye', why: executor.run.reclaimNote })
+        void ctx.runStops.escalateStop(executor)
+      }
     }
     link.onMessage(message => { try { ctx.onExecutorMessage(executor, message) } catch (error) { options.log?.(`[failed] ${String(error)} @${message.t} ${JSON.stringify(message).slice(0, 200)}`); failed(error) } })
 

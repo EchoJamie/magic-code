@@ -223,7 +223,6 @@ export function installLifecycle(ctx: ManagerContext): void {
         // 故在这儿清）——`busy` 不动：它说的是**内核**手上有活没有，与本跳无关
         executor.run.action = undefined
         refresh(executor.run, now())
-        executor.lastSeenAt = now()
         // ready 后补发消费信号（不依赖帧缓冲）——账本为真源，执行者从账上捞待办。
         executor.lastWakeAt = now()
         send(executor, { t: 'collaboration.wake' })
@@ -246,11 +245,9 @@ export function installLifecycle(ctx: ManagerContext): void {
         return
       }
       case 'heartbeat':
-        // **心跳租约**——heartbeat 与 ev 都是「活着」的证据，都刷新 lastSeen。
-        executor.lastSeenAt = now()
+        // 保留为无操作以兼容旧执行者协议帧。
         return
       case 'ev':
-        executor.lastSeenAt = now()
         onEvent(executor, message.event)
         return
       case 'done':

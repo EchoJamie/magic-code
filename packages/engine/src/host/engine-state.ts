@@ -2,7 +2,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, 
 import { dirname } from 'node:path'
 import type { HostDiscovery } from '@magic/protocol'
 import { decodeHostDiscovery } from '@magic/protocol'
-import { startTimeOf } from '@magic/agent-core'
+import { PROCESS_START_TOLERANCE_MS, startTimeOf } from '@magic/agent-core'
 
 export function readEngineState(path: string): HostDiscovery | undefined {
   let raw: string
@@ -26,8 +26,12 @@ export function writeEngineState(path: string, value: HostDiscovery): void {
 export async function engineAlive(state: HostDiscovery): Promise<boolean | undefined> {
   if (state.pid === undefined || state.startedAt === undefined) return state.state === 'stopped' || state.state === 'failed' ? false : undefined
   try { process.kill(state.pid, 0) }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false; return undefined }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ESRCH') return false
+    if (code !== 'EPERM') return undefined
+  }
   const startedAt = await startTimeOf(state.pid)
   if (startedAt === undefined) return undefined
-  return Math.abs(startedAt - state.startedAt) <= 1000
+  return Math.abs(startedAt - state.startedAt) <= PROCESS_START_TOLERANCE_MS
 }

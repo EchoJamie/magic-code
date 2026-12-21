@@ -68,6 +68,10 @@ export function installStopping(ctx: ManagerContext): {
     if (ctx.shutdownInFlight !== undefined) return ctx.shutdownInFlight
     ctx.stopped = true
     clearInterval(ctx.probe)
+    if (ctx.reconcileTimer !== undefined) {
+      clearInterval(ctx.reconcileTimer)
+      ctx.reconcileTimer = undefined
+    }
     if (ctx.pushTimer !== undefined) clearTimeout(ctx.pushTimer)
     ctx.native.changed()
     try {
@@ -82,60 +86,78 @@ export function installStopping(ctx: ManagerContext): {
   }
 
   async function shutdown(why: string): Promise<void> {
-    const owned = [...executors]
-    for (const executor of owned) {
-      executor.run.stopping = true
-      refresh(executor.run, now())
-      executor.link.send({ t: 'bye', why })
-    }
-    ctx.saveRuns(true)
-    // 扩展收尾与所属工具回收并行，扩展不能阻止目标 Agent 取消。
-    const extension = Promise.all([ctx.compactions.close(), Promise.resolve().then(() => options.lifecycle?.shutdown())])
-    let extensionTimer: ReturnType<typeof setTimeout> | undefined
-    const extensionResult = Promise.race([
-      extension.then(() => undefined, (error: unknown) => String(error)),
-      new Promise<string>((resolve) => {
-        extensionTimer = setTimeout(() => resolve('协作收尾尚未确认'), ctx.stopGraceMs + 2 * ctx.stopKillMs)
-      }),
-    ]).finally(() => { if (extensionTimer !== undefined) clearTimeout(extensionTimer) })
-    await Promise.all(owned.map(executor => escalateStop(executor)))
-    if (owned.some((one) => !one.exited && one.run.ended === undefined)) throw new Error('仍有执行资源尚未确认退出')
-    await ctx.runStops.drainReclaims()
-    for (const run of lastRuns.values()) {
-      if (run.ended === undefined) {
-        await reclaimStale(run)
+    const errors: string[] = []
+    try {
+      const owned = [...executors]
+      for (const executor of owned) {
+        executor.run.stopping = true
+        refresh(executor.run, now())
+        executor.link.send({ t: 'bye', why })
       }
-      if (run.owned.length > 0) await reclaimRun(run)
-      if (run.reclaimNote !== undefined) throw new Error(run.reclaimNote)
-      settleStop(run)
+      ctx.saveRuns(true)
+      // 扩展收尾与所属工具回收并行，扩展不能阻止目标 Agent 取消。
+      const extension = Promise.all([ctx.compactions.close(), Promise.resolve().then(() => options.lifecycle?.shutdown())])
+      let extensionTimer: ReturnType<typeof setTimeout> | undefined
+      const extensionResult = Promise.race([
+        extension.then(() => undefined, (error: unknown) => String(error)),
+        new Promise<string>((resolve) => {
+          extensionTimer = setTimeout(() => resolve('协作收尾尚未确认'), ctx.stopGraceMs + 2 * ctx.stopKillMs)
+        }),
+      ]).finally(() => { if (extensionTimer !== undefined) clearTimeout(extensionTimer) })
+      await Promise.all(owned.map(executor => escalateStop(executor)))
+      if (owned.some((one) => !one.exited && one.run.ended === undefined)) {
+        errors.push('仍有执行资源尚未确认退出')
+      }
+      await ctx.runStops.drainReclaims()
+      for (const run of lastRuns.values()) {
+        if (run.ended === undefined) {
+          await reclaimStale(run)
+        }
+        if (run.owned.length > 0) await reclaimRun(run)
+        if (run.reclaimNote !== undefined) errors.push(run.reclaimNote)
+        settleStop(run)
+      }
+      const extensionError = await extensionResult
+      if (extensionError !== undefined) errors.push(extensionError)
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error))
+    } finally {
+      const capture = (error: unknown) => { errors.push(error instanceof Error ? error.message : String(error)) }
+      await Promise.allSettled([...environments.values()].map(network => network.close()))
+      await Promise.allSettled([...closingEnvironments])
+      environments.clear()
+      if (ctx.saveTimer !== undefined) clearTimeout(ctx.saveTimer)
+      try { ctx.saveRuns(true) } catch (error) { capture(error) }
+      // 关闭连接后由客户端呈现断线状态，保留其草稿与重连入口。
+      try { connections.close() } catch (error) { capture(error) }
+      await ctx.closeConfigWatch().catch(capture)
+      await ctx.closePreferencesWatch().catch(capture)
+      await ctx.closeNetworkWatch().catch(capture)
+      try { ctx.unsubscribeCluster() } catch (error) { capture(error) }
+      try { ctx.gateway?.close() } catch (error) { capture(error) }
+      try { ctx.remoteWorks.close() } catch (error) { capture(error) }
+      try { ctx.router.close() } catch (error) { capture(error) }
+      await ctx.cluster.close().catch(capture)
+      try { ctx.native.close() } catch (error) { capture(error) }
+      try { ctx.server.stop(true) } catch (error) { capture(error) }
+      try { clearRecord(paths) } catch (error) { capture(error) }
+      ctx.storeClosed = true
+      try { ctx.store.close() } catch (error) { capture(error) }
+      if (errors.length > 0) {
+        const summary = errors.join('；')
+        options.log?.(`后台管理进程退出时有未确认项：${summary}`)
+        diagnosticLog.write('warn', 'manager.shutdown.unconfirmed', {
+          ...identity,
+          count: errors.length,
+          reason: summary.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 120),
+        })
+      }
+      options.log?.(`后台管理进程已退出（${why}）`)
+      diagnosticLog.write('info', 'manager.stopped', identity)
+      await diagnosticLog.close().catch(() => undefined)
+      await options.beforeExit?.().catch(error => options.log?.(`退出前回调失败：${String(error)}`))
+      ctx.settle()
     }
-    const extensionError = await extensionResult
-    if (extensionError !== undefined) throw new Error(extensionError)
-    await Promise.all([...environments.values()].map(network => network.close()))
-    await Promise.all([...closingEnvironments])
-    environments.clear()
-    if (ctx.saveTimer !== undefined) clearTimeout(ctx.saveTimer)
-    ctx.saveRuns(true)
-    // 关闭连接后由客户端呈现断线状态，保留其草稿与重连入口。
-    connections.close()
-    await ctx.closeConfigWatch()
-    await ctx.closePreferencesWatch()
-    await ctx.closeNetworkWatch()
-    ctx.unsubscribeCluster()
-    ctx.gateway?.close()
-    ctx.remoteWorks.close()
-    ctx.router.close()
-    await ctx.cluster.close()
-    ctx.native.close()
-    ctx.server.stop(true)
-    clearRecord(paths)
-    ctx.storeClosed = true
-    ctx.store.close()
-    options.log?.(`后台管理进程已退出（${why}）`)
-    diagnosticLog.write('info', 'manager.stopped', identity)
-    await diagnosticLog.close()
-    await options.beforeExit?.()
-    ctx.settle()
   }
 
   ctx.markStopping = markStopping

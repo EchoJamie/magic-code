@@ -416,10 +416,10 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
       }
 
       if (outcome.kind === 'left') return failed(`${id} 没停掉：${outcome.note}`)
-      if (outcome.kind === 'stranger' || outcome.kind === 'unprovable') {
+      if (outcome.kind === 'unprovable') {
         return failed(`${id} 没能确认是它：${outcome.note}`)
       }
-      if (outcome.kind === 'gone') {
+      if (outcome.kind === 'gone' || outcome.kind === 'stranger') {
         // 组本来就没了＝它自己跑完的：把那个标记撤回——**那一声回执不该说成「停的」**
         // （收尾这一跳与 `settle` 谁先谁后不定，撤了才不会有那一线的误报）
         run.stopping = false

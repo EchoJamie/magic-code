@@ -25,11 +25,6 @@ export type Executor = {
   readonly link: Link<ExecutorToManager>
   /** 诊断留痕（manager DiagnosticLog 的定向计数通道；发送失败/超时类在此分计）。 */
   readonly diagnostic: (level: 'debug' | 'warn' | 'error', event: string, data?: Record<string, unknown>) => void
-  /**
-   * **最后已知活跃时刻**（心跳租约）——收到 `heartbeat` 或 `ev` 帧即刷新；
-   * 对账器据它判「executing 超 15s（3 心跳）无进展」→ failed。缺省＝还没有过心跳（不判死）。
-   */
-  lastSeenAt?: number
   /** 上次补发消费信号的时刻（对账器补发 wake 的去抖）。 */
   lastWakeAt?: number
 }

@@ -46,14 +46,6 @@ const TRANSIENT: ReadonlySet<EventKind> = new Set(TRANSIENT_EVENT_KINDS)
  */
 const SNAPSHOT_TEXT_LIMIT = 100_000
 
-/**
- * **心跳周期**——每 5s 发一帧 `heartbeat`，**与业务事件解耦**：
- * 进程活着就发（空闲、忙、长思考都发），engine 据它维护 `lastSeen` 判活租约
- * （3 周期无心跳 → 收尾为可见结局）。水位与持久事件计数随帧带出（可合并的上报兜底）；
- * 两者是**当下读数**，不带判活语义——判活只看「帧到没到」。
- */
-const HEARTBEAT_MS = 5_000
-
 /** 快照里一条在飞工具的输出留多少行——取**末尾**（末尾才是「刚才在说什么」）。 */
 const SNAPSHOT_OUTPUT_LINES = 20
 
@@ -410,18 +402,6 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     }
   }
 
-  /**
-   * **心跳**——ready 之后起、收尾即停。**与业务事件解耦**：独立 interval，活着就发。
-   * 收尾路径（`closeOnce`）里清——closing 之后不再发（租约由 engine 的对账兜底收场）。
-   */
-  let heartbeat: ReturnType<typeof setInterval> | undefined
-  function startHeartbeat(): void {
-    heartbeat ??= setInterval(() => {
-      if (closing) return
-      link.send({ t: 'heartbeat', watermark: live.lastId, settled: live.settled })
-    }, HEARTBEAT_MS)
-  }
-
   /** 收摊只走一遍——断开来一次、`bye` 来一次，两条路汇到这儿。 */
   const inFlight = new Set<Promise<void>>()
   function trackOperation(operation: Promise<unknown>): void {
@@ -435,14 +415,10 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
   let closingTask: Promise<void> | undefined
   let initialization = Promise.resolve()
   let off = () => {}
-  const closeOut = (why: string): Promise<void> => closingTask ??= closeOnce(why).catch(error => {
-    closingTask = undefined
-    link.send({ t: 'stopping', why: `未完成收尾：${error instanceof Error ? error.message : String(error)}` })
-  })
+  const closeOut = (why: string): Promise<void> => closingTask ??= closeOnce(why)
   const closeOnce = async (why: string): Promise<void> => {
     closing = true
     lifetime.abort()
-    if (heartbeat !== undefined) { clearInterval(heartbeat); heartbeat = undefined }
     options.log?.(`执行进程已退出（${why}）`)
 
     /**
@@ -455,12 +431,20 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
      */
     link.send({ t: 'stopping', why })
 
-    await Promise.all([assembly.shutdown(), initialization.catch(() => undefined), ...inFlight])
-    off()
-    assembly.close()
-    diagnosticLog?.write('info', 'executor.stopped')
-    await diagnosticLog?.close()
-    link.close()
+    try {
+      const ledgerClosed = options.ledger.close?.()
+      await Promise.all([assembly.shutdown(), ledgerClosed, initialization.catch(() => undefined), ...inFlight])
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      diagnosticLog?.write('warn', 'executor.shutdown.error', { reason: reason.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 120) })
+      link.send({ t: 'stopping', why: `未完成收尾：${reason}` })
+    } finally {
+      off()
+      try { assembly.close() } catch { /* 仍须继续释放诊断日志与控制连接 */ }
+      diagnosticLog?.write('info', 'executor.stopped')
+      await diagnosticLog?.close().catch(() => undefined)
+      link.close()
+    }
   }
 
   const compactControllers = new Map<string, AbortController>()
@@ -617,8 +601,6 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       assembly.shell.send({ type: 'background.list' })
       if (options.session !== null) assembly.shell.send({ type: 'git.refresh' })
       link.send({ t: 'ready' } satisfies ExecutorToManager)
-      // 心跳在 ready 之后起（此前 engine 还没把这一代登记为可判活的对象）
-      startHeartbeat()
     })()
     try { await initialization }
     catch (error) {

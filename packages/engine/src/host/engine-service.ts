@@ -70,7 +70,7 @@ export async function controlService(action: ServiceAction, options: ServiceOpti
     let result = current
     if (current.alive === true && current.state !== 'unreachable') {
       result = await call('stop', record, { idleOnly })
-      if (result.state === 'failed') return result
+      if (result.state === 'failed' && idleOnly) return result
     }
     if (idleOnly && result.state !== 'stopped') throw new Error('原 Engine 失联，无法核实空闲；请先明确停止 Engine')
     await bootout()

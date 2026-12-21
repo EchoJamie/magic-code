@@ -15,21 +15,22 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   rmSync,
   statSync,
-  unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { hostname } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { FileLockTimeoutError, acquireFileLockSync, type HeldLock } from '../state/file-lock.ts'
 import { SCHEMA_VERSION } from './schema.ts'
 
 const DATABASE = 'records.db'
 const BLOBS = 'blobs'
 const RUNS = 'runs.json'
 const LOCK = '.records.lock'
+const LOCK_TARGET = '.records'
+const DATA_LOCK_WAIT_MS = 50
+const DATA_LOCK_RETRY_MS = 5
 
 const BACKUP_DIR = 'backup'
 
@@ -120,7 +121,7 @@ export function prepareDataDir(dataDir: string, now = Date.now()): void {
 
 /**
  * 数据目录独占锁——同一实例不允许两个进程同时开库。
- * 锁里写 PID 与主机名；同一主机上 PID 已不存在视为陈旧锁。
+ * 进程内支持可重入引用计数；跨进程复用统一文件锁（Darwin 上为内核 `O_EXLOCK`）。
  */
 const processLocks = new Map<string, { count: number; release: () => void }>()
 
@@ -129,53 +130,48 @@ export function acquireDataLock(dataDir: string): () => void {
   const existing = processLocks.get(path)
   if (existing !== undefined) {
     existing.count += 1
+    let released = false
     return () => {
-      existing.count -= 1
-      if (existing.count === 0) {
+      if (released) return
+      released = true
+      const held = processLocks.get(path)
+      if (held !== existing) return
+      held.count -= 1
+      if (held.count === 0) {
         processLocks.delete(path)
-        existing.release()
+        held.release()
       }
     }
   }
 
-  const body = `${process.pid} ${hostname()}\n`
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      writeFileSync(path, body, { flag: 'wx' })
-      const release = (): void => {
-        try {
-          const current = readFileSync(path, 'utf8')
-          if (current.startsWith(`${process.pid} `)) unlinkSync(path)
-        } catch {
-          // 已不在——不把清理失败变成关库失败
-        }
-      }
-      processLocks.set(path, { count: 1, release })
-      return () => {
-        const held = processLocks.get(path)
-        if (held === undefined) return
-        held.count -= 1
-        if (held.count === 0) {
-          processLocks.delete(path)
-          held.release()
-        }
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      if (attempt === 1) throw new Error(`记录库已被另一个进程占用：${path}`)
-      const [pid] = readFileSync(path, 'utf8').split(' ')
-      if (pid !== undefined && pid !== '' && Number.isFinite(Number(pid))) {
-        try {
-          process.kill(Number(pid), 0)
-          throw new Error(`记录库已被进程 ${pid} 占用：${path}`)
-        } catch (probe) {
-          if ((probe as NodeJS.ErrnoException).code !== 'ESRCH') throw probe
-        }
-      }
-      rmSync(path, { force: true })
+  let lock: HeldLock
+  try {
+    lock = acquireFileLockSync(join(dataDir, LOCK_TARGET), {
+      waitMs: DATA_LOCK_WAIT_MS,
+      retryMs: DATA_LOCK_RETRY_MS,
+      canonical: false,
+    })
+  } catch (error) {
+    if (error instanceof FileLockTimeoutError) {
+      throw new Error(`记录库已被另一个进程占用：${path}`, { cause: error })
+    }
+    throw error
+  }
+
+  const entry = { count: 1, release: lock.release }
+  processLocks.set(path, entry)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    const held = processLocks.get(path)
+    if (held !== entry) return
+    held.count -= 1
+    if (held.count === 0) {
+      processLocks.delete(path)
+      held.release()
     }
   }
-  throw new Error(`无法取得记录库锁：${path}`)
 }
 
 /**

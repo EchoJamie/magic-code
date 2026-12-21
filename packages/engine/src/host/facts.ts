@@ -259,9 +259,7 @@ export function stopReasonOf(record: RunRecord): string | undefined {
   // 收摊时那一轮还开着也算（`endKindOf` 那一处补的正是它），否则那条缘由会落成
   // 「连接断了」这种**什么也没说**的话。
   //
-  // ⚠️ **四档都要走到最后那一跳**（「没能收回来」是加在末尾的）：这里**不许提前 return**
-  // 这一处时就踩过：`crashed` 那一档一分出去，异常退出那一条就再也带不上
-  //    「还有几组进程没能收回来」（`run-stop.test.ts` 的 PID 重用那一条当场红）。
+  // 四档都要汇合到同一出口拼装基础缘由（若存在 `reclaimNote`，已在上方提前返回）。
   const base =
     record.ended?.kind === 'crashed'
       ? `异常退出：${record.ended.why}`

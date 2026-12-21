@@ -1306,7 +1306,12 @@ export function installCommands(ctx: ManagerContext): void {
       return
     }
     diagnosticLog.write('warn', 'stop.confirmed-unverified', { ...identity, session, run: String(run.gen) })
-    ctx.runStops.settleStop(run, '已按用户确认收尾；执行器是否已停未证实，其原命令可能仍在运行')
+    run.reclaimPending = false
+    run.reclaimNote = undefined
+    run.owned = []
+    refresh(run, now())
+    ctx.runStops.settleStop(run, undefined)
+    conn.link.send({ t: 'line', text: '已按你的确认收尾；请留意原命令是否仍在后台运行' })
     ctx.saveRuns(true)
     ctx.pushRuns()
   }

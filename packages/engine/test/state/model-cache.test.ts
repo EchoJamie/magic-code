@@ -11,6 +11,7 @@ import type { ModelCacheAccess, ModelInfoSnapshot } from '@magic/protocol'
 import { attachShell } from '@magic/faux'
 import {
   MODEL_CACHE_DIR,
+  acquireFileLock,
   assemble,
   createFileModelInfoCache,
   createSettings,
@@ -170,9 +171,29 @@ describe('范围隔离与并发写盘', () => {
       expect((await nestedCache.read('ds', access('cfg:one')))?.models).toEqual([{ id: 'NESTED' }])
 
       const locked = createFileModelInfoCache(dir, { lockWaitMs: 50 })
-      mkdirSync(join(dir, MODEL_CACHE_DIR), { recursive: true })
-      writeFileSync(join(dir, MODEL_CACHE_DIR, `${fileNameOf('ds', 'cfg:one')}.lock`), '')
-      await expect(locked.replace(snapshotOf(), access('cfg:one'))).rejects.toThrow(/等不到缓存锁/)
+      const held = await acquireFileLock(join(dir, MODEL_CACHE_DIR, fileNameOf('ds', 'cfg:one')), { canonical: false })
+      try {
+        await expect(locked.replace(snapshotOf(), access('cfg:one'))).rejects.toThrow(/等不到缓存锁/)
+      } finally {
+        held.release()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('未持有的 0 字节残留锁文件不阻塞 replace 且释放后被清理', async () => {
+    const dir = tempDataDir()
+    try {
+      const cache = createFileModelInfoCache(dir, { lockWaitMs: 100 })
+      const cacheDir = join(dir, MODEL_CACHE_DIR)
+      const file = fileNameOf('ds', 'cfg:one')
+      mkdirSync(cacheDir, { recursive: true, mode: 0o700 })
+      writeFileSync(join(cacheDir, `${file}.lock`), '')
+
+      await cache.replace(snapshotOf({ models: [{ id: 'RECOVERED' }] }), access('cfg:one'))
+      expect((await cache.read('ds', access('cfg:one')))?.models).toEqual([{ id: 'RECOVERED' }])
+      expect(filesOf(dir)).toEqual([file])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

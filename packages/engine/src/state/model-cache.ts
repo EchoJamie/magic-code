@@ -26,11 +26,12 @@
  * ⚠️ 本文件在装配根（`app`），不在模型域：域不碰 fs（内核 fs 纪律）。
  */
 
-import { createHash } from 'node:crypto'
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ModelCacheAccess, ModelInfo, ModelInfoSnapshot } from '@magic/protocol'
 import type { ModelInfoCache } from '@magic/agent-core'
+import { FileLockTimeoutError, acquireFileLock } from './file-lock.ts'
 
 /** 缓存目录名（相对数据目录）——`<magic.base>/cache/models/`。 */
 export const MODEL_CACHE_DIR = join('cache', 'models')
@@ -120,36 +121,24 @@ export function createFileModelInfoCache(dataDir: string, options: { readonly lo
   /**
    * 把一个范围内的「读盘上那份 → 比新旧 → 原子替换」串起来。
    *
-   * 为什么要有它：**「传两个相同字符串比一下再 rename」不是原子条件提交**——比较与替换之间
-   * 那个窗口里，另一个写者可以插进来把两边都写花（或丢掉一次更新）。故用 `O_EXCL` 建锁文件
-   * 做**跨进程**互斥（同一文件系统上的 `wx` 是原子的）：拿到锁才进那段，出来就放。
-   *
-   * 拿不到就有界自旋；等过 `MODEL_CACHE_LOCK_WAIT_MS` **抛出**——缓存写入失败要看得见，
-   * 不静默丢。
-   *
-   * ⚠️ **限度**：锁文件在进程崩溃时会残留（没有陈旧锁回收）。缓存可重建，故这里不为它
-   * 再叠一套租约/看门狗——等满就抛，由调用方如实报。
+   * 复用统一文件锁（Darwin 上为内核 `O_EXLOCK`，与 Swift `SettingsFile.swift` 同一把锁；
+   * 进程崩溃时自动释放，不会因残留 0 字节锁文件卡死）。
    */
   async function withLock<T>(path: string, body: () => T | Promise<T>): Promise<T> {
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-
-    const lock = `${path}.lock`
-    const deadline = Date.now() + lockWaitMs
-    for (;;) {
-      try {
-        closeSync(openSync(lock, 'wx'))
-        break
-      } catch (error) {
-        if ((error as { code?: unknown }).code !== 'EEXIST') throw error
-        if (Date.now() >= deadline) throw new Error(`等不到缓存锁：${lock}`)
-        await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS))
+    let lock: Awaited<ReturnType<typeof acquireFileLock>>
+    try {
+      lock = await acquireFileLock(path, { waitMs: lockWaitMs, retryMs: LOCK_RETRY_MS, canonical: false })
+    } catch (error) {
+      if (error instanceof FileLockTimeoutError) {
+        throw new Error(`等不到缓存锁：${path}.lock`, { cause: error })
       }
+      throw error
     }
 
     try {
       return await body()
     } finally {
-      rmSync(lock, { force: true })
+      lock.release()
     }
   }
 
@@ -170,8 +159,8 @@ export function createFileModelInfoCache(dataDir: string, options: { readonly lo
         const existing = readSnapshot(path)
         if (existing !== undefined && existing.fetchedAt > snapshot.fetchedAt) return
 
-        // 原子替换：先写同目录下的临时文件，再 rename（同一文件系统内 rename 是原子的）
-        const temp = `${path}.tmp-${process.pid}`
+        // 原子替换：先写同目录下的唯一临时文件，再 rename（同一文件系统内 rename 是原子的）
+        const temp = `${path}.tmp-${process.pid}-${randomUUID()}`
         try {
           // 仅本用户读写（缓存里有模型标识与地址范围，没有凭据）
           writeFileSync(temp, JSON.stringify(snapshot), { encoding: 'utf8', mode: 0o600 })

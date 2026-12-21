@@ -850,7 +850,7 @@ export function assemble(options: AssembleOptions): Assembly {
       const reap = async () => {
         const reclaim = async () => {
           const results = await Promise.all(ledger.list().map(owned => reapOwned(owned)))
-          for (const result of results) if (result.kind !== 'gone' && result.kind !== 'reaped') throw new Error(result.note)
+          for (const result of results) if (result.kind !== 'gone' && result.kind !== 'reaped' && result.kind !== 'stranger') throw new Error(result.note)
         }
         await reclaim()
         await startsClosed

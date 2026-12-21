@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-/// 与 `@magic/engine` 配置保存模块（`packages/engine/src/state/save.ts`）共用文件身份、O_EXCL 锁与原子替换协议。
+/// 与 `@magic/engine` 文件锁模块（`packages/engine/src/state/file-lock.ts`）共用文件身份、`O_EXLOCK` 内核锁与原子替换协议。
 enum SettingsFile {
     static func canonical(_ path: String) -> String {
         if let pointer = realpath(path, nil) { defer { free(pointer) }; return String(cString: pointer) }
@@ -33,33 +33,30 @@ enum SettingsFile {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = (cache ? path : canonical(path)) + ".lock"
         let deadline = Date().addingTimeInterval(cache ? 2 : 1)
+        let lockFD: Int32
         while true {
-            let fd = open(lock, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-            if fd >= 0 {
-                if !cache {
-                    let data = Data("{\"pid\":\(getpid()),\"at\":\(Int64(Date().timeIntervalSince1970 * 1000))}\n".utf8)
-                    let count = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
-                    if count != data.count { close(fd); unlink(lock); throw WireError.invalid("文件锁无法写入") }
-                }
-                close(fd)
+            let fd = open(lock, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_EXLOCK, 0o600)
+            if fd < 0 {
+                guard errno == EAGAIN || errno == EWOULDBLOCK else { throw WireError.invalid("文件不可写，请检查路径与权限") }
+                guard Date() < deadline else { throw WireError.invalid("文件正在写入，请稍后重试；输入已保留") }
+                Thread.sleep(forTimeInterval: cache ? 0.005 : 0.002)
+                continue
+            }
+            var fdInfo = stat()
+            var pathInfo = stat()
+            if fstat(fd, &fdInfo) == 0 && lstat(lock, &pathInfo) == 0 && fdInfo.st_dev == pathInfo.st_dev && fdInfo.st_ino == pathInfo.st_ino {
+                lockFD = fd
                 break
             }
-            guard errno == EEXIST else { throw WireError.invalid("文件不可写，请检查路径与权限") }
-            if !cache, abandoned(lock) { unlink(lock); continue }
+            Darwin.close(fd)
             guard Date() < deadline else { throw WireError.invalid("文件正在写入，请稍后重试；输入已保留") }
-            Thread.sleep(forTimeInterval: cache ? 0.005 : 0.002)
         }
-        defer { unlink(lock) }
+        // 先在仍持有 O_EXLOCK 时 unlink 再 close，避免删掉后来者新建的同路径锁文件。
+        defer {
+            unlink(lock)
+            Darwin.close(lockFD)
+        }
         return try body()
-    }
-    private static func abandoned(_ path: String) -> Bool {
-        var info = stat()
-        guard stat(path, &info) == 0, Date().timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) - Double(info.st_mtimespec.tv_nsec) / 1e9 > 10,
-              let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-              let value = try? JSONDecoder().decode(SettingsValue.self, from: data) else { return false }
-        guard let pid = value["pid"].number else { return true }
-        guard pid >= Double(Int32.min), pid <= Double(Int32.max), pid.rounded() == pid else { return false }
-        return kill(Int32(pid), 0) != 0 && errno == ESRCH
     }
     static func replace(_ value: SettingsValue, at path: String, expected: String?) throws {
         let temp = path + ".tmp-\(getpid())-\(UUID().uuidString)"

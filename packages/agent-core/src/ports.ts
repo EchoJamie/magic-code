@@ -156,6 +156,7 @@ export interface McpConnection {
 
 export type ProcessHandle = {
   readonly pid: number
+  readonly startedAt?: number
   readonly stdin: {
     write(data: string | Uint8Array): unknown
     flush(): number | Promise<number>
@@ -183,6 +184,7 @@ export interface ProcessLedger {
   beginSpawn?(): () => void
   close?(): Promise<void>
   add(input: { readonly pgid: number; readonly startedAt?: number; readonly kind: OwnedProcess['kind']; readonly what: string }): Promise<void>
+  remove?(pgid: number, startedAt?: number): void
   list(): readonly OwnedProcess[]
   onChange(listener: () => void): void
 }

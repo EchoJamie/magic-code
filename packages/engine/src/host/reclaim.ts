@@ -33,10 +33,11 @@ export async function reclaim(
     switch (outcome.kind) {
       case 'reaped':
       case 'gone':
-        break
-      // 下三种都要说出来——「没收回来的」是事实的一部分，不能吞
-      case 'left':
+      // 号已被系统复用给无关进程：未发任何信号，静默视作原进程已退出
       case 'stranger':
+        break
+      // 下两种都要说出来——「没收回来的」是事实的一部分，不能吞
+      case 'left':
       case 'unprovable':
         remaining.push(one)
         notes.push(outcome.note)

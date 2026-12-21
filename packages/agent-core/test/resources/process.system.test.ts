@@ -2,7 +2,10 @@ import { expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { OwnedProcess } from '@magic/protocol'
 import { createProcessLedger, groupAlive, reapOwned, signalGroup, spawnOwned, startTimeOf } from '../../src/index.ts'
+import type { ProcessPort } from '../../src/ports.ts'
+import { createOwnedStdioTransport } from '../../src/mcp/stdio-transport.ts'
 
 const waitMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -173,4 +176,128 @@ test('进程组回收：忽略 TERM 升级 KILL、宿主 EOF 自收、身份校�
     expect(ledger.list()).toEqual([])
     await expect(spawnOwned(['/bin/true'], { stdout: 'ignore', stderr: 'ignore', ledger, kind: 'exec', what: 'late' })).rejects.toThrow()
   } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('spawnOwned 在进程退出或登记后中止时主动从归属账摘除并落盘空账', async () => {
+  const snapshots: (readonly OwnedProcess[])[] = []
+  const emptied = Promise.withResolvers<void>()
+  const ledger = createProcessLedger((owned) => {
+    snapshots.push(owned)
+    if (snapshots.length >= 2 && owned.length === 0) emptied.resolve()
+  })
+  const child = await spawnOwned(['/bin/sh', '-c', 'exit 0'], {
+    stdout: 'ignore', stderr: 'ignore', ledger, kind: 'exec', what: 'ledger remove on exit',
+  })
+  expect(await child.process.exited).toBe(0)
+  await Promise.race([
+    emptied.promise,
+    waitMs(2_000).then(() => { throw new Error('等待归属账在进程退出后主动落盘空账超时') }),
+  ])
+  expect(snapshots[0]?.map((entry) => entry.pgid)).toEqual([child.process.pid])
+  expect(snapshots.at(-1)).toEqual([])
+
+  const abortSnapshots: (readonly OwnedProcess[])[] = []
+  const base = createProcessLedger((owned) => { abortSnapshots.push(owned) })
+  const controller = new AbortController()
+  const abortAfterAdd = {
+    ...base,
+    async add(input: Parameters<typeof base.add>[0]) {
+      await base.add(input)
+      controller.abort(new Error('登记后取消'))
+    },
+  }
+  await expect(spawnOwned(['/bin/sleep', '30'], {
+    stdout: 'ignore', stderr: 'ignore', ledger: abortAfterAdd, signal: controller.signal, kind: 'exec', what: 'abort after add',
+  })).rejects.toThrow('登记后取消')
+  expect(abortSnapshots[0]).toHaveLength(1)
+  expect(abortSnapshots.at(-1)).toEqual([])
+
+  const live = await spawnOwned(['/bin/sleep', '30'], {
+    stdout: 'ignore', stderr: 'ignore', ledger, kind: 'exec', what: 'remove identity guard',
+  })
+  try {
+    const countBefore = snapshots.length
+    ledger.remove?.(live.process.pid, live.startedAt - 10_000)
+    expect(snapshots).toHaveLength(countBefore)
+    ledger.remove?.(live.process.pid, live.startedAt)
+    expect(snapshots.at(-1)).toEqual([])
+  } finally {
+    await reapOwned({ pgid: live.process.pid, startedAt: live.startedAt, what: 'remove identity guard' }, { settleMs: 0 })
+  }
+})
+
+test('reapOwned 在组长先死于 SIGTERM 而后代忽略 TERM 时仍升级 SIGKILL 收净', async () => {
+  const leader = Bun.spawn([
+    '/bin/sh', '-c',
+    "/bin/sh -c \"trap '' TERM; echo \\$\\$; exec /bin/sleep 30\" & exec /bin/sleep 30",
+  ], { stdin: 'ignore', stdout: 'pipe', stderr: 'ignore', detached: true })
+  try {
+    const reader = leader.stdout.getReader()
+    const first = await Promise.race([
+      reader.read(),
+      waitMs(5_000).then(() => { throw new Error('等待忽略 TERM 的后代上报 PID 超时') }),
+    ])
+    reader.releaseLock()
+    const descPid = Number(new TextDecoder().decode(first.value).trim())
+    expect(Number.isInteger(descPid) && descPid > 0).toBe(true)
+
+    const startedAt = await startTimeOf(leader.pid)
+    expect(startedAt).toBeNumber()
+    const outcome = await reapOwned(
+      { pgid: leader.pid, startedAt, what: 'leader dies on term' },
+      { settleMs: 0, termMs: 150, killMs: 1_000 },
+    )
+    expect(outcome.kind).toBe('reaped')
+    expect(groupAlive(leader.pid)).toBe(false)
+    let descAlive = true
+    try { process.kill(descPid, 0) } catch { descAlive = false }
+    expect(descAlive).toBe(false)
+  } finally {
+    signalGroup(leader.pid, 'SIGKILL')
+    await leader.exited
+  }
+})
+
+test('createOwnedStdioTransport 在 startedAt 不匹配时不误杀陌生进程，并在收尾后清空 pgid', async () => {
+  const stranger = Bun.spawn(['/bin/sleep', '30'], {
+    stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', detached: true,
+  })
+  try {
+    const strangerStartedAt = await startTimeOf(stranger.pid)
+    expect(strangerStartedAt).toBeNumber()
+
+    const exited = Promise.withResolvers<number>()
+    const fakePort: ProcessPort = {
+      async spawn() {
+        return {
+          pid: stranger.pid,
+          startedAt: strangerStartedAt! - 10_000,
+          stdin: { write() {}, flush: async () => 0, end() {} },
+          stdout: new ReadableStream<Uint8Array>({ start(controller) { controller.close() } }),
+          exited: exited.promise,
+        }
+      },
+    }
+
+    const transport = createOwnedStdioTransport({ process: fakePort, command: 'fake-mcp' })
+    await transport.start()
+    expect(transport.pgid).toBe(stranger.pid)
+
+    exited.resolve(0)
+    const deadline = Date.now() + 2_000
+    while (transport.pgid !== undefined && Date.now() < deadline) await waitMs(10)
+    expect(transport.pgid).toBeUndefined()
+    expect(await transport.shutdown()).toBeUndefined()
+    expect(groupAlive(stranger.pid)).toBe(true)
+
+    const transport2 = createOwnedStdioTransport({ process: fakePort, command: 'fake-mcp-shutdown' })
+    await transport2.start()
+    expect(transport2.pgid).toBe(stranger.pid)
+    expect(await transport2.shutdown()).toBeUndefined()
+    expect(transport2.pgid).toBeUndefined()
+    expect(groupAlive(stranger.pid)).toBe(true)
+  } finally {
+    signalGroup(stranger.pid, 'SIGKILL')
+    await stranger.exited
+  }
 })

@@ -37,11 +37,13 @@ if ($child == 0) {
 close(STDOUT);
 close(STDERR);
 my $exit;
+my $poll = 0.05;
 while (1) {
   if (!defined $exit && waitpid($child, WNOHANG) == $child) {
     $exit = ($? & 127) ? 128 + ($? & 127) : $? >> 8;
     print $result "$exit\n";
     close($result);
+    $poll = 0.1;
   }
   if (defined $exit) {
     my $others = 0;
@@ -57,7 +59,8 @@ while (1) {
   }
   my $read = '';
   vec($read, fileno(STDIN), 1) = 1;
-  if (select($read, undef, undef, 0.05) > 0) {
+  my $ready = select($read, undef, undef, $poll);
+  if ($ready > 0) {
     my $n = sysread(STDIN, my $byte, 1);
     if (defined($n) && $n == 0) {
       # 宿主通道已关闭。组长仍是自己，先给后代 TERM，再有界升级整组。
@@ -66,6 +69,8 @@ while (1) {
       kill 'KILL', -$$;
       exit 125;
     }
+  } elsif (defined($ready) && $ready == 0 && defined $exit) {
+    $poll = $poll < 0.25 ? 0.25 : ($poll < 0.5 ? 0.5 : 1.0);
   }
 }
 `
@@ -74,21 +79,46 @@ while (1) {
 async function commandResult(proc: Bun.Subprocess, fd: number): Promise<number | null> {
   const bytes = Buffer.alloc(32)
   let text = ''
+  let waitMs = 10
+  let exited = false
+  let wake: (() => void) | undefined
+  void proc.exited.then(() => { wake?.() })
   try {
     for (;;) {
+      let received = false
       try {
         const length = readSync(fd, bytes, 0, bytes.length, null)
         if (length === 0) return null
+        received = true
+        waitMs = 10
         text += bytes.toString('utf8', 0, length)
         if (text.includes('\n')) return /^\d+\n$/.test(text) ? Number(text.trim()) : null
         if (text.length > 16) return null
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') return null
       }
-      if (proc.exitCode !== null) return null
-      await Bun.sleep(10)
+      if (received) continue
+      if (proc.exitCode !== null) {
+        if (exited) return null
+        exited = true
+        waitMs = 10
+        continue
+      }
+      await new Promise<void>((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const done = (): void => {
+          if (timer !== undefined) clearTimeout(timer)
+          wake = undefined
+          resolve()
+        }
+        wake = done
+        if (proc.exitCode !== null) { done(); return }
+        timer = setTimeout(done, waitMs)
+      })
+      if (waitMs < 100) waitMs = Math.min(100, waitMs + 15)
     }
   } finally {
+    wake = undefined
     closeSync(fd)
   }
 }
@@ -119,10 +149,14 @@ export async function spawnOwned<O extends Output, E extends Output>(argv: reado
       stdio: commandGroup ? ['pipe', options.stdout, options.stderr, 'socket-fd'] : ['pipe', options.stdout, options.stderr], detached: true,
     }) as Bun.Subprocess<'pipe', O, E>
     const commandExited = commandGroup ? commandResult(child, child.stdio[3] as number) : child.exited
-    // 普通工具返回不关闭控制通道；本组结束才释放父端。
-    if (commandGroup) void child.exited.then(() => { child.stdin.end() })
+    let startedAt: number | undefined
+    // 普通工具返回不关闭控制通道；本组结束才释放父端，同时及时从归属账摘除已退出的进程组。
+    void child.exited.then(() => {
+      if (startedAt !== undefined) options.ledger?.remove?.(child.pid, startedAt)
+      if (commandGroup) child.stdin.end()
+    })
     try {
-      const startedAt = await startTimeOf(child.pid)
+      startedAt = await startTimeOf(child.pid)
       if (startedAt === undefined) throw new Error(`无法核对工具进程 ${child.pid} 的启动身份，未放行`)
       options.signal?.throwIfAborted()
       await options.ledger?.add({ pgid: child.pid, startedAt, kind: options.kind, what: options.what })
@@ -135,6 +169,7 @@ export async function spawnOwned<O extends Output, E extends Output>(argv: reado
       child.stdin.end()
       signalGroup(child.pid, 'SIGKILL')
       await child.exited
+      if (startedAt !== undefined) options.ledger?.remove?.(child.pid, startedAt)
       throw error
     }
   } finally { finish?.() }

@@ -218,7 +218,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   const stopGraceMs = options.stopGraceMs ?? STOP_GRACE_MS
   const stopKillMs = options.stopKillMs ?? STOP_KILL_MS
   const keepAliveMs = options.keepAliveMs ?? 30 * 60_000
-  const HEARTBEAT_TIMEOUT_MS = 15_000
   const RECONCILE_INTERVAL_MS = 1_000
   const WAKE_COOLDOWN_MS = 5_000
 
@@ -640,7 +639,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   })
 
   const probe = setInterval(() => {
-    for (const executor of executors) executor.ledger.list()
     lateHooks.keepAliveSweep()
     lateHooks.releaseEnvironments()
     lateHooks.pushRuns()
@@ -1313,25 +1311,12 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   }
 
   const reconcileTimer = setInterval(() => {
+    if (ctx.stopped || ctx.storeClosed) return
     for (const executor of executors) {
       if (executor.run.ended !== undefined || !executor.run.ready) continue
       const session = executor.run.session
       if (session === null || sessions.isArchived(session)) continue
       const records = store.serviceFor(session)
-      const executing = records.inputs.list().filter(one => one.state === 'executing')
-      const lastSeen = executor.lastSeenAt
-      if (executing.length > 0 && lastSeen !== undefined && now() - lastSeen > HEARTBEAT_TIMEOUT_MS) {
-        diagnosticLog.write('warn', 'reconcile.input-failed', {
-          ...identity,
-          session,
-          reason: '执行中断/无进展',
-          count: executing.length,
-        })
-        for (const row of executing) records.inputs.fail(row.ref, '执行中断/无进展')
-        ctx.saveRuns()
-        ctx.pushRuns()
-        continue
-      }
       const hasPending = records.inputs.list().some(one => one.state === 'pending')
       const lastWake = executor.lastWakeAt
       if (hasPending && !executor.run.busy && (lastWake === undefined || now() - lastWake >= WAKE_COOLDOWN_MS)) {

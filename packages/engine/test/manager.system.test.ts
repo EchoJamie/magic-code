@@ -21,17 +21,20 @@ import {
   groupAlive,
   reapOwned,
   spawnOwned,
+  startTimeOf,
   type RulesProvider,
 } from '@magic/agent-core'
 import {
   CONFIG_FILE_NAME,
   NATIVE_PROTOCOL,
   PREFERENCES_FILE_NAME,
+  SOFTWARE_FULL_VERSION,
   SOFTWARE_VERSION,
   WIRE_MESSAGE_BUDGET_BYTES,
   resolveMagicHome,
   type ClientToManager,
   type ExecutorToManager,
+  type HostDiscovery,
   type KernelEvent,
   type MagicHome,
   type ManagerToClient,
@@ -44,18 +47,23 @@ import {
 import {
   acquireFileLock,
   acquireServiceLock,
+  componentDirectory,
   controlService,
   createRecordsStore,
+  engineAlive,
   engineCall,
   linkOf,
   loadConfig,
   readEngineState,
   readLoginEnvironment,
   readRuns,
+  reclaim,
+  reclaimNoteOf,
   runPathsOf,
   socketHandlers,
   softwareSource,
   startManager,
+  writeEngineState,
   type ExecutorLauncher,
   type ExecutorSpawn,
   type ExecutorSpawned,
@@ -813,6 +821,267 @@ describe('常驻执行者生命周期、多代隔离、预热件与停机进程�
     } finally {
       await reapOwned({ pgid: stranger.process.pid, startedAt: stranger.startedAt, what: 'stranger' }, { settleMs: 0, termMs: 10, killMs: 100 })
     }
+  })
+
+  test('reclaim() 遇到 stranger PID 静默跳过、不发信号且不产生用户可见报错', async () => {
+    const stranger = await spawnOwned(['/bin/sleep', '30'], { stdout: 'ignore', stderr: 'ignore', kind: 'exec', what: 'stranger-reclaim' })
+    try {
+      const report = await reclaim(
+        [{ pgid: stranger.process.pid, startedAt: stranger.startedAt - 60_000, kind: 'exec', what: 'recycled' }],
+        { settleMs: 0, termMs: 10, killMs: 20 },
+      )
+      expect(report.remaining).toEqual([])
+      expect(report.notes).toEqual([])
+      expect(reclaimNoteOf(report)).toBeUndefined()
+      expect(groupAlive(stranger.process.pid)).toBe(true)
+    } finally {
+      await reapOwned({ pgid: stranger.process.pid, startedAt: stranger.startedAt, what: 'stranger-reclaim' }, { settleMs: 0, termMs: 10, killMs: 100 })
+    }
+  })
+
+  test('shutdown() 面对无法确认退出的执行者仍完成停服、清 manager.json、调 beforeExit 并退出', async () => {
+    const sb = makeSandbox('shutdown-unconfirmed')
+    const paths = runPathsOf(sb.magic, tmpdir())
+    const logs: string[] = []
+    let beforeExitCalled = false
+    const wedgedLauncher: ExecutorLauncher = {
+      spawn(request: ExecutorSpawn): ExecutorSpawned {
+        const [managerSide, childSide] = localLinks<ExecutorToManager, ManagerToExecutor>()
+        queueMicrotask(() => {
+          if (request.session !== null) {
+            childSide.send({ t: 'assembled', session: request.session, workspace: [request.cwd] })
+            childSide.send({ t: 'ready' })
+          }
+        })
+        return {
+          link: managerSide,
+          onExit() { /* 故意永不退出，模拟强杀后仍无法确认 */ },
+          cancel() {},
+          kill() {},
+        }
+      },
+    }
+    const started = await startManager({
+      paths,
+      magic: sb.magic,
+      launch: wedgedLauncher,
+      stopGraceMs: 30,
+      stopKillMs: 30,
+      log: line => logs.push(line),
+      beforeExit: async () => { beforeExitCalled = true },
+    })
+    if (started.role !== 'manager') throw new Error('startManager failed')
+    cleanups.push(() => { rmSync(paths.dir, { recursive: true, force: true }) })
+
+    const store = createRecordsStore({ dataDir: sb.magic.base, workspace: [sb.ws] })
+    const sid = 'wedged-shutdown-s'
+    store.createSession(sid, Date.now())
+    store.close()
+
+    const client = (await connectManager(paths.socket, { cwd: sb.ws, session: sid, expectedIdentity: started.manager.identity }))!
+    cleanups.push(() => client.close())
+    client.send({ type: 'input.submit', text: 'start wedged', ref: 'wedged-ref' })
+    await waitUntil(() => started.manager.executors().some(one => one.session === sid), 'wedged executor registered')
+
+    started.manager.stop('unconfirmed shutdown test')
+    await started.manager.waitUntilExit()
+
+    expect(beforeExitCalled).toBe(true)
+    expect(existsSync(paths.record)).toBe(false)
+    expect(logs.some(line => line.includes('未确认项'))).toBe(true)
+    expect(await connectManager(paths.socket, { cwd: sb.ws })).toBeUndefined()
+  })
+
+  test('confirmStop 清除 reclaimPending/reclaimNote/owned 并允许后续继续执行', async () => {
+    const sb = makeSandbox('confirm-stop')
+    const paths = runPathsOf(sb.magic, tmpdir())
+    const controlled = createControllableLauncher({ exitOnBye: true })
+    const started = await startManager({ paths, magic: sb.magic, launch: controlled.launcher, stopGraceMs: 60, stopKillMs: 60 })
+    if (started.role !== 'manager') throw new Error('startManager failed')
+    cleanups.push(async () => {
+      started.manager.stop('done')
+      await started.manager.waitUntilExit()
+      rmSync(paths.dir, { recursive: true, force: true })
+    })
+
+    // 构造“组长已死但组员仍在”的 unprovable 自有进程组，触发 reclaimNote 残留
+    const leader = Bun.spawn(['/bin/sh', '-c', 'sleep 30 & echo $!; wait'], {
+      detached: true,
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'ignore',
+    })
+    const reader = leader.stdout.getReader()
+    const firstChunk = await reader.read()
+    reader.releaseLock()
+    const descendantPid = Number(new TextDecoder().decode(firstChunk.value).trim())
+    expect(Number.isInteger(descendantPid) && descendantPid > 0).toBe(true)
+    const leaderStartedAt = await startTimeOf(leader.pid)
+    expect(leaderStartedAt).toBeDefined()
+    cleanups.push(() => {
+      try { process.kill(descendantPid, 'SIGKILL') } catch { /* exited */ }
+      try { process.kill(leader.pid, 'SIGKILL') } catch { /* exited */ }
+    })
+
+    const w = (await connectManager(paths.socket, { cwd: sb.ws, expectedIdentity: started.manager.identity }))!
+    cleanups.push(() => w.close())
+    const lines: string[] = []
+    w.onLine(text => lines.push(text))
+
+    w.send({ type: 'input.submit', text: 'spawn unprovable', ref: 'confirm-ref' })
+    const firstGen = await waitUntil(() => controlled.spawns.find(s => s.session !== null), 'first gen spawned')
+    const sid = firstGen.session!
+    firstGen.emit({
+      t: 'ledger.owned',
+      owned: [{ pgid: leader.pid, startedAt: leaderStartedAt!, kind: 'exec', what: 'orphan descendant' }],
+    })
+    await waitUntil(() => w.runs().some(row => row.session === sid && row.state !== 'unknown'), 'owned registered')
+
+    process.kill(leader.pid, 'SIGKILL')
+    await leader.exited
+    await waitUntil(() => groupAlive(leader.pid), 'descendant keeps pgid alive')
+    firstGen.exit('子进程退出（1）')
+
+    const stuckRow = await waitUntil(
+      () => w.runs().find(row => row.session === sid && row.state === 'unknown' && row.holds),
+      'run stuck in unknown due to unprovable reclaimNote',
+    )
+    expect(stuckRow.reason).toBeDefined()
+
+    w.confirmStop(sid)
+    await waitUntil(
+      () => lines.some(text => text.includes('已按你的确认收尾')),
+      'confirmStop confirmation line received',
+    )
+    const clearedRow = await waitUntil(
+      () => w.runs().find(row => row.session === sid && row.state === 'stopped' && !row.holds),
+      'confirmStop cleared unknown/holds',
+    )
+    expect(clearedRow.backgroundUnknown).toBeUndefined()
+    const saved = readRuns(paths).find(one => one.session === sid)
+    expect(saved?.owned ?? []).toEqual([])
+
+    // 确认收尾后同一会话可正常发起新一代执行
+    w.send({ type: 'input.submit', text: 'continue after confirm', ref: 'confirm-ref-2' })
+    await waitUntil(() => controlled.spawns.filter(s => s.session === sid).length >= 2, 'subsequent run spawned')
+  })
+
+  test('engineAlive() 遇到 EPERM 且启动时刻不匹配时返回 false', async () => {
+    const selfStartedAt = await startTimeOf(process.pid)
+    expect(selfStartedAt).toBeDefined()
+    const base: HostDiscovery = {
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_FULL_VERSION,
+      source: softwareSource(),
+      serviceInstance: 'alive-check',
+      base: '/tmp',
+      socket: '/tmp/nonexistent-magic.sock',
+      lifecycle: 'lc-alive',
+      state: 'ready',
+      pid: process.pid,
+      startedAt: selfStartedAt,
+    }
+    expect(await engineAlive(base)).toBe(true)
+    expect(await engineAlive({ ...base, startedAt: selfStartedAt! - 60_000 })).toBe(false)
+    // PID 1（launchd）在普通用户下 kill(1, 0) 返回 EPERM，但 ps 仍可读出启动时刻
+    expect(await engineAlive({ ...base, pid: 1, startedAt: 1 })).toBe(false)
+  })
+
+  test('controlService stop 在 !idleOnly 时即便 engineCall(stop) 失败仍继续 bootout 并 reclaim 收敛', async () => {
+    if (process.platform !== 'darwin') return
+    const sb = makeSandbox('svc-stop-fallthrough')
+    const engineDir = join(sb.home, 'Library/Application Support/MagicCode')
+    const runtimeDir = join(componentDirectory(sb.home), 'runtime')
+    mkdirSync(engineDir, { recursive: true })
+    mkdirSync(runtimeDir, { recursive: true })
+    writeJson(join(engineDir, 'engine.json'), { parent: sb.home })
+
+    const paths = runPathsOf(sb.magic, tmpdir())
+    mkdirSync(paths.dir, { recursive: true })
+    const discovery = join(runtimeDir, 'host.json')
+    const dummyEngine = Bun.spawn(['/bin/sleep', '30'], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' })
+    const dummyStartedAt = await startTimeOf(dummyEngine.pid)
+    expect(dummyStartedAt).toBeDefined()
+    const record: HostDiscovery = {
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_FULL_VERSION,
+      source: softwareSource(),
+      serviceInstance: 'svc-fallthrough-instance',
+      base: sb.magic.base,
+      socket: paths.socket,
+      lifecycle: 'lc-fallthrough',
+      state: 'ready',
+      pid: dummyEngine.pid,
+      startedAt: dummyStartedAt,
+    }
+    writeEngineState(discovery, record)
+
+    let failStop = true
+    const server = Bun.listen({
+      unix: paths.socket,
+      socket: socketHandlers(socket => {
+        const link = linkOf(socket)
+        link.onMessage(raw => {
+          const msg = raw as { t: string; request?: string }
+          if (msg.t === 'hello') {
+            link.send({
+              t: 'native.welcome',
+              identity: {
+                protocol: record.protocol,
+                version: record.version,
+                source: record.source,
+                serviceInstance: record.serviceInstance,
+                base: record.base,
+              },
+              projection: {
+                serviceInstance: record.serviceInstance,
+                revision: 0,
+                accepting: true,
+                works: [],
+              },
+            } as never)
+          } else if (msg.t === 'native.engine.stop' && failStop) {
+            link.send({
+              t: 'native.engine.result',
+              request: msg.request,
+              phase: 'failed',
+              error: 'simulated stop failure',
+            } as never)
+          }
+        })
+      }),
+    })
+    cleanups.push(async () => {
+      server.stop(true)
+      try { dummyEngine.kill('SIGKILL') } catch { /* exited */ }
+      await dummyEngine.exited.catch(() => {})
+      rmSync(paths.dir, { recursive: true, force: true })
+    })
+
+    const commands: string[][] = []
+    const fakeCmd = async (args: readonly string[]): Promise<number> => {
+      commands.push([...args])
+      if (args[0] === 'bootout') {
+        server.stop(true)
+        try { dummyEngine.kill('SIGKILL') } catch { /* exited */ }
+        await dummyEngine.exited.catch(() => {})
+      }
+      return 0
+    }
+
+    // idleOnly（switch）失败时应提前返回，不执行 bootout
+    const switchResult = await controlService('switch', { home: sb.home, parent: sb.home }, fakeCmd)
+    expect(switchResult.state).toBe('failed')
+    expect(commands).toEqual([])
+
+    // 显式 stop（!idleOnly）即便 stop 返回 failed，也必须继续 bootout + reclaim 收敛为 stopped
+    failStop = true
+    const stopResult = await controlService('stop', { home: sb.home, parent: sb.home }, fakeCmd)
+    expect(commands.length).toBe(1)
+    expect(commands[0]?.[0]).toBe('bootout')
+    expect(stopResult.state).toBe('stopped')
+    expect(stopResult.alive).toBe(false)
+    expect(readEngineState(discovery)?.state).toBe('stopped')
   })
 })
 
