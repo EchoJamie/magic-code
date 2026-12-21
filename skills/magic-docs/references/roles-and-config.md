@@ -28,6 +28,16 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 | `agentRoles` | 对象 | 多智能体 Worker 角色模板，供 `agent({ action: "spawn", role })` 使用 |
 | `debugMode` / `logLevel` | 布尔 / 枚举 | 调试窗口开关与日志等级（`error` / `warn` / `info` / `debug` / `trace`） |
 
+### 配置热加载与生效时机
+
+修改 `<magicBase>` 下的配置文件后，按作用域分为三档生效时机：
+
+| 生效时机 | 覆盖配置项 | 说明 |
+| --- | --- | --- |
+| **实时热加载（无需重启 Engine）** | `mcp`、`providers`、`models`、`defaultTier`、`web`、`rules`（`sources` / `linkSources`）、`skills`（`sources`）、`preferences`（`preferences.json`）、`network`（`network.json`）、`debugMode` / `logLevel` | `mcp.servers` 按服务器增量连接/重连/释放（未变更条目不断开），变更在下一轮模型请求生效（不打断单次流式请求工具表）；`rules.sources` / `rules.linkSources` 与 `skills.sources` 在下一轮请求或 `/skills` 立即生效；空白窗口与活会话 `/mcp`、界面偏好和日志等级实时刷新 |
+| **新会话 / 新派生 Worker 生效** | `workspaceRoots`、`agentRoles` | 不改写已运行会话已锚定的工作区根，也不篡改已运行 Worker 的角色提示词与工具边界；新开启的会话或新派生的 Worker 采用最新配置 |
+| **需要重启 Engine** | 切换 `<magicBase>` 数据目录、二进制升级 | 仅此两类变更需要重启 Engine，常规配置编辑无需重启 |
+
 ## 3. `agentRoles` 角色配置规范
 
 在 `<magicBase>/config.json` 中通过 `agentRoles.<roleId>` 定义角色模板。角色用于表达职责与上下文收窄边界，**不授予超出工具与权限闸门之外的权限**。
@@ -65,7 +75,7 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 
 当协调者调用 `agent({ action: "spawn", name, brief, role, workspace, model, readonly, taskId })` 派生 Worker 时：
 
-1. **身份与配置叠加**：Worker 在目标工作区（或独立 `worktree`）中运行并正常加载项目 `AGENTS.md`/`.magic/rules`，同时叠加全局 `agentRoles.<role>` 的 `instructions`、`guidanceFiles` 与 `skills`（均动态读取，磁盘改动下一轮即生效）。
+1. **身份与配置叠加**：新派生的 Worker 采用当时 `<magicBase>/config.json` 中最新的 `agentRoles.<role>` 定义，并在目标工作区（或独立 `worktree`）中正常加载项目 `AGENTS.md`/`.magic/rules` 与实时热加载的 `rules.sources`/`rules.linkSources`（已运行中的 Worker 保持启动时角色定义不变，其引用的 `guidanceFiles` 与技能正文按磁盘动态读取，下一轮即生效）。
 2. **工具裁剪交集**：
    - 扁平两层架构下，`agent` 与 `background` 永远仅归协调者，`worktree` 对 Worker 仅开放 `action: "list"`。
    - 若指定 `readonly: true`，工具严格收窄为只读文件/检索、网页、`skill`、`plan`、`history_read`、`board` 与 `worktree`（只读 `list`），禁用 `exec`、`write`、`edit` 与外部 `mcp__*` 工具。
