@@ -30,13 +30,21 @@ export const PALETTE = {
   tabText: CRISP.text.onAccent!.toLowerCase(),
 } as const
 
-/**
- * 一个字符占几列——**CJK / 全角算 2**，其余算 1。
- *
- * 只求「折行与截断数得对」，不求 Unicode 全覆盖（emoji / 组合字符按 1 算，
- * 顶多让某行多一列——不会串行）。
- */
-function charWidth(char: string): number { return stringWidth(char) }
+const CHAR_WIDTH_CACHE_LIMIT = 4096
+const charWidthCache = new Map<string, number>()
+
+/** 按单个字素计算显示列宽：可打印 ASCII 直返 1，其余字素走有界缓存后回退 `stringWidth`。 */
+function charWidth(char: string): number {
+  if (char.length === 1) {
+    const code = char.charCodeAt(0)
+    if (code >= 0x20 && code <= 0x7e) return 1
+  }
+  const cached = charWidthCache.get(char)
+  if (cached !== undefined) return cached
+  const width = stringWidth(char)
+  if (charWidthCache.size < CHAR_WIDTH_CACHE_LIMIT) charWidthCache.set(char, width)
+  return width
+}
 
 /** 与 Ink 同源，按完整字素计算列宽。 */
 export function displayWidth(text: string): number { return stringWidth(text) }
@@ -81,7 +89,7 @@ const GRAPHEMES = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 export function expandTabs(
   text: string,
   column = 0,
-  measure: (piece: string) => number = displayWidth,
+  measure: (piece: string) => number = charWidth,
 ): string {
   let out = ''
   let at = column
@@ -119,26 +127,23 @@ export function wrap(text: string, width: number, followingWidth = width): reado
     let line = ''
     let used = 0
 
-    /**
-     * 往当前行放一段——**折行的唯一去处**：Tab 展开出来的空格也走这里，故它们与别的字符
-     * 一样参与折行（不这样，展开出来的空白会一列不数地冲过行宽）。
-     */
-    const put = (piece: string): void => {
-      for (const {segment:char} of GRAPHEMES.segment(piece)) {
-        const size = charWidth(char)
-        if (used + size > (lines.length===0?width:followingWidth) && line !== '') {
-          lines.push(line)
-          line = ''
-          used = 0
-        }
-        line += char
-        used += size
+    const pushGrapheme = (char: string, size: number): void => {
+      if (used + size > (lines.length === 0 ? width : followingWidth) && line !== '') {
+        lines.push(line)
+        line = ''
+        used = 0
       }
+      line += char
+      used += size
     }
 
-    for (const {segment:char} of GRAPHEMES.segment(raw)) {
-      // ⚠️ **量的列是「放之前」的列**（制表位按当前光标位置算）——`put` 的实参先算好
-      put(char === '\t' ? ' '.repeat(tabWidth(used)) : char)
+    for (const { segment: char } of GRAPHEMES.segment(raw)) {
+      if (char === '\t') {
+        const spaces = tabWidth(used)
+        for (let i = 0; i < spaces; i += 1) pushGrapheme(' ', 1)
+      } else {
+        pushGrapheme(char, charWidth(char))
+      }
     }
 
     lines.push(line)
