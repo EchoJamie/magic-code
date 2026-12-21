@@ -13,6 +13,26 @@ import subprocess
 import tempfile
 import time
 import uuid
+from verify import cleanup_room_launchd, install_termination_handlers
+
+
+def stop_controlled_fixture(root):
+    registry = root / 'Library/Application Support/Magic Code/components.json'
+    if registry.exists():
+        try:
+            engine = json.loads(registry.read_text()).get('engine')
+            if isinstance(engine, str) and Path(engine).exists():
+                subprocess.run(
+                    [engine, 'service', 'stop', '--home', str(root), '--request', str(uuid.uuid4())],
+                    cwd=root,
+                    env={'HOME': str(root), 'PATH': '/usr/bin:/bin', 'SHELL': '/bin/zsh', 'LANG': 'zh_CN.UTF-8'},
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+        except Exception:
+            pass
+    cleanup_room_launchd(root)
 
 
 def write(path, value):
@@ -29,9 +49,8 @@ def prepare(output):
     assert native.exists() and metadata.exists(), 'build the native Debug target and helper first'
     root = Path(tempfile.mkdtemp(prefix='magic-system-test-', dir='/tmp')).resolve(); root.chmod(0o700)
     bundle = 'com.magiccode.validation.' + uuid.uuid4().hex + '.dev'
-    # **显示名要可区分**：每轮都建一个新身份，全叫「Magic Code 系统验收」的话，
-    # 系统设置的通知列表里会排出一串同名条目，用户照名字点**必然点错**（U105 就撞上了）。
-    # 后缀取 bundle 里的短码：自证、不用人记轮次，而且各轮天然不重名。
+    # 显示名要可区分：每轮建新身份，避免系统设置通知列表出现同名条目难以辨认；
+    # 后缀取 bundle 里的短码，自证且各轮天然不重名。
     display = 'Magic Code 系统验收 ' + bundle.split('.')[3][:4]
     app = output / ('Magic Code 系统验收.app')
     subprocess.run(['ditto', str(native), str(app)], check=True)
@@ -91,6 +110,7 @@ def case(root, name):
 
 
 if __name__ == '__main__':
+    install_termination_handlers()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['prepare', 'read-only', 'launch', 'status', 'grant', 'case', 'restore-notifications', 'restore-login', 'revoke', 'quit'])
     parser.add_argument('--output', default='.artifacts/macos/system-test')
@@ -107,39 +127,40 @@ if __name__ == '__main__':
         if args.action in ['read-only', 'launch']:
             if args.action == 'read-only': assert not authorization.exists(), 'read-only run requires no capability grant'
             if args.action == 'launch':
-                # **必须让 LaunchServices 起**（`open`），不能直接 exec 二进制：
-                # U101 实测、U105 复现——直接 exec 拿不到通知能力，系统在弹框**之前**就返回
-                # `Notifications are not allowed for this application`（本单读到的正是这句）。
-                # 隔离不受影响：验证根固定在副本 Info.plist 的 `MagicSystemTestRoot`，Debug 启动
-                # 入口优先取它，所以 `open` 不带参也不会落到真实 HOME。
-                # 代价（已知、可清）：app 的 validation `UserDefaults` 套件会落到**真实**
-                # ~/Library/Preferences/MagicCode.Validation.<临时根名>.plist —— 收尾时要删本轮的。
-                subprocess.run(['open', '-n', str(Path(manifest['app']))], check=True)
-                write(output / 'launch.json', {'launchedVia': 'open', 'app': manifest['app']})
-                # 等它起完（open 不给我们进程句柄，就按可执行文件路径找）
-                executable = str(Path(manifest['app']) / 'Contents/MacOS/MagicCode')
-                for _ in range(120):
-                    time.sleep(0.5)
-                    if any(executable in line for line in subprocess.run(['ps', '-Ao', 'command'], capture_output=True, text=True).stdout.splitlines()): break
-                # 等到用户 quit（进程按路径消失）为止
-                while any(executable in line for line in subprocess.run(['ps', '-Ao', 'command'], capture_output=True, text=True).stdout.splitlines()):
-                    time.sleep(0.5)
+                # 必须让 LaunchServices 启动（open），不能直接 exec 二进制：直接 exec 拿不到通知能力，
+                # 系统在弹框之前即返回 Notifications are not allowed for this application。
+                # 隔离不受影响：验证根固定在副本 Info.plist 的 MagicSystemTestRoot，Debug 启动入口优先取它。
+                try:
+                    subprocess.run(['open', '-n', str(Path(manifest['app']))], check=True)
+                    write(output / 'launch.json', {'launchedVia': 'open', 'app': manifest['app']})
+                    # 等它起完（open 不给我们进程句柄，就按可执行文件路径找）
+                    executable = str(Path(manifest['app']) / 'Contents/MacOS/MagicCode')
+                    for _ in range(120):
+                        time.sleep(0.5)
+                        if any(executable in line for line in subprocess.run(['ps', '-Ao', 'command'], capture_output=True, text=True).stdout.splitlines()): break
+                    # 等到用户 quit（进程按路径消失）为止
+                    while any(executable in line for line in subprocess.run(['ps', '-Ao', 'command'], capture_output=True, text=True).stdout.splitlines()):
+                        time.sleep(0.5)
+                finally:
+                    stop_controlled_fixture(root)
             else:
                 flags = ['--validation-quit']
                 if args.show_status: flags.append('--validation-show-status')
                 with (output / (args.action + '.stdout.jsonl')).open('w') as stdout, (output / (args.action + '.stderr.log')).open('w') as stderr:
                     process = subprocess.Popen([str(Path(manifest['app']) / 'Contents/MacOS/MagicCode'), *flags],
                         cwd=root, env={'HOME': str(root), 'PATH': '/usr/bin:/bin', 'SHELL': '/bin/zsh', 'LANG': 'zh_CN.UTF-8'}, stdout=stdout, stderr=stderr)
-                    try: assert process.wait(timeout=20) == 0
+                    try:
+                        assert process.wait(timeout=20) == 0
+                        found = state(manifest)
+                        assert found.get('notificationWritesAllowed') is False and found.get('loginWritesAllowed') is False
+                        # 两格各说各的：系统那格读原始授权（新身份 0=未问过）；偏好那格「提醒我」默认开。
+                        assert found.get('notificationAuthorizationStatus') == 0
+                        assert found.get('notificationPreference') is True
+                        assert not (root / 'system-notification-requests.json').exists()
+                        write(output / 'read-only-state.json', found)
                     finally:
                         if process.poll() is None: process.kill(); process.wait(timeout=5)
-                    found = state(manifest)
-                    assert found.get('notificationWritesAllowed') is False and found.get('loginWritesAllowed') is False
-                    # 两格各说各的：系统那格读原始授权（新身份 0=未问过）；偏好那格「提醒我」默认开。
-                    assert found.get('notificationAuthorizationStatus') == 0
-                    assert found.get('notificationPreference') is True
-                    assert not (root / 'system-notification-requests.json').exists()
-                    write(output / 'read-only-state.json', found)
+                        stop_controlled_fixture(root)
         elif args.action == 'status': print(json.dumps(state(manifest), ensure_ascii=False, indent=2))
         elif args.action == 'grant':
             assert args.authorization and args.allow, 'requires explicit prior authorization reference and bounded capabilities'

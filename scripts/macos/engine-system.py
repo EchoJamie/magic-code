@@ -20,7 +20,15 @@ import threading
 import termios
 import time
 from concurrent.futures import ThreadPoolExecutor
-from verify import environment, prepare_app, running, stop_engine, wait_line
+from verify import (
+    assert_room_clean,
+    environment,
+    install_termination_handlers,
+    prepare_app,
+    running,
+    stop_engine,
+    wait_line,
+)
 
 
 def wait_for(check, seconds=25):
@@ -57,6 +65,8 @@ def active_work(app, room, control, cli, env):
         'models': {choice: {'provider': 'local', 'model': 'probe'} for choice in ['default', 'cantrip', 'spell', 'arcane']},
         'providers': {'local': {'protocol': 'chat-completions', 'apiKey': 'synthetic-only', 'baseURL': f'http://127.0.0.1:{server.server_port}/v1'}}}))
     clients = []
+    active_group = None
+    active_owned = []
     try:
         for round in range(2):
             marker.unlink(missing_ok=True)
@@ -71,8 +81,10 @@ def active_work(app, room, control, cli, env):
             send({'t': 'cmd', 'gen': None, 'environment': env, 'cmd': {'type': 'input.submit', 'text': 'Run the isolated system check.'}})
             wait_for(lambda: marker.exists() and len(requests) == (round + 1) * 2)
             tool = int(marker.read_text()); group = os.getpgid(tool)
+            active_group = group
             owned = [int(row.split()[0]) for row in subprocess.check_output(['ps', '-axo', 'pid=,pgid='], text=True).splitlines()
                      if len(row.split()) == 2 and int(row.split()[1]) == group]
+            active_owned = owned
             assert tool in owned
             client.shutdown(socket.SHUT_RDWR); reader.close(); client.close()
             assert running(tool)
@@ -118,9 +130,13 @@ def active_work(app, room, control, cli, env):
         release.set()
         for client in clients: client.close()
         server.shutdown(); server.server_close()
+        if active_group is not None and any(running(pid) for pid in active_owned):
+            try: os.killpg(active_group, signal.SIGKILL)
+            except OSError: pass
 
 
 def run(room):
+    install_termination_handlers()
     app = room / 'Magic Code.app'
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     assert info['CFBundleIdentifier'].startswith('com.magiccode.validation.')
@@ -142,6 +158,7 @@ def run(room):
         result = subprocess.run([str(helper), 'engine', action], cwd=room, env=env, text=True, capture_output=True, timeout=60)
         assert result.returncode == 0, result.stdout + result.stderr
         return result.stdout
+    exc_active = False
     try:
         assert control('status')['state'] == 'stopped'
         cli('status')
@@ -233,11 +250,17 @@ def run(room):
         print(json.dumps({'normalTTYEntry': True, 'parallelCLIStart': True, 'noGraphicalApp': True, 'idleCrashRecovery': True,
                           'oldGenerationRejected': True, 'nonDefaultInstanceRecovery': True,
                           'startupErrorAndRepair': True, 'explicitStop': True, 'stopSurvivedCallerExit': True, **work}))
+    except BaseException:
+        exc_active = True
+        raise
     finally:
-        stop_engine(app, room)
+        stop_engine(app, room, strict=False)
+        if not exc_active:
+            assert_room_clean(room)
 
 
 if __name__ == '__main__':
+    install_termination_handlers()
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--prepare', metavar='DEBUG_APP'); mode.add_argument('--run', metavar='PREPARED_ROOT')

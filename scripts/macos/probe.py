@@ -8,21 +8,20 @@ import os
 from pathlib import Path
 import plistlib
 import shlex
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
-
-
-def running(pid):
-    try:
-        os.kill(pid, 0)
-        # A reaped-by-launchd zombie is no longer executing.
-        return not subprocess.check_output(['ps', '-o', 'stat=', '-p', str(pid)], text=True).strip().startswith('Z')
-    except (ProcessLookupError, subprocess.CalledProcessError):
-        return False
+from verify import (
+    assert_room_clean,
+    cleanup_room_launchd,
+    install_termination_handlers,
+    running,
+)
 
 
 @contextmanager
@@ -39,15 +38,17 @@ def isolated_host(engine, room, env):
                 '--source', str(engine),
                 '--discovery', str(discovery),
                 '--lifecycle', str(uuid.uuid4()),
+                '--exit-on-stdin-eof',
             ],
             cwd=room,
             env=env,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
             stderr=error,
         )
         threading.Thread(target=process.wait, daemon=True).start()
         record = None
+        exc_active = False
         try:
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
@@ -60,7 +61,11 @@ def isolated_host(engine, room, env):
                 time.sleep(0.025)
             assert record and record['state'] == 'ready' and record['pid'] == process.pid, record
             yield record
+        except BaseException:
+            exc_active = True
+            raise
         finally:
+            stop_error = None
             try:
                 if discovery.exists():
                     json.loads(discovery.read_text())
@@ -72,15 +77,38 @@ def isolated_host(engine, room, env):
                         cwd=room,
                         timeout=55,
                     )
-                    assert result.returncode == 0 and json.loads(result.stdout)['state'] == 'stopped', result.stdout + result.stderr
-                assert process.wait(timeout=20) == 0, 'isolated Engine failed to reclaim its work'
+                    if result.returncode != 0 or json.loads(result.stdout)['state'] != 'stopped':
+                        stop_error = AssertionError(result.stdout + result.stderr)
+            except Exception as exc:
+                stop_error = exc
             finally:
-                if process.poll() is None:
+                if process.stdin is not None:
+                    try:
+                        process.stdin.close()
+                    except OSError:
+                        pass
+                try:
+                    code = process.wait(timeout=20)
+                    if code != 0 and stop_error is None:
+                        stop_error = AssertionError(f'isolated Engine exited with {code}')
+                except subprocess.TimeoutExpired as exc:
+                    if stop_error is None:
+                        stop_error = exc
                     process.kill()
                     process.wait(timeout=5)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=5)
+                    cleanup_room_launchd(room, host_pid=process.pid)
+            if stop_error is not None:
+                if not exc_active:
+                    raise stop_error
+                print(f'[magic-macos] isolated_host stop fallback for {room}: {stop_error}', file=sys.stderr)
 
 
 def probe(app):
+    install_termination_handlers()
     app = Path(app).resolve()
     cli = app / 'Contents/Helpers/magic-cli'
     engine = app / 'Contents/Helpers/magic-engine'
@@ -208,6 +236,8 @@ def probe(app):
         client = None
         reader = None
         owned_pids = []
+        owned_group = None
+        exc_active = False
         try:
             # 1. magic-cli / magic-engine version parity with Info.plist
             version_res = subprocess.run(
@@ -316,6 +346,7 @@ def probe(app):
 
                 tool_pid = int(marker.read_text().strip())
                 group = os.getpgid(tool_pid)
+                owned_group = group
                 table = subprocess.check_output(['ps', '-axo', 'pid=,pgid='], text=True)
                 owned_pids = [
                     int(row.split()[0])
@@ -343,6 +374,9 @@ def probe(app):
                 'clientClosePreservedWork': True,
                 'streamAndOwnedGroupReclaimed': True,
             }))
+        except BaseException:
+            exc_active = True
+            raise
         finally:
             release.set()
             if reader is not None:
@@ -351,6 +385,14 @@ def probe(app):
                 client.close()
             server.shutdown()
             server.server_close()
+            if owned_group is not None and any(running(pid) for pid in owned_pids):
+                try:
+                    os.killpg(owned_group, signal.SIGKILL)
+                except OSError:
+                    pass
+            cleanup_room_launchd(room)
+            if not exc_active:
+                assert_room_clean(room)
 
 
 if __name__ == '__main__':

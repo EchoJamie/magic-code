@@ -1,11 +1,15 @@
 import { describe, expect, test } from 'bun:test'
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { startTimeOf } from '@magic/agent-core'
+import { componentDirectory, serviceLabel } from '@magic/engine'
 import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/protocol'
 import { createUiSession, createSandbox } from './ui/index.ts'
 import { removeDir, tempDir, validConfig, writeConfig } from './tmp.ts'
 
+const REPO_ROOT = resolve(import.meta.dir, '..', '..', '..')
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts')
+const ENGINE_PKG_ENTRY = join(REPO_ROOT, 'packages', 'engine', 'src', 'index.ts')
 
 type Run = { readonly stdout: string; readonly stderr: string; readonly exitCode: number }
 
@@ -210,6 +214,123 @@ describe('CLI / doctor / engine / cluster 跨进程黄金链路', () => {
     mkdirSync(join(home, '.magic'), { recursive: true })
     writeConfig(join(home, '.magic'), validConfig({ dataDir: join(home, '.magic') }))
 
+    // 通过 components.json 注入本地无 launchd 控制器：完整演练 CLI -> controlEngine -> controlService ->
+    // engine.plist -> 真实 engine.ts serve 生命周期，且绝不在 gui/<uid> 注册真实 KeepAlive launchd 任务。
+    const ownerStartedAt = await startTimeOf(process.pid)
+    expect(ownerStartedAt).toBeDefined()
+    const stateFile = join(root, 'local-service-pid.json')
+    const localEnginePath = join(root, 'components', 'local-engine.ts')
+    mkdirSync(join(root, 'components'), { recursive: true })
+    writeFileSync(
+      localEnginePath,
+      `#!/usr/bin/env bun
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import type { ServiceIdentity } from '@magic/protocol'
+import { controlService, type PlatformCommand, type ServiceAction } from ${JSON.stringify(ENGINE_PKG_ENTRY)}
+
+const STATE_FILE = ${JSON.stringify(stateFile)}
+const OWNER_PID = ${JSON.stringify(process.pid)}
+const OWNER_STARTED_AT = ${JSON.stringify(ownerStartedAt)}
+
+function unescapeXml(value: string): string {
+  return value
+    .replaceAll('&apos;', "'")
+    .replaceAll('&quot;', '"')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&amp;', '&')
+}
+
+function parseProgramArguments(plist: string): string[] {
+  const match = /<key>ProgramArguments<\\/key>\\s*<array>([\\s\\S]*?)<\\/array>/.exec(plist)
+  if (!match) throw new Error('engine.plist 缺少 ProgramArguments')
+  const args: string[] = []
+  for (const item of match[1]!.matchAll(/<string>([\\s\\S]*?)<\\/string>/g)) {
+    args.push(unescapeXml(item[1]!))
+  }
+  return args
+}
+
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true }
+  catch { return false }
+}
+
+const localCommand: PlatformCommand = async (args) => {
+  if (args[0] === 'bootout') {
+    if (!existsSync(STATE_FILE)) return 3
+    try {
+      const { pid } = JSON.parse(readFileSync(STATE_FILE, 'utf8')) as { pid?: number }
+      if (typeof pid === 'number' && pidAlive(pid)) {
+        try { process.kill(pid, 'SIGTERM') } catch {}
+        const deadline = Date.now() + 2_000
+        while (pidAlive(pid) && Date.now() < deadline) await Bun.sleep(20)
+        if (pidAlive(pid)) { try { process.kill(pid, 'SIGKILL') } catch {} }
+      }
+    } finally {
+      rmSync(STATE_FILE, { force: true })
+    }
+    return 0
+  }
+  if (args[0] === 'bootstrap') {
+    const plistPath = args[2]
+    if (!plistPath) return 1
+    const plist = readFileSync(plistPath, 'utf8')
+    if (!plist.includes('<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>')) {
+      throw new Error('engine.plist 缺少预期 KeepAlive 定义')
+    }
+    const programArgs = parseProgramArguments(plist)
+    const child = Bun.spawn(
+      [...programArgs, '--parent-pid', String(OWNER_PID), '--parent-started-at', String(OWNER_STARTED_AT)],
+      { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', detached: true },
+    )
+    child.unref()
+    writeFileSync(STATE_FILE, JSON.stringify({ pid: child.pid }), 'utf8')
+    return 0
+  }
+  return 1
+}
+
+const argv = process.argv.slice(2)
+if (argv[0] !== 'service' || !['status', 'start', 'stop', 'switch', 'remove'].includes(argv[1] ?? '')) {
+  process.exit(1)
+}
+const fields: Record<string, string> = {}
+for (let i = 2; i < argv.length; i += 2) {
+  const key = argv[i]!, value = argv[i + 1]
+  if (!['--home', '--parent', '--base', '--request', '--expected'].includes(key) || !value || fields[key] !== undefined) {
+    throw new Error(\`Engine 参数无效：\${key}\`)
+  }
+  fields[key] = value
+}
+const result = await controlService(
+  argv[1] as ServiceAction,
+  {
+    home: fields['--home'] ?? homedir(),
+    parent: fields['--parent'],
+    base: fields['--base'],
+    request: fields['--request'],
+    expected: fields['--expected'] === undefined ? undefined : JSON.parse(fields['--expected']) as ServiceIdentity,
+  },
+  localCommand,
+)
+console.log(JSON.stringify(result))
+process.exit(result.state === 'failed' || result.state === 'unreachable' ? 1 : 0)
+`,
+      { mode: 0o755 },
+    )
+    const compDir = componentDirectory(home)
+    mkdirSync(compDir, { recursive: true })
+    writeFileSync(join(compDir, 'components.json'), JSON.stringify({ engine: realpathSync(localEnginePath) }), 'utf8')
+
+    const label = serviceLabel(home)
+    const hasLaunchdLabel = (): boolean => {
+      if (process.platform !== 'darwin') return false
+      const out = Bun.spawnSync(['/bin/launchctl', 'list'], { stdout: 'pipe', stderr: 'ignore' })
+      return new TextDecoder().decode(out.stdout).includes(label)
+    }
+
     let clusterUi: Awaited<ReturnType<typeof createUiSession>> | undefined
     try {
       const s0 = await runCli(home, ['engine', 'status'], { magicHome: home })
@@ -219,6 +340,7 @@ describe('CLI / doctor / engine / cluster 跨进程黄金链路', () => {
       const started = await runCli(home, ['engine', 'start'], { magicHome: home })
       expect(started.exitCode, started.stderr).toBe(0)
       expect(started.stdout).toContain('Magic Engine：ready')
+      expect(hasLaunchdLabel()).toBe(false)
 
       const s1 = await runCli(home, ['engine', 'status'], { magicHome: home })
       expect(s1.exitCode).toBe(0)
@@ -227,6 +349,7 @@ describe('CLI / doctor / engine / cluster 跨进程黄金链路', () => {
       const stopped = await runCli(home, ['engine', 'stop'], { magicHome: home })
       expect(stopped.exitCode, stopped.stderr).toBe(0)
       expect(stopped.stdout).toContain('Magic Engine：stopped')
+      expect(hasLaunchdLabel()).toBe(false)
 
       const clusterHelp = await runCli(home, ['cluster', '--help'])
       expect(clusterHelp.exitCode).toBe(0)
@@ -255,6 +378,13 @@ describe('CLI / doctor / engine / cluster 跨进程黄金链路', () => {
     } finally {
       await clusterUi?.close().catch(() => {})
       await runCli(home, ['engine', 'stop'], { magicHome: home }).catch(() => {})
+      if (existsSync(stateFile)) {
+        try {
+          const { pid } = JSON.parse(readFileSync(stateFile, 'utf8')) as { pid?: number }
+          if (typeof pid === 'number') { try { process.kill(pid, 'SIGKILL') } catch {} }
+        } catch {}
+        rmSync(stateFile, { force: true })
+      }
       removeDir(root)
     }
   }, 45_000)

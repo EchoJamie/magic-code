@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from verify import environment, isolated_app, running, wait_line
+from verify import environment, install_termination_handlers, isolated_app, running, wait_line
 
 
 def children(pid):
@@ -18,6 +18,7 @@ def cpu(pid):
     return sum(float(part) * 60 ** index for index, part in enumerate(reversed(value.split(':'))))
 
 
+install_termination_handlers()
 with isolated_app(Path(sys.argv[1]).resolve()) as (app, room):
     process = subprocess.Popen([str(app / 'Contents/MacOS/MagicCode')], cwd=room, env=environment(room), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
