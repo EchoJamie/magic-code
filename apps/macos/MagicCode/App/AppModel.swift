@@ -109,7 +109,15 @@ enum AppLanguage: String, CaseIterable {
     private var panelVisible = false
     private var noticeInspections: [String: (key: WorkKey, identity: ServiceIdentity, continuation: CheckedContinuation<NativeWork?, Never>)] = [:]
     private var stoppingRequests: [String: String] = [:]
+    var engineStatusPollInterval: Duration = .milliseconds(500)
+    var engineStatusPollLimit: Int = 60
+    var engineReconnectDelay: Duration = .seconds(1)
+    #if DEBUG
+    var unregisterLoginItemForTesting: (() throws -> Void)?
+    #endif
     private var reconnectTask: Task<Void, Never>?
+    private var statusPollTask: Task<Void, Never>?
+    private var statusPollCount = 0
     private var installTask: Task<Void, Never>?
     private var settingsTask: Task<Void, Never>?
     private var isQuitting = false
@@ -253,8 +261,16 @@ enum AppLanguage: String, CaseIterable {
                 }
             })
     }
-    private func engine(_ action: String, parent: URL? = nil) {
+    private func engine(_ action: String, parent: URL? = nil, fromReconnect: Bool = false, fromStatusPoll: Bool = false) {
         guard !engineBusy else { return }
+        reconnectTask?.cancel(); reconnectTask = nil
+        if !fromStatusPoll {
+            statusPollTask?.cancel(); statusPollTask = nil
+            statusPollCount = 0
+        }
+        if action != "status" {
+            reconnectAttempts = 0
+        }
         engineBusy = true
         if action == "start" { phase = .starting }
         if action == "stop" || action == "switch" { phase = .stopping }
@@ -274,6 +290,7 @@ enum AppLanguage: String, CaseIterable {
                     identity = found.identity
                 }
                 if action == "switch", result.state == "failed", let found = result.record, found.state == "ready" {
+                    statusPollCount = 0
                     actionMessage = result.error
                     connectObserver(socket: found.socket, identity: found.identity)
                     return
@@ -281,28 +298,73 @@ enum AppLanguage: String, CaseIterable {
                 switch result.state {
                 case "ready":
                     shutdownRequest = nil
+                    statusPollCount = 0
                     if let found = result.record { connectObserver(socket: found.socket, identity: found.identity) }
                 case "stopped":
-                    shutdownRequest = nil; disconnectEngine(); phase = .stopped; canChangeData = true
+                    shutdownRequest = nil; reconnectAttempts = 0; statusPollCount = 0
+                    disconnectEngine(); phase = .stopped; canChangeData = true
                     if settingsCategory == "cluster" { readOfflineCluster() }
-                case "stopping": phase = .stopping
-                case "starting": phase = .starting
+                case "stopping":
+                    phase = .stopping
+                    scheduleStatusPoll(fromReconnect: fromReconnect)
+                case "starting":
+                    phase = .starting
+                    scheduleStatusPoll(fromReconnect: fromReconnect)
                 case "unreachable":
+                    shutdownRequest = nil; statusPollCount = 0
                     disconnectEngine(); phase = .unreachable
                     if settingsCategory == "cluster" { readOfflineCluster() }
+                    if fromReconnect { scheduleReconnect() }
                 default:
-                    shutdownRequest = nil; disconnectEngine(); phase = .fault(result.error ?? "Magic Engine 启动失败")
+                    shutdownRequest = nil; statusPollCount = 0
+                    disconnectEngine(); phase = .fault(result.error ?? "Magic Engine 启动失败")
                     if settingsCategory == "cluster" { readOfflineCluster() }
                 }
             } catch {
                 shutdownRequest = nil
+                statusPollCount = 0
                 disconnectEngine()
                 phase = .fault(error.localizedDescription)
                 actionMessage = error.localizedDescription
+                if fromReconnect { scheduleReconnect() }
             }
         }
     }
+    private func scheduleStatusPoll(fromReconnect: Bool) {
+        statusPollTask?.cancel()
+        guard !isQuitting else { statusPollTask = nil; return }
+        guard statusPollCount < engineStatusPollLimit else {
+            statusPollTask = nil
+            statusPollCount = 0
+            shutdownRequest = nil
+            disconnectEngine()
+            phase = .unreachable
+            if settingsCategory == "cluster" { readOfflineCluster() }
+            return
+        }
+        statusPollCount += 1
+        let interval = engineStatusPollInterval
+        statusPollTask = Task { [weak self] in
+            do { try await Task.sleep(for: interval) } catch { return }
+            guard let self, !Task.isCancelled, !self.isQuitting else { return }
+            self.statusPollTask = nil
+            self.engine("status", fromReconnect: fromReconnect, fromStatusPoll: true)
+        }
+    }
+    private func scheduleReconnect() {
+        guard !isQuitting, shutdownRequest == nil, reconnectAttempts < 3 else { return }
+        reconnectTask?.cancel()
+        reconnectAttempts += 1
+        let delay = engineReconnectDelay
+        reconnectTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, !Task.isCancelled, !self.isQuitting, self.shutdownRequest == nil else { return }
+            self.reconnectTask = nil
+            self.engine("status", fromReconnect: true)
+        }
+    }
     private func disconnectEngine() {
+        statusPollTask?.cancel(); statusPollTask = nil; statusPollCount = 0
         notifications.disconnect(); notificationGeneration = nil
         governanceRequests.removeAll(); governanceBusy = false
         stoppingRequests.removeAll()
@@ -327,13 +389,7 @@ enum AppLanguage: String, CaseIterable {
             self.disconnectSettings(); self.disconnectInspection()
             self.notifications.disconnect(); self.notificationGeneration = nil
             self.phase = .unreachable
-            guard self.reconnectAttempts < 3 else { return }
-            self.reconnectAttempts += 1
-            self.reconnectTask = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                guard let self, self.shutdownRequest == nil else { return }
-                self.engine("status")
-            }
+            self.scheduleReconnect()
         }
         connection.connect(path: socket, identity: identity)
     }
@@ -348,6 +404,7 @@ enum AppLanguage: String, CaseIterable {
             if let receivedNodeId = received.nodeId, identity?.nodeId != receivedNodeId {
                 identity = received
             }
+            reconnectTask?.cancel(); reconnectTask = nil
             reconnectAttempts = 0
             apply(projection)
             // A valid handshake restores the connection even when its snapshot is unchanged.
@@ -1034,11 +1091,21 @@ enum AppLanguage: String, CaseIterable {
     func installCLI(at directory: String? = nil, upgrade: Bool = false) -> Task<Void, Never>? {
         guard !engineBusy, !isQuitting else { return installTask }
         let candidate = directory ?? cliDirectory
+        if upgrade {
+            reconnectTask?.cancel(); reconnectTask = nil
+            reconnectAttempts = 0
+            shutdownRequest = nil
+            disconnectEngine()
+            phase = .stopping
+        }
         engineBusy = true
         let task = Task {
             defer {
                 engineBusy = false
                 installTask = nil
+                if upgrade, !Task.isCancelled, !isQuitting {
+                    engine("status")
+                }
             }
             do {
                 let installed = try await ComponentInstallation.install(app: appURL, home: userHome, bin: candidate,
@@ -1061,10 +1128,18 @@ enum AppLanguage: String, CaseIterable {
         removingIntegration = true
         onQuitRequest()
     }
+    private func unregisterIntegrationIfNeeded() throws {
+        #if DEBUG
+        if let override = unregisterLoginItemForTesting { try override(); return }
+        #endif
+        if !isValidation, [.enabled, .requiresApproval].contains(SMAppService.mainApp.status) {
+            try SMAppService.mainApp.unregister()
+        }
+    }
     private func finishQuit() {
         do {
             if removingIntegration {
-                if !isValidation, [.enabled, .requiresApproval].contains(SMAppService.mainApp.status) { try SMAppService.mainApp.unregister() }
+                try unregisterIntegrationIfNeeded()
             }
             validationEvent("app.clean-exit", detail: "")
             fileLog.write(.info, "app.stopped")
@@ -1072,7 +1147,12 @@ enum AppLanguage: String, CaseIterable {
                 self?.cleanExitCompleted = true
                 self?.cleanExit?()
             }
-        } catch { phase = .fault("App 系统集成移除失败：\(error.localizedDescription)"); onUnconfirmedShutdown?() }
+        } catch {
+            isQuitting = false
+            removingIntegration = false
+            phase = .fault("App 系统集成移除失败：\(error.localizedDescription)")
+            onUnconfirmedShutdown?()
+        }
     }
     private func recordDiagnostic(_ text: String) {
         // stderr may be routine output and may contain credentials. Keep only its occurrence.

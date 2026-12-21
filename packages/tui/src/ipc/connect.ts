@@ -120,8 +120,9 @@ export async function controlEngine(
 ): Promise<EngineResult> {
   const location = locateHost(options)
   const env = options.env ?? process.env
-  const requestedBase = env.MAGIC_HOME?.trim()
-    ? resolveMagicHome({ ...env, MAGIC_HOME: resolve(options.cwd ?? process.cwd(), env.MAGIC_HOME.trim()) }, location.home).base
+  const rawMagicHome = env.MAGIC_HOME?.trim()
+  const requestedBase = rawMagicHome
+    ? resolve(options.cwd ?? process.cwd(), resolveMagicHome({ ...env, MAGIC_HOME: rawMagicHome }, location.home).base)
     : undefined
   const args = engineCommandArgs(location)
   args.push('service', action, '--home', location.home, '--request', crypto.randomUUID())
@@ -176,8 +177,9 @@ export async function connectApp(options: AppConnectionOptions = {}): Promise<Ap
   }
 
   const selected = await control('status')
-  const explicit = env.MAGIC_HOME?.trim()
-    ? resolveMagicHome({ ...env, MAGIC_HOME: resolve(cwd, env.MAGIC_HOME.trim()) }, location.home).base
+  const rawMagicHome = env.MAGIC_HOME?.trim()
+  const explicit = rawMagicHome
+    ? resolve(cwd, resolveMagicHome({ ...env, MAGIC_HOME: rawMagicHome }, location.home).base)
     : undefined
   if (explicit !== undefined && normalizeDataDir(explicit) !== normalizeDataDir(selected.base)) {
     throw new Error(`数据实例不匹配：终端=${explicit}；当前选择=${selected.base}`)
@@ -285,7 +287,7 @@ export function resolveClusterMagicHome(
     parent = normalizeDataDir(options.parent)
   } else {
     const envParent = options.env?.MAGIC_HOME?.trim()
-    parent = envParent ? normalizeDataDir(envParent) : selectedParent(home)
+    parent = envParent ? envParent : selectedParent(home)
   }
   const resolved = resolveMagicHome({ MAGIC_HOME: parent }, home)
   return { home: resolved.home, base: normalizeDataDir(resolved.base) }

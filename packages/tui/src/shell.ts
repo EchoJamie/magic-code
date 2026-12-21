@@ -301,6 +301,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     get prompt() {
       return prompt
     },
+    isConnected: () => connected,
     isTargetOffline: () => isTargetOffline(view),
     chooseInWindow: (request) => targetSync.chooseInWindow(request),
   })
@@ -599,6 +600,10 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     memoryReconnected: () => memory.reconnected(),
     memoryDisconnected: () => memory.disconnected(),
     clearSudoPassword: () => overlay.clearSudoPassword(),
+    clearOverlayOffline: () => overlay.onTargetGoingOffline(),
+    clearManagementPending: () => sessionActions.hadManagementPendingAndClearForOffline(),
+    clearSessionWait: () => taskExit.clearSessionWait(),
+    onModelsOffline: () => models.onTargetOffline('Engine 连接已断开'),
     lastSubmitRef: () => composer.lastSubmitRef(),
     settleDraft: (ref, keepDraft) => composer.settleDraft(ref, keepDraft),
     isRebuilding: () => accumulator.isRebuilding(),
@@ -712,7 +717,13 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       sessionActions.clearManagementPending()
       return connection.reconnect()
     }
-    if (sessionActions.isManagementPending() && input.kind !== 'ctrl+c') return NONE
+    if (
+      sessionActions.isManagementPending() &&
+      input.kind !== 'ctrl+c' &&
+      activeOverlay?.kind !== 'task-interrupt'
+    ) {
+      return NONE
+    }
     if (input.kind === 'enter' && isOverlayRoute(view.dock, 'session') && view.flash?.endsWith(' · Enter 重试')) {
       directory.query()
       return NONE

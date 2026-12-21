@@ -5,6 +5,7 @@ import {
   connectApp,
   locateHost,
   readHostDiscovery,
+  resolveClusterMagicHome,
   selectedHostMagic,
   softwareSource,
 } from '../src/index.ts'
@@ -64,6 +65,24 @@ describe('packages/tui IPC 只读发现与实例匹配', () => {
       })).rejects.toThrow('数据实例不匹配')
       expect(actions).toEqual(['status'])
       expect(() => locateHost({ home: g.home, standalone: true })).toThrow('Engine 未安装')
+    } finally {
+      g.close()
+    }
+  })
+
+  test('MAGIC_HOME=~/alt 在 resolveClusterMagicHome 与 connectApp 中先展开波浪号再归一化', async () => {
+    const g = ipcGround()
+    try {
+      const expected = join(g.home, 'alt', '.magic')
+      const resolved = resolveClusterMagicHome({ home: g.home, env: { MAGIC_HOME: '~/alt' } })
+      expect(resolved.base).toBe(expected)
+
+      await expect(connectApp({
+        home: g.home,
+        intent: 'observe',
+        env: { MAGIC_HOME: '~/alt' },
+        control: async () => ({ state: 'stopped', base: g.base }),
+      })).rejects.toThrow(`终端=${expected}`)
     } finally {
       g.close()
     }

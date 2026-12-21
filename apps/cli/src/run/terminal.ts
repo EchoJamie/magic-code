@@ -498,7 +498,6 @@ export function terminalConnection(
           return Promise.resolve()
         }
         current.send({ type: 'session.list' })
-        if (selected !== undefined) current.send({ type: 'history.read', session: selected })
         return Promise.resolve()
       }
       reopening = (async () => {

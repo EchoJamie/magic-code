@@ -358,6 +358,14 @@ describe('CLI 层 1：terminalOptions 与 terminalConnection 消费契约', () =
       rawListener?.(remoteCtx, { switched: true })
       expect(received).toEqual([{ ctx: remoteCtx, meta: { switched: true } }])
       unsub()
+
+      const localSent: unknown[] = []
+      const localClient = stubClient({
+        send: (cmd) => { localSent.push(cmd) },
+      })
+      const localConn = terminalConnection(localClient, async () => localClient, 'sess-local')
+      await localConn.reopen()
+      expect(localSent).toEqual([{ type: 'session.list' }])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

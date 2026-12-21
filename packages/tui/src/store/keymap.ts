@@ -36,11 +36,11 @@ export function routeOverlayKey(
 
   switch (overlay.kind) {
     case 'secret-auth': {
+      if (key.kind === 'escape' || key.kind === 'ctrl+c') return { type: 'secret.cancel' }
       if (overlay.question.busy === true) return { type: 'noop' }
       if (key.kind === 'char') return { type: 'secret.char', char: key.char }
       if (key.kind === 'backspace') return { type: 'secret.backspace' }
       if (key.kind === 'enter') return { type: 'secret.submit' }
-      if (key.kind === 'escape' || key.kind === 'ctrl+c') return { type: 'secret.cancel' }
       return { type: 'noop' }
     }
 

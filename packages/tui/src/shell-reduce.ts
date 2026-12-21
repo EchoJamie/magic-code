@@ -54,7 +54,17 @@ export function createHistoryAccumulator(host: HistoryHost): {
       rebuildEntries = []
     }
 
-    rebuildEntries = [...rebuildEntries, ...historyEntries(data)]
+    const incoming = historyEntries(data)
+    const lastSeenId = rebuildEntries.at(-1)?.id
+    if (lastSeenId !== undefined && incoming[0] !== undefined && incoming[0].id <= lastSeenId) {
+      rebuildEntries = []
+    }
+    if (incoming.length > 0) {
+      const seen = new Map<number, Entry>()
+      for (const entry of rebuildEntries) seen.set(entry.id, entry)
+      for (const entry of incoming) seen.set(entry.id, entry)
+      rebuildEntries = [...seen.values()]
+    }
     if (!data.done) return
     /**
      * 读取失败/降级时**不清屏**：已经收到的条目仍在，界面保留上一份内容并给一句

@@ -112,6 +112,16 @@ describe('T3 · store slices & keymap', () => {
     expect(routeOverlayKey({ kind: 'ctrl+o' }, secretOverlay)).toEqual({ type: 'noop' })
     expect(routeOverlayKey({ kind: 'escape' }, secretOverlay)).toEqual({ type: 'secret.cancel' })
 
+    const busySecretOverlay = resolveActiveOverlay({
+      ...base,
+      question: { kind: 'secret-auth', requestId: 'q1', command: 'sudo id', masked: 0, busy: true },
+    })
+    expect(routeOverlayKey({ kind: 'escape' }, busySecretOverlay)).toEqual({ type: 'secret.cancel' })
+    expect(routeOverlayKey({ kind: 'ctrl+c' }, busySecretOverlay)).toEqual({ type: 'secret.cancel' })
+    expect(routeOverlayKey({ kind: 'char', char: 'x' }, busySecretOverlay)).toEqual({ type: 'noop' })
+    expect(routeOverlayKey({ kind: 'backspace' }, busySecretOverlay)).toEqual({ type: 'noop' })
+    expect(routeOverlayKey({ kind: 'enter' }, busySecretOverlay)).toEqual({ type: 'noop' })
+
     const modelOverlay = resolveActiveOverlay(
       openPicker(base, {
         source: 'model-choice',

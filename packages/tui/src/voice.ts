@@ -24,8 +24,8 @@
  */
 
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, chmodSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, chmodSync, renameSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 /** 助手往 stdout 吐的每一行（见 `voice/magic-voice.swift` 头注）。 */
@@ -40,6 +40,12 @@ export type VoiceHandlers = {
   readonly onFinal: (text: string) => void
   /** 失败：`code` 是助手给的那几个，`message` 是它带的原因（可能没有）。 */
   readonly onError: (code: string, message?: string) => void
+}
+
+export type VoiceRuntimeOptions = {
+  readonly directory: string
+  readonly ensureBinary?: (directory: string) => Promise<{ path: string } | { reason: string }>
+  readonly spawn?: typeof spawn
 }
 
 /** 一次录音的把手：`stop` 收尾转写，`cancel` 直接丢掉（不产生文字）。 */
@@ -79,8 +85,15 @@ async function materializeEmbedded(directory: string): Promise<{ path: string } 
   const path = join(directory, `magic-voice-${createHash('sha256').update(bytes).digest('hex').slice(0, 12)}`)
   if (!existsSync(path)) {
     mkdirSync(directory, { recursive: true })
-    writeFileSync(path, bytes)
-    chmodSync(path, 0o755)
+    const temp = join(directory, `.magic-voice-${process.pid}-${randomUUID()}.tmp`)
+    try {
+      writeFileSync(temp, bytes)
+      chmodSync(temp, 0o755)
+      renameSync(temp, path)
+    } catch (error) {
+      try { unlinkSync(temp) } catch { /* ignore cleanup failure */ }
+      throw error
+    }
   }
   return { path }
 }
@@ -135,16 +148,22 @@ async function ensureBinary(directory: string): Promise<{ path: string } | { rea
  *
  * 返回退订函数（TUI 收摊时调，助手随之结束）。
  */
-export function startVoiceHotkey(onTap: (phase: 'down' | 'up') => void, options: { readonly directory: string }): () => void {
+export function startVoiceHotkey(onTap: (phase: 'down' | 'up') => void, options: VoiceRuntimeOptions): () => void {
+  const resolveBinary = options.ensureBinary ?? ensureBinary
+  const spawnProcess = options.spawn ?? spawn
   let child: ChildProcessWithoutNullStreams | null = null
   let stopped = false
 
   void (async () => {
-    const binary = await ensureBinary(options.directory)
+    const binary = await resolveBinary(options.directory)
     if ('reason' in binary) return
     if (stopped) return
-    const started = spawn(binary.path, ['--listen'], { stdio: ['pipe', 'pipe', 'pipe'] })
+    const started = spawnProcess(binary.path, ['--listen'], { stdio: ['pipe', 'pipe', 'pipe'] })
     child = started
+    started.on('error', () => {
+      // Spawn failures (e.g. ENOENT / EACCES) must not emit an unhandled 'error' crashing the TUI.
+      if (child === started) child = null
+    })
     let buffer = ''
     started.stdout.setEncoding('utf8')
     started.stdout.on('data', (chunk: string) => {
@@ -174,9 +193,12 @@ export function startVoiceHotkey(onTap: (phase: 'down' | 'up') => void, options:
  *
  * 失败一律经 `onError` 报（不抛），也**不静默**：说不出来的时候用户要知道为什么。
  */
-export function startVoice(handlers: VoiceHandlers, options: { readonly directory: string }): VoiceSession {
+export function startVoice(handlers: VoiceHandlers, options: VoiceRuntimeOptions): VoiceSession {
+  const resolveBinary = options.ensureBinary ?? ensureBinary
+  const spawnProcess = options.spawn ?? spawn
   let child: ChildProcessWithoutNullStreams | null = null
   let cancelled = false
+  let stopRequested = false
   let settled = false
 
   const settle = (run: () => void): void => {
@@ -186,15 +208,22 @@ export function startVoice(handlers: VoiceHandlers, options: { readonly director
   }
 
   void (async () => {
-    const binary = await ensureBinary(options.directory)
+    const binary = await resolveBinary(options.directory)
+    if (cancelled) return
+    if (stopRequested) {
+      settle(() => { handlers.onFinal('') })
+      return
+    }
     if ('reason' in binary) {
       settle(() => { handlers.onError('unavailable', binary.reason) })
       return
     }
-    if (cancelled) return
 
-    const started = spawn(binary.path, [], { stdio: ['pipe', 'pipe', 'pipe'] })
+    const started = spawnProcess(binary.path, [], { stdio: ['pipe', 'pipe', 'pipe'] })
     child = started
+    started.on('error', (error) => {
+      settle(() => { handlers.onError('spawn', error.message) })
+    })
     let buffer = ''
     let stderr = ''
 
@@ -229,7 +258,8 @@ export function startVoice(handlers: VoiceHandlers, options: { readonly director
 
   return {
     stop: () => {
-      // 收尾但照常转写：助手读到这一行就结束采音、等最终结果。
+      stopRequested = true
+      // 收尾但照常转写：助手读到这一行就结束采音、等最终结果；尚未启动时由 ensureBinary 决议后直接收束。
       try { child?.stdin.write('stop\n') } catch { /* 已经退了 */ }
     },
     cancel: () => {

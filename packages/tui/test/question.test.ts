@@ -108,5 +108,12 @@ describe('统一 question 交互组件', () => {
 
     rig.settle('q-sudo-2')
     expect(rig.latest().question).toBeNull()
+
+    rig.emitQuestion({ kind: 'secret-auth', requestId: 'q-sudo-3', command: 'sudo true' })
+    rig.shell.key({ kind: 'enter' })
+    expect(rig.latest().question).toMatchObject({ kind: 'secret-auth', busy: true })
+    rig.shell.key({ kind: 'escape' })
+    expect(rig.answers.at(-1)).toEqual({ kind: 'secret-auth', requestId: 'q-sudo-3', cancelled: true })
+    expect(rig.latest().question).toBeNull()
   })
 })

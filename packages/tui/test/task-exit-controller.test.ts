@@ -87,6 +87,32 @@ describe('controllers/task-exit-controller', () => {
     expect(getView().leaving).toBe(true)
   })
 
+  test('clears stale exitWait on unconfirmed stop report and on taskAction(stop)', () => {
+    const { controller, getView, setView, stops } = setup()
+    setView({
+      ...getView(),
+      sessionId: 's-1',
+      status: { ...getView().status, state: 'working' },
+    })
+
+    // 1) stop-exit followed by unconfirmed clears exitWait so later done does not quit
+    controller.openTaskMenu()
+    controller.taskAction('stop-exit')
+    controller.onStoppedReport({ session: 's-1', scope: 'collaboration', phase: 'unconfirmed' })
+    expect(getView().leaving).toBe(false)
+    controller.onStoppedReport({ session: 's-1', scope: 'collaboration', phase: 'done' })
+    expect(getView().leaving).toBe(false)
+
+    // 2) stop-exit followed by stop (stay in Magic) clears exitWait so later done does not quit
+    controller.openTaskMenu()
+    controller.taskAction('stop-exit')
+    controller.openTaskMenu()
+    controller.taskAction('stop')
+    expect(stops.length).toBe(3)
+    controller.onStoppedReport({ session: 's-1', scope: 'collaboration', phase: 'done' })
+    expect(getView().leaving).toBe(false)
+  })
+
   test('exitNote formats local and remote POSIX-quoted resume commands cleanly', () => {
     const { controller, getView, setView } = setup()
     expect(controller.exitNote()).toBeNull()

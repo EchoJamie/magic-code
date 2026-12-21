@@ -143,12 +143,48 @@ export async function runScreen(host: ScreenHost): Promise<number> {
     if (typeof stdin.setRawMode === 'function') stdin.setRawMode(on)
   }
 
+  let cleaned = false
+  const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const
+  const signalListeners = signals.map((signal) => {
+    const handler = (): void => {
+      cleanup()
+      closing = true
+      nudge()
+      if (process.listenerCount(signal) === 0) process.kill(process.pid, signal)
+    }
+    process.on(signal, handler)
+    return [signal, handler] as const
+  })
+
+  const detachSignals = (): void => {
+    for (const [signal, handler] of signalListeners) {
+      process.off(signal, handler)
+    }
+  }
+
+  let unsubscribe: (() => void) | undefined
+  const cleanup = (): void => {
+    if (cleaned) return
+    cleaned = true
+    detachSignals()
+    parser.close()
+    stdin.off('data', onData)
+    stdout.off('resize', nudge)
+    unsubscribe?.()
+    raw(false)
+    // ⚠️ **不许 `stdin.pause()`**——`pause()` 会把这条流按停，而 Ink 的 `resumeInput`
+    // （还终端那一跳）**只 ref ＋ setRawMode ＋ 挂回它自己的监听，不 resume**：按停了
+    // 就再没人拉开，回来之后**一个键都收不到**（老帧套件实测踩到：退出那一屏之后打字
+    // 屏上不动，直到超时）。我们从头到尾没 pause 过，这里也就不该 pause。
+    stdout.write(SHOW_CURSOR + EXIT_ALT)
+  }
+
   stdout.write(ENTER_ALT + HIDE_CURSOR)
   raw(true)
   stdin.resume()
   stdin.on('data', onData)
   stdout.on('resize', nudge)
-  const unsubscribe = host.subscribe?.(nudge)
+  unsubscribe = host.subscribe?.(nudge)
 
   try {
     /**
@@ -177,7 +213,7 @@ export async function runScreen(host: ScreenHost): Promise<number> {
         if (step.kind === 'state') state = step.state
         if (step.kind === 'close') closing = true
         if (step.kind === 'edit') {
-          state = await handToEditor(stdout, raw, layout, state)
+          state = await handToEditor(stdout, raw, layout, state, () => cleaned)
           nudge()
         }
         // **加入本次输入**——交给外壳放回稿子，这一屏**就此退出**
@@ -202,16 +238,7 @@ export async function runScreen(host: ScreenHost): Promise<number> {
       await new Promise<void>((resolve) => { awake = resolve })
     }
   } finally {
-    parser.close()
-    stdin.off('data', onData)
-    stdout.off('resize', nudge)
-    unsubscribe?.()
-    raw(false)
-    // ⚠️ **不许 `stdin.pause()`**——`pause()` 会把这条流按停，而 Ink 的 `resumeInput`
-    // （还终端那一跳）**只 ref ＋ setRawMode ＋ 挂回它自己的监听，不 resume**：按停了
-    // 就再没人拉开，回来之后**一个键都收不到**（老帧套件实测踩到：退出那一屏之后打字
-    // 屏上不动，直到超时）。我们从头到尾没 pause 过，这里也就不该 pause。
-    stdout.write(SHOW_CURSOR + EXIT_ALT)
+    cleanup()
   }
 
   return state.top
@@ -235,6 +262,7 @@ async function handToEditor(
   raw: (on: boolean) => void,
   layout: ScreenLayout,
   state: ScreenState,
+  isCleaned: () => boolean,
 ): Promise<ScreenState> {
   const editor = (process.env['VISUAL'] ?? '') !== '' ? (process.env['VISUAL'] as string) : (process.env['EDITOR'] ?? '')
   if (editor.trim() === '') return { ...state, note: '没有 $VISUAL / $EDITOR——这一份看不了别的' }
@@ -261,10 +289,11 @@ async function handToEditor(
     } catch {
       // 临时文件删不掉不影响读——留着就留着（不再拿它兜底）
     }
+    if (!isCleaned()) {
+      stdout.write(ENTER_ALT + HIDE_CURSOR)
+      raw(true)
+    }
   }
-
-  stdout.write(ENTER_ALT + HIDE_CURSOR)
-  raw(true)
 
   return { ...state, note: null }
 }

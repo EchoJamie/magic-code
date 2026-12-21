@@ -10,7 +10,9 @@ import { describe, expect, test } from 'bun:test'
 import type { Command, KernelEvent, SessionId, StopPhase, StopScope } from '@magic/protocol'
 import type { StopReport } from '../src/shell.ts'
 import { createShell } from '../src/shell.ts'
+import { createHistoryAccumulator } from '../src/shell-reduce.ts'
 import type { ShellKey, ShellOptions } from '../src/shell.ts'
+import { createView, type ShellView } from '../src/view.ts'
 import { event } from './events.ts'
 import { createSpyTransport } from './fakes.ts'
 import { withFakeTimers } from './timers.ts'
@@ -1012,5 +1014,37 @@ describe('还没有会话：模型选择留在窗口', () => {
     app.type('开始干活')
     app.press(ENTER)
     expect(app.commands().at(-1)).toMatchObject({ type: 'input.submit', model: { choice: 'cantrip' } })
+  })
+})
+
+describe('createHistoryAccumulator 重启读取与去重', () => {
+  test('大于 50 条的历史读取中途重来时重置暂存并按 entry.id 去重', () => {
+    let view: ShellView = { ...createView(), sessionId: 's-long' }
+    const makeEntry = (id: number) => ({
+      id,
+      at: id * 10,
+      kind: 'user' as const,
+      content: { text: `msg-${id}` },
+    })
+    const acc = createHistoryAccumulator({
+      getView: () => view,
+      commit: (next) => { view = next },
+      send: () => {},
+      hasEmptyHistory: () => true,
+      appendHistory: () => {},
+      drawResumed: () => {},
+    })
+
+    const chunk1 = Array.from({ length: 50 }, (_, idx) => makeEntry(idx + 1))
+    const chunk2 = Array.from({ length: 15 }, (_, idx) => makeEntry(idx + 51))
+    // 第一轮读取只送到前 50 条，随后重启新一轮读取并重复送 1..50 再送 51..65
+    acc.accumulate({ session: 's-long', entries: chunk1, done: false })
+    acc.accumulate({ session: 's-long', entries: chunk1, done: false })
+    acc.accumulate({ session: 's-long', entries: chunk2, done: true })
+
+    const userRows = view.settled.filter((row) => row.kind === 'user')
+    expect(userRows).toHaveLength(65)
+    expect(userRows[0]?.kind === 'user' ? userRows[0].text : '').toBe('msg-1')
+    expect(userRows[64]?.kind === 'user' ? userRows[64].text : '').toBe('msg-65')
   })
 })

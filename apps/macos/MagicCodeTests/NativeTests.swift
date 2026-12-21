@@ -4060,4 +4060,399 @@ extension NativeTests {
         browser.connect(identity: identityA, current: true, works: [workA], onlinePeerIds: [])
         XCTAssertEqual(browser.selection, [workA.routingKey], "从 !routeMatchesBase 切回匹配基路径时应恢复 route 选中态")
     }
+
+    @MainActor func testUpgradeCLIStopsObserverWithoutUnreachableAndRefreshesStatus() async throws {
+        let (model, room) = try controlledModel(options: ["observerControl": true])
+        addTeardownBlock { await model.teardownForTesting(cancelInstall: true) }
+        let payloadDir = model.appURL.appendingPathComponent("Contents/Helpers")
+        let payload = payloadDir.appendingPathComponent("magic-engine")
+        let installedEngine = try model.engineURL
+        let installedCLI = try model.cliURL
+        let marker = room.appendingPathComponent("upgrade-args.json")
+        let stopFlag = room.appendingPathComponent("stop-request")
+        let failFlag = room.appendingPathComponent("fail-upgrade")
+        let script = """
+        #!/usr/bin/python3
+        import json, sys, time
+        from pathlib import Path
+        args = sys.argv[1:]
+        Path(\(String(reflecting: marker.path))).write_text(json.dumps(args))
+        if Path(\(String(reflecting: failFlag.path))).exists():
+            print(json.dumps({"error": "模拟升级失败"}))
+            sys.exit(1)
+        time.sleep(0.15)
+        Path(\(String(reflecting: stopFlag.path))).write_text("upgrade-stop")
+        state_file = Path(\(String(reflecting: room.appendingPathComponent("engine.json").path)))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if state_file.exists() and json.loads(state_file.read_text()).get("state") == "stopped":
+                break
+            time.sleep(0.01)
+        print(json.dumps({"components": {"engine": \(String(reflecting: installedEngine.path)), "cli": \(String(reflecting: installedCLI.path)), "command": \(String(reflecting: installedCLI.path))}}))
+        """
+        model.start()
+        try await eventually { model.isCurrent }
+        try PrivateFiles.write(Data(script.utf8), to: payload, mode: 0o700)
+        var phases: [AppModel.Phase] = []
+        let cancellable = model.$phase.sink { phases.append($0) }
+        defer { cancellable.cancel() }
+
+        let upgradeTask = try XCTUnwrap(model.installCLI(at: room.appendingPathComponent("bin").path, upgrade: true))
+        XCTAssertEqual(model.phase, .stopping)
+        XCTAssertTrue(model.engineBusy)
+        try await awaitTask(upgradeTask, description: "upgrade CLI timeout")
+        try await eventually { !model.engineBusy && model.phase == .stopped }
+        XCTAssertFalse(phases.contains(.unreachable), "升级过程断开观察连接不得落入 unreachable: \(phases)")
+        XCTAssertTrue(model.canChangeData, "升级停止 Engine 后应可切换数据位置并显示启动按钮")
+        let passedArgs = try JSONDecoder().decode([String].self, from: Data(contentsOf: marker))
+        XCTAssertTrue(passedArgs.contains("--upgrade-engine"))
+        XCTAssertTrue(passedArgs.contains("--upgrade-cli"))
+
+        // Failed upgrade while Engine is running must still refresh status cleanly instead of trapping in unreachable.
+        try Data().write(to: failFlag)
+        model.startEngine()
+        try await eventually { model.isCurrent }
+        phases.removeAll()
+        let failedTask = try XCTUnwrap(model.installCLI(at: room.appendingPathComponent("bin").path, upgrade: true))
+        try await awaitTask(failedTask, description: "failed upgrade CLI timeout")
+        try await eventually { !model.engineBusy && model.isCurrent }
+        XCTAssertFalse(phases.contains(.unreachable), "升级失败刷新状态不得停在 unreachable: \(phases)")
+        XCTAssertTrue(model.actionMessage?.contains("模拟升级失败") == true)
+    }
+
+    @MainActor private func scriptedEngineModel(script: String) throws -> (AppModel, URL) {
+        let room = try temp()
+        let app = room.appendingPathComponent("Controlled.app")
+        let helper = room.appendingPathComponent("components/magic-engine")
+        try PrivateFiles.write(Data(script.utf8), to: helper, mode: 0o700)
+        try registerFixtureComponents(helper, home: room)
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        let plist: [String: Any] = ["CFBundleIdentifier": "com.magiccode.controlled.dev", "CFBundleShortVersionString": "0.0.0", "CFBundleExecutable": "control", "CFBundlePackageType": "APPL", "MagicProtocolVersion": 1]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let model = AppModel(appURL: app, validationRoot: room, notificationPort: NotificationCoordinator(send: { _ in XCTFail("不得发系统通知") }))
+        model.copyText = { _ in }
+        return (model, room)
+    }
+
+    @MainActor func testEngineStatusPollConvergesAndStopsAtLimit() async throws {
+        let script = """
+        #!/usr/bin/python3
+        import json, sys
+        from pathlib import Path
+        home = Path(sys.argv[sys.argv.index('--home') + 1])
+        action = sys.argv[2]
+        with (home / 'actions.jsonl').open('a') as log:
+            log.write(json.dumps({"action": action}) + '\\n')
+        qfile = home / 'responses.json'
+        items = json.loads(qfile.read_text()) if qfile.exists() else []
+        if items:
+            reply = items.pop(0)
+            qfile.write_text(json.dumps(items))
+        else:
+            reply = {"state": "stopped", "base": str(home / '.magic'), "alive": False}
+        if reply.get("throw"):
+            sys.exit(1)
+        print(json.dumps(reply))
+        """
+        let (model, room) = try scriptedEngineModel(script: script)
+        addTeardownBlock { await model.teardownForTesting() }
+        model.engineStatusPollInterval = .milliseconds(20)
+        model.engineStatusPollLimit = 3
+        let base = room.appendingPathComponent(".magic").path
+        let queueFile = room.appendingPathComponent("responses.json")
+        let actionsFile = room.appendingPathComponent("actions.jsonl")
+        func actions() -> [String] {
+            guard let text = try? String(contentsOf: actionsFile, encoding: .utf8) else { return [] }
+            return text.split(separator: "\n").compactMap {
+                (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["action"] as? String
+            }
+        }
+
+        let startReplies: [[String: Any]] = [
+            ["state": "starting", "base": base, "alive": true],
+            ["state": "starting", "base": base, "alive": true],
+            ["state": "stopped", "base": base, "alive": false],
+        ]
+        try JSONSerialization.data(withJSONObject: startReplies).write(to: queueFile)
+        model.startEngine()
+        try await eventually { model.phase == .stopped && !model.engineBusy }
+        XCTAssertTrue(model.canChangeData)
+        XCTAssertEqual(actions(), ["start", "status", "status"])
+
+        // Bounded poll cap: after initial "stopping" + 3 polls still "stopping", converge to .unreachable and stop polling.
+        try? FileManager.default.removeItem(at: actionsFile)
+        let stopReplies: [[String: Any]] = Array(repeating: ["state": "stopping", "base": base, "alive": true], count: 6)
+        try JSONSerialization.data(withJSONObject: stopReplies).write(to: queueFile)
+        model.confirmEngineStop()
+        try await eventually { model.phase == .unreachable && !model.engineBusy }
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(actions(), ["stop", "status", "status", "status"])
+    }
+
+    @MainActor func testEngineAutoReconnectRetriesThreeTimesAcrossUnreachableAndErrors() async throws {
+        let sockPath = "/tmp/magic-reconn-\(UUID().uuidString.prefix(10)).sock"
+        defer { unlink(sockPath) }
+        let script = """
+        #!/usr/bin/python3
+        import json, sys
+        from pathlib import Path
+        home = Path(sys.argv[sys.argv.index('--home') + 1])
+        action = sys.argv[2]
+        with (home / 'actions.jsonl').open('a') as log:
+            log.write(json.dumps({"action": action}) + '\\n')
+        qfile = home / 'responses.json'
+        items = json.loads(qfile.read_text()) if qfile.exists() else []
+        if items:
+            reply = items.pop(0)
+            qfile.write_text(json.dumps(items))
+        else:
+            reply = {"state": "unreachable", "base": str(home / '.magic'), "alive": False}
+        if reply.get("throw"):
+            sys.stdout.write("not-json")
+            sys.exit(1)
+        if reply.get("record"):
+            reply["record"]["source"] = str(Path(sys.argv[0]).resolve())
+        print(json.dumps(reply))
+        """
+        let (model, room) = try scriptedEngineModel(script: script)
+        addTeardownBlock { await model.teardownForTesting() }
+        model.engineReconnectDelay = .milliseconds(30)
+        let base = room.appendingPathComponent(".magic").path
+        let realEnginePath = try XCTUnwrap(realpath(try model.engineURL.path, nil))
+        defer { free(realEnginePath) }
+        let identity = ServiceIdentity(protocol: 1, version: "0.0.0", source: String(cString: realEnginePath), serviceInstance: "reconn-svc", base: base, nodeId: nil)
+        let serverFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(serverFD, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        let pathBytes = sockPath.utf8CString
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: pathBytes.map { UInt8(bitPattern: $0) }) }
+        let bindResult = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(serverFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        XCTAssertEqual(bindResult, 0)
+        XCTAssertEqual(listen(serverFD, 4), 0)
+        defer { Darwin.close(serverFD) }
+
+        let welcomePayload = try JSONEncoder().encode([
+            "t": SettingsValue.string("native.welcome"),
+            "identity": try JSONDecoder().decode(SettingsValue.self, from: JSONEncoder().encode(identity)),
+            "projection": .object(["serviceInstance": .string(identity.serviceInstance), "revision": .number(1), "accepting": .bool(true), "works": .array([])]),
+        ]) + Data([10])
+        let drop1 = room.appendingPathComponent("drop-1")
+        let drop2 = room.appendingPathComponent("drop-2")
+        defer {
+            try? Data().write(to: drop1)
+            try? Data().write(to: drop2)
+        }
+        let acceptQueue = DispatchQueue(label: "MagicCode.test.reconnect-server")
+        acceptQueue.async {
+            for dropURL in [drop1, drop2] {
+                let clientFD = accept(serverFD, nil, nil)
+                if clientFD < 0 { break }
+                var buf = [UInt8](repeating: 0, count: 4096)
+                _ = Darwin.read(clientFD, &buf, buf.count)
+                _ = welcomePayload.withUnsafeBytes { Darwin.write(clientFD, $0.baseAddress!, $0.count) }
+                let deadline = Date().addingTimeInterval(5)
+                while !FileManager.default.fileExists(atPath: dropURL.path) && Date() < deadline {
+                    usleep(10_000)
+                }
+                Darwin.close(clientFD)
+            }
+        }
+
+        let readyReply: [String: Any] = [
+            "state": "ready", "base": base, "alive": true,
+            "record": [
+                "protocol": 1, "version": "0.0.0", "source": "", "serviceInstance": identity.serviceInstance,
+                "base": base, "socket": sockPath, "lifecycle": "lc-1", "state": "ready", "pid": ProcessInfo.processInfo.processIdentifier,
+            ],
+        ]
+        let queueFile = room.appendingPathComponent("responses.json")
+        let actionsFile = room.appendingPathComponent("actions.jsonl")
+        func actions() -> [String] {
+            guard let text = try? String(contentsOf: actionsFile, encoding: .utf8) else { return [] }
+            return text.split(separator: "\n").compactMap {
+                (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["action"] as? String
+            }
+        }
+
+        // First disconnect triggers 3 reconnect status attempts: unreachable -> throw -> unreachable (stops at 3).
+        try JSONSerialization.data(withJSONObject: [
+            readyReply,
+            ["state": "unreachable", "base": base, "alive": false],
+            ["throw": true],
+            ["state": "unreachable", "base": base, "alive": false],
+            ["state": "unreachable", "base": base, "alive": false],
+        ]).write(to: queueFile)
+        model.startEngine()
+        try await eventually { model.isCurrent }
+        try Data().write(to: drop1)
+        try await eventually { actions() == ["start", "status", "status", "status"] && !model.engineBusy }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(actions(), ["start", "status", "status", "status"], "重连必须重试满 3 次并在第 3 次失败后停止")
+        XCTAssertEqual(model.phase, .unreachable)
+
+        // Manual refresh succeeds with welcome -> resets reconnectAttempts so a subsequent drop gets 3 fresh retries.
+        try? FileManager.default.removeItem(at: actionsFile)
+        try JSONSerialization.data(withJSONObject: [
+            readyReply,
+            ["state": "unreachable", "base": base, "alive": false],
+            ["state": "unreachable", "base": base, "alive": false],
+            ["state": "unreachable", "base": base, "alive": false],
+            ["state": "unreachable", "base": base, "alive": false],
+        ]).write(to: queueFile)
+        model.refreshAfterWake()
+        try await eventually { model.isCurrent }
+        try Data().write(to: drop2)
+        try await eventually { actions() == ["status", "status", "status", "status"] && !model.engineBusy }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(actions(), ["status", "status", "status", "status"], "welcome 成功后应重置 reconnectAttempts")
+    }
+
+    @MainActor func testFailedUninstallIntegrationResetsQuittingAndRemovingFlags() async throws {
+        let (model, room) = try controlledModel(options: [:])
+        let payload = model.appURL.appendingPathComponent("Contents/Helpers/magic-engine")
+        let cliPath = try model.cliURL.path
+        let enginePath = try model.engineURL.path
+        let installerScript = """
+        #!/usr/bin/python3
+        import json
+        print(json.dumps({"components": {"engine": \(String(reflecting: enginePath)), "cli": \(String(reflecting: cliPath)), "command": \(String(reflecting: cliPath))}}))
+        """
+        try PrivateFiles.write(Data(installerScript.utf8), to: payload, mode: 0o700)
+
+        var unconfirmed = 0
+        var cleanFinished = false
+        model.onUnconfirmedShutdown = { unconfirmed += 1 }
+        model.unregisterLoginItemForTesting = { throw WireError.invalid("模拟注销失败") }
+
+        model.uninstallIntegration(onQuitRequest: { model.requestQuit { cleanFinished = true } })
+        XCTAssertEqual(unconfirmed, 1)
+        XCTAssertFalse(cleanFinished)
+        XCTAssertEqual(model.phase, .fault("App 系统集成移除失败：模拟注销失败"))
+
+        // removingIntegration must be cleared so retry() does not re-run unregister.
+        var unregisterCalledAgain = false
+        model.unregisterLoginItemForTesting = { unregisterCalledAgain = true }
+        model.retry()
+        XCTAssertFalse(unregisterCalledAgain)
+        try await eventually { !model.engineBusy }
+
+        // isQuitting must be cleared so installCLI (which guards !isQuitting) runs again.
+        let installTask = try XCTUnwrap(model.installCLI(at: room.appendingPathComponent("bin").path))
+        try await awaitTask(installTask, description: "失败注销后 installCLI 应恢复可用")
+
+        // Subsequent normal quit must succeed cleanly without invoking unregister again.
+        model.requestQuit { cleanFinished = true }
+        try await eventually { cleanFinished }
+        XCTAssertFalse(unregisterCalledAgain)
+    }
+
+    func testObserverConnectionHandshakeTimeoutAndRapidCloseCycles() async throws {
+        let sockPath = "/tmp/magic-obs-\(UUID().uuidString.prefix(12)).sock"
+        defer { unlink(sockPath) }
+        let serverFD = socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(serverFD, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        let pathBytes = sockPath.utf8CString
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: pathBytes.map { UInt8(bitPattern: $0) }) }
+        let bindResult = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(serverFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        XCTAssertEqual(bindResult, 0)
+        XCTAssertEqual(listen(serverFD, 32), 0)
+
+        let identity = ServiceIdentity(protocol: 1, version: "0.0.0", source: "/tmp/helper", serviceInstance: "obs-svc", base: "/tmp/base", nodeId: nil)
+        let welcomeData = try JSONEncoder().encode([
+            "t": SettingsValue.string("native.welcome"),
+            "identity": try JSONDecoder().decode(SettingsValue.self, from: JSONEncoder().encode(identity)),
+            "projection": .object(["serviceInstance": .string(identity.serviceInstance), "revision": .number(1), "accepting": .bool(true), "works": .array([])]),
+        ]) + Data([10])
+
+        let lock = NSLock()
+        var stopServer = false
+        var sendWelcomeNext = false
+        var acceptedClients: [Int32] = []
+        let serverDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            defer { serverDone.signal() }
+            while true {
+                lock.lock()
+                let done = stopServer
+                lock.unlock()
+                if done { break }
+                var pfd = pollfd(fd: serverFD, events: Int16(POLLIN), revents: 0)
+                let ready = poll(&pfd, 1, 50)
+                if ready <= 0 { continue }
+                let clientFD = accept(serverFD, nil, nil)
+                if clientFD < 0 { break }
+                lock.lock()
+                acceptedClients.append(clientFD)
+                let shouldWelcome = sendWelcomeNext
+                sendWelcomeNext = false
+                lock.unlock()
+                if shouldWelcome {
+                    var buf = [UInt8](repeating: 0, count: 4096)
+                    _ = Darwin.read(clientFD, &buf, buf.count)
+                    _ = welcomeData.withUnsafeBytes { Darwin.write(clientFD, $0.baseAddress!, $0.count) }
+                }
+            }
+        }
+        defer {
+            lock.lock()
+            stopServer = true
+            let clients = acceptedClients
+            acceptedClients.removeAll()
+            lock.unlock()
+            _ = serverDone.wait(timeout: .now() + 2)
+            Darwin.close(serverFD)
+            for client in clients { Darwin.close(client) }
+        }
+
+        // 1. Handshake timeout fires when server accepts socket without sending .welcome.
+        let timedOut = expectation(description: "handshake timeout")
+        var timeoutReason: String?
+        let silent = ObserverConnection()
+        silent.welcomeTimeout = 0.2
+        silent.disconnected = { reason in
+            timeoutReason = reason
+            timedOut.fulfill()
+        }
+        silent.connect(path: sockPath, identity: identity)
+        await fulfillment(of: [timedOut], timeout: 2.0)
+        XCTAssertEqual(timeoutReason, "核心握手超时")
+        silent.close()
+
+        // 2. Receiving .welcome cancels the handshake timeout.
+        lock.withLock { sendWelcomeNext = true }
+        let gotWelcome = expectation(description: "welcome received")
+        let healthy = ObserverConnection()
+        defer { healthy.close() }
+        var unexpectedDisconnect = false
+        healthy.welcomeTimeout = 0.2
+        healthy.receive = { response in
+            if case .welcome = response { gotWelcome.fulfill() }
+        }
+        healthy.disconnected = { _ in unexpectedDisconnect = true }
+        healthy.connect(path: sockPath, identity: identity)
+        await fulfillment(of: [gotWelcome], timeout: 2.0)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertFalse(unexpectedDisconnect, "收到 welcome 后应取消握手超时")
+
+        // 3. Rapid connect/close cycles do not race or crash on DispatchSource cancellation.
+        for index in 0..<40 {
+            let connection = ObserverConnection()
+            connection.welcomeTimeout = 0.2
+            connection.connect(path: sockPath, identity: identity)
+            if index % 2 == 0 {
+                usleep(1_000)
+            }
+            connection.close()
+        }
+        try await Task.sleep(for: .milliseconds(250))
+    }
 }

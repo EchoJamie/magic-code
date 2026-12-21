@@ -36,6 +36,10 @@ export type ConnectionHost = {
   readonly memoryReconnected: () => void
   readonly memoryDisconnected: () => void
   readonly clearSudoPassword: () => void
+  readonly clearOverlayOffline?: () => void
+  readonly clearManagementPending?: () => boolean
+  readonly clearSessionWait?: () => void
+  readonly onModelsOffline?: () => void
   readonly lastSubmitRef: () => string | null
   readonly settleDraft: (ref: string | undefined, keepDraft: boolean) => void
   readonly isRebuilding: () => boolean
@@ -198,33 +202,35 @@ export function createConnectionControl(host: ConnectionHost): {
     if (host.isDisposed() || !host.isConnected()) return
     host.setConnected(false)
     host.memoryDisconnected()
-    let view = host.getView()
-    view = {
-      ...view,
-      compactions: view.compactions.map((one) =>
-        ['pending', 'running'].includes(one.state.state) ? { ...one, state: { ...one.state, state: 'unknown' } } : one,
-      ),
-    }
-    view = {
-      ...view,
-      background: { commands: view.background?.commands ?? [], waiting: [], unknown: true },
-      question: view.question?.kind === 'secret-auth' ? null : view.question,
-    }
+    const hadManagementPending = host.clearManagementPending?.() ?? false
+    host.clearOverlayOffline?.()
     host.clearSudoPassword()
+    const initial = host.getView()
     const unconfirmed = new Set(
-      [...view.settled, ...view.rows]
+      [...initial.settled, ...initial.rows]
         .filter((row) => row.kind === 'user' && row.inputState === '提交中')
         .map((row) => (row.kind === 'user' ? row.inputRef : undefined)),
     )
     const submittedRef = host.lastSubmitRef()
     if (submittedRef !== null && unconfirmed.has(submittedRef)) host.settleDraft(submittedRef, true)
-    view = restoreUnackedQueued(host.getView()).view
+    let view = restoreUnackedQueued(host.getView()).view
+    view = {
+      ...view,
+      loading: null,
+      ...(hadManagementPending || view.flash?.startsWith('正在') ? { flash: null } : {}),
+      compactions: view.compactions.map((one) =>
+        ['pending', 'running'].includes(one.state.state) ? { ...one, state: { ...one.state, state: 'unknown' } } : one,
+      ),
+      ...(view.background === undefined ? {} : { background: { ...view.background, waiting: [], unknown: true } }),
+      question: view.question?.kind === 'secret-auth' ? null : view.question,
+    }
     const mark = (row: LogRow) =>
       row.kind === 'user' && unconfirmed.has(row.inputRef)
         ? { ...row, inputState: '未确认接收（连接已断开）' }
         : row
     clearResume()
     const waiting = host.takeExitWait()
+    host.clearSessionWait?.()
     host.setView(view)
     host.commit(
       patchStatus(
@@ -235,6 +241,7 @@ export function createConnectionControl(host: ConnectionHost): {
         { state: 'lost', amount: null, hint: HINT_LOST },
       ),
     )
+    host.onModelsOffline?.()
   }
 
   return { reconnect, disconnect, hold, draw, finishCurrent, cancelPendingResume: clearResume }

@@ -216,6 +216,7 @@ export function createTaskExitController(deps: TaskExitControllerDeps) {
 
     if (value === 'stop') {
       closeTaskMenu()
+      exitWait = null
       if (deps.stop === undefined) {
         deps.showToast('这个窗口没有连着运行管理——停不了', 'warn')
         return NONE
@@ -317,13 +318,15 @@ export function createTaskExitController(deps: TaskExitControllerDeps) {
     })
     const next = said === null ? view : appendReceipt(view, said)
 
-    const go =
+    const matchesExit =
       exitWait !== null &&
       report.session === exitWait.session &&
-      report.scope === exitWait.scope &&
-      report.phase === 'done'
+      report.scope === exitWait.scope
+    const go = matchesExit && report.phase === 'done'
 
-    if (go) exitWait = null
+    if (matchesExit && (report.phase === 'done' || report.phase === 'unconfirmed')) {
+      exitWait = null
+    }
     deps.commit(go ? { ...next, leaving: true } : next)
   }
 
@@ -370,6 +373,9 @@ export function createTaskExitController(deps: TaskExitControllerDeps) {
       const waiting = exitWait !== null
       exitWait = null
       return waiting
+    },
+    clearSessionWait: (): void => {
+      waitsForSession = null
     },
     clearForOffline: (): boolean => {
       const wasWaitingExit = exitWait !== null || waitsForSession === 'exit' || waitsForSession === 'background'

@@ -6,12 +6,15 @@ final class ObserverConnection {
     private let queue = DispatchQueue(label: "MagicCode.observer")
     private var fd: Int32 = -1
     private var source: DispatchSourceRead?
+    private var welcomeTimer: DispatchWorkItem?
     private var lines = JSONLines()
     private var closed = false
     var receive: ((NativeResponse) -> Void)?
     var disconnected: ((String) -> Void)?
+    var welcomeTimeout: TimeInterval = 5
 
     func connect(path: String, identity: ServiceIdentity) {
+        let handshakeTimeout = welcomeTimeout
         queue.async { [self] in
             guard !closed else { return }
             do {
@@ -32,10 +35,18 @@ final class ObserverConnection {
                     pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
                 }
                 guard connected == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ECONNREFUSED) }
-                let read = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+                let fdToClose = fd
+                let read = DispatchSource.makeReadSource(fileDescriptor: fdToClose, queue: queue)
                 read.setEventHandler { [weak self] in self?.readAvailable() }
+                read.setCancelHandler { Darwin.close(fdToClose) }
                 source = read; read.resume()
                 write(.hello(role: "observer", protocol: identity.protocol, version: identity.version, source: identity.source, base: identity.base))
+                guard !closed else { return }
+                let timeoutWork = DispatchWorkItem { [weak self] in
+                    self?.fail("核心握手超时")
+                }
+                welcomeTimer = timeoutWork
+                queue.asyncAfter(deadline: .now() + handshakeTimeout, execute: timeoutWork)
             } catch { fail(error.localizedDescription) }
         }
     }
@@ -56,6 +67,7 @@ final class ObserverConnection {
         } catch { fail(error.localizedDescription) }
     }
     private func readAvailable() {
+        guard !closed, fd >= 0 else { return }
         var buffer = [UInt8](repeating: 0, count: 65536)
         let count = Darwin.read(fd, &buffer, buffer.count)
         if count < 0 && errno == EINTR { return }
@@ -65,6 +77,10 @@ final class ObserverConnection {
         let parsed = (try? lines.append(Data(buffer.prefix(count)))) ?? []
         for line in parsed {
             guard let message = try? JSONDecoder().decode(NativeResponse.self, from: line) else { continue }
+            if case .welcome = message {
+                welcomeTimer?.cancel()
+                welcomeTimer = nil
+            }
             MainRunLoop.deliver { [weak self] in self?.receive?(message) }
         }
     }
@@ -74,11 +90,30 @@ final class ObserverConnection {
         MainRunLoop.deliver { [weak self] in self?.disconnected?(reason) }
     }
     private func finish() {
-        closed = true; source?.cancel(); source = nil
-        if fd >= 0 { Darwin.close(fd); fd = -1 }
+        closed = true
+        welcomeTimer?.cancel()
+        welcomeTimer = nil
+        if let active = source {
+            source = nil
+            fd = -1
+            active.cancel()
+        } else if fd >= 0 {
+            Darwin.close(fd)
+            fd = -1
+        }
     }
     func close() { queue.async { [self] in finish() } }
-    deinit { if fd >= 0 { Darwin.close(fd) } }
+    deinit {
+        welcomeTimer?.cancel()
+        if let active = source {
+            source = nil
+            fd = -1
+            active.cancel()
+        } else if fd >= 0 {
+            Darwin.close(fd)
+            fd = -1
+        }
+    }
 }
 
 // 模态面板与系统退出等待期间也必须能处理连接完成。

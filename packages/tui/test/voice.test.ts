@@ -1,8 +1,10 @@
 /** 语音输入——外壳这一头：开、收、插字、取消。采音与转写在注入的那一条后面。 */
 
 import { describe, expect, test } from 'bun:test'
+import { EventEmitter } from 'node:events'
 import { createShell } from '../src/shell.ts'
 import type { VoiceInput } from '../src/shell.ts'
+import { startVoice, startVoiceHotkey } from '../src/voice.ts'
 import { createSpyTransport } from './fakes.ts'
 
 /**
@@ -146,5 +148,84 @@ describe('语音输入', () => {
     expect(shell.getView().voice ?? null).toBeNull()
 
     shell.dispose()
+  })
+
+  test('startVoice 在二进制尚未解析时调用 stop 不拉起进程也不悬停', async () => {
+    let resolveBinary!: (value: { path: string }) => void
+    let spawned = 0
+    const finals: string[] = []
+    const errors: string[] = []
+
+    const session = startVoice(
+      {
+        onFinal: (text) => finals.push(text),
+        onError: (code) => errors.push(code),
+      },
+      {
+        directory: '/tmp/magic-voice-unused',
+        ensureBinary: () => new Promise((resolve) => { resolveBinary = resolve }),
+        spawn: (() => {
+          spawned += 1
+          throw new Error('should not spawn after stop')
+        }) as never,
+      },
+    )
+
+    session.stop()
+    resolveBinary({ path: '/tmp/magic-voice-unused/magic-voice' })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(spawned).toBe(0)
+    expect(finals).toEqual([''])
+    expect(errors).toEqual([])
+  })
+
+  test('startVoice 与 startVoiceHotkey 捕获 spawn error 事件而不触发未处理异常', async () => {
+    const makeFakeChild = () => {
+      const child = new EventEmitter() as EventEmitter & {
+        stdin: { write: () => void }
+        stdout: EventEmitter & { setEncoding: () => void }
+        stderr: EventEmitter & { setEncoding: () => void; resume: () => void }
+        kill: () => void
+      }
+      child.stdin = { write: () => {} }
+      child.stdout = Object.assign(new EventEmitter(), { setEncoding: () => {} })
+      child.stderr = Object.assign(new EventEmitter(), { setEncoding: () => {}, resume: () => {} })
+      child.kill = () => {}
+      return child
+    }
+
+    const voiceChild = makeFakeChild()
+    const errors: Array<{ code: string; message?: string }> = []
+    startVoice(
+      {
+        onFinal: () => {},
+        onError: (code, message) => errors.push({ code, message }),
+      },
+      {
+        directory: '/tmp/magic-voice-unused',
+        ensureBinary: async () => ({ path: '/nonexistent/magic-voice' }),
+        spawn: (() => voiceChild) as never,
+      },
+    )
+
+    const hotkeyChild = makeFakeChild()
+    const stopHotkey = startVoiceHotkey(
+      () => {},
+      {
+        directory: '/tmp/magic-voice-unused',
+        ensureBinary: async () => ({ path: '/nonexistent/magic-voice' }),
+        spawn: (() => hotkeyChild) as never,
+      },
+    )
+
+    await Promise.resolve()
+    await Promise.resolve()
+    voiceChild.emit('error', new Error('ENOENT'))
+    hotkeyChild.emit('error', new Error('ENOENT'))
+    stopHotkey()
+
+    expect(errors).toEqual([{ code: 'spawn', message: 'ENOENT' }])
   })
 })

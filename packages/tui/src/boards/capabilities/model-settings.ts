@@ -60,6 +60,7 @@ export function createModelSettings(ui: {
   enterLayer: () => void
   popLayer: () => void
   readonly prompt: Pick<ReturnType<typeof createPrompt>, 'open' | 'close' | 'clear' | 'note'>
+  readonly isConnected?: () => boolean
   readonly isTargetOffline?: () => boolean
   /**
    * **还没有会话时，选择留在窗口自己身上**——返回 `true` 表示已落地、不必发命令。
@@ -69,7 +70,13 @@ export function createModelSettings(ui: {
 }) {
   const { present, receipt, send, enterLayer, popLayer } = ui
 
+  const isLocalOffline = (): boolean => ui.isConnected?.() === false
+
   const offlineGuard = (action: string): boolean => {
+    if (isLocalOffline()) {
+      ui.toast?.(`Engine 未连接，无法${action}；请按 Ctrl+R 重连`, 'warn')
+      return true
+    }
     if (ui.isTargetOffline?.() !== true) return false
     ui.toast?.(`远端节点当前不在线，无法${action}；请按 Ctrl+R 重连或执行 /target 切换`, 'warn')
     return true
@@ -185,7 +192,7 @@ export function createModelSettings(ui: {
   }
 
   const requestVendorInfo = (pick: ModelRef): void => {
-    if (ui.isTargetOffline?.() === true) return
+    if (isLocalOffline() || ui.isTargetOffline?.() === true) return
     const vendor = ui.view.models.find(one => one.provider === pick.provider)?.vendor
     if (!vendorQuery && vendor !== undefined && !ui.view.vendors.some(one => one.vendor === vendor)) {
       vendorQuery = true
@@ -929,8 +936,8 @@ export function createModelSettings(ui: {
       editor = null
       editorDrafts.clear()
     },
-    /** 远端节点断线/重连时释放未确认的保存与映射锁，保留草稿以便恢复或切换后继续编辑。 */
-    onTargetOffline: () => {
+    /** 节点断线/重连或本机 Engine 断连时释放未确认的保存与映射锁，保留草稿以便恢复或切换后继续编辑。 */
+    onTargetOffline: (reason = '远端节点已离线') => {
       opening = null
       mappingSave = null
       modelsDevPending = null
@@ -939,7 +946,7 @@ export function createModelSettings(ui: {
         const held = savingEditor.draft
         savingEditor = null
         held.pending = false
-        held.note = '远端节点已离线，保存状态未确认；草稿已保留'
+        held.note = `${reason}，保存状态未确认；草稿已保留`
         if (editor === held && ui.picker !== null && ui.picker.source === 'model-editor') {
           showEditor()
         }
