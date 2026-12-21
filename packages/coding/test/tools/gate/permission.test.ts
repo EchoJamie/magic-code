@@ -43,7 +43,39 @@ describe('默认放行', () => {
     ['/bin/echo hi', '绝对路径的普通程序'],
     ['echo sudo', '把 sudo 当正文'],
     ["grep 'rm -rf' notes.txt", '把删除写法当正文'],
+    ['remove dead-code', '不存在 remove 命令，不再误拒'],
+    ['command -v rm', '只查路径不执行'],
+    ['command -V sudo', '只查路径不执行'],
+    ['command -pv rm', '组合短旗标查路径'],
+    ['env', '裸 env'],
+    ['exec >/dev/null', '仅重定向'],
   ])('%s（%s）不问、直接放行', async (cmd) => {
+    const { gate } = harness()
+    expect(await gate.decide(call(cmd), ctx, 7)).toBe('approve')
+    expect(gate.refusalOf?.(call(cmd), ctx)).toBeUndefined()
+  })
+
+  test.each([
+    ["find node_modules/.bun -path '*addon-unicode11*' -name '*.js' | head -3; find node_modules/.bun -path '*addon-unicode11*' -name '*.js' -exec grep -l 'Segmenter\\|grapheme\\|stringToChars' {} \\; | head -3", 'find -exec grep 只读查询'],
+    ['find "$od" -type f -exec sh -c \'echo "--- $1"; cat "$1"\' _ {} \\; 2>/dev/null | head -25', 'find -exec sh -c 只读查看'],
+    ['find . -maxdepth 4 -name package.json -not -path "*/node_modules/*" -exec grep -l \'"bun"\\|bun@\' {} \\; 2>/dev/null | grep -v "^./magic/" | head -15', 'find -exec grep 跨项目查询'],
+    ["find . -name '*.ts' -exec wc -l {} +", 'find -exec wc'],
+    ["find . -type f -execdir ls -lh {} +", 'find -execdir ls'],
+    ['find . -name -exec', '-name 的值恰好叫 -exec'],
+    ['find . -name "-delete"', '-name 的值恰好叫 -delete'],
+    ["cat <<'EOF' > cleanup.sh\n#!/bin/sh\nrm -rf tmp\nEOF", 'here-doc 写脚本'],
+    ["git commit -F - <<'EOF'\nrefactor: cleanup\n\nremove dead code\nEOF", 'here-doc commit'],
+    ["cat <<'EOF' > table.md\n| cmd | desc |\n| rm | delete |\nEOF", 'here-doc markdown 表格'],
+    ["cat <<'EOF' > note.txt\ndon't worry\nEOF\necho 'a; rm -rf'", 'here-doc 含撇号不翻引号'],
+    ["cat <<-EOF\n\tremove old\n\tEOF", '<<-EOF 缩进定界符'],
+    ['# old: foo; rm -rf bar\nls -la', '# 注释含分号'],
+    ["# It's a test\ngrep -E 'foo|rm|bar' file.txt", '# 注释含撇号不翻引号'],
+    ['# check foo | sudo bar\nls', '# 注释含 sudo'],
+    ['case "$cmd" in\n  add|rm|mv) echo ok ;;\nesac', 'case 模式含 |'],
+    ['[[ $op =~ add|rm ]] && echo ok', '[[ =~ ]] 正则含 |'],
+    ["printf $'don\\'t\\n' && echo 'a; rm -rf'", "ANSI-C $'...' 转义单引号"],
+    ['echo foo#bar && ls', '词中 # 不是注释'],
+  ])('历史与词法误判样本放行：%s（%s）', async (cmd) => {
     const { gate } = harness()
     expect(await gate.decide(call(cmd), ctx, 7)).toBe('approve')
     expect(gate.refusalOf?.(call(cmd), ctx)).toBeUndefined()
@@ -75,12 +107,25 @@ describe('禁止清单', () => {
     ['cd /tmp && rm -rf x', '复合命令里的一段'],
     ['/bin/rm x', '绝对路径'],
     ['sudo rm -rf /tmp/x', '隔着 sudo'],
+    ['rm>/dev/null -rf x', '紧贴重定向的 rm'],
+    ['</dev/null rm -rf x', '重定向在程序前'],
+    ['2>/dev/null rm -rf x', '带 fd 重定向在程序前'],
+    ['env -i rm -rf x', 'env 带旗标包装'],
+    ['nice -n 10 rm -rf x', 'nice 带值旗标包装'],
+    ['command -p rm -rf x', 'command -p 包装'],
+    ['sudo FOO=1 rm -rf x', 'sudo 后带环境赋值'],
+    ['find . -type f -exec rm -f {} +', 'find -exec rm'],
+    ['find . -type f -execdir unlink {} \\;', 'find -execdir unlink'],
+    ['find . -exec echo {} \\; -delete', 'find -exec 后仍带 -delete'],
+    ['sudo find . -exec rm {} +', 'sudo find -exec rm'],
+    ["cat <<'EOF'\nfoo\nEOF\nrm -rf bar", 'here-doc 结束后的 rm'],
+    ['case "$x" in del) rm -rf tmp ;; esac', 'case 分支体里的 rm'],
   ])('%s（%s）被拒，理由是不可逆', (cmd) => {
     const { gate } = harness()
     expect(gate.refusalOf?.(call(cmd), ctx)).toBe('irreversible')
   })
 
-  test.each([['su', 'su'], ['su - root', '带用户'], ['sudo su', '隔着 sudo']])('%s（%s）被拒', (cmd) => {
+  test.each([['su', 'su'], ['su - root', '带用户'], ['sudo su', '隔着 sudo'], ['</dev/null su', '重定向在 su 前']])('%s（%s）被拒', (cmd) => {
     const { gate } = harness()
     expect(gate.refusalOf?.(call(cmd), ctx)).toBe('su')
   })
@@ -96,13 +141,24 @@ describe('sudo 专用认证', () => {
   test.each([
     ['sudo ls', 'ls'],
     ['sudo -u root ls /root', 'ls'],
-    ['sudo  -nope  apt update', 'apt'],
+    ['sudo  -E  apt update', 'apt'],
+    ['sudo -uadmin ls', 'ls'],
+    ['sudo -usys ls', 'ls'],
+    ['sudo -Eu root ls', 'ls'],
+    ['sudo FOO=1 ls', 'ls'],
     ['sudo -- apt update', 'apt'],
     // shell 重定向由当前用户的 shell 执行，不改变 sudo 目标，也不碰密码通道。
     ['sudo ls > out.txt', 'ls'],
     ['sudo ls >> out.txt', 'ls'],
+    ['sudo ls &> out.txt', 'ls'],
+    ['sudo echo hi >| out.txt', 'echo'],
     ['sudo tee file < src', 'tee'],
     ['sudo < src tee file', 'tee'],
+    ['sudo 2>&1 ls /etc', 'ls'],
+    ["sudo grep '<<' /etc/hosts", 'grep'],
+    ["sudo grep '$(foo)' /etc/hosts", 'grep'],
+    ['sudo tee /tmp/x <<< "hello"', 'tee'],
+    ["sudo find . -name '*.ts' -exec grep foo {} +", 'find'],
     ['sudo ls 2>&1', 'ls'],
     ['sudo sh-not-a-shell > out.txt', 'sh-not-a-shell'],
   ])('%s 是合格的短命令', (cmd, program) => {
@@ -136,6 +192,13 @@ describe('sudo 专用认证', () => {
     ['sudo $(whoami)', '命令替换'],
     ['nice sudo ls', 'sudo 不是第一个词'],
     ['sudo -S ls', '自己写认证旗标'],
+    ['sudo -A ls', '自己写 askpass 旗标'],
+    ['sudo -Es ls', '组合短旗标含 -s'],
+    ['sudo -Ei', '组合短旗标含 -i'],
+    ['sudo -Eb ls', '组合短旗标含 -b'],
+    ['sudo -nE ls', '组合短旗标含 -n'],
+    ['sudo FOO=1 sh -c id', 'sudo 后带环境赋值套 shell'],
+    ['</dev/null sudo sh -c id', '重定向在 sudo 前套 shell'],
     ['sudo', '没有目标命令'],
   ])('%s（%s）直接拒，并给出具体缘由', (cmd, why) => {
     const { gate } = harness()
