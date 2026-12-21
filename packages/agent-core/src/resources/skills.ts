@@ -149,8 +149,9 @@ export type SkillsOptions = {
   /**
    * **用户显式配置**的补充技能目录（`skills.sources`，`~` 已由配置加载器展开）——
    * 绝对路径；既可指向「一摞技能」的目录，也可直接指向某一个技能目录。
+   * 支持传入动态读取函数，使配置热更新后下一次发现/读取立即生效。
    */
-  readonly sources?: readonly string[]
+  readonly sources?: readonly string[] | (() => readonly string[])
   /** 上限覆盖位——缺省 `DEFAULT_SKILL_LIMITS`（测试要把超限路径跑出来时用）。 */
   readonly limits?: Partial<SkillLimits> | undefined
 }
@@ -281,7 +282,8 @@ function sourceDirs(options: SkillsOptions): readonly SourceDir[] {
 
   // 用户点名的那些：**不在这里判绝对 / 相对**——判据在 `childrenOf` 那一趟（读不动就是读不动，
   // 而相对串指哪儿取决于进程在哪儿启动，`childrenOf` 报的是那一处的原文）。
-  for (const raw of options.sources ?? []) {
+  const configuredSources = typeof options.sources === 'function' ? options.sources() : (options.sources ?? [])
+  for (const raw of configuredSources) {
     dirs.push({ dir: raw, source: 'configured', origin: 'magic', named: true })
   }
 
