@@ -418,6 +418,7 @@ export function createAgentSession(input: {
   const sections = codingPlugin.promptSections()
   const service = createConversationSession({
     onInput: () => {
+      codingPlugin.cancelBackgroundWait?.()
       if (latestBackgroundView.waiting.length > 0) {
         latestBackgroundView = { ...latestBackgroundView, waiting: [] }
         sink.emit(stamper.stamp('background.state', latestBackgroundView))

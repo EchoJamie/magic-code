@@ -55,7 +55,15 @@ export function defineTool<A extends Readonly<Record<string, unknown>>>(
     readonly run: (args: A, ctx: ToolRunContext) => ToolRunResult | Promise<ToolRunResult>
   },
 ): ToolDefinition {
-  return { ...definition, run: (args, ctx) => definition.run(args as A, ctx) }
+  return Object.defineProperties({}, {
+    ...Object.getOwnPropertyDescriptors(definition),
+    run: {
+      value: (args: Readonly<Record<string, unknown>>, ctx: ToolRunContext) => definition.run(args as A, ctx),
+      enumerable: true,
+      configurable: true,
+      writable: false,
+    },
+  }) as ToolDefinition
 }
 
 export type ToolRegistry = {

@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { ExecResult, OutputDelta } from '@magic/protocol'
 import type { Sandbox } from '@magic/coding'
-import { createProcessLedger, reapOwned, startTimeOf } from '@magic/agent-core'
-import { createSandbox, createWorkspaceService, validateSudoPassword } from '@magic/coding'
+import { createProcessLedger, createToolRuntime, reapOwned, startTimeOf } from '@magic/agent-core'
+import { createCodingToolExtension, createPermissionGate, createSandbox, createWorkspaceService, defineToolsetV1, validateSudoPassword } from '@magic/coding'
 import { runCommand } from '../src/resources/exec.ts'
+import { makeFauxRecords, makeFauxSink, makeTestStamper } from './support/faux/index.ts'
 
 const roots: string[] = []
 const waitMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -174,6 +175,40 @@ describe('shell 目录追踪与 activeRoot 回落', () => {
     const res = await sandbox.exec('pwd', {})
     expect(res.ok && res.stdout.trim()).toBe(realWorktree)
     expect(sandbox.sessionCwd?.()).toBe(realWorktree)
+  })
+
+  test('经 defineExecTool() 连续执行 cd sub 与 pwd 持久化 sessionCwd，目录被删后回落 defaultRoot', async () => {
+    const root = realpathSync(freshRoot())
+    const sub = join(root, 'sub')
+    mkdirSync(sub)
+    const workspace = createWorkspaceService({ roots: [root] })
+    const sandbox = createSandbox({ workspace })
+    const sink = makeFauxSink()
+    const stamper = makeTestStamper({ session: 'exec-cd-tool' })
+    const records = makeFauxRecords()
+    const gate = createPermissionGate({ sink, stamper })
+    const runtime = createToolRuntime({
+      gate,
+      sink,
+      stamper,
+      blobs: records.blobs,
+      tools: defineToolsetV1(),
+      extension: createCodingToolExtension({ workspace, sandbox, gate, trashAvailable: false }),
+    })
+
+    const moved = await runtime.invoke({ id: 'c1', name: 'exec', args: { command: 'cd sub', description: '进入子目录' } }, {})
+    expect(moved.ok).toBe(true)
+    expect(sandbox.sessionCwd?.()).toBe(sub)
+
+    const printed = await runtime.invoke({ id: 'c2', name: 'exec', args: { command: 'pwd', description: '确认目录' } }, {})
+    expect(printed.ok).toBe(true)
+    expect(printed.output).toContain(sub)
+
+    rmSync(sub, { recursive: true, force: true })
+    const recovered = await runtime.invoke({ id: 'c3', name: 'exec', args: { command: 'pwd', description: '失效目录回落' } }, {})
+    expect(recovered.ok).toBe(true)
+    expect(recovered.output).toContain(root)
+    expect(sandbox.sessionCwd?.()).toBe(root)
   })
 })
 

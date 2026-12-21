@@ -1,8 +1,20 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { NoteState } from '@magic/protocol'
-import type { ModelGateway, ModelRequest, WorkingNotes } from '@magic/agent-core'
+import { createWorkingNotes, type ModelGateway, type ModelRequest, type WorkingNotes } from '@magic/agent-core'
 import { makeFauxRecords, makeTestStamper } from '../support/faux/index.ts'
 import { tidyWorkingMemory } from '../../src/conversation/memory-tidy.ts'
+
+const tempDirs: string[] = []
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+const fingerprintOf = (text: string): string =>
+  `1:2:3:${createHash('sha256').update(text).digest('hex')}`
 
 function makeMemoryNotes(session: string): WorkingNotes {
   const files = new Map<string, string>()
@@ -36,10 +48,10 @@ function makeMemoryNotes(session: string): WorkingNotes {
       }
     },
     async snapshot() {
-      return Object.fromEntries(files.entries())
+      return Object.fromEntries([...files.entries()].map(([path, text]) => [path, fingerprintOf(text)]))
     },
     writes() {
-      return Object.fromEntries(files.entries())
+      return Object.fromEntries([...files.entries()].map(([path, text]) => [path, fingerprintOf(text)]))
     },
     resolve() {
       return undefined
@@ -154,5 +166,68 @@ describe('/memory tidy 笔记阶段精简', () => {
     }, { requestId: 'tidy-fail' })
     expect(result.state).toBe('failed')
     expect((await notes.read({ path: 'MEMORY.md' })).page?.text).toBe('珍贵的原始笔记内容')
+  })
+
+  test('真实 createWorkingNotes 多页读取完整 MEMORY.md 正文（不读指纹、不截断）且缺省文件视为为空', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'magic-memory-tidy-'))
+    tempDirs.push(base)
+    const session = 'real-notes-s1'
+    // 刻意设置极小 pageLimit，确保多页续读覆盖完整正文。
+    const notes = createWorkingNotes(base, session, 40)
+    const original = [
+      '第一行：阶段一已完成验证',
+      '第二行：这是跨越页边界的中间线索，不能被截断',
+      '第三行：尾行约束——必须原样送达整理模型',
+    ].join('\n')
+    await notes.overwrite!('MEMORY.md', original)
+    const fingerprint = (await notes.snapshot())['MEMORY.md']!
+
+    const records = makeFauxRecords()
+    const stamper = makeTestStamper()
+    const requests: ModelRequest[] = []
+    const gateway: ModelGateway = {
+      stream(req) {
+        requests.push(req)
+        async function* ev() {
+          yield stamper.stamp('model.call.start', { model: 'test-model', provider: 'test' })
+          yield stamper.stamp('model.delta', { channel: 'text', text: '# 精简后笔记\n- 已保留尾行约束' })
+          yield stamper.stamp('model.call.end', {})
+        }
+        return {
+          events: ev(),
+          result: Promise.resolve({ complete: true, finishReason: 'stop' }),
+        }
+      },
+    }
+
+    const result = await tidyWorkingMemory({
+      records,
+      session,
+      gateway,
+      notes,
+      sink: { emit() {} },
+      stamper,
+      now: () => 2000,
+    }, { requestId: 'tidy-real-1' })
+
+    expect(result).toEqual({ requestId: 'tidy-real-1', state: 'completed', path: 'MEMORY.md' })
+    const sent = JSON.stringify(requests[0]!.messages)
+    expect(sent).toContain('阶段一已完成验证')
+    expect(sent).toContain('跨越页边界的中间线索')
+    expect(sent).toContain('尾行约束——必须原样送达整理模型')
+    expect(sent).not.toContain(fingerprint)
+    expect((await notes.read({ path: 'MEMORY.md' })).page?.text).toBe('# 精简后笔记\n- 已保留尾行约束')
+
+    const missingNotes = createWorkingNotes(base, 'real-notes-missing')
+    const missingResult = await tidyWorkingMemory({
+      records: makeFauxRecords(),
+      session: 'real-notes-missing',
+      gateway: { stream() { throw new Error('should not be called') } },
+      notes: missingNotes,
+      sink: { emit() {} },
+      stamper,
+      now: () => 2000,
+    }, { requestId: 'tidy-real-missing' })
+    expect(missingResult).toMatchObject({ requestId: 'tidy-real-missing', state: 'no-material' })
   })
 })

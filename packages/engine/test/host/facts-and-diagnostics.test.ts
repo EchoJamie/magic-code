@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { decodeNativeMessage, diagnosticsOf, settingsAction, type ClusterProjection, type ExecutorToManager, type KernelEvent } from '@magic/protocol'
 import type { EngineCodingExtension } from '@magic/agent-core'
 import {
@@ -210,7 +210,16 @@ describe('sudo 认证端口（question secret-auth 分支）', () => {
       expect(request()).toMatchObject({ t: 'question.request', question: { kind: 'secret-auth', command: 'sudo ls /root' } })
       expect(JSON.stringify(request())).not.toContain('password')
       port.answer({ t: 'question.answer', answer: { kind: 'secret-auth', requestId: request().question.requestId, secret: 'my-sudo-pass-123' } })
-      expect(await answer).toEqual({ ok: true })
+      const resolved = await answer
+      expect(resolved.ok).toBe(true)
+      if (!resolved.ok) throw new Error('expected sudo auth ok')
+      const askpassPath = resolved.env?.['SUDO_ASKPASS']
+      expect(typeof askpassPath).toBe('string')
+      expect(typeof resolved.dispose).toBe('function')
+      expect(askpassPath).not.toContain('my-sudo-pass-123')
+      expect(existsSync(askpassPath!)).toBe(true)
+      resolved.dispose!()
+      expect(existsSync(dirname(askpassPath!))).toBe(false)
     }
 
     {

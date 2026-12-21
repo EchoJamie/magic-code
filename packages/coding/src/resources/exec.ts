@@ -36,7 +36,7 @@ const POSIX_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
  *   加了只会让命令报「Command not found」，反倒把真正的失败盖住；
  * - 指了一个跑不起来的 shell ⇒ 退回 `sh`（每条命令都报「找不到可执行文件」比回落更坏）。
  */
-function resolveShell(requested: string | undefined): { readonly path: string; readonly hook: boolean } {
+export function resolveShell(requested: string | undefined): { readonly path: string; readonly hook: boolean } {
   const path = requested ?? SHELL
   // 跑不起来的 shell ⇒ 退回 `sh`（每条命令都报「找不到可执行文件」比回落更坏）
   try {
@@ -46,6 +46,20 @@ function resolveShell(requested: string | undefined): { readonly path: string; r
   }
   const base = path.split('/').pop() ?? path
   return { path, hook: POSIX_SHELLS.has(base) }
+}
+
+/** 叠加单次调用的附加环境变量；未注入基础环境时保留当前进程环境，避免丢失 PATH。 */
+export function mergeEnv(
+  base: Readonly<Record<string, string>> | undefined,
+  extra: Readonly<Record<string, string>> | undefined,
+): Readonly<Record<string, string>> | undefined {
+  if (extra === undefined) return base
+  if (base !== undefined) return { ...base, ...extra }
+  const inherited: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) inherited[key] = value
+  }
+  return { ...inherited, ...extra }
 }
 
 /**
@@ -339,7 +353,11 @@ export async function runCommand(cmd: string, options: CommandOptions): Promise<
   const seen = { stdout: '', stderr: '' }
   // **吐给回执的字节数**（不是字符数）——移交时据它判断「回执里那段是不是只带了一截」
   const emitted = { stdout: 0, stderr: 0 }
+  const handedOver = { value: false }
+  const inFlight: Uint8Array[] = []
+  let capturingInFlight = false
   const sink = (delta: OutputDelta): void => {
+    if (handedOver.value) return
     seen[delta.channel] += delta.text
     options.onOutput?.(delta)
   }
@@ -349,7 +367,6 @@ export async function runCommand(cmd: string, options: CommandOptions): Promise<
   //
   // 只在这条命令**可能走到移交**时才挂这一层：前台 exec 全程白攒一份没人读的副本很亏。
   const handover: Handover = { chunks: [], size: 0, dropped: 0, totals: { stdout: 0, stderr: 0 } }
-  const handedOver = { value: false }
   const tee: DrainTee | undefined = options.onTimeout === 'background' && options.adopt !== undefined
     ? {
         emitted: (channel, bytes) => { emitted[channel] += bytes },
@@ -357,6 +374,10 @@ export async function runCommand(cmd: string, options: CommandOptions): Promise<
           handover.totals[channel] += chunk.length
           // 移交之后没人再读这份缓冲（文件由 `current` 接着写）：别白拷
           if (handedOver.value) return
+          if (capturingInFlight) {
+            inFlight.push(chunk.slice())
+            return
+          }
           // 超了上限就**从头砍**（留最近的一段：卡住之前那几行正是要看的那几行），
           // 砍掉多少记在 `dropped` 上，prefix 里如实说一句
           while (handover.size + chunk.length > HANDOVER_BUFFER_BYTES && handover.chunks.length > 0) {
@@ -403,24 +424,38 @@ export async function runCommand(cmd: string, options: CommandOptions): Promise<
       // 落回下面按进程组收掉，绝不把一条没人认领的进程留在机器上（它还跑着，却没有 id、
       // 不在 running()、stop 够不着）。
       let adopted: AdoptedRun | { ok: false }
+      const prefix = handoverPrefix(handover)
+      // 移交快照已生成，立即释放预缓冲并在 adopt 期间缓存新到达的块，防止跨 await 丢输出。
+      handover.chunks.length = 0
+      handover.size = 0
+      capturingInFlight = true
       try {
         adopted = await options.adopt({
           command: cmd,
           cwd: options.cwd,
           proc,
           startedAt: started.startedAt ?? began,
-          prefix: handoverPrefix(handover),
+          prefix,
           outputSettled: drained.then(() => {}),
+          abortReaders: () => readers.abort(),
+          ...(options.cwdFile === undefined ? {} : { cwdFile: options.cwdFile }),
         })
       } catch (error) {
         // 抛出来（同步抛也算）＝交不出去：落回下面按进程组收掉，绝不留一条没人认领的进程
         adopted = { ok: false }
         handoverFailure = error instanceof Error ? error.message : String(error)
       }
-      if (!adopted.ok && handoverFailure === undefined) handoverFailure = 'reason' in adopted ? adopted.reason : '接管方拒绝了'
+      if (!adopted.ok) {
+        capturingInFlight = false
+        inFlight.length = 0
+        if (handoverFailure === undefined) handoverFailure = 'reason' in adopted ? adopted.reason : '接管方拒绝了'
+      }
       if (adopted.ok) {
-        // 从这里起，两条流读到的原文一路写进那个输出文件（同时照旧吐增量给屏）
+        // 先标记移交并停止向已结束的前台调用发 delta，再同步冲刷 adopt 期间缓存的块并切到 tee.current。
         handedOver.value = true
+        capturingInFlight = false
+        for (const chunk of inFlight) adopted.write(chunk)
+        inFlight.length = 0
         if (tee !== undefined) tee.current = adopted.write
         // 回执里那份只有头部：明说后面不在这一份里，别让它读成「就这么点输出」。
         // ⚠️ 比的是**字节对字节**（`totals` 是原始字节、`emitted` 是吐出去的字节）：
@@ -460,8 +495,8 @@ export async function runCommand(cmd: string, options: CommandOptions): Promise<
   } finally {
     clearTimeout(timer)
     options.signal?.removeEventListener('abort', onAbort)
-    // 钩子写下的那个文件读没读都清掉（移交后台时它可能还会被钩子重建一次，无妨）
-    if (options.cwdFile !== undefined) {
+    // 移交后台时由后台登记在进程结束收尾时删除 cwdFile。
+    if (options.cwdFile !== undefined && !handedOver.value) {
       try { rmSync(options.cwdFile, { force: true }) } catch { /* 清不掉不影响这一条的结果 */ }
     }
   }

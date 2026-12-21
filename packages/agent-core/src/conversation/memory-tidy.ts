@@ -58,6 +58,25 @@ async function formatRecentEntry(entry: Entry, records: RecordsService): Promise
   return undefined
 }
 
+async function readFullWorkingNote(
+  notes: WorkingNotes,
+  path: string,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  let state = await notes.read({ path })
+  if (state.status !== 'ready' || state.page === undefined) return ''
+  const parts = [state.page.text]
+  while (!state.page.complete && state.page.next !== undefined) {
+    signal?.throwIfAborted()
+    state = await notes.read({ path, from: state.page.next, cursor: state.page.cursor })
+    if (state.status !== 'ready' || state.page === undefined) {
+      throw new Error(`读取 ${path} 期间内容已变化，请重试`)
+    }
+    parts.push(state.page.text)
+  }
+  return parts.join('').trim()
+}
+
 /** 显式整理精简工作笔记 MEMORY.md；独立于上下文压缩，不改变 coverage。 */
 export async function tidyWorkingMemory(
   deps: MemoryTidyDeps,
@@ -71,8 +90,7 @@ export async function tidyWorkingMemory(
 
   try {
     input.signal?.throwIfAborted()
-    const snapshot = await deps.notes.snapshot()
-    const existing = (snapshot['MEMORY.md'] ?? '').trim()
+    const existing = await readFullWorkingNote(deps.notes, 'MEMORY.md', input.signal)
 
     const recent = substantiveEntries(await deps.records.readEntriesBack(deps.session, undefined, MAX_RECENT_ENTRIES))
     const blocks: string[] = []

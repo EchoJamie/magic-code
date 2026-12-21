@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { accessSync, constants, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { GitContext, ToolCall } from '@magic/protocol'
@@ -35,6 +36,12 @@ export type CodingExtensionOptions = {
   readonly executionId?: string | undefined
   readonly trashAvailable?: boolean | undefined
   readonly signal?: AbortSignal | undefined
+}
+
+function sessionBackgroundDir(baseDir: string, session: string): string {
+  const safe = session.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'session'
+  const suffix = createHash('sha256').update(session).digest('hex').slice(0, 12)
+  return join(baseDir, `${safe}-${suffix}`)
 }
 
 function commandOnPath(name: string, env: Readonly<Record<string, string>> | undefined): boolean {
@@ -153,7 +160,7 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
         (extOptions.backgroundDir === undefined
           ? undefined
           : createBackgroundRuns({
-              dir: extOptions.backgroundDir,
+              dir: sessionBackgroundDir(extOptions.backgroundDir, input.session),
               workspace: input.workspace,
               ...(env === undefined ? {} : { env }),
               ...(shell === undefined ? {} : { shell }),
@@ -255,6 +262,7 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
           ? {}
           : {
               hasBackgroundWait: () => bgSession.port.running().length > 0,
+              cancelBackgroundWait: () => bgSession.cancelWait(),
               stopBackground: (id) => bgSession.stop(id),
             }),
         close() {

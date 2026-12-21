@@ -10,9 +10,59 @@
  * 密码**不落事件、不落记录、不进模型上下文**：本模块只认识 `SudoAuth` 与链路消息。
  */
 
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { ExecutorToManager, ManagerToExecutor, SudoAuthResult } from '@magic/protocol'
 import type { SudoValidator as SudoAuth } from '@magic/agent-core'
 import type { SudoValidateFn } from '../coding-defaults.ts'
+
+const ASKPASS_TTL_MS = 60_000
+
+const quoteSh = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`
+
+/** 为单次 sudo -A 调用构造一次性 SUDO_ASKPASS 环境；密码读取一次即删除，dispose() 幂等清理目录。 */
+export function createSudoAskpass(password: string): {
+  readonly env: Readonly<Record<string, string>>
+  readonly dispose: () => void
+} {
+  let dir: string | undefined
+  try {
+    dir = mkdtempSync(join(tmpdir(), 'magic-askpass-'))
+    chmodSync(dir, 0o700)
+    const secretPath = join(dir, 'secret')
+    writeFileSync(secretPath, `${password}\n`, { mode: 0o600 })
+    chmodSync(secretPath, 0o600)
+    const scriptPath = join(dir, 'askpass.sh')
+    const quoted = quoteSh(secretPath)
+    const script = [
+      '#!/bin/sh',
+      `cat ${quoted}`,
+      'status=$?',
+      `rm -f ${quoted}`,
+      'exit "$status"',
+      '',
+    ].join('\n')
+    writeFileSync(scriptPath, script, { mode: 0o700 })
+    chmodSync(scriptPath, 0o700)
+    const createdDir = dir
+    let disposed = false
+    const dispose = (): void => {
+      if (disposed) return
+      disposed = true
+      clearTimeout(timer)
+      try { rmSync(createdDir, { recursive: true, force: true }) } catch { /* 清理失败不影响主流程 */ }
+    }
+    const timer = setTimeout(dispose, ASKPASS_TTL_MS)
+    timer.unref?.()
+    return { env: { SUDO_ASKPASS: scriptPath }, dispose }
+  } catch {
+    if (dir !== undefined) {
+      try { rmSync(dir, { recursive: true, force: true }) } catch { /* 清理失败不影响主流程 */ }
+    }
+    throw new Error('无法准备 sudo 一次性认证环境')
+  }
+}
 
 export type SudoAuthLink = {
   send(message: ExecutorToManager): boolean
@@ -71,11 +121,27 @@ export function createSudoAuth(options: {
           ...(options.env === undefined ? {} : { env: options.env }),
           ...(signal === undefined ? {} : { signal }),
         }).then(
-          (valid) => finish(valid.ok ? { ok: true } : {
-            ok: false,
-            reason: 'failed',
-            ...(valid.detail === undefined ? {} : { detail: valid.detail }),
-          }),
+          (valid) => {
+            if (done) return
+            if (!valid.ok) {
+              finish({
+                ok: false,
+                reason: 'failed',
+                ...(valid.detail === undefined ? {} : { detail: valid.detail }),
+              })
+              return
+            }
+            try {
+              const askpass = createSudoAskpass(password)
+              finish({ ok: true, env: askpass.env, dispose: askpass.dispose })
+            } catch (error) {
+              finish({
+                ok: false,
+                reason: 'failed',
+                detail: error instanceof Error ? error.message : String(error),
+              })
+            }
+          },
           (error: unknown) => finish({
             ok: false,
             reason: 'failed',

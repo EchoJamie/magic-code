@@ -222,12 +222,34 @@ function composeOutcome(result: ExecResult, cwd: string | undefined): ToolRunRes
  *
  * 没接后台能力时**不静默退回前台**——那是改了这一条调用的意思（见 `OUTPUT_BACKGROUND_UNSUPPORTED`）。
  */
-async function startBackground(cmd: string, ctx: ToolRunContext, cwd: string | undefined): Promise<ToolRunResult> {
+async function startBackground(
+  cmd: string,
+  ctx: ToolRunContext,
+  cwd: string | undefined,
+  env?: Readonly<Record<string, string>>,
+  dispose?: () => void,
+): Promise<ToolRunResult> {
   const runs = codingToolContext(ctx).background
-  if (runs === undefined) return refused(OUTPUT_BACKGROUND_UNSUPPORTED)
+  if (runs === undefined) {
+    dispose?.()
+    return refused(OUTPUT_BACKGROUND_UNSUPPORTED)
+  }
 
-  const started = await runs.start(cmd, { cwd })
-  if (!started.ok) return refused(backgroundStartFailed(started.reason))
+  let started
+  try {
+    started = await runs.start(cmd, {
+      cwd,
+      ...(env === undefined ? {} : { env }),
+      ...(dispose === undefined ? {} : { onFinish: () => dispose() }),
+    })
+  } catch (error) {
+    dispose?.()
+    throw error
+  }
+  if (!started.ok) {
+    dispose?.()
+    return refused(backgroundStartFailed(started.reason))
+  }
 
   // `ok: true`——**交出去这件事做成了**（命令后来跑成什么样是另一件事，由那一声回执说）。
   // 这里报 false 会让模型以为「没跑」，而它其实正在跑。
@@ -257,23 +279,37 @@ const DEFAULT_TIMEOUT_MS = 120_000
  *
  * 认证通过才返回 `ok`；取消与失败各说各的，**都不启动原命令**、也不自动重试。
  */
+type SudoAuthOutcome =
+  | {
+      readonly ok: true
+      readonly env?: Readonly<Record<string, string>>
+      readonly dispose?: () => void
+    }
+  | { readonly ok: false; readonly outcome: ToolRunResult }
+
 async function authenticateSudo(
   plan: SudoPlan,
   ctx: ToolRunContext,
   cwd: string | undefined,
-): Promise<ToolRunResult | 'ok'> {
+): Promise<SudoAuthOutcome> {
   const auth = codingToolContext(ctx).sudoAuth
-  if (auth === undefined) return refused(OUTPUT_SUDO_NO_CHANNEL)
+  if (auth === undefined) return { ok: false, outcome: refused(OUTPUT_SUDO_NO_CHANNEL) }
   try {
     const result = await auth.authenticate({
       command: plan.command,
       ...(cwd === undefined ? {} : { cwd }),
       ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
     })
-    if (result.ok) return 'ok'
-    return refused(result.reason === 'cancelled' ? OUTPUT_SUDO_CANCELED : sudoAuthFailedOutput(result.detail))
+    if (result.ok) {
+      return {
+        ok: true,
+        ...(result.env === undefined ? {} : { env: result.env }),
+        ...(result.dispose === undefined ? {} : { dispose: result.dispose }),
+      }
+    }
+    return { ok: false, outcome: refused(result.reason === 'cancelled' ? OUTPUT_SUDO_CANCELED : sudoAuthFailedOutput(result.detail)) }
   } catch (error) {
-    return refused(sudoAuthFailedOutput(error instanceof Error ? error.message : String(error)))
+    return { ok: false, outcome: refused(sudoAuthFailedOutput(error instanceof Error ? error.message : String(error))) }
   }
 }
 
@@ -301,23 +337,37 @@ export function defineExecTool(): ToolDefinition {
     async run(args, ctx): Promise<ToolRunResult> {
       const { sandbox, background: backgroundRuns, sudo: plan } = codingToolContext(ctx)
       const cwd = sandbox.sessionCwd?.()
+      let sudoEnv: Readonly<Record<string, string>> | undefined
+      let sudoDispose: (() => void) | undefined
       if (plan !== undefined) {
         const authenticated = await authenticateSudo(plan, ctx, cwd)
-        if (authenticated !== 'ok') return authenticated
+        if (!authenticated.ok) return authenticated.outcome
+        sudoEnv = authenticated.env
+        sudoDispose = authenticated.dispose
       }
-      const command = plan === undefined ? args.command : plan.run
+      const command = plan === undefined
+        ? args.command
+        : sudoEnv?.['SUDO_ASKPASS'] !== undefined
+          ? plan.run.replace(/^sudo -n(?=\s|$)/, 'sudo -A')
+          : plan.run
 
-      if (args.background === true) return startBackground(command, ctx, cwd)
+      if (args.background === true) return startBackground(command, ctx, cwd, sudoEnv, sudoDispose)
       const adopter = typeof backgroundRuns?.adopt === 'function' ? backgroundRuns : undefined
-      const result = await sandbox.exec(command, {
-        ...(cwd === undefined ? {} : { cwd }), timeoutMs: args.timeoutMs, maxOutputBytes: EXEC_MAX_OUTPUT_BYTES,
-        onTimeout: adopter === undefined ? 'kill' : 'background',
-        ...(adopter === undefined ? {} : { adopt: run => adopter.adopt!(run) }),
-        onOutput: ctx.onOutput, signal: ctx.signal,
-      })
-      const outcome = composeOutcome(result, cwd)
-      // **会话目录变了**才报给外壳（命令里的 `cd` 改了它）
-      return result.ok && result.cwd !== undefined ? { ...outcome, cwd: result.cwd } : outcome
+      try {
+        // 不传 cwd 给 sandbox.exec：由沙箱修复失效的 sessionCwd 并在命令结束后持久化 result.cwd。
+        const result = await sandbox.exec(command, {
+          ...(sudoEnv === undefined ? {} : { env: sudoEnv }),
+          timeoutMs: args.timeoutMs, maxOutputBytes: EXEC_MAX_OUTPUT_BYTES,
+          onTimeout: adopter === undefined ? 'kill' : 'background',
+          ...(adopter === undefined ? {} : { adopt: run => adopter.adopt!(run) }),
+          onOutput: ctx.onOutput, signal: ctx.signal,
+        })
+        const outcome = composeOutcome(result, cwd)
+        // **会话目录变了**才报给外壳（命令里的 `cd` 改了它）
+        return result.ok && result.cwd !== undefined ? { ...outcome, cwd: result.cwd } : outcome
+      } finally {
+        sudoDispose?.()
+      }
     },
   })
 }

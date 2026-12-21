@@ -144,3 +144,13 @@ test('模型停止失败之后自然结束仍须自动受理；取消等待不�
   expect(f.delivered[0]?.fact.stoppedBy).toBeUndefined()
   expect(f.responsibility()).toBe(0)
 })
+
+test('start() 保留调用方传入的 onFinish 回调且回调抛错不阻断会话收尾', async () => {
+  const f = fixture(), a = f.make('a')
+  const callerFinishes: BackgroundFinish[] = []
+  await a.port.start('one', { onFinish: (done) => { callerFinishes.push(done); throw new Error('boom') } })
+  const done = f.finish('bg-1')
+  expect(callerFinishes).toEqual([done])
+  expect(f.delivered).toHaveLength(1)
+  expect(f.responsibility()).toBe(0)
+})

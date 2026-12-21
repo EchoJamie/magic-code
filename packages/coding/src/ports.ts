@@ -47,6 +47,8 @@ export type HandoverRun = {
   readonly startedAt: number
   readonly prefix: string
   readonly outputSettled?: Promise<unknown>
+  readonly abortReaders?: () => void
+  readonly cwdFile?: string
 }
 
 export type HandoverResult =
@@ -55,6 +57,7 @@ export type HandoverResult =
 
 export type ExecOptions = {
   readonly cwd?: string
+  readonly env?: Readonly<Record<string, string>>
   readonly timeoutMs?: number | null
   readonly maxOutputBytes?: number
   readonly onTimeout?: 'kill' | 'background'
@@ -80,6 +83,7 @@ export interface Sandbox {
 export type BackgroundStartOptions = {
   readonly target?: ResolvedPath
   readonly cwd?: string
+  readonly env?: Readonly<Record<string, string>>
   readonly onFinish?: (finish: BackgroundFinish) => void
 }
 

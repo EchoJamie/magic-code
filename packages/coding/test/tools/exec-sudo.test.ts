@@ -3,8 +3,8 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { SudoAuthResult } from '@magic/protocol'
-import type { SudoAuth } from '@magic/coding'
+import type { BackgroundFinish, BackgroundStart, SudoAuthResult } from '@magic/protocol'
+import type { BackgroundRuns, SudoAuth } from '@magic/coding'
 import { execCall, makeToolDeps } from './helpers.ts'
 
 const plan = { command: 'sudo ls /root', run: 'sudo -n ls /root', program: 'ls' }
@@ -78,5 +78,77 @@ describe('exec 的 sudo 认证', () => {
 
     expect(deps.sandbox.execs).toEqual([])
     expect(outcome.output).toContain('没有接入 sudo 密码组件')
+  })
+
+  test('认证返回 SUDO_ASKPASS env 与 dispose → 改写为 sudo -A、透传 env 并在 finally 释放（含抛错路径）', async () => {
+    let disposed = 0
+    const askpassEnv = { SUDO_ASKPASS: '/tmp/magic-askpass-fake/askpass.sh' }
+    const fake = auth({ ok: true, env: askpassEnv, dispose: () => { disposed += 1 } })
+    const deps = makeToolDeps({
+      sudo: plan,
+      sudoAuth: fake.port,
+      exec: { 'sudo -A ls /root': { ok: true, exit: 0, stdout: 'root-bin\n', stderr: '' } },
+    })
+
+    const outcome = await deps.runtime.invoke(execCall('sudo ls /root'), {})
+    expect(outcome.ok).toBe(true)
+    expect(deps.sandbox.execs[0]?.cmd).toBe('sudo -A ls /root')
+    expect(deps.sandbox.execs[0]?.opts.env).toEqual(askpassEnv)
+    expect(disposed).toBe(1)
+
+    let disposedOnError = 0
+    const errFake = auth({ ok: true, env: askpassEnv, dispose: () => { disposedOnError += 1 } })
+    const errDeps = makeToolDeps({
+      sudo: plan,
+      sudoAuth: errFake.port,
+      exec: () => { throw new Error('sandbox exploded') },
+    })
+    await expect(errDeps.runtime.invoke(execCall('sudo ls /root', 'call_err'), {})).resolves.toMatchObject({ ok: false })
+    expect(disposedOnError).toBe(1)
+  })
+
+  test('后台 sudo 传入 env 与 onFinish，结束时才调用 dispose；启动失败立即 dispose', async () => {
+    let disposed = 0
+    let savedFinish: ((finish: BackgroundFinish) => void) | undefined
+    let receivedEnv: Readonly<Record<string, string>> | undefined
+    let startedCmd: string | undefined
+    const askpassEnv = { SUDO_ASKPASS: '/tmp/magic-askpass-bg/askpass.sh' }
+    const bgRuns: BackgroundRuns = {
+      async start(cmd, opts): Promise<BackgroundStart> {
+        startedCmd = cmd
+        receivedEnv = opts?.env
+        savedFinish = opts?.onFinish
+        return { ok: true, id: 'bg-sudo', outputPath: '/run/bg/bg-sudo.log' }
+      },
+      running: () => [],
+      stop: async () => ({ ok: true, note: 'stopped' }),
+    }
+    const deps = makeToolDeps({
+      sudo: plan,
+      sudoAuth: auth({ ok: true, env: askpassEnv, dispose: () => { disposed += 1 } }).port,
+      background: bgRuns,
+    })
+
+    const outcome = await deps.runtime.invoke({ id: 'c_bg', name: 'exec', args: { command: 'sudo ls /root', description: '后台 sudo', background: true } }, {})
+    expect(outcome.ok).toBe(true)
+    expect(startedCmd).toBe('sudo -A ls /root')
+    expect(receivedEnv).toEqual(askpassEnv)
+    expect(disposed).toBe(0)
+    savedFinish?.({ id: 'bg-sudo', command: 'sudo -A ls /root', outputPath: '/run/bg/bg-sudo.log', ok: true, exit: 0 })
+    expect(disposed).toBe(1)
+
+    let failedDisposed = 0
+    const failDeps = makeToolDeps({
+      sudo: plan,
+      sudoAuth: auth({ ok: true, env: askpassEnv, dispose: () => { failedDisposed += 1 } }).port,
+      background: {
+        async start() { return { ok: false, reason: 'spawn failed' } },
+        running: () => [],
+        stop: async () => ({ ok: true, note: '' }),
+      },
+    })
+    const failed = await failDeps.runtime.invoke({ id: 'c_bg_fail', name: 'exec', args: { command: 'sudo ls /root', description: '后台 sudo 失败', background: true } }, {})
+    expect(failed.ok).toBe(false)
+    expect(failedDisposed).toBe(1)
   })
 })

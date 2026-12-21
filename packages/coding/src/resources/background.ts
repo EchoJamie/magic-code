@@ -39,7 +39,7 @@ import { assertIdentity } from './workspace.ts'
  * `onFinish` 只由 `proc.exited` 触发，而那件事只发生在进程**真退出**时。
  */
 
-import { closeSync, mkdirSync, openSync, realpathSync, writeSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, realpathSync, rmSync, writeSync } from 'node:fs'
 import { join, resolve as resolvePath } from 'node:path'
 import type {
   BackgroundFinish,
@@ -53,9 +53,7 @@ import type {
   HandoverRun,
   WorkspaceService,
 } from '../ports.ts'
-
-/** 跑命令的宿主 shell——与 `exec.ts` 同一句（`-c` 取一条命令行）。 */
-const SHELL = 'sh'
+import { mergeEnv, resolveShell } from './exec.ts'
 
 /**
  * 运行目录的权限——`0700`（与引擎运行目录同法：**本机 socket 限该用户访问**靠的是
@@ -127,10 +125,33 @@ type Run = {
   fd?: number
   /** 两条输出流读干了（移交那一条才有）——关文件与通报都排在它之后。 */
   readonly outputSettled?: Promise<unknown>
+  /** 移交那一条的流读中止口——宽限超时后解除卡住的 drain()。 */
+  readonly abortReaders?: () => void
+  /** 移交过来的 shell 目录钩子文件——收尾时删除，避免泄漏临时文件。 */
+  readonly cwdFile?: string
+  /** settle() -> closing() -> onFinish 全部完成后的屏障，供 stop() 等待。 */
+  readonly settled: Promise<void>
+  readonly markSettled: () => void
 }
 
 /** 收尾最多等「流读干」这么久（见 `settle`）——命令已退，这一刻之后不会再有它自己的输出。 */
 const SETTLE_DRAIN_GRACE_MS = 1000
+const SETTLE_WAIT_CAP_MS = SETTLE_DRAIN_GRACE_MS + 500
+
+async function awaitSettled(settled: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      settled,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SETTLE_WAIT_CAP_MS)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 /** 移交的入参——契约的 `HandoverRun` ＋ 结束时那一声通知（由装配那一侧补上）。 */
 export type AdoptRequest = HandoverRun & { readonly onFinish?: (finish: BackgroundFinish) => void }
@@ -176,6 +197,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
    * 甩给调用方，那才是真的把「谁负责」弄丢了）。如实吞下并让它只影响这一次通报。
    */
   const settle = (run: Run, exit: number | null): void => {
+    if (run.done) return
     run.done = true
     live.delete(run.id)
     finished.set(run.id, true)
@@ -195,19 +217,25 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
       if (closed) return
       closed = true
       if (run.fd !== undefined) { closeQuietly(run.fd); run.fd = undefined }
-      if (run.onFinish === undefined) return
-      try {
-        run.onFinish({
-          id: run.id,
-          command: run.command,
-          outputPath: run.outputPath,
-          ok: exit === 0 && !run.stopping,
-          exit,
-          ...(run.stopping ? { stopped: true as const } : {}),
-        })
-      } catch {
-        // 通报那一侧的岔子（会话已经不在 / 屏已经关了一类）——收尾这一跳照旧走完
+      if (run.cwdFile !== undefined) {
+        try { rmSync(run.cwdFile, { force: true }) } catch { /* 清理失败不影响终态 */ }
       }
+      const stopped = run.stopping
+      if (run.onFinish !== undefined) {
+        try {
+          run.onFinish({
+            id: run.id,
+            command: run.command,
+            outputPath: run.outputPath,
+            ok: exit === 0 && !stopped,
+            exit,
+            ...(stopped ? { stopped: true as const } : {}),
+          })
+        } catch {
+          // 通报那一侧的岔子（会话已经不在 / 屏已经关了一类）——收尾这一跳照旧走完
+        }
+      }
+      run.markSettled()
     }
     if (run.outputSettled === undefined) { closing(); return }
     // 读那一侧出岔子也算「没有更多了」：不能因此永远不关文件、不报结束
@@ -217,7 +245,11 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
     // 一秒之后还没读干，那就是「没有这一条进程的话可等了」，照旧收尾。
     let linger: ReturnType<typeof setTimeout> | undefined
     const stopWaiting = () => { if (linger !== undefined) clearTimeout(linger) }
-    linger = setTimeout(() => { stopWaiting(); closing() }, SETTLE_DRAIN_GRACE_MS)
+    linger = setTimeout(() => {
+      stopWaiting()
+      run.abortReaders?.()
+      closing()
+    }, SETTLE_DRAIN_GRACE_MS)
     // 这一秒是兜底，不是活儿：别为它把事件循环多留一会儿（测试与退出都受影响）
     linger.unref?.()
     void run.outputSettled.then(
@@ -256,9 +288,10 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
       let startedAt: number
       let commandExited: Promise<number | null>
       let proc: Bun.Subprocess<'pipe', number, number>
+      const shell = resolveShell(options.shell)
       try {
-        const started = await spawnOwned([options.shell ?? SHELL, '-c', cmd], {
-          cwd, env: options.env, signal: options.signal, ledger: options.ledger,
+        const started = await spawnOwned([shell.path, '-c', cmd], {
+          cwd, env: mergeEnv(options.env, opts?.env), signal: options.signal, ledger: options.ledger,
           stdout: fd, stderr: fd, kind: 'background',
           what: `exec(bg):${cmd.split('\n', 1)[0]?.trim().slice(0, LEDGER_WHAT_CHARS) ?? ''}`,
         })
@@ -275,6 +308,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
       closeQuietly(fd)
 
       const pgid = proc.pid
+      const settlement = Promise.withResolvers<void>()
       const run: Run = {
         id,
         command: cmd,
@@ -288,6 +322,8 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
         stopping: false,
         at: Date.now(),
         onFinish: opts?.onFinish,
+        settled: settlement.promise,
+        markSettled: settlement.resolve,
       }
       live.set(id, run)
 
@@ -329,6 +365,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
         return { ok: false, reason: `写不了输出文件（${outputPath}）：${reasonOf(error)}` }
       }
 
+      const settlement = Promise.withResolvers<void>()
       const run: Run = {
         id,
         command: request.command,
@@ -343,6 +380,10 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
         onFinish: request.onFinish,
         fd,
         outputSettled: request.outputSettled,
+        ...(request.abortReaders === undefined ? {} : { abortReaders: request.abortReaders }),
+        ...(request.cwdFile === undefined ? {} : { cwdFile: request.cwdFile }),
+        settled: settlement.promise,
+        markSettled: settlement.resolve,
       }
       live.set(id, run)
 
@@ -397,7 +438,12 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
       // 标一声：接下来那个退出**不是它自己跑完的**——回执要据实分说（见 `settle`）
       run.stopping = true
       delete run.failure
-      const failed = (reason: string): BackgroundStop => { run.failure = reason; return { ok: false, reason } }
+      // 停止未确认或超时时复位 stopping，避免后续自然 exit 0 被误报为 stopped: true。
+      const failed = (reason: string): BackgroundStop => {
+        run.stopping = false
+        run.failure = reason
+        return { ok: false, reason }
+      }
 
       // **按组收**，按进程组收尾（有界等待 → TERM → 等 → KILL → 等），且**先核对身份**
       // ——号会被系统回收再分配，核对不上就一个信号都不发
@@ -423,9 +469,11 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
         // 组本来就没了＝它自己跑完的：把那个标记撤回——**那一声回执不该说成「停的」**
         // （收尾这一跳与 `settle` 谁先谁后不定，撤了才不会有那一线的误报）
         run.stopping = false
+        await awaitSettled(run.settled)
         return { ok: true, already: true, note: `${id} 本来就结束了——这一下没有动它` }
       }
 
+      await awaitSettled(run.settled)
       return { ok: true, note: `已停掉 ${id}（连它起的孙进程一并收了）` }
     },
   }

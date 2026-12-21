@@ -3,13 +3,15 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { BackgroundFinish, BackgroundStart } from '@magic/protocol'
+import type { BackgroundFinish, BackgroundStart, OutputDelta } from '@magic/protocol'
 import type { BackgroundRuns } from '@magic/coding'
 import { createProcessLedger } from '@magic/agent-core'
-import { createBackgroundRuns, createSandbox, createWorkspaceService } from '@magic/coding'
+import { createBackgroundRuns, createCodingExtension, createSandbox, createWorkspaceService } from '@magic/coding'
+import { runCommand } from '../src/resources/exec.ts'
+import { makeFauxSink, makeTestStamper } from './support/faux/index.ts'
 
 const lands: string[] = []
 const waitMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -320,5 +322,142 @@ describe('BackgroundRegistry 发起、结束、停止、读面与组存活', () 
     } finally {
       await runs.stop(started.id)
     }
+  })
+
+  test('shell 不存在时回落 sh，匹配 exec.ts；stop 失败时复位 stopping，后续自然 exit 0 不误报 stopped', async () => {
+    const land = freshLand()
+    const workspace = createWorkspaceService({ roots: [land.workspace] })
+    const runs = createBackgroundRuns({ dir: land.outputDir, workspace, shell: '/no-such-shell-magic' })
+    const finishes: BackgroundFinish[] = []
+
+    const started = startedOf(await runs.start('echo fallback-ok', { onFinish: (f) => finishes.push(f) }))
+    await until(() => finishes.length === 1)
+    expect(readFileSync(started.outputPath, 'utf8').trim()).toBe('fallback-ok')
+    expect(finishes[0]).toMatchObject({ ok: true, exit: 0 })
+
+    // 模拟 stop() 无法确认退出（2s 超时返回 ok: false），之后进程自然 exit 0。
+    const deferred = Promise.withResolvers<number>()
+    const adoptedFinishes: BackgroundFinish[] = []
+    const adopted = await runs.adopt({
+      command: 'natural-after-failed-stop',
+      cwd: land.workspace,
+      proc: { pid: 999999, exited: deferred.promise },
+      startedAt: 1,
+      prefix: '',
+      onFinish: (f) => adoptedFinishes.push(f),
+    })
+    if (!adopted.ok) throw new Error('期望接管成功')
+
+    const stopped = await runs.stop(adopted.id)
+    expect(stopped.ok).toBe(false)
+    deferred.resolve(0)
+    await until(() => adoptedFinishes.length === 1)
+    expect(adoptedFinishes[0]?.ok).toBe(true)
+    expect(adoptedFinishes[0]?.exit).toBe(0)
+    expect(adoptedFinishes[0]?.stopped).toBeUndefined()
+  })
+
+  test('移交后停发前台 onOutput delta、adopt 期间不丢块、宽限超时中止读者并清理 cwdFile', async () => {
+    const land = freshLand()
+    const workspace = createWorkspaceService({ roots: [land.workspace] })
+    const runs = createBackgroundRuns({ dir: land.outputDir, workspace })
+    const cwdFile = join(land.root, 'handover-cwd')
+    writeFileSync(cwdFile, land.workspace)
+    let readerAborted = false
+    const deltas: OutputDelta[] = []
+    let handedOverAtCount: number | undefined
+    const finishes: BackgroundFinish[] = []
+
+    const result = await runCommand(
+      'printf BEFORE; sleep 0.12; printf DURING; sleep 0.2; printf AFTER',
+      {
+        cwd: land.workspace,
+        cwdFile,
+        timeoutMs: 80,
+        maxOutputBytes: 64 * 1024,
+        onTimeout: 'background',
+        onOutput: (delta) => deltas.push(delta),
+        adopt: async (run) => {
+          // 刻意延迟 adopt，验证 DURING 输出不因跨 await 而丢失。
+          await waitMs(120)
+          expect(existsSync(cwdFile)).toBe(true)
+          const res = await runs.adopt({
+            ...run,
+            abortReaders: () => {
+              readerAborted = true
+              run.abortReaders?.()
+            },
+            onFinish: (f) => finishes.push(f),
+          })
+          return res
+        },
+      },
+    )
+    handedOverAtCount = deltas.length
+    if (result.ok || result.reason !== 'timeout' || !('background' in result) || !result.background) {
+      throw new Error('应当超时转后台')
+    }
+    await until(() => finishes.length === 1, 4000)
+    expect(deltas.length).toBe(handedOverAtCount)
+    expect(existsSync(cwdFile)).toBe(false)
+    const log = readFileSync(result.background.outputPath, 'utf8')
+    expect(log).toBe('BEFOREDURINGAFTER')
+
+    // 孤儿孙进程攥管道超过 SETTLE_DRAIN_GRACE_MS 时应触发 abortReaders 并删除 cwdFile。
+    const cwdFile2 = join(land.root, 'handover-cwd-orphan')
+    writeFileSync(cwdFile2, land.workspace)
+    const orphanFinishes: BackgroundFinish[] = []
+    const r2 = await runCommand(
+      'python3 -c "import subprocess;subprocess.Popen([\'sleep\',\'2\'],start_new_session=True)"; printf ORPHAN; sleep 0.2',
+      {
+        cwd: land.workspace,
+        cwdFile: cwdFile2,
+        timeoutMs: 80,
+        maxOutputBytes: 64 * 1024,
+        onTimeout: 'background',
+        adopt: (run) => runs.adopt({
+          ...run,
+          abortReaders: () => {
+            readerAborted = true
+            run.abortReaders?.()
+          },
+          onFinish: (f) => orphanFinishes.push(f),
+        }),
+      },
+    )
+    if (r2.ok || r2.reason !== 'timeout' || !('background' in r2) || !r2.background) {
+      throw new Error('应当超时转后台')
+    }
+    await until(() => orphanFinishes.length === 1, 4000)
+    expect(readerAborted).toBe(true)
+    expect(existsSync(cwdFile2)).toBe(false)
+    await runs.stop(r2.background.id)
+  })
+
+  test('createCodingExtension 为不同会话（含清洗后同名 a/b 与 a_b）隔离 backgroundDir', async () => {
+    const land = freshLand()
+    const workspace = createWorkspaceService({ roots: [land.workspace] })
+    const sink = makeFauxSink()
+    const stamper = makeTestStamper({ session: 'bg-iso' })
+    const ext = createCodingExtension({ backgroundDir: land.outputDir })
+    const a = ext.createSession({ session: 'a/b', workspace, sink, stamper, enableBackground: true })
+    const b = ext.createSession({ session: 'a_b', workspace, sink, stamper, enableBackground: true })
+    const bgTool = a.tools.find((t) => t.spec.name === 'background')!
+    const aCtx = (await a.toolExtension.prepare?.({ call: { id: 'a1', name: 'background', args: { action: 'list' } }, definition: bgTool, callRef: 1, opts: {} }))?.context
+    const bCtx = (await b.toolExtension.prepare?.({ call: { id: 'b1', name: 'background', args: { action: 'list' } }, definition: bgTool, callRef: 2, opts: {} }))?.context
+    const aRuns = aCtx?.['coding.background'] as BackgroundRuns
+    const bRuns = bCtx?.['coding.background'] as BackgroundRuns
+    const doneA: BackgroundFinish[] = []
+    const doneB: BackgroundFinish[] = []
+    const sa = startedOf(await aRuns.start('printf session-a', { cwd: land.workspace, onFinish: (f) => doneA.push(f) }))
+    const sb = startedOf(await bRuns.start('printf session-b', { cwd: land.workspace, onFinish: (f) => doneB.push(f) }))
+    await until(() => doneA.length === 1 && doneB.length === 1)
+    expect(sa.outputPath).not.toBe(sb.outputPath)
+    expect(sa.outputPath.startsWith(`${land.outputDir}/`)).toBe(true)
+    expect(sb.outputPath.startsWith(`${land.outputDir}/`)).toBe(true)
+    expect(readFileSync(sa.outputPath, 'utf8')).toBe('session-a')
+    expect(readFileSync(sb.outputPath, 'utf8')).toBe('session-b')
+    await a.close?.()
+    await b.close?.()
   })
 })

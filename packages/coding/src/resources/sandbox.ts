@@ -25,7 +25,7 @@ import type {
   Sandbox,
   WorkspaceService,
 } from '../ports.ts'
-import { DEFAULT_MAX_OUTPUT_BYTES, runCommand } from './exec.ts'
+import { DEFAULT_MAX_OUTPUT_BYTES, mergeEnv, runCommand } from './exec.ts'
 import { DEFAULT_MAX_READ_BYTES, listDir, openTarget, readOpened, readText, writeInto, writeOpened } from './files.ts'
 import { matchIn } from './match.ts'
 import { assertIdentity, inspectTarget, isInside, resolveTarget } from './workspace.ts'
@@ -169,7 +169,7 @@ export function createSandbox(options: SandboxOptions): Sandbox {
           }
           const oldCwd = previousCwd
           const result = await runCommand(cmd, {
-            env: options.env,
+            env: mergeEnv(options.env, opts.env),
             shell: options.shell,
             cwd,
             oldCwd,

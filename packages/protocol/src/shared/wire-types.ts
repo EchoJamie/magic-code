@@ -24,7 +24,11 @@ export type SudoPlan = {
 }
 
 export type SudoAuthResult =
-  | { readonly ok: true }
+  | {
+      readonly ok: true
+      readonly env?: Readonly<Record<string, string>>
+      readonly dispose?: () => void
+    }
   | {
       readonly ok: false
       readonly reason: 'cancelled' | 'failed'

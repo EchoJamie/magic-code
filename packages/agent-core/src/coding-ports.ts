@@ -94,6 +94,7 @@ export interface CodingSessionPlugin {
   readonly formatRules: (base: string, load: RulesLoad) => string
   readonly tailBlocks: readonly (() => string | undefined)[]
   readonly hasBackgroundWait?: () => boolean
+  readonly cancelBackgroundWait?: () => void
   readonly stopBackground?: (id: string) => Promise<BackgroundStop>
   readonly setActiveRoot?: (root: string | null) => void
   readonly close?: () => Promise<void> | void

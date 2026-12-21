@@ -143,4 +143,45 @@ describe('createCodingExtension —— 向 agent-core / engine 注入编程能�
     await plugin.close?.()
     await roPlugin.close?.()
   })
+
+  test('cancelBackgroundWait 清理内部 waiting 状态并通知视图更新', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'magic-coding-ext-iso-'))
+    dirs.push(root)
+    const sink = makeFauxSink()
+    const stamper = makeTestStamper({ session: 'iso' })
+    const workspace = createCodingExtension().workspace.create({ roots: [root] })
+
+    const fakeRuns = {
+      async start() { return { ok: true as const, id: 'bg-1', outputPath: '/virtual/bg-1.log' } },
+      async adopt() { return { ok: false as const, reason: 'unused' } },
+      running: () => [],
+      stop: async () => ({ ok: true as const, note: 'ok' }),
+    }
+    const views: { waiting: readonly string[] }[] = []
+    const extFake = createCodingExtension({ backgroundRuns: fakeRuns })
+    const p1 = extFake.createSession({
+      session: 's-wait',
+      workspace,
+      sink,
+      stamper,
+      enableBackground: true,
+      backgroundStateChanged: (view) => views.push({ waiting: view.waiting }),
+    })
+    const bgTool = p1.tools.find((t) => t.spec.name === 'background')!
+    const execTool = p1.tools.find((t) => t.spec.name === 'exec')!
+    await execTool.run({ command: 'sleep 10', description: '启动', background: true, timeoutMs: null }, {
+      signal: undefined,
+      onOutput: undefined,
+      extensions: { 'coding.sandbox': { sessionCwd: () => root, exec: async () => { throw new Error('unused') }, read: async () => { throw new Error('unused') }, write: async () => {}, list: async () => [], match: async () => [] }, ...((await p1.toolExtension.prepare?.({ call: { id: '1', name: 'exec', args: { command: 'sleep 10', description: '启动', background: true } }, definition: execTool, callRef: 1, opts: {} }))?.context ?? {}) },
+    })
+    await bgTool.run({ action: 'wait', ids: ['bg-1'] }, {
+      signal: undefined,
+      onOutput: undefined,
+      extensions: { ...((await p1.toolExtension.prepare?.({ call: { id: '2', name: 'background', args: { action: 'wait', ids: ['bg-1'] } }, definition: bgTool, callRef: 2, opts: {} }))?.context ?? {}) },
+    })
+    expect(views.at(-1)?.waiting).toEqual(['s-wait'])
+    p1.cancelBackgroundWait?.()
+    expect(views.at(-1)?.waiting).toEqual([])
+    await p1.close?.()
+  })
 })

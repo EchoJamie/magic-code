@@ -66,8 +66,10 @@ export function createBackgroundSession(input: {
       const release = input.begin()
       let ready = false
       let early: BackgroundFinish | undefined
+      const callerFinish = opts?.onFinish
       try {
         const result = await input.runs.start(command, { ...opts, onFinish(done) {
+          if (callerFinish !== undefined) { try { callerFinish(done) } catch { /* 调用方自己的岔子 */ } }
           if (!ready) early = done
           else finish(done, release)
         } })
