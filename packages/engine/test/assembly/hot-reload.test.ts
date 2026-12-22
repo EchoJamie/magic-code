@@ -722,4 +722,53 @@ describe('Assembly 配置热加载（rules/skills 动态源与 MCP 增量同步�
       store.close()
     }
   })
+
+  test('refreshSettings 等待 skills.catalog 期间发生 assembly.close() 时安全收尾，不触发 chain.stamper 空引用异常', async () => {
+    const root = tempDir('magic-hot-close-race-')
+    scraps.push(root)
+    const magic = magicAt(root)
+    const workspace = join(root, 'ws')
+    const skillsA = join(root, 'skills-a')
+    const skillsB = join(root, 'skills-b')
+    mkdirSync(magic.base, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(join(skillsA, 'skill-a'), { recursive: true })
+    mkdirSync(join(skillsB, 'skill-b'), { recursive: true })
+    writeFileSync(join(skillsA, 'skill-a/SKILL.md'), '---\nname: skill-a\ndescription: A\n---\nbody A\n')
+    writeFileSync(join(skillsB, 'skill-b/SKILL.md'), '---\nname: skill-b\ndescription: B\n---\nbody B\n')
+
+    const configPath = writeConfig(
+      magic.base,
+      validConfig({
+        dataDir: magic.base,
+        skills: { sources: [skillsA] },
+      }),
+    )
+
+    const assembly = assemble({
+      cwd: workspace,
+      magic,
+      config: loadConfig({ path: configPath, magic }),
+      modelGateway: (stamper) => createFauxGateway({ stamper, turns: [{ text: 'ok' }] }),
+    })
+    await assembly.ready()
+    const shell = attachShell(assembly.shell)
+    try {
+      await shell.submit('首轮激活会话')
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          skills: { sources: [skillsB] },
+        }),
+      )
+      const refreshing = assembly.refreshSettings()
+      // 在异步 skillCatalogOf() / mcp.sync() 尚未落定时同步关闭装配（chain = undefined）
+      assembly.close()
+      await expect(refreshing).resolves.toBeUndefined()
+    } finally {
+      shell.dispose()
+      await assembly.shutdown()
+    }
+  })
 })

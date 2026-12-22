@@ -13,6 +13,7 @@ import type { ExecutorToManager, KernelEvent, ManagerToExecutor, NativeResponse 
 import { attachShell, createFauxGateway, type FauxTurn } from '@magic/faux'
 import {
   assemble,
+  configStamp,
   linkOf,
   loadConfig,
   runExecutor,
@@ -1478,4 +1479,237 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
       }
     }
   }, 25_000)
+
+  test('Manager 活执行者 settings.sync 延迟完成时，native.projection.configuration.stamp 待同步落定后再推进，保证 native.runtime.read 读到最新 MCP 且连续修改不阻塞', async () => {
+    const root = scrapDir()
+    const magic = magicAt(root)
+    const workspace = join(root, 'ws')
+    mkdirSync(magic.base, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+    const configPath = writeConfig(
+      magic.base,
+      validConfig({
+        dataDir: magic.base,
+        mcp: { servers: { alpha: { url: 'https://mcp.stamp.test/alpha' } } },
+      }),
+    )
+    const stamp1 = configStamp(configPath)
+
+    type PendingSync = {
+      readonly request: string
+      readonly reply: (servers: readonly { readonly server: string; readonly transport: 'http'; readonly state: { readonly status: 'available' }; readonly tools: readonly string[]; readonly rejected: readonly [] }[]) => void
+    }
+    let currentServers: readonly { readonly server: string; readonly transport: 'http'; readonly state: { readonly status: 'available' }; readonly tools: readonly string[]; readonly rejected: readonly [] }[] = [
+      { server: 'alpha', transport: 'http', state: { status: 'available' }, tools: ['echo_a'], rejected: [] },
+    ]
+    const pendingSyncs: PendingSync[] = []
+    let activeExec: {
+      readonly req: ExecutorSpawn
+      readonly agentLink: ReturnType<typeof localLinks<ExecutorToManager, ManagerToExecutor>>[1]
+      readonly exit: (reason: string) => void
+    } | undefined
+
+    const launcher: ExecutorLauncher = {
+      spawn(request: ExecutorSpawn): ExecutorSpawned {
+        const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
+        let onExitListener: ((reason: string) => void) | undefined
+        let exited = false
+        const exit = (reason: string) => {
+          if (exited) return
+          exited = true
+          agentLink.close()
+          onExitListener?.(reason)
+        }
+        activeExec = { req: request, agentLink, exit }
+        agentLink.onMessage((msg) => {
+          if (msg.t === 'snapshot') {
+            agentLink.send({ t: 'snapshot', seq: msg.seq, snapshot: { watermark: 0, turnOpen: false, tools: [] } })
+            return
+          }
+          if (msg.t === 'cmd' && msg.cmd.type === 'session.open') {
+            agentLink.send({ t: 'bound', session: msg.cmd.session })
+            return
+          }
+          if (msg.t === 'settings.inspect' || msg.t === 'diagnostics.sync') {
+            agentLink.send({ t: 'settings.synced', request: msg.request, mcp: currentServers })
+            return
+          }
+          if (msg.t === 'settings.sync') {
+            pendingSyncs.push({
+              request: msg.request,
+              reply(nextServers) {
+                currentServers = nextServers
+                agentLink.send({ t: 'settings.synced', request: msg.request, mcp: currentServers })
+              },
+            })
+            return
+          }
+          if (msg.t === 'bye') exit('收尾')
+        })
+        return {
+          link,
+          onExit(listener) {
+            onExitListener = listener
+            if (exited) listener('已退出')
+          },
+          cancel: () => exit('取消'),
+        }
+      },
+    }
+
+    const started = await startManager({
+      paths: runPathsOf(magic, tmpdir()),
+      magic,
+      launch: launcher,
+      stopGraceMs: 300,
+      stopKillMs: 300,
+    })
+    if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
+    const manager = started.manager
+
+    const nativeLink = linkOf<NativeResponse>(
+      (await Bun.connect({ unix: manager.socketPath, socket: socketHandlers() })) as never,
+    )
+    const nativeMessages: NativeResponse[] = []
+    nativeLink.onMessage((msg) => nativeMessages.push(msg))
+
+    const client = await connectManager(manager.socketPath, {
+      cwd: workspace,
+      expectedIdentity: manager.identity,
+      environment: process.env,
+    })
+    if (!client) throw new Error('客户端连接失败')
+
+    const readRuntime = async () => {
+      const reqId = crypto.randomUUID()
+      nativeLink.send({ t: 'native.runtime.read', request: reqId })
+      return waitUntil(
+        () =>
+          nativeMessages.find(
+            (m): m is Extract<NativeResponse, { t: 'native.runtime.result' }> =>
+              m.t === 'native.runtime.result' && m.request === reqId,
+          ),
+        'native runtime read result',
+      )
+    }
+
+    try {
+      nativeLink.send({
+        t: 'hello',
+        role: 'observer',
+        protocol: manager.identity.protocol,
+        version: manager.identity.version,
+        source: manager.identity.source,
+        base: manager.identity.base,
+      })
+      await waitUntil(() => nativeMessages.some((m) => m.t === 'native.welcome'), 'native welcome')
+      await waitUntil(
+        () => nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp1),
+        'initial native projection stamp1',
+      )
+
+      // 绑定真实会话使执行者进入 ready 并在 native.runtime.read 中可见
+      client.send({ type: 'input.submit', text: '建立活会话' })
+      await waitUntil(() => activeExec !== undefined, 'executor spawned')
+      const exec = activeExec!
+      exec.agentLink.send({ t: 'assembled', session: exec.req.session ?? 'live-session-1', workspace: [workspace] })
+      exec.agentLink.send({
+        t: 'ev',
+        event: { id: 0, turn: null, at: Date.now(), session: exec.req.session ?? 'live-session-1', kind: 'mcp.catalog', data: { servers: currentServers } },
+      })
+      exec.agentLink.send({ t: 'ready' })
+      // 若预热件先发车再绑定，确保该执行者拥有会话号以便 runtime.read 投影它
+      await waitUntil(async () => ((await readRuntime()).mcp?.length ?? 0) >= 1, 'live session visible in runtime.read')
+
+      // ① 修改 config.json 为 beta（新 stamp2）：settings.sync 挂起期间，configuration.stamp 必须保持 stamp1，不提前推进
+      nativeMessages.length = 0
+      writeFileSync(
+        configPath,
+        JSON.stringify(
+          validConfig({
+            dataDir: magic.base,
+            mcp: { servers: { beta: { url: 'https://mcp.stamp.test/beta' } } },
+          }),
+        ),
+      )
+      const stamp2 = configStamp(configPath)
+      expect(stamp2).not.toBe(stamp1)
+      await waitUntil(() => pendingSyncs.length >= 1, 'settings.sync #1 received')
+      await new Promise((r) => setTimeout(r, 80))
+      expect(
+        nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp2),
+      ).toBe(false)
+
+      // 放行 settings.sync #1：configuration.stamp 此时推进到 stamp2，随后模拟 AppModel 响应 stamp 变化调用 native.runtime.read
+      pendingSyncs[0]!.reply([
+        { server: 'beta', transport: 'http', state: { status: 'available' }, tools: ['echo_b'], rejected: [] },
+      ])
+      await waitUntil(
+        () => nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp2),
+        'native projection advances to stamp2 after settings.sync completes',
+      )
+      const rtAfterBeta = await readRuntime()
+      expect(
+        rtAfterBeta.mcp?.some((entry) =>
+          entry.servers.map((s) => (s as { readonly server?: string }).server).join(',') === 'beta',
+        ),
+      ).toBe(true)
+
+      // ② 连续两次修改（gamma -> delta）期间：watchConfig 不被前一次挂起的 settings.sync 阻塞，且旧 seq 完成不误推过期 stamp
+      nativeMessages.length = 0
+      writeFileSync(
+        configPath,
+        JSON.stringify(
+          validConfig({
+            dataDir: magic.base,
+            mcp: { servers: { gamma: { url: 'https://mcp.stamp.test/gamma' } } },
+          }),
+        ),
+      )
+      const stamp3 = configStamp(configPath)
+      await waitUntil(() => pendingSyncs.length >= 2, 'settings.sync #2 (gamma) received')
+
+      // 在 sync #2 尚未完成时立刻写入 delta（stamp4）：watchConfig 立即送出 sync #3
+      writeFileSync(
+        configPath,
+        JSON.stringify(
+          validConfig({
+            dataDir: magic.base,
+            mcp: { servers: { delta: { url: 'https://mcp.stamp.test/delta' } } },
+          }),
+        ),
+      )
+      const stamp4 = configStamp(configPath)
+      await waitUntil(() => pendingSyncs.length >= 3, 'settings.sync #3 (delta) delivered without blocking on sync #2')
+
+      // 先放行过期的 sync #2：不得把 configuration.stamp 推成过期的 stamp3
+      pendingSyncs[1]!.reply([
+        { server: 'gamma', transport: 'http', state: { status: 'available' }, tools: ['echo_g'], rejected: [] },
+      ])
+      await new Promise((r) => setTimeout(r, 80))
+      expect(
+        nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp3),
+      ).toBe(false)
+
+      // 再放行最新的 sync #3：configuration.stamp 推进到 stamp4，runtime.read 读到 delta
+      pendingSyncs[2]!.reply([
+        { server: 'delta', transport: 'http', state: { status: 'available' }, tools: ['echo_d'], rejected: [] },
+      ])
+      await waitUntil(
+        () => nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp4),
+        'native projection advances to stamp4 after latest sync completes',
+      )
+      const rtAfterDelta = await readRuntime()
+      expect(
+        rtAfterDelta.mcp?.some((entry) =>
+          entry.servers.map((s) => (s as { readonly server?: string }).server).join(',') === 'delta',
+        ),
+      ).toBe(true)
+    } finally {
+      nativeLink.close()
+      client.close()
+      manager.stop('stamp 延后推进测试收尾')
+      await manager.waitUntilExit()
+    }
+  }, 20_000)
 })

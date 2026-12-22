@@ -648,9 +648,13 @@ export function assemble(options: AssembleOptions): Assembly {
     }
     const nextMcp = savedAgent?.readonly === true ? {} : (latest.config.mcp?.servers ?? {})
     await mcp.sync(nextMcp)
+    if (lifetime.signal.aborted) return
     emitMcpCatalogIfChanged()
     if (skillsSourcesChanged && chain !== undefined) {
-      sink.emit(chain.stamper.stamp('skills.catalog', await skillCatalogOf()))
+      const catalog = await skillCatalogOf()
+      if (!lifetime.signal.aborted && chain !== undefined) {
+        sink.emit(chain.stamper.stamp('skills.catalog', catalog))
+      }
     }
   }
 

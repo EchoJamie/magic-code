@@ -1493,11 +1493,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     diagnosticLog.setLevel(diagnostics.logLevel)
     applyLoadedMcpConfig(loaded, true)
     const version = mcpConfigVersion
-    ctx.configuration = {
-      stamp: loaded.stamp ?? null,
-      ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
-    }
-    ctx.native.changed()
 
     const nextSkillsSourcesSignature = JSON.stringify(loaded.config.skills?.sources ?? [])
     if (nextSkillsSourcesSignature !== lastSkillsSourcesSignature) {
@@ -1507,27 +1502,57 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
     // 异步下发给各活执行者（不阻塞 watchConfig 读盘循环），使后续连续编辑能立刻发车
     // 并触发 McpServers.sync() 对慢握手连接的提前中止；单执行者故障互相隔离。
+    // 有活执行者时，待本次同步全部落定后再推进 configuration.stamp，确保 macOS App 响应
+    // stamp 变更调用 native.runtime.read 时直接读到同步完成后的最新 MCP 运行态。
     const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping && executor.run.ended === undefined)
-    for (const executor of current) {
-      void control.settings(executor, undefined, false, diagnostics).catch(error => {
-        if (ctx.stopped || executor.exited || executor.run.stopping || executor.run.ended !== undefined) return
-        if (applySeq !== configApplySeq) return
-        diagnosticLog.write('warn', 'configuration.diagnostics.sync-failed', { ...identity, run: String(executor.gen) })
-        options.log?.(`执行者 #${executor.gen} 诊断配置同步失败：${String(error)}`)
-      })
-      void control.settings(executor).then(() => {
-        if (executor.exited || executor.run.ended !== undefined) return
-        executorMcpVersion.set(executor, Math.max(executorMcpVersion.get(executor) ?? 0, version))
-        refreshMcpProjection(true)
-        ctx.native.changed()
-      }, error => {
-        if (ctx.stopped || executor.exited || executor.run.stopping || executor.run.ended !== undefined) return
-        if (applySeq !== configApplySeq) return
-        diagnosticLog.write('warn', 'configuration.settings.sync-failed', { ...identity, run: String(executor.gen) })
-        options.log?.(`执行者 #${executor.gen} 配置热加载同步失败：${String(error)}`)
-      })
+    if (current.length === 0) {
+      ctx.configuration = {
+        stamp: loaded.stamp ?? null,
+        ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
+      }
+      ctx.native.changed()
+      return
     }
+    if (ctx.configuration.error !== undefined) {
+      ctx.configuration = {
+        stamp: ctx.configuration.stamp,
+        ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
+      }
+      ctx.native.changed()
+    }
+    const syncTasks: Promise<unknown>[] = []
+    for (const executor of current) {
+      syncTasks.push(
+        control.settings(executor, undefined, false, diagnostics).catch(error => {
+          if (ctx.stopped || executor.exited || executor.run.stopping || executor.run.ended !== undefined) return
+          if (applySeq !== configApplySeq) return
+          diagnosticLog.write('warn', 'configuration.diagnostics.sync-failed', { ...identity, run: String(executor.gen) })
+          options.log?.(`执行者 #${executor.gen} 诊断配置同步失败：${String(error)}`)
+        }),
+      )
+      syncTasks.push(
+        control.settings(executor).then(() => {
+          if (executor.exited || executor.run.ended !== undefined) return
+          executorMcpVersion.set(executor, Math.max(executorMcpVersion.get(executor) ?? 0, version))
+          refreshMcpProjection(true)
+        }, error => {
+          if (ctx.stopped || executor.exited || executor.run.stopping || executor.run.ended !== undefined) return
+          if (applySeq !== configApplySeq) return
+          diagnosticLog.write('warn', 'configuration.settings.sync-failed', { ...identity, run: String(executor.gen) })
+          options.log?.(`执行者 #${executor.gen} 配置热加载同步失败：${String(error)}`)
+        }),
+      )
+    }
+    void Promise.allSettled(syncTasks).then(() => {
+      if (ctx.stopped || applySeq !== configApplySeq) return
+      ctx.configuration = {
+        stamp: loaded.stamp ?? null,
+        ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
+      }
+      ctx.native.changed()
+    })
   }, error => {
+    configApplySeq += 1
     ctx.configuration = { ...ctx.configuration, error: String(error) }
     ctx.native.changed()
     diagnosticLog.write('error', 'configuration.apply.failed', identity)
