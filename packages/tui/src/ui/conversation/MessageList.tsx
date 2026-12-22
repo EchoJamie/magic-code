@@ -87,7 +87,10 @@ export function LiveMessages({
   if (maxRows !== undefined && maxRows <= 0) return null
 
   return (
-    <Box flexDirection="column">
+    <Box
+      flexDirection="column"
+      {...(maxRows !== undefined ? { maxHeight: maxRows, overflowY: 'hidden' as const } : {})}
+    >
       {view.rows.slice(visibleStart).map((row, sliceIdx) => {
         const index = visibleStart + sliceIdx
         return (

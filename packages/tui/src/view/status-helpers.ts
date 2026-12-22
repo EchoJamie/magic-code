@@ -17,6 +17,7 @@ import type {
   ShellStatus,
   ShellView,
   StatusState,
+  ToastState,
   UserImage,
 } from './types.ts'
 import { HINT_IDLE, HINT_WORKING } from './types.ts'
@@ -83,6 +84,61 @@ export function dirLabelOf(cwd: string, root: string | undefined): string {
 
 export function hintKeepingDock(from: ShellView, next: string): string {
   return from.dock.kind === 'input' ? next : from.status.hint
+}
+
+export type PendingInputNotice = ToastState & {
+  /** 关键编辑错误、执行者不可用与可能重复副作用的警告同步落入 `view.settled`，避免 2.2s 后无痕消失。 */
+  readonly persist?: true
+}
+
+const PENDING_INPUT_OK_NOTES = new Set([
+  '已保存未消费输入',
+  '已重试，重新送达',
+  '已重新受理，重新送达',
+  '已重新入队——重试',
+])
+
+const PENDING_INPUT_IGNORED_NOTES = new Set([
+  '已撤回未消费输入',
+  '输入已消费或已改变，未撤回',
+])
+
+const PENDING_INPUT_RULES: readonly {
+  readonly match: (note: string) => boolean
+  readonly tone: ToastState['tone']
+  readonly persist?: true
+}[] = [
+  { match: (note) => note.startsWith('未修改输入：') || note.includes('不可用'), tone: 'danger', persist: true },
+  { match: (note) => note.includes('可能已执行') || note.includes('可能重复'), tone: 'warn', persist: true },
+  { match: (note) => PENDING_INPUT_OK_NOTES.has(note), tone: 'ok' },
+  {
+    match: (note) =>
+      note.includes('未修改') ||
+      note.includes('未重试') ||
+      note.includes('未继续') ||
+      note.includes('未消费') ||
+      note.includes('只有失败或被拒') ||
+      note.includes('不在可重试状态') ||
+      note.includes('不在待消费状态'),
+    tone: 'warn',
+  },
+]
+
+/**
+ * 将 `input.pending` 携带的操作提示归类为底部瞬时 toast（关键错误与副作用风险同步落入 `view.settled`）。
+ * 撤回与插入为互斥原子结果（绝无「撤回失败」提示），旧引擎若仍下发撤回文案则静默忽略。
+ */
+export function pendingInputNotice(note: string): PendingInputNotice | null {
+  const trimmed = note.trim()
+  if (trimmed === '' || PENDING_INPUT_IGNORED_NOTES.has(trimmed)) return null
+  for (const rule of PENDING_INPUT_RULES) {
+    if (rule.match(trimmed)) {
+      return rule.persist === true
+        ? { message: trimmed, tone: rule.tone, persist: true }
+        : { message: trimmed, tone: rule.tone }
+    }
+  }
+  return { message: trimmed, tone: 'info' }
 }
 
 /** 停止阶段回执文案；过程态与正常终态不落记录区。 */

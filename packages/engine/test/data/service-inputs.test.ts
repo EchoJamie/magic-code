@@ -37,3 +37,40 @@ test('持久受理去重，重开可查；编辑撤回与消费单一胜者',()=
   removeDataDir(dataDir)
  }
 })
+
+test('SQLite consume 带 merged extras 原子提交：任一 extra 已撤回则整笔中止不落条目，胜出后不可再撤回', async () => {
+  const dataDir = tempDataDir()
+  let store: ReturnType<typeof createRecordsStore> | undefined
+  try {
+    store = createRecordsStore({ dataDir, workspace: ['/isolated'] })
+    const svc = store.serviceFor('s-atomic')
+    svc.inputs.accept({ text: 'head', ref: 'a' }, 1)
+    svc.inputs.accept({ text: 'extra-withdrawn', ref: 'b' }, 2)
+    expect(svc.inputs.withdraw('b', 0)).toBe(true)
+
+    // b 已撤回：整笔 consume 必须返回 undefined，不落条目，a 保持 pending
+    expect(
+      svc.inputs.consume('a', 0, { kind: 'user', content: { text: 'head\n\nextra-withdrawn' }, at: 3 }, [{ ref: 'b', revision: 0 }]),
+    ).toBeUndefined()
+    expect(svc.inputs.get('a')?.state).toBe('pending')
+    expect(svc.inputs.get('b')?.state).toBe('withdrawn')
+    expect(await Array.fromAsync(store.readEntries('s-atomic'))).toEqual([])
+
+    // 另一条仍 pending 的 extra c：与 a 在同一事务内原子 consumed，之后 c 不可再撤回
+    svc.inputs.accept({ text: 'extra-ok', ref: 'c' }, 4)
+    const entryId = svc.inputs.consume(
+      'a',
+      0,
+      { kind: 'user', content: { text: 'head\n\nextra-ok' }, at: 5, turn: 1 },
+      [{ ref: 'c', revision: 0 }],
+    )
+    expect(entryId).toBeNumber()
+    expect(svc.inputs.get('a')).toMatchObject({ state: 'consumed', entry: entryId, turn: 1 })
+    expect(svc.inputs.get('c')).toMatchObject({ state: 'consumed', entry: entryId, turn: 1 })
+    expect(svc.inputs.withdraw('c', 0)).toBe(false)
+    expect(svc.inputs.withdraw('c', 1)).toBe(false)
+  } finally {
+    store?.close()
+    removeDataDir(dataDir)
+  }
+})

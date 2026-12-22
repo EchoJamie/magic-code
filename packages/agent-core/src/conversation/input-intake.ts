@@ -15,13 +15,25 @@ import { appendUserEntry } from './entries.ts'
 import type { LoopRuntime } from './loop-runtime.ts'
 import { entryLogOf } from './loop-runtime.ts'
 
+/** 可并入合并的排队交代：纯文本、无材料、无插入位、非协作位。 */
+export function isMergeableTextInput(input: UserInput): boolean {
+  return (
+    input.insert !== true &&
+    input.notice === undefined &&
+    input.background === undefined &&
+    input.purpose !== 'next' &&
+    input.text.trim() !== '' &&
+    (input.refs === undefined || input.refs.length === 0)
+  )
+}
+
 /**
  * 普通交代与协作补充共用材料读取、图片能力检查、落账与原稿回执。
  */
 export async function prepareInput(
   runtime: LoopRuntime,
   input: UserInput | undefined,
-  accepted?: (entry: RecordId) => void|Promise<void>,
+  accepted?: (entry: RecordId, committedText?: string, committedRefs?: readonly string[]) => void | Promise<void>,
   signal?: AbortSignal,
 ): Promise<{ refs: readonly InputRefEntry[]; entry?: RecordId; latestInput?: string } | undefined> {
   signal?.throwIfAborted()
@@ -70,12 +82,62 @@ export async function prepareInput(
     if (input !== undefined) {
       const refusal = runtime.collaboration?.admit()
       if (refusal !== undefined) { refuse(runtime, input, refusal); return undefined }
+      const mergedRows = (input.mergedRefs ?? []).map((ref) => ({ ref, row: runtime.records.inputs.get(ref) }))
+      const ledgerMergedRows = mergedRows.filter(
+        (one): one is { readonly ref: string; readonly row: NonNullable<typeof one.row> } => one.row !== undefined,
+      )
+      const mergedPrefixMatch =
+        input.mergedRefs !== undefined &&
+        stored !== undefined &&
+        input.text.startsWith(`${stored.input.text}\n\n`)
+      const rebuildMergedRetry = (latest: NonNullable<typeof stored>): UserInput => {
+        const allowMerge =
+          isMergeableTextInput(latest.input) &&
+          (ledgerMergedRows.length === mergedRows.length || mergedPrefixMatch)
+        const surviving = allowMerge
+          ? (input.mergedRefs ?? [])
+              .map((ref) => runtime.records.inputs.get(ref))
+              .filter(
+                (row): row is NonNullable<typeof row> =>
+                  row !== undefined &&
+                  (row.state === 'pending' || row.state === 'executing') &&
+                  isMergeableTextInput(row.input),
+              )
+          : []
+        return surviving.length > 0
+          ? {
+              ...latest.input,
+              text: [latest.input.text, ...surviving.map((one) => one.input.text)].join('\n\n'),
+              mergedRefs: surviving.map((one) => one.ref),
+            }
+          : latest.input
+      }
+
+      const extraStateStale = ledgerMergedRows.some(
+        (one) => one.row.state !== 'pending' && one.row.state !== 'executing',
+      )
+      const extraContentDrifted =
+        mergedRows.length > 0 &&
+        ledgerMergedRows.length === mergedRows.length &&
+        stored !== undefined &&
+        (!isMergeableTextInput(stored.input) ||
+          ledgerMergedRows.some((one) => !isMergeableTextInput(one.row.input)) ||
+          input.text !== [stored.input.text, ...ledgerMergedRows.map((one) => one.row.input.text)].join('\n\n'))
+
+      if (extraStateStale || extraContentDrifted) {
+        const latest = input.ref === undefined ? undefined : runtime.records.inputs.get(input.ref)
+        if (latest === undefined || (latest.state !== 'pending' && latest.state !== 'executing')) return undefined
+        return prepareInput(runtime, rebuildMergedRetry(latest), accepted, signal)
+      }
+      const extras = ledgerMergedRows.map((one) => ({ ref: one.ref, revision: one.row.revision }))
+
       if (runtime.turn === undefined) {
         allocatedTurn = runtime.nextTurnId()
         runtime.turn = allocatedTurn
       }
       const entryId = await appendUserEntry(entryLogOf(runtime), input.text, {
-        ...(input.ref === undefined ? {} : {ref:input.ref, revision:stored!.revision}),
+        ...(input.ref === undefined ? {} : { ref: input.ref, revision: stored!.revision }),
+        ...(extras.length === 0 ? {} : { extras }),
         admit: () => runtime.collaboration?.admit(),
         refs: delivery.refs,
         ...(input.notice === true ? { notice: true as const } : {}),
@@ -84,29 +146,32 @@ export async function prepareInput(
       if (entryId === undefined) {
         releaseTurn('aborted')
         const latest = input.ref === undefined ? undefined : runtime.records.inputs.get(input.ref)
-        if (latest?.state === 'pending' && latest.revision !== stored?.revision) {
-          const tail = input.mergedRefs !== undefined && stored !== undefined && input.text.startsWith(`${stored.input.text}\n\n`)
-            ? input.text.slice(stored.input.text.length)
-            : undefined
-          const retryInput: UserInput = tail !== undefined && input.mergedRefs !== undefined
-            ? { ...latest.input, text: `${latest.input.text}${tail}`, mergedRefs: input.mergedRefs }
-            : latest.input
-          return prepareInput(runtime, retryInput, accepted, signal)
+        const headChanged = latest !== undefined && (latest.state === 'pending' || latest.state === 'executing') && latest.revision !== stored?.revision
+        const extraChanged = extras.some((one) => {
+          const nowRow = runtime.records.inputs.get(one.ref)
+          return nowRow === undefined || (nowRow.state !== 'pending' && nowRow.state !== 'executing') || nowRow.revision !== one.revision
+        })
+        if (latest !== undefined && (latest.state === 'pending' || latest.state === 'executing') && (headChanged || extraChanged)) {
+          return prepareInput(runtime, rebuildMergedRetry(latest), accepted, signal)
         }
         return undefined
       }
       acceptedEntry = entryId
+      const committedRefs =
+        input.mergedRefs === undefined && input.ref === undefined
+          ? undefined
+          : [input.ref, ...(input.mergedRefs ?? [])].filter((ref): ref is string => ref !== undefined)
       runtime.sink.emit(runtime.stamper.stamp('message.user', {
         entry: entryId,
         // **队列合并**：这次并入消费了哪些输入行（含合并进来的后续行）——外壳据它把整组排队条上屏。
-        ...(input.mergedRefs === undefined && input.ref === undefined ? {} : { refs: [input.ref, ...(input.mergedRefs ?? [])].filter((ref): ref is string => ref !== undefined) }),
+        ...(committedRefs === undefined ? {} : { refs: committedRefs }),
       }))
       if(input.ref!==undefined)runtime.sink.emit(runtime.stamper.stamp('input.pending',{inputs:pendingViews(runtime.records.inputs.list())}))
       // **共同约束的发布要真等**：`userInput` 经帧的写现在返回 Promise——
       // 失败在这里上抛，走 refuse（回执 ok:false）与 error 事件。输入此刻已被消费
       // （`inputs.fail` 对 consumed 是空操作），条目照旧保留（如实保留已落账原文）；
       // 但要把本次新分配的轮号收尾归还——脏 `runtime.turn` 会让下一个交代挂在一条从没跑过的轮上。
-      try { await accepted?.(entryId) }
+      try { await accepted?.(entryId, input.text, committedRefs) }
       catch (error) {
         releaseTurn(signal?.aborted ? 'aborted' : 'failed')
         refuse(runtime, input, `输入已保存，但共同补充未能发布（${messageOf(error)}）；未继续执行，原稿保留`)

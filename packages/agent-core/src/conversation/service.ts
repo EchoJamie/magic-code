@@ -57,7 +57,7 @@ import type { LoopRuntime } from './loop-runtime.ts'
 import type { CollaborationBoundary } from './work-coordination.ts'
 import { agentLoop } from './agent-loop.ts'
 import { assembleContext } from './context.ts'
-import { messageOf, prepareInput } from './input-intake.ts'
+import { isMergeableTextInput, messageOf, prepareInput } from './input-intake.ts'
 import { createGoalGate } from './goal.ts'
 import { acceptInput, manageInput, type QueueItem } from './input-ledger.ts'
 import { createCompactor } from './compact.ts'
@@ -431,11 +431,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
    * **可并入合并的排队交代**（一期）：纯文本、无材料、无插入位、非协作位——
    * 多条这样的排队项在处理时换行合并为一条消息。
    */
-  function mergeableTextOf(input: UserInput): boolean {
-    return input.insert !== true && input.notice === undefined && input.background === undefined
-      && input.purpose !== 'next' && input.text.trim() !== ''
-      && (input.refs === undefined || input.refs.length === 0)
-  }
+  const mergeableTextOf = isMergeableTextInput
 
   /**
    * **打断插入式的消费**（一期 · 唯一消费点）：把插入队列里的话逐条并入会话。
@@ -522,22 +518,43 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         }
 
         let extrasAttached = false
-        const outcome = await agentLoop(runtime, input, controller.signal, async entry => {
+        const outcome = await agentLoop(runtime, input, controller.signal, async (entry, committedText, committedRefs) => {
+          const committedSet = new Set(committedRefs ?? [])
+          const requeue: QueueItem[] = []
           try {
-            // 合并进来的后续行指向同一条条目（账本上不再重复落条目），排队条随之清空。
+            // 仅对本次实际并入条目的 extra 做收尾/兜底 attach；未并入但仍 pending/executing 的 extra 回队首，绝不误标 consumed。
             extrasAttached = true
             for (const extra of mergedExtras) {
-              const ok = deps.records.inputs.attach(extra.ref, extra.revision, entry, runtime.turn ?? null)
-              if (ok) extra.item.done?.()
+              const current = deps.records.inputs.get(extra.ref)
+              if (committedSet.has(extra.ref)) {
+                if (current?.state === 'consumed' && current.entry === entry) {
+                  extra.item.done?.()
+                } else if (current?.state === 'pending' || current?.state === 'executing') {
+                  const ok = deps.records.inputs.attach(extra.ref, current.revision, entry, runtime.turn ?? null)
+                  if (ok) extra.item.done?.()
+                } else {
+                  extra.item.done?.()
+                }
+              } else if (current?.state === 'pending' || current?.state === 'executing') {
+                requeue.push(extra.item)
+              } else {
+                extra.item.done?.()
+              }
             }
+            if (requeue.length > 0) pending.unshift(...requeue)
             if (mergedExtras.length > 0) sink.emit(stamper.stamp('input.pending', { inputs: pendingViews(deps.records.inputs.list()) }))
             try {
               await deps.collaboration?.userInput?.(entry)
               // **首条真实交代落账**——条件成立就后台起一次 AI 标题（fire-and-forget，
               // 不阻塞轮次；notice 输入不算用户开场白，见 `session-title.ts`）
-              if (titles !== undefined && input !== undefined && input.notice !== true) titles.onUserEntry(input.text)
+              if (titles !== undefined && input !== undefined && input.notice !== true) titles.onUserEntry(committedText ?? input.text)
             } finally { queued.done?.() }
-          } finally { for (const extra of mergedExtras) extra.item.done?.() }
+          } finally {
+            const requeuedSet = new Set(requeue)
+            for (const extra of mergedExtras) {
+              if (!requeuedSet.has(extra.item)) extra.item.done?.()
+            }
+          }
         })
         // 仅在首条被拒绝且合并行尚未附加/消费时把后续行放回队首；已附加的不得回队以免被误标为未执行。
         if (outcome === 'rejected' && !extrasAttached && mergedExtras.length > 0) {

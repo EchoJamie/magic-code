@@ -478,3 +478,54 @@ describe('错误分档（措辞进记录区）', () => {
     expect(view.status.state).toBe('error')
   })
 })
+
+describe('待消费输入回执路由（input.pending note 分级处理与 withdrawnRefs 摘除）', () => {
+  test('撤回成功、空白与旧版撤回文案（含旧版未撤回）静默忽略；withdrawnRefs 摘除队列且不写 settled', () => {
+    const base = createView()
+
+    for (const note of [
+      undefined,
+      '',
+      '   ',
+      '\n\t',
+      '已撤回未消费输入',
+      ' 已撤回未消费输入 ',
+      '输入已消费或已改变，未撤回',
+      ' 输入已消费或已改变，未撤回 ',
+    ]) {
+      const next = reduce(base, event('input.pending', { inputs: [], ...(note === undefined ? {} : { note }) }))
+      expect(next.settled).toEqual([])
+      expect(next.toast).toBeNull()
+    }
+
+    const withQueued = { ...base, queued: [{ ref: 'q1', text: '第一条' }, { ref: 'q2', text: '第二条' }] }
+    const afterWithdraw = reduce(withQueued, event('input.pending', { inputs: [], withdrawnRefs: ['q1'] }))
+    expect(afterWithdraw.queued.map((one) => one.ref)).toEqual(['q2'])
+    expect(afterWithdraw.settled).toEqual([])
+    expect(afterWithdraw.toast).toBeNull()
+
+    const saved = reduce(base, event('input.pending', { inputs: [], note: '已保存未消费输入' }))
+    expect(saved.settled).toEqual([])
+    expect(saved.toast).toEqual({ message: '已保存未消费输入', tone: 'ok' })
+
+    const editConflict = reduce(base, event('input.pending', { inputs: [], note: '输入已消费或已改变，未修改' }))
+    expect(editConflict.settled).toEqual([])
+    expect(editConflict.toast).toEqual({ message: '输入已消费或已改变，未修改', tone: 'warn' })
+
+    const unknown = reduce(base, event('input.pending', { inputs: [], note: '其他临时说明' }))
+    expect(unknown.settled).toEqual([])
+    expect(unknown.toast).toEqual({ message: '其他临时说明', tone: 'info' })
+
+    const editError = reduce(base, event('input.pending', { inputs: [], note: '未修改输入：所选笔记已不可读取；原稿保留' }))
+    expect(editError.toast).toEqual({ message: '未修改输入：所选笔记已不可读取；原稿保留', tone: 'danger' })
+    expect(editError.settled).toEqual([expect.objectContaining({ kind: 'receipt', text: '未修改输入：所选笔记已不可读取；原稿保留' })])
+
+    const unavailable = reduce(base, event('input.pending', { inputs: [], note: '当前执行者不可用，输入保留在待办' }))
+    expect(unavailable.toast).toEqual({ message: '当前执行者不可用，输入保留在待办', tone: 'danger' })
+    expect(unavailable.settled).toEqual([expect.objectContaining({ kind: 'receipt', text: '当前执行者不可用，输入保留在待办' })])
+
+    const sideEffect = reduce(base, event('input.pending', { inputs: [], note: '已重试——它可能已执行过一部分，重新送达' }))
+    expect(sideEffect.toast).toEqual({ message: '已重试——它可能已执行过一部分，重新送达', tone: 'warn' })
+    expect(sideEffect.settled).toEqual([expect.objectContaining({ kind: 'receipt', text: '已重试——它可能已执行过一部分，重新送达' })])
+  })
+})

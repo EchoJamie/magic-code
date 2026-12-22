@@ -606,6 +606,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     onModelsOffline: () => models.onTargetOffline('Engine 连接已断开'),
     lastSubmitRef: () => composer.lastSubmitRef(),
     settleDraft: (ref, keepDraft) => composer.settleDraft(ref, keepDraft),
+    restoreQueuedOnOffline: (nextView) => composer.restoreQueuedOnOffline(nextView),
+    clearPendingRecalls: () => composer.clearPendingRecalls(),
     isRebuilding: () => accumulator.isRebuilding(),
     takeExitWait: () => taskExit.takeExitWait(),
     options,

@@ -103,15 +103,24 @@ export function createInputRecords(
       return db.query("UPDATE inputs SET state='executing',revision=revision+1 WHERE session=? AND ref=? AND revision=? AND state='pending'")
         .run(session, ref, revision).changes === 1
     },
-    consume(ref, revision, entry) {
+    consume(ref, revision, entry, extras) {
       return db.transaction(() => {
         const row = get(ref)
         // 合法来源：executing（状态机终版）。pending 是过渡期执行者直通消费的现状路径，
         // 正文改为从账本读取后，该迁移分支已收窄为 executing-only。
         if ((row?.state !== 'executing' && row?.state !== 'pending') || row.revision !== revision) return undefined
+        for (const extra of extras ?? []) {
+          const extraRow = get(extra.ref)
+          if ((extraRow?.state !== 'executing' && extraRow?.state !== 'pending') || extraRow.revision !== extra.revision) {
+            return undefined
+          }
+        }
         const id = append(entry)
-        db.query("UPDATE inputs SET state='consumed',entry=?,turn=?,revision=revision+1,failed_from=NULL WHERE session=? AND ref=? AND state IN ('pending','executing')")
-          .run(id, entry.turn ?? null, session, ref)
+        const markConsumed = db.query("UPDATE inputs SET state='consumed',entry=?,turn=?,revision=revision+1,failed_from=NULL WHERE session=? AND ref=? AND state IN ('pending','executing')")
+        markConsumed.run(id, entry.turn ?? null, session, ref)
+        for (const extra of extras ?? []) {
+          markConsumed.run(id, entry.turn ?? null, session, extra.ref)
+        }
         return id
       }).immediate()
     },

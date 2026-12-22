@@ -30,6 +30,7 @@ import {
   foldRunState,
   hintKeepingDock,
   patchStatus,
+  pendingInputNotice,
   settle,
   windowBudgetForModel,
   withPlan,
@@ -270,12 +271,17 @@ export function reduce(
         : appendReceipt(view, `本次没读：${event.data.markers.join(' · ')}`)
 
     case 'input.pending': {
+      const withdrawn = new Set(event.data.withdrawnRefs ?? [])
+      const remainingQueued = withdrawn.size === 0 ? view.queued : view.queued.filter((one) => !withdrawn.has(one.ref))
       const nextView = {
         ...view,
         pendingInputs: event.data.inputs,
-        queued: hydrateQueuedFromPending(view.queued, event.data.inputs),
+        queued: hydrateQueuedFromPending(remainingQueued, event.data.inputs),
       }
-      return event.data.note === undefined ? nextView : appendReceipt(nextView, event.data.note)
+      const notice = event.data.note === undefined ? null : pendingInputNotice(event.data.note)
+      if (notice === null) return nextView
+      const persisted = notice.persist === true ? appendReceipt(nextView, notice.message) : nextView
+      return { ...persisted, toast: { message: notice.message, tone: notice.tone } }
     }
     case 'input.settled': {
       const item = event.data.ref === undefined ? undefined : view.queued.find((one) => one.ref === event.data.ref)

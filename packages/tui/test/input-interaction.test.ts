@@ -1,5 +1,11 @@
 import { expect, test } from 'bun:test'
+import { makeFauxRecords } from '@magic/faux'
+import { pendingViews } from '@magic/protocol'
+import { chromeHeightOf, dockHeightOf } from '../src/components/app.ts'
+import { createEventRouter } from '../src/controllers/event-router.ts'
+import { createView, openPicker, type ShellView } from '../src/view.ts'
 import { createStage } from './screen.ts'
+import { withFakeTimers } from './timers.ts'
 import { event } from './events.ts'
 import { parseScreenKeys } from '../src/screen.ts'
 import { rowLines } from '../src/components/log.ts'
@@ -113,17 +119,547 @@ test('双模式提交：回车＝缺省（队列），option+回车＝另一种�
  expect(s.shell.getView().queued.map(one=>one.text)).toEqual(['工作稿','纠正一下','再排一条'])
 })
 
-test('option+上箭头整组撤回：多条合并成一条回输入框，账本行撤回',()=>{
- const s=createStage();s.type('第一条');s.press(enter)
- s.type('第二条');s.press(enter)
- expect(s.shell.getView().queued.map(one=>one.text)).toEqual(['第一条','第二条'])
- // 账本行回来（受理回执后的事件）——撤回要按行上的 revision 走
- const refs=s.shell.getView().queued.map(one=>one.ref)
- s.feed([event('input.pending',{inputs:refs.map((ref,index)=>({ref,input:{text:`第${['一','二'][index]}条`,ref},purpose:'current' as const,at:0,state:'pending' as const,revision:0}))})])
- s.press({kind:'alt+up'})
- expect(s.shell.getView().queued).toEqual([])
- expect(s.shell.getView().draft).toBe('第一条\n\n第二条')
- expect(s.commands().filter(c=>c.type==='input.manage'&&c.action==='withdraw')).toHaveLength(2)
+test('option+上箭头服务端确认撤回：按 withdrawnRefs 回填草稿、零冗余回执与零 toast',()=>{
+ const settledText = (view: ReturnType<ReturnType<typeof createStage>['shell']['getView']>) =>
+  view.settled.map(r => (r.kind === 'receipt' || r.kind === 'user' || r.kind === 'assistant' ? r.text : '')).join('\n')
+
+ // 1) 单条 pending：Alt+↑ 发 withdraw 但不提前改 draft/queued；收到 withdrawnRefs 后清空队列并恢复草稿
+ {
+  const records = makeFauxRecords()
+  const s = createStage()
+  const settledBefore = s.shell.getView().settled.length
+  s.type('单条排队'); s.press(enter)
+  const [ref] = s.shell.getView().queued.map(one => one.ref)
+  records.inputs.accept({ text: '单条排队', ref: ref! }, 1)
+  s.feed([event('input.pending', { inputs: pendingViews(records.inputs.list()) })])
+
+  s.press({ kind: 'alt+up' })
+  expect(s.shell.getView().queued.map(one => one.ref)).toEqual([ref!])
+  expect(s.shell.getView().draft).toBe('')
+  const withdraws = s.commands().filter(c => c.type === 'input.manage' && c.action === 'withdraw')
+  expect(withdraws).toHaveLength(1)
+
+  // 重复按 Alt+↑ 去重，不重发 withdraw
+  s.press({ kind: 'alt+up' })
+  expect(s.commands().filter(c => c.type === 'input.manage' && c.action === 'withdraw')).toHaveLength(1)
+
+  for (const cmd of withdraws) {
+   if (cmd.type !== 'input.manage' || cmd.action !== 'withdraw') continue
+   expect(records.inputs.withdraw(cmd.ref, cmd.revision)).toBe(true)
+   s.feed([event('input.pending', { inputs: pendingViews(records.inputs.list()), withdrawnRefs: [cmd.ref] })])
+  }
+
+  expect(records.inputs.get(ref!)?.state).toBe('withdrawn')
+  expect(s.shell.getView().queued).toEqual([])
+  expect(s.shell.getView().draft).toBe('单条排队')
+  expect(s.shell.getView().caret).toBe('单条排队'.length)
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+  expect(settledText(s.shell.getView())).not.toContain('已撤回未消费输入')
+  expect(s.shell.getView().toast).toBeNull()
+ }
+
+ // 2) 多条 pending：保持队列顺序回填、引用偏移与图片名接管，settled 零新增、无 toast
+ {
+  const records = makeFauxRecords()
+  const s = createStage()
+  const settledBefore = s.shell.getView().settled.length
+  s.press({ kind: 'paste', text: '第一条 @a.ts' }); s.press(enter)
+  s.press({ kind: 'paste', text: '第二条 @b.ts' }); s.press(enter)
+  const refs = s.shell.getView().queued.map(one => one.ref)
+  records.inputs.accept({
+   text: '第一条 @a.ts',
+   ref: refs[0]!,
+   refs: [{ kind: 'file', at: 4, marker: '@a.ts', source: '/repo/a.ts' }],
+  }, 1)
+  records.inputs.accept({
+   text: '第二条 @b.ts',
+   ref: refs[1]!,
+   refs: [{ kind: 'file', at: 4, marker: '@b.ts', source: '/repo/b.ts' }],
+  }, 2)
+  s.feed([event('input.pending', { inputs: pendingViews(records.inputs.list()) })])
+
+  s.press({ kind: 'alt+up' })
+  expect(s.shell.getView().queued).toHaveLength(2)
+  expect(s.shell.getView().draft).toBe('')
+  const withdraws = s.commands().filter(c => c.type === 'input.manage' && c.action === 'withdraw')
+  expect(withdraws).toHaveLength(2)
+  for (const cmd of withdraws) {
+   if (cmd.type !== 'input.manage' || cmd.action !== 'withdraw') continue
+   expect(records.inputs.withdraw(cmd.ref, cmd.revision)).toBe(true)
+   s.feed([event('input.pending', { inputs: pendingViews(records.inputs.list()), withdrawnRefs: [cmd.ref] })])
+  }
+
+  expect(refs.every(ref => records.inputs.get(ref)?.state === 'withdrawn')).toBe(true)
+  expect(s.shell.getView().queued).toEqual([])
+  expect(s.shell.getView().draft).toBe('第一条 @a.ts\n\n第二条 @b.ts')
+  expect(s.shell.getView().refs).toEqual([
+   { kind: 'file', start: 4, end: 9, marker: '@a.ts', source: '/repo/a.ts' },
+   { kind: 'file', start: 15, end: 20, marker: '@b.ts', source: '/repo/b.ts' },
+  ])
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+  expect(settledText(s.shell.getView())).not.toContain('已撤回未消费输入')
+  expect(s.shell.getView().toast).toBeNull()
+
+  // 旧引擎若仍下发任一旧版撤回文案，TUI 均静默忽略
+  s.feed([
+   event('input.pending', { inputs: [], note: '已撤回未消费输入' }),
+   event('input.pending', { inputs: [], note: '输入已消费或已改变，未撤回' }),
+  ])
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+  expect(s.shell.getView().toast).toBeNull()
+ }
+})
+
+test('二元互斥原子撤回竞态：插入胜出仅进对话、撤回胜出仅回草稿，零副本零 toast 零 settled', () => {
+ // 1) [A, B] 竞态：A 已被插入消费（message.user + withdraw(A) 无 withdrawnRefs/note），B 撤回胜出（withdrawnRefs: [B]）
+ {
+  const s = createStage()
+  const settledBefore = s.shell.getView().settled.length
+  s.type('消息A'); s.press(enter)
+  s.type('消息B'); s.press(enter)
+  const [refA, refB] = s.shell.getView().queued.map(one => one.ref)
+  s.feed([event('input.pending', {
+   inputs: [
+    { ref: refA!, input: { text: '消息A', ref: refA! }, purpose: 'current', at: 1, state: 'pending', revision: 0 },
+    { ref: refB!, input: { text: '消息B', ref: refB! }, purpose: 'current', at: 2, state: 'pending', revision: 0 },
+   ],
+  })])
+
+  s.press({ kind: 'alt+up' })
+  // 服务端先后回包：A 已消费（无 withdrawnRefs、无 note）+ message.user 上屏；B 原子撤回成功
+  s.feed([
+   event('input.pending', {
+    inputs: [
+     { ref: refA!, input: { text: '消息A', ref: refA! }, purpose: 'current', at: 1, state: 'consumed', entry: 1, revision: 1 },
+     { ref: refB!, input: { text: '消息B', ref: refB! }, purpose: 'current', at: 2, state: 'pending', revision: 0 },
+    ],
+   }),
+   event('message.user', { entry: 1, refs: [refA!] }),
+   event('input.pending', {
+    inputs: [
+     { ref: refA!, input: { text: '消息A', ref: refA! }, purpose: 'current', at: 1, state: 'consumed', entry: 1, revision: 1 },
+    ],
+    withdrawnRefs: [refB!],
+   }),
+  ])
+  expect(s.shell.getView().rows.filter(r => r.kind === 'user')).toEqual([
+   expect.objectContaining({ kind: 'user', text: '消息A', entry: 1 }),
+  ])
+  expect(s.shell.getView().draft).toBe('消息B')
+  expect(s.shell.getView().queued).toEqual([])
+  expect(s.shell.getView().toast).toBeNull()
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+ }
+
+ // 2) executing 状态：Alt+↑ 不发 withdraw，保留 queued 等 message.user 正常上屏
+ {
+  const s = createStage()
+  s.type('已在执行'); s.press(enter)
+  const [ref] = s.shell.getView().queued.map(one => one.ref)
+  s.feed([event('input.pending', {
+   inputs: [{ ref: ref!, input: { text: '已在执行', ref: ref! }, purpose: 'current', at: 1, state: 'executing', revision: 1 }],
+  })])
+
+  s.press({ kind: 'alt+up' })
+  expect(s.commands().filter(c => c.type === 'input.manage' && c.action === 'withdraw')).toHaveLength(0)
+  expect(s.shell.getView().queued.map(one => one.ref)).toEqual([ref!])
+  expect(s.shell.getView().draft).toBe('')
+
+  s.feed([event('message.user', { entry: 2, refs: [ref!] })])
+  expect(s.shell.getView().queued).toEqual([])
+  expect(s.shell.getView().rows).toContainEqual(expect.objectContaining({ kind: 'user', text: '已在执行', entry: 2 }))
+  expect(s.shell.getView().draft).toBe('')
+  expect(s.shell.getView().toast).toBeNull()
+ }
+
+ // 3) 未受理在途（row === undefined）：延迟到 input.pending 补发 withdraw；若先 message.user 或 input.settled(ok:false) 则自动丢弃
+ {
+  const s1 = createStage()
+  s1.type('在途撤回'); s1.press(enter)
+  const [ref1] = s1.shell.getView().queued.map(one => one.ref)
+  s1.press({ kind: 'alt+up' })
+  expect(s1.commands().filter(c => c.type === 'input.manage' && c.action === 'withdraw')).toHaveLength(0)
+  expect(s1.shell.getView().queued.map(one => one.ref)).toEqual([ref1!])
+  expect(s1.shell.getView().draft).toBe('')
+
+  // 无关空刷新不应误清在途待撤回记录；随后真正 pending 到达立即补发 withdraw
+  s1.feed([event('input.pending', { inputs: [] })])
+  s1.feed([event('input.pending', {
+   inputs: [{ ref: ref1!, input: { text: '在途撤回', ref: ref1! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  })])
+  expect(s1.commands().filter(c => c.type === 'input.manage' && c.action === 'withdraw')).toEqual([
+   expect.objectContaining({ type: 'input.manage', action: 'withdraw', ref: ref1!, revision: 0 }),
+  ])
+  s1.feed([event('input.pending', { inputs: [], withdrawnRefs: [ref1!] })])
+  expect(s1.shell.getView().draft).toBe('在途撤回')
+  expect(s1.shell.getView().queued).toEqual([])
+  expect(s1.shell.getView().toast).toBeNull()
+
+  // 未受理在途先收到 message.user：正常上屏且绝不再补发 withdraw
+  const s2 = createStage()
+  s2.type('在途先上屏'); s2.press(enter)
+  const [ref2] = s2.shell.getView().queued.map(one => one.ref)
+  s2.press({ kind: 'alt+up' })
+  s2.feed([event('message.user', { entry: 3, refs: [ref2!] })])
+  s2.feed([event('input.pending', {
+   inputs: [{ ref: ref2!, input: { text: '在途先上屏', ref: ref2! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  })])
+  expect(s2.commands().filter(c => c.type === 'input.manage' && c.action === 'withdraw')).toHaveLength(0)
+  expect(s2.shell.getView().draft).toBe('')
+
+  // 未受理在途先收到 input.settled(ok:false)：已由 settled 还稿且绝不再补发 withdraw
+  const s3 = createStage()
+  s3.type('在途被拒'); s3.press(enter)
+  const [ref3] = s3.shell.getView().queued.map(one => one.ref)
+  s3.press({ kind: 'alt+up' })
+  s3.feed([event('input.settled', { ref: ref3!, ok: false, reason: '待办已满' })])
+  s3.feed([event('input.pending', {
+   inputs: [{ ref: ref3!, input: { text: '在途被拒', ref: ref3! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  })])
+  expect(s3.commands().filter(c => c.type === 'input.manage' && c.action === 'withdraw')).toHaveLength(0)
+  expect(s3.shell.getView().draft).toBe('在途被拒')
+ }
+
+ // 4) /inputs 浮层撤回（非 Alt+↑ 发起）：仅从 view.queued 摘除，不塞回草稿，零 toast 零 settled
+ {
+  const s = createStage()
+  const settledBefore = s.shell.getView().settled.length
+  s.type('浮层撤回项'); s.press(enter)
+  const [ref] = s.shell.getView().queued.map(one => one.ref)
+  s.feed([event('input.pending', {
+   inputs: [{ ref: ref!, input: { text: '浮层撤回项', ref: ref! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  })])
+  s.feed([event('input.pending', { inputs: [], withdrawnRefs: [ref!] })])
+  expect(s.shell.getView().queued).toEqual([])
+  expect(s.shell.getView().draft).toBe('')
+  expect(s.shell.getView().toast).toBeNull()
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+ }
+
+ // 5) 会话切换隔离：在 s1 按 Alt+↑ 后切到 s2，s1 迟到或同 ref 撤回绝不污染 s2 草稿
+ {
+  const s = createStage()
+  s.feed([event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0 }, { archived: false, id: 's2', at: 1 }] }, { session: 's1' })])
+  s.type('会话一排队'); s.press(enter)
+  const [ref] = s.shell.getView().queued.map(one => one.ref)
+  s.feed([event('input.pending', {
+   inputs: [{ ref: ref!, input: { text: '会话一排队', ref: ref! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  }, { session: 's1' })])
+  s.press({ kind: 'alt+up' })
+
+  s.feed([event('session.state', { active: 's2', sessions: [{ archived: false, id: 's1', at: 0 }, { archived: false, id: 's2', at: 1 }] }, { session: 's2' })])
+  s.feed([
+   event('input.pending', { inputs: [], withdrawnRefs: [ref!] }, { session: 's1' }),
+   event('input.pending', { inputs: [], withdrawnRefs: [ref!] }, { session: 's2' }),
+  ])
+  expect(s.shell.getView().draft).toBe('')
+  expect(s.shell.getView().toast).toBeNull()
+ }
+})
+
+test('Alt+↑ 抗乱序空刷新、超 8KiB 截断不丢全文与断线重连不重复回填', async () => {
+ // 1) 乱序空刷新：Alt+↑ 后在 withdrawnRefs 到达前穿插无关 input.pending({ inputs: [] })，不得误删 pendingRecalls
+ {
+  const s = createStage()
+  const settledBefore = s.shell.getView().settled.length
+  s.type('防丢草稿'); s.press(enter)
+  const [ref] = s.shell.getView().queued.map(one => one.ref)
+  s.feed([event('input.pending', {
+   inputs: [{ ref: ref!, input: { text: '防丢草稿', ref: ref! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  })])
+
+  s.press({ kind: 'alt+up' })
+  // 模拟执行器/目录先读共享库发回不含 withdrawnRefs 的 input.pending（q1 已 withdrawn 故不在 inputs 中）
+  s.feed([event('input.pending', { inputs: [] })])
+  expect(s.shell.getView().queued.map(one => one.ref)).toEqual([ref!])
+  expect(s.shell.getView().draft).toBe('')
+
+  // 随后真正的 withdrawnRefs 到达：仍完整恢复草稿
+  s.feed([event('input.pending', { inputs: [], withdrawnRefs: [ref!] })])
+  expect(s.shell.getView().queued).toEqual([])
+  expect(s.shell.getView().draft).toBe('防丢草稿')
+  expect(s.shell.getView().toast).toBeNull()
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+ }
+
+ // 2) 超 8 KiB 长消息（含尾部引用）：经真实 pendingViews() 截断后 Alt+↑ 仍保留完整本地正文与合法引用区间
+ {
+  const body = '长'.repeat(3000)
+  const fullText = `${body} @tail.ts`
+  const tailAt = body.length + 1
+  const tailRef = { kind: 'file' as const, at: tailAt, marker: '@tail.ts', source: '/repo/tail.ts' }
+
+  // 2a) 已受理截断行
+  const s1 = createStage()
+  s1.press({ kind: 'paste', text: fullText }); s1.press(enter)
+  const [ref1] = s1.shell.getView().queued.map(one => one.ref)
+  const views1 = pendingViews([{
+   ref: ref1!,
+   input: { text: fullText, ref: ref1!, refs: [tailRef] },
+   purpose: 'current',
+   at: 1,
+   state: 'pending',
+   revision: 0,
+  }])
+  expect(views1[0]?.truncated).toBe(true)
+  expect(views1[0]!.input.text.length).toBeLessThan(fullText.length)
+
+  s1.feed([event('input.pending', { inputs: views1 })])
+  s1.press({ kind: 'alt+up' })
+  s1.feed([event('input.pending', { inputs: [], withdrawnRefs: [ref1!] })])
+  expect(s1.shell.getView().draft).toBe(fullText)
+  expect(s1.shell.getView().refs).toEqual([{ kind: 'file', start: tailAt, end: tailAt + '@tail.ts'.length, marker: '@tail.ts', source: '/repo/tail.ts' }])
+  expect(s1.shell.getView().draft.slice(s1.shell.getView().refs[0]!.start, s1.shell.getView().refs[0]!.end)).toBe('@tail.ts')
+
+  // 2b) 未受理在途按下 Alt+↑ -> 收到截断 pendingViews -> withdrawnRefs 确认：同样保留完整正文
+  const s2 = createStage()
+  s2.press({ kind: 'paste', text: fullText }); s2.press(enter)
+  const [ref2] = s2.shell.getView().queued.map(one => one.ref)
+  const views2 = pendingViews([{
+   ref: ref2!,
+   input: { text: fullText, ref: ref2!, refs: [tailRef] },
+   purpose: 'current',
+   at: 1,
+   state: 'pending',
+   revision: 0,
+  }])
+  s2.press({ kind: 'alt+up' })
+  s2.feed([event('input.pending', { inputs: views2 })])
+  s2.feed([event('input.pending', { inputs: [], withdrawnRefs: [ref2!] })])
+  expect(s2.shell.getView().draft).toBe(fullText)
+  expect(s2.shell.getView().draft.slice(s2.shell.getView().refs[0]!.start, s2.shell.getView().refs[0]!.end)).toBe('@tail.ts')
+ }
+
+ // 3) 断线重连：disconnect 走 composer.restoreQueuedOnOffline 并清空 pendingRecalls，重连后不误发 withdraw 也不双份回填
+ {
+  const spy = createSpyTransport()
+  const shell = createShell(spy.transport, {
+   magicBase: '/test/.magic',
+   reopen: async () => {},
+  })
+  spy.emit(event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0 }] }, { session: 's1' }))
+  for (const ch of 'hello') shell.key({ kind: 'char', char: ch })
+  shell.key(enter)
+  const [ref] = shell.getView().queued.map(one => one.ref)
+  shell.key({ kind: 'alt+up' }) // unacked sent: false
+  expect(spy.commands.filter(c => c.type === 'input.manage' && c.action === 'withdraw')).toHaveLength(0)
+
+  // 断线：未受理排队条还回草稿并清空 pendingRecalls
+  shell.hostGone()
+  expect(shell.getView().draft).toBe('hello')
+  expect(shell.getView().queued).toEqual([])
+
+  // Ctrl+R 重连后收到服务端残留的 pending 列表与迟到 withdrawnRefs：绝不补发 withdraw，草稿不重复拼接
+  shell.key({ kind: 'ctrl+r' })
+  await Promise.resolve()
+  await Promise.resolve()
+  spy.emit(event('input.pending', {
+   inputs: [{ ref: ref!, input: { text: 'hello', ref: ref! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  }, { session: 's1' }))
+  spy.emit(event('input.pending', { inputs: [], withdrawnRefs: [ref!] }, { session: 's1' }))
+  expect(spy.commands.filter(c => c.type === 'input.manage' && c.action === 'withdraw')).toHaveLength(0)
+  expect(shell.getView().draft).toBe('hello')
+  shell.dispose()
+ }
+})
+
+test('其余 input.pending note（edit/retry/continue/consume）分级路由与旧撤回文案静默忽略', () => {
+ const s = createStage()
+ const settledBefore = s.shell.getView().settled.length
+
+ // 1) 空白 note 与两类旧版撤回文案均静默忽略
+ for (const ignored of ['', '   \t\n ', '已撤回未消费输入', '输入已消费或已改变，未撤回']) {
+  s.feed([event('input.pending', { inputs: [], note: ignored })])
+  expect(s.shell.getView().toast).toBeNull()
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+ }
+
+ // 2) 瞬时确认与状态冲突：仅底部 toast，不写入 view.settled
+ const transientCases: readonly { readonly note: string; readonly tone: 'ok' | 'warn' | 'info' }[] = [
+  { note: '已保存未消费输入', tone: 'ok' },
+  { note: '输入已消费或已改变，未修改', tone: 'warn' },
+  { note: '已重试，重新送达', tone: 'ok' },
+  { note: '已重新受理，重新送达', tone: 'ok' },
+  { note: '已重新入队——重试', tone: 'ok' },
+  { note: '输入已消费或已改变，未重试', tone: 'warn' },
+  { note: '只有失败或被拒的输入才能重试——待办里的直接点「立即消费」', tone: 'warn' },
+  { note: '输入不在可重试状态（只从失败/被拒起）或已改变，未重试', tone: 'warn' },
+  { note: '输入已消费或已改变，未继续', tone: 'warn' },
+  { note: '输入不在待消费状态（立即消费只对未开始的输入），未消费', tone: 'warn' },
+  { note: '其他临时提示', tone: 'info' },
+ ]
+ for (const item of transientCases) {
+  s.feed([event('input.pending', { inputs: [], note: item.note })])
+  expect(s.shell.getView().toast).toEqual({ message: item.note, tone: item.tone })
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+ }
+
+ // 3) 关键编辑错误、执行者不可用与可能重复副作用警告：弹 toast 同时持久化到 view.settled
+ const persistedCases: readonly { readonly note: string; readonly tone: 'danger' | 'warn' }[] = [
+  { note: '未修改输入：所选笔记已不可读取；原稿保留', tone: 'danger' },
+  { note: '当前执行者不可用，输入保留在待办', tone: 'danger' },
+  { note: '已重试——它可能已执行过一部分，重新送达', tone: 'warn' },
+  { note: '已重新入队——重新执行（可能重复副作用；先前那一轮跑到哪一步无从判定，先核对再继续）', tone: 'warn' },
+ ]
+ let expectedSettled = settledBefore
+ for (const item of persistedCases) {
+  s.feed([event('input.pending', { inputs: [], note: item.note })])
+  expectedSettled += 1
+  expect(s.shell.getView().toast).toEqual({ message: item.note, tone: item.tone })
+  expect(s.shell.getView().settled).toHaveLength(expectedSettled)
+  expect(s.shell.getView().settled.at(-1)).toMatchObject({ kind: 'receipt', text: item.note })
+ }
+})
+
+test('input.pending 瞬时 toast 在 createShell 中于 2200ms 后自动消隐，settled 保持干净', async () => {
+ await withFakeTimers(async (clock) => {
+  const s = createStage()
+  const settledBefore = s.shell.getView().settled.length
+  s.feed([event('input.pending', { inputs: [], note: '输入已消费或已改变，未修改' })])
+  expect(s.shell.getView().toast).toEqual({ message: '输入已消费或已改变，未修改', tone: 'warn' })
+  await clock.advance(2100)
+  expect(s.shell.getView().toast).toEqual({ message: '输入已消费或已改变，未修改', tone: 'warn' })
+  await clock.advance(200)
+  expect(s.shell.getView().toast).toBeNull()
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+  s.shell.dispose()
+ })
+})
+
+test('流式满屏期间单行与折行长 toast 不挤掉召回草稿与活动栏，高度预算与实际渲染一致', async () => {
+ // 1) 多条单行 live 行（18 条工具行占满 80x24 视口）+ 单行 toast：召回草稿、活动栏与 toast 同时可见
+ {
+  const s = createStage()
+  s.feed([
+   event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0 }] }, { session: 's1' }),
+   event('turn.start', {}, { session: 's1' }),
+   ...Array.from({ length: 18 }, (_, i) =>
+    event('tool.call', { name: 'exec', args: { command: `cmd_${i + 1}` } }, { id: i + 1, session: 's1' }),
+   ),
+  ])
+  s.type('RECALLED_DRAFT_TOKEN'); s.press(enter)
+  const [ref] = s.shell.getView().queued.map(one => one.ref)
+  s.feed([event('input.pending', {
+   inputs: [{ ref: ref!, input: { text: 'RECALLED_DRAFT_TOKEN', ref: ref! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  }, { session: 's1' })])
+  s.press({ kind: 'alt+up' })
+  s.feed([event('input.pending', { inputs: [], withdrawnRefs: [ref!] }, { session: 's1' })])
+
+  s.feed([event('input.pending', { inputs: [], note: '输入已消费或已改变，未修改' }, { session: 's1' })])
+  const conflictScreen = await s.screen({ columns: 80, rows: 24 })
+  expect(conflictScreen.has('输入已消费或已改变，未修改')).toBe(true)
+  expect(conflictScreen.has('RECALLED_DRAFT_TOKEN')).toBe(true)
+  expect(conflictScreen.has('Running 18 tools…')).toBe(true)
+ }
+
+ // 2) 单个长流式正文（20 行 model.delta）+ 窄宽多行折行长 toast（56x24）：召回草稿、活动栏与折行 toast 均不被挤出视口
+ {
+  const s = createStage()
+  s.feed([
+   event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0 }] }, { session: 's1' }),
+   event('turn.start', {}, { session: 's1' }),
+   event('model.delta', { channel: 'text', text: Array.from({ length: 20 }, (_, i) => `STREAM_LINE_${i + 1}`).join('\n') }, { id: 10, session: 's1' }),
+  ])
+  s.type('RECALLED_DRAFT_TOKEN'); s.press(enter)
+  const [ref] = s.shell.getView().queued.map(one => one.ref)
+  s.feed([event('input.pending', {
+   inputs: [{ ref: ref!, input: { text: 'RECALLED_DRAFT_TOKEN', ref: ref! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  }, { session: 's1' })])
+  s.press({ kind: 'alt+up' })
+  s.feed([event('input.pending', { inputs: [], withdrawnRefs: [ref!] }, { session: 's1' })])
+
+  const longWarn = '已重新入队——重新执行（可能重复副作用；先前那一轮跑到哪一步无从判定，先核对再继续）'
+  s.feed([event('input.pending', { inputs: [], note: longWarn }, { session: 's1' })])
+  expect(chromeHeightOf(s.shell.getView(), 56)).toBeGreaterThan(4)
+  const wrappedScreen = await s.screen({ columns: 56, rows: 24 })
+  expect(wrappedScreen.has('已重新入队——重新执行')).toBe(true)
+  expect(wrappedScreen.has('先核对再继续')).toBe(true)
+  expect(wrappedScreen.has('RECALLED_DRAFT_TOKEN')).toBe(true)
+  expect(wrappedScreen.has('Thinking…')).toBe(true)
+ }
+
+ // 3) dockHeightOf 不计入 flash，chromeHeightOf 对 toast + flash / exitArmed 不重复计高
+ const baseView = createView()
+ expect(dockHeightOf({ ...baseView, flash: '正在保存…' }, 80, 24)).toBe(dockHeightOf(baseView, 80, 24))
+ expect(chromeHeightOf({ ...baseView, flash: '正在保存…', toast: { message: '输入已消费或已改变，未修改', tone: 'warn' }, exitArmed: true }, 80))
+  .toBe(chromeHeightOf({ ...baseView, toast: { message: '输入已消费或已改变，未修改', tone: 'warn' } }, 80))
+})
+
+test('input.pending 跨会话事件过滤与 input-pending 浮层打开时刷新列表并展示 toast', () => {
+ // 1) 跨会话过滤：活跃会话 s1 收到 s2 的 input.pending 时完全忽略
+ const s = createStage()
+ s.feed([event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0 }] }, { session: 's1' })])
+ const settledBefore = s.shell.getView().settled.length
+ s.feed([event('input.pending', {
+  inputs: [{ ref: 'other-ref', input: { text: '他会话输入', ref: 'other-ref' }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  note: '输入已消费或已改变，未修改',
+ }, { session: 's2' })])
+ expect(s.shell.getView().pendingInputs).toEqual([])
+ expect(s.shell.getView().toast).toBeNull()
+ expect(s.shell.getView().settled).toHaveLength(settledBefore)
+
+ // 2) input-pending 浮层打开时：收到 input.pending 立即刷新列表并路由 toast / persist
+ let view: ShellView = openPicker(
+  { ...createView(), sessionId: 's1' },
+  { source: 'input-pending', title: '输入受理记录', selected: 0, rows: [], hint: 'Enter 查看详情 · Esc 返回' },
+ )
+ const toasts: { message: string; tone?: string }[] = []
+ let refreshed = 0
+ const router = createEventRouter({
+  isDisposed: () => false,
+  isConnected: () => true,
+  isReopening: () => false,
+  getView: () => view,
+  commit: (next) => { view = next },
+  showToast: (message, tone) => {
+   toasts.push({ message, tone })
+   view = { ...view, toast: { message, tone: tone ?? 'ok' } }
+  },
+  noteResult: (from) => from,
+  accumulateHistory: () => {},
+  memory: { receive: () => false } as never,
+  directory: {} as never,
+  models: {} as never,
+  configCtl: {} as never,
+  workPanel: {} as never,
+  pathsSkills: {} as never,
+  sessionActions: {} as never,
+  taskExit: {} as never,
+  composer: { isLastSubmitLocal: () => false, reconcilePendingInputs: () => {}, prunePendingRecalls: () => {} } as never,
+  submission: { matchBatchReply: () => {} } as never,
+  media: {} as never,
+  overlay: { getWaiting: () => null, getTurn: () => null } as never,
+  overlayPickers: {
+   openPendingInputs: () => {
+    refreshed += 1
+    view = openPicker(view, {
+     source: 'input-pending',
+     title: '输入受理记录',
+     selected: 0,
+     rows: view.pendingInputs.map(one => ({ label: one.input.text, meta: one.state, value: one.ref, current: false })),
+     hint: 'Enter 查看详情 · Esc 返回',
+    })
+   },
+  } as never,
+  targetSync: { advanceStartup: () => {} } as never,
+ })
+
+ router(event('input.pending', {
+  inputs: [{ ref: 'p1', input: { text: '已改正文', ref: 'p1' }, purpose: 'current', at: 1, state: 'pending', revision: 1 }],
+  note: '已保存未消费输入',
+ }, { session: 's1' }))
+ expect(refreshed).toBe(1)
+ expect(view.dock.kind === 'picker' && view.dock.picker.rows.map(r => r.label)).toEqual(['已改正文'])
+ expect(toasts).toEqual([{ message: '已保存未消费输入', tone: 'ok' }])
+ expect(view.settled).toEqual([])
+
+ router(event('input.pending', {
+  inputs: [{ ref: 'p1', input: { text: '已改正文', ref: 'p1' }, purpose: 'current', at: 1, state: 'pending', revision: 1 }],
+  note: '未修改输入：所选笔记已不可读取；原稿保留',
+ }, { session: 's1' }))
+ expect(refreshed).toBe(2)
+ expect(toasts.at(-1)).toEqual({ message: '未修改输入：所选笔记已不可读取；原稿保留', tone: 'danger' })
+ expect(view.settled).toEqual([expect.objectContaining({ kind: 'receipt', text: '未修改输入：所选笔记已不可读取；原稿保留' })])
 })
 
 test('延迟受理与拒绝如实还稿，已受理也保留配对身份且不盖后来编辑',async()=>{

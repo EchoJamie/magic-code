@@ -1,4 +1,4 @@
-import type { Command, InputPurpose } from '@magic/protocol'
+import type { AgentId, Command, InputPurpose, SessionId } from '@magic/protocol'
 import { composerLayout } from '../components/composer.ts'
 import { imageIndexOf, refStartingAt, type DraftRef } from '../components/inline.ts'
 import {
@@ -221,46 +221,112 @@ export function restoreUnackedQueued(view: ShellView): {
   }
 }
 
-/** Alt+Up 整组撤回排队输入：合并还原文本与引用，并生成需要撤回的远端命令。 */
-export function buildQueuedRecall(
+export type PendingRecallEntry = {
+  readonly ref: string
+  readonly text: string
+  readonly refs?: readonly DraftRef[]
+  readonly sessionId: SessionId | null
+  readonly member: AgentId | undefined
+  readonly sent: boolean
+  readonly revision?: number
+}
+
+/**
+ * Alt+Up 服务端确认撤回计划：
+ * - `pending`：记录待确认撤回并生成 `input.manage(withdraw)`（重复按键去重）；
+ * - `executing`：插入已胜出，不撤回、留待 `message.user` 正常上屏；
+ * - 未受理在途（`pendingInputs` 尚无行）：记为 `sent: false`，待 `input.pending` 到达后补发撤回。
+ * 绝不提前清空 `view.queued` 或往 `view.draft` 预填副本。
+ */
+export function planQueuedRecall(
   view: ShellView,
   inputMember: ShellView['inputMember'],
+  existingRecalls: ReadonlyMap<string, PendingRecallEntry>,
 ): {
-  readonly nextView: ShellView
   readonly commands: readonly Command[]
-} | null {
-  if (view.queued.length === 0) return null
-  const text = view.queued.map((one) => one.text).join('\n\n')
-  let cursor = view.draft.length === 0 ? 0 : view.draft.length + 2
-  const restoredRefs: DraftRef[] = []
+  readonly added: readonly PendingRecallEntry[]
+} {
+  if (view.queued.length === 0) return { commands: [], added: [] }
+
   const commands: Command[] = []
+  const added: PendingRecallEntry[] = []
 
   for (const item of view.queued) {
     const row = view.pendingInputs.find((one) => one.ref === item.ref)
-    const sourceRefs = row?.input.refs !== undefined ? draftRefsFromWire(row.input.refs) : (item.refs ?? [])
-    for (const ref of sourceRefs) {
-      restoredRefs.push({ ...ref, start: ref.start + cursor, end: ref.end + cursor })
-    }
-    if (row !== undefined && (row.state === 'pending' || row.state === 'executing')) {
-      commands.push({
-        type: 'input.manage',
-        action: 'withdraw',
+    const already = existingRecalls.get(item.ref)
+
+    if (row === undefined) {
+      if (already !== undefined) continue
+      added.push({
         ref: item.ref,
-        revision: row.revision,
-        ...(inputMember === undefined ? {} : { member: inputMember }),
+        text: item.text,
+        ...(item.refs === undefined || item.refs.length === 0 ? {} : { refs: item.refs }),
+        sessionId: view.sessionId,
+        member: inputMember,
+        sent: false,
       })
+      continue
+    }
+
+    if (row.state !== 'pending') continue
+    if (already?.sent === true && already.revision === row.revision) continue
+
+    const sourceRefs = row.input.refs !== undefined ? draftRefsFromWire(row.input.refs) : item.refs
+    const text = row.truncated === true ? item.text : row.input.text
+    added.push({
+      ref: item.ref,
+      text,
+      ...(sourceRefs === undefined || sourceRefs.length === 0 ? {} : { refs: sourceRefs }),
+      sessionId: view.sessionId,
+      member: inputMember,
+      sent: true,
+      revision: row.revision,
+    })
+    commands.push({
+      type: 'input.manage',
+      action: 'withdraw',
+      ref: item.ref,
+      revision: row.revision,
+      ...(inputMember === undefined ? {} : { member: inputMember }),
+    })
+  }
+
+  return { commands, added }
+}
+
+/** 将服务端经 `withdrawnRefs` 原子确认撤回的条目回填到草稿，并按当前草稿偏移引用区间。 */
+export function applyConfirmedRecalls(
+  view: ShellView,
+  items: readonly { readonly text: string; readonly refs?: readonly DraftRef[] }[],
+): {
+  readonly view: ShellView
+  readonly restoredRefs: readonly DraftRef[]
+} {
+  if (items.length === 0) return { view, restoredRefs: [] }
+
+  const text = items.map((one) => one.text).join('\n\n')
+  const wasEmpty = view.draft === ''
+  const wasAtEnd = view.caret >= view.draft.length
+  let cursor = wasEmpty ? 0 : view.draft.length + 2
+  const restoredRefs: DraftRef[] = []
+
+  for (const item of items) {
+    for (const ref of item.refs ?? []) {
+      restoredRefs.push({ ...ref, start: ref.start + cursor, end: ref.end + cursor })
     }
     cursor += item.text.length + 2
   }
 
+  const nextDraft = wasEmpty ? text : `${view.draft}\n\n${text}`
+  const nextCaret = wasEmpty || wasAtEnd ? nextDraft.length : view.caret
+
   return {
-    nextView: {
+    view: {
       ...view,
-      queued: [],
-      draft: view.draft === '' ? text : `${view.draft}\n\n${text}`,
-      caret: view.draft === '' ? text.length : view.caret,
+      draft: nextDraft,
+      caret: nextCaret,
       refs: [...view.refs, ...restoredRefs],
     },
-    commands,
+    restoredRefs,
   }
 }

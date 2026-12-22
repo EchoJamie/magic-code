@@ -86,15 +86,18 @@ export function manageInput(bundle: QueueBundle, command: InputManage): void {
   if (state.closed) return
   const inputs = deps.records.inputs
   let note: string | undefined
+  let withdrawnRefs: readonly string[] | undefined
   if (command.action === 'edit') note = inputs.edit(command.ref, command.revision, command.input) ? '已保存未消费输入' : '输入已消费或已改变，未修改'
-  if (command.action === 'withdraw') note = inputs.withdraw(command.ref, command.revision) ? '已撤回未消费输入' : '输入已消费或已改变，未撤回'
+  if (command.action === 'withdraw' && inputs.withdraw(command.ref, command.revision)) {
+    withdrawnRefs = [command.ref]
+  }
   if (command.action === 'retry') {
     const row = inputs.get(command.ref)
     if (row !== undefined && row.revision === command.revision && inputs.retry(command.ref, command.revision)) {
       const fresh = inputs.get(command.ref)!
       bundle.pending.push({ input: fresh.input, shared: false })
       bundle.startDrainIfIdle()
-      note = retryNoteOf(fresh)
+      note = retryNoteOf(row)
     } else note = '输入不在可重试状态（只从失败/被拒起）或已改变，未重试'
   }
   if (command.action === 'consume' || command.action === 'continue') {
@@ -105,7 +108,13 @@ export function manageInput(bundle: QueueBundle, command: InputManage): void {
       bundle.startDrainIfIdle()
     } else note = command.action === 'continue' ? '输入已消费或已改变，未继续' : '输入不在待消费状态（立即消费只对未开始的输入），未消费'
   }
-  sink.emit(stamper.stamp('input.pending', { inputs: pendingViews(inputs.list()), ...(note === undefined ? {} : { note }) }))
+  sink.emit(
+    stamper.stamp('input.pending', {
+      inputs: pendingViews(inputs.list()),
+      ...(note === undefined ? {} : { note }),
+      ...(withdrawnRefs === undefined ? {} : { withdrawnRefs }),
+    }),
+  )
 }
 
 /** retry 的 note 按 `failedFrom` 分——执行中重提要明说副作用可能重复。 */

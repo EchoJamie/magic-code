@@ -60,7 +60,7 @@ export function ComposerArea({
   const activeToast = view.toast ?? (view.flash !== null ? { message: view.flash, tone: 'warn' as const } : null)
 
   return (
-    <Box flexDirection="column" width={safeWidth}>
+    <Box flexDirection="column" width={safeWidth} flexShrink={0}>
       <ContextStrip view={view} columns={safeWidth} />
       <ActivityBar view={view} columns={safeWidth} now={now} />
 

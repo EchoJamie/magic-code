@@ -46,6 +46,7 @@ export function installInputCommands(ctx: ManagerContext): {
     if (session == null) { conn.link.send({ t: 'line', text: '当前输入目标不存在，未修改' }); return true }
     const inputs = store.serviceFor(session).inputs
     let note: string | undefined
+    let withdrawnRefs: readonly string[] | undefined
     if (command.action === 'edit') {
       try {
         let input = await bindSessionReferences(command.input, store)
@@ -62,7 +63,9 @@ export function installInputCommands(ctx: ManagerContext): {
         note = inputs.edit(command.ref, command.revision, input) ? '已保存未消费输入' : '输入已消费或已改变，未修改'
       } catch (error) { note = `未修改输入：${error instanceof Error ? error.message : String(error)}` }
     }
-    if (command.action === 'withdraw') note = inputs.withdraw(command.ref, command.revision) ? '已撤回未消费输入' : '输入已消费或已改变，未撤回'
+    if (command.action === 'withdraw' && inputs.withdraw(command.ref, command.revision)) {
+      withdrawnRefs = [command.ref]
+    }
     // **立即消费**（consume，continue 为旧名同语义）与 **重试**（retry，failed/rejected→pending
     // 后重新送达）。两者的送达路径与 continue 相同。
     if (command.action === 'continue' || command.action === 'consume' || command.action === 'retry') {
@@ -109,7 +112,22 @@ export function installInputCommands(ctx: ManagerContext): {
         }
       }
     }
-    conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session, kind: 'input.pending', data: { inputs: pendingViews(inputs.list()), ...(note === undefined ? {} : { note }) } } })
+    conn.link.send({
+      t: 'ev',
+      gen: null,
+      event: {
+        id: 0,
+        turn: null,
+        at: now(),
+        session,
+        kind: 'input.pending',
+        data: {
+          inputs: pendingViews(inputs.list()),
+          ...(note === undefined ? {} : { note }),
+          ...(withdrawnRefs === undefined ? {} : { withdrawnRefs }),
+        },
+      },
+    })
     return true
   }
 

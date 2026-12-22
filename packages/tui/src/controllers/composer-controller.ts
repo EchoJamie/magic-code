@@ -1,4 +1,4 @@
-import type { AgentId, Command, SessionId } from '@magic/protocol'
+import type { AgentId, Command, KernelEvent, SessionId } from '@magic/protocol'
 import { resolveSkill } from '../boards/capabilities/materials.ts'
 import { lineSpan } from '../components/composer.ts'
 import {
@@ -15,15 +15,17 @@ import type { HistoryEntry } from '../shell-reduce.ts'
 import { NONE, type ShellEffect } from '../shell-types.ts'
 import {
   applyCompletionCommand,
-  buildQueuedRecall,
+  applyConfirmedRecalls,
   computeCompletion,
   idleHintOf,
   moveCompletionSelection,
   opensPathAt,
+  planQueuedRecall,
   restoreUnackedQueued,
   verticalCaretMove,
+  type PendingRecallEntry,
 } from '../store/composerSlice.ts'
-import { COMMANDS, activeWordOf, isTargetOffline, type PageTurn, type ShellView } from '../view.ts'
+import { COMMANDS, activeWordOf, draftRefsFromWire, isTargetOffline, type PageTurn, type ShellView } from '../view.ts'
 import type { LastSubmit } from './submission-controller.ts'
 
 export type InputContext = {
@@ -79,6 +81,7 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
   let verticalColumn: number | null = null
   let editingPending: EditingPending<LayerSnapshot> | null = null
   let pendingBlankAdopt = false
+  const pendingRecalls = new Map<string, PendingRecallEntry>()
 
   const currentInput = (from: ShellView): InputContext => ({
     draft: from.draft,
@@ -358,6 +361,13 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
         ((lastSubmit !== null && lastSubmit.local !== true) || view.queued.length > 0)
       const keepBlankDraft = before === null && turn === null && pendingBlankAdopt
       pendingBlankAdopt = false
+      if (createdFromBlank && active !== null && active !== '') {
+        for (const [ref, entry] of pendingRecalls) {
+          if (entry.sessionId === null) pendingRecalls.set(ref, { ...entry, sessionId: active })
+        }
+      } else {
+        pendingRecalls.clear()
+      }
       const saved =
         workContexts.get(active || null) ??
         (before === null && (lastSubmit !== null || turn === null) ? workContexts.get(null) : undefined)
@@ -383,11 +393,13 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
       if (active !== null && active !== '' && !createdFromBlank) deps.readHistory(active)
     },
     handleDetached: (): void => {
+      pendingRecalls.clear()
       const view = deps.getView()
       const held = view.inputMember === undefined ? lastSubmit : inputContexts.get(undefined)?.lastSubmit
       if (held?.local !== true) settleDraft(held?.ref, true)
     },
     restoreQueuedOnOffline: (nextView: ShellView): { readonly view: ShellView; readonly restoredAny: boolean } => {
+      pendingRecalls.clear()
       const restored = restoreUnackedQueued(nextView)
       if (restored.unacked.length === 0) return { view: nextView, restoredAny: false }
       if (lastSubmit !== null && restored.unacked.some((one) => one.ref === lastSubmit!.ref)) {
@@ -398,10 +410,93 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
     },
     recallQueued: (): void => {
       const view = deps.getView()
-      const recalled = buildQueuedRecall(view, view.inputMember)
-      if (recalled === null) return
-      for (const command of recalled.commands) deps.send(command)
-      deps.commit(withCompletion(recalled.nextView))
+      if (!deps.isReady() || !deps.isConnected() || isTargetOffline(view)) return
+      const plan = planQueuedRecall(view, view.inputMember, pendingRecalls)
+      for (const entry of plan.added) pendingRecalls.set(entry.ref, entry)
+      for (const command of plan.commands) deps.send(command)
+    },
+    reconcilePendingInputs: (
+      event: Extract<KernelEvent, { readonly kind: 'input.pending' }>,
+      priorView: ShellView,
+    ): void => {
+      if (pendingRecalls.size === 0) return
+      const current = deps.getView()
+      const matchesScope = (entry: PendingRecallEntry): boolean =>
+        entry.member === current.inputMember &&
+        (entry.sessionId === null || current.sessionId === null || entry.sessionId === current.sessionId)
+
+      const withdrawnSet = new Set(event.data.withdrawnRefs ?? [])
+      const toRestore: { readonly text: string; readonly refs?: readonly DraftRef[] }[] = []
+
+      if (withdrawnSet.size > 0) {
+        for (const [ref, entry] of [...pendingRecalls]) {
+          if (!withdrawnSet.has(ref)) continue
+          pendingRecalls.delete(ref)
+          if (!matchesScope(entry)) continue
+          const priorPending = priorView.pendingInputs.find((one) => one.ref === ref)
+          const priorQueued = priorView.queued.find((one) => one.ref === ref)
+          const latestRefs =
+            priorPending?.input.refs !== undefined
+              ? draftRefsFromWire(priorPending.input.refs)
+              : (priorQueued?.refs ?? entry.refs)
+          const text =
+            priorPending !== undefined && priorPending.truncated !== true
+              ? priorPending.input.text
+              : (priorQueued?.text ?? entry.text)
+          toRestore.push({ text, ...(latestRefs === undefined || latestRefs.length === 0 ? {} : { refs: latestRefs }) })
+        }
+      }
+
+      if (toRestore.length > 0) {
+        historyAt = -1
+        browsing = null
+        const restored = applyConfirmedRecalls(deps.getView(), toRestore)
+        deps.adoptImageNames(restored.restoredRefs)
+        deps.commit(withCompletion(restored.view))
+      }
+
+      const byRef = new Map(event.data.inputs.map((one) => [one.ref, one]))
+      const truncated = (event.data.omitted ?? 0) > 0
+      const latestQueued = deps.getView().queued
+      for (const [ref, entry] of [...pendingRecalls]) {
+        if (!matchesScope(entry)) continue
+        const row = byRef.get(ref)
+        if (!entry.sent) {
+          if (row?.state === 'pending') {
+            const wireRefs = row.input.refs === undefined ? entry.refs : draftRefsFromWire(row.input.refs)
+            const text = row.truncated === true ? entry.text : row.input.text
+            pendingRecalls.set(ref, {
+              ...entry,
+              text,
+              ...(wireRefs === undefined || wireRefs.length === 0 ? {} : { refs: wireRefs }),
+              sent: true,
+              revision: row.revision,
+            })
+            deps.send({
+              type: 'input.manage',
+              action: 'withdraw',
+              ref,
+              revision: row.revision,
+              ...(entry.member === undefined ? {} : { member: entry.member }),
+            })
+          } else if (row !== undefined) {
+            pendingRecalls.delete(ref)
+          }
+          continue
+        }
+        if (
+          (row !== undefined && (row.state !== 'pending' || (entry.revision !== undefined && row.revision !== entry.revision))) ||
+          (row === undefined && !truncated && !latestQueued.some((one) => one.ref === ref))
+        ) {
+          pendingRecalls.delete(ref)
+        }
+      }
+    },
+    prunePendingRecalls: (refs: readonly string[]): void => {
+      for (const ref of refs) pendingRecalls.delete(ref)
+    },
+    clearPendingRecalls: (): void => {
+      pendingRecalls.clear()
     },
     clearDraftToHistory: (): boolean => {
       const view = deps.getView()
@@ -505,6 +600,7 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
       deps.resetImageNames()
       pendingBlankAdopt = false
       editingPending = null
+      pendingRecalls.clear()
     },
     dispose: (): void => {
       history = []
@@ -515,6 +611,7 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
       inputContexts.clear()
       workContexts.clear()
       editingPending = null
+      pendingRecalls.clear()
     },
   }
 }

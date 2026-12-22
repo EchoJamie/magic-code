@@ -3,12 +3,14 @@ import type { Command, SessionId } from '@magic/protocol'
 import { createComposerController } from '../src/controllers/composer-controller.ts'
 import type { DraftRef } from '../src/components/inline.ts'
 import {
-  buildQueuedRecall,
+  applyConfirmedRecalls,
   computeCompletion,
   nextImageNumber,
   opensPathAt,
+  planQueuedRecall,
   restoreUnackedQueued,
   verticalCaretMove,
+  type PendingRecallEntry,
 } from '../src/store/composerSlice.ts'
 import { createView, openPicker, type ShellView } from '../src/view.ts'
 
@@ -124,27 +126,37 @@ describe('store/composerSlice pure state helpers', () => {
     expect(restored.restoredRefs).toEqual([{ ...ref, start: 14, end: 19 }])
   })
 
-  test('buildQueuedRecall withdraws pending/executing items and shifts restored wire refs', () => {
+  test('planQueuedRecall separates pending, executing, and unacked items and deduplicates repeat Alt+Up', () => {
     const base = createView()
     const view: ShellView = {
       ...base,
+      sessionId: 's1',
       draft: '',
       caret: 0,
       inputMember: 'agent-1',
       queued: [
-        { ref: 'q1', text: 'first @f.ts' },
-        { ref: 'q2', text: 'second' },
+        { ref: 'q-exec', text: 'already executing' },
+        { ref: 'q-pend', text: 'first @f.ts' },
+        { ref: 'q-unacked', text: 'in-flight' },
       ],
       pendingInputs: [
         {
-          ref: 'q1',
+          ref: 'q-exec',
+          revision: 2,
+          state: 'executing',
+          purpose: 'current',
+          at: 0,
+          input: { text: 'already executing', ref: 'q-exec', purpose: 'current' },
+        },
+        {
+          ref: 'q-pend',
           revision: 4,
           state: 'pending',
           purpose: 'current',
           at: 1,
           input: {
             text: 'first @f.ts',
-            ref: 'q1',
+            ref: 'q-pend',
             purpose: 'current',
             refs: [{ kind: 'file', at: 6, marker: '@f.ts', source: '/repo/f.ts' }],
           },
@@ -152,16 +164,72 @@ describe('store/composerSlice pure state helpers', () => {
       ],
     }
 
-    const recalled = buildQueuedRecall(view, view.inputMember)
-    expect(recalled).not.toBeNull()
-    expect(recalled!.nextView.queued).toEqual([])
-    expect(recalled!.nextView.draft).toBe('first @f.ts\n\nsecond')
-    expect(recalled!.nextView.refs).toEqual([
-      { kind: 'file', start: 6, end: 11, marker: '@f.ts', source: '/repo/f.ts' },
+    const existing = new Map<string, PendingRecallEntry>()
+    const first = planQueuedRecall(view, view.inputMember, existing)
+    expect(first.commands).toEqual([
+      { type: 'input.manage', action: 'withdraw', ref: 'q-pend', revision: 4, member: 'agent-1' },
     ])
-    expect(recalled!.commands).toEqual([
-      { type: 'input.manage', action: 'withdraw', ref: 'q1', revision: 4, member: 'agent-1' },
+    expect(first.added).toEqual([
+      {
+        ref: 'q-pend',
+        text: 'first @f.ts',
+        refs: [{ kind: 'file', start: 6, end: 11, marker: '@f.ts', source: '/repo/f.ts' }],
+        sessionId: 's1',
+        member: 'agent-1',
+        sent: true,
+        revision: 4,
+      },
+      {
+        ref: 'q-unacked',
+        text: 'in-flight',
+        sessionId: 's1',
+        member: 'agent-1',
+        sent: false,
+      },
     ])
+
+    // 重复按 Alt+Up 去重：同 revision 不重发 withdraw，也不重复追加
+    for (const entry of first.added) existing.set(entry.ref, entry)
+    const repeat = planQueuedRecall(view, view.inputMember, existing)
+    expect(repeat.commands).toEqual([])
+    expect(repeat.added).toEqual([])
+
+    // 若 pending 条目被编辑致 revision 递增，再次 Alt+Up 使用新 revision 重发 withdraw
+    const editedView: ShellView = {
+      ...view,
+      pendingInputs: view.pendingInputs.map((one) =>
+        one.ref === 'q-pend' ? { ...one, revision: 5, input: { ...one.input, text: 'edited @f.ts' } } : one,
+      ),
+    }
+    const afterEdit = planQueuedRecall(editedView, editedView.inputMember, existing)
+    expect(afterEdit.commands).toEqual([
+      { type: 'input.manage', action: 'withdraw', ref: 'q-pend', revision: 5, member: 'agent-1' },
+    ])
+  })
+
+  test('applyConfirmedRecalls shifts ref offsets and preserves mid-draft caret while advancing end caret', () => {
+    const base = createView()
+    const fileRef: DraftRef = { kind: 'file', start: 6, end: 11, marker: '@f.ts', source: '/repo/f.ts' }
+
+    // 空草稿：光标落末尾
+    const fromEmpty = applyConfirmedRecalls(base, [
+      { text: 'first @f.ts', refs: [fileRef] },
+      { text: 'second' },
+    ])
+    expect(fromEmpty.view.draft).toBe('first @f.ts\n\nsecond')
+    expect(fromEmpty.view.caret).toBe('first @f.ts\n\nsecond'.length)
+    expect(fromEmpty.restoredRefs).toEqual([fileRef])
+
+    // 已有草稿且光标在末尾：续拼后光标跟到新末尾
+    const atEnd = applyConfirmedRecalls({ ...base, draft: 'head', caret: 4 }, [{ text: 'tail @f.ts', refs: [{ ...fileRef, start: 5, end: 10 }] }])
+    expect(atEnd.view.draft).toBe('head\n\ntail @f.ts')
+    expect(atEnd.view.caret).toBe('head\n\ntail @f.ts'.length)
+    expect(atEnd.restoredRefs).toEqual([{ ...fileRef, start: 11, end: 16 }])
+
+    // 已有草稿且光标停在中间：保留用户光标位置
+    const midCaret = applyConfirmedRecalls({ ...base, draft: 'hello world', caret: 5 }, [{ text: 'restored' }])
+    expect(midCaret.view.draft).toBe('hello world\n\nrestored')
+    expect(midCaret.view.caret).toBe(5)
   })
 
   test('nextImageNumber adopts existing Image#N markers and avoids collisions', () => {
@@ -259,5 +327,92 @@ describe('controllers/composer-controller lifecycle', () => {
   test('picker open blocks nothing in unit helpers while view dock stays consistent', () => {
     const base = openPicker(createView(), { source: 'status', rows: [], selected: 0 })
     expect(computeCompletion(base, false).completion).toBeNull()
+  })
+
+  test('restoreQueuedOnOffline and resetForTargetSwitch prune pendingRecalls cleanly', () => {
+    const { controller, getView, sent } = setup()
+    // 未受理在途项按下 Alt+Up 登记 pendingRecalls，离线还稿后绝不再因迟到 input.pending 补发 withdraw
+    const offlineStart: ShellView = {
+      ...getView(),
+      sessionId: 's1',
+      queued: [{ ref: 'u1', text: 'offline-draft' }],
+      pendingInputs: [],
+    }
+    controller.draft(offlineStart)
+    controller.recallQueued()
+    expect(sent).toEqual([])
+    const restored = controller.restoreQueuedOnOffline(getView())
+    expect(restored.restoredAny).toBe(true)
+    expect(restored.view.draft).toBe('offline-draft')
+    controller.draft(restored.view)
+    controller.reconcilePendingInputs(
+      {
+        id: 1,
+        at: 1,
+        turn: null,
+        session: 's1',
+        kind: 'input.pending',
+        data: {
+          inputs: [{ ref: 'u1', input: { text: 'offline-draft', ref: 'u1' }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+        },
+      },
+      getView(),
+    )
+    expect(sent).toEqual([])
+
+    // 远端离线时即使队列仅含 ack:true 项（无 unacked 项），restoreQueuedOnOffline 亦须清空已发 pendingRecalls，
+    // 确保远端重连恢复在线后再次 Alt+Up 能正常重发 withdraw，不会永久死锁
+    const ackedView: ShellView = {
+      ...createView(),
+      sessionId: 's-remote',
+      queued: [{ ref: 'ack-1', text: 'remote-acked', ack: true }],
+      pendingInputs: [
+        { ref: 'ack-1', input: { text: 'remote-acked', ref: 'ack-1' }, purpose: 'current', at: 1, state: 'pending', revision: 0 },
+      ],
+    }
+    controller.draft(ackedView)
+    controller.recallQueued()
+    expect(sent.filter((c) => c.type === 'input.manage' && c.action === 'withdraw' && c.ref === 'ack-1')).toHaveLength(1)
+    const offlineAcked = controller.restoreQueuedOnOffline(getView())
+    expect(offlineAcked.restoredAny).toBe(false)
+    // 重连后服务端仍报 ack-1(pending, rev:0)，再次按 Alt+Up 应成功重发 withdraw
+    controller.reconcilePendingInputs(
+      {
+        id: 3,
+        at: 3,
+        turn: null,
+        session: 's-remote',
+        kind: 'input.pending',
+        data: { inputs: ackedView.pendingInputs },
+      },
+      getView(),
+    )
+    controller.recallQueued()
+    expect(sent.filter((c) => c.type === 'input.manage' && c.action === 'withdraw' && c.ref === 'ack-1')).toHaveLength(2)
+
+    // 目标切换清空 pendingRecalls：切目标前登记的撤回在切目标后不再回填草稿
+    controller.draft({
+      ...createView(),
+      sessionId: 's1',
+      queued: [{ ref: 'p1', text: 'target-old' }],
+      pendingInputs: [{ ref: 'p1', input: { text: 'target-old', ref: 'p1' }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+    })
+    const beforeTargetRecall = sent.length
+    controller.recallQueued()
+    expect(sent).toHaveLength(beforeTargetRecall + 1)
+    controller.resetForTargetSwitch()
+    controller.draft({ ...createView(), sessionId: 's2' })
+    controller.reconcilePendingInputs(
+      {
+        id: 2,
+        at: 2,
+        turn: null,
+        session: 's2',
+        kind: 'input.pending',
+        data: { inputs: [], withdrawnRefs: ['p1'] },
+      },
+      getView(),
+    )
+    expect(getView().draft).toBe('')
   })
 })

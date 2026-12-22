@@ -42,6 +42,8 @@ export type ConnectionHost = {
   readonly onModelsOffline?: () => void
   readonly lastSubmitRef: () => string | null
   readonly settleDraft: (ref: string | undefined, keepDraft: boolean) => void
+  readonly restoreQueuedOnOffline?: (view: ShellView) => { readonly view: ShellView; readonly restoredAny: boolean }
+  readonly clearPendingRecalls?: () => void
   readonly isRebuilding: () => boolean
   /** 读取并清掉等待停止退出的意图——返回清掉之前是否在等待。 */
   readonly takeExitWait: () => boolean
@@ -213,7 +215,11 @@ export function createConnectionControl(host: ConnectionHost): {
     )
     const submittedRef = host.lastSubmitRef()
     if (submittedRef !== null && unconfirmed.has(submittedRef)) host.settleDraft(submittedRef, true)
-    let view = restoreUnackedQueued(host.getView()).view
+    let view =
+      host.restoreQueuedOnOffline !== undefined
+        ? host.restoreQueuedOnOffline(host.getView()).view
+        : restoreUnackedQueued(host.getView()).view
+    host.clearPendingRecalls?.()
     view = {
       ...view,
       loading: null,

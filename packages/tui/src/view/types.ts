@@ -14,6 +14,7 @@ import type {
   ModelRef,
   ModelSelectionRef,
   ModelSwitchRequest,
+  PendingInputView,
   PlanSnapshot,
   ReasoningSetting,
   RecordId,
@@ -23,7 +24,6 @@ import type {
   SessionSummary,
   SpinnerStyle,
   StatusLineConfig,
-  StoredInput,
   UsedSkill,
   VendorInfo,
   WorkContextSnapshot,
@@ -359,7 +359,7 @@ export type ShellView = {
   readonly escapes?: readonly RunNotice[]
   readonly question?: QuestionPrompt | null
   readonly round: RoundTiming | null
-  readonly pendingInputs: readonly StoredInput[]
+  readonly pendingInputs: readonly PendingInputView[]
   readonly queued: readonly QueuedInputView[]
   readonly inputPurpose: InputPurpose
   readonly goal?: import('@magic/protocol').GoalObject | null

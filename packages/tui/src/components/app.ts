@@ -1,4 +1,5 @@
 import { Box, useApp, useInput, usePaste, useStdin, useStdout, useWindowSize } from 'ink'
+import wrapAnsi from 'wrap-ansi'
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, RefObject } from 'react'
 import { useSyncExternalStore } from 'react'
@@ -16,7 +17,7 @@ import { createShellStore, useShellSlice } from '../store/shellStore.ts'
 import { overlaySliceEqual, resolveActiveOverlay, selectOverlaySlice } from '../store/overlaySlice.ts'
 import { selectStatusSlice, statusSliceEqual } from '../store/statusSlice.ts'
 import { ThemeProvider } from '../theme/context.tsx'
-import { resolveTheme, type ThemeTokens } from '../theme/tokens.ts'
+import { resolveTheme, SYMBOLS, type ThemeTokens } from '../theme/tokens.ts'
 import { ComposerArea } from '../ui/composer/ComposerArea.tsx'
 import { COMPLETION_VISIBLE_COUNT } from '../ui/composer/CompletionMenu.tsx'
 import { draftHeight } from '../ui/composer/TextEditor.tsx'
@@ -79,7 +80,7 @@ export function AppView({
     view.queued.length +
     (view.round?.end === null || view.voice != null ? 1 : 0)
   const planLines = plan.height
-  const reservedBottom = 3 + contextLines + dockHeightOf(view, safeColumns, safeRows) + completionCount + planLines
+  const reservedBottom = chromeHeightOf(view, safeColumns) + contextLines + dockHeightOf(view, safeColumns, safeRows) + completionCount + planLines
   const liveMaxRows = Math.max(0, safeRows - 1 - reservedBottom)
 
   const dockContent = resolveDockOverride(view, safeColumns, safeRows, motionNow)
@@ -168,7 +169,7 @@ export function liveLayoutOf(
 ): { readonly plan: PlanBlock; readonly rest: number; readonly roundHeight: number; readonly planGap: number; readonly dockRows: number } {
   const active = view.round !== null && view.round.end === null
   const dockRows = active ? Math.max(4, rows - 3) : rows
-  const rest = Math.max(0, rows - 1 - chromeHeightOf(view) - dockHeightOf(view, columns, dockRows))
+  const rest = Math.max(0, rows - 1 - chromeHeightOf(view, columns) - dockHeightOf(view, columns, dockRows))
   const priorContent = view.rows.length > 0 || (view.settled.length > 0 && view.settled.at(-1)?.kind !== 'banner')
   const roundHeight = active && rest > 0 ? (rest >= 5 ? (priorContent ? 3 : 2) : 1) : 0
   const plan = planBlockOf({
@@ -241,7 +242,6 @@ export function dockHeightOf(view: ShellView, columns: number, rows = Number.POS
 }
 
 function dockContentHeightOf(view: ShellView, columns: number, rows: number): number {
-  const flash = view.flash === null ? 0 : 1
   const overlayLines = overlayHeightOf(
     view,
     columns,
@@ -249,22 +249,40 @@ function dockContentHeightOf(view: ShellView, columns: number, rows: number): nu
     maxDraftLines(rows),
   )
   if (overlayLines !== null) {
-    return overlayLines + flash
+    return overlayLines
   }
 
   const imageStrip = view.refs.some((ref) => ref.kind === 'image') ? 1 : 0
   return (
     draftHeight(view.draft, view.caret, columns, maxDraftLines(rows), argHintOf(view.draft)) +
     imageStrip +
-    (view.inputPurpose === 'next' ? 1 : 0) +
-    flash
+    (view.inputPurpose === 'next' ? 1 : 0)
   )
 }
 
 const CHROME_LINES = 3
 
-export function chromeHeightOf(view: ShellView): number {
-  return CHROME_LINES + (showsExitArmed(view) ? 1 : 0)
+/** 与 `ComposerArea` 底部 `activeToast` / `exitArmed` 渲染完全同源的行高预算（含折行且不去重失配）。 */
+function toastHeightOf(view: ShellView, columns?: number): number {
+  const message = view.toast?.message ?? view.flash
+  if (message !== null && message !== undefined) {
+    if (columns === undefined || !Number.isFinite(columns)) return 1
+    const textWidth = Math.max(1, columns - 4)
+    return Math.max(1, wrapAnsi(message, textWidth, { trim: false, hard: true }).split('\n').length)
+  }
+  if (showsExitArmed(view)) {
+    if (columns === undefined || !Number.isFinite(columns)) return 1
+    const textWidth = Math.max(1, columns - 2)
+    return Math.max(
+      1,
+      wrapAnsi(`${SYMBOLS.warn} Press Ctrl+C again to exit`, textWidth, { trim: false, hard: true }).split('\n').length,
+    )
+  }
+  return 0
+}
+
+export function chromeHeightOf(view: ShellView, columns?: number): number {
+  return CHROME_LINES + toastHeightOf(view, columns)
 }
 
 function flipBytes(rows: number): string {
