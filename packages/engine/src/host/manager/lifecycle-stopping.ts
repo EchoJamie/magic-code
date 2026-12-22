@@ -3,7 +3,7 @@
  * 分治件。从 `lifecycle.ts` 搬移，行为不变；执行者生命周期与帧分发留在 `lifecycle.ts`。
  * 依赖同走 `ManagerContext`（与 `installLifecycle` 同形）。
  */
-import type { HookContext } from '@magic/agent-core'
+import { BuiltinHookViolationError, type HookContext } from '@magic/agent-core'
 import type { ManagerContext } from './context.ts'
 import type { EngineHookPointMap } from './hooks.ts'
 import type { Executor } from '../executor-control.ts'
@@ -13,6 +13,25 @@ import { clearRecord } from '../run-store.ts'
 import { createRunStops } from '../stopping.ts'
 
 type RunStops = ReturnType<typeof import('../stopping.ts').createRunStops>
+
+function formatStoppingError(error: unknown): string {
+  if (error instanceof Error) {
+    try {
+      return error.message || error.name || 'Error'
+    } catch {
+      try {
+        return error.name || 'Error'
+      } catch {
+        return 'Error'
+      }
+    }
+  }
+  try {
+    return String(error)
+  } catch {
+    return Object.prototype.toString.call(error)
+  }
+}
 
 export function installStopping(ctx: ManagerContext): {
   readonly markStopping: (executor: Executor, why: string) => void
@@ -27,12 +46,13 @@ export function installStopping(ctx: ManagerContext): {
 
   type BuiltinStoppingSink = {
     readonly pushTask: (task: Promise<unknown>) => void
-    readonly pushError: (error: unknown) => void
+    readonly pushSyncError: (hookId: string, error: unknown) => void
   }
   // 按单次 hooks.run 传入的 input 对象隔离内置任务接收器，避免公开 hooks.run 重入污染 shutdown()。
   const builtinTaskSinks = new WeakMap<object, BuiltinStoppingSink>()
 
   const runBuiltinStoppingTask = (
+    hookId: string,
     input: EngineHookPointMap['onEngineStopping']['input'],
     start: () => Promise<void> | undefined,
   ): Promise<void> | undefined => {
@@ -41,8 +61,8 @@ export function installStopping(ctx: ManagerContext): {
     try {
       raw = start()
     } catch (error) {
-      // 同步抛错先写入当前 shutdown 的错误集合，再重抛以保留 trace/strict 语义，避免后续扩展挂起时丢失。
-      sink?.pushError(error)
+      // 同步抛错按 hookId 先写入当前 shutdown 的错误表，再重抛以保留 trace/strict 语义，避免后续扩展挂起时丢失。
+      sink?.pushSyncError(hookId, error)
       throw error
     }
     if (raw === undefined) return
@@ -55,14 +75,14 @@ export function installStopping(ctx: ManagerContext): {
     id: 'engine.compactions-close',
     tier: 'builtin',
     order: -200,
-    run: ({ input }) => runBuiltinStoppingTask(input, () => ctx.compactions.close()),
+    run: ({ input }) => runBuiltinStoppingTask('engine.compactions-close', input, () => ctx.compactions.close()),
   })
 
   hooks.register('onEngineStopping', {
     id: 'engine.lifecycle-shutdown',
     tier: 'builtin',
     order: -100,
-    run: ({ input }) => runBuiltinStoppingTask(input, () => options.lifecycle?.shutdown()),
+    run: ({ input }) => runBuiltinStoppingTask('engine.lifecycle-shutdown', input, () => options.lifecycle?.shutdown()),
   })
 
   ctx.runStops = createRunStops({
@@ -140,16 +160,20 @@ export function installStopping(ctx: ManagerContext): {
       ctx.saveRuns(true)
       // 内置收尾任务并行启动，扩展故障与 waitUntil 拒绝被隔离，不阻塞或污染停机判定。
       const builtinTasks: Promise<void>[] = []
-      const builtinErrors: string[] = []
+      const syncErrorsByHook = new Map<string, string>()
+      const asyncBuiltinErrors: string[] = []
       const extensionTasks: Promise<void>[] = []
-      let hookError: string | undefined
-      let traceFailures: string[] = []
-      const pushBuiltinError = (error: unknown): void => {
-        builtinErrors.push(error instanceof Error ? error.message : String(error))
+      let hookError: { readonly message: string; readonly hookId?: string } | undefined
+      let traceFailures: Array<{ readonly hookId: string; readonly message: string }> = []
+      const pushAsyncBuiltinError = (error: unknown): void => {
+        asyncBuiltinErrors.push(formatStoppingError(error))
+      }
+      const pushSyncBuiltinError = (hookId: string, error: unknown): void => {
+        syncErrorsByHook.set(hookId, formatStoppingError(error))
       }
       const registerBuiltinTask = (task: Promise<unknown>): void => {
         // 立刻挂载拒绝回调，防止其他钩子挂起或 strict 抛错期间触发未处理拒绝。
-        builtinTasks.push(task.then(() => undefined, pushBuiltinError))
+        builtinTasks.push(task.then(() => undefined, pushAsyncBuiltinError))
       }
       const stopInput = {
         why,
@@ -157,21 +181,20 @@ export function installStopping(ctx: ManagerContext): {
           extensionTasks.push(Promise.resolve(task).then(() => undefined, () => undefined))
         },
       }
-      builtinTaskSinks.set(stopInput, { pushTask: registerBuiltinTask, pushError: pushBuiltinError })
+      builtinTaskSinks.set(stopInput, { pushTask: registerBuiltinTask, pushSyncError: pushSyncBuiltinError })
       const hookCtxPromise = hooks.run('onEngineStopping', { input: stopInput })
       let extensionTimer: ReturnType<typeof setTimeout> | undefined
       const collectedFailures = (includeTimeout: boolean): string | undefined => {
-        const seen = new Set<string>()
         const failures: string[] = []
-        const add = (message: string): void => {
-          if (seen.has(message)) return
-          seen.add(message)
-          failures.push(message)
+        if (hookError !== undefined) failures.push(hookError.message)
+        for (const [hookId, message] of syncErrorsByHook) {
+          if (hookError?.hookId !== hookId) failures.push(message)
         }
-        if (hookError !== undefined) add(hookError)
-        for (const msg of builtinErrors) add(msg)
-        for (const msg of traceFailures) add(msg)
-        if (includeTimeout) add('协作收尾尚未确认')
+        failures.push(...asyncBuiltinErrors)
+        for (const { hookId, message } of traceFailures) {
+          if (!syncErrorsByHook.has(hookId)) failures.push(message)
+        }
+        if (includeTimeout) failures.push('协作收尾尚未确认')
         return failures.length === 0 ? undefined : failures.join('；')
       }
       const stopCompletion = (async (): Promise<string | undefined> => {
@@ -180,9 +203,12 @@ export function installStopping(ctx: ManagerContext): {
           hookCtx = await hookCtxPromise
           traceFailures = hookCtx.trace
             .filter(entry => entry.tier === 'builtin' && (entry.outcome === 'skipped-error' || entry.outcome === 'skipped-invalid'))
-            .map(entry => entry.reason ?? `停机钩子异常：${entry.hookId}`)
+            .map(entry => ({ hookId: entry.hookId, message: entry.reason ?? `停机钩子异常：${entry.hookId}` }))
         } catch (error) {
-          hookError = error instanceof Error ? error.message : String(error)
+          hookError = {
+            message: formatStoppingError(error),
+            ...(error instanceof BuiltinHookViolationError ? { hookId: error.hookId } : {}),
+          }
         } finally {
           builtinTaskSinks.delete(stopInput)
           // hookCtx 落定即运行清理，不阻塞在挂起的扩展 waitUntil 任务之后。

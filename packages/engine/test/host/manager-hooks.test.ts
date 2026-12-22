@@ -1090,7 +1090,9 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
     expect(order.indexOf('compactions:done')).toBeLessThan(order.indexOf('store:close'))
     const unconfirmed2 = diagEvents2.find(d => d.event === 'manager.shutdown.unconfirmed')
     expect(unconfirmed2).toBeDefined()
-    expect(String(unconfirmed2?.fields?.['reason'])).toContain('strict lifecycle boom')
+    expect(String(unconfirmed2?.fields?.['reason'])).toBe(
+      '内置钩子违反契约 [onEngineStopping:engine.lifecycle-shutdown]：strict lifecycle boom',
+    )
     ;(ctx2.store as { close: () => void }).close = origClose2
 
     // 3) 扩展 waitUntil 永久挂起时，hookCtx.runFinallies() 在 hooks.run 完成后立即执行，不等待超时
@@ -1384,5 +1386,71 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
     await ctx3.shutdown('sync-throw-dedup')
     const unconfirmed3 = diagEvents3.find(d => d.event === 'manager.shutdown.unconfirmed')
     expect(String(unconfirmed3?.fields?.['reason'])).toBe('LIFECYCLE_SYNC_ONCE')
+  }))
+
+  test('onEngineStopping 按 hookId 精确归并错误、兼容空消息 Error 与 null 原型异常', async () => withTempStore(async ({ dir, store }) => {
+    const runCase = async (options: {
+      strict: boolean
+      onCompactionsClose?: () => Promise<void>
+      onLifecycleShutdown?: () => Promise<void>
+      hangExtension?: boolean
+    }): Promise<string | undefined> => {
+      const diagEvents: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = []
+      const hooks = createEngineHooks({ strict: options.strict })
+      const { ctx } = makeLifecycleCtx({
+        dir,
+        store,
+        hooks,
+        ...(options.onCompactionsClose === undefined ? {} : { onCompactionsClose: options.onCompactionsClose }),
+        ...(options.onLifecycleShutdown === undefined ? {} : { onLifecycleShutdown: options.onLifecycleShutdown }),
+        onDiagnosticWrite: (level, event, fields) => diagEvents.push({ level, event, fields }),
+      })
+      installStopping(ctx)
+      if (options.hangExtension) {
+        hooks.register('onEngineStopping', {
+          id: 'hang-ext',
+          tier: 'extension',
+          run: async () => { await new Promise<void>(() => {}) },
+        })
+      }
+      await ctx.shutdown('hookid-error-case')
+      const entry = diagEvents.find(d => d.event === 'manager.shutdown.unconfirmed')
+      return entry?.fields?.['reason'] as string | undefined
+    }
+
+    // 1) strict: true 下 compactions.close() 同步抛错仅上报一条 BuiltinHookViolationError，不重复附加裸消息
+    expect(await runCase({
+      strict: true,
+      onCompactionsClose: () => { throw new Error('COMP_BOOM') },
+    })).toBe('内置钩子违反契约 [onEngineStopping:engine.compactions-close]：COMP_BOOM')
+
+    // 2) strict: false 下空消息 Error 与 chain.ts errorMessageOf 口径一致（无 hang / 有 hang）
+    expect(await runCase({
+      strict: false,
+      onCompactionsClose: () => { throw new Error('') },
+    })).toBe('Error')
+    expect(await runCase({
+      strict: false,
+      onCompactionsClose: () => { throw new Error('') },
+      hangExtension: true,
+    })).toBe('Error；协作收尾尚未确认')
+
+    // 3) strict: false 下两个不同内置钩子抛出相同消息时均保留，不被裸字符串去重折叠
+    expect(await runCase({
+      strict: false,
+      onCompactionsClose: () => { throw new Error('DUP_MSG') },
+      onLifecycleShutdown: () => { throw new Error('DUP_MSG') },
+    })).toBe('DUP_MSG；DUP_MSG')
+
+    // 4) null 原型异常：异步拒绝与同步抛错均不静默丢失、保留 '[object Object]'
+    expect(await runCase({
+      strict: false,
+      onCompactionsClose: () => Promise.reject(Object.create(null)),
+    })).toBe('[object Object]')
+    const syncNullProtoReason = await runCase({
+      strict: false,
+      onCompactionsClose: () => { throw Object.create(null) },
+    })
+    expect(syncNullProtoReason).toContain('[object Object]')
   }))
 })
