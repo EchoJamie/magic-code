@@ -9,6 +9,12 @@
  * 判据全部来自运行时端口（runtime.*），本文件不含任何「替会话决定」的状态。
  */
 import { pendingViews, type EventKind, type ModelErrorTier, type RecordId, type ToolCall } from '@magic/protocol'
+import {
+  BUSINESS_ALLOWED_HOOK_ORDER,
+  RULES_PREFLIGHT_HOOK_ORDER,
+  createAgentHooks,
+  type AgentHookRegistry,
+} from '../hooks/agent-points.ts'
 import { assembleContext, type BudgetPressure } from './context.ts'
 import { collaborationPrompt } from './work-coordination.ts'
 import { appendToolCallEntry, appendToolResultEntry } from './entries.ts'
@@ -16,6 +22,81 @@ import { readPlanOf } from './plan.ts'
 import { needsReviewText, overflowText } from './rules.ts'
 import { RESPONSE_EVENTS } from './receipt-accounts.ts'
 import { entryLogOf, type Announcer, type LoopRuntime } from './loop-runtime.ts'
+
+function hasHookId(hooks: AgentHookRegistry, point: 'beforeModelCall' | 'beforeToolBatch', id: string): boolean {
+  return hooks.registry.list(point).some((reg) => reg.id === id)
+}
+
+function ensureModelHooks(runtime: LoopRuntime): AgentHookRegistry {
+  const hooks = runtime.hooks ?? createAgentHooks()
+  if (!hasHookId(hooks, 'beforeModelCall', 'agent.collaboration-tail')) {
+    hooks.register('beforeModelCall', {
+      id: 'agent.collaboration-tail',
+      tier: 'builtin',
+      order: 0,
+      async run(ctx) {
+        const collaboration = (await collaborationPrompt('', runtime.collaboration)).trim()
+        return collaboration === ''
+          ? { action: 'continue' }
+          : { action: 'continue', result: [...ctx.result, collaboration] }
+      },
+    })
+  }
+  if (!hasHookId(hooks, 'beforeModelCall', 'agent.plan-tail')) {
+    hooks.register('beforeModelCall', {
+      id: 'agent.plan-tail',
+      tier: 'builtin',
+      order: 10,
+      run(ctx) {
+        const plan = renderPlanBlock(runtime)
+        return plan === undefined
+          ? { action: 'continue' }
+          : { action: 'continue', result: [...ctx.result, plan] }
+      },
+    })
+  }
+  return hooks
+}
+
+function ensureBatchHooks(runtime: LoopRuntime): AgentHookRegistry {
+  const hooks = runtime.hooks ?? createAgentHooks()
+  if (runtime.collaboration !== undefined && !hasHookId(hooks, 'beforeToolBatch', 'agent.collaboration-batch')) {
+    hooks.register('beforeToolBatch', {
+      id: 'agent.collaboration-batch',
+      tier: 'builtin',
+      order: BUSINESS_ALLOWED_HOOK_ORDER,
+      run() {
+        const refusal = runtime.collaboration?.admit()
+        return refusal === undefined
+          ? { action: 'continue' }
+          : { action: 'stop', status: 'rejected', reason: refusal, meta: { scope: 'all' } }
+      },
+    })
+  }
+  if (runtime.rules !== undefined && !hasHookId(hooks, 'beforeToolBatch', 'agent.rules-preflight')) {
+    hooks.register('beforeToolBatch', {
+      id: 'agent.rules-preflight',
+      tier: 'builtin',
+      order: RULES_PREFLIGHT_HOOK_ORDER,
+      async run(ctx) {
+        if (ctx.input.validCalls.length === 0 || runtime.rules === undefined) {
+          return { action: 'continue' }
+        }
+        const check = await runtime.rules.preflight(ctx.input.validCalls, ctx.signal)
+        const heldText =
+          check.kind === 'review'
+            ? needsReviewText(check.blocking)
+            : check.kind === 'overflow'
+              ? overflowText()
+              : undefined
+        return heldText === undefined
+          ? { action: 'continue' }
+          : { action: 'stop', status: 'rejected', reason: heldText, meta: { scope: 'valid-only' } }
+      },
+    })
+  }
+  return hooks
+}
 
 // ══ 提示词材料链 ════════════════════════════════════════════════════════
 
@@ -28,7 +109,7 @@ async function withSkills(runtime: LoopRuntime, base: string, signal?: AbortSign
 }
 
 /** 计划属于每轮动态运行态材料：旧段被压缩后，目标、步骤与下一步仍每请求在场，但不破坏静态系统前缀。 */
-function renderPlanBlock(runtime: LoopRuntime): string | undefined {
+export function renderPlanBlock(runtime: LoopRuntime): string | undefined {
   const { plan } = readPlanOf(runtime.records, runtime.session)
   if (plan === null) return undefined
   const goal = plan.goal === undefined || plan.goal.trim() === '' ? '' : `目标：${plan.goal}\n`
@@ -115,18 +196,29 @@ export async function buildStaticSystemPrompt(
 }
 
 /**
- * 构造每轮动态运行态尾块——后台命令 ＋ 当前工作树 ＋ 动态协作上下文 ＋ 当前计划。
+ * 构造每轮动态运行态尾块——通过 `beforeModelCall` 钩子链聚合各提供者片段（协作、计划与扩展尾块）。
  * 每请求现取且不进静态 `system` 与数据库条目，由 `assembleContext` 附在出站消息最末尾。
  */
 export async function buildDynamicTurnTail(
   runtime: LoopRuntime,
+  staticSystem = '',
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
-  const extra = await Promise.all((runtime.tailBlocks ?? []).map(fn => fn()))
-  const collaboration = (await collaborationPrompt('', runtime.collaboration)).trim()
-  const plan = renderPlanBlock(runtime)
-  const parts = [...extra, collaboration === '' ? undefined : collaboration, plan]
-    .filter((part): part is string => part !== undefined && part !== '')
-  return parts.length === 0 ? undefined : parts.join('\n\n')
+  const hooks = ensureModelHooks(runtime)
+  const ctx = await hooks.run('beforeModelCall', {
+    sessionId: runtime.session,
+    ...(runtime.origin === undefined ? {} : { origin: runtime.origin }),
+    ...(runtime.originId === undefined ? {} : { originId: runtime.originId }),
+    ...(signal === undefined ? {} : { signal }),
+    input: { session: runtime.session, staticSystem },
+    result: [],
+  })
+  try {
+    const parts = ctx.result.filter((part) => part !== '')
+    return parts.length === 0 ? undefined : parts.join('\n\n')
+  } finally {
+    await ctx.runFinallies()
+  }
 }
 
 /** 同时构造静态系统前缀与每轮动态运行态尾块。 */
@@ -135,7 +227,7 @@ export async function buildTurnPromptParts(
   signal?: AbortSignal,
 ): Promise<{ readonly staticSystem: string; readonly dynamicTail: string | undefined }> {
   const staticSystem = await buildStaticSystemPrompt(runtime, signal)
-  const dynamicTail = await buildDynamicTurnTail(runtime)
+  const dynamicTail = await buildDynamicTurnTail(runtime, staticSystem, signal)
   return { staticSystem, dynamicTail }
 }
 
@@ -257,20 +349,34 @@ export async function gateToolBatch(
   calls: readonly ToolCall[],
   signal: AbortSignal,
 ): Promise<{ readonly begun: readonly ToolBatchCall[]; readonly aborted: boolean }> {
-  const validForPreflight =
+  const validCalls =
     runtime.tools.validate === undefined
       ? calls
       : calls.filter((call) => runtime.tools.validate!(call) === undefined)
-  const check =
-    validForPreflight.length === 0
-      ? { kind: 'pass' as const }
-      : (await runtime.rules?.preflight(validForPreflight, signal)) ?? { kind: 'pass' as const }
-  const heldText =
-    check.kind === 'review'
-      ? needsReviewText(check.blocking)
-      : check.kind === 'overflow'
-        ? overflowText()
-        : undefined
+
+  const hooks = ensureBatchHooks(runtime)
+  let batchHeldText: string | undefined
+  let batchScope: 'all' | 'valid-only' = 'all'
+  if (hooks.has('beforeToolBatch')) {
+    const batchCtx = await hooks.run('beforeToolBatch', {
+      sessionId: runtime.session,
+      ...(runtime.origin === undefined ? {} : { origin: runtime.origin }),
+      ...(runtime.originId === undefined ? {} : { originId: runtime.originId }),
+      signal,
+      input: { calls, validCalls },
+    })
+    try {
+      if (batchCtx.status === 'rejected') {
+        batchHeldText = batchCtx.rejection?.reason ?? '本次调用批已被拦截，未执行。'
+        batchScope =
+          (batchCtx.rejection?.meta as { readonly scope?: string } | undefined)?.scope === 'valid-only'
+            ? 'valid-only'
+            : 'all'
+      }
+    } finally {
+      await batchCtx.runFinallies()
+    }
+  }
 
   let rejudging = false
   const begun: ToolBatchCall[] = []
@@ -287,14 +393,18 @@ export async function gateToolBatch(
       }
       return { begun, aborted: true }
     }
+    if (batchHeldText !== undefined && batchScope === 'all') {
+      withhold(runtime, call, batchHeldText)
+      continue
+    }
     rejudging = (await runtime.collaboration?.consume()) === true || rejudging
     const refusal = runtime.collaboration?.admit(call)
     if (refusal !== undefined || rejudging) {
       withhold(runtime, call, refusal ?? '收到新的协作交代，本次尚未执行的调用已暂停；先重新判断。')
       continue
     }
-    if (heldText !== undefined && runtime.tools.validate?.(call) === undefined) {
-      withhold(runtime, call, heldText)
+    if (batchHeldText !== undefined && runtime.tools.validate?.(call) === undefined) {
+      withhold(runtime, call, batchHeldText)
       continue
     }
     // 调用条目**按发起序**先落（与结果条目成对，回放/在途识别都靠它）

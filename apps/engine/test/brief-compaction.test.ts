@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 import {
+  OUTPUT_REJECTED,
+  PERMISSION_GATE_HOOK_ORDER,
+  createAgentHooks,
   createConversationSession,
   createToolRuntime,
   createWorkingNotes,
@@ -86,13 +89,26 @@ function notesFixture(options: {
   const workspace = createWorkspaceService({ roots: [dir] })
   const sandbox = createSandbox({ workspace })
   const gate = { decide: async () => 'reject' as const }
+  const extension = createCodingToolExtension({ workspace, sandbox, notes, gate, trashAvailable: false })
+  const hooks = createAgentHooks()
+  hooks.register('beforeToolCall', {
+    id: 'test.permission-gate',
+    tier: 'builtin',
+    order: PERMISSION_GATE_HOOK_ORDER,
+    async run(ctx) {
+      const decision = await gate.decide()
+      return decision === 'reject'
+        ? { action: 'stop', status: 'rejected', reason: extension.formatRefusal?.(ctx.input.call, ctx.input.permissionContext) ?? OUTPUT_REJECTED }
+        : { action: 'continue' }
+    },
+  })
   const toolRuntime = createToolRuntime({
-    gate,
+    hooks,
     stamper,
     sink: { emit() {} },
     blobs: records.blobs,
     tools: defineToolsetV1(),
-    extension: createCodingToolExtension({ workspace, sandbox, notes, gate, trashAvailable: false }),
+    extension,
   })
   const service = createConversationSession({
     session,

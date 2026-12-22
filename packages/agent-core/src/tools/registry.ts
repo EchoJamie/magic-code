@@ -34,6 +34,7 @@ export type ToolRunResult = {
   readonly plan?: PlanNote | null
   readonly halt?: true
   readonly background?: BackgroundWait | BackgroundFinish
+  readonly notExecuted?: true
 }
 
 export type ToolDefinition = {

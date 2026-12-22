@@ -495,7 +495,7 @@ export function createConversationService(deps: SessionHostDeps): SessionHost {
         const before = active.service.busy()
         active.service.setGoal({ action: 'resume' })
         if (!before && !active.service.busy()) {
-          active.service.submit({ text: '（/goal 恢复执行：请继续推进当前目标）', notice: true })
+          active.service.submit({ text: '（/goal 恢复执行：请继续推进当前目标）', notice: true, origin: 'goal' as const })
         }
         return
       }

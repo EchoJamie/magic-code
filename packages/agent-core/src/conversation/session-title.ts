@@ -111,9 +111,11 @@ export type SessionTitleWriter = (session: SessionId, title: string, at: Timesta
 export type SessionTitleService = {
   /**
    * 首条真实用户交代**落账之后**调——条件成立就后台起一次（fire-and-forget，不阻塞轮次）。
-   * notice 输入由调用方排除；local 输进不了那条路。
+   * 非 user 来源由调用方排除。
    */
   onUserEntry(text: string): void
+  /** 是否已完成（已命名或已写入标题），供钩子自注销。 */
+  isDone(): boolean
 }
 
 /** 造标题生成器——网关与写面都由装配给（见文件头注三条护栏）。 */
@@ -123,11 +125,18 @@ export function createSessionTitleService(deps: {
   readonly records: Pick<RecordsService, 'listSessions'>
   readonly setTitle: SessionTitleWriter
   readonly now: () => Timestamp
+  readonly onDone?: () => void
 }): SessionTitleService {
   /** 本进程内已成功生成过——成功后永不再触发（「一次生成」）。 */
   let generated = false
   /** 在途位——单飞：在途期间再来交代不叠加。 */
   let running = false
+
+  const markDone = (): void => {
+    if (generated) return
+    generated = true
+    deps.onDone?.()
+  }
 
   /** 行内现值——跨进程的唯一事实（用户改名 / 上个进程写过的都在这儿）。 */
   async function storedTitle(): Promise<string | undefined> {
@@ -139,7 +148,7 @@ export function createSessionTitleService(deps: {
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       // 触发时的权威判定：已命名（重启后读到存值）＝这件事早做过了
-      if (await storedTitle() !== undefined) { generated = true; return }
+      if (await storedTitle() !== undefined) { markDone(); return }
 
       const controller = new AbortController()
       timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
@@ -169,10 +178,10 @@ export function createSessionTitleService(deps: {
       if (title === undefined) return // 失败 / 空答案——不写，下一条交代自然重试
 
       // 写前乐观检查——期间被改名（或另一次生成已写入）就弃写（同一字段，后写者胜）
-      if (await storedTitle() !== undefined) { generated = true; return }
+      if (await storedTitle() !== undefined) { markDone(); return }
 
       deps.setTitle(deps.session, title, deps.now())
-      generated = true
+      markDone()
     } catch {
       // 失败静默——不写、不上屏、不进用量；派生摘要路径照旧兜底
     } finally {
@@ -187,6 +196,9 @@ export function createSessionTitleService(deps: {
       if (text.trim() === '') return
       running = true
       void attempt(text)
+    },
+    isDone(): boolean {
+      return generated
     },
   }
 }

@@ -37,7 +37,19 @@ test('真实装配：自身笔记六工具独立于工作区，计划只更新�
     await shell.submit('保存本次约束并记录验证范围')
     expect(eventsOfKind(shell.events, 'error')).toEqual([])
     const callsEv = eventsOfKind(shell.events, 'tool.call')
-    expect(eventsOfKind(shell.events, 'tool.decision').map(event => callsEv.find(call => call.id === event.data.call)?.data.name)).toEqual(['plan', 'plan'])
+    const decisionsEv = eventsOfKind(shell.events, 'tool.decision')
+    expect(decisionsEv.map(event => ({
+      name: callsEv.find(call => call.id === event.data.call)?.data.name,
+      decision: event.data.decision,
+      decider: event.data.decider,
+    }))).toEqual([
+      { name: 'write', decision: 'approve', decider: 'auto' },
+      { name: 'edit', decision: 'approve', decider: 'auto' },
+      { name: 'read', decision: 'approve', decider: 'auto' },
+      { name: 'read', decision: 'approve', decider: 'auto' },
+      { name: 'plan', decision: 'approve', decider: 'auto' },
+      { name: 'plan', decision: 'approve', decider: 'auto' },
+    ])
     expect(eventsOfKind(shell.events, 'tool.result').filter(event => !event.data.ok)).toEqual([])
     expect(app.workspaceRoots).toEqual([await realpath(stage.workspace)])
     expect(await readFile(join(stage.dataDir, 'notes', app.session!, 'MEMORY.md'), 'utf8')).toBe('约束：保留用户输入\n验证：已核对输入，焦点未验')

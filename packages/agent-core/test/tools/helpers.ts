@@ -1,6 +1,10 @@
 import type { OutputDelta, PermissionContext, RefusalKind } from '@magic/protocol'
 import {
+  OUTPUT_REJECTED,
+  PERMISSION_GATE_HOOK_ORDER,
+  createAgentHooks,
   createToolRuntime,
+  type AgentHookRegistry,
   type BlobStore,
   type ToolDefinition,
   type ToolRuntime,
@@ -24,6 +28,7 @@ export const SESSION = 's1'
 export type ToolDepsOptions = {
   readonly decider?: FauxDecider | 'manual'
   readonly noGate?: boolean
+  readonly hooks?: AgentHookRegistry
   readonly tools?: readonly ToolDefinition[]
   readonly blobs?: BlobStore
   readonly refusal?: RefusalKind
@@ -34,6 +39,7 @@ export type ToolDepsOptions = {
 export type ToolDeps = {
   readonly stamper: TestStamper
   readonly gate: FauxPermissionGate
+  readonly hooks: AgentHookRegistry
   readonly sink: FauxSink
   readonly records: FauxRecords
   readonly runtime: ToolRuntime
@@ -50,6 +56,7 @@ export function makeToolDeps(options: ToolDepsOptions = {}): ToolDeps {
         })
   const sink = makeFauxSink()
   const records = makeFauxRecords()
+  const hooks = options.hooks ?? createAgentHooks()
   const ctx: PermissionContext = options.permissionContext ?? {
     roots: [ROOT],
     declaredRoots: [ROOT],
@@ -61,8 +68,29 @@ export function makeToolDeps(options: ToolDepsOptions = {}): ToolDeps {
     ...options.extension,
   }
 
+  if (!options.noGate) {
+    hooks.register('beforeToolCall', {
+      id: 'test.permission-gate',
+      tier: 'builtin',
+      order: PERMISSION_GATE_HOOK_ORDER,
+      async run(hookCtx) {
+        const decision = await gate.decide(
+          hookCtx.input.call,
+          hookCtx.input.permissionContext,
+          hookCtx.input.callRef,
+          hookCtx.signal,
+        )
+        if (decision === 'reject') {
+          const customRefusal = extension.formatRefusal?.(hookCtx.input.call, hookCtx.input.permissionContext)
+          return { action: 'stop', status: 'rejected', reason: customRefusal ?? OUTPUT_REJECTED }
+        }
+        return { action: 'continue' }
+      },
+    })
+  }
+
   const runtime = createToolRuntime({
-    ...(options.noGate ? {} : { gate }),
+    hooks,
     sink,
     stamper,
     blobs: options.blobs ?? records.blobs,
@@ -70,7 +98,7 @@ export function makeToolDeps(options: ToolDepsOptions = {}): ToolDeps {
     extension,
   })
 
-  return { stamper, gate, sink, records, runtime }
+  return { stamper, gate, hooks, sink, records, runtime }
 }
 
 export async function waitFor<T>(probe: () => T | undefined, what: string): Promise<T> {

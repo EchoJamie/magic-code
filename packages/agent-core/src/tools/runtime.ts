@@ -1,9 +1,12 @@
-import type { EntryReference, OutputDelta, PermissionContext, RecordId, ToolCall } from '@magic/protocol'
-import type { BlobStore, EventSink, EventStamper, PermissionGate } from '../ports.ts'
-import type { ToolDefinition, ToolRunResult } from './registry.ts'
+import type { EntryReference, OutputDelta, PermissionContext, RecordId, ToolCall, TurnOrigin } from '@magic/protocol'
+import type { AgentHookRegistry } from '../hooks/agent-points.ts'
+import type { BlobStore, EventSink, EventStamper } from '../ports.ts'
+import type { ToolDefinition } from './registry.ts'
 
 export type ToolInvokeOptions = {
   readonly entry?: EntryReference
+  readonly origin?: TurnOrigin
+  readonly originId?: string
   readonly signal?: AbortSignal
   readonly onOutput?: (delta: OutputDelta) => void
 }
@@ -17,10 +20,9 @@ export type ToolExecutionHookContext = {
 
 export type PreparedToolCall = {
   readonly call?: ToolCall
-  readonly skipGate?: boolean
   readonly targetPath?: string
+  readonly ownNote?: boolean
   readonly context?: Readonly<Record<string, unknown>>
-  readonly afterExecute?: (outcome: ToolRunResult) => ToolRunResult | Promise<ToolRunResult>
   readonly release?: () => void | Promise<void>
 }
 
@@ -31,8 +33,7 @@ export type ToolRuntimeExtension = {
 }
 
 export type ToolRuntimeOptions = {
-  readonly beginExecution?: ((call: ToolCall) => () => void) | undefined
-  readonly gate?: PermissionGate | undefined
+  readonly hooks?: AgentHookRegistry | undefined
   readonly sink: EventSink
   readonly stamper: EventStamper
   readonly blobs: BlobStore

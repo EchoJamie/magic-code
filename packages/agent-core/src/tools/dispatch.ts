@@ -1,4 +1,6 @@
 import type { OutputDelta, PermissionContext, RecordId, ToolCall, ToolResult } from '@magic/protocol'
+import type { AgentHookPointMap } from '../hooks/agent-points.ts'
+import type { HookContext } from '../hooks/types.ts'
 import type { ToolRuntime } from '../ports.ts'
 import { toContent } from './blobs.ts'
 import { toolCallEvent, toolOutputDeltaEvent, toolResultEvent } from './events.ts'
@@ -20,6 +22,15 @@ const DEFAULT_PERMISSION_CONTEXT: PermissionContext = {
   roots: [],
   declaredRoots: [],
   defaultRoot: '/',
+}
+
+async function runCleanup(fn: (() => void | Promise<void>) | undefined): Promise<void> {
+  if (fn === undefined) return
+  try {
+    await fn()
+  } catch {
+    // 清理异常必须隔离，避免中断后续 LIFO 释放。
+  }
 }
 
 async function raceAbort<T>(
@@ -61,38 +72,6 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
     return typeof path === 'string' ? path : undefined
   }
 
-  const execute = async (
-    call: ToolCall,
-    definition: ToolDefinition,
-    opts: ToolInvokeOptions,
-    onOutput: (delta: OutputDelta) => void,
-    prepared?: PreparedToolCall,
-  ): Promise<ToolRunResult> => {
-    let finish: (() => void) | undefined
-    try {
-      if (opts.signal?.aborted) return refused(OUTPUT_CANCELED_BEFORE_RUN)
-      finish = options.beginExecution?.(call)
-      let outcome = await definition.run(call.args, {
-        ...(opts.entry === undefined ? {} : { entry: opts.entry }),
-        signal: opts.signal,
-        onOutput,
-        ...(prepared?.context === undefined ? {} : { extensions: prepared.context }),
-      })
-      if (prepared?.afterExecute !== undefined) {
-        outcome = await prepared.afterExecute(outcome)
-      }
-      return outcome
-    } catch (error) {
-      return refused(crashedOutput(reasonOf(error)))
-    } finally {
-      try {
-        await prepared?.release?.()
-      } finally {
-        finish?.()
-      }
-    }
-  }
-
   const settle = async (
     call: ToolCall,
     definition: ToolDefinition | undefined,
@@ -114,6 +93,8 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
     if (opts.signal?.aborted) return refused(OUTPUT_CANCELED_BEFORE_RUN)
 
     let prepared: PreparedToolCall | undefined
+    let beforeCtx: HookContext<AgentHookPointMap['beforeToolCall']['input'], AgentHookPointMap['beforeToolCall']['result']> | undefined
+    let afterCtx: HookContext<AgentHookPointMap['afterToolCall']['input'], AgentHookPointMap['afterToolCall']['result']> | undefined
     try {
       prepared = await options.extension?.prepare?.({ call, definition, callRef, opts })
       const nextCall = prepared?.call ?? call
@@ -125,10 +106,31 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
       onPrepared(asked, prepared)
 
       const permCtx = contextOf()
-      let decision: 'approve' | 'reject' | typeof ABORTED
-      if (prepared?.skipGate === true) {
-        decision = 'approve'
-      } else if (options.gate === undefined) {
+      if (options.hooks?.has('beforeToolCall')) {
+        const hookPromise = options.hooks.run('beforeToolCall', {
+          ...(opts.entry?.sessionId === undefined ? {} : { sessionId: opts.entry.sessionId }),
+          ...(opts.origin === undefined ? {} : { origin: opts.origin }),
+          ...(opts.originId === undefined ? {} : { originId: opts.originId }),
+          ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+          input: {
+            call: asked,
+            definition,
+            callRef,
+            ...(prepared?.targetPath === undefined ? {} : { targetPath: prepared.targetPath }),
+            ownNote: prepared?.ownNote === true,
+            permissionContext: permCtx,
+          },
+          result: undefined,
+        })
+        const raced = await raceAbort(hookPromise, opts.signal)
+        if (raced === ABORTED) {
+          // 钩子若未响应中止信号，仍要在其落定后补跑清理，避免资源泄漏。
+          void hookPromise.then((ctx) => ctx.runFinallies(), () => {})
+          return refused(OUTPUT_CANCELED_BEFORE_RUN)
+        }
+        beforeCtx = raced
+      } else {
+        if (opts.signal?.aborted) return refused(OUTPUT_CANCELED_BEFORE_RUN)
         options.sink.emit(
           options.stamper.stamp('tool.decision', {
             call: callRef,
@@ -137,25 +139,58 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
             elapsedMs: 0,
           }),
         )
-        decision = 'approve'
-      } else {
-        decision = await raceAbort(options.gate.decide(asked, permCtx, callRef, opts.signal), opts.signal)
       }
 
-      if (decision === ABORTED) {
-        await prepared?.release?.()
-        return refused(OUTPUT_CANCELED_BEFORE_RUN)
+      if (opts.signal?.aborted) return refused(OUTPUT_CANCELED_BEFORE_RUN)
+      if (beforeCtx?.status === 'rejected') {
+        return {
+          ok: false,
+          output: beforeCtx.rejection?.reason ?? OUTPUT_REJECTED,
+          notExecuted: true,
+        }
       }
-      if (decision === 'reject') {
-        await prepared?.release?.()
-        const customRefusal = options.extension?.formatRefusal?.(asked, permCtx)
-        return refused(customRefusal ?? OUTPUT_REJECTED)
+      if (beforeCtx?.status === 'handled') {
+        if (beforeCtx.result === undefined) {
+          return { ok: false, output: OUTPUT_REJECTED, notExecuted: true }
+        }
+        return { ok: beforeCtx.result.ok, output: beforeCtx.result.output }
       }
 
-      return execute(asked, definition, opts, onOutput, prepared)
-    } catch (error) {
-      await prepared?.release?.()
-      throw error
+      let rawOutcome: ToolRunResult
+      try {
+        if (opts.signal?.aborted) return refused(OUTPUT_CANCELED_BEFORE_RUN)
+        rawOutcome = await definition.run(asked.args, {
+          ...(opts.entry === undefined ? {} : { entry: opts.entry }),
+          signal: opts.signal,
+          onOutput,
+          ...(prepared?.context === undefined ? {} : { extensions: prepared.context }),
+        })
+      } catch (error) {
+        rawOutcome = refused(crashedOutput(reasonOf(error)))
+      }
+
+      if (options.hooks?.has('afterToolCall')) {
+        afterCtx = await options.hooks.run('afterToolCall', {
+          ...(opts.entry?.sessionId === undefined ? {} : { sessionId: opts.entry.sessionId }),
+          ...(opts.origin === undefined ? {} : { origin: opts.origin }),
+          ...(opts.originId === undefined ? {} : { originId: opts.originId }),
+          ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+          input: {
+            call: asked,
+            definition,
+            callRef,
+            ...(prepared?.targetPath === undefined ? {} : { targetPath: prepared.targetPath }),
+            ownNote: prepared?.ownNote === true,
+          },
+          result: rawOutcome,
+        })
+        return afterCtx.result
+      }
+      return rawOutcome
+    } finally {
+      await runCleanup(afterCtx?.runFinallies)
+      await runCleanup(beforeCtx?.runFinallies)
+      await runCleanup(prepared?.release)
     }
   }
 
@@ -202,7 +237,9 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
       }
 
       const content = await toContent(outcome.output, options.blobs)
-      options.sink.emit(toolResultEvent(options.stamper, callRef, outcome.ok, content, outcome.cwd))
+      options.sink.emit(
+        toolResultEvent(options.stamper, callRef, outcome.ok, content, outcome.cwd, outcome.notExecuted),
+      )
 
       const readCoverage = definition?.access?.readCoverage
       const readPath = outcome.ok && readCoverage !== undefined ? readPathOf(activeCall, prepared) : undefined
@@ -219,6 +256,7 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
         ...(outcome.halt === true ? { halt: true as const } : {}),
         ...(outcome.background === undefined ? {} : { background: outcome.background }),
         ...(outcome.cwd === undefined ? {} : { cwd: outcome.cwd }),
+        ...(outcome.notExecuted === true ? { notExecuted: true as const } : {}),
         ...(call.id === '' ? {} : { call: call.id }),
       }
     },

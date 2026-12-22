@@ -11,20 +11,63 @@ import type {
   UserInput,
 } from '@magic/protocol'
 import { pendingViews } from '@magic/protocol'
+import { createAgentHooks, type AgentHookRegistry } from '../hooks/agent-points.ts'
+import { resolveTurnOrigin } from '../hooks/chain.ts'
 import { appendUserEntry } from './entries.ts'
 import type { LoopRuntime } from './loop-runtime.ts'
 import { entryLogOf } from './loop-runtime.ts'
 
-/** 可并入合并的排队交代：纯文本、无材料、无插入位、非协作位。 */
+/** 可并入合并的排队交代：纯文本、无材料、无插入位、非协作位、纯 user 来源且无 originId。 */
 export function isMergeableTextInput(input: UserInput): boolean {
   return (
     input.insert !== true &&
     input.notice === undefined &&
     input.background === undefined &&
     input.purpose !== 'next' &&
+    resolveTurnOrigin(input) === 'user' &&
+    input.originId === undefined &&
     input.text.trim() !== '' &&
     (input.refs === undefined || input.refs.length === 0)
   )
+}
+
+function ensureInputHooks(runtime: LoopRuntime): AgentHookRegistry {
+  const hooks = runtime.hooks ?? createAgentHooks()
+  const existing = hooks.registry.list('beforeInput')
+  if (runtime.acceptsImages !== undefined && !existing.some((reg) => reg.id === 'agent.image-refusal')) {
+    hooks.register('beforeInput', {
+      id: 'agent.image-refusal',
+      tier: 'builtin',
+      order: -200,
+      run(ctx) {
+        if (ctx.input.phase !== 'post-refs') return { action: 'continue' }
+        const reason = imageRefusalReason(runtime.acceptsImages, ctx.input.refs ?? [])
+        return reason === undefined
+          ? { action: 'continue' }
+          : { action: 'stop', status: 'rejected', reason }
+      },
+    })
+  }
+  if (runtime.collaboration !== undefined && !existing.some((reg) => reg.id === 'agent.collaboration-admit')) {
+    hooks.register('beforeInput', {
+      id: 'agent.collaboration-admit',
+      tier: 'builtin',
+      order: -100,
+      run(ctx) {
+        // 直接调用 prepareInput / agentLoop 时仅在 post-refs 检查一次，保留事务内二次 admit 拒绝时的轮次回收语义。
+        if (ctx.input.phase !== 'post-refs' || ctx.input.input === undefined) return { action: 'continue' }
+        const refusal = runtime.collaboration?.admit()
+        return refusal === undefined
+          ? { action: 'continue' }
+          : { action: 'stop', status: 'rejected', reason: refusal }
+      },
+    })
+  }
+  return hooks
+}
+
+function rejectionKeepDraft(meta: unknown): boolean | undefined {
+  return (meta as { readonly keepDraft?: boolean } | undefined)?.keepDraft
 }
 
 /**
@@ -45,15 +88,33 @@ export async function prepareInput(
   // （账本行的 body 仍是各自的原稿，行随 attach 指向同一条合并条目）。
   if (stored !== undefined) input = input?.mergedRefs === undefined ? stored.input : { ...stored.input, text: input.text, mergedRefs: input.mergedRefs }
 
-
-  // **此刻发得出去吗**——拦在**头一件**上（见 `LoopRuntime.submitRefusal`：
-  // 发不出去就不该先开一轮、也不该白读那几份材料）。
-  const blocked = runtime.submitRefusal?.()
-  if (blocked !== undefined) {
-    refuse(runtime, input, blocked.reason, blocked.keepDraft)
-    return undefined
+  const origin = resolveTurnOrigin(input)
+  const originId = input?.originId
+  if (runtime.turn === undefined) {
+    runtime.origin = origin
+    runtime.originId = originId
   }
 
+  const hooks = ensureInputHooks(runtime)
+  if (hooks.has('beforeInput')) {
+    const preCtx = await hooks.run('beforeInput', {
+      sessionId: runtime.session,
+      origin,
+      ...(originId === undefined ? {} : { originId }),
+      ...(signal === undefined ? {} : { signal }),
+      input: { phase: 'pre-refs', input },
+    })
+    try {
+      if (preCtx.status === 'rejected') {
+        refuse(runtime, input, preCtx.rejection!.reason, rejectionKeepDraft(preCtx.rejection?.meta))
+        return undefined
+      }
+    } finally {
+      await preCtx.runFinallies()
+    }
+  }
+
+  signal?.throwIfAborted()
   const refs = input?.refs ?? []
   const delivery = await loadRefs(runtime, refs, signal)
   if (!delivery.ok) {
@@ -62,10 +123,22 @@ export async function prepareInput(
     return undefined
   }
 
-  const wrongModel = imageRefusal(runtime, delivery.refs)
-  if (wrongModel !== undefined) {
-    refuse(runtime, input, wrongModel)
-    return undefined
+  if (hooks.has('beforeInput')) {
+    const postCtx = await hooks.run('beforeInput', {
+      sessionId: runtime.session,
+      origin,
+      ...(originId === undefined ? {} : { originId }),
+      ...(signal === undefined ? {} : { signal }),
+      input: { phase: 'post-refs', input, refs: delivery.refs },
+    })
+    try {
+      if (postCtx.status === 'rejected') {
+        refuse(runtime, input, postCtx.rejection!.reason, rejectionKeepDraft(postCtx.rejection?.meta))
+        return undefined
+      }
+    } finally {
+      await postCtx.runFinallies()
+    }
   }
 
   signal?.throwIfAborted()
@@ -80,8 +153,6 @@ export async function prepareInput(
   }
   try {
     if (input !== undefined) {
-      const refusal = runtime.collaboration?.admit()
-      if (refusal !== undefined) { refuse(runtime, input, refusal); return undefined }
       const mergedRows = (input.mergedRefs ?? []).map((ref) => ({ ref, row: runtime.records.inputs.get(ref) }))
       const ledgerMergedRows = mergedRows.filter(
         (one): one is { readonly ref: string; readonly row: NonNullable<typeof one.row> } => one.row !== undefined,
@@ -216,13 +287,13 @@ export async function prepareInput(
  *
  * 本域不持有实际型号；拒绝原因通过统一能力读数给出，设置入口可查看实际选择。
  */
-function imageRefusal(
-  runtime: LoopRuntime,
+export function imageRefusalReason(
+  acceptsImages: (() => boolean | undefined) | undefined,
   refs: readonly InputRefEntry[],
 ): string | undefined {
   const images = refs.filter((ref) => ref.kind === 'image')
   if (images.length === 0) return undefined
-  if (runtime.acceptsImages?.() !== false) return undefined
+  if (acceptsImages?.() !== false) return undefined
 
   const which = images.map((ref) => ref.name).join(' · ')
 

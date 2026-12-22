@@ -2,8 +2,11 @@ import { existsSync, statSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import type { ResolvedPath } from '@magic/protocol'
 import {
+  OUTPUT_REJECTED,
+  PERMISSION_GATE_HOOK_ORDER,
   inspectTarget,
   resolveTarget,
+  type AgentHookRegistry,
   type EngineCodingExtension,
   type GitObserver,
   type MaterialsProvider,
@@ -185,6 +188,14 @@ export function resolveCodingPorts(
       promptSections: () => [],
       formatRules: (baseText) => baseText,
       tailBlocks: [],
+      registerHooks(hooks: AgentHookRegistry) {
+        hooks.register('beforeToolCall', {
+          id: 'coding.permission-gate',
+          tier: 'builtin',
+          order: PERMISSION_GATE_HOOK_ORDER,
+          run: () => ({ action: 'stop', status: 'rejected', reason: OUTPUT_REJECTED }),
+        })
+      },
     })),
   }
 }

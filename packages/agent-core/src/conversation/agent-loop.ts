@@ -60,6 +60,7 @@ import {
   type UserInput,
 } from '@magic/protocol'
 import type { ModelResult } from '../ports.ts'
+import { resolveTurnOrigin } from '../hooks/chain.ts'
 import { appendTextEntry, appendToolResultEntry, toolOutcomeOf, type ToolOutcome } from './entries.ts'
 import { writePlanOf } from './plan.ts'
 import { describeError, prepareInput } from './input-intake.ts'
@@ -128,6 +129,8 @@ export async function agentLoop(
   accepted?: (entry: RecordId, committedText?: string, committedRefs?: readonly string[]) => void | Promise<void>,
 ): Promise<InputOutcome> {
   if(signal.aborted)return 'aborted'
+  runtime.origin = resolveTurnOrigin(input)
+  runtime.originId = input?.originId
   const prepared = await prepareInput(runtime, input, accepted, signal)
   if (prepared === undefined) return 'rejected'
   const selectedSkills: readonly UsedSkill[] = [
@@ -183,6 +186,7 @@ async function runTurn(
     step = undefined
   }
 
+  let outcome: TurnOutcome | undefined
   try {
     sink.emit(stamper.stamp('turn.start', {}))
 
@@ -200,10 +204,11 @@ async function runTurn(
     // 一次调用 ＋ 消费（超限时整体重来：重装配 → 重发——这才是「压缩后重发」）
     for (;;) {
       const prepared = await prepareModelContext(runtime, signal, accounting, inputFrom, initialInput)
-      if (prepared.kind === 'aborted') return close(runtime, 'aborted', false)
+      if (prepared.kind === 'aborted') { outcome = close(runtime, 'aborted', false); return outcome }
       if (prepared.kind === 'error') {
         sink.emit(stamper.stamp('error', { message: `本轮不能发送：${prepared.reason}。原始记录已保留。` }))
-        return close(runtime, 'error', false)
+        outcome = close(runtime, 'error', false)
+        return outcome
       }
       const messages = prepared.messages
 
@@ -240,20 +245,22 @@ async function runTurn(
       result = await stream.result
 
       // 被中止——半截流式消息**丢弃**，本轮就此收束
-      if (signal.aborted) return close(runtime, 'aborted', false)
+      if (signal.aborted) { outcome = close(runtime, 'aborted', false); return outcome }
       if ((result as { readonly aborted?: boolean }).aborted === true && !errored) {
         sink.emit(stamper.stamp('error', { message: '模型流意外中断，未完成本次回复' }))
         failed = true
-        return close(runtime, 'error', false)
+        outcome = close(runtime, 'error', false)
+        return outcome
       }
       if (!errored) break
 
       // **触发：上下文超限**——压一次再重发（不换模型）。压成了才重发。
       const verdict = await afterModelError(runtime, tier, signal, retried)
       if (verdict === 'retry') { retried = true; continue }
-      if (verdict === 'aborted') return close(runtime, 'aborted', false)
+      if (verdict === 'aborted') { outcome = close(runtime, 'aborted', false); return outcome }
       failed = true
-      return close(runtime, 'error', false)
+      outcome = close(runtime, 'error', false)
+      return outcome
     }
 
     const calls = result.toolCalls ?? []
@@ -289,7 +296,8 @@ async function runTurn(
 
     if (calls.length === 0) {
       // 收束判定在外循环端口（协作消费可能带回新交代，续不续由账面回答）
-      return close(runtime, 'settled', await settleContinuation(runtime))
+      outcome = close(runtime, 'settled', await settleContinuation(runtime))
+      return outcome
     } // 收束——回到等待输入
 
     // 同轮多工具——**并发执行、按发起序落账**。批前裁决（协作准入、规约预查、扣下）
@@ -299,7 +307,7 @@ async function runTurn(
     // 的暂停」这句话就不成立了）。
     let stopped = false
     const gated = await gateToolBatch(runtime, calls, signal)
-    if (gated.aborted) return close(runtime, 'aborted', false)
+    if (gated.aborted) { outcome = close(runtime, 'aborted', false); return outcome }
     const begun = gated.begun
 
     // 仅连续的内置只读工具（`ToolSpec.readOnly === true` 且非 MCP 外部工具）段内并发，
@@ -310,18 +318,20 @@ async function runTurn(
         ? await Promise.all(segment.calls.map(one => executeToolCall(runtime, one, signal, announce, watch)))
         : [await executeToolCall(runtime, segment.calls[0], signal, announce, watch)]
       for (const [index] of segment.calls.entries()) {
-        const outcome = outcomes[index]!
-        settleToolCall(runtime, outcome)
-        if (outcome.halt === true) stopped = true
+        const toolOutcome = outcomes[index]!
+        settleToolCall(runtime, toolOutcome)
+        if (toolOutcome.halt === true) stopped = true
       }
     }
 
     // `continues` 为假 ⇒ 回到等待输入（工单第 5 条：这一轮就地收束）
-    return close(runtime, signal.aborted ? 'aborted' : 'settled', !signal.aborted && !stopped && admitted(runtime))
+    outcome = close(runtime, signal.aborted ? 'aborted' : 'settled', !signal.aborted && !stopped && admitted(runtime))
+    return outcome
   } catch (error) {
     // 兜底——内核自身异常（非模型 / 工具域）：产生方就近发 `error`，本轮以「错误」收束
     failed = true
-    return close(runtime, 'error', false, error)
+    outcome = close(runtime, 'error', false, error)
+    return outcome
   } finally {
     const status = signal.aborted ? 'aborted' : failed ? 'failed' : 'completed'
     endActiveStep(status)
@@ -329,6 +339,16 @@ async function runTurn(
     runtime.turn = undefined
     // 轮止——`undefined` ＝轮外（信封的 `turn` 落 `null`）
     stamper.beginTurn(undefined)
+    if (outcome !== undefined && runtime.hooks?.has('afterTurn')) {
+      const afterCtx = await runtime.hooks.run('afterTurn', {
+        sessionId: runtime.session,
+        ...(runtime.origin === undefined ? {} : { origin: runtime.origin }),
+        ...(runtime.originId === undefined ? {} : { originId: runtime.originId }),
+        signal,
+        input: { turn, reason: outcome.reason, continues: outcome.continues },
+      })
+      await afterCtx.runFinallies()
+    }
   }
 }
 
@@ -385,7 +405,12 @@ async function executeToolCall(
   watch: MaterialWatch,
 ): Promise<ToolOutcome> {
   try {
-    const outcome = toolOutcomeOf(await runtime.tools.invoke(started.call, { signal, entry: { sessionId: runtime.session, entryId: started.entry } }))
+    const outcome = toolOutcomeOf(await runtime.tools.invoke(started.call, {
+      signal,
+      entry: { sessionId: runtime.session, entryId: started.entry },
+      ...(runtime.origin === undefined ? {} : { origin: runtime.origin }),
+      ...(runtime.originId === undefined ? {} : { originId: runtime.originId }),
+    }))
     // **模型自主取到一份技能主文**——记进回执账，等它进了下一趟请求再报
     if (outcome.skill !== undefined) announce.deliver(outcome.skill)
     // **这一趟读到了哪些材料**——记进那份账，收束时据此说「哪几份没读」

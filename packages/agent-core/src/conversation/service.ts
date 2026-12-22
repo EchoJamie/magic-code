@@ -3,12 +3,22 @@ import type {
   CompactState,
   EventDataOf,
   InputManage,
+  RecordId,
   RulesLoad,
   SessionId,
   Timestamp,
   TurnId,
   UserInput,
 } from '@magic/protocol'
+import {
+  BUSINESS_ALLOWED_HOOK_ORDER,
+  MECHANISM_WAIT_HOOK_ORDER,
+  RULES_PREFLIGHT_HOOK_ORDER,
+  createAgentHooks,
+  type AgentHookRegistry,
+} from '../hooks/agent-points.ts'
+import { resolveTurnOrigin } from '../hooks/chain.ts'
+import type { HookHandle } from '../hooks/types.ts'
 import type {
   EventSink,
   EventStamper,
@@ -57,7 +67,7 @@ import type { LoopRuntime } from './loop-runtime.ts'
 import type { CollaborationBoundary } from './work-coordination.ts'
 import { agentLoop } from './agent-loop.ts'
 import { assembleContext } from './context.ts'
-import { isMergeableTextInput, messageOf, prepareInput } from './input-intake.ts'
+import { isMergeableTextInput, messageOf, prepareInput, imageRefusalReason } from './input-intake.ts'
 import { createGoalGate } from './goal.ts'
 import { acceptInput, manageInput, type QueueItem } from './input-ledger.ts'
 import { createCompactor } from './compact.ts'
@@ -68,10 +78,11 @@ import type { ContextPolicy } from './policy.ts'
 import { buildSystemPrompt } from './prompt/index.ts'
 import type { PromptBlock, PromptSection, PromptVars } from './prompt/index.ts'
 import { createRefDelivery } from './refs.ts'
-import { createRulesDelivery } from './rules.ts'
+import { createRulesDelivery, needsReviewText, overflowText } from './rules.ts'
 import { createSkillsDelivery } from './skills.ts'
 import { createSessionTitleService } from './session-title.ts'
-import { buildStaticSystemPrompt } from './turn-cycle.ts'
+import { buildStaticSystemPrompt, renderPlanBlock } from './turn-cycle.ts'
+import { collaborationPrompt } from './work-coordination.ts'
 
 /**
  * 装配期构造入参——一切「谁来实现」的选择由装配根给出（本域不知道背后是谁：
@@ -80,7 +91,8 @@ import { buildStaticSystemPrompt } from './turn-cycle.ts'
 export type ConversationDeps = {
   readonly notes?: WorkingNotes
   readonly capacity?: () => import('./organize.ts').PreparationCapacity
-  readonly onInput?: (input: UserInput) => void
+  /** 会话级生命周期钩子注册表；缺省创建空注册表并挂载内置钩子。 */
+  readonly hooks?: AgentHookRegistry | undefined
   readonly collaboration?: CollaborationBoundary | undefined
   /** 会话——条目按会话读；信封的 `session` 由铸造器持（装配按会话实例构造，两处同源）。 */
   readonly session: SessionId
@@ -146,21 +158,6 @@ export type ConversationDeps = {
    * 缺省＝不知道：带图照发，请求真失败再如实报错（见 `LoopRuntime.acceptsImages`）。
    */
   readonly acceptsImages?: (() => boolean | undefined) | undefined
-  /**
-   * **这一条交代此刻发得出去吗**——发不出去就回一句**给人看的话**
-   * （`undefined` ＝发得出去）。
-   *
-   * 由装配给（「有没有可走的连接」是它那一层的账，本域不认识供应商）。用途只有一个：
-   * **压根没有可走的模型时**，在落账之前把这一条拦下来——不给它开一轮、
-   * 不落 `user` 条目、屏上不出现「工作中」（见 `LoopRuntime.submitRefusal`）。
-   *
-   * 不给这一位（旧装配、用例）＝恒 `undefined`（行为与加它之前一字不动）。
-   */
-  readonly submitRefusal?: (() => SubmitRefusal | undefined) | undefined
-  /** 每请求动态尾块提供者（例如 coding 的后台命令 / 工作树实时视图）。 */
-  readonly tailBlocks?: readonly (() => string | undefined | Promise<string | undefined>)[] | undefined
-  /** 外部机制性等待谓词（如存在未完成的后台命令等），返回 true 时暂不触发 `/goal` 续跑判决。 */
-  readonly hasMechanismWait?: (() => boolean) | undefined
   /**
    * **AI 标题的写面**（docs/会话标题方案.md）——首条真实用户交代落账后，旁路调一次当前模型
    * 起标题，写入与改名**同一个字段**（`sessions.title`）。装配接 `recordsStore.setSessionTitle`。
@@ -240,6 +237,7 @@ export type RebuildReport = {
  */
 export function createConversationSession(deps: ConversationDeps): ConversationSession {
   const { sink, stamper } = deps
+  const hooks = deps.hooks ?? createAgentHooks()
   const policy: ContextPolicy = { ...DEFAULT_CONTEXT_POLICY, ...deps.context }
 
   /**
@@ -315,9 +313,14 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
    * 加它之前一字不动）。网关与压缩摘要同路（`continuationGateway ?? gateway`——旁路
    * 调用不走协作包装：不登记执行、不参与停点核销，见 `title.ts` 头注）。
    */
+  let titleHandle: HookHandle | undefined
   const titles = deps.setTitle === undefined ? undefined : createSessionTitleService({
     session: deps.session, gateway: deps.continuationGateway ?? deps.gateway,
     records: deps.records, setTitle: deps.setTitle, now: deps.now ?? Date.now,
+    onDone: () => {
+      titleHandle?.unregister()
+      titleHandle = undefined
+    },
   })
 
   /**
@@ -421,10 +424,170 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     skills,
     refs,
     acceptsImages: deps.acceptsImages,
-    submitRefusal: deps.submitRefusal,
-    ...(deps.tailBlocks ? { tailBlocks: deps.tailBlocks } : {}),
+    hooks,
     collaboration,
     consumeInserts,
+  }
+
+  if (deps.acceptsImages !== undefined) {
+    hooks.register('beforeInput', {
+      id: 'agent.image-refusal',
+      tier: 'builtin',
+      order: -200,
+      run(ctx) {
+        if (ctx.input.phase !== 'post-refs') return { action: 'continue' }
+        const reason = imageRefusalReason(deps.acceptsImages, ctx.input.refs ?? [])
+        return reason === undefined
+          ? { action: 'continue' }
+          : { action: 'stop', status: 'rejected', reason }
+      },
+    })
+  }
+  hooks.register('beforeInput', {
+    id: 'agent.collaboration-admit',
+    tier: 'builtin',
+    order: -100,
+    run(ctx) {
+      if (ctx.input.input === undefined) return { action: 'continue' }
+      const refusal = collaboration.admit()
+      return refusal === undefined
+        ? { action: 'continue' }
+        : { action: 'stop', status: 'rejected', reason: refusal }
+    },
+  })
+  if (titles !== undefined) {
+    titleHandle = hooks.register('afterUserEntry', {
+      id: 'agent.session-title',
+      tier: 'builtin',
+      order: 0,
+      run(ctx) {
+        if (ctx.origin !== 'user') return { action: 'continue' }
+        if (titles.isDone()) return { action: 'continue', unregister: true }
+        titles.onUserEntry(ctx.input.committedText)
+        return { action: 'continue' }
+      },
+    })
+  }
+  hooks.register('beforeModelCall', {
+    id: 'agent.collaboration-tail',
+    tier: 'builtin',
+    order: 0,
+    async run(ctx) {
+      const text = (await collaborationPrompt('', collaboration)).trim()
+      return text === ''
+        ? { action: 'continue' }
+        : { action: 'continue', result: [...ctx.result, text] }
+    },
+  })
+  hooks.register('beforeModelCall', {
+    id: 'agent.plan-tail',
+    tier: 'builtin',
+    order: 10,
+    run(ctx) {
+      const plan = renderPlanBlock(runtime)
+      return plan === undefined
+        ? { action: 'continue' }
+        : { action: 'continue', result: [...ctx.result, plan] }
+    },
+  })
+  hooks.register('beforeToolBatch', {
+    id: 'agent.collaboration-batch',
+    tier: 'builtin',
+    order: BUSINESS_ALLOWED_HOOK_ORDER,
+    run() {
+      const refusal = collaboration.admit()
+      return refusal === undefined
+        ? { action: 'continue' }
+        : { action: 'stop', status: 'rejected', reason: refusal, meta: { scope: 'all' } }
+    },
+  })
+  if (rules !== undefined) {
+    hooks.register('beforeToolBatch', {
+      id: 'agent.rules-preflight',
+      tier: 'builtin',
+      order: RULES_PREFLIGHT_HOOK_ORDER,
+      async run(ctx) {
+        if (ctx.input.validCalls.length === 0) return { action: 'continue' }
+        const check = await rules.preflight(ctx.input.validCalls, ctx.signal)
+        const heldText =
+          check.kind === 'review'
+            ? needsReviewText(check.blocking)
+            : check.kind === 'overflow'
+              ? overflowText()
+              : undefined
+        return heldText === undefined
+          ? { action: 'continue' }
+          : { action: 'stop', status: 'rejected', reason: heldText, meta: { scope: 'valid-only' } }
+      },
+    })
+  }
+  hooks.register('beforeIdle', {
+    id: 'agent.collaboration-wait',
+    tier: 'builtin',
+    order: MECHANISM_WAIT_HOOK_ORDER,
+    run() {
+      const collab = deps.records.collaboration.collabForSession(deps.session)
+      if (collab === undefined || collab.self.name !== 'coordinator') return { action: 'continue' }
+      const hasWorking = deps.records.collaboration.listMembers(collab.collabId).some(
+        (m) => m.name !== 'coordinator' && m.state === 'working',
+      )
+      return hasWorking
+        ? { action: 'stop', status: 'rejected', reason: 'collaboration-wait' }
+        : { action: 'continue' }
+    },
+  })
+  if (goalGate !== undefined) {
+    hooks.register('beforeIdle', {
+      id: 'agent.goal-gate',
+      tier: 'builtin',
+      order: 0,
+      async run(ctx) {
+        if (ctx.origin === 'loop' || goalGate.current()?.status !== 'active') {
+          return { action: 'continue' }
+        }
+        const verdict = await goalGate.onTurnSettled(ctx.signal)
+        if (ctx.signal?.aborted || state.closed) return { action: 'continue' }
+        if (verdict !== undefined && verdict.verdict === 'continue' && goalGate.current()?.status === 'active') {
+          return {
+            action: 'stop',
+            status: 'handled',
+            result: {
+              text: `（/goal 判决：继续——${verdict.reason}）`,
+              notice: true as const,
+              origin: 'goal' as const,
+            },
+          }
+        }
+        if (verdict !== undefined) {
+          sink.emit(stamper.stamp('goal.changed', { goal: goalGate.current(), lastVerdict: verdict }))
+        }
+        return { action: 'continue' }
+      },
+    })
+  }
+
+  async function runAfterUserEntry(
+    entry: RecordId,
+    committedInput: UserInput,
+    committedText: string,
+    committedRefs: readonly string[] | undefined,
+  ): Promise<void> {
+    if (!hooks.has('afterUserEntry')) return
+    const entryOrigin = resolveTurnOrigin(committedInput)
+    const entryOriginId = committedInput.originId
+    const ctx = await hooks.run('afterUserEntry', {
+      sessionId: deps.session,
+      origin: entryOrigin,
+      ...(entryOriginId === undefined ? {} : { originId: entryOriginId }),
+      ...(state.current?.signal === undefined ? {} : { signal: state.current.signal }),
+      input: {
+        entry,
+        input: committedInput,
+        committedText,
+        ...(committedRefs === undefined ? {} : { committedRefs }),
+      },
+    })
+    await ctx.runFinallies()
   }
 
   /**
@@ -442,8 +605,28 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     let changed = false
     for (const next of inserts.splice(0)) {
       try {
-        const prepared = await prepareInput(runtime, next.input, entry => deps.collaboration?.userInput?.(entry), state.current?.signal)
-        changed ||= prepared !== undefined
+        const prepared = await prepareInput(
+          runtime,
+          next.input,
+          async (entry, committedText, committedRefs) => {
+            await deps.collaboration?.userInput?.(entry)
+            await runAfterUserEntry(
+              entry,
+              next.input,
+              committedText ?? next.input.text,
+              committedRefs,
+            )
+          },
+          state.current?.signal,
+        )
+        if (prepared !== undefined) {
+          changed = true
+          // 真实用户插队进入当前循环后，本轮后续权限与空闲门禁按 user 语义升级。
+          if (resolveTurnOrigin(next.input) === 'user') {
+            runtime.origin = 'user'
+            runtime.originId = next.input.originId
+          }
+        }
       } finally { next.done() }
     }
     return changed
@@ -517,6 +700,8 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
           }
         }
 
+        const origin = resolveTurnOrigin(input)
+        const originId = input?.originId
         let extrasAttached = false
         const outcome = await agentLoop(runtime, input, controller.signal, async (entry, committedText, committedRefs) => {
           const committedSet = new Set(committedRefs ?? [])
@@ -545,9 +730,14 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
             if (mergedExtras.length > 0) sink.emit(stamper.stamp('input.pending', { inputs: pendingViews(deps.records.inputs.list()) }))
             try {
               await deps.collaboration?.userInput?.(entry)
-              // **首条真实交代落账**——条件成立就后台起一次 AI 标题（fire-and-forget，
-              // 不阻塞轮次；notice 输入不算用户开场白，见 `session-title.ts`）
-              if (titles !== undefined && input !== undefined && input.notice !== true) titles.onUserEntry(committedText ?? input.text)
+              if (input !== undefined) {
+                await runAfterUserEntry(
+                  entry,
+                  input,
+                  committedText ?? input.text,
+                  committedRefs,
+                )
+              }
             } finally { queued.done?.() }
           } finally {
             const requeuedSet = new Set(requeue)
@@ -571,27 +761,23 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
           break
         }
 
-        const hasMechanismWait = (): boolean => {
-          if (deps.hasMechanismWait?.() === true) return true
-          const collab = deps.records.collaboration.collabForSession(deps.session)
-          if (collab === undefined) return false
-          if (collab.self.name !== 'coordinator') return false
-          return deps.records.collaboration.listMembers(collab.collabId).some(
-            m => m.name !== 'coordinator' && m.state === 'working',
-          )
-        }
-
-        // /goal 轮末判决（外部观测监工）——队列空（即将回到等待输入）且非机制性等待让出才判：
-        // 用户/排队输入在先，用户在场时不代跑；后台命令/运行中 worker 在途时不判。判「继续」→
-        // 以判决注记合成一条通知输入续跑；判「结束」→ goal.changed 事件带 lastVerdict。
-        if (pending.length === 0 && inserts.length === 0 && supplements.length === 0 && goalGate !== undefined && goalGate.current()?.status === 'active' && !hasMechanismWait()) {
-          const verdict = await goalGate.onTurnSettled(controller.signal)
+        if (pending.length === 0 && inserts.length === 0 && supplements.length === 0 && hooks.has('beforeIdle')) {
+          const idleOrigin = runtime.origin ?? origin
+          const idleOriginId = runtime.origin !== undefined ? runtime.originId : originId
+          const idleCtx = await hooks.run('beforeIdle', {
+            sessionId: deps.session,
+            origin: idleOrigin,
+            ...(idleOriginId === undefined ? {} : { originId: idleOriginId }),
+            signal: controller.signal,
+            input: { session: deps.session },
+            result: undefined,
+          })
+          await idleCtx.runFinallies()
           if (controller.signal.aborted || state.closed) break
-          if (verdict !== undefined && verdict.verdict === 'continue' && goalGate.current()?.status === 'active') {
-            pending.unshift({ input: { text: `（/goal 判决：继续——${verdict.reason}）`, notice: true as const }, shared: false })
+          if (idleCtx.status === 'handled' && idleCtx.result !== undefined) {
+            pending.unshift({ input: idleCtx.result, shared: false })
             continue
           }
-          if (verdict !== undefined) sink.emit(stamper.stamp('goal.changed', { goal: goalGate.current(), lastVerdict: verdict }))
         }
       }
     } catch (error) {
@@ -689,6 +875,13 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
       holdQueued()
       await flight
       await compactFlight
+      if (hooks.has('onSessionClose')) {
+        const closeCtx = await hooks.run('onSessionClose', {
+          sessionId: deps.session,
+          input: { session: deps.session },
+        })
+        await closeCtx.runFinallies()
+      }
       if (failure !== undefined) throw failure
     },
 
