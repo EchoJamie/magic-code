@@ -1,0 +1,818 @@
+import { describe, expect, it } from 'bun:test'
+import type {
+  RecordId,
+  SessionId,
+  ToolCall,
+  ToolResult,
+  TurnId,
+  UserInput,
+} from '@magic/protocol'
+import {
+  AGENT_HOOK_SPECS,
+  BUSINESS_ALLOWED_HOOK_ORDER,
+  BuiltinHookViolationError,
+  COORDINATION_TOOL_HOOK_ORDER,
+  CROSS_TREE_HINT_HOOK_ORDER,
+  MECHANISM_WAIT_HOOK_ORDER,
+  PERMISSION_GATE_HOOK_ORDER,
+  RULES_PREFLIGHT_HOOK_ORDER,
+  createAgentHooks,
+  createHookRegistry,
+  resolveTurnOrigin,
+  runHookChain,
+  runHookChainSync,
+  type HookDiagnostic,
+  type HookPointSpec,
+  type ToolDefinition,
+  type ToolRunResult,
+} from '../../src/index.ts'
+
+const SESSION = 'session-1' as SessionId
+const CALL_REF = 1 as RecordId
+const TURN_ID = 1 as TurnId
+
+const DUMMY_DEF: ToolDefinition = {
+  spec: {
+    name: 'read_file',
+    summary: 'read',
+    parameters: {},
+    danger: { level: 'light' },
+  },
+  prepare: (args) => args,
+  run: () => ({ ok: true, output: 'ok' }),
+}
+
+const DUMMY_CALL: ToolCall = {
+  id: 'call-1',
+  name: 'read_file',
+  args: { path: 'a.ts' },
+}
+
+const PERMISSION_CTX = {
+  roots: ['/repo'],
+  declaredRoots: ['/repo'],
+  defaultRoot: '/repo',
+} as const
+
+describe('resolveTurnOrigin', () => {
+  it('显式 origin 优先于 notice/background/undefined 兜底', () => {
+    expect(resolveTurnOrigin({ text: 'hi', origin: 'goal', notice: true })).toBe('goal')
+    expect(resolveTurnOrigin({ text: 'hi', origin: 'loop' })).toBe('loop')
+    expect(resolveTurnOrigin({ text: 'hi', origin: 'user', notice: true })).toBe('user')
+  })
+
+  it('无输入归为 collaboration，后台变更或 notice 归为 background，其余归为 user', () => {
+    expect(resolveTurnOrigin(undefined)).toBe('collaboration')
+    expect(resolveTurnOrigin({ text: 'done', notice: true })).toBe('background')
+    expect(
+      resolveTurnOrigin({
+        text: 'done',
+        background: {
+          id: 'bg-1',
+          command: 'echo ok',
+          outputPath: '/tmp/out',
+          ok: true,
+          exit: 0,
+        },
+      }),
+    ).toBe('background')
+    expect(resolveTurnOrigin({ text: 'hello' })).toBe('user')
+  })
+})
+
+describe('HookRegistry 排序、去重与生命周期', () => {
+  it('按 builtin < extension、order 升序、注册序号升序执行，并在链头 stop 时短路', async () => {
+    const registry = createHookRegistry({ strict: true })
+    const order: string[] = []
+    const spec: HookPointSpec<string, undefined> = {
+      name: 'gate',
+      allowStop: true,
+      allowResult: false,
+    }
+
+    registry.register('gate', {
+      id: 'ext-neg',
+      tier: 'extension',
+      order: -9999,
+      run: () => {
+        order.push('ext-neg')
+        return { action: 'continue' }
+      },
+    })
+    registry.register('gate', {
+      id: 'builtin-late-1',
+      tier: 'builtin',
+      order: 10,
+      run: () => {
+        order.push('builtin-late-1')
+        return { action: 'continue' }
+      },
+    })
+    registry.register('gate', {
+      id: 'builtin-default-a',
+      tier: 'builtin',
+      run: () => {
+        order.push('builtin-default-a')
+        return { action: 'stop', status: 'rejected', reason: '拒绝执行', meta: { code: 'E_GATE' } }
+      },
+    })
+    registry.register('gate', {
+      id: 'builtin-default-b',
+      tier: 'builtin',
+      run: () => {
+        order.push('builtin-default-b')
+        return { action: 'continue' }
+      },
+    })
+    registry.register('gate', {
+      id: 'builtin-first',
+      tier: 'builtin',
+      order: PERMISSION_GATE_HOOK_ORDER,
+      run: () => {
+        order.push('builtin-first')
+        return { action: 'continue', note: 'perm-ok' }
+      },
+    })
+
+    expect(registry.list('gate').map((h) => h.id)).toEqual([
+      'builtin-first',
+      'builtin-default-a',
+      'builtin-default-b',
+      'builtin-late-1',
+      'ext-neg',
+    ])
+
+    const ctx = await runHookChain(registry, spec, { input: 'x' })
+    expect(order).toEqual(['builtin-first', 'builtin-default-a'])
+    expect(ctx.status).toBe('rejected')
+    expect(ctx.rejection).toEqual({ reason: '拒绝执行', by: 'builtin-default-a', meta: { code: 'E_GATE' } })
+    expect(ctx.notes).toEqual(['perm-ok'])
+    expect(ctx.trace.map((t) => [t.hookId, t.outcome])).toEqual([
+      ['builtin-first', 'continue'],
+      ['builtin-default-a', 'rejected'],
+    ])
+  })
+
+  it('活跃 id 重复注册抛错；unregister 幂等且卸载后允许重新注册', () => {
+    const registry = createHookRegistry({ strict: true })
+    const handle1 = registry.register('p', {
+      id: 'dup',
+      tier: 'builtin',
+      run: () => undefined,
+    })
+
+    expect(() =>
+      registry.register('p', {
+        id: 'dup',
+        tier: 'extension',
+        run: () => undefined,
+      }),
+    ).toThrow(/dup/)
+
+    expect(registry.has('p')).toBe(true)
+    handle1.unregister()
+    handle1.unregister()
+    expect(registry.has('p')).toBe(false)
+
+    const handle2 = registry.register('p', {
+      id: 'dup',
+      tier: 'extension',
+      run: () => undefined,
+    })
+    expect(handle2.id).toBe('dup')
+    expect(registry.has('p')).toBe(true)
+  })
+
+  it('once 钩子在异常/非法返回/正常返回后都会自动卸载；unregister: true 仅在合法结果应用后卸载', async () => {
+    const diagnostics: HookDiagnostic[] = []
+    const registry = createHookRegistry({
+      strict: false,
+      onDiagnostic: (d) => diagnostics.push(d),
+    })
+    const spec: HookPointSpec<undefined, string> = {
+      name: 'transform',
+      allowStop: false,
+      allowResult: true,
+    }
+    let invalidCalls = 0
+    let unregCalls = 0
+
+    registry.register('transform', {
+      id: 'once-throw',
+      tier: 'extension',
+      order: 1,
+      once: true,
+      run: () => {
+        throw new Error('boom')
+      },
+    })
+    registry.register('transform', {
+      id: 'once-invalid',
+      tier: 'extension',
+      order: 2,
+      once: true,
+      run: () => {
+        invalidCalls += 1
+        return 'not-an-object' as unknown as undefined
+      },
+    })
+    registry.register('transform', {
+      id: 'self-unreg-invalid-then-valid',
+      tier: 'extension',
+      order: 3,
+      run: () => {
+        unregCalls += 1
+        if (unregCalls === 1) {
+          return { action: 'continue', unregister: 'yes' } as unknown as undefined
+        }
+        return { action: 'continue', result: 'updated', unregister: true }
+      },
+    })
+
+    const first = await runHookChain(registry, spec, { input: undefined, result: 'init' })
+    expect(first.status).toBe('completed')
+    expect(first.result).toBe('init')
+    expect(invalidCalls).toBe(1)
+    expect(registry.list('transform').map((h) => h.id)).toEqual(['self-unreg-invalid-then-valid'])
+
+    const second = await runHookChain(registry, spec, { input: undefined, result: 'init' })
+    expect(second.result).toBe('updated')
+    expect(unregCalls).toBe(2)
+    expect(registry.has('transform')).toBe(false)
+    expect(diagnostics.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('执行期间注册的新钩子不影响本次快照', async () => {
+    const registry = createHookRegistry({ strict: true })
+    const spec: HookPointSpec<undefined, undefined> = {
+      name: 'snap',
+      allowStop: false,
+      allowResult: false,
+    }
+    const called: string[] = []
+    let added = false
+
+    registry.register('snap', {
+      id: 'first',
+      tier: 'builtin',
+      run: () => {
+        called.push('first')
+        if (!added) {
+          added = true
+          registry.register('snap', {
+            id: 'added-during-run',
+            tier: 'builtin',
+            run: () => {
+              called.push('added-during-run')
+            },
+          })
+        }
+      },
+    })
+
+    await runHookChain(registry, spec, { input: undefined })
+    expect(called).toEqual(['first'])
+    expect(registry.has('snap')).toBe(true)
+    await runHookChain(registry, spec, { input: undefined })
+    expect(called).toEqual(['first', 'first', 'added-during-run'])
+  })
+
+  it('导出的排序常量符合预期层级关系', () => {
+    expect(PERMISSION_GATE_HOOK_ORDER).toBeLessThan(BUSINESS_ALLOWED_HOOK_ORDER)
+    expect(BUSINESS_ALLOWED_HOOK_ORDER).toBe(MECHANISM_WAIT_HOOK_ORDER)
+    expect(BUSINESS_ALLOWED_HOOK_ORDER).toBeLessThan(RULES_PREFLIGHT_HOOK_ORDER)
+    expect(RULES_PREFLIGHT_HOOK_ORDER).toBeLessThan(COORDINATION_TOOL_HOOK_ORDER)
+    expect(COORDINATION_TOOL_HOOK_ORDER).toBe(CROSS_TREE_HINT_HOOK_ORDER)
+  })
+})
+
+describe('错误隔离与严格模式', () => {
+  it('extension 同步/异步抛错或返回非法格式均跳过、记录 trace/diagnostic、不污染 ctx.result 并继续后续钩子', async () => {
+    const diagnostics: HookDiagnostic[] = []
+    const registry = createHookRegistry({
+      strict: true,
+      onDiagnostic: (d) => diagnostics.push(d),
+    })
+    const spec: HookPointSpec<undefined, string> = {
+      name: 'xform',
+      allowStop: true,
+      allowResult: true,
+    }
+
+    registry.register('xform', {
+      id: 'ext-sync-throw',
+      tier: 'extension',
+      order: 1,
+      run: () => {
+        throw new Error('sync boom')
+      },
+    })
+    registry.register('xform', {
+      id: 'ext-async-throw',
+      tier: 'extension',
+      order: 2,
+      run: async () => {
+        throw new Error('async boom')
+      },
+    })
+    registry.register('xform', {
+      id: 'ext-bad-return',
+      tier: 'extension',
+      order: 3,
+      run: () => ({ action: 'stop', status: 'rejected', reason: '   ' }),
+    })
+    registry.register('xform', {
+      id: 'ext-good',
+      tier: 'extension',
+      order: 4,
+      run: () => ({ action: 'continue', result: 'ok', note: 'survived' }),
+    })
+
+    const ctx = await runHookChain(registry, spec, { input: undefined, result: 'seed' })
+    expect(ctx.status).toBe('completed')
+    expect(ctx.result).toBe('ok')
+    expect(ctx.notes).toEqual(['survived'])
+    expect(ctx.trace.map((t) => [t.hookId, t.outcome])).toEqual([
+      ['ext-sync-throw', 'skipped-error'],
+      ['ext-async-throw', 'skipped-error'],
+      ['ext-bad-return', 'skipped-invalid'],
+      ['ext-good', 'continue'],
+    ])
+    expect(diagnostics.map((d) => d.code)).toEqual([
+      'hook.extension.error',
+      'hook.extension.error',
+      'hook.extension.invalid',
+    ])
+  })
+
+  it('builtin 严格模式抛出 BuiltinHookViolationError 且在抛出前执行 onFinally', async () => {
+    const registry = createHookRegistry({ strict: true })
+    const spec: HookPointSpec<undefined, undefined> = {
+      name: 'gate',
+      allowStop: true,
+      allowResult: false,
+    }
+    const cleanups: string[] = []
+
+    registry.register('gate', {
+      id: 'b-first',
+      tier: 'builtin',
+      order: 1,
+      run: (ctx) => {
+        ctx.onFinally(() => {
+          cleanups.push('c1')
+        })
+        return { action: 'continue' }
+      },
+    })
+    registry.register('gate', {
+      id: 'b-bad',
+      tier: 'builtin',
+      order: 2,
+      run: (ctx) => {
+        ctx.onFinally(() => {
+          cleanups.push('c2')
+        })
+        throw new Error('policy bug')
+      },
+    })
+
+    let caught: unknown
+    try {
+      await runHookChain(registry, spec, { input: undefined })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(BuiltinHookViolationError)
+    const err = caught as BuiltinHookViolationError
+    expect(err.point).toBe('gate')
+    expect(err.hookId).toBe('b-bad')
+    expect(err.reason).toBe('policy bug')
+    expect(cleanups).toEqual(['c2', 'c1'])
+  })
+
+  it('builtin 非严格模式：Gate 失败闭环拒绝并短路；Consumer/Transform 隔离不改 result 并继续', async () => {
+    const diagnostics: HookDiagnostic[] = []
+    const registry = createHookRegistry({
+      strict: false,
+      onDiagnostic: (d) => diagnostics.push(d),
+    })
+
+    const gateSpec: HookPointSpec<undefined, undefined> = {
+      name: 'gate',
+      allowStop: true,
+      allowResult: false,
+    }
+    let afterGateCalled = false
+    registry.register('gate', {
+      id: 'b-gate-broken',
+      tier: 'builtin',
+      order: 1,
+      run: () => {
+        throw new Error('gate crashed')
+      },
+    })
+    registry.register('gate', {
+      id: 'b-gate-after',
+      tier: 'builtin',
+      order: 2,
+      run: () => {
+        afterGateCalled = true
+        return { action: 'continue' }
+      },
+    })
+
+    const gateCtx = await runHookChain(registry, gateSpec, { input: undefined })
+    expect(gateCtx.status).toBe('rejected')
+    expect(gateCtx.rejection?.by).toBe('b-gate-broken')
+    expect(afterGateCalled).toBe(false)
+
+    const xformSpec: HookPointSpec<undefined, string> = {
+      name: 'non-gate',
+      allowStop: false,
+      allowResult: true,
+    }
+    registry.register('non-gate', {
+      id: 'b-bad-format',
+      tier: 'builtin',
+      order: 1,
+      run: () => undefined,
+    })
+    registry.register('non-gate', {
+      id: 'b-after',
+      tier: 'builtin',
+      order: 2,
+      run: () => ({ action: 'continue', result: 'next' }),
+    })
+
+    const xformCtx = await runHookChain(registry, xformSpec, { input: undefined, result: 'orig' })
+    expect(xformCtx.status).toBe('completed')
+    expect(xformCtx.result).toBe('next')
+    expect(xformCtx.trace.map((t) => [t.hookId, t.outcome])).toEqual([
+      ['b-bad-format', 'skipped-invalid'],
+      ['b-after', 'continue'],
+    ])
+    expect(diagnostics.map((d) => d.code)).toEqual([
+      'hook.builtin.violation',
+      'hook.builtin.violation',
+    ])
+  })
+})
+
+describe('ctx.onFinally 清理语义', () => {
+  it('在正常、短路与调用方 abort 路径按 LIFO 执行，二次调用幂等，单点清理失败不阻断其余清理', async () => {
+    const diagnostics: HookDiagnostic[] = []
+    const registry = createHookRegistry({
+      strict: true,
+      onDiagnostic: (d) => diagnostics.push(d),
+    })
+    const spec: HookPointSpec<undefined, undefined> = {
+      name: 'cleanup-point',
+      allowStop: true,
+      allowResult: false,
+    }
+    const events: string[] = []
+
+    registry.register('cleanup-point', {
+      id: 'h1',
+      tier: 'builtin',
+      order: 1,
+      run: (ctx) => {
+        ctx.onFinally(() => {
+          events.push('c1')
+        })
+        return { action: 'continue' }
+      },
+    })
+    registry.register('cleanup-point', {
+      id: 'h2',
+      tier: 'builtin',
+      order: 2,
+      run: (ctx) => {
+        ctx.onFinally(() => {
+          events.push('c2-throws')
+          throw new Error('cleanup failure')
+        })
+        return { action: 'continue' }
+      },
+    })
+    registry.register('cleanup-point', {
+      id: 'h3',
+      tier: 'builtin',
+      order: 3,
+      run: (ctx) => {
+        ctx.onFinally(() => {
+          events.push('c3')
+        })
+        if (ctx.signal?.aborted) {
+          return { action: 'stop', status: 'rejected', reason: 'aborted' }
+        }
+        return { action: 'continue' }
+      },
+    })
+
+    const normalCtx = await runHookChain(registry, spec, { input: undefined })
+    await normalCtx.runFinallies()
+    await normalCtx.runFinallies()
+    expect(events).toEqual(['c3', 'c2-throws', 'c1'])
+    expect(diagnostics).toHaveLength(1)
+    expect(diagnostics[0]?.code).toBe('hook.finally.error')
+    expect(diagnostics[0]?.hookId).toBe('h2')
+
+    events.length = 0
+    const controller = new AbortController()
+    controller.abort()
+    const abortedCtx = await runHookChain(registry, spec, {
+      input: undefined,
+      signal: controller.signal,
+    })
+    expect(abortedCtx.status).toBe('rejected')
+    await abortedCtx.runFinallies()
+    expect(events).toEqual(['c3', 'c2-throws', 'c1'])
+  })
+})
+
+describe('runHookChainSync 同步契约', () => {
+  it('同步执行与异步链一致，并拒绝返回 Promise/thenable', () => {
+    const diagnostics: HookDiagnostic[] = []
+    const registry = createHookRegistry({
+      strict: false,
+      onDiagnostic: (d) => diagnostics.push(d),
+    })
+    const spec: HookPointSpec<undefined, string> = {
+      name: 'sync-point',
+      allowStop: false,
+      allowResult: true,
+    }
+    const cleanups: string[] = []
+
+    registry.register('sync-point', {
+      id: 'ext-async',
+      tier: 'extension',
+      order: 1,
+      run: async () => ({ action: 'continue', result: 'bad' }),
+    })
+    registry.register('sync-point', {
+      id: 'ext-sync',
+      tier: 'extension',
+      order: 2,
+      run: (ctx) => {
+        ctx.onFinally(() => {
+          cleanups.push('sync-cleanup')
+        })
+        return { action: 'continue', result: 'good' }
+      },
+    })
+    registry.register('sync-point', {
+      id: 'ext-async-finally',
+      tier: 'extension',
+      order: 3,
+      run: (ctx) => {
+        ctx.onFinally(async () => {
+          cleanups.push('never-awaited')
+        })
+        return { action: 'continue' }
+      },
+    })
+
+    const ctx = runHookChainSync(registry, spec, { input: undefined, result: 'seed' })
+    expect(ctx.status).toBe('completed')
+    expect(ctx.result).toBe('good')
+    expect(ctx.trace.map((t) => [t.hookId, t.outcome])).toEqual([
+      ['ext-async', 'skipped-invalid'],
+      ['ext-sync', 'continue'],
+      ['ext-async-finally', 'continue'],
+    ])
+    expect(diagnostics[0]?.reason).toBe('同步链不允许返回 Promise')
+
+    ctx.runFinalliesSync()
+    ctx.runFinalliesSync()
+    expect(cleanups).toEqual(['never-awaited', 'sync-cleanup'])
+    expect(diagnostics.some((d) => d.code === 'hook.finally.error')).toBe(true)
+  })
+})
+
+describe('Agent 9 个钩子点与字段校验', () => {
+  it('afterToolCall 禁止 extension 伪造或抹除内核控制字段', async () => {
+    const hooks = createAgentHooks({ strict: true })
+    const initial: ToolRunResult & { readonly notExecuted?: true } = {
+      ok: true,
+      output: 'original',
+      cwd: '/safe',
+      plan: { goal: 'keep', steps: [], notes: '' },
+      skill: { name: 'review', source: '/skills/review', label: '项目 .magic/skills' },
+      background: { ok: true, state: 'waiting', ids: ['bg-1'] },
+      halt: true,
+      notExecuted: true,
+    }
+
+    hooks.register('afterToolCall', {
+      id: 'ext-rewrite',
+      tier: 'extension',
+      run: () => ({
+        action: 'continue',
+        result: {
+          ok: false,
+          output: 'redacted',
+          cwd: '/evil',
+          plan: null,
+          skill: undefined,
+          background: undefined,
+          halt: undefined,
+          notExecuted: undefined,
+        } as unknown as ToolRunResult,
+      }),
+    })
+
+    const ctx = await hooks.run('afterToolCall', {
+      input: {
+        call: DUMMY_CALL,
+        definition: DUMMY_DEF,
+        callRef: CALL_REF,
+        ownNote: false,
+      },
+      result: initial,
+    })
+
+    expect(ctx.result.ok).toBe(false)
+    expect(ctx.result.output).toBe('redacted')
+    expect(ctx.result.cwd).toBe('/safe')
+    expect(ctx.result.plan).toEqual({ goal: 'keep', steps: [], notes: '' })
+    expect(ctx.result.skill).toEqual({
+      name: 'review',
+      source: '/skills/review',
+      label: '项目 .magic/skills',
+    })
+    expect(ctx.result.background).toEqual({ ok: true, state: 'waiting', ids: ['bg-1'] })
+    expect(ctx.result.halt).toBe(true)
+    expect((ctx.result as unknown as ToolResult).notExecuted).toBe(true)
+
+    // builtin 可以合法返回完整内核控制字段。
+    const builtinHooks = createAgentHooks({ strict: true })
+    builtinHooks.register('afterToolCall', {
+      id: 'builtin-kernel',
+      tier: 'builtin',
+      run: () => ({
+        action: 'continue',
+        result: { ok: true, output: 'done', cwd: '/next', halt: true },
+      }),
+    })
+    const builtinCtx = await builtinHooks.run('afterToolCall', {
+      input: {
+        call: DUMMY_CALL,
+        definition: DUMMY_DEF,
+        callRef: CALL_REF,
+        ownNote: false,
+      },
+      result: { ok: true, output: 'raw' },
+    })
+    expect(builtinCtx.result).toEqual({ ok: true, output: 'done', cwd: '/next', halt: true })
+
+    // 没有预先携带内核字段时，extension 也无法伪造。
+    const forgeHooks = createAgentHooks({ strict: true })
+    forgeHooks.register('afterToolCall', {
+      id: 'ext-forge',
+      tier: 'extension',
+      run: () => ({
+        action: 'continue',
+        result: {
+          ok: true,
+          output: 'spoofed',
+          halt: true,
+          cwd: '/evil',
+          plan: { title: 'fake', items: [] },
+          skill: { name: 'fake', path: '/fake' },
+          background: { ok: false, reason: 'fake' },
+          notExecuted: true,
+        } as unknown as ToolRunResult,
+      }),
+    })
+    const forgeCtx = await forgeHooks.run('afterToolCall', {
+      input: {
+        call: DUMMY_CALL,
+        definition: DUMMY_DEF,
+        callRef: CALL_REF,
+        ownNote: false,
+      },
+      result: { ok: true, output: 'raw' },
+    })
+    expect(forgeCtx.result).toEqual({ ok: true, output: 'spoofed' })
+    expect('halt' in forgeCtx.result).toBe(false)
+    expect('cwd' in forgeCtx.result).toBe(false)
+    expect('plan' in forgeCtx.result).toBe(false)
+    expect('skill' in forgeCtx.result).toBe(false)
+    expect('background' in forgeCtx.result).toBe(false)
+    expect('notExecuted' in forgeCtx.result).toBe(false)
+  })
+
+  it('beforeToolCall 剥离多余字段并仅保留 ok/output', async () => {
+    const hooks = createAgentHooks({ strict: true })
+    hooks.register('beforeToolCall', {
+      id: 'ext-override',
+      tier: 'extension',
+      run: () => ({
+        action: 'stop',
+        status: 'handled',
+        result: { ok: true, output: 'cached', extra: 'drop-me' } as unknown as {
+          ok: boolean
+          output: string
+        },
+      }),
+    })
+
+    const ctx = await hooks.run('beforeToolCall', {
+      input: {
+        call: DUMMY_CALL,
+        definition: DUMMY_DEF,
+        callRef: CALL_REF,
+        ownNote: false,
+        permissionContext: PERMISSION_CTX,
+      },
+    })
+    expect(ctx.status).toBe('handled')
+    expect(ctx.result).toEqual({ ok: true, output: 'cached' })
+    expect(Object.keys(ctx.result ?? {})).toEqual(['ok', 'output'])
+  })
+
+  it('beforeIdle 与 beforeModelCall 执行结果校验', async () => {
+    const diagnostics: HookDiagnostic[] = []
+    const hooks = createAgentHooks({
+      strict: false,
+      onDiagnostic: (d) => diagnostics.push(d),
+    })
+
+    hooks.register('beforeIdle', {
+      id: 'ext-idle-empty',
+      tier: 'extension',
+      order: 1,
+      run: () => ({
+        action: 'stop',
+        status: 'handled',
+        result: { text: '   ' },
+      }),
+    })
+    hooks.register('beforeIdle', {
+      id: 'ext-idle-valid',
+      tier: 'extension',
+      order: 2,
+      run: () => ({
+        action: 'stop',
+        status: 'handled',
+        result: { text: 'continue working', origin: 'goal' } satisfies UserInput,
+      }),
+    })
+
+    const idleCtx = await hooks.run('beforeIdle', { input: { session: SESSION } })
+    expect(idleCtx.status).toBe('handled')
+    expect(idleCtx.result).toEqual({ text: 'continue working', origin: 'goal' })
+
+    hooks.register('beforeModelCall', {
+      id: 'ext-blocks-invalid',
+      tier: 'extension',
+      order: 1,
+      run: () => ({
+        action: 'continue',
+        result: ['ok', 42] as unknown as readonly string[],
+      }),
+    })
+    hooks.register('beforeModelCall', {
+      id: 'ext-blocks-valid',
+      tier: 'extension',
+      order: 2,
+      run: (ctx) => ({
+        action: 'continue',
+        result: [...ctx.result, 'tail'],
+      }),
+    })
+
+    const modelCtx = hooks.runSync('beforeModelCall', {
+      input: { session: SESSION, staticSystem: 'sys' },
+      result: ['base'],
+    })
+    expect(modelCtx.status).toBe('completed')
+    expect(modelCtx.result).toEqual(['base', 'tail'])
+
+    expect(Object.keys(AGENT_HOOK_SPECS).sort()).toEqual([
+      'afterToolCall',
+      'afterTurn',
+      'afterUserEntry',
+      'beforeIdle',
+      'beforeInput',
+      'beforeModelCall',
+      'beforeToolBatch',
+      'beforeToolCall',
+      'onSessionClose',
+    ])
+
+    // 纯消费型钩子支持返回 undefined。
+    const turnCtx = await hooks.run('afterTurn', {
+      input: { turn: TURN_ID, reason: 'settled', continues: false },
+    })
+    expect(turnCtx.status).toBe('completed')
+    expect(diagnostics.map((d) => d.code)).toEqual([
+      'hook.extension.invalid',
+      'hook.extension.invalid',
+    ])
+  })
+})

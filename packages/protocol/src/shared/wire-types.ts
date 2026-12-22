@@ -333,6 +333,7 @@ export type ToolResult = {
     readonly covers: 'exact' | 'subtree'
   }
   readonly halt?: true
+  readonly notExecuted?: true
   readonly background?: BackgroundWait | BackgroundFinish
 }
 
