@@ -123,6 +123,27 @@ describe('打 `/` 那一下问一次目录（输入行的候选取材）', () =>
     stage.type('/skills ')
     expect(stage.commands()).toEqual([]) // 启动中：一个命令都不发
   })
+
+  test('已问过目录后收到热加载推送的 skills.catalog，不重发 skills.list 且 `/` 补全立即反映最新技能', () => {
+    const stage = createStage()
+
+    stage.type('/alp')
+    expect(stage.commands()).toEqual([{ type: 'skills.list' }])
+    feedCatalog(stage, [skill('alpha-skill', { description: '旧技能' })])
+    expect(stage.shell.getView().completion?.candidates.map((one) => one.name)).toEqual(['/alpha-skill'])
+
+    // 补全打开期间收到 Engine 热加载推送的 skills.catalog：不重发 skills.list，旧技能立即撤出补全
+    feedCatalog(stage, [skill('beta-skill', { description: '热加载新技能' })])
+    expect(stage.commands()).toEqual([{ type: 'skills.list' }])
+    expect(stage.shell.getView().completion?.candidates.map((one) => one.name) ?? []).toEqual([])
+
+    // 退格清空草稿后再次输入 `/` 补全立即可见热加载后的新技能
+    for (let i = 0; i < 4; i += 1) stage.press({ kind: 'backspace' })
+    expect(stage.shell.getView().draft).toBe('')
+    stage.type('/bet')
+    expect(stage.shell.getView().completion?.candidates.map((one) => one.name)).toEqual(['/beta-skill'])
+    expect(stage.commands()).toEqual([{ type: 'skills.list' }])
+  })
 })
 
 describe('`/skills` 的抽屉', () => {

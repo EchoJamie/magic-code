@@ -685,4 +685,38 @@ describe('按需读取', () => {
       land.dispose()
     }
   })
+
+  test('动态 sources 函数在后续 discover / readMain 中实时反映配置增删', async () => {
+    const land = sandbox()
+    try {
+      const sourceA = join(land.at, 'ext-a')
+      const sourceB = join(land.at, 'ext-b')
+      put(sourceA, 'alpha/SKILL.md', skillText('alpha', '来源 A', '正文 A'))
+      put(sourceB, 'beta/SKILL.md', skillText('beta', '来源 B', '正文 B'))
+
+      let configured: readonly string[] = [sourceA]
+      const skills = createSkills({
+        roots: () => [join(land.at, 'ws')],
+        magicBase: join(land.at, 'home', '.magic'),
+        home: join(land.at, 'home'),
+        sources: () => configured,
+      })
+
+      const first = await skills.discover()
+      expect(first.skills.map((s) => s.name)).toEqual(['alpha'])
+
+      configured = [sourceB]
+      const second = await skills.discover()
+      expect(second.skills.map((s) => s.name)).toEqual(['beta'])
+      const readBeta = await skills.readMain('beta', second.skills[0]!.path)
+      expect(readBeta.ok).toBe(true)
+      if (readBeta.ok) expect(readBeta.material.text).toContain('正文 B')
+
+      configured = []
+      const third = await skills.discover()
+      expect(third.skills).toEqual([])
+    } finally {
+      land.dispose()
+    }
+  })
 })

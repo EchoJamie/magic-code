@@ -9,13 +9,15 @@ import {
   type ClusterNodeId,
   type McpCatalogRow,
   type McpProbeRow,
+  type McpServerConfig,
   type NativeSession,
   type NativeWork,
   type SessionManagementResult,
   type StopPhase,
   type WorkOrigin,
 } from '@magic/protocol'
-import { loadConfig, loadNetworkFile, loadPreferences, watchConfig, watchNetwork, watchPreferences } from '../state/index.ts'
+import { configStamp, loadConfig, loadNetworkFile, loadPreferences, watchConfig, watchNetwork, watchPreferences } from '../state/index.ts'
+import { query as observe } from '../state/observation.ts'
 import { createRecordsStore, prepareRecordsDir } from '../data/index.ts'
 import { FALLBACK_WORKSPACE_ISOLATION } from '../coding-defaults.ts'
 import { resolveManagedModel } from '../state/agent-models.ts'
@@ -80,8 +82,6 @@ type ManagerState = {
   readonly nodeName: string
   readonly diagnosticLog: DiagnosticLog
   readonly record: ManagerRecord
-  readonly mcpCatalog: readonly McpCatalogRow[]
-  readonly probed: readonly McpProbeRow[]
   readonly environments: Map<string, WorkEnvironment>
   readonly closingEnvironments: Set<Promise<void>>
   readonly stopReports: ManagerContext['stopReports']
@@ -104,6 +104,8 @@ type ManagerState = {
     admissionClosed: boolean
     shutdownInFlight: Promise<void> | undefined
     configuration: ManagerContext['configuration']
+    mcpCatalog: readonly McpCatalogRow[]
+    probed: readonly McpProbeRow[]
     pushTimer: ReturnType<typeof setTimeout> | undefined
     saveTimer: ReturnType<typeof setTimeout> | undefined
     closeConfigWatch: () => Promise<void>
@@ -389,14 +391,50 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     }
   }
 
-  const mcpCatalog: readonly McpCatalogRow[] = Object.entries(options.mcp ?? {}).map(([serverName, config]) => ({
+  const canonicalMcpConfig = (config: McpServerConfig): string => {
+    const canonical = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(canonical)
+      if (typeof value === 'object' && value !== null) {
+        return Object.fromEntries(
+          Object.entries(value)
+            .filter(([, item]) => item !== undefined)
+            .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+            .map(([key, item]) => [key, canonical(item)]),
+        )
+      }
+      return value
+    }
+    const normalized = 'url' in config
+      ? {
+          ...config,
+          ...(config.headers !== undefined && Object.keys(config.headers).length === 0 ? { headers: undefined } : {}),
+        }
+      : {
+          ...config,
+          ...(config.args !== undefined && config.args.length === 0 ? { args: undefined } : {}),
+          ...(config.env !== undefined && Object.keys(config.env).length === 0 ? { env: undefined } : {}),
+        }
+    return JSON.stringify(['url' in config ? 'http' : 'stdio', canonical(normalized)])
+  }
+
+  let configuredMcpStamp: string | null = initialConfig.stamp ?? null
+  let configuredMcp: Readonly<Record<string, McpServerConfig>> =
+    options.mcp ?? initialConfig.config.mcp?.servers ?? {}
+  let mcpConfigVersion = 0
+  const mcpServerVersions = new Map<string, number>()
+  const executorMcpVersion = new WeakMap<Executor, number>()
+
+  const initialMcpCatalog: readonly McpCatalogRow[] = Object.entries(configuredMcp).map(([serverName, config]) => ({
     server: serverName,
     transport: 'url' in config ? 'http' : 'stdio',
     state: { status: 'idle' },
     tools: [],
     rejected: [],
   }))
-  const probed: readonly McpProbeRow[] = mcpCatalog.map(row => ({ server: row.server, state: row.state, rejected: 0 }))
+  const initialProbed: readonly McpProbeRow[] = initialMcpCatalog.map(row => ({ server: row.server, state: row.state, rejected: 0 }))
+  let lastBroadcastMcpSignature = JSON.stringify(initialMcpCatalog)
+  let lastSkillsSourcesSignature = JSON.stringify(initialConfig.config.skills?.sources ?? [])
+  let configApplySeq = 0
 
   const state: ManagerState = {
     options,
@@ -414,8 +452,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     nodeName,
     diagnosticLog,
     record,
-    mcpCatalog,
-    probed,
     environments: new Map(),
     closingEnvironments: new Set(),
     stopReports: new Map(),
@@ -438,6 +474,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       admissionClosed: false,
       shutdownInFlight: undefined,
       configuration: { stamp: null, preferencesStamp: null },
+      mcpCatalog: initialMcpCatalog,
+      probed: initialProbed,
       pushTimer: undefined,
       saveTimer: undefined,
       closeConfigWatch: async () => {},
@@ -709,8 +747,10 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     identity: state.identity,
     diagnosticLog: state.diagnosticLog,
     record: state.record,
-    mcpCatalog: state.mcpCatalog,
-    probed: state.probed,
+    get mcpCatalog() { return state.flags.mcpCatalog },
+    set mcpCatalog(value) { state.flags.mcpCatalog = value },
+    get probed() { return state.flags.probed },
+    set probed(value) { state.flags.probed = value },
 
     environments: state.environments,
     closingEnvironments: state.closingEnvironments,
@@ -905,6 +945,150 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     set shutdown(value) { lateHooks.shutdown = value },
   }
 
+  const mcpRowRank = (row: McpCatalogRow): number => {
+    switch (row.state.status) {
+      case 'available': return 3
+      case 'unavailable': return 2
+      case 'connecting': return 1
+      default: return 0
+    }
+  }
+
+  const computeMcpCatalog = (): readonly McpCatalogRow[] => {
+    const liveExecutors = [...executors].filter(
+      executor => !executor.exited && !executor.run.stopping && executor.run.ended === undefined,
+    )
+    return Object.entries(configuredMcp).map(([serverName, config]) => {
+      const transport: McpCatalogRow['transport'] = 'url' in config ? 'http' : 'stdio'
+      const requiredVersion = mcpServerVersions.get(serverName) ?? 0
+      let best: McpCatalogRow | undefined
+      for (const executor of liveExecutors) {
+        if ((executorMcpVersion.get(executor) ?? 0) < requiredVersion) continue
+        const observed = control.servers(executor)?.find(
+          row => row.server === serverName && row.transport === transport,
+        )
+        if (observed === undefined) continue
+        if (
+          best === undefined
+          || mcpRowRank(observed) > mcpRowRank(best)
+          || (mcpRowRank(observed) === mcpRowRank(best) && observed.tools.length > best.tools.length)
+        ) {
+          best = observed
+        }
+      }
+      return best ?? {
+        server: serverName,
+        transport,
+        state: { status: 'idle' },
+        tools: [],
+        rejected: [],
+      }
+    })
+  }
+
+  const refreshMcpProjection = (broadcastToBlank = false): void => {
+    const nextCatalog = computeMcpCatalog()
+    const nextProbed: readonly McpProbeRow[] = nextCatalog.map(row => ({
+      server: row.server,
+      state: row.state,
+      rejected: row.rejected.length,
+    }))
+    state.flags.mcpCatalog = nextCatalog
+    state.flags.probed = nextProbed
+    if (!broadcastToBlank) return
+    const signature = JSON.stringify(nextCatalog)
+    if (signature === lastBroadcastMcpSignature) return
+    lastBroadcastMcpSignature = signature
+    const at = now()
+    for (const conn of clients.values()) {
+      if (conn.link.closed || ctx.gateway?.isRemoteTargeted(conn.id)) continue
+      if (conn.target === undefined || conn.target.run.session === null) {
+        conn.link.send({
+          t: 'ev',
+          gen: null,
+          event: {
+            id: 0,
+            turn: null,
+            at,
+            session: conn.selectedSession ?? '',
+            kind: 'mcp.catalog',
+            data: { servers: nextCatalog },
+          },
+        })
+      }
+    }
+  }
+
+  const broadcastBlankSkillsCatalog = (): void => {
+    for (const conn of clients.values()) {
+      if (conn.link.closed || ctx.gateway?.isRemoteTargeted(conn.id)) continue
+      if (conn.target !== undefined && conn.target.run.session !== null) continue
+      const session = conn.selectedSession
+      void observe({ type: 'skills.list' }, {
+        magic: options.magic,
+        cwd: conn.cwd,
+        ...(conn.explicitWorkspace === undefined ? {} : { explicitWorkspace: conn.explicitWorkspace }),
+        store,
+        session,
+        mcp: ctx.mcpCatalog,
+        now,
+        ...(conn.switch === undefined ? {} : { switch: conn.switch }),
+        ...(options.coding === undefined ? {} : { coding: options.coding }),
+      }).then((event) => {
+        if (event !== undefined && !conn.link.closed && conn.selectedSession === session) {
+          conn.link.send({ t: 'ev', gen: null, event })
+        }
+      }).catch(() => undefined)
+    }
+  }
+
+  const applyLoadedMcpConfig = (loaded: ReturnType<typeof loadConfig>, broadcastToBlank = false): void => {
+    const nextStamp = loaded.stamp ?? null
+    // 启动显式注入 options.mcp 且磁盘指纹尚未变化时保留注入值；文件一经改动即切换为磁盘权威配置。
+    if (options.mcp !== undefined && nextStamp === configuredMcpStamp && mcpConfigVersion === 0) return
+    const nextServers = loaded.config.mcp?.servers ?? {}
+    const prevKeys = new Map(Object.entries(configuredMcp).map(([name, cfg]) => [name, canonicalMcpConfig(cfg)]))
+    let anyChanged = false
+    const nextVersion = mcpConfigVersion + 1
+    for (const [name, cfg] of Object.entries(nextServers)) {
+      const prev = prevKeys.get(name)
+      if (prev === undefined || prev !== canonicalMcpConfig(cfg)) {
+        anyChanged = true
+        mcpServerVersions.set(name, nextVersion)
+      }
+    }
+    for (const name of prevKeys.keys()) {
+      if (!Object.hasOwn(nextServers, name)) {
+        anyChanged = true
+        mcpServerVersions.delete(name)
+      }
+    }
+    configuredMcpStamp = nextStamp
+    configuredMcp = nextServers
+    if (anyChanged) mcpConfigVersion = nextVersion
+    refreshMcpProjection(broadcastToBlank)
+  }
+
+  const syncMcpCatalogFromDisk = (): void => {
+    const stamp = configStamp(`${options.magic.base}/${CONFIG_FILE_NAME}`)
+    if (stamp === configuredMcpStamp) {
+      refreshMcpProjection(false)
+      return
+    }
+    try {
+      applyLoadedMcpConfig(loadConfig({ magic: options.magic }), false)
+    } catch {
+      // 配置文件编辑中途暂不可解析时保持上次有效投影。
+    }
+  }
+
+  ctx.refreshMcpProjection = refreshMcpProjection
+  ctx.syncMcpCatalogFromDisk = syncMcpCatalogFromDisk
+  ctx.currentMcpVersion = () => mcpConfigVersion
+  ctx.markExecutorMcpVersion = (executor, version = mcpConfigVersion) => {
+    executorMcpVersion.set(executor, Math.max(executorMcpVersion.get(executor) ?? 0, version))
+  }
+
   const recovering = collaboration.recover()
 
   installProjection(ctx)
@@ -916,8 +1100,10 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   ctx.runtime = {
     read: async () => {
+      syncMcpCatalogFromDisk()
       const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping)
       await Promise.all(current.map(executor => control.settings(executor, undefined, true)))
+      refreshMcpProjection(false)
       return {
         canChangeData: !(await ctx.localNativeWorks()).some(work => work.affected) && executors.size === 0,
         mcp: current.flatMap(executor => executor.run.session === null ? [] : [{
@@ -1302,19 +1488,71 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   ctx.gateway = createClusterGateway(ctx)
 
   ctx.closeConfigWatch = watchConfig(`${options.magic.base}/${CONFIG_FILE_NAME}`, () => loadConfig({ magic: options.magic }), async loaded => {
+    const applySeq = ++configApplySeq
     const diagnostics = diagnosticsOf(loaded.config)
     diagnosticLog.setLevel(diagnostics.logLevel)
-    const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping)
-    await Promise.all(current.map(async executor => {
-      await control.settings(executor, undefined, false, diagnostics)
-      await control.settings(executor)
-    }))
-    ctx.configuration = {
-      stamp: loaded.stamp ?? null,
-      ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
+    applyLoadedMcpConfig(loaded, true)
+    const version = mcpConfigVersion
+
+    const nextSkillsSourcesSignature = JSON.stringify(loaded.config.skills?.sources ?? [])
+    if (nextSkillsSourcesSignature !== lastSkillsSourcesSignature) {
+      lastSkillsSourcesSignature = nextSkillsSourcesSignature
+      broadcastBlankSkillsCatalog()
     }
-    ctx.native.changed()
+
+    // 异步下发给各活执行者（不阻塞 watchConfig 读盘循环），使后续连续编辑能立刻发车
+    // 并触发 McpServers.sync() 对慢握手连接的提前中止；单执行者故障互相隔离。
+    // 有活执行者时，待本次同步全部落定后再推进 configuration.stamp，确保 macOS App 响应
+    // stamp 变更调用 native.runtime.read 时直接读到同步完成后的最新 MCP 运行态。
+    const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping && executor.run.ended === undefined)
+    if (current.length === 0) {
+      ctx.configuration = {
+        stamp: loaded.stamp ?? null,
+        ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
+      }
+      ctx.native.changed()
+      return
+    }
+    if (ctx.configuration.error !== undefined) {
+      ctx.configuration = {
+        stamp: ctx.configuration.stamp,
+        ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
+      }
+      ctx.native.changed()
+    }
+    const syncTasks: Promise<unknown>[] = []
+    for (const executor of current) {
+      syncTasks.push(
+        control.settings(executor, undefined, false, diagnostics).catch(error => {
+          if (ctx.stopped || executor.exited || executor.run.stopping || executor.run.ended !== undefined) return
+          if (applySeq !== configApplySeq) return
+          diagnosticLog.write('warn', 'configuration.diagnostics.sync-failed', { ...identity, run: String(executor.gen) })
+          options.log?.(`执行者 #${executor.gen} 诊断配置同步失败：${String(error)}`)
+        }),
+      )
+      syncTasks.push(
+        control.settings(executor).then(() => {
+          if (executor.exited || executor.run.ended !== undefined) return
+          executorMcpVersion.set(executor, Math.max(executorMcpVersion.get(executor) ?? 0, version))
+          refreshMcpProjection(true)
+        }, error => {
+          if (ctx.stopped || executor.exited || executor.run.stopping || executor.run.ended !== undefined) return
+          if (applySeq !== configApplySeq) return
+          diagnosticLog.write('warn', 'configuration.settings.sync-failed', { ...identity, run: String(executor.gen) })
+          options.log?.(`执行者 #${executor.gen} 配置热加载同步失败：${String(error)}`)
+        }),
+      )
+    }
+    void Promise.allSettled(syncTasks).then(() => {
+      if (ctx.stopped || applySeq !== configApplySeq) return
+      ctx.configuration = {
+        stamp: loaded.stamp ?? null,
+        ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
+      }
+      ctx.native.changed()
+    })
   }, error => {
+    configApplySeq += 1
     ctx.configuration = { ...ctx.configuration, error: String(error) }
     ctx.native.changed()
     diagnosticLog.write('error', 'configuration.apply.failed', identity)

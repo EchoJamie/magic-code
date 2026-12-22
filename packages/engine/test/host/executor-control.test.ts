@@ -190,3 +190,62 @@ test('排队期撤销 compact 清除内部登记，tidyMemory 支持就绪前 ab
   control.tidyResult(executor, 't-live', { requestId: 't-live', state: 'completed' })
   await expect(liveTidy).resolves.toEqual({ requestId: 't-live', state: 'completed' })
 })
+
+test('未就绪排队的 settings/diagnostics 请求不提前启动超时计时，ready 补发后才起表并在回执或 retire 时清表', async () => {
+  const realSetTimeout = globalThis.setTimeout
+  const realClearTimeout = globalThis.clearTimeout
+  type FakeTimer = { readonly id: number; readonly ms: number; readonly fn: () => void; cleared: boolean }
+  const timers: FakeTimer[] = []
+  let nextTimerId = 1
+
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number) => {
+    const entry: FakeTimer = { id: nextTimerId++, ms: ms ?? 0, fn: () => fn(), cleared: false }
+    timers.push(entry)
+    return entry.id as unknown as ReturnType<typeof setTimeout>
+  }) as typeof setTimeout
+  globalThis.clearTimeout = ((handle?: ReturnType<typeof setTimeout>) => {
+    const found = timers.find(t => t.id === (handle as unknown as number))
+    if (found) found.cleared = true
+  }) as typeof clearTimeout
+
+  try {
+    const { executor, sent } = fakeExecutor(false)
+    const control = createExecutorControl(() => {})
+
+    const diag = control.settings(executor, undefined, false, { debugMode: true, logLevel: 'debug' })
+    const sync = control.settings(executor)
+    // ready 之前仅排队，未发帧也不起超时表（防止慢 MCP 启动期 diagnostics 5s 超时提前爆掉）
+    expect(sent).toHaveLength(0)
+    expect(timers).toHaveLength(0)
+
+    executor.run.ready = true
+    control.ready(executor)
+    expect(sent.map(m => m.t)).toEqual(['diagnostics.sync', 'settings.sync'])
+    expect(timers.map(t => t.ms)).toEqual([5_000, 30_000])
+    expect(timers.every(t => !t.cleared)).toBe(true)
+
+    for (const msg of sent) {
+      const req = (msg as { readonly request: string }).request
+      control.synced(executor, { t: 'settings.synced', request: req, note: `ack:${msg.t}`, mcp: [] })
+    }
+    await expect(diag).resolves.toBe('ack:diagnostics.sync')
+    await expect(sync).resolves.toBe('ack:settings.sync')
+    expect(timers.every(t => t.cleared)).toBe(true)
+
+    // 已就绪发出的请求在超时触发时拒绝，在 retire 时立清定时器并拒绝
+    const timedOut = control.settings(executor)
+    const timeoutEntry = timers.at(-1)!
+    expect(timeoutEntry.ms).toBe(30_000)
+    timeoutEntry.fn()
+    await expect(timedOut).rejects.toThrow('执行者未确认设置受理')
+
+    const retiring = control.settings(executor)
+    const retireTimer = timers.at(-1)!
+    control.retire(executor, '停止收代')
+    expect(retireTimer.cleared).toBe(true)
+    await expect(retiring).rejects.toThrow('设置受理未确认')
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    globalThis.clearTimeout = realClearTimeout
+  }
+})

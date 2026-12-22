@@ -85,8 +85,8 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
   const readyWaiters = new Map<number, { resolve: () => void; reject: (reason: Error) => void; timer: ReturnType<typeof setTimeout> }>()
   const executorSettings = new WeakMap<Executor, readonly McpCatalogRow[]>()
   const settingsReplies = new Map<string, { executor: Executor; resolve: (note: string) => void; reject: (error: Error) => void }>()
-  /** ready 前到达的设置/诊断请求按执行者对象隔离排队，ready 时刻原序补发，退出/收代就地拒绝。 */
-  const pendingSettings = new WeakMap<Executor, { request: string; message: ManagerToExecutor }[]>()
+  /** ready 前到达的设置/诊断请求按执行者对象隔离排队，ready 时刻原序补发并起表超时，退出/收代就地拒绝。 */
+  const pendingSettings = new WeakMap<Executor, { request: string; message: ManagerToExecutor; arm: () => void }[]>()
 
   /** 执行者退出/收代：ready 前排队的请求**就地落定**，队列条目清掉——不再悬挂、不再累积。 */
   function dropQueuedPreReady(executor: Executor, note: string): void {
@@ -127,20 +127,34 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
         return
       }
       const request = crypto.randomUUID()
-      const timeout = setTimeout(() => {
-        settingsReplies.delete(request)
-        const queue = pendingSettings.get(executor)
-        if (queue !== undefined) {
-          const at = queue.findIndex(item => item.request === request)
-          if (at >= 0) queue.splice(at, 1)
-          if (queue.length === 0) pendingSettings.delete(executor)
+      let timeout: ReturnType<typeof setTimeout> | undefined
+      const clear = () => {
+        if (timeout !== undefined) {
+          clearTimeout(timeout)
+          timeout = undefined
         }
-        reject(new Error('执行者未确认设置受理，请重新读取当前事实'))
-      }, diagnostics ? 5_000 : 30_000)
+      }
+      // 仅在帧真正发给已就绪执行者时开始计时；启动期（!ready）排队由执行者启动超时或退出/收代兜底，
+      // 避免 diagnostics.sync 的 5s 超时在慢 MCP 启动完成前提前爆掉并中断配置同步。
+      const arm = () => {
+        if (timeout !== undefined || settingsReplies.get(request)?.executor !== executor) return
+        timeout = setTimeout(() => {
+          timeout = undefined
+          if (settingsReplies.get(request)?.executor !== executor) return
+          settingsReplies.delete(request)
+          const queue = pendingSettings.get(executor)
+          if (queue !== undefined) {
+            const at = queue.findIndex(item => item.request === request)
+            if (at >= 0) queue.splice(at, 1)
+            if (queue.length === 0) pendingSettings.delete(executor)
+          }
+          reject(new Error('执行者未确认设置受理，请重新读取当前事实'))
+        }, diagnostics ? 5_000 : 30_000)
+      }
       settingsReplies.set(request, {
         executor,
-        resolve: note => { clearTimeout(timeout); resolve(note) },
-        reject: error => { clearTimeout(timeout); reject(error) },
+        resolve: note => { clear(); resolve(note) },
+        reject: error => { clear(); reject(error) },
       })
       const message: ManagerToExecutor = diagnostics
         ? { t: 'diagnostics.sync', request, value: diagnostics }
@@ -155,9 +169,10 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
           queue = []
           pendingSettings.set(executor, queue)
         }
-        queue.push({ request, message })
+        queue.push({ request, message, arm })
         return
       }
+      arm()
       sendToExecutor(executor, message)
     })
   }
@@ -329,6 +344,7 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
         pendingSettings.delete(executor)
         for (const item of queuedSettings) {
           if (settingsReplies.get(item.request)?.executor !== executor) continue
+          item.arm()
           sendToExecutor(executor, item.message)
         }
       }
@@ -364,6 +380,10 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
         pending.reject(new Error('成员配置结果未确认，原持久配置保留'))
       }
       dropQueuedPreReady(executor, reason)
+      for (const [request, pending] of settingsReplies) if (pending.executor === executor) {
+        settingsReplies.delete(request)
+        pending.reject(new Error(`${reason}，设置受理未确认；请重新读取`))
+      }
 
       const ready = readyWaiters.get(executor.gen)
       if (ready !== undefined) {

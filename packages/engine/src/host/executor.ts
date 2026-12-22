@@ -525,8 +525,16 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         if (diagnosticLog) trackOperation(diagnosticLog.flush().then(() => link.send({ t: 'settings.synced', request: message.request, ...(diagnosticLog?.problem ? { error: diagnosticLog.problem } : {}), mcp: assembly.mcpServers() })))
         return
       case 'settings.sync':
-        try { assembly.refreshSettings(); link.send({ t: 'settings.synced', request: message.request, mcp: assembly.mcpServers() }) }
-        catch { link.send({ t: 'settings.synced', request: message.request, error: '无法受理当前设置，请重新读取', mcp: assembly.mcpServers() }) }
+        if (closing) return
+        trackOperation(
+          assembly.refreshSettings()
+            .then(() => {
+              if (!closing) link.send({ t: 'settings.synced', request: message.request, mcp: assembly.mcpServers() })
+            })
+            .catch(() => {
+              if (!closing) link.send({ t: 'settings.synced', request: message.request, error: '无法受理当前设置，请重新读取', mcp: assembly.mcpServers() })
+            }),
+        )
         return
       case 'settings.reconnect':
         if (closing) return
@@ -606,6 +614,20 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       if (closing) return
       assembly.shell.send({ type: 'background.list' })
       if (options.session !== null) assembly.shell.send({ type: 'git.refresh' })
+      const initialMcp = assembly.mcpServers()
+      if (initialMcp.length > 0) {
+        link.send({
+          t: 'ev',
+          event: {
+            id: 0,
+            session: options.session ?? '',
+            turn: null,
+            at: Date.now(),
+            kind: 'mcp.catalog',
+            data: { servers: initialMcp },
+          },
+        })
+      }
       link.send({ t: 'ready' } satisfies ExecutorToManager)
     })()
     try { await initialization }

@@ -129,6 +129,9 @@ final class NativeSettings {
         } catch { cacheNote = "；模型缓存未能更新，请重新刷新列表" }
         if type.hasPrefix("model.") || type.hasPrefix("provider.") { return "已保存；之后解析模型配置时采用，已有 Agent 的选择保留" + cacheNote }
         if type.hasPrefix("role.") { return "已保存；后续创建采用，已有成员保留" + cacheNote }
+        if type == "web.configure" { return "已保存；下一次工具调用采用，已有工作保持原配置" + cacheNote }
+        if type == "mcp.save" || type == "mcp.remove" { return "已保存；运行中的会话将自动热加载，下一轮模型请求采用" + cacheNote }
+        if type == "sources.set" { return "已保存；运行中的会话将自动热加载，下一轮请求或 /skills 采用" + cacheNote }
         if type == "diagnostics.set" { return "已保存；运行中的入口随后采用，离线入口下次启动采用" + cacheNote }
         return "已保存；下次装配时采用，已有工作保持原配置" + cacheNote
     }

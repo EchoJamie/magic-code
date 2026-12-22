@@ -44,7 +44,7 @@ import type { ManagerContext } from './context.ts'
 
 /** 客户端命令的受理、路由与回执。 */
 export function installCommands(ctx: ManagerContext): void {
-  const { options, now, store, lastRuns, connections, sessions, mcpCatalog, compactions, control, collaboration, environments, collaborationInputs, questionRequests, diagnosticLog, identity } = ctx
+  const { options, now, store, lastRuns, connections, sessions, compactions, control, collaboration, environments, collaborationInputs, questionRequests, diagnosticLog, identity } = ctx
   const { clients } = connections
   const { workRoot, isArchived, manageSession } = sessions
   const workerObservationEnv = (ctx.workerEnvironment ??= createCachedLoginEnvironment())
@@ -440,6 +440,7 @@ export function installCommands(ctx: ManagerContext): void {
         ...(message.session === undefined ? {} : { session: resolvedSession ?? message.session }),
       })
 
+      ctx.syncMcpCatalogFromDisk?.()
       link.send({
         t: 'welcome',
         identity: identityWithNode(),
@@ -985,6 +986,7 @@ export function installCommands(ctx: ManagerContext): void {
     // 它还没有会话，把这些读面命令 deliver 过去只会触发 model/skills 域的「没有会话先
     // 开一条」——凭空造出一条空白会话行，/resume 列表上排最前，接回的用户一选就是空历史。
     if ((conn.target === undefined || conn.target.run.session === null) && ['model.list', 'provider.list', 'skills.list', 'paths.list', 'mcp.list'].includes(command.type)) {
+      if (command.type === 'mcp.list') ctx.syncMcpCatalogFromDisk?.()
       const session = conn.selectedSession
       void observe(command, {
         magic: options.magic,
@@ -992,7 +994,7 @@ export function installCommands(ctx: ManagerContext): void {
         ...(conn.explicitWorkspace === undefined ? {} : { explicitWorkspace: conn.explicitWorkspace }),
         store,
         session,
-        mcp: mcpCatalog,
+        mcp: ctx.mcpCatalog,
         ...(conn.remotePeer === undefined ? {} : { env: workerObservationEnv() }),
         now,
         ...(conn.switch === undefined ? {} : { switch: conn.switch }),

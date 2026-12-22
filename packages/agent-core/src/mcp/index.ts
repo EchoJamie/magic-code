@@ -33,7 +33,7 @@
 import type { McpServerConfig } from '@magic/protocol'
 import type { McpConnection, ProcessLedger } from '../ports.ts'
 import { isHttpConfig } from '@magic/protocol'
-import { MCP_CALL_TIMEOUT_MS, MCP_CONNECT_TIMEOUT_MS } from './connection.ts'
+import { MCP_CALL_TIMEOUT_MS, MCP_CONNECT_TIMEOUT_MS, type Connection } from './connection.ts'
 import { createHttpConnection } from './http.ts'
 import { createStdioConnection } from './stdio.ts'
 
@@ -61,6 +61,15 @@ export type McpServers = {
    * 「找到了这一台」不等于「连上了」（要认证的对端照样落成不可用）。
    */
   reconnect(server: string): Promise<McpConnection | undefined>
+  /**
+   * 按最新 `mcp.servers` 增量同步：
+   * - 新增条目立即连接与发现；
+   * - 配置变更条目先释放旧连接再重新连接；
+   * - 删除条目关闭连接并释放自有 stdio 进程组；
+   * - 未变更条目保持原连接不断开。
+   * 并发调用自动合并串行化，保证以最后一次配置为准、旧配置不会反超覆盖。
+   */
+  sync(nextServers: Readonly<Record<string, McpServerConfig>>): Promise<void>
   /** 释放**本进程创建**的每个子进程与资源（幂等；不碰用户自己的服务）。 */
   shutdown(): Promise<void>
 }
@@ -98,8 +107,60 @@ export type McpServersOptions = {
  *
  * **传输按配置分派**（`isHttpConfig`）：有 `url` 走 Streamable HTTP，有 `command` 走 stdio。
  */
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson)
+  if (typeof value === 'object' && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, item]) => item !== undefined)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, item]) => [key, canonicalJson(item)]),
+    )
+  }
+  return value
+}
+
+function serverConfigKey(config: McpServerConfig): string {
+  const normalized = isHttpConfig(config)
+    ? {
+        ...config,
+        ...(config.headers !== undefined && Object.keys(config.headers).length === 0 ? { headers: undefined } : {}),
+      }
+    : {
+        ...config,
+        ...(config.args !== undefined && config.args.length === 0 ? { args: undefined } : {}),
+        ...(config.env !== undefined && Object.keys(config.env).length === 0 ? { env: undefined } : {}),
+      }
+  return JSON.stringify([isHttpConfig(config) ? 'http' : 'stdio', canonicalJson(normalized)])
+}
+
+function cloneServerConfig(config: McpServerConfig): McpServerConfig {
+  if (isHttpConfig(config)) {
+    return {
+      url: config.url,
+      ...(config.headers === undefined ? {} : { headers: { ...config.headers } }),
+    }
+  }
+  return {
+    command: config.command,
+    ...(config.args === undefined ? {} : { args: [...config.args] }),
+    ...(config.env === undefined ? {} : { env: { ...config.env } }),
+  }
+}
+
+type ServerTarget = {
+  readonly server: string
+  readonly config: McpServerConfig
+  readonly key: string
+}
+
+type ServerEntry = {
+  readonly key: string
+  readonly connection: Connection
+}
+
 export function createMcpServers(options: McpServersOptions): McpServers {
-  const connections = Object.entries(options.servers).map(([server, config]) => {
+  const makeConnection = (server: string, config: McpServerConfig): Connection => {
     const shared = {
       server,
       ...(options.connectTimeoutMs === undefined ? {} : { connectTimeoutMs: options.connectTimeoutMs }),
@@ -115,25 +176,196 @@ export function createMcpServers(options: McpServersOptions): McpServers {
           environment: options.environment, cwd: options.cwd, signal: options.signal,
           ...(options.ledger === undefined ? {} : { ledger: options.ledger }),
         })
-  })
+  }
+
+  const entries = new Map<string, ServerEntry>()
+  const closing = new Set<Connection>()
+  const activeStarts = new Map<string, { readonly entry: ServerEntry; readonly promise: Promise<void> }>()
+  const superseded = new WeakSet<Connection>()
+  let closed = false
+  let desiredTarget: readonly ServerTarget[] | undefined
+  let syncFlight: Promise<void> | undefined
+
+  const initialOrder: string[] = []
+  for (const [server, rawConfig] of Object.entries(options.servers)) {
+    const config = cloneServerConfig(rawConfig)
+    const key = serverConfigKey(config)
+    const connection = makeConnection(server, config)
+    entries.set(server, { key, connection })
+    initialOrder.push(server)
+  }
+
+  let currentConnections: readonly McpConnection[] = initialOrder.map((server) => entries.get(server)!.connection)
+
+  const syncCurrentOrder = (order: readonly string[]): void => {
+    const ordered: McpConnection[] = []
+    for (const server of order) {
+      const entry = entries.get(server)
+      if (entry !== undefined) ordered.push(entry.connection)
+    }
+    currentConnections = ordered
+  }
+
+  const launchStart = (server: string, entry: ServerEntry): Promise<void> => {
+    const record: { readonly entry: ServerEntry; promise: Promise<void> } = {
+      entry,
+      promise: Promise.resolve(),
+    }
+    const promise = entry.connection.start().finally(() => {
+      if (activeStarts.get(server) === record) activeStarts.delete(server)
+    })
+    record.promise = promise
+    activeStarts.set(server, record)
+    return promise
+  }
 
   // 起手那一趟**当场发车**（不 await）——`ready()` 收它们的落定；`start()` 自己不抛
-  const starting = connections.map((connection) => connection.start())
+  const starting = initialOrder.map((server) => launchStart(server, entries.get(server)!))
+
+  async function applyTarget(target: readonly ServerTarget[]): Promise<void> {
+    if (closed) return
+    const targetMap = new Map(target.map((item) => [item.server, item]))
+    const toClose: Connection[] = []
+    const toCreate: ServerTarget[] = []
+    const keptInFlight: Promise<void>[] = []
+
+    for (const [server, entry] of entries) {
+      const next = targetMap.get(server)
+      if (next === undefined || next.key !== entry.key || superseded.has(entry.connection)) {
+        toClose.push(entry.connection)
+      }
+    }
+    for (const item of target) {
+      const existing = entries.get(item.server)
+      if (existing === undefined || existing.key !== item.key || superseded.has(existing.connection)) {
+        toCreate.push(item)
+      } else {
+        const inflight = activeStarts.get(item.server)
+        if (inflight?.entry === existing) keptInFlight.push(inflight.promise)
+      }
+    }
+
+    if (toClose.length === 0 && toCreate.length === 0) {
+      syncCurrentOrder(target.map((item) => item.server))
+      if (keptInFlight.length > 0) await Promise.all(keptInFlight)
+      return
+    }
+
+    if (toClose.length > 0) {
+      for (const connection of toClose) {
+        if (entries.get(connection.server)?.connection === connection) {
+          entries.delete(connection.server)
+        }
+        closing.add(connection)
+      }
+      syncCurrentOrder(target.map((item) => item.server))
+      await Promise.all(
+        toClose.map(async (connection) => {
+          try {
+            await connection.close()
+          } finally {
+            closing.delete(connection)
+          }
+        }),
+      )
+    }
+
+    // 收尾期间已关机或已有更新目标到达，跳过已过时的建连，直接交由外层循环处理最新目标。
+    if (closed || desiredTarget !== undefined) return
+
+    if (toCreate.length === 0) {
+      syncCurrentOrder(target.map((item) => item.server))
+      if (keptInFlight.length > 0) await Promise.all(keptInFlight)
+      return
+    }
+
+    const created: { readonly server: string; readonly entry: ServerEntry }[] = []
+    for (const item of toCreate) {
+      const connection = makeConnection(item.server, item.config)
+      created.push({ server: item.server, entry: { key: item.key, connection } })
+    }
+    for (const item of created) {
+      entries.set(item.server, item.entry)
+    }
+    syncCurrentOrder(target.map((item) => item.server))
+
+    await Promise.all([
+      ...created.map(({ server, entry }) => launchStart(server, entry)),
+      ...keptInFlight,
+    ])
+  }
+
+  async function drainSync(): Promise<void> {
+    try {
+      while (!closed && desiredTarget !== undefined) {
+        const target = desiredTarget
+        desiredTarget = undefined
+        await applyTarget(target)
+      }
+    } finally {
+      syncFlight = undefined
+    }
+  }
 
   return {
-    connections,
+    get connections() {
+      return currentConnections
+    },
     ready: async () => {
       await Promise.all(starting)
     },
     reconnect: async (server) => {
-      const found = connections.find((connection) => connection.server === server)
+      const found = entries.get(server)?.connection
       if (found === undefined) return undefined
 
       await found.reconnect()
       return found
     },
+    sync: async (nextServers) => {
+      if (closed) return
+      const target: ServerTarget[] = Object.entries(nextServers).map(([server, rawConfig]) => {
+        const config = cloneServerConfig(rawConfig)
+        return { server, config, key: serverConfigKey(config) }
+      })
+      desiredTarget = target
+      // 若某个正在起手的连接已被最新配置删除或修改，立即中止其握手以免拖住后续同步。
+      const nextMap = new Map(target.map((item) => [item.server, item]))
+      for (const [server, active] of activeStarts) {
+        const next = nextMap.get(server)
+        if (next === undefined || next.key !== active.entry.key) {
+          superseded.add(active.entry.connection)
+          void active.entry.connection.close()
+        }
+      }
+      while (!closed) {
+        if (syncFlight === undefined) {
+          if (desiredTarget === undefined) break
+          syncFlight = drainSync()
+        }
+        const flight = syncFlight
+        await flight
+        if (desiredTarget === undefined) break
+      }
+    },
     shutdown: async () => {
-      await Promise.all(connections.map((connection) => connection.close()))
+      closed = true
+      desiredTarget = undefined
+      const toClose = new Set<Connection>([
+        ...Array.from(entries.values(), (entry) => entry.connection),
+        ...closing,
+      ])
+      entries.clear()
+      currentConnections = []
+      await Promise.all([
+        ...Array.from(toClose, (connection) => connection.close()),
+        syncFlight?.catch(() => undefined),
+      ])
+      const remaining = [...Array.from(entries.values(), (entry) => entry.connection), ...closing]
+      entries.clear()
+      currentConnections = []
+      if (remaining.length > 0) {
+        await Promise.all(remaining.map((connection) => connection.close()))
+      }
     },
   }
 }

@@ -214,6 +214,7 @@ export function createOwnedStdioTransport(options: OwnedStdioOptions): OwnedStdi
       const targetStartedAt = spawned.startedAt
       void reapTarget(targetPgid, targetStartedAt).then((result) => {
         if (result.cleared && pgid === targetPgid && startedAt === targetStartedAt) {
+          if (targetStartedAt !== undefined) options.ledger?.remove?.(targetPgid, targetStartedAt)
           pgid = undefined
           startedAt = undefined
         }
@@ -243,6 +244,7 @@ export function createOwnedStdioTransport(options: OwnedStdioOptions): OwnedStdi
       const targetStartedAt = startedAt
       const result = await reapTarget(targetPgid, targetStartedAt)
       if (result.cleared && pgid === targetPgid && startedAt === targetStartedAt) {
+        if (targetStartedAt !== undefined) options.ledger?.remove?.(targetPgid, targetStartedAt)
         pgid = undefined
         startedAt = undefined
       }
@@ -262,6 +264,7 @@ export function createOwnedStdioTransport(options: OwnedStdioOptions): OwnedStdi
     // ③ **按组收**：等不到就 TERM，再不退就 KILL（组内普通后代一并收走）
     const result = await reapTarget(spawned.pid, spawned.startedAt)
     if (result.cleared && pgid === spawned.pid && startedAt === spawned.startedAt) {
+      if (spawned.startedAt !== undefined) options.ledger?.remove?.(spawned.pid, spawned.startedAt)
       pgid = undefined
       startedAt = undefined
     }

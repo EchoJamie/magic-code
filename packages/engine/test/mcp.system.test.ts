@@ -5,13 +5,28 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { KernelEvent } from '@magic/protocol'
+import type { RulesProvider } from '@magic/agent-core'
+import type { ExecutorToManager, KernelEvent, ManagerToExecutor, NativeResponse } from '@magic/protocol'
 import { attachShell, createFauxGateway, type FauxTurn } from '@magic/faux'
-import { assemble, loadConfig, type Assembly } from '../src/index.ts'
+import {
+  assemble,
+  configStamp,
+  linkOf,
+  loadConfig,
+  runExecutor,
+  runPathsOf,
+  socketHandlers,
+  startManager,
+  type Assembly,
+  type ExecutorLauncher,
+  type ExecutorSpawn,
+  type ExecutorSpawned,
+} from '../src/index.ts'
 import { eventsOfKind, magicAt, readDatabase, validConfig, writeConfig } from './support/faux-stage.ts'
+import { connectManager, localLinks, waitUntil } from './support/runtime.ts'
 
 const STDIO_SERVER = join(import.meta.dir, '../../agent-core/test/mcp/support/fake-server.ts')
 const HTTP_SERVER = join(import.meta.dir, '../../agent-core/test/mcp/support/fake-http-server.ts')
@@ -382,6 +397,1319 @@ describe('Streamable HTTP 共存、查询脱敏、显式重连与停机清理', 
     } finally {
       shell.dispose()
       assembly.close()
+    }
+  }, 20_000)
+})
+
+describe('配置热加载：MCP 增量同步、进程归属账清理与管理者实时投影', () => {
+  test('stdio + HTTP 增量热更新：移除释放子进程与 ProcessLedger、未改动保活不断连、修改重连、并发同步去重不反超', async () => {
+    const dir = scrapDir()
+    const http = await serveHttp()
+    const root = scrapDir()
+    const magic = magicAt(root)
+    const workspace = join(root, 'ws')
+    mkdirSync(magic.base, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+
+    const dropLog = join(dir, 'drop.jsonl')
+    const keepEntry = stdioEntry(dir, 'keep')
+    const dropEntry = stdioEntry(dir, 'drop', { FAKE_MCP_MODE: 'descendants' })
+    const addedEntry = stdioEntry(dir, 'added')
+    const modifiedAddedEntry = stdioEntry(dir, 'added', { FAKE_MCP_MODE: 'under' })
+
+    const configPath = writeConfig(
+      magic.base,
+      validConfig({
+        dataDir: magic.base,
+        mcp: {
+          servers: {
+            keep: keepEntry,
+            drop: dropEntry,
+          },
+        },
+      }),
+    )
+
+    const requests: ReturnType<typeof createFauxGateway>[] = []
+    const assembly = assemble({
+      cwd: workspace,
+      magic,
+      config: loadConfig({ path: configPath, magic }),
+      coding: {
+        codingSession: ({ sink, stamper }) => ({
+          tools: [],
+          gate: {
+            decide: async (_call, _ctx, callRef) => {
+              sink.emit(stamper.stamp('tool.decision', { call: callRef, decision: 'approve', decider: 'auto', elapsedMs: 0 }))
+              return 'approve'
+            },
+          },
+          toolExtension: {},
+          ownNoteCall: () => false,
+          promptSections: () => [],
+          formatRules: (b) => b,
+          tailBlocks: [],
+        }),
+      },
+      modelGateway: (stamper) => {
+        const gw = createFauxGateway({
+          stamper,
+          turns: [
+            { toolCalls: [{ name: 'mcp__keep__echo', args: { text: '首轮保活' } }] },
+            { text: '首轮完成' },
+            {
+              toolCalls: [
+                { name: 'mcp__keep__echo', args: { text: '热更后保活' } },
+                { name: 'mcp__added__echo', args: { text: '新增 stdio' } },
+                { name: 'mcp__remote__echo', args: { text: '新增 http' } },
+              ],
+            },
+            { text: '次轮完成' },
+            { toolCalls: [{ name: 'mcp__added___echo', args: { text: '修改后新工具' } }] },
+            { text: '三轮完成' },
+          ],
+        })
+        requests.push(gw)
+        return gw
+      },
+    })
+
+    await assembly.ready()
+    const shell = attachShell(assembly.shell)
+    try {
+      await shell.submit('首轮验证保活与记录 PID')
+      const keepPidBefore = callsOf(join(dir, 'keep.jsonl'), 'echo')[0]?.['pid'] as number
+      expect(typeof keepPidBefore).toBe('number')
+
+      const dropDescendantPid = descendantPidOf(dropLog)
+      expect(typeof dropDescendantPid).toBe('number')
+      const ledgerBefore = assembly.ledger.list()
+      expect(ledgerBefore.some((one) => one.pgid === keepPidBefore)).toBe(true)
+      const dropOwned = ledgerBefore.find((one) => one.pgid !== keepPidBefore && one.kind === 'mcp')
+      expect(dropOwned).toBeDefined()
+
+      // 1) 移除 drop（含子后代）、保留 keep、新增 added(stdio) + remote(http)
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: {
+            servers: {
+              keep: keepEntry,
+              added: addedEntry,
+              remote: { url: http.url },
+            },
+          },
+        }),
+      )
+      await assembly.refreshSettings()
+
+      // drop 组长与后代均被收干净并从 ProcessLedger 摘除；keep 保持原 PID 不断开
+      await until(() => !alive(dropOwned!.pgid) && !alive(dropDescendantPid!), 'removed stdio server and descendant reaped')
+      expect(assembly.ledger.list().some((one) => one.pgid === dropOwned!.pgid)).toBe(false)
+      expect(assembly.ledger.list().some((one) => one.pgid === keepPidBefore)).toBe(true)
+
+      const catalogs = eventsOfKind(shell.events, 'mcp.catalog')
+      expect(catalogs.at(-1)?.data.servers.map((s) => [s.server, s.state.status])).toEqual([
+        ['keep', 'available'],
+        ['added', 'available'],
+        ['remote', 'available'],
+      ])
+
+      // 下一轮直接调用新增 stdio/http 工具，keep 仍由同一个 PID 响应
+      await shell.submit('热加载后调用新增工具')
+      const keepCalls = callsOf(join(dir, 'keep.jsonl'), 'echo')
+      expect(keepCalls).toHaveLength(2)
+      expect(keepCalls[1]?.['pid']).toBe(keepPidBefore)
+      expect(callsOf(join(dir, 'added.jsonl'), 'echo')).toHaveLength(1)
+      const addedOldPid = callsOf(join(dir, 'added.jsonl'), 'echo')[0]?.['pid'] as number
+      expect(callsOf(http.log, 'echo')).toHaveLength(1)
+
+      // 2) 修改 added 配置（切换 FAKE_MCP_MODE=under）→ 旧进程关闭并清账，新进程暴露 _echo
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: {
+            servers: {
+              keep: keepEntry,
+              added: modifiedAddedEntry,
+              remote: { url: http.url },
+            },
+          },
+        }),
+      )
+      await assembly.refreshSettings()
+      await until(() => !alive(addedOldPid), 'modified stdio old process reaped')
+      expect(assembly.ledger.list().some((one) => one.pgid === addedOldPid)).toBe(false)
+      expect(assembly.mcpServers().find((s) => s.server === 'added')?.tools).toEqual(['safe', '_echo'])
+
+      await shell.submit('调用修改后的 added 工具')
+      expect(callsOf(join(dir, 'added.jsonl'), '_echo')).toHaveLength(1)
+      expect(callsOf(join(dir, 'added.jsonl'), '_echo')[0]?.['pid']).not.toBe(addedOldPid)
+
+      // 3) 并发重叠 refreshSettings：慢配置被后续最终配置合并覆盖，旧配置不会反超，残留进程清零
+      const slowEntry = stdioEntry(dir, 'slow', { FAKE_MCP_DELAY_MS: '600' })
+      const finalEntry = stdioEntry(dir, 'final')
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: { servers: { keep: keepEntry, slow: slowEntry } },
+        }),
+      )
+      const syncSlow = assembly.refreshSettings()
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: { servers: { keep: keepEntry, final: finalEntry } },
+        }),
+      )
+      const syncFinal = assembly.refreshSettings()
+      await Promise.all([syncSlow, syncFinal])
+
+      expect(assembly.mcpServers().map((s) => [s.server, s.state.status])).toEqual([
+        ['keep', 'available'],
+        ['final', 'available'],
+      ])
+      // ProcessLedger 只剩 keep 与 final 两个活 stdio 进程组
+      expect(assembly.ledger.list().filter((one) => one.kind === 'mcp')).toHaveLength(2)
+      expect(assembly.ledger.list().some((one) => one.pgid === keepPidBefore)).toBe(true)
+    } finally {
+      shell.dispose()
+      await assembly.shutdown()
+      assembly.close()
+    }
+  }, 25_000)
+
+  test('Manager watchConfig 实时刷新空白窗口 /mcp、活会话 /mcp、原生投影，以及下一轮 MCP 与 rules/skills.sources（无需重启 Engine）', async () => {
+    const root = scrapDir()
+    const magic = magicAt(root)
+    const workspace = join(root, 'ws')
+    const extRulesDir = join(root, 'ext-rules')
+    const extSkillsDir = join(root, 'ext-skills')
+    mkdirSync(magic.base, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(extRulesDir, { recursive: true })
+    mkdirSync(join(extSkillsDir, 'hot-skill'), { recursive: true })
+
+    const hotRuleFile = join(extRulesDir, 'hot-rule.md')
+    writeFileSync(hotRuleFile, 'HOT_RULE_MANAGER_SENTINEL')
+    writeFileSync(
+      join(extSkillsDir, 'hot-skill/SKILL.md'),
+      '---\nname: hot-skill\ndescription: hot reloaded skill\n---\nhot skill body\n',
+    )
+
+    // 本地受控模型 HTTP 端点：记录每次请求体与工具表，按轮次返回 MCP 工具调用
+    const modelRequests: Record<string, unknown>[] = []
+    const chunk = (delta: Record<string, unknown>, finish?: string) =>
+      `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 1, model: 'm1', choices: [{ index: 0, delta, ...(finish ? { finish_reason: finish } : {}) }] })}\n\n`
+    const modelServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        if (req.method === 'GET') {
+          return Response.json({ data: [{ id: 'm1' }] })
+        }
+        const body = (await req.json()) as Record<string, unknown>
+        const messages = Array.isArray(body['messages']) ? (body['messages'] as { role?: unknown; content?: unknown }[]) : []
+        const isTitle = messages.some((m) => m.role === 'system' && typeof m.content === 'string' && m.content.startsWith('根据这次编码会话'))
+        const sse = (delta: Record<string, unknown>, finish: string) =>
+          new Response(chunk(delta) + chunk({}, finish) + 'data: [DONE]\n\n', {
+            headers: { 'content-type': 'text/event-stream' },
+          })
+        if (isTitle) return sse({ content: '测试会话标题' }, 'stop')
+        modelRequests.push(body)
+        const idx = modelRequests.length - 1
+        if (idx === 0) {
+          return sse(
+            { tool_calls: [{ index: 0, id: 'tc-1', type: 'function', function: { name: 'mcp__alpha__echo', arguments: JSON.stringify({ text: '一轮alpha' }) } }] },
+            'tool_calls',
+          )
+        }
+        if (idx === 1) return sse({ content: '一轮完成' }, 'stop')
+        if (idx === 2) {
+          return sse(
+            { tool_calls: [{ index: 0, id: 'tc-2', type: 'function', function: { name: 'mcp__beta__echo', arguments: JSON.stringify({ text: '二轮beta' }) } }] },
+            'tool_calls',
+          )
+        }
+        return sse({ content: '二轮完成' }, 'stop')
+      },
+    })
+
+    const baseConfig = (extra: Record<string, unknown> = {}) => ({
+      dataDir: magic.base,
+      workspaceRoots: [workspace],
+      models: {
+        default: { provider: 'ctrl', model: 'm1' },
+        cantrip: { provider: 'ctrl', model: 'm1' },
+      },
+      providers: {
+        ctrl: {
+          protocol: 'chat-completions',
+          baseURL: `http://127.0.0.1:${modelServer.port}/v1`,
+          apiKey: 'local-only',
+        },
+      },
+      ...extra,
+    })
+
+    writeFileSync(join(magic.base, 'config.json'), JSON.stringify(baseConfig({ mcp: { servers: {} } })))
+
+    const rulesProvider: RulesProvider = {
+      create: (opts) => ({
+        load: async () => ({
+          documents: (opts.sources ?? []).map((file) => ({
+            kind: 'source' as const,
+            path: file,
+            name: file,
+            text: readFileSync(file, 'utf8'),
+            root: null,
+            scope: null,
+            paths: [],
+          })),
+          problems: [],
+          truncated: false,
+        }),
+      }),
+    }
+    const launcher: ExecutorLauncher = {
+      spawn(request: ExecutorSpawn): ExecutorSpawned {
+        const controller = new AbortController()
+        const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
+        const done = Promise.resolve()
+          .then(() =>
+            runExecutor({
+              ...request,
+              link: agentLink,
+              signal: controller.signal,
+              coding: {
+                rulesProvider,
+                codingSession: ({ sink, stamper }) => ({
+                  tools: [],
+                  gate: {
+                    decide: async (_call, _ctx, callRef) => {
+                      sink.emit(stamper.stamp('tool.decision', { call: callRef, decision: 'approve', decider: 'auto', elapsedMs: 0 }))
+                      return 'approve'
+                    },
+                  },
+                  toolExtension: {},
+                  ownNoteCall: () => false,
+                  promptSections: () => [],
+                  formatRules: (base, load) =>
+                    load.documents.length === 0 ? base : `${base}\n\n${load.documents.map((d) => d.text).join('\n')}`,
+                  tailBlocks: [],
+                }),
+              },
+            }),
+          )
+          .then(
+            (outcome) => (outcome.kind === 'ok' ? '执行实例已释放' : outcome.reason),
+            (error) => `执行实例失败：${error instanceof Error ? error.message : String(error)}`,
+          )
+        return {
+          link,
+          onExit(listener) {
+            void done.then(listener)
+          },
+          cancel: () => controller.abort(),
+        }
+      },
+    }
+
+    const started = await startManager({
+      paths: runPathsOf(magic, tmpdir()),
+      magic,
+      launch: launcher,
+      stopGraceMs: 500,
+      stopKillMs: 500,
+    })
+    if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
+    const manager = started.manager
+
+    const client = await connectManager(manager.socketPath, {
+      cwd: workspace,
+      expectedIdentity: manager.identity,
+      environment: process.env,
+    })
+    if (!client) throw new Error('客户端连接失败')
+
+    const nativeLink = linkOf<NativeResponse>(
+      (await Bun.connect({ unix: manager.socketPath, socket: socketHandlers() })) as never,
+    )
+    const nativeMessages: NativeResponse[] = []
+    nativeLink.onMessage((msg) => nativeMessages.push(msg))
+
+    const events: KernelEvent[] = []
+    client.onEvent((event) => events.push(event))
+
+    try {
+      nativeLink.send({
+        t: 'hello',
+        role: 'observer',
+        protocol: manager.identity.protocol,
+        version: manager.identity.version,
+        source: manager.identity.source,
+        base: manager.identity.base,
+      })
+      await waitUntil(() => nativeMessages.some((m) => m.t === 'native.welcome'), 'native welcome')
+
+      // ① 空白窗口初始 /mcp 为空
+      client.send({ type: 'mcp.list' })
+      const blankEmpty = await waitUntil(
+        () => eventsOfKind(events, 'mcp.catalog').at(-1),
+        'initial blank mcp.catalog',
+      )
+      expect(blankEmpty.data.servers).toEqual([])
+
+      // ② 修改 config.json 新增 alpha → 空白窗口 /mcp 与原生投影实时反映 alpha 及可用状态
+      const alphaDir = scrapDir()
+      const alphaEntry = stdioEntry(alphaDir, 'alpha')
+      events.length = 0
+      writeFileSync(
+        join(magic.base, 'config.json'),
+        JSON.stringify(baseConfig({ mcp: { servers: { alpha: alphaEntry } } })),
+      )
+      await waitUntil(
+        () =>
+          eventsOfKind(events, 'mcp.catalog').some(
+            (e) => e.data.servers.some((s) => s.server === 'alpha' && s.state.status === 'available'),
+          ),
+        'blank window receives hot-reloaded alpha available',
+      )
+      events.length = 0
+      client.send({ type: 'mcp.list' })
+      const blankAfterAdd = await waitUntil(
+        () => eventsOfKind(events, 'mcp.catalog').at(-1),
+        'blank /mcp after add',
+      )
+      expect(blankAfterAdd.data.servers.map((s) => [s.server, s.state.status])).toEqual([['alpha', 'available']])
+
+      // ③ 提交首轮激活会话，调用 alpha 工具并记录其 PID
+      client.send({ type: 'input.submit', text: '首轮调用 alpha' })
+      await waitUntil(
+        () => eventsOfKind(events, 'turn.end').length >= 1,
+        'turn 1 completed',
+      )
+      expect(callsOf(join(alphaDir, 'alpha.jsonl'), 'echo')).toHaveLength(1)
+      const alphaPid = callsOf(join(alphaDir, 'alpha.jsonl'), 'echo')[0]?.['pid'] as number
+      expect(typeof alphaPid).toBe('number')
+
+      // ④ 不重启 Engine：编辑 config.json 移除 alpha、新增 beta，并新增 rules.sources 与 skills.sources
+      const betaDir = scrapDir()
+      const betaEntry = stdioEntry(betaDir, 'beta')
+      events.length = 0
+      writeFileSync(
+        join(magic.base, 'config.json'),
+        JSON.stringify(
+          baseConfig({
+            mcp: { servers: { beta: betaEntry } },
+            rules: { sources: [hotRuleFile] },
+            skills: { sources: [extSkillsDir] },
+          }),
+        ),
+      )
+
+      // 活会话收到广播 mcp.catalog，alpha 进程退出，原生 runtime.read 同步返回 beta
+      await waitUntil(
+        () =>
+          eventsOfKind(events, 'mcp.catalog').some(
+            (e) =>
+              e.data.servers.length === 1
+              && e.data.servers[0]?.server === 'beta'
+              && e.data.servers[0]?.state.status === 'available',
+          ),
+        'active session receives hot-reloaded beta',
+      )
+      await until(() => !alive(alphaPid), 'removed alpha stdio process exited')
+
+      // 活会话 /mcp 与 /skills 立即反映新配置
+      events.length = 0
+      client.send({ type: 'mcp.list' })
+      client.send({ type: 'skills.list' })
+      const activeMcp = await waitUntil(() => eventsOfKind(events, 'mcp.catalog').at(-1), 'active /mcp')
+      const activeSkills = await waitUntil(() => eventsOfKind(events, 'skills.catalog').at(-1), 'active /skills')
+      expect(activeMcp.data.servers.map((s) => [s.server, s.state.status])).toEqual([['beta', 'available']])
+      expect(activeSkills.data.skills.map((s) => s.name)).toContain('hot-skill')
+
+      // 原生运行态读取返回最新 beta（不再含 alpha）
+      const rtReq = crypto.randomUUID()
+      nativeLink.send({ t: 'native.runtime.read', request: rtReq })
+      const rtResult = await waitUntil(
+        () =>
+          nativeMessages.find(
+            (m): m is Extract<NativeResponse, { t: 'native.runtime.result' }> =>
+              m.t === 'native.runtime.result' && m.request === rtReq,
+          ),
+        'native runtime read',
+      )
+      expect(
+        rtResult.mcp?.some((entry) =>
+          entry.servers.map((s) => (s as { readonly server?: string }).server).join(',') === 'beta',
+        ),
+      ).toBe(true)
+
+      // ⑤ 新连接的空白客户端 welcome.mcp（ctx.probed）与原生 projection 均已同步为最新配置（不再冻结在启动态）
+      const latestProjection = await waitUntil(
+        () =>
+          [...nativeMessages]
+            .reverse()
+            .find(
+              (m): m is Extract<NativeResponse, { t: 'native.projection' }> =>
+                m.t === 'native.projection' && m.projection.configuration?.error === undefined && m.projection.configuration?.stamp !== null,
+            ),
+        'native projection updated',
+      )
+      expect(latestProjection.projection.configuration?.error).toBeUndefined()
+      const client2 = await connectManager(manager.socketPath, {
+        cwd: workspace,
+        expectedIdentity: manager.identity,
+        environment: process.env,
+      })
+      try {
+        expect(client2?.mcp.map((row) => [row.server, row.state.status])).toEqual([['beta', 'available']])
+      } finally {
+        client2?.close()
+      }
+
+      // ⑥ 同一活会话下一轮请求：带上热加载的 rules.sources + skills.sources，并调用 mcp__beta__echo
+      const turnsBefore = eventsOfKind(events, 'turn.end').length
+      client.send({ type: 'input.submit', text: '二轮调用 beta 并核对规约' })
+      await waitUntil(() => eventsOfKind(events, 'turn.end').length > turnsBefore, 'turn 2 completed')
+
+      const req2 = modelRequests[2]!
+      const req2Tools = ((req2['tools'] as { function: { name: string } }[] | undefined) ?? []).map((t) => t.function.name)
+      expect(req2Tools).toContain('mcp__beta__echo')
+      expect(req2Tools).not.toContain('mcp__alpha__echo')
+      expect(JSON.stringify(req2['messages'])).toContain('HOT_RULE_MANAGER_SENTINEL')
+      expect(JSON.stringify(req2['messages'])).toContain('hot-skill')
+      expect(callsOf(join(betaDir, 'beta.jsonl'), 'echo')).toHaveLength(1)
+    } finally {
+      nativeLink.close()
+      client.close()
+      manager.stop('热加载测试收尾')
+      await manager.waitUntilExit()
+      modelServer.stop(true)
+    }
+  }, 25_000)
+
+  test('Manager 空白窗口与投影全边界：启动后新建 config.json、读先于 watch 去抖不抑广播、瞬时坏 JSON 恢复、原子 rename、多执行者（含 readonly）与收代回落 idle', async () => {
+    const root = scrapDir()
+    const magic = magicAt(root)
+    const workspace = join(root, 'ws')
+    const skillsA = join(root, 'skills-a')
+    mkdirSync(magic.base, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(join(skillsA, 'blank-hot-skill'), { recursive: true })
+    writeFileSync(
+      join(skillsA, 'blank-hot-skill/SKILL.md'),
+      '---\nname: blank-hot-skill\ndescription: blank window hot skill\n---\nbody\n',
+    )
+    const configPath = join(magic.base, 'config.json')
+    expect(existsSync(configPath)).toBe(false)
+
+    type MockExec = {
+      readonly req: ExecutorSpawn
+      readonly agentLink: ReturnType<typeof localLinks<ExecutorToManager, ManagerToExecutor>>[1]
+      readonly exit: (reason: string) => void
+    }
+    let allowSpawn = false
+    const spawnedList: MockExec[] = []
+    const launcher: ExecutorLauncher = {
+      spawn(request: ExecutorSpawn): ExecutorSpawned {
+        if (!allowSpawn) throw new Error('0-executor blank window phase')
+        const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
+        let onExitListener: ((reason: string) => void) | undefined
+        let exited = false
+        const exit = (reason: string) => {
+          if (exited) return
+          exited = true
+          agentLink.close()
+          onExitListener?.(reason)
+        }
+        const entry: MockExec = { req: request, agentLink, exit }
+        spawnedList.push(entry)
+        agentLink.onMessage((msg) => {
+          if (msg.t === 'snapshot') {
+            agentLink.send({
+              t: 'snapshot',
+              seq: msg.seq,
+              snapshot: { watermark: 0, turnOpen: false, tools: [] },
+            })
+            return
+          }
+          if (msg.t === 'diagnostics.sync' || msg.t === 'settings.inspect') {
+            agentLink.send({ t: 'settings.synced', request: msg.request, mcp: [] })
+            return
+          }
+          if (msg.t === 'bye') exit('主动收尾')
+        })
+        return {
+          link,
+          onExit(listener) {
+            onExitListener = listener
+            if (exited) listener('已退出')
+          },
+          cancel: () => exit('取消'),
+        }
+      },
+    }
+
+    const started = await startManager({
+      paths: runPathsOf(magic, tmpdir()),
+      magic,
+      launch: launcher,
+      stopGraceMs: 300,
+      stopKillMs: 300,
+    })
+    if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
+    const manager = started.manager
+
+    const blankA = await connectManager(manager.socketPath, {
+      cwd: workspace,
+      expectedIdentity: manager.identity,
+      environment: process.env,
+    })
+    const blankB = await connectManager(manager.socketPath, {
+      cwd: workspace,
+      expectedIdentity: manager.identity,
+      environment: process.env,
+    })
+    if (!blankA || !blankB) throw new Error('空白客户端连接失败')
+
+    const nativeLink = linkOf<NativeResponse>(
+      (await Bun.connect({ unix: manager.socketPath, socket: socketHandlers() })) as never,
+    )
+    const nativeMessages: NativeResponse[] = []
+    nativeLink.onMessage((msg) => nativeMessages.push(msg))
+    const eventsA: KernelEvent[] = []
+    const eventsB: KernelEvent[] = []
+    blankA.onEvent((ev) => eventsA.push(ev))
+    blankB.onEvent((ev) => eventsB.push(ev))
+
+    try {
+      nativeLink.send({
+        t: 'hello',
+        role: 'observer',
+        protocol: manager.identity.protocol,
+        version: manager.identity.version,
+        source: manager.identity.source,
+        base: manager.identity.base,
+      })
+      await waitUntil(() => nativeMessages.some((m) => m.t === 'native.welcome'), 'native welcome')
+
+      // ① 真正 0-executor 状态 + 启动时 config.json 不存在，之后新建并立刻在 blankA 上发 mcp.list（早于 watchConfig 30ms 去抖）
+      expect(manager.executors()).toEqual([])
+      writeFileSync(
+        configPath,
+        JSON.stringify(
+          validConfig({
+            dataDir: magic.base,
+            mcp: { servers: { alpha: { url: 'https://mcp.blank.test/a' } } },
+            skills: { sources: [skillsA] },
+          }),
+        ),
+      )
+      blankA.send({ type: 'mcp.list' })
+      const immediateA = await waitUntil(
+        () => eventsOfKind(eventsA, 'mcp.catalog').find((e) => e.data.servers.some((s) => s.server === 'alpha')),
+        'blankA immediate disk-synced mcp.catalog',
+      )
+      expect(immediateA.data.servers.map((s) => [s.server, s.state.status])).toEqual([['alpha', 'idle']])
+
+      // watchConfig 随后触发时，blankB 仍必须收到广播的 mcp.catalog 与 skills.catalog（不被先前的读面刷新抑制）
+      await waitUntil(
+        () => eventsOfKind(eventsB, 'mcp.catalog').some((e) => e.data.servers.map((s) => s.server).join(',') === 'alpha'),
+        'blankB receives watcher mcp.catalog broadcast despite prior read',
+      )
+      await waitUntil(
+        () => eventsOfKind(eventsB, 'skills.catalog').some((e) => e.data.skills.some((s) => s.name === 'blank-hot-skill')),
+        'blankB receives watcher skills.catalog broadcast',
+      )
+
+      // ② 瞬时坏 JSON：native 报告 configuration.error，读面保留上次有效投影；随后 macOS 原子 tmp+rename 写回并清除 error
+      nativeMessages.length = 0
+      writeFileSync(configPath, '{broken json')
+      await waitUntil(
+        () => nativeMessages.some((m) => m.t === 'native.projection' && typeof m.projection.configuration?.error === 'string'),
+        'native reports transient parse error',
+      )
+      eventsA.length = 0
+      blankA.send({ type: 'mcp.list' })
+      const retainedDuringError = await waitUntil(() => eventsOfKind(eventsA, 'mcp.catalog').at(-1), 'retained projection during invalid JSON')
+      expect(retainedDuringError.data.servers.map((s) => s.server)).toEqual(['alpha'])
+
+      eventsB.length = 0
+      nativeMessages.length = 0
+      const atomicTmp = join(magic.base, 'config.json.tmp')
+      writeFileSync(
+        atomicTmp,
+        JSON.stringify(
+          validConfig({
+            dataDir: magic.base,
+            mcp: {
+              servers: {
+                alpha: { url: 'https://mcp.blank.test/a' },
+                beta: { url: 'https://mcp.blank.test/b' },
+              },
+            },
+            skills: { sources: [skillsA] },
+          }),
+        ),
+      )
+      renameSync(atomicTmp, configPath)
+      await waitUntil(
+        () =>
+          nativeMessages.some(
+            (m) => m.t === 'native.projection' && m.projection.configuration?.error === undefined && m.projection.configuration?.stamp !== null,
+          ),
+        'native clears configuration.error after atomic rename',
+      )
+      await waitUntil(
+        () =>
+          eventsOfKind(eventsB, 'mcp.catalog').some(
+            (e) => e.data.servers.map((s) => s.server).join(',') === 'alpha,beta',
+          ),
+        'blankB receives alpha,beta after atomic rename',
+      )
+
+      // ③ 开启执行者发车：多执行者（模拟 readonly Worker 零 MCP + 正常执行者 alpha=available）与收代回落 idle 广播
+      allowSpawn = true
+      blankA.send({ type: 'input.submit', text: '起一个正常执行者' })
+      await waitUntil(() => spawnedList.length >= 1, 'normal executor spawned')
+      const normalExec = spawnedList[0]!
+      const roClient = await connectManager(manager.socketPath, {
+        cwd: workspace,
+        expectedIdentity: manager.identity,
+        environment: process.env,
+      })
+      if (!roClient) throw new Error('roClient 连接失败')
+      try {
+        await waitUntil(() => spawnedList.length >= 2, 'second executor spawned')
+        const roExec = spawnedList[1]!
+
+        // 两个执行者装配完成并上报各自 MCP（roExec 为空数组，normalExec 报告 alpha=available）
+        roExec.agentLink.send({ t: 'assembled', session: roExec.req.session, workspace: [workspace] })
+        roExec.agentLink.send({
+          t: 'ev',
+          event: { id: 0, turn: null, at: Date.now(), session: roExec.req.session ?? '', kind: 'mcp.catalog', data: { servers: [] } },
+        })
+        roExec.agentLink.send({ t: 'ready' })
+
+        eventsB.length = 0
+        normalExec.agentLink.send({ t: 'assembled', session: normalExec.req.session, workspace: [workspace] })
+        normalExec.agentLink.send({
+          t: 'ev',
+          event: {
+            id: 0,
+            turn: null,
+            at: Date.now(),
+            session: normalExec.req.session ?? '',
+            kind: 'mcp.catalog',
+            data: {
+              servers: [
+                { server: 'alpha', transport: 'http', state: { status: 'available' }, tools: ['echo'], rejected: [] },
+              ],
+            },
+          },
+        })
+        normalExec.agentLink.send({ t: 'ready' })
+
+        // blankB（仍处空白页）看到聚合结果：alpha=available, beta=idle（未被 roExec 的空数组抹平）
+        await waitUntil(
+          () =>
+            eventsOfKind(eventsB, 'mcp.catalog').some(
+              (e) =>
+                e.data.servers.find((s) => s.server === 'alpha')?.state.status === 'available'
+                && e.data.servers.find((s) => s.server === 'beta')?.state.status === 'idle',
+            ),
+          'blankB sees available alpha merged across multi-executors',
+        )
+
+        // 正常执行者退役（仅剩零 MCP 的 roExec）：blankB 立刻收到广播回落 alpha=idle
+        eventsB.length = 0
+        normalExec.exit('正常收尾')
+        await waitUntil(
+          () =>
+            eventsOfKind(eventsB, 'mcp.catalog').some(
+              (e) =>
+                e.data.servers.find((s) => s.server === 'alpha')?.state.status === 'idle'
+                && e.data.servers.find((s) => s.server === 'beta')?.state.status === 'idle',
+            ),
+          'blankB receives alpha transition from available back to idle on executor retire',
+        )
+      } finally {
+        roClient.close()
+      }
+    } finally {
+      nativeLink.close()
+      blankA.close()
+      blankB.close()
+      manager.stop('空白与投影边界测试收尾')
+      await manager.waitUntilExit()
+    }
+  }, 20_000)
+
+  test('Manager 启动期 !ready 配置变更隔离旧版投影与超时，且慢 MCP 建连期间连续修改配置可立即提前中止生效', async () => {
+    // Part 1: !ready 期间配置修改不把旧版 initialMcp 误投成新版，就绪后自动收到 settings.sync 并切换新版
+    {
+      const root = scrapDir()
+      const magic = magicAt(root)
+      const workspace = join(root, 'ws')
+      mkdirSync(magic.base, { recursive: true })
+      mkdirSync(workspace, { recursive: true })
+      const configPath = writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: { servers: { alpha: { url: 'https://mcp.race.test/v1' } } },
+        }),
+      )
+
+      let allowPart1Spawn = false
+      let activeExec: {
+        readonly req: ExecutorSpawn
+        readonly agentLink: ReturnType<typeof localLinks<ExecutorToManager, ManagerToExecutor>>[1]
+        readonly received: ManagerToExecutor[]
+        readonly exit: (reason: string) => void
+      } | undefined
+
+      const launcher: ExecutorLauncher = {
+        spawn(request: ExecutorSpawn): ExecutorSpawned {
+          if (!allowPart1Spawn) throw new Error('blank observer phase')
+          const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
+          const received: ManagerToExecutor[] = []
+          let onExitListener: ((reason: string) => void) | undefined
+          let exited = false
+          const exit = (reason: string) => {
+            if (exited) return
+            exited = true
+            agentLink.close()
+            onExitListener?.(reason)
+          }
+          activeExec = { req: request, agentLink, received, exit }
+          agentLink.onMessage((msg) => {
+            received.push(msg)
+            if (msg.t === 'snapshot') {
+              agentLink.send({
+                t: 'snapshot',
+                seq: msg.seq,
+                snapshot: { watermark: 0, turnOpen: false, tools: [] },
+              })
+              return
+            }
+            if (msg.t === 'diagnostics.sync') {
+              agentLink.send({ t: 'settings.synced', request: msg.request, mcp: [] })
+              return
+            }
+            if (msg.t === 'settings.sync') {
+              agentLink.send({
+                t: 'settings.synced',
+                request: msg.request,
+                mcp: [
+                  { server: 'alpha', transport: 'http', state: { status: 'available' }, tools: ['new_tool_v2'], rejected: [] },
+                ],
+              })
+              return
+            }
+            if (msg.t === 'bye') exit('收尾')
+          })
+          return {
+            link,
+            onExit(listener) {
+              onExitListener = listener
+              if (exited) listener('已退出')
+            },
+            cancel: () => exit('取消'),
+          }
+        },
+      }
+
+      const started = await startManager({
+        paths: runPathsOf(magic, tmpdir()),
+        magic,
+        launch: launcher,
+        stopGraceMs: 300,
+        stopKillMs: 300,
+      })
+      if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
+      const manager = started.manager
+      const blankClient = await connectManager(manager.socketPath, {
+        cwd: workspace,
+        expectedIdentity: manager.identity,
+        environment: process.env,
+      })
+      allowPart1Spawn = true
+      const workerClient = await connectManager(manager.socketPath, {
+        cwd: workspace,
+        expectedIdentity: manager.identity,
+        environment: process.env,
+      })
+      if (!workerClient || !blankClient) throw new Error('客户端连接失败')
+      const blankEvents: KernelEvent[] = []
+      blankClient.onEvent((ev) => blankEvents.push(ev))
+
+      try {
+        await waitUntil(() => activeExec !== undefined, 'executor spawned')
+        const exec = activeExec!
+
+        // 在执行者发送 assembled / ready 之前，修改 alpha 为 v2
+        writeFileSync(
+          configPath,
+          JSON.stringify(
+            validConfig({
+              dataDir: magic.base,
+              mcp: { servers: { alpha: { url: 'https://mcp.race.test/v2' } } },
+            }),
+          ),
+        )
+        // 等待 watchConfig 消费 v2 并将 diagnostics.sync + settings.sync 排入预就绪队列
+        await new Promise((r) => setTimeout(r, 120))
+
+        // 执行者此时才发 assembled 与基于 v1 启动加载出的旧版 initialMcp（尚未 ready）
+        exec.agentLink.send({ t: 'assembled', session: exec.req.session, workspace: [workspace] })
+        exec.agentLink.send({
+          t: 'ev',
+          event: {
+            id: 0,
+            turn: null,
+            at: Date.now(),
+            session: exec.req.session ?? '',
+            kind: 'mcp.catalog',
+            data: {
+              servers: [
+                { server: 'alpha', transport: 'http', state: { status: 'available' }, tools: ['stale_tool_v1'], rejected: [] },
+              ],
+            },
+          },
+        })
+
+        // 验证空白窗口不会把 stale_tool_v1 误投影为 v2 的当前状态
+        blankEvents.length = 0
+        blankClient.send({ type: 'mcp.list' })
+        const beforeReadyCatalog = await waitUntil(() => eventsOfKind(blankEvents, 'mcp.catalog').at(-1), 'blank mcp.list before ready')
+        expect(beforeReadyCatalog.data.servers).toEqual([
+          { server: 'alpha', transport: 'http', state: { status: 'idle' }, tools: [], rejected: [] },
+        ])
+
+        // 执行者进入 ready：自动补发排队的 diagnostics.sync 与 settings.sync，空白窗口随后收到 v2 工具
+        blankEvents.length = 0
+        exec.agentLink.send({ t: 'ready' })
+        await waitUntil(
+          () => exec.received.some((m) => m.t === 'settings.sync') && exec.received.some((m) => m.t === 'diagnostics.sync'),
+          'queued settings.sync and diagnostics.sync flushed on ready',
+        )
+        const afterSyncCatalog = await waitUntil(
+          () =>
+            eventsOfKind(blankEvents, 'mcp.catalog').find((e) =>
+              e.data.servers.some((s) => s.server === 'alpha' && s.tools.includes('new_tool_v2')),
+            ),
+          'blank window receives v2 catalog after settings.sync',
+        )
+        expect(afterSyncCatalog.data.servers[0]?.tools).toEqual(['new_tool_v2'])
+      } finally {
+        workerClient.close()
+        blankClient.close()
+        manager.stop('启动期竞态测试收尾')
+        await manager.waitUntilExit()
+      }
+    }
+
+    // Part 2: 慢 MCP 建连期间通过 watchConfig 连续修改配置，验证 watchConfig 不阻塞并立即提前中止慢连接（远快于 10s 连接超时）
+    {
+      const root = scrapDir()
+      const magic = magicAt(root)
+      const workspace = join(root, 'ws')
+      mkdirSync(magic.base, { recursive: true })
+      mkdirSync(workspace, { recursive: true })
+
+      const slowToolsStarted = Promise.withResolvers<void>()
+      let mcpSessionSeq = 1
+      const mcpHttpServer = Bun.serve({
+        port: 0,
+        async fetch(req) {
+          const url = new URL(req.url)
+          if (req.method === 'DELETE') return new Response(null, { status: 204 })
+          if (req.method === 'GET') return new Response(null, { status: 405 })
+          const body = (await req.json()) as { readonly id?: number | string; readonly method: string }
+          if (body.method === 'initialize') {
+            return new Response(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: body.id,
+                result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: url.pathname, version: '1.0.0' } },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': `s-${mcpSessionSeq++}` } },
+            )
+          }
+          if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+          if (body.method === 'tools/list') {
+            if (url.pathname === '/slow') {
+              slowToolsStarted.resolve()
+              await new Promise<void>((resolve) => {
+                if (req.signal.aborted) { resolve(); return }
+                req.signal.addEventListener('abort', () => resolve(), { once: true })
+              })
+              return new Response(null, { status: 499 })
+            }
+            return new Response(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: body.id,
+                result: {
+                  tools: [{ name: 'fast_echo', description: 'fast', inputSchema: { type: 'object', properties: {} } }],
+                },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            )
+          }
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        },
+      })
+
+      const modelServer = Bun.serve({
+        port: 0,
+        async fetch(req) {
+          const url = new URL(req.url)
+          if (req.method === 'GET' && url.pathname.endsWith('/models')) {
+            return new Response(JSON.stringify({ data: [{ id: 'gpt-test' }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          }
+          const sse = [
+            `data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: null }] })}\n\n`,
+            `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`,
+            'data: [DONE]\n\n',
+          ].join('')
+          return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        },
+      })
+
+      const makeCfg = (servers: Readonly<Record<string, unknown>>) => ({
+        providers: {
+          local: {
+            protocol: 'chat-completions',
+            baseURL: `http://127.0.0.1:${modelServer.port}/v1`,
+            auth: 'none',
+          },
+        },
+        models: { cantrip: { provider: 'local', model: 'gpt-test' } },
+        defaultTier: 'cantrip',
+        workspaceRoots: [workspace],
+        mcp: { servers },
+      })
+
+      const configPath = join(magic.base, 'config.json')
+      writeFileSync(configPath, JSON.stringify(makeCfg({})))
+
+      const launcher: ExecutorLauncher = {
+        spawn(request: ExecutorSpawn): ExecutorSpawned {
+          const controller = new AbortController()
+          const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
+          const done = Promise.resolve()
+            .then(() => runExecutor({ ...request, link: agentLink, signal: controller.signal }))
+            .then(
+              (outcome) => (outcome.kind === 'ok' ? '执行实例已释放' : outcome.reason),
+              (error) => `执行实例失败：${error instanceof Error ? error.message : String(error)}`,
+            )
+          return {
+            link,
+            onExit(listener) {
+              void done.then(listener)
+            },
+            cancel: () => controller.abort(),
+          }
+        },
+      }
+
+      const started = await startManager({
+        paths: runPathsOf(magic, tmpdir()),
+        magic,
+        launch: launcher,
+        stopGraceMs: 300,
+        stopKillMs: 300,
+      })
+      if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
+      const manager = started.manager
+      const client = await connectManager(manager.socketPath, {
+        cwd: workspace,
+        expectedIdentity: manager.identity,
+        environment: process.env,
+      })
+      if (!client) throw new Error('客户端连接失败')
+      const events: KernelEvent[] = []
+      client.onEvent((ev) => events.push(ev))
+
+      try {
+        client.send({ type: 'input.submit', text: '激活执行者' })
+        await waitUntil(() => eventsOfKind(events, 'turn.end').length >= 1, 'turn 1 done')
+
+        // 先写入一个 tools/list 永久挂起的 slow 服务器
+        writeFileSync(configPath, JSON.stringify(makeCfg({ slow: { url: `http://127.0.0.1:${mcpHttpServer.port}/slow` } })))
+        await slowToolsStarted.promise
+
+        // slow 握手正在卡住（默认连接超时 10s），此时立即替换为 fast：watchConfig 不阻塞，立即送出新 settings.sync 中止 slow 并连上 fast
+        events.length = 0
+        const startedAt = Date.now()
+        writeFileSync(configPath, JSON.stringify(makeCfg({ fast: { url: `http://127.0.0.1:${mcpHttpServer.port}/fast` } })))
+        await waitUntil(
+          () =>
+            eventsOfKind(events, 'mcp.catalog').some(
+              (e) =>
+                e.data.servers.length === 1
+                && e.data.servers[0]?.server === 'fast'
+                && e.data.servers[0]?.state.status === 'available'
+                && e.data.servers[0]?.tools.includes('fast_echo'),
+            ),
+          'fast server replaces hanging slow server promptly',
+        )
+        expect(Date.now() - startedAt).toBeLessThan(4_000)
+      } finally {
+        client.close()
+        manager.stop('慢建连提前中止测试收尾')
+        await manager.waitUntilExit()
+        mcpHttpServer.stop(true)
+        modelServer.stop(true)
+      }
+    }
+  }, 25_000)
+
+  test('Manager 活执行者 settings.sync 延迟完成时，native.projection.configuration.stamp 待同步落定后再推进，保证 native.runtime.read 读到最新 MCP 且连续修改不阻塞', async () => {
+    const root = scrapDir()
+    const magic = magicAt(root)
+    const workspace = join(root, 'ws')
+    mkdirSync(magic.base, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+    const configPath = writeConfig(
+      magic.base,
+      validConfig({
+        dataDir: magic.base,
+        mcp: { servers: { alpha: { url: 'https://mcp.stamp.test/alpha' } } },
+      }),
+    )
+    const stamp1 = configStamp(configPath)
+
+    type PendingSync = {
+      readonly request: string
+      readonly reply: (servers: readonly { readonly server: string; readonly transport: 'http'; readonly state: { readonly status: 'available' }; readonly tools: readonly string[]; readonly rejected: readonly [] }[]) => void
+    }
+    let currentServers: readonly { readonly server: string; readonly transport: 'http'; readonly state: { readonly status: 'available' }; readonly tools: readonly string[]; readonly rejected: readonly [] }[] = [
+      { server: 'alpha', transport: 'http', state: { status: 'available' }, tools: ['echo_a'], rejected: [] },
+    ]
+    const pendingSyncs: PendingSync[] = []
+    let activeExec: {
+      readonly req: ExecutorSpawn
+      readonly agentLink: ReturnType<typeof localLinks<ExecutorToManager, ManagerToExecutor>>[1]
+      readonly exit: (reason: string) => void
+    } | undefined
+
+    const launcher: ExecutorLauncher = {
+      spawn(request: ExecutorSpawn): ExecutorSpawned {
+        const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
+        let onExitListener: ((reason: string) => void) | undefined
+        let exited = false
+        const exit = (reason: string) => {
+          if (exited) return
+          exited = true
+          agentLink.close()
+          onExitListener?.(reason)
+        }
+        activeExec = { req: request, agentLink, exit }
+        agentLink.onMessage((msg) => {
+          if (msg.t === 'snapshot') {
+            agentLink.send({ t: 'snapshot', seq: msg.seq, snapshot: { watermark: 0, turnOpen: false, tools: [] } })
+            return
+          }
+          if (msg.t === 'cmd' && msg.cmd.type === 'session.open') {
+            agentLink.send({ t: 'bound', session: msg.cmd.session })
+            return
+          }
+          if (msg.t === 'settings.inspect' || msg.t === 'diagnostics.sync') {
+            agentLink.send({ t: 'settings.synced', request: msg.request, mcp: currentServers })
+            return
+          }
+          if (msg.t === 'settings.sync') {
+            pendingSyncs.push({
+              request: msg.request,
+              reply(nextServers) {
+                currentServers = nextServers
+                agentLink.send({ t: 'settings.synced', request: msg.request, mcp: currentServers })
+              },
+            })
+            return
+          }
+          if (msg.t === 'bye') exit('收尾')
+        })
+        return {
+          link,
+          onExit(listener) {
+            onExitListener = listener
+            if (exited) listener('已退出')
+          },
+          cancel: () => exit('取消'),
+        }
+      },
+    }
+
+    const started = await startManager({
+      paths: runPathsOf(magic, tmpdir()),
+      magic,
+      launch: launcher,
+      stopGraceMs: 300,
+      stopKillMs: 300,
+    })
+    if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
+    const manager = started.manager
+
+    const nativeLink = linkOf<NativeResponse>(
+      (await Bun.connect({ unix: manager.socketPath, socket: socketHandlers() })) as never,
+    )
+    const nativeMessages: NativeResponse[] = []
+    nativeLink.onMessage((msg) => nativeMessages.push(msg))
+
+    const client = await connectManager(manager.socketPath, {
+      cwd: workspace,
+      expectedIdentity: manager.identity,
+      environment: process.env,
+    })
+    if (!client) throw new Error('客户端连接失败')
+
+    const readRuntime = async () => {
+      const reqId = crypto.randomUUID()
+      nativeLink.send({ t: 'native.runtime.read', request: reqId })
+      return waitUntil(
+        () =>
+          nativeMessages.find(
+            (m): m is Extract<NativeResponse, { t: 'native.runtime.result' }> =>
+              m.t === 'native.runtime.result' && m.request === reqId,
+          ),
+        'native runtime read result',
+      )
+    }
+
+    try {
+      nativeLink.send({
+        t: 'hello',
+        role: 'observer',
+        protocol: manager.identity.protocol,
+        version: manager.identity.version,
+        source: manager.identity.source,
+        base: manager.identity.base,
+      })
+      await waitUntil(() => nativeMessages.some((m) => m.t === 'native.welcome'), 'native welcome')
+      await waitUntil(
+        () => nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp1),
+        'initial native projection stamp1',
+      )
+
+      // 绑定真实会话使执行者进入 ready 并在 native.runtime.read 中可见
+      client.send({ type: 'input.submit', text: '建立活会话' })
+      await waitUntil(() => activeExec !== undefined, 'executor spawned')
+      const exec = activeExec!
+      exec.agentLink.send({ t: 'assembled', session: exec.req.session ?? 'live-session-1', workspace: [workspace] })
+      exec.agentLink.send({
+        t: 'ev',
+        event: { id: 0, turn: null, at: Date.now(), session: exec.req.session ?? 'live-session-1', kind: 'mcp.catalog', data: { servers: currentServers } },
+      })
+      exec.agentLink.send({ t: 'ready' })
+      // 若预热件先发车再绑定，确保该执行者拥有会话号以便 runtime.read 投影它
+      await waitUntil(async () => ((await readRuntime()).mcp?.length ?? 0) >= 1, 'live session visible in runtime.read')
+
+      // ① 修改 config.json 为 beta（新 stamp2）：settings.sync 挂起期间，configuration.stamp 必须保持 stamp1，不提前推进
+      nativeMessages.length = 0
+      writeFileSync(
+        configPath,
+        JSON.stringify(
+          validConfig({
+            dataDir: magic.base,
+            mcp: { servers: { beta: { url: 'https://mcp.stamp.test/beta' } } },
+          }),
+        ),
+      )
+      const stamp2 = configStamp(configPath)
+      expect(stamp2).not.toBe(stamp1)
+      await waitUntil(() => pendingSyncs.length >= 1, 'settings.sync #1 received')
+      await new Promise((r) => setTimeout(r, 80))
+      expect(
+        nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp2),
+      ).toBe(false)
+
+      // 放行 settings.sync #1：configuration.stamp 此时推进到 stamp2，随后模拟 AppModel 响应 stamp 变化调用 native.runtime.read
+      pendingSyncs[0]!.reply([
+        { server: 'beta', transport: 'http', state: { status: 'available' }, tools: ['echo_b'], rejected: [] },
+      ])
+      await waitUntil(
+        () => nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp2),
+        'native projection advances to stamp2 after settings.sync completes',
+      )
+      const rtAfterBeta = await readRuntime()
+      expect(
+        rtAfterBeta.mcp?.some((entry) =>
+          entry.servers.map((s) => (s as { readonly server?: string }).server).join(',') === 'beta',
+        ),
+      ).toBe(true)
+
+      // ② 连续两次修改（gamma -> delta）期间：watchConfig 不被前一次挂起的 settings.sync 阻塞，且旧 seq 完成不误推过期 stamp
+      nativeMessages.length = 0
+      writeFileSync(
+        configPath,
+        JSON.stringify(
+          validConfig({
+            dataDir: magic.base,
+            mcp: { servers: { gamma: { url: 'https://mcp.stamp.test/gamma' } } },
+          }),
+        ),
+      )
+      const stamp3 = configStamp(configPath)
+      await waitUntil(() => pendingSyncs.length >= 2, 'settings.sync #2 (gamma) received')
+
+      // 在 sync #2 尚未完成时立刻写入 delta（stamp4）：watchConfig 立即送出 sync #3
+      writeFileSync(
+        configPath,
+        JSON.stringify(
+          validConfig({
+            dataDir: magic.base,
+            mcp: { servers: { delta: { url: 'https://mcp.stamp.test/delta' } } },
+          }),
+        ),
+      )
+      const stamp4 = configStamp(configPath)
+      await waitUntil(() => pendingSyncs.length >= 3, 'settings.sync #3 (delta) delivered without blocking on sync #2')
+
+      // 先放行过期的 sync #2：不得把 configuration.stamp 推成过期的 stamp3
+      pendingSyncs[1]!.reply([
+        { server: 'gamma', transport: 'http', state: { status: 'available' }, tools: ['echo_g'], rejected: [] },
+      ])
+      await new Promise((r) => setTimeout(r, 80))
+      expect(
+        nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp3),
+      ).toBe(false)
+
+      // 再放行最新的 sync #3：configuration.stamp 推进到 stamp4，runtime.read 读到 delta
+      pendingSyncs[2]!.reply([
+        { server: 'delta', transport: 'http', state: { status: 'available' }, tools: ['echo_d'], rejected: [] },
+      ])
+      await waitUntil(
+        () => nativeMessages.some((m) => m.t === 'native.projection' && m.projection.configuration?.stamp === stamp4),
+        'native projection advances to stamp4 after latest sync completes',
+      )
+      const rtAfterDelta = await readRuntime()
+      expect(
+        rtAfterDelta.mcp?.some((entry) =>
+          entry.servers.map((s) => (s as { readonly server?: string }).server).join(',') === 'delta',
+        ),
+      ).toBe(true)
+    } finally {
+      nativeLink.close()
+      client.close()
+      manager.stop('stamp 延后推进测试收尾')
+      await manager.waitUntilExit()
     }
   }, 20_000)
 })

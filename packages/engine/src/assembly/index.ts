@@ -50,7 +50,7 @@ import {
   type CodingOrInjection,
 } from '../coding-defaults.ts'
 import { createRecordsStore, type RecordsStore } from '../data/index.ts'
-import { loadConfig, type LoadedConfig } from '../state/index.ts'
+import { configStamp as configStampOf, loadConfig, type LoadedConfig } from '../state/index.ts'
 import { createInProcessTransportPair } from '../transport/index.ts'
 import { createActions, type SessionPorts } from '../actions/index.ts'
 import { mcpCatalog, noticesOf, pathsCatalog, skillsCatalog, workspaceOf } from '../state/observation.ts'
@@ -116,7 +116,7 @@ export type Assembly = {
   compact(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal, started: () => void): Promise<CompactState>
   tidyMemory(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>
   setGoal(session: string, request: { action: 'set'; text: string } | { action: 'pause' | 'resume' | 'stop' }): void
-  refreshSettings(): void
+  refreshSettings(): Promise<void>
   reconnectMcp(server: string): Promise<string>
   hasPendingInput(): boolean
   hasPendingLedgerInput(): boolean
@@ -229,7 +229,7 @@ export function assemble(options: AssembleOptions): Assembly {
     },
     onAfterEmit: handleAfterEmit,
   })
-  const { coding, network, fetch, lifetime, ledger, mcp, mcpTools, projectRules, skills, materials, recordsStore, hub, sink } = resources
+  const { coding, network, fetch, lifetime, ledger, mcp, mcpTools, projectRules, rulesSources, rulesLinkSources, skills, syncSources, materials, recordsStore, hub, sink } = resources
   try {
   gitSensitiveTool = coding.mayAffectGitState
 
@@ -484,6 +484,8 @@ export function assemble(options: AssembleOptions): Assembly {
       signal: resources.signal,
       network,
       projectRules,
+      rulesSources,
+      rulesLinkSources,
       skills,
       materials,
       mcpTools,
@@ -600,11 +602,6 @@ export function assemble(options: AssembleOptions): Assembly {
 
   const skillCatalogOf = async (): Promise<EventDataOf['skills.catalog']> => skillsCatalog(await skills.discover())
 
-  const listMcp = async (note?: string): Promise<void> => {
-    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
-    sink.emit(requireActiveStamper().stamp('mcp.catalog', mcpCatalogOf(note)))
-  }
-
   const mcpServers = (): readonly McpServerView[] =>
     mcp.connections.map((connection) => ({
       server: connection.server,
@@ -614,7 +611,57 @@ export function assemble(options: AssembleOptions): Assembly {
       rejected: connection.rejected,
     }))
 
-  const mcpCatalogOf = (note?: string): EventDataOf['mcp.catalog'] => mcpCatalog(mcpServers(), note)
+  let lastMcpSignature = JSON.stringify(mcpServers())
+  let lastSkillsSourcesSignature = JSON.stringify(loaded.config.skills?.sources ?? [])
+
+  const mcpCatalogOf = (note?: string): EventDataOf['mcp.catalog'] => {
+    const servers = mcpServers()
+    lastMcpSignature = JSON.stringify(servers)
+    return mcpCatalog(servers, note)
+  }
+
+  const emitMcpCatalogIfChanged = (): void => {
+    const servers = mcpServers()
+    const nextSignature = JSON.stringify(servers)
+    if (nextSignature === lastMcpSignature) return
+    lastMcpSignature = nextSignature
+    if (chain !== undefined) {
+      sink.emit(chain.stamper.stamp('mcp.catalog', mcpCatalog(servers)))
+    }
+  }
+
+  const readLatestConfig = (): LoadedConfig => {
+    const stamp = configStampOf(loaded.path)
+    if (stamp === null && loaded.stamp === undefined) return loaded
+    return loadConfig({ path: loaded.path, magic })
+  }
+
+  // 配置热加载串行合并：并发触发时先同步读盘校验，再交由 mcp.sync 增量合并建连/退连，避免旧配置反超覆盖。
+  const refreshSettings = async (): Promise<void> => {
+    await modelDomain.refreshSettings()
+    const latest = readLatestConfig()
+    const nextSkillsSourcesSignature = JSON.stringify(latest.config.skills?.sources ?? [])
+    const skillsSourcesChanged = nextSkillsSourcesSignature !== lastSkillsSourcesSignature
+    syncSources(latest)
+    if (skillsSourcesChanged) {
+      lastSkillsSourcesSignature = nextSkillsSourcesSignature
+    }
+    const nextMcp = savedAgent?.readonly === true ? {} : (latest.config.mcp?.servers ?? {})
+    await mcp.sync(nextMcp)
+    if (lifetime.signal.aborted) return
+    emitMcpCatalogIfChanged()
+    if (skillsSourcesChanged && chain !== undefined) {
+      const catalog = await skillCatalogOf()
+      if (!lifetime.signal.aborted && chain !== undefined) {
+        sink.emit(chain.stamper.stamp('skills.catalog', catalog))
+      }
+    }
+  }
+
+  const listMcp = async (note?: string): Promise<void> => {
+    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
+    sink.emit(requireActiveStamper().stamp('mcp.catalog', mcpCatalogOf(note)))
+  }
 
   const reconnectMcp = async (server: string): Promise<string> => {
     const connection = await mcp.reconnect(server)
@@ -783,7 +830,7 @@ export function assemble(options: AssembleOptions): Assembly {
   hub.attach(kernel)
 
   return {
-    refreshSettings: () => modelDomain.refreshSettings(),
+    refreshSettings,
     reconnectMcp,
     compact: (session, request, signal, started) => {
       const target = chains.get(session)
@@ -847,6 +894,7 @@ export function assemble(options: AssembleOptions): Assembly {
         if (!checked.ok) throw new Error(`成员模型配置不可用：${checked.reason}`)
       }
       await mcp.ready()
+      lastMcpSignature = JSON.stringify(mcpServers())
     },
     shutdown: async () => {
       const startsClosed = ledger.close?.()
