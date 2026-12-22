@@ -27,9 +27,169 @@ const COLLABORATION_STOP_VERSIONS_LIMIT = 500
 
 /** 执行者交接、停止等待与最终收摊。 */
 export function installLifecycle(ctx: ManagerContext): void {
-  const { options, now, store, executors, lastRuns, connections, sessions, control, collaboration, diagnosticLog, identity, stopReports, stopGenerations, stopContent, collaborationStopVersions, questionRequests, collaborationInputs } = ctx
+  const { options, now, store, executors, lastRuns, connections, sessions, control, collaboration, diagnosticLog, identity, stopReports, stopGenerations, stopContent, collaborationStopVersions, questionRequests, collaborationInputs, hooks } = ctx
   const { clients } = connections
   const { workRoot, isArchived } = sessions
+
+  hooks.onKernelEvent(['model.call.start'], {
+    id: 'manager.session-model',
+    tier: 'builtin',
+    order: -200,
+    run({ input: { event } }) {
+      if (event.kind !== 'model.call.start') return
+      // 会话模型落账：resume 后管理者的 model.list 自答据此报会话真实模型，而非配置级档位。
+      store.setSessionModel(event.session, event.data.model, event.data.provider)
+    },
+  })
+
+  hooks.onKernelEvent(['mcp.catalog'], {
+    id: 'manager.mcp-catalog',
+    tier: 'builtin',
+    order: -200,
+    run({ input: { executor, event } }) {
+      if (event.kind !== 'mcp.catalog') return
+      control.observe(executor, event.data.servers)
+      ctx.refreshMcpProjection?.(true)
+      ctx.native.changed()
+    },
+  })
+
+  hooks.onKernelEvent(
+    ['agent.state', 'message.user', 'turn.start', 'message.assistant', 'error', 'model.error', 'turn.end', 'goal.changed'],
+    {
+      id: 'manager.notices',
+      tier: 'builtin',
+      order: -100,
+      run({ input: { executor, event } }) {
+        const run = executor.run
+        switch (event.kind) {
+          case 'agent.state':
+            if (!run.busy && stopContent.get(run)?.stop !== undefined) {
+              queueMicrotask(() => {
+                void ctx.notifyStop(run, stopContent.get(run)!.stop!).catch(error => options.log?.(String(error)))
+              })
+            }
+            break
+          case 'message.user':
+            if (run.session !== null) ctx.clearTurnNotice(run.session, { explicit: true })
+            break
+          case 'turn.start':
+            stopContent.set(run, {})
+            if (run.session !== null) {
+              ctx.clearTurnNotice(run.session)
+              ctx.clearSessionQuestion(run.session)
+            }
+            break
+          case 'message.assistant':
+            stopContent.set(run, { ...stopContent.get(run), entry: event.data.entry })
+            break
+          case 'error':
+            stopContent.set(run, { ...stopContent.get(run), event: event.id, error: event.data.message })
+            break
+          case 'model.error':
+            if (event.data.tier !== 'transient') {
+              stopContent.set(run, { ...stopContent.get(run), event: event.id, error: event.data.message })
+            }
+            break
+          case 'turn.end':
+            stopContent.set(run, { ...stopContent.get(run), stop: event })
+            if (run.session !== null) {
+              const current = store.attention.list({ sessions: [workRoot(run.session)] })[0]
+              const sameTurnError = event.data.reason === 'error'
+                && stopContent.get(run)?.error !== undefined
+                && current?.kind === 'failed'
+                && current.source?.session === event.session
+              // 同一停点重放、本轮错误通知或活在途的 needs-you 保留；新一轮 turn.start 清除旧原因。
+              if (!sameTurnError && current?.kind !== 'needs-you' && (current?.source?.session !== event.session || current.fact !== String(event.id))) {
+                ctx.clearTurnNotice(run.session)
+              }
+              if (!event.data.continues && (event.data.reason === 'settled' || event.data.reason === 'error')) {
+                queueMicrotask(() => {
+                  void ctx.notifyStop(run, event).catch(error => options.log?.(`当前原因读取失败：${String(error)}`))
+                })
+              }
+            }
+            break
+          case 'goal.changed':
+            if (run.session !== null && event.data.lastVerdict?.cause === 'needs-you') {
+              ctx.notify(
+                run.session,
+                'needs-you',
+                `goal:needs-you:${event.id}`,
+                `/goal 等待你的输入：${event.data.lastVerdict.reason}`,
+                { session: run.session, event: event.id },
+                event.at,
+              )
+            }
+            break
+          default:
+            break
+        }
+      },
+    },
+  )
+
+  hooks.onKernelEvent(
+    ['turn.end', 'agent.state', 'error', 'model.error', 'turn.start', 'tool.decision', 'message.assistant', 'message.user', 'model.usage'],
+    {
+      id: 'manager.collaboration',
+      tier: 'builtin',
+      // 协作失败判定读取 manager.notices 写入的 stopContent.error，必须在其后执行。
+      order: 0,
+      run({ input: { executor, event } }) {
+        const run = executor.run
+        const shared = event.session === undefined ? undefined : store.collaboration.collabForSession(event.session)
+        if (shared === undefined) return
+        if (event.kind === 'turn.end' && event.data.reason === 'settled' && !event.data.continues) {
+          void collaboration.settled(event.session!, event.turn ?? undefined).catch(error => options.log?.(`成员结算尚未更新：${String(error)}`))
+        }
+        if (event.kind === 'agent.state' && event.data.state === 'waiting') {
+          void collaboration.settled(event.session!).catch(error => options.log?.(`成员等待状态尚未更新：${String(error)}`))
+        }
+        if (
+          (event.kind === 'turn.end' && event.data.reason === 'error' && stopContent.get(run)?.error === undefined)
+          || event.kind === 'error'
+          || (event.kind === 'model.error' && event.data.tier !== 'transient')
+        ) {
+          const reason = event.kind === 'error' || event.kind === 'model.error'
+            ? event.data.message
+            : '成员本轮执行失败，请检查状态'
+          void collaboration.failed(event.session!, reason).catch(error => options.log?.(`成员失败状态尚未记录：${String(error)}`))
+        }
+        if (['agent.state', 'turn.start', 'turn.end', 'tool.decision', 'message.assistant', 'message.user', 'model.usage'].includes(event.kind)) {
+          collaboration.changed()
+        }
+      },
+    },
+  )
+
+  hooks.register('onExecutorRetired', {
+    id: 'manager.mcp-retire',
+    tier: 'builtin',
+    order: -200,
+    run() {
+      ctx.refreshMcpProjection?.(true)
+    },
+  })
+
+  hooks.register('onExecutorRetired', {
+    id: 'manager.crash-notice',
+    tier: 'builtin',
+    order: -100,
+    run({ input: { executor, reason, kind } }) {
+      if (kind !== 'crashed' || executor.run.session === null) return
+      const collab = store.collaboration.collabForSession(executor.run.session)
+      const isWorker = collab !== undefined && collab.self.name !== 'coordinator'
+      if (!isWorker || executor.run.owned.length > 0) {
+        ctx.notify(
+          executor.run.session,
+          'failed',
+          `${executor.gen}@${executor.run.ended?.at ?? now()}`,
+          `异常退出：${reason}`,
+        )
+      }
+    },
+  })
 
   const activeCollaboratorsOf = (rootSession: string): readonly string[] => {
     const group = captureCollaborationNative(store.collaboration, [rootSession]).groups[0] as CollaborationNativeGroup | undefined
@@ -200,6 +360,10 @@ export function installLifecycle(ctx: ManagerContext): void {
         refresh(executor.run, now())
         ctx.saveRuns()
         ctx.pushRuns()
+        hooks.runSync('onExecutorReady', {
+          ...(executor.run.session === null ? {} : { sessionId: executor.run.session }),
+          input: { executor },
+        })
         return
       case 'assembled':
         if (executor.run.stopping) {
@@ -238,6 +402,10 @@ export function installLifecycle(ctx: ManagerContext): void {
         send(executor, { t: 'collaboration.wake' })
         ctx.saveRuns()
         ctx.pushRuns()
+        hooks.runSync('onExecutorReady', {
+          ...(executor.run.session === null ? {} : { sessionId: executor.run.session }),
+          input: { executor },
+        })
         return
       }
       case 'bound':
@@ -373,22 +541,12 @@ export function installLifecycle(ctx: ManagerContext): void {
     // 已核销的执行者的**迟到事件只留诊断**：行上的在途格（busy/turnActive）属于活者，
     // 不因迟到帧翻回「在跑」——投递异步化后，close 前入队的帧会在核销后一拍才到。
     if (executor.run.ended !== undefined) return
-    if (event.kind === 'model.call.start') {
-      // 会话模型落账（数据正位）：「真跑过的那一次」是**会话状态**的一部分——resume 后
-      // 管理者的 model.list 自答据此报**会话真实模型**（状态栏开屏即正确），而非配置级档位。
-      store.setSessionModel(event.session, event.data.model, event.data.provider)
-    }
     if (event.kind === 'background.state') {
       executor.run.backgroundView = event.data
       refresh(executor.run, now())
       ctx.pushRuns()
       for (const conn of clients.values()) if (conn.selectedSession !== null && workRoot(conn.selectedSession) === workRoot(event.session)) ctx.publishBackground(conn, event.data.result)
       return
-    }
-    if (event.kind === 'mcp.catalog') {
-      control.observe(executor, event.data.servers)
-      ctx.refreshMcpProjection?.(true)
-      ctx.native.changed()
     }
     if (event.kind === 'input.settled' && event.data.ref !== undefined) {
       const owner = collaborationInputs.get(event.data.ref)
@@ -432,58 +590,15 @@ export function installLifecycle(ctx: ManagerContext): void {
     switch (event.kind) {
       case 'agent.state':
         run.busy = event.data.state !== 'waiting'
-        if (!run.busy && stopContent.get(run)?.stop !== undefined) queueMicrotask(() => { void ctx.notifyStop(run, stopContent.get(run)!.stop!).catch(error => options.log?.(String(error))) })
-        break
-      case 'message.user':
-        if (run.session !== null) ctx.clearTurnNotice(run.session, { explicit: true })
         break
       case 'turn.start':
-        stopContent.set(run, {})
-        if (run.session !== null) {
-          ctx.clearTurnNotice(run.session)
-          ctx.clearSessionQuestion(run.session)
-        }
         stopGenerations.set(run, ctx.nextStopGeneration++)
         run.turnActive = true
         break
-      case 'message.assistant':
-        stopContent.set(run, { ...stopContent.get(run), entry: event.data.entry })
-        break
-      case 'error':
-        stopContent.set(run, { ...stopContent.get(run), event: event.id, error: event.data.message })
-        break
-      case 'model.error':
-        if (event.data.tier !== 'transient') stopContent.set(run, { ...stopContent.get(run), event: event.id, error: event.data.message })
-        break
       case 'turn.end':
-        stopContent.set(run, { ...stopContent.get(run), stop: event })
         run.turnActive = false
         run.lastTurn = event.data.reason
         run.lastTurnAt = event.at
-        if (run.session !== null) {
-          const current = store.attention.list({ sessions: [workRoot(run.session)] })[0]
-          const sameTurnError = event.data.reason === 'error'
-            && stopContent.get(run)?.error !== undefined
-            && current?.kind === 'failed'
-            && current.source?.session === event.session
-          // 同一停点重放、本轮错误通知或活在途的 `needs-you` 保留；新一轮 `turn.start` 清除旧原因。
-          if (!sameTurnError && current?.kind !== 'needs-you' && (current?.source?.session !== event.session || current.fact !== String(event.id))) {
-            ctx.clearTurnNotice(run.session)
-          }
-          if (!event.data.continues && (event.data.reason === 'settled' || event.data.reason === 'error')) queueMicrotask(() => { void ctx.notifyStop(run, event).catch(error => options.log?.(`当前原因读取失败：${String(error)}`)) })
-        }
-        break
-      case 'goal.changed':
-        if (run.session !== null && event.data.lastVerdict?.cause === 'needs-you') {
-          ctx.notify(
-            run.session,
-            'needs-you',
-            `goal:needs-you:${event.id}`,
-            `/goal 等待你的输入：${event.data.lastVerdict.reason}`,
-            { session: run.session, event: event.id },
-            event.at,
-          )
-        }
         break
       case 'tool.output.delta':
         run.output = { at, sample: tailOf(run.output?.sample, event.data.text) }
@@ -515,26 +630,10 @@ export function installLifecycle(ctx: ManagerContext): void {
 
     connections.publish(executor, event)
 
-    const shared = event.session === undefined ? undefined : store.collaboration.collabForSession(event.session)
-    if (shared !== undefined && event.kind === 'turn.end' && event.data.reason === 'settled' && !event.data.continues) {
-      void collaboration.settled(event.session!, event.turn ?? undefined).catch(error => options.log?.(`成员结算尚未更新：${String(error)}`))
-    }
-    if (shared !== undefined && event.kind === 'agent.state' && event.data.state === 'waiting') {
-      void collaboration.settled(event.session!).catch(error => options.log?.(`成员等待状态尚未更新：${String(error)}`))
-    }
-    if (shared !== undefined && (
-      (event.kind === 'turn.end' && event.data.reason === 'error' && stopContent.get(run)?.error === undefined)
-      || event.kind === 'error'
-      || (event.kind === 'model.error' && event.data.tier !== 'transient')
-    )) {
-      const reason = event.kind === 'error' || event.kind === 'model.error'
-        ? event.data.message
-        : '成员本轮执行失败，请检查状态'
-      void collaboration.failed(event.session!, reason).catch(error => options.log?.(`成员失败状态尚未记录：${String(error)}`))
-    }
-    if (shared !== undefined && ['agent.state', 'turn.start', 'turn.end', 'tool.decision', 'message.assistant', 'message.user', 'model.usage'].includes(event.kind)) {
-      collaboration.changed()
-    }
+    hooks.runSync('onKernelEvent', {
+      ...(run.session === null ? {} : { sessionId: run.session }),
+      input: { executor, event },
+    })
 
     ctx.saveRuns()
     ctx.pushRuns()
@@ -576,7 +675,6 @@ export function installLifecycle(ctx: ManagerContext): void {
     refresh(executor.run, at)
 
     executors.delete(executor)
-    ctx.refreshMcpProjection?.(true)
 
     // **留一条「最近一次运行」**——列表上「当前/最近状态」那一格要它
     lastRuns.set(executor.run.session ?? executor.executionId, executor.run)
@@ -589,18 +687,10 @@ export function installLifecycle(ctx: ManagerContext): void {
 
     ctx.pushRuns(true)
 
-    if (executor.run.ended?.kind === 'crashed' && executor.run.session !== null) {
-      const collab = store.collaboration.collabForSession(executor.run.session)
-      const isWorker = collab !== undefined && collab.self.name !== 'coordinator'
-      if (!isWorker || executor.run.owned.length > 0) {
-        ctx.notify(
-          executor.run.session,
-          'failed',
-          `${executor.gen}@${executor.run.ended.at}`,
-          `异常退出：${reason}`,
-        )
-      }
-    }
+    hooks.runSync('onExecutorRetired', {
+      ...(executor.run.session === null ? {} : { sessionId: executor.run.session }),
+      input: { executor, reason, kind },
+    })
 
     ctx.afterEnd(executor.run)
   }

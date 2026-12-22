@@ -53,6 +53,7 @@ import { installPlacement } from './manager/placement.ts'
 import { installCommands } from './manager/commands.ts'
 import { installLifecycle } from './manager/lifecycle.ts'
 import { installKeepAlive } from './manager/keep-alive.ts'
+import { createEngineHooks } from './manager/hooks.ts'
 
 export type { Manager, ManagerOptions, StartResult } from './manager/context.ts'
 export type { ExecutorLauncher, ExecutorSpawn, ExecutorSpawned } from './launch.ts'
@@ -371,6 +372,15 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   const nodeName = options.nodeName ?? (hostname() || 'magic-node')
   const diagnosticLog = new DiagnosticLog('manager', options.magic.base, diagnosticsOf(initialConfig.config).logLevel)
   diagnosticLog.write('info', 'manager.started', identity)
+  const hooks = createEngineHooks({
+    onDiagnostic(diagnostic) {
+      diagnosticLog.write(diagnostic.level, diagnostic.code, {
+        ...identity,
+        kind: `${diagnostic.point}:${diagnostic.hookId}`.replace(/[^a-zA-Z0-9:._-]/g, '_').slice(0, 64),
+        reason: `${diagnostic.tier} · ${diagnostic.reason.replace(/[\u0000-\u001f\u007f]/g, ' ')}`.slice(0, 120),
+      })
+    },
+  })
   const record: ManagerRecord = {
     pid: process.pid,
     at: now(),
@@ -506,13 +516,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     lastRuns,
     accepting: () => !state.flags.stopped,
     terminalOpen: session => lateHooks.terminalClients(session).length > 0,
-    onArchived(session) {
-      for (const executor of executors) {
-        if (executor.run.session !== null && sessions.workRoot(executor.run.session) === session) {
-          state.stopContent.delete(executor.run)
-        }
-      }
-    },
+    hooks,
     changed(data) {
       for (const conn of clients.values()) {
         if (lateHooks.gateway?.isRemoteTargeted(conn.id)) continue
@@ -523,6 +527,18 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
         })
       }
       lateHooks.native.changed()
+    },
+  })
+  hooks.register('onSessionArchived', {
+    id: 'archive.clear-stop-content',
+    tier: 'builtin',
+    order: -50,
+    run({ input: { session } }) {
+      for (const executor of executors) {
+        if (executor.run.session !== null && sessions.workRoot(executor.run.session) === session) {
+          state.stopContent.delete(executor.run)
+        }
+      }
     },
   })
 
@@ -727,6 +743,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     keepAliveMs: state.keepAliveMs,
     get keepAliveSweep() { return lateHooks.keepAliveSweep },
     set keepAliveSweep(value) { lateHooks.keepAliveSweep = value },
+    hooks,
 
     connections,
     executors: state.executors,
@@ -1089,7 +1106,15 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     executorMcpVersion.set(executor, Math.max(executorMcpVersion.get(executor) ?? 0, version))
   }
 
-  const recovering = collaboration.recover()
+  hooks.register('onEngineReady', {
+    id: 'engine.collaboration-recover',
+    tier: 'builtin',
+    order: -100,
+    run: async () => {
+      await collaboration.recover()
+    },
+  })
+  const recovering = hooks.run('onEngineReady', { input: {} })
 
   installProjection(ctx)
   installPlacement(ctx)
@@ -1216,7 +1241,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     if (sessions.isArchived(root)) return { ok: false, error: '会话已归档，请先恢复' }
     const ts = now()
     let note: string
-    let kickoff: { readonly text: string; readonly notice?: true } | undefined
+    let kickoff: { readonly text: string; readonly notice?: true; readonly origin?: 'goal' } | undefined
     if (action === 'stop') {
       store.goal.clearGoal(root)
       note = '已停止 /goal'
@@ -1229,7 +1254,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       if (current.status === 'done') return { ok: false, error: '当前 /goal 已完成，请重新设定目标' }
       if (current.status === 'paused') {
         store.goal.resumeGoal(root, ts)
-        kickoff = { text: '（/goal 恢复执行：请继续推进当前目标）', notice: true }
+        kickoff = { text: '（/goal 恢复执行：请继续推进当前目标）', notice: true, origin: 'goal' as const }
       }
       note = '已恢复 /goal'
     } else {
@@ -1255,6 +1280,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
           text: kickoff.text,
           ref,
           ...(kickoff.notice === undefined ? {} : { notice: kickoff.notice }),
+          ...(kickoff.origin === undefined ? {} : { origin: kickoff.origin }),
         }
         store.serviceFor(root).inputs.accept(inputCmd, ts)
         if (live !== undefined && !live.run.stopping) {

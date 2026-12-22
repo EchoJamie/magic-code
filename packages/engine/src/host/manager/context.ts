@@ -31,6 +31,7 @@ import type { DiagnosticLog } from '../diagnostic-log.ts'
 import type { Executor } from '../executor-control.ts'
 import type { ExecutorLauncher } from '../launch.ts'
 import type { ManagerRecord } from '../run-store.ts'
+import type { EngineHookRegistry } from './hooks.ts'
 
 type Connections = ReturnType<typeof import('../connections.ts').createClientConnections>
 type Sessions = ReturnType<typeof import('../session-management.ts').createSessionManagement>
@@ -168,6 +169,8 @@ export type ManagerContext = {
   keepAliveMs: number
   /** 保活巡检（keep-alive.ts 装）——probe 每 5 秒调一次。 */
   keepAliveSweep: () => void
+  /** Engine 管理者侧统一生命周期与事件钩子注册表。 */
+  hooks: EngineHookRegistry
 
   // —— 连接、执行者与运行事实 ——
   connections: Connections

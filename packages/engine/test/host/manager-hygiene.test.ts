@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRecordsStore } from '../../src/data/index.ts'
+import { createEngineHooks } from '../../src/host/manager/hooks.ts'
 import { installCommands } from '../../src/host/manager/commands.ts'
 import { installLifecycle } from '../../src/host/manager/lifecycle.ts'
 import type { ManagerContext } from '../../src/host/manager/context.ts'
@@ -58,6 +59,7 @@ test('dropConnection 清理该连接的 collaborationInputs，input.rejected 清
       questionRequests: new Map(),
       diagnosticLog: { write: () => {} },
       identity: { protocol: 1, version: '0', source: '/src', serviceInstance: 'svc', base: dir },
+      hooks: createEngineHooks(),
       stopReports: new Map(),
       stopGenerations: new WeakMap(),
       stopContent: new WeakMap(),
@@ -134,6 +136,7 @@ test('workStopGeneration 将 collaborationStopVersions 限制在 500 条并按�
       collaboration: {},
       diagnosticLog: { write: () => {} },
       identity: { protocol: 1, version: '0', source: '/src', serviceInstance: 'svc', base: dir },
+      hooks: createEngineHooks(),
       stopReports: new Map(),
       stopGenerations: new WeakMap(),
       stopContent: new WeakMap(),

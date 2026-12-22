@@ -21,7 +21,25 @@ export function installStopping(ctx: ManagerContext): {
   /** runStops 解构面——lifecycle 的 retire/onEvent 等仍要用。 */
   readonly runStops: RunStops
 } {
-  const { now, options, executors, lastRuns, environments, closingEnvironments, connections, paths, diagnosticLog, identity } = ctx
+  const { now, options, executors, lastRuns, environments, closingEnvironments, connections, paths, diagnosticLog, identity, hooks } = ctx
+
+  hooks.register('onEngineStopping', {
+    id: 'engine.compactions-close',
+    tier: 'builtin',
+    order: -200,
+    run: async () => {
+      await ctx.compactions.close()
+    },
+  })
+
+  hooks.register('onEngineStopping', {
+    id: 'engine.lifecycle-shutdown',
+    tier: 'builtin',
+    order: -100,
+    run: async () => {
+      await options.lifecycle?.shutdown()
+    },
+  })
 
   ctx.runStops = createRunStops({
     now, liveOf: session => ctx.liveOf(session), lastRuns, stopGraceMs: ctx.stopGraceMs, stopKillMs: ctx.stopKillMs,
@@ -96,10 +114,16 @@ export function installStopping(ctx: ManagerContext): {
       }
       ctx.saveRuns(true)
       // 扩展收尾与所属工具回收并行，扩展不能阻止目标 Agent 取消。
-      const extension = Promise.all([ctx.compactions.close(), Promise.resolve().then(() => options.lifecycle?.shutdown())])
+      const extension = hooks.run('onEngineStopping', { input: { why } })
       let extensionTimer: ReturnType<typeof setTimeout> | undefined
       const extensionResult = Promise.race([
-        extension.then(() => undefined, (error: unknown) => String(error)),
+        extension.then(
+          (hookCtx) => {
+            const failed = hookCtx.trace.find(entry => entry.outcome === 'skipped-error' || entry.outcome === 'skipped-invalid')
+            return failed === undefined ? undefined : (failed.reason ?? `停机钩子异常：${failed.hookId}`)
+          },
+          (error: unknown) => String(error),
+        ),
         new Promise<string>((resolve) => {
           extensionTimer = setTimeout(() => resolve('协作收尾尚未确认'), ctx.stopGraceMs + 2 * ctx.stopKillMs)
         }),

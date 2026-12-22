@@ -15,23 +15,69 @@ import { sendToExecutor as send } from '../executor-control.ts'
 import type { ManagerContext } from './context.ts'
 
 export function installKeepAlive(ctx: ManagerContext): void {
-  const { now, store, executors, diagnosticLog, identity } = ctx
+  const { now, store, executors, diagnosticLog, identity, hooks } = ctx
   const keepAliveMs = ctx.keepAliveMs
   /** 组键（工作根 / 会话 / 空白执行者身份）→ 从「全部空闲且无连接」那一刻起算。 */
   const idleSince = new Map<string, number>()
 
-  /** 这一代此刻算不算「运行中」——与执行者旧 `workOpen` 同一判据，改由管理者判。 */
+  hooks.register('isExecutorActive', {
+    id: 'keepalive.run-active',
+    tier: 'builtin',
+    order: -400,
+    run({ input: { executor } }) {
+      const { run } = executor
+      return run.busy || run.turnActive
+        ? { action: 'stop', status: 'handled', reason: 'run-active' }
+        : { action: 'continue' }
+    },
+  })
+
+  hooks.register('isExecutorActive', {
+    id: 'keepalive.background',
+    tier: 'builtin',
+    order: -300,
+    run({ input: { executor } }) {
+      const { backgroundView } = executor.run
+      return backgroundView !== undefined && backgroundView.commands.some(one => one.state === 'running')
+        ? { action: 'stop', status: 'handled', reason: 'background-running' }
+        : { action: 'continue' }
+    },
+  })
+
+  hooks.register('isExecutorActive', {
+    id: 'keepalive.compaction',
+    tier: 'builtin',
+    order: -200,
+    run({ input: { executor } }) {
+      const { session } = executor.run
+      // 摘要落库期间执行者仍持责任，不能按空闲回收。
+      return session !== null && ctx.compactions.active(session)
+        ? { action: 'stop', status: 'handled', reason: 'compaction-active' }
+        : { action: 'continue' }
+    },
+  })
+
+  hooks.register('isExecutorActive', {
+    id: 'keepalive.pending-inputs',
+    tier: 'builtin',
+    order: -100,
+    run({ input: { executor } }) {
+      const { session } = executor.run
+      if (session === null) return { action: 'continue' }
+      const rows = store.serviceFor(session).inputs.list()
+      return rows.some(one => one.state === 'pending' || one.state === 'executing')
+        ? { action: 'stop', status: 'handled', reason: 'pending-inputs' }
+        : { action: 'continue' }
+    },
+  })
+
+  /** 判定执行者此刻是否仍在保活期内。 */
   function running(executor: Executor): boolean {
-    const run = executor.run
-    if (run.busy || run.turnActive) return true
-    if (run.backgroundView !== undefined && run.backgroundView.commands.some(one => one.state === 'running')) return true
-    if (run.session !== null) {
-      // **压缩也是运行**（三期）：摘要落库期间执行者持责任，不回收
-      if (ctx.compactions.active(run.session)) return true
-      const rows = store.serviceFor(run.session).inputs.list()
-      if (rows.some(one => one.state === 'pending' || one.state === 'executing')) return true
-    }
-    return false
+    const res = hooks.runSync('isExecutorActive', {
+      ...(executor.run.session === null ? {} : { sessionId: executor.run.session }),
+      input: { executor },
+    })
+    return res.status === 'handled'
   }
 
   /** 这一代的组键：协作工作归到工作根（主会话），成员与主会话同组；无会话的按执行者自认。 */
