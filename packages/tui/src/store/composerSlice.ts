@@ -272,9 +272,10 @@ export function planQueuedRecall(
     if (already?.sent === true && already.revision === row.revision) continue
 
     const sourceRefs = row.input.refs !== undefined ? draftRefsFromWire(row.input.refs) : item.refs
+    const text = row.truncated === true ? item.text : row.input.text
     added.push({
       ref: item.ref,
-      text: row.input.text,
+      text,
       ...(sourceRefs === undefined || sourceRefs.length === 0 ? {} : { refs: sourceRefs }),
       sessionId: view.sessionId,
       member: inputMember,

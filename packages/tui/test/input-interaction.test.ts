@@ -357,6 +357,112 @@ test('二元互斥原子撤回竞态：插入胜出仅进对话、撤回胜出�
  }
 })
 
+test('Alt+↑ 抗乱序空刷新、超 8KiB 截断不丢全文与断线重连不重复回填', async () => {
+ // 1) 乱序空刷新：Alt+↑ 后在 withdrawnRefs 到达前穿插无关 input.pending({ inputs: [] })，不得误删 pendingRecalls
+ {
+  const s = createStage()
+  const settledBefore = s.shell.getView().settled.length
+  s.type('防丢草稿'); s.press(enter)
+  const [ref] = s.shell.getView().queued.map(one => one.ref)
+  s.feed([event('input.pending', {
+   inputs: [{ ref: ref!, input: { text: '防丢草稿', ref: ref! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  })])
+
+  s.press({ kind: 'alt+up' })
+  // 模拟执行器/目录先读共享库发回不含 withdrawnRefs 的 input.pending（q1 已 withdrawn 故不在 inputs 中）
+  s.feed([event('input.pending', { inputs: [] })])
+  expect(s.shell.getView().queued.map(one => one.ref)).toEqual([ref!])
+  expect(s.shell.getView().draft).toBe('')
+
+  // 随后真正的 withdrawnRefs 到达：仍完整恢复草稿
+  s.feed([event('input.pending', { inputs: [], withdrawnRefs: [ref!] })])
+  expect(s.shell.getView().queued).toEqual([])
+  expect(s.shell.getView().draft).toBe('防丢草稿')
+  expect(s.shell.getView().toast).toBeNull()
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+ }
+
+ // 2) 超 8 KiB 长消息（含尾部引用）：经真实 pendingViews() 截断后 Alt+↑ 仍保留完整本地正文与合法引用区间
+ {
+  const body = '长'.repeat(3000)
+  const fullText = `${body} @tail.ts`
+  const tailAt = body.length + 1
+  const tailRef = { kind: 'file' as const, at: tailAt, marker: '@tail.ts', source: '/repo/tail.ts' }
+
+  // 2a) 已受理截断行
+  const s1 = createStage()
+  s1.press({ kind: 'paste', text: fullText }); s1.press(enter)
+  const [ref1] = s1.shell.getView().queued.map(one => one.ref)
+  const views1 = pendingViews([{
+   ref: ref1!,
+   input: { text: fullText, ref: ref1!, refs: [tailRef] },
+   purpose: 'current',
+   at: 1,
+   state: 'pending',
+   revision: 0,
+  }])
+  expect(views1[0]?.truncated).toBe(true)
+  expect(views1[0]!.input.text.length).toBeLessThan(fullText.length)
+
+  s1.feed([event('input.pending', { inputs: views1 })])
+  s1.press({ kind: 'alt+up' })
+  s1.feed([event('input.pending', { inputs: [], withdrawnRefs: [ref1!] })])
+  expect(s1.shell.getView().draft).toBe(fullText)
+  expect(s1.shell.getView().refs).toEqual([{ kind: 'file', start: tailAt, end: tailAt + '@tail.ts'.length, marker: '@tail.ts', source: '/repo/tail.ts' }])
+  expect(s1.shell.getView().draft.slice(s1.shell.getView().refs[0]!.start, s1.shell.getView().refs[0]!.end)).toBe('@tail.ts')
+
+  // 2b) 未受理在途按下 Alt+↑ -> 收到截断 pendingViews -> withdrawnRefs 确认：同样保留完整正文
+  const s2 = createStage()
+  s2.press({ kind: 'paste', text: fullText }); s2.press(enter)
+  const [ref2] = s2.shell.getView().queued.map(one => one.ref)
+  const views2 = pendingViews([{
+   ref: ref2!,
+   input: { text: fullText, ref: ref2!, refs: [tailRef] },
+   purpose: 'current',
+   at: 1,
+   state: 'pending',
+   revision: 0,
+  }])
+  s2.press({ kind: 'alt+up' })
+  s2.feed([event('input.pending', { inputs: views2 })])
+  s2.feed([event('input.pending', { inputs: [], withdrawnRefs: [ref2!] })])
+  expect(s2.shell.getView().draft).toBe(fullText)
+  expect(s2.shell.getView().draft.slice(s2.shell.getView().refs[0]!.start, s2.shell.getView().refs[0]!.end)).toBe('@tail.ts')
+ }
+
+ // 3) 断线重连：disconnect 走 composer.restoreQueuedOnOffline 并清空 pendingRecalls，重连后不误发 withdraw 也不双份回填
+ {
+  const spy = createSpyTransport()
+  const shell = createShell(spy.transport, {
+   magicBase: '/test/.magic',
+   reopen: async () => {},
+  })
+  spy.emit(event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0 }] }, { session: 's1' }))
+  for (const ch of 'hello') shell.key({ kind: 'char', char: ch })
+  shell.key(enter)
+  const [ref] = shell.getView().queued.map(one => one.ref)
+  shell.key({ kind: 'alt+up' }) // unacked sent: false
+  expect(spy.commands.filter(c => c.type === 'input.manage' && c.action === 'withdraw')).toHaveLength(0)
+
+  // 断线：未受理排队条还回草稿并清空 pendingRecalls
+  shell.hostGone()
+  expect(shell.getView().draft).toBe('hello')
+  expect(shell.getView().queued).toEqual([])
+
+  // Ctrl+R 重连后收到服务端残留的 pending 列表与迟到 withdrawnRefs：绝不补发 withdraw，草稿不重复拼接
+  shell.key({ kind: 'ctrl+r' })
+  await Promise.resolve()
+  await Promise.resolve()
+  spy.emit(event('input.pending', {
+   inputs: [{ ref: ref!, input: { text: 'hello', ref: ref! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  }, { session: 's1' }))
+  spy.emit(event('input.pending', { inputs: [], withdrawnRefs: [ref!] }, { session: 's1' }))
+  expect(spy.commands.filter(c => c.type === 'input.manage' && c.action === 'withdraw')).toHaveLength(0)
+  expect(shell.getView().draft).toBe('hello')
+  shell.dispose()
+ }
+})
+
 test('其余 input.pending note（edit/retry/continue/consume）分级路由与旧撤回文案静默忽略', () => {
  const s = createStage()
  const settledBefore = s.shell.getView().settled.length

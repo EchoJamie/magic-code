@@ -439,7 +439,10 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
             priorPending?.input.refs !== undefined
               ? draftRefsFromWire(priorPending.input.refs)
               : (priorQueued?.refs ?? entry.refs)
-          const text = priorPending?.input.text ?? priorQueued?.text ?? entry.text
+          const text =
+            priorPending !== undefined && priorPending.truncated !== true
+              ? priorPending.input.text
+              : (priorQueued?.text ?? entry.text)
           toRestore.push({ text, ...(latestRefs === undefined || latestRefs.length === 0 ? {} : { refs: latestRefs }) })
         }
       }
@@ -454,15 +457,17 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
 
       const byRef = new Map(event.data.inputs.map((one) => [one.ref, one]))
       const truncated = (event.data.omitted ?? 0) > 0
+      const latestQueued = deps.getView().queued
       for (const [ref, entry] of [...pendingRecalls]) {
         if (!matchesScope(entry)) continue
         const row = byRef.get(ref)
         if (!entry.sent) {
           if (row?.state === 'pending') {
             const wireRefs = row.input.refs === undefined ? entry.refs : draftRefsFromWire(row.input.refs)
+            const text = row.truncated === true ? entry.text : row.input.text
             pendingRecalls.set(ref, {
               ...entry,
-              text: row.input.text,
+              text,
               ...(wireRefs === undefined || wireRefs.length === 0 ? {} : { refs: wireRefs }),
               sent: true,
               revision: row.revision,
@@ -481,7 +486,7 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
         }
         if (
           (row !== undefined && (row.state !== 'pending' || (entry.revision !== undefined && row.revision !== entry.revision))) ||
-          (row === undefined && !truncated)
+          (row === undefined && !truncated && !latestQueued.some((one) => one.ref === ref))
         ) {
           pendingRecalls.delete(ref)
         }
@@ -489,6 +494,9 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
     },
     prunePendingRecalls: (refs: readonly string[]): void => {
       for (const ref of refs) pendingRecalls.delete(ref)
+    },
+    clearPendingRecalls: (): void => {
+      pendingRecalls.clear()
     },
     clearDraftToHistory: (): boolean => {
       const view = deps.getView()
