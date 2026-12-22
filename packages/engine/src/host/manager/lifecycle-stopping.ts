@@ -25,33 +25,44 @@ export function installStopping(ctx: ManagerContext): {
 } {
   const { now, options, executors, lastRuns, environments, closingEnvironments, connections, paths, diagnosticLog, identity, hooks } = ctx
 
+  type BuiltinStoppingSink = {
+    readonly pushTask: (task: Promise<unknown>) => void
+    readonly pushError: (error: unknown) => void
+  }
   // 按单次 hooks.run 传入的 input 对象隔离内置任务接收器，避免公开 hooks.run 重入污染 shutdown()。
-  const builtinTaskSinks = new WeakMap<object, (task: Promise<unknown>) => void>()
+  const builtinTaskSinks = new WeakMap<object, BuiltinStoppingSink>()
+
+  const runBuiltinStoppingTask = (
+    input: EngineHookPointMap['onEngineStopping']['input'],
+    start: () => Promise<void> | undefined,
+  ): Promise<void> | undefined => {
+    const sink = builtinTaskSinks.get(input)
+    let raw: Promise<void> | undefined
+    try {
+      raw = start()
+    } catch (error) {
+      // 同步抛错先写入当前 shutdown 的错误集合，再重抛以保留 trace/strict 语义，避免后续扩展挂起时丢失。
+      sink?.pushError(error)
+      throw error
+    }
+    if (raw === undefined) return
+    const task = Promise.resolve(raw)
+    if (sink === undefined) return task
+    sink.pushTask(task)
+  }
 
   hooks.register('onEngineStopping', {
     id: 'engine.compactions-close',
     tier: 'builtin',
     order: -200,
-    run: ({ input }) => {
-      const task = Promise.resolve(ctx.compactions.close())
-      const sink = builtinTaskSinks.get(input)
-      if (sink === undefined) return task
-      sink(task)
-    },
+    run: ({ input }) => runBuiltinStoppingTask(input, () => ctx.compactions.close()),
   })
 
   hooks.register('onEngineStopping', {
     id: 'engine.lifecycle-shutdown',
     tier: 'builtin',
     order: -100,
-    run: ({ input }) => {
-      const raw = options.lifecycle?.shutdown()
-      if (raw === undefined) return
-      const task = Promise.resolve(raw)
-      const sink = builtinTaskSinks.get(input)
-      if (sink === undefined) return task
-      sink(task)
-    },
+    run: ({ input }) => runBuiltinStoppingTask(input, () => options.lifecycle?.shutdown()),
   })
 
   ctx.runStops = createRunStops({
@@ -133,16 +144,12 @@ export function installStopping(ctx: ManagerContext): {
       const extensionTasks: Promise<void>[] = []
       let hookError: string | undefined
       let traceFailures: string[] = []
+      const pushBuiltinError = (error: unknown): void => {
+        builtinErrors.push(error instanceof Error ? error.message : String(error))
+      }
       const registerBuiltinTask = (task: Promise<unknown>): void => {
         // 立刻挂载拒绝回调，防止其他钩子挂起或 strict 抛错期间触发未处理拒绝。
-        builtinTasks.push(
-          task.then(
-            () => undefined,
-            (error: unknown) => {
-              builtinErrors.push(error instanceof Error ? error.message : String(error))
-            },
-          ),
-        )
+        builtinTasks.push(task.then(() => undefined, pushBuiltinError))
       }
       const stopInput = {
         why,
@@ -150,16 +157,21 @@ export function installStopping(ctx: ManagerContext): {
           extensionTasks.push(Promise.resolve(task).then(() => undefined, () => undefined))
         },
       }
-      builtinTaskSinks.set(stopInput, registerBuiltinTask)
+      builtinTaskSinks.set(stopInput, { pushTask: registerBuiltinTask, pushError: pushBuiltinError })
       const hookCtxPromise = hooks.run('onEngineStopping', { input: stopInput })
       let extensionTimer: ReturnType<typeof setTimeout> | undefined
       const collectedFailures = (includeTimeout: boolean): string | undefined => {
-        const failures = [
-          ...(hookError === undefined ? [] : [hookError]),
-          ...builtinErrors,
-          ...traceFailures,
-          ...(includeTimeout ? ['协作收尾尚未确认'] : []),
-        ]
+        const seen = new Set<string>()
+        const failures: string[] = []
+        const add = (message: string): void => {
+          if (seen.has(message)) return
+          seen.add(message)
+          failures.push(message)
+        }
+        if (hookError !== undefined) add(hookError)
+        for (const msg of builtinErrors) add(msg)
+        for (const msg of traceFailures) add(msg)
+        if (includeTimeout) add('协作收尾尚未确认')
         return failures.length === 0 ? undefined : failures.join('；')
       }
       const stopCompletion = (async (): Promise<string | undefined> => {

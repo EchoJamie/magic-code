@@ -1314,4 +1314,75 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
     expect(closeOrder).toContain('settle')
     ;(ctx3.store as { close: () => void }).close = origClose3
   }))
+
+  test('非 strict 下内置 onEngineStopping 同步抛错在后续扩展 run() 挂起时仍保留且不重复上报', async () => withTempStore(async ({ dir, store }) => {
+    // 1) compactions.close() 同步抛错 + 后续扩展挂起在 run() 内
+    const diagEvents1: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = []
+    const events1: string[] = []
+    let settled1 = false
+    const hooks1 = createEngineHooks({ strict: false })
+    const { ctx: ctx1 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks1,
+      onCompactionsClose: () => { throw new Error('COMPACTIONS_SYNC_BOOM') },
+      onDiagnosticWrite: (level, event, fields) => {
+        diagEvents1.push({ level, event, fields })
+        if (event === 'manager.stopped') events1.push('diag:stopped')
+      },
+    })
+    ctx1.environments.set('e1', { close: async () => { events1.push('env:close') } } as never)
+    ctx1.connections.close = () => { events1.push('conn:close') }
+    const origClose1 = store.close.bind(store)
+    ;(ctx1.store as { close: () => void }).close = () => { events1.push('store:close') }
+    ctx1.diagnosticLog.close = async () => { events1.push('diag:close') }
+    ctx1.settle = () => { settled1 = true; events1.push('settle') }
+    installStopping(ctx1)
+    hooks1.register('onEngineStopping', {
+      id: 'hang-in-run',
+      tier: 'extension',
+      run: async () => { await new Promise<void>(() => { /* 模拟扩展 run() 永不返回 */ }) },
+    })
+    await ctx1.shutdown('sync-throw-hang-run-compactions')
+    const unconfirmed1 = diagEvents1.find(d => d.event === 'manager.shutdown.unconfirmed')
+    expect(String(unconfirmed1?.fields?.['reason'])).toBe('COMPACTIONS_SYNC_BOOM；协作收尾尚未确认')
+    expect(settled1).toBe(true)
+    expect(events1).toEqual(expect.arrayContaining(['env:close', 'conn:close', 'store:close', 'diag:close', 'settle']))
+    ;(ctx1.store as { close: () => void }).close = origClose1
+
+    // 2) lifecycle.shutdown() 同步抛错 + 后续扩展挂起在 run() 内
+    const diagEvents2: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = []
+    const hooks2 = createEngineHooks({ strict: false })
+    const { ctx: ctx2 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks2,
+      onLifecycleShutdown: () => { throw new Error('LIFECYCLE_SYNC_BOOM') },
+      onDiagnosticWrite: (level, event, fields) => diagEvents2.push({ level, event, fields }),
+    })
+    installStopping(ctx2)
+    hooks2.register('onEngineStopping', {
+      id: 'hang-in-run-2',
+      tier: 'extension',
+      run: async () => { await new Promise<void>(() => { /* 模拟扩展 run() 永不返回 */ }) },
+    })
+    await ctx2.shutdown('sync-throw-hang-run-lifecycle')
+    const unconfirmed2 = diagEvents2.find(d => d.event === 'manager.shutdown.unconfirmed')
+    expect(String(unconfirmed2?.fields?.['reason'])).toBe('LIFECYCLE_SYNC_BOOM；协作收尾尚未确认')
+
+    // 3) lifecycle.shutdown() 同步抛错 + 无挂起时错误文案去重，仅上报一次
+    const diagEvents3: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = []
+    const hooks3 = createEngineHooks({ strict: false })
+    const { ctx: ctx3 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks3,
+      onLifecycleShutdown: () => { throw new Error('LIFECYCLE_SYNC_ONCE') },
+      onDiagnosticWrite: (level, event, fields) => diagEvents3.push({ level, event, fields }),
+    })
+    installStopping(ctx3)
+    await ctx3.shutdown('sync-throw-dedup')
+    const unconfirmed3 = diagEvents3.find(d => d.event === 'manager.shutdown.unconfirmed')
+    expect(String(unconfirmed3?.fields?.['reason'])).toBe('LIFECYCLE_SYNC_ONCE')
+  }))
 })
