@@ -38,6 +38,7 @@ import {
   type EventSink,
   type EventStamper,
   type GoalStore,
+  type HookDiagnostic,
   type Materials,
   type ModelGateway,
   type ModelRegistry,
@@ -115,6 +116,7 @@ export function createAgentSession(input: {
   readonly setTitle: ((session: SessionId, title: string, at: Timestamp) => void) | undefined
   readonly goal: GoalStore | undefined
   readonly onBackgroundChanged?: ((view: BackgroundView) => void) | undefined
+  readonly onHookDiagnostic?: ((diagnostic: HookDiagnostic) => void) | undefined
   readonly model: {
     readonly create: (selection: AgentModelConfig | undefined, stamper: EventStamper) => ModelRegistry | undefined
     readonly cantrip: (stamper: EventStamper) => ReturnType<typeof bindModelChoice>
@@ -292,6 +294,7 @@ export function createAgentSession(input: {
 
   const hooks = createAgentHooks({
     onDiagnostic(diagnostic) {
+      input.onHookDiagnostic?.(diagnostic)
       if (diagnostic.level !== 'error') return
       const target = `${diagnostic.point}:${diagnostic.hookId}`.replace(/[^a-zA-Z0-9:._-]/g, '_').slice(0, 64)
       sink.emit(stamper.stamp('error', {

@@ -382,6 +382,7 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
           hooks.register('onSessionClose', {
             id: 'coding.session-close',
             tier: 'builtin',
+            once: true,
             run() {
               closed = true
             },

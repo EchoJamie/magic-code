@@ -202,6 +202,13 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       }),
       ...(options.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: options.activeWorktreeRoot }),
       ...(options.coding === undefined ? {} : { coding: options.coding }),
+      onHookDiagnostic: (diagnostic) => {
+        diagnosticLog?.write(diagnostic.level, diagnostic.code, {
+          ...(options.session === null ? {} : { session: options.session }),
+          kind: `${diagnostic.point}:${diagnostic.hookId}`.replace(/[^a-zA-Z0-9:._-]/g, '_').slice(0, 64),
+          reason: `${diagnostic.tier} · ${diagnostic.reason.replace(/[\u0000-\u001f\u007f]/g, ' ')}`.slice(0, 120),
+        })
+      },
     })
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)

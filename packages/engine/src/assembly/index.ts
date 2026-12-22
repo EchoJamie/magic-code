@@ -32,6 +32,7 @@ import {
   type ContextPolicy,
   type EventStamper,
   type FetchLike,
+  type HookDiagnostic,
   type ModelGateway,
   type ModelInfoService,
   type ModelRegistry,
@@ -102,6 +103,7 @@ export type AssembleOptions = {
 
   readonly worktreeArbitrator?: WorktreeArbitrator | undefined
   readonly activeWorktreeRoot?: string | undefined
+  readonly onHookDiagnostic?: ((diagnostic: HookDiagnostic) => void) | undefined
 }
 
 export type McpServerView = {
@@ -493,6 +495,7 @@ export function assemble(options: AssembleOptions): Assembly {
       onBackgroundChanged: (view) => {
         backgroundViews.set(session, view)
       },
+      ...(options.onHookDiagnostic === undefined ? {} : { onHookDiagnostic: options.onHookDiagnostic }),
       setTitle: options.aiTitle === true
         ? (targetSession, title, at) => {
             recordsStore.setSessionTitle(targetSession, title, at)
