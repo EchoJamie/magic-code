@@ -61,6 +61,7 @@ export {
   userImages,
 } from './view/row-helpers.ts'
 
+export type { PendingInputNotice } from './view/status-helpers.ts'
 export {
   appendEcho,
   appendOutput,

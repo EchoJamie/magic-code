@@ -277,7 +277,9 @@ export function reduce(
         queued: hydrateQueuedFromPending(view.queued, event.data.inputs),
       }
       const notice = event.data.note === undefined ? null : pendingInputNotice(event.data.note)
-      return notice === null ? nextView : { ...nextView, toast: notice }
+      if (notice === null) return nextView
+      const persisted = notice.persist === true ? appendReceipt(nextView, notice.message) : nextView
+      return { ...persisted, toast: { message: notice.message, tone: notice.tone } }
     }
     case 'input.settled': {
       const item = event.data.ref === undefined ? undefined : view.queued.find((one) => one.ref === event.data.ref)

@@ -479,17 +479,15 @@ describe('错误分档（措辞进记录区）', () => {
   })
 })
 
-describe('待消费输入回执路由（input.pending note 不污染 settled）', () => {
-  test('撤回成功与旧版撤回文案静默忽略；冲突与操作确认走 toast 且不写入 settled', () => {
+describe('待消费输入回执路由（input.pending note 分级处理）', () => {
+  test('撤回成功、空白与旧版撤回文案静默忽略；瞬时冲突走 toast 不进 settled，关键错误与副作用风险同步持久化', () => {
     const base = createView()
 
-    const clean = reduce(base, event('input.pending', { inputs: [] }))
-    expect(clean.settled).toEqual([])
-    expect(clean.toast).toBeNull()
-
-    const legacy = reduce(base, event('input.pending', { inputs: [], note: '已撤回未消费输入' }))
-    expect(legacy.settled).toEqual([])
-    expect(legacy.toast).toBeNull()
+    for (const note of [undefined, '', '   ', '\n\t', '已撤回未消费输入', ' 已撤回未消费输入 ']) {
+      const next = reduce(base, event('input.pending', { inputs: [], ...(note === undefined ? {} : { note }) }))
+      expect(next.settled).toEqual([])
+      expect(next.toast).toBeNull()
+    }
 
     const conflict = reduce(base, event('input.pending', { inputs: [], note: '输入已消费或已改变，未撤回' }))
     expect(conflict.settled).toEqual([])
@@ -502,5 +500,17 @@ describe('待消费输入回执路由（input.pending note 不污染 settled）'
     const unknown = reduce(base, event('input.pending', { inputs: [], note: '其他临时说明' }))
     expect(unknown.settled).toEqual([])
     expect(unknown.toast).toEqual({ message: '其他临时说明', tone: 'info' })
+
+    const editError = reduce(base, event('input.pending', { inputs: [], note: '未修改输入：所选笔记已不可读取；原稿保留' }))
+    expect(editError.toast).toEqual({ message: '未修改输入：所选笔记已不可读取；原稿保留', tone: 'danger' })
+    expect(editError.settled).toEqual([expect.objectContaining({ kind: 'receipt', text: '未修改输入：所选笔记已不可读取；原稿保留' })])
+
+    const unavailable = reduce(base, event('input.pending', { inputs: [], note: '当前执行者不可用，输入保留在待办' }))
+    expect(unavailable.toast).toEqual({ message: '当前执行者不可用，输入保留在待办', tone: 'danger' })
+    expect(unavailable.settled).toEqual([expect.objectContaining({ kind: 'receipt', text: '当前执行者不可用，输入保留在待办' })])
+
+    const sideEffect = reduce(base, event('input.pending', { inputs: [], note: '已重试——它可能已执行过一部分，重新送达' }))
+    expect(sideEffect.toast).toEqual({ message: '已重试——它可能已执行过一部分，重新送达', tone: 'warn' })
+    expect(sideEffect.settled).toEqual([expect.objectContaining({ kind: 'receipt', text: '已重试——它可能已执行过一部分，重新送达' })])
   })
 })

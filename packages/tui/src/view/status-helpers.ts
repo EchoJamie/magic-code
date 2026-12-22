@@ -86,6 +86,11 @@ export function hintKeepingDock(from: ShellView, next: string): string {
   return from.dock.kind === 'input' ? next : from.status.hint
 }
 
+export type PendingInputNotice = ToastState & {
+  /** 关键编辑错误、执行者不可用与可能重复副作用的警告同步落入 `view.settled`，避免 2.2s 后无痕消失。 */
+  readonly persist?: true
+}
+
 const PENDING_INPUT_OK_NOTES = new Set([
   '已保存未消费输入',
   '已重试，重新送达',
@@ -93,31 +98,43 @@ const PENDING_INPUT_OK_NOTES = new Set([
   '已重新入队——重试',
 ])
 
-const PENDING_INPUT_WARN_MARKERS = [
-  '可能已执行',
-  '可能重复',
-  '未撤回',
-  '未修改',
-  '未重试',
-  '未继续',
-  '未消费',
-  '不可用',
-  '只有失败或被拒',
-  '不在可重试状态',
-  '不在待消费状态',
-] as const
+const PENDING_INPUT_RULES: readonly {
+  readonly match: (note: string) => boolean
+  readonly tone: ToastState['tone']
+  readonly persist?: true
+}[] = [
+  { match: (note) => note.startsWith('未修改输入：') || note.includes('不可用'), tone: 'danger', persist: true },
+  { match: (note) => note.includes('可能已执行') || note.includes('可能重复'), tone: 'warn', persist: true },
+  { match: (note) => PENDING_INPUT_OK_NOTES.has(note), tone: 'ok' },
+  {
+    match: (note) =>
+      note.includes('未撤回') ||
+      note.includes('未修改') ||
+      note.includes('未重试') ||
+      note.includes('未继续') ||
+      note.includes('未消费') ||
+      note.includes('只有失败或被拒') ||
+      note.includes('不在可重试状态') ||
+      note.includes('不在待消费状态'),
+    tone: 'warn',
+  },
+]
 
 /**
- * 将 `input.pending` 携带的操作提示归类为底部瞬时 toast，避免污染会话记录区 `view.settled`。
+ * 将 `input.pending` 携带的操作提示归类为底部瞬时 toast（关键错误与副作用风险同步落入 `view.settled`）。
  * 撤回成功已由队列栏清空与草稿回填反馈，旧引擎若仍下发该文案则直接忽略。
  */
-export function pendingInputNotice(note: string): ToastState | null {
-  if (note === '' || note === '已撤回未消费输入') return null
-  if (PENDING_INPUT_OK_NOTES.has(note)) return { message: note, tone: 'ok' }
-  if (PENDING_INPUT_WARN_MARKERS.some((marker) => note.includes(marker))) {
-    return { message: note, tone: 'warn' }
+export function pendingInputNotice(note: string): PendingInputNotice | null {
+  const trimmed = note.trim()
+  if (trimmed === '' || trimmed === '已撤回未消费输入') return null
+  for (const rule of PENDING_INPUT_RULES) {
+    if (rule.match(trimmed)) {
+      return rule.persist === true
+        ? { message: trimmed, tone: rule.tone, persist: true }
+        : { message: trimmed, tone: rule.tone }
+    }
   }
-  return { message: note, tone: 'info' }
+  return { message: trimmed, tone: 'info' }
 }
 
 /** 停止阶段回执文案；过程态与正常终态不落记录区。 */

@@ -1,15 +1,19 @@
-/** 输入管理命令（commands-input）：撤回成功不附带冗余 note，冲突与编辑回执语义准确。 */
+/** 输入管理命令（commands-input）：覆盖 withdraw / edit / retry / continue / consume 全分支回执语义。 */
 import { expect, test } from 'bun:test'
 import { makeFauxRecords } from '@magic/faux'
-import type { ClientToManager, KernelEvent } from '@magic/protocol'
+import type { ClientToManager, Command, KernelEvent } from '@magic/protocol'
 import type { Link, Wire } from '../../src/index.ts'
 import type { ClientConn } from '../../src/host/connections.ts'
+import type { Executor } from '../../src/host/executor-control.ts'
 import { installInputCommands } from '../../src/host/manager/commands-input.ts'
 import type { ManagerContext } from '../../src/host/manager/context.ts'
 
-function makeHarness() {
+function makeHarness(options: { readonly spawnAvailable?: boolean } = {}) {
   const records = makeFauxRecords()
   const sent: Wire[] = []
+  const delivered: Command[] = []
+  const bound: ClientConn[] = []
+  const fakeExecutor = { executionId: 'exec-1' } as unknown as Executor
   const link: Link<ClientToManager> = {
     send: (message) => {
       sent.push(message)
@@ -33,12 +37,21 @@ function makeHarness() {
     now: () => 100,
     store: {
       serviceFor: () => records,
+      hasSession: () => false,
+      listSessions: async () => [],
       collaboration: {
         collabForSession: () => undefined,
         listMembers: () => [],
       },
       blobs: records.blobs,
     },
+    liveOf: () => undefined,
+    spawn: () => (options.spawnAvailable === false ? undefined : fakeExecutor),
+    connections: {
+      bind: (c: ClientConn) => { bound.push(c) },
+    },
+    collaborationInputs: new Map(),
+    deliver: (_executor: Executor, command: Command) => { delivered.push(command) },
   } as unknown as ManagerContext
   const { handleInputManage } = installInputCommands(ctx)
   const pendingEvents = (): readonly Extract<KernelEvent, { readonly kind: 'input.pending' }>[] =>
@@ -47,7 +60,7 @@ function makeHarness() {
         ? [wire.event as Extract<KernelEvent, { readonly kind: 'input.pending' }>]
         : [],
     )
-  return { records, conn, handleInputManage, pendingEvents }
+  return { records, conn, handleInputManage, pendingEvents, delivered, bound }
 }
 
 test('withdraw 成功将账本迁至 withdrawn 且不发送冗余 note；单条与多条均如此', async () => {
@@ -81,7 +94,7 @@ test('withdraw 竞态冲突（已消费或 revision 变化）仍发送冲突提�
   expect(conflict.data.note).toBe('输入已消费或已改变，未撤回')
 })
 
-test('edit 成功与冲突仍保留对应 note 供前端以 toast 呈现', async () => {
+test('edit 覆盖成功、版本冲突、跨会话笔记校验与图片物化失败 catch 路径', async () => {
   const { records, conn, handleInputManage, pendingEvents } = makeHarness()
   records.inputs.accept({ text: '原文', ref: 'q1' }, 1)
 
@@ -103,4 +116,105 @@ test('edit 成功与冲突仍保留对应 note 供前端以 toast 呈现', async
     input: { text: '过期修改' },
   })
   expect(pendingEvents().at(-1)?.data.note).toBe('输入已消费或已改变，未修改')
+
+  // 跨会话 note 引用校验失败 -> catch 产出 `未修改输入：...`
+  await handleInputManage(conn, {
+    type: 'input.manage',
+    action: 'edit',
+    ref: 'q1',
+    revision: 1,
+    input: {
+      text: '引用错会话笔记',
+      refs: [{ kind: 'note', at: 0, marker: '@note', source: 'MEMORY.md', session: 'other-session' }],
+    },
+  })
+  expect(pendingEvents().at(-1)?.data.note).toBe('未修改输入：纠正对象与发送目标不一致')
+
+  // 非法图片数据物化失败 -> catch 产出 `未修改输入：...`
+  await handleInputManage(conn, {
+    type: 'input.manage',
+    action: 'edit',
+    ref: 'q1',
+    revision: 1,
+    input: {
+      text: 'Image#1',
+      refs: [{
+        kind: 'image',
+        at: 0,
+        marker: 'Image#1',
+        name: 'bad.png',
+        mime: 'image/png',
+        source: '/tmp/bad.png',
+        label: 'bad.png',
+        data: Buffer.from('not-a-valid-image').toString('base64'),
+      }],
+    },
+  })
+  expect(pendingEvents().at(-1)?.data.note).toStartWith('未修改输入：')
+})
+
+test('retry 覆盖 executing 副作用警告、pending 失败、rejected、非法状态、版本冲突与执行者不可用', async () => {
+  const { records, conn, handleInputManage, pendingEvents, delivered } = makeHarness()
+
+  // 1) failedFrom === 'executing'
+  records.inputs.accept({ text: 'exec-fail', ref: 'r-exec' }, 1)
+  records.inputs.dequeue('r-exec', 0)
+  records.inputs.fail('r-exec', '意外退出')
+  const execRow = records.inputs.get('r-exec')!
+  await handleInputManage(conn, { type: 'input.manage', action: 'retry', ref: 'r-exec', revision: execRow.revision })
+  expect(pendingEvents().at(-1)?.data.note).toBe('已重试——它可能已执行过一部分，重新送达')
+  expect(delivered.at(-1)).toMatchObject({ type: 'input.manage', action: 'consume', ref: 'r-exec' })
+
+  // 2) failedFrom === 'pending'
+  records.inputs.accept({ text: 'pend-fail', ref: 'r-pend' }, 2)
+  records.inputs.fail('r-pend', '前置失败')
+  const pendRow = records.inputs.get('r-pend')!
+  await handleInputManage(conn, { type: 'input.manage', action: 'retry', ref: 'r-pend', revision: pendRow.revision })
+  expect(pendingEvents().at(-1)?.data.note).toBe('已重试，重新送达')
+
+  // 3) rejected
+  records.inputs.reject({ text: 'rej-item', ref: 'r-rej' }, '待办已满', 3, 'capacity')
+  const rejRow = records.inputs.get('r-rej')!
+  await handleInputManage(conn, { type: 'input.manage', action: 'retry', ref: 'r-rej', revision: rejRow.revision })
+  expect(pendingEvents().at(-1)?.data.note).toBe('已重新受理，重新送达')
+
+  // 4) pending 状态不可 retry
+  records.inputs.accept({ text: 'still-pending', ref: 'r-wait' }, 4)
+  await handleInputManage(conn, { type: 'input.manage', action: 'retry', ref: 'r-wait', revision: 0 })
+  expect(pendingEvents().at(-1)?.data.note).toBe('只有失败或被拒的输入才能重试——待办里的直接点「立即消费」')
+
+  // 5) revision 过期
+  await handleInputManage(conn, { type: 'input.manage', action: 'retry', ref: 'r-wait', revision: 99 })
+  expect(pendingEvents().at(-1)?.data.note).toBe('输入已消费或已改变，未重试')
+
+  // 6) 执行者不可用
+  const noExec = makeHarness({ spawnAvailable: false })
+  noExec.records.inputs.reject({ text: 'no-exec', ref: 'r-none' }, '待办已满', 5, 'capacity')
+  await noExec.handleInputManage(noExec.conn, { type: 'input.manage', action: 'retry', ref: 'r-none', revision: 0 })
+  expect(noExec.pendingEvents().at(-1)?.data.note).toBe('当前执行者不可用，输入保留在待办')
+  expect(noExec.delivered).toEqual([])
+})
+
+test('continue 与 consume 覆盖正常送达（无 note）、状态冲突与执行者不可用', async () => {
+  const { records, conn, handleInputManage, pendingEvents, delivered } = makeHarness()
+  records.inputs.accept({ text: 'c1', ref: 'c1' }, 1)
+
+  await handleInputManage(conn, { type: 'input.manage', action: 'continue', ref: 'c1', revision: 0 })
+  expect(pendingEvents().at(-1)?.data.note).toBeUndefined()
+  expect(delivered.at(-1)).toMatchObject({ type: 'input.manage', action: 'consume', ref: 'c1', revision: 0 })
+
+  await handleInputManage(conn, { type: 'input.manage', action: 'consume', ref: 'c1', revision: 0 })
+  expect(pendingEvents().at(-1)?.data.note).toBeUndefined()
+  expect(delivered).toHaveLength(2)
+
+  // 版本过期
+  await handleInputManage(conn, { type: 'input.manage', action: 'continue', ref: 'c1', revision: 9 })
+  expect(pendingEvents().at(-1)?.data.note).toBe('输入已消费或已改变，未继续')
+
+  // 执行者不可用
+  const noExec = makeHarness({ spawnAvailable: false })
+  noExec.records.inputs.accept({ text: 'c2', ref: 'c2' }, 2)
+  await noExec.handleInputManage(noExec.conn, { type: 'input.manage', action: 'consume', ref: 'c2', revision: 0 })
+  expect(noExec.pendingEvents().at(-1)?.data.note).toBe('当前执行者不可用，输入保留在待办')
+  expect(noExec.delivered).toEqual([])
 })

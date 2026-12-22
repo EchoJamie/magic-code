@@ -1,7 +1,11 @@
 import { expect, test } from 'bun:test'
 import { makeFauxRecords } from '@magic/faux'
 import { pendingViews } from '@magic/protocol'
+import { chromeHeightOf, dockHeightOf } from '../src/components/app.ts'
+import { createEventRouter } from '../src/controllers/event-router.ts'
+import { createView, openPicker, type ShellView } from '../src/view.ts'
 import { createStage } from './screen.ts'
+import { withFakeTimers } from './timers.ts'
 import { event } from './events.ts'
 import { parseScreenKeys } from '../src/screen.ts'
 import { rowLines } from '../src/components/log.ts'
@@ -182,7 +186,7 @@ test('option+上箭头整组撤回：单条与多条合并回输入框，账本�
  }
 })
 
-test('撤回竞态冲突与其余 input.pending note 走底部 toast，不写入 view.settled', () => {
+test('撤回竞态冲突、多条部分失败与其余 input.pending note 分级路由', () => {
  const s = createStage()
  const settledBefore = s.shell.getView().settled.length
  s.type('第一条'); s.press(enter)
@@ -192,7 +196,7 @@ test('撤回竞态冲突与其余 input.pending note 走底部 toast，不写入
   inputs: refs.map((ref, index) => ({ ref, input: { text: `第${['一', '二'][index]}条`, ref }, purpose: 'current' as const, at: index + 1, state: 'pending' as const, revision: 0 })),
  })])
 
- // 模拟撤回竞态：第一条已被消费（冲突 note），第二条撤回成功（无 note），冲突 toast 应保留且 settled 零写入
+ // 1) [conflict, ok]：第一条冲突、第二条成功（无 note），冲突 toast 保留且 settled 零写入
  s.press({ kind: 'alt+up' })
  s.feed([
   event('input.pending', { inputs: [], note: '输入已消费或已改变，未撤回' }),
@@ -201,28 +205,211 @@ test('撤回竞态冲突与其余 input.pending note 走底部 toast，不写入
  expect(s.shell.getView().toast).toEqual({ message: '输入已消费或已改变，未撤回', tone: 'warn' })
  expect(s.shell.getView().settled).toHaveLength(settledBefore)
 
- // 全量审计到的 input.pending note 均路由至底部 toast，不污染 view.settled
- const cases: readonly { readonly note: string; readonly tone: 'ok' | 'warn' | 'info' }[] = [
+ // 2) [ok, conflict] 反向顺序：冲突 toast 呈现且 settled 零写入
+ s.feed([
+  event('input.pending', { inputs: [] }),
+  event('input.pending', { inputs: [], note: '输入已消费或已改变，未撤回' }),
+ ])
+ expect(s.shell.getView().toast).toEqual({ message: '输入已消费或已改变，未撤回', tone: 'warn' })
+ expect(s.shell.getView().settled).toHaveLength(settledBefore)
+
+ // 3) 旧引擎部分失败 [conflict, '已撤回未消费输入']：后者忽略，不覆盖前者冲突 toast 且不写 settled
+ s.feed([
+  event('input.pending', { inputs: [], note: '输入已消费或已改变，未撤回' }),
+  event('input.pending', { inputs: [], note: '已撤回未消费输入' }),
+ ])
+ expect(s.shell.getView().toast).toEqual({ message: '输入已消费或已改变，未撤回', tone: 'warn' })
+ expect(s.shell.getView().settled).toHaveLength(settledBefore)
+
+ // 4) 空白 note 与旧文案静默忽略（不改 toast 也不写 settled）
+ s.feed([event('input.pending', { inputs: [], note: '   \t\n ' })])
+ expect(s.shell.getView().toast).toEqual({ message: '输入已消费或已改变，未撤回', tone: 'warn' })
+ expect(s.shell.getView().settled).toHaveLength(settledBefore)
+
+ // 5) 瞬时确认与状态冲突：仅底部 toast，不写入 view.settled
+ const transientCases: readonly { readonly note: string; readonly tone: 'ok' | 'warn' | 'info' }[] = [
   { note: '已保存未消费输入', tone: 'ok' },
   { note: '输入已消费或已改变，未修改', tone: 'warn' },
-  { note: '未修改输入：所选笔记已不可读取；原稿保留', tone: 'warn' },
   { note: '已重试，重新送达', tone: 'ok' },
   { note: '已重新受理，重新送达', tone: 'ok' },
   { note: '已重新入队——重试', tone: 'ok' },
-  { note: '已重试——它可能已执行过一部分，重新送达', tone: 'warn' },
-  { note: '已重新入队——重新执行（可能重复副作用；先前那一轮跑到哪一步无从判定，先核对再继续）', tone: 'warn' },
   { note: '输入已消费或已改变，未重试', tone: 'warn' },
   { note: '只有失败或被拒的输入才能重试——待办里的直接点「立即消费」', tone: 'warn' },
   { note: '输入不在可重试状态（只从失败/被拒起）或已改变，未重试', tone: 'warn' },
   { note: '输入已消费或已改变，未继续', tone: 'warn' },
   { note: '输入不在待消费状态（立即消费只对未开始的输入），未消费', tone: 'warn' },
-  { note: '当前执行者不可用，输入保留在待办', tone: 'warn' },
+  { note: '其他临时提示', tone: 'info' },
  ]
- for (const item of cases) {
+ for (const item of transientCases) {
   s.feed([event('input.pending', { inputs: [], note: item.note })])
   expect(s.shell.getView().toast).toEqual({ message: item.note, tone: item.tone })
   expect(s.shell.getView().settled).toHaveLength(settledBefore)
  }
+
+ // 6) 关键编辑错误、执行者不可用与可能重复副作用警告：弹 toast 同时持久化到 view.settled
+ const persistedCases: readonly { readonly note: string; readonly tone: 'danger' | 'warn' }[] = [
+  { note: '未修改输入：所选笔记已不可读取；原稿保留', tone: 'danger' },
+  { note: '当前执行者不可用，输入保留在待办', tone: 'danger' },
+  { note: '已重试——它可能已执行过一部分，重新送达', tone: 'warn' },
+  { note: '已重新入队——重新执行（可能重复副作用；先前那一轮跑到哪一步无从判定，先核对再继续）', tone: 'warn' },
+ ]
+ let expectedSettled = settledBefore
+ for (const item of persistedCases) {
+  s.feed([event('input.pending', { inputs: [], note: item.note })])
+  expectedSettled += 1
+  expect(s.shell.getView().toast).toEqual({ message: item.note, tone: item.tone })
+  expect(s.shell.getView().settled).toHaveLength(expectedSettled)
+  expect(s.shell.getView().settled.at(-1)).toMatchObject({ kind: 'receipt', text: item.note })
+ }
+})
+
+test('input.pending 瞬时 toast 在 createShell 中于 2200ms 后自动消隐，settled 保持干净', async () => {
+ await withFakeTimers(async (clock) => {
+  const s = createStage()
+  const settledBefore = s.shell.getView().settled.length
+  s.feed([event('input.pending', { inputs: [], note: '输入已消费或已改变，未撤回' })])
+  expect(s.shell.getView().toast).toEqual({ message: '输入已消费或已改变，未撤回', tone: 'warn' })
+  await clock.advance(2100)
+  expect(s.shell.getView().toast).toEqual({ message: '输入已消费或已改变，未撤回', tone: 'warn' })
+  await clock.advance(200)
+  expect(s.shell.getView().toast).toBeNull()
+  expect(s.shell.getView().settled).toHaveLength(settledBefore)
+  s.shell.dispose()
+ })
+})
+
+test('流式满屏期间撤回冲突与折行长 toast 不挤掉草稿与活动栏，高度预算与实际渲染一致', async () => {
+ // 1) 多条单行 live 行（18 条工具行占满 80x24 视口）+ 单行冲突 toast：召回草稿、活动栏与 toast 同时可见
+ {
+  const s = createStage()
+  s.feed([
+   event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0 }] }, { session: 's1' }),
+   event('turn.start', {}, { session: 's1' }),
+   ...Array.from({ length: 18 }, (_, i) =>
+    event('tool.call', { name: 'exec', args: { command: `cmd_${i + 1}` } }, { id: i + 1, session: 's1' }),
+   ),
+  ])
+  s.type('RECALLED_DRAFT_TOKEN'); s.press(enter)
+  const [ref] = s.shell.getView().queued.map(one => one.ref)
+  s.feed([event('input.pending', {
+   inputs: [{ ref: ref!, input: { text: 'RECALLED_DRAFT_TOKEN', ref: ref! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  }, { session: 's1' })])
+  s.press({ kind: 'alt+up' })
+
+  s.feed([event('input.pending', { inputs: [], note: '输入已消费或已改变，未撤回' }, { session: 's1' })])
+  const conflictScreen = await s.screen({ columns: 80, rows: 24 })
+  expect(conflictScreen.has('输入已消费或已改变，未撤回')).toBe(true)
+  expect(conflictScreen.has('RECALLED_DRAFT_TOKEN')).toBe(true)
+  expect(conflictScreen.has('Running 18 tools…')).toBe(true)
+ }
+
+ // 2) 单个长流式正文（20 行 model.delta）+ 窄宽多行折行长 toast（56x24）：召回草稿、活动栏与折行 toast 均不被挤出视口
+ {
+  const s = createStage()
+  s.feed([
+   event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0 }] }, { session: 's1' }),
+   event('turn.start', {}, { session: 's1' }),
+   event('model.delta', { channel: 'text', text: Array.from({ length: 20 }, (_, i) => `STREAM_LINE_${i + 1}`).join('\n') }, { id: 10, session: 's1' }),
+  ])
+  s.type('RECALLED_DRAFT_TOKEN'); s.press(enter)
+  const [ref] = s.shell.getView().queued.map(one => one.ref)
+  s.feed([event('input.pending', {
+   inputs: [{ ref: ref!, input: { text: 'RECALLED_DRAFT_TOKEN', ref: ref! }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  }, { session: 's1' })])
+  s.press({ kind: 'alt+up' })
+
+  const longWarn = '已重新入队——重新执行（可能重复副作用；先前那一轮跑到哪一步无从判定，先核对再继续）'
+  s.feed([event('input.pending', { inputs: [], note: longWarn }, { session: 's1' })])
+  expect(chromeHeightOf(s.shell.getView(), 56)).toBeGreaterThan(4)
+  const wrappedScreen = await s.screen({ columns: 56, rows: 24 })
+  expect(wrappedScreen.has('已重新入队——重新执行')).toBe(true)
+  expect(wrappedScreen.has('先核对再继续')).toBe(true)
+  expect(wrappedScreen.has('RECALLED_DRAFT_TOKEN')).toBe(true)
+  expect(wrappedScreen.has('Thinking…')).toBe(true)
+ }
+
+ // 3) dockHeightOf 不计入 flash，chromeHeightOf 对 toast + flash / exitArmed 不重复计高
+ const baseView = createView()
+ expect(dockHeightOf({ ...baseView, flash: '正在保存…' }, 80, 24)).toBe(dockHeightOf(baseView, 80, 24))
+ expect(chromeHeightOf({ ...baseView, flash: '正在保存…', toast: { message: '输入已消费或已改变，未撤回', tone: 'warn' }, exitArmed: true }, 80))
+  .toBe(chromeHeightOf({ ...baseView, toast: { message: '输入已消费或已改变，未撤回', tone: 'warn' } }, 80))
+})
+
+test('input.pending 跨会话事件过滤与 input-pending 浮层打开时刷新列表并展示 toast', () => {
+ // 1) 跨会话过滤：活跃会话 s1 收到 s2 的 input.pending 时完全忽略
+ const s = createStage()
+ s.feed([event('session.state', { active: 's1', sessions: [{ archived: false, id: 's1', at: 0 }] })])
+ const settledBefore = s.shell.getView().settled.length
+ s.feed([event('input.pending', {
+  inputs: [{ ref: 'other-ref', input: { text: '他会话输入', ref: 'other-ref' }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
+  note: '输入已消费或已改变，未撤回',
+ }, { session: 's2' })])
+ expect(s.shell.getView().pendingInputs).toEqual([])
+ expect(s.shell.getView().toast).toBeNull()
+ expect(s.shell.getView().settled).toHaveLength(settledBefore)
+
+ // 2) input-pending 浮层打开时：收到 input.pending 立即刷新列表并路由 toast / persist
+ let view: ShellView = openPicker(
+  { ...createView(), sessionId: 's1' },
+  { source: 'input-pending', title: '输入受理记录', selected: 0, rows: [], hint: 'Enter 查看详情 · Esc 返回' },
+ )
+ const toasts: { message: string; tone?: string }[] = []
+ let refreshed = 0
+ const router = createEventRouter({
+  isDisposed: () => false,
+  isConnected: () => true,
+  isReopening: () => false,
+  getView: () => view,
+  commit: (next) => { view = next },
+  showToast: (message, tone) => {
+   toasts.push({ message, tone })
+   view = { ...view, toast: { message, tone: tone ?? 'ok' } }
+  },
+  noteResult: (from) => from,
+  accumulateHistory: () => {},
+  memory: { receive: () => false } as never,
+  directory: {} as never,
+  models: {} as never,
+  configCtl: {} as never,
+  workPanel: {} as never,
+  pathsSkills: {} as never,
+  sessionActions: {} as never,
+  taskExit: {} as never,
+  composer: { isLastSubmitLocal: () => false } as never,
+  submission: { matchBatchReply: () => {} } as never,
+  media: {} as never,
+  overlay: { getWaiting: () => null, getTurn: () => null } as never,
+  overlayPickers: {
+   openPendingInputs: () => {
+    refreshed += 1
+    view = openPicker(view, {
+     source: 'input-pending',
+     title: '输入受理记录',
+     selected: 0,
+     rows: view.pendingInputs.map(one => ({ label: one.input.text, meta: one.state, value: one.ref, current: false })),
+     hint: 'Enter 查看详情 · Esc 返回',
+    })
+   },
+  } as never,
+  targetSync: { advanceStartup: () => {} } as never,
+ })
+
+ router(event('input.pending', {
+  inputs: [{ ref: 'p1', input: { text: '已改正文', ref: 'p1' }, purpose: 'current', at: 1, state: 'pending', revision: 1 }],
+  note: '已保存未消费输入',
+ }, { session: 's1' }))
+ expect(refreshed).toBe(1)
+ expect(view.dock.kind === 'picker' && view.dock.picker.rows.map(r => r.label)).toEqual(['已改正文'])
+ expect(toasts).toEqual([{ message: '已保存未消费输入', tone: 'ok' }])
+ expect(view.settled).toEqual([])
+
+ router(event('input.pending', {
+  inputs: [{ ref: 'p1', input: { text: '已改正文', ref: 'p1' }, purpose: 'current', at: 1, state: 'pending', revision: 1 }],
+  note: '未修改输入：所选笔记已不可读取；原稿保留',
+ }, { session: 's1' }))
+ expect(refreshed).toBe(2)
+ expect(toasts.at(-1)).toEqual({ message: '未修改输入：所选笔记已不可读取；原稿保留', tone: 'danger' })
+ expect(view.settled).toEqual([expect.objectContaining({ kind: 'receipt', text: '未修改输入：所选笔记已不可读取；原稿保留' })])
 })
 
 test('延迟受理与拒绝如实还稿，已受理也保留配对身份且不盖后来编辑',async()=>{

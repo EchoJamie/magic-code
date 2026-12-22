@@ -177,7 +177,10 @@ export function createEventRouter(deps: EventRouterDeps) {
       deps.commit({ ...view, pendingInputs: event.data.inputs, queued })
       if (isOverlayRoute(deps.getView().dock, 'input-pending')) deps.overlayPickers.openPendingInputs()
       const notice = event.data.note === undefined ? null : pendingInputNotice(event.data.note)
-      if (notice !== null) deps.showToast(notice.message, notice.tone)
+      if (notice !== null) {
+        if (notice.persist === true) deps.commit(appendReceipt(deps.getView(), notice.message))
+        deps.showToast(notice.message, notice.tone)
+      }
       return
     }
     if (event.kind === 'background.state') {
