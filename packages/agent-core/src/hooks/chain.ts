@@ -59,8 +59,19 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 }
 
 function errorMessageOf(error: unknown): string {
-  if (error instanceof Error) return error.message || error.name
-  return typeof error === 'string' ? error : String(error)
+  if (error instanceof Error) {
+    try {
+      return error.message || error.name || 'Error'
+    } catch {
+      return 'Error'
+    }
+  }
+  if (typeof error === 'string') return error
+  try {
+    return String(error)
+  } catch {
+    return Object.prototype.toString.call(error)
+  }
 }
 
 export function isPlainObject(value: unknown): value is Record<string, unknown> {

@@ -1447,10 +1447,9 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
       strict: false,
       onCompactionsClose: () => Promise.reject(Object.create(null)),
     })).toBe('[object Object]')
-    const syncNullProtoReason = await runCase({
+    expect(await runCase({
       strict: false,
       onCompactionsClose: () => { throw Object.create(null) },
-    })
-    expect(syncNullProtoReason).toContain('[object Object]')
+    })).toBe('[object Object]')
   }))
 })

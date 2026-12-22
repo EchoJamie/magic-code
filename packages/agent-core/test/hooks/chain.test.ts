@@ -1356,4 +1356,47 @@ describe('Agent 9 个钩子点与字段校验', () => {
     expect(Object.isFrozen(nullProtoClone['__proto__'])).toBe(true)
     expect(Object.isFrozen(nullProtoClone)).toBe(true)
   })
+
+  it('异步与同步链抛出 null 原型对象时安全格式化为 [object Object]，不抛 TypeError', async () => {
+    const diagnostics: HookDiagnostic[] = []
+    const registry = createHookRegistry({
+      strict: false,
+      onDiagnostic: (d) => diagnostics.push(d),
+    })
+    registry.register('null-proto-async', {
+      id: 'ext-null-async',
+      tier: 'extension',
+      run: () => {
+        throw Object.create(null)
+      },
+    })
+    const asyncCtx = await runHookChain(
+      registry,
+      { name: 'null-proto-async', allowStop: false, allowResult: false },
+      { input: undefined },
+    )
+    expect(asyncCtx.trace).toMatchObject([
+      { hookId: 'ext-null-async', outcome: 'skipped-error', reason: '[object Object]' },
+    ])
+
+    registry.register('null-proto-sync', {
+      id: 'ext-null-sync',
+      tier: 'extension',
+      run: () => {
+        throw Object.create(null)
+      },
+    })
+    const syncCtx = runHookChainSync(
+      registry,
+      { name: 'null-proto-sync', allowStop: false, allowResult: false },
+      { input: undefined },
+    )
+    expect(syncCtx.trace).toMatchObject([
+      { hookId: 'ext-null-sync', outcome: 'skipped-error', reason: '[object Object]' },
+    ])
+    expect(diagnostics.map((d) => [d.hookId, d.reason])).toEqual([
+      ['ext-null-async', '[object Object]'],
+      ['ext-null-sync', '[object Object]'],
+    ])
+  })
 })
