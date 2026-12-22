@@ -360,6 +360,36 @@ describe('controllers/composer-controller lifecycle', () => {
     )
     expect(sent).toEqual([])
 
+    // 远端离线时即使队列仅含 ack:true 项（无 unacked 项），restoreQueuedOnOffline 亦须清空已发 pendingRecalls，
+    // 确保远端重连恢复在线后再次 Alt+Up 能正常重发 withdraw，不会永久死锁
+    const ackedView: ShellView = {
+      ...createView(),
+      sessionId: 's-remote',
+      queued: [{ ref: 'ack-1', text: 'remote-acked', ack: true }],
+      pendingInputs: [
+        { ref: 'ack-1', input: { text: 'remote-acked', ref: 'ack-1' }, purpose: 'current', at: 1, state: 'pending', revision: 0 },
+      ],
+    }
+    controller.draft(ackedView)
+    controller.recallQueued()
+    expect(sent.filter((c) => c.type === 'input.manage' && c.action === 'withdraw' && c.ref === 'ack-1')).toHaveLength(1)
+    const offlineAcked = controller.restoreQueuedOnOffline(getView())
+    expect(offlineAcked.restoredAny).toBe(false)
+    // 重连后服务端仍报 ack-1(pending, rev:0)，再次按 Alt+Up 应成功重发 withdraw
+    controller.reconcilePendingInputs(
+      {
+        id: 3,
+        at: 3,
+        turn: null,
+        session: 's-remote',
+        kind: 'input.pending',
+        data: { inputs: ackedView.pendingInputs },
+      },
+      getView(),
+    )
+    controller.recallQueued()
+    expect(sent.filter((c) => c.type === 'input.manage' && c.action === 'withdraw' && c.ref === 'ack-1')).toHaveLength(2)
+
     // 目标切换清空 pendingRecalls：切目标前登记的撤回在切目标后不再回填草稿
     controller.draft({
       ...createView(),
@@ -367,8 +397,9 @@ describe('controllers/composer-controller lifecycle', () => {
       queued: [{ ref: 'p1', text: 'target-old' }],
       pendingInputs: [{ ref: 'p1', input: { text: 'target-old', ref: 'p1' }, purpose: 'current', at: 1, state: 'pending', revision: 0 }],
     })
+    const beforeTargetRecall = sent.length
     controller.recallQueued()
-    expect(sent).toHaveLength(1)
+    expect(sent).toHaveLength(beforeTargetRecall + 1)
     controller.resetForTargetSwitch()
     controller.draft({ ...createView(), sessionId: 's2' })
     controller.reconcilePendingInputs(

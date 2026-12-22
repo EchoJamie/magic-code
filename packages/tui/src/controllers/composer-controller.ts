@@ -399,9 +399,9 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
       if (held?.local !== true) settleDraft(held?.ref, true)
     },
     restoreQueuedOnOffline: (nextView: ShellView): { readonly view: ShellView; readonly restoredAny: boolean } => {
+      pendingRecalls.clear()
       const restored = restoreUnackedQueued(nextView)
       if (restored.unacked.length === 0) return { view: nextView, restoredAny: false }
-      for (const one of restored.unacked) pendingRecalls.delete(one.ref)
       if (lastSubmit !== null && restored.unacked.some((one) => one.ref === lastSubmit!.ref)) {
         lastSubmit = null
       }
