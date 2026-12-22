@@ -190,3 +190,39 @@ test('manageInput 撤回成功不附带冗余 note，冲突时保留失败提示
   const conflictEvent = stage.sink.byKind('input.pending').at(-1)
   expect(conflictEvent?.data.note).toBe('输入已消费或已改变，未撤回')
 })
+
+test('manageInput retry 按重试前 failedFrom 分档文案：执行中失败必须带副作用风险提示', async () => {
+  const stage = makeStage({ turns: [{ text: 'done-1' }, { text: 'done-2' }, { text: 'done-3' }] })
+  const service = open(stage)
+
+  // 1) 执行中失败（pending -> executing -> failed，failedFrom === 'executing'）
+  stage.records.inputs.accept({ text: 'executing-fail', ref: 'r-exec' }, 1)
+  expect(stage.records.inputs.dequeue('r-exec', 0)).toBe(true)
+  stage.records.inputs.fail('r-exec', '进程异常中止')
+  const execRow = stage.records.inputs.get('r-exec')!
+  expect(execRow.state).toBe('failed')
+  expect(execRow.failedFrom).toBe('executing')
+  service.manage({ type: 'input.manage', action: 'retry', ref: 'r-exec', revision: execRow.revision })
+  const execRetryEvent = stage.sink.byKind('input.pending').find(
+    ev => ev.data.note === '已重新入队——重新执行（可能重复副作用；先前那一轮跑到哪一步无从判定，先核对再继续）',
+  )
+  expect(execRetryEvent).toBeDefined()
+  await waitUntilIdle(stage.sink)
+
+  // 2) 执行前失败（pending -> failed，failedFrom === 'pending'）
+  stage.records.inputs.accept({ text: 'pending-fail', ref: 'r-pend' }, 2)
+  stage.records.inputs.fail('r-pend', '前置检查失败')
+  const pendRow = stage.records.inputs.get('r-pend')!
+  expect(pendRow.failedFrom).toBe('pending')
+  service.manage({ type: 'input.manage', action: 'retry', ref: 'r-pend', revision: pendRow.revision })
+  const pendRetryEvent = stage.sink.byKind('input.pending').filter(ev => ev.data.note === '已重新入队——重试')
+  expect(pendRetryEvent.length).toBeGreaterThanOrEqual(1)
+  await waitUntilIdle(stage.sink)
+
+  // 3) 被拒输入重试（rejected -> pending）
+  stage.records.inputs.reject({ text: 'rejected-item', ref: 'r-rej' }, '待办已满', 3, 'capacity')
+  const rejRow = stage.records.inputs.get('r-rej')!
+  service.manage({ type: 'input.manage', action: 'retry', ref: 'r-rej', revision: rejRow.revision })
+  expect(stage.sink.byKind('input.pending').filter(ev => ev.data.note === '已重新入队——重试').length).toBeGreaterThanOrEqual(2)
+  await waitUntilIdle(stage.sink)
+})

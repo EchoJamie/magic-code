@@ -94,7 +94,7 @@ export function manageInput(bundle: QueueBundle, command: InputManage): void {
       const fresh = inputs.get(command.ref)!
       bundle.pending.push({ input: fresh.input, shared: false })
       bundle.startDrainIfIdle()
-      note = retryNoteOf(fresh)
+      note = retryNoteOf(row)
     } else note = '输入不在可重试状态（只从失败/被拒起）或已改变，未重试'
   }
   if (command.action === 'consume' || command.action === 'continue') {
