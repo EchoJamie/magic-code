@@ -12,7 +12,8 @@ import { softwareSource } from './runtime-launch.ts'
 import { writeEngineState } from './engine-state.ts'
 
 const PARENT_POLL_MS = 250
-const PARENT_IDENTITY_CHECK_EVERY = 8
+const PARENT_IDENTITY_CHECK_EVERY = 4
+const MAX_CONSECUTIVE_INDETERMINATE = 3
 const PPID_POLL_MS = 500
 const PARENT_EXIT_HARD_TIMEOUT_MS = 25_000
 
@@ -23,6 +24,41 @@ function pidExists(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EPERM'
   }
+}
+
+type ParentProbe =
+  | { readonly kind: 'alive'; readonly startedAt: number }
+  | { readonly kind: 'dead' }
+  | { readonly kind: 'indeterminate' }
+
+async function probeParent(pid: number): Promise<ParentProbe> {
+  if (!pidExists(pid)) return { kind: 'dead' }
+  let out: Uint8Array
+  try {
+    const done = Bun.spawn(['/bin/ps', '-o', 'stat=,lstart=', '-p', String(pid)], {
+      stdout: 'pipe',
+      stderr: 'ignore',
+      stdin: 'ignore',
+      env: { ...process.env, LC_ALL: 'C', LANG: 'C', TZ: 'UTC' },
+    })
+    const output = new Response(done.stdout).arrayBuffer()
+    if (await done.exited !== 0) {
+      return pidExists(pid) ? { kind: 'indeterminate' } : { kind: 'dead' }
+    }
+    out = new Uint8Array(await output)
+  } catch {
+    return pidExists(pid) ? { kind: 'indeterminate' } : { kind: 'dead' }
+  }
+
+  const text = new TextDecoder().decode(out).trim()
+  if (text === '') return pidExists(pid) ? { kind: 'indeterminate' } : { kind: 'dead' }
+  const match = /^(\S+)\s+(.+)$/.exec(text)
+  if (!match) return { kind: 'indeterminate' }
+  const stat = match[1]!
+  // 未被回收的僵尸父进程（stat 以 Z 开头）已结束执行，kill(pid, 0) 仍成功但必须视为退出。
+  if (stat.startsWith('Z')) return { kind: 'dead' }
+  const at = Date.parse(`${match[2]!.trim()} UTC`)
+  return Number.isFinite(at) ? { kind: 'alive', startedAt: at } : { kind: 'indeterminate' }
 }
 
 type ParentWatchOptions = {
@@ -67,6 +103,7 @@ function installParentWatch(
     const targetPid = options.parentPid
     let expectedStartedAt = options.parentStartedAt
     let tick = 0
+    let consecutiveIndeterminate = 0
 
     const scheduleNext = (): void => {
       if (disposed || triggered) return
@@ -84,8 +121,23 @@ function installParentWatch(
       }
       tick += 1
       if (tick % PARENT_IDENTITY_CHECK_EVERY === 0) {
-        const currentStartedAt = await startTimeOf(targetPid)
-        if (!sameProcess({ startedAt: expectedStartedAt }, currentStartedAt)) {
+        const probed = await probeParent(targetPid)
+        if (disposed || triggered) return
+        if (probed.kind === 'dead') {
+          fire()
+          return
+        }
+        if (probed.kind === 'indeterminate') {
+          consecutiveIndeterminate += 1
+          if (!pidExists(targetPid) || consecutiveIndeterminate >= MAX_CONSECUTIVE_INDETERMINATE) {
+            fire()
+            return
+          }
+          scheduleNext()
+          return
+        }
+        consecutiveIndeterminate = 0
+        if (!sameProcess({ startedAt: expectedStartedAt }, probed.startedAt)) {
           fire()
           return
         }
@@ -94,22 +146,31 @@ function installParentWatch(
     }
 
     initialCheck = (async () => {
-      if (!pidExists(targetPid)) {
+      let probed = await probeParent(targetPid)
+      if (probed.kind === 'indeterminate' && !disposed && !triggered) {
+        await Bun.sleep(50)
+        probed = await probeParent(targetPid)
+      }
+      if (disposed || triggered) return
+      if (probed.kind === 'dead') {
         fire()
         return
       }
-      const currentStartedAt = await startTimeOf(targetPid)
-      if (expectedStartedAt !== undefined) {
-        if (!sameProcess({ startedAt: expectedStartedAt }, currentStartedAt)) {
-          fire()
-          return
+      if (probed.kind === 'alive') {
+        if (expectedStartedAt !== undefined) {
+          if (!sameProcess({ startedAt: expectedStartedAt }, probed.startedAt)) {
+            fire()
+            return
+          }
+        } else {
+          expectedStartedAt = probed.startedAt
         }
       } else {
-        if (currentStartedAt === undefined) {
+        if (expectedStartedAt === undefined) {
           fire()
           return
         }
-        expectedStartedAt = currentStartedAt
+        consecutiveIndeterminate = 1
       }
       scheduleNext()
     })()
@@ -187,7 +248,7 @@ export async function runEngine(argv: readonly string[], coding?: CodingOrInject
   let parentGone = false
   let hardExitTimer: ReturnType<typeof setTimeout> | undefined
   const requestStop = (why: string): void => {
-    if (stopping) return
+    if (stopping || state.state === 'stopped' || state.state === 'failed') return
     stopping = true
     state = { ...state, state: 'stopping' }
     void publish()
@@ -196,7 +257,10 @@ export async function runEngine(argv: readonly string[], coding?: CodingOrInject
   const parentWatch = installParentWatch({ exitOnStdinEof, parentPid, parentStartedAt }, () => {
     parentGone = true
     if (hardExitTimer === undefined) {
-      hardExitTimer = setTimeout(() => { process.exit(0) }, PARENT_EXIT_HARD_TIMEOUT_MS)
+      hardExitTimer = setTimeout(() => {
+        console.error('[engine] 父进程退出后优雅收尾超时，强制退出')
+        process.exit(1)
+      }, PARENT_EXIT_HARD_TIMEOUT_MS)
       hardExitTimer.unref()
     }
     if (manager !== undefined) requestStop('父进程已退出')
@@ -206,6 +270,7 @@ export async function runEngine(argv: readonly string[], coding?: CodingOrInject
   try {
     await parentWatch.initialCheck
     if (parentGone) {
+      stopping = true
       state = { ...state, state: 'stopped', error: undefined }
       await publish()
       return 0
@@ -218,9 +283,21 @@ export async function runEngine(argv: readonly string[], coding?: CodingOrInject
         state = { ...state, ...next }
         void publish()
       },
-      engineState: async (phase, request, error) => { state = { ...state, state: phase, request, error }; await publish() },
-      beforeExit: async () => { state = { ...state, state: 'stopped', error: undefined }; await publish() },
-      onShutdownError: error => { state = { ...state, state: 'failed', error }; void publish() },
+      engineState: async (phase, request, error) => {
+        if (phase === 'stopping' || phase === 'stopped' || phase === 'failed') stopping = true
+        state = { ...state, state: phase, request, error }
+        await publish()
+      },
+      beforeExit: async () => {
+        stopping = true
+        state = { ...state, state: 'stopped', error: undefined }
+        await publish()
+      },
+      onShutdownError: error => {
+        stopping = true
+        state = { ...state, state: 'failed', error }
+        void publish()
+      },
     })
     if (started.role !== 'manager') throw new Error(started.role === 'existing' ? '所选实例已有 Engine，未覆盖它' : started.reason)
     manager = started.manager
@@ -235,12 +312,14 @@ export async function runEngine(argv: readonly string[], coding?: CodingOrInject
         if (parentGone) requestStop('父进程已退出')
       }
       await manager.waitUntilExit()
+      parentWatch.dispose()
     } finally {
       process.off('SIGTERM', onSignal); process.off('SIGINT', onSignal)
     }
     return 0
   } catch (error) {
     // 可识别的配置/公共资源错误不触发 launchd 异常恢复循环。
+    stopping = true
     state = { ...state, state: 'failed', error: error instanceof Error ? error.message : String(error) }; await publish()
     return 0
   } finally {

@@ -1507,11 +1507,19 @@ final class NativeTests: XCTestCase {
         try PrivateFiles.write(Data(), to: errors)
         let errorLog = try FileHandle(forWritingTo: errors); defer { try? errorLog.close() }
         let process = Process(); process.executableURL = helper
-        process.arguments = ["serve", "--home", room.path, "--parent", room.path, "--source", source, "--discovery", discovery.path, "--lifecycle", UUID().uuidString]
+        process.arguments = ["serve", "--home", room.path, "--parent", room.path, "--source", source, "--discovery", discovery.path, "--lifecycle", UUID().uuidString, "--parent-pid", String(ProcessInfo.processInfo.processIdentifier)]
         process.environment = ["HOME": room.path, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
         process.standardInput = FileHandle.nullDevice; process.standardOutput = FileHandle.nullDevice; process.standardError = errorLog
         try process.run()
-        defer { if process.isRunning { process.terminate(); process.waitUntilExit() } }
+        defer {
+            if process.isRunning {
+                process.terminate()
+                let deadline = Date().addingTimeInterval(5)
+                while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                process.waitUntilExit()
+            }
+        }
         var record: HostDiscovery?
         try await eventually { record = (try? Data(contentsOf: discovery)).flatMap { try? JSONDecoder().decode(HostDiscovery.self, from: $0) }; return record?.state == "ready" }
         let current = try XCTUnwrap(record, "Engine 未发布发现记录：pid=\(process.processIdentifier)，exit=\(process.isRunning ? "running" : String(process.terminationStatus))，stderr=\((try? String(contentsOf: errors, encoding: .utf8)) ?? "")")

@@ -249,6 +249,14 @@ describe('进程单例锁、Socket 权限、RunWire 帧完整性与宿主启动�
         stderr: 'pipe',
       }),
     )
+    cleanups.push(async () => {
+      for (const proc of procs) {
+        if (proc.exitCode === null && proc.signalCode === null) {
+          try { proc.kill('SIGKILL') } catch { /* exited */ }
+        }
+      }
+      await Promise.allSettled(procs.map((proc) => proc.exited))
+    })
 
     const winnerLines: Array<{ role: string; pid?: number; dir: string; socket: string }> = []
     let winnerProc: (typeof procs)[number] | undefined
@@ -1596,5 +1604,154 @@ describe('隔离测试宿主的父进程死亡自动退出边界', () => {
     })
     expect(await Promise.race([staleServe.exited, Bun.sleep(10_000).then(() => 'timeout')])).toBe(0)
     expect(readEngineState(staleDiscovery)?.state).toBe('stopped')
+  }, 30_000)
+
+  test('native.engine.stop 期间并发到达 stdin EOF 与 SIGTERM 绝不把 host.json 从 stopped 回退为 stopping', async () => {
+    const sb = makeSandbox('stop-state-race')
+    const runtimeDir = join(sb.root, 'runtime')
+    mkdirSync(runtimeDir, { recursive: true })
+    const discovery = join(runtimeDir, 'host.json')
+    const src = softwareSource()
+
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        CHILD_HELPER,
+        'engine',
+        '--home',
+        sb.home,
+        '--parent',
+        sb.home,
+        '--discovery',
+        discovery,
+        '--source',
+        src,
+        '--lifecycle',
+        'lc-' + crypto.randomUUID(),
+        '--exit-on-stdin-eof',
+      ],
+      { stdin: 'pipe', stdout: 'ignore', stderr: 'ignore' },
+    )
+    const keepStdin = child.stdin
+    cleanups.push(async () => {
+      try { keepStdin.end() } catch { /* closed */ }
+      try { child.kill('SIGKILL') } catch { /* exited */ }
+      await child.exited.catch(() => {})
+    })
+
+    const readyRecord = await waitUntil(() => {
+      const state = readEngineState(discovery)
+      return state?.state === 'ready' ? state : undefined
+    }, 'stop-race serve ready', 15_000)
+
+    const client = (await connectManager(readyRecord.socket, { cwd: sb.ws, expectedIdentity: readyRecord }))!
+    cleanups.push(() => client.close())
+
+    const stopReq = 'req-' + crypto.randomUUID()
+    const stopPromise = engineCall({
+      action: 'stop',
+      home: sb.home,
+      parent: sb.home,
+      source: src,
+      discovery,
+      request: stopReq,
+      expected: readyRecord,
+    })
+    // 等待 native.engine.stop 进入 stopping 后并发注入 stdin EOF 与 SIGTERM，验证不覆盖终止态
+    await waitUntil(() => {
+      const s = readEngineState(discovery)?.state
+      return s === 'stopping' || s === 'stopped'
+    }, 'stop entered stopping/stopped', 10_000)
+    try { keepStdin.end() } catch { /* closed */ }
+    try { child.kill('SIGTERM') } catch { /* exited */ }
+
+    const stopResult = await stopPromise
+    expect(stopResult.state).toBe('stopped')
+    expect(await Promise.race([child.exited, Bun.sleep(10_000).then(() => 'timeout')])).toBe(0)
+    const finalRecord = readEngineState(discovery)
+    expect(finalRecord?.state).toBe('stopped')
+    expect(finalRecord?.request).toBe(stopReq)
+  }, 30_000)
+
+  test('serve 本身被 SIGKILL 时存活子 executor 通过 socket 断开自收尾且零 PPID=1 孤儿', async () => {
+    const sb = makeSandbox('serve-sigkill-executor')
+    const runtimeDir = join(sb.root, 'runtime')
+    mkdirSync(runtimeDir, { recursive: true })
+    const discovery = join(runtimeDir, 'host.json')
+    const src = softwareSource()
+
+    const serve = Bun.spawn(
+      [
+        process.execPath,
+        CHILD_HELPER,
+        'engine',
+        '--home',
+        sb.home,
+        '--parent',
+        sb.home,
+        '--discovery',
+        discovery,
+        '--source',
+        src,
+        '--lifecycle',
+        'lc-' + crypto.randomUUID(),
+        '--exit-on-stdin-eof',
+      ],
+      { stdin: 'pipe', stdout: 'ignore', stderr: 'ignore' },
+    )
+    const keepStdin = serve.stdin
+    const trackedPids = new Set<number>([serve.pid])
+    const pidAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    const findProcessesFor = (needle: string): { pid: number; ppid: number; cmd: string }[] => {
+      const out = Bun.spawnSync(['/bin/ps', '-axo', 'pid=,ppid=,command='], { stdout: 'pipe', stderr: 'ignore' })
+      return new TextDecoder()
+        .decode(out.stdout)
+        .split('\n')
+        .map(line => line.trim())
+        .filter(Boolean)
+        .map(line => {
+          const match = /^(\d+)\s+(\d+)\s+(.*)$/.exec(line)
+          return match ? { pid: Number(match[1]), ppid: Number(match[2]), cmd: match[3]! } : undefined
+        })
+        .filter((row): row is { pid: number; ppid: number; cmd: string } => row !== undefined && row.cmd.includes(needle))
+    }
+
+    cleanups.push(async () => {
+      try { keepStdin.end() } catch { /* closed */ }
+      for (const pid of trackedPids) {
+        try { process.kill(pid, 'SIGKILL') } catch { /* exited */ }
+      }
+      await serve.exited.catch(() => {})
+    })
+
+    const readyRecord = await waitUntil(() => {
+      const state = readEngineState(discovery)
+      return state?.state === 'ready' ? state : undefined
+    }, 'direct-sigkill serve ready', 15_000)
+
+    const client = (await connectManager(readyRecord.socket, { cwd: sb.ws, expectedIdentity: readyRecord }))!
+    cleanups.push(() => client.close())
+
+    const executorRow = await waitUntil(
+      () => findProcessesFor(sb.magic.base).find(row => row.ppid === serve.pid && row.cmd.includes('executor')),
+      'executor child spawned for direct serve SIGKILL',
+      15_000,
+    )
+    trackedPids.add(executorRow.pid)
+    expect(pidAlive(executorRow.pid)).toBe(true)
+
+    // 直接 SIGKILL serve（绕过 manager.shutdown 与 bye），验证 executor 经 socket onClose 自主退出
+    serve.kill('SIGKILL')
+    await serve.exited
+
+    await waitUntil(() => !pidAlive(executorRow.pid), 'executor exited after serve SIGKILL', 15_000)
+    expect(findProcessesFor(sb.home)).toEqual([])
   }, 30_000)
 })
