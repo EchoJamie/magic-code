@@ -245,6 +245,106 @@ test('mergedExtras 竞态互斥：prepareInput 期间被撤回的后续项绝不
   expect(stage2.sink.byKind('message.user')[0]?.data.refs).toEqual(['h2', 'e2'])
 })
 
+test('mergedExtras 编辑与部分撤回竞态：未并入项必须回队不误标 consumed，已编辑项必带新正文', async () => {
+  // 1) (b) prepareInput 落账前 extra 被编辑为新正文：不得用旧快照 text + 新 revision 静默吃掉编辑
+  {
+    const stage = makeStage()
+    stage.records.inputs.accept({ text: 'A', ref: 'q1' }, 1)
+    stage.records.inputs.accept({ text: 'B', ref: 'q2' }, 2)
+    expect(stage.records.inputs.edit('q2', 0, { text: 'B_EDITED' })).toBe(true)
+    const runtime = makeLoopRuntime(stage)
+    const prepared = await prepareInput(runtime, { text: 'A\n\nB', ref: 'q1', mergedRefs: ['q2'] })
+    expect(prepared?.latestInput).toBe('A\n\nB_EDITED')
+    expect(stage.records.entries.find(e => e.kind === 'user')?.content).toEqual({ text: 'A\n\nB_EDITED' })
+    expect(stage.records.inputs.get('q2')?.state).toBe('consumed')
+    expect(stage.sink.byKind('message.user')[0]?.data.refs).toEqual(['q1', 'q2'])
+  }
+
+  // 1b) head 编辑 A -> A2 且 q3 撤回，q2(B) 仍保持可并入 pending -> 重建为 A2\n\nB 且 refs 为 [q1, q2]
+  {
+    const stage = makeStage()
+    stage.records.inputs.accept({ text: 'A', ref: 'q1' }, 1)
+    stage.records.inputs.accept({ text: 'B', ref: 'q2' }, 2)
+    stage.records.inputs.accept({ text: 'C', ref: 'q3' }, 3)
+    expect(stage.records.inputs.edit('q1', 0, { text: 'A2' })).toBe(true)
+    expect(stage.records.inputs.withdraw('q3', 0)).toBe(true)
+    const runtime = makeLoopRuntime(stage)
+    const prepared = await prepareInput(runtime, { text: 'A\n\nB\n\nC', ref: 'q1', mergedRefs: ['q2', 'q3'] })
+    expect(prepared?.latestInput).toBe('A2\n\nB')
+    expect(stage.records.entries.find(e => e.kind === 'user')?.content).toEqual({ text: 'A2\n\nB' })
+    expect(stage.records.inputs.get('q1')?.state).toBe('consumed')
+    expect(stage.records.inputs.get('q2')?.state).toBe('consumed')
+    expect(stage.records.inputs.get('q3')?.state).toBe('withdrawn')
+    expect(stage.sink.byKind('message.user')[0]?.data.refs).toEqual(['q1', 'q2'])
+  }
+
+  // 2) (a) drain 合并 [q1(A), q2(B), q3(C)] 后，落账前 q2 被改为不可并入（insert: true）且 q3 被撤回：
+  //    q1 仅单独提交 A，q2 不得被误标 consumed，而是回队首在下一轮独立执行，q3 永不进入对话。
+  {
+    let release!: () => void
+    const latch = new Promise<void>(resolve => { release = resolve })
+    const stage = makeStage({
+      turns: [
+        { toolCalls: [{ name: 'exec', args: { command: 'block' } }] },
+        { text: 'turn-1-done' },
+        { text: 'turn-q1-done' },
+        { text: 'turn-q2-done' },
+      ],
+      handlers: {
+        exec: async () => {
+          await latch
+          return { ok: true, output: 'unblocked' }
+        },
+      },
+    })
+    const originalConsume = stage.records.inputs.consume
+    let mutated = false
+    const records = {
+      ...stage.records,
+      inputs: {
+        ...stage.records.inputs,
+        consume: (ref: string, revision: number, entry: Parameters<typeof originalConsume>[2], extras?: Parameters<typeof originalConsume>[3]) => {
+          if (ref === 'q1' && !mutated) {
+            mutated = true
+            // 在 q1+q2+q3 已拼好并进入 consume 的瞬间：q2 改为不可合并（insert: true），q3 撤回
+            expect(stage.records.inputs.edit('q2', 0, { text: 'B_NON_MERGEABLE', insert: true })).toBe(true)
+            expect(stage.records.inputs.withdraw('q3', 0)).toBe(true)
+          }
+          return originalConsume(ref, revision, entry, extras)
+        },
+      },
+    }
+    const runtime = makeLoopRuntime(stage, { records })
+    const service = createConversationSession({
+      session: runtime.session,
+      prompt: stage.promptVars,
+      gateway: stage.gateway,
+      tools: stage.toolDomain,
+      records,
+      sink: stage.sink,
+      stamper: stage.stamper,
+      now: runtime.now,
+    })
+
+    service.submit({ text: 'first', ref: 'first' })
+    await waitFor(() => stage.tools.calls.length >= 1 ? true : undefined, '首轮长工具已启动')
+    service.submit({ text: 'A', ref: 'q1' })
+    service.submit({ text: 'B', ref: 'q2' })
+    service.submit({ text: 'C', ref: 'q3' })
+    release()
+    await waitUntilIdle(stage.sink)
+
+    const userTexts = stage.records.entries
+      .filter(e => e.kind === 'user')
+      .map(e => ('text' in e.content ? e.content.text : ''))
+    expect(userTexts).toEqual(['first', 'A', 'B_NON_MERGEABLE'])
+    expect(stage.records.inputs.get('q1')?.state).toBe('included')
+    expect(stage.records.inputs.get('q2')?.state).toBe('included')
+    expect(stage.records.inputs.get('q3')?.state).toBe('withdrawn')
+    expect(stage.records.inputs.get('q1')?.entry).not.toBe(stage.records.inputs.get('q2')?.entry)
+  }
+})
+
 test('manageInput retry 按重试前 failedFrom 分档文案：执行中失败必须带副作用风险提示', async () => {
   const stage = makeStage({ turns: [{ text: 'done-1' }, { text: 'done-2' }, { text: 'done-3' }] })
   const service = open(stage)

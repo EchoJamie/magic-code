@@ -125,7 +125,7 @@ export async function agentLoop(
   runtime: LoopRuntime,
   input: UserInput | undefined,
   signal: AbortSignal,
-  accepted?: (entry: RecordId, committedText?: string) => void | Promise<void>,
+  accepted?: (entry: RecordId, committedText?: string, committedRefs?: readonly string[]) => void | Promise<void>,
 ): Promise<InputOutcome> {
   if(signal.aborted)return 'aborted'
   const prepared = await prepareInput(runtime, input, accepted, signal)
