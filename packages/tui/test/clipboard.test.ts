@@ -399,8 +399,18 @@ describe('剪贴板取图（客户端内存态）', () => {
     })
     expect((afterIncluded.refs?.[0] as { data?: string }).data).toBeUndefined()
 
-    // 3) Option+Up (alt+up) 撤回排队条目回草稿 -> 保留 blob 且可再次提交
+    // 3) Option+Up (alt+up) 发撤回，待服务端 input.pending(withdrawnRefs) 确认后回填草稿 -> 保留 blob 且可再次提交
     stage.press({ kind: 'alt+up' })
+    expect(stage.commands().findLast((one) => one.type === 'input.manage')).toMatchObject({
+      type: 'input.manage',
+      action: 'withdraw',
+      ref: qRef,
+      revision: 1,
+    })
+    expect(stage.shell.getView().queued.map((one) => one.ref)).toEqual([qRef])
+    expect(stage.shell.getView().draft).toBe('')
+
+    stage.feed([event('input.pending', { inputs: [], withdrawnRefs: [qRef] })] as readonly KernelEvent[])
     expect(stage.shell.getView().queued).toEqual([])
     expect(stage.shell.getView().draft).toBe('Image#1 检查队列贴图')
     expect(stage.shell.getView().refs[0]).toMatchObject({

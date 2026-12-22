@@ -98,6 +98,11 @@ const PENDING_INPUT_OK_NOTES = new Set([
   '已重新入队——重试',
 ])
 
+const PENDING_INPUT_IGNORED_NOTES = new Set([
+  '已撤回未消费输入',
+  '输入已消费或已改变，未撤回',
+])
+
 const PENDING_INPUT_RULES: readonly {
   readonly match: (note: string) => boolean
   readonly tone: ToastState['tone']
@@ -108,7 +113,6 @@ const PENDING_INPUT_RULES: readonly {
   { match: (note) => PENDING_INPUT_OK_NOTES.has(note), tone: 'ok' },
   {
     match: (note) =>
-      note.includes('未撤回') ||
       note.includes('未修改') ||
       note.includes('未重试') ||
       note.includes('未继续') ||
@@ -122,11 +126,11 @@ const PENDING_INPUT_RULES: readonly {
 
 /**
  * 将 `input.pending` 携带的操作提示归类为底部瞬时 toast（关键错误与副作用风险同步落入 `view.settled`）。
- * 撤回成功已由队列栏清空与草稿回填反馈，旧引擎若仍下发该文案则直接忽略。
+ * 撤回与插入为互斥原子结果（绝无「撤回失败」提示），旧引擎若仍下发撤回文案则静默忽略。
  */
 export function pendingInputNotice(note: string): PendingInputNotice | null {
   const trimmed = note.trim()
-  if (trimmed === '' || trimmed === '已撤回未消费输入') return null
+  if (trimmed === '' || PENDING_INPUT_IGNORED_NOTES.has(trimmed)) return null
   for (const rule of PENDING_INPUT_RULES) {
     if (rule.match(trimmed)) {
       return rule.persist === true

@@ -271,10 +271,12 @@ export function reduce(
         : appendReceipt(view, `本次没读：${event.data.markers.join(' · ')}`)
 
     case 'input.pending': {
+      const withdrawn = new Set(event.data.withdrawnRefs ?? [])
+      const remainingQueued = withdrawn.size === 0 ? view.queued : view.queued.filter((one) => !withdrawn.has(one.ref))
       const nextView = {
         ...view,
         pendingInputs: event.data.inputs,
-        queued: hydrateQueuedFromPending(view.queued, event.data.inputs),
+        queued: hydrateQueuedFromPending(remainingQueued, event.data.inputs),
       }
       const notice = event.data.note === undefined ? null : pendingInputNotice(event.data.note)
       if (notice === null) return nextView

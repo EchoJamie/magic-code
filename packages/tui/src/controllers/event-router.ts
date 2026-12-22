@@ -172,9 +172,14 @@ export function createEventRouter(deps: EventRouterDeps) {
       const doneRefs = new Set(
         event.data.inputs.filter((one) => one.entry !== undefined && shown.has(one.entry)).map((one) => one.ref),
       )
-      const filteredQueued = doneRefs.size === 0 ? view.queued : view.queued.filter((one) => !doneRefs.has(one.ref))
+      const withdrawnRefs = new Set(event.data.withdrawnRefs ?? [])
+      const filteredQueued =
+        doneRefs.size === 0 && withdrawnRefs.size === 0
+          ? view.queued
+          : view.queued.filter((one) => !doneRefs.has(one.ref) && !withdrawnRefs.has(one.ref))
       const queued = hydrateQueuedFromPending(filteredQueued, event.data.inputs)
       deps.commit({ ...view, pendingInputs: event.data.inputs, queued })
+      deps.composer.reconcilePendingInputs(event, view)
       if (isOverlayRoute(deps.getView().dock, 'input-pending')) deps.overlayPickers.openPendingInputs()
       const notice = event.data.note === undefined ? null : pendingInputNotice(event.data.note)
       if (notice !== null) {
@@ -242,6 +247,10 @@ export function createEventRouter(deps: EventRouterDeps) {
       reduced = { ...reduced, question: null }
     }
     deps.commit(reduced, STREAMING.has(event.kind))
+    if (event.kind === 'message.user') {
+      const promotedRefs = event.data.refs ?? (prior.queued[0] === undefined ? [] : [prior.queued[0].ref])
+      if (promotedRefs.length > 0) deps.composer.prunePendingRecalls(promotedRefs)
+    }
     if (event.kind === 'turn.end') deps.overlay.onTurnEndClearSecret()
 
     const afterReduce = deps.getView()
@@ -349,7 +358,10 @@ export function createEventRouter(deps: EventRouterDeps) {
     if (event.kind === 'session.references') deps.pathsSkills.receiveSessionReferences(event.data)
     if (event.kind === 'paths.identified') deps.pathsSkills.identifyPicked(event.data)
     if (event.kind === 'image.exported') void deps.media.handleImageExported(event.data)
-    if (event.kind === 'input.settled') deps.submission.handleInputSettled(event, prior)
+    if (event.kind === 'input.settled') {
+      if (!event.data.ok && event.data.ref !== undefined) deps.composer.prunePendingRecalls([event.data.ref])
+      deps.submission.handleInputSettled(event, prior)
+    }
     if (event.kind === 'mcp.catalog') deps.overlay.onMcpCatalog(event)
     if (event.kind === 'web.state') deps.overlay.onWebState(event)
     if (event.kind === 'worktree.catalog') deps.overlay.onWorktreeCatalog(event)

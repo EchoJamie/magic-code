@@ -479,23 +479,38 @@ describe('错误分档（措辞进记录区）', () => {
   })
 })
 
-describe('待消费输入回执路由（input.pending note 分级处理）', () => {
-  test('撤回成功、空白与旧版撤回文案静默忽略；瞬时冲突走 toast 不进 settled，关键错误与副作用风险同步持久化', () => {
+describe('待消费输入回执路由（input.pending note 分级处理与 withdrawnRefs 摘除）', () => {
+  test('撤回成功、空白与旧版撤回文案（含旧版未撤回）静默忽略；withdrawnRefs 摘除队列且不写 settled', () => {
     const base = createView()
 
-    for (const note of [undefined, '', '   ', '\n\t', '已撤回未消费输入', ' 已撤回未消费输入 ']) {
+    for (const note of [
+      undefined,
+      '',
+      '   ',
+      '\n\t',
+      '已撤回未消费输入',
+      ' 已撤回未消费输入 ',
+      '输入已消费或已改变，未撤回',
+      ' 输入已消费或已改变，未撤回 ',
+    ]) {
       const next = reduce(base, event('input.pending', { inputs: [], ...(note === undefined ? {} : { note }) }))
       expect(next.settled).toEqual([])
       expect(next.toast).toBeNull()
     }
 
-    const conflict = reduce(base, event('input.pending', { inputs: [], note: '输入已消费或已改变，未撤回' }))
-    expect(conflict.settled).toEqual([])
-    expect(conflict.toast).toEqual({ message: '输入已消费或已改变，未撤回', tone: 'warn' })
+    const withQueued = { ...base, queued: [{ ref: 'q1', text: '第一条' }, { ref: 'q2', text: '第二条' }] }
+    const afterWithdraw = reduce(withQueued, event('input.pending', { inputs: [], withdrawnRefs: ['q1'] }))
+    expect(afterWithdraw.queued.map((one) => one.ref)).toEqual(['q2'])
+    expect(afterWithdraw.settled).toEqual([])
+    expect(afterWithdraw.toast).toBeNull()
 
     const saved = reduce(base, event('input.pending', { inputs: [], note: '已保存未消费输入' }))
     expect(saved.settled).toEqual([])
     expect(saved.toast).toEqual({ message: '已保存未消费输入', tone: 'ok' })
+
+    const editConflict = reduce(base, event('input.pending', { inputs: [], note: '输入已消费或已改变，未修改' }))
+    expect(editConflict.settled).toEqual([])
+    expect(editConflict.toast).toEqual({ message: '输入已消费或已改变，未修改', tone: 'warn' })
 
     const unknown = reduce(base, event('input.pending', { inputs: [], note: '其他临时说明' }))
     expect(unknown.settled).toEqual([])
