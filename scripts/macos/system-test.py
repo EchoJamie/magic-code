@@ -17,22 +17,24 @@ from verify import cleanup_room_launchd, install_termination_handlers
 
 
 def stop_controlled_fixture(root):
-    registry = root / 'Library/Application Support/Magic Code/components.json'
-    if registry.exists():
-        try:
-            engine = json.loads(registry.read_text()).get('engine')
-            if isinstance(engine, str) and Path(engine).exists():
-                subprocess.run(
-                    [engine, 'service', 'stop', '--home', str(root), '--request', str(uuid.uuid4())],
-                    cwd=root,
-                    env={'HOME': str(root), 'PATH': '/usr/bin:/bin', 'SHELL': '/bin/zsh', 'LANG': 'zh_CN.UTF-8'},
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-        except Exception:
-            pass
-    cleanup_room_launchd(root)
+    try:
+        registry = root / 'Library/Application Support/Magic Code/components.json'
+        if registry.exists():
+            try:
+                engine = json.loads(registry.read_text()).get('engine')
+                if isinstance(engine, str) and Path(engine).exists():
+                    subprocess.run(
+                        [engine, 'service', 'stop', '--home', str(root), '--request', str(uuid.uuid4())],
+                        cwd=root,
+                        env={'HOME': str(root), 'PATH': '/usr/bin:/bin', 'SHELL': '/bin/zsh', 'LANG': 'zh_CN.UTF-8'},
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+            except Exception:
+                pass
+    finally:
+        cleanup_room_launchd(root)
 
 
 def write(path, value):

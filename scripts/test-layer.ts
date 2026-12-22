@@ -5,8 +5,8 @@
  */
 import { createHash } from 'node:crypto'
 import { readdirSync, realpathSync, type Dirent } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, relative, sep } from 'node:path'
+import { homedir, userInfo } from 'node:os'
+import { join, relative, resolve, sep } from 'node:path'
 
 type Suite = 'fast' | 'system' | 'e2e' | 'harness' | 'all'
 
@@ -18,13 +18,55 @@ const ENGINE_LABEL_PREFIX = 'com.magiccode.engine.'
 const root = join(import.meta.dir, '..')
 const resolvedRoot = (() => {
   try { return realpathSync(root) }
-  catch { return root }
+  catch { return resolve(root) }
 })()
-const resolvedHome = (() => {
-  try { return realpathSync(homedir()) }
-  catch { return homedir() }
+
+function normalizeReal(path: string): string {
+  try { return realpathSync(path) }
+  catch { return resolve(path) }
+}
+
+function isIsolatedTempPath(path: string): boolean {
+  return (
+    path.startsWith('/tmp/') ||
+    path.startsWith('/private/tmp/') ||
+    path.startsWith('/var/folders/') ||
+    path.startsWith('/private/var/folders/')
+  )
+}
+
+const protectedHomes = (() => {
+  const homes = new Set<string>()
+  try {
+    const pwHome = userInfo().homedir
+    if (pwHome) homes.add(normalizeReal(pwHome))
+  } catch { /* ignore */ }
+  const envHome = normalizeReal(homedir())
+  if (envHome && !isIsolatedTempPath(envHome)) homes.add(envHome)
+  return homes
 })()
-const userHomeLabel = `${ENGINE_LABEL_PREFIX}${createHash('sha256').update(resolvedHome).digest('hex').slice(0, 10)}`
+
+const protectedHomeLabels = new Set(
+  [...protectedHomes].map(
+    home => `${ENGINE_LABEL_PREFIX}${createHash('sha256').update(home).digest('hex').slice(0, 10)}`,
+  ),
+)
+
+function containsPathBoundary(text: string, basePath: string): boolean {
+  if (!basePath) return false
+  const normalized = basePath.endsWith(sep) ? basePath.slice(0, -1) : basePath
+  const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?:^|[\\s="'(])${escaped}(?=/|\\s|["')]|$)`).test(text)
+}
+
+function matchesWorktreeScope(text: string): boolean {
+  return containsPathBoundary(text, resolvedRoot) || containsPathBoundary(text, root)
+}
+
+function extractHomeFlag(cmd: string): string | undefined {
+  const match = /(?:^|\s)--home\s+(.+?)(?=\s+--|$)/.exec(cmd)
+  return match?.[1]?.trim()
+}
 
 function readLaunchdEngineLabels(): Set<string> {
   const labels = new Set<string>()
@@ -55,6 +97,36 @@ function launchdLabelDetail(label: string): string {
   }
 }
 
+function parseLaunchctlPrint(detail: string): {
+  readonly args: readonly string[]
+  readonly program?: string
+  readonly workingDir?: string
+  readonly home?: string
+} {
+  const args: string[] = []
+  let program: string | undefined
+  let workingDir: string | undefined
+  let inArgs = false
+  for (const raw of detail.split('\n')) {
+    const line = raw.trim()
+    if (!inArgs) {
+      if (line === 'arguments = {') inArgs = true
+      else if (line.startsWith('program = ')) program = line.slice('program = '.length).trim()
+      else if (line.startsWith('working directory = ')) workingDir = line.slice('working directory = '.length).trim()
+    } else {
+      if (line === '}') { inArgs = false; continue }
+      if (line === '') continue
+      const indexed = /^\[\d+\]\s*=\s*(.*)$/.exec(line)
+      args.push(indexed ? indexed[1]!.trim() : line)
+    }
+  }
+  let home: string | undefined
+  for (let i = 0; i < args.length - 1; i += 1) {
+    if (args[i] === '--home') { home = args[i + 1]; break }
+  }
+  return { args, program, workingDir, home }
+}
+
 function readScopedEngineProcesses(): Map<number, string> {
   const found = new Map<number, string>()
   try {
@@ -67,10 +139,18 @@ function readScopedEngineProcesses(): Map<number, string> {
       const pid = Number(match[1])
       const cmd = match[2]!
       if (pid === process.pid) continue
-      if (!cmd.includes(resolvedRoot) && !cmd.includes(root)) continue
+      if (!matchesWorktreeScope(cmd)) continue
       if (!cmd.includes('engine.ts') && !cmd.includes('magic-engine') && !cmd.includes('manager-child.ts')) continue
-      if (cmd.includes(`--home ${resolvedHome} `) || cmd.endsWith(`--home ${resolvedHome}`)) continue
-      if (cmd.includes(' serve ') || cmd.includes(' executor ') || cmd.includes('manager-child.ts engine ')) {
+      const homeArg = extractHomeFlag(cmd)
+      if (homeArg !== undefined && protectedHomes.has(normalizeReal(homeArg))) continue
+      if (
+        cmd.includes(' serve ') ||
+        cmd.endsWith(' serve') ||
+        cmd.includes(' executor ') ||
+        cmd.endsWith(' executor') ||
+        cmd.includes('manager-child.ts engine ') ||
+        cmd.includes('manager-child.ts race ')
+      ) {
         found.set(pid, cmd)
       }
     }
@@ -99,10 +179,19 @@ async function detectLeaks(before: LeakSnapshot): Promise<{
   const scan = () => {
     const labels: string[] = []
     for (const label of readLaunchdEngineLabels()) {
-      if (before.labels.has(label) || label === userHomeLabel) continue
+      if (before.labels.has(label) || protectedHomeLabels.has(label)) continue
       const detail = launchdLabelDetail(label)
-      if (detail.includes(`--home ${resolvedHome}`) && !detail.includes(resolvedRoot)) continue
-      if (detail !== '' && !detail.includes(resolvedRoot) && !detail.includes('/tmp/magic-') && !detail.includes('/var/folders/')) continue
+      if (detail !== '') {
+        const parsed = parseLaunchctlPrint(detail)
+        if (parsed.home !== undefined && protectedHomes.has(normalizeReal(parsed.home))) continue
+        const candidates = [parsed.program, parsed.workingDir, ...parsed.args].filter(
+          (v): v is string => typeof v === 'string' && v !== '',
+        )
+        const inScope = candidates.some(value => matchesWorktreeScope(value))
+        if (!inScope) continue
+      } else if (!readLaunchdEngineLabels().has(label)) {
+        continue
+      }
       labels.push(label)
     }
     const processes: { pid: number; command: string }[] = []

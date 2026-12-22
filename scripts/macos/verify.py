@@ -10,6 +10,8 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import pwd
+import re
 import selectors
 import shutil
 import signal
@@ -21,6 +23,14 @@ import uuid
 
 _ENGINE_LABEL_PREFIX = 'com.magiccode.engine.'
 _ISOLATED_PREFIXES = ('magic-system-test-', 'magic-probe-')
+_MACOS_TEST_TEMP_MARKERS = (
+    '/private/tmp/magic-system-test-',
+    '/tmp/magic-system-test-',
+    '/private/tmp/magic-probe-',
+    '/tmp/magic-probe-',
+    '/private/tmp/native-test-',
+    '/tmp/native-test-',
+)
 _SIGNAL_HANDLERS_INSTALLED = False
 
 
@@ -29,19 +39,109 @@ def service_label(home):
     return f'{_ENGINE_LABEL_PREFIX}{digest}'
 
 
+def _is_isolated_temp_dir(path):
+    resolved = Path(path).resolve()
+    allowed_parents = {Path('/private/tmp'), Path(tempfile.gettempdir()).resolve()}
+    return resolved.parent in allowed_parents and resolved.name.startswith(_ISOLATED_PREFIXES + ('native-test-',))
+
+
+def os_passwd_home():
+    try:
+        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
+        if pw_dir:
+            return Path(pw_dir).resolve()
+    except (KeyError, OSError):
+        pass
+    return None
+
+
+def protected_homes():
+    homes = set()
+    pw_home = os_passwd_home()
+    if pw_home is not None:
+        homes.add(pw_home)
+    env_home = Path.home().resolve()
+    if not _is_isolated_temp_dir(env_home):
+        homes.add(env_home)
+    return homes
+
+
+def protected_user_labels():
+    return {service_label(home) for home in protected_homes()}
+
+
 def user_home_label():
-    return service_label(Path.home())
+    pw_home = os_passwd_home()
+    return service_label(pw_home if pw_home is not None else Path.home())
 
 
 def assert_isolated_room(room):
     resolved = Path(room).resolve()
-    real_home = Path.home().resolve()
     allowed_parents = {Path('/private/tmp'), Path(tempfile.gettempdir()).resolve()}
-    assert resolved != real_home, f'refusing to operate on real HOME: {resolved}'
+    assert resolved not in protected_homes(), f'refusing to operate on real HOME: {resolved}'
     assert resolved.parent in allowed_parents and resolved.name.startswith(_ISOLATED_PREFIXES), (
         f'refusing to operate outside isolated temp room: {resolved}'
     )
     return resolved
+
+
+@contextmanager
+def shield_signals():
+    """Temporarily ignore SIGTERM/SIGINT so cleanup cannot be truncated mid-flight."""
+    prev_term = signal.getsignal(signal.SIGTERM)
+    prev_int = signal.getsignal(signal.SIGINT)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
+
+
+def contains_path_boundary(text, base_path):
+    if not base_path or not text:
+        return False
+    normalized = str(base_path).rstrip('/')
+    if not normalized:
+        return False
+    pattern = r'(?:^|[\s="\'(])' + re.escape(normalized) + r'(?=/|\s|["\')]|$)'
+    return re.search(pattern, text) is not None
+
+
+def parse_launchctl_print(detail):
+    args = []
+    program = None
+    working_dir = None
+    in_args = False
+    for raw in detail.splitlines():
+        line = raw.strip()
+        if not in_args:
+            if line == 'arguments = {':
+                in_args = True
+            elif line.startswith('program = '):
+                program = line[len('program = '):].strip()
+            elif line.startswith('working directory = '):
+                working_dir = line[len('working directory = '):].strip()
+        else:
+            if line == '}':
+                in_args = False
+                continue
+            if not line:
+                continue
+            indexed = re.match(r'^\[\d+\]\s*=\s*(.*)$', line)
+            args.append(indexed.group(1).strip() if indexed else line)
+    home_arg = None
+    for idx, token in enumerate(args):
+        if token == '--home' and idx + 1 < len(args):
+            home_arg = args[idx + 1]
+            break
+    return {
+        'args': args,
+        'program': program,
+        'working_dir': working_dir,
+        'home': home_arg,
+    }
 
 
 def install_termination_handlers():
@@ -88,7 +188,7 @@ def launchd_job_detail(label):
 
 def bootout_label(label):
     assert label.startswith(_ENGINE_LABEL_PREFIX), f'unexpected launchd label: {label}'
-    assert label != user_home_label(), f'refusing to bootout real user Engine label: {label}'
+    assert label not in protected_user_labels(), f'refusing to bootout real user Engine label: {label}'
     try:
         result = subprocess.run(
             ['/bin/launchctl', 'bootout', f'gui/{os.getuid()}/{label}'],
@@ -122,7 +222,7 @@ def room_engine_pids(room):
             continue
         pid = int(parts[0])
         cmd = parts[1]
-        if pid == self_pid or room_str not in cmd:
+        if pid == self_pid or not contains_path_boundary(cmd, room_str):
             continue
         if any(token in cmd for token in ('magic-engine', 'engine.ts', 'controlled-helper.py', ' executor ')):
             found.append((pid, cmd))
@@ -139,7 +239,7 @@ def kill_room_processes(room, *, extra_pids=()):
             cmd = subprocess.check_output(['/bin/ps', '-o', 'command=', '-p', str(pid)], text=True, timeout=5)
         except (OSError, subprocess.SubprocessError):
             continue
-        if room_str in cmd:
+        if contains_path_boundary(cmd, room_str):
             targets.add(pid)
     if not targets:
         return
@@ -167,12 +267,8 @@ def kill_room_processes(room, *, extra_pids=()):
 def cleanup_room_launchd(room, *, extra_labels=(), host_pid=None):
     """Unconditionally bootout room-scoped launchd jobs and reap room-scoped engine processes."""
     resolved = assert_isolated_room(room)
-    prev_term = signal.getsignal(signal.SIGTERM)
-    prev_int = signal.getsignal(signal.SIGINT)
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    try:
-        protected = user_home_label()
+    with shield_signals():
+        protected = protected_user_labels()
         labels = {service_label(resolved)}
         plist_path = resolved / 'Library/Application Support/Magic Code/runtime/engine.plist'
         if plist_path.exists():
@@ -186,7 +282,7 @@ def cleanup_room_launchd(room, *, extra_labels=(), host_pid=None):
         for item in extra_labels:
             if isinstance(item, str) and item.startswith(_ENGINE_LABEL_PREFIX):
                 labels.add(item)
-        labels.discard(protected)
+        labels.difference_update(protected)
         for label in sorted(labels):
             bootout_label(label)
         try:
@@ -195,9 +291,6 @@ def cleanup_room_launchd(room, *, extra_labels=(), host_pid=None):
             pass
         extra = (host_pid,) if isinstance(host_pid, int) else ()
         kill_room_processes(resolved, extra_pids=extra)
-    finally:
-        signal.signal(signal.SIGTERM, prev_term)
-        signal.signal(signal.SIGINT, prev_int)
 
 
 def assert_room_clean(room):
@@ -215,17 +308,29 @@ def assert_room_clean(room):
     )
 
 
+def _is_engine_daemon(cmd):
+    if not any(token in cmd for token in ('magic-engine', 'engine.ts', 'manager-child.ts', 'controlled-helper.py')):
+        return False
+    return (
+        ' serve ' in cmd
+        or cmd.endswith(' serve')
+        or ' executor ' in cmd
+        or cmd.endswith(' executor')
+        or ' --serve ' in cmd
+        or cmd.endswith(' --serve')
+        or 'manager-child.ts engine ' in cmd
+        or 'manager-child.ts race ' in cmd
+    )
+
+
+def _cmd_home_arg(cmd):
+    match = re.search(r'(?:^|\s)--home\s+(.+?)(?=\s+--|$)', cmd)
+    return match.group(1).strip() if match else None
+
+
 def _scoped_engine_processes(scope):
     scope_str = str(Path(scope).resolve()) if scope else ''
-    real_home = str(Path.home().resolve())
-    temp_markers = (
-        '/private/tmp/magic-system-test-',
-        '/tmp/magic-system-test-',
-        '/private/tmp/magic-probe-',
-        '/tmp/magic-probe-',
-        '/private/var/folders/',
-        '/var/folders/',
-    )
+    protected = protected_homes()
     self_pid = os.getpid()
     found = {}
     try:
@@ -241,15 +346,19 @@ def _scoped_engine_processes(scope):
             continue
         pid = int(parts[0])
         cmd = parts[1]
-        if pid == self_pid:
-            continue
-        is_engine = any(token in cmd for token in ('magic-engine', 'engine.ts', 'manager-child.ts', 'controlled-helper.py'))
-        if not is_engine:
+        if pid == self_pid or not _is_engine_daemon(cmd):
             continue
         # Never touch or flag the user's real ~/.magic production Engine.
-        if f'--home {real_home} ' in cmd or cmd.endswith(f'--home {real_home}'):
-            continue
-        if (scope_str and scope_str in cmd) or any(marker in cmd for marker in temp_markers):
+        home_arg = _cmd_home_arg(cmd)
+        if home_arg is not None:
+            try:
+                if Path(home_arg).resolve() in protected:
+                    continue
+            except OSError:
+                pass
+        in_scope = bool(scope_str and contains_path_boundary(cmd, scope_str))
+        in_macos_temp = any(marker in cmd for marker in _MACOS_TEST_TEMP_MARKERS)
+        if in_scope or in_macos_temp:
             found[str(pid)] = cmd
     return found
 
@@ -262,17 +371,32 @@ def leak_snapshot(scope=''):
 
 
 def check_leaks(before, scope=''):
-    protected = user_home_label()
-    real_home = str(Path.home().resolve())
+    protected_labels = protected_user_labels()
+    protected = protected_homes()
     scope_str = str(Path(scope).resolve()) if scope else ''
     before_labels = set(before.get('labels', []))
     before_procs = set(before.get('processes', {}).keys())
 
     def _scan():
         leaked_labels = []
-        for label in sorted(launchd_labels() - before_labels - {protected}):
+        for label in sorted(launchd_labels() - before_labels - protected_labels):
             detail = launchd_job_detail(label)
-            if f'--home {real_home}' in detail and (not scope_str or scope_str not in detail):
+            if detail:
+                parsed = parse_launchctl_print(detail)
+                if parsed['home']:
+                    try:
+                        if Path(parsed['home']).resolve() in protected:
+                            continue
+                    except OSError:
+                        pass
+                candidates = [v for v in (parsed['program'], parsed['working_dir'], *parsed['args']) if v]
+                if not candidates and label not in launchd_labels():
+                    continue
+                in_scope = bool(scope_str and any(contains_path_boundary(v, scope_str) for v in candidates))
+                in_macos_temp = any(any(marker in v for marker in _MACOS_TEST_TEMP_MARKERS) for v in candidates)
+                if scope_str and not (in_scope or in_macos_temp):
+                    continue
+            elif label not in launchd_labels():
                 continue
             leaked_labels.append(label)
         current_procs = _scoped_engine_processes(scope)

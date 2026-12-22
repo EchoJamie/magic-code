@@ -372,7 +372,7 @@ describe('CLI 层 1：terminalOptions 与 terminalConnection 消费契约', () =
     }
   })
 
-  test('sweepStaleTempDirs 清扫无活宿主的过期临时目录，保留新鲜目录与存活宿主所在目录', () => {
+  test('sweepStaleTempDirs 清扫无活宿主的过期临时目录，忽略 stopped/failed 与失联 socket，保留新鲜目录与存活宿主', () => {
     const base = mkdtempSync(join(tmpdir(), 'magic-sweep-unit-'))
     const oldDate = new Date(Date.now() - 48 * 60 * 60 * 1000)
     try {
@@ -380,32 +380,72 @@ describe('CLI 层 1：terminalOptions 与 terminalConnection 消费契约', () =
       const freshDir = join(base, 'magic-ui-fresh')
       const staleLiveHost = join(base, 'magic-ui-stale-live')
       const staleDeadHost = join(base, 'magic-ui-stale-dead')
-      for (const dir of [staleEmpty, freshDir, staleLiveHost, staleDeadHost]) mkdirSync(dir, { recursive: true })
+      const staleStoppedLivePid = join(base, 'magic-ui-stale-stopped')
+      const staleFailedLivePid = join(base, 'magic-ui-stale-failed')
+      const staleMissingSocket = join(base, 'magic-ui-stale-missing-sock')
+      const stalePidReused = join(base, 'magic-ui-stale-pid-reused')
+      for (const dir of [
+        staleEmpty,
+        freshDir,
+        staleLiveHost,
+        staleDeadHost,
+        staleStoppedLivePid,
+        staleFailedLivePid,
+        staleMissingSocket,
+        stalePidReused,
+      ]) {
+        mkdirSync(dir, { recursive: true })
+      }
 
-      const liveRuntime = join(staleLiveHost, 'home', 'Library/Application Support/Magic Code/runtime')
-      mkdirSync(liveRuntime, { recursive: true })
-      writeFileSync(
-        join(liveRuntime, 'host.json'),
-        JSON.stringify({ pid: process.pid, base: join(staleLiveHost, 'home', '.magic'), state: 'ready' }),
-        'utf8',
-      )
+      const writeHost = (dir: string, payload: Record<string, unknown>, createSocket = false): void => {
+        const runtime = join(dir, 'home', 'Library/Application Support/Magic Code/runtime')
+        mkdirSync(runtime, { recursive: true })
+        const socketPath = join(runtime, 'host.sock')
+        if (createSocket) writeFileSync(socketPath, '', 'utf8')
+        writeFileSync(
+          join(runtime, 'host.json'),
+          JSON.stringify({ base: join(dir, 'home', '.magic'), socket: socketPath, ...payload }),
+          'utf8',
+        )
+      }
 
-      const deadRuntime = join(staleDeadHost, 'home', 'Library/Application Support/Magic Code/runtime')
-      mkdirSync(deadRuntime, { recursive: true })
-      writeFileSync(
-        join(deadRuntime, 'host.json'),
-        JSON.stringify({ pid: 999_999_999, base: join(staleDeadHost, 'home', '.magic'), state: 'ready' }),
-        'utf8',
-      )
+      writeHost(staleLiveHost, { pid: process.pid, state: 'ready', startedAt: 100 }, true)
+      writeHost(staleDeadHost, { pid: 999_999_999, state: 'ready' }, true)
+      writeHost(staleStoppedLivePid, { pid: process.pid, state: 'stopped' }, true)
+      writeHost(staleFailedLivePid, { pid: process.pid, state: 'failed' }, true)
+      writeHost(staleMissingSocket, { pid: process.pid, state: 'ready' }, false)
+      writeHost(stalePidReused, { pid: process.pid, state: 'ready', startedAt: 1 }, true)
 
-      for (const dir of [staleEmpty, staleLiveHost, staleDeadHost]) utimesSync(dir, oldDate, oldDate)
+      for (const dir of [
+        staleEmpty,
+        staleLiveHost,
+        staleDeadHost,
+        staleStoppedLivePid,
+        staleFailedLivePid,
+        staleMissingSocket,
+        stalePidReused,
+      ]) {
+        utimesSync(dir, oldDate, oldDate)
+      }
 
       sweepStaleTempDirs('magic-ui-', 24 * 60 * 60 * 1000, base)
 
       expect(existsSync(staleEmpty)).toBe(false)
       expect(existsSync(staleDeadHost)).toBe(false)
+      expect(existsSync(staleStoppedLivePid)).toBe(false)
+      expect(existsSync(staleFailedLivePid)).toBe(false)
+      expect(existsSync(staleMissingSocket)).toBe(false)
       expect(existsSync(freshDir)).toBe(true)
       expect(existsSync(staleLiveHost)).toBe(true)
+      expect(existsSync(stalePidReused)).toBe(true)
+
+      // 注入 startedAt 核对回调时，可识别 PID 复用（startedAt 不匹配）并清扫
+      sweepStaleTempDirs('magic-ui-', 24 * 60 * 60 * 1000, {
+        baseDir: base,
+        isHostAlive: (host) => host.startedAt === 100,
+      })
+      expect(existsSync(staleLiveHost)).toBe(true)
+      expect(existsSync(stalePidReused)).toBe(false)
     } finally {
       rmSync(base, { recursive: true, force: true })
     }

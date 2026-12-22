@@ -21,6 +21,7 @@ from verify import (
     cleanup_room_launchd,
     install_termination_handlers,
     running,
+    shield_signals,
 )
 
 
@@ -82,25 +83,30 @@ def isolated_host(engine, room, env):
             except Exception as exc:
                 stop_error = exc
             finally:
-                if process.stdin is not None:
+                with shield_signals():
                     try:
-                        process.stdin.close()
-                    except OSError:
-                        pass
-                try:
-                    code = process.wait(timeout=20)
-                    if code != 0 and stop_error is None:
-                        stop_error = AssertionError(f'isolated Engine exited with {code}')
-                except subprocess.TimeoutExpired as exc:
-                    if stop_error is None:
-                        stop_error = exc
-                    process.kill()
-                    process.wait(timeout=5)
-                finally:
-                    if process.poll() is None:
-                        process.kill()
-                        process.wait(timeout=5)
-                    cleanup_room_launchd(room, host_pid=process.pid)
+                        if process.stdin is not None:
+                            try:
+                                process.stdin.close()
+                            except OSError:
+                                pass
+                        try:
+                            code = process.wait(timeout=20)
+                            if code != 0 and stop_error is None:
+                                stop_error = AssertionError(f'isolated Engine exited with {code}')
+                        except subprocess.TimeoutExpired as exc:
+                            if stop_error is None:
+                                stop_error = exc
+                    finally:
+                        try:
+                            if process.poll() is None:
+                                process.kill()
+                                try:
+                                    process.wait(timeout=5)
+                                except subprocess.TimeoutExpired:
+                                    pass
+                        finally:
+                            cleanup_room_launchd(room, host_pid=process.pid)
             if stop_error is not None:
                 if not exc_active:
                     raise stop_error
@@ -378,19 +384,32 @@ def probe(app):
             exc_active = True
             raise
         finally:
-            release.set()
-            if reader is not None:
-                reader.close()
-            if client is not None:
-                client.close()
-            server.shutdown()
-            server.server_close()
-            if owned_group is not None and any(running(pid) for pid in owned_pids):
+            with shield_signals():
                 try:
-                    os.killpg(owned_group, signal.SIGKILL)
-                except OSError:
-                    pass
-            cleanup_room_launchd(room)
+                    release.set()
+                    if reader is not None:
+                        try:
+                            reader.close()
+                        except OSError:
+                            pass
+                    if client is not None:
+                        try:
+                            client.close()
+                        except OSError:
+                            pass
+                    try:
+                        server.shutdown()
+                    finally:
+                        server.server_close()
+                finally:
+                    try:
+                        if owned_group is not None and any(running(pid) for pid in owned_pids):
+                            try:
+                                os.killpg(owned_group, signal.SIGKILL)
+                            except OSError:
+                                pass
+                    finally:
+                        cleanup_room_launchd(room)
             if not exc_active:
                 assert_room_clean(room)
 

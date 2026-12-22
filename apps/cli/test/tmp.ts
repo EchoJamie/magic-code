@@ -20,12 +20,13 @@ export function removeDir(dir: string): void {
   rmSync(dir, { recursive: true, force: true })
 }
 
-function pidExists(pid: number): boolean {
+function pidOwnedAndAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
     return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  } catch {
+    // 隔离测试宿主归属当前用户；EPERM（其他用户/系统守护进程）说明原 PID 已被复用，非本测试宿主。
+    return false
   }
 }
 
@@ -46,8 +47,23 @@ function normalizePath(path: string): string {
   }
 }
 
+export type SweepHostRecord = {
+  readonly pid: number
+  readonly state?: string
+  readonly startedAt?: number
+  readonly socket?: string
+}
+
+export type SweepOptions = {
+  readonly baseDir?: string
+  readonly isHostAlive?: (host: SweepHostRecord) => boolean
+}
+
 /** 检测该临时沙箱内是否仍记录着存活的隔离 Engine，避免清扫目录时把运行期元数据从活宿主脚下抽走。 */
-function hasLiveIsolatedHost(dir: string): boolean {
+function hasLiveIsolatedHost(
+  dir: string,
+  isHostAlive: (host: SweepHostRecord) => boolean = (host) => pidOwnedAndAlive(host.pid),
+): boolean {
   const dirNorm = normalizePath(dir)
   const candidates = [
     join(dir, 'home', 'Library/Application Support/Magic Code/runtime/host.json'),
@@ -56,13 +72,27 @@ function hasLiveIsolatedHost(dir: string): boolean {
   for (const hostPath of candidates) {
     if (!existsSync(hostPath)) continue
     try {
-      const parsed = JSON.parse(readFileSync(hostPath, 'utf8')) as { pid?: unknown; base?: unknown }
+      const parsed = JSON.parse(readFileSync(hostPath, 'utf8')) as {
+        pid?: unknown
+        base?: unknown
+        state?: unknown
+        socket?: unknown
+        startedAt?: unknown
+      }
+      if (parsed.state === 'stopped' || parsed.state === 'failed') continue
       if (typeof parsed.pid !== 'number' || !Number.isInteger(parsed.pid) || parsed.pid <= 1) continue
       if (typeof parsed.base === 'string') {
         const baseNorm = normalizePath(parsed.base)
         if (baseNorm !== dirNorm && !baseNorm.startsWith(dirNorm + sep)) continue
       }
-      if (pidExists(parsed.pid)) return true
+      if (typeof parsed.socket === 'string' && parsed.socket !== '' && !existsSync(parsed.socket)) continue
+      const record: SweepHostRecord = {
+        pid: parsed.pid,
+        ...(typeof parsed.state === 'string' ? { state: parsed.state } : {}),
+        ...(typeof parsed.startedAt === 'number' ? { startedAt: parsed.startedAt } : {}),
+        ...(typeof parsed.socket === 'string' ? { socket: parsed.socket } : {}),
+      }
+      if (isHostAlive(record)) return true
     } catch {
       // 损坏的旧记录不阻断过期目录清扫
     }
@@ -76,7 +106,13 @@ function hasLiveIsolatedHost(dir: string): boolean {
  * 失败/超时用例的产物现场（帧、步进日志）必须活到能被查看——所以产物根不在
  * afterEach 里用后即焚，而是留在原地、由这里按龄清扫。litter 有界，现场可查。
  */
-export function sweepStaleTempDirs(prefix: string, maxAgeMs = 24 * 60 * 60 * 1000, baseDir = tmpdir()): void {
+export function sweepStaleTempDirs(
+  prefix: string,
+  maxAgeMs = 24 * 60 * 60 * 1000,
+  baseDirOrOptions: string | SweepOptions = tmpdir(),
+): void {
+  const baseDir = typeof baseDirOrOptions === 'string' ? baseDirOrOptions : (baseDirOrOptions.baseDir ?? tmpdir())
+  const isHostAlive = typeof baseDirOrOptions === 'string' ? undefined : baseDirOrOptions.isHostAlive
   let entries
   try { entries = readdirSync(baseDir) } catch { return }
   const cutoff = Date.now() - maxAgeMs
@@ -85,7 +121,7 @@ export function sweepStaleTempDirs(prefix: string, maxAgeMs = 24 * 60 * 60 * 100
     const path = join(baseDir, name)
     try {
       if (statSync(path).mtimeMs >= cutoff) continue
-      if (hasLiveIsolatedHost(path)) continue
+      if (hasLiveIsolatedHost(path, isHostAlive)) continue
       rmSync(path, { recursive: true, force: true })
     } catch {}
   }
