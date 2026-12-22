@@ -815,4 +815,163 @@ describe('Agent 9 个钩子点与字段校验', () => {
       'hook.extension.invalid',
     ])
   })
+
+  it('beforeToolCall 与 beforeIdle 的 stop(handled) 缺少 result 时校验失败：extension 跳过不短路，builtin 严格抛错/非严格闭环拒绝', async () => {
+    const extDiagnostics: HookDiagnostic[] = []
+    const extHooks = createAgentHooks({
+      strict: true,
+      onDiagnostic: (d) => extDiagnostics.push(d),
+    })
+    let toolAfterCalled = false
+    extHooks.register('beforeToolCall', {
+      id: 'ext-missing-tool-result',
+      tier: 'extension',
+      order: 1,
+      run: () => ({ action: 'stop', status: 'handled' }),
+    })
+    extHooks.register('beforeToolCall', {
+      id: 'ext-after-tool',
+      tier: 'extension',
+      order: 2,
+      run: () => {
+        toolAfterCalled = true
+        return { action: 'continue' }
+      },
+    })
+
+    const toolCtx = await extHooks.run('beforeToolCall', {
+      input: {
+        call: DUMMY_CALL,
+        definition: DUMMY_DEF,
+        callRef: CALL_REF,
+        ownNote: false,
+        permissionContext: PERMISSION_CTX,
+      },
+    })
+    expect(toolCtx.status).toBe('completed')
+    expect(toolAfterCalled).toBe(true)
+    expect(toolCtx.trace.map((t) => [t.hookId, t.outcome])).toEqual([
+      ['ext-missing-tool-result', 'skipped-invalid'],
+      ['ext-after-tool', 'continue'],
+    ])
+
+    let idleAfterCalled = false
+    extHooks.register('beforeIdle', {
+      id: 'ext-missing-idle-result',
+      tier: 'extension',
+      order: 1,
+      run: () => ({ action: 'stop', status: 'handled' }),
+    })
+    extHooks.register('beforeIdle', {
+      id: 'ext-after-idle',
+      tier: 'extension',
+      order: 2,
+      run: () => {
+        idleAfterCalled = true
+        return { action: 'continue' }
+      },
+    })
+
+    const idleCtx = await extHooks.run('beforeIdle', { input: { session: SESSION } })
+    expect(idleCtx.status).toBe('completed')
+    expect(idleAfterCalled).toBe(true)
+    expect(idleCtx.trace.map((t) => [t.hookId, t.outcome])).toEqual([
+      ['ext-missing-idle-result', 'skipped-invalid'],
+      ['ext-after-idle', 'continue'],
+    ])
+    expect(extDiagnostics.map((d) => [d.code, d.point, d.hookId])).toEqual([
+      ['hook.extension.invalid', 'beforeToolCall', 'ext-missing-tool-result'],
+      ['hook.extension.invalid', 'beforeIdle', 'ext-missing-idle-result'],
+    ])
+
+    // builtin 严格模式抛 BuiltinHookViolationError
+    for (const point of ['beforeToolCall', 'beforeIdle'] as const) {
+      const strictHooks = createAgentHooks({ strict: true })
+      strictHooks.register(point, {
+        id: `builtin-missing-${point}`,
+        tier: 'builtin',
+        run: () => ({ action: 'stop', status: 'handled' }),
+      })
+      let caught: unknown
+      try {
+        if (point === 'beforeToolCall') {
+          await strictHooks.run('beforeToolCall', {
+            input: {
+              call: DUMMY_CALL,
+              definition: DUMMY_DEF,
+              callRef: CALL_REF,
+              ownNote: false,
+              permissionContext: PERMISSION_CTX,
+            },
+          })
+        } else {
+          await strictHooks.run('beforeIdle', { input: { session: SESSION } })
+        }
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(BuiltinHookViolationError)
+      expect((caught as BuiltinHookViolationError).reason).toBe('handled 状态必须提供合法 result')
+    }
+
+    // builtin 非严格模式 fail-closed 拒绝并短路
+    const nonStrictDiags: HookDiagnostic[] = []
+    const nonStrictHooks = createAgentHooks({
+      strict: false,
+      onDiagnostic: (d) => nonStrictDiags.push(d),
+    })
+    let afterBuiltinTool = false
+    nonStrictHooks.register('beforeToolCall', {
+      id: 'builtin-missing-tool',
+      tier: 'builtin',
+      order: 1,
+      run: () => ({ action: 'stop', status: 'handled' }),
+    })
+    nonStrictHooks.register('beforeToolCall', {
+      id: 'builtin-after-tool',
+      tier: 'builtin',
+      order: 2,
+      run: () => {
+        afterBuiltinTool = true
+        return { action: 'continue' }
+      },
+    })
+    const closedToolCtx = await nonStrictHooks.run('beforeToolCall', {
+      input: {
+        call: DUMMY_CALL,
+        definition: DUMMY_DEF,
+        callRef: CALL_REF,
+        ownNote: false,
+        permissionContext: PERMISSION_CTX,
+      },
+    })
+    expect(closedToolCtx.status).toBe('rejected')
+    expect(closedToolCtx.rejection?.by).toBe('builtin-missing-tool')
+    expect(afterBuiltinTool).toBe(false)
+
+    let afterBuiltinIdle = false
+    nonStrictHooks.register('beforeIdle', {
+      id: 'builtin-missing-idle',
+      tier: 'builtin',
+      order: 1,
+      run: () => ({ action: 'stop', status: 'handled' }),
+    })
+    nonStrictHooks.register('beforeIdle', {
+      id: 'builtin-after-idle',
+      tier: 'builtin',
+      order: 2,
+      run: () => {
+        afterBuiltinIdle = true
+        return { action: 'continue' }
+      },
+    })
+    const closedIdleCtx = await nonStrictHooks.run('beforeIdle', { input: { session: SESSION } })
+    expect(closedIdleCtx.status).toBe('rejected')
+    expect(closedIdleCtx.rejection?.by).toBe('builtin-missing-idle')
+    expect(afterBuiltinIdle).toBe(false)
+    expect(nonStrictDiags.map((d) => d.code)).toEqual([
+      'hook.builtin.violation',
+      'hook.builtin.violation',
+    ])
+  })
 })

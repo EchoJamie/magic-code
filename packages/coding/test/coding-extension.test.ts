@@ -344,6 +344,7 @@ describe('createCodingExtension —— 向 agent-core / engine 注入编程能�
     })
     expect(canceledCtx.status).toBe('rejected')
     expect(canceledCtx.rejection?.reason).toBe(OUTPUT_CANCELED_BEFORE_RUN)
+    expect(canceledCtx.rejection?.meta).toEqual({ aborted: true })
     expect(downstreamCalled).toBe(0)
 
     // afterToolCall 跨树提示：主仓写入追加提示；!ok 或 ownNote 或同树写入跳过
@@ -502,6 +503,7 @@ describe('createCodingExtension —— 向 agent-core / engine 注入编程能�
     })
     expect(ctx.status).toBe('rejected')
     expect(ctx.rejection?.reason).toBe(OUTPUT_CANCELED_BEFORE_RUN)
+    expect(ctx.rejection?.meta).toEqual({ aborted: true })
     await plugin.close?.()
   })
 

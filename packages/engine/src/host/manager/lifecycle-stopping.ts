@@ -3,7 +3,9 @@
  * 分治件。从 `lifecycle.ts` 搬移，行为不变；执行者生命周期与帧分发留在 `lifecycle.ts`。
  * 依赖同走 `ManagerContext`（与 `installLifecycle` 同形）。
  */
+import type { HookContext } from '@magic/agent-core'
 import type { ManagerContext } from './context.ts'
+import type { EngineHookPointMap } from './hooks.ts'
 import type { Executor } from '../executor-control.ts'
 import type { RunRecord } from '../facts.ts'
 import { refresh } from '../facts.ts'
@@ -23,12 +25,16 @@ export function installStopping(ctx: ManagerContext): {
 } {
   const { now, options, executors, lastRuns, environments, closingEnvironments, connections, paths, diagnosticLog, identity, hooks } = ctx
 
+  let activeBuiltinTaskSink: ((task: Promise<unknown>) => void) | undefined
+
   hooks.register('onEngineStopping', {
     id: 'engine.compactions-close',
     tier: 'builtin',
     order: -200,
-    run: async () => {
-      await ctx.compactions.close()
+    run: () => {
+      const task = Promise.resolve(ctx.compactions.close())
+      if (activeBuiltinTaskSink === undefined) return task
+      activeBuiltinTaskSink(task)
     },
   })
 
@@ -36,8 +42,12 @@ export function installStopping(ctx: ManagerContext): {
     id: 'engine.lifecycle-shutdown',
     tier: 'builtin',
     order: -100,
-    run: async () => {
-      await options.lifecycle?.shutdown()
+    run: () => {
+      const raw = options.lifecycle?.shutdown()
+      if (raw === undefined) return
+      const task = Promise.resolve(raw)
+      if (activeBuiltinTaskSink === undefined) return task
+      activeBuiltinTaskSink(task)
     },
   })
 
@@ -113,21 +123,60 @@ export function installStopping(ctx: ManagerContext): {
         executor.link.send({ t: 'bye', why })
       }
       ctx.saveRuns(true)
-      // 扩展收尾与所属工具回收并行，扩展不能阻止目标 Agent 取消。
-      const extension = hooks.run('onEngineStopping', { input: { why } })
+      // 内置收尾任务并行启动，扩展故障与 waitUntil 拒绝被隔离，不阻塞或污染停机判定。
+      const builtinTasks: Promise<void>[] = []
+      const builtinErrors: string[] = []
+      const extensionTasks: Promise<void>[] = []
+      const registerBuiltinTask = (task: Promise<unknown>): void => {
+        // 立刻挂载拒绝回调，防止其他钩子挂起期间触发未处理拒绝。
+        builtinTasks.push(
+          task.then(
+            () => undefined,
+            (error: unknown) => {
+              builtinErrors.push(error instanceof Error ? error.message : String(error))
+            },
+          ),
+        )
+      }
+      activeBuiltinTaskSink = registerBuiltinTask
+      const hookCtxPromise = hooks.run('onEngineStopping', {
+        input: {
+          why,
+          waitUntil: (task) => {
+            extensionTasks.push(Promise.resolve(task).then(() => undefined, () => undefined))
+          },
+        },
+      })
+      let resolvedHookCtx: HookContext<EngineHookPointMap['onEngineStopping']['input'], undefined> | undefined
       let extensionTimer: ReturnType<typeof setTimeout> | undefined
       const extensionResult = Promise.race([
-        extension.then(
-          (hookCtx) => {
-            const failed = hookCtx.trace.find(entry => entry.outcome === 'skipped-error' || entry.outcome === 'skipped-invalid')
-            return failed === undefined ? undefined : (failed.reason ?? `停机钩子异常：${failed.hookId}`)
+        hookCtxPromise.then(
+          async (hookCtx) => {
+            resolvedHookCtx = hookCtx
+            try {
+              const builtinFailures = hookCtx.trace.filter(
+                entry => entry.tier === 'builtin' && (entry.outcome === 'skipped-error' || entry.outcome === 'skipped-invalid'),
+              )
+              await Promise.allSettled([...builtinTasks, ...extensionTasks])
+              const failures = [
+                ...builtinErrors,
+                ...builtinFailures.map(entry => entry.reason ?? `停机钩子异常：${entry.hookId}`),
+              ]
+              return failures.length === 0 ? undefined : failures.join('；')
+            } finally {
+              await hookCtx.runFinallies()
+            }
           },
           (error: unknown) => String(error),
         ),
         new Promise<string>((resolve) => {
           extensionTimer = setTimeout(() => resolve('协作收尾尚未确认'), ctx.stopGraceMs + 2 * ctx.stopKillMs)
         }),
-      ]).finally(() => { if (extensionTimer !== undefined) clearTimeout(extensionTimer) })
+      ]).finally(async () => {
+        if (extensionTimer !== undefined) clearTimeout(extensionTimer)
+        if (activeBuiltinTaskSink === registerBuiltinTask) activeBuiltinTaskSink = undefined
+        if (resolvedHookCtx !== undefined) await resolvedHookCtx.runFinallies()
+      })
       await Promise.all(owned.map(executor => escalateStop(executor)))
       if (owned.some((one) => !one.exited && one.run.ended === undefined)) {
         errors.push('仍有执行资源尚未确认退出')

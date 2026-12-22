@@ -67,7 +67,7 @@ import type { LoopRuntime } from './loop-runtime.ts'
 import type { CollaborationBoundary } from './work-coordination.ts'
 import { agentLoop } from './agent-loop.ts'
 import { assembleContext } from './context.ts'
-import { isMergeableTextInput, messageOf, prepareInput, imageRefusalReason } from './input-intake.ts'
+import { isMergeableTextInput, messageOf, prepareInput, imageRefusalReasonFromInputRefs } from './input-intake.ts'
 import { createGoalGate } from './goal.ts'
 import { acceptInput, manageInput, type QueueItem } from './input-ledger.ts'
 import { createCompactor } from './compact.ts'
@@ -429,14 +429,25 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     consumeInserts,
   }
 
+  let closeDispatched = false
+  let closeFlight: Promise<void> | undefined
+  hooks.register('onSessionClose', {
+    id: 'agent.session-close-guard',
+    tier: 'builtin',
+    order: -1000,
+    once: true,
+    run() {
+      closeDispatched = true
+    },
+  })
+
   if (deps.acceptsImages !== undefined) {
     hooks.register('beforeInput', {
       id: 'agent.image-refusal',
       tier: 'builtin',
       order: -200,
       run(ctx) {
-        if (ctx.input.phase !== 'post-refs') return { action: 'continue' }
-        const reason = imageRefusalReason(deps.acceptsImages, ctx.input.refs ?? [])
+        const reason = imageRefusalReasonFromInputRefs(deps.acceptsImages, ctx.input.input?.refs ?? [])
         return reason === undefined
           ? { action: 'continue' }
           : { action: 'stop', status: 'rejected', reason }
@@ -875,12 +886,15 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
       holdQueued()
       await flight
       await compactFlight
-      if (hooks.has('onSessionClose')) {
-        const closeCtx = await hooks.run('onSessionClose', {
+      if (!closeDispatched && hooks.has('onSessionClose')) {
+        closeDispatched = true
+        closeFlight = hooks.run('onSessionClose', {
           sessionId: deps.session,
           input: { session: deps.session },
-        })
-        await closeCtx.runFinallies()
+        }).then((closeCtx) => closeCtx.runFinallies())
+      }
+      if (closeFlight !== undefined) {
+        await closeFlight
       }
       if (failure !== undefined) throw failure
     },

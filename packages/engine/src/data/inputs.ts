@@ -98,7 +98,7 @@ export function createInputRecords(
       return db.query("UPDATE inputs SET state='rejected',reason=?,rejected_kind=?,revision=revision+1 WHERE session=? AND ref=? AND state='pending'")
         .run(reason, kind, session, ref).changes === 1
     },
-    /** pending → executing（engine；准入 `beginExecution` 在 dequeue 之前）。 */
+    /** pending → executing（仅在执行准入通过后推进状态，revision 乐观锁防并发重复出队）。 */
     dequeue(ref, revision) {
       return db.query("UPDATE inputs SET state='executing',revision=revision+1 WHERE session=? AND ref=? AND revision=? AND state='pending'")
         .run(session, ref, revision).changes === 1

@@ -1,5 +1,4 @@
 import type {
-  InputRefEntry,
   PermissionContext,
   RecordId,
   SessionId,
@@ -36,9 +35,7 @@ export type ToolCallOverride = {
 export type AgentHookPointMap = {
   readonly beforeInput: {
     readonly input: {
-      readonly phase: 'pre-refs' | 'post-refs'
       readonly input: UserInput | undefined
-      readonly refs?: readonly InputRefEntry[]
     }
     readonly result: undefined
   }
@@ -130,6 +127,7 @@ export const AGENT_HOOK_SPECS: {
     name: 'beforeIdle',
     allowStop: true,
     allowResult: true,
+    requireResultOnHandled: true,
     validateResult(value) {
       if (value === undefined) return { ok: true, value: undefined }
       if (!isPlainObject(value) || typeof value['text'] !== 'string' || value['text'].trim() === '') {
@@ -166,6 +164,7 @@ export const AGENT_HOOK_SPECS: {
     name: 'beforeToolCall',
     allowStop: true,
     allowResult: true,
+    requireResultOnHandled: true,
     validateResult(value) {
       if (
         !isPlainObject(value) ||

@@ -240,6 +240,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
         serviceInstance: '',
         base: options.magic.base,
       },
+      get hooks() { return hooks },
       ready: async () => {},
       record: { pid: process.pid, at: 0, dataDir: options.magic.base, socket: paths.socket, v: RECORD_VERSION },
       socketPath: paths.socket,
@@ -1109,12 +1110,19 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   hooks.register('onEngineReady', {
     id: 'engine.collaboration-recover',
     tier: 'builtin',
-    order: -100,
+    order: -200,
     run: async () => {
       await collaboration.recover()
     },
   })
-  const recovering = hooks.run('onEngineReady', { input: {} })
+  hooks.register('onEngineReady', {
+    id: 'engine.compactions-recover',
+    tier: 'builtin',
+    order: -100,
+    run: async () => {
+      await compactions.recover()
+    },
+  })
 
   installProjection(ctx)
   installPlacement(ctx)
@@ -1596,6 +1604,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   ctx.manager = {
     identity,
+    hooks,
     ready: async () => {},
     record,
     socketPath: paths.socket,
@@ -1628,8 +1637,13 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   reconcileTimer.unref?.()
   ctx.reconcileTimer = reconcileTimer
 
-  await recovering
-  await compactions.recover()
+  options.registerHooks?.(hooks)
+  const readyCtx = await hooks.run('onEngineReady', { input: {} })
+  try {
+    // 协作与压缩恢复钩子完成后，再进入陈旧运行回收与对外就绪阶段。
+  } finally {
+    await readyCtx.runFinallies()
+  }
   await Promise.all([...lastRuns.values()].map(async run => {
     if (run.ended === undefined) return
     const note = run.owned.length > 0 ? await ctx.runStops.reclaimRun(run) : undefined

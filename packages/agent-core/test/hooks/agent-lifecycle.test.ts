@@ -7,13 +7,14 @@ import {
   createToolRuntime,
   defineTool,
   type GoalStore,
+  type HookDiagnostic,
   type ModelGateway,
   type ModelRequest,
   type RecordsService,
   type ToolDefinition,
 } from '@magic/agent-core'
 import { agentLoop } from '../../src/conversation/agent-loop.ts'
-import { isMergeableTextInput } from '../../src/conversation/input-intake.ts'
+import { isMergeableTextInput, prepareInput } from '../../src/conversation/input-intake.ts'
 import { createConversationSession } from '../../src/conversation/service.ts'
 import { DEFAULT_TEST_SESSION, FIXED_AT, createFauxGateway, makeFauxRecords, makeFauxSink, makeTestStamper } from '../support/faux/index.ts'
 import { makeLoopRuntime, makeStage, waitUntilIdle } from '../conversation/support/harness.ts'
@@ -180,6 +181,42 @@ describe('agent-lifecycle · beforeToolCall / afterToolCall / onFinally', () => 
     expect(result.output).toBe('cached-result')
     expect(result.notExecuted).toBeUndefined()
     expect(sink.byKind('tool.result')[0]?.data.notExecuted).toBeUndefined()
+  })
+
+  test('beforeToolCall extension 返回 stop(handled) 但缺少 result 时跳过且工具照常执行', async () => {
+    const diagnostics: HookDiagnostic[] = []
+    const hooks = createAgentHooks({
+      strict: true,
+      onDiagnostic: (d) => diagnostics.push(d),
+    })
+    let ran = 0
+    hooks.register('beforeToolCall', {
+      id: 'ext.missing-result',
+      tier: 'extension',
+      order: 0,
+      run() {
+        return { action: 'stop', status: 'handled' }
+      },
+    })
+
+    const stamper = makeTestStamper({ session: DEFAULT_TEST_SESSION })
+    const sink = makeFauxSink()
+    const records = makeFauxRecords()
+    const toolRuntime = createToolRuntime({
+      hooks,
+      sink,
+      stamper,
+      blobs: records.blobs,
+      tools: [makeSimpleTool('act', () => { ran += 1; return { ok: true, output: 'real-output' } })],
+    })
+
+    const result = await toolRuntime.invoke({ id: 'c1', name: 'act', args: {} }, {})
+    expect(ran).toBe(1)
+    expect(result.ok).toBe(true)
+    expect(result.output).toBe('real-output')
+    expect(diagnostics.map((d) => [d.code, d.point, d.hookId])).toEqual([
+      ['hook.extension.invalid', 'beforeToolCall', 'ext.missing-result'],
+    ])
   })
 
   test('afterToolCall 在 toContent 前改写输出，且 extension 无法伪造或抹除内核字段', async () => {
@@ -611,5 +648,145 @@ describe('agent-lifecycle · 全部生命周期钩子与 session-title 自注销
     await waitUntilIdle(stage.sink)
     expect(titleGw.requests).toHaveLength(2)
     await session.shutdown()
+  })
+
+  test('service.shutdown 重复或并发调用时，非 once 的 onSessionClose 钩子仅执行一次', async () => {
+    const hooks = createAgentHooks()
+    let closeCount = 0
+    let releaseClose!: () => void
+    const closeGate = new Promise<void>((resolve) => { releaseClose = resolve })
+    hooks.register('onSessionClose', {
+      id: 'test.non-once-close',
+      tier: 'extension',
+      order: 0,
+      async run() {
+        closeCount += 1
+        await closeGate
+      },
+    })
+
+    const stage = makeStage()
+    const session = createConversationSession({
+      session: DEFAULT_TEST_SESSION,
+      prompt: stage.promptVars,
+      gateway: stage.gateway,
+      tools: stage.toolDomain,
+      records: stage.records,
+      sink: stage.sink,
+      stamper: stage.stamper,
+      hooks,
+    })
+
+    const first = session.shutdown()
+    const second = session.shutdown()
+    releaseClose()
+    await Promise.all([first, second])
+    await session.shutdown()
+    expect(closeCount).toBe(1)
+  })
+
+  test('beforeInput 每条输入仅触发一次，且 loadRefs 将 @file.png 提升为图片后仍拒绝不支持图片的模型', async () => {
+    // 1) 普通扩展钩子与 once 钩子在单条带引用输入上仅触发一次
+    let extCalls = 0
+    let onceCalls = 0
+    const hooks = createAgentHooks()
+    hooks.register('beforeInput', {
+      id: 'ext.count-once-input',
+      tier: 'extension',
+      order: 0,
+      run() {
+        extCalls += 1
+        return { action: 'continue' }
+      },
+    })
+    hooks.register('beforeInput', {
+      id: 'ext.once-input',
+      tier: 'extension',
+      order: 1,
+      once: true,
+      run() {
+        onceCalls += 1
+        return { action: 'continue' }
+      },
+    })
+
+    const stage = makeStage()
+    let loadCalls = 0
+    const runtime = makeLoopRuntime(stage, {
+      hooks,
+      acceptsImages: () => false,
+      refs: {
+        load: async () => {
+          loadCalls += 1
+          return {
+            ok: true as const,
+            refs: [
+              {
+                kind: 'image' as const,
+                at: 0,
+                marker: '@shot.png',
+                source: '/ws/shot.png',
+                label: 'shot.png',
+                name: 'shot.png',
+                mime: 'image/png',
+                blob: 'blob-1',
+              },
+            ],
+          }
+        },
+      },
+    })
+
+    const input1 = {
+      text: '@shot.png',
+      ref: 'img-file-1',
+      refs: [{ kind: 'file' as const, at: 0, marker: '@shot.png', source: '/ws/shot.png' }],
+    }
+    runtime.records.inputs.accept(input1, FIXED_AT)
+    const promoted = await prepareInput(runtime, input1)
+    expect(promoted).toBeUndefined()
+    expect(loadCalls).toBe(1)
+    expect(extCalls).toBe(1)
+    expect(onceCalls).toBe(1)
+    const settled = stage.sink.byKind('input.settled').at(-1)
+    expect(settled?.data.ok).toBe(false)
+    expect(settled?.data.reason).toContain('shot.png')
+    expect(settled?.data.reason).toContain('明确不支持图片输入')
+
+    // 2) 显式 kind: 'image' 引用在 loadRefs 之前就被 agent.image-refusal 拦截
+    let explicitLoadCalls = 0
+    const explicitHooks = createAgentHooks()
+    const explicitStage = makeStage()
+    const explicitRuntime = makeLoopRuntime(explicitStage, {
+      hooks: explicitHooks,
+      acceptsImages: () => false,
+      refs: {
+        load: async () => {
+          explicitLoadCalls += 1
+          return { ok: true as const, refs: [] }
+        },
+      },
+    })
+    const input2 = {
+      text: '@clip.png',
+      ref: 'img-explicit-1',
+      refs: [
+        {
+          kind: 'image' as const,
+          at: 0,
+          marker: '@clip.png',
+          source: 'clipboard',
+          label: 'clip.png',
+          name: 'clip.png',
+          mime: 'image/png',
+          blob: 'blob-2',
+        },
+      ],
+    }
+    explicitRuntime.records.inputs.accept(input2, FIXED_AT)
+    const explicitResult = await prepareInput(explicitRuntime, input2)
+    expect(explicitResult).toBeUndefined()
+    expect(explicitLoadCalls).toBe(0)
+    expect(explicitStage.sink.byKind('input.settled').at(-1)?.data.reason).toContain('clip.png')
   })
 })

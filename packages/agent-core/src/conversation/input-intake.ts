@@ -40,8 +40,7 @@ function ensureInputHooks(runtime: LoopRuntime): AgentHookRegistry {
       tier: 'builtin',
       order: -200,
       run(ctx) {
-        if (ctx.input.phase !== 'post-refs') return { action: 'continue' }
-        const reason = imageRefusalReason(runtime.acceptsImages, ctx.input.refs ?? [])
+        const reason = imageRefusalReasonFromInputRefs(runtime.acceptsImages, ctx.input.input?.refs ?? [])
         return reason === undefined
           ? { action: 'continue' }
           : { action: 'stop', status: 'rejected', reason }
@@ -54,8 +53,7 @@ function ensureInputHooks(runtime: LoopRuntime): AgentHookRegistry {
       tier: 'builtin',
       order: -100,
       run(ctx) {
-        // 直接调用 prepareInput / agentLoop 时仅在 post-refs 检查一次，保留事务内二次 admit 拒绝时的轮次回收语义。
-        if (ctx.input.phase !== 'post-refs' || ctx.input.input === undefined) return { action: 'continue' }
+        if (ctx.input.input === undefined) return { action: 'continue' }
         const refusal = runtime.collaboration?.admit()
         return refusal === undefined
           ? { action: 'continue' }
@@ -97,20 +95,20 @@ export async function prepareInput(
 
   const hooks = ensureInputHooks(runtime)
   if (hooks.has('beforeInput')) {
-    const preCtx = await hooks.run('beforeInput', {
+    const inputCtx = await hooks.run('beforeInput', {
       sessionId: runtime.session,
       origin,
       ...(originId === undefined ? {} : { originId }),
       ...(signal === undefined ? {} : { signal }),
-      input: { phase: 'pre-refs', input },
+      input: { input },
     })
     try {
-      if (preCtx.status === 'rejected') {
-        refuse(runtime, input, preCtx.rejection!.reason, rejectionKeepDraft(preCtx.rejection?.meta))
+      if (inputCtx.status === 'rejected') {
+        refuse(runtime, input, inputCtx.rejection!.reason, rejectionKeepDraft(inputCtx.rejection?.meta))
         return undefined
       }
     } finally {
-      await preCtx.runFinallies()
+      await inputCtx.runFinallies()
     }
   }
 
@@ -123,22 +121,11 @@ export async function prepareInput(
     return undefined
   }
 
-  if (hooks.has('beforeInput')) {
-    const postCtx = await hooks.run('beforeInput', {
-      sessionId: runtime.session,
-      origin,
-      ...(originId === undefined ? {} : { originId }),
-      ...(signal === undefined ? {} : { signal }),
-      input: { phase: 'post-refs', input, refs: delivery.refs },
-    })
-    try {
-      if (postCtx.status === 'rejected') {
-        refuse(runtime, input, postCtx.rejection!.reason, rejectionKeepDraft(postCtx.rejection?.meta))
-        return undefined
-      }
-    } finally {
-      await postCtx.runFinallies()
-    }
+  // @file.png 等文件引用经 loadRefs 识别后才提升为 kind: 'image'，此处补做能力校验，不再重跑 beforeInput。
+  const wrongModel = imageRefusalReason(runtime.acceptsImages, delivery.refs)
+  if (wrongModel !== undefined) {
+    refuse(runtime, input, wrongModel)
+    return undefined
   }
 
   signal?.throwIfAborted()
@@ -287,21 +274,36 @@ export async function prepareInput(
  *
  * 本域不持有实际型号；拒绝原因通过统一能力读数给出，设置入口可查看实际选择。
  */
+function formatImageRefusal(
+  acceptsImages: (() => boolean | undefined) | undefined,
+  imageNames: readonly string[],
+): string | undefined {
+  if (imageNames.length === 0) return undefined
+  if (acceptsImages?.() !== false) return undefined
+
+  const which = imageNames.join(' · ')
+
+  return (
+    `这一条带${imageNames.length === 1 ? '了一张图片' : `了 ${imageNames.length} 张图片`}（${which}），` +
+    `而当前模型明确不支持图片输入——换一个支持看图的模型（用 /model 看此刻是谁），` +
+    `或把这几处图片引用去掉再发（这一条没跑，原稿还在）。`
+  )
+}
+
+export function imageRefusalReasonFromInputRefs(
+  acceptsImages: (() => boolean | undefined) | undefined,
+  refs: readonly InputRef[],
+): string | undefined {
+  const names = refs.flatMap((ref) => (ref.kind === 'image' ? [ref.name] : []))
+  return formatImageRefusal(acceptsImages, names)
+}
+
 export function imageRefusalReason(
   acceptsImages: (() => boolean | undefined) | undefined,
   refs: readonly InputRefEntry[],
 ): string | undefined {
-  const images = refs.filter((ref) => ref.kind === 'image')
-  if (images.length === 0) return undefined
-  if (acceptsImages?.() !== false) return undefined
-
-  const which = images.map((ref) => ref.name).join(' · ')
-
-  return (
-    `这一条带${images.length === 1 ? '了一张图片' : `了 ${images.length} 张图片`}（${which}），` +
-    `而当前模型明确不支持图片输入——换一个支持看图的模型（用 /model 看此刻是谁），` +
-    `或把这几处图片引用去掉再发（这一条没跑，原稿还在）。`
-  )
+  const names = refs.flatMap((ref) => (ref.kind === 'image' ? [ref.name] : []))
+  return formatImageRefusal(acceptsImages, names)
 }
 
 /**

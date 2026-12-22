@@ -32,6 +32,7 @@ import {
   defineSkillTool,
   defineWebFetchTool,
   defineWebSearchTool,
+  type AgentHookRegistry,
   type ContextPolicy,
   type ConversationSession,
   type EngineCodingExtension,
@@ -117,6 +118,9 @@ export function createAgentSession(input: {
   readonly goal: GoalStore | undefined
   readonly onBackgroundChanged?: ((view: BackgroundView) => void) | undefined
   readonly onHookDiagnostic?: ((diagnostic: HookDiagnostic) => void) | undefined
+  readonly registerSessionHooks?:
+    | ((hooks: AgentHookRegistry, context: { readonly session: SessionId }) => void)
+    | undefined
   readonly model: {
     readonly create: (selection: AgentModelConfig | undefined, stamper: EventStamper) => ModelRegistry | undefined
     readonly cantrip: (stamper: EventStamper) => ReturnType<typeof bindModelChoice>
@@ -315,14 +319,14 @@ export function createAgentSession(input: {
         const combined = combineSignals(signal, ctx.signal)
         const isAborted = (): boolean => combined?.aborted === true
         if (isAborted()) {
-          return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN }
+          return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN, meta: { aborted: true } }
         }
         const decision = await raceAbort(
           codingPlugin.gate.decide(ctx.input.call, ctx.input.permissionContext, ctx.input.callRef, combined),
           combined,
         )
         if (decision === ABORTED || isAborted()) {
-          return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN }
+          return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN, meta: { aborted: true } }
         }
         if (decision === 'reject') {
           return {
@@ -382,7 +386,8 @@ export function createAgentSession(input: {
   hooks.register('onSessionClose', {
     id: 'session.closed-flag',
     tier: 'builtin',
-    order: 1000,
+    order: -999,
+    once: true,
     run() {
       sessionClosed = true
     },
@@ -392,8 +397,7 @@ export function createAgentSession(input: {
     id: 'session.no-model-refusal',
     tier: 'builtin',
     order: -500,
-    run(ctx) {
-      if (ctx.input.phase !== 'pre-refs') return { action: 'continue' }
+    run() {
       const reason = noModelRefusal({
         connections: model.connections(),
         hasModel: opened.models === undefined || opened.models.current() !== undefined,
@@ -423,7 +427,7 @@ export function createAgentSession(input: {
     order: BUSINESS_ALLOWED_HOOK_ORDER,
     run(ctx) {
       if (signal.aborted || ctx.signal?.aborted === true) {
-        return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN }
+        return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN, meta: { aborted: true } }
       }
       const allowed =
         (ctx.input.ownNote || businessAllowed(ctx.input.call)) &&
@@ -441,7 +445,7 @@ export function createAgentSession(input: {
     order: COORDINATION_TOOL_HOOK_ORDER,
     run(ctx) {
       if (signal.aborted || ctx.signal?.aborted === true) {
-        return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN }
+        return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN, meta: { aborted: true } }
       }
       let finish: (() => void) | undefined
       try {
@@ -456,6 +460,8 @@ export function createAgentSession(input: {
       return { action: 'continue' }
     },
   })
+
+  input.registerSessionHooks?.(hooks, { session })
 
   const rawTools = createToolRuntime({
     hooks,

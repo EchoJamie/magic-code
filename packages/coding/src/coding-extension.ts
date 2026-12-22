@@ -310,14 +310,14 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
               const signal = combineSignals(extOptions.signal, ctx.signal)
               const isAborted = (): boolean => signal?.aborted === true
               if (isAborted()) {
-                return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN }
+                return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN, meta: { aborted: true } }
               }
               const decision = await raceAbort(
                 gate.decide(ctx.input.call, ctx.input.permissionContext, ctx.input.callRef, signal),
                 signal,
               )
               if (decision === ABORTED || isAborted()) {
-                return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN }
+                return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN, meta: { aborted: true } }
               }
               if (decision === 'reject') {
                 return {

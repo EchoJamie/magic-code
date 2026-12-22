@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { PERMISSION_GATE_HOOK_ORDER, type HookDiagnostic } from '@magic/agent-core'
+import { PERMISSION_GATE_HOOK_ORDER, type EngineCodingExtension, type HookDiagnostic } from '@magic/agent-core'
 import { attachShell, createFauxGateway } from '@magic/faux'
-import { eventsOfKind, makeEngineStage } from '../support/faux-stage.ts'
+import type { SessionId } from '@magic/protocol'
+import { createAgentSession } from '../../src/assembly/agent-assembly/session.ts'
+import { createRecordsStore } from '../../src/data/index.ts'
+import { loadConfig } from '../../src/state/index.ts'
+import { eventsOfKind, magicAt, makeEngineStage } from '../support/faux-stage.ts'
 
 describe('assembly · 会话钩子诊断转发', () => {
   test('onHookDiagnostic 接收扩展钩子 warn 诊断（throw 与非法返回），且不向会话流发射 error 内核事件', async () => {
@@ -60,5 +64,145 @@ describe('assembly · 会话钩子诊断转发', () => {
       assembly.close()
       stage.dispose()
     }
+  })
+
+  test('assemble({ registerSessionHooks }) 在内置钩子之后挂载扩展钩子，且 shutdown 仅触发一次 onSessionClose', async () => {
+    const stage = makeEngineStage()
+    let registeredSession: SessionId | undefined
+    let beforeToolIds: string[] = []
+    let closeCount = 0
+    const assembly = stage.assemble({
+      registerSessionHooks(hooks, { session }) {
+        registeredSession = session
+        hooks.register('beforeToolCall', {
+          id: 'ext.after-gate',
+          tier: 'extension',
+          order: -9999,
+          run: () => ({ action: 'continue' }),
+        })
+        beforeToolIds = hooks.registry.list('beforeToolCall').map((reg) => reg.id)
+        hooks.register('onSessionClose', {
+          id: 'ext.non-once-close',
+          tier: 'extension',
+          order: 0,
+          run() {
+            closeCount += 1
+          },
+        })
+      },
+      modelGateway: (stamper) => createFauxGateway({ stamper, turns: [{ text: 'ok' }] }),
+    })
+    const shell = attachShell(assembly.shell)
+    try {
+      await shell.submit('检查会话钩子注册')
+      expect(registeredSession).toBe(assembly.session)
+      expect(beforeToolIds[0]).toBe('coding.permission-gate')
+      expect(beforeToolIds.at(-1)).toBe('ext.after-gate')
+      await assembly.shutdown()
+      expect(closeCount).toBe(1)
+    } finally {
+      shell.dispose()
+      assembly.close()
+      stage.dispose()
+    }
+  })
+
+  test('opened.close() 与 service.shutdown() 无论先后顺序，非 once 的 onSessionClose 钩子均仅执行一次', async () => {
+    async function runOrder(order: 'close-then-shutdown' | 'shutdown-then-close'): Promise<number> {
+      const stage = makeEngineStage()
+      const magic = magicAt(stage.root)
+      const recordsStore = createRecordsStore({ dataDir: magic.base, workspace: [stage.workspace], busyTimeoutMs: 5_000 })
+      const loaded = loadConfig({ path: stage.configPath, magic })
+      const stubCoding: EngineCodingExtension = {
+        workspace: {
+          create: ({ roots }) => ({
+            roots: () => roots,
+            declaredRoots: () => roots,
+            defaultRoot: () => roots[0]!,
+            resolve: (path) => ({ absolute: path, root: roots[0]! }),
+          }),
+        },
+        git: { readContext: () => null },
+        rules: { create: () => ({ load: async () => ({ documents: [], problems: [], truncated: false }) }) },
+        materials: {
+          create: () => ({
+            candidates: async () => ({ rows: [], truncated: false }),
+            load: async () => ({ ok: true as const, materials: [] }),
+          }),
+        },
+        createSession: () => ({
+          tools: [],
+          gate: { decide: async () => 'approve' as const },
+          toolExtension: {},
+          ownNoteCall: () => false,
+          promptSections: () => [],
+          formatRules: (baseText) => baseText,
+          tailBlocks: [],
+        }),
+      }
+      const workspace = stubCoding.workspace.create({ roots: [stage.workspace] })
+      const controller = new AbortController()
+      let closeCount = 0
+      const sessionId = `sess-${order}` as SessionId
+      const opened = createAgentSession({
+        session: sessionId,
+        magic,
+        coding: stubCoding,
+        context: undefined,
+        prompt: { platform: 'darwin', date: '2026-09-18' },
+        webSource: undefined,
+        modelGateway: (stamper) => createFauxGateway({ stamper, turns: [{ text: 'ok' }] }),
+        collaboration: undefined,
+        collaborationChanged: undefined,
+        loaded,
+        recordsStore,
+        workspace,
+        isolation: undefined,
+        sudoAuth: undefined,
+        sink: { emit: () => {} },
+        now: () => 1,
+        signal: controller.signal,
+        network: { env: {}, close: async () => {} } as never,
+        projectRules: stubCoding.rules.create({ workspace }),
+        skills: { discover: async () => ({ skills: [], problems: [] }), readMain: async () => ({ ok: false as const, reason: 'none' }), readReference: async () => ({ ok: false as const, reason: 'none' }) },
+        materials: stubCoding.materials.create({ workspace, home: stage.root }),
+        mcpTools: () => [],
+        setTitle: undefined,
+        goal: undefined,
+        registerSessionHooks(hooks) {
+          hooks.register('onSessionClose', {
+            id: 'ext.close-once-check',
+            tier: 'extension',
+            order: 0,
+            run() {
+              closeCount += 1
+            },
+          })
+        },
+        model: {
+          create: () => undefined,
+          cantrip: () => ({ failure: 'none', identity: 'none' }),
+          canDistill: () => false,
+          connections: () => 1,
+          webSource: () => ({ ok: false, reason: 'none' }),
+        },
+      })
+      try {
+        if (order === 'close-then-shutdown') {
+          await opened.close()
+          await opened.service.shutdown()
+        } else {
+          await opened.service.shutdown()
+          await opened.close()
+        }
+        return closeCount
+      } finally {
+        recordsStore.close()
+        stage.dispose()
+      }
+    }
+
+    expect(await runOrder('close-then-shutdown')).toBe(1)
+    expect(await runOrder('shutdown-then-close')).toBe(1)
   })
 })

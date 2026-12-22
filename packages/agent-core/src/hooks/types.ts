@@ -67,6 +67,7 @@ export type HookPointSpec<TInput = unknown, TResult = unknown> = {
   readonly name: string
   readonly allowStop: boolean
   readonly allowResult: boolean
+  readonly requireResultOnHandled?: boolean
   readonly validateResult?: (
     value: unknown,
     tier: HookTier,

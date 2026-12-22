@@ -70,7 +70,7 @@ export function installPlacement(ctx: ManagerContext): void {
     if (ctx.stopped) return undefined
     if (input.session !== null && isArchived(input.session)) return undefined
     // **单活结构保证**：同会话已有**活**执行器 → 拒绝第二个
-    // （普通会话补齐；协作成员另由 beginExecution 准入拦一层）。
+    // （普通会话在此兜底；协作成员另由 startMember 复用活执行器并校验上次运行已核销）。
     // ⚠️ 只拦活进程（exited=false 且未 ended）：「已自动收缩退场、核销未完成」的旧代
     // **让位**——新 spawn 接管会话（consumeLedgerInputs 按会话捞账本 pending，天然接管
     // 旧代遗留待办；旧代核销照常异步完成）。把「已退出未核销」也拦下会导致新代被误拒

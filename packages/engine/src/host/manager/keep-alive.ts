@@ -77,7 +77,11 @@ export function installKeepAlive(ctx: ManagerContext): void {
       ...(executor.run.session === null ? {} : { sessionId: executor.run.session }),
       input: { executor },
     })
-    return res.status === 'handled'
+    try {
+      return res.status === 'handled'
+    } finally {
+      res.runFinalliesSync()
+    }
   }
 
   /** 这一代的组键：协作工作归到工作根（主会话），成员与主会话同组；无会话的按执行者自认。 */

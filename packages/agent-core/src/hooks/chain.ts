@@ -263,8 +263,13 @@ function validateOutcome<TInput, TResult>(
     if (typeof raw['reason'] !== 'string' || raw['reason'].trim() === '') {
       return { ok: false, reason: 'rejected 状态必须提供非空 string reason' }
     }
-  } else if (raw['reason'] !== undefined && typeof raw['reason'] !== 'string') {
-    return { ok: false, reason: 'reason 必须是字符串' }
+  } else {
+    if (raw['reason'] !== undefined && typeof raw['reason'] !== 'string') {
+      return { ok: false, reason: 'reason 必须是字符串' }
+    }
+    if (spec.requireResultOnHandled === true && !hasResult) {
+      return { ok: false, reason: 'handled 状态必须提供合法 result' }
+    }
   }
 
   return {

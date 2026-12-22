@@ -24,6 +24,10 @@ const DEFAULT_PERMISSION_CONTEXT: PermissionContext = {
   defaultRoot: '/',
 }
 
+function isAbortedRejection(meta: unknown): boolean {
+  return (meta as { readonly aborted?: boolean } | undefined)?.aborted === true
+}
+
 async function runCleanup(fn: (() => void | Promise<void>) | undefined): Promise<void> {
   if (fn === undefined) return
   try {
@@ -143,6 +147,9 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
 
       if (opts.signal?.aborted) return refused(OUTPUT_CANCELED_BEFORE_RUN)
       if (beforeCtx?.status === 'rejected') {
+        if (isAbortedRejection(beforeCtx.rejection?.meta)) {
+          return refused(OUTPUT_CANCELED_BEFORE_RUN)
+        }
         return {
           ok: false,
           output: beforeCtx.rejection?.reason ?? OUTPUT_REJECTED,
@@ -188,9 +195,9 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
       }
       return rawOutcome
     } finally {
-      await runCleanup(afterCtx?.runFinallies)
-      await runCleanup(beforeCtx?.runFinallies)
-      await runCleanup(prepared?.release)
+      await runCleanup(() => afterCtx?.runFinallies())
+      await runCleanup(() => beforeCtx?.runFinallies())
+      await runCleanup(() => prepared?.release?.())
     }
   }
 

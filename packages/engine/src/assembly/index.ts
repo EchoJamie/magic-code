@@ -29,6 +29,7 @@ import {
   materializeInputImages,
   reapOwned,
   selectModel,
+  type AgentHookRegistry,
   type ContextPolicy,
   type EventStamper,
   type FetchLike,
@@ -104,6 +105,9 @@ export type AssembleOptions = {
   readonly worktreeArbitrator?: WorktreeArbitrator | undefined
   readonly activeWorktreeRoot?: string | undefined
   readonly onHookDiagnostic?: ((diagnostic: HookDiagnostic) => void) | undefined
+  readonly registerSessionHooks?:
+    | ((hooks: AgentHookRegistry, context: { readonly session: SessionId }) => void)
+    | undefined
 }
 
 export type McpServerView = {
@@ -496,6 +500,7 @@ export function assemble(options: AssembleOptions): Assembly {
         backgroundViews.set(session, view)
       },
       ...(options.onHookDiagnostic === undefined ? {} : { onHookDiagnostic: options.onHookDiagnostic }),
+      ...(options.registerSessionHooks === undefined ? {} : { registerSessionHooks: options.registerSessionHooks }),
       setTitle: options.aiTitle === true
         ? (targetSession, title, at) => {
             recordsStore.setSessionTitle(targetSession, title, at)

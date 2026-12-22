@@ -20,7 +20,10 @@ export type EngineHookPointMap = {
     readonly result: undefined
   }
   readonly onEngineStopping: {
-    readonly input: { readonly why: string }
+    readonly input: {
+      readonly why: string
+      readonly waitUntil?: (task: Promise<unknown>) => void
+    }
     readonly result: undefined
   }
   readonly guardSessionArchive: {

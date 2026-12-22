@@ -99,7 +99,11 @@ export function createSessionManagement(input: {
       sessionId: root,
       input: { root, session, members },
     })
-    return res.status === 'completed'
+    try {
+      return res.status === 'completed'
+    } finally {
+      res.runFinalliesSync()
+    }
   }
   function manageSession(item: SessionManagement): SessionManagementResult {
     const session = workRoot(item.session)
@@ -118,9 +122,9 @@ export function createSessionManagement(input: {
           if (archived && !canArchive(session)) throw new Error('工作仍在执行、等待输入消费或资源状态待确认，暂不能归档')
           store.setSessionArchived(session, archived)
           if (archived) {
-            hooks.runSync('onSessionArchived', { sessionId: session, input: { session } })
+            hooks.runSync('onSessionArchived', { sessionId: session, input: { session } }).runFinalliesSync()
           } else {
-            hooks.runSync('onSessionRestored', { sessionId: session, input: { session } })
+            hooks.runSync('onSessionRestored', { sessionId: session, input: { session } }).runFinalliesSync()
           }
         }
       }

@@ -64,6 +64,7 @@ import {
   softwareSource,
   startManager,
   writeEngineState,
+  type EngineHookRegistry,
   type ExecutorLauncher,
   type ExecutorSpawn,
   type ExecutorSpawned,
@@ -1754,4 +1755,67 @@ describe('隔离测试宿主的父进程死亡自动退出边界', () => {
     await waitUntil(() => !pidAlive(executorRow.pid), 'executor exited after serve SIGKILL', 15_000)
     expect(findProcessesFor(sb.home)).toEqual([])
   }, 30_000)
+
+  test('startManager 在 install* 后调用 registerHooks 并经 onEngineReady 执行 compactions.recover 与 LIFO onFinally', async () => {
+    const sb = makeSandbox('ready-hooks')
+    const seedStore = createRecordsStore({ dataDir: sb.magic.base, workspace: [sb.ws] })
+    seedStore.createSession('seed-compact', 100)
+    const svc = seedStore.serviceFor('seed-compact')
+    svc.appendEvent({
+      session: 'seed-compact',
+      id: svc.nextId(),
+      at: 100,
+      turn: null,
+      kind: 'compact.state',
+      data: { requestId: 'req-interrupted', accepted: true, trigger: 'slash', state: 'running' },
+    })
+    seedStore.close()
+
+    const trace: string[] = []
+    let registeredHooks: EngineHookRegistry | undefined
+    const paths = runPathsOf(sb.magic, tmpdir())
+    const controlled = createControllableLauncher()
+    const started = await startManager({
+      paths,
+      magic: sb.magic,
+      launch: controlled.launcher,
+      stopGraceMs: 80,
+      stopKillMs: 80,
+      registerHooks(hooks) {
+        registeredHooks = hooks
+        trace.push('registerHooks')
+        hooks.register('onEngineReady', {
+          id: 'test.ready-observer',
+          tier: 'extension',
+          run: async (hookCtx) => {
+            trace.push('onEngineReady')
+            const checkStore = createRecordsStore({ dataDir: sb.magic.base, workspace: [sb.ws] })
+            try {
+              const states: string[] = []
+              for await (const event of checkStore.serviceFor('seed-compact').readEvents('seed-compact')) {
+                if (event.kind === 'compact.state') states.push(event.data.state)
+              }
+              expect(states).toContain('interrupted')
+            } finally {
+              checkStore.close()
+            }
+            hookCtx.onFinally(() => { trace.push('finally:1') })
+            hookCtx.onFinally(() => { trace.push('finally:2') })
+          },
+        })
+      },
+    })
+    if (started.role !== 'manager') throw new Error('startManager failed')
+    cleanups.push(async () => {
+      started.manager.stop('done')
+      await started.manager.waitUntilExit()
+      rmSync(paths.dir, { recursive: true, force: true })
+    })
+
+    expect(registeredHooks).toBe(started.manager.hooks)
+    const readyList = started.manager.hooks.registry.list('onEngineReady')
+    expect(readyList.find(h => h.id === 'engine.collaboration-recover')?.order).toBe(-200)
+    expect(readyList.find(h => h.id === 'engine.compactions-recover')?.order).toBe(-100)
+    expect(trace).toEqual(['registerHooks', 'onEngineReady', 'finally:2', 'finally:1'])
+  })
 })

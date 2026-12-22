@@ -248,4 +248,36 @@ describe('通用 ToolRuntime 分发与解耦扩展机制', () => {
     expect(o2.output).toBe('已取消——未执行')
     expect(ran).toBe(0)
   })
+
+  test('prepared.release 保留 this 绑定，且 beforeToolCall 携带 meta.aborted 时返回一致的未执行取消结果', async () => {
+    let releasedWithThis = false
+    const releaser = {
+      ok: true,
+      release(this: { ok: boolean }) {
+        releasedWithThis = this.ok
+      },
+    }
+    const deps = makeToolDeps({
+      noGate: true,
+      tools: [echoTool()],
+      extension: {
+        prepare: () => releaser,
+      },
+    })
+    deps.hooks.register('beforeToolCall', {
+      id: 'test.outer-abort',
+      tier: 'builtin',
+      order: 0,
+      run() {
+        return { action: 'stop', status: 'rejected', reason: '已取消——未执行', meta: { aborted: true } }
+      },
+    })
+
+    const outcome = await deps.runtime.invoke({ id: 'c1', name: 'echo', args: { message: 'x' } }, {})
+    expect(outcome.ok).toBe(false)
+    expect(outcome.output).toBe('已取消——未执行')
+    expect(outcome.notExecuted).toBeUndefined()
+    expect(deps.sink.byKind('tool.result')[0]?.data.notExecuted).toBeUndefined()
+    expect(releasedWithThis).toBe(true)
+  })
 })

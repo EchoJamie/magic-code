@@ -31,6 +31,20 @@ export function installLifecycle(ctx: ManagerContext): void {
   const { clients } = connections
   const { workRoot, isArchived } = sessions
 
+  hooks.onKernelEvent(['background.state'], {
+    id: 'manager.background-view',
+    tier: 'builtin',
+    order: -200,
+    run({ input: { event } }) {
+      if (event.kind !== 'background.state') return
+      for (const conn of clients.values()) {
+        if (conn.selectedSession !== null && workRoot(conn.selectedSession) === workRoot(event.session)) {
+          ctx.publishBackground(conn, event.data.result)
+        }
+      }
+    },
+  })
+
   hooks.onKernelEvent(['model.call.start'], {
     id: 'manager.session-model',
     tier: 'builtin',
@@ -360,10 +374,6 @@ export function installLifecycle(ctx: ManagerContext): void {
         refresh(executor.run, now())
         ctx.saveRuns()
         ctx.pushRuns()
-        hooks.runSync('onExecutorReady', {
-          ...(executor.run.session === null ? {} : { sessionId: executor.run.session }),
-          input: { executor },
-        })
         return
       case 'assembled':
         if (executor.run.stopping) {
@@ -402,10 +412,11 @@ export function installLifecycle(ctx: ManagerContext): void {
         send(executor, { t: 'collaboration.wake' })
         ctx.saveRuns()
         ctx.pushRuns()
-        hooks.runSync('onExecutorReady', {
+        const readyCtx = hooks.runSync('onExecutorReady', {
           ...(executor.run.session === null ? {} : { sessionId: executor.run.session }),
           input: { executor },
         })
+        readyCtx.runFinalliesSync()
         return
       }
       case 'bound':
@@ -545,7 +556,11 @@ export function installLifecycle(ctx: ManagerContext): void {
       executor.run.backgroundView = event.data
       refresh(executor.run, now())
       ctx.pushRuns()
-      for (const conn of clients.values()) if (conn.selectedSession !== null && workRoot(conn.selectedSession) === workRoot(event.session)) ctx.publishBackground(conn, event.data.result)
+      const bgCtx = hooks.runSync('onKernelEvent', {
+        ...(executor.run.session === null ? {} : { sessionId: executor.run.session }),
+        input: { executor, event },
+      })
+      bgCtx.runFinalliesSync()
       return
     }
     if (event.kind === 'input.settled' && event.data.ref !== undefined) {
@@ -628,12 +643,15 @@ export function installLifecycle(ctx: ManagerContext): void {
 
     refresh(run, at)
 
-    connections.publish(executor, event)
-
-    hooks.runSync('onKernelEvent', {
+    // 先运行 onKernelEvent 内置投影（会话模型、MCP 目录、stopContent 与通知清理），
+    // 再广播给客户端，确保同步监听器读到的状态与事件一致。
+    const evCtx = hooks.runSync('onKernelEvent', {
       ...(run.session === null ? {} : { sessionId: run.session }),
       input: { executor, event },
     })
+    evCtx.runFinalliesSync()
+
+    connections.publish(executor, event)
 
     ctx.saveRuns()
     ctx.pushRuns()
@@ -641,6 +659,8 @@ export function installLifecycle(ctx: ManagerContext): void {
 
   function retire(executor: Executor, reason: string): void {
     if (executor.run.ended !== undefined) return
+    // 须在 connections.detach 与 executor.link.close 之前取消挂起提问，
+    // 否则观察者已被摘除无法收到 question.settled，且链路关闭后不能再发送取消回执。
     for (const [requestId, request] of questionRequests) {
       if (request.kind === 'secret-auth' && request.executor === executor) ctx.cancelQuestion(requestId, executor)
     }
@@ -687,10 +707,11 @@ export function installLifecycle(ctx: ManagerContext): void {
 
     ctx.pushRuns(true)
 
-    hooks.runSync('onExecutorRetired', {
+    const retiredCtx = hooks.runSync('onExecutorRetired', {
       ...(executor.run.session === null ? {} : { sessionId: executor.run.session }),
       input: { executor, reason, kind },
     })
+    retiredCtx.runFinalliesSync()
 
     ctx.afterEnd(executor.run)
   }

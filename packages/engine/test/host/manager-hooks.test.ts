@@ -67,6 +67,7 @@ function makeLifecycleCtx(options: {
   hooks?: ReturnType<typeof createEngineHooks>
   now?: () => number
   onPublish?: (executor: Executor, event: KernelEvent) => void
+  onPublishBackground?: (conn: ClientConn, result: unknown) => void
   onNotify?: (session: string, kind: string, fact: string | number, detail?: string) => void
   onRefreshMcp?: () => void
   onControlObserve?: (executor: Executor, servers: unknown) => void
@@ -76,6 +77,9 @@ function makeLifecycleCtx(options: {
   onAfterEnd?: (run: RunRecord) => void
   onCompactionsClose?: () => Promise<void>
   onLifecycleShutdown?: () => Promise<void>
+  onLog?: (line: string) => void
+  onShutdownError?: (reason: string) => void
+  onDiagnosticWrite?: (level: string, event: string, fields?: Record<string, unknown>) => void
   compactionActive?: (session: string) => boolean
   watching?: (executor: Executor) => ClientConn[]
 }) {
@@ -89,6 +93,8 @@ function makeLifecycleCtx(options: {
   const ctx = {
     options: {
       magic: { home: options.dir, base: options.dir },
+      ...(options.onLog === undefined ? {} : { log: options.onLog }),
+      ...(options.onShutdownError === undefined ? {} : { onShutdownError: options.onShutdownError }),
       lifecycle: {
         closeAdmission: () => {},
         shutdown: () => options.onLifecycleShutdown?.() ?? Promise.resolve(),
@@ -150,7 +156,12 @@ function makeLifecycleCtx(options: {
       shutdown: () => {},
       executorExited: async () => {},
     },
-    diagnosticLog: { write: () => {}, close: async () => {} },
+    diagnosticLog: {
+      write: (level: string, event: string, fields?: Record<string, unknown>) => {
+        options.onDiagnosticWrite?.(level, event, fields)
+      },
+      close: async () => {},
+    },
     identity: { protocol: 1, version: '0', source: '/src', serviceInstance: 'svc', base: options.dir },
     stopReports: new Map(),
     stopGenerations: new WeakMap(),
@@ -181,7 +192,10 @@ function makeLifecycleCtx(options: {
     deliver: () => {},
     saveRuns: () => {},
     pushRuns: () => {},
-    publishBackground: () => {},
+    publishBackground: (conn: ClientConn, result: unknown) => {
+      events.push('publishBackground')
+      options.onPublishBackground?.(conn, result)
+    },
     clearTurnNotice: () => { events.push('notice.clear') },
     clearSessionQuestion: () => { events.push('question.clear') },
     notify: (session: string, kind: string, fact: string | number, detail?: string) => {
@@ -465,15 +479,41 @@ describe('installKeepAlive 钩子化', () => {
 })
 
 describe('installLifecycle 与 installStopping 钩子化', () => {
-  test('RunRecord 核心事实与 connections.publish 先于 onKernelEvent，且旁路快速路径不触发链', () => withTempStore(({ dir, store }) => {
+  test('RunRecord 核心事实与 onKernelEvent 先于 connections.publish；background.state 走钩子链且不广播 raw 事件', () => withTempStore(({ dir, store }) => {
     store.createSession('s1', 100)
-    const { ctx, hooks, executors, events } = makeLifecycleCtx({ dir, store })
+    const setModelSpy: Array<{ session: string; model: string; provider: string | undefined }> = []
+    const origSetSessionModel = store.setSessionModel.bind(store)
+    store.setSessionModel = (session, model, provider) => {
+      setModelSpy.push({ session, model, provider })
+      origSetSessionModel(session, model, provider)
+    }
+    const publishedSnapshots: Array<{
+      kind: string
+      modelsWritten: number
+      stopEntry?: number
+      noticeCleared: boolean
+    }> = []
+    const { ctx, hooks, executors, stopContent, events } = makeLifecycleCtx({
+      dir,
+      store,
+      onPublish: (executor, event) => {
+        publishedSnapshots.push({
+          kind: event.kind,
+          modelsWritten: setModelSpy.length,
+          stopEntry: stopContent.get(executor.run)?.entry,
+          noticeCleared: events.includes('notice.clear'),
+        })
+      },
+    })
     installLifecycle(ctx)
 
+    const conn = { id: 1, selectedSession: 's1', link: { send: () => true, closed: false } } as unknown as ClientConn
+    ;(ctx.connections.clients as Map<number, ClientConn>).set(1, conn)
     const { executor } = makeExecutor(1, 's1')
     executors.add(executor)
 
     const observations: Array<{ kind: string; turnActive: boolean; lastTurn?: string }> = []
+    const bgFiltered: string[] = []
     hooks.onKernelEvent('*', {
       id: 'observer',
       tier: 'extension',
@@ -486,20 +526,41 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
         })
       },
     })
+    hooks.onKernelEvent(['background.state'], {
+      id: 'bg-only',
+      tier: 'extension',
+      run({ input }) {
+        bgFiltered.push(input.event.kind)
+      },
+    })
 
+    // turn.start：RunRecord -> onKernelEvent（含 clearTurnNotice 与重置 stopContent）-> connections.publish
     ctx.onEvent(executor, { id: 1, at: 1_001, turn: 1, session: 's1', kind: 'turn.start', data: {} } as unknown as KernelEvent)
-    expect(events.indexOf('publish:turn.start')).toBeLessThan(events.indexOf('hook:turn.start'))
+    expect(events.indexOf('hook:turn.start')).toBeLessThan(events.indexOf('publish:turn.start'))
     expect(observations[0]).toEqual({ kind: 'turn.start', turnActive: true, lastTurn: undefined })
+    expect(publishedSnapshots[0]?.noticeCleared).toBe(true)
 
-    ctx.onEvent(executor, { id: 2, at: 1_002, turn: 1, session: 's1', kind: 'turn.end', data: { reason: 'settled', continues: false } } as unknown as KernelEvent)
-    expect(observations[1]).toEqual({ kind: 'turn.end', turnActive: false, lastTurn: 'settled' })
+    // message.assistant：stopContent.entry 在 publish 之前已写入
+    ctx.onEvent(executor, { id: 2, at: 1_002, turn: 1, session: 's1', kind: 'message.assistant', data: { entry: 42 } } as unknown as KernelEvent)
+    expect(publishedSnapshots[1]?.stopEntry).toBe(42)
 
-    // background.state 快速路径不走 onKernelEvent
-    const beforeFastPath = observations.length
-    ctx.onEvent(executor, { id: 3, at: 1_003, turn: null, session: 's1', kind: 'background.state', data: { commands: [], waiting: [] } } as unknown as KernelEvent)
-    expect(observations).toHaveLength(beforeFastPath)
+    // model.call.start：store.setSessionModel 在 publish 之前已完成
+    ctx.onEvent(executor, { id: 3, at: 1_003, turn: 1, session: 's1', kind: 'model.call.start', data: { model: 'm-new', provider: 'p-new' } } as unknown as KernelEvent)
+    expect(publishedSnapshots[2]?.modelsWritten).toBe(1)
+
+    ctx.onEvent(executor, { id: 4, at: 1_004, turn: 1, session: 's1', kind: 'turn.end', data: { reason: 'settled', continues: false } } as unknown as KernelEvent)
+    expect(observations[3]).toEqual({ kind: 'turn.end', turnActive: false, lastTurn: 'settled' })
+
+    // background.state 经过 onKernelEvent（通配与精确过滤均命中）并经内置钩子调用 publishBackground，但不走 connections.publish
+    const publishCountBeforeBg = events.filter(e => e.startsWith('publish:')).length
+    ctx.onEvent(executor, { id: 5, at: 1_005, turn: null, session: 's1', kind: 'background.state', data: { commands: [], waiting: [] } } as unknown as KernelEvent)
+    expect(bgFiltered).toEqual(['background.state'])
+    expect(observations[4]?.kind).toBe('background.state')
+    expect(events).toContain('publishBackground')
+    expect(events.filter(e => e.startsWith('publish:'))).toHaveLength(publishCountBeforeBg)
 
     // 协作私聊路由 input.settled 早返不走 onKernelEvent
+    const beforePrivate = observations.length
     const sentToOwner: unknown[] = []
     ctx.collaborationInputs.set('private-ref', {
       conn: { id: 9, target: executor, link: { send: (m: unknown) => { sentToOwner.push(m); return true }, closed: false } } as unknown as ClientConn,
@@ -507,8 +568,8 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
       target: 's1',
       ref: 'owner-ref',
     })
-    ctx.onEvent(executor, { id: 4, at: 1_004, turn: null, session: 's1', kind: 'input.settled', data: { ref: 'private-ref', stage: 'accepted' } } as unknown as KernelEvent)
-    expect(observations).toHaveLength(beforeFastPath)
+    ctx.onEvent(executor, { id: 6, at: 1_006, turn: null, session: 's1', kind: 'input.settled', data: { ref: 'private-ref', stage: 'accepted' } } as unknown as KernelEvent)
+    expect(observations).toHaveLength(beforePrivate)
     expect(sentToOwner).toHaveLength(2)
   }))
 
@@ -695,17 +756,271 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
     expect(trace).toEqual(['tick:s1', 'detach:1:crashed', 'pause:s1', 'resume:s1'])
   }))
 
-  test('installStopping 与 lifecycle 集成：shutdown 调用 onEngineStopping 且超时不卡死', async () => withTempStore(async ({ dir, store }) => {
+  test('ledger.owned 在 ready 前后均不触发 onExecutorReady，仅 ready 触发一次', () => withTempStore(({ dir, store }) => {
+    store.createSession('s1', 100)
+    const readyCalls: number[] = []
+    const { ctx, hooks, executors } = makeLifecycleCtx({ dir, store })
+    installLifecycle(ctx)
+    hooks.register('onExecutorReady', {
+      id: 'count-ready',
+      tier: 'extension',
+      run: ({ input }) => { readyCalls.push(input.executor.gen) },
+    })
+    const { executor } = makeExecutor(3, 's1', { ready: false })
+    executors.add(executor)
+
+    ctx.onExecutorMessage(executor, { t: 'ledger.owned', owned: [] })
+    expect(readyCalls).toEqual([])
+    ctx.onExecutorMessage(executor, { t: 'ready' })
+    expect(readyCalls).toEqual([3])
+    ctx.onExecutorMessage(executor, { t: 'ledger.owned', owned: [] })
+    expect(readyCalls).toEqual([3])
+  }))
+
+  test('全部管理者同步与异步钩子点均按 LIFO 执行 ctx.onFinally', async () => withTempStore(async ({ dir, store }) => {
+    store.createSession('s1', 100)
     const hooks = createEngineHooks()
+    const lifo: string[] = []
+    const registerPair = (tag: string) => {
+      return (ctx: { onFinally: (fn: () => void) => void }) => {
+        ctx.onFinally(() => { lifo.push(`${tag}:1`) })
+        ctx.onFinally(() => { lifo.push(`${tag}:2`) })
+      }
+    }
+
+    const mgmt = createSessionManagement({
+      store,
+      now: () => 200,
+      liveOf: () => undefined,
+      lastRuns: new Map(),
+      accepting: () => true,
+      terminalOpen: () => false,
+      hooks,
+      changed: () => {},
+    })
+    const { ctx, executors } = makeLifecycleCtx({ dir, store, hooks })
+    installKeepAlive(ctx)
+    installLifecycle(ctx)
+
+    hooks.register('guardSessionArchive', {
+      id: 'fin.archive-guard',
+      tier: 'extension',
+      run: (hookCtx) => {
+        registerPair('guard')(hookCtx)
+        return { action: 'stop', status: 'rejected', reason: 'stop-early' }
+      },
+    })
+    hooks.register('onSessionArchived', {
+      id: 'fin.archived',
+      tier: 'extension',
+      run: registerPair('archived'),
+    })
+    hooks.register('onSessionRestored', {
+      id: 'fin.restored',
+      tier: 'extension',
+      run: registerPair('restored'),
+    })
+    hooks.register('isExecutorActive', {
+      id: 'fin.active',
+      tier: 'extension',
+      run: (hookCtx) => {
+        registerPair('active')(hookCtx)
+        return { action: 'stop', status: 'handled', reason: 'keep-alive' }
+      },
+    })
+    hooks.register('onExecutorReady', {
+      id: 'fin.ready',
+      tier: 'extension',
+      run: registerPair('ready'),
+    })
+    hooks.onKernelEvent('*', {
+      id: 'fin.event',
+      tier: 'extension',
+      run: (hookCtx) => { registerPair(`ev:${hookCtx.input.event.kind}`)(hookCtx) },
+    })
+    hooks.register('onExecutorRetired', {
+      id: 'fin.retired',
+      tier: 'extension',
+      run: registerPair('retired'),
+    })
+    hooks.register('onEngineStopping', {
+      id: 'fin.stopping',
+      tier: 'extension',
+      run: async (hookCtx) => {
+        hookCtx.onFinally(() => { lifo.push('stopping:1') })
+        hookCtx.onFinally(async () => { lifo.push('stopping:2') })
+      },
+    })
+
+    // guardSessionArchive 即使提前 rejected 仍执行 LIFO cleanup
+    expect(mgmt.canArchive('s1')).toBe(false)
+    expect(lifo.splice(0)).toEqual(['guard:2', 'guard:1'])
+
+    // 改用独立 hooks 注册表验证无拦截归档与恢复的 LIFO cleanup
+    const hooks2 = createEngineHooks()
+    const lifo2: string[] = []
+    hooks2.register('onSessionArchived', {
+      id: 'fin2.archived',
+      tier: 'extension',
+      run: (c) => {
+        c.onFinally(() => { lifo2.push('archived:1') })
+        c.onFinally(() => { lifo2.push('archived:2') })
+      },
+    })
+    hooks2.register('onSessionRestored', {
+      id: 'fin2.restored',
+      tier: 'extension',
+      run: (c) => {
+        c.onFinally(() => { lifo2.push('restored:1') })
+        c.onFinally(() => { lifo2.push('restored:2') })
+      },
+    })
+    const mgmt2 = createSessionManagement({
+      store,
+      now: () => 200,
+      liveOf: () => undefined,
+      lastRuns: new Map(),
+      accepting: () => true,
+      terminalOpen: () => false,
+      hooks: hooks2,
+      changed: () => {},
+    })
+    expect(mgmt2.manageSession({ session: 's1', action: 'archive' }).ok).toBe(true)
+    expect(mgmt2.manageSession({ session: 's1', action: 'restore' }).ok).toBe(true)
+    expect(lifo2).toEqual(['archived:2', 'archived:1', 'restored:2', 'restored:1'])
+
+    const { executor } = makeExecutor(5, 's1', { ready: false })
+    executors.add(executor)
+    ctx.onExecutorMessage(executor, { t: 'ready' })
+    expect(lifo.splice(0)).toEqual(['ready:2', 'ready:1'])
+
+    ctx.keepAliveSweep()
+    expect(lifo.splice(0)).toEqual(['active:2', 'active:1'])
+
+    ctx.onEvent(executor, { id: 1, at: 1_001, turn: 1, session: 's1', kind: 'turn.start', data: {} } as unknown as KernelEvent)
+    expect(lifo.splice(0)).toEqual(['ev:turn.start:2', 'ev:turn.start:1'])
+
+    ctx.onEvent(executor, { id: 2, at: 1_002, turn: null, session: 's1', kind: 'background.state', data: { commands: [], waiting: [] } } as unknown as KernelEvent)
+    expect(lifo.splice(0)).toEqual(['ev:background.state:2', 'ev:background.state:1'])
+
+    ctx.retire(executor, 'done')
+    expect(lifo.splice(0)).toEqual(['retired:2', 'retired:1'])
+
+    await ctx.shutdown('lifo-check')
+    expect(lifo.splice(0)).toEqual(['stopping:2', 'stopping:1'])
+  }))
+
+  test('onEngineStopping 并行启动内置收尾、隔离扩展故障/waitUntil 拒绝，但保留内置故障与超时上报', async () => withTempStore(async ({ dir, store }) => {
+    // 1) compactions.close() 挂起时，options.lifecycle.shutdown() 必须立即并行启动；扩展故障与拒绝 waitUntil 不上报
+    let releaseCompactions!: () => void
+    const compactionsLatch = new Promise<void>(resolve => { releaseCompactions = resolve })
+    let lifecycleStarted = false
+    const diagEvents: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = []
+    const logs: string[] = []
+    const shutdownErrors: string[] = []
+    const hooks1 = createEngineHooks({ strict: false })
+    const { ctx: ctx1 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks1,
+      onCompactionsClose: () => compactionsLatch,
+      onLifecycleShutdown: async () => {
+        lifecycleStarted = true
+        releaseCompactions()
+      },
+      onDiagnosticWrite: (level, event, fields) => diagEvents.push({ level, event, fields }),
+      onLog: line => logs.push(line),
+      onShutdownError: reason => shutdownErrors.push(reason),
+    })
+    installStopping(ctx1)
+    hooks1.register('onEngineStopping', {
+      id: 'ext-throws',
+      tier: 'extension',
+      run: () => { throw new Error('ext boom') },
+    })
+    hooks1.register('onEngineStopping', {
+      id: 'ext-invalid',
+      tier: 'extension',
+      run: () => ('not-valid' as unknown as void),
+    })
+    hooks1.register('onEngineStopping', {
+      id: 'ext-waituntil-reject',
+      tier: 'extension',
+      run: ({ input }) => {
+        input.waitUntil?.(Promise.reject(new Error('ext waitUntil failed')))
+      },
+    })
+    await ctx1.shutdown('concurrent-and-isolated')
+    expect(lifecycleStarted).toBe(true)
+    expect(diagEvents.some(d => d.event === 'manager.shutdown.unconfirmed')).toBe(false)
+    expect(logs.some(l => l.includes('未确认项'))).toBe(false)
+    expect(shutdownErrors).toEqual([])
+
+    // 2) 内置 compactions.close() 拒绝不阻止 lifecycle.shutdown()，且必须上报未确认项
+    let lifecycleRanAfterReject = false
+    const diagEvents2: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = []
+    const hooks2 = createEngineHooks({ strict: false })
+    const { ctx: ctx2 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks2,
+      onCompactionsClose: () => Promise.reject(new Error('compaction close failed')),
+      onLifecycleShutdown: async () => { lifecycleRanAfterReject = true },
+      onDiagnosticWrite: (level, event, fields) => diagEvents2.push({ level, event, fields }),
+    })
+    installStopping(ctx2)
+    await ctx2.shutdown('builtin-reject')
+    expect(lifecycleRanAfterReject).toBe(true)
+    const unconfirmed2 = diagEvents2.find(d => d.event === 'manager.shutdown.unconfirmed')
+    expect(unconfirmed2).toBeDefined()
+    expect(String(unconfirmed2?.fields?.['reason'])).toContain('compaction close failed')
+
+    // 3) 非 strict 下内置 hook 同步抛错记入 trace(builtin) 并上报未确认项，且仍执行 lifecycle.shutdown()
+    let lifecycleRanAfterSyncThrow = false
+    const diagEvents3: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = []
+    const hooks3 = createEngineHooks({ strict: false })
+    const { ctx: ctx3 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks3,
+      onCompactionsClose: () => { throw new Error('sync builtin boom') },
+      onLifecycleShutdown: async () => { lifecycleRanAfterSyncThrow = true },
+      onDiagnosticWrite: (level, event, fields) => diagEvents3.push({ level, event, fields }),
+    })
+    installStopping(ctx3)
+    await ctx3.shutdown('builtin-sync-throw')
+    expect(lifecycleRanAfterSyncThrow).toBe(true)
+    const unconfirmed3 = diagEvents3.find(d => d.event === 'manager.shutdown.unconfirmed')
+    expect(unconfirmed3).toBeDefined()
+    expect(String(unconfirmed3?.fields?.['reason'])).toContain('sync builtin boom')
+  }))
+
+  test('installStopping 与 lifecycle 集成：shutdown 调用 onEngineStopping 且超时不卡死并仍执行 onFinally', async () => withTempStore(async ({ dir, store }) => {
+    const hooks = createEngineHooks()
+    const diagEvents: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = []
+    const cleaned: string[] = []
     const { ctx } = makeLifecycleCtx({
       dir,
       store,
       hooks,
-      onLifecycleShutdown: () => new Promise<void>(() => { /* 模拟永不返回的扩展收尾 */ }),
+      onLifecycleShutdown: () => new Promise<void>(() => { /* 模拟永不返回的收尾 */ }),
+      onDiagnosticWrite: (level, event, fields) => diagEvents.push({ level, event, fields }),
     })
     installStopping(ctx)
+    hooks.register('onEngineStopping', {
+      id: 'timeout-finally',
+      tier: 'extension',
+      run: (hookCtx) => {
+        hookCtx.onFinally(() => { cleaned.push('1') })
+        hookCtx.onFinally(() => { cleaned.push('2') })
+      },
+    })
     const startedAt = Date.now()
     await ctx.shutdown('timeout-test')
     expect(Date.now() - startedAt).toBeLessThan(1_000)
+    expect(cleaned).toEqual(['2', '1'])
+    const unconfirmed = diagEvents.find(d => d.event === 'manager.shutdown.unconfirmed')
+    expect(unconfirmed).toBeDefined()
+    expect(String(unconfirmed?.fields?.['reason'])).toContain('协作收尾尚未确认')
   }))
 })
