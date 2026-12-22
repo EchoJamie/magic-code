@@ -706,7 +706,13 @@ export type EventDataOf = {
   //
   // ⚠️ **给了 `ref` 就必须有终态**：白名单式的「成了才回」会让外壳永等一份草稿。
   'input.local': { readonly text: string; readonly refs: readonly import('./control.ts').InputRef[]; readonly ref: string }
-  'input.pending': { readonly inputs: readonly import('./input.ts').PendingInputView[]; readonly note?: string; readonly omitted?: number }
+  'input.pending': {
+    readonly inputs: readonly import('./input.ts').PendingInputView[]
+    readonly note?: string
+    readonly omitted?: number
+    /** 本次由 `input.manage(withdraw)` 原子确认撤回的输入 ref 列表。 */
+    readonly withdrawnRefs?: readonly string[]
+  }
   'input.settled': {
     /** 受理时实际冻结的引用；重投回的是原输入的范围。 */
     readonly refs?: readonly import('./control.ts').InputRef[]

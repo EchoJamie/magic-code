@@ -167,7 +167,7 @@ test('prepareInput 在落账返回 undefined、抛错或 accepted 抛错时回�
   expect(ended4).toEqual([])
 })
 
-test('manageInput 撤回成功不附带冗余 note，冲突时保留失败提示', () => {
+test('manageInput 撤回成功附带 withdrawnRefs 且无 note，已撤回/已消费时既无 withdrawnRefs 也无 note', () => {
   const stage = makeStage()
   const service = open(stage)
   stage.records.inputs.accept({ text: '第一条', ref: 'q1' }, 1)
@@ -177,18 +177,72 @@ test('manageInput 撤回成功不附带冗余 note，冲突时保留失败提示
   expect(stage.records.inputs.get('q1')?.state).toBe('withdrawn')
   const firstEvent = stage.sink.byKind('input.pending').at(-1)
   expect(firstEvent?.data.note).toBeUndefined()
+  expect(firstEvent?.data.withdrawnRefs).toEqual(['q1'])
   expect(firstEvent?.data.inputs.map(one => one.ref)).toEqual(['q2'])
 
   service.manage({ type: 'input.manage', action: 'withdraw', ref: 'q2', revision: 0 })
   expect(stage.records.inputs.get('q2')?.state).toBe('withdrawn')
   const secondEvent = stage.sink.byKind('input.pending').at(-1)
   expect(secondEvent?.data.note).toBeUndefined()
+  expect(secondEvent?.data.withdrawnRefs).toEqual(['q2'])
   expect(secondEvent?.data.inputs).toEqual([])
 
-  // 已撤回 / revision 过期再次撤回：明确下发冲突提示
+  // 已撤回 / revision 过期再次撤回：静默回传最新列表，无 withdrawnRefs 亦无 note
   service.manage({ type: 'input.manage', action: 'withdraw', ref: 'q1', revision: 0 })
   const conflictEvent = stage.sink.byKind('input.pending').at(-1)
-  expect(conflictEvent?.data.note).toBe('输入已消费或已改变，未撤回')
+  expect(conflictEvent?.data.note).toBeUndefined()
+  expect(conflictEvent?.data.withdrawnRefs).toBeUndefined()
+})
+
+test('mergedExtras 竞态互斥：prepareInput 期间被撤回的后续项绝不进入用户条目，已并入项不可再撤回', async () => {
+  // 1) 合并项 extra 在 consume 原子边界前被撤回 -> 整笔重算为仅保留 head，条目不含 extra 文本，message.user 仅含 head
+  const stage1 = makeStage()
+  stage1.records.inputs.accept({ text: 'head-text', ref: 'head' }, 1)
+  stage1.records.inputs.accept({ text: 'withdrawn-extra', ref: 'extra' }, 2)
+  const originalConsume = stage1.records.inputs.consume
+  let intercepted = false
+  const runtime1 = makeLoopRuntime(stage1, {
+    records: {
+      ...stage1.records,
+      inputs: {
+        ...stage1.records.inputs,
+        consume: (ref, revision, entry, extras) => {
+          if (!intercepted) {
+            intercepted = true
+            expect(stage1.records.inputs.withdraw('extra', 0)).toBe(true)
+          }
+          return originalConsume(ref, revision, entry, extras)
+        },
+      },
+    },
+  })
+  const prepared1 = await prepareInput(runtime1, {
+    text: 'head-text\n\nwithdrawn-extra',
+    ref: 'head',
+    mergedRefs: ['extra'],
+  })
+  expect(prepared1?.latestInput).toBe('head-text')
+  const userEntries1 = stage1.records.entries.filter(e => e.kind === 'user')
+  expect(userEntries1).toHaveLength(1)
+  expect(userEntries1[0]?.content).toEqual({ text: 'head-text' })
+  expect(stage1.sink.byKind('message.user')[0]?.data.refs).toEqual(['head'])
+  expect(stage1.records.inputs.get('extra')?.state).toBe('withdrawn')
+
+  // 2) 合并项 extra 未被撤回：consume 原子将 head 与 extra 同时转 consumed，随后 withdraw(extra) 必为 false
+  const stage2 = makeStage()
+  stage2.records.inputs.accept({ text: 'head-2', ref: 'h2' }, 1)
+  stage2.records.inputs.accept({ text: 'extra-2', ref: 'e2' }, 2)
+  const runtime2 = makeLoopRuntime(stage2)
+  const prepared2 = await prepareInput(runtime2, {
+    text: 'head-2\n\nextra-2',
+    ref: 'h2',
+    mergedRefs: ['e2'],
+  })
+  expect(prepared2?.latestInput).toBe('head-2\n\nextra-2')
+  expect(stage2.records.inputs.get('h2')?.state).toBe('consumed')
+  expect(stage2.records.inputs.get('e2')?.state).toBe('consumed')
+  expect(stage2.records.inputs.withdraw('e2', 0)).toBe(false)
+  expect(stage2.sink.byKind('message.user')[0]?.data.refs).toEqual(['h2', 'e2'])
 })
 
 test('manageInput retry 按重试前 failedFrom 分档文案：执行中失败必须带副作用风险提示', async () => {

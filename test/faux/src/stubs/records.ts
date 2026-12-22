@@ -129,7 +129,22 @@ export function makeFauxRecords(options: FauxRecordsOptions = {}): FauxRecords {
       withdraw(ref,revision){const row=pendingInputs.get(ref);if(row?.state!=='pending'||row.revision!==revision)return false;pendingInputs.set(ref,{...row,state:'withdrawn',failedFrom:undefined,revision:revision+1});return true},
       rejectPending(ref,reason){const row=pendingInputs.get(ref);if(row?.state!=='pending')return false;pendingInputs.set(ref,{...row,state:'rejected',reason,revision:row.revision+1});return true},
       dequeue(ref,revision){const row=pendingInputs.get(ref);if(row?.state!=='pending'||row.revision!==revision)return false;pendingInputs.set(ref,{...row,state:'executing',revision:revision+1});return true},
-      consume(ref,revision,entry){const row=pendingInputs.get(ref);if((row?.state!=='pending'&&row?.state!=='executing')||row.revision!==revision)return undefined;const id=next++; pendingInputs.set(ref,{...row,state:'consumed',entry:id,revision:revision+1});entries.push({...entry,id});return id},
+      consume(ref,revision,entry,extras){
+        const row=pendingInputs.get(ref)
+        if((row?.state!=='pending'&&row?.state!=='executing')||row.revision!==revision)return undefined
+        for(const extra of extras??[]){
+          const extraRow=pendingInputs.get(extra.ref)
+          if((extraRow?.state!=='pending'&&extraRow?.state!=='executing')||extraRow.revision!==extra.revision)return undefined
+        }
+        const id=next++
+        pendingInputs.set(ref,{...row,state:'consumed',entry:id,turn:entry.turn??undefined,failedFrom:undefined,revision:revision+1})
+        for(const extra of extras??[]){
+          const extraRow=pendingInputs.get(extra.ref)!
+          pendingInputs.set(extra.ref,{...extraRow,state:'consumed',entry:id,turn:entry.turn??undefined,failedFrom:undefined,revision:extraRow.revision+1})
+        }
+        entries.push({...entry,id})
+        return id
+      },
       attach(ref,revision,entry,turn){const row=pendingInputs.get(ref);if((row?.state!=='pending'&&row?.state!=='executing')||row.revision!==revision)return false;pendingInputs.set(ref,{...row,state:'consumed',entry,turn:turn??undefined,revision:revision+1});return true},
       hold(ref,reason){const row=pendingInputs.get(ref);if(row?.state==='pending')pendingInputs.set(ref,{...row,reason})},
       fail(ref,reason){const row=pendingInputs.get(ref);if(row?.state==='pending'||row?.state==='executing')pendingInputs.set(ref,{...row,state:'failed',failedFrom:row.state,reason,revision:row.revision+1})},

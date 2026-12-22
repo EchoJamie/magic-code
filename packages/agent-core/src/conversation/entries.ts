@@ -200,6 +200,7 @@ export async function appendUserEntry(
     readonly background?: BackgroundChange
     readonly ref?: string
     readonly revision?: number
+    readonly extras?: readonly { readonly ref: string; readonly revision: number }[]
     readonly admit?: () => string | undefined
   },
 ): Promise<RecordId | undefined> {
@@ -221,7 +222,11 @@ export async function appendUserEntry(
     at: log.now(),
   }
   if(input.admit?.()!==undefined)return undefined
-  return input.ref === undefined ? log.records.appendEntry(entry) : log.records.inputs.consume(input.ref, input.revision!, entry)
+  return input.ref === undefined
+    ? log.records.appendEntry(entry)
+    : input.extras !== undefined && input.extras.length > 0
+      ? log.records.inputs.consume(input.ref, input.revision!, entry, input.extras)
+      : log.records.inputs.consume(input.ref, input.revision!, entry)
 }
 
 /**

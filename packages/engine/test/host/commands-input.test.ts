@@ -63,7 +63,7 @@ function makeHarness(options: { readonly spawnAvailable?: boolean } = {}) {
   return { records, conn, handleInputManage, pendingEvents, delivered, bound }
 }
 
-test('withdraw 成功将账本迁至 withdrawn 且不发送冗余 note；单条与多条均如此', async () => {
+test('withdraw 成功将账本迁至 withdrawn、附带 withdrawnRefs 且不发送 note；单条与多条均如此', async () => {
   const { records, conn, handleInputManage, pendingEvents } = makeHarness()
   records.inputs.accept({ text: '第一条', ref: 'q1' }, 1)
   records.inputs.accept({ text: '第二条', ref: 'q2' }, 2)
@@ -73,6 +73,7 @@ test('withdraw 成功将账本迁至 withdrawn 且不发送冗余 note；单条�
   const first = pendingEvents().at(-1)!
   expect(first.data.note).toBeUndefined()
   expect('note' in first.data).toBe(false)
+  expect(first.data.withdrawnRefs).toEqual(['q1'])
   expect(first.data.inputs.map((one) => one.ref)).toEqual(['q2'])
 
   await handleInputManage(conn, { type: 'input.manage', action: 'withdraw', ref: 'q2', revision: 0 })
@@ -80,18 +81,22 @@ test('withdraw 成功将账本迁至 withdrawn 且不发送冗余 note；单条�
   const second = pendingEvents().at(-1)!
   expect(second.data.note).toBeUndefined()
   expect('note' in second.data).toBe(false)
+  expect(second.data.withdrawnRefs).toEqual(['q2'])
   expect(second.data.inputs).toEqual([])
 })
 
-test('withdraw 竞态冲突（已消费或 revision 变化）仍发送冲突提示 note', async () => {
+test('withdraw 插入胜出（已消费或 revision 变化）时不附带 withdrawnRefs 且不发送任何 note', async () => {
   const { records, conn, handleInputManage, pendingEvents } = makeHarness()
   records.inputs.accept({ text: '已消费输入', ref: 'q1' }, 1)
   records.inputs.consume('q1', 0, { kind: 'user', at: 2, content: { text: '已消费输入' } })
 
   await handleInputManage(conn, { type: 'input.manage', action: 'withdraw', ref: 'q1', revision: 0 })
   expect(records.inputs.get('q1')?.state).toBe('consumed')
-  const conflict = pendingEvents().at(-1)!
-  expect(conflict.data.note).toBe('输入已消费或已改变，未撤回')
+  const event = pendingEvents().at(-1)!
+  expect(event.data.note).toBeUndefined()
+  expect('note' in event.data).toBe(false)
+  expect(event.data.withdrawnRefs).toBeUndefined()
+  expect('withdrawnRefs' in event.data).toBe(false)
 })
 
 test('edit 覆盖成功、版本冲突、跨会话笔记校验与图片物化失败 catch 路径', async () => {

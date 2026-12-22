@@ -522,20 +522,25 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         }
 
         let extrasAttached = false
-        const outcome = await agentLoop(runtime, input, controller.signal, async entry => {
+        const outcome = await agentLoop(runtime, input, controller.signal, async (entry, committedText) => {
           try {
-            // 合并进来的后续行指向同一条条目（账本上不再重复落条目），排队条随之清空。
+            // 合并进来的后续行已随 consume 原子转成 consumed；兜底兼容仅实现三参 consume 的桩，已撤回的行绝不回挂。
             extrasAttached = true
             for (const extra of mergedExtras) {
-              const ok = deps.records.inputs.attach(extra.ref, extra.revision, entry, runtime.turn ?? null)
-              if (ok) extra.item.done?.()
+              const current = deps.records.inputs.get(extra.ref)
+              if (current?.state === 'consumed' && current.entry === entry) {
+                extra.item.done?.()
+              } else if (current?.state === 'pending' || current?.state === 'executing') {
+                const ok = deps.records.inputs.attach(extra.ref, current.revision, entry, runtime.turn ?? null)
+                if (ok) extra.item.done?.()
+              }
             }
             if (mergedExtras.length > 0) sink.emit(stamper.stamp('input.pending', { inputs: pendingViews(deps.records.inputs.list()) }))
             try {
               await deps.collaboration?.userInput?.(entry)
               // **首条真实交代落账**——条件成立就后台起一次 AI 标题（fire-and-forget，
               // 不阻塞轮次；notice 输入不算用户开场白，见 `session-title.ts`）
-              if (titles !== undefined && input !== undefined && input.notice !== true) titles.onUserEntry(input.text)
+              if (titles !== undefined && input !== undefined && input.notice !== true) titles.onUserEntry(committedText ?? input.text)
             } finally { queued.done?.() }
           } finally { for (const extra of mergedExtras) extra.item.done?.() }
         })

@@ -154,3 +154,34 @@ test('超 1 MiB 的 native.sessions.result 按目录半裁降级并标记 total 
   expect(out.truncated).toBe(true)
   expect(Buffer.byteLength(JSON.stringify(out), 'utf8')).toBeLessThanOrEqual(CONTROL_FRAME_BUDGET_BYTES)
 })
+
+test('input.pending 超预算半裁降级后仍完整保留 withdrawnRefs 与 omitted', () => {
+  const { sent, link } = fakeLink()
+  const control = controlLink(link)
+  const inputs = Array.from({ length: 24 }, (_, i) => ({
+    ref: `r-${i}`,
+    purpose: 'current',
+    at: i,
+    state: 'pending',
+    revision: 0,
+    input: { text: big(64 * 1024), ref: `r-${i}` },
+  }))
+  const message = {
+    t: 'ev',
+    gen: null,
+    event: {
+      id: 0,
+      turn: null,
+      at: 0,
+      session: 's1',
+      kind: 'input.pending',
+      data: { inputs, withdrawnRefs: ['w-1'] },
+    },
+  } as unknown as Wire
+
+  expect(control.send(message)).toBe(true)
+  expect(sent).toHaveLength(1)
+  const data = (sent[0] as unknown as { event: { data: { inputs: unknown[]; omitted?: number; withdrawnRefs?: string[] } } }).event.data
+  expect(data.omitted).toBeGreaterThan(0)
+  expect(data.withdrawnRefs).toEqual(['w-1'])
+})

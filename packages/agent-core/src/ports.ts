@@ -240,7 +240,12 @@ export interface InputRecords {
   withdraw(ref: string, revision: number): boolean
   rejectPending(ref: string, reason: string, kind: 'closing' | 'archived'): boolean
   dequeue(ref: string, revision: number): boolean
-  consume(ref: string, revision: number, entry: NewEntry): RecordId | undefined
+  consume(
+    ref: string,
+    revision: number,
+    entry: NewEntry,
+    extras?: readonly { readonly ref: string; readonly revision: number }[],
+  ): RecordId | undefined
   attach(ref: string, revision: number, entry: RecordId, turn: TurnId | null): boolean
   hold(ref: string, reason: string | undefined): void
   fail(ref: string, reason: string): void
