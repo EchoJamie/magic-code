@@ -296,10 +296,14 @@ export function createMcpServers(options: McpServersOptions): McpServers {
   }
 
   async function drainSync(): Promise<void> {
-    while (!closed && desiredTarget !== undefined) {
-      const target = desiredTarget
-      desiredTarget = undefined
-      await applyTarget(target)
+    try {
+      while (!closed && desiredTarget !== undefined) {
+        const target = desiredTarget
+        desiredTarget = undefined
+        await applyTarget(target)
+      }
+    } finally {
+      syncFlight = undefined
     }
   }
 
@@ -333,12 +337,15 @@ export function createMcpServers(options: McpServersOptions): McpServers {
           void active.entry.connection.close()
         }
       }
-      if (syncFlight === undefined) {
-        syncFlight = drainSync().finally(() => {
-          syncFlight = undefined
-        })
+      while (!closed) {
+        if (syncFlight === undefined) {
+          if (desiredTarget === undefined) break
+          syncFlight = drainSync()
+        }
+        const flight = syncFlight
+        await flight
+        if (desiredTarget === undefined) break
       }
-      await syncFlight
     },
     shutdown: async () => {
       closed = true

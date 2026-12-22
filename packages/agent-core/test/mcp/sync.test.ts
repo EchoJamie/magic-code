@@ -269,4 +269,101 @@ describe('createMcpServers.sync 增量同步与并发合并', () => {
 
     expect(servers.connections).toEqual([])
   })
+
+  test('sync 部分服务器失败隔离：健康服务器不断连，修改失效或新增失败的服务器清空旧工具并标记 unavailable', async () => {
+    const fake = createFakeMcpFetch({
+      'https://mcp.test/healthy': { tools: [{ name: 'ping' }] },
+      'https://mcp.test/flaky-v1': { tools: [{ name: 'old_tool' }] },
+      'https://mcp.test/flaky-bad': { tools: [], status: 503 },
+      'https://mcp.test/flaky-v2': { tools: [{ name: 'new_tool' }] },
+      'https://mcp.test/broken': { tools: [], status: 500 },
+    })
+
+    const servers = createMcpServers({
+      fetch: fake.fetch,
+      servers: {
+        healthy: { url: 'https://mcp.test/healthy' },
+        flaky: { url: 'https://mcp.test/flaky-v1' },
+      },
+    })
+
+    try {
+      await servers.ready()
+      const healthyBefore = servers.connections[0]!
+      const flakyBefore = servers.connections[1]!
+      expect(flakyBefore.tools().map((t) => t.name)).toEqual(['old_tool'])
+
+      await servers.sync({
+        healthy: { url: 'https://mcp.test/healthy' },
+        flaky: { url: 'https://mcp.test/flaky-bad' },
+        broken: { url: 'https://mcp.test/broken' },
+      })
+
+      expect(servers.connections[0]).toBe(healthyBefore)
+      expect(servers.connections[0]?.state.status).toBe('available')
+      expect(servers.connections[0]?.tools().map((t) => t.name)).toEqual(['ping'])
+      expect(fake.events.filter((e) => e.url === 'https://mcp.test/healthy' && e.rpcMethod === 'initialize')).toHaveLength(1)
+      expect(fake.events.filter((e) => e.url === 'https://mcp.test/healthy' && e.method === 'DELETE')).toHaveLength(0)
+
+      expect(servers.connections[1]).not.toBe(flakyBefore)
+      expect(servers.connections[1]?.state.status).toBe('unavailable')
+      expect(servers.connections[1]?.tools()).toEqual([])
+      expect(fake.events.filter((e) => e.url === 'https://mcp.test/flaky-v1' && e.method === 'DELETE')).toHaveLength(1)
+
+      expect(servers.connections[2]?.server).toBe('broken')
+      expect(servers.connections[2]?.state.status).toBe('unavailable')
+      expect(servers.connections[2]?.tools()).toEqual([])
+
+      // 修复 flaky 后立即恢复可用，healthy 依旧保持原连接
+      await servers.sync({
+        healthy: { url: 'https://mcp.test/healthy' },
+        flaky: { url: 'https://mcp.test/flaky-v2' },
+      })
+      expect(servers.connections[0]).toBe(healthyBefore)
+      expect(servers.connections[1]?.state.status).toBe('available')
+      expect(servers.connections[1]?.tools().map((t) => t.name)).toEqual(['new_tool'])
+    } finally {
+      await servers.shutdown()
+    }
+  })
+
+  test('sync 与 ready 及 keptInFlight 结束微任务竞态时不丢弃最新配置', async () => {
+    const aHold = Promise.withResolvers<void>()
+    const aStarted = Promise.withResolvers<void>()
+    const fake = createFakeMcpFetch({
+      'https://mcp.test/a': {
+        tools: [{ name: 'ta' }],
+        holdListTools: aHold.promise,
+        onListToolsStarted: () => aStarted.resolve(),
+      },
+      'https://mcp.test/b': { tools: [{ name: 'tb' }] },
+    })
+
+    const servers = createMcpServers({
+      fetch: fake.fetch,
+      servers: { a: { url: 'https://mcp.test/a' } },
+    })
+
+    try {
+      await aStarted.promise
+      // sync({ a }) 命中 keptInFlight 路径等待 a 起手结束；与此同时在 ready().then() 微任务里立即发起 sync({ a, b })
+      const first = servers.sync({ a: { url: 'https://mcp.test/a' } })
+      const second = servers.ready().then(() =>
+        servers.sync({
+          a: { url: 'https://mcp.test/a' },
+          b: { url: 'https://mcp.test/b' },
+        }),
+      )
+      aHold.resolve()
+      await Promise.all([first, second])
+
+      expect(servers.connections.map((c) => [c.server, c.state.status, c.tools().map((t) => t.name)])).toEqual([
+        ['a', 'available', ['ta']],
+        ['b', 'available', ['tb']],
+      ])
+    } finally {
+      aHold.resolve()
+      await servers.shutdown()
+    }
+  })
 })
