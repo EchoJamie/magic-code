@@ -205,9 +205,11 @@ export function installStopping(ctx: ManagerContext): {
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error))
     } finally {
-      // 无论 try 内是否提前抛错，都必须先等已启动的内置收尾任务收敛再关闭存储。
+      // 无论 try 内是否提前抛错或 extensionResult 意外拒绝，都先收口再继续关闭存储与结算退出。
       if (extensionResult !== undefined) {
-        const extensionError = await extensionResult
+        const extensionError = await extensionResult.catch((error: unknown) => (
+          error instanceof Error ? error.message : String(error)
+        ))
         if (extensionError !== undefined) errors.push(extensionError)
       }
       const capture = (error: unknown) => { errors.push(error instanceof Error ? error.message : String(error)) }

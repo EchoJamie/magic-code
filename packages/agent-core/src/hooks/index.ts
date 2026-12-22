@@ -20,6 +20,7 @@ export type {
 
 export {
   createHookRegistry,
+  deepFreezeClone,
   isPlainObject,
   resolveTurnOrigin,
   runHookChain,

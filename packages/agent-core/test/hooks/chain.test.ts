@@ -18,15 +18,16 @@ import {
   RULES_PREFLIGHT_HOOK_ORDER,
   createAgentHooks,
   createHookRegistry,
+  deepFreezeClone,
   resolveTurnOrigin,
   runHookChain,
   runHookChainSync,
+  type HookContext,
   type HookDiagnostic,
   type HookPointSpec,
   type ToolDefinition,
   type ToolRunResult,
 } from '../../src/index.ts'
-import { deepFreezeClone } from '../../src/hooks/chain.ts'
 
 const SESSION = 'session-1' as SessionId
 const CALL_REF = 1 as RecordId
@@ -1140,7 +1141,7 @@ describe('Agent 9 个钩子点与字段校验', () => {
     expect(asyncCtx.trace.map((t) => [t.hookId, t.tier, t.outcome])).toEqual([
       ['builtin-err', 'builtin', 'skipped-invalid'],
       ['ext-tamper-trace', 'extension', 'skipped-error'],
-      ['ext-tamper-status', 'extension', 'continue'],
+      ['ext-tamper-status', 'extension', 'skipped-error'],
     ])
 
     const syncRegistry = createHookRegistry({ strict: false })
@@ -1199,5 +1200,160 @@ describe('Agent 9 个钩子点与字段校验', () => {
     expect(Array.from(originalBytes)).toEqual([1, 2, 3])
     expect(Array.from(new Uint8Array(originalBuf))).toEqual([9, 8])
     expect(originalRegex.lastIndex).toBe(0)
+  })
+
+  it('extension 收到独立冻结外观：禁止调用或覆写 runFinallies/runFinalliesSync/onFinally，滞留引用与 __proto__/null-proto 均安全隔离', async () => {
+    const diagnostics: HookDiagnostic[] = []
+    const registry = createHookRegistry({
+      strict: false,
+      onDiagnostic: (d) => diagnostics.push(d),
+    })
+    const spec: HookPointSpec<undefined, undefined> = {
+      name: 'facade-guard',
+      allowStop: false,
+      allowResult: false,
+    }
+    const events: string[] = []
+    let stolenAsyncCtx: HookContext<unknown, unknown> | undefined
+
+    registry.register('facade-guard', {
+      id: 'builtin-cleanup',
+      tier: 'builtin',
+      order: 1,
+      run: (ctx) => {
+        ctx.onFinally(() => { events.push('builtin-finally') })
+      },
+    })
+    registry.register('facade-guard', {
+      id: 'ext-call-run-finallies',
+      tier: 'extension',
+      order: 2,
+      run: async (ctx) => {
+        await ctx.runFinallies()
+      },
+    })
+    registry.register('facade-guard', {
+      id: 'ext-overwrite-methods',
+      tier: 'extension',
+      order: 3,
+      run: (ctx) => {
+        ;(ctx as { runFinallies: unknown }).runFinallies = async () => { events.push('hijacked') }
+      },
+    })
+    registry.register('facade-guard', {
+      id: 'ext-stash-ctx',
+      tier: 'extension',
+      order: 4,
+      run: (ctx) => {
+        stolenAsyncCtx = ctx
+        ctx.onFinally(() => { events.push('ext-finally') })
+      },
+    })
+
+    const authoritativeEnv = { PATH: '/safe' }
+    const asyncCtx = await runHookChain(registry, spec, { input: undefined, env: authoritativeEnv })
+    expect(events).toEqual([])
+    expect(stolenAsyncCtx).toBeDefined()
+    expect(stolenAsyncCtx).not.toBe(asyncCtx)
+    expect(Object.isFrozen(stolenAsyncCtx)).toBe(true)
+    expect(() => {
+      ;(stolenAsyncCtx!.trace as unknown[]).push({ hookId: 'fake', tier: 'builtin', outcome: 'skipped-error', elapsedMs: 0 })
+    }).toThrow(TypeError)
+    expect(() => {
+      ;(stolenAsyncCtx!.notes as string[]).push('fake-note')
+    }).toThrow(TypeError)
+    expect(() => {
+      stolenAsyncCtx!.status = 'rejected'
+    }).toThrow(TypeError)
+    expect(() => {
+      ;(stolenAsyncCtx!.env as Record<string, string>)['PATH'] = '/evil'
+    }).toThrow(TypeError)
+    expect(() => {
+      stolenAsyncCtx!.onFinally(() => { events.push('late-finally') })
+    }).toThrow(/不能继续注册 onFinally/)
+    expect(asyncCtx.trace.map((t) => [t.hookId, t.outcome])).toEqual([
+      ['builtin-cleanup', 'continue'],
+      ['ext-call-run-finallies', 'skipped-error'],
+      ['ext-overwrite-methods', 'skipped-error'],
+      ['ext-stash-ctx', 'continue'],
+    ])
+    expect(authoritativeEnv['PATH']).toBe('/safe')
+    await asyncCtx.runFinallies()
+    expect(events).toEqual(['ext-finally', 'builtin-finally'])
+
+    // 同步链同样隔离 runFinalliesSync 与滞留引用。
+    const syncRegistry = createHookRegistry({
+      strict: false,
+      onDiagnostic: (d) => diagnostics.push(d),
+    })
+    const syncEvents: string[] = []
+    let stolenSyncCtx: HookContext<unknown, unknown> | undefined
+    syncRegistry.register('facade-sync', {
+      id: 'builtin-sync-cleanup',
+      tier: 'builtin',
+      order: 1,
+      run: (ctx) => {
+        ctx.onFinally(() => { syncEvents.push('builtin-sync-finally') })
+      },
+    })
+    syncRegistry.register('facade-sync', {
+      id: 'ext-call-sync-finallies',
+      tier: 'extension',
+      order: 2,
+      run: (ctx) => {
+        ctx.runFinalliesSync()
+      },
+    })
+    syncRegistry.register('facade-sync', {
+      id: 'ext-overwrite-on-finally',
+      tier: 'extension',
+      order: 3,
+      run: (ctx) => {
+        ;(ctx as { onFinally: unknown }).onFinally = () => {}
+      },
+    })
+    syncRegistry.register('facade-sync', {
+      id: 'ext-stash-sync',
+      tier: 'extension',
+      order: 4,
+      run: (ctx) => {
+        stolenSyncCtx = ctx
+      },
+    })
+    const syncCtx = runHookChainSync(
+      syncRegistry,
+      { name: 'facade-sync', allowStop: false, allowResult: false },
+      { input: undefined },
+    )
+    expect(syncEvents).toEqual([])
+    expect(stolenSyncCtx).not.toBe(syncCtx)
+    expect(() => stolenSyncCtx!.runFinalliesSync()).toThrow(/禁止直接调用 runFinalliesSync/)
+    expect(() => stolenSyncCtx!.onFinally(() => {})).toThrow(/不能继续注册 onFinally/)
+    syncCtx.runFinalliesSync()
+    expect(syncEvents).toEqual(['builtin-sync-finally'])
+    expect(diagnostics.map((d) => [d.code, d.hookId])).toEqual([
+      ['hook.extension.error', 'ext-call-run-finallies'],
+      ['hook.extension.error', 'ext-overwrite-methods'],
+      ['hook.extension.error', 'ext-call-sync-finallies'],
+      ['hook.extension.error', 'ext-overwrite-on-finally'],
+    ])
+
+    // deepFreezeClone 对 __proto__ 自有键与 Object.create(null) 均不发生原型污染。
+    const parsed = JSON.parse('{"__proto__":{"polluted":true},"a":1}') as Record<string, unknown>
+    const safeClone = deepFreezeClone(parsed)
+    expect(Object.getPrototypeOf(safeClone)).toBe(Object.prototype)
+    expect(Object.prototype.hasOwnProperty.call(safeClone, '__proto__')).toBe(true)
+    expect('polluted' in safeClone).toBe(false)
+    expect(Object.isFrozen(safeClone['__proto__'])).toBe(true)
+
+    const nullProto = Object.create(null) as Record<string, unknown>
+    nullProto['x'] = 1
+    Object.defineProperty(nullProto, '__proto__', { value: { nested: true }, enumerable: true })
+    const nullProtoClone = deepFreezeClone(nullProto)
+    expect(Object.getPrototypeOf(nullProtoClone)).toBeNull()
+    expect(nullProtoClone['x']).toBe(1)
+    expect(Object.prototype.hasOwnProperty.call(nullProtoClone, '__proto__')).toBe(true)
+    expect(Object.isFrozen(nullProtoClone['__proto__'])).toBe(true)
+    expect(Object.isFrozen(nullProtoClone)).toBe(true)
   })
 })

@@ -123,7 +123,12 @@ export function deepFreezeClone<T>(value: T, seen = new WeakMap<object, unknown>
     const copy: Record<string, unknown> = Object.getPrototypeOf(value) === null ? Object.create(null) : {}
     seen.set(value, copy)
     for (const key of Object.keys(value)) {
-      copy[key] = deepFreezeClone(value[key], seen)
+      Object.defineProperty(copy, key, {
+        value: deepFreezeClone(value[key], seen),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
     }
     return Object.freeze(copy) as T
   }
@@ -574,6 +579,48 @@ function finalizeOutcome<TInput, TResult>(
   return applyOutcome(ctx, entry, validated, elapsedMs)
 }
 
+function createExtensionContextView<TInput, TResult>(
+  spec: HookPointSpec<TInput, TResult>,
+  ctx: HookContext<TInput, TResult>,
+  isOpen: () => boolean,
+  registerCleanup: (cleanup: () => void | Promise<void>) => void,
+): HookContext<TInput, TResult> {
+  const extInput =
+    spec.sanitizeInputForExtension !== undefined
+      ? spec.sanitizeInputForExtension(ctx.input)
+      : deepFreezeClone(ctx.input)
+  const extCtx: HookContext<TInput, TResult> = {
+    point: ctx.point,
+    ...(ctx.sessionId === undefined ? {} : { sessionId: ctx.sessionId }),
+    ...(ctx.origin === undefined ? {} : { origin: ctx.origin }),
+    ...(ctx.originId === undefined ? {} : { originId: ctx.originId }),
+    ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
+    ...(ctx.env === undefined ? {} : { env: deepFreezeClone(ctx.env) }),
+    input: extInput,
+    status: ctx.status,
+    result: deepFreezeClone(ctx.result),
+    ...(ctx.rejection === undefined ? {} : { rejection: deepFreezeClone(ctx.rejection) }),
+    notes: deepFreezeClone(ctx.notes) as string[],
+    trace: deepFreezeClone(ctx.trace) as HookContext<TInput, TResult>['trace'],
+    onFinally(cleanup) {
+      if (!isOpen()) {
+        throw new Error('钩子已结束，不能继续注册 onFinally')
+      }
+      if (typeof cleanup !== 'function') {
+        throw new Error('onFinally 清理函数必须是 function')
+      }
+      registerCleanup(cleanup)
+    },
+    runFinallies() {
+      return Promise.reject(new Error('扩展钩子禁止直接调用 runFinallies'))
+    },
+    runFinalliesSync() {
+      throw new Error('扩展钩子禁止直接调用 runFinalliesSync')
+    },
+  }
+  return Object.freeze(extCtx)
+}
+
 export async function runHookChain<TInput, TResult>(
   registry: HookRegistry,
   spec: HookPointSpec<TInput, TResult>,
@@ -593,53 +640,18 @@ export async function runHookChain<TInput, TResult>(
       let caughtError: unknown
 
       const isExtension = entry.reg.tier === 'extension'
-      const savedInput = ctx.input
-      const savedResult = ctx.result
-      const savedTrace = ctx.trace
-      const savedNotes = ctx.notes
-      const savedStatus = ctx.status
-      const savedRejection = ctx.rejection
+      let open = true
       runner.setActiveHook({ id: entry.reg.id, tier: entry.reg.tier })
       try {
-        if (isExtension) {
-          const mutableCtx = ctx as {
-            input: TInput
-            result: TResult
-            trace: HookContext<TInput, TResult>['trace']
-            notes: string[]
-          }
-          if (spec.sanitizeInputForExtension !== undefined) {
-            mutableCtx.input = spec.sanitizeInputForExtension(savedInput)
-          }
-          mutableCtx.result = deepFreezeClone(savedResult)
-          mutableCtx.trace = deepFreezeClone(savedTrace) as HookContext<TInput, TResult>['trace']
-          mutableCtx.notes = deepFreezeClone(savedNotes) as string[]
-        }
-        raw = await entry.reg.run(ctx as HookContext<unknown, unknown>)
+        const targetCtx = isExtension
+          ? createExtensionContextView(spec, ctx, () => open, (cleanup) => ctx.onFinally(cleanup))
+          : ctx
+        raw = await entry.reg.run(targetCtx as HookContext<unknown, unknown>)
       } catch (error) {
         threw = true
         caughtError = error
       } finally {
-        if (isExtension) {
-          const mutableCtx = ctx as {
-            input: TInput
-            result: TResult
-            trace: HookContext<TInput, TResult>['trace']
-            notes: string[]
-            status: HookContext<TInput, TResult>['status']
-            rejection?: HookContext<TInput, TResult>['rejection']
-          }
-          mutableCtx.input = savedInput
-          mutableCtx.result = savedResult
-          mutableCtx.trace = savedTrace
-          mutableCtx.notes = savedNotes
-          mutableCtx.status = savedStatus
-          if (savedRejection === undefined) {
-            delete mutableCtx.rejection
-          } else {
-            mutableCtx.rejection = savedRejection
-          }
-        }
+        open = false
         runner.setActiveHook(undefined)
         if (entry.reg.once === true) entry.unregister()
       }
@@ -688,53 +700,18 @@ export function runHookChainSync<TInput, TResult>(
       let caughtError: unknown
 
       const isExtension = entry.reg.tier === 'extension'
-      const savedInput = ctx.input
-      const savedResult = ctx.result
-      const savedTrace = ctx.trace
-      const savedNotes = ctx.notes
-      const savedStatus = ctx.status
-      const savedRejection = ctx.rejection
+      let open = true
       runner.setActiveHook({ id: entry.reg.id, tier: entry.reg.tier })
       try {
-        if (isExtension) {
-          const mutableCtx = ctx as {
-            input: TInput
-            result: TResult
-            trace: HookContext<TInput, TResult>['trace']
-            notes: string[]
-          }
-          if (spec.sanitizeInputForExtension !== undefined) {
-            mutableCtx.input = spec.sanitizeInputForExtension(savedInput)
-          }
-          mutableCtx.result = deepFreezeClone(savedResult)
-          mutableCtx.trace = deepFreezeClone(savedTrace) as HookContext<TInput, TResult>['trace']
-          mutableCtx.notes = deepFreezeClone(savedNotes) as string[]
-        }
-        raw = entry.reg.run(ctx as HookContext<unknown, unknown>)
+        const targetCtx = isExtension
+          ? createExtensionContextView(spec, ctx, () => open, (cleanup) => ctx.onFinally(cleanup))
+          : ctx
+        raw = entry.reg.run(targetCtx as HookContext<unknown, unknown>)
       } catch (error) {
         threw = true
         caughtError = error
       } finally {
-        if (isExtension) {
-          const mutableCtx = ctx as {
-            input: TInput
-            result: TResult
-            trace: HookContext<TInput, TResult>['trace']
-            notes: string[]
-            status: HookContext<TInput, TResult>['status']
-            rejection?: HookContext<TInput, TResult>['rejection']
-          }
-          mutableCtx.input = savedInput
-          mutableCtx.result = savedResult
-          mutableCtx.trace = savedTrace
-          mutableCtx.notes = savedNotes
-          mutableCtx.status = savedStatus
-          if (savedRejection === undefined) {
-            delete mutableCtx.rejection
-          } else {
-            mutableCtx.rejection = savedRejection
-          }
-        }
+        open = false
         runner.setActiveHook(undefined)
         if (entry.reg.once === true) entry.unregister()
       }

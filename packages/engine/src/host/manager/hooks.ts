@@ -1,6 +1,7 @@
 import type { EventKind, KernelEvent } from '@magic/protocol'
 import {
   createHookRegistry,
+  deepFreezeClone,
   runHookChain,
   runHookChainSync,
   type HookContext,
@@ -69,6 +70,58 @@ export type EngineHookPointMap = {
 
 export type EngineHookPointName = keyof EngineHookPointMap
 
+const denyExecutorAccess = (): never => {
+  throw new Error('扩展钩子禁止直接操作执行者连接')
+}
+
+function createDeniedLink(): Executor['link'] {
+  const denied: Record<string, unknown> = {}
+  Object.defineProperties(denied, {
+    closed: { get: denyExecutorAccess, enumerable: true, configurable: false },
+    send: { value: denyExecutorAccess, writable: false, enumerable: true, configurable: false },
+    close: { value: denyExecutorAccess, writable: false, enumerable: true, configurable: false },
+    onMessage: { value: denyExecutorAccess, writable: false, enumerable: true, configurable: false },
+    onClose: { value: denyExecutorAccess, writable: false, enumerable: true, configurable: false },
+  })
+  return Object.freeze(denied) as Executor['link']
+}
+
+const DENIED_LINK = createDeniedLink()
+const DENIED_HANDLE = Object.freeze(Object.create(null))
+
+/** 为扩展钩子构造只读执行者快照，剥离连接与宿主控制句柄。 */
+function sanitizeExecutorForExtension(executor: Executor): Executor {
+  const view: Record<string, unknown> = {
+    gen: executor.gen,
+    executionId: executor.executionId,
+    run: deepFreezeClone(executor.run),
+    exited: executor.exited,
+    ...(executor.writerConn === undefined ? {} : { writerConn: executor.writerConn }),
+    ...(executor.lastWakeAt === undefined ? {} : { lastWakeAt: executor.lastWakeAt }),
+  }
+  Object.defineProperties(view, {
+    link: { value: DENIED_LINK, writable: false, enumerable: true, configurable: false },
+    ledger: { value: DENIED_HANDLE, writable: false, enumerable: true, configurable: false },
+    network: { value: DENIED_HANDLE, writable: false, enumerable: true, configurable: false },
+    spawned: { value: DENIED_HANDLE, writable: false, enumerable: true, configurable: false },
+    diagnostic: { value: denyExecutorAccess, writable: false, enumerable: true, configurable: false },
+  })
+  return Object.freeze(view) as Executor
+}
+
+function createReadOnlySet<T>(source: ReadonlySet<T>): ReadonlySet<T> {
+  const copy = new Set<T>(source)
+  const denyMutate = (): never => {
+    throw new TypeError('扩展钩子禁止修改只读集合')
+  }
+  Object.defineProperties(copy, {
+    add: { value: denyMutate, writable: false, enumerable: false, configurable: false },
+    delete: { value: denyMutate, writable: false, enumerable: false, configurable: false },
+    clear: { value: denyMutate, writable: false, enumerable: false, configurable: false },
+  })
+  return Object.freeze(copy)
+}
+
 export const ENGINE_HOOK_SPECS: {
   readonly [K in EngineHookPointName]: HookPointSpec<
     EngineHookPointMap[K]['input'],
@@ -79,46 +132,88 @@ export const ENGINE_HOOK_SPECS: {
     name: 'onEngineReady',
     allowStop: false,
     allowResult: false,
+    sanitizeInputForExtension: () => Object.freeze({}),
   },
   onEngineStopping: {
     name: 'onEngineStopping',
     allowStop: false,
     allowResult: false,
+    sanitizeInputForExtension(input) {
+      const safe: Record<string, unknown> = { why: input.why }
+      if (input.waitUntil !== undefined) {
+        const origWaitUntil = input.waitUntil
+        Object.defineProperty(safe, 'waitUntil', {
+          value: (task: Promise<unknown>) => origWaitUntil(task),
+          writable: false,
+          enumerable: true,
+          configurable: false,
+        })
+      }
+      return Object.freeze(safe) as EngineHookPointMap['onEngineStopping']['input']
+    },
   },
   guardSessionArchive: {
     name: 'guardSessionArchive',
     allowStop: true,
     allowResult: false,
+    sanitizeInputForExtension(input) {
+      return Object.freeze({
+        root: input.root,
+        session: input.session,
+        members: createReadOnlySet(input.members),
+      })
+    },
   },
   isExecutorActive: {
     name: 'isExecutorActive',
     allowStop: true,
     allowResult: false,
+    sanitizeInputForExtension(input) {
+      return Object.freeze({ executor: sanitizeExecutorForExtension(input.executor) })
+    },
   },
   onSessionArchived: {
     name: 'onSessionArchived',
     allowStop: false,
     allowResult: false,
+    sanitizeInputForExtension: (input) => Object.freeze({ session: input.session }),
   },
   onSessionRestored: {
     name: 'onSessionRestored',
     allowStop: false,
     allowResult: false,
+    sanitizeInputForExtension: (input) => Object.freeze({ session: input.session }),
   },
   onExecutorReady: {
     name: 'onExecutorReady',
     allowStop: false,
     allowResult: false,
+    sanitizeInputForExtension(input) {
+      return Object.freeze({ executor: sanitizeExecutorForExtension(input.executor) })
+    },
   },
   onExecutorRetired: {
     name: 'onExecutorRetired',
     allowStop: false,
     allowResult: false,
+    sanitizeInputForExtension(input) {
+      return Object.freeze({
+        executor: sanitizeExecutorForExtension(input.executor),
+        reason: input.reason,
+        kind: input.kind,
+      })
+    },
   },
   onKernelEvent: {
     name: 'onKernelEvent',
     allowStop: false,
     allowResult: false,
+    sanitizeInputForExtension(input) {
+      return Object.freeze({
+        executor: sanitizeExecutorForExtension(input.executor),
+        event: deepFreezeClone(input.event),
+      })
+    },
   },
 }
 

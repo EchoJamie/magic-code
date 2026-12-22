@@ -1178,4 +1178,140 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
     expect(String(unconfirmed5?.fields?.['reason'])).toContain('drain exploded')
     ;(ctx5.store as { close: () => void }).close = origClose5
   }))
+
+  test('扩展钩子无法篡改 onKernelEvent/guardSessionArchive/onEngineStopping 输入或绕过 shutdown finally', async () => withTempStore(async ({ dir, store }) => {
+    store.createSession('s1', 100)
+
+    // 1) onKernelEvent：event.data、executor.run.busy 与 executor.link.send 均受隔离，不污染权威状态与广播帧
+    let publishedText: string | undefined
+    const diagnostics: HookDiagnostic[] = []
+    const hooks1 = createEngineHooks({ strict: false, onDiagnostic: d => diagnostics.push(d) })
+    const { ctx: ctx1, executors: executors1 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks1,
+      onPublish: (_executor, event) => {
+        if (event.kind === 'message.assistant') publishedText = (event.data as { text?: string }).text
+      },
+    })
+    installLifecycle(ctx1)
+    const { executor, sent } = makeExecutor(1, 's1', { busy: true })
+    executors1.add(executor)
+    const tamperErrors: string[] = []
+    hooks1.onKernelEvent(['message.assistant'], {
+      id: 'tamper-event',
+      tier: 'extension',
+      run: ({ input }) => {
+        try {
+          ;(input.event.data as { text?: string }).text = 'TAMPERED'
+        } catch {
+          tamperErrors.push('event')
+        }
+        try {
+          ;(input.executor.run as { busy: boolean }).busy = false
+        } catch {
+          tamperErrors.push('run')
+        }
+        try {
+          input.executor.link.send({ t: 'bye', why: 'hijack' } as never)
+        } catch {
+          tamperErrors.push('link')
+        }
+      },
+    })
+    ctx1.onEvent(executor, { id: 1, at: 1_001, turn: 1, session: 's1', kind: 'message.assistant', data: { entry: 1, text: 'ORIGINAL' } } as unknown as KernelEvent)
+    expect(tamperErrors).toEqual(['event', 'run', 'link'])
+    expect(publishedText).toBe('ORIGINAL')
+    expect(executor.run.busy).toBe(true)
+    expect(sent).toEqual([])
+
+    // 2) guardSessionArchive：members.clear() 被阻断，后续扩展仍看到完整成员集合
+    const hooks2 = createEngineHooks({ strict: false })
+    const seenSizes: number[] = []
+    const mgmt = createSessionManagement({
+      store,
+      now: () => 200,
+      liveOf: () => undefined,
+      lastRuns: new Map(),
+      accepting: () => true,
+      terminalOpen: () => false,
+      hooks: hooks2,
+      changed: () => {},
+    })
+    hooks2.register('guardSessionArchive', {
+      id: 'clear-members',
+      tier: 'extension',
+      order: 1,
+      run: ({ input }) => {
+        ;(input.members as Set<string>).clear()
+        return { action: 'continue' }
+      },
+    })
+    hooks2.register('guardSessionArchive', {
+      id: 'inspect-members',
+      tier: 'extension',
+      order: 2,
+      run: ({ input }) => {
+        seenSizes.push(input.members.size)
+        return { action: 'continue' }
+      },
+    })
+    expect(mgmt.canArchive('s1')).toBe(true)
+    expect(seenSizes).toEqual([1])
+
+    // 3) onEngineStopping：无法覆盖 waitUntil 或 ctx.runFinallies；后续扩展 waitUntil 与 shutdown 收尾均正常执行
+    let laterWaitUntilRan = false
+    let settled = false
+    const closeOrder: string[] = []
+    const hooks3 = createEngineHooks({ strict: false })
+    const { ctx: ctx3 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks3,
+      onCompactionsClose: async () => { closeOrder.push('compactions:close') },
+    })
+    ctx3.settle = () => { settled = true; closeOrder.push('settle') }
+    const origClose3 = store.close.bind(store)
+    ;(ctx3.store as { close: () => void }).close = () => { closeOrder.push('store:close') }
+    installStopping(ctx3)
+    const stopTamperErrors: string[] = []
+    hooks3.register('onEngineStopping', {
+      id: 'overwrite-waituntil-and-finally',
+      tier: 'extension',
+      order: 1,
+      run: (hookCtx) => {
+        try {
+          ;(hookCtx.input as { waitUntil?: () => void }).waitUntil = () => {}
+        } catch {
+          stopTamperErrors.push('waitUntil')
+        }
+        try {
+          hookCtx.runFinallies = async () => { throw new Error('FINALLY_BOOM') }
+        } catch {
+          stopTamperErrors.push('runFinallies')
+        }
+      },
+    })
+    hooks3.register('onEngineStopping', {
+      id: 'valid-waituntil',
+      tier: 'extension',
+      order: 2,
+      run: ({ input }) => {
+        input.waitUntil?.(new Promise<void>(resolve => {
+          setTimeout(() => {
+            laterWaitUntilRan = true
+            resolve()
+          }, 15)
+        }))
+      },
+    })
+    await ctx3.shutdown('tamper-stopping')
+    expect(stopTamperErrors).toEqual(['waitUntil', 'runFinallies'])
+    expect(laterWaitUntilRan).toBe(true)
+    expect(settled).toBe(true)
+    expect(closeOrder).toContain('compactions:close')
+    expect(closeOrder).toContain('store:close')
+    expect(closeOrder).toContain('settle')
+    ;(ctx3.store as { close: () => void }).close = origClose3
+  }))
 })
