@@ -232,6 +232,7 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
 
       const registry = registryOf()
       const definition = registry.get(call.name)
+      const readCoverage = definition?.access?.readCoverage
       let outcome: ToolRunResult
       let activeCall = call
       let prepared: PreparedToolCall | undefined
@@ -250,7 +251,6 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
         toolResultEvent(options.stamper, callRef, outcome.ok, content, outcome.cwd, outcome.notExecuted),
       )
 
-      const readCoverage = definition?.access?.readCoverage
       const readPath = outcome.ok && readCoverage !== undefined ? readPathOf(activeCall, prepared) : undefined
       const read = readPath === undefined || readCoverage === undefined ? undefined : { path: readPath, covers: readCoverage }
 

@@ -919,8 +919,7 @@ export function assemble(options: AssembleOptions): Assembly {
       const results = await Promise.allSettled([
         reap(),
         hub.shutdown(),
-        ...Array.from(chains.values(), value => value.service.shutdown()),
-        ...Array.from(chains.values(), value => value.close()),
+        ...Array.from(chains.values(), value => value.service.shutdown().finally(() => value.close())),
         mcp.shutdown(),
       ])
       if (options.network === undefined) await network.close()

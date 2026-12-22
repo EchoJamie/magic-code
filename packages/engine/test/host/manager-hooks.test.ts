@@ -1115,5 +1115,67 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
     })
     await ctx3.shutdown('hanging-waituntil-test')
     expect(timeline).toEqual(['finally', 'unconfirmed'])
+
+    // 4) 扩展 waitUntil 永久挂起且内置 lifecycle.shutdown() 抛错时，超时上报仍保留真实内置错误而非被通用文案掩盖
+    const diagEvents4: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = []
+    const logs4: string[] = []
+    const hooks4 = createEngineHooks()
+    const { ctx: ctx4 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks4,
+      onLifecycleShutdown: () => Promise.reject(new Error('REAL_LIFECYCLE_BOOM')),
+      onDiagnosticWrite: (level, event, fields) => diagEvents4.push({ level, event, fields }),
+      onLog: line => logs4.push(line),
+    })
+    installStopping(ctx4)
+    hooks4.register('onEngineStopping', {
+      id: 'masking-waituntil',
+      tier: 'extension',
+      run: ({ input }) => {
+        input.waitUntil?.(new Promise<void>(() => { /* 模拟永不返回的扩展后台任务 */ }))
+      },
+    })
+    await ctx4.shutdown('preserve-builtin-error-on-timeout')
+    const unconfirmed4 = diagEvents4.find(d => d.event === 'manager.shutdown.unconfirmed')
+    expect(unconfirmed4).toBeDefined()
+    expect(String(unconfirmed4?.fields?.['reason'])).toContain('REAL_LIFECYCLE_BOOM')
+    expect(String(unconfirmed4?.fields?.['reason'])).toContain('协作收尾尚未确认')
+    expect(logs4.some(l => l.includes('REAL_LIFECYCLE_BOOM') && l.includes('协作收尾尚未确认'))).toBe(true)
+
+    // 5) shutdown 途中 drainReclaims 意外抛错时，finally 仍先等 compactions.close() 收敛再关闭 store
+    const order5: string[] = []
+    const diagEvents5: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = []
+    const hooks5 = createEngineHooks()
+    const { ctx: ctx5 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks5,
+      onCompactionsClose: () => new Promise<void>(resolve => {
+        order5.push('compactions:start')
+        setTimeout(() => {
+          order5.push('compactions:done')
+          resolve()
+        }, 20)
+      }),
+      onDiagnosticWrite: (level, event, fields) => diagEvents5.push({ level, event, fields }),
+    })
+    const origClose5 = store.close.bind(store)
+    ;(ctx5.store as { close: () => void }).close = () => { order5.push('store:close') }
+    installStopping(ctx5)
+    ctx5.runStops = {
+      ...ctx5.runStops,
+      drainReclaims: async () => {
+        order5.push('drain:throw')
+        throw new Error('drain exploded')
+      },
+    }
+    await ctx5.shutdown('drain-throw-test')
+    expect(order5.indexOf('compactions:start')).toBeGreaterThanOrEqual(0)
+    expect(order5.indexOf('compactions:done')).toBeGreaterThan(order5.indexOf('drain:throw'))
+    expect(order5.indexOf('compactions:done')).toBeLessThan(order5.indexOf('store:close'))
+    const unconfirmed5 = diagEvents5.find(d => d.event === 'manager.shutdown.unconfirmed')
+    expect(String(unconfirmed5?.fields?.['reason'])).toContain('drain exploded')
+    ;(ctx5.store as { close: () => void }).close = origClose5
   }))
 })

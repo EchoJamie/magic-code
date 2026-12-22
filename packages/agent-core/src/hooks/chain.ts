@@ -69,10 +69,48 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return proto === Object.prototype || proto === null
 }
 
-/** 递归克隆并冻结普通对象与数组（带环引用保护），用于向扩展钩子提供只读快照。 */
+/** 递归克隆并冻结常见值（含环引用保护），避免扩展钩子通过引用篡改调用方状态。 */
 export function deepFreezeClone<T>(value: T, seen = new WeakMap<object, unknown>()): T {
   if (value === null || typeof value !== 'object') return value
   if (seen.has(value as object)) return seen.get(value as object) as T
+  if (value instanceof Date) {
+    return new Date(value.getTime()) as unknown as T
+  }
+  if (value instanceof RegExp) {
+    return new RegExp(value.source, value.flags) as unknown as T
+  }
+  if (value instanceof ArrayBuffer) {
+    return value.slice(0) as unknown as T
+  }
+  if (ArrayBuffer.isView(value)) {
+    const view = value as ArrayBufferView
+    const copyBytes = new Uint8Array(view.byteLength)
+    copyBytes.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength))
+    if (view instanceof DataView) {
+      return new DataView(copyBytes.buffer) as unknown as T
+    }
+    if (typeof Buffer !== 'undefined' && Buffer.isBuffer(view)) {
+      return Buffer.from(copyBytes.buffer) as unknown as T
+    }
+    const Ctor = view.constructor as new (buffer: ArrayBuffer) => ArrayBufferView
+    return new Ctor(copyBytes.buffer) as unknown as T
+  }
+  if (value instanceof Map) {
+    const copy = new Map<unknown, unknown>()
+    seen.set(value, copy)
+    for (const [k, v] of value.entries()) {
+      copy.set(deepFreezeClone(k, seen), deepFreezeClone(v, seen))
+    }
+    return copy as unknown as T
+  }
+  if (value instanceof Set) {
+    const copy = new Set<unknown>()
+    seen.set(value, copy)
+    for (const item of value.values()) {
+      copy.add(deepFreezeClone(item, seen))
+    }
+    return copy as unknown as T
+  }
   if (Array.isArray(value)) {
     const copy: unknown[] = []
     seen.set(value, copy)
@@ -557,14 +595,25 @@ export async function runHookChain<TInput, TResult>(
       const isExtension = entry.reg.tier === 'extension'
       const savedInput = ctx.input
       const savedResult = ctx.result
+      const savedTrace = ctx.trace
+      const savedNotes = ctx.notes
+      const savedStatus = ctx.status
+      const savedRejection = ctx.rejection
       runner.setActiveHook({ id: entry.reg.id, tier: entry.reg.tier })
       try {
         if (isExtension) {
-          const mutableCtx = ctx as { input: TInput; result: TResult }
+          const mutableCtx = ctx as {
+            input: TInput
+            result: TResult
+            trace: HookContext<TInput, TResult>['trace']
+            notes: string[]
+          }
           if (spec.sanitizeInputForExtension !== undefined) {
             mutableCtx.input = spec.sanitizeInputForExtension(savedInput)
           }
           mutableCtx.result = deepFreezeClone(savedResult)
+          mutableCtx.trace = deepFreezeClone(savedTrace) as HookContext<TInput, TResult>['trace']
+          mutableCtx.notes = deepFreezeClone(savedNotes) as string[]
         }
         raw = await entry.reg.run(ctx as HookContext<unknown, unknown>)
       } catch (error) {
@@ -572,9 +621,24 @@ export async function runHookChain<TInput, TResult>(
         caughtError = error
       } finally {
         if (isExtension) {
-          const mutableCtx = ctx as { input: TInput; result: TResult }
+          const mutableCtx = ctx as {
+            input: TInput
+            result: TResult
+            trace: HookContext<TInput, TResult>['trace']
+            notes: string[]
+            status: HookContext<TInput, TResult>['status']
+            rejection?: HookContext<TInput, TResult>['rejection']
+          }
           mutableCtx.input = savedInput
           mutableCtx.result = savedResult
+          mutableCtx.trace = savedTrace
+          mutableCtx.notes = savedNotes
+          mutableCtx.status = savedStatus
+          if (savedRejection === undefined) {
+            delete mutableCtx.rejection
+          } else {
+            mutableCtx.rejection = savedRejection
+          }
         }
         runner.setActiveHook(undefined)
         if (entry.reg.once === true) entry.unregister()
@@ -626,14 +690,25 @@ export function runHookChainSync<TInput, TResult>(
       const isExtension = entry.reg.tier === 'extension'
       const savedInput = ctx.input
       const savedResult = ctx.result
+      const savedTrace = ctx.trace
+      const savedNotes = ctx.notes
+      const savedStatus = ctx.status
+      const savedRejection = ctx.rejection
       runner.setActiveHook({ id: entry.reg.id, tier: entry.reg.tier })
       try {
         if (isExtension) {
-          const mutableCtx = ctx as { input: TInput; result: TResult }
+          const mutableCtx = ctx as {
+            input: TInput
+            result: TResult
+            trace: HookContext<TInput, TResult>['trace']
+            notes: string[]
+          }
           if (spec.sanitizeInputForExtension !== undefined) {
             mutableCtx.input = spec.sanitizeInputForExtension(savedInput)
           }
           mutableCtx.result = deepFreezeClone(savedResult)
+          mutableCtx.trace = deepFreezeClone(savedTrace) as HookContext<TInput, TResult>['trace']
+          mutableCtx.notes = deepFreezeClone(savedNotes) as string[]
         }
         raw = entry.reg.run(ctx as HookContext<unknown, unknown>)
       } catch (error) {
@@ -641,9 +716,24 @@ export function runHookChainSync<TInput, TResult>(
         caughtError = error
       } finally {
         if (isExtension) {
-          const mutableCtx = ctx as { input: TInput; result: TResult }
+          const mutableCtx = ctx as {
+            input: TInput
+            result: TResult
+            trace: HookContext<TInput, TResult>['trace']
+            notes: string[]
+            status: HookContext<TInput, TResult>['status']
+            rejection?: HookContext<TInput, TResult>['rejection']
+          }
           mutableCtx.input = savedInput
           mutableCtx.result = savedResult
+          mutableCtx.trace = savedTrace
+          mutableCtx.notes = savedNotes
+          mutableCtx.status = savedStatus
+          if (savedRejection === undefined) {
+            delete mutableCtx.rejection
+          } else {
+            mutableCtx.rejection = savedRejection
+          }
         }
         runner.setActiveHook(undefined)
         if (entry.reg.once === true) entry.unregister()

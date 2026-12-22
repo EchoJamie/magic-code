@@ -243,4 +243,75 @@ describe('assembly · 会话钩子诊断转发', () => {
     expect(await runOrder('concurrent-shutdown-first', -2000, 'builtin')).toEqual({ closeCount: 1, finishedBeforeReturn: true })
     expect(await runOrder('concurrent-close-first', -2000, 'builtin')).toEqual({ closeCount: 1, finishedBeforeReturn: true })
   })
+
+  test('assembly.shutdown() 必须等待在途轮次/工具排空完成后再触发 onSessionClose', async () => {
+    const timeline: string[] = []
+    let toolStarted!: () => void
+    const startedPromise = new Promise<void>((resolve) => { toolStarted = resolve })
+    let releaseTool!: () => void
+    const toolGate = new Promise<void>((resolve) => { releaseTool = resolve })
+    const stage = makeEngineStage()
+    const assembly = stage.assemble({
+      coding: {
+        codingSession: () => ({
+          tools: [
+            {
+              spec: {
+                name: 'slow_tool',
+                summary: 'slow',
+                parameters: { type: 'object', properties: {} },
+                danger: { level: 'light' },
+              },
+              prepare: (args) => args,
+              async run() {
+                timeline.push('tool:start')
+                toolStarted()
+                await toolGate
+                timeline.push('tool:end')
+                return { ok: true, output: 'done' }
+              },
+            },
+          ],
+          gate: { decide: async () => 'approve' as const },
+          toolExtension: {},
+          ownNoteCall: () => false,
+          promptSections: () => [],
+          formatRules: (baseText) => baseText,
+          tailBlocks: [],
+        }),
+      },
+      registerSessionHooks(hooks) {
+        hooks.register('onSessionClose', {
+          id: 'ext.order-check-close',
+          tier: 'extension',
+          order: 0,
+          run() {
+            timeline.push('session:close')
+          },
+        })
+      },
+      modelGateway: (stamper) =>
+        createFauxGateway({
+          stamper,
+          turns: [{ toolCalls: [{ name: 'slow_tool', args: {} }] }, { text: 'finished' }],
+        }),
+    })
+    const shell = attachShell(assembly.shell)
+    try {
+      const submitPromise = shell.submit('触发在途工具并关闭')
+      await startedPromise
+      const shutdownPromise = assembly.shutdown()
+      await Promise.resolve()
+      await Promise.resolve()
+      // 工具仍在运行时，onSessionClose 绝不能抢跑触发。
+      expect(timeline).toEqual(['tool:start'])
+      releaseTool()
+      await Promise.all([submitPromise, shutdownPromise])
+      expect(timeline).toEqual(['tool:start', 'tool:end', 'session:close'])
+    } finally {
+      shell.dispose()
+      assembly.close()
+      stage.dispose()
+    }
+  })
 })

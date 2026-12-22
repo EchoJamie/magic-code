@@ -61,7 +61,7 @@ export function defineTool<A extends Readonly<Record<string, unknown>>>(
     run: {
       value: (args: Readonly<Record<string, unknown>>, ctx: ToolRunContext) => definition.run(args as A, ctx),
       enumerable: true,
-      configurable: true,
+      configurable: false,
       writable: false,
     },
   }) as ToolDefinition

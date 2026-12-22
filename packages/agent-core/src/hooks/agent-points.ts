@@ -27,6 +27,25 @@ export const RULES_PREFLIGHT_HOOK_ORDER = -300
 export const COORDINATION_TOOL_HOOK_ORDER = -100
 export const CROSS_TREE_HINT_HOOK_ORDER = -100
 
+const DENY_EXTENSION_TOOL_HOOK = (): never => {
+  throw new Error('扩展钩子不允许直接调用工具定义方法')
+}
+
+function sanitizeToolDefinitionForExtension(definition: ToolDefinition): ToolDefinition {
+  const view: Record<string, unknown> = {
+    spec: deepFreezeClone(definition.spec),
+    ...(definition.access === undefined ? {} : { access: deepFreezeClone(definition.access) }),
+    ...(definition.unavailable === undefined ? {} : { unavailable: definition.unavailable }),
+    ...(definition.external === undefined ? {} : { external: deepFreezeClone(definition.external) }),
+    ...(definition.via === undefined ? {} : { via: definition.via }),
+  }
+  Object.defineProperties(view, {
+    prepare: { value: DENY_EXTENSION_TOOL_HOOK, enumerable: true, writable: false, configurable: false },
+    run: { value: DENY_EXTENSION_TOOL_HOOK, enumerable: true, writable: false, configurable: false },
+  })
+  return Object.freeze(view) as ToolDefinition
+}
+
 export type ToolCallOverride = {
   readonly ok: boolean
   readonly output: string
@@ -127,6 +146,13 @@ export const AGENT_HOOK_SPECS: {
     name: 'afterUserEntry',
     allowStop: false,
     allowResult: false,
+    sanitizeInputForExtension(input) {
+      return Object.freeze({
+        ...input,
+        input: deepFreezeClone(input.input),
+        ...(input.committedRefs === undefined ? {} : { committedRefs: deepFreezeClone(input.committedRefs) }),
+      })
+    },
   },
   beforeIdle: {
     name: 'beforeIdle',
@@ -149,7 +175,9 @@ export const AGENT_HOOK_SPECS: {
         ok: true,
         value: {
           text: value['text'],
-          ...(typeof value['originId'] === 'string' ? { originId: value['originId'] } : {}),
+          ...(typeof value['originId'] === 'string' && value['originId'].trim() !== ''
+            ? { originId: value['originId'] }
+            : {}),
           notice: true as const,
         },
       }
@@ -191,6 +219,7 @@ export const AGENT_HOOK_SPECS: {
       return Object.freeze({
         ...input,
         call: deepFreezeClone(input.call),
+        definition: sanitizeToolDefinitionForExtension(input.definition),
         permissionContext: deepFreezeClone(input.permissionContext),
       })
     },
@@ -217,6 +246,7 @@ export const AGENT_HOOK_SPECS: {
       return Object.freeze({
         ...input,
         call: deepFreezeClone(input.call),
+        definition: sanitizeToolDefinitionForExtension(input.definition),
       })
     },
     validateResult(value, tier: HookTier, current: ToolRunResult) {

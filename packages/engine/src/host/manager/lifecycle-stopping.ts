@@ -118,6 +118,7 @@ export function installStopping(ctx: ManagerContext): {
 
   async function shutdown(why: string): Promise<void> {
     const errors: string[] = []
+    let extensionResult: Promise<string | undefined> | undefined
     try {
       const owned = [...executors]
       for (const executor of owned) {
@@ -130,6 +131,8 @@ export function installStopping(ctx: ManagerContext): {
       const builtinTasks: Promise<void>[] = []
       const builtinErrors: string[] = []
       const extensionTasks: Promise<void>[] = []
+      let hookError: string | undefined
+      let traceFailures: string[] = []
       const registerBuiltinTask = (task: Promise<unknown>): void => {
         // 立刻挂载拒绝回调，防止其他钩子挂起或 strict 抛错期间触发未处理拒绝。
         builtinTasks.push(
@@ -150,9 +153,16 @@ export function installStopping(ctx: ManagerContext): {
       builtinTaskSinks.set(stopInput, registerBuiltinTask)
       const hookCtxPromise = hooks.run('onEngineStopping', { input: stopInput })
       let extensionTimer: ReturnType<typeof setTimeout> | undefined
+      const collectedFailures = (includeTimeout: boolean): string | undefined => {
+        const failures = [
+          ...(hookError === undefined ? [] : [hookError]),
+          ...builtinErrors,
+          ...traceFailures,
+          ...(includeTimeout ? ['协作收尾尚未确认'] : []),
+        ]
+        return failures.length === 0 ? undefined : failures.join('；')
+      }
       const stopCompletion = (async (): Promise<string | undefined> => {
-        let hookError: string | undefined
-        let traceFailures: string[] = []
         let hookCtx: HookContext<EngineHookPointMap['onEngineStopping']['input'], undefined> | undefined
         try {
           hookCtx = await hookCtxPromise
@@ -166,19 +176,15 @@ export function installStopping(ctx: ManagerContext): {
           // hookCtx 落定即运行清理，不阻塞在挂起的扩展 waitUntil 任务之后。
           if (hookCtx !== undefined) await hookCtx.runFinallies()
         }
-        // 即使 strict 模式下后续 builtin 同步抛错导致 hookCtxPromise reject，仍须等已启动的内置任务收敛。
-        await Promise.allSettled([...builtinTasks, ...extensionTasks])
-        const failures = [
-          ...(hookError === undefined ? [] : [hookError]),
-          ...builtinErrors,
-          ...traceFailures,
-        ]
-        return failures.length === 0 ? undefined : failures.join('；')
+        // 先收敛内置任务再等扩展任务，避免挂起的 waitUntil 在超时分支掩盖已发生的内置故障。
+        await Promise.allSettled(builtinTasks)
+        await Promise.allSettled(extensionTasks)
+        return collectedFailures(false)
       })()
-      const extensionResult = Promise.race([
+      extensionResult = Promise.race([
         stopCompletion,
         new Promise<string>((resolve) => {
-          extensionTimer = setTimeout(() => resolve('协作收尾尚未确认'), ctx.stopGraceMs + 2 * ctx.stopKillMs)
+          extensionTimer = setTimeout(() => resolve(collectedFailures(true)!), ctx.stopGraceMs + 2 * ctx.stopKillMs)
         }),
       ]).finally(() => {
         if (extensionTimer !== undefined) clearTimeout(extensionTimer)
@@ -196,11 +202,14 @@ export function installStopping(ctx: ManagerContext): {
         if (run.reclaimNote !== undefined) errors.push(run.reclaimNote)
         settleStop(run)
       }
-      const extensionError = await extensionResult
-      if (extensionError !== undefined) errors.push(extensionError)
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error))
     } finally {
+      // 无论 try 内是否提前抛错，都必须先等已启动的内置收尾任务收敛再关闭存储。
+      if (extensionResult !== undefined) {
+        const extensionError = await extensionResult
+        if (extensionError !== undefined) errors.push(extensionError)
+      }
       const capture = (error: unknown) => { errors.push(error instanceof Error ? error.message : String(error)) }
       await Promise.allSettled([...environments.values()].map(network => network.close()))
       await Promise.allSettled([...closingEnvironments])

@@ -26,6 +26,7 @@ import {
   type ToolDefinition,
   type ToolRunResult,
 } from '../../src/index.ts'
+import { deepFreezeClone } from '../../src/hooks/chain.ts'
 
 const SESSION = 'session-1' as SessionId
 const CALL_REF = 1 as RecordId
@@ -795,6 +796,21 @@ describe('Agent 9 个钩子点与字段校验', () => {
     const builtinIdleCtx = await builtinIdleHooks.run('beforeIdle', { input: { session: SESSION } })
     expect(builtinIdleCtx.result).toEqual({ text: 'goal continue', origin: 'goal', notice: true })
 
+    // 扩展返回的空白 originId 同样被剥离。
+    const blankOriginIdHooks = createAgentHooks({ strict: true })
+    blankOriginIdHooks.register('beforeIdle', {
+      id: 'ext-blank-origin-id',
+      tier: 'extension',
+      run: () => ({
+        action: 'stop',
+        status: 'handled',
+        result: { text: 'keep going', originId: '   ' } as unknown as UserInput,
+      }),
+    })
+    const blankOriginIdCtx = await blankOriginIdHooks.run('beforeIdle', { input: { session: SESSION } })
+    expect(blankOriginIdCtx.result).toEqual({ text: 'keep going', notice: true })
+    expect('originId' in (blankOriginIdCtx.result ?? {})).toBe(false)
+
     hooks.register('beforeModelCall', {
       id: 'ext-blocks-invalid',
       tier: 'extension',
@@ -1080,5 +1096,108 @@ describe('Agent 9 个钩子点与字段校验', () => {
       ['hook.extension.error', 'ext-mutate-result'],
       ['hook.extension.error', 'ext-mutate-array'],
     ])
+  })
+
+  it('extension 无法篡改权威 ctx.trace/notes/status/rejection（异步与同步链），deepFreezeClone 隔离内建可变对象', async () => {
+    const registry = createHookRegistry({ strict: false })
+    registry.register('tamper-guard', {
+      id: 'builtin-err',
+      tier: 'builtin',
+      order: 1,
+      run: () => 'bad-return' as never,
+    })
+    registry.register('tamper-guard', {
+      id: 'ext-tamper-trace',
+      tier: 'extension',
+      order: 2,
+      run: (ctx) => {
+        ctx.status = 'handled'
+        ctx.rejection = { reason: 'fake', by: 'builtin-err', tier: 'builtin' }
+        ctx.trace.length = 0
+        ctx.trace.push({ hookId: 'fake', tier: 'builtin', outcome: 'skipped-error', elapsedMs: 0 })
+        return { action: 'continue' }
+      },
+    })
+    registry.register('tamper-guard', {
+      id: 'ext-tamper-status',
+      tier: 'extension',
+      order: 3,
+      run: (ctx) => {
+        ctx.status = 'rejected'
+        ctx.rejection = { reason: 'forged', by: 'builtin-fake', tier: 'builtin' }
+        return { action: 'continue' }
+      },
+    })
+    // 非严格 builtin allowStop 钩子会直接 fail-closed；改用 non-stop 测 trace 保护，并另测 status/rejection 恢复。
+    const nonStopSpec: HookPointSpec<undefined, undefined> = {
+      name: 'tamper-guard',
+      allowStop: false,
+      allowResult: false,
+    }
+    const asyncCtx = await runHookChain(registry, nonStopSpec, { input: undefined })
+    expect(asyncCtx.status).toBe('completed')
+    expect(asyncCtx.rejection).toBeUndefined()
+    expect(asyncCtx.trace.map((t) => [t.hookId, t.tier, t.outcome])).toEqual([
+      ['builtin-err', 'builtin', 'skipped-invalid'],
+      ['ext-tamper-trace', 'extension', 'skipped-error'],
+      ['ext-tamper-status', 'extension', 'continue'],
+    ])
+
+    const syncRegistry = createHookRegistry({ strict: false })
+    syncRegistry.register('tamper-sync', {
+      id: 'builtin-note',
+      tier: 'builtin',
+      order: 1,
+      run: () => ({ action: 'continue', note: 'authoritative-note' }),
+    })
+    syncRegistry.register('tamper-sync', {
+      id: 'ext-sync-tamper',
+      tier: 'extension',
+      order: 2,
+      run: (ctx) => {
+        ctx.status = 'handled'
+        ctx.notes.push('forged-note')
+        return { action: 'continue' }
+      },
+    })
+    const syncCtx = runHookChainSync(
+      syncRegistry,
+      { name: 'tamper-sync', allowStop: false, allowResult: false },
+      { input: undefined },
+    )
+    expect(syncCtx.status).toBe('completed')
+    expect(syncCtx.notes).toEqual(['authoritative-note'])
+    expect(syncCtx.trace.map((t) => [t.hookId, t.outcome])).toEqual([
+      ['builtin-note', 'continue'],
+      ['ext-sync-tamper', 'skipped-error'],
+    ])
+
+    // 确认 deepFreezeClone 不与调用方的 Date / RegExp / Map / Set / ArrayBuffer / Uint8Array 共享可变内存。
+    const originalDate = new Date('2026-01-01T00:00:00.000Z')
+    const originalMap = new Map([['k', { nested: 1 }]])
+    const originalSet = new Set([{ item: 'a' }])
+    const originalBytes = new Uint8Array([1, 2, 3])
+    const originalBuf = new Uint8Array([9, 8]).buffer
+    const originalRegex = /abc/g
+    const cloned = deepFreezeClone({
+      d: originalDate,
+      m: originalMap,
+      s: originalSet,
+      u: originalBytes,
+      b: originalBuf,
+      r: originalRegex,
+    })
+    cloned.d.setUTCFullYear(2099)
+    cloned.m.set('k', { nested: 999 })
+    cloned.s.clear()
+    cloned.u[0] = 255
+    new Uint8Array(cloned.b)[0] = 77
+    cloned.r.lastIndex = 3
+    expect(originalDate.getUTCFullYear()).toBe(2026)
+    expect(originalMap.get('k')).toEqual({ nested: 1 })
+    expect(originalSet.size).toBe(1)
+    expect(Array.from(originalBytes)).toEqual([1, 2, 3])
+    expect(Array.from(new Uint8Array(originalBuf))).toEqual([9, 8])
+    expect(originalRegex.lastIndex).toBe(0)
   })
 })
