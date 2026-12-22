@@ -349,12 +349,19 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
         for (const action of actions) {
           const targetPath = action.type === 'prefs.set' ? prefsPath : g.configPath
           const before = readFileSync(targetPath, 'utf8')
-          await settings.apply(action, configStamp(targetPath))
+          const expectedNote = await settings.apply(action, configStamp(targetPath))
           const expected = JSON.parse(readFileSync(targetPath, 'utf8'))
           writeFileSync(targetPath, before)
           const result = await runNativeSettings({ ...g, action, stamp: configStamp(targetPath) }, env)
           expect(result.error).toBeUndefined()
           expect(result.saved).toBe(true)
+          if (action.type === 'mcp.save' || action.type === 'mcp.remove' || action.type === 'sources.set') {
+            expect(expectedNote).toContain('自动热加载')
+            expect(result.note).toBe(expectedNote)
+          } else if (action.type === 'workspace.set') {
+            expect(expectedNote).toContain('下次装配')
+            expect(result.note).toBe(expectedNote)
+          }
           expect(JSON.parse(readFileSync(targetPath, 'utf8'))).toEqual(expected)
           expect(result.snapshot?.configuration).toEqual((await settings.read()).configuration)
           expect(result.snapshot?.catalog).toEqual((await settings.read()).catalog)

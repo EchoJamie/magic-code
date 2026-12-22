@@ -34,7 +34,7 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 
 | 生效时机 | 覆盖配置项 | 说明 |
 | --- | --- | --- |
-| **实时热加载（无需重启 Engine）** | `mcp`、`providers`、`models`、`defaultTier`、`web`、`rules`（`sources` / `linkSources`）、`skills`（`sources`）、`preferences`（`preferences.json`）、`network`（`network.json`）、`debugMode` / `logLevel` | `mcp.servers` 按服务器增量连接/重连/释放（未变更条目不断开），变更在下一轮模型请求生效（不打断单次流式请求工具表）；`rules.sources` / `rules.linkSources` 与 `skills.sources` 在下一轮请求或 `/skills` 立即生效；空白窗口与活会话 `/mcp`、界面偏好和日志等级实时刷新 |
+| **实时热加载（无需重启 Engine）** | `mcp`、`providers`、`models`、`defaultTier`、`web`、`rules`（`sources` / `linkSources`）、`skills`（`sources`）、`preferences`（`preferences.json`）、`network`（`network.json`）、`debugMode` / `logLevel` | `mcp.servers` 按服务器增量连接/重连/释放（未变更条目不断开），变更在下一轮模型请求生效（不打断单次流式请求工具表）；`rules.sources` / `rules.linkSources` 与 `skills.sources` 在下一轮请求、`/skills` 与 `/` 补全立即生效；`models` 与 `defaultTier` 变更保留已运行会话/Agent 当前锁定的模型，对新会话、后续 `/model` 切档及 `cantrip` 辅助调用生效；`providers.<id>.modelOverrides` 在下一次模型请求生效；空白窗口与活会话 `/mcp`、界面偏好和日志等级实时刷新 |
 | **新会话 / 新派生 Worker 生效** | `workspaceRoots`、`agentRoles` | 不改写已运行会话已锚定的工作区根，也不篡改已运行 Worker 的角色提示词与工具边界；新开启的会话或新派生的 Worker 采用最新配置 |
 | **需要重启 Engine** | 切换 `<magicBase>` 数据目录、二进制升级 | 仅此两类变更需要重启 Engine，常规配置编辑无需重启 |
 

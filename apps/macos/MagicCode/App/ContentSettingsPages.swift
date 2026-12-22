@@ -63,7 +63,7 @@ struct McpSettingsPage: View {
             WebSettingsPage(model: model, snapshot: snapshot)
             SettingsCard(title: "MCP 工具服务器与运行状态") {
                 HStack {
-                    Text("配置与实时运行连接合并展示；新任务采用保存配置，在途工作保留既有连接。").font(.callout).foregroundStyle(.secondary)
+                    Text("配置与实时运行连接合并展示；保存后自动增量热加载，新增/变更服务在下一轮模型请求生效。").font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button("刷新运行态") { model.readRuntimeSettings() }.disabled(!model.isCurrent)
                     Button("添加服务器", systemImage: "plus") { pushRoute(.mcpServer("")) }
@@ -138,7 +138,7 @@ struct McpSettingsPage: View {
             }
             Button("取消", role: .cancel) { remove = nil }
         } message: {
-            Text("仅移除此服务器配置。正在进行的任务继续使用原来的工具，新任务不再接入此服务。")
+            Text("将移除此服务器配置并断开已有连接（释放自有本地子进程），未改动服务器保持连接。")
         }
     }
 }
@@ -152,7 +152,7 @@ struct McpEditor: View {
     var close: () -> Void
     @State private var fieldError: String?
     var body: some View {
-        SettingsDetailPage(title: name.isEmpty ? "添加工具服务" : "编辑工具服务", subtitle: name.isEmpty ? "配置新任务可使用的 MCP 工具服务" : "当前服务器：\(name)", icon: "shippingbox") {
+        SettingsDetailPage(title: name.isEmpty ? "添加工具服务" : "编辑工具服务", subtitle: name.isEmpty ? "配置可热加载接入的 MCP 工具服务" : "当前服务器：\(name)", icon: "shippingbox") {
             SettingsCard(title: "身份") {
                 SettingText(title: "服务器名称", value: draft.field("name")).disabled(!name.isEmpty)
                 Text("名称使用字母、数字、点、下划线或短横线，不能含双下划线。").font(.caption).foregroundStyle(.secondary)
@@ -183,7 +183,7 @@ struct McpEditor: View {
         } footer: {
             VStack(alignment: .leading, spacing: 8) {
                 if let fieldError { Text(fieldError).foregroundStyle(MagicStyle.danger).fixedSize(horizontal: false, vertical: true) }
-                DraftFooter(model: model, draft: draft, key: "mcp-\(name)", boundary: "新任务使用保存的配置；正在进行的任务继续使用原来的工具。", cancel: { drafts.discard("mcp-\(name)"); close() }, action: action)
+                DraftFooter(model: model, draft: draft, key: "mcp-\(name)", boundary: "保存后自动增量热加载（不打断单次进行中的流式请求），变更在下一轮模型请求生效。", cancel: { drafts.discard("mcp-\(name)"); close() }, action: action)
             }
         }
         .onChange(of: model.settingsSavedKey) { _, key in if key == "mcp-\(name)" { close() } }
@@ -316,7 +316,7 @@ struct MaterialSettingsPage: View {
                     }
                 }.id(source.rawValue)
             }
-            Text("这里管理补充来源；来源路径不授予执行权限。保存不重写已发送的上下文。").font(.caption).foregroundStyle(.secondary)
+            Text("这里管理补充来源；来源路径不授予执行权限。保存后自动热加载，下一轮请求或 /skills 生效，不重写已发送的上下文。").font(.caption).foregroundStyle(.secondary)
         }
     }
 
