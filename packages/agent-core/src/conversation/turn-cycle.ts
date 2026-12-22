@@ -369,7 +369,8 @@ export async function gateToolBatch(
       if (batchCtx.status === 'rejected') {
         batchHeldText = batchCtx.rejection?.reason ?? '本次调用批已被拦截，未执行。'
         batchScope =
-          (batchCtx.rejection?.meta as { readonly scope?: string } | undefined)?.scope === 'valid-only'
+          batchCtx.rejection?.tier === 'builtin' &&
+          (batchCtx.rejection.meta as { readonly scope?: string } | undefined)?.scope === 'valid-only'
             ? 'valid-only'
             : 'all'
       }

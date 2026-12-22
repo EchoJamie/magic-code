@@ -13,6 +13,7 @@ import type {
 import { pendingViews } from '@magic/protocol'
 import { createAgentHooks, type AgentHookRegistry } from '../hooks/agent-points.ts'
 import { resolveTurnOrigin } from '../hooks/chain.ts'
+import type { HookRejection } from '../hooks/types.ts'
 import { appendUserEntry } from './entries.ts'
 import type { LoopRuntime } from './loop-runtime.ts'
 import { entryLogOf } from './loop-runtime.ts'
@@ -64,8 +65,9 @@ function ensureInputHooks(runtime: LoopRuntime): AgentHookRegistry {
   return hooks
 }
 
-function rejectionKeepDraft(meta: unknown): boolean | undefined {
-  return (meta as { readonly keepDraft?: boolean } | undefined)?.keepDraft
+function rejectionKeepDraft(rejection: HookRejection | undefined): boolean | undefined {
+  if (rejection?.tier !== 'builtin') return undefined
+  return (rejection.meta as { readonly keepDraft?: boolean } | undefined)?.keepDraft
 }
 
 /**
@@ -104,7 +106,7 @@ export async function prepareInput(
     })
     try {
       if (inputCtx.status === 'rejected') {
-        refuse(runtime, input, inputCtx.rejection!.reason, rejectionKeepDraft(inputCtx.rejection?.meta))
+        refuse(runtime, input, inputCtx.rejection!.reason, rejectionKeepDraft(inputCtx.rejection))
         return undefined
       }
     } finally {

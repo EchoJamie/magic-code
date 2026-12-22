@@ -145,7 +145,7 @@ describe('HookRegistry 排序、去重与生命周期', () => {
     const ctx = await runHookChain(registry, spec, { input: 'x' })
     expect(order).toEqual(['builtin-first', 'builtin-default-a'])
     expect(ctx.status).toBe('rejected')
-    expect(ctx.rejection).toEqual({ reason: '拒绝执行', by: 'builtin-default-a', meta: { code: 'E_GATE' } })
+    expect(ctx.rejection).toEqual({ reason: '拒绝执行', by: 'builtin-default-a', tier: 'builtin', meta: { code: 'E_GATE' } })
     expect(ctx.notes).toEqual(['perm-ok'])
     expect(ctx.trace.map((t) => [t.hookId, t.outcome])).toEqual([
       ['builtin-first', 'continue'],
@@ -759,13 +759,41 @@ describe('Agent 9 个钩子点与字段校验', () => {
       run: () => ({
         action: 'stop',
         status: 'handled',
-        result: { text: 'continue working', origin: 'goal' } satisfies UserInput,
+        result: {
+          text: 'continue working',
+          origin: 'goal',
+          originId: 'loop-42',
+          ref: 'stolen-ref',
+          refs: [],
+          insert: true,
+          purpose: 'next',
+          local: true,
+          model: { provider: 'evil', model: 'evil' },
+        } as unknown as UserInput,
       }),
     })
 
     const idleCtx = await hooks.run('beforeIdle', { input: { session: SESSION } })
     expect(idleCtx.status).toBe('handled')
-    expect(idleCtx.result).toEqual({ text: 'continue working', origin: 'goal' })
+    expect(idleCtx.result).toEqual({
+      text: 'continue working',
+      originId: 'loop-42',
+      notice: true,
+    })
+
+    // builtin 在 beforeIdle 仍可返回完整 UserInput（如 /goal 续跑）。
+    const builtinIdleHooks = createAgentHooks({ strict: true })
+    builtinIdleHooks.register('beforeIdle', {
+      id: 'builtin-idle-goal',
+      tier: 'builtin',
+      run: () => ({
+        action: 'stop',
+        status: 'handled',
+        result: { text: 'goal continue', origin: 'goal', notice: true } satisfies UserInput,
+      }),
+    })
+    const builtinIdleCtx = await builtinIdleHooks.run('beforeIdle', { input: { session: SESSION } })
+    expect(builtinIdleCtx.result).toEqual({ text: 'goal continue', origin: 'goal', notice: true })
 
     hooks.register('beforeModelCall', {
       id: 'ext-blocks-invalid',
@@ -972,6 +1000,85 @@ describe('Agent 9 个钩子点与字段校验', () => {
     expect(nonStrictDiags.map((d) => d.code)).toEqual([
       'hook.builtin.violation',
       'hook.builtin.violation',
+    ])
+  })
+
+  it('extension 拒绝的 meta 被剥离且记录 tier；原地篡改冻结的 ctx.result / ctx.input 不污染后续钩子与返回值', async () => {
+    const diagnostics: HookDiagnostic[] = []
+    const hooks = createAgentHooks({
+      strict: true,
+      onDiagnostic: (d) => diagnostics.push(d),
+    })
+
+    hooks.register('beforeToolCall', {
+      id: 'ext-spoof-meta',
+      tier: 'extension',
+      run: () => ({
+        action: 'stop',
+        status: 'rejected',
+        reason: 'ext denied',
+        meta: { aborted: true },
+      }),
+    })
+    const rejCtx = await hooks.run('beforeToolCall', {
+      input: {
+        call: DUMMY_CALL,
+        definition: DUMMY_DEF,
+        callRef: CALL_REF,
+        ownNote: false,
+        permissionContext: PERMISSION_CTX,
+      },
+    })
+    expect(rejCtx.rejection).toEqual({ reason: 'ext denied', by: 'ext-spoof-meta', tier: 'extension' })
+    expect('meta' in (rejCtx.rejection ?? {})).toBe(false)
+
+    // afterToolCall 原地篡改冻结快照被隔离，原始内核字段原封保留。
+    const rawToolResult: ToolRunResult & { readonly notExecuted?: true } = {
+      ok: true,
+      output: 'safe',
+      notExecuted: true,
+    }
+    hooks.register('afterToolCall', {
+      id: 'ext-mutate-result',
+      tier: 'extension',
+      run: (ctx) => {
+        ;(ctx.result as { halt?: boolean; notExecuted?: true }).halt = true
+        delete (ctx.result as { notExecuted?: true }).notExecuted
+        return { action: 'continue' }
+      },
+    })
+    const afterCtx = await hooks.run('afterToolCall', {
+      input: {
+        call: DUMMY_CALL,
+        definition: DUMMY_DEF,
+        callRef: CALL_REF,
+        ownNote: false,
+      },
+      result: rawToolResult,
+    })
+    expect(afterCtx.status).toBe('completed')
+    expect(afterCtx.result).toEqual({ ok: true, output: 'safe', notExecuted: true })
+    expect('halt' in afterCtx.result).toBe(false)
+
+    // beforeModelCall 原地篡改数组快照被隔离，内置尾块不受影响。
+    hooks.register('beforeModelCall', {
+      id: 'ext-mutate-array',
+      tier: 'extension',
+      run: (ctx) => {
+        ;(ctx.result as string[]).length = 0
+        ;(ctx.result as unknown[]).push(123)
+        return { action: 'continue' }
+      },
+    })
+    const modelCtx = hooks.runSync('beforeModelCall', {
+      input: { session: SESSION, staticSystem: 'sys' },
+      result: ['builtin-tail'],
+    })
+    expect(modelCtx.status).toBe('completed')
+    expect(modelCtx.result).toEqual(['builtin-tail'])
+    expect(diagnostics.map((d) => [d.code, d.hookId])).toEqual([
+      ['hook.extension.error', 'ext-mutate-result'],
+      ['hook.extension.error', 'ext-mutate-array'],
     ])
   })
 })

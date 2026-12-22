@@ -20,6 +20,7 @@ export type HookTraceEntry = {
 export type HookRejection = {
   readonly reason: string
   readonly by: string
+  readonly tier: HookTier
   readonly meta?: unknown
 }
 
@@ -68,6 +69,7 @@ export type HookPointSpec<TInput = unknown, TResult = unknown> = {
   readonly allowStop: boolean
   readonly allowResult: boolean
   readonly requireResultOnHandled?: boolean
+  readonly sanitizeInputForExtension?: (input: TInput) => TInput
   readonly validateResult?: (
     value: unknown,
     tier: HookTier,

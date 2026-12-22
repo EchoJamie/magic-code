@@ -93,6 +93,8 @@ export type ConversationDeps = {
   readonly capacity?: () => import('./organize.ts').PreparationCapacity
   /** 会话级生命周期钩子注册表；缺省创建空注册表并挂载内置钩子。 */
   readonly hooks?: AgentHookRegistry | undefined
+  /** 会话关闭单次执行协调态（由装配层与会话服务共享，避免并发重复触发 onSessionClose）。 */
+  readonly closeState?: { dispatched: boolean; flight: Promise<void> | undefined } | undefined
   readonly collaboration?: CollaborationBoundary | undefined
   /** 会话——条目按会话读；信封的 `session` 由铸造器持（装配按会话实例构造，两处同源）。 */
   readonly session: SessionId
@@ -429,17 +431,17 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     consumeInserts,
   }
 
-  let closeDispatched = false
-  let closeFlight: Promise<void> | undefined
-  hooks.register('onSessionClose', {
-    id: 'agent.session-close-guard',
-    tier: 'builtin',
-    order: -1000,
-    once: true,
-    run() {
-      closeDispatched = true
-    },
-  })
+  const closeState = deps.closeState ?? { dispatched: false, flight: undefined }
+  const runCloseOnce = (): Promise<void> | undefined => {
+    if (closeState.dispatched) return closeState.flight
+    closeState.dispatched = true
+    if (!hooks.has('onSessionClose')) return undefined
+    closeState.flight = hooks.run('onSessionClose', {
+      sessionId: deps.session,
+      input: { session: deps.session },
+    }).then((closeCtx) => closeCtx.runFinallies())
+    return closeState.flight
+  }
 
   if (deps.acceptsImages !== undefined) {
     hooks.register('beforeInput', {
@@ -886,15 +888,9 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
       holdQueued()
       await flight
       await compactFlight
-      if (!closeDispatched && hooks.has('onSessionClose')) {
-        closeDispatched = true
-        closeFlight = hooks.run('onSessionClose', {
-          sessionId: deps.session,
-          input: { session: deps.session },
-        }).then((closeCtx) => closeCtx.runFinallies())
-      }
-      if (closeFlight !== undefined) {
-        await closeFlight
+      const closing = runCloseOnce()
+      if (closing !== undefined) {
+        await closing
       }
       if (failure !== undefined) throw failure
     },

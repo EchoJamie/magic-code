@@ -381,17 +381,11 @@ export function createAgentSession(input: {
     }
   }
 
+  const closeState: { dispatched: boolean; flight: Promise<void> | undefined } = {
+    dispatched: false,
+    flight: undefined,
+  }
   let sessionClosed = false
-  let closePromise: Promise<void> | undefined
-  hooks.register('onSessionClose', {
-    id: 'session.closed-flag',
-    tier: 'builtin',
-    order: -999,
-    once: true,
-    run() {
-      sessionClosed = true
-    },
-  })
 
   hooks.register('beforeInput', {
     id: 'session.no-model-refusal',
@@ -460,8 +454,6 @@ export function createAgentSession(input: {
       return { action: 'continue' }
     },
   })
-
-  input.registerSessionHooks?.(hooks, { session })
 
   const rawTools = createToolRuntime({
     hooks,
@@ -593,6 +585,7 @@ export function createAgentSession(input: {
   const sections = codingPlugin.promptSections()
   const service = createConversationSession({
     hooks,
+    closeState,
     collaboration: coordination?.boundary,
     session,
     notes,
@@ -623,6 +616,8 @@ export function createAgentSession(input: {
     ...(initialProfile.enableGoal && goal !== undefined ? { goal } : {}),
   })
   attachedService = service
+  // 在全部 coding.* / session.* / agent.* 内置钩子注册完毕后再开放外部会话钩子挂载。
+  input.registerSessionHooks?.(hooks, { session })
 
   const stopBackground = async (id: string): Promise<BackgroundStop> => {
     if (codingPlugin.stopBackground === undefined) {
@@ -632,14 +627,18 @@ export function createAgentSession(input: {
   }
 
   const runSessionClose = (): Promise<void> | undefined => {
-    if (sessionClosed) return closePromise
+    if (sessionClosed || closeState.dispatched) {
+      sessionClosed = true
+      return closeState.flight
+    }
     sessionClosed = true
+    closeState.dispatched = true
     if (!hooks.has('onSessionClose')) return undefined
-    closePromise = hooks.run('onSessionClose', {
+    closeState.flight = hooks.run('onSessionClose', {
       sessionId: session,
       input: { session },
     }).then((closeCtx) => closeCtx.runFinallies())
-    return closePromise
+    return closeState.flight
   }
 
   const opened: AgentSession = {

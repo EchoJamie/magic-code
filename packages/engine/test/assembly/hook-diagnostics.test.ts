@@ -66,10 +66,11 @@ describe('assembly · 会话钩子诊断转发', () => {
     }
   })
 
-  test('assemble({ registerSessionHooks }) 在内置钩子之后挂载扩展钩子，且 shutdown 仅触发一次 onSessionClose', async () => {
+  test('assemble({ registerSessionHooks }) 在全部内置钩子（含 agent.*）之后挂载扩展钩子，且 shutdown 仅触发一次 onSessionClose', async () => {
     const stage = makeEngineStage()
     let registeredSession: SessionId | undefined
     let beforeToolIds: string[] = []
+    let beforeIdleIds: string[] = []
     let closeCount = 0
     const assembly = stage.assemble({
       registerSessionHooks(hooks, { session }) {
@@ -81,6 +82,7 @@ describe('assembly · 会话钩子诊断转发', () => {
           run: () => ({ action: 'continue' }),
         })
         beforeToolIds = hooks.registry.list('beforeToolCall').map((reg) => reg.id)
+        beforeIdleIds = hooks.registry.list('beforeIdle').map((reg) => reg.id)
         hooks.register('onSessionClose', {
           id: 'ext.non-once-close',
           tier: 'extension',
@@ -98,6 +100,7 @@ describe('assembly · 会话钩子诊断转发', () => {
       expect(registeredSession).toBe(assembly.session)
       expect(beforeToolIds[0]).toBe('coding.permission-gate')
       expect(beforeToolIds.at(-1)).toBe('ext.after-gate')
+      expect(beforeIdleIds).toContain('agent.collaboration-wait')
       await assembly.shutdown()
       expect(closeCount).toBe(1)
     } finally {
@@ -107,8 +110,12 @@ describe('assembly · 会话钩子诊断转发', () => {
     }
   })
 
-  test('opened.close() 与 service.shutdown() 无论先后顺序，非 once 的 onSessionClose 钩子均仅执行一次', async () => {
-    async function runOrder(order: 'close-then-shutdown' | 'shutdown-then-close'): Promise<number> {
+  test('opened.close() 与 service.shutdown() 无论先后或并发（含 order -2000 异步 builtin），onSessionClose 仅执行一次且双方均等待落定', async () => {
+    async function runOrder(
+      order: 'close-then-shutdown' | 'shutdown-then-close' | 'concurrent-close-first' | 'concurrent-shutdown-first',
+      hookOrder: number,
+      tier: 'builtin' | 'extension',
+    ): Promise<{ closeCount: number; finishedBeforeReturn: boolean }> {
       const stage = makeEngineStage()
       const magic = magicAt(stage.root)
       const recordsStore = createRecordsStore({ dataDir: magic.base, workspace: [stage.workspace], busyTimeoutMs: 5_000 })
@@ -143,7 +150,10 @@ describe('assembly · 会话钩子诊断转发', () => {
       const workspace = stubCoding.workspace.create({ roots: [stage.workspace] })
       const controller = new AbortController()
       let closeCount = 0
-      const sessionId = `sess-${order}` as SessionId
+      let finished = false
+      let releaseClose!: () => void
+      const closeGate = new Promise<void>((resolve) => { releaseClose = resolve })
+      const sessionId = `sess-${order}-${hookOrder}` as SessionId
       const opened = createAgentSession({
         session: sessionId,
         magic,
@@ -171,11 +181,13 @@ describe('assembly · 会话钩子诊断转发', () => {
         goal: undefined,
         registerSessionHooks(hooks) {
           hooks.register('onSessionClose', {
-            id: 'ext.close-once-check',
-            tier: 'extension',
-            order: 0,
-            run() {
+            id: `ext.close-once-check-${hookOrder}`,
+            tier,
+            order: hookOrder,
+            async run() {
               closeCount += 1
+              if (order.startsWith('concurrent-')) await closeGate
+              finished = true
             },
           })
         },
@@ -191,18 +203,44 @@ describe('assembly · 会话钩子诊断转发', () => {
         if (order === 'close-then-shutdown') {
           await opened.close()
           await opened.service.shutdown()
-        } else {
+          return { closeCount, finishedBeforeReturn: finished }
+        }
+        if (order === 'shutdown-then-close') {
           await opened.service.shutdown()
           await opened.close()
+          return { closeCount, finishedBeforeReturn: finished }
         }
-        return closeCount
+        let secondReturnedEarly = false
+        if (order === 'concurrent-close-first') {
+          const p1 = Promise.resolve(opened.close())
+          const p2 = opened.service.shutdown().then(() => {
+            if (!finished) secondReturnedEarly = true
+          })
+          await Promise.resolve()
+          await Promise.resolve()
+          releaseClose()
+          await Promise.all([p1, p2])
+        } else {
+          const p1 = opened.service.shutdown()
+          await Promise.resolve()
+          await Promise.resolve()
+          const p2 = Promise.resolve(opened.close()).then(() => {
+            if (!finished) secondReturnedEarly = true
+          })
+          releaseClose()
+          await Promise.all([p1, p2])
+        }
+        return { closeCount, finishedBeforeReturn: finished && !secondReturnedEarly }
       } finally {
         recordsStore.close()
         stage.dispose()
       }
     }
 
-    expect(await runOrder('close-then-shutdown')).toBe(1)
-    expect(await runOrder('shutdown-then-close')).toBe(1)
+    expect(await runOrder('close-then-shutdown', 0, 'extension')).toEqual({ closeCount: 1, finishedBeforeReturn: true })
+    expect(await runOrder('shutdown-then-close', 0, 'extension')).toEqual({ closeCount: 1, finishedBeforeReturn: true })
+    expect(await runOrder('concurrent-close-first', 0, 'extension')).toEqual({ closeCount: 1, finishedBeforeReturn: true })
+    expect(await runOrder('concurrent-shutdown-first', -2000, 'builtin')).toEqual({ closeCount: 1, finishedBeforeReturn: true })
+    expect(await runOrder('concurrent-close-first', -2000, 'builtin')).toEqual({ closeCount: 1, finishedBeforeReturn: true })
   })
 })

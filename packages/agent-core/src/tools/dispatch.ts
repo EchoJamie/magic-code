@@ -108,6 +108,8 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
         ...(definition.via === undefined ? {} : { via: definition.via }),
       }
       onPrepared(asked, prepared)
+      // 在进入 beforeToolCall 链前冻结执行参数副本，防止钩子篡改已通过预校验与权限裁决的参数。
+      const execArgs = structuredClone(asked.args)
 
       const permCtx = contextOf()
       if (options.hooks?.has('beforeToolCall')) {
@@ -147,7 +149,7 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
 
       if (opts.signal?.aborted) return refused(OUTPUT_CANCELED_BEFORE_RUN)
       if (beforeCtx?.status === 'rejected') {
-        if (isAbortedRejection(beforeCtx.rejection?.meta)) {
+        if (beforeCtx.rejection?.tier === 'builtin' && isAbortedRejection(beforeCtx.rejection.meta)) {
           return refused(OUTPUT_CANCELED_BEFORE_RUN)
         }
         return {
@@ -166,7 +168,7 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
       let rawOutcome: ToolRunResult
       try {
         if (opts.signal?.aborted) return refused(OUTPUT_CANCELED_BEFORE_RUN)
-        rawOutcome = await definition.run(asked.args, {
+        rawOutcome = await definition.run(execArgs, {
           ...(opts.entry === undefined ? {} : { entry: opts.entry }),
           signal: opts.signal,
           onOutput,

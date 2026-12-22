@@ -8,7 +8,7 @@ import type {
   UserInput,
 } from '@magic/protocol'
 import type { ToolDefinition, ToolRunResult } from '../tools/registry.ts'
-import { createHookRegistry, isPlainObject, runHookChain, runHookChainSync } from './chain.ts'
+import { createHookRegistry, deepFreezeClone, isPlainObject, runHookChain, runHookChainSync } from './chain.ts'
 import type {
   HookContext,
   HookHandle,
@@ -117,6 +117,11 @@ export const AGENT_HOOK_SPECS: {
     name: 'beforeInput',
     allowStop: true,
     allowResult: false,
+    sanitizeInputForExtension(input) {
+      return Object.freeze({
+        input: input.input === undefined ? undefined : deepFreezeClone(input.input),
+      })
+    },
   },
   afterUserEntry: {
     name: 'afterUserEntry',
@@ -128,7 +133,7 @@ export const AGENT_HOOK_SPECS: {
     allowStop: true,
     allowResult: true,
     requireResultOnHandled: true,
-    validateResult(value) {
+    validateResult(value, tier) {
       if (value === undefined) return { ok: true, value: undefined }
       if (!isPlainObject(value) || typeof value['text'] !== 'string' || value['text'].trim() === '') {
         return {
@@ -136,7 +141,18 @@ export const AGENT_HOOK_SPECS: {
           reason: 'beforeIdle 的 result 必须是 undefined 或含非空 text 字符串的普通对象',
         }
       }
-      return { ok: true, value: value as UserInput }
+      if (tier === 'builtin') {
+        return { ok: true, value: value as UserInput }
+      }
+      // 扩展钩子只允许返回纯文本续跑通知，禁止伪造 origin 或 ref/refs/model 等控制字段。
+      return {
+        ok: true,
+        value: {
+          text: value['text'],
+          ...(typeof value['originId'] === 'string' ? { originId: value['originId'] } : {}),
+          notice: true as const,
+        },
+      }
     },
   },
   onSessionClose: {
@@ -159,12 +175,25 @@ export const AGENT_HOOK_SPECS: {
     name: 'beforeToolBatch',
     allowStop: true,
     allowResult: false,
+    sanitizeInputForExtension(input) {
+      return Object.freeze({
+        calls: deepFreezeClone(input.calls),
+        validCalls: deepFreezeClone(input.validCalls),
+      })
+    },
   },
   beforeToolCall: {
     name: 'beforeToolCall',
     allowStop: true,
     allowResult: true,
     requireResultOnHandled: true,
+    sanitizeInputForExtension(input) {
+      return Object.freeze({
+        ...input,
+        call: deepFreezeClone(input.call),
+        permissionContext: deepFreezeClone(input.permissionContext),
+      })
+    },
     validateResult(value) {
       if (
         !isPlainObject(value) ||
@@ -184,6 +213,12 @@ export const AGENT_HOOK_SPECS: {
     name: 'afterToolCall',
     allowStop: false,
     allowResult: true,
+    sanitizeInputForExtension(input) {
+      return Object.freeze({
+        ...input,
+        call: deepFreezeClone(input.call),
+      })
+    },
     validateResult(value, tier: HookTier, current: ToolRunResult) {
       if (
         !isPlainObject(value) ||

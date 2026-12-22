@@ -69,6 +69,29 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return proto === Object.prototype || proto === null
 }
 
+/** 递归克隆并冻结普通对象与数组（带环引用保护），用于向扩展钩子提供只读快照。 */
+export function deepFreezeClone<T>(value: T, seen = new WeakMap<object, unknown>()): T {
+  if (value === null || typeof value !== 'object') return value
+  if (seen.has(value as object)) return seen.get(value as object) as T
+  if (Array.isArray(value)) {
+    const copy: unknown[] = []
+    seen.set(value, copy)
+    for (let i = 0; i < value.length; i += 1) {
+      copy.push(deepFreezeClone(value[i], seen))
+    }
+    return Object.freeze(copy) as unknown as T
+  }
+  if (isPlainObject(value)) {
+    const copy: Record<string, unknown> = Object.getPrototypeOf(value) === null ? Object.create(null) : {}
+    seen.set(value, copy)
+    for (const key of Object.keys(value)) {
+      copy[key] = deepFreezeClone(value[key], seen)
+    }
+    return Object.freeze(copy) as T
+  }
+  return value
+}
+
 /**
  * 解析本轮执行来源：显式 origin 优先；无输入视为协作唤醒；后台变更或内核 notice 归为 background。
  */
@@ -272,6 +295,8 @@ function validateOutcome<TInput, TResult>(
     }
   }
 
+  // meta 仅对 builtin 钩子开放，避免 extension 伪造内核控制语义。
+  const hasMeta = tier === 'builtin' && raw['meta'] !== undefined
   return {
     ok: true,
     action: 'stop',
@@ -279,8 +304,8 @@ function validateOutcome<TInput, TResult>(
     reason: (raw['reason'] as string | undefined) ?? '',
     hasResult,
     result: nextResult,
-    hasMeta: raw['meta'] !== undefined,
-    meta: raw['meta'],
+    hasMeta,
+    meta: hasMeta ? raw['meta'] : undefined,
     note,
     unregister,
   }
@@ -407,8 +432,8 @@ function applyOutcome<TInput, TResult>(
     ctx.status = validated.status
     if (validated.status === 'rejected') {
       ctx.rejection = validated.hasMeta
-        ? { reason: validated.reason, by: entry.reg.id, meta: validated.meta }
-        : { reason: validated.reason, by: entry.reg.id }
+        ? { reason: validated.reason, by: entry.reg.id, tier: entry.reg.tier, meta: validated.meta }
+        : { reason: validated.reason, by: entry.reg.id, tier: entry.reg.tier }
     }
     ctx.trace.push({
       hookId: entry.reg.id,
@@ -475,7 +500,7 @@ function handleFailure<TInput, TResult>(
 
   if (spec.allowStop) {
     ctx.status = 'rejected'
-    ctx.rejection = { reason: FAIL_CLOSED_REASON, by: reg.id }
+    ctx.rejection = { reason: FAIL_CLOSED_REASON, by: reg.id, tier: reg.tier }
     ctx.trace.push({
       hookId: reg.id,
       tier: reg.tier,
@@ -529,13 +554,28 @@ export async function runHookChain<TInput, TResult>(
       let threw = false
       let caughtError: unknown
 
+      const isExtension = entry.reg.tier === 'extension'
+      const savedInput = ctx.input
+      const savedResult = ctx.result
       runner.setActiveHook({ id: entry.reg.id, tier: entry.reg.tier })
       try {
+        if (isExtension) {
+          const mutableCtx = ctx as { input: TInput; result: TResult }
+          if (spec.sanitizeInputForExtension !== undefined) {
+            mutableCtx.input = spec.sanitizeInputForExtension(savedInput)
+          }
+          mutableCtx.result = deepFreezeClone(savedResult)
+        }
         raw = await entry.reg.run(ctx as HookContext<unknown, unknown>)
       } catch (error) {
         threw = true
         caughtError = error
       } finally {
+        if (isExtension) {
+          const mutableCtx = ctx as { input: TInput; result: TResult }
+          mutableCtx.input = savedInput
+          mutableCtx.result = savedResult
+        }
         runner.setActiveHook(undefined)
         if (entry.reg.once === true) entry.unregister()
       }
@@ -583,13 +623,28 @@ export function runHookChainSync<TInput, TResult>(
       let threw = false
       let caughtError: unknown
 
+      const isExtension = entry.reg.tier === 'extension'
+      const savedInput = ctx.input
+      const savedResult = ctx.result
       runner.setActiveHook({ id: entry.reg.id, tier: entry.reg.tier })
       try {
+        if (isExtension) {
+          const mutableCtx = ctx as { input: TInput; result: TResult }
+          if (spec.sanitizeInputForExtension !== undefined) {
+            mutableCtx.input = spec.sanitizeInputForExtension(savedInput)
+          }
+          mutableCtx.result = deepFreezeClone(savedResult)
+        }
         raw = entry.reg.run(ctx as HookContext<unknown, unknown>)
       } catch (error) {
         threw = true
         caughtError = error
       } finally {
+        if (isExtension) {
+          const mutableCtx = ctx as { input: TInput; result: TResult }
+          mutableCtx.input = savedInput
+          mutableCtx.result = savedResult
+        }
         runner.setActiveHook(undefined)
         if (entry.reg.once === true) entry.unregister()
       }

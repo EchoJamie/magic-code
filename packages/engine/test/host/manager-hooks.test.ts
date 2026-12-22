@@ -1023,4 +1023,97 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
     expect(unconfirmed).toBeDefined()
     expect(String(unconfirmed?.fields?.['reason'])).toContain('协作收尾尚未确认')
   }))
+
+  test('onEngineStopping 重入隔离、strict 抛错后不遗弃已启动内置任务、扩展 waitUntil 挂起时不阻塞 onFinally', async () => withTempStore(async ({ dir, store }) => {
+    // 1) shutdown 期间重入调用 hooks.run('onEngineStopping') 不污染 shutdown 的 builtinTasks，且自身等待完成
+    let compactionsCalls = 0
+    let releaseReentrant!: () => void
+    const reentrantLatch = new Promise<void>(resolve => { releaseReentrant = resolve })
+    let reentrantPromise: Promise<unknown> | undefined
+    let reentrantDone = false
+    const hooks1 = createEngineHooks()
+    const { ctx: ctx1 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks1,
+      onCompactionsClose: () => {
+        compactionsCalls += 1
+        return compactionsCalls === 1 ? Promise.resolve() : reentrantLatch
+      },
+    })
+    installStopping(ctx1)
+    hooks1.register('onEngineStopping', {
+      id: 'reentrant-caller',
+      tier: 'extension',
+      run: ({ input }) => {
+        if (input.why === 'main-shutdown') {
+          reentrantPromise = hooks1.run('onEngineStopping', { input: { why: 'reentrant' } }).then(() => {
+            reentrantDone = true
+          })
+        }
+      },
+    })
+    await ctx1.shutdown('main-shutdown')
+    expect(compactionsCalls).toBe(2)
+    expect(reentrantDone).toBe(false)
+    releaseReentrant()
+    await reentrantPromise
+    expect(reentrantDone).toBe(true)
+
+    // 2) compactions.close() 已异步启动后，strict 模式下 lifecycle.shutdown() 同步抛错仍等待 compactions.close() 收敛后再关库
+    const order: string[] = []
+    const diagEvents2: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = []
+    const hooks2 = createEngineHooks({ strict: true })
+    const { ctx: ctx2 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks2,
+      onCompactionsClose: () => new Promise<void>(resolve => {
+        order.push('compactions:start')
+        setTimeout(() => {
+          order.push('compactions:done')
+          resolve()
+        }, 20)
+      }),
+      onLifecycleShutdown: () => {
+        order.push('lifecycle:sync-throw')
+        throw new Error('strict lifecycle boom')
+      },
+      onDiagnosticWrite: (level, event, fields) => diagEvents2.push({ level, event, fields }),
+    })
+    const origClose2 = store.close.bind(store)
+    ;(ctx2.store as { close: () => void }).close = () => { order.push('store:close') }
+    installStopping(ctx2)
+    await ctx2.shutdown('strict-sync-throw-after-start')
+    expect(order.indexOf('compactions:start')).toBeGreaterThanOrEqual(0)
+    expect(order.indexOf('compactions:done')).toBeGreaterThan(order.indexOf('lifecycle:sync-throw'))
+    expect(order.indexOf('compactions:done')).toBeLessThan(order.indexOf('store:close'))
+    const unconfirmed2 = diagEvents2.find(d => d.event === 'manager.shutdown.unconfirmed')
+    expect(unconfirmed2).toBeDefined()
+    expect(String(unconfirmed2?.fields?.['reason'])).toContain('strict lifecycle boom')
+    ;(ctx2.store as { close: () => void }).close = origClose2
+
+    // 3) 扩展 waitUntil 永久挂起时，hookCtx.runFinallies() 在 hooks.run 完成后立即执行，不等待超时
+    const timeline: string[] = []
+    const hooks3 = createEngineHooks()
+    const { ctx: ctx3 } = makeLifecycleCtx({
+      dir,
+      store,
+      hooks: hooks3,
+      onDiagnosticWrite: (_level, event) => {
+        if (event === 'manager.shutdown.unconfirmed') timeline.push('unconfirmed')
+      },
+    })
+    installStopping(ctx3)
+    hooks3.register('onEngineStopping', {
+      id: 'hanging-waituntil',
+      tier: 'extension',
+      run: (hookCtx) => {
+        hookCtx.onFinally(() => { timeline.push('finally') })
+        hookCtx.input.waitUntil?.(new Promise<void>(() => { /* 模拟永不返回的扩展后台任务 */ }))
+      },
+    })
+    await ctx3.shutdown('hanging-waituntil-test')
+    expect(timeline).toEqual(['finally', 'unconfirmed'])
+  }))
 })
