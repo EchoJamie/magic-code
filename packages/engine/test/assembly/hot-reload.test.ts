@@ -13,21 +13,36 @@ afterEach(() => {
 })
 
 function makeFakeHttpMcpFetch(
-  routes: Readonly<Record<string, { readonly tools: readonly string[]; readonly prefix?: string }>>,
+  routes: Readonly<Record<string, { readonly tools: readonly string[]; readonly prefix?: string; readonly status?: number }>>,
+  events?: { readonly url: string; readonly method: string; readonly rpcMethod?: string }[],
 ) {
   let nextSession = 1
   return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     const method = (init?.method ?? 'GET').toUpperCase()
     const route = routes[url]
-    if (route === undefined) return new Response('not found', { status: 404 })
-    if (method === 'DELETE') return new Response(null, { status: 204 })
-    if (method === 'GET') return new Response(null, { status: 405 })
+    if (route === undefined) {
+      events?.push({ url, method })
+      return new Response('not found', { status: 404 })
+    }
+    if (route.status !== undefined && route.status >= 400) {
+      events?.push({ url, method })
+      return new Response('failed', { status: route.status })
+    }
+    if (method === 'DELETE') {
+      events?.push({ url, method })
+      return new Response(null, { status: 204 })
+    }
+    if (method === 'GET') {
+      events?.push({ url, method })
+      return new Response(null, { status: 405 })
+    }
     const payload = JSON.parse(String(init?.body ?? '{}')) as {
       readonly id?: number | string
       readonly method: string
       readonly params?: { readonly name?: string; readonly arguments?: Record<string, unknown> }
     }
+    events?.push({ url, method, rpcMethod: payload.method })
     if (payload.method === 'initialize') {
       return new Response(
         JSON.stringify({
@@ -481,6 +496,229 @@ describe('Assembly 配置热加载（rules/skills 动态源与 MCP 增量同步�
       assembly.close()
       await readonlyWorker.shutdown()
       readonlyWorker.close()
+      store.close()
+    }
+  })
+
+  test('仅修改 rules.sources 或 skills.sources 时不触发 MCP 重连或 mcp.catalog 广播，且仅在 skills.sources 变更时推送 skills.catalog', async () => {
+    const root = tempDir('magic-hot-sources-only-')
+    scraps.push(root)
+    const magic = magicAt(root)
+    const workspace = join(root, 'ws')
+    const rulesDir = join(root, 'rules')
+    const skillsA = join(root, 'skills-a')
+    const skillsB = join(root, 'skills-b')
+    mkdirSync(magic.base, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+    mkdirSync(rulesDir, { recursive: true })
+    mkdirSync(join(skillsA, 'skill-a'), { recursive: true })
+    mkdirSync(join(skillsB, 'skill-b'), { recursive: true })
+
+    const ruleA = join(rulesDir, 'a.md')
+    const ruleB = join(rulesDir, 'b.md')
+    writeFileSync(ruleA, 'RULE_ONLY_A')
+    writeFileSync(ruleB, 'RULE_ONLY_B')
+    writeFileSync(join(skillsA, 'skill-a/SKILL.md'), '---\nname: skill-a\ndescription: A\n---\nbody A\n')
+    writeFileSync(join(skillsB, 'skill-b/SKILL.md'), '---\nname: skill-b\ndescription: B\n---\nbody B\n')
+
+    const rulesProvider: RulesProvider = {
+      create: (opts) => ({
+        load: async () => ({
+          documents: (opts.sources ?? []).map((file) => ({
+            kind: 'source' as const,
+            path: file,
+            name: file,
+            text: readFileSync(file, 'utf8'),
+            root: null,
+            scope: null,
+            paths: [],
+          })),
+          problems: [],
+          truncated: false,
+        }),
+      }),
+    }
+
+    const mcpEvents: { readonly url: string; readonly method: string; readonly rpcMethod?: string }[] = []
+    const fakeFetch = makeFakeHttpMcpFetch({ 'https://mcp.local/a': { tools: ['echo'] } }, mcpEvents)
+    const configPath = writeConfig(
+      magic.base,
+      validConfig({
+        dataDir: magic.base,
+        mcp: { servers: { alpha: { url: 'https://mcp.local/a' } } },
+        rules: { sources: [ruleA] },
+        skills: { sources: [skillsA] },
+      }),
+    )
+
+    const assembly = assemble({
+      cwd: workspace,
+      magic,
+      config: loadConfig({ path: configPath, magic }),
+      network: { env: {}, fetch: fakeFetch, close: async () => {} },
+      coding: { rulesProvider },
+      modelGateway: (stamper) => createFauxGateway({ stamper, turns: [{ text: 'ok' }] }),
+    })
+    await assembly.ready()
+    const shell = attachShell(assembly.shell)
+    try {
+      await shell.submit('首轮激活会话')
+      expect(mcpEvents.filter((e) => e.rpcMethod === 'initialize')).toHaveLength(1)
+      const mcpBefore = eventsOfKind(shell.events, 'mcp.catalog').length
+      const skillsBefore = eventsOfKind(shell.events, 'skills.catalog').length
+
+      // 仅修改 rules.sources：零 MCP 重连、零 mcp.catalog、零 skills.catalog
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: { servers: { alpha: { url: 'https://mcp.local/a' } } },
+          rules: { sources: [ruleB] },
+          skills: { sources: [skillsA] },
+        }),
+      )
+      await assembly.refreshSettings()
+      expect(mcpEvents.filter((e) => e.rpcMethod === 'initialize')).toHaveLength(1)
+      expect(mcpEvents.filter((e) => e.method === 'DELETE')).toHaveLength(0)
+      expect(eventsOfKind(shell.events, 'mcp.catalog')).toHaveLength(mcpBefore)
+      expect(eventsOfKind(shell.events, 'skills.catalog')).toHaveLength(skillsBefore)
+      expect((await assembly.readRules()).documents.map((d) => d.text)).toContain('RULE_ONLY_B')
+
+      // 仅修改 skills.sources：仍零 MCP 重连、零 mcp.catalog，主动推送最新 skills.catalog
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: { servers: { alpha: { url: 'https://mcp.local/a' } } },
+          rules: { sources: [ruleB] },
+          skills: { sources: [skillsB] },
+        }),
+      )
+      await assembly.refreshSettings()
+      expect(mcpEvents.filter((e) => e.rpcMethod === 'initialize')).toHaveLength(1)
+      expect(mcpEvents.filter((e) => e.method === 'DELETE')).toHaveLength(0)
+      expect(eventsOfKind(shell.events, 'mcp.catalog')).toHaveLength(mcpBefore)
+      const pushedSkills = eventsOfKind(shell.events, 'skills.catalog')
+      expect(pushedSkills).toHaveLength(skillsBefore + 1)
+      expect(pushedSkills.at(-1)?.data.skills.map((s) => s.name)).toContain('skill-b')
+      expect(pushedSkills.at(-1)?.data.skills.map((s) => s.name)).not.toContain('skill-a')
+    } finally {
+      shell.dispose()
+      await assembly.shutdown()
+      assembly.close()
+    }
+  })
+
+  test('已运行 Worker 角色 tools 引用 mcp__* 在对应服务器热移除或重连失败时不崩溃，恢复后重新暴露工具', async () => {
+    const root = tempDir('magic-hot-worker-mcp-role-')
+    scraps.push(root)
+    const magic = magicAt(root)
+    const workspace = join(root, 'ws')
+    mkdirSync(magic.base, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+
+    const fakeFetch = makeFakeHttpMcpFetch({
+      'https://mcp.local/a': { tools: ['echo'] },
+      'https://mcp.local/a-broken': { tools: [], status: 503 },
+    })
+    const configPath = writeConfig(
+      magic.base,
+      validConfig({
+        dataDir: magic.base,
+        mcp: { servers: { alpha: { url: 'https://mcp.local/a' } } },
+        agentRoles: {
+          ops: {
+            name: '运维',
+            instructions: '仅用白名单工具',
+            tools: ['mcp__alpha__echo'],
+          },
+        },
+      }),
+    )
+
+    const store = createRecordsStore({ dataDir: magic.base, workspace: [workspace] })
+    const collabId = 'collab-mcp-role'
+    const workerSession = 'worker-mcp-role'
+    store.createSession(collabId, 1)
+    store.createSession(workerSession, 2)
+    store.collaboration.ensureCoordinator({ collabId, sessionId: collabId, at: 1 })
+    store.collaboration.registerWorker({
+      collabId,
+      name: 'ops-1',
+      sessionId: workerSession,
+      role: 'ops',
+      at: 2,
+    })
+
+    const requests: ReturnType<typeof createFauxGateway>['requests'][] = []
+    const worker = assemble({
+      cwd: workspace,
+      magic,
+      records: store,
+      session: workerSession,
+      config: loadConfig({ path: configPath, magic }),
+      network: { env: {}, fetch: fakeFetch, close: async () => {} },
+      modelGateway: (stamper) => {
+        const gw = createFauxGateway({ stamper, turns: [{ text: 't1' }, { text: 't2' }, { text: 't3' }, { text: 't4' }] })
+        requests.push(gw.requests)
+        return gw
+      },
+    })
+    await worker.ready()
+    const shell = attachShell(worker.shell)
+    try {
+      await shell.submit('第一轮：alpha 可用')
+      expect(requests[0]?.[0]?.tools?.map((t) => t.name)).toContain('mcp__alpha__echo')
+
+      // 热移除 alpha：Worker 不应因 validateRoleTools 抛错，下一轮平滑摘除 mcp__alpha__echo
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: { servers: {} },
+          agentRoles: {
+            ops: { name: '运维', instructions: '仅用白名单工具', tools: ['mcp__alpha__echo'] },
+          },
+        }),
+      )
+      await worker.refreshSettings()
+      expect((await worker.readRules()).documents.length).toBeGreaterThan(0)
+      await shell.submit('第二轮：alpha 已移除')
+      expect(requests[0]?.[1]?.tools?.map((t) => t.name) ?? []).not.toContain('mcp__alpha__echo')
+
+      // 重连失败（unavailable）：Worker 依然平滑执行不崩溃
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: { servers: { alpha: { url: 'https://mcp.local/a-broken' } } },
+          agentRoles: {
+            ops: { name: '运维', instructions: '仅用白名单工具', tools: ['mcp__alpha__echo'] },
+          },
+        }),
+      )
+      await worker.refreshSettings()
+      await shell.submit('第三轮：alpha 不可用')
+      expect(requests[0]?.[2]?.tools?.map((t) => t.name) ?? []).not.toContain('mcp__alpha__echo')
+
+      // 恢复 alpha：下一轮重新暴露 mcp__alpha__echo
+      writeConfig(
+        magic.base,
+        validConfig({
+          dataDir: magic.base,
+          mcp: { servers: { alpha: { url: 'https://mcp.local/a' } } },
+          agentRoles: {
+            ops: { name: '运维', instructions: '仅用白名单工具', tools: ['mcp__alpha__echo'] },
+          },
+        }),
+      )
+      await worker.refreshSettings()
+      await shell.submit('第四轮：alpha 恢复')
+      expect(requests[0]?.[3]?.tools?.map((t) => t.name)).toContain('mcp__alpha__echo')
+    } finally {
+      shell.dispose()
+      await worker.shutdown()
+      worker.close()
       store.close()
     }
   })

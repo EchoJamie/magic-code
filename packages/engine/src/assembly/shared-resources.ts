@@ -210,7 +210,6 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
   const materials = coding.materials.create({
     workspace: discoveryWorkspace,
     home: magic.home,
-    ...(loaded.config.skills?.sources === undefined ? {} : { sources: loaded.config.skills.sources }),
   })
 
   const recordsStore = options.records?.forWorkspace(workspace.roots()) ?? createRecordsStore({

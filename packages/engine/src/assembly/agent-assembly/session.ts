@@ -1,16 +1,17 @@
-import type {
-  AgentModelConfig,
-  AgentRoleConfig,
-  BackgroundChange,
-  BackgroundStop,
-  BackgroundView,
-  CollaborationReply,
-  CollaborationRequest,
-  MagicHome,
-  ProjectRule,
-  SessionId,
-  Timestamp,
-  ToolCall,
+import {
+  parseMcpToolName,
+  type AgentModelConfig,
+  type AgentRoleConfig,
+  type BackgroundChange,
+  type BackgroundStop,
+  type BackgroundView,
+  type CollaborationReply,
+  type CollaborationRequest,
+  type MagicHome,
+  type ProjectRule,
+  type SessionId,
+  type Timestamp,
+  type ToolCall,
 } from '@magic/protocol'
 import {
   AGENT_TOOL_NAMES,
@@ -324,6 +325,9 @@ export function createAgentSession(input: {
       known.add(tool.spec.name)
     }
     for (const name of currentRole()?.tools ?? []) {
+      // 外部 MCP 工具随 config.json 热加载或重连可能暂不可用或被移除，不能让运行中的 Worker 崩溃；
+      // 名称合法的 mcp__* 条目在此放行，实际可见性仍由当前已发现的 tools.definitions() 与白名单交集决定。
+      if (parseMcpToolName(name) !== undefined) continue
       if (!known.has(name)) throw new Error(`角色引用未知或不可用工具「${name}」`)
     }
   }

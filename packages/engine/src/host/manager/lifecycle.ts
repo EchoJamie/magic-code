@@ -214,7 +214,6 @@ export function installLifecycle(ctx: ManagerContext): void {
         executor.run.workspace = message.workspace
         executor.run.everConnected = true
         executor.run.connected = true
-        ctx.markExecutorMcpVersion?.(executor)
         refresh(executor.run, now())
         ctx.saveRuns(true)
         ctx.pushRuns()
@@ -577,7 +576,7 @@ export function installLifecycle(ctx: ManagerContext): void {
     refresh(executor.run, at)
 
     executors.delete(executor)
-    ctx.refreshMcpProjection?.(false)
+    ctx.refreshMcpProjection?.(true)
 
     // **留一条「最近一次运行」**——列表上「当前/最近状态」那一格要它
     lastRuns.set(executor.run.session ?? executor.executionId, executor.run)

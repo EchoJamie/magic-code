@@ -192,8 +192,10 @@ export type ManagerContext = {
   refreshMcpProjection?: (broadcastToBlank?: boolean) => void
   /** 若磁盘 config.json 指纹领先于 watcher 去抖窗口，立即补读最新 mcp.servers。 */
   syncMcpCatalogFromDisk?: () => void
-  /** 标记新装配的执行者已读取的 MCP 配置代次，用于区分旧代陈旧状态。 */
-  markExecutorMcpVersion?: (executor: Executor) => void
+  /** 读取当前管理者侧 MCP 配置代次（在发车前捕获，防止启动途中配置升级被误标成新版）。 */
+  currentMcpVersion?: () => number
+  /** 标记执行者已读取或已同步的 MCP 配置代次，用于区分旧代陈旧状态。 */
+  markExecutorMcpVersion?: (executor: Executor, version?: number) => void
 
   // —— 工作环境与会话 ——
   environments: Map<string, import('../../state/work-environment.ts').WorkEnvironment>

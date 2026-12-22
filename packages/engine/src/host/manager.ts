@@ -17,6 +17,7 @@ import {
   type WorkOrigin,
 } from '@magic/protocol'
 import { configStamp, loadConfig, loadNetworkFile, loadPreferences, watchConfig, watchNetwork, watchPreferences } from '../state/index.ts'
+import { query as observe } from '../state/observation.ts'
 import { createRecordsStore, prepareRecordsDir } from '../data/index.ts'
 import { FALLBACK_WORKSPACE_ISOLATION } from '../coding-defaults.ts'
 import { resolveManagedModel } from '../state/agent-models.ts'
@@ -431,7 +432,9 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     rejected: [],
   }))
   const initialProbed: readonly McpProbeRow[] = initialMcpCatalog.map(row => ({ server: row.server, state: row.state, rejected: 0 }))
-  let lastMcpProjectionSignature = JSON.stringify(initialMcpCatalog)
+  let lastBroadcastMcpSignature = JSON.stringify(initialMcpCatalog)
+  let lastSkillsSourcesSignature = JSON.stringify(initialConfig.config.skills?.sources ?? [])
+  let configApplySeq = 0
 
   const state: ManagerState = {
     options,
@@ -992,28 +995,50 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     }))
     state.flags.mcpCatalog = nextCatalog
     state.flags.probed = nextProbed
+    if (!broadcastToBlank) return
     const signature = JSON.stringify(nextCatalog)
-    if (signature === lastMcpProjectionSignature) return
-    lastMcpProjectionSignature = signature
-    if (broadcastToBlank) {
-      const at = now()
-      for (const conn of clients.values()) {
-        if (conn.link.closed || ctx.gateway?.isRemoteTargeted(conn.id)) continue
-        if (conn.target === undefined || conn.target.run.session === null) {
-          conn.link.send({
-            t: 'ev',
-            gen: null,
-            event: {
-              id: 0,
-              turn: null,
-              at,
-              session: conn.selectedSession ?? '',
-              kind: 'mcp.catalog',
-              data: { servers: nextCatalog },
-            },
-          })
-        }
+    if (signature === lastBroadcastMcpSignature) return
+    lastBroadcastMcpSignature = signature
+    const at = now()
+    for (const conn of clients.values()) {
+      if (conn.link.closed || ctx.gateway?.isRemoteTargeted(conn.id)) continue
+      if (conn.target === undefined || conn.target.run.session === null) {
+        conn.link.send({
+          t: 'ev',
+          gen: null,
+          event: {
+            id: 0,
+            turn: null,
+            at,
+            session: conn.selectedSession ?? '',
+            kind: 'mcp.catalog',
+            data: { servers: nextCatalog },
+          },
+        })
       }
+    }
+  }
+
+  const broadcastBlankSkillsCatalog = (): void => {
+    for (const conn of clients.values()) {
+      if (conn.link.closed || ctx.gateway?.isRemoteTargeted(conn.id)) continue
+      if (conn.target !== undefined && conn.target.run.session !== null) continue
+      const session = conn.selectedSession
+      void observe({ type: 'skills.list' }, {
+        magic: options.magic,
+        cwd: conn.cwd,
+        ...(conn.explicitWorkspace === undefined ? {} : { explicitWorkspace: conn.explicitWorkspace }),
+        store,
+        session,
+        mcp: ctx.mcpCatalog,
+        now,
+        ...(conn.switch === undefined ? {} : { switch: conn.switch }),
+        ...(options.coding === undefined ? {} : { coding: options.coding }),
+      }).then((event) => {
+        if (event !== undefined && !conn.link.closed && conn.selectedSession === session) {
+          conn.link.send({ t: 'ev', gen: null, event })
+        }
+      }).catch(() => undefined)
     }
   }
 
@@ -1059,8 +1084,9 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   ctx.refreshMcpProjection = refreshMcpProjection
   ctx.syncMcpCatalogFromDisk = syncMcpCatalogFromDisk
-  ctx.markExecutorMcpVersion = (executor) => {
-    executorMcpVersion.set(executor, Math.max(executorMcpVersion.get(executor) ?? 0, mcpConfigVersion))
+  ctx.currentMcpVersion = () => mcpConfigVersion
+  ctx.markExecutorMcpVersion = (executor, version = mcpConfigVersion) => {
+    executorMcpVersion.set(executor, Math.max(executorMcpVersion.get(executor) ?? 0, version))
   }
 
   const recovering = collaboration.recover()
@@ -1462,28 +1488,45 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   ctx.gateway = createClusterGateway(ctx)
 
   ctx.closeConfigWatch = watchConfig(`${options.magic.base}/${CONFIG_FILE_NAME}`, () => loadConfig({ magic: options.magic }), async loaded => {
+    const applySeq = ++configApplySeq
     const diagnostics = diagnosticsOf(loaded.config)
     diagnosticLog.setLevel(diagnostics.logLevel)
     applyLoadedMcpConfig(loaded, true)
     const version = mcpConfigVersion
-    const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping)
-    await Promise.all(current.map(async executor => {
-      try {
-        await control.settings(executor, undefined, false, diagnostics)
-        await control.settings(executor)
-        executorMcpVersion.set(executor, Math.max(executorMcpVersion.get(executor) ?? 0, version))
-        refreshMcpProjection(true)
-      } catch (error) {
-        if (executor.exited || executor.run.stopping || executor.run.ended !== undefined) return
-        throw error
-      }
-    }))
-    refreshMcpProjection(true)
     ctx.configuration = {
       stamp: loaded.stamp ?? null,
       ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
     }
     ctx.native.changed()
+
+    const nextSkillsSourcesSignature = JSON.stringify(loaded.config.skills?.sources ?? [])
+    if (nextSkillsSourcesSignature !== lastSkillsSourcesSignature) {
+      lastSkillsSourcesSignature = nextSkillsSourcesSignature
+      broadcastBlankSkillsCatalog()
+    }
+
+    // 异步下发给各活执行者（不阻塞 watchConfig 读盘循环），使后续连续编辑能立刻发车
+    // 并触发 McpServers.sync() 对慢握手连接的提前中止；单执行者故障互相隔离。
+    const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping && executor.run.ended === undefined)
+    for (const executor of current) {
+      void control.settings(executor, undefined, false, diagnostics).catch(error => {
+        if (ctx.stopped || executor.exited || executor.run.stopping || executor.run.ended !== undefined) return
+        if (applySeq !== configApplySeq) return
+        diagnosticLog.write('warn', 'configuration.diagnostics.sync-failed', { ...identity, run: String(executor.gen) })
+        options.log?.(`执行者 #${executor.gen} 诊断配置同步失败：${String(error)}`)
+      })
+      void control.settings(executor).then(() => {
+        if (executor.exited || executor.run.ended !== undefined) return
+        executorMcpVersion.set(executor, Math.max(executorMcpVersion.get(executor) ?? 0, version))
+        refreshMcpProjection(true)
+        ctx.native.changed()
+      }, error => {
+        if (ctx.stopped || executor.exited || executor.run.stopping || executor.run.ended !== undefined) return
+        if (applySeq !== configApplySeq) return
+        diagnosticLog.write('warn', 'configuration.settings.sync-failed', { ...identity, run: String(executor.gen) })
+        options.log?.(`执行者 #${executor.gen} 配置热加载同步失败：${String(error)}`)
+      })
+    }
   }, error => {
     ctx.configuration = { ...ctx.configuration, error: String(error) }
     ctx.native.changed()

@@ -612,6 +612,7 @@ export function assemble(options: AssembleOptions): Assembly {
     }))
 
   let lastMcpSignature = JSON.stringify(mcpServers())
+  let lastSkillsSourcesSignature = JSON.stringify(loaded.config.skills?.sources ?? [])
 
   const mcpCatalogOf = (note?: string): EventDataOf['mcp.catalog'] => {
     const servers = mcpServers()
@@ -639,10 +640,18 @@ export function assemble(options: AssembleOptions): Assembly {
   const refreshSettings = async (): Promise<void> => {
     await modelDomain.refreshSettings()
     const latest = readLatestConfig()
+    const nextSkillsSourcesSignature = JSON.stringify(latest.config.skills?.sources ?? [])
+    const skillsSourcesChanged = nextSkillsSourcesSignature !== lastSkillsSourcesSignature
     syncSources(latest)
+    if (skillsSourcesChanged) {
+      lastSkillsSourcesSignature = nextSkillsSourcesSignature
+    }
     const nextMcp = savedAgent?.readonly === true ? {} : (latest.config.mcp?.servers ?? {})
     await mcp.sync(nextMcp)
     emitMcpCatalogIfChanged()
+    if (skillsSourcesChanged && chain !== undefined) {
+      sink.emit(chain.stamper.stamp('skills.catalog', await skillCatalogOf()))
+    }
   }
 
   const listMcp = async (note?: string): Promise<void> => {
