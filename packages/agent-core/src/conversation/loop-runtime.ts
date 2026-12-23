@@ -9,9 +9,11 @@ import type {
   Timestamp,
   TurnEndReason,
   TurnId,
+  TurnOrigin,
   UsedSkill,
   UserInput,
 } from '@magic/protocol'
+import type { AgentHookRegistry } from '../hooks/agent-points.ts'
 import type {
   EventSink,
   EventStamper,
@@ -24,9 +26,6 @@ import type { CollaborationBoundary } from './work-coordination.ts'
 import type { EntryLog } from './entries.ts'
 import type { RefDelivery } from './refs.ts'
 import type { RulesDelivery } from './rules.ts'
-// ⚠️ **只取类型**（`import type`）：入参那几件的形态住在 `./service.ts`（构造入参的落点），
-// 而本文件是它的一个**视图**——真值那条线是 `service.ts → agent-loop.ts`，这一条不回头。
-import type { SubmitRefusal } from './service.ts'
 import type { SkillsDelivery } from './skills.ts'
 
 /**
@@ -120,26 +119,12 @@ export type LoopRuntime = {
    * 不给这一位（旧装配、用例）＝恒 `undefined`（行为与加它之前一字不动）。
    */
   readonly acceptsImages?: (() => boolean | undefined) | undefined
-  /**
-   * **这一条交代此刻发得出去吗**——发不出去就回一句**给人看的话**
-   * （`undefined` ＝发得出去）。
-   *
-   * 与 `acceptsImages` 同一个姿势、同一条理由：本域不认识供应商，而「此刻有没有可走的
-   * 模型」只有装配答得上来（注册表在它那一层）。
-   *
-   * 用途只有一个：**一条连接都没接**（或接了但没选走哪个）时，在落账之前把整条交代拦下来。
-   * 「不跑」照 `rejected` 那三层办（不落 `user` 条目 · 不进模型请求 · 原稿还回输入区）——
-   * 但比那三层多一层：**那一轮压根不开**，屏上因此不会先闪一下「工作中」再报错。
-   * 「装作在跑」比不报更坏（工单原话）。
-   *
-   * ⚠️ **拦在取材料之前**（本函数第一件）：发都发不出去，去读那几份文件只是白读；
-   * 而且用户此刻要修的是**更靠前的那一件**（先接供应商），不是某处引用。
-   *
-   * 不给这一位（旧装配、用例）＝恒 `undefined`（行为与加它之前一字不动）。
-   */
-  readonly submitRefusal?: (() => SubmitRefusal | undefined) | undefined
-  /** 动态运行态尾块提供者（例如 coding 场景的后台命令 / 工作树实时视图）——每请求现取一次。 */
-  readonly tailBlocks?: readonly (() => string | undefined | Promise<string | undefined>)[] | undefined
+  /** 会话级生命周期钩子注册表；直接调用 agentLoop 时可缺省。 */
+  readonly hooks?: AgentHookRegistry | undefined
+  /** 当前轮执行来源，在 agentLoop 启动时解析并随用户插队升级。 */
+  origin?: TurnOrigin | undefined
+  /** 当前轮执行来源实例标识（如定时任务 id / 外部触发 id）。 */
+  originId?: string | undefined
 }
 
 /** 一轮的收场。`reason` 进 `turn.end`；`continues` ＝本轮请求了工具且都处置完——**须再开一轮**。 */

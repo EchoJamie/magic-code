@@ -70,9 +70,16 @@ export type InputRef = InputRefPlace &
  * @src/login.ts」里的前后文字指向哪件事，靠的就是那个次序。故 `refs` 是一份**有序**表，
  * 而正文一个字都不剥（`/review` 留在原处，不再被抽成一个独立参数）。
  */
+/**
+ * 一轮执行的触发来源——供 Hook 与运行时区分用户直接输入与系统/协作投递。
+ */
+export type TurnOrigin = 'user' | 'goal' | 'loop' | 'background' | 'collaboration'
+
 export type UserInput = {
   readonly purpose?: InputPurpose
   readonly local?: true
+  readonly origin?: TurnOrigin
+  readonly originId?: string
   /**
    * **打断插入式提交**（option+回车）——模型运行中，这条话在**下一个请求边界**
    * （工具结果之后、下一请求之前）并入会话；已派发的工具照常跑完，不拦截。

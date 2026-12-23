@@ -808,10 +808,11 @@ describe('三协议真装配 exec 与同会话协议切换循环', () => {
       await handle.submit('B_FIRST')
 
       const from = handle.events.length
-      const resumed = handle.until((e) => e.kind === 'turn.end' && e.session === a)
+      const resumed = handle.until((e) => e.kind === 'agent.state' && e.data.state === 'waiting' && e.session === a)
       writeFileSync(releasePath, 'ready')
       await resumed
       const modelEvents = handle.events.slice(from).filter((e) => e.kind.startsWith('model.'))
+      expect(handle.events.slice(from).some((e) => e.kind === 'turn.end' && e.session === a)).toBe(true)
       expect(handle.events.slice(from).some((e) => e.kind === 'exec.background.done' && e.session === a)).toBe(true)
       expect(JSON.stringify(requests.at(-1)?.body)).toContain('〔后台命令跑完了〕')
       expect([...new Set(modelEvents.map((e) => e.session))]).toEqual([a])

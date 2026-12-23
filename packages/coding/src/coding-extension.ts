@@ -2,11 +2,17 @@ import { createHash } from 'node:crypto'
 import { accessSync, constants, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { GitContext, ToolCall } from '@magic/protocol'
-import type {
-  CodingSessionPlugin,
-  EngineCodingExtension,
-  ProcessLedger,
-  WorkspaceIsolation,
+import {
+  CROSS_TREE_HINT_HOOK_ORDER,
+  MECHANISM_WAIT_HOOK_ORDER,
+  OUTPUT_CANCELED_BEFORE_RUN,
+  OUTPUT_REJECTED,
+  PERMISSION_GATE_HOOK_ORDER,
+  type AgentHookRegistry,
+  type CodingSessionPlugin,
+  type EngineCodingExtension,
+  type ProcessLedger,
+  type WorkspaceIsolation,
 } from '@magic/agent-core'
 import { createBackgroundSession } from './background-session.ts'
 import { isNoteToolName, ownNoteCall as createOwnNoteCall } from './note-sandbox.ts'
@@ -56,6 +62,41 @@ function commandOnPath(name: string, env: Readonly<Record<string, string>> | und
     }
   }
   return false
+}
+
+const ABORTED = Symbol('aborted')
+
+function combineSignals(
+  a: AbortSignal | undefined,
+  b: AbortSignal | undefined,
+): AbortSignal | undefined {
+  if (a === undefined) return b
+  if (b === undefined) return a
+  return AbortSignal.any([a, b])
+}
+
+async function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T | typeof ABORTED> {
+  if (signal === undefined) return promise
+  if (signal.aborted) return ABORTED
+
+  return new Promise<T | typeof ABORTED>((resolve, reject) => {
+    const onAbort = (): void => resolve(ABORTED)
+    signal.addEventListener('abort', onAbort, { once: true })
+
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
 }
 
 function refLabelOf(git: GitContext): string {
@@ -211,7 +252,6 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
         ...(backgroundPort === undefined ? {} : { background: backgroundPort }),
         ...(input.sudo === undefined ? {} : { sudoAuth: input.sudo }),
         trashAvailable,
-        crossTreeHint,
       })
 
       const worktreeTools =
@@ -261,6 +301,93 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
               cancelBackgroundWait: () => bgSession.cancelWait(),
               stopBackground: (id) => bgSession.stop(id),
             }),
+        registerHooks(hooks: AgentHookRegistry) {
+          hooks.register('beforeToolCall', {
+            id: 'coding.permission-gate',
+            tier: 'builtin',
+            order: PERMISSION_GATE_HOOK_ORDER,
+            async run(ctx) {
+              const signal = combineSignals(extOptions.signal, ctx.signal)
+              const isAborted = (): boolean => signal?.aborted === true
+              if (isAborted()) {
+                return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN, meta: { aborted: true } }
+              }
+              const decision = await raceAbort(
+                gate.decide(ctx.input.call, ctx.input.permissionContext, ctx.input.callRef, signal),
+                signal,
+              )
+              if (decision === ABORTED || isAborted()) {
+                return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN, meta: { aborted: true } }
+              }
+              if (decision === 'reject') {
+                return {
+                  action: 'stop',
+                  status: 'rejected',
+                  reason: toolExtension.formatRefusal?.(ctx.input.call, ctx.input.permissionContext) ?? OUTPUT_REJECTED,
+                }
+              }
+              return { action: 'continue' }
+            },
+          })
+
+          hooks.register('afterToolCall', {
+            id: 'coding.cross-tree-hint',
+            tier: 'builtin',
+            order: CROSS_TREE_HINT_HOOK_ORDER,
+            run(ctx) {
+              if (!ctx.result.ok) return { action: 'continue' }
+              const { call, ownNote, targetPath } = ctx.input
+              let hint: string | undefined
+              if ((call.name === 'write' || call.name === 'edit') && !ownNote && targetPath !== undefined) {
+                hint = crossTreeHint({ tool: call.name, targetPath })
+              } else if (call.name === 'exec') {
+                const execCwd = sandbox.sessionCwd?.()
+                hint = crossTreeHint(execCwd === undefined ? { tool: 'exec' } : { tool: 'exec', execCwd })
+              }
+              if (hint === undefined || hint === '') return { action: 'continue' }
+              const output = ctx.result.output === ''
+                ? hint
+                : `${ctx.result.output}${ctx.result.output.endsWith('\n') ? '' : '\n'}${hint}`
+              return { action: 'continue', result: { ...ctx.result, output } }
+            },
+          })
+
+          hooks.register('beforeModelCall', {
+            id: 'coding.tail-blocks',
+            tier: 'builtin',
+            order: -100,
+            run(ctx) {
+              const extra: string[] = []
+              for (const render of tailBlocks) {
+                const block = render()
+                if (block !== undefined && block !== '') extra.push(block)
+              }
+              if (extra.length === 0) return { action: 'continue' }
+              return { action: 'continue', result: [...ctx.result, ...extra] }
+            },
+          })
+
+          hooks.register('beforeIdle', {
+            id: 'coding.background-wait',
+            tier: 'builtin',
+            order: MECHANISM_WAIT_HOOK_ORDER,
+            run() {
+              if (bgSession !== undefined && bgSession.port.running().length > 0) {
+                return { action: 'stop', status: 'rejected', reason: 'background-wait' }
+              }
+              return { action: 'continue' }
+            },
+          })
+
+          hooks.register('onSessionClose', {
+            id: 'coding.session-close',
+            tier: 'builtin',
+            once: true,
+            run() {
+              closed = true
+            },
+          })
+        },
         close() {
           closed = true
         },

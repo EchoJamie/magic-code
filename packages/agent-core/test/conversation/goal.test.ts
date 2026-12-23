@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { GoalObject, GoalVerdict, KernelEvent, SessionId } from '@magic/protocol'
-import type { GoalStore, ModelGateway, ModelRequest, ModelResult } from '@magic/agent-core'
+import { MECHANISM_WAIT_HOOK_ORDER, createAgentHooks, type GoalStore, type ModelGateway, type ModelRequest, type ModelResult } from '@magic/agent-core'
 import { createGoalGate, TRAJECTORY_AFTER } from '../../src/conversation/goal.ts'
 import { createConversationSession } from '../../src/conversation/service.ts'
 import { makeStage, waitUntilIdle } from './support/harness.ts'
@@ -239,6 +239,17 @@ describe('ConversationSession：/goal 机制性等待让出豁免', () => {
         ],
       },
     } as never
+    const hooks = createAgentHooks()
+    hooks.register('beforeIdle', {
+      id: 'test.background-wait',
+      tier: 'builtin',
+      order: MECHANISM_WAIT_HOOK_ORDER,
+      run() {
+        return bgRunning.length > 0
+          ? { action: 'stop', status: 'rejected', reason: 'background-wait' }
+          : { action: 'continue' }
+      },
+    })
     const session = createConversationSession({
       session: 'test-session',
       prompt: stage.promptVars,
@@ -249,7 +260,7 @@ describe('ConversationSession：/goal 机制性等待让出豁免', () => {
       sink: stage.sink,
       stamper: stage.stamper,
       goal: store,
-      hasMechanismWait: () => bgRunning.length > 0,
+      hooks,
     })
     session.setGoal({ action: 'set', text: '完成长程任务' })
 

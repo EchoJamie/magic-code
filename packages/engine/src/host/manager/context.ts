@@ -31,6 +31,7 @@ import type { DiagnosticLog } from '../diagnostic-log.ts'
 import type { Executor } from '../executor-control.ts'
 import type { ExecutorLauncher } from '../launch.ts'
 import type { ManagerRecord } from '../run-store.ts'
+import type { EngineHookRegistry } from './hooks.ts'
 
 type Connections = ReturnType<typeof import('../connections.ts').createClientConnections>
 type Sessions = ReturnType<typeof import('../session-management.ts').createSessionManagement>
@@ -95,6 +96,8 @@ export type ManagerOptions = {
   readonly clusterTimings?: import('../cluster.ts').ClusterServiceTimings | undefined
   /** 可选注入编码域扩展（`@magic/coding` 的 `createCodingExtension()` 等）。 */
   readonly coding?: CodingOrInjection | undefined
+  /** 在管理者子模块装配完成、`onEngineReady` 触发前注册宿主或扩展钩子。 */
+  readonly registerHooks?: ((hooks: EngineHookRegistry) => void) | undefined
 }
 
 /**
@@ -104,6 +107,8 @@ export type ManagerOptions = {
  */
 export type Manager = {
   readonly identity: ServiceIdentity
+  /** Engine 管理者侧统一生命周期与事件钩子注册表。 */
+  readonly hooks: EngineHookRegistry
   ready(): Promise<void>
 
   readonly record: ManagerRecord
@@ -168,6 +173,8 @@ export type ManagerContext = {
   keepAliveMs: number
   /** 保活巡检（keep-alive.ts 装）——probe 每 5 秒调一次。 */
   keepAliveSweep: () => void
+  /** Engine 管理者侧统一生命周期与事件钩子注册表。 */
+  hooks: EngineHookRegistry
 
   // —— 连接、执行者与运行事实 ——
   connections: Connections

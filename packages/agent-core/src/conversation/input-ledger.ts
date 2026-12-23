@@ -54,13 +54,8 @@ export function acceptInput(bundle: QueueBundle, input: UserInput, shared: boole
       : { ref: durable.ref, ok: true, stage: row.state === 'included' ? 'included' : 'accepted', ...(row.input.refs === undefined ? {} : { refs: row.input.refs }) }))
     sink.emit(stamper.stamp('input.pending', { inputs: pendingViews(deps.records.inputs.list()) }))
     if (existing !== undefined && existing.state !== 'pending' && existing.state !== 'executing') { done(); return }
-    // ⚠️ **executing 也放行**（出队消费流）：那是本执行者刚出队的行——准入与 dequeue
-    // 在信号点完成（见 assembly 的 `consumeLedgerInputs`），消费动作（inputs.consume 与
-    // 落条目原子）在落账时发生。单活执行者前提下，executing 行只属于这一代。
-    deps.onInput?.(row.input)
-    // **三条队列**（一期）：运行中且显式插入（option+回车）→ 插入队列（下一请求边界并入）；
-    // 运行中的协作补充（shared）→ 补充队列（模型/工具边界消费）；其余一律**按序排队**——
-    // 当前工作收束后 FIFO 处理（队列按序式是缺省行为）。
+    // 执行中行仅属于本执行者这一代，放行并在落账时原子消费。
+    // 三条队列：运行中且显式插入 → 插入队列；运行中协作补充 → 补充队列；其余按序排队。
     if (state.running && shared === true) bundle.supplements.push({ input: row.input, shared, done })
     else if (state.running && row.input.insert === true) bundle.inserts.push({ input: row.input, shared, done })
     else bundle.pending.push({ input: row.input, shared, done })

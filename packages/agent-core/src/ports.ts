@@ -63,6 +63,7 @@ import type {
   ToolResult,
   ToolSpec,
   TurnId,
+  TurnOrigin,
   TurnStatus,
   UserInput,
   WebSearchOutcome,
@@ -196,6 +197,8 @@ export interface ToolRuntime {
     call: ToolCall,
     opts: {
       readonly entry?: import('@magic/protocol').EntryReference
+      readonly origin?: TurnOrigin
+      readonly originId?: string
       readonly signal?: AbortSignal
       readonly onOutput?: (delta: OutputDelta) => void
     },

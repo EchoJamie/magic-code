@@ -15,6 +15,13 @@ import {
 } from '@magic/protocol'
 import {
   AGENT_TOOL_NAMES,
+  BUSINESS_ALLOWED_HOOK_ORDER,
+  COORDINATION_TOOL_HOOK_ORDER,
+  MECHANISM_WAIT_HOOK_ORDER,
+  OUTPUT_CANCELED_BEFORE_RUN,
+  OUTPUT_REJECTED,
+  PERMISSION_GATE_HOOK_ORDER,
+  createAgentHooks,
   createConversationSession,
   createPageDistiller,
   createPlanReader,
@@ -25,12 +32,14 @@ import {
   defineSkillTool,
   defineWebFetchTool,
   defineWebSearchTool,
+  type AgentHookRegistry,
   type ContextPolicy,
   type ConversationSession,
   type EngineCodingExtension,
   type EventSink,
   type EventStamper,
   type GoalStore,
+  type HookDiagnostic,
   type Materials,
   type ModelGateway,
   type ModelRegistry,
@@ -108,6 +117,10 @@ export function createAgentSession(input: {
   readonly setTitle: ((session: SessionId, title: string, at: Timestamp) => void) | undefined
   readonly goal: GoalStore | undefined
   readonly onBackgroundChanged?: ((view: BackgroundView) => void) | undefined
+  readonly onHookDiagnostic?: ((diagnostic: HookDiagnostic) => void) | undefined
+  readonly registerSessionHooks?:
+    | ((hooks: AgentHookRegistry, context: { readonly session: SessionId }) => void)
+    | undefined
   readonly model: {
     readonly create: (selection: AgentModelConfig | undefined, stamper: EventStamper) => ModelRegistry | undefined
     readonly cantrip: (stamper: EventStamper) => ReturnType<typeof bindModelChoice>
@@ -194,7 +207,7 @@ export function createAgentSession(input: {
   let coordination: ReturnType<typeof createCollaborationBoundary> | undefined
 
   const deliverBackground = (finish: BackgroundChange, ref: string): boolean => {
-    const item = { ref, text: backgroundNoticeText(finish), notice: true as const, background: finish }
+    const item = { ref, text: backgroundNoticeText(finish), notice: true as const, background: finish, origin: 'background' as const }
     if (signal.aborted || coordination?.boundary.admit() !== undefined || attachedService === undefined) {
       records.inputs.accept(item, now())
       records.inputs.hold(ref, '执行范围已停止；后台终态仅记录')
@@ -283,21 +296,167 @@ export function createAgentSession(input: {
     return businessToolVisible(call.name, def)
   }
 
-  const rawTools = createToolRuntime({
-    beginExecution: (call) => {
-      signal.throwIfAborted()
-      if (!businessAllowed(call) || (!initialProfile.canInvokeExternal && call.external !== undefined)) {
-        throw new Error(`当前执行者没有开放工具 ${call.name}`)
+  const hooks = createAgentHooks({
+    onDiagnostic(diagnostic) {
+      input.onHookDiagnostic?.(diagnostic)
+      if (diagnostic.level !== 'error') return
+      const target = `${diagnostic.point}:${diagnostic.hookId}`.replace(/[^a-zA-Z0-9:._-]/g, '_').slice(0, 64)
+      sink.emit(stamper.stamp('error', {
+        message: `钩子异常 [${diagnostic.code}] ${target} (${diagnostic.tier})`,
+      }))
+    },
+  })
+
+  if (codingPlugin.registerHooks !== undefined) {
+    codingPlugin.registerHooks(hooks)
+  } else {
+    // 兼容未实现 registerHooks 的自定义 CodingSessionPlugin 测试桩，保持权限、尾块、后台等待与收尾语义。
+    hooks.register('beforeToolCall', {
+      id: 'coding.permission-gate',
+      tier: 'builtin',
+      order: PERMISSION_GATE_HOOK_ORDER,
+      async run(ctx) {
+        const combined = combineSignals(signal, ctx.signal)
+        const isAborted = (): boolean => combined?.aborted === true
+        if (isAborted()) {
+          return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN, meta: { aborted: true } }
+        }
+        const decision = await raceAbort(
+          codingPlugin.gate.decide(ctx.input.call, ctx.input.permissionContext, ctx.input.callRef, combined),
+          combined,
+        )
+        if (decision === ABORTED || isAborted()) {
+          return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN, meta: { aborted: true } }
+        }
+        if (decision === 'reject') {
+          return {
+            action: 'stop',
+            status: 'rejected',
+            reason: codingPlugin.toolExtension.formatRefusal?.(ctx.input.call, ctx.input.permissionContext) ?? OUTPUT_REJECTED,
+          }
+        }
+        return { action: 'continue' }
+      },
+    })
+    if (codingPlugin.tailBlocks.length > 0) {
+      hooks.register('beforeModelCall', {
+        id: 'coding.tail-blocks',
+        tier: 'builtin',
+        order: -100,
+        run(ctx) {
+          const extra: string[] = []
+          for (const render of codingPlugin.tailBlocks) {
+            const block = render()
+            if (block !== undefined && block !== '') extra.push(block)
+          }
+          if (extra.length === 0) return { action: 'continue' }
+          return { action: 'continue', result: [...ctx.result, ...extra] }
+        },
+      })
+    }
+    if (codingPlugin.hasBackgroundWait !== undefined) {
+      const hasBackgroundWait = codingPlugin.hasBackgroundWait
+      hooks.register('beforeIdle', {
+        id: 'coding.background-wait',
+        tier: 'builtin',
+        order: MECHANISM_WAIT_HOOK_ORDER,
+        run() {
+          return hasBackgroundWait()
+            ? { action: 'stop', status: 'rejected', reason: 'background-wait' }
+            : { action: 'continue' }
+        },
+      })
+    }
+    if (codingPlugin.close !== undefined) {
+      const closePlugin = codingPlugin.close
+      hooks.register('onSessionClose', {
+        id: 'coding.session-close',
+        tier: 'builtin',
+        once: true,
+        run() {
+          const res = closePlugin()
+          if (res !== undefined) return res.then(() => undefined)
+        },
+      })
+    }
+  }
+
+  const closeState: { dispatched: boolean; flight: Promise<void> | undefined } = {
+    dispatched: false,
+    flight: undefined,
+  }
+  let sessionClosed = false
+
+  hooks.register('beforeInput', {
+    id: 'session.no-model-refusal',
+    tier: 'builtin',
+    order: -500,
+    run() {
+      const reason = noModelRefusal({
+        connections: model.connections(),
+        hasModel: opened.models === undefined || opened.models.current() !== undefined,
+      })
+      return reason === undefined
+        ? { action: 'continue' }
+        : { action: 'stop', status: 'rejected', reason, meta: { keepDraft: false } }
+    },
+  })
+
+  hooks.register('afterUserEntry', {
+    id: 'session.clear-background-wait',
+    tier: 'builtin',
+    order: -100,
+    run() {
+      codingPlugin.cancelBackgroundWait?.()
+      if (latestBackgroundView.waiting.length > 0) {
+        latestBackgroundView = { ...latestBackgroundView, waiting: [] }
+        sink.emit(stamper.stamp('background.state', latestBackgroundView))
       }
-      return coordination?.begin(call) ?? (() => undefined)
     },
-    gate: {
-      ...codingPlugin.gate,
-      decide: (call, ctx, ref, callSignal) =>
-        businessAllowed(call) && (initialProfile.canInvokeExternal || call.external === undefined)
-          ? codingPlugin.gate.decide(call, ctx, ref, callSignal === undefined ? signal : AbortSignal.any([signal, callSignal]))
-          : Promise.resolve('reject'),
+  })
+
+  hooks.register('beforeToolCall', {
+    id: 'session.business-allowed',
+    tier: 'builtin',
+    order: BUSINESS_ALLOWED_HOOK_ORDER,
+    run(ctx) {
+      if (signal.aborted || ctx.signal?.aborted === true) {
+        return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN, meta: { aborted: true } }
+      }
+      const allowed =
+        (ctx.input.ownNote || businessAllowed(ctx.input.call)) &&
+        (initialProfile.canInvokeExternal || ctx.input.call.external === undefined)
+      if (!allowed) {
+        return { action: 'stop', status: 'rejected', reason: `当前执行者没有开放工具 ${ctx.input.call.name}` }
+      }
+      return { action: 'continue' }
     },
+  })
+
+  hooks.register('beforeToolCall', {
+    id: 'session.coordination-begin',
+    tier: 'builtin',
+    order: COORDINATION_TOOL_HOOK_ORDER,
+    run(ctx) {
+      if (signal.aborted || ctx.signal?.aborted === true) {
+        return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN, meta: { aborted: true } }
+      }
+      let finish: (() => void) | undefined
+      try {
+        finish = coordination?.begin(ctx.input.call)
+      } catch (error) {
+        const reason = (error instanceof Error ? error.message : String(error)) || OUTPUT_REJECTED
+        return { action: 'stop', status: 'rejected', reason }
+      }
+      if (finish !== undefined) {
+        ctx.onFinally(() => finish?.())
+      }
+      return { action: 'continue' }
+    },
+  })
+
+  const rawTools = createToolRuntime({
+    hooks,
     sink,
     stamper,
     blobs: records.blobs,
@@ -425,13 +584,8 @@ export function createAgentSession(input: {
 
   const sections = codingPlugin.promptSections()
   const service = createConversationSession({
-    onInput: () => {
-      codingPlugin.cancelBackgroundWait?.()
-      if (latestBackgroundView.waiting.length > 0) {
-        latestBackgroundView = { ...latestBackgroundView, waiting: [] }
-        sink.emit(stamper.stamp('background.state', latestBackgroundView))
-      }
-    },
+    hooks,
+    closeState,
     collaboration: coordination?.boundary,
     session,
     notes,
@@ -447,8 +601,6 @@ export function createAgentSession(input: {
     prompt: promptVarsOf(workspace, prompt, now),
     ...(sections.length === 0 ? {} : { promptSections: codingPlugin.promptSections }),
     formatRules: codingPlugin.formatRules,
-    ...(codingPlugin.tailBlocks.length === 0 ? {} : { tailBlocks: codingPlugin.tailBlocks }),
-    ...(codingPlugin.hasBackgroundWait === undefined ? {} : { hasMechanismWait: codingPlugin.hasBackgroundWait }),
     gateway,
     tools,
     records,
@@ -459,24 +611,34 @@ export function createAgentSession(input: {
     skills,
     materials,
     context,
-    submitRefusal: () => {
-      const reason = noModelRefusal({
-        connections: model.connections(),
-        hasModel: opened.models === undefined || opened.models.current() !== undefined,
-      })
-      return reason === undefined ? undefined : { reason, keepDraft: false }
-    },
     acceptsImages: currentAcceptsImages,
     ...(input.setTitle === undefined ? {} : { setTitle: input.setTitle }),
     ...(initialProfile.enableGoal && goal !== undefined ? { goal } : {}),
   })
   attachedService = service
+  // 在全部 coding.* / session.* / agent.* 内置钩子注册完毕后再开放外部会话钩子挂载。
+  input.registerSessionHooks?.(hooks, { session })
 
   const stopBackground = async (id: string): Promise<BackgroundStop> => {
     if (codingPlugin.stopBackground === undefined) {
       return { ok: false, reason: '当前运行环境未启用后台命令控制' }
     }
     return codingPlugin.stopBackground(id)
+  }
+
+  const runSessionClose = (): Promise<void> | undefined => {
+    if (sessionClosed || closeState.dispatched) {
+      sessionClosed = true
+      return closeState.flight
+    }
+    sessionClosed = true
+    closeState.dispatched = true
+    if (!hooks.has('onSessionClose')) return undefined
+    closeState.flight = hooks.run('onSessionClose', {
+      sessionId: session,
+      input: { session },
+    }).then((closeCtx) => closeCtx.runFinallies())
+    return closeState.flight
   }
 
   const opened: AgentSession = {
@@ -492,9 +654,44 @@ export function createAgentSession(input: {
     backgroundView: () => latestBackgroundView,
     stopBackground,
     setActiveRoot: (root) => codingPlugin.setActiveRoot?.(root),
-    close: () => codingPlugin.close?.(),
+    close: runSessionClose,
   }
   return opened
+}
+
+const ABORTED = Symbol('aborted')
+
+function combineSignals(
+  a: AbortSignal | undefined,
+  b: AbortSignal | undefined,
+): AbortSignal | undefined {
+  if (a === undefined) return b
+  if (b === undefined) return a
+  return AbortSignal.any([a, b])
+}
+
+async function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T | typeof ABORTED> {
+  if (signal === undefined) return promise
+  if (signal.aborted) return ABORTED
+
+  return new Promise<T | typeof ABORTED>((resolve, reject) => {
+    const onAbort = (): void => resolve(ABORTED)
+    signal.addEventListener('abort', onAbort, { once: true })
+
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
 }
 
 function localDate(at: Timestamp): string {

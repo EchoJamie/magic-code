@@ -29,9 +29,11 @@ import {
   materializeInputImages,
   reapOwned,
   selectModel,
+  type AgentHookRegistry,
   type ContextPolicy,
   type EventStamper,
   type FetchLike,
+  type HookDiagnostic,
   type ModelGateway,
   type ModelInfoService,
   type ModelRegistry,
@@ -102,6 +104,10 @@ export type AssembleOptions = {
 
   readonly worktreeArbitrator?: WorktreeArbitrator | undefined
   readonly activeWorktreeRoot?: string | undefined
+  readonly onHookDiagnostic?: ((diagnostic: HookDiagnostic) => void) | undefined
+  readonly registerSessionHooks?:
+    | ((hooks: AgentHookRegistry, context: { readonly session: SessionId }) => void)
+    | undefined
 }
 
 export type McpServerView = {
@@ -493,6 +499,8 @@ export function assemble(options: AssembleOptions): Assembly {
       onBackgroundChanged: (view) => {
         backgroundViews.set(session, view)
       },
+      ...(options.onHookDiagnostic === undefined ? {} : { onHookDiagnostic: options.onHookDiagnostic }),
+      ...(options.registerSessionHooks === undefined ? {} : { registerSessionHooks: options.registerSessionHooks }),
       setTitle: options.aiTitle === true
         ? (targetSession, title, at) => {
             recordsStore.setSessionTitle(targetSession, title, at)
@@ -911,8 +919,7 @@ export function assemble(options: AssembleOptions): Assembly {
       const results = await Promise.allSettled([
         reap(),
         hub.shutdown(),
-        ...Array.from(chains.values(), value => value.service.shutdown()),
-        ...Array.from(chains.values(), value => value.close()),
+        ...Array.from(chains.values(), value => value.service.shutdown().finally(() => value.close())),
         mcp.shutdown(),
       ])
       if (options.network === undefined) await network.close()

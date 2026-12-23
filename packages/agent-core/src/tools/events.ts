@@ -56,6 +56,13 @@ export function toolResultEvent(
   ok: boolean,
   output: Content,
   cwd?: string,
+  notExecuted?: true,
 ): KernelEvent {
-  return stamper.stamp('tool.result', { call, ok, output, ...(cwd === undefined ? {} : { cwd }) })
+  return stamper.stamp('tool.result', {
+    call,
+    ok,
+    output,
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(notExecuted === true ? { notExecuted: true as const } : {}),
+  })
 }

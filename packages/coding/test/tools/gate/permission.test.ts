@@ -4,6 +4,7 @@ import type { KernelEvent, PermissionContext, ToolCall } from '@magic/protocol'
 import type { EventSink, EventStamper } from '@magic/agent-core'
 import type { WorkspaceService } from '@magic/coding'
 import { makeFauxRecords, makeFauxSandbox, makeFauxSink, makeTestStamper } from '../../support/faux/index.ts'
+import { makeGateHooks } from '../helpers.ts'
 import { createToolRuntime, defineAgentTools, defineMcpTools, definePlanTools, defineSkillTool, defineWebFetchTool, defineWebSearchTool } from '@magic/agent-core'
 import {
   analyze,
@@ -248,17 +249,18 @@ describe('工具规格与真实闸门一致性', () => {
       },
     }
     const gate = createPermissionGate({ sink, stamper, now: () => 10 })
-    const runtime = createToolRuntime({
+    const extension = createCodingToolExtension({
+      sandbox: makeFauxSandbox({ sessionCwd: '/work/proj' }),
+      workspace,
       gate,
+      trashAvailable: true,
+    })
+    const runtime = createToolRuntime({
+      hooks: makeGateHooks(gate, extension),
       sink,
       stamper,
       blobs: records.blobs,
-      extension: createCodingToolExtension({
-        sandbox: makeFauxSandbox({ sessionCwd: '/work/proj' }),
-        workspace,
-        gate,
-        trashAvailable: true,
-      }),
+      extension,
       tools: [
         ...defineToolsetV1(),
         defineWebFetchTool({ web: webRef }),
@@ -319,17 +321,18 @@ describe('工具规格与真实闸门一致性', () => {
       },
     }
     const gate = createPermissionGate({ sink, stamper, now: () => 10 })
-    const runtime = createToolRuntime({
+    const extension = createCodingToolExtension({
+      sandbox,
+      workspace,
       gate,
+      trashAvailable: true,
+    })
+    const runtime = createToolRuntime({
+      hooks: makeGateHooks(gate, extension),
       sink,
       stamper,
       blobs: records.blobs,
-      extension: createCodingToolExtension({
-        sandbox,
-        workspace,
-        gate,
-        trashAvailable: true,
-      }),
+      extension,
       tools: [
         ...defineToolsetV1(),
         defineWebFetchTool({ web: webRef, distiller: () => ({ distill: async () => ({ ok: true as const, answer: 'ans', model: 'm' }) }) }),

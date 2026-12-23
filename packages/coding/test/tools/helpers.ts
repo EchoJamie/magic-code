@@ -1,10 +1,17 @@
 import { resolve } from 'node:path'
 import type { OutputDelta, RefusalKind, SudoPlan } from '@magic/protocol'
 import {
+  OUTPUT_CANCELED_BEFORE_RUN,
+  OUTPUT_REJECTED,
+  PERMISSION_GATE_HOOK_ORDER,
+  createAgentHooks,
   createToolRuntime,
+  type AgentHookRegistry,
   type BlobStore,
+  type PermissionGate,
   type ToolDefinition,
   type ToolRuntime,
+  type ToolRuntimeExtension,
 } from '@magic/agent-core'
 import {
   createCodingToolExtension,
@@ -54,6 +61,61 @@ export type ToolDeps = {
   readonly runtime: ToolRuntime
 }
 
+const ABORTED = Symbol('aborted')
+
+async function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T | typeof ABORTED> {
+  if (signal === undefined) return promise
+  if (signal.aborted) return ABORTED
+  return new Promise<T | typeof ABORTED>((resolve, reject) => {
+    const onAbort = (): void => resolve(ABORTED)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
+export function makeGateHooks(gate: PermissionGate, extension?: ToolRuntimeExtension): AgentHookRegistry {
+  const hooks = createAgentHooks()
+  hooks.register('beforeToolCall', {
+    id: 'test.permission-gate',
+    tier: 'builtin',
+    order: PERMISSION_GATE_HOOK_ORDER,
+    async run(ctx) {
+      const isAborted = (): boolean => ctx.signal?.aborted === true
+      if (isAborted()) {
+        return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN }
+      }
+      const decision = await raceAbort(
+        gate.decide(ctx.input.call, ctx.input.permissionContext, ctx.input.callRef, ctx.signal),
+        ctx.signal,
+      )
+      if (decision === ABORTED || isAborted()) {
+        return { action: 'stop', status: 'rejected', reason: OUTPUT_CANCELED_BEFORE_RUN }
+      }
+      if (decision === 'reject') {
+        return {
+          action: 'stop',
+          status: 'rejected',
+          reason: extension?.formatRefusal?.(ctx.input.call, ctx.input.permissionContext) ?? OUTPUT_REJECTED,
+        }
+      }
+      return { action: 'continue' }
+    },
+  })
+  return hooks
+}
+
 export function makeToolDeps(options: ToolDepsOptions = {}): ToolDeps {
   const stamper = makeTestStamper({ session: SESSION })
   const sandbox =
@@ -92,7 +154,7 @@ export function makeToolDeps(options: ToolDepsOptions = {}): ToolDeps {
   })
 
   const runtime = createToolRuntime({
-    gate,
+    hooks: makeGateHooks(gate, extension),
     sink,
     stamper,
     blobs: options.blobs ?? records.blobs,

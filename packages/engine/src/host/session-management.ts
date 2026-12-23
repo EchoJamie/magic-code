@@ -3,6 +3,7 @@ import { summarize } from '@magic/agent-core'
 import type { RecordsStore } from '../data/index.ts'
 import { captureCollaborationNative } from './work-coordination-native.ts'
 import { canArchiveRun, type RunRecord } from './facts.ts'
+import type { EngineHookRegistry } from './manager/hooks.ts'
 
 export { ARCHIVED_NOTE, resumeLineText }
 
@@ -16,31 +17,93 @@ export function createSessionManagement(input: {
   lastRuns: ReadonlyMap<string, Readonly<RunRecord>>
   accepting: () => boolean
   terminalOpen: (session: string) => boolean
-  onArchived: (session: string) => void
+  hooks: EngineHookRegistry
   changed: (data: EventDataOf['session.changed']) => void
 }) {
-  const { store, now, liveOf, lastRuns, accepting, terminalOpen, onArchived, changed } = input
+  const { store, now, liveOf, lastRuns, accepting, terminalOpen, hooks, changed } = input
   const workRoot = (session: string): string => store.collaboration.collabForSession(session)?.collabId ?? session
   const admissions = new Map<string, number>()
   const isArchived = (session: string): boolean => store.isSessionArchived(workRoot(session))
+
+  hooks.register('guardSessionArchive', {
+    id: 'archive.session-state',
+    tier: 'builtin',
+    order: -300,
+    run({ input: { root } }) {
+      if (!store.hasSession(root)) {
+        return { action: 'stop', status: 'rejected', reason: '会话不存在' }
+      }
+      if (isArchived(root)) {
+        return { action: 'stop', status: 'rejected', reason: '会话已归档' }
+      }
+      if ((admissions.get(root) ?? 0) > 0) {
+        return { action: 'stop', status: 'rejected', reason: '存在进行中的输入准入' }
+      }
+      return { action: 'continue' }
+    },
+  })
+
+  hooks.register('guardSessionArchive', {
+    id: 'archive.runs-and-inputs',
+    tier: 'builtin',
+    order: -200,
+    run({ input: { members } }) {
+      for (const member of members) {
+        const executor = liveOf(member)
+        const run = executor?.run ?? lastRuns.get(member)
+        if (run !== undefined && !canArchiveRun(run)) {
+          return { action: 'stop', status: 'rejected', reason: '工作仍在执行或资源状态待确认' }
+        }
+        if (executor !== undefined && store.serviceFor(member).inputs.list().some(
+          row => row.state === 'pending' && row.reason === undefined,
+        )) {
+          return { action: 'stop', status: 'rejected', reason: '仍有等待消费的输入' }
+        }
+      }
+      return { action: 'continue' }
+    },
+  })
+
+  hooks.register('guardSessionArchive', {
+    id: 'archive.collaboration',
+    tier: 'builtin',
+    order: -100,
+    run({ input: { root } }) {
+      const group = captureCollaborationNative(store.collaboration, [root]).groups[0]
+      if (group !== undefined) {
+        if (group.members.some(member => member.state === 'working')) {
+          return { action: 'stop', status: 'rejected', reason: '协作组仍有成员正在执行' }
+        }
+        if (group.members.some(member => member.state !== 'stopped' && store.collaboration.unreadMessages(member.sessionId).hasMention)) {
+          return { action: 'stop', status: 'rejected', reason: '协作组仍有未读 @mention 消息' }
+        }
+      }
+      return { action: 'continue' }
+    },
+  })
+
+  hooks.register('onSessionArchived', {
+    id: 'archive.clear-attention',
+    tier: 'builtin',
+    order: -100,
+    run({ input: { session } }) {
+      store.attention.clear(session)
+    },
+  })
+
   function canArchive(session: string): boolean {
     const root = workRoot(session)
-    if (!store.hasSession(root) || isArchived(root) || (admissions.get(root) ?? 0) > 0) return false
     const group = captureCollaborationNative(store.collaboration, [root]).groups[0]
     const members = new Set([root, ...(group?.members.map(member => member.sessionId) ?? [])])
-    for (const member of members) {
-      const executor = liveOf(member)
-      const run = executor?.run ?? lastRuns.get(member)
-      if (run !== undefined && !canArchiveRun(run)) return false
-      if (executor !== undefined && store.serviceFor(member).inputs.list().some(
-        input => input.state === 'pending' && input.reason === undefined,
-      )) return false
+    const res = hooks.runSync('guardSessionArchive', {
+      sessionId: root,
+      input: { root, session, members },
+    })
+    try {
+      return res.status === 'completed'
+    } finally {
+      res.runFinalliesSync()
     }
-    if (group !== undefined) {
-      if (group.members.some(member => member.state === 'working')) return false
-      if (group.members.some(member => member.state !== 'stopped' && store.collaboration.unreadMessages(member.sessionId).hasMention)) return false
-    }
-    return true
   }
   function manageSession(item: SessionManagement): SessionManagementResult {
     const session = workRoot(item.session)
@@ -54,12 +117,14 @@ export function createSessionManagement(input: {
         store.setSessionTitle(session, title, now())
       } else {
         const archived = item.action === 'archive'
-        if (isArchived(session) !== archived) {
+        const wasArchived = isArchived(session)
+        if (wasArchived !== archived) {
           if (archived && !canArchive(session)) throw new Error('工作仍在执行、等待输入消费或资源状态待确认，暂不能归档')
           store.setSessionArchived(session, archived)
           if (archived) {
-            store.attention.clear(session)
-            onArchived(session)
+            hooks.runSync('onSessionArchived', { sessionId: session, input: { session } }).runFinalliesSync()
+          } else {
+            hooks.runSync('onSessionRestored', { sessionId: session, input: { session } }).runFinalliesSync()
           }
         }
       }

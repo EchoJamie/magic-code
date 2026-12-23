@@ -135,6 +135,8 @@ export function toolOutcomeOf(result: ToolResult): ToolOutcome {
     ...(result.background === undefined ? {} : { background: result.background }),
     // 这一笔之后在哪——有就带（状态区与回放看同一份）
     ...(result.cwd === undefined ? {} : { cwd: result.cwd }),
+    // 未执行声明——与事件侧同源过手（不拿 ok:false 猜「没跑」）。
+    ...(result.notExecuted === true ? { notExecuted: true as const } : {}),
     // 对应哪条模型调用——并发后条目不再相邻，配对靠它
     ...(result.call === undefined || result.call === '' ? {} : { call: result.call }),
   }

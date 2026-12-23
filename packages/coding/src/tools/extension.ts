@@ -1,4 +1,4 @@
-import type { CrossTreeHint, PermissionContext, ResolvedPath } from '@magic/protocol'
+import type { PermissionContext, ResolvedPath } from '@magic/protocol'
 import type { PermissionGate, PreparedToolCall, ToolRuntimeExtension, WorkingNotes } from '@magic/agent-core'
 import { createNoteSandbox } from '../note-sandbox.ts'
 import type { BackgroundRuns, Sandbox, SudoAuth, WorkspaceService } from '../ports.ts'
@@ -13,7 +13,6 @@ export type CodingToolExtensionOptions = {
   readonly background?: BackgroundRuns | undefined
   readonly sudoAuth?: SudoAuth | undefined
   readonly trashAvailable?: boolean | undefined
-  readonly crossTreeHint?: ((input: CrossTreeHint) => string | undefined) | undefined
 }
 
 const TARGET_PATH_TOOLS = new Set(['read', 'write', 'edit', 'ls', 'grep', 'glob'])
@@ -79,7 +78,7 @@ export function createCodingToolExtension(options: CodingToolExtensionOptions): 
 
       return {
         call: nextCall,
-        ...(ownNote ? { skipGate: true } : {}),
+        ...(ownNote ? { ownNote: true as const } : {}),
         ...(target === undefined ? {} : { targetPath: target.absolute }),
         context: {
           [CODING_EXTENSION_KEYS.sandbox]: binding?.sandbox ?? options.sandbox,
@@ -87,24 +86,6 @@ export function createCodingToolExtension(options: CodingToolExtensionOptions): 
           ...(sudo === undefined ? {} : { [CODING_EXTENSION_KEYS.sudo]: sudo }),
           ...(options.sudoAuth === undefined ? {} : { [CODING_EXTENSION_KEYS.sudoAuth]: options.sudoAuth }),
         },
-        ...(options.crossTreeHint === undefined
-          ? {}
-          : {
-              afterExecute(outcome) {
-                if (!outcome.ok) return outcome
-                const hint =
-                  (nextCall.name === 'write' || nextCall.name === 'edit') && !ownNote && target !== undefined
-                    ? options.crossTreeHint!({ tool: nextCall.name, targetPath: target.absolute })
-                    : nextCall.name === 'exec'
-                      ? options.crossTreeHint!({ tool: 'exec', execCwd: options.sandbox.sessionCwd?.() })
-                      : undefined
-                if (hint === undefined || hint === '') return outcome
-                return {
-                  ...outcome,
-                  output: outcome.output === '' ? hint : `${outcome.output}${outcome.output.endsWith('\n') ? '' : '\n'}${hint}`,
-                }
-              },
-            }),
         ...(binding === undefined ? {} : { release: () => binding.release() }),
       }
     },

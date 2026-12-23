@@ -3,6 +3,7 @@
 export * from './ports.ts'
 export * from './coding-ports.ts'
 export * from './path-safety.ts'
+export * from './hooks/index.ts'
 
 // —— 通用资源域（进程 · 笔记 · 技能 · 网络 · 图像） ——
 

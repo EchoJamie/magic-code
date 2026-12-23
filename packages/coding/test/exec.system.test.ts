@@ -12,6 +12,7 @@ import { createProcessLedger, createToolRuntime, reapOwned, startTimeOf } from '
 import { createCodingToolExtension, createPermissionGate, createSandbox, createWorkspaceService, defineToolsetV1, validateSudoPassword } from '@magic/coding'
 import { runCommand } from '../src/resources/exec.ts'
 import { makeFauxRecords, makeFauxSink, makeTestStamper } from './support/faux/index.ts'
+import { makeGateHooks } from './tools/helpers.ts'
 
 const roots: string[] = []
 const waitMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -187,13 +188,14 @@ describe('shell 目录追踪与 activeRoot 回落', () => {
     const stamper = makeTestStamper({ session: 'exec-cd-tool' })
     const records = makeFauxRecords()
     const gate = createPermissionGate({ sink, stamper })
+    const extension = createCodingToolExtension({ workspace, sandbox, gate, trashAvailable: false })
     const runtime = createToolRuntime({
-      gate,
+      hooks: makeGateHooks(gate, extension),
       sink,
       stamper,
       blobs: records.blobs,
       tools: defineToolsetV1(),
-      extension: createCodingToolExtension({ workspace, sandbox, gate, trashAvailable: false }),
+      extension,
     })
 
     const moved = await runtime.invoke({ id: 'c1', name: 'exec', args: { command: 'cd sub', description: '进入子目录' } }, {})

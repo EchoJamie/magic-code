@@ -15,6 +15,7 @@ import {
   mergeCollaborationNative,
   projectWorks,
 } from '../../src/index.ts'
+import { createEngineHooks } from '../../src/host/manager/hooks.ts'
 import { magicAt, removeDir, tempDir } from '../support/faux-stage.ts'
 
 describe('board(tasks) 协作动作与权限归属', () => {
@@ -406,7 +407,7 @@ describe('Board 协同、worktree 隔离保留、原位模型切换与 /goal 正
         lastRuns: new Map(),
         accepting: () => true,
         terminalOpen: () => false,
-        onArchived: () => undefined,
+        hooks: createEngineHooks(),
         changed: () => undefined,
       })
       expect(mgmt.manageSession({ session: impl.sessionId, action: 'archive' }).ok).toBe(false)

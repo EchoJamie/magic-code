@@ -3,7 +3,9 @@
  * 分治件。从 `lifecycle.ts` 搬移，行为不变；执行者生命周期与帧分发留在 `lifecycle.ts`。
  * 依赖同走 `ManagerContext`（与 `installLifecycle` 同形）。
  */
+import { BuiltinHookViolationError, type HookContext } from '@magic/agent-core'
 import type { ManagerContext } from './context.ts'
+import type { EngineHookPointMap } from './hooks.ts'
 import type { Executor } from '../executor-control.ts'
 import type { RunRecord } from '../facts.ts'
 import { refresh } from '../facts.ts'
@@ -11,6 +13,25 @@ import { clearRecord } from '../run-store.ts'
 import { createRunStops } from '../stopping.ts'
 
 type RunStops = ReturnType<typeof import('../stopping.ts').createRunStops>
+
+function formatStoppingError(error: unknown): string {
+  if (error instanceof Error) {
+    try {
+      return error.message || error.name || 'Error'
+    } catch {
+      try {
+        return error.name || 'Error'
+      } catch {
+        return 'Error'
+      }
+    }
+  }
+  try {
+    return String(error)
+  } catch {
+    return Object.prototype.toString.call(error)
+  }
+}
 
 export function installStopping(ctx: ManagerContext): {
   readonly markStopping: (executor: Executor, why: string) => void
@@ -21,7 +42,48 @@ export function installStopping(ctx: ManagerContext): {
   /** runStops 解构面——lifecycle 的 retire/onEvent 等仍要用。 */
   readonly runStops: RunStops
 } {
-  const { now, options, executors, lastRuns, environments, closingEnvironments, connections, paths, diagnosticLog, identity } = ctx
+  const { now, options, executors, lastRuns, environments, closingEnvironments, connections, paths, diagnosticLog, identity, hooks } = ctx
+
+  type BuiltinStoppingSink = {
+    readonly pushTask: (task: Promise<unknown>) => void
+    readonly pushSyncError: (hookId: string, error: unknown) => void
+  }
+  // 按单次 hooks.run 传入的 input 对象隔离内置任务接收器，避免公开 hooks.run 重入污染 shutdown()。
+  const builtinTaskSinks = new WeakMap<object, BuiltinStoppingSink>()
+
+  const runBuiltinStoppingTask = (
+    hookId: string,
+    input: EngineHookPointMap['onEngineStopping']['input'],
+    start: () => Promise<void> | undefined,
+  ): Promise<void> | undefined => {
+    const sink = builtinTaskSinks.get(input)
+    let raw: Promise<void> | undefined
+    try {
+      raw = start()
+    } catch (error) {
+      // 同步抛错按 hookId 先写入当前 shutdown 的错误表，再重抛以保留 trace/strict 语义，避免后续扩展挂起时丢失。
+      sink?.pushSyncError(hookId, error)
+      throw error
+    }
+    if (raw === undefined) return
+    const task = Promise.resolve(raw)
+    if (sink === undefined) return task
+    sink.pushTask(task)
+  }
+
+  hooks.register('onEngineStopping', {
+    id: 'engine.compactions-close',
+    tier: 'builtin',
+    order: -200,
+    run: ({ input }) => runBuiltinStoppingTask('engine.compactions-close', input, () => ctx.compactions.close()),
+  })
+
+  hooks.register('onEngineStopping', {
+    id: 'engine.lifecycle-shutdown',
+    tier: 'builtin',
+    order: -100,
+    run: ({ input }) => runBuiltinStoppingTask('engine.lifecycle-shutdown', input, () => options.lifecycle?.shutdown()),
+  })
 
   ctx.runStops = createRunStops({
     now, liveOf: session => ctx.liveOf(session), lastRuns, stopGraceMs: ctx.stopGraceMs, stopKillMs: ctx.stopKillMs,
@@ -87,6 +149,7 @@ export function installStopping(ctx: ManagerContext): {
 
   async function shutdown(why: string): Promise<void> {
     const errors: string[] = []
+    let extensionResult: Promise<string | undefined> | undefined
     try {
       const owned = [...executors]
       for (const executor of owned) {
@@ -95,15 +158,75 @@ export function installStopping(ctx: ManagerContext): {
         executor.link.send({ t: 'bye', why })
       }
       ctx.saveRuns(true)
-      // 扩展收尾与所属工具回收并行，扩展不能阻止目标 Agent 取消。
-      const extension = Promise.all([ctx.compactions.close(), Promise.resolve().then(() => options.lifecycle?.shutdown())])
+      // 内置收尾任务并行启动，扩展故障与 waitUntil 拒绝被隔离，不阻塞或污染停机判定。
+      const builtinTasks: Promise<void>[] = []
+      const syncErrorsByHook = new Map<string, string>()
+      const asyncBuiltinErrors: string[] = []
+      const extensionTasks: Promise<void>[] = []
+      let hookError: { readonly message: string; readonly hookId?: string } | undefined
+      let traceFailures: Array<{ readonly hookId: string; readonly message: string }> = []
+      const pushAsyncBuiltinError = (error: unknown): void => {
+        asyncBuiltinErrors.push(formatStoppingError(error))
+      }
+      const pushSyncBuiltinError = (hookId: string, error: unknown): void => {
+        syncErrorsByHook.set(hookId, formatStoppingError(error))
+      }
+      const registerBuiltinTask = (task: Promise<unknown>): void => {
+        // 立刻挂载拒绝回调，防止其他钩子挂起或 strict 抛错期间触发未处理拒绝。
+        builtinTasks.push(task.then(() => undefined, pushAsyncBuiltinError))
+      }
+      const stopInput = {
+        why,
+        waitUntil: (task: Promise<unknown>) => {
+          extensionTasks.push(Promise.resolve(task).then(() => undefined, () => undefined))
+        },
+      }
+      builtinTaskSinks.set(stopInput, { pushTask: registerBuiltinTask, pushSyncError: pushSyncBuiltinError })
+      const hookCtxPromise = hooks.run('onEngineStopping', { input: stopInput })
       let extensionTimer: ReturnType<typeof setTimeout> | undefined
-      const extensionResult = Promise.race([
-        extension.then(() => undefined, (error: unknown) => String(error)),
+      const collectedFailures = (includeTimeout: boolean): string | undefined => {
+        const failures: string[] = []
+        if (hookError !== undefined) failures.push(hookError.message)
+        for (const [hookId, message] of syncErrorsByHook) {
+          if (hookError?.hookId !== hookId) failures.push(message)
+        }
+        failures.push(...asyncBuiltinErrors)
+        for (const { hookId, message } of traceFailures) {
+          if (!syncErrorsByHook.has(hookId)) failures.push(message)
+        }
+        if (includeTimeout) failures.push('协作收尾尚未确认')
+        return failures.length === 0 ? undefined : failures.join('；')
+      }
+      const stopCompletion = (async (): Promise<string | undefined> => {
+        let hookCtx: HookContext<EngineHookPointMap['onEngineStopping']['input'], undefined> | undefined
+        try {
+          hookCtx = await hookCtxPromise
+          traceFailures = hookCtx.trace
+            .filter(entry => entry.tier === 'builtin' && (entry.outcome === 'skipped-error' || entry.outcome === 'skipped-invalid'))
+            .map(entry => ({ hookId: entry.hookId, message: entry.reason ?? `停机钩子异常：${entry.hookId}` }))
+        } catch (error) {
+          hookError = {
+            message: formatStoppingError(error),
+            ...(error instanceof BuiltinHookViolationError ? { hookId: error.hookId } : {}),
+          }
+        } finally {
+          builtinTaskSinks.delete(stopInput)
+          // hookCtx 落定即运行清理，不阻塞在挂起的扩展 waitUntil 任务之后。
+          if (hookCtx !== undefined) await hookCtx.runFinallies()
+        }
+        // 先收敛内置任务再等扩展任务，避免挂起的 waitUntil 在超时分支掩盖已发生的内置故障。
+        await Promise.allSettled(builtinTasks)
+        await Promise.allSettled(extensionTasks)
+        return collectedFailures(false)
+      })()
+      extensionResult = Promise.race([
+        stopCompletion,
         new Promise<string>((resolve) => {
-          extensionTimer = setTimeout(() => resolve('协作收尾尚未确认'), ctx.stopGraceMs + 2 * ctx.stopKillMs)
+          extensionTimer = setTimeout(() => resolve(collectedFailures(true)!), ctx.stopGraceMs + 2 * ctx.stopKillMs)
         }),
-      ]).finally(() => { if (extensionTimer !== undefined) clearTimeout(extensionTimer) })
+      ]).finally(() => {
+        if (extensionTimer !== undefined) clearTimeout(extensionTimer)
+      })
       await Promise.all(owned.map(executor => escalateStop(executor)))
       if (owned.some((one) => !one.exited && one.run.ended === undefined)) {
         errors.push('仍有执行资源尚未确认退出')
@@ -117,11 +240,16 @@ export function installStopping(ctx: ManagerContext): {
         if (run.reclaimNote !== undefined) errors.push(run.reclaimNote)
         settleStop(run)
       }
-      const extensionError = await extensionResult
-      if (extensionError !== undefined) errors.push(extensionError)
     } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error))
     } finally {
+      // 无论 try 内是否提前抛错或 extensionResult 意外拒绝，都先收口再继续关闭存储与结算退出。
+      if (extensionResult !== undefined) {
+        const extensionError = await extensionResult.catch((error: unknown) => (
+          error instanceof Error ? error.message : String(error)
+        ))
+        if (extensionError !== undefined) errors.push(extensionError)
+      }
       const capture = (error: unknown) => { errors.push(error instanceof Error ? error.message : String(error)) }
       await Promise.allSettled([...environments.values()].map(network => network.close()))
       await Promise.allSettled([...closingEnvironments])

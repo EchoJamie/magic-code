@@ -146,9 +146,11 @@ describe('通用 ToolRuntime 分发与解耦扩展机制', () => {
     expect(released).toBe(1)
   })
 
-  test('extension 支持 skipGate、context 注入、afterExecute 与通用 access.readCoverage 回执映射', async () => {
+  test('extension 支持 ownNote、context 注入、afterToolCall 改写与通用 access.readCoverage 回执映射', async () => {
     let readCallArgs: Record<string, unknown> | undefined
+    let seenOwnNote: boolean | undefined
     const deps = makeToolDeps({
+      noGate: true,
       tools: [
         defineTool({
           spec: { name: 'inspect', summary: '查读', parameters: {}, danger: { level: 'light' }, readOnly: true },
@@ -163,16 +165,33 @@ describe('通用 ToolRuntime 分发与解耦扩展机制', () => {
       extension: {
         prepare: ({ call }) => ({
           call: { ...call, args: { ...call.args, rewritten: true } },
-          skipGate: true,
+          ownNote: true,
           targetPath: '/notes/self.md',
           context: { injected: 42 },
-          afterExecute: outcome => ({ ...outcome, output: `${outcome.output}+after` }),
         }),
+      },
+    })
+    deps.hooks.register('beforeToolCall', {
+      id: 'test.check-own-note',
+      tier: 'builtin',
+      order: 0,
+      run(ctx) {
+        seenOwnNote = ctx.input.ownNote
+        return { action: 'continue' }
+      },
+    })
+    deps.hooks.register('afterToolCall', {
+      id: 'test.append-after',
+      tier: 'extension',
+      order: 0,
+      run(ctx) {
+        return { action: 'continue', result: { ok: ctx.result.ok, output: `${ctx.result.output}+after` } }
       },
     })
 
     const result = await deps.runtime.invoke({ id: 'c1', name: 'inspect', args: { path: '/raw.md' } }, {})
     expect(deps.gate?.requests).toHaveLength(0)
+    expect(seenOwnNote).toBe(true)
     expect(readCallArgs).toEqual({ path: '/raw.md', rewritten: true, extra: 42 })
     expect(result.output).toBe('done+after')
     expect(result.read).toEqual({ path: '/notes/self.md', covers: 'exact' })
@@ -228,5 +247,37 @@ describe('通用 ToolRuntime 分发与解耦扩展机制', () => {
     expect(o2.ok).toBe(false)
     expect(o2.output).toBe('已取消——未执行')
     expect(ran).toBe(0)
+  })
+
+  test('prepared.release 保留 this 绑定，且 beforeToolCall 携带 meta.aborted 时返回一致的未执行取消结果', async () => {
+    let releasedWithThis = false
+    const releaser = {
+      ok: true,
+      release(this: { ok: boolean }) {
+        releasedWithThis = this.ok
+      },
+    }
+    const deps = makeToolDeps({
+      noGate: true,
+      tools: [echoTool()],
+      extension: {
+        prepare: () => releaser,
+      },
+    })
+    deps.hooks.register('beforeToolCall', {
+      id: 'test.outer-abort',
+      tier: 'builtin',
+      order: 0,
+      run() {
+        return { action: 'stop', status: 'rejected', reason: '已取消——未执行', meta: { aborted: true } }
+      },
+    })
+
+    const outcome = await deps.runtime.invoke({ id: 'c1', name: 'echo', args: { message: 'x' } }, {})
+    expect(outcome.ok).toBe(false)
+    expect(outcome.output).toBe('已取消——未执行')
+    expect(outcome.notExecuted).toBeUndefined()
+    expect(deps.sink.byKind('tool.result')[0]?.data.notExecuted).toBeUndefined()
+    expect(releasedWithThis).toBe(true)
   })
 })

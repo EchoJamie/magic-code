@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { BackgroundRunning, WorktreePromptInfo } from '@magic/protocol'
-import type { ModelGateway, ModelRequest } from '@magic/agent-core'
+import { createAgentHooks, type AgentHookRegistry, type ModelGateway, type ModelRequest } from '@magic/agent-core'
 import { makeFauxRecords } from '../support/faux/index.ts'
 import { agentLoop } from '../../src/conversation/agent-loop.ts'
 import { COMPACT_INSTRUCTION_PREFIX } from '../../src/conversation/brief.ts'
@@ -28,15 +28,33 @@ function renderWtTail(wt: WorktreePromptInfo | undefined): string | undefined {
   return `## 当前工作树\n- 分支 ${branch}（${wt.activeRoot}）`
 }
 
+function withTailHooks(providers: readonly (() => string | undefined | Promise<string | undefined>)[]): AgentHookRegistry {
+  const hooks = createAgentHooks()
+  for (const [index, fn] of providers.entries()) {
+    hooks.register('beforeModelCall', {
+      id: `test.tail-${index}`,
+      tier: 'extension',
+      order: index,
+      async run(ctx) {
+        const block = await fn()
+        return block === undefined || block === ''
+          ? { action: 'continue' }
+          : { action: 'continue', result: [...ctx.result, block] }
+      },
+    })
+  }
+  return hooks
+}
+
 describe('静态系统前缀与动态尾块拆分', () => {
-  test('静态前缀仅含四段/环境/规约/技能，tailBlocks/collaboration/plan 变化时静态前缀字节完全不变', async () => {
+  test('静态前缀仅含四段/环境/规约/技能，beforeModelCall 尾块/collaboration/plan 变化时静态前缀字节完全不变', async () => {
     const stage = makeStage()
     let bg: readonly BackgroundRunning[] = []
     let wt: WorktreePromptInfo | undefined
     let collabText: string | undefined
 
     const runtime = makeLoopRuntime(stage, {
-      tailBlocks: [() => renderBgTail(bg), () => renderWtTail(wt)],
+      hooks: withTailHooks([() => renderBgTail(bg), () => renderWtTail(wt)]),
       collaboration: {
         consume: async () => false,
         context: async () => collabText,
@@ -240,14 +258,14 @@ describe('静态系统前缀与动态尾块拆分', () => {
     })
 
     const runtime = makeLoopRuntime(stage, {
-      tailBlocks: [
+      hooks: withTailHooks([
         () => renderBgTail(bgRuns),
         () => renderWtTail({
           primaryRoot: '/ws/app',
           activeRoot: '/ws/app',
           git: { root: '/ws/app', worktreeRoot: '/ws/app', commonDir: '/ws/app/.git', repoName: 'app', branch, isWorktree: false, isSubmodule: false },
         }),
-      ],
+      ]),
     })
 
     expect(await agentLoop(runtime, { text: '开始工作' }, new AbortController().signal)).toBe('settled')
@@ -299,14 +317,14 @@ describe('静态系统前缀与动态尾块拆分', () => {
       records: stage.records,
       sink: stage.sink,
       stamper: stage.stamper,
-      tailBlocks: [
+      hooks: withTailHooks([
         () => renderBgTail([{ id: 'bg-1', command: 'sleep 30', outputPath: '/tmp/bg-1.log' }]),
         () => renderWtTail({
           primaryRoot: '/w',
           activeRoot: '/w',
           git: { root: '/w', worktreeRoot: '/w', commonDir: '/w/.git', repoName: 'w', branch: 'dev', isWorktree: false, isSubmodule: false },
         }),
-      ],
+      ]),
     })
 
     try {
