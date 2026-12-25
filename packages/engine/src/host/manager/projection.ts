@@ -164,7 +164,11 @@ export function installProjection(ctx: ManagerContext): void {
       const rawSession = q.executor.run.session
       if (rawSession == null) continue
       map.set(workRoot(rawSession), {
-        action: q.kind === 'secret-auth' ? '等待 sudo 认证' : '等待确认开工',
+        action: q.kind === 'secret-auth'
+          ? '等待 sudo 认证'
+          : q.question.title.startsWith('确认定时任务：')
+            ? '等待确认定时任务'
+            : '等待确认开工',
         question: q.question,
       })
     }
@@ -248,7 +252,13 @@ export function installProjection(ctx: ManagerContext): void {
 
   async function nativeSessions(query: NativeSessionsQuery): Promise<readonly NativeSession[]> {
     const metadata = await store.listSessions({ archived: query.archived ?? false, ...(query.ids === undefined ? {} : { ids: query.ids }), ...(query.workspace === undefined ? {} : { workspace: query.workspace }) })
-    const roots = metadata.filter(session => workRoot(session.id) === session.id).map(session => session.id)
+    // 未晋升的定时任务隔离会话不混入 `/resume` 等目录枚举；按显式 ids 精确查询时仍可读取。
+    const hiddenScheduleSessions = query.ids === undefined
+      ? new Set(store.schedules.unpromotedScheduleSessionIds())
+      : undefined
+    const roots = metadata
+      .filter(session => workRoot(session.id) === session.id && !(hiddenScheduleSessions?.has(session.id) ?? false))
+      .map(session => session.id)
     const catalog = await readSessionCatalog(store, undefined, { ids: roots })
     const runs = rows()
     const pendingQuestions = pendingQuestionsByRoot()

@@ -11,6 +11,7 @@ import type {
   MagicHome,
   ModelSwitchRequest,
   RunSnapshot,
+  ScheduleExecutorReply,
 } from '@magic/protocol'
 import { normalizeCodingInjection, type CodingOrInjection } from '../coding-defaults.ts'
 import { createSudoAuth } from './sudo-auth.ts'
@@ -115,6 +116,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
   const disconnected = new Promise<void>(resolve => link.onClose(() => resolve()))
   const requests = new Map<string, (reply: CollaborationReply) => void>()
   const worktreeRequests = new Map<string, (reply: import('@magic/protocol').WorktreeOperationReply) => void>()
+  const scheduleRequests = new Map<string, (reply: ScheduleExecutorReply) => void>()
   const codingInjection = normalizeCodingInjection(options.coding)
   const sudo = createSudoAuth({
     link,
@@ -135,6 +137,12 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       done?.(message.reply)
       return
     }
+    if (message.t === 'schedule.reply') {
+      const done = scheduleRequests.get(message.requestId)
+      scheduleRequests.delete(message.requestId)
+      done?.(message.reply)
+      return
+    }
     if (message.t === 'question.answer') sudo.answer(message)
   })
   link.onClose(() => {
@@ -142,6 +150,8 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     requests.clear()
     for (const done of worktreeRequests.values()) done({ ok: false, reason: '与后台服务的连接已断开；请重试' })
     worktreeRequests.clear()
+    for (const done of scheduleRequests.values()) done({ ok: false, reason: '与后台服务的连接已断开；定时任务变更未确认' })
+    scheduleRequests.clear()
     sudo.cancelAll()
   })
 
@@ -197,6 +207,14 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         worktreeRequests.set(requestId, resolve)
         if (!link.send({ t: 'worktree.request', requestId, request })) {
           worktreeRequests.delete(requestId)
+          resolve({ ok: false, reason: '与后台服务的连接不可用' })
+        }
+      }),
+      scheduleMutate: (request) => new Promise(resolve => {
+        const requestId = crypto.randomUUID()
+        scheduleRequests.set(requestId, resolve)
+        if (!link.send({ t: 'schedule.request', requestId, request })) {
+          scheduleRequests.delete(requestId)
           resolve({ ok: false, reason: '与后台服务的连接不可用' })
         }
       }),

@@ -214,11 +214,19 @@ export type ManagerContext = {
   collaborationInputs: Map<string, { conn: ClientConn; session: string; target: string; ref?: string }>
   questionRequests: Map<
     string,
-    { readonly kind: 'secret-auth'; readonly executor: Executor; readonly question: Extract<QuestionRequest, { kind: 'secret-auth' }> }
+    | { readonly kind: 'secret-auth'; readonly executor: Executor; readonly question: Extract<QuestionRequest, { kind: 'secret-auth' }> }
+    | {
+        readonly kind: 'choice-input'
+        readonly executor: Executor
+        readonly question: Extract<QuestionRequest, { kind: 'choice-input' }>
+        readonly resolve: (answer: import('@magic/protocol').ChoiceInputAnswer | undefined) => void
+      }
   >
   control: Control
   collaboration: Collaboration
   worktree: import('@magic/agent-core').WorkspaceIsolation
+  /** 定时任务调度器与收件箱协调件（`scheduler.ts` 装配）。 */
+  scheduler?: import('./scheduler.ts').ManagerScheduler
 
   // —— 推送与落盘的合并窗 ——
   pushTimer: ReturnType<typeof setTimeout> | undefined

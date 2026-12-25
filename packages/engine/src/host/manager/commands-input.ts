@@ -33,6 +33,7 @@ export function installInputCommands(ctx: ManagerContext): {
       return undefined
     }
     if (existing === null) store.createSession(session, now())
+    else ctx.scheduler?.promoteIfNeeded(session, command.origin, command.local)
     const ref = command.ref ?? crypto.randomUUID()
     records.inputs.accept({ ...command, ref }, now())
     return { command: { ...command, ref }, session }

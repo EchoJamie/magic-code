@@ -9,9 +9,12 @@ import {
   type CollaborationRequest,
   type MagicHome,
   type ProjectRule,
+  type ScheduleExecutorReply,
+  type ScheduleExecutorRequest,
   type SessionId,
   type Timestamp,
   type ToolCall,
+  type TurnOrigin,
 } from '@magic/protocol'
 import {
   AGENT_TOOL_NAMES,
@@ -29,6 +32,7 @@ import {
   createWorkingNotes,
   defineAgentTools,
   definePlanTools,
+  defineScheduleTool,
   defineSkillTool,
   defineWebFetchTool,
   defineWebSearchTool,
@@ -46,6 +50,7 @@ import {
   type PermissionGate,
   type ProjectRules,
   type PromptVars,
+  type ScheduleToolHost,
   type Skills,
   type SudoValidator,
   type ToolDefinition,
@@ -104,6 +109,7 @@ export function createAgentSession(input: {
   readonly isolation: WorkspaceIsolation | undefined
   readonly activeWorktreeRoot?: string | undefined
   readonly sudoAuth: SudoValidator | undefined
+  readonly scheduleMutate?: ((request: ScheduleExecutorRequest) => Promise<ScheduleExecutorReply>) | undefined
   readonly sink: EventSink
   readonly now: () => Timestamp
   readonly signal: AbortSignal
@@ -221,6 +227,25 @@ export function createAgentSession(input: {
 
   const initialProfile = resolveAgentProfile({ member: identity })
 
+  const scheduleRunRecord = recordsStore.schedules.getRunBySession(session)
+  const isUnpromotedScheduleRun = scheduleRunRecord !== undefined && scheduleRunRecord.inboxStatus !== 'promoted'
+  let activeTurnOrigin: TurnOrigin = isUnpromotedScheduleRun ? 'schedule' : 'user'
+
+  const guardedSudoAuth: SudoValidator | undefined = sudoAuth === undefined
+    ? undefined
+    : {
+        authenticate: (request) => {
+          if (activeTurnOrigin === 'schedule') {
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'failed' as const,
+              detail: '无人值守定时任务不支持等待交互式 sudo 认证；请在最终报告中说明阻塞原因或改用免密权限。',
+            })
+          }
+          return sudoAuth.authenticate(request)
+        },
+      }
+
   const codingPlugin = coding.createSession({
     session,
     workspace,
@@ -232,7 +257,7 @@ export function createAgentSession(input: {
     worktreeReadOnly: isWorker,
     ...(input.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: input.activeWorktreeRoot }),
     enableBackground: initialProfile.enableBackground,
-    ...(sudoAuth === undefined ? {} : { sudo: sudoAuth }),
+    ...(guardedSudoAuth === undefined ? {} : { sudo: guardedSudoAuth }),
     ...(isolation === undefined ? {} : { isolation }),
     backgroundStateChanged: (view) => {
       latestBackgroundView = view
@@ -249,6 +274,35 @@ export function createAgentSession(input: {
         { request: request => collaboration(session, request) },
         { isCoordinator: !isWorker },
       )
+  const scheduleHost: ScheduleToolHost = {
+    list: (query) => recordsStore.schedules.list(query),
+    inspect: (id) => {
+      const schedule = recordsStore.schedules.get(id)
+      if (schedule === undefined) return undefined
+      return {
+        schedule,
+        runs: recordsStore.schedules.listRuns({ scheduleId: id, limit: 20 }),
+      }
+    },
+    mutate: async (request) => {
+      if (activeTurnOrigin === 'schedule') {
+        return {
+          ok: false,
+          reason: '定时任务无人值守执行中禁止创建、修改、暂停、恢复或删除定时任务（防止递归自调度），仅允许 list / inspect。',
+        }
+      }
+      if (input.scheduleMutate === undefined) {
+        return { ok: false, reason: '当前运行环境未接入定时任务确认通道，无法执行变更。' }
+      }
+      return input.scheduleMutate(request)
+    },
+  }
+  const scheduleTool = isWorker
+    ? undefined
+    : defineScheduleTool(scheduleHost, {
+        writable: !isUnpromotedScheduleRun,
+        defaultWorkspace: workspace.defaultRoot(),
+      })
   const skillTool = defineSkillTool(skills)
 
   const allToolDefs = (): readonly ToolDefinition[] => [
@@ -257,6 +311,7 @@ export function createAgentSession(input: {
     ...planTools,
     webFetchTool,
     webSearchTool,
+    ...(scheduleTool === undefined ? [] : [scheduleTool]),
     ...(isReadonlyWorker ? [] : mcpTools()),
     ...agentTools,
   ]
@@ -388,6 +443,16 @@ export function createAgentSession(input: {
   let sessionClosed = false
 
   hooks.register('beforeInput', {
+    id: 'session.track-turn-origin',
+    tier: 'builtin',
+    order: -600,
+    run(ctx) {
+      if (ctx.origin !== undefined) activeTurnOrigin = ctx.origin
+      return { action: 'continue' }
+    },
+  })
+
+  hooks.register('beforeInput', {
     id: 'session.no-model-refusal',
     tier: 'builtin',
     order: -500,
@@ -403,6 +468,15 @@ export function createAgentSession(input: {
   })
 
   hooks.register('afterUserEntry', {
+    id: 'session.track-entry-origin',
+    tier: 'builtin',
+    order: -200,
+    run(ctx) {
+      if (ctx.origin !== undefined) activeTurnOrigin = ctx.origin
+    },
+  })
+
+  hooks.register('afterUserEntry', {
     id: 'session.clear-background-wait',
     tier: 'builtin',
     order: -100,
@@ -412,6 +486,26 @@ export function createAgentSession(input: {
         latestBackgroundView = { ...latestBackgroundView, waiting: [] }
         sink.emit(stamper.stamp('background.state', latestBackgroundView))
       }
+    },
+  })
+
+  hooks.register('beforeToolCall', {
+    id: 'session.schedule-origin-guard',
+    tier: 'builtin',
+    order: -1000,
+    run(ctx) {
+      if (ctx.origin !== undefined) activeTurnOrigin = ctx.origin
+      if (ctx.origin === 'schedule' && ctx.input.call.name === 'schedule') {
+        const action = (ctx.input.call.args as { action?: unknown } | undefined)?.action
+        if (typeof action === 'string' && ['create', 'update', 'pause', 'resume', 'delete'].includes(action)) {
+          return {
+            action: 'stop',
+            status: 'rejected',
+            reason: '定时任务无人值守执行中禁止创建、修改、暂停、恢复或删除定时任务（防止递归自调度），仅允许 list / inspect。',
+          }
+        }
+      }
+      return { action: 'continue' }
     },
   })
 

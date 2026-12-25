@@ -15,6 +15,8 @@ import type {
   McpToolRejection,
   ModelSwitchRequest,
   RulesLoad,
+  ScheduleExecutorReply,
+  ScheduleExecutorRequest,
   SessionId,
   SkillCatalog,
   Timestamp,
@@ -103,6 +105,7 @@ export type AssembleOptions = {
   readonly aiTitle?: true | undefined
 
   readonly worktreeArbitrator?: WorktreeArbitrator | undefined
+  readonly scheduleMutate?: ((request: ScheduleExecutorRequest) => Promise<ScheduleExecutorReply>) | undefined
   readonly activeWorktreeRoot?: string | undefined
   readonly onHookDiagnostic?: ((diagnostic: HookDiagnostic) => void) | undefined
   readonly registerSessionHooks?:
@@ -485,6 +488,7 @@ export function assemble(options: AssembleOptions): Assembly {
       isolation: createSessionIsolation(session),
       ...(initialActiveRoot === undefined ? {} : { activeWorktreeRoot: initialActiveRoot }),
       sudoAuth: options.sudoAuth,
+      scheduleMutate: options.scheduleMutate,
       sink,
       now,
       signal: resources.signal,
@@ -545,10 +549,16 @@ export function assemble(options: AssembleOptions): Assembly {
     session: startup,
     open,
     records: {
-      listSessions: async query => (await recordsStore.listSessions(query)).filter(row => {
-        const member = recordsStore.collaboration.getMemberBySession(row.id)
-        return member === undefined || member.name === 'coordinator'
-      }),
+      listSessions: async query => {
+        const hiddenScheduleSessions = query?.ids === undefined
+          ? new Set(recordsStore.schedules.unpromotedScheduleSessionIds())
+          : undefined
+        return (await recordsStore.listSessions(query)).filter(row => {
+          if (hiddenScheduleSessions?.has(row.id)) return false
+          const member = recordsStore.collaboration.getMemberBySession(row.id)
+          return member === undefined || member.name === 'coordinator'
+        })
+      },
       readEntries: recordsStore.readEntries,
       readEntriesBack: recordsStore.readEntriesBack,
       readEvents: session => recordsStore.serviceFor(session).readEvents(session),

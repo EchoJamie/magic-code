@@ -53,6 +53,7 @@ import { installPlacement } from './manager/placement.ts'
 import { installCommands } from './manager/commands.ts'
 import { installLifecycle } from './manager/lifecycle.ts'
 import { installKeepAlive } from './manager/keep-alive.ts'
+import { installScheduler } from './manager/scheduler.ts'
 import { createEngineHooks } from './manager/hooks.ts'
 
 export type { Manager, ManagerOptions, StartResult } from './manager/context.ts'
@@ -1129,6 +1130,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   installKeepAlive(ctx)
   installNotices(ctx)
   installLifecycle(ctx)
+  ctx.scheduler = installScheduler(ctx)
   installCommands(ctx)
 
   ctx.runtime = {
@@ -1195,7 +1197,13 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       const s = q.executor.run.session
       return s != null && sessions.workRoot(s) === root
     })
-    const action = pendingQ === undefined ? undefined : '等待 sudo 认证'
+    const action = pendingQ === undefined
+      ? undefined
+      : pendingQ.kind === 'secret-auth'
+        ? '等待 sudo 认证'
+        : pendingQ.question.title.startsWith('确认定时任务：')
+          ? '等待确认定时任务'
+          : '等待确认开工'
     const baseWork = {
       session: root,
       title: summary.title ?? '未命名工作',
@@ -1240,7 +1248,19 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       ctx.pushRuns(true)
       return { ok: true, note: answer.cancelled ? '已取消认证' : '已提交认证' }
     }
-    return { ok: false, error: '请求与回答类型不匹配' }
+    if (answer.kind !== 'choice-input') return { ok: false, error: '请求与回答类型不匹配' }
+    state.questionRequests.delete(answer.requestId)
+    const root = sessions.workRoot(pending.executor.run.session ?? '')
+    if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
+      store.attention.clear(root)
+    }
+    pending.resolve(answer)
+    for (const watcher of connections.watching(pending.executor)) {
+      watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
+    }
+    ctx.native.changed()
+    ctx.pushRuns(true)
+    return { ok: true, note: answer.action === 'approve' ? '已确认执行' : '已取消变更' }
   }
 
   ctx.toggleNativeGoal = async ({ session, action, text }) => {

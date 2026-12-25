@@ -5,13 +5,13 @@ import { createRecordsStore } from '@magic/engine'
 import { attachShell } from '@magic/faux'
 import { lastModel, makeStage } from './support/stage.ts'
 
-const COORDINATOR_16_TOOLS = [
+const COORDINATOR_17_TOOLS = [
   'exec', 'read', 'write', 'edit', 'grep', 'glob', 'ls',
   'web_fetch', 'web_search', 'skill', 'plan', 'history_read',
-  'agent', 'board', 'background', 'worktree',
+  'agent', 'board', 'background', 'worktree', 'schedule',
 ] as const
 
-const COORDINATOR_14_TOOLS_NO_WEB = COORDINATOR_16_TOOLS.filter(
+const COORDINATOR_15_TOOLS_NO_WEB = COORDINATOR_17_TOOLS.filter(
   name => name !== 'web_fetch' && name !== 'web_search',
 )
 
@@ -30,7 +30,7 @@ const WEB_CONFIG = {
 } as const
 
 describe('协调者工具全表与 worktree 静态注册 / worker 边界', () => {
-  test('非 Git 工作区下 coordinator 依然静态注册 worktree：配 web 16 个，未配 web 14 个', async () => {
+  test('非 Git 工作区下 coordinator 依然静态注册 worktree 与 schedule：配 web 17 个，未配 web 15 个', async () => {
     for (const withWeb of [true, false]) {
       const stage = makeStage(withWeb ? { config: WEB_CONFIG } : {})
       expect(existsSync(join(stage.workspace, '.git'))).toBe(false)
@@ -42,11 +42,12 @@ describe('协调者工具全表与 worktree 静态注册 / worker 边界', () =>
       try {
         await shell.submit('列出工具')
         const names = (lastModel(stage).requests[0]?.tools ?? []).map(t => t.name)
-        const expected = withWeb ? COORDINATOR_16_TOOLS : COORDINATOR_14_TOOLS_NO_WEB
+        const expected = withWeb ? COORDINATOR_17_TOOLS : COORDINATOR_15_TOOLS_NO_WEB
         expect(names).toHaveLength(expected.length)
         expect([...names].sort()).toEqual([...expected].sort())
         expect(names).toContain('worktree')
         expect(names).toContain('background')
+        expect(names).toContain('schedule')
       } finally {
         shell.dispose()
         assembly.close()
@@ -93,6 +94,7 @@ describe('协调者工具全表与 worktree 静态注册 / worker 边界', () =>
         expect(names).toContain('worktree')
         expect(names).not.toContain('background')
         expect(names).not.toContain('agent')
+        expect(names).not.toContain('schedule')
         const wtSpec = tools.find(t => t.name === 'worktree')!
         const actionEnum = ((wtSpec.parameters?.properties as { action?: { enum?: string[] } } | undefined)?.action?.enum) ?? []
         expect(actionEnum).toEqual(['list'])

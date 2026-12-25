@@ -92,6 +92,16 @@ export function commandSubjectOf(command: Command): string {
     case 'goal.stop':
       // 外部观测监工的目标控制（slash 指令）
       return `goal 目标设定：${command.type}`
+    case 'schedule.list':
+    case 'schedule.runs':
+    case 'schedule.create':
+    case 'schedule.update':
+    case 'schedule.pause':
+    case 'schedule.resume':
+    case 'schedule.delete':
+    case 'schedule.runNow':
+    case 'schedule.inbox.setStatus':
+      return `定时任务：${command.type}`
     case 'git.refresh':
       return '刷新 Git 状态'
     case 'worktree.list':
