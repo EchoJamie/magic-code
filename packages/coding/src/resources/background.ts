@@ -1,4 +1,4 @@
-import { reapOwned, spawnOwned, type ProcessLedger } from '@magic/agent-core'
+import { reapOwned, spawnOwned, type DetachedToolTaskOutcome, type DetachedToolTaskRequest, type DetachedToolTaskResult, type ProcessLedger } from '@magic/agent-core'
 import { assertIdentity } from './workspace.ts'
 /**
  * **后台运行登记**——`exec` 与后台控制共用的登记表与生命周期管理。
@@ -39,7 +39,7 @@ import { assertIdentity } from './workspace.ts'
  * `onFinish` 只由 `proc.exited` 触发，而那件事只发生在进程**真退出**时。
  */
 
-import { closeSync, mkdirSync, openSync, realpathSync, rmSync, writeSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, realpathSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { join, resolve as resolvePath } from 'node:path'
 import type {
   BackgroundFinish,
@@ -76,6 +76,8 @@ const LEDGER_WHAT_CHARS = 40
  * 为什么有界：一场会话里跑几百条后台命令是常事，账不该越记越长（同 `ProcessLedger` 那条）。
  */
 const KEPT_FINISHED = 32
+const DEFAULT_STOP_TIMEOUT_MS = 2_000
+export const MAX_BG_TOOL_OUTPUT_BYTES = 16 * 1024 * 1024
 
 /** 装配期构造入参（技术方案 · 领域划分 · 装配视图 2：执行域——工作区根注册）。 */
 export type BackgroundOptions = {
@@ -83,6 +85,10 @@ export type BackgroundOptions = {
   /** 执行命令的 shell——与前台同一路（见 `CommandOptions.shell`）。缺省 `sh`。 */
   readonly shell?: string
   readonly signal?: AbortSignal
+  /** stop() 等待目标退出的上限毫秒数（默认 2000，单测可注入短超时）。 */
+  readonly stopTimeoutMs?: number | undefined
+  /** 时钟注入（默认 Date.now）。 */
+  readonly now?: (() => number) | undefined
 
   /**
    * **输出落在哪儿**——**工作区之外**（`MAGIC_HOME` 的运行目录下，由装配算好递进来）。
@@ -105,52 +111,82 @@ export type BackgroundOptions = {
  */
 type OwnedProcess = { readonly pid: number; readonly exited: Promise<number> }
 
-/** 一条后台运行在账上的样子。 */
-type Run = {
+type BaseRun = {
   readonly id: string
   readonly command: string
   readonly outputPath: string
-  readonly cwd: string
-  readonly pgid: number
-  readonly startedAt: number | undefined
-  readonly proc: OwnedProcess
-  /** 它已经落定了没有（落定之后这一条转进 `finished`，停它只会得到「本来就结束了」）。 */
   done: boolean
-  /** **正在被停**（`stop` 动的手）——那个退出不是它自己跑完的，回执上要说得出来。 */
   stopping: boolean
   failure?: string
   readonly at: number
   readonly onFinish: ((finish: BackgroundFinish) => void) | undefined
-  /** 转后台那一条**正在写的 fd**（`start` 起的那种由子进程自己持有，这里是 `undefined`）。 */
-  fd?: number
-  /** 两条输出流读干了（移交那一条才有）——关文件与通报都排在它之后。 */
-  readonly outputSettled?: Promise<unknown>
-  /** 移交那一条的流读中止口——宽限超时后解除卡住的 drain()。 */
-  readonly abortReaders?: () => void
-  /** 移交过来的 shell 目录钩子文件——收尾时删除，避免泄漏临时文件。 */
-  readonly cwdFile?: string
-  /** settle() -> closing() -> onFinish 全部完成后的屏障，供 stop() 等待。 */
   readonly settled: Promise<void>
   readonly markSettled: () => void
+}
+
+/** 后台命令运行记录。 */
+type CommandRun = BaseRun & {
+  readonly kind: 'command'
+  readonly cwd: string
+  readonly pgid: number
+  readonly startedAt: number | undefined
+  readonly proc: OwnedProcess
+  fd?: number
+  readonly outputSettled?: Promise<unknown>
+  readonly abortReaders?: () => void
+  readonly cwdFile?: string
+}
+
+/** 脱钩在途异步工具运行记录（严禁携带 `cwd`，防止误锁 Git Worktree）。 */
+type ToolRun = BaseRun & {
+  readonly kind: 'tool'
+  readonly tool: string
+  readonly cancel: () => void
+  readonly onSettle?: (outcome: DetachedToolTaskOutcome) => void
+}
+
+type Run = CommandRun | ToolRun
+
+export type AdoptToolTaskRequest = DetachedToolTaskRequest & {
+  readonly onFinish?: (finish: BackgroundFinish) => void
 }
 
 /** 收尾最多等「流读干」这么久（见 `settle`）——命令已退，这一刻之后不会再有它自己的输出。 */
 const SETTLE_DRAIN_GRACE_MS = 1000
 const SETTLE_WAIT_CAP_MS = SETTLE_DRAIN_GRACE_MS + 500
 
-async function awaitSettled(settled: Promise<void>): Promise<void> {
+async function waitWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await Promise.race([
-      settled,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, SETTLE_WAIT_CAP_MS)
+    return await Promise.race([
+      promise.then(() => true, () => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs))
         timer.unref?.()
       }),
     ])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }
+}
+
+async function awaitSettled(settled: Promise<void>): Promise<void> {
+  await waitWithTimeout(settled, SETTLE_WAIT_CAP_MS)
+}
+
+const UTF8_ENCODER = new TextEncoder()
+const UTF8_DECODER = new TextDecoder()
+
+function clipToolOutputBytes(text: string): string {
+  const raw = UTF8_ENCODER.encode(text)
+  if (raw.length <= MAX_BG_TOOL_OUTPUT_BYTES) return text
+  const note = `\n…（已截断：工具输出超过 ${MAX_BG_TOOL_OUTPUT_BYTES} 字节，原文共 ${raw.length} 字节）`
+  const budget = Math.max(0, MAX_BG_TOOL_OUTPUT_BYTES - UTF8_ENCODER.encode(note).length)
+  let end = budget
+  while (end > 0 && end < raw.length && (raw[end]! & 0xc0) === 0x80) {
+    end -= 1
+  }
+  return `${UTF8_DECODER.decode(raw.subarray(0, end))}${note}`
 }
 
 /** 移交的入参——契约的 `HandoverRun` ＋ 结束时那一声通知（由装配那一侧补上）。 */
@@ -168,44 +204,105 @@ export type AdoptedRun = HandoverResult
  */
 export type BackgroundRegistry = Omit<BackgroundRuns, 'adopt'> & {
   adopt(request: AdoptRequest): Promise<AdoptedRun>
+  adoptToolTask?(request: AdoptToolTaskRequest): Promise<DetachedToolTaskResult>
+  closeOwned?(ids: ReadonlySet<string>): Promise<void>
+  close?(): Promise<void>
 }
 
 export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegistry {
   const { workspace } = options
   const dir = resolvePath(options.dir)
+  const now = options.now ?? Date.now
+  const stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS
 
   /** 还站着的那些——按 id 取。 */
   const live = new Map<string, Run>()
   /** 已经结束的那些——**有界**保留（见 `KEPT_FINISHED`），只为把「本来就结束了」说得出口。 */
   const finished = new Map<string, true>()
   let seq = 0
+  let registryClosed = false
 
-  /** 把目录立起来——`0700`，一层不多一层不少（已存在时也收一次权限，保证本机安全隔离）。 */
-  const ensureDir = (): void => {
-    mkdirSync(dir, { recursive: true, mode: DIR_MODE })
+  const cancelToolRuns = (ids?: ReadonlySet<string>): Promise<void>[] => {
+    const waiting: Promise<void>[] = []
+    for (const run of live.values()) {
+      if (run.kind !== 'tool' || run.done) continue
+      if (ids !== undefined && !ids.has(run.id)) continue
+      run.stopping = true
+      try { run.cancel() } catch { /* 单工具取消异常不阻断其余工具收尾 */ }
+      waiting.push(run.settled)
+    }
+    return waiting
+  }
+  const onScopeAbort = (): void => {
+    cancelToolRuns()
+  }
+  if (options.signal?.aborted === true) {
+    onScopeAbort()
+  } else {
+    options.signal?.addEventListener('abort', onScopeAbort, { once: true })
+  }
+
+  /** 把目录立起来——`0700`，失败时返回错误原因而不是外抛。 */
+  const ensureDir = (): { readonly ok: true } | { readonly ok: false; readonly reason: string } => {
     try {
-      realpathSync(dir)
-    } catch {
-      // 目录刚建、`realpath` 偶发读不到——不影响使用，`start` 那一跳仍会当场报真错
+      mkdirSync(dir, { recursive: true, mode: DIR_MODE })
+      try {
+        realpathSync(dir)
+      } catch {
+        // 目录刚建、`realpath` 偶发读不到——后续 openSync 仍会报真错。
+      }
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, reason: `建不了后台输出目录（${dir}）：${reasonOf(error)}` }
     }
   }
 
-  /**
-   * 一次运行结束了——摘账、留痕、说一声。
-   *
-   * ⚠️ **回调抛错不外溢**：它是通报，不该带倒收尾那一跳（收了命却因为一句通报把异常
-   * 甩给调用方，那才是真的把「谁负责」弄丢了）。如实吞下并让它只影响这一次通报。
-   */
-  const settle = (run: Run, exit: number | null): void => {
-    if (run.done) return
-    run.done = true
-    live.delete(run.id)
-    finished.set(run.id, true)
+  const recordFinished = (id: string): void => {
+    live.delete(id)
+    finished.set(id, true)
     while (finished.size > KEPT_FINISHED) {
       const oldest = finished.keys().next()
       if (oldest.done === true) break
       finished.delete(oldest.value)
     }
+  }
+
+  const settleTool = (run: ToolRun, outcome: DetachedToolTaskOutcome): void => {
+    if (run.done) return
+    run.done = true
+    recordFinished(run.id)
+    try {
+      writeFileSync(run.outputPath, clipToolOutputBytes(outcome.output), { encoding: 'utf8', mode: FILE_MODE })
+    } catch {
+      // 落盘失败不得阻止终态通知与 settled 屏障完成。
+    }
+    if (run.onSettle !== undefined) {
+      try { run.onSettle(outcome) } catch { /* 回调异常隔离 */ }
+    }
+    const stopped = run.stopping
+    if (run.onFinish !== undefined) {
+      try {
+        run.onFinish({
+          kind: 'tool',
+          tool: run.tool,
+          id: run.id,
+          command: run.command,
+          outputPath: run.outputPath,
+          ok: outcome.ok && !stopped,
+          exit: null,
+          ...(stopped ? { stopped: true as const } : {}),
+        })
+      } catch {
+        // 通报异常隔离。
+      }
+    }
+    run.markSettled()
+  }
+
+  const settle = (run: CommandRun, exit: number | null): void => {
+    if (run.done) return
+    run.done = true
+    recordFinished(run.id)
 
     // **关文件与通报都排在「流读干」之后**：进程退出那一下，管道里还卡着最后一块字节，
     // 此时关 fd 就等于把那一段丢掉（评审：时序偶然，取决于收进程组与 drain 谁先）。
@@ -260,6 +357,9 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
 
   return {
     async start(cmd, opts): Promise<BackgroundStart> {
+      if (registryClosed || options.signal?.aborted === true) {
+        return { ok: false, reason: '执行范围已停止，不能启动新的后台命令' }
+      }
       // **cwd 与沙箱同源**（相对按默认根，真实 cwd 由工具入口裁决）——只核对本次目标身份，失败时进程不启动
       let cwd: string
       try {
@@ -271,7 +371,8 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
         return { ok: false, reason: error instanceof Error ? error.message : String(error) }
       }
 
-      ensureDir()
+      const dirOk = ensureDir()
+      if (!dirOk.ok) return dirOk
 
       const id = `bg-${(seq += 1)}`
       const outputPath = join(dir, `${id}.log`)
@@ -309,7 +410,8 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
 
       const pgid = proc.pid
       const settlement = Promise.withResolvers<void>()
-      const run: Run = {
+      const run: CommandRun = {
+        kind: 'command',
         id,
         command: cmd,
         outputPath,
@@ -320,7 +422,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
         proc,
         done: false,
         stopping: false,
-        at: Date.now(),
+        at: now(),
         onFinish: opts?.onFinish,
         settled: settlement.promise,
         markSettled: settlement.resolve,
@@ -349,7 +451,11 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
      * 追加——两条流仍按到达顺序落进同一个文件（与 `start` 那一支同一个理由）。
      */
     async adopt(request: AdoptRequest): Promise<AdoptedRun> {
-      ensureDir()
+      if (registryClosed || options.signal?.aborted === true) {
+        return { ok: false, reason: '执行范围已停止，不能托管新的后台命令' }
+      }
+      const dirOk = ensureDir()
+      if (!dirOk.ok) return dirOk
       const id = `bg-${(seq += 1)}`
       const outputPath = join(dir, `${id}.log`)
       let fd: number
@@ -366,7 +472,8 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
       }
 
       const settlement = Promise.withResolvers<void>()
-      const run: Run = {
+      const run: CommandRun = {
+        kind: 'command',
         id,
         command: request.command,
         outputPath,
@@ -376,7 +483,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
         proc: request.proc,
         done: false,
         stopping: false,
-        at: Date.now(),
+        at: now(),
         onFinish: request.onFinish,
         fd,
         outputSettled: request.outputSettled,
@@ -415,12 +522,67 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
      * - **给的是读数不是引用**（`command` / `outputPath` 那两串原样照抄，不截断、不改写）：
      *   显示怎么裁是消费方的事（模型那一侧只截首行），执行域不做那个决定。
      */
+    async adoptToolTask(request: AdoptToolTaskRequest): Promise<DetachedToolTaskResult> {
+      if (registryClosed || options.signal?.aborted === true) {
+        return { ok: false, reason: '执行范围已停止，不能托管新的后台工具任务' }
+      }
+      const dirOk = ensureDir()
+      if (!dirOk.ok) return dirOk
+      const id = `bg-${(seq += 1)}`
+      const outputPath = join(dir, `${id}.log`)
+      try {
+        writeFileSync(
+          outputPath,
+          `[后台工具 ${request.tool} 仍在运行中；完成后将覆写完整结果]\n`,
+          { encoding: 'utf8', mode: FILE_MODE },
+        )
+      } catch (error) {
+        return { ok: false, reason: `写不了输出文件（${outputPath}）：${reasonOf(error)}` }
+      }
+      const settlement = Promise.withResolvers<void>()
+      const run: ToolRun = {
+        kind: 'tool',
+        id,
+        tool: request.tool,
+        command: request.label,
+        outputPath,
+        done: false,
+        stopping: false,
+        at: request.startedAt,
+        cancel: request.cancel,
+        ...(request.onSettle === undefined ? {} : { onSettle: request.onSettle }),
+        onFinish: request.onFinish,
+        settled: settlement.promise,
+        markSettled: settlement.resolve,
+      }
+      live.set(id, run)
+      void request.promise.then(
+        (outcome) => settleTool(run, outcome),
+        (error: unknown) => settleTool(run, { ok: false, output: `工具执行异常：${reasonOf(error)}` }),
+      )
+      return { ok: true, id, outputPath }
+    },
+
+    async closeOwned(ids: ReadonlySet<string>): Promise<void> {
+      const pending = cancelToolRuns(ids)
+      if (pending.length === 0) return
+      await waitWithTimeout(Promise.allSettled(pending), stopTimeoutMs)
+    },
+
+    async close(): Promise<void> {
+      registryClosed = true
+      options.signal?.removeEventListener('abort', onScopeAbort)
+      const pending = cancelToolRuns()
+      if (pending.length === 0) return
+      await waitWithTimeout(Promise.allSettled(pending), stopTimeoutMs)
+    },
+
     running(): readonly BackgroundRunning[] {
       return [...live.values()].map((run) => ({
         id: run.id,
         command: run.command,
         outputPath: run.outputPath,
-        cwd: run.cwd,
+        ...(run.kind === 'tool' ? { kind: 'tool' as const, tool: run.tool } : { cwd: run.cwd }),
         startedAt: run.at,
         state: run.failure ? 'unconfirmed' : run.stopping ? 'stopping' : 'running',
         ...(run.failure ? { reason: run.failure } : {}),
@@ -435,14 +597,23 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
           : { ok: false, reason: `没有找到后台命令 ${id}（可能编号有误，或属于之前的运行实例）` }
       }
 
-      // 标一声：接下来那个退出**不是它自己跑完的**——回执要据实分说（见 `settle`）
       run.stopping = true
       delete run.failure
-      // 停止未确认或超时时复位 stopping，避免后续自然 exit 0 被误报为 stopped: true。
       const failed = (reason: string): BackgroundStop => {
         run.stopping = false
         run.failure = reason
         return { ok: false, reason }
+      }
+
+      if (run.kind === 'tool') {
+        try { run.cancel() } catch { /* 取消异常仍继续等待有界落定 */ }
+        if (!run.done) {
+          const exited = await waitWithTimeout(run.settled, stopTimeoutMs)
+          if (!exited) {
+            return failed(`${id} 发出取消后还没结束——状态待确认（${run.tool}）`)
+          }
+        }
+        return { ok: true, note: `已停掉后台工具 ${id}（${run.tool}）` }
       }
 
       // **按组收**，按进程组收尾（有界等待 → TERM → 等 → KILL → 等），且**先核对身份**
@@ -450,12 +621,8 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
       const outcome = await reapOwned({ pgid: run.pgid, startedAt: run.startedAt, what: `exec(bg):${id}` })
 
       // 落定之后再回话：收命是**发出去了**，而「它退出没有」由 `exited` 说了算
-      // （不等这一下的话，回执会在进程还喘着气的时候说「已停掉」）
       if (!run.done) {
-        const exited = await Promise.race([
-          run.proc.exited.then(() => true),
-          Bun.sleep(2_000).then(() => false),
-        ])
+        const exited = await waitWithTimeout(run.proc.exited, stopTimeoutMs)
         if (!exited) {
           return failed(`${id} 收到信号之后还没退——没能收干净（${describe(outcome)}）`)
         }

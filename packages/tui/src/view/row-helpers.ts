@@ -130,6 +130,15 @@ function firstLine(command: string): string {
 }
 
 export function backgroundDoneText(data: EventDataOf['exec.background.done']): string {
+  if (data.kind === 'tool') {
+    const how =
+      data.stopped === true
+        ? `已停掉 ${data.id}`
+        : data.ok
+          ? `${data.id} 完成了`
+          : `${data.id} 失败了`
+    return `${how}（工具 ${data.tool ?? 'async'}）· ${firstLine(data.command)} · 结果 ${data.outputPath}`
+  }
   const how =
     data.stopped === true
       ? `已停掉 ${data.id}`

@@ -1,5 +1,5 @@
 import type { SudoPlan } from '@magic/protocol'
-import type { ToolRunContext } from '@magic/agent-core'
+import type { ToolRunContext, WaitYieldTrigger } from '@magic/agent-core'
 import type { BackgroundRuns, Sandbox, SudoAuth } from '../ports.ts'
 
 export const CODING_EXTENSION_KEYS = {
@@ -7,6 +7,7 @@ export const CODING_EXTENSION_KEYS = {
   background: 'coding.background',
   sudo: 'coding.sudo',
   sudoAuth: 'coding.sudoAuth',
+  yieldToBackground: 'coding.yieldToBackground',
 } as const
 
 export type CodingToolRuntimeContext = {
@@ -14,6 +15,7 @@ export type CodingToolRuntimeContext = {
   readonly background?: BackgroundRuns | undefined
   readonly sudo?: SudoPlan | undefined
   readonly sudoAuth?: SudoAuth | undefined
+  readonly yieldToBackground?: WaitYieldTrigger | undefined
 }
 
 export function codingToolContext(ctx: ToolRunContext): CodingToolRuntimeContext {
@@ -27,5 +29,6 @@ export function codingToolContext(ctx: ToolRunContext): CodingToolRuntimeContext
     background: ext[CODING_EXTENSION_KEYS.background] as BackgroundRuns | undefined,
     sudo: ext[CODING_EXTENSION_KEYS.sudo] as SudoPlan | undefined,
     sudoAuth: ext[CODING_EXTENSION_KEYS.sudoAuth] as SudoAuth | undefined,
+    yieldToBackground: ext[CODING_EXTENSION_KEYS.yieldToBackground] as WaitYieldTrigger | undefined,
   }
 }

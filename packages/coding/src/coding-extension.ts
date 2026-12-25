@@ -42,6 +42,8 @@ export type CodingExtensionOptions = {
   readonly executionId?: string | undefined
   readonly trashAvailable?: boolean | undefined
   readonly signal?: AbortSignal | undefined
+  /** 后台任务停止/关闭等待上限毫秒数（默认 2000，单测可注入短超时）。 */
+  readonly stopTimeoutMs?: number | undefined
 }
 
 function sessionBackgroundDir(baseDir: string, session: string): string {
@@ -97,6 +99,18 @@ async function raceAbort<T>(
       },
     )
   })
+}
+
+function appendCrossTreeHint(raw: string, hint: string): string {
+  if (raw === '') return hint
+  const trimmed = raw.replace(/\n+$/, '')
+  const lastBreak = trimmed.lastIndexOf('\n')
+  const lastLine = lastBreak === -1 ? trimmed : trimmed.slice(lastBreak + 1)
+  if (/^\[已转后台\s/.test(lastLine)) {
+    const before = lastBreak === -1 ? '' : trimmed.slice(0, lastBreak)
+    return before === '' ? `${hint}\n${lastLine}` : `${before}\n${hint}\n${lastLine}`
+  }
+  return `${raw}${raw.endsWith('\n') ? '' : '\n'}${hint}`
 }
 
 function refLabelOf(git: GitContext): string {
@@ -192,21 +206,30 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
       })
 
       let closed = false
+      let closePromise: Promise<void> | undefined
+      const ownsRuns =
+        input.enableBackground === true &&
+        extOptions.backgroundRuns === undefined &&
+        extOptions.backgroundDir !== undefined
       const runs =
-        extOptions.backgroundRuns ??
-        (extOptions.backgroundDir === undefined
+        input.enableBackground !== true
           ? undefined
-          : createBackgroundRuns({
-              dir: sessionBackgroundDir(extOptions.backgroundDir, input.session),
-              workspace: input.workspace,
-              ...(env === undefined ? {} : { env }),
-              ...(shell === undefined ? {} : { shell }),
-              ...(extOptions.signal === undefined ? {} : { signal: extOptions.signal }),
-              ...(extOptions.ledger === undefined ? {} : { ledger: extOptions.ledger }),
-            }))
+          : (extOptions.backgroundRuns ??
+              (extOptions.backgroundDir === undefined
+                ? undefined
+                : createBackgroundRuns({
+                    dir: sessionBackgroundDir(extOptions.backgroundDir, input.session),
+                    workspace: input.workspace,
+                    ...(env === undefined ? {} : { env }),
+                    ...(shell === undefined ? {} : { shell }),
+                    ...(extOptions.signal === undefined ? {} : { signal: extOptions.signal }),
+                    ...(extOptions.ledger === undefined ? {} : { ledger: extOptions.ledger }),
+                    ...(extOptions.stopTimeoutMs === undefined ? {} : { stopTimeoutMs: extOptions.stopTimeoutMs }),
+                    ...(input.now === undefined ? {} : { now: input.now }),
+                  })))
 
       const bgSession =
-        input.enableBackground !== true || runs === undefined
+        runs === undefined
           ? undefined
           : createBackgroundSession({
               runs,
@@ -219,6 +242,19 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
               },
               deliver: (finish, ref) => input.deliverBackground?.(finish, ref) ?? false,
             })
+
+      const closeCodingSession = (): Promise<void> => {
+        if (closePromise !== undefined) return closePromise
+        closed = true
+        closePromise = (
+          bgSession !== undefined
+            ? bgSession.close({ closeRegistry: ownsRuns })
+            : ownsRuns
+              ? (runs?.close?.() ?? Promise.resolve())
+              : Promise.resolve()
+        ).catch(() => undefined)
+        return closePromise
+      }
 
       const backgroundPort: BackgroundRuns | undefined = bgSession?.port
       const primaryRoot = input.workspace.defaultRoot()
@@ -251,6 +287,7 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
         ...(input.notes === undefined ? {} : { notes: input.notes }),
         ...(backgroundPort === undefined ? {} : { background: backgroundPort }),
         ...(input.sudo === undefined ? {} : { sudoAuth: input.sudo }),
+        ...(input.insertWake === undefined ? {} : { yieldToBackground: input.insertWake }),
         trashAvailable,
       })
 
@@ -300,6 +337,7 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
               hasBackgroundWait: () => bgSession.port.running().length > 0,
               cancelBackgroundWait: () => bgSession.cancelWait(),
               stopBackground: (id) => bgSession.stop(id),
+              asyncToolBackground: bgSession.asyncTools,
             }),
         registerHooks(hooks: AgentHookRegistry) {
           hooks.register('beforeToolCall', {
@@ -345,9 +383,7 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
                 hint = crossTreeHint(execCwd === undefined ? { tool: 'exec' } : { tool: 'exec', execCwd })
               }
               if (hint === undefined || hint === '') return { action: 'continue' }
-              const output = ctx.result.output === ''
-                ? hint
-                : `${ctx.result.output}${ctx.result.output.endsWith('\n') ? '' : '\n'}${hint}`
+              const output = appendCrossTreeHint(ctx.result.output, hint)
               return { action: 'continue', result: { ...ctx.result, output } }
             },
           })
@@ -384,12 +420,12 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
             tier: 'builtin',
             once: true,
             run() {
-              closed = true
+              return closeCodingSession()
             },
           })
         },
         close() {
-          closed = true
+          return closeCodingSession()
         },
       }
     },

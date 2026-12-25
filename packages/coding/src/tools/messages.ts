@@ -109,6 +109,13 @@ export const execMovedToBackground = (id: string, outputPath: string, boundMs: n
   `命令超过 ${boundMs}ms 还没结束，已转后台继续跑：编号 ${id}，输出写到 ${outputPath}。` +
   '跑完会有一条消息带这个路径回来，不用轮着读它等结束。'
 
+/**
+ * **因插入式消息让出而转后台**——只陈述客观运行事实，不预判用户消息是否已入账。
+ */
+export const execYieldedToBackground = (id: string, outputPath: string): string =>
+  `命令仍在后台运行：编号 ${id}，完整输出持续写入 ${outputPath}。` +
+  '结束后会收到完成通知；如需等待或停止，可调用 background(wait/stop)。'
+
 /** 参数解析不出（`ToolCall.invalid`）——模型侧没给成形的参数，不再往下走。补「模型可做」。 */
 export const OUTPUT_INVALID_ARGS = '参数解析不出——未执行\n模型可做：对照工具的参数说明重新给成形参数'
 

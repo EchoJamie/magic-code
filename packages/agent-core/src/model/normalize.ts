@@ -58,11 +58,15 @@ type RetryStreamPart = {
   readonly maxAttempts: number
 }
 
+type BackoffWakeStreamPart = {
+  readonly type: 'backoff-wake'
+}
+
 /**
  * 接缝内部的流块。名字沿用「取件层」——主体仍是 SDK 的 `TextStreamPart`；
- * 额外那一格 `retry` 是本层自己的信号（见 `RetryStreamPart`）。
+ * 额外那一格 `retry` / `backoff-wake` 是本层自己的信号（见 `RetryStreamPart`）。
  */
-export type VendorStreamPart = TextStreamPart<ToolSet> | RetryStreamPart
+export type VendorStreamPart = TextStreamPart<ToolSet> | RetryStreamPart | BackoffWakeStreamPart
 
 export type NormalizeOptions = Partial<ModelSource> & {
   /** 模型名——写进 `model.call.start`。 */
@@ -133,6 +137,7 @@ type NormalizeState = {
   finishReason: ModelFinishReason | undefined
   error: { tier: ReturnType<typeof classifyModelError>; message: string } | undefined
   aborted: boolean
+  backoffWoken: boolean
   complete: boolean
   /** 已收束（finish）/ 已出错 / 已中断——流到此为止，其后 chunk 不再吐事件。 */
   closed: boolean
@@ -162,6 +167,7 @@ function createState(options: NormalizeOptions): NormalizeState {
     finishReason: undefined,
     error: undefined,
     aborted: false,
+    backoffWoken: false,
     complete: false,
     closed: false,
   }
@@ -315,6 +321,11 @@ function consume(part: VendorStreamPart, state: NormalizeState): KernelEvent[] {
     // —— 退避重试中（本层自己的信号块，非取件来源）——
     case 'retry': {
       return [modelRetry(state.stamper, part.attempt, part.delayMs, part.maxAttempts)]
+    }
+    case 'backoff-wake': {
+      state.backoffWoken = true
+      state.closed = true
+      return []
     }
 
     // —— 正文（过切分位：内嵌思考可能被切到 thinking 通道）——
@@ -536,6 +547,7 @@ function snapshot(state: NormalizeState): ModelCallResult {
     finishReason: state.finishReason,
     error: state.error,
     aborted: state.aborted,
+    ...(state.backoffWoken ? { backoffWoken: true as const } : {}),
     complete: state.complete,
   }
 }

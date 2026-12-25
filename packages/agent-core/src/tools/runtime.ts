@@ -1,6 +1,6 @@
 import type { EntryReference, OutputDelta, PermissionContext, RecordId, ToolCall, TurnOrigin } from '@magic/protocol'
 import type { AgentHookRegistry } from '../hooks/agent-points.ts'
-import type { BlobStore, EventSink, EventStamper } from '../ports.ts'
+import type { AsyncToolBackgroundHost, BlobStore, EventSink, EventStamper, WaitYieldTrigger } from '../ports.ts'
 import type { ToolDefinition } from './registry.ts'
 
 export type ToolInvokeOptions = {
@@ -39,4 +39,8 @@ export type ToolRuntimeOptions = {
   readonly blobs: BlobStore
   readonly tools?: readonly ToolDefinition[] | (() => readonly ToolDefinition[]) | undefined
   readonly extension?: ToolRuntimeExtension | undefined
+  readonly insertWake?: WaitYieldTrigger | undefined
+  readonly asyncToolBackground?: AsyncToolBackgroundHost | undefined
+  readonly yieldGraceMs?: number | undefined
+  readonly now?: (() => number) | undefined
 }

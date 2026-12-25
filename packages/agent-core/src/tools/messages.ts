@@ -40,3 +40,7 @@ export const skillReadFailedOutput = (reason: string): string =>
 
 export const historyReadFailedOutput = (reason: string): string =>
   `历史读取失败：${reason}\n模型可做：核对定位参数（before 往前翻页 / entry+offset 看单条）`
+
+export const detachedToolOutput = (tool: string, id: string, outputPath: string): string =>
+  `工具 ${tool} 仍在后台运行：编号 ${id}，结果完成后将写入 ${outputPath}。` +
+  `结束后会收到完成通知；如需等待或停止，可调用 background(wait/stop)。\n[已转后台 ${id} · ${tool}]`

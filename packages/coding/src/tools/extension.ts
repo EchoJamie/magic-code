@@ -1,5 +1,5 @@
 import type { PermissionContext, ResolvedPath } from '@magic/protocol'
-import type { PermissionGate, PreparedToolCall, ToolRuntimeExtension, WorkingNotes } from '@magic/agent-core'
+import type { PermissionGate, PreparedToolCall, ToolRuntimeExtension, WaitYieldTrigger, WorkingNotes } from '@magic/agent-core'
 import { createNoteSandbox } from '../note-sandbox.ts'
 import type { BackgroundRuns, Sandbox, SudoAuth, WorkspaceService } from '../ports.ts'
 import { CODING_EXTENSION_KEYS } from './context.ts'
@@ -13,6 +13,7 @@ export type CodingToolExtensionOptions = {
   readonly background?: BackgroundRuns | undefined
   readonly sudoAuth?: SudoAuth | undefined
   readonly trashAvailable?: boolean | undefined
+  readonly yieldToBackground?: WaitYieldTrigger | undefined
 }
 
 const TARGET_PATH_TOOLS = new Set(['read', 'write', 'edit', 'ls', 'grep', 'glob'])
@@ -85,6 +86,7 @@ export function createCodingToolExtension(options: CodingToolExtensionOptions): 
           ...(background === undefined ? {} : { [CODING_EXTENSION_KEYS.background]: background }),
           ...(sudo === undefined ? {} : { [CODING_EXTENSION_KEYS.sudo]: sudo }),
           ...(options.sudoAuth === undefined ? {} : { [CODING_EXTENSION_KEYS.sudoAuth]: options.sudoAuth }),
+          ...(options.yieldToBackground === undefined ? {} : { [CODING_EXTENSION_KEYS.yieldToBackground]: options.yieldToBackground }),
         },
         ...(binding === undefined ? {} : { release: () => binding.release() }),
       }

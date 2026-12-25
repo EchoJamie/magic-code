@@ -51,6 +51,26 @@ export function createStamper(input: {
 
 /** 后台事实只带命令、真实结果和输出路径；内部旁注不冒充用户输入。 */
 export function backgroundNoticeText(finish: BackgroundChange): string {
+  const first = finish.command.split('\n', 1)[0]?.trim() ?? ''
+  const shown = first.length > 80 ? `${first.slice(0, 80)}…` : first
+  if (finish.kind === 'tool') {
+    const toolName = finish.tool ?? 'async'
+    if ('state' in finish) {
+      return `〔后台工具停止未确认〕${finish.id}（${toolName}）· ${shown}\n${finish.reason}\n完整结果在 ${finish.outputPath}\n工具任务仍需确认，不得另起等效调用。`
+    }
+    const how =
+      finish.stopped === true
+        ? '后台工具已停掉'
+        : finish.ok
+          ? '后台工具完成了'
+          : '后台工具失败了'
+    return [
+      `〔${how}〕${finish.id}（工具 ${toolName}）· ${shown}`,
+      `完整结果在 ${finish.outputPath}`,
+      ...(finish.reason ? [finish.reason] : []),
+      ...(finish.stoppedBy === 'user' ? ['用户主动停止；不得将此当作普通失败立即重启等效调用。'] : []),
+    ].join('\n')
+  }
   if ('state' in finish) {
     return `〔后台命令停止未确认〕${finish.id} · ${finish.command}\n${finish.reason}\n完整输出在 ${finish.outputPath}\n命令仍需确认，不得另起等效命令。`
   }
@@ -61,8 +81,6 @@ export function backgroundNoticeText(finish: BackgroundChange): string {
         ? '后台命令跑完了'
         : '后台命令结束了（非正常退出）'
   const code = finish.exit === null ? '退出码读不到' : `exit ${finish.exit}`
-  const first = finish.command.split('\n', 1)[0]?.trim() ?? ''
-  const shown = first.length > 80 ? `${first.slice(0, 80)}…` : first
 
   return [
     `〔${how}〕${finish.id}（${code}）· ${shown}`,

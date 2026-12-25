@@ -86,6 +86,8 @@ function summarizeToolResult(row: Extract<LogRow, { readonly kind: 'tool' }>, ma
 
   const lines = nonEmptyOutputOf(row.output)
   const timing = row.elapsedMs !== null ? ` (${durationLabel(row.elapsedMs)})` : ''
+  const tailLine = lines[lines.length - 1]?.trim() ?? ''
+  if (/^\[已转后台\s.*\]$/.test(tailLine)) return `${tailLine}${timing}`
   if (row.bulk === true) {
     return lines.length === 0 ? `Large output${timing}` : `${lines.length} lines${timing}`
   }

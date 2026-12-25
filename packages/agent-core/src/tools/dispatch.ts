@@ -2,6 +2,7 @@ import type { OutputDelta, PermissionContext, RecordId, ToolCall, ToolResult } f
 import type { AgentHookPointMap } from '../hooks/agent-points.ts'
 import type { HookContext } from '../hooks/types.ts'
 import type { ToolRuntime } from '../ports.ts'
+import { createYieldGraceWaiter, safeNotifyYielded, safePending, type YieldGraceWaiter } from '../yield-wait.ts'
 import { toContent } from './blobs.ts'
 import { toolCallEvent, toolOutputDeltaEvent, toolResultEvent } from './events.ts'
 import {
@@ -9,6 +10,7 @@ import {
   OUTPUT_INVALID_ARGS,
   OUTPUT_REJECTED,
   crashedOutput,
+  detachedToolOutput,
   unknownToolOutput,
 } from './messages.ts'
 import { createRegistry } from './registry.ts'
@@ -166,16 +168,125 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
       }
 
       let rawOutcome: ToolRunResult
-      try {
+      const canDetach =
+        definition.backgroundable?.detachOnInsert === true &&
+        prepared?.release === undefined &&
+        options.asyncToolBackground !== undefined &&
+        options.insertWake !== undefined
+      if (!canDetach) {
+        try {
+          if (opts.signal?.aborted) return refused(OUTPUT_CANCELED_BEFORE_RUN)
+          rawOutcome = await definition.run(execArgs, {
+            ...(opts.entry === undefined ? {} : { entry: opts.entry }),
+            signal: opts.signal,
+            onOutput,
+            ...(prepared?.context === undefined ? {} : { extensions: prepared.context }),
+          })
+        } catch (error) {
+          rawOutcome = refused(crashedOutput(reasonOf(error)))
+        }
+      } else {
         if (opts.signal?.aborted) return refused(OUTPUT_CANCELED_BEFORE_RUN)
-        rawOutcome = await definition.run(execArgs, {
-          ...(opts.entry === undefined ? {} : { entry: opts.entry }),
-          signal: opts.signal,
-          onOutput,
-          ...(prepared?.context === undefined ? {} : { extensions: prepared.context }),
-        })
-      } catch (error) {
-        rawOutcome = refused(crashedOutput(reasonOf(error)))
+        const now = options.now ?? Date.now
+        const startedAt = now()
+        const taskController = new AbortController()
+        let detached = false
+        let adopting = false
+        const onTurnAbort = (): void => {
+          if (!detached && !adopting) taskController.abort()
+        }
+        opts.signal?.addEventListener('abort', onTurnAbort, { once: true })
+        const guardedOnOutput = (delta: OutputDelta): void => {
+          if (detached) return
+          onOutput(delta)
+        }
+        const runPromise: Promise<ToolRunResult> = (async () => {
+          try {
+            return await definition.run(execArgs, {
+              ...(opts.entry === undefined ? {} : { entry: opts.entry }),
+              signal: taskController.signal,
+              onOutput: guardedOnOutput,
+              ...(prepared?.context === undefined ? {} : { extensions: prepared.context }),
+            })
+          } catch (error) {
+            return refused(crashedOutput(reasonOf(error)))
+          }
+        })()
+        const taskDone = runPromise.then((outcome) => ({ kind: 'finished' as const, outcome }))
+        let yieldAttempted = false
+        let yieldWaiter: YieldGraceWaiter | undefined
+        const isTurnAborted = (): boolean => opts.signal?.aborted === true
+        try {
+          for (;;) {
+            if (yieldAttempted || isTurnAborted()) {
+              rawOutcome = await runPromise
+              break
+            }
+            const activeWaiter = yieldWaiter ?? (yieldWaiter = createYieldGraceWaiter({
+              trigger: options.insertWake!,
+              startedAt,
+              now,
+              graceMsOverride: options.yieldGraceMs ?? definition.backgroundable?.graceMs,
+            }))
+            const next = await Promise.race([
+              taskDone,
+              activeWaiter.promise,
+            ])
+            if (next.kind === 'finished') {
+              rawOutcome = next.outcome
+              break
+            }
+            activeWaiter.dispose()
+            yieldWaiter = undefined
+            if (isTurnAborted()) {
+              rawOutcome = await runPromise
+              break
+            }
+            if (!safePending(options.insertWake!)) continue
+            let label = definition.spec.name
+            if (definition.backgroundable?.describe !== undefined) {
+              try {
+                const described = definition.backgroundable.describe(execArgs)
+                if (typeof described === 'string' && described.trim() !== '') label = described
+              } catch {
+                label = definition.spec.name
+              }
+            }
+            let adopted: { readonly ok: true; readonly id: string; readonly outputPath: string } | { readonly ok: false; readonly reason: string }
+            adopting = true
+            try {
+              adopted = await options.asyncToolBackground!.adoptToolTask({
+                tool: definition.spec.name,
+                label,
+                startedAt,
+                promise: runPromise.then((res) => ({ ok: res.ok, output: res.output })),
+                cancel: () => taskController.abort(),
+              })
+            } catch (error) {
+              adopted = { ok: false, reason: reasonOf(error) }
+            }
+            if (!adopted.ok) {
+              adopting = false
+              if (isTurnAborted()) taskController.abort()
+              yieldAttempted = true
+              continue
+            }
+            detached = true
+            adopting = false
+            opts.signal?.removeEventListener('abort', onTurnAbort)
+            safeNotifyYielded(options.insertWake!)
+            // 绝不写入 ToolRunResult.background，避免 assertEntryShape 拒绝非 BackgroundWait/BackgroundFinish 载荷。
+            rawOutcome = {
+              ok: true,
+              output: detachedToolOutput(definition.spec.name, adopted.id, adopted.outputPath),
+            }
+            break
+          }
+        } finally {
+          adopting = false
+          yieldWaiter?.dispose()
+          opts.signal?.removeEventListener('abort', onTurnAbort)
+        }
       }
 
       if (options.hooks?.has('afterToolCall')) {

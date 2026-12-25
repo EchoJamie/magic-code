@@ -72,6 +72,42 @@ import type {
 } from '@magic/protocol'
 import type { ReasoningState } from '@magic/protocol'
 
+export const DEFAULT_YIELD_GRACE_MS = 1_500
+export const POST_YIELD_GRACE_MS = 250
+
+export type WaitYieldTrigger = {
+  /** 只读交集探测（异常时安全返回 false）。 */
+  pending(): boolean
+  /** 订阅新插入消息入队事件；返回幂等取消函数。 */
+  subscribe(listener: () => void): () => void
+  /** 返回当前工具应使用的目标宽限窗毫秒数。 */
+  graceMs?(): number
+  /** 标记本批次已实际发生过一次工具转后台。 */
+  notifyYielded?(): void
+}
+
+export type DetachedToolTaskOutcome = {
+  readonly ok: boolean
+  readonly output: string
+}
+
+export type DetachedToolTaskRequest = {
+  readonly tool: string
+  readonly label: string
+  readonly startedAt: number
+  readonly promise: Promise<DetachedToolTaskOutcome>
+  readonly cancel: () => void
+  readonly onSettle?: (outcome: DetachedToolTaskOutcome) => void
+}
+
+export type DetachedToolTaskResult =
+  | { readonly ok: true; readonly id: string; readonly outputPath: string }
+  | { readonly ok: false; readonly reason: string }
+
+export interface AsyncToolBackgroundHost {
+  adoptToolTask(request: DetachedToolTaskRequest): Promise<DetachedToolTaskResult>
+}
+
 export type EventSink = {
   emit(event: KernelEvent): void
 }
@@ -114,6 +150,7 @@ export type ModelResult = {
   readonly complete: boolean
   readonly reasoningState?: ReasoningState
   readonly toolCalls?: readonly ToolCall[]
+  readonly backoffWoken?: true
 }
 
 export type ModelStream = {
@@ -122,7 +159,7 @@ export type ModelStream = {
 }
 
 export interface ModelGateway {
-  stream(request: ModelRequest, opts: { readonly signal?: AbortSignal }): ModelStream
+  stream(request: ModelRequest, opts: { readonly signal?: AbortSignal; readonly backoffWake?: WaitYieldTrigger }): ModelStream
 }
 
 export interface ModelInfoCache {

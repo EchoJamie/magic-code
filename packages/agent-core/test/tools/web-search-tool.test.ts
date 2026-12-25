@@ -96,7 +96,7 @@ describe('web_search ② 成的那一趟', () => {
 
   test('没有辅助模型入口——构造入参只有 web', () => {
     const deps = defineWebSearchTool({ web: service(fakeWeb(() => ({ ok: true, results: [] }))) })
-    expect(Object.keys(deps).sort()).toEqual(['access', 'prepare', 'run', 'spec', 'unavailable', 'via'])
+    expect(Object.keys(deps).sort()).toEqual(['access', 'backgroundable', 'prepare', 'run', 'spec', 'unavailable', 'via'])
   })
 })
 

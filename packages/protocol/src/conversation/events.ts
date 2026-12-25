@@ -569,6 +569,10 @@ export type EventDataOf = {
   'background.state': import('./background.ts').BackgroundView
   'exec.background.done': {
     // 不落库——实时订阅专用
+    /** 后台运行类别：缺省为命令；异步工具脱钩为 `'tool'`。 */
+    readonly kind?: 'command' | 'tool'
+    /** 异步工具名（仅 `kind === 'tool'` 时提供）。 */
+    readonly tool?: string
     /** 那条运行的 id（回执上点名用它；停也按它停）。 */
     readonly id: string
     /** 交出去的那条命令（回执上照原样给一眼，好认出是哪一件）。 */

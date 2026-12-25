@@ -63,6 +63,8 @@ export type RecoveryScan = {
 }
 
 export type BackgroundFinish = {
+  readonly kind?: 'command' | 'tool'
+  readonly tool?: string
   readonly reason?: string
   readonly stoppedBy?: 'model' | 'user' | 'scope'
   readonly id: string
@@ -74,6 +76,8 @@ export type BackgroundFinish = {
 }
 
 export type BackgroundRunning = {
+  readonly kind?: 'command' | 'tool'
+  readonly tool?: string
   readonly state?: 'running' | 'stopping' | 'unconfirmed'
   readonly reason?: string
   readonly startedAt?: number
@@ -360,6 +364,16 @@ export type ExecResult =
       readonly message: string
       readonly background?: { readonly id: string; readonly outputPath: string }
       readonly timeoutMs: number
+      readonly stdout: string
+      readonly stderr: string
+      readonly truncated?: boolean
+    }
+  | {
+      readonly ok: false
+      readonly reason: 'backgrounded'
+      readonly trigger: 'insert'
+      readonly message: string
+      readonly background: { readonly id: string; readonly outputPath: string }
       readonly stdout: string
       readonly stderr: string
       readonly truncated?: boolean

@@ -38,7 +38,7 @@ export function installKeepAlive(ctx: ManagerContext): void {
     order: -300,
     run({ input: { executor } }) {
       const { backgroundView } = executor.run
-      return backgroundView !== undefined && backgroundView.commands.some(one => one.state === 'running')
+      return backgroundView !== undefined && backgroundView.commands.length > 0
         ? { action: 'stop', status: 'handled', reason: 'background-running' }
         : { action: 'continue' }
     },

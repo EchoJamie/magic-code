@@ -265,6 +265,7 @@ export async function prepareModelContext(
     accounting.newPass()
     // **用户打断插入优先于 worker board 通报**：先消费插队输入再读协作新帖，不中止在跑工具/worker。
     await runtime.consumeInserts?.()
+    if (signal.aborted) return { kind: 'aborted' }
     await runtime.collaboration?.consume()
     if (runtime.collaboration?.admit() !== undefined) return { kind: 'aborted' }
 
@@ -320,9 +321,13 @@ export async function afterModelError(
 // ══ 收束判定（外循环端口——轮尾的「续不续」由账面回答）════════════════
 
 /** 无工具调用的轮收束：用户打断插入优先，其次检查未读 Board `@mention`；续不续由准入闸回答。 */
-export async function settleContinuation(runtime: LoopRuntime): Promise<boolean> {
+export async function settleContinuation(runtime: LoopRuntime, signal?: AbortSignal): Promise<boolean> {
+  const isAborted = (): boolean => signal?.aborted === true
+  if (isAborted()) return false
   const inserted = await runtime.consumeInserts?.()
+  if (isAborted()) return false
   const changed = await runtime.collaboration?.consume()
+  if (isAborted()) return false
   return (inserted === true || changed === true) && runtime.collaboration?.admit() === undefined
 }
 

@@ -42,6 +42,15 @@ import { HINT_IDLE, HINT_RETRYING_TAIL, HINT_WORKING } from './types.ts'
 /** 退避重试的上限档数（与状态行 `n/m` 展示口径一致）。 */
 const RETRY_MAX = 3
 
+function resetRetryingStatus(view: ShellView): ShellView {
+  if (view.status.state !== 'retrying') return view
+  return patchStatus(view, {
+    state: 'working',
+    amount: null,
+    hint: hintKeepingDock(view, HINT_WORKING),
+  })
+}
+
 type DeltaData = Extract<KernelEvent, { kind: 'model.delta' }>['data']
 type ToolOutputData = Extract<KernelEvent, { kind: 'tool.output.delta' }>['data']
 type ToolResultData = Extract<KernelEvent, { kind: 'tool.result' }>['data']
@@ -59,7 +68,7 @@ export function reduce(
   }
   switch (event.kind) {
     case 'model.delta':
-      return reduceDelta(view, event.id, event.data, event.at)
+      return reduceDelta(resetRetryingStatus(view), event.id, event.data, event.at)
 
     case 'tool.call':
       return reduceToolCall(view, event.id, event.data, event.at)
@@ -70,16 +79,18 @@ export function reduce(
     case 'tool.decision':
       return reduceVerdict(view, event.data)
 
-    case 'message.user':
+    case 'message.user': {
+      const next = resetRetryingStatus(view)
       return promoteQueued(
         {
-          ...view,
+          ...next,
           taskEntry: event.data.entry,
-          sessionId: view.sessionId ?? (event.session || null),
+          sessionId: next.sessionId ?? (event.session || null),
         },
         event.data.entry,
         event.data.refs,
       )
+    }
     case 'message.assistant':
       return {
         ...view,
@@ -115,21 +126,30 @@ export function reduce(
     case 'agent.end':
       return view
 
-    case 'model.call.start':
-      return patchStatus(view, {
-        model: event.data.choice === undefined ? view.status.model : modelLabel(event.data.choice),
+    case 'model.call.start': {
+      const next = resetRetryingStatus(view)
+      return patchStatus(next, {
+        model: event.data.choice === undefined ? next.status.model : modelLabel(event.data.choice),
         window: event.data.inputBudget ?? null,
       })
+    }
     case 'model.usage':
       return patchStatus(view, { usage: event.data.inputTokens })
     case 'model.call.end':
       return view
-    case 'model.retry':
+    case 'model.retry': {
+      const maxAttempts =
+        typeof event.data.maxAttempts === 'number' &&
+        Number.isInteger(event.data.maxAttempts) &&
+        event.data.maxAttempts > 0
+          ? event.data.maxAttempts
+          : RETRY_MAX
       return patchStatus(view, {
         state: 'retrying',
-        amount: `${event.data.attempt}/${RETRY_MAX}`,
+        amount: `${event.data.attempt}/${maxAttempts}`,
         hint: `${secondsLabel(event.data.delayMs)}${HINT_RETRYING_TAIL}`,
       })
+    }
 
     case 'paths.catalog':
       return { ...view, paths: event.data }

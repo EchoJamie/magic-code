@@ -20,6 +20,7 @@ import type {
   ModelGateway,
   RecordsService,
   ToolRuntime,
+  WaitYieldTrigger,
 } from '../ports.ts'
 import type { Compactor } from './compact.ts'
 import type { CollaborationBoundary } from './work-coordination.ts'
@@ -77,6 +78,8 @@ export type LoopRuntime = {
    * 返回是否有话并入了（收束判定据此续跑）。
    */
   consumeInserts?: (() => Promise<boolean>) | undefined
+  /** 插入式消息让出探测与订阅（只读交集判据，异常安全）。 */
+  readonly insertWake?: WaitYieldTrigger | undefined
   /**
    * 当前模型的输入预算——压缩闭环与装配兜底共用这一读数。
    * 不给＝不核对预算：压缩只压一次，装配照旧全量（旧行为，供只验循环的用例）。

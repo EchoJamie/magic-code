@@ -147,6 +147,7 @@ function makeInstance(session: SessionId): FakeInstance {
       },
       busy: () => instance.busy,
       setGoal: () => { calls.push('setGoal') },
+      insertWake: { pending: () => false, subscribe: () => () => {} },
     } satisfies ConversationSession,
   }
 

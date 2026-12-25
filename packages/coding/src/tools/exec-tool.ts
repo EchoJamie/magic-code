@@ -49,6 +49,7 @@ import {
   OUTPUT_CANCELED_RUNNING,
   execMovedToBackground,
   execTimedOutOutput,
+  execYieldedToBackground,
   OUTPUT_EXEC_BACKGROUND_WITH_TIMEOUT,
   OUTPUT_EXEC_BAD_TIMEOUT,
   OUTPUT_EXEC_DESCRIPTION_REQUIRED,
@@ -72,6 +73,46 @@ import { refused, specFromRow } from './toolkit.ts'
  */
 export const EXEC_TOOL_NAME = 'exec' as const
 export const EXEC_MAX_OUTPUT_BYTES = 64 * 1024
+const INLINE_BG_PREVIEW_BYTES = 4 * 1024
+const UTF8_ENCODER = new TextEncoder()
+const UTF8_DECODER = new TextDecoder()
+
+function clipUtf8Bytes(text: string, maxBytes: number): { readonly text: string; readonly trimmed: boolean; readonly bytes: number } {
+  if (maxBytes <= 0 || text === '') return { text: '', trimmed: text !== '', bytes: 0 }
+  const raw = UTF8_ENCODER.encode(text)
+  if (raw.length <= maxBytes) return { text, trimmed: false, bytes: raw.length }
+  let end = maxBytes
+  while (end > 0 && end < raw.length && (raw[end]! & 0xc0) === 0x80) {
+    end -= 1
+  }
+  return { text: UTF8_DECODER.decode(raw.subarray(0, end)), trimmed: true, bytes: end }
+}
+
+function buildInlineBgPreview(stdout: string, stderr: string, outputPath: string): string {
+  const parts: string[] = []
+  let remaining = INLINE_BG_PREVIEW_BYTES
+  let trimmed = false
+  if (stdout !== '') {
+    const clipped = clipUtf8Bytes(stdout, remaining)
+    if (clipped.text !== '') parts.push(clipped.text)
+    remaining -= clipped.bytes
+    trimmed = trimmed || clipped.trimmed
+  }
+  if (stderr !== '') {
+    const header = '[stderr]\n'
+    const headerBytes = UTF8_ENCODER.encode(header).length
+    if (remaining > headerBytes) {
+      const clipped = clipUtf8Bytes(stderr, remaining - headerBytes)
+      if (clipped.text !== '') parts.push(`${header}${clipped.text}`)
+      trimmed = trimmed || clipped.trimmed
+    } else {
+      trimmed = true
+    }
+  }
+  if (parts.length === 0 && trimmed) return `（已截断，完整已读输出见 ${outputPath}）`
+  const joined = parts.join('\n')
+  return trimmed ? `${joined}${joined.endsWith('\n') ? '' : '\n'}（已截断，完整已读输出见 ${outputPath}）` : joined
+}
 
 /**
  * 参数模式——`JsonSchema` 在契约里是「可序列化的不透明模式」（承载形态未定），
@@ -178,6 +219,15 @@ const EXEC_PARAMETERS_WITH_BACKGROUND = {
  */
 function composeOutcome(result: ExecResult, cwd: string | undefined): ToolRunResult {
   if (!result.ok && result.reason === 'spawn') return refused(`exec 未能执行（spawn）：${result.message}`)
+  if (!result.ok && result.reason === 'backgrounded') {
+    const blocks = [execYieldedToBackground(result.background.id, result.background.outputPath)]
+    const preview = buildInlineBgPreview(result.stdout, result.stderr, result.background.outputPath)
+    if (preview !== '') blocks.push(preview)
+    const fact = cwd === undefined ? `[已转后台 ${result.background.id}]` : `[已转后台 ${result.background.id} · ${cwd}]`
+    const body = blocks.join('\n')
+    // 绝不写入 ToolRunResult.background，避免 assertEntryShape 拒绝非 BackgroundWait/BackgroundFinish 载荷。
+    return { ok: true, output: `${body}${body.endsWith('\n') ? '' : '\n'}${fact}` }
+  }
   const blocks: string[] = []
   let status: string
   if (result.ok) status = `退出 ${result.exit}`
@@ -335,7 +385,7 @@ export function defineExecTool(): ToolDefinition {
       return { command, description, background, timeoutMs: background === true ? null : timeout.ms }
     },
     async run(args, ctx): Promise<ToolRunResult> {
-      const { sandbox, background: backgroundRuns, sudo: plan } = codingToolContext(ctx)
+      const { sandbox, background: backgroundRuns, sudo: plan, yieldToBackground } = codingToolContext(ctx)
       const cwd = sandbox.sessionCwd?.()
       let sudoEnv: Readonly<Record<string, string>> | undefined
       let sudoDispose: (() => void) | undefined
@@ -353,20 +403,36 @@ export function defineExecTool(): ToolDefinition {
 
       if (args.background === true) return startBackground(command, ctx, cwd, sudoEnv, sudoDispose)
       const adopter = typeof backgroundRuns?.adopt === 'function' ? backgroundRuns : undefined
+      let disposed = false
+      const disposeOnce = sudoDispose === undefined
+        ? undefined
+        : (): void => {
+            if (disposed) return
+            disposed = true
+            try { sudoDispose?.() } catch { /* 清理异常不影响工具返回 */ }
+          }
+      let sudoHandedOff = false
       try {
         // 不传 cwd 给 sandbox.exec：由沙箱修复失效的 sessionCwd 并在命令结束后持久化 result.cwd。
         const result = await sandbox.exec(command, {
           ...(sudoEnv === undefined ? {} : { env: sudoEnv }),
           timeoutMs: args.timeoutMs, maxOutputBytes: EXEC_MAX_OUTPUT_BYTES,
           onTimeout: adopter === undefined ? 'kill' : 'background',
-          ...(adopter === undefined ? {} : { adopt: run => adopter.adopt!(run) }),
+          ...(adopter === undefined ? {} : {
+            adopt: async (run) => {
+              const adopted = await adopter.adopt!(run, disposeOnce === undefined ? undefined : { onFinish: () => disposeOnce() })
+              if (adopted.ok) sudoHandedOff = true
+              return adopted
+            },
+          }),
+          ...(adopter !== undefined && yieldToBackground !== undefined ? { yieldToBackground } : {}),
           onOutput: ctx.onOutput, signal: ctx.signal,
         })
         const outcome = composeOutcome(result, cwd)
         // **会话目录变了**才报给外壳（命令里的 `cd` 改了它）
         return result.ok && result.cwd !== undefined ? { ...outcome, cwd: result.cwd } : outcome
       } finally {
-        sudoDispose?.()
+        if (!sudoHandedOff) disposeOnce?.()
       }
     },
   })

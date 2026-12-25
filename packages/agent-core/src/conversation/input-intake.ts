@@ -14,6 +14,7 @@ import { pendingViews } from '@magic/protocol'
 import { createAgentHooks, type AgentHookRegistry } from '../hooks/agent-points.ts'
 import { resolveTurnOrigin } from '../hooks/chain.ts'
 import type { HookRejection } from '../hooks/types.ts'
+import { isAbortError } from '../model/errors.ts'
 import { appendUserEntry } from './entries.ts'
 import type { LoopRuntime } from './loop-runtime.ts'
 import { entryLogOf } from './loop-runtime.ts'
@@ -105,6 +106,7 @@ export async function prepareInput(
       input: { input },
     })
     try {
+      if (signal?.aborted) signal.throwIfAborted()
       if (inputCtx.status === 'rejected') {
         refuse(runtime, input, inputCtx.rejection!.reason, rejectionKeepDraft(inputCtx.rejection))
         return undefined
@@ -117,6 +119,7 @@ export async function prepareInput(
   signal?.throwIfAborted()
   const refs = input?.refs ?? []
   const delivery = await loadRefs(runtime, refs, signal)
+  signal?.throwIfAborted()
   if (!delivery.ok) {
     // 材料取不到＝这一份输入**没进会话**：配对一次 false（说得出是哪一份、为什么）
     refuse(runtime, input, delivery.reason)
@@ -205,6 +208,7 @@ export async function prepareInput(
       })
       if (entryId === undefined) {
         releaseTurn('aborted')
+        if (signal?.aborted) signal.throwIfAborted()
         const latest = input.ref === undefined ? undefined : runtime.records.inputs.get(input.ref)
         const headChanged = latest !== undefined && (latest.state === 'pending' || latest.state === 'executing') && latest.revision !== stored?.revision
         const extraChanged = extras.some((one) => {
@@ -241,6 +245,7 @@ export async function prepareInput(
     }
   } catch (error) {
     releaseTurn(signal?.aborted ? 'aborted' : 'failed')
+    if (signal?.aborted || isAbortError(error)) throw error
     // 落账失败＝同样**没进会话**——配对一次 false（不给的话，给了 ref 的那一份草稿
     // 就永远等不到终态）
     refuse(runtime, input, `这一条没能记下来（${messageOf(error)}）——请重新发送`)
@@ -342,7 +347,7 @@ export function refuse(
   keepDraft?: boolean,
 ): void {
   if (input === undefined) return
-  if(input.ref!==undefined)runtime.records.inputs.fail(input.ref,reason)
+  if (input.ref !== undefined) runtime.records.inputs.fail(input.ref, reason)
   runtime.sink.emit(
     runtime.stamper.stamp('input.settled', {
       ...(input.ref === undefined ? {} : { ref: input.ref }),
@@ -351,6 +356,9 @@ export function refuse(
       ...(keepDraft === undefined ? {} : { keepDraft }),
     }),
   )
+  if (input.ref !== undefined) {
+    runtime.sink.emit(runtime.stamper.stamp('input.pending', { inputs: pendingViews(runtime.records.inputs.list()) }))
+  }
 }
 
 /** 兜底（轮外）——内核自身异常：发 `error` 事件并交回结束方式。 */

@@ -80,6 +80,9 @@ export function renderBackgroundBlock(
  * 本身**，括号里是**它的现况与把手**——两半摆在一行上，模型一眼扫得完。
  */
 function entryOf(run: BackgroundRunning): string {
+  if (run.kind === 'tool') {
+    return `- 〔${run.id}〕[工具 ${run.tool ?? 'async'}] ${commandOf(run.command)}（还在跑 · 结果文件 ${run.outputPath}）`
+  }
   return `- 〔${run.id}〕${commandOf(run.command)}（还在跑 · 输出文件 ${run.outputPath}）`
 }
 

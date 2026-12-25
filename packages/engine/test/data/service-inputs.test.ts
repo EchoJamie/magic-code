@@ -74,3 +74,22 @@ test('SQLite consume 带 merged extras 原子提交：任一 extra 已撤回则�
     removeDataDir(dataDir)
   }
 })
+
+test('inputs.edit 缺省保留原 insert 位，显式传入时按新值更新', () => {
+  const dataDir = tempDataDir()
+  let store: ReturnType<typeof createRecordsStore> | undefined
+  try {
+    store = createRecordsStore({ dataDir, workspace: ['/isolated'] })
+    const inputs = store.serviceFor('s-edit-insert').inputs
+    inputs.accept({ text: 'v0', ref: 'r1', insert: true }, 1)
+    expect(inputs.edit('r1', 0, { text: 'v1' })).toBe(true)
+    expect(inputs.get('r1')?.input.insert).toBe(true)
+
+    inputs.accept({ text: 'p0', ref: 'r2' }, 2)
+    expect(inputs.edit('r2', 0, { text: 'p1', insert: true })).toBe(true)
+    expect(inputs.get('r2')?.input.insert).toBe(true)
+  } finally {
+    store?.close()
+    removeDataDir(dataDir)
+  }
+})
