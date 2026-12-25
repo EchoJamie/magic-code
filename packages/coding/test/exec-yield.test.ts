@@ -221,7 +221,7 @@ describe('pushHandoverChunk sliding-window invariant', () => {
   })
 })
 
-describe('coding.cross-tree-hint ordering on backgrounded vs normal exec', () => {
+describe('coding.cross-tree-hint ordering on backgrounded vs normal tool output', () => {
   test('inserts hint before trailing [已转后台 ...] line and appends at end for normal exec', async () => {
     const base = mkdtempSync(join(tmpdir(), 'magic-hint-'))
     const { mkdirSync, writeFileSync, realpathSync } = await import('node:fs')

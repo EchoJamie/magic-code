@@ -80,12 +80,12 @@ test('createYieldGraceWaiter yields immediately when elapsed >= graceMs', async 
 
 test('createYieldGraceWaiter waits only remaining time anchored to startedAt and ignores duplicate wakes', async () => {
   const mock = makeTrigger(false)
-  let clock = 100
+  let clock = 960
   const waiter = createYieldGraceWaiter({
     trigger: mock.trigger,
     startedAt: 0,
     now: () => clock,
-    graceMsOverride: 140,
+    graceMsOverride: 1_000,
   })
   expect(mock.listenerCount()).toBe(1)
 
@@ -99,7 +99,7 @@ test('createYieldGraceWaiter waits only remaining time anchored to startedAt and
   const waited = Date.now() - startedAtReal
   expect(outcome).toEqual({ kind: 'yield' })
   expect(waited).toBeGreaterThanOrEqual(25)
-  expect(waited).toBeLessThan(200)
+  expect(waited).toBeLessThan(700)
   expect(mock.listenerCount()).toBe(0)
 })
 

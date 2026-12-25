@@ -1,11 +1,14 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { WaitYieldTrigger } from '@magic/agent-core'
+import { createAgentHooks, type WaitYieldTrigger } from '@magic/agent-core'
+import type { KernelEvent } from '@magic/protocol'
+import { createCodingExtension } from '../src/coding-extension.ts'
 import { createBackgroundRuns } from '../src/resources/background.ts'
 import { runCommand } from '../src/resources/exec.ts'
 import { createWorkspaceService } from '../src/resources/workspace.ts'
+import { CODING_EXTENSION_KEYS } from '../src/tools/context.ts'
 
 const BUN = JSON.stringify(process.execPath)
 const shQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
@@ -297,6 +300,85 @@ const iv = setInterval(() => {
       }
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('coding.cross-tree-hint handles call.name === "exec" using live sandbox.sessionCwd()', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'magic-exec-hint-'))
+    const repoDir = join(base, 'repo')
+    const wtDir = join(base, 'wt-feat-b')
+    const wtGitDir = join(repoDir, '.git', 'worktrees', 'feat-b')
+    mkdirSync(join(repoDir, 'src'), { recursive: true })
+    mkdirSync(wtGitDir, { recursive: true })
+    mkdirSync(join(wtDir, 'src'), { recursive: true })
+    writeFileSync(join(repoDir, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+    writeFileSync(join(wtGitDir, 'HEAD'), 'ref: refs/heads/feat/b\n')
+    writeFileSync(join(wtGitDir, 'commondir'), '../..\n')
+    writeFileSync(join(wtDir, '.git'), `gitdir: ${wtGitDir}\n`)
+    const realRepoDir = realpathSync(repoDir)
+    let idSeq = 0
+    try {
+      const workspace = createWorkspaceService({ roots: [repoDir] })
+      const extension = createCodingExtension()
+      const plugin = extension.createSession({
+        session: 's-exec-hint',
+        workspace,
+        sink: { emit: () => {} },
+        stamper: {
+          stamp: (kind, data) =>
+            ({ id: ++idSeq, session: 's-exec-hint', turn: null, step: null, at: Date.now(), kind, data }) as KernelEvent,
+          beginTurn: () => {},
+        },
+        activeWorktreeRoot: wtDir,
+      })
+      const hooks = createAgentHooks()
+      plugin.registerHooks?.(hooks)
+      const execDef = plugin.tools.find((t) => t.spec.name === 'exec')!
+      const prepared = await plugin.toolExtension.prepare?.({
+        call: { id: 'c-cd', name: 'exec', args: { command: `cd ${shQuote(realRepoDir)}`, description: 'cd repo' } },
+        definition: execDef,
+        callRef: 1,
+        opts: {},
+      })
+      const cdRes = await execDef.run(
+        { command: `cd ${shQuote(realRepoDir)}`, description: 'cd repo' },
+        { signal: undefined, onOutput: undefined, extensions: prepared?.context ?? {} },
+      )
+      expect(cdRes.ok).toBe(true)
+
+      const bgCtx = await hooks.run('afterToolCall', {
+        sessionId: 's-exec-hint',
+        input: {
+          call: { id: 'c-bg', name: 'exec', args: { command: 'sleep 5', description: 'bg' } },
+          definition: execDef,
+          callRef: 2,
+          ownNote: false,
+        },
+        result: { ok: true, output: `运行中\n[已转后台 bg-1 · ${realRepoDir}]` },
+      })
+      const bgLines = bgCtx.result.output.split('\n')
+      expect(bgLines[0]).toBe('运行中')
+      expect(bgLines[1]).toContain('[提示：本次命令工作目录位于同仓另一工作树')
+      expect(bgLines.at(-1)).toBe(`[已转后台 bg-1 · ${realRepoDir}]`)
+
+      const normalCtx = await hooks.run('afterToolCall', {
+        sessionId: 's-exec-hint',
+        input: {
+          call: { id: 'c-ok', name: 'exec', args: { command: 'pwd', description: 'pwd' } },
+          definition: execDef,
+          callRef: 3,
+          ownNote: false,
+        },
+        result: { ok: true, output: `[退出 0 · ${realRepoDir}]\nok` },
+      })
+      const normalLines = normalCtx.result.output.split('\n')
+      expect(normalLines[0]).toBe(`[退出 0 · ${realRepoDir}]`)
+      expect(normalLines[1]).toBe('ok')
+      expect(normalLines.at(-1)).toContain('[提示：本次命令工作目录位于同仓另一工作树')
+      expect(prepared?.context?.[CODING_EXTENSION_KEYS.sandbox]).toBeDefined()
+      await plugin.close?.()
+    } finally {
+      rmSync(base, { recursive: true, force: true })
     }
   })
 })

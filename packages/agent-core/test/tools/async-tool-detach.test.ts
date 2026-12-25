@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import type { KernelEvent, PageFetch, SessionId, WebSearchOutcome } from '@magic/protocol'
 import {
+  DEFAULT_YIELD_GRACE_MS,
   createAgentHooks,
+  createConversationSession,
   createToolRuntime,
   defineMcpTools,
   defineTool,
@@ -11,7 +14,7 @@ import {
   type McpConnection,
   type WaitYieldTrigger,
 } from '../../src/index.ts'
-import { makeFauxRecords, makeFauxSink, makeTestStamper } from '../support/faux/index.ts'
+import { createFauxGateway, makeFauxRecords, makeFauxSink, makeTestStamper } from '../support/faux/index.ts'
 
 function makeTrigger(initial = false) {
   let pending = initial
@@ -341,5 +344,233 @@ describe('dispatch.ts async tool detach state machine', () => {
     expect(taskAborted).toBe(true)
     expect(res.ok).toBe(false)
     expect(res.output).toBe('aborted-foreground')
+  })
+
+  test('parallel readOnly [web_fetch, web_search] batch detaches both without abort, preserves initiation order, and absorbs insert', async () => {
+    const fetchStarted = Promise.withResolvers<void>()
+    const searchStarted = Promise.withResolvers<void>()
+    const fetchDeferred = Promise.withResolvers<PageFetch>()
+    const searchDeferred = Promise.withResolvers<WebSearchOutcome>()
+    let fetchAborted = false
+    let searchAborted = false
+
+    const webFetchTool = defineWebFetchTool({
+      web: () => ({
+        ok: true,
+        provider: 'mock',
+        scope: 's1',
+        web: {
+          fetchPage: (_url, opts) => {
+            opts?.signal?.addEventListener('abort', () => { fetchAborted = true }, { once: true })
+            fetchStarted.resolve()
+            return fetchDeferred.promise
+          },
+          search: async () => ({ ok: true, results: [] }),
+        },
+      }),
+      distiller: () => ({
+        distill: async (input) => ({
+          ok: true,
+          answer: `distilled:${input.prompt}`,
+          model: 'cantrip-mock',
+        }),
+      }),
+    })
+
+    const webSearchTool = defineWebSearchTool({
+      web: () => ({
+        ok: true,
+        provider: 'mock',
+        scope: 's1',
+        web: {
+          fetchPage: async () => ({ ok: false, reason: 'unused' }),
+          search: (_input, opts) => {
+            opts?.signal?.addEventListener('abort', () => { searchAborted = true }, { once: true })
+            searchStarted.resolve()
+            return searchDeferred.promise
+          },
+        },
+      }),
+    })
+
+    const session = 's-par-web' as SessionId
+    const records = makeFauxRecords()
+    const sink = makeFauxSink()
+    const stamper = makeTestStamper({ session })
+    const adopted: Array<{ readonly id: string; readonly req: DetachedToolTaskRequest }> = []
+    let seq = 0
+    const host: AsyncToolBackgroundHost = {
+      async adoptToolTask(req) {
+        const id = `bg-${(seq += 1)}`
+        adopted.push({ id, req })
+        return { ok: true, id, outputPath: `/tmp/${id}.log` }
+      },
+    }
+
+    let liveWake: WaitYieldTrigger | undefined
+    const earlyListeners = new Set<() => void>()
+    const earlyUnsubs = new Map<() => void, () => void>()
+    const insertWakeProxy: WaitYieldTrigger = {
+      pending: () => liveWake?.pending() ?? false,
+      subscribe(listener) {
+        if (liveWake !== undefined) return liveWake.subscribe(listener)
+        earlyListeners.add(listener)
+        return () => {
+          earlyListeners.delete(listener)
+          earlyUnsubs.get(listener)?.()
+          earlyUnsubs.delete(listener)
+        }
+      },
+      graceMs: () => liveWake?.graceMs?.() ?? DEFAULT_YIELD_GRACE_MS,
+      notifyYielded: () => liveWake?.notifyYielded?.(),
+    }
+
+    const tools = createToolRuntime({
+      hooks: createAgentHooks(),
+      sink,
+      stamper,
+      blobs: records.blobs,
+      tools: [webFetchTool, webSearchTool],
+      insertWake: insertWakeProxy,
+      asyncToolBackground: host,
+      yieldGraceMs: 0,
+    })
+    const gateway = createFauxGateway({
+      stamper,
+      turns: [
+        {
+          toolCalls: [
+            { name: 'web_fetch', args: { url: 'https://example.com/guide', prompt: 'summarize' } },
+            { name: 'web_search', args: { query: 'magic code insert yield' } },
+          ],
+        },
+        { text: 'parallel-done' },
+      ],
+    })
+    const svc = createConversationSession({
+      session,
+      prompt: { cwd: '/tmp', shell: 'sh', platform: process.platform, date: '2026-12-25' },
+      gateway,
+      tools,
+      records,
+      sink,
+      stamper,
+      now: () => Date.now(),
+    })
+    liveWake = svc.insertWake
+    for (const listener of earlyListeners) {
+      earlyUnsubs.set(listener, liveWake.subscribe(listener))
+    }
+    earlyListeners.clear()
+
+    svc.submit({ text: 'run parallel web', ref: 'u-par-1' })
+    await Promise.all([fetchStarted.promise, searchStarted.promise])
+    svc.submit({ text: 'insert-parallel-web', ref: 'ins-par', insert: true })
+
+    const deadline = Date.now() + 3_000
+    while (Date.now() < deadline && !sink.events.some((e) => e.kind === 'agent.state' && e.data.state === 'waiting')) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+
+    expect(fetchAborted).toBe(false)
+    expect(searchAborted).toBe(false)
+    expect(adopted).toHaveLength(2)
+    expect(new Set(adopted.map((item) => item.id))).toEqual(new Set(['bg-1', 'bg-2']))
+
+    const fetchAdopted = adopted.find((item) => item.req.tool === 'web_fetch')!
+    const searchAdopted = adopted.find((item) => item.req.tool === 'web_search')!
+    expect(fetchAdopted).toBeDefined()
+    expect(searchAdopted).toBeDefined()
+
+    const results = sink.byKind('tool.result') as Extract<KernelEvent, { kind: 'tool.result' }>[]
+    expect(results).toHaveLength(2)
+    expect(results.every((r) => r.data.ok && r.data.notExecuted !== true)).toBe(true)
+    const texts = results.map((r) => ('text' in r.data.output ? r.data.output.text : ''))
+    expect(texts[0]!.trimEnd().split('\n').at(-1)).toBe(`[已转后台 ${fetchAdopted.id} · web_fetch]`)
+    expect(texts[1]!.trimEnd().split('\n').at(-1)).toBe(`[已转后台 ${searchAdopted.id} · web_search]`)
+
+    expect(gateway.requests).toHaveLength(2)
+    const req2 = JSON.stringify(gateway.requests[1]!.messages)
+    expect(req2).toContain('insert-parallel-web')
+    expect(req2).toContain(`[已转后台 ${fetchAdopted.id} · web_fetch]`)
+    expect(req2).toContain(`[已转后台 ${searchAdopted.id} · web_search]`)
+
+    fetchDeferred.resolve({ ok: true, url: 'https://example.com/guide', title: 'Guide', markdown: '# Guide' })
+    searchDeferred.resolve({ ok: true, results: [{ title: 'Hit', url: 'https://example.com/hit', summary: 'Found' }] })
+    const [fetchOutcome, searchOutcome] = await Promise.all([fetchAdopted.req.promise, searchAdopted.req.promise])
+    expect(fetchOutcome.ok).toBe(true)
+    expect(fetchOutcome.output).toContain('distilled:summarize')
+    expect(searchOutcome.ok).toBe(true)
+    expect(searchOutcome.output).toContain('Found')
+
+    await svc.shutdown()
+  })
+
+  test('async tools degrade to foreground wait when asyncToolBackground is undefined', async () => {
+    const webFetchTool = defineWebFetchTool({
+      web: () => ({
+        ok: true,
+        provider: 'mock',
+        scope: 's1',
+        web: {
+          fetchPage: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 15))
+            return { ok: true, url: 'https://example.com/a', title: 'A', markdown: 'body' }
+          },
+          search: async () => ({ ok: true, results: [] }),
+        },
+      }),
+      distiller: () => ({ distill: async () => ({ ok: true, answer: 'fetch-fg', model: 'm' }) }),
+    })
+    const webSearchTool = defineWebSearchTool({
+      web: () => ({
+        ok: true,
+        provider: 'mock',
+        scope: 's1',
+        web: {
+          fetchPage: async () => ({ ok: false, reason: 'unused' }),
+          search: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 15))
+            return { ok: true, results: [{ title: 'S', url: 'https://example.com/s', summary: 'search-fg' }] }
+          },
+        },
+      }),
+    })
+    const mcpToolInfos = [{ name: 'lookup', description: 'lookup', parameters: { type: 'object' as const }, validate: () => undefined }]
+    const [mcpTool] = defineMcpTools({
+      server: 'docs',
+      transport: 'stdio',
+      state: { status: 'available' },
+      rejected: [],
+      tools: () => mcpToolInfos,
+      call: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 15))
+        return { kind: 'result', ok: true, parts: [{ kind: 'text', text: 'mcp-fg' }] }
+      },
+      close: async () => {},
+      reconnect: async () => {},
+    })
+
+    const runtime = createToolRuntime({
+      sink: makeFauxSink(),
+      stamper: makeTestStamper(),
+      blobs: makeFauxRecords().blobs,
+      tools: [webFetchTool, webSearchTool, mcpTool!],
+      insertWake: makeTrigger(true).trigger,
+      yieldGraceMs: 0,
+    })
+
+    const r1 = await runtime.invoke({ id: 'w1', name: 'web_fetch', args: { url: 'https://example.com/a', prompt: 'p' } }, {})
+    const r2 = await runtime.invoke({ id: 'w2', name: 'web_search', args: { query: 'q' } }, {})
+    const r3 = await runtime.invoke({ id: 'w3', name: mcpTool!.spec.name, args: {} }, {})
+    expect(r1.ok).toBe(true)
+    expect(r1.output).toContain('fetch-fg')
+    expect(r1.output).not.toContain('[已转后台')
+    expect(r2.ok).toBe(true)
+    expect(r2.output).toContain('search-fg')
+    expect(r2.output).not.toContain('[已转后台')
+    expect(r3.ok).toBe(true)
+    expect(r3.output).toContain('mcp-fg')
+    expect(r3.output).not.toContain('[已转后台')
   })
 })

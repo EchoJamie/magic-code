@@ -205,6 +205,7 @@ export type AdoptedRun = HandoverResult
 export type BackgroundRegistry = Omit<BackgroundRuns, 'adopt'> & {
   adopt(request: AdoptRequest): Promise<AdoptedRun>
   adoptToolTask?(request: AdoptToolTaskRequest): Promise<DetachedToolTaskResult>
+  closeOwned?(ids: ReadonlySet<string>): Promise<void>
   close?(): Promise<void>
 }
 
@@ -221,10 +222,11 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
   let seq = 0
   let registryClosed = false
 
-  const cancelAllToolRuns = (): Promise<void>[] => {
+  const cancelToolRuns = (ids?: ReadonlySet<string>): Promise<void>[] => {
     const waiting: Promise<void>[] = []
     for (const run of live.values()) {
       if (run.kind !== 'tool' || run.done) continue
+      if (ids !== undefined && !ids.has(run.id)) continue
       run.stopping = true
       try { run.cancel() } catch { /* 单工具取消异常不阻断其余工具收尾 */ }
       waiting.push(run.settled)
@@ -232,7 +234,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
     return waiting
   }
   const onScopeAbort = (): void => {
-    cancelAllToolRuns()
+    cancelToolRuns()
   }
   if (options.signal?.aborted === true) {
     onScopeAbort()
@@ -558,10 +560,16 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
       return { ok: true, id, outputPath }
     },
 
+    async closeOwned(ids: ReadonlySet<string>): Promise<void> {
+      const pending = cancelToolRuns(ids)
+      if (pending.length === 0) return
+      await waitWithTimeout(Promise.allSettled(pending), stopTimeoutMs)
+    },
+
     async close(): Promise<void> {
       registryClosed = true
       options.signal?.removeEventListener('abort', onScopeAbort)
-      const pending = cancelAllToolRuns()
+      const pending = cancelToolRuns()
       if (pending.length === 0) return
       await waitWithTimeout(Promise.allSettled(pending), stopTimeoutMs)
     },
@@ -602,7 +610,6 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
             return failed(`${id} 发出取消后还没结束——状态待确认（${run.tool}）`)
           }
         }
-        await waitWithTimeout(run.settled, stopTimeoutMs)
         return { ok: true, note: `已停掉后台工具 ${id}（${run.tool}）` }
       }
 

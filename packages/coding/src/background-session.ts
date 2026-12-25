@@ -17,13 +17,24 @@ export function createBackgroundSession(input: {
   const stopping = new Map<string, Promise<BackgroundStop>>()
   const stopSources = new Map<string, 'model' | 'user'>()
   let waiting: readonly string[] = []
+  let sessionClosed = false
+  const isStopped = (): boolean => sessionClosed || input.stopped()
+  const closeOwnedIds = async (ids: ReadonlySet<string>): Promise<void> => {
+    if (typeof input.runs.closeOwned === 'function') {
+      await input.runs.closeOwned(ids)
+      return
+    }
+    const ownedTools = running().filter((run) => run.kind === 'tool' && ids.has(run.id))
+    if (ownedTools.length === 0) return
+    await Promise.allSettled(ownedTools.map((run) => input.runs.stop(run.id)))
+  }
   const running = () => input.runs.running().filter(run => owned.has(run.id))
   const view = (): BackgroundView => ({ commands: running().map(run => ({ ...run, session: input.session, execution: input.execution })), waiting: waiting.length ? [input.session] : [] })
   const changed = () => input.changed(view())
   const cancelWait = () => { if (waiting.length) { waiting = []; changed() } }
   const finish = (done: BackgroundFinish, release: () => void) => {
     if (completed.has(done.id)) return
-    const source = input.stopped() ? 'scope' : stopSources.get(done.id)
+    const source = isStopped() ? 'scope' : stopSources.get(done.id)
     if (source) done = { ...done, stoppedBy: source }
     completed.set(done.id, done)
     if (waiting.includes(done.id)) cancelWait()
@@ -98,7 +109,7 @@ export function createBackgroundSession(input: {
      * 结束时那一声照旧投给模型。
      */
     async adopt(request: AdoptRequest, opts?: { onFinish?: (finish: BackgroundFinish) => void }): Promise<AdoptedRun> {
-      if (input.stopped()) {
+      if (isStopped()) {
         return { ok: false, reason: '执行范围已停止，不能托管新的后台命令' }
       }
       const release = input.begin()
@@ -122,7 +133,7 @@ export function createBackgroundSession(input: {
       } catch (error) { release(); throw error }
     },
     wait(ids) {
-      if (input.stopped()) return { ok: false, reason: '执行范围已停止，不能登记等待' }
+      if (isStopped()) return { ok: false, reason: '执行范围已停止，不能登记等待' }
       const missing = ids.find(id => !owned.has(id))
       if (missing !== undefined) return { ok: false, reason: `没有本会话持有的后台命令 ${missing}` }
       const results = ids.flatMap(id => completed.has(id) ? [completed.get(id)!] : [])
@@ -134,7 +145,7 @@ export function createBackgroundSession(input: {
   }
   const asyncTools: AsyncToolBackgroundHost = {
     async adoptToolTask(request: DetachedToolTaskRequest): Promise<DetachedToolTaskResult> {
-      if (input.stopped()) {
+      if (isStopped()) {
         return { ok: false, reason: '执行范围已停止，不能托管新的后台工具任务' }
       }
       if (typeof input.runs.adoptToolTask !== 'function') {
@@ -151,8 +162,12 @@ export function createBackgroundSession(input: {
             else finish(done, release)
           },
         })
-        if (result.ok) owned.add(result.id)
-        else release()
+        if (result.ok) {
+          owned.add(result.id)
+          if (isStopped()) void closeOwnedIds(new Set([result.id]))
+        } else {
+          release()
+        }
         ready = true
         if (early) finish(early, release)
         changed()
@@ -163,6 +178,9 @@ export function createBackgroundSession(input: {
       }
     },
   }
-  const close = (): Promise<void> => input.runs.close?.() ?? Promise.resolve()
+  const close = async (): Promise<void> => {
+    sessionClosed = true
+    await closeOwnedIds(owned)
+  }
   return { port, asyncTools, view, cancelWait, waiting: () => waiting.length > 0, stop: (id: string) => stop(id, 'user'), close }
 }

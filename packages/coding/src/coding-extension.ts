@@ -205,27 +205,28 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
 
       let closed = false
       let closePromise: Promise<void> | undefined
-      const closeCodingSession = (): Promise<void> => {
-        if (closePromise !== undefined) return closePromise
-        closed = true
-        closePromise = (bgSession?.close() ?? Promise.resolve()).catch(() => undefined)
-        return closePromise
-      }
+      const ownsRuns =
+        input.enableBackground === true &&
+        extOptions.backgroundRuns === undefined &&
+        extOptions.backgroundDir !== undefined
       const runs =
-        extOptions.backgroundRuns ??
-        (extOptions.backgroundDir === undefined
+        input.enableBackground !== true
           ? undefined
-          : createBackgroundRuns({
-              dir: sessionBackgroundDir(extOptions.backgroundDir, input.session),
-              workspace: input.workspace,
-              ...(env === undefined ? {} : { env }),
-              ...(shell === undefined ? {} : { shell }),
-              ...(extOptions.signal === undefined ? {} : { signal: extOptions.signal }),
-              ...(extOptions.ledger === undefined ? {} : { ledger: extOptions.ledger }),
-            }))
+          : (extOptions.backgroundRuns ??
+              (extOptions.backgroundDir === undefined
+                ? undefined
+                : createBackgroundRuns({
+                    dir: sessionBackgroundDir(extOptions.backgroundDir, input.session),
+                    workspace: input.workspace,
+                    ...(env === undefined ? {} : { env }),
+                    ...(shell === undefined ? {} : { shell }),
+                    ...(extOptions.signal === undefined ? {} : { signal: extOptions.signal }),
+                    ...(extOptions.ledger === undefined ? {} : { ledger: extOptions.ledger }),
+                    ...(input.now === undefined ? {} : { now: input.now }),
+                  })))
 
       const bgSession =
-        input.enableBackground !== true || runs === undefined
+        runs === undefined
           ? undefined
           : createBackgroundSession({
               runs,
@@ -238,6 +239,16 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
               },
               deliver: (finish, ref) => input.deliverBackground?.(finish, ref) ?? false,
             })
+
+      const closeCodingSession = (): Promise<void> => {
+        if (closePromise !== undefined) return closePromise
+        closed = true
+        closePromise = (async () => {
+          await bgSession?.close()
+          if (ownsRuns) await runs?.close?.()
+        })().catch(() => undefined)
+        return closePromise
+      }
 
       const backgroundPort: BackgroundRuns | undefined = bgSession?.port
       const primaryRoot = input.workspace.defaultRoot()

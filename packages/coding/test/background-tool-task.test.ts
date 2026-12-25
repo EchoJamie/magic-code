@@ -9,6 +9,8 @@ import { createCodingExtension } from '../src/coding-extension.ts'
 import { renderBackgroundBlock } from '../src/prompt/background.ts'
 import { createBackgroundRuns, MAX_BG_TOOL_OUTPUT_BYTES } from '../src/resources/background.ts'
 import { createWorkspaceService } from '../src/resources/workspace.ts'
+import { CODING_EXTENSION_KEYS } from '../src/tools/context.ts'
+import type { BackgroundRuns } from '../src/ports.ts'
 import { makeFauxSink, makeTestStamper } from './support/faux/index.ts'
 
 function withTempDir(fn: (dir: string) => void | Promise<void>) {
@@ -271,6 +273,171 @@ describe('BackgroundRegistry unified ToolRun support (Layer 1)', () => {
       expect(cmdRes.ok).toBe(false)
       expect(began).toBe(0)
       expect(runs.running()).toHaveLength(0)
+    }))
+
+  test('enableBackground:false skips creating BackgroundRegistry and leaking signal listeners; enableBackground:true forwards input.now and unbinds on close', () =>
+    withTempDir(async (dir) => {
+      const ws = createWorkspaceService({ roots: [dir] })
+      const controller = new AbortController()
+      let addCalls = 0
+      let removeCalls = 0
+      const origAdd = controller.signal.addEventListener.bind(controller.signal)
+      const origRemove = controller.signal.removeEventListener.bind(controller.signal)
+      controller.signal.addEventListener = ((...args: Parameters<AbortSignal['addEventListener']>) => {
+        if (args[0] === 'abort') addCalls += 1
+        return origAdd(...args)
+      }) as AbortSignal['addEventListener']
+      controller.signal.removeEventListener = ((...args: Parameters<AbortSignal['removeEventListener']>) => {
+        if (args[0] === 'abort') removeCalls += 1
+        return origRemove(...args)
+      }) as AbortSignal['removeEventListener']
+
+      const bgDir = join(dir, 'bg-gated')
+      const ext = createCodingExtension({ backgroundDir: bgDir, signal: controller.signal })
+
+      const workerPlugin = ext.createSession({
+        session: 's-worker',
+        workspace: ws,
+        sink: makeFauxSink(),
+        stamper: makeTestStamper({ session: 's-worker' }),
+        enableBackground: false,
+      })
+      expect(addCalls).toBe(0)
+      expect(removeCalls).toBe(0)
+      expect(workerPlugin.asyncToolBackground).toBeUndefined()
+      expect(workerPlugin.hasBackgroundWait).toBeUndefined()
+      await workerPlugin.close?.()
+      expect(addCalls).toBe(0)
+      expect(removeCalls).toBe(0)
+
+      const coordPlugin = ext.createSession({
+        session: 's-coord',
+        workspace: ws,
+        sink: makeFauxSink(),
+        stamper: makeTestStamper({ session: 's-coord' }),
+        enableBackground: true,
+        now: () => 987_654_321,
+      })
+      expect(addCalls).toBe(1)
+      expect(removeCalls).toBe(0)
+      expect(coordPlugin.asyncToolBackground).toBeDefined()
+
+      const execDef = coordPlugin.tools.find((t) => t.spec.name === 'exec')!
+      const prepared = await coordPlugin.toolExtension.prepare?.({
+        call: { id: 'c-now', name: 'exec', args: { command: 'echo now', description: 'now' } },
+        definition: execDef,
+        callRef: 1,
+        opts: {},
+      })
+      const bg = prepared?.context?.[CODING_EXTENSION_KEYS.background] as BackgroundRuns | undefined
+      expect(bg?.adopt).toBeDefined()
+      const adopted = await bg!.adopt!({
+        command: 'echo now',
+        cwd: dir,
+        proc: { pid: 1, exited: new Promise(() => {}) },
+        startedAt: 1,
+        prefix: '',
+      })
+      expect(adopted.ok).toBe(true)
+      expect(bg!.running()[0]?.startedAt).toBe(987_654_321)
+
+      await coordPlugin.close?.()
+      expect(removeCalls).toBe(1)
+    }))
+
+  test('closing one session on an injected shared BackgroundRegistry cancels only its owned ToolRuns without closing sibling sessions', () =>
+    withTempDir(async (dir) => {
+      const ws = createWorkspaceService({ roots: [dir] })
+      const sharedRuns = createBackgroundRuns({ dir: join(dir, 'bg-shared'), workspace: ws, stopTimeoutMs: 100 })
+      const ext = createCodingExtension({ backgroundRuns: sharedRuns })
+      const deliveredA: BackgroundChange[] = []
+      const deliveredB: BackgroundChange[] = []
+
+      const pluginA = ext.createSession({
+        session: 's-a',
+        workspace: ws,
+        sink: makeFauxSink(),
+        stamper: makeTestStamper({ session: 's-a' }),
+        enableBackground: true,
+        deliverBackground: (change) => { deliveredA.push(change); return true },
+      })
+      const pluginB = ext.createSession({
+        session: 's-b',
+        workspace: ws,
+        sink: makeFauxSink(),
+        stamper: makeTestStamper({ session: 's-b' }),
+        enableBackground: true,
+        deliverBackground: (change) => { deliveredB.push(change); return true },
+      })
+
+      let a1Cancelled = false
+      let resolveA1!: (v: { ok: boolean; output: string }) => void
+      const a1 = new Promise<{ ok: boolean; output: string }>((resolve) => { resolveA1 = resolve })
+      let b1Cancelled = false
+      let resolveB1!: (v: { ok: boolean; output: string }) => void
+      const b1 = new Promise<{ ok: boolean; output: string }>((resolve) => { resolveB1 = resolve })
+      let resolveB2!: (v: { ok: boolean; output: string }) => void
+      const b2 = new Promise<{ ok: boolean; output: string }>((resolve) => { resolveB2 = resolve })
+
+      try {
+        const adoptedA1 = await pluginA.asyncToolBackground!.adoptToolTask({
+          tool: 'web_fetch',
+          label: 'https://example.com/a1',
+          startedAt: 1,
+          promise: a1,
+          cancel: () => {
+            a1Cancelled = true
+            resolveA1({ ok: false, output: 'a1-cancelled' })
+          },
+        })
+        const adoptedB1 = await pluginB.asyncToolBackground!.adoptToolTask({
+          tool: 'web_search',
+          label: 'b1-query',
+          startedAt: 2,
+          promise: b1,
+          cancel: () => {
+            b1Cancelled = true
+            resolveB1({ ok: false, output: 'b1-cancelled' })
+          },
+        })
+        expect(adoptedA1.ok).toBe(true)
+        expect(adoptedB1.ok).toBe(true)
+        if (!adoptedA1.ok || !adoptedB1.ok) return
+
+        await pluginA.close?.()
+        expect(a1Cancelled).toBe(true)
+        expect(deliveredA.some((d) => !('state' in d) && d.stoppedBy === 'scope' && d.id === adoptedA1.id)).toBe(true)
+        expect(b1Cancelled).toBe(false)
+        expect(sharedRuns.running().map((r) => r.id)).toEqual([adoptedB1.id])
+
+        const rejectA2 = await pluginA.asyncToolBackground!.adoptToolTask({
+          tool: 'web_fetch',
+          label: 'https://example.com/a2',
+          startedAt: 3,
+          promise: Promise.resolve({ ok: true, output: 'no' }),
+          cancel: () => {},
+        })
+        expect(rejectA2.ok).toBe(false)
+
+        const adoptedB2 = await pluginB.asyncToolBackground!.adoptToolTask({
+          tool: 'web_fetch',
+          label: 'https://example.com/b2',
+          startedAt: 4,
+          promise: b2,
+          cancel: () => resolveB2({ ok: false, output: 'b2-cancelled' }),
+        })
+        expect(adoptedB2.ok).toBe(true)
+        expect(deliveredB).toHaveLength(0)
+
+        resolveB1({ ok: true, output: 'b1-done' })
+        resolveB2({ ok: true, output: 'b2-done' })
+      } finally {
+        resolveA1({ ok: false, output: 'cleanup' })
+        resolveB1({ ok: false, output: 'cleanup' })
+        resolveB2({ ok: false, output: 'cleanup' })
+        await pluginB.close?.()
+        await sharedRuns.close?.()
+      }
     }))
 })
 

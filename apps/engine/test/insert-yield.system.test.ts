@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -7,8 +7,11 @@ import {
   createAgentHooks,
   createConversationSession,
   createModelGateway,
+  createPageDistiller,
   createToolRuntime,
   defineMcpTools,
+  defineWebFetchTool,
+  defineWebSearchTool,
   type McpConnection,
   type ModelGateway,
   type WaitYieldTrigger,
@@ -22,7 +25,7 @@ import {
 } from '@magic/coding'
 import { createRecordsStore } from '@magic/engine'
 import { createFauxGateway, makeFauxRecords, makeFauxSink, makeTestStamper } from '@magic/faux'
-import type { BackgroundChange, BackgroundView, KernelEvent, McpCallOutcome, SessionId } from '@magic/protocol'
+import type { BackgroundChange, BackgroundView, KernelEvent, McpCallOutcome, PageFetch, SessionId, WebSearchOutcome } from '@magic/protocol'
 
 const BUN = JSON.stringify(process.execPath)
 const shQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
@@ -522,8 +525,230 @@ const iv = setInterval(() => {
       await codingPlugin.close?.()
       await svc.shutdown()
     } finally {
-      try { writeFileSync(doneFile, '') } catch { /* ignore */ }
-      try { releaseMcp?.({ kind: 'result', ok: true, parts: [] }) } catch { /* ignore */ }
+      try { writeFileSync(doneFile, '') } catch { /* ignore cleanup errors */ }
+      try { releaseMcp?.({ kind: 'result', ok: true, parts: [] }) } catch { /* ignore cleanup errors */ }
+      try { await codingClose?.() } catch { /* ignore cleanup errors */ }
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  test('parallel web_fetch (with real createPageDistiller + pure-memory cantripStamper) and web_search detach, persist 0600 results, and degrade when enableBackground is false', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'magic-sys-webpar-'))
+    const store = createRecordsStore({ dataDir: dir, workspace: [dir] })
+    const fetchDeferred = Promise.withResolvers<PageFetch>()
+    const searchDeferred = Promise.withResolvers<WebSearchOutcome>()
+    const fetchStarted = Promise.withResolvers<void>()
+    const searchStarted = Promise.withResolvers<void>()
+    let codingClose: (() => Promise<void> | void) | undefined
+    try {
+      const session = 's-web-par' as SessionId
+      const records = store.serviceFor(session)
+      const stamper = makeTestStamper({ session })
+      const events: KernelEvent[] = []
+      const deliveries: BackgroundChange[] = []
+      let latestView: BackgroundView = { commands: [], waiting: [] }
+      let cantripLocalId = 0
+      const cantripStamper = {
+        stamp: (kind: string, data: unknown) =>
+          ({ id: (cantripLocalId += 1), session, turn: null, step: null, at: Date.now(), kind, data }) as KernelEvent,
+        beginTurn: () => undefined,
+      }
+      const cantripGateway = createFauxGateway({
+        stamper: cantripStamper,
+        turns: [{ text: 'DISTILLED_VIA_CANTRIP_OK' }],
+      })
+
+      const webFetchTool = defineWebFetchTool({
+        web: () => ({
+          ok: true,
+          provider: 'mock',
+          scope: 'sys-web',
+          web: {
+            fetchPage: () => {
+              fetchStarted.resolve()
+              return fetchDeferred.promise
+            },
+            search: async () => ({ ok: true, results: [] }),
+          },
+        }),
+        distiller: () => createPageDistiller({ gateway: cantripGateway }),
+      })
+      const webSearchTool = defineWebSearchTool({
+        web: () => ({
+          ok: true,
+          provider: 'mock',
+          scope: 'sys-web',
+          web: {
+            fetchPage: async () => ({ ok: false, reason: 'unused' }),
+            search: () => {
+              searchStarted.resolve()
+              return searchDeferred.promise
+            },
+          },
+        }),
+      })
+
+      let liveWake: WaitYieldTrigger | undefined
+      const earlyListeners = new Set<() => void>()
+      const earlyUnsubs = new Map<() => void, () => void>()
+      const insertWakeProxy: WaitYieldTrigger = {
+        pending: () => liveWake?.pending() ?? false,
+        subscribe(listener) {
+          if (liveWake !== undefined) return liveWake.subscribe(listener)
+          earlyListeners.add(listener)
+          return () => {
+            earlyListeners.delete(listener)
+            earlyUnsubs.get(listener)?.()
+            earlyUnsubs.delete(listener)
+          }
+        },
+        graceMs: () => liveWake?.graceMs?.() ?? DEFAULT_YIELD_GRACE_MS,
+        notifyYielded: () => liveWake?.notifyYielded?.(),
+      }
+      const sink = { emit: (event: KernelEvent) => { events.push(event) } }
+      const coding = createCodingExtension({ backgroundDir: join(dir, 'bg') })
+      const ws = coding.workspace.create({ roots: [dir] })
+      const codingPlugin = coding.createSession({
+        session,
+        workspace: ws,
+        sink,
+        stamper,
+        enableBackground: true,
+        insertWake: insertWakeProxy,
+        backgroundStateChanged: (view) => { latestView = view },
+        deliverBackground: (change) => { deliveries.push(change); return true },
+        now: () => Date.now(),
+      })
+      codingClose = () => codingPlugin.close?.()
+      const hooks = createAgentHooks()
+      codingPlugin.registerHooks?.(hooks)
+
+      const tools = createToolRuntime({
+        hooks,
+        sink,
+        stamper,
+        blobs: records.blobs,
+        tools: [...codingPlugin.tools, webFetchTool, webSearchTool],
+        extension: codingPlugin.toolExtension,
+        insertWake: insertWakeProxy,
+        asyncToolBackground: codingPlugin.asyncToolBackground,
+        yieldGraceMs: 0,
+        now: () => Date.now(),
+      })
+      const gateway = createFauxGateway({
+        stamper,
+        turns: [
+          {
+            toolCalls: [
+              { name: 'web_fetch', args: { url: 'https://example.com/spec', prompt: 'extract result' } },
+              { name: 'web_search', args: { query: 'magic parallel detach' } },
+            ],
+          },
+          { text: 'web-batch-complete' },
+        ],
+      })
+      const svc = createConversationSession({
+        hooks,
+        session,
+        prompt: { cwd: dir, shell: 'sh', platform: process.platform, date: '2026-12-25' },
+        gateway,
+        tools,
+        records,
+        sink,
+        stamper,
+        now: () => Date.now(),
+      })
+      liveWake = svc.insertWake
+      for (const listener of earlyListeners) {
+        earlyUnsubs.set(listener, liveWake.subscribe(listener))
+      }
+      earlyListeners.clear()
+
+      svc.submit({ text: 'run web batch', ref: 'u-web-1' })
+      await Promise.all([fetchStarted.promise, searchStarted.promise])
+      svc.submit({ text: 'insert-web-batch', ref: 'ins-web', insert: true })
+
+      const waitDeadline = Date.now() + 5_000
+      while (Date.now() < waitDeadline && !events.some((e) => e.kind === 'agent.state' && e.data.state === 'waiting')) {
+        await new Promise((resolve) => setTimeout(resolve, 15))
+      }
+
+      const toolResults = events.filter((e): e is Extract<KernelEvent, { kind: 'tool.result' }> => e.kind === 'tool.result')
+      expect(toolResults).toHaveLength(2)
+      expect(toolResults.every((r) => r.data.ok && r.data.notExecuted !== true)).toBe(true)
+      expect(latestView.commands).toHaveLength(2)
+      expect(latestView.commands.every((cmd) => cmd.cwd === undefined && cmd.kind === 'tool')).toBe(true)
+      const fetchCmd = latestView.commands.find((cmd) => cmd.tool === 'web_fetch')!
+      const searchCmd = latestView.commands.find((cmd) => cmd.tool === 'web_search')!
+      expect(new Set([fetchCmd.id, searchCmd.id])).toEqual(new Set(['bg-1', 'bg-2']))
+      expect(statSync(fetchCmd.outputPath).mode & 0o777).toBe(0o600)
+      expect(statSync(searchCmd.outputPath).mode & 0o777).toBe(0o600)
+
+      expect(gateway.requests).toHaveLength(2)
+      const req2 = JSON.stringify(gateway.requests[1]!.messages)
+      expect(req2).toContain('insert-web-batch')
+      expect(req2).toContain('[工具 web_fetch]')
+      expect(req2).toContain('[工具 web_search]')
+
+      fetchDeferred.resolve({ ok: true, url: 'https://example.com/spec', title: 'Spec', markdown: '# Spec body' })
+      searchDeferred.resolve({ ok: true, results: [{ title: 'Result', url: 'https://example.com/r', summary: 'SEARCH_PERSISTED_OK' }] })
+      const finishDeadline = Date.now() + 5_000
+      while (Date.now() < finishDeadline && deliveries.length < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 15))
+      }
+      expect(deliveries).toHaveLength(2)
+      expect(deliveries.every((d) => !('state' in d) && d.kind === 'tool' && d.ok)).toBe(true)
+      expect(readFileSync(fetchCmd.outputPath, 'utf8')).toContain('DISTILLED_VIA_CANTRIP_OK')
+      expect(readFileSync(searchCmd.outputPath, 'utf8')).toContain('SEARCH_PERSISTED_OK')
+
+      // Worker session on the same coding extension with enableBackground: false degrades cleanly to foreground.
+      const workerSession = 's-web-worker' as SessionId
+      const workerPlugin = coding.createSession({
+        session: workerSession,
+        workspace: ws,
+        sink: makeFauxSink(),
+        stamper: makeTestStamper({ session: workerSession }),
+        enableBackground: false,
+      })
+      expect(workerPlugin.asyncToolBackground).toBeUndefined()
+      const workerFetch = defineWebFetchTool({
+        web: () => ({
+          ok: true,
+          provider: 'mock',
+          scope: 'sys-worker',
+          web: {
+            fetchPage: async () => {
+              await new Promise((resolve) => setTimeout(resolve, 15))
+              return { ok: true, url: 'https://example.com/w', title: 'W', markdown: '# W' }
+            },
+            search: async () => ({ ok: true, results: [] }),
+          },
+        }),
+        distiller: () => ({ distill: async () => ({ ok: true, answer: 'WORKER_FG_OK', model: 'm' }) }),
+      })
+      const workerRuntime = createToolRuntime({
+        sink: makeFauxSink(),
+        stamper: makeTestStamper({ session: workerSession }),
+        blobs: records.blobs,
+        tools: [workerFetch],
+        insertWake: { pending: () => true, subscribe: () => () => {} },
+        yieldGraceMs: 0,
+      })
+      const workerRes = await workerRuntime.invoke(
+        { id: 'wf-1', name: 'web_fetch', args: { url: 'https://example.com/w', prompt: 'p' } },
+        {},
+      )
+      expect(workerRes.ok).toBe(true)
+      expect(workerRes.output).toContain('WORKER_FG_OK')
+      expect(workerRes.output).not.toContain('[已转后台')
+
+      await workerPlugin.close?.()
+      await codingPlugin.close?.()
+      await svc.shutdown()
+    } finally {
+      try { fetchDeferred.resolve({ ok: false, reason: 'cleanup' }) } catch { /* ignore */ }
+      try { searchDeferred.resolve({ ok: false, reason: 'cleanup' }) } catch { /* ignore */ }
       try { await codingClose?.() } catch { /* ignore */ }
       store.close()
       rmSync(dir, { recursive: true, force: true })
