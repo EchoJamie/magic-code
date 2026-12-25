@@ -9,18 +9,19 @@
  *   由 `initSchema` 原地 `ALTER` 补齐、用户数据原样保留；「备份移走」只留给无法安全补齐的旧库。
  *   不识别的版本直接拒绝，不猜、不双读。
  *
- * 当前主要表结构（`schema_version = 11`）：
+ * 当前主要表结构（`schema_version = 12`）：
  * - `sessions` / `turns` / `steps` / `entries` / `events`：会话、轮次、步骤、条目与事件日志；
  * - `projects` / `worktrees`：项目级与 worktree 状态及占用仲裁；
  * - `inputs` / `attention_items` / `attention_deliveries`：待提交输入队列、未读提醒与投递记录；
- * - `records_meta`：`schema_version = 11`、`next_id`；
+ * - `records_meta`：`schema_version = 12`、`next_id`；
  * - `runs` / `run_journal`：执行状态（含阻塞三列）与恢复索引；
  * - `goal_state` / `goal_verdicts`：`/goal` 外部监工状态与判决轨迹；
- * - `collab_members` / `board_messages` / `board_tasks`：协作名册、消息板与任务板。
+ * - `collab_members` / `board_messages` / `board_tasks`：协作名册、消息板与任务板；
+ * - `schedules` / `schedule_runs`：定时任务定义、运行历史与收件箱隔离状态。
  */
 import type { Database } from 'bun:sqlite'
 
-export const SCHEMA_VERSION = '11'
+export const SCHEMA_VERSION = '12'
 
 export const SESSIONS_TABLE = 'sessions'
 export const PROJECTS_TABLE = 'projects'
@@ -40,6 +41,8 @@ export const GOAL_VERDICTS_TABLE = 'goal_verdicts'
 export const COLLAB_MEMBERS_TABLE = 'collab_members'
 export const BOARD_MESSAGES_TABLE = 'board_messages'
 export const BOARD_TASKS_TABLE = 'board_tasks'
+export const SCHEDULES_TABLE = 'schedules'
+export const SCHEDULE_RUNS_TABLE = 'schedule_runs'
 
 /**
  * 会话工作区列——**建立时锚定的那组根**（JSON 一列）。
@@ -301,6 +304,41 @@ CREATE TABLE IF NOT EXISTS ${BOARD_TASKS_TABLE} (
   updated_at      INTEGER NOT NULL,
   PRIMARY KEY (collab_id, id)
 );
+
+-- 定时任务与收件箱（schema v12）：调度定义独立于会话，运行记录与隔离会话 1:1 绑定。
+CREATE TABLE IF NOT EXISTS ${SCHEDULES_TABLE} (
+  id                   TEXT    PRIMARY KEY,
+  title                TEXT    NOT NULL,
+  workspace            TEXT    NOT NULL,
+  prompt               TEXT    NOT NULL,
+  trigger_json         TEXT    NOT NULL,
+  status               TEXT    NOT NULL CHECK (status IN ('active', 'paused', 'completed', 'faulted')),
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  next_run_at          INTEGER,
+  last_run_at          INTEGER,
+  last_run_outcome     TEXT    CHECK (last_run_outcome IS NULL OR last_run_outcome IN ('succeeded', 'failed', 'interrupted')),
+  last_run_summary     TEXT,
+  created_at           INTEGER NOT NULL,
+  updated_at           INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS schedules_by_status_next_run ON ${SCHEDULES_TABLE} (status, next_run_at);
+CREATE INDEX IF NOT EXISTS schedules_by_workspace_status ON ${SCHEDULES_TABLE} (workspace, status);
+
+CREATE TABLE IF NOT EXISTS ${SCHEDULE_RUNS_TABLE} (
+  id            TEXT    PRIMARY KEY,
+  schedule_id   TEXT    NOT NULL,
+  session_id    TEXT    NOT NULL UNIQUE,
+  scheduled_for INTEGER NOT NULL,
+  started_at    INTEGER NOT NULL,
+  ended_at      INTEGER,
+  outcome       TEXT    NOT NULL CHECK (outcome IN ('running', 'succeeded', 'failed', 'interrupted')),
+  summary       TEXT,
+  error         TEXT,
+  inbox_status  TEXT    NOT NULL DEFAULT 'unread' CHECK (inbox_status IN ('unread', 'archived', 'promoted')),
+  promoted_at   INTEGER
+);
+CREATE INDEX IF NOT EXISTS schedule_runs_by_inbox_started ON ${SCHEDULE_RUNS_TABLE} (inbox_status, started_at DESC);
+CREATE INDEX IF NOT EXISTS schedule_runs_by_schedule_started ON ${SCHEDULE_RUNS_TABLE} (schedule_id, started_at DESC);
 `
 
 /**
@@ -449,6 +487,11 @@ function migrateV10toV11(db: Database): void {
   for (const table of RETIRED_COLLAB_TABLES) {
     db.exec(`DROP TABLE IF EXISTS ${table}`)
   }
+  db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('11', SCHEMA_VERSION_KEY)
+}
+
+/** v11 → v12：additive 新增 schedules / schedule_runs 两表，完整保留既有会话与业务数据。 */
+function migrateV11toV12(db: Database): void {
   db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run(SCHEMA_VERSION, SCHEMA_VERSION_KEY)
 }
 
@@ -468,7 +511,7 @@ export function initSchema(db: Database, databasePath: string): void {
       ? db.query<{ value: string }, [string]>(`SELECT value FROM ${META_TABLE} WHERE key = ?`).get(SCHEMA_VERSION_KEY)
       : null
     if (meta?.value === '3') {
-      // v3 → v11：additive 变更原地迁移，保留用户会话/条目/事件数据。
+      // v3 → v12：additive 变更原地迁移，保留用户会话/条目/事件数据。
       migrateV3toV4(db)
       migrateV4toV5(db)
       migrateV5toV6(db)
@@ -477,6 +520,7 @@ export function initSchema(db: Database, databasePath: string): void {
       migrateV8toV9(db)
       migrateV9toV10(db)
       migrateV10toV11(db)
+      migrateV11toV12(db)
     } else if (meta?.value === '4') {
       migrateV4toV5(db)
       migrateV5toV6(db)
@@ -485,6 +529,7 @@ export function initSchema(db: Database, databasePath: string): void {
       migrateV8toV9(db)
       migrateV9toV10(db)
       migrateV10toV11(db)
+      migrateV11toV12(db)
     } else if (meta?.value === '5') {
       migrateV5toV6(db)
       migrateV6toV7(db)
@@ -492,28 +537,36 @@ export function initSchema(db: Database, databasePath: string): void {
       migrateV8toV9(db)
       migrateV9toV10(db)
       migrateV10toV11(db)
+      migrateV11toV12(db)
     } else if (meta?.value === '6') {
       migrateV6toV7(db)
       migrateV7toV8(db)
       migrateV8toV9(db)
       migrateV9toV10(db)
       migrateV10toV11(db)
+      migrateV11toV12(db)
     } else if (meta?.value === '7') {
       migrateV7toV8(db)
       migrateV8toV9(db)
       migrateV9toV10(db)
       migrateV10toV11(db)
+      migrateV11toV12(db)
     } else if (meta?.value === '8') {
       migrateV8toV9(db)
       migrateV9toV10(db)
       migrateV10toV11(db)
+      migrateV11toV12(db)
     } else if (meta?.value === '9') {
       migrateV9toV10(db)
       migrateV10toV11(db)
+      migrateV11toV12(db)
     } else if (meta?.value === '10') {
       migrateV10toV11(db)
+      migrateV11toV12(db)
+    } else if (meta?.value === '11') {
+      migrateV11toV12(db)
     } else if (meta?.value !== SCHEMA_VERSION) {
-      throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3..v10 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
+      throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3..v11 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
     }
     // 已确认结构（或刚迁移完）：补齐本 schema 内新增的表（仍不 ALTER 已有列）。
     db.exec(DDL)
@@ -530,6 +583,8 @@ export function initSchema(db: Database, databasePath: string): void {
     assertColumns(db, COLLAB_MEMBERS_TABLE, ['collab_id', 'name', 'session_id', 'role', 'state', 'workspace_mode', 'worktree_path', 'model_json', 'readonly', 'task_id', 'read_seq', 'last_post_seq', 'last_error', 'updated_at'], databasePath)
     assertColumns(db, BOARD_MESSAGES_TABLE, ['collab_id', 'seq', 'sender', 'content', 'mentions_json', 'created_at'], databasePath)
     assertColumns(db, BOARD_TASKS_TABLE, ['id', 'collab_id', 'title', 'depends_on_json', 'owner', 'status', 'note', 'updated_at'], databasePath)
+    assertColumns(db, SCHEDULES_TABLE, ['id', 'title', 'workspace', 'prompt', 'trigger_json', 'status', 'consecutive_failures', 'next_run_at', 'last_run_at', 'last_run_outcome', 'last_run_summary', 'created_at', 'updated_at'], databasePath)
+    assertColumns(db, SCHEDULE_RUNS_TABLE, ['id', 'schedule_id', 'session_id', 'scheduled_for', 'started_at', 'ended_at', 'outcome', 'summary', 'error', 'inbox_status', 'promoted_at'], databasePath)
   }).immediate()
 }
 

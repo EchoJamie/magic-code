@@ -15,6 +15,7 @@ import type { InputRefPlace } from './entries.ts'
 import type { BlobRef, RecordId, SessionId } from '../shared/ids.ts'
 import type { ModelChoice, ReasoningSetting } from '../shared/model.ts'
 import type { CollaborationCommand } from './work-coordination-control.ts'
+import type { ScheduleCommand } from './schedule.ts'
 
 /**
  * **正文里的引用**——文件 / 目录 / 技能 / 图片，**留在用户说的那个位置**。
@@ -73,7 +74,7 @@ export type InputRef = InputRefPlace &
 /**
  * 一轮执行的触发来源——供 Hook 与运行时区分用户直接输入与系统/协作投递。
  */
-export type TurnOrigin = 'user' | 'goal' | 'loop' | 'background' | 'collaboration'
+export type TurnOrigin = 'user' | 'goal' | 'schedule' | 'background' | 'collaboration'
 
 export type UserInput = {
   readonly purpose?: InputPurpose
@@ -499,6 +500,7 @@ export type Command = import('./background.ts').BackgroundCommandRequest
   | ModelSwitch
   | SessionCommand
   | GoalCommand
+  | ScheduleCommand
   | SessionReferenceList
   | MemoryRead
   | MemoryTidy

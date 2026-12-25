@@ -182,7 +182,7 @@ describe('构造与引导分离', () => {
       const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
       try {
         // 不删不重建——老数据原样可读，版本已到当前 schema。
-        expect(versionOf(dir)).toBe('11')
+        expect(versionOf(dir)).toBe('12')
         expect(store.serviceFor('s-old').inputs.get('r-old')?.input).toMatchObject({ text: '用户原稿' })
         // 新列可用：老行上写新字段。
         store.runs.setBlocked('run-old', { kind: 'awaiting-receipt', since: 9 }, 10)
@@ -221,14 +221,14 @@ describe('构造与引导分离', () => {
       prepareRecordsDir(dir) // 已是 v5：幂等零动作
       expect(existsSync(join(dir, 'records.db'))).toBe(true) // 原库还在——没被备份移走
       expect(existsSync(backupRoot)).toBe(false) // 没有备份目录
-      expect(versionOf(dir)).toBe('11')
+      expect(versionOf(dir)).toBe('12')
     } finally {
       removeDataDir(dir)
       rmSync(backupRoot, { recursive: true, force: true })
     }
   })
 
-  test('v4 库原地迁移至 v11：清理旧协作表并保留会话、输入与运行数据', () => {
+  test('v4 库原地迁移至 v12：清理旧协作表并保留会话、输入与运行数据', () => {
     const dir = tempDataDir()
     try {
       const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
@@ -246,7 +246,7 @@ describe('构造与引导分离', () => {
       } finally { db.close() }
       const reopened = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
       try {
-        expect(versionOf(dir)).toBe('11')
+        expect(versionOf(dir)).toBe('12')
         expect(reopened.serviceFor('s-old').inputs.get('r-old')?.input).toMatchObject({ text: '用户原稿' })
         expect(reopened.collaboration.collabForSession('s-old')).toBeUndefined()
       } finally { reopened.close() }

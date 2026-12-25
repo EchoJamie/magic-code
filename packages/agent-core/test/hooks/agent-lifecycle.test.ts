@@ -356,7 +356,7 @@ describe('agent-lifecycle · TurnOrigin 隔离与传递', () => {
   test('isMergeableTextInput 拒绝非 user 来源与带 originId 的输入', () => {
     expect(isMergeableTextInput({ text: 'hello' })).toBe(true)
     expect(isMergeableTextInput({ text: 'hello', origin: 'user' })).toBe(true)
-    expect(isMergeableTextInput({ text: 'hello', origin: 'loop' })).toBe(false)
+    expect(isMergeableTextInput({ text: 'hello', origin: 'schedule' })).toBe(false)
     expect(isMergeableTextInput({ text: 'hello', origin: 'goal' })).toBe(false)
     expect(isMergeableTextInput({ text: 'hello', origin: 'background' })).toBe(false)
     expect(isMergeableTextInput({ text: 'hello', origin: 'collaboration' })).toBe(false)
@@ -398,18 +398,18 @@ describe('agent-lifecycle · TurnOrigin 隔离与传递', () => {
     const stage = makeStage({ turns: [{ toolCalls: [{ name: 'act', args: {} }] }, { text: 'done' }] })
     const runtime = makeLoopRuntime(stage, { hooks, tools: toolRuntime, sink, records, stamper })
 
-    await agentLoop(runtime, { text: 'tick', origin: 'loop', originId: 'sched-7' }, new AbortController().signal)
+    await agentLoop(runtime, { text: 'tick', origin: 'schedule', originId: 'sched-7' }, new AbortController().signal)
     expect(seen).toEqual([
-      { point: 'beforeToolCall', origin: 'loop', originId: 'sched-7' },
-      { point: 'afterToolCall', origin: 'loop', originId: 'sched-7' },
+      { point: 'beforeToolCall', origin: 'schedule', originId: 'sched-7' },
+      { point: 'afterToolCall', origin: 'schedule', originId: 'sched-7' },
     ])
   })
 
-  test('origin: loop 跳过 AI 标题与 /goal；origin: background 在激活 /goal 时照常续跑', async () => {
+  test('origin: schedule 跳过 AI 标题与 /goal；origin: background 在激活 /goal 时照常续跑', async () => {
     const stage = makeStage()
     const mainGw = createFauxGateway({
       stamper: stage.stamper,
-      turns: [{ text: 'loop done' }, { text: 'bg done' }, { text: 'goal resumed' }],
+      turns: [{ text: 'schedule done' }, { text: 'bg done' }, { text: 'goal resumed' }],
     })
     const titleGw = createFauxGateway({
       stamper: stage.stamper,
@@ -448,7 +448,7 @@ describe('agent-lifecycle · TurnOrigin 隔离与传递', () => {
     })
     session.setGoal({ action: 'set', text: '推进目标' })
 
-    session.submit({ text: '定时巡检', origin: 'loop', originId: 'cron-1' })
+    session.submit({ text: '定时巡检', origin: 'schedule', originId: 'cron-1' })
     await waitUntilIdle(stage.sink)
     expect(titleGw.requests).toHaveLength(0)
     expect(writtenTitles).toHaveLength(0)
@@ -462,7 +462,7 @@ describe('agent-lifecycle · TurnOrigin 隔离与传递', () => {
     await session.shutdown()
   })
 
-  test('loop 轮中收到 user insert 后升级 runtime.origin 并清空旧 originId', async () => {
+  test('schedule 轮中收到 user insert 后升级 runtime.origin 并清空旧 originId', async () => {
     const hooks = createAgentHooks()
     let seenIdle: { origin?: TurnOrigin; originId?: string } | undefined
     hooks.register('beforeIdle', {
@@ -502,7 +502,7 @@ describe('agent-lifecycle · TurnOrigin 隔离与传递', () => {
       hooks,
     })
 
-    sessionRef.submit({ text: '定时任务', origin: 'loop', originId: 'cron-9' })
+    sessionRef.submit({ text: '定时任务', origin: 'schedule', originId: 'cron-9' })
     await waitUntilIdle(stage.sink)
     expect(seenIdle).toEqual({ origin: 'user', originId: undefined })
     await sessionRef.shutdown()
@@ -548,7 +548,7 @@ describe('agent-lifecycle · 全部生命周期钩子与 session-title 自注销
         idleRan += 1
         events.push(`beforeIdle:${idleRan}`)
         if (idleRan === 1) {
-          return { action: 'stop', status: 'handled', result: { text: 'followup', origin: 'loop' } as UserInput }
+          return { action: 'stop', status: 'handled', result: { text: 'followup', origin: 'schedule' } as UserInput }
         }
         return { action: 'continue' }
       },
@@ -1030,10 +1030,10 @@ describe('agent-lifecycle · 全部生命周期钩子与 session-title 自注销
       stamper: stage.stamper,
       hooks,
     })
-    session.submit({ text: 'real loop input', origin: 'loop', originId: 'sched-3' })
+    session.submit({ text: 'real schedule input', origin: 'schedule', originId: 'sched-3' })
     await waitUntilIdle(stage.sink)
-    expect(seenIdle).toEqual({ origin: 'loop', originId: 'sched-3' })
-    expect(JSON.stringify(stage.gateway.requests[0]?.messages)).toContain('real loop input')
+    expect(seenIdle).toEqual({ origin: 'schedule', originId: 'sched-3' })
+    expect(JSON.stringify(stage.gateway.requests[0]?.messages)).toContain('real schedule input')
     expect(JSON.stringify(stage.gateway.requests[0]?.messages)).not.toContain('corrupted')
     await session.shutdown()
 

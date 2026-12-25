@@ -59,7 +59,7 @@ const PERMISSION_CTX = {
 describe('resolveTurnOrigin', () => {
   it('显式 origin 优先于 notice/background/undefined 兜底', () => {
     expect(resolveTurnOrigin({ text: 'hi', origin: 'goal', notice: true })).toBe('goal')
-    expect(resolveTurnOrigin({ text: 'hi', origin: 'loop' })).toBe('loop')
+    expect(resolveTurnOrigin({ text: 'hi', origin: 'schedule' })).toBe('schedule')
     expect(resolveTurnOrigin({ text: 'hi', origin: 'user', notice: true })).toBe('user')
   })
 

@@ -1,0 +1,629 @@
+/**
+ * `schedules` / `schedule_runs` 持久层（`ScheduleStore`）。
+ *
+ * 纪律：
+ * - 不自取时钟——时间戳一律由调用方传入；
+ * - 连续失败熔断（默认阈值 3）仅对 `failed` 计数，`succeeded` 清零，`interrupted` 不计入故障次数；
+ * - `promoted` 是不可逆晋升状态（原子绑定首条真实用户回复），`setInboxStatus` 绝不将其降级回收件箱。
+ */
+
+import type { Database } from 'bun:sqlite'
+import type {
+  ScheduleInboxStatus,
+  ScheduleRecord,
+  ScheduleRunFinalOutcome,
+  ScheduleRunOutcome,
+  ScheduleRunRecord,
+  ScheduleStatus,
+  ScheduleTrigger,
+  SessionId,
+} from '@magic/protocol'
+import { SCHEDULES_TABLE, SCHEDULE_RUNS_TABLE } from './schema.ts'
+
+export const DEFAULT_SCHEDULE_FAULT_THRESHOLD = 3
+
+export type CreateScheduleInput = {
+  readonly id: string
+  readonly title: string
+  readonly workspace: string
+  readonly prompt: string
+  readonly trigger: ScheduleTrigger
+  readonly status?: ScheduleStatus
+  readonly nextRunAt: number | null
+  readonly now: number
+}
+
+export type UpdateScheduleInput = {
+  readonly id: string
+  readonly title?: string
+  readonly workspace?: string
+  readonly prompt?: string
+  readonly trigger?: ScheduleTrigger
+  readonly status?: ScheduleStatus
+  readonly nextRunAt?: number | null
+  readonly consecutiveFailures?: number
+  readonly now: number
+}
+
+export type RecordRunStartInput = {
+  readonly id: string
+  readonly scheduleId: string
+  readonly sessionId: SessionId
+  readonly scheduledFor: number
+  readonly startedAt: number
+  readonly inboxStatus?: ScheduleInboxStatus
+}
+
+export type RecordTerminalRunInput = {
+  readonly id: string
+  readonly scheduleId: string
+  readonly sessionId: SessionId
+  readonly scheduledFor: number
+  readonly at: number
+  readonly outcome: ScheduleRunFinalOutcome
+  readonly summary?: string | null
+  readonly error?: string | null
+  readonly nextStatus?: ScheduleStatus
+  readonly nextRunAt?: number | null
+  readonly inboxStatus?: ScheduleInboxStatus
+}
+
+export type FinishRunInput = {
+  readonly runId: string
+  readonly outcome: ScheduleRunFinalOutcome
+  readonly endedAt: number
+  readonly summary?: string | null
+  readonly error?: string | null
+  /** 缺省保留原 `nextRunAt`；传入 `null` 可清空（如单次完成或暂停）。 */
+  readonly nextRunAt?: number | null
+  /** 缺省保留原状态（除非触发连续失败熔断转为 `faulted`）。 */
+  readonly nextStatus?: ScheduleStatus
+  /** 连续失败自动熔断阈值，默认 `DEFAULT_SCHEDULE_FAULT_THRESHOLD`（3）。 */
+  readonly faultThreshold?: number
+}
+
+export type ScheduleListQuery = {
+  readonly workspace?: string
+  readonly status?: ScheduleStatus
+}
+
+export type ScheduleRunsQuery = {
+  readonly scheduleId?: string
+  readonly inboxStatus?: ScheduleInboxStatus
+  readonly limit?: number
+}
+
+export type ScheduleStore = {
+  create(input: CreateScheduleInput): ScheduleRecord
+  get(id: string): ScheduleRecord | undefined
+  list(query?: ScheduleListQuery): readonly ScheduleRecord[]
+  update(input: UpdateScheduleInput): ScheduleRecord | undefined
+  remove(id: string): boolean
+  listDue(now: number): readonly ScheduleRecord[]
+  nextScheduledAt(): number | null
+  setStatus(
+    id: string,
+    status: ScheduleStatus,
+    nextRunAt: number | null,
+    now: number,
+    resetFailures?: boolean,
+  ): ScheduleRecord | undefined
+  recordRunStart(input: RecordRunStartInput): ScheduleRunRecord
+  recordTerminalRun(input: RecordTerminalRunInput): {
+    readonly run: ScheduleRunRecord
+    readonly schedule: ScheduleRecord | undefined
+  }
+  finishRun(input: FinishRunInput): {
+    readonly run: ScheduleRunRecord
+    readonly schedule: ScheduleRecord | undefined
+  } | undefined
+  getRun(runId: string): ScheduleRunRecord | undefined
+  getRunBySession(sessionId: SessionId): ScheduleRunRecord | undefined
+  listRuns(query?: ScheduleRunsQuery): readonly ScheduleRunRecord[]
+  countUnread(): number
+  setInboxStatus(
+    runId: string,
+    status: Exclude<ScheduleInboxStatus, 'promoted'>,
+  ): ScheduleRunRecord | undefined
+  promoteSessionRun(
+    sessionId: SessionId,
+    now: number,
+  ): { readonly promoted: boolean; readonly run?: ScheduleRunRecord }
+  unpromotedScheduleSessionIds(): readonly SessionId[]
+  recoverInterruptedRuns(now: number, reason?: string): readonly ScheduleRunRecord[]
+}
+
+type ScheduleRow = {
+  readonly id: string
+  readonly title: string
+  readonly workspace: string
+  readonly prompt: string
+  readonly trigger_json: string
+  readonly status: string
+  readonly consecutive_failures: number
+  readonly next_run_at: number | null
+  readonly last_run_at: number | null
+  readonly last_run_outcome: string | null
+  readonly last_run_summary: string | null
+  readonly created_at: number
+  readonly updated_at: number
+}
+
+type ScheduleRunRow = {
+  readonly id: string
+  readonly schedule_id: string
+  readonly session_id: string
+  readonly scheduled_for: number
+  readonly started_at: number
+  readonly ended_at: number | null
+  readonly outcome: string
+  readonly summary: string | null
+  readonly error: string | null
+  readonly inbox_status: string
+  readonly promoted_at: number | null
+}
+
+function scheduleOfRow(row: ScheduleRow): ScheduleRecord {
+  return {
+    id: row.id,
+    title: row.title,
+    workspace: row.workspace,
+    prompt: row.prompt,
+    trigger: JSON.parse(row.trigger_json) as ScheduleTrigger,
+    status: row.status as ScheduleStatus,
+    consecutiveFailures: row.consecutive_failures,
+    nextRunAt: row.next_run_at,
+    lastRunAt: row.last_run_at,
+    lastRunOutcome: row.last_run_outcome as ScheduleRunFinalOutcome | null,
+    lastRunSummary: row.last_run_summary,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function runOfRow(row: ScheduleRunRow): ScheduleRunRecord {
+  return {
+    id: row.id,
+    scheduleId: row.schedule_id,
+    sessionId: row.session_id,
+    scheduledFor: row.scheduled_for,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+    outcome: row.outcome as ScheduleRunOutcome,
+    summary: row.summary,
+    error: row.error,
+    inboxStatus: row.inbox_status as ScheduleInboxStatus,
+    promotedAt: row.promoted_at,
+  }
+}
+
+const SCHEDULE_COLUMNS =
+  'id, title, workspace, prompt, trigger_json, status, consecutive_failures, next_run_at, last_run_at, last_run_outcome, last_run_summary, created_at, updated_at'
+
+const RUN_COLUMNS =
+  'id, schedule_id, session_id, scheduled_for, started_at, ended_at, outcome, summary, error, inbox_status, promoted_at'
+
+export function createScheduleStore(db: Database): ScheduleStore {
+  const selectById = db.query<ScheduleRow, [string]>(
+    `SELECT ${SCHEDULE_COLUMNS} FROM ${SCHEDULES_TABLE} WHERE id = ?`,
+  )
+  const insertSchedule = db.query<never, {
+    $id: string
+    $title: string
+    $workspace: string
+    $prompt: string
+    $triggerJson: string
+    $status: string
+    $nextRunAt: number | null
+    $createdAt: number
+    $updatedAt: number
+  }>(
+    `INSERT INTO ${SCHEDULES_TABLE}
+       (id, title, workspace, prompt, trigger_json, status, consecutive_failures, next_run_at, created_at, updated_at)
+     VALUES ($id, $title, $workspace, $prompt, $triggerJson, $status, 0, $nextRunAt, $createdAt, $updatedAt)`,
+  )
+  const updateScheduleStmt = db.query<never, {
+    $id: string
+    $title: string
+    $workspace: string
+    $prompt: string
+    $triggerJson: string
+    $status: string
+    $consecutiveFailures: number
+    $nextRunAt: number | null
+    $updatedAt: number
+  }>(
+    `UPDATE ${SCHEDULES_TABLE}
+        SET title = $title,
+            workspace = $workspace,
+            prompt = $prompt,
+            trigger_json = $triggerJson,
+            status = $status,
+            consecutive_failures = $consecutiveFailures,
+            next_run_at = $nextRunAt,
+            updated_at = $updatedAt
+      WHERE id = $id`,
+  )
+  const deleteRunsBySchedule = db.query<never, [string]>(
+    `DELETE FROM ${SCHEDULE_RUNS_TABLE} WHERE schedule_id = ?`,
+  )
+  const deleteSchedule = db.query<{ changes?: number }, [string]>(
+    `DELETE FROM ${SCHEDULES_TABLE} WHERE id = ?`,
+  )
+  const selectDue = db.query<ScheduleRow, [number]>(
+    `SELECT ${SCHEDULE_COLUMNS} FROM ${SCHEDULES_TABLE}
+      WHERE status = 'active' AND next_run_at IS NOT NULL AND next_run_at <= ?
+      ORDER BY next_run_at ASC, id ASC`,
+  )
+  const selectNextAt = db.query<{ next_run_at: number | null }, []>(
+    `SELECT MIN(next_run_at) AS next_run_at FROM ${SCHEDULES_TABLE}
+      WHERE status = 'active' AND next_run_at IS NOT NULL`,
+  )
+  const updateStatusStmt = db.query<never, [string, number | null, number, number, string]>(
+    `UPDATE ${SCHEDULES_TABLE}
+        SET status = ?, next_run_at = ?, consecutive_failures = ?, updated_at = ?
+      WHERE id = ?`,
+  )
+  const updateScheduleAfterRunStmt = db.query<never, {
+    $id: string
+    $status: string
+    $consecutiveFailures: number
+    $nextRunAt: number | null
+    $lastRunAt: number
+    $lastRunOutcome: string
+    $lastRunSummary: string | null
+    $updatedAt: number
+  }>(
+    `UPDATE ${SCHEDULES_TABLE}
+        SET status = $status,
+            consecutive_failures = $consecutiveFailures,
+            next_run_at = $nextRunAt,
+            last_run_at = $lastRunAt,
+            last_run_outcome = $lastRunOutcome,
+            last_run_summary = $lastRunSummary,
+            updated_at = $updatedAt
+      WHERE id = $id`,
+  )
+
+  const insertRun = db.query<never, {
+    $id: string
+    $scheduleId: string
+    $sessionId: string
+    $scheduledFor: number
+    $startedAt: number
+    $endedAt: number | null
+    $outcome: string
+    $summary: string | null
+    $error: string | null
+    $inboxStatus: string
+  }>(
+    `INSERT INTO ${SCHEDULE_RUNS_TABLE}
+       (id, schedule_id, session_id, scheduled_for, started_at, ended_at, outcome, summary, error, inbox_status, promoted_at)
+     VALUES ($id, $scheduleId, $sessionId, $scheduledFor, $startedAt, $endedAt, $outcome, $summary, $error, $inboxStatus, NULL)`,
+  )
+  const finishRunStmt = db.query<never, [string, number, string | null, string | null, string]>(
+    `UPDATE ${SCHEDULE_RUNS_TABLE}
+        SET outcome = ?, ended_at = ?, summary = ?, error = ?
+      WHERE id = ? AND outcome = 'running'`,
+  )
+  const selectRunById = db.query<ScheduleRunRow, [string]>(
+    `SELECT ${RUN_COLUMNS} FROM ${SCHEDULE_RUNS_TABLE} WHERE id = ?`,
+  )
+  const selectRunBySession = db.query<ScheduleRunRow, [string]>(
+    `SELECT ${RUN_COLUMNS} FROM ${SCHEDULE_RUNS_TABLE} WHERE session_id = ?`,
+  )
+  const selectRunningRuns = db.query<ScheduleRunRow, []>(
+    `SELECT ${RUN_COLUMNS} FROM ${SCHEDULE_RUNS_TABLE} WHERE outcome = 'running' ORDER BY started_at ASC, id ASC`,
+  )
+  const selectUnreadCount = db.query<{ total: number }, []>(
+    `SELECT COUNT(*) AS total FROM ${SCHEDULE_RUNS_TABLE} WHERE inbox_status = 'unread'`,
+  )
+  const updateInboxStatusStmt = db.query<never, [string, string]>(
+    `UPDATE ${SCHEDULE_RUNS_TABLE} SET inbox_status = ? WHERE id = ? AND inbox_status != 'promoted'`,
+  )
+  const promoteRunStmt = db.query<never, [number, string]>(
+    `UPDATE ${SCHEDULE_RUNS_TABLE} SET inbox_status = 'promoted', promoted_at = ?
+      WHERE id = ? AND inbox_status != 'promoted'`,
+  )
+  const selectUnpromotedSessions = db.query<{ session_id: string }, []>(
+    `SELECT session_id FROM ${SCHEDULE_RUNS_TABLE} WHERE inbox_status != 'promoted' ORDER BY started_at DESC, id ASC`,
+  )
+
+  return {
+    create(input) {
+      const status = input.status ?? 'active'
+      insertSchedule.run({
+        $id: input.id,
+        $title: input.title,
+        $workspace: input.workspace,
+        $prompt: input.prompt,
+        $triggerJson: JSON.stringify(input.trigger),
+        $status: status,
+        $nextRunAt: input.nextRunAt,
+        $createdAt: input.now,
+        $updatedAt: input.now,
+      })
+      return scheduleOfRow(selectById.get(input.id)!)
+    },
+
+    get(id) {
+      const row = selectById.get(id)
+      return row === null ? undefined : scheduleOfRow(row)
+    },
+
+    list(query = {}) {
+      const clauses: string[] = []
+      const params: string[] = []
+      if (query.workspace !== undefined) {
+        clauses.push('workspace = ?')
+        params.push(query.workspace)
+      }
+      if (query.status !== undefined) {
+        clauses.push('status = ?')
+        params.push(query.status)
+      }
+      const where = clauses.length === 0 ? '' : `WHERE ${clauses.join(' AND ')}`
+      return db
+        .query<ScheduleRow, string[]>(
+          `SELECT ${SCHEDULE_COLUMNS} FROM ${SCHEDULES_TABLE} ${where} ORDER BY created_at DESC, id ASC`,
+        )
+        .all(...params)
+        .map(scheduleOfRow)
+    },
+
+    update(input) {
+      return db.transaction(() => {
+        const existing = selectById.get(input.id)
+        if (existing === null) return undefined
+        updateScheduleStmt.run({
+          $id: input.id,
+          $title: input.title ?? existing.title,
+          $workspace: input.workspace ?? existing.workspace,
+          $prompt: input.prompt ?? existing.prompt,
+          $triggerJson: input.trigger === undefined ? existing.trigger_json : JSON.stringify(input.trigger),
+          $status: input.status ?? existing.status,
+          $consecutiveFailures: input.consecutiveFailures ?? existing.consecutive_failures,
+          $nextRunAt: input.nextRunAt === undefined ? existing.next_run_at : input.nextRunAt,
+          $updatedAt: input.now,
+        })
+        return scheduleOfRow(selectById.get(input.id)!)
+      }).immediate()
+    },
+
+    remove(id) {
+      return db.transaction(() => {
+        const existing = selectById.get(id)
+        if (existing === null) return false
+        deleteRunsBySchedule.run(id)
+        deleteSchedule.run(id)
+        return true
+      }).immediate()
+    },
+
+    listDue(now) {
+      return selectDue.all(now).map(scheduleOfRow)
+    },
+
+    nextScheduledAt() {
+      return selectNextAt.get()?.next_run_at ?? null
+    },
+
+    setStatus(id, status, nextRunAt, now, resetFailures = false) {
+      return db.transaction(() => {
+        const existing = selectById.get(id)
+        if (existing === null) return undefined
+        const failures =
+          resetFailures || (existing.status === 'faulted' && status === 'active')
+            ? 0
+            : existing.consecutive_failures
+        updateStatusStmt.run(status, nextRunAt, failures, now, id)
+        return scheduleOfRow(selectById.get(id)!)
+      }).immediate()
+    },
+
+    recordRunStart(input) {
+      insertRun.run({
+        $id: input.id,
+        $scheduleId: input.scheduleId,
+        $sessionId: input.sessionId,
+        $scheduledFor: input.scheduledFor,
+        $startedAt: input.startedAt,
+        $endedAt: null,
+        $outcome: 'running',
+        $summary: null,
+        $error: null,
+        $inboxStatus: input.inboxStatus ?? 'unread',
+      })
+      return runOfRow(selectRunById.get(input.id)!)
+    },
+
+    recordTerminalRun(input) {
+      return db.transaction(() => {
+        insertRun.run({
+          $id: input.id,
+          $scheduleId: input.scheduleId,
+          $sessionId: input.sessionId,
+          $scheduledFor: input.scheduledFor,
+          $startedAt: input.at,
+          $endedAt: input.at,
+          $outcome: input.outcome,
+          $summary: input.summary ?? null,
+          $error: input.error ?? null,
+          $inboxStatus: input.inboxStatus ?? 'unread',
+        })
+        const scheduleRow = selectById.get(input.scheduleId)
+        let updatedSchedule: ScheduleRecord | undefined
+        if (scheduleRow !== null) {
+          const consecutiveFailures =
+            input.outcome === 'succeeded'
+              ? 0
+              : input.outcome === 'failed'
+                ? scheduleRow.consecutive_failures + 1
+                : scheduleRow.consecutive_failures
+          updateScheduleAfterRunStmt.run({
+            $id: scheduleRow.id,
+            $status: input.nextStatus ?? scheduleRow.status,
+            $consecutiveFailures: consecutiveFailures,
+            $nextRunAt: input.nextRunAt === undefined ? scheduleRow.next_run_at : input.nextRunAt,
+            $lastRunAt: input.at,
+            $lastRunOutcome: input.outcome,
+            $lastRunSummary: input.summary ?? input.error ?? null,
+            $updatedAt: input.at,
+          })
+          updatedSchedule = scheduleOfRow(selectById.get(scheduleRow.id)!)
+        }
+        return {
+          run: runOfRow(selectRunById.get(input.id)!),
+          schedule: updatedSchedule,
+        }
+      }).immediate()
+    },
+
+    finishRun(input) {
+      return db.transaction(() => {
+        const existingRun = selectRunById.get(input.runId)
+        if (existingRun === null) return undefined
+        if (existingRun.outcome !== 'running') {
+          const existingSchedule = selectById.get(existingRun.schedule_id)
+          return {
+            run: runOfRow(existingRun),
+            schedule: existingSchedule === null ? undefined : scheduleOfRow(existingSchedule),
+          }
+        }
+
+        const summary = input.summary ?? null
+        const error = input.error ?? null
+        finishRunStmt.run(input.outcome, input.endedAt, summary, error, input.runId)
+
+        const scheduleRow = selectById.get(existingRun.schedule_id)
+        let updatedSchedule: ScheduleRecord | undefined
+        if (scheduleRow !== null) {
+          const threshold = input.faultThreshold ?? DEFAULT_SCHEDULE_FAULT_THRESHOLD
+          const consecutiveFailures =
+            input.outcome === 'succeeded'
+              ? 0
+              : input.outcome === 'failed'
+                ? scheduleRow.consecutive_failures + 1
+                : scheduleRow.consecutive_failures
+          let nextStatus = (input.nextStatus ?? scheduleRow.status) as ScheduleStatus
+          let nextRunAt = input.nextRunAt === undefined ? scheduleRow.next_run_at : input.nextRunAt
+          if (
+            input.outcome === 'failed' &&
+            nextStatus === 'active' &&
+            threshold > 0 &&
+            consecutiveFailures >= threshold
+          ) {
+            nextStatus = 'faulted'
+            nextRunAt = null
+          }
+          updateScheduleAfterRunStmt.run({
+            $id: scheduleRow.id,
+            $status: nextStatus,
+            $consecutiveFailures: consecutiveFailures,
+            $nextRunAt: nextRunAt,
+            $lastRunAt: input.endedAt,
+            $lastRunOutcome: input.outcome,
+            $lastRunSummary: summary ?? error,
+            $updatedAt: input.endedAt,
+          })
+          updatedSchedule = scheduleOfRow(selectById.get(scheduleRow.id)!)
+        }
+
+        return {
+          run: runOfRow(selectRunById.get(input.runId)!),
+          schedule: updatedSchedule,
+        }
+      }).immediate()
+    },
+
+    getRun(runId) {
+      const row = selectRunById.get(runId)
+      return row === null ? undefined : runOfRow(row)
+    },
+
+    getRunBySession(sessionId) {
+      const row = selectRunBySession.get(sessionId)
+      return row === null ? undefined : runOfRow(row)
+    },
+
+    listRuns(query = {}) {
+      const clauses: string[] = []
+      const params: (string | number)[] = []
+      if (query.scheduleId !== undefined) {
+        clauses.push('schedule_id = ?')
+        params.push(query.scheduleId)
+      }
+      if (query.inboxStatus !== undefined) {
+        clauses.push('inbox_status = ?')
+        params.push(query.inboxStatus)
+      }
+      const where = clauses.length === 0 ? '' : `WHERE ${clauses.join(' AND ')}`
+      const limitClause = query.limit === undefined ? '' : ' LIMIT ?'
+      if (query.limit !== undefined) {
+        if (query.limit <= 0) return []
+        params.push(query.limit)
+      }
+      return db
+        .query<ScheduleRunRow, (string | number)[]>(
+          `SELECT ${RUN_COLUMNS} FROM ${SCHEDULE_RUNS_TABLE} ${where} ORDER BY started_at DESC, id ASC${limitClause}`,
+        )
+        .all(...params)
+        .map(runOfRow)
+    },
+
+    countUnread() {
+      return selectUnreadCount.get()?.total ?? 0
+    },
+
+    setInboxStatus(runId, status) {
+      return db.transaction(() => {
+        const existing = selectRunById.get(runId)
+        if (existing === null) return undefined
+        if (existing.inbox_status === 'promoted') return runOfRow(existing)
+        updateInboxStatusStmt.run(status, runId)
+        return runOfRow(selectRunById.get(runId)!)
+      }).immediate()
+    },
+
+    promoteSessionRun(sessionId, now) {
+      return db.transaction(() => {
+        const existing = selectRunBySession.get(sessionId)
+        if (existing === null) return { promoted: false }
+        if (existing.inbox_status === 'promoted') {
+          return { promoted: false, run: runOfRow(existing) }
+        }
+        promoteRunStmt.run(now, existing.id)
+        return { promoted: true, run: runOfRow(selectRunById.get(existing.id)!) }
+      }).immediate()
+    },
+
+    unpromotedScheduleSessionIds() {
+      return selectUnpromotedSessions.all().map((row) => row.session_id)
+    },
+
+    recoverInterruptedRuns(now, reason = '引擎重启，运行中断') {
+      return db.transaction(() => {
+        const running = selectRunningRuns.all()
+        const recovered: ScheduleRunRecord[] = []
+        for (const row of running) {
+          finishRunStmt.run('interrupted', now, row.summary, reason, row.id)
+          const scheduleRow = selectById.get(row.schedule_id)
+          if (scheduleRow !== null) {
+            updateScheduleAfterRunStmt.run({
+              $id: scheduleRow.id,
+              $status: scheduleRow.status,
+              $consecutiveFailures: scheduleRow.consecutive_failures,
+              $nextRunAt: scheduleRow.next_run_at,
+              $lastRunAt: now,
+              $lastRunOutcome: 'interrupted',
+              $lastRunSummary: row.summary ?? reason,
+              $updatedAt: now,
+            })
+          }
+          recovered.push(runOfRow(selectRunById.get(row.id)!))
+        }
+        return recovered
+      }).immediate()
+    },
+  }
+}
