@@ -56,6 +56,7 @@ export type ScheduleLaunchRequest = {
   readonly promptText: string
   readonly workspaceKey: string
   readonly manual: boolean
+  readonly onInputRef?: (ref: string) => void
 }
 
 export type ScheduleLaunchOutcome =
@@ -122,6 +123,8 @@ type ActiveScheduleRun = {
   readonly triggerKind: ScheduleTrigger['kind']
   readonly manual: boolean
   executor?: Executor
+  inputRef?: string
+  turnStarted: boolean
   lastAssistantEntry?: number
   streamedText: string
   error?: string
@@ -342,6 +345,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
 
   const runningBySchedule = new Map<string, ActiveScheduleRun>()
   const runningBySession = new Map<string, ActiveScheduleRun>()
+  const retiringScheduleExecutors = new WeakSet<Executor>()
   const queuedBySchedule = new Set<string>()
   const workspaceQueues = new Map<string, QueuedTrigger[]>()
   const inFlightTasks = new Set<Promise<void>>()
@@ -437,7 +441,8 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
   function rearm(): void {
     clearCurrentTimer()
     if (stopped || !ready || ctx.storeClosed) return
-    const nextAt = store.schedules.nextScheduledAt()
+    const exclude = new Set<string>([...runningBySchedule.keys(), ...queuedBySchedule])
+    const nextAt = store.schedules.nextScheduledAt(exclude)
     const delay = nextTimerDelayMs(nextAt, now(), maxTimerChunkMs)
     if (delay === null) return
     timerTarget = nextAt
@@ -513,13 +518,26 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     return true
   }
 
-  function removeFromQueue(scheduleId: string): void {
-    if (!queuedBySchedule.delete(scheduleId)) return
+  function findQueued(scheduleId: string): { readonly workspaceKey: string; readonly item: QueuedTrigger } | undefined {
+    if (!queuedBySchedule.has(scheduleId)) return undefined
+    for (const [workspaceKey, queue] of workspaceQueues) {
+      const item = queue.find((entry) => entry.scheduleId === scheduleId)
+      if (item !== undefined) return { workspaceKey, item }
+    }
+    return undefined
+  }
+
+  function removeFromQueue(scheduleId: string): QueuedTrigger | undefined {
+    if (!queuedBySchedule.delete(scheduleId)) return undefined
+    let removed: QueuedTrigger | undefined
     for (const [workspaceKey, queue] of workspaceQueues) {
       const idx = queue.findIndex((item) => item.scheduleId === scheduleId)
-      if (idx >= 0) queue.splice(idx, 1)
+      if (idx >= 0) {
+        removed = queue.splice(idx, 1)[0]
+      }
       if (queue.length === 0) workspaceQueues.delete(workspaceKey)
     }
+    return removed
   }
 
   function defaultStopExecutor(executor: Executor, why: string): void {
@@ -628,15 +646,25 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       origin: 'schedule' as const,
       originId: request.run.id,
     }
+    request.onInputRef?.(inputCmd.ref)
     store.serviceFor(request.run.sessionId).inputs.accept(inputCmd, request.run.startedAt)
-    const executor = ctx.spawn({
-      session: request.run.sessionId,
-      explicit: false,
-      cwd: request.schedule.workspace,
-      explicitWorkspace: request.schedule.workspace,
-    })
+    let executor: Executor | undefined
+    try {
+      executor = ctx.spawn({
+        session: request.run.sessionId,
+        explicit: false,
+        cwd: request.schedule.workspace,
+        explicitWorkspace: request.schedule.workspace,
+      })
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      try { store.serviceFor(request.run.sessionId).inputs.rejectPending(inputCmd.ref, reason, 'closing') } catch { /* 账本收尾尽力而为 */ }
+      return { ok: false, error: reason }
+    }
     if (executor === undefined) {
-      return { ok: false, error: '无法启动定时任务执行进程' }
+      const reason = '无法启动定时任务执行进程'
+      try { store.serviceFor(request.run.sessionId).inputs.rejectPending(inputCmd.ref, reason, 'closing') } catch { /* 账本收尾尽力而为 */ }
+      return { ok: false, error: reason }
     }
     ctx.deliver(executor, inputCmd)
     return { ok: true, executor }
@@ -670,6 +698,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       workspaceKey: item.workspaceKey,
       triggerKind: schedule.trigger.kind,
       manual: item.manual,
+      turnStarted: false,
       streamedText: '',
       finalizing: false,
     }
@@ -685,6 +714,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
         promptText: buildScheduledPrompt(schedule),
         workspaceKey: item.workspaceKey,
         manual: item.manual,
+        onInputRef: (ref) => { active.inputRef = ref },
       })
     } catch (error) {
       outcome = { ok: false, error: error instanceof Error ? error.message : String(error) }
@@ -742,6 +772,18 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     const activeSchedules = store.schedules.list({ status: 'active' })
     for (const schedule of activeSchedules) {
       if (runningBySchedule.has(schedule.id) || queuedBySchedule.has(schedule.id)) {
+        // 运行或排队期间若周期任务的 nextRunAt 再次过期，向前推进避免完成后立即双触发或空转。
+        if (schedule.trigger.kind !== 'once' && schedule.nextRunAt !== null && schedule.nextRunAt <= at) {
+          try {
+            const nextRunAt = computeNextRunAt(schedule.trigger, at)
+            const updated = store.schedules.update({ id: schedule.id, nextRunAt, now: at })
+            if (updated !== undefined) broadcastChanged('updated', schedule.id, updated)
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error)
+            const updated = store.schedules.setStatus(schedule.id, 'faulted', null, at)
+            if (updated !== undefined) broadcastChanged('faulted', schedule.id, updated, undefined, message)
+          }
+        }
         continue
       }
       // `once` 任务在开跑瞬间已清空 nextRunAt；若已存在运行记录（如崩溃恢复收口），只需补标 completed 防止重复写过期报告。
@@ -772,8 +814,24 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
         }
         continue
       }
+      if (decision.kind === 'uncomputable') {
+        const updated = store.schedules.setStatus(schedule.id, 'faulted', null, at)
+        if (updated !== undefined) {
+          broadcastChanged('faulted', schedule.id, updated, undefined, decision.reason)
+        }
+        continue
+      }
       if (decision.kind === 'expired') {
         recordExpiredOnce(schedule, decision.scheduledFor, at)
+        continue
+      }
+      let workspaceKey: string
+      try {
+        workspaceKey = normalizeScheduleWorkspace(schedule.workspace)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        const updated = store.schedules.setStatus(schedule.id, 'faulted', null, at)
+        if (updated !== undefined) broadcastChanged('faulted', schedule.id, updated, undefined, message)
         continue
       }
       if (schedule.trigger.kind === 'once') {
@@ -781,7 +839,6 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       } else {
         store.schedules.update({ id: schedule.id, nextRunAt: decision.nextRunAt, now: at })
       }
-      const workspaceKey = normalizeScheduleWorkspace(schedule.workspace)
       enqueue({
         scheduleId: schedule.id,
         scheduledFor: decision.scheduledFor,
@@ -811,12 +868,22 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     rearm()
   }
 
-  function isScheduleTurn(executor: Executor): boolean {
+  function hasActiveScheduleRun(executor: Executor): boolean {
     if (executor.run.session !== null && runningBySession.has(executor.run.session)) {
       return true
     }
     for (const active of runningBySchedule.values()) {
       if (active.executor === executor) return true
+    }
+    return false
+  }
+
+  function isScheduleTurn(executor: Executor): boolean {
+    if (hasActiveScheduleRun(executor)) return true
+    if (retiringScheduleExecutors.has(executor)) return true
+    if (executor.run.session !== null && !ctx.storeClosed) {
+      const run = store.schedules.getRunBySession(executor.run.session)
+      if (run !== undefined && run.inboxStatus !== 'promoted') return true
     }
     return false
   }
@@ -911,8 +978,20 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       now: at,
     })
     if (updated !== undefined) {
+      const queued = findQueued(updated.id)
+      if (queued !== undefined) {
+        if (input.trigger !== undefined && !queued.item.manual) {
+          removeFromQueue(updated.id)
+        } else if (workspace !== undefined && workspace !== queued.workspaceKey) {
+          const removedQueued = removeFromQueue(updated.id)
+          if (removedQueued !== undefined) {
+            enqueue({ ...removedQueued, workspaceKey: workspace })
+          }
+        }
+      }
       broadcastChanged('updated', updated.id, updated, requestId)
       rearm()
+      drainQueues()
     }
     return updated
   }
@@ -947,15 +1026,23 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     removeFromQueue(id)
     const active = runningBySchedule.get(id)
     if (active !== undefined) {
+      active.finalizing = true
       runningBySchedule.delete(id)
       runningBySession.delete(active.sessionId)
-      stopExecutorIfUnwatched(active.executor, '定时任务已删除')
+      if (active.executor !== undefined) {
+        retiringScheduleExecutors.add(active.executor)
+        if (active.executor.run.ended === undefined && !active.executor.run.stopping) {
+          const stop = options.stopExecutor ?? defaultStopExecutor
+          stop(active.executor, '定时任务已删除')
+        }
+      }
     }
     const removed = store.schedules.remove(id)
     if (removed) {
       broadcastChanged('deleted', id, undefined, requestId)
       // 删除调度会连带移除其收件箱运行记录，广播一次 catalog 同步最新 unreadCount。
       broadcastCatalog(undefined, requestId)
+      drainQueues()
       rearm()
     }
     return removed
@@ -1046,6 +1133,8 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       return { ok: false, reason: `未找到定时任务：${request.id}` }
     }
     if (request.action === 'create') {
+      if (request.title.trim() === '') return { ok: false, reason: '定时任务标题不能为空' }
+      if (request.prompt.trim() === '') return { ok: false, reason: '定时任务内容不能为空' }
       try {
         validateScheduleTrigger(request.trigger)
         normalizeScheduleWorkspace(request.workspace)
@@ -1057,6 +1146,8 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
         return { ok: false, reason: error instanceof Error ? error.message : String(error) }
       }
     } else if (request.action === 'update') {
+      if (request.title !== undefined && request.title.trim() === '') return { ok: false, reason: '定时任务标题不能为空' }
+      if (request.prompt !== undefined && request.prompt.trim() === '') return { ok: false, reason: '定时任务内容不能为空' }
       try {
         if (request.trigger !== undefined) {
           validateScheduleTrigger(request.trigger)
@@ -1079,7 +1170,12 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     }
 
     const requestId = crypto.randomUUID()
-    const question = buildConfirmationQuestion(requestId, session, request, existing, now())
+    let question: ChoiceInputQuestion
+    try {
+      question = buildConfirmationQuestion(requestId, session, request, existing, now())
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+    }
 
     return new Promise<ScheduleMutationOutcome>((resolveOutcome) => {
       let settled = false
@@ -1148,7 +1244,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     tier: 'builtin',
     order: -50,
     run({ input: { executor } }) {
-      return isScheduleTurn(executor)
+      return hasActiveScheduleRun(executor)
         ? { action: 'stop', status: 'handled', reason: 'schedule-run-active' }
         : { action: 'continue' }
     },
@@ -1173,6 +1269,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     tier: 'builtin',
     order: -50,
     run({ input: { executor, reason } }) {
+      retiringScheduleExecutors.delete(executor)
       const active = [...runningBySchedule.values()].find(
         (entry) => entry.executor === executor || (executor.run.session !== null && entry.sessionId === executor.run.session),
       )
@@ -1184,7 +1281,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     },
   })
 
-  hooks.onKernelEvent(['model.call.start', 'model.delta', 'message.assistant', 'error', 'model.error', 'turn.end', 'agent.state'], {
+  hooks.onKernelEvent(['input.settled', 'turn.start', 'model.call.start', 'model.delta', 'message.assistant', 'error', 'model.error', 'turn.end', 'agent.state'], {
     id: 'scheduler.kernel-events',
     tier: 'builtin',
     order: -50,
@@ -1193,7 +1290,15 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       const active = session === null ? undefined : runningBySession.get(session)
       if (active !== undefined && !active.finalizing) {
         if (active.executor === undefined) active.executor = executor
-        if (event.kind === 'model.call.start') {
+        if (event.kind === 'input.settled') {
+          const matchesRun = active.inputRef !== undefined ? event.data.ref === active.inputRef : !active.turnStarted
+          if (event.data.ok === false && matchesRun) {
+            finalizeActiveRun(active, 'failed', event.data.reason ?? '定时任务输入被拒绝')
+            return
+          }
+        } else if (event.kind === 'turn.start') {
+          active.turnStarted = true
+        } else if (event.kind === 'model.call.start') {
           active.streamedText = ''
         } else if (event.kind === 'model.delta' && event.data.channel === 'text') {
           if (active.streamedText.length < 2_000) {

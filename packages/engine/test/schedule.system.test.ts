@@ -202,6 +202,39 @@ describe('Schedule & Inbox system integration (Layer 2)', () => {
     expect(run.inboxStatus).toBe('unread')
     expect(run.summary).toBe('巡检完成：无失败用例')
 
+    // 重连欢迎帧（welcome.notices）过滤未晋升调度会话，同时保留普通会话未读通知
+    const inspectStore = createRecordsStore({ dataDir: sb.magic.base, workspace: [sb.ws] })
+    try {
+      inspectStore.createSession('normal-attn', clock)
+      inspectStore.attention.put({
+        id: 'attn-sched-stale',
+        session: run.sessionId,
+        kind: 'failed',
+        fact: 'stale-sched',
+        at: clock + 80,
+        unread: true,
+        deliveredTo: [],
+      })
+      inspectStore.attention.put({
+        id: 'attn-normal',
+        session: 'normal-attn',
+        kind: 'failed',
+        fact: 'normal-fail',
+        at: clock + 80,
+        unread: true,
+        deliveredTo: [],
+      })
+    } finally {
+      inspectStore.close()
+    }
+    const client2 = await connectManager(paths.socket, { cwd: sb.ws, expectedIdentity: manager.identity })
+    expect(client2).toBeDefined()
+    if (client2 === undefined) throw new Error('expected client2')
+    cleanups.push(() => client2.close())
+    expect(client2.unread.map(n => n.session)).toContain('normal-attn')
+    expect(client2.unread.map(n => n.session)).not.toContain(run.sessionId)
+    client2.close()
+
     // /resume（session.list）不包含未晋升调度会话
     events.length = 0
     client.send({ type: 'session.list' })

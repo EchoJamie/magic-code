@@ -455,12 +455,15 @@ export function installCommands(ctx: ManagerContext): void {
         // 汇总只读；具体事项另行确认已读。条数与正文都要有上限——
         // welcome 是握手帧，不能等 wire 的绝对上限来兜。
         notices: welcomeNotices(
-          store.attention.list()
-            .filter((one) => one.unread)
-            .map((one) => one.kind === 'failed' && one.source !== undefined && one.source.session !== one.session
-              ? ctx.reconcileNotice(one.session)
-              : one)
-            .filter((one): one is NonNullable<typeof one> => one !== undefined),
+          (() => {
+            const hiddenScheduleSessions = new Set(store.schedules.unpromotedScheduleSessionIds())
+            return store.attention.list()
+              .filter((one) => one.unread && !hiddenScheduleSessions.has(one.session))
+              .map((one) => one.kind === 'failed' && one.source !== undefined && one.source.session !== one.session
+                ? ctx.reconcileNotice(one.session)
+                : one)
+              .filter((one): one is NonNullable<typeof one> => one !== undefined)
+          })(),
         ),
         workContext,
         preferences,
@@ -963,22 +966,45 @@ export function installCommands(ctx: ManagerContext): void {
             ...(command.prompt === undefined ? {} : { prompt: command.prompt }),
             ...(command.trigger === undefined ? {} : { trigger: command.trigger }),
           }, command.requestId)
-          if (updated === undefined) conn.link.send({ t: 'line', text: `未找到定时任务：${command.id}` })
+          if (updated === undefined) {
+            const note = `未找到定时任务：${command.id}`
+            conn.link.send({ t: 'line', text: note })
+            scheduler.broadcastCatalog(conn, command.requestId, note)
+          }
         } else if (command.type === 'schedule.pause') {
           const updated = scheduler.pause(command.id, command.requestId)
-          if (updated === undefined) conn.link.send({ t: 'line', text: `未找到定时任务：${command.id}` })
+          if (updated === undefined) {
+            const note = `未找到定时任务：${command.id}`
+            conn.link.send({ t: 'line', text: note })
+            scheduler.broadcastCatalog(conn, command.requestId, note)
+          }
         } else if (command.type === 'schedule.resume') {
           const updated = scheduler.resume(command.id, command.requestId)
-          if (updated === undefined) conn.link.send({ t: 'line', text: `未找到定时任务：${command.id}` })
+          if (updated === undefined) {
+            const note = `未找到定时任务：${command.id}`
+            conn.link.send({ t: 'line', text: note })
+            scheduler.broadcastCatalog(conn, command.requestId, note)
+          }
         } else if (command.type === 'schedule.delete') {
           const removed = scheduler.remove(command.id, command.requestId)
-          if (!removed) conn.link.send({ t: 'line', text: `未找到定时任务：${command.id}` })
+          if (!removed) {
+            const note = `未找到定时任务：${command.id}`
+            conn.link.send({ t: 'line', text: note })
+            scheduler.broadcastCatalog(conn, command.requestId, note)
+          }
         } else if (command.type === 'schedule.runNow') {
           const result = scheduler.runNow(command.id, command.requestId)
-          if (!result.ok && result.note !== undefined) conn.link.send({ t: 'line', text: result.note })
+          if (!result.ok && result.note !== undefined) {
+            conn.link.send({ t: 'line', text: result.note })
+            scheduler.broadcastCatalog(conn, command.requestId, result.note)
+          }
         } else {
           const updated = scheduler.setInboxStatus(command.runId, command.status, command.requestId)
-          if (updated === undefined) conn.link.send({ t: 'line', text: `未找到运行记录：${command.runId}` })
+          if (updated === undefined) {
+            const note = `未找到运行记录：${command.runId}`
+            conn.link.send({ t: 'line', text: note })
+            scheduler.broadcastCatalog(conn, command.requestId, note)
+          }
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
@@ -1174,10 +1200,6 @@ export function installCommands(ctx: ManagerContext): void {
 
       // 这一支的前提就是「没有目标」（上面那个 if），故没有可复用的当下那一代——
       // main 的 `retarget` 里有这一段是因为它那儿 `current` 可能还在。
-      if (command.type === 'input.submit') {
-        // 先于冷启动执行者完成原子晋升，保证新起会话装配即感知 promoted 状态。
-        ctx.scheduler?.promoteIfNeeded(session, command.origin, command.local)
-      }
       const carried = command.type === 'input.submit' ? command.model : undefined
       const choice = carried ?? conn.switch
       const spawned = ctx.spawn({

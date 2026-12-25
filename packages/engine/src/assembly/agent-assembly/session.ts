@@ -227,15 +227,19 @@ export function createAgentSession(input: {
 
   const initialProfile = resolveAgentProfile({ member: identity })
 
-  const scheduleRunRecord = recordsStore.schedules.getRunBySession(session)
-  const isUnpromotedScheduleRun = scheduleRunRecord !== undefined && scheduleRunRecord.inboxStatus !== 'promoted'
-  let activeTurnOrigin: TurnOrigin = isUnpromotedScheduleRun ? 'schedule' : 'user'
+  const isUnpromotedScheduleSession = (): boolean => {
+    const run = recordsStore.schedules.getRunBySession(session)
+    return run !== undefined && run.inboxStatus !== 'promoted'
+  }
+  let activeTurnOrigin: TurnOrigin | undefined = isUnpromotedScheduleSession() ? 'schedule' : undefined
+  // 只要会话仍未晋升（即便收到 background 等非 user 唤醒），或当前轮本身来自 schedule，一律保持无人值守护栏。
+  const isUnattendedContext = (): boolean => isUnpromotedScheduleSession() || activeTurnOrigin === 'schedule'
 
   const guardedSudoAuth: SudoValidator | undefined = sudoAuth === undefined
     ? undefined
     : {
         authenticate: (request) => {
-          if (activeTurnOrigin === 'schedule') {
+          if (isUnattendedContext()) {
             return Promise.resolve({
               ok: false as const,
               reason: 'failed' as const,
@@ -285,7 +289,7 @@ export function createAgentSession(input: {
       }
     },
     mutate: async (request) => {
-      if (activeTurnOrigin === 'schedule') {
+      if (isUnattendedContext()) {
         return {
           ok: false,
           reason: '定时任务无人值守执行中禁止创建、修改、暂停、恢复或删除定时任务（防止递归自调度），仅允许 list / inspect。',
@@ -300,7 +304,9 @@ export function createAgentSession(input: {
   const scheduleTool = isWorker
     ? undefined
     : defineScheduleTool(scheduleHost, {
-        writable: !isUnpromotedScheduleRun,
+        // 统一暴露可写 schema，由 isUnattendedContext() 在 mutate 与 beforeToolCall 动态硬拦，
+        // 避免活执行者内首条用户回复晋升后工具永久锁死在只读模式。
+        writable: true,
         defaultWorkspace: workspace.defaultRoot(),
       })
   const skillTool = defineSkillTool(skills)
@@ -443,16 +449,6 @@ export function createAgentSession(input: {
   let sessionClosed = false
 
   hooks.register('beforeInput', {
-    id: 'session.track-turn-origin',
-    tier: 'builtin',
-    order: -600,
-    run(ctx) {
-      if (ctx.origin !== undefined) activeTurnOrigin = ctx.origin
-      return { action: 'continue' }
-    },
-  })
-
-  hooks.register('beforeInput', {
     id: 'session.no-model-refusal',
     tier: 'builtin',
     order: -500,
@@ -495,7 +491,7 @@ export function createAgentSession(input: {
     order: -1000,
     run(ctx) {
       if (ctx.origin !== undefined) activeTurnOrigin = ctx.origin
-      if (ctx.origin === 'schedule' && ctx.input.call.name === 'schedule') {
+      if (isUnattendedContext() && ctx.input.call.name === 'schedule') {
         const action = (ctx.input.call.args as { action?: unknown } | undefined)?.action
         if (typeof action === 'string' && ['create', 'update', 'pause', 'resume', 'delete'].includes(action)) {
           return {

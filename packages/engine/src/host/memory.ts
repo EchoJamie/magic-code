@@ -58,7 +58,8 @@ export async function readMemorySource(store: RecordsStore, command: Omit<Memory
 }
 
 export async function readReferenceSessions(store: RecordsStore, command: SessionReferenceList): Promise<EventDataOf['session.references']> {
-  const catalog = await readSessionCatalog(store, undefined, {})
+  const hiddenScheduleSessions = new Set(store.schedules.unpromotedScheduleSessionIds())
+  const catalog = (await readSessionCatalog(store, undefined, {})).filter(session => !hiddenScheduleSessions.has(session.id))
   const needle = command.query.trim().toLocaleLowerCase()
   const matches = catalog.map(session => {
     const collab = store.collaboration.collabForSession(session.id)

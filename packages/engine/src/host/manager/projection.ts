@@ -184,7 +184,8 @@ export function installProjection(ctx: ManagerContext): void {
 
   async function localNativeWorks(): Promise<readonly NativeWork[]> {
     const metadata = await store.listSessions({ archived: false })
-    const allGroups = captureCollaborationNative(store.collaboration, metadata.map(session => session.id))
+    const hiddenScheduleSessions = new Set(store.schedules.unpromotedScheduleSessionIds())
+    const allGroups = captureCollaborationNative(store.collaboration, metadata.filter(s => !hiddenScheduleSessions.has(s.id)).map(session => session.id))
     for (const notice of store.attention.list()) ctx.reconcileNotice(notice.session)
     const runs = rows()
     const pendingQuestions = pendingQuestionsByRoot()
@@ -194,7 +195,7 @@ export function installProjection(ctx: ManagerContext): void {
       ...store.attention.list({ unread: true }).map(notice => notice.session),
       ...pendingQuestions.keys(),
       ...[...clients.values()].flatMap(conn => conn.link.closed || conn.selectedSession === null ? [] : [conn.selectedSession]),
-    ])]
+    ])].filter(session => !hiddenScheduleSessions.has(session))
     const snapshot = captureCollaborationNative(store.collaboration, candidates)
     const generations = new Map(snapshot.sessions.map(session => [session, ctx.workStopGeneration(workRoot(session))]))
     const liveBySession = new Map([...executors].flatMap(ex => ex.run.session === null ? [] : [[ex.run.session, ex] as const]))
@@ -242,7 +243,9 @@ export function installProjection(ctx: ManagerContext): void {
       })),
     )
     const origin = currentLocalOrigin()
-    return [...enriched, ...affected].map((work) => ({ ...work, origin: work.origin ?? origin }))
+    return [...enriched, ...affected]
+      .filter(work => !hiddenScheduleSessions.has(work.session))
+      .map((work) => ({ ...work, origin: work.origin ?? origin }))
   }
 
   async function nativeWorks(): Promise<readonly NativeWork[]> {
