@@ -683,6 +683,26 @@ describe('Manager scheduler (Layer 1)', () => {
     expect(approveOutcome.ok).toBe(true)
     expect(store.schedules.list()).toHaveLength(1)
     expect(h.scheduler.hasActiveTimer()).toBe(true)
+
+    // 删除含未读报告的任务后，广播 schedule.catalog 同步下降后的 unreadCount
+    const createdId = store.schedules.list()[0]!.id
+    store.createSession('del-unread-sess', h.now())
+    store.schedules.recordRunStart({
+      id: 'del-unread-run',
+      scheduleId: createdId,
+      sessionId: 'del-unread-sess',
+      scheduledFor: h.now(),
+      startedAt: h.now(),
+      inboxStatus: 'unread',
+    })
+    expect(store.schedules.countUnread()).toBe(1)
+    sent.length = 0
+    expect(h.scheduler.remove(createdId, 'del-req')).toBe(true)
+    expect(store.schedules.countUnread()).toBe(0)
+    expect(sent.some(m => {
+      const ev = m.event as { kind?: string; data?: { unreadCount?: number; schedules?: unknown[] } } | undefined
+      return ev?.kind === 'schedule.catalog' && ev.data?.unreadCount === 0 && ev.data?.schedules?.length === 0
+    })).toBe(true)
   }))
 
   test('session.ts：主会话暴露 schedule 工具且 Worker 不暴露；origin=schedule 时阻断写操作与交互 sudoAuth', () => withTempDir(async ({ dir, ws, store }) => {

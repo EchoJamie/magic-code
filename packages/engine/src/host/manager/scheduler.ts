@@ -954,6 +954,8 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     const removed = store.schedules.remove(id)
     if (removed) {
       broadcastChanged('deleted', id, undefined, requestId)
+      // 删除调度会连带移除其收件箱运行记录，广播一次 catalog 同步最新 unreadCount。
+      broadcastCatalog(undefined, requestId)
       rearm()
     }
     return removed
