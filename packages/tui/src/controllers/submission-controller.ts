@@ -2,8 +2,7 @@ import type { Command, CompactState, InputMode, KernelEvent } from '@magic/proto
 import { WIRE_IMAGE_MESSAGE_BUDGET_BYTES, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/protocol'
 import { resolveSkill } from '../boards/capabilities/materials.ts'
 import { currentMember } from '../boards/conversation/work-graph.ts'
-import { putRef, refStartingAt, replaceWith, wire, type DraftRef } from '../components/inline.ts'
-import { spokenOf, submittable } from '../shell-commands.ts'
+import { putRef, refStartingAt, wire, type DraftRef } from '../components/inline.ts'
 import type { HistoryEntry } from '../shell-reduce.ts'
 import { NONE, type ShellEffect } from '../shell-types.ts'
 import { COMMANDS, appendEcho, isTargetOffline, settle, userImages, type ShellView, type ToastState } from '../view.ts'
@@ -185,11 +184,6 @@ export function createSubmissionController<LayerSnapshot>(deps: SubmissionContro
     if (text.trim() === '') return NONE
     const placed = view.refs
 
-    if (!submittable(view.draft, view.refs)) {
-      deps.showToast('这一句只有一处技能引用——补上要它做什么，再回车发送。', 'warn')
-      return NONE
-    }
-
     const trimmedText = text.trim()
 
     if (trimmedText.startsWith('/compact ') || trimmedText === '/compact') {
@@ -292,21 +286,6 @@ export function createSubmissionController<LayerSnapshot>(deps: SubmissionContro
         if (refStartingAt(placed, 0) !== undefined) return sendInput(text, placed, insert)
         const hit = resolveSkill(word.slice(1), view.skills?.skills ?? [])
         if (hit.kind === 'one') {
-          if (spokenOf(view.draft, view.refs, word).trim() === '') {
-            deps.commit(
-              deps.withCompletion({
-                ...view,
-                ...replaceWith(
-                  view.draft,
-                  view.refs,
-                  { from: 0, to: word.length },
-                  { kind: 'skill', marker: `/${hit.skill.name}`, name: hit.skill.name, source: hit.skill.path },
-                  view.caret,
-                ),
-              }),
-            )
-            return NONE
-          }
           return sendInput(
             text,
             putRef(placed, {
@@ -317,6 +296,7 @@ export function createSubmissionController<LayerSnapshot>(deps: SubmissionContro
               start: 0,
               end: word.length,
             }),
+            insert,
           )
         }
       }

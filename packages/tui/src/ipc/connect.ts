@@ -63,6 +63,13 @@ export type EngineDoctorOptions = Omit<HostLocationOptions, 'home'> & {
   readonly env?: Readonly<Record<string, string | undefined>>
 }
 
+export type EngineInsightsOptions = Omit<HostLocationOptions, 'home'> & {
+  readonly home?: string
+  readonly cwd?: string
+  readonly args: readonly string[]
+  readonly env?: Readonly<Record<string, string | undefined>>
+}
+
 export type ClusterActionOutcomeView = {
   readonly ok: boolean
   readonly projection: ClusterProjection
@@ -202,8 +209,12 @@ export function reopenApp(options: Omit<AppConnectionOptions, 'intent'> = {}): P
   return connectApp({ ...options, intent: 'open' })
 }
 
-/** 核验 Engine 版本协议后，透传参数调用 `magic-engine doctor` 并返回退出码。 */
-export async function runEngineDoctor(options: EngineDoctorOptions = {}): Promise<number> {
+async function resolveVerifiedEngine(
+  options: Omit<HostLocationOptions, 'home'> & {
+    readonly home?: string
+    readonly env?: Readonly<Record<string, string | undefined>>
+  },
+): Promise<{ readonly home: string; readonly baseCmd: readonly string[]; readonly env: Readonly<Record<string, string | undefined>> }> {
   const home = options.home ?? homedir()
   const fallbackEngine = options.enginePath === undefined ? bundledSiblingEngine(home) : undefined
   const location = locateHost({
@@ -252,6 +263,13 @@ export async function runEngineDoctor(options: EngineDoctorOptions = {}): Promis
     )
   }
 
+  return { home, baseCmd, env }
+}
+
+/** 核验 Engine 版本协议后，透传参数调用 `magic-engine doctor` 并返回退出码。 */
+export async function runEngineDoctor(options: EngineDoctorOptions = {}): Promise<number> {
+  const { home, baseCmd, env } = await resolveVerifiedEngine(options)
+
   const doctorArgs = [
     'doctor',
     '--home',
@@ -268,6 +286,31 @@ export async function runEngineDoctor(options: EngineDoctorOptions = {}): Promis
     env,
   })
   return doctorProc.exited
+}
+
+/** 核验 Engine 版本协议后，透传参数调用 `magic-engine insights` 并返回退出码。 */
+export async function runEngineInsights(options: EngineInsightsOptions): Promise<number> {
+  const { home, baseCmd, env } = await resolveVerifiedEngine(options)
+  const [subcommand, ...rest] = options.args
+  if (subcommand === undefined || subcommand === '') {
+    throw new Error('insights 缺少子命令（overview / trace / entry）')
+  }
+  const insightsArgs = [
+    'insights',
+    subcommand,
+    '--home',
+    home,
+    '--cwd',
+    options.cwd ?? process.cwd(),
+    ...rest,
+  ]
+  const insightsProc = Bun.spawn([...baseCmd, ...insightsArgs], {
+    stdin: 'ignore',
+    stdout: 'inherit',
+    stderr: 'inherit',
+    env,
+  })
+  return insightsProc.exited
 }
 
 /** 解析集群操作的目标 `MagicHome`。 */

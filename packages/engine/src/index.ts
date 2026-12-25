@@ -17,6 +17,9 @@ export {
   readRunsAt,
   replaceRunsAt,
   createWorktreeStore,
+  runInsightsOverview,
+  runInsightsTrace,
+  runInsightsEntry,
 } from './data/index.ts'
 export type {
   RecordsStore,
@@ -32,6 +35,9 @@ export type {
   RecoveryScan,
   ScanInput,
   WorktreeStore,
+  InsightsOverviewOptions,
+  InsightsTraceOptions,
+  InsightsEntryOptions,
 } from './data/index.ts'
 
 export * from './state/index.ts'

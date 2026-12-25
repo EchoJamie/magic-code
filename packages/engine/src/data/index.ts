@@ -67,3 +67,17 @@ export {
   validateTimezone,
 } from './schedule-time.ts'
 export type { ParsedCron, TriggerRecoveryDecision } from './schedule-time.ts'
+export {
+  runInsightsOverview,
+  runInsightsTrace,
+  runInsightsEntry,
+  INSIGHTS_MAX_BYTES,
+  DEFAULT_OVERVIEW_DAYS,
+  DEFAULT_OVERVIEW_LIMIT,
+  DEFAULT_ENTRY_CHUNK_CHARS,
+} from './insights.ts'
+export type {
+  InsightsOverviewOptions,
+  InsightsTraceOptions,
+  InsightsEntryOptions,
+} from './insights.ts'

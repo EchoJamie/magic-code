@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import type { Command, Entry, KernelEvent, SkillCatalogRow } from '@magic/protocol'
-import type { DraftRef } from '../src/components/inline.ts'
+import { replaceWith, type DraftRef } from '../src/components/inline.ts'
 import { createShell } from '../src/shell.ts'
 import { logLines } from '../src/components/log.ts'
 import { MAX_CANDIDATES, createView, rebuild } from '../src/view.ts'
@@ -263,7 +263,9 @@ describe('`/skills` 的抽屉', () => {
 
   test('**移除只动那一处**：退格摘掉引用，草稿里别的话一个字不动', () => {
     const stage = createStage()
-    directHit(stage, '/pdf', [skill('pdf')]) // 只打名字 ⇒ 只放进草稿
+    stage.type('/pdf')
+    feedCatalog(stage, [skill('pdf')])
+    stage.press({ kind: 'tab' }) // Tab 绑定放入草稿
     stage.type(' 帮我看看')
     // 插入点挪到引用尾巴上（`←` 越过引用时是整段跨的，故从末尾按到那一格）
     for (let at = 0; at < 5; at += 1) stage.press({ kind: 'left' })
@@ -345,17 +347,19 @@ describe('`/skills` 的搜索', () => {
 })
 
 describe('`/<技能名>` 直达', () => {
-  test('**只打名字 ＝ 只绑不提交**（后面接着补交代）', () => {
+  test('**只打名字直接回车 ＝ 一步绑定并提交**（Tab 仍只放进草稿以便补交代）', () => {
     const stage = createStage()
     directHit(stage, '/pdf', [skill('pdf')])
 
-    // **新锚**（原锚：`view.bound` 有值、草稿被剥成空串）：引用留在句首那一格，
-    // 草稿还是那四个字——「只打名字＝只把它放进草稿」这条语义没变，变的是它落在哪儿。
-    expect(stage.shell.getView().refs).toEqual([
-      { start: 0, end: 4, kind: 'skill', marker: '/pdf', name: 'pdf', source: '/ws/project/pdf' },
-    ])
-    expect(stage.shell.getView().draft).toBe('/pdf')
-    expect(submitted(stage)).toEqual([]) // 一个 `input.submit` 都没发
+    expect(stage.commands().at(-1)).toEqual({
+      type: 'input.submit',
+      text: '/pdf',
+      refs: [{ kind: 'skill', at: 0, marker: '/pdf', name: 'pdf', source: '/ws/project/pdf' }],
+      purpose: 'current',
+      ref: expect.any(String),
+    })
+    expect(stage.shell.getView().draft).toBe('')
+    expect(stage.shell.getView().refs).toEqual([])
   })
 
   test('`/名字 交代` 一次提交：名称留在原位，技能随它走', () => {
@@ -744,18 +748,48 @@ describe('退回② · 选定不搬正文里的插入点（改形：不再剥前
   })
 
   test('插入点落在被替换的那一段里 ⇒ 落在引用之后（就近落脚，不搬去别处）', () => {
-    const stage = createStage()
+    const replaced = replaceWith(
+      '/twins',
+      [],
+      { from: 0, to: 6 },
+      { kind: 'skill', marker: '/twins', name: 'twins', source: '/ws/project/twins' },
+      3,
+    )
+    expect(replaced.draft).toBe('/twins')
+    expect(replaced.caret).toBe(6) // 引用之后（那一格已经不在原位了，就近落脚）
+    expect(replaced.refs[0]?.start).toBe(0)
+  })
 
-    // 只打名字（其后没有正文）——插入点停在斜杠词里面
-    stage.type('/twins')
-    feedCatalog(stage, [skill('twins')])
-    for (let at = 0; at < 3; at += 1) stage.press({ kind: 'left' }) // `/tw|ins`
-    stage.press(ENTER) // 直达：唯一 ⇒ 只把它放进草稿
+  test('裸 `/insights` 回车一步绑定直发；Tab 与 `/skills` 选中只放草稿，随后直接回车亦可发送', () => {
+    // 1. 直接输入完整 `/insights` 并回车 → 一步绑定并提交
+    const stage1 = createStage()
+    directHit(stage1, '/insights', [skill('insights', { path: '/u/.magic/skills/insights', label: '用户 .magic/skills' })])
+    const sent1 = submitted(stage1)
+    expect(sent1).toHaveLength(1)
+    expect(sent1[0]?.text).toBe('/insights')
+    expect(sent1[0] !== undefined && 'refs' in sent1[0] ? sent1[0].refs : undefined).toEqual([
+      { kind: 'skill', at: 0, marker: '/insights', name: 'insights', source: '/u/.magic/skills/insights' },
+    ])
+    expect(stage1.shell.getView().draft).toBe('')
 
-    const view = stage.shell.getView()
-    expect(view.draft).toBe('/twins')
-    expect(view.caret).toBe(6) // 引用之后（那一格已经不在原位了，就近落脚）
-    expect(view.refs[0]?.start).toBe(0)
+    // 2. Tab 补全 → 只放进草稿不立即发送，随后直接回车可发送
+    const stage2 = createStage()
+    stage2.type('/ins')
+    feedCatalog(stage2, [skill('insights', { path: '/u/.magic/skills/insights', label: '用户 .magic/skills' })])
+    stage2.press({ kind: 'tab' })
+    expect(submitted(stage2)).toHaveLength(0)
+    expect(stage2.shell.getView().draft).toBe('/insights')
+    stage2.press(ENTER)
+    expect(submitted(stage2)).toHaveLength(1)
+
+    // 3. `/skills` 面板选中 → 只放进草稿不立即发送，随后直接回车可发送
+    const stage3 = createStage()
+    openSkills(stage3, '/skills', [skill('insights', { path: '/u/.magic/skills/insights', label: '用户 .magic/skills' })])
+    stage3.press(ENTER)
+    expect(submitted(stage3)).toHaveLength(0)
+    expect(stage3.shell.getView().draft).toBe('/insights')
+    stage3.press(ENTER)
+    expect(submitted(stage3)).toHaveLength(1)
   })
 })
 
@@ -816,7 +850,9 @@ describe('退回③ · 恢复之后那条消息仍认得出它的技能来源', 
 describe('屏上（交互区那一块）', () => {
   test('引用就写在输入行里：`› /pdf`（不再另起一行「待发送」）', async () => {
     const stage = createStage()
-    directHit(stage, '/pdf', [skill('pdf')])
+    stage.type('/pdf')
+    feedCatalog(stage, [skill('pdf')])
+    stage.press({ kind: 'tab' })
 
     // **原锚**：输入行上方另起一行 `技能：pdf · 项目 .magic/skills（待发送）`；
     // **为何变**：同一件事只在一处说——引用就在那句交代里（`› /pdf`），
