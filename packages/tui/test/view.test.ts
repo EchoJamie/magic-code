@@ -283,6 +283,23 @@ describe('状态行（五态固定词）', () => {
     expect(view.status.hint).toContain('1.6s')
   })
 
+  test('退避重试三点复位与异常 maxAttempts 回退 RETRY_MAX=3', () => {
+    const zeroMax = reduce(createView(), event('model.retry', { attempt: 2, delayMs: 800, maxAttempts: 0, tier: 'transient' }))
+    expect(zeroMax.status.amount).toBe('2/3')
+
+    const customMax = reduce(createView(), event('model.retry', { attempt: 2, delayMs: 800, maxAttempts: 5, tier: 'transient' }))
+    expect(customMax.status.amount).toBe('2/5')
+
+    const afterUser = reduce(customMax, event('message.user', { entry: 10 }))
+    expect(afterUser.status).toMatchObject({ state: 'working', amount: null, hint: HINT_WORKING })
+
+    const afterStart = reduce(customMax, event('model.call.start', { model: 'm', provider: 'p' }))
+    expect(afterStart.status).toMatchObject({ state: 'working', amount: null, hint: HINT_WORKING })
+
+    const afterDelta = reduce(customMax, event('model.delta', { channel: 'text', text: 'hi' }))
+    expect(afterDelta.status).toMatchObject({ state: 'working', amount: null, hint: HINT_WORKING })
+  })
+
   test('模型名与用量随事件更新——③ 与 ④ 各自到位', () => {
     const view = viewed([
       event('model.call.start', { choice: 'cantrip', model: 'MiniMax-M3', provider: 'minimax' }),

@@ -32,6 +32,7 @@
  */
 
 import { APICallError } from 'ai'
+import { safePending } from '../yield-wait.ts'
 import type { VendorStreamPart } from './normalize.ts'
 import type { VendorStreamer } from './ai-sdk.ts'
 import { classifyModelError, isAbortError } from './errors.ts'
@@ -249,6 +250,14 @@ export function withTransientRetry(
         }
 
         const delayMs = delayAfter(attempt, failure.error, policy)
+        const backoffWake = streamOptions?.backoffWake
+        if (backoffWake !== undefined) {
+          if (streamOptions?.signal?.aborted === true) throw abortDuringBackoff()
+          if (safePending(backoffWake)) {
+            yield { type: 'backoff-wake' }
+            return
+          }
+        }
         // **先报、后等**——「正在等」这句话要赶在等待之前说（否则屏上还是先静一会儿）。
         // 它骑马过流（一块本层自己的 `retry` 信号），由归一铸成 `model.retry` 事件：
         // 模型域的事件出口就是这条流，另开一条路会让它与前后的增量**丢掉先后的准头**
@@ -256,7 +265,63 @@ export function withTransientRetry(
         // `maxAttempts` 一并带上——上限是**策略**的事，策略在**本层**手上（第 2 样）：
         // 让信号只报「第几次」而把分母留给外壳去猜，等于把策略抄一份到外壳里（改了必分叉）。
         yield { type: 'retry', attempt: attempt + 1, delayMs, maxAttempts: policy.maxAttempts }
-        await sleep(delayMs, streamOptions?.signal)
+        if (backoffWake === undefined) {
+          await sleep(delayMs, streamOptions?.signal)
+          continue
+        }
+
+        const sleepController = new AbortController()
+        const extSignal = streamOptions?.signal
+        let wokeForInsert = false
+        let unsubscribe: (() => void) | undefined
+        const onExtAbort = (): void => {
+          sleepController.abort()
+        }
+        if (extSignal?.aborted === true) {
+          sleepController.abort()
+        } else {
+          extSignal?.addEventListener('abort', onExtAbort, { once: true })
+        }
+        const wakeIfPending = (): void => {
+          if (extSignal?.aborted === true || wokeForInsert) return
+          if (safePending(backoffWake)) {
+            wokeForInsert = true
+            sleepController.abort()
+          }
+        }
+        try {
+          unsubscribe = backoffWake.subscribe(() => {
+            try {
+              wakeIfPending()
+            } catch {
+              // 唤醒回调异常不中断退避重试。
+            }
+          })
+        } catch {
+          unsubscribe = undefined
+        }
+        // 覆盖在 yield retry 期间刚入队的插入消息。
+        wakeIfPending()
+        try {
+          await sleep(delayMs, sleepController.signal)
+        } catch (error) {
+          if (extSignal?.aborted === true) throw error
+          if (wokeForInsert) {
+            yield { type: 'backoff-wake' }
+            return
+          }
+          throw error
+        } finally {
+          extSignal?.removeEventListener('abort', onExtAbort)
+          if (unsubscribe !== undefined) {
+            try {
+              unsubscribe()
+            } catch {
+              // 解绑异常不阻断退避清理。
+            }
+          }
+          sleepController.abort()
+        }
       }
     }
   }

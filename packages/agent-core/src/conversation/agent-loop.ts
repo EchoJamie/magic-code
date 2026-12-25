@@ -122,6 +122,8 @@ function finish(runtime: LoopRuntime, watch: MaterialWatch, outcome: InputOutcom
  * 把整队清掉＝用户后面那几条**没做错任何事的话**被静默吞了——比多跑一条坏得多。
  * （与「中断清队」的分野也在这儿：那是用户在说「都停下」，这是内核在说「这条不成」。）
  */
+const MAX_BACKOFF_WAKES_PER_TURN = 2
+
 export async function agentLoop(
   runtime: LoopRuntime,
   input: UserInput | undefined,
@@ -200,6 +202,7 @@ async function runTurn(
     let result: ModelResult
     /** 超限重发**只给一次机会**——压完还超限就是真塞不下了。 */
     let retried = false
+    let backoffWakes = 0
 
     // 一次调用 ＋ 消费（超限时整体重来：重装配 → 重发——这才是「压缩后重发」）
     for (;;) {
@@ -218,7 +221,12 @@ async function runTurn(
       stamper.beginStep?.(step)
       const stream = gateway.stream(
         { messages, tools: tools.definitions() },
-        { signal },
+        {
+          signal,
+          ...(runtime.insertWake !== undefined && backoffWakes < MAX_BACKOFF_WAKES_PER_TURN
+            ? { backoffWake: runtime.insertWake }
+            : {}),
+        },
       )
 
       text = ''
@@ -246,6 +254,11 @@ async function runTurn(
 
       // 被中止——半截流式消息**丢弃**，本轮就此收束
       if (signal.aborted) { outcome = close(runtime, 'aborted', false); return outcome }
+      if (result.backoffWoken === true) {
+        backoffWakes += 1
+        endActiveStep('aborted')
+        continue
+      }
       if ((result as { readonly aborted?: boolean }).aborted === true && !errored) {
         sink.emit(stamper.stamp('error', { message: '模型流意外中断，未完成本次回复' }))
         failed = true

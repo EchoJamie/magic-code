@@ -19,6 +19,7 @@ import type {
   ModelGateway as ModelGatewayPort,
   ModelRequest,
   ModelResult,
+  WaitYieldTrigger,
 } from '../ports.ts'
 
 // —— 聚合结果 ——
@@ -82,6 +83,8 @@ export type ModelStreamOptions = {
   readonly reasoning?: ReasoningSetting
   /** 这一次请求的输出上限；缺省用模型规格。用于内务调用，不改变主请求。 */
   readonly maxOutputTokens?: number
+  /** 未定局瞬时退避窗提前唤醒触发器（仅主循环在上限内传入）。 */
+  readonly backoffWake?: WaitYieldTrigger | undefined
 }
 
 /**

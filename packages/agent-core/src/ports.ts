@@ -128,6 +128,7 @@ export type ModelResult = {
   readonly complete: boolean
   readonly reasoningState?: ReasoningState
   readonly toolCalls?: readonly ToolCall[]
+  readonly backoffWoken?: true
 }
 
 export type ModelStream = {
@@ -136,7 +137,7 @@ export type ModelStream = {
 }
 
 export interface ModelGateway {
-  stream(request: ModelRequest, opts: { readonly signal?: AbortSignal }): ModelStream
+  stream(request: ModelRequest, opts: { readonly signal?: AbortSignal; readonly backoffWake?: WaitYieldTrigger }): ModelStream
 }
 
 export interface ModelInfoCache {
