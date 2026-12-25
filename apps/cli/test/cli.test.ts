@@ -10,7 +10,7 @@ import {
   type WorkContextSnapshot,
 } from '@magic/protocol'
 import { softwareSource, type ManagerClient } from '@magic/tui'
-import { parseArgs, resolveCliNodeTarget, runDoctor } from '../src/cli.ts'
+import { parseArgs, resolveCliNodeTarget, runDoctor, runInsights } from '../src/cli.ts'
 import {
   clientTargetPort,
   effectiveResumeSession,
@@ -156,6 +156,34 @@ describe('CLI 层 1：参数解析、退役入口与 doctor 参数校验', () =>
       ['positional'],
     ]) {
       await expect(runDoctor(bad)).rejects.toThrow()
+    }
+  })
+
+  test('runInsights 参数解析：无参与 --help 返回 0，非法/重复/多会话参数明确拒绝且不拉起子进程', async () => {
+    expect(await runInsights([])).toBe(0)
+    expect(await runInsights(['--help'])).toBe(0)
+    expect(await runInsights(['-h'])).toBe(0)
+    expect(await runInsights(['overview', '--help'])).toBe(0)
+
+    for (const bad of [
+      ['unknown'],
+      ['overview', '--days', '-1'],
+      ['overview', '--days', 'abc'],
+      ['overview', '--limit', '0'],
+      ['overview', '--offset', '-2'],
+      ['overview', '--workspace'],
+      ['overview', '--days', '7', '--days', '14'],
+      ['overview', '--json'],
+      ['trace'],
+      ['trace', '--session', 's1,s2'],
+      ['trace', '--session', 's1', '--session', 's2'],
+      ['trace', '--session', 's1', '--after-turn', '-1'],
+      ['entry', '--session', 's1'],
+      ['entry', '--session', 's1', '--entry', '0'],
+      ['entry', '--session', 's1,s2', '--entry', '1'],
+      ['entry', '--session', 's1', '--entry', '2', '--offset', 'xyz'],
+    ]) {
+      await expect(runInsights(bad), `should reject: ${bad.join(' ')}`).rejects.toThrow()
     }
   })
 })

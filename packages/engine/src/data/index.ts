@@ -39,3 +39,17 @@ export { scanForRecovery } from './recovery.ts'
 export type { InFlightCall, RecoveryScan, ScanInput } from './recovery.ts'
 export { readRunsAt, replaceRunsAt } from './run-snapshot.ts'
 export { createWorktreeStore, type WorktreeStore } from './worktrees.ts'
+export {
+  runInsightsOverview,
+  runInsightsTrace,
+  runInsightsEntry,
+  INSIGHTS_MAX_BYTES,
+  DEFAULT_OVERVIEW_DAYS,
+  DEFAULT_OVERVIEW_LIMIT,
+  DEFAULT_ENTRY_CHUNK_CHARS,
+} from './insights.ts'
+export type {
+  InsightsOverviewOptions,
+  InsightsTraceOptions,
+  InsightsEntryOptions,
+} from './insights.ts'

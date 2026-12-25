@@ -180,6 +180,7 @@ export {
   reopenApp,
   resolveClusterMagicHome,
   runEngineDoctor,
+  runEngineInsights,
 } from './ipc/connect.ts'
 export type {
   AppConnection,
@@ -188,5 +189,6 @@ export type {
   ClusterClientPort,
   ClusterObserverHandle,
   EngineDoctorOptions,
+  EngineInsightsOptions,
   StandaloneClusterOptions,
 } from './ipc/connect.ts'

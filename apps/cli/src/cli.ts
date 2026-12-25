@@ -28,6 +28,7 @@ const USAGE = `magic —— 软件工程智能体
   magic [选项]
   magic resume <id> [选项]
   magic doctor [--workspace <path>] [--json]
+  magic insights overview|trace|entry [选项]
   magic cluster [--home <路径>] [--parent <路径>]
   magic engine status|start|stop
   magic help
@@ -48,6 +49,7 @@ const USAGE = `magic —— 软件工程智能体
   magic 打开交互界面，首次发送消息时创建会话。
   会话 id 可在 /resume 中查看；接回时只展示已有记录，输入后继续执行。
   magic doctor 检查本机配置、工作区、项目规约、技能与外部工具状态。
+  magic insights 只读提取历史会话全景、轮次因果脉络与单条原文核查。
   默认放行：未命中禁止清单的工具调用与命令不再逐次询问。
   禁止清单：rm / shred / srm 那类删除被拒并指路 trash；su 被拒。
   sudo 走专用密码组件：只接受单行短命令，密码不回显、不进模型与记录。
@@ -252,6 +254,132 @@ export async function runDoctor(
   })
 }
 
+const INSIGHTS_USAGE = `用法：
+  magic insights overview [--days <N>] [--workspace <path>] [--limit <N>] [--offset <N>]
+  magic insights trace --session <id> [--after-turn <seq>]
+  magic insights entry --session <id> --entry <entryId> [--offset <N>]
+
+说明：
+  只读提取本机历史会话（默认覆盖全部工作区，包含已归档会话，排除空会话与自指 /insights 会话）。
+  overview  全局工作区分布与轻量选片目录（--days 默认 14，0 表示全部历史；--limit 默认 40）
+  trace     单会话轮次因果脉络（去执行泡沫，保留真实意图、工具动作链与失败摘录）
+  entry     按条目号分页回查原始正文或大输出 blob`
+
+function parseInsightsCliArgs(argv: readonly string[]): readonly string[] {
+  const subcommand = argv[0]!
+  const rest = argv.slice(1)
+  const checkInt = (raw: string, flag: string, allowZero: boolean): void => {
+    const pattern = allowZero ? /^(?:0|[1-9][0-9]*)$/ : /^[1-9][0-9]*$/
+    if (!pattern.test(raw)) {
+      throw new Error(`${flag} 必须为${allowZero ? '非负' : '正'}整数（收到：${raw}）`)
+    }
+    if (!Number.isSafeInteger(Number(raw))) throw new Error(`${flag} 超出安全整数范围：${raw}`)
+  }
+  const collect = (allowed: ReadonlySet<string>): Map<string, string> => {
+    const seen = new Map<string, string>()
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i]!
+      if (!allowed.has(token)) {
+        throw new Error(`magic insights ${subcommand} 不支持参数「${token}」（见 magic insights --help）`)
+      }
+      if (seen.has(token)) throw new Error(`${token} 不能重复指定`)
+      const val = rest[i + 1]
+      if (val === undefined || val.startsWith('--') || val.trim() === '') {
+        throw new Error(`${token} 缺值或为空（见 magic insights --help）`)
+      }
+      seen.set(token, val)
+      i += 1
+    }
+    return seen
+  }
+
+  if (subcommand === 'overview') {
+    const flags = collect(new Set(['--days', '--workspace', '--limit', '--offset']))
+    const normalized: string[] = ['overview']
+    if (flags.has('--days')) {
+      checkInt(flags.get('--days')!, '--days', true)
+      normalized.push('--days', flags.get('--days')!)
+    }
+    if (flags.has('--workspace')) {
+      normalized.push('--workspace', flags.get('--workspace')!.trim())
+    }
+    if (flags.has('--limit')) {
+      checkInt(flags.get('--limit')!, '--limit', false)
+      normalized.push('--limit', flags.get('--limit')!)
+    }
+    if (flags.has('--offset')) {
+      checkInt(flags.get('--offset')!, '--offset', true)
+      normalized.push('--offset', flags.get('--offset')!)
+    }
+    return normalized
+  }
+
+  if (subcommand === 'trace') {
+    const flags = collect(new Set(['--session', '--after-turn']))
+    const session = flags.get('--session')?.trim()
+    if (session === undefined || session === '') {
+      throw new Error('magic insights trace 必须指定 --session <id>')
+    }
+    if (session.includes(',')) {
+      throw new Error('magic insights trace 仅支持单个 --session <id>，不支持逗号分隔多会话')
+    }
+    const normalized: string[] = ['trace', '--session', session]
+    if (flags.has('--after-turn')) {
+      checkInt(flags.get('--after-turn')!, '--after-turn', true)
+      normalized.push('--after-turn', flags.get('--after-turn')!)
+    }
+    return normalized
+  }
+
+  if (subcommand === 'entry') {
+    const flags = collect(new Set(['--session', '--entry', '--offset']))
+    const session = flags.get('--session')?.trim()
+    if (session === undefined || session === '') {
+      throw new Error('magic insights entry 必须指定 --session <id>')
+    }
+    if (session.includes(',')) {
+      throw new Error('magic insights entry 仅支持单个 --session <id>')
+    }
+    const entryId = flags.get('--entry')
+    if (entryId === undefined) {
+      throw new Error('magic insights entry 必须指定 --entry <entryId>')
+    }
+    checkInt(entryId, '--entry', false)
+    const normalized: string[] = ['entry', '--session', session, '--entry', entryId]
+    if (flags.has('--offset')) {
+      checkInt(flags.get('--offset')!, '--offset', true)
+      normalized.push('--offset', flags.get('--offset')!)
+    }
+    return normalized
+  }
+
+  throw new Error(`未知 insights 子命令「${subcommand}」（可用：overview / trace / entry；见 magic insights --help）`)
+}
+
+export async function runInsights(
+  argv: readonly string[],
+  deps: {
+    readonly home?: string
+    readonly cwd?: string
+    readonly env?: Readonly<Record<string, string | undefined>>
+    readonly enginePath?: string
+  } = {},
+): Promise<number> {
+  if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
+    console.log(INSIGHTS_USAGE)
+    return 0
+  }
+  const normalized = parseInsightsCliArgs(argv)
+  const { runEngineInsights } = await import('@magic/tui')
+  return runEngineInsights({
+    home: deps.home ?? homedir(),
+    cwd: deps.cwd ?? process.cwd(),
+    ...(deps.env === undefined ? {} : { env: deps.env }),
+    ...(deps.enginePath === undefined ? {} : { enginePath: deps.enginePath }),
+    args: normalized,
+  })
+}
+
 export async function runClusterStandalone(argv: readonly string[]): Promise<number> {
   if (argv.includes('--help') || argv.includes('-h')) {
     console.log('用法：magic cluster [--home <路径>] [--parent <路径>]\n打开引擎集群互联视图（自动复用已在运行的 Engine，或离线调用 magic-engine cluster；不创建会话或启动执行者）。')
@@ -428,6 +556,14 @@ async function main(): Promise<number> {
   if (process.argv[2] === 'doctor') {
     try {
       return await runDoctor(process.argv.slice(3))
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error))
+      return 1
+    }
+  }
+  if (process.argv[2] === 'insights') {
+    try {
+      return await runInsights(process.argv.slice(3))
     } catch (error) {
       console.error(error instanceof Error ? error.message : String(error))
       return 1
