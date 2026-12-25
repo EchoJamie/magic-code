@@ -727,7 +727,7 @@ describe('提交：位置与身份一起走', () => {
     ])
   })
 
-  test('只有**技能**引用 ⇒ 不提交，且当场说一句（技能说的是「怎么做」，不指对象）', () => {
+  test('只有**技能**引用时直接回车可一步提交（不再拦截弹窗）', () => {
     const stage = createStage()
     stage.feed([
       event('skills.catalog', {
@@ -745,13 +745,20 @@ describe('提交：位置与身份一起走', () => {
       }),
     ])
     stage.type('/rev')
-    stage.press(TAB) // 放进草稿（在原处）
+    stage.press(TAB) // 放进草稿（不立即发送）
+    expect(submitted(stage)).toEqual([])
+    expect(stage.shell.getView().draft).toBe('/review')
 
     stage.press(ENTER)
 
-    expect(submitted(stage)).toEqual([])
-    expect(stage.shell.getView().draft).toBe('/review') // 草稿留着
-    expect(stage.shell.getView().toast?.message).toContain('只有一处技能引用')
+    const sent = submitted(stage)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.text).toBe('/review')
+    expect(sent[0] !== undefined && 'refs' in sent[0] ? sent[0].refs : undefined).toEqual([
+      { kind: 'skill', at: 0, marker: '/review', name: 'review', source: '/ws/.magic/skills/review' },
+    ])
+    expect(stage.shell.getView().draft).toBe('')
+    expect(stage.shell.getView().toast).toBeNull()
   })
 
   test('**同一份材料引用两次**：两处各自留着（不按身份去重、不丢位置）', () => {

@@ -10,7 +10,6 @@ import { reasoningText } from './boards/capabilities/models.ts'
 import { createModelSettings } from './boards/capabilities/model-settings.ts'
 import { currentMember, workTabs } from './boards/conversation/work-graph.ts'
 import { durationText, goalElapsedMs } from './boards/conversation/round.ts'
-import type { DraftRef } from './components/inline.ts'
 import { statusRows } from './shell-status.ts'
 import { COMMANDS, appendOutput, appendReceipt, isTargetOffline, openPicker, type PageTurn, type ShellView } from './view.ts'
 
@@ -49,37 +48,6 @@ export const HELP_LINES: readonly string[] = [
 
 export function shellQuote(text: string): string {
   return `'${text.replaceAll("'", "'\\''")}'`
-}
-
-/**
- * 一句交代里**用户说的话**——去掉已有的引用区间，再去掉句首那个还没绑上的技能名。
- *
- * 与 `bodyOf` 分开的理由：句首那个斜杠词**此刻还不是引用**（用户正按回车让它变成引用），
- * 故它自己那一截要从「有没有别的话」这笔账里去掉——不去掉的话，`/pdf` 单独一条会被
- * 当成「说了点什么」而直接发出去（一次一个字都没有的交代）。
- */
-export function spokenOf(draft: string, refs: readonly DraftRef[], word: string): string {
-  const spoken = bodyOf(draft, refs)
-
-  return spoken.startsWith(word) ? spoken.slice(word.length) : spoken
-}
-
-export function submittable(draft: string, refs: readonly DraftRef[]): boolean {
-  if (bodyOf(draft, refs).trim() !== '') return true
-
-  return refs.some((ref) => ref.kind !== 'skill')
-}
-
-function bodyOf(draft: string, refs: readonly DraftRef[]): string {
-  let out = ''
-  let cursor = 0
-
-  for (const ref of [...refs].sort((left, right) => left.start - right.start)) {
-    out += draft.slice(cursor, Math.max(cursor, Math.min(ref.start, draft.length)))
-    cursor = Math.max(cursor, Math.min(ref.end, draft.length))
-  }
-
-  return out + draft.slice(cursor)
 }
 
 /**
