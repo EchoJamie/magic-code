@@ -988,6 +988,7 @@ describe('slash 候选（纯函数级）', () => {
     expect(matchCommands('/g').map((row) => row.name)).toEqual(['/goal', '/config', '/target'])
     // `/s` 列同时包含前缀命中与子序列命中（如 `/cluster`、`/resume`）
     expect(matchCommands('/s').map((row) => row.name)).toEqual([
+      '/schedule',
       '/skills',
       '/status',
       '/cluster',
@@ -996,8 +997,8 @@ describe('slash 候选（纯函数级）', () => {
     ])
     // 打到一半就认出来（`/ex` 只可能是 `/exit`：别的名里一个 `x` 都没有）
     expect(matchCommands('/ex').map((row) => row.name)).toEqual(['/exit'])
-    // 全量命令表共二十条
-    expect(matchCommands('/').map((row) => row.name)).toHaveLength(20)
+    // 全量命令表共二十一条
+    expect(matchCommands('/').map((row) => row.name)).toHaveLength(21)
     expect(matchCommands('看下目录')).toEqual([]) // 不是 slash——不出候选
   })
 

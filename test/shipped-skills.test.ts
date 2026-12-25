@@ -26,6 +26,7 @@ const EXPECTED_BUILTIN_TOOLS = [
   'board',
   'background',
   'worktree',
+  'schedule',
 ] as const
 
 const RETIRED_IDENTIFIERS = [
@@ -127,8 +128,8 @@ describe('shipped skills (`skills/`)', () => {
       const names = catalog.skills.map(s => s.name).sort()
       expect(names).toEqual(['create-skills', 'magic-docs', 'my-custom-skill', 'swarm'])
 
-      // 不与 TUI 20 个内置斜杠命令冲突
-      expect(COMMANDS).toHaveLength(20)
+      // 不与 TUI 21 个内置斜杠命令冲突
+      expect(COMMANDS).toHaveLength(21)
       const reservedNames = new Set(COMMANDS.map(cmd => cmd.name.slice(1)))
       for (const name of EXPECTED_SHIPPED) {
         expect(reservedNames.has(name)).toBe(false)
@@ -175,7 +176,7 @@ describe('shipped skills (`skills/`)', () => {
     }
   })
 
-  test('magic-docs 覆盖 A4 16 工具与 20 命令，且不含内部实现路径与已退役工具名', () => {
+  test('magic-docs 覆盖 17 工具与 21 命令，且不含内部实现路径与已退役工具名', () => {
     const docsDir = join(SHIPPED_SKILLS_DIR, 'magic-docs')
     const mdFiles = collectMarkdownFiles(docsDir)
     expect(mdFiles).toEqual([
@@ -206,7 +207,7 @@ describe('shipped skills (`skills/`)', () => {
     }
   })
 
-  test('create-skills 包含 2x2 存放决策、20 个冲突命令列表及规范校验要求，且不泄漏内部路径', () => {
+  test('create-skills 包含 2x2 存放决策、21 个冲突命令列表及规范校验要求，且不泄漏内部路径', () => {
     const createSkillsText = readFileSync(join(SHIPPED_SKILLS_DIR, 'create-skills', 'SKILL.md'), 'utf8')
 
     for (const leak of INTERNAL_LEAKS) {

@@ -496,7 +496,7 @@ if ! printf '%s\n' "$skill_name" | LC_ALL=C grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$';
 fi
 
 case "$skill_name" in
-  connect|clear|goal|ps|memory|compact|resume|rename|exit|status|wt|config|model|effort|skills|mcp|web|cluster|target|help)
+  connect|clear|goal|ps|schedule|memory|compact|resume|rename|exit|status|wt|config|model|effort|skills|mcp|web|cluster|target|help)
     fail "name conflicts with built-in slash command '/$skill_name'"
     ;;
 esac

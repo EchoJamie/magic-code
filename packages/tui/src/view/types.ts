@@ -20,6 +20,8 @@ import type {
   RecordId,
   RunNotice,
   RunRow,
+  ScheduleRecord,
+  ScheduleRunRecord,
   SessionId,
   SessionSummary,
   SpinnerStyle,
@@ -199,6 +201,9 @@ export type Picker = {
     | 'cluster-peer'
     | 'target-node'
     | 'target-workspace'
+    | 'schedule-inbox'
+    | 'schedule-list'
+    | 'schedule-runs'
   readonly memory?: import('../boards/records/memory-picker.ts').MemoryPage
   readonly worktree?: {
     readonly entries: readonly WorktreeEntry[]
@@ -241,6 +246,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { name: '/clear', summary: '新建会话并清屏，保留历史记录' },
   { name: '/goal', summary: '设定全局目标（外部观测监工；pause 暂停 / stop 解除）', argHint: '[<condition> | pause | stop]' },
   { name: '/ps', summary: '查看协作成员与后台命令' },
+  { name: '/schedule', summary: '查看收件箱报告与管理定时任务' },
   { name: '/memory', summary: '查看工作笔记与会话引用' },
   { name: '/compact', summary: '压缩当前会话，可附本次重点' },
   { name: '/resume', summary: '查看记录或接回工作' },
@@ -384,6 +390,9 @@ export type ShellView = {
   readonly compactions: readonly { session: SessionId; at: number; state: import('@magic/protocol').CompactState }[]
   readonly sessionId: SessionId | null
   readonly catalog: readonly SessionSummary[]
+  readonly schedules?: readonly ScheduleRecord[]
+  readonly scheduleRuns?: readonly ScheduleRunRecord[]
+  readonly scheduleUnreadCount?: number
   readonly messages?: readonly BoardMessage[]
   readonly runs: readonly RunRow[]
   readonly skills: SkillsCatalog | null

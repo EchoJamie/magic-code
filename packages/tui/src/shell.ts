@@ -15,6 +15,7 @@ import { createMediaController } from './controllers/media-controller.ts'
 import { createOverlayController } from './controllers/overlay-controller.ts'
 import { createOverlayPickers } from './controllers/overlay-pickers.ts'
 import { createPathsSkillsController } from './controllers/paths-skills-controller.ts'
+import { createScheduleController } from './controllers/schedule-controller.ts'
 import { createSessionActionsController } from './controllers/session-actions-controller.ts'
 import { createSubmissionController } from './controllers/submission-controller.ts'
 import { createTargetController } from './controllers/target-controller.ts'
@@ -383,6 +384,19 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     getReadingTop: (key) => overlay.getReadingTop(key),
   })
 
+  const scheduleCtl = createScheduleController({
+    isConnected: () => connected,
+    getView: () => view,
+    commit,
+    send,
+    showToast,
+    enterLayer: () => overlay.enterLayer(),
+    popLayer: () => overlay.popLayer(),
+    openPrompt: (ask) => prompt.open(ask),
+    clearPrompt: () => prompt.clear(),
+    openSession: (session, label) => workPanel.openSession(session, label),
+  })
+
   const pathsSkills = createPathsSkillsController({
     getView: () => view,
     commit,
@@ -447,6 +461,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     setMcpServer: (server) => overlay.setMcpServer(server),
     setTurn: (value) => overlay.setTurn(value),
     setCollaborationQuery: (query) => overlay.setCollaborationQuery(query),
+    openSchedule: (from) => scheduleCtl.open(from),
     models,
     noteResult,
   })
@@ -537,6 +552,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     getTargetCtl: () => targetCtl,
     getWorkPanel: () => workPanel,
     getPathsSkills: () => pathsSkills,
+    getScheduleCtl: () => scheduleCtl,
     getSessionActions: () => sessionActions,
   })
 
@@ -564,6 +580,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     getTargetCtl: () => targetCtl,
     getWorkPanel: () => workPanel,
     getPathsSkills: () => pathsSkills,
+    getScheduleCtl: () => scheduleCtl,
     getSessionActions: () => sessionActions,
     getOverlayPickers: () => overlayPickers,
     getOpenTaskMenu: () => taskExit.openTaskMenu(),
@@ -643,6 +660,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     resetTaskExitForTargetSwitch: () => taskExit.resetForTargetSwitch(),
     resetPathsSkillsForTargetSwitch: () => pathsSkills.resetForTargetSwitch(),
     clearWorkPanelPositions: () => workPanel.clearPositions(),
+    resetScheduleForTargetSwitch: () => scheduleCtl.resetForTargetSwitch(),
     getModels: () => models,
     getMemory: () => memory,
   })
@@ -662,6 +680,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     configCtl,
     workPanel,
     pathsSkills,
+    scheduleCtl,
     sessionActions,
     taskExit,
     composer,
@@ -825,10 +844,12 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       }
       case 'shift+tab':
         if (workPanel.switchPs()) return NONE
+        if (scheduleCtl.switchTab()) return NONE
         if (isOverlayRoute(view.dock, 'session')) directory.toggleArchived()
         return NONE
       case 'tab':
         if (workPanel.switchPs()) return NONE
+        if (scheduleCtl.switchTab()) return NONE
         if (view.dock.kind === 'input' && composer.isBrowsingHistory()) {
           composer.exitHistoryBrowse()
           composer.draft(view)
@@ -884,7 +905,17 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         composer.deleteForward()
         return NONE
       case 'char':
-        if (view.dock.kind === 'picker') return NONE
+        if (view.dock.kind === 'picker') {
+          if (isOverlayRoute(view.dock, 'schedule-inbox', 'schedule-list', 'schedule-runs')) {
+            const ch = input.char.toLowerCase()
+            if (ch === 'f') scheduleCtl.toggleInboxFilter()
+            else if (ch === 'm') scheduleCtl.toggleArchiveSelected()
+            else if (ch === 'p') scheduleCtl.togglePauseSelected()
+            else if (ch === 'r') scheduleCtl.runNowSelected()
+            else if (ch === 'd') scheduleCtl.deleteSelected()
+          }
+          return NONE
+        }
         composer.typeChar(input.char)
         return NONE
       case 'newline':

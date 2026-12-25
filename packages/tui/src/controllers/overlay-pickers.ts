@@ -11,6 +11,7 @@ import { closePicker, isTargetOffline, openPicker, picked, type PickerRow, type 
 import type { createClusterController } from './cluster-controller.ts'
 import type { createConfigController } from './config-controller.ts'
 import type { createPathsSkillsController } from './paths-skills-controller.ts'
+import type { createScheduleController } from './schedule-controller.ts'
 import type { createSessionActionsController } from './session-actions-controller.ts'
 import { compactLabel, compactNote } from './submission-controller.ts'
 import type { createTargetController } from './target-controller.ts'
@@ -46,6 +47,7 @@ export type OverlayPickersDeps = {
   readonly getTargetCtl: () => ReturnType<typeof createTargetController>
   readonly getWorkPanel: () => ReturnType<typeof createWorkPanelController>
   readonly getPathsSkills: () => ReturnType<typeof createPathsSkillsController>
+  readonly getScheduleCtl: () => ReturnType<typeof createScheduleController>
   readonly getSessionActions: () => ReturnType<typeof createSessionActionsController>
 }
 
@@ -390,6 +392,18 @@ export function createOverlayPickers(deps: OverlayPickersDeps) {
         },
         collaboration: () => {
           deps.getWorkPanel().collaborationAction(row)
+          return NONE
+        },
+        'schedule-inbox': () => {
+          deps.getScheduleCtl().submitRow(row)
+          return NONE
+        },
+        'schedule-list': () => {
+          deps.getScheduleCtl().submitRow(row)
+          return NONE
+        },
+        'schedule-runs': () => {
+          deps.getScheduleCtl().submitRow(row)
           return NONE
         },
         task: () => deps.taskAction(row.value),

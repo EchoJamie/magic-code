@@ -1,8 +1,8 @@
 # 内置工具、权限边界与终端命令手册
 
-## 1. 16 个内置工具总览
+## 1. 17 个内置工具总览
 
-协调者／普通会话拥有全部 **16 个**内置工具；当 `config.json` 未配置 `web` 时，`web_search` 与 `web_fetch` 不注册（共 **14 个**）。多智能体协同中，`agent` 与 `background` 仅归协调者。
+协调者／普通会话拥有全部 **17 个**内置工具；当 `config.json` 未配置 `web` 时，`web_search` 与 `web_fetch` 不注册（共 **15 个**）。多智能体协同中，`agent`、`background` 与 `schedule` 仅归主会话／协调者。
 
 ### 文件、搜索与命令执行（7 个）
 
@@ -31,7 +31,7 @@
 | `plan` | 单会话瞬态计划：`action?: "read" \| "update"`、`goal?`、`steps?`、`notes?` | 传 `{}` 或 `action: "read"` 读取；传 `steps` 整体替换步骤；收尾清空步骤不影响工作笔记 `MEMORY.md` |
 | `history_read` | 回查会话原始记录：`before?` **或** `entry?` + `offset?` | 用于上下文压缩后核对早先用户输入、工具调用与实际结果 |
 
-### 协作、后台与工作树（4 个）
+### 协作、后台、工作树与定时任务（5 个）
 
 | 工具 | 权限边界 | 动作与关键参数 |
 | --- | --- | --- |
@@ -39,6 +39,7 @@
 | `board` | 全员可读发；`tasks` 写仅限协调者 | `action: "post" \| "read" \| "tasks"`：`post`（`content` 支持 `@name`/`@coordinator`/`@all` 唤醒与 `#seq` 引用）；`read`（`since?` 增量读取并附带任务快照）；`tasks`（`op: "create" \| "update" \| "clear"`, `tasks` / `task` 维护轻量无审批 DAG） |
 | `background` | 仅协调者 | `action: "wait" \| "stop"`：`wait` 传入 `ids` 非空去重数组让出当前轮次直到任一目标变化；`stop` 传入 `id` 停止本会话后台命令 |
 | `worktree` | 协调者全动作；Worker 仅 `list` | **始终静态注册**（非 Git 目录或多仓父目录亦可调用）。`action: "list" \| "create" \| "switch" \| "leave" \| "remove"`，按动作搭配 `repo?`、`branch?`、`base?`、`alias?`、`createBranch?`、`target?`、`force?`、`forceExternal?` |
+| `schedule` | 仅主会话／协调者；无人值守定时会话内只读 | 受控单工具定时任务委派：`action: "list" \| "inspect" \| "create" \| "update" \| "pause" \| "resume" \| "delete"`，搭配 `id?`、`title?`、`workspace?`、`prompt?`、`trigger?`（`once` / `interval` / `cron` + IANA 时区）。`list`/`inspect` 只读；所有写操作必须先经终端显式确认卡（标题/工作区/频率与下次触发时间/任务内容）由用户确认后才生效，取消零副作用；定时触发的无人值守会话内禁止写操作（防递归自调度），且交互式鉴权（如 `sudo` 密码）快速失败并写入收件箱报告 |
 
 ## 2. 权限与安全策略（默认放行 + 硬禁止清单）
 
@@ -50,11 +51,12 @@
   - 密码由终端专用密码提示框输入，不进入模型上下文或日志；认证通过后通过一次性 `SUDO_ASKPASS` 环境以 `sudo -A` 执行（密码仅读取一次，结束后自动清理）。
 - **未拦截的不可逆操作由智能体自律把关**：`mv`、文件覆盖重定向、`sed -i`、`chmod`/`chown`、`git reset --hard`/`clean -fd`/`push --force`、工作区外写入及外发操作会直接执行；执行前应主动评估可逆性并在高风险时先与用户确认。
 
-## 3. 20 个终端内置斜杠命令
+## 3. 21 个终端内置斜杠命令
 
 | 命令 | 作用与用法 |
 | --- | --- |
 | `/goal` | 外部目标监工：<br>- `/goal <目标>`：设置目标；会话处于 `Ready` 空闲态时**立即自动启动执行**，已在 `running` 时热更新目标不打断当前轮。<br>- `/goal pause`：仅暂停外层监工与计时，**绝不中止或影响正在运行的当前轮**。<br>- `/goal`（无参数）：无目标时显示用法提示；`paused` 状态时恢复监工与计时（空闲则立即提交续跑输入）；运行中/已完成时展示当前目标与真实耗时。<br>- `/goal stop`：解除外层监工并清除轨迹，**绝不中止或影响正在运行的当前轮**。<br>- **真实墙钟计时**：从开启起持续累计实际墙钟时间（**包含 `needs-you` 等待期间**），仅在 `/goal pause` 冻结、在 `done` 或 `/goal stop` 停表，重启 Engine 后保留，显示于状态条与 macOS App。 |
+| `/schedule` | 打开定时任务与收件箱双视图面板（纯控制面，零模型 token）：<br>- **收件箱视图（默认落地）**：展示 `unread` 报告（按 `f` 切换至 `archived`），含标题、触发时间、结果与摘要；`Enter` 只读打开对应会话查看完整历史（不污染 `/resume`；发送首条回复后自动晋升为普通会话），`m` 归档／标为未读。<br>- **定时任务视图（`Tab` / `Shift+Tab` 切换）**：列出全部任务（标题、工作区、频率、下次触发时间、状态 `active`/`paused`/`completed`/`faulted`）；`p` 暂停／恢复、`r` 立即执行、`d` 确认删除、`Enter` 查看该任务运行历史。 |
 | `/memory` | `/memory` 只读查看当前会话 `MEMORY.md` 工作笔记、主题文件与引用（支持插入 `@纠正[...]` 到草稿）；`/memory tidy [重点]` 请求整理工作笔记。`MEMORY.md` 跨 `/compact` 持久保留 |
 | `/compact [重点]` | 压缩当前会话上下文（使用 `cantrip` 关闭思考）；已有压缩状态时单独输入 `/compact` 可查看压缩列表 |
 | `/ps` | 打开「整件工作」浮层，按 `Tab` / `Shift+Tab` 在「协作看板」与「后台命令」间切换 |

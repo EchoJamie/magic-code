@@ -82,9 +82,12 @@ describe('T4 · exhaustive overlay resolution (zero legacy-picker)', () => {
     'input-pending',
     'input-detail',
     'worktree',
+    'schedule-inbox',
+    'schedule-list',
+    'schedule-runs',
   ]
 
-  test('all 31 Picker.source values map directly to typed non-legacy descriptors', () => {
+  test('all 34 Picker.source values map directly to typed non-legacy descriptors', () => {
     for (const source of ALL_SOURCES) {
       const view = viewWithPicker({ source, rows: SAMPLE_ROWS, selected: 0, filter: source === 'paths' ? '' : undefined })
       const resolved = resolveActiveOverlay(view)

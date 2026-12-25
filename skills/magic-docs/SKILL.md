@@ -1,6 +1,6 @@
 ---
 name: magic-docs
-description: Magic Code 用户与智能体自助运维、配置与排障手册。当用户询问或排查 MCP 服务器接入（mcp.servers）、Skills 发现优先级与加载故障、agentRoles 角色配置与协同、模型档位（cantrip/spell/arcane）与推理设置、跨节点集群配对（/cluster、/target）、Engine 后台服务与诊断、默认放行权限边界、16 个内置工具或 20 个终端斜杠命令（/goal、/memory、/wt、/ps 等）时加载。
+description: Magic Code 用户与智能体自助运维、配置与排障手册。当用户询问或排查 MCP 服务器接入（mcp.servers）、Skills 发现优先级与加载故障、agentRoles 角色配置与协同、模型档位（cantrip/spell/arcane）与推理设置、跨节点集群配对（/cluster、/target）、Engine 后台服务与诊断、默认放行权限边界、17 个内置工具（含受控 schedule 定时任务委派）或 21 个终端斜杠命令（/goal、/schedule、/memory、/wt、/ps 等）时加载。
 disable-model-invocation: false
 ---
 
@@ -15,10 +15,10 @@ disable-model-invocation: false
 | 专题文件 | 适用场景与核心内容 |
 | --- | --- |
 | `references/mcp.md` | `config.json` 中 `mcp.servers` 配置、`stdio` 与 Streamable HTTP 接入差异、工具命名与权限边界、`/mcp` 与连不上/工具缺失排查 |
-| `references/skills.md` | 5 级发现优先级、同名去重规则、`disable-model-invocation` 双路径展开与隐藏、frontmatter 与尺寸上限、20 个保留命令冲突、加载失败排查 |
+| `references/skills.md` | 5 级发现优先级、同名去重规则、`disable-model-invocation` 双路径展开与隐藏、frontmatter 与尺寸上限、21 个保留命令冲突、加载失败排查 |
 | `references/roles-and-config.md` | 全局 `<magicBase>/config.json` 与 `preferences.json`、仓库规约（`AGENTS.md` / `.magic/rules`）与 `agentRoles` 配置字段、`agent({ action: "spawn", role })` 解析规则 |
 | `references/models-and-cluster.md` | 供应商认证与环境变量、`cantrip`/`spell`/`arcane` 档位与独立 `reasoning`、`/model` 与 `/effort`、Engine `launchd` 服务与日志诊断、MBP <-> Mac mini 跨节点配对与 `/target` |
-| `references/tools-and-commands.md` | 16 个内置工具（含 `background`、`worktree`、协作 `agent`/`board` 等）参数与权限边界、默认放行与 `trash`/`sudo` 规则、20 个 TUI 命令（含 `/goal` 行为与计时）、快捷键与 CLI 参数 |
+| `references/tools-and-commands.md` | 17 个内置工具（含 `schedule` 受控定时任务委派、`background`、`worktree`、协作 `agent`/`board` 等）参数与权限边界、默认放行与 `trash`/`sudo` 规则、21 个 TUI 命令（含 `/goal` 与 `/schedule` 收件箱/定时任务双视图）、快捷键与 CLI 参数 |
 
 ## 核心路径与数据落点约定
 

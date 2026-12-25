@@ -61,8 +61,8 @@ describe('validate-skill.sh (`*.system.test.ts`)', () => {
     }
   })
 
-  test('动态拒绝 @magic/tui COMMANDS 导出的全部 20 个保留斜杠命令冲突', async () => {
-    expect(COMMANDS).toHaveLength(20)
+  test('动态拒绝 @magic/tui COMMANDS 导出的全部 21 个保留斜杠命令冲突', async () => {
+    expect(COMMANDS).toHaveLength(21)
     await withTempWorkspace(async (root) => {
       const results = await Promise.all(
         COMMANDS.map(async (cmd) => {

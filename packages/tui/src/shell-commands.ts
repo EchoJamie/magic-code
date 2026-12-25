@@ -127,6 +127,7 @@ export type SlashHost = {
   readonly setMcpServer: (server: string) => void
   readonly setTurn: (turn: { readonly kind: PageTurn; readonly label: string | null } | null) => void
   readonly setCollaborationQuery: (query: { readonly member?: AgentId } | null) => void
+  readonly openSchedule: (from: ShellView) => ShellView
   readonly models: ReturnType<typeof createModelSettings>
   readonly noteResult: (from: ShellView, text: string) => ShellView
 }
@@ -168,6 +169,7 @@ export function createSlashRouter(host: SlashHost): (
      */
     const needs: readonly Command['type'][] = word === '/clear' ? ['session.new']
       : word === '/ps' ? ['collaboration.read', 'background.list']
+        : word === '/schedule' ? ['schedule.list', 'schedule.runs']
         : word === '/resume' ? ['session.list']
           : word === '/rename' ? ['session.rename']
             : word === '/skills' ? ['skills.list']
@@ -189,7 +191,7 @@ export function createSlashRouter(host: SlashHost): (
     if (!host.isConnected() && needs.length > 0) return offline()
 
     const remoteRoundtripCommands = new Set([
-      '/clear', '/ps', '/resume', '/rename', '/skills', '/config', '/mcp',
+      '/clear', '/ps', '/schedule', '/resume', '/rename', '/skills', '/config', '/mcp',
       '/web', '/model', '/effort', '/wt', '/goal',
     ])
     if (isTargetOffline(from) && remoteRoundtripCommands.has(word ?? '')) {
@@ -244,6 +246,15 @@ export function createSlashRouter(host: SlashHost): (
       if (arg) return only({ ...cleared, toast: { message: '用法：/ps', tone: 'warn' as const } })
       host.setCollaborationQuery({})
       return only(openPicker(cleared, { source: 'collaboration', title: '整件工作', tabs: workTabs('collaboration'), rows: [], selected: 0, hint: '正在读取 · Tab/Shift+Tab 切换 · Esc 返回' }), { type: 'collaboration.read' }, { type: 'background.list' })
+    }
+
+    if (word === '/schedule') {
+      if (arg !== '') return only({ ...cleared, toast: { message: '认得的用法：/schedule（不带参数）', tone: 'warn' as const } })
+      return only(
+        host.openSchedule(cleared),
+        { type: 'schedule.list' },
+        { type: 'schedule.runs', inboxStatus: 'unread' },
+      )
     }
 
     if (word === '/resume') {

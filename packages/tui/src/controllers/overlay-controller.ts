@@ -37,6 +37,7 @@ import type { createClusterController } from './cluster-controller.ts'
 import { CONFIG_SPACE_TOGGLES, type createConfigController } from './config-controller.ts'
 import type { createOverlayPickers } from './overlay-pickers.ts'
 import type { createPathsSkillsController } from './paths-skills-controller.ts'
+import type { createScheduleController } from './schedule-controller.ts'
 import type { createSessionActionsController } from './session-actions-controller.ts'
 import type { createTargetController } from './target-controller.ts'
 import type { createWorkPanelController } from './work-panel-controller.ts'
@@ -73,6 +74,7 @@ export type OverlayControllerDeps = {
   readonly getTargetCtl: () => ReturnType<typeof createTargetController>
   readonly getWorkPanel: () => ReturnType<typeof createWorkPanelController>
   readonly getPathsSkills: () => ReturnType<typeof createPathsSkillsController>
+  readonly getScheduleCtl: () => ReturnType<typeof createScheduleController>
   readonly getSessionActions: () => ReturnType<typeof createSessionActionsController>
   readonly getOverlayPickers: () => ReturnType<typeof createOverlayPickers>
   readonly getOpenTaskMenu: () => void
@@ -371,6 +373,12 @@ export function createOverlayController(deps: OverlayControllerDeps) {
             prompt.clear()
             deps.getMemory().open()
             return null
+          }
+          if (trimmed === '/schedule') {
+            prompt.clear()
+            deps.commit(deps.getScheduleCtl().open(deps.getView()))
+            deps.send({ type: 'schedule.list' })
+            return { type: 'schedule.runs', inboxStatus: 'unread' }
           }
           if (trimmed === '/resume') {
             deps.getModels().cancelOpen()

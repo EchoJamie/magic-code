@@ -16,6 +16,7 @@ import { PendingInputOverlay, pendingInputOverlayHeight } from './panels/Pending
 import { PsOverlay, psOverlayHeight } from './panels/PsOverlay.tsx'
 import { QuestionOverlay, questionOverlayHeight } from './panels/QuestionOverlay.tsx'
 import { ResumeOverlay, resumeOverlayHeight } from './panels/ResumeOverlay.tsx'
+import { ScheduleOverlay, scheduleOverlayHeight } from './panels/ScheduleOverlay.tsx'
 import { StatusLineOverlay, statusLineOverlayHeight } from './panels/StatusLineOverlay.tsx'
 import { StatusOverlay, statusOverlayHeight } from './panels/StatusOverlay.tsx'
 import { TargetOverlay, targetOverlayHeight } from './panels/TargetOverlay.tsx'
@@ -66,6 +67,8 @@ export function overlayHeightOf(
       return inputPurposeHeight(active.picker, columns, rows)
     case 'ps':
       return psOverlayHeight(active.picker, view, columns, rows)
+    case 'schedule':
+      return scheduleOverlayHeight(active.picker, columns, rows)
     case 'config':
       return configOverlayHeight(active.picker, columns, rows)
     case 'statusline':
@@ -152,6 +155,8 @@ export function OverlayHost({
 
     case 'ps':
       return <PsOverlay picker={active.picker} view={view} columns={columns} rows={rows} />
+    case 'schedule':
+      return <ScheduleOverlay picker={active.picker} columns={columns} rows={rows} />
 
     case 'config':
       return <ConfigOverlay picker={active.picker} columns={columns} rows={rows} />

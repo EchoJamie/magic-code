@@ -305,6 +305,7 @@ describe('controllers/overlay-controller modal lifecycle & layer stack', () => {
       getTargetCtl: () => targetCtl,
       getWorkPanel: () => workPanel,
       getPathsSkills: () => pathsSkills,
+      getScheduleCtl: () => ({} as never),
       getSessionActions: () => sessionActions,
     })
 
@@ -330,6 +331,7 @@ describe('controllers/overlay-controller modal lifecycle & layer stack', () => {
       getTargetCtl: () => targetCtl,
       getWorkPanel: () => workPanel,
       getPathsSkills: () => pathsSkills,
+      getScheduleCtl: () => ({} as never),
       getSessionActions: () => sessionActions,
       getOverlayPickers: () => overlayPickers,
       getOpenTaskMenu: () => {},
