@@ -406,6 +406,42 @@ export function reduce(
       const causeText = gv.cause === 'done' ? '目标达成' : '等待你的输入'
       return appendReceipt(goalView, `（/goal：${causeText}——${gv.reason}）`)
     }
+    case 'schedule.catalog':
+      return {
+        ...view,
+        schedules: event.data.schedules,
+        scheduleUnreadCount: event.data.unreadCount,
+      }
+    case 'schedule.runs':
+      return {
+        ...view,
+        scheduleRuns: event.data.runs,
+      }
+    case 'schedule.changed': {
+      const prev = view.schedules ?? []
+      if (event.data.action === 'deleted') {
+        return {
+          ...view,
+          schedules: prev.filter((one) => one.id !== event.data.scheduleId),
+        }
+      }
+      const nextSchedule = event.data.schedule
+      if (nextSchedule === undefined) return view
+      const idx = prev.findIndex((one) => one.id === nextSchedule.id)
+      const schedules = idx === -1 ? [...prev, nextSchedule] : prev.map((one, i) => (i === idx ? nextSchedule : one))
+      return { ...view, schedules }
+    }
+    case 'schedule.inbox.changed': {
+      const prevRuns = view.scheduleRuns ?? []
+      const incoming = event.data.run
+      const idx = prevRuns.findIndex((one) => one.id === incoming.id)
+      const scheduleRuns = idx === -1 ? [incoming, ...prevRuns] : prevRuns.map((one, i) => (i === idx ? incoming : one))
+      return {
+        ...view,
+        scheduleRuns,
+        scheduleUnreadCount: event.data.unreadCount,
+      }
+    }
 
     default:
       return assertNever(event)

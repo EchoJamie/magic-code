@@ -7,6 +7,7 @@ import type { AgentModelConfig } from '../conversation/work-coordination.ts'
 import type { CollaborationReply, CollaborationRequest } from '../conversation/work-coordination-control.ts'
 import type { NativeRequest, NativeResponse, ServiceIdentity } from '../conversation/native.ts'
 import type { QuestionAnswer, QuestionRequest, SecretAuthAnswer, SecretAuthQuestion } from '../conversation/question.ts'
+import type { ScheduleExecutorReply, ScheduleExecutorRequest } from '../conversation/schedule.ts'
 import type { RecordId, SessionId } from '../shared/ids.ts'
 import type {
   Command,
@@ -360,6 +361,8 @@ export type ExecutorToManager =
   | { readonly t: 'input.rejected'; readonly session: SessionId; readonly ref: string; readonly reason: string; readonly kind: 'closing' | 'archived' }
   /** Worktree 事务写/对账仲裁请求（由 Manager 唯一写者执行）。 */
   | { readonly t: 'worktree.request'; readonly requestId: string; readonly request: import('../worktree/types.ts').WorktreeOperation }
+  /** 受控 `schedule` 工具写请求（交由 Manager 弹确认卡并单写者落库）。 */
+  | { readonly t: 'schedule.request'; readonly requestId: string; readonly request: ScheduleExecutorRequest }
 
 /** 管理者 → 执行者。 */
 export type ManagerToExecutor =
@@ -376,6 +379,7 @@ export type ManagerToExecutor =
   | { readonly t: 'settings.reconnect'; readonly request: string; readonly server: string }
   | { readonly t: 'collaboration.reply'; readonly requestId: string; readonly reply: CollaborationReply }
   | { readonly t: 'worktree.reply'; readonly requestId: string; readonly reply: import('../worktree/types.ts').WorktreeOperationReply }
+  | { readonly t: 'schedule.reply'; readonly requestId: string; readonly reply: ScheduleExecutorReply }
   | { readonly t: 'collaboration.wake' }
   | { readonly t: 'collaboration.configure'; readonly requestId: string; readonly model: AgentModelConfig }
   /** 引擎已受理 inputs 队列的消费唤醒信号（正文留在账本）。 */

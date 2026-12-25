@@ -168,6 +168,10 @@ describe('判据 3 · 不落库清单', () => {
       'plan.changed',
       'prefs.state',
       'provider.catalog',
+      'schedule.catalog',
+      'schedule.changed',
+      'schedule.inbox.changed',
+      'schedule.runs',
       'session.changed',
       'session.history',
       'session.managed',
@@ -228,7 +232,7 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
       } finally { again.close() }
     } finally { removeDataDir(dir) }
   })
-  test('新库包含 schema v11 的记录、执行、Board 协作与 worktree 表，并写入当前 schema_version', () => {
+  test('新库包含 schema v12 的记录、执行、Board 协作、worktree 与定时任务表，并写入当前 schema_version', () => {
     const dir = tempDataDir()
     try {
       const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
@@ -249,7 +253,7 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
           'attention_deliveries', 'attention_items',
           'board_messages', 'board_tasks', 'collab_members',
           'entries', 'events', 'goal_state', 'goal_verdicts', 'inputs',
-          'projects', 'records_meta', 'run_journal', 'runs', 'sessions', 'steps', 'turns',
+          'projects', 'records_meta', 'run_journal', 'runs', 'schedule_runs', 'schedules', 'sessions', 'steps', 'turns',
           'worktrees',
         ])
         expect(db.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()).toEqual({
@@ -476,7 +480,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
       prepareRecordsDir(dir)
       const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
-        expect(SCHEMA_VERSION).toBe('11')
+        expect(SCHEMA_VERSION).toBe('12')
         expect(migrated.readPlan(SESSION)).toEqual({ entry: null, plan: null })
         const plan = { goal: '第一阶段', steps: [{ text: '迁移完成', status: 'completed' as const }], notes: 'ok' }
         migrated.serviceFor(SESSION).writePlan(SESSION, { entry: 7, plan })
@@ -584,7 +588,63 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           expect(tableNames).toContain('collab_members')
           expect(tableNames).toContain('board_messages')
           expect(tableNames).toContain('board_tasks')
-          expect(db.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()?.value).toBe('11')
+          expect(db.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()?.value).toBe(SCHEMA_VERSION)
+        } finally { db.close() }
+      } finally { migrated.close() }
+    } finally { removeDataDir(dir) }
+  })
+
+  test('v11 库经 prepareRecordsDir + createRecordsStore 原地无损迁移至 v12：保留既有数据并建齐 schedules / schedule_runs 与索引', async () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      const service = store.serviceFor(SESSION)
+      const turnId = service.allocateTurn(T0)
+      const entryId = service.appendEntry({ kind: 'user', turn: turnId, content: { text: 'v11 原有消息' }, at: T0 })
+      service.endTurn(turnId, 'completed', T0 + 5)
+      store.setSessionTitle(SESSION, 'v11 会话', T0)
+      store.goal.setGoal(SESSION, { text: '保持不变的目标', setAt: T0 })
+      store.close()
+
+      const v11 = new Database(databasePathOf(dir))
+      try {
+        v11.exec(`
+          DROP TABLE schedule_runs;
+          DROP TABLE schedules;
+          UPDATE records_meta SET value = '11' WHERE key = 'schema_version';
+        `)
+      } finally { v11.close() }
+
+      prepareRecordsDir(dir)
+      const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      try {
+        const entries = await Array.fromAsync(migrated.readEntries(SESSION))
+        expect(entries.map((e) => e.id)).toEqual([entryId])
+        expect(entries[0]?.content).toEqual({ text: 'v11 原有消息' })
+        expect(migrated.goal.getGoal(SESSION)?.text).toBe('保持不变的目标')
+        expect(migrated.schedules.list()).toEqual([])
+
+        const db = new Database(databasePathOf(dir), { readonly: true })
+        try {
+          expect(db.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()?.value).toBe('12')
+          const schedIndexes = db
+            .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='schedules'")
+            .all()
+            .map((r) => r.name)
+          expect(schedIndexes).toContain('schedules_by_status_next_run')
+          expect(schedIndexes).toContain('schedules_by_workspace_status')
+
+          const runIndexes = db
+            .query<{ name: string; sql: string | null }, []>("SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='schedule_runs'")
+            .all()
+          const runIndexNames = runIndexes.map((r) => r.name)
+          expect(runIndexNames).toContain('schedule_runs_by_inbox_started')
+          expect(runIndexNames).toContain('schedule_runs_by_schedule_started')
+          expect(
+            db.query<{ unique: number; origin: string; name: string }, []>('PRAGMA index_list(schedule_runs)')
+              .all()
+              .some((idx) => idx.unique === 1 && idx.origin === 'u'),
+          ).toBe(true)
         } finally { db.close() }
       } finally { migrated.close() }
     } finally { removeDataDir(dir) }

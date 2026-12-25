@@ -21,6 +21,12 @@ import type { BlobRef, RecordId, SessionId, StepId, Timestamp, TurnId } from '..
 import type { ModelInfoRead, ReasoningSetting, VendorInfo } from '../shared/model.ts'
 import type { CollaborationView } from './work-coordination-control.ts'
 import type { BoardMessage } from './work-coordination.ts'
+import type {
+  ScheduleCatalogEventData,
+  ScheduleChangedEventData,
+  ScheduleInboxChangedEventData,
+  ScheduleRunsEventData,
+} from './schedule.ts'
 
 // —— 标量与枚举 ——
 
@@ -137,6 +143,11 @@ export type EventKind =
   | 'plan.changed'
   // goal——**外部观测监工的目标状态变化**（/goal 三态）；**不落库**（goal 持久面两表为准）
   | 'goal.changed'
+  // schedule——定时任务目录、运行记录与收件箱变更通报；**不落库**（独立 schedules / schedule_runs 表为准）
+  | 'schedule.catalog'
+  | 'schedule.runs'
+  | 'schedule.changed'
+  | 'schedule.inbox.changed'
   // 控制 · 模型——**读侧命令（`model.list`）的答复**：连接与模型信息缓存的一屏；**不落库**
   | 'model.catalog'
   // 控制 · 模型——**Models.dev 检索的答复**（手动对位用）；**不落库**
@@ -779,6 +790,10 @@ export type EventDataOf = {
     // 最近一次判决（有则外壳顺带呈现一行——done / needs-you 的可见性来自它）。
     readonly lastVerdict?: import('./goal.ts').GoalVerdict
   }
+  'schedule.catalog': ScheduleCatalogEventData
+  'schedule.runs': ScheduleRunsEventData
+  'schedule.changed': ScheduleChangedEventData
+  'schedule.inbox.changed': ScheduleInboxChangedEventData
   'plan.changed': {
     readonly requestId?: string
     readonly entry: RecordId | null
@@ -1182,6 +1197,11 @@ export const TRANSIENT_EVENT_KINDS: readonly EventKind[] = [
   // 不属对话过程事实，落库会在重放或恢复时与当下实际分支打架。
   'git.state',
   'worktree.catalog',
+  // schedule 事件对应的真源在 schedules / schedule_runs 两表，事件仅作读答复与实时通报。
+  'schedule.catalog',
+  'schedule.runs',
+  'schedule.changed',
+  'schedule.inbox.changed',
 ]
 
 /** 整轮耗时所需的原始事实；显示侧与记录读取共用这一边界。 */

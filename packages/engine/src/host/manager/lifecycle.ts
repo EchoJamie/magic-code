@@ -454,8 +454,28 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'snapshot':
         connections.onSnapshot(executor, message.seq, message.snapshot)
         return
+      case 'schedule.request': {
+        if (ctx.scheduler === undefined) {
+          send(executor, { t: 'schedule.reply', requestId: message.requestId, reply: { ok: false, reason: '调度服务不可用' } })
+          return
+        }
+        void ctx.scheduler.handleExecutorMutation(executor, message.request).then(
+          reply => send(executor, { t: 'schedule.reply', requestId: message.requestId, reply }),
+          error => send(executor, {
+            t: 'schedule.reply',
+            requestId: message.requestId,
+            reply: { ok: false, reason: error instanceof Error ? error.message : String(error) },
+          }),
+        )
+        return
+      }
       case 'question.request': {
         const question = message.question
+        // 定时任务无人值守执行期禁止挂起交互认证，立即失败以便模型在最终报告中说明阻塞原因。
+        if (ctx.scheduler?.isScheduleTurn(executor) === true) {
+          send(executor, { t: 'question.answer', answer: { kind: 'secret-auth', requestId: question.requestId, cancelled: true } })
+          return
+        }
         // 同一 requestId 只认一次；没有窗口看着这一代就当场取消（命令不启动）。
         if (questionRequests.has(question.requestId)) return
         questionRequests.set(question.requestId, { kind: 'secret-auth', executor, question })
@@ -662,7 +682,7 @@ export function installLifecycle(ctx: ManagerContext): void {
     // 须在 connections.detach 与 executor.link.close 之前取消挂起提问，
     // 否则观察者已被摘除无法收到 question.settled，且链路关闭后不能再发送取消回执。
     for (const [requestId, request] of questionRequests) {
-      if (request.kind === 'secret-auth' && request.executor === executor) ctx.cancelQuestion(requestId, executor)
+      if (request.executor === executor) ctx.cancelQuestion(requestId, executor)
     }
     for (const [key, owner] of collaborationInputs) if (owner.target === executor.run.session) {
       collaborationInputs.delete(key)

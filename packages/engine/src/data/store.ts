@@ -70,6 +70,7 @@ import { scanForRecovery, type RecoveryScan } from './recovery.ts'
 import { createIdSpace } from './ids.ts'
 import { acquireDataLock, prepareDataDir, schemaVersionOf } from './bootstrap.ts'
 import { createRunRecords } from './runs.ts'
+import { createScheduleStore, type ScheduleStore } from './schedules.ts'
 import { createWorktreeStore, type WorktreeStore } from './worktrees.ts'
 import {
   ENTRIES_TABLE,
@@ -327,6 +328,8 @@ export type RecordsStore = {
   goal: GoalRecords
   /** Project 与 Git Worktree 台账（schema v6 起）。 */
   worktrees: WorktreeStore
+  /** 定时任务与收件箱台账（schema v12 起）。 */
+  readonly schedules: ScheduleStore
   /**
    * **恢复查询面**（技术方案 · 领域划分：在途识别由本域提供）——一次扫描说全
    * 「要处置什么」：在途调用（有 `tool.call` 无 `tool.result`）· 中断的轮 · 轮号水位。
@@ -376,7 +379,7 @@ export function prepareRecordsDir(dataDir: string, busyTimeoutMs = DEFAULT_BUSY_
   if (version === SCHEMA_VERSION) return
   const releaseLock = acquireDataLock(dir)
   try {
-    if (version === '3' || version === '4' || version === '5' || version === '6' || version === '7' || version === '8' || version === '9' || version === '10') {
+    if (version === '3' || version === '4' || version === '5' || version === '6' || version === '7' || version === '8' || version === '9' || version === '10' || version === '11') {
       const db = new Database(databasePath)
       try {
         db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`)
@@ -418,6 +421,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   const blobs = createBlobStore(blobsDir)
   const attention = createAttentionStore(db)
   const runs = createRunRecords(db)
+  const schedules = createScheduleStore(db)
   const worktrees = createWorktreeStore(db)
 
   // —— 引擎受理首条输入时的建行/锚定口（workspace 留 NULL，由执行者 assembled 一次性锚定）——
@@ -934,6 +938,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     paths: { database: databasePath, blobs: blobsDir },
     goal: createGoalRecords(db),
     worktrees,
+    schedules,
     attention,
     collaboration,
     runs,

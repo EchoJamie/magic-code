@@ -68,6 +68,7 @@ export const READONLY_COMMANDS = new Set([
   'model.list', 'models.search', 'provider.list', 'web.list', 'skills.list',
   'paths.list', 'paths.identify', 'image.export', 'mcp.list',
   'memory.read', 'memory.source', 'collaboration.read', 'compact.query', 'git.refresh', 'worktree.list',
+  'schedule.list', 'schedule.runs',
 ])
 
 export function installReadCommands(ctx: ManagerContext): {
@@ -249,8 +250,12 @@ export function installReadCommands(ctx: ManagerContext): {
           const goal = store.goal.getGoal(session)
           conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session, kind: 'goal.changed', data: { goal } } })
         }
-        const notice = ctx.reconcileNotice(workRoot(session))
-        if (conn.selectedSession === session && notice?.unread) conn.link.send({ t: 'notice', notice })
+        const scheduleRun = store.schedules.getRunBySession(session)
+        const isUnpromotedSchedule = scheduleRun !== undefined && scheduleRun.inboxStatus !== 'promoted'
+        if (!isUnpromotedSchedule) {
+          const notice = ctx.reconcileNotice(workRoot(session))
+          if (conn.selectedSession === session && notice?.unread) conn.link.send({ t: 'notice', notice })
+        }
       }
     } catch { if (!conn.link.closed) conn.link.send({ t: 'ev', gen: null, event: { id: 0, at: now(), turn: null, session, kind: 'session.history', data: { session, entries: [], done: true, error: '无法读取会话记录' } } }) }
     finally { connections.finishHistory(conn, revision) }
@@ -290,6 +295,39 @@ export function installReadCommands(ctx: ManagerContext): {
       return true
     }
     if (command.type === 'session.list') { void catalog(conn, command.archived ?? false); return true }
+    if (command.type === 'schedule.list') {
+      if (ctx.scheduler !== undefined) {
+        try {
+          ctx.scheduler.broadcastCatalog(conn, command.requestId, undefined, command.workspace)
+        } catch (error) {
+          if (!conn.link.closed) {
+            conn.link.send({
+              t: 'ev', gen: null, event: {
+                id: 0, turn: null, at: now(), session: '', kind: 'schedule.catalog',
+                data: {
+                  ...(command.requestId === undefined ? {} : { requestId: command.requestId }),
+                  schedules: [],
+                  unreadCount: store.schedules.countUnread(),
+                  note: error instanceof Error ? error.message : String(error),
+                },
+              },
+            })
+          }
+        }
+      }
+      return true
+    }
+    if (command.type === 'schedule.runs') {
+      if (ctx.scheduler !== undefined) {
+        ctx.scheduler.broadcastRuns(conn, {
+          ...(command.requestId === undefined ? {} : { requestId: command.requestId }),
+          ...(command.scheduleId === undefined ? {} : { scheduleId: command.scheduleId }),
+          ...(command.inboxStatus === undefined ? {} : { inboxStatus: command.inboxStatus }),
+          ...(command.limit === undefined ? {} : { limit: command.limit }),
+        })
+      }
+      return true
+    }
     if (command.type === 'image.export' && (conn.target === undefined || conn.target.run.session === null || conn.readonlyObserver === true)) {
       const data = conn.selectedSession === null
         ? { blob: command.blob, problem: '当前没有活动会话，无法校验并导出原图' }

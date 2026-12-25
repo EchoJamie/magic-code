@@ -101,7 +101,7 @@ test('内置 swarm 技能与 /swarm 入口、worktree 隔离、agentRoles、原�
         expect(names).toContain('read')
         expect(names).toContain('grep')
         expect(names).toContain('board')
-        for (const forbidden of ['write', 'edit', 'exec', 'agent', 'background', 'worktree']) {
+        for (const forbidden of ['write', 'edit', 'exec', 'agent', 'background', 'worktree', 'schedule']) {
           expect(names).not.toContain(forbidden)
         }
         return { tool: 'board', args: { action: 'read', since: 0 } }
@@ -117,7 +117,8 @@ test('内置 swarm 技能与 /swarm 入口、worktree 隔离、agentRoles、原�
     if (turn === 0) {
       expect(call.model).toBe('entry-model')
       const coordTools = toolNamesOf(call)
-      expect(coordTools).toHaveLength(16)
+      expect(coordTools).toHaveLength(17)
+      expect(coordTools).toContain('schedule')
       expect(reqText).toContain('多智能体协同编排（Swarm Coordinator）')
       return { tool: 'skill', args: { name: 'swarm', relative: 'references/verifier.md' } }
     }

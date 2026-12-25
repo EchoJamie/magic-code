@@ -51,11 +51,11 @@
   - 无论 `disable-model-invocation` 为 `true` 还是 `false`，只要技能被启用，模型均可通过 `skill({ name, relative: "references/xxx.md" })` 读取技能目录内的相对路径文件。
   - 绝对路径、`..` 路径穿越或软链接指向技能目录之外的引用均会被严格拒绝。
 
-## 4. 避免与 20 个 TUI 内置命令冲突
+## 4. 避免与 21 个 TUI 内置命令冲突
 
-在终端输入 `/词` 时，TUI 内置命令优先级高于同名技能。创建技能时应避开以下 20 个保留名：
+在终端输入 `/词` 时，TUI 内置命令优先级高于同名技能。创建技能时应避开以下 21 个保留名：
 
-`/connect`、`/clear`、`/goal`、`/ps`、`/memory`、`/compact`、`/resume`、`/rename`、`/exit`、`/status`、`/wt`、`/config`、`/model`、`/effort`、`/skills`、`/mcp`、`/web`、`/cluster`、`/target`、`/help`
+`/connect`、`/clear`、`/goal`、`/ps`、`/schedule`、`/memory`、`/compact`、`/resume`、`/rename`、`/exit`、`/status`、`/wt`、`/config`、`/model`、`/effort`、`/skills`、`/mcp`、`/web`、`/cluster`、`/target`、`/help`
 
 ## 5. 故障排查
 

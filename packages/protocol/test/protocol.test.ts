@@ -518,6 +518,11 @@ describe('事件契约', () => {
       // Git / Worktree 状态同列——磁盘与仓库此刻快照（按需现读），不进持久事件账。
       'git.state',
       'worktree.catalog',
+      // schedule 事件对应的真源在 schedules / schedule_runs 两表，事件仅作读答复与实时通报。
+      'schedule.catalog',
+      'schedule.runs',
+      'schedule.changed',
+      'schedule.inbox.changed',
     ])
   })
 

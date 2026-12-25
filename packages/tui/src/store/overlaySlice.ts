@@ -31,6 +31,7 @@ export type OverlayDescriptor =
   | { readonly kind: 'task-interrupt'; readonly picker: Picker }
   | { readonly kind: 'input-purpose'; readonly picker: Picker }
   | { readonly kind: 'ps'; readonly picker: Picker }
+  | { readonly kind: 'schedule'; readonly picker: Picker }
   | { readonly kind: 'config'; readonly picker: Picker }
   | { readonly kind: 'statusline'; readonly picker: Picker }
   | { readonly kind: 'resume'; readonly picker: Picker }
@@ -90,6 +91,10 @@ export function resolveActiveOverlay(view: ShellView): OverlayDescriptor | null 
       case 'background-detail':
       case 'collaboration-records':
         return { kind: 'ps', picker }
+      case 'schedule-inbox':
+      case 'schedule-list':
+      case 'schedule-runs':
+        return { kind: 'schedule', picker }
       case 'config':
         return { kind: 'config', picker }
       case 'statusline':
@@ -269,6 +274,12 @@ export function reduceChoiceQuestionKey(
     return { kind: 'update', question: { ...question, feedback: next, note: undefined } }
   }
   if (input.kind === 'escape') {
+    if (question.title.startsWith('确认定时任务：') && question.feedback === '' && question.selected === 0) {
+      return {
+        kind: 'answer',
+        answer: { kind: 'choice-input', requestId: question.requestId, action: 'feedback', text: '用户已取消' },
+      }
+    }
     if (question.feedback !== '' || question.selected === 1 || question.note !== undefined) {
       return { kind: 'update', question: { ...question, selected: 0, feedback: '', note: undefined } }
     }

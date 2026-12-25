@@ -55,6 +55,8 @@ export type TargetSyncControllerDeps = {
   readonly resetTaskExitForTargetSwitch: () => void
   readonly resetPathsSkillsForTargetSwitch: () => void
   readonly clearWorkPanelPositions: () => void
+  readonly resetScheduleForTargetSwitch: () => void
+  readonly refreshScheduleIfOpen: () => void
   readonly getModels: () => ReturnType<typeof createModelSettings>
   readonly getMemory: () => ReturnType<typeof createMemoryPicker>
 }
@@ -195,6 +197,7 @@ export function createTargetSyncController(deps: TargetSyncControllerDeps) {
     deps.getModels().resetForTargetSwitch()
     deps.resetPathsSkillsForTargetSwitch()
     deps.clearWorkPanelPositions()
+    deps.resetScheduleForTargetSwitch()
 
     const latest = deps.getView()
     const nextStatus = latest.targetStatus?.nodeId === context.origin.nodeId ? latest.targetStatus : null
@@ -213,6 +216,9 @@ export function createTargetSyncController(deps: TargetSyncControllerDeps) {
       archived: false,
       compactions: [],
       catalog: [],
+      schedules: undefined,
+      scheduleRuns: undefined,
+      scheduleUnreadCount: undefined,
       runs: deps.initialRuns ?? [],
       collaboration: undefined,
       inputMember: undefined,
@@ -347,6 +353,7 @@ export function createTargetSyncController(deps: TargetSyncControllerDeps) {
       deps.send({ type: 'model.list' })
       deps.send({ type: 'git.refresh' })
       deps.getMemory().reconnected()
+      deps.refreshScheduleIfOpen()
       for (const one of latest.compactions) {
         if (['pending', 'running', 'unknown'].includes(one.state.state)) {
           deps.send({ type: 'compact.query', session: one.session, requestId: one.state.requestId })

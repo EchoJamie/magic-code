@@ -35,6 +35,8 @@ export function installInputCommands(ctx: ManagerContext): {
     if (existing === null) store.createSession(session, now())
     const ref = command.ref ?? crypto.randomUUID()
     records.inputs.accept({ ...command, ref }, now())
+    // 仅在容量校验与持久受理均成功后才执行不可逆晋升，避免失败提交把未晋升报告误推出收件箱。
+    if (existing !== null) ctx.scheduler?.promoteIfNeeded(session, command.origin, command.local)
     return { command: { ...command, ref }, session }
   }
 

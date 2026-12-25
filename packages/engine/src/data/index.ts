@@ -39,3 +39,31 @@ export { scanForRecovery } from './recovery.ts'
 export type { InFlightCall, RecoveryScan, ScanInput } from './recovery.ts'
 export { readRunsAt, replaceRunsAt } from './run-snapshot.ts'
 export { createWorktreeStore, type WorktreeStore } from './worktrees.ts'
+export {
+  DEFAULT_SCHEDULE_FAULT_THRESHOLD,
+  createScheduleStore,
+} from './schedules.ts'
+export type {
+  CreateScheduleInput,
+  FinishRunInput,
+  RecordRunStartInput,
+  RecordTerminalRunInput,
+  ScheduleListQuery,
+  ScheduleRunsQuery,
+  ScheduleStore,
+  UpdateScheduleInput,
+} from './schedules.ts'
+export {
+  DEFAULT_ONCE_GRACE_MS,
+  DEFAULT_PERIODIC_JITTER_MS,
+  MAX_TIMER_CHUNK_MS,
+  MIN_INTERVAL_MS,
+  computeNextRunAt,
+  evaluateTriggerRecovery,
+  formatScheduleCadence,
+  nextTimerDelayMs,
+  parseCronExpression,
+  validateScheduleTrigger,
+  validateTimezone,
+} from './schedule-time.ts'
+export type { ParsedCron, TriggerRecoveryDecision } from './schedule-time.ts'

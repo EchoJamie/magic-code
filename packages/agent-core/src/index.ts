@@ -161,6 +161,14 @@ export { defineSkillTool } from './tools/skill-tool.ts'
 export { PLAN_TOOL_NAMES, definePlanTools } from './tools/plan-tools.ts'
 export { AGENT_TOOL_NAMES, defineAgentTools } from './tools/agent-tools.ts'
 export type { AgentToolsOptions } from './tools/agent-tools.ts'
+export { SCHEDULE_TOOL_NAME, SCHEDULE_TOOL_NAMES, defineScheduleTool } from './tools/schedule-tools.ts'
+export type {
+  ScheduleToolHost,
+  ScheduleToolInspection,
+  ScheduleToolMutation,
+  ScheduleToolMutationResult,
+  ScheduleToolOptions,
+} from './tools/schedule-tools.ts'
 export { defineWebFetchTool } from './tools/web-fetch-tool.ts'
 export type { WebFetchDeps, WebServiceRef } from './tools/web-fetch-tool.ts'
 export {

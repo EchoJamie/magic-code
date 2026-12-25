@@ -623,6 +623,7 @@ test('input.pending 跨会话事件过滤与 input-pending 浮层打开时刷新
   configCtl: {} as never,
   workPanel: {} as never,
   pathsSkills: {} as never,
+  scheduleCtl: {} as never,
   sessionActions: {} as never,
   taskExit: {} as never,
   composer: { isLastSubmitLocal: () => false, reconcilePendingInputs: () => {}, prunePendingRecalls: () => {} } as never,

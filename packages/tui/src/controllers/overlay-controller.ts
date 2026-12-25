@@ -37,6 +37,7 @@ import type { createClusterController } from './cluster-controller.ts'
 import { CONFIG_SPACE_TOGGLES, type createConfigController } from './config-controller.ts'
 import type { createOverlayPickers } from './overlay-pickers.ts'
 import type { createPathsSkillsController } from './paths-skills-controller.ts'
+import type { createScheduleController } from './schedule-controller.ts'
 import type { createSessionActionsController } from './session-actions-controller.ts'
 import type { createTargetController } from './target-controller.ts'
 import type { createWorkPanelController } from './work-panel-controller.ts'
@@ -52,6 +53,7 @@ export type Layer = {
 }
 
 export type OverlayControllerDeps = {
+  readonly isConnected: () => boolean
   readonly getView: () => ShellView
   readonly setView: (next: ShellView) => void
   readonly commit: (next: ShellView) => void
@@ -73,6 +75,7 @@ export type OverlayControllerDeps = {
   readonly getTargetCtl: () => ReturnType<typeof createTargetController>
   readonly getWorkPanel: () => ReturnType<typeof createWorkPanelController>
   readonly getPathsSkills: () => ReturnType<typeof createPathsSkillsController>
+  readonly getScheduleCtl: () => ReturnType<typeof createScheduleController>
   readonly getSessionActions: () => ReturnType<typeof createSessionActionsController>
   readonly getOverlayPickers: () => ReturnType<typeof createOverlayPickers>
   readonly getOpenTaskMenu: () => void
@@ -137,6 +140,9 @@ export function createOverlayController(deps: OverlayControllerDeps) {
         background: () => deps.getWorkPanel().openBackground(restoredPicker.rows[restoredPicker.selected]?.value),
         collaboration: () => deps.getWorkPanel().openCollaboration(restoredPicker.rows[restoredPicker.selected]?.value),
         session: () => deps.getDirectory().refresh(),
+        'schedule-inbox': () => deps.getScheduleCtl().refreshActiveView(),
+        'schedule-list': () => deps.getScheduleCtl().refreshActiveView(),
+        'schedule-runs': () => deps.getScheduleCtl().refreshActiveView(),
         'session-actions': () => {
           const target = deps.getSessionActions().getSessionTarget()
           if (target !== undefined) deps.getSessionActions().showSessionActions(target, false)
@@ -370,6 +376,21 @@ export function createOverlayController(deps: OverlayControllerDeps) {
           if (trimmed === '/memory' || trimmed.startsWith('/memory ')) {
             prompt.clear()
             deps.getMemory().open()
+            return null
+          }
+          if (trimmed === '/schedule' || trimmed.startsWith('/schedule ')) {
+            if (!deps.isConnected()) {
+              deps.showToast('Engine 未连接；按 Ctrl+R 重连', 'warn')
+              return null
+            }
+            if (trimmed !== '/schedule') {
+              deps.showToast('认得的用法：/schedule（不带参数）', 'warn')
+              return null
+            }
+            prompt.clear()
+            const opened = deps.getScheduleCtl().open(deps.getView())
+            deps.commit(opened.view)
+            for (const cmd of opened.commands) deps.send(cmd)
             return null
           }
           if (trimmed === '/resume') {

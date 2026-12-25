@@ -120,14 +120,14 @@ export function installCommands(ctx: ManagerContext): void {
     }
     if (!conn.link.closed) {
       for (const [requestId, pending] of questionRequests) {
-        if (pending.kind === 'secret-auth' && prevTarget !== undefined && pending.executor === prevTarget) {
+        if (prevTarget !== undefined && pending.executor === prevTarget) {
           conn.link.send({ t: 'question.settled', requestId })
         }
       }
     }
     connections.detachSelection(conn)
     for (const [requestId, pending] of questionRequests) {
-      if (pending.kind === 'secret-auth' && connections.watching(pending.executor).length === 0) {
+      if (connections.watching(pending.executor).length === 0) {
         cancelQuestion(requestId, pending.executor)
       }
     }
@@ -455,12 +455,15 @@ export function installCommands(ctx: ManagerContext): void {
         // 汇总只读；具体事项另行确认已读。条数与正文都要有上限——
         // welcome 是握手帧，不能等 wire 的绝对上限来兜。
         notices: welcomeNotices(
-          store.attention.list()
-            .filter((one) => one.unread)
-            .map((one) => one.kind === 'failed' && one.source !== undefined && one.source.session !== one.session
-              ? ctx.reconcileNotice(one.session)
-              : one)
-            .filter((one): one is NonNullable<typeof one> => one !== undefined),
+          (() => {
+            const hiddenScheduleSessions = new Set(store.schedules.unpromotedScheduleSessionIds())
+            return store.attention.list()
+              .filter((one) => one.unread && !hiddenScheduleSessions.has(one.session))
+              .map((one) => one.kind === 'failed' && one.source !== undefined && one.source.session !== one.session
+                ? ctx.reconcileNotice(one.session)
+                : one)
+              .filter((one): one is NonNullable<typeof one> => one !== undefined)
+          })(),
         ),
         workContext,
         preferences,
@@ -933,6 +936,85 @@ export function installCommands(ctx: ManagerContext): void {
       return
     }
 
+    if (
+      command.type === 'schedule.create'
+      || command.type === 'schedule.update'
+      || command.type === 'schedule.pause'
+      || command.type === 'schedule.resume'
+      || command.type === 'schedule.delete'
+      || command.type === 'schedule.runNow'
+      || command.type === 'schedule.inbox.setStatus'
+    ) {
+      const scheduler = ctx.scheduler
+      if (scheduler === undefined) {
+        conn.link.send({ t: 'line', text: '调度服务不可用' })
+        return
+      }
+      try {
+        if (command.type === 'schedule.create') {
+          scheduler.create({
+            title: command.title,
+            workspace: command.workspace,
+            prompt: command.prompt,
+            trigger: command.trigger,
+          }, command.requestId)
+        } else if (command.type === 'schedule.update') {
+          const updated = scheduler.update({
+            id: command.id,
+            ...(command.title === undefined ? {} : { title: command.title }),
+            ...(command.workspace === undefined ? {} : { workspace: command.workspace }),
+            ...(command.prompt === undefined ? {} : { prompt: command.prompt }),
+            ...(command.trigger === undefined ? {} : { trigger: command.trigger }),
+          }, command.requestId)
+          if (updated === undefined) {
+            const note = `未找到定时任务：${command.id}`
+            conn.link.send({ t: 'line', text: note })
+            scheduler.broadcastCatalog(conn, command.requestId, note)
+          }
+        } else if (command.type === 'schedule.pause') {
+          const updated = scheduler.pause(command.id, command.requestId)
+          if (updated === undefined) {
+            const note = `未找到定时任务：${command.id}`
+            conn.link.send({ t: 'line', text: note })
+            scheduler.broadcastCatalog(conn, command.requestId, note)
+          }
+        } else if (command.type === 'schedule.resume') {
+          const updated = scheduler.resume(command.id, command.requestId)
+          if (updated === undefined) {
+            const note = `未找到定时任务：${command.id}`
+            conn.link.send({ t: 'line', text: note })
+            scheduler.broadcastCatalog(conn, command.requestId, note)
+          }
+        } else if (command.type === 'schedule.delete') {
+          const removed = scheduler.remove(command.id, command.requestId)
+          if (!removed) {
+            const note = `未找到定时任务：${command.id}`
+            conn.link.send({ t: 'line', text: note })
+            scheduler.broadcastCatalog(conn, command.requestId, note)
+          }
+        } else if (command.type === 'schedule.runNow') {
+          const result = scheduler.runNow(command.id, command.requestId)
+          if (!result.ok && result.note !== undefined) {
+            conn.link.send({ t: 'line', text: result.note })
+            scheduler.broadcastCatalog(conn, command.requestId, result.note)
+          }
+        } else {
+          const updated = scheduler.setInboxStatus(command.runId, command.status, command.requestId)
+          if (updated === undefined) {
+            const note = `未找到运行记录：${command.runId}`
+            conn.link.send({ t: 'line', text: note })
+            scheduler.broadcastCatalog(conn, command.requestId, note)
+          }
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (!conn.link.closed) {
+          conn.link.send({ t: 'line', text: `定时任务操作失败：${message}` })
+          scheduler.broadcastCatalog(conn, command.requestId, message)
+        }
+      }
+      return
+    }
     if (command.type === 'session.archive' || command.type === 'session.restore' || command.type === 'session.rename') {
       const result = manageSession({ session: command.session, action: command.type === 'session.archive' ? 'archive' : command.type === 'session.restore' ? 'restore' : 'rename', ...('title' in command ? { title: command.title } : {}) })
       conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: result.session, kind: 'session.managed', data: result } })
@@ -1356,13 +1438,13 @@ export function installCommands(ctx: ManagerContext): void {
       if (owner.conn.id === id) collaborationInputs.delete(key)
     }
     for (const [requestId, pending] of questionRequests) {
-      if (pending.kind === 'secret-auth' && connections.watching(pending.executor).length === 0) {
+      if (connections.watching(pending.executor).length === 0) {
         cancelQuestion(requestId, pending.executor)
       }
     }
   }
 
-  /** 统一 question 答复路由：secret-auth 直转执行者；choice-input 落授权或把反馈送回协调者。 */
+  /** 统一 question 答复路由：secret-auth 直转执行者；choice-input 交由对应请求回调落定。 */
   function answerQuestion(conn: ClientConn, message: Extract<ClientToManager, { t: 'question.answer' }>): void {
     const { answer } = message
     const pending = questionRequests.get(answer.requestId)
@@ -1382,7 +1464,18 @@ export function installCommands(ctx: ManagerContext): void {
       ctx.pushRuns(true)
       return
     }
-    return
+    if (answer.kind !== 'choice-input' || conn.target !== pending.executor) return
+    questionRequests.delete(answer.requestId)
+    const root = workRoot(pending.executor.run.session ?? '')
+    if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${answer.requestId}`) {
+      store.attention.clear(root)
+    }
+    pending.resolve(answer)
+    for (const watcher of connections.watching(pending.executor)) {
+      watcher.link.send({ t: 'question.settled', requestId: answer.requestId })
+    }
+    ctx.native.changed()
+    ctx.pushRuns(true)
   }
 
   function cancelQuestion(requestId: string, executor?: Executor): void {
@@ -1394,7 +1487,11 @@ export function installCommands(ctx: ManagerContext): void {
     if (root !== '' && store.attention.list({ sessions: [root] })[0]?.fact === `question:${requestId}`) {
       store.attention.clear(root)
     }
-    send(target, { t: 'question.answer', answer: { kind: 'secret-auth', requestId, cancelled: true } })
+    if (pending.kind === 'secret-auth') {
+      send(target, { t: 'question.answer', answer: { kind: 'secret-auth', requestId, cancelled: true } })
+    } else {
+      pending.resolve(undefined)
+    }
     for (const watcher of connections.watching(target)) {
       watcher.link.send({ t: 'question.settled', requestId })
     }
@@ -1407,7 +1504,7 @@ export function installCommands(ctx: ManagerContext): void {
   function replayQuestions(conn: ClientConn, _session: string | null, executor?: Executor): void {
     if (executor !== undefined) {
       for (const pending of questionRequests.values()) {
-        if (pending.kind === 'secret-auth' && pending.executor === executor) {
+        if (pending.executor === executor) {
           conn.link.send({ t: 'question.request', question: pending.question })
         }
       }

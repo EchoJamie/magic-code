@@ -305,10 +305,12 @@ describe('controllers/overlay-controller modal lifecycle & layer stack', () => {
       getTargetCtl: () => targetCtl,
       getWorkPanel: () => workPanel,
       getPathsSkills: () => pathsSkills,
+      getScheduleCtl: () => ({} as never),
       getSessionActions: () => sessionActions,
     })
 
     const overlay = createOverlayController({
+      isConnected: () => true,
       getView: () => view,
       setView,
       commit,
@@ -330,6 +332,7 @@ describe('controllers/overlay-controller modal lifecycle & layer stack', () => {
       getTargetCtl: () => targetCtl,
       getWorkPanel: () => workPanel,
       getPathsSkills: () => pathsSkills,
+      getScheduleCtl: () => ({} as never),
       getSessionActions: () => sessionActions,
       getOverlayPickers: () => overlayPickers,
       getOpenTaskMenu: () => {},

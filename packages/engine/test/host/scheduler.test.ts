@@ -1,0 +1,1153 @@
+import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { KernelEvent, QuestionAnswer, QuestionRequest, ScheduleTrigger } from '@magic/protocol'
+import { MAX_TIMER_CHUNK_MS } from '../../src/data/index.ts'
+import { createRecordsStore } from '../../src/data/index.ts'
+import { createEngineHooks } from '../../src/host/manager/hooks.ts'
+import { installProjection } from '../../src/host/manager/projection.ts'
+import { installKeepAlive } from '../../src/host/manager/keep-alive.ts'
+import { installLifecycle } from '../../src/host/manager/lifecycle.ts'
+import { installCommands } from '../../src/host/manager/commands.ts'
+import { READONLY_COMMANDS, installReadCommands } from '../../src/host/manager/commands-read.ts'
+import { installNotices } from '../../src/host/manager/notices.ts'
+import { readReferenceSessions } from '../../src/host/memory.ts'
+import { createSessionManagement } from '../../src/host/session-management.ts'
+import {
+  SCHEDULE_CONFIRM_TITLE_PREFIX,
+  buildScheduledPrompt,
+  installScheduler,
+  normalizeScheduleWorkspace,
+  type ScheduleLaunchRequest,
+  type SchedulerOptions,
+  type SchedulerTimerPort,
+} from '../../src/host/manager/scheduler.ts'
+import { newRunRecord, type RunRecord } from '../../src/host/facts.ts'
+import type { Executor } from '../../src/host/executor-control.ts'
+import type { ClientConn } from '../../src/host/connections.ts'
+import type { ManagerContext } from '../../src/host/manager/context.ts'
+import { createAgentSession } from '../../src/assembly/agent-assembly/session.ts'
+import { FALLBACK_WORKSPACE_ISOLATION } from '../../src/coding-defaults.ts'
+import { createWorkEnvironment } from '../../src/state/work-environment.ts'
+
+function withTempDir(fn: (ctx: { dir: string; ws: string; store: ReturnType<typeof createRecordsStore> }) => void | Promise<void>) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'magic-sched-unit-')))
+  const ws = join(dir, 'ws')
+  const { mkdirSync } = require('node:fs') as typeof import('node:fs')
+  mkdirSync(ws, { recursive: true })
+  const store = createRecordsStore({ dataDir: dir, workspace: [ws] })
+  const cleanup = () => {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+  try {
+    const out = fn({ dir, ws, store })
+    if (out instanceof Promise) return out.finally(cleanup)
+    cleanup()
+  } catch (error) {
+    cleanup()
+    throw error
+  }
+}
+
+function createFakeTimers() {
+  let nextId = 1
+  const pending = new Map<number, { fn: () => void; ms: number }>()
+  const scheduled: number[] = []
+  const port: SchedulerTimerPort = {
+    setTimeout: (fn, ms) => {
+      const id = nextId++
+      pending.set(id, { fn, ms })
+      scheduled.push(ms)
+      return id as unknown as ReturnType<typeof setTimeout>
+    },
+    clearTimeout: (handle) => {
+      pending.delete(handle as unknown as number)
+    },
+  }
+  return {
+    port,
+    pending,
+    scheduled,
+    fireNext: () => {
+      const first = pending.entries().next()
+      if (first.done) return false
+      const [id, item] = first.value
+      pending.delete(id)
+      item.fn()
+      return true
+    },
+  }
+}
+
+function makeExecutor(gen: number, session: string | null, overrides?: Partial<RunRecord>) {
+  const sent: unknown[] = []
+  let closed = false
+  const run = newRunRecord({ gen, executionId: `exec-${gen}`, session, startedAt: 1_000, explicit: false })
+  run.ready = true
+  run.connected = true
+  run.everConnected = true
+  Object.assign(run, overrides)
+  const executor = {
+    gen,
+    executionId: `exec-${gen}`,
+    run,
+    exited: false,
+    link: {
+      get closed() { return closed },
+      send: (frame: unknown) => { sent.push(frame); return true },
+      close: () => { closed = true },
+    },
+  } as unknown as Executor
+  return { executor, sent }
+}
+
+function makeClient(id: number, selectedSession: string | null = null, opts?: { readonlyObserver?: true }) {
+  const sent: Array<Record<string, unknown>> = []
+  const conn = {
+    id,
+    selectedSession,
+    cwd: '/tmp',
+    localCwd: '/tmp',
+    switch: undefined,
+    environment: {},
+    localEnvironment: {},
+    collaborationMember: undefined,
+    target: undefined,
+    ...(opts?.readonlyObserver ? { readonlyObserver: true as const } : {}),
+    link: {
+      closed: false,
+      send: (frame: unknown) => {
+        sent.push(frame as Record<string, unknown>)
+        return true
+      },
+      close: () => {},
+    },
+  } as unknown as ClientConn
+  return { conn, sent }
+}
+
+function makeHarness(
+  dir: string,
+  ws: string,
+  store: ReturnType<typeof createRecordsStore>,
+  schedulerOpts?: Partial<SchedulerOptions>,
+) {
+  let clock = Date.UTC(2026, 11, 25, 4, 0, 0)
+  const timers = createFakeTimers()
+  const hooks = createEngineHooks()
+  const executors = new Set<Executor>()
+  const lastRuns = new Map<string, RunRecord>()
+  const clients = new Map<number, ClientConn>()
+  const questionRequests = new Map()
+  const launched: ScheduleLaunchRequest[] = []
+  const stopReasons: Array<{ session: string | null; why: string }> = []
+  const catalogRefreshes: number[] = []
+
+  const ctx = {
+    options: { magic: { home: dir, base: dir }, coding: undefined },
+    paths: { dir, socket: join(dir, 's.sock'), record: join(dir, 'm.json'), runs: join(dir, 'r.json') },
+    now: () => clock,
+    stopGraceMs: 10,
+    stopKillMs: 10,
+    keepAliveMs: 1_000,
+    hooks,
+    store,
+    executors,
+    lastRuns,
+    environments: new Map(),
+    closingEnvironments: new Set(),
+    connections: {
+      clients,
+      watching: (executor: Executor) => [...clients.values()].filter(c => c.target === executor),
+      syncTarget: () => {},
+      retrySnapshot: () => {},
+      publish: () => {},
+      detach: () => {},
+      dropClient: (id: number) => { clients.delete(id) },
+      detachSelection: () => {},
+      selectSession: (conn: ClientConn, session: string | null) => { (conn as { selectedSession: string | null }).selectedSession = session },
+      selectMember: () => {},
+      close: () => {},
+      beginHistory: () => 1,
+      historyCurrent: () => true,
+      finishHistory: () => {},
+    },
+    mcpCatalog: [],
+    compactions: { active: () => false, close: () => Promise.resolve() },
+    control: { ready: () => {}, observe: () => {}, retire: () => {} },
+    collaboration: { settled: async () => {}, failed: async () => {}, changed: () => {}, shutdown: () => {}, executorExited: async () => {} },
+    collaborationInputs: new Map(),
+    questionRequests,
+    diagnosticLog: { write: () => {}, close: async () => {} },
+    identity: { protocol: 1, version: '0', source: '/src', serviceInstance: 'svc', base: dir },
+    nodeName: 'test-node',
+    stopReports: new Map(),
+    stopGenerations: new WeakMap(),
+    collaborationStopVersions: new Map(),
+    stopContent: new WeakMap(),
+    settledRuns: new WeakSet(),
+    nextStopGeneration: 1,
+    nextStopRequest: -1,
+    stopped: false,
+    storeClosed: false,
+    admissionClosed: false,
+    shutdownInFlight: undefined,
+    probe: setInterval(() => {}, 60_000),
+    server: { stop: () => {} },
+    cluster: { getSelfNodeId: () => 'node-1', close: async () => {} },
+    router: { close: () => {} },
+    remoteWorks: { getRemoteWorks: () => [], close: () => {} },
+    native: { changed: () => {}, close: () => {} },
+    unsubscribeCluster: () => {},
+    closeConfigWatch: async () => {},
+    closePreferencesWatch: async () => {},
+    closeNetworkWatch: async () => {},
+    settle: () => {},
+    liveOf: (session: string) => [...executors].find(e => e.run.ended === undefined && e.run.session === session),
+    bindEnvironment: () => {},
+    deliver: () => {},
+    saveRuns: () => {},
+    pushRuns: () => {},
+    publishBackground: () => {},
+    reconcileNotice: () => undefined,
+    clearTurnNotice: () => {},
+    clearSessionQuestion: () => {},
+    notify: () => {},
+    notifyStop: async () => {},
+    afterEnd: () => {},
+    releaseEnvironments: () => {},
+    worktree: FALLBACK_WORKSPACE_ISOLATION,
+    catalog: async (conn: ClientConn) => {
+      catalogRefreshes.push(conn.id)
+      const sessions = await ctx.nativeSessions({ archived: false })
+      conn.link.send({
+        t: 'ev',
+        gen: null,
+        event: {
+          id: 0,
+          turn: null,
+          at: clock,
+          session: conn.selectedSession ?? '',
+          kind: 'session.state',
+          data: { active: conn.selectedSession ?? '', sessions },
+        },
+      })
+    },
+    pushGitState: async () => {},
+    readHistory: async () => {},
+    spawn: () => undefined,
+  } as unknown as ManagerContext
+  clearInterval(ctx.probe)
+
+  const sessions = createSessionManagement({
+    store,
+    now: () => clock,
+    liveOf: (s) => ctx.liveOf(s),
+    lastRuns,
+    accepting: () => !ctx.stopped,
+    terminalOpen: () => false,
+    hooks,
+    changed: () => {},
+  })
+  ctx.sessions = sessions
+
+  installProjection(ctx)
+  installKeepAlive(ctx)
+  installLifecycle(ctx)
+
+  const scheduler = installScheduler(ctx, {
+    timers: timers.port,
+    launchRun: (request) => {
+      launched.push(request)
+      const { executor } = makeExecutor(launched.length + 10, request.run.sessionId, { workspace: [ws] })
+      executors.add(executor)
+      return { ok: true, executor }
+    },
+    stopExecutor: (executor, why) => {
+      stopReasons.push({ session: executor.run.session, why })
+      executor.run.stopping = true
+    },
+    ...schedulerOpts,
+  })
+  ctx.scheduler = scheduler
+  installCommands(ctx)
+
+  const ready = async () => {
+    await hooks.run('onEngineReady', { input: {} })
+  }
+
+  return {
+    ctx,
+    scheduler,
+    sessions,
+    timers,
+    hooks,
+    executors,
+    clients,
+    questionRequests,
+    launched,
+    stopReasons,
+    catalogRefreshes,
+    now: () => clock,
+    setNow: (ts: number) => { clock = ts },
+    advance: (ms: number) => { clock += ms },
+    ready,
+  }
+}
+
+describe('Manager scheduler (Layer 1)', () => {
+  test('单定时器按 24h 分片防 32 位溢出并逐跳收敛到目标时刻', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+    expect(h.scheduler.hasActiveTimer()).toBe(false)
+
+    const target = h.now() + 30 * 24 * 60 * 60 * 1000 // 30 天（超过 32 位 ~24.85d）
+    const created = h.scheduler.create({
+      title: '远期单次任务',
+      workspace: ws,
+      prompt: 'check release',
+      trigger: { kind: 'once', runAt: target },
+    })
+    expect(h.timers.pending.size).toBe(1)
+    expect(h.timers.scheduled.at(-1)).toBe(MAX_TIMER_CHUNK_MS)
+    expect(h.scheduler.timerTargetAt()).toBe(target)
+
+    // 推进 24h 分片：仍未到点，重新挂上剩余 24h 分片且不触发执行
+    h.advance(MAX_TIMER_CHUNK_MS)
+    h.timers.fireNext()
+    expect(h.launched).toHaveLength(0)
+    expect(h.timers.pending.size).toBe(1)
+    expect(h.timers.scheduled.at(-1)).toBe(MAX_TIMER_CHUNK_MS)
+
+    // 直接跳到目标时刻：恰好触发一次并清空 once nextRunAt
+    h.setNow(target)
+    h.timers.fireNext()
+    expect(h.launched).toHaveLength(1)
+    expect(h.launched[0]?.schedule.id).toBe(created.id)
+    expect(h.launched[0]?.run.inboxStatus).toBe('unread')
+  }))
+
+  test('重启恢复：残留 running 归为 interrupted（不计失败），周期任务长逾期不雪崩，短抖动合并为一次', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    const { conn, sent } = makeClient(1)
+    h.clients.set(1, conn)
+    const base = h.now()
+
+    const longMissed = store.schedules.create({
+      id: 'sched-long',
+      title: '长逾期周期任务',
+      workspace: ws,
+      prompt: 'p1',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      status: 'active',
+      nextRunAt: base - 10 * 60_000, // 逾期 10m（> 2m 抖动窗）
+      now: base - 11 * 60_000,
+    })
+    store.createSession('sess-lingering', base - 10 * 60_000)
+    store.schedules.recordRunStart({
+      id: 'run-lingering',
+      scheduleId: longMissed.id,
+      sessionId: 'sess-lingering',
+      scheduledFor: base - 10 * 60_000,
+      startedAt: base - 10 * 60_000,
+    })
+    const shortJitter = store.schedules.create({
+      id: 'sched-jitter',
+      title: '短抖动周期任务',
+      workspace: ws,
+      prompt: 'p2',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      status: 'active',
+      nextRunAt: base - 30_000, // 逾期 30s（<= 2m 抖动窗）
+      now: base - 90_000,
+    })
+
+    await h.ready()
+
+    expect(store.schedules.getRun('run-lingering')?.outcome).toBe('interrupted')
+    expect(store.schedules.get(longMissed.id)?.consecutiveFailures).toBe(0)
+    // 长逾期直接推进到未来，绝不重放 10 次积压
+    expect(store.schedules.get(longMissed.id)?.nextRunAt).toBe(base + 60_000)
+    // 短抖动仅合并触发一次，并将下次触发推向未来
+    expect(h.launched.map(r => r.schedule.id)).toEqual([shortJitter.id])
+    expect(store.schedules.get(shortJitter.id)?.nextRunAt).toBe(base + 60_000)
+    expect(sent.some(m => (m.event as { kind?: string } | undefined)?.kind === 'schedule.inbox.changed')).toBe(true)
+  }))
+
+  test('once 宽限期：15m 内补跑一次，超 15m 标 completed 并写入 interrupted 收件箱报告', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    const base = h.now()
+    const graceOk = store.schedules.create({
+      id: 'once-ok',
+      title: '宽限内单次',
+      workspace: ws,
+      prompt: 'run once',
+      trigger: { kind: 'once', runAt: base - 10 * 60_000 },
+      status: 'active',
+      nextRunAt: base - 10 * 60_000,
+      now: base - 20 * 60_000,
+    })
+    const expired = store.schedules.create({
+      id: 'once-expired',
+      title: '过期单次',
+      workspace: ws,
+      prompt: 'too late',
+      trigger: { kind: 'once', runAt: base - 16 * 60_000 },
+      status: 'active',
+      nextRunAt: base - 16 * 60_000,
+      now: base - 30 * 60_000,
+    })
+
+    await h.ready()
+
+    expect(h.launched.map(r => r.schedule.id)).toEqual([graceOk.id])
+    const expiredSched = store.schedules.get(expired.id)!
+    expect(expiredSched.status).toBe('completed')
+    expect(expiredSched.nextRunAt).toBeNull()
+    const expiredRuns = store.schedules.listRuns({ scheduleId: expired.id })
+    expect(expiredRuns).toHaveLength(1)
+    expect(expiredRuns[0]).toMatchObject({
+      outcome: 'interrupted',
+      inboxStatus: 'unread',
+    })
+    expect(store.hasSession(expiredRuns[0]!.sessionId)).toBe(true)
+  }))
+
+  test('同任务不重叠、同归一化工作区 FIFO 串行排队，且前台优先让位并在 turn.end 后唤醒', () => withTempDir(async ({ dir, ws, store }) => {
+    const wsLink = join(dir, 'ws-link')
+    symlinkSync(ws, wsLink)
+    expect(normalizeScheduleWorkspace(`${wsLink}/`)).toBe(normalizeScheduleWorkspace(ws))
+
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+
+    const s1 = h.scheduler.create({
+      title: '任务 1',
+      workspace: ws,
+      prompt: 'one',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+    })
+    const s2 = h.scheduler.create({
+      title: '任务 2',
+      workspace: `${wsLink}/`,
+      prompt: 'two',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+    })
+
+    // 前台会话活跃占用同一工作区
+    store.createSession('fg-1', h.now())
+    store.anchorSessionWorkspace('fg-1', [ws])
+    const fg = makeExecutor(1, 'fg-1', { workspace: [ws], busy: true, turnActive: true })
+    h.executors.add(fg.executor)
+
+    expect(h.scheduler.runNow(s1.id).ok).toBe(true)
+    expect(h.scheduler.runNow(s1.id).ok).toBe(false) // 同任务已在队列中，跳过重叠
+    expect(h.scheduler.runNow(s2.id).ok).toBe(true)
+    expect(h.launched).toHaveLength(0)
+
+    // continues:true 不释放前台让位
+    h.ctx.onEvent(fg.executor, { id: 1, at: h.now(), turn: 1, session: 'fg-1', kind: 'turn.end', data: { reason: 'settled', continues: true } } as unknown as KernelEvent)
+    expect(h.launched).toHaveLength(0)
+
+    // 前台真正收轮（continues:false）后 FIFO 队首 s1 自动起跑；s2 仍串行等待
+    h.ctx.onEvent(fg.executor, { id: 2, at: h.now(), turn: 1, session: 'fg-1', kind: 'turn.end', data: { reason: 'settled', continues: false } } as unknown as KernelEvent)
+    h.ctx.onEvent(fg.executor, { id: 3, at: h.now(), turn: null, session: 'fg-1', kind: 'agent.state', data: { state: 'waiting' } } as unknown as KernelEvent)
+    expect(h.launched.map(r => r.schedule.id)).toEqual([s1.id])
+    expect(h.scheduler.runNow(s1.id).ok).toBe(false) // 运行中跳过重叠
+
+    // s1 期间归档保护生效
+    expect(h.sessions.canArchive(h.launched[0]!.run.sessionId)).toBe(false)
+    expect(h.scheduler.isScheduleSessionRunning(h.launched[0]!.run.sessionId)).toBe(true)
+
+    // s1 收轮后 s2 按序启动，且 s1 进程退出核销后允许归档
+    const s1Exec = [...h.executors].find(e => e.run.session === h.launched[0]!.run.sessionId)!
+    h.ctx.onEvent(s1Exec, { id: 4, at: h.now(), turn: 1, session: s1Exec.run.session!, kind: 'turn.end', data: { reason: 'settled', continues: false } } as unknown as KernelEvent)
+    await h.scheduler.flush()
+    expect(h.launched.map(r => r.schedule.id)).toEqual([s1.id, s2.id])
+    h.ctx.retire(s1Exec, '定时任务执行完毕')
+    expect(h.sessions.canArchive(h.launched[0]!.run.sessionId)).toBe(true)
+  }))
+
+  test('连续失败 3 次自动熔断 faulted，成功清零，且下次触发注入 4 行上次运行摘要', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    const { conn, sent } = makeClient(1)
+    h.clients.set(1, conn)
+    await h.ready()
+
+    const s = h.scheduler.create({
+      title: '熔断验证',
+      workspace: ws,
+      prompt: '检查构建状态',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+    })
+
+    // 第 1 次：无历史，不注入摘要头；成功收束
+    expect(h.scheduler.runNow(s.id).ok).toBe(true)
+    expect(h.launched[0]!.promptText).toBe('检查构建状态')
+    const ex1 = [...h.executors].find(e => e.run.session === h.launched[0]!.run.sessionId)!
+    h.ctx.onEvent(ex1, { id: 1, at: h.now(), turn: 1, session: ex1.run.session!, kind: 'model.delta', data: { channel: 'text', text: '全部测试绿灯' } } as unknown as KernelEvent)
+    h.ctx.onEvent(ex1, { id: 2, at: h.now(), turn: 1, session: ex1.run.session!, kind: 'turn.end', data: { reason: 'settled', continues: false } } as unknown as KernelEvent)
+    await h.scheduler.flush()
+
+    expect(store.schedules.get(s.id)?.consecutiveFailures).toBe(0)
+    expect(store.schedules.get(s.id)?.lastRunSummary).toBe('全部测试绿灯')
+
+    // 连续失败 3 次：第 2 次触发携带 4 行上次运行摘要
+    for (let i = 1; i <= 3; i += 1) {
+      h.advance(1_000)
+      expect(h.scheduler.runNow(s.id).ok).toBe(true)
+      const launch = h.launched.at(-1)!
+      if (i === 1) {
+        expect(launch.promptText).toContain('[上次运行摘要]')
+        expect(launch.promptText).toContain('结果：成功')
+        expect(launch.promptText).toContain('摘要：全部测试绿灯')
+        expect(launch.promptText.endsWith('\n\n检查构建状态')).toBe(true)
+        const headerLines = launch.promptText.split('\n\n')[0]!.split('\n')
+        expect(headerLines.length).toBe(4)
+      }
+      const ex = [...h.executors].find(e => e.run.session === launch.run.sessionId)!
+      h.ctx.onEvent(ex, { id: 10 + i, at: h.now(), turn: 1, session: ex.run.session!, kind: 'error', data: { message: `err-${i}` } } as unknown as KernelEvent)
+      h.ctx.onEvent(ex, { id: 20 + i, at: h.now(), turn: 1, session: ex.run.session!, kind: 'turn.end', data: { reason: 'error', continues: false } } as unknown as KernelEvent)
+      await h.scheduler.flush()
+    }
+
+    const faulted = store.schedules.get(s.id)!
+    expect(faulted.status).toBe('faulted')
+    expect(faulted.consecutiveFailures).toBe(3)
+    expect(faulted.nextRunAt).toBeNull()
+    expect(sent.some(m => {
+      const ev = m.event as { kind?: string; data?: { action?: string } } | undefined
+      return ev?.kind === 'schedule.changed' && ev.data?.action === 'faulted'
+    })).toBe(true)
+
+    // 显式恢复清零计数并重新挂表
+    const resumed = h.scheduler.resume(s.id)!
+    expect(resumed.status).toBe('active')
+    expect(resumed.consecutiveFailures).toBe(0)
+    expect(resumed.nextRunAt).not.toBeNull()
+
+    // 验证 buildScheduledPrompt 无历史返回原文本
+    expect(buildScheduledPrompt({ ...resumed, lastRunAt: null, lastRunOutcome: null, lastRunSummary: null })).toBe(resumed.prompt)
+  }))
+
+  test('无人值守护栏：schedule 执行期即使有窗口观看也立即拒答 secret-auth 并阻断 schedule 写操作', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+
+    const s = h.scheduler.create({
+      title: '需要 sudo',
+      workspace: ws,
+      prompt: 'check',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+    })
+    h.scheduler.runNow(s.id)
+    const run = h.launched[0]!.run
+    const ex = [...h.executors].find(e => e.run.session === run.sessionId)!
+    const { conn } = makeClient(1, run.sessionId)
+    ;(conn as { target?: Executor }).target = ex
+    h.clients.set(1, conn)
+
+    const sentBefore = (ex.link.send as unknown as { mock?: unknown }) && []
+    void sentBefore
+    const captured: unknown[] = []
+    ;(ex.link as { send: (m: unknown) => boolean }).send = (m) => { captured.push(m); return true }
+
+    // 即使有窗口在线，secret-auth 也立即取消且不挂起 questionRequests
+    h.ctx.onExecutorMessage(ex, { t: 'question.request', question: { kind: 'secret-auth', requestId: 'q-sudo', command: 'sudo ls' } })
+    expect(h.questionRequests.size).toBe(0)
+    expect(captured).toContainEqual({ t: 'question.answer', answer: { kind: 'secret-auth', requestId: 'q-sudo', cancelled: true } })
+
+    // 无人值守期禁止写 schedules（防递归自调度）
+    const mutateRes = await h.scheduler.handleExecutorMutation(ex, {
+      action: 'create',
+      title: 'self-spawn',
+      workspace: ws,
+      prompt: 'loop',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+    })
+    expect(mutateRes.ok).toBe(false)
+    expect(store.schedules.list()).toHaveLength(1)
+  }))
+
+  test('Inbox 隔离与读净写晋升：/resume 过滤未晋升会话，history.read 不改状态，首条用户回复原子晋升并广播', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    const { conn, sent } = makeClient(1)
+    h.clients.set(1, conn)
+    await h.ready()
+
+    store.createSession('normal-1', h.now())
+    const s = h.scheduler.create({
+      title: '日报任务',
+      workspace: ws,
+      prompt: 'daily summary',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+    })
+    h.scheduler.runNow(s.id)
+    const run = h.launched[0]!.run
+
+    // /resume（无 ids 目录枚举）过滤未晋升调度会话；按显式 ids 仍可读
+    const dirSessions = await h.ctx.nativeSessions({ archived: false })
+    expect(dirSessions.map(x => x.id)).toEqual(['normal-1'])
+    const exactLookup = await h.ctx.nativeSessions({ ids: [run.sessionId], archived: false })
+    expect(exactLookup.map(x => x.id)).toEqual([run.sessionId])
+
+    // history.read 保持读净
+    await h.ctx.onCommand(conn, null, { type: 'history.read', session: run.sessionId })
+    expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
+
+    // local: true 与非 user origin 均不晋升
+    expect(h.scheduler.promoteIfNeeded(run.sessionId, 'user', true)).toBe(false)
+    expect(h.scheduler.promoteIfNeeded(run.sessionId, 'schedule')).toBe(false)
+    expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
+
+    // 只读连接放行 schedule.list / schedule.runs，拒绝 schedule.pause
+    expect(READONLY_COMMANDS.has('schedule.list')).toBe(true)
+    expect(READONLY_COMMANDS.has('schedule.runs')).toBe(true)
+    const ro = makeClient(2, null, { readonlyObserver: true })
+    h.clients.set(2, ro.conn)
+    await h.ctx.onCommand(ro.conn, null, { type: 'schedule.list', requestId: 'r1' })
+    await h.ctx.onCommand(ro.conn, null, { type: 'schedule.pause', id: s.id })
+    expect(ro.sent.some(m => (m.event as { kind?: string } | undefined)?.kind === 'schedule.catalog')).toBe(true)
+    expect(ro.sent.some(m => m.t === 'line')).toBe(true)
+
+    // 首条真实用户 input.submit 在准入前原子晋升，并广播 session.state + schedule.inbox.changed
+    ;(conn as { selectedSession: string | null }).selectedSession = run.sessionId
+    const liveExec = [...h.executors].find(e => e.run.session === run.sessionId)!
+    ;(conn as { target?: Executor }).target = liveExec
+    sent.length = 0
+    await h.ctx.onCommand(conn, null, { type: 'input.submit', text: '继续展开第二条建议', origin: 'user' })
+    await new Promise<void>(resolve => setImmediate(resolve))
+
+    const promoted = store.schedules.getRun(run.id)!
+    expect(promoted.inboxStatus).toBe('promoted')
+    expect(promoted.promotedAt).toBe(h.now())
+    expect(sent.some(m => (m.event as { kind?: string } | undefined)?.kind === 'schedule.inbox.changed')).toBe(true)
+    expect(sent.some(m => {
+      const ev = m.event as { kind?: string; data?: { sessions?: Array<{ id: string }> } } | undefined
+      return ev?.kind === 'session.state' && (ev.data?.sessions ?? []).some(x => x.id === run.sessionId)
+    })).toBe(true)
+    const afterPromote = await h.ctx.nativeSessions({ archived: false })
+    expect(afterPromote.map(x => x.id)).toContain(run.sessionId)
+  }))
+
+  test('对话委派确认卡：取消零副作用，确认后落库并重挂单定时器', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+
+    store.createSession('main-1', h.now())
+    const { executor } = makeExecutor(2, 'main-1', { workspace: [ws] })
+    h.executors.add(executor)
+    const { conn, sent } = makeClient(1, 'main-1')
+    ;(conn as { target?: Executor }).target = executor
+    h.clients.set(1, conn)
+
+    const trigger: ScheduleTrigger = { kind: 'interval', everyMs: 5 * 60_000 }
+    // 1. 取消（feedback）
+    const cancelPromise = h.scheduler.handleExecutorMutation(executor, {
+      action: 'create',
+      title: '巡检 PR',
+      workspace: ws,
+      prompt: 'check open PRs',
+      trigger,
+    })
+    const q1 = sent.find(m => m.t === 'question.request')?.question as Extract<QuestionRequest, { kind: 'choice-input' }>
+    expect(q1.title).toBe(`${SCHEDULE_CONFIRM_TITLE_PREFIX}创建`)
+    expect(q1.summary.join('\n')).toContain('巡检 PR')
+    expect(q1.summary.join('\n')).toContain(ws)
+    expect(q1.summary.join('\n')).toContain('每 5 分钟')
+    expect(q1.summary.join('\n')).toContain('check open PRs')
+
+    h.ctx.answerQuestion(conn, {
+      t: 'question.answer',
+      answer: { kind: 'choice-input', requestId: q1.requestId, action: 'feedback', text: '先不要建' } satisfies QuestionAnswer,
+    })
+    const cancelOutcome = await cancelPromise
+    expect(cancelOutcome).toEqual({ ok: false, cancelled: true, reason: '先不要建' })
+    expect(store.schedules.list()).toHaveLength(0)
+
+    // 2. 确认（approve）
+    sent.length = 0
+    const approvePromise = h.scheduler.handleExecutorMutation(executor, {
+      action: 'create',
+      title: '巡检 PR',
+      workspace: ws,
+      prompt: 'check open PRs',
+      trigger,
+    })
+    const q2 = sent.find(m => m.t === 'question.request')?.question as Extract<QuestionRequest, { kind: 'choice-input' }>
+    h.ctx.answerQuestion(conn, {
+      t: 'question.answer',
+      answer: { kind: 'choice-input', requestId: q2.requestId, action: 'approve' } satisfies QuestionAnswer,
+    })
+    const approveOutcome = await approvePromise
+    expect(approveOutcome.ok).toBe(true)
+    expect(store.schedules.list()).toHaveLength(1)
+    expect(h.scheduler.hasActiveTimer()).toBe(true)
+
+    // 删除含未读报告的任务后，广播 schedule.catalog 同步下降后的 unreadCount
+    const createdId = store.schedules.list()[0]!.id
+    store.createSession('del-unread-sess', h.now())
+    store.schedules.recordRunStart({
+      id: 'del-unread-run',
+      scheduleId: createdId,
+      sessionId: 'del-unread-sess',
+      scheduledFor: h.now(),
+      startedAt: h.now(),
+      inboxStatus: 'unread',
+    })
+    expect(store.schedules.countUnread()).toBe(1)
+    sent.length = 0
+    expect(h.scheduler.remove(createdId, 'del-req')).toBe(true)
+    expect(store.schedules.countUnread()).toBe(0)
+    expect(sent.some(m => {
+      const ev = m.event as { kind?: string; data?: { unreadCount?: number; schedules?: unknown[] } } | undefined
+      return ev?.kind === 'schedule.catalog' && ev.data?.unreadCount === 0 && ev.data?.schedules?.length === 0
+    })).toBe(true)
+  }))
+
+  test('session.ts：主会话暴露 schedule 工具且 Worker 不暴露；origin=schedule 时阻断写操作与交互 sudoAuth', () => withTempDir(async ({ dir, ws, store }) => {
+    store.createSession('main-sess', 1_000)
+    store.createSession('worker-sess', 1_000)
+    store.collaboration.ensureCoordinator({
+      collabId: 'main-sess',
+      sessionId: 'main-sess',
+      model: { protocol: 'chat-completions', endpoint: 'https://x', choice: 'cantrip', provider: 'p', model: 'm' },
+      at: 1_000,
+    })
+    store.collaboration.registerWorker({
+      collabId: 'main-sess',
+      name: 'worker-1',
+      sessionId: 'worker-sess',
+      model: { protocol: 'chat-completions', endpoint: 'https://x', choice: 'cantrip', provider: 'p', model: 'm' },
+      readonly: false,
+      at: 1_000,
+    })
+
+    const stubCoding = {
+      tools: [],
+      createSession: (opts: { sudo?: { authenticate: (r: { command: string }) => Promise<unknown> } }) => {
+        capturedSudo = opts.sudo
+        return {
+          tools: [],
+          gate: { decide: async () => 'approve' as const },
+          toolExtension: {},
+          tailBlocks: [],
+          promptSections: () => [],
+          formatRules: () => '',
+          ownNoteCall: () => false,
+        }
+      },
+      rules: { load: async () => ({ documents: [], problems: [], truncated: false }) },
+      git: { readContext: () => null },
+      workspace: { create: ({ roots }: { roots: readonly string[] }) => ({ roots: () => roots, defaultRoot: () => roots[0]! }) },
+    }
+    let capturedSudo: { authenticate: (r: { command: string }) => Promise<unknown> } | undefined
+    const makeSession = (sessionId: string) => {
+      const sink = { emit: () => {}, subscribe: () => () => {} }
+      let mutateCalls = 0
+      const opened = createAgentSession({
+        session: sessionId,
+        magic: { home: dir, base: dir },
+        coding: stubCoding as unknown as Parameters<typeof createAgentSession>[0]['coding'],
+        context: undefined,
+        prompt: undefined,
+        webSource: undefined,
+        modelGateway: () => ({ stream: () => { throw new Error('unused') } }),
+        collaboration: async () => ({ ok: false, reason: 'unused' }),
+        collaborationChanged: undefined,
+        loaded: { path: join(dir, 'config.json'), config: { providers: {}, models: {}, workspaceRoots: [ws], defaultTier: 'cantrip' } } as unknown as Parameters<typeof createAgentSession>[0]['loaded'],
+        recordsStore: store,
+        workspace: { roots: () => [ws], defaultRoot: () => ws } as unknown as Parameters<typeof createAgentSession>[0]['workspace'],
+        isolation: undefined,
+        sudoAuth: { authenticate: async () => ({ ok: true as const }) },
+        scheduleMutate: async () => { mutateCalls += 1; return { ok: true } },
+        sink,
+        now: () => 2_000,
+        signal: new AbortController().signal,
+        network: createWorkEnvironment({}),
+        projectRules: { load: async () => ({ documents: [], problems: [], truncated: false }) },
+        skills: { discover: async () => ({ skills: [], problems: [] }), readMain: async () => ({ ok: false, reason: 'none' }) } as unknown as Parameters<typeof createAgentSession>[0]['skills'],
+        materials: { load: async () => ({ ok: false, reason: 'none' }) } as unknown as Parameters<typeof createAgentSession>[0]['materials'],
+        mcpTools: () => [],
+        setTitle: undefined,
+        goal: undefined,
+        model: {
+          create: () => undefined,
+          cantrip: () => ({ failure: 'none' } as never),
+          canDistill: () => false,
+          connections: () => 1,
+          webSource: () => ({ ok: false, reason: 'none' } as never),
+        },
+      })
+      return { opened, getMutateCalls: () => mutateCalls, sudo: capturedSudo }
+    }
+
+    const main = makeSession('main-sess')
+    expect(main.opened.tools.definitions().map(t => t.name)).toContain('schedule')
+    const worker = makeSession('worker-sess')
+    expect(worker.opened.tools.definitions().map(t => t.name)).not.toContain('schedule')
+
+    // 未晋升调度会话：schedule 工具动态拦截写操作（可写 schema 便于晋升后实时解锁），且 sudoAuth 立即 fail-fast 不挂起
+    store.createSession('sched-sess', 1_000)
+    store.schedules.create({
+      id: 'sched-1',
+      title: '定时巡检',
+      workspace: ws,
+      prompt: 'p',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      nextRunAt: 61_000,
+      now: 1_000,
+    })
+    store.schedules.recordRunStart({
+      id: 'run-1',
+      scheduleId: 'sched-1',
+      sessionId: 'sched-sess',
+      scheduledFor: 61_000,
+      startedAt: 61_000,
+    })
+    const sched = makeSession('sched-sess')
+    const sudoOutcome = await sched.sudo!.authenticate({ command: 'sudo ls' })
+    expect(sudoOutcome).toMatchObject({ ok: false, reason: 'failed' })
+    const dispatchRes = await sched.opened.tools.invoke(
+      { id: 'call-1', name: 'schedule', args: { action: 'create', title: 'x', workspace: ws, prompt: 'y', trigger: { kind: 'interval', everyMs: 60_000 } } },
+      { origin: 'schedule' },
+    )
+    expect(dispatchRes.ok).toBe(false)
+    expect(sched.getMutateCalls()).toBe(0)
+
+    // 即使在未晋升会话中收到 origin='background'，仍保持无人值守护栏
+    const bgDispatchRes = await sched.opened.tools.invoke(
+      { id: 'call-2', name: 'schedule', args: { action: 'create', title: 'x', workspace: ws, prompt: 'y', trigger: { kind: 'interval', everyMs: 60_000 } } },
+      { origin: 'background' },
+    )
+    expect(bgDispatchRes.ok).toBe(false)
+    expect(sched.getMutateCalls()).toBe(0)
+    expect(await sched.sudo!.authenticate({ command: 'sudo id' })).toMatchObject({ ok: false, reason: 'failed' })
+
+    // 活执行者内会话晋升后，无需重启即可解锁 schedule 写操作与 sudoAuth
+    store.schedules.promoteSessionRun('sched-sess', 2_500)
+    const promotedDispatch = await sched.opened.tools.invoke(
+      { id: 'call-3', name: 'schedule', args: { action: 'create', title: 'new', workspace: ws, prompt: 'y', trigger: { kind: 'interval', everyMs: 60_000 } } },
+      { origin: 'user' },
+    )
+    expect(promotedDispatch.ok).toBe(true)
+    expect(sched.getMutateCalls()).toBe(1)
+    expect(await sched.sudo!.authenticate({ command: 'sudo id' })).toEqual({ ok: true })
+  }))
+
+  test('运行或排队期间周期任务逾期不触发 setTimeout(0) 空转并向前推进 nextRunAt', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+
+    const s = h.scheduler.create({
+      title: '高频任务',
+      workspace: ws,
+      prompt: 'tick',
+      trigger: { kind: 'interval', everyMs: 5_000 },
+    })
+    expect(h.scheduler.runNow(s.id).ok).toBe(true)
+    expect(h.launched).toHaveLength(1)
+
+    // 模拟运行耗时超过 interval：推进 6s，周期任务仍在 runningBySchedule 中
+    h.advance(6_000)
+    h.timers.fireNext()
+    expect(h.launched).toHaveLength(1)
+    expect(h.timers.scheduled.every(ms => ms > 0)).toBe(true)
+    expect(store.schedules.get(s.id)?.nextRunAt).toBe(h.now() + 5_000)
+  }))
+
+  test('input.settled 拒绝时立即失败收口、计入失败次数并释放工作区 FIFO 队列', () => withTempDir(async ({ dir, ws, store }) => {
+    let captureRef: ((ref: string) => void) | undefined
+    const h = makeHarness(dir, ws, store, {
+      launchRun: (request) => {
+        captureRef = request.onInputRef
+        request.onInputRef?.(`ref-${request.run.id}`)
+        h.launched.push(request)
+        const { executor } = makeExecutor(h.launched.length + 20, request.run.sessionId, { workspace: [ws] })
+        h.executors.add(executor)
+        return { ok: true, executor }
+      },
+    })
+    await h.ready()
+
+    const s1 = h.scheduler.create({ title: 'S1', workspace: ws, prompt: 'p1', trigger: { kind: 'interval', everyMs: 60_000 } })
+    const s2 = h.scheduler.create({ title: 'S2', workspace: ws, prompt: 'p2', trigger: { kind: 'interval', everyMs: 60_000 } })
+    expect(h.scheduler.runNow(s1.id).ok).toBe(true)
+    expect(h.scheduler.runNow(s2.id).ok).toBe(true)
+    expect(h.launched).toHaveLength(1)
+    expect(captureRef).toBeDefined()
+
+    const run1 = h.launched[0]!.run
+    const ex1 = [...h.executors].find(e => e.run.session === run1.sessionId)!
+    // 无关 ref 的拒绝不应误杀已知 inputRef 的运行
+    h.ctx.onEvent(ex1, { id: 1, at: h.now(), turn: null, session: run1.sessionId, kind: 'input.settled', data: { ok: false, ref: 'other-ref', reason: 'noise' } } as unknown as KernelEvent)
+    expect(h.scheduler.isScheduleSessionRunning(run1.sessionId)).toBe(true)
+
+    // 匹配 inputRef 的拒绝必须立刻失败收口并推进 S2
+    h.ctx.onEvent(ex1, { id: 2, at: h.now(), turn: null, session: run1.sessionId, kind: 'input.settled', data: { ok: false, ref: `ref-${run1.id}`, reason: '无可用模型' } } as unknown as KernelEvent)
+    await h.scheduler.flush()
+
+    expect(store.schedules.getRun(run1.id)?.outcome).toBe('failed')
+    expect(store.schedules.get(s1.id)?.consecutiveFailures).toBe(1)
+    expect(h.launched.map(r => r.schedule.id)).toEqual([s1.id, s2.id])
+  }))
+
+  test('defaultLaunchRun 在 ctx.spawn 失败或抛错时驳回待办输入，不留孤儿 pending 行', () => withTempDir(async ({ dir, ws, store }) => {
+    let spawnShouldThrow = false
+    const h = makeHarness(dir, ws, store, { launchRun: undefined })
+    ;(h.ctx as { spawn: ManagerContext['spawn'] }).spawn = () => {
+      if (spawnShouldThrow) throw new Error('spawn boom')
+      return undefined
+    }
+    await h.ready()
+
+    const s = h.scheduler.create({ title: '启动失败', workspace: ws, prompt: 'p', trigger: { kind: 'interval', everyMs: 60_000 } })
+    expect(h.scheduler.runNow(s.id).ok).toBe(true)
+    await h.scheduler.flush()
+    const firstRun = store.schedules.listRuns({ scheduleId: s.id })[0]!
+    expect(firstRun.outcome).toBe('failed')
+    expect(store.serviceFor(firstRun.sessionId).inputs.list().filter(i => i.state === 'pending')).toHaveLength(0)
+
+    spawnShouldThrow = true
+    expect(h.scheduler.runNow(s.id).ok).toBe(true)
+    await h.scheduler.flush()
+    const secondRun = store.schedules.listRuns({ scheduleId: s.id })[0]!
+    expect(secondRun.outcome).toBe('failed')
+    expect(store.serviceFor(secondRun.sessionId).inputs.list().filter(i => i.state === 'pending')).toHaveLength(0)
+  }))
+
+  test('input.submit 在 spawn 失败或待办已满时不误晋升未晋升报告会话', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    const { conn } = makeClient(1)
+    h.clients.set(1, conn)
+    await h.ready()
+
+    const s = h.scheduler.create({ title: '防误晋升', workspace: ws, prompt: 'p', trigger: { kind: 'interval', everyMs: 60_000 } })
+    expect(h.scheduler.runNow(s.id).ok).toBe(true)
+    const run = h.launched[0]!.run
+    ;(conn as { selectedSession: string | null }).selectedSession = run.sessionId
+
+    // 1. 无活执行者且 spawn 返回 undefined → 不晋升
+    ;(conn as { target?: Executor }).target = undefined
+    ;(h.ctx as { spawn: ManagerContext['spawn'] }).spawn = () => undefined
+    await h.ctx.onCommand(conn, null, { type: 'input.submit', text: 'reply 1', origin: 'user' })
+    expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
+
+    // 2. 待办队列已满（100 条）→ acceptInput 拒绝且不晋升
+    const liveExec = [...h.executors].find(e => e.run.session === run.sessionId)!
+    ;(conn as { target?: Executor }).target = liveExec
+    const inputs = store.serviceFor(run.sessionId).inputs
+    for (let i = 0; i < 100; i += 1) {
+      inputs.accept({ ref: `fill-${i}`, text: `t-${i}`, origin: 'user' }, h.now())
+    }
+    await h.ctx.onCommand(conn, null, { type: 'input.submit', text: 'overflow', origin: 'user' })
+    expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
+  }))
+
+  test('schedule.update 修改 workspace 重排到新队列，修改 trigger 清除过期的自动排队项', () => withTempDir(async ({ dir, ws, store }) => {
+    const wsB = join(dir, 'ws-b')
+    const { mkdirSync } = require('node:fs') as typeof import('node:fs')
+    mkdirSync(wsB, { recursive: true })
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+
+    // 让 ws 处于前台忙碌状态，使任务停留在队列中
+    store.createSession('fg-ws', h.now())
+    store.anchorSessionWorkspace('fg-ws', [ws])
+    const fg = makeExecutor(1, 'fg-ws', { workspace: [ws], busy: true, turnActive: true })
+    h.executors.add(fg.executor)
+
+    const sMove = h.scheduler.create({ title: '迁移队列', workspace: ws, prompt: 'move', trigger: { kind: 'interval', everyMs: 60_000 } })
+    expect(h.scheduler.runNow(sMove.id).ok).toBe(true)
+    expect(h.launched).toHaveLength(0)
+
+    // workspace 改到空闲 wsB 后，应立即从 ws 迁至 wsB 并起跑
+    h.scheduler.update({ id: sMove.id, workspace: wsB })
+    expect(h.launched).toHaveLength(1)
+    expect(h.launched[0]?.schedule.id).toBe(sMove.id)
+    expect(h.launched[0]?.workspaceKey).toBe(normalizeScheduleWorkspace(wsB))
+
+    // 自动触发进入队列后，更新 trigger 应清除旧的自动排队项
+    const sResched = h.scheduler.create({
+      title: '改期任务',
+      workspace: ws,
+      prompt: 'resched',
+      trigger: { kind: 'once', runAt: h.now() + 1_000 },
+    })
+    h.advance(1_000)
+    h.timers.fireNext()
+    expect(h.launched).toHaveLength(1) // ws 仍被 fg 占用，停留在队列中
+
+    const futureAt = h.now() + 60 * 60_000
+    h.scheduler.update({ id: sResched.id, trigger: { kind: 'once', runAt: futureAt } })
+    // 释放 fg 后，旧的过期自动触发不得起跑
+    h.ctx.onEvent(fg.executor, { id: 1, at: h.now(), turn: 1, session: 'fg-ws', kind: 'turn.end', data: { reason: 'settled', continues: false } } as unknown as KernelEvent)
+    h.ctx.onEvent(fg.executor, { id: 2, at: h.now(), turn: null, session: 'fg-ws', kind: 'agent.state', data: { state: 'waiting' } } as unknown as KernelEvent)
+    expect(h.launched).toHaveLength(1)
+  }))
+
+  test('隔离与删任务在途保护：不写入 attention、不入 @session/welcome/history 通知，删任务保持护栏并推进队列', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    installNotices(h.ctx)
+    const readCmd = installReadCommands(h.ctx)
+    const { conn, sent } = makeClient(1)
+    h.clients.set(1, conn)
+    await h.ready()
+
+    store.createSession('normal-ref', h.now())
+    const s1 = h.scheduler.create({ title: 'S1', workspace: ws, prompt: 'p1', trigger: { kind: 'interval', everyMs: 60_000 } })
+    const s2 = h.scheduler.create({ title: 'S2', workspace: ws, prompt: 'p2', trigger: { kind: 'interval', everyMs: 60_000 } })
+    expect(h.scheduler.runNow(s1.id).ok).toBe(true)
+    expect(h.scheduler.runNow(s2.id).ok).toBe(true)
+    const run1 = h.launched[0]!.run
+    const ex1 = [...h.executors].find(e => e.run.session === run1.sessionId)!
+    ex1.run.lastTurn = 'error'
+
+    // notifyStop 跳过未晋升调度会话，不写 attention_items
+    await h.ctx.notifyStop(ex1.run, { id: 1, at: h.now(), turn: 1, session: run1.sessionId, kind: 'turn.end', data: { reason: 'error', continues: false } } as unknown as KernelEvent)
+    expect(store.attention.list()).toHaveLength(0)
+
+    // 即使库内已有残留 attention 行，localNativeWorks / @session / history.read / welcome 亦过滤未晋升会话
+    store.attention.put({
+      id: 'attn-stale-1',
+      session: run1.sessionId,
+      kind: 'failed',
+      fact: 'stale',
+      at: h.now(),
+      unread: true,
+      deliveredTo: [],
+    })
+    const refs = await readReferenceSessions(store, { type: 'session.references', requestId: 'ref-1', query: '' })
+    expect(refs.rows.map(x => x.id)).toEqual(['normal-ref'])
+    const works = await h.ctx.nativeWorks()
+    expect(works.map(w => w.session)).not.toContain(run1.sessionId)
+    ;(conn as { selectedSession: string | null }).selectedSession = run1.sessionId
+    sent.length = 0
+    await readCmd.readHistory(conn, run1.sessionId)
+    expect(sent.some(m => m.t === 'notice')).toBe(false)
+
+    // 删除在途任务：即使有 watcher 仍停掉执行者、保持 isScheduleTurn 阻断交互直到 retire、并推进 S2
+    ;(conn as { target?: Executor }).target = ex1
+    const captured: unknown[] = []
+    ;(ex1.link as { send: (m: unknown) => boolean }).send = (m) => { captured.push(m); return true }
+    expect(h.scheduler.remove(s1.id, 'del-1')).toBe(true)
+    expect(h.stopReasons.some(r => r.session === run1.sessionId)).toBe(true)
+    expect(h.launched.map(r => r.schedule.id)).toEqual([s1.id, s2.id])
+
+    h.ctx.onExecutorMessage(ex1, { t: 'question.request', question: { kind: 'secret-auth', requestId: 'q-after-del', command: 'sudo ls' } })
+    expect(h.questionRequests.size).toBe(0)
+    expect(captured).toContainEqual({ t: 'question.answer', answer: { kind: 'secret-auth', requestId: 'q-after-del', cancelled: true } })
+    const postDelMutate = await h.scheduler.handleExecutorMutation(ex1, {
+      action: 'create',
+      title: 'after-del',
+      workspace: ws,
+      prompt: 'x',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+    })
+    expect(postDelMutate.ok).toBe(false)
+
+    // 模拟退场途中晚到的 turn.end 触发 ensureSession 复活幽灵会话，retire 后应彻底清除
+    store.appendEvent({
+      id: 99,
+      at: h.now(),
+      turn: 1,
+      session: run1.sessionId,
+      kind: 'turn.end',
+      data: { reason: 'aborted' },
+    } as unknown as KernelEvent)
+    expect(store.hasSession(run1.sessionId)).toBe(true)
+
+    h.ctx.retire(ex1, '已删除')
+    expect(store.hasSession(run1.sessionId)).toBe(false)
+    expect((await h.ctx.nativeSessions({ archived: false })).map(x => x.id)).not.toContain(run1.sessionId)
+
+    // 非 active 但仍存活的旧未晋升运行执行者（如被打开观看）在删任务时也应被停掉并在 retire 后清理复活行
+    const oldSched = h.scheduler.create({ title: '旧运行观看', workspace: ws, prompt: 'old', trigger: { kind: 'interval', everyMs: 60_000 } })
+    const oldSessionId = 'old-unpromoted-watched'
+    store.createSession(oldSessionId, h.now())
+    store.schedules.recordRunStart({
+      id: 'old-run-1',
+      scheduleId: oldSched.id,
+      sessionId: oldSessionId,
+      scheduledFor: h.now(),
+      startedAt: h.now(),
+      inboxStatus: 'unread',
+    })
+    store.schedules.finishRun({ runId: 'old-run-1', outcome: 'succeeded', endedAt: h.now(), summary: 'done' })
+    const oldExec = makeExecutor(77, oldSessionId, { workspace: [ws] }).executor
+    h.executors.add(oldExec)
+    expect(h.scheduler.remove(oldSched.id, 'del-old')).toBe(true)
+    expect(h.stopReasons.some(r => r.session === oldSessionId)).toBe(true)
+    store.appendEvent({
+      id: 100,
+      at: h.now(),
+      turn: 1,
+      session: oldSessionId,
+      kind: 'turn.end',
+      data: { reason: 'aborted' },
+    } as unknown as KernelEvent)
+    expect(store.hasSession(oldSessionId)).toBe(true)
+    h.ctx.retire(oldExec, '已删除')
+    expect(store.hasSession(oldSessionId)).toBe(false)
+  }))
+
+  test('schedule.runNow 重复跳过与未找到命令广播带 note 的 schedule.catalog；空标题委派直接拒绝', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    const { conn, sent } = makeClient(1)
+    h.clients.set(1, conn)
+    await h.ready()
+
+    const s = h.scheduler.create({ title: '去重测试', workspace: ws, prompt: 'p', trigger: { kind: 'interval', everyMs: 60_000 } })
+    expect(h.scheduler.runNow(s.id).ok).toBe(true)
+
+    sent.length = 0
+    await h.ctx.onCommand(conn, null, { type: 'schedule.runNow', id: s.id, requestId: 'dup-1' })
+    expect(sent.some(m => {
+      const ev = m.event as { kind?: string; data?: { requestId?: string; note?: string } } | undefined
+      return ev?.kind === 'schedule.catalog' && ev.data?.requestId === 'dup-1' && typeof ev.data?.note === 'string' && ev.data.note.includes('跳过')
+    })).toBe(true)
+
+    sent.length = 0
+    await h.ctx.onCommand(conn, null, { type: 'schedule.pause', id: 'missing-id', requestId: 'miss-1' })
+    expect(sent.some(m => {
+      const ev = m.event as { kind?: string; data?: { requestId?: string; note?: string } } | undefined
+      return ev?.kind === 'schedule.catalog' && ev.data?.requestId === 'miss-1' && typeof ev.data?.note === 'string' && ev.data.note.includes('未找到')
+    })).toBe(true)
+
+    const { executor } = makeExecutor(99, 'main-empty', { workspace: [ws] })
+    const blankRes = await h.scheduler.handleExecutorMutation(executor, {
+      action: 'create',
+      title: '   ',
+      workspace: ws,
+      prompt: 'p',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+    })
+    expect(blankRes.ok).toBe(false)
+    expect(h.questionRequests.size).toBe(0)
+  }))
+
+  test('不可计算 cron 触发器在 reconcileDue 中转 faulted 而非按 once 过期完成', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    const base = h.now()
+    // 2 月 30 日在任意年份均不存在，computeNextRunAt / evaluateTriggerRecovery 判为 uncomputable
+    const s = store.schedules.create({
+      id: 'cron-bad',
+      title: '坏 cron',
+      workspace: ws,
+      prompt: 'p',
+      trigger: { kind: 'cron', expr: '0 9 30 2 *', timezone: 'UTC' },
+      status: 'active',
+      nextRunAt: base - 60_000,
+      now: base - 120_000,
+    })
+
+    await h.ready()
+
+    const updated = store.schedules.get(s.id)!
+    expect(updated.status).toBe('faulted')
+    expect(updated.nextRunAt).toBeNull()
+    expect(store.schedules.listRuns({ scheduleId: s.id })).toHaveLength(0)
+  }))
+})

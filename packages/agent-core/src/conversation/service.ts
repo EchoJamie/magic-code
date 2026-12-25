@@ -555,7 +555,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
       tier: 'builtin',
       order: 0,
       async run(ctx) {
-        if (ctx.origin === 'loop' || goalGate.current()?.status !== 'active') {
+        if (ctx.origin === 'schedule' || goalGate.current()?.status !== 'active') {
           return { action: 'continue' }
         }
         const verdict = await goalGate.onTurnSettled(ctx.signal)

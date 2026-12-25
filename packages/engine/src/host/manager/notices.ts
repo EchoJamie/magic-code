@@ -174,6 +174,9 @@ export function installNotices(ctx: ManagerContext): void {
   async function notifyStop(run: import('../facts.ts').RunRecord, event: KernelEvent): Promise<void> {
     const session = run.session
     if (session === null || (run.lastTurn !== 'settled' && run.lastTurn !== 'error')) return
+    // 未晋升的定时任务报告统一落 Inbox，不写入全局 attention_items（避免污染 welcome.notices / localNativeWorks / history.read）。
+    const scheduleRun = store.schedules.getRunBySession(session)
+    if (scheduleRun !== undefined && scheduleRun.inboxStatus !== 'promoted') return
     if (event.kind === 'turn.end' && event.data.continues) return
     const content = ctx.stopContent.get(run)
     const stop = content?.stop ?? event

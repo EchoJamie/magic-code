@@ -53,8 +53,8 @@ disable-model-invocation: false
 - **`name`**（必填）：
   - 长度 `1–64` 字符，**必须完全匹配正则** `^[a-z0-9]+(?:-[a-z0-9]+)*$`（仅小写英文字母、数字和单个连字符；禁止大写、下划线、空格、前导/尾随 `-` 或连续 `--`）；
   - 强烈建议与父目录名 `<skill-name>` 完全一致；
-  - **严禁与以下 20 个 TUI 内置命令重名**（重名会导致 `/name` 被内置命令拦截，无法直达技能）：
-    `/connect`、`/clear`、`/goal`、`/ps`、`/memory`、`/compact`、`/resume`、`/rename`、`/exit`、`/status`、`/wt`、`/config`、`/model`、`/effort`、`/skills`、`/mcp`、`/web`、`/cluster`、`/target`、`/help`。
+  - **严禁与以下 21 个 TUI 内置命令重名**（重名会导致 `/name` 被内置命令拦截，无法直达技能）：
+    `/connect`、`/clear`、`/goal`、`/ps`、`/schedule`、`/memory`、`/compact`、`/resume`、`/rename`、`/exit`、`/status`、`/wt`、`/config`、`/model`、`/effort`、`/skills`、`/mcp`、`/web`、`/cluster`、`/target`、`/help`。
 - **`description`**（必填）：
   - 非空且**不超过 `1024` 字符**；
   - 务必写清**“做什么（Capability） + 何时触发（Trigger cues）”**，这是模型判断何时调用 `skill` 的唯一依据；
@@ -96,7 +96,7 @@ Magic Code 按固定优先级扫描技能来源（同名时靠前者生效）：
 
 1. **静态自检**：
    - 运行 `sh <skill-dir>/scripts/validate-skill.sh <目标技能目录>`（不依赖 `+x` 权限位，使用 POSIX `/bin/sh` 零依赖执行），确认通过且无任何报错；
-   - 自检会校验 `name`（符合 `^[a-z0-9]+(?:-[a-z0-9]+)*$`、`<= 64` 字符、不与 20 个保留内置命令重名，并与目录名核对）、`description`（非空且 `<= 1024` 字符）、`disable-model-invocation`（若填写则为不带引号的小写 `true` 或 `false`）、frontmatter 头部（`8 KiB` 内有效 YAML）、`SKILL.md` 与 `references/` 单文件大小（`<= 256 KiB`）及正文/引用字符上限（`<= 20,000` 字符），以及相对路径与软链接防逃逸。
+   - 自检会校验 `name`（符合 `^[a-z0-9]+(?:-[a-z0-9]+)*$`、`<= 64` 字符、不与 21 个保留内置命令重名，并与目录名核对）、`description`（非空且 `<= 1024` 字符）、`disable-model-invocation`（若填写则为不带引号的小写 `true` 或 `false`）、frontmatter 头部（`8 KiB` 内有效 YAML）、`SKILL.md` 与 `references/` 单文件大小（`<= 256 KiB`）及正文/引用字符上限（`<= 20,000` 字符），以及相对路径与软链接防逃逸。
 2. **真实发现验证**：
    - 若当前环境可执行 `magic`，运行 `magic doctor` 确认新技能出现在「技能」列表且无任何报错；若存在更高优先级的同名覆盖，主动提示用户。
    - 告知用户最终创建的文件路径、触发方式（模型自主触发或 `/技能名 <交代>`），并建议在终端中运行 `/skills` 查看生效结果。

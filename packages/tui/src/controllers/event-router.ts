@@ -22,6 +22,7 @@ import type { createMediaController } from './media-controller.ts'
 import type { createOverlayController } from './overlay-controller.ts'
 import type { createOverlayPickers } from './overlay-pickers.ts'
 import type { createPathsSkillsController } from './paths-skills-controller.ts'
+import type { createScheduleController } from './schedule-controller.ts'
 import type { createSessionActionsController } from './session-actions-controller.ts'
 import { compactLabel, compactNote, type createSubmissionController } from './submission-controller.ts'
 import type { createTargetSyncController } from './target-sync-controller.ts'
@@ -45,6 +46,7 @@ export type EventRouterDeps = {
   readonly configCtl: ReturnType<typeof createConfigController>
   readonly workPanel: ReturnType<typeof createWorkPanelController>
   readonly pathsSkills: ReturnType<typeof createPathsSkillsController>
+  readonly scheduleCtl: ReturnType<typeof createScheduleController>
   readonly sessionActions: ReturnType<typeof createSessionActionsController>
   readonly taskExit: ReturnType<typeof createTaskExitController>
   readonly composer: ReturnType<typeof createComposerController<import('./overlay-controller.ts').Layer>>
@@ -192,6 +194,15 @@ export function createEventRouter(deps: EventRouterDeps) {
       const view = deps.getView()
       if (view.sessionId !== null && event.session !== view.sessionId) return
       deps.workPanel.syncBackgroundEvent(event.data)
+      return
+    }
+    if (
+      event.kind === 'schedule.catalog' ||
+      event.kind === 'schedule.runs' ||
+      event.kind === 'schedule.changed' ||
+      event.kind === 'schedule.inbox.changed'
+    ) {
+      deps.scheduleCtl.handleEvent(event)
       return
     }
     if (event.kind === 'collaboration.view') {

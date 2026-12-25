@@ -181,6 +181,16 @@ export function createControlHub(onError?: (error: unknown) => void): ControlHub
       case 'goal.stop':
         // 外部观测监工的目标控制（slash 指令）——原样转手（可选路由：旧装配可不接）
         return target.onGoal?.(command)
+      case 'schedule.list':
+      case 'schedule.runs':
+      case 'schedule.create':
+      case 'schedule.update':
+      case 'schedule.pause':
+      case 'schedule.resume':
+      case 'schedule.delete':
+      case 'schedule.runNow':
+      case 'schedule.inbox.setStatus':
+        throw new Error('定时任务操作须经 Magic Engine 的控制面入口')
       case 'git.refresh':
         return target.onGitRefresh?.()
       case 'worktree.list':
