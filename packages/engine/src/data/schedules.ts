@@ -18,7 +18,20 @@ import type {
   ScheduleTrigger,
   SessionId,
 } from '@magic/protocol'
-import { SCHEDULES_TABLE, SCHEDULE_RUNS_TABLE } from './schema.ts'
+import {
+  ATTENTION_DELIVERIES_TABLE,
+  ATTENTION_TABLE,
+  ENTRIES_TABLE,
+  EVENTS_TABLE,
+  GOAL_TABLE,
+  GOAL_VERDICTS_TABLE,
+  INPUTS_TABLE,
+  SCHEDULES_TABLE,
+  SCHEDULE_RUNS_TABLE,
+  SESSIONS_TABLE,
+  STEPS_TABLE,
+  TURNS_TABLE,
+} from './schema.ts'
 
 export const DEFAULT_SCHEDULE_FAULT_THRESHOLD = 3
 
@@ -102,7 +115,7 @@ export type ScheduleStore = {
   update(input: UpdateScheduleInput): ScheduleRecord | undefined
   remove(id: string): boolean
   listDue(now: number): readonly ScheduleRecord[]
-  nextScheduledAt(): number | null
+  nextScheduledAt(excludeIds?: readonly string[] | ReadonlySet<string>): number | null
   setStatus(
     id: string,
     status: ScheduleStatus,
@@ -275,8 +288,41 @@ export function createScheduleStore(db: Database): ScheduleStore {
             updated_at = $updatedAt
       WHERE id = $id`,
   )
+  const selectUnpromotedSessionsBySchedule = db.query<{ session_id: string }, [string]>(
+    `SELECT session_id FROM ${SCHEDULE_RUNS_TABLE} WHERE schedule_id = ? AND inbox_status != 'promoted'`,
+  )
   const deleteRunsBySchedule = db.query<never, [string]>(
     `DELETE FROM ${SCHEDULE_RUNS_TABLE} WHERE schedule_id = ?`,
+  )
+  const deleteAttentionDeliveriesBySession = db.query<never, [string]>(
+    `DELETE FROM ${ATTENTION_DELIVERIES_TABLE} WHERE notice_id IN (SELECT id FROM ${ATTENTION_TABLE} WHERE session = ?)`,
+  )
+  const deleteAttentionBySession = db.query<never, [string]>(
+    `DELETE FROM ${ATTENTION_TABLE} WHERE session = ?`,
+  )
+  const deleteGoalVerdictsBySession = db.query<never, [string]>(
+    `DELETE FROM ${GOAL_VERDICTS_TABLE} WHERE session = ?`,
+  )
+  const deleteGoalBySession = db.query<never, [string]>(
+    `DELETE FROM ${GOAL_TABLE} WHERE session = ?`,
+  )
+  const deleteInputsBySession = db.query<never, [string]>(
+    `DELETE FROM ${INPUTS_TABLE} WHERE session = ?`,
+  )
+  const deleteStepsBySession = db.query<never, [string]>(
+    `DELETE FROM ${STEPS_TABLE} WHERE session = ?`,
+  )
+  const deleteTurnsBySession = db.query<never, [string]>(
+    `DELETE FROM ${TURNS_TABLE} WHERE session = ?`,
+  )
+  const deleteEntriesBySession = db.query<never, [string]>(
+    `DELETE FROM ${ENTRIES_TABLE} WHERE session = ?`,
+  )
+  const deleteEventsBySession = db.query<never, [string]>(
+    `DELETE FROM ${EVENTS_TABLE} WHERE session = ?`,
+  )
+  const deleteSessionById = db.query<never, [string]>(
+    `DELETE FROM ${SESSIONS_TABLE} WHERE id = ?`,
   )
   const deleteSchedule = db.query<{ changes?: number }, [string]>(
     `DELETE FROM ${SCHEDULES_TABLE} WHERE id = ?`,
@@ -289,6 +335,11 @@ export function createScheduleStore(db: Database): ScheduleStore {
   const selectNextAt = db.query<{ next_run_at: number | null }, []>(
     `SELECT MIN(next_run_at) AS next_run_at FROM ${SCHEDULES_TABLE}
       WHERE status = 'active' AND next_run_at IS NOT NULL`,
+  )
+  const selectActiveNextRows = db.query<{ id: string; next_run_at: number }, []>(
+    `SELECT id, next_run_at FROM ${SCHEDULES_TABLE}
+      WHERE status = 'active' AND next_run_at IS NOT NULL
+      ORDER BY next_run_at ASC, id ASC`,
   )
   const updateStatusStmt = db.query<never, [string, number | null, number, number, string]>(
     `UPDATE ${SCHEDULES_TABLE}
@@ -425,7 +476,21 @@ export function createScheduleStore(db: Database): ScheduleStore {
       return db.transaction(() => {
         const existing = selectById.get(id)
         if (existing === null) return false
+        // 删除未晋升运行的会话与关联记录，防止删除 schedule_runs 后这些无人值守会话漏入 /resume 与通知列表。
+        const unpromotedSessions = selectUnpromotedSessionsBySchedule.all(id)
         deleteRunsBySchedule.run(id)
+        for (const { session_id: sessionId } of unpromotedSessions) {
+          deleteAttentionDeliveriesBySession.run(sessionId)
+          deleteAttentionBySession.run(sessionId)
+          deleteGoalVerdictsBySession.run(sessionId)
+          deleteGoalBySession.run(sessionId)
+          deleteInputsBySession.run(sessionId)
+          deleteStepsBySession.run(sessionId)
+          deleteTurnsBySession.run(sessionId)
+          deleteEntriesBySession.run(sessionId)
+          deleteEventsBySession.run(sessionId)
+          deleteSessionById.run(sessionId)
+        }
         deleteSchedule.run(id)
         return true
       }).immediate()
@@ -435,8 +500,18 @@ export function createScheduleStore(db: Database): ScheduleStore {
       return selectDue.all(now).map(scheduleOfRow)
     },
 
-    nextScheduledAt() {
-      return selectNextAt.get()?.next_run_at ?? null
+    nextScheduledAt(excludeIds) {
+      if (excludeIds === undefined) {
+        return selectNextAt.get()?.next_run_at ?? null
+      }
+      const excluded = excludeIds instanceof Set ? excludeIds : new Set(excludeIds)
+      if (excluded.size === 0) {
+        return selectNextAt.get()?.next_run_at ?? null
+      }
+      for (const row of selectActiveNextRows.all()) {
+        if (!excluded.has(row.id)) return row.next_run_at
+      }
+      return null
     },
 
     setStatus(id, status, nextRunAt, now, resetFailures = false) {

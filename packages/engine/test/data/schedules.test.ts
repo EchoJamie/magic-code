@@ -37,8 +37,23 @@ describe('ScheduleStore · CRUD、到期查询与视图共享', () => {
       expect(store.schedules.list({ status: 'paused' }).map((s) => s.id)).toEqual(['s-2'])
       expect(store.forWorkspace(['/repo/beta']).schedules.get('s-1')?.title).toBe('晨检')
 
-      // paused 不进入 listDue / nextScheduledAt
+      // paused 不进入 listDue / nextScheduledAt；excludeIds 支持跳过运行中/排队中的任务避免零延迟自旋。
       expect(store.schedules.nextScheduledAt()).toBe(T0 + 10_000)
+      expect(store.schedules.nextScheduledAt([])).toBe(T0 + 10_000)
+      expect(store.schedules.nextScheduledAt(['s-1'])).toBeNull()
+      expect(store.schedules.nextScheduledAt(new Set(['s-1']))).toBeNull()
+      store.schedules.create({
+        id: 's-3',
+        title: '晚间检查',
+        workspace: '/repo/alpha',
+        prompt: '检查日志',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        nextRunAt: T0 + 30_000,
+        now: T0 + 2,
+      })
+      expect(store.schedules.nextScheduledAt(['s-1'])).toBe(T0 + 30_000)
+      expect(store.schedules.nextScheduledAt(new Set(['s-1', 's-3']))).toBeNull()
+      store.schedules.remove('s-3')
       expect(store.schedules.listDue(T0 + 9_999)).toEqual([])
       expect(store.schedules.listDue(T0 + 10_000).map((s) => s.id)).toEqual(['s-1'])
 
@@ -209,7 +224,7 @@ describe('ScheduleStore · 运行生命周期、熔断与恢复', () => {
 })
 
 describe('ScheduleStore · Inbox 隔离、归档与原子晋升', () => {
-  test('unpromotedScheduleSessionIds、setInboxStatus 与幂等 promoteSessionRun', () => {
+  test('unpromotedScheduleSessionIds、setInboxStatus 与幂等 promoteSessionRun', async () => {
     const dir = tempDataDir()
     const store = createRecordsStore({ dataDir: dir, workspace: WORKSPACE })
     try {
@@ -257,10 +272,25 @@ describe('ScheduleStore · Inbox 隔离、归档与原子晋升', () => {
       expect(store.schedules.setInboxStatus('r-a', 'unread')?.inboxStatus).toBe('promoted')
       expect(store.schedules.setInboxStatus('r-a', 'archived')?.inboxStatus).toBe('promoted')
 
-      // 删除调度会清理 schedule_runs，但绝不删除 sessions 表里的用户会话记录
+      // 为未晋升会话 sess-b 写入条目、事件、输入、轮次、目标与未读通知，确认删除调度时一并清理而不泄露到 /resume 或通知列表。
+      const svcB = store.serviceFor('sess-b')
+      const turnB = svcB.allocateTurn(T0 + 2)
+      svcB.beginStep(turnB, T0 + 2)
+      svcB.appendEntry({ kind: 'user', turn: turnB, content: { text: '未晋升报告' }, at: T0 + 2 })
+      svcB.appendEvent({ id: svcB.nextId(), session: 'sess-b', turn: turnB, at: T0 + 2, kind: 'turn.start', data: {} })
+      svcB.inputs.accept({ text: '待处理', ref: 'r-pending-b' }, T0 + 2)
+      store.goal.setGoal('sess-b', { text: 'g', setAt: T0 + 2 })
+      store.attention.put({ id: 'n-b', session: 'sess-b', kind: 'done', fact: 'ok', at: T0 + 2, unread: true, deliveredTo: ['local'] })
+
+      // 删除调度会清理 schedule_runs 与未晋升会话，但完整保留已晋升的 sessions 记录。
       expect(store.schedules.remove('s-inbox')).toBe(true)
       expect(store.schedules.listRuns({ scheduleId: 's-inbox' })).toEqual([])
       expect(store.hasSession('sess-a')).toBe(true)
+      expect(store.hasSession('sess-b')).toBe(false)
+      expect(store.hasEntries('sess-b')).toBe(false)
+      expect(store.attention.list()).toEqual([])
+      expect(store.goal.getGoal('sess-b')).toBeNull()
+      expect((await store.listSessions()).map((s) => s.id)).toEqual(['sess-a'])
     } finally {
       store.close()
       removeDataDir(dir)

@@ -14,7 +14,7 @@ export type ScheduleTrigger =
   | { readonly kind: 'interval'; readonly everyMs: number }
   | { readonly kind: 'cron'; readonly expr: string; readonly timezone: string }
 
-/** 调度定义状态。`faulted` 由连续失败熔断进入，须用户显式恢复或修改后重新激活。 */
+/** 调度定义状态。`faulted` 由连续失败熔断进入，须用户显式恢复（resume）后重新激活。 */
 export type ScheduleStatus = 'active' | 'paused' | 'completed' | 'faulted'
 
 /** 单次运行结果状态。 */

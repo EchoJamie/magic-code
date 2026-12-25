@@ -135,6 +135,7 @@ function parseCronField(
   if (token === '') throw new Error(`cron 字段 ${label} 不能为空`)
   const names = options?.names
   const allowSevenAsZero = options?.allowSevenAsZero === true
+  // 仅裸 `*` 视作通配符；`*/n` 按受限步进集合处理，避免与星期字段同时指定时意外退化为 AND 语义。
   const wildcard = token === '*'
   const values = new Set<number>()
 
@@ -358,12 +359,14 @@ export type TriggerRecoveryDecision =
   | { readonly kind: 'idle'; readonly nextRunAt: number }
   | { readonly kind: 'run'; readonly scheduledFor: number; readonly nextRunAt: number | null }
   | { readonly kind: 'expired'; readonly scheduledFor: number }
+  | { readonly kind: 'uncomputable'; readonly scheduledFor: number; readonly reason: string }
 
 /**
  * 重启或系统休眠唤醒后的触发判定：
  * - 尚未到期：保持 `idle`；
  * - `once`：逾期在宽限窗（默认 15m）内补跑一次，超时返回 `expired` 由上层记入收件箱（绝不静默丢弃）；
- * - `interval` / `cron`：短抖动窗内合并为一次触发并从 `nowMs` 推进下一次；长逾期跳过积压直接推进到未来。
+ * - `interval` / `cron`：短抖动窗内合并为一次触发并从 `nowMs` 推进下一次；长逾期跳过积压直接推进到未来；
+ *   无法在搜索窗口内计算下一次触发时返回 `uncomputable`，绝不混同为单次任务过期。
  */
 export function evaluateTriggerRecovery(
   trigger: ScheduleTrigger,
@@ -382,7 +385,11 @@ export function evaluateTriggerRecovery(
     }
     const nextRunAt = computeNextRunAt(trigger, nowMs)
     if (nextRunAt === null) {
-      return { kind: 'expired', scheduledFor: nowMs }
+      return {
+        kind: 'uncomputable',
+        scheduledFor: nowMs,
+        reason: '未能计算出周期任务的下一次触发时间（超出搜索窗口）',
+      }
     }
     return { kind: 'idle', nextRunAt }
   }
@@ -405,7 +412,11 @@ export function evaluateTriggerRecovery(
     return { kind: 'run', scheduledFor: scheduledNextRunAt, nextRunAt }
   }
   if (nextRunAt === null) {
-    return { kind: 'expired', scheduledFor: scheduledNextRunAt }
+    return {
+      kind: 'uncomputable',
+      scheduledFor: scheduledNextRunAt,
+      reason: '未能计算出周期任务的下一次触发时间（超出搜索窗口）',
+    }
   }
   return { kind: 'idle', nextRunAt }
 }
