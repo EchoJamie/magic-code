@@ -1,4 +1,5 @@
 import { Box, Text } from 'ink'
+import stringWidth from 'string-width'
 import { useTheme } from '../../../theme/context.tsx'
 import type { QuestionPrompt, ShellView } from '../../../view.ts'
 import { clip } from '../../composer/TextEditor.tsx'
@@ -66,18 +67,22 @@ export function QuestionOverlay({ question, view, columns, rows }: QuestionOverl
           ? '写确认'
           : undefined
       : undefined
-  const headerReserve = meta === undefined ? 6 : Math.max(12, meta.length * 2 + 8)
+  const headerReserve = meta === undefined ? 6 : Math.max(12, stringWidth(meta) + 8)
   const title = scheduleConfirm ? clip(question.title, Math.max(8, columns - headerReserve)) : question.title
 
   const width = Math.max(10, columns - 2)
   const feedbackPrefix = `${question.feedbackLabel}:`
-  const approveLabel = scheduleConfirm ? clip(question.approveLabel, Math.max(8, width - 6)) : question.approveLabel
-  const placeholderBudget = Math.max(0, width - 8 - [...feedbackPrefix].length * 2)
+  const feedbackPrefixWidth = stringWidth(feedbackPrefix)
+  // ConfirmCard row overhead: paddingX(2) + cursor(1) + gap(1) + "2. "(3) + prefix + space(1).
+  const feedbackValueBudget = Math.max(1, columns - 8 - feedbackPrefixWidth)
+  const approveLabel = scheduleConfirm ? clip(question.approveLabel, Math.max(1, columns - 7)) : question.approveLabel
   const feedbackPlaceholder = scheduleConfirm && columns < 56
-    ? placeholderBudget >= 6 ? clip('(取消/调整)', placeholderBudget) : '_'
-    : '(type changes directly)'
+    ? feedbackValueBudget >= 6 ? clip('(取消/调整)', feedbackValueBudget) : '_'
+    : scheduleConfirm
+      ? clip('(type changes directly)', feedbackValueBudget)
+      : '(type changes directly)'
   const feedbackValue = scheduleConfirm
-    ? clip(question.feedback, Math.max(1, width - 8 - Math.min(20, [...feedbackPrefix].length)))
+    ? clip(question.feedback, feedbackValueBudget)
     : question.feedback
 
   const options: readonly ConfirmOption[] = [

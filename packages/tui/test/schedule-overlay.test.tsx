@@ -711,6 +711,21 @@ describe('QuestionOverlay schedule confirmation card', () => {
       expect(lineCount).toBe(overlayHeightOf(view, columns, 36, 8)!)
       expect(dockHeightOf(view, columns, 36)).toBeGreaterThanOrEqual(lineCount)
     }
+
+    const withLongFeedback: ShellView = {
+      ...createView(),
+      question: {
+        ...SCHEDULE_QUESTION,
+        selected: 1,
+        feedback: '把执行时间改成每个工作日上午十点半，并且同时更新说明文字和检查范围直到超出整行宽度'.repeat(2),
+      },
+    }
+    for (const columns of [100, 60, 40]) {
+      const { text, lineCount } = renderOverlay(withLongFeedback, columns, 36)
+      assertCleanPanelFrame(text)
+      expect(lineCount).toBe(overlayHeightOf(withLongFeedback, columns, 36, 8)!)
+      expect(dockHeightOf(withLongFeedback, columns, 36)).toBeGreaterThanOrEqual(lineCount)
+    }
   })
 
   test('Esc cancels schedule confirmation card cleanly while non-schedule cards keep consume', () => {
