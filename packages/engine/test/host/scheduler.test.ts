@@ -1047,7 +1047,50 @@ describe('Manager scheduler (Layer 1)', () => {
       trigger: { kind: 'interval', everyMs: 60_000 },
     })
     expect(postDelMutate.ok).toBe(false)
+
+    // 模拟退场途中晚到的 turn.end 触发 ensureSession 复活幽灵会话，retire 后应彻底清除
+    store.appendEvent({
+      id: 99,
+      at: h.now(),
+      turn: 1,
+      session: run1.sessionId,
+      kind: 'turn.end',
+      data: { reason: 'aborted' },
+    } as unknown as KernelEvent)
+    expect(store.hasSession(run1.sessionId)).toBe(true)
+
     h.ctx.retire(ex1, '已删除')
+    expect(store.hasSession(run1.sessionId)).toBe(false)
+    expect((await h.ctx.nativeSessions({ archived: false })).map(x => x.id)).not.toContain(run1.sessionId)
+
+    // 非 active 但仍存活的旧未晋升运行执行者（如被打开观看）在删任务时也应被停掉并在 retire 后清理复活行
+    const oldSched = h.scheduler.create({ title: '旧运行观看', workspace: ws, prompt: 'old', trigger: { kind: 'interval', everyMs: 60_000 } })
+    const oldSessionId = 'old-unpromoted-watched'
+    store.createSession(oldSessionId, h.now())
+    store.schedules.recordRunStart({
+      id: 'old-run-1',
+      scheduleId: oldSched.id,
+      sessionId: oldSessionId,
+      scheduledFor: h.now(),
+      startedAt: h.now(),
+      inboxStatus: 'unread',
+    })
+    store.schedules.finishRun({ runId: 'old-run-1', outcome: 'succeeded', endedAt: h.now(), summary: 'done' })
+    const oldExec = makeExecutor(77, oldSessionId, { workspace: [ws] }).executor
+    h.executors.add(oldExec)
+    expect(h.scheduler.remove(oldSched.id, 'del-old')).toBe(true)
+    expect(h.stopReasons.some(r => r.session === oldSessionId)).toBe(true)
+    store.appendEvent({
+      id: 100,
+      at: h.now(),
+      turn: 1,
+      session: oldSessionId,
+      kind: 'turn.end',
+      data: { reason: 'aborted' },
+    } as unknown as KernelEvent)
+    expect(store.hasSession(oldSessionId)).toBe(true)
+    h.ctx.retire(oldExec, '已删除')
+    expect(store.hasSession(oldSessionId)).toBe(false)
   }))
 
   test('schedule.runNow 重复跳过与未找到命令广播带 note 的 schedule.catalog；空标题委派直接拒绝', () => withTempDir(async ({ dir, ws, store }) => {

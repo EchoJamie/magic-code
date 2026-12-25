@@ -346,6 +346,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
   const runningBySchedule = new Map<string, ActiveScheduleRun>()
   const runningBySession = new Map<string, ActiveScheduleRun>()
   const retiringScheduleExecutors = new WeakSet<Executor>()
+  const purgedSessionByExecutor = new WeakMap<Executor, string>()
   const queuedBySchedule = new Set<string>()
   const workspaceQueues = new Map<string, QueuedTrigger[]>()
   const inFlightTasks = new Set<Promise<void>>()
@@ -1024,21 +1025,38 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
 
   function remove(id: string, requestId?: string): boolean {
     removeFromQueue(id)
+    const unpromotedIds = new Set(
+      store.schedules.listRuns({ scheduleId: id })
+        .filter((run) => run.inboxStatus !== 'promoted')
+        .map((run) => run.sessionId),
+    )
     const active = runningBySchedule.get(id)
+    const executorsToStop = new Set<Executor>()
     if (active !== undefined) {
       active.finalizing = true
       runningBySchedule.delete(id)
       runningBySession.delete(active.sessionId)
       if (active.executor !== undefined) {
-        retiringScheduleExecutors.add(active.executor)
-        if (active.executor.run.ended === undefined && !active.executor.run.stopping) {
-          const stop = options.stopExecutor ?? defaultStopExecutor
-          stop(active.executor, '定时任务已删除')
-        }
+        executorsToStop.add(active.executor)
+      }
+    }
+    for (const executor of ctx.executors) {
+      if (executor.run.session !== null && unpromotedIds.has(executor.run.session)) {
+        executorsToStop.add(executor)
       }
     }
     const removed = store.schedules.remove(id)
     if (removed) {
+      const stop = options.stopExecutor ?? defaultStopExecutor
+      for (const executor of executorsToStop) {
+        retiringScheduleExecutors.add(executor)
+        if (executor.run.session !== null && unpromotedIds.has(executor.run.session)) {
+          purgedSessionByExecutor.set(executor, executor.run.session)
+        }
+        if (executor.run.ended === undefined && !executor.run.stopping) {
+          stop(executor, '定时任务已删除')
+        }
+      }
       broadcastChanged('deleted', id, undefined, requestId)
       // 删除调度会连带移除其收件箱运行记录，广播一次 catalog 同步最新 unreadCount。
       broadcastCatalog(undefined, requestId)
@@ -1270,6 +1288,13 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     order: -50,
     run({ input: { executor, reason } }) {
       retiringScheduleExecutors.delete(executor)
+      const purgedSession = purgedSessionByExecutor.get(executor)
+      if (purgedSession !== undefined) {
+        purgedSessionByExecutor.delete(executor)
+        if (!ctx.storeClosed) {
+          store.schedules.purgeUnpromotedSession(purgedSession)
+        }
+      }
       const active = [...runningBySchedule.values()].find(
         (entry) => entry.executor === executor || (executor.run.session !== null && entry.sessionId === executor.run.session),
       )
