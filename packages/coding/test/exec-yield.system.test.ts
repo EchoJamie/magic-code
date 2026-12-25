@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { WaitYieldTrigger } from '@magic/agent-core'
@@ -8,6 +8,7 @@ import { runCommand } from '../src/resources/exec.ts'
 import { createWorkspaceService } from '../src/resources/workspace.ts'
 
 const BUN = JSON.stringify(process.execPath)
+const shQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
 
 function makeTrigger(initial = false) {
   let pending = initial
@@ -100,28 +101,66 @@ describe('runCommand non-destructive insert yield (Layer 2 system)', () => {
 
   test('rolls back >512 KiB chunks cleanly on insert adopt failure and succeeds on later timeout handover without RangeError', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'magic-exec-rollback-'))
+    const stage2File = join(dir, 'stage2')
+    const doneFile = join(dir, 'done')
+    let settledPromise: Promise<unknown> | undefined
     try {
-      const mock = makeTrigger(true)
+      const mock = makeTrigger(false)
       let adoptCalls = 0
       const received: Uint8Array[] = []
       let prefixSeen = ''
+      let bytesReceived = 0
+      let triggered = false
+      let resolveStage2!: () => void
+      const stage2Drained = new Promise<void>((resolve) => { resolveStage2 = resolve })
+      const childScript = `
+const fs = require('node:fs');
+process.stdout.write(Buffer.alloc(350 * 1024, 65));
+const waitFor = (path, next) => {
+  const deadline = Date.now() + 5000;
+  const iv = setInterval(() => {
+    if (fs.existsSync(path) || Date.now() >= deadline) {
+      clearInterval(iv);
+      next();
+    }
+  }, 10);
+};
+waitFor(${JSON.stringify(stage2File)}, () => {
+  process.stdout.write(Buffer.alloc(350 * 1024, 66));
+  waitFor(${JSON.stringify(doneFile)}, () => process.exit(0));
+});
+`
 
       const result = await runCommand(
-        `${BUN} -e "process.stdout.write(Buffer.alloc(600 * 1024, 65)); setTimeout(() => { process.stdout.write('END\\n'); process.exit(0) }, 300)"`,
+        `${BUN} -e ${shQuote(childScript)}`,
         {
           cwd: dir,
-          timeoutMs: 120,
+          timeoutMs: 1_500,
           onTimeout: 'background',
-          maxOutputBytes: 64 * 1024,
+          // drain() streams onOutput only up to ceil(maxOutputBytes / 2), so use 2 MiB to observe all 700 KiB live.
+          maxOutputBytes: 2 * 1024 * 1024,
           yieldToBackground: mock.trigger,
           yieldGraceMs: 0,
+          onOutput: (delta) => {
+            bytesReceived += Buffer.byteLength(delta.text)
+            if (bytesReceived >= 350 * 1024 && !triggered) {
+              triggered = true
+              mock.setPending(true, true)
+            }
+            if (bytesReceived >= 700 * 1024) {
+              resolveStage2()
+            }
+          },
           adopt: async (run) => {
             adoptCalls += 1
             if (adoptCalls === 1) {
-              // Yield attempt fails after >512 KiB output arrives.
+              writeFileSync(stage2File, '')
+              await stage2Drained
               return { ok: false, reason: 'disk-full' }
             }
             prefixSeen = run.prefix
+            settledPromise = run.outputSettled
+            writeFileSync(doneFile, '')
             return {
               ok: true,
               id: 'bg-timeout',
@@ -139,8 +178,12 @@ describe('runCommand non-destructive insert yield (Layer 2 system)', () => {
         throw new Error(`expected timeout handover, got ${JSON.stringify(result)}`)
       }
       expect(prefixSeen.length).toBeGreaterThan(0)
+      expect(prefixSeen).toContain('B')
       expect(mock.listenerCount()).toBe(0)
+      await settledPromise
     } finally {
+      try { writeFileSync(doneFile, '') } catch { /* ignore cleanup errors */ }
+      try { await settledPromise } catch { /* ignore cleanup errors */ }
       rmSync(dir, { recursive: true, force: true })
     }
   })
@@ -206,30 +249,52 @@ describe('runCommand non-destructive insert yield (Layer 2 system)', () => {
       // Now verify a trigger that flips false before yield resolves cleanly and later accepts a second insert.
       const mock2 = makeTrigger(false)
       let calls2 = 0
-      const res2 = await runCommand(
-        `${BUN} -e "setTimeout(() => { process.stdout.write('step1\\n'); setTimeout(() => { process.stdout.write('step2\\n'); process.exit(0) }, 150) }, 20)"`,
-        {
-          cwd: dir,
-          timeoutMs: null,
-          maxOutputBytes: 64 * 1024,
-          yieldToBackground: mock2.trigger,
-          yieldGraceMs: 30,
-          onOutput: (delta) => {
-            if (delta.text.includes('step1')) {
-              mock2.setPending(true, true)
-              mock2.setPending(false, false)
-              setTimeout(() => mock2.setPending(true, true), 50)
-            }
+      const done2File = join(dir, 'done2')
+      let settled2: Promise<unknown> | undefined
+      const child2Script = `
+const fs = require('node:fs');
+process.stdout.write('step1\\n');
+const deadline = Date.now() + 5000;
+const iv = setInterval(() => {
+  if (fs.existsSync(${JSON.stringify(done2File)}) || Date.now() >= deadline) {
+    clearInterval(iv);
+    process.stdout.write('step2\\n');
+    process.exit(0);
+  }
+}, 10);
+`
+      try {
+        const res2 = await runCommand(
+          `${BUN} -e ${shQuote(child2Script)}`,
+          {
+            cwd: dir,
+            timeoutMs: null,
+            maxOutputBytes: 64 * 1024,
+            yieldToBackground: mock2.trigger,
+            yieldGraceMs: 30,
+            onOutput: (delta) => {
+              if (delta.text.includes('step1')) {
+                mock2.setPending(true, true)
+                mock2.setPending(false, false)
+                setTimeout(() => mock2.setPending(true, true), 50)
+              }
+            },
+            adopt: async (run) => {
+              calls2 += 1
+              settled2 = run.outputSettled
+              writeFileSync(done2File, '')
+              return { ok: true, id: `bg-r-${calls2}`, outputPath: join(dir, `bg-r-${calls2}.log`), write: () => {} }
+            },
           },
-          adopt: async () => {
-            calls2 += 1
-            return { ok: true, id: `bg-r-${calls2}`, outputPath: join(dir, `bg-r-${calls2}.log`), write: () => {} }
-          },
-        },
-      )
-      expect(res2.ok).toBe(false)
-      if (!res2.ok) expect(res2.reason).toBe('backgrounded')
-      expect(calls2).toBe(1)
+        )
+        expect(res2.ok).toBe(false)
+        if (!res2.ok) expect(res2.reason).toBe('backgrounded')
+        expect(calls2).toBe(1)
+        await settled2
+      } finally {
+        try { writeFileSync(done2File, '') } catch { /* ignore cleanup errors */ }
+        try { await settled2 } catch { /* ignore cleanup errors */ }
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
