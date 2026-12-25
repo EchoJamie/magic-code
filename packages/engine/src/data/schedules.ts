@@ -146,6 +146,8 @@ export type ScheduleStore = {
   ): { readonly promoted: boolean; readonly run?: ScheduleRunRecord }
   unpromotedScheduleSessionIds(): readonly SessionId[]
   recoverInterruptedRuns(now: number, reason?: string): readonly ScheduleRunRecord[]
+  /** 仅在 `schedule_runs` 中已无对应记录时清理残留会话数据（防止删除运行中任务后迟到写库复活幽灵会话）。 */
+  purgeUnpromotedSession(sessionId: SessionId): boolean
 }
 
 type ScheduleRow = {
@@ -324,6 +326,18 @@ export function createScheduleStore(db: Database): ScheduleStore {
   const deleteSessionById = db.query<never, [string]>(
     `DELETE FROM ${SESSIONS_TABLE} WHERE id = ?`,
   )
+  function purgeSessionData(sessionId: string): void {
+    deleteAttentionDeliveriesBySession.run(sessionId)
+    deleteAttentionBySession.run(sessionId)
+    deleteGoalVerdictsBySession.run(sessionId)
+    deleteGoalBySession.run(sessionId)
+    deleteInputsBySession.run(sessionId)
+    deleteStepsBySession.run(sessionId)
+    deleteTurnsBySession.run(sessionId)
+    deleteEntriesBySession.run(sessionId)
+    deleteEventsBySession.run(sessionId)
+    deleteSessionById.run(sessionId)
+  }
   const deleteSchedule = db.query<{ changes?: number }, [string]>(
     `DELETE FROM ${SCHEDULES_TABLE} WHERE id = ?`,
   )
@@ -480,18 +494,17 @@ export function createScheduleStore(db: Database): ScheduleStore {
         const unpromotedSessions = selectUnpromotedSessionsBySchedule.all(id)
         deleteRunsBySchedule.run(id)
         for (const { session_id: sessionId } of unpromotedSessions) {
-          deleteAttentionDeliveriesBySession.run(sessionId)
-          deleteAttentionBySession.run(sessionId)
-          deleteGoalVerdictsBySession.run(sessionId)
-          deleteGoalBySession.run(sessionId)
-          deleteInputsBySession.run(sessionId)
-          deleteStepsBySession.run(sessionId)
-          deleteTurnsBySession.run(sessionId)
-          deleteEntriesBySession.run(sessionId)
-          deleteEventsBySession.run(sessionId)
-          deleteSessionById.run(sessionId)
+          purgeSessionData(sessionId)
         }
         deleteSchedule.run(id)
+        return true
+      }).immediate()
+    },
+
+    purgeUnpromotedSession(sessionId) {
+      return db.transaction(() => {
+        if (selectRunBySession.get(sessionId) !== null) return false
+        purgeSessionData(sessionId)
         return true
       }).immediate()
     },

@@ -291,6 +291,36 @@ describe('ScheduleStore · Inbox 隔离、归档与原子晋升', () => {
       expect(store.attention.list()).toEqual([])
       expect(store.goal.getGoal('sess-b')).toBeNull()
       expect((await store.listSessions()).map((s) => s.id)).toEqual(['sess-a'])
+
+      // 模拟删除后执行者退出前迟到写入 turn.end 复活幽灵会话：purgeUnpromotedSession 收尾清除且不影响已存在 run 记录。
+      store.serviceFor('sess-b').appendEvent({
+        id: store.serviceFor('sess-b').nextId(),
+        session: 'sess-b',
+        turn: null,
+        at: T0 + 20,
+        kind: 'turn.end',
+        data: { reason: 'aborted' },
+      })
+      expect(store.hasSession('sess-b')).toBe(true)
+      expect(store.schedules.purgeUnpromotedSession('sess-b')).toBe(true)
+      expect(store.hasSession('sess-b')).toBe(false)
+      expect((await store.listSessions()).map((s) => s.id)).toEqual(['sess-a'])
+
+      // 对仍在 schedule_runs 中存在的会话（如已晋升运行），purgeUnpromotedSession 拒绝删除。
+      store.schedules.create({
+        id: 's-keep',
+        title: '保留',
+        workspace: '/repo/alpha',
+        prompt: 'p',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        nextRunAt: T0 + 60_000,
+        now: T0,
+      })
+      store.createSession('sess-keep', T0 + 30)
+      store.schedules.recordRunStart({ id: 'r-keep', scheduleId: 's-keep', sessionId: 'sess-keep', scheduledFor: T0, startedAt: T0 + 30 })
+      store.schedules.promoteSessionRun('sess-keep', T0 + 31)
+      expect(store.schedules.purgeUnpromotedSession('sess-keep')).toBe(false)
+      expect(store.hasSession('sess-keep')).toBe(true)
     } finally {
       store.close()
       removeDataDir(dir)
