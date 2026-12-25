@@ -342,7 +342,7 @@ export function refuse(
   keepDraft?: boolean,
 ): void {
   if (input === undefined) return
-  if(input.ref!==undefined)runtime.records.inputs.fail(input.ref,reason)
+  if (input.ref !== undefined) runtime.records.inputs.fail(input.ref, reason)
   runtime.sink.emit(
     runtime.stamper.stamp('input.settled', {
       ...(input.ref === undefined ? {} : { ref: input.ref }),
@@ -351,6 +351,9 @@ export function refuse(
       ...(keepDraft === undefined ? {} : { keepDraft }),
     }),
   )
+  if (input.ref !== undefined) {
+    runtime.sink.emit(runtime.stamper.stamp('input.pending', { inputs: pendingViews(runtime.records.inputs.list()) }))
+  }
 }
 
 /** 兜底（轮外）——内核自身异常：发 `error` 事件并交回结束方式。 */

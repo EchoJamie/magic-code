@@ -265,6 +265,7 @@ export async function prepareModelContext(
     accounting.newPass()
     // **用户打断插入优先于 worker board 通报**：先消费插队输入再读协作新帖，不中止在跑工具/worker。
     await runtime.consumeInserts?.()
+    if (signal.aborted) return { kind: 'aborted' }
     await runtime.collaboration?.consume()
     if (runtime.collaboration?.admit() !== undefined) return { kind: 'aborted' }
 

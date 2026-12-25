@@ -1,0 +1,246 @@
+import { expect, test } from 'bun:test'
+import { DEFAULT_YIELD_GRACE_MS, POST_YIELD_GRACE_MS } from '../../src/ports.ts'
+import { createConversationSession } from '../../src/conversation/service.ts'
+import { prepareInput, refuse } from '../../src/conversation/input-intake.ts'
+import { makeLoopRuntime, makeStage, waitFor, waitUntilIdle } from './support/harness.ts'
+
+function openSession(stage: ReturnType<typeof makeStage>, overrides: { records?: ReturnType<typeof makeStage>['records'] } = {}) {
+  const records = overrides.records ?? stage.records
+  const runtime = makeLoopRuntime(stage, { records })
+  const service = createConversationSession({
+    session: runtime.session,
+    prompt: stage.promptVars,
+    gateway: stage.gateway,
+    tools: stage.toolDomain,
+    records,
+    sink: stage.sink,
+    stamper: stage.stamper,
+    now: runtime.now,
+  })
+  return { service, runtime }
+}
+
+test('insertWake intersects active inserts with pending SQLite rows and ignores withdraw/hold/notice', async () => {
+  let releaseTool!: () => void
+  const toolLatch = new Promise<void>((resolve) => { releaseTool = resolve })
+  const stage = makeStage({
+    turns: [
+      { toolCalls: [{ name: 'exec', args: { command: 'wait' } }] },
+      { text: 'after-insert' },
+    ],
+    handlers: {
+      exec: async () => {
+        await toolLatch
+        return { ok: true, output: 'done' }
+      },
+    },
+  })
+  const { service } = openSession(stage)
+  let wakes = 0
+  const unsub = service.insertWake.subscribe(() => { wakes += 1 })
+
+  // Pre-existing held pending row must never trigger pending().
+  stage.records.inputs.accept({ text: 'old-hold', ref: 'old-hold', insert: true }, 1)
+  stage.records.inputs.hold('old-hold', '未执行，等待明确继续')
+
+  service.submit({ text: 'start', ref: 'start' })
+  await waitFor(() => stage.tools.calls.length === 1 ? true : undefined, 'tool started')
+
+  expect(service.insertWake.pending()).toBe(false)
+
+  // notice: true insert must not wake listeners or trigger pending().
+  service.submit({ text: 'bg-notice', ref: 'notice-1', insert: true, notice: true })
+  expect(wakes).toBe(0)
+  expect(service.insertWake.pending()).toBe(false)
+
+  // Real user insert wakes listeners and flips pending() to true.
+  service.submit({ text: 'live-insert', ref: 'ins-1', insert: true })
+  expect(wakes).toBe(1)
+  expect(service.insertWake.pending()).toBe(true)
+
+  // Duplicate ref submission is deduped across inserts queue.
+  service.submit({ text: 'live-insert', ref: 'ins-1', insert: true })
+  expect(wakes).toBe(1)
+
+  // Two-tier graceMs transition & automatic reset when pending() turns false.
+  expect(service.insertWake.graceMs?.()).toBe(DEFAULT_YIELD_GRACE_MS)
+  service.insertWake.notifyYielded?.()
+  expect(service.insertWake.graceMs?.()).toBe(POST_YIELD_GRACE_MS)
+
+  // Alt+↑ withdraw flips pending() immediately to false and resets graceMs.
+  const row = stage.records.inputs.get('ins-1')!
+  expect(stage.records.inputs.withdraw('ins-1', row.revision)).toBe(true)
+  expect(service.insertWake.pending()).toBe(false)
+  expect(service.insertWake.graceMs?.()).toBe(DEFAULT_YIELD_GRACE_MS)
+
+  // Re-submitting a fresh insert starts from DEFAULT_YIELD_GRACE_MS again.
+  service.submit({ text: 'live-insert-2', ref: 'ins-2', insert: true })
+  expect(wakes).toBe(2)
+  expect(service.insertWake.pending()).toBe(true)
+  expect(service.insertWake.graceMs?.()).toBe(DEFAULT_YIELD_GRACE_MS)
+
+  unsub()
+  releaseTool()
+  await waitUntilIdle(stage.sink)
+  expect(service.insertWake.pending()).toBe(false)
+})
+
+test('manageInput retry and consume route running insert:true rows into inserts queue with dedup', async () => {
+  let releaseTool!: () => void
+  const toolLatch = new Promise<void>((resolve) => { releaseTool = resolve })
+  const stage = makeStage({
+    turns: [
+      { toolCalls: [{ name: 'exec', args: { command: 'wait' } }] },
+      { text: 'after-insert' },
+    ],
+    handlers: {
+      exec: async () => {
+        await toolLatch
+        return { ok: true, output: 'done' }
+      },
+    },
+  })
+  const { service } = openSession(stage)
+  let wakes = 0
+  service.insertWake.subscribe(() => { wakes += 1 })
+
+  // Prepare one failed insert and one held pending insert before run starts.
+  stage.records.inputs.accept({ text: 'failed-insert', ref: 'f-ins', insert: true }, 1)
+  stage.records.inputs.fail('f-ins', 'boom')
+  stage.records.inputs.accept({ text: 'held-insert', ref: 'h-ins', insert: true }, 2)
+  stage.records.inputs.hold('h-ins', 'paused')
+
+  service.submit({ text: 'start', ref: 'start' })
+  await waitFor(() => stage.tools.calls.length === 1 ? true : undefined, 'tool started')
+
+  const failedRow = stage.records.inputs.get('f-ins')!
+  service.manage({ type: 'input.manage', action: 'retry', ref: 'f-ins', revision: failedRow.revision })
+  expect(wakes).toBe(1)
+  expect(service.insertWake.pending()).toBe(true)
+
+  const heldRow = stage.records.inputs.get('h-ins')!
+  service.manage({ type: 'input.manage', action: 'consume', ref: 'h-ins', revision: heldRow.revision })
+  expect(wakes).toBe(2)
+
+  // Calling consume again with stale or fresh revision must not double-enqueue.
+  const freshHeld = stage.records.inputs.get('h-ins')!
+  service.manage({ type: 'input.manage', action: 'consume', ref: 'h-ins', revision: freshHeld.revision })
+  expect(wakes).toBe(2)
+
+  releaseTool()
+  await waitUntilIdle(stage.sink)
+  const body1 = JSON.stringify(stage.gateway.requests[1]!.messages)
+  expect(body1).toContain('failed-insert')
+  expect(body1).toContain('held-insert')
+  expect(stage.gateway.requests).toHaveLength(2)
+})
+
+test('interrupt during settleContinuation converges to aborted and holds unconsumed inserts', async () => {
+  const stage = makeStage({
+    turns: [
+      { text: 'first-done' },
+      { text: 'should-not-run' },
+    ],
+  })
+  const { service } = openSession(stage)
+
+  // Inject an insert right when the first model call completes, and interrupt right before the 2nd insert is consumed.
+  const origStream = stage.gateway.stream.bind(stage.gateway)
+  let injected = false
+  stage.gateway.stream = (req, opts) => {
+    const s = origStream(req, opts)
+    return {
+      events: s.events,
+      result: s.result.then((res) => {
+        if (!injected) {
+          injected = true
+          service.submit({ text: 'late-1', ref: 'ins-1', insert: true })
+          service.submit({ text: 'late-2', ref: 'ins-2', insert: true })
+          service.interrupt()
+        }
+        return res
+      }),
+    }
+  }
+
+  service.submit({ text: 'start', ref: 'start' })
+  await waitUntilIdle(stage.sink)
+
+  const ends = stage.sink.byKind('turn.end')
+  expect(ends.at(-1)?.data.reason).toBe('aborted')
+  expect(stage.gateway.requests).toHaveLength(1)
+  expect(stage.records.inputs.get('ins-1')?.state).toBe('pending')
+  expect(stage.records.inputs.get('ins-2')?.state).toBe('pending')
+  expect(stage.records.inputs.get('ins-2')?.reason).toBe('未执行，等待明确继续')
+})
+
+test('interrupt during prepareInput abort inside consumeInserts requeues and holds insert', async () => {
+  const stage = makeStage({
+    turns: [
+      { toolCalls: [{ name: 'exec', args: { command: 'wait' } }] },
+      { text: 'should-not-run' },
+    ],
+    handlers: {
+      exec: async () => ({ ok: true, output: 'done' }),
+    },
+  })
+  let serviceRef!: ReturnType<typeof createConversationSession>
+  const runtime = makeLoopRuntime(stage)
+  const service = createConversationSession({
+    session: runtime.session,
+    prompt: stage.promptVars,
+    gateway: stage.gateway,
+    tools: stage.toolDomain,
+    records: stage.records,
+    sink: stage.sink,
+    stamper: stage.stamper,
+    now: runtime.now,
+    materials: {
+      candidates: async () => ({ rows: [], truncated: false }),
+      load: async () => {
+        serviceRef.interrupt()
+        return {
+          ok: true as const,
+          materials: [{ kind: 'file' as const, path: 'a.ts', label: 'a.ts', text: 'hello' }],
+        }
+      },
+    },
+  })
+  serviceRef = service
+  const origExec = stage.toolDomain.invoke.bind(stage.toolDomain)
+  stage.toolDomain.invoke = async (call, opts) => {
+    const res = await origExec(call, opts)
+    serviceRef.submit({
+      text: 'insert-mid @a.ts',
+      ref: 'ins-mid',
+      insert: true,
+      refs: [{ kind: 'file', at: 11, marker: '@a.ts', source: 'a.ts' }],
+    })
+    return res
+  }
+
+  service.submit({ text: 'start', ref: 'start' })
+  await waitUntilIdle(stage.sink)
+  expect(stage.records.inputs.get('ins-mid')?.state).toBe('pending')
+  expect(stage.records.inputs.get('ins-mid')?.reason).toBe('未执行，等待明确继续')
+  expect(stage.gateway.requests).toHaveLength(1)
+})
+
+test('refuse emits input.pending after failing the ledger row', async () => {
+  const stage = makeStage()
+  stage.records.inputs.accept({ text: 'bad', ref: 'ref-1', insert: true }, 1)
+  const runtime = makeLoopRuntime(stage)
+  refuse(runtime, { text: 'bad', ref: 'ref-1', insert: true }, 'rejected reason')
+  expect(stage.records.inputs.get('ref-1')?.state).toBe('failed')
+  const pendingEvents = stage.sink.byKind('input.pending')
+  expect(pendingEvents.length).toBe(1)
+  expect(pendingEvents[0]!.data.inputs.some((one) => one.ref === 'ref-1')).toBe(false)
+})
+
+test('prepareInput throws no ghost state when called after abort', async () => {
+  const stage = makeStage()
+  const runtime = makeLoopRuntime(stage)
+  const controller = new AbortController()
+  controller.abort()
+  await expect(prepareInput(runtime, { text: 'x', ref: 'x' }, undefined, controller.signal)).rejects.toThrow()
+})

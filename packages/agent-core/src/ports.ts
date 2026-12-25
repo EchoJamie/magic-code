@@ -72,6 +72,20 @@ import type {
 } from '@magic/protocol'
 import type { ReasoningState } from '@magic/protocol'
 
+export const DEFAULT_YIELD_GRACE_MS = 1_500
+export const POST_YIELD_GRACE_MS = 250
+
+export type WaitYieldTrigger = {
+  /** 只读交集探测（异常时安全返回 false）。 */
+  pending(): boolean
+  /** 订阅新插入消息入队事件；返回幂等取消函数。 */
+  subscribe(listener: () => void): () => void
+  /** 返回当前工具应使用的目标宽限窗毫秒数。 */
+  graceMs?(): number
+  /** 标记本批次已实际发生过一次工具转后台。 */
+  notifyYielded?(): void
+}
+
 export type EventSink = {
   emit(event: KernelEvent): void
 }

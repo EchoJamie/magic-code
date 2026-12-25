@@ -28,6 +28,38 @@ export type QueueBundle = {
   readonly inserts: SupplementItem[]
   /** 空闲即排空（压缩挂起时不启动——判定归 service）。 */
   readonly startDrainIfIdle: () => void
+  /** 新插入式消息进入 inserts 队列（非 notice）时通知让出监听器。 */
+  readonly onInsertQueued?: () => void
+}
+
+function hasQueuedRef(bundle: QueueBundle, ref: string): boolean {
+  return (
+    bundle.pending.some((one) => one.input?.ref === ref) ||
+    bundle.inserts.some((one) => one.input.ref === ref) ||
+    bundle.supplements.some((one) => one.input.ref === ref)
+  )
+}
+
+function enqueueLiveInput(bundle: QueueBundle, input: UserInput, shared: boolean, done: () => void = () => {}): void {
+  if (input.ref !== undefined && hasQueuedRef(bundle, input.ref)) {
+    done()
+    return
+  }
+  if (bundle.state.running && shared === true) {
+    bundle.supplements.push({ input, shared, done })
+  } else if (bundle.state.running && input.insert === true) {
+    bundle.inserts.push({ input, shared, done })
+    if (input.notice !== true) {
+      try {
+        bundle.onInsertQueued?.()
+      } catch {
+        // 监听器异常不影响消息入队。
+      }
+    }
+  } else {
+    bundle.pending.push({ input, shared, done })
+  }
+  bundle.startDrainIfIdle()
 }
 
 /**
@@ -46,7 +78,7 @@ export function acceptInput(bundle: QueueBundle, input: UserInput, shared: boole
     // **入队按 ref 去重**：账本行保持 pending 期间，对账器每次敲门都会
     // 把同一行重新 submit——账本受理幂等（ON CONFLICT 不动行），但内存队列会每秒堆积一份、
     // 回执帧每秒重发一遍。排队中的同 ref 只保留队列里那一份（在 pending 帧发出前拦下）。
-    if (bundle.pending.some(one => one.input?.ref === durable.ref)) { done(); return }
+    if (hasQueuedRef(bundle, durable.ref)) { done(); return }
     const existing = deps.records.inputs.get(durable.ref)
     const row = deps.records.inputs.accept(durable, (deps.now ?? Date.now)())
     sink.emit(stamper.stamp('input.settled', row.state === 'failed' || row.state === 'withdrawn'
@@ -54,12 +86,7 @@ export function acceptInput(bundle: QueueBundle, input: UserInput, shared: boole
       : { ref: durable.ref, ok: true, stage: row.state === 'included' ? 'included' : 'accepted', ...(row.input.refs === undefined ? {} : { refs: row.input.refs }) }))
     sink.emit(stamper.stamp('input.pending', { inputs: pendingViews(deps.records.inputs.list()) }))
     if (existing !== undefined && existing.state !== 'pending' && existing.state !== 'executing') { done(); return }
-    // 执行中行仅属于本执行者这一代，放行并在落账时原子消费。
-    // 三条队列：运行中且显式插入 → 插入队列；运行中协作补充 → 补充队列；其余按序排队。
-    if (state.running && shared === true) bundle.supplements.push({ input: row.input, shared, done })
-    else if (state.running && row.input.insert === true) bundle.inserts.push({ input: row.input, shared, done })
-    else bundle.pending.push({ input: row.input, shared, done })
-    bundle.startDrainIfIdle()
+    enqueueLiveInput(bundle, row.input, shared, done)
   } catch (error) {
     sink.emit(stamper.stamp('input.settled', { ref: durable.ref, ok: false, reason: `受理失败：${messageOf(error)}` }))
     done()
@@ -90,8 +117,7 @@ export function manageInput(bundle: QueueBundle, command: InputManage): void {
     const row = inputs.get(command.ref)
     if (row !== undefined && row.revision === command.revision && inputs.retry(command.ref, command.revision)) {
       const fresh = inputs.get(command.ref)!
-      bundle.pending.push({ input: fresh.input, shared: false })
-      bundle.startDrainIfIdle()
+      enqueueLiveInput(bundle, fresh.input, false)
       note = retryNoteOf(row)
     } else note = '输入不在可重试状态（只从失败/被拒起）或已改变，未重试'
   }
@@ -99,8 +125,7 @@ export function manageInput(bundle: QueueBundle, command: InputManage): void {
     const row = inputs.get(command.ref)
     if (row?.state === 'pending' && row.revision === command.revision) {
       inputs.hold(row.ref, undefined)
-      bundle.pending.push({ input: row.input, shared: false })
-      bundle.startDrainIfIdle()
+      enqueueLiveInput(bundle, row.input, false)
     } else note = command.action === 'continue' ? '输入已消费或已改变，未继续' : '输入不在待消费状态（立即消费只对未开始的输入），未消费'
   }
   sink.emit(

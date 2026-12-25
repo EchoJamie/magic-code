@@ -1,6 +1,7 @@
 // —— 核心端口与编码扩展契约 ——
 
 export * from './ports.ts'
+export * from './yield-wait.ts'
 export * from './coding-ports.ts'
 export * from './path-safety.ts'
 export * from './hooks/index.ts'

@@ -19,6 +19,8 @@ import {
 } from '../hooks/agent-points.ts'
 import { resolveTurnOrigin } from '../hooks/chain.ts'
 import type { HookHandle } from '../hooks/types.ts'
+import { isAbortError } from '../model/errors.ts'
+import { DEFAULT_YIELD_GRACE_MS, POST_YIELD_GRACE_MS } from '../ports.ts'
 import type {
   EventSink,
   EventStamper,
@@ -30,6 +32,7 @@ import type {
   RecordsService,
   Skills,
   ToolRuntime,
+  WaitYieldTrigger,
   WorkingNotes,
 } from '../ports.ts'
 /**
@@ -69,7 +72,7 @@ import { agentLoop } from './agent-loop.ts'
 import { assembleContext } from './context.ts'
 import { isMergeableTextInput, messageOf, prepareInput, imageRefusalReasonFromInputRefs } from './input-intake.ts'
 import { createGoalGate } from './goal.ts'
-import { acceptInput, manageInput, type QueueItem } from './input-ledger.ts'
+import { acceptInput, manageInput, type QueueItem, type SupplementItem } from './input-ledger.ts'
 import { createCompactor } from './compact.ts'
 import { tidyWorkingMemory } from './memory-tidy.ts'
 import { preparationReserve } from './organize.ts'
@@ -222,6 +225,8 @@ export type ConversationSession = {
   rebuild(handoff: RebuildHandoff): RebuildReport
   /** 正在干活（一轮在跑 / 排队中的交代还在）——主面据以「忙时切不动」。 */
   busy(): boolean
+  /** 插入式消息让出探测与订阅（纯只读交集判据，异常安全）。 */
+  readonly insertWake: WaitYieldTrigger
 }
 
 /** 重建的回报（域内形态，不进契约）——认下了什么，如实说回来。 */
@@ -398,10 +403,54 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     return compactFlight
   }
 
+  const insertListeners = new Set<() => void>()
+  let yieldedInPass = false
+  const hasPendingInsert = (): boolean => {
+    try {
+      return state.running && inserts.some((item) => {
+        if (item.input.notice === true) return false
+        if (item.input.ref === undefined) return item.input.insert === true
+        const row = deps.records.inputs.get(item.input.ref)
+        return row?.state === 'pending' && row.reason === undefined && row.input.insert === true
+      })
+    } catch {
+      return false
+    }
+  }
+  const notifyInsertListeners = (): void => {
+    for (const listener of [...insertListeners]) {
+      try {
+        listener()
+      } catch {
+        // 单个监听器异常不得中断其余订阅者或消息入队。
+      }
+    }
+  }
+  const insertWake: WaitYieldTrigger = {
+    pending: hasPendingInsert,
+    subscribe(listener) {
+      insertListeners.add(listener)
+      return () => {
+        insertListeners.delete(listener)
+      }
+    },
+    graceMs() {
+      if (!hasPendingInsert()) {
+        yieldedInPass = false
+        return DEFAULT_YIELD_GRACE_MS
+      }
+      return yieldedInPass ? POST_YIELD_GRACE_MS : DEFAULT_YIELD_GRACE_MS
+    },
+    notifyYielded() {
+      yieldedInPass = true
+    },
+  }
+
   /** 输入受理的依赖束——账本操作（input-ledger.ts）经它拿队列状态与触发排空。 */
   const bundle = {
     deps, sink, stamper, state, pending, supplements, inserts,
     startDrainIfIdle: () => { if (!state.running && compactPending === undefined) startDrain() },
+    onInsertQueued: notifyInsertListeners,
   }
 
   const runtime: LoopRuntime = {
@@ -429,6 +478,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     hooks,
     collaboration,
     consumeInserts,
+    insertWake,
   }
 
   const closeState = deps.closeState ?? { dispatched: false, flight: undefined }
@@ -615,8 +665,28 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
    * 工具批内（gateToolBatch）绝不调用——已派发的工具不拦截、不被打断。
    */
   async function consumeInserts(): Promise<boolean> {
+    yieldedInPass = false
     let changed = false
-    for (const next of inserts.splice(0)) {
+    const shouldRequeuePending = (item: SupplementItem): boolean => {
+      if (item.input.ref === undefined) return true
+      try {
+        return deps.records.inputs.get(item.input.ref)?.state === 'pending'
+      } catch {
+        return false
+      }
+    }
+    const isCurrentAborted = (): boolean => state.current?.signal.aborted === true
+    while (inserts.length > 0) {
+      const next = inserts.shift()!
+      if (isCurrentAborted()) {
+        if (shouldRequeuePending(next)) {
+          inserts.unshift(next)
+        } else {
+          next.done()
+        }
+        break
+      }
+      let requeued = false
       try {
         const prepared = await prepareInput(
           runtime,
@@ -640,13 +710,24 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
             runtime.originId = next.input.originId
           }
         }
-      } finally { next.done() }
+      } catch (error) {
+        if ((isCurrentAborted() || isAbortError(error)) && shouldRequeuePending(next)) {
+          inserts.unshift(next)
+          requeued = true
+          break
+        }
+        throw error
+      } finally {
+        if (!requeued) next.done()
+      }
+      if (isCurrentAborted()) break
     }
     return changed
   }
 
   /** 停止只撤销本次消费意图；未消费正文和停点继续由记录域保存。 */
   function holdQueued(): void {
+    yieldedInPass = false
     const stopped = pending.splice(0)
     for (const next of supplements.splice(0)) { stopped.push({input:next.input,shared:next.shared}); next.done() }
     for (const next of inserts.splice(0)) { stopped.push({input:next.input,shared:next.shared}); next.done() }
@@ -681,7 +762,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
 
     try {
       for (;;) {
-        if (state.closed || controller.signal.aborted) break
+        if (state.closed || controller.signal.aborted) { holdQueued(); break }
         // 包括阶段整理等待期间受理的插入与补充；每次消费前统一收取，插入优先于协作补充。
         pending.unshift(...inserts.splice(0), ...supplements.splice(0))
         if (pending.length === 0) break
@@ -786,7 +867,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
             result: undefined,
           })
           await idleCtx.runFinallies()
-          if (controller.signal.aborted || state.closed) break
+          if (controller.signal.aborted || state.closed) { holdQueued(); break }
           if (idleCtx.status === 'handled' && idleCtx.result !== undefined) {
             pending.unshift({ input: idleCtx.result, shared: false })
             continue
@@ -798,6 +879,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
       // 端口是 `void`，不兜则调用方那头永远看不见这次拒绝
       sink.emit(stamper.stamp('error', { message: `对话域异常：${messageOf(error)}` }))
     } finally {
+      yieldedInPass = false
       state.running = false
       state.current = undefined
       if (compactPending !== undefined) void flushCompact()
@@ -896,6 +978,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
     },
 
     busy: () => state.running || pending.length > 0 || compactPending !== undefined,
+    insertWake,
 
     /**
      * 重建（恢复 ⑤）——**认下应用层算好的两件**，其余什么都不做。

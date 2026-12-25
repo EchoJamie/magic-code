@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite'
-import type { NewEntry, RecordId, StoredInput } from '@magic/protocol'
+import type { NewEntry, RecordId, StoredInput, UserInput } from '@magic/protocol'
 import type { InputRecords } from '@magic/agent-core'
 
 type InputRow = {
@@ -85,8 +85,16 @@ export function createInputRecords(
       }).immediate()
     },
     edit(ref, revision, input) {
+      const prev = get(ref)
+      const insert = input.insert ?? prev?.input.insert
+      const next: UserInput = {
+        ...input,
+        ref,
+        purpose: prev?.purpose ?? 'current',
+        ...(insert === undefined ? {} : { insert }),
+      }
       return db.query("UPDATE inputs SET body=?,revision=revision+1 WHERE session=? AND ref=? AND revision=? AND state='pending'")
-        .run(JSON.stringify({ ...input, ref, purpose: get(ref)?.purpose ?? 'current' }), session, ref, revision).changes === 1
+        .run(JSON.stringify(next), session, ref, revision).changes === 1
     },
     /** pending → withdrawn。**只从 pending**（不存在 executing→withdrawn 迁移）。 */
     withdraw(ref, revision) {
