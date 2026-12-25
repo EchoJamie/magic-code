@@ -8,7 +8,7 @@ import {
 } from '../boards/records/schedule.ts'
 import type { Ask } from '../prompt.ts'
 import { isOverlayRoute } from '../store/overlaySlice.ts'
-import { isTargetOffline, openPicker, picked, type PickerRow, type ShellView, type ToastState } from '../view.ts'
+import { isTargetOffline, openPicker, picked, reduce, type PickerRow, type ShellView, type ToastState } from '../view.ts'
 
 export type ScheduleControllerDeps = {
   readonly isConnected: () => boolean
@@ -23,6 +23,11 @@ export type ScheduleControllerDeps = {
   readonly openSession: (session: SessionId, label: string) => void
 }
 
+type ScheduleEvent = Extract<
+  KernelEvent,
+  { kind: 'schedule.catalog' | 'schedule.runs' | 'schedule.changed' | 'schedule.inbox.changed' }
+>
+
 function upsertById<T extends { readonly id: string }>(items: readonly T[], item: T, prepend = false): readonly T[] {
   const idx = items.findIndex((one) => one.id === item.id)
   if (idx === -1) return prepend ? [item, ...items] : [...items, item]
@@ -36,7 +41,7 @@ function sortRunsNewestFirst(runs: readonly ScheduleRunRecord[]): readonly Sched
 /**
  * `/schedule` 双视图控制器：
  * 管理收件箱（默认 `unread`，可切 `archived`）、定时任务列表及单任务运行历史的本地缓存与 RPC 联动。
- * 所有操作均为纯控制面命令，不消耗模型 token；打开报告会话保持只读语义，晋升由 Engine 在用户首条回复时原子触发。
+ * 所有读请求绑定 `epoch` + `requestId`，防止切筛选、切任务或切 `/target` 后旧响应覆盖当前视图。
  */
 export function createScheduleController(deps: ScheduleControllerDeps) {
   let tab: ScheduleTab = 'inbox'
@@ -45,6 +50,11 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
   let loadingCatalog = false
   let loadingInbox = false
   let loadingHistory = false
+  let epoch = 0
+  let requestSeq = 0
+  let activeCatalogRequestId: string | undefined
+  let activeInboxRequestId: string | undefined
+  let activeHistoryRequestId: string | undefined
   const inboxRuns: Record<ScheduleInboxFilter, readonly ScheduleRunRecord[]> = {
     unread: [],
     archived: [],
@@ -55,6 +65,8 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
     schedules: { index: 0 },
     runs: { index: 0 },
   }
+
+  const nextRequestId = (prefix: string): string => `${prefix}-${epoch}-${++requestSeq}`
 
   const guardOnline = (actionLabel: string): boolean => {
     if (!deps.isConnected()) {
@@ -86,6 +98,24 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
 
   const currentSchedules = (view: ShellView = deps.getView()): readonly ScheduleRecord[] => view.schedules ?? []
   const currentUnreadCount = (view: ShellView = deps.getView()): number => view.scheduleUnreadCount ?? 0
+
+  const issueCatalogRequest = (): Command => {
+    activeCatalogRequestId = nextRequestId('sched-cat')
+    loadingCatalog = true
+    return { type: 'schedule.list', requestId: activeCatalogRequestId }
+  }
+
+  const issueInboxRequest = (filter: ScheduleInboxFilter): Command => {
+    activeInboxRequestId = nextRequestId('sched-inbox')
+    loadingInbox = true
+    return { type: 'schedule.runs', requestId: activeInboxRequestId, inboxStatus: filter }
+  }
+
+  const issueHistoryRequest = (scheduleId: string): Command => {
+    activeHistoryRequestId = nextRequestId('sched-hist')
+    loadingHistory = true
+    return { type: 'schedule.runs', requestId: activeHistoryRequestId, scheduleId }
+  }
 
   const renderInbox = (view = deps.getView(), keep?: { value?: string; index?: number }): void => {
     const cursor = keep ?? lastSelected.inbox
@@ -152,26 +182,54 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
     }
   }
 
-  /** `/schedule` 打开入口（默认落地收件箱 `unread`）。 */
-  const open = (baseView?: ShellView): ShellView => {
+  /** `/schedule` 打开入口（默认落地收件箱 `unread`），并返回绑定 `requestId` 的读命令。 */
+  const open = (baseView?: ShellView): { readonly view: ShellView; readonly commands: readonly Command[] } => {
     tab = 'inbox'
     inboxFilter = 'unread'
     selectedScheduleId = undefined
-    loadingCatalog = true
-    loadingInbox = true
+    activeHistoryRequestId = undefined
+    loadingHistory = false
+    const catalogCmd = issueCatalogRequest()
+    const inboxCmd = issueInboxRequest(inboxFilter)
     const from = baseView ?? deps.getView()
-    return openPicker(
-      from,
-      buildScheduleInboxPicker({
-        runs: inboxRuns[inboxFilter],
-        schedules: currentSchedules(from),
-        filter: inboxFilter,
-        unreadCount: currentUnreadCount(from),
-        loading: inboxRuns[inboxFilter].length === 0,
-        selectedValue: lastSelected.inbox.value,
-        fallbackIndex: lastSelected.inbox.index,
-      }),
-    )
+    return {
+      view: openPicker(
+        from,
+        buildScheduleInboxPicker({
+          runs: inboxRuns[inboxFilter],
+          schedules: currentSchedules(from),
+          filter: inboxFilter,
+          unreadCount: currentUnreadCount(from),
+          loading: loadingInbox && inboxRuns[inboxFilter].length === 0,
+          selectedValue: lastSelected.inbox.value,
+          fallbackIndex: lastSelected.inbox.index,
+        }),
+      ),
+      commands: [catalogCmd, inboxCmd],
+    }
+  }
+
+  const refreshIfOpen = (): void => {
+    const view = deps.getView()
+    if (!isOverlayRoute(view.dock, 'schedule-inbox', 'schedule-list', 'schedule-runs')) return
+    if (!guardOnline('刷新定时任务')) return
+    const catCmd = issueCatalogRequest()
+    if (view.dock.kind === 'picker' && view.dock.picker.source === 'schedule-inbox') {
+      const inboxCmd = issueInboxRequest(inboxFilter)
+      refreshActiveView(view)
+      deps.send(catCmd)
+      deps.send(inboxCmd)
+      return
+    }
+    if (view.dock.kind === 'picker' && view.dock.picker.source === 'schedule-runs' && selectedScheduleId !== undefined) {
+      const histCmd = issueHistoryRequest(selectedScheduleId)
+      refreshActiveView(view)
+      deps.send(catCmd)
+      deps.send(histCmd)
+      return
+    }
+    refreshActiveView(view)
+    deps.send(catCmd)
   }
 
   const switchTab = (): boolean => {
@@ -179,22 +237,30 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
     if (!isOverlayRoute(view.dock, 'schedule-inbox', 'schedule-list', 'schedule-runs')) return false
     saveCurrentCursor(view)
     if (view.dock.kind === 'picker' && view.dock.picker.source === 'schedule-runs') {
+      selectedScheduleId = undefined
+      activeHistoryRequestId = undefined
+      loadingHistory = false
       deps.popLayer()
     }
     tab = tab === 'inbox' ? 'schedules' : 'inbox'
     const latest = deps.getView()
     if (tab === 'inbox') {
-      loadingInbox = true
-      renderInbox(latest)
       if (guardOnline('刷新收件箱')) {
-        deps.send({ type: 'schedule.list' })
-        deps.send({ type: 'schedule.runs', inboxStatus: inboxFilter })
+        const catCmd = issueCatalogRequest()
+        const inboxCmd = issueInboxRequest(inboxFilter)
+        renderInbox(latest)
+        deps.send(catCmd)
+        deps.send(inboxCmd)
+      } else {
+        renderInbox(latest)
       }
     } else {
-      loadingCatalog = true
-      renderList(latest)
       if (guardOnline('刷新定时任务')) {
-        deps.send({ type: 'schedule.list' })
+        const catCmd = issueCatalogRequest()
+        renderList(latest)
+        deps.send(catCmd)
+      } else {
+        renderList(latest)
       }
     }
     return true
@@ -205,10 +271,12 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
     if (!isOverlayRoute(view.dock, 'schedule-inbox')) return false
     saveCurrentCursor(view)
     inboxFilter = inboxFilter === 'unread' ? 'archived' : 'unread'
-    loadingInbox = true
-    renderInbox(view, { index: 0 })
     if (guardOnline('切换收件箱视图')) {
-      deps.send({ type: 'schedule.runs', inboxStatus: inboxFilter })
+      const inboxCmd = issueInboxRequest(inboxFilter)
+      renderInbox(view, { index: 0 })
+      deps.send(inboxCmd)
+    } else {
+      renderInbox(view, { index: 0 })
     }
     return true
   }
@@ -287,11 +355,15 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
       secret: false,
       value: '',
       caret: 0,
-      placeholder: '回车确认删除 · Esc 取消',
+      placeholder: '留空回车确认删除 · 输入任意字符或 Esc 取消',
       submit: () => null,
-      local: () => {
+      local: (value) => {
         deps.clearPrompt()
         deps.popLayer()
+        if (value.trim() !== '') {
+          deps.showToast(`已取消删除：${schedule.title}`, 'info')
+          return
+        }
         deps.send({ type: 'schedule.delete', id: schedule.id })
       },
     })
@@ -316,26 +388,28 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
       saveCurrentCursor(view)
       selectedScheduleId = schedule.id
       tab = 'schedules'
-      loadingHistory = true
       deps.enterLayer()
-      renderRuns(schedule.id, deps.getView(), { index: 0 })
       if (guardOnline('读取运行历史')) {
-        deps.send({ type: 'schedule.runs', scheduleId: schedule.id })
+        const histCmd = issueHistoryRequest(schedule.id)
+        renderRuns(schedule.id, deps.getView(), { index: 0 })
+        deps.send(histCmd)
+      } else {
+        renderRuns(schedule.id, deps.getView(), { index: 0 })
       }
     }
   }
 
-  const handleEvent = (
-    event: Extract<KernelEvent, { kind: 'schedule.catalog' | 'schedule.runs' | 'schedule.changed' | 'schedule.inbox.changed' }>,
-    reducedView: ShellView,
-  ): void => {
-    const baseView =
-      reducedView.loading?.command === '/schedule'
-        ? { ...reducedView, loading: null }
-        : reducedView
-
+  const handleEvent = (event: ScheduleEvent): void => {
     if (event.kind === 'schedule.catalog') {
-      loadingCatalog = false
+      if (event.data.requestId !== undefined && event.data.requestId !== activeCatalogRequestId) {
+        return
+      }
+      if (event.data.requestId !== undefined && event.data.requestId === activeCatalogRequestId) {
+        activeCatalogRequestId = undefined
+        loadingCatalog = false
+      }
+      const reduced = reduce(deps.getView(), event)
+      const baseView = reduced.loading?.command === '/schedule' ? { ...reduced, loading: null } : reduced
       deps.commit(baseView)
       if (event.data.note !== undefined) deps.showToast(event.data.note, 'info')
       refreshActiveView(deps.getView())
@@ -345,16 +419,39 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
     if (event.kind === 'schedule.runs') {
       const sorted = sortRunsNewestFirst(event.data.runs)
       if (event.data.scheduleId !== undefined) {
-        loadingHistory = false
+        if (event.data.requestId !== undefined && event.data.requestId !== activeHistoryRequestId) {
+          return
+        }
+        if (event.data.scheduleId !== selectedScheduleId && event.data.requestId !== undefined) {
+          return
+        }
+        if (event.data.requestId !== undefined && event.data.requestId === activeHistoryRequestId) {
+          activeHistoryRequestId = undefined
+          loadingHistory = false
+        }
         runsByScheduleId.set(event.data.scheduleId, sorted)
       } else if (event.data.inboxStatus === 'unread' || event.data.inboxStatus === 'archived') {
-        loadingInbox = false
+        if (event.data.requestId !== undefined && event.data.requestId !== activeInboxRequestId) {
+          return
+        }
+        if (event.data.requestId !== undefined && event.data.requestId === activeInboxRequestId) {
+          activeInboxRequestId = undefined
+          loadingInbox = false
+        }
         inboxRuns[event.data.inboxStatus] = sorted
       } else {
-        loadingInbox = false
+        if (event.data.requestId !== undefined && event.data.requestId !== activeInboxRequestId) {
+          return
+        }
+        if (event.data.requestId !== undefined && event.data.requestId === activeInboxRequestId) {
+          activeInboxRequestId = undefined
+          loadingInbox = false
+        }
         inboxRuns.unread = sorted.filter((one) => one.inboxStatus === 'unread')
         inboxRuns.archived = sorted.filter((one) => one.inboxStatus === 'archived')
       }
+      const reduced = reduce(deps.getView(), event)
+      const baseView = reduced.loading?.command === '/schedule' ? { ...reduced, loading: null } : reduced
       deps.commit(baseView)
       if (event.data.note !== undefined) deps.showToast(event.data.note, 'info')
       refreshActiveView(deps.getView())
@@ -367,6 +464,8 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
         inboxRuns.unread = inboxRuns.unread.filter((one) => one.scheduleId !== event.data.scheduleId)
         inboxRuns.archived = inboxRuns.archived.filter((one) => one.scheduleId !== event.data.scheduleId)
       }
+      const reduced = reduce(deps.getView(), event)
+      const baseView = reduced.loading?.command === '/schedule' ? { ...reduced, loading: null } : reduced
       deps.commit(baseView)
       if (event.data.note !== undefined) {
         const tone = event.data.action === 'faulted' ? 'danger' : 'info'
@@ -379,6 +478,8 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
         selectedScheduleId === event.data.scheduleId
       ) {
         selectedScheduleId = undefined
+        activeHistoryRequestId = undefined
+        loadingHistory = false
         deps.popLayer()
       }
       refreshActiveView(deps.getView())
@@ -398,6 +499,8 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
     if (existingHistory !== undefined) {
       runsByScheduleId.set(run.scheduleId, sortRunsNewestFirst(upsertById(existingHistory, run, true)))
     }
+    const reduced = reduce(deps.getView(), event)
+    const baseView = reduced.loading?.command === '/schedule' ? { ...reduced, loading: null } : reduced
     deps.commit(baseView)
     if (event.data.note !== undefined) deps.showToast(event.data.note, 'info')
     refreshActiveView(deps.getView())
@@ -405,6 +508,7 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
 
   return {
     open,
+    refreshIfOpen,
     switchTab,
     toggleInboxFilter,
     toggleArchiveSelected,
@@ -415,12 +519,16 @@ export function createScheduleController(deps: ScheduleControllerDeps) {
     handleEvent,
     refreshActiveView,
     resetForTargetSwitch: (): void => {
+      epoch += 1
       tab = 'inbox'
       inboxFilter = 'unread'
       selectedScheduleId = undefined
       loadingCatalog = false
       loadingInbox = false
       loadingHistory = false
+      activeCatalogRequestId = undefined
+      activeInboxRequestId = undefined
+      activeHistoryRequestId = undefined
       inboxRuns.unread = []
       inboxRuns.archived = []
       runsByScheduleId.clear()

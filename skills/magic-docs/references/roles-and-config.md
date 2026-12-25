@@ -77,7 +77,7 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 
 1. **身份与配置叠加**：新派生的 Worker 采用当时 `<magicBase>/config.json` 中最新的 `agentRoles.<role>` 定义，并在目标工作区（或独立 `worktree`）中正常加载项目 `AGENTS.md`/`.magic/rules` 与实时热加载的 `rules.sources`/`rules.linkSources`（已运行中的 Worker 保持启动时角色定义不变，其引用的 `guidanceFiles` 与技能正文按磁盘动态读取，下一轮即生效）。
 2. **工具裁剪交集**：
-   - 扁平两层架构下，`agent` 与 `background` 永远仅归协调者，`worktree` 对 Worker 仅开放 `action: "list"`。
+   - 扁平两层架构下，`agent`、`background` 与 `schedule` 永远仅归主会话／协调者（其中 `schedule` 在无人值守定时会话内仅只读），`worktree` 对 Worker 仅开放 `action: "list"`。
    - 若指定 `readonly: true`，工具严格收窄为只读文件/检索、网页、`skill`、`plan`、`history_read`、`board` 与 `worktree`（只读 `list`），禁用 `exec`、`write`、`edit` 与外部 `mcp__*` 工具。
    - 若同时配置了 `role.tools`，取角色清单与上述安全边界的交集，并保留 `board`、`plan`、`history_read`。
 3. **模型选择优先级**：

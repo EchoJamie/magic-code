@@ -310,6 +310,7 @@ describe('controllers/overlay-controller modal lifecycle & layer stack', () => {
     })
 
     const overlay = createOverlayController({
+      isConnected: () => true,
       getView: () => view,
       setView,
       commit,

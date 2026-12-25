@@ -10,6 +10,8 @@ import { createElement as h } from 'react'
 import {
   formatScheduleCadence,
   formatScheduleTime,
+  buildScheduleListPicker,
+  buildScheduleRunsPicker,
 } from '../src/boards/records/schedule.ts'
 import { dockHeightOf } from '../src/components/app.ts'
 import { createShell, type QuestionFeed, type ShellKey } from '../src/shell.ts'
@@ -17,6 +19,8 @@ import { reduceChoiceQuestionKey, resolveActiveOverlay } from '../src/store/over
 import { ThemeProvider } from '../src/theme/context.tsx'
 import { resolveTheme } from '../src/theme/tokens.ts'
 import { OverlayHost, overlayHeightOf } from '../src/ui/overlays/OverlayHost.tsx'
+import { effectiveSchedulePicker, SCHEDULE_MAX_DETAIL_LINES } from '../src/ui/overlays/panels/ScheduleOverlay.tsx'
+import { detailWindowOf } from '../src/ui/overlays/panels/helpers.tsx'
 import { createView, type QuestionPrompt, type ShellView } from '../src/view.ts'
 import { plain } from './screen.ts'
 import { collaborationFixture } from './work-graph-fixture.ts'
@@ -57,7 +61,21 @@ function assertCleanPanelFrame(text: string): void {
   expect(text).not.toContain('\u3000')
 }
 
-function makeHarness(options?: { readonly question?: QuestionFeed }) {
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true
+      i += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
+function makeHarness(options?: { readonly question?: QuestionFeed; readonly target?: import('../src/view.ts').TargetPort }) {
   const sent: Command[] = []
   let listener: ((event: KernelEvent) => void) | undefined
   let nextId = 1
@@ -77,6 +95,7 @@ function makeHarness(options?: { readonly question?: QuestionFeed }) {
       magicBase: '/tmp/magic-schedule-tui-test',
       workspaceRoots: ['/Users/dev/magic-code'],
       question: options?.question,
+      target: options?.target,
     },
   )
   const emit = (kind: KernelEvent['kind'], data: Record<string, unknown>, session = ''): void => {
@@ -247,8 +266,10 @@ describe('/schedule dual-view overlay', () => {
 
     typeText('/schedule ')
     shell.key(ENTER)
-    emit('schedule.catalog', { schedules: SCHEDULES, unreadCount: 1 })
-    emit('schedule.runs', { inboxStatus: 'unread', runs: [UNREAD_RUN] })
+    const initCatalogReq = sent.find((cmd) => cmd.type === 'schedule.list') as Extract<Command, { type: 'schedule.list' }>
+    const initInboxReq = sent.find((cmd) => cmd.type === 'schedule.runs') as Extract<Command, { type: 'schedule.runs' }>
+    emit('schedule.catalog', { requestId: initCatalogReq.requestId, schedules: SCHEDULES, unreadCount: 1 })
+    emit('schedule.runs', { requestId: initInboxReq.requestId, inboxStatus: 'unread', runs: [UNREAD_RUN] })
 
     const view = shell.getView()
     for (const columns of [100, 60]) {
@@ -279,7 +300,7 @@ describe('/schedule dual-view overlay', () => {
 
     // Toggle to archived via 'f'
     shell.key({ kind: 'char', char: 'f' })
-    expect(sent.at(-1)).toEqual({ type: 'schedule.runs', inboxStatus: 'archived' })
+    expect(sent.at(-1)).toMatchObject({ type: 'schedule.runs', inboxStatus: 'archived' })
     emit('schedule.runs', { inboxStatus: 'archived', runs: [ARCHIVED_RUN, { ...UNREAD_RUN, inboxStatus: 'archived' }] })
     const archivedFrame = renderOverlay(shell.getView(), 100).text
     expect(archivedFrame).toContain('已归档报告')
@@ -308,8 +329,10 @@ describe('/schedule dual-view overlay', () => {
 
     typeText('/schedule ')
     shell.key(ENTER)
-    emit('schedule.catalog', { schedules: SCHEDULES, unreadCount: 1 })
-    emit('schedule.runs', { inboxStatus: 'unread', runs: [UNREAD_RUN] })
+    const initCatalogReq = sent.find((cmd) => cmd.type === 'schedule.list') as Extract<Command, { type: 'schedule.list' }>
+    const initInboxReq = sent.find((cmd) => cmd.type === 'schedule.runs') as Extract<Command, { type: 'schedule.runs' }>
+    emit('schedule.catalog', { requestId: initCatalogReq.requestId, schedules: SCHEDULES, unreadCount: 1 })
+    emit('schedule.runs', { requestId: initInboxReq.requestId, inboxStatus: 'unread', runs: [UNREAD_RUN] })
 
     shell.key(TAB)
     expect(pickerOf().source).toBe('schedule-list')
@@ -369,11 +392,25 @@ describe('/schedule dual-view overlay', () => {
     emit('schedule.changed', { action: 'deleted', scheduleId: 'sched-4' })
     expect(shell.getView().schedules?.some((one) => one.id === 'sched-4')).toBe(false)
 
+    // Typing text in delete prompt cancels with zero RPC
+    shell.key({ kind: 'char', char: 'd' })
+    typeText('no')
+    const countBeforeTypedCancel = sent.length
+    shell.key(ENTER)
+    expect(sent).toHaveLength(countBeforeTypedCancel)
+    expect(pickerOf().source).toBe('schedule-list')
+    expect(shell.getView().toast?.message).toContain('已取消删除')
+
     // After deletion cursor clamps to index 2 (sched-3); press DOWN to wrap to sched-1
     shell.key(DOWN)
     shell.key(ENTER)
     expect(pickerOf().source).toBe('schedule-runs')
-    expect(sent.at(-1)).toEqual({ type: 'schedule.runs', scheduleId: 'sched-1' })
+    const histReq = sent.at(-1)
+    expect(histReq?.type).toBe('schedule.runs')
+    if (histReq?.type === 'schedule.runs') {
+      expect(histReq.scheduleId).toBe('sched-1')
+      expect(histReq.requestId).toBeDefined()
+    }
 
     emit('schedule.runs', { scheduleId: 'sched-1', runs: [UNREAD_RUN, PROMOTED_RUN] })
     const runsFrame = renderOverlay(shell.getView(), 100).text
@@ -414,6 +451,220 @@ describe('/schedule dual-view overlay', () => {
     expect(shell.getView().toast?.tone).toBe('warn')
     shell.dispose()
   })
+
+  test('ignores stale requestId replies across filter toggles, history drills, and target switches', () => {
+    const targetListeners = {
+      ctx: new Set<(ctx: import('@magic/protocol').WorkContextSnapshot, meta?: { switched?: boolean }) => void>(),
+      status: new Set<(status: import('../src/view.ts').TargetStatusView) => void>(),
+    }
+    const localCtx: import('@magic/protocol').WorkContextSnapshot = {
+      origin: { nodeId: 'local' as never, nodeName: 'local', isRemote: false, dataLocation: '/tmp/local', serviceInstance: 'inst-local' },
+      workspace: ['/Users/dev/magic-code'],
+      projectRules: [],
+    }
+    const remoteCtx: import('@magic/protocol').WorkContextSnapshot = {
+      origin: { nodeId: 'node-b' as never, nodeName: 'node-b', isRemote: true, dataLocation: '/srv/data', serviceInstance: 'inst-b' },
+      workspace: ['/srv/repo'],
+      projectRules: [],
+    }
+    const targetPort: import('../src/view.ts').TargetPort = {
+      currentContext: () => localCtx,
+      currentStatus: () => ({ nodeId: 'local' as never, nodeName: 'local', state: 'online' }),
+      subscribeContext: (fn) => {
+        targetListeners.ctx.add(fn)
+        return () => targetListeners.ctx.delete(fn)
+      },
+      subscribeStatus: (fn) => {
+        targetListeners.status.add(fn)
+        return () => targetListeners.status.delete(fn)
+      },
+      listWorkspaces: async () => ({ ok: true, workspaces: [] }),
+      validateWorkspace: async (path) => ({ ok: true, resolvedPath: path }),
+      switchTarget: async () => ({ ok: true, context: remoteCtx }),
+    }
+    const { shell, sent, emit, typeText } = makeHarness({ target: targetPort })
+
+    typeText('/schedule ')
+    shell.key(ENTER)
+    const firstInboxReq = sent.find((cmd) => cmd.type === 'schedule.runs') as Extract<Command, { type: 'schedule.runs' }>
+    expect(firstInboxReq.requestId).toBeDefined()
+
+    // Toggle to archived before unread reply returns
+    shell.key({ kind: 'char', char: 'f' })
+    const archivedReq = sent.at(-1) as Extract<Command, { type: 'schedule.runs' }>
+    expect(archivedReq.inboxStatus).toBe('archived')
+
+    // Late unread reply must NOT overwrite loading state or clear loading indicator for archived
+    emit('schedule.runs', {
+      requestId: firstInboxReq.requestId,
+      inboxStatus: 'unread',
+      runs: [UNREAD_RUN],
+    })
+    const whileArchivedLoading = renderOverlay(shell.getView(), 100).text
+    expect(whileArchivedLoading).toContain('正在读取…')
+    expect(whileArchivedLoading).not.toContain('暂无已归档报告')
+
+    // Matching archived reply renders cleanly
+    emit('schedule.runs', {
+      requestId: archivedReq.requestId,
+      inboxStatus: 'archived',
+      runs: [ARCHIVED_RUN],
+    })
+    expect(renderOverlay(shell.getView(), 100).text).toContain('依赖源不可达')
+
+    // Test history drill stale requestId: A -> back -> B, late A must not clear B loading
+    emit('schedule.catalog', { schedules: SCHEDULES, unreadCount: 1 })
+    shell.key(TAB)
+    shell.key(ENTER)
+    const histReqA = sent.at(-1) as Extract<Command, { type: 'schedule.runs' }>
+    shell.key(LEFT)
+    shell.key(DOWN)
+    shell.key(ENTER)
+    const histReqB = sent.at(-1) as Extract<Command, { type: 'schedule.runs' }>
+    emit('schedule.runs', {
+      requestId: histReqA.requestId,
+      scheduleId: 'sched-1',
+      runs: [UNREAD_RUN],
+    })
+    expect(renderOverlay(shell.getView(), 100).text).toContain('正在读取…')
+    emit('schedule.runs', {
+      requestId: histReqB.requestId,
+      scheduleId: 'sched-2',
+      runs: [],
+    })
+    const emptyHistoryFrame = renderOverlay(shell.getView(), 100).text
+    expect(emptyHistoryFrame.split('该任务暂无运行记录').length - 1).toBe(1)
+
+    // Switch target -> bumps epoch; old reply from node A must be dropped
+    for (const fn of targetListeners.ctx) fn(remoteCtx, { switched: true })
+    emit('schedule.catalog', { requestId: (sent.find((cmd) => cmd.type === 'schedule.list') as Extract<Command, { type: 'schedule.list' }>).requestId, schedules: SCHEDULES, unreadCount: 9 })
+    expect(shell.getView().schedules).toBeUndefined()
+
+    // Reconnect while /schedule is open triggers refresh
+    typeText('/schedule ')
+    shell.key(ENTER)
+    const countBeforeReconnect = sent.length
+    for (const fn of targetListeners.status) fn({ nodeId: 'node-b' as never, nodeName: 'node-b', state: 'offline', message: 'lost' })
+    for (const fn of targetListeners.status) fn({ nodeId: 'node-b' as never, nodeName: 'node-b', state: 'online' })
+    expect(sent.slice(countBeforeReconnect).some((cmd) => cmd.type === 'schedule.list')).toBe(true)
+    expect(sent.slice(countBeforeReconnect).some((cmd) => cmd.type === 'schedule.runs')).toBe(true)
+
+    shell.dispose()
+  })
+
+  test('narrow schedule-runs keeps TabBar intact and height parity; PgUp/PgDn helper scrolls full detail', () => {
+    const longTitle = '非常非常长的定时任务标题用于验证窄屏下不会把左侧页签挤成竖排'
+    const longSchedule: ScheduleRecord = { ...SCHEDULES[0]!, title: longTitle }
+    const longRunsPicker = buildScheduleRunsPicker({
+      schedule: longSchedule,
+      scheduleId: longSchedule.id,
+      runs: [{
+        ...UNREAD_RUN,
+        summary: Array.from({ length: 24 }, (_, idx) => `第${idx + 1}行长摘要内容详情`).join(' '),
+      }],
+      unreadCount: 1,
+    })
+    const view = { ...createView(), dock: { kind: 'picker' as const, picker: longRunsPicker } }
+    for (const columns of [60, 40]) {
+      const { text, lineCount } = renderOverlay(view, columns, 36)
+      assertCleanPanelFrame(text)
+      expect(text).toContain('收件箱 (1)')
+      expect(text).toContain('定时任务')
+      expect(lineCount).toBe(overlayHeightOf(view, columns, 36, 8)!)
+    }
+
+    // Detail window helper aligns with SCHEDULE_MAX_DETAIL_LINES (8) and reaches the final lines
+    const effective = effectiveSchedulePicker(longRunsPicker)
+    const win0 = detailWindowOf(effective.detail, 0, 40, SCHEDULE_MAX_DETAIL_LINES)
+    expect(win0.total).toBeGreaterThan(SCHEDULE_MAX_DETAIL_LINES)
+    const maxStart = Math.max(0, win0.total - win0.lines.length)
+    const winEnd = detailWindowOf(effective.detail, maxStart, 40, SCHEDULE_MAX_DETAIL_LINES)
+    expect(winEnd.start + winEnd.lines.length).toBe(win0.total)
+  })
+
+  test('restoreLayer refreshes schedule-list after updates received inside schedule-runs or delete prompt', () => {
+    const { shell, emit, typeText } = makeHarness()
+    typeText('/schedule ')
+    shell.key(ENTER)
+    emit('schedule.catalog', { schedules: SCHEDULES, unreadCount: 1 })
+    shell.key(TAB)
+    shell.key(ENTER) // drill into schedule-runs for sched-1
+
+    // Server updates sched-1 to paused and changes unreadCount while user is in schedule-runs
+    emit('schedule.changed', {
+      action: 'paused',
+      scheduleId: 'sched-1',
+      schedule: { ...SCHEDULES[0]!, status: 'paused', nextRunAt: null },
+    })
+    emit('schedule.catalog', {
+      schedules: SCHEDULES.map((one) => (one.id === 'sched-1' ? { ...one, status: 'paused' as const, nextRunAt: null } : one)),
+      unreadCount: 3,
+    })
+
+    // Esc back must show paused + 收件箱 (3), not stale pre-drill snapshot
+    shell.key(ESCAPE)
+    const afterBack = renderOverlay(shell.getView(), 100).text
+    expect(afterBack).toContain('收件箱 (3)')
+    expect(afterBack).toContain('paused')
+
+    shell.dispose()
+  })
+
+  test('sanitizes title/workspace/trigger and never splits UTF-16 surrogate pairs on truncation', () => {
+    const emojiPrompt = `${'a'.repeat(119)}🚀tail`
+    const emojiSummary = `${'b'.repeat(63)}😀end`
+    const dirty: ScheduleRecord = {
+      ...SCHEDULES[0]!,
+      title: '巡检\u001b[31m任务',
+      workspace: '/tmp/repo\u001b[2Jname',
+      prompt: emojiPrompt,
+      trigger: { kind: 'cron', expr: '0 9 * * *\u0007', timezone: 'UTC\u001b[0m' },
+      lastRunSummary: `${'c'.repeat(95)}🔥more`,
+    }
+    const listPicker = buildScheduleListPicker({ schedules: [dirty], unreadCount: 0 })
+    const row = listPicker.rows[0]!
+    expect(row.label).not.toContain('\u001b')
+    expect(row.meta).not.toContain('\u001b')
+    expect(row.meta).not.toContain('\u0007')
+    for (const line of row.detail ?? []) {
+      expect(hasLoneSurrogate(line)).toBe(false)
+      expect(line).not.toContain('\u001b')
+    }
+    const runsPicker = buildScheduleRunsPicker({
+      schedule: dirty,
+      scheduleId: dirty.id,
+      runs: [{ ...UNREAD_RUN, summary: emojiSummary }],
+      unreadCount: 0,
+    })
+    expect(hasLoneSurrogate(runsPicker.rows[0]!.meta)).toBe(false)
+    for (const line of runsPicker.rows[0]!.detail ?? []) {
+      expect(hasLoneSurrogate(line)).toBe(false)
+      expect(line).not.toContain('\u001b')
+    }
+  })
+
+  test('archived session /schedule rejects disconnected and extra args cleanly', () => {
+    const { shell, sent, emit, typeText } = makeHarness()
+    emit('session.state', {
+      active: 'arch-1',
+      sessions: [{ id: 'arch-1', title: 'Archived', archived: true, updatedAt: BASE_TIME }],
+    })
+    // Extra arg toast, no command
+    typeText('/schedule foo')
+    shell.key(ENTER)
+    expect(sent.filter((cmd) => cmd.type.startsWith('schedule.'))).toEqual([])
+    expect(shell.getView().toast?.tone).toBe('warn')
+
+    // Disconnected rejects cleanly
+    shell.key(ESCAPE)
+    shell.disconnected('offline')
+    typeText('/schedule')
+    shell.key(ENTER)
+    expect(sent.filter((cmd) => cmd.type.startsWith('schedule.'))).toEqual([])
+    expect(shell.getView().toast?.tone).toBe('warn')
+
+    shell.dispose()
+  })
 })
 
 describe('QuestionOverlay schedule confirmation card', () => {
@@ -442,18 +693,21 @@ describe('QuestionOverlay schedule confirmation card', () => {
       question: SCHEDULE_QUESTION,
       collaboration: collaborationFixture,
     }
-    for (const columns of [100, 60]) {
+    for (const columns of [100, 60, 40]) {
       const { text, lineCount } = renderOverlay(view, columns, 36)
       assertCleanPanelFrame(text)
-      expect(text).toContain('确认定时任务：创建')
-      expect(text).toContain('写操作确认')
+      expect(text).toContain('确认定时任务：')
+      if (columns >= 68) expect(text).toContain('写操作确认')
+      if (columns >= 60) {
+        expect(text).toContain('确认定时任务：创建')
+        expect(text).toContain('/Users/dev/magic-code')
+        expect(text).toContain('Cron 0 9 * * 1-5')
+        expect(text).toContain('2026-12-26 09:00')
+        expect(text).toContain('检查 CI 状态')
+        expect(text).toContain('取消 / 调整')
+      }
       expect(text).toContain('晨间巡检')
-      expect(text).toContain('/Users/dev/magic-code')
-      expect(text).toContain('Cron 0 9 * * 1-5')
-      expect(text).toContain('2026-12-26 09:00')
-      expect(text).toContain('检查 CI 状态')
       expect(text).toContain('确认执行')
-      expect(text).toContain('取消 / 调整')
       expect(lineCount).toBe(overlayHeightOf(view, columns, 36, 8)!)
       expect(dockHeightOf(view, columns, 36)).toBeGreaterThanOrEqual(lineCount)
     }

@@ -52,7 +52,7 @@ export function overlayHeightOf(
     case 'secret-auth':
       return secretAuthHeight()
     case 'question-confirm':
-      return questionOverlayHeight(active.question, view, rows)
+      return questionOverlayHeight(active.question, view, rows, columns)
     case 'prompt':
       return promptOverlayHeight(active.prompt, columns, maxDraftLines)
     case 'model-choice':

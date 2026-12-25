@@ -127,7 +127,7 @@ export type SlashHost = {
   readonly setMcpServer: (server: string) => void
   readonly setTurn: (turn: { readonly kind: PageTurn; readonly label: string | null } | null) => void
   readonly setCollaborationQuery: (query: { readonly member?: AgentId } | null) => void
-  readonly openSchedule: (from: ShellView) => ShellView
+  readonly openSchedule: (from: ShellView) => { readonly view: ShellView; readonly commands: readonly Command[] }
   readonly models: ReturnType<typeof createModelSettings>
   readonly noteResult: (from: ShellView, text: string) => ShellView
 }
@@ -250,11 +250,8 @@ export function createSlashRouter(host: SlashHost): (
 
     if (word === '/schedule') {
       if (arg !== '') return only({ ...cleared, toast: { message: '认得的用法：/schedule（不带参数）', tone: 'warn' as const } })
-      return only(
-        host.openSchedule(cleared),
-        { type: 'schedule.list' },
-        { type: 'schedule.runs', inboxStatus: 'unread' },
-      )
+      const opened = host.openSchedule(cleared)
+      return only(opened.view, ...opened.commands)
     }
 
     if (word === '/resume') {

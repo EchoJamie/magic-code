@@ -32,6 +32,7 @@ export function questionOverlayHeight(
   question: ChoiceQuestion,
   view: ShellView,
   rows: number,
+  columns = 80,
 ): number {
   const compact = rows <= 14
   const scheduleConfirm = isScheduleConfirmQuestion(question)
@@ -43,9 +44,10 @@ export function questionOverlayHeight(
         return 1 + stages.length + tasks.length + 1
       })()
     : Math.min(question.summary.length, maxSummaryLines) + (question.summary.length > maxSummaryLines ? 1 : 0)
-  const sections = 1 + (bodyRows > 0 ? 1 : 0) + 1 + (question.note ? 1 : 0) + 1
+  const noteRows = question.note && (!scheduleConfirm || columns >= 44) ? 1 : 0
+  const sections = 1 + (bodyRows > 0 ? 1 : 0) + 1 + noteRows + 1
   const gaps = compact ? 0 : Math.max(0, sections - 1)
-  return 1 + bodyRows + 2 + (question.note ? 1 : 0) + 1 + gaps
+  return 1 + bodyRows + 2 + noteRows + 1 + gaps
 }
 
 export function QuestionOverlay({ question, view, columns, rows }: QuestionOverlayProps) {
@@ -58,35 +60,54 @@ export function QuestionOverlay({ question, view, columns, rows }: QuestionOverl
   const meta = tasks.length > 0
     ? `${tasks.length} tasks  ${stages.length} stages`
     : scheduleConfirm
-      ? '写操作确认 · 取消无副作用'
+      ? columns >= 68
+        ? '写操作确认 · 取消无副作用'
+        : columns >= 52
+          ? '写确认'
+          : undefined
       : undefined
+  const headerReserve = meta === undefined ? 6 : Math.max(12, meta.length * 2 + 8)
+  const title = scheduleConfirm ? clip(question.title, Math.max(8, columns - headerReserve)) : question.title
+
+  const width = Math.max(10, columns - 2)
+  const feedbackPrefix = `${question.feedbackLabel}:`
+  const approveLabel = scheduleConfirm ? clip(question.approveLabel, Math.max(8, width - 6)) : question.approveLabel
+  const placeholderBudget = Math.max(0, width - 8 - [...feedbackPrefix].length * 2)
+  const feedbackPlaceholder = scheduleConfirm && columns < 56
+    ? placeholderBudget >= 6 ? clip('(取消/调整)', placeholderBudget) : '_'
+    : '(type changes directly)'
+  const feedbackValue = scheduleConfirm
+    ? clip(question.feedback, Math.max(1, width - 8 - Math.min(20, [...feedbackPrefix].length)))
+    : question.feedback
 
   const options: readonly ConfirmOption[] = [
     {
       id: 'approve',
-      label: question.approveLabel,
+      label: approveLabel,
     },
     {
       id: 'feedback',
-      label: `${question.feedbackLabel}:`,
+      label: feedbackPrefix,
       acceptInput: true,
-      inputValue: question.feedback,
-      inputPlaceholder: '(type changes directly)',
+      inputValue: feedbackValue,
+      inputPlaceholder: feedbackPlaceholder,
     },
   ]
 
-  const width = Math.max(10, columns - 2)
+  const note = question.note && (!scheduleConfirm || columns >= 44)
+    ? (scheduleConfirm ? clip(question.note, Math.max(8, width - 2)) : question.note)
+    : undefined
 
   return (
     <ConfirmCard
       divider={false}
       compact={compact}
-      title={question.title}
+      title={title}
       meta={meta}
       width={columns}
       options={options}
       selectedIndex={question.selected}
-      note={question.note}
+      note={note}
       hints={HINTS}
     >
       {tasks.length > 0 ? (

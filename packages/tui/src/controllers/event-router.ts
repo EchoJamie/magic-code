@@ -202,7 +202,7 @@ export function createEventRouter(deps: EventRouterDeps) {
       event.kind === 'schedule.changed' ||
       event.kind === 'schedule.inbox.changed'
     ) {
-      deps.scheduleCtl.handleEvent(event, reduce(deps.getView(), event))
+      deps.scheduleCtl.handleEvent(event)
       return
     }
     if (event.kind === 'collaboration.view') {

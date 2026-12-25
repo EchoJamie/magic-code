@@ -557,6 +557,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   })
 
   const overlay = createOverlayController({
+    isConnected: () => connected,
     getView: () => view,
     setView: (next) => {
       view = next
@@ -661,6 +662,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     resetPathsSkillsForTargetSwitch: () => pathsSkills.resetForTargetSwitch(),
     clearWorkPanelPositions: () => workPanel.clearPositions(),
     resetScheduleForTargetSwitch: () => scheduleCtl.resetForTargetSwitch(),
+    refreshScheduleIfOpen: () => scheduleCtl.refreshIfOpen(),
     getModels: () => models,
     getMemory: () => memory,
   })

@@ -487,7 +487,10 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
         const picker = view.dock.picker
         const maxHalf = Math.max(4, Math.floor((Math.max(8, rows) - 1) / 2))
         const detailMax = Math.max(2, Math.min(8, maxHalf - 4))
-        const win = detailWindowOf(picker.detail, picker.detailTop, columns, detailMax)
+        const activeDetail = picker.detail !== undefined && picker.detail.length > 0
+          ? picker.detail
+          : picker.rows[picker.selected]?.detail
+        const win = detailWindowOf(activeDetail, picker.detailTop, columns, detailMax)
         const step = Math.max(1, win.lines.length)
         const maxStart = Math.max(0, win.total - win.lines.length)
         feed({

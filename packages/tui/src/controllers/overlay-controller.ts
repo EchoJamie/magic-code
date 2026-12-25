@@ -53,6 +53,7 @@ export type Layer = {
 }
 
 export type OverlayControllerDeps = {
+  readonly isConnected: () => boolean
   readonly getView: () => ShellView
   readonly setView: (next: ShellView) => void
   readonly commit: (next: ShellView) => void
@@ -139,6 +140,9 @@ export function createOverlayController(deps: OverlayControllerDeps) {
         background: () => deps.getWorkPanel().openBackground(restoredPicker.rows[restoredPicker.selected]?.value),
         collaboration: () => deps.getWorkPanel().openCollaboration(restoredPicker.rows[restoredPicker.selected]?.value),
         session: () => deps.getDirectory().refresh(),
+        'schedule-inbox': () => deps.getScheduleCtl().refreshActiveView(),
+        'schedule-list': () => deps.getScheduleCtl().refreshActiveView(),
+        'schedule-runs': () => deps.getScheduleCtl().refreshActiveView(),
         'session-actions': () => {
           const target = deps.getSessionActions().getSessionTarget()
           if (target !== undefined) deps.getSessionActions().showSessionActions(target, false)
@@ -374,11 +378,20 @@ export function createOverlayController(deps: OverlayControllerDeps) {
             deps.getMemory().open()
             return null
           }
-          if (trimmed === '/schedule') {
+          if (trimmed === '/schedule' || trimmed.startsWith('/schedule ')) {
+            if (!deps.isConnected()) {
+              deps.showToast('Engine 未连接；按 Ctrl+R 重连', 'warn')
+              return null
+            }
+            if (trimmed !== '/schedule') {
+              deps.showToast('认得的用法：/schedule（不带参数）', 'warn')
+              return null
+            }
             prompt.clear()
-            deps.commit(deps.getScheduleCtl().open(deps.getView()))
-            deps.send({ type: 'schedule.list' })
-            return { type: 'schedule.runs', inboxStatus: 'unread' }
+            const opened = deps.getScheduleCtl().open(deps.getView())
+            deps.commit(opened.view)
+            for (const cmd of opened.commands) deps.send(cmd)
+            return null
           }
           if (trimmed === '/resume') {
             deps.getModels().cancelOpen()

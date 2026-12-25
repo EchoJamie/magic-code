@@ -27,6 +27,12 @@ export function formatScheduleTime(at: number | null): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
 }
 
+function truncateCodePoints(text: string, maxLen: number): string {
+  const points = [...text]
+  if (points.length <= maxLen) return text
+  return `${points.slice(0, Math.max(0, maxLen - 1)).join('')}…`
+}
+
 /** 将触发规则格式化为可读频率描述。 */
 export function formatScheduleCadence(trigger: ScheduleTrigger): string {
   if (trigger.kind === 'once') {
@@ -40,20 +46,19 @@ export function formatScheduleCadence(trigger: ScheduleTrigger): string {
     if (ms % 1_000 === 0) return `每 ${ms / 1_000} 秒`
     return `每 ${ms}ms`
   }
-  return `Cron ${trigger.expr} (${trigger.timezone})`
+  return `Cron ${sanitizeForDisplay(trigger.expr)} (${sanitizeForDisplay(trigger.timezone)})`
 }
 
 export function workspaceBaseName(workspace: string): string {
   const trimmed = workspace.replace(/\/+$/u, '')
   const base = trimmed.split('/').filter(Boolean).at(-1)
-  return base ?? workspace
+  return sanitizeForDisplay(base ?? workspace)
 }
 
 function previewText(text: string | null | undefined, maxLen = SUMMARY_PREVIEW_MAX): string {
   if (!text) return ''
   const oneLine = sanitizeForDisplay(text).replace(/\s+/gu, ' ').trim()
-  if (oneLine.length <= maxLen) return oneLine
-  return `${oneLine.slice(0, maxLen - 1)}…`
+  return truncateCodePoints(oneLine, maxLen)
 }
 
 export function scheduleStatusMeta(status: ScheduleStatus): {
@@ -118,15 +123,16 @@ function runRowOf(
     ...(inboxTag ? [inboxTag] : []),
     ...(shortSummary ? [shortSummary] : []),
   ]
+  const safeTitle = sanitizeForDisplay(title)
   const detailLines = [
-    `${title} · ${outcome.label}${inboxTag ? ` · ${inboxTag}` : ''}`,
+    `${safeTitle} · ${outcome.label}${inboxTag ? ` · ${inboxTag}` : ''}`,
     `触发：${formatScheduleTime(run.scheduledFor)} · 开始：${formatScheduleTime(run.startedAt)}${run.endedAt !== null ? ` · 结束：${formatScheduleTime(run.endedAt)}` : ''}`,
     ...(run.summary ? [`摘要：${sanitizeForDisplay(run.summary)}`] : []),
     ...(run.error ? [`错误：${sanitizeForDisplay(run.error)}`] : []),
   ]
   return {
     value: run.id,
-    label: sanitizeForDisplay(title),
+    label: safeTitle,
     meta: metaParts.join(' · '),
     current: false,
     mark: outcome.mark,
@@ -156,12 +162,12 @@ export function buildScheduleInboxPicker(input: {
 }): Picker {
   const rows = input.runs.map((run) => runRowOf(run, scheduleTitleOf(input.schedules, run.scheduleId)))
   const filterLabel = input.filter === 'unread' ? '未读报告' : '已归档报告'
-  const note = input.loading
+  const note = input.loading && rows.length === 0
     ? '正在读取…'
     : rows.length === 0
       ? input.filter === 'unread'
-        ? '收件箱为空——定时任务完成后报告会落在这里，按 f 切到已归档'
-        : '没有已归档报告——按 f 返回未读'
+        ? '定时任务完成后报告会落在这里，按 f 切到已归档'
+        : '按 f 返回未读报告'
       : 'Enter 只读打开会话（发送首条回复后自动晋升为普通会话）'
   return {
     source: 'schedule-inbox',
@@ -207,10 +213,10 @@ export function buildScheduleListPicker(input: {
       detail,
     }
   })
-  const note = input.loading
+  const note = input.loading && rows.length === 0
     ? '正在读取…'
     : rows.length === 0
-      ? '暂无定时任务——在主会话中委托创建，确认卡批准后生效'
+      ? '在主会话中委托创建，确认卡批准后生效'
       : undefined
   return {
     source: 'schedule-list',
@@ -233,13 +239,11 @@ export function buildScheduleRunsPicker(input: {
 }): Picker {
   const title = input.schedule?.title ?? input.scheduleId
   const rows = input.runs.map((run) => runRowOf(run, formatScheduleTime(run.scheduledFor), true))
-  const note = input.loading
+  const note = input.loading && rows.length === 0
     ? '正在读取…'
-    : rows.length === 0
-      ? '该任务暂无运行记录'
-      : input.schedule !== undefined
-        ? `${formatScheduleCadence(input.schedule.trigger)} · ${scheduleStatusMeta(input.schedule.status).label}`
-        : undefined
+    : input.schedule !== undefined
+      ? `${formatScheduleCadence(input.schedule.trigger)} · ${scheduleStatusMeta(input.schedule.status).label}`
+      : undefined
   return {
     source: 'schedule-runs',
     title: `${sanitizeForDisplay(title)} · 历史`,
