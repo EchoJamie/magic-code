@@ -34,11 +34,11 @@ export function backgroundDetail(command: BackgroundCommand, view: BackgroundVie
       : `结果：${finish.stopped ? '已停止' : finish.ok ? '正常结束' : '异常退出'} · exit ${finish.exit ?? '未知'}`
     : undefined
   return { source: 'background-detail', title: `${label} ${command.id} · ${state}`, tabs: workTabs('background'), selected: 0,
-    rows: [collaborationRow('copy', command.kind === 'tool' ? '复制完整结果路径' : '复制完整输出路径'),
+    rows: [collaborationRow('copy', isTool ? '复制完整结果路径' : '复制完整输出路径'),
       ...(current && !view?.unknown && current.state !== 'stopping' ? [collaborationRow('stop', `${current.state === 'unconfirmed' ? '重试停止' : '停止'} ${command.id}`, command.command, 'danger')] : []),
       collaborationRow('back', '返回后台命令列表')],
     detail: [command.command, `归属：${command.member ?? '主 Agent'}${command.agent ? ` · ${command.agent}` : ''}`,
-      `会话：${command.session}`, `执行编号：${command.execution}`, `后台 id：${command.id}`, `${command.kind === 'tool' ? '结果' : '输出'}：${command.outputPath}`,
+      `会话：${command.session}`, `执行编号：${command.execution}`, `后台 id：${command.id}`, `${isTool ? '结果' : '输出'}：${command.outputPath}`,
       ...(current?.reason ? [current.reason] : []), ...(finishLine ? [finishLine, ...(finish?.reason ? [finish.reason] : [])] : [])].map(sanitizeForDisplay),
     hint: '↑↓ 选择 · Enter 执行 · PgUp/PgDn 阅读详情 · Esc 返回' }
 }

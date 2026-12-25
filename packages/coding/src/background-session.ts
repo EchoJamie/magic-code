@@ -98,6 +98,9 @@ export function createBackgroundSession(input: {
      * 结束时那一声照旧投给模型。
      */
     async adopt(request: AdoptRequest, opts?: { onFinish?: (finish: BackgroundFinish) => void }): Promise<AdoptedRun> {
+      if (input.stopped()) {
+        return { ok: false, reason: '执行范围已停止，不能托管新的后台命令' }
+      }
       const release = input.begin()
       let ready = false
       let early: BackgroundFinish | undefined

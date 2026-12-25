@@ -247,4 +247,99 @@ describe('dispatch.ts async tool detach state machine', () => {
     expect(cancelled).toBe(false)
     expect(trigger.listenerCount()).toBe(0)
   })
+
+  test('Ctrl+C during in-flight adoptToolTask that succeeds does not abort the adopted background task', async () => {
+    const trigger = makeTrigger(true)
+    let taskAborted = false
+    let resolveAdopt!: (res: { readonly ok: true; readonly id: string; readonly outputPath: string }) => void
+    const adoptEntered = Promise.withResolvers<void>()
+    const adoptDeferred = new Promise<{ readonly ok: true; readonly id: string; readonly outputPath: string }>((resolve) => {
+      resolveAdopt = resolve
+    })
+    const tool = defineTool({
+      spec: { name: 'slow_async', summary: 'slow', parameters: { type: 'object' }, danger: { level: 'light' } },
+      backgroundable: { detachOnInsert: true },
+      prepare: (args) => args,
+      run: async (_args, ctx) => {
+        ctx.signal?.addEventListener('abort', () => { taskAborted = true }, { once: true })
+        return new Promise(() => {})
+      },
+    })
+    const runtime = createToolRuntime({
+      sink: makeFauxSink(),
+      stamper: makeTestStamper(),
+      blobs: makeFauxRecords().blobs,
+      tools: [tool],
+      insertWake: trigger.trigger,
+      asyncToolBackground: {
+        async adoptToolTask() {
+          adoptEntered.resolve()
+          return adoptDeferred
+        },
+      },
+      yieldGraceMs: 0,
+    })
+
+    const turnCtrl = new AbortController()
+    const invokePromise = runtime.invoke({ id: 'race-ok', name: 'slow_async', args: {} }, { signal: turnCtrl.signal })
+    await adoptEntered.promise
+    turnCtrl.abort()
+    resolveAdopt({ ok: true, id: 'bg-race', outputPath: '/tmp/bg-race.log' })
+
+    const res = await invokePromise
+    expect(res.ok).toBe(true)
+    expect(taskAborted).toBe(false)
+    expect(res.output.trimEnd().split('\n').at(-1)).toBe('[已转后台 bg-race · slow_async]')
+  })
+
+  test('Ctrl+C during in-flight adoptToolTask that fails delivers deferred abort to foreground task', async () => {
+    const trigger = makeTrigger(true)
+    let taskAborted = false
+    let resolveTask!: () => void
+    const taskDone = new Promise<void>((resolve) => { resolveTask = resolve })
+    let resolveAdopt!: (res: { readonly ok: false; readonly reason: string }) => void
+    const adoptEntered = Promise.withResolvers<void>()
+    const adoptDeferred = new Promise<{ readonly ok: false; readonly reason: string }>((resolve) => {
+      resolveAdopt = resolve
+    })
+    const tool = defineTool({
+      spec: { name: 'slow_async', summary: 'slow', parameters: { type: 'object' }, danger: { level: 'light' } },
+      backgroundable: { detachOnInsert: true },
+      prepare: (args) => args,
+      run: async (_args, ctx) => {
+        ctx.signal?.addEventListener('abort', () => {
+          taskAborted = true
+          resolveTask()
+        }, { once: true })
+        await taskDone
+        return { ok: false, output: 'aborted-foreground' }
+      },
+    })
+    const runtime = createToolRuntime({
+      sink: makeFauxSink(),
+      stamper: makeTestStamper(),
+      blobs: makeFauxRecords().blobs,
+      tools: [tool],
+      insertWake: trigger.trigger,
+      asyncToolBackground: {
+        async adoptToolTask() {
+          adoptEntered.resolve()
+          return adoptDeferred
+        },
+      },
+      yieldGraceMs: 0,
+    })
+
+    const turnCtrl = new AbortController()
+    const invokePromise = runtime.invoke({ id: 'race-fail', name: 'slow_async', args: {} }, { signal: turnCtrl.signal })
+    await adoptEntered.promise
+    turnCtrl.abort()
+    expect(taskAborted).toBe(false)
+    resolveAdopt({ ok: false, reason: 'disk-full' })
+
+    const res = await invokePromise
+    expect(taskAborted).toBe(true)
+    expect(res.ok).toBe(false)
+    expect(res.output).toBe('aborted-foreground')
+  })
 })

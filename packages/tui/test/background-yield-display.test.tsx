@@ -164,5 +164,42 @@ describe('TUI background tool wording and trailing [已转后台 ...] summary pr
     const joined = (detail.detail ?? []).join('\n')
     expect(joined).toContain('结果：已完成 · 工具 web_fetch')
     expect(joined).not.toContain('exit 未知')
+    expect(detail.rows[0]?.label).toBe('复制完整结果路径')
+    expect(joined).toContain('结果：/tmp/bg-2.log')
+  })
+
+  test('backgroundDetail uses isTool for copy button and path prefix when only finish.kind is tool', () => {
+    const detail = backgroundDetail(
+      {
+        id: 'bg-9',
+        execution: 'e1',
+        session: 's1',
+        command: 'https://example.com/only-finish',
+        outputPath: '/tmp/bg-9.log',
+      },
+      {
+        commands: [],
+        waiting: [],
+        result: {
+          target: { execution: 'e1', session: 's1', id: 'bg-9' },
+          outcome: {
+            ok: true,
+            note: '已完成',
+            finish: {
+              kind: 'tool',
+              tool: 'mcp__docs__find',
+              id: 'bg-9',
+              command: 'https://example.com/only-finish',
+              outputPath: '/tmp/bg-9.log',
+              ok: true,
+              exit: null,
+            },
+          },
+        },
+      },
+    )
+    expect(detail.title).toContain('后台工具 bg-9')
+    expect(detail.rows[0]?.label).toBe('复制完整结果路径')
+    expect((detail.detail ?? []).join('\n')).toContain('结果：/tmp/bg-9.log')
   })
 })

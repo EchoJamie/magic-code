@@ -28,6 +28,10 @@ export type QueueBundle = {
   readonly inserts: SupplementItem[]
   /** 空闲即排空（压缩挂起时不启动——判定归 service）。 */
   readonly startDrainIfIdle: () => void
+  /** 新插入式消息入队前复核（用于零探测撤回后复位 yieldedInPass）。 */
+  readonly onBeforeInsertQueued?: () => void
+  /** 插入式消息撤回后复核（及时复位 yieldedInPass）。 */
+  readonly onInsertWithdrawn?: () => void
   /** 新插入式消息进入 inserts 队列（非 notice）时通知让出监听器。 */
   readonly onInsertQueued?: () => void
 }
@@ -54,6 +58,9 @@ function enqueueLiveInput(
       if (pendingIndex !== -1) {
         const [moved] = bundle.pending.splice(pendingIndex, 1)
         if (moved?.input !== undefined) {
+          if (input.notice !== true) {
+            try { bundle.onBeforeInsertQueued?.() } catch { /* 回调异常不影响入队 */ }
+          }
           bundle.inserts.push({ input, shared: false, done: moved.done ?? (() => {}) })
           promoted = true
         }
@@ -81,6 +88,9 @@ function enqueueLiveInput(
   if (bundle.state.running && shared === true) {
     bundle.supplements.push({ input, shared, done })
   } else if (bundle.state.running && input.insert === true) {
+    if (input.notice !== true) {
+      try { bundle.onBeforeInsertQueued?.() } catch { /* 回调异常不影响入队 */ }
+    }
     bundle.inserts.push({ input, shared, done })
     if (input.notice !== true) {
       try {
@@ -145,6 +155,7 @@ export function manageInput(bundle: QueueBundle, command: InputManage): void {
   if (command.action === 'edit') note = inputs.edit(command.ref, command.revision, command.input) ? '已保存未消费输入' : '输入已消费或已改变，未修改'
   if (command.action === 'withdraw' && inputs.withdraw(command.ref, command.revision)) {
     withdrawnRefs = [command.ref]
+    try { bundle.onInsertWithdrawn?.() } catch { /* 回调异常不影响撤回 */ }
   }
   if (command.action === 'retry') {
     const row = inputs.get(command.ref)

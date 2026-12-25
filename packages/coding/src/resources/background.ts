@@ -446,6 +446,9 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
      * 追加——两条流仍按到达顺序落进同一个文件（与 `start` 那一支同一个理由）。
      */
     async adopt(request: AdoptRequest): Promise<AdoptedRun> {
+      if (registryClosed || options.signal?.aborted === true) {
+        return { ok: false, reason: '执行范围已停止，不能托管新的后台命令' }
+      }
       const dirOk = ensureDir()
       if (!dirOk.ok) return dirOk
       const id = `bg-${(seq += 1)}`

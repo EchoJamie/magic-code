@@ -188,6 +188,14 @@ describe('BackgroundRegistry unified ToolRun support (Layer 1)', () => {
         cancel: () => {},
       })
       expect(afterClose.ok).toBe(false)
+      const adoptAfterClose = await runs.adopt({
+        command: 'echo after-close',
+        cwd: dir,
+        proc: { pid: 1, exited: new Promise(() => {}) },
+        startedAt: 1,
+        prefix: '',
+      })
+      expect(adoptAfterClose.ok).toBe(false)
       expect(runs.running()).toHaveLength(0)
       expect(existsSync(bgDir)).toBe(false)
 
@@ -203,6 +211,14 @@ describe('BackgroundRegistry unified ToolRun support (Layer 1)', () => {
         cancel: () => {},
       })
       expect(onAborted.ok).toBe(false)
+      const adoptOnAborted = await abortedRuns.adopt({
+        command: 'echo aborted',
+        cwd: dir,
+        proc: { pid: 1, exited: new Promise(() => {}) },
+        startedAt: 1,
+        prefix: '',
+      })
+      expect(adoptOnAborted.ok).toBe(false)
       expect(existsSync(bgAborted)).toBe(false)
 
       // File occupying backgroundDir makes ensureDir() fail on adopt() without creating logs or registering runs.
@@ -245,6 +261,14 @@ describe('BackgroundRegistry unified ToolRun support (Layer 1)', () => {
         cancel: () => {},
       })
       expect(res.ok).toBe(false)
+      const cmdRes = await bgSession.port.adopt({
+        command: 'echo blocked',
+        cwd: dir,
+        proc: { pid: 1, exited: new Promise(() => {}) },
+        startedAt: 1,
+        prefix: '',
+      })
+      expect(cmdRes.ok).toBe(false)
       expect(began).toBe(0)
       expect(runs.running()).toHaveLength(0)
     }))

@@ -67,11 +67,10 @@ test('insertWake intersects active inserts with pending SQLite rows and ignores 
   service.insertWake.notifyYielded?.()
   expect(service.insertWake.graceMs?.()).toBe(POST_YIELD_GRACE_MS)
 
-  // Alt+↑ withdraw flips pending() immediately to false and resets graceMs.
+  // Alt+↑ withdraw flips pending() immediately to false and resets yieldedInPass without calling graceMs().
   const row = stage.records.inputs.get('ins-1')!
   expect(stage.records.inputs.withdraw('ins-1', row.revision)).toBe(true)
   expect(service.insertWake.pending()).toBe(false)
-  expect(service.insertWake.graceMs?.()).toBe(DEFAULT_YIELD_GRACE_MS)
 
   // Re-submitting a fresh insert starts from DEFAULT_YIELD_GRACE_MS again.
   service.submit({ text: 'live-insert-2', ref: 'ins-2', insert: true })
@@ -353,5 +352,49 @@ test('manageInput consume un-holding an already-queued insert promotes from pend
     expect(texts.filter((t) => t === 'now-insert')).toHaveLength(1)
   } finally {
     unsub()
+  }
+})
+
+test('zero-probe SQLite withdraw resets graceMs before next insert, and row edited to notice:true stops triggering pending()', async () => {
+  let releaseTool!: () => void
+  const toolLatch = new Promise<void>((resolve) => { releaseTool = resolve })
+  const stage = makeStage({
+    turns: [
+      { toolCalls: [{ name: 'exec', args: { command: 'wait' } }] },
+      { text: 'done' },
+    ],
+    handlers: {
+      exec: async () => {
+        await toolLatch
+        return { ok: true, output: 'done' }
+      },
+    },
+  })
+  const { service } = openSession(stage)
+  try {
+    service.submit({ text: 'start', ref: 'start' })
+    await waitFor(() => stage.tools.calls.length === 1 ? true : undefined, 'tool started')
+
+    service.submit({ text: 'first-ins', ref: 'z-1', insert: true })
+    service.insertWake.notifyYielded?.()
+    expect(service.insertWake.graceMs?.()).toBe(POST_YIELD_GRACE_MS)
+
+    // Withdraw directly in SQLite WITHOUT probing pending() or graceMs().
+    const r1 = stage.records.inputs.get('z-1')!
+    expect(stage.records.inputs.withdraw('z-1', r1.revision)).toBe(true)
+
+    // Submitting a brand-new insert resets yieldedInPass via onBeforeInsertQueued.
+    service.submit({ text: 'second-ins', ref: 'z-2', insert: true })
+    expect(service.insertWake.graceMs?.()).toBe(DEFAULT_YIELD_GRACE_MS)
+
+    // Editing a pending insert row to notice: true must make pending() return false.
+    const r2 = stage.records.inputs.get('z-2')!
+    expect(stage.records.inputs.edit('z-2', r2.revision, { text: 'bg-notice', insert: true, notice: true })).toBe(true)
+    expect(service.insertWake.pending()).toBe(false)
+
+    releaseTool()
+    await waitUntilIdle(stage.sink)
+  } finally {
+    releaseTool()
   }
 })

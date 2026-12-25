@@ -407,13 +407,16 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
   let yieldedInPass = false
   const hasPendingInsert = (): boolean => {
     try {
-      return state.running && inserts.some((item) => {
+      const active = state.running && inserts.some((item) => {
         if (item.input.notice === true) return false
         if (item.input.ref === undefined) return item.input.insert === true
         const row = deps.records.inputs.get(item.input.ref)
-        return row?.state === 'pending' && row.reason === undefined && row.input.insert === true
+        return row?.state === 'pending' && row.reason === undefined && row.input.insert === true && row.input.notice !== true
       })
+      if (!active) yieldedInPass = false
+      return active
     } catch {
+      yieldedInPass = false
       return false
     }
   }
@@ -450,6 +453,8 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
   const bundle = {
     deps, sink, stamper, state, pending, supplements, inserts,
     startDrainIfIdle: () => { if (!state.running && compactPending === undefined) startDrain() },
+    onBeforeInsertQueued: () => { void hasPendingInsert() },
+    onInsertWithdrawn: () => { void hasPendingInsert() },
     onInsertQueued: notifyInsertListeners,
   }
 

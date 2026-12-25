@@ -191,8 +191,9 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
         const startedAt = now()
         const taskController = new AbortController()
         let detached = false
+        let adopting = false
         const onTurnAbort = (): void => {
-          if (!detached) taskController.abort()
+          if (!detached && !adopting) taskController.abort()
         }
         opts.signal?.addEventListener('abort', onTurnAbort, { once: true })
         const guardedOnOutput = (delta: OutputDelta): void => {
@@ -252,6 +253,7 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
               }
             }
             let adopted: { readonly ok: true; readonly id: string; readonly outputPath: string } | { readonly ok: false; readonly reason: string }
+            adopting = true
             try {
               adopted = await options.asyncToolBackground!.adoptToolTask({
                 tool: definition.spec.name,
@@ -264,10 +266,13 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
               adopted = { ok: false, reason: reasonOf(error) }
             }
             if (!adopted.ok) {
+              adopting = false
+              if (isTurnAborted()) taskController.abort()
               yieldAttempted = true
               continue
             }
             detached = true
+            adopting = false
             opts.signal?.removeEventListener('abort', onTurnAbort)
             safeNotifyYielded(options.insertWake!)
             // 绝不写入 ToolRunResult.background，避免 assertEntryShape 拒绝非 BackgroundWait/BackgroundFinish 载荷。
@@ -278,6 +283,7 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
             break
           }
         } finally {
+          adopting = false
           yieldWaiter?.dispose()
           opts.signal?.removeEventListener('abort', onTurnAbort)
         }

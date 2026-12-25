@@ -1,26 +1,31 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  DEFAULT_YIELD_GRACE_MS,
   createAgentHooks,
   createConversationSession,
+  createModelGateway,
   createToolRuntime,
   defineMcpTools,
   type McpConnection,
   type ModelGateway,
+  type WaitYieldTrigger,
 } from '@magic/agent-core'
 import {
   createBackgroundRuns,
   createBackgroundSession,
+  createCodingExtension,
   createWorkspaceService,
   runCommand,
 } from '@magic/coding'
 import { createRecordsStore } from '@magic/engine'
 import { createFauxGateway, makeFauxRecords, makeFauxSink, makeTestStamper } from '@magic/faux'
-import type { BackgroundChange, McpCallOutcome, SessionId } from '@magic/protocol'
+import type { BackgroundChange, BackgroundView, KernelEvent, McpCallOutcome, SessionId } from '@magic/protocol'
 
 const BUN = JSON.stringify(process.execPath)
+const shQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
 
 describe('MAGIC-29 system integration (Layer 2)', () => {
   test('long-running foreground exec (>8 KiB streaming output) yields cleanly to insert message without killing command', async () => {
@@ -259,4 +264,269 @@ describe('MAGIC-29 system integration (Layer 2)', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test('real createModelGateway 429 backoff wakes on live insert and includes insert in resent HTTP body', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'magic-sys-gw429-'))
+    const store = createRecordsStore({ dataDir: dir, workspace: [dir] })
+    try {
+      const session = 's-gw-429' as SessionId
+      const records = store.serviceFor(session)
+      const sink = makeFauxSink()
+      const stamper = makeTestStamper({ session })
+      const capturedBodies: string[] = []
+      let svcRef!: ReturnType<typeof createConversationSession>
+      let fetchCount = 0
+
+      const gateway = createModelGateway({
+        providerId: 'local',
+        model: 'exact',
+        config: { baseURL: 'http://127.0.0.1:4321/v1/', protocol: 'chat-completions', auth: 'none' },
+        stamper,
+        retry: { maxAttempts: 3, baseDelayMs: 500, maxDelayMs: 1_000 },
+        sleep: async (_ms, signal) => {
+          svcRef.submit({ text: 'insert-during-429', ref: 'ins-sys-429', insert: true })
+          await new Promise<void>((_resolve, reject) => {
+            if (signal?.aborted) {
+              const err = new Error('aborted')
+              err.name = 'AbortError'
+              reject(err)
+              return
+            }
+            signal?.addEventListener('abort', () => {
+              const err = new Error('aborted')
+              err.name = 'AbortError'
+              reject(err)
+            }, { once: true })
+          })
+        },
+        fetch: async (_url, init) => {
+          fetchCount += 1
+          capturedBodies.push(String(init?.body ?? ''))
+          if (fetchCount === 1) {
+            return new Response(
+              JSON.stringify({ error: { message: 'rate limit', type: 'rate_limit_error' } }),
+              { status: 429, headers: { 'content-type': 'application/json' } },
+            )
+          }
+          const sseChunks = [
+            { id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'exact', choices: [{ index: 0, delta: { content: 'ok-after-429' } }] },
+            { id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'exact', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 4 } },
+          ]
+          return new Response(
+            sseChunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n',
+            { headers: { 'content-type': 'text/event-stream' } },
+          )
+        },
+      })
+
+      const svc = createConversationSession({
+        session,
+        prompt: { cwd: dir, shell: 'sh', platform: process.platform, date: '2026-12-25' },
+        gateway,
+        tools: { definitions: () => [], invoke: async () => ({ ok: true, output: '', callRef: 1, content: { text: '' } }) },
+        records,
+        sink,
+        stamper,
+        now: () => Date.now(),
+      })
+      svcRef = svc
+
+      svc.submit({ text: 'initial-prompt', ref: 'u-gw-1' })
+      const deadline = Date.now() + 3_000
+      while (Date.now() < deadline && !sink.byKind('turn.end').length) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+
+      expect(capturedBodies).toHaveLength(2)
+      expect(capturedBodies[0]).not.toContain('insert-during-429')
+      expect(capturedBodies[1]).toContain('insert-during-429')
+      expect(sink.byKind('model.error')).toHaveLength(0)
+      expect(sink.byKind('turn.end').at(-1)?.data.reason).toBe('settled')
+      await svc.shutdown()
+    } finally {
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('full batch loop: read + slow exec (1.5s) + slow MCP (250ms) yields cleanly with zero notExecuted and absorbs insert on next request', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'magic-sys-batch-'))
+    const store = createRecordsStore({ dataDir: dir, workspace: [dir] })
+    const doneFile = join(dir, 'exec-done')
+    let releaseMcp!: (outcome: McpCallOutcome) => void
+    let codingClose: (() => Promise<void> | void) | undefined
+    try {
+      writeFileSync(join(dir, 'sample.txt'), 'HELLO_READ\n')
+      const session = 's-batch-yield' as SessionId
+      const records = store.serviceFor(session)
+      const stamper = makeTestStamper({ session })
+      const events: KernelEvent[] = []
+      let liveWake: WaitYieldTrigger | undefined
+      const earlyListeners = new Set<() => void>()
+      const earlyUnsubs = new Map<() => void, () => void>()
+      const insertWakeProxy: WaitYieldTrigger = {
+        pending: () => liveWake?.pending() ?? false,
+        subscribe(listener) {
+          if (liveWake !== undefined) return liveWake.subscribe(listener)
+          earlyListeners.add(listener)
+          return () => {
+            earlyListeners.delete(listener)
+            earlyUnsubs.get(listener)?.()
+            earlyUnsubs.delete(listener)
+          }
+        },
+        graceMs: () => liveWake?.graceMs?.() ?? DEFAULT_YIELD_GRACE_MS,
+        notifyYielded: () => liveWake?.notifyYielded?.(),
+      }
+      let insertSubmitted = false
+      let mcpCalledAt = 0
+      let mcpResultAt = 0
+      let latestView: BackgroundView = { commands: [], waiting: [] }
+      let svcRef!: ReturnType<typeof createConversationSession>
+      const sink = {
+        emit(event: KernelEvent) {
+          events.push(event)
+          if (event.kind === 'tool.output.delta' && !insertSubmitted && event.data.text.includes('EXEC_STARTED')) {
+            insertSubmitted = true
+            svcRef.submit({ text: 'insert-in-batch', ref: 'ins-batch', insert: true })
+          }
+          if (event.kind === 'tool.call' && event.data.name === 'mcp__docs__slow_query') {
+            mcpCalledAt = Date.now()
+          }
+          if (event.kind === 'tool.result' && mcpCalledAt > 0 && mcpResultAt === 0 && event.data.output && 'text' in event.data.output && event.data.output.text.includes('mcp__docs__slow_query')) {
+            mcpResultAt = Date.now()
+          }
+        },
+      }
+
+      const mcpToolInfos = [{
+        name: 'slow_query',
+        description: 'slow remote query',
+        parameters: { type: 'object' as const },
+        validate: () => undefined,
+      }]
+      const mcpConn: McpConnection = {
+        server: 'docs',
+        transport: 'stdio',
+        state: { status: 'available' },
+        rejected: [],
+        tools: () => mcpToolInfos,
+        call: (_tool, _args, opts) => new Promise((resolve, reject) => {
+          releaseMcp = resolve
+          opts?.signal?.addEventListener('abort', () => reject(new Error('mcp aborted')), { once: true })
+        }),
+        close: async () => {},
+        reconnect: async () => {},
+      }
+      const [mcpTool] = defineMcpTools(mcpConn)
+
+      const coding = createCodingExtension({ backgroundDir: join(dir, 'bg') })
+      const ws = coding.workspace.create({ roots: [dir] })
+      const codingPlugin = coding.createSession({
+        session,
+        workspace: ws,
+        sink,
+        stamper,
+        enableBackground: true,
+        insertWake: insertWakeProxy,
+        backgroundStateChanged: (view) => { latestView = view },
+        deliverBackground: () => true,
+        now: () => Date.now(),
+      })
+      codingClose = () => codingPlugin.close?.()
+      const hooks = createAgentHooks()
+      codingPlugin.registerHooks?.(hooks)
+
+      const tools = createToolRuntime({
+        hooks,
+        sink,
+        stamper,
+        blobs: records.blobs,
+        tools: [...codingPlugin.tools, mcpTool!],
+        extension: codingPlugin.toolExtension,
+        insertWake: insertWakeProxy,
+        asyncToolBackground: codingPlugin.asyncToolBackground,
+        now: () => Date.now(),
+      })
+
+      const execScript = `
+const fs = require('node:fs');
+process.stdout.write('EXEC_STARTED\\n');
+const dl = Date.now() + 8000;
+const iv = setInterval(() => {
+  if (fs.existsSync(${JSON.stringify(doneFile)}) || Date.now() >= dl) {
+    clearInterval(iv);
+    process.exit(0);
+  }
+}, 20);
+`
+      const gateway = createFauxGateway({
+        stamper,
+        turns: [
+          {
+            toolCalls: [
+              { name: 'read', args: { path: 'sample.txt' } },
+              { name: 'exec', args: { command: `${BUN} -e ${shQuote(execScript)}`, description: 'slow wait', timeoutMs: null } },
+              { name: 'mcp__docs__slow_query', args: {} },
+            ],
+          },
+          { text: 'batch-complete' },
+        ],
+      })
+
+      const svc = createConversationSession({
+        hooks,
+        session,
+        prompt: { cwd: dir, shell: 'sh', platform: process.platform, date: '2026-12-25' },
+        gateway,
+        tools,
+        records,
+        sink,
+        stamper,
+        now: () => Date.now(),
+      })
+      svcRef = svc
+      liveWake = svc.insertWake
+      for (const listener of earlyListeners) {
+        earlyUnsubs.set(listener, liveWake.subscribe(listener))
+      }
+      earlyListeners.clear()
+
+      svc.submit({ text: 'run batch', ref: 'u-batch-1' })
+      const deadline = Date.now() + 8_000
+      while (Date.now() < deadline && !events.some((e) => e.kind === 'agent.state' && e.data.state === 'waiting')) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+
+      const toolResults = events.filter((e): e is Extract<KernelEvent, { kind: 'tool.result' }> => e.kind === 'tool.result')
+      expect(toolResults).toHaveLength(3)
+      expect(toolResults.every((r) => r.data.notExecuted !== true)).toBe(true)
+      expect(toolResults.every((r) => r.data.ok)).toBe(true)
+      const texts = toolResults.map((r) => ('text' in r.data.output ? r.data.output.text : ''))
+      expect(texts[0]).toContain('HELLO_READ')
+      expect(texts[1]).toMatch(/\[已转后台 bg-1 · .+\]/)
+      expect(texts[2]).toContain('[已转后台 bg-2 · mcp__docs__slow_query]')
+      expect(mcpCalledAt).toBeGreaterThan(0)
+      expect(mcpResultAt - mcpCalledAt).toBeLessThan(1_200)
+      expect(latestView.commands.find((c) => c.id === 'bg-2')?.cwd).toBeUndefined()
+
+      expect(gateway.requests).toHaveLength(2)
+      const req2 = JSON.stringify(gateway.requests[1]!.messages)
+      expect(req2).toContain('insert-in-batch')
+      expect(req2).toContain('[已转后台 bg-1')
+      expect(req2).toContain('[已转后台 bg-2 · mcp__docs__slow_query]')
+      expect(req2).toContain('[工具 mcp__docs__slow_query]')
+
+      writeFileSync(doneFile, '')
+      releaseMcp({ kind: 'result', ok: true, parts: [{ kind: 'text', text: 'mcp-done' }] })
+      await codingPlugin.close?.()
+      await svc.shutdown()
+    } finally {
+      try { writeFileSync(doneFile, '') } catch { /* ignore */ }
+      try { releaseMcp?.({ kind: 'result', ok: true, parts: [] }) } catch { /* ignore */ }
+      try { await codingClose?.() } catch { /* ignore */ }
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 15_000)
 })

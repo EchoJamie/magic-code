@@ -271,4 +271,92 @@ describe('agentLoop backoffWake gating (max 2 wakes per turn)', () => {
     expect(stage.sink.byKind('turn.end').at(-1)?.data.reason).toBe('error')
     expect(stage.sink.byKind('input.settled').filter((e) => e.data.ref === 'u1' && e.data.stage === 'included')).toHaveLength(0)
   })
+
+  test('end-to-end Layer 1: real withTransientRetry + toKernelEvents wakes on live insert, includes it in resend, and settles inputs once', async () => {
+    const stage = makeStage({ turns: [{ text: 'unused' }] })
+    const runtime = makeLoopRuntime(stage)
+    const seenMessages: string[] = []
+    const sleepEntered = Promise.withResolvers<void>()
+    let serviceRef!: ReturnType<typeof createConversationSession>
+    let attemptIndex = 0
+
+    const streamRetrying = withTransientRetry(
+      async function* (request) {
+        attemptIndex += 1
+        seenMessages.push(JSON.stringify(request.messages))
+        if (attemptIndex === 1) {
+          yield { type: 'error', error: transient429() }
+          return
+        }
+        yield { type: 'text-delta', id: 't1', text: 'resolved-after-wake' } as VendorStreamPart
+        yield {
+          type: 'finish',
+          finishReason: 'stop',
+          rawFinishReason: 'stop',
+          totalUsage: {
+            inputTokens: 10,
+            inputTokenDetails: { noCacheTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            outputTokens: 5,
+            outputTokenDetails: { textTokens: 5, reasoningTokens: 0 },
+            totalTokens: 15,
+          },
+        } as VendorStreamPart
+      },
+      {
+        policy: { maxAttempts: 3, baseDelayMs: 500, maxDelayMs: 1_000 },
+        sleep: async (_ms, signal) => {
+          sleepEntered.resolve()
+          await new Promise<void>((_resolve, reject) => {
+            if (signal?.aborted) {
+              const err = new Error('aborted')
+              err.name = 'AbortError'
+              reject(err)
+              return
+            }
+            signal?.addEventListener('abort', () => {
+              const err = new Error('aborted')
+              err.name = 'AbortError'
+              reject(err)
+            }, { once: true })
+          })
+        },
+      },
+    )
+
+    const gateway: ModelGateway = {
+      stream(request, opts) {
+        const parts = streamRetrying({ model: 'm', messages: request.messages }, opts, 1024)
+        return toKernelEvents(parts, {
+          model: 'm',
+          provider: 'p',
+          stamper: stage.stamper,
+        })
+      },
+    }
+
+    const service = createConversationSession({
+      session: runtime.session,
+      prompt: stage.promptVars,
+      gateway,
+      tools: stage.toolDomain,
+      records: stage.records,
+      sink: stage.sink,
+      stamper: stage.stamper,
+      now: runtime.now,
+    })
+    serviceRef = service
+
+    service.submit({ text: 'initial-question', ref: 'u1' })
+    await sleepEntered.promise
+    serviceRef.submit({ text: 'urgent-insert-429', ref: 'ins-429', insert: true })
+    await waitUntilIdle(stage.sink)
+
+    expect(seenMessages).toHaveLength(2)
+    expect(seenMessages[0]).not.toContain('urgent-insert-429')
+    expect(seenMessages[1]).toContain('urgent-insert-429')
+    expect(stage.sink.byKind('model.error')).toHaveLength(0)
+    expect(stage.sink.byKind('turn.end').at(-1)?.data.reason).toBe('settled')
+    const included = stage.sink.byKind('input.settled').filter((e) => e.data.stage === 'included')
+    expect(included.map((e) => e.data.ref).sort()).toEqual(['ins-429', 'u1'])
+  })
 })
