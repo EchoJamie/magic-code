@@ -243,10 +243,13 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
       const closeCodingSession = (): Promise<void> => {
         if (closePromise !== undefined) return closePromise
         closed = true
-        closePromise = (async () => {
-          await bgSession?.close()
-          if (ownsRuns) await runs?.close?.()
-        })().catch(() => undefined)
+        closePromise = (
+          bgSession !== undefined
+            ? bgSession.close({ closeRegistry: ownsRuns })
+            : ownsRuns
+              ? (runs?.close?.() ?? Promise.resolve())
+              : Promise.resolve()
+        ).catch(() => undefined)
         return closePromise
       }
 

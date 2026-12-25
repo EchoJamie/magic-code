@@ -309,7 +309,7 @@ async function runTurn(
 
     if (calls.length === 0) {
       // 收束判定在外循环端口（协作消费可能带回新交代，续不续由账面回答）
-      const continues = await settleContinuation(runtime)
+      const continues = await settleContinuation(runtime, signal)
       if (signal.aborted) { outcome = close(runtime, 'aborted', false); return outcome }
       outcome = close(runtime, 'settled', continues)
       return outcome

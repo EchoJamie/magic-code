@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { DEFAULT_YIELD_GRACE_MS, POST_YIELD_GRACE_MS } from '../../src/ports.ts'
 import { createConversationSession } from '../../src/conversation/service.ts'
 import { prepareInput, refuse } from '../../src/conversation/input-intake.ts'
+import { settleContinuation } from '../../src/conversation/turn-cycle.ts'
 import { makeLoopRuntime, makeStage, waitFor, waitUntilIdle } from './support/harness.ts'
 
 function openSession(stage: ReturnType<typeof makeStage>, overrides: { records?: ReturnType<typeof makeStage>['records'] } = {}) {
@@ -397,4 +398,104 @@ test('zero-probe SQLite withdraw resets graceMs before next insert, and row edit
   } finally {
     releaseTool()
   }
+})
+
+test('interrupt during settleContinuation consumeInserts skips collaboration.consume (preserves board cursor and emits no error even with concurrent supplement)', async () => {
+  const stage = makeStage({
+    turns: [
+      { text: 'first-done' },
+      { text: 'should-not-run' },
+    ],
+  })
+  const runtime = makeLoopRuntime(stage)
+  let trackCollab = false
+  let collabConsumeCallsAfterInsert = 0
+  let serviceRef!: ReturnType<typeof createConversationSession>
+  const service = createConversationSession({
+    session: runtime.session,
+    prompt: stage.promptVars,
+    gateway: stage.gateway,
+    tools: stage.toolDomain,
+    records: stage.records,
+    sink: stage.sink,
+    stamper: stage.stamper,
+    now: runtime.now,
+    collaboration: {
+      consume: async () => {
+        if (trackCollab) collabConsumeCallsAfterInsert += 1
+        return trackCollab
+      },
+      context: async () => undefined,
+      admit: () => undefined,
+      requested: () => {},
+    },
+    materials: {
+      candidates: async () => ({ rows: [], truncated: false }),
+      load: async () => {
+        serviceRef.interrupt()
+        serviceRef.submit({ text: 'late-supp', ref: 'supp-1' })
+        return {
+          ok: true as const,
+          materials: [{ kind: 'file' as const, path: 'a.ts', label: 'a.ts', text: 'hello' }],
+        }
+      },
+    },
+  })
+  serviceRef = service
+
+  const origStream = stage.gateway.stream.bind(stage.gateway)
+  let injected = false
+  stage.gateway.stream = (req, opts) => {
+    const s = origStream(req, opts)
+    return {
+      events: s.events,
+      result: s.result.then((res) => {
+        if (!injected) {
+          injected = true
+          trackCollab = true
+          service.submit({
+            text: 'insert-settle @a.ts',
+            ref: 'ins-settle',
+            insert: true,
+            refs: [{ kind: 'file', at: 14, marker: '@a.ts', source: 'a.ts' }],
+          })
+        }
+        return res
+      }),
+    }
+  }
+
+  service.submit({ text: 'start', ref: 'start' })
+  await waitUntilIdle(stage.sink)
+
+  expect(collabConsumeCallsAfterInsert).toBe(0)
+  expect(stage.sink.byKind('error')).toHaveLength(0)
+  expect(stage.sink.byKind('turn.end').at(-1)?.data.reason).toBe('aborted')
+  expect(stage.gateway.requests).toHaveLength(1)
+  expect(stage.records.inputs.get('ins-settle')?.state).toBe('pending')
+  expect(stage.records.inputs.get('ins-settle')?.reason).toBe('未执行，等待明确继续')
+  expect(stage.records.inputs.get('supp-1')?.state).toBe('pending')
+  expect(stage.records.inputs.get('supp-1')?.reason).toBe('未执行，等待明确继续')
+
+  // Direct guard check: pre-aborted signal returns false without invoking consumeInserts or collaboration.consume.
+  let directInserts = 0
+  let directCollab = 0
+  const aborted = new AbortController()
+  aborted.abort()
+  const continues = await settleContinuation(
+    {
+      ...runtime,
+      consumeInserts: async () => { directInserts += 1; return true },
+      collaboration: {
+        consume: async () => { directCollab += 1; return true },
+        context: async () => undefined,
+        admit: () => undefined,
+        requested: () => {},
+      },
+    },
+    aborted.signal,
+  )
+  expect(continues).toBe(false)
+  expect(directInserts).toBe(0)
+  expect(directCollab).toBe(0)
 })

@@ -178,8 +178,12 @@ export function createBackgroundSession(input: {
       }
     },
   }
-  const close = async (): Promise<void> => {
+  const close = async (opts?: { readonly closeRegistry?: boolean }): Promise<void> => {
     sessionClosed = true
+    if (opts?.closeRegistry === true && typeof input.runs.close === 'function') {
+      await input.runs.close()
+      return
+    }
     await closeOwnedIds(owned)
   }
   return { port, asyncTools, view, cancelWait, waiting: () => waiting.length > 0, stop: (id: string) => stop(id, 'user'), close }

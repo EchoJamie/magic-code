@@ -277,20 +277,47 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
   const supplements: { input: UserInput; shared: boolean; done: () => void }[] = []
   /** **打断插入式**的队列（option+回车）：只在下一请求边界（工具结果之后、下一请求之前）并入。 */
   const inserts: { input: UserInput; shared: boolean; done: () => void }[] = []
+  const isCurrentAborted = (): boolean => state.current?.signal.aborted === true
+  const shouldRequeuePending = (item: SupplementItem): boolean => {
+    if (item.input.ref === undefined) return true
+    try {
+      return deps.records.inputs.get(item.input.ref)?.state === 'pending'
+    } catch {
+      return false
+    }
+  }
   const collaboration: CollaborationBoundary = {
     context: () => Promise.resolve(undefined),
     requested: () => {},
     ...deps.collaboration,
     admit: call => state.current?.signal.aborted === true ? '已停止，未消费输入' : deps.collaboration?.admit(call),
     async consume() {
+      if (isCurrentAborted()) return false
       await flushCompact()
+      if (isCurrentAborted()) return false
       let changed = false
-      for (const next of supplements.splice(0)) {
+      while (supplements.length > 0) {
+        if (isCurrentAborted()) return false
+        const next = supplements.shift()!
+        let requeued = false
         try {
           const prepared = await prepareInput(runtime, next.input, entry => deps.collaboration?.userInput?.(entry), state.current?.signal)
           changed ||= prepared !== undefined
-        } finally { next.done() }
+        } catch (error) {
+          if (isCurrentAborted() || isAbortError(error)) {
+            if (shouldRequeuePending(next)) {
+              supplements.unshift(next)
+              requeued = true
+            }
+            return false
+          }
+          throw error
+        } finally {
+          if (!requeued) next.done()
+        }
+        if (isCurrentAborted()) return false
       }
+      if (isCurrentAborted()) return false
       return (await deps.collaboration?.consume()) || changed
     },
   }
@@ -672,15 +699,6 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
   async function consumeInserts(): Promise<boolean> {
     yieldedInPass = false
     let changed = false
-    const shouldRequeuePending = (item: SupplementItem): boolean => {
-      if (item.input.ref === undefined) return true
-      try {
-        return deps.records.inputs.get(item.input.ref)?.state === 'pending'
-      } catch {
-        return false
-      }
-    }
-    const isCurrentAborted = (): boolean => state.current?.signal.aborted === true
     while (inserts.length > 0) {
       const next = inserts.shift()!
       if (isCurrentAborted()) {

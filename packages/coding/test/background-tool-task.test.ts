@@ -439,6 +439,100 @@ describe('BackgroundRegistry unified ToolRun support (Layer 1)', () => {
         await sharedRuns.close?.()
       }
     }))
+
+  test('ownsRuns close cancels a stuck ToolRun only once within a single stopTimeoutMs budget', () =>
+    withTempDir(async (dir) => {
+      const ws = createWorkspaceService({ roots: [dir] })
+
+      // Part A: tight stopTimeoutMs budget via close({ closeRegistry: true }).
+      const controller = new AbortController()
+      let addCalls = 0
+      let removeCalls = 0
+      const origAdd = controller.signal.addEventListener.bind(controller.signal)
+      const origRemove = controller.signal.removeEventListener.bind(controller.signal)
+      controller.signal.addEventListener = ((...args: Parameters<AbortSignal['addEventListener']>) => {
+        if (args[0] === 'abort') addCalls += 1
+        return origAdd(...args)
+      }) as AbortSignal['addEventListener']
+      controller.signal.removeEventListener = ((...args: Parameters<AbortSignal['removeEventListener']>) => {
+        if (args[0] === 'abort') removeCalls += 1
+        return origRemove(...args)
+      }) as AbortSignal['removeEventListener']
+
+      const runs = createBackgroundRuns({
+        dir: join(dir, 'bg-a'),
+        workspace: ws,
+        stopTimeoutMs: 40,
+        signal: controller.signal,
+      })
+      expect(addCalls).toBe(1)
+      const bgSession = createBackgroundSession({
+        runs,
+        session: 's-single-close',
+        execution: 'e-single-close',
+        begin: () => () => {},
+        deliver: () => true,
+        changed: () => {},
+        stopped: () => false,
+      })
+      let cancelCalls = 0
+      let releaseA!: (v: { ok: boolean; output: string }) => void
+      const stuckA = new Promise<{ ok: boolean; output: string }>((resolve) => { releaseA = resolve })
+      const adoptedA = await bgSession.asyncTools.adoptToolTask({
+        tool: 'web_fetch',
+        label: 'https://example.com/stuck-a',
+        startedAt: 1,
+        promise: stuckA,
+        cancel: () => { cancelCalls += 1 },
+      })
+      expect(adoptedA.ok).toBe(true)
+
+      const tA = Date.now()
+      await bgSession.close({ closeRegistry: true })
+      const elapsedA = Date.now() - tA
+      expect(cancelCalls).toBe(1)
+      expect(elapsedA).toBeGreaterThanOrEqual(25)
+      expect(elapsedA).toBeLessThan(300)
+      expect(removeCalls).toBe(1)
+      const afterClosed = await runs.adoptToolTask!({
+        tool: 'web_fetch',
+        label: 'https://example.com/after',
+        startedAt: 2,
+        promise: Promise.resolve({ ok: true, output: 'x' }),
+        cancel: () => {},
+      })
+      expect(afterClosed.ok).toBe(false)
+      releaseA({ ok: false, output: 'cleanup' })
+
+      // Part B: production ownsRuns === true path via createCodingExtension({ backgroundDir }).
+      const ext = createCodingExtension({ backgroundDir: join(dir, 'bg-b') })
+      const plugin = ext.createSession({
+        session: 's-owned-ext',
+        workspace: ws,
+        sink: makeFauxSink(),
+        stamper: makeTestStamper({ session: 's-owned-ext' }),
+        enableBackground: true,
+        deliverBackground: () => true,
+      })
+      let extCancelCalls = 0
+      let releaseB!: (v: { ok: boolean; output: string }) => void
+      const stuckB = new Promise<{ ok: boolean; output: string }>((resolve) => { releaseB = resolve })
+      const adoptedB = await plugin.asyncToolBackground!.adoptToolTask({
+        tool: 'web_search',
+        label: 'stuck-b',
+        startedAt: 3,
+        promise: stuckB,
+        cancel: () => { extCancelCalls += 1 },
+      })
+      expect(adoptedB.ok).toBe(true)
+
+      const tB = Date.now()
+      await plugin.close?.()
+      const elapsedB = Date.now() - tB
+      expect(extCancelCalls).toBe(1)
+      expect(elapsedB).toBeLessThan(3_500)
+      releaseB({ ok: false, output: 'cleanup' })
+    }))
 })
 
 describe('renderBackgroundBlock preserves legacy command wording and renders tool wording', () => {
