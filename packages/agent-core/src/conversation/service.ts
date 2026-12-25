@@ -302,6 +302,11 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
         let requeued = false
         try {
           const prepared = await prepareInput(runtime, next.input, entry => deps.collaboration?.userInput?.(entry), state.current?.signal)
+          if (prepared === undefined && isCurrentAborted() && shouldRequeuePending(next)) {
+            supplements.unshift(next)
+            requeued = true
+            return false
+          }
           changed ||= prepared !== undefined
         } catch (error) {
           if (isCurrentAborted() || isAbortError(error)) {
@@ -732,6 +737,10 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
             runtime.origin = 'user'
             runtime.originId = next.input.originId
           }
+        } else if (isCurrentAborted() && shouldRequeuePending(next)) {
+          inserts.unshift(next)
+          requeued = true
+          break
         }
       } catch (error) {
         if (isCurrentAborted() || isAbortError(error)) {
@@ -865,11 +874,22 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
             }
           }
         })
-        // 仅在首条被拒绝且合并行尚未附加/消费时把后续行放回队首；已附加的不得回队以免被误标为未执行。
-        if (outcome === 'rejected' && !extrasAttached && mergedExtras.length > 0) {
+        let queuedRequeued = false
+        // 仅在首条被拒绝/中止且合并行尚未附加/消费时把后续行放回队首；已附加的不得回队以免被误标为未执行。
+        if ((outcome === 'rejected' || outcome === 'aborted') && !extrasAttached && mergedExtras.length > 0) {
           pending.unshift(...mergedExtras.map(extra => extra.item))
         }
-        queued.done?.()
+        if (outcome === 'aborted' && !extrasAttached && queued.input?.ref !== undefined) {
+          try {
+            if (deps.records.inputs.get(queued.input.ref)?.state === 'pending') {
+              pending.unshift(queued)
+              queuedRequeued = true
+            }
+          } catch {
+            // 读取账本失败时保持既有收尾路径。
+          }
+        }
+        if (!queuedRequeued) queued.done?.()
         // **这一条没跑**（显式选定的技能取不到）——停下的是**它**，不是这一队：
         // 后面那几条没做错任何事，清掉＝静默吞了用户的交代（见 `InputOutcome` 的注）
         if (outcome === 'rejected') continue

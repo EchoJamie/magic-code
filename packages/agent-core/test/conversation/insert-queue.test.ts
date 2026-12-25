@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { DEFAULT_YIELD_GRACE_MS, POST_YIELD_GRACE_MS } from '../../src/ports.ts'
+import { createAgentHooks } from '../../src/hooks/agent-points.ts'
 import { createConversationSession } from '../../src/conversation/service.ts'
 import { prepareInput, refuse } from '../../src/conversation/input-intake.ts'
 import { settleContinuation } from '../../src/conversation/turn-cycle.ts'
@@ -498,4 +499,161 @@ test('interrupt during settleContinuation consumeInserts skips collaboration.con
   expect(continues).toBe(false)
   expect(directInserts).toBe(0)
   expect(directCollab).toBe(0)
+})
+
+test('interrupt during appendUserEntry blob write inside consumeInserts and collaboration.consume requeues and holds rows without ghost pending state', async () => {
+  // Part 1: consumeInserts (>8 KiB insert triggers blobs.put async gap)
+  {
+    const stage = makeStage({
+      turns: [
+        { toolCalls: [{ name: 'exec', args: { command: 'wait' } }] },
+        { text: 'should-not-run' },
+      ],
+      handlers: {
+        exec: async () => ({ ok: true, output: 'done' }),
+      },
+    })
+    let serviceRef!: ReturnType<typeof createConversationSession>
+    const origPut = stage.records.blobs.put.bind(stage.records.blobs)
+    const bigInsert = 'X'.repeat(16 * 1024)
+    let interrupted = false
+    const records = {
+      ...stage.records,
+      blobs: {
+        ...stage.records.blobs,
+        put: async (data: string | Uint8Array) => {
+          if (!interrupted && typeof data === 'string' && data === bigInsert) {
+            interrupted = true
+            serviceRef.interrupt()
+          }
+          return origPut(data)
+        },
+      },
+    }
+    const { service } = openSession(stage, { records })
+    serviceRef = service
+    const origInvoke = stage.toolDomain.invoke.bind(stage.toolDomain)
+    stage.toolDomain.invoke = async (call, opts) => {
+      const res = await origInvoke(call, opts)
+      serviceRef.submit({ text: bigInsert, ref: 'ins-blob', insert: true })
+      return res
+    }
+
+    service.submit({ text: 'start', ref: 'start' })
+    await waitUntilIdle(stage.sink)
+
+    expect(interrupted).toBe(true)
+    expect(stage.sink.byKind('error')).toHaveLength(0)
+    expect(stage.sink.byKind('turn.end').at(-1)?.data.reason).toBe('aborted')
+    expect(stage.records.inputs.get('ins-blob')?.state).toBe('pending')
+    expect(stage.records.inputs.get('ins-blob')?.reason).toBe('未执行，等待明确继续')
+    expect(stage.sink.byKind('input.settled').some((e) => e.data.ref === 'ins-blob' && e.data.ok === false)).toBe(true)
+    expect(stage.gateway.requests).toHaveLength(1)
+  }
+
+  // Part 2: collaboration.consume supplements (>8 KiB non-insert triggers blobs.put async gap)
+  {
+    const stage = makeStage({
+      turns: [
+        { toolCalls: [{ name: 'exec', args: { command: 'wait' } }] },
+        { text: 'should-not-run' },
+      ],
+      handlers: {
+        exec: async () => ({ ok: true, output: 'done' }),
+      },
+    })
+    let serviceRef!: ReturnType<typeof createConversationSession>
+    const origPut = stage.records.blobs.put.bind(stage.records.blobs)
+    const bigSupp = 'Y'.repeat(16 * 1024)
+    let interrupted = false
+    const records = {
+      ...stage.records,
+      blobs: {
+        ...stage.records.blobs,
+        put: async (data: string | Uint8Array) => {
+          if (!interrupted && typeof data === 'string' && data === bigSupp) {
+            interrupted = true
+            serviceRef.interrupt()
+          }
+          return origPut(data)
+        },
+      },
+    }
+    const { service } = openSession(stage, { records })
+    serviceRef = service
+    let suppDone: Promise<void> | undefined
+    const origInvoke = stage.toolDomain.invoke.bind(stage.toolDomain)
+    stage.toolDomain.invoke = async (call, opts) => {
+      const res = await origInvoke(call, opts)
+      suppDone = serviceRef.supplement({ text: bigSupp, ref: 'supp-blob' }, true)
+      return res
+    }
+
+    service.submit({ text: 'start', ref: 'start' })
+    await waitUntilIdle(stage.sink)
+    await suppDone
+
+    expect(interrupted).toBe(true)
+    expect(stage.sink.byKind('error')).toHaveLength(0)
+    expect(stage.sink.byKind('turn.end').at(-1)?.data.reason).toBe('aborted')
+    expect(stage.records.inputs.get('supp-blob')?.state).toBe('pending')
+    expect(stage.records.inputs.get('supp-blob')?.reason).toBe('未执行，等待明确继续')
+    expect(stage.sink.byKind('input.settled').some((e) => e.data.ref === 'supp-blob' && e.data.ok === false)).toBe(true)
+    expect(stage.gateway.requests).toHaveLength(1)
+  }
+})
+
+test('interrupt during async beforeInput hook before agent.collaboration-admit holds insert as pending instead of marking failed', async () => {
+  const stage = makeStage({
+    turns: [
+      { toolCalls: [{ name: 'exec', args: { command: 'wait' } }] },
+      { text: 'should-not-run' },
+    ],
+    handlers: {
+      exec: async () => ({ ok: true, output: 'done' }),
+    },
+  })
+  const hooks = createAgentHooks()
+  let serviceRef!: ReturnType<typeof createConversationSession>
+  hooks.register('beforeInput', {
+    id: 'test.async-abort',
+    tier: 'builtin',
+    order: -200,
+    async run(ctx) {
+      if (ctx.input.input?.ref === 'ins-hook') {
+        await Promise.resolve()
+        serviceRef.interrupt()
+      }
+      return { action: 'continue' }
+    },
+  })
+  const runtime = makeLoopRuntime(stage)
+  const service = createConversationSession({
+    hooks,
+    session: runtime.session,
+    prompt: stage.promptVars,
+    gateway: stage.gateway,
+    tools: stage.toolDomain,
+    records: stage.records,
+    sink: stage.sink,
+    stamper: stage.stamper,
+    now: runtime.now,
+  })
+  serviceRef = service
+
+  const origInvoke = stage.toolDomain.invoke.bind(stage.toolDomain)
+  stage.toolDomain.invoke = async (call, opts) => {
+    const res = await origInvoke(call, opts)
+    serviceRef.submit({ text: 'insert-hook', ref: 'ins-hook', insert: true })
+    return res
+  }
+
+  service.submit({ text: 'start', ref: 'start' })
+  await waitUntilIdle(stage.sink)
+
+  expect(stage.records.inputs.get('ins-hook')?.state).toBe('pending')
+  expect(stage.records.inputs.get('ins-hook')?.reason).toBe('未执行，等待明确继续')
+  expect(stage.sink.byKind('error')).toHaveLength(0)
+  expect(stage.sink.byKind('input.settled').some((e) => e.data.ref === 'ins-hook' && e.data.ok === false)).toBe(true)
+  expect(stage.sink.byKind('turn.end').at(-1)?.data.reason).toBe('aborted')
 })

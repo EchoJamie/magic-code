@@ -42,6 +42,8 @@ export type CodingExtensionOptions = {
   readonly executionId?: string | undefined
   readonly trashAvailable?: boolean | undefined
   readonly signal?: AbortSignal | undefined
+  /** 后台任务停止/关闭等待上限毫秒数（默认 2000，单测可注入短超时）。 */
+  readonly stopTimeoutMs?: number | undefined
 }
 
 function sessionBackgroundDir(baseDir: string, session: string): string {
@@ -222,6 +224,7 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
                     ...(shell === undefined ? {} : { shell }),
                     ...(extOptions.signal === undefined ? {} : { signal: extOptions.signal }),
                     ...(extOptions.ledger === undefined ? {} : { ledger: extOptions.ledger }),
+                    ...(extOptions.stopTimeoutMs === undefined ? {} : { stopTimeoutMs: extOptions.stopTimeoutMs }),
                     ...(input.now === undefined ? {} : { now: input.now }),
                   })))
 

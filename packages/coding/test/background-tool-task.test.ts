@@ -271,6 +271,8 @@ describe('BackgroundRegistry unified ToolRun support (Layer 1)', () => {
         prefix: '',
       })
       expect(cmdRes.ok).toBe(false)
+      const startRes = await bgSession.port.start('echo blocked')
+      expect(startRes.ok).toBe(false)
       expect(began).toBe(0)
       expect(runs.running()).toHaveLength(0)
     }))
@@ -504,8 +506,8 @@ describe('BackgroundRegistry unified ToolRun support (Layer 1)', () => {
       expect(afterClosed.ok).toBe(false)
       releaseA({ ok: false, output: 'cleanup' })
 
-      // Part B: production ownsRuns === true path via createCodingExtension({ backgroundDir }).
-      const ext = createCodingExtension({ backgroundDir: join(dir, 'bg-b') })
+      // Part B: production ownsRuns === true path via createCodingExtension({ backgroundDir, stopTimeoutMs }).
+      const ext = createCodingExtension({ backgroundDir: join(dir, 'bg-b'), stopTimeoutMs: 40 })
       const plugin = ext.createSession({
         session: 's-owned-ext',
         workspace: ws,
@@ -530,7 +532,8 @@ describe('BackgroundRegistry unified ToolRun support (Layer 1)', () => {
       await plugin.close?.()
       const elapsedB = Date.now() - tB
       expect(extCancelCalls).toBe(1)
-      expect(elapsedB).toBeLessThan(3_500)
+      expect(elapsedB).toBeGreaterThanOrEqual(25)
+      expect(elapsedB).toBeLessThan(300)
       releaseB({ ok: false, output: 'cleanup' })
     }))
 })

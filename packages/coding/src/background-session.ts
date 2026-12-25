@@ -83,6 +83,9 @@ export function createBackgroundSession(input: {
   }
   const port: BackgroundRuns & { adopt(request: AdoptRequest, opts?: { readonly onFinish?: (finish: BackgroundFinish) => void }): Promise<AdoptedRun> } = {
     async start(command: string, opts?: BackgroundStartOptions) {
+      if (isStopped()) {
+        return { ok: false, reason: '执行范围已停止，不能启动新的后台命令' }
+      }
       const release = input.begin()
       let ready = false
       let early: BackgroundFinish | undefined

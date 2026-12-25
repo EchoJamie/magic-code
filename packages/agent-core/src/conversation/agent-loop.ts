@@ -64,6 +64,7 @@ import { resolveTurnOrigin } from '../hooks/chain.ts'
 import { appendTextEntry, appendToolResultEntry, toolOutcomeOf, type ToolOutcome } from './entries.ts'
 import { writePlanOf } from './plan.ts'
 import { describeError, prepareInput } from './input-intake.ts'
+import { isAbortError } from '../model/errors.ts'
 import { createAnnouncer, createMaterialWatch } from './receipt-accounts.ts'
 import {
   admitted,
@@ -133,8 +134,14 @@ export async function agentLoop(
   if(signal.aborted)return 'aborted'
   runtime.origin = resolveTurnOrigin(input)
   runtime.originId = input?.originId
-  const prepared = await prepareInput(runtime, input, accepted, signal)
-  if (prepared === undefined) return 'rejected'
+  let prepared: Awaited<ReturnType<typeof prepareInput>>
+  try {
+    prepared = await prepareInput(runtime, input, accepted, signal)
+  } catch (error) {
+    if (signal.aborted || isAbortError(error)) return 'aborted'
+    throw error
+  }
+  if (prepared === undefined) return signal.aborted ? 'aborted' : 'rejected'
   const selectedSkills: readonly UsedSkill[] = [
     ...prepared.refs
       .filter((ref): ref is Extract<InputRefEntry, { kind: 'skill' }> => ref.kind === 'skill' && ref.text !== undefined)
