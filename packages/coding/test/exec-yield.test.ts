@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createAgentHooks, type WaitYieldTrigger } from '@magic/agent-core'
 import type { ExecResult, KernelEvent } from '@magic/protocol'
 import { createCodingExtension } from '../src/coding-extension.ts'
-import { HANDOVER_BUFFER_BYTES, pushHandoverChunk, type Handover } from '../src/resources/exec.ts'
+import { HANDOVER_BUFFER_BYTES, pushHandoverChunk, rollbackInFlight, type BoundedBuffer, type Handover } from '../src/resources/exec.ts'
 import { createWorkspaceService } from '../src/resources/workspace.ts'
 import { CODING_EXTENSION_KEYS } from '../src/tools/context.ts'
 import { defineExecTool } from '../src/tools/exec-tool.ts'
@@ -175,6 +175,49 @@ describe('pushHandoverChunk sliding-window invariant', () => {
     expect(handover.size).toBe(HANDOVER_BUFFER_BYTES)
     expect(handover.chunks.reduce((sum, c) => sum + c.length, 0)).toBe(HANDOVER_BUFFER_BYTES)
     expect(handover.dropped).toBe(200 * 1024 + 400 * 1024 + 1234)
+  })
+
+  test('rollbackInFlight drops stale handover when inFlight overflowed to avoid middle gaps', () => {
+    const handover: Handover = { chunks: [new Uint8Array(100 * 1024).fill(65)], size: 100 * 1024, dropped: 0, totals: { stdout: 0, stderr: 0 } }
+    const inFlight: BoundedBuffer = { chunks: [new Uint8Array(256 * 1024).fill(66)], size: 256 * 1024, dropped: 42 }
+
+    rollbackInFlight(handover, inFlight)
+
+    expect(inFlight.chunks).toHaveLength(0)
+    expect(inFlight.size).toBe(0)
+    expect(inFlight.dropped).toBe(0)
+    expect(handover.size).toBe(256 * 1024)
+    expect(handover.dropped).toBe(100 * 1024 + 42)
+    expect(handover.chunks.every((c) => c.every((b) => b === 66))).toBe(true)
+  })
+
+  test('exec-tool 4 KiB inline preview clips multi-byte emoji safely on UTF-8 boundaries', async () => {
+    const tool = defineExecTool()
+    const res = await tool.run(
+      { command: 'emoji', description: 'emoji', background: false, timeoutMs: null },
+      {
+        signal: undefined,
+        onOutput: () => {},
+        extensions: {
+          [CODING_EXTENSION_KEYS.sandbox]: makeSandbox(async () => ({
+            ok: false,
+            reason: 'backgrounded',
+            trigger: 'insert',
+            message: 'moved',
+            background: { id: 'bg-emoji', outputPath: '/tmp/bg-emoji.log' },
+            stdout: '😀'.repeat(1500),
+            stderr: '尾',
+          })),
+        },
+      },
+    )
+    expect(res.ok).toBe(true)
+    expect(res.output).not.toContain('\uFFFD')
+    const lines = res.output.split('\n')
+    expect(lines.at(-1)).toBe('[已转后台 bg-emoji · /work]')
+    expect(res.output).toContain('（已截断，完整已读输出见 /tmp/bg-emoji.log）')
+    // 1024 emojis = 4096 bytes exactly, leaving zero bytes for stderr header.
+    expect(new TextEncoder().encode(lines[1]!).length).toBeLessThanOrEqual(4 * 1024)
   })
 })
 

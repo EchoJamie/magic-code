@@ -69,7 +69,7 @@ export function defineWebSearchTool(deps: WebSearchDeps): ToolDefinition {
         const clean = raw.replace(/\s+/g, ' ').trim()
         if (clean === '') return 'web_search'
         const chars = [...clean]
-        return chars.length > 60 ? `${chars.slice(0, 60).join('')}…` : clean
+        return chars.length > 60 ? `${chars.slice(0, 59).join('')}…` : clean
       },
     },
     // 服务身份由装配写死；权限卡据此写清发往哪一台服务

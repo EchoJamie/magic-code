@@ -302,15 +302,18 @@ export function withTransientRetry(
         }
         // 覆盖在 yield retry 期间刚入队的插入消息。
         wakeIfPending()
+        let shouldWake = false
         try {
           await sleep(delayMs, sleepController.signal)
+          if (extSignal?.aborted === true) throw abortDuringBackoff()
+          if (wokeForInsert) shouldWake = true
         } catch (error) {
           if (extSignal?.aborted === true) throw error
           if (wokeForInsert) {
-            yield { type: 'backoff-wake' }
-            return
+            shouldWake = true
+          } else {
+            throw error
           }
-          throw error
         } finally {
           extSignal?.removeEventListener('abort', onExtAbort)
           if (unsubscribe !== undefined) {
@@ -321,6 +324,10 @@ export function withTransientRetry(
             }
           }
           sleepController.abort()
+        }
+        if (shouldWake) {
+          yield { type: 'backoff-wake' }
+          return
         }
       }
     }

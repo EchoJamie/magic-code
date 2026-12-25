@@ -219,6 +219,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
   /** 已经结束的那些——**有界**保留（见 `KEPT_FINISHED`），只为把「本来就结束了」说得出口。 */
   const finished = new Map<string, true>()
   let seq = 0
+  let registryClosed = false
 
   const cancelAllToolRuns = (): Promise<void>[] => {
     const waiting: Promise<void>[] = []
@@ -445,7 +446,8 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
      * 追加——两条流仍按到达顺序落进同一个文件（与 `start` 那一支同一个理由）。
      */
     async adopt(request: AdoptRequest): Promise<AdoptedRun> {
-      ensureDir()
+      const dirOk = ensureDir()
+      if (!dirOk.ok) return dirOk
       const id = `bg-${(seq += 1)}`
       const outputPath = join(dir, `${id}.log`)
       let fd: number
@@ -513,6 +515,9 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
      *   显示怎么裁是消费方的事（模型那一侧只截首行），执行域不做那个决定。
      */
     async adoptToolTask(request: AdoptToolTaskRequest): Promise<DetachedToolTaskResult> {
+      if (registryClosed || options.signal?.aborted === true) {
+        return { ok: false, reason: '执行范围已停止，不能托管新的后台工具任务' }
+      }
       const dirOk = ensureDir()
       if (!dirOk.ok) return dirOk
       const id = `bg-${(seq += 1)}`
@@ -551,6 +556,7 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
     },
 
     async close(): Promise<void> {
+      registryClosed = true
       options.signal?.removeEventListener('abort', onScopeAbort)
       const pending = cancelAllToolRuns()
       if (pending.length === 0) return

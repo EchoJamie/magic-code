@@ -152,7 +152,7 @@ export function defineWebFetchTool(deps: WebFetchDeps): ToolDefinition {
           parsed.password = ''
           const sanitized = `${parsed.origin}${parsed.pathname}`
           const chars = [...sanitized]
-          return chars.length > 80 ? `${chars.slice(0, 80).join('')}…` : sanitized
+          return chars.length > 80 ? `${chars.slice(0, 79).join('')}…` : sanitized
         } catch {
           return 'web_fetch'
         }

@@ -6,9 +6,12 @@ import type { Picker } from '../../view.ts'
 export const backgroundKey = (target: BackgroundTarget): string => JSON.stringify([target.execution, target.session, target.id])
 const backgroundState = (command: BackgroundCommand): string => command.state === 'stopping' ? '停止中' : command.state === 'unconfirmed' ? '停止未确认' : '运行中'
 export function backgroundPicker(view: BackgroundView | undefined, selected?: string): Picker {
-  const rows = (view?.commands ?? []).map(command => collaborationRow(backgroundKey(command), command.command,
-    `${command.member ? `${command.member} · ` : ''}${backgroundState(command)} · ${command.id}`,
-    command.state === 'unconfirmed' ? 'danger' : 'run'))
+  const rows = (view?.commands ?? []).map(command => {
+    const kindPrefix = command.kind === 'tool' ? `${command.tool ? `工具 ${command.tool}` : '后台工具'} · ` : ''
+    return collaborationRow(backgroundKey(command), command.command,
+      `${command.member ? `${command.member} · ` : ''}${kindPrefix}${backgroundState(command)} · ${command.id}`,
+      command.state === 'unconfirmed' ? 'danger' : 'run')
+  })
   return {
     source: 'background', title: '整件工作 · 按启动顺序', tabs: workTabs('background'), rows,
     selected: Math.max(0, rows.findIndex(row => row.value === selected)),
@@ -22,10 +25,12 @@ export function backgroundDetail(command: BackgroundCommand, view: BackgroundVie
   const finish = result?.outcome.ok ? result.outcome.finish : undefined
   const state = result?.outcome.ok ? result.outcome.note : result?.outcome.ok === false ? `停止未确认：${result.outcome.reason}`
     : view?.unknown ? '状态待确认' : current ? backgroundState(current) : '已经结束'
-  const label = command.kind === 'tool' ? '后台工具' : '后台命令'
+  const isTool = command.kind === 'tool' || finish?.kind === 'tool'
+  const toolName = finish?.tool ?? command.tool
+  const label = isTool ? '后台工具' : '后台命令'
   const finishLine = finish
-    ? finish.kind === 'tool'
-      ? `结果：${finish.stopped ? '已停止' : finish.ok ? '已完成' : '执行失败'}${finish.tool ? ` · 工具 ${finish.tool}` : ''}`
+    ? isTool
+      ? `结果：${finish.stopped ? '已停止' : finish.ok ? '已完成' : '执行失败'}${toolName ? ` · 工具 ${toolName}` : ''}`
       : `结果：${finish.stopped ? '已停止' : finish.ok ? '正常结束' : '异常退出'} · exit ${finish.exit ?? '未知'}`
     : undefined
   return { source: 'background-detail', title: `${label} ${command.id} · ${state}`, tabs: workTabs('background'), selected: 0,

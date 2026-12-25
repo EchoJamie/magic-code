@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { render } from 'ink-testing-library'
 import { ThemeProvider } from '../src/theme/context.tsx'
 import { backgroundDoneText } from '../src/view/row-helpers.ts'
-import { backgroundDetail } from '../src/boards/conversation/background.ts'
+import { backgroundDetail, backgroundPicker } from '../src/boards/conversation/background.ts'
 import { logLines } from '../src/components/log.ts'
 import { ToolCallBlock } from '../src/ui/conversation/ToolCallBlock.tsx'
 import { plain } from './screen.ts'
@@ -103,5 +103,66 @@ describe('TUI background tool wording and trailing [已转后台 ...] summary pr
       .join('\n')
     expect(ctrlOLines).toContain('[已转后台 bg-7 · /repo]')
     expect(ctrlOLines).not.toContain('大块输出')
+  })
+
+  test('backgroundPicker distinguishes tool runs from commands and backgroundDetail uses tool finish wording even when finish.kind is omitted', () => {
+    const picker = backgroundPicker({
+      commands: [
+        {
+          id: 'bg-1',
+          execution: 'e1',
+          session: 's1',
+          command: 'sleep 10',
+          outputPath: '/tmp/bg-1.log',
+          state: 'running',
+        },
+        {
+          id: 'bg-2',
+          kind: 'tool',
+          tool: 'web_fetch',
+          execution: 'e1',
+          session: 's1',
+          command: 'https://example.com',
+          outputPath: '/tmp/bg-2.log',
+          state: 'running',
+        },
+      ],
+      waiting: [],
+    })
+    expect(picker.rows[0]?.meta).toBe('运行中 · bg-1')
+    expect(picker.rows[1]?.meta).toBe('工具 web_fetch · 运行中 · bg-2')
+
+    const detail = backgroundDetail(
+      {
+        kind: 'tool',
+        tool: 'web_fetch',
+        id: 'bg-2',
+        execution: 'e1',
+        session: 's1',
+        command: 'https://example.com',
+        outputPath: '/tmp/bg-2.log',
+      },
+      {
+        commands: [],
+        waiting: [],
+        result: {
+          target: { execution: 'e1', session: 's1', id: 'bg-2' },
+          outcome: {
+            ok: true,
+            note: '已结束',
+            finish: {
+              id: 'bg-2',
+              command: 'https://example.com',
+              outputPath: '/tmp/bg-2.log',
+              ok: true,
+              exit: null,
+            },
+          },
+        },
+      },
+    )
+    const joined = (detail.detail ?? []).join('\n')
+    expect(joined).toContain('结果：已完成 · 工具 web_fetch')
+    expect(joined).not.toContain('exit 未知')
   })
 })

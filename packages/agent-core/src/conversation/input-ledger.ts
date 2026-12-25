@@ -40,8 +40,36 @@ function hasQueuedRef(bundle: QueueBundle, ref: string): boolean {
   )
 }
 
-function enqueueLiveInput(bundle: QueueBundle, input: UserInput, shared: boolean, done: () => void = () => {}): void {
+function enqueueLiveInput(
+  bundle: QueueBundle,
+  input: UserInput,
+  shared: boolean,
+  done: () => void = () => {},
+  wakeIfQueued = false,
+): void {
   if (input.ref !== undefined && hasQueuedRef(bundle, input.ref)) {
+    if (bundle.state.running && shared !== true && input.insert === true) {
+      let promoted = false
+      const pendingIndex = bundle.pending.findIndex((one) => one.input?.ref === input.ref)
+      if (pendingIndex !== -1) {
+        const [moved] = bundle.pending.splice(pendingIndex, 1)
+        if (moved?.input !== undefined) {
+          bundle.inserts.push({ input: moved.input, shared: false, done: moved.done ?? (() => {}) })
+          promoted = true
+        }
+      }
+      if (
+        (promoted || wakeIfQueued) &&
+        input.notice !== true &&
+        bundle.inserts.some((one) => one.input.ref === input.ref)
+      ) {
+        try {
+          bundle.onInsertQueued?.()
+        } catch {
+          // 监听器异常不影响消息入队。
+        }
+      }
+    }
     done()
     return
   }
@@ -124,8 +152,9 @@ export function manageInput(bundle: QueueBundle, command: InputManage): void {
   if (command.action === 'consume' || command.action === 'continue') {
     const row = inputs.get(command.ref)
     if (row?.state === 'pending' && row.revision === command.revision) {
+      const releasedHold = row.reason !== undefined
       inputs.hold(row.ref, undefined)
-      enqueueLiveInput(bundle, row.input, false)
+      enqueueLiveInput(bundle, row.input, false, undefined, releasedHold)
     } else note = command.action === 'continue' ? '输入已消费或已改变，未继续' : '输入不在待消费状态（立即消费只对未开始的输入），未消费'
   }
   sink.emit(

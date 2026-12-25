@@ -244,3 +244,112 @@ test('prepareInput throws no ghost state when called after abort', async () => {
   controller.abort()
   await expect(prepareInput(runtime, { text: 'x', ref: 'x' }, undefined, controller.signal)).rejects.toThrow()
 })
+
+test('consumeInserts exits cleanly without throwing AbortError when aborted row was concurrently withdrawn', async () => {
+  const stage = makeStage({
+    turns: [
+      { toolCalls: [{ name: 'exec', args: { command: 'wait' } }] },
+      { text: 'should-not-run' },
+    ],
+    handlers: {
+      exec: async () => ({ ok: true, output: 'done' }),
+    },
+  })
+  let serviceRef!: ReturnType<typeof createConversationSession>
+  const runtime = makeLoopRuntime(stage)
+  const service = createConversationSession({
+    session: runtime.session,
+    prompt: stage.promptVars,
+    gateway: stage.gateway,
+    tools: stage.toolDomain,
+    records: stage.records,
+    sink: stage.sink,
+    stamper: stage.stamper,
+    now: runtime.now,
+    materials: {
+      candidates: async () => ({ rows: [], truncated: false }),
+      load: async () => {
+        const row = stage.records.inputs.get('ins-wd')!
+        stage.records.inputs.withdraw('ins-wd', row.revision)
+        serviceRef.interrupt()
+        const err = new Error('aborted')
+        err.name = 'AbortError'
+        throw err
+      },
+    },
+  })
+  serviceRef = service
+  const origExec = stage.toolDomain.invoke.bind(stage.toolDomain)
+  stage.toolDomain.invoke = async (call, opts) => {
+    const res = await origExec(call, opts)
+    serviceRef.submit({
+      text: 'insert-withdrawn @a.ts',
+      ref: 'ins-wd',
+      insert: true,
+      refs: [{ kind: 'file', at: 17, marker: '@a.ts', source: 'a.ts' }],
+    })
+    return res
+  }
+
+  service.submit({ text: 'start', ref: 'start' })
+  await waitUntilIdle(stage.sink)
+
+  expect(stage.records.inputs.get('ins-wd')?.state).toBe('withdrawn')
+  expect(stage.sink.byKind('error')).toHaveLength(0)
+  expect(stage.sink.byKind('turn.end').at(-1)?.data.reason).toBe('aborted')
+})
+
+test('manageInput consume un-holding an already-queued insert promotes from pending and notifies listeners without duplicating', async () => {
+  let releaseTool!: () => void
+  const toolLatch = new Promise<void>((resolve) => { releaseTool = resolve })
+  const stage = makeStage({
+    turns: [
+      { toolCalls: [{ name: 'exec', args: { command: 'wait' } }] },
+      { text: 'done' },
+    ],
+    handlers: {
+      exec: async () => {
+        await toolLatch
+        return { ok: true, output: 'done' }
+      },
+    },
+  })
+  const { service, runtime } = openSession(stage)
+  let wakes = 0
+  const unsub = service.insertWake.subscribe(() => { wakes += 1 })
+  try {
+    service.submit({ text: 'start', ref: 'start' })
+    await waitFor(() => stage.sink.byKind('tool.call').length === 1 ? true : undefined, 'tool started')
+
+    // Submit an insert while running, hold it, then trigger manage(consume) while it is still queued in inserts.
+    service.submit({ text: 'held-insert', ref: 'ins-hold', insert: true })
+    const row1 = stage.records.inputs.get('ins-hold')!
+    stage.records.inputs.hold('ins-hold', 'paused')
+    expect(service.insertWake.pending()).toBe(false)
+    const wakesBefore = wakes
+    service.manage({ type: 'input.manage', action: 'consume', ref: 'ins-hold', revision: row1.revision })
+    expect(service.insertWake.pending()).toBe(true)
+    expect(wakes).toBe(wakesBefore + 1)
+
+    // Also test a plain row edited to insert: true sitting in pending, then un-held via manage(consume).
+    service.submit({ text: 'was-plain', ref: 'ins-promote' })
+    const plainRow = stage.records.inputs.get('ins-promote')!
+    expect(stage.records.inputs.edit('ins-promote', plainRow.revision, { text: 'now-insert', insert: true })).toBe(true)
+    const edited = stage.records.inputs.get('ins-promote')!
+    const wakesBeforePromote = wakes
+    service.manage({ type: 'input.manage', action: 'consume', ref: 'ins-promote', revision: edited.revision })
+    expect(wakes).toBe(wakesBeforePromote + 1)
+
+    releaseTool()
+    await waitUntilIdle(stage.sink)
+
+    const texts: string[] = []
+    for await (const entry of stage.records.readEntries(runtime.session)) {
+      if (entry.kind === 'user' && 'text' in entry.content) texts.push(entry.content.text)
+    }
+    expect(texts.filter((t) => t === 'held-insert')).toHaveLength(1)
+    expect(texts.filter((t) => t === 'now-insert')).toHaveLength(1)
+  } finally {
+    unsub()
+  }
+})

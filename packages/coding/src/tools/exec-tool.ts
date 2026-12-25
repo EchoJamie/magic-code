@@ -74,20 +74,18 @@ import { refused, specFromRow } from './toolkit.ts'
 export const EXEC_TOOL_NAME = 'exec' as const
 export const EXEC_MAX_OUTPUT_BYTES = 64 * 1024
 const INLINE_BG_PREVIEW_BYTES = 4 * 1024
+const UTF8_ENCODER = new TextEncoder()
+const UTF8_DECODER = new TextDecoder()
 
-function clipUtf8Bytes(text: string, maxBytes: number): { readonly text: string; readonly trimmed: boolean } {
-  if (maxBytes <= 0 || text === '') return { text: '', trimmed: text !== '' }
-  const encoder = new TextEncoder()
-  if (encoder.encode(text).length <= maxBytes) return { text, trimmed: false }
-  let used = 0
-  let out = ''
-  for (const ch of text) {
-    const size = encoder.encode(ch).length
-    if (used + size > maxBytes) return { text: out, trimmed: true }
-    out += ch
-    used += size
+function clipUtf8Bytes(text: string, maxBytes: number): { readonly text: string; readonly trimmed: boolean; readonly bytes: number } {
+  if (maxBytes <= 0 || text === '') return { text: '', trimmed: text !== '', bytes: 0 }
+  const raw = UTF8_ENCODER.encode(text)
+  if (raw.length <= maxBytes) return { text, trimmed: false, bytes: raw.length }
+  let end = maxBytes
+  while (end > 0 && end < raw.length && (raw[end]! & 0xc0) === 0x80) {
+    end -= 1
   }
-  return { text: out, trimmed: false }
+  return { text: UTF8_DECODER.decode(raw.subarray(0, end)), trimmed: true, bytes: end }
 }
 
 function buildInlineBgPreview(stdout: string, stderr: string, outputPath: string): string {
@@ -97,12 +95,12 @@ function buildInlineBgPreview(stdout: string, stderr: string, outputPath: string
   if (stdout !== '') {
     const clipped = clipUtf8Bytes(stdout, remaining)
     if (clipped.text !== '') parts.push(clipped.text)
-    remaining -= new TextEncoder().encode(clipped.text).length
+    remaining -= clipped.bytes
     trimmed = trimmed || clipped.trimmed
   }
   if (stderr !== '') {
     const header = '[stderr]\n'
-    const headerBytes = new TextEncoder().encode(header).length
+    const headerBytes = UTF8_ENCODER.encode(header).length
     if (remaining > headerBytes) {
       const clipped = clipUtf8Bytes(stderr, remaining - headerBytes)
       if (clipped.text !== '') parts.push(`${header}${clipped.text}`)

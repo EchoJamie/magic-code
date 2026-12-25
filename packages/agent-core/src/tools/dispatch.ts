@@ -217,7 +217,7 @@ export function createToolRuntime(options: ToolRuntimeOptions): ToolRuntime {
         const isTurnAborted = (): boolean => opts.signal?.aborted === true
         try {
           for (;;) {
-            if (yieldAttempted) {
+            if (yieldAttempted || isTurnAborted()) {
               rawOutcome = await runPromise
               break
             }

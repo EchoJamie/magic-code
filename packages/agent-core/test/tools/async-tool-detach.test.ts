@@ -54,7 +54,7 @@ describe('backgroundable label sanitization', () => {
     expect(label).not.toContain('token=')
     expect(label).not.toContain('#frag')
     expect(label.endsWith('…')).toBe(true)
-    expect([...label.slice(0, -1)].length).toBe(80)
+    expect([...label].length).toBe(80)
   })
 
   test('web_search collapses whitespace and clips to 60 code points safely with emoji', () => {
@@ -68,7 +68,7 @@ describe('backgroundable label sanitization', () => {
     expect(label).not.toContain('\n')
     expect(label).not.toContain('\t')
     expect(label.endsWith('…')).toBe(true)
-    expect([...label.slice(0, -1)].length).toBe(60)
+    expect([...label].length).toBe(60)
   })
 
   test('mcp tools expose only server/tool without raw args', () => {

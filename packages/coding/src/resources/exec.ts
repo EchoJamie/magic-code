@@ -441,12 +441,8 @@ export async function runCommand(cmd: string, options: CommandOptions): Promise<
       reason = adopted.reason
     }
     if (!adopted.ok) {
-      const pendingInFlight = inFlight.chunks.splice(0)
-      handover.dropped += inFlight.dropped
-      inFlight.size = 0
-      inFlight.dropped = 0
       capturingInFlight = false
-      for (const chunk of pendingInFlight) pushHandoverChunk(handover, chunk)
+      rollbackInFlight(handover, inFlight)
       return { ok: false, reason: reason ?? adopted.reason }
     }
     handedOver.value = true
@@ -485,7 +481,10 @@ export async function runCommand(cmd: string, options: CommandOptions): Promise<
       if (next.kind === 'yield') {
         yieldWaiter?.dispose()
         yieldWaiter = undefined
-        if (options.signal?.aborted === true) continue
+        if (options.signal?.aborted === true) {
+          outcome = { kind: 'canceled' }
+          break
+        }
         if (!safePending(options.yieldToBackground!)) continue
         const result = await attemptAdopt()
         if (!result.ok) {
@@ -604,6 +603,23 @@ function pushBoundedChunk(buffer: BoundedBuffer, chunk: Uint8Array, cap = HANDOV
 /** 唯一维护 `sum(handover.chunks) === handover.size <= HANDOVER_BUFFER_BYTES` 的滑窗入队函数。 */
 export function pushHandoverChunk(handover: Handover, chunk: Uint8Array): void {
   pushBoundedChunk(handover, chunk, HANDOVER_BUFFER_BYTES)
+}
+
+/**
+ * 移交失败时把 `inFlight` 折回 `handover`。
+ * 若 `inFlight` 自身发生过丢弃，丢弃旧 `handover` 以免在旧头部与最新尾部之间留下静默断层。
+ */
+export function rollbackInFlight(handover: Handover, inFlight: BoundedBuffer): void {
+  const pendingInFlight = inFlight.chunks.splice(0)
+  const inFlightDropped = inFlight.dropped
+  inFlight.size = 0
+  inFlight.dropped = 0
+  if (inFlightDropped > 0) {
+    handover.dropped += handover.size + inFlightDropped
+    handover.chunks.length = 0
+    handover.size = 0
+  }
+  for (const chunk of pendingInFlight) pushHandoverChunk(handover, chunk)
 }
 
 /**

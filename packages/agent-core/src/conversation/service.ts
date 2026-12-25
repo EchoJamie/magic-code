@@ -711,9 +711,11 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
           }
         }
       } catch (error) {
-        if ((isCurrentAborted() || isAbortError(error)) && shouldRequeuePending(next)) {
-          inserts.unshift(next)
-          requeued = true
+        if (isCurrentAborted() || isAbortError(error)) {
+          if (shouldRequeuePending(next)) {
+            inserts.unshift(next)
+            requeued = true
+          }
           break
         }
         throw error

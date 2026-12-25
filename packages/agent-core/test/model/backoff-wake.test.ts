@@ -153,6 +153,48 @@ describe('withTransientRetry backoffWake', () => {
     )
     expect(committedParts.map((p) => p.type)).toEqual(['text-delta', 'error'])
   })
+
+  test('unsubscribes backoffWake before yielding backoff-wake and handles same-tick sleep resolution', async () => {
+    const trace: string[] = []
+    let pending = false
+    const trigger: WaitYieldTrigger = {
+      pending: () => pending,
+      subscribe(listener) {
+        trace.push('subscribe')
+        // Fire wake synchronously on a microtask right as sleep resolves normally.
+        queueMicrotask(() => {
+          pending = true
+          listener()
+        })
+        return () => {
+          trace.push('unsubscribe')
+        }
+      },
+    }
+    let calls = 0
+    const retrying = withTransientRetry(
+      async function* () {
+        calls += 1
+        yield { type: 'error', error: transient429() }
+      },
+      {
+        policy: { maxAttempts: 3, baseDelayMs: 50, maxDelayMs: 100 },
+        sleep: async () => {
+          // Resolve normally on the next microtask after listener flips pending + wokeForInsert.
+          await Promise.resolve()
+        },
+      },
+    )
+    const events: string[] = []
+    for await (const part of retrying({ model: 'm', messages: [] }, { backoffWake: trigger }, 1024)) {
+      if (part.type === 'backoff-wake') trace.push('yield:backoff-wake')
+      events.push(part.type)
+    }
+    expect(calls).toBe(1)
+    expect(events).toEqual(['retry', 'backoff-wake'])
+    expect(trace.indexOf('unsubscribe')).toBeGreaterThan(-1)
+    expect(trace.indexOf('unsubscribe')).toBeLessThan(trace.indexOf('yield:backoff-wake'))
+  })
 })
 
 describe('agentLoop backoffWake gating (max 2 wakes per turn)', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAgentHooks } from '@magic/agent-core'
@@ -172,6 +172,52 @@ describe('BackgroundRegistry unified ToolRun support (Layer 1)', () => {
       await Promise.all([closeHookRun.then((ctx) => ctx.runFinallies()), directClose])
       expect(cancelled).toBe(true)
       expect(delivered.some((d) => !('state' in d) && d.stoppedBy === 'scope')).toBe(true)
+    }))
+
+  test('adoptToolTask rejects after close() or scope abort and adopt() fails cleanly when ensureDir fails', () =>
+    withTempDir(async (dir) => {
+      const ws = createWorkspaceService({ roots: [dir] })
+      const bgDir = join(dir, 'bg-closed')
+      const runs = createBackgroundRuns({ dir: bgDir, workspace: ws, stopTimeoutMs: 20 })
+      await runs.close!()
+      const afterClose = await runs.adoptToolTask!({
+        tool: 'web_fetch',
+        label: 'https://example.com',
+        startedAt: 1,
+        promise: Promise.resolve({ ok: true, output: 'done' }),
+        cancel: () => {},
+      })
+      expect(afterClose.ok).toBe(false)
+      expect(runs.running()).toHaveLength(0)
+      expect(existsSync(bgDir)).toBe(false)
+
+      const abortCtl = new AbortController()
+      abortCtl.abort()
+      const bgAborted = join(dir, 'bg-aborted')
+      const abortedRuns = createBackgroundRuns({ dir: bgAborted, workspace: ws, signal: abortCtl.signal })
+      const onAborted = await abortedRuns.adoptToolTask!({
+        tool: 'web_search',
+        label: 'q',
+        startedAt: 1,
+        promise: Promise.resolve({ ok: true, output: 'done' }),
+        cancel: () => {},
+      })
+      expect(onAborted.ok).toBe(false)
+      expect(existsSync(bgAborted)).toBe(false)
+
+      // File occupying backgroundDir makes ensureDir() fail on adopt() without creating logs or registering runs.
+      const blockingFile = join(dir, 'not-a-dir')
+      writeFileSync(blockingFile, 'blocker')
+      const blockedRuns = createBackgroundRuns({ dir: blockingFile, workspace: ws })
+      const adoptRes = await blockedRuns.adopt({
+        command: 'echo hi',
+        cwd: dir,
+        proc: { pid: 1, exited: new Promise(() => {}) },
+        startedAt: 1,
+        prefix: '',
+      })
+      expect(adoptRes.ok).toBe(false)
+      expect(blockedRuns.running()).toHaveLength(0)
     }))
 })
 
