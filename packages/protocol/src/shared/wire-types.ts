@@ -366,6 +366,16 @@ export type ExecResult =
     }
   | {
       readonly ok: false
+      readonly reason: 'backgrounded'
+      readonly trigger: 'insert'
+      readonly message: string
+      readonly background: { readonly id: string; readonly outputPath: string }
+      readonly stdout: string
+      readonly stderr: string
+      readonly truncated?: boolean
+    }
+  | {
+      readonly ok: false
       readonly reason: 'canceled' | 'cleanup'
       readonly message: string
       readonly stdout: string

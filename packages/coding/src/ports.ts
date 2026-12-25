@@ -1,3 +1,4 @@
+import type { WaitYieldTrigger } from '@magic/agent-core'
 import type {
   BackgroundFinish,
   BackgroundRunning,
@@ -62,6 +63,8 @@ export type ExecOptions = {
   readonly maxOutputBytes?: number
   readonly onTimeout?: 'kill' | 'background'
   readonly adopt?: (run: HandoverRun) => Promise<HandoverResult>
+  readonly yieldToBackground?: WaitYieldTrigger | undefined
+  readonly yieldGraceMs?: number | undefined
   readonly onOutput?: (delta: OutputDelta) => void
   readonly signal?: AbortSignal
 }

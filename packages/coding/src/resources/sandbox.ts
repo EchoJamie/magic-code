@@ -180,6 +180,8 @@ export function createSandbox(options: SandboxOptions): Sandbox {
             signal: opts.signal,
             onTimeout: opts.onTimeout,
             ...(opts.adopt === undefined ? {} : { adopt: opts.adopt }),
+            ...(opts.yieldToBackground === undefined ? {} : { yieldToBackground: opts.yieldToBackground }),
+            ...(opts.yieldGraceMs === undefined ? {} : { yieldGraceMs: opts.yieldGraceMs }),
             ...(options.ledger === undefined ? {} : { ledger: options.ledger }),
           })
           // 命令跑出来的真实目录写回会话——下一条不传 cwd 就从这里起。

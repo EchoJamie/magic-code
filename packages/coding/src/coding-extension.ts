@@ -99,6 +99,18 @@ async function raceAbort<T>(
   })
 }
 
+function appendCrossTreeHint(raw: string, hint: string): string {
+  if (raw === '') return hint
+  const trimmed = raw.replace(/\n+$/, '')
+  const lastBreak = trimmed.lastIndexOf('\n')
+  const lastLine = lastBreak === -1 ? trimmed : trimmed.slice(lastBreak + 1)
+  if (/^\[已转后台\s/.test(lastLine)) {
+    const before = lastBreak === -1 ? '' : trimmed.slice(0, lastBreak)
+    return before === '' ? `${hint}\n${lastLine}` : `${before}\n${hint}\n${lastLine}`
+  }
+  return `${raw}${raw.endsWith('\n') ? '' : '\n'}${hint}`
+}
+
 function refLabelOf(git: GitContext): string {
   return git.branch ?? (git.shortSha === undefined ? 'detached' : `@${git.shortSha}`)
 }
@@ -251,6 +263,7 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
         ...(input.notes === undefined ? {} : { notes: input.notes }),
         ...(backgroundPort === undefined ? {} : { background: backgroundPort }),
         ...(input.sudo === undefined ? {} : { sudoAuth: input.sudo }),
+        ...(input.insertWake === undefined ? {} : { yieldToBackground: input.insertWake }),
         trashAvailable,
       })
 
@@ -345,9 +358,7 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
                 hint = crossTreeHint(execCwd === undefined ? { tool: 'exec' } : { tool: 'exec', execCwd })
               }
               if (hint === undefined || hint === '') return { action: 'continue' }
-              const output = ctx.result.output === ''
-                ? hint
-                : `${ctx.result.output}${ctx.result.output.endsWith('\n') ? '' : '\n'}${hint}`
+              const output = appendCrossTreeHint(ctx.result.output, hint)
               return { action: 'continue', result: { ...ctx.result, output } }
             },
           })

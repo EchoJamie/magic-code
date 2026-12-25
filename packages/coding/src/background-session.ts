@@ -61,7 +61,7 @@ export function createBackgroundSession(input: {
       }
       return result.ok && completed.has(id) ? { ...result, finish: completed.get(id)! } : result
   }
-  const port: BackgroundRuns & { adopt(request: AdoptRequest): Promise<AdoptedRun> } = {
+  const port: BackgroundRuns & { adopt(request: AdoptRequest, opts?: { readonly onFinish?: (finish: BackgroundFinish) => void }): Promise<AdoptedRun> } = {
     async start(command: string, opts?: BackgroundStartOptions) {
       const release = input.begin()
       let ready = false

@@ -16,7 +16,7 @@ import type {
   WorktreeRemoveInput,
   WorktreeSwitchInput,
 } from '@magic/protocol'
-import type { EventSink, EventStamper, Materials, PermissionGate, ProjectRules, WorkingNotes } from './ports.ts'
+import type { EventSink, EventStamper, Materials, PermissionGate, ProjectRules, WaitYieldTrigger, WorkingNotes } from './ports.ts'
 import type { AgentHookRegistry } from './hooks/agent-points.ts'
 import type { PromptSection } from './conversation/prompt/sections.ts'
 import type { ToolDefinition } from './tools/registry.ts'
@@ -127,6 +127,7 @@ export interface EngineCodingExtension {
     readonly isolation?: WorkspaceIsolation
     readonly backgroundStateChanged?: (view: BackgroundView) => void
     readonly deliverBackground?: (finish: BackgroundChange, ref: string) => boolean
+    readonly insertWake?: WaitYieldTrigger | undefined
     readonly now?: () => number
   }): CodingSessionPlugin
 }
