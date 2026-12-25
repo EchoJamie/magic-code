@@ -23,6 +23,14 @@ describe('schedule-time · cron 解析与校验', () => {
     expect([...parsed.daysOfWeek].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5])
     expect(parsed.domWildcard).toBe(false)
     expect(parsed.dowWildcard).toBe(false)
+
+    expect([...parseCronExpression('0 9 * * 1-7', 'UTC').daysOfWeek].sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6])
+    expect([...parseCronExpression('0 9 * * 5-7', 'UTC').daysOfWeek].sort((a, b) => a - b)).toEqual([0, 5, 6])
+    expect([...parseCronExpression('0 9 * * 6-7', 'UTC').daysOfWeek].sort((a, b) => a - b)).toEqual([0, 6])
+    expect([...parseCronExpression('0 9 * * 7-7', 'UTC').daysOfWeek].sort((a, b) => a - b)).toEqual([0])
+    expect([...parseCronExpression('0 9 * * 1-7/2', 'UTC').daysOfWeek].sort((a, b) => a - b)).toEqual([0, 1, 3, 5])
+    expect([...parseCronExpression('0 9 * * FRI-7', 'UTC').daysOfWeek].sort((a, b) => a - b)).toEqual([0, 5, 6])
+    expect(() => parseCronExpression('0 9 * * 7-1', 'UTC')).toThrow(/起点大于终点/)
   })
 
   test('拒绝非法字段数、越界值、步进<=0、不可能的公历日期与无效时区', () => {

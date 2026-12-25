@@ -8,6 +8,8 @@
  */
 
 import type {
+  ScheduleExecutorReply,
+  ScheduleExecutorRequest,
   ScheduleRecord,
   ScheduleRunRecord,
   ScheduleTrigger,
@@ -18,38 +20,9 @@ import { reasonOf, refused } from './toolkit.ts'
 export const SCHEDULE_TOOL_NAME = 'schedule'
 export const SCHEDULE_TOOL_NAMES: readonly string[] = [SCHEDULE_TOOL_NAME]
 
-export type ScheduleToolMutation =
-  | {
-      readonly action: 'create'
-      readonly title: string
-      readonly workspace: string
-      readonly prompt: string
-      readonly trigger: ScheduleTrigger
-    }
-  | {
-      readonly action: 'update'
-      readonly id: string
-      readonly title?: string
-      readonly workspace?: string
-      readonly prompt?: string
-      readonly trigger?: ScheduleTrigger
-    }
-  | { readonly action: 'pause'; readonly id: string }
-  | { readonly action: 'resume'; readonly id: string }
-  | { readonly action: 'delete'; readonly id: string }
+export type ScheduleToolMutation = ScheduleExecutorRequest
 
-export type ScheduleToolMutationResult =
-  | {
-      readonly ok: true
-      readonly schedule?: ScheduleRecord
-      readonly deletedId?: string
-      readonly note?: string
-    }
-  | {
-      readonly ok: false
-      readonly reason: string
-      readonly cancelled?: true
-    }
+export type ScheduleToolMutationResult = ScheduleExecutorReply
 
 export type ScheduleToolInspection = {
   readonly schedule: ScheduleRecord
@@ -80,14 +53,16 @@ type ScheduleCall =
 
 const WRITE_ACTIONS = new Set(['create', 'update', 'pause', 'resume', 'delete'])
 
+const MIN_INTERVAL_MS = 1_000
+
 const TRIGGER_SCHEMA = {
   type: 'object',
   description:
-    '触发规则：{kind:"once",runAt:epochMs} | {kind:"interval",everyMs:ms} | {kind:"cron",expr:"5字段cron",timezone:"IANA时区"}',
+    '触发规则：{kind:"once",runAt:epochMs} | {kind:"interval",everyMs:ms(>=1000)} | {kind:"cron",expr:"5字段cron",timezone:"IANA时区"}',
   properties: {
     kind: { type: 'string', enum: ['once', 'interval', 'cron'] },
     runAt: { type: 'integer', description: 'once 触发时间（epoch 毫秒）' },
-    everyMs: { type: 'integer', description: 'interval 固定间隔（毫秒，正整数）' },
+    everyMs: { type: 'integer', description: 'interval 固定间隔（毫秒，>= 1000）' },
     expr: { type: 'string', description: 'cron 标准 5 字段表达式（分 时 日 月 周）' },
     timezone: { type: 'string', description: 'cron 使用的 IANA 时区，例如 Asia/Shanghai 或 UTC' },
   },
@@ -168,8 +143,8 @@ function parseTrigger(raw: unknown): ScheduleTrigger {
   if (kind === 'interval') {
     rejectUnknownKeys(obj, ['kind', 'everyMs'], 'trigger(interval)')
     const everyMs = obj.everyMs
-    if (typeof everyMs !== 'number' || !Number.isSafeInteger(everyMs) || everyMs <= 0) {
-      throw new Error('trigger.everyMs 须为正整数毫秒数')
+    if (typeof everyMs !== 'number' || !Number.isSafeInteger(everyMs) || everyMs < MIN_INTERVAL_MS) {
+      throw new Error(`trigger.everyMs 须为不小于 ${MIN_INTERVAL_MS} 的整数毫秒数`)
     }
     return { kind: 'interval', everyMs }
   }

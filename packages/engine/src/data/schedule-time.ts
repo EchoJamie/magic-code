@@ -104,6 +104,7 @@ function parseFieldAtom(
   names: Readonly<Record<string, number>> | undefined,
   allowSevenAsZero: boolean,
   label: string,
+  preserveSeven = false,
 ): number {
   const upper = raw.toUpperCase()
   let value: number
@@ -114,7 +115,7 @@ function parseFieldAtom(
   } else {
     throw new Error(`cron 字段 ${label} 包含非法值：${raw}`)
   }
-  if (allowSevenAsZero && value === 7) return 0
+  if (allowSevenAsZero && value === 7) return preserveSeven ? 7 : 0
   if (value < min || value > max) {
     throw new Error(`cron 字段 ${label} 越界（允许 ${min}..${max}）：${raw}`)
   }
@@ -160,9 +161,9 @@ function parseCronField(
       if (bounds.length !== 2 || !bounds[0] || !bounds[1]) {
         throw new Error(`cron 字段 ${label} 区间语法非法：${part}`)
       }
-      start = parseFieldAtom(bounds[0], min, max, names, allowSevenAsZero, label)
-      end = parseFieldAtom(bounds[1], min, max, names, allowSevenAsZero, label)
-      if (allowSevenAsZero && bounds[1] === '7') end = 6
+      // 区间边界保留 7 以维持 5-7 / 1-7 / 7-7 的递增含义，落入集合时再归一为 0（周日）。
+      start = parseFieldAtom(bounds[0], min, max, names, allowSevenAsZero, label, true)
+      end = parseFieldAtom(bounds[1], min, max, names, allowSevenAsZero, label, true)
       if (start > end) {
         throw new Error(`cron 字段 ${label} 区间起点大于终点：${part}`)
       }
@@ -172,7 +173,7 @@ function parseCronField(
     }
 
     for (let value = start; value <= end; value += step) {
-      values.add(value)
+      values.add(allowSevenAsZero && value === 7 ? 0 : value)
     }
   }
 

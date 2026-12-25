@@ -177,3 +177,38 @@ export type ScheduleInboxChangedEventData = {
   readonly unreadCount: number
   readonly note?: string
 }
+
+// —— 执行者 ↔ 管理者 写代理契约（与受控 schedule 工具写操作同形） ——
+
+export type ScheduleExecutorRequest =
+  | {
+      readonly action: 'create'
+      readonly title: string
+      readonly workspace: string
+      readonly prompt: string
+      readonly trigger: ScheduleTrigger
+    }
+  | {
+      readonly action: 'update'
+      readonly id: string
+      readonly title?: string
+      readonly workspace?: string
+      readonly prompt?: string
+      readonly trigger?: ScheduleTrigger
+    }
+  | { readonly action: 'pause'; readonly id: string }
+  | { readonly action: 'resume'; readonly id: string }
+  | { readonly action: 'delete'; readonly id: string }
+
+export type ScheduleExecutorReply =
+  | {
+      readonly ok: true
+      readonly schedule?: ScheduleRecord
+      readonly deletedId?: string
+      readonly note?: string
+    }
+  | {
+      readonly ok: false
+      readonly reason: string
+      readonly cancelled?: true
+    }

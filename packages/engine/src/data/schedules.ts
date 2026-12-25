@@ -66,6 +66,8 @@ export type RecordTerminalRunInput = {
   readonly nextStatus?: ScheduleStatus
   readonly nextRunAt?: number | null
   readonly inboxStatus?: ScheduleInboxStatus
+  /** 连续失败自动熔断阈值，默认 `DEFAULT_SCHEDULE_FAULT_THRESHOLD`（3）。 */
+  readonly faultThreshold?: number
 }
 
 export type FinishRunInput = {
@@ -202,6 +204,35 @@ const SCHEDULE_COLUMNS =
 
 const RUN_COLUMNS =
   'id, schedule_id, session_id, scheduled_for, started_at, ended_at, outcome, summary, error, inbox_status, promoted_at'
+
+function computePostRunScheduleState(
+  scheduleRow: ScheduleRow,
+  outcome: ScheduleRunFinalOutcome,
+  overrides: {
+    readonly nextStatus?: ScheduleStatus
+    readonly nextRunAt?: number | null
+    readonly faultThreshold?: number
+  },
+): {
+  readonly status: ScheduleStatus
+  readonly consecutiveFailures: number
+  readonly nextRunAt: number | null
+} {
+  const threshold = overrides.faultThreshold ?? DEFAULT_SCHEDULE_FAULT_THRESHOLD
+  const consecutiveFailures =
+    outcome === 'succeeded'
+      ? 0
+      : outcome === 'failed'
+        ? scheduleRow.consecutive_failures + 1
+        : scheduleRow.consecutive_failures
+  let status = (overrides.nextStatus ?? scheduleRow.status) as ScheduleStatus
+  let nextRunAt = overrides.nextRunAt === undefined ? scheduleRow.next_run_at : overrides.nextRunAt
+  if (outcome === 'failed' && status === 'active' && threshold > 0 && consecutiveFailures >= threshold) {
+    status = 'faulted'
+    nextRunAt = null
+  }
+  return { status, consecutiveFailures, nextRunAt }
+}
 
 export function createScheduleStore(db: Database): ScheduleStore {
   const selectById = db.query<ScheduleRow, [string]>(
@@ -454,17 +485,12 @@ export function createScheduleStore(db: Database): ScheduleStore {
         const scheduleRow = selectById.get(input.scheduleId)
         let updatedSchedule: ScheduleRecord | undefined
         if (scheduleRow !== null) {
-          const consecutiveFailures =
-            input.outcome === 'succeeded'
-              ? 0
-              : input.outcome === 'failed'
-                ? scheduleRow.consecutive_failures + 1
-                : scheduleRow.consecutive_failures
+          const next = computePostRunScheduleState(scheduleRow, input.outcome, input)
           updateScheduleAfterRunStmt.run({
             $id: scheduleRow.id,
-            $status: input.nextStatus ?? scheduleRow.status,
-            $consecutiveFailures: consecutiveFailures,
-            $nextRunAt: input.nextRunAt === undefined ? scheduleRow.next_run_at : input.nextRunAt,
+            $status: next.status,
+            $consecutiveFailures: next.consecutiveFailures,
+            $nextRunAt: next.nextRunAt,
             $lastRunAt: input.at,
             $lastRunOutcome: input.outcome,
             $lastRunSummary: input.summary ?? input.error ?? null,
@@ -498,29 +524,12 @@ export function createScheduleStore(db: Database): ScheduleStore {
         const scheduleRow = selectById.get(existingRun.schedule_id)
         let updatedSchedule: ScheduleRecord | undefined
         if (scheduleRow !== null) {
-          const threshold = input.faultThreshold ?? DEFAULT_SCHEDULE_FAULT_THRESHOLD
-          const consecutiveFailures =
-            input.outcome === 'succeeded'
-              ? 0
-              : input.outcome === 'failed'
-                ? scheduleRow.consecutive_failures + 1
-                : scheduleRow.consecutive_failures
-          let nextStatus = (input.nextStatus ?? scheduleRow.status) as ScheduleStatus
-          let nextRunAt = input.nextRunAt === undefined ? scheduleRow.next_run_at : input.nextRunAt
-          if (
-            input.outcome === 'failed' &&
-            nextStatus === 'active' &&
-            threshold > 0 &&
-            consecutiveFailures >= threshold
-          ) {
-            nextStatus = 'faulted'
-            nextRunAt = null
-          }
+          const next = computePostRunScheduleState(scheduleRow, input.outcome, input)
           updateScheduleAfterRunStmt.run({
             $id: scheduleRow.id,
-            $status: nextStatus,
-            $consecutiveFailures: consecutiveFailures,
-            $nextRunAt: nextRunAt,
+            $status: next.status,
+            $consecutiveFailures: next.consecutiveFailures,
+            $nextRunAt: next.nextRunAt,
             $lastRunAt: input.endedAt,
             $lastRunOutcome: input.outcome,
             $lastRunSummary: summary ?? error,

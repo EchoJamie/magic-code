@@ -167,6 +167,45 @@ describe('ScheduleStore · 运行生命周期、熔断与恢复', () => {
       removeDataDir(dir)
     }
   })
+
+  test('recordTerminalRun 在连续 failed 达到阈值时同样熔断为 faulted 并清空 nextRunAt', () => {
+    const dir = tempDataDir()
+    const store = createRecordsStore({ dataDir: dir, workspace: WORKSPACE })
+    try {
+      store.schedules.create({
+        id: 's-term-cb',
+        title: '终态熔断测试',
+        workspace: '/repo/alpha',
+        prompt: '检查',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        nextRunAt: T0 + 60_000,
+        now: T0,
+      })
+
+      for (let i = 1; i <= 3; i += 1) {
+        const res = store.schedules.recordTerminalRun({
+          id: `rt-${i}`,
+          scheduleId: 's-term-cb',
+          sessionId: `sess-rt-${i}`,
+          scheduledFor: T0 + i,
+          at: T0 + 10 + i,
+          outcome: 'failed',
+          error: `fail-${i}`,
+        })
+        if (i < 3) {
+          expect(res.schedule?.status).toBe('active')
+          expect(res.schedule?.consecutiveFailures).toBe(i)
+        } else {
+          expect(res.schedule?.status).toBe('faulted')
+          expect(res.schedule?.consecutiveFailures).toBe(3)
+          expect(res.schedule?.nextRunAt).toBeNull()
+        }
+      }
+    } finally {
+      store.close()
+      removeDataDir(dir)
+    }
+  })
 })
 
 describe('ScheduleStore · Inbox 隔离、归档与原子晋升', () => {

@@ -141,7 +141,8 @@ describe('defineScheduleTool', () => {
 
     expect(() => tool.prepare({ action: 'update', id: 'sched-1' })).toThrow(/至少需提供/)
     expect(() => tool.prepare({ action: 'create', title: 't', workspace: '/w', prompt: 'p', trigger: { kind: 'cron', expr: '* * *', timezone: 'UTC' } })).toThrow(/5 字段/)
-    expect(() => tool.prepare({ action: 'create', title: 't', workspace: '/w', prompt: 'p', trigger: { kind: 'interval', everyMs: 0 } })).toThrow(/everyMs/)
+    expect(() => tool.prepare({ action: 'create', title: 't', workspace: '/w', prompt: 'p', trigger: { kind: 'interval', everyMs: 0 } })).toThrow(/everyMs.*1000/)
+    expect(() => tool.prepare({ action: 'create', title: 't', workspace: '/w', prompt: 'p', trigger: { kind: 'interval', everyMs: 999 } })).toThrow(/everyMs.*1000/)
     expect(() => tool.prepare({ action: 'create', title: 't', workspace: '/w', prompt: 'p', trigger: { kind: 'once', runAt: -1 } })).toThrow(/runAt/)
     expect(() => tool.prepare({ action: 'pause', id: 'sched-1', extra: true })).toThrow(/不支持的参数键/)
     expect(() => tool.prepare({ action: 'bogus' })).toThrow(/不支持的 schedule action/)
