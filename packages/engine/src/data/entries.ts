@@ -373,15 +373,21 @@ function isInputRefs(refs: unknown): boolean {
   })
 }
 
+function isOptionalBackgroundMeta(value: Record<string, unknown>): boolean {
+  return (value.kind === undefined || value.kind === 'command' || value.kind === 'tool')
+    && (value.tool === undefined || typeof value.tool === 'string')
+}
 function isBackgroundFinish(value: unknown): boolean {
-  return isRecord(value) && typeof value.id === 'string' && typeof value.command === 'string' && typeof value.outputPath === 'string'
+  return isRecord(value) && isOptionalBackgroundMeta(value)
+    && typeof value.id === 'string' && typeof value.command === 'string' && typeof value.outputPath === 'string'
     && typeof value.ok === 'boolean' && (value.exit === null || Number.isInteger(value.exit))
     && (value.stopped === undefined || value.stopped === true)
     && (value.reason === undefined || typeof value.reason === 'string')
     && (value.stoppedBy === undefined || ['model', 'user', 'scope'].includes(String(value.stoppedBy)))
 }
 function isBackgroundChange(value: unknown): boolean {
-  return isBackgroundFinish(value) || (isRecord(value) && value.state === 'unconfirmed' && typeof value.id === 'string'
+  return isBackgroundFinish(value) || (isRecord(value) && isOptionalBackgroundMeta(value)
+    && value.state === 'unconfirmed' && typeof value.id === 'string'
     && typeof value.command === 'string' && typeof value.outputPath === 'string' && typeof value.reason === 'string'
     && ['model', 'user'].includes(String(value.stoppedBy)))
 }

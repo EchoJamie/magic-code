@@ -1,3 +1,4 @@
+import type { AsyncToolBackgroundHost, DetachedToolTaskRequest, DetachedToolTaskResult } from '@magic/agent-core'
 import type { BackgroundChange, BackgroundFinish, BackgroundStop, BackgroundView } from '@magic/protocol'
 import type { BackgroundRuns, BackgroundStartOptions } from './ports.ts'
 import type { AdoptedRun, AdoptRequest, BackgroundRegistry } from './resources/background.ts'
@@ -53,11 +54,19 @@ export function createBackgroundSession(input: {
       const result = await pending
       if (!result.ok) stopSources.delete(id)
       if (!result.ok && waiting.includes(id)) {
-        // 失败是一次实际变化；后续由模型据事实判断，不靠轮询。
+        // 失败是一次实际变化；取消等待前先捕获快照以完整保留 kind 与 tool。
+        const current = running().find(run => run.id === id)
         cancelWait()
-        input.deliver({ id, command: running().find(run => run.id === id)?.command ?? id,
-          outputPath: running().find(run => run.id === id)?.outputPath ?? '', state: 'unconfirmed', stoppedBy: source,
-          reason: `单项停止未确认：${result.reason}` }, `background-stop:${input.execution}:${id}:${crypto.randomUUID()}`)
+        input.deliver({
+          ...(current?.kind === undefined ? {} : { kind: current.kind }),
+          ...(current?.tool === undefined ? {} : { tool: current.tool }),
+          id,
+          command: current?.command ?? id,
+          outputPath: current?.outputPath ?? '',
+          state: 'unconfirmed',
+          stoppedBy: source,
+          reason: `单项停止未确认：${result.reason}`,
+        }, `background-stop:${input.execution}:${id}:${crypto.randomUUID()}`)
       }
       return result.ok && completed.has(id) ? { ...result, finish: completed.get(id)! } : result
   }
@@ -120,5 +129,34 @@ export function createBackgroundSession(input: {
       return { ok: true, state: 'waiting', ids: waiting }
     },
   }
-  return { port, view, cancelWait, waiting: () => waiting.length > 0, stop: (id: string) => stop(id, 'user') }
+  const asyncTools: AsyncToolBackgroundHost = {
+    async adoptToolTask(request: DetachedToolTaskRequest): Promise<DetachedToolTaskResult> {
+      if (typeof input.runs.adoptToolTask !== 'function') {
+        return { ok: false, reason: '后台注册表未实现工具任务托管' }
+      }
+      const release = input.begin()
+      let ready = false
+      let early: BackgroundFinish | undefined
+      try {
+        const result = await input.runs.adoptToolTask({
+          ...request,
+          onFinish(done) {
+            if (!ready) early = done
+            else finish(done, release)
+          },
+        })
+        if (result.ok) owned.add(result.id)
+        else release()
+        ready = true
+        if (early) finish(early, release)
+        changed()
+        return result
+      } catch (error) {
+        release()
+        throw error
+      }
+    },
+  }
+  const close = (): Promise<void> => input.runs.close?.() ?? Promise.resolve()
+  return { port, asyncTools, view, cancelWait, waiting: () => waiting.length > 0, stop: (id: string) => stop(id, 'user'), close }
 }

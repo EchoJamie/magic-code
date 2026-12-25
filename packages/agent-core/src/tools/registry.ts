@@ -37,9 +37,16 @@ export type ToolRunResult = {
   readonly notExecuted?: true
 }
 
+export type ToolBackgroundablePolicy = {
+  readonly detachOnInsert: true
+  readonly graceMs?: number
+  readonly describe?: (args: Readonly<Record<string, unknown>>) => string
+}
+
 export type ToolDefinition = {
   readonly spec: ToolSpec
   readonly access?: ToolAccessPolicy
+  readonly backgroundable?: ToolBackgroundablePolicy
   readonly unavailable?: string
   readonly prepare: (args: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>>
   readonly run: (

@@ -125,6 +125,7 @@ export * from './mcp/index.ts'
 export { createRegistry, defineTool } from './tools/registry.ts'
 export type {
   ToolAccessPolicy,
+  ToolBackgroundablePolicy,
   ToolDefinition,
   ToolRegistry,
   ToolRunContext,
@@ -148,6 +149,7 @@ export {
   OUTPUT_REJECTED,
   agentFailedOutput,
   crashedOutput,
+  detachedToolOutput,
   externalCanceledOutput,
   externalEmptyOutput,
   externalFailedOutput,

@@ -69,3 +69,57 @@ test('RunWire 在线启动可选字段与已退役字段清理校验', () => {
   const input: import('../src/conversation/control.ts').UserInput = { text: 'hello' }
   expect('skills' in input).toBe(false)
 })
+
+test('后台运行/终态/变化载荷兼容旧 command 与 async tool（kind/tool 可选且 tool 不带 cwd）', () => {
+  const legacyRunning: import('../src/shared/wire-types.ts').BackgroundRunning = {
+    id: 'bg-1',
+    command: 'sleep 10',
+    outputPath: '/tmp/bg-1.log',
+    cwd: '/repo',
+  }
+  const toolRunning: import('../src/shared/wire-types.ts').BackgroundRunning = {
+    kind: 'tool',
+    tool: 'web_fetch',
+    id: 'bg-2',
+    command: 'https://example.com',
+    outputPath: '/tmp/bg-2.log',
+    state: 'running',
+  }
+  const legacyFinish: import('../src/shared/wire-types.ts').BackgroundFinish = {
+    id: 'bg-1',
+    command: 'sleep 10',
+    outputPath: '/tmp/bg-1.log',
+    ok: true,
+    exit: 0,
+  }
+  const toolFinish: import('../src/shared/wire-types.ts').BackgroundFinish = {
+    kind: 'tool',
+    tool: 'web_fetch',
+    id: 'bg-2',
+    command: 'https://example.com',
+    outputPath: '/tmp/bg-2.log',
+    ok: true,
+    exit: null,
+  }
+  const toolChangeFinish: import('../src/conversation/background.ts').BackgroundChange = toolFinish
+  const toolChangeUnconfirmed: import('../src/conversation/background.ts').BackgroundChange = {
+    kind: 'tool',
+    tool: 'web_fetch',
+    id: 'bg-2',
+    command: 'https://example.com',
+    outputPath: '/tmp/bg-2.log',
+    state: 'unconfirmed',
+    reason: '超时未确认',
+    stoppedBy: 'user',
+  }
+  const doneEvent: import('../src/conversation/events.ts').EventDataOf['exec.background.done'] = toolFinish
+
+  expect('kind' in legacyRunning).toBe(false)
+  expect(toolRunning.kind).toBe('tool')
+  expect(toolRunning.tool).toBe('web_fetch')
+  expect('cwd' in toolRunning).toBe(false)
+  expect('kind' in legacyFinish).toBe(false)
+  expect(toolChangeFinish.kind).toBe('tool')
+  expect('state' in toolChangeUnconfirmed && toolChangeUnconfirmed.state).toBe('unconfirmed')
+  expect(doneEvent.exit).toBeNull()
+})

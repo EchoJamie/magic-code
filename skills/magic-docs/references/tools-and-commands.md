@@ -8,7 +8,7 @@
 
 | 工具 | 用途与关键参数 | 说明 |
 | --- | --- | --- |
-| `exec` | 执行 shell 命令：`command`、`description`（<=50 字）、`timeoutMs`（默认 `120000` 毫秒；`null` 为无限等待）、`background`（布尔，仅协调者可用后台执行） | 前台超时未结束时自动转入后台并返回 `id` 与输出文件路径（`null` 除外）；长驻服务设 `background: true` 且不加 `nohup`/`&`；`timeoutMs` 与 `background` 不可同时传入 |
+| `exec` | 执行 shell 命令：`command`、`description`（<=50 字）、`timeoutMs`（默认 `120000` 毫秒；`null` 为无限等待）、`background`（布尔，仅协调者可用后台执行） | 前台超时未结束或运行期间收到插入式消息（`Tab` / `insert: true`，宽限窗首次 `1.5s`、同批已让出后 `250ms`，按工具启动时刻起算）时，非破坏性转入会话后台（`bg-N`）并返回 `id` 与输出文件路径（含 `timeoutMs: null`，不杀进程、不截断兄弟工具）；长驻服务设 `background: true` 且不加 `nohup`/`&`；`timeoutMs` 与 `background` 不可同时传入 |
 | `read` | 按行读取文件：`path`、`from`（起始行，1 起）、`lines`（行数） | 支持工作区外路径、后台输出日志及自身工作笔记 |
 | `write` | 新建或整写文件：`path`、`content` | 覆盖写入，不自动创建上级目录 |
 | `edit` | 精确串替换：`path` + `{ old, new }` **或** `{ edits: [{ old, new }, ...] }` | 两形二选一不可混用；每处 `old` 必须唯一匹配；`edits` 在内存中按序原子应用，任一失配则整体回滚（文件读取上限 `1 MiB`） |
@@ -20,8 +20,8 @@
 
 | 工具 | 用途与关键参数 | 说明 |
 | --- | --- | --- |
-| `web_search` | 联网搜索摘要：`query`（1–128 字符） | 返回标题、URL、日期与摘要（非原文），**不依赖 `cantrip`** |
-| `web_fetch` | 代读网页并按问题提炼：`url`、`prompt` | 缓存原始 Markdown 15 分钟并由 `cantrip` 提炼答案；**未配置 `models.cantrip` 时会阻断执行** |
+| `web_search` | 联网搜索摘要：`query`（1–128 字符） | 返回标题、URL、日期与摘要（非原文），**不依赖 `cantrip`**；运行期间收到插入式消息且超过宽限窗（`1.5s` / `250ms`）时无损脱钩转入统一后台，不取消在途请求 |
+| `web_fetch` | 代读网页并按问题提炼：`url`、`prompt` | 缓存原始 Markdown 15 分钟并由 `cantrip` 提炼答案；**未配置 `models.cantrip` 时会阻断执行**；运行期间收到插入式消息且超过宽限窗（`1.5s` / `250ms`）时无损脱钩转入统一后台，不取消在途抓取与提炼 |
 
 ### 技能、计划与历史（3 个）
 
@@ -37,7 +37,7 @@
 | --- | --- | --- |
 | `agent` | 仅协调者 | `action: "spawn" \| "status" \| "model" \| "stop"`：`spawn`（`name`, `brief`, `role?`, `workspace?: "inherit"\|"worktree"`, `model?`, `readonly?`, `taskId?`）自动发 `@name brief` 上板；`status` 查名册/游标/worktree/`last_error`；`model` 为 `waiting` 成员原位切换模型保留上下文；`stop` 停止指定或全部运行中 Worker（不隐式删除未合入 worktree） |
 | `board` | 全员可读发；`tasks` 写仅限协调者 | `action: "post" \| "read" \| "tasks"`：`post`（`content` 支持 `@name`/`@coordinator`/`@all` 唤醒与 `#seq` 引用）；`read`（`since?` 增量读取并附带任务快照）；`tasks`（`op: "create" \| "update" \| "clear"`, `tasks` / `task` 维护轻量无审批 DAG） |
-| `background` | 仅协调者 | `action: "wait" \| "stop"`：`wait` 传入 `ids` 非空去重数组让出当前轮次直到任一目标变化；`stop` 传入 `id` 停止本会话后台命令 |
+| `background` | 仅协调者 | `action: "wait" \| "stop"`：`wait` 传入 `ids` 非空去重数组让出当前轮次直到任一目标变化；`stop` 传入 `id` 停止本会话后台命令或脱钩的后台工具任务（`exec` / `web_fetch` / `web_search` / `mcp__*` 统一使用 `bg-N` 编号、`/ps` 面板与完成通知） |
 | `worktree` | 协调者全动作；Worker 仅 `list` | **始终静态注册**（非 Git 目录或多仓父目录亦可调用）。`action: "list" \| "create" \| "switch" \| "leave" \| "remove"`，按动作搭配 `repo?`、`branch?`、`base?`、`alias?`、`createBranch?`、`target?`、`force?`、`forceExternal?` |
 
 ## 2. 权限与安全策略（默认放行 + 硬禁止清单）

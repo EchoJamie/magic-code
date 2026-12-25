@@ -13,6 +13,7 @@ export type BackgroundCommandRequest =
   | { readonly type: 'background.stop'; readonly target: BackgroundTarget }
 
 export type BackgroundChange = BackgroundFinish | {
+  readonly kind?: 'command' | 'tool'; readonly tool?: string
   readonly id: string; readonly command: string; readonly outputPath: string
   readonly state: 'unconfirmed'; readonly reason: string; readonly stoppedBy: 'user' | 'model'
 }

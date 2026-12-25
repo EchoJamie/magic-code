@@ -63,6 +63,8 @@ export type RecoveryScan = {
 }
 
 export type BackgroundFinish = {
+  readonly kind?: 'command' | 'tool'
+  readonly tool?: string
   readonly reason?: string
   readonly stoppedBy?: 'model' | 'user' | 'scope'
   readonly id: string
@@ -74,6 +76,8 @@ export type BackgroundFinish = {
 }
 
 export type BackgroundRunning = {
+  readonly kind?: 'command' | 'tool'
+  readonly tool?: string
   readonly state?: 'running' | 'stopping' | 'unconfirmed'
   readonly reason?: string
   readonly startedAt?: number

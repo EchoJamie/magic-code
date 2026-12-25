@@ -61,6 +61,17 @@ export function defineWebSearchTool(deps: WebSearchDeps): ToolDefinition {
   return defineTool<{ query: string }>({
     spec: WEB_SEARCH_SPEC,
     access: { readonlyWorker: true },
+    backgroundable: {
+      detachOnInsert: true,
+      describe(args) {
+        const raw = args['query']
+        if (typeof raw !== 'string') return 'web_search'
+        const clean = raw.replace(/\s+/g, ' ').trim()
+        if (clean === '') return 'web_search'
+        const chars = [...clean]
+        return chars.length > 60 ? `${chars.slice(0, 60).join('')}…` : clean
+      },
+    },
     // 服务身份由装配写死；权限卡据此写清发往哪一台服务
     via: WEB_SERVICE_HOST,
     get unavailable() {

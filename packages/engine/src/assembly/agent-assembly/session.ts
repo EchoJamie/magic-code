@@ -17,6 +17,7 @@ import {
   AGENT_TOOL_NAMES,
   BUSINESS_ALLOWED_HOOK_ORDER,
   COORDINATION_TOOL_HOOK_ORDER,
+  DEFAULT_YIELD_GRACE_MS,
   MECHANISM_WAIT_HOOK_ORDER,
   OUTPUT_CANCELED_BEFORE_RUN,
   OUTPUT_REJECTED,
@@ -50,6 +51,7 @@ import {
   type SudoValidator,
   type ToolDefinition,
   type ToolRuntime,
+  type WaitYieldTrigger,
   type WebServiceRef,
   type WebSource,
   type WorkspaceIsolation,
@@ -175,12 +177,27 @@ export function createAgentSession(input: {
     ? model.webSource()
     : { ok: true, web: webSource, provider: 'injected', scope: 'injected' }
 
+  let cantripLocalId = 0
+  const cantripStamper: EventStamper = {
+    stamp: (kind, data) =>
+      ({
+        id: (cantripLocalId += 1),
+        session,
+        turn: null,
+        step: null,
+        at: now(),
+        kind,
+        data,
+      }) as ReturnType<EventStamper['stamp']>,
+    beginTurn: () => undefined,
+  }
+
   const webFetchTool = defineWebFetchTool({
     web: webService,
     distiller: () => {
       if (!model.canDistill()) return undefined
       try {
-        const selected = model.cantrip(stamper)
+        const selected = model.cantrip(cantripStamper)
         if ('failure' in selected) throw new Error(selected.failure)
         return createPageDistiller(selected)
       } catch (error) {
@@ -202,21 +219,62 @@ export function createAgentSession(input: {
     return role
   }
 
+  const closeState: { dispatched: boolean; flight: Promise<void> | undefined } = {
+    dispatched: false,
+    flight: undefined,
+  }
+  let sessionClosed = false
+
   let latestBackgroundView: BackgroundView = { commands: [], waiting: [] }
   let attachedService: ConversationSession | undefined
   let coordination: ReturnType<typeof createCollaborationBoundary> | undefined
 
-  const deliverBackground = (finish: BackgroundChange, ref: string): boolean => {
-    const item = { ref, text: backgroundNoticeText(finish), notice: true as const, background: finish, origin: 'background' as const }
-    if (signal.aborted || coordination?.boundary.admit() !== undefined || attachedService === undefined) {
-      records.inputs.accept(item, now())
-      records.inputs.hold(ref, '执行范围已停止；后台终态仅记录')
-    } else {
-      attachedService.submit(item)
+  const earlyInsertListeners = new Set<() => void>()
+  const earlyUnsubByListener = new Map<() => void, () => void>()
+  let liveInsertWake: WaitYieldTrigger | undefined
+  const bindInsertWake = (target: WaitYieldTrigger): void => {
+    liveInsertWake = target
+    for (const listener of earlyInsertListeners) {
+      earlyUnsubByListener.set(listener, target.subscribe(listener))
     }
-    const accepted = records.inputs.get(ref) !== undefined
-    if (accepted && !('state' in finish)) sink.emit(stamper.stamp('exec.background.done', finish))
-    return accepted
+    earlyInsertListeners.clear()
+  }
+  const insertWakeProxy: WaitYieldTrigger = {
+    pending: () => liveInsertWake?.pending() ?? false,
+    subscribe(listener) {
+      if (liveInsertWake !== undefined) return liveInsertWake.subscribe(listener)
+      earlyInsertListeners.add(listener)
+      return () => {
+        earlyInsertListeners.delete(listener)
+        const unsub = earlyUnsubByListener.get(listener)
+        if (unsub !== undefined) {
+          earlyUnsubByListener.delete(listener)
+          unsub()
+        }
+      }
+    },
+    graceMs: () => liveInsertWake?.graceMs?.() ?? DEFAULT_YIELD_GRACE_MS,
+    notifyYielded: () => liveInsertWake?.notifyYielded?.(),
+  }
+
+  const deliverBackground = (finish: BackgroundChange, ref: string): boolean => {
+    // ToolRun 由 onSessionClose 有界收尾；CommandRun 由并行的 ProcessLedger/reap() 在 recordsStore.close() 前落账，
+    // 仅拦截关后迟到的 ToolRun，CommandRun 仍走 closeState.dispatched 分支落盘并在外层 try/catch 兜底关库竞态。
+    if (sessionClosed && finish.kind === 'tool') return false
+    try {
+      const item = { ref, text: backgroundNoticeText(finish), notice: true as const, background: finish, origin: 'background' as const }
+      if (signal.aborted || closeState.dispatched || coordination?.boundary.admit() !== undefined || attachedService === undefined) {
+        records.inputs.accept(item, now())
+        records.inputs.hold(ref, '执行范围已停止；后台终态仅记录')
+      } else {
+        attachedService.submit(item)
+      }
+      const accepted = records.inputs.get(ref) !== undefined
+      if (accepted && !('state' in finish)) sink.emit(stamper.stamp('exec.background.done', finish))
+      return accepted
+    } catch {
+      return false
+    }
   }
 
   const initialProfile = resolveAgentProfile({ member: identity })
@@ -235,11 +293,17 @@ export function createAgentSession(input: {
     ...(sudoAuth === undefined ? {} : { sudo: sudoAuth }),
     ...(isolation === undefined ? {} : { isolation }),
     backgroundStateChanged: (view) => {
-      latestBackgroundView = view
-      input.onBackgroundChanged?.(view)
-      sink.emit(stamper.stamp('background.state', view))
+      if (sessionClosed) return
+      try {
+        latestBackgroundView = view
+        input.onBackgroundChanged?.(view)
+        sink.emit(stamper.stamp('background.state', view))
+      } catch {
+        // 关库后的迟到状态快照不向外抛异常。
+      }
     },
     deliverBackground,
+    insertWake: insertWakeProxy,
     now,
   })
 
@@ -381,11 +445,16 @@ export function createAgentSession(input: {
     }
   }
 
-  const closeState: { dispatched: boolean; flight: Promise<void> | undefined } = {
-    dispatched: false,
-    flight: undefined,
-  }
-  let sessionClosed = false
+  hooks.register('onSessionClose', {
+    id: 'session.mark-closed',
+    tier: 'builtin',
+    order: -1000,
+    run(ctx) {
+      ctx.onFinally(() => {
+        sessionClosed = true
+      })
+    },
+  })
 
   hooks.register('beforeInput', {
     id: 'session.no-model-refusal',
@@ -462,6 +531,9 @@ export function createAgentSession(input: {
     blobs: records.blobs,
     tools: allToolDefs,
     extension: codingPlugin.toolExtension,
+    insertWake: insertWakeProxy,
+    ...(codingPlugin.asyncToolBackground === undefined ? {} : { asyncToolBackground: codingPlugin.asyncToolBackground }),
+    now,
   })
 
   const validateRoleTools = (): void => {
@@ -616,6 +688,7 @@ export function createAgentSession(input: {
     ...(initialProfile.enableGoal && goal !== undefined ? { goal } : {}),
   })
   attachedService = service
+  bindInsertWake(service.insertWake)
   // 在全部 coding.* / session.* / agent.* 内置钩子注册完毕后再开放外部会话钩子挂载。
   input.registerSessionHooks?.(hooks, { session })
 
@@ -628,16 +701,21 @@ export function createAgentSession(input: {
 
   const runSessionClose = (): Promise<void> | undefined => {
     if (sessionClosed || closeState.dispatched) {
-      sessionClosed = true
       return closeState.flight
     }
-    sessionClosed = true
     closeState.dispatched = true
-    if (!hooks.has('onSessionClose')) return undefined
+    if (!hooks.has('onSessionClose')) {
+      sessionClosed = true
+      return undefined
+    }
     closeState.flight = hooks.run('onSessionClose', {
       sessionId: session,
       input: { session },
-    }).then((closeCtx) => closeCtx.runFinallies())
+    })
+      .then((closeCtx) => closeCtx.runFinallies())
+      .finally(() => {
+        sessionClosed = true
+      })
     return closeState.flight
   }
 

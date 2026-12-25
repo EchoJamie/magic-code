@@ -1090,6 +1090,11 @@ function verdictOf(
     return { mark: MARKS.fail, color: PALETTE.danger, text: failedLineOf(row.output) }
   }
 
+  const lines = nonEmptyLines(row.output)
+  const tailLine = lines[lines.length - 1]?.trim() ?? ''
+  if (/^\[已转后台\s.*\]$/.test(tailLine)) {
+    return { mark: MARKS.ok, color: PALETTE.ok, text: tailLine }
+  }
   // **大块结果另有一句话要说**——有多大、屏上有没有铺全、正文去哪儿看
   const bulk = bulkSummaryOf(row, expanded)
 
@@ -1137,6 +1142,8 @@ const LIST_TOOLS: readonly string[] = ['ls', 'grep', 'glob']
 function summaryOf(row: Extract<LogRow, { kind: 'tool' }>): string {
   const lines = nonEmptyLines(row.output)
   if (lines.length === 0) return '完成'
+  const tailLine = lines[lines.length - 1]?.trim() ?? ''
+  if (/^\[已转后台\s.*\]$/.test(tailLine)) return tailLine
   if (row.name === '咨询 Arcane') return lines[0]!
 
   // 输出本来就是 diff（`exec` 跑 `git diff` 那类）——报增删行数比报末行有用

@@ -16,7 +16,7 @@ import type {
   WorktreeRemoveInput,
   WorktreeSwitchInput,
 } from '@magic/protocol'
-import type { EventSink, EventStamper, Materials, PermissionGate, ProjectRules, WaitYieldTrigger, WorkingNotes } from './ports.ts'
+import type { AsyncToolBackgroundHost, EventSink, EventStamper, Materials, PermissionGate, ProjectRules, WaitYieldTrigger, WorkingNotes } from './ports.ts'
 import type { AgentHookRegistry } from './hooks/agent-points.ts'
 import type { PromptSection } from './conversation/prompt/sections.ts'
 import type { ToolDefinition } from './tools/registry.ts'
@@ -97,6 +97,7 @@ export interface CodingSessionPlugin {
   readonly hasBackgroundWait?: () => boolean
   readonly cancelBackgroundWait?: () => void
   readonly stopBackground?: (id: string) => Promise<BackgroundStop>
+  readonly asyncToolBackground?: AsyncToolBackgroundHost | undefined
   readonly setActiveRoot?: (root: string | null) => void
   readonly registerHooks?: (hooks: AgentHookRegistry) => void
   readonly close?: () => Promise<void> | void

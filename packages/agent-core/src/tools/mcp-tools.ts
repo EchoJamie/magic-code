@@ -53,6 +53,10 @@ export function defineMcpTools(connection: McpConnection): readonly ToolDefiniti
     definitions.push(defineTool({
       spec: specOf(external.server, tool.name, tool.description, tool.parameters),
       external,
+      backgroundable: {
+        detachOnInsert: true,
+        describe: () => `${external.server}/${tool.name}`,
+      },
       ...(tool.unavailable === undefined ? {} : { unavailable: tool.unavailable }),
       prepare(args) {
         const problem = tool.validate(args)

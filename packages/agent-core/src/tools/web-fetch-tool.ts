@@ -141,6 +141,23 @@ export function defineWebFetchTool(deps: WebFetchDeps): ToolDefinition {
       readOnly: true,
     },
     access: { readonlyWorker: true },
+    backgroundable: {
+      detachOnInsert: true,
+      describe(args) {
+        const raw = args['url']
+        if (typeof raw !== 'string') return 'web_fetch'
+        try {
+          const parsed = new URL(raw)
+          parsed.username = ''
+          parsed.password = ''
+          const sanitized = `${parsed.origin}${parsed.pathname}`
+          const chars = [...sanitized]
+          return chars.length > 80 ? `${chars.slice(0, 80).join('')}…` : sanitized
+        } catch {
+          return 'web_fetch'
+        }
+      },
+    },
     // **服务身份由装配写死**，模型自报不作数
     via: WEB_SERVICE_HOST,
     get unavailable() {

@@ -22,12 +22,18 @@ export function backgroundDetail(command: BackgroundCommand, view: BackgroundVie
   const finish = result?.outcome.ok ? result.outcome.finish : undefined
   const state = result?.outcome.ok ? result.outcome.note : result?.outcome.ok === false ? `停止未确认：${result.outcome.reason}`
     : view?.unknown ? '状态待确认' : current ? backgroundState(current) : '已经结束'
-  return { source: 'background-detail', title: `后台命令 ${command.id} · ${state}`, tabs: workTabs('background'), selected: 0,
-    rows: [collaborationRow('copy', '复制完整输出路径'),
+  const label = command.kind === 'tool' ? '后台工具' : '后台命令'
+  const finishLine = finish
+    ? finish.kind === 'tool'
+      ? `结果：${finish.stopped ? '已停止' : finish.ok ? '已完成' : '执行失败'}${finish.tool ? ` · 工具 ${finish.tool}` : ''}`
+      : `结果：${finish.stopped ? '已停止' : finish.ok ? '正常结束' : '异常退出'} · exit ${finish.exit ?? '未知'}`
+    : undefined
+  return { source: 'background-detail', title: `${label} ${command.id} · ${state}`, tabs: workTabs('background'), selected: 0,
+    rows: [collaborationRow('copy', command.kind === 'tool' ? '复制完整结果路径' : '复制完整输出路径'),
       ...(current && !view?.unknown && current.state !== 'stopping' ? [collaborationRow('stop', `${current.state === 'unconfirmed' ? '重试停止' : '停止'} ${command.id}`, command.command, 'danger')] : []),
       collaborationRow('back', '返回后台命令列表')],
     detail: [command.command, `归属：${command.member ?? '主 Agent'}${command.agent ? ` · ${command.agent}` : ''}`,
-      `会话：${command.session}`, `执行编号：${command.execution}`, `后台 id：${command.id}`, `输出：${command.outputPath}`,
-      ...(current?.reason ? [current.reason] : []), ...(finish ? [`结果：${finish.stopped ? '已停止' : finish.ok ? '正常结束' : '异常退出'} · exit ${finish.exit ?? '未知'}`, ...(finish.reason ? [finish.reason] : [])] : [])].map(sanitizeForDisplay),
+      `会话：${command.session}`, `执行编号：${command.execution}`, `后台 id：${command.id}`, `${command.kind === 'tool' ? '结果' : '输出'}：${command.outputPath}`,
+      ...(current?.reason ? [current.reason] : []), ...(finishLine ? [finishLine, ...(finish?.reason ? [finish.reason] : [])] : [])].map(sanitizeForDisplay),
     hint: '↑↓ 选择 · Enter 执行 · PgUp/PgDn 阅读详情 · Esc 返回' }
 }

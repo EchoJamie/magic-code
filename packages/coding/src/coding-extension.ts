@@ -204,6 +204,13 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
       })
 
       let closed = false
+      let closePromise: Promise<void> | undefined
+      const closeCodingSession = (): Promise<void> => {
+        if (closePromise !== undefined) return closePromise
+        closed = true
+        closePromise = (bgSession?.close() ?? Promise.resolve()).catch(() => undefined)
+        return closePromise
+      }
       const runs =
         extOptions.backgroundRuns ??
         (extOptions.backgroundDir === undefined
@@ -313,6 +320,7 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
               hasBackgroundWait: () => bgSession.port.running().length > 0,
               cancelBackgroundWait: () => bgSession.cancelWait(),
               stopBackground: (id) => bgSession.stop(id),
+              asyncToolBackground: bgSession.asyncTools,
             }),
         registerHooks(hooks: AgentHookRegistry) {
           hooks.register('beforeToolCall', {
@@ -395,12 +403,12 @@ export function createCodingExtension(extOptions: CodingExtensionOptions = {}): 
             tier: 'builtin',
             once: true,
             run() {
-              closed = true
+              return closeCodingSession()
             },
           })
         },
         close() {
-          closed = true
+          return closeCodingSession()
         },
       }
     },

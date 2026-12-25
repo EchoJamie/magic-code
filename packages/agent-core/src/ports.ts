@@ -86,6 +86,28 @@ export type WaitYieldTrigger = {
   notifyYielded?(): void
 }
 
+export type DetachedToolTaskOutcome = {
+  readonly ok: boolean
+  readonly output: string
+}
+
+export type DetachedToolTaskRequest = {
+  readonly tool: string
+  readonly label: string
+  readonly startedAt: number
+  readonly promise: Promise<DetachedToolTaskOutcome>
+  readonly cancel: () => void
+  readonly onSettle?: (outcome: DetachedToolTaskOutcome) => void
+}
+
+export type DetachedToolTaskResult =
+  | { readonly ok: true; readonly id: string; readonly outputPath: string }
+  | { readonly ok: false; readonly reason: string }
+
+export interface AsyncToolBackgroundHost {
+  adoptToolTask(request: DetachedToolTaskRequest): Promise<DetachedToolTaskResult>
+}
+
 export type EventSink = {
   emit(event: KernelEvent): void
 }
