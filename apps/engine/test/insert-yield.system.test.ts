@@ -30,7 +30,7 @@ import type { BackgroundChange, BackgroundView, KernelEvent, McpCallOutcome, Pag
 const BUN = JSON.stringify(process.execPath)
 const shQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
 
-describe('MAGIC-29 system integration (Layer 2)', () => {
+describe('insert yield system integration (Layer 2)', () => {
   test('long-running foreground exec (>8 KiB streaming output) yields cleanly to insert message without killing command', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'magic-sys-exec-'))
     const store = createRecordsStore({ dataDir: dir, workspace: [dir] })

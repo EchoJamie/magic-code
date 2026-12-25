@@ -357,6 +357,9 @@ export function createBackgroundRuns(options: BackgroundOptions): BackgroundRegi
 
   return {
     async start(cmd, opts): Promise<BackgroundStart> {
+      if (registryClosed || options.signal?.aborted === true) {
+        return { ok: false, reason: '执行范围已停止，不能启动新的后台命令' }
+      }
       // **cwd 与沙箱同源**（相对按默认根，真实 cwd 由工具入口裁决）——只核对本次目标身份，失败时进程不启动
       let cwd: string
       try {

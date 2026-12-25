@@ -198,6 +198,7 @@ describe('BackgroundRegistry unified ToolRun support (Layer 1)', () => {
         prefix: '',
       })
       expect(adoptAfterClose.ok).toBe(false)
+      expect((await runs.start('echo after-close')).ok).toBe(false)
       expect(runs.running()).toHaveLength(0)
       expect(existsSync(bgDir)).toBe(false)
 
@@ -221,6 +222,7 @@ describe('BackgroundRegistry unified ToolRun support (Layer 1)', () => {
         prefix: '',
       })
       expect(adoptOnAborted.ok).toBe(false)
+      expect((await abortedRuns.start('echo aborted')).ok).toBe(false)
       expect(existsSync(bgAborted)).toBe(false)
 
       // File occupying backgroundDir makes ensureDir() fail on adopt() without creating logs or registering runs.
