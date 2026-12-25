@@ -118,3 +118,23 @@ test('createYieldGraceWaiter dispose unsubscribes cleanly and is idempotent', ()
   // Late notify after dispose must not throw.
   expect(() => mock.setPending(true, true)).not.toThrow()
 })
+
+test('createYieldGraceWaiter cleans up immediately when subscribe fires synchronously', async () => {
+  let unsubscribed = 0
+  const waiter = createYieldGraceWaiter({
+    trigger: {
+      pending: () => true,
+      subscribe(listener) {
+        listener()
+        return () => {
+          unsubscribed += 1
+        }
+      },
+    },
+    startedAt: 0,
+    now: () => 2_000,
+    graceMsOverride: 1_500,
+  })
+  expect(unsubscribed).toBe(1)
+  expect(await waiter.promise).toEqual({ kind: 'yield' })
+})

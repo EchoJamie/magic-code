@@ -450,8 +450,12 @@ export async function runCommand(cmd: string, options: CommandOptions): Promise<
     handover.chunks.length = 0
     handover.size = 0
     const pendingInFlight = inFlight.chunks.splice(0)
+    const inFlightDropped = inFlight.dropped
     inFlight.size = 0
     inFlight.dropped = 0
+    if (inFlightDropped > 0) {
+      writeAdopted(adopted.write, new TextEncoder().encode(`\n…（移交期间输出超过缓冲上限，省略 ${inFlightDropped} 字节）\n`))
+    }
     for (const chunk of pendingInFlight) writeAdopted(adopted.write, chunk)
     if (tee !== undefined) tee.current = (chunk) => writeAdopted(adopted.write, chunk)
     return { ok: true, adopted }

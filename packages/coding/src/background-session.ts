@@ -131,6 +131,9 @@ export function createBackgroundSession(input: {
   }
   const asyncTools: AsyncToolBackgroundHost = {
     async adoptToolTask(request: DetachedToolTaskRequest): Promise<DetachedToolTaskResult> {
+      if (input.stopped()) {
+        return { ok: false, reason: '执行范围已停止，不能托管新的后台工具任务' }
+      }
       if (typeof input.runs.adoptToolTask !== 'function') {
         return { ok: false, reason: '后台注册表未实现工具任务托管' }
       }

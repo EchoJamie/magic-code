@@ -105,6 +105,7 @@ export function createYieldGraceWaiter(options: YieldGraceWaiterOptions): YieldG
         // 监听器回调异常降级为继续前台等待。
       }
     })
+    if (disposed || fired) cleanup()
   } catch {
     unsubscribe = undefined
   }

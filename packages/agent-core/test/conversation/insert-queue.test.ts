@@ -321,13 +321,15 @@ test('manageInput consume un-holding an already-queued insert promotes from pend
     service.submit({ text: 'start', ref: 'start' })
     await waitFor(() => stage.sink.byKind('tool.call').length === 1 ? true : undefined, 'tool started')
 
-    // Submit an insert while running, hold it, then trigger manage(consume) while it is still queued in inserts.
+    // Submit an insert while running, edit and hold it, then trigger manage(consume) while it is still queued in inserts.
     service.submit({ text: 'held-insert', ref: 'ins-hold', insert: true })
     const row1 = stage.records.inputs.get('ins-hold')!
+    expect(stage.records.inputs.edit('ins-hold', row1.revision, { text: 'held-insert-edited' })).toBe(true)
+    const editedHold = stage.records.inputs.get('ins-hold')!
     stage.records.inputs.hold('ins-hold', 'paused')
     expect(service.insertWake.pending()).toBe(false)
     const wakesBefore = wakes
-    service.manage({ type: 'input.manage', action: 'consume', ref: 'ins-hold', revision: row1.revision })
+    service.manage({ type: 'input.manage', action: 'consume', ref: 'ins-hold', revision: editedHold.revision })
     expect(service.insertWake.pending()).toBe(true)
     expect(wakes).toBe(wakesBefore + 1)
 
@@ -347,7 +349,7 @@ test('manageInput consume un-holding an already-queued insert promotes from pend
     for await (const entry of stage.records.readEntries(runtime.session)) {
       if (entry.kind === 'user' && 'text' in entry.content) texts.push(entry.content.text)
     }
-    expect(texts.filter((t) => t === 'held-insert')).toHaveLength(1)
+    expect(texts.filter((t) => t === 'held-insert-edited')).toHaveLength(1)
     expect(texts.filter((t) => t === 'now-insert')).toHaveLength(1)
   } finally {
     unsub()

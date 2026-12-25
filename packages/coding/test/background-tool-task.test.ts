@@ -219,6 +219,35 @@ describe('BackgroundRegistry unified ToolRun support (Layer 1)', () => {
       expect(adoptRes.ok).toBe(false)
       expect(blockedRuns.running()).toHaveLength(0)
     }))
+
+  test('createBackgroundSession asyncTools.adoptToolTask rejects immediately when stopped() is true', () =>
+    withTempDir(async (dir) => {
+      const ws = createWorkspaceService({ roots: [dir] })
+      const runs = createBackgroundRuns({ dir: join(dir, 'bg-stopped'), workspace: ws })
+      let began = 0
+      const bgSession = createBackgroundSession({
+        runs,
+        session: 's-stopped',
+        execution: 'e-stopped',
+        begin: () => {
+          began += 1
+          return () => {}
+        },
+        deliver: () => true,
+        changed: () => {},
+        stopped: () => true,
+      })
+      const res = await bgSession.asyncTools.adoptToolTask({
+        tool: 'web_fetch',
+        label: 'https://example.com',
+        startedAt: 1,
+        promise: Promise.resolve({ ok: true, output: 'x' }),
+        cancel: () => {},
+      })
+      expect(res.ok).toBe(false)
+      expect(began).toBe(0)
+      expect(runs.running()).toHaveLength(0)
+    }))
 })
 
 describe('renderBackgroundBlock preserves legacy command wording and renders tool wording', () => {

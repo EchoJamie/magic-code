@@ -54,8 +54,13 @@ function enqueueLiveInput(
       if (pendingIndex !== -1) {
         const [moved] = bundle.pending.splice(pendingIndex, 1)
         if (moved?.input !== undefined) {
-          bundle.inserts.push({ input: moved.input, shared: false, done: moved.done ?? (() => {}) })
+          bundle.inserts.push({ input, shared: false, done: moved.done ?? (() => {}) })
           promoted = true
+        }
+      } else {
+        const insertIndex = bundle.inserts.findIndex((one) => one.input.ref === input.ref)
+        if (insertIndex !== -1) {
+          bundle.inserts[insertIndex] = { ...bundle.inserts[insertIndex]!, input }
         }
       }
       if (
