@@ -53,8 +53,8 @@ function createSkillDir(
 }
 
 describe('validate-skill.sh (`*.system.test.ts`)', () => {
-  test('纯净 PATH 下 3 套自带技能全部零警告通过', async () => {
-    for (const name of ['create-skills', 'magic-docs', 'swarm']) {
+  test('纯净 PATH 下全部随装技能零警告通过', async () => {
+    for (const name of ['create-skills', 'insights', 'magic-docs', 'swarm']) {
       const res = await runValidator(join(REPO_ROOT, 'skills', name))
       expect(res.code, res.stderr || res.stdout).toBe(0)
       expect(res.stderr).toBe('')

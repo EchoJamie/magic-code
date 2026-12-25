@@ -78,4 +78,4 @@
 ### 常用终端快捷键与 CLI 入口
 
 - **快捷键**：`Enter` 发送 · `Shift+Enter` 换行 · `Alt+Enter` 选择输入用途 · `Tab` 补全 · `Esc` 返回/停止当前运行并保留草稿 · `Ctrl+R` 重连 · `Ctrl+O` 查看记录 · `Ctrl+T` 展开/收起计划 · `Ctrl+P`/`Ctrl+N` 召回历史输入 · `Ctrl+C` 工作中选停止/转后台/退出，空闲 1 秒内连按两次退出界面。
-- **CLI 命令**：`magic` · `magic resume <id>` · `magic cluster` · `magic engine status|start|stop` · `magic --model <cantrip|spell|arcane>` · `magic --node <节点> --workspace <路径>` · `magic doctor` · `magic --debug|--no-debug --log-level <level>`。
+- **CLI 命令**：`magic` · `magic resume <id>` · `magic cluster` · `magic engine status|start|stop` · `magic --model <cantrip|spell|arcane>` · `magic --node <节点> --workspace <路径>` · `magic doctor` · `magic insights overview|trace|entry` · `magic --debug|--no-debug --log-level <level>`。
