@@ -87,6 +87,12 @@ type RemoteConnState = {
   closingManually: boolean
   epoch: number
   openQuestionIds: Set<string>
+  openBtwFork?: {
+    forkId: string
+    session: string
+    activeRequestId?: string
+    hasStreamedToken: boolean
+  }
   onFirstWelcome?: (welcome: Extract<ManagerToClient, { t: 'welcome' }>) => void
   onFirstClose?: (why: string) => void
 }
@@ -272,7 +278,48 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
     }
   }
 
+  const emitRemoteBtwFailed = (
+    conn: ClientConn,
+    session: string,
+    forkId: string,
+    requestId: string,
+    beforeFirstToken: boolean | undefined,
+    reason: string,
+  ): void => {
+    if (conn.link.closed) return
+    conn.link.send({
+      t: 'ev',
+      gen: null,
+      event: {
+        id: 0,
+        turn: null,
+        at: ctx.now(),
+        session,
+        kind: 'btw.state',
+        data: {
+          forkId,
+          requestId,
+          state: 'failed',
+          ...(beforeFirstToken === undefined ? {} : { beforeFirstToken }),
+          reason,
+        },
+      },
+    } as unknown as Wire)
+  }
+
   const settleOpenRemoteQuestions = (state: RemoteConnState): void => {
+    if (state.openBtwFork !== undefined) {
+      const btw = state.openBtwFork
+      state.openBtwFork = undefined
+      emitRemoteBtwFailed(
+        state.conn,
+        btw.session,
+        btw.forkId,
+        btw.activeRequestId ?? '',
+        btw.activeRequestId === undefined ? undefined : !btw.hasStreamedToken,
+        `与远端节点「${state.nodeName}」的会话通道已断开，旁路快问上下文已释放`,
+      )
+    }
     if (state.openQuestionIds.size === 0) return
     for (const requestId of state.openQuestionIds) {
       if (!state.conn.link.closed) {
@@ -639,6 +686,27 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
         state.openQuestionIds.add(msg.question.requestId)
       } else if (msg.t === 'question.settled') {
         state.openQuestionIds.delete(msg.requestId)
+      } else if (msg.t === 'ev' && msg.event.kind === 'btw.state') {
+        const btwData = msg.event.data
+        if (state.openBtwFork?.forkId === btwData.forkId) {
+          if (
+            btwData.state === 'streaming' &&
+            btwData.delta !== undefined &&
+            btwData.delta.trim() !== '' &&
+            state.openBtwFork.activeRequestId === btwData.requestId
+          ) {
+            state.openBtwFork.hasStreamedToken = true
+          } else if (
+            btwData.state === 'completed' ||
+            btwData.state === 'cancelled' ||
+            btwData.state === 'failed'
+          ) {
+            if (state.openBtwFork.activeRequestId === btwData.requestId) {
+              state.openBtwFork.activeRequestId = undefined
+              state.openBtwFork.hasStreamedToken = false
+            }
+          }
+        }
       }
 
       state.conn.link.send(msg as unknown as Wire)
@@ -1489,11 +1557,22 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
           emitOfflineInputSettled(conn, state.remoteSession ?? '', input.ref, reason)
           return true
         }
+        if (message.t === 'cmd' && message.cmd.type === 'btw.ask') {
+          emitRemoteBtwFailed(conn, message.cmd.session, message.cmd.forkId, message.cmd.requestId, true, reason)
+          return true
+        }
+        if (message.t === 'cmd' && message.cmd.type === 'btw.close') {
+          if (state.openBtwFork?.forkId === message.cmd.forkId) state.openBtwFork = undefined
+          return true
+        }
         conn.link.send({ t: 'line', text: reason })
         return true
       }
 
       if (message.t === 'cmd') {
+        if (message.cmd.type === 'btw.close' && state.openBtwFork?.forkId === message.cmd.forkId) {
+          state.openBtwFork = undefined
+        }
         // Entry → Worker 绝不透传本机 environment 或 prefs.set。
         const ok = state.streamLink.send({ t: 'cmd', gen: message.gen, cmd: message.cmd } as unknown as Wire)
         if (!ok) {
@@ -1501,8 +1580,17 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
           if (message.cmd.type === 'input.submit' || message.cmd.type === 'collaboration.input') {
             const input = message.cmd.type === 'input.submit' ? message.cmd : message.cmd.input
             emitOfflineInputSettled(conn, state.remoteSession ?? '', input.ref, reason)
+          } else if (message.cmd.type === 'btw.ask') {
+            emitRemoteBtwFailed(conn, message.cmd.session, message.cmd.forkId, message.cmd.requestId, true, reason)
           } else {
             conn.link.send({ t: 'line', text: reason })
+          }
+        } else if (message.cmd.type === 'btw.ask') {
+          state.openBtwFork = {
+            forkId: message.cmd.forkId,
+            session: message.cmd.session,
+            activeRequestId: message.cmd.requestId,
+            hasStreamedToken: false,
           }
         }
         return true

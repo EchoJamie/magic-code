@@ -181,8 +181,9 @@ export function adoptImageNumbers(imageNames: Map<string, number>, refs: readonl
   for (const ref of refs) {
     if (ref.kind !== 'image') continue
     const n = imageIndexOf(ref.marker)
-    const key = ref.blob ?? ref.fingerprint
-    if (n === undefined || key === undefined || imageNames.has(key)) continue
+    if (n === undefined) continue
+    const key = ref.blob ?? ref.fingerprint ?? `__marker_${n}`
+    if (imageNames.has(key)) continue
     imageNames.set(key, n)
   }
 }

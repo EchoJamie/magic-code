@@ -331,6 +331,7 @@ export function createEventRouter(deps: EventRouterDeps) {
           prior,
           deps.overlay.getTurn()?.kind ?? null,
         )
+        deps.btw?.onSessionSwitched(deps.getView())
       }
       if (deps.overlay.getWaiting() === 'session') {
         deps.overlay.setWaiting(null)

@@ -99,6 +99,7 @@ type ActiveTurn = {
   readonly requestId: string
   readonly controller: AbortController
   cancelledByUser: boolean
+  evictedReason?: string | undefined
 }
 
 type SideFork = {
@@ -130,40 +131,36 @@ function formatWorkspaceImageRefusal(
 }
 
 /**
- * 剔除基线末尾在途未闭合的空壳 `assistant` 消息。
+ * 剔除基线中所有在途未闭合或纯空白无配对工具的空壳 `assistant` 消息。
  *
- * 主循环刚写下纯工具调用 `assistant` 条目、工具尚在执行未回填 `tool-result` 时，
- * `assembleContext` 会剥离未配对 `toolCalls` 并可能留下 `content === ''` 的空 `assistant` 消息；
- * 该消息尚未在主循环发给供应商（不在供应商热缓存前缀内），弹出它既根绝各协议空消息 HTTP 400，
- * 又使旁路前缀与供应商当前热缓存精确对齐。
+ * 主循环写下纯工具调用（或仅吐出 `\n\n` 前导空白）`assistant` 条目、工具尚在执行未回填 `tool-result` 时，
+ * `assembleContext` 会剥离未配对 `toolCalls` 并留下 `content.trim() === ''` 的空 `assistant` 消息
+ * （若期间收到协作看板消息，该空壳消息还可能位于数组中部而非末尾）；
+ * 过滤全部无工具纯空白 `assistant` 既根绝 Anthropic 空文本块 HTTP 400，又避免把 `cache_control` 浪费在空白块上。
  */
 export function sanitizeBaseMessages(messages: readonly ModelMessage[]): readonly ModelMessage[] {
-  const cleaned = [...messages]
-  while (cleaned.length > 1) {
-    const last = cleaned.at(-1)
-    if (last?.role === 'assistant' && last.content === '' && (last.toolCalls?.length ?? 0) === 0) {
-      cleaned.pop()
-      continue
-    }
-    break
-  }
-  return cleaned
+  return messages.filter(
+    (msg, index) =>
+      index === 0 ||
+      !(msg.role === 'assistant' && msg.content.trim() === '' && (msg.toolCalls?.length ?? 0) === 0),
+  )
 }
 
-function partitionAtomicGroups(messages: readonly ModelMessage[]): ModelMessage[][] {
+function partitionUserTurns(messages: readonly ModelMessage[]): ModelMessage[][] {
   const groups: ModelMessage[][] = []
   let index = 0
   while (index < messages.length) {
-    const current = messages[index]!
-    if (current.role === 'assistant') {
-      let end = index
-      while (end + 1 < messages.length && messages[end + 1]!.role === 'tool') end += 1
-      groups.push(messages.slice(index, end + 1))
-      index = end + 1
+    if (messages[index]!.role !== 'user') {
+      let end = index + 1
+      while (end < messages.length && messages[end]!.role !== 'user') end += 1
+      groups.push(messages.slice(index, end))
+      index = end
       continue
     }
-    groups.push([current])
-    index += 1
+    let end = index + 1
+    while (end < messages.length && messages[end]!.role !== 'user') end += 1
+    groups.push(messages.slice(index, end))
+    index = end
   }
   return groups
 }
@@ -189,14 +186,20 @@ function fitEphemeralBase(
   )
   if (totalWith(folded) <= room) return { ok: true, base: folded }
 
-  let headCount = folded.length > 0 ? 1 : 0
-  const second = folded[1]
+  let headCount = folded.length > 0 && folded[0]!.role === 'system' ? 1 : 0
+  const second = folded[headCount]
   if (second?.role === 'user' && typeof second.content === 'string' && second.content.startsWith(COMPACTION_HANDOFF_PREFIX)) {
-    headCount = 2
+    headCount += 1
   }
   const head = folded.slice(0, headCount)
-  const groups = partitionAtomicGroups(folded.slice(headCount))
+  const groups = partitionUserTurns(folded.slice(headCount))
   while (groups.length > 0 && totalWith([...head, ...groups.flat()]) > room) {
+    groups.shift()
+    while (groups.length > 0 && groups[0]![0]?.role !== 'user') {
+      groups.shift()
+    }
+  }
+  while (groups.length > 0 && groups[0]![0]?.role !== 'user' && head.every((m) => m.role === 'system')) {
     groups.shift()
   }
   const trimmed = [...head, ...groups.flat()]
@@ -277,6 +280,7 @@ function buildBtwTailInstruction(input: {
 
 export function createSideForkManager(deps: SideForkDeps): SideForkManager {
   const forks = new Map<string, SideFork>()
+  const initializing = new Map<string, { readonly startedAt: number; readonly turn: ActiveTurn }>()
   const idleTtlMs = deps.idleTtlMs ?? BTW_FORK_IDLE_TTL_MS
   const turnTimeoutMs = deps.turnTimeoutMs ?? BTW_TURN_TIMEOUT_MS
 
@@ -314,7 +318,9 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
   }
 
   function evictIfAtCapacity(incomingForkId: string): void {
-    if (forks.has(incomingForkId) || forks.size < MAX_BTW_FORKS_PER_SESSION) return
+    const occupiedCount =
+      forks.size + [...initializing.keys()].filter((id) => id !== incomingForkId && !forks.has(id)).length
+    if (forks.has(incomingForkId) || occupiedCount < MAX_BTW_FORKS_PER_SESSION) return
     let victim: SideFork | undefined
     for (const candidate of forks.values()) {
       if (candidate.active === undefined) {
@@ -323,15 +329,26 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
         }
       }
     }
-    if (victim === undefined) {
-      for (const candidate of forks.values()) {
-        if (victim === undefined || candidate.lastActiveAt < victim.lastActiveAt) {
-          victim = candidate
-        }
+    if (victim !== undefined) {
+      evictFork(victim.forkId, '同一会话并发旁路视窗已达上限，较早视窗已被回收')
+      return
+    }
+    let earliestId: string | undefined
+    let earliestAt = Number.POSITIVE_INFINITY
+    for (const candidate of forks.values()) {
+      if (candidate.lastActiveAt < earliestAt) {
+        earliestAt = candidate.lastActiveAt
+        earliestId = candidate.forkId
       }
     }
-    if (victim !== undefined) {
-      close(victim.forkId)
+    for (const [id, init] of initializing.entries()) {
+      if (id !== incomingForkId && init.startedAt < earliestAt) {
+        earliestAt = init.startedAt
+        earliestId = id
+      }
+    }
+    if (earliestId !== undefined) {
+      evictFork(earliestId, '同一会话并发旁路视窗已达上限，较早视窗已被回收')
     }
   }
 
@@ -529,12 +546,15 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
     return { ok: true, refs: resolved }
   }
 
-  async function ensureFork(forkId: string, signal: AbortSignal): Promise<SideFork> {
+  async function ensureFork(forkId: string, signal: AbortSignal, activeTurn: ActiveTurn): Promise<SideFork> {
     const existing = forks.get(forkId)
     if (existing !== undefined) return existing
 
     evictIfAtCapacity(forkId)
     const staticSystem = await buildStaticSystemPrompt(deps.runtime, signal)
+    if (signal.aborted || initializing.get(forkId)?.turn !== activeTurn) {
+      throw new Error('旁路视窗在初始化阶段已中止')
+    }
     const budget = deps.capacity?.().inputBudget
     const pruneRoom = budget === undefined ? undefined : Math.max(0, budget - preparationReserve(budget))
     const rawBase = await assembleContext({
@@ -544,6 +564,9 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
       advancePrune: false,
       pruneRoom,
     })
+    if (signal.aborted || initializing.get(forkId)?.turn !== activeTurn) {
+      throw new Error('旁路视窗在初始化阶段已中止')
+    }
     const createdAt = deps.now()
     const created: SideFork = {
       forkId,
@@ -553,9 +576,10 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
       tools: [...deps.tools()],
       turns: [],
       turnCount: 0,
+      active: activeTurn,
     }
+    initializing.delete(forkId)
     forks.set(forkId, created)
-    refreshIdleTimer(created)
     return created
   }
 
@@ -567,6 +591,12 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
   }
 
   function cancel(forkId: string, requestId?: string): void {
+    const init = initializing.get(forkId)
+    if (init !== undefined && (requestId === undefined || init.turn.requestId === requestId)) {
+      init.turn.cancelledByUser = true
+      init.turn.controller.abort()
+      return
+    }
     const fork = forks.get(forkId)
     if (fork?.active === undefined) return
     if (requestId !== undefined && fork.active.requestId !== requestId) return
@@ -574,7 +604,30 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
     fork.active.controller.abort()
   }
 
+  function evictFork(forkId: string, reason: string): void {
+    const init = initializing.get(forkId)
+    if (init !== undefined) {
+      initializing.delete(forkId)
+      init.turn.evictedReason = reason
+      init.turn.controller.abort()
+    }
+    const fork = forks.get(forkId)
+    if (fork === undefined) return
+    clearIdleTimer(fork)
+    forks.delete(forkId)
+    if (fork.active !== undefined) {
+      fork.active.evictedReason = reason
+      fork.active.controller.abort()
+    }
+  }
+
   function close(forkId: string): void {
+    const init = initializing.get(forkId)
+    if (init !== undefined) {
+      initializing.delete(forkId)
+      init.turn.cancelledByUser = true
+      init.turn.controller.abort()
+    }
     const fork = forks.get(forkId)
     if (fork === undefined) return
     clearIdleTimer(fork)
@@ -586,6 +639,9 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
   }
 
   function closeAll(): void {
+    for (const forkId of [...initializing.keys()]) {
+      close(forkId)
+    }
     for (const forkId of [...forks.keys()]) {
       close(forkId)
     }
@@ -606,7 +662,7 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
     }
 
     const existing = forks.get(forkId)
-    if (existing?.active !== undefined) {
+    if (existing?.active !== undefined || initializing.has(forkId)) {
       request.onState({
         forkId,
         requestId,
@@ -640,9 +696,12 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
     timeoutTimer?.unref?.()
 
     let fork: SideFork | undefined
+    if (existing === undefined) {
+      initializing.set(forkId, { startedAt: deps.now(), turn: activeTurn })
+    }
     try {
-      fork = await ensureFork(forkId, controller.signal)
-      if (fork.active !== undefined) {
+      fork = await ensureFork(forkId, controller.signal, activeTurn)
+      if (fork.active !== undefined && fork.active !== activeTurn) {
         request.onState({
           forkId,
           requestId,
@@ -787,8 +846,22 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
         }
         const stillMounted = forks.get(forkId) === fork
 
+        const hasMeaningfulText = text.trim() !== ''
+
+        if (activeTurn.evictedReason !== undefined) {
+          request.onState({
+            forkId,
+            requestId,
+            state: 'failed',
+            beforeFirstToken: !hasMeaningfulText,
+            reason: activeTurn.evictedReason,
+            ...identity,
+          })
+          return
+        }
+
         if (activeTurn.cancelledByUser || (!timedOut && controller.signal.aborted)) {
-          if (stillMounted && text.trim() !== '') {
+          if (stillMounted && hasMeaningfulText) {
             fork.turns.push(userMessage, { role: 'assistant', content: `${text}\n\n[用户已中止本次生成]` })
             fork.turnCount += 1
           } else if (stillMounted) {
@@ -798,14 +871,14 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
             forkId,
             requestId,
             state: 'cancelled',
-            beforeFirstToken: text === '',
+            beforeFirstToken: !hasMeaningfulText,
             ...identity,
           })
           return
         }
 
         if (timedOut) {
-          if (stillMounted && text.trim() !== '') {
+          if (stillMounted && hasMeaningfulText) {
             fork.turns.push(userMessage, { role: 'assistant', content: `${text}\n\n[生成超时中断]` })
             fork.turnCount += 1
           } else if (stillMounted) {
@@ -815,7 +888,7 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
             forkId,
             requestId,
             state: 'failed',
-            beforeFirstToken: text === '',
+            beforeFirstToken: !hasMeaningfulText,
             reason: `旁路快问超时（超过 ${Math.ceil(turnTimeoutMs / 1000)} 秒未完成）`,
             ...identity,
           })
@@ -823,7 +896,7 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
         }
 
         if (failure !== undefined) {
-          if (stillMounted && text.trim() !== '') {
+          if (stillMounted && hasMeaningfulText) {
             fork.turns.push(userMessage, { role: 'assistant', content: `${text}\n\n[生成异常中断]` })
             fork.turnCount += 1
           } else if (stillMounted) {
@@ -833,14 +906,14 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
             forkId,
             requestId,
             state: 'failed',
-            beforeFirstToken: text === '',
+            beforeFirstToken: !hasMeaningfulText,
             reason: failure.message,
             ...identity,
           })
           return
         }
 
-        if (text.trim() === '') {
+        if (!hasMeaningfulText) {
           if (stillMounted) dropEmptyUncommittedFork(fork)
           request.onState({
             forkId,
@@ -870,7 +943,15 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
       if (fork !== undefined && forks.get(forkId) === fork) {
         dropEmptyUncommittedFork(fork)
       }
-      if (activeTurn.cancelledByUser) {
+      if (activeTurn.evictedReason !== undefined) {
+        request.onState({
+          forkId,
+          requestId,
+          state: 'failed',
+          beforeFirstToken: true,
+          reason: activeTurn.evictedReason,
+        })
+      } else if (activeTurn.cancelledByUser) {
         request.onState({ forkId, requestId, state: 'cancelled', beforeFirstToken: true })
       } else if (timedOut) {
         request.onState({
@@ -891,6 +972,9 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
       }
     } finally {
       if (timeoutTimer !== undefined) clearTimeout(timeoutTimer)
+      if (initializing.get(forkId)?.turn === activeTurn) {
+        initializing.delete(forkId)
+      }
       if (fork !== undefined) {
         if (fork.active === activeTurn) {
           fork.active = undefined
@@ -908,6 +992,6 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
     cancel,
     close,
     closeAll,
-    activeCount: () => forks.size,
+    activeCount: () => forks.size + initializing.size,
   }
 }

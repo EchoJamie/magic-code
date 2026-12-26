@@ -20,6 +20,7 @@
  *   不用我们的裁剪单位**。故锚点是 `kind === 'user'` 那几条的**头一行**。
  */
 
+import { clip } from '../../components/composer.ts'
 import { rowDrawn, rowLines, spacerWalk } from '../../components/log.ts'
 import type { LogLine } from '../../components/log.ts'
 import { resolveTheme } from '../../theme/tokens.ts'
@@ -99,7 +100,7 @@ export function screenLayout(
       materials.push({ line: lines.length, image })
       lines.push({
         key: `r:m:${row.key}:${image.marker}`,
-        segments: [{ text: `${INDENT}▣ ${image.marker} · ${image.name}`, color: materialColor }],
+        segments: [{ text: clip(`${INDENT}▣ ${image.marker} · ${image.name}`, columns), color: materialColor }],
       })
     }
   })

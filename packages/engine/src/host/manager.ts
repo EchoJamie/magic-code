@@ -564,6 +564,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   const btw = createBtwController({
     now,
+    workRoot: (session) => sessions.workRoot(session),
     sendToClient: (connId, event) => {
       const target = clients.get(connId)
       if (target !== undefined && !target.link.closed) {

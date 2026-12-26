@@ -15,6 +15,10 @@ export type PathsSkillsControllerDeps = {
   readonly imageNumberOf: (blob: string, refs: readonly DraftRef[]) => number
 }
 
+function isBtwSlashDraft(draft: string): boolean {
+  return /^\s*\/btw(?:\s|$)/u.test(draft)
+}
+
 /**
  * `@` path/session reference completion & `/skills` inline picker controller.
  */
@@ -212,25 +216,24 @@ export function createPathsSkillsController(deps: PathsSkillsControllerDeps) {
     if (anchor === undefined || found === undefined || view.dock.kind !== 'picker' || view.paths?.query !== view.dock.picker.filter) return
 
     const kind = found.kind === 'directory' ? 'dir' : 'file'
-    deps.commit(
-      deps.withCompletion({
-        ...closePicker(view),
-        ...replaceWith(
-          view.draft,
-          view.refs,
-          { from: anchor.start, to: anchor.end },
-          {
-            kind,
-            marker: markerOf({ kind, name: found.display }),
-            source: found.path,
-            ...(found.external ? { external: true as const } : {}),
-          },
-          view.caret,
-        ),
-      }),
-    )
+    const nextView = deps.withCompletion({
+      ...closePicker(view),
+      ...replaceWith(
+        view.draft,
+        view.refs,
+        { from: anchor.start, to: anchor.end },
+        {
+          kind,
+          marker: markerOf({ kind, name: found.display }),
+          source: found.path,
+          ...(found.external ? { external: true as const } : {}),
+        },
+        view.caret,
+      ),
+    })
+    deps.commit(nextView)
 
-    if (kind === 'file' && !isTargetOffline(view)) {
+    if (kind === 'file' && !isBtwSlashDraft(nextView.draft) && !isTargetOffline(view)) {
       deps.send({
         type: 'paths.identify',
         path: found.path,
@@ -291,7 +294,7 @@ export function createPathsSkillsController(deps: PathsSkillsControllerDeps) {
 
   const identifyPicked = (data: Extract<KernelEvent, { kind: 'paths.identified' }>['data']): void => {
     const view = deps.getView()
-    if (view.archived) return
+    if (view.archived || isBtwSlashDraft(view.draft)) return
     const image = data.image
     if (image === undefined) return
     if (!view.refs.some((ref) => ref.kind === 'file' && ref.source === data.path)) return

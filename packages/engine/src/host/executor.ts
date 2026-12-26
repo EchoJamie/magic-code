@@ -559,7 +559,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
             ...(message.refs === undefined ? {} : { refs: message.refs }),
             liveSnapshot: {
               turnOpen: snap.turnOpen,
-              ...(snap.text === undefined || snap.text === '' ? {} : { streamingTextTail: snap.text.slice(-1_500) }),
+              ...(snap.text === undefined || snap.text === '' ? {} : { streamingTextTail: snap.text.slice(-1_502) }),
               ...(snap.tools.length === 0
                 ? {}
                 : {

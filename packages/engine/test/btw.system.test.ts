@@ -706,4 +706,180 @@ describe('/btw 旁路只读快问跨组件系统回归', () => {
     expect(spawnCount).toBe(spawnsBeforeArchived)
     expect(started.manager.executors().some((e) => e.session === sessionId)).toBe(false)
   })
+
+  test('冷唤醒竞态与多窗口写位保护：瞬时关窗不残留幽灵进程，旁路冷唤醒不抢夺兄弟窗口写锁，且热态 paths.list/skills.list 零写 records_meta', async () => {
+    const llmServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (req.method === 'GET' && url.pathname.endsWith('/models')) {
+          return Response.json({ object: 'list', data: [] })
+        }
+        const body = (await req.json()) as Record<string, unknown>
+        const model = String(body['model'] ?? 'm-main')
+        if (isTitleCall(body)) {
+          return sseResponse(model, ['自动标题'])
+        }
+        const fullText = extractRequestText(body)
+        if (fullText.includes(BTW_INSTRUCTION_MARKER)) {
+          return sseResponse(model, ['只读观察者旁路回答'])
+        }
+        return sseResponse(model, ['主写窗口正常推进完成'])
+      },
+    })
+    cleanups.push(() => llmServer.stop(true))
+
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'magic-btw-sys-3-')))
+    const home = join(root, 'home')
+    const ws = join(root, 'ws')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(ws, { recursive: true })
+    const realWs = realpathSync(ws)
+    writeFileSync(join(realWs, 'README.md'), '# hello', 'utf8')
+
+    const magic = resolveMagicHome({ MAGIC_HOME: undefined }, home)
+    mkdirSync(magic.base, { recursive: true })
+    writeFileSync(
+      join(magic.base, CONFIG_FILE_NAME),
+      JSON.stringify({
+        dataDir: magic.base,
+        workspaceRoots: [realWs],
+        providers: {
+          local: {
+            protocol: 'chat-completions',
+            baseURL: `http://127.0.0.1:${llmServer.port}/v1`,
+            apiKey: 'sk-test-local',
+          },
+        },
+        models: {
+          default: { provider: 'local', model: 'm-main' },
+          cantrip: { provider: 'local', model: 'm-fast' },
+          spell: { provider: 'local', model: 'm-main' },
+          arcane: { provider: 'local', model: 'm-main' },
+        },
+      }),
+      'utf8',
+    )
+
+    const paths = runPathsOf(magic, tmpdir())
+    const started = await startManager({
+      paths,
+      magic,
+      launch: createRealExecutorLauncher({}),
+      clusterTimings: FAST_TIMINGS,
+      stopGraceMs: 120,
+      stopKillMs: 120,
+      probeIntervalMs: 25,
+      keepAliveMs: 80,
+    })
+    if (started.role !== 'manager') throw new Error(`expected manager, got ${started.role}`)
+
+    const clients: ManagerClient[] = []
+    cleanups.push(async () => {
+      for (const c of clients) c.close()
+      started.manager.stop('test done')
+      await started.manager.waitUntilExit()
+      rmSync(paths.dir, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
+    })
+
+    // 1. 建立会话并在热态 Executor 上调用 paths.list / skills.list，验证事件 id===0 且不递增 SQLite records_meta.next_id
+    const seedClient = await connectManager(paths.socket, { cwd: realWs })
+    expect(seedClient).toBeDefined()
+    if (seedClient === undefined) return
+    clients.push(seedClient)
+
+    const seedEvents: KernelEvent[] = []
+    let sessionId = ''
+    seedClient.onTarget((next) => {
+      if (next) sessionId = next
+    })
+    seedClient.onEvent((ev) => {
+      seedEvents.push(ev)
+      if (ev.session && sessionId === '') sessionId = ev.session
+    })
+    seedClient.send({ type: 'input.submit', ref: 'seed-main', text: '初始化主会话', purpose: 'current' })
+    await waitUntil(() => sessionId !== '' && seedEvents.some((e) => e.kind === 'turn.end'), '初始化主会话完成')
+
+    const readMetaNextId = (): string | undefined => {
+      const db = readDatabase(join(magic.base, 'records.db'))
+      try {
+        return db.meta.find((row) => row.key === 'next_id')?.value
+      } finally {
+        db.close()
+      }
+    }
+
+    const nextIdBeforeReadCatalogs = readMetaNextId()
+    seedEvents.length = 0
+    seedClient.send({ type: 'paths.list', query: '' })
+    seedClient.send({ type: 'skills.list' })
+    await waitUntil(
+      () =>
+        seedEvents.some((e) => e.kind === 'paths.catalog') &&
+        seedEvents.some((e) => e.kind === 'skills.catalog'),
+      '热态收到 paths.catalog 与 skills.catalog',
+    )
+    expect(seedEvents.find((e) => e.kind === 'paths.catalog')?.id).toBe(0)
+    expect(seedEvents.find((e) => e.kind === 'skills.catalog')?.id).toBe(0)
+    expect(readMetaNextId()).toBe(nextIdBeforeReadCatalogs)
+
+    // 断开使会话退回冷态
+    seedClient.close()
+    await waitUntil(() => started.manager.executors().length === 0, '退回冷态')
+
+    // 2. 两个终端窗口同时打开该冷态空闲会话
+    const window1 = await connectManager(paths.socket, { cwd: realWs, session: sessionId })
+    const window2 = await connectManager(paths.socket, { cwd: realWs, session: sessionId })
+    expect(window1).toBeDefined()
+    expect(window2).toBeDefined()
+    if (window1 === undefined || window2 === undefined) return
+    clients.push(window1, window2)
+
+    const events1: KernelEvent[] = []
+    const events2: KernelEvent[] = []
+    const lines2: string[] = []
+    window1.onEvent((e) => events1.push(e))
+    window2.onEvent((e) => events2.push(e))
+    window2.onLine((line) => lines2.push(line))
+
+    // 2a. Window 1 先测试同一拍冷唤醒 btw.ask + 立即 btw.close：不得残留幽灵 Executor
+    window1.send({
+      type: 'btw.ask',
+      session: sessionId,
+      forkId: 'ghost-fork',
+      requestId: 'ghost-req',
+      text: '刚打开立即关窗',
+    })
+    window1.send({ type: 'btw.close', session: sessionId, forkId: 'ghost-fork' })
+    await waitUntil(() => started.manager.executors().length === 0, '瞬时关窗零幽灵进程')
+
+    // 2b. Window 1 正常发起只读 /btw 冷唤醒：不得向 Window 2 刷占用提示，也不得抢占主会话写锁
+    window1.send({
+      type: 'btw.ask',
+      session: sessionId,
+      forkId: 'observer-fork',
+      requestId: 'observer-req',
+      text: '只读看一眼架构',
+    })
+    await waitUntil(
+      () =>
+        events1.some(
+          (e) => e.kind === 'btw.state' && e.data.requestId === 'observer-req' && e.data.state === 'completed',
+        ),
+      'Window 1 只读旁路完成',
+    )
+    expect(lines2).toEqual([])
+
+    // Window 2 此时发送正常主会话输入：必须成功接管写位并完成轮次，零报错拦截
+    window2.send({
+      type: 'input.submit',
+      ref: 'w2-write-1',
+      text: 'Window 2 继续推进主任务',
+      purpose: 'current',
+    })
+    await waitUntil(() => events2.some((e) => e.kind === 'turn.end'), 'Window 2 主任务提交并完成')
+    expect(lines2).toEqual([])
+  })
 })

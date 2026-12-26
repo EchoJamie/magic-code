@@ -580,14 +580,22 @@ export function assemble(options: AssembleOptions): Assembly {
     if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
   }
 
+  const stampTransient = <K extends EventKind>(kind: K, data: EventDataOf[K]): KernelEvent =>
+    ({
+      id: 0,
+      session: conversation.active() ?? chain?.session ?? '',
+      turn: null,
+      at: now(),
+      kind,
+      data,
+    }) as KernelEvent
+
   const listSkills = async (): Promise<void> => {
-    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
-    sink.emit(requireActiveStamper().stamp('skills.catalog', await skillCatalogOf()))
+    sink.emit(stampTransient('skills.catalog', await skillCatalogOf()))
   }
 
   const listPaths = async (query: string): Promise<void> => {
-    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
-    sink.emit(requireActiveStamper().stamp('paths.catalog', await pathsCatalog(materials, query)))
+    sink.emit(stampTransient('paths.catalog', await pathsCatalog(materials, query)))
   }
 
   const identifyPath = async (path: string, external?: true): Promise<void> => {

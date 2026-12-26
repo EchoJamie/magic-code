@@ -20,12 +20,13 @@ import {
   stepBtwKey,
   syncBtwPathCandidates,
   syncBtwSkills,
+  terminateBtwSession,
   type BtwKey,
   type BtwSessionState,
   type BtwTurn,
 } from '../boards/conversation/btw.ts'
 import { markerOf, putRef, refStartingAt, replaceWith, wire, type DraftRef } from '../components/inline.ts'
-import { nextImageNumber } from '../store/composerSlice.ts'
+import { adoptImageNumbers, nextImageNumber } from '../store/composerSlice.ts'
 import { SYMBOLS } from '../theme/tokens.ts'
 import { COMMANDS, isTargetOffline, userImages, type ShellView } from '../view.ts'
 
@@ -88,6 +89,7 @@ function payloadWithinBudget(text: string, refs: readonly DraftRef[]): boolean {
 /** 管理当前终端连接唯一的内存态 `/btw` 旁路会话生命周期、追问交互与退出即焚。 */
 export function createBtwController(deps: BtwControllerDeps) {
   let current: BtwSessionState | null = null
+  let backendClosed = false
   let imageNames = new Map<string, number>()
   let referenceCatalog: EventDataOf['session.references'] | null = null
   let referenceRequestId: string | undefined
@@ -120,11 +122,13 @@ export function createBtwController(deps: BtwControllerDeps) {
   const close = (): void => {
     if (current === null) return
     const { session, forkId } = current
+    const shouldNotifyBackend = !backendClosed
     current = null
+    backendClosed = false
     imageNames = new Map()
     referenceCatalog = null
     referenceRequestId = undefined
-    if (!deps.isDisposed() && deps.isConnected()) {
+    if (shouldNotifyBackend && !deps.isDisposed() && deps.isConnected()) {
       deps.send({ type: 'btw.close', session, forkId })
     }
     deps.notify()
@@ -137,6 +141,7 @@ export function createBtwController(deps: BtwControllerDeps) {
     if (current !== null) close()
     const view = deps.getView()
     const forkId = crypto.randomUUID()
+    backendClosed = false
     imageNames = new Map()
     referenceCatalog = null
     referenceRequestId = undefined
@@ -145,6 +150,10 @@ export function createBtwController(deps: BtwControllerDeps) {
       input.initialQuestion === undefined
         ? undefined
         : buildTurn(input.initialQuestion.text, input.initialQuestion.refs, view)
+
+    if (initialTurn !== undefined) {
+      adoptImageNumbers(imageNames, initialTurn.submittedDraft.refs)
+    }
 
     current = createBtwSessionState({
       session: input.session,
@@ -183,7 +192,15 @@ export function createBtwController(deps: BtwControllerDeps) {
       deps.notify()
       return
     }
-    if (view.archived && view.sessionId === current.session) {
+    if (current.terminated === true) {
+      current = {
+        ...current,
+        note: current.note ?? '当前旁路分支已结束，请按 Esc 返回主界面后重新打开 /btw',
+      }
+      deps.notify()
+      return
+    }
+    if (view.archived) {
       current = { ...current, note: '会话已归档，无法继续旁路快问（按 Esc 退出）' }
       deps.notify()
       return
@@ -427,6 +444,26 @@ export function createBtwController(deps: BtwControllerDeps) {
     }
   }
 
+  const onSessionSwitched = (view: ShellView): void => {
+    if (current === null) return
+    const stillActive =
+      current.session === view.sessionId ||
+      view.collaboration?.members.some((one) => one.member.sessionId === current?.session) === true
+    if (stillActive) return
+    if (!backendClosed && !deps.isDisposed() && deps.isConnected()) {
+      deps.send({ type: 'btw.close', session: current.session, forkId: current.forkId })
+    }
+    backendClosed = true
+    const next = terminateBtwSession(
+      current,
+      '主界面已切换会话，当前旁路分支已停止（按 Esc 返回）',
+    )
+    if (next !== current) {
+      current = next
+      deps.notify()
+    }
+  }
+
   return {
     getState: () => current,
     open,
@@ -437,5 +474,6 @@ export function createBtwController(deps: BtwControllerDeps) {
     onSessionReferences,
     onSkillsCatalog,
     onDisconnected,
+    onSessionSwitched,
   }
 }

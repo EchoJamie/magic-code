@@ -597,4 +597,178 @@ describe('side-fork 内存态多轮只读旁路引擎', () => {
 
     await session.shutdown()
   })
+
+  test('空白 "\\n\\n" 与中段空 assistant 净化、预算裁剪首条 user 保序、空白增量后报错 beforeFirstToken 及活跃淘汰 failed 信号', async () => {
+    const anthropicBodies: Record<string, any>[] = []
+    const anthropicGateway = createModelGateway({
+      providerId: 'anth',
+      model: 'claude-sonnet-4-6',
+      config: { baseURL: 'https://api.anthropic.com/v1', protocol: 'messages', auth: 'api-key', apiKey: 'k' },
+      stamper: makeTestStamper(),
+      fetch: async (_url, init) => {
+        anthropicBodies.push(JSON.parse(String(init?.body)))
+        return sse(vendorFrames('messages', '净化通过'))
+      },
+    })
+
+    const stage = makeStage({ definitions: TOOLS })
+    stage.records.appendEntry({ kind: 'user', content: { text: '第一轮超长历史输入 '.repeat(400) }, at: 1 })
+    stage.records.appendEntry({ kind: 'assistant', content: { text: '\n\n' }, at: 2 })
+    stage.records.appendEntry({
+      kind: 'tool-call',
+      content: { text: '' },
+      payload: { id: 'tc_early', name: 'read', args: { path: 'a.ts' } },
+      at: 3,
+    })
+    stage.records.appendEntry({
+      kind: 'tool-result',
+      content: { text: 'early result' },
+      payload: { call: 'tc_early', ok: true, output: { text: 'early result' } },
+      at: 4,
+    })
+    // 模拟思考中断产生的空壳 assistant 后紧跟另一条 user（中段连续 user）
+    stage.records.appendEntry({ kind: 'assistant', content: { text: '   ' }, payload: { reasoning: '中断思考' }, at: 5 })
+    stage.records.appendEntry({ kind: 'user', content: { text: '第二轮当前问题' }, at: 6 })
+    // 模拟末尾在途工具前 Claude 吐出的 "\n\n" assistant
+    stage.records.appendEntry({ kind: 'assistant', content: { text: '\n\n' }, at: 7 })
+    stage.records.appendEntry({
+      kind: 'tool-call',
+      content: { text: '' },
+      payload: { id: 'tc_tail', name: 'exec', args: { command: 'ls' } },
+      at: 8,
+    })
+
+    // 给定较小预算迫使 fitEphemeralBase 裁剪首轮 user+tool-call+tool-result 整组，校验裁剪后首条消息仍为 user
+    const trimForks = createSideForkManager({
+      session: DEFAULT_TEST_SESSION,
+      runtime: makeLoopRuntime(stage, { gateway: anthropicGateway }),
+      gateway: () => anthropicGateway,
+      records: stage.records,
+      tools: () => TOOLS,
+      capacity: () => ({ inputBudget: 1_800 }),
+      now: () => 6000,
+    })
+    const trimStates: EventDataOf['btw.state'][] = []
+    await trimForks.ask({
+      forkId: 'fork-trim-sanitize',
+      requestId: 'req-trim-1',
+      text: '预算裁剪后依然合法吗？',
+      onState: (s) => trimStates.push(s),
+    })
+    expect(trimStates.at(-1)?.state).toBe('completed')
+    const sentBody = anthropicBodies[0]!
+    expect(sentBody.messages[0]?.role).toBe('user')
+    for (const msg of sentBody.messages) {
+      if (Array.isArray(msg.content)) {
+        for (const block of msg.content) {
+          if (block.cache_control !== undefined && block.type === 'text') {
+            expect(block.text.trim().length).toBeGreaterThan(0)
+          }
+        }
+        if (msg.role === 'assistant') {
+          expect(msg.content.every((b: any) => b.type === 'text' && b.text.trim() === '')).toBe(false)
+        }
+      }
+    }
+
+    // 2) 仅流出空白 "\n\n" 后发生上游错误：仍判定 beforeFirstToken = true 并清理未落定空分叉
+    const errGateway: ModelGateway = {
+      stream(_req, opts) {
+        const stamper = opts?.stamper ?? stage.stamper
+        const events = (async function* (): AsyncGenerator<KernelEvent> {
+          yield stamper.stamp('model.call.start', { model: 'sonnet', provider: 'anth' })
+          yield stamper.stamp('model.delta', { channel: 'text', text: '\n\n' })
+          yield stamper.stamp('model.error', { tier: 'terminal', message: '上游 502 Bad Gateway' })
+        })()
+        return {
+          events,
+          result: Promise.resolve({
+            model: 'sonnet',
+            text: '\n\n',
+            thinking: '',
+            error: '上游 502 Bad Gateway',
+            aborted: false,
+            complete: false,
+            finishReason: 'error' as const,
+          }),
+        }
+      },
+    }
+    const wsErrForks = createSideForkManager({
+      session: DEFAULT_TEST_SESSION,
+      runtime: makeLoopRuntime(stage, { gateway: errGateway }),
+      gateway: () => errGateway,
+      records: stage.records,
+      tools: () => TOOLS,
+      now: () => 7000,
+    })
+    const wsErrStates: EventDataOf['btw.state'][] = []
+    await wsErrForks.ask({
+      forkId: 'fork-ws-err',
+      requestId: 'req-ws-1',
+      text: '会回填草稿吗？',
+      onState: (s) => wsErrStates.push(s),
+    })
+    expect(wsErrStates.at(-1)).toMatchObject({
+      state: 'failed',
+      beforeFirstToken: true,
+      reason: '上游 502 Bad Gateway',
+    })
+    expect(wsErrForks.activeCount()).toBe(0)
+
+    // 3) 2 个在途流式分叉满载时第 3 个分叉触发容量淘汰：被淘汰分叉必须收到 state: 'failed'（而非伪造的 'cancelled'）
+    const gates = new Map<string, () => void>()
+    const holdGateway: ModelGateway = {
+      stream(_req, opts) {
+        const stamper = opts?.stamper ?? stage.stamper
+        const signal = opts?.signal
+        const waitAbort = new Promise<void>((resolve) => {
+          if (signal?.aborted) resolve()
+          else signal?.addEventListener('abort', () => resolve(), { once: true })
+          gates.set(String(gates.size), resolve)
+        })
+        const events = (async function* (): AsyncGenerator<KernelEvent> {
+          yield stamper.stamp('model.call.start', { model: 'sonnet', provider: 'anth' })
+          await waitAbort
+        })()
+        return {
+          events,
+          result: waitAbort.then(() => ({
+            model: 'sonnet',
+            text: '',
+            thinking: '',
+            error: undefined,
+            aborted: Boolean(signal?.aborted),
+            complete: !signal?.aborted,
+            finishReason: 'stop' as const,
+          })),
+        }
+      },
+    }
+    let clock = 8000
+    const evictForks = createSideForkManager({
+      session: DEFAULT_TEST_SESSION,
+      runtime: makeLoopRuntime(stage, { gateway: holdGateway }),
+      gateway: () => holdGateway,
+      records: stage.records,
+      tools: () => TOOLS,
+      now: () => (clock += 10),
+    })
+    const statesA: EventDataOf['btw.state'][] = []
+    const pA = evictForks.ask({ forkId: 'live-a', requestId: 'ra', text: 'A', onState: (s) => statesA.push(s) })
+    const pB = evictForks.ask({ forkId: 'live-b', requestId: 'rb', text: 'B', onState: () => {} })
+    await Promise.resolve()
+    await Promise.resolve()
+    const pC = evictForks.ask({ forkId: 'live-c', requestId: 'rc', text: 'C', onState: () => {} })
+    await pA
+    expect(statesA.at(-1)).toMatchObject({
+      forkId: 'live-a',
+      requestId: 'ra',
+      state: 'failed',
+      beforeFirstToken: true,
+    })
+    expect(statesA.at(-1)?.reason).toContain('并发旁路视窗已达上限')
+    evictForks.closeAll()
+    await Promise.all([pB, pC])
+  })
 })

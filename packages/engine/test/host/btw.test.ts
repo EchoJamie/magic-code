@@ -202,4 +202,123 @@ describe('Engine 旁路快问路由、流式节流与冷唤醒排队', () => {
       },
     ])
   })
+
+  test('并发防重入覆盖、单会话双 Fork 容量淘汰/拒止、协作子会话 workRoot 联动归档与冷唤醒 pendingWake 取消', () => {
+    const delivered = new Map<number, Extract<KernelEvent, { kind: 'btw.state' }>[]>()
+    const closedOnExec: { session: string; forkId: string }[] = []
+    const btw = createBtwController({
+      now: () => 200,
+      workRoot: (session) => (session.startsWith('worker-') ? 'collab-root' : session),
+      sendToClient: (connId, event) => {
+        const list = delivered.get(connId) ?? []
+        list.push(event)
+        delivered.set(connId, list)
+      },
+      closeOnExecutor: (_executor, session, forkId) => {
+        closedOnExec.push({ session, forkId })
+      },
+    })
+
+    const { executor: exec1 } = fakeExecutor(1, 's-cap')
+
+    // 1) 同一连接在 r1 尚未结束时重入发送 r2：拒绝覆盖 activeRequestId，后续归档仍能准确结算 r1
+    expect(btw.bindFork({ forkId: 'f1', connId: 1, session: 's-cap', executor: exec1, requestId: 'r1' })).toEqual({
+      ok: true,
+    })
+    btw.deliverState(exec1, { forkId: 'f1', requestId: 'r1', state: 'streaming', delta: '有效首字' })
+    const reentrant = btw.bindFork({ forkId: 'f1', connId: 1, session: 's-cap', executor: exec1, requestId: 'r2' })
+    expect(reentrant.ok).toBe(false)
+
+    // 2) 单会话 2 个活跃流式生成中（conn 1 + conn 2），第 3 个连接尝试加入被拒绝，不静默抹除前两者记忆
+    expect(btw.bindFork({ forkId: 'f2', connId: 2, session: 's-cap', executor: exec1, requestId: 'r2-conn2' })).toEqual(
+      { ok: true },
+    )
+    const thirdActive = btw.bindFork({
+      forkId: 'f3',
+      connId: 3,
+      session: 's-cap',
+      executor: exec1,
+      requestId: 'r3-conn3',
+    })
+    expect(thirdActive.ok).toBe(false)
+
+    // 当 conn 2 完成当前轮变为空闲后，conn 3 再次请求 -> 淘汰空闲的 f2 并向 conn 2 发送显式 failed 回收通知
+    btw.deliverState(exec1, { forkId: 'f2', requestId: 'r2-conn2', state: 'completed' })
+    expect(
+      btw.bindFork({ forkId: 'f3', connId: 3, session: 's-cap', executor: exec1, requestId: 'r3-conn3' }),
+    ).toEqual({ ok: true })
+    expect(closedOnExec).toContainEqual({ session: 's-cap', forkId: 'f2' })
+    expect(delivered.get(2)?.at(-1)?.data).toMatchObject({
+      forkId: 'f2',
+      requestId: '',
+      state: 'failed',
+    })
+
+    // 归档 s-cap：仍在途流式的 conn 1 (r1, beforeFirstToken=false) 与 conn 3 (r3-conn3, beforeFirstToken=true) 均收到准确终态
+    btw.dropSession('s-cap', '会话已归档')
+    expect(delivered.get(1)?.at(-1)?.data).toMatchObject({
+      forkId: 'f1',
+      requestId: 'r1',
+      state: 'failed',
+      beforeFirstToken: false,
+      reason: '会话已归档',
+    })
+    expect(delivered.get(3)?.at(-1)?.data).toMatchObject({
+      forkId: 'f3',
+      requestId: 'r3-conn3',
+      state: 'failed',
+      beforeFirstToken: true,
+      reason: '会话已归档',
+    })
+
+    // 3) 协作主会话 collab-root 归档时，自动清理并通知挂在 worker-sub-1 上的旁路分叉及 pendingWake
+    const { executor: workerExec } = fakeExecutor(2, 'worker-sub-1')
+    expect(
+      btw.bindFork({
+        forkId: 'f-worker',
+        connId: 4,
+        session: 'worker-sub-1',
+        executor: workerExec,
+        requestId: 'rw-1',
+      }),
+    ).toEqual({ ok: true })
+    const wakeToken = btw.beginPendingWake({
+      forkId: 'f-wake',
+      connId: 5,
+      session: 'worker-sub-2',
+      requestId: 'rw-2',
+    })
+    btw.dropSession('collab-root', '协作主会话已归档')
+    expect(btw.consumePendingWake('f-wake', wakeToken)).toBe(false)
+    expect(closedOnExec).toContainEqual({ session: 'worker-sub-1', forkId: 'f-worker' })
+    expect(delivered.get(4)?.at(-1)?.data).toMatchObject({
+      forkId: 'f-worker',
+      requestId: 'rw-1',
+      state: 'failed',
+      reason: '协作主会话已归档',
+    })
+    expect(delivered.get(5)?.at(-1)?.data).toMatchObject({
+      forkId: 'f-wake',
+      requestId: 'rw-2',
+      state: 'failed',
+      beforeFirstToken: true,
+      reason: '协作主会话已归档',
+    })
+
+    // 4) 冷唤醒 pendingWake 期间用户主动按 Esc 取消 -> 立即向客户端回传 cancelled 并使旧 wakeToken 失效
+    const cancelToken = btw.beginPendingWake({
+      forkId: 'f-cancel-wake',
+      connId: 6,
+      session: 's-cold-2',
+      requestId: 'rc-1',
+    })
+    expect(btw.cancelPendingWake(6, 'f-cancel-wake', 'rc-1')).toBe(true)
+    expect(btw.consumePendingWake('f-cancel-wake', cancelToken)).toBe(false)
+    expect(delivered.get(6)?.at(-1)?.data).toMatchObject({
+      forkId: 'f-cancel-wake',
+      requestId: 'rc-1',
+      state: 'cancelled',
+      beforeFirstToken: true,
+    })
+  })
 })

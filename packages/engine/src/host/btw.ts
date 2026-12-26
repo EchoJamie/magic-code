@@ -7,6 +7,8 @@ export const BTW_STREAM_FLUSH_MS = 24
 export const BTW_EAGER_FLUSH_CHARS = 8_192
 /** 单帧 `btw.state.delta` 最大 UTF-16 码元上限（严格保证 UTF-8 字节 <= 32 KiB）。 */
 export const BTW_MAX_CHUNK_CHARS = 8_192
+/** 单会话跨连接允许并存的最大旁路分叉数（与 `SideForkManager` 容量严格对齐）。 */
+export const MAX_BTW_FORKS_PER_SESSION = 2
 
 /** 按 UTF-16 码元上限切分长文本，确保绝不从代理对（Emoji / 扩展汉字）中间劈开。 */
 export function splitBtwDelta(text: string, maxChars = BTW_MAX_CHUNK_CHARS): readonly string[] {
@@ -106,21 +108,39 @@ export type ActiveBtwRoute = {
   hasStreamedToken: boolean
 }
 
+type PendingBtwWake = {
+  readonly token: number
+  readonly forkId: string
+  readonly connId: number
+  readonly session: SessionId
+  readonly requestId: string
+}
+
 export type BtwController = ReturnType<typeof createBtwController>
 
 /**
  * Manager 侧连接级 `/btw` 路由控制器：
- * - 单连接最多持有 1 个活跃 `forkId`（开新视窗自动关闭旧视窗）；
+ * - 单连接最多持有 1 个活跃 `forkId`（开新视窗自动关闭旧视窗），单会话最多 2 个活跃 `forkId`；
+ * - 跟踪冷会话唤醒的异步空窗（`pendingWakes`），防止 `await memoryWorkspace` 期间的 `btw.close`/`btw.cancel`/断连落空；
  * - `btw.state` 严格定向投递给发起该 `forkId` 的客户端连接，绝不跨终端串屏；
- * - 断连、切目标、会话归档或执行者退场时幂等清理并通知在途客户端。
+ * - 断连、切目标、会话（或协作主会话）归档或执行者退场时幂等清理并通知在途客户端。
  */
 export function createBtwController(input: {
   readonly now: () => number
   readonly sendToClient: (connId: number, event: Extract<KernelEvent, { kind: 'btw.state' }>) => void
   readonly closeOnExecutor: (executor: Executor, session: SessionId, forkId: string) => void
+  readonly workRoot?: ((session: SessionId) => SessionId) | undefined
 }) {
   const forksById = new Map<string, ActiveBtwRoute>()
   const forkIdByConn = new Map<number, string>()
+  const pendingWakes = new Map<string, PendingBtwWake>()
+  let nextWakeToken = 1
+
+  function matchesSessionOrRoot(routeSession: SessionId, targetSession: SessionId): boolean {
+    if (routeSession === targetSession) return true
+    if (input.workRoot !== undefined && input.workRoot(routeSession) === targetSession) return true
+    return false
+  }
 
   function makeEvent(session: SessionId, data: EventDataOf['btw.state']): Extract<KernelEvent, { kind: 'btw.state' }> {
     return {
@@ -134,8 +154,12 @@ export function createBtwController(input: {
   }
 
   function closeFork(forkId: string, connId?: number): boolean {
+    const wake = pendingWakes.get(forkId)
+    if (wake !== undefined && (connId === undefined || wake.connId === connId)) {
+      pendingWakes.delete(forkId)
+    }
     const existing = forksById.get(forkId)
-    if (existing === undefined) return false
+    if (existing === undefined) return wake !== undefined
     if (connId !== undefined && existing.connId !== connId) return false
     forksById.delete(forkId)
     if (forkIdByConn.get(existing.connId) === forkId) {
@@ -146,6 +170,50 @@ export function createBtwController(input: {
   }
 
   return {
+    beginPendingWake(params: {
+      readonly forkId: string
+      readonly connId: number
+      readonly session: SessionId
+      readonly requestId: string
+    }): number {
+      for (const [fid, wake] of [...pendingWakes.entries()]) {
+        if (wake.connId === params.connId && fid !== params.forkId) {
+          pendingWakes.delete(fid)
+        }
+      }
+      const prevForkId = forkIdByConn.get(params.connId)
+      if (prevForkId !== undefined && prevForkId !== params.forkId) {
+        closeFork(prevForkId)
+      }
+      const token = nextWakeToken++
+      pendingWakes.set(params.forkId, { token, ...params })
+      return token
+    },
+
+    consumePendingWake(forkId: string, token: number): boolean {
+      const wake = pendingWakes.get(forkId)
+      if (wake === undefined || wake.token !== token) return false
+      pendingWakes.delete(forkId)
+      return true
+    },
+
+    cancelPendingWake(connId: number, forkId: string, requestId?: string): boolean {
+      const wake = pendingWakes.get(forkId)
+      if (wake === undefined || wake.connId !== connId) return false
+      if (requestId !== undefined && wake.requestId !== requestId) return false
+      pendingWakes.delete(forkId)
+      input.sendToClient(
+        connId,
+        makeEvent(wake.session, {
+          forkId,
+          requestId: wake.requestId,
+          state: 'cancelled',
+          beforeFirstToken: true,
+        }),
+      )
+      return true
+    },
+
     bindFork(params: {
       readonly forkId: string
       readonly connId: number
@@ -153,14 +221,47 @@ export function createBtwController(input: {
       readonly executor: Executor
       readonly requestId: string
     }): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+      pendingWakes.delete(params.forkId)
       const occupied = forksById.get(params.forkId)
       if (occupied !== undefined && occupied.connId !== params.connId) {
         return { ok: false, reason: '旁路视窗标识冲突，请重新打开 /btw' }
+      }
+      if (
+        occupied !== undefined &&
+        occupied.activeRequestId !== undefined &&
+        occupied.activeRequestId !== params.requestId
+      ) {
+        return { ok: false, reason: '当前旁路视窗上一轮回答仍在生成中，请先按 Esc 停止后再追问' }
       }
 
       const prevForkId = forkIdByConn.get(params.connId)
       if (prevForkId !== undefined && prevForkId !== params.forkId) {
         closeFork(prevForkId)
+      }
+
+      if (occupied === undefined) {
+        const sameSessionRoutes = [...forksById.values()].filter(
+          (route) => route.session === params.session && route.forkId !== params.forkId,
+        )
+        if (sameSessionRoutes.length >= MAX_BTW_FORKS_PER_SESSION) {
+          const idleVictim = sameSessionRoutes.find((route) => route.activeRequestId === undefined)
+          if (idleVictim === undefined) {
+            return {
+              ok: false,
+              reason: `当前会话已有 ${MAX_BTW_FORKS_PER_SESSION} 个终端正在并行生成旁路快问，请稍后再试`,
+            }
+          }
+          closeFork(idleVictim.forkId)
+          input.sendToClient(
+            idleVictim.connId,
+            makeEvent(idleVictim.session, {
+              forkId: idleVictim.forkId,
+              requestId: '',
+              state: 'failed',
+              reason: '同一会话打开了新的旁路视窗，当前空闲视窗已被回收（请重新打开 /btw）',
+            }),
+          )
+        }
       }
 
       if (occupied !== undefined) {
@@ -201,7 +302,7 @@ export function createBtwController(input: {
       const route = forksById.get(payload.forkId)
       if (route === undefined || route.executor !== executor) return
       if (payload.state === 'streaming' && payload.delta !== undefined && payload.delta !== '') {
-        if (route.activeRequestId === payload.requestId) {
+        if (route.activeRequestId === payload.requestId && payload.delta.trim() !== '') {
           route.hasStreamedToken = true
         }
       } else if (
@@ -220,6 +321,9 @@ export function createBtwController(input: {
     closeFork,
 
     dropConn(connId: number): void {
+      for (const [fid, wake] of [...pendingWakes.entries()]) {
+        if (wake.connId === connId) pendingWakes.delete(fid)
+      }
       const forkId = forkIdByConn.get(connId)
       if (forkId !== undefined) {
         closeFork(forkId)
@@ -227,25 +331,38 @@ export function createBtwController(input: {
     },
 
     dropSession(session: SessionId, reason: string): void {
+      for (const [fid, wake] of [...pendingWakes.entries()]) {
+        if (matchesSessionOrRoot(wake.session, session)) {
+          pendingWakes.delete(fid)
+          input.sendToClient(
+            wake.connId,
+            makeEvent(wake.session, {
+              forkId: fid,
+              requestId: wake.requestId,
+              state: 'failed',
+              beforeFirstToken: true,
+              reason,
+            }),
+          )
+        }
+      }
       for (const [forkId, route] of [...forksById.entries()]) {
-        if (route.session !== session) continue
+        if (!matchesSessionOrRoot(route.session, session)) continue
         forksById.delete(forkId)
         if (forkIdByConn.get(route.connId) === forkId) {
           forkIdByConn.delete(route.connId)
         }
         input.closeOnExecutor(route.executor, route.session, forkId)
-        if (route.activeRequestId !== undefined) {
-          input.sendToClient(
-            route.connId,
-            makeEvent(route.session, {
-              forkId,
-              requestId: route.activeRequestId,
-              state: 'failed',
-              beforeFirstToken: !route.hasStreamedToken,
-              reason,
-            }),
-          )
-        }
+        input.sendToClient(
+          route.connId,
+          makeEvent(route.session, {
+            forkId,
+            requestId: route.activeRequestId ?? '',
+            state: 'failed',
+            ...(route.activeRequestId === undefined ? {} : { beforeFirstToken: !route.hasStreamedToken }),
+            reason,
+          }),
+        )
       }
     },
 
@@ -277,6 +394,7 @@ export function createBtwController(input: {
     },
 
     closeAll(): void {
+      pendingWakes.clear()
       for (const forkId of [...forksById.keys()]) {
         closeFork(forkId)
       }

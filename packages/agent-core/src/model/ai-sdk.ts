@@ -94,7 +94,7 @@ function isAnthropicCacheable(message: ModelMessage): boolean {
     case 'system': return false
     case 'user': return message.content.length > 0
     case 'tool': return true
-    case 'assistant': return message.content.length > 0 || (message.toolCalls?.length ?? 0) > 0
+    case 'assistant': return message.content.trim().length > 0 || (message.toolCalls?.length ?? 0) > 0
   }
 }
 

@@ -87,6 +87,7 @@ export type BtwSessionState = {
   readonly pathPicker: BtwPathPicker | null
   readonly skillCompletion: BtwSkillCompletion | null
   readonly note: string | null
+  readonly terminated?: boolean | undefined
 }
 
 export type BtwKey =
@@ -166,6 +167,7 @@ export function createBtwSessionState(input: {
     pathPicker: null,
     skillCompletion: null,
     note: null,
+    terminated: false,
   }
 }
 
@@ -300,6 +302,12 @@ export function reduceBtwEvent(
 ): BtwSessionState {
   const data = event.data
   if (data.forkId !== state.forkId) return state
+  if (data.requestId === '' && data.state === 'failed') {
+    return terminateBtwSession(
+      state,
+      data.reason ?? '当前旁路视窗已结束（按 Esc 返回主界面）',
+    )
+  }
   const turnIndex = state.turns.findIndex((one) => one.requestId === data.requestId)
   if (turnIndex === -1) return state
 
@@ -384,9 +392,18 @@ export function failInFlightBtwOnDisconnect(state: BtwSessionState, reason: stri
       requestId: inFlight.requestId,
       state: 'failed',
       reason,
-      ...(inFlight.answerText === '' ? { beforeFirstToken: true } : {}),
+      ...(inFlight.answerText.trim() === '' ? { beforeFirstToken: true } : {}),
     },
   })
+}
+
+export function terminateBtwSession(state: BtwSessionState, reason: string): BtwSessionState {
+  const settled = failInFlightBtwOnDisconnect(state, reason)
+  return {
+    ...settled,
+    terminated: true,
+    note: reason,
+  }
 }
 
 export function syncBtwPathCandidates(
@@ -486,39 +503,133 @@ export function syncBtwSkills(
 }
 
 function maxDraftLinesOf(screenRows: number): number {
-  return Math.max(2, Math.min(6, Math.floor(Math.max(10, screenRows) / 3)))
+  return Math.max(1, Math.min(6, Math.floor(Math.max(3, screenRows) / 3)))
 }
 
-function estimateBodyHeight(state: BtwSessionState, columns: number, screenRows: number): number {
-  const safeRows = Math.max(10, screenRows)
-  const safeCols = Math.max(20, columns)
-  if (state.mode === 'browse') {
-    return Math.max(1, safeRows - 4)
+type BtwChromePlan = {
+  readonly actualCols: number
+  readonly actualRows: number
+  readonly compact: boolean
+  readonly headerRows: number
+  readonly bodyHeight: number
+  readonly hasImageRow: boolean
+  readonly popupLimit: number
+  readonly popupRows: number
+  readonly maxEditorLines: number
+  readonly editorLayout: ReturnType<typeof composerLayout> | null
+}
+
+function computeBtwChromePlan(
+  state: BtwSessionState,
+  columns: number,
+  screenRows: number,
+): BtwChromePlan {
+  const actualCols = Math.max(1, Math.floor(columns))
+  const actualRows = Math.max(1, Math.floor(screenRows))
+  const compact = actualRows < 7 || actualCols < 8
+
+  if (compact) {
+    if (state.mode === 'compose' && actualRows >= 2 && actualCols >= 6) {
+      const headerRows = actualRows >= 3 ? 1 : 0
+      const footerRows = actualRows >= 4 ? 1 : 0
+      const editorLayout = composerLayout(state.draft, state.caret, actualCols, 1, state.refs)
+      const bodyHeight = Math.max(0, actualRows - headerRows - 1 - footerRows)
+      return {
+        actualCols,
+        actualRows,
+        compact: true,
+        headerRows,
+        bodyHeight,
+        hasImageRow: false,
+        popupLimit: 0,
+        popupRows: 0,
+        maxEditorLines: 1,
+        editorLayout,
+      }
+    }
+    const headerRows = actualRows >= 3 ? 1 : 0
+    const footerRows = actualRows >= 2 ? 1 : 0
+    const bodyHeight = Math.max(1, actualRows - headerRows - footerRows)
+    return {
+      actualCols,
+      actualRows,
+      compact: true,
+      headerRows,
+      bodyHeight,
+      hasImageRow: false,
+      popupLimit: 0,
+      popupRows: 0,
+      maxEditorLines: 0,
+      editorLayout: null,
+    }
   }
+
+  const headerRows = 2
+  if (state.mode === 'browse') {
+    return {
+      actualCols,
+      actualRows,
+      compact: false,
+      headerRows,
+      bodyHeight: Math.max(1, actualRows - 4),
+      hasImageRow: false,
+      popupLimit: 0,
+      popupRows: 0,
+      maxEditorLines: 0,
+      editorLayout: null,
+    }
+  }
+
+  const hasImageRow = state.refs.some((r) => r.kind === 'image') && actualRows >= 8
+  const imageRows = hasImageRow ? 1 : 0
+  const maxPopupBudget = Math.max(0, actualRows - 8 - imageRows)
+  const popupLimit = maxPopupBudget >= 2 ? Math.min(MAX_POPUP_VISIBLE, maxPopupBudget - 1) : 0
   const popupRows =
-    state.pathPicker !== null
-      ? 1 + Math.max(1, Math.min(MAX_POPUP_VISIBLE, state.pathPicker.candidates.length))
-      : state.skillCompletion !== null
-        ? 1 + Math.min(MAX_POPUP_VISIBLE, state.skillCompletion.candidates.length)
+    state.pathPicker !== null && popupLimit >= 1
+      ? 1 + Math.max(1, Math.min(popupLimit, state.pathPicker.candidates.length))
+      : state.skillCompletion !== null && popupLimit >= 1 && state.skillCompletion.candidates.length > 0
+        ? 1 + Math.min(popupLimit, state.skillCompletion.candidates.length)
         : 0
-  const imageRow = state.refs.some((r) => r.kind === 'image') ? 1 : 0
-  const editorRows = composerLayout(state.draft, state.caret, safeCols, maxDraftLinesOf(safeRows), state.refs).rows.length
-  const bottomHeight = popupRows + 1 + imageRow + editorRows + 1 + 1
-  return Math.max(1, safeRows - 2 - bottomHeight)
+
+  const fixedComposeChrome = popupRows + 3 + imageRows
+  const maxEditorLines = Math.max(
+    1,
+    Math.min(maxDraftLinesOf(actualRows), actualRows - headerRows - 1 - fixedComposeChrome),
+  )
+  const editorLayout = composerLayout(state.draft, state.caret, actualCols, maxEditorLines, state.refs)
+  const bottomCount = fixedComposeChrome + editorLayout.rows.length
+  const bodyHeight = Math.max(1, actualRows - headerRows - bottomCount)
+
+  return {
+    actualCols,
+    actualRows,
+    compact: false,
+    headerRows,
+    bodyHeight,
+    hasImageRow,
+    popupLimit,
+    popupRows,
+    maxEditorLines,
+    editorLayout,
+  }
 }
 
 function computeTranscriptLayout(state: BtwSessionState, columns: number, screenRows: number): {
+  readonly plan: BtwChromePlan
   readonly layout: ScreenLayout
   readonly bodyHeight: number
   readonly effectiveTop: number
 } {
-  const safeCols = Math.max(20, columns)
-  const bodyHeight = estimateBodyHeight(state, safeCols, screenRows)
-  const layout = screenLayout(btwRowsOf(state.turns), { columns: safeCols, screenRows: bodyHeight + 1 })
+  const plan = computeBtwChromePlan(state, columns, screenRows)
+  const effectiveBodyRows = Math.max(1, plan.bodyHeight)
+  const layout = screenLayout(btwRowsOf(state.turns), {
+    columns: plan.actualCols,
+    screenRows: effectiveBodyRows + 1,
+  })
   const effectiveTop = state.followBottom
     ? layout.maxTop
     : Math.min(layout.maxTop, Math.max(0, state.top))
-  return { layout, bodyHeight, effectiveTop }
+  return { plan, layout, bodyHeight: plan.bodyHeight, effectiveTop }
 }
 
 function moveScrollTo(state: BtwSessionState, nextTop: number, layout: ScreenLayout): BtwSessionState {
@@ -631,7 +742,8 @@ function applyBrowseSingleChar(
       const hits = matchesOf(layout.lines, state.term)
       if (hits.length === 0) return { state: { ...state, note: null }, effects: [] }
       const step = ch === 'n' ? 1 : -1
-      const at = (state.at + step + hits.length) % hits.length
+      const currentAt = Math.min(Math.max(0, state.at), hits.length - 1)
+      const at = (currentAt + step + hits.length) % hits.length
       const nextTop = revealRow(hits[at]!, effectiveTop, layout)
       return {
         state: {
@@ -655,6 +767,15 @@ function applyBrowseSingleChar(
       return { state, effects: [{ type: 'copy', scope: 'all', text: btwMarkdownAllTurns(state.turns) }] }
     }
     case 'i': {
+      if (state.terminated === true) {
+        return {
+          state: {
+            ...state,
+            note: state.note ?? '当前旁路分支已结束，请按 Esc 返回主界面后重新打开 /btw',
+          },
+          effects: [],
+        }
+      }
       if (activeInFlightBtwTurn(state) !== undefined) {
         return {
           state: { ...state, note: '当前轮仍在生成中，按 Esc 停止后再追问' },
@@ -748,6 +869,15 @@ export function stepBtwKey(
       case 'end':
         return { state: moveScrollTo(state, layout.maxTop, layout), effects: [] }
       case 'enter': {
+        if (state.terminated === true) {
+          return {
+            state: {
+              ...state,
+              note: state.note ?? '当前旁路分支已结束，请按 Esc 返回主界面后重新打开 /btw',
+            },
+            effects: [],
+          }
+        }
         if (activeInFlightBtwTurn(state) !== undefined) {
           return {
             state: { ...state, note: '当前轮仍在生成中，按 Esc 停止后再追问' },
@@ -760,6 +890,9 @@ export function stepBtwKey(
       case 'ctrl+c': {
         const inFlight = activeInFlightBtwTurn(state)
         if (inFlight !== undefined) {
+          if (state.note === '正在停止当前生成…') {
+            return { state, effects: [{ type: 'close' }] }
+          }
           return {
             state: { ...state, note: '正在停止当前生成…' },
             effects: [{ type: 'cancel', requestId: inFlight.requestId }],
@@ -807,7 +940,8 @@ export function stepBtwKey(
   if (base.pathPicker !== null) {
     const picker = base.pathPicker
     const count = picker.candidates.length
-    if ((key.kind === 'up' || key.kind === 'ctrl+p') && count > 0) {
+    if (key.kind === 'up' || key.kind === 'ctrl+p') {
+      if (count === 0) return { state: base, effects: [] }
       return {
         state: {
           ...base,
@@ -816,7 +950,8 @@ export function stepBtwKey(
         effects: [],
       }
     }
-    if ((key.kind === 'down' || key.kind === 'ctrl+n') && count > 0) {
+    if (key.kind === 'down' || key.kind === 'ctrl+n') {
+      if (count === 0) return { state: base, effects: [] }
       return {
         state: {
           ...base,
@@ -828,7 +963,8 @@ export function stepBtwKey(
     if (key.kind === 'escape') {
       return { state: { ...base, pathPicker: null, note: null }, effects: [] }
     }
-    if (key.kind === 'tab' && count > 0) {
+    if (key.kind === 'tab') {
+      if (count === 0) return { state: base, effects: [] }
       const picked = picker.candidates[picker.selected]!
       if (picked.kind === 'dir') {
         const query = `${picked.display}/`
@@ -890,7 +1026,15 @@ export function stepBtwKey(
         effects: [],
       }
     }
-    if (key.kind === 'enter' && count > 0) {
+    if (key.kind === 'enter') {
+      if (count === 0) {
+        return picker.pending
+          ? {
+              state: { ...base, note: '正在读取路径候选，请稍候或按 Esc 收起候选' },
+              effects: [],
+            }
+          : { state: { ...base, pathPicker: null, note: null }, effects: [] }
+      }
       const picked = picker.candidates[picker.selected]!
       const replaced = replaceWith(
         base.draft,
@@ -931,7 +1075,8 @@ export function stepBtwKey(
   } else if (base.skillCompletion !== null) {
     const comp = base.skillCompletion
     const count = comp.candidates.length
-    if ((key.kind === 'up' || key.kind === 'ctrl+p') && count > 0) {
+    if (key.kind === 'up' || key.kind === 'ctrl+p') {
+      if (count === 0) return { state: base, effects: [] }
       return {
         state: {
           ...base,
@@ -940,7 +1085,8 @@ export function stepBtwKey(
         effects: [],
       }
     }
-    if ((key.kind === 'down' || key.kind === 'ctrl+n') && count > 0) {
+    if (key.kind === 'down' || key.kind === 'ctrl+n') {
+      if (count === 0) return { state: base, effects: [] }
       return {
         state: {
           ...base,
@@ -952,7 +1098,8 @@ export function stepBtwKey(
     if (key.kind === 'escape') {
       return { state: { ...base, skillCompletion: null, note: null }, effects: [] }
     }
-    if ((key.kind === 'tab' || key.kind === 'enter') && count > 0) {
+    if (key.kind === 'tab' || key.kind === 'enter') {
+      if (count === 0) return { state: { ...base, skillCompletion: null, note: null }, effects: [] }
       const skill = comp.candidates[comp.selected]!
       const replaced = replaceWith(
         base.draft,
@@ -1015,7 +1162,7 @@ export function stepBtwKey(
         base.draft,
         base.refs,
         at,
-        Math.max(20, ctx.columns),
+        Math.max(4, ctx.columns),
         delta,
         base.verticalColumn,
       )
@@ -1155,24 +1302,29 @@ export function stepBtwKey(
       const nextCaret = at + key.text.length
       const nextRefs = insertText(base.refs, at, key.text.length)
 
-      if (key.text.endsWith('@') && opensPathAt(nextDraft, nextCaret)) {
-        return {
-          state: {
-            ...base,
-            draft: nextDraft,
-            caret: nextCaret,
-            refs: nextRefs,
-            pathPicker: {
-              anchor: { start: nextCaret - 1, end: nextCaret },
-              query: '',
-              selected: 0,
-              candidates: [],
-              pending: true,
+      const lastAtInChunk = key.text.lastIndexOf('@')
+      if (lastAtInChunk !== -1 && !/\s/.test(key.text.slice(lastAtInChunk + 1))) {
+        const atTriggerEnd = at + lastAtInChunk + 1
+        if (opensPathAt(nextDraft, atTriggerEnd)) {
+          const query = nextDraft.slice(atTriggerEnd, nextCaret)
+          return {
+            state: {
+              ...base,
+              draft: nextDraft,
+              caret: nextCaret,
+              refs: nextRefs,
+              pathPicker: {
+                anchor: { start: atTriggerEnd - 1, end: nextCaret },
+                query,
+                selected: 0,
+                candidates: [],
+                pending: true,
+              },
+              skillCompletion: null,
+              note: null,
             },
-            skillCompletion: null,
-            note: null,
-          },
-          effects: [{ type: 'queryPaths', query: '' }],
+            effects: [{ type: 'queryPaths', query }],
+          }
         }
       }
 
@@ -1199,6 +1351,15 @@ export function stepBtwKey(
     case 'ctrl+v':
       return { state: { ...base, note: null }, effects: [{ type: 'pasteImage' }] }
     case 'enter': {
+      if (base.terminated === true) {
+        return {
+          state: {
+            ...base,
+            note: base.note ?? '当前旁路分支已结束，请按 Esc 返回主界面后重新打开 /btw',
+          },
+          effects: [],
+        }
+      }
       if (base.draft.trim() === '' && base.refs.length === 0) {
         return { state: base, effects: [] }
       }
@@ -1300,6 +1461,27 @@ function paintDivider(columns: number, color: string | undefined, theme: ThemeTo
   return styleText(SYMBOLS.hairline.repeat(columns), color, theme)
 }
 
+function clipLogSegments(line: LogLine, columns: number): LogLine['segments'] {
+  if (displayWidth(textOfLine(line)) <= columns) return line.segments
+  const clipped: LogLine['segments'][number][] = []
+  let remaining = Math.max(0, columns)
+  for (const piece of line.segments) {
+    if (remaining <= 0) break
+    const w = displayWidth(piece.text)
+    if (w <= remaining) {
+      clipped.push(piece)
+      remaining -= w
+    } else {
+      const truncated = clip(piece.text, remaining)
+      if (truncated !== '') {
+        clipped.push({ ...piece, text: truncated })
+      }
+      break
+    }
+  }
+  return clipped
+}
+
 function paintLogLine(line: LogLine, columns: number, highlight: boolean, theme: ThemeTokens): string {
   const userBg = line.background !== undefined ? bgOf(theme.surface.user, theme.colorEnabled) : ''
   if (line.segments.length === 0) {
@@ -1307,10 +1489,12 @@ function paintLogLine(line: LogLine, columns: number, highlight: boolean, theme:
     return userBg === '' ? '' : `${userBg}${' '.repeat(columns)}\u001b[49m`
   }
 
-  const body = line.segments
+  const safeSegments = clipLogSegments(line, columns)
+  const plainText = safeSegments.map((piece) => piece.text).join('')
+  const body = safeSegments
     .map((piece) => styleText(piece.text, piece.color, theme, piece.bold === true))
     .join('')
-  const padCount = line.background !== undefined ? Math.max(0, columns - displayWidth(textOfLine(line))) : 0
+  const padCount = line.background !== undefined ? Math.max(0, columns - displayWidth(plainText)) : 0
   const head = `${highlight ? '\u001b[7m' : ''}${!highlight ? userBg : ''}`
   const tail = `${padCount > 0 ? ' '.repeat(padCount) : ''}${!highlight && userBg !== '' ? '\u001b[49m' : ''}${highlight ? '\u001b[27m' : ''}`
   return `${head}${body}${tail}`
@@ -1323,10 +1507,21 @@ function paintTwoColumnRow(
   rightPaint: (clipped: string) => string,
   columns: number,
 ): string {
-  const inner = Math.max(4, columns - 2)
-  const clippedRight = clip(rightPlain, Math.max(4, Math.floor(inner * 0.58)))
+  if (columns <= 2) {
+    const tiny = clip(leftPlain, columns)
+    return leftPaint(tiny)
+  }
+  const inner = columns - 2
+  if (inner < 10) {
+    const single = clip(leftPlain, inner)
+    const pad = Math.max(0, inner - inkWidth(single))
+    return ` ${leftPaint(single)}${' '.repeat(pad)} `
+  }
+  const rightBudget = Math.max(1, Math.min(inner - 5, Math.floor(inner * 0.58)))
+  const clippedRight = clip(rightPlain, rightBudget)
   const rightWidth = inkWidth(clippedRight)
-  const leftBudget = Math.max(4, inner - rightWidth - 2)
+  const minGap = inner - rightWidth >= 6 ? 2 : 1
+  const leftBudget = Math.max(1, inner - rightWidth - minGap)
   const clippedLeft = clip(leftPlain, leftBudget)
   const leftWidth = inkWidth(clippedLeft)
   const gap = Math.max(1, inner - leftWidth - rightWidth)
@@ -1384,11 +1579,16 @@ export function renderBtwFrame(input: {
   readonly theme: ThemeTokens
 }): RenderedBtwFrame {
   const { state, mainView, isConnected, theme } = input
-  const safeCols = Math.max(20, input.columns)
-  const safeRows = Math.max(10, input.screenRows)
-  const innerWidth = Math.max(4, safeCols - 2)
+  const { plan, layout, bodyHeight, effectiveTop } = computeTranscriptLayout(
+    state,
+    input.columns,
+    input.screenRows,
+  )
+  const safeCols = plan.actualCols
+  const innerWidth = Math.max(1, safeCols - 2)
+  const hits = matchesOf(layout.lines, state.term)
 
-  // 1. Top Header + Hairline (2 rows)
+  // 1. Top Header (+ optional Hairline when headerRows === 2)
   const modelText = state.model ?? mainView.status.model
   const leftTitlePlain = `✦ /btw  旁路快问（只读 · 退出即焚）${modelText ? `  ${sanitizeForDisplay(modelText)}` : ''}`
   const pill = mainTaskPillOf(mainView, isConnected)
@@ -1415,26 +1615,142 @@ export function renderBtwFrame(input: {
     (clipped) => styleText(clipped, pillColor, theme, pill.bold === true),
     safeCols,
   )
-  const topDivider = paintDivider(safeCols, theme.border.hairline, theme)
+  const topRows: string[] = []
+  if (plan.headerRows >= 1) topRows.push(headerRow)
+  if (plan.headerRows >= 2) topRows.push(paintDivider(safeCols, theme.border.hairline, theme))
 
-  // 2. Bottom Zone (Browse vs Compose)
+  const buildBrowseFooterRow = (): string => {
+    if (state.asking !== null) {
+      return paintTwoColumnRow(
+        `/ ${state.asking}▏`,
+        (clipped) =>
+          clipped.startsWith('/')
+            ? styleText('/', theme.accent.brand, theme, true) +
+              styleText(clipped.slice(1), theme.text.primary, theme)
+            : styleText(clipped, theme.text.primary, theme),
+        'Enter 跳转  Esc 取消',
+        (clipped) => styleText(clipped, theme.text.muted, theme),
+        safeCols,
+      )
+    }
+    const total = layout.lines.length
+    const shownRows = Math.max(1, bodyHeight)
+    const rangeText =
+      total === 0
+        ? '暂无快问记录'
+        : `${effectiveTop + 1}-${Math.min(total, effectiveTop + shownRows)} / ${total} 行`
+    const safeAt = hits.length === 0 ? 0 : Math.min(Math.max(0, state.at), hits.length - 1)
+    const searchText =
+      state.term === ''
+        ? ''
+        : `  /${state.term} ${hits.length === 0 ? 0 : safeAt + 1}/${hits.length}`
+    const noteText = state.note === null ? '' : `  ${state.note}`
+    const leftFooterPlain = `${rangeText}${searchText}${noteText}`
+    const inFlight = activeInFlightBtwTurn(state) !== undefined
+    const rightHints = inFlight
+      ? '↑↓/jk 滚动  / 搜索  Esc 停止生成  q 退出'
+      : 'Enter/i 追问  ↑↓/jk 滚动  [/] 轮次  / 搜索  y/Y 复制  Esc/q 退出'
+
+    return paintTwoColumnRow(
+      leftFooterPlain,
+      (clipped) => {
+        if (state.note !== null && clipped.includes(state.note)) {
+          const idx = clipped.indexOf(state.note)
+          const noteTone = state.note.startsWith(SYMBOLS.ok) ? theme.semantic.ok : theme.semantic.warn
+          return (
+            styleText(clipped.slice(0, idx), theme.text.muted, theme) +
+            styleText(clipped.slice(idx), noteTone, theme)
+          )
+        }
+        if (state.term !== '' && searchText !== '' && clipped.includes(searchText.trim())) {
+          const idx = clipped.indexOf(searchText.trim())
+          return (
+            styleText(clipped.slice(0, idx), theme.text.muted, theme) +
+            styleText(
+              clipped.slice(idx),
+              hits.length > 0 ? theme.accent.brand : theme.semantic.warn,
+              theme,
+            )
+          )
+        }
+        return styleText(clipped, theme.text.muted, theme)
+      },
+      rightHints,
+      (clipped) => styleText(clipped, theme.text.muted, theme),
+      safeCols,
+    )
+  }
+
+  const paintEditorRow = (
+    row: NonNullable<BtwChromePlan['editorLayout']>['rows'][number],
+    idx: number,
+  ): string => {
+    if (safeCols <= 2) return styleText(clip(row.text || row.prefix, safeCols), theme.text.primary, theme)
+    if (row.notice) {
+      return ` ${styleText(clip(row.text, innerWidth), theme.text.muted, theme)}`
+    }
+    const prefix = row.prefix === '' ? '' : styleText(row.prefix, theme.accent.brand, theme, true)
+    const placeholderBudget = Math.max(0, innerWidth - inkWidth(row.prefix))
+    const content =
+      row.text === ''
+        ? state.draft === '' && idx === 0 && placeholderBudget >= 2
+          ? styleText(clip(COMPOSE_PLACEHOLDER, placeholderBudget), theme.text.subtle, theme)
+          : placeholderBudget >= 1
+            ? ' '
+            : ''
+        : paintRefTextAnsi(row.text, row.spans, theme)
+    return ` ${prefix}${content}`
+  }
+
+  const buildComposeFooterRow = (): string => {
+    if (safeCols <= 2) {
+      return styleText(clip(state.note ?? 'Esc', safeCols), theme.text.muted, theme)
+    }
+    return state.note !== null
+      ? ` ${styleText(clip(state.note, innerWidth), theme.semantic.warn, theme)}`
+      : state.pathPicker !== null
+        ? ` ${styleText(clip('↑↓ 选择  Tab 补全目录  Enter 选入  Esc 收起候选', innerWidth), theme.text.muted, theme)}`
+        : state.skillCompletion !== null
+          ? ` ${styleText(clip('↑↓ 选择技能  Tab/Enter 选入  Esc 收起候选', innerWidth), theme.text.muted, theme)}`
+          : ` ${styleText(
+              clip(
+                `Enter 发送  Shift+Enter 换行  @ 引用文件  Ctrl+V 贴图  PgUp/PgDn 滚屏  ${state.turns.length === 0 ? 'Esc 退出' : 'Esc 返回浏览'}`,
+                innerWidth,
+              ),
+              theme.text.muted,
+              theme,
+            )}`
+  }
+
+  // 2. Bottom Zone (Browse vs Compose, supporting both full & compact viewports)
   const bottomRows: string[] = []
   let editorRowOffsetInBottom = -1
   let editorCaretRow = 0
   let editorCaretCol = 0
 
-  if (state.mode === 'compose') {
-    const maxPopupBudget = Math.max(0, safeRows - 8)
-    const popupLimit = Math.min(MAX_POPUP_VISIBLE, Math.max(1, maxPopupBudget - 1))
-
-    if (state.pathPicker !== null && maxPopupBudget >= 2) {
+  if (plan.compact) {
+    if (plan.editorLayout !== null) {
+      editorRowOffsetInBottom = 0
+      editorCaretRow = plan.editorLayout.caretRow ?? 0
+      editorCaretCol = plan.editorLayout.caretCol
+      plan.editorLayout.rows.forEach((row, idx) => {
+        bottomRows.push(paintEditorRow(row, idx))
+      })
+      if (plan.actualRows >= 4) {
+        bottomRows.push(buildComposeFooterRow())
+      }
+    } else if (plan.actualRows >= 2) {
+      bottomRows.push(state.mode === 'compose' ? buildComposeFooterRow() : buildBrowseFooterRow())
+    }
+  } else if (state.mode === 'compose') {
+    if (state.pathPicker !== null && plan.popupLimit >= 1) {
       bottomRows.push(paintDivider(safeCols, theme.border.hairline, theme))
       const picker = state.pathPicker
       if (picker.candidates.length === 0) {
         const msg = picker.pending ? '正在读取工作区路径与会话…' : `无匹配路径「@${picker.query}」`
-        bottomRows.push(`  ${styleText(clip(msg, innerWidth - 1), theme.text.muted, theme)}`)
+        bottomRows.push(`  ${styleText(clip(msg, Math.max(1, safeCols - 3)), theme.text.muted, theme)}`)
       } else {
-        const { slice, offset } = popupWindowSlice(picker.candidates, picker.selected, popupLimit)
+        const { slice, offset } = popupWindowSlice(picker.candidates, picker.selected, plan.popupLimit)
         slice.forEach((cand, idx) => {
           const absIdx = offset + idx
           const isSelected = absIdx === picker.selected
@@ -1454,10 +1770,14 @@ export function renderBtwFrame(input: {
           bottomRows.push(theme.selectedInverse && isSelected ? `\u001b[7m${rowText}\u001b[27m` : rowText)
         })
       }
-    } else if (state.skillCompletion !== null && maxPopupBudget >= 2) {
+    } else if (
+      state.skillCompletion !== null &&
+      plan.popupLimit >= 1 &&
+      state.skillCompletion.candidates.length > 0
+    ) {
       bottomRows.push(paintDivider(safeCols, theme.border.hairline, theme))
       const comp = state.skillCompletion
-      const { slice, offset } = popupWindowSlice(comp.candidates, comp.selected, popupLimit)
+      const { slice, offset } = popupWindowSlice(comp.candidates, comp.selected, plan.popupLimit)
       slice.forEach((skill, idx) => {
         const absIdx = offset + idx
         const isSelected = absIdx === comp.selected
@@ -1478,133 +1798,30 @@ export function renderBtwFrame(input: {
 
     bottomRows.push(paintDivider(safeCols, theme.border.edge, theme))
 
-    const imageRefs = state.refs.filter(
-      (ref): ref is Extract<DraftRef, { readonly kind: 'image' }> => ref.kind === 'image',
-    )
-    if (imageRefs.length > 0) {
+    if (plan.hasImageRow) {
+      const imageRefs = state.refs.filter(
+        (ref): ref is Extract<DraftRef, { readonly kind: 'image' }> => ref.kind === 'image',
+      )
       const badges = imageRefs
         .map((img) => `[${img.label ? `${img.marker} ${sanitizeForDisplay(img.label)}` : img.marker}]`)
         .join(' ')
       bottomRows.push(` ${styleText(clip(badges, innerWidth), theme.accent.brand, theme, true)}`)
     }
 
-    const remainingForEditor = Math.max(1, Math.min(maxDraftLinesOf(safeRows), safeRows - 5 - bottomRows.length))
-    const editorLayout = composerLayout(state.draft, state.caret, safeCols, remainingForEditor, state.refs)
+    const editorLayout = plan.editorLayout!
     editorRowOffsetInBottom = bottomRows.length
     editorCaretRow = editorLayout.caretRow ?? 0
     editorCaretCol = editorLayout.caretCol
 
     editorLayout.rows.forEach((row, idx) => {
-      if (row.notice) {
-        bottomRows.push(` ${styleText(clip(row.text, innerWidth), theme.text.muted, theme)}`)
-        return
-      }
-      const prefix = row.prefix === '' ? '' : styleText(row.prefix, theme.accent.brand, theme, true)
-      const content =
-        row.text === ''
-          ? state.draft === '' && idx === 0
-            ? styleText(clip(COMPOSE_PLACEHOLDER, Math.max(4, innerWidth - inkWidth(row.prefix))), theme.text.subtle, theme)
-            : ' '
-          : paintRefTextAnsi(row.text, row.spans, theme)
-      bottomRows.push(` ${prefix}${content}`)
+      bottomRows.push(paintEditorRow(row, idx))
     })
 
     bottomRows.push(paintDivider(safeCols, theme.border.edge, theme))
-
-    const composeFooter =
-      state.note !== null
-        ? ` ${styleText(clip(state.note, innerWidth), theme.semantic.warn, theme)}`
-        : state.pathPicker !== null
-          ? ` ${styleText(clip('↑↓ 选择  Tab 补全目录  Enter 选入  Esc 收起候选', innerWidth), theme.text.muted, theme)}`
-          : state.skillCompletion !== null
-            ? ` ${styleText(clip('↑↓ 选择技能  Tab/Enter 选入  Esc 收起候选', innerWidth), theme.text.muted, theme)}`
-            : ` ${styleText(
-                clip(
-                  `Enter 发送  Shift+Enter 换行  @ 引用文件  Ctrl+V 贴图  PgUp/PgDn 滚屏  ${state.turns.length === 0 ? 'Esc 退出' : 'Esc 返回浏览'}`,
-                  innerWidth,
-                ),
-                theme.text.muted,
-                theme,
-              )}`
-    bottomRows.push(composeFooter)
-  }
-
-  const bodyHeight =
-    state.mode === 'compose'
-      ? Math.max(1, safeRows - 2 - bottomRows.length)
-      : Math.max(1, safeRows - 4)
-
-  const layout = screenLayout(btwRowsOf(state.turns), {
-    columns: safeCols,
-    screenRows: bodyHeight + 1,
-  })
-  const effectiveTop = state.followBottom
-    ? layout.maxTop
-    : Math.min(layout.maxTop, Math.max(0, state.top))
-  const hits = matchesOf(layout.lines, state.term)
-
-  if (state.mode === 'browse') {
+    bottomRows.push(buildComposeFooterRow())
+  } else {
     bottomRows.push(paintDivider(safeCols, theme.border.hairline, theme))
-    if (state.asking !== null) {
-      bottomRows.push(
-        paintTwoColumnRow(
-          `/ ${state.asking}▏`,
-          (clipped) =>
-            styleText('/', theme.accent.brand, theme, true) +
-            styleText(clipped.slice(1), theme.text.primary, theme),
-          'Enter 跳转  Esc 取消',
-          (clipped) => styleText(clipped, theme.text.muted, theme),
-          safeCols,
-        ),
-      )
-    } else {
-      const total = layout.lines.length
-      const rangeText =
-        total === 0
-          ? '暂无快问记录'
-          : `${effectiveTop + 1}-${Math.min(total, effectiveTop + bodyHeight)} / ${total} 行`
-      const searchText =
-        state.term === ''
-          ? ''
-          : `  /${state.term} ${hits.length === 0 ? 0 : state.at + 1}/${hits.length}`
-      const noteText = state.note === null ? '' : `  ${state.note}`
-      const leftFooterPlain = `${rangeText}${searchText}${noteText}`
-      const inFlight = activeInFlightBtwTurn(state) !== undefined
-      const rightHints = inFlight
-        ? '↑↓/jk 滚动  / 搜索  Esc 停止生成  q 退出'
-        : 'Enter/i 追问  ↑↓/jk 滚动  [/] 轮次  / 搜索  y/Y 复制  Esc/q 退出'
-
-      bottomRows.push(
-        paintTwoColumnRow(
-          leftFooterPlain,
-          (clipped) => {
-            if (state.note !== null && clipped.includes(state.note)) {
-              const idx = clipped.indexOf(state.note)
-              const noteTone = state.note.startsWith(SYMBOLS.ok) ? theme.semantic.ok : theme.semantic.warn
-              return (
-                styleText(clipped.slice(0, idx), theme.text.muted, theme) +
-                styleText(clipped.slice(idx), noteTone, theme)
-              )
-            }
-            if (state.term !== '' && searchText !== '' && clipped.includes(searchText.trim())) {
-              const idx = clipped.indexOf(searchText.trim())
-              return (
-                styleText(clipped.slice(0, idx), theme.text.muted, theme) +
-                styleText(
-                  clipped.slice(idx),
-                  hits.length > 0 ? theme.accent.brand : theme.semantic.warn,
-                  theme,
-                )
-              )
-            }
-            return styleText(clipped, theme.text.muted, theme)
-          },
-          rightHints,
-          (clipped) => styleText(clipped, theme.text.muted, theme),
-          safeCols,
-        ),
-      )
-    }
+    bottomRows.push(buildBrowseFooterRow())
   }
 
   // 3. Body Rows (`bodyHeight` exact rows)
@@ -1612,10 +1829,13 @@ export function renderBtwFrame(input: {
   if (state.turns.length === 0) {
     const welcome1 = '  旁路只读快问已就绪 —— 基于当前会话快照，不干扰正在执行的主任务，退出视窗即销毁。'
     const welcome2 = '  可直接提问，或用 @ 引用工作区文件与历史会话、/ 引用技能、Ctrl+V 粘贴剪贴板图片。'
+    const welcomeBudget = Math.max(1, safeCols - 1)
     for (let i = 0; i < bodyHeight; i += 1) {
-      if (i === 1) bodyRows.push(styleText(clip(welcome1, safeCols - 1), theme.text.muted, theme))
-      else if (i === 2) bodyRows.push(styleText(clip(welcome2, safeCols - 1), theme.text.subtle, theme))
-      else bodyRows.push('')
+      if (i === 1) bodyRows.push(styleText(clip(welcome1, welcomeBudget), theme.text.muted, theme))
+      else if (i === 2) bodyRows.push(styleText(clip(welcome2, welcomeBudget), theme.text.subtle, theme))
+      else if (bodyHeight === 1 && i === 0) {
+        bodyRows.push(styleText(clip(welcome1, welcomeBudget), theme.text.muted, theme))
+      } else bodyRows.push('')
     }
   } else {
     for (let i = 0; i < bodyHeight; i += 1) {
@@ -1626,11 +1846,16 @@ export function renderBtwFrame(input: {
     }
   }
 
-  const allRows = [headerRow, topDivider, ...bodyRows, ...bottomRows]
-  const cursorEscape =
-    state.mode === 'compose' && editorRowOffsetInBottom >= 0
-      ? `\u001b[${2 + bodyRows.length + editorRowOffsetInBottom + editorCaretRow + 1};${1 + editorCaretCol + 1}H\u001b[?25h`
-      : '\u001b[?25l'
+  const allRows = [...topRows, ...bodyRows, ...bottomRows]
+  let cursorEscape = '\u001b[?25l'
+  if (state.mode === 'compose' && editorRowOffsetInBottom >= 0) {
+    const row1Based = Math.max(
+      1,
+      Math.min(plan.actualRows, topRows.length + bodyRows.length + editorRowOffsetInBottom + editorCaretRow + 1),
+    )
+    const col1Based = Math.max(1, Math.min(safeCols, 1 + editorCaretCol + 1))
+    cursorEscape = `\u001b[${row1Based};${col1Based}H\u001b[?25h`
+  }
 
   const ansi = `\u001b[H${allRows.map((row) => `${row}\u001b[0m\u001b[K`).join('\r\n')}${cursorEscape}`
   return { ansi, layout, bodyHeight, effectiveTop, hits }

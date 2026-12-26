@@ -208,6 +208,8 @@ export function installCommands(ctx: ManagerContext): void {
     return { ok: true, context }
   }
 
+  const btwWokenExecutors = new WeakSet<Executor>()
+
   function accept(socket: Socket<unknown>): void {
     /**
      * **这条连接上的坏事要留痕**：`terminate` 那一路对端只看到「没原因」，
@@ -775,6 +777,9 @@ export function installCommands(ctx: ManagerContext): void {
         return
       }
       if (command.type === 'btw.cancel') {
+        if (ctx.btw?.cancelPendingWake(conn.id, command.forkId, command.requestId) === true) {
+          return
+        }
         const route = ctx.btw?.getForConn(conn.id, command.forkId)
         if (route !== undefined) {
           const targetReqId = command.requestId ?? route.activeRequestId ?? ''
@@ -845,8 +850,26 @@ export function installCommands(ctx: ManagerContext): void {
       }
 
       if (executor === undefined) {
+        const capturedSelectionRev = connections.selectionRevision(conn)
+        const capturedTargetSwitchRev = connections.targetSwitchRevision(conn)
+        const wakeToken = ctx.btw?.beginPendingWake({
+          forkId: command.forkId,
+          connId: conn.id,
+          session: command.session,
+          requestId: command.requestId,
+        })
         const workspace = await memoryWorkspace(store, command.session, [])
-        if (conn.link.closed || ctx.stopped) return
+        const stillValidWake = wakeToken === undefined || ctx.btw?.consumePendingWake(command.forkId, wakeToken) === true
+        if (
+          !stillValidWake ||
+          conn.link.closed ||
+          ctx.stopped ||
+          connections.selectionRevision(conn) !== capturedSelectionRev ||
+          connections.targetSwitchRevision(conn) !== capturedTargetSwitchRev ||
+          ctx.gateway?.isRemoteTargeted(conn.id) === true
+        ) {
+          return
+        }
         if (store.isSessionArchived(command.session)) {
           failBtw('当前会话已归档，请先恢复会话后再使用 /btw')
           return
@@ -864,8 +887,9 @@ export function installCommands(ctx: ManagerContext): void {
                 existsSync(member.worktreePath)
               ? member.worktreePath
               : undefined
+        const existingBeforeBtwSpawn = ctx.liveOf(command.session)
         executor =
-          ctx.liveOf(command.session) ??
+          existingBeforeBtwSpawn ??
           ctx.spawn({
             session: command.session,
             explicit: true,
@@ -884,10 +908,8 @@ export function installCommands(ctx: ManagerContext): void {
           failBtw('无法启动执行进程以处理旁路快问')
           return
         }
-        for (const watcher of clients.values()) {
-          if (watcher.selectedSession === command.session && watcher.target !== executor) {
-            connections.bind(watcher, executor)
-          }
+        if (existingBeforeBtwSpawn === undefined && executor.writerConn === undefined) {
+          btwWokenExecutors.add(executor)
         }
       }
 
@@ -1335,6 +1357,29 @@ export function installCommands(ctx: ManagerContext): void {
       // **用户明确继续 ⇒ 建立下一次运行**（同上面那句设计原文）——走到这一支的就是**一条真交代**：
       // 观察类命令在上面 `history.read` / `session.list` 那两处已经返回，到不了这儿。
       const session = conn.selectedSession
+      const existing = ctx.liveOf(session)
+      if (existing !== undefined && (btwWokenExecutors.has(existing) || existing.writerConn !== undefined)) {
+        if (existing.run.stopping) {
+          conn.link.send({
+            t: 'line',
+            text:
+              `无法恢复 ${session}：上一次执行尚未确认结束（可能仍在收尾）` +
+              '——同一会话不能同时运行两个进程。/resume 中该条目标记为「状态待确认」',
+          })
+          return
+        }
+        if (existing.writerConn !== undefined && existing.writerConn !== conn.id) {
+          connections.bind(conn, existing)
+          return
+        }
+        btwWokenExecutors.delete(existing)
+        connections.bind(conn, existing)
+        const accepted = command.type === 'input.submit' ? inputCommands.acceptInput(conn, command) : { command, session }
+        if (accepted === undefined) return
+        ctx.deliver(existing, accepted.command)
+        ctx.deliver(existing, { type: 'session.list' })
+        return
+      }
       const held = lastRuns.get(session)
       if (held !== undefined && held.ended === undefined) {
         conn.link.send({

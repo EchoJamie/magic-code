@@ -680,6 +680,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     clearWorkPanelPositions: () => workPanel.clearPositions(),
     resetScheduleForTargetSwitch: () => scheduleCtl.resetForTargetSwitch(),
     refreshScheduleIfOpen: () => scheduleCtl.refreshIfOpen(),
+    onBtwOffline: (reason) => btw.onDisconnected(reason),
     getModels: () => models,
     getMemory: () => memory,
   })

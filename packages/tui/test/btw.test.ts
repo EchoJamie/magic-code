@@ -439,4 +439,314 @@ describe('/btw 旁路只读快问（动态入口显隐 · 前置拦截 · 多轮
 
     shell.dispose()
   })
+
+  test('盲测回归：裸 Esc 超时冲刷不吞后续按键、跨 chunk UTF-8 多字节解码与 Kitty CSI-u 全子参数支持', () => {
+    const emitted: ReturnType<typeof parseBtwKeys>[number][] = []
+    let scheduledFn: (() => void) | null = null
+    const parser = createBtwKeyParser(
+      (k) => emitted.push(k),
+      {
+        escapeTimeoutMs: 30,
+        scheduleFlush: (fn) => {
+          scheduledFn = fn
+          return () => {
+            if (scheduledFn === fn) scheduledFn = null
+          }
+        },
+      },
+    )
+
+    // 1. 非 Kitty 终端按下裸 Esc (`\x1b`)，30ms 超时后立即产出 escape，且随后按 `q` 绝不被误合成为 Alt+q 吞掉
+    parser.push('\u001b')
+    expect(emitted).toEqual([])
+    expect(scheduledFn).not.toBeNull()
+    scheduledFn!()
+    expect(emitted).toEqual([{ kind: 'escape' }])
+
+    parser.push('q')
+    expect(emitted).toEqual([{ kind: 'escape' }, { kind: 'text', text: 'q' }])
+    emitted.length = 0
+
+    // 2. 跨 Buffer 逐字节拆分的中文与 Emoji（普通输入态 + Bracketed Paste 态）零 U+FFFD 乱码
+    const utf8Bytes = Buffer.from('你好🚀')
+    for (let i = 0; i < utf8Bytes.length; i += 1) {
+      parser.push(utf8Bytes.subarray(i, i + 1))
+    }
+    expect(emitted.map((k) => (k.kind === 'text' ? k.text : '')).join('')).toBe('你好🚀')
+    emitted.length = 0
+
+    const pasteBytes = Buffer.from('\u001b[200~粘贴中文👨‍👩‍👧‍👦\u001b[201~')
+    for (let i = 0; i < pasteBytes.length; i += 2) {
+      parser.push(pasteBytes.subarray(i, Math.min(pasteBytes.length, i + 2)))
+    }
+    expect(emitted).toEqual([{ kind: 'paste', text: '粘贴中文👨‍👩‍👧‍👦' }])
+    emitted.length = 0
+
+    // 3. Kitty CSI-u 扩展：Shift+Space、CapsLock/NumLock、小键盘回车、按下事件 `:1u` 与抬键事件 `:3u` 过滤
+    parser.push(
+      [
+        '\u001b[32;2u', // Shift+Space -> ' '
+        '\u001b[113;65u', // CapsLock + q -> 'Q'
+        '\u001b[97:65;65u', // CapsLock + a (with shifted subparam) -> 'A'
+        '\u001b[13;2:1u', // Shift+Enter press event -> newline
+        '\u001b[13;2:3u', // Shift+Enter release event -> ignored
+        '\u001b[1;1:3A', // Up arrow release event -> ignored
+        '\u001b[57414u', // Keypad Enter -> enter
+        '\u001b[57414;2u', // Shift + Keypad Enter -> newline
+        '\u001b[13;129u', // NumLock + Enter -> enter
+      ].join(''),
+    )
+    parser.close()
+
+    expect(emitted).toEqual([
+      { kind: 'text', text: ' ' },
+      { kind: 'text', text: 'Q' },
+      { kind: 'text', text: 'A' },
+      { kind: 'newline' },
+      { kind: 'enter' },
+      { kind: 'newline' },
+      { kind: 'enter' },
+    ])
+  })
+
+  test('盲测回归：主输入 /btw 选图零 paths.identify 写盘、跨轮贴图不撞号、@待加载防误发与外部生命周期突变安全收束', async () => {
+    let pasteSeq = 0
+    const fakeImages: PreparedClipboardImage[] = [
+      {
+        ok: true,
+        image: {
+          name: '剪贴板',
+          label: '剪贴板',
+          mime: 'image/png',
+          bytes: 12,
+          fingerprint: 'fp-turn-1',
+          dataBase64: Buffer.from('img-turn-1').toString('base64'),
+        },
+      },
+      {
+        ok: true,
+        image: {
+          name: '剪贴板',
+          label: '剪贴板',
+          mime: 'image/png',
+          bytes: 12,
+          fingerprint: 'fp-turn-2',
+          dataBase64: Buffer.from('img-turn-2').toString('base64'),
+        },
+      },
+    ]
+
+    let statusListener:
+      | ((s: { nodeId: string; nodeName: string; state: 'online' | 'reconnecting' | 'offline'; message?: string }) => void)
+      | undefined
+    const remoteCtx = {
+      origin: {
+        nodeId: 'remote-1',
+        nodeName: 'DevBox',
+        isRemote: true,
+        dataLocation: '/remote/.magic',
+        serviceInstance: 'remote-inst',
+      },
+      workspace: ['/remote/ws'],
+      projectRules: [],
+    }
+    const spy = createSpyTransport()
+    const shell = createShell(spy.transport, {
+      magicBase: '/tmp/magic-btw-regression',
+      pasteClipboardImage: async () => fakeImages[pasteSeq++ % fakeImages.length]!,
+      targetContext: remoteCtx,
+      targetStatus: { nodeId: 'remote-1', nodeName: 'DevBox', state: 'online' },
+      target: {
+        currentContext: () => remoteCtx,
+        currentStatus: () => ({ nodeId: 'remote-1', nodeName: 'DevBox', state: 'online' }),
+        subscribeContext: () => () => {},
+        subscribeStatus: (fn) => {
+          statusListener = fn
+          return () => {}
+        },
+        listWorkspaces: async () => ({ ok: true, workspaces: [] }),
+        validateWorkspace: async (path) => ({ ok: true, resolvedPath: path }),
+        switchTarget: async () => ({ ok: true, context: remoteCtx }),
+      },
+    })
+    activateSession(spy)
+
+    // 1. 主输入框拼写 `/btw 看看 @shot.png` 并粘贴 Image#1：选入 @shot.png 时绝不发送写盘的 paths.identify
+    typeText(shell, '/btw 看看 @')
+    spy.emit(
+      event('paths.catalog', {
+        query: '',
+        rows: [{ path: '/remote/ws/shot.png', display: 'shot.png', kind: 'file', external: false }],
+      }),
+    )
+    shell.key({ kind: 'enter' })
+    expect(spy.commands.some((c) => c.type === 'paths.identify')).toBe(false)
+
+    typeText(shell, ' 与 ')
+    shell.key({ kind: 'ctrl+v' })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(shell.getView().draft).toBe('/btw 看看 @shot.png 与 Image#1')
+
+    expect(shell.key({ kind: 'enter' })).toEqual({ exit: false, btw: true })
+    const ask1 = [...spy.commands].reverse().find((c) => c.type === 'btw.ask')
+    expect(ask1?.type).toBe('btw.ask')
+    if (ask1?.type !== 'btw.ask') return
+
+    // 2. 远端节点在流式首字到达前掉线：自动将首轮标为 failed 并回填草稿，按一次 Esc 退回浏览、再按 Esc 关闭退出
+    statusListener?.({ nodeId: 'remote-1', nodeName: 'DevBox', state: 'offline', message: '链路中断' })
+    expect(shell.getBtw()?.turns[0]?.status).toBe('failed')
+    expect(shell.getBtw()?.mode).toBe('compose')
+    expect(shell.getBtw()?.draft).toBe('看看 @shot.png 与 Image#1')
+    expect(shell.btwKey({ kind: 'escape' }, { columns: 80, screenRows: 24 })).toBe('stay')
+    expect(shell.btwKey({ kind: 'escape' }, { columns: 80, screenRows: 24 })).toBe('close')
+
+    // 恢复远端在线，验证跨轮贴图编号递增（Image#1 -> Image#2）、@待加载按 Enter 不误交半截草稿、双按 Esc 强制脱困与切会话收束
+    statusListener?.({ nodeId: 'remote-1', nodeName: 'DevBox', state: 'online' })
+    pasteSeq = 0
+    typeText(shell, '/btw 首轮贴图 ')
+    shell.key({ kind: 'ctrl+v' })
+    await Promise.resolve()
+    await Promise.resolve()
+    shell.key({ kind: 'enter' })
+    const ask2 = [...spy.commands].reverse().find((c) => c.type === 'btw.ask')
+    if (ask2?.type !== 'btw.ask') return
+    spy.emit(event('btw.state', { forkId: ask2.forkId, requestId: ask2.requestId, state: 'streaming', delta: '图1结论' }))
+    spy.emit(event('btw.state', { forkId: ask2.forkId, requestId: ask2.requestId, state: 'completed' }))
+
+    shell.btwKey({ kind: 'text', text: 'i' }, { columns: 80, screenRows: 24 })
+    shell.btwKey({ kind: 'ctrl+v' }, { columns: 80, screenRows: 24 })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(shell.getBtw()?.draft).toBe('Image#2')
+
+    // 输入 `@rea` 触发待加载 pathPicker（candidates 为空），按 Enter 不得误把半截 `@rea` 当问题发出去
+    shell.btwKey({ kind: 'text', text: ' @rea' }, { columns: 80, screenRows: 24 })
+    expect(shell.getBtw()?.pathPicker?.pending).toBe(true)
+    const cmdCountBeforeEnter = spy.commands.length
+    shell.btwKey({ kind: 'enter' }, { columns: 80, screenRows: 24 })
+    expect(spy.commands.slice(cmdCountBeforeEnter).some((c) => c.type === 'btw.ask')).toBe(false)
+    expect(shell.getBtw()?.pathPicker).not.toBeNull()
+
+    // 收起候选后正常发出第 2 轮，测试在途无响应时连按两次 Esc 必定脱困退出
+    shell.btwKey({ kind: 'escape' }, { columns: 80, screenRows: 24 })
+    shell.btwKey({ kind: 'enter' }, { columns: 80, screenRows: 24 })
+    expect(shell.getBtw()?.turns.at(-1)?.status).toBe('thinking')
+    expect(shell.btwKey({ kind: 'escape' }, { columns: 80, screenRows: 24 })).toBe('stay')
+    expect(shell.getBtw()?.note).toBe('正在停止当前生成…')
+    expect(shell.btwKey({ kind: 'escape' }, { columns: 80, screenRows: 24 })).toBe('close')
+    expect(shell.getBtw()).toBeNull()
+
+    // 主界面外部切换会话时：自动发送旧会话 btw.close 并锁定 terminated，禁止把后续追问串发到旧会话
+    typeText(shell, '/btw 会话切换前的问题')
+    shell.key({ kind: 'enter' })
+    const askBeforeSwitch = [...spy.commands].reverse().find((c) => c.type === 'btw.ask')
+    if (askBeforeSwitch?.type !== 'btw.ask') return
+    spy.emit(
+      event('btw.state', {
+        forkId: askBeforeSwitch.forkId,
+        requestId: askBeforeSwitch.requestId,
+        state: 'streaming',
+        delta: '切换前回答',
+      }),
+    )
+    spy.emit(
+      event('btw.state', {
+        forkId: askBeforeSwitch.forkId,
+        requestId: askBeforeSwitch.requestId,
+        state: 'completed',
+      }),
+    )
+    const countBeforeSwitch = spy.commands.length
+    activateSession(spy, 'other-session-id')
+    expect(spy.commands.slice(countBeforeSwitch)).toContainEqual({
+      type: 'btw.close',
+      session: TEST_SESSION,
+      forkId: askBeforeSwitch.forkId,
+    })
+    expect(shell.getBtw()?.terminated).toBe(true)
+    shell.btwKey({ kind: 'text', text: 'i' }, { columns: 80, screenRows: 24 })
+    expect(shell.getBtw()?.mode).toBe('browse')
+
+    shell.dispose()
+  })
+
+  test('盲测回归：极窄极矮终端视口不溢出不滚屏、超长图片材料名裁剪与搜索命中下标越界夹取', () => {
+    const spy = createSpyTransport()
+    const shell = createShell(spy.transport, { magicBase: '/tmp/magic-btw-geom' })
+    activateSession(spy)
+
+    typeText(shell, '/btw ')
+    shell.attachMaterial({
+      marker: 'Image#1',
+      source: '/ws/Very-Long-Screenshot.png',
+      label: '截图',
+      name: 'Very-Long-Screenshot-Filename-2026-12-26-Architecture-Overview-Final.png',
+      mime: 'image/png',
+      blob: 'blob-long-name',
+    })
+    typeText(shell, ' 检查几何边界')
+    shell.key({ kind: 'enter' })
+    const ask = spy.commands.find((c) => c.type === 'btw.ask')
+    if (ask?.type !== 'btw.ask') return
+    spy.emit(
+      event('btw.state', {
+        forkId: ask.forkId,
+        requestId: ask.requestId,
+        state: 'streaming',
+        delta: 'needleToken1 needleToken2 needleToken3 needleToken4',
+      }),
+    )
+    spy.emit(event('btw.state', { forkId: ask.forkId, requestId: ask.requestId, state: 'completed' }))
+
+    // 在 20 列窄屏下搜索 `needleToken`（折成 4 行共 4 处命中）并跳到第 4 处命中（state.at === 3），随后拉宽到 100 列（合并为 1 行命中）：底栏必须夹取为 1/1
+    shell.btwKey({ kind: 'text', text: '/needleToken' }, { columns: 20, screenRows: 14 })
+    shell.btwKey({ kind: 'enter' }, { columns: 20, screenRows: 14 })
+    shell.btwKey({ kind: 'home' }, { columns: 20, screenRows: 14 })
+    for (let i = 0; i < 3; i += 1) {
+      shell.btwKey({ kind: 'text', text: 'n' }, { columns: 20, screenRows: 14 })
+    }
+    expect(shell.getBtw()?.at).toBeGreaterThan(0)
+    const wide = renderBtwFrame({
+      state: shell.getBtw()!,
+      mainView: shell.getView(),
+      isConnected: true,
+      columns: 100,
+      screenRows: 14,
+      theme: resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' }),
+    })
+    expect(plain(wide.ansi)).toContain('/needleToken 1/1')
+
+    // 扫描极端小视口（8x80, 24x16, 6x14, 4x10）：输出物理行数必须严格等于 screenRows，且每行显示宽度 <= columns
+    const sgr = /\u001b\[[0-9;?]*[A-Za-z]/g
+    for (const mode of ['browse', 'compose'] as const) {
+      if (mode === 'compose') shell.btwKey({ kind: 'text', text: 'i' }, { columns: 80, screenRows: 24 })
+      for (const [cols, rows] of [
+        [80, 8],
+        [16, 24],
+        [14, 6],
+        [10, 4],
+      ] as const) {
+        const frame = renderBtwFrame({
+          state: shell.getBtw()!,
+          mainView: shell.getView(),
+          isConnected: true,
+          columns: cols,
+          screenRows: rows,
+          theme: resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' }),
+        })
+        const rawLines = frame.ansi
+          .replace(/^\u001b\[H/, '')
+          .replace(/(?:\u001b\[\d+;\d+H)?\u001b\[\?25[hl]$/, '')
+          .split('\r\n')
+          .map((line) => line.replace(sgr, ''))
+        expect(rawLines.length).toBe(rows)
+        for (const line of rawLines) {
+          expect(Bun.stringWidth(line)).toBeLessThanOrEqual(cols)
+        }
+      }
+    }
+
+    shell.dispose()
+  })
 })
