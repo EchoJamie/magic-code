@@ -12,7 +12,7 @@ export type PlanBarProps = {
 }
 
 /**
- * Linear single-session Todo bar (distinct from DAG `WorkGraphView`).
+ * Linear single-session Todo bar (distinct from `/ps` collaboration panel).
  * Header `Plan  done/total  Ctrl+T` plus goal row and one row per step.
  *
  * ⚠️ **本组件不数行、不折行、不截断、不取窗**（2026-12-04 返修）：行账只有

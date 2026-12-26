@@ -8,7 +8,7 @@
 import type { AgentId, Command, KernelEvent } from '@magic/protocol'
 import { reasoningText } from './boards/capabilities/models.ts'
 import { createModelSettings } from './boards/capabilities/model-settings.ts'
-import { currentMember, workTabs } from './boards/conversation/work-graph.ts'
+import { currentMember } from './boards/conversation/work-graph.ts'
 import { durationText, goalElapsedMs } from './boards/conversation/round.ts'
 import { statusRows } from './shell-status.ts'
 import { COMMANDS, appendOutput, appendReceipt, isTargetOffline, openPicker, type PageTurn, type ShellView } from './view.ts'
@@ -96,6 +96,7 @@ export type SlashHost = {
   readonly setTurn: (turn: { readonly kind: PageTurn; readonly label: string | null } | null) => void
   readonly setCollaborationQuery: (query: { readonly member?: AgentId } | null) => void
   readonly openSchedule: (from: ShellView) => { readonly view: ShellView; readonly commands: readonly Command[] }
+  readonly openPs: (from: ShellView) => { readonly view: ShellView; readonly commands: readonly Command[] }
   readonly models: ReturnType<typeof createModelSettings>
   readonly noteResult: (from: ShellView, text: string) => ShellView
 }
@@ -212,8 +213,8 @@ export function createSlashRouter(host: SlashHost): (
 
     if (word === '/ps') {
       if (arg) return only({ ...cleared, toast: { message: '用法：/ps', tone: 'warn' as const } })
-      host.setCollaborationQuery({})
-      return only(openPicker(cleared, { source: 'collaboration', title: '整件工作', tabs: workTabs('collaboration'), rows: [], selected: 0, hint: '正在读取 · Tab/Shift+Tab 切换 · Esc 返回' }), { type: 'collaboration.read' }, { type: 'background.list' })
+      const opened = host.openPs(cleared)
+      return only(opened.view, ...opened.commands)
     }
 
     if (word === '/schedule') {

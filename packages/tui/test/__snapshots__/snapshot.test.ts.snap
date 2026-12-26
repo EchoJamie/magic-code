@@ -105,7 +105,7 @@ exports[`场景 11 · \`/help\`（纯输出型） 输出进记录区（dim 块�
     /connect   重连当前会话并刷新，保留草稿
     /clear     新建会话并清屏，保留历史记录
     /goal      设定全局目标（外部观测监工；pause 暂停 / stop 解除）
-    /ps        查看协作成员与后台命令
+    /ps        查看协作、看板与后台命令
     /schedule  查看收件箱报告与管理定时任务
     /memory    查看工作笔记与会话引用
     /compact   压缩当前会话，可附本次重点
@@ -244,7 +244,7 @@ exports[`场景 11 · slash 自动补全 打 \`/s\` —— 候选列在输入行
    /skills        浏览或搜索技能，选定后加入草稿
    /status        查看会话信息面板（会话名 / id / 工作区 / 最后一次压缩）
    /cluster       查看与管理引擎集群互联（监听、邀请、对端状态）
-   /ps            查看协作成员与后台命令
+   /ps            查看协作、看板与后台命令
    /resume        查看记录或接回工作
 
  ↑↓ select  Tab complete  Enter run  Esc close

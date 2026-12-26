@@ -25,6 +25,8 @@ export type ShellKey =
   | { readonly kind: 'ctrl+p' }
   | { readonly kind: 'ctrl+n' }
   | { readonly kind: 'pickerDetailTop'; readonly top: number }
+  | { readonly kind: 'pageUp'; readonly rows?: number }
+  | { readonly kind: 'pageDown'; readonly rows?: number }
   | { readonly kind: 'alt+enter' }
   /** `option+上箭头`——把排队中的输入整组撤回，合并成一条回到输入框（一期）。 */
   | { readonly kind: 'alt+up' }

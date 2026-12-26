@@ -87,6 +87,7 @@ export function resolveActiveOverlay(view: ShellView): OverlayDescriptor | null 
       case 'input-purpose':
         return { kind: 'input-purpose', picker }
       case 'collaboration':
+      case 'collaboration-board':
       case 'background':
       case 'background-detail':
       case 'collaboration-records':

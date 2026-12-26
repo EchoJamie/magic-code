@@ -10,8 +10,18 @@ export type OverlayCapabilities = {
 }
 
 const FILTERABLE_ROUTES = new Set<OverlayRoute>(['paths', 'skills', 'session', 'config'])
-const LEFT_BLOCKED_ROUTES = new Set<OverlayRoute>(['paths', 'skills', 'session', 'config', 'schedule-inbox', 'schedule-list'])
-const PS_TAB_ROUTES = new Set<OverlayRoute>(['background', 'collaboration'])
+const LEFT_BLOCKED_ROUTES = new Set<OverlayRoute>([
+  'paths',
+  'skills',
+  'session',
+  'config',
+  'schedule-inbox',
+  'schedule-list',
+  'collaboration',
+  'collaboration-board',
+  'background',
+])
+const PS_TAB_ROUTES = new Set<OverlayRoute>(['collaboration', 'collaboration-board', 'background'])
 
 /** Return the active overlay route when a picker dock is open, or null otherwise. */
 export function activeOverlayRoute(dock: ShellView['dock']): OverlayRoute | null {

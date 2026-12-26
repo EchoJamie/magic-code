@@ -19,6 +19,7 @@ import { selectStatusSlice, statusSliceEqual } from '../store/statusSlice.ts'
 import { ThemeProvider } from '../theme/context.tsx'
 import { resolveTheme, SYMBOLS, type ThemeTokens } from '../theme/tokens.ts'
 import { ComposerArea } from '../ui/composer/ComposerArea.tsx'
+import { contextStripLinesOf } from '../ui/composer/ContextStrip.tsx'
 import { COMPLETION_VISIBLE_COUNT } from '../ui/composer/CompletionMenu.tsx'
 import { draftHeight } from '../ui/composer/TextEditor.tsx'
 import { LiveMessages, SettledMessages } from '../ui/conversation/MessageList.tsx'
@@ -33,6 +34,10 @@ import {
 } from '../view.ts'
 import { inlineReaderLayout } from '../ui/reader/TranscriptScreen.tsx'
 import { detailWindowOf } from '../ui/overlays/panels/helpers.tsx'
+import {
+  backgroundDetailLayoutOf,
+  boardPreviewWindowOf,
+} from '../ui/overlays/panels/ps/psLayout.ts'
 import { OverlayHost, overlayHeightOf } from '../ui/overlays/OverlayHost.tsx'
 
 export type AppViewProps = {
@@ -69,15 +74,20 @@ export function AppView({
   const { plan } = liveLayoutOf(view, safeColumns, safeRows)
   const maxDraft = maxDraftLines(safeRows)
 
+  const activeOverlay = resolveActiveOverlay(view)
+  const overlayActive = activeOverlay !== null
+  const isPsOverlay = activeOverlay?.kind === 'ps'
+    || (activeOverlay?.kind === 'reader' && view.dock.kind === 'picker' && view.dock.picker.source === 'collaboration-records')
+  const statusSnapshot = collaborationStatus(view)
+  const suppressBusyEsc = overlayActive && (statusSnapshot.state === 'working' || statusSnapshot.state === 'retrying')
+
   // Reserve space for bottom chrome so live rows never push the composer off-screen.
   const completionCount = view.dock.kind === 'input' && view.completion !== null
     ? Math.min(view.completion.candidates.length, COMPLETION_VISIBLE_COUNT) + 2
     : view.dock.kind === 'picker' && view.dock.picker.source === 'paths'
       ? Math.min(Math.max(1, view.dock.picker.rows.length), COMPLETION_VISIBLE_COUNT) + 2
       : 0
-  const contextLines = (view.goal != null ? 1 : 0) +
-    (view.background?.unknown === true || (view.background?.commands.length ?? 0) > 0 || (view.collaboration?.collabId !== undefined && (view.collaboration.members.length > 1 || view.collaboration.tasks.length > 0 || view.collaboration.messages.length > 0)) ? 1 : 0) +
-    view.queued.length +
+  const contextLines = contextStripLinesOf(view, { hideCollabStrip: isPsOverlay }) +
     (view.round?.end === null || view.voice != null ? 1 : 0)
   const planLines = plan.height
   const reservedBottom = chromeHeightOf(view, safeColumns) + contextLines + dockHeightOf(view, safeColumns, safeRows) + completionCount + planLines
@@ -128,10 +138,13 @@ export function AppView({
           maxCompletionRows: Math.max(1, Math.min(COMPLETION_VISIBLE_COUNT, safeRows - 7)),
           statusCells: statusLineCellsOf(view.statusLine),
           statusColor: statusLineColorOf(view.statusLine),
-          statusSnapshot: collaborationStatus(view),
+          statusSnapshot,
           now,
           dockOverride: dockContent.override,
           showEditor: dockContent.showEditor,
+          hideCollabStrip: isPsOverlay,
+          hideActivityHints: overlayActive,
+          hideStatusHints: isPsOverlay || suppressBusyEsc,
           commandSpecs: COMMANDS,
         }),
       ),
@@ -485,6 +498,28 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
     if (key.pageUp === true || key.pageDown === true) {
       if (view.dock.kind === 'picker') {
         const picker = view.dock.picker
+        if (picker.source === 'collaboration' || picker.source === 'background') {
+          feed({ kind: key.pageDown ? 'pageDown' : 'pageUp', rows })
+          return
+        }
+        if (picker.source === 'collaboration-board') {
+          const win = boardPreviewWindowOf(picker, view, columns, rows)
+          feed({
+            kind: 'pickerDetailTop',
+            top: Math.max(0, Math.min(win.maxTop, win.start + (key.pageDown ? 1 : -1) * win.step)),
+          })
+          return
+        }
+        if (picker.source === 'background-detail') {
+          const win = backgroundDetailLayoutOf(picker, columns, rows).detail
+          const step = Math.max(1, win.lines.length)
+          const maxStart = Math.max(0, win.total - win.lines.length)
+          feed({
+            kind: 'pickerDetailTop',
+            top: Math.max(0, Math.min(maxStart, win.start + (key.pageDown ? 1 : -1) * step)),
+          })
+          return
+        }
         const maxHalf = Math.max(4, Math.floor((Math.max(8, rows) - 1) / 2))
         const detailMax = Math.max(2, Math.min(8, maxHalf - 4))
         const activeDetail = picker.detail !== undefined && picker.detail.length > 0

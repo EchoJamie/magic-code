@@ -33,6 +33,7 @@ export type ActivityBarProps = {
   readonly view: ShellView
   readonly columns: number
   readonly now?: number | null | undefined
+  readonly hideHints?: boolean | undefined
 }
 
 /**
@@ -40,7 +41,7 @@ export type ActivityBarProps = {
  * Owns its own 220ms starburst (or 2.4s breathe / reducedMotion) + whole-second clock
  * inside `<Spinner>` so neither the message list nor text editor re-renders on ticks.
  */
-export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
+export function ActivityBar({ view, columns, now = null, hideHints = false }: ActivityBarProps) {
   const theme = useTheme()
 
   const voice = view.voice
@@ -105,7 +106,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
           label={label}
           now={now}
         />
-        <KeyHints items={[{ key: 'Esc', label: 'stop' }]} />
+        {hideHints ? null : <KeyHints items={[{ key: 'Esc', label: 'stop' }]} />}
       </Box>
     )
   }
@@ -159,7 +160,7 @@ export function ActivityBar({ view, columns, now = null }: ActivityBarProps) {
         label={label}
         now={now}
       />
-      <KeyHints items={[{ key: 'Esc', label: 'stop' }]} />
+      {hideHints ? null : <KeyHints items={[{ key: 'Esc', label: 'stop' }]} />}
     </Box>
   )
 }

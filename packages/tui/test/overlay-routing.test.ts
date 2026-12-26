@@ -231,6 +231,7 @@ describe('controllers/overlay-controller modal lifecycle & layer stack', () => {
     })
 
     const workPanel = createWorkPanelController({
+      isConnected: () => true,
       getView: () => view,
       commit,
       send: (cmd) => sent.push(cmd),

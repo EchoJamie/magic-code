@@ -2,11 +2,13 @@ import { describe, expect, test } from 'bun:test'
 import { render } from 'ink-testing-library'
 import { ThemeProvider } from '../src/theme/context.tsx'
 import { backgroundDoneText } from '../src/view/row-helpers.ts'
-import { backgroundDetail, backgroundPicker } from '../src/boards/conversation/background.ts'
+import { backgroundDetailModel } from '../src/boards/conversation/background.ts'
+import { PsBackgroundTab } from '../src/ui/overlays/panels/ps/PsBackgroundTab.tsx'
+import { backgroundLayoutOf } from '../src/ui/overlays/panels/ps/psLayout.ts'
 import { logLines } from '../src/components/log.ts'
 import { ToolCallBlock } from '../src/ui/conversation/ToolCallBlock.tsx'
+import { createView, type LogRow, type Picker } from '../src/view.ts'
 import { plain } from './screen.ts'
-import type { LogRow } from '../src/view.ts'
 
 function renderDark(node: React.ReactElement): { readonly plainText: string; readonly raw: string } {
   const ui = render(<ThemeProvider mode="dark">{node}</ThemeProvider>)
@@ -19,7 +21,7 @@ function renderDark(node: React.ReactElement): { readonly plainText: string; rea
 }
 
 describe('TUI background tool wording and trailing [已转后台 ...] summary priority', () => {
-  test('backgroundDoneText and backgroundDetail use tool wording without 退出码读不到 / exit 未知', () => {
+  test('backgroundDoneText and backgroundDetailModel use tool wording without 退出码读不到 / exit 未知', () => {
     const doneText = backgroundDoneText({
       kind: 'tool',
       tool: 'web_fetch',
@@ -33,7 +35,7 @@ describe('TUI background tool wording and trailing [已转后台 ...] summary pr
     expect(doneText).toContain('工具 web_fetch')
     expect(doneText).not.toContain('退出码读不到')
 
-    const detail = backgroundDetail(
+    const detail = backgroundDetailModel(
       {
         kind: 'tool',
         tool: 'web_fetch',
@@ -64,10 +66,12 @@ describe('TUI background tool wording and trailing [已转后台 ...] summary pr
         },
       },
     )
-    expect(detail.title).toContain('后台工具 bg-3')
-    const joined = (detail.detail ?? []).join('\n')
+    expect(detail.title).toBe('后台工具 bg-3')
+    expect(detail.rows[0]?.label).toBe('复制完整结果路径')
+    const joined = detail.detail.join('\n')
     expect(joined).toContain('已完成')
-    expect(joined).toContain('web_fetch')
+    expect(joined).toContain('工具 web_fetch')
+    expect(joined).toContain('结果路径  /tmp/bg-3.log')
     expect(joined).not.toContain('exit 未知')
   })
 
@@ -105,34 +109,50 @@ describe('TUI background tool wording and trailing [已转后台 ...] summary pr
     expect(ctrlOLines).not.toContain('大块输出')
   })
 
-  test('backgroundPicker distinguishes tool runs from commands and backgroundDetail uses tool finish wording even when finish.kind is omitted', () => {
-    const picker = backgroundPicker({
-      commands: [
-        {
-          id: 'bg-1',
-          execution: 'e1',
-          session: 's1',
-          command: 'sleep 10',
-          outputPath: '/tmp/bg-1.log',
-          state: 'running',
-        },
-        {
-          id: 'bg-2',
-          kind: 'tool',
-          tool: 'web_fetch',
-          execution: 'e1',
-          session: 's1',
-          command: 'https://example.com',
-          outputPath: '/tmp/bg-2.log',
-          state: 'running',
-        },
-      ],
-      waiting: [],
-    })
-    expect(picker.rows[0]?.meta).toBe('运行中 · bg-1')
-    expect(picker.rows[1]?.meta).toBe('工具 web_fetch · 运行中 · bg-2')
+  test('PsBackgroundTab distinguishes tool runs from commands and backgroundDetailModel uses tool finish wording even when finish.kind is omitted', () => {
+    const view = {
+      ...createView(),
+      background: {
+        commands: [
+          {
+            id: 'bg-1',
+            execution: 'e1',
+            session: 's1',
+            command: 'sleep 10',
+            outputPath: '/tmp/bg-1.log',
+            state: 'running' as const,
+          },
+          {
+            id: 'bg-2',
+            kind: 'tool' as const,
+            tool: 'web_fetch',
+            execution: 'e1',
+            session: 's1',
+            command: 'https://example.com',
+            outputPath: '/tmp/bg-2.log',
+            state: 'running' as const,
+          },
+        ],
+        waiting: [],
+      },
+    }
+    const picker: Picker = {
+      source: 'background',
+      rows: [],
+      selected: 1,
+    }
+    const layout = backgroundLayoutOf(view, 100, 24)
+    const rendered = renderDark(<PsBackgroundTab picker={picker} view={view} layout={layout} />)
+    const lines = rendered.plainText.split('\n')
+    const cmdLine = lines.find((line) => line.includes('bg-1')) ?? ''
+    const toolLine = lines.find((line) => line.includes('bg-2') && line.includes('https://example.com')) ?? ''
+    expect(cmdLine).toContain('运行中')
+    expect(cmdLine).not.toContain('工具')
+    expect(toolLine).toContain('工具 web_fetch')
+    expect(toolLine).toContain('运行中')
+    expect(rendered.plainText).toContain('结果路径 /tmp/bg-2.log')
 
-    const detail = backgroundDetail(
+    const detail = backgroundDetailModel(
       {
         kind: 'tool',
         tool: 'web_fetch',
@@ -161,15 +181,15 @@ describe('TUI background tool wording and trailing [已转后台 ...] summary pr
         },
       },
     )
-    const joined = (detail.detail ?? []).join('\n')
-    expect(joined).toContain('结果：已完成 · 工具 web_fetch')
+    const joined = detail.detail.join('\n')
+    expect(joined).toContain('结果  已完成 · 工具 web_fetch')
     expect(joined).not.toContain('exit 未知')
     expect(detail.rows[0]?.label).toBe('复制完整结果路径')
-    expect(joined).toContain('结果：/tmp/bg-2.log')
+    expect(joined).toContain('结果路径  /tmp/bg-2.log')
   })
 
-  test('backgroundDetail uses isTool for copy button and path prefix when only finish.kind is tool', () => {
-    const detail = backgroundDetail(
+  test('backgroundDetailModel uses isTool for copy button and path prefix when only finish.kind is tool', () => {
+    const detail = backgroundDetailModel(
       {
         id: 'bg-9',
         execution: 'e1',
@@ -198,8 +218,8 @@ describe('TUI background tool wording and trailing [已转后台 ...] summary pr
         },
       },
     )
-    expect(detail.title).toContain('后台工具 bg-9')
+    expect(detail.title).toBe('后台工具 bg-9')
     expect(detail.rows[0]?.label).toBe('复制完整结果路径')
-    expect((detail.detail ?? []).join('\n')).toContain('结果：/tmp/bg-9.log')
+    expect(detail.detail.join('\n')).toContain('结果路径  /tmp/bg-9.log')
   })
 })

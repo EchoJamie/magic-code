@@ -86,6 +86,10 @@ export function groupHeads(rows: readonly PickerRow[]): readonly boolean[] {
 export function openPicker(view: ShellView, picker: Picker): ShellView {
   const keys =
     picker.reader !== undefined
+    || picker.source === 'collaboration'
+    || picker.source === 'collaboration-board'
+    || picker.source === 'background'
+    || picker.source === 'background-detail'
       ? ''
       : picker.source === 'paths'
         ? '↑↓ 候选 · Tab 补全 · Enter 引用 · Esc 返回'
