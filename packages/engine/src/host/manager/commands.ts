@@ -916,6 +916,7 @@ export function installCommands(ctx: ManagerContext): void {
 
       if (executor === undefined) {
         const capturedSelectionRev = connections.selectionRevision(conn)
+        const capturedSelectedSession = conn.selectedSession
         const capturedTargetSwitchRev = connections.targetSwitchRevision(conn)
         const capturedSwitch = conn.switch
         const wakeToken = ctx.btw?.beginPendingWake({
@@ -926,14 +927,15 @@ export function installCommands(ctx: ManagerContext): void {
         })
         const workspace = await memoryWorkspace(store, command.session, [])
         const stillValidWake = wakeToken === undefined || ctx.btw?.consumePendingWake(command.forkId, wakeToken) === true
-        if (
-          !stillValidWake ||
-          conn.link.closed ||
-          ctx.stopped ||
-          connections.selectionRevision(conn) !== capturedSelectionRev ||
+        const targetChanged =
+          (connections.selectionRevision(conn) !== capturedSelectionRev &&
+            conn.selectedSession !== capturedSelectedSession) ||
           connections.targetSwitchRevision(conn) !== capturedTargetSwitchRev ||
           ctx.gateway?.isRemoteTargeted(conn.id) === true
-        ) {
+        if (!stillValidWake || conn.link.closed || ctx.stopped || targetChanged) {
+          if (stillValidWake && !conn.link.closed) {
+            failBtw(ctx.stopped ? 'Engine 正在停止' : '当前目标会话已切换，已取消本次旁路快问')
+          }
           return
         }
         if (store.isSessionArchived(command.session)) {

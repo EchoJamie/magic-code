@@ -127,6 +127,12 @@ function mapKittyCsiU(
           return { kind: 'ctrl+a' }
         case 'e':
           return { kind: 'ctrl+e' }
+        case 'h':
+          return { kind: 'backspace' }
+        case 'j':
+          return { kind: 'newline' }
+        case 'm':
+          return { kind: 'enter' }
         case 'u':
           return { kind: 'ctrl+u' }
         case 'd':
@@ -236,6 +242,9 @@ function mapCsiSequence(params: string, intermediates: string, finalByte: string
     }
   }
 
+  if (/^[?>=<]/.test(params)) return null
+  if (params !== '' && !/^\d*(?:;\d*(?::\d+)?)?$/.test(params)) return null
+
   const { mod, eventType } = parseCsiModAndEvent(parts[1])
   if (eventType === 3) return null
   const modBits = Math.max(0, mod - 1)
@@ -244,16 +253,12 @@ function mapCsiSequence(params: string, intermediates: string, finalByte: string
 
   switch (finalByte) {
     case 'A':
-    case 'a':
       return { kind: 'up' }
     case 'B':
-    case 'b':
       return { kind: 'down' }
     case 'C':
-    case 'c':
       return { kind: 'right' }
     case 'D':
-    case 'd':
       return { kind: 'left' }
     case 'H':
       return { kind: 'home' }
@@ -361,7 +366,8 @@ export function createBtwKeyParser(onKey: (key: BtwKey) => void, options?: BtwKe
 
   const emitPlainText = (text: string): void => {
     if (text === '') return
-    const safe = text.replace(/[\ud800-\udfff]/gu, '')
+    // eslint-disable-next-line no-control-regex
+    const safe = text.replace(/[\u0080-\u009f]/g, '').replace(/[\ud800-\udfff]/gu, '')
     if (safe === '') return
     for (const { segment } of GRAPHEME_SEGMENTER.segment(safe)) {
       if (segment !== '') onKey({ kind: 'text', text: segment })
@@ -387,6 +393,31 @@ export function createBtwKeyParser(onKey: (key: BtwKey) => void, options?: BtwKe
           i += 1
           continue
         }
+      }
+
+      if (code === 0x9b) {
+        flushPlain(i)
+        let j = i + 1
+        while (j < segment.length && segment.charCodeAt(j) >= 0x30 && segment.charCodeAt(j) <= 0x3f) {
+          j += 1
+        }
+        const paramsEnd = j
+        while (j < segment.length && segment.charCodeAt(j) >= 0x20 && segment.charCodeAt(j) <= 0x2f) {
+          j += 1
+        }
+        const interEnd = j
+        if (j < segment.length && segment.charCodeAt(j) >= 0x40 && segment.charCodeAt(j) <= 0x7e) {
+          const mapped = mapCsiSequence(
+            segment.slice(i + 1, paramsEnd),
+            segment.slice(paramsEnd, interEnd),
+            segment[j]!,
+          )
+          if (mapped !== null) onKey(mapped)
+          i = j + 1
+          continue
+        }
+        i = j
+        continue
       }
 
       if (code === 0x1b) {
@@ -541,7 +572,7 @@ export function createBtwKeyParser(onKey: (key: BtwKey) => void, options?: BtwKe
 
       // 尾部可能是独立裸 Esc 或截断在分块边界上的 `\x1b[200~` / ECMA-48 CSI / SS3 序列
       const pastePrefix = trailingPrefixLength(data, PASTE_START)
-      const incompleteEsc = /\u001b(?:\[[\x30-\x3f]*[\x20-\x2f]*|O)?$/.exec(data)
+      const incompleteEsc = /(?:\u001b(?:\[[\x30-\x3f]*[\x20-\x2f]*|O)?|\u009b[\x30-\x3f]*[\x20-\x2f]*)$/.exec(data)
       const holdLen = Math.max(
         pastePrefix,
         incompleteEsc === null ? 0 : incompleteEsc[0].length,
@@ -679,9 +710,17 @@ export async function runBtwScreen(host: BtwScreenHost): Promise<void> {
     for (const ev of ['end', 'close', 'error'] as const) stdin.off(ev, onStreamEnd)
     stdout.off('resize', nudge)
     unsubscribe?.()
-    raw(false)
+    try {
+      raw(false)
+    } catch {
+      // 终端已断开（如 EIO）时忽略恢复失败，继续尝试清理其余状态
+    }
     // 不得调用 stdin.pause()：Ink resumeInput 不调用 resume()，暂停流会导致回到主屏后无法接收按键。
-    stdout.write(DISABLE_KITTY + DISABLE_PASTE + SHOW_CURSOR + EXIT_ALT)
+    try {
+      stdout.write(DISABLE_KITTY + DISABLE_PASTE + SHOW_CURSOR + EXIT_ALT)
+    } catch {
+      // stdout 断开或抛出 EIO 时忽略，避免挂死退出流程
+    }
   }
 
   stdout.write(ENTER_ALT + ENABLE_PASTE + ENABLE_KITTY)

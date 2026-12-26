@@ -454,4 +454,65 @@ describe('Engine 旁路快问路由、流式节流与冷唤醒排队', () => {
       forkTerminated: true,
     })
   })
+
+  test('冷唤醒排队不提前销毁旧 Fork、容量拒止保留原 Fork、替换推送 forkTerminated 且空闲淘汰按 LRU 选择', () => {
+    let clock = 100
+    const delivered = new Map<number, Extract<KernelEvent, { kind: 'btw.state' }>[]>()
+    const closedOnExec: string[] = []
+    const btw = createBtwController({
+      now: () => clock,
+      sendToClient: (connId, event) => {
+        const list = delivered.get(connId) ?? []
+        list.push(event)
+        delivered.set(connId, list)
+      },
+      closeOnExecutor: (_exec, session, forkId) => {
+        closedOnExec.push(`${session}:${forkId}`)
+      },
+    })
+
+    const { executor: exec1 } = fakeExecutor(1, 's-lru')
+    const { executor: exec2 } = fakeExecutor(2, 's-other')
+
+    // 1. conn 1 在 s-lru 上占住 f1，conn 2 在 s-lru 上占住 f2（均在途）
+    expect(btw.bindFork({ forkId: 'f1', connId: 1, session: 's-lru', executor: exec1, requestId: 'r1' })).toEqual({ ok: true })
+    clock = 200
+    expect(btw.bindFork({ forkId: 'f2', connId: 2, session: 's-lru', executor: exec1, requestId: 'r2' })).toEqual({ ok: true })
+
+    // 2. conn 3 在 s-other 上已有 f3；发起到 s-lru 的 beginPendingWake 不得提前关停 f3
+    clock = 300
+    expect(btw.bindFork({ forkId: 'f3', connId: 3, session: 's-other', executor: exec2, requestId: 'r3' })).toEqual({ ok: true })
+    const wakeTok = btw.beginPendingWake({ forkId: 'f4', connId: 3, session: 's-lru', requestId: 'r4' })
+    expect(btw.getForConn(3, 'f3')?.forkId).toBe('f3')
+    expect(closedOnExec).toEqual([])
+
+    // 3. s-lru 容量已满（2 个在途）时 bindFork(f4) 被拒，不得提前关停 conn 3 的 f3
+    expect(btw.consumePendingWake('f4', wakeTok)).toBe(true)
+    const rejected = btw.bindFork({ forkId: 'f4', connId: 3, session: 's-lru', executor: exec1, requestId: 'r4' })
+    expect(rejected.ok).toBe(false)
+    expect(btw.getForConn(3, 'f3')?.forkId).toBe('f3')
+    expect(closedOnExec).toEqual([])
+
+    // 4. f1 与 f2 均空闲，但 f1 最近一次活动晚于 f2（clock 600 vs 400）-> 淘汰 LRU 的 f2
+    clock = 400
+    btw.deliverState(exec1, { forkId: 'f2', requestId: 'r2', state: 'completed' })
+    clock = 600
+    btw.deliverState(exec1, { forkId: 'f1', requestId: 'r1', state: 'completed' })
+    clock = 700
+    expect(btw.bindFork({ forkId: 'f4', connId: 3, session: 's-lru', executor: exec1, requestId: 'r4' })).toEqual({ ok: true })
+    expect(closedOnExec).toEqual(['s-lru:f2', 's-other:f3'])
+    expect(delivered.get(2)?.at(-1)?.data).toMatchObject({
+      forkId: 'f2',
+      state: 'failed',
+      forkTerminated: true,
+    })
+    // conn 3 替换为 f4 后，旧 f3 同步推送 forkTerminated: true
+    expect(delivered.get(3)?.at(-1)?.data).toMatchObject({
+      forkId: 'f3',
+      requestId: 'r3',
+      state: 'failed',
+      forkTerminated: true,
+      beforeFirstToken: true,
+    })
+  })
 })

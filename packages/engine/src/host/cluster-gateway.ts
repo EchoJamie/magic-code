@@ -71,6 +71,7 @@ type RemoteBtwFork = {
   activeRequestId?: string
   hasStreamedToken: boolean
   hasCommittedTurn: boolean
+  previous?: { readonly session: string; readonly hasCommittedTurn: boolean } | undefined
 }
 
 type RemoteConnState = {
@@ -722,6 +723,7 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
             btwData.state === 'streaming' ||
             btwData.state === 'completed'
           ) {
+            fork.previous = undefined
             for (const id of [...state.openBtwForks.keys()]) {
               if (id !== btwData.forkId) state.openBtwForks.delete(id)
             }
@@ -756,10 +758,20 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
             fork.activeRequestId === undefined
           if (
             btwData.forkTerminated === true ||
-            (btwData.requestId === '' && btwData.state === 'failed') ||
-            droppedUncommittedFirstTurn
+            (btwData.requestId === '' && btwData.state === 'failed')
           ) {
             state.openBtwForks.delete(btwData.forkId)
+          } else if (droppedUncommittedFirstTurn) {
+            if (fork.previous !== undefined) {
+              state.openBtwForks.set(btwData.forkId, {
+                forkId: btwData.forkId,
+                session: fork.previous.session,
+                hasStreamedToken: false,
+                hasCommittedTurn: fork.previous.hasCommittedTurn,
+              })
+            } else {
+              state.openBtwForks.delete(btwData.forkId)
+            }
           }
         }
       }
@@ -1627,14 +1639,6 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
       }
 
       if (message.t === 'cmd') {
-        if (message.cmd.type === 'btw.close') {
-          state.openBtwForks.delete(message.cmd.forkId)
-        } else if (message.cmd.type === 'session.new') {
-          state.openBtwForks.clear()
-          state.pendingSessionOpen = undefined
-        } else if (message.cmd.type === 'session.open') {
-          state.pendingSessionOpen = message.cmd.session
-        }
         // Entry → Worker 绝不透传本机 environment 或 prefs.set。
         const ok = state.streamLink.send({ t: 'cmd', gen: message.gen, cmd: message.cmd } as unknown as Wire)
         if (!ok) {
@@ -1647,6 +1651,13 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
           } else {
             conn.link.send({ t: 'line', text: reason })
           }
+        } else if (message.cmd.type === 'btw.close') {
+          state.openBtwForks.delete(message.cmd.forkId)
+        } else if (message.cmd.type === 'session.new') {
+          state.openBtwForks.clear()
+          state.pendingSessionOpen = undefined
+        } else if (message.cmd.type === 'session.open') {
+          state.pendingSessionOpen = message.cmd.session
         } else if (message.cmd.type === 'btw.ask') {
           const existing = state.openBtwForks.get(message.cmd.forkId)
           const isReentrantOnActiveFork =
@@ -1654,6 +1665,12 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
             existing.activeRequestId !== undefined &&
             existing.activeRequestId !== message.cmd.requestId
           if (!isReentrantOnActiveFork) {
+            const previous =
+              existing !== undefined && existing.session !== message.cmd.session
+                ? existing.hasCommittedTurn
+                  ? { session: existing.session, hasCommittedTurn: existing.hasCommittedTurn }
+                  : existing.previous
+                : undefined
             state.openBtwForks.set(message.cmd.forkId, {
               forkId: message.cmd.forkId,
               session: message.cmd.session,
@@ -1663,6 +1680,7 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
                 existing !== undefined && existing.session === message.cmd.session
                   ? existing.hasCommittedTurn
                   : false,
+              ...(previous === undefined ? {} : { previous }),
             })
           }
         }

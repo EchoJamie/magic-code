@@ -595,12 +595,14 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
     if (outcome === 'close') {
       shell.closeBtw()
       btwSyncClosingRef.current = true
+      reopenBtwAfterCloseRef.current = false
       btwAbortRef.current?.abort()
     }
   }
 
   const openBtwScreen = (): void => {
-    if (inScreen.current || shell.getBtw() === null) return
+    const openedForkId = shell.getBtw()?.forkId
+    if (inScreen.current || openedForkId === undefined) return
     inScreen.current = true
     btwSyncClosingRef.current = false
     const abortScreen = new AbortController()
@@ -617,7 +619,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
           signal: abortScreen.signal,
         })
       } finally {
-        shell.closeBtw()
+        if (shell.getBtw()?.forkId === openedForkId) shell.closeBtw()
       }
     }).finally(() => {
       if (btwAbortRef.current === abortScreen) btwAbortRef.current = null
@@ -648,6 +650,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
     if (effect.exit) exit()
     if (effect.btw === true) {
       if (inScreen.current) {
+        btwSyncClosingRef.current = false
         reopenBtwAfterCloseRef.current = true
       } else {
         openBtwScreen()
@@ -726,18 +729,12 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
           const candidate =
             curView.draft.slice(0, curView.caret) + beforeCr + curView.draft.slice(curView.caret)
           if (/^\s*\/btw(?:\s+|$)/u.test(candidate)) {
-            for (const char of beforeCr) feed({ kind: 'char', char })
+            if (beforeCr.length > 0) feed({ kind: 'paste', text: beforeCr })
             feed({ kind: 'enter' })
             let tail = input.slice(firstCr + 1)
             if (tail.startsWith('\n')) tail = tail.slice(1)
-            if (tail.length > 0) {
-              if (isBtwActive()) {
-                dispatchCoalescedTail(tail)
-              } else {
-                for (const shellKey of btwKeyToMainShellKeys({ kind: 'text', text: tail })) {
-                  feed(shellKey)
-                }
-              }
+            if (tail.length > 0 && isBtwActive()) {
+              dispatchCoalescedTail(tail)
             }
             return
           }

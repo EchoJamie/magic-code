@@ -260,6 +260,7 @@ export function createBtwController(deps: BtwControllerDeps) {
     if (
       current === null ||
       current.terminated === true ||
+      current.mode !== 'compose' ||
       activeInFlightBtwTurn(current) !== undefined
     ) {
       return
@@ -277,6 +278,7 @@ export function createBtwController(deps: BtwControllerDeps) {
           current === null ||
           current.forkId !== activeForkId ||
           current.terminated === true ||
+          current.mode !== 'compose' ||
           activeInFlightBtwTurn(current) !== undefined
         ) {
           return
@@ -337,6 +339,7 @@ export function createBtwController(deps: BtwControllerDeps) {
           current === null ||
           current.forkId !== activeForkId ||
           current.terminated === true ||
+          current.mode !== 'compose' ||
           activeInFlightBtwTurn(current) !== undefined
         ) {
           return
@@ -360,7 +363,14 @@ export function createBtwController(deps: BtwControllerDeps) {
     const activeForkId = current.forkId
     void deps.copyText(text).then(
       () => {
-        if (deps.isDisposed() || current === null || current.forkId !== activeForkId) return
+        if (
+          deps.isDisposed() ||
+          current === null ||
+          current.forkId !== activeForkId ||
+          current.terminated === true
+        ) {
+          return
+        }
         current = {
           ...current,
           note: scope === 'latest' ? `${SYMBOLS.ok} 已复制最新回答` : `${SYMBOLS.ok} 已复制全部旁路问答`,

@@ -380,5 +380,105 @@ if (process.env['MAGIC_BTW_PTY_CHILD'] === '1') {
         }
       }
     }, 20_000)
+
+    test('同块关开重入 /btw 不销毁新分叉且不漏发 stop/input.submit，带 @路径 单块直入不触发主选择器', async () => {
+      const cases: Array<{
+        readonly label: string
+        readonly busy: boolean
+        readonly payload: string
+        readonly followup?: { readonly delayMs: number; readonly text: string }
+        readonly check: (rawOut: string, records: Array<{ kind: string; cmd?: Command }>) => void
+      }> = [
+        {
+          label: '同块关开后追加 REAL_BTW_Q 路由到新 btw.ask',
+          busy: true,
+          payload: '/btw\r\u001b[27u/btw\r',
+          followup: { delayMs: 100, text: 'REAL_BTW_Q\r' },
+          check: (rawOut, records) => {
+            expect((rawOut.match(/\u001b\[\?1049h/g) ?? []).length).toBe(2)
+            expect(records.some((r) => r.kind === 'stop')).toBe(false)
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'input.submit')).toBe(false)
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.ask' && r.cmd.text === 'REAL_BTW_Q')).toBe(true)
+          },
+        },
+        {
+          label: '忙态同块关开再按 Esc 不误停主任务',
+          busy: true,
+          payload: '/btw\r\u001b[27u/btw\r\u001b[27u',
+          check: (_rawOut, records) => {
+            expect(records.some((r) => r.kind === 'stop')).toBe(false)
+            expect(records.filter((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.close').length).toBe(2)
+          },
+        },
+        {
+          label: '单块 /btw @src/a.ts 直入旁路不触发主 @选择器',
+          busy: true,
+          payload: '/btw @src/a.ts\r',
+          check: (rawOut, records) => {
+            expect((rawOut.match(/\u001b\[\?1049h/g) ?? []).length).toBe(1)
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.ask' && r.cmd.text === '@src/a.ts')).toBe(true)
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'input.submit')).toBe(false)
+          },
+        },
+      ]
+
+      for (const item of cases) {
+        const tmpRoot = mkdtempSync(join(tmpdir(), 'magic-tui-btw-r6burst-'))
+        const logFile = join(tmpRoot, 'ipc.jsonl')
+        let rawOut = ''
+        const decoder = new TextDecoder()
+        const pty = new Bun.Terminal({
+          cols: 90,
+          rows: 26,
+          data(_term, chunk) {
+            rawOut += decoder.decode(chunk, { stream: true })
+          },
+        })
+        const child = Bun.spawn([process.execPath, import.meta.path], {
+          terminal: pty,
+          env: {
+            ...process.env,
+            HOME: tmpRoot,
+            MAGIC_BTW_PTY_CHILD: '1',
+            ...(item.busy ? { MAGIC_BTW_PTY_BUSY: '1' } : {}),
+            MAGIC_BTW_PTY_DIR: join(tmpRoot, '.magic'),
+            MAGIC_BTW_PTY_LOG: logFile,
+            TERM: 'xterm-256color',
+          },
+        })
+        try {
+          const deadline = Date.now() + 6_000
+          while (Date.now() < deadline && !rawOut.includes('PTY_READY_SESSION')) await Bun.sleep(20)
+          pty.write(item.payload)
+          if (item.followup !== undefined) {
+            await Bun.sleep(item.followup.delayMs)
+            pty.write(item.followup.text)
+          }
+          await Bun.sleep(280)
+          const records = existsSync(logFile)
+            ? readFileSync(logFile, 'utf8')
+                .trim()
+                .split('\n')
+                .filter(Boolean)
+                .map((line) => JSON.parse(line) as { kind: string; cmd?: Command })
+            : []
+          item.check(rawOut, records)
+          process.kill(child.pid, 'SIGTERM')
+          await Promise.race([child.exited, Bun.sleep(1_500)])
+        } finally {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            /* already exited */
+          }
+          try {
+            pty.close()
+          } catch {
+            /* already closed */
+          }
+          rmSync(tmpRoot, { recursive: true, force: true })
+        }
+      }
+    }, 20_000)
   })
 }

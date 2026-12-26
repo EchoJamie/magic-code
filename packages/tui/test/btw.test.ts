@@ -5,6 +5,7 @@ import type { PreparedClipboardImage } from '@magic/protocol'
 import {
   createBtwSessionState,
   renderBtwFrame,
+  sanitizeBtwMultilineText,
   stepBtwKey,
   type BtwKey,
 } from '../src/boards/conversation/btw.ts'
@@ -1203,6 +1204,144 @@ describe('/btw 旁路只读快问（动态入口显隐 · 前置拦截 · 多轮
     await Promise.resolve()
     expect(shell.getBtw()?.terminated).toBe(true)
     expect(shell.getBtw()?.mode).toBe('browse')
+    expect(shell.getBtw()?.note).toBe(termNote)
+
+    shell.dispose()
+  })
+
+  test('C1/Bidi 净化、紧凑视口搜索光标、浏览态批量搜索净化、DA/私有 CSI 过滤、EIO 清理与异步贴图/复制守卫', async () => {
+    // 1. 8-bit C1 控制串、7-bit+\u009c ST、OSC 嵌套 ESC、未闭合 OSC 与 Bidi 覆写剥离
+    const poisoned =
+      'A\u009d52;c;ZXY=\u0007B\u0090q\u009cC\u0098x\u009cD\u009ey\u009cE\u009fz\u009cF\u001b]0;hi\u001bX!\u009cG\u202eREV\u2066ISO\u2069H\u001b]0;unterminated'
+    const cleaned = sanitizeBtwMultilineText(poisoned)
+    expect(cleaned).toBe('ABCDEFGREVISOH')
+
+    // 2. 紧凑视口（40x6、7x10）下浏览态 `/` 搜索仍输出硬件光标定位
+    const spy = createSpyTransport()
+    let resolveClip: ((res: PreparedClipboardImage) => void) | null = null
+    let resolveCopy: (() => void) | null = null
+    const shell = createShell(spy.transport, {
+      magicBase: '/tmp/magic-btw-r6',
+      pasteClipboardImage: () =>
+        new Promise<PreparedClipboardImage>((resolve) => {
+          resolveClip = resolve
+        }),
+      copyText: () =>
+        new Promise<void>((resolve) => {
+          resolveCopy = resolve
+        }),
+    })
+    activateSession(spy)
+
+    const searchState = {
+      ...createBtwSessionState({
+        session: TEST_SESSION,
+        forkId: 'f-r6-compact',
+        initialTurn: {
+          requestId: 'r-1',
+          questionText: 'Q',
+          images: [],
+          skills: [],
+          submittedDraft: { text: 'Q', refs: [] },
+          status: 'completed',
+          answerText: 'target',
+        },
+      }),
+      mode: 'browse' as const,
+      asking: 'tar',
+    }
+    for (const [cols, rows] of [
+      [40, 6],
+      [7, 10],
+    ] as const) {
+      const frame = renderBtwFrame({
+        state: searchState,
+        mainView: shell.getView(),
+        isConnected: true,
+        columns: cols,
+        screenRows: rows,
+        theme: resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' }),
+      })
+      expect(/\u001b\[\d+;\d+H\u001b\[\?25h$/.test(frame.ansi)).toBe(true)
+    }
+
+    // 3. 浏览态批量 text 遇到 `/` 后对其余字符执行 sanitizeBtwInlineText
+    const browseState = { ...searchState, asking: null }
+    const nextBrowse = stepBtwKey(browseState, { kind: 'text', text: '/foo\u0008\r\n\u001b[2J' }, {
+      columns: 80,
+      screenRows: 24,
+      skills: [],
+      reservedCommands: new Set(['/btw']),
+    }).state
+    expect(nextBrowse.asking).not.toBeNull()
+    expect(nextBrowse.asking).toContain('foo')
+    expect(nextBrowse.asking).not.toMatch(/[\u0008\r\n\u001b]/)
+
+    // 4. parseBtwKeys 拒收 DA1/DA2/私有 CSI，支持 Kitty Ctrl+H/J/M 与 8-bit \x9bA，剥离 C1 纯文本
+    expect(parseBtwKeys('\u001b[?62;22c\u001b[>0;276;0c\u001b[0c\u001b[?1A\u001b[>1B')).toEqual([])
+    expect(parseBtwKeys('\u001b[104;5u\u001b[106;5u\u001b[109;5u')).toEqual([
+      { kind: 'backspace' },
+      { kind: 'newline' },
+      { kind: 'enter' },
+    ])
+    expect(parseBtwKeys('\u009bA')).toEqual([{ kind: 'up' }])
+    expect(parseBtwKeys('a\u0085\u0090b')).toEqual([{ kind: 'text', text: 'ab' }])
+
+    // 5. runBtwScreen 在 cleanup 阶段 stdout.write 抛 EIO 时不抛出未捕获异常
+    typeText(shell, '/btw')
+    shell.key({ kind: 'enter' })
+    const fakeStdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => fakeStdin,
+    }) as unknown as NodeJS.ReadStream
+    const fakeStdout = Object.assign(new EventEmitter(), {
+      columns: 80,
+      rows: 24,
+      write: (chunk: string | Uint8Array) => {
+        const str = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8')
+        if (str.includes('\u001b[?1049l')) throw new Error('EIO: simulated hangup')
+        return true
+      },
+    }) as unknown as NodeJS.WriteStream
+    const screenDone = runBtwScreen({
+      stdin: fakeStdin,
+      stdout: fakeStdout,
+      shell,
+      columns: () => 80,
+      rows: () => 24,
+    })
+    await Promise.resolve()
+    fakeStdin.end()
+    fakeStdin.destroy()
+    await expect(screenDone).resolves.toBeUndefined()
+
+    // 6. 异步 Ctrl+V 在用户按 Esc 切回 browse 后落地不得强切 compose；异步 copyText 在 terminated 后落地不得覆盖终止提示
+    typeText(shell, '/btw 问题')
+    shell.key({ kind: 'enter' })
+    const ask = [...spy.commands].reverse().find((c) => c.type === 'btw.ask')
+    if (ask?.type !== 'btw.ask') return
+    spy.emit(event('btw.state', { forkId: ask.forkId, requestId: ask.requestId, state: 'streaming', delta: '答复' }))
+    spy.emit(event('btw.state', { forkId: ask.forkId, requestId: ask.requestId, state: 'completed' }))
+    shell.btwKey({ kind: 'text', text: 'i' }, { columns: 80, screenRows: 24 })
+    shell.btwKey({ kind: 'ctrl+v' }, { columns: 80, screenRows: 24 })
+    shell.btwKey({ kind: 'escape' }, { columns: 80, screenRows: 24 })
+    expect(shell.getBtw()?.mode).toBe('browse')
+    resolveClip!({
+      ok: true,
+      image: { name: '剪贴板', label: '剪贴板', mime: 'image/png', bytes: 16, fingerprint: 'fp-r6', dataBase64: 'AAAA' },
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(shell.getBtw()?.mode).toBe('browse')
+    expect(shell.getBtw()?.draft).toBe('')
+
+    shell.btwKey({ kind: 'text', text: 'y' }, { columns: 80, screenRows: 24 })
+    shell.disconnected('连接中断')
+    const termNote = shell.getBtw()?.note
+    resolveCopy!()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(shell.getBtw()?.terminated).toBe(true)
     expect(shell.getBtw()?.note).toBe(termNote)
 
     shell.dispose()

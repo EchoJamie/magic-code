@@ -171,6 +171,32 @@ describe('packages/tui IPC 真实 socket 与子进程边界', () => {
           beforeFirstToken: true,
         },
       })
+
+      // 当 Link.send 因超限拒绝发送 input.submit 时，本地合成 input.settled { ok: false, keepDraft: true }
+      const settledEvents: Array<{ kind: string; data: Record<string, unknown> }> = []
+      conn.client.onEvent((ev) => {
+        if (ev.kind === 'input.settled') {
+          settledEvents.push({ kind: ev.kind, data: ev.data as Record<string, unknown> })
+        }
+      })
+      conn.client.send({
+        type: 'input.submit',
+        ref: 'ref-too-big',
+        text: 'Y'.repeat(8.2 * 1024 * 1024),
+        purpose: 'current',
+      })
+      const settleDeadline = Date.now() + 1_000
+      while (Date.now() < settleDeadline && settledEvents.length === 0) {
+        await Bun.sleep(10)
+      }
+      expect(settledEvents[0]).toMatchObject({
+        kind: 'input.settled',
+        data: {
+          ok: false,
+          ref: 'ref-too-big',
+          keepDraft: true,
+        },
+      })
     } finally {
       conn.client.close()
     }

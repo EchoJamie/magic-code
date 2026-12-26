@@ -181,11 +181,11 @@ export function activeInFlightBtwTurn(state: BtwSessionState): BtwTurn | undefin
 
 // eslint-disable-next-line no-control-regex
 const ANSI_OR_ESCAPE_SEQUENCE =
-  /\u001b(?:\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[PX^_][^\u001b]*\u001b\\|\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|[\x20-\x7e])|\u009b[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]/g
+  /\u001b\](?:[^\u0007\u001b\u009c]|\u001b(?!\\))*(?:\u0007|\u001b\\|\u009c|$)|\u009d(?:[^\u0007\u001b\u009c]|\u001b(?!\\))*(?:\u0007|\u001b\\|\u009c|$)|\u001b[PX^_](?:[^\u001b\u009c]|\u001b(?!\\))*(?:\u001b\\|\u009c|$)|[\u0090\u0098\u009e\u009f](?:[^\u001b\u009c]|\u001b(?!\\))*(?:\u001b\\|\u009c|$)|\u001b\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\u009b[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\u001b[\x20-\x7e]/g
 
 /**
- * 净化多行草稿、粘贴片段与对话正文中的终端转义序列、控制字符（保留 `\n` 与 `\t`）及孤立代理码元，
- * 严防备用屏直写 `stdout` 时发生 `?1049l` / `2J` 屏幕击穿或 `\x08` 光标列偏移。
+ * 净化多行草稿、粘贴片段与对话正文中的终端转义序列、控制字符（保留 `\n` 与 `\t`）、Bidi 覆写与孤立代理码元，
+ * 严防备用屏直写 `stdout` 时发生 `?1049l` / `2J` 屏幕击穿、视觉重排或 `\x08` 光标列偏移。
  */
 export function sanitizeBtwMultilineText(text: string): string {
   if (text === '') return ''
@@ -195,6 +195,7 @@ export function sanitizeBtwMultilineText(text: string): string {
     .replace(ANSI_OR_ESCAPE_SEQUENCE, '')
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
+    .replace(/[\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/[\ud800-\udfff]/gu, '')
 }
 
@@ -995,12 +996,16 @@ export function stepBtwKey(
       case 'text': {
         let current = state
         const effects: BtwEffect[] = []
-        for (const ch of key.text) {
+        const chars = [...key.text]
+        for (let idx = 0; idx < chars.length; idx += 1) {
           if (current.asking !== null) {
-            current = { ...current, asking: current.asking + ch }
-            continue
+            current = {
+              ...current,
+              asking: current.asking + sanitizeBtwInlineText(chars.slice(idx).join('')),
+            }
+            break
           }
-          const next = applyBrowseSingleChar(current, ch, ctx)
+          const next = applyBrowseSingleChar(current, chars[idx]!, ctx)
           current = next.state
           effects.push(...next.effects)
           if (effects.some((e) => e.type === 'close') || current.mode === 'compose') break
@@ -1854,6 +1859,7 @@ export function renderBtwFrame(input: {
         bottomRows.push(buildComposeFooterRow())
       }
     } else if (plan.actualRows >= 2) {
+      if (state.mode !== 'compose') browseFooterRowIndexInBottom = bottomRows.length
       bottomRows.push(state.mode === 'compose' ? buildComposeFooterRow() : buildBrowseFooterRow())
     }
   } else if (state.mode === 'compose') {

@@ -658,6 +658,28 @@ export async function connectManager(
             pendingEvents.push({ event: failureEvent, gen })
           }
         })
+      } else if (!sent && (cmd.type === 'input.submit' || cmd.type === 'collaboration.input')) {
+        const input = cmd.type === 'input.submit' ? cmd : cmd.input
+        const failureEvent: KernelEvent = {
+          id: 0,
+          turn: null,
+          at: Date.now(),
+          session: target ?? '',
+          kind: 'input.settled',
+          data: {
+            ok: false,
+            ...(input.ref === undefined ? {} : { ref: input.ref }),
+            keepDraft: true,
+            reason: '控制通道发送失败（消息含环境开销超出帧上限或连接背压），原稿已保留',
+          },
+        }
+        queueMicrotask(() => {
+          if (eventsReady) {
+            for (const listener of [...eventListeners]) listener(failureEvent, gen)
+          } else {
+            pendingEvents.push({ event: failureEvent, gen })
+          }
+        })
       }
     },
     stop: (session, scope) => {

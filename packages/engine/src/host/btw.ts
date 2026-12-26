@@ -109,6 +109,7 @@ export type ActiveBtwRoute = {
   activeRequestId: string | undefined
   hasStreamedToken: boolean
   hasCommittedTurn: boolean
+  lastActiveAt: number
   idleTimer?: ReturnType<typeof setTimeout> | undefined
 }
 
@@ -220,10 +221,6 @@ export function createBtwController(input: {
           pendingWakes.delete(fid)
         }
       }
-      const prevForkId = forkIdByConn.get(params.connId)
-      if (prevForkId !== undefined && prevForkId !== params.forkId) {
-        closeFork(prevForkId)
-      }
       const token = nextWakeToken++
       pendingWakes.set(params.forkId, { token, ...params })
       return token
@@ -274,16 +271,23 @@ export function createBtwController(input: {
       }
 
       const prevForkId = forkIdByConn.get(params.connId)
-      if (prevForkId !== undefined && prevForkId !== params.forkId) {
-        closeFork(prevForkId)
-      }
+      const replacingPrev = prevForkId !== undefined && prevForkId !== params.forkId
 
       if (occupied === undefined) {
         const sameSessionRoutes = [...forksById.values()].filter(
-          (route) => route.session === params.session && route.forkId !== params.forkId,
+          (route) =>
+            route.session === params.session &&
+            route.forkId !== params.forkId &&
+            !(replacingPrev && route.forkId === prevForkId),
         )
         if (sameSessionRoutes.length >= MAX_BTW_FORKS_PER_SESSION) {
-          const idleVictim = sameSessionRoutes.find((route) => route.activeRequestId === undefined)
+          let idleVictim: ActiveBtwRoute | undefined
+          for (const route of sameSessionRoutes) {
+            if (route.activeRequestId !== undefined) continue
+            if (idleVictim === undefined || route.lastActiveAt < idleVictim.lastActiveAt) {
+              idleVictim = route
+            }
+          }
           if (idleVictim === undefined) {
             return {
               ok: false,
@@ -304,6 +308,25 @@ export function createBtwController(input: {
         }
       }
 
+      if (replacingPrev && prevForkId !== undefined) {
+        const replaced = forksById.get(prevForkId)
+        closeFork(prevForkId)
+        if (replaced !== undefined) {
+          input.sendToClient(
+            replaced.connId,
+            makeEvent(replaced.session, {
+              forkId: replaced.forkId,
+              requestId: replaced.activeRequestId ?? '',
+              state: 'failed',
+              forkTerminated: true,
+              ...(replaced.activeRequestId === undefined ? {} : { beforeFirstToken: !replaced.hasStreamedToken }),
+              reason: '当前连接已打开新的旁路视窗，旧视窗上下文已回收',
+            }),
+          )
+        }
+      }
+
+      const nowAt = input.now()
       if (occupied !== undefined) {
         clearRouteIdleTimer(occupied)
         const switchedContext = occupied.session !== params.session || occupied.executor !== params.executor
@@ -318,6 +341,7 @@ export function createBtwController(input: {
           activeRequestId: params.requestId,
           hasStreamedToken: false,
           hasCommittedTurn: switchedContext ? false : occupied.hasCommittedTurn,
+          lastActiveAt: nowAt,
         }
         forksById.set(params.forkId, next)
         forkIdByConn.set(params.connId, params.forkId)
@@ -332,6 +356,7 @@ export function createBtwController(input: {
         activeRequestId: params.requestId,
         hasStreamedToken: false,
         hasCommittedTurn: false,
+        lastActiveAt: nowAt,
       })
       forkIdByConn.set(params.connId, params.forkId)
       return { ok: true }
@@ -345,6 +370,7 @@ export function createBtwController(input: {
     deliverState(executor: Executor, payload: EventDataOf['btw.state']): void {
       const route = forksById.get(payload.forkId)
       if (route === undefined || route.executor !== executor) return
+      route.lastActiveAt = input.now()
       if (payload.state === 'streaming' && payload.delta !== undefined && payload.delta !== '') {
         if (route.activeRequestId === payload.requestId && payload.delta.trim() !== '') {
           route.hasStreamedToken = true

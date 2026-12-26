@@ -2660,4 +2660,204 @@ setInterval(() => {}, 10000);
       )
     expect(badGhostAfterDrop).toEqual([])
   }, 30_000)
+
+  test('冷唤醒并发同会话绑定不静默丢单，Cluster 替换即清旧 Fork、拒收复用保活旧 Fork 且发送失败不误清映射', async () => {
+    // 1. 冷会话并发 btw.ask + 同会话 input.submit（触发 connections.bind 递增 selectionRevision）仍正常完成
+    const llmServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (req.method === 'GET' && url.pathname.endsWith('/models')) {
+          return Response.json({ object: 'list', data: [] })
+        }
+        const body = (await req.json()) as Record<string, unknown>
+        const model = String(body['model'] ?? 'm-main')
+        if (isTitleCall(body)) return sseResponse(model, ['标题'])
+        if (extractRequestText(body).includes(BTW_INSTRUCTION_MARKER)) {
+          return sseResponse(model, ['并发冷唤醒答复'])
+        }
+        return sseResponse(model, ['主任务完成'])
+      },
+    })
+    cleanups.push(() => llmServer.stop(true))
+
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'magic-btw-sys-r6-')))
+    const home = join(root, 'home')
+    const ws = join(root, 'ws')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(ws, { recursive: true })
+    const realWs = realpathSync(ws)
+    const magic = resolveMagicHome({ MAGIC_HOME: undefined }, home)
+    mkdirSync(magic.base, { recursive: true })
+    writeFileSync(
+      join(magic.base, CONFIG_FILE_NAME),
+      JSON.stringify({
+        dataDir: magic.base,
+        workspaceRoots: [realWs],
+        providers: {
+          local: {
+            protocol: 'chat-completions',
+            baseURL: `http://127.0.0.1:${llmServer.port}/v1`,
+            apiKey: 'sk-test-local',
+          },
+        },
+        models: {
+          default: { provider: 'local', model: 'm-main' },
+          cantrip: { provider: 'local', model: 'm-fast' },
+          spell: { provider: 'local', model: 'm-main' },
+          arcane: { provider: 'local', model: 'm-main' },
+        },
+      }),
+      'utf8',
+    )
+    const seedStore = createRecordsStore({ dataDir: magic.base, workspace: [realWs] })
+    try {
+      seedStore.createSession('s-r6-cold', 1000)
+      seedStore.anchorSessionWorkspace('s-r6-cold', [realWs])
+      seedStore.setSessionModel('s-r6-cold', 'm-main', 'local')
+      seedStore.serviceFor('s-r6-cold').appendEntry({
+        kind: 'user',
+        content: { text: 'seed' },
+        at: 1001,
+      })
+    } finally {
+      seedStore.close()
+    }
+
+    const paths = runPathsOf(magic, tmpdir())
+    const started = await startManager({
+      paths,
+      magic,
+      launch: createRealExecutorLauncher({}),
+      clusterTimings: FAST_TIMINGS,
+      stopGraceMs: 120,
+      stopKillMs: 120,
+      probeIntervalMs: 25,
+      keepAliveMs: 200,
+    })
+    if (started.role !== 'manager') throw new Error(`expected manager, got ${started.role}`)
+    const localClients: ManagerClient[] = []
+    cleanups.push(async () => {
+      for (const c of localClients) c.close()
+      started.manager.stop('test done')
+      await started.manager.waitUntilExit()
+      rmSync(paths.dir, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
+    })
+
+    const client = await connectManager(paths.socket, { cwd: realWs, session: 's-r6-cold' })
+    expect(client).toBeDefined()
+    if (client === undefined) return
+    localClients.push(client)
+    const localEvs: KernelEvent[] = []
+    client.onEvent((ev) => localEvs.push(ev))
+    client.send({ type: 'btw.ask', session: 's-r6-cold', forkId: 'f-r6-race', requestId: 'req-r6-race', text: '冷态并发问' })
+    client.send({ type: 'input.submit', ref: 'r6-main', text: '同会话并发主输入', purpose: 'current' })
+    await waitUntil(
+      () =>
+        localEvs.some((e) => e.kind === 'btw.state' && e.data.forkId === 'f-r6-race' && e.data.state === 'completed') &&
+        localEvs.some((e) => e.kind === 'turn.end'),
+      '并发冷唤醒 btw.ask 与 input.submit 均完成',
+    )
+
+    // 2. Cluster：F2 替换 F1 后 F2 首字前失败不留幽灵 F1；复用 F1 命中归档会话被拒仍保留断链终止通知
+    const clusterCleanups: CleanupStack = []
+    cleanups.push(() => runCleanups(clusterCleanups))
+    const magicEntry = createTempMagic(clusterCleanups, 'btw-r6c', 'entry')
+    const magicWorker = createTempMagic(clusterCleanups, 'btw-r6c', 'worker')
+    const wsEntry = join(magicEntry.home, 'ws-entry')
+    const wsWorker = join(magicWorker.home, 'ws-worker')
+    mkdirSync(wsEntry, { recursive: true })
+    mkdirSync(wsWorker, { recursive: true })
+    mkdirSync(magicEntry.base, { recursive: true })
+    mkdirSync(magicWorker.base, { recursive: true })
+    for (const [m, w] of [
+      [magicEntry, wsEntry],
+      [magicWorker, wsWorker],
+    ] as const) {
+      writeFileSync(join(m.base, CONFIG_FILE_NAME), JSON.stringify({ dataDir: m.base, workspaceRoots: [w], providers: {} }), 'utf8')
+    }
+    const wStore = createRecordsStore({ dataDir: magicWorker.base, workspace: [wsWorker] })
+    try {
+      wStore.createSession('w6-active', 1000)
+      wStore.anchorSessionWorkspace('w6-active', [wsWorker])
+      wStore.createSession('w6-archived', 1001)
+      wStore.anchorSessionWorkspace('w6-archived', [wsWorker])
+      wStore.setSessionArchived('w6-archived', true)
+    } finally {
+      wStore.close()
+    }
+    const portWorker = await reservePort()
+    const entryNode = await startNode(clusterCleanups, magicEntry, { nodeName: 'EntryR6', timings: FAST_TIMINGS })
+    const workerNode = await startNode(clusterCleanups, magicWorker, {
+      nodeName: 'WorkerR6',
+      listenPort: portWorker,
+      timings: FAST_TIMINGS,
+    })
+    const { nodeB } = await pairTwoNodes(clusterCleanups, entryNode, workerNode, `127.0.0.1:${portWorker}`, 'WorkerR6')
+    const entrySocket = runPathsOf(magicEntry, '/tmp').socket
+
+    // 2a. F2 替换 F1 后 F2 首字前失败：F1 即时收到 forkTerminated，切回本地不再重复下发幽灵终止
+    const cReplace = await connectRawClient(clusterCleanups, entrySocket)
+    cReplace.send({
+      t: 'hello',
+      role: 'client',
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      cwd: wsWorker,
+      workspace: wsWorker,
+      nodeId: nodeB,
+      session: 'w6-active',
+    })
+    await waitUntil(() => cReplace.received.some((m) => m.t === 'welcome'), 'cReplace welcome')
+    cReplace.send({ t: 'cmd', gen: null, cmd: { type: 'btw.ask', session: 'w6-active', forkId: 'F1', requestId: 'r1', text: 'first' } })
+    await waitUntil(() => workerNode.spawns.some((s) => s.received.some((m) => m.t === 'btw.ask' && m.forkId === 'F1')), 'F1 on worker')
+    const wSpawn = workerNode.spawns.find((s) => s.received.some((m) => m.t === 'btw.ask' && m.forkId === 'F1'))!
+    wSpawn.emit({ t: 'btw.state', payload: { forkId: 'F1', requestId: 'r1', state: 'streaming', delta: 'ok' } })
+    wSpawn.emit({ t: 'btw.state', payload: { forkId: 'F1', requestId: 'r1', state: 'completed' } })
+    await waitUntil(() => cReplace.received.some((m) => m.t === 'ev' && m.event.kind === 'btw.state' && m.event.data.forkId === 'F1' && m.event.data.state === 'completed'), 'F1 completed')
+
+    cReplace.send({ t: 'cmd', gen: null, cmd: { type: 'btw.ask', session: 'w6-active', forkId: 'F2', requestId: 'r2', text: 'replace' } })
+    await waitUntil(() => cReplace.received.some((m) => m.t === 'ev' && m.event.kind === 'btw.state' && m.event.data.forkId === 'F1' && m.event.data.forkTerminated === true), 'F1 terminated on replace')
+    wSpawn.emit({ t: 'btw.state', payload: { forkId: 'F2', requestId: 'r2', state: 'failed', beforeFirstToken: true, reason: 'bad' } })
+    await waitUntil(() => cReplace.received.some((m) => m.t === 'ev' && m.event.kind === 'btw.state' && m.event.data.forkId === 'F2' && m.event.data.state === 'failed'), 'F2 failed')
+
+    const beforeSwitch = cReplace.received.length
+    cReplace.send({ t: 'target.switch', requestId: 'sw-r6-local', workspace: wsEntry })
+    await waitUntil(() => cReplace.received.some((m) => m.t === 'target.switched' && m.requestId === 'sw-r6-local'), 'sw-r6-local done')
+    const ghostAfterSwitch = cReplace.received.slice(beforeSwitch).filter((m) => m.t === 'ev' && m.event.kind === 'btw.state' && m.event.data.forkTerminated === true)
+    expect(ghostAfterSwitch).toEqual([])
+
+    // 2b. 已落定 F1-keep 复用同一 forkId 请求已归档会话被拒：断链时仍通知 F1-keep 终止
+    const cReuse = await connectRawClient(clusterCleanups, entrySocket)
+    cReuse.send({
+      t: 'hello',
+      role: 'client',
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      cwd: wsWorker,
+      workspace: wsWorker,
+      nodeId: nodeB,
+      session: 'w6-active',
+    })
+    await waitUntil(() => cReuse.received.some((m) => m.t === 'welcome'), 'cReuse welcome')
+    cReuse.send({ t: 'cmd', gen: null, cmd: { type: 'btw.ask', session: 'w6-active', forkId: 'F1-keep', requestId: 'rk1', text: 'first' } })
+    await waitUntil(() => wSpawn.received.some((m) => m.t === 'btw.ask' && m.forkId === 'F1-keep'), 'F1-keep on worker')
+    wSpawn.emit({ t: 'btw.state', payload: { forkId: 'F1-keep', requestId: 'rk1', state: 'streaming', delta: 'ok' } })
+    wSpawn.emit({ t: 'btw.state', payload: { forkId: 'F1-keep', requestId: 'rk1', state: 'completed' } })
+    await waitUntil(() => cReuse.received.some((m) => m.t === 'ev' && m.event.kind === 'btw.state' && m.event.data.forkId === 'F1-keep' && m.event.data.state === 'completed'), 'F1-keep completed')
+
+    cReuse.send({ t: 'cmd', gen: null, cmd: { type: 'btw.ask', session: 'w6-archived', forkId: 'F1-keep', requestId: 'rk-bad', text: 'bad' } })
+    await waitUntil(() => cReuse.received.some((m) => m.t === 'ev' && m.event.kind === 'btw.state' && m.event.data.requestId === 'rk-bad' && m.event.data.state === 'failed'), 'rk-bad failed')
+
+    const beforeDrop = cReuse.received.length
+    await workerNode.stop()
+    await waitUntil(
+      () => cReuse.received.slice(beforeDrop).some((m) => m.t === 'ev' && m.event.kind === 'btw.state' && m.event.data.forkId === 'F1-keep' && m.event.data.forkTerminated === true),
+      '断链后仍通知被保留的 F1-keep 终止',
+    )
+  }, 30_000)
 })
