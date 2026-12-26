@@ -285,6 +285,7 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
     requestId: string,
     beforeFirstToken: boolean | undefined,
     reason: string,
+    forkTerminated?: boolean,
   ): void => {
     if (conn.link.closed) return
     conn.link.send({
@@ -301,6 +302,7 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
           requestId,
           state: 'failed',
           ...(beforeFirstToken === undefined ? {} : { beforeFirstToken }),
+          ...(forkTerminated === true ? { forkTerminated: true } : {}),
           reason,
         },
       },
@@ -318,6 +320,7 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
         btw.activeRequestId ?? '',
         btw.activeRequestId === undefined ? undefined : !btw.hasStreamedToken,
         `与远端节点「${state.nodeName}」的会话通道已断开，旁路快问上下文已释放`,
+        true,
       )
     }
     if (state.openQuestionIds.size === 0) return
@@ -690,6 +693,11 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
         const btwData = msg.event.data
         if (state.openBtwFork?.forkId === btwData.forkId) {
           if (
+            btwData.forkTerminated === true ||
+            (btwData.requestId === '' && btwData.state === 'failed')
+          ) {
+            state.openBtwFork = undefined
+          } else if (
             btwData.state === 'streaming' &&
             btwData.delta !== undefined &&
             btwData.delta.trim() !== '' &&
@@ -1570,7 +1578,13 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
       }
 
       if (message.t === 'cmd') {
-        if (message.cmd.type === 'btw.close' && state.openBtwFork?.forkId === message.cmd.forkId) {
+        if (
+          (message.cmd.type === 'btw.close' && state.openBtwFork?.forkId === message.cmd.forkId) ||
+          message.cmd.type === 'session.new' ||
+          (message.cmd.type === 'session.open' &&
+            state.openBtwFork !== undefined &&
+            message.cmd.session !== state.openBtwFork.session)
+        ) {
           state.openBtwFork = undefined
         }
         // Entry → Worker 绝不透传本机 environment 或 prefs.set。
@@ -1586,11 +1600,18 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
             conn.link.send({ t: 'line', text: reason })
           }
         } else if (message.cmd.type === 'btw.ask') {
-          state.openBtwFork = {
-            forkId: message.cmd.forkId,
-            session: message.cmd.session,
-            activeRequestId: message.cmd.requestId,
-            hasStreamedToken: false,
+          const isReentrantOnActiveFork =
+            state.openBtwFork !== undefined &&
+            state.openBtwFork.forkId === message.cmd.forkId &&
+            state.openBtwFork.activeRequestId !== undefined &&
+            state.openBtwFork.activeRequestId !== message.cmd.requestId
+          if (!isReentrantOnActiveFork) {
+            state.openBtwFork = {
+              forkId: message.cmd.forkId,
+              session: message.cmd.session,
+              activeRequestId: message.cmd.requestId,
+              hasStreamedToken: false,
+            }
           }
         }
         return true

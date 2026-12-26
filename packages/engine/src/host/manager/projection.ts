@@ -39,6 +39,7 @@ export function installProjection(ctx: ManagerContext): void {
       ctx.storeClosed ? true : store.hasSession(session)
 
     for (const executor of executors) {
+      if (executor.readonlyWake) continue
       const session = executor.run.session
       if (session === null || !known(session)) continue
       live.add(session)
@@ -124,6 +125,7 @@ export function installProjection(ctx: ManagerContext): void {
       if (one !== undefined) (run.ended === undefined || run.reclaimPending || run.reclaimNote !== undefined ? outstanding : history).push(one)
     }
     for (const executor of executors) {
+      if (executor.readonlyWake) continue
       const one = storedRunOf(executor.run)
       if (one !== undefined) outstanding.push(one)
     }
@@ -198,7 +200,7 @@ export function installProjection(ctx: ManagerContext): void {
     ])].filter(session => !hiddenScheduleSessions.has(session))
     const snapshot = captureCollaborationNative(store.collaboration, candidates)
     const generations = new Map(snapshot.sessions.map(session => [session, ctx.workStopGeneration(workRoot(session))]))
-    const liveBySession = new Map([...executors].flatMap(ex => ex.run.session === null ? [] : [[ex.run.session, ex] as const]))
+    const liveBySession = new Map([...executors].flatMap(ex => ex.readonlyWake || ex.run.session === null ? [] : [[ex.run.session, ex] as const]))
     const resolveGit = (session: string, workspace: readonly string[]): NativeGitContext | null | undefined => {
       const live = liveBySession.get(session)
       const wtId = store.worktrees.getSessionActiveWorktree(session)

@@ -92,6 +92,8 @@ export type ExecutorOptions = {
   readonly log?: ((line: string) => void) | undefined
   /** 启动期继承挂载的工作树路径（DAG 成员或委派任务从主会话继承）。 */
   readonly activeWorktreeRoot?: string | undefined
+  /** 冷会话只读旁路唤醒：禁止恢复落库事件、模型落盘与待办消费。 */
+  readonly readonlyWake?: true | undefined
   /** 可选编码域扩展（`@magic/coding` 的 `createCodingExtension()` 或细粒度覆盖）。 */
   readonly coding?: CodingOrInjection | undefined
 }
@@ -220,6 +222,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         }
       }),
       ...(options.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: options.activeWorktreeRoot }),
+      ...(options.readonlyWake === true ? { readonlyWake: true as const } : {}),
       ...(options.coding === undefined ? {} : { coding: options.coding }),
       onHookDiagnostic: (diagnostic) => {
         diagnosticLog?.write(diagnostic.level, diagnostic.code, {
@@ -544,6 +547,15 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
           return
         }
         const snap = snapshotNow()
+        const safeStreamTail = (() => {
+          if (snap.text === undefined || snap.text === '') return undefined
+          let start = Math.max(0, snap.text.length - 1_504)
+          if (start > 0) {
+            const first = snap.text.charCodeAt(start)
+            if (first >= 0xdc00 && first <= 0xdfff) start += 1
+          }
+          return snap.text.slice(start)
+        })()
         const sender = createBtwStreamSender({
           forkId: message.forkId,
           requestId: message.requestId,
@@ -559,7 +571,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
             ...(message.refs === undefined ? {} : { refs: message.refs }),
             liveSnapshot: {
               turnOpen: snap.turnOpen,
-              ...(snap.text === undefined || snap.text === '' ? {} : { streamingTextTail: snap.text.slice(-1_502) }),
+              ...(safeStreamTail === undefined ? {} : { streamingTextTail: safeStreamTail }),
               ...(snap.tools.length === 0
                 ? {}
                 : {
@@ -713,8 +725,10 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       })
       await assembly.boot()
       if (closing) return
-      assembly.shell.send({ type: 'background.list' })
-      if (options.session !== null) assembly.shell.send({ type: 'git.refresh' })
+      if (options.readonlyWake !== true) {
+        assembly.shell.send({ type: 'background.list' })
+        if (options.session !== null) assembly.shell.send({ type: 'git.refresh' })
+      }
       const initialMcp = assembly.mcpServers()
       if (initialMcp.length > 0) {
         link.send({

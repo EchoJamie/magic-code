@@ -27,6 +27,9 @@ export type Executor = {
   readonly diagnostic: (level: 'debug' | 'warn' | 'error', event: string, data?: Record<string, unknown>) => void
   /** 上次补发消费信号的时刻（对账器补发 wake 的去抖）。 */
   lastWakeAt?: number
+  /** 冷会话只读旁路快问专用唤醒进程：不入主运行账本，不响应主任务绑定与待办消费。 */
+  readonly readonlyWake?: true | undefined
+  readonly readonlySwitchKey?: string | undefined
 }
 
 /**

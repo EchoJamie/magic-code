@@ -145,6 +145,8 @@ export type SpawnInput = {
   readonly explicitWorkspace?: string | undefined
   readonly switch?: import('@magic/protocol').ModelSwitchRequest | undefined
   readonly activeWorktreeRoot?: string | undefined
+  /** 冷会话只读旁路唤醒进程：完全隔离于主会话运行表、持久化落库与写位绑定。 */
+  readonly readonlyWake?: true | undefined
 }
 
 export type NativeSessionsQuery = {

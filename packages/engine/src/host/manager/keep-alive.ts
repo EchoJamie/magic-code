@@ -98,6 +98,7 @@ export function installKeepAlive(ctx: ManagerContext): void {
 
   /** 这一代的组键：协作工作归到工作根（主会话），成员与主会话同组；无会话的按执行者自认。 */
   function groupKey(executor: Executor): string {
+    if (executor.readonlyWake) return `readonly:${executor.executionId}`
     const session = executor.run.session
     if (session === null) return `fresh:${executor.executionId}`
     const work = store.collaboration.collabForSession(session)

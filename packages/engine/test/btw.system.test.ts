@@ -4,6 +4,7 @@
  * - 多客户端按连接定向隔离、断连自动中止上游流、冷会话按需唤醒及已归档会话零唤醒拒止。
  */
 
+import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
   existsSync,
@@ -21,23 +22,35 @@ import { basename, join } from 'node:path'
 import { BTW_INSTRUCTION_MARKER, type ToolDefinition } from '@magic/agent-core'
 import {
   CONFIG_FILE_NAME,
+  NATIVE_PROTOCOL,
+  SOFTWARE_VERSION,
   resolveMagicHome,
   type ExecutorToManager,
   type KernelEvent,
+  type ManagerToClient,
   type ManagerToExecutor,
 } from '@magic/protocol'
 import {
   createRecordsStore,
   runExecutor,
   runPathsOf,
+  softwareSource,
   startManager,
   type ExecutorLauncher,
   type ExecutorSpawn,
   type ExecutorSpawned,
 } from '../src/index.ts'
-import { FAST_TIMINGS } from './support/cluster.ts'
+import {
+  FAST_TIMINGS,
+  connectRawClient,
+  createTempMagic,
+  pairTwoNodes,
+  runCleanups,
+  startNode,
+  type CleanupStack,
+} from './support/cluster.ts'
 import { readDatabase } from './support/faux-stage.ts'
-import { connectManager, localLinks, waitUntil, type ManagerClient } from './support/runtime.ts'
+import { connectManager, localLinks, reservePort, waitUntil, type ManagerClient } from './support/runtime.ts'
 
 const PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
@@ -881,5 +894,392 @@ describe('/btw 旁路只读快问跨组件系统回归', () => {
     })
     await waitUntil(() => events2.some((e) => e.kind === 'turn.end'), 'Window 2 主任务提交并完成')
     expect(lines2).toEqual([])
+  })
+
+  test('第 2 轮盲测回归：冷唤醒全库 20 表绝对零写入、--model 覆盖透传、只读观察者 input.settled 拒执回执、冷态活跃 Worktree 路径解析与 Cluster 远端防幽灵失败帧', async () => {
+    const recordedModels: Array<{ readonly model: string; readonly isBtw: boolean }> = []
+    const llmServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (req.method === 'GET' && url.pathname.endsWith('/models')) {
+          return Response.json({ object: 'list', data: [] })
+        }
+        const body = (await req.json()) as Record<string, unknown>
+        const model = String(body['model'] ?? 'm-main')
+        if (isTitleCall(body)) {
+          return sseResponse(model, ['冷唤醒回归标题'])
+        }
+        const isBtw = extractRequestText(body).includes(BTW_INSTRUCTION_MARKER)
+        recordedModels.push({ model, isBtw })
+        return sseResponse(model, [isBtw ? `旁路[${model}]` : `主线[${model}]`])
+      },
+    })
+    cleanups.push(() => llmServer.stop(true))
+
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'magic-btw-sys-r2-')))
+    const home = join(root, 'home')
+    const ws = join(root, 'ws')
+    const wtDir = join(root, 'wt-active')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(ws, { recursive: true })
+    mkdirSync(wtDir, { recursive: true })
+    const realWs = realpathSync(ws)
+    const realWt = realpathSync(wtDir)
+    writeFileSync(join(realWs, 'main-only.ts'), 'export const MAIN = 1;\n', 'utf8')
+    writeFileSync(join(realWt, 'worktree-only.ts'), 'export const WT = 2;\n', 'utf8')
+
+    const magic = resolveMagicHome({ MAGIC_HOME: undefined }, home)
+    mkdirSync(magic.base, { recursive: true })
+    writeFileSync(
+      join(magic.base, CONFIG_FILE_NAME),
+      JSON.stringify({
+        dataDir: magic.base,
+        workspaceRoots: [realWs],
+        providers: {
+          local: {
+            protocol: 'chat-completions',
+            baseURL: `http://127.0.0.1:${llmServer.port}/v1`,
+            apiKey: 'sk-test-r2',
+          },
+        },
+        models: {
+          default: { provider: 'local', model: 'm-main' },
+          cantrip: { provider: 'local', model: 'm-fast' },
+          spell: { provider: 'local', model: 'm-main' },
+          arcane: { provider: 'local', model: 'm-pro' },
+        },
+      }),
+      'utf8',
+    )
+
+    const paths = runPathsOf(magic, tmpdir())
+    const started = await startManager({
+      paths,
+      magic,
+      launch: createRealExecutorLauncher({}),
+      coding: {
+        materialsProvider: {
+          create: ({ workspace }) => ({
+            candidates: async () => {
+              const activeRoot = workspace.roots()[0] ?? realWs
+              const entries = readdirSync(activeRoot)
+              return {
+                rows: entries.map((name) => ({
+                  path: join(activeRoot, name),
+                  display: name,
+                  kind: 'file' as const,
+                  external: false,
+                })),
+              }
+            },
+            load: async () => ({ ok: true as const, materials: [] }),
+          }),
+        },
+      },
+      clusterTimings: FAST_TIMINGS,
+      stopGraceMs: 120,
+      stopKillMs: 120,
+      probeIntervalMs: 25,
+      keepAliveMs: 80,
+    })
+    if (started.role !== 'manager') throw new Error(`expected manager, got ${started.role}`)
+
+    const clients: ManagerClient[] = []
+    cleanups.push(async () => {
+      for (const c of clients) c.close()
+      started.manager.stop('test done')
+      await started.manager.waitUntilExit()
+      rmSync(paths.dir, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
+    })
+
+    // 建立主会话并等待标题生成彻底落盘后退回冷态
+    const seed = await connectManager(paths.socket, { cwd: realWs })
+    expect(seed).toBeDefined()
+    if (seed === undefined) return
+    clients.push(seed)
+    let sessionId = ''
+    const seedEvs: KernelEvent[] = []
+    seed.onTarget((t) => {
+      if (t) sessionId = t
+    })
+    seed.onEvent((e) => {
+      seedEvs.push(e)
+      if (e.session && sessionId === '') sessionId = e.session
+    })
+    seed.send({ type: 'input.submit', ref: 'r2-seed', text: '建立基线会话', purpose: 'current' })
+    await waitUntil(() => sessionId !== '' && seedEvs.some((e) => e.kind === 'turn.end'), '基线会话完成')
+    await new Promise((r) => setTimeout(r, 80))
+    seed.close()
+    await waitUntil(() => started.manager.executors().length === 0, '基线退回冷态')
+
+    // 为该冷会话登记一个活跃 Git Worktree，验证冷态观察面 paths.list 命中活跃 Worktree 根
+    {
+      const tempStore = createRecordsStore({ dataDir: magic.base, workspace: [realWs] })
+      try {
+        const proj = tempStore.worktrees.ensureProject({
+          id: 'proj-wt-1',
+          primaryRoot: realWs,
+          name: 'proj',
+          now: 1000,
+        })
+        const wtRec = tempStore.worktrees.upsertWorktree({
+          id: 'wt-1',
+          projectId: proj.id,
+          repoCommonDir: join(realWs, '.git'),
+          repoName: 'ws',
+          alias: 'wt-active',
+          path: realWt,
+          branch: 'feat/wt',
+          managed: true,
+          ownerWorkRoot: sessionId,
+          createdAt: 1000,
+          updatedAt: 1000,
+          state: 'active',
+        })
+        tempStore.worktrees.setSessionActiveWorktree(sessionId, wtRec.id)
+      } finally {
+        tempStore.close()
+      }
+    }
+
+    const snapshotAllSqliteTables = (): Record<string, unknown[]> => {
+      const db = new Database(join(magic.base, 'records.db'), { readonly: true })
+      try {
+        const names = db
+          .query<{ name: string }, []>(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+          )
+          .all()
+          .map((r) => r.name)
+        const snap: Record<string, unknown[]> = {}
+        for (const name of names) {
+          snap[name] = db.query(`SELECT * FROM "${name}"`).all()
+        }
+        return snap
+      } finally {
+        db.close()
+      }
+    }
+
+    // 1) 冷会话带 `--model arcane` (`switch: { choice: 'arcane' }`) 连接，执行 paths.list + /btw + btw.close：
+    //    - paths.catalog 命中活跃 Worktree 下的 `worktree-only.ts`；
+    //    - /btw 使用 `m-pro`（arcane）而非旧的 `m-main`；
+    //    - 全库 20 张 SQLite 表（含 events / records_meta / runs / sessions）快照 100% 零差异！
+    recordedModels.length = 0
+    const win1 = await connectManager(paths.socket, {
+      cwd: realWs,
+      session: sessionId,
+      switch: { choice: 'arcane' },
+    })
+    expect(win1).toBeDefined()
+    if (win1 === undefined) return
+    clients.push(win1)
+    const ev1: KernelEvent[] = []
+    win1.onEvent((e) => ev1.push(e))
+    await waitUntil(() => ev1.some((e) => e.kind === 'session.history' && e.data.done), 'win1 历史加载完成')
+
+    const beforeColdBtw = snapshotAllSqliteTables()
+    expect(Object.keys(beforeColdBtw).length).toBeGreaterThanOrEqual(20)
+
+    ev1.length = 0
+    win1.send({ type: 'paths.list', query: '' })
+    win1.send({
+      type: 'btw.ask',
+      session: sessionId,
+      forkId: 'fork-r2-cold',
+      requestId: 'req-r2-cold',
+      text: '冷唤醒全表零写入与 --model 校验',
+    })
+    await waitUntil(
+      () =>
+        ev1.some((e) => e.kind === 'paths.catalog') &&
+        ev1.some((e) => e.kind === 'btw.state' && e.data.requestId === 'req-r2-cold' && e.data.state === 'completed'),
+      '冷唤醒 /btw 与 paths.catalog 完成',
+    )
+    const pathsEv = ev1.find((e): e is Extract<KernelEvent, { kind: 'paths.catalog' }> => e.kind === 'paths.catalog')
+    expect(pathsEv?.data.rows.map((r) => r.display)).toContain('worktree-only.ts')
+
+    win1.send({ type: 'btw.close', session: sessionId, forkId: 'fork-r2-cold' })
+    await new Promise((r) => setTimeout(r, 30))
+    const afterColdBtw = snapshotAllSqliteTables()
+    expect(afterColdBtw).toEqual(beforeColdBtw)
+
+    // 2) 被动观察窗口 win2 连接浏览同一会话：不得劫持 writerConn；win1 紧接着发送主任务 input.submit 必须沿用 `m-pro` 并正常完成！
+    const win2 = await connectManager(paths.socket, { cwd: realWs, session: sessionId })
+    expect(win2).toBeDefined()
+    if (win2 === undefined) return
+    clients.push(win2)
+    const ev2: KernelEvent[] = []
+    win2.onEvent((e) => ev2.push(e))
+    await waitUntil(() => ev2.some((e) => e.kind === 'session.history' && e.data.done), 'win2 历史加载完成')
+
+    ev1.length = 0
+    win1.send({
+      type: 'input.submit',
+      ref: 'win1-main-submit',
+      text: '继续推进主线并使用 arcane 模型',
+      purpose: 'current',
+    })
+    await waitUntil(() => ev1.some((e) => e.kind === 'turn.end'), 'win1 主线提交正常完成')
+    expect(recordedModels).toEqual([
+      { model: 'm-pro', isBtw: true },
+      { model: 'm-pro', isBtw: false },
+    ])
+
+    // 此时 win1 持有活跃 Executor 写位，只读观察者 win2 尝试提交主任务输入时必须收到明确的 input.settled { ok: false, keepDraft: true }
+    ev2.length = 0
+    win2.send({
+      type: 'input.submit',
+      ref: 'win2-readonly-blocked',
+      text: '只读窗口误提交',
+      purpose: 'current',
+    })
+    await waitUntil(
+      () =>
+        ev2.some(
+          (e) =>
+            e.kind === 'input.settled' &&
+            e.data.ref === 'win2-readonly-blocked' &&
+            e.data.ok === false,
+        ),
+      '只读窗口收到 input.settled 拒执回执',
+    )
+
+    // 3) Cluster 远端节点 /btw：重入 btw.ask 拒止不覆盖在途 requestId，远端退役推送 forkTerminated 后切换 target 零幽灵失败帧
+    const clusterCleanups: CleanupStack = []
+    cleanups.push(() => runCleanups(clusterCleanups))
+    const magicEntry = createTempMagic(clusterCleanups, 'btw-r2c', 'entry')
+    const magicWorker = createTempMagic(clusterCleanups, 'btw-r2c', 'worker')
+    const wsEntry = join(magicEntry.home, 'ws-entry')
+    const wsWorker = join(magicWorker.home, 'ws-worker')
+    mkdirSync(wsEntry, { recursive: true })
+    mkdirSync(wsWorker, { recursive: true })
+    mkdirSync(magicEntry.base, { recursive: true })
+    mkdirSync(magicWorker.base, { recursive: true })
+    writeFileSync(
+      join(magicEntry.base, CONFIG_FILE_NAME),
+      JSON.stringify({ dataDir: magicEntry.base, workspaceRoots: [wsEntry], providers: {} }),
+      'utf8',
+    )
+    writeFileSync(
+      join(magicWorker.base, CONFIG_FILE_NAME),
+      JSON.stringify({ dataDir: magicWorker.base, workspaceRoots: [wsWorker], providers: {} }),
+      'utf8',
+    )
+
+    const portWorker = await reservePort()
+    const entryNode = await startNode(clusterCleanups, magicEntry, { nodeName: 'EntryNode', timings: FAST_TIMINGS })
+    const workerNode = await startNode(clusterCleanups, magicWorker, {
+      nodeName: 'WorkerNode',
+      listenPort: portWorker,
+      timings: FAST_TIMINGS,
+    })
+    const { nodeB } = await pairTwoNodes(
+      clusterCleanups,
+      entryNode,
+      workerNode,
+      `127.0.0.1:${portWorker}`,
+      'WorkerNode',
+    )
+
+    const rawClient = await connectRawClient(clusterCleanups, runPathsOf(magicEntry, '/tmp').socket)
+    rawClient.send({
+      t: 'hello',
+      role: 'client',
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      cwd: wsWorker,
+      workspace: wsWorker,
+      nodeId: nodeB,
+    })
+    await waitUntil(() => rawClient.received.some((m) => m.t === 'welcome'), 'cluster remote welcome')
+    rawClient.send({
+      t: 'cmd',
+      gen: null,
+      cmd: { type: 'input.submit', ref: 'cluster-init', text: '建立远端会话', purpose: 'current' },
+    })
+    await waitUntil(
+      () =>
+        rawClient.received.some(
+          (m) => m.t === 'ev' && m.event.kind === 'input.settled' && m.event.data.ref === 'cluster-init',
+        ),
+      'cluster remote session created',
+    )
+    const remoteTarget = [...rawClient.received]
+      .reverse()
+      .find((m): m is Extract<ManagerToClient, { t: 'target' }> => m.t === 'target' && m.session !== null)
+    const remoteSession = remoteTarget!.session!
+    const workerSpawn = workerNode.spawns.find((s) => s.session === remoteSession) ?? workerNode.spawns.at(-1)!
+
+    rawClient.send({
+      t: 'cmd',
+      gen: null,
+      cmd: {
+        type: 'btw.ask',
+        session: remoteSession,
+        forkId: 'fork-cluster-1',
+        requestId: 'req-cluster-1',
+        text: '远端第1问',
+      },
+    })
+    await waitUntil(
+      () => workerSpawn.received.some((m) => m.t === 'btw.ask' && m.requestId === 'req-cluster-1'),
+      'worker 收到 btw.ask',
+    )
+    workerSpawn.emit({
+      t: 'btw.state',
+      payload: { forkId: 'fork-cluster-1', requestId: 'req-cluster-1', state: 'streaming', delta: '半截回答' },
+    })
+    // 重入发送 req-cluster-2 被 Worker 拒止，不得覆盖 Entry 侧记录的在途 req-cluster-1
+    rawClient.send({
+      t: 'cmd',
+      gen: null,
+      cmd: {
+        type: 'btw.ask',
+        session: remoteSession,
+        forkId: 'fork-cluster-1',
+        requestId: 'req-cluster-2',
+        text: '重入误发',
+      },
+    })
+    await waitUntil(
+      () =>
+        rawClient.received.some(
+          (m) =>
+            m.t === 'ev' &&
+            m.event.kind === 'btw.state' &&
+            m.event.data.requestId === 'req-cluster-2' &&
+            m.event.data.state === 'failed',
+        ),
+      '重入请求被拒止',
+    )
+
+    // 远端 Worker Executor 退役：客户端收到针对在途 req-cluster-1 的 forkTerminated 终态；随后切换 target 到本地绝不再补发幽灵 btw.state
+    workerSpawn.exit('远端进程退出')
+    await waitUntil(
+      () =>
+        rawClient.received.some(
+          (m) =>
+            m.t === 'ev' &&
+            m.event.kind === 'btw.state' &&
+            m.event.data.requestId === 'req-cluster-1' &&
+            m.event.data.forkTerminated === true,
+        ),
+      '客户端收到远端退役 forkTerminated 通知',
+    )
+    const countBeforeSwitch = rawClient.received.length
+    rawClient.send({ t: 'target.switch', requestId: 'sw-local', workspace: wsEntry })
+    await waitUntil(
+      () => rawClient.received.some((m) => m.t === 'target.switched' && m.requestId === 'sw-local'),
+      '切换回本地节点',
+    )
+    const ghostBtwStates = rawClient.received
+      .slice(countBeforeSwitch)
+      .filter((m) => m.t === 'ev' && m.event.kind === 'btw.state')
+    expect(ghostBtwStates).toEqual([])
   })
 })

@@ -54,6 +54,7 @@ export type ModelDomainDeps = {
   readonly modelGateway?: ((stamper: EventStamper) => ModelGateway) | undefined
   readonly startup?: SessionId | undefined
   readonly savedAgent?: CollabMember | undefined
+  readonly readonlyWake?: true | undefined
 }
 
 export type ModelDomain = {
@@ -173,6 +174,18 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   const commitModel = (checked: ModelSwitchResult): ModelSwitchResult => {
     const models = modelsOf()
     const session = deps.chain()
+    if (deps.readonlyWake === true) {
+      if (models === undefined) return { ok: false, reason: NO_REGISTRY }
+      if (!checked.ok) return checked
+      try {
+        const candidate = modelSource.registry(checked.selection, session?.stamper ?? forwardStamper)
+        if (session === undefined) initialModels = candidate
+        else session.models = candidate
+        return checked
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : String(error) }
+      }
+    }
     let result: ModelSwitchResult
     if (session === undefined) {
       if (models === undefined) result = { ok: false, reason: NO_REGISTRY }

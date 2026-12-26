@@ -35,7 +35,7 @@ export function installPlacement(ctx: ManagerContext): void {
 
   function liveOf(session: string): Executor | undefined {
     for (const one of executors) {
-      if (one.run.ended === undefined && one.run.session === session) return one
+      if (!one.readonlyWake && one.run.ended === undefined && one.run.session === session) return one
     }
     return undefined
   }
@@ -76,8 +76,14 @@ export function installPlacement(ctx: ManagerContext): void {
     // 旧代遗留待办；旧代核销照常异步完成）。把「已退出未核销」也拦下会导致新代被误拒
     // （这条已受理的输入永远无人消费——对账器只扫活执行者集合）。
     if (input.session !== null) {
-      const duplicate = [...executors].find(one => one.run.session === input.session
-        && one.run.ended === undefined && !one.exited)
+      const wantReadonly = input.readonlyWake === true
+      const duplicate = [...executors].find(
+        one =>
+          Boolean(one.readonlyWake) === wantReadonly &&
+          one.run.session === input.session &&
+          one.run.ended === undefined &&
+          !one.exited,
+      )
       if (duplicate !== undefined) {
         diagnosticLog.write('warn', 'spawn.duplicate', { ...identity, session: input.session, run: String(duplicate.gen) })
         return undefined
@@ -107,6 +113,7 @@ export function installPlacement(ctx: ManagerContext): void {
         ...(input.explicitWorkspace === undefined ? {} : { explicitWorkspace: input.explicitWorkspace }),
         ...(input.switch === undefined ? {} : { switch: input.switch }),
         ...(input.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: input.activeWorktreeRoot }),
+        ...(input.readonlyWake === true ? { readonlyWake: true as const } : {}),
       })
     } catch (error) {
       options.log?.(`装配 Agent 不成：${String(error)}`)
@@ -133,6 +140,12 @@ export function installPlacement(ctx: ManagerContext): void {
       spawned,
       exited: false,
       link,
+      ...(input.readonlyWake === true
+        ? {
+            readonlyWake: true as const,
+            readonlySwitchKey: JSON.stringify(input.switch ?? null),
+          }
+        : {}),
       diagnostic: (level, event, data) => diagnosticLog.write(level, event, { ...identity, run: String(gen), ...(data ?? {}) }),
     }
 
@@ -162,8 +175,10 @@ export function installPlacement(ctx: ManagerContext): void {
 
     diagnosticLog.write('info', 'executor.started', { ...identity, run: String(gen), ...(input.session === null ? {} : { session: input.session }) })
     options.log?.(`起了执行者 第 ${gen} 代 会话=${input.session ?? '（还没开张）'}`)
-    try { ctx.saveRuns(true) } catch (error) { failed(error); return undefined }
-    ctx.pushRuns()
+    if (!executor.readonlyWake) {
+      try { ctx.saveRuns(true) } catch (error) { failed(error); return undefined }
+      ctx.pushRuns()
+    }
     return executor
   }
 

@@ -321,4 +321,53 @@ describe('Engine 旁路快问路由、流式节流与冷唤醒排队', () => {
       beforeFirstToken: true,
     })
   })
+
+  test('第 2 轮盲测回归：forkTerminated 终态自动回收控制器注册并释放 hasActiveForks 保活锁，淘汰与退役显式标记 forkTerminated', () => {
+    const delivered = new Map<number, KernelEvent[]>()
+    const btw = createBtwController({
+      now: () => 5000,
+      sendToClient: (connId, event) => {
+        const list = delivered.get(connId) ?? []
+        list.push(event)
+        delivered.set(connId, list)
+      },
+      closeOnExecutor: () => {},
+    })
+
+    const { executor: exec1 } = fakeExecutor(1, 's-term')
+    expect(
+      btw.bindFork({ forkId: 'f-ttl', connId: 10, session: 's-term', executor: exec1, requestId: 'r-ttl-1' }),
+    ).toEqual({ ok: true })
+    btw.deliverState(exec1, { forkId: 'f-ttl', requestId: 'r-ttl-1', state: 'completed' })
+    expect(btw.hasActiveForks(exec1)).toBe(true)
+
+    // Executor 侧 idleTtlMs 到期推送 forkTerminated: true -> Manager 转发给客户端并立即清理 forksById 以释放保活锁
+    btw.deliverState(exec1, {
+      forkId: 'f-ttl',
+      requestId: '',
+      state: 'failed',
+      forkTerminated: true,
+      reason: '旁路快问长时间无操作，视窗上下文已自动回收',
+    })
+    expect(btw.hasActiveForks(exec1)).toBe(false)
+    expect(delivered.get(10)?.at(-1)?.data).toMatchObject({
+      forkId: 'f-ttl',
+      requestId: '',
+      state: 'failed',
+      forkTerminated: true,
+    })
+
+    // executorRetired 与 dropSession 推送的终止通知必须携带 forkTerminated: true
+    expect(
+      btw.bindFork({ forkId: 'f-retire', connId: 11, session: 's-term', executor: exec1, requestId: 'r-ret-1' }),
+    ).toEqual({ ok: true })
+    btw.executorRetired(exec1, '进程退出')
+    expect(delivered.get(11)?.at(-1)?.data).toMatchObject({
+      forkId: 'f-retire',
+      requestId: 'r-ret-1',
+      state: 'failed',
+      forkTerminated: true,
+      beforeFirstToken: true,
+    })
+  })
 })

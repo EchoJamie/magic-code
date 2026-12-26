@@ -258,6 +258,7 @@ export function createBtwController(input: {
               forkId: idleVictim.forkId,
               requestId: '',
               state: 'failed',
+              forkTerminated: true,
               reason: '同一会话打开了新的旁路视窗，当前空闲视窗已被回收（请重新打开 /btw）',
             }),
           )
@@ -315,6 +316,12 @@ export function createBtwController(input: {
           route.hasStreamedToken = false
         }
       }
+      if (payload.forkTerminated === true || (payload.requestId === '' && payload.state === 'failed')) {
+        forksById.delete(payload.forkId)
+        if (forkIdByConn.get(route.connId) === payload.forkId) {
+          forkIdByConn.delete(route.connId)
+        }
+      }
       input.sendToClient(route.connId, makeEvent(route.session, payload))
     },
 
@@ -340,6 +347,7 @@ export function createBtwController(input: {
               forkId: fid,
               requestId: wake.requestId,
               state: 'failed',
+              forkTerminated: true,
               beforeFirstToken: true,
               reason,
             }),
@@ -359,6 +367,7 @@ export function createBtwController(input: {
             forkId,
             requestId: route.activeRequestId ?? '',
             state: 'failed',
+            forkTerminated: true,
             ...(route.activeRequestId === undefined ? {} : { beforeFirstToken: !route.hasStreamedToken }),
             reason,
           }),
@@ -379,6 +388,7 @@ export function createBtwController(input: {
             forkId,
             requestId: route.activeRequestId ?? '',
             state: 'failed',
+            forkTerminated: true,
             ...(route.activeRequestId === undefined ? {} : { beforeFirstToken: !route.hasStreamedToken }),
             reason: `会话执行进程已停止（${reason}）`,
           }),

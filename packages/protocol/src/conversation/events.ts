@@ -1074,6 +1074,8 @@ export type EventDataOf = {
     /** failed / cancelled 时的可读说明；beforeFirstToken 为 true 时前端自动将问题与 refs 退回追问输入框。 */
     readonly reason?: string
     readonly beforeFirstToken?: boolean
+    /** 为 true 时表明服务端内存旁路分叉已销毁（空闲超时、退场、归档、断连），前端锁定视窗禁止复用旧 forkId 追问。 */
+    readonly forkTerminated?: boolean
   }
   // 兜底——内核自身异常（非模型 / 工具域）
   error: { readonly message: string }

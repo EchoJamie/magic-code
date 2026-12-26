@@ -151,6 +151,7 @@ export function createEventRouter(deps: EventRouterDeps) {
     }
     if (event.kind === 'session.changed') {
       deps.commit(reduce(deps.getView(), event))
+      deps.btw?.onSessionChanged(deps.getView(), event.data)
       deps.sessionActions.handleSessionChanged(event)
       return
     }

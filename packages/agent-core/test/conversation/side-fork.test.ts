@@ -771,4 +771,128 @@ describe('side-fork 内存态多轮只读旁路引擎', () => {
     evictForks.closeAll()
     await Promise.all([pB, pC])
   })
+
+  test('第 2 轮盲测回归：代理对截断零孤立半代理、idleTtlMs 到期推送 forkTerminated、以及材料/协作异步间隙取消与关窗不漏发请求', async () => {
+    const capturedBodies: Record<string, any>[] = []
+    const gateway = createModelGateway({
+      providerId: 'anth',
+      model: 'claude-sonnet-4-6',
+      config: { baseURL: 'https://api.anthropic.com/v1', protocol: 'messages', auth: 'api-key', apiKey: 'k' },
+      stamper: makeTestStamper(),
+      fetch: async (_url, init) => {
+        capturedBodies.push(JSON.parse(String(init?.body)))
+        return sse(vendorFrames('messages', '代理对安全'))
+      },
+    })
+    const stage = makeStage({ definitions: TOOLS })
+    stage.records.appendEntry({ kind: 'user', content: { text: '主会话上下文' }, at: 1 })
+
+    // 1) streamingTextTail 尾部截断恰好劈在 Emoji 代理对中间且带末尾空白（trim 后短于 1500 字符）：不得残留任何孤立代理码元
+    const splitEmojiTail = `${'a'.repeat(1504)}😀    `
+    let ttlClock = 10_000
+    const ttlManager = createSideForkManager({
+      session: DEFAULT_TEST_SESSION,
+      runtime: makeLoopRuntime(stage, { gateway }),
+      gateway: () => gateway,
+      records: stage.records,
+      tools: () => TOOLS,
+      idleTtlMs: 12,
+      now: () => (ttlClock += 1),
+    })
+
+    const ttlStates: EventDataOf['btw.state'][] = []
+    await ttlManager.ask({
+      forkId: 'fork-surrogate-ttl',
+      requestId: 'req-surrogate-1',
+      text: '主任务输出了什么？',
+      liveSnapshot: {
+        turnOpen: true,
+        runningTools: [{ name: 'exec', tail: 'bun test' }],
+        streamingTextTail: splitEmojiTail,
+      },
+      onState: (s) => ttlStates.push(s),
+    })
+    expect(ttlStates.at(-1)?.state).toBe('completed')
+    const serializedRequest = JSON.stringify(capturedBodies[0])
+    expect(/[\ud800-\udfff]/gu.test(serializedRequest)).toBe(false)
+
+    // 2) idleTtlMs 到期自动回收空闲分叉时，必须向绑定回调推送 forkTerminated: true 通知
+    await new Promise((r) => setTimeout(r, 35))
+    expect(ttlManager.activeCount()).toBe(0)
+    expect(ttlStates.at(-1)).toMatchObject({
+      forkId: 'fork-surrogate-ttl',
+      requestId: '',
+      state: 'failed',
+      forkTerminated: true,
+    })
+
+    // 3) loadEphemeralRefs 异步悬停间隙触发 cancel / close：绝不进入 gateway.stream，且 cancel 准确收束为 state: 'cancelled'
+    let streamCalls = 0
+    const spyGateway: ModelGateway = {
+      stream() {
+        streamCalls += 1
+        throw new Error('已取消或已关闭的分叉绝不应调用 gateway.stream')
+      },
+    }
+    let enteredLoad = Promise.withResolvers<void>()
+    let releaseLoad = Promise.withResolvers<void>()
+    const asyncGapManager = createSideForkManager({
+      session: DEFAULT_TEST_SESSION,
+      runtime: makeLoopRuntime(stage, { gateway: spyGateway }),
+      gateway: () => spyGateway,
+      records: stage.records,
+      tools: () => TOOLS,
+      materials: {
+        candidates: async () => ({ rows: [] }),
+        load: async () => {
+          enteredLoad.resolve()
+          await releaseLoad.promise
+          return {
+            ok: true as const,
+            materials: [{ kind: 'file' as const, path: '/ws/a.ts', label: 'a.ts', text: 'export const x = 1;' }],
+          }
+        },
+      },
+      now: () => 20_000,
+    })
+
+    const gapCancelStates: EventDataOf['btw.state'][] = []
+    const askCancelPromise = asyncGapManager.ask({
+      forkId: 'fork-gap-cancel',
+      requestId: 'req-gap-cancel',
+      text: '异步间隙取消 @a.ts',
+      refs: [{ kind: 'file', at: 7, marker: '@a.ts', source: '/ws/a.ts' }],
+      onState: (s) => gapCancelStates.push(s),
+    })
+    await enteredLoad.promise
+    asyncGapManager.cancel('fork-gap-cancel', 'req-gap-cancel')
+    releaseLoad.resolve()
+    await askCancelPromise
+    expect(streamCalls).toBe(0)
+    expect(gapCancelStates.at(-1)).toMatchObject({
+      forkId: 'fork-gap-cancel',
+      requestId: 'req-gap-cancel',
+      state: 'cancelled',
+      beforeFirstToken: true,
+    })
+    expect(asyncGapManager.activeCount()).toBe(0)
+
+    enteredLoad = Promise.withResolvers<void>()
+    releaseLoad = Promise.withResolvers<void>()
+    const gapCloseStates: EventDataOf['btw.state'][] = []
+    const askClosePromise = asyncGapManager.ask({
+      forkId: 'fork-gap-close',
+      requestId: 'req-gap-close',
+      text: '异步间隙关窗 @a.ts',
+      refs: [{ kind: 'file', at: 7, marker: '@a.ts', source: '/ws/a.ts' }],
+      onState: (s) => gapCloseStates.push(s),
+    })
+    await enteredLoad.promise
+    asyncGapManager.close('fork-gap-close')
+    releaseLoad.resolve()
+    await askClosePromise
+    expect(streamCalls).toBe(0)
+    expect(gapCloseStates.at(-1)?.state).toBe('cancelled')
+    expect(asyncGapManager.activeCount()).toBe(0)
+  })
 })

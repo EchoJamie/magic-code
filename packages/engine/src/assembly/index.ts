@@ -108,6 +108,8 @@ export type AssembleOptions = {
   readonly worktreeArbitrator?: WorktreeArbitrator | undefined
   readonly scheduleMutate?: ((request: ScheduleExecutorRequest) => Promise<ScheduleExecutorReply>) | undefined
   readonly activeWorktreeRoot?: string | undefined
+  /** 冷会话只读旁路唤醒模式：严格禁止任何 SQLite 持久事件/序列号/模型配置落盘。 */
+  readonly readonlyWake?: true | undefined
   readonly onHookDiagnostic?: ((diagnostic: HookDiagnostic) => void) | undefined
   readonly registerSessionHooks?:
     | ((hooks: AgentHookRegistry, context: { readonly session: SessionId }) => void)
@@ -375,6 +377,7 @@ export function assemble(options: AssembleOptions): Assembly {
     modelGateway: options.modelGateway,
     startup,
     savedAgent,
+    ...(options.readonlyWake === true ? { readonlyWake: true as const } : {}),
   })
   const modelInfo = modelDomain.info
 
@@ -530,7 +533,9 @@ export function assemble(options: AssembleOptions): Assembly {
     chain = opened
     lastGitKey = undefined
     if (pendingWake) { pendingWake = false; opened.service.wake() }
-    sink.emit(opened.stamper.stamp('background.state', opened.backgroundView()))
+    if (options.readonlyWake !== true) {
+      sink.emit(opened.stamper.stamp('background.state', opened.backgroundView()))
+    }
     return opened
   }
 
@@ -995,6 +1000,7 @@ export function assemble(options: AssembleOptions): Assembly {
           fallbackNotice = rec.reconcile.fallbackReason
         }
       }
+      if (options.readonlyWake === true) return
       if (startup !== undefined) await actions.recover(actionPorts())
       emitGitState(fallbackNotice !== undefined)
       if (fallbackNotice !== undefined && chain !== undefined) {

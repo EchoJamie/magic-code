@@ -15,7 +15,6 @@ import {
 import { resolveSkill } from '../boards/capabilities/materials.ts'
 import {
   createBtwSessionState,
-  failInFlightBtwOnDisconnect,
   reduceBtwEvent,
   stepBtwKey,
   syncBtwPathCandidates,
@@ -405,6 +404,7 @@ export function createBtwController(deps: BtwControllerDeps) {
     if (current === null) return
     const next = reduceBtwEvent(current, event)
     if (next === current) return
+    if (next.terminated === true) backendClosed = true
     current = next
     deps.notify(event.data.state === 'streaming')
   }
@@ -437,7 +437,25 @@ export function createBtwController(deps: BtwControllerDeps) {
 
   const onDisconnected = (reason = 'Engine 连接已断开'): void => {
     if (current === null) return
-    const next = failInFlightBtwOnDisconnect(current, reason)
+    backendClosed = true
+    const next = terminateBtwSession(
+      current,
+      `${reason}，旁路快问上下文已释放（按 Esc 返回主屏后可重开）`,
+    )
+    if (next !== current) {
+      current = next
+      deps.notify()
+    }
+  }
+
+  const onSessionChanged = (view: ShellView, data: EventDataOf['session.changed']): void => {
+    if (current === null) return
+    if (!view.archived && !(data.archived && data.session === current.session)) return
+    backendClosed = true
+    const next = terminateBtwSession(
+      current,
+      '当前会话已归档，旁路快问已停止（按 Esc 返回）',
+    )
     if (next !== current) {
       current = next
       deps.notify()
@@ -446,6 +464,18 @@ export function createBtwController(deps: BtwControllerDeps) {
 
   const onSessionSwitched = (view: ShellView): void => {
     if (current === null) return
+    if (view.archived) {
+      backendClosed = true
+      const next = terminateBtwSession(
+        current,
+        '当前会话已归档，旁路快问已停止（按 Esc 返回）',
+      )
+      if (next !== current) {
+        current = next
+        deps.notify()
+      }
+      return
+    }
     const stillActive =
       current.session === view.sessionId ||
       view.collaboration?.members.some((one) => one.member.sessionId === current?.session) === true
@@ -474,6 +504,7 @@ export function createBtwController(deps: BtwControllerDeps) {
     onSessionReferences,
     onSkillsCatalog,
     onDisconnected,
+    onSessionChanged,
     onSessionSwitched,
   }
 }

@@ -640,7 +640,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     memberRun: session => lateHooks.rows().find(r => r.session === session),
     hasLiveRun: session => {
       for (const one of executors) {
-        if (one.run.ended === undefined && one.run.session === session) return true
+        if (!one.readonlyWake && one.run.ended === undefined && one.run.session === session) return true
       }
       return false
     },
@@ -703,6 +703,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       lateHooks.native.changed()
       for (const conn of clients.values()) void lateHooks.publishCollaboration(conn)
       for (const executor of executors) {
+        if (executor.readonlyWake) continue
         const session = executor.run.session
         if (session !== null && !sessions.isArchived(session) && store.serviceFor(session).inputs.list().some(one => one.state === 'pending' && one.purpose === 'next')) {
           send(executor, { t: 'collaboration.wake' })
@@ -1531,7 +1532,13 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       if (idleOnly) {
         const list = await store.listSessions()
         const groups = captureCollaborationNative(store.collaboration, list.map(session => session.id))
-        const working = [...executors].some(one => one.run.session !== null || one.run.busy || one.run.turnActive)
+        const working = [...executors].some(
+          one =>
+            (!one.readonlyWake && one.run.session !== null) ||
+            one.run.busy ||
+            one.run.turnActive ||
+            ctx.btw?.hasActiveForks(one) === true,
+        )
         if (working || [...lastRuns.values()].some(run => run.owned.length > 0 || run.ended === undefined) || mergeCollaborationNative([], groups).some(work => work.affected)) {
           throw new Error('仍有未结束的工作任务或资源，不能切换数据目录')
         }
@@ -1658,7 +1665,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   const reconcileTimer = setInterval(() => {
     if (ctx.stopped || ctx.storeClosed) return
     for (const executor of executors) {
-      if (executor.run.ended !== undefined || !executor.run.ready) continue
+      if (executor.readonlyWake || executor.run.ended !== undefined || !executor.run.ready) continue
       const session = executor.run.session
       if (session === null || sessions.isArchived(session)) continue
       const records = store.serviceFor(session)

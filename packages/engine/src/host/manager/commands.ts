@@ -208,7 +208,44 @@ export function installCommands(ctx: ManagerContext): void {
     return { ok: true, context }
   }
 
-  const btwWokenExecutors = new WeakSet<Executor>()
+  function findReadonlyBtwExecutor(
+    session: string,
+    switchReq: import('@magic/protocol').ModelSwitchRequest | undefined,
+  ): Executor | undefined {
+    const desiredKey = JSON.stringify(switchReq ?? null)
+    for (const one of ctx.executors) {
+      if (
+        one.readonlyWake === true &&
+        one.run.session === session &&
+        one.run.ended === undefined &&
+        !one.run.stopping &&
+        !one.exited
+      ) {
+        if ((one.readonlySwitchKey ?? 'null') === desiredKey) return one
+        if (ctx.btw?.hasActiveForks(one) !== true) {
+          one.run.stopping = true
+          send(one, { t: 'bye', why: '只读旁路模型选择变更，旧空闲实例让位' })
+        }
+      }
+    }
+    return undefined
+  }
+
+  function retireIdleReadonlyBtwExecutors(session: string): void {
+    for (const one of ctx.executors) {
+      if (
+        one.readonlyWake === true &&
+        one.run.session === session &&
+        one.run.ended === undefined &&
+        !one.run.stopping &&
+        !one.exited &&
+        ctx.btw?.hasActiveForks(one) !== true
+      ) {
+        one.run.stopping = true
+        send(one, { t: 'bye', why: '主会话已启动，空闲只读旁路实例让位' })
+      }
+    }
+  }
 
   function accept(socket: Socket<unknown>): void {
     /**
@@ -634,10 +671,23 @@ export function installCommands(ctx: ManagerContext): void {
     if (conn.readonlyObserver === true && !READONLY_COMMANDS.has(command.type)
       && !(command.type === 'input.manage' && command.action === 'list')) {
       const occupant = clients.get(conn.target?.writerConn ?? -1)
-      conn.link.send({
-        t: 'line',
-        text: `这条会话已在别处运行（占用方：${occupant?.source ?? '另一窗口'}）——此处为只读浏览，这条操作没有发出；要接管请先停掉那一处的运行`,
-      })
+      const reason = `这条会话已在别处运行（占用方：${occupant?.source ?? '另一窗口'}）——此处为只读浏览，这条操作没有发出；要接管请先停掉那一处的运行`
+      conn.link.send({ t: 'line', text: reason })
+      if (command.type === 'input.submit' || command.type === 'collaboration.input') {
+        const ref = command.type === 'input.submit' ? command.ref : command.input.ref
+        conn.link.send({
+          t: 'ev',
+          gen: conn.target?.gen ?? null,
+          event: {
+            id: 0,
+            turn: null,
+            at: now(),
+            session: conn.selectedSession ?? '',
+            kind: 'input.settled',
+            data: { ok: false, ...(ref === undefined ? {} : { ref }), reason, keepDraft: true },
+          },
+        })
+      }
       return
     }
     const session = conn.selectedSession
@@ -837,7 +887,20 @@ export function installCommands(ctx: ManagerContext): void {
         return
       }
 
-      let executor = ctx.liveOf(command.session)
+      const existingRoute = ctx.btw?.getForConn(conn.id, command.forkId)
+      const routeExecutor =
+        existingRoute !== undefined &&
+        existingRoute.session === command.session &&
+        !existingRoute.executor.exited &&
+        !existingRoute.executor.run.stopping &&
+        existingRoute.executor.run.ended === undefined
+          ? existingRoute.executor
+          : undefined
+
+      let executor =
+        routeExecutor ??
+        ctx.liveOf(command.session) ??
+        findReadonlyBtwExecutor(command.session, conn.switch)
       const previous = lastRuns.get(command.session)
       if (
         executor?.run.stopping ||
@@ -852,6 +915,7 @@ export function installCommands(ctx: ManagerContext): void {
       if (executor === undefined) {
         const capturedSelectionRev = connections.selectionRevision(conn)
         const capturedTargetSwitchRev = connections.targetSwitchRevision(conn)
+        const capturedSwitch = conn.switch
         const wakeToken = ctx.btw?.beginPendingWake({
           forkId: command.forkId,
           connId: conn.id,
@@ -887,29 +951,29 @@ export function installCommands(ctx: ManagerContext): void {
                 existsSync(member.worktreePath)
               ? member.worktreePath
               : undefined
-        const existingBeforeBtwSpawn = ctx.liveOf(command.session)
         executor =
-          existingBeforeBtwSpawn ??
+          ctx.liveOf(command.session) ??
+          findReadonlyBtwExecutor(command.session, capturedSwitch) ??
           ctx.spawn({
             session: command.session,
-            explicit: true,
+            explicit: false,
+            readonlyWake: true,
             cwd: workspace[0] ?? conn.cwd,
             ...(workspace.length === 0 && conn.explicitWorkspace !== undefined
               ? { explicitWorkspace: conn.explicitWorkspace }
               : {}),
+            ...(capturedSwitch === undefined ? {} : { switch: capturedSwitch }),
             ...(activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot }),
             environment:
               conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
                 ? conn.localEnvironment
                 : conn.environment,
           }) ??
-          ctx.liveOf(command.session)
+          ctx.liveOf(command.session) ??
+          findReadonlyBtwExecutor(command.session, capturedSwitch)
         if (executor === undefined) {
           failBtw('无法启动执行进程以处理旁路快问')
           return
-        }
-        if (existingBeforeBtwSpawn === undefined && executor.writerConn === undefined) {
-          btwWokenExecutors.add(executor)
         }
       }
 
@@ -1358,7 +1422,7 @@ export function installCommands(ctx: ManagerContext): void {
       // 观察类命令在上面 `history.read` / `session.list` 那两处已经返回，到不了这儿。
       const session = conn.selectedSession
       const existing = ctx.liveOf(session)
-      if (existing !== undefined && (btwWokenExecutors.has(existing) || existing.writerConn !== undefined)) {
+      if (existing !== undefined && existing.writerConn !== undefined) {
         if (existing.run.stopping) {
           conn.link.send({
             t: 'line',
@@ -1368,11 +1432,27 @@ export function installCommands(ctx: ManagerContext): void {
           })
           return
         }
-        if (existing.writerConn !== undefined && existing.writerConn !== conn.id) {
+        if (existing.writerConn !== conn.id) {
           connections.bind(conn, existing)
+          if (command.type === 'input.submit' || command.type === 'collaboration.input') {
+            const occupant = clients.get(existing.writerConn)
+            const reason = `这条会话已在别处运行（占用方：${occupant?.source ?? `窗口 #${existing.writerConn}`}）——此处为只读浏览，发不出操作；要接管请先停掉那一处的运行`
+            const ref = command.type === 'input.submit' ? command.ref : command.input.ref
+            conn.link.send({
+              t: 'ev',
+              gen: existing.gen,
+              event: {
+                id: 0,
+                turn: null,
+                at: now(),
+                session,
+                kind: 'input.settled',
+                data: { ok: false, ...(ref === undefined ? {} : { ref }), reason, keepDraft: true },
+              },
+            })
+          }
           return
         }
-        btwWokenExecutors.delete(existing)
         connections.bind(conn, existing)
         const accepted = command.type === 'input.submit' ? inputCommands.acceptInput(conn, command) : { command, session }
         if (accepted === undefined) return
@@ -1380,6 +1460,7 @@ export function installCommands(ctx: ManagerContext): void {
         ctx.deliver(existing, { type: 'session.list' })
         return
       }
+      retireIdleReadonlyBtwExecutors(session)
       const held = lastRuns.get(session)
       if (held !== undefined && held.ended === undefined) {
         conn.link.send({

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import type { PreparedClipboardImage } from '@magic/protocol'
-import { renderBtwFrame } from '../src/boards/conversation/btw.ts'
+import { renderBtwFrame, type BtwKey } from '../src/boards/conversation/btw.ts'
 import { createBtwKeyParser, parseBtwKeys, runBtwScreen } from '../src/btw-screen.ts'
 import { createShell, type QuestionFeed, type Shell } from '../src/shell.ts'
 import type { QuestionFeedEvent } from '../src/shell-types.ts'
@@ -746,6 +746,135 @@ describe('/btw 旁路只读快问（动态入口显隐 · 前置拦截 · 多轮
         }
       }
     }
+
+    shell.dispose()
+  })
+
+  test('第 2 轮盲测回归：Kitty CapsLock/NumLock/事件类型与非法码点防御、断连/远端重连/forkTerminated 防静默失忆锁、以及归档实时锁定', async () => {
+    // 1. ECMA-48 + Kitty 解键器：CapsLock(65)/NumLock(129) 修饰位、:1/:2/:3 事件类型、双 Esc 零吞键、\x1b+中文、非法 CSI-u 码点零 RangeError
+    const keys: BtwKey[] = []
+    const timerBox: { fn: (() => void) | null } = { fn: null }
+    const parser = createBtwKeyParser((k) => keys.push(k), {
+      escapeTimeoutMs: 20,
+      scheduleFlush: (fn) => {
+        timerBox.fn = fn
+        return () => {
+          if (timerBox.fn === fn) timerBox.fn = null
+        }
+      },
+    })
+
+    parser.push('\u001b[1;65A\u001b[1;129B\u001b[1;1:1A\u001b[1;1:2B\u001b[1;1:3A\u001b[3;1:1~\u001b[3;1:3~')
+    parser.push('\u001b[49:9999999;2u\u001b[9999999u\u001b[55296u\u001b[0;1;20320:22909u')
+    parser.push('\u001b你好')
+    parser.push('\u001b\u001b')
+    timerBox.fn?.()
+    parser.push('q')
+
+    expect(keys).toEqual([
+      { kind: 'up' },
+      { kind: 'down' },
+      { kind: 'up' },
+      { kind: 'down' },
+      { kind: 'delete' },
+      { kind: 'text', text: '1' },
+      { kind: 'text', text: '你好' },
+      { kind: 'escape' },
+      { kind: 'text', text: '你' },
+      { kind: 'text', text: '好' },
+      { kind: 'escape' },
+      { kind: 'escape' },
+      { kind: 'text', text: 'q' },
+    ])
+
+    // 2. 断连重连与 forkTerminated 终止锁：防止静默复用已被销毁的内存 forkId（保证单分支基线冻结与多轮连续性）
+    const spy = createSpyTransport()
+    const shell = createShell(spy.transport, {
+      magicBase: '/tmp/magic-btw-r2',
+      reopen: async () => {},
+    })
+    activateSession(spy)
+
+    typeText(shell, '/btw 第一轮记住暗号 ALPHA')
+    shell.key({ kind: 'enter' })
+    const ask1 = spy.commands.find((c) => c.type === 'btw.ask')
+    expect(ask1?.type).toBe('btw.ask')
+    if (ask1?.type !== 'btw.ask') return
+    spy.emit(event('btw.state', { forkId: ask1.forkId, requestId: ask1.requestId, state: 'streaming', delta: '已记住 ALPHA' }))
+    spy.emit(event('btw.state', { forkId: ask1.forkId, requestId: ask1.requestId, state: 'completed' }))
+
+    // Executor 推送 forkTerminated: true（如 idleTtlMs 或进程退役）-> 立即锁定 terminated 且禁止再发第 2 轮
+    spy.emit(
+      event('btw.state', {
+        forkId: ask1.forkId,
+        requestId: '',
+        state: 'failed',
+        forkTerminated: true,
+        reason: '旁路快问长时间无操作，视窗上下文已自动回收',
+      }),
+    )
+    expect(shell.getBtw()?.terminated).toBe(true)
+    expect(shell.getBtw()?.mode).toBe('browse')
+    const countAfterTerm = spy.commands.length
+    shell.btwKey({ kind: 'text', text: 'i' }, { columns: 80, screenRows: 24 })
+    expect(shell.getBtw()?.mode).toBe('browse')
+    expect(spy.commands.slice(countAfterTerm)).toEqual([])
+    expect(shell.btwKey({ kind: 'escape' }, { columns: 80, screenRows: 24 })).toBe('close')
+
+    // 重新打开 /btw，完成第 1 轮后模拟本地 Engine 断连并自动重连：仍必须保持 terminated 锁定，防止向新进程偷发旧 forkId
+    typeText(shell, '/btw 重连前第1问')
+    shell.key({ kind: 'enter' })
+    const askReconnect = [...spy.commands].reverse().find((c) => c.type === 'btw.ask')
+    if (askReconnect?.type !== 'btw.ask') return
+    spy.emit(
+      event('btw.state', {
+        forkId: askReconnect.forkId,
+        requestId: askReconnect.requestId,
+        state: 'streaming',
+        delta: '重连前回答',
+      }),
+    )
+    spy.emit(
+      event('btw.state', {
+        forkId: askReconnect.forkId,
+        requestId: askReconnect.requestId,
+        state: 'completed',
+      }),
+    )
+    shell.disconnected('Engine 重启')
+    expect(shell.getBtw()?.terminated).toBe(true)
+    // 即使连接随后自动/手动恢复在线，已失忆的旧旁路视窗也绝不解锁复用旧 forkId
+    shell.key({ kind: 'ctrl+r' })
+    await Promise.resolve()
+    await Promise.resolve()
+    activateSession(spy)
+    expect(shell.getBtw()?.terminated).toBe(true)
+    shell.btwKey({ kind: 'text', text: 'i' }, { columns: 80, screenRows: 24 })
+    expect(shell.getBtw()?.mode).toBe('browse')
+    expect(shell.btwKey({ kind: 'escape' }, { columns: 80, screenRows: 24 })).toBe('close')
+
+    // 3. /btw 打开期间收到 session.changed { archived: true } -> 立即终止旁路视窗且顶栏胶囊显示归档提示
+    typeText(shell, '/btw')
+    shell.key({ kind: 'enter' })
+    expect(shell.getBtw()?.terminated).toBe(false)
+    spy.emit(
+      event('session.changed', {
+        session: TEST_SESSION,
+        archived: true,
+        canArchive: false,
+        terminalOpen: false,
+      }),
+    )
+    expect(shell.getBtw()?.terminated).toBe(true)
+    const archivedFrame = renderBtwFrame({
+      state: shell.getBtw()!,
+      mainView: shell.getView(),
+      isConnected: true,
+      columns: 90,
+      screenRows: 16,
+      theme: resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' }),
+    })
+    expect(plain(archivedFrame.ansi)).toContain('! 当前会话已归档（按 Esc 返回）')
 
     shell.dispose()
   })

@@ -25,6 +25,7 @@ export type ExecutorProcessArgs = {
   readonly session: string | null
   readonly switch?: ModelSwitchRequest | undefined
   readonly activeWorktreeRoot?: string | undefined
+  readonly readonlyWake?: true | undefined
 }
 
 function parseArgs(argv: readonly string[]): ExecutorProcessArgs {
@@ -38,6 +39,7 @@ function parseArgs(argv: readonly string[]): ExecutorProcessArgs {
   const explicitWsAt = argv.indexOf('--explicit-workspace')
   const switchAt = argv.indexOf('--switch')
   const wtAt = argv.indexOf('--active-worktree')
+  const readonlyWake = argv.includes('--readonly-wake')
   return {
     executionId: value('--execution-id'),
     socket: value('--socket'),
@@ -48,6 +50,7 @@ function parseArgs(argv: readonly string[]): ExecutorProcessArgs {
     session,
     ...(switchAt < 0 ? {} : { switch: JSON.parse(argv[switchAt + 1]!) as ModelSwitchRequest }),
     ...(wtAt < 0 ? {} : { activeWorktreeRoot: argv[wtAt + 1]! }),
+    ...(readonlyWake ? { readonlyWake: true as const } : {}),
   }
 }
 
@@ -126,6 +129,7 @@ async function runExecutorProcessInner(argv: readonly string[], coding?: CodingO
       magic,
       ...(args.switch === undefined ? {} : { switch: args.switch }),
       ...(args.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: args.activeWorktreeRoot }),
+      ...(args.readonlyWake === true ? { readonlyWake: true as const } : {}),
       ...(coding === undefined ? {} : { coding }),
     })
     if (outcome.kind !== 'ok') console.error(`[executor-child] 收场异常：${'reason' in outcome ? outcome.reason : ''}`);

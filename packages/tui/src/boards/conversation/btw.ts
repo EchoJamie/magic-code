@@ -275,6 +275,12 @@ export function mainTaskPillOf(mainView: ShellView, isConnected: boolean): MainT
       tone: 'warn',
     }
   }
+  if (mainView.archived) {
+    return {
+      text: `${SYMBOLS.warn} 当前会话已归档（按 Esc 返回）`,
+      tone: 'warn',
+    }
+  }
   if (mainView.status.state === 'retrying') {
     return {
       text: '↻ 主任务：退避重试中…',
@@ -309,7 +315,15 @@ export function reduceBtwEvent(
     )
   }
   const turnIndex = state.turns.findIndex((one) => one.requestId === data.requestId)
-  if (turnIndex === -1) return state
+  if (turnIndex === -1) {
+    if (data.forkTerminated === true) {
+      return terminateBtwSession(
+        state,
+        data.reason ?? '当前旁路视窗已结束（按 Esc 返回主界面）',
+      )
+    }
+    return state
+  }
 
   const target = state.turns[turnIndex]!
   const nextModel = data.model ?? state.model
@@ -375,6 +389,14 @@ export function reduceBtwEvent(
   }
 
   const turns = state.turns.map((one, idx) => (idx === turnIndex ? updated : one))
+  if (data.forkTerminated === true) {
+    return {
+      ...nextState,
+      turns,
+      terminated: true,
+      note: data.reason ?? nextState.note ?? '当前旁路视窗已结束（按 Esc 返回主界面）',
+    }
+  }
   return { ...nextState, turns }
 }
 

@@ -115,6 +115,7 @@ type SideFork = {
   turnCount: number
   active?: ActiveTurn | undefined
   idleTimer?: ReturnType<typeof setTimeout> | undefined
+  onEvicted?: ((payload: EventDataOf['btw.state']) => void) | undefined
 }
 
 function formatWorkspaceImageRefusal(
@@ -212,7 +213,24 @@ function fitEphemeralBase(
   }
 }
 
-function clipTail(text: string, maxChars: number): string {
+function sanitizeSurrogateEdges(raw: string): string {
+  let start = 0
+  let end = raw.length
+  while (start < end) {
+    const code = raw.charCodeAt(start)
+    if (code >= 0xdc00 && code <= 0xdfff) start += 1
+    else break
+  }
+  while (end > start) {
+    const code = raw.charCodeAt(end - 1)
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1
+    else break
+  }
+  return start === 0 && end === raw.length ? raw : raw.slice(start, end)
+}
+
+function clipTail(rawText: string, maxChars: number): string {
+  const text = sanitizeSurrogateEdges(rawText)
   if (text.length <= maxChars) return text
   const start = text.length - maxChars
   const first = text.charCodeAt(start)
@@ -311,7 +329,22 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
     clearIdleTimer(fork)
     if (idleTtlMs <= 0 || !Number.isFinite(idleTtlMs)) return
     const timer = setTimeout(() => {
-      close(fork.forkId)
+      if (forks.get(fork.forkId) !== fork) return
+      clearIdleTimer(fork)
+      forks.delete(fork.forkId)
+      const reason = '旁路视窗空闲超时已自动释放，请按 Esc 返回后重新打开 /btw'
+      if (fork.active !== undefined) {
+        fork.active.evictedReason = reason
+        fork.active.controller.abort()
+      } else {
+        fork.onEvicted?.({
+          forkId: fork.forkId,
+          requestId: '',
+          state: 'failed',
+          forkTerminated: true,
+          reason,
+        })
+      }
     }, idleTtlMs)
     timer.unref?.()
     fork.idleTimer = timer
@@ -618,6 +651,14 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
     if (fork.active !== undefined) {
       fork.active.evictedReason = reason
       fork.active.controller.abort()
+    } else {
+      fork.onEvicted?.({
+        forkId,
+        requestId: '',
+        state: 'failed',
+        forkTerminated: true,
+        reason,
+      })
     }
   }
 
@@ -712,10 +753,45 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
         return
       }
       fork.active = activeTurn
+      fork.onEvicted = request.onState
       fork.lastActiveAt = deps.now()
       clearIdleTimer(fork)
 
+      const settlePreStreamAbort = (): boolean => {
+        if (!controller.signal.aborted && forks.get(forkId) === fork) return false
+        if (fork !== undefined && forks.get(forkId) === fork) {
+          dropEmptyUncommittedFork(fork)
+        }
+        if (activeTurn.evictedReason !== undefined) {
+          request.onState({
+            forkId,
+            requestId,
+            state: 'failed',
+            forkTerminated: true,
+            beforeFirstToken: true,
+            reason: activeTurn.evictedReason,
+          })
+        } else if (activeTurn.cancelledByUser || !timedOut) {
+          request.onState({
+            forkId,
+            requestId,
+            state: 'cancelled',
+            beforeFirstToken: true,
+          })
+        } else {
+          request.onState({
+            forkId,
+            requestId,
+            state: 'failed',
+            beforeFirstToken: true,
+            reason: `旁路快问超时（超过 ${Math.ceil(turnTimeoutMs / 1000)} 秒未完成）`,
+          })
+        }
+        return true
+      }
+
       const loadedRefs = await loadEphemeralRefs(refs, controller.signal)
+      if (settlePreStreamAbort()) return
       if (!loadedRefs.ok) {
         dropEmptyUncommittedFork(fork)
         request.onState({
@@ -735,6 +811,7 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
         isFirstTurn && deps.collaboration !== undefined
           ? (await collaborationPrompt('', deps.collaboration)).trim()
           : undefined
+      if (settlePreStreamAbort()) return
       const liveSection = isFirstTurn ? formatLiveContextSection(request.liveSnapshot, planBlock, collabBlock) : ''
 
       let activeTools: readonly ToolSpec[] | undefined = fork.tools.length > 0 ? fork.tools : undefined
@@ -853,6 +930,7 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
             forkId,
             requestId,
             state: 'failed',
+            forkTerminated: true,
             beforeFirstToken: !hasMeaningfulText,
             reason: activeTurn.evictedReason,
             ...identity,
@@ -948,6 +1026,7 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
           forkId,
           requestId,
           state: 'failed',
+          forkTerminated: true,
           beforeFirstToken: true,
           reason: activeTurn.evictedReason,
         })
