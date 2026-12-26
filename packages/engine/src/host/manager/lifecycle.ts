@@ -344,6 +344,7 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'compact.started': control.compactStarted(executor, message.requestId); return
       case 'compact.result': control.compactResult(executor, message.requestId, message.state); return
       case 'memory.tidy.result': control.tidyResult(executor, message.requestId, message.state); return
+      case 'btw.state': ctx.btw?.deliverState(executor, message.payload); return
       case 'collaboration.request': {
         const session = executor.run.session
         if (session === null) { send(executor, { t: 'collaboration.reply', requestId: message.requestId, reply: { ok: false, reason: '执行身份尚未绑定' } }); return }
@@ -694,6 +695,7 @@ export function installLifecycle(ctx: ManagerContext): void {
       })
     }
     control.retire(executor, reason)
+    ctx.btw?.executorRetired(executor, reason)
 
     const at = now()
     const kind = executor.run.stopping

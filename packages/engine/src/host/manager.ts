@@ -32,6 +32,7 @@ import { ensureRunDir, normalizeDataDir, tightenSocket } from '../state/paths.ts
 import { DiagnosticLog } from './diagnostic-log.ts'
 import { createClientConnections } from './connections.ts'
 import { createExecutorControl, sendToExecutor as send, type Executor } from './executor-control.ts'
+import { createBtwController } from './btw.ts'
 import { createCompactController } from './compact.ts'
 import { createManagedCollaboration } from './work-coordination.ts'
 import { captureCollaborationNative, mergeCollaborationNative } from './work-coordination-native.ts'
@@ -536,6 +537,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     tier: 'builtin',
     order: -50,
     run({ input: { session } }) {
+      btw.dropSession(session, '会话已归档，旁路视窗已关闭')
       for (const executor of executors) {
         if (executor.run.session !== null && sessions.workRoot(executor.run.session) === session) {
           state.stopContent.delete(executor.run)
@@ -558,6 +560,19 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     executor.run.stopping = true
     send(executor, { t: 'bye', why: '成员启动超时' })
     void lateHooks.runStops.escalateStop(executor)
+  })
+
+  const btw = createBtwController({
+    now,
+    sendToClient: (connId, event) => {
+      const target = clients.get(connId)
+      if (target !== undefined && !target.link.closed) {
+        target.link.send({ t: 'ev', gen: null, event })
+      }
+    },
+    closeOnExecutor: (executor, session, forkId) => {
+      control.btwClose(executor, { t: 'btw.close', session, forkId })
+    },
   })
 
   const collaboration = createManagedCollaboration({
@@ -775,6 +790,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     closingEnvironments: state.closingEnvironments,
     sessions,
     compactions,
+    btw,
 
     collaborationInputs: state.collaborationInputs,
     questionRequests: state.questionRequests,

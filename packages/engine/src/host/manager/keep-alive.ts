@@ -58,6 +58,18 @@ export function installKeepAlive(ctx: ManagerContext): void {
   })
 
   hooks.register('isExecutorActive', {
+    id: 'keepalive.btw',
+    tier: 'builtin',
+    order: -150,
+    run({ input: { executor } }) {
+      // 用户正打开旁路快问视窗期间保留执行进程与内存分支，关窗或断连后再进入常规保活计时。
+      return ctx.btw?.hasActiveForks(executor) === true
+        ? { action: 'stop', status: 'handled', reason: 'btw-active' }
+        : { action: 'continue' }
+    },
+  })
+
+  hooks.register('isExecutorActive', {
     id: 'keepalive.pending-inputs',
     tier: 'builtin',
     order: -100,

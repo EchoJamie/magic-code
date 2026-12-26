@@ -174,6 +174,9 @@ export function installPlacement(ctx: ManagerContext): void {
       conn.link.send({ t: 'line', text: '该会话已不可达，未切换当前工作。' })
       return
     }
+    if (conn.selectedSession !== null && conn.selectedSession !== session) {
+      ctx.btw?.dropConn(conn.id)
+    }
     const live = liveOf(session)
     if (live !== undefined) {
       connections.bind(conn, live)

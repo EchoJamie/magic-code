@@ -1,0 +1,285 @@
+import type { EventDataOf, KernelEvent, SessionId } from '@magic/protocol'
+import type { Executor } from './executor-control.ts'
+
+/** 流式微批合并窗（毫秒）：高频 token 在此时间窗内合并为一帧，避免击穿控制面。 */
+export const BTW_STREAM_FLUSH_MS = 24
+/** 达到该字符数时不等定时器立即冲刷（约 16~24 KiB UTF-8）。 */
+export const BTW_EAGER_FLUSH_CHARS = 8_192
+/** 单帧 `btw.state.delta` 最大 UTF-16 码元上限（严格保证 UTF-8 字节 <= 32 KiB）。 */
+export const BTW_MAX_CHUNK_CHARS = 8_192
+
+/** 按 UTF-16 码元上限切分长文本，确保绝不从代理对（Emoji / 扩展汉字）中间劈开。 */
+export function splitBtwDelta(text: string, maxChars = BTW_MAX_CHUNK_CHARS): readonly string[] {
+  if (text === '') return []
+  if (text.length <= maxChars) return [text]
+  const limit = Math.max(2, maxChars)
+  const chunks: string[] = []
+  let cursor = 0
+  while (cursor < text.length) {
+    let end = Math.min(cursor + limit, text.length)
+    if (end < text.length) {
+      const code = text.charCodeAt(end - 1)
+      if (code >= 0xd800 && code <= 0xdbff && end - cursor > 1) {
+        end -= 1
+      }
+    }
+    chunks.push(text.slice(cursor, end))
+    cursor = end
+  }
+  return chunks
+}
+
+/**
+ * 执行者侧流式微批发送器：`24ms` 节流 + `<= 32 KiB` 码点安全切分，
+ * 并在任何非 `streaming` 状态帧（如 `completed` / `cancelled` / `failed`）之前强制保序冲刷缓冲。
+ */
+export function createBtwStreamSender(input: {
+  readonly forkId: string
+  readonly requestId: string
+  readonly emit: (payload: EventDataOf['btw.state']) => void
+  readonly flushMs?: number | undefined
+}): {
+  readonly onState: (payload: EventDataOf['btw.state']) => void
+  readonly flush: () => void
+} {
+  const flushMs = input.flushMs ?? BTW_STREAM_FLUSH_MS
+  let pendingDelta = ''
+  let latestModel: string | undefined
+  let latestProvider: string | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  function clearTimer(): void {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+  }
+
+  function flush(): void {
+    clearTimer()
+    if (pendingDelta === '') return
+    const buffered = pendingDelta
+    pendingDelta = ''
+    const identity = {
+      ...(latestModel === undefined ? {} : { model: latestModel }),
+      ...(latestProvider === undefined ? {} : { provider: latestProvider }),
+    }
+    for (const chunk of splitBtwDelta(buffered)) {
+      input.emit({
+        forkId: input.forkId,
+        requestId: input.requestId,
+        state: 'streaming',
+        delta: chunk,
+        ...identity,
+      })
+    }
+  }
+
+  return {
+    onState(payload) {
+      if (payload.model !== undefined) latestModel = payload.model
+      if (payload.provider !== undefined) latestProvider = payload.provider
+      if (payload.state === 'streaming') {
+        if (payload.delta === undefined || payload.delta === '') return
+        pendingDelta += payload.delta
+        if (pendingDelta.length >= BTW_EAGER_FLUSH_CHARS || flushMs <= 0) {
+          flush()
+        } else if (timer === undefined) {
+          timer = setTimeout(flush, flushMs)
+          timer.unref?.()
+        }
+        return
+      }
+      flush()
+      input.emit(payload)
+    },
+    flush,
+  }
+}
+
+export type ActiveBtwRoute = {
+  readonly forkId: string
+  readonly connId: number
+  readonly session: SessionId
+  executor: Executor
+  activeRequestId: string | undefined
+  hasStreamedToken: boolean
+}
+
+export type BtwController = ReturnType<typeof createBtwController>
+
+/**
+ * Manager 侧连接级 `/btw` 路由控制器：
+ * - 单连接最多持有 1 个活跃 `forkId`（开新视窗自动关闭旧视窗）；
+ * - `btw.state` 严格定向投递给发起该 `forkId` 的客户端连接，绝不跨终端串屏；
+ * - 断连、切目标、会话归档或执行者退场时幂等清理并通知在途客户端。
+ */
+export function createBtwController(input: {
+  readonly now: () => number
+  readonly sendToClient: (connId: number, event: Extract<KernelEvent, { kind: 'btw.state' }>) => void
+  readonly closeOnExecutor: (executor: Executor, session: SessionId, forkId: string) => void
+}) {
+  const forksById = new Map<string, ActiveBtwRoute>()
+  const forkIdByConn = new Map<number, string>()
+
+  function makeEvent(session: SessionId, data: EventDataOf['btw.state']): Extract<KernelEvent, { kind: 'btw.state' }> {
+    return {
+      id: 0,
+      turn: null,
+      at: input.now(),
+      session,
+      kind: 'btw.state',
+      data,
+    }
+  }
+
+  function closeFork(forkId: string, connId?: number): boolean {
+    const existing = forksById.get(forkId)
+    if (existing === undefined) return false
+    if (connId !== undefined && existing.connId !== connId) return false
+    forksById.delete(forkId)
+    if (forkIdByConn.get(existing.connId) === forkId) {
+      forkIdByConn.delete(existing.connId)
+    }
+    input.closeOnExecutor(existing.executor, existing.session, forkId)
+    return true
+  }
+
+  return {
+    bindFork(params: {
+      readonly forkId: string
+      readonly connId: number
+      readonly session: SessionId
+      readonly executor: Executor
+      readonly requestId: string
+    }): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+      const occupied = forksById.get(params.forkId)
+      if (occupied !== undefined && occupied.connId !== params.connId) {
+        return { ok: false, reason: '旁路视窗标识冲突，请重新打开 /btw' }
+      }
+
+      const prevForkId = forkIdByConn.get(params.connId)
+      if (prevForkId !== undefined && prevForkId !== params.forkId) {
+        closeFork(prevForkId)
+      }
+
+      if (occupied !== undefined) {
+        if (occupied.session !== params.session || occupied.executor !== params.executor) {
+          input.closeOnExecutor(occupied.executor, occupied.session, occupied.forkId)
+        }
+        const next: ActiveBtwRoute = {
+          forkId: params.forkId,
+          connId: params.connId,
+          session: params.session,
+          executor: params.executor,
+          activeRequestId: params.requestId,
+          hasStreamedToken: false,
+        }
+        forksById.set(params.forkId, next)
+        forkIdByConn.set(params.connId, params.forkId)
+        return { ok: true }
+      }
+
+      forksById.set(params.forkId, {
+        forkId: params.forkId,
+        connId: params.connId,
+        session: params.session,
+        executor: params.executor,
+        activeRequestId: params.requestId,
+        hasStreamedToken: false,
+      })
+      forkIdByConn.set(params.connId, params.forkId)
+      return { ok: true }
+    },
+
+    getForConn(connId: number, forkId: string): ActiveBtwRoute | undefined {
+      const route = forksById.get(forkId)
+      return route !== undefined && route.connId === connId ? route : undefined
+    },
+
+    deliverState(executor: Executor, payload: EventDataOf['btw.state']): void {
+      const route = forksById.get(payload.forkId)
+      if (route === undefined || route.executor !== executor) return
+      if (payload.state === 'streaming' && payload.delta !== undefined && payload.delta !== '') {
+        if (route.activeRequestId === payload.requestId) {
+          route.hasStreamedToken = true
+        }
+      } else if (
+        payload.state === 'completed' ||
+        payload.state === 'cancelled' ||
+        payload.state === 'failed'
+      ) {
+        if (route.activeRequestId === payload.requestId) {
+          route.activeRequestId = undefined
+          route.hasStreamedToken = false
+        }
+      }
+      input.sendToClient(route.connId, makeEvent(route.session, payload))
+    },
+
+    closeFork,
+
+    dropConn(connId: number): void {
+      const forkId = forkIdByConn.get(connId)
+      if (forkId !== undefined) {
+        closeFork(forkId)
+      }
+    },
+
+    dropSession(session: SessionId, reason: string): void {
+      for (const [forkId, route] of [...forksById.entries()]) {
+        if (route.session !== session) continue
+        forksById.delete(forkId)
+        if (forkIdByConn.get(route.connId) === forkId) {
+          forkIdByConn.delete(route.connId)
+        }
+        input.closeOnExecutor(route.executor, route.session, forkId)
+        if (route.activeRequestId !== undefined) {
+          input.sendToClient(
+            route.connId,
+            makeEvent(route.session, {
+              forkId,
+              requestId: route.activeRequestId,
+              state: 'failed',
+              beforeFirstToken: !route.hasStreamedToken,
+              reason,
+            }),
+          )
+        }
+      }
+    },
+
+    executorRetired(executor: Executor, reason: string): void {
+      for (const [forkId, route] of [...forksById.entries()]) {
+        if (route.executor !== executor) continue
+        forksById.delete(forkId)
+        if (forkIdByConn.get(route.connId) === forkId) {
+          forkIdByConn.delete(route.connId)
+        }
+        input.sendToClient(
+          route.connId,
+          makeEvent(route.session, {
+            forkId,
+            requestId: route.activeRequestId ?? '',
+            state: 'failed',
+            ...(route.activeRequestId === undefined ? {} : { beforeFirstToken: !route.hasStreamedToken }),
+            reason: `会话执行进程已停止（${reason}）`,
+          }),
+        )
+      }
+    },
+
+    hasActiveForks(executor: Executor): boolean {
+      for (const route of forksById.values()) {
+        if (route.executor === executor) return true
+      }
+      return false
+    },
+
+    closeAll(): void {
+      for (const forkId of [...forksById.keys()]) {
+        closeFork(forkId)
+      }
+    },
+  }
+}

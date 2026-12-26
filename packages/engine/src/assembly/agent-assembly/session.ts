@@ -38,6 +38,7 @@ import {
   defineWebFetchTool,
   defineWebSearchTool,
   type AgentHookRegistry,
+  type BtwAskRequest,
   type ContextPolicy,
   type ConversationSession,
   type EngineCodingExtension,
@@ -92,6 +93,9 @@ export type AgentSession = {
   readonly backgroundView: () => BackgroundView
   readonly stopBackground: (id: string) => Promise<BackgroundStop>
   readonly setActiveRoot: (root: string | null) => void
+  readonly askBtw: (request: BtwAskRequest) => Promise<void>
+  readonly cancelBtw: ConversationSession['cancelBtw']
+  readonly closeBtw: ConversationSession['closeBtw']
   readonly close: () => Promise<void> | void
 }
 
@@ -809,6 +813,15 @@ export function createAgentSession(input: {
     return closeState.flight
   }
 
+  const renderDynamicTailBlocks = (): string | undefined => {
+    const blocks: string[] = []
+    for (const render of codingPlugin.tailBlocks) {
+      const rendered = render()
+      if (rendered !== undefined && rendered.trim() !== '') blocks.push(rendered.trim())
+    }
+    return blocks.length === 0 ? undefined : blocks.join('\n\n')
+  }
+
   const opened: AgentSession = {
     models: sessionModels,
     session,
@@ -822,6 +835,51 @@ export function createAgentSession(input: {
     backgroundView: () => latestBackgroundView,
     stopBackground,
     setActiveRoot: (root) => codingPlugin.setActiveRoot?.(root),
+    askBtw: (request) => {
+      if (sessionClosed || closeState.dispatched) {
+        request.onState({
+          forkId: request.forkId,
+          requestId: request.requestId,
+          state: 'failed',
+          beforeFirstToken: true,
+          reason: '会话已关闭',
+        })
+        return Promise.resolve()
+      }
+      const noModel = noModelRefusal({
+        connections: model.connections(),
+        hasModel: opened.models === undefined || opened.models.current() !== undefined,
+      })
+      if (noModel !== undefined) {
+        request.onState({
+          forkId: request.forkId,
+          requestId: request.requestId,
+          state: 'failed',
+          beforeFirstToken: true,
+          reason: noModel,
+        })
+        return Promise.resolve()
+      }
+      const tailState = renderDynamicTailBlocks()
+      const mergedDynamic = [request.liveSnapshot?.dynamicState, tailState]
+        .filter((part): part is string => part !== undefined && part.trim() !== '')
+        .join('\n\n')
+      return service.askBtw({
+        ...request,
+        liveSnapshot: {
+          turnOpen: request.liveSnapshot?.turnOpen ?? false,
+          ...(request.liveSnapshot?.streamingTextTail === undefined
+            ? {}
+            : { streamingTextTail: request.liveSnapshot.streamingTextTail }),
+          ...(request.liveSnapshot?.runningTools === undefined
+            ? {}
+            : { runningTools: request.liveSnapshot.runningTools }),
+          ...(mergedDynamic === '' ? {} : { dynamicState: mergedDynamic }),
+        },
+      })
+    },
+    cancelBtw: service.cancelBtw,
+    closeBtw: service.closeBtw,
     close: runSessionClose,
   }
   return opened

@@ -72,6 +72,17 @@ export function installStopping(ctx: ManagerContext): {
   }
 
   hooks.register('onEngineStopping', {
+    id: 'engine.btw-close',
+    tier: 'builtin',
+    order: -250,
+    run: ({ input }) =>
+      runBuiltinStoppingTask('engine.btw-close', input, () => {
+        ctx.btw?.closeAll()
+        return undefined
+      }),
+  })
+
+  hooks.register('onEngineStopping', {
     id: 'engine.compactions-close',
     tier: 'builtin',
     order: -200,

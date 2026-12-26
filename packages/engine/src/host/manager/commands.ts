@@ -25,6 +25,7 @@ import { cacheAccessFor } from '../../state/cache-access.ts'
 import { saveDiagnostics } from '../../state/diagnostics.ts'
 import { createFileModelInfoCache } from '../../state/model-cache.ts'
 import { createModelsDevResource } from '../../state/models-dev-resource.ts'
+import { existsSync } from 'node:fs'
 import { basename } from 'node:path'
 import {
   bindSessionReferences,
@@ -114,6 +115,7 @@ export function installCommands(ctx: ManagerContext): void {
   }
 
   function detachForSwitch(conn: ClientConn): void {
+    ctx.btw?.dropConn(conn.id)
     const prevTarget = conn.target
     if (prevTarget !== undefined && isUnusedPrewarm(prevTarget)) {
       stopPrewarmed(prevTarget, '切换目标，预热件让位')
@@ -767,6 +769,151 @@ export function installCommands(ctx: ManagerContext): void {
       ctx.native.changed()
       return
     }
+    if (command.type === 'btw.ask' || command.type === 'btw.cancel' || command.type === 'btw.close') {
+      if (command.type === 'btw.close') {
+        ctx.btw?.closeFork(command.forkId, conn.id)
+        return
+      }
+      if (command.type === 'btw.cancel') {
+        const route = ctx.btw?.getForConn(conn.id, command.forkId)
+        if (route !== undefined) {
+          const targetReqId = command.requestId ?? route.activeRequestId ?? ''
+          const removedPreReady = control.btwCancel(route.executor, {
+            t: 'btw.cancel',
+            session: route.session,
+            forkId: command.forkId,
+            ...(command.requestId === undefined ? {} : { requestId: command.requestId }),
+          })
+          if (removedPreReady) {
+            ctx.btw?.deliverState(route.executor, {
+              forkId: command.forkId,
+              requestId: targetReqId,
+              state: 'cancelled',
+              beforeFirstToken: true,
+            })
+          }
+        }
+        return
+      }
+
+      const failBtw = (reason: string) => {
+        if (!conn.link.closed) {
+          conn.link.send({
+            t: 'ev',
+            gen: null,
+            event: {
+              id: 0,
+              turn: null,
+              at: now(),
+              session: command.session,
+              kind: 'btw.state',
+              data: {
+                forkId: command.forkId,
+                requestId: command.requestId,
+                state: 'failed',
+                beforeFirstToken: true,
+                reason,
+              },
+            },
+          })
+        }
+      }
+
+      if (ctx.stopped) {
+        failBtw('Engine 正在停止')
+        return
+      }
+      if (!store.hasSession(command.session)) {
+        failBtw('当前会话尚未建立或已不可达')
+        return
+      }
+      if (store.isSessionArchived(command.session)) {
+        failBtw('当前会话已归档，请先恢复会话后再使用 /btw')
+        return
+      }
+
+      let executor = ctx.liveOf(command.session)
+      const previous = lastRuns.get(command.session)
+      if (
+        executor?.run.stopping ||
+        (executor === undefined &&
+          previous !== undefined &&
+          (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined))
+      ) {
+        failBtw('该会话上一次执行正在收尾中，请稍后重试')
+        return
+      }
+
+      if (executor === undefined) {
+        const workspace = await memoryWorkspace(store, command.session, [])
+        if (conn.link.closed || ctx.stopped) return
+        if (store.isSessionArchived(command.session)) {
+          failBtw('当前会话已归档，请先恢复会话后再使用 /btw')
+          return
+        }
+        const rootSession = workRoot(command.session)
+        const member = store.collaboration.getMemberBySession(command.session)
+        const wtSession = member?.workspaceMode === 'worktree' ? command.session : rootSession
+        const wtId = store.worktrees.getSessionActiveWorktree(wtSession)
+        const activeWt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
+        const activeWorktreeRoot =
+          activeWt !== undefined && activeWt.state === 'active' && existsSync(activeWt.path)
+            ? activeWt.path
+            : member?.workspaceMode === 'worktree' &&
+                member.worktreePath !== undefined &&
+                existsSync(member.worktreePath)
+              ? member.worktreePath
+              : undefined
+        executor =
+          ctx.liveOf(command.session) ??
+          ctx.spawn({
+            session: command.session,
+            explicit: true,
+            cwd: workspace[0] ?? conn.cwd,
+            ...(workspace.length === 0 && conn.explicitWorkspace !== undefined
+              ? { explicitWorkspace: conn.explicitWorkspace }
+              : {}),
+            ...(activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot }),
+            environment:
+              conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
+                ? conn.localEnvironment
+                : conn.environment,
+          }) ??
+          ctx.liveOf(command.session)
+        if (executor === undefined) {
+          failBtw('无法启动执行进程以处理旁路快问')
+          return
+        }
+        for (const watcher of clients.values()) {
+          if (watcher.selectedSession === command.session && watcher.target !== executor) {
+            connections.bind(watcher, executor)
+          }
+        }
+      }
+
+      if (ctx.btw !== undefined) {
+        const bound = ctx.btw.bindFork({
+          forkId: command.forkId,
+          connId: conn.id,
+          session: command.session,
+          executor,
+          requestId: command.requestId,
+        })
+        if (!bound.ok) {
+          failBtw(bound.reason)
+          return
+        }
+      }
+      control.btwAsk(executor, {
+        t: 'btw.ask',
+        session: command.session,
+        forkId: command.forkId,
+        requestId: command.requestId,
+        text: command.text,
+        ...(command.refs === undefined ? {} : { refs: command.refs }),
+      })
+      return
+    }
     if (command.type === 'compact.request' || command.type === 'compact.query' || command.type === 'compact.cancel') {
       const request = command
       const state = request.type === 'compact.query' ? await compactions.query(request.session, request.requestId)
@@ -1177,6 +1324,7 @@ export function installCommands(ctx: ManagerContext): void {
       }
 
       // 新对话只是清空连接目标；首条明确输入才启动执行者并创建持久会话。
+      ctx.btw?.dropConn(conn.id)
       connections.selectSession(conn, null)
       void read.catalog(conn)
       void read.pushGitState(conn, null)
@@ -1432,6 +1580,7 @@ export function installCommands(ctx: ManagerContext): void {
 
   /** 一个窗口走了：收掉再没人看着的 secret-auth 请求。 */
   function dropConnection(id: number): void {
+    ctx.btw?.dropConn(id)
     ctx.gateway?.unregisterLocalConn(id)
     connections.dropClient(id)
     for (const [key, owner] of collaborationInputs) {

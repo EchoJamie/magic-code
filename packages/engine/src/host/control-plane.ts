@@ -138,6 +138,10 @@ function reduceOnce(message: Wire): Wire | undefined {
         if (typeof data?.message !== 'string') return undefined
         return { ...record, event: { ...event, data: { ...data, message: clipText(data.message, CONTROL_PREVIEW_TEXT_BYTES) } } } as unknown as Wire
       }
+      case 'btw.state': {
+        if (typeof data?.reason !== 'string') return undefined
+        return { ...record, event: { ...event, data: { ...data, reason: clipText(data.reason, CONTROL_PREVIEW_TEXT_BYTES) } } } as unknown as Wire
+      }
       case 'input.local': {
         if (typeof data?.text !== 'string') return undefined
         return { ...record, event: { ...event, data: { ...data, text: clipText(data.text, CONTROL_PREVIEW_TEXT_BYTES) } } } as unknown as Wire

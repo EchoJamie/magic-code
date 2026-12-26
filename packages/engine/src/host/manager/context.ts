@@ -36,6 +36,7 @@ import type { EngineHookRegistry } from './hooks.ts'
 type Connections = ReturnType<typeof import('../connections.ts').createClientConnections>
 type Sessions = ReturnType<typeof import('../session-management.ts').createSessionManagement>
 type Compactions = ReturnType<typeof import('../compact.ts').createCompactController>
+type Btw = import('../btw.ts').BtwController
 type Control = ReturnType<typeof import('../executor-control.ts').createExecutorControl>
 type Collaboration = ReturnType<typeof import('../work-coordination.ts').createManagedCollaboration>
 type Native = {
@@ -209,6 +210,7 @@ export type ManagerContext = {
   closingEnvironments: Set<Promise<void>>
   sessions: Sessions
   compactions: Compactions
+  btw?: Btw
 
   // —— 协作与执行者控制 ——
   collaborationInputs: Map<string, { conn: ClientConn; session: string; target: string; ref?: string }>

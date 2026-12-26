@@ -32,6 +32,7 @@ import {
   reapOwned,
   selectModel,
   type AgentHookRegistry,
+  type BtwAskRequest,
   type ContextPolicy,
   type EventStamper,
   type FetchLike,
@@ -125,6 +126,9 @@ export type Assembly = {
   compact(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal, started: () => void): Promise<CompactState>
   tidyMemory(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>
   setGoal(session: string, request: { action: 'set'; text: string } | { action: 'pause' | 'resume' | 'stop' }): void
+  askBtw(session: string, request: BtwAskRequest): Promise<void>
+  cancelBtw(session: string, forkId: string, requestId?: string): void
+  closeBtw(session: string, forkId: string): void
   refreshSettings(): Promise<void>
   reconnectMcp(server: string): Promise<string>
   hasPendingInput(): boolean
@@ -864,6 +868,26 @@ export function assemble(options: AssembleOptions): Assembly {
       const target = chains.get(session)
       if (target === undefined) return
       target.service.setGoal(request)
+    },
+    askBtw: (session, request) => {
+      const target = chains.get(session)
+      if (target === undefined) {
+        request.onState({
+          forkId: request.forkId,
+          requestId: request.requestId,
+          state: 'failed',
+          beforeFirstToken: true,
+          reason: '目标会话尚未在当前执行进程中装配',
+        })
+        return Promise.resolve()
+      }
+      return target.askBtw(request)
+    },
+    cancelBtw: (session, forkId, requestId) => {
+      chains.get(session)?.cancelBtw(forkId, requestId)
+    },
+    closeBtw: (session, forkId) => {
+      chains.get(session)?.closeBtw(forkId)
     },
     hasPendingInput: () => [...chains.values()].some(one => one.service.busy()),
     hasPendingLedgerInput: () => [...chains.values()].some(one => one.records.inputs.list().some(row => row.state === 'pending')),

@@ -87,6 +87,8 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
   const settingsReplies = new Map<string, { executor: Executor; resolve: (note: string) => void; reject: (error: Error) => void }>()
   /** ready 前到达的设置/诊断请求按执行者对象隔离排队，ready 时刻原序补发并起表超时，退出/收代就地拒绝。 */
   const pendingSettings = new WeakMap<Executor, { request: string; message: ManagerToExecutor; arm: () => void }[]>()
+  /** ready 前唤醒冷活跃会话时排队的旁路快问，ready 时刻按序补发，若就绪前取消/关窗则直接从队列剔除。 */
+  const pendingBtws = new WeakMap<Executor, Extract<ManagerToExecutor, { t: 'btw.ask' }>[]>()
 
   /** 执行者退出/收代：ready 前排队的请求**就地落定**，队列条目清掉——不再悬挂、不再累积。 */
   function dropQueuedPreReady(executor: Executor, note: string): void {
@@ -119,6 +121,7 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
     }
     pendingConfigures.delete(executor.gen)
     pendingCommands.delete(executor)
+    pendingBtws.delete(executor)
   }
   function settingsToExecutor(executor: Executor, server?: string, inspect = false, diagnostics?: Diagnostics): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -272,6 +275,49 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
       tidies.delete(requestId); operation.resolve(state)
     },
     waitUntilReady,
+    btwAsk(executor: Executor, frame: Extract<ManagerToExecutor, { t: 'btw.ask' }>): void {
+      if (executor.run.ended !== undefined) return
+      if (!executor.run.ready) {
+        let queue = pendingBtws.get(executor)
+        if (queue === undefined) {
+          queue = []
+          pendingBtws.set(executor, queue)
+        }
+        queue.push(frame)
+        return
+      }
+      sendToExecutor(executor, frame)
+    },
+    btwCancel(executor: Executor, frame: Extract<ManagerToExecutor, { t: 'btw.cancel' }>): boolean {
+      const queue = pendingBtws.get(executor)
+      if (queue !== undefined) {
+        const at = queue.findIndex(
+          (item) =>
+            item.forkId === frame.forkId &&
+            (frame.requestId === undefined || item.requestId === frame.requestId),
+        )
+        if (at >= 0) {
+          queue.splice(at, 1)
+          if (queue.length === 0) pendingBtws.delete(executor)
+          return true
+        }
+      }
+      if (executor.run.ready) {
+        sendToExecutor(executor, frame)
+      }
+      return false
+    },
+    btwClose(executor: Executor, frame: Extract<ManagerToExecutor, { t: 'btw.close' }>): void {
+      const queue = pendingBtws.get(executor)
+      if (queue !== undefined) {
+        const kept = queue.filter((item) => item.forkId !== frame.forkId)
+        if (kept.length === 0) pendingBtws.delete(executor)
+        else pendingBtws.set(executor, kept)
+      }
+      if (executor.run.ready) {
+        sendToExecutor(executor, frame)
+      }
+    },
     settings: settingsToExecutor,
     servers: (executor: Executor) => executorSettings.get(executor),
     observe: (executor: Executor, servers: readonly McpCatalogRow[]) => executorSettings.set(executor, servers),
@@ -353,6 +399,11 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
       if (queuedCommands !== undefined) {
         pendingCommands.delete(executor)
         for (const frame of queuedCommands) sendToExecutor(executor, frame)
+      }
+      const queuedBtws = pendingBtws.get(executor)
+      if (queuedBtws !== undefined) {
+        pendingBtws.delete(executor)
+        for (const frame of queuedBtws) sendToExecutor(executor, frame)
       }
     },
     synced(executor: Executor, message: Extract<ExecutorToManager, { t: 'settings.synced' }>): void {
