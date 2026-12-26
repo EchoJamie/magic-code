@@ -65,6 +65,14 @@ export type ClusterGateway = {
   close(): void
 }
 
+type RemoteBtwFork = {
+  readonly forkId: string
+  readonly session: string
+  activeRequestId?: string
+  hasStreamedToken: boolean
+  hasCommittedTurn: boolean
+}
+
 type RemoteConnState = {
   readonly conn: ClientConn
   targetNodeId: ClusterNodeId
@@ -88,12 +96,7 @@ type RemoteConnState = {
   epoch: number
   openQuestionIds: Set<string>
   pendingSessionOpen?: string
-  openBtwFork?: {
-    forkId: string
-    session: string
-    activeRequestId?: string
-    hasStreamedToken: boolean
-  }
+  openBtwForks: Map<string, RemoteBtwFork>
   onFirstWelcome?: (welcome: Extract<ManagerToClient, { t: 'welcome' }>) => void
   onFirstClose?: (why: string) => void
 }
@@ -311,18 +314,20 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
   }
 
   const settleOpenRemoteQuestions = (state: RemoteConnState): void => {
-    if (state.openBtwFork !== undefined) {
-      const btw = state.openBtwFork
-      state.openBtwFork = undefined
-      emitRemoteBtwFailed(
-        state.conn,
-        btw.session,
-        btw.forkId,
-        btw.activeRequestId ?? '',
-        btw.activeRequestId === undefined ? undefined : !btw.hasStreamedToken,
-        `与远端节点「${state.nodeName}」的会话通道已断开，旁路快问上下文已释放`,
-        true,
-      )
+    if (state.openBtwForks.size > 0) {
+      const forks = [...state.openBtwForks.values()]
+      state.openBtwForks.clear()
+      for (const fork of forks) {
+        emitRemoteBtwFailed(
+          state.conn,
+          fork.session,
+          fork.forkId,
+          fork.activeRequestId ?? '',
+          fork.activeRequestId === undefined ? undefined : !fork.hasStreamedToken,
+          `与远端节点「${state.nodeName}」的会话通道已断开，旁路快问上下文已释放`,
+          true,
+        )
+      }
     }
     if (state.openQuestionIds.size === 0) return
     for (const requestId of state.openQuestionIds) {
@@ -650,12 +655,10 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
           state.pendingSessionOpen = undefined
           state.remoteSession = msg.session
           state.remoteGen = msg.gen
-          if (
-            state.openBtwFork !== undefined &&
-            msg.session !== state.openBtwFork.session &&
-            (msg.session === null || msg.session !== prevSession || matchedExplicitOpen)
-          ) {
-            state.openBtwFork = undefined
+          if (msg.session === null || msg.session !== prevSession || matchedExplicitOpen) {
+            for (const [forkId, fork] of state.openBtwForks) {
+              if (fork.session !== msg.session) state.openBtwForks.delete(forkId)
+            }
           }
         }
         return
@@ -668,12 +671,10 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
         state.pendingSessionOpen = undefined
         state.remoteSession = msg.session
         state.remoteGen = msg.gen
-        if (
-          state.openBtwFork !== undefined &&
-          msg.session !== state.openBtwFork.session &&
-          (msg.session === null || msg.session !== prevSession || matchedExplicitOpen)
-        ) {
-          state.openBtwFork = undefined
+        if (msg.session === null || msg.session !== prevSession || matchedExplicitOpen) {
+          for (const [forkId, fork] of state.openBtwForks) {
+            if (fork.session !== msg.session) state.openBtwForks.delete(forkId)
+          }
         }
       } else if (msg.t === 'resumed') {
         state.remoteGen = msg.gen
@@ -714,28 +715,51 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
         state.openQuestionIds.delete(msg.requestId)
       } else if (msg.t === 'ev' && msg.event.kind === 'btw.state') {
         const btwData = msg.event.data
-        if (state.openBtwFork?.forkId === btwData.forkId) {
+        const fork = state.openBtwForks.get(btwData.forkId)
+        if (fork !== undefined) {
           if (
-            btwData.forkTerminated === true ||
-            (btwData.requestId === '' && btwData.state === 'failed')
+            btwData.state === 'thinking' ||
+            btwData.state === 'streaming' ||
+            btwData.state === 'completed'
           ) {
-            state.openBtwFork = undefined
-          } else if (
+            for (const id of [...state.openBtwForks.keys()]) {
+              if (id !== btwData.forkId) state.openBtwForks.delete(id)
+            }
+          }
+          if (
             btwData.state === 'streaming' &&
             btwData.delta !== undefined &&
             btwData.delta.trim() !== '' &&
-            state.openBtwFork.activeRequestId === btwData.requestId
+            fork.activeRequestId === btwData.requestId
           ) {
-            state.openBtwFork.hasStreamedToken = true
+            fork.hasStreamedToken = true
           } else if (
             btwData.state === 'completed' ||
             btwData.state === 'cancelled' ||
             btwData.state === 'failed'
           ) {
-            if (state.openBtwFork.activeRequestId === btwData.requestId) {
-              state.openBtwFork.activeRequestId = undefined
-              state.openBtwFork.hasStreamedToken = false
+            if (fork.activeRequestId === btwData.requestId) {
+              if (
+                btwData.state === 'completed' ||
+                (btwData.beforeFirstToken !== true && fork.hasStreamedToken)
+              ) {
+                fork.hasCommittedTurn = true
+              }
+              fork.activeRequestId = undefined
+              fork.hasStreamedToken = false
             }
+          }
+          const droppedUncommittedFirstTurn =
+            (btwData.state === 'failed' || btwData.state === 'cancelled') &&
+            btwData.beforeFirstToken === true &&
+            !fork.hasCommittedTurn &&
+            fork.activeRequestId === undefined
+          if (
+            btwData.forkTerminated === true ||
+            (btwData.requestId === '' && btwData.state === 'failed') ||
+            droppedUncommittedFirstTurn
+          ) {
+            state.openBtwForks.delete(btwData.forkId)
           }
         }
       }
@@ -1240,6 +1264,7 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
       closingManually: false,
       epoch: 1,
       openQuestionIds: new Set(),
+      openBtwForks: new Map(),
     }
 
     const welcomeBudget = remainingMs()
@@ -1487,6 +1512,7 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
         closingManually: false,
         epoch: 1,
         openQuestionIds: new Set(),
+        openBtwForks: new Map(),
       }
       remoteStates.set(conn.id, state)
       ctx.connections.accept(conn)
@@ -1593,7 +1619,7 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
           return true
         }
         if (message.t === 'cmd' && message.cmd.type === 'btw.close') {
-          if (state.openBtwFork?.forkId === message.cmd.forkId) state.openBtwFork = undefined
+          state.openBtwForks.delete(message.cmd.forkId)
           return true
         }
         conn.link.send({ t: 'line', text: reason })
@@ -1601,11 +1627,10 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
       }
 
       if (message.t === 'cmd') {
-        if (
-          (message.cmd.type === 'btw.close' && state.openBtwFork?.forkId === message.cmd.forkId) ||
-          message.cmd.type === 'session.new'
-        ) {
-          state.openBtwFork = undefined
+        if (message.cmd.type === 'btw.close') {
+          state.openBtwForks.delete(message.cmd.forkId)
+        } else if (message.cmd.type === 'session.new') {
+          state.openBtwForks.clear()
           state.pendingSessionOpen = undefined
         } else if (message.cmd.type === 'session.open') {
           state.pendingSessionOpen = message.cmd.session
@@ -1623,18 +1648,22 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
             conn.link.send({ t: 'line', text: reason })
           }
         } else if (message.cmd.type === 'btw.ask') {
+          const existing = state.openBtwForks.get(message.cmd.forkId)
           const isReentrantOnActiveFork =
-            state.openBtwFork !== undefined &&
-            state.openBtwFork.forkId === message.cmd.forkId &&
-            state.openBtwFork.activeRequestId !== undefined &&
-            state.openBtwFork.activeRequestId !== message.cmd.requestId
+            existing !== undefined &&
+            existing.activeRequestId !== undefined &&
+            existing.activeRequestId !== message.cmd.requestId
           if (!isReentrantOnActiveFork) {
-            state.openBtwFork = {
+            state.openBtwForks.set(message.cmd.forkId, {
               forkId: message.cmd.forkId,
               session: message.cmd.session,
               activeRequestId: message.cmd.requestId,
               hasStreamedToken: false,
-            }
+              hasCommittedTurn:
+                existing !== undefined && existing.session === message.cmd.session
+                  ? existing.hasCommittedTurn
+                  : false,
+            })
           }
         }
         return true

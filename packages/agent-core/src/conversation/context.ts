@@ -247,13 +247,15 @@ export async function assembleContext(
         })
       }
 
+      // 仅在整轮工具调用全部闭合（无在途未配对调用）时回传推理载荷，防止 OpenAI responses（store: false）
+      // 在未闭合工具被剥离时遗留孤立加密 reasoning 项或连续裸 reasoning 项触发 HTTP 400；
+      // 已完成历史轮次完整保留推理项以维持 Prompt Cache 前缀一致。
+      const hasIncompleteToolCalls = toolCalls.length < callsInRound.length
       messages.push({
         role: 'assistant',
         content: await rawTextOf(entry.content, input.records),
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
-        // **该次答复的思考**——载荷里留着就带回去（供应商要求回传时用得上，
-        // 送不送由模型域的适配决定）。不在条目里就一个字不加（旧记录照读）
-        ...(reasoningPayloadOf(entry) ?? {}),
+        ...(hasIncompleteToolCalls ? {} : (reasoningPayloadOf(entry) ?? {})),
       })
       messages.push(...toolMessages)
       index = cursor

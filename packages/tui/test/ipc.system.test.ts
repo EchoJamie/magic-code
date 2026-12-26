@@ -143,6 +143,34 @@ describe('packages/tui IPC 真实 socket 与子进程边界', () => {
       expect(receivedCmds[0]?.environment).toEqual({ MAGIC_OPENAI_API_KEY: 'sk-tui-btw-env' })
       expect(receivedCmds[1]?.cmd.type).toBe('btw.close')
       expect(receivedCmds[1]?.environment).toBeUndefined()
+
+      // 第 5 轮盲测回归：当 Link.send 因超限拒绝发送 btw.ask 时，本地合成 btw.state failed 事件防止视窗卡死
+      const localEvents: Array<{ kind: string; data: Record<string, unknown> }> = []
+      conn.client.onEvent((ev) => {
+        if (ev.kind === 'btw.state') {
+          localEvents.push({ kind: ev.kind, data: ev.data as Record<string, unknown> })
+        }
+      })
+      conn.client.send({
+        type: 'btw.ask',
+        session: 's-1',
+        forkId: 'f-too-big',
+        requestId: 'r-too-big',
+        text: 'X'.repeat(8.2 * 1024 * 1024),
+      })
+      const failDeadline = Date.now() + 1_000
+      while (Date.now() < failDeadline && localEvents.length === 0) {
+        await Bun.sleep(10)
+      }
+      expect(localEvents[0]).toMatchObject({
+        kind: 'btw.state',
+        data: {
+          forkId: 'f-too-big',
+          requestId: 'r-too-big',
+          state: 'failed',
+          beforeFirstToken: true,
+        },
+      })
     } finally {
       conn.client.close()
     }

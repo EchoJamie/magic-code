@@ -895,4 +895,151 @@ describe('side-fork 内存态多轮只读旁路引擎', () => {
     expect(gapCloseStates.at(-1)?.state).toBe('cancelled')
     expect(asyncGapManager.activeCount()).toBe(0)
   })
+
+  test('第 5 轮盲测回归：OpenAI responses 在途未闭合工具轮含前导文本或部分完成批时剥离孤立 reasoning 项，保留已完成轮次推理项', async () => {
+    for (const scenario of ['preamble_plus_two_reasonings', 'partial_batch_read_done_exec_inflight'] as const) {
+      const oaiBodies: Record<string, unknown>[] = []
+      const oaiGateway = createModelGateway({
+        providerId: 'openai',
+        model: 'gpt-5',
+        config: {
+          baseURL: 'https://api.openai.com/v1',
+          protocol: 'responses',
+          auth: 'bearer',
+          apiKey: 'sk-fake-r5',
+        },
+        stamper: makeTestStamper(),
+        fetch: async (_url, init) => {
+          oaiBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+          return sse(vendorFrames('responses', 'ok-responses'))
+        },
+      })
+
+      const stage = makeStage({ definitions: TOOLS })
+      stage.records.appendEntry({ kind: 'user', content: { text: '检查并执行慢测试' }, at: 1 })
+      // 已完成的历史工具轮（reasoning 与 tool-call/tool-result 完整成对）
+      stage.records.appendEntry({
+        kind: 'assistant',
+        content: { text: '' },
+        payload: {
+          reasoning: '先读取 package.json',
+          reasoningState: {
+            provider: 'openai',
+            model: 'gpt-5',
+            protocol: 'responses',
+            endpoint: 'https://api.openai.com/v1',
+            items: [{ type: 'reasoning', id: 'rs_done_1', encrypted_content: 'enc_done_1', summary: [] }],
+          },
+        },
+        at: 2,
+      })
+      stage.records.appendEntry({
+        kind: 'tool-call',
+        content: { text: '' },
+        payload: { id: 'tc_done_1', name: 'read', args: { path: 'package.json' } },
+        at: 3,
+      })
+      stage.records.appendEntry({
+        kind: 'tool-result',
+        content: { text: '{"name":"magic"}' },
+        payload: { call: 'tc_done_1', ok: true, output: { text: '{"name":"magic"}' } },
+        at: 4,
+      })
+
+      if (scenario === 'preamble_plus_two_reasonings') {
+        stage.records.appendEntry({
+          kind: 'assistant',
+          content: { text: '正在执行长耗时构建检查。' },
+          payload: {
+            reasoning: '调用 exec 前的推理',
+            reasoningState: {
+              provider: 'openai',
+              model: 'gpt-5',
+              protocol: 'responses',
+              endpoint: 'https://api.openai.com/v1',
+              items: [
+                { type: 'reasoning', id: 'rs_pre', encrypted_content: 'enc_pre', summary: [] },
+                { type: 'reasoning', id: 'rs_call', encrypted_content: 'enc_call', summary: [] },
+              ],
+            },
+          },
+          at: 5,
+        })
+        stage.records.appendEntry({
+          kind: 'tool-call',
+          content: { text: '' },
+          payload: { id: 'tc_exec_inflight', name: 'exec', args: { command: 'bun run check' } },
+          at: 6,
+        })
+      } else {
+        stage.records.appendEntry({
+          kind: 'assistant',
+          content: { text: '' },
+          payload: {
+            reasoning: '先 read 再 exec',
+            reasoningState: {
+              provider: 'openai',
+              model: 'gpt-5',
+              protocol: 'responses',
+              endpoint: 'https://api.openai.com/v1',
+              items: [
+                { type: 'reasoning', id: 'rs_batch_1', encrypted_content: 'enc_b1', summary: [] },
+                { type: 'reasoning', id: 'rs_batch_2', encrypted_content: 'enc_b2', summary: [] },
+              ],
+            },
+          },
+          at: 5,
+        })
+        stage.records.appendEntry({
+          kind: 'tool-call',
+          content: { text: '' },
+          payload: { id: 'tc_read_done', name: 'read', args: { path: 'a.ts' } },
+          at: 6,
+        })
+        stage.records.appendEntry({
+          kind: 'tool-call',
+          content: { text: '' },
+          payload: { id: 'tc_exec_inflight', name: 'exec', args: { command: 'sleep 10' } },
+          at: 7,
+        })
+        stage.records.appendEntry({
+          kind: 'tool-result',
+          content: { text: 'export const a = 1' },
+          payload: { call: 'tc_read_done', ok: true, output: { text: 'export const a = 1' } },
+          at: 8,
+        })
+      }
+
+      const manager = createSideForkManager({
+        session: DEFAULT_TEST_SESSION,
+        runtime: makeLoopRuntime(stage, { gateway: oaiGateway }),
+        gateway: () => oaiGateway,
+        records: stage.records,
+        tools: () => TOOLS,
+        now: () => 30_000,
+      })
+
+      const states: EventDataOf['btw.state'][] = []
+      await manager.ask({
+        forkId: `fork-r5-${scenario}`,
+        requestId: `req-r5-${scenario}`,
+        text: '目前进展如何？',
+        onState: (s) => states.push(s),
+      })
+      expect(states.at(-1)?.state).toBe('completed')
+      expect(oaiBodies.length).toBe(1)
+
+      const inputItems = (oaiBodies[0]?.input as Array<Record<string, unknown>>) ?? []
+      const reasoningIds = inputItems
+        .filter((item) => item.type === 'reasoning')
+        .map((item) => String(item.id))
+      expect(reasoningIds).toEqual(['rs_done_1'])
+      for (let i = 0; i < inputItems.length; i += 1) {
+        if (inputItems[i]?.type === 'reasoning') {
+          const next = inputItems[i + 1]
+          expect(next?.type === 'function_call' || next?.role === 'assistant').toBe(true)
+        }
+      }
+    }
+  })
 })

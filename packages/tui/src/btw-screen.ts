@@ -650,7 +650,8 @@ export async function runBtwScreen(host: BtwScreenHost): Promise<void> {
   let cleaned = false
   let unsubscribe: (() => void) | undefined
 
-  const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const
+  const signals: readonly NodeJS.Signals[] =
+    host.signal === undefined ? ['SIGTERM', 'SIGINT', 'SIGHUP'] : []
   const signalListeners = signals.map((signal) => {
     const handler = (): void => {
       cleanup()

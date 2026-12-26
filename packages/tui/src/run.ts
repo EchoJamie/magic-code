@@ -355,20 +355,22 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     closeOut()
   }
 
+  const EXIT_SIGNALS = ['SIGHUP', 'SIGTERM', 'SIGINT'] as const
+
   /** 把这一组监听摘掉——**两条出口共用这一份清单**（正常收尾 / `boot` 抛错）。 */
   const unhook = (): void => {
     // 语音那一跳收尾：监听器停掉、焦点模式复原——**两条出口共用这一处**
     unsubscribeVoice()
     applyVoice(false)
     for (const event of ['end', 'close', 'error'] as const) stdin.off(event, onTerminalGone)
-    for (const signal of ['SIGHUP', 'SIGTERM'] as const) process.off(signal, onTerminalGone)
+    for (const signal of EXIT_SIGNALS) process.off(signal, onTerminalGone)
   }
 
   for (const event of ['end', 'close', 'error'] as const) stdin.on(event, onTerminalGone)
-  // 退出信号同一条收尾（`SIGHUP`：真终端关窗那一路；`SIGTERM`：外部收摊那一路）。
+  // 退出信号同一条收尾（`SIGHUP`：真终端关窗那一路；`SIGTERM`：外部收摊那一路；`SIGINT`：避免与备用屏信号监听和 signal-exit 互锁挂死）。
   // ⚠️ 挂了处理器之后信号本身**不再杀进程**——所以必须真走到 `unmount`，
   //    否则就成了「按下不动」（`ui.ts serve` 那处踩过同一个坑）。
-  for (const signal of ['SIGHUP', 'SIGTERM'] as const) process.on(signal, onTerminalGone)
+  for (const signal of EXIT_SIGNALS) process.on(signal, onTerminalGone)
 
   // **已经结束了的，也算数**：`end` / `close` 派发过了就不再重来——终端在监听装上之前
   // 就断了（起手那一段，或恢复跑到一半）的话，上面那些监听一个都不会响。故补一道

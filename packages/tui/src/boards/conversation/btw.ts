@@ -432,9 +432,13 @@ export function reduceBtwEvent(
 
   const turns = state.turns.map((one, idx) => (idx === turnIndex ? updated : one))
   if (data.forkTerminated === true) {
+    const hasDraft = nextState.draft !== '' || nextState.refs.length > 0
     return {
       ...nextState,
       turns,
+      ...(hasDraft ? {} : { mode: 'browse' as const, asking: null }),
+      pathPicker: null,
+      skillCompletion: null,
       terminated: true,
       note: data.reason ?? nextState.note ?? '当前旁路视窗已结束（按 Esc 返回主界面）',
     }
@@ -463,8 +467,12 @@ export function failInFlightBtwOnDisconnect(state: BtwSessionState, reason: stri
 
 export function terminateBtwSession(state: BtwSessionState, reason: string): BtwSessionState {
   const settled = failInFlightBtwOnDisconnect(state, reason)
+  const hasDraft = settled.draft !== '' || settled.refs.length > 0
   return {
     ...settled,
+    ...(hasDraft ? {} : { mode: 'browse' as const, asking: null }),
+    pathPicker: null,
+    skillCompletion: null,
     terminated: true,
     note: reason,
   }
@@ -1702,17 +1710,36 @@ export function renderBtwFrame(input: {
   if (plan.headerRows >= 1) topRows.push(headerRow)
   if (plan.headerRows >= 2) topRows.push(paintDivider(safeCols, theme.border.hairline, theme))
 
+  let browseSearchCursorCol: number | null = null
+  let browseFooterRowIndexInBottom = -1
+
   const buildBrowseFooterRow = (): string => {
     if (state.asking !== null) {
       const safeAsking = sanitizeBtwInlineText(state.asking)
+      const askingPrefix = `/ ${safeAsking}`
+      const rightLabel = 'Enter 跳转  Esc 取消'
+      if (safeCols <= 2) {
+        browseSearchCursorCol = Math.max(1, Math.min(safeCols, inkWidth(clip(askingPrefix, safeCols)) + 1))
+      } else {
+        const inner = safeCols - 2
+        if (inner < 10) {
+          browseSearchCursorCol = Math.max(1, Math.min(safeCols, 1 + inkWidth(clip(askingPrefix, inner)) + 1))
+        } else {
+          const rightBudget = Math.max(1, Math.min(inner - 5, Math.floor(inner * 0.58)))
+          const rightWidth = inkWidth(clip(rightLabel, rightBudget))
+          const minGap = inner - rightWidth >= 6 ? 2 : 1
+          const leftBudget = Math.max(1, inner - rightWidth - minGap)
+          browseSearchCursorCol = Math.max(1, Math.min(safeCols, 1 + inkWidth(clip(askingPrefix, leftBudget)) + 1))
+        }
+      }
       return paintTwoColumnRow(
-        `/ ${safeAsking}▏`,
+        `${askingPrefix}▏`,
         (clipped) =>
           clipped.startsWith('/')
             ? styleText('/', theme.accent.brand, theme, true) +
               styleText(clipped.slice(1), theme.text.primary, theme)
             : styleText(clipped, theme.text.primary, theme),
-        'Enter 跳转  Esc 取消',
+        rightLabel,
         (clipped) => styleText(clipped, theme.text.muted, theme),
         safeCols,
       )
@@ -1911,6 +1938,7 @@ export function renderBtwFrame(input: {
     bottomRows.push(buildComposeFooterRow())
   } else {
     bottomRows.push(paintDivider(safeCols, theme.border.hairline, theme))
+    browseFooterRowIndexInBottom = bottomRows.length
     bottomRows.push(buildBrowseFooterRow())
   }
 
@@ -1945,6 +1973,17 @@ export function renderBtwFrame(input: {
     )
     const col1Based = Math.max(1, Math.min(safeCols, 1 + editorCaretCol + 1))
     cursorEscape = `\u001b[${row1Based};${col1Based}H\u001b[?25h`
+  } else if (
+    state.mode === 'browse' &&
+    state.asking !== null &&
+    browseSearchCursorCol !== null &&
+    browseFooterRowIndexInBottom >= 0
+  ) {
+    const row1Based = Math.max(
+      1,
+      Math.min(allRows.length, topRows.length + bodyRows.length + browseFooterRowIndexInBottom + 1),
+    )
+    cursorEscape = `\u001b[${row1Based};${browseSearchCursorCol}H\u001b[?25h`
   }
 
   const ansi = `\u001b[H${allRows.map((row) => `${row}\u001b[0m\u001b[K`).join('\r\n')}${cursorEscape}`

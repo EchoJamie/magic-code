@@ -9,11 +9,11 @@ import type {
 import {
   decodeBase64Strict,
   IMAGE_TOTAL_MAX_BYTES,
-  WIRE_IMAGE_MESSAGE_BUDGET_BYTES,
-  WIRE_MESSAGE_BUDGET_BYTES,
+  messageBudgetOf,
 } from '@magic/protocol'
 import { resolveSkill } from '../boards/capabilities/materials.ts'
 import {
+  activeInFlightBtwTurn,
   createBtwSessionState,
   reduceBtwEvent,
   stepBtwKey,
@@ -75,14 +75,28 @@ function autoBindLeadingSkill(
   })
 }
 
-function payloadWithinBudget(text: string, refs: readonly DraftRef[]): boolean {
+function payloadWithinBudget(
+  session: SessionId,
+  forkId: string,
+  text: string,
+  refs: readonly DraftRef[],
+): boolean {
   const wireRefs = refs.length === 0 ? undefined : wire(refs)
-  const hasInlineImage = wireRefs?.some((ref) => ref.kind === 'image' && ref.data !== undefined) === true
-  const budget = (hasInlineImage ? WIRE_IMAGE_MESSAGE_BUDGET_BYTES : WIRE_MESSAGE_BUDGET_BYTES) - 64 * 1024
-  const payloadBytes =
-    new TextEncoder().encode(text).byteLength +
-    (wireRefs === undefined ? 0 : new TextEncoder().encode(JSON.stringify(wireRefs)).byteLength)
-  return payloadBytes <= budget
+  const envelope = {
+    t: 'cmd' as const,
+    gen: 0,
+    cmd: {
+      type: 'btw.ask' as const,
+      session,
+      forkId,
+      requestId: '00000000-0000-0000-0000-000000000000',
+      text,
+      ...(wireRefs === undefined ? {} : { refs: wireRefs }),
+    },
+  }
+  const frameBytes = new TextEncoder().encode(`${JSON.stringify(envelope)}\n`).byteLength
+  const budget = messageBudgetOf(envelope)
+  return frameBytes <= Math.max(0, budget - 64 * 1024)
 }
 
 /** 管理当前终端连接唯一的内存态 `/btw` 旁路会话生命周期、追问交互与退出即焚。 */
@@ -204,7 +218,8 @@ export function createBtwController(deps: BtwControllerDeps) {
       deps.notify()
       return
     }
-    if (!payloadWithinBudget(text, rawRefs)) {
+    const boundRefs = autoBindLeadingSkill(text, rawRefs, view)
+    if (!payloadWithinBudget(current.session, current.forkId, text, boundRefs)) {
       current = {
         ...current,
         note: '这一句（含附件）太长，单条消息装不下——请精简或压缩图片后再试',
@@ -213,7 +228,7 @@ export function createBtwController(deps: BtwControllerDeps) {
       return
     }
 
-    const turn = buildTurn(text, rawRefs, view)
+    const turn = buildTurn(text, boundRefs, view)
     current = {
       ...current,
       mode: 'browse',
@@ -242,7 +257,13 @@ export function createBtwController(deps: BtwControllerDeps) {
   }
 
   const handlePasteClipboardImage = (): void => {
-    if (current === null) return
+    if (
+      current === null ||
+      current.terminated === true ||
+      activeInFlightBtwTurn(current) !== undefined
+    ) {
+      return
+    }
     if (deps.pasteClipboardImage === undefined) {
       current = { ...current, note: '当前环境不支持本地剪贴板取图' }
       deps.notify()
@@ -251,7 +272,15 @@ export function createBtwController(deps: BtwControllerDeps) {
     const activeForkId = current.forkId
     void deps.pasteClipboardImage().then(
       (result) => {
-        if (deps.isDisposed() || current === null || current.forkId !== activeForkId) return
+        if (
+          deps.isDisposed() ||
+          current === null ||
+          current.forkId !== activeForkId ||
+          current.terminated === true ||
+          activeInFlightBtwTurn(current) !== undefined
+        ) {
+          return
+        }
         if (!result.ok) {
           current = { ...current, note: result.reason }
           deps.notify()
@@ -303,7 +332,15 @@ export function createBtwController(deps: BtwControllerDeps) {
         deps.notify()
       },
       (error) => {
-        if (deps.isDisposed() || current === null || current.forkId !== activeForkId) return
+        if (
+          deps.isDisposed() ||
+          current === null ||
+          current.forkId !== activeForkId ||
+          current.terminated === true ||
+          activeInFlightBtwTurn(current) !== undefined
+        ) {
+          return
+        }
         current = {
           ...current,
           note: `剪贴板取图失败：${error instanceof Error ? error.message : String(error)}`,
@@ -331,7 +368,15 @@ export function createBtwController(deps: BtwControllerDeps) {
         deps.notify()
       },
       (error) => {
-        if (deps.isDisposed() || current === null || current.forkId !== activeForkId) return
+        if (
+          deps.isDisposed() ||
+          current === null ||
+          current.forkId !== activeForkId ||
+          current.terminated === true ||
+          activeInFlightBtwTurn(current) !== undefined
+        ) {
+          return
+        }
         current = {
           ...current,
           note: `复制失败：${error instanceof Error ? error.message : String(error)}`,

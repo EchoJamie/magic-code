@@ -221,5 +221,164 @@ if (process.env['MAGIC_BTW_PTY_CHILD'] === '1') {
         rmSync(tmpRoot, { recursive: true, force: true })
       }
     })
+
+    test('第 5 轮盲测回归：/btw 备用屏内 SIGINT 对称还原自然退出，且非 ESC 粘包与同块开闭不误停主任务不吞后续输入', async () => {
+      // 1) SIGINT 信号退出对称性与无挂死
+      {
+        const tmpRoot = mkdtempSync(join(tmpdir(), 'magic-tui-btw-sigint-'))
+        let rawOut = ''
+        const decoder = new TextDecoder()
+        const pty = new Bun.Terminal({
+          cols: 80,
+          rows: 24,
+          data(_term, chunk) {
+            rawOut += decoder.decode(chunk, { stream: true })
+          },
+        })
+        const child = Bun.spawn([process.execPath, import.meta.path], {
+          terminal: pty,
+          env: {
+            ...process.env,
+            HOME: tmpRoot,
+            MAGIC_BTW_PTY_CHILD: '1',
+            MAGIC_BTW_PTY_DIR: join(tmpRoot, '.magic'),
+            TERM: 'xterm-256color',
+          },
+        })
+        try {
+          const deadline = Date.now() + 6_000
+          while (Date.now() < deadline && !rawOut.includes('PTY_READY_SESSION')) await Bun.sleep(20)
+          pty.write('/btw SIGINT 校验\r')
+          while (Date.now() < deadline && !rawOut.includes('\u001b[?1049h')) await Bun.sleep(20)
+          await Bun.sleep(40)
+          process.kill(child.pid, 'SIGINT')
+          const exitedNaturally = await Promise.race([
+            child.exited.then(() => true),
+            Bun.sleep(1_500).then(() => false),
+          ])
+          expect(exitedNaturally).toBe(true)
+          expect((rawOut.match(/\u001b\[\?1049h/g) ?? []).length).toBe(1)
+          expect((rawOut.match(/\u001b\[\?1049l/g) ?? []).length).toBe(1)
+          expect((rawOut.match(/\u001b\[>1u/g) ?? []).length).toBe((rawOut.match(/\u001b\[<u/g) ?? []).length)
+          expect((rawOut.match(/\u001b\[\?2004h/g) ?? []).length).toBe((rawOut.match(/\u001b\[\?2004l/g) ?? []).length)
+        } finally {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            /* already exited */
+          }
+          try {
+            pty.close()
+          } catch {
+            /* already closed */
+          }
+          rmSync(tmpRoot, { recursive: true, force: true })
+        }
+      }
+
+      // 2) 四类真 PTY 单块粘包回归
+      const burstCases: Array<{
+        readonly label: string
+        readonly busy: boolean
+        readonly payload: string
+        readonly check: (rawOut: string, records: Array<{ kind: string; cmd?: Command }>) => void
+      }> = [
+        {
+          label: '"/btw\\rq\\x1b[27u" 不误停主任务',
+          busy: true,
+          payload: '/btw\rq\u001b[27u',
+          check: (rawOut, records) => {
+            expect((rawOut.match(/\u001b\[\?1049h/g) ?? []).length).toBe(1)
+            expect(records.some((r) => r.kind === 'stop')).toBe(false)
+          },
+        },
+        {
+          label: '"/btw\\rBTW_FOLLOW_1\\r" 精确提交 btw.ask 且零 input.submit',
+          busy: true,
+          payload: '/btw\rBTW_FOLLOW_1\r',
+          check: (rawOut, records) => {
+            expect((rawOut.match(/\u001b\[\?1049h/g) ?? []).length).toBe(1)
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.ask' && r.cmd.text === 'BTW_FOLLOW_1')).toBe(true)
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'input.submit')).toBe(false)
+          },
+        },
+        {
+          label: '"/btw 问题\\rq" 发出 btw.ask + btw.close 并对称进出 ?1049',
+          busy: true,
+          payload: '/btw 问题\rq',
+          check: (rawOut, records) => {
+            expect((rawOut.match(/\u001b\[\?1049h/g) ?? []).length).toBe(1)
+            expect((rawOut.match(/\u001b\[\?1049l/g) ?? []).length).toBe(1)
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.ask' && r.cmd.text === '问题')).toBe(true)
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.close')).toBe(true)
+          },
+        },
+        {
+          label: '"/btw\\r\\x1b[27uMAIN_AFTER_CLOSE\\r" 关闭后归还主界面输入',
+          busy: false,
+          payload: '/btw\r\u001b[27uMAIN_AFTER_CLOSE\r',
+          check: (_rawOut, records) => {
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.close')).toBe(true)
+            expect(
+              records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'input.submit' && r.cmd.text === 'MAIN_AFTER_CLOSE'),
+            ).toBe(true)
+          },
+        },
+      ]
+
+      for (const item of burstCases) {
+        const tmpRoot = mkdtempSync(join(tmpdir(), 'magic-tui-btw-r5burst-'))
+        const logFile = join(tmpRoot, 'ipc.jsonl')
+        let rawOut = ''
+        const decoder = new TextDecoder()
+        const pty = new Bun.Terminal({
+          cols: 90,
+          rows: 26,
+          data(_term, chunk) {
+            rawOut += decoder.decode(chunk, { stream: true })
+          },
+        })
+        const child = Bun.spawn([process.execPath, import.meta.path], {
+          terminal: pty,
+          env: {
+            ...process.env,
+            HOME: tmpRoot,
+            MAGIC_BTW_PTY_CHILD: '1',
+            ...(item.busy ? { MAGIC_BTW_PTY_BUSY: '1' } : {}),
+            MAGIC_BTW_PTY_DIR: join(tmpRoot, '.magic'),
+            MAGIC_BTW_PTY_LOG: logFile,
+            TERM: 'xterm-256color',
+          },
+        })
+        try {
+          const deadline = Date.now() + 6_000
+          while (Date.now() < deadline && !rawOut.includes('PTY_READY_SESSION')) await Bun.sleep(20)
+          pty.write(item.payload)
+          await Bun.sleep(260)
+          const records = existsSync(logFile)
+            ? readFileSync(logFile, 'utf8')
+                .trim()
+                .split('\n')
+                .filter(Boolean)
+                .map((line) => JSON.parse(line) as { kind: string; cmd?: Command })
+            : []
+          item.check(rawOut, records)
+          process.kill(child.pid, 'SIGTERM')
+          await Promise.race([child.exited, Bun.sleep(1_500)])
+        } finally {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            /* already exited */
+          }
+          try {
+            pty.close()
+          } catch {
+            /* already closed */
+          }
+          rmSync(tmpRoot, { recursive: true, force: true })
+        }
+      }
+    }, 20_000)
   })
 }

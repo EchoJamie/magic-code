@@ -1092,4 +1092,119 @@ describe('/btw 旁路只读快问（动态入口显隐 · 前置拦截 · 多轮
 
     shell.dispose()
   })
+
+  test('第 5 轮盲测回归：搜索态硬件光标对齐、同源帧预算拒止小图加超长文本与 JSON 转义膨胀、空草稿终止收起及异步贴图防重开 compose', async () => {
+    // 1. 浏览态 `/` 搜索输入必须输出精确硬件光标位置并显标
+    const spy = createSpyTransport()
+    let resolveClip: ((res: PreparedClipboardImage) => void) | null = null
+    const shell = createShell(spy.transport, {
+      magicBase: '/tmp/magic-btw-r5',
+      pasteClipboardImage: () =>
+        new Promise<PreparedClipboardImage>((resolve) => {
+          resolveClip = resolve
+        }),
+    })
+    activateSession(spy)
+
+    const searchState = {
+      ...createBtwSessionState({
+        session: TEST_SESSION,
+        forkId: 'f-r5-search',
+        initialTurn: {
+          requestId: 'r-1',
+          questionText: 'Q',
+          images: [],
+          skills: [],
+          submittedDraft: { text: 'Q', refs: [] },
+          status: 'completed',
+          answerText: 'Hello 中文搜索目标',
+        },
+      }),
+      mode: 'browse' as const,
+      asking: '中文',
+    }
+    const searchFrame = renderBtwFrame({
+      state: searchState,
+      mainView: shell.getView(),
+      isConnected: true,
+      columns: 80,
+      screenRows: 24,
+      theme: resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' }),
+    })
+    const cursorMatch = /\u001b\[(\d+);(\d+)H\u001b\[\?25h$/.exec(searchFrame.ansi)
+    expect(cursorMatch).not.toBeNull()
+    expect(Number(cursorMatch?.[1])).toBe(24)
+    // ` ` (1) + `/ 中文` (6 列) + 1-based (1) = 8
+    expect(Number(cursorMatch?.[2])).toBe(8)
+
+    // 2. 同源帧预算校验：100B 小截图 + 8.3 MiB 文本 或 JSON 转义膨胀超 8 MiB 文本必须在发送前拒止并保留草稿
+    typeText(shell, '/btw')
+    shell.key({ kind: 'enter' })
+    shell.btwKey({ kind: 'ctrl+v' }, { columns: 80, screenRows: 24 })
+    resolveClip!({
+      ok: true,
+      image: {
+        name: '剪贴板',
+        label: '剪贴板',
+        mime: 'image/png',
+        bytes: 64,
+        fingerprint: 'fp-tiny-r5',
+        dataBase64: 'A'.repeat(100),
+      },
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    shell.btwKey({ kind: 'paste', text: 'X'.repeat(8.3 * 1024 * 1024) }, { columns: 80, screenRows: 24 })
+    shell.btwKey({ kind: 'enter' }, { columns: 80, screenRows: 24 })
+    expect(spy.commands.some((c) => c.type === 'btw.ask')).toBe(false)
+    expect(shell.getBtw()?.turns.length).toBe(0)
+    expect(shell.getBtw()?.draft.length).toBeGreaterThan(8 * 1024 * 1024)
+    expect(shell.getBtw()?.note).toContain('太长')
+
+    // 清空草稿测试 JSON 转义膨胀（5 MiB 引号序列化后 > 10 MiB）
+    shell.btwKey({ kind: 'ctrl+u' }, { columns: 80, screenRows: 24 })
+    shell.btwKey({ kind: 'paste', text: '"'.repeat(5 * 1024 * 1024) }, { columns: 80, screenRows: 24 })
+    shell.btwKey({ kind: 'enter' }, { columns: 80, screenRows: 24 })
+    expect(spy.commands.some((c) => c.type === 'btw.ask')).toBe(false)
+    expect(shell.getBtw()?.turns.length).toBe(0)
+    expect(shell.getBtw()?.note).toContain('太长')
+    shell.closeBtw()
+
+    // 3. 空草稿 compose 态断连后收起为 browse，且挂起中的异步 Ctrl+V 取图回调绝不强开 compose 或抹除终止提示
+    typeText(shell, '/btw 第一问')
+    shell.key({ kind: 'enter' })
+    const ask = [...spy.commands].reverse().find((c) => c.type === 'btw.ask')
+    expect(ask?.type).toBe('btw.ask')
+    if (ask?.type !== 'btw.ask') return
+    spy.emit(event('btw.state', { forkId: ask.forkId, requestId: ask.requestId, state: 'streaming', delta: '答复' }))
+    spy.emit(event('btw.state', { forkId: ask.forkId, requestId: ask.requestId, state: 'completed' }))
+
+    shell.btwKey({ kind: 'text', text: 'i' }, { columns: 80, screenRows: 24 })
+    expect(shell.getBtw()?.mode).toBe('compose')
+    shell.btwKey({ kind: 'ctrl+v' }, { columns: 80, screenRows: 24 })
+    shell.disconnected('Engine 重启')
+    expect(shell.getBtw()?.terminated).toBe(true)
+    expect(shell.getBtw()?.mode).toBe('browse')
+    const termNote = shell.getBtw()?.note
+    expect(termNote).toContain('Engine 重启')
+
+    resolveClip!({
+      ok: true,
+      image: {
+        name: '剪贴板',
+        label: '剪贴板',
+        mime: 'image/png',
+        bytes: 16,
+        fingerprint: 'fp-late-r5',
+        dataBase64: 'AAAA',
+      },
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(shell.getBtw()?.terminated).toBe(true)
+    expect(shell.getBtw()?.mode).toBe('browse')
+    expect(shell.getBtw()?.note).toBe(termNote)
+
+    shell.dispose()
+  })
 })

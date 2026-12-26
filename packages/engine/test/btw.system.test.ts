@@ -2439,4 +2439,225 @@ setInterval(() => {}, 10000);
       'WSS 断链后客户端收到子成员 forkTerminated 结算事件',
     )
   }, 30_000)
+
+  test('第 5 轮盲测回归：Cluster Entry 同步首轮未落定失败清理且前置被拒新 forkId 不覆写已落定旧 Fork', async () => {
+    const clusterCleanups: CleanupStack = []
+    cleanups.push(() => runCleanups(clusterCleanups))
+    const magicEntry = createTempMagic(clusterCleanups, 'btw-r5c', 'entry')
+    const magicWorker = createTempMagic(clusterCleanups, 'btw-r5c', 'worker')
+    const wsEntry = join(magicEntry.home, 'ws-entry')
+    const wsWorker = join(magicWorker.home, 'ws-worker')
+    mkdirSync(wsEntry, { recursive: true })
+    mkdirSync(wsWorker, { recursive: true })
+    mkdirSync(magicEntry.base, { recursive: true })
+    mkdirSync(magicWorker.base, { recursive: true })
+    for (const [m, w] of [
+      [magicEntry, wsEntry],
+      [magicWorker, wsWorker],
+    ] as const) {
+      writeFileSync(
+        join(m.base, CONFIG_FILE_NAME),
+        JSON.stringify({ dataDir: m.base, workspaceRoots: [w], providers: {} }),
+        'utf8',
+      )
+    }
+    {
+      const workerStore = createRecordsStore({ dataDir: magicWorker.base, workspace: [wsWorker] })
+      try {
+        workerStore.createSession('w5-active', 1000)
+        workerStore.anchorSessionWorkspace('w5-active', [wsWorker])
+        workerStore.createSession('w5-archived', 1001)
+        workerStore.anchorSessionWorkspace('w5-archived', [wsWorker])
+        workerStore.setSessionArchived('w5-archived', true)
+      } finally {
+        workerStore.close()
+      }
+    }
+
+    const portWorker = await reservePort()
+    const entryNode = await startNode(clusterCleanups, magicEntry, { nodeName: 'EntryR5', timings: FAST_TIMINGS })
+    const workerNode = await startNode(clusterCleanups, magicWorker, {
+      nodeName: 'WorkerR5',
+      listenPort: portWorker,
+      timings: FAST_TIMINGS,
+    })
+    const { nodeB } = await pairTwoNodes(
+      clusterCleanups,
+      entryNode,
+      workerNode,
+      `127.0.0.1:${portWorker}`,
+      'WorkerR5',
+    )
+
+    const entrySocket = runPathsOf(magicEntry, '/tmp').socket
+
+    // 场景 1：首轮在 Worker 侧 beforeFirstToken 失败/取消后，Entry 自动清除未落定 Fork，切回本地零幽灵 forkTerminated
+    const client1 = await connectRawClient(clusterCleanups, entrySocket)
+    client1.send({
+      t: 'hello',
+      role: 'client',
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      cwd: wsWorker,
+      workspace: wsWorker,
+      nodeId: nodeB,
+      session: 'w5-active',
+    })
+    await waitUntil(() => client1.received.some((m) => m.t === 'welcome'), 'cluster r5 c1 welcome')
+
+    client1.send({
+      t: 'cmd',
+      gen: null,
+      cmd: {
+        type: 'btw.ask',
+        session: 'w5-archived',
+        forkId: 'fork-r5-uncommitted',
+        requestId: 'req-r5-uncommitted',
+        text: '首轮前置失败测试',
+      },
+    })
+    await waitUntil(
+      () =>
+        client1.received.some(
+          (m) =>
+            m.t === 'ev' &&
+            m.event.kind === 'btw.state' &&
+            m.event.data.forkId === 'fork-r5-uncommitted' &&
+            m.event.data.state === 'failed' &&
+            m.event.data.beforeFirstToken === true,
+        ),
+      'client1 收到首轮未落定失败',
+    )
+    const countBeforeSwitch = client1.received.length
+    client1.send({ t: 'target.switch', requestId: 'sw-r5-local', workspace: wsEntry })
+    await waitUntil(
+      () => client1.received.some((m) => m.t === 'target.switched' && m.requestId === 'sw-r5-local'),
+      'client1 切回本地完成',
+    )
+    const ghostEvents = client1.received
+      .slice(countBeforeSwitch)
+      .filter(
+        (m) =>
+          m.t === 'ev' &&
+          m.event.kind === 'btw.state' &&
+          m.event.data.forkId === 'fork-r5-uncommitted' &&
+          m.event.data.forkTerminated === true,
+      )
+    expect(ghostEvents).toEqual([])
+
+    // 场景 2：已落定 fork-r5-committed 存活期间，同连接发新 fork-r5-bad 命中归档会话被 Worker 前置拒止，
+    // WSS 断链时仍精确通知 fork-r5-committed 终止且对 fork-r5-bad 零幽灵帧
+    const client2 = await connectRawClient(clusterCleanups, entrySocket)
+    client2.send({
+      t: 'hello',
+      role: 'client',
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      cwd: wsWorker,
+      workspace: wsWorker,
+      nodeId: nodeB,
+      session: 'w5-active',
+    })
+    await waitUntil(() => client2.received.some((m) => m.t === 'welcome'), 'cluster r5 c2 welcome')
+
+    client2.send({
+      t: 'cmd',
+      gen: null,
+      cmd: {
+        type: 'btw.ask',
+        session: 'w5-active',
+        forkId: 'fork-r5-committed',
+        requestId: 'req-r5-c1',
+        text: '建立已落定远端旁路',
+      },
+    })
+    await waitUntil(
+      () => workerNode.spawns.some((s) => s.received.some((m) => m.t === 'btw.ask' && m.forkId === 'fork-r5-committed')),
+      'Worker 收到 fork-r5-committed',
+    )
+    const activeSpawn = workerNode.spawns.find((s) =>
+      s.received.some((m) => m.t === 'btw.ask' && m.forkId === 'fork-r5-committed'),
+    )!
+    activeSpawn.emit({
+      t: 'btw.state',
+      payload: {
+        forkId: 'fork-r5-committed',
+        requestId: 'req-r5-c1',
+        state: 'streaming',
+        delta: '已返回首字',
+      },
+    })
+    activeSpawn.emit({
+      t: 'btw.state',
+      payload: {
+        forkId: 'fork-r5-committed',
+        requestId: 'req-r5-c1',
+        state: 'completed',
+      },
+    })
+    await waitUntil(
+      () =>
+        client2.received.some(
+          (m) =>
+            m.t === 'ev' &&
+            m.event.kind === 'btw.state' &&
+            m.event.data.forkId === 'fork-r5-committed' &&
+            m.event.data.state === 'completed',
+        ),
+      'client2 收到 fork-r5-committed completed',
+    )
+
+    client2.send({
+      t: 'cmd',
+      gen: null,
+      cmd: {
+        type: 'btw.ask',
+        session: 'w5-archived',
+        forkId: 'fork-r5-bad',
+        requestId: 'req-r5-bad',
+        text: '前置校验被拒的新 forkId',
+      },
+    })
+    await waitUntil(
+      () =>
+        client2.received.some(
+          (m) =>
+            m.t === 'ev' &&
+            m.event.kind === 'btw.state' &&
+            m.event.data.forkId === 'fork-r5-bad' &&
+            m.event.data.state === 'failed' &&
+            m.event.data.beforeFirstToken === true,
+        ),
+      'client2 收到 fork-r5-bad 前置失败',
+    )
+    expect(activeSpawn.received.some((m) => m.t === 'btw.close' && m.forkId === 'fork-r5-committed')).toBe(false)
+
+    const beforeDisconnectIdx = client2.received.length
+    await workerNode.stop()
+    await waitUntil(
+      () =>
+        client2.received
+          .slice(beforeDisconnectIdx)
+          .some(
+            (m) =>
+              m.t === 'ev' &&
+              m.event.kind === 'btw.state' &&
+              m.event.data.forkId === 'fork-r5-committed' &&
+              m.event.data.forkTerminated === true,
+          ),
+      '断链后仍通知 fork-r5-committed 终止',
+    )
+    const badGhostAfterDrop = client2.received
+      .slice(beforeDisconnectIdx)
+      .filter(
+        (m) =>
+          m.t === 'ev' &&
+          m.event.kind === 'btw.state' &&
+          m.event.data.forkId === 'fork-r5-bad' &&
+          m.event.data.forkTerminated === true,
+      )
+    expect(badGhostAfterDrop).toEqual([])
+  }, 30_000)
 })
