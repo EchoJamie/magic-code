@@ -30,6 +30,8 @@ function isValidTextCodepoint(n: number): boolean {
   return (
     Number.isInteger(n) &&
     n >= 32 &&
+    n !== 0x7f &&
+    (n < 0x80 || n > 0x9f) &&
     n <= 0x10ffff &&
     (n < 0xd800 || n > 0xdfff) &&
     (n < 57344 || n > 63743)
@@ -70,6 +72,7 @@ function mapKittyCsiU(
   codepoint: number,
   modifier: number,
   shiftedCodepoint?: number | undefined,
+  baseCodepoint?: number | undefined,
   associatedText?: string | undefined,
 ): BtwKey | null {
   const modBits = Math.max(0, modifier - 1)
@@ -110,8 +113,15 @@ function mapKittyCsiU(
   }
 
   if (ctrl && !alt && !superOrMeta) {
-    if (codepoint >= 32 && codepoint <= 0x7e) {
-      const ch = String.fromCodePoint(codepoint).toLowerCase()
+    let ch: string | undefined
+    if (codepoint >= 1 && codepoint <= 26) {
+      ch = String.fromCodePoint(codepoint + 96)
+    } else if (codepoint >= 32 && codepoint <= 0x7e) {
+      ch = String.fromCodePoint(codepoint).toLowerCase()
+    } else if (baseCodepoint !== undefined && baseCodepoint >= 32 && baseCodepoint <= 0x7e) {
+      ch = String.fromCodePoint(baseCodepoint).toLowerCase()
+    }
+    if (ch !== undefined) {
       switch (ch) {
         case 'a':
           return { kind: 'ctrl+a' }
@@ -142,12 +152,14 @@ function mapKittyCsiU(
 
   if (!ctrl && !alt && !superOrMeta) {
     if (associatedText !== undefined && associatedText !== '') {
-      const cps = associatedText
-        .split(':')
-        .map((part) => Number.parseInt(part, 10))
-        .filter(isValidTextCodepoint)
-      if (cps.length > 0) {
-        return { kind: 'text', text: String.fromCodePoint(...cps) }
+      let out = ''
+      for (const part of associatedText.split(':')) {
+        if (part === '') continue
+        const n = Number.parseInt(part, 10)
+        if (isValidTextCodepoint(n)) out += String.fromCodePoint(n)
+      }
+      if (out !== '') {
+        return { kind: 'text', text: out }
       }
     }
     const keypad = mapKittyKeypadPrintable(codepoint)
@@ -192,8 +204,9 @@ function mapCsiSequence(params: string, intermediates: string, finalByte: string
     if (eventType === 3) return null
     const cp = Number.parseInt(m[1]!, 10)
     const shiftedCp = m[2] === undefined || m[2] === '' ? undefined : Number.parseInt(m[2], 10)
+    const baseCp = m[3] === undefined || m[3] === '' ? undefined : Number.parseInt(m[3], 10)
     const mod = m[4] === undefined || m[4] === '' ? 1 : Number.parseInt(m[4], 10)
-    return mapKittyCsiU(cp, mod, shiftedCp, m[6])
+    return mapKittyCsiU(cp, mod, shiftedCp, baseCp, m[6])
   }
 
   const parts = params === '' ? [] : params.split(';')
@@ -336,6 +349,7 @@ export function createBtwKeyParser(onKey: (key: BtwKey) => void, options?: BtwKe
   let inPaste = false
   let pasteAcc = ''
   let carry = ''
+  let lastWasCarriageReturn = false
   let cancelCarryFlush: (() => void) | null = null
 
   const clearCarryTimer = (): void => {
@@ -367,6 +381,13 @@ export function createBtwKeyParser(onKey: (key: BtwKey) => void, options?: BtwKe
 
     while (i < segment.length) {
       const code = segment.charCodeAt(i)
+      if (lastWasCarriageReturn) {
+        lastWasCarriageReturn = false
+        if (code === 0x0a) {
+          i += 1
+          continue
+        }
+      }
 
       if (code === 0x1b) {
         flushPlain(i)
@@ -438,10 +459,15 @@ export function createBtwKeyParser(onKey: (key: BtwKey) => void, options?: BtwKe
 
       if (code < 0x20 || code === 0x7f) {
         flushPlain(i)
-        // CRLF (`\r\n`) 合并为一次回车
-        if (code === 0x0d && segment[i + 1] === '\n') {
+        // CRLF (`\r\n`) 合并为一次回车（含跨 chunk 分块边界的 `\r` + `\n`）
+        if (code === 0x0d) {
           onKey({ kind: 'enter' })
-          i += 2
+          if (segment[i + 1] === '\n') {
+            i += 2
+          } else {
+            i += 1
+            if (i === segment.length) lastWasCarriageReturn = true
+          }
           continue
         }
         const mapped = mapC0Control(code)
@@ -494,10 +520,11 @@ export function createBtwKeyParser(onKey: (key: BtwKey) => void, options?: BtwKe
         if (endIdx === -1) {
           return
         }
-        const pasted = pasteAcc.slice(0, endIdx)
+        const pasted = pasteAcc.slice(0, endIdx).replace(/[\ud800-\udfff]/gu, '')
         data = pasteAcc.slice(endIdx + PASTE_END.length)
         pasteAcc = ''
         inPaste = false
+        lastWasCarriageReturn = false
         onKey({ kind: 'paste', text: pasted })
         continue
       }
@@ -505,6 +532,7 @@ export function createBtwKeyParser(onKey: (key: BtwKey) => void, options?: BtwKe
       const startIdx = data.indexOf(PASTE_START)
       if (startIdx !== -1) {
         feedNonPaste(data.slice(0, startIdx))
+        lastWasCarriageReturn = false
         data = data.slice(startIdx + PASTE_START.length)
         inPaste = true
         pasteAcc = ''
@@ -520,6 +548,7 @@ export function createBtwKeyParser(onKey: (key: BtwKey) => void, options?: BtwKe
       )
       if (holdLen > 0) {
         feedNonPaste(data.slice(0, data.length - holdLen))
+        lastWasCarriageReturn = false
         carry = data.slice(data.length - holdLen)
         armCarryTimer()
         return
@@ -544,12 +573,13 @@ export function createBtwKeyParser(onKey: (key: BtwKey) => void, options?: BtwKe
       clearCarryTimer()
     }
     if (inPaste && pasteAcc !== '') {
-      onKey({ kind: 'paste', text: pasteAcc })
+      onKey({ kind: 'paste', text: pasteAcc.replace(/[\ud800-\udfff]/gu, '') })
       pasteAcc = ''
       inPaste = false
     } else if (carry !== '') {
       flushCarry()
     }
+    lastWasCarriageReturn = false
   }
 
   return { push, close }
@@ -577,6 +607,7 @@ export type BtwScreenHost = {
   readonly columns: () => number
   readonly rows: () => number
   readonly theme?: (() => ThemeTokens) | undefined
+  readonly signal?: AbortSignal | undefined
 }
 
 export async function runBtwScreen(host: BtwScreenHost): Promise<void> {
@@ -605,6 +636,11 @@ export async function runBtwScreen(host: BtwScreenHost): Promise<void> {
       closing = true
       nudge()
     }
+  }
+  const onStreamEnd = (): void => {
+    cleanup()
+    closing = true
+    nudge()
   }
 
   const raw = (on: boolean): void => {
@@ -636,8 +672,10 @@ export async function runBtwScreen(host: BtwScreenHost): Promise<void> {
     if (cleaned) return
     cleaned = true
     detachSignals()
+    host.signal?.removeEventListener('abort', onStreamEnd)
     parser.close()
     stdin.off('data', onData)
+    for (const ev of ['end', 'close', 'error'] as const) stdin.off(ev, onStreamEnd)
     stdout.off('resize', nudge)
     unsubscribe?.()
     raw(false)
@@ -649,8 +687,14 @@ export async function runBtwScreen(host: BtwScreenHost): Promise<void> {
   raw(true)
   stdin.resume()
   stdin.on('data', onData)
+  for (const ev of ['end', 'close', 'error'] as const) stdin.on(ev, onStreamEnd)
+  host.signal?.addEventListener('abort', onStreamEnd, { once: true })
   stdout.on('resize', nudge)
   unsubscribe = shell.subscribe(nudge)
+
+  if (stdin.readableEnded === true || stdin.destroyed === true || host.signal?.aborted === true) {
+    closing = true
+  }
 
   try {
     for (;;) {

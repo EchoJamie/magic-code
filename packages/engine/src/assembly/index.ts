@@ -231,6 +231,7 @@ export function assemble(options: AssembleOptions): Assembly {
       modelFetch: options.modelFetch,
       executionId: options.executionId,
       mcpTimeouts: options.mcpTimeouts,
+      ...(options.readonlyWake === true ? { readonlyWake: true as const } : {}),
     },
     coding: codingInjection,
     magic,
@@ -507,6 +508,7 @@ export function assemble(options: AssembleOptions): Assembly {
       materials,
       mcpTools,
       goal: recordsStore.goal,
+      ...(options.readonlyWake === true ? { readonlyWake: true as const } : {}),
       onBackgroundChanged: (view) => {
         backgroundViews.set(session, view)
       },
@@ -661,7 +663,7 @@ export function assemble(options: AssembleOptions): Assembly {
     if (nextSignature === lastMcpSignature) return
     lastMcpSignature = nextSignature
     if (chain !== undefined) {
-      sink.emit(chain.stamper.stamp('mcp.catalog', mcpCatalog(servers)))
+      sink.emit(stampTransient('mcp.catalog', mcpCatalog(servers)))
     }
   }
 
@@ -688,14 +690,14 @@ export function assemble(options: AssembleOptions): Assembly {
     if (skillsSourcesChanged && chain !== undefined) {
       const catalog = await skillCatalogOf()
       if (!lifetime.signal.aborted && chain !== undefined) {
-        sink.emit(chain.stamper.stamp('skills.catalog', catalog))
+        sink.emit(stampTransient('skills.catalog', catalog))
       }
     }
   }
 
   const listMcp = async (note?: string): Promise<void> => {
     if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
-    sink.emit(requireActiveStamper().stamp('mcp.catalog', mcpCatalogOf(note)))
+    sink.emit(stampTransient('mcp.catalog', mcpCatalogOf(note)))
   }
 
   const reconnectMcp = async (server: string): Promise<string> => {
@@ -979,6 +981,7 @@ export function assemble(options: AssembleOptions): Assembly {
     },
     workspaceRoots: workspace.roots(),
     boot: async () => {
+      if (options.readonlyWake === true) return
       let fallbackNotice: string | undefined
       if (startup !== undefined && options.activeWorktreeRoot === undefined) {
         const primaryRoot = workspace.defaultRoot()
@@ -1000,7 +1003,6 @@ export function assemble(options: AssembleOptions): Assembly {
           fallbackNotice = rec.reconcile.fallbackReason
         }
       }
-      if (options.readonlyWake === true) return
       if (startup !== undefined) await actions.recover(actionPorts())
       emitGitState(fallbackNotice !== undefined)
       if (fallbackNotice !== undefined && chain !== undefined) {

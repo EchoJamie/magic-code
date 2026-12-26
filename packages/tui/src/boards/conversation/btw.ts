@@ -179,13 +179,38 @@ export function activeInFlightBtwTurn(state: BtwSessionState): BtwTurn | undefin
   return undefined
 }
 
+// eslint-disable-next-line no-control-regex
+const ANSI_OR_ESCAPE_SEQUENCE =
+  /\u001b(?:\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[PX^_][^\u001b]*\u001b\\|\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|[\x20-\x7e])|\u009b[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]/g
+
+/**
+ * 净化多行草稿、粘贴片段与对话正文中的终端转义序列、控制字符（保留 `\n` 与 `\t`）及孤立代理码元，
+ * 严防备用屏直写 `stdout` 时发生 `?1049l` / `2J` 屏幕击穿或 `\x08` 光标列偏移。
+ */
+export function sanitizeBtwMultilineText(text: string): string {
+  if (text === '') return ''
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u2028\u2029]/g, '\n')
+    .replace(ANSI_OR_ESCAPE_SEQUENCE, '')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '')
+    .replace(/[\ud800-\udfff]/gu, '')
+}
+
+/** 净化单行搜索词与底栏提示：先剥离 ANSI 转义序列，再折平空白并过滤一切控制字节。 */
+export function sanitizeBtwInlineText(text: string): string {
+  if (text === '') return ''
+  return sanitizeForDisplay(sanitizeBtwMultilineText(text).replace(/[\r\n\t]+/g, ' '))
+}
+
 export function btwRowsOf(turns: readonly BtwTurn[]): readonly LogRow[] {
   const rows: LogRow[] = []
   for (const turn of turns) {
     rows.push({
       kind: 'user',
       key: `btw:u:${turn.requestId}`,
-      text: turn.questionText,
+      text: sanitizeBtwMultilineText(turn.questionText),
       echoed: true,
       ...(turn.images.length > 0 ? { images: turn.images } : {}),
       ...(turn.skills.length > 0 ? { skills: turn.skills } : {}),
@@ -194,7 +219,7 @@ export function btwRowsOf(turns: readonly BtwTurn[]): readonly LogRow[] {
       rows.push({
         kind: 'assistant',
         key: `btw:a:${turn.requestId}`,
-        text: turn.answerText,
+        text: sanitizeBtwMultilineText(turn.answerText),
       })
     } else if (turn.status === 'thinking' || turn.status === 'streaming') {
       rows.push({
@@ -541,6 +566,11 @@ type BtwChromePlan = {
   readonly editorLayout: ReturnType<typeof composerLayout> | null
 }
 
+function safeDraftForRender(draft: string): string {
+  // eslint-disable-next-line no-control-regex
+  return draft.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '·')
+}
+
 function computeBtwChromePlan(
   state: BtwSessionState,
   columns: number,
@@ -554,7 +584,7 @@ function computeBtwChromePlan(
     if (state.mode === 'compose' && actualRows >= 2 && actualCols >= 6) {
       const headerRows = actualRows >= 3 ? 1 : 0
       const footerRows = actualRows >= 4 ? 1 : 0
-      const editorLayout = composerLayout(state.draft, state.caret, actualCols, 1, state.refs)
+      const editorLayout = composerLayout(safeDraftForRender(state.draft), state.caret, actualCols, 1, state.refs)
       const bodyHeight = Math.max(0, actualRows - headerRows - 1 - footerRows)
       return {
         actualCols,
@@ -618,7 +648,13 @@ function computeBtwChromePlan(
     1,
     Math.min(maxDraftLinesOf(actualRows), actualRows - headerRows - 1 - fixedComposeChrome),
   )
-  const editorLayout = composerLayout(state.draft, state.caret, actualCols, maxEditorLines, state.refs)
+  const editorLayout = composerLayout(
+    safeDraftForRender(state.draft),
+    state.caret,
+    actualCols,
+    maxEditorLines,
+    state.refs,
+  )
   const bottomCount = fixedComposeChrome + editorLayout.rows.length
   const bodyHeight = Math.max(1, actualRows - headerRows - bottomCount)
 
@@ -824,11 +860,14 @@ export function stepBtwKey(
     if (state.asking !== null) {
       switch (key.kind) {
         case 'text':
-        case 'paste':
+        case 'paste': {
+          const clean = sanitizeBtwInlineText(key.text)
+          if (clean === '') return { state, effects: [] }
           return {
-            state: { ...state, asking: state.asking + key.text.replace(/[\r\n]+/g, ' ') },
+            state: { ...state, asking: state.asking + clean },
             effects: [],
           }
+        }
         case 'backspace':
           return {
             state: { ...state, asking: state.asking.slice(0, stepLeft(state.asking, state.asking.length)) },
@@ -1301,8 +1340,8 @@ export function stepBtwKey(
       }
     }
     case 'paste': {
-      if (key.text === '') return { state: base, effects: [] }
-      const normalized = key.text.replace(/\r\n?/g, '\n')
+      const normalized = sanitizeBtwMultilineText(key.text)
+      if (normalized === '') return { state: base, effects: [] }
       const nextDraft = base.draft.slice(0, at) + normalized + base.draft.slice(at)
       const nextRefs = insertText(base.refs, at, normalized.length)
       return {
@@ -1319,13 +1358,14 @@ export function stepBtwKey(
       }
     }
     case 'text': {
-      if (key.text === '') return { state: base, effects: [] }
-      const nextDraft = base.draft.slice(0, at) + key.text + base.draft.slice(at)
-      const nextCaret = at + key.text.length
-      const nextRefs = insertText(base.refs, at, key.text.length)
+      const cleanText = sanitizeBtwMultilineText(key.text)
+      if (cleanText === '') return { state: base, effects: [] }
+      const nextDraft = base.draft.slice(0, at) + cleanText + base.draft.slice(at)
+      const nextCaret = at + cleanText.length
+      const nextRefs = insertText(base.refs, at, cleanText.length)
 
-      const lastAtInChunk = key.text.lastIndexOf('@')
-      if (lastAtInChunk !== -1 && !/\s/.test(key.text.slice(lastAtInChunk + 1))) {
+      const lastAtInChunk = cleanText.lastIndexOf('@')
+      if (lastAtInChunk !== -1 && !/\s/.test(cleanText.slice(lastAtInChunk + 1))) {
         const atTriggerEnd = at + lastAtInChunk + 1
         if (opensPathAt(nextDraft, atTriggerEnd)) {
           const query = nextDraft.slice(atTriggerEnd, nextCaret)
@@ -1643,8 +1683,9 @@ export function renderBtwFrame(input: {
 
   const buildBrowseFooterRow = (): string => {
     if (state.asking !== null) {
+      const safeAsking = sanitizeBtwInlineText(state.asking)
       return paintTwoColumnRow(
-        `/ ${state.asking}▏`,
+        `/ ${safeAsking}▏`,
         (clipped) =>
           clipped.startsWith('/')
             ? styleText('/', theme.accent.brand, theme, true) +
@@ -1662,11 +1703,13 @@ export function renderBtwFrame(input: {
         ? '暂无快问记录'
         : `${effectiveTop + 1}-${Math.min(total, effectiveTop + shownRows)} / ${total} 行`
     const safeAt = hits.length === 0 ? 0 : Math.min(Math.max(0, state.at), hits.length - 1)
+    const safeTerm = state.term === '' ? '' : sanitizeBtwInlineText(state.term)
     const searchText =
-      state.term === ''
+      safeTerm === ''
         ? ''
-        : `  /${state.term} ${hits.length === 0 ? 0 : safeAt + 1}/${hits.length}`
-    const noteText = state.note === null ? '' : `  ${state.note}`
+        : `  /${safeTerm} ${hits.length === 0 ? 0 : safeAt + 1}/${hits.length}`
+    const safeNote = state.note === null ? null : sanitizeBtwInlineText(state.note)
+    const noteText = safeNote === null ? '' : `  ${safeNote}`
     const leftFooterPlain = `${rangeText}${searchText}${noteText}`
     const inFlight = activeInFlightBtwTurn(state) !== undefined
     const rightHints = inFlight
@@ -1676,15 +1719,15 @@ export function renderBtwFrame(input: {
     return paintTwoColumnRow(
       leftFooterPlain,
       (clipped) => {
-        if (state.note !== null && clipped.includes(state.note)) {
-          const idx = clipped.indexOf(state.note)
-          const noteTone = state.note.startsWith(SYMBOLS.ok) ? theme.semantic.ok : theme.semantic.warn
+        if (safeNote !== null && safeNote !== '' && clipped.includes(safeNote)) {
+          const idx = clipped.indexOf(safeNote)
+          const noteTone = safeNote.startsWith(SYMBOLS.ok) ? theme.semantic.ok : theme.semantic.warn
           return (
             styleText(clipped.slice(0, idx), theme.text.muted, theme) +
             styleText(clipped.slice(idx), noteTone, theme)
           )
         }
-        if (state.term !== '' && searchText !== '' && clipped.includes(searchText.trim())) {
+        if (safeTerm !== '' && searchText !== '' && clipped.includes(searchText.trim())) {
           const idx = clipped.indexOf(searchText.trim())
           return (
             styleText(clipped.slice(0, idx), theme.text.muted, theme) +
@@ -1725,11 +1768,12 @@ export function renderBtwFrame(input: {
   }
 
   const buildComposeFooterRow = (): string => {
+    const safeNote = state.note === null ? null : sanitizeBtwInlineText(state.note)
     if (safeCols <= 2) {
-      return styleText(clip(state.note ?? 'Esc', safeCols), theme.text.muted, theme)
+      return styleText(clip(safeNote ?? 'Esc', safeCols), theme.text.muted, theme)
     }
-    return state.note !== null
-      ? ` ${styleText(clip(state.note, innerWidth), theme.semantic.warn, theme)}`
+    return safeNote !== null
+      ? ` ${styleText(clip(safeNote, innerWidth), theme.semantic.warn, theme)}`
       : state.pathPicker !== null
         ? ` ${styleText(clip('↑↓ 选择  Tab 补全目录  Enter 选入  Esc 收起候选', innerWidth), theme.text.muted, theme)}`
         : state.skillCompletion !== null

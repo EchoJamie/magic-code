@@ -43,6 +43,7 @@ import {
 import {
   FAST_TIMINGS,
   connectRawClient,
+  connectRawObserver,
   createTempMagic,
   pairTwoNodes,
   runCleanups,
@@ -1282,4 +1283,457 @@ describe('/btw 旁路只读快问跨组件系统回归', () => {
       .filter((m) => m.t === 'ev' && m.event.kind === 'btw.state')
     expect(ghostBtwStates).toEqual([])
   })
+
+  test('第 3 轮盲测回归：失效 Worktree 冷态 /btw 零写库、含 pending 待办冷会话保活按期回收、协作子成员切模刷新旁路、热态 model.list 零写 records_meta、runtime.read 隔离空闲旁路及 Cluster 拒执 session.open 状态同步', async () => {
+    const btwModels: string[] = []
+    const llmServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (req.method === 'GET' && url.pathname.endsWith('/models')) {
+          return Response.json({ object: 'list', data: [] })
+        }
+        const body = (await req.json()) as Record<string, unknown>
+        const model = String(body['model'] ?? 'm-main')
+        if (isTitleCall(body)) return sseResponse(model, ['第3轮回归标题'])
+        const isBtw = extractRequestText(body).includes(BTW_INSTRUCTION_MARKER)
+        if (isBtw) btwModels.push(model)
+        return sseResponse(model, [isBtw ? `旁路[${model}]` : `主线[${model}]`])
+      },
+    })
+    cleanups.push(() => llmServer.stop(true))
+
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'magic-btw-sys-r3-')))
+    const home = join(root, 'home')
+    const ws = join(root, 'ws')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(ws, { recursive: true })
+    const realWs = realpathSync(ws)
+    const vanishedWtPath = join(root, 'wt-deleted-on-disk')
+
+    const magic = resolveMagicHome({ MAGIC_HOME: undefined }, home)
+    mkdirSync(magic.base, { recursive: true })
+    const writeCfg = (extraTag?: string) => {
+      writeFileSync(
+        join(magic.base, CONFIG_FILE_NAME),
+        JSON.stringify({
+          dataDir: magic.base,
+          workspaceRoots: [realWs],
+          providers: {
+            local: {
+              protocol: 'chat-completions',
+              baseURL: `http://127.0.0.1:${llmServer.port}/v1`,
+              apiKey: 'sk-test-r3',
+              ...(extraTag === undefined ? {} : { name: extraTag }),
+            },
+          },
+          models: {
+            default: { provider: 'local', model: 'm-main' },
+            cantrip: { provider: 'local', model: 'm-fast' },
+            spell: { provider: 'local', model: 'm-main' },
+            arcane: { provider: 'local', model: 'm-pro' },
+          },
+          defaultTier: 'spell',
+        }),
+        'utf8',
+      )
+    }
+    writeCfg()
+
+    let reconcileCalls = 0
+    const liveSpawned = new Map<string, { readonly session: string | null; readonly readonlyWake: boolean }>()
+    const paths = runPathsOf(magic, tmpdir())
+    const started = await startManager({
+      paths,
+      magic,
+      coding: {
+        createWorkspaceIsolation: ({ store, now }) => ({
+          promptInfo: (input) => ({
+            primaryRoot: input.primaryRoot,
+            activeRoot: input.activeRoot,
+            git: input.git,
+            ...(input.alias === undefined ? {} : { alias: input.alias }),
+            ...(input.managed === undefined ? {} : { managed: input.managed }),
+          }),
+          list: async ({ primaryRoot, activeRoot }) => ({
+            primaryRoot,
+            activeRoot: activeRoot ?? primaryRoot,
+            activeWorktreeId: null,
+            multiRepo: false,
+            repos: [],
+            worktrees: [],
+          }),
+          reconcileSession: async ({ session, primaryRoot }) => {
+            reconcileCalls += 1
+            const wtId = store.getSessionActiveWorktree(session)
+            const wt = wtId === null ? undefined : store.getWorktree(wtId)
+            if (wt !== undefined && !existsSync(wt.path)) {
+              store.markWorktreeRemoved(wt.id, now())
+              store.setSessionActiveWorktree(session, null)
+              return {
+                activeRoot: primaryRoot,
+                worktreeId: null,
+                git: null,
+                fallbackReason: '原工作树已不存在，已自动回到主工作区',
+              }
+            }
+            return { activeRoot: wt?.path ?? primaryRoot, worktreeId: wt?.id ?? null, git: null }
+          },
+        }),
+      },
+      launch: {
+        spawn(request: ExecutorSpawn): ExecutorSpawned {
+          liveSpawned.set(request.executionId, {
+            session: request.session,
+            readonlyWake: request.readonlyWake === true,
+          })
+          const inner = createRealExecutorLauncher({}).spawn(request)
+          return {
+            ...inner,
+            onExit(fn) {
+              inner.onExit((why) => {
+                liveSpawned.delete(request.executionId)
+                fn(why)
+              })
+            },
+          }
+        },
+      },
+      clusterTimings: FAST_TIMINGS,
+      stopGraceMs: 100,
+      stopKillMs: 100,
+      probeIntervalMs: 25,
+      keepAliveMs: 80,
+    })
+    if (started.role !== 'manager') throw new Error(`expected manager, got ${started.role}`)
+
+    const clients: ManagerClient[] = []
+    const observerCleanups: CleanupStack = []
+    cleanups.push(async () => {
+      await runCleanups(observerCleanups)
+      for (const c of clients) c.close()
+      started.manager.stop('r3 done')
+      await started.manager.waitUntilExit()
+      rmSync(paths.dir, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
+    })
+
+    const sVanish = 's-r3-wt-vanish'
+    const sPending = 's-r3-pending-keepalive'
+    const sCollabRoot = 's-r3-collab-root'
+    const sCollabSub = 's-r3-collab-sub'
+    {
+      const store = createRecordsStore({ dataDir: magic.base, workspace: [realWs] })
+      try {
+        for (const sid of [sVanish, sPending, sCollabRoot, sCollabSub]) {
+          store.createSession(sid, 1000)
+          store.anchorSessionWorkspace(sid, [realWs])
+          store.setSessionModel(sid, 'm-main', 'local')
+          const svc = store.serviceFor(sid)
+          svc.appendEntry({ kind: 'user', content: { text: `历史提问 ${sid}` }, at: 1001 })
+          svc.appendEntry({ kind: 'assistant', content: { text: `历史回答 ${sid}` }, at: 1002 })
+        }
+
+        // 1) sVanish 绑定一个磁盘上已不存在的活跃 Worktree
+        const proj = store.worktrees.ensureProject({
+          id: 'proj-vanish',
+          primaryRoot: realWs,
+          name: 'ws',
+          now: 1000,
+        })
+        store.worktrees.upsertWorktree({
+          id: 'wt-vanished',
+          projectId: proj.id,
+          repoCommonDir: join(realWs, '.git'),
+          repoName: 'ws',
+          alias: 'wt-vanished',
+          path: vanishedWtPath,
+          branch: 'feat/gone',
+          managed: true,
+          ownerWorkRoot: sVanish,
+          state: 'active',
+          createdAt: 1000,
+          updatedAt: 1000,
+        })
+        store.worktrees.setSessionActiveWorktree(sVanish, 'wt-vanished')
+
+        // 2) sPending 含有一条未消费的 pending 输入账本行
+        store.serviceFor(sPending).inputs.accept(
+          { ref: 'pending-r3-1', text: '排队未消费消息', purpose: 'next' },
+          1005,
+        )
+
+        // 3) 协作组 + stopped 子成员
+        store.collaboration.ensureCoordinator({ collabId: sCollabRoot, sessionId: sCollabRoot, at: 1000 })
+        store.collaboration.registerWorker({
+          collabId: sCollabRoot,
+          name: 'reviewer',
+          sessionId: sCollabSub,
+          workspaceMode: 'inherit',
+          at: 1001,
+        })
+        store.collaboration.updateMemberState(sCollabSub, { state: 'stopped', at: 1002 })
+      } finally {
+        store.close()
+      }
+    }
+
+    const snapshotAllSqliteTables = (): Record<string, unknown[]> => {
+      const db = new Database(join(magic.base, 'records.db'), { readonly: true })
+      try {
+        const names = db
+          .query<{ name: string }, []>(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+          )
+          .all()
+          .map((r) => r.name)
+        const snap: Record<string, unknown[]> = {}
+        for (const name of names) snap[name] = db.query(`SELECT * FROM "${name}"`).all()
+        return snap
+      } finally {
+        db.close()
+      }
+    }
+
+    // A) 失效 Worktree 冷态 /btw + 配置热重载：绝不触发写库的 reconcile，全库 20 表 100% 零改动
+    const beforeVanish = snapshotAllSqliteTables()
+    const cVanish = (await connectManager(paths.socket, { cwd: realWs, session: sVanish }))!
+    clients.push(cVanish)
+    const evVanish: KernelEvent[] = []
+    cVanish.onEvent((e) => evVanish.push(e))
+    await waitUntil(() => evVanish.some((e) => e.kind === 'session.history' && e.data.done), 'sVanish 历史加载')
+
+    cVanish.send({
+      type: 'btw.ask',
+      session: sVanish,
+      forkId: 'fork-vanish',
+      requestId: 'req-vanish',
+      text: '失效工作树冷态快问',
+    })
+    await waitUntil(
+      () => evVanish.some((e) => e.kind === 'btw.state' && e.data.requestId === 'req-vanish' && e.data.state === 'completed'),
+      '失效工作树 /btw 完成',
+    )
+    // 触发一次 config.json 变更热重载，验证 readonlyWake 仍不写 records_meta 或 events
+    writeCfg('reloaded-provider')
+    await new Promise((r) => setTimeout(r, 70))
+    cVanish.send({ type: 'btw.close', session: sVanish, forkId: 'fork-vanish' })
+    expect(reconcileCalls).toBe(0)
+    expect(snapshotAllSqliteTables()).toEqual(beforeVanish)
+
+    // 紧接着在只有空闲 readonlyWake 存活期间检查 native.runtime.read：canChangeData 应为 true 且 mcp 不含旁路幽灵会话
+    const obs = await connectRawObserver(observerCleanups, started.manager, magic.base)
+    obs.send({
+      t: 'native.runtime.read',
+      request: 'rt-r3-1',
+    })
+    await waitUntil(
+      () => obs.received.some((m) => 'request' in m && m.request === 'rt-r3-1'),
+      '收到 native.runtime.read 响应',
+    )
+    const rtReply = obs.received.find((m) => 'request' in m && m.request === 'rt-r3-1') as
+      | { readonly canChangeData?: boolean; readonly mcp?: readonly unknown[] }
+      | undefined
+    expect(rtReply?.canChangeData).toBe(true)
+    expect(rtReply?.mcp).toEqual([])
+    obs.close()
+
+    // B) 热态会话下发送 model.list 不推进 records_meta.next_id，且正常恢复 sVanish 时 reconcile 仍能执行并下发回退通知
+    cVanish.send({ type: 'input.submit', ref: 'resume-vanish', text: '恢复主会话', purpose: 'current' })
+    await waitUntil(() => evVanish.some((e) => e.kind === 'turn.end'), 'sVanish 主会话恢复完成')
+    expect(reconcileCalls).toBeGreaterThanOrEqual(1)
+    expect(
+      evVanish.some(
+        (e) => e.kind === 'worktree.catalog' && e.data.note?.includes('原工作树已不存在'),
+      ),
+    ).toBe(true)
+
+    const metaBeforeModelList = snapshotAllSqliteTables()['records_meta']
+    evVanish.length = 0
+    cVanish.send({ type: 'model.list' })
+    await waitUntil(() => evVanish.some((e) => e.kind === 'model.catalog'), '热态收到 model.catalog')
+    expect(snapshotAllSqliteTables()['records_meta']).toEqual(metaBeforeModelList)
+    cVanish.close()
+
+    // C) 含 pending 输入账本行的冷会话 sPending 执行 /btw 并断连后，readonlyWake 进程在 keepAliveMs 后正常回收（零僵尸残留）
+    const cPending = (await connectManager(paths.socket, { cwd: realWs, session: sPending }))!
+    clients.push(cPending)
+    const evPending: KernelEvent[] = []
+    cPending.onEvent((e) => evPending.push(e))
+    cPending.send({
+      type: 'btw.ask',
+      session: sPending,
+      forkId: 'fork-pending',
+      requestId: 'req-pending',
+      text: '检查待办会话保活回收',
+    })
+    await waitUntil(
+      () => evPending.some((e) => e.kind === 'btw.state' && e.data.requestId === 'req-pending' && e.data.state === 'completed'),
+      'sPending /btw 完成',
+    )
+    cPending.send({ type: 'btw.close', session: sPending, forkId: 'fork-pending' })
+    cPending.close()
+    await waitUntil(
+      () => ![...liveSpawned.values()].some((x) => x.session === sPending),
+      '含 pending 待办冷会话的 readonlyWake 进程按期回收',
+    )
+
+    // D) 协作子成员冷态 /btw 缓存 readonlyWake 后执行 /model 切到 arcane，再次打开 /btw 立即使用新模型 m-pro
+    btwModels.length = 0
+    const cSub = (await connectManager(paths.socket, { cwd: realWs, session: sCollabSub }))!
+    clients.push(cSub)
+    const evSub: KernelEvent[] = []
+    cSub.onEvent((e) => evSub.push(e))
+    await waitUntil(() => evSub.some((e) => e.kind === 'session.history' && e.data.done), '子成员历史加载')
+
+    cSub.send({
+      type: 'btw.ask',
+      session: sCollabSub,
+      forkId: 'fork-sub-1',
+      requestId: 'req-sub-1',
+      text: '切模前第1次快问',
+    })
+    await waitUntil(
+      () => evSub.some((e) => e.kind === 'btw.state' && e.data.requestId === 'req-sub-1' && e.data.state === 'completed'),
+      '子成员切模前 /btw 完成',
+    )
+    cSub.send({ type: 'btw.close', session: sCollabSub, forkId: 'fork-sub-1' })
+
+    evSub.length = 0
+    cSub.send({ type: 'model.switch', choice: 'arcane' })
+    await waitUntil(
+      () =>
+        evSub.some(
+          (e) =>
+            e.kind === 'collaboration.view' &&
+            e.data.members.some((m) => m.member.name === 'reviewer' && m.member.model?.model === 'm-pro'),
+        ),
+      '子成员模型配置已更新为 m-pro',
+    )
+
+    cSub.send({
+      type: 'btw.ask',
+      session: sCollabSub,
+      forkId: 'fork-sub-2',
+      requestId: 'req-sub-2',
+      text: '切模后第2次快问',
+    })
+    await waitUntil(
+      () => evSub.some((e) => e.kind === 'btw.state' && e.data.requestId === 'req-sub-2' && e.data.state === 'completed'),
+      '子成员切模后 /btw 完成',
+    )
+    expect(btwModels).toEqual(['m-main', 'm-pro'])
+    cSub.send({ type: 'btw.close', session: sCollabSub, forkId: 'fork-sub-2' })
+    cSub.close()
+
+    // E) Cluster 远端 session.open 被拒时不提前抹除 Entry openBtwFork，且切回协作主会话时 Worker 正确回收子成员 Fork
+    const clusterCleanups: CleanupStack = []
+    cleanups.push(() => runCleanups(clusterCleanups))
+    const magicEntry = createTempMagic(clusterCleanups, 'btw-r3c', 'entry')
+    const magicWorker = createTempMagic(clusterCleanups, 'btw-r3c', 'worker')
+    const wsEntry = join(magicEntry.home, 'ws-entry')
+    const wsWorker = join(magicWorker.home, 'ws-worker')
+    mkdirSync(wsEntry, { recursive: true })
+    mkdirSync(wsWorker, { recursive: true })
+    mkdirSync(magicEntry.base, { recursive: true })
+    mkdirSync(magicWorker.base, { recursive: true })
+    writeFileSync(
+      join(magicEntry.base, CONFIG_FILE_NAME),
+      JSON.stringify({ dataDir: magicEntry.base, workspaceRoots: [wsEntry], providers: {} }),
+      'utf8',
+    )
+    writeFileSync(
+      join(magicWorker.base, CONFIG_FILE_NAME),
+      JSON.stringify({ dataDir: magicWorker.base, workspaceRoots: [wsWorker], providers: {} }),
+      'utf8',
+    )
+
+    // 在 Worker 预置协作主会话 + 子会话
+    {
+      const wStore = createRecordsStore({ dataDir: magicWorker.base, workspace: [wsWorker] })
+      try {
+        for (const sid of ['w-collab-root', 'w-collab-sub']) {
+          wStore.createSession(sid, 1000)
+          wStore.anchorSessionWorkspace(sid, [wsWorker])
+          wStore.serviceFor(sid).appendEntry({ kind: 'user', content: { text: sid }, at: 1001 })
+        }
+        wStore.collaboration.ensureCoordinator({ collabId: 'w-collab-root', sessionId: 'w-collab-root', at: 1000 })
+        wStore.collaboration.registerWorker({
+          collabId: 'w-collab-root',
+          name: 'helper',
+          sessionId: 'w-collab-sub',
+          workspaceMode: 'inherit',
+          at: 1001,
+        })
+        wStore.collaboration.updateMemberState('w-collab-sub', { state: 'stopped', at: 1002 })
+      } finally {
+        wStore.close()
+      }
+    }
+
+    const portWorker = await reservePort()
+    const entryNode = await startNode(clusterCleanups, magicEntry, { nodeName: 'EntryR3', timings: FAST_TIMINGS })
+    const workerNode = await startNode(clusterCleanups, magicWorker, {
+      nodeName: 'WorkerR3',
+      listenPort: portWorker,
+      timings: FAST_TIMINGS,
+    })
+    const { nodeB } = await pairTwoNodes(
+      clusterCleanups,
+      entryNode,
+      workerNode,
+      `127.0.0.1:${portWorker}`,
+      'WorkerR3',
+    )
+
+    const rawClient = await connectRawClient(clusterCleanups, runPathsOf(magicEntry, '/tmp').socket)
+    rawClient.send({
+      t: 'hello',
+      role: 'client',
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      cwd: wsWorker,
+      workspace: wsWorker,
+      nodeId: nodeB,
+      session: 'w-collab-root',
+    })
+    await waitUntil(() => rawClient.received.some((m) => m.t === 'welcome'), 'cluster r3 welcome')
+
+    // 连接选在 w-collab-root 上，对子会话 w-collab-sub 发起 /btw
+    rawClient.send({
+      t: 'cmd',
+      gen: null,
+      cmd: {
+        type: 'btw.ask',
+        session: 'w-collab-sub',
+        forkId: 'fork-r3-sub',
+        requestId: 'req-r3-sub-1',
+        text: '子成员跨节点快问',
+      },
+    })
+    await waitUntil(
+      () => workerNode.spawns.some((s) => s.received.some((m) => m.t === 'btw.ask' && m.forkId === 'fork-r3-sub')),
+      'worker 收到子成员 btw.ask',
+    )
+    const subSpawn = workerNode.spawns.find((s) =>
+      s.received.some((m) => m.t === 'btw.ask' && m.forkId === 'fork-r3-sub'),
+    )!
+
+    // 1) 发送不存在会话的 session.open（被 Worker 拒绝）：Worker 未关闭 fork-r3-sub，切回本地时 Entry 仍须发出 forkTerminated 结算
+    rawClient.send({ t: 'cmd', gen: null, cmd: { type: 'session.open', session: 'non-existent-session' } })
+    await waitUntil(
+      () => rawClient.received.some((m) => m.t === 'line' && m.text.includes('不可达')),
+      'Worker 拒绝不可达 session.open',
+    )
+    expect(subSpawn.received.some((m) => m.t === 'btw.close' && m.forkId === 'fork-r3-sub')).toBe(false)
+
+    // 2) 发送 session.open('w-collab-root') 切回主会话：Worker retarget 必须自动向 subSpawn 下发 btw.close 回收子成员 Fork
+    rawClient.send({ t: 'cmd', gen: null, cmd: { type: 'session.open', session: 'w-collab-root' } })
+    await waitUntil(
+      () => subSpawn.received.some((m) => m.t === 'btw.close' && m.forkId === 'fork-r3-sub'),
+      'Worker 在切回协作主会话时自动回收子成员 Fork',
+    )
+  }, 20_000)
 })

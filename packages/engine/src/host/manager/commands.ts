@@ -1387,7 +1387,8 @@ export function installCommands(ctx: ManagerContext): void {
     // 协作里的重停只从停止请求的重档（collaboration/worker）到达（见 `stopRun`）。
     if (activeCollaboration !== undefined && subSession !== undefined && command.type === 'model.switch') {
       // 复用现有会话模型入口，但落点只在这个成员：持久写回成员身份并配置它的执行者。
-      await collaborationCommand(conn, { type: 'collaboration.configure', member: subSession.name, model: command })
+      const { type: _type, ...model } = command
+      await collaborationCommand(conn, { type: 'collaboration.configure', member: subSession.name, model })
       return
     }
 

@@ -292,12 +292,18 @@ function flipBytes(rows: number): string {
 
 // —— 活壳 ——
 
+export type ActiveTerminalSuspend = {
+  readonly done: Promise<void>
+  readonly abort: () => void
+}
+
 export type TuiAppProps = {
   readonly shell: Shell
   readonly theme?: ThemeTokens | undefined
   readonly detectedAppearance?: 'dark' | 'light' | undefined
   readonly noColorEnv?: boolean | undefined
   readonly home?: string | undefined
+  readonly onSuspendChange?: ((active: ActiveTerminalSuspend | null) => void) | undefined
 }
 
 const TICK_MS = 200
@@ -349,7 +355,7 @@ function useFlipOnNewPage(shell: Shell, rows: number, inScreen: RefObject<boolea
   }, [shell, write, inScreen])
 }
 
-export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: TuiAppProps) {
+export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onSuspendChange }: TuiAppProps) {
   const store = useMemo(() => createShellStore(shell), [shell])
   const overlaySlice = useShellSlice(store, selectOverlaySlice, overlaySliceEqual)
   const statusSlice = useShellSlice(store, selectStatusSlice, statusSliceEqual)
@@ -479,7 +485,8 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
   const openBtwScreen = (): void => {
     if (inScreen.current || shell.getBtw() === null) return
     inScreen.current = true
-    void suspendTerminal(async () => {
+    const abortScreen = new AbortController()
+    const done = suspendTerminal(async () => {
       try {
         await runBtwScreen({
           stdin,
@@ -488,14 +495,19 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
           columns: () => stdout.columns ?? columnsRef.current,
           rows: () => stdout.rows ?? rowsRef.current,
           theme: () => resolvedThemeRef.current,
+          signal: abortScreen.signal,
         })
       } finally {
         shell.closeBtw()
       }
     }).finally(() => {
+      onSuspendChange?.(null)
       inScreen.current = false
-      presentNotice(shell.getView())
+      if (!abortScreen.signal.aborted) {
+        presentNotice(shell.getView())
+      }
     })
+    onSuspendChange?.({ done, abort: () => abortScreen.abort() })
   }
 
   const feed = (key: ShellKey): void => {

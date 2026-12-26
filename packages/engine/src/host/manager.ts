@@ -686,6 +686,23 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       send(live, { t: 'collaboration.input' })
     },
     configureExecutor: async (session, model) => {
+      for (const one of executors) {
+        if (
+          one.readonlyWake === true &&
+          one.run.session === session &&
+          one.run.ended === undefined &&
+          !one.run.stopping &&
+          !one.exited
+        ) {
+          if (one.run.ready) {
+            await control.configure(one, model).catch(() => undefined)
+          } else if (!btw.hasActiveForks(one)) {
+            one.run.stopping = true
+            send(one, { t: 'bye', why: '成员模型已切换，回收尚未就绪的旧只读旁路实例' })
+            void lateHooks.runStops.escalateStop(one)
+          }
+        }
+      }
       const live = lateHooks.liveOf(session)
       if (live === undefined) return undefined
       await control.configure(live, model)
@@ -1154,11 +1171,16 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   ctx.runtime = {
     read: async () => {
       syncMcpCatalogFromDisk()
-      const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping)
+      const current = [...executors].filter(
+        executor => !executor.readonlyWake && !executor.exited && !executor.run.stopping,
+      )
       await Promise.all(current.map(executor => control.settings(executor, undefined, true)))
       refreshMcpProjection(false)
+      const hasBusyExecutor = [...executors].some(
+        one => !one.readonlyWake || ctx.btw?.hasActiveForks(one) === true,
+      )
       return {
-        canChangeData: !(await ctx.localNativeWorks()).some(work => work.affected) && executors.size === 0,
+        canChangeData: !(await ctx.localNativeWorks()).some(work => work.affected) && !hasBusyExecutor,
         mcp: current.flatMap(executor => executor.run.session === null ? [] : [{
           session: executor.run.session,
           gen: ctx.workStopGeneration(executor.run.session),

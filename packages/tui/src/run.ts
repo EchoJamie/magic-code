@@ -252,7 +252,18 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
   // 屏上那一格变了就跟着起停——**同一个读数**，不另存一份「我记得开着」
   const unsubscribeVoice = shell.subscribe(() => applyVoice(shell.getView().voiceEnabled))
 
-  const app = render(h(TuiApp, { shell, detectedAppearance: detected, noColorEnv, home: options.home }), {
+  let activeSuspend: import('./components/app.ts').ActiveTerminalSuspend | null = null
+  const app = render(
+    h(TuiApp, {
+      shell,
+      detectedAppearance: detected,
+      noColorEnv,
+      home: options.home,
+      onSuspendChange: (next) => {
+        activeSuspend = next
+      },
+    }),
+    {
     stdin,
     stdout,
     // ⚠️ **不接管整屏**（第 21 轮 · 渲染模型＝内联）：内容写进终端主缓冲 ⇒
@@ -307,11 +318,25 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
   // ⚠️ **`unmounted` 那道闸不能省**：`end` 与 `close` 前后脚（实测 1ms 内），信号还可能再来
   //    一下——`app.unmount()` 只该走一次（重入会让 Ink 抛「已经卸载」一类的话，把真因盖掉）。
   let unmounted = false
+  let closePending = false
   let terminalGone = false
 
-  /** 真收摊——**只走一遍**（`unmounted` 守门）。 */
+  /** 真收摊——**只走一遍**（`unmounted` 守门）；备用屏挂起期间先收退备用屏、待 `endSuspend` 恢复对称后再 `unmount`，避免 Ink 在已卸载态执行 `resumeInput()` 泄漏 `?2004h` 与 raw stdin 监听器。 */
   const closeOut = (): void => {
     if (unmounted) return
+    if (activeSuspend !== null) {
+      if (closePending) return
+      closePending = true
+      const suspended = activeSuspend
+      suspended.abort()
+      void suspended.done.finally(() => {
+        if (unmounted) return
+        unmounted = true
+        applyVoice(false)
+        app.unmount()
+      })
+      return
+    }
     unmounted = true
     applyVoice(false)
     app.unmount()

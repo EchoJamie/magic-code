@@ -49,6 +49,7 @@ export function installKeepAlive(ctx: ManagerContext): void {
     tier: 'builtin',
     order: -200,
     run({ input: { executor } }) {
+      if (executor.readonlyWake) return { action: 'continue' }
       const { session } = executor.run
       // 摘要落库期间执行者仍持责任，不能按空闲回收。
       return session !== null && ctx.compactions.active(session)
@@ -74,6 +75,7 @@ export function installKeepAlive(ctx: ManagerContext): void {
     tier: 'builtin',
     order: -100,
     run({ input: { executor } }) {
+      if (executor.readonlyWake) return { action: 'continue' }
       const { session } = executor.run
       if (session === null) return { action: 'continue' }
       const rows = store.serviceFor(session).inputs.list()

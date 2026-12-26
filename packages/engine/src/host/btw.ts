@@ -327,6 +327,18 @@ export function createBtwController(input: {
 
     closeFork,
 
+    forkSessionOfConn(connId: number): SessionId | undefined {
+      const forkId = forkIdByConn.get(connId)
+      if (forkId !== undefined) {
+        const route = forksById.get(forkId)
+        if (route !== undefined) return route.session
+      }
+      for (const wake of pendingWakes.values()) {
+        if (wake.connId === connId) return wake.session
+      }
+      return undefined
+    },
+
     dropConn(connId: number): void {
       for (const [fid, wake] of [...pendingWakes.entries()]) {
         if (wake.connId === connId) pendingWakes.delete(fid)

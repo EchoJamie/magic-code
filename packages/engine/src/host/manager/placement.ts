@@ -77,9 +77,27 @@ export function installPlacement(ctx: ManagerContext): void {
     // （这条已受理的输入永远无人消费——对账器只扫活执行者集合）。
     if (input.session !== null) {
       const wantReadonly = input.readonlyWake === true
+      if (!wantReadonly) {
+        for (const one of executors) {
+          if (
+            one.readonlyWake === true &&
+            one.run.session === input.session &&
+            one.run.ended === undefined &&
+            !one.run.stopping &&
+            !one.exited &&
+            ctx.btw?.hasActiveForks(one) !== true
+          ) {
+            one.run.stopping = true
+            send(one, { t: 'bye', why: '主会话已启动，空闲只读旁路实例让位' })
+            void ctx.runStops?.escalateStop(one)
+          }
+        }
+      }
+      const desiredSwitchKey = JSON.stringify(input.switch ?? null)
       const duplicate = [...executors].find(
         one =>
           Boolean(one.readonlyWake) === wantReadonly &&
+          (!wantReadonly || (!one.run.stopping && (one.readonlySwitchKey ?? 'null') === desiredSwitchKey)) &&
           one.run.session === input.session &&
           one.run.ended === undefined &&
           !one.exited,
@@ -189,7 +207,11 @@ export function installPlacement(ctx: ManagerContext): void {
       conn.link.send({ t: 'line', text: '该会话已不可达，未切换当前工作。' })
       return
     }
-    if (conn.selectedSession !== null && conn.selectedSession !== session) {
+    const activeBtwSession = ctx.btw?.forkSessionOfConn(conn.id)
+    if (
+      (conn.selectedSession !== null && conn.selectedSession !== session) ||
+      (activeBtwSession !== undefined && activeBtwSession !== session)
+    ) {
       ctx.btw?.dropConn(conn.id)
     }
     const live = liveOf(session)

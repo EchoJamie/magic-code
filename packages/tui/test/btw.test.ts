@@ -2,7 +2,12 @@ import { describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import type { PreparedClipboardImage } from '@magic/protocol'
-import { renderBtwFrame, type BtwKey } from '../src/boards/conversation/btw.ts'
+import {
+  createBtwSessionState,
+  renderBtwFrame,
+  stepBtwKey,
+  type BtwKey,
+} from '../src/boards/conversation/btw.ts'
 import { createBtwKeyParser, parseBtwKeys, runBtwScreen } from '../src/btw-screen.ts'
 import { createShell, type QuestionFeed, type Shell } from '../src/shell.ts'
 import type { QuestionFeedEvent } from '../src/shell-types.ts'
@@ -875,6 +880,103 @@ describe('/btw 旁路只读快问（动态入口显隐 · 前置拦截 · 多轮
       theme: resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' }),
     })
     expect(plain(archivedFrame.ansi)).toContain('! 当前会话已归档（按 Esc 返回）')
+
+    shell.dispose()
+  })
+
+  test('第 3 轮盲测回归：粘贴与直传草稿剥离 ANSI/控制序列防击穿备用屏、stdin EOF 自动收束退出、以及 Kitty CSI-u 1..26 控制码点/物理布局键/跨块 CRLF/超长关联文本解析', async () => {
+    // 1. Kitty CSI-u 1..26 控制码点、modifyOtherKeys、非拉丁键盘物理布局键、C1/DEL 拦截、跨块 CRLF 合并与超长 associatedText 零栈溢出
+    expect(parseBtwKeys('\u001b[22;5u')).toEqual([{ kind: 'ctrl+v' }])
+    expect(parseBtwKeys('\u001b[27;5;3~')).toEqual([{ kind: 'ctrl+c' }])
+    expect(parseBtwKeys('\u001b[1089::99;5u')).toEqual([{ kind: 'ctrl+c' }])
+    expect(parseBtwKeys('\u001b[155u')).toEqual([])
+    expect(parseBtwKeys('\u001b[97;1;127u')).toEqual([{ kind: 'text', text: 'a' }])
+    expect(parseBtwKeys('\u001b[200~a\ud800b\u001b[201~')).toEqual([{ kind: 'paste', text: 'ab' }])
+
+    const hugeAssoc = Array.from({ length: 70_000 }, () => '97').join(':')
+    const hugeKeys = parseBtwKeys(`\u001b[0;1;${hugeAssoc}u`)
+    expect(hugeKeys.length).toBe(1)
+    expect(hugeKeys[0]?.kind === 'text' ? hugeKeys[0].text.length : 0).toBe(70_000)
+
+    const splitCrlf: BtwKey[] = []
+    const crlfParser = createBtwKeyParser((k) => splitCrlf.push(k))
+    crlfParser.push('a\r')
+    crlfParser.push('\nb')
+    crlfParser.close()
+    expect(splitCrlf).toEqual([
+      { kind: 'text', text: 'a' },
+      { kind: 'enter' },
+      { kind: 'text', text: 'b' },
+    ])
+
+    // 2. Bracketed Paste 与内存直传草稿携带 `\x1b[?1049l` / `\x1b[2J` / `\x08` 时彻底净化，绝不击穿备用屏或错位
+    const spy = createSpyTransport()
+    const shell = createShell(spy.transport, { magicBase: '/tmp/magic-btw-r3' })
+    activateSession(spy)
+
+    let st = createBtwSessionState({ session: TEST_SESSION, forkId: 'f-r3-sanitize' })
+    for (const key of parseBtwKeys('\u001b[200~log: \u001b[?1049l\u001b[2JMAIN\u0008!\u001b[201~')) {
+      st = stepBtwKey(st, key, {
+        columns: 80,
+        screenRows: 24,
+        skills: [],
+        reservedCommands: new Set(['/btw']),
+      }).state
+    }
+    expect(st.draft).toBe('log: MAIN!')
+    const pastedFrame = renderBtwFrame({
+      state: st,
+      mainView: shell.getView(),
+      isConnected: true,
+      columns: 80,
+      screenRows: 16,
+      theme: resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' }),
+    })
+    expect(pastedFrame.ansi).not.toContain('\u001b[?1049l')
+    expect(pastedFrame.ansi).not.toContain('\u001b[2J')
+    expect(pastedFrame.ansi).not.toContain('\u0008')
+
+    // 即使调用方绕过 stepBtwKey 直接向 state.draft 塞入原始 ESC 序列，renderBtwFrame 亦不得向 stdout 直写转义字节
+    const rawDraftFrame = renderBtwFrame({
+      state: { ...st, draft: 'err \u001b[?1049l\u001b[2J end', caret: 0 },
+      mainView: shell.getView(),
+      isConnected: true,
+      columns: 80,
+      screenRows: 16,
+      theme: resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' }),
+    })
+    expect(rawDraftFrame.ansi).not.toContain('\u001b[?1049l')
+    expect(rawDraftFrame.ansi).not.toContain('\u001b[2J')
+
+    // 3. runBtwScreen 在 stdin EOF / destroy 时立即还原备用屏并自然退出（不死锁）
+    typeText(shell, '/btw')
+    shell.key({ kind: 'enter' })
+    const fakeStdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => fakeStdin,
+    }) as unknown as NodeJS.ReadStream
+    const written: string[] = []
+    const fakeStdout = Object.assign(new EventEmitter(), {
+      columns: 80,
+      rows: 24,
+      write: (chunk: string | Uint8Array) => {
+        written.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))
+        return true
+      },
+    }) as unknown as NodeJS.WriteStream
+
+    const running = runBtwScreen({
+      stdin: fakeStdin,
+      stdout: fakeStdout,
+      shell,
+      columns: () => 80,
+      rows: () => 24,
+    })
+    await Promise.resolve()
+    fakeStdin.end()
+    fakeStdin.destroy()
+    await running
+    expect(written.join('')).toContain('\u001b[?1049l')
 
     shell.dispose()
   })

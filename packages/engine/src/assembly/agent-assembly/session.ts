@@ -128,6 +128,7 @@ export function createAgentSession(input: {
   readonly mcpTools: () => readonly ToolDefinition[]
   readonly setTitle: ((session: SessionId, title: string, at: Timestamp) => void) | undefined
   readonly goal: GoalStore | undefined
+  readonly readonlyWake?: true | undefined
   readonly onBackgroundChanged?: ((view: BackgroundView) => void) | undefined
   readonly onHookDiagnostic?: ((diagnostic: HookDiagnostic) => void) | undefined
   readonly registerSessionHooks?:
@@ -174,7 +175,11 @@ export function createAgentSession(input: {
   const isReadonlyWorker = isWorker && identity.readonly
   const records = recordsStore.serviceFor(session)
   const notes = createWorkingNotes(input.magic.base, session)
-  const stamper = createStamper({ records, session, now })
+  const stamper = createStamper({
+    records: input.readonlyWake === true ? { nextId: () => 0 } : records,
+    session,
+    now,
+  })
   const sessionModels = model.create(identity?.model, stamper)
 
   const currentAcceptsImages = (): boolean | undefined => {

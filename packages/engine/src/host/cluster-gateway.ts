@@ -645,6 +645,9 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
         if (msg.t === 'target') {
           state.remoteSession = msg.session
           state.remoteGen = msg.gen
+          if (state.openBtwFork !== undefined && msg.session !== state.openBtwFork.session) {
+            state.openBtwFork = undefined
+          }
         }
         return
       }
@@ -652,6 +655,9 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
       if (msg.t === 'target') {
         state.remoteSession = msg.session
         state.remoteGen = msg.gen
+        if (state.openBtwFork !== undefined && msg.session !== state.openBtwFork.session) {
+          state.openBtwFork = undefined
+        }
       } else if (msg.t === 'resumed') {
         state.remoteGen = msg.gen
       } else if (msg.t === 'detached') {
@@ -1580,10 +1586,7 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
       if (message.t === 'cmd') {
         if (
           (message.cmd.type === 'btw.close' && state.openBtwFork?.forkId === message.cmd.forkId) ||
-          message.cmd.type === 'session.new' ||
-          (message.cmd.type === 'session.open' &&
-            state.openBtwFork !== undefined &&
-            message.cmd.session !== state.openBtwFork.session)
+          message.cmd.type === 'session.new'
         ) {
           state.openBtwFork = undefined
         }

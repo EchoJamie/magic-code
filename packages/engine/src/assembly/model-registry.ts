@@ -85,6 +85,15 @@ function sessionlessStamp<K extends EventKind>(
   return { id: 0, session: '', turn: null, step: null, at, kind, data } as KernelEvent
 }
 
+function transientStamp<K extends EventKind>(
+  session: SessionId,
+  at: number,
+  kind: K,
+  data: EventDataOf[K],
+): KernelEvent {
+  return { id: 0, session, turn: null, step: null, at, kind, data } as KernelEvent
+}
+
 export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   const { loaded, magic, environment, fetch, now, sink, forwardStamper, recordsStore } = deps
   const savedAgent = deps.savedAgent
@@ -106,12 +115,15 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     now,
     ...(deps.coding === undefined ? {} : { coding: deps.coding }),
     onError: message => {
+      if (deps.readonlyWake === true) return
       const session = deps.chain()
       if (session !== undefined) sink.emit(session.stamper.stamp('error', { message }))
     },
     onChange: () => {
       const session = deps.chain()
-      if (session !== undefined) sink.emit(session.stamper.stamp('model.catalog', catalogOf(modelsOf())))
+      if (session !== undefined) {
+        sink.emit(transientStamp(session.session, deps.now(), 'model.catalog', catalogOf(modelsOf())))
+      }
     },
   })
   const modelInfo = modelSource.info
@@ -286,7 +298,7 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     }
     await deps.ensureSession()
     const catalog = catalogOf(modelsOf())
-    sink.emit(deps.requireActiveStamper().stamp('model.catalog', {
+    sink.emit(transientStamp(deps.chain()?.session ?? '', deps.now(), 'model.catalog', {
       ...catalog,
       stamp: modelSource.stamp,
       ...(note === undefined ? {} : { note }),
@@ -323,7 +335,7 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
       return
     }
     await deps.ensureSession()
-    sink.emit(deps.requireActiveStamper().stamp('provider.catalog', {
+    sink.emit(transientStamp(deps.chain()?.session ?? '', deps.now(), 'provider.catalog', {
       ...providerCatalogOf(note),
       stamp: modelSource.stamp,
       ...(saved === undefined ? {} : { saved }),
@@ -348,7 +360,7 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
 
   const emitWebState = (note?: string, saved?: boolean): void => {
     const config = loadConfig({ path: loaded.path, magic }).config
-    sink.emit(deps.requireActiveStamper().stamp('web.state', {
+    sink.emit(transientStamp(deps.chain()?.session ?? '', deps.now(), 'web.state', {
       ...(config.web === undefined ? {} : { provider: config.web.provider }),
       ...(config.models?.cantrip === undefined ? {} : { cantrip: config.models.cantrip }),
       ...(saved === undefined ? {} : { saved }),
