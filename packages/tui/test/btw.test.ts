@@ -980,4 +980,116 @@ describe('/btw 旁路只读快问（动态入口显隐 · 前置拦截 · 多轮
 
     shell.dispose()
   })
+
+  test('第 4 轮盲测回归：失败原因、图片/技能标签、模型名、候选弹窗与草稿全链路净化终端转义序列及孤立代理码元', () => {
+    const spy = createSpyTransport()
+    const shell = createShell(spy.transport, { magicBase: '/tmp/magic-btw-r4' })
+    activateSession(spy)
+
+    const evilPayload = 'ERR\u001b[?1049l\u001b[2J\u001b]52;c;ZXY=\u0007\u009b31m\u0008\u2028\u2029\ud800🚀END'
+    const baseView = shell.getView()
+    const poisonedMainView = {
+      ...baseView,
+      status: {
+        ...baseView.status,
+        state: 'working' as const,
+        model: `m-${evilPayload}`,
+      },
+      rows: [
+        ...baseView.rows,
+        {
+          kind: 'tool' as const,
+          key: 't-evil',
+          call: 1,
+          name: `bash_${evilPayload}`,
+          argsText: '',
+          args: null,
+          state: 'running' as const,
+          elapsedMs: null,
+          startedAt: 1,
+          output: [],
+        },
+      ],
+    }
+
+    const state = {
+      ...createBtwSessionState({
+        session: TEST_SESSION,
+        forkId: 'f-r4-escape',
+        model: `model_${evilPayload}`,
+        initialTurn: {
+          requestId: 'r-evil-1',
+          questionText: `Q_${evilPayload}`,
+          images: [
+            {
+              marker: `Image#1_${evilPayload}`,
+              name: `pic_${evilPayload}.png`,
+              mime: 'image/png',
+              blob: 'b1' as never,
+              source: 'clip',
+              label: `lbl_${evilPayload}`,
+            },
+          ],
+          skills: [{ name: `sk_${evilPayload}`, source: '/s', label: `sl_${evilPayload}` }],
+          submittedDraft: { text: 'Q', refs: [] },
+          status: 'failed',
+          answerText: `A_${evilPayload}`,
+          reason: `Upstream 502: ${evilPayload}`,
+        },
+      }),
+      mode: 'compose' as const,
+      draft: `draft_${evilPayload}`,
+      caret: 2,
+      refs: [
+        {
+          kind: 'image' as const,
+          marker: `Image#1_${evilPayload}`,
+          source: 'clip',
+          label: `badge_${evilPayload}`,
+          name: 'a.png',
+          mime: 'image/png',
+          data: 'AAAA',
+          start: 0,
+          end: 5,
+        },
+      ],
+      note: `note_${evilPayload}`,
+      pathPicker: {
+        anchor: { start: 0, end: 1 },
+        query: `q_${evilPayload}`,
+        selected: 0,
+        pending: false,
+        candidates: [
+          {
+            id: 'p1',
+            kind: 'file' as const,
+            display: `file_${evilPayload}.ts`,
+            source: 'f.ts',
+            meta: `meta_${evilPayload}`,
+          },
+        ],
+      },
+    }
+
+    const frame = renderBtwFrame({
+      state,
+      mainView: poisonedMainView,
+      isConnected: true,
+      columns: 100,
+      screenRows: 28,
+      theme: resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' }),
+    })
+
+    expect(frame.ansi).not.toContain('\u001b[?1049l')
+    expect(frame.ansi).not.toContain('\u001b[2J')
+    expect(frame.ansi).not.toContain('\u001b]52')
+    expect(frame.ansi).not.toContain('\u009b')
+    expect(frame.ansi).not.toContain('\u0008')
+    expect(frame.ansi).not.toContain('\u2028')
+    expect(frame.ansi).not.toContain('\u2029')
+    expect(/[\ud800-\udfff]/u.test(frame.ansi)).toBe(false)
+    expect(frame.ansi).toContain('🚀')
+
+    shell.dispose()
+  })
 })

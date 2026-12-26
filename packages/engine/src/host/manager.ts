@@ -689,14 +689,15 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       for (const one of executors) {
         if (
           one.readonlyWake === true &&
+          (one.readonlySwitchKey ?? 'null') === 'null' &&
           one.run.session === session &&
           one.run.ended === undefined &&
           !one.run.stopping &&
           !one.exited
         ) {
-          if (one.run.ready) {
+          if (one.run.ready || btw.hasActiveForks(one)) {
             await control.configure(one, model).catch(() => undefined)
-          } else if (!btw.hasActiveForks(one)) {
+          } else {
             one.run.stopping = true
             send(one, { t: 'bye', why: '成员模型已切换，回收尚未就绪的旧只读旁路实例' })
             void lateHooks.runStops.escalateStop(one)
@@ -1010,7 +1011,11 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   const computeMcpCatalog = (): readonly McpCatalogRow[] => {
     const liveExecutors = [...executors].filter(
-      executor => !executor.exited && !executor.run.stopping && executor.run.ended === undefined,
+      executor =>
+        !executor.readonlyWake &&
+        !executor.exited &&
+        !executor.run.stopping &&
+        executor.run.ended === undefined,
     )
     return Object.entries(configuredMcp).map(([serverName, config]) => {
       const transport: McpCatalogRow['transport'] = 'url' in config ? 'http' : 'stdio'

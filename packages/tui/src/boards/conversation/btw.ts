@@ -212,8 +212,25 @@ export function btwRowsOf(turns: readonly BtwTurn[]): readonly LogRow[] {
       key: `btw:u:${turn.requestId}`,
       text: sanitizeBtwMultilineText(turn.questionText),
       echoed: true,
-      ...(turn.images.length > 0 ? { images: turn.images } : {}),
-      ...(turn.skills.length > 0 ? { skills: turn.skills } : {}),
+      ...(turn.images.length > 0
+        ? {
+            images: turn.images.map((img) => ({
+              ...img,
+              marker: sanitizeBtwInlineText(img.marker ?? ''),
+              name: sanitizeBtwInlineText(img.name ?? ''),
+              label: sanitizeBtwInlineText(img.label ?? ''),
+            })),
+          }
+        : {}),
+      ...(turn.skills.length > 0
+        ? {
+            skills: turn.skills.map((sk) => ({
+              ...sk,
+              name: sanitizeBtwInlineText(sk.name ?? ''),
+              ...(sk.label === undefined ? {} : { label: sanitizeBtwInlineText(sk.label) }),
+            })),
+          }
+        : {}),
     })
     if (turn.answerText !== '') {
       rows.push({
@@ -242,7 +259,7 @@ export function btwRowsOf(turns: readonly BtwTurn[]): readonly LogRow[] {
       rows.push({
         kind: 'receipt',
         key: `btw:fail:${turn.requestId}`,
-        text: `旁路快问失败：${turn.reason ?? '未知原因'}`,
+        text: `旁路快问失败：${sanitizeBtwMultilineText(turn.reason ?? '未知原因')}`,
         tone: 'warn',
       })
     }
@@ -320,7 +337,7 @@ export function mainTaskPillOf(mainView: ShellView, isConnected: boolean): MainT
       return { text: `${SYMBOLS.dot} 主任务：正在执行 ${running.length} 项工具…`, tone: 'brand' }
     }
     if (running.length === 1) {
-      return { text: `${SYMBOLS.dot} 主任务：正在执行 ${sanitizeForDisplay(running[0]!.name)}…`, tone: 'brand' }
+      return { text: `${SYMBOLS.dot} 主任务：正在执行 ${sanitizeBtwInlineText(running[0]!.name)}…`, tone: 'brand' }
     }
     return { text: `${SYMBOLS.dot} 主任务：流式生成中…`, tone: 'brand' }
   }
@@ -567,8 +584,12 @@ type BtwChromePlan = {
 }
 
 function safeDraftForRender(draft: string): string {
-  // eslint-disable-next-line no-control-regex
-  return draft.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '·')
+  return (
+    draft
+      // eslint-disable-next-line no-control-regex
+      .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, '·')
+      .replace(/[\ud800-\udfff]/gu, '·')
+  )
 }
 
 function computeBtwChromePlan(
@@ -1652,7 +1673,7 @@ export function renderBtwFrame(input: {
 
   // 1. Top Header (+ optional Hairline when headerRows === 2)
   const modelText = state.model ?? mainView.status.model
-  const leftTitlePlain = `✦ /btw  旁路快问（只读 · 退出即焚）${modelText ? `  ${sanitizeForDisplay(modelText)}` : ''}`
+  const leftTitlePlain = `✦ /btw  旁路快问（只读 · 退出即焚）${modelText ? `  ${sanitizeBtwInlineText(modelText)}` : ''}`
   const pill = mainTaskPillOf(mainView, isConnected)
   const pillColor =
     pill.tone === 'warn'
@@ -1813,7 +1834,7 @@ export function renderBtwFrame(input: {
       bottomRows.push(paintDivider(safeCols, theme.border.hairline, theme))
       const picker = state.pathPicker
       if (picker.candidates.length === 0) {
-        const msg = picker.pending ? '正在读取工作区路径与会话…' : `无匹配路径「@${picker.query}」`
+        const msg = picker.pending ? '正在读取工作区路径与会话…' : `无匹配路径「@${sanitizeBtwInlineText(picker.query)}」`
         bottomRows.push(`  ${styleText(clip(msg, Math.max(1, safeCols - 3)), theme.text.muted, theme)}`)
       } else {
         const { slice, offset } = popupWindowSlice(picker.candidates, picker.selected, plan.popupLimit)
@@ -1822,9 +1843,9 @@ export function renderBtwFrame(input: {
           const isSelected = absIdx === picker.selected
           const label = cand.kind === 'dir' ? `${cand.display}/` : cand.display
           const indexTag = idx === 0 ? `${picker.selected + 1}/${picker.candidates.length}  ` : ''
-          const rightMeta = `${indexTag}${cand.meta}`
+          const rightMeta = `${indexTag}${sanitizeBtwInlineText(cand.meta)}`
           const rowText = paintTwoColumnRow(
-            `${isSelected ? `${SYMBOLS.cursor} ` : '  '}${sanitizeForDisplay(label)}`,
+            `${isSelected ? `${SYMBOLS.cursor} ` : '  '}${sanitizeBtwInlineText(label)}`,
             (clipped) =>
               isSelected
                 ? styleText(clipped, theme.accent.brand, theme, true)
@@ -1847,9 +1868,9 @@ export function renderBtwFrame(input: {
       slice.forEach((skill, idx) => {
         const absIdx = offset + idx
         const isSelected = absIdx === comp.selected
-        const rightMeta = skill.description ? sanitizeForDisplay(skill.description) : 'skill'
+        const rightMeta = skill.description ? sanitizeBtwInlineText(skill.description) : 'skill'
         const rowText = paintTwoColumnRow(
-          `${isSelected ? `${SYMBOLS.cursor} ` : '  '}/${sanitizeForDisplay(skill.name)}`,
+          `${isSelected ? `${SYMBOLS.cursor} ` : '  '}/${sanitizeBtwInlineText(skill.name)}`,
           (clipped) =>
             isSelected
               ? styleText(clipped, theme.accent.brand, theme, true)
@@ -1869,7 +1890,10 @@ export function renderBtwFrame(input: {
         (ref): ref is Extract<DraftRef, { readonly kind: 'image' }> => ref.kind === 'image',
       )
       const badges = imageRefs
-        .map((img) => `[${img.label ? `${img.marker} ${sanitizeForDisplay(img.label)}` : img.marker}]`)
+        .map((img) => {
+          const safeMarker = sanitizeBtwInlineText(img.marker ?? '')
+          return `[${img.label ? `${safeMarker} ${sanitizeBtwInlineText(img.label)}` : safeMarker}]`
+        })
         .join(' ')
       bottomRows.push(` ${styleText(clip(badges, innerWidth), theme.accent.brand, theme, true)}`)
     }

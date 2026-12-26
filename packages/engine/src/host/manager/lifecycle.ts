@@ -49,8 +49,8 @@ export function installLifecycle(ctx: ManagerContext): void {
     id: 'manager.session-model',
     tier: 'builtin',
     order: -200,
-    run({ input: { event } }) {
-      if (event.kind !== 'model.call.start') return
+    run({ input: { executor, event } }) {
+      if (executor.readonlyWake || event.kind !== 'model.call.start') return
       // 会话模型落账：resume 后管理者的 model.list 自答据此报会话真实模型，而非配置级档位。
       store.setSessionModel(event.session, event.data.model, event.data.provider)
     },
@@ -61,7 +61,7 @@ export function installLifecycle(ctx: ManagerContext): void {
     tier: 'builtin',
     order: -200,
     run({ input: { executor, event } }) {
-      if (event.kind !== 'mcp.catalog') return
+      if (executor.readonlyWake || event.kind !== 'mcp.catalog') return
       control.observe(executor, event.data.servers)
       ctx.refreshMcpProjection?.(true)
       ctx.native.changed()
@@ -389,8 +389,10 @@ export function installLifecycle(ctx: ManagerContext): void {
         // 子进程账本的自报——管理者照登记收（崩溃后的收回依据就是这份）。
         executor.run.owned = [...message.owned]
         refresh(executor.run, now())
-        ctx.saveRuns()
-        ctx.pushRuns()
+        if (!executor.readonlyWake) {
+          ctx.saveRuns()
+          ctx.pushRuns()
+        }
         return
       case 'assembled':
         if (executor.run.stopping) {
@@ -454,8 +456,10 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'settings.synced': {
         diagnosticLog.write(message.error ? 'warn' : 'debug', 'settings.ack', { ...identity, request: message.request, run: String(executor.gen) })
         control.synced(executor, message)
-        ctx.refreshMcpProjection?.(true)
-        ctx.native.changed()
+        if (!executor.readonlyWake) {
+          ctx.refreshMcpProjection?.(true)
+          ctx.native.changed()
+        }
         return
       }
       case 'heartbeat':
@@ -765,11 +769,11 @@ export function installLifecycle(ctx: ManagerContext): void {
         input: { executor, reason, kind },
       })
       retiredCtx.runFinalliesSync()
-
-      ctx.afterEnd(executor.run)
-    } else {
-      ctx.releaseEnvironments()
     }
+
+    // 即使只读旁路实例也必须经 afterEnd -> reclaimRun 回收其拥有的任何自有子进程（如 stdio MCP），
+    // 同时由 run.readonlyWake 屏障确保绝不写 runs 表或触发协作退场回调。
+    ctx.afterEnd(executor.run)
   }
 
 

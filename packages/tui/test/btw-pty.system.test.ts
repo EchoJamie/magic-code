@@ -1,16 +1,24 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { KernelEvent } from '@magic/protocol'
+import type { Command, KernelEvent, StopScope } from '@magic/protocol'
 import { runTui } from '../src/run.ts'
 
 if (process.env['MAGIC_BTW_PTY_CHILD'] === '1') {
   const listeners = new Set<(ev: KernelEvent) => void>()
   const magicDir = process.env['MAGIC_BTW_PTY_DIR']!
+  const logFile = process.env['MAGIC_BTW_PTY_LOG']
+  const record = (entry: Record<string, unknown>): void => {
+    if (logFile !== undefined) {
+      appendFileSync(logFile, `${JSON.stringify(entry)}\n`, 'utf8')
+    }
+  }
   const ui = await runTui({
     transport: {
-      send() {},
+      send(cmd: Command) {
+        record({ kind: 'cmd', cmd })
+      },
       subscribe(fn) {
         listeners.add(fn)
         return () => {
@@ -18,20 +26,36 @@ if (process.env['MAGIC_BTW_PTY_CHILD'] === '1') {
         }
       },
     },
+    stop(session: string, scope: StopScope) {
+      record({ kind: 'stop', session, scope })
+    },
     magicBase: magicDir,
     workspaceRoots: [magicDir],
   })
-  for (const fn of listeners) {
-    fn({
-      id: 1,
-      turn: null,
-      at: Date.now(),
+  const emit = (ev: KernelEvent): void => {
+    for (const fn of listeners) fn(ev)
+  }
+  emit({
+    id: 1,
+    turn: null,
+    at: Date.now(),
+    session: 'pty-sess-1',
+    kind: 'session.state',
+    data: {
+      active: 'pty-sess-1',
+      sessions: [{ id: 'pty-sess-1', title: 'PTY_READY_SESSION', archived: false, at: Date.now() }],
+    },
+  })
+  if (process.env['MAGIC_BTW_PTY_BUSY'] === '1') {
+    const now = Date.now()
+    emit({ id: 2, turn: 1, at: now, session: 'pty-sess-1', kind: 'turn.start', data: {} })
+    emit({
+      id: 3,
+      turn: 1,
+      at: now,
       session: 'pty-sess-1',
-      kind: 'session.state',
-      data: {
-        active: 'pty-sess-1',
-        sessions: [{ id: 'pty-sess-1', title: 'PTY_READY_SESSION', archived: false, at: Date.now() }],
-      },
+      kind: 'tool.call',
+      data: { name: 'bash', args: { command: 'bun test' } },
     })
   }
   await ui.waitUntilExit()
@@ -39,78 +63,163 @@ if (process.env['MAGIC_BTW_PTY_CHILD'] === '1') {
   await Bun.sleep(20)
 } else {
   describe('/btw 备用屏真 PTY 信号拆卸与模式对称性（Layer 2）', () => {
-  test('真 PTY 在 /btw 备用屏内收到 SIGTERM 时对称还原 ?1049l/?2004l/<u 且进程自然退出无泄漏', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'magic-tui-btw-pty-'))
-    let rawOut = ''
-    const decoder = new TextDecoder()
-    const pty = new Bun.Terminal({
-      cols: 80,
-      rows: 24,
-      data(_term, chunk) {
-        rawOut += decoder.decode(chunk, { stream: true })
-      },
-    })
-    const child = Bun.spawn([process.execPath, import.meta.path], {
-      terminal: pty,
-      env: {
-        ...process.env,
-        HOME: tmpRoot,
-        MAGIC_BTW_PTY_CHILD: '1',
-        MAGIC_BTW_PTY_DIR: join(tmpRoot, '.magic'),
-        TERM: 'xterm-256color',
-      },
-    })
+    test('真 PTY 在 /btw 备用屏内收到 SIGTERM 时对称还原 ?1049l/?2004l/<u 且进程自然退出无泄漏', async () => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), 'magic-tui-btw-pty-'))
+      let rawOut = ''
+      const decoder = new TextDecoder()
+      const pty = new Bun.Terminal({
+        cols: 80,
+        rows: 24,
+        data(_term, chunk) {
+          rawOut += decoder.decode(chunk, { stream: true })
+        },
+      })
+      const child = Bun.spawn([process.execPath, import.meta.path], {
+        terminal: pty,
+        env: {
+          ...process.env,
+          HOME: tmpRoot,
+          MAGIC_BTW_PTY_CHILD: '1',
+          MAGIC_BTW_PTY_DIR: join(tmpRoot, '.magic'),
+          TERM: 'xterm-256color',
+        },
+      })
 
-    try {
-      const deadline = Date.now() + 6_000
-      while (Date.now() < deadline && !rawOut.includes('PTY_READY_SESSION')) {
-        await Bun.sleep(20)
-      }
-      expect(rawOut.includes('PTY_READY_SESSION')).toBe(true)
-
-      pty.write('/btw 信号收尾校验')
-      await Bun.sleep(25)
-      pty.write('\r')
-      while (Date.now() < deadline && !rawOut.includes('\u001b[?1049h')) {
-        await Bun.sleep(20)
-      }
-      expect(rawOut.includes('\u001b[?1049h')).toBe(true)
-      await Bun.sleep(40)
-
-      process.kill(child.pid, 'SIGTERM')
-      const exitedNaturally = await Promise.race([
-        child.exited.then(() => true),
-        Bun.sleep(1_500).then(() => false),
-      ])
-      expect(exitedNaturally).toBe(true)
-
-      const enterAlt = (rawOut.match(/\u001b\[\?1049h/g) ?? []).length
-      const exitAlt = (rawOut.match(/\u001b\[\?1049l/g) ?? []).length
-      const kittyPush = (rawOut.match(/\u001b\[>1u/g) ?? []).length
-      const kittyPop = (rawOut.match(/\u001b\[<u/g) ?? []).length
-      const pasteEnable = (rawOut.match(/\u001b\[\?2004h/g) ?? []).length
-      const pasteDisable = (rawOut.match(/\u001b\[\?2004l/g) ?? []).length
-      const mouseEnable = (rawOut.match(/\u001b\[\?(?:1000|1002|1003|1006)h/g) ?? []).length
-
-      expect(enterAlt).toBe(1)
-      expect(exitAlt).toBe(1)
-      expect(kittyPush).toBe(kittyPop)
-      expect(pasteEnable).toBe(pasteDisable)
-      expect(rawOut.lastIndexOf('\u001b[?2004l')).toBeGreaterThan(rawOut.lastIndexOf('\u001b[?2004h'))
-      expect(mouseEnable).toBe(0)
-    } finally {
       try {
-        child.kill('SIGKILL')
-      } catch {
-        /* already exited */
+        const deadline = Date.now() + 6_000
+        while (Date.now() < deadline && !rawOut.includes('PTY_READY_SESSION')) {
+          await Bun.sleep(20)
+        }
+        expect(rawOut.includes('PTY_READY_SESSION')).toBe(true)
+
+        pty.write('/btw 信号收尾校验')
+        await Bun.sleep(25)
+        pty.write('\r')
+        while (Date.now() < deadline && !rawOut.includes('\u001b[?1049h')) {
+          await Bun.sleep(20)
+        }
+        expect(rawOut.includes('\u001b[?1049h')).toBe(true)
+        await Bun.sleep(40)
+
+        process.kill(child.pid, 'SIGTERM')
+        const exitedNaturally = await Promise.race([
+          child.exited.then(() => true),
+          Bun.sleep(1_500).then(() => false),
+        ])
+        expect(exitedNaturally).toBe(true)
+
+        const enterAlt = (rawOut.match(/\u001b\[\?1049h/g) ?? []).length
+        const exitAlt = (rawOut.match(/\u001b\[\?1049l/g) ?? []).length
+        const kittyPush = (rawOut.match(/\u001b\[>1u/g) ?? []).length
+        const kittyPop = (rawOut.match(/\u001b\[<u/g) ?? []).length
+        const pasteEnable = (rawOut.match(/\u001b\[\?2004h/g) ?? []).length
+        const pasteDisable = (rawOut.match(/\u001b\[\?2004l/g) ?? []).length
+        const mouseEnable = (rawOut.match(/\u001b\[\?(?:1000|1002|1003|1006)h/g) ?? []).length
+
+        expect(enterAlt).toBe(1)
+        expect(exitAlt).toBe(1)
+        expect(kittyPush).toBe(kittyPop)
+        expect(pasteEnable).toBe(pasteDisable)
+        expect(rawOut.lastIndexOf('\u001b[?2004l')).toBeGreaterThan(rawOut.lastIndexOf('\u001b[?2004h'))
+        expect(mouseEnable).toBe(0)
+      } finally {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          /* already exited */
+        }
+        try {
+          pty.close()
+        } catch {
+          /* already closed */
+        }
+        rmSync(tmpRoot, { recursive: true, force: true })
       }
+    })
+
+    test('第 4 轮盲测回归：单帧粘包 "/btw\\r\\x1b[27u" 与粘贴快问绝不泄漏至主会话或误停在途主任务', async () => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), 'magic-tui-btw-burst-'))
+      const logFile = join(tmpRoot, 'ipc.jsonl')
+      let rawOut = ''
+      const decoder = new TextDecoder()
+      const pty = new Bun.Terminal({
+        cols: 90,
+        rows: 26,
+        data(_term, chunk) {
+          rawOut += decoder.decode(chunk, { stream: true })
+        },
+      })
+      const child = Bun.spawn([process.execPath, import.meta.path], {
+        terminal: pty,
+        env: {
+          ...process.env,
+          HOME: tmpRoot,
+          MAGIC_BTW_PTY_CHILD: '1',
+          MAGIC_BTW_PTY_BUSY: '1',
+          MAGIC_BTW_PTY_DIR: join(tmpRoot, '.magic'),
+          MAGIC_BTW_PTY_LOG: logFile,
+          TERM: 'xterm-256color',
+        },
+      })
+
+      const readRecords = (): Array<{ kind: string; cmd?: Command }> => {
+        if (!existsSync(logFile)) return []
+        return readFileSync(logFile, 'utf8')
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { kind: string; cmd?: Command })
+      }
+
       try {
-        pty.close()
-      } catch {
-        /* already closed */
+        const deadline = Date.now() + 8_000
+        while (Date.now() < deadline && !rawOut.includes('PTY_READY_SESSION')) {
+          await Bun.sleep(20)
+        }
+        expect(rawOut.includes('PTY_READY_SESSION')).toBe(true)
+
+        // 1) 单次 write 粘包发送 `/btw\r\x1b[27u`（打开 /btw 后同一 chunk 紧跟 Kitty Esc）：
+        //    Esc 必须路由给 /btw 关闭备用屏，绝不可落入主界面误触发在途主任务 stop()！
+        pty.write('/btw\r\u001b[27u')
+        while (Date.now() < deadline && (rawOut.match(/\u001b\[\?1049l/g) ?? []).length < 1) {
+          await Bun.sleep(20)
+        }
+        expect((rawOut.match(/\u001b\[\?1049h/g) ?? []).length).toBe(1)
+        expect((rawOut.match(/\u001b\[\?1049l/g) ?? []).length).toBe(1)
+        expect(readRecords().some((r) => r.kind === 'stop')).toBe(false)
+        expect(readRecords().some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.close')).toBe(true)
+
+        // 2) 单次 write 粘包发送 `/btw\r\x1b[200~BTW_ONLY_BURST\x1b[201~\r`：
+        //    粘贴正文与回车必须作为 btw.ask 提交给旁路视窗，绝不向主会话发送 input.submit！
+        pty.write('/btw\r\u001b[200~BTW_ONLY_BURST\u001b[201~\r')
+        while (
+          Date.now() < deadline &&
+          !readRecords().some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.ask' && r.cmd.text === 'BTW_ONLY_BURST')
+        ) {
+          await Bun.sleep(20)
+        }
+        const records = readRecords()
+        expect(
+          records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.ask' && r.cmd.text === 'BTW_ONLY_BURST'),
+        ).toBe(true)
+        expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'input.submit')).toBe(false)
+        expect(records.some((r) => r.kind === 'stop')).toBe(false)
+
+        process.kill(child.pid, 'SIGTERM')
+        await Promise.race([child.exited, Bun.sleep(1_500)])
+      } finally {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          /* already exited */
+        }
+        try {
+          pty.close()
+        } catch {
+          /* already closed */
+        }
+        rmSync(tmpRoot, { recursive: true, force: true })
       }
-      rmSync(tmpRoot, { recursive: true, force: true })
-    }
+    })
   })
-})
 }

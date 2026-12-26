@@ -31,6 +31,7 @@ import {
   type ManagerToExecutor,
 } from '@magic/protocol'
 import {
+  createProcessLauncher,
   createRecordsStore,
   runExecutor,
   runPathsOf,
@@ -1736,4 +1737,706 @@ describe('/btw 旁路只读快问跨组件系统回归', () => {
       'Worker 在切回协作主会话时自动回收子成员 Fork',
     )
   }, 20_000)
+
+  test('第 4 轮盲测回归：stdio MCP 冷态 /btw 零写 runs 且崩溃回收子进程、全局 mcpCatalog 隔离、环境变量 API Key 透传防串扰、未就绪成员切模与 Cluster 协作主会话重绑不断链', async () => {
+    // --- Part A: stdio MCP + 真实子进程冷态 /btw 零写 SQLite runs 表 + SIGKILL 崩溃回收 MCP 子进程 + mcpCatalog 隔离 ---
+    const mcpRoot = mkdtempSync(join(tmpdir(), 'magic-btw-r4-mcp-'))
+    const mcpHome = join(mcpRoot, 'home')
+    const mcpWs = join(mcpRoot, 'ws')
+    mkdirSync(mcpHome, { recursive: true })
+    mkdirSync(mcpWs, { recursive: true })
+    const realMcpWs = realpathSync(mcpWs)
+    const mcpMagic = resolveMagicHome({ MAGIC_HOME: undefined }, mcpHome)
+    mkdirSync(mcpMagic.base, { recursive: true })
+
+    const mcpPidFile = join(mcpRoot, 'mcp.pid')
+    const mcpScript = join(mcpRoot, 'mini-mcp.cjs')
+    writeFileSync(
+      mcpScript,
+      `const fs = require('node:fs');
+fs.writeFileSync(${JSON.stringify(mcpPidFile)}, String(process.pid));
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  const lines = buf.split('\\n');
+  buf = lines.pop() ?? '';
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            protocolVersion: '2024-11-05',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'mini-mcp', version: '1.0.0' },
+          },
+        }) + '\\n');
+      } else if (msg.method === 'tools/list') {
+        process.stdout.write(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { tools: [{ name: 'ping', description: 'ping', inputSchema: { type: 'object', properties: {} } }] },
+        }) + '\\n');
+      }
+    } catch {}
+  }
+});
+setInterval(() => {}, 10000);
+`,
+      'utf8',
+    )
+
+    const mcpProviderServer = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        if (req.method === 'GET') return Response.json({ object: 'list', data: [] })
+        const body = (await req.json()) as Record<string, unknown>
+        return sseResponse(String(body['model']), ['MCP_COLD_BTW_OK'])
+      },
+    })
+    cleanups.push(() => mcpProviderServer.stop(true))
+
+    const writeMcpCfg = (tag: string) => {
+      writeFileSync(
+        join(mcpMagic.base, CONFIG_FILE_NAME),
+        JSON.stringify({
+          providers: {
+            local: {
+              name: `Local-${tag}`,
+              protocol: 'chat-completions',
+              baseURL: `http://127.0.0.1:${mcpProviderServer.port}/v1`,
+              apiKey: 'sk-mcp-local',
+            },
+          },
+          models: {
+            default: { provider: 'local', model: 'm-main' },
+            spell: { provider: 'local', model: 'm-main' },
+          },
+          defaultTier: 'spell',
+          mcp: {
+            servers: {
+              mini: { command: process.execPath, args: [mcpScript] },
+            },
+          },
+        }),
+        'utf8',
+      )
+    }
+    writeMcpCfg('v1')
+
+    const sMcpCold = 's-r4-mcp-cold'
+    {
+      const tempStore = createRecordsStore({ dataDir: mcpMagic.base, workspace: [realMcpWs] })
+      try {
+        tempStore.createSession(sMcpCold, 1000)
+        tempStore.anchorSessionWorkspace(sMcpCold, [realMcpWs])
+        tempStore.setSessionModel(sMcpCold, 'm-main', 'local')
+        const svc = tempStore.serviceFor(sMcpCold)
+        svc.appendEntry({ kind: 'user', content: { text: '你好' }, at: 1001 })
+        svc.appendEntry({ kind: 'assistant', content: { text: '世界' }, at: 1002 })
+        tempStore.runs.upsert({
+          id: 'hist-run-r4',
+          session: sMcpCold,
+          state: 'stopped',
+          startedAt: 1000,
+          updatedAt: 1005,
+          endedAt: 1005,
+          stopReason: 'completed',
+          exitCode: 0,
+          turn: 1,
+          step: 1,
+          workspace: [realMcpWs],
+        })
+      } finally {
+        tempStore.close()
+      }
+    }
+
+    const readSqliteSnapshot = (baseDir: string) => {
+      const db = new Database(join(baseDir, 'records.db'), { readonly: true })
+      try {
+        const dataVersion = (db.query('PRAGMA data_version').get() as { data_version: number }).data_version
+        const tables = db
+          .query<{ name: string }, []>(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+          )
+          .all()
+          .map((r) => r.name)
+        const rows: Record<string, unknown[]> = {}
+        for (const t of tables) rows[t] = db.query(`SELECT * FROM "${t}"`).all()
+        return { dataVersion, rows }
+      } finally {
+        db.close()
+      }
+    }
+
+    const mcpPaths = runPathsOf(mcpMagic, '/tmp')
+    const realLauncher = createProcessLauncher()
+    const childHandles: ExecutorSpawned[] = []
+    let trackedMcpPid: number | undefined
+    const mcpStarted = await startManager({
+      paths: mcpPaths,
+      magic: mcpMagic,
+      launch: {
+        claim: (id, link) => realLauncher.claim?.(id, link) ?? false,
+        spawn(req) {
+          const sp = realLauncher.spawn(req)
+          childHandles.push(sp)
+          return sp
+        },
+      },
+      clusterTimings: FAST_TIMINGS,
+      stopGraceMs: 100,
+      stopKillMs: 100,
+      probeIntervalMs: 25,
+      keepAliveMs: 5_000,
+    })
+    if (mcpStarted.role !== 'manager') throw new Error(`expected manager, got ${mcpStarted.role}`)
+    const mcpClients: ManagerClient[] = []
+    cleanups.push(async () => {
+      for (const c of mcpClients) c.close()
+      mcpStarted.manager.stop('r4 mcp done')
+      await mcpStarted.manager.waitUntilExit()
+      if (trackedMcpPid !== undefined) {
+        try {
+          process.kill(trackedMcpPid, 'SIGKILL')
+        } catch {
+          /* already reaped */
+        }
+      }
+      rmSync(mcpPaths.dir, { recursive: true, force: true })
+      rmSync(mcpRoot, { recursive: true, force: true })
+    })
+
+    const snapBeforeMcpBtw = readSqliteSnapshot(mcpMagic.base)
+    const cMcp = await connectManager(mcpPaths.socket, { cwd: realMcpWs, session: sMcpCold })
+    expect(cMcp).toBeDefined()
+    if (cMcp === undefined) return
+    mcpClients.push(cMcp)
+    const mcpEvs: KernelEvent[] = []
+    cMcp.onEvent((e) => mcpEvs.push(e))
+    cMcp.send({
+      type: 'btw.ask',
+      session: sMcpCold,
+      forkId: 'f-r4-mcp',
+      requestId: 'req-r4-mcp-1',
+      text: '验证带 stdio MCP 冷态旁路零写 runs 表',
+    })
+    await waitUntil(
+      () =>
+        mcpEvs.some(
+          (e) => e.kind === 'btw.state' && e.data.requestId === 'req-r4-mcp-1' && e.data.state === 'completed',
+        ),
+      'stdio MCP 冷态 /btw 完成',
+    )
+    // 触发配置热重载并等待超过 RUNS_SAVE_MS（200ms），验证只读旁路实例绝不污染全局 mcpCatalog 或写 runs 表
+    writeMcpCfg('v2')
+    await new Promise((r) => setTimeout(r, 260))
+
+    expect(existsSync(mcpPidFile)).toBe(true)
+    trackedMcpPid = Number(readFileSync(mcpPidFile, 'utf8').trim())
+    expect(trackedMcpPid).toBeGreaterThan(0)
+
+    const cColdObserver = await connectManager(mcpPaths.socket, { cwd: realMcpWs, session: sMcpCold })
+    expect(cColdObserver).toBeDefined()
+    if (cColdObserver === undefined) return
+    mcpClients.push(cColdObserver)
+    expect(cColdObserver.mcp.find((m) => m.server === 'mini')?.state.status).toBe('idle')
+    const obsEvs: KernelEvent[] = []
+    cColdObserver.onEvent((e) => obsEvs.push(e))
+    cColdObserver.send({ type: 'mcp.list' })
+    await waitUntil(() => obsEvs.some((e) => e.kind === 'mcp.catalog'), '冷会话 mcp.list 返回')
+    const mcpListEv = obsEvs.findLast(
+      (e): e is Extract<KernelEvent, { kind: 'mcp.catalog' }> => e.kind === 'mcp.catalog',
+    )
+    expect(mcpListEv?.data.servers.find((s) => s.server === 'mini')?.state.status).toBe('idle')
+
+    const snapDuringMcpBtw = readSqliteSnapshot(mcpMagic.base)
+    expect(snapDuringMcpBtw).toEqual(snapBeforeMcpBtw)
+
+    // 强杀 readonlyWake 子进程（模拟 OOM / SIGKILL 崩溃），验证其 stdio MCP 子进程被按组回收且 SQLite 仍零写入
+    const isPidAlive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    expect(childHandles.length).toBe(1)
+    childHandles[0]!.kill?.()
+    await waitUntil(() => mcpStarted.manager.executors().length === 0, '崩溃 readonlyWake 已退场')
+    await waitUntil(() => !isPidAlive(trackedMcpPid!), '崩溃 readonlyWake 自有 stdio MCP 子进程已被回收', 4_000)
+    await new Promise((r) => setTimeout(r, 240))
+    expect(readSqliteSnapshot(mcpMagic.base)).toEqual(snapBeforeMcpBtw)
+
+    // --- Part B: 环境变量 API Key 冷态 /btw 透传与 WorkEnvironment 隔离 + 协作子成员未就绪切模与 --model 保护 ---
+    const envRoot = mkdtempSync(join(tmpdir(), 'magic-btw-r4-env-'))
+    const envHome = join(envRoot, 'home')
+    const envWs = join(envRoot, 'ws')
+    mkdirSync(envHome, { recursive: true })
+    mkdirSync(envWs, { recursive: true })
+    const realEnvWs = realpathSync(envWs)
+    const envMagic = resolveMagicHome({ MAGIC_HOME: undefined }, envHome)
+    mkdirSync(envMagic.base, { recursive: true })
+
+    let holdHttpMcpInit = false
+    let releaseHttpMcpInit: (() => void) | undefined
+    let onHttpMcpInitEntered: (() => void) | undefined
+    const httpMcpServer = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        if (req.method !== 'POST') return new Response('ok', { status: 200 })
+        const msg = (await req.json()) as { id?: unknown; method?: string }
+        if (msg.method === 'initialize') {
+          onHttpMcpInitEntered?.()
+          if (holdHttpMcpInit) {
+            await new Promise<void>((r) => {
+              releaseHttpMcpInit = r
+            })
+          }
+          return Response.json({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              protocolVersion: '2024-11-05',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'http-mcp', version: '1.0.0' },
+            },
+          })
+        }
+        if (msg.method === 'tools/list') {
+          return Response.json({ jsonrpc: '2.0', id: msg.id, result: { tools: [] } })
+        }
+        return new Response(null, { status: 202 })
+      },
+    })
+    cleanups.push(() => {
+      holdHttpMcpInit = false
+      releaseHttpMcpInit?.()
+      httpMcpServer.stop(true)
+    })
+
+    const authCalls: Array<{ auth: string; model: string }> = []
+    const envLlmServer = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        if (req.method === 'GET') return Response.json({ object: 'list', data: [] })
+        const auth = req.headers.get('authorization') ?? 'MISSING'
+        const body = (await req.json()) as Record<string, unknown>
+        const model = String(body['model'])
+        authCalls.push({ auth, model })
+        return sseResponse(model, [`MODEL=${model};AUTH=${auth}`])
+      },
+    })
+    cleanups.push(() => envLlmServer.stop(true))
+
+    writeFileSync(
+      join(envMagic.base, CONFIG_FILE_NAME),
+      JSON.stringify({
+        providers: {
+          openai: {
+            name: 'OpenAI',
+            protocol: 'chat-completions',
+            baseURL: `http://127.0.0.1:${envLlmServer.port}/v1`,
+            auth: 'bearer',
+            apiKeyEnv: 'OPENAI_API_KEY',
+          },
+        },
+        models: {
+          default: { provider: 'openai', model: 'm-main' },
+          cantrip: { provider: 'openai', model: 'm-fast' },
+          spell: { provider: 'openai', model: 'm-main' },
+          arcane: { provider: 'openai', model: 'm-pro' },
+        },
+        defaultTier: 'spell',
+        mcp: {
+          servers: {
+            httpMcp: { url: `http://127.0.0.1:${httpMcpServer.port}/mcp` },
+          },
+        },
+      }),
+      'utf8',
+    )
+
+    const sEnvResume = 's-r4-env-resume'
+    const sCollabRoot = 's-r4-collab-root'
+    const sCollabSub1 = 's-r4-collab-sub1'
+    const sCollabSub2 = 's-r4-collab-sub2'
+    {
+      const tempStore = createRecordsStore({ dataDir: envMagic.base, workspace: [realEnvWs] })
+      try {
+        for (const sid of [sEnvResume, sCollabRoot, sCollabSub1, sCollabSub2]) {
+          tempStore.createSession(sid, 1000)
+          tempStore.anchorSessionWorkspace(sid, [realEnvWs])
+          tempStore.setSessionModel(sid, 'm-main', 'openai')
+          const svc = tempStore.serviceFor(sid)
+          svc.appendEntry({ kind: 'user', content: { text: `seed ${sid}` }, at: 1001 })
+          svc.appendEntry({ kind: 'assistant', content: { text: `ans ${sid}` }, at: 1002 })
+        }
+        tempStore.collaboration.ensureCoordinator({ collabId: sCollabRoot, sessionId: sCollabRoot, at: 1000 })
+        tempStore.collaboration.updateMemberState(sCollabRoot, { state: 'waiting', at: 1002 })
+        tempStore.collaboration.registerWorker({
+          collabId: sCollabRoot,
+          name: 'sub1',
+          sessionId: sCollabSub1,
+          workspaceMode: 'inherit',
+          at: 1001,
+        })
+        tempStore.collaboration.updateMemberState(sCollabSub1, { state: 'waiting', at: 1002 })
+        tempStore.collaboration.registerWorker({
+          collabId: sCollabRoot,
+          name: 'sub2',
+          sessionId: sCollabSub2,
+          workspaceMode: 'inherit',
+          at: 1001,
+        })
+        tempStore.collaboration.updateMemberState(sCollabSub2, { state: 'waiting', at: 1002 })
+      } finally {
+        tempStore.close()
+      }
+    }
+
+    const envPaths = runPathsOf(envMagic, '/tmp')
+    const baseEnvLauncher = createRealExecutorLauncher({})
+    const spawnedEnvRecords: Array<{ session: string | null; readonlyWake: boolean; env: Record<string, string> }> = []
+    const envStarted = await startManager({
+      paths: envPaths,
+      magic: envMagic,
+      launch: {
+        spawn(request: ExecutorSpawn): ExecutorSpawned {
+          spawnedEnvRecords.push({
+            session: request.session,
+            readonlyWake: request.readonlyWake === true,
+            env: { ...request.environment },
+          })
+          return baseEnvLauncher.spawn(request)
+        },
+      },
+      clusterTimings: FAST_TIMINGS,
+      stopGraceMs: 100,
+      stopKillMs: 100,
+      probeIntervalMs: 25,
+      keepAliveMs: 80,
+    })
+    if (envStarted.role !== 'manager') throw new Error(`expected manager, got ${envStarted.role}`)
+    const envClients: ManagerClient[] = []
+    cleanups.push(async () => {
+      for (const c of envClients) c.close()
+      envStarted.manager.stop('r4 env done')
+      await envStarted.manager.waitUntilExit()
+      rmSync(envPaths.dir, { recursive: true, force: true })
+      rmSync(envRoot, { recursive: true, force: true })
+    })
+
+    // 1) --resume 冷态会话在无明文 apiKey、仅依赖客户端环境变量 MAGIC_OPENAI_API_KEY 时，btw.ask 正常透传环境且不污染后续真实写者环境
+    const cObserver = await connectManager(envPaths.socket, {
+      cwd: realEnvWs,
+      session: sEnvResume,
+      environment: { MAGIC_OPENAI_API_KEY: 'sk-observer-env' },
+    })
+    expect(cObserver).toBeDefined()
+    if (cObserver === undefined) return
+    envClients.push(cObserver)
+    const obsBtwEvs: KernelEvent[] = []
+    cObserver.onEvent((e) => obsBtwEvs.push(e))
+    cObserver.send({
+      type: 'btw.ask',
+      session: sEnvResume,
+      forkId: 'f-env-obs',
+      requestId: 'r-env-obs-1',
+      text: '环境变量密钥旁路快问',
+    })
+    await waitUntil(
+      () =>
+        obsBtwEvs.some(
+          (e) => e.kind === 'btw.state' && e.data.requestId === 'r-env-obs-1' && e.data.state === 'completed',
+        ),
+      '环境变量密钥冷态 /btw 完成',
+    )
+    expect(authCalls.some((c) => c.auth === 'Bearer sk-observer-env')).toBe(true)
+    cObserver.send({ type: 'btw.close', session: sEnvResume, forkId: 'f-env-obs' })
+
+    // 紧接着真实写者以另一套密钥连接并提交主任务（涵盖普通会话与未归档协作会话）
+    const cWriterNorm = await connectManager(envPaths.socket, {
+      cwd: realEnvWs,
+      session: sEnvResume,
+      environment: { MAGIC_OPENAI_API_KEY: 'sk-real-writer-norm' },
+    })
+    expect(cWriterNorm).toBeDefined()
+    if (cWriterNorm === undefined) return
+    envClients.push(cWriterNorm)
+    const writerNormEvs: KernelEvent[] = []
+    cWriterNorm.onEvent((e) => writerNormEvs.push(e))
+    cWriterNorm.send({ type: 'input.submit', ref: 'w-norm-1', text: '真实写者推进主任务', purpose: 'current' })
+    await waitUntil(() => writerNormEvs.some((e) => e.kind === 'turn.end'), '普通会话真实写者完成')
+    expect(
+      spawnedEnvRecords.find((r) => r.session === sEnvResume && !r.readonlyWake)?.env['MAGIC_OPENAI_API_KEY'],
+    ).toBe('sk-real-writer-norm')
+
+    // 未归档协作会话同样先做冷态 /btw、退场后再由真实写者提交
+    cObserver.send({
+      type: 'btw.ask',
+      session: sCollabSub1,
+      forkId: 'f-env-collab',
+      requestId: 'r-env-collab-1',
+      text: '协作子成员旁路快问',
+    })
+    await waitUntil(
+      () =>
+        obsBtwEvs.some(
+          (e) => e.kind === 'btw.state' && e.data.requestId === 'r-env-collab-1' && e.data.state === 'completed',
+        ),
+      '协作子成员冷态 /btw 完成',
+    )
+    cObserver.send({ type: 'btw.close', session: sCollabSub1, forkId: 'f-env-collab' })
+    cObserver.close()
+    cWriterNorm.close()
+    await waitUntil(() => envStarted.manager.executors().length === 0, '前置执行者全部退场')
+
+    const cWriterCollab = await connectManager(envPaths.socket, {
+      cwd: realEnvWs,
+      session: sCollabRoot,
+      environment: { MAGIC_OPENAI_API_KEY: 'sk-real-writer-collab' },
+    })
+    expect(cWriterCollab).toBeDefined()
+    if (cWriterCollab === undefined) return
+    envClients.push(cWriterCollab)
+    const writerCollabEvs: KernelEvent[] = []
+    cWriterCollab.onEvent((e) => writerCollabEvs.push(e))
+    cWriterCollab.send({ type: 'input.submit', ref: 'w-collab-1', text: '真实协作写者执行', purpose: 'current' })
+    await waitUntil(() => writerCollabEvs.some((e) => e.kind === 'turn.end'), '协作会话真实写者完成')
+    expect(
+      spawnedEnvRecords.find((r) => r.session === sCollabRoot && !r.readonlyWake)?.env['MAGIC_OPENAI_API_KEY'],
+    ).toBe('sk-real-writer-collab')
+    cWriterCollab.close()
+    await waitUntil(() => envStarted.manager.executors().length === 0, '协作写者退场')
+
+    // 2) 协作子成员在 !ready 但已有活跃排队 /btw 时切换模型（pendingConfigures 保序刷新），且不篡改显式 --model cantrip 窗口
+    let mcpInitEnteredResolve!: () => void
+    const mcpInitEnteredPromise = new Promise<void>((r) => {
+      mcpInitEnteredResolve = r
+    })
+    onHttpMcpInitEntered = mcpInitEnteredResolve
+    holdHttpMcpInit = true
+
+    const cSub1A = await connectManager(envPaths.socket, {
+      cwd: realEnvWs,
+      session: sCollabSub1,
+      environment: { MAGIC_OPENAI_API_KEY: 'sk-sub-key' },
+    })
+    const cSub1B = await connectManager(envPaths.socket, {
+      cwd: realEnvWs,
+      session: sCollabSub1,
+      environment: { MAGIC_OPENAI_API_KEY: 'sk-sub-key' },
+    })
+    expect(cSub1A && cSub1B).toBeDefined()
+    if (cSub1A === undefined || cSub1B === undefined) return
+    envClients.push(cSub1A, cSub1B)
+    const sub1Evs: KernelEvent[] = []
+    cSub1A.onEvent((e) => sub1Evs.push(e))
+
+    cSub1A.send({
+      type: 'btw.ask',
+      session: sCollabSub1,
+      forkId: 'f-preready-sub1',
+      requestId: 'r-preready-1',
+      text: '未就绪期间切模验证',
+    })
+    await mcpInitEnteredPromise
+    cSub1B.send({ type: 'model.switch', choice: 'arcane' })
+    await new Promise((r) => setTimeout(r, 40))
+    holdHttpMcpInit = false
+    onHttpMcpInitEntered = undefined
+    releaseHttpMcpInit?.()
+
+    await waitUntil(
+      () =>
+        sub1Evs.some(
+          (e) => e.kind === 'btw.state' && e.data.requestId === 'r-preready-1' && e.data.state === 'completed',
+        ),
+      '未就绪切模后的首轮 /btw 完成',
+    )
+    const streamedPreReady = sub1Evs
+      .filter((e): e is Extract<KernelEvent, { kind: 'btw.state' }> => e.kind === 'btw.state')
+      .map((e) => e.data.delta ?? '')
+      .join('')
+    expect(streamedPreReady).toContain('MODEL=m-pro')
+    cSub1A.send({ type: 'btw.close', session: sCollabSub1, forkId: 'f-preready-sub1' })
+
+    const cSub2Override = await connectManager(envPaths.socket, {
+      cwd: realEnvWs,
+      session: sCollabSub2,
+      switch: { choice: 'cantrip' },
+      environment: { MAGIC_OPENAI_API_KEY: 'sk-sub-key' },
+    })
+    const cSub2Default = await connectManager(envPaths.socket, {
+      cwd: realEnvWs,
+      session: sCollabSub2,
+      environment: { MAGIC_OPENAI_API_KEY: 'sk-sub-key' },
+    })
+    expect(cSub2Override && cSub2Default).toBeDefined()
+    if (cSub2Override === undefined || cSub2Default === undefined) return
+    envClients.push(cSub2Override, cSub2Default)
+    const sub2Evs: KernelEvent[] = []
+    cSub2Override.onEvent((e) => sub2Evs.push(e))
+
+    cSub2Override.send({
+      type: 'btw.ask',
+      session: sCollabSub2,
+      forkId: 'f-ov-before',
+      requestId: 'r-ov-1',
+      text: '验证显式 --model cantrip',
+    })
+    await waitUntil(
+      () =>
+        sub2Evs.some((e) => e.kind === 'btw.state' && e.data.requestId === 'r-ov-1' && e.data.state === 'completed'),
+      '显式 --model cantrip 首问完成',
+    )
+    cSub2Override.send({ type: 'btw.close', session: sCollabSub2, forkId: 'f-ov-before' })
+    cSub2Default.send({ type: 'model.switch', choice: 'arcane' })
+    await new Promise((r) => setTimeout(r, 50))
+    sub2Evs.length = 0
+    cSub2Override.send({
+      type: 'btw.ask',
+      session: sCollabSub2,
+      forkId: 'f-ov-after',
+      requestId: 'r-ov-2',
+      text: '验证默认切模后 --model cantrip 仍被保持',
+    })
+    await waitUntil(
+      () =>
+        sub2Evs.some((e) => e.kind === 'btw.state' && e.data.requestId === 'r-ov-2' && e.data.state === 'completed'),
+      '显式 --model cantrip 次问完成',
+    )
+    const streamedOverrideAfter = sub2Evs
+      .filter((e): e is Extract<KernelEvent, { kind: 'btw.state' }> => e.kind === 'btw.state')
+      .map((e) => e.data.delta ?? '')
+      .join('')
+    expect(streamedOverrideAfter).toContain('MODEL=m-fast')
+
+    // --- Part C: Cluster 远端协作主会话唤醒广播 `{ t: 'target', session: S_root }` 时不误擦除子成员 openBtwFork ---
+    const clusterCleanups: CleanupStack = []
+    cleanups.push(() => runCleanups(clusterCleanups))
+    const magicEntry = createTempMagic(clusterCleanups, 'btw-r4c', 'entry')
+    const magicWorker = createTempMagic(clusterCleanups, 'btw-r4c', 'worker')
+    const wsEntry = join(magicEntry.home, 'ws-entry')
+    const wsWorker = join(magicWorker.home, 'ws-worker')
+    mkdirSync(wsEntry, { recursive: true })
+    mkdirSync(wsWorker, { recursive: true })
+    mkdirSync(magicEntry.base, { recursive: true })
+    mkdirSync(magicWorker.base, { recursive: true })
+    for (const [m, w] of [
+      [magicEntry, wsEntry],
+      [magicWorker, wsWorker],
+    ] as const) {
+      writeFileSync(
+        join(m.base, CONFIG_FILE_NAME),
+        JSON.stringify({ dataDir: m.base, workspaceRoots: [w], providers: {} }),
+        'utf8',
+      )
+    }
+    {
+      const workerStore = createRecordsStore({ dataDir: magicWorker.base, workspace: [wsWorker] })
+      try {
+        workerStore.createSession('w4-root', 1000)
+        workerStore.anchorSessionWorkspace('w4-root', [wsWorker])
+        workerStore.createSession('w4-sub', 1001)
+        workerStore.anchorSessionWorkspace('w4-sub', [wsWorker])
+        workerStore.collaboration.ensureCoordinator({ collabId: 'w4-root', sessionId: 'w4-root', at: 1000 })
+        workerStore.collaboration.updateMemberState('w4-root', { state: 'waiting', at: 1003 })
+        workerStore.collaboration.registerWorker({
+          collabId: 'w4-root',
+          name: 'worker-1',
+          sessionId: 'w4-sub',
+          workspaceMode: 'inherit',
+          at: 1002,
+        })
+        workerStore.collaboration.updateMemberState('w4-sub', { state: 'waiting', at: 1003 })
+      } finally {
+        workerStore.close()
+      }
+    }
+
+    const portWorker = await reservePort()
+    const entryNode = await startNode(clusterCleanups, magicEntry, { nodeName: 'EntryR4', timings: FAST_TIMINGS })
+    const workerNode = await startNode(clusterCleanups, magicWorker, {
+      nodeName: 'WorkerR4',
+      listenPort: portWorker,
+      timings: FAST_TIMINGS,
+    })
+    const { nodeB } = await pairTwoNodes(
+      clusterCleanups,
+      entryNode,
+      workerNode,
+      `127.0.0.1:${portWorker}`,
+      'WorkerR4',
+    )
+
+    const rawClient = await connectRawClient(clusterCleanups, runPathsOf(magicEntry, '/tmp').socket)
+    rawClient.send({
+      t: 'hello',
+      role: 'client',
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      cwd: wsWorker,
+      workspace: wsWorker,
+      nodeId: nodeB,
+      session: 'w4-root',
+    })
+    await waitUntil(() => rawClient.received.some((m) => m.t === 'welcome'), 'cluster r4 welcome')
+
+    // 客户端停留在 w4-root 视图并对子成员 w4-sub 发起 /btw
+    rawClient.send({
+      t: 'cmd',
+      gen: null,
+      cmd: {
+        type: 'btw.ask',
+        session: 'w4-sub',
+        forkId: 'fork-r4-sub',
+        requestId: 'req-r4-sub-1',
+        text: '聚焦子成员快问期间主会话唤醒',
+      },
+    })
+    await waitUntil(
+      () => workerNode.spawns.some((s) => s.received.some((m) => m.t === 'btw.ask' && m.forkId === 'fork-r4-sub')),
+      'Worker 收到子成员 btw.ask',
+    )
+
+    // 另一客户端向 w4-root 投递主任务，促使 Worker 向观察 w4-root 的连接推送 `{ t: 'target', gen, session: 'w4-root' }`
+    const workerLocalWriter = await connectManager(runPathsOf(magicWorker, '/tmp').socket, {
+      cwd: wsWorker,
+      session: 'w4-root',
+    })
+    expect(workerLocalWriter).toBeDefined()
+    if (workerLocalWriter === undefined) return
+    clusterCleanups.push(() => workerLocalWriter.close())
+    workerLocalWriter.send({ type: 'input.submit', ref: 'w4-kick', text: '唤醒主会话执行者', purpose: 'current' })
+    await waitUntil(
+      () => rawClient.received.some((m) => m.t === 'target' && m.session === 'w4-root' && m.gen !== null),
+      'Entry 收到主会话绑定 target 帧',
+    )
+
+    // 模拟远端 Worker 掉线：Entry 必须仍保有 openBtwFork 并向客户端合成推送 forkTerminated: true 的结算事件
+    await workerNode.stop()
+    await waitUntil(
+      () =>
+        rawClient.received.some(
+          (m) =>
+            m.t === 'ev' &&
+            m.event.kind === 'btw.state' &&
+            m.event.data.forkId === 'fork-r4-sub' &&
+            m.event.data.forkTerminated === true,
+        ),
+      'WSS 断链后客户端收到子成员 forkTerminated 结算事件',
+    )
+  }, 30_000)
 })

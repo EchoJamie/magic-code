@@ -62,6 +62,8 @@ export type RunRecord = {
   readonly startedAt: number
   /** 显式接续起的一代（`magic resume` / `/resume` 选定）——普通开一条新的为 `false`。 */
   readonly explicit: boolean
+  /** 只读旁路快问唤醒实例：不落 `runs` 表、不参与主运行投影，但仍按登记回收自有子进程。 */
+  readonly readonlyWake?: true | undefined
   /** 工作区整组根（执行者报的；还没报＝空数组）。 */
   workspace: readonly string[]
   /** 最近一次按需观测到的 Git 摘要（由 `git.state` 事件同步）。 */
@@ -135,6 +137,7 @@ export function newRunRecord(input: {
   readonly session: string | null
   readonly startedAt: number
   readonly explicit: boolean
+  readonly readonlyWake?: true | undefined
 }): RunRecord {
   return {
     gen: input.gen,
@@ -142,6 +145,7 @@ export function newRunRecord(input: {
     session: input.session,
     startedAt: input.startedAt,
     explicit: input.explicit,
+    ...(input.readonlyWake === true ? { readonlyWake: true as const } : {}),
     workspace: [],
     owned: [],
     reclaimNote: undefined,

@@ -9,6 +9,8 @@ export const BTW_EAGER_FLUSH_CHARS = 8_192
 export const BTW_MAX_CHUNK_CHARS = 8_192
 /** 单会话跨连接允许并存的最大旁路分叉数（与 `SideForkManager` 容量严格对齐）。 */
 export const MAX_BTW_FORKS_PER_SESSION = 2
+/** 旁路分叉已提交至少一轮后的空闲存活上限（毫秒，与 `SideForkManager` 严格对齐）。 */
+export const BTW_FORK_IDLE_TTL_MS = 15 * 60_000
 
 /** 按 UTF-16 码元上限切分长文本，确保绝不从代理对（Emoji / 扩展汉字）中间劈开。 */
 export function splitBtwDelta(text: string, maxChars = BTW_MAX_CHUNK_CHARS): readonly string[] {
@@ -106,6 +108,8 @@ export type ActiveBtwRoute = {
   executor: Executor
   activeRequestId: string | undefined
   hasStreamedToken: boolean
+  hasCommittedTurn: boolean
+  idleTimer?: ReturnType<typeof setTimeout> | undefined
 }
 
 type PendingBtwWake = {
@@ -130,11 +134,45 @@ export function createBtwController(input: {
   readonly sendToClient: (connId: number, event: Extract<KernelEvent, { kind: 'btw.state' }>) => void
   readonly closeOnExecutor: (executor: Executor, session: SessionId, forkId: string) => void
   readonly workRoot?: ((session: SessionId) => SessionId) | undefined
+  readonly idleTtlMs?: number | undefined
 }) {
   const forksById = new Map<string, ActiveBtwRoute>()
   const forkIdByConn = new Map<number, string>()
   const pendingWakes = new Map<string, PendingBtwWake>()
+  const idleTtlMs = input.idleTtlMs ?? BTW_FORK_IDLE_TTL_MS
   let nextWakeToken = 1
+
+  function clearRouteIdleTimer(route: ActiveBtwRoute): void {
+    if (route.idleTimer !== undefined) {
+      clearTimeout(route.idleTimer)
+      route.idleTimer = undefined
+    }
+  }
+
+  function armRouteIdleTimer(route: ActiveBtwRoute): void {
+    clearRouteIdleTimer(route)
+    if (idleTtlMs <= 0 || !Number.isFinite(idleTtlMs)) return
+    route.idleTimer = setTimeout(() => {
+      route.idleTimer = undefined
+      if (forksById.get(route.forkId) !== route || route.activeRequestId !== undefined) return
+      forksById.delete(route.forkId)
+      if (forkIdByConn.get(route.connId) === route.forkId) {
+        forkIdByConn.delete(route.connId)
+      }
+      input.closeOnExecutor(route.executor, route.session, route.forkId)
+      input.sendToClient(
+        route.connId,
+        makeEvent(route.session, {
+          forkId: route.forkId,
+          requestId: '',
+          state: 'failed',
+          forkTerminated: true,
+          reason: '旁路快问长时间无操作，视窗上下文已自动回收',
+        }),
+      )
+    }, idleTtlMs)
+    route.idleTimer.unref?.()
+  }
 
   function matchesSessionOrRoot(routeSession: SessionId, targetSession: SessionId): boolean {
     if (routeSession === targetSession) return true
@@ -161,6 +199,7 @@ export function createBtwController(input: {
     const existing = forksById.get(forkId)
     if (existing === undefined) return wake !== undefined
     if (connId !== undefined && existing.connId !== connId) return false
+    clearRouteIdleTimer(existing)
     forksById.delete(forkId)
     if (forkIdByConn.get(existing.connId) === forkId) {
       forkIdByConn.delete(existing.connId)
@@ -266,7 +305,9 @@ export function createBtwController(input: {
       }
 
       if (occupied !== undefined) {
-        if (occupied.session !== params.session || occupied.executor !== params.executor) {
+        clearRouteIdleTimer(occupied)
+        const switchedContext = occupied.session !== params.session || occupied.executor !== params.executor
+        if (switchedContext) {
           input.closeOnExecutor(occupied.executor, occupied.session, occupied.forkId)
         }
         const next: ActiveBtwRoute = {
@@ -276,6 +317,7 @@ export function createBtwController(input: {
           executor: params.executor,
           activeRequestId: params.requestId,
           hasStreamedToken: false,
+          hasCommittedTurn: switchedContext ? false : occupied.hasCommittedTurn,
         }
         forksById.set(params.forkId, next)
         forkIdByConn.set(params.connId, params.forkId)
@@ -289,6 +331,7 @@ export function createBtwController(input: {
         executor: params.executor,
         activeRequestId: params.requestId,
         hasStreamedToken: false,
+        hasCommittedTurn: false,
       })
       forkIdByConn.set(params.connId, params.forkId)
       return { ok: true }
@@ -312,15 +355,33 @@ export function createBtwController(input: {
         payload.state === 'failed'
       ) {
         if (route.activeRequestId === payload.requestId) {
+          if (
+            payload.state === 'completed' ||
+            (payload.beforeFirstToken !== true && route.hasStreamedToken)
+          ) {
+            route.hasCommittedTurn = true
+          }
           route.activeRequestId = undefined
           route.hasStreamedToken = false
         }
       }
-      if (payload.forkTerminated === true || (payload.requestId === '' && payload.state === 'failed')) {
+      const droppedUncommittedFirstTurn =
+        (payload.state === 'failed' || payload.state === 'cancelled') &&
+        payload.beforeFirstToken === true &&
+        !route.hasCommittedTurn &&
+        route.activeRequestId === undefined
+      if (
+        payload.forkTerminated === true ||
+        (payload.requestId === '' && payload.state === 'failed') ||
+        droppedUncommittedFirstTurn
+      ) {
+        clearRouteIdleTimer(route)
         forksById.delete(payload.forkId)
         if (forkIdByConn.get(route.connId) === payload.forkId) {
           forkIdByConn.delete(route.connId)
         }
+      } else if (route.activeRequestId === undefined) {
+        armRouteIdleTimer(route)
       }
       input.sendToClient(route.connId, makeEvent(route.session, payload))
     },
@@ -368,6 +429,7 @@ export function createBtwController(input: {
       }
       for (const [forkId, route] of [...forksById.entries()]) {
         if (!matchesSessionOrRoot(route.session, session)) continue
+        clearRouteIdleTimer(route)
         forksById.delete(forkId)
         if (forkIdByConn.get(route.connId) === forkId) {
           forkIdByConn.delete(route.connId)
@@ -390,6 +452,7 @@ export function createBtwController(input: {
     executorRetired(executor: Executor, reason: string): void {
       for (const [forkId, route] of [...forksById.entries()]) {
         if (route.executor !== executor) continue
+        clearRouteIdleTimer(route)
         forksById.delete(forkId)
         if (forkIdByConn.get(route.connId) === forkId) {
           forkIdByConn.delete(route.connId)

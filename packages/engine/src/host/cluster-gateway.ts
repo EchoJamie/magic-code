@@ -87,6 +87,7 @@ type RemoteConnState = {
   closingManually: boolean
   epoch: number
   openQuestionIds: Set<string>
+  pendingSessionOpen?: string
   openBtwFork?: {
     forkId: string
     session: string
@@ -643,9 +644,17 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
 
       if (!state.attached) {
         if (msg.t === 'target') {
+          const prevSession = state.remoteSession
+          const matchedExplicitOpen =
+            state.pendingSessionOpen !== undefined && msg.session === state.pendingSessionOpen
+          state.pendingSessionOpen = undefined
           state.remoteSession = msg.session
           state.remoteGen = msg.gen
-          if (state.openBtwFork !== undefined && msg.session !== state.openBtwFork.session) {
+          if (
+            state.openBtwFork !== undefined &&
+            msg.session !== state.openBtwFork.session &&
+            (msg.session === null || msg.session !== prevSession || matchedExplicitOpen)
+          ) {
             state.openBtwFork = undefined
           }
         }
@@ -653,9 +662,17 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
       }
 
       if (msg.t === 'target') {
+        const prevSession = state.remoteSession
+        const matchedExplicitOpen =
+          state.pendingSessionOpen !== undefined && msg.session === state.pendingSessionOpen
+        state.pendingSessionOpen = undefined
         state.remoteSession = msg.session
         state.remoteGen = msg.gen
-        if (state.openBtwFork !== undefined && msg.session !== state.openBtwFork.session) {
+        if (
+          state.openBtwFork !== undefined &&
+          msg.session !== state.openBtwFork.session &&
+          (msg.session === null || msg.session !== prevSession || matchedExplicitOpen)
+        ) {
           state.openBtwFork = undefined
         }
       } else if (msg.t === 'resumed') {
@@ -1589,6 +1606,9 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
           message.cmd.type === 'session.new'
         ) {
           state.openBtwFork = undefined
+          state.pendingSessionOpen = undefined
+        } else if (message.cmd.type === 'session.open') {
+          state.pendingSessionOpen = message.cmd.session
         }
         // Entry → Worker 绝不透传本机 environment 或 prefs.set。
         const ok = state.streamLink.send({ t: 'cmd', gen: message.gen, cmd: message.cmd } as unknown as Wire)

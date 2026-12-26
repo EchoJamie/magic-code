@@ -18,7 +18,7 @@ export function createRunStops(input: {
   stopKillMs: number
   deliver: (executor: Executor, command: Command) => void
   reportStop: (connId: number, session: string, scope: StopScope, phase: StopPhase, note?: string) => void
-  changed: (immediate?: boolean) => void
+  changed: (immediate?: boolean, run?: RunRecord) => void
   onSettled: (run: RunRecord, note: string | undefined) => void
   log: ((line: string) => void) | undefined
 }) {
@@ -71,7 +71,7 @@ export function createRunStops(input: {
       const again = live.run.stopping
       live.run.stopping = true
       refresh(live.run, now())
-      changed()
+      changed(false, live.run)
 
       awaitStop(conn, live.run, scope)
       reportStop(conn.id, session, scope, 'accepted', again ? '它已经在停了——这一下照旧受理' : undefined)
@@ -117,7 +117,7 @@ export function createRunStops(input: {
     refresh(record, now())
 
     const note = record.owned.length > 0 ? await reclaimRun(record) : undefined
-    changed()
+    changed(false, record)
     settleStop(record, note)
   }
 
@@ -148,7 +148,7 @@ export function createRunStops(input: {
           executor.run.reclaimPending = true
           executor.run.reclaimNote = note
           refresh(executor.run, now())
-          changed(true)
+          changed(true, executor.run)
           settleStop(executor.run, note)
           return
         }
@@ -161,7 +161,7 @@ export function createRunStops(input: {
           executor.run.reclaimPending = true
           executor.run.reclaimNote = note
           refresh(executor.run, now())
-          changed(true)
+          changed(true, executor.run)
           settleStop(executor.run, note)
         }
       }
@@ -187,7 +187,7 @@ export function createRunStops(input: {
     record.reclaimNote = note
     refresh(record, now())
     if (note !== undefined) log?.(`收回第 ${record.gen} 代的自有进程组：${note}`)
-    changed(true)
+    changed(true, record)
     return note
   }
 

@@ -370,4 +370,88 @@ describe('Engine 旁路快问路由、流式节流与冷唤醒排队', () => {
       beforeFirstToken: true,
     })
   })
+
+  test('第 4 轮盲测回归：首轮首字前失败或取消立即释放未落轮路由不挂死保活，已落轮空闲路由按 idleTtlMs 自动到期回收', async () => {
+    const delivered = new Map<number, KernelEvent[]>()
+    const closedOnExec: string[] = []
+    const btw = createBtwController({
+      now: () => 9000,
+      idleTtlMs: 25,
+      sendToClient: (connId, event) => {
+        const list = delivered.get(connId) ?? []
+        list.push(event)
+        delivered.set(connId, list)
+      },
+      closeOnExecutor: (_exec, session, forkId) => {
+        closedOnExec.push(`${session}:${forkId}`)
+      },
+    })
+
+    const { executor: exec1 } = fakeExecutor(1, 's-r4')
+
+    // 1. 首轮在首字到达前失败（如 @missing.ts）：SideForkManager 不创建内存分叉，BtwController 必须同步释放 forksById 且不误标 forkTerminated
+    expect(
+      btw.bindFork({ forkId: 'f-empty-fail', connId: 21, session: 's-r4', executor: exec1, requestId: 'r-1' }),
+    ).toEqual({ ok: true })
+    expect(btw.hasActiveForks(exec1)).toBe(true)
+
+    btw.deliverState(exec1, {
+      forkId: 'f-empty-fail',
+      requestId: 'r-1',
+      state: 'failed',
+      beforeFirstToken: true,
+      reason: '找不到文件 missing.ts',
+    })
+    expect(btw.hasActiveForks(exec1)).toBe(false)
+    expect(delivered.get(21)?.at(-1)?.data).toMatchObject({
+      forkId: 'f-empty-fail',
+      requestId: 'r-1',
+      state: 'failed',
+      beforeFirstToken: true,
+    })
+    const lastFailEv = delivered.get(21)?.at(-1)
+    expect(lastFailEv?.kind === 'btw.state' ? lastFailEv.data.forkTerminated : undefined).toBeUndefined()
+
+    // 首轮首字前取消同理立即释放
+    expect(
+      btw.bindFork({ forkId: 'f-empty-cancel', connId: 21, session: 's-r4', executor: exec1, requestId: 'r-2' }),
+    ).toEqual({ ok: true })
+    btw.deliverState(exec1, {
+      forkId: 'f-empty-cancel',
+      requestId: 'r-2',
+      state: 'cancelled',
+      beforeFirstToken: true,
+    })
+    expect(btw.hasActiveForks(exec1)).toBe(false)
+
+    // 2. 首轮成功落定后，第 2 轮即使首字前失败仍保留第 1 轮上下文（不提前丢弃），并在 idleTtlMs 到期后兜底回收
+    expect(
+      btw.bindFork({ forkId: 'f-committed', connId: 22, session: 's-r4', executor: exec1, requestId: 'r-c1' }),
+    ).toEqual({ ok: true })
+    btw.deliverState(exec1, { forkId: 'f-committed', requestId: 'r-c1', state: 'streaming', delta: '答复一' })
+    btw.deliverState(exec1, { forkId: 'f-committed', requestId: 'r-c1', state: 'completed' })
+    expect(btw.hasActiveForks(exec1)).toBe(true)
+
+    expect(
+      btw.bindFork({ forkId: 'f-committed', connId: 22, session: 's-r4', executor: exec1, requestId: 'r-c2' }),
+    ).toEqual({ ok: true })
+    btw.deliverState(exec1, {
+      forkId: 'f-committed',
+      requestId: 'r-c2',
+      state: 'failed',
+      beforeFirstToken: true,
+      reason: '材料读取失败',
+    })
+    expect(btw.hasActiveForks(exec1)).toBe(true)
+
+    await new Promise((resolve) => setTimeout(resolve, 45))
+    expect(btw.hasActiveForks(exec1)).toBe(false)
+    expect(closedOnExec).toContain('s-r4:f-committed')
+    expect(delivered.get(22)?.at(-1)?.data).toMatchObject({
+      forkId: 'f-committed',
+      requestId: '',
+      state: 'failed',
+      forkTerminated: true,
+    })
+  })
 })

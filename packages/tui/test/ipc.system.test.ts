@@ -78,6 +78,7 @@ describe('packages/tui IPC 真实 socket 与子进程边界', () => {
     g.publish()
 
     const receivedHellos: Extract<ClientToManager, { t: 'hello' }>[] = []
+    const receivedCmds: Extract<ClientToManager, { t: 'cmd' }>[] = []
     let nextRefuse: string | undefined
 
     const server = Bun.listen({
@@ -85,6 +86,10 @@ describe('packages/tui IPC 真实 socket 与子进程边界', () => {
       socket: socketHandlers((socket) => {
         const link: Link<ClientToManager> = linkOf<ClientToManager>(socket as never)
         link.onMessage((msg) => {
+          if (msg.t === 'cmd') {
+            receivedCmds.push(msg)
+            return
+          }
           if (msg.t !== 'hello') return
           receivedHellos.push(msg)
           const welcome: Extract<ManagerToClient, { t: 'welcome' }> = {
@@ -118,7 +123,7 @@ describe('packages/tui IPC 真实 socket 与子进程边界', () => {
       intent: 'open',
       diagnostics: { debugMode: true, logLevel: 'debug' },
       connect: { cwd: g.root, switch: { choice: 'spell' } },
-      env: {},
+      env: { MAGIC_OPENAI_API_KEY: 'sk-tui-btw-env' },
     })
     try {
       expect(receivedHellos[0]?.diagnostics).toEqual({ debugMode: true, logLevel: 'debug' })
@@ -127,6 +132,17 @@ describe('packages/tui IPC 真实 socket 与子进程边界', () => {
       expect(conn.client.workContext?.model?.contextWindow).toBe(128_000)
       expect(conn.client.workContext?.brokenProjectRules).toBe(2)
       expect(conn.client.workContext?.noModelAdvice).toContain('/model')
+
+      conn.client.send({ type: 'btw.ask', session: 's-1', forkId: 'f-1', requestId: 'r-1', text: 'env test' })
+      conn.client.send({ type: 'btw.close', session: 's-1', forkId: 'f-1' })
+      const deadline = Date.now() + 1_000
+      while (Date.now() < deadline && receivedCmds.length < 2) {
+        await Bun.sleep(10)
+      }
+      expect(receivedCmds[0]?.cmd.type).toBe('btw.ask')
+      expect(receivedCmds[0]?.environment).toEqual({ MAGIC_OPENAI_API_KEY: 'sk-tui-btw-env' })
+      expect(receivedCmds[1]?.cmd.type).toBe('btw.close')
+      expect(receivedCmds[1]?.environment).toBeUndefined()
     } finally {
       conn.client.close()
     }

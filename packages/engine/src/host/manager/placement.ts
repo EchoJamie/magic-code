@@ -107,9 +107,21 @@ export function installPlacement(ctx: ManagerContext): void {
         return undefined
       }
     }
+    const wantReadonly = input.readonlyWake === true
     const root = input.session === null ? undefined : workRoot(input.session)
     let network: import('../../state/work-environment.ts').WorkEnvironment
-    try { network = (root === undefined ? undefined : environments.get(root)) ?? createWorkEnvironment(input.environment ?? {}) }
+    try {
+      if (wantReadonly) {
+        const providedEnv = input.environment ?? {}
+        const effectiveEnv =
+          Object.keys(providedEnv).length > 0
+            ? providedEnv
+            : (root === undefined ? undefined : environments.get(root)?.env) ?? {}
+        network = createWorkEnvironment(effectiveEnv)
+      } else {
+        network = (root === undefined ? undefined : environments.get(root)) ?? createWorkEnvironment(input.environment ?? {})
+      }
+    }
     catch (error) { options.log?.(`工作网络配置不可用：${String(error)}`); return undefined }
     const gen = ctx.nextGen
     ctx.nextGen += 1
@@ -117,8 +129,10 @@ export function installPlacement(ctx: ManagerContext): void {
     const ledger = createProcessLedger(owned => {
       executor.run.owned = owned
       refresh(executor.run, now())
-      ctx.saveRuns(true)
-      ctx.pushRuns()
+      if (!executor.readonlyWake) {
+        ctx.saveRuns(true)
+        ctx.pushRuns()
+      }
     })
     ctx.syncMcpCatalogFromDisk?.()
     const spawnMcpVersion = ctx.currentMcpVersion?.()
@@ -154,6 +168,7 @@ export function installPlacement(ctx: ManagerContext): void {
         session: input.session,
         startedAt: now(),
         explicit: input.explicit,
+        ...(wantReadonly ? { readonlyWake: true as const } : {}),
       }),
       spawned,
       exited: false,
@@ -167,7 +182,8 @@ export function installPlacement(ctx: ManagerContext): void {
       diagnostic: (level, event, data) => diagnosticLog.write(level, event, { ...identity, run: String(gen), ...(data ?? {}) }),
     }
 
-    environments.set(root ?? executionId, network)
+    // 只读旁路唤醒绝不占用或污染工作根 `environments.set(root, ...)`，防止空/旁观者环境覆写后续真实写者的环境变量。
+    environments.set(wantReadonly ? executionId : (root ?? executionId), network)
     executors.add(executor)
     ctx.markExecutorMcpVersion?.(executor, spawnMcpVersion)
     let failing = false

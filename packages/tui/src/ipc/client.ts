@@ -145,7 +145,8 @@ function establishesWork(cmd: Command): boolean {
   return (
     (cmd.type === 'input.submit' && cmd.local !== true) ||
     (cmd.type === 'collaboration.input' && cmd.input.local !== true) ||
-    (cmd.type === 'input.manage' && (cmd.action === 'continue' || cmd.action === 'consume' || cmd.action === 'retry'))
+    (cmd.type === 'input.manage' && (cmd.action === 'continue' || cmd.action === 'consume' || cmd.action === 'retry')) ||
+    cmd.type === 'btw.ask'
   )
 }
 

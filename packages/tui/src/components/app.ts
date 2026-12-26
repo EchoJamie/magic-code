@@ -3,6 +3,7 @@ import wrapAnsi from 'wrap-ansi'
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, RefObject } from 'react'
 import { useSyncExternalStore } from 'react'
+import type { BtwKey } from '../boards/conversation/btw.ts'
 import { roundDuration, durationText } from '../boards/conversation/round.ts'
 import { planBlockOf, planBudgetOf } from '../boards/conversation/plan.ts'
 import type { PlanBlock } from '../boards/conversation/plan.ts'
@@ -482,10 +483,71 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
   const rowsRef = useRef(rows)
   rowsRef.current = rows
 
+  const btwAbortRef = useRef<AbortController | null>(null)
+
+  const mapShellKeyToBtwKey = (key: ShellKey): BtwKey | null => {
+    switch (key.kind) {
+      case 'char':
+        return { kind: 'text', text: key.char }
+      case 'paste':
+        return { kind: 'paste', text: key.text }
+      case 'enter':
+      case 'alt+enter':
+        return { kind: 'enter' }
+      case 'newline':
+        return { kind: 'newline' }
+      case 'tab':
+        return { kind: 'tab' }
+      case 'backspace':
+        return { kind: 'backspace' }
+      case 'delete':
+        return { kind: 'delete' }
+      case 'left':
+        return { kind: 'left' }
+      case 'right':
+        return { kind: 'right' }
+      case 'lineStart':
+        return { kind: 'home' }
+      case 'lineEnd':
+        return { kind: 'end' }
+      case 'up':
+        return { kind: 'up' }
+      case 'down':
+        return { kind: 'down' }
+      case 'escape':
+        return { kind: 'escape' }
+      case 'ctrl+p':
+        return { kind: 'ctrl+p' }
+      case 'ctrl+n':
+        return { kind: 'ctrl+n' }
+      case 'ctrl+c':
+        return { kind: 'ctrl+c' }
+      case 'ctrl+o':
+        return { kind: 'ctrl+o' }
+      case 'ctrl+v':
+        return { kind: 'ctrl+v' }
+      default:
+        return null
+    }
+  }
+
+  const dispatchBtwKeyFromCoalescedChunk = (btwKey: BtwKey): void => {
+    if (shell.getBtw() === null) return
+    const outcome = shell.btwKey(btwKey, {
+      columns: Math.max(1, stdout.columns ?? columnsRef.current),
+      screenRows: Math.max(1, stdout.rows ?? rowsRef.current),
+    })
+    if (outcome === 'close') {
+      shell.closeBtw()
+      btwAbortRef.current?.abort()
+    }
+  }
+
   const openBtwScreen = (): void => {
     if (inScreen.current || shell.getBtw() === null) return
     inScreen.current = true
     const abortScreen = new AbortController()
+    btwAbortRef.current = abortScreen
     const done = suspendTerminal(async () => {
       try {
         await runBtwScreen({
@@ -501,6 +563,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
         shell.closeBtw()
       }
     }).finally(() => {
+      if (btwAbortRef.current === abortScreen) btwAbortRef.current = null
       onSuspendChange?.(null)
       inScreen.current = false
       if (!abortScreen.signal.aborted) {
@@ -511,6 +574,11 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
   }
 
   const feed = (key: ShellKey): void => {
+    if (inScreen.current) {
+      const mappedBtw = mapShellKeyToBtwKey(key)
+      if (mappedBtw !== null) dispatchBtwKeyFromCoalescedChunk(mappedBtw)
+      return
+    }
     const effect = shell.key(key.kind === 'up' || key.kind === 'down' ? { ...key, columns: stdout.columns ?? columns } : key)
     if (effect.exit) exit()
     if (effect.btw === true) openBtwScreen()
@@ -518,6 +586,17 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
   }
 
   useInput((input, key) => {
+    if (inScreen.current) {
+      if (key.pageUp === true || key.pageDown === true) {
+        dispatchBtwKeyFromCoalescedChunk({ kind: key.pageUp ? 'pageUp' : 'pageDown' })
+        return
+      }
+      for (const mapped of toShellKeys(input, key)) {
+        const mappedBtw = mapShellKeyToBtwKey(mapped)
+        if (mappedBtw !== null) dispatchBtwKeyFromCoalescedChunk(mappedBtw)
+      }
+      return
+    }
     if (view.dock.kind === 'picker' && view.dock.picker.reader !== undefined
       && (key.upArrow || key.downArrow || key.pageUp || key.pageDown)) {
       const reader = inlineReaderLayout(view.dock.picker.reader, columns, rows)

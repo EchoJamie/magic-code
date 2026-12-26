@@ -225,6 +225,7 @@ export function installCommands(ctx: ManagerContext): void {
         if (ctx.btw?.hasActiveForks(one) !== true) {
           one.run.stopping = true
           send(one, { t: 'bye', why: '只读旁路模型选择变更，旧空闲实例让位' })
+          void ctx.runStops?.escalateStop(one)
         }
       }
     }
@@ -243,6 +244,7 @@ export function installCommands(ctx: ManagerContext): void {
       ) {
         one.run.stopping = true
         send(one, { t: 'bye', why: '主会话已启动，空闲只读旁路实例让位' })
+        void ctx.runStops?.escalateStop(one)
       }
     }
   }
@@ -1365,7 +1367,6 @@ export function installCommands(ctx: ManagerContext): void {
     }
 
     if (command.type.startsWith('collaboration.')) {
-      if (conn.selectedSession !== null && command.type === 'collaboration.input' && ctx.environmentFor(conn.selectedSession) === undefined) environments.set(workRoot(conn.selectedSession), createWorkEnvironment(conn.environment))
       await collaborationCommand(conn, command as CollaborationCommand)
       return
     }
@@ -1627,6 +1628,27 @@ export function installCommands(ctx: ManagerContext): void {
     }
     let inputKey: string | undefined
     if (command.type === 'collaboration.input') {
+      const existingEnv = ctx.environmentFor(session)
+      const effectiveEnv =
+        conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
+          ? conn.localEnvironment
+          : conn.environment
+      if (
+        existingEnv === undefined ||
+        (Object.keys(existingEnv.env).length === 0 &&
+          Object.keys(effectiveEnv).length > 0 &&
+          ![...ctx.executors].some((one) => one.network === existingEnv))
+      ) {
+        if (existingEnv !== undefined) {
+          const closing = existingEnv.close()
+          ctx.closingEnvironments.add(closing)
+          void closing.then(
+            () => ctx.closingEnvironments.delete(closing),
+            (error) => options.log?.(`工作网络连接尚未收妥：${String(error)}`),
+          )
+        }
+        environments.set(workRoot(session), createWorkEnvironment(effectiveEnv))
+      }
       inputKey = command.input.ref ?? crypto.randomUUID()
       const work = store.collaboration.collabForSession(session)
       const target = command.member === undefined
