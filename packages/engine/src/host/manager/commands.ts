@@ -7,10 +7,9 @@ import {
   type Command,
   type ResumeResolution,
   type StopScope,
-  type UserPreferences,
   type Wire,
 } from '@magic/protocol'
-import { configStamp, loadConfig, loadPreferences, setPreferences } from '../../state/index.ts'
+import { configStamp, loadConfig } from '../../state/index.ts'
 import { ARCHIVED_NOTE, resumeLineText } from '../session-management.ts'
 import { controlLink } from '../control-plane.ts'
 import { createCachedLoginEnvironment } from '../login-environment.ts'
@@ -397,14 +396,6 @@ export function installCommands(ctx: ManagerContext): void {
         }
       }
 
-      let preferences: UserPreferences
-      try {
-        preferences = loadPreferences({ magic: options.magic }).preferences
-      } catch (error) {
-        sendWelcomeRefusal(link, error instanceof Error ? error.message : String(error))
-        return
-      }
-
       const workContext = await buildWorkContextSnapshot({
         magic: options.magic,
         identity: identityWithNode(),
@@ -466,7 +457,6 @@ export function installCommands(ctx: ManagerContext): void {
           })(),
         ),
         workContext,
-        preferences,
       })
 
       if (resume !== undefined && resume.status !== 'matched') {
@@ -1020,50 +1010,6 @@ export function installCommands(ctx: ManagerContext): void {
       conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: result.session, kind: 'session.managed', data: result } })
       return
     }
-    // 界面偏好只写配置，不依附一代任务执行者，也不创建会话。
-    if (command.type === 'prefs.set') {
-      if (conn.remotePeer !== undefined) {
-        conn.link.send({
-          t: 'ev', gen: null, event: {
-            id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'prefs.state',
-            data: { note: '个人偏好仅在入口设备本地修改' },
-          },
-        })
-        return
-      }
-      try {
-        const loaded = loadPreferences({ magic: options.magic })
-        const outcome = await setPreferences({ path: loaded.path, expectedStamp: loaded.stamp, request: command })
-        if (outcome.ok) ctx.publishPreferences(conn)
-        const prefs = outcome.ok ? loadPreferences({ magic: options.magic }).preferences : loaded.preferences
-        // 动效读取口径：`motion.style` 说了算（缺省星芒）。
-        const spinnerStyle = prefs.motion?.style ?? 'starburst'
-        const changed = [
-          command.statusLine === undefined ? '' : '状态行',
-          command.theme === undefined ? '' : '主题',
-          command.motionStyle === undefined ? '' : '动效图标',
-          command.turnDuration === undefined ? '' : '本轮耗时',
-          command.inputMode === undefined ? '' : '输入方式',
-          command.voice === undefined ? '' : '语音输入',
-        ].filter(Boolean).join(' · ')
-        conn.link.send({
-          t: 'ev', gen: null, event: {
-            id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'prefs.state', data: {
-              ...(prefs.statusLine === undefined ? {} : { statusLine: prefs.statusLine }),
-              turnDuration: prefs.turnDuration ?? 'elapsed',
-              themePreset: prefs.theme?.preset ?? 'crisp-obsidian',
-              themeMode: prefs.theme?.mode ?? 'auto',
-              spinnerStyle,
-              voice: prefs.experimental?.voice === true,
-              inputMode: prefs.inputMode ?? 'queue',
-              note: outcome.ok ? `已更新：${changed}` : `${changed}没改成——${outcome.reason}`,
-            }
-          }
-        })
-      } catch (error) { conn.link.send({ t: 'line', text: `界面设置没改成：${error instanceof Error ? error.message : String(error)}` }) }
-      return
-    }
-
     // 观察面在**没有活跃工作目标**时由管理者自答（不造会话）。**预热件也算没有**（三期）：
     // 它还没有会话，把这些读面命令 deliver 过去只会触发 model/skills 域的「没有会话先
     // 开一条」——凭空造出一条空白会话行，/resume 列表上排最前，接回的用户一选就是空历史。

@@ -2,6 +2,7 @@
  * 帧协议契约测试——锁帧形状与新协作域请求结构。
  */
 import { expect, test } from 'bun:test'
+import { NATIVE_PROTOCOL } from '../src/conversation/native.ts'
 import type { ExecutorToManager, ManagerToExecutor } from '../src/scheduling/run-wire.ts'
 
 test('collaboration.input 帧仅携带唤醒信号：无正文也不带 legacy shared 字段', () => {
@@ -48,7 +49,7 @@ test('RunWire 在线启动可选字段与已退役字段清理校验', () => {
   const hello: import('../src/scheduling/run-wire.ts').ClientToManager = {
     t: 'hello',
     role: 'client',
-    protocol: 4,
+    protocol: NATIVE_PROTOCOL,
     version: '0.2.0',
     source: '/helper',
     cwd: '/tmp/proj',

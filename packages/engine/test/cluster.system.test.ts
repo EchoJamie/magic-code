@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, test } from 'bun:test'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   CLUSTER_MAX_FRAME_BYTES,
@@ -1176,6 +1176,10 @@ describe('Manager ClusterService 装配、NativeServer 集群桥接与跨节点�
     const { nodeA: nodeAId, nodeB: nodeBId } = await pairTwoNodes(cleanups, nodeA, nodeB, `127.0.0.1:${portB}`)
     await pairTwoNodes(cleanups, nodeA, nodeC, `127.0.0.1:${portC}`)
 
+    // 远端 Worker B 存在损坏的 preferences.json 也不影响 Entry A 连接或偏好隔离
+    writeFileSync(join(magicA.base, 'preferences.json'), JSON.stringify({ motion: { style: 'dots' } }))
+    writeFileSync(join(magicB.base, 'preferences.json'), '{bad json')
+
     // 1) 不同 build 版本号与 symlink 工作区接入、零 env 泄漏、session.list isRemote=true、原子切换与本地 env 保留
     const cRemote = (await connectManager(nodeA.manager.socketPath, {
       cwd: wsA,
@@ -1193,12 +1197,7 @@ describe('Manager ClusterService 装配、NativeServer 集群桥接与跨节点�
     const remoteEvs: KernelEvent[] = []
     cRemote.onEvent((e) => remoteEvs.push(e))
 
-    // prefs.set 只写 Entry A，provider.list / model.override 生效在 Worker B（无活跃工作前由 Manager 观测面直答）
-    cRemote.send({ type: 'prefs.set', motionStyle: 'dots' })
-    await waitUntil(() => remoteEvs.some((e) => e.kind === 'prefs.state'), 'local prefs.state')
-    expect(JSON.parse(readFileSync(join(magicA.base, 'preferences.json'), 'utf8'))).toMatchObject({ motion: { style: 'dots' } })
-    expect(existsSync(join(magicB.base, 'preferences.json'))).toBe(false)
-
+    // provider.list / model.override 生效在 Worker B（无活跃工作前由 Manager 观测面直答）
     cRemote.send({ type: 'provider.list' })
     const provEv = await waitUntil(() => remoteEvs.find((e) => e.kind === 'provider.catalog'), 'remote provider.catalog')
     if (provEv.kind === 'provider.catalog') expect(provEv.data.entries.find((e) => e.provider === 'custom_xn')?.keySource).toBe('env')

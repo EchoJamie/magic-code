@@ -26,6 +26,7 @@ enum AppLanguage: String, CaseIterable {
     @Published private(set) var settingsNote: String?
     @Published private(set) var settingsSavedKey: String?
     private var settingsErrorFromWrite = false
+    @Published private(set) var settingsReadFailed = false
     @Published var settingsCategory = "general"
     /// Models.dev 检索（手动对位）：候选、说明、在途——与保存那一路分开（检索不改配置）。
     @Published private(set) var modelsDevMatches: [SettingsValue] = []
@@ -98,13 +99,22 @@ enum AppLanguage: String, CaseIterable {
     private var observer: ObserverConnection?
     private var shutdownRequest: String?
     private var queuedSettingsRead = false
+    private var settingsGeneration = 0
+    private var settingsBusyGeneration: Int?
+    private var isReadingCurrentSettings: Bool {
+        (settingsBusy && settingsBusyGeneration == settingsGeneration) || queuedSettingsRead || queuedSettingsPreview != nil
+    }
     var configurationStatus: String {
         guard isCurrent else { return "配置已保存在本机；Engine 未连接" }
         guard let adoption = projection?.configuration else { return "等待 Engine 确认配置采用状态" }
         if let error = adoption.error { return "Engine 采用失败：\(error)" }
-        let configSynced = adoption.stamp == settingsSnapshot?.stamp
-        let prefsSynced = adoption.preferencesStamp == settingsSnapshot?.preferencesStamp
-        return (configSynced && prefsSynced) ? "Engine 已采用当前配置" : "配置已保存，等待 Engine 采用"
+        if settingsReadFailed {
+            return isReadingCurrentSettings ? "正在读取本机配置状态" : "本机配置读取失败，无法确认采用状态"
+        }
+        guard let settingsSnapshot else {
+            return isReadingCurrentSettings ? "正在读取本机配置状态" : "尚未读取本机配置状态"
+        }
+        return adoption.stamp == settingsSnapshot.stamp ? "Engine 已采用当前配置" : "配置已保存，等待 Engine 采用"
     }
     private var panelVisible = false
     private var noticeInspections: [String: (key: WorkKey, identity: ServiceIdentity, continuation: CheckedContinuation<NativeWork?, Never>)] = [:]
@@ -114,6 +124,7 @@ enum AppLanguage: String, CaseIterable {
     var engineReconnectDelay: Duration = .seconds(1)
     #if DEBUG
     var unregisterLoginItemForTesting: (() throws -> Void)?
+    var settingsRunnerForTesting: ((URL, SettingsValue, [String: String]) async throws -> SettingsCallResult)?
     #endif
     private var reconnectTask: Task<Void, Never>?
     private var statusPollTask: Task<Void, Never>?
@@ -137,7 +148,7 @@ enum AppLanguage: String, CaseIterable {
         let bundle = Bundle(url: appURL) ?? Bundle.main
         expectedVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0"
         expectedBuild = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
-        expectedProtocol = bundle.object(forInfoDictionaryKey: "MagicProtocolVersion") as? Int ?? 4
+        expectedProtocol = bundle.object(forInfoDictionaryKey: "MagicProtocolVersion") as? Int ?? 5
         isValidation = validationRoot != nil
         userHome = validationRoot ?? FileManager.default.homeDirectoryForCurrentUser
         // **验证身份的偏好必须落在它自己的临时根里。** `UserDefaults(suiteName:)` 的名字里带路径时，
@@ -282,7 +293,7 @@ enum AppLanguage: String, CaseIterable {
             do {
                 let result = try await EngineControl.run(engine: try engineURL, action: action, home: userHome,
                                                          parent: parent, expected: target, request: request)
-                if action == "switch", let parent, result.base.map({ URL(fileURLWithPath: $0).resolvingSymlinksInPath() }) == parent.appendingPathComponent(".magic").resolvingSymlinksInPath() { selectedBase = parent; settingsSnapshot = nil; settingsError = nil; readSettings() }
+                if action == "switch", let parent, result.base.map({ URL(fileURLWithPath: $0).resolvingSymlinksInPath() }) == parent.appendingPathComponent(".magic").resolvingSymlinksInPath() { resetSettingsForBaseChange(parent); readSettings() }
                 if let base = result.base { runtimeBase = base; configPath = URL(fileURLWithPath: base).appendingPathComponent("config.json").path }
                 if let found = result.record {
                     guard found.identity.protocol == expectedProtocol,
@@ -518,19 +529,44 @@ enum AppLanguage: String, CaseIterable {
     }
     func setAppearance(_ value: AppAppearance) { appearance = value; defaults.set(value.rawValue, forKey: "appAppearance") }
     func setLanguage(_ value: AppLanguage) { language = value; defaults.set(value.rawValue, forKey: "appLanguage") }
+    private func resetSettingsForBaseChange(_ parent: URL) {
+        selectedBase = parent
+        settingsGeneration += 1
+        settingsSnapshot = nil
+        settingsError = nil
+        settingsErrorFromWrite = false
+        settingsReadFailed = false
+        settingsNote = nil
+        settingsSavedKey = nil
+        queuedSettingsPreview = nil
+    }
+    private func recordSelectionRefreshFailure(_ error: Error) {
+        settingsGeneration += 1
+        settingsError = error.localizedDescription
+        settingsErrorFromWrite = false
+        settingsReadFailed = true
+        settingsNote = nil
+        settingsSavedKey = nil
+        queuedSettingsRead = false
+        queuedSettingsPreview = nil
+    }
     private func refreshSelection() throws {
         let parent = try ComponentInstallation.selectedParent(userHome, legacyParent: defaults.string(forKey: "baseDirectory"))
-        if parent.resolvingSymlinksInPath() != effectiveBase.resolvingSymlinksInPath() { selectedBase = parent; settingsSnapshot = nil }
+        if parent.resolvingSymlinksInPath() != effectiveBase.resolvingSymlinksInPath() {
+            resetSettingsForBaseChange(parent)
+        }
     }
     func readSettings(preview: SettingsValue? = nil) {
-        do { try refreshSelection() } catch { settingsError = error.localizedDescription; return }
-        if settingsBusy { queuedSettingsRead = true; if let preview { queuedSettingsPreview = preview }; return }
-        callSettings(action: nil, stamp: nil, key: nil, preview: preview)
+        let previousBase = effectiveBase.resolvingSymlinksInPath()
+        do { try refreshSelection() } catch { recordSelectionRefreshFailure(error); return }
+        let effectivePreview = effectiveBase.resolvingSymlinksInPath() == previousBase ? preview : nil
+        if settingsBusy { queuedSettingsRead = true; if let effectivePreview { queuedSettingsPreview = effectivePreview }; return }
+        callSettings(action: nil, stamp: nil, key: nil, preview: effectivePreview)
         readRuntimeSettings()
     }
     func applySettings(_ action: SettingsValue, stamp: String?, key: String) {
         guard !settingsBusy else { return }
-        do { try refreshSelection() } catch { settingsError = error.localizedDescription; return }
+        do { try refreshSelection() } catch { recordSelectionRefreshFailure(error); return }
         settingsError = nil; settingsErrorFromWrite = false; settingsNote = nil; settingsSavedKey = nil
         guard let snapshot = settingsSnapshot,
               URL(fileURLWithPath: snapshot.base).resolvingSymlinksInPath() == effectiveBase.appendingPathComponent(".magic").resolvingSymlinksInPath() else {
@@ -578,32 +614,48 @@ enum AppLanguage: String, CaseIterable {
         if let action { fields["action"] = action; fields["stamp"] = stamp.map(SettingsValue.string) ?? .null }
         if let preview { fields["preview"] = preview }
         settingsBusy = true
+        let generation = settingsGeneration
+        settingsBusyGeneration = generation
         var environment = ProcessInfo.processInfo.environment
         if isValidation { environment = ["HOME": userHome.path, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"] }
         settingsTask = Task {
             defer {
                 settingsTask = nil
                 settingsBusy = false
+                settingsBusyGeneration = nil
                 if !isQuitting, !Task.isCancelled, queuedSettingsRead || queuedSettingsPreview != nil {
                     let preview = queuedSettingsPreview; queuedSettingsPreview = nil; queuedSettingsRead = false
                     readSettings(preview: preview)
                 }
             }
             do {
-                let result = try await SettingsCall.run(metadataURL: appURL.appendingPathComponent("Contents/Resources/settings-data.json"), request: .object(fields), environment: environment)
+                let metadataURL = appURL.appendingPathComponent("Contents/Resources/settings-data.json")
+                #if DEBUG
+                let result: SettingsCallResult
+                if let runner = settingsRunnerForTesting {
+                    result = try await runner(metadataURL, .object(fields), environment)
+                } else {
+                    result = try await SettingsCall.run(metadataURL: metadataURL, request: .object(fields), environment: environment)
+                }
+                #else
+                let result = try await SettingsCall.run(metadataURL: metadataURL, request: .object(fields), environment: environment)
+                #endif
                 guard !isQuitting, !Task.isCancelled else { return }
+                guard settingsGeneration == generation, effectiveBase.appendingPathComponent(".magic").path == base else { return }
                 guard result.request == request, result.base == base, result.configPath == path else { throw WireError.invalid(result.error ?? "设置返回的目标不一致") }
-                guard effectiveBase.appendingPathComponent(".magic").path == base else { throw WireError.invalid("所选数据位置已改变；原位置的结果未应用到新页面，请重新读取") }
-                // 刷新可修复读失败，但不能覆盖尚需用户处理的写失败或保存回执。
-                if action != nil || settingsError == nil || !settingsErrorFromWrite {
+                let actionSucceeded = result.saved || result.note != nil
+                let postReadFailed = result.snapshot == nil && (result.readFailed == true || action == nil || actionSucceeded)
+                // 刷新成功时保留尚需用户处理的写失败，但刷新自身读失败或写入动作必须更新错误状态。
+                if action != nil || result.error != nil || settingsError == nil || !settingsErrorFromWrite {
                     settingsError = result.error
-                    settingsErrorFromWrite = action != nil && !result.saved && result.error != nil
+                    settingsErrorFromWrite = action != nil && !actionSucceeded && result.readFailed != true && result.error != nil
                 }
                 if action != nil {
                     settingsNote = result.note
                     settingsSavedKey = result.saved ? key : nil
                 }
                 if let snapshot = result.snapshot {
+                    settingsReadFailed = false
                     settingsSnapshot = snapshot; configPath = snapshot.configPath
                     applyDiagnostics(snapshot)
                     if !diagnosticsArguments.isEmpty {
@@ -617,13 +669,15 @@ enum AppLanguage: String, CaseIterable {
                             self.applySettings(.object(action), stamp: snapshot.stamp, key: "diagnostics")
                         }
                     }
+                } else if postReadFailed {
+                    settingsReadFailed = true
                 }
             } catch {
                 guard !isQuitting, !Task.isCancelled else { return }
-                if action != nil || settingsError == nil || !settingsErrorFromWrite {
-                    settingsError = error.localizedDescription
-                    settingsErrorFromWrite = action != nil
-                }
+                guard settingsGeneration == generation, effectiveBase.appendingPathComponent(".magic").path == base else { return }
+                settingsReadFailed = true
+                settingsError = error.localizedDescription
+                settingsErrorFromWrite = false
             }
         }
     }

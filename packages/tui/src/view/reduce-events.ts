@@ -403,7 +403,6 @@ export function reduce(
         : view
 
     case 'input.local':
-    case 'prefs.state':
       return view
 
     case 'web.state':

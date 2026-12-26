@@ -1,5 +1,12 @@
 import { appendFileSync } from 'node:fs'
-import type { Command, ControlTransport, SessionId } from '@magic/protocol'
+import {
+  applyPreferencesPatch,
+  formatPreferencesPatchSummary,
+  type Command,
+  type ControlTransport,
+  type SessionId,
+  type UserPreferences,
+} from '@magic/protocol'
 import { createModelSettings } from './boards/capabilities/model-settings.ts'
 import { modelLabel } from './boards/capabilities/models.ts'
 import { currentMember } from './boards/conversation/work-graph.ts'
@@ -9,7 +16,7 @@ import { runSummary } from './boards/records/sessions.ts'
 import { replaceWith } from './components/inline.ts'
 import { createClusterController } from './controllers/cluster-controller.ts'
 import { createComposerController } from './controllers/composer-controller.ts'
-import { createConfigController } from './controllers/config-controller.ts'
+import { createConfigController, type PreferencesUpdateInput } from './controllers/config-controller.ts'
 import { createEventRouter } from './controllers/event-router.ts'
 import { createMediaController } from './controllers/media-controller.ts'
 import { createOverlayController } from './controllers/overlay-controller.ts'
@@ -24,6 +31,7 @@ import { createTaskExitController } from './controllers/task-exit-controller.ts'
 import { createVoiceController } from './controllers/voice-controller.ts'
 import { createWorkPanelController } from './controllers/work-panel-controller.ts'
 import type { ShellKey } from './input.ts'
+import type { PreferencesPort } from './preferences-store.ts'
 import { createPrompt } from './prompt.ts'
 import { createSlashRouter } from './shell-commands.ts'
 import { createConnectionControl } from './shell-connection.ts'
@@ -87,6 +95,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
           spinnerStyle: options.spinnerStyle,
           voiceEnabled: options.voiceEnabled,
           turnDuration: options.turnDuration,
+          inputMode: options.inputMode,
           workspace: workspaceLabelOf(
             initialTargetContext !== undefined && initialTargetContext.workspace.length > 0
               ? initialTargetContext.workspace
@@ -315,10 +324,167 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       command.type === 'session.rename' ? sessionActions.handleRenameSubmit(command, value) : false,
   })
 
+  const applyPreferencesToView = (prefs: UserPreferences, note?: string, explicitThemeMode = false): void => {
+    const current = view
+    const held = isOverlayRoute(current.dock, 'statusline')
+      ? 'statusline'
+      : isOverlayRoute(current.dock, 'config')
+        ? 'config'
+        : null
+    const nextInputMode = prefs.inputMode ?? 'queue'
+    const nextThemeMode =
+      prefs.theme?.mode ??
+      (!explicitThemeMode && (current.themeMode === 'ansi' || current.themeMode === 'no-color')
+        ? current.themeMode
+        : 'auto')
+    let next: ShellView = {
+      ...current,
+      statusLine: prefs.statusLine,
+      themePreset: prefs.theme?.preset ?? 'crisp-obsidian',
+      themeMode: nextThemeMode,
+      spinnerStyle: prefs.motion?.style ?? 'starburst',
+      voiceEnabled: prefs.experimental?.voice === true,
+      turnDuration: prefs.turnDuration ?? 'elapsed',
+      inputMode: nextInputMode,
+    }
+    if (held === 'statusline') {
+      const selected =
+        picked(current)?.value === undefined ? 0 : current.dock.kind === 'picker' ? current.dock.picker.selected : 0
+      next = configCtl.buildStatusLineView(next, selected)
+    } else if (held === 'config') {
+      next = configCtl.refreshedConfigView(next)
+    }
+    if (note !== undefined) next = appendReceipt(next, note)
+    commit(next)
+    submission.setInputMode(nextInputMode)
+  }
+
+  const currentPreferencesSnapshot = (): UserPreferences => ({
+    ...(view.statusLine === undefined ? {} : { statusLine: view.statusLine }),
+    theme: {
+      ...(view.themePreset === 'crisp-obsidian' ? {} : { preset: view.themePreset }),
+      ...(view.themeMode === 'auto' || view.themeMode === 'ansi' || view.themeMode === 'no-color' ? {} : { mode: view.themeMode }),
+    },
+    ...(view.spinnerStyle === 'starburst' ? {} : { motion: { style: view.spinnerStyle } }),
+    ...(view.turnDuration === 'elapsed' ? {} : { turnDuration: view.turnDuration }),
+    ...(view.inputMode === 'queue' ? {} : { inputMode: view.inputMode }),
+    ...(view.voiceEnabled ? { experimental: { voice: true } } : {}),
+  })
+
+  let prefsWatchGeneration = 0
+  let preferenceMutationInFlight = false
+  const pendingPreferenceUpdates: PreferencesUpdateInput[] = []
+
+  const drainPreferenceQueue = (): void => {
+    const store = options.preferences
+    if (store === undefined || disposed) {
+      pendingPreferenceUpdates.length = 0
+      preferenceMutationInFlight = false
+      return
+    }
+    const next = pendingPreferenceUpdates.shift()
+    if (next === undefined) {
+      preferenceMutationInFlight = false
+      return
+    }
+    preferenceMutationInFlight = true
+    const genAtStart = prefsWatchGeneration
+    let summary = '偏好'
+    let explicitThemeMode = false
+    let pending: ReturnType<PreferencesPort['update']>
+    try {
+      const patch = typeof next === 'function' ? next(view) : next
+      explicitThemeMode = patch.theme?.mode !== undefined
+      summary = formatPreferencesPatchSummary(patch) || '偏好'
+      pending = store.update(patch)
+    } catch (error: unknown) {
+      if (disposed) {
+        pendingPreferenceUpdates.length = 0
+        preferenceMutationInFlight = false
+        return
+      }
+      const reason = error instanceof Error ? error.message : String(error)
+      try { commit(appendReceipt(view, `${summary}没改成——${reason}`)) } catch {}
+      drainPreferenceQueue()
+      return
+    }
+    void pending.then(
+      (result) => {
+        try {
+          if (disposed) return
+          if (prefsWatchGeneration !== genAtStart) {
+            const latest = store.read()
+            if (latest.ok) {
+              applyPreferencesToView(latest.preferences, result.note, result.ok && explicitThemeMode)
+            } else {
+              commit(appendReceipt(view, `${result.note}；但重新读取偏好文件失败：${latest.error}`))
+            }
+          } else if (result.ok) {
+            applyPreferencesToView(result.preferences, result.note, explicitThemeMode)
+          } else if (result.preferences !== undefined) {
+            applyPreferencesToView(result.preferences, result.note, false)
+          } else {
+            commit(appendReceipt(view, result.note))
+          }
+        } catch (error: unknown) {
+          if (!disposed) {
+            const reason = error instanceof Error ? error.message : String(error)
+            try { commit(appendReceipt(view, `${summary}状态同步失败——${reason}`)) } catch {}
+          }
+        } finally {
+          if (disposed) {
+            pendingPreferenceUpdates.length = 0
+            preferenceMutationInFlight = false
+          } else {
+            drainPreferenceQueue()
+          }
+        }
+      },
+      (error: unknown) => {
+        try {
+          if (disposed) return
+          const reason = error instanceof Error ? error.message : String(error)
+          commit(appendReceipt(view, `${summary}没改成——${reason}`))
+        } catch {
+          // 保持队列推进，避免单次异常阻断后续偏好更新
+        } finally {
+          if (disposed) {
+            pendingPreferenceUpdates.length = 0
+            preferenceMutationInFlight = false
+          } else {
+            drainPreferenceQueue()
+          }
+        }
+      },
+    )
+  }
+
+  const updatePreferences = (patchOrFn: PreferencesUpdateInput): void => {
+    if (disposed) return
+    if (options.preferences !== undefined) {
+      pendingPreferenceUpdates.push(patchOrFn)
+      if (!preferenceMutationInFlight) drainPreferenceQueue()
+      return
+    }
+    const patch = typeof patchOrFn === 'function' ? patchOrFn(view) : patchOrFn
+    const raw = currentPreferencesSnapshot() as Record<string, unknown>
+    const applied = applyPreferencesPatch(raw, patch, 'preferences.json')
+    if (applied.ok) {
+      const summary = formatPreferencesPatchSummary(patch) || '偏好'
+      applyPreferencesToView(applied.preferences, `已更新：${summary}`, patch.theme?.mode !== undefined)
+    } else {
+      const summary = formatPreferencesPatchSummary(patch) || '偏好'
+      commit(appendReceipt(view, `${summary}没改成——${applied.reason}`))
+    }
+  }
+
   const configCtl = createConfigController({
+    isConnected: () => connected,
+    settingsOnly: options.settingsOnly,
     getView: () => view,
     commit,
     send,
+    updatePreferences,
     showToast,
     enterLayer: () => overlay.enterLayer(),
     setWaiting: (next) => overlay.setWaiting(next),
@@ -464,6 +630,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     setCollaborationQuery: (query) => overlay.setCollaborationQuery(query),
     openSchedule: (from) => scheduleCtl.open(from),
     openPs: (from) => workPanel.openPs(from),
+    openConfigOffline: (from) => configCtl.buildConfigView(from),
     models,
     noteResult,
   })
@@ -624,6 +791,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     clearManagementPending: () => sessionActions.hadManagementPendingAndClearForOffline(),
     clearSessionWait: () => taskExit.clearSessionWait(),
     onModelsOffline: () => models.onTargetOffline('Engine 连接已断开'),
+    refreshConfigIfOpen: () => configCtl.refreshConfigPicker(),
+    refreshConfigView: (next) => configCtl.refreshedConfigView(next),
+    markConfigDisconnected: () => configCtl.markEngineDisconnected(),
+    onConfigDisconnected: () => configCtl.onEngineDisconnected(),
+    onConfigReconnected: () => configCtl.refreshConfigOnReconnect({ skipRepaint: true }),
     lastSubmitRef: () => composer.lastSubmitRef(),
     settleDraft: (ref, keepDraft) => composer.settleDraft(ref, keepDraft),
     restoreQueuedOnOffline: (nextView) => composer.restoreQueuedOnOffline(nextView),
@@ -665,6 +837,11 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     clearWorkPanelPositions: () => workPanel.clearPositions(),
     resetScheduleForTargetSwitch: () => scheduleCtl.resetForTargetSwitch(),
     refreshScheduleIfOpen: () => scheduleCtl.refreshIfOpen(),
+    refreshConfigIfOpen: () => configCtl.refreshConfigPicker(),
+    refreshConfigView: (next) => configCtl.refreshedConfigView(next),
+    markConfigDisconnected: () => configCtl.markEngineDisconnected(),
+    onConfigDisconnected: () => configCtl.onEngineDisconnected(),
+    onConfigReconnected: () => configCtl.refreshConfigOnReconnect({ skipModelList: true, skipRepaint: true }),
     getModels: () => models,
     getMemory: () => memory,
   })
@@ -681,7 +858,6 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     memory,
     directory,
     models,
-    configCtl,
     workPanel,
     pathsSkills,
     scheduleCtl,
@@ -953,6 +1129,18 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   options.resumed?.subscribe((gen, snapshot) => targetSync.handleResumed(gen, snapshot))
   options.detached?.(() => targetSync.handleDetached())
 
+  const stopPrefsWatch = options.preferences?.watch?.(
+    (prefs) => {
+      if (!disposed) {
+        prefsWatchGeneration += 1
+        applyPreferencesToView(prefs)
+      }
+    },
+    (error) => {
+      if (!disposed) showToast(`偏好文件热加载失败：${error}`, 'warn')
+    },
+  )
+
   if (options.initialOverlay === 'cluster') clusterCtl.openCluster()
   if (initialTargetContext?.origin.isRemote === true) {
     options.sessionTitleTab?.update(tabTitleOf(view))
@@ -983,6 +1171,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     disconnected: connection.disconnect,
     dispose: () => {
       disposed = true
+      pendingPreferenceUpdates.length = 0
+      preferenceMutationInFlight = false
       connection.cancelPendingResume()
       models.dispose()
       prompt.clear()
@@ -996,6 +1186,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       voice.dispose()
       taskExit.dispose()
       unsubscribeTransport()
+      stopPrefsWatch?.()
       unsubscribeCluster?.()
       unsubscribeTargetContext?.()
       unsubscribeTargetStatus?.()

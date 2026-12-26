@@ -1,4 +1,5 @@
 import { Box, Text } from 'ink'
+import { CONFIG_SPACE_TOGGLES } from '../../../boards/settings/config.ts'
 import { useTheme } from '../../../theme/context.tsx'
 import type { Picker } from '../../../view.ts'
 import { FilterInput } from '../../primitives/FilterInput.tsx'
@@ -27,17 +28,17 @@ const HINTS: readonly KeyHintItem[] = [
   { key: 'Esc', label: 'close' },
 ]
 
-function actionCueFor(value: string): string | undefined {
-  if (value === 'motion' || value === 'turnDuration' || value === 'voice' || value === 'theme' || value === 'mode') return 'Space'
-  return undefined
+function actionCueFor(value: string, filtering: boolean): string | undefined {
+  return !filtering && CONFIG_SPACE_TOGGLES.has(value) ? 'Space' : undefined
 }
 
 function configItemsOf(picker: Picker): readonly SelectListItem<string>[] {
+  const filtering = (picker.filter ?? '') !== ''
   return picker.rows.map((row, idx) => ({
     id: `${row.value}:${idx}`,
     label: row.label,
     description: cleanMeta(row.meta),
-    meta: actionCueFor(row.value),
+    meta: actionCueFor(row.value, filtering),
     group: row.group,
     value: row.value,
   }))

@@ -82,6 +82,7 @@ export type ShellOptions = {
   readonly notices?: ((listener: (notice: RunNotice) => void) => void) | undefined
   readonly question?: QuestionFeed | undefined
   readonly inputMode?: import('@magic/protocol').InputMode | undefined
+  readonly preferences?: import('./preferences-store.ts').PreferencesPort | undefined
   readonly voice?: VoiceInput | undefined
   readonly pasteClipboardImage?: (() => Promise<PreparedClipboardImage>) | undefined
   readonly saveExportedImage?:

@@ -2839,11 +2839,12 @@ extension NativeTests {
     }
 
     @MainActor func testSlice0ConfigurationAdoptionAndValidationAlignments() throws {
-        let adoption = ConfigurationAdoption(stamp: nil, error: nil, preferencesStamp: "p1")
+        let adoption = ConfigurationAdoption(stamp: nil, error: nil)
         let encoded = try JSONEncoder().encode(adoption)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         XCTAssertTrue(json.keys.contains("stamp"), "stamp 为 nil 时必须显式编码为 JSON null")
         XCTAssertTrue(json["stamp"] is NSNull)
+        XCTAssertFalse(json.keys.contains("preferencesStamp"), "preferencesStamp 已从 NativeProjection 移除")
         XCTAssertEqual(try JSONDecoder().decode(ConfigurationAdoption.self, from: encoded), adoption)
 
         let badWorkJSON = Data("""
@@ -2859,6 +2860,489 @@ extension NativeTests {
             openMode: .newTab
         )
         XCTAssertTrue(ghostty.contains("/opt/magic/bin/magic"))
+    }
+
+    @MainActor func testConfigurationStatusChecksOnlyConfigStamp() async throws {
+        let (model, room) = try controlledModel(options: ["observerControl": true])
+        defer { model.systemQuit {} }
+        model.start()
+        try await eventually { model.isCurrent }
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        let initial = try XCTUnwrap(model.settingsSnapshot)
+        let service = try XCTUnwrap(model.identity).serviceInstance
+        try observerCommand(room, [
+            "message": [
+                "t": "native.projection",
+                "projection": [
+                    "serviceInstance": service,
+                    "revision": 2,
+                    "accepting": true,
+                    "works": [],
+                    "configuration": ["stamp": initial.stamp.map { $0 as Any } ?? NSNull()],
+                ],
+            ],
+        ])
+        try await eventually { model.projection?.revision == 2 }
+        XCTAssertEqual(model.configurationStatus, "Engine 已采用当前配置")
+
+        let prefsPath = URL(fileURLWithPath: try XCTUnwrap(initial.preferencesPath))
+        try Data("{\"motion\":{\"style\":\"dots\"}}".utf8).write(to: prefsPath)
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertEqual(model.settingsSnapshot?.configuration["motion"]["style"], .string("dots"))
+        XCTAssertEqual(model.configurationStatus, "Engine 已采用当前配置", "偏好文件归端侧自治，本地修改不应再让状态条卡在等待 Engine 采用")
+
+        // 已有缓存快照后再次读取失败（settingsErrorFromWrite == false）时，不得沿用旧快照误报为已采用
+        try Data("{bad".utf8).write(to: prefsPath)
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertNotNil(model.settingsSnapshot)
+        XCTAssertNotNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+        try Data("{\"motion\":{\"style\":\"dots\"}}".utf8).write(to: prefsPath)
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "Engine 已采用当前配置")
+
+        // 先产生写失败（settingsErrorFromWrite == true），再让 refreshSelection() 抛错时必须清除写错误标记并如实报读取失败
+        let engineDir = ComponentInstallation.directory(room)
+        let engineFile = engineDir.appendingPathComponent("engine.json")
+        let priorEngineData = try? Data(contentsOf: engineFile)
+        defer {
+            if let priorEngineData {
+                try? FileManager.default.createDirectory(at: engineDir, withIntermediateDirectories: true)
+                try? priorEngineData.write(to: engineFile)
+            } else {
+                try? FileManager.default.removeItem(at: engineFile)
+            }
+        }
+        model.applySettings(.object(["type": .string("prefs.set"), "inputMode": .string("bogus")]), stamp: model.settingsSnapshot?.preferencesStamp, key: "prefs")
+        try await eventually { !model.settingsBusy }
+        XCTAssertNotNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "Engine 已采用当前配置")
+
+        try FileManager.default.createDirectory(at: engineDir, withIntermediateDirectories: true)
+        try Data("{bad".utf8).write(to: engineFile)
+        model.readSettings()
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+
+        if let priorEngineData {
+            try priorEngineData.write(to: engineFile)
+        } else {
+            try? FileManager.default.removeItem(at: engineFile)
+        }
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertNil(model.settingsError)
+        model.applySettings(.object(["type": .string("prefs.set"), "inputMode": .string("bogus")]), stamp: model.settingsSnapshot?.preferencesStamp, key: "prefs")
+        try await eventually { !model.settingsBusy }
+        XCTAssertNotNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "Engine 已采用当前配置")
+
+        try FileManager.default.createDirectory(at: engineDir, withIntermediateDirectories: true)
+        try Data("{bad".utf8).write(to: engineFile)
+        model.applySettings(.object(["type": .string("prefs.set"), "inputMode": .string("queue")]), stamp: model.settingsSnapshot?.preferencesStamp, key: "prefs")
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+
+        // 先产生写失败（settingsErrorFromWrite == true），再经 SettingsCall 读失败（偏好损坏）时不得吞掉读错误并沿用旧快照误报已采用
+        if let priorEngineData {
+            try priorEngineData.write(to: engineFile)
+        } else {
+            try? FileManager.default.removeItem(at: engineFile)
+        }
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertNil(model.settingsError)
+        model.applySettings(.object(["type": .string("prefs.set"), "inputMode": .string("bogus")]), stamp: model.settingsSnapshot?.preferencesStamp, key: "prefs")
+        try await eventually { !model.settingsBusy }
+        XCTAssertNotNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "Engine 已采用当前配置")
+
+        try Data("{bad".utf8).write(to: prefsPath)
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertNotNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+        try Data("{\"motion\":{\"style\":\"dots\"}}".utf8).write(to: prefsPath)
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "Engine 已采用当前配置")
+
+        // 已处于读取失败态时，在损坏文件上触发保存不得在途中或失败后退回「Engine 已采用当前配置」
+        try Data("{bad".utf8).write(to: prefsPath)
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+        model.applySettings(.object(["type": .string("prefs.set"), "inputMode": .string("insert")]), stamp: model.settingsSnapshot?.preferencesStamp, key: "save-on-corrupt")
+        XCTAssertEqual(model.configurationStatus, "正在读取本机配置状态")
+        try await eventually { !model.settingsBusy }
+        XCTAssertNotNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+        try Data("{\"motion\":{\"style\":\"dots\"}}".utf8).write(to: prefsPath)
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertEqual(model.configurationStatus, "Engine 已采用当前配置")
+
+        // 外部切换实例目录时 refreshSelection() 必须清除旧实例的写错误标记，避免吞掉新实例读失败
+        model.applySettings(.object(["type": .string("prefs.set"), "inputMode": .string("bogus")]), stamp: model.settingsSnapshot?.preferencesStamp, key: "prefs")
+        try await eventually { !model.settingsBusy }
+        let altRoot = try temp()
+        let altMagic = altRoot.appendingPathComponent(".magic")
+        try FileManager.default.createDirectory(at: altMagic, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: altMagic.appendingPathComponent("config.json"))
+        try Data("{bad".utf8).write(to: altMagic.appendingPathComponent("preferences.json"))
+        try FileManager.default.createDirectory(at: engineDir, withIntermediateDirectories: true)
+        let altSelection = try JSONSerialization.data(withJSONObject: ["parent": altRoot.path])
+        try altSelection.write(to: engineFile)
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertNil(model.settingsSnapshot)
+        XCTAssertNotNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+
+        // 在途写失败与并发刷新选择失败不得串扰新实例或被旧读覆盖
+        if let priorEngineData {
+            try priorEngineData.write(to: engineFile)
+        } else {
+            try? FileManager.default.removeItem(at: engineFile)
+        }
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertNil(model.settingsError)
+        XCTAssertNotNil(model.settingsSnapshot)
+
+        let altValidRoot = try temp()
+        let altValidMagic = altValidRoot.appendingPathComponent(".magic")
+        try FileManager.default.createDirectory(at: altValidMagic, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: altValidMagic.appendingPathComponent("config.json"))
+        try Data("{}".utf8).write(to: altValidMagic.appendingPathComponent("preferences.json"))
+        model.applySettings(.object(["type": .string("prefs.set"), "inputMode": .string("bogus")]), stamp: model.settingsSnapshot?.preferencesStamp, key: "stale-base-write")
+        XCTAssertTrue(model.settingsBusy)
+        let altValidSelection = try JSONSerialization.data(withJSONObject: ["parent": altValidRoot.path])
+        try altValidSelection.write(to: engineFile)
+        model.readSettings()
+        try await eventually { !model.settingsBusy && model.settingsSnapshot != nil }
+        XCTAssertNil(model.settingsError)
+        XCTAssertEqual(
+            URL(fileURLWithPath: try XCTUnwrap(model.settingsSnapshot).base).resolvingSymlinksInPath().path,
+            altValidMagic.resolvingSymlinksInPath().path
+        )
+
+        model.readSettings()
+        XCTAssertTrue(model.settingsBusy)
+        try Data("{bad".utf8).write(to: engineFile)
+        model.readSettings()
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+        try await eventually { !model.settingsBusy }
+        XCTAssertNotNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+
+        // model.refresh 动作本身成功（note != nil, saved == false）但随后的重读失败时，不得伪报已采用或锁死写错误
+        if let priorEngineData {
+            try priorEngineData.write(to: engineFile)
+        } else {
+            try? FileManager.default.removeItem(at: engineFile)
+        }
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "Engine 已采用当前配置")
+        model.settingsRunnerForTesting = { _, req, _ in
+            SettingsCallResult(
+                request: req["request"].text,
+                base: req["base"].text,
+                configPath: req["configPath"].text,
+                saved: false,
+                note: "模型列表与 Models.dev 资料已刷新；未发起模型调用",
+                snapshot: nil,
+                error: "文件须是合法 JSON 对象，请先修复再修改"
+            )
+        }
+        defer { model.settingsRunnerForTesting = nil }
+        model.applySettings(.object(["type": .string("model.refresh"), "provider": .string("p1")]), stamp: model.settingsSnapshot?.stamp, key: "refresh-p1")
+        try await eventually { !model.settingsBusy }
+        XCTAssertTrue(model.settingsReadFailed)
+        XCTAssertNotNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+        model.settingsRunnerForTesting = nil
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertFalse(model.settingsReadFailed)
+        XCTAssertNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "Engine 已采用当前配置")
+
+        // 尚未重读就直接在损坏的 config.json 上触发保存时，必须置位 settingsReadFailed 而不得误报已采用
+        let configURL = URL(fileURLWithPath: try XCTUnwrap(model.settingsSnapshot).configPath)
+        let priorConfigData = try? Data(contentsOf: configURL)
+        try FileManager.default.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{bad".utf8).write(to: configURL)
+        model.applySettings(.object(["type": .string("diagnostics.set"), "debugMode": .bool(true)]), stamp: model.settingsSnapshot?.stamp, key: "save-on-unseen-corrupt")
+        try await eventually { !model.settingsBusy }
+        XCTAssertTrue(model.settingsReadFailed)
+        XCTAssertNotNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+        if let priorConfigData {
+            try priorConfigData.write(to: configURL)
+        } else {
+            try? FileManager.default.removeItem(at: configURL)
+        }
+        model.readSettings()
+        try await eventually { !model.settingsBusy }
+        XCTAssertFalse(model.settingsReadFailed)
+        XCTAssertNil(model.settingsError)
+        XCTAssertEqual(model.configurationStatus, "Engine 已采用当前配置")
+
+        // 外部切换数据实例时必须清除旧实例残留的 settingsNote 与 settingsSavedKey
+        model.applySettings(.object(["type": .string("prefs.set"), "motionStyle": .string("dots")]), stamp: model.settingsSnapshot?.preferencesStamp, key: "before-base-switch")
+        try await eventually { !model.settingsBusy }
+        XCTAssertEqual(model.settingsSavedKey, "before-base-switch")
+        XCTAssertNotNil(model.settingsNote)
+        try altValidSelection.write(to: engineFile)
+        model.readSettings()
+        try await eventually { !model.settingsBusy && model.settingsSnapshot != nil }
+        XCTAssertNil(model.settingsNote)
+        XCTAssertNil(model.settingsSavedKey)
+
+        // refreshSelection() 抛错时必须清除旧实例残留的 settingsNote 与 settingsSavedKey
+        model.applySettings(.object(["type": .string("prefs.set"), "motionStyle": .string("breathe")]), stamp: model.settingsSnapshot?.preferencesStamp, key: "before-selection-error")
+        try await eventually { !model.settingsBusy }
+        XCTAssertEqual(model.settingsSavedKey, "before-selection-error")
+        XCTAssertNotNil(model.settingsNote)
+        try Data("{bad".utf8).write(to: engineFile)
+        model.readSettings()
+        XCTAssertNil(model.settingsNote)
+        XCTAssertNil(model.settingsSavedKey)
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+
+        // 排队读取遇到 refreshSelection() 失败时必须清空 queuedSettingsRead 与 queuedSettingsPreview
+        try altValidSelection.write(to: engineFile)
+        model.readSettings()
+        XCTAssertTrue(model.settingsBusy)
+        model.readSettings(preview: .object([
+            "columns": .number(80),
+            "reducedMotion": .bool(false),
+            "statusLine": .object(["cells": .strings(["session"])]),
+        ]))
+        try Data("{bad".utf8).write(to: engineFile)
+        model.readSettings()
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+        try await eventually { !model.settingsBusy }
+        XCTAssertTrue(model.settingsReadFailed)
+        XCTAssertNil(model.settingsNote)
+        XCTAssertNil(model.settingsSavedKey)
+        XCTAssertEqual(model.configurationStatus, "本机配置读取失败，无法确认采用状态")
+        try altValidSelection.write(to: engineFile)
+        model.readSettings()
+        try await eventually { !model.settingsBusy && model.settingsSnapshot != nil }
+        XCTAssertFalse(model.settingsReadFailed)
+        XCTAssertEqual(
+            URL(fileURLWithPath: try XCTUnwrap(model.settingsSnapshot).base).resolvingSymlinksInPath().path,
+            altValidMagic.resolvingSymlinksInPath().path
+        )
+
+        // 本地快照尚未读出（读失败 leaving settingsSnapshot == nil）时，stamp 均为 nil 不得误报为已采用
+        let (unreadModel, unreadRoom) = try controlledModel(options: ["observerControl": true])
+        defer { unreadModel.systemQuit {} }
+        let unreadMagic = unreadRoom.appendingPathComponent(".magic")
+        try FileManager.default.createDirectory(at: unreadMagic, withIntermediateDirectories: true)
+        try Data("{bad".utf8).write(to: unreadMagic.appendingPathComponent("preferences.json"))
+        unreadModel.start()
+        try await eventually { unreadModel.isCurrent && !unreadModel.settingsBusy }
+        let unreadService = try XCTUnwrap(unreadModel.identity).serviceInstance
+        try observerCommand(unreadRoom, [
+            "message": [
+                "t": "native.projection",
+                "projection": [
+                    "serviceInstance": unreadService,
+                    "revision": 99,
+                    "accepting": true,
+                    "works": [],
+                    "configuration": ["stamp": NSNull()],
+                ],
+            ],
+        ])
+        try await eventually { unreadModel.projection?.revision == 99 && !unreadModel.settingsBusy }
+        XCTAssertNil(unreadModel.settingsSnapshot)
+        XCTAssertNotNil(unreadModel.settingsError)
+        XCTAssertEqual(unreadModel.configurationStatus, "本机配置读取失败，无法确认采用状态", "本地快照读取失败时不得误报为正在读取或已采用")
+    }
+
+    func testPreferencesValidationProjectionAndSymlinkPreservation() async throws {
+        // 1) statusLine.cells 去重校验
+        XCTAssertThrowsError(try SettingsValidation.preferences(.object([
+            "statusLine": .object(["cells": .strings(["session", "session"])]),
+        ])))
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("magic-prefs-swift-\(UUID().uuidString)")
+        let base = root.appendingPathComponent(".magic")
+        let external = root.appendingPathComponent("dotfiles")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: external, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let configPath = base.appendingPathComponent("config.json")
+        try Data("{}".utf8).write(to: configPath)
+        let realPrefs = external.appendingPathComponent("preferences.json")
+        let linkPrefs = base.appendingPathComponent("preferences.json")
+        try Data("""
+        {"statusLine":{"cells":["session"],"extraSL":1},"motion":{"style":"dots","extraMotion":true},"theme":{"preset":"warm-carbon","extraTheme":"x"},"experimental":{"voice":true,"extraExp":2},"futureTopLevel":true}
+        """.utf8).write(to: realPrefs)
+        try FileManager.default.createSymbolicLink(atPath: linkPrefs.path, withDestinationPath: realPrefs.path)
+
+        let req: SettingsValue = .object([
+            "request": .string("r1"),
+            "home": .string(root.path),
+            "base": .string(base.path),
+            "configPath": .string(configPath.path),
+        ])
+        let meta: SettingsValue = .object([
+            "vendors": .array([]),
+            "preview": .object(["separator": .string(" · "), "cells": .array([]), "segments": .array([]), "colors": .array([]), "reducedColors": .array([])]),
+        ])
+        let settings = try NativeSettings(request: req, metadata: meta, environment: [:])
+
+        // 2) read() 仅投影已知子字段，不泄露未知同级键
+        let snap1 = try settings.read()
+        XCTAssertNil(snap1.configuration["statusLine"].object["extraSL"])
+        XCTAssertNil(snap1.configuration["motion"].object["extraMotion"])
+        XCTAssertNil(snap1.configuration["theme"].object["extraTheme"])
+        XCTAssertNil(snap1.configuration["experimental"].object["extraExp"])
+
+        // 3) 设置与重置 motionStyle 均保留 motion 下未知同级键，且保留符号链接
+        _ = try await settings.apply(.object(["type": .string("prefs.set"), "motionStyle": .string("off")]), stamp: snap1.preferencesStamp)
+        let attrs1 = try FileManager.default.attributesOfItem(atPath: linkPrefs.path)
+        XCTAssertEqual(attrs1[.type] as? FileAttributeType, .typeSymbolicLink)
+        let rawAfterOff = try SettingsFile.read(realPrefs.path)
+        XCTAssertEqual(rawAfterOff["motion"]["style"], .string("off"))
+        XCTAssertEqual(rawAfterOff["motion"]["extraMotion"], .bool(true))
+
+        let snap2 = try settings.read()
+        _ = try await settings.apply(.object(["type": .string("prefs.set"), "motionStyle": .string("starburst")]), stamp: snap2.preferencesStamp)
+        let rawAfterReset = try SettingsFile.read(realPrefs.path)
+        XCTAssertNil(rawAfterReset["motion"].object["style"])
+        XCTAssertEqual(rawAfterReset["motion"]["extraMotion"], .bool(true))
+        XCTAssertEqual(rawAfterReset["futureTopLevel"], .bool(true))
+
+        // 4) 经符号链接父目录的悬空相对符号链接按 POSIX 逐段解析，且根目录不产生双斜杠
+        let realParent = root.appendingPathComponent("real/a/b")
+        let linkBase = root.appendingPathComponent("link-base")
+        try FileManager.default.createDirectory(at: realParent, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: linkBase.path, withDestinationPath: realParent.path)
+        try FileManager.default.createSymbolicLink(atPath: linkBase.appendingPathComponent("preferences.json").path, withDestinationPath: "../other/missing.json")
+        let canonicalRoot = SettingsFile.canonical(root.path)
+        XCTAssertEqual(
+            SettingsFile.canonical(linkBase.appendingPathComponent("preferences.json").path),
+            canonicalRoot + "/real/a/other/missing.json"
+        )
+        XCTAssertEqual(SettingsFile.canonical("/preferences.json"), "/preferences.json")
+
+        // 5) NativeSettings.apply 直接调用拒绝非法 turnDuration/inputMode/voice，并剥离 statusLine 补丁中的未知键
+        let snap3 = try settings.read()
+        for invalid in [
+            SettingsValue.object(["type": .string("prefs.set"), "turnDuration": .string("bogus")]),
+            SettingsValue.object(["type": .string("prefs.set"), "inputMode": .string("bogus")]),
+            SettingsValue.object(["type": .string("prefs.set"), "voice": .string("true")]),
+        ] {
+            do {
+                _ = try await settings.apply(invalid, stamp: snap3.preferencesStamp)
+                XCTFail("expected invalid prefs.set to throw")
+            } catch {
+                // expected
+            }
+        }
+        _ = try await settings.apply(.object([
+            "type": .string("prefs.set"),
+            "statusLine": .object(["cells": .strings(["session"]), "extraPatchKey": .bool(true)]),
+        ]), stamp: snap3.preferencesStamp)
+        let rawAfterPatch = try SettingsFile.read(realPrefs.path)
+        XCTAssertNil(rawAfterPatch["statusLine"].object["extraPatchKey"])
+
+        // 6) SettingsSnapshot 解码拒绝 preferencesPath: null 以及空/空白 stamp、preferencesStamp
+        let nullPrefsPathJSON = Data("""
+        {"preview":{},"configPath":"/tmp/config.json","preferencesPath":null,"base":"/tmp","stamp":null,"configuration":{},"catalog":[],"vendors":[],"sources":[]}
+        """.utf8)
+        XCTAssertThrowsError(try JSONDecoder().decode(SettingsSnapshot.self, from: nullPrefsPathJSON))
+        for bad in [
+            """
+            {"preview":{},"configPath":"/tmp/config.json","base":"/tmp","stamp":"","configuration":{},"catalog":[],"vendors":[],"sources":[]}
+            """,
+            """
+            {"preview":{},"configPath":"/tmp/config.json","base":"/tmp","stamp":"   ","configuration":{},"catalog":[],"vendors":[],"sources":[]}
+            """,
+            """
+            {"preview":{},"configPath":"/tmp/config.json","base":"/tmp","stamp":null,"preferencesStamp":"","configuration":{},"catalog":[],"vendors":[],"sources":[]}
+            """,
+        ] {
+            XCTAssertThrowsError(try JSONDecoder().decode(SettingsSnapshot.self, from: Data(bad.utf8)))
+        }
+
+        // 7) ConfigurationAdoption 要求 stamp 键存在且拒绝意外的 preferencesStamp 字段
+        XCTAssertThrowsError(try JSONDecoder().decode(ConfigurationAdoption.self, from: Data("{}".utf8)))
+        XCTAssertThrowsError(try JSONDecoder().decode(ConfigurationAdoption.self, from: Data("{\"stamp\":null,\"preferencesStamp\":null}".utf8)))
+
+        // 8) 大小写不敏感文件系统上缺失文件经不同大小写父目录仍归一化为真实大小写；符号链接环在 canonicalStrict / edit 中显式拒绝
+        let mixedDir = root.appendingPathComponent("MixedCaseDir")
+        try FileManager.default.createDirectory(at: mixedDir, withIntermediateDirectories: true)
+        let lowerDir = root.appendingPathComponent("mixedcasedir")
+        if FileManager.default.fileExists(atPath: lowerDir.path) {
+            let realMixed = SettingsFile.canonical(mixedDir.path)
+            XCTAssertEqual(
+                SettingsFile.canonical(lowerDir.appendingPathComponent("missing.json").path),
+                realMixed + "/missing.json"
+            )
+        }
+        let loopA = root.appendingPathComponent("loop-a.json")
+        let loopB = root.appendingPathComponent("loop-b.json")
+        try FileManager.default.createSymbolicLink(atPath: loopA.path, withDestinationPath: loopB.path)
+        try FileManager.default.createSymbolicLink(atPath: loopB.path, withDestinationPath: loopA.path)
+        XCTAssertThrowsError(try SettingsFile.canonicalStrict(loopA.path))
+        XCTAssertThrowsError(try SettingsFile.edit(loopA.path, expected: nil) { $0 })
+
+        // 9) SettingsFile.edit 在持锁期间符号链接被重定向时拒绝写入新目标
+        let targetA = root.appendingPathComponent("retarget-a.json")
+        let targetB = root.appendingPathComponent("retarget-b.json")
+        try Data("{\"inputMode\":\"queue\"}\n".utf8).write(to: targetA)
+        try Data("{\"inputMode\":\"queue\"}\n".utf8).write(to: targetB)
+        let retargetLink = root.appendingPathComponent("retarget-link.json")
+        try FileManager.default.createSymbolicLink(atPath: retargetLink.path, withDestinationPath: targetA.path)
+        let stampA = SettingsFile.stamp(retargetLink.path)
+        XCTAssertThrowsError(try SettingsFile.edit(retargetLink.path, expected: stampA) { current in
+            let swapped = root.appendingPathComponent("retarget-link-next.json")
+            try FileManager.default.createSymbolicLink(atPath: swapped.path, withDestinationPath: targetB.path)
+            XCTAssertEqual(rename(swapped.path, retargetLink.path), 0)
+            var next = current
+            next.put("inputMode", .string("insert"))
+            return next
+        })
+        XCTAssertEqual(try SettingsFile.read(targetB.path)["inputMode"].text, "queue")
+
+        // 10) 缺失目录后接 `..` 的路径：SettingsFile.stamp 返回 nil 且 SettingsFile.edit 拒绝写入目标文件
+        let targetC = root.appendingPathComponent("parent-target.json")
+        try Data("{\"inputMode\":\"queue\"}\n".utf8).write(to: targetC)
+        let missingDotDot = root.path + "/missing-dir/../parent-target.json"
+        XCTAssertNil(SettingsFile.stamp(missingDotDot))
+        XCTAssertThrowsError(try SettingsFile.edit(missingDotDot, expected: nil) { current in
+            var next = current
+            next.put("inputMode", .string("insert"))
+            return next
+        })
+        XCTAssertEqual(try SettingsFile.read(targetC.path)["inputMode"].text, "queue")
+
+        // 11) 普通文件带尾斜杠与不可遍历目录下的路径在 canonicalStrict 中显式拒绝
+        let plainFile = root.appendingPathComponent("plain-not-dir")
+        try Data("plain".utf8).write(to: plainFile)
+        XCTAssertThrowsError(try SettingsFile.canonicalStrict(plainFile.path + "/"))
+        if getuid() != 0 {
+            let noExec = root.appendingPathComponent("no-exec-dir")
+            try FileManager.default.createDirectory(at: noExec, withIntermediateDirectories: true)
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: noExec.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: noExec.path) }
+            XCTAssertThrowsError(try SettingsFile.canonicalStrict(noExec.path + "/link"))
+            XCTAssertThrowsError(try SettingsFile.canonicalStrict(noExec.path + "/link/../parent-target.json"))
+        }
     }
 
     func testSlice1ProtocolV4WorkOriginWorkKeyAndNodeIdRequests() throws {
@@ -2932,7 +3416,7 @@ extension NativeTests {
     @MainActor func testSlice5NotificationWorkKeyIsolationAndDeliveredForKey() async throws {
         let peerA = String(repeating: "a", count: 64)
         let entryNodeId = String(repeating: "e", count: 64)
-        let entryIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let entryIdentity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
         let baseWork = try work()
         let sharedNotice = AttentionItem(id: "n-same", session: "shared-s", kind: .done, at: 500, detail: "完成详情", unread: true, deliveredTo: [], fact: "f1")
         let remoteOrigin: [String: Any] = [
@@ -2985,7 +3469,7 @@ extension NativeTests {
     @MainActor func testSlice5SessionBrowserRemoteRoutingAndNodeFilter() throws {
         let peerA = String(repeating: "a", count: 64)
         let entryNodeId = String(repeating: "e", count: 64)
-        let identity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let identity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
         var sentRequests: [NativeRequest] = []
         let browser = SessionBrowserModel()
         browser.send = { sentRequests.append($0) }
@@ -3033,7 +3517,7 @@ extension NativeTests {
     @MainActor func testP0M1DuplicateSessionIdAcrossNodesWorkKeySelectionAndNoLocalToRemoteSteal() throws {
         let peerA = String(repeating: "a", count: 64)
         let entryNodeId = String(repeating: "e", count: 64)
-        let identity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let identity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
         let remoteOrigin = WorkOrigin(nodeId: peerA, nodeName: "Mac mini", dataLocation: "/Users/mini/.magic", serviceInstance: "svc-mini", isRemote: true)
         let remoteOriginDict: [String: Any] = [
             "nodeId": peerA,
@@ -3105,7 +3589,7 @@ extension NativeTests {
     @MainActor func testP0M2RemoteNotificationExemptFromTerminalOpenAndUserLookingByKeyAndDuplicateWorks() async throws {
         let peerA = String(repeating: "a", count: 64)
         let entryNodeId = String(repeating: "e", count: 64)
-        let entryIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let entryIdentity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
         let baseWork = try work()
         let notice = AttentionItem(id: "n-term", session: "same-s", kind: .done, at: 500, detail: "任务完成", unread: true, deliveredTo: [], fact: "f-term")
         let encodedNotice = try JSONSerialization.jsonObject(with: JSONEncoder().encode(notice))
@@ -3236,7 +3720,7 @@ extension NativeTests {
         }
 
         // Verify genuinely different serviceInstance DOES trigger SessionBrowserModel.disconnect().
-        let otherIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-other", base: "/tmp/base", nodeId: localNodeId)
+        let otherIdentity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-other", base: "/tmp/base", nodeId: localNodeId)
         model.sessions.connect(identity: otherIdentity, current: false, works: [])
         XCTAssertFalse(model.sessions.online)
 
@@ -3289,7 +3773,7 @@ extension NativeTests {
         let peerA = String(repeating: "a", count: 64)
         let peerB = String(repeating: "b", count: 64)
         let entryNodeId = String(repeating: "e", count: 64)
-        let identity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let identity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
         let originA = WorkOrigin(nodeId: peerA, nodeName: "Mac mini", dataLocation: "/Users/mini/.magic", serviceInstance: "svc-mini", isRemote: true)
         let originB = WorkOrigin(nodeId: peerB, nodeName: "Studio", dataLocation: "/Users/studio/.magic", serviceInstance: "svc-studio", isRemote: true)
         let originADict: [String: Any] = ["nodeId": peerA, "nodeName": "Mac mini", "dataLocation": "/Users/mini/.magic", "serviceInstance": "svc-mini", "isRemote": true]
@@ -3500,7 +3984,7 @@ extension NativeTests {
     @MainActor func testMP1_1InspectSelectionAndSessionsResultSyncOpenedNodeIdForLocalSession() throws {
         let peerA = String(repeating: "a", count: 64)
         let entryNodeId = String(repeating: "e", count: 64)
-        let identity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let identity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
         let originA = WorkOrigin(nodeId: peerA, nodeName: "Mac mini", dataLocation: "/Users/mini/.magic", serviceInstance: "svc-mini", isRemote: true)
         let localRow = NativeSession(id: "s-local", title: "本机会话", at: 100, workspace: ["/Users/mbp/proj"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
         let remoteRow = NativeSession(id: "s-remote", title: "远端会话", at: 200, workspace: ["/Users/mini/proj"], archived: false, canArchive: true, terminalOpen: false, state: .running, reason: nil, recentInput: nil, recentProgress: nil, origin: originA)
@@ -3556,7 +4040,7 @@ extension NativeTests {
         let peerA = String(repeating: "a", count: 64)
         let peerB = String(repeating: "b", count: 64)
         let entryNodeId = String(repeating: "e", count: 64)
-        let identity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
+        let identity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: entryNodeId)
         let originA = WorkOrigin(nodeId: peerA, nodeName: "Mac mini", dataLocation: "/Users/mini/.magic", serviceInstance: "svc-mini", isRemote: true)
         let localRow = NativeSession(id: "s-local", title: "本机会话", at: 100, workspace: ["/Users/mbp/proj"], archived: false, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
         let localArchived = NativeSession(id: "s-local-arch", title: "本机已归档", at: 150, workspace: ["/Users/mbp/proj"], archived: true, canArchive: true, terminalOpen: false, state: .idle, reason: nil, recentInput: nil, recentProgress: nil, origin: nil)
@@ -3629,7 +4113,7 @@ extension NativeTests {
 
     @MainActor func testMP1_3ColdLaunchLocalNotificationReNormalizesSelectionAndOpenedNodeIdOnConnectAndClusterAdopt() throws {
         let localNodeId = String(repeating: "c", count: 64)
-        let identity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: localNodeId)
+        let identity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: localNodeId)
         let baseWork = try work()
         let notice = AttentionItem(id: "n-cold", session: "s-cold", kind: .done, at: 500, detail: "本地完成", unread: true, deliveredTo: [], fact: "f-cold")
         let localWork = try changed(baseWork, [
@@ -3692,7 +4176,7 @@ extension NativeTests {
         }
 
         // 3. updateCluster adopting identity.nodeId also re-normalizes selectedByView & selectionAfterRefresh.
-        let prePairIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: nil)
+        let prePairIdentity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: "/Users/mbp/.magic", nodeId: nil)
         let browser2 = SessionBrowserModel()
         browser2.connect(identity: prePairIdentity, current: true, works: [localWork])
         browser2.open(route: route)
@@ -3819,8 +4303,8 @@ extension NativeTests {
         let localNodeId = String(repeating: "c", count: 64)
         let currentBase = "/Users/mbp/.magic"
         let otherBase = "/Users/mbp/other-home/.magic"
-        let prePairIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: currentBase, nodeId: nil)
-        let pairedIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: currentBase, nodeId: localNodeId)
+        let prePairIdentity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: currentBase, nodeId: nil)
+        let pairedIdentity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-entry", base: currentBase, nodeId: localNodeId)
 
         let notice = AttentionItem(id: "n-cross-base", session: "s-shared", kind: .done, at: 500, detail: "另一数据位置的完成通知", unread: true, deliveredTo: [], fact: "f-cross")
         let currentBaseWork = try changed(try work(), [
@@ -3884,7 +4368,7 @@ extension NativeTests {
         XCTAssertNil(matchingBrowser.historyError)
 
         // Switching to a different base identity clears stale detailWork and keeps selected == nil.
-        let switchedIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-switched", base: otherBase, nodeId: localNodeId)
+        let switchedIdentity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-switched", base: otherBase, nodeId: localNodeId)
         matchingBrowser.connect(identity: switchedIdentity, current: true, works: [currentBaseWork], onlinePeerIds: [])
         XCTAssertNil(matchingBrowser.detailWork, "切换到另一数据位置后必须清理旧 detailWork")
         XCTAssertTrue(matchingBrowser.selection.isEmpty, "切换到另一数据位置后必须清理旧 selection")
@@ -3898,7 +4382,7 @@ extension NativeTests {
         let localNodeId = String(repeating: "c", count: 64)
         let baseA = "/Users/mbp/.magic"
         let baseB = "/Users/mbp/other-home/.magic"
-        let identityA = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-a", base: baseA, nodeId: localNodeId)
+        let identityA = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-a", base: baseA, nodeId: localNodeId)
 
         let notice = AttentionItem(id: "n-r4", session: "k-collide", kind: .done, at: 500, detail: "来自 baseB 的通知", unread: true, deliveredTo: [], fact: "f-r4")
         let workK = try changed(try work(), [
@@ -3987,8 +4471,8 @@ extension NativeTests {
         let localNodeId = String(repeating: "c", count: 64)
         let baseA = "/Users/mbp/.magic"
         let baseB = "/Users/mbp/other-home/.magic"
-        let identityA = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-a", base: baseA, nodeId: localNodeId)
-        let identityB = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-b", base: baseB, nodeId: localNodeId)
+        let identityA = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-a", base: baseA, nodeId: localNodeId)
+        let identityB = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-b", base: baseB, nodeId: localNodeId)
 
         let notice = AttentionItem(id: "n-sar", session: "s-1", kind: .done, at: 500, detail: "通知", unread: true, deliveredTo: [], fact: "f-sar")
         let workA = try changed(try work(), [
@@ -4042,7 +4526,7 @@ extension NativeTests {
     @MainActor func testFinalP1_2LiveProjectionConnectAndUpdateClusterDoNotSwallowUserDeselection() throws {
         let localNodeId = String(repeating: "c", count: 64)
         let baseA = "/Users/mbp/.magic"
-        let identityA = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-a", base: baseA, nodeId: localNodeId)
+        let identityA = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-a", base: baseA, nodeId: localNodeId)
         let notice = AttentionItem(id: "n-desel", session: "s-desel", kind: .done, at: 500, detail: "完成", unread: true, deliveredTo: [], fact: "f-desel")
         let workA = try changed(try work(), [
             "session": "s-desel", "title": "匹配任务", "state": "idle", "affected": false, "gen": NSNull(), "archived": false, "terminalOpen": false,
@@ -4062,7 +4546,7 @@ extension NativeTests {
         XCTAssertTrue(browser.selection.isEmpty, "routeMatchesBase 原本即为 true 时，updateCluster 也不得吞掉用户的取消选择")
 
         // Contrast: switching away to another base (!routeMatchesBase) and then back to baseA (transition !wasRouteMatchingBase -> routeMatchesBase) DOES hydrate selection.
-        let otherIdentity = ServiceIdentity(protocol: 4, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-other", base: "/Users/mbp/other/.magic", nodeId: localNodeId)
+        let otherIdentity = ServiceIdentity(protocol: 5, version: "0.2.0", source: "/tmp/helper", serviceInstance: "svc-other", base: "/Users/mbp/other/.magic", nodeId: localNodeId)
         browser.connect(identity: otherIdentity, current: true, works: [], onlinePeerIds: [])
         XCTAssertTrue(browser.selection.isEmpty)
         browser.connect(identity: identityA, current: true, works: [workA], onlinePeerIds: [])

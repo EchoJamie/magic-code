@@ -745,7 +745,6 @@ export function assemble(options: AssembleOptions): Assembly {
     onModelRefresh: (provider) => modelDomain.refreshModels(provider),
     onModelConfigure: (request) => modelDomain.saveModelSettings({ ...request, type: 'model.configure' }),
     onModelOverride: (request) => modelDomain.saveModelSettings(request),
-    onPrefsSet: (request) => modelDomain.setPrefsCommand(request),
     onWebList: () => modelDomain.listWeb(),
     onWebConfigure: (provider) => modelDomain.configureWebCommand(provider),
     onProviderList: () => modelDomain.listProviders(),

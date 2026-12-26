@@ -1,6 +1,6 @@
 /**
  * 连接态工作配置命令：在管理者（工作侧）统一查询／保存 `config.json`，
- * 不创建会话也不拉起执行者，与客户端本机的 `prefs.set`（`preferences.json`）彻底拆分。
+ * 不创建会话也不拉起执行者；个人偏好（`preferences.json`）由客户端本机直接读写。
  */
 import {
   CONFIG_FILE_NAME,

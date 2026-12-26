@@ -3,7 +3,6 @@ import { enrichNativeWork, projectWorks } from '../native-projection.ts'
 import { runRowOf, storedRunOf } from '../facts.ts'
 import { STORED_RUNS_LIMIT } from '../facts.ts'
 import { readSessionCatalog } from '@magic/agent-core'
-import { loadPreferences } from '../../state/index.ts'
 import { resolveGitObserver } from '../../coding-defaults.ts'
 import { existsSync } from 'node:fs'
 import { CONTROL_PREVIEW_TEXT_BYTES } from '@magic/protocol'
@@ -25,7 +24,7 @@ import { RUNS_PUSH_MS, RUNS_SAVE_MS, type ManagerContext, type NativeSessionsQue
  */
 const RUNS_VIEW_LIMIT = 200
 
-/** 运行事实、会话目录与界面偏好——同一份数据既推给窗口也落盘。 */
+/** 运行事实与会话目录——同一份数据既推给窗口也落盘。 */
 export function installProjection(ctx: ManagerContext): void {
   const { options, paths, now, store, executors, lastRuns, connections, sessions, diagnosticLog, identity } = ctx
   const { clients } = connections
@@ -128,27 +127,6 @@ export function installProjection(ctx: ManagerContext): void {
       if (one !== undefined) outstanding.push(one)
     }
     writeRuns(paths, [...history.slice(-STORED_RUNS_LIMIT), ...outstanding], now(), store)
-  }
-
-  function publishPreferences(except?: ClientConn): void {
-    const prefs = loadPreferences({ magic: options.magic }).preferences
-    for (const conn of clients.values()) {
-      if (conn === except || conn.remotePeer !== undefined) continue
-      conn.link.send({
-      t: 'ev', gen: null, event: {
-        id: 0, turn: null, at: now(), session: conn.selectedSession ?? '', kind: 'prefs.state', data: {
-          ...(prefs.statusLine === undefined ? {} : { statusLine: prefs.statusLine }),
-          turnDuration: prefs.turnDuration ?? 'elapsed',
-          themePreset: prefs.theme?.preset ?? 'crisp-obsidian',
-          themeMode: prefs.theme?.mode ?? 'auto',
-          // 动效读取口径：`motion.style` 说了算（缺省星芒）。
-          spinnerStyle: prefs.motion?.style ?? 'starburst',
-          voice: prefs.experimental?.voice === true,
-          inputMode: prefs.inputMode ?? 'queue',
-        }
-      }
-    })
-    }
   }
 
   /** 连接真源仍是 clients；执行者结束不影响正在查看该会话的终端。 */
@@ -304,7 +282,6 @@ export function installProjection(ctx: ManagerContext): void {
   ctx.currentRevision = () => projectionRevision
   ctx.pushRuns = pushRuns
   ctx.saveRuns = saveRuns
-  ctx.publishPreferences = publishPreferences
   ctx.terminalClients = terminalClients
   ctx.localNativeWorks = localNativeWorks
   ctx.nativeWorks = nativeWorks

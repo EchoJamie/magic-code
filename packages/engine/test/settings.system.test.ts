@@ -4,7 +4,7 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
@@ -24,6 +24,7 @@ import {
   startManager,
   type SettingsContext,
 } from '../src/index.ts'
+import { setPreferences } from '../src/state/preferences.ts'
 import { magicAt, removeDir, tempDir, validConfig, writeConfig } from './support/faux-stage.ts'
 import { holdNativeSettingsLock, nativeModelsDevCatalog, runNativeSettings } from './support/native-settings.ts'
 import { collaborationEngineRuntime, connectManager, waitUntil } from './support/runtime.ts'
@@ -251,7 +252,7 @@ describe('模型刷新设置与 MCP 消费分离', () => {
 })
 
 describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
-  test('Swift 原生 prefs 保存实时广播与冲突拒收，不创建 Agent；多动作 TS/Swift 编辑与锁互斥一致', async () => {
+  test('Swift 原生 prefs 保存与冲突拒收，不向 Engine 广播偏好事件且不创建 Agent；多动作 TS/Swift 编辑与锁互斥一致', async () => {
     {
       const g = nativeGround()
       const prefsPath = join(g.base, 'preferences.json')
@@ -280,22 +281,24 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
           before.preferencesStamp ?? null,
         )
         expect(saved.saved).toBe(true)
-        await waitUntil(() => events.some((e) => e.kind === 'prefs.state' && e.data.spinnerStyle === 'off'), 'prefs.state off')
         const content = readFileSync(prefsPath, 'utf8')
+        expect(JSON.parse(content)).toMatchObject({
+          statusLine: { cells: ['workspace', 'session'], color: false },
+          motion: { style: 'off' },
+        })
         const conflict = await request({ type: 'prefs.set', motionStyle: 'starburst' }, before.preferencesStamp ?? null)
         expect(conflict.saved).toBe(false)
         expect(conflict.error).toContain('修改')
         expect(readFileSync(prefsPath, 'utf8')).toBe(content)
 
-        events.length = 0
-        client.send({ type: 'prefs.set', motionStyle: 'starburst' })
-        await waitUntil(() => events.some((e) => e.kind === 'prefs.state' && e.data.spinnerStyle !== 'off'), 'prefs.state starburst')
-        expect((await request()).snapshot!.configuration.motion).toEqual({})
+        await Bun.sleep(80)
+        expect(events.filter((e) => e.kind !== 'git.state')).toEqual([])
+        expect((await request()).snapshot!.configuration.motion).toEqual({ style: 'off' })
 
-        events.length = 0
         writeFileSync(prefsPath, JSON.stringify({ ...JSON.parse(readFileSync(prefsPath, 'utf8')), statusLine: { cells: ['model', 'context'] } }))
-        await waitUntil(() => events.some((e) => e.kind === 'prefs.state' && e.data.statusLine?.cells[0] === 'model'), 'prefs file watch')
         expect((await request()).snapshot!.configuration.statusLine).toEqual({ cells: ['model', 'context'] })
+        await Bun.sleep(80)
+        expect(events.filter((e) => e.kind !== 'git.state')).toEqual([])
         expect(manager.executors()).toEqual([])
       } finally {
         client.close()
@@ -667,7 +670,7 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
       expect((await request({ type: 'model.configure', choice: 'cantrip', provider: 'controlled', model: 'descendant-model' })).error).toBeUndefined()
       expect((await request({ type: 'role.save', id: 'reviewer', role: { name: '审查者', instructions: '按规则审查', tools: [], model: { choice: 'spell', reasoning: { mode: 'off' } } } })).error).toBeUndefined()
       expect((await request({ type: 'prefs.set', motionStyle: 'off' })).error).toBeUndefined()
-      await waitUntil(() => f.events.some((e) => e.kind === 'prefs.state' && e.data.spinnerStyle === 'off'), 'prefs updated')
+      expect(JSON.parse(readFileSync(join(identity.base, 'preferences.json'), 'utf8'))).toMatchObject({ motion: { style: 'off' } })
 
       expect(f.store.collaboration.getMember(f.collaboration()!.collabId, oldMember.name)?.model?.model).toBe('member-model')
       await waitUntil(() => f.manager.runs().find((one) => one.session === f.session())?.state === 'idle', 'coordinator idle')
@@ -689,4 +692,52 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
       await f.close()
     }
   }, 30_000)
+
+  test('setPreferences 修改同字段损坏值拒写，且符号链接目标更新保留链接', async () => {
+    const g = nativeGround()
+    try {
+      const prefsPath = join(g.base, 'preferences.json')
+      writeFileSync(prefsPath, JSON.stringify({ motion: { style: 'invalid' } }))
+      const corruptMotion = await setPreferences({ path: prefsPath, request: { motionStyle: 'off' } })
+      expect(corruptMotion.ok).toBe(false)
+      expect(JSON.parse(readFileSync(prefsPath, 'utf8'))).toEqual({ motion: { style: 'invalid' } })
+
+      writeFileSync(prefsPath, JSON.stringify({ inputMode: 123 }))
+      const corruptMode = await setPreferences({ path: prefsPath, request: { inputMode: 'insert' } })
+      expect(corruptMode.ok).toBe(false)
+      expect(JSON.parse(readFileSync(prefsPath, 'utf8'))).toEqual({ inputMode: 123 })
+
+      rmSync(prefsPath)
+      const externalDir = join(g.home, 'dotfiles')
+      const realPrefs = join(externalDir, 'preferences.json')
+      mkdirSync(externalDir, { recursive: true })
+      writeFileSync(realPrefs, JSON.stringify({ motion: { style: 'dots' } }), { mode: 0o600 })
+      symlinkSync(realPrefs, prefsPath)
+
+      const symSave = await setPreferences({ path: prefsPath, request: { inputMode: 'insert' } })
+      expect(symSave.ok).toBe(true)
+      expect(lstatSync(prefsPath).isSymbolicLink()).toBe(true)
+      expect(JSON.parse(readFileSync(realPrefs, 'utf8'))).toEqual({
+        motion: { style: 'dots' },
+        inputMode: 'insert',
+      })
+
+      // 被拒写入（非法补丁 / 过期指纹）不得替悬空符号链接创建目标父目录
+      const missingDir = join(g.home, 'never-created-dir')
+      const danglingLink = join(g.base, 'dangling-prefs.json')
+      symlinkSync(join(missingDir, 'preferences.json'), danglingLink)
+      const badPatch = await setPreferences({ path: danglingLink, request: { inputMode: 'bogus' as never } })
+      expect(badPatch.ok).toBe(false)
+      expect(existsSync(missingDir)).toBe(false)
+      const staleStamp = await setPreferences({
+        path: danglingLink,
+        expectedStamp: 'stale-stamp',
+        request: { inputMode: 'insert' },
+      })
+      expect(staleStamp.ok).toBe(false)
+      expect(existsSync(missingDir)).toBe(false)
+    } finally {
+      g.close()
+    }
+  })
 })

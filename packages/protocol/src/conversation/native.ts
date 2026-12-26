@@ -7,7 +7,7 @@ import type { RunNotice, RunState, StopPhase } from './runs.ts'
 import type { BoardTaskStatus, CollabMemberState, CollabWorkspaceMode } from './work-coordination.ts'
 
 /** 兼容准入以原生协议号为准（不按软件版本字符串硬绑定）；`SOFTWARE_VERSION` 仅作展示与诊断信息。 */
-export const NATIVE_PROTOCOL = 4
+export const NATIVE_PROTOCOL = 5
 export const SOFTWARE_VERSION = '0.3.0'
 /** 打包时由 `scripts/macos/build-components.mjs` 注入的内部构建号（`YYYYMMDDHHMM`）；源码直跑态为空串。 */
 export const SOFTWARE_BUILD = ''
@@ -186,7 +186,7 @@ export type NativeProjection = {
   readonly revision: number
   readonly accepting: boolean
   readonly works: readonly NativeWork[]
-  readonly configuration?: { readonly stamp: string | null; readonly preferencesStamp?: string | null; readonly error?: string }
+  readonly configuration?: { readonly stamp: string | null; readonly error?: string }
   /** 证据目录（仅路径不含正文）——设置页「复制路径/Finder 打开」的取材；缺省＝没有这一摊。 */
   readonly evidencePaths?: readonly string[]
   readonly cluster?: ClusterProjection

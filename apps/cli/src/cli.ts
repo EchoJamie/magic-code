@@ -1,24 +1,19 @@
 #!/usr/bin/env bun
 /** CLI 极薄终端入口：所有运行时状态与业务均交由选定 Engine 处理。 */
 
-import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
 import {
   ConfigError,
   NATIVE_PROTOCOL,
-  PREFERENCES_FILE_NAME,
   SOFTWARE_BUILD,
   SOFTWARE_VERSION,
   formatSoftwareVersion,
   parseDiagnosticsArgs,
-  parsePreferences,
   type ClusterNodeId,
   type ClusterProjection,
   type DiagnosticsChange,
   type ModelChoice,
   type ModelSwitchRequest,
-  type UserPreferences,
 } from '@magic/protocol'
 import type { AppConnection, AppConnectionOptions } from '@magic/tui'
 
@@ -197,16 +192,6 @@ export function parseArgs(argv: readonly string[]): Args {
     ...(node === undefined ? {} : { node }),
     ...(workspace === undefined ? {} : { workspace }),
     ...(model === undefined ? {} : { switch: { choice: model } }),
-  }
-}
-
-function readPreferencesBestEffort(magicBase: string): UserPreferences {
-  const path = join(magicBase, PREFERENCES_FILE_NAME)
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    return parsePreferences(parsed, path).preferences
-  } catch {
-    return {}
   }
 }
 
@@ -397,13 +382,18 @@ export async function runClusterStandalone(argv: readonly string[]): Promise<num
   if (process.stdin.isTTY !== true) {
     throw new Error('集群界面需要一个终端（stdin 不是 TTY）——请在终端里运行 magic cluster')
   }
-  const { createStandaloneClusterPort, resolveClusterMagicHome, runTui, writeClipboardText } = await import('@magic/tui')
+  const { createPreferencesStore, createStandaloneClusterPort, resolveClusterMagicHome, runTui, writeClipboardText } = await import('@magic/tui')
   const magic = resolveClusterMagicHome({
     ...(fields['--home'] === undefined ? {} : { home: fields['--home'] }),
     ...(fields['--parent'] === undefined ? {} : { parent: fields['--parent'] }),
     env: process.env,
   })
-  const prefs = readPreferencesBestEffort(magic.base)
+  const prefsStore = createPreferencesStore({ magicBase: magic.base })
+  const loadedPrefs = prefsStore.read()
+  const prefs = loadedPrefs.ok ? loadedPrefs.preferences : {}
+  const startupNotes = loadedPrefs.ok
+    ? []
+    : [{ tone: 'warn' as const, text: `偏好文件读取失败，已按默认偏好启动：${loadedPrefs.error}` }]
   const clusterPort = await createStandaloneClusterPort(magic)
   try {
     const tui = await runTui({
@@ -416,6 +406,8 @@ export async function runClusterStandalone(argv: readonly string[]): Promise<num
       dataDir: magic.base,
       home: magic.home,
       workspaceRoots: [process.cwd()],
+      preferences: prefsStore,
+      ...(startupNotes.length === 0 ? {} : { startupNotes }),
       statusLine: prefs.statusLine,
       themePreset: prefs.theme?.preset,
       themeMode: prefs.theme?.mode,

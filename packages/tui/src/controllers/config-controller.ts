@@ -1,5 +1,6 @@
-import type { Command, SpinnerStyle, StatusLineCell, StatusLineConfig, ThemeModeChoice, ThemePresetChoice } from '@magic/protocol'
+import type { Command, PreferencesPatch, SpinnerStyle, StatusLineCell, StatusLineConfig, ThemeModeChoice, ThemePresetChoice } from '@magic/protocol'
 import {
+  CONFIG_SPACE_TOGGLES,
   STATUSLINE_COLOR_ACTION,
   STATUS_LINE_DEFAULT,
   configHint,
@@ -10,12 +11,13 @@ import {
   statusLineRows,
   type ConfigPaths,
 } from '../boards/settings/config.ts'
+import { CONFIG_READINGS } from '../shell-commands.ts'
 import { STATUSLINE_TITLE } from '../shell-status.ts'
 import { isOverlayRoute } from '../store/overlaySlice.ts'
 import type { ShellView, ToastState } from '../view.ts'
 import { isTargetOffline, openPicker, picked } from '../view.ts'
 
-export const CONFIG_SPACE_TOGGLES = new Set(['motion', 'turnDuration', 'voice', 'theme', 'mode'])
+export { CONFIG_SPACE_TOGGLES }
 
 /** 循环切换的下一档——`cyclic` 泛指「回车在几档里转圈」的那些行（主题/明暗/动效图标）。 */
 function nextOf<T>(choices: readonly T[], current: T): T {
@@ -23,10 +25,15 @@ function nextOf<T>(choices: readonly T[], current: T): T {
   return choices[(at + 1) % choices.length] ?? choices[0] as T
 }
 
+export type PreferencesUpdateInput = PreferencesPatch | ((currentView: ShellView) => PreferencesPatch)
+
 export type ConfigControllerDeps = {
+  readonly isConnected: () => boolean
+  readonly settingsOnly?: boolean | undefined
   readonly getView: () => ShellView
   readonly commit: (next: ShellView) => void
   readonly send: (command: Command) => void
+  readonly updatePreferences: (patch: PreferencesUpdateInput) => void
   readonly showToast: (message: string, tone?: ToastState['tone']) => void
   readonly enterLayer: () => void
   readonly setWaiting: (next: 'session' | 'mcp' | 'web' | 'skills' | 'config' | null) => void
@@ -43,132 +50,159 @@ export type ConfigControllerDeps = {
  */
 export function createConfigController(deps: ConfigControllerDeps) {
   let configQuery = ''
+  let needsEngineRefresh = false
+  let skipModelListOnRestore = false
 
   const resolvedPaths = (): ConfigPaths => (typeof deps.paths === 'function' ? deps.paths() : deps.paths)
 
-  const configInput = (): Parameters<typeof configRows>[0] => {
-    const view = deps.getView()
-    return {
-      paths: resolvedPaths(),
-      models: view.models,
-      current: view.modelCurrent,
-      mcp: view.mcp,
-      web: view.web,
-      statusLine: view.statusLine,
-      themePreset: view.themePreset,
-      themeMode: view.themeMode,
-      spinnerStyle: view.spinnerStyle,
-      voice: view.voiceEnabled,
-      turnDuration: view.turnDuration,
-      filter: configQuery,
+  const engineUnavailableOf = (targetView: ShellView): string | undefined => {
+    if (!deps.isConnected()) {
+      return deps.settingsOnly === true ? '未连接会话' : 'Engine 未连接 · Ctrl+R 重连'
     }
+    if (isTargetOffline(targetView)) {
+      return targetView.targetStatus?.state === 'reconnecting' ? '远端重连中' : '远端已离线 · Ctrl+R 重连'
+    }
+    return undefined
+  }
+
+  const configInput = (targetView: ShellView = deps.getView()): Parameters<typeof configRows>[0] => ({
+    paths: resolvedPaths(),
+    models: targetView.models,
+    current: targetView.modelCurrent,
+    mcp: targetView.mcp,
+    web: targetView.web,
+    statusLine: targetView.statusLine,
+    themePreset: targetView.themePreset,
+    themeMode: targetView.themeMode,
+    spinnerStyle: targetView.spinnerStyle,
+    voice: targetView.voiceEnabled,
+    turnDuration: targetView.turnDuration,
+    inputMode: targetView.inputMode,
+    engineUnavailable: engineUnavailableOf(targetView),
+    filter: configQuery,
+  })
+
+  const buildConfigView = (from: ShellView): ShellView => {
+    configQuery = ''
+    needsEngineRefresh = !deps.isConnected() || isTargetOffline(from)
+    skipModelListOnRestore = false
+    const rows = configRows(configInput(from))
+    return openPicker(from, {
+      source: 'config',
+      selected: 0,
+      rows,
+      filter: configQuery,
+      filterCaret: 0,
+      hint: configHint({ filter: configQuery, shown: rows.length }),
+    })
   }
 
   const openConfigPicker = (): void => {
-    configQuery = ''
-    const rows = configRows(configInput())
-    deps.commit(
-      openPicker(deps.getView(), {
-        source: 'config',
-        selected: 0,
-        rows,
-        filter: configQuery,
-        hint: configHint({ filter: configQuery, shown: rows.length }),
-      }),
-    )
+    deps.commit(buildConfigView(deps.getView()))
+  }
+
+  const refreshedConfigView = (view: ShellView): ShellView => {
+    if (!isOverlayRoute(view.dock, 'config')) return view
+    const held = picked(view)?.value
+    const rows = configRows(configInput(view))
+    const at = held === undefined ? 0 : rows.findIndex((row) => row.value === held)
+    const filterCaret = view.dock.kind === 'picker' && view.dock.picker.filterCaret !== undefined
+      ? Math.min(view.dock.picker.filterCaret, configQuery.length)
+      : configQuery.length
+
+    return openPicker(view, {
+      source: 'config',
+      selected: at === -1 ? 0 : at,
+      rows,
+      filter: configQuery,
+      filterCaret,
+      hint: configHint({ filter: configQuery, shown: rows.length }),
+    })
   }
 
   const refreshConfigPicker = (): void => {
     const view = deps.getView()
-    if (!isOverlayRoute(view.dock, 'config')) return
-    const held = picked(view)?.value
-    const rows = configRows(configInput())
-    const at = held === undefined ? 0 : rows.findIndex((row) => row.value === held)
+    const next = refreshedConfigView(view)
+    if (next !== view) deps.commit(next)
+  }
 
-    deps.commit(
-      openPicker(view, {
-        source: 'config',
-        selected: at === -1 ? 0 : at,
-        rows,
-        filter: configQuery,
-        hint: configHint({ filter: configQuery, shown: rows.length }),
-      }),
-    )
+  const buildStatusLineView = (view: ShellView, selected = 0): ShellView => {
+    const rows = statusLineRows({ config: view.statusLine })
+    return openPicker(view, {
+      source: 'statusline',
+      selected: Math.min(Math.max(selected, 0), rows.length - 1),
+      rows,
+      title: STATUSLINE_TITLE,
+      hint: statusLineHint(),
+    })
   }
 
   const openStatusLinePicker = (selected = 0): void => {
-    const view = deps.getView()
-    const rows = statusLineRows({ config: view.statusLine })
-    deps.commit(
-      openPicker(view, {
-        source: 'statusline',
-        selected: Math.min(Math.max(selected, 0), rows.length - 1),
-        rows,
-        title: STATUSLINE_TITLE,
-        hint: statusLineHint(),
-      }),
-    )
+    deps.commit(buildStatusLineView(deps.getView(), selected))
   }
 
-  const statusLineNow = (): StatusLineConfig => deps.getView().statusLine ?? { cells: [...STATUS_LINE_DEFAULT] }
-
-  const changeStatusLine = (next: StatusLineConfig): void => {
-    deps.send({ type: 'prefs.set', statusLine: next })
-  }
+  const statusLineOfView = (currentView: ShellView): StatusLineConfig =>
+    currentView.statusLine ?? { cells: [...STATUS_LINE_DEFAULT] }
 
   const toggleStatusLine = (value: string): void => {
-    const config = statusLineNow()
-    if (value === STATUSLINE_COLOR_ACTION) {
-      changeStatusLine({ ...config, color: !statusLineColorOf(config) })
-      return
-    }
-    const key = value as StatusLineCell
-    const cells = config.cells.includes(key)
-      ? config.cells.filter((one) => one !== key)
-      : [...config.cells, key]
-    changeStatusLine({ ...config, cells })
+    deps.updatePreferences((currentView) => {
+      const config = statusLineOfView(currentView)
+      if (value === STATUSLINE_COLOR_ACTION) {
+        return { statusLine: { ...config, color: !statusLineColorOf(config) } }
+      }
+      const key = value as StatusLineCell
+      const cells = config.cells.includes(key)
+        ? config.cells.filter((one) => one !== key)
+        : [...config.cells, key]
+      return { statusLine: { ...config, cells } }
+    })
   }
 
   const toggleVoiceInput = (): void => {
-    deps.send({ type: 'prefs.set', voice: !deps.getView().voiceEnabled })
+    deps.updatePreferences((currentView) => ({ voice: !currentView.voiceEnabled }))
   }
 
   const cycleTheme = (): void => {
-    const view = deps.getView()
-    // 预设循环切（三档）——**落盘**（发 `prefs.set`）：重启不作废。回话（`prefs.state`）
-    // 把 view 与屏上那一行落定；回执那一句「已更新：主题」由它带。
-    const preset = nextOf<ThemePresetChoice>(
-      ['crisp-obsidian', 'warm-carbon', 'deep-ink'],
-      view.themePreset,
-    )
-    deps.send({ type: 'prefs.set', theme: { preset } })
-    refreshConfigPicker()
+    deps.updatePreferences((currentView) => ({
+      theme: {
+        preset: nextOf<ThemePresetChoice>(
+          ['crisp-obsidian', 'warm-carbon', 'deep-ink'],
+          currentView.themePreset,
+        ),
+      },
+    }))
   }
 
   const cycleThemeMode = (): void => {
-    const view = deps.getView()
-    // 明暗循环切（auto → light → dark）——同样落盘。
-    const mode = nextOf<ThemeModeChoice>(
-      ['auto', 'light', 'dark'],
-      view.themeMode === 'ansi' || view.themeMode === 'no-color' ? 'auto' : view.themeMode,
-    )
-    deps.send({ type: 'prefs.set', theme: { mode } })
-    refreshConfigPicker()
+    deps.updatePreferences((currentView) => ({
+      theme: {
+        mode: nextOf<ThemeModeChoice>(
+          ['auto', 'light', 'dark'],
+          currentView.themeMode === 'ansi' || currentView.themeMode === 'no-color' ? 'auto' : currentView.themeMode,
+        ),
+      },
+    }))
   }
 
   const cycleSpinnerStyle = (): void => {
-    const view = deps.getView()
-    // 动效图标四档（星芒 → 点阵 → 呼吸 → 无）——**缺省动效开着**（`starburst`）。
-    const style = nextOf<SpinnerStyle>(
-      ['starburst', 'dots', 'breathe', 'off'],
-      view.spinnerStyle,
-    )
-    deps.send({ type: 'prefs.set', motionStyle: style })
-    refreshConfigPicker()
+    deps.updatePreferences((currentView) => ({
+      motionStyle: nextOf<SpinnerStyle>(
+        ['starburst', 'dots', 'breathe', 'off'],
+        currentView.spinnerStyle,
+      ),
+    }))
   }
 
   const selectConfigRow = (value: string): void => {
     const view = deps.getView()
+    if ((value === 'model' || value === 'mcp' || value === 'web') && !deps.isConnected()) {
+      const label = value === 'model' ? '模型与连接' : value === 'mcp' ? '外部工具' : '网页查询与搜索'
+      const message = deps.settingsOnly === true
+        ? `集群管理界面未连接会话服务，无法打开「${label}」；本机偏好可直接修改`
+        : `Engine 未连接，无法打开「${label}」；本机偏好可直接修改，按 Ctrl+R 重连`
+      deps.showToast(message, 'warn')
+      return
+    }
     if ((value === 'model' || value === 'mcp' || value === 'web') && isTargetOffline(view)) {
       const nodeName = view.targetContext?.origin.nodeName ?? '远端节点'
       const stateText = view.targetStatus?.state === 'reconnecting' ? '断线重连中' : '已离线'
@@ -198,7 +232,15 @@ export function createConfigController(deps: ConfigControllerDeps) {
       return
     }
     if (value === 'turnDuration') {
-      deps.send({ type: 'prefs.set', turnDuration: view.turnDuration === 'active' ? 'elapsed' : 'active' })
+      deps.updatePreferences((currentView) => ({
+        turnDuration: currentView.turnDuration === 'active' ? 'elapsed' : 'active',
+      }))
+      return
+    }
+    if (value === 'inputMode') {
+      deps.updatePreferences((currentView) => ({
+        inputMode: currentView.inputMode === 'insert' ? 'queue' : 'insert',
+      }))
       return
     }
     if (value === 'voice') {
@@ -235,14 +277,52 @@ export function createConfigController(deps: ConfigControllerDeps) {
     )
   }
 
+  const fetchConfigReadings = (skipModelList = false): void => {
+    const view = deps.getView()
+    if (!deps.isConnected() || isTargetOffline(view) || deps.settingsOnly === true) return
+    needsEngineRefresh = false
+    skipModelListOnRestore = false
+    for (const one of CONFIG_READINGS) {
+      if (skipModelList && one.command.type === 'model.list') continue
+      deps.send(one.command)
+    }
+  }
+
+  const markEngineDisconnected = (): void => {
+    needsEngineRefresh = true
+    skipModelListOnRestore = false
+  }
+
   return {
     getQuery: () => configQuery,
     setQuery: (next: string) => {
       configQuery = next
       refreshConfigPicker()
     },
+    buildConfigView,
+    refreshedConfigView,
+    buildStatusLineView,
     openConfigPicker,
     refreshConfigPicker,
+    markEngineDisconnected,
+    onEngineDisconnected: () => {
+      markEngineDisconnected()
+      refreshConfigPicker()
+    },
+    refreshConfigOnReconnect: (opts?: { readonly skipModelList?: boolean; readonly skipRepaint?: boolean }) => {
+      if (!isOverlayRoute(deps.getView().dock, 'config')) {
+        if (needsEngineRefresh && opts?.skipModelList === true) skipModelListOnRestore = true
+        return
+      }
+      if (opts?.skipRepaint !== true) refreshConfigPicker()
+      fetchConfigReadings(opts?.skipModelList === true)
+    },
+    refreshConfigOnRestore: () => {
+      refreshConfigPicker()
+      if (needsEngineRefresh && isOverlayRoute(deps.getView().dock, 'config')) {
+        fetchConfigReadings(skipModelListOnRestore)
+      }
+    },
     openStatusLinePicker,
     toggleStatusLine,
     toggleVoiceInput,

@@ -10,7 +10,6 @@ import type { InputManage, InputPurpose } from './input.ts'
  * `events.ts` 的判别联合视图 `KernelEvent`。
  */
 
-import type { StatusLineConfig, SpinnerStyle, ThemeConfig } from '../shared/config.ts'
 import type { InputRefPlace } from './entries.ts'
 import type { BlobRef, RecordId, SessionId } from '../shared/ids.ts'
 import type { ModelChoice, ReasoningSetting } from '../shared/model.ts'
@@ -469,25 +468,6 @@ export type WebConfigure = {
   readonly provider: string | null
 }
 
-export type PrefsSet = { readonly type: 'prefs.set' } & PrefsSetRequest
-
-/**
- * `prefs.set` 的负载——**给什么改什么**（不带的键原样不动）。
- *
- * `statusLine` 与其余各键各自独立；`statusLine` 是整份替换。
- */
-export type PrefsSetRequest = {
-  readonly statusLine?: StatusLineConfig
-  readonly theme?: ThemeConfig
-  /** 动效图标风格——`off` ＝ 无图标。 */
-  readonly motionStyle?: SpinnerStyle
-  readonly turnDuration?: import('../shared/config.ts').TurnDurationMode
-  /** 输入提交的缺省方式（一期）：`queue` 队列按序（缺省）· `insert` 打断插入。 */
-  readonly inputMode?: import('../shared/config.ts').InputMode
-  /** 实验性 · 语音输入开关（`MagicConfig.experimental.voice`）。 */
-  readonly voice?: boolean
-}
-
 export type GitRefresh = { readonly type: 'git.refresh' }
 export type WorktreeList = { readonly type: 'worktree.list'; readonly requestId?: string }
 export type WorktreeLeave = { readonly type: 'worktree.leave'; readonly session?: SessionId }
@@ -524,7 +504,6 @@ export type Command = import('./background.ts').BackgroundCommandRequest
   | McpList
   | McpReconnect
   | ImageExport
-  | PrefsSet
   | GitRefresh
   | WorktreeList
   | WorktreeLeave

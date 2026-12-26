@@ -10,14 +10,12 @@ import {
   hydrateQueuedFromPending,
   patchStatus,
   pendingInputNotice,
-  picked,
   reduce,
   type LogRow,
   type ShellView,
   type ToastState,
 } from '../view.ts'
 import type { createComposerController } from './composer-controller.ts'
-import type { createConfigController } from './config-controller.ts'
 import type { createMediaController } from './media-controller.ts'
 import type { createOverlayController } from './overlay-controller.ts'
 import type { createOverlayPickers } from './overlay-pickers.ts'
@@ -43,7 +41,6 @@ export type EventRouterDeps = {
   readonly memory: ReturnType<typeof createMemoryPicker>
   readonly directory: ReturnType<typeof createSessionPicker>
   readonly models: ReturnType<typeof createModelSettings>
-  readonly configCtl: ReturnType<typeof createConfigController>
   readonly workPanel: ReturnType<typeof createWorkPanelController>
   readonly pathsSkills: ReturnType<typeof createPathsSkillsController>
   readonly scheduleCtl: ReturnType<typeof createScheduleController>
@@ -67,7 +64,6 @@ export function createEventRouter(deps: EventRouterDeps) {
         ![
           'model.catalog',
           'provider.catalog',
-          'prefs.state',
           'web.state',
         ].includes(event.kind))
     ) {
@@ -273,43 +269,6 @@ export function createEventRouter(deps: EventRouterDeps) {
     }
 
     deps.overlay.resolveConfigPending(event.kind)
-
-    if (event.kind === 'prefs.state') {
-      const hasFields =
-        event.data.statusLine !== undefined ||
-        event.data.themePreset !== undefined ||
-        event.data.themeMode !== undefined ||
-        event.data.spinnerStyle !== undefined ||
-        event.data.voice !== undefined ||
-        event.data.turnDuration !== undefined ||
-        event.data.inputMode !== undefined
-      if (hasFields) {
-        const view = deps.getView()
-        const held = isOverlayRoute(view.dock, 'statusline')
-          ? 'statusline'
-          : isOverlayRoute(view.dock, 'config')
-            ? 'config'
-            : null
-        deps.commit({
-          ...view,
-          statusLine: event.data.statusLine,
-          themePreset: event.data.themePreset ?? view.themePreset,
-          themeMode: event.data.themeMode ?? view.themeMode,
-          spinnerStyle: event.data.spinnerStyle ?? view.spinnerStyle,
-          voiceEnabled: event.data.voice === true,
-          turnDuration: event.data.turnDuration ?? 'elapsed',
-        })
-        deps.submission.setInputMode(event.data.inputMode ?? 'queue')
-        if (held === 'statusline') {
-          const latest = deps.getView()
-          deps.configCtl.openStatusLinePicker(
-            picked(latest)?.value === undefined ? 0 : latest.dock.kind === 'picker' ? latest.dock.picker.selected : 0,
-          )
-        }
-        if (held === 'config') deps.configCtl.refreshConfigPicker()
-      }
-      if (event.data.note !== undefined) deps.commit(appendReceipt(deps.getView(), event.data.note))
-    }
 
     if (event.kind === 'session.state') {
       if (before !== (event.data.active || null)) {

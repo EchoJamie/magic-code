@@ -10,6 +10,8 @@ struct SettingsCallResult: Codable {
     let error: String?
     /// Models.dev 检索的答复（`{ matches, note? }`）——只有检索请求才带。
     var modelsDev: SettingsValue? = nil
+    /// 写入或刷新失败后，本机配置/偏好文件本身是否已不可读或解析失败。
+    var readFailed: Bool? = nil
 }
 
 enum SettingsCall {
@@ -30,24 +32,47 @@ enum SettingsCall {
         return await perform(request: request, apply: settings.apply, read: {
             if let raw = try? SettingsFile.read(settings.path) { _ = await settings.models.refreshMetadata(Array(raw["providers"].object.values)) }
             return try settings.read(preview: request.object["preview"])
+        }, canRead: {
+            // 仅在遭遇读取期间并发变更的瞬态错误时重试一次，避免持久坏文件重复读盘校验。
+            do { _ = try settings.read(preview: nil); return true } catch {
+                guard error.localizedDescription == "配置在读取期间已改变，请重新读取" else { return false }
+                return (try? settings.read(preview: nil)) != nil
+            }
         })
     }
     /// 保存只执行一次；后续读失败仍保留已保存事实。
     static func perform(request: SettingsValue, apply: (SettingsValue, String?) async throws -> String,
-                        read: () async throws -> SettingsSnapshot) async -> SettingsCallResult {
+                        read: () async throws -> SettingsSnapshot,
+                        canRead: (() -> Bool)? = nil) async -> SettingsCallResult {
         var saved = false, note: String?
         do {
             if let action = request.object["action"] {
+                let stampValid: Bool
+                switch request.object["stamp"] {
+                case .some(.null), .some(.string): stampValid = true
+                default: stampValid = false
+                }
+                guard action.validSettingsAction, stampValid else {
+                    throw WireError.invalid(action["type"].text == "prefs.set" ? "偏好设置参数无效" : "配置参数无效，未保存")
+                }
                 note = try await apply(action, request["stamp"] == .null ? nil : request["stamp"].text)
                 saved = action["type"].text != "model.refresh"
             }
             let snapshot: SettingsSnapshot
             do { snapshot = try await read() } catch { snapshot = try await read() }
             return SettingsCallResult(request: request["request"].text, base: request["base"].text, configPath: request["configPath"].text,
-                saved: saved, note: note, snapshot: snapshot, error: nil)
+                saved: saved, note: note, snapshot: snapshot, error: nil, readFailed: false)
         } catch {
+            let readFailed: Bool
+            if request.object["action"] == nil || saved || note != nil {
+                readFailed = true
+            } else if let canRead {
+                readFailed = !canRead()
+            } else {
+                readFailed = false
+            }
             return SettingsCallResult(request: request["request"].text, base: request["base"].text, configPath: request["configPath"].text,
-                saved: saved, note: note, snapshot: nil, error: error.localizedDescription)
+                saved: saved, note: note, snapshot: nil, error: error.localizedDescription, readFailed: readFailed)
         }
     }
 }
@@ -162,10 +187,24 @@ extension SettingsSnapshot {
         let c = try decoder.container(keyedBy: Keys.self)
         preview = try c.decode(SettingsValue.self, forKey: .preview)
         configPath = try c.decode(String.self, forKey: .configPath)
-        preferencesPath = try c.decodeIfPresent(String.self, forKey: .preferencesPath)
+        if c.contains(.preferencesPath) {
+            let value = try c.decode(String.self, forKey: .preferencesPath)
+            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw WireError.invalid("preferencesPath 不能为空")
+            }
+            preferencesPath = value
+        } else {
+            preferencesPath = nil
+        }
         base = try c.decode(String.self, forKey: .base)
         stamp = try c.decode(String?.self, forKey: .stamp)
+        if let stamp, stamp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw WireError.invalid("stamp 不能为空")
+        }
         preferencesStamp = try c.decodeIfPresent(String.self, forKey: .preferencesStamp)
+        if let preferencesStamp, preferencesStamp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw WireError.invalid("preferencesStamp 不能为空")
+        }
         configuration = try c.decode(SettingsValue.self, forKey: .configuration)
         catalog = try c.decode([SettingsValue].self, forKey: .catalog); vendors = try c.decode([SettingsValue].self, forKey: .vendors); sources = try c.decode([SettingsValue].self, forKey: .sources)
         guard case .object = configuration, case .object = preview else { throw WireError.invalid("设置快照必须包含已知配置与预览对象") }
@@ -185,12 +224,16 @@ extension SettingsSnapshot {
 }
 
 extension SettingsValue {
-    var validSettingsRequest: Bool {
+    var validSettingsEnvelope: Bool {
         let fields = object
         guard ["request", "home", "base", "configPath"].allSatisfy({ !self[$0].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return false }
-        if let action = fields["action"] {
-            guard action.validSettingsAction, let stamp = fields["stamp"], stamp == .null || { if case .string = stamp { return true }; return false }() else { return false }
-        }
         return fields["preview"] == nil || self["preview"].validSettingsPreview
+    }
+    var validSettingsRequest: Bool {
+        guard validSettingsEnvelope else { return false }
+        if let action = object["action"] {
+            guard action.validSettingsAction, let stamp = object["stamp"], stamp == .null || { if case .string = stamp { return true }; return false }() else { return false }
+        }
+        return true
     }
 }

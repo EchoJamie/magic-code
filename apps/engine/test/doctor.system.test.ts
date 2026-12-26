@@ -49,6 +49,8 @@ describe('magic-engine doctor 诊断入口', () => {
 
     writeFileSync(join(sb.base, PREFERENCES_FILE_NAME), JSON.stringify({
       theme: { preset: 'crisp-obsidian', mode: 'dark' },
+      voice: { openai: { apiKey: 'PREFS_SECRET_SENTINEL' } },
+      experimental: { voice: true, extraToken: 'PREFS_EXTRA_SENTINEL' },
     }), 'utf8')
 
     writeFileSync(join(sb.workspace, 'AGENTS.md'), '# Project Rules\nKeep clean.', 'utf8')
@@ -84,6 +86,8 @@ describe('magic-engine doctor 诊断入口', () => {
     expect(raw).not.toContain(configSecret)
     expect(raw).not.toContain(mcpSecret)
     expect(raw).not.toContain(headerSecret)
+    expect(raw).not.toContain('PREFS_SECRET_SENTINEL')
+    expect(raw).not.toContain('PREFS_EXTRA_SENTINEL')
 
     const report = JSON.parse(raw) as DoctorReport
     expect(report.ok).toBe(true)
@@ -92,6 +96,10 @@ describe('magic-engine doctor 诊断入口', () => {
     expect(report.config.summary).toContain('openai')
     expect(report.preferences.exists).toBe(true)
     expect(report.preferences.path).toBe(join(sb.base, PREFERENCES_FILE_NAME))
+    expect(report.preferences.values).toEqual({
+      theme: { preset: 'crisp-obsidian', mode: 'dark' },
+      experimental: { voice: true },
+    })
     expect(report.workspace.roots.length).toBe(1)
 
     const byId = Object.fromEntries(report.providers.items.map((item) => [item.id, item]))

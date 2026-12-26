@@ -301,7 +301,7 @@ export function createSubmissionController<LayerSnapshot>(deps: SubmissionContro
         }
       }
 
-      if (COMMANDS.some((command) => text.startsWith(command.name + ' ') || text.trim() === command.name)) {
+      if (COMMANDS.some((command) => command.name === word)) {
         deps.rememberInput(text, placed)
         const ref = crypto.randomUUID()
         deps.setLastSubmit({ ref, text, refs: placed, caret: view.caret, local: true })
@@ -321,8 +321,9 @@ export function createSubmissionController<LayerSnapshot>(deps: SubmissionContro
         const slashed = interactive ? { ...next, settled: next.settled.filter((row) => row.key !== echoKey) } : next
         const failed =
           !leaving &&
+          !interactive &&
           commands.length === 0 &&
-          ([...slashed.settled, ...slashed.rows].at(-1)?.kind === 'receipt' ||
+          ([...next.settled, ...next.rows].at(-1)?.kind === 'receipt' ||
             (slashed.flash !== null && slashed.flash !== view.flash) ||
             (slashed.toast !== null && slashed.toast !== view.toast))
         deps.draft(failed ? { ...slashed, draft: text, refs: placed, caret: view.caret } : slashed)

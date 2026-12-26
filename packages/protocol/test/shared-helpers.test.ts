@@ -5,13 +5,17 @@ import {
   NATIVE_PROTOCOL,
   SOFTWARE_VERSION,
   WIRE_MESSAGE_BUDGET_BYTES,
+  applyPreferencesPatch,
   assertHostIdentity,
+  formatPreferencesPatchSummary,
   frameKindOf,
   mcpNoticesOf,
   messageBudgetOf,
   parseDiagnosticsArgs,
   parsePreferences,
   resumeLineText,
+  sanitizePreferences,
+  settingsAction,
   wireOf,
   type EngineResult,
 } from '../src/index.ts'
@@ -57,6 +61,127 @@ describe('protocol 迁入共享零 I/O 纯函数', () => {
     expect(() => parsePreferences([], path)).toThrow(ConfigError)
     expect(() => parsePreferences({ motion: { style: 'bogus' } }, path)).toThrow('motion.style')
     expect(() => parsePreferences({ turnDuration: 'slow' }, path)).toThrow('turnDuration')
+    expect(() => parsePreferences({ motion: { style: ['off'] } }, path)).toThrow('motion.style')
+    expect(() => parsePreferences({ theme: { preset: ['warm-carbon'] } }, path)).toThrow('theme.preset')
+    expect(() => parsePreferences({ theme: { mode: ['dark'] } }, path)).toThrow('theme.mode')
+    expect(() => parsePreferences({ statusLine: { cells: [['session']] } }, path)).toThrow('statusLine.cells')
+    expect(() => parsePreferences({ statusLine: { cells: ['session', 'session'] } }, path)).toThrow('重复')
+  })
+
+  test('applyPreferencesPatch / formatPreferencesPatchSummary / sanitizePreferences 纯规约与脱敏投影', () => {
+    const path = '/tmp/.magic/preferences.json'
+    const first = applyPreferencesPatch(
+      { future: { kept: true }, experimental: { otherFlag: 1 } },
+      {
+        statusLine: { cells: ['workspace', 'model'], color: false },
+        theme: { preset: 'warm-carbon', mode: 'dark' },
+        motionStyle: 'dots',
+        turnDuration: 'active',
+        inputMode: 'insert',
+        voice: true,
+      },
+      path,
+    )
+    expect(first.ok).toBe(true)
+    if (!first.ok) return
+    expect(first.raw).toEqual({
+      future: { kept: true },
+      statusLine: { cells: ['workspace', 'model'], color: false },
+      theme: { preset: 'warm-carbon', mode: 'dark' },
+      motion: { style: 'dots' },
+      turnDuration: 'active',
+      inputMode: 'insert',
+      experimental: { otherFlag: 1, voice: true },
+    })
+    expect(first.preferences).toEqual({
+      statusLine: { cells: ['workspace', 'model'], color: false },
+      theme: { preset: 'warm-carbon', mode: 'dark' },
+      motion: { style: 'dots' },
+      turnDuration: 'active',
+      inputMode: 'insert',
+      experimental: { voice: true },
+    })
+
+    const reset = applyPreferencesPatch(
+      first.raw,
+      {
+        theme: { preset: 'crisp-obsidian', mode: 'auto' },
+        motionStyle: 'starburst',
+        turnDuration: 'elapsed',
+        inputMode: 'queue',
+        voice: false,
+      },
+      path,
+    )
+    expect(reset.ok).toBe(true)
+    if (!reset.ok) return
+    expect(reset.raw).toEqual({
+      future: { kept: true },
+      statusLine: { cells: ['workspace', 'model'], color: false },
+      experimental: { otherFlag: 1 },
+    })
+
+    const bad = applyPreferencesPatch({}, { motionStyle: 'invalid' as never }, path)
+    expect(bad.ok).toBe(false)
+    expect(applyPreferencesPatch({}, { turnDuration: 'bogus' as never }, path).ok).toBe(false)
+    expect(applyPreferencesPatch({}, { inputMode: 'bogus' as never }, path).ok).toBe(false)
+    expect(applyPreferencesPatch({}, { voice: 'false' as never }, path).ok).toBe(false)
+    expect(applyPreferencesPatch({}, { statusLine: null as never }, path).ok).toBe(false)
+    expect(applyPreferencesPatch({}, { statusLine: { cells: 'bad' } as never }, path).ok).toBe(false)
+    expect(applyPreferencesPatch({}, { theme: null as never }, path).ok).toBe(false)
+    expect(applyPreferencesPatch({}, { statusLine: { cells: ['session', 'session'] } }, path).ok).toBe(false)
+    expect(applyPreferencesPatch({}, null as never, path).ok).toBe(false)
+    expect(applyPreferencesPatch(null as never, { motionStyle: 'off' }, path).ok).toBe(false)
+    expect(applyPreferencesPatch([] as never, { motionStyle: 'off' }, path).ok).toBe(false)
+    expect(applyPreferencesPatch('bad' as never, { motionStyle: 'off' }, path).ok).toBe(false)
+    expect(applyPreferencesPatch({ motion: 'invalid' }, { motionStyle: 'off' }, path).ok).toBe(false)
+    expect(applyPreferencesPatch({ statusLine: 'corrupt' }, { statusLine: { cells: ['session'] } }, path).ok).toBe(false)
+
+    expect(settingsAction({ type: 'prefs.set', motionStyle: ['off'] })).toBe(false)
+    expect(settingsAction({ type: 'prefs.set', theme: { preset: ['warm-carbon'] } })).toBe(false)
+    expect(settingsAction({ type: 'prefs.set', theme: { mode: ['dark'] } })).toBe(false)
+    expect(settingsAction({ type: 'prefs.set', statusLine: { cells: [['session']] } })).toBe(false)
+    expect(settingsAction({ type: 'prefs.set', statusLine: { cells: ['session', 'session'] } })).toBe(false)
+    expect(settingsAction({ type: 'prefs.set', motionStyle: 'off', inputMode: 'insert', statusLine: { cells: ['session'] } })).toBe(true)
+
+    expect(
+      formatPreferencesPatchSummary({
+        statusLine: { cells: ['session'] },
+        theme: { preset: 'deep-ink' },
+        motionStyle: 'off',
+        turnDuration: 'active',
+        inputMode: 'insert',
+        voice: true,
+      }),
+    ).toBe('状态行 · 主题 · 动效图标 · 本轮耗时 · 输入方式 · 语音输入')
+
+    const sanitized = sanitizePreferences({
+      statusLine: { cells: ['session', 'model'], color: false },
+      theme: { preset: 'deep-ink', mode: 'light' },
+      motion: { style: 'breathe' },
+      turnDuration: 'active',
+      inputMode: 'insert',
+      experimental: { voice: true, extraSecret: 'LEAK_SENTINEL' },
+      voice: { openai: { apiKey: 'SECRET_SENTINEL' } },
+    } as never)
+    expect(sanitized).toEqual({
+      statusLine: { cells: ['session', 'model'], color: false },
+      theme: { preset: 'deep-ink', mode: 'light' },
+      motion: { style: 'breathe' },
+      turnDuration: 'active',
+      inputMode: 'insert',
+      experimental: { voice: true },
+    })
+    expect(JSON.stringify(sanitized)).not.toContain('SENTINEL')
+    expect(sanitizePreferences(null as never)).toEqual({})
+    expect(sanitizePreferences({
+      statusLine: { cells: ['session', 'session'], color: 'yes' },
+      theme: { preset: ['warm-carbon'], mode: 'invalid' },
+      motion: { style: ['off'] },
+      turnDuration: 'slow',
+      inputMode: 'fast',
+      experimental: { voice: 'true' },
+    } as never)).toEqual({})
   })
 
   test('wireOf / frameKindOf / messageBudgetOf 编解码与预算计算', () => {

@@ -49,8 +49,10 @@ export type RunTuiOptions = {
    */
   readonly statusLine?: ShellOptions['statusLine']
   readonly turnDuration?: 'elapsed' | 'active' | undefined
-  /** 输入提交的缺省方式（一期）：`queue`（缺省）· `insert`。此后随 `prefs.state` 走。 */
+  /** 输入提交的缺省方式：`queue`（缺省）· `insert`。随本机 `preferences.json` 热同步。 */
   readonly inputMode?: import('@magic/protocol').InputMode | undefined
+  /** 本机偏好读写与监听端口；由 CLI 注入。 */
+  readonly preferences?: import('./preferences-store.ts').PreferencesPort | undefined
   readonly themePreset?: import('@magic/protocol').ThemePresetChoice | undefined
   readonly themeMode?: import('@magic/protocol').ThemeModeChoice | undefined
   /** **动效图标风格**（2026-12-04）——缺省 `starburst`；`off` ＝ 无图标。 */
@@ -136,7 +138,7 @@ export type RunTuiOptions = {
   readonly question?: QuestionFeed | undefined
   /** **语音输入**——装配把本机能力递进来；不给＝这台机器上没有语音入口。 */
   readonly voice?: ShellOptions['voice'] | undefined
-  /** **实验性 · 语音输入开着没有**——缺省关，此后随 `prefs.state` 走。 */
+  /** **实验性 · 语音输入开着没有**——缺省关，随本机 `preferences.json` 热同步。 */
   readonly voiceEnabled?: boolean | undefined
   readonly pasteClipboardImage?: ShellOptions['pasteClipboardImage'] | undefined
   readonly saveExportedImage?: ShellOptions['saveExportedImage'] | undefined
@@ -178,6 +180,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     spinnerStyle: options.spinnerStyle,
     turnDuration: options.turnDuration,
     inputMode: options.inputMode,
+    preferences: options.preferences,
     contextWindow: options.contextWindow ?? null,
     modelChoice: options.modelChoice,
     workspaceRoots: options.workspaceRoots,
@@ -226,8 +229,8 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
    * **这一跳接不接**（`/config` 的「实验性功能 › 语音输入」）——**缺省不接**。
    *
    * 开着才起监听器、才开焦点上报（`?1004h`）；关着时一件事都不做（连字节都不发）。
-   * 开与关**随屏上的读数走**（`view.voiceEnabled`）：`/config` 里一按，落定读数经
-   * `prefs.state` 回来，这一处就跟着起停——不用重启界面，也不各记一份。
+   * 开与关**随屏上的读数走**（`view.voiceEnabled`）：`/config` 修改或外部更新本机 `preferences.json` 后，
+   * 这一处就跟着起停——不用重启界面，也不各记一份。
    */
   let focusing: ReturnType<typeof openFocusReport> | null = null
   let stopHotkey: (() => void) | null = null
@@ -241,48 +244,60 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
       })
       return
     }
-    if (!enabled && stopHotkey !== null) {
-      stopHotkey()
-      stopHotkey = null
-      focusing?.close()
-      focusing = null
+    if (!enabled) {
+      if (stopHotkey !== null) {
+        stopHotkey()
+        stopHotkey = null
+      }
+      if (focusing !== null) {
+        focusing.close()
+        focusing = null
+      }
     }
   }
-  applyVoice(shell.getView().voiceEnabled)
-  // 屏上那一格变了就跟着起停——**同一个读数**，不另存一份「我记得开着」
-  const unsubscribeVoice = shell.subscribe(() => applyVoice(shell.getView().voiceEnabled))
-
-  const app = render(h(TuiApp, { shell, detectedAppearance: detected, noColorEnv, home: options.home }), {
-    stdin,
-    stdout,
-    // ⚠️ **不接管整屏**（第 21 轮 · 渲染模型＝内联）：内容写进终端主缓冲 ⇒
-    // 滚轮滚终端自己的 scrollback ✓ · 原生拖选复制 ✓ ——两个都免费。
-    // 代价（用户已认下）：输入框不钉底、resize 不重排已滚出的历史、退出后内容留在终端。
-    // 也不捕获鼠标（Ink 默认不捕获；`usePaste` 开的是 bracketed paste `?2004h`，
-    // 那是**粘贴**不是鼠标上报——拖选照旧可用）。
-    alternateScreen: false,
-    // Ctrl+C 由外壳判（空闲＝按两次退出 / 有在途工作＝开三选——见 `shell.ts`）
-    exitOnCtrlC: false,
-    // **键盘协议**（差距 4）——`shift+回车` 要**分得出来**，只能靠它。
-    //
-    // 由头：裸终端里 `shift+回车` 与 `回车` 常常发的是同一个 `\r`，外壳**无从分辨**；
-    // kitty 键盘协议（Ghostty / kitty / WezTerm 等）让它报成独立的 `CSI 13;2u`。
-    // 要的旗标只一样：`disambiguateEscapeCodes`（带修饰的键不再与裸键同形）。
-    //
-    // ⚠️ 取 `enabled`（**不取 `auto`**）——理由是**实测**的：`auto` 那条路要在开工那一下
-    //    发 `CSI ? u` 问终端、**200ms 内**收到应答才开，而那一跳正落在启动最吵的时候
-    //    （pty 里真跑过：应答被终端的回显吃掉、协议没开起来，`shift+回车` 当场与 `回车` 同形）。
-    //     `enabled` 是无条件推一把（`CSI > 1 u`）：支持的终端照办，**不支持的终端按规范忽略
-    //     未知 CSI**——退化成今天的样子（`shift+回车` ＝ `回车`），不会更坏。退出时 Ink 弹回。
-    // ⚠️ **不要加 `reportEventTypes`**（撞过一次）：开了它，终端会把**松键**也报上来，
-    //    而松键那一串照样带着正文（`CSI 97;1:3u` → `text: 'a'`），Ink 的 `useInput` 认不出
-    //    「这是松手」——于是**每按一个字都落两遍**（按下一次、松手一次）。
-    //    要的只是「裸修饰键按下了」，那一条 `reportAllKeysAsEscapeCodes` 就够了。
-    // ⚠️ **不要加 reportAllKeysAsEscapeCodes / reportEventTypes**（撞过两次）：
-    //    前者让终端把输入法组字时的按键也送进来（空格不再选候选），后者把松键也当按键。
-    //    语音键不走终端编码——由本机只读监听（`CGEvent` listen-only）取得，见 `voice.ts`。
-    kittyKeyboard: { mode: 'enabled', flags: ['disambiguateEscapeCodes'] },
-  })
+  let unsubscribeVoice: (() => void) | undefined
+  let app: ReturnType<typeof render>
+  try {
+    applyVoice(shell.getView().voiceEnabled)
+    // 屏上那一格变了就跟着起停——**同一个读数**，不另存一份「我记得开着」
+    unsubscribeVoice = shell.subscribe(() => applyVoice(shell.getView().voiceEnabled))
+    app = render(h(TuiApp, { shell, detectedAppearance: detected, noColorEnv, home: options.home }), {
+      stdin,
+      stdout,
+      // ⚠️ **不接管整屏**（第 21 轮 · 渲染模型＝内联）：内容写进终端主缓冲 ⇒
+      // 滚轮滚终端自己的 scrollback ✓ · 原生拖选复制 ✓ ——两个都免费。
+      // 代价（用户已认下）：输入框不钉底、resize 不重排已滚出的历史、退出后内容留在终端。
+      // 也不捕获鼠标（Ink 默认不捕获；`usePaste` 开的是 bracketed paste `?2004h`，
+      // 那是**粘贴**不是鼠标上报——拖选照旧可用）。
+      alternateScreen: false,
+      // Ctrl+C 由外壳判（空闲＝按两次退出 / 有在途工作＝开三选——见 `shell.ts`）
+      exitOnCtrlC: false,
+      // **键盘协议**（差距 4）——`shift+回车` 要**分得出来**，只能靠它。
+      //
+      // 由头：裸终端里 `shift+回车` 与 `回车` 常常发的是同一个 `\r`，外壳**无从分辨**；
+      // kitty 键盘协议（Ghostty / kitty / WezTerm 等）让它报成独立的 `CSI 13;2u`。
+      // 要的旗标只一样：`disambiguateEscapeCodes`（带修饰的键不再与裸键同形）。
+      //
+      // ⚠️ 取 `enabled`（**不取 `auto`**）——理由是**实测**的：`auto` 那条路要在开工那一下
+      //    发 `CSI ? u` 问终端、**200ms 内**收到应答才开，而那一跳正落在启动最吵的时候
+      //    （pty 里真跑过：应答被终端的回显吃掉、协议没开起来，`shift+回车` 当场与 `回车` 同形）。
+      //     `enabled` 是无条件推一把（`CSI > 1 u`）：支持的终端照办，**不支持的终端按规范忽略
+      //     未知 CSI**——退化成今天的样子（`shift+回车` ＝ `回车`），不会更坏。退出时 Ink 弹回。
+      // ⚠️ **不要加 `reportEventTypes`**（撞过一次）：开了它，终端会把**松键**也报上来，
+      //    而松键那一串照样带着正文（`CSI 97;1:3u` → `text: 'a'`），Ink 的 `useInput` 认不出
+      //    「这是松手」——于是**每按一个字都落两遍**（按下一次、松手一次）。
+      //    要的只是「裸修饰键按下了」，那一条 `reportAllKeysAsEscapeCodes` 就够了。
+      // ⚠️ **不要加 reportAllKeysAsEscapeCodes / reportEventTypes**（撞过两次）：
+      //    前者让终端把输入法组字时的按键也送进来（空格不再选候选），后者把松键也当按键。
+      //    语音键不走终端编码——由本机只读监听（`CGEvent` listen-only）取得，见 `voice.ts`。
+      kittyKeyboard: { mode: 'enabled', flags: ['disambiguateEscapeCodes'] },
+    })
+  } catch (error) {
+    unsubscribeVoice?.()
+    applyVoice(false)
+    shell.dispose()
+    throw error
+  }
 
   // ——**终端断流**——
   //

@@ -72,7 +72,7 @@ function fakeApp(
 }
 
 describe('packages/tui IPC 真实 socket 与子进程边界', () => {
-  test('connectApp 透传 hello.diagnostics、保存 welcome.preferences/workContext，并在 welcome.refuse 时抛错', async () => {
+  test('connectApp 透传 hello.diagnostics、保存 workContext，并在 welcome.refuse 时抛错', async () => {
     const g = ipcGround()
     cleanups.push(() => g.close())
     g.publish()
@@ -97,7 +97,6 @@ describe('packages/tui IPC 真实 socket 与子进程边界', () => {
             runs: [],
             notices: [],
             ...(nextRefuse === undefined ? {} : { refuse: nextRefuse }),
-            preferences: { turnDuration: 'active', inputMode: 'insert', experimental: { voice: true } },
             workContext: {
               origin: { nodeName: 'local', dataLocation: g.base, serviceInstance: g.identity.serviceInstance, isRemote: false },
               workspace: ['/ws/project'],
@@ -123,7 +122,6 @@ describe('packages/tui IPC 真实 socket 与子进程边界', () => {
     try {
       expect(receivedHellos[0]?.diagnostics).toEqual({ debugMode: true, logLevel: 'debug' })
       expect(receivedHellos[0]?.switch).toEqual({ choice: 'spell' })
-      expect(conn.client.preferences).toEqual({ turnDuration: 'active', inputMode: 'insert', experimental: { voice: true } })
       expect(conn.client.workContext?.model?.contextWindow).toBe(128_000)
       expect(conn.client.workContext?.brokenProjectRules).toBe(2)
       expect(conn.client.workContext?.noModelAdvice).toContain('/model')

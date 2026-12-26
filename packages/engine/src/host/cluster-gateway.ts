@@ -6,7 +6,7 @@
  * - 维护每个局部客户端连接的逻辑目标（本地 vs `nodeId`），支持原子且串行化的 `target.switch` 双向切换；
  * - 冷启动对端尚在 `'connecting'` 或待拨号时提供有界等待窗，确保 `magic --node` 与无 `--node` 的
  *   `magic resume <remote-id>` 可靠接通；
- * - 拦截并仅在 Entry 本机处理 `cluster.*`、`workspace.*` 与 `cmd: prefs.set`，彻底隔离 `environment` 与偏好，
+ * - 拦截并仅在 Entry 本机处理 `cluster.*` 与 `workspace.*`，彻底隔离 `environment`，
  *   并保留客户端原始 `localCwd` 与 `localEnvironment` 供 `/target local` 无路径回切使用；
  * - 对端掉线或同态重建连接时保持本机 UDS 长连接并推送 `target.status` 降级态，撤销所有在途远端问题
  *   （`secret-auth` + `choice-input`），待恢复 `'online'` 后按有界退避自动 `reattach` 接回，且在
@@ -519,7 +519,6 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
     streamLink.onMessage((raw) => {
       if (state.closingManually || state.epoch !== epoch || state.conn.link.closed) return
       const msg = raw as ManagerToClient
-      if (msg.t === 'ev' && msg.event.kind === 'prefs.state') return
 
       if (!state.initialWelcomeSent && msg.t === 'line') {
         state.lastRemoteLine ??= msg.text
@@ -1470,9 +1469,6 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
       if (message.t === 'cluster.read' || message.t === 'cluster.action') {
         return false
       }
-      if (message.t === 'cmd' && message.cmd.type === 'prefs.set') {
-        return false
-      }
       if (message.t === 'bye') {
         const state = remoteStates.get(conn.id)
         if (state !== undefined) closeRemoteState(state)
@@ -1494,7 +1490,7 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
       }
 
       if (message.t === 'cmd') {
-        // Entry → Worker 绝不透传本机 environment 或 prefs.set。
+        // Entry → Worker 绝不透传本机 environment。
         const ok = state.streamLink.send({ t: 'cmd', gen: message.gen, cmd: message.cmd } as unknown as Wire)
         if (!ok) {
           const reason = `发送请求到远端节点「${state.nodeName}」失败，请检查连接状态或载荷大小后重试`

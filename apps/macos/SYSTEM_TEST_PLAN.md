@@ -1,6 +1,6 @@
 # 系统交互验收申请方案
 
-> **历史验证快照（2026-09-29 · f017）**：本文档中的旧包路径、`native.attached` 描述及 `TerminalLauncher` 记录均指向该历史阶段；当前仓库已演进为 `NATIVE_PROTOCOL = 4` 与 5 包结构（见 `apps/macos/README.md`）。
+> **历史验证快照（2026-09-29 · f017）**：本文档中的旧包路径、`native.attached` 描述及 `TerminalLauncher` 记录均指向该历史阶段；当前仓库已演进为 `NATIVE_PROTOCOL = 5` 与 5 包结构（见 `apps/macos/README.md`）。
 
 状态：**装置已刷新，尚未授权执行通知/登录项变更**。基于f0172b00d5e489a1217c704bb95875624a209f30已实际build/check/verify/DMG搬移/Terminal两例通过。两份固定身份重签且manifest一致；旧c78 Enter目标红原件保留，新cold副本由CLI实测16/16通过，原Session Enter草稿正确；当前主线接唯一新UI批。本会话不自行请求权限、不发送系统通知、不注册登录项，不占Cua。
 

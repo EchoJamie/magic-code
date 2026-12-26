@@ -245,14 +245,13 @@ export type ManagerContext = {
   // —— 原生端点、配置与生命周期 ——
   nodeName: string
   runtime: ManagerRuntime
-  configuration: { stamp: string | null; preferencesStamp?: string | null; error?: string }
+  configuration: { stamp: string | null; error?: string }
   native: Native
   inspectWork(session: string): Promise<NativeWork | undefined>
   answerNativeQuestion(answer: import('@magic/protocol').QuestionAnswer): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   toggleNativeGoal(input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   stopWorkForNative(session: string, gen: number, report: (phase: StopPhase, note?: string) => void): void
   closeConfigWatch: () => Promise<void>
-  closePreferencesWatch: () => Promise<void>
   cluster: Cluster
   router: import('../cluster-router.ts').ClusterRouter
   remoteWorks: import('../remote-works.ts').RemoteWorksAggregator
@@ -280,7 +279,6 @@ export type ManagerContext = {
   currentRevision(): number
   pushRuns(immediate?: boolean): void
   saveRuns(immediate?: boolean): void
-  publishPreferences(except?: ClientConn): void
   terminalClients(session: string): ClientConn[]
   localNativeWorks(): Promise<readonly NativeWork[]>
   nativeWorks(): Promise<readonly NativeWork[]>

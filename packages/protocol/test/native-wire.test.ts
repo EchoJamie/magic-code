@@ -111,4 +111,23 @@ test('ServiceIdentity.nodeId 与 native.delivered.receiver 可选字段校验', 
   })).toBeDefined()
   expect(decodeNativeMessage({ ...stopWithTarget, targetServiceInstance: '   ' })).toBeUndefined()
   expect(decodeNativeMessage({ ...stopWithTarget, targetServiceInstance: 123 })).toBeUndefined()
+
+  const projWithConfig = {
+    t: 'native.projection' as const,
+    projection: {
+      serviceInstance: 'svc-1',
+      revision: 1,
+      accepting: true,
+      works: [],
+      configuration: { stamp: 'cfg-1' },
+    },
+  }
+  expect(decodeNativeMessage(projWithConfig)).toEqual(projWithConfig)
+  expect(decodeNativeMessage({
+    ...projWithConfig,
+    projection: {
+      ...projWithConfig.projection,
+      configuration: { stamp: 'cfg-1', preferencesStamp: 'pref-1' },
+    },
+  })).toBeUndefined()
 })

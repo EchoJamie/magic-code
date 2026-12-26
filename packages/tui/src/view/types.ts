@@ -10,6 +10,7 @@ import type {
   CollaborationView,
   EventDataOf,
   GitStateEventData,
+  InputMode,
   InputPurpose,
   MagicConfig,
   ModelCatalogRow,
@@ -432,6 +433,7 @@ export type ShellView = {
   readonly themeMode: ThemeMode
   readonly spinnerStyle: SpinnerStyle
   readonly turnDuration: 'elapsed' | 'active'
+  readonly inputMode: InputMode
   readonly voiceEnabled: boolean
   readonly workspace: string | null
   readonly gitState: GitStateEventData | null
@@ -445,6 +447,7 @@ export type CreateViewInput = {
   readonly themeMode?: ThemeMode | undefined
   readonly spinnerStyle?: SpinnerStyle | undefined
   readonly turnDuration?: 'elapsed' | 'active' | undefined
+  readonly inputMode?: InputMode | undefined
   readonly voiceEnabled?: boolean | undefined
   readonly workspace?: string | null | undefined
   readonly gitState?: GitStateEventData | null | undefined
@@ -508,6 +511,7 @@ export function createView(input: CreateViewInput = {}): ShellView {
     themeMode: input.themeMode ?? 'auto',
     spinnerStyle: input.spinnerStyle ?? 'starburst',
     turnDuration: input.turnDuration ?? 'elapsed',
+    inputMode: input.inputMode ?? 'queue',
     voiceEnabled: input.voiceEnabled === true,
     workspace: input.workspace ?? null,
     gitState: input.gitState ?? null,

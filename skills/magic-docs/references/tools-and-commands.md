@@ -66,7 +66,7 @@
 | `/skills [关键词]` | 浏览或筛选可用技能，选中后插入草稿 |
 | `/mcp [服务器\|reconnect <服务器>]` | 查看 MCP 服务器与工具状态，或显式重连指定服务器 |
 | `/web` | 选择网页查询与搜索使用的 DeepSeek 官方连接 |
-| `/config` | 打开设置面板（模型与连接、外部工具、网页服务、状态行、动效图标、本轮耗时口径、数据目录与工作区根、主题、明暗、实验性语音输入） |
+| `/config` | 打开设置面板（模型与连接、外部工具、网页服务、状态行、动效图标、本轮耗时口径、输入方式、数据目录与工作区根、主题、明暗、实验性语音输入） |
 | `/cluster [子命令]` | 管理引擎集群互联（`status`/`enable`/`disable`/`port`/`export`/`add`/`edit`/`pause`/`resume`/`remove`/`reconnect`/`reset-pairing`） |
 | `/target [节点\|local] [路径]` | 查看或切换工作节点与工作区（`/target status` 查当前目标；`/target local` 回本机） |
 | `/resume` | 浏览/搜索普通与已归档会话（`Tab` 切工作区，`Shift+Tab` 切普通/归档，`Ctrl+G` 管理） |
@@ -79,5 +79,5 @@
 
 ### 常用终端快捷键与 CLI 入口
 
-- **快捷键**：`Enter` 发送 · `Shift+Enter` 换行 · `Alt+Enter` 选择输入用途 · `Tab` 补全／忙时插入 · `Esc` 返回/停止当前运行并保留草稿 · `Ctrl+R` 重连 · `Ctrl+O` 查看记录 · `Ctrl+T` 展开/收起计划 · `Ctrl+P`/`Ctrl+N` 召回历史输入 · `Ctrl+C` 工作中选停止/转后台/退出，空闲 1 秒内连按两次退出界面。
+- **快捷键**：`Enter` 发送 · `Shift+Enter` 换行 · `Alt+Enter`（macOS `Option+Enter`）以另一输入方式提交（排队／插队互切） · `Tab` 补全／忙时插入 · `Esc` 返回/停止当前运行并保留草稿 · `Ctrl+R` 重连 · `Ctrl+O` 查看记录 · `Ctrl+T` 展开/收起计划 · `Ctrl+P`/`Ctrl+N` 召回历史输入 · `Ctrl+C` 工作中选停止/转后台/退出，空闲 1 秒内连按两次退出界面。
 - **CLI 命令**：`magic` · `magic resume <id>` · `magic cluster` · `magic engine status|start|stop` · `magic --model <cantrip|spell|arcane>` · `magic --node <节点> --workspace <路径>` · `magic doctor` · `magic insights overview|trace|entry` · `magic --debug|--no-debug --log-level <level>`。
