@@ -41,7 +41,7 @@ export const HELP_LINES: readonly string[] = [
   '  Ctrl+P / Ctrl+N      召回上一条 / 下一条输入',
   '  Ctrl+O               查看记录',
   '  Ctrl+T               展开或收起计划',
-  '  Alt+Enter            选择本条输入用途',
+  '  Alt+Enter            以另一输入方式提交（排队／插队互切）',
   'Ctrl+C：工作中时选择停止、转后台或退出。',
   '空闲时 1 秒内连按两次 Ctrl+C 退出界面，App 继续运行。',
 ]
@@ -53,8 +53,8 @@ export function shellQuote(text: string): string {
 /**
  * 模型之外的「等内核回话再开选择器」意图；模型入口由 model-settings 自持。
  *
- * ⚠️ **`'config'` 是唯一一个等三份答复的**（见 `CONFIG_READINGS`）：那一屏的四行里三行的
- * 当前值各有自己的读侧命令，缺一份那一格就只能写「还没问到」。
+ * ⚠️ **`'config'` 是唯一一个在线时等三份 Engine 读数的面板**（见 `CONFIG_READINGS`）：
+ * 当前 11 行里，模型 / 外部工具 / 网页搜索三项依赖远端或本机 Engine 读数；离线或未连接时跳过这三份请求，本机偏好行仍可直接打开与修改。
  */
 export type PendingPicker =
   | 'session'
@@ -64,11 +64,11 @@ export type PendingPicker =
   | 'config'
 
 /**
- * `/config` 开屏要问的那三份读数——**一份都不能少**（少一份，那一格就成了「还没问到」）。
+ * `/config` 在线开屏要问的那三份 Engine 读数（离线／未连接时跳过，不阻塞本机偏好修改）。
  *
  * ⚠️ **命令与它回来的那一发事件成对写在一处**：分两处写（一处列命令、一处列事件）就有
- * 「加了一份读数、忘了加那条命令」那一类静默失配——而它的表现是**这一屏再也开不出来**
- * （等一份永远不来的答复），最难查的那一形。条数也从这一处取（`CONFIG_READINGS.length`）。
+ * 「加了一份读数、忘了加那条命令」那一类静默失配——而它的表现是**在线开屏再也等不齐答复**。
+ * 条数也从这一处取（`CONFIG_READINGS.length`）。
  */
 export const CONFIG_READINGS: readonly {
   readonly command: Command
@@ -96,6 +96,7 @@ export type SlashHost = {
   readonly setTurn: (turn: { readonly kind: PageTurn; readonly label: string | null } | null) => void
   readonly setCollaborationQuery: (query: { readonly member?: AgentId } | null) => void
   readonly openSchedule: (from: ShellView) => { readonly view: ShellView; readonly commands: readonly Command[] }
+  readonly openConfigOffline: (from: ShellView) => ShellView
   readonly models: ReturnType<typeof createModelSettings>
   readonly noteResult: (from: ShellView, text: string) => ShellView
 }
@@ -141,25 +142,24 @@ export function createSlashRouter(host: SlashHost): (
         : word === '/resume' ? ['session.list']
           : word === '/rename' ? ['session.rename']
             : word === '/skills' ? ['skills.list']
-              : word === '/config' ? ['model.list', 'mcp.list', 'web.list']
-                : word === '/mcp' ? ['mcp.list']
-                  : word === '/web' ? ['model.list', 'web.list']
-                    : word === '/model' ? ['model.list']
-                      : word === '/effort' ? (arg === '' ? ['model.list'] : [])
-                        : word === '/wt' ? (arg === 'leave' ? ['worktree.leave'] : ['worktree.list'])
-                          : word === '/goal' ? (
-                            arg.trim() === 'stop' ? ['goal.stop']
-                              : arg.trim() === 'pause' ? ['goal.pause']
-                                : arg.trim() === '' ? (from.goal?.status === 'paused' ? ['goal.resume'] : [])
-                                  : ['goal.set']
-                          )
-                            : []
+              : word === '/mcp' ? ['mcp.list']
+                : word === '/web' ? ['model.list', 'web.list']
+                  : word === '/model' ? ['model.list']
+                    : word === '/effort' ? (arg === '' ? ['model.list'] : [])
+                      : word === '/wt' ? (arg === 'leave' ? ['worktree.leave'] : ['worktree.list'])
+                        : word === '/goal' ? (
+                          arg.trim() === 'stop' ? ['goal.stop']
+                            : arg.trim() === 'pause' ? ['goal.pause']
+                              : arg.trim() === '' ? (from.goal?.status === 'paused' ? ['goal.resume'] : [])
+                                : ['goal.set']
+                        )
+                          : []
     const offline = (): { next: ShellView; commands: readonly Command[]; leaving: boolean } =>
       only({ ...cleared, toast: { message: 'Engine 未连接；草稿保留，按 Ctrl+R 重连', tone: 'warn' as const } })
     if (!host.isConnected() && needs.length > 0) return offline()
 
     const remoteRoundtripCommands = new Set([
-      '/clear', '/ps', '/schedule', '/resume', '/rename', '/skills', '/config', '/mcp',
+      '/clear', '/ps', '/schedule', '/resume', '/rename', '/skills', '/mcp',
       '/web', '/model', '/effort', '/wt', '/goal',
     ])
     if (isTargetOffline(from) && remoteRoundtripCommands.has(word ?? '')) {
@@ -322,6 +322,11 @@ export function createSlashRouter(host: SlashHost): (
     if (word === '/config') {
       if (arg !== '') return only({ ...cleared, toast: { message: '认得的用法：/config（不带参数）', tone: 'warn' as const } })
       host.models.cancelOpen()
+      if (!host.isConnected() || isTargetOffline(from)) {
+        host.setWaiting(null)
+        host.setConfigPending(new Set())
+        return only(host.openConfigOffline(cleared))
+      }
       host.setWaiting('config')
       host.setConfigPending(new Set(CONFIG_READINGS.map(one => one.event)))
       return only({ ...cleared, loading: { command: '/config', label: 'Loading settings…' } }, ...CONFIG_READINGS.map((one) => one.command))

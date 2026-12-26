@@ -1,6 +1,6 @@
 # 原生 App 验证记录
 
-> **历史验证归档（2026-09-29 · f017）**：本文档记录 `f017` 历史阶段实测快照；文中旧包路径、`native.attached` 等均为当时构建证据。当前实现已迁移至 `NATIVE_PROTOCOL = 4` 与 5 包架构（见 `apps/macos/README.md`）。
+> **历史验证归档（2026-09-29 · f017）**：本文档记录 `f017` 历史阶段实测快照；文中旧包路径、`native.attached` 等均为当时构建证据。当前实现已迁移至 `NATIVE_PROTOCOL = 5` 与 5 包架构（见 `apps/macos/README.md`）。
 
 更新：2026-09-29。分支 `feat/resident-macos-app`，工作树 `/Users/jamie/namespace/github/magic-code-resident-app`。未改TS、根package.json/.gitignore或他人测试，未stage/commit/push/merge，保留分支与工作树。
 

@@ -138,8 +138,6 @@ describe('判据 3 · 不落库清单', () => {
     // blob），没取到那一句更是「当时按了一下、剪贴板里没图」的一刻）。
     // **新锚**：十八条，字面规则一个没动。
     // 锚：`image.exported`——同 `input.pasted` 那一条（一次动作的当场答复）。
-    // 锚：`prefs.state`——同 `provider.catalog` 那一条（界面偏好那两格的**写盘答复**，
-    // 痕在配置文件的 `statusLine` / `motion` 里；落库＝把同一份读数存第二遍）。
     // 锚：`models.search`——同 `model.catalog` 那条（资料在盘上的 `models.dev.json` 里，
     // 检索是**边问边看**的动作，问几次都不混）。
     // **当前**：掉 ＋ 回导出那条 ＋ 本单这条。
@@ -166,7 +164,6 @@ describe('判据 3 · 不落库清单', () => {
       'paths.catalog',
       'paths.identified',
       'plan.changed',
-      'prefs.state',
       'provider.catalog',
       'schedule.catalog',
       'schedule.changed',

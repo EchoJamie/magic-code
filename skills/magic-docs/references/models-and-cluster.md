@@ -79,7 +79,7 @@ Magic Engine 是独立于 TUI 与 macOS App 的常驻宿主进程：退出终端
 - **命令行直连启动**：
   - `magic --node mac-mini --workspace ~/project`
   - `magic --node mac-mini resume <会话ID>`
-- **跨节点配置与偏好边界**：切至远端节点后，模型供应商、MCP、规则、`config.json` 均使用**远端节点**的配置；TUI 主题、状态行、回车模式等 `preferences.json` 仍使用**入口本机**配置，且远端会话禁止远程修改目标机的 `/cluster` 拓扑。
+- **跨节点配置与偏好边界**：切至远端节点后，模型供应商、MCP、规则、`config.json` 均使用**远端节点**的配置；TUI 主题、状态行、输入方式（`inputMode`）等 `preferences.json` 完全由**入口本机**客户端自治读写与热同步，绝不经由 Engine / RunWire 传输，远端节点的 `preferences.json`（即便内容不同或已损坏）完全不影响入口端；且远端会话禁止远程修改目标机的 `/cluster` 拓扑。
 
 ### 集群常见报错与排查
 

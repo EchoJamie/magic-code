@@ -8,10 +8,8 @@ import type {
   MagicHome,
   ModelChoice,
   ModelSwitchRequest,
-  PrefsSetRequest,
   SessionId,
   SettingsAction,
-  StatusLineConfig,
   Timestamp,
 } from '@magic/protocol'
 import {
@@ -27,7 +25,7 @@ import {
 import type { CodingOrInjection } from '../coding-defaults.ts'
 import { isSqliteBusyError } from '../data/schema.ts'
 import type { RecordsStore } from '../data/index.ts'
-import { loadConfig, loadPreferences, type LoadedConfig } from '../state/index.ts'
+import { loadConfig, type LoadedConfig } from '../state/index.ts'
 import { resolveModelChoice, validateSelection } from '../state/agent-models.ts'
 import { modelCatalog, providerCatalog, providerRemovedNote, type ModelCatalogReader } from '../state/observation.ts'
 import { createModelConfiguration } from './agent-assembly/model-configuration.ts'
@@ -68,7 +66,6 @@ export type ModelDomain = {
   readonly refreshModels: (provider?: string) => Promise<void>
   readonly saveModelSettings: (action: Extract<SettingsAction, { type: 'provider.save' | 'model.configure' | 'model.override' }>) => Promise<void>
   readonly removeProviderCommand: (provider: string) => Promise<void>
-  readonly setPrefsCommand: (request: PrefsSetRequest) => Promise<void>
   readonly listWeb: () => Promise<void>
   readonly configureWebCommand: (provider: string | null) => Promise<void>
   readonly refreshSettings: () => Promise<void>
@@ -87,15 +84,6 @@ function sessionlessStamp<K extends EventKind>(
 export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   const { loaded, magic, environment, fetch, now, sink, forwardStamper, recordsStore } = deps
   const savedAgent = deps.savedAgent
-
-  const initialPrefs = loadPreferences({ magic }).preferences
-  let statusLineConfig: StatusLineConfig | undefined = initialPrefs.statusLine
-  let turnDuration = initialPrefs.turnDuration ?? 'elapsed'
-  let themePreset = initialPrefs.theme?.preset ?? 'crisp-obsidian'
-  let themeMode = initialPrefs.theme?.mode ?? 'auto'
-  let spinnerStyle = initialPrefs.motion?.style ?? 'starburst'
-  let experimentalVoice = initialPrefs.experimental?.voice === true
-  let inputMode = initialPrefs.inputMode ?? 'queue'
 
   const modelSource = createModelConfiguration({
     loaded,
@@ -363,44 +351,6 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     emitWebState(note, saved)
   }
 
-  const setPrefsCommand = async (request: PrefsSetRequest): Promise<void> => {
-    const outcome = await modelSource.setPrefs(request)
-
-    if (outcome.ok) {
-      const prefs = loadPreferences({ magic }).preferences
-      statusLineConfig = prefs.statusLine
-      turnDuration = prefs.turnDuration ?? 'elapsed'
-      themePreset = prefs.theme?.preset ?? 'crisp-obsidian'
-      themeMode = prefs.theme?.mode ?? 'auto'
-      spinnerStyle = prefs.motion?.style ?? 'starburst'
-      experimentalVoice = prefs.experimental?.voice === true
-      inputMode = prefs.inputMode ?? 'queue'
-    }
-
-    const changed: string[] = []
-    if (request.statusLine !== undefined) changed.push('状态行')
-    if (request.theme !== undefined) changed.push('主题')
-    if (request.motionStyle !== undefined) changed.push('动效图标')
-    if (request.turnDuration !== undefined) changed.push('本轮耗时')
-    if (request.inputMode !== undefined) changed.push('输入方式')
-    if (request.voice !== undefined) changed.push('语音输入')
-
-    sink.emit(
-      deps.requireActiveStamper().stamp('prefs.state', {
-        ...(statusLineConfig === undefined ? {} : { statusLine: statusLineConfig }),
-        turnDuration,
-        themePreset,
-        themeMode,
-        spinnerStyle,
-        voice: experimentalVoice,
-        inputMode,
-        note: outcome.ok
-          ? `已更新：${changed.join(' · ')}`
-          : `${changed.join(' · ')}没改成——${outcome.reason}`,
-      }),
-    )
-  }
-
   const removeProviderCommand = async (provider: string): Promise<void> => {
     const outcome = await modelSource.remove(provider)
     if (!outcome.ok) {
@@ -434,19 +384,9 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     refreshModels,
     saveModelSettings,
     removeProviderCommand,
-    setPrefsCommand,
     listWeb,
     configureWebCommand,
     refreshSettings: async () => {
-      const current = loadPreferences({ magic }).preferences
-      statusLineConfig = current.statusLine
-      turnDuration = current.turnDuration ?? 'elapsed'
-      themePreset = current.theme?.preset ?? 'crisp-obsidian'
-      themeMode = current.theme?.mode ?? 'auto'
-      spinnerStyle = current.motion?.style ?? 'starburst'
-      experimentalVoice = current.experimental?.voice === true
-      inputMode = current.inputMode ?? 'queue'
-      modelSource.syncPreferences()
       await modelSource.sync()
     },
     contextWindowOf,

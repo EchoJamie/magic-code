@@ -1,5 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { SettingsAction, SettingsPreview, SettingsSnapshot } from '@magic/protocol'
@@ -81,6 +81,7 @@ function nativeSettings() {
     const metadata = join(temp, 'settings-data.json')
     if (!existsSync(binary)) {
       const files = COMPILE_INPUTS.map((name) => join(root, name))
+      const incoming = `${binary}.tmp-${process.pid}-${randomUUID()}`
       const build = Bun.spawn(
         [
           '/usr/bin/xcrun',
@@ -89,18 +90,21 @@ function nativeSettings() {
           ...files,
           join(root, 'apps/macos/MagicCodeTests/SettingsHarness.swift'),
           '-o',
-          `${binary}.incoming`,
+          incoming,
         ],
         {
           cwd: root,
-          env: { ...process.env, DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer' },
+          env: { ...process.env, DEVELOPER_DIR: process.env['DEVELOPER_DIR'] ?? '/Applications/Xcode.app/Contents/Developer' },
           stdout: 'pipe',
           stderr: 'pipe',
         },
       )
       const [code, error] = await Promise.all([build.exited, new Response(build.stderr).text()])
-      if (code !== 0) throw new Error(`原生设置测试编译失败：${error}`)
-      renameSync(`${binary}.incoming`, binary)
+      if (code !== 0) {
+        try { rmSync(incoming, { force: true }) } catch {}
+        throw new Error(`原生设置测试编译失败：${error}`)
+      }
+      renameSync(incoming, binary)
     }
     const data = Bun.spawn([process.execPath, 'scripts/macos/build-settings-data.ts', metadata], {
       cwd: root,

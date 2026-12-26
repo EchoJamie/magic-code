@@ -22,7 +22,6 @@ import {
   type SessionId,
   type StopPhase,
   type StopScope,
-  type UserPreferences,
   type WorkContextSnapshot,
   type WorkspaceCandidate,
 } from '@magic/protocol'
@@ -79,7 +78,6 @@ export type ManagerClient = {
   readonly mcp: readonly McpProbeRow[]
   readonly evidencePaths: readonly string[]
   readonly resume: ResumeResolution | undefined
-  readonly preferences: UserPreferences | undefined
   readonly workContext: WorkContextSnapshot | undefined
   readonly targetStatus: TargetStatusEvent | undefined
   onWorkContext(listener: (context: WorkContextSnapshot, meta?: { readonly switched?: boolean }) => void): () => void
@@ -393,7 +391,6 @@ export async function connectManager(socketPath: string, options: ConnectOptions
     mcp: welcome.mcp, unread: welcome.notices,
     evidencePaths,
     resume: welcome.resume,
-    preferences: welcome.preferences,
     get workContext() { return latestWorkContext },
     get targetStatus() { return latestTargetStatus },
     onWorkContext(listener) {

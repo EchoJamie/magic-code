@@ -57,6 +57,11 @@ export type TargetSyncControllerDeps = {
   readonly clearWorkPanelPositions: () => void
   readonly resetScheduleForTargetSwitch: () => void
   readonly refreshScheduleIfOpen: () => void
+  readonly refreshConfigIfOpen: () => void
+  readonly refreshConfigView?: (view: ShellView) => ShellView
+  readonly markConfigDisconnected?: () => void
+  readonly onConfigDisconnected?: () => void
+  readonly onConfigReconnected?: () => void
   readonly getModels: () => ReturnType<typeof createModelSettings>
   readonly getMemory: () => ReturnType<typeof createMemoryPicker>
 }
@@ -336,17 +341,25 @@ export function createTargetSyncController(deps: TargetSyncControllerDeps) {
         `远端节点 ${status.nodeName} 已恢复在线。`,
       )
     }
-    deps.commit(next)
-    // 先 commit 离线视图，再重绘 model-editor，避免被旧视图覆盖回「正在保存…」。
-    if (goingOffline) deps.getModels().onTargetOffline()
-    if (
+    const willReconnect =
       status.state === 'online' &&
       prevState !== 'online' &&
       prevState !== undefined &&
       deps.isConnected() &&
       ready &&
       deps.settingsOnly !== true
-    ) {
+    if (prevState !== status.state) {
+      if (goingOffline) deps.markConfigDisconnected?.()
+      if (deps.refreshConfigView !== undefined) next = deps.refreshConfigView(next)
+    }
+    deps.commit(next)
+    if (prevState !== status.state && deps.refreshConfigView === undefined) {
+      if (goingOffline && deps.onConfigDisconnected !== undefined) deps.onConfigDisconnected()
+      else if (!(willReconnect && deps.onConfigReconnected !== undefined)) deps.refreshConfigIfOpen()
+    }
+    // 先 commit 离线视图，再重绘 model-editor，避免被旧视图覆盖回「正在保存…」。
+    if (goingOffline) deps.getModels().onTargetOffline()
+    if (willReconnect) {
       const latest = deps.getView()
       deps.send({ type: 'session.list' })
       if (latest.sessionId !== null) deps.readHistory(latest.sessionId)
@@ -354,6 +367,7 @@ export function createTargetSyncController(deps: TargetSyncControllerDeps) {
       deps.send({ type: 'git.refresh' })
       deps.getMemory().reconnected()
       deps.refreshScheduleIfOpen()
+      deps.onConfigReconnected?.()
       for (const one of latest.compactions) {
         if (['pending', 'running', 'unknown'].includes(one.state.state)) {
           deps.send({ type: 'compact.query', session: one.session, requestId: one.state.requestId })

@@ -1,6 +1,5 @@
 import type { ClusterAction, ClusterNodeId, ClusterProjection, WorkOrigin, WorkspaceCandidate } from '../shared/cluster.ts'
 import type { ModelChoice } from '../shared/model.ts'
-import type { UserPreferences } from '../shared/config.ts'
 import type { Diagnostics, DiagnosticsChange } from '../shared/diagnostics.ts'
 import type { McpCatalogRow } from '../conversation/events.ts'
 import type { AgentModelConfig } from '../conversation/work-coordination.ts'
@@ -198,8 +197,6 @@ export type ManagerToClient =
       readonly notices: readonly RunNotice[]
       /** 当前窗口锁定目标的上下文快照（工作区、规则、模型摘要）。 */
       readonly workContext?: WorkContextSnapshot
-      /** 服务端偏好快照（在线启动时随 welcome 下发）。 */
-      readonly preferences?: UserPreferences
     }
   /** 当前工作事项的来源与内容；终端关联实际呈现后确认已读，不追加同义回执。 */
   | { readonly t: 'notice'; readonly notice: RunNotice }

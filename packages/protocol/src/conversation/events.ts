@@ -14,7 +14,6 @@ import type { MagicConfig } from '../shared/config.ts'
 
 import type { ModelChoice } from '../shared/model.ts'
 
-import type { StatusLineConfig } from '../shared/config.ts'
 import type { Content, Entry, PlanNote, SessionSummary, UsedSkill } from './entries.ts'
 import type { BlobRef, RecordId, SessionId, StepId, Timestamp, TurnId } from '../shared/ids.ts'
 // 模型面的两格——连线与缓存读数自 `model.ts`（两边都是 `import type`，编译期擦除）
@@ -176,8 +175,6 @@ export type EventKind =
   | 'image.exported'
   // 控制 · 外部工具——**外部服务器的一屏**：`mcp.list` / `mcp.reconnect` 的答复；**不落库**
   | 'mcp.catalog'
-  // 控制 · 界面偏好——**`prefs.set` 的回话**：那一趟写成了没有、写成了什么；**不落库**
-  | 'prefs.state'
   // 控制 · 网页服务——**`web.list` / `web.configure` 的答复**；**不落库**
   | 'web.state'
   // Git / Worktree——按需现读的分支上下文与工作树清单；**不落库**
@@ -1022,33 +1019,6 @@ export type EventDataOf = {
     /** 一句话说明——只在有事要说时给（重连的结果 / 认不出的服务器名）。 */
     readonly note?: string
   }
-  /**
-   * **界面偏好那两格**——`prefs.set` 的回话：**这一趟写成了什么**。
-   *
-   * 两条：
-   * - **报的是落定之后那一份**（不是用户递进来的那一份）：写不成时（配置文件被外面改过、
-   *   坏 JSON…）这一位仍是**盘上当下那份**，外壳据此把屏上那两格**摆回真的样子**
-   *   ——不是把用户刚才点的那个当成成了；
-   * - **`note` 是那一句话**（成了：改了哪几格；没成：为什么）。**没成也说清**，不静默吞掉。
-   */
-  'prefs.state': {
-    /** 状态行那一行怎么摆（`MagicConfig.statusLine`）——缺省＝还没配过（默认那条）。 */
-    readonly statusLine?: StatusLineConfig
-    /** 本轮耗时显示口径；缺省为完整经过时间。 */
-    readonly turnDuration?: import('../shared/config.ts').TurnDurationMode
-    /** 主题预设（`MagicConfig.theme.preset`）——缺省＝ Crisp Obsidian（2026-12-04）。 */
-    readonly themePreset?: import('../shared/config.ts').ThemePresetChoice
-    /** 明暗口径（`MagicConfig.theme.mode`）——缺省＝ auto（跟随终端检测）。 */
-    readonly themeMode?: import('../shared/config.ts').ThemeModeChoice
-    /** 动效图标风格（`MagicConfig.motion.style`）——缺省＝ starburst。 */
-    readonly spinnerStyle?: import('../shared/config.ts').SpinnerStyle
-    /** 实验性 · 语音输入（`MagicConfig.experimental.voice`）——缺省＝关。 */
-    readonly voice?: boolean
-    /** 输入提交的缺省方式（`MagicConfig.inputMode`）——缺省＝队列按序（一期）。 */
-    readonly inputMode?: import('../shared/config.ts').InputMode
-    /** 一句话说明——只在有事要说时给（没写成的缘由 / 写成了哪几格）。 */
-    readonly note?: string
-  }
   'web.state': {
     /** 当前网页服务连接（`web.provider`）；缺省＝未配置。 */
     readonly provider?: string
@@ -1190,12 +1160,7 @@ export const TRANSIENT_EVENT_KINDS: readonly EventKind[] = [
   // 它们的痕在配置文件里（少了一条 / 多了一条），重放要的是「发生过什么」，
   // 不是「某人看过一次管理页」。
   'provider.catalog',
-  // 界面偏好同列的理由：与 `provider.catalog` 同一条——它是**写盘的答复**
-  // （痕在配置文件里：`statusLine` / `motion` 那两格），落库＝把同一条读数存第二遍。
-  // 重放要的是「当时配成什么样」（读配置就有），不是「某人在哪一屏上点过一下」。
-  'prefs.state',
-  // 网页服务读数同列的理由：与 `prefs.state` 同一条——痕在配置文件里
-  // （`web.provider`），落库＝把同一份读数存第二遍。
+  // 网页服务读数：痕在配置文件（`web.provider`）里，落库＝把同一份读数存第二遍。
   'web.state',
   // Git / Worktree 状态同列的理由：它是磁盘与仓库状态的此刻快照（按需现读），
   // 不属对话过程事实，落库会在重放或恢复时与当下实际分支打架。

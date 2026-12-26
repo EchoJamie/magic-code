@@ -530,22 +530,22 @@ struct NativeWork: Codable, Equatable, Identifiable {
 struct ConfigurationAdoption: Codable, Equatable {
     let stamp: String?
     let error: String?
-    var preferencesStamp: String? = nil
     private enum Keys: String, CodingKey { case stamp, error, preferencesStamp }
-    init(stamp: String?, error: String? = nil, preferencesStamp: String? = nil) {
-        self.stamp = stamp; self.error = error; self.preferencesStamp = preferencesStamp
+    init(stamp: String?, error: String? = nil) {
+        self.stamp = stamp; self.error = error
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
-        stamp = try c.decodeIfPresent(String.self, forKey: .stamp)
+        guard !c.contains(.preferencesStamp) else {
+            throw WireError.invalid("ConfigurationAdoption 不再接受 preferencesStamp")
+        }
+        stamp = try c.decode(String?.self, forKey: .stamp)
         error = try c.decodeOptional(String.self, forKey: .error)
-        preferencesStamp = try c.decodeIfPresent(String.self, forKey: .preferencesStamp)
     }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Keys.self)
         try c.encode(stamp, forKey: .stamp)
         try c.encodeIfPresent(error, forKey: .error)
-        try c.encodeIfPresent(preferencesStamp, forKey: .preferencesStamp)
     }
 }
 struct ClusterListenConfig: Codable, Equatable {

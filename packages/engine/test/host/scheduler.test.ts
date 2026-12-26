@@ -202,7 +202,6 @@ function makeHarness(
     native: { changed: () => {}, close: () => {} },
     unsubscribeCluster: () => {},
     closeConfigWatch: async () => {},
-    closePreferencesWatch: async () => {},
     closeNetworkWatch: async () => {},
     settle: () => {},
     liveOf: (session: string) => [...executors].find(e => e.run.ended === undefined && e.run.session === session),

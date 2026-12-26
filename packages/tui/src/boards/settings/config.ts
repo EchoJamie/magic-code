@@ -1,4 +1,4 @@
-import type { EventDataOf, ModelCatalogRow, ModelRef, SpinnerStyle, StatusLineCell, StatusLineConfig } from '@magic/protocol'
+import type { EventDataOf, InputMode, ModelCatalogRow, ModelRef, SpinnerStyle, StatusLineCell, StatusLineConfig } from '@magic/protocol'
 import { THEME_PRESETS, type ThemeMode, type ThemePreset } from '../../theme/tokens.ts'
 import type { PickerRow } from '../../view.ts'
 import type { McpCatalog } from '../capabilities/mcp.ts'
@@ -28,7 +28,7 @@ type ConfigItem = {
 
   /** 选定之后进哪一项——落在 `PickerRow.value` 上（与 `modelActionRows` 同一姿势）。 */
   readonly key: 'model'
-  | 'mcp' | 'web' | 'paths' | 'statusLine' | 'motion' | 'turnDuration' | 'theme' | 'mode' | 'voice'
+  | 'mcp' | 'web' | 'paths' | 'statusLine' | 'motion' | 'turnDuration' | 'inputMode' | 'theme' | 'mode' | 'voice'
   readonly name: string
   /**
    * **归在哪一组**（`PickerRow.group`）——只有**实验性功能**这一组有值：那几项默认关、
@@ -37,6 +37,15 @@ type ConfigItem = {
   readonly group?: string
 }
 
+export const CONFIG_SPACE_TOGGLES: ReadonlySet<string> = new Set([
+  'motion',
+  'turnDuration',
+  'inputMode',
+  'voice',
+  'theme',
+  'mode',
+])
+
 const CONFIG_ITEMS: readonly ConfigItem[] = [
   { key: 'model', name: '模型与连接' },
   { key: 'mcp', name: '外部工具' },
@@ -44,6 +53,7 @@ const CONFIG_ITEMS: readonly ConfigItem[] = [
   { key: 'statusLine', name: '状态行' },
   { key: 'motion', name: '动效图标' },
   { key: 'turnDuration', name: '本轮耗时' },
+  { key: 'inputMode', name: '输入方式' },
   { key: 'paths', name: '数据目录与工作区根' },
   // 主题与明暗**拆成两行**（2026-12-04 裁：六档循环太反人类）——各三档，回车切
   { key: 'theme', name: '主题' },
@@ -157,6 +167,8 @@ const SPINNER_STYLE_LABELS: Readonly<Record<SpinnerStyle, string>> = {
   off: '无动效',
 }
 
+const ENGINE_CONFIG_KEYS: ReadonlySet<ConfigItem['key']> = new Set(['model', 'mcp', 'web'])
+
 export function configRows(input: {
   readonly paths: ConfigPaths
   readonly models: readonly ModelCatalogRow[]
@@ -168,8 +180,11 @@ export function configRows(input: {
   readonly themeMode?: ThemeMode
   readonly spinnerStyle: SpinnerStyle
   readonly turnDuration?: 'elapsed' | 'active'
+  readonly inputMode?: InputMode
   /** 实验性 · 语音输入开着没有（`view.voiceEnabled`）——缺省＝关。 */
   readonly voice?: boolean
+  /** 未连接会话或远端离线时的状态说明；传入后引擎项如实标示不可用状态，不误报「还没接入」或「Enter 进入」。 */
+  readonly engineUnavailable?: string | undefined
 
   /** 正在筛的词——空串＝全表。 */
   readonly filter: string
@@ -186,17 +201,37 @@ export function configRows(input: {
     // 实验性那一项：值 ＋ 边界（不写边界，用户会以为哪儿都能用）
     voice: input.voice ? '已开 · 仅 Ghostty' : '已关 · 仅 Ghostty',
     turnDuration: input.turnDuration === 'active' ? '扣除等待用户' : '完整经过时间',
+    inputMode: input.inputMode === 'insert' ? '插队（Alt+Enter 排队）' : '排队（Alt+Enter 插队）',
   }
+  const hasEngineReading: Partial<Record<ConfigItem['key'], boolean>> = {
+    model: input.models.length > 0 || input.current !== null,
+    mcp: input.mcp !== null,
+    web: input.web !== null,
+  }
+  const metaOf = (key: ConfigItem['key']): string => {
+    if (ENGINE_CONFIG_KEYS.has(key) && input.engineUnavailable !== undefined) {
+      const displayValue = hasEngineReading[key] ? values[key] : ''
+      return displayValue === '' ? input.engineUnavailable : `${displayValue} · ${input.engineUnavailable}`
+    }
+    const action = CONFIG_SPACE_TOGGLES.has(key) ? 'Enter 切换' : key === 'paths' ? 'Enter 查看路径' : 'Enter 进入'
+    return values[key] === '' ? action : `${values[key]} · ${action}`
+  }
+  const filterTextOf = (key: ConfigItem['key']): string =>
+    ENGINE_CONFIG_KEYS.has(key) && input.engineUnavailable !== undefined
+      ? `${hasEngineReading[key] ? values[key] : ''} ${input.engineUnavailable}`.trim()
+      : values[key]
   const needle = input.filter.trim().toLowerCase()
-  return CONFIG_ITEMS.filter((item) => hits(needle, item.name, values[item.key])).map((item) => ({
-    label: paddedLabel(item.name),
-    ...(item.group === undefined ? {} : { group: item.group }),
-    meta: `${values[item.key]} · ${(item.key === 'motion' || item.key === 'turnDuration' || item.key === 'voice' || item.key === 'theme' || item.key === 'mode') ? 'Enter 切换' : item.key === 'paths' ? 'Enter 查看路径' : 'Enter 进入'}`,
-    // 这一屏没有「当前那一条」这回事（四行都是入口，不是候选项）
-    current: false,
-    value: item.key,
-    oneLine: true,
-  }))
+  return CONFIG_ITEMS
+    .filter((item) => hits(needle, item.name, filterTextOf(item.key)))
+    .map((item) => ({
+      label: paddedLabel(item.name),
+      ...(item.group === undefined ? {} : { group: item.group }),
+      meta: metaOf(item.key),
+      // 这一屏没有「当前那一条」这回事（四行都是入口，不是候选项）
+      current: false,
+      value: item.key,
+      oneLine: true,
+    }))
 }
 
 /**

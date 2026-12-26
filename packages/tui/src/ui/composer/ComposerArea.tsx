@@ -74,7 +74,7 @@ export function ComposerArea({
           <Box flexDirection="column">
             {view.inputPurpose === 'next' ? (
               <Box paddingX={1}>
-                <Text color={theme.text.muted}>Queued for next turn  Alt+Enter switch</Text>
+                <Text color={theme.text.muted}>Queued for next turn</Text>
               </Box>
             ) : null}
             <TextEditor

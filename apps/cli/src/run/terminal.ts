@@ -1,6 +1,7 @@
 /**
  * 终端这一端——把到 Engine 管理者的连接接入 `@magic/tui`。
- * 首屏所需偏好、上下文窗长、模型选择、工作区根、规约/模型提示均由 Engine `welcome` 下发。
+ * 个人偏好由入口本机 `<magicBase>/preferences.json` 直接读写与热同步；
+ * 上下文窗长、模型选择、工作区根、规约/模型提示由 Engine `welcome` 下发。
  */
 
 import { join } from 'node:path'
@@ -21,6 +22,7 @@ import {
   type WorkContextSnapshot,
 } from '@magic/protocol'
 import {
+  createPreferencesStore,
   prepareClipboardImage,
   saveImageFile,
   startVoice,
@@ -30,6 +32,7 @@ import {
   type ClusterActionResult,
   type ClusterPort,
   type ManagerClient,
+  type PreferencesPort,
   type RunTuiOptions,
   type StartupNote,
   type SwitchTargetInput,
@@ -41,6 +44,7 @@ export type TerminalInputs = {
   readonly client: ManagerClient
   readonly reopen?: () => Promise<void>
   readonly preferences?: UserPreferences | undefined
+  readonly preferencesStore?: PreferencesPort | undefined
   readonly magic: MagicHome
   readonly session?: string | undefined
 }
@@ -132,9 +136,25 @@ function startupReceipts(inputs: TerminalInputs): readonly string[] {
 
 export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOptions> {
   const { client } = inputs
-  const prefs = inputs.preferences ?? client.preferences ?? {}
   const effectiveSession = effectiveResumeSession(client.resume, inputs.session)
-  const startupNotes = startupResumeNotes(client.resume)
+  const startupNotes: StartupNote[] = [...startupResumeNotes(client.resume)]
+  let prefs: UserPreferences
+  const preferencesStore: PreferencesPort | undefined =
+    inputs.preferencesStore ?? (inputs.preferences === undefined ? createPreferencesStore({ magicBase: inputs.magic.base }) : undefined)
+  if (inputs.preferences !== undefined) {
+    prefs = inputs.preferences
+  } else {
+    const loaded = preferencesStore!.read()
+    if (loaded.ok) {
+      prefs = loaded.preferences
+    } else {
+      prefs = {}
+      startupNotes.push({
+        tone: 'warn',
+        text: `偏好文件读取失败，已按默认偏好启动：${loaded.error}`,
+      })
+    }
+  }
   let suppressedResumeLine = client.resume === undefined ? undefined : resumeLineText(client.resume)
   const remoteOrigin = client.workContext?.origin.isRemote === true ? client.workContext.origin : undefined
   const workspaceRoots = client.workContext?.workspace
@@ -155,6 +175,7 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
     turnDuration: prefs.turnDuration ?? 'elapsed',
     inputMode: prefs.inputMode ?? 'queue',
     voiceEnabled: prefs.experimental?.voice === true,
+    ...(preferencesStore === undefined ? {} : { preferences: preferencesStore }),
     detached: (listener) => client.onDetached(listener),
     ...(inputs.reopen === undefined ? {} : { reopen: inputs.reopen }),
     contextWindow: client.workContext?.model?.contextWindow ?? null,
@@ -376,7 +397,6 @@ export function terminalConnection(
     get mcp() { return current.mcp },
     get unread() { return current.unread },
     get closed() { return current.closed },
-    get preferences() { return current.preferences },
     gen: () => current.gen(),
     runs: () => current.runs(),
     onRuns: feed((c, listener) => c.onRuns(listener)),

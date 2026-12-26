@@ -28,6 +28,7 @@ import {
   isHttpConfig,
   PREFERENCES_FILE_NAME,
   resolveMagicHome,
+  sanitizePreferences,
   type MagicHome,
   type McpServerConfig,
   type ModelChoice,
@@ -458,7 +459,7 @@ export async function runDoctorDiagnostic(
     const loadedPrefs = loadPreferences({ magic })
     prefsPath = loadedPrefs.path
     prefsExists = loadedPrefs.stamp !== null
-    prefsValues = loadedPrefs.preferences
+    prefsValues = sanitizePreferences(loadedPrefs.preferences)
   } catch (error) {
     prefsOk = false
     prefsError = error instanceof Error ? error.message : String(error)

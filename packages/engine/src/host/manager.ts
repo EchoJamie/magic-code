@@ -3,7 +3,6 @@ import {
   NATIVE_PROTOCOL,
   NETWORK_FILE_NAME,
   PENDING_INPUT_LIMIT,
-  PREFERENCES_FILE_NAME,
   SOFTWARE_FULL_VERSION,
   diagnosticsOf,
   type ClusterNodeId,
@@ -16,7 +15,7 @@ import {
   type StopPhase,
   type WorkOrigin,
 } from '@magic/protocol'
-import { configStamp, loadConfig, loadNetworkFile, loadPreferences, watchConfig, watchNetwork, watchPreferences } from '../state/index.ts'
+import { configStamp, loadConfig, loadNetworkFile, watchConfig, watchNetwork } from '../state/index.ts'
 import { query as observe } from '../state/observation.ts'
 import { createRecordsStore, prepareRecordsDir } from '../data/index.ts'
 import { FALLBACK_WORKSPACE_ISOLATION } from '../coding-defaults.ts'
@@ -111,7 +110,6 @@ type ManagerState = {
     pushTimer: ReturnType<typeof setTimeout> | undefined
     saveTimer: ReturnType<typeof setTimeout> | undefined
     closeConfigWatch: () => Promise<void>
-    closePreferencesWatch: () => Promise<void>
     closeNetworkWatch: () => Promise<void>
     reconcileTimer: ReturnType<typeof setInterval> | undefined
   }
@@ -140,7 +138,6 @@ type ManagerLateHooks = {
   currentRevision: ManagerContext['currentRevision']
   pushRuns: ManagerContext['pushRuns']
   saveRuns: ManagerContext['saveRuns']
-  publishPreferences: ManagerContext['publishPreferences']
   terminalClients: ManagerContext['terminalClients']
   localNativeWorks: ManagerContext['localNativeWorks']
   nativeWorks: ManagerContext['nativeWorks']
@@ -285,7 +282,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     currentRevision: () => 0,
     pushRuns: () => {},
     saveRuns: () => {},
-    publishPreferences: () => {},
     terminalClients: () => [],
     localNativeWorks: () => uninitialized('localNativeWorks'),
     nativeWorks: () => uninitialized('nativeWorks'),
@@ -485,13 +481,12 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       storeClosed: false,
       admissionClosed: false,
       shutdownInFlight: undefined,
-      configuration: { stamp: null, preferencesStamp: null },
+      configuration: { stamp: null },
       mcpCatalog: initialMcpCatalog,
       probed: initialProbed,
       pushTimer: undefined,
       saveTimer: undefined,
       closeConfigWatch: async () => {},
-      closePreferencesWatch: async () => {},
       closeNetworkWatch: async () => {},
       reconcileTimer: undefined,
     },
@@ -817,8 +812,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     set stopWorkForNative(value) { lateHooks.stopWorkForNative = value },
     get closeConfigWatch() { return state.flags.closeConfigWatch },
     set closeConfigWatch(value) { state.flags.closeConfigWatch = value },
-    get closePreferencesWatch() { return state.flags.closePreferencesWatch },
-    set closePreferencesWatch(value) { state.flags.closePreferencesWatch = value },
     cluster,
     router,
     remoteWorks,
@@ -860,8 +853,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     set pushRuns(value) { lateHooks.pushRuns = value },
     get saveRuns() { return lateHooks.saveRuns },
     set saveRuns(value) { lateHooks.saveRuns = value },
-    get publishPreferences() { return lateHooks.publishPreferences },
-    set publishPreferences(value) { lateHooks.publishPreferences = value },
     get terminalClients() { return lateHooks.terminalClients },
     set terminalClients(value) { lateHooks.terminalClients = value },
     get localNativeWorks() { return lateHooks.localNativeWorks },
@@ -1560,18 +1551,12 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     // stamp 变更调用 native.runtime.read 时直接读到同步完成后的最新 MCP 运行态。
     const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping && executor.run.ended === undefined)
     if (current.length === 0) {
-      ctx.configuration = {
-        stamp: loaded.stamp ?? null,
-        ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
-      }
+      ctx.configuration = { stamp: loaded.stamp ?? null }
       ctx.native.changed()
       return
     }
     if (ctx.configuration.error !== undefined) {
-      ctx.configuration = {
-        stamp: ctx.configuration.stamp,
-        ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
-      }
+      ctx.configuration = { stamp: ctx.configuration.stamp }
       ctx.native.changed()
     }
     const syncTasks: Promise<unknown>[] = []
@@ -1599,10 +1584,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     }
     void Promise.allSettled(syncTasks).then(() => {
       if (ctx.stopped || applySeq !== configApplySeq) return
-      ctx.configuration = {
-        stamp: loaded.stamp ?? null,
-        ...(ctx.configuration.preferencesStamp === undefined ? {} : { preferencesStamp: ctx.configuration.preferencesStamp }),
-      }
+      ctx.configuration = { stamp: loaded.stamp ?? null }
       ctx.native.changed()
     })
   }, error => {
@@ -1611,15 +1593,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     ctx.native.changed()
     diagnosticLog.write('error', 'configuration.apply.failed', identity)
     options.log?.(`配置采用失败：${String(error)}`)
-  })
-
-  ctx.closePreferencesWatch = watchPreferences(`${options.magic.base}/${PREFERENCES_FILE_NAME}`, () => loadPreferences({ magic: options.magic }), async loaded => {
-    ctx.publishPreferences()
-    ctx.configuration = { ...ctx.configuration, preferencesStamp: loaded.stamp ?? null }
-    ctx.native.changed()
-  }, error => {
-    diagnosticLog.write('error', 'preferences.apply.failed', identity)
-    options.log?.(`偏好配置采用失败：${String(error)}`)
   })
 
   ctx.manager = {

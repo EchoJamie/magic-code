@@ -173,6 +173,7 @@ describe('`/config` · 开屏', () => {
       '状态行', // 状态行可配项——排在末行那份账之前
       '动效图标', // 2026-12-04：「减少动效」换成功风格四档
       '本轮耗时',
+      '输入方式',
       '数据目录与工作区根',
       '主题', // 2026-12-04：「主题配色」拆成主题 ＋ 明暗两行（六档循环裁掉）
       '明暗',
@@ -273,8 +274,8 @@ describe('`/config` · 筛', () => {
     expect(hintOf(stage)).toBe(`筛选「外」——接着打收窄，退格删一个字\n${HINT_PICKER_CONFIG}`)
     stage.press(BACKSPACE)
 
-    // 九项常态设置 ＋ 实验性功能那一组下的「语音输入」
-    expect(labelsOf(stage)).toHaveLength(10)
+    // 十项常态设置 ＋ 实验性功能那一组下的「语音输入」
+    expect(labelsOf(stage)).toHaveLength(11)
     expect(hintOf(stage)).toBe(HINT_PICKER_CONFIG)
     expect(statusHintOf(stage)).toBe('') // 抽屉照旧开着
   })
@@ -302,8 +303,8 @@ describe('`/config` · 筛', () => {
 
     // 再开一次 ⇒ 全表（开一屏就是一屏新，筛词不跟着活下来）
     open(stage)
-    // 九项常态设置 ＋ 实验性功能那一组下的「语音输入」
-    expect(labelsOf(stage)).toHaveLength(10)
+    // 十项常态设置 ＋ 实验性功能那一组下的「语音输入」
+    expect(labelsOf(stage)).toHaveLength(11)
     expect(hintOf(stage)).toBe(HINT_PICKER_CONFIG)
   })
 })
@@ -355,7 +356,7 @@ describe('`/config` · 选中即进那一屏', () => {
   test('「数据目录与工作区根」⇒ 自己那一屏：一块输出，报的是**没缩过的全路径**', () => {
     const stage = live()
     open(stage)
-    for (let step = 0; step < 6; step += 1) stage.press(DOWN) // 末行（位于第 7 行）
+    for (let step = 0; step < 7; step += 1) stage.press(DOWN) // 末行（位于第 8 行）
     stage.press(ENTER)
 
     // 收屏（回输入行），记录区里留一块
@@ -373,7 +374,7 @@ describe('`/config` · 选中即进那一屏', () => {
     // 列表那一格报个数（一格里摆不下两条全路径），它自己那一屏逐条写全
     expect(valueOf(stage, '数据目录与工作区根')).toBe('~/.magic · 2 个根 · Enter 查看路径')
 
-    for (let step = 0; step < 6; step += 1) stage.press(DOWN) // 末行（位于第 7 行）
+    for (let step = 0; step < 7; step += 1) stage.press(DOWN) // 末行（位于第 8 行）
     stage.press(ENTER)
     expect(pickerOf(stage)?.detail).toEqual([
       `  数据目录  ${DATA_DIR}`,
@@ -391,8 +392,8 @@ describe('`/config` · 选中即进那一屏', () => {
 
     stage.press(LEFT)
     expect(pickerOf(stage)).toEqual(expect.objectContaining({ source: 'config' }))
-    // 九项常态设置 ＋ 实验性功能那一组下的「语音输入」
-    expect(labelsOf(stage)).toHaveLength(10)
+    // 十项常态设置 ＋ 实验性功能那一组下的「语音输入」
+    expect(labelsOf(stage)).toHaveLength(11)
   })
 })
 
@@ -453,8 +454,8 @@ describe('`/config` · 那一格写什么（纯函数）', () => {
       .toBe('还没配置 · Fetch 提炼 未配置 · Enter 进入')
   })
 
-  test('筛词空＝全表（十行）；筛不中＝空表（退到空就是全表）', () => {
-    expect(configRows(base)).toHaveLength(10)
+  test('筛词空＝全表（十一行）；筛不中＝空表（退到空就是全表）', () => {
+    expect(configRows(base)).toHaveLength(11)
     expect(configRows({ ...base, filter: '没有这一项' })).toEqual([])
   })
 
@@ -483,35 +484,82 @@ describe('`/config` · 键位提示', () => {
 })
 
 describe('`/config` · Space 快捷切换与 Theme 预设', () => {
-  test('过滤词为空时，Space 直接切换动效图标且不写入 filter；主题/明暗各行只发自己那一位', () => {
+  test('过滤词为空时，Space 直接切换动效图标、输入方式、主题与明暗且不发 prefs.set 命令', async () => {
     const stage = live()
     open(stage)
+    const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
     // 移动 4 次到达 index 4 (`motion`: 0 model, 1 mcp, 2 web, 3 statusLine, 4 motion)
     for (let i = 0; i < 4; i++) stage.press(DOWN)
     stage.press({ kind: 'char', char: ' ' })
+    await flush()
 
-    const prefsMsg = stage.commands().find((m) => m.type === 'prefs.set')
-    // 缺省星芒 → 下一档点阵；**落盘以回话为准**，本地不先改 view
-    expect(prefsMsg).toEqual({ type: 'prefs.set', motionStyle: 'dots' })
-    expect(stage.shell.getView().spinnerStyle).toBe('starburst')
+    expect(stage.commands().some((m) => (m as { type: string }).type === 'prefs.set')).toBe(false)
+    expect(stage.shell.getView().spinnerStyle).toBe('dots')
     expect(pickerOf(stage)?.filter).toBe('')
 
-    // 再移动 3 次到达 index 7 (`theme`: 5 turnDuration, 6 paths, 7 theme)
-    for (let i = 0; i < 3; i++) stage.press(DOWN)
-
+    // 再移动 2 次到达 index 6 (`inputMode`: 5 turnDuration, 6 inputMode)
+    stage.press(DOWN)
+    stage.press(DOWN)
     stage.press({ kind: 'char', char: ' ' })
-    // 主题行只发预设（crisp → warm），明暗是**另一行**——六档循环那套已裁
-    expect(stage.commands().at(-1)).toEqual({ type: 'prefs.set', theme: { preset: 'warm-carbon' } })
-    expect(stage.shell.getView().themePreset).toBe('crisp-obsidian')
-    stage.feed([event('prefs.state', { themePreset: 'warm-carbon' })])
+    await flush()
+    expect(stage.shell.getView().inputMode).toBe('insert')
+    expect(valueOf(stage, '输入方式')).toBe('插队（Alt+Enter 排队） · Enter 切换')
+
+    // 再移动 2 次到达 index 8 (`theme`: 7 paths, 8 theme)
+    stage.press(DOWN)
+    stage.press(DOWN)
+    stage.press({ kind: 'char', char: ' ' })
+    await flush()
     expect(stage.shell.getView().themePreset).toBe('warm-carbon')
 
-    // index 8（`mode`）：明暗行只发明暗位
+    // index 9（`mode`）：明暗行只发明暗位
     stage.press(DOWN)
     stage.press(ENTER)
-    expect(stage.commands().at(-1)).toEqual({ type: 'prefs.set', theme: { mode: 'light' } })
-    stage.feed([event('prefs.state', { themeMode: 'light' })])
+    await flush()
     expect(stage.shell.getView().themeMode).toBe('light')
+    expect(stage.commands().some((m) => (m as { type: string }).type === 'prefs.set')).toBe(false)
+  })
+
+  test('mcp/web 为空时不出现前导分隔符；engineUnavailable 时隐藏「还没接入」与「Enter 进入」', () => {
+    const nullRows = configRows({
+      paths: { dataDir: DATA_DIR, home: HOME, workspaceRoots: [ROOT] },
+      models: [],
+      current: null,
+      mcp: null,
+      web: null,
+      statusLine: undefined,
+      spinnerStyle: 'starburst',
+      filter: '',
+    })
+    expect(nullRows.find((r) => r.value === 'mcp')?.meta).toBe('Enter 进入')
+    expect(nullRows.find((r) => r.value === 'web')?.meta).toBe('Enter 进入')
+
+    const offlineRows = configRows({
+      paths: { dataDir: DATA_DIR, home: HOME, workspaceRoots: [ROOT] },
+      models: [],
+      current: null,
+      mcp: null,
+      web: null,
+      statusLine: undefined,
+      spinnerStyle: 'starburst',
+      engineUnavailable: '未连接会话',
+      filter: '',
+    })
+    for (const key of ['model', 'mcp', 'web']) {
+      expect(offlineRows.find((r) => r.value === key)?.meta).toBe('未连接会话')
+    }
+    const filteredOffline = configRows({
+      paths: { dataDir: DATA_DIR, home: HOME, workspaceRoots: [ROOT] },
+      models: [],
+      current: null,
+      mcp: null,
+      web: null,
+      statusLine: undefined,
+      spinnerStyle: 'starburst',
+      engineUnavailable: '未连接会话',
+      filter: '还没接入',
+    })
+    expect(filteredOffline).toEqual([])
   })
 })

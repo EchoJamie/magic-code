@@ -1,10 +1,11 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs'
-import { basename, dirname } from 'node:path'
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute } from 'node:path'
 import type {
   MagicHome,
-  PrefsSetRequest,
+  PreferencesPatch,
 } from '@magic/protocol'
 import {
+  applyPreferencesPatch,
   ConfigError,
   expandHome,
   parsePreferences,
@@ -37,6 +38,100 @@ export type EditPreferencesInput = {
   readonly update: (raw: Record<string, unknown>) => Edit
 }
 
+const MAX_SYMLINK_HOPS = 40
+
+/** 逐段 POSIX 符号链接展开（零 `mkdirSync` 副作用，不提前折叠 `..`），并归一化已存在前缀的大小写与 firmlink。 */
+function resolveWriteTarget(inputPath: string): string {
+  const abs = isAbsolute(inputPath) ? inputPath : `${process.cwd()}/${inputPath}`
+  let requireDir = inputPath.endsWith('/') && abs !== '/'
+  try {
+    const real = realpathSync(inputPath)
+    if (requireDir && !statSync(real).isDirectory()) {
+      throw Object.assign(new Error(`路径节点不是目录：${real}`), { code: 'ENOTDIR' })
+    }
+    return real
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') throw error
+    // 仅对缺失路径与悬空符号链接进入逐段展开
+  }
+  let queue = abs.split('/').filter(Boolean)
+  let built = '/'
+  let hops = 0
+  let unresolved = false
+  while (queue.length > 0) {
+    const part = queue.shift()!
+    if (part === '.') continue
+    if (part === '..') {
+      if (unresolved) {
+        throw Object.assign(new Error(`路径父目录不存在或不可遍历：${inputPath}`), { code: 'ENOENT' })
+      }
+      if (built !== '/') {
+        const idx = built.lastIndexOf('/')
+        built = idx <= 0 ? '/' : built.slice(0, idx)
+      }
+      continue
+    }
+    const next = built === '/' ? `/${part}` : `${built}/${part}`
+    if (unresolved) {
+      built = next
+      continue
+    }
+    let isLink = false
+    let isDir = false
+    let exists = false
+    try {
+      const stat = lstatSync(next)
+      isLink = stat.isSymbolicLink()
+      isDir = stat.isDirectory()
+      exists = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') throw error
+      isLink = false
+    }
+    if (isLink) {
+      if (hops >= MAX_SYMLINK_HOPS) {
+        throw Object.assign(new Error(`符号链接层数过多（可能存在循环引用）：${inputPath}`), { code: 'ELOOP' })
+      }
+      let linkTarget: string
+      try {
+        linkTarget = readlinkSync(next)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') throw error
+        unresolved = true
+        built = next
+        continue
+      }
+      hops += 1
+      const targetParts = linkTarget.split('/').filter(Boolean)
+      if (linkTarget.startsWith('/')) built = '/'
+      if (queue.length === 0 && linkTarget.endsWith('/') && linkTarget !== '/') requireDir = true
+      queue = [...targetParts, ...queue]
+      continue
+    }
+    if (exists) {
+      if ((queue.length > 0 || requireDir) && !isDir) {
+        throw Object.assign(new Error(`路径节点不是目录：${next}`), { code: 'ENOTDIR' })
+      }
+      try {
+        built = realpathSync(next)
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'ENOENT') {
+          unresolved = true
+          built = next
+          continue
+        }
+        if (code !== 'EACCES') throw error
+        built = next
+      }
+    } else {
+      unresolved = true
+      built = next
+    }
+  }
+  return built
+}
+
 /** 读取并校验个人偏好；文件缺失按空默认 `{}` 处理，坏 JSON 或坏字段类型显式报错。 */
 export function loadPreferences(options: LoadPreferencesOptions): LoadedPreferences {
   const magic = options.magic
@@ -48,11 +143,29 @@ export function loadPreferences(options: LoadPreferencesOptions): LoadedPreferen
     text = readFileSync(path, 'utf8')
   } catch (error) {
     if ((error as { code?: string }).code === 'ENOENT') {
+      if (stamp !== null) {
+        let currentMissing = false
+        try {
+          statSync(path)
+        } catch (statError) {
+          if ((statError as { code?: string }).code === 'ENOENT') {
+            currentMissing = true
+          } else {
+            const reason = statError instanceof Error ? statError.message : String(statError)
+            throw new ConfigError(path, `读不到偏好文件（${reason}）`)
+          }
+        }
+        if (!currentMissing) {
+          throw new ConfigError(path, '偏好文件在读取期间已改变，请重新读取')
+        }
+      }
       return { path, preferences: {}, stamp: null }
     }
     const reason = error instanceof Error ? error.message : String(error)
     throw new ConfigError(path, `读不到偏好文件（${reason}）`)
   }
+
+  if (stamp === null || configStamp(path) !== stamp) throw new ConfigError(path, '偏好文件在读取期间已改变，请重新读取')
 
   let parsed: unknown
   try {
@@ -61,31 +174,34 @@ export function loadPreferences(options: LoadPreferencesOptions): LoadedPreferen
     throw new ConfigError(path, '偏好文件不是合法 JSON，请修复文件后重新读取')
   }
 
-  if (configStamp(path) !== stamp) throw new ConfigError(path, '偏好文件在读取期间已改变，请重新读取')
   return { ...parsePreferences(parsed, path), stamp }
 }
 
-function readRaw(path: string): Edit {
+type RawRead =
+  | { readonly ok: true; readonly raw: Record<string, unknown>; readonly existed: boolean }
+  | { readonly ok: false; readonly reason: string; readonly existed: boolean }
+
+function readRaw(path: string): RawRead {
   let text: string
   try {
     text = readFileSync(path, 'utf8')
   } catch (error) {
-    if ((error as { code?: string }).code === 'ENOENT') return { ok: true, raw: {} }
+    if ((error as { code?: string }).code === 'ENOENT') return { ok: true, raw: {}, existed: false }
     const reason = error instanceof Error ? error.message : String(error)
-    return { ok: false, reason: `读不到偏好文件（${reason}）` }
+    return { ok: false, reason: `读不到偏好文件（${reason}）`, existed: false }
   }
 
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
-    return { ok: false, reason: '偏好文件不是合法 JSON——请先修好它再改' }
+    return { ok: false, reason: '偏好文件不是合法 JSON——请先修好它再改', existed: true }
   }
 
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { ok: false, reason: '偏好配置根须是对象' }
+    return { ok: false, reason: '偏好配置根须是对象', existed: true }
   }
-  return { ok: true, raw: parsed as Record<string, unknown> }
+  return { ok: true, raw: parsed as Record<string, unknown>, existed: true }
 }
 
 /**
@@ -94,17 +210,37 @@ function readRaw(path: string): Edit {
  * **不触碰 `state-revision.json`**（该修订文件仅追踪 `config.json` 的 `lastKnownGood`）。
  */
 export async function editPreferencesFile(input: EditPreferencesInput): Promise<SaveOutcome> {
+  let lockedTarget: string
+  try {
+    lockedTarget = resolveWriteTarget(input.path)
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    return { ok: false, reason: `偏好文件无法读取或写入（${reason}）` }
+  }
   let lock: Awaited<ReturnType<typeof acquireFileLock>>
-  try { lock = await acquireFileLock(input.path) } catch { return { ok: false, reason: '偏好文件正在写入或不可写，请稍后重试' } }
-  try { return editLocked(input) } catch { return { ok: false, reason: '偏好文件无法读取或写入，请检查路径与权限后重试' } } finally { lock.release() }
+  try { lock = await acquireFileLock(lockedTarget, { canonical: false }) } catch { return { ok: false, reason: '偏好文件正在写入或不可写，请稍后重试' } }
+  try { return editLocked(input, lockedTarget) } catch { return { ok: false, reason: '偏好文件无法读取或写入，请检查路径与权限后重试' } } finally { lock.release() }
 }
 
-function editLocked(input: EditPreferencesInput): SaveOutcome {
-  const before = configStamp(input.path)
+function editLocked(input: EditPreferencesInput, lockedTarget: string): SaveOutcome {
+  const sameTarget = (): boolean => {
+    try {
+      return resolveWriteTarget(input.path) === lockedTarget
+    } catch {
+      return false
+    }
+  }
+  if (!sameTarget()) {
+    return { ok: false, reason: '偏好文件路径指向已改变，请重新读取后再保存；未提交输入已保留' }
+  }
+  const before = configStamp(lockedTarget)
   if (input.expectedStamp !== undefined && input.expectedStamp !== before) {
     return { ok: false, reason: '配置已被修改，请重新读取后再保存；未提交输入已保留' }
   }
-  const read = readRaw(input.path)
+  const read = readRaw(lockedTarget)
+  if (!sameTarget() || configStamp(lockedTarget) !== before || (read.existed && before === null)) {
+    return { ok: false, reason: '配置已被外部修改，请重新读取后再保存' }
+  }
   if (!read.ok) return { ok: false, reason: read.reason }
 
   const edited = input.update(read.raw)
@@ -112,14 +248,17 @@ function editLocked(input: EditPreferencesInput): SaveOutcome {
   try { input.validate?.(edited.raw) } catch (error) { return { ok: false, reason: error instanceof Error ? error.message : '偏好字段无效' } }
 
   try {
-    mkdirSync(dirname(input.path), { recursive: true, mode: 0o700 })
-    const temp = `${input.path}.tmp-${process.pid}-${crypto.randomUUID()}`
+    mkdirSync(dirname(lockedTarget), { recursive: true, mode: 0o700 })
+    const temp = `${lockedTarget}.tmp-${process.pid}-${crypto.randomUUID()}`
     try {
       writeFileSync(temp, `${JSON.stringify(edited.raw, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-      if (configStamp(input.path) !== before) { rmSync(temp, { force: true }); return { ok: false, reason: '配置已被外部修改，请重新读取后再保存' } }
-      renameSync(temp, input.path)
+      if (!sameTarget() || configStamp(lockedTarget) !== before) {
+        try { rmSync(temp, { force: true }) } catch {}
+        return { ok: false, reason: '配置已被外部修改，请重新读取后再保存' }
+      }
+      renameSync(temp, lockedTarget)
     } catch (error) {
-      rmSync(temp, { force: true })
+      try { rmSync(temp, { force: true }) } catch {}
       throw error
     }
   } catch (error) {
@@ -134,9 +273,28 @@ export async function setPreferences(input: {
   readonly path: string
   readonly expectedStamp?: string | null
   readonly validate?: (raw: Record<string, unknown>) => void
-  readonly request: PrefsSetRequest
+  readonly request: PreferencesPatch
 }): Promise<SaveOutcome> {
-  const { statusLine, theme, motionStyle, turnDuration, voice, inputMode } = input.request
+  // 加锁前先做只读预检，避免无效补丁、过期指纹或损坏文件替悬空符号链接创建目标父目录。
+  const patchCheck = applyPreferencesPatch({}, input.request, input.path)
+  if (!patchCheck.ok) return { ok: false, reason: patchCheck.reason }
+  if (input.expectedStamp !== undefined && configStamp(input.path) !== input.expectedStamp) {
+    return { ok: false, reason: '配置已被修改，请重新读取后再保存；未提交输入已保留' }
+  }
+  const preRead = readRaw(input.path)
+  if (!preRead.ok) return { ok: false, reason: preRead.reason }
+  try {
+    parsePreferences(preRead.raw, input.path)
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : '偏好文件损坏，请先修复后再修改' }
+  }
+  const prePatched = applyPreferencesPatch(preRead.raw, input.request, input.path)
+  if (!prePatched.ok) return { ok: false, reason: prePatched.reason }
+  try {
+    input.validate?.(prePatched.raw)
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : '偏好字段无效' }
+  }
 
   return editPreferencesFile({
     path: input.path,
@@ -146,100 +304,14 @@ export async function setPreferences(input: {
       input.validate?.(raw)
     },
     update(raw) {
-      const next: Record<string, unknown> = { ...raw }
-
-      if (statusLine !== undefined) {
-        next['statusLine'] = {
-          cells: [...statusLine.cells],
-          ...(statusLine.color === undefined ? {} : { color: statusLine.color }),
-        }
+      try {
+        parsePreferences(raw, input.path)
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : '偏好文件损坏，请先修复后再修改' }
       }
-
-      if (theme !== undefined) {
-        const section: Record<string, unknown> = {
-          ...(typeof next['theme'] === 'object' && next['theme'] !== null && !Array.isArray(next['theme'])
-            ? next['theme'] as Record<string, unknown>
-            : {}),
-        }
-        if (theme.preset !== undefined) {
-          if (theme.preset === 'crisp-obsidian') delete section['preset']
-          else section['preset'] = theme.preset
-        }
-        if (theme.mode !== undefined) {
-          if (theme.mode === 'auto') delete section['mode']
-          else section['mode'] = theme.mode
-        }
-        if (Object.keys(section).length === 0) delete next['theme']
-        else next['theme'] = section
-      }
-
-      if (turnDuration === 'active') next['turnDuration'] = turnDuration
-      else if (turnDuration === 'elapsed') delete next['turnDuration']
-
-      if (inputMode === 'insert') next['inputMode'] = inputMode
-      else if (inputMode === 'queue') delete next['inputMode']
-
-      if (motionStyle !== undefined) {
-        const motion: Record<string, unknown> = {
-          ...(typeof next['motion'] === 'object' && next['motion'] !== null && !Array.isArray(next['motion'])
-            ? next['motion'] as Record<string, unknown>
-            : {}),
-        }
-        if (motionStyle === 'starburst') delete motion['style']
-        else motion['style'] = motionStyle
-        if (Object.keys(motion).length === 0) delete next['motion']
-        else next['motion'] = motion
-      }
-
-      if (voice !== undefined) {
-        const experimental: Record<string, unknown> = {
-          ...(typeof next['experimental'] === 'object' && next['experimental'] !== null && !Array.isArray(next['experimental'])
-            ? next['experimental'] as Record<string, unknown>
-            : {}),
-        }
-        if (voice) experimental['voice'] = true
-        else delete experimental['voice']
-        if (Object.keys(experimental).length === 0) delete next['experimental']
-        else next['experimental'] = experimental
-      }
-
-      return { ok: true, raw: next }
+      const patched = applyPreferencesPatch(raw, input.request, input.path)
+      if (!patched.ok) return { ok: false, reason: patched.reason }
+      return { ok: true, raw: patched.raw }
     },
   })
-}
-
-/** 监听偏好文件父目录以覆盖原子替换。 */
-export function watchPreferences(
-  path: string,
-  load: () => LoadedPreferences,
-  apply: (preferences: LoadedPreferences) => Promise<void>,
-  failed: (error: unknown) => void,
-): () => Promise<void> {
-  let closed = false, dirty = false, previous: string | null | undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let flight: Promise<void> | undefined
-  const changed = () => {
-    dirty = true
-    if (closed || flight) return
-    flight = (async () => {
-      while (dirty && !closed) {
-        dirty = false
-        const stamp = configStamp(path)
-        if (stamp === previous) continue
-        try {
-          const loaded = load()
-          await apply(loaded)
-          previous = loaded.stamp ?? null
-        } catch (error) { failed(error) }
-      }
-    })().finally(() => { flight = undefined })
-  }
-  const watcher = watch(dirname(path), (_event, file) => {
-    if (file !== null && file.toString() !== basename(path)) return
-    if (timer) clearTimeout(timer)
-    timer = setTimeout(changed, 30)
-  })
-  watcher.on('error', failed)
-  changed()
-  return async () => { closed = true; watcher.close(); if (timer) clearTimeout(timer); await flight }
 }

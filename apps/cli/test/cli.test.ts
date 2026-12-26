@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   NATIVE_PROTOCOL,
+  PREFERENCES_FILE_NAME,
   SOFTWARE_VERSION,
   resolveMagicHome,
   type ClusterProjection,
@@ -42,7 +43,6 @@ function stubClient(overrides: Partial<ManagerClient> = {}): ManagerClient {
     },
     mcp: [],
     evidencePaths: [],
-    preferences: undefined,
     resume: undefined,
     workContext: ctx,
     targetStatus: undefined,
@@ -290,20 +290,24 @@ describe('CLI 层 1：resolveCliNodeTarget 与接续摘要', () => {
 })
 
 describe('CLI 层 1：terminalOptions 与 terminalConnection 消费契约', () => {
-  test('terminalOptions 消费 welcome.preferences 与 workContext.{model.contextWindow, brokenProjectRules}', async () => {
+  test('terminalOptions 直接读取本机 preferences.json 并在损坏时降级且给出显性警告', async () => {
     const root = mkdtempSync(join(tmpdir(), 'magic-cli-unit-'))
     const magic = resolveMagicHome({ MAGIC_HOME: root }, root)
     try {
-      const client = stubClient({
-        evidencePaths: [join(magic.base, 'logs', 'manager.log')],
-        preferences: {
+      mkdirSync(magic.base, { recursive: true })
+      writeFileSync(
+        join(magic.base, PREFERENCES_FILE_NAME),
+        JSON.stringify({
           inputMode: 'insert',
           motion: { style: 'off' },
           statusLine: { cells: [], color: false },
           theme: { preset: 'deep-ink', mode: 'dark' },
           turnDuration: 'active',
           experimental: { voice: true },
-        },
+        }),
+      )
+      const client = stubClient({
+        evidencePaths: [join(magic.base, 'logs', 'manager.log')],
         workContext: {
           origin: { nodeId: NODE_A, nodeName: 'local-mbp', dataLocation: magic.base, serviceInstance: 'inst-a', isRemote: false },
           workspace: [root],
@@ -314,6 +318,7 @@ describe('CLI 层 1：terminalOptions 与 terminalConnection 消费契约', () =
       })
 
       const opts = await terminalOptions({ client, magic })
+      expect(opts.preferences?.path).toBe(join(magic.base, PREFERENCES_FILE_NAME))
       expect(opts.inputMode).toBe('insert')
       expect(opts.spinnerStyle).toBe('off')
       expect(opts.statusLine).toEqual({ cells: [], color: false })
@@ -333,6 +338,28 @@ describe('CLI 层 1：terminalOptions 与 terminalConnection 消费契约', () =
       expect(overridden.inputMode).toBe('queue')
       expect(overridden.spinnerStyle).toBe('dots')
       expect(overridden.voiceEnabled).toBe(false)
+
+      const customStore = {
+        path: join(magic.base, 'custom-prefs.json'),
+        read: () => ({ ok: true as const, path: join(magic.base, 'custom-prefs.json'), preferences: { inputMode: 'insert' as const }, stamp: 'custom' }),
+        update: async () => ({ ok: true as const, preferences: {}, stamp: 'custom', note: 'ok' }),
+      }
+      const bothPassed = await terminalOptions({
+        client,
+        magic,
+        preferences: { inputMode: 'queue', motion: { style: 'breathe' } },
+        preferencesStore: customStore,
+      })
+      expect(bothPassed.inputMode).toBe('queue')
+      expect(bothPassed.spinnerStyle).toBe('breathe')
+      expect(bothPassed.preferences).toBe(customStore)
+
+      writeFileSync(join(magic.base, PREFERENCES_FILE_NAME), '{bad json')
+      const degraded = await terminalOptions({ client, magic })
+      expect(degraded.inputMode).toBe('queue')
+      expect(degraded.spinnerStyle).toBe('starburst')
+      expect(degraded.voiceEnabled).toBe(false)
+      expect(degraded.startupNotes?.some((n) => n.tone === 'warn' && n.text.includes('偏好文件读取失败'))).toBe(true)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

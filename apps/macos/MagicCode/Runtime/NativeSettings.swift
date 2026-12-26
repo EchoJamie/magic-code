@@ -8,8 +8,8 @@ final class NativeSettings {
     let models: SettingsModels
     init(request: SettingsValue, metadata: SettingsValue, environment: [String: String]) throws {
         home = request["home"].text; base = request["base"].text; path = request["configPath"].text
-        guard request.validSettingsRequest, [home, base, path].allSatisfy({ $0.hasPrefix("/") }),
-              SettingsFile.canonical(path) == SettingsFile.canonical(base + "/config.json") else {
+        guard request.validSettingsEnvelope, [home, base, path].allSatisfy({ $0.hasPrefix("/") }),
+              try SettingsFile.canonicalStrict(path) == SettingsFile.canonicalStrict(base + "/config.json") else {
             throw WireError.invalid("配置路径与读取时的数据实例不一致，未保存")
         }
         preferencesPath = base + "/preferences.json"
@@ -17,8 +17,10 @@ final class NativeSettings {
     }
     func expand(_ path: String) -> String { path == "~" ? home : path.hasPrefix("~/") ? home + String(path.dropFirst()) : path }
     func read(preview: SettingsValue? = nil) throws -> SettingsSnapshot {
-        let stamp = SettingsFile.stamp(path), raw = try SettingsFile.read(path)
-        let preferencesStamp = SettingsFile.stamp(preferencesPath), prefs = try SettingsFile.read(preferencesPath)
+        let stamp = SettingsFile.stamp(path)
+        let (raw, rawExisted) = try SettingsFile.readChecked(path)
+        let preferencesStamp = SettingsFile.stamp(preferencesPath)
+        let (prefs, prefsExisted) = try SettingsFile.readChecked(preferencesPath)
         try SettingsValidation.config(raw)
         try SettingsValidation.preferences(prefs)
         for config in raw["providers"].object.values { _ = try models.endpoint(config) }
@@ -33,14 +35,31 @@ final class NativeSettings {
             if server.object["url"] != nil { return .object(["url": server["url"], "secretNames": .strings(Array(server["headers"].object.keys).sorted())]) }
             return .object(["command": server["command"], "args": server.object["args"] ?? .array([]), "secretNames": .strings(Array(server["env"].object.keys).sorted())])
         }
+        let projectedStatusLine: SettingsValue
+        if let sl = prefs.object["statusLine"] {
+            var fields: [String: SettingsValue] = ["cells": sl["cells"]]
+            if let color = sl.object["color"] { fields["color"] = color }
+            projectedStatusLine = .object(fields)
+        } else {
+            projectedStatusLine = .object(["cells": .strings(["session", "branch", "model", "context"]), "color": .bool(true)])
+        }
+        var projectedMotion: [String: SettingsValue] = [:]
+        if let style = prefs["motion"].object["style"] { projectedMotion["style"] = style }
+        var projectedTheme: [String: SettingsValue] = [:]
+        if let preset = prefs["theme"].object["preset"] { projectedTheme["preset"] = preset }
+        if let mode = prefs["theme"].object["mode"] { projectedTheme["mode"] = mode }
+        var projectedExperimental: [String: SettingsValue] = [:]
+        if let voice = prefs["experimental"].object["voice"] { projectedExperimental["voice"] = voice }
         var configuration: [String: SettingsValue] = ["providers": .object(providers), "mcp": .object(["servers": .object(servers)]),
             "debugMode": raw.object["debugMode"] ?? .bool(false), "logLevel": raw.object["logLevel"] ?? .string("info"),
             "defaultTier": raw.object["defaultTier"] ?? .string("cantrip"),
             "inputMode": prefs.object["inputMode"] ?? .string("queue"),
             "turnDuration": prefs.object["turnDuration"] ?? .string("elapsed"),
-            "statusLine": prefs.object["statusLine"] ?? .object(["cells": .strings(["session", "branch", "model", "context"]), "color": .bool(true)])]
+            "statusLine": projectedStatusLine]
         for key in ["agentRoles", "rules", "skills"] { configuration[key] = raw.object[key] ?? .object([:]) }
-        for key in ["motion", "theme", "experimental"] { configuration[key] = prefs.object[key] ?? .object([:]) }
+        configuration["motion"] = .object(projectedMotion)
+        configuration["theme"] = .object(projectedTheme)
+        configuration["experimental"] = .object(projectedExperimental)
         configuration["models"] = migratedModels(raw.object["models"])
         configuration["web"] = raw.object["web"] ?? .object([:])
         configuration["workspaceRoots"] = raw.object["workspaceRoots"]
@@ -55,7 +74,10 @@ final class NativeSettings {
                 return .object(row)
             }
         }
-        guard SettingsFile.stamp(path) == stamp, SettingsFile.stamp(preferencesPath) == preferencesStamp else { throw WireError.invalid("配置在读取期间已改变，请重新读取") }
+        guard SettingsFile.stamp(path) == stamp, !(rawExisted && stamp == nil),
+              SettingsFile.stamp(preferencesPath) == preferencesStamp, !(prefsExisted && preferencesStamp == nil) else {
+            throw WireError.invalid("配置在读取期间已改变，请重新读取")
+        }
         let status = preview?["statusLine"] ?? configuration["statusLine"]!
         return SettingsSnapshot(preview: settingsPreview(status, columns: Int(preview?["columns"].number ?? 90), reduced: preview?["reducedMotion"].flag ?? (prefs["motion"]["style"].text == "off")),
             configPath: path, preferencesPath: preferencesPath, base: base, stamp: stamp, preferencesStamp: preferencesStamp, configuration: .object(configuration), catalog: models.rows(raw),
@@ -72,10 +94,14 @@ final class NativeSettings {
     }
     func apply(_ action: SettingsValue, stamp: String?) async throws -> String {
         let type = action["type"].text
+        guard action.validSettingsAction else {
+            throw WireError.invalid(type == "prefs.set" ? "偏好设置参数无效" : "配置参数无效，未保存")
+        }
         if type == "prefs.set" {
             guard SettingsFile.stamp(preferencesPath) == stamp else { throw WireError.invalid("配置已被修改，请重新读取后再保存；输入已保留") }
             let prefs = try SettingsFile.read(preferencesPath); try SettingsValidation.preferences(prefs)
             try SettingsFile.edit(preferencesPath, expected: stamp) { current in
+                try SettingsValidation.preferences(current)
                 let next = try self.editedPreferences(current, action: action)
                 try SettingsValidation.preferences(next)
                 return next
@@ -137,7 +163,12 @@ final class NativeSettings {
     }
     private func editedPreferences(_ raw: SettingsValue, action: SettingsValue) throws -> SettingsValue {
         var next = raw
-        if let status = action.object["statusLine"] { next.put("statusLine", status) }
+        if let status = action.object["statusLine"] {
+            try SettingsValidation.object(status, "statusLine")
+            var projected: [String: SettingsValue] = ["cells": status["cells"]]
+            if let color = status.object["color"] { projected["color"] = color }
+            next.put("statusLine", .object(projected))
+        }
         if let theme = action.object["theme"] {
             var section = raw["theme"].object
             if let preset = theme.object["preset"] {
@@ -151,16 +182,28 @@ final class NativeSettings {
             next.put("theme", section.isEmpty ? nil : .object(section))
         }
         if let style = action.object["motionStyle"] {
-            // `starburst` 是缺省——整段摘掉（与 TS 写侧同口径：配置里不留从来不生效的话）
-            next.put("motion", style.text == "starburst" ? nil : .object(["style": style]))
+            // `starburst` 是缺省——仅摘掉 style 键，保留 motion 下未知同级字段（全部为空时摘掉整段）
+            var motion = raw["motion"].object
+            if style.text == "starburst" { motion.removeValue(forKey: "style") }
+            else { motion["style"] = style }
+            next.put("motion", motion.isEmpty ? nil : .object(motion))
         }
         if let duration = action.object["turnDuration"] {
-            next.put("turnDuration", duration.text == "active" ? .string("active") : nil)
+            switch duration.text {
+            case "active": next.put("turnDuration", .string("active"))
+            case "elapsed": next.put("turnDuration", nil)
+            default: throw WireError.invalid("turnDuration 内容无效，请检查该字段")
+            }
         }
         if let inputMode = action.object["inputMode"] {
-            next.put("inputMode", inputMode.text == "insert" ? .string("insert") : nil)
+            switch inputMode.text {
+            case "insert": next.put("inputMode", .string("insert"))
+            case "queue": next.put("inputMode", nil)
+            default: throw WireError.invalid("inputMode 内容无效，请检查该字段")
+            }
         }
         if let voice = action.object["voice"] {
+            guard voice.isBool else { throw WireError.invalid("experimental.voice 内容无效，请检查该字段") }
             var experimental = raw["experimental"].object
             if voice.flag { experimental["voice"] = .bool(true) }
             else { experimental.removeValue(forKey: "voice") }
@@ -256,7 +299,7 @@ final class NativeSettings {
         }
         return next
     }
-    /// 角色保存只判结构与明显冲突（D65）：档位是否配置、地址／协议能否解析、
+    /// 角色保存只判结构与明显冲突：档位是否配置、地址／协议能否解析、
     /// 对话与思考能力都留给创建成员或真实请求时解析。形制（字段、枚举、类型）
     /// 已由 `SettingsValidation.config` 校验；这里只多守一条——写了 model 就要指明档位。
     private func validateRole(_ role: SettingsValue) throws {

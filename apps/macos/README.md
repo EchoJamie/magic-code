@@ -26,7 +26,7 @@ bash scripts/macos/verify.sh
 
 终端安装不修改 shell 配置。若 `~/.local/bin` 尚未加入 `PATH`，可将它加入当前 shell 的 `PATH`，或通过 `--bin` 选择已有 `PATH` 中可写的目录；App 始终使用登记的绝对路径。
 
-安装核对签名来源、组件身份、主版本、内部构建号与协议（`0.3.0` + `build` / 协议 `4`），复用已有同版同构建同协议组件与数据目标，拒绝覆盖外来文件；运行时连接按原生协议号（`NATIVE_PROTOCOL = 4`）与来源判定兼容，不再对软件构建版本号作硬绑定。明确升级使用安装入口的 `--upgrade-cli`、`--upgrade-engine`；App 的组合升级会列出 CLI 与 Engine。Engine 替换前必须完成安全停止与任务移除。旧 `magic-runtime` 链接、所属 launchd 任务和原 App 选择只在能证明归属时转换，转换需明确升级。
+安装核对签名来源、组件身份、主版本、内部构建号与协议（`0.3.0` + `build` / 协议 `5`），复用已有同版同构建同协议组件与数据目标，拒绝覆盖外来文件；运行时连接按原生协议号（`NATIVE_PROTOCOL = 5`）与来源判定兼容，不再对软件构建版本号作硬绑定。明确升级使用安装入口的 `--upgrade-cli`、`--upgrade-engine`；App 的组合升级会列出 CLI 与 Engine。Engine 替换前必须完成安全停止与任务移除。旧 `magic-runtime` 链接、所属 launchd 任务和原 App 选择只在能证明归属时转换，转换需明确升级。
 
 卸载客户端不停止共享 Engine。App 的“移除集成”仅移除 App 登录集成；删除 App 后独立 CLI 与 Engine 仍可用。使用 `magic-engine uninstall --component cli` 或 `--component engine` 分别卸载已登记组件；Engine 卸载先安全停止，CLI 卸载只移除自身及指向它的命令链接。配置、记录和默认目标保留；Engine 缺失时客户端明确报告并可从原安装入口修复。
 

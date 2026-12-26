@@ -24,7 +24,7 @@ disable-model-invocation: false
 
 - **Magic 基础目录（`<magicBase>`）**：默认 `~/.magic/`；若设置环境变量 `MAGIC_HOME`，或通过 App/安装选择自定义父目录，则落于 `<选定父目录>/.magic/`。
   - `config.json`：引擎与工作配置（供应商、模型档位、网页服务、工作区根、规约/技能补充来源、MCP、`agentRoles`、诊断级别）。
-  - `preferences.json`：当前入口设备的终端个人偏好（状态行、主题、明暗、动效、本轮耗时口径、回车提交模式、实验性语音开关）。
+  - `preferences.json`：当前入口设备的终端个人偏好（状态行、主题、明暗、动效、本轮耗时口径、输入方式 `inputMode`、实验性语音开关），由客户端本机直接读写与热同步，不经 Engine / RunWire 传输。
   - `network.json`：引擎集群节点身份证书、监听配置与已配对对端列表。
   - `skills/`：用户级 Magic 原生技能目录（随 `<magicBase>` 移动）。
   - `logs/`：Engine 管理者与执行者 JSONL 诊断日志（单文件上限 10 MiB，目录保留目标 100 MiB）。

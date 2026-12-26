@@ -620,7 +620,6 @@ test('input.pending 跨会话事件过滤与 input-pending 浮层打开时刷新
   memory: { receive: () => false } as never,
   directory: {} as never,
   models: {} as never,
-  configCtl: {} as never,
   workPanel: {} as never,
   pathsSkills: {} as never,
   scheduleCtl: {} as never,

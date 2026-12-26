@@ -1,12 +1,10 @@
 import {
-  PREFERENCES_FILE_NAME,
   type AgentModelConfig,
   type MagicConfig,
   type MagicHome,
   type ModelCacheAccess,
   type ModelInfo,
   type ModelSource,
-  type PrefsSetRequest,
   type ProviderConfig,
   type SettingsAction,
 } from '@magic/protocol'
@@ -28,7 +26,6 @@ import {
   loadConfig,
   removeProvider,
   saveDefaultTier,
-  setPreferences,
   type LoadedConfig,
 } from '../../state/index.ts'
 import { bindModelChoice } from '../../state/agent-models.ts'
@@ -58,8 +55,6 @@ export function createModelConfiguration(input: {
   const modelCache = createFileModelInfoCache(magic.base)
 
   let configStamp = loaded.stamp === undefined ? configStampOf(loaded.path) : loaded.stamp
-  const preferencesPath = `${magic.base}/${PREFERENCES_FILE_NAME}`
-  let preferencesStamp = configStampOf(preferencesPath)
 
   const cacheAccessOf = (provider: string, config: ProviderConfig | undefined): ModelCacheAccess => {
     const resolved = config === undefined ? undefined : resolveConnection({ providerId: provider, config, env: environment })
@@ -340,11 +335,5 @@ export function createModelConfiguration(input: {
     webSource,
     save,
     remove,
-    async setPrefs(request: PrefsSetRequest) {
-      const outcome = await setPreferences({ path: preferencesPath, expectedStamp: preferencesStamp, request })
-      if (outcome.ok) preferencesStamp = configStampOf(preferencesPath)
-      return outcome
-    },
-    syncPreferences: () => { preferencesStamp = configStampOf(preferencesPath) },
   }
 }

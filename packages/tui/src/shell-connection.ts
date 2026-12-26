@@ -40,6 +40,11 @@ export type ConnectionHost = {
   readonly clearManagementPending?: () => boolean
   readonly clearSessionWait?: () => void
   readonly onModelsOffline?: () => void
+  readonly refreshConfigIfOpen?: () => void
+  readonly refreshConfigView?: (view: ShellView) => ShellView
+  readonly markConfigDisconnected?: () => void
+  readonly onConfigDisconnected?: () => void
+  readonly onConfigReconnected?: () => void
   readonly lastSubmitRef: () => string | null
   readonly settleDraft: (ref: string | undefined, keepDraft: boolean) => void
   readonly restoreQueuedOnOffline?: (view: ShellView) => { readonly view: ShellView; readonly restoredAny: boolean }
@@ -174,15 +179,17 @@ export function createConnectionControl(host: ConnectionHost): {
           host.setConnected(true)
           host.resetRunRevision?.()
           const view = host.getView()
-          host.commit(
-            appendReceipt(
-              withRunFacts(patchStatus({ ...view, flash: null }, { state: 'idle', amount: null, hint: HINT_IDLE }), host.options.runs?.current() ?? view.runs),
-              'Magic Code 已连接，正在刷新当前会话。草稿未发送。',
-            ),
+          let next = appendReceipt(
+            withRunFacts(patchStatus({ ...view, flash: null }, { state: 'idle', amount: null, hint: HINT_IDLE }), host.options.runs?.current() ?? view.runs),
+            'Magic Code 已连接，正在刷新当前会话。草稿未发送。',
           )
+          if (host.refreshConfigView !== undefined) next = host.refreshConfigView(next)
+          host.commit(next)
           host.readHistory()
           host.send({ type: 'git.refresh' })
           host.memoryReconnected()
+          if (host.onConfigReconnected !== undefined) host.onConfigReconnected()
+          else if (host.refreshConfigView === undefined) host.refreshConfigIfOpen?.()
           for (const one of view.compactions) {
             if (['pending', 'running', 'unknown'].includes(one.state.state)) {
               host.send({ type: 'compact.query', session: one.session, requestId: one.state.requestId })
@@ -238,16 +245,21 @@ export function createConnectionControl(host: ConnectionHost): {
     const waiting = host.takeExitWait()
     host.clearSessionWait?.()
     host.setView(view)
-    host.commit(
-      patchStatus(
-        appendReceipt(
-          { ...view, settled: view.settled.map(mark), rows: view.rows.map(mark) },
-          `连接已断开${why ? `（${why}）` : ''}，暂时无法确认任务状态。${waiting ? '停止尚未确认。' : ''}`,
-        ),
-        { state: 'lost', amount: null, hint: HINT_LOST },
+    host.markConfigDisconnected?.()
+    let next = patchStatus(
+      appendReceipt(
+        { ...view, settled: view.settled.map(mark), rows: view.rows.map(mark) },
+        `连接已断开${why ? `（${why}）` : ''}，暂时无法确认任务状态。${waiting ? '停止尚未确认。' : ''}`,
       ),
+      { state: 'lost', amount: null, hint: HINT_LOST },
     )
+    if (host.refreshConfigView !== undefined) next = host.refreshConfigView(next)
+    host.commit(next)
     host.onModelsOffline?.()
+    if (host.refreshConfigView === undefined) {
+      if (host.onConfigDisconnected !== undefined) host.onConfigDisconnected()
+      else host.refreshConfigIfOpen?.()
+    }
   }
 
   return { reconnect, disconnect, hold, draw, finishCurrent, cancelPendingResume: clearResume }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { KernelEvent, ManagerToClient, RunNotice, RunSnapshot, MagicHome, WorkContextSnapshot } from '@magic/protocol'
@@ -189,17 +189,20 @@ describe('run-client 系统边界：Unix Socket 握手、重连与 RunWire 元�
     }
   })
 
-  test('hello.diagnostics、welcome.preferences、workContext.{contextWindow, brokenProjectRules} 与 environment 投递', async () => {
+  test('hello.diagnostics、本机 preferences.json、workContext.{contextWindow, brokenProjectRules} 与 environment 投递', async () => {
     const g = cliGround()
+    writeFileSync(
+      join(g.base, 'preferences.json'),
+      JSON.stringify({
+        inputMode: 'insert',
+        motion: { style: 'off' },
+        statusLine: { cells: [], color: false },
+        experimental: { voice: true },
+      }),
+    )
     const server = fakeApp(g, (link) => {
       link.send({
         ...server.welcome,
-        preferences: {
-          inputMode: 'insert',
-          motion: { style: 'off' },
-          statusLine: { cells: [], color: false },
-          experimental: { voice: true },
-        },
         workContext: {
           origin: { nodeId: '1'.repeat(64), nodeName: 'local', dataLocation: g.base, serviceInstance: g.identity.serviceInstance, isRemote: false },
           workspace: [g.root],

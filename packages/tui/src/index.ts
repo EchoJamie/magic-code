@@ -136,6 +136,8 @@ export type { PreparedClipboardImage, SavedImage } from '@magic/protocol'
 export { IMAGE_DIR, saveImageFile } from './image-file.ts'
 export { startVoice, startVoiceHotkey } from './voice.ts'
 export type { VoiceHandlers, VoiceSession } from './voice.ts'
+export { acquirePreferencesLock, createPreferencesStore, preferencesStamp } from './preferences-store.ts'
+export type { PreferencesPort, PreferencesReadResult, PreferencesUpdateResult } from './preferences-store.ts'
 
 // —— 客户端 ↔ Engine IPC（只读发现 / 连接 / 控制）——
 

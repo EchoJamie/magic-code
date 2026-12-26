@@ -192,9 +192,11 @@ describe('controllers/overlay-controller modal lifecycle & layer stack', () => {
     })
 
     const configCtl = createConfigController({
+      isConnected: () => true,
       getView: () => view,
       commit,
       send: (cmd) => sent.push(cmd),
+      updatePreferences: () => {},
       showToast: () => {},
       enterLayer: () => overlay.enterLayer(),
       setWaiting: (next) => overlay.setWaiting(next),
