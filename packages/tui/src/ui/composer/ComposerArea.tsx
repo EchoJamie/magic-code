@@ -2,7 +2,7 @@ import { Box, Text } from 'ink'
 import type { ReactElement } from 'react'
 import type { StatusLineCell } from '@magic/protocol'
 import type { ShellView } from '../../view.ts'
-import { argHintOf, branchLabelOf } from '../../view.ts'
+import { argHintOf, branchLabelOf, commandsForView } from '../../view.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
 import { Divider } from '../primitives/Divider.tsx'
@@ -47,8 +47,9 @@ export function ComposerArea({
   now = null,
   dockOverride = null,
   showEditor = true,
+  commandSpecs,
 }: ComposerAreaProps & {
-  readonly commandSpecs?: readonly { readonly name: string; readonly argHint?: string }[] | undefined
+  readonly commandSpecs?: readonly { readonly name: string; readonly summary?: string; readonly argHint?: string }[] | undefined
 }) {
   const theme = useTheme()
   const safeWidth = useEffectiveWidth(columns)
@@ -83,7 +84,7 @@ export function ComposerArea({
               refs={view.refs}
               tone={tone}
               placeholder={placeholder}
-              hint={argHintOf(view.draft)}
+              hint={argHintOf(view.draft, (commandSpecs as never) ?? commandsForView(view))}
               maxLines={maxDraftLines}
               columns={safeWidth}
             />

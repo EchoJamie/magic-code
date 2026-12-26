@@ -6,6 +6,7 @@ import {
   HINT_IDLE,
   HINT_WORKING,
   activeWordOf,
+  commandsForView,
   draftRefsFromWire,
   escapeHintOf,
   matchCommands,
@@ -70,7 +71,12 @@ export function computeCompletion(next: ShellView, browsingHistory: boolean): Sh
   if (next.dock.kind !== 'input' || browsingHistory) return { ...next, completion: null }
 
   const at = activeWordOf(next.draft, next.caret)
-  const found = matchCommands(at?.word ?? '', next.skills?.skills ?? [], at?.atStart ?? true)
+  const found = matchCommands(
+    at?.word ?? '',
+    next.skills?.skills ?? [],
+    at?.atStart ?? true,
+    commandsForView(next),
+  )
   const candidates = found
 
   // 光标正停在已绑定引用末尾时不重复推荐，避免吞掉紧随其后的回车提交。

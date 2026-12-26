@@ -91,8 +91,10 @@ export {
 export {
   activeWordOf,
   argHintOf,
+  canUseBtw,
   closePicker,
   closePrompt,
+  commandsForView,
   groupHeads,
   matchCommands,
   movePicker,

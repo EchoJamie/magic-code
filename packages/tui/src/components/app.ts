@@ -11,6 +11,7 @@ import { statusLineCellsOf, statusLineColorOf } from '../boards/settings/config.
 import { toShellKeys, type ShellKey } from '../input.ts'
 export { toShellKeys } from '../input.ts'
 import { PULSE_MS } from '../motion.ts'
+import { runBtwScreen } from '../btw-screen.ts'
 import { runScreen } from '../screen.ts'
 import type { Shell } from '../shell.ts'
 import { createShellStore, useShellSlice } from '../store/shellStore.ts'
@@ -26,8 +27,8 @@ import { PlanBar } from '../ui/conversation/PlanBar.tsx'
 import { Viewport } from '../ui/primitives/Viewport.tsx'
 import type { LogRow, ShellView } from '../view.ts'
 import {
-  COMMANDS,
   argHintOf,
+  commandsForView,
   isTargetOffline,
   presentedNoticeOf,
 } from '../view.ts'
@@ -132,7 +133,7 @@ export function AppView({
           now,
           dockOverride: dockContent.override,
           showEditor: dockContent.showEditor,
-          commandSpecs: COMMANDS,
+          commandSpecs: commandsForView(view),
         }),
       ),
     ),
@@ -254,7 +255,7 @@ function dockContentHeightOf(view: ShellView, columns: number, rows: number): nu
 
   const imageStrip = view.refs.some((ref) => ref.kind === 'image') ? 1 : 0
   return (
-    draftHeight(view.draft, view.caret, columns, maxDraftLines(rows), argHintOf(view.draft)) +
+    draftHeight(view.draft, view.caret, columns, maxDraftLines(rows), argHintOf(view.draft, commandsForView(view))) +
     imageStrip +
     (view.inputPurpose === 'next' ? 1 : 0)
   )
@@ -468,10 +469,40 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
     return () => clearTimeout(timer)
   }, [view.leaving, exit])
 
+  const resolvedThemeRef = useRef(resolvedTheme)
+  resolvedThemeRef.current = resolvedTheme
+  const columnsRef = useRef(columns)
+  columnsRef.current = columns
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
+
+  const openBtwScreen = (): void => {
+    if (inScreen.current || shell.getBtw() === null) return
+    inScreen.current = true
+    void suspendTerminal(async () => {
+      try {
+        await runBtwScreen({
+          stdin,
+          stdout,
+          shell,
+          columns: () => stdout.columns ?? columnsRef.current,
+          rows: () => stdout.rows ?? rowsRef.current,
+          theme: () => resolvedThemeRef.current,
+        })
+      } finally {
+        shell.closeBtw()
+      }
+    }).finally(() => {
+      inScreen.current = false
+      presentNotice(shell.getView())
+    })
+  }
+
   const feed = (key: ShellKey): void => {
     const effect = shell.key(key.kind === 'up' || key.kind === 'down' ? { ...key, columns: stdout.columns ?? columns } : key)
     if (effect.exit) exit()
-    if (effect.screen === true) openScreen()
+    if (effect.btw === true) openBtwScreen()
+    else if (effect.screen === true) openScreen()
   }
 
   useInput((input, key) => {

@@ -19,15 +19,28 @@ import {
   HINT_PROMPT,
 } from './types.ts'
 
+/** 仅在已落定且未归档的活跃会话中开放 `/btw` 旁路快问；空白未开始窗口与已归档会话直接隐藏入口。 */
+export function canUseBtw(view: Pick<ShellView, 'sessionId' | 'archived'>): boolean {
+  return view.sessionId !== null && !view.archived
+}
+
+export function commandsForView(
+  view: Pick<ShellView, 'sessionId' | 'archived'>,
+  commands: readonly CommandSpec[] = COMMANDS,
+): readonly CommandSpec[] {
+  return canUseBtw(view) ? commands : commands.filter((command) => command.name !== '/btw')
+}
+
 export function matchCommands(
   word: string,
   skills: readonly SkillCatalogRow[] = [],
   atStart = true,
+  commands: readonly CommandSpec[] = COMMANDS,
 ): readonly CommandSpec[] {
   if (!word.startsWith('/')) return []
   if (/\s/.test(word)) return []
 
-  const pool = atStart ? [...COMMANDS, ...skillCommands(word, skills)] : skillCommands(word, skills)
+  const pool = atStart ? [...commands, ...skillCommands(word, skills)] : skillCommands(word, skills)
   const scored = pool
     .map((command) => ({ command, score: scoreOf(command.name, word) }))
     .filter((row) => row.score > 0)

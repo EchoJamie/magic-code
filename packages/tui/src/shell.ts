@@ -7,6 +7,7 @@ import { createMemoryPicker } from './boards/records/memory-picker.ts'
 import { createSessionPicker } from './boards/records/session-picker.ts'
 import { runSummary } from './boards/records/sessions.ts'
 import { replaceWith } from './components/inline.ts'
+import { createBtwController } from './controllers/btw-controller.ts'
 import { createClusterController } from './controllers/cluster-controller.ts'
 import { createComposerController } from './controllers/composer-controller.ts'
 import { createConfigController } from './controllers/config-controller.ts'
@@ -480,6 +481,19 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     saveExportedImage: options.saveExportedImage,
   })
 
+  const btw = createBtwController({
+    isDisposed: () => disposed,
+    isConnected: () => connected,
+    getView: () => view,
+    send,
+    notify: (streaming = false) => {
+      if (streaming) notifyCoalesced()
+      else flushNow()
+    },
+    copyText: options.copyText,
+    pasteClipboardImage: options.pasteClipboardImage,
+  })
+
   const composer = createComposerController({
     isReady: () => targetSync.isReady(),
     isConnected: () => connected,
@@ -523,6 +537,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     handleClusterSlash: (from, arg) => clusterCtl.handleSlash(from, arg),
     handleTargetSlash: (from, arg) => targetCtl.handleSlash(from, arg),
     runSlash,
+    openBtw: (input) => btw.open(input),
     onExitCommand: () => taskExit.onExitCommand(),
   })
 
@@ -622,6 +637,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     clearManagementPending: () => sessionActions.hadManagementPendingAndClearForOffline(),
     clearSessionWait: () => taskExit.clearSessionWait(),
     onModelsOffline: () => models.onTargetOffline('Engine 连接已断开'),
+    onBtwOffline: (why) => btw.onDisconnected(why ? `Engine 连接已断开（${why}）` : 'Engine 连接已断开'),
     lastSubmitRef: () => composer.lastSubmitRef(),
     settleDraft: (ref, keepDraft) => composer.settleDraft(ref, keepDraft),
     restoreQueuedOnOffline: (nextView) => composer.restoreQueuedOnOffline(nextView),
@@ -649,6 +665,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     handleDetachedDraft: () => composer.handleDetached(),
     refreshDirectory: () => directory.refresh(),
     resetComposerForTargetSwitch: () => {
+      btw.close()
       composer.resetForTargetSwitch()
       submission.clear()
     },
@@ -685,6 +702,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     scheduleCtl,
     sessionActions,
     taskExit,
+    btw,
     composer,
     submission,
     media,
@@ -957,6 +975,9 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
   return {
     getView: () => view,
+    getBtw: () => btw.getState(),
+    btwKey: (input, viewport) => btw.handleKey(input, viewport),
+    closeBtw: () => btw.close(),
     exitNote: () => taskExit.exitNote(),
     subscribe: (listener) => {
       watchers.add(listener)
@@ -978,6 +999,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     releaseInput: () => targetSync.releaseInput(),
     disconnected: connection.disconnect,
     dispose: () => {
+      btw.close()
       disposed = true
       connection.cancelPendingResume()
       models.dispose()

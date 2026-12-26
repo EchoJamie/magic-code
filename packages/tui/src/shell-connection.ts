@@ -40,6 +40,7 @@ export type ConnectionHost = {
   readonly clearManagementPending?: () => boolean
   readonly clearSessionWait?: () => void
   readonly onModelsOffline?: () => void
+  readonly onBtwOffline?: (why?: string) => void
   readonly lastSubmitRef: () => string | null
   readonly settleDraft: (ref: string | undefined, keepDraft: boolean) => void
   readonly restoreQueuedOnOffline?: (view: ShellView) => { readonly view: ShellView; readonly restoredAny: boolean }
@@ -248,6 +249,7 @@ export function createConnectionControl(host: ConnectionHost): {
       ),
     )
     host.onModelsOffline?.()
+    host.onBtwOffline?.(why)
   }
 
   return { reconnect, disconnect, hold, draw, finishCurrent, cancelPendingResume: clearResume }

@@ -142,8 +142,8 @@ describe('shipped skills (`skills/`)', () => {
       expect(promptBlock!.text).toContain('swarm')
       expect(promptBlock!.text).not.toContain('insights')
 
-      // 不与 TUI 21 个内置斜杠命令冲突
-      expect(COMMANDS).toHaveLength(21)
+      // 不与 TUI 22 个内置斜杠命令冲突
+      expect(COMMANDS).toHaveLength(22)
       const reservedNames = new Set(COMMANDS.map(cmd => cmd.name.slice(1)))
       for (const name of EXPECTED_SHIPPED) {
         expect(reservedNames.has(name)).toBe(false)
@@ -209,7 +209,7 @@ describe('shipped skills (`skills/`)', () => {
     }
   })
 
-  test('magic-docs 覆盖 17 工具与 21 命令', () => {
+  test('magic-docs 覆盖 17 工具与 22 命令', () => {
     const docsDir = join(SHIPPED_SKILLS_DIR, 'magic-docs')
     const mdFiles = collectMarkdownFiles(docsDir)
     expect(mdFiles).toEqual([
@@ -231,7 +231,7 @@ describe('shipped skills (`skills/`)', () => {
     expect(toolsAndCmds).toContain('magic insights')
   })
 
-  test('create-skills 包含 2x2 存放决策、21 个冲突命令列表及规范校验要求', () => {
+  test('create-skills 包含 2x2 存放决策、22 个冲突命令列表及规范校验要求', () => {
     const createSkillsText = readFileSync(join(SHIPPED_SKILLS_DIR, 'create-skills', 'SKILL.md'), 'utf8')
 
     for (const cmd of COMMANDS) {

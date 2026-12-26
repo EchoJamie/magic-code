@@ -1,11 +1,11 @@
-import type { Command, CompactState, InputMode, KernelEvent } from '@magic/protocol'
+import type { Command, CompactState, InputMode, KernelEvent, SessionId } from '@magic/protocol'
 import { WIRE_IMAGE_MESSAGE_BUDGET_BYTES, WIRE_MESSAGE_BUDGET_BYTES } from '@magic/protocol'
 import { resolveSkill } from '../boards/capabilities/materials.ts'
 import { currentMember } from '../boards/conversation/work-graph.ts'
 import { putRef, refStartingAt, wire, type DraftRef } from '../components/inline.ts'
 import type { HistoryEntry } from '../shell-reduce.ts'
-import { NONE, type ShellEffect } from '../shell-types.ts'
-import { COMMANDS, appendEcho, isTargetOffline, settle, userImages, type ShellView, type ToastState } from '../view.ts'
+import { NONE, OPEN_BTW_SCREEN, type ShellEffect } from '../shell-types.ts'
+import { COMMANDS, appendEcho, canUseBtw, isTargetOffline, settle, userImages, type ShellView, type ToastState } from '../view.ts'
 
 export function compactLabel(state: CompactState['state']): string {
   return {
@@ -67,6 +67,10 @@ export type SubmissionControllerDeps<LayerSnapshot> = {
     from: ShellView,
     text: string,
   ) => { readonly next: ShellView; readonly commands: readonly Command[]; readonly leaving: boolean }
+  readonly openBtw: (input: {
+    readonly session: SessionId
+    readonly initialQuestion?: { readonly text: string; readonly refs: readonly DraftRef[] } | undefined
+  }) => void
   readonly onExitCommand: () => ShellEffect
 }
 
@@ -185,6 +189,82 @@ export function createSubmissionController<LayerSnapshot>(deps: SubmissionContro
     const placed = view.refs
 
     const trimmedText = text.trim()
+
+    const btwPrefix = /^\s*\/btw(?:(\s+)|$)/u.exec(text)
+    if (btwPrefix !== null) {
+      if (!canUseBtw(view)) return NONE
+      if (!deps.isConnected()) {
+        deps.showToast('Engine 未连接；草稿保留，按 Ctrl+R 重连', 'warn')
+        return NONE
+      }
+      if (isTargetOffline(view)) {
+        const nodeName = view.targetContext?.origin.nodeName ?? '远端节点'
+        const stateText = view.targetStatus?.state === 'reconnecting' ? '断线重连中' : '已离线'
+        deps.showToast(`远端节点 ${nodeName} ${stateText}；草稿已保留，按 Ctrl+R 重连或执行 /target 切换`, 'warn')
+        return NONE
+      }
+      const sub = currentMember(view)
+      const memberSession =
+        sub?.member.sessionId ??
+        (view.inputMember === undefined
+          ? undefined
+          : view.collaboration?.members.find(
+              (one) => one.member.sessionId === view.inputMember || one.member.name === view.inputMember,
+            )?.member.sessionId)
+      const targetSession = memberSession ?? view.sessionId
+      if (targetSession === null) return NONE
+
+      const offset = btwPrefix[0].length
+      const questionText = text.slice(offset)
+      let shiftedRefs: readonly DraftRef[] = placed
+        .filter((ref) => ref.start >= offset)
+        .map((ref) => ({
+          ...ref,
+          start: ref.start - offset,
+          end: ref.end - offset,
+        }))
+
+      if (questionText.startsWith('/') && refStartingAt(shiftedRefs, 0) === undefined) {
+        const firstWord = questionText.split(/\s+/)[0] ?? ''
+        if (firstWord.length > 1 && !COMMANDS.some((command) => command.name === firstWord)) {
+          const hit = resolveSkill(firstWord.slice(1), view.skills?.skills ?? [])
+          if (hit.kind === 'one') {
+            shiftedRefs = putRef(shiftedRefs, {
+              kind: 'skill',
+              marker: `/${hit.skill.name}`,
+              name: hit.skill.name,
+              source: hit.skill.path,
+              start: 0,
+              end: firstWord.length,
+            })
+          }
+        }
+      }
+
+      const hasQuestion = questionText.trim() !== '' || shiftedRefs.length > 0
+      if (hasQuestion) {
+        const wireRefs = shiftedRefs.length === 0 ? undefined : wire(shiftedRefs)
+        const hasInlineImage = wireRefs?.some((ref) => ref.kind === 'image' && ref.data !== undefined) === true
+        const budget = (hasInlineImage ? WIRE_IMAGE_MESSAGE_BUDGET_BYTES : WIRE_MESSAGE_BUDGET_BYTES) - 64 * 1024
+        const payloadBytes =
+          new TextEncoder().encode(questionText).byteLength +
+          (wireRefs === undefined ? 0 : new TextEncoder().encode(JSON.stringify(wireRefs)).byteLength)
+        if (payloadBytes > budget) {
+          deps.commit({ ...view, flash: '这一句（含附件）太长，单条消息装不下——请拆成几条，或压缩图片后再试' })
+          return NONE
+        }
+        deps.rememberInput(text, placed)
+      }
+
+      deps.resetImageNames()
+      deps.draft({ ...view, draft: '', caret: 0, refs: [], completion: null })
+      deps.openBtw(
+        hasQuestion
+          ? { session: targetSession, initialQuestion: { text: questionText, refs: shiftedRefs } }
+          : { session: targetSession },
+      )
+      return OPEN_BTW_SCREEN
+    }
 
     if (trimmedText.startsWith('/compact ') || trimmedText === '/compact') {
       if (isTargetOffline(view)) {
