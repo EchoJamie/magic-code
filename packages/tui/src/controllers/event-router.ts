@@ -216,13 +216,9 @@ export function createEventRouter(deps: EventRouterDeps) {
       deps.commit({ ...view, collaboration: data, ...(data.messages === undefined ? {} : { messages: data.messages }) })
       deps.workPanel.appendCollaborationMessages(data)
       if (data.note !== undefined) deps.commit(appendReceipt(deps.getView(), data.note))
-      const latest = deps.getView()
-      if (deps.overlay.getCollaborationQuery() !== null) {
-        deps.overlay.setCollaborationQuery(null)
-        if (!isOverlayRoute(latest.dock, 'background')) deps.workPanel.openCollaboration()
-      } else if (latest.dock.kind === 'picker' && isOverlayRoute(latest.dock, 'collaboration')) {
-        deps.workPanel.openCollaboration(latest.dock.picker.rows[latest.dock.picker.selected]?.value)
-      }
+      const hadQuery = deps.overlay.getCollaborationQuery() !== null
+      if (hadQuery) deps.overlay.setCollaborationQuery(null)
+      deps.workPanel.syncCollaborationEvent(data, hadQuery)
       return
     }
 

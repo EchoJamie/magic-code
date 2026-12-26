@@ -59,7 +59,7 @@
 | `/schedule` | 打开定时任务与收件箱双视图面板（纯控制面，零模型 token）：<br>- **收件箱视图（默认落地）**：展示 `unread` 报告（按 `f` 切换至 `archived`），含标题、触发时间、结果与摘要；`Enter` 只读打开对应会话查看完整历史（不污染 `/resume`；发送首条回复后自动晋升为普通会话），`m` 归档／标为未读。<br>- **定时任务视图（`Tab` / `Shift+Tab` 切换）**：列出全部任务（标题、工作区、频率、下次触发时间、状态 `active`/`paused`/`completed`/`faulted`）；`p` 暂停／恢复、`r` 立即执行、`d` 确认删除、`Enter` 查看该任务运行历史。 |
 | `/memory` | `/memory` 只读查看当前会话 `MEMORY.md` 工作笔记、主题文件与引用（支持插入 `@纠正[...]` 到草稿）；`/memory tidy [重点]` 请求整理工作笔记。`MEMORY.md` 跨 `/compact` 持久保留 |
 | `/compact [重点]` | 压缩当前会话上下文（使用 `cantrip` 关闭思考）；已有压缩状态时单独输入 `/compact` 可查看压缩列表 |
-| `/ps` | 打开「整件工作」浮层，按 `Tab` / `Shift+Tab` 在「协作看板」与「后台命令」间切换 |
+| `/ps` | 打开协作浮层，按 `Tab` / `Shift+Tab` 在「协作」「看板」「后台」三页间切换（无协作时收敛为「协作」「后台」） |
 | `/wt [leave]` | `/wt` 查看当前项目仓库与 worktree 状态；`/wt leave` 退出当前挂载的 worktree 回到主工作区（保留目录） |
 | `/model [子命令]` | 切换模型档位（`Cantrip`/`Spell`/`Arcane`）；支持 `/model connect`、`/model manage`、`/model refresh [连接]` |
 | `/effort [参数]` | 设置当前会话或选中成员的思考等级（`default` / `off` / 档位 / token 预算） |

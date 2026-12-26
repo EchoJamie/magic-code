@@ -364,6 +364,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
   })
 
   const workPanel = createWorkPanelController({
+    isConnected: () => connected,
     getView: () => view,
     commit,
     send,
@@ -462,6 +463,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     setTurn: (value) => overlay.setTurn(value),
     setCollaborationQuery: (query) => overlay.setCollaborationQuery(query),
     openSchedule: (from) => scheduleCtl.open(from),
+    openPs: (from) => workPanel.openPs(from),
     models,
     noteResult,
   })
@@ -779,6 +781,8 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
     if (input.kind !== 'ctrl+c') taskExit.disarmExit()
 
+    if (workPanel.handlePsKey(input)) return NONE
+
     const overlayEffect = overlay.handleActiveOverlayKey(input)
     if (overlayEffect !== undefined) return overlayEffect
 
@@ -845,12 +849,12 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
         return NONE
       }
       case 'shift+tab':
-        if (workPanel.switchPs()) return NONE
+        if (workPanel.switchPs(-1)) return NONE
         if (scheduleCtl.switchTab()) return NONE
         if (isOverlayRoute(view.dock, 'session')) directory.toggleArchived()
         return NONE
       case 'tab':
-        if (workPanel.switchPs()) return NONE
+        if (workPanel.switchPs(1)) return NONE
         if (scheduleCtl.switchTab()) return NONE
         if (view.dock.kind === 'input' && composer.isBrowsingHistory()) {
           composer.exitHistoryBrowse()

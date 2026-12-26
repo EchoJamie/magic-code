@@ -280,11 +280,11 @@ export function createOverlayPickers(deps: OverlayPickersDeps) {
           return NONE
         },
         background: () => {
-          deps.getWorkPanel().selectBackgroundRow(row.value)
+          deps.getWorkPanel().submitPsRow(row)
           return NONE
         },
         'background-detail': () => {
-          deps.getWorkPanel().selectBackgroundDetailRow(row.value)
+          deps.getWorkPanel().submitPsRow(row)
           return NONE
         },
         'session-actions': () => deps.getSessionActions().selectActionRow(row.value),
@@ -391,7 +391,11 @@ export function createOverlayPickers(deps: OverlayPickersDeps) {
           return NONE
         },
         collaboration: () => {
-          deps.getWorkPanel().collaborationAction(row)
+          deps.getWorkPanel().submitPsRow(row)
+          return NONE
+        },
+        'collaboration-board': () => {
+          deps.getWorkPanel().submitPsRow(row)
           return NONE
         },
         'schedule-inbox': () => {

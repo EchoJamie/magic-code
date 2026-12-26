@@ -16,6 +16,8 @@ export type {
   PickerRow,
   PlanProjection,
   PromptState,
+  PsConfirmStop,
+  PsPanelState,
   QuestionPrompt,
   QueuedInputView,
   ShellStatus,

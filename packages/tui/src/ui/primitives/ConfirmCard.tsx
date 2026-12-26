@@ -28,8 +28,8 @@ export type ConfirmCardProps = {
 }
 
 /**
- * Approval/confirmation card container : uses `◆` anchor, optional structured body
- * (e.g. `<WorkGraphView mode="confirm" />`), numbered decision options, and KeyHints.
+ * Approval/confirmation card container : uses `◆` anchor, optional structured body,
+ * numbered decision options, and KeyHints.
  */
 export function ConfirmCard({
   title,

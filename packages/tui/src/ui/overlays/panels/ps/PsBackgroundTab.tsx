@@ -1,0 +1,210 @@
+import { Box, Text } from 'ink'
+import stringWidth from 'string-width'
+import { useTheme } from '../../../../theme/context.tsx'
+import { SYMBOLS } from '../../../../theme/tokens.ts'
+import type { Picker, ShellView } from '../../../../view.ts'
+import { backgroundStateLabel } from '../../../../boards/conversation/background.ts'
+import { cleanSingleLine, clipPreserveIndent } from '../../../../boards/conversation/work-graph-model.ts'
+import { clip } from '../../../composer/TextEditor.tsx'
+import { selectWindowOf } from '../../../primitives/SelectList.tsx'
+import {
+  backgroundDetailLayoutOf,
+  type BackgroundLayout,
+} from './psLayout.ts'
+
+export type PsBackgroundTabProps = {
+  readonly picker: Picker
+  readonly view: ShellView
+  readonly layout: BackgroundLayout
+}
+
+export function PsBackgroundTab({ picker, view, layout }: PsBackgroundTabProps) {
+  const theme = useTheme()
+  const { contentWidth, unknownBannerRows, listHeight, detailGap } = layout
+  const commands = view.background?.commands ?? []
+
+  if (commands.length === 0) {
+    return (
+      <Box flexDirection="column" width={contentWidth}>
+        {unknownBannerRows > 0 ? (
+          <Text color={theme.semantic.warn}>{clip(`${SYMBOLS.warn} 状态待确认，保留最近已知命令`, contentWidth)}</Text>
+        ) : null}
+        <Text color={theme.text.muted}>{clip('当前无运行中的后台命令', contentWidth)}</Text>
+      </Box>
+    )
+  }
+
+  const clamped = Math.max(0, Math.min(picker.selected, commands.length - 1))
+  const window = selectWindowOf(commands.length, clamped, listHeight)
+  const visible = commands.slice(window.start, window.end)
+  const selected = commands[clamped]!
+  const confirmStop = picker.ps?.confirmStop
+  const hasOverflow = commands.length > listHeight
+  const counter = hasOverflow ? `${clamped + 1}/${commands.length}` : undefined
+
+  const detailLine1Raw = `ID ${selected.id}  归属 ${selected.member ? `@${selected.member}` : '主会话'}  会话 ${selected.session}  状态 ${backgroundStateLabel(selected)}`
+  const detailLine2Raw = `输出  ${cleanSingleLine(selected.outputPath)}`
+
+  return (
+    <Box flexDirection="column" width={contentWidth}>
+      {unknownBannerRows > 0 ? (
+        <Text color={theme.semantic.warn}>{clip(`${SYMBOLS.warn} 状态待确认，保留最近已知命令`, contentWidth)}</Text>
+      ) : null}
+
+      <Box flexDirection="column" height={listHeight} width={contentWidth}>
+        {visible.map((cmd, offset) => {
+          const absIdx = window.start + offset
+          const isSelected = absIdx === clamped
+          const rowBg = isSelected && !theme.selectedInverse ? theme.surface.selected : undefined
+          const rowInverse = isSelected && theme.selectedInverse
+          const cursorChar = isSelected ? SYMBOLS.cursor : ' '
+          const mark = cmd.state === 'unconfirmed' ? SYMBOLS.fail : cmd.state === 'stopping' ? SYMBOLS.warn : SYMBOLS.dot
+          const markColor = cmd.state === 'unconfirmed' ? theme.semantic.danger : cmd.state === 'stopping' ? theme.semantic.warn : theme.accent.brand
+          const ownerText = cmd.member ? `@${cmd.member}` : '主会话'
+          const stateText = backgroundStateLabel(cmd)
+          const rightText = contentWidth >= 78
+            ? `${cmd.id}  ${ownerText}  ${stateText}`
+            : `${cmd.id}  ${stateText}`
+          const rightCols = stringWidth(rightText)
+          const cmdBudget = Math.max(4, contentWidth - 4 - rightCols - 2)
+          const cmdText = clip(cleanSingleLine(cmd.command), cmdBudget)
+
+          return (
+            <Box key={`${cmd.execution}:${cmd.session}:${cmd.id}`} flexDirection="row" justifyContent="space-between" width={contentWidth} backgroundColor={rowBg}>
+              <Box flexDirection="row" flexShrink={0}>
+                <Text color={isSelected ? theme.accent.brand : theme.text.subtle} bold={isSelected} inverse={rowInverse} backgroundColor={rowBg}>
+                  {`${cursorChar} `}
+                </Text>
+                <Text color={markColor} inverse={rowInverse} backgroundColor={rowBg}>
+                  {`${mark} `}
+                </Text>
+                <Text color={isSelected ? theme.text.primary : theme.text.secondary} bold={isSelected} inverse={rowInverse} backgroundColor={rowBg}>
+                  {cmdText}
+                </Text>
+              </Box>
+              <Box flexDirection="row" flexShrink={0}>
+                <Text color={isSelected ? theme.text.secondary : theme.text.muted} inverse={rowInverse} backgroundColor={rowBg}>
+                  {`${cmd.id}  `}
+                </Text>
+                {contentWidth >= 78 ? (
+                  <Text color={theme.text.muted} inverse={rowInverse} backgroundColor={rowBg}>
+                    {`${ownerText}  `}
+                  </Text>
+                ) : null}
+                <Text color={markColor} inverse={rowInverse} backgroundColor={rowBg}>
+                  {stateText}
+                </Text>
+              </Box>
+            </Box>
+          )
+        })}
+      </Box>
+
+      {detailGap > 0 ? <Text>{' '}</Text> : null}
+
+      {confirmStop?.kind === 'background' ? (
+        <Box flexDirection="column" height={2} width={contentWidth}>
+          <Box width={contentWidth}>
+            <Text>{'  '}</Text>
+            <Text color={theme.semantic.warn} bold>
+              {clip(`${SYMBOLS.warn} 停止后台命令 ${confirmStop.id}？（进程终止后不可恢复）`, Math.max(4, contentWidth - 2))}
+            </Text>
+          </Box>
+          <Box width={contentWidth}>
+            <Text>{'  '}</Text>
+            <Text color={theme.text.primary} bold>{'y / Enter'}</Text>
+            <Text color={theme.text.muted}>{' 确认停止     '}</Text>
+            <Text color={theme.text.primary} bold>{'Esc'}</Text>
+            <Text color={theme.text.muted}>{' 取消'}</Text>
+          </Box>
+        </Box>
+      ) : (
+        <Box flexDirection="column" height={2} width={contentWidth}>
+          <Box flexDirection="row" justifyContent="space-between" width={contentWidth}>
+            <Box flexDirection="row" flexShrink={0}>
+              <Text>{'  '}</Text>
+              <Text color={theme.text.muted}>
+                {clip(detailLine1Raw, Math.max(4, contentWidth - 2 - (counter ? stringWidth(counter) + 2 : 0)))}
+              </Text>
+            </Box>
+            {counter !== undefined ? <Text color={theme.text.subtle}>{counter}</Text> : null}
+          </Box>
+          <Box width={contentWidth}>
+            <Text>{'  '}</Text>
+            <Text color={theme.text.secondary}>
+              {clip(detailLine2Raw, Math.max(4, contentWidth - 2))}
+            </Text>
+          </Box>
+        </Box>
+      )}
+    </Box>
+  )
+}
+
+export function PsBackgroundDetail({
+  picker,
+  columns,
+  rows,
+}: {
+  readonly picker: Picker
+  readonly columns: number
+  readonly rows: number
+}) {
+  const theme = useTheme()
+  const layout = backgroundDetailLayoutOf(picker, columns, rows)
+  const { contentWidth, detail, detailGap } = layout
+  const clamped = Math.max(0, Math.min(picker.selected, Math.max(0, picker.rows.length - 1)))
+
+  return (
+    <Box flexDirection="column" width={contentWidth}>
+      {detail.height > 0 ? (
+        <Box flexDirection="column" width={contentWidth}>
+          {detail.lines.map((line, idx) => (
+            <Box key={`bgd:${detail.start + idx}`} width={contentWidth}>
+              <Text>{'  '}</Text>
+              <Text color={theme.text.secondary}>{clipPreserveIndent(line, Math.max(4, contentWidth - 2))}</Text>
+            </Box>
+          ))}
+          {detail.hasScrollHint ? (
+            <Box width={contentWidth}>
+              <Text>{'  '}</Text>
+              <Text color={theme.text.muted}>
+                {`${detail.start + 1}-${detail.start + detail.lines.length}/${detail.total}行  PgUp/PgDn scroll`}
+              </Text>
+            </Box>
+          ) : null}
+        </Box>
+      ) : null}
+
+      {detailGap > 0 ? <Text>{' '}</Text> : null}
+
+      <Box flexDirection="column" width={contentWidth}>
+        {picker.rows.map((row, idx) => {
+          const isSelected = idx === clamped
+          const rowBg = isSelected && !theme.selectedInverse ? theme.surface.selected : undefined
+          const rowInverse = isSelected && theme.selectedInverse
+          const isDanger = row.tone === 'danger'
+          const rightText = row.meta
+          const labelBudget = Math.max(4, contentWidth - 2 - (rightText ? stringWidth(rightText) + 2 : 0))
+          return (
+            <Box key={row.value} flexDirection="row" justifyContent="space-between" width={contentWidth} backgroundColor={rowBg}>
+              <Box flexDirection="row" flexShrink={0}>
+                <Text color={isSelected ? theme.accent.brand : theme.text.subtle} bold={isSelected} inverse={rowInverse} backgroundColor={rowBg}>
+                  {`${isSelected ? SYMBOLS.cursor : ' '} `}
+                </Text>
+                <Text color={isDanger ? theme.semantic.danger : isSelected ? theme.text.primary : theme.text.secondary} bold={isSelected} inverse={rowInverse} backgroundColor={rowBg}>
+                  {clip(row.label, labelBudget)}
+                </Text>
+              </Box>
+              {rightText !== '' ? (
+                <Text color={isDanger ? theme.semantic.danger : theme.text.muted} inverse={rowInverse} backgroundColor={rowBg}>
+                  {rightText}
+                </Text>
+              ) : null}
+            </Box>
+          )
+        })}
+      </Box>
+    </Box>
+  )
+}

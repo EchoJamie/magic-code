@@ -139,6 +139,7 @@ export function createOverlayController(deps: OverlayControllerDeps) {
         'model-editor': () => deps.getModels().showEditor(),
         background: () => deps.getWorkPanel().openBackground(restoredPicker.rows[restoredPicker.selected]?.value),
         collaboration: () => deps.getWorkPanel().openCollaboration(restoredPicker.rows[restoredPicker.selected]?.value),
+        'collaboration-board': () => deps.getWorkPanel().openBoard(restoredPicker.rows[restoredPicker.selected]?.value, restoredPicker.detailTop ?? 0),
         session: () => deps.getDirectory().refresh(),
         'schedule-inbox': () => deps.getScheduleCtl().refreshActiveView(),
         'schedule-list': () => deps.getScheduleCtl().refreshActiveView(),
@@ -182,6 +183,9 @@ export function createOverlayController(deps: OverlayControllerDeps) {
       return
     }
     layers = layers.slice(0, -1)
+    if (below.dock.kind !== 'picker' || !isOverlayRoute(below.dock, 'collaboration', 'collaboration-board', 'background', 'background-detail')) {
+      collaborationQuery = null
+    }
     restoreLayer(below)
   }
 
@@ -413,11 +417,6 @@ export function createOverlayController(deps: OverlayControllerDeps) {
 
   const handleActiveOverlayKey = (input: ShellKey): ShellEffect | undefined => {
     const view = deps.getView()
-    if (input.kind === 'escape' && collaborationQuery !== null) {
-      collaborationQuery = null
-      collapseDock()
-      return NONE
-    }
     if (input.kind === 'pickerDetailTop') {
       if (view.dock.kind === 'picker') {
         deps.commit({ ...view, dock: { kind: 'picker', picker: { ...view.dock.picker, detailTop: input.top } } })
@@ -668,7 +667,7 @@ export function createOverlayController(deps: OverlayControllerDeps) {
       collaborationQuery = null
       layers = []
       const view = deps.getView()
-      if (isOverlayRoute(view.dock, 'collaboration', 'collaboration-records')) {
+      if (isOverlayRoute(view.dock, 'collaboration', 'collaboration-board', 'collaboration-records', 'background', 'background-detail')) {
         deps.setView({ ...view, dock: { kind: 'input' } })
       }
       deps.getWorkPanel().clearPositions()
