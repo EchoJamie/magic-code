@@ -183,6 +183,8 @@ export type EventKind =
   // Git / Worktree——按需现读的分支上下文与工作树清单；**不落库**
   | 'git.state'
   | 'worktree.catalog'
+  // btw——内存态只读旁路快问流式与终态信号；**不落库**
+  | 'btw.state'
   // 兜底——内核自身异常（非模型 / 工具域；产生方就近）
   | 'error'
   // 预留——压缩（阶段 3 留位）
@@ -1061,6 +1063,18 @@ export type EventDataOf = {
   }
   'git.state': import('../worktree/types.ts').GitStateEventData
   'worktree.catalog': import('../worktree/types.ts').WorktreeCatalogEventData
+  'btw.state': {
+    readonly forkId: string
+    readonly requestId: string
+    readonly state: 'thinking' | 'streaming' | 'completed' | 'cancelled' | 'failed'
+    /** streaming 阶段的新增文本块（按码点边界安全切分，单帧 <= 32 KiB）。 */
+    readonly delta?: string
+    readonly model?: string
+    readonly provider?: string
+    /** failed / cancelled 时的可读说明；beforeFirstToken 为 true 时前端自动将问题与 refs 退回追问输入框。 */
+    readonly reason?: string
+    readonly beforeFirstToken?: boolean
+  }
   // 兜底——内核自身异常（非模型 / 工具域）
   error: { readonly message: string }
   // 预留——压缩（阶段 3 留位）
@@ -1206,6 +1220,8 @@ export const TRANSIENT_EVENT_KINDS: readonly EventKind[] = [
   'schedule.runs',
   'schedule.changed',
   'schedule.inbox.changed',
+  // 旁路只读快问属纯内存瞬时分支，退出即焚，绝不写入会话账本。
+  'btw.state',
 ]
 
 /** 整轮耗时所需的原始事实；显示侧与记录读取共用这一边界。 */

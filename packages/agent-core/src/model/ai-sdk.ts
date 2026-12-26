@@ -51,15 +51,24 @@ function reasoningParts(state: ReasoningState | undefined, text: string | undefi
 }
 const RUNTIME_STATE_MARKER = '【当前运行态】'
 const COMPACT_INSTRUCTION_MARKER = '【系统交接整理指令'
+export const BTW_INSTRUCTION_MARKER = '【旁路只读快问'
 const ANTHROPIC_EPHEMERAL_CACHE: Record<string, Record<string, JSONValue>> = {
   anthropic: { cacheControl: { type: 'ephemeral' } },
 }
 
 function stripDynamicTail(text: string): string {
-  if (text === RUNTIME_STATE_MARKER || text.startsWith(`${RUNTIME_STATE_MARKER}\n`)) return ''
-  const marker = `\n\n${RUNTIME_STATE_MARKER}\n`
-  const index = text.lastIndexOf(marker)
-  return index >= 0 ? text.slice(0, index) : text
+  if (
+    text === RUNTIME_STATE_MARKER ||
+    text.startsWith(`${RUNTIME_STATE_MARKER}\n`) ||
+    text.startsWith(BTW_INSTRUCTION_MARKER)
+  ) {
+    return ''
+  }
+  for (const marker of [`\n\n${RUNTIME_STATE_MARKER}\n`, `\n\n${BTW_INSTRUCTION_MARKER}`]) {
+    const index = text.lastIndexOf(marker)
+    if (index >= 0) return text.slice(0, index)
+  }
+  return text
 }
 
 function isDynamicTailText(text: string): boolean {
@@ -68,6 +77,9 @@ function isDynamicTailText(text: string): boolean {
     || text.startsWith(`\n\n${RUNTIME_STATE_MARKER}\n`)
     || text.includes(`\n\n${RUNTIME_STATE_MARKER}\n`)
     || text.startsWith(COMPACT_INSTRUCTION_MARKER)
+    || text.startsWith(BTW_INSTRUCTION_MARKER)
+    || text.startsWith(`\n\n${BTW_INSTRUCTION_MARKER}`)
+    || text.includes(`\n\n${BTW_INSTRUCTION_MARKER}`)
 }
 
 function hasDynamicTail(message: ModelMessage): boolean {

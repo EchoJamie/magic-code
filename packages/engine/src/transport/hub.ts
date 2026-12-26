@@ -67,6 +67,9 @@ export function createControlHub(onError?: (error: unknown) => void): ControlHub
     if (target === undefined) return
 
     switch (command.type) {
+      case 'btw.ask':
+      case 'btw.cancel':
+      case 'btw.close':
       case 'session.references':
       case 'memory.read':
       case 'memory.tidy':

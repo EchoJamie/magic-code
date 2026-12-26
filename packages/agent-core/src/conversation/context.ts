@@ -68,6 +68,8 @@ export type AssembleContextInput = {
   readonly onBudgetPressure?: (pressure: BudgetPressure) => void
   /** 是否启用一级批量工具输出微压缩（默认开启）。 */
   readonly prune?: boolean | undefined
+  /** 是否允许推进持久化的微压缩水位（默认 true；只读旁路快照设为 false，仅读取既有水位对齐前缀，零写库）。 */
+  readonly advancePrune?: boolean | undefined
   /** 仅用于同前缀压缩准备：提供预算水位用于对齐微压缩，但不执行 fitBudget 裁段。 */
   readonly pruneRoom?: number | undefined
   /**
@@ -285,7 +287,7 @@ export async function assembleContext(
   }
   const pruneRoom = input.pruneRoom ?? (input.budget === undefined ? undefined : Math.max(0, input.budget - preparationReserve(input.budget)))
   let prunedThrough = input.records.coverage.readPrunedThrough?.() ?? null
-  if (input.prune !== false && pruneRoom !== undefined) {
+  if (input.prune !== false && input.advancePrune !== false && pruneRoom !== undefined) {
     const next = computePruneAdvance(toolItems, prunedThrough, pruneRoom)
     if (next !== undefined) {
       input.records.coverage.advancePrunedThrough?.(next)
@@ -323,6 +325,21 @@ function formatDynamicTail(dynamicTail: string | undefined): string | undefined 
     : `${RUNTIME_STATE_HEADING}\n${trimmed}`
 }
 
+/** 在已有用户消息内容末尾追加一段尾注文本，同时兼容纯字符串与带图部件串。 */
+export function appendUserTail(
+  content: UserMessageContent,
+  tailBlock: string,
+): UserMessageContent {
+  if (tailBlock === '') return content
+  if (typeof content === 'string') {
+    return content === '' ? tailBlock : `${content}\n\n${tailBlock}`
+  }
+  return [
+    ...content,
+    { type: 'text', text: content.length === 0 ? tailBlock : `\n\n${tailBlock}` },
+  ]
+}
+
 /** 将动态尾块只附在出站消息最末尾：末尾已是 user 则合入该消息，否则作为非持久化 user 尾消息追加，确保各协议角色交替合法且前缀字节不变。 */
 function appendDynamicTail(
   messages: readonly ModelMessage[],
@@ -333,16 +350,7 @@ function appendDynamicTail(
   if (last === undefined || last.role !== 'user') {
     return [...messages, { role: 'user', content: tailBlock }]
   }
-  const updated: ModelMessage = typeof last.content === 'string'
-    ? { role: 'user', content: last.content === '' ? tailBlock : `${last.content}\n\n${tailBlock}` }
-    : {
-        role: 'user',
-        content: [
-          ...last.content,
-          { type: 'text', text: last.content.length === 0 ? tailBlock : `\n\n${tailBlock}` },
-        ],
-      }
-  return [...messages.slice(0, -1), updated]
+  return [...messages.slice(0, -1), { role: 'user', content: appendUserTail(last.content, tailBlock) }]
 }
 
 /**
@@ -749,6 +757,45 @@ export async function userBodyOf(
   return parts
 }
 
+export type EphemeralImageRef = Omit<Extract<InputRefEntry, { kind: 'image' }>, 'blob'> & {
+  readonly bytes: Uint8Array
+}
+
+export type EphemeralRefEntry = TextRefEntry | EphemeralImageRef
+
+/** 纯内存展开用户消息（文本材料与内存解码图片按引用原位排列，不读写持久化存储）。 */
+export function ephemeralUserBodyOf(
+  text: string,
+  refs: readonly EphemeralRefEntry[],
+): UserMessageContent {
+  const ordered = [...refs].sort((left, right) => left.at - right.at)
+  const texts = ordered.filter((ref): ref is TextRefEntry => ref.kind !== 'image')
+  if (texts.length === ordered.length) {
+    return inlineOf(text, texts)
+  }
+
+  const parts: UserContentPart[] = []
+  let cursor = 0
+  for (const ref of ordered) {
+    const end = Math.max(cursor, Math.min(ref.at + ref.marker.length, text.length))
+    if (ref.kind === 'image') {
+      pushText(parts, `${text.slice(cursor, end)}\n`)
+      parts.push({ type: 'text', text: `${imageHeadOf(ref)}\n` })
+      parts.push({ type: 'image', mime: ref.mime, data: ref.bytes })
+      pushText(parts, `\n${imageTailOf(ref)}\n`)
+      cursor = end
+      continue
+    }
+    const block = blockOf(ref)
+    if (block === undefined) continue
+    pushText(parts, `${text.slice(cursor, end)}\n`)
+    pushText(parts, `${block}\n`)
+    cursor = end
+  }
+  pushText(parts, text.slice(cursor))
+  return parts
+}
+
 /** 往部件串里添一段文字——**空串不进**（免得攒出一堆零长度部件，供应商那头还得各判一次）。 */
 function pushText(parts: UserContentPart[], text: string): void {
   if (text.length === 0) return
@@ -762,14 +809,14 @@ function pushText(parts: UserContentPart[], text: string): void {
  * 模型才知道这一块配的是哪一处交代（见文件头注那一条）。`label` 是**出处**（从哪儿来的
  * 那一张），不是它的名字——图不一定来自文件，名字与出处本就是两件事。
  */
-function imageHeadOf(ref: Extract<InputRefEntry, { kind: 'image' }>): string {
+function imageHeadOf(ref: Pick<Extract<InputRefEntry, { kind: 'image' }>, 'marker' | 'label' | 'external'>): string {
   const external = ref.external === true ? '（工作区外 · 只读附件）' : ''
 
   return `〔本次材料 · 图片 ${ref.marker}（来源 ${ref.label}${external}）〕`
 }
 
 /** 图片那一块的收尾——**边界**（同 `materialBlockOf` 那条理由），名字与抬头同一处取。 */
-function imageTailOf(ref: Extract<InputRefEntry, { kind: 'image' }>): string {
+function imageTailOf(ref: Pick<Extract<InputRefEntry, { kind: 'image' }>, 'marker'>): string {
   return `〔图片完 · ${ref.marker}〕`
 }
 

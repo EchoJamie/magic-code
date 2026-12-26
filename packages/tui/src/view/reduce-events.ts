@@ -418,6 +418,7 @@ export function reduce(
             : view.workspace,
       }
     case 'worktree.catalog':
+    case 'btw.state':
       return view
     case 'goal.changed': {
       const goalView = { ...view, goal: event.data.goal }

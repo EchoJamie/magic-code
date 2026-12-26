@@ -523,6 +523,8 @@ describe('事件契约', () => {
       'schedule.runs',
       'schedule.changed',
       'schedule.inbox.changed',
+      // 旁路只读快问属纯内存瞬时分支（退出即焚），流式增量与终态均不写入会话账本。
+      'btw.state',
     ])
   })
 

@@ -363,9 +363,14 @@ export type ExecutorToManager =
   | { readonly t: 'worktree.request'; readonly requestId: string; readonly request: import('../worktree/types.ts').WorktreeOperation }
   /** 受控 `schedule` 工具写请求（交由 Manager 弹确认卡并单写者落库）。 */
   | { readonly t: 'schedule.request'; readonly requestId: string; readonly request: ScheduleExecutorRequest }
+  /** 旁路只读快问状态与流式增量（Manager 按 forkId 定向回传给发起连接）。 */
+  | { readonly t: 'btw.state'; readonly payload: import('../conversation/events.ts').EventDataOf['btw.state'] }
 
 /** 管理者 → 执行者。 */
 export type ManagerToExecutor =
+  | { readonly t: 'btw.ask'; readonly session: SessionId; readonly forkId: string; readonly requestId: string; readonly text: string; readonly refs?: readonly import('../conversation/control.ts').InputRef[] }
+  | { readonly t: 'btw.cancel'; readonly session?: SessionId; readonly forkId: string; readonly requestId?: string }
+  | { readonly t: 'btw.close'; readonly session?: SessionId; readonly forkId: string }
   | { readonly t: 'compact'; readonly request: { readonly requestId: string; readonly focus?: string } }
   | { readonly t: 'compact.cancel'; readonly requestId: string }
   | { readonly t: 'memory.tidy'; readonly request: { readonly requestId: string; readonly focus?: string } }
