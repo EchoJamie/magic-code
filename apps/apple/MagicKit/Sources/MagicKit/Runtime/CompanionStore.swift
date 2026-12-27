@@ -302,6 +302,7 @@ public final class CompanionStore {
         guard !preferences else { throw URLError(.unsupportedURL) }
         guard case .companionResult(let result) = try await call(request) else { throw URLError(.badServerResponse) }
         // 设置错误可能同时附带可修复的快照，交给编辑页呈现。
+        if case .companionSessionCreate = request, result.session != nil { return result }
         if let failure = result.error, localRequest == nil { throw CompanionFailure(failure) }
         return result
     }

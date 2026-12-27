@@ -19,6 +19,8 @@ final class ComposerTests: XCTestCase {
         XCTAssertEqual(request.workspace, "/app")
         XCTAssertEqual(request.input.model?.choice, .arcane)
         XCTAssertEqual(request.input.goal, true)
+        XCTAssertEqual(request.input.annotations?.first?.label, "目标监督")
+        XCTAssertEqual(request.input.annotations?.first?.length, 0)
         let refs = try XCTUnwrap(request.input.refs)
         guard case .file(let selectedFile) = refs.first, case .skill(let selectedSkill) = refs.last else {
             return XCTFail("文件和技能应作为结构化引用发送")
@@ -46,9 +48,32 @@ final class ComposerTests: XCTestCase {
         XCTAssertEqual(request.nodeId, "mini")
         XCTAssertNil(request.input.model)
         XCTAssertEqual(request.input.insert, false)
+        XCTAssertEqual(request.input.annotations?.first?.label, "guard.ts:41")
+        XCTAssertEqual(request.input.annotations?.first?.kind, .line)
         XCTAssertEqual(request.input.text, "src/guard.ts:41\n> return old\n请解释这一行")
     }
 
+    func testCapabilityLabelsKeepTheirIdentityAfterSubmit() {
+        let draft = MobileDraft()
+        draft.attachments = [.capability(.review), .capability(.schedule), .capability(.swarm)]
+        draft.text = "检查变更"
+        guard case .companionSessionSubmit(let request) = draft.submission(session: "one", nodeId: nil,
+                workspace: "/app", running: false, lang: .zhHans) else { return XCTFail() }
+        XCTAssertEqual(request.input.annotations?.map(\.label), ["代码走查", "创建定时计划", "启动协作"])
+        XCTAssertEqual(request.input.text, "代码走查\n创建定时计划\n启动协作\n检查变更")
+    }
+
+    func testCompactionDoesNotAddAMessageToTheFollowUp() {
+        let draft = MobileDraft()
+        draft.toggle(.capability(.compact))
+        XCTAssertFalse(draft.hasMessage)
+        draft.text = "继续"
+        XCTAssertTrue(draft.hasMessage)
+        guard case .companionSessionSubmit(let request) = draft.submission(session: "s", nodeId: nil, workspace: "/app",
+                                                                          running: false, lang: .zhHans) else { return XCTFail() }
+        XCTAssertEqual(request.input.text, draft.text)
+        XCTAssertNil(request.input.annotations)
+    }
     func testRunningSessionUsesInsertAndOmitsRemovedAttachments() {
         let draft = MobileDraft()
         draft.text = "换个方向"

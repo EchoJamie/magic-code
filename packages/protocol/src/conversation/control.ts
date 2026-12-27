@@ -10,7 +10,7 @@ import type { InputManage, InputPurpose } from './input.ts'
  * `events.ts` 的判别联合视图 `KernelEvent`。
  */
 
-import type { InputRefPlace } from './entries.ts'
+import type { InputAnnotation, InputRefPlace } from './entries.ts'
 import type { BlobRef, RecordId, SessionId } from '../shared/ids.ts'
 import type { ModelChoice, ReasoningSetting } from '../shared/model.ts'
 import type { CollaborationCommand } from './work-coordination-control.ts'
@@ -76,6 +76,7 @@ export type InputRef = InputRefPlace &
 export type TurnOrigin = 'user' | 'goal' | 'schedule' | 'background' | 'collaboration'
 
 export type UserInput = {
+  readonly annotations?: readonly InputAnnotation[]
   readonly purpose?: InputPurpose
   readonly local?: true
   readonly origin?: TurnOrigin

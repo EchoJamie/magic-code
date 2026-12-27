@@ -33,7 +33,7 @@ import {
   resolveConnection,
   stripInputImageData,
 } from '@magic/agent-core'
-import { installInputCommands } from './commands-input.ts'
+import { broadcastGoal as sendGoal, installInputCommands } from './commands-input.ts'
 import type { Socket } from 'bun'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import { installReadCommands, READONLY_COMMANDS, welcomeNotices } from './commands-read.ts'
@@ -843,16 +843,7 @@ export function installCommands(ctx: ManagerContext): void {
     // set / resume 若当前处于空闲（Ready）则立即投递输入触发执行，若运行中则静默生效。
     if (command.type === 'goal.set' || command.type === 'goal.pause' || command.type === 'goal.resume' || command.type === 'goal.stop') {
       const broadcastGoal = (goalSession: string, goal: import('@magic/protocol').GoalObject | null, at: number) => {
-        const sent = new Set<number>()
-        if (!conn.link.closed) {
-          conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at, session: goalSession, kind: 'goal.changed', data: { goal } } })
-          sent.add(conn.id)
-        }
-        for (const watcher of clients.values()) {
-          if (!sent.has(watcher.id) && !watcher.link.closed && watcher.selectedSession === goalSession) {
-            watcher.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at, session: goalSession, kind: 'goal.changed', data: { goal } } })
-          }
-        }
+        sendGoal(ctx, goalSession, at, goal, conn)
         ctx.native.changed()
       }
       const isRunning = (goalSession: string): boolean => {

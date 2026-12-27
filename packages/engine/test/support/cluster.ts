@@ -192,6 +192,7 @@ export type FakeExecutorHandle = {
 }
 
 export function createControllableLauncher(opts?: {
+  readonly consume?: (session: string, ref: string, text: string) => number
   readonly deferReady?: boolean
   readonly deferBound?: boolean
   readonly exitOnBye?: boolean
@@ -262,6 +263,13 @@ export function createControllableLauncher(opts?: {
           }
           if (msg.cmd.type === 'input.submit') {
             const sid = handle.session ?? 'anon'
+            const { ref, text } = msg.cmd
+            if (opts?.consume && ref) {
+              const entry = opts.consume(sid, ref, text)
+              executorLink.send({ t: 'ev', event: { id: entry, session: sid, turn: null, at: Date.now(),
+                kind: 'message.user', data: { entry, refs: [ref] } } })
+              return
+            }
             executorLink.send({
               t: 'ev',
               event: {

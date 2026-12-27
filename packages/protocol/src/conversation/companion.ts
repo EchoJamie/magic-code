@@ -30,7 +30,7 @@ export type ScheduleSummary = {
 
 type Target = { readonly request: string; readonly nodeId?: string }
 type WorkspaceQuery = { readonly workspace: string; readonly session?: string }
-export type CompanionInput = Pick<UserInput, 'text' | 'refs' | 'insert' | 'model'> & { readonly goal?: boolean }
+export type CompanionInput = Pick<UserInput, 'text' | 'annotations' | 'refs' | 'insert' | 'model'> & { readonly goal?: boolean }
 
 export type CompanionSettings = Target & (
   | { readonly t: 'companion.settings.read' }

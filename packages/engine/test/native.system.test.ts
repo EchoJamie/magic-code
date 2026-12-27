@@ -229,7 +229,9 @@ describe('Swift 伴侣传输', () => {
       store.schedules.create({ id: 'daily', title: '日报', workspace, prompt: 'p', now: 1, status: 'paused', trigger: { kind: 'interval', everyMs: 86400000 }, nextRunAt: null })
       store.schedules.recordTerminalRun({ id: 'run', scheduleId: 'daily', sessionId: 'report', scheduledFor: 1, at: 2, outcome: 'succeeded', summary: '完成' })
       const port = reservePort()
-      const { launcher, spawns } = createControllableLauncher()
+      const { launcher, spawns } = createControllableLauncher({
+        consume: (session, ref, text) => store.serviceFor(session).inputs.consume(ref, 0, { kind: 'user', at: Date.now(), content: { text } })!,
+      })
       const paths = runPathsOf(magic, tmpdir())
       cleanups.push(() => rmSync(paths.dir, { recursive: true, force: true }))
       const started = await startManager({
@@ -263,7 +265,7 @@ describe('Swift 伴侣传输', () => {
       expect(store.readSessionSummary(created.session!)?.workspace).toEqual([workspace])
       const inputs = created.received.flatMap(m => m.t === 'cmd' && m.cmd.type === 'input.submit' ? [m.cmd] : [])
       expect(inputs).toMatchObject([
-        { refs: [{ kind: 'file', source: join(workspace, 'guard.ts') }, { kind: 'skill', source: skill, name: 'review' }] },
+        { annotations: [{ kind: 'capability', label: '目标监督', at: '@guard.ts\n/review\n'.length, length: 0 }], refs: [{ kind: 'file', source: join(workspace, 'guard.ts') }, { kind: 'skill', source: skill, name: 'review' }] },
         { text: '补充校验', insert: true },
       ])
       expect(store.goal.getGoal(created.session!)?.text).toContain('检查变更')

@@ -1,11 +1,19 @@
 import type { ManagerContext } from './context.ts'
 import type { ClientConn } from '../connections.ts'
-import type { Command, InputSubmit } from '@magic/protocol'
+import type { AgentModelConfig, Command, InputSubmit } from '@magic/protocol'
 import { PENDING_INPUT_LIMIT, pendingViews } from '@magic/protocol'
 import { bindSessionReferences, materializeInputImages } from '@magic/agent-core'
 import { readNotes } from '../memory.ts'
 
-export function acceptSessionInput(ctx: ManagerContext, target: string | { session: string; workspace?: string }, command: InputSubmit) {
+export function broadcastGoal(ctx: ManagerContext, session: string, at: number, goal = ctx.store.goal.getGoal(session), sender?: ClientConn) {
+  const message = { t: 'ev', gen: null, event: { id: 0, turn: null, at, session, kind: 'goal.changed', data: { goal } } } as const
+  if (sender && !sender.link.closed) sender.link.send(message)
+  for (const conn of ctx.connections.clients.values()) {
+    if (conn !== sender && !conn.link.closed && conn.selectedSession === session) conn.link.send(message)
+  }
+}
+
+export function acceptSessionInput(ctx: ManagerContext, target: string | { session: string; workspace?: string; model?: AgentModelConfig }, command: InputSubmit, promoteAt: 'accept' | 'consume' = 'accept') {
   const { store, now } = ctx
   const session = typeof target === 'string' ? target : target.session
   const ref = command.ref ?? crypto.randomUUID()
@@ -18,9 +26,10 @@ export function acceptSessionInput(ctx: ManagerContext, target: string | { sessi
     if (typeof target !== 'string') {
       store.createSession(session, now())
       if (target.workspace) store.anchorSessionWorkspace(session, [target.workspace])
+      if (target.model) store.setSessionModel(session, target.model.model, target.model.provider, target.model.choice)
     }
     records.inputs.accept({ ...command, ref }, now())
-    if (typeof target === 'string') ctx.scheduler?.promoteIfNeeded(session, command.origin, command.local)
+    if (typeof target === 'string' && promoteAt === 'accept') ctx.scheduler?.promoteIfNeeded(session, command.origin, command.local)
   })
   return { command: { ...command, ref }, session }
 }

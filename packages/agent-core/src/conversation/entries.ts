@@ -30,6 +30,7 @@ import type {
   BackgroundFinish,
   BackgroundWait,
   Content,
+  InputAnnotation,
   InputRefEntry,
   PlanNote,
   RecordId,
@@ -195,6 +196,7 @@ export async function appendUserEntry(
   text: string,
   input: {
     readonly refs?: readonly InputRefEntry[]
+    readonly annotations?: readonly InputAnnotation[]
     /**
      * **这一条不是用户说的**——内核自己投的（例如后台命令跑完或内部判决通知）。
      * 它走的是同一条通道（要进上下文给模型看），只是载荷里记下**说话人**：
@@ -210,10 +212,11 @@ export async function appendUserEntry(
 ): Promise<RecordId | undefined> {
   const refs = input.refs ?? []
   const payload =
-    refs.length === 0 && input.notice !== true && input.background === undefined
+    refs.length === 0 && !input.annotations?.length && input.notice !== true && input.background === undefined
       ? undefined
       : {
           ...(refs.length === 0 ? {} : { refs }),
+          ...(input.annotations?.length ? { annotations: input.annotations } : {}),
           ...(input.notice === true ? { notice: true as const } : {}),
           ...(input.background === undefined ? {} : { background: input.background }),
         }

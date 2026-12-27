@@ -170,6 +170,14 @@ export type UsedSkill = {
   readonly label: string
 }
 
+// 正文已包含能力提示或所选代码行，无需重新读取文件。范围沿用 InputRef 的 UTF-16 下标。
+export type InputAnnotation = {
+  readonly at: number
+  readonly length: number
+  readonly kind: 'capability' | 'line'
+  readonly label: string
+}
+
 /**
  * `user` 条目的载荷——**这条交代带了哪些技能材料**。
  *
@@ -334,6 +342,7 @@ export type InputRefPlace = {
  *   **不编一个 `at: 0` 出来**（那是替旧输入伪造原插入点，设计明写不许）。
  */
 export type UserPayload = {
+  readonly annotations?: readonly InputAnnotation[]
   readonly inputRefs?: readonly import('./control.ts').InputRef[]
   readonly local?: true
   readonly refs?: readonly InputRefEntry[]

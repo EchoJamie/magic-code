@@ -357,6 +357,7 @@ export function installLifecycle(ctx: ManagerContext): void {
         // rejected（「已受理后拒」语义）。只认执行者自己绑定会话的输入，不跨会话拒。
         if (message.session !== executor.run.session) return
         store.serviceFor(message.session).inputs.rejectPending(message.ref, message.reason, message.kind)
+        executor.companionInputs?.get(message.ref)?.(message.reason)
         const owner = collaborationInputs.get(message.ref)
         if (owner !== undefined && owner.target === message.session) collaborationInputs.delete(message.ref)
         ctx.pushRuns()
@@ -583,7 +584,11 @@ export function installLifecycle(ctx: ManagerContext): void {
       bgCtx.runFinalliesSync()
       return
     }
+    if (event.kind === 'message.user') {
+      for (const ref of event.data.refs ?? []) executor.companionInputs?.get(ref)?.()
+    }
     if (event.kind === 'input.settled' && event.data.ref !== undefined) {
+      if (!event.data.ok) executor.companionInputs?.get(event.data.ref)?.(event.data.reason ?? '输入未被接收')
       const owner = collaborationInputs.get(event.data.ref)
       if (owner !== undefined) {
         if (event.data.stage !== 'accepted') collaborationInputs.delete(event.data.ref)
@@ -701,6 +706,7 @@ export function installLifecycle(ctx: ManagerContext): void {
         }
       })
     }
+    for (const settle of executor.companionInputs?.values() ?? []) settle(reason)
     control.retire(executor, reason)
 
     const at = now()

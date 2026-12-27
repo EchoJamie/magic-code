@@ -138,6 +138,7 @@ export type ManagerScheduler = {
   readonly hasActiveTimer: () => boolean
   readonly isScheduleTurn: (executor: Executor) => boolean
   readonly isScheduleSessionRunning: (sessionId: string) => boolean
+  readonly broadcastPromotion: (run: ScheduleRunRecord) => void
   readonly promoteIfNeeded: (sessionId: string, origin?: TurnOrigin, local?: boolean) => boolean
   readonly list: (query?: { readonly workspace?: string }) => readonly ScheduleRecord[]
   readonly runs: (query?: {
@@ -596,7 +597,9 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       }
       broadcastInboxChanged(result.run)
     }
-    stopExecutorIfUnwatched(active.executor, '定时任务执行完毕')
+    const queuedReply = store.serviceFor(active.sessionId).inputs.list().some(row =>
+      row.input.origin === 'user' && (row.state === 'pending' || row.state === 'executing'))
+    if (result?.run.inboxStatus !== 'promoted' && !queuedReply) stopExecutorIfUnwatched(active.executor, '定时任务执行完毕')
     drainQueues()
     rearm()
   }
@@ -909,12 +912,16 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     if (ctx.storeClosed) return false
     const result = store.schedules.promoteSessionRun(sessionId, now())
     if (!result.promoted || result.run === undefined) return false
-    broadcastInboxChanged(result.run)
+    broadcastPromotion(result.run)
+    return true
+  }
+
+  function broadcastPromotion(run: ScheduleRunRecord) {
+    broadcastInboxChanged(run)
     for (const conn of clients.values()) {
       if (conn.link.closed || ctx.gateway?.isRemoteTargeted(conn.id)) continue
       void ctx.catalog(conn)
     }
-    return true
   }
 
   function create(
@@ -1365,6 +1372,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     isScheduleTurn,
     isScheduleSessionRunning,
     promoteIfNeeded,
+    broadcastPromotion,
     list: (query) => store.schedules.list(
       query?.workspace === undefined ? undefined : { workspace: normalizeScheduleWorkspace(query.workspace) },
     ),

@@ -10,7 +10,7 @@ import { readRichHistory } from '../rich-history.ts'
 import { ARCHIVED_NOTE } from '../session-management.ts'
 import { listNodeWorkspaces, validateTargetWorkspace } from '../work-context.ts'
 import { requestCompaction } from './commands.ts'
-import { acceptSessionInput } from './commands-input.ts'
+import { acceptSessionInput, broadcastGoal } from './commands-input.ts'
 import { mutateSchedule } from './scheduler.ts'
 import type { ManagerContext } from './context.ts'
 
@@ -84,8 +84,14 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
       }
       return { error: mutateSchedule(scheduler!, command) }
     }
-    case 'companion.history':
-      return readRichHistory(store, msg.session, msg.before)
+    case 'companion.history': {
+      const page = await readRichHistory(store, msg.session, msg.before)
+      if (msg.before !== undefined) return page
+      const latest = store.latestEvent(msg.session, ['compact.state', 'message.user'])
+      const compact = latest?.kind === 'compact.state' ? latest.data.reason : undefined
+      const note = [store.latestInputFailure(msg.session), compact].filter(Boolean).join('\n')
+      return { ...page, note: note || undefined }
+    }
     case 'companion.paths.list':
     case 'companion.skills.list':
     case 'companion.model.list': {
@@ -140,20 +146,47 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
         if (sessions.isArchived(msg.session)) throw new Error(ARCHIVED_NOTE)
         workspace = meta.workspace?.[0]
       }
-      const { text, refs, model, insert } = msg.input
+      const { text, refs, annotations, model, insert } = msg.input
       const session = existing ?? crypto.randomUUID()
+      // 伴侣首选档位随会话保存，不能作为终端 /model 指令改写节点默认值。
+      const selection = existing === null && model ? await resolveManagedModel({ magic, environment: environment(), model }) : undefined
       const target = ctx.liveOf(session) ?? ctx.spawn({
-        session, explicit: existing !== null, cwd: workspace ?? magic.home, explicitWorkspace: workspace, environment: environment(), switch: model,
+        session, explicit: existing !== null, cwd: workspace ?? magic.home, explicitWorkspace: workspace, environment: environment(),
       })
       if (!target) throw new Error('无法启动执行进程')
-      const result = acceptSessionInput(ctx, existing ?? { session, workspace }, { type: 'input.submit', text, refs, model, insert })
+      const queued = target.run.busy || target.run.turnActive || scheduler?.isScheduleSessionRunning(session)
+      const report = existing && scheduler?.isScheduleTurn(target)
+      const result = acceptSessionInput(ctx, existing ?? { session, workspace, model: selection }, {
+        type: 'input.submit', text, origin: 'user',
+        ...(refs && { refs }), ...(annotations && { annotations }), ...(insert && { insert }),
+      }, 'consume')
       if (!result.command) return { error: result.reason }
-      if (msg.input.goal) store.goal.setGoal(session, { text: text.trim(), setAt: ctx.now() })
+      const receipt = queued ? undefined : Promise.withResolvers<string | undefined>()
+      if (receipt || report || msg.input.goal) {
+        const { ref } = result.command
+        const pending = target.companionInputs ??= new Map<string, (error?: string) => void>()
+        pending.set(ref, error => {
+          pending.delete(ref)
+          if (error === undefined) {
+            if (report) scheduler!.broadcastPromotion(store.schedules.getRunBySession(session)!)
+            if (msg.input.goal) {
+              const at = ctx.now()
+              store.goal.setGoal(session, { text: text.trim(), setAt: at })
+              broadcastGoal(ctx, session, at)
+            }
+          }
+          receipt?.resolve(error)
+        })
+      }
       for (const client of ctx.connections.clients.values()) {
         if (client.selectedSession === session && !client.target) ctx.connections.bind(client, target)
       }
       ctx.deliver(target, result.command)
       ctx.native.changed()
+      if (receipt) {
+        const error = await receipt.promise
+        if (error !== undefined) return { session, error }
+      }
       return { session }
     }
   }

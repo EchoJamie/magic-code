@@ -958,7 +958,11 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
       assertSessionId(session)
       return {
         coverage: createCoverageRecords(db, session, entry => appendEntry(session, entry), { nextId: () => ids.next(), appendEvent: event => appendEvent(session, event) }),
-        inputs:createInputRecords(db,session,entry=>appendEntry(session,entry),at=>ensureSession.run(session,at,workspaceColumn)),
+        inputs: createInputRecords(db, session, (entry, input) => {
+          // 伴侣回复的材料在执行者侧读取，首条正文与战报转正共用消费事务。
+          if (input.origin === 'user' && !input.local) schedules.promoteSessionRun(session, entry.at)
+          return appendEntry(session, entry)
+        }, at => ensureSession.run(session, at, workspaceColumn)),
         collaboration,
         nextId: () => ids.next(),
         allocateTurn: (at, after) => allocateTurn(session, at, after),

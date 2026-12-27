@@ -1001,6 +1001,24 @@ public struct CompanionRequestCompanionHistory: Codable, Hashable, Sendable {
     }
 }
 
+public enum InputAnnotationKind: String, CaseIterable, Codable, Hashable, Sendable {
+    case capability = "capability"
+    case line = "line"
+}
+
+public struct InputAnnotation: Codable, Hashable, Sendable {
+    public var at: Double
+    public var length: Double
+    public var kind: InputAnnotationKind
+    public var label: String
+    public init(at: Double, length: Double, kind: InputAnnotationKind, label: String) {
+        self.at = at
+        self.length = length
+        self.kind = kind
+        self.label = label
+    }
+}
+
 public struct InputRefNote: Codable, Hashable, Sendable {
     public var at: Double
     public var marker: String
@@ -1138,12 +1156,14 @@ public struct CompanionInput: Codable, Hashable, Sendable {
     public var model: ModelSwitchRequest?
     public var insert: Bool?
     public var text: String
+    public var annotations: [InputAnnotation]?
     public var refs: [InputRef]?
     public var goal: Bool?
-    public init(model: ModelSwitchRequest? = nil, insert: Bool? = nil, text: String, refs: [InputRef]? = nil, goal: Bool? = nil) {
+    public init(model: ModelSwitchRequest? = nil, insert: Bool? = nil, text: String, annotations: [InputAnnotation]? = nil, refs: [InputRef]? = nil, goal: Bool? = nil) {
         self.model = model
         self.insert = insert
         self.text = text
+        self.annotations = annotations
         self.refs = refs
         self.goal = goal
     }

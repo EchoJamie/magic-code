@@ -79,9 +79,15 @@ final class MobileDraft {
         else { attachments.append(item) }
     }
 
+    var hasMessage: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            attachments.contains { $0 != .capability(.goal) && $0 != .capability(.compact) }
+    }
+
     func submission(session: String?, nodeId: String?, workspace: String, running: Bool, lang: MagicLanguage) -> CompanionRequest {
         var body = ""
         var refs = [InputRef]()
+        var annotations = [InputAnnotation]()
         for item in attachments {
             // 引用偏移与引擎的 String.slice 共用 UTF-16 码元下标。
             let at = Double(body.utf16.count)
@@ -99,11 +105,15 @@ final class MobileDraft {
             case let .line(path, number, code):
                 // 引用的是点击时看到的变更，删除行不能再从当前文件中读取。
                 body += path + (number.map { ":\($0)" } ?? "") + "\n> " + code + "\n"
+                annotations.append(.init(at: at, length: Double(body.utf16.count) - at, kind: .line, label: item.label(lang)))
+            case .capability(.compact): continue
             case .capability(let mode):
                 if mode != .goal { body += mode.title(lang) + "\n" }
+                annotations.append(.init(at: at, length: Double(body.utf16.count) - at, kind: .capability, label: mode.title(lang)))
             }
         }
-        var input = CompanionInput(insert: running && insert, text: body + text, refs: refs.isEmpty ? nil : refs)
+        var input = CompanionInput(insert: running && insert, text: body + text,
+                                   annotations: annotations.isEmpty ? nil : annotations, refs: refs.isEmpty ? nil : refs)
         if attachments.contains(.capability(.goal)) { input.goal = true }
         let request = UUID().uuidString
         if let session {

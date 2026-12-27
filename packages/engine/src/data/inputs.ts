@@ -52,7 +52,7 @@ function ofRow(row: InputRow): StoredInput {
 export function createInputRecords(
   db: Database,
   session: string,
-  append: (entry: NewEntry) => RecordId,
+  append: (entry: NewEntry, input: UserInput) => RecordId,
   ensure: (at: number) => void,
 ): InputRecords {
   const get = (ref: string): StoredInput | undefined => {
@@ -123,7 +123,7 @@ export function createInputRecords(
             return undefined
           }
         }
-        const id = append(entry)
+        const id = append(entry, row.input)
         const markConsumed = db.query("UPDATE inputs SET state='consumed',entry=?,turn=?,revision=revision+1,failed_from=NULL WHERE session=? AND ref=? AND state IN ('pending','executing')")
         markConsumed.run(id, entry.turn ?? null, session, ref)
         for (const extra of extras ?? []) {

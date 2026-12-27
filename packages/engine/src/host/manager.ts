@@ -50,6 +50,7 @@ import { installNotices } from './manager/notices.ts'
 import { installProjection, nativeSessionPage } from './manager/projection.ts'
 import { installPlacement } from './manager/placement.ts'
 import { installCommands } from './manager/commands.ts'
+import { broadcastGoal } from './manager/commands-input.ts'
 import { installLifecycle } from './manager/lifecycle.ts'
 import { installKeepAlive } from './manager/keep-alive.ts'
 import { installScheduler } from './manager/scheduler.ts'
@@ -546,6 +547,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     store,
     now,
     publish: event => {
+      lateHooks.native.changed()
       for (const conn of clients.values()) {
         if (conn.selectedSession === event.session) conn.link.send({ t: 'ev', gen: null, event })
       }
@@ -1251,12 +1253,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       kickoff = { text: trimmed }
       note = '已设定 /goal'
     }
-    const goal = store.goal.getGoal(root)
-    for (const conn of connections.clients.values()) {
-      if (!conn.link.closed && conn.selectedSession === root) {
-        conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: ts, session: root, kind: 'goal.changed', data: { goal } } })
-      }
-    }
+    broadcastGoal(ctx, root, ts)
     if (kickoff !== undefined) {
       const live = ctx.liveOf(root)
       const isRunning = live !== undefined && (live.run.busy || live.run.turnActive || (live.run.ended === undefined && !live.run.ready))

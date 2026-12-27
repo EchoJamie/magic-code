@@ -732,6 +732,33 @@ describe('Manager scheduler (Layer 1)', () => {
     expect(afterPromote.map(x => x.id)).toContain(run.sessionId)
   }))
 
+  test('伴侣排队接管定时会话后，原轮次完成仍保留执行者处理待办', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+    const schedule = h.scheduler.create({ title: '日报', workspace: ws, prompt: '日报', trigger: { kind: 'interval', everyMs: 60_000 } })
+    h.scheduler.runNow(schedule.id)
+    const { id, sessionId: session } = h.launched[0]!.run
+    const executor = h.ctx.liveOf(session)!
+    h.ctx.onEvent(executor, { id: 1, at: h.now(), turn: 1, session, kind: 'turn.start', data: {} })
+    const response = await localCompanion(h.ctx, { t: 'companion.session.submit', request: 'queue', session, input: { text: '继续', goal: true } })
+    expect(response.session).toBe(session)
+    h.ctx.onEvent(executor, { id: 2, at: h.now(), turn: 1, session, kind: 'turn.end', data: { reason: 'settled' } })
+    expect(store.schedules.getRun(id)).toMatchObject({ outcome: 'succeeded', inboxStatus: 'unread' })
+    expect(h.stopReasons).toBeEmpty()
+    const inputs = store.serviceFor(session).inputs
+    const row = inputs.list().at(-1)!
+    const { conn, sent } = makeClient(7, session)
+    h.clients.set(conn.id, conn)
+    const entry = inputs.consume(row.ref, row.revision, { kind: 'user', at: h.now(), content: { text: row.input.text } })!
+    const revision = h.scheduler.revision
+    h.ctx.onEvent(executor, { id: 3, at: h.now(), turn: null, session, kind: 'message.user', data: { entry, refs: [row.ref] } })
+    expect(store.schedules.getRun(id)?.inboxStatus).toBe('promoted')
+    expect(sent).toContainEqual(expect.objectContaining({ t: 'ev', event: expect.objectContaining({
+      session, kind: 'goal.changed', data: { goal: expect.objectContaining({ text: '继续' }) },
+    }) }))
+    expect(h.scheduler.revision).toBeGreaterThan(revision)
+  }))
+
   test('对话委派确认卡：取消零副作用，确认后落库并重挂单定时器', () => withTempDir(async ({ dir, ws, store }) => {
     const h = makeHarness(dir, ws, store)
     await h.ready()
