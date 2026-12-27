@@ -304,7 +304,11 @@ describe('Schedule & Inbox system integration (Layer 2)', () => {
     expect(reply.session).toBe('report')
     expect(store.schedules.getRun('r')?.inboxStatus).toBe('promoted')
     await waitUntil(() => client.latestProjection().scheduleSummary?.unreadCount === 0, '移出 Inbox')
-    const created = await rpc({ t: 'companion.session.create', request: 'create', workspace: ws, input: { text: '新需求' } })
+    const created = await rpc({ t: 'companion.session.create', request: 'create', workspace: ws, input: { text: '新需求', goal: true } })
+    expect(store.goal.getGoal(created.session!)?.text).toBe('新需求')
+    await rpc({ t: 'companion.compact', request: 'compact', session: created.session! })
+    const events = await Array.fromAsync(store.serviceFor(created.session!).readEvents(created.session!))
+    expect(events.some(e => e.kind === 'compact.state' && e.data.requestId === 'compact' && e.data.accepted)).toBe(true)
     expect(store.readSessionSummary(created.session!)?.workspace).toEqual([ws])
     await rpc({ t: 'companion.session.submit', request: 'insert', session: 'report', input: { text: '补充', insert: true } })
     const original = spawns.find(s => s.request.session === 'report')!

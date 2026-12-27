@@ -101,9 +101,9 @@ test('用户引用依位置转成 Chip，保留推理、通知、交接身份，
     },
     { id: 2, at: 2, kind: 'user', content: { text: '后台完成' }, payload: { notice: true } },
     { id: 3, at: 3, kind: 'user', content: { text: '交接' }, payload: { handoff: true } },
-    { id: 4, at: 4, kind: 'assistant', content: { text: '完成' }, payload: { reasoning: '检查文件' } },
+    { id: 4, at: 4, kind: 'assistant', content: { text: '完成' }, payload: { reasoning: '检查文件', reasoningMs: 2100 } },
   ])
   expect(rows.map(row => row.kind)).toEqual(['user', 'notice', 'handoff', 'assistant'])
   expect(rows[0]).toMatchObject({ blocks: [{ spans: [{ text: '请核查' }] }], refs: [{ label: 'main.ts' }] })
-  expect(rows[3]?.reasoning).toBe('检查文件')
+  expect(rows[3]).toMatchObject({ reasoning: '检查文件', reasoningMs: 2100 })
 })

@@ -75,6 +75,26 @@ Magic Engine 是独立于 TUI 与 macOS App 的常驻宿主进程：退出终端
 
 `magic-engine cluster status` 列出 `cluster.companions` 的名称与 ID。使用 `magic-engine cluster revoke-companion <id>` 可单独断开并撤销该设备，其他连接不受影响。`/cluster reset-pairing` 会同时清除全部伴侣配对。
 
+### 移动端连接与提醒
+
+在 Mac 的「引擎」页选择「配对设备」，填写手机经局域网或 Tailscale 可访问的地址。在 iPhone 或 iPad 的「设置 → 引擎与配对」扫码。Bonjour 服务名为 `_magiccode._tcp`。邀请中的设备令牌保存到系统钥匙串，连接时核对目标节点公钥。删除本地配对后，可在签发端撤销对应设备。
+
+可选的锁屏提醒由常在线的 Engine 发送。在该节点 `<magicBase>/push.json` 配置所用通道并重启 Engine。以下为开发签名设备的 APNs 示例。
+
+```json
+{
+  "apns": {
+    "teamId": "TEAM_ID",
+    "keyId": "KEY_ID",
+    "keyPath": "AuthKey.p8",
+    "topic": "com.magiccode.mobile",
+    "sandbox": true
+  }
+}
+```
+
+`keyPath` 使用绝对路径或相对数据目录的路径。私钥仅留在发送端。生产推送省略 `sandbox`。在移动端配对后点「启用锁屏通知」授权，设备令牌随该设备授权撤销。使用 Bark 时，将顶层 `bark` 设为所用服务的设备地址（含设备密钥），可独立使用。待审批和计划熔断触发紧急提醒，成功战报仅在顶层 `reports` 为 `true` 时推送。点击提醒通过 `magiccode://` 打开相应会话、计划或战报。
+
 ### 切换目标节点与远端工作区（`/target` 与 `--node`）
 
 - **终端内热切换**：

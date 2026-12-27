@@ -414,6 +414,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
   ): void {
     if (ctx.storeClosed) return
     ctx.native.changed()
+    if (action === 'faulted') ctx.mobilePush?.('schedule', scheduleId, ctx.cluster.getSelfNodeId())
     sendToLocalClients('schedule.changed', {
       ...(requestId === undefined ? {} : { requestId }),
       action,
@@ -584,6 +585,9 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
         broadcastChanged('faulted', active.scheduleId, result.schedule, undefined, error ?? '连续失败 3 次已自动暂停')
       } else if (isOnceNonManual && result.schedule !== undefined) {
         broadcastChanged('completed', active.scheduleId, result.schedule)
+      }
+      if (result.run.outcome === 'succeeded' && result.run.inboxStatus === 'unread') {
+        ctx.mobilePush?.('report', result.run.id, ctx.cluster.getSelfNodeId())
       }
       broadcastInboxChanged(result.run)
     }

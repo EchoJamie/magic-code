@@ -45,6 +45,7 @@ import Foundation
         }
         let value = try await store.rpc(.companionSettingsRead(.init(request: "remote", nodeId: invite.nodeId)))
         guard value.snapshot != nil else { throw CompanionFailure(value.error ?? "节点设置缺失") }
+        try await mobileConversation(store, nodeId: invite.nodeId)
         store.disconnect()
 
         // 在处理 welcome 之前拒绝不匹配的 TLS 公钥，确保不能仅靠消息中的 nodeId 冒充节点。
@@ -55,6 +56,29 @@ import Foundation
         do { try await wrong.listen { _ in received = true; wrong.close() } }
         catch { if !received { FileHandle.standardOutput.write(try JSONEncoder().encode(value)); return } }
         throw CompanionFailure("错误指纹通过握手")
+    }
+
+    @MainActor static func mobileConversation(_ store: CompanionStore, nodeId: String) async throws {
+        await store.refresh()
+        guard let workspace = store.workspaces.first?.path, let report = store.reports.first else {
+            throw CompanionFailure("工作区或战报缺失")
+        }
+        let files = try await store.rpc(.companionPathsList(.init(request: "paths", nodeId: nodeId, query: "guard", workspace: workspace)))
+        let skills = try await store.rpc(.companionSkillsList(.init(request: "skills", nodeId: nodeId, workspace: workspace)))
+        guard let file = files.paths?.rows.first, let skill = skills.skills?.skills.first else {
+            throw CompanionFailure("远端文件或技能缺失")
+        }
+        let draft = MobileDraft()
+        draft.attachments = [.file(file), .skill(skill), .capability(.goal)]
+        draft.text = "检查变更"
+        let created = try await store.rpc(draft.submission(session: nil, nodeId: nodeId, workspace: workspace, running: false, lang: .zhHans))
+        guard let id = created.session else { throw CompanionFailure("未返回新会话") }
+        draft.text = "补充校验"
+        draft.attachments = []
+        draft.insert = true
+        _ = try await store.rpc(draft.submission(session: id, nodeId: nodeId, workspace: workspace, running: true, lang: .zhHans))
+        draft.text = "展开细节"
+        _ = try await store.rpc(draft.submission(session: report.sessionId, nodeId: nodeId, workspace: workspace, running: false, lang: .zhHans))
     }
 
     @MainActor static func run() async throws {

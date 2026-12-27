@@ -109,6 +109,7 @@ export type RichEntry = {
   readonly kind: 'user' | 'assistant' | 'notice' | 'handoff' | 'local' | 'agent-message' | 'summary' | 'activity'
   readonly blocks: readonly RichBlock[]
   readonly reasoning?: string
+  readonly reasoningMs?: number
   readonly refs?: readonly RichRef[]
   readonly sender?: string
   readonly activity?: RichActivity

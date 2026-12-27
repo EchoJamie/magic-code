@@ -43,7 +43,9 @@ public struct RichBlockView: View {
     @Environment(\.magicStyle) private var style
     private let blocks: [RichBlock]
     private let onEvidence: ((EntryReference) -> Void)?
-    public init(blocks: [RichBlock], onEvidence: ((EntryReference) -> Void)? = nil) {
+    private let onPatch: ((FilePatch) -> Void)?
+    public init(blocks: [RichBlock], onEvidence: ((EntryReference) -> Void)? = nil, onPatch: ((FilePatch) -> Void)? = nil) {
+        self.onPatch = onPatch
         self.blocks = blocks
         self.onEvidence = onEvidence
     }
@@ -94,7 +96,13 @@ public struct RichBlockView: View {
                 switch blocks[range.lowerBound] {
                 case .code(let code): CodeView(code: code)
                 case .rule: style.hairline.frame(height: 0.5)
-                case .diff(let diff): UnifiedAndSplitDiffView(patch: diff.patch)
+                case .diff(let diff):
+                    #if os(iOS)
+                    if let onPatch { FilePatchCard(patch: diff.patch, onPatch: onPatch) }
+                    else { UnifiedAndSplitDiffView(patch: diff.patch) }
+                    #else
+                    UnifiedAndSplitDiffView(patch: diff.patch)
+                    #endif
                 case .table(let table): NativeTableGridView(rows: table.rows)
                 case .diagram(let graph): DiagramCanvasView(diagram: graph.diagram)
                 default:
@@ -182,20 +190,30 @@ private struct NativeTableGridView: View {
     }
 
     var body: some View {
-        ScrollView(.horizontal) { grid }
+        ScrollView(.horizontal) { grid.padding(.trailing, 30) }
             .overlay(alignment: .topTrailing) {
                 Button { inspecting = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
                     .buttonStyle(.plain).foregroundStyle(style.muted).padding(4).background(style.bg)
                     .accessibilityLabel(lang("展开表格", "Expand table"))
             }
-            .sheet(isPresented: $inspecting) {
+            .richInspector(isPresented: $inspecting) {
                 VStack {
                     Button(lang("关闭", "Close")) { inspecting = false }.frame(maxWidth: .infinity, alignment: .trailing)
                     ScrollView([.vertical, .horizontal]) { grid }
-                }.padding().background(style.bg)
+                }.padding().foregroundStyle(style.primary).background(style.bg)
                 #if os(macOS)
                 .frame(minWidth: 640, minHeight: 420)
                 #endif
             }
+    }
+}
+
+extension View {
+    func richInspector<Content: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) -> some View {
+        #if os(iOS)
+        fullScreenCover(isPresented: isPresented, content: content)
+        #else
+        sheet(isPresented: isPresented, content: content)
+        #endif
     }
 }

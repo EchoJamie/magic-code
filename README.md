@@ -4,6 +4,10 @@
 
 关闭终端、收起面板或退出 App 后，Engine 中已受理的工作继续运行。终端断线时保留记录与草稿，按 `ctrl+r` 明确重连；重连与恢复都不会自动发送草稿。
 
+## iPhone 与 iPad
+
+用 Xcode 打开 [MagicMobile](apps/apple/MagicMobile.xcodeproj)，目标为 iOS / iPadOS 26。移动端与 macOS 共用 MagicKit。扫码、设备授权和可选的 APNs / Bark 提醒见[伴侣设备配对](skills/magic-docs/references/models-and-cluster.md#原生伴侣设备配对)。
+
 ## macOS App
 
 开发目标为 macOS 26 / arm64、Xcode 与 Bun。分别构建 `magic-cli`、`magic-engine` 和 Swift App（当前版本线 `0.3.0`，内部构建号 `YYYYMMDDHHMM` 写入 `CFBundleVersion` 与 `SOFTWARE_BUILD`），运行时以原生协议号（`NATIVE_PROTOCOL = 5`）判定兼容，不再对软件构建版本号作硬绑定：
@@ -52,7 +56,7 @@ Bun workspaces 采用 **6 包 + 2 TS App + 原生客户端 + `test/faux`**：
 | --- | --- |
 | `apps/cli` | 极薄 CLI 入口、终端重连与 `magic` 命令（生产面仅 `@magic/protocol` + `@magic/tui`） |
 | `apps/engine` | `@magic/engine-app`：Engine 进程入口、`magic-engine` CLI、组件安装与 `doctor`（装配 `@magic/coding`） |
-| `apps/apple` | SwiftUI/AppKit 客户端、状态栏、通知、Terminal 与设置 |
+| `apps/apple` | MagicKit、macOS MagicCode 与 iOS/iPadOS MagicMobile |
 | `packages/content` | `@magic/content`：Markdown AST、语法着色与词级 Diff 解析 |
 | `packages/protocol` | `@magic/protocol`：跨端 Wire 编解码、配置/偏好 Schema 与共享值类型；零 I/O、零运行时依赖 |
 | `packages/agent-core` | `@magic/agent-core`：通用 Agent 底座——模型适配、MCP 接入、对话循环、工具运行时、记忆笔记与协作编排 |

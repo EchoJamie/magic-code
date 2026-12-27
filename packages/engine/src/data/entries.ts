@@ -124,7 +124,7 @@ export function assertEntryShape(entry: NewEntry): void {
   if (entry.kind === 'assistant') {
     if (entry.payload !== undefined && !isAssistantPayload(entry.payload)) {
       throw new Error(
-        'assistant 载荷只接受 reasoning 字符串与伴随思考的 reasoningState',
+        'assistant 载荷只接受思考文本、耗时与协议状态',
       )
     }
     return
@@ -247,8 +247,9 @@ function isPlanStepStatus(value: unknown): boolean {
 /** 思考协议数据。 */
 function isAssistantPayload(payload: unknown): payload is AssistantPayload {
   if (!isRecord(payload)) return false
-  if (Object.keys(payload).some((key) => !['reasoning', 'reasoningState'].includes(key))) return false
+  if (Object.keys(payload).some((key) => !['reasoning', 'reasoningMs', 'reasoningState'].includes(key))) return false
   if (typeof payload['reasoning'] !== 'string') return false
+  if (payload['reasoningMs'] !== undefined && typeof payload['reasoningMs'] !== 'number') return false
   const state = payload['reasoningState']
   if (state === undefined) return true // 旧记录
   if (!isRecord(state) || Object.keys(state).some(key => !['provider', 'model', 'protocol', 'endpoint', 'details', 'items'].includes(key))) return false

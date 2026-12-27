@@ -370,11 +370,12 @@ export type UserPayload = {
  * ⚠️ 它是**这一家这一个模型**的私有协议内容：换供应商时由适配决定带不带
  * （设计：「不转发给其它供应商」）。
  *
- * reasoning 保存思考文本；reasoningState 保存来源及供应商要求的回传数据。
+ * reasoning 保存思考文本，reasoningMs 记录展示用耗时，reasoningState 保存供应商回传数据。
  * 旧的仅含 reasoning 的记录继续可读；无思考时可仅保存本次请求提供的知识身份。
  */
 export type AssistantPayload = {
   readonly reasoning: string
+  readonly reasoningMs?: number
   readonly reasoningState?: ReasoningState
 }
 

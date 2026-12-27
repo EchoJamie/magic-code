@@ -42,6 +42,37 @@ import { buildWorkContextSnapshot, localWorkOriginOf, validateTargetWorkspace } 
 import type { ClientConn } from '../connections.ts'
 import type { ManagerContext } from './context.ts'
 
+export function requestCompaction(
+  ctx: ManagerContext, request: Extract<Command, { type: 'compact.request' }>,
+  conn: Pick<ClientConn, 'cwd' | 'explicitWorkspace' | 'environment'>,
+) {
+  const { sessions, store, lastRuns, connections, control } = ctx
+  return ctx.compactions.request(request, async (signal, started) => {
+    const release = sessions.admit(sessions.workRoot(request.session))
+    try {
+      signal.throwIfAborted()
+      if (ctx.stopped) throw new Error('Engine 正在停止')
+      const entries = await store.readEntriesBack(request.session, undefined, 1)
+      if (entries.length === 0) return { requestId: request.requestId, state: 'no-material', reason: '没有可压缩材料' }
+      const workspace = await memoryWorkspace(store, request.session, [])
+      signal.throwIfAborted()
+      const previous = lastRuns.get(request.session)
+      let executor = ctx.liveOf(request.session)
+      if (executor?.run.stopping || executor === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) throw new Error('上一次执行尚未完全结束，暂未执行压缩')
+      executor ??= ctx.spawn({
+        session: request.session,
+        explicit: true,
+        cwd: workspace[0] ?? conn.cwd,
+        ...(workspace.length === 0 && conn.explicitWorkspace !== undefined ? { explicitWorkspace: conn.explicitWorkspace } : {}),
+        environment: conn.environment,
+      })
+      if (executor === undefined) throw new Error('无法启动执行进程以完成压缩')
+      for (const watcher of connections.clients.values()) if (watcher.selectedSession === request.session && watcher.target !== executor) connections.bind(watcher, executor)
+      return await control.compact(executor, request, signal, started)
+    } finally { release() }
+  })
+}
+
 /** 客户端命令的受理、路由与回执。 */
 export function installCommands(ctx: ManagerContext): void {
   const { options, now, store, lastRuns, connections, sessions, compactions, control, collaboration, environments, collaborationInputs, questionRequests, diagnosticLog, identity } = ctx
@@ -762,30 +793,7 @@ export function installCommands(ctx: ManagerContext): void {
       const request = command
       const state = request.type === 'compact.query' ? await compactions.query(request.session, request.requestId)
         : request.type === 'compact.cancel' ? await compactions.cancel(request.session, request.requestId)
-        : await compactions.request(request, async (signal, started) => {
-          const release = sessions.admit(workRoot(request.session))
-          try {
-            signal.throwIfAborted()
-            if (ctx.stopped) throw new Error('Engine 正在停止')
-            const entries = await store.readEntriesBack(request.session, undefined, 1)
-            if (entries.length === 0) return { requestId: request.requestId, state: 'no-material', reason: '没有可压缩材料' }
-            const workspace = await memoryWorkspace(store, request.session, [])
-            signal.throwIfAborted()
-            const previous = lastRuns.get(request.session)
-            let executor = ctx.liveOf(request.session)
-            if (executor?.run.stopping || executor === undefined && previous !== undefined && (previous.ended === undefined || previous.reclaimPending || previous.reclaimNote !== undefined)) throw new Error('上一次执行尚未完全结束，暂未执行压缩')
-            executor ??= ctx.spawn({
-              session: request.session,
-              explicit: true,
-              cwd: workspace[0] ?? conn.cwd,
-              ...(workspace.length === 0 && conn.explicitWorkspace !== undefined ? { explicitWorkspace: conn.explicitWorkspace } : {}),
-              environment: conn.environment,
-            })
-            if (executor === undefined) throw new Error('无法启动执行进程以完成压缩')
-            for (const watcher of clients.values()) if (watcher.selectedSession === request.session && watcher.target !== executor) connections.bind(watcher, executor)
-            return await control.compact(executor, request, signal, started)
-          } finally { release() }
-        })
+        : await requestCompaction(ctx, request, conn)
       if (!conn.link.closed) conn.link.send({ t: 'ev', gen: null, event: { id: 0, turn: null, at: now(), session: request.session, kind: 'compact.state', data: state } })
       return
     }

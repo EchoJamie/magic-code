@@ -472,6 +472,8 @@ describe('Manager scheduler (Layer 1)', () => {
 
   test('连续失败 3 次自动熔断 faulted，成功清零，且下次触发注入 4 行上次运行摘要', () => withTempDir(async ({ dir, ws, store }) => {
     const h = makeHarness(dir, ws, store)
+    const pushes: string[][] = []
+    h.ctx.mobilePush = (kind, id, nodeId) => pushes.push([kind, id, nodeId!])
     const { conn, sent } = makeClient(1)
     h.clients.set(1, conn)
     await h.ready()
@@ -515,6 +517,7 @@ describe('Manager scheduler (Layer 1)', () => {
 
     const faulted = store.schedules.get(s.id)!
     expect(faulted.status).toBe('faulted')
+    expect(pushes).toEqual([['report', h.launched[0]!.run.id, 'node-1'], ['schedule', s.id, 'node-1']])
     expect(scheduleSummary(h.ctx, 'local').faultedCount).toBe(1)
     expect(faulted.consecutiveFailures).toBe(3)
     expect(faulted.nextRunAt).toBeNull()

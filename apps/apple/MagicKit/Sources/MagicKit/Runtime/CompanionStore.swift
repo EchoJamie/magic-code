@@ -109,7 +109,15 @@ public final class CompanionStore {
         catch { self.error = error.localizedDescription }
     }
 
-    private func selectSource(_ source: String) {
+    #if os(iOS)
+    public func forgetPairing() {
+        disconnect()
+        selectSource(nil)
+        error = nil
+    }
+    #endif
+
+    private func selectSource(_ source: String?) {
         // 切换入口保留本机战报；直连机器的目录和会话不跨入口复用。
         guard source != cacheSource else { return }
         sessions = []

@@ -4,7 +4,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createWorkingNotes, PREVIEW_LIMIT } from '@magic/agent-core'
@@ -40,7 +40,7 @@ import {
   type Link,
   type Manager,
 } from '../src/index.ts'
-import { createTempMagic, runCleanups, startNode, type CleanupStack } from './support/cluster.ts'
+import { createControllableLauncher, createTempMagic, runCleanups, type CleanupStack } from './support/cluster.ts'
 import { connectManager, localLinks, reservePort, waitUntil, type ManagerClient } from './support/runtime.ts'
 
 async function compileHarness(root: string) {
@@ -62,7 +62,9 @@ async function compileHarness(root: string) {
       '-swift-version', '6',
       '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macosx26.0`,
       '-parse-as-library',
+      '-module-name', 'MagicKit',
       ...files,
+      'apps/apple/MagicMobile/Composer/MobileDraft.swift',
       'apps/apple/MagicCodeTests/MemoryHarness.swift',
       '-o',
       binary,
@@ -209,15 +211,42 @@ describe('Swift 伴侣传输', () => {
     }
   }, 80_000)
 
-  test('Swift WSS 配对直连校验节点公钥并读取目标节点设置', async () => {
+  test('Swift WSS 钉扎直连读取节点设置，移动端选取远端文件与技能、新建多轮对话并回复战报', async () => {
     const cleanups: CleanupStack = []
     try {
       const magic = createTempMagic(cleanups, 'swift', 'wss')
+      const workspace = join(realpathSync(magic.home), 'app')
+      const skill = join(workspace, '.magic/skills/review')
+      mkdirSync(skill, { recursive: true })
+      writeFileSync(join(skill, 'SKILL.md'), '---\nname: review\ndescription: Review changes\n---\nReview the changes.')
+      writeFileSync(join(workspace, 'guard.ts'), 'const ok = true')
+      const store = createRecordsStore({ dataDir: magic.base, workspace: [workspace] })
+      cleanups.push(() => store.close())
+      writeFileSync(join(magic.base, 'config.json'), JSON.stringify({ workspaceRoots: [workspace] }))
+      store.createSession('report', 1)
+      store.anchorSessionWorkspace('report', [workspace])
+      store.schedules.create({ id: 'daily', title: '日报', workspace, prompt: 'p', now: 1, status: 'paused', trigger: { kind: 'interval', everyMs: 86400000 }, nextRunAt: null })
+      store.schedules.recordTerminalRun({ id: 'run', scheduleId: 'daily', sessionId: 'report', scheduledFor: 1, at: 2, outcome: 'succeeded', summary: '完成' })
       const port = reservePort()
-      await startNode(cleanups, magic, { nodeName: 'mini', listenPort: port })
+      const { launcher, spawns } = createControllableLauncher()
+      const paths = runPathsOf(magic, tmpdir())
+      cleanups.push(() => rmSync(paths.dir, { recursive: true, force: true }))
+      const started = await startManager({
+        magic, paths, launch: launcher, nodeName: 'mini',
+        coding: { materialsProvider: { create: ({ workspace }) => ({
+          async candidates(query) {
+            const path = join(workspace.roots()[0]!, 'guard.ts')
+            return { rows: existsSync(path) && 'guard.ts'.includes(query) ? [{ path, display: 'guard.ts', kind: 'file', external: false }] : [] }
+          },
+          async load() { throw new Error('候选检索不应读取附件正文') },
+        }) } },
+      })
+      if (started.role !== 'manager') throw new Error('隔离 Engine 未启动')
+      cleanups.push(async () => { started.manager.stop('test-done'); await started.manager.waitUntilExit() })
       const observer = await connectClusterObserver(magic)
       if (!observer) throw new Error('未接入本机控制面')
       cleanups.push(() => observer.close())
+      await observer.applyAction({ type: 'listen.set', enabled: true, host: '127.0.0.1', port })
       const result = await observer.applyAction({ type: 'companion.issue', name: 'Mac', endpoint: `127.0.0.1:${port}` })
       if (!result.encodedInvite) throw new Error('设备配对失败')
       const child = Bun.spawn([binary, 'wss'], {
@@ -229,6 +258,18 @@ describe('Swift 伴侣传输', () => {
       ])
       expect(code, error).toBe(0)
       expect(JSON.parse(output).snapshot.base).toBe(magic.base)
+      const created = spawns.find(s => s.request.session !== 'report')!
+      expect(store.readSessionSummary(created.session!)?.workspace).toEqual([workspace])
+      const inputs = created.received.flatMap(m => m.t === 'cmd' && m.cmd.type === 'input.submit' ? [m.cmd] : [])
+      expect(inputs).toMatchObject([
+        { refs: [{ kind: 'file', source: join(workspace, 'guard.ts') }, { kind: 'skill', source: skill, name: 'review' }] },
+        { text: '补充校验', insert: true },
+      ])
+      expect(store.goal.getGoal(created.session!)?.text).toContain('检查变更')
+      expect(store.schedules.getRun('run')?.inboxStatus).toBe('promoted')
+      expect(spawns.find(s => s.request.session === 'report')?.received).toContainEqual(
+        expect.objectContaining({ t: 'cmd', cmd: expect.objectContaining({ type: 'input.submit', text: '展开细节' }) }),
+      )
     } finally {
       await runCleanups(cleanups)
     }

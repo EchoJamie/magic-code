@@ -1,4 +1,19 @@
-# Magic Code 原生 macOS App
+# Magic Code 原生客户端
+
+`MagicKit` 共享生成协议、传输、投影与原生富文本组件。修改伴侣协议后在根目录运行 `bun scripts/codegen-swift-protocol.ts`。
+
+## iOS / iPadOS 26
+
+打开 `apps/apple/MagicMobile.xcodeproj` 并选择 `MagicMobile`。可用以下命令分别在两类模拟器执行构建与测试。
+
+```sh
+xcodebuild -project apps/apple/MagicMobile.xcodeproj -scheme MagicMobile -destination 'platform=iOS Simulator,name=iPhone 16' test
+xcodebuild -project apps/apple/MagicMobile.xcodeproj -scheme MagicMobile -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5)' test
+```
+
+真机签名需选择开发团队，启用推送通知和时效性通知，确保 Bundle ID 与 APNs topic 一致。扫码和推送配置见[设备配对](../../skills/magic-docs/references/models-and-cluster.md#原生伴侣设备配对)。
+
+## macOS App
 
 SwiftUI／AppKit 提供图形客户端，`magic-cli` 提供终端入口（用户命令仍为 `magic`），`magic-engine` 提供执行服务与本机管理入口。两份 Bun standalone 分别构建，运行中的 CLI 和 Engine 安装在 App 包外。Engine 是由当前登录会话的 launchd 托管的管理者主进程。App 与 TUI 分别接入它，退出任一入口不停止已受理工作。当前目标为 macOS 26 / arm64。
 

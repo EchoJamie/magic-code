@@ -200,6 +200,7 @@ export type SessionManagement = { readonly session: string; readonly action: 'ar
 export type SessionManagementResult = SessionManagement & { readonly ok: boolean; readonly archived?: boolean; readonly error?: string }
 
 export type NativeRequest =
+  | { readonly t: 'companion.push.register'; readonly request: string; readonly token?: string }
   | import('./companion.ts').CompanionRPC
   | ({ readonly t: 'native.memory'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId } & import('./notes.ts').NoteReadQuery)
   | ({ readonly t: 'native.memory.source'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId } & Omit<import('./control.ts').MemorySourceRead, 'type' | 'requestId' | 'session'>)

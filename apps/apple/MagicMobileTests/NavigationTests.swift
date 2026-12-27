@@ -1,0 +1,89 @@
+import MagicKit
+import XCTest
+
+@MainActor final class NavigationTests: XCTestCase {
+    func testLinksKeepEngineAndSelectTheExactDestination() throws {
+        let model = MobileModel()
+        for kind in ["session", "report", "schedule"] {
+            let link = try XCTUnwrap(MobileLink(URL(string: "magiccode://\(kind)/same-id?node=mini")!))
+            model.route(link)
+            let target = DesktopTarget("same-id", nodeId: "mini")
+            switch kind {
+            case "session": XCTAssertEqual(model.session, target)
+            case "report":
+                XCTAssertEqual(model.linkedReport, target)
+                XCTAssertEqual(model.session, target)
+            default:
+                XCTAssertNil(model.linkedReport)
+                XCTAssertEqual(model.schedule, target)
+                XCTAssertEqual(model.sheet, .schedules)
+            }
+        }
+        XCTAssertNil(MobileLink(URL(string: "magiccode://other/1")!))
+    }
+
+    func testChoosingWorkspaceKeepsUnsentTextAndTierAndDropsForeignFiles() {
+        let model = MobileModel()
+        model.draft.text = "Read the report"
+        model.draft.tier = .spell
+        model.draft.attachments = [.capability(.goal), .file(.init(path: "/a/b", display: "b", kind: .file, external: false))]
+        let space = CompanionWorkspace(path: "/src", label: "src", source: .recent, nodeId: "mini", nodeName: "mini")
+        model.newSession(in: space, keepInput: true)
+        XCTAssertEqual(model.node, "mini")
+        XCTAssertEqual(model.roots, ["/src"])
+        XCTAssertEqual(model.draft.text, "Read the report")
+        XCTAssertEqual(model.draft.tier, .spell)
+        XCTAssertEqual(model.draft.attachments, [.capability(.goal)])
+        model.newSession(in: space)
+        XCTAssertTrue(model.draft.text.isEmpty)
+    }
+
+    func testRefreshedWorkspaceCountsDoNotInvalidateTheDraft() {
+        let model = MobileModel()
+        var space = CompanionWorkspace(path: "/src", label: "src", source: .recent, nodeId: "mini", nodeName: "mini")
+        model.newSession(in: space)
+        let ref = MobileAttachment.file(.init(path: "/src/b", display: "b", kind: .file, external: false))
+        model.draft.toggle(ref)
+        space.sessionCount = 4
+        model.newSession(in: space, keepInput: true)
+        XCTAssertEqual(model.draft.attachments, [ref])
+        let create = model.draft.submission(session: nil, nodeId: space.nodeId, workspace: space.path, running: false, lang: .en)
+        guard case .companionSessionCreate(let request) = create else { return XCTFail() }
+        XCTAssertNil(request.input.model)
+    }
+
+    func testRemovingPairingClearsConversationAndDraft() {
+        let model = MobileModel()
+        model.invite = CompanionInvite(nodeId: "node", endpoint: "localhost", token: "fake")
+        model.open(.init("chat", nodeId: "node"), entry: 2)
+        model.draft.text = "Draft"
+        model.changePairing(nil)
+        XCTAssertNil(model.session)
+        XCTAssertNil(model.entry)
+        XCTAssertTrue(model.draft.text.isEmpty)
+        XCTAssertFalse(model.store.connected)
+    }
+
+    func testPlanHistoryOpensReportOutsideTheInboxPageAndPromotionKeepsTheThread() {
+        let model = MobileModel()
+        let item = CompanionReport(id: "past", scheduleId: "plan", sessionId: "thread",
+            scheduledFor: 0, startedAt: 0, endedAt: 1, outcome: .succeeded, summary: "done", error: nil,
+            inboxStatus: .archived, promotedAt: nil, nodeId: "mini", nodeName: "mini", title: "Nightly", workspace: "/src")
+        model.show(item)
+        XCTAssertEqual(model.report, item)
+        XCTAssertEqual(model.roots, ["/src"])
+        model.open(DesktopTarget("thread", nodeId: "mini"))
+        XCTAssertNil(model.report)
+        XCTAssertEqual(model.session?.id, item.sessionId)
+    }
+
+    func testConversationGroupingPrefersActiveThenCalendarDay() {
+        var row = NativeSession(archived: false, canArchive: false, terminalOpen: false, id: "a",
+                                at: 0, state: .waiting)
+        XCTAssertEqual(DrawerContent.Bucket.group(row), .running)
+        row.state = .idle
+        XCTAssertEqual(DrawerContent.Bucket.group(row), .earlier)
+        row.at = Date.now.timeIntervalSince1970 * 1000
+        XCTAssertEqual(DrawerContent.Bucket.group(row), .today)
+    }
+}

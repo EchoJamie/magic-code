@@ -716,12 +716,30 @@ export function buildOfflineClusterProjection(loaded: LoadedNetworkState): Clust
     listen: loaded.network.listen,
     listening: false,
     peers,
-    companions: loaded.network.companions,
+    companions: loaded.network.companions?.map(({ id, name }) => ({ id, name })),
   }
 }
 
 export function companionDeviceId(token: string): string {
   return createHash('sha256').update(token).digest('hex')
+}
+
+export function registerPushToken(magic: MagicHome, deviceId: string, token?: string) {
+  return withNetworkLock(magic, path => {
+    const loaded = readNetworkLocked(path)
+    if (!loaded.ok) return loaded
+    const { network, stamp } = loaded
+    const devices = network.companions ?? []
+    const current = devices.find(device => device.id === deviceId)
+    if (!current) return { ok: false, error: '配对已撤销' }
+    if (current.apnsToken === token) return { ok: true, stamp }
+    const companions = devices.map(device => {
+      if (device.id === deviceId) return { ...device, apnsToken: token }
+      if (token && device.apnsToken === token) return { id: device.id, name: device.name }
+      return device
+    })
+    return writeNetworkLocked(path, { ...network, companions }, stamp)
+  })
 }
 
 export async function updateCompanionPairing(

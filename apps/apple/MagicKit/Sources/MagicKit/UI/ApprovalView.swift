@@ -7,7 +7,9 @@ public struct ApprovalView: View {
     @Environment(\.magicLanguage) private var lang
     @State private var adjusting = false
     @State private var text = ""
+    #if os(macOS)
     @State private var password = ""
+    #endif
     @State private var failure: String?
 
     public init(work: NativeWork, store: CompanionStore) {
@@ -17,7 +19,9 @@ public struct ApprovalView: View {
 
     private func answer(_ value: QuestionAnswer) {
         guard let identity = store.identity else { return }
+        #if os(macOS)
         password = ""
+        #endif
         Task {
             do {
                 let response = try await store.call(.nativeQuestionAnswer(.init(request: UUID().uuidString,
@@ -31,6 +35,9 @@ public struct ApprovalView: View {
     }
 
     public var body: some View {
+        #if os(iOS)
+        InlineApprovalWidget(work: work, adjusting: $adjusting, text: $text, failure: failure, answer: answer)
+        #else
         VStack(alignment: .leading, spacing: 6) {
             switch work.pendingQuestion {
             case .choiceInput(let question):
@@ -76,5 +83,6 @@ public struct ApprovalView: View {
                 failure = nil
                 adjusting = false
             }
+        #endif
     }
 }

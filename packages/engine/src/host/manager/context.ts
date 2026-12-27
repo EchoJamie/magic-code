@@ -247,6 +247,7 @@ export type ManagerContext = {
   toggleNativeGoal(input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   stopWorkForNative(session: string, gen: number, report: (phase: StopPhase, note?: string) => void): void
   closeConfigWatch: () => Promise<void>
+  mobilePush?: import('../mobile-push.ts').MobilePush
   cluster: Cluster
   router: import('../cluster-router.ts').ClusterRouter
   remoteWorks: import('../remote-works.ts').RemoteWorksAggregator

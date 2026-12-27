@@ -9,6 +9,7 @@ import { resolveManagedModel } from '../../state/agent-models.ts'
 import { readRichHistory } from '../rich-history.ts'
 import { ARCHIVED_NOTE } from '../session-management.ts'
 import { listNodeWorkspaces, validateTargetWorkspace } from '../work-context.ts'
+import { requestCompaction } from './commands.ts'
 import { acceptSessionInput } from './commands-input.ts'
 import { mutateSchedule } from './scheduler.ts'
 import type { ManagerContext } from './context.ts'
@@ -81,6 +82,11 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
       if (result?.kind === 'model.catalog') return { models: result.data }
       throw new Error('未取得目录')
     }
+    case 'companion.compact': {
+      const state = await requestCompaction(ctx, { type: 'compact.request', session: msg.session, requestId: msg.request },
+        { cwd: magic.home, environment: environment() })
+      return state.accepted ? {} : { error: state.reason }
+    }
     case 'companion.turn.interrupt': {
       const live = ctx.liveOf(msg.session)
       if (live) ctx.deliver(live, { type: 'turn.interrupt' })
@@ -121,6 +127,7 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
       if (!target) throw new Error('无法启动执行进程')
       const result = acceptSessionInput(ctx, existing ?? { session, workspace }, { type: 'input.submit', text, refs, model, insert })
       if (!result.command) return { error: result.reason }
+      if (msg.input.goal) store.goal.setGoal(session, { text: text.trim(), setAt: ctx.now() })
       for (const client of ctx.connections.clients.values()) {
         if (client.selectedSession === session && !client.target) ctx.connections.bind(client, target)
       }

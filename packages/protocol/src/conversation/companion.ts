@@ -25,7 +25,7 @@ export type ScheduleSummary = {
 
 type Target = { readonly request: string; readonly nodeId?: string }
 type WorkspaceQuery = { readonly workspace: string; readonly session?: string }
-export type CompanionInput = Pick<UserInput, 'text' | 'refs' | 'insert' | 'model'>
+export type CompanionInput = Pick<UserInput, 'text' | 'refs' | 'insert' | 'model'> & { readonly goal?: boolean }
 
 export type CompanionSettings = Target & (
   | { readonly t: 'companion.settings.read' }
@@ -43,6 +43,7 @@ export type CompanionRPC = CompanionSettings | (Target & (
   | ({ readonly t: 'companion.skills.list' } & WorkspaceQuery)
   | { readonly t: 'companion.model.list'; readonly session?: string }
   | { readonly t: 'companion.model.switch'; readonly session: string; readonly model: ModelSwitchRequest }
+  | { readonly t: 'companion.compact'; readonly session: string }
   | { readonly t: 'companion.turn.interrupt'; readonly session: string }
 ))
 

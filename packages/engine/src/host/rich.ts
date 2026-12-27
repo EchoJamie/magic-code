@@ -162,8 +162,8 @@ export function richHistory(entries: readonly Entry[]): RichEntry[] {
     if (entry.kind === 'user') rows.push(userMessage(entry))
     else {
       const sender = entry.kind === 'agent-message' ? 'sender' in entry.payload ? entry.payload.sender : entry.payload.senderId : undefined
-      const reasoning = entry.kind === 'assistant' ? entry.payload?.reasoning : undefined
-      rows.push({ id, at, kind: entry.kind, blocks: richBlocks(textOf(entry.content)), sender, reasoning })
+      const { reasoning, reasoningMs } = (entry.kind === 'assistant' ? entry.payload : undefined) ?? {}
+      rows.push({ id, at, kind: entry.kind, blocks: richBlocks(textOf(entry.content)), sender, reasoning, reasoningMs })
     }
   }
   flush()

@@ -9,7 +9,7 @@ struct DiagramCanvasView: View {
     let diagram: RichDiagram
 
     private func graph() -> some View {
-        Canvas { context, size in
+        Canvas { [style] context, size in
             let ratio = min(size.width / diagram.width, size.height / diagram.height)
             context.translateBy(x: (size.width - diagram.width * ratio) / 2, y: (size.height - diagram.height * ratio) / 2)
             context.scaleBy(x: ratio, y: ratio)
@@ -60,7 +60,7 @@ struct DiagramCanvasView: View {
             graph().frame(height: 200).background(style.bg).contentShape(Rectangle())
                 .overlay(alignment: .topTrailing) { Image(systemName: "arrow.up.left.and.arrow.down.right").padding(8) }
         }.buttonStyle(.plain).accessibilityLabel(lang("放大图表", "Expand diagram"))
-        .sheet(isPresented: $inspecting) {
+        .richInspector(isPresented: $inspecting) {
             VStack {
                 HStack {
                     Button("−") { scale /= 1.2 }
@@ -74,7 +74,7 @@ struct DiagramCanvasView: View {
                 }.defaultScrollAnchor(.center)
                     .simultaneousGesture(MagnifyGesture().updating($zoom) { value, state, _ in state = value.magnification }
                         .onEnded { scale *= $0.magnification })
-            }.background(style.bg)
+            }.foregroundStyle(style.primary).background(style.bg)
             #if os(macOS)
             .frame(minWidth: 720, minHeight: 520)
             #endif

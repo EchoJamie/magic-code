@@ -137,7 +137,10 @@ export function decodeNativeMessage(value: unknown): NativeRequest | NativeRespo
       valid = string(value.request) && string(value.t === 'companion.session.create' ? value.workspace : value.session) && object(value.input) && string(value.input.text) &&
         (value.input.text.trim() !== '' || (Array.isArray(value.input.refs) && value.input.refs.length > 0))
       break
-    case 'companion.history': case 'companion.turn.interrupt': case 'companion.model.switch':
+    case 'companion.push.register':
+      valid = string(value.request) && (value.token === undefined || string(value.token))
+      break
+    case 'companion.compact': case 'companion.history': case 'companion.turn.interrupt': case 'companion.model.switch':
       valid = string(value.request) && string(value.session)
       break
     case 'companion.paths.list': case 'companion.skills.list':

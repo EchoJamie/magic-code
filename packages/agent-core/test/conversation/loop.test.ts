@@ -45,6 +45,26 @@ function rolesOf(stage: Stage, requestIndex: number): readonly string[] {
 }
 
 describe('主循环 · Faux 全链', () => {
+  test('推理用时按思考片段至下一段正文的事件时间计算', async () => {
+    const stage = makeStage({ turns: [{ thinking: '比较两组结果', text: '结论' }] })
+    const runtime = makeLoopRuntime(stage)
+    const stream = runtime.gateway.stream.bind(runtime.gateway)
+    const gateway = {
+      stream(...args: Parameters<typeof stream>) {
+        const response = stream(...args)
+        async function* events() {
+          for await (const event of response.events) {
+            if (event.kind === 'model.delta') yield { ...event, at: event.data.channel === 'thinking' ? 100 : 2200 }
+            else yield event
+          }
+        }
+        return { ...response, events: events() }
+      },
+    }
+    await run({ ...runtime, gateway }, '请比较')
+    expect(stage.records.entries.find(entry => entry.kind === 'assistant')?.payload).toMatchObject({ reasoningMs: 2100 })
+  })
+
   test('一轮：调用 → 工具 → 回填 → 收束（事件序列与条目逐条对得上）', async () => {
     const stage = makeStage({
       turns: [

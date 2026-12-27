@@ -53,35 +53,44 @@ public struct UnifiedAndSplitDiffView: View {
         }.padding(.horizontal, 10).frame(height: 32).background(style.elevated)
     }
 
-    private func cell(_ line: RichDiffLine, number: Double?) -> some View {
+    @ViewBuilder private func cell(_ line: RichDiffLine, number: Double?) -> some View {
         let added = line.kind == .add
         let removed = line.kind == .del
         let paint = added ? style.ok : removed ? style.danger : Color.clear
         let fill = added ? style.diffAdd : removed ? style.diffDel : line.kind == .hunk ? style.elevated : style.bg
-        return HStack(alignment: .top, spacing: 0) {
-            paint.frame(width: 3)
-            if line.kind != .hunk && line.kind != .meta {
+        if line.kind == .hunk || line.kind == .meta {
+            Text(style.code(line.tokens)).padding(.vertical, 6).padding(.horizontal, 12)
+                .frame(width: width > 0 ? width / (sideBySide ? 2 : 1) : nil, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading).background(fill)
+        } else {
+            HStack(alignment: .top, spacing: 0) {
+                paint.frame(width: 3)
                 if !compact && !sideBySide { gutter(line.oldLine) }
+                #if os(iOS)
+                gutter(number, prefix: added ? "+" : removed ? "−" : "")
+                #else
                 gutter(number)
                 Text(added ? "+" : removed ? "−" : " ").foregroundStyle(paint).frame(width: 14)
+                #endif
+                Text(style.code(line.tokens, changed: added ? style.diffAddStrong : style.diffDelStrong))
+                    .fixedSize(horizontal: !wrap && !sideBySide, vertical: true)
+                    .padding(.horizontal, 4)
             }
-            Text(style.code(line.tokens, changed: added ? style.diffAddStrong : style.diffDelStrong))
-                .fixedSize(horizontal: !wrap && !sideBySide, vertical: true)
-                .padding(.horizontal, 4)
+            .frame(minHeight: onLine == nil ? 18 : 24, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(fill).contentShape(Rectangle()).onTapGesture { onLine?(line) }
         }
-        .frame(minHeight: 18, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
-        .background(fill).contentShape(Rectangle()).onTapGesture { onLine?(line) }
     }
 
-    private func gutter(_ number: Double?) -> some View {
-        Text(number.map { String(Int($0)) } ?? "").font(.system(size: 11, design: .monospaced))
+    private func gutter(_ number: Double?, prefix: String = "") -> some View {
+        Text(number.map { prefix + String(Int($0)) } ?? "").font(.system(size: 11, design: .monospaced))
             .foregroundStyle(style.subtle).frame(width: 34, alignment: .trailing)
     }
 
     @ViewBuilder private var rows: some View {
         if sideBySide {
             let groups = Dictionary(grouping: patch.lines, by: \.row)
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(groups.keys.sorted(), id: \.self) { key in
                     let pair = groups[key]!
                     HStack(alignment: .top, spacing: 0) {
@@ -94,7 +103,7 @@ public struct UnifiedAndSplitDiffView: View {
                 }
             }
         } else {
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(patch.lines.indices, id: \.self) { index in
                     let line = patch.lines[index]
                     cell(line, number: compact ? line.newLine ?? line.oldLine : line.newLine)
@@ -106,6 +115,14 @@ public struct UnifiedAndSplitDiffView: View {
     public var body: some View {
         VStack(spacing: 0) {
             if showHeader { header }
+            #if os(iOS)
+            if !showHeader && !compact {
+                Picker("Diff", selection: $split) {
+                    Text(lang("统一", "Unified")).tag(false)
+                    Text(lang("并排", "Split")).tag(true)
+                }.pickerStyle(.segmented).padding(8)
+            }
+            #endif
             if wrap || sideBySide { rows }
             else { ScrollView(.horizontal) { rows.frame(minWidth: width, alignment: .leading) } }
         }

@@ -1,7 +1,6 @@
-#if os(macOS)
 import SwiftUI
 
-struct ScheduleEditorSheet: View {
+public struct ScheduleEditorSheet: View {
     enum Cadence { case once, interval, cron }
     let store: CompanionStore
     let editing: CompanionSchedule?
@@ -19,7 +18,7 @@ struct ScheduleEditorSheet: View {
     @State private var failure: String?
     @State private var busy = false
 
-    init(store: CompanionStore, editing: CompanionSchedule?) {
+    public init(store: CompanionStore, editing: CompanionSchedule?) {
         self.store = store
         self.editing = editing
         _workspace = State(initialValue: editing.map { DesktopTarget($0.workspace, nodeId: $0.nodeId) })
@@ -47,7 +46,7 @@ struct ScheduleEditorSheet: View {
         }
     }
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(editing == nil ? lang("新建计划", "New Schedule") : lang("编辑计划", "Edit Schedule"))
                 .font(.system(size: 17, weight: .semibold))
@@ -76,7 +75,12 @@ struct ScheduleEditorSheet: View {
                     .disabled(workspace == nil || title.isEmpty || prompt.isEmpty)
             }
         }
-        .padding(22).frame(width: 510).background(style.bg).disabled(busy)
+        #if os(macOS)
+        .padding(22).frame(width: 510)
+        #else
+        .padding(.vertical, 20).padding(.horizontal, 16)
+        #endif
+        .background(style.bg).disabled(busy)
     }
 
     private func save() {
@@ -101,4 +105,3 @@ struct ScheduleEditorSheet: View {
         }
     }
 }
-#endif

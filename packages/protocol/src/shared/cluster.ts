@@ -105,7 +105,7 @@ export type ClusterNetworkFile = {
   readonly identity?: ClusterIdentityRecord
   readonly listen: ClusterListenConfig
   readonly peers: Readonly<Record<ClusterNodeId, ClusterPeerRecord>>
-  readonly companions?: readonly CompanionDevice[]
+  readonly companions?: readonly (CompanionDevice & { readonly apnsToken?: string })[]
 }
 
 /** 仅在生成二维码时返回。nodeId 即 TLS 证书 SPKI 的 SHA-256 指纹。 */

@@ -1,3 +1,4 @@
+import { createMobilePush } from './mobile-push.ts'
 import { companion, scheduleSummary } from './manager/companion.ts'
 import {
   CONFIG_FILE_NAME,
@@ -720,7 +721,11 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
   })
 
+  const mobilePush = createMobilePush(options.magic, channel => {
+    diagnosticLog.write('warn', 'mobile.push.failed', { ...identity, reason: channel })
+  })
   const remoteWorks = createRemoteWorksAggregator({
+    mobilePush,
     cluster,
     router,
     onChanged: () => lateHooks.native.changed('local-only'),
@@ -817,6 +822,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     set closeConfigWatch(value) { state.flags.closeConfigWatch = value },
     cluster,
     router,
+    mobilePush,
     remoteWorks,
     get gateway() { return lateHooks.gateway },
     set gateway(value) { lateHooks.gateway = value },

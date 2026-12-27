@@ -51,6 +51,7 @@ import {
   importClusterInvite,
   loadNetworkFile,
   privateKeyPemOf,
+  registerPushToken,
   removeClusterPeer,
   resetClusterPairing,
   setClusterListen,
@@ -146,7 +147,7 @@ type InboundSocketData = {
 }
 
 /** 伴侣仅接入原生控制面，不加入节点路由，也不接收本机管理权限。 */
-function companionSocket(ws: ServerWebSocket<InboundSocketData>) {
+function companionSocket(magic: MagicHome, ws: ServerWebSocket<InboundSocketData>) {
   const receivers: Array<(message: Wire) => void> = []
   const onClose: Array<() => void> = []
   const link: Link = {
@@ -165,6 +166,12 @@ function companionSocket(ws: ServerWebSocket<InboundSocketData>) {
       const message = decodeNativeMessage(value)
       if (!message || message.t === 'hello' || message.t === 'native.cluster.action' || message.t === 'native.engine.stop') {
         ws.close(1008, 'companion-only')
+        return
+      }
+      if (message.t === 'companion.push.register') {
+        void registerPushToken(magic, ws.data.deviceId!, message.token).then(result => {
+          link.send({ t: 'companion.result', request: message.request, error: result.ok ? undefined : result.error })
+        })
         return
       }
       if (message.t === 'native.question.answer' && message.answer.kind === 'secret-auth') {
@@ -312,6 +319,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
   let selfNodeId: ClusterNodeId | undefined
   let lastReconciledStamp: string | null | undefined
   let server: Server<InboundSocketData> | undefined
+  let advertisement: Bun.Subprocess | undefined
   let activeListenSignature: string | undefined
   let listening = false
   let listenError: string | undefined
@@ -393,7 +401,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
       listening,
       ...(listenError === undefined ? {} : { listenError }),
       peers: peerList,
-      companions: network.companions,
+      companions: network.companions?.map(({ id, name }) => ({ id, name })),
     }
   }
 
@@ -1608,6 +1616,11 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
   const inboundWrappers = new Map<number, ActiveConnection>()
 
   const stopListener = async (): Promise<void> => {
+    if (advertisement) {
+      advertisement.kill()
+      await advertisement.exited
+      advertisement = undefined
+    }
     for (const ws of companions.keys()) ws.close(1000, 'listener-stopped')
     for (const conn of [...inboundConns.values()]) {
       if (conn.handshakeTimer !== undefined) {
@@ -1735,7 +1748,7 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
               return
             }
             if (ws.data.deviceId !== undefined) {
-              const socket = companionSocket(ws)
+              const socket = companionSocket(options.magic, ws)
               companions.set(ws, socket)
               options.acceptCompanion!(socket.link)
               return
@@ -2135,6 +2148,11 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
         },
       })
 
+      if (process.platform === 'darwin' && options.acceptCompanion && !['localhost', '127.0.0.1', '::1'].includes(listen.host)) {
+        advertisement = Bun.spawn(['/usr/bin/dns-sd', '-R', options.name, '_magiccode._tcp', 'local', String(listen.port)], {
+          stdout: 'ignore', stderr: 'ignore',
+        })
+      }
       listening = true
       listenError = undefined
       activeListenSignature = signature

@@ -1,5 +1,9 @@
 import { afterEach, expect, test } from 'bun:test'
-import { existsSync, realpathSync } from 'node:fs'
+import { generateKeyPairSync, verify } from 'node:crypto'
+import { connect, createServer, type IncomingHttpHeaders, type ServerHttp2Stream } from 'node:http2'
+import { once } from 'node:events'
+import { createMobilePush } from '../src/host/mobile-push.ts'
+import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   COMPANION_PATH,
@@ -45,7 +49,7 @@ async function companionHost() {
 }
 
 test('伴侣通过同端口 WSS 接入控制面，拒绝远程密码并按设备独立撤销在线连接和后续接入', async () => {
-  const { observer, issue, connect } = await companionHost()
+  const { host, observer, issue, connect } = await companionHost()
   const phone = await issue('iPhone')
   const tablet = await issue('iPad')
   const a = connect(phone)
@@ -54,6 +58,11 @@ test('伴侣通过同端口 WSS 接入控制面，拒绝远程密码并按设备
   await waitUntil(() => b.messages.find(m => m.t === 'native.welcome'), 'iPad 接入')
   expect(welcome.projection.cluster?.peers).toEqual([])
   expect(JSON.stringify(welcome)).not.toContain(phone.token)
+  a.ws.send(JSON.stringify({ t: 'companion.push.register', request: 'token', token: 'fake-device-token' }))
+  await waitUntil(() => a.messages.find(m => m.t === 'companion.result' && m.request === 'token'), '登记推送')
+  const paired = loadNetworkFile(host.magic)
+  expect(paired.ok && paired.network.companions?.find(d => d.name === 'iPhone')?.apnsToken).toBe('fake-device-token')
+  expect(JSON.stringify(observer.current())).not.toContain('fake-device-token')
   const serviceInstance = welcome.identity.serviceInstance
   a.ws.send(JSON.stringify({ t: 'native.question.answer', request: 'auth', serviceInstance, answer: { kind: 'secret-auth', requestId: 'test', secret: 'fake' } }))
   const auth = await waitUntil(() => a.messages.find(m => m.t === 'native.action.result'), '密码改由本机处理')
@@ -62,6 +71,7 @@ test('伴侣通过同端口 WSS 接入控制面，拒绝远程密码并按设备
   const result = await observer.applyAction({ type: 'companion.revoke', id })
   expect(result.projection.companions?.map(d => d.name)).toEqual(['iPad'])
   await waitUntil(() => a.ws.readyState === WebSocket.CLOSED, '已撤销设备断线')
+  expect(JSON.stringify(loadNetworkFile(host.magic))).not.toContain('fake-device-token')
   const retry = connect(phone)
   await waitUntil(() => retry.ws.readyState === WebSocket.CLOSED, '撤销后不可再接入')
   expect(retry.messages).toEqual([])
@@ -155,4 +165,70 @@ test('已配对伴侣按工作区隐式路由，跨节点汇总计划与战报�
   await waitUntil(() => messages.some(m => m.t === 'native.projection'
     && m.projection.scheduleSummary?.runningCount === 1 && m.projection.scheduleSummary.unreadCount === 1
     && m.projection.scheduleSummary.latest?.nodeId === nodeA), '归档后仅保留本机战报未读')
+})
+
+test('APNs 经 HTTP/2 以 P8 签名直推，Bark 同源深链按会话、熔断与战报路由', async () => {
+  const { host, issue, connect: attach } = await companionHost()
+  const phone = await issue('iPhone')
+  const client = attach(phone)
+  await waitUntil(() => client.messages.find(m => m.t === 'native.welcome'), '手机接入')
+  client.ws.send(JSON.stringify({ t: 'companion.push.register', request: 'token', token: 'aff1' }))
+  await waitUntil(() => client.messages.find(m => m.t === 'companion.result'), '登记 APNs')
+  client.ws.close()
+  const apns = createServer()
+  cleanups.push(() => { apns.close() })
+  const alerts: Array<{ headers: IncomingHttpHeaders; body: { url: string; aps: { 'interruption-level': string } } }> = []
+  apns.on('stream', (stream, headers) => {
+    let data = ''
+    stream.on('data', chunk => { data += chunk })
+    stream.on('end', () => {
+      alerts.push({ headers, body: JSON.parse(data) })
+      ;(stream as ServerHttp2Stream).respond({ ':status': 200 })
+      stream.end()
+    })
+  })
+  apns.listen(0, '127.0.0.1')
+  await once(apns, 'listening')
+  const port = (apns.address() as { port: number }).port
+  const received: URL[] = []
+  const bark = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch(req) { received.push(new URL(req.url)); return new Response('ok') },
+  })
+  cleanups.push(() => bark.stop(true))
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  const keyPath = 'key.p8'
+  writeFileSync(join(host.magic.base, keyPath), privateKey.export({ format: 'pem', type: 'pkcs8' }))
+  const config = {
+    apns: { topic: 'com.magiccode.mobile', teamId: 'team', keyId: 'key', keyPath, sandbox: true },
+    bark: bark.url + 'fake',
+  }
+  const file = join(host.magic.base, 'push.json')
+  const errors: string[] = []
+  const addresses: string[] = []
+  const load = () => createMobilePush(host.magic, channel => errors.push(channel), address => {
+    addresses.push(address)
+    return connect('http://127.0.0.1:' + port)
+  })!
+  writeFileSync(file, JSON.stringify(config))
+  const send = load()
+  send('report', 'quiet')
+  send('session', 'a b', 'remote')
+  send('schedule', 'task')
+  writeFileSync(file, JSON.stringify({ ...config, reports: true }))
+  load()('report', 'run', 'remote')
+  await waitUntil(() => received.length === 3 && alerts.length === 3, '本地 HTTP/2 与 Bark 收件')
+  expect(addresses).toEqual(Array(3).fill('https://api.sandbox.push.apple.com'))
+  expect(received.map(url => url.searchParams.get('url')).sort()).toEqual([
+    'magiccode://report/run?node=remote', 'magiccode://schedule/task', 'magiccode://session/a%20b?node=remote',
+  ])
+  for (const { headers, body } of alerts) {
+    expect(headers[':path']).toBe('/3/device/aff1')
+    expect(headers['apns-topic']).toBe('com.magiccode.mobile')
+    const [header, payload, signature] = String(headers.authorization).slice(7).split('.')
+    expect(verify('sha256', Buffer.from(header + '.' + payload), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature!, 'base64url'))).toBe(true)
+    expect(received.some(item => item.searchParams.get('url') === body.url)).toBe(true)
+    expect(body.aps['interruption-level']).toBe(body.url.includes('report') ? 'passive' : 'time-sensitive')
+  }
+  expect(errors).toEqual([])
 })

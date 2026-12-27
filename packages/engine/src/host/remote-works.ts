@@ -36,6 +36,7 @@ export type RemoteWorksAggregator = {
 export function createRemoteWorksAggregator(options: {
   readonly cluster: ClusterService
   readonly router: ClusterRouter
+  readonly mobilePush?: import('./mobile-push.ts').MobilePush
   readonly onChanged: () => void
 }): RemoteWorksAggregator {
   const { cluster, router, onChanged } = options
@@ -167,10 +168,12 @@ export function createRemoteWorksAggregator(options: {
       activeStreams.set(nodeId, opened.link)
       byPeer.set(nodeId, cache)
 
+      let lastReportAt = 0
       opened.link.onMessage((raw) => {
         if (closed || tokens.get(nodeId) !== token) return
         const msg = raw as NativeResponse
         if (msg.t === 'native.welcome') {
+          lastReportAt = msg.projection.scheduleSummary?.latest?.endedAt ?? 0
           cache.serviceInstance = msg.identity.serviceInstance
           cache.dataLocation = msg.identity.base || cache.dataLocation
           const peerInfo = cluster.getPeer(nodeId)
@@ -196,6 +199,24 @@ export function createRemoteWorksAggregator(options: {
             works: [],
           }
           updatedCache.works = stampWorks(nodeId, updatedCache, msg.projection.works)
+          if (options.mobilePush) {
+            const previous = byPeer.get(nodeId)
+            for (const work of updatedCache.works) {
+              const notice = work.currentNotice
+              if (notice?.kind === 'needs-you' && notice.unread && !previous?.works.some(w => w.currentNotice?.id === notice.id)) {
+                options.mobilePush('session', work.session, nodeId)
+              }
+            }
+            const latest = updatedCache.summary?.latest
+            // 归档或撤销会改变收件箱首项，只有新结束的战报需要推送。
+            if (latest?.endedAt && latest.endedAt > lastReportAt) {
+              lastReportAt = latest.endedAt
+              if (latest.outcome === 'succeeded') options.mobilePush('report', latest.id, nodeId)
+              if (latest.outcome === 'failed' && (updatedCache.summary?.faultedCount ?? 0) > (previous?.summary?.faultedCount ?? 0)) {
+                options.mobilePush('schedule', latest.scheduleId, nodeId)
+              }
+            }
+          }
           byPeer.set(nodeId, updatedCache)
           onChanged()
         }

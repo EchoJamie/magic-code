@@ -12,11 +12,7 @@ public struct DesktopTranscriptView: View {
     let onEvidence: (EntryReference) -> Void
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
-    @State private var rows: [RichEntry] = []
-    @State private var before: Double?
-    @State private var failure: String?
-    @State private var loaded = false
-    @State private var anchor: Double?
+    @State private var history = TranscriptHistory()
 
     public init(store: CompanionStore, session: DesktopTarget, mode: Mode = .transcript,
                 entry: Double? = nil, notice: AttentionItem? = nil, onEvidence: @escaping (EntryReference) -> Void) {
@@ -32,13 +28,13 @@ public struct DesktopTranscriptView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            if let failure {
+            if let failure = history.failure {
                 HStack {
                     Text(failure).foregroundStyle(style.danger).textSelection(.enabled)
                     Button(lang("重试", "Retry")) { Task { await read() } }
                 }.padding(10)
             }
-            if loaded {
+            if history.loaded {
                 if mode == .report { stream }
                 else {
                     ScrollViewReader { proxy in
@@ -47,12 +43,12 @@ public struct DesktopTranscriptView: View {
                         }
                         .defaultScrollAnchor(.bottom, for: .initialOffset)
                         .defaultScrollAnchor(.top, for: .alignment)
-                        .onChange(of: anchor, initial: true) { _, target in
+                        .onChange(of: history.anchor, initial: true) { _, target in
                             if let target { proxy.scrollTo(target, anchor: .center) }
                         }
                     }
                 }
-            } else if failure == nil {
+            } else if history.failure == nil {
                 ProgressView().controlSize(.small).padding()
             }
         }
@@ -63,11 +59,11 @@ public struct DesktopTranscriptView: View {
 
     private var stream: some View {
         LazyVStack(alignment: .leading, spacing: trace ? 0 : 14) {
-            if let before, failure == nil {
+            if let before = history.before, history.failure == nil {
                 Color.clear.frame(height: 1)
                     .task(id: before) { await read(older: before) }
             }
-            ForEach(rows, id: \.id) { row in
+            ForEach(history.rows, id: \.id) { row in
                 Group {
                     if trace {
                         ForEach(row.activity?.steps ?? [], id: \.id) { step in
@@ -85,10 +81,10 @@ public struct DesktopTranscriptView: View {
                             }
                         }
                     } else {
-                        DesktopEntryView(row: row, highlight: row.id == anchor, onEvidence: onEvidence)
+                        DesktopEntryView(row: row, highlight: row.id == history.anchor, onEvidence: onEvidence)
                             .background {
                                 if let notice, notice.unread, let entry = notice.source?.entry,
-                                   row.id == entry || row.activity?.steps.contains(where: { $0.id == entry || $0.resultId == entry }) == true {
+                                   row.includes(entry) {
                                     NoticeVisibility(store: store, session: session, notice: notice)
                                 }
                             }
@@ -96,7 +92,7 @@ public struct DesktopTranscriptView: View {
                 }
                 .id(row.id)
             }
-            if rows.isEmpty && mode != .report {
+            if history.rows.isEmpty && mode != .report {
                 Text(lang("暂无记录", "No history")).foregroundStyle(style.muted).padding()
             }
         }
@@ -107,48 +103,15 @@ public struct DesktopTranscriptView: View {
 
     private func read(older: Double? = nil) async {
         if mode == .report, !store.canAccessReport(nodeId: session.nodeId) {
-            rows = store.viewedReports[session.nodeId]?[session.id] ?? []
-            loaded = true
-            before = nil
-            failure = nil
+            history.rows = store.viewedReports[session.nodeId]?[session.id] ?? []
+            history.loaded = true
+            history.before = nil
+            history.failure = nil
             return
         }
-        do {
-            var cursor = older
-            var batch: [RichEntry] = []
-            var match: Double?
-            repeat {
-                let result = try await store.rpc(.companionHistory(.init(
-                    request: UUID().uuidString, nodeId: session.nodeId, session: session.id, before: cursor)))
-                try Task.checkCancellation()
-                let entries = result.rich ?? []
-                batch.insert(contentsOf: entries, at: 0)
-                cursor = result.before
-                if let entry, !loaded {
-                    match = entries.first { row in
-                        row.id == entry || row.activity?.steps.contains { $0.id == entry || $0.resultId == entry } == true
-                    }?.id
-                }
-                guard let cursor, let entry, !loaded, match == nil, cursor > entry else { break }
-            } while true
-            if let older {
-                guard before == older else { return }
-                rows.insert(contentsOf: batch, at: 0)
-                before = cursor
-            } else if let first = batch.first, rows.contains(where: { $0.id == first.id }) {
-                rows = rows.prefix { $0.id < first.id } + batch
-            } else {
-                rows = batch
-                before = cursor
-            }
-            if mode == .report {
-                store.viewedReports[session.nodeId, default: [:]][session.id] = rows
-            }
-            if !loaded { anchor = match }
-            loaded = true
-            failure = entry != nil && anchor == nil ? lang("找不到引用的记录", "Referenced entry unavailable") : nil
-        } catch {
-            if !Task.isCancelled { failure = error.localizedDescription }
+        await history.read(store: store, session: session.id, nodeId: session.nodeId, entry: entry, older: older, language: lang)
+        if mode == .report, history.loaded {
+            store.viewedReports[session.nodeId, default: [:]][session.id] = history.rows
         }
     }
 }

@@ -3,6 +3,15 @@
 public let NATIVE_PROTOCOL: Double = 5
 public let COMPANION_PATH = "/magic/companion"
 
+public struct CompanionRequestCompanionPushRegister: Codable, Hashable, Sendable {
+    public var request: String
+    public var token: String?
+    public init(request: String, token: String? = nil) {
+        self.request = request
+        self.token = token
+    }
+}
+
 public struct CompanionRequestCompanionSettingsRead: Codable, Hashable, Sendable {
     public var request: String
     public var nodeId: String?
@@ -1104,11 +1113,13 @@ public struct CompanionInput: Codable, Hashable, Sendable {
     public var insert: Bool?
     public var text: String
     public var refs: [InputRef]?
-    public init(model: ModelSwitchRequest? = nil, insert: Bool? = nil, text: String, refs: [InputRef]? = nil) {
+    public var goal: Bool?
+    public init(model: ModelSwitchRequest? = nil, insert: Bool? = nil, text: String, refs: [InputRef]? = nil, goal: Bool? = nil) {
         self.model = model
         self.insert = insert
         self.text = text
         self.refs = refs
+        self.goal = goal
     }
 }
 
@@ -1187,6 +1198,17 @@ public struct CompanionRequestCompanionModelSwitch: Codable, Hashable, Sendable 
         self.nodeId = nodeId
         self.session = session
         self.model = model
+    }
+}
+
+public struct CompanionRequestCompanionCompact: Codable, Hashable, Sendable {
+    public var request: String
+    public var nodeId: String?
+    public var session: String
+    public init(request: String, nodeId: String? = nil, session: String) {
+        self.request = request
+        self.nodeId = nodeId
+        self.session = session
     }
 }
 
@@ -1725,6 +1747,7 @@ public struct CompanionRequestNativeClusterAction: Codable, Hashable, Sendable {
 }
 
 public enum CompanionRequest: Codable, Hashable, Sendable {
+    case companionPushRegister(CompanionRequestCompanionPushRegister)
     case companionSettingsRead(CompanionRequestCompanionSettingsRead)
     case companionSettingsApply(CompanionRequestCompanionSettingsApply)
     case companionSettingsSearch(CompanionRequestCompanionSettingsSearch)
@@ -1737,6 +1760,7 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
     case companionSkillsList(CompanionRequestCompanionSkillsList)
     case companionModelList(CompanionRequestCompanionModelList)
     case companionModelSwitch(CompanionRequestCompanionModelSwitch)
+    case companionCompact(CompanionRequestCompanionCompact)
     case companionTurnInterrupt(CompanionRequestCompanionTurnInterrupt)
     case nativeMemory(CompanionRequestNativeMemory)
     case nativeMemorySource(CompanionRequestNativeMemorySource)
@@ -1758,6 +1782,7 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Tag.self)
         switch try c.decode(String.self, forKey: .t) {
+        case "companion.push.register": self = .companionPushRegister(try CompanionRequestCompanionPushRegister(from: decoder))
         case "companion.settings.read": self = .companionSettingsRead(try CompanionRequestCompanionSettingsRead(from: decoder))
         case "companion.settings.apply": self = .companionSettingsApply(try CompanionRequestCompanionSettingsApply(from: decoder))
         case "companion.settings.search": self = .companionSettingsSearch(try CompanionRequestCompanionSettingsSearch(from: decoder))
@@ -1770,6 +1795,7 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
         case "companion.skills.list": self = .companionSkillsList(try CompanionRequestCompanionSkillsList(from: decoder))
         case "companion.model.list": self = .companionModelList(try CompanionRequestCompanionModelList(from: decoder))
         case "companion.model.switch": self = .companionModelSwitch(try CompanionRequestCompanionModelSwitch(from: decoder))
+        case "companion.compact": self = .companionCompact(try CompanionRequestCompanionCompact(from: decoder))
         case "companion.turn.interrupt": self = .companionTurnInterrupt(try CompanionRequestCompanionTurnInterrupt(from: decoder))
         case "native.memory": self = .nativeMemory(try CompanionRequestNativeMemory(from: decoder))
         case "native.memory.source": self = .nativeMemorySource(try CompanionRequestNativeMemorySource(from: decoder))
@@ -1793,6 +1819,9 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: Tag.self)
         switch self {
+        case .companionPushRegister(let payload):
+            try c.encode("companion.push.register", forKey: .t)
+            try payload.encode(to: encoder)
         case .companionSettingsRead(let payload):
             try c.encode("companion.settings.read", forKey: .t)
             try payload.encode(to: encoder)
@@ -1828,6 +1857,9 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
             try payload.encode(to: encoder)
         case .companionModelSwitch(let payload):
             try c.encode("companion.model.switch", forKey: .t)
+            try payload.encode(to: encoder)
+        case .companionCompact(let payload):
+            try c.encode("companion.compact", forKey: .t)
             try payload.encode(to: encoder)
         case .companionTurnInterrupt(let payload):
             try c.encode("companion.turn.interrupt", forKey: .t)
@@ -1883,6 +1915,7 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
     }
     public var request: String? {
         switch self {
+        case .companionPushRegister(let payload): payload.request
         case .companionSettingsRead(let payload): payload.request
         case .companionSettingsApply(let payload): payload.request
         case .companionSettingsSearch(let payload): payload.request
@@ -1895,6 +1928,7 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
         case .companionSkillsList(let payload): payload.request
         case .companionModelList(let payload): payload.request
         case .companionModelSwitch(let payload): payload.request
+        case .companionCompact(let payload): payload.request
         case .companionTurnInterrupt(let payload): payload.request
         case .nativeMemory(let payload): payload.request
         case .nativeMemorySource(let payload): payload.request
@@ -2583,15 +2617,17 @@ public struct RichEntry: Codable, Hashable, Sendable {
     public var kind: RichEntryKind
     public var blocks: [RichBlock]
     public var reasoning: String?
+    public var reasoningMs: Double?
     public var refs: [RichRef]?
     public var sender: String?
     public var activity: RichActivity?
-    public init(id: Double, at: Double, kind: RichEntryKind, blocks: [RichBlock], reasoning: String? = nil, refs: [RichRef]? = nil, sender: String? = nil, activity: RichActivity? = nil) {
+    public init(id: Double, at: Double, kind: RichEntryKind, blocks: [RichBlock], reasoning: String? = nil, reasoningMs: Double? = nil, refs: [RichRef]? = nil, sender: String? = nil, activity: RichActivity? = nil) {
         self.id = id
         self.at = at
         self.kind = kind
         self.blocks = blocks
         self.reasoning = reasoning
+        self.reasoningMs = reasoningMs
         self.refs = refs
         self.sender = sender
         self.activity = activity

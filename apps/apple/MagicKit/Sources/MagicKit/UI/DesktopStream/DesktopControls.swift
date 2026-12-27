@@ -1,4 +1,3 @@
-#if os(macOS)
 import SwiftUI
 
 /// Session, report and schedule IDs are only unique within their source node.
@@ -20,6 +19,7 @@ extension CompanionStore {
     }
 }
 
+#if os(macOS)
 public struct DesktopButtonStyle: ButtonStyle {
     @Environment(\.magicStyle) private var style
     @Environment(\.isEnabled) private var enabled
@@ -78,6 +78,8 @@ public struct DesktopTabs<Value: Hashable>: View {
     }
 }
 
+#endif
+
 public struct WorkspacePicker: View {
     @Environment(\.magicLanguage) private var lang
     let store: CompanionStore
@@ -107,6 +109,7 @@ public struct WorkspacePicker: View {
     }
 }
 
+#if os(macOS)
 public extension View {
     func desktopRule(_ color: Color, edge: Edge = .bottom) -> some View {
         overlay(alignment: edge == .bottom ? .bottom : edge == .top ? .top : edge == .leading ? .leading : .trailing) {
