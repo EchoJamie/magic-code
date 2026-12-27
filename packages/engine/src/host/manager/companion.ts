@@ -75,7 +75,7 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
       const workspace = msg.t === 'companion.model.list' ? undefined : msg.workspace
       const result = await query(command, {
         magic, coding, store, cwd: workspace ?? magic.home, explicitWorkspace: workspace, session: msg.session,
-        mcp: ctx.mcpCatalog, env: environment(),
+        mcp: ctx.mcpCatalog, env: command.type === 'model.list' ? environment() : undefined,
       })
       if (result?.kind === 'paths.catalog') return { paths: result.data }
       if (result?.kind === 'skills.catalog') return { skills: result.data }

@@ -138,6 +138,9 @@ test('enrichNativeWork 完整挂载 board / members / goal / plan / queuedInputs
       at: 135,
     })
 
+    const worker = store.serviceFor(workerSession)
+    worker.endTurn(worker.allocateTurn(115), 'completed', 120)
+    worker.allocateTurn(130)
     const baseWork: NativeWork = {
       session: root, title: '主会话', workspace: ['/tmp/ws'], state: 'waiting', since: 100, gen: 1,
       affected: true, archived: false, canArchive: false, terminalOpen: false,
@@ -157,6 +160,8 @@ test('enrichNativeWork 完整挂载 board / members / goal / plan / queuedInputs
     expect(enriched.plan?.steps).toHaveLength(2)
     expect(enriched.queuedInputs).toBe(1)
     expect(enriched.pendingQuestion).toEqual({ kind: 'secret-auth', requestId: 'q-sudo', command: 'sudo ls' })
+    expect(merged.board?.diagram).toBeUndefined()
+    expect(enriched.board?.diagram?.edges).toHaveLength(1)
     expect(enriched.board?.tasks).toHaveLength(2)
     expect(enriched.board?.tasks[1]?.blocked).toBe(true)
     expect(enriched.board?.messages).toHaveLength(2)
@@ -166,6 +171,8 @@ test('enrichNativeWork 完整挂载 board / members / goal / plan / queuedInputs
     expect(alice?.workspaceMode).toBe('worktree')
     expect(alice?.worktreePath).toBe('/tmp/ws-alice')
     expect(alice?.taskId).toBe('t1')
+    expect(alice?.elapsedMs).toBe(5)
+    expect(alice?.activeSince).toBe(130)
   } finally {
     cleanup()
   }
@@ -185,7 +192,7 @@ test('createNativeServer 秘文隔离：native.question.answer 不写日志不�
       accepting: () => true,
       inspect: async () => undefined,
       works: async () => [],
-      sessions: async () => [],
+      sessions: async () => ({ sessions: [] }),
       manage: item => ({ ...item, ok: true }),
       stop: () => {},
       record: (level, event, req) => records.push(`${level}:${event}:${req}`),
@@ -251,7 +258,7 @@ test('createNativeServer 落定后摘除 runtimeRequests，允许同 id 发起�
       accepting: () => true,
       inspect: async () => undefined,
       works: async () => [],
-      sessions: async () => [],
+      sessions: async () => ({ sessions: [] }),
       manage: item => ({ ...item, ok: true }),
       stop: () => {},
       runtime: {
@@ -321,7 +328,7 @@ test('createNativeServer changed() 在 flush 收尾微任务窗口内再次置�
       accepting: () => true,
       inspect: async () => undefined,
       works: async () => [],
-      sessions: async () => [],
+      sessions: async () => ({ sessions: [] }),
       manage: item => ({ ...item, ok: true }),
       stop: () => {},
     })

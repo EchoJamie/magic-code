@@ -1,14 +1,13 @@
 import { captureCollaborationNative, mergeCollaborationNative } from '../work-coordination-native.ts'
-import { enrichNativeWork, projectWorks } from '../native-projection.ts'
+import { enrichNativeWork, projectWorks, sessionGit } from '../native-projection.ts'
 import { runRowOf, storedRunOf } from '../facts.ts'
 import { STORED_RUNS_LIMIT } from '../facts.ts'
 import { readSessionCatalog } from '@magic/agent-core'
 import { resolveGitObserver } from '../../coding-defaults.ts'
-import { existsSync } from 'node:fs'
-import { CONTROL_PREVIEW_TEXT_BYTES } from '@magic/protocol'
+import { CONTROL_DIRECTORY_LIMIT, CONTROL_PREVIEW_TEXT_BYTES } from '@magic/protocol'
 import { clipTextBytes } from '../wire-view.ts'
 import type { StoredRun } from '../facts.ts'
-import type { NativeGitContext, QuestionRequest, RunRow } from '@magic/protocol'
+import type { QuestionRequest, RunRow } from '@magic/protocol'
 import type { NativeSession, NativeWork } from '@magic/protocol'
 import type { ClientConn } from '../connections.ts'
 import { writeRuns } from '../run-store.ts'
@@ -172,51 +171,33 @@ export function installProjection(ctx: ManagerContext): void {
     const candidates = [...new Set([
       ...runs.filter(run => run.holds).map(run => run.session),
       ...mergeCollaborationNative([], allGroups).filter(work => work.affected).map(work => work.session),
-      ...store.attention.list({ unread: true }).map(notice => notice.session),
+      // 目录上限只裁普通未读提醒，运行、审批和停机影响必须完整。
+      ...store.attention.list({ unread: true }).slice(0, CONTROL_DIRECTORY_LIMIT).map(notice => notice.session),
       ...pendingQuestions.keys(),
       ...scheduled.keys(),
       ...[...clients.values()].flatMap(conn => conn.link.closed || conn.selectedSession === null ? [] : [conn.selectedSession]),
     ])].filter(session => !hiddenScheduleSessions.has(session))
     const snapshot = captureCollaborationNative(store.collaboration, candidates)
     const generations = new Map(snapshot.sessions.map(session => [session, ctx.workStopGeneration(workRoot(session))]))
-    const liveBySession = new Map([...executors].flatMap(ex => ex.run.session === null ? [] : [[ex.run.session, ex] as const]))
-    const resolveGit = (session: string, workspace: readonly string[]): NativeGitContext | null | undefined => {
-      const live = liveBySession.get(session)
-      const wtId = store.worktrees.getSessionActiveWorktree(session)
-      const wt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
-      const wtDir = wt !== undefined && wt.state === 'active' && existsSync(wt.path) ? wt.path : undefined
-      const dir = live?.run.git?.path ?? wtDir ?? workspace[0]
-      if (dir === undefined) return null
-      const read = resolveGitObserver(options.coding).readContext(dir)
-      const mapped: NativeGitContext | null = read === null ? null : {
-        branch: read.branch,
-        ...(read.shortSha === undefined ? {} : { shortSha: read.shortSha }),
-        repoName: read.repoName,
-        isWorktree: read.isWorktree,
-        path: dir,
-      }
-      if (live !== undefined) live.run.git = mapped
-      return mapped
-    }
     const works = await projectWorks(store, runs, session => generations.get(session) ?? null, {
       candidates: snapshot.sessions,
       terminalOpen: session => terminalClients(session).length > 0,
       canArchive,
-      git: resolveGit,
       readGit: resolveGitObserver(options.coding).readContext,
+      live: session => ctx.liveOf(session)?.run,
     })
     const affected = await (options.lifecycle?.affected() ?? Promise.resolve([]))
     const merged = mergeCollaborationNative(works, snapshot).map(work => {
       const q = pendingQuestions.get(work.session)
       const schedule = scheduled.get(work.session)
-      const baseCanArchive = canArchive(work.session)
       return {
         ...work,
+        thinking: ctx.liveOf(work.session)?.run.thinking,
         archived: isArchived(work.session),
-        canArchive: q !== undefined ? false : baseCanArchive,
+        canArchive: !q && !schedule && canArchive(work.session),
         terminalOpen: terminalClients(work.session).length > 0,
         gen: generations.get(work.session) ?? null,
-        ...(schedule ? { currentNotice: undefined, scheduleId: schedule.scheduleId, state: 'running' as const, canArchive: false, since: schedule.startedAt, affected: true } : {}),
+        ...(schedule ? { currentNotice: undefined, state: 'running' as const, since: schedule.startedAt, affected: true } : {}),
         ...(q === undefined ? {} : { state: 'waiting' as const, action: q.action, affected: true }),
       }
     }).filter(work => !work.archived && (work.affected || work.terminalOpen || work.currentNotice?.unread))
@@ -236,7 +217,7 @@ export function installProjection(ctx: ManagerContext): void {
     return [...local, ...remote]
   }
 
-  async function nativeSessions(query: NativeSessionsQuery): Promise<readonly NativeSession[]> {
+  async function sessionStates(query: NativeSessionsQuery) {
     const metadata = await store.listSessions({ archived: query.archived ?? false, ...(query.ids === undefined ? {} : { ids: query.ids }), ...(query.workspace === undefined ? {} : { workspace: query.workspace }) })
     // 未晋升的定时任务隔离会话不混入 `/resume` 等目录枚举；按显式 ids 精确查询时仍可读取。
     const hiddenScheduleSessions = query.ids === undefined
@@ -262,9 +243,34 @@ export function installProjection(ctx: ManagerContext): void {
       }
     })
     const states = new Map(mergeCollaborationNative(raw, snapshot).map(w => [w.session, w]))
+    return { catalog, states, pendingQuestions }
+  }
+
+  ctx.inspectWork = async session => {
+    const root = workRoot(session)
+    const { states, pendingQuestions } = await sessionStates({ ids: [root], archived: isArchived(root) })
+    const work = states.get(root)
+    if (!work) return undefined
+    const pending = pendingQuestions.get(root)
+    return enrichNativeWork(store, {
+      ...work,
+      gen: ctx.workStopGeneration(root),
+      origin: currentLocalOrigin(),
+      git: sessionGit(store, root, work.workspace, resolveGitObserver(options.coding).readContext, ctx.liveOf(root)?.run),
+      currentNotice: ctx.reconcileNotice(root),
+      affected: !!pending || (!work.archived && !work.canArchive),
+      ...(pending && { action: pending.action, state: 'waiting', canArchive: false }),
+    }, { pendingQuestion: pending?.question })
+  }
+
+  async function nativeSessions(query: NativeSessionsQuery): Promise<readonly NativeSession[]> {
+    const { catalog, states, pendingQuestions } = await sessionStates(query)
     const attention = new Set(query.archived ? [] : catalog.filter(session => pendingQuestions.has(session.id) || states.get(session.id)?.affected || terminalClients(session.id).length > 0 || ctx.reconcileNotice(session.id)?.unread).map(session => session.id))
     const origin = currentLocalOrigin()
-    return catalog.filter(s => workRoot(s.id) === s.id && (!query.search || (s.title ?? '').toLocaleLowerCase().includes(query.search.toLocaleLowerCase()))).map(s => {
+    const needle = query.search?.toLocaleLowerCase()
+    return catalog.filter(s => workRoot(s.id) === s.id && (!needle ||
+      s.title?.toLocaleLowerCase().includes(needle) || s.workspace?.some(path => path.toLocaleLowerCase().includes(needle))
+    )).map(s => {
       const work = states.get(s.id)!
       const q = pendingQuestions.get(s.id)
       return {
@@ -272,8 +278,8 @@ export function installProjection(ctx: ManagerContext): void {
         origin,
         background: work.background,
         state: q !== undefined ? ('waiting' as const) : work.state,
-        canArchive: q !== undefined ? false : canArchive(s.id),
-        terminalOpen: terminalClients(s.id).length > 0,
+        canArchive: !q && work.canArchive,
+        terminalOpen: work.terminalOpen,
         ...(work.reason === undefined ? {} : { reason: work.reason }),
       }
     }).sort((left, right) => {
@@ -291,4 +297,18 @@ export function installProjection(ctx: ManagerContext): void {
   ctx.localNativeWorks = localNativeWorks
   ctx.nativeWorks = nativeWorks
   ctx.nativeSessions = nativeSessions
+}
+
+/** 终端目录不需要分支名。聚合分页后只读取本机返回行，远端已在所属节点读取。 */
+export async function nativeSessionPage(ctx: ManagerContext, query: NativeSessionsQuery, peers?: Promise<readonly NativeSession[]>) {
+  const [local, remote] = await Promise.all([ctx.nativeSessions(query), peers])
+  const priority = (s: NativeSession) => query.archived ? 0 : Number(s.terminalOpen || !s.canArchive || s.state !== 'idle')
+  const rows = remote?.length
+    ? [...local, ...remote].sort((a, b) => priority(b) - priority(a) || b.at - a.at || a.id.localeCompare(b.id))
+    : local
+  const readGit = resolveGitObserver(ctx.options.coding).readContext
+  const sessions = rows.slice(0, CONTROL_DIRECTORY_LIMIT).map(row => row.origin?.isRemote ? row : {
+    ...row, git: sessionGit(ctx.store, row.id, row.workspace ?? [], readGit, ctx.liveOf(row.id)?.run),
+  })
+  return { sessions, ...(rows.length > sessions.length ? { total: rows.length, truncated: true as const } : {}) }
 }

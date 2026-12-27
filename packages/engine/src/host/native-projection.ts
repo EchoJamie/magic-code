@@ -7,49 +7,59 @@ import type {
   NativeWork,
   RunRow,
 } from '@magic/protocol'
-import { CONTROL_DIRECTORY_LIMIT, CONTROL_PREVIEW_TEXT_BYTES } from '@magic/protocol'
+import { CONTROL_PREVIEW_TEXT_BYTES } from '@magic/protocol'
 import { readSessionCatalog } from '@magic/agent-core'
 import type { RecordsStore } from '../data/index.ts'
 import { existsSync } from 'node:fs'
+import { boardDiagram } from './rich-diagram.ts'
 import { clipTextBytes } from './wire-view.ts'
-import {
-  buildBoardNative,
-  captureCollaborationNative,
-} from './work-coordination-native.ts'
 
 export type ProjectionOptions = {
   readonly candidates: readonly string[]
   readonly terminalOpen: (session: string) => boolean
   readonly canArchive: (session: string) => boolean
-  readonly git?: (session: string, workspace: readonly string[]) => NativeGitContext | null | undefined
   readonly readGit?: (dir: string) => GitContext | null
+  readonly live?: (session: string) => { git?: NativeGitContext | null } | undefined
 }
 
 export type EnrichNativeWorkOptions = {
   readonly pendingQuestion?: NativePendingQuestion
 }
 
-function toNativeGit(dir: string, readGit: ((dir: string) => GitContext | null) | undefined): NativeGitContext | undefined {
-  const ctx = readGit?.(dir) ?? null
-  if (ctx === null) return undefined
-  return {
-    branch: ctx.branch,
-    ...(ctx.shortSha === undefined ? {} : { shortSha: ctx.shortSha }),
-    repoName: ctx.repoName,
-    isWorktree: ctx.isWorktree,
-    path: dir,
-  }
+export function sessionGit(
+  store: RecordsStore, session: string, workspace: readonly string[],
+  readGit: (dir: string) => GitContext | null, live?: { git?: NativeGitContext | null },
+): NativeGitContext | undefined {
+  const id = store.worktrees.getSessionActiveWorktree(session)
+  const wt = id === null ? undefined : store.worktrees.getWorktree(id)
+  const dir = live?.git?.path ?? (wt?.state === 'active' && existsSync(wt.path) ? wt.path : workspace[0])
+  if (dir === undefined) return undefined
+  const git = readGit(dir)
+  const context = git && { branch: git.branch, shortSha: git.shortSha, repoName: git.repoName, isWorktree: git.isWorktree, path: dir }
+  if (live) live.git = context
+  return context ?? undefined
 }
 
-/** 富化单条工作投影：挂载共享看板、/goal、PlanNote、挂起 question 与排队数。 */
+/** 富化单条工作投影：挂载成员耗时、/goal、PlanNote、挂起 question 与排队数。 */
 export async function enrichNativeWork(
   store: RecordsStore,
   work: NativeWork,
   options?: EnrichNativeWorkOptions,
 ): Promise<NativeWork> {
   const session = work.session
-  const group = captureCollaborationNative(store.collaboration, [session]).groups[0]
-  const board = group === undefined ? work.board : buildBoardNative(store, group)
+  let members = work.members
+  if (members) {
+    const timings = store.readMemberTimings(session)
+    members = members.map(member => {
+      const timing = timings.get(member.session)
+      if (!timing) return member
+      return {
+        ...member,
+        elapsedMs: timing.elapsedMs,
+        ...(member.state === 'running' && timing.activeSince !== null ? { activeSince: timing.activeSince } : {}),
+      }
+    })
+  }
 
   let goalSummary: NativeGoalSummary | undefined = work.goal
   const rawGoal = store.goal.getGoal(session)
@@ -78,7 +88,8 @@ export async function enrichNativeWork(
 
   return {
     ...work,
-    ...(board === undefined ? {} : { board }),
+    ...(work.board && { board: { ...work.board, diagram: boardDiagram(work.board.tasks) } }),
+    ...(members === undefined ? {} : { members }),
     ...(goalSummary === undefined ? {} : { goal: goalSummary }),
     ...(planSummary === undefined ? {} : { plan: planSummary }),
     ...(options?.pendingQuestion === undefined ? {} : { pendingQuestion: options.pendingQuestion }),
@@ -101,20 +112,13 @@ export async function projectWorks(
     canArchive: options?.canArchive(session) ?? false,
   }]))
   const notices = new Map(store.attention.list({ sessions: candidates }).map(notice => [notice.session, notice]))
-  const sessions = (await readSessionCatalog(store, undefined, { ids: candidates, archived: false })).slice(0, CONTROL_DIRECTORY_LIMIT)
+  const sessions = await readSessionCatalog(store, undefined, { ids: candidates, archived: false })
   return sessions.map((session): NativeWork => {
     const run = bySession.get(session.id)
     const state = facts.get(session.id)!
     const notice = notices.get(session.id)
     const workspace = session.workspace ?? run?.workspace ?? []
-    const provided = options?.git?.(session.id, workspace)
-    let fallbackDir = workspace[0]
-    if (provided === undefined) {
-      const wtId = store.worktrees.getSessionActiveWorktree(session.id)
-      const wt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
-      if (wt !== undefined && wt.state === 'active' && existsSync(wt.path)) fallbackDir = wt.path
-    }
-    const git = provided !== undefined ? (provided ?? undefined) : (fallbackDir === undefined ? undefined : toNativeGit(fallbackDir, options?.readGit))
+    const git = options?.readGit && sessionGit(store, session.id, workspace, options.readGit, options.live?.(session.id))
     return {
       session: session.id,
       background: run?.backgroundUnknown ? undefined : run?.background ?? 0,

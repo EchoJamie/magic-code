@@ -64,12 +64,12 @@ private func roundTrip<T: Codable>(_ type: T.Type, _ json: String) throws -> T {
     let response = try roundTrip(CompanionResponse.self, """
     {"t":"native.projection","projection":{"serviceInstance":"engine","revision":1,"accepting":true,
      "scheduleSummary":{"runningCount":1,"unreadCount":2,"faultedCount":1},
-     "works":[{"session":"report","scheduleId":"daily","title":"检查","workspace":["/src"],
+     "works":[{"session":"report","title":"检查","workspace":["/src"],
                "state":"running","since":1,"gen":null,"affected":true,
                "archived":false,"canArchive":false,"terminalOpen":false}]}}
     """)
     guard case let .nativeProjection(message) = response else { Issue.record("缺少运行投影"); return }
-    #expect(message.projection.works.first?.scheduleId == "daily")
+    #expect(message.projection.works.first?.affected == true)
     #expect(message.projection.scheduleSummary?.unreadCount == 2)
 }
 

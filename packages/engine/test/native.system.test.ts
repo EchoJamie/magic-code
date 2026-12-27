@@ -699,6 +699,31 @@ describe('needs-you 兼容、并发治理同步与终端在场态', () => {
     }
   }
 
+  test('仅在模型思考通道活跃时投影思考中，不广播增量正文', async () => {
+    const f = await setupSyncHarness()
+    try {
+      const delta = (channel: 'thinking' | 'text') => f.launch.link.send({ t: 'ev', event: {
+        id: f.store.serviceFor('s-main').nextId(), at: Date.now(), turn: 1, session: 's-main',
+        kind: 'model.delta', data: { channel, text: 'transient-only' },
+      } })
+      f.emit('turn.start', {})
+      for (const end of [
+        () => delta('text'),
+        () => f.emit('model.call.end', {}),
+        () => f.emit('model.error', { tier: 'transient', message: 'retry' }),
+        () => f.emit('turn.end', { reason: 'aborted' }),
+      ]) {
+        delta('thinking')
+        await waitUntil(() => f.latestWork()?.thinking, '开始思考')
+        end()
+        await waitUntil(() => f.latestWork()?.thinking === false, '停止思考')
+      }
+      expect(JSON.stringify(f.responses)).not.toContain('transient-only')
+    } finally {
+      await f.cleanup()
+    }
+  })
+
   test('仅本机原生窗口在线时可答复认证，最后一个窗口断开即取消', async () => {
     const f = await setupSyncHarness()
     try {
@@ -934,7 +959,12 @@ describe('needs-you 兼容、并发治理同步与终端在场态', () => {
       for (const sessionId of ['c', 'd']) {
         records.registerWorker({ collabId: coordinator.collabId, name: sessionId, sessionId, model, at: 5 })
         store.setSessionTitle(sessionId, sessionId, 5)
+        records.updateMemberState(sessionId, { state: 'stopped', at: 10 })
       }
+      records.updateMemberState('a', { state: 'stopped', at: 11 })
+      const history = await inspect('a')
+      expect(history?.terminalOpen).toBe(false)
+      expect(history?.members?.map(m => m.session)).toEqual(['a', 'c', 'd'])
       await connect('c')
       expect((await inspect('a'))?.terminalOpen).toBe(true)
     } finally {
@@ -969,7 +999,7 @@ describe('needs-you 兼容、并发治理同步与终端在场态', () => {
       accepting: () => true,
       inspect: async () => undefined,
       works: async () => [],
-      sessions: async () => [],
+      sessions: async () => ({ sessions: [] }),
       manage: (item) => ({ ok: true, session: item.session, action: item.action }),
       stop(_session, _gen, report) {
         stopInvocations += 1

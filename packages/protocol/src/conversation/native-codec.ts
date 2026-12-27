@@ -37,6 +37,7 @@ function attention(v: unknown): boolean {
 function member(v: unknown): boolean {
   return object(v) && string(v.session) && string(v.name) &&
     RUN_STATES.includes(String(v.state)) &&
+    optional(v.elapsedMs, number) && optional(v.activeSince, number) &&
     optional(v.role, string) &&
     optional(v.collabState, s => COLLAB_STATES.includes(String(s))) &&
     optional(v.workspaceMode, m => WORKSPACE_MODES.includes(String(m))) &&

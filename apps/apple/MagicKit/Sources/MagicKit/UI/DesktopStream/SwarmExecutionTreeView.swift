@@ -52,13 +52,10 @@ public struct SwarmExecutionTreeView: View {
                             }
                         }.font(.system(size: 11, design: .monospaced))
                     }.scrollIndicators(.hidden)
-                }
-                Spacer(minLength: 0)
-                if let data = work.board {
+                    Spacer(minLength: 0)
                     let count = workers.count + 1
-                    let seq = data.messages.last.map { " (#\(Int($0.seq)))" } ?? ""
                     DesktopTabs([(false, lang("成员 (\(count))", "Workers (\(count))")),
-                                 (true, lang("看板", "Board") + seq)], selection: $board)
+                                 (true, lang("看板", "Board"))], selection: $board)
                 }
             }.padding(.horizontal, 12).frame(height: 42).desktopRule(style.hairline)
             ScrollView {
@@ -87,10 +84,13 @@ public struct SwarmExecutionTreeView: View {
                 if !root { Text("⎿").foregroundStyle(style.subtle) }
                 if task?.status == .done {
                     Image(systemName: "checkmark").foregroundStyle(style.ok)
+                } else if task?.blocked == true {
+                    Image(systemName: "lock").foregroundStyle(style.muted)
                 } else if member?.lastError != nil {
                     Image(systemName: "exclamationmark").foregroundStyle(style.danger)
                 } else if state == .running {
-                    MagicProgressArc()
+                    if root { MagicProgressArc() }
+                    else { Circle().stroke(style.brand, lineWidth: 1).frame(width: 12, height: 12) }
                 } else {
                     Image(systemName: "circle").foregroundStyle(state == .waiting ? style.warn : style.subtle)
                 }
@@ -103,16 +103,26 @@ public struct SwarmExecutionTreeView: View {
                         if let model = member?.model { Text(model).foregroundStyle(style.brand) }
                     }
                     if let task {
-                        Text("\(task.id) · \(task.title)").foregroundStyle(style.secondary)
+                        let status = task.blocked ? lang("等待 ", "Blocked on ") + task.dependsOn.joined(separator: " & ") : task.title
+                        Text("\(task.id) · \(status)").foregroundStyle(style.secondary)
                     } else if let action = member?.lastError ?? member?.action ?? member?.reason ?? (member == nil ? work.action : nil) {
                         Text(action).foregroundStyle(style.secondary)
                     }
                 }.font(.system(size: 11))
                 Spacer(minLength: 0)
-                if root && state == .running {
-                    Text(Date(timeIntervalSince1970: work.since / 1000), style: .timer)
-                        .foregroundStyle(style.muted).fixedSize()
+                Group {
+                    if let elapsed = member?.elapsedMs {
+                        if let since = member?.activeSince {
+                            Text(Date(timeIntervalSince1970: (since - elapsed) / 1000), style: .timer)
+                        } else {
+                            Text(Duration.milliseconds(elapsed).formatted(.time(pattern: .minuteSecond)))
+                        }
+                    } else if root && state == .running {
+                        Text(Date(timeIntervalSince1970: work.since / 1000), style: .timer)
+                    }
                 }
+                .font(.system(size: 12, design: .monospaced)).monospacedDigit()
+                .foregroundStyle(style.muted).fixedSize()
             }
             .lineLimit(1).padding(.horizontal, 16).frame(height: 36)
             .desktopSelection((selected ?? work.session) == session, style: style)
@@ -225,7 +235,13 @@ public struct SwarmInspector: View {
             Text(session.id).font(.system(size: 12, design: .monospaced))
             if let member {
                 if let role = member.role { Text(role) }
-                if let state = member.collabState { Text(state.rawValue) }
+                if let state = member.collabState {
+                    switch state {
+                    case .waiting: Text(lang("等待中", "Waiting"))
+                    case .working: Text(lang("工作中", "Working"))
+                    case .stopped: Text(lang("已停止", "Stopped"))
+                    }
+                }
                 if let path = member.worktreePath { Text("⑂ \(path)").foregroundStyle(style.purple) }
                 if let error = member.lastError { Text(error).foregroundStyle(style.danger) }
             }

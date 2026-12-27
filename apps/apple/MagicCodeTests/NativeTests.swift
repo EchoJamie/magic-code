@@ -504,10 +504,12 @@ extension NativeTests {
         let ask = ChoiceInputQuestion(requestId: "ask", session: "ask", title: "Confirm Nightly CVE Schedule", summary: ["Cron 0 3 * * * (Asia/Shanghai)"], approveLabel: "Approve", feedbackLabel: "Adjust")
         let question = NativeWork(session: "ask", title: ask.title, workspace: ["/tmp/magic-code"], state: .waiting, since: now, gen: 2,
                                   affected: true, archived: false, canArchive: false, terminalOpen: false, pendingQuestion: .choiceInput(ask))
-        let scheduled = NativeWork(scheduleId: "nightly", session: "daily", title: "Scheduled Memory Dream", workspace: ["/tmp/magic-code"],
+        let scheduled = NativeWork(session: "daily", title: "Scheduled Memory Dream", workspace: ["/tmp/magic-code"],
             state: .running, since: now - 68000, gen: 3, affected: true, archived: false, canArchive: false, terminalOpen: false)
         let members = ["coordinator", "proto-codegen", "transport-spki", "swift-verifier", "bundle-packager"].enumerated().map { index, name in
-            NativeMember(session: name, name: name, state: index == 2 ? .running : .idle, model: index == 2 ? "Arcane" : "Spell", taskId: "T\(index)", action: "Run tests for \(name)")
+            NativeMember(session: name, name: name, state: index == 2 ? .running : .idle,
+                         elapsedMs: [252000, 78000, 0, 52000, 0][index], activeSince: index == 2 ? now - 164000 : nil,
+                         model: index == 2 ? "Arcane" : "Spell", taskId: "T\(index)", action: "Run tests for \(name)")
         }
         let swarm = NativeWork(session: "coordinator", title: "Companion Protocol & MagicKit Refactor", workspace: ["/tmp/magic-code"],
             state: .running, since: now - 252000, gen: 1, affected: true, archived: false, canArchive: false, terminalOpen: false,

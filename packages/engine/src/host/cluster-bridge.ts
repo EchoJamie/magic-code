@@ -1,3 +1,4 @@
+import { nativeSessionPage } from './manager/projection.ts'
 import { localCompanion } from './manager/companion.ts'
 /**
  * Worker 侧集群入站桥接器。
@@ -8,7 +9,6 @@ import { localCompanion } from './manager/companion.ts'
  */
 
 import {
-  CONTROL_DIRECTORY_LIMIT,
   decodeNativeMessage, type CompanionRPC,
   type AttentionItem,
   type ClusterNodeId,
@@ -199,12 +199,7 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
         ...(optionalString(params, 'search') === undefined ? {} : { search: optionalString(params, 'search')! }),
         ...(optionalStringArray(params, 'ids') === undefined ? {} : { ids: optionalStringArray(params, 'ids')! }),
       }
-      const sessions = await ctx.nativeSessions(query)
-      const page = sessions.slice(0, CONTROL_DIRECTORY_LIMIT)
-      return {
-        sessions: page,
-        ...(sessions.length > page.length ? { total: sessions.length, truncated: true as const } : {}),
-      }
+      return nativeSessionPage(ctx, query)
     }),
 
     ctx.router.registerRpcHandler('native.session.manage', (_peer, params) => {

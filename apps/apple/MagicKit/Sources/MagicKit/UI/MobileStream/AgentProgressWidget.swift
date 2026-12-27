@@ -17,9 +17,8 @@ struct AgentProgressWidget: View {
     var steps: [Step] {
         if let tasks = work.board?.tasks, !tasks.isEmpty {
             return tasks.map { task in
-                let owner = work.members?.first { $0.session == task.owner }?.name ?? task.owner
-                return Step(title: task.title, owner: owner,
-                            status: task.status == .done ? .completed : task.status == .inProgress ? .inProgress : .pending)
+                Step(title: task.title, owner: task.owner,
+                     status: task.status == .done ? .completed : task.status == .inProgress ? .inProgress : .pending)
             }
         }
         return work.plan?.steps.map { Step(title: $0.text, owner: nil, status: $0.status) } ?? []

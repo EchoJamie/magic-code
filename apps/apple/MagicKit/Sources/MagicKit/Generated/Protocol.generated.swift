@@ -3138,6 +3138,38 @@ public struct WorkOrigin: Codable, Hashable, Sendable {
     }
 }
 
+public struct NativeGitContext: Codable, Hashable, Sendable {
+    public var branch: String?
+    public var shortSha: String?
+    public var repoName: String
+    public var isWorktree: Bool
+    public var path: String
+    public init(branch: String?, shortSha: String? = nil, repoName: String, isWorktree: Bool, path: String) {
+        self.branch = branch
+        self.shortSha = shortSha
+        self.repoName = repoName
+        self.isWorktree = isWorktree
+        self.path = path
+    }
+    private enum CodingKeys: String, CodingKey { case branch, shortSha, repoName, isWorktree, path }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.branch = try c.decode(String?.self, forKey: .branch)
+        self.shortSha = try c.decodeIfPresent(String.self, forKey: .shortSha)
+        self.repoName = try c.decode(String.self, forKey: .repoName)
+        self.isWorktree = try c.decode(Bool.self, forKey: .isWorktree)
+        self.path = try c.decode(String.self, forKey: .path)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(self.branch, forKey: .branch)
+        try c.encodeIfPresent(self.shortSha, forKey: .shortSha)
+        try c.encode(self.repoName, forKey: .repoName)
+        try c.encode(self.isWorktree, forKey: .isWorktree)
+        try c.encode(self.path, forKey: .path)
+    }
+}
+
 public enum RunState: String, CaseIterable, Codable, Hashable, Sendable {
     case running = "running"
     case waiting = "waiting"
@@ -3161,10 +3193,11 @@ public struct NativeSession: Codable, Hashable, Sendable {
     public var modelChoice: ModelChoice?
     public var origin: WorkOrigin?
     public var workspace: [String]?
+    public var git: NativeGitContext?
     public var background: Double?
     public var state: RunState
     public var reason: String?
-    public init(archived: Bool, canArchive: Bool, terminalOpen: Bool, recentInput: String? = nil, recentProgress: String? = nil, id: String, title: String? = nil, at: Double, model: String? = nil, modelProvider: String? = nil, modelChoice: ModelChoice? = nil, origin: WorkOrigin? = nil, workspace: [String]? = nil, background: Double? = nil, state: RunState, reason: String? = nil) {
+    public init(archived: Bool, canArchive: Bool, terminalOpen: Bool, recentInput: String? = nil, recentProgress: String? = nil, id: String, title: String? = nil, at: Double, model: String? = nil, modelProvider: String? = nil, modelChoice: ModelChoice? = nil, origin: WorkOrigin? = nil, workspace: [String]? = nil, git: NativeGitContext? = nil, background: Double? = nil, state: RunState, reason: String? = nil) {
         self.archived = archived
         self.canArchive = canArchive
         self.terminalOpen = terminalOpen
@@ -3178,6 +3211,7 @@ public struct NativeSession: Codable, Hashable, Sendable {
         self.modelChoice = modelChoice
         self.origin = origin
         self.workspace = workspace
+        self.git = git
         self.background = background
         self.state = state
         self.reason = reason
@@ -3302,6 +3336,8 @@ public struct NativeMember: Codable, Hashable, Sendable {
     public var session: String
     public var name: String
     public var state: RunState
+    public var elapsedMs: Double?
+    public var activeSince: Double?
     public var role: String?
     public var collabState: CollabMemberState?
     public var workspaceMode: CollabWorkspaceMode?
@@ -3312,10 +3348,12 @@ public struct NativeMember: Codable, Hashable, Sendable {
     public var lastError: String?
     public var action: String?
     public var reason: String?
-    public init(session: String, name: String, state: RunState, role: String? = nil, collabState: CollabMemberState? = nil, workspaceMode: CollabWorkspaceMode? = nil, worktreePath: String? = nil, model: String? = nil, readonly: Bool? = nil, taskId: String? = nil, lastError: String? = nil, action: String? = nil, reason: String? = nil) {
+    public init(session: String, name: String, state: RunState, elapsedMs: Double? = nil, activeSince: Double? = nil, role: String? = nil, collabState: CollabMemberState? = nil, workspaceMode: CollabWorkspaceMode? = nil, worktreePath: String? = nil, model: String? = nil, readonly: Bool? = nil, taskId: String? = nil, lastError: String? = nil, action: String? = nil, reason: String? = nil) {
         self.session = session
         self.name = name
         self.state = state
+        self.elapsedMs = elapsedMs
+        self.activeSince = activeSince
         self.role = role
         self.collabState = collabState
         self.workspaceMode = workspaceMode
@@ -3326,38 +3364,6 @@ public struct NativeMember: Codable, Hashable, Sendable {
         self.lastError = lastError
         self.action = action
         self.reason = reason
-    }
-}
-
-public struct NativeGitContext: Codable, Hashable, Sendable {
-    public var branch: String?
-    public var shortSha: String?
-    public var repoName: String
-    public var isWorktree: Bool
-    public var path: String
-    public init(branch: String?, shortSha: String? = nil, repoName: String, isWorktree: Bool, path: String) {
-        self.branch = branch
-        self.shortSha = shortSha
-        self.repoName = repoName
-        self.isWorktree = isWorktree
-        self.path = path
-    }
-    private enum CodingKeys: String, CodingKey { case branch, shortSha, repoName, isWorktree, path }
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.branch = try c.decode(String?.self, forKey: .branch)
-        self.shortSha = try c.decodeIfPresent(String.self, forKey: .shortSha)
-        self.repoName = try c.decode(String.self, forKey: .repoName)
-        self.isWorktree = try c.decode(Bool.self, forKey: .isWorktree)
-        self.path = try c.decode(String.self, forKey: .path)
-    }
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(self.branch, forKey: .branch)
-        try c.encodeIfPresent(self.shortSha, forKey: .shortSha)
-        try c.encode(self.repoName, forKey: .repoName)
-        try c.encode(self.isWorktree, forKey: .isWorktree)
-        try c.encode(self.path, forKey: .path)
     }
 }
 
@@ -3567,7 +3573,7 @@ public enum QuestionRequest: Codable, Hashable, Sendable {
 }
 
 public struct NativeWork: Codable, Hashable, Sendable {
-    public var scheduleId: String?
+    public var thinking: Bool?
     public var background: Double?
     public var session: String
     public var title: String
@@ -3590,8 +3596,8 @@ public struct NativeWork: Codable, Hashable, Sendable {
     public var pendingQuestion: QuestionRequest?
     public var queuedInputs: Double?
     public var origin: WorkOrigin?
-    public init(scheduleId: String? = nil, background: Double? = nil, session: String, title: String, workspace: [String], state: RunState, action: String? = nil, reason: String? = nil, since: Double, gen: Double?, affected: Bool, archived: Bool, canArchive: Bool, terminalOpen: Bool, currentNotice: AttentionItem? = nil, members: [NativeMember]? = nil, git: NativeGitContext? = nil, board: NativeBoard? = nil, goal: NativeGoalSummary? = nil, plan: NativePlanSummary? = nil, pendingQuestion: QuestionRequest? = nil, queuedInputs: Double? = nil, origin: WorkOrigin? = nil) {
-        self.scheduleId = scheduleId
+    public init(thinking: Bool? = nil, background: Double? = nil, session: String, title: String, workspace: [String], state: RunState, action: String? = nil, reason: String? = nil, since: Double, gen: Double?, affected: Bool, archived: Bool, canArchive: Bool, terminalOpen: Bool, currentNotice: AttentionItem? = nil, members: [NativeMember]? = nil, git: NativeGitContext? = nil, board: NativeBoard? = nil, goal: NativeGoalSummary? = nil, plan: NativePlanSummary? = nil, pendingQuestion: QuestionRequest? = nil, queuedInputs: Double? = nil, origin: WorkOrigin? = nil) {
+        self.thinking = thinking
         self.background = background
         self.session = session
         self.title = title
@@ -3615,10 +3621,10 @@ public struct NativeWork: Codable, Hashable, Sendable {
         self.queuedInputs = queuedInputs
         self.origin = origin
     }
-    private enum CodingKeys: String, CodingKey { case scheduleId, background, session, title, workspace, state, action, reason, since, gen, affected, archived, canArchive, terminalOpen, currentNotice, members, git, board, goal, plan, pendingQuestion, queuedInputs, origin }
+    private enum CodingKeys: String, CodingKey { case thinking, background, session, title, workspace, state, action, reason, since, gen, affected, archived, canArchive, terminalOpen, currentNotice, members, git, board, goal, plan, pendingQuestion, queuedInputs, origin }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.scheduleId = try c.decodeIfPresent(String.self, forKey: .scheduleId)
+        self.thinking = try c.decodeIfPresent(Bool.self, forKey: .thinking)
         self.background = try c.decodeIfPresent(Double.self, forKey: .background)
         self.session = try c.decode(String.self, forKey: .session)
         self.title = try c.decode(String.self, forKey: .title)
@@ -3644,7 +3650,7 @@ public struct NativeWork: Codable, Hashable, Sendable {
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encodeIfPresent(self.scheduleId, forKey: .scheduleId)
+        try c.encodeIfPresent(self.thinking, forKey: .thinking)
         try c.encodeIfPresent(self.background, forKey: .background)
         try c.encode(self.session, forKey: .session)
         try c.encode(self.title, forKey: .title)

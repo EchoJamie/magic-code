@@ -74,6 +74,7 @@ import { createRunRecords } from './runs.ts'
 import { createScheduleStore, type ScheduleStore } from './schedules.ts'
 import { createWorktreeStore, type WorktreeStore } from './worktrees.ts'
 import {
+  COLLAB_MEMBERS_TABLE,
   ENTRIES_TABLE,
   EVENTS_TABLE,
   SESSIONS_TABLE,
@@ -258,6 +259,7 @@ export type RecordsStore = {
   listSessions(query?: SessionQuery): Promise<readonly SessionSummary[]>
   /** 按会话 id 同步读单项摘要（复用当前连接，不另开只读库）。 */
   readSessionSummary(session: SessionId): SessionSummary | undefined
+  readMemberTimings(root: SessionId): ReadonlyMap<SessionId, { elapsedMs: number; activeSince: number | null }>
   /** 最近用过的工作区列表（按主根去重，依最近活跃时间降序）。 */
   listRecentWorkspaces(limit?: number): readonly { readonly path: string; readonly lastUsedAt: number; readonly sessionCount: number }[]
   /**
@@ -490,6 +492,13 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   const finishTurn = db.query<never, [string, number, string, number]>(
     `UPDATE ${TURNS_TABLE} SET status = ?, ended_at = ?
       WHERE session = ? AND id = ? AND ended_at IS NULL`,
+  )
+  const memberTimings = db.query<{ session: string; elapsedMs: number; activeSince: number | null }, [string]>(
+    `SELECT session, TOTAL(ended_at - started_at) AS elapsedMs,
+            MAX(started_at) FILTER (WHERE ended_at IS NULL) AS activeSince
+       FROM ${TURNS_TABLE}
+      WHERE session IN (SELECT session_id FROM ${COLLAB_MEMBERS_TABLE} WHERE collab_id = ?)
+      GROUP BY session`,
   )
   const maxStepSeq = db.query<{ seq: number }, [string, number]>(
     `SELECT COALESCE(MAX(seq), 0) AS seq FROM ${STEPS_TABLE} WHERE session = ? AND turn = ?`,
@@ -985,6 +994,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
       return row === null ? undefined : summaryOf(row)
     },
     listRecentWorkspaces,
+    readMemberTimings: root => new Map(memberTimings.all(root).map(row => [row.session, row])),
     latestSession,
     latestInputFailure(session) {
       // 失败前已经入队的后续消息即使执行成功，也不代表用户已处理这次失败。

@@ -145,10 +145,10 @@ test('已配对伴侣按工作区隐式路由，跨节点汇总计划与战报�
   const running = await waitUntil(() => messages.find(
     (m): m is Extract<NativeResponse, { t: 'native.projection' }> =>
       m.t === 'native.projection' && m.projection.scheduleSummary?.runningCount === 1
-      && m.projection.works.some(w => w.scheduleId === weekly!.id),
+      && m.projection.works.some(w => w.session === worker.spawns[0]?.session),
   ), '远端定时任务投影')
   expect(running.projection.scheduleSummary?.unreadCount).toBe(2)
-  expect(running.projection.works.find(w => w.scheduleId === weekly!.id)).toMatchObject({
+  expect(running.projection.works.find(w => w.session === worker.spawns[0]?.session)).toMatchObject({
     affected: true, state: 'running', origin: { isRemote: true, nodeId: nodeB },
   })
 

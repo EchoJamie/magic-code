@@ -6,7 +6,7 @@ import {
 } from './memory.ts'
 import { readSessionDisplayHistory } from '@magic/agent-core'
 import { normalizeDataDir } from '../state/paths.ts'
-import { CLUSTER_DEFAULT_HOST, CLUSTER_DEFAULT_PORT, CONTROL_DIRECTORY_LIMIT, CONTROL_FRAME_BUDGET_BYTES } from '@magic/protocol'
+import { CLUSTER_DEFAULT_HOST, CLUSTER_DEFAULT_PORT, CONTROL_FRAME_BUDGET_BYTES } from '@magic/protocol'
 import { fitEntryToWire, fitEventToWire, wireBytesOf } from './wire-view.ts'
 import type { ClusterAction, ClusterNodeId, ClusterProjection, NativeProjection, NativeRequest, NativeResponse, NativeWork, NativeSession, QuestionAnswer, SessionManagement, SessionManagementResult, Entry, KernelEvent, ServiceIdentity, StopPhase, Wire } from '@magic/protocol'
 import type { ClusterActionOutcome } from './cluster.ts'
@@ -101,7 +101,7 @@ export type NativeServerOptions = {
   readonly works: () => Promise<readonly NativeWork[]>
   /** 仅本机工作（集群 observer 专用，防跨节点互相镜像回声）。缺省回退 `works`。 */
   readonly localWorks?: () => Promise<readonly NativeWork[]>
-  readonly sessions: (query: { archived?: boolean; workspace?: readonly string[]; search?: string }) => Promise<readonly NativeSession[]>
+  readonly sessions: (query: Extract<NativeRequest, { t: 'native.sessions' }>) => ReturnType<NativeRemoteRouter['sessions']>
   readonly manage: (item: SessionManagement) => SessionManagementResult
   readonly configuration?: () => NativeProjection['configuration']
   /** 证据目录路径列表（仅路径不含正文）——设置页「复制路径/Finder 打开」的取材。 */
@@ -339,34 +339,14 @@ export function createNativeServer(options: NativeServerOptions) {
         }
         case 'native.sessions': {
           const target = { t: 'native.sessions.result' as const, request: message.request, serviceInstance: options.identity.serviceInstance }
-          if (isRemoteNode(message.nodeId)) {
-            if (!options.remote) { link.send({ ...target, error: '当前服务不支持跨节点查询' }); break }
-            void options.remote.sessions(message.nodeId, message).then(
-              res => { if (!link.closed) link.send({ ...target, ...res }) },
-              error => { if (!link.closed) link.send({ ...target, error: String(error) }) },
-            )
-            break
-          }
-          void (async () => {
-            const [localSessions, remoteSessions] = await Promise.all([
-              options.sessions(message),
-              message.nodeId === undefined && options.remote ? options.remote.sessionsAll(message) : Promise.resolve([]),
-            ])
-            const priorityOf = (s: NativeSession): number =>
-              message.archived ? 0 : Number(s.terminalOpen || !s.canArchive || s.state !== 'idle')
-            const combined = remoteSessions.length === 0
-              ? localSessions
-              : [...localSessions, ...remoteSessions].sort((a, b) =>
-                  priorityOf(b) - priorityOf(a) || b.at - a.at || a.id.localeCompare(b.id),
-                )
-            const page = combined.slice(0, CONTROL_DIRECTORY_LIMIT)
-            if (!link.closed) {
-              link.send({
-                ...target, sessions: page,
-                ...(combined.length > page.length ? { total: combined.length, truncated: true as const } : {}),
-              })
-            }
-          })().catch(error => { if (!link.closed) link.send({ ...target, error: String(error) }) })
+          const page = isRemoteNode(message.nodeId)
+            ? options.remote?.sessions(message.nodeId, message)
+            : options.sessions(message)
+          if (!page) { link.send({ ...target, error: '当前服务不支持跨节点查询' }); break }
+          void page.then(
+            result => { if (!link.closed) link.send({ ...target, ...result }) },
+            error => { if (!link.closed) link.send({ ...target, error: String(error) }) },
+          )
           break
         }
         case 'native.session.manage': {

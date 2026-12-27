@@ -35,14 +35,16 @@ final class StreamTests: XCTestCase {
 
     @MainActor func testBoardProgressDoesNotDoubleCountPlanOrGoal() {
         let board = NativeBoard(collabId: "group", tasks: [
-            .init(id: "a", title: "Patch", status: .done, dependsOn: [], blocked: false),
+            .init(id: "a", title: "Patch", status: .done, dependsOn: [], owner: "Jamie", blocked: false),
             .init(id: "b", title: "Verify", status: .inProgress, dependsOn: ["a"], blocked: false),
         ], messages: [])
         let work = NativeWork(session: "root", title: "Run", workspace: [], state: .running, since: 1,
                               gen: 1, affected: true, archived: false, canArchive: false, terminalOpen: false,
+                              members: [.init(session: "Jamie", name: "Reviewer", state: .idle)],
                               board: board, goal: .init(text: "Deliver", setAt: 1, status: .active, elapsedMs: 0, activeSince: 1, verdicts: []),
                               plan: .init(steps: [.init(text: "Tests", status: .pending)], notes: ""))
         let steps = AgentProgressWidget(work: work).steps
+        XCTAssertEqual(steps.first?.owner, "Jamie")
         XCTAssertEqual(steps.map(\.title), ["Patch", "Verify"])
         XCTAssertEqual(steps.map(\.status), [.completed, .inProgress])
     }

@@ -630,7 +630,15 @@ export function installLifecycle(ctx: ManagerContext): void {
         stopGenerations.set(run, ctx.nextStopGeneration++)
         run.turnActive = true
         break
+      case 'model.delta':
+        run.thinking = event.data.channel === 'thinking'
+        break
+      case 'model.call.end':
+      case 'model.error':
+        run.thinking = false
+        break
       case 'turn.end':
+        run.thinking = false
         run.turnActive = false
         run.lastTurn = event.data.reason
         run.lastTurnAt = event.at

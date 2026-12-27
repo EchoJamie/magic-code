@@ -7,7 +7,7 @@ import type { KernelEvent, QuestionAnswer, QuestionRequest, ScheduleTrigger } fr
 import { MAX_TIMER_CHUNK_MS } from '../../src/data/index.ts'
 import { createRecordsStore } from '../../src/data/index.ts'
 import { createEngineHooks } from '../../src/host/manager/hooks.ts'
-import { installProjection } from '../../src/host/manager/projection.ts'
+import { installProjection, nativeSessionPage } from '../../src/host/manager/projection.ts'
 import { installKeepAlive } from '../../src/host/manager/keep-alive.ts'
 import { installLifecycle } from '../../src/host/manager/lifecycle.ts'
 import { installCommands } from '../../src/host/manager/commands.ts'
@@ -299,6 +299,37 @@ function makeHarness(
 }
 
 describe('Manager scheduler (Layer 1)', () => {
+  test('普通未读目录已满时，仍投影较早的定时运行及停机影响', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+    const plan = h.scheduler.create({ title: '周报', workspace: ws, prompt: '汇总', trigger: { kind: 'interval', everyMs: 60_000 } })
+    h.scheduler.runNow(plan.id)
+    for (let i = 1; i <= 200; i++) {
+      const session = 'recent-' + i
+      const at = h.now() + i
+      store.createSession(session, at)
+      store.attention.put({ session, at, id: session, kind: 'failed', fact: session, unread: true, deliveredTo: [] })
+    }
+    expect((await h.ctx.localNativeWorks()).filter(w => w.affected).map(w => w.session)).toEqual([h.launched[0]!.run.sessionId])
+  }))
+
+  test('终端目录不探测历史工作区 Git，原生目录才显示分支', () => withTempDir(async ({ dir, ws, store }) => {
+    const { ctx } = makeHarness(dir, ws, store)
+    store.createSession('recent', 1)
+    store.anchorSessionWorkspace('recent', [ws])
+    Object.assign(ctx.options, { coding: { gitObserver: { readContext: () => ({ branch: 'main', repoName: 'work', isWorktree: false }) } } })
+    const [row] = await ctx.nativeSessions({})
+    expect(row?.git).toBeUndefined()
+    expect((await nativeSessionPage(ctx, {})).sessions[0]?.git?.branch).toBe('main')
+  }))
+
+  test('浏览工作区技能不依赖登录环境', () => withTempDir(async ({ dir, ws, store }) => {
+    const { ctx } = makeHarness(dir, ws, store)
+    ctx.workerEnvironment = () => { throw new Error('不应加载登录环境') }
+    const result = await localCompanion(ctx, { t: 'companion.skills.list', request: 'skills', workspace: ws })
+    expect(result.skills).toBeDefined()
+  }))
+
   test('单定时器按 24h 分片防 32 位溢出并逐跳收敛到目标时刻', () => withTempDir(async ({ dir, ws, store }) => {
     const h = makeHarness(dir, ws, store)
     await h.ready()
@@ -1051,7 +1082,7 @@ describe('Manager scheduler (Layer 1)', () => {
     expect(refs.rows.map(x => x.id)).toEqual(['normal-ref'])
     const works = await h.ctx.nativeWorks()
     const active = works.find(w => w.session === run1.sessionId)
-    expect(active).toMatchObject({ affected: true, state: 'running', scheduleId: s1.id, canArchive: false })
+    expect(active).toMatchObject({ affected: true, state: 'running', since: run1.startedAt, canArchive: false })
     expect(active?.currentNotice).toBeUndefined()
     expect(scheduleSummary(h.ctx, 'local')).toMatchObject({ runningCount: 1, unreadCount: 0 })
     ;(conn as { selectedSession: string | null }).selectedSession = run1.sessionId

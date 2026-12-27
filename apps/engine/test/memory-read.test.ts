@@ -38,7 +38,7 @@ test('原生真实记忆读面与来源分页不创建会话或触发执行，�
     accepting: () => true,
     inspect: async () => undefined,
     works: async () => [],
-    sessions: async () => [],
+    sessions: async () => ({ sessions: [] }),
     manage: item => ({ ...item, ok: false }),
     stop: () => { execution++ },
   })

@@ -36,20 +36,18 @@ import { createExecutorControl, sendToExecutor as send, type Executor } from './
 import { createCompactController } from './compact.ts'
 import { createManagedCollaboration } from './work-coordination.ts'
 import { captureCollaborationNative, mergeCollaborationNative } from './work-coordination-native.ts'
-import { enrichNativeWork } from './native-projection.ts'
 import { createNativeServer, type NativeRemoteRouter } from './native-server.ts'
 import { createClusterService } from './cluster.ts'
 import { createClusterRouter } from './cluster-router.ts'
 import { createRemoteWorksAggregator } from './remote-works.ts'
 import { installClusterBridge } from './cluster-bridge.ts'
 import { createClusterGateway } from './cluster-gateway.ts'
-import { localWorkOriginOf } from './work-context.ts'
 import { socketHandlers } from './wire.ts'
 import { softwareSource } from './runtime-launch.ts'
 import { RECORD_VERSION, clearStale, readRecord, readRuns, writeRecord, type ManagerRecord } from './run-store.ts'
 import type { Manager, ManagerContext, ManagerOptions, StartResult } from './manager/context.ts'
 import { installNotices } from './manager/notices.ts'
-import { installProjection } from './manager/projection.ts'
+import { installProjection, nativeSessionPage } from './manager/projection.ts'
 import { installPlacement } from './manager/placement.ts'
 import { installCommands } from './manager/commands.ts'
 import { installLifecycle } from './manager/lifecycle.ts'
@@ -1187,50 +1185,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     }
   }
 
-  ctx.inspectWork = async (session) => {
-    if (!store.hasSession(session)) return undefined
-    const root = sessions.workRoot(session)
-    const summary = (await ctx.nativeSessions({ ids: [root], archived: sessions.isArchived(root) }))[0]
-    if (summary === undefined) return undefined
-    const notice = ctx.reconcileNotice(root)
-    const run = ctx.liveOf(root)?.run ?? lastRuns.get(root)
-    const pendingQ = [...state.questionRequests.values()].find(q => {
-      const s = q.executor.run.session
-      return s != null && sessions.workRoot(s) === root
-    })
-    const action = pendingQ === undefined
-      ? undefined
-      : pendingQ.kind === 'secret-auth'
-        ? '等待 sudo 认证'
-        : pendingQ.question.title.startsWith('确认定时任务：')
-          ? '等待确认定时任务'
-          : '等待确认开工'
-    const baseWork = {
-      session: root,
-      title: summary.title ?? '未命名工作',
-      workspace: summary.workspace ?? [],
-      archived: summary.archived,
-      canArchive: pendingQ === undefined ? summary.canArchive : false,
-      terminalOpen: summary.terminalOpen,
-      state: pendingQ === undefined ? summary.state : 'waiting' as const,
-      since: run?.since ?? summary.at,
-      gen: ctx.workStopGeneration(root),
-      affected: pendingQ !== undefined || (!summary.archived && !summary.canArchive),
-      origin: localWorkOriginOf({
-        identity: { ...identity, nodeId: identity.nodeId ?? cluster.getSelfNodeId() },
-        nodeName,
-        base: options.magic.base,
-        isRemote: false,
-      }),
-      ...(action === undefined ? {} : { action }),
-      ...(summary.reason === undefined ? {} : { reason: summary.reason }),
-      ...(notice === undefined ? {} : { currentNotice: notice }),
-    }
-    return enrichNativeWork(store, baseWork, {
-      ...(pendingQ === undefined ? {} : { pendingQuestion: pendingQ.question }),
-    })
-  }
-
   ctx.answerNativeQuestion = async (answer) => {
     const pending = state.questionRequests.get(answer.requestId)
     if (pending === undefined) return { ok: false, error: '该请求已结束或不存在' }
@@ -1532,7 +1486,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     record: (level, event, request) => diagnosticLog.write(level, event, { ...identity, request }),
     works: () => ctx.nativeWorks(),
     localWorks: () => ctx.localNativeWorks(),
-    sessions: query => ctx.nativeSessions(query),
+    sessions: query => nativeSessionPage(ctx, query, query.nodeId ? undefined : nativeRemote.sessionsAll(query)),
     manage: sessions.manageSession,
     remote: nativeRemote,
     inspect: ctx.inspectWork,
