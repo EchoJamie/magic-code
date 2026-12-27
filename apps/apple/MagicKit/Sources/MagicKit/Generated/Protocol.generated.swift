@@ -3154,12 +3154,13 @@ public struct NativeSession: Codable, Hashable, Sendable {
     public var at: Double
     public var model: String?
     public var modelProvider: String?
+    public var modelChoice: ModelChoice?
     public var origin: WorkOrigin?
     public var workspace: [String]?
     public var background: Double?
     public var state: RunState
     public var reason: String?
-    public init(archived: Bool, canArchive: Bool, terminalOpen: Bool, recentInput: String? = nil, recentProgress: String? = nil, id: String, title: String? = nil, at: Double, model: String? = nil, modelProvider: String? = nil, origin: WorkOrigin? = nil, workspace: [String]? = nil, background: Double? = nil, state: RunState, reason: String? = nil) {
+    public init(archived: Bool, canArchive: Bool, terminalOpen: Bool, recentInput: String? = nil, recentProgress: String? = nil, id: String, title: String? = nil, at: Double, model: String? = nil, modelProvider: String? = nil, modelChoice: ModelChoice? = nil, origin: WorkOrigin? = nil, workspace: [String]? = nil, background: Double? = nil, state: RunState, reason: String? = nil) {
         self.archived = archived
         self.canArchive = canArchive
         self.terminalOpen = terminalOpen
@@ -3170,6 +3171,7 @@ public struct NativeSession: Codable, Hashable, Sendable {
         self.at = at
         self.model = model
         self.modelProvider = modelProvider
+        self.modelChoice = modelChoice
         self.origin = origin
         self.workspace = workspace
         self.background = background

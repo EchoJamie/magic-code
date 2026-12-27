@@ -6,10 +6,31 @@ import { Database } from 'bun:sqlite'
 import { describe, expect, test } from 'bun:test'
 import { basename, dirname, join } from 'node:path'
 import { existsSync, rmSync } from 'node:fs'
-import { createRecordsStore, prepareRecordsDir } from '../../src/data/index.ts'
+import { createRecordsStore, prepareRecordsDir, SCHEMA_VERSION } from '../../src/data/index.ts'
 import { removeDataDir, tempDataDir } from './tmp.ts'
 
 describe('输入七态状态机', () => {
+  test('已有排队消息不掩盖失败，后续重发成功只清除已处理的原因', () => {
+    const dir = tempDataDir()
+    const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
+    try {
+      const inputs = store.serviceFor('s').inputs
+      for (const [at, ref] of ['A', 'B', 'C'].entries()) inputs.accept({ ref, text: ref }, at + 1)
+      inputs.fail('A', '技能不可用')
+      expect(store.latestInputFailure('s')).toBe('技能不可用')
+      inputs.consume('B', 0, { kind: 'user', at: 2, content: { text: 'B' } })
+      inputs.hold('C', '未执行，等待明确继续')
+      expect(store.latestInputFailure('s')).toContain('技能不可用')
+      expect(store.latestInputFailure('s')).toContain('等待明确继续')
+      const at = Date.now() + 1
+      inputs.accept({ ref: 'D', text: '重发' }, at)
+      inputs.consume('D', 0, { kind: 'user', at, content: { text: '重发' } })
+      expect(store.latestInputFailure('s')).toBe('未执行，等待明确继续')
+      inputs.hold('C', undefined)
+      expect(store.latestInputFailure('s')).toBeUndefined()
+    } finally { store.close(); removeDataDir(dir) }
+  })
+
   test('受理即拒（reject）：不经 pending 直接落 rejected 行，原稿留在账上', () => {
     const dir = tempDataDir()
     const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
@@ -182,7 +203,7 @@ describe('构造与引导分离', () => {
       const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
       try {
         // 不删不重建——老数据原样可读，版本已到当前 schema。
-        expect(versionOf(dir)).toBe('12')
+        expect(versionOf(dir)).toBe(SCHEMA_VERSION)
         expect(store.serviceFor('s-old').inputs.get('r-old')?.input).toMatchObject({ text: '用户原稿' })
         // 新列可用：老行上写新字段。
         store.runs.setBlocked('run-old', { kind: 'awaiting-receipt', since: 9 }, 10)
@@ -221,14 +242,14 @@ describe('构造与引导分离', () => {
       prepareRecordsDir(dir) // 已是 v5：幂等零动作
       expect(existsSync(join(dir, 'records.db'))).toBe(true) // 原库还在——没被备份移走
       expect(existsSync(backupRoot)).toBe(false) // 没有备份目录
-      expect(versionOf(dir)).toBe('12')
+      expect(versionOf(dir)).toBe(SCHEMA_VERSION)
     } finally {
       removeDataDir(dir)
       rmSync(backupRoot, { recursive: true, force: true })
     }
   })
 
-  test('v4 库原地迁移至 v12：清理旧协作表并保留会话、输入与运行数据', () => {
+  test('v4 库原地迁移至当前版本：清理旧协作表并保留会话、输入与运行数据', () => {
     const dir = tempDataDir()
     try {
       const store = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
@@ -241,12 +262,14 @@ describe('构造与引导分离', () => {
           CREATE TABLE IF NOT EXISTS ledger_members (ledger TEXT NOT NULL, session TEXT NOT NULL, id TEXT, data TEXT NOT NULL, joined_at INTEGER NOT NULL);
           INSERT INTO ledgers VALUES ('c1', 's-old', '{"state":"stopped","reason":"用户停止"}', 1);
           INSERT INTO ledger_members VALUES ('c1', 'member', 'a1', '{"reachability":"suspended"}', 1);
+          ALTER TABLE sessions DROP COLUMN model_choice;
+          ALTER TABLE inputs DROP COLUMN failed_at;
           UPDATE records_meta SET value = '4' WHERE key = 'schema_version';
         `)
       } finally { db.close() }
       const reopened = createRecordsStore({ dataDir: dir, workspace: ['/w'] })
       try {
-        expect(versionOf(dir)).toBe('12')
+        expect(versionOf(dir)).toBe(SCHEMA_VERSION)
         expect(reopened.serviceFor('s-old').inputs.get('r-old')?.input).toMatchObject({ text: '用户原稿' })
         expect(reopened.collaboration.collabForSession('s-old')).toBeUndefined()
       } finally { reopened.close() }

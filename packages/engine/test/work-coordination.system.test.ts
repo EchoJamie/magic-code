@@ -512,6 +512,7 @@ describe('会话首条选模型、宿主重开、路由竞态与 v10→v11 迁�
         downgrade
           .query('INSERT INTO ledgers (id, root_session, data, updated_at) VALUES (?, ?, ?, ?)')
           .run(originSession, originSession, JSON.stringify({ collaborationId: originSession, state: 'closed' }), 2)
+        downgrade.exec("ALTER TABLE sessions DROP COLUMN model_choice; ALTER TABLE inputs DROP COLUMN failed_at")
         downgrade.query("UPDATE records_meta SET value = '10' WHERE key = 'schema_version'").run()
       } finally {
         downgrade.close()

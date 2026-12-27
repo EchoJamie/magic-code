@@ -43,6 +43,7 @@ import type {
   EventDataOf,
   EventKind,
   KernelEvent,
+  ModelChoice,
   NewEntry,
   PlanSnapshot,
   RecordId,
@@ -80,6 +81,7 @@ import {
   STEPS_TABLE,
   TURNS_TABLE,
   initSchema,
+  migrationIndex,
   assertCurrentSchema,
   SCHEMA_VERSION,
   type NamedParams,
@@ -108,6 +110,7 @@ type SessionRow = {
   readonly archived: number
   readonly model: string | null
   readonly model_provider: string | null
+  readonly model_choice: ModelChoice | null
 }
 
 /**
@@ -116,7 +119,7 @@ type SessionRow = {
  */
 function sessionSelect(where = ''): string {
   return `SELECT s.id, COALESCE((SELECT MAX(e.at) FROM ${ENTRIES_TABLE} e WHERE e.session=s.id), s.at) AS at,
-    s.title, s.workspace, COALESCE(root.archived, s.archived) AS archived, s.model, s.model_provider
+    s.title, s.workspace, COALESCE(root.archived, s.archived) AS archived, s.model, s.model_provider, s.model_choice
     FROM ${SESSIONS_TABLE} s
     LEFT JOIN collab_members member ON member.session_id=s.id
     LEFT JOIN ${SESSIONS_TABLE} root ON root.id=member.collab_id
@@ -137,6 +140,7 @@ function summaryOf(row: SessionRow): SessionSummary {
     ...(row.workspace === null ? {} : { workspace: parseWorkspace(row.workspace) }),
     ...(row.model === null ? {} : { model: row.model }),
     ...(row.model_provider === null ? {} : { modelProvider: row.model_provider }),
+    ...(row.model_choice === null ? {} : { modelChoice: row.model_choice }),
   }
 }
 
@@ -297,6 +301,7 @@ export type RecordsStore = {
    * ⚠️ 同步：本地 `bun:sqlite` 本就是同步的（`nextId` 同例）；端口那面保持异步是为远端留缝。
    */
   latestSession(): SessionId | undefined
+  latestInputFailure(session: SessionId): string | undefined
   /**
    * **按信封分束落一条事件**——给**装配的扇出**用。
    *
@@ -320,8 +325,8 @@ export type RecordsStore = {
    * 用它建行（用户明确命名了一条会话，那一下就是它头一次落地）。
    */
   setSessionTitle(session: SessionId, title: string, at: Timestamp): void
-  /** 会话最近真实用过的模型（`model.call.start` 落账）——resume 后 `model.list` 自答与 /resume 列表的取材口。 */
-  setSessionModel(session: SessionId, model: string, provider: string | undefined): void
+  /** 切档与真实调用记录同一份会话选择，供恢复与目录回读。 */
+  setSessionModel(session: SessionId, model: string, provider: string | undefined, choice?: ModelChoice): void
   /** 读取会话 `sessions.plan` 瞬时列（O(1)）；未设置过返回 `{ entry: null, plan: null }`。 */
   readPlan(session: SessionId): PlanSnapshot
   /** 写入会话 `sessions.plan` 瞬时列（O(1)）。 */
@@ -357,14 +362,8 @@ export type RecordsStore = {
 /**
  * 引导旧库——**engine 启动一次**的事（构造与引导分离）：
  *
- * - **v3…v9 库**：additive 变更 → 独占锁内经 `initSchema` **原地迁移**到当前版本，
- *   用户数据原样保留（记录库不删不重建；无法安全补齐才报错）。
- *   ⚠️ 白名单必须随 `initSchema` 的可迁移版本同步扩——2026-12-08 收口发现 v6/v7
- *   曾被漏在这里：库在启动路径直接落 `prepareDataDir` 备份重建，`initSchema` 的
- *   迁移分支成了死代码（v7 库一升级，会话/协作全部「消失」）。
- * - **当前版本 / 无库**：零锁早退——引导是一次性动作，锁却曾被每个执行者启动抢一遍，
- *   两个会话并发首跑时后到者直接撞死在「记录库已被进程占用」（多终端共享 Engine
- *   的并发场景实锤，2026-11-26）。
+ * - 可迁移旧库在独占锁中原地升级，保留既有数据。
+ * - 当前版本与空目录无需抢占多个执行者共用的锁。
  * - **其余（v2/半建/坏库）**：无法安全补齐——备份移走后由 `createRecordsStore`
  *   重建（无法原地迁移时允许的唯一重建路径）。
  *
@@ -381,7 +380,7 @@ export function prepareRecordsDir(dataDir: string, busyTimeoutMs = DEFAULT_BUSY_
   if (version === SCHEMA_VERSION) return
   const releaseLock = acquireDataLock(dir)
   try {
-    if (version === '3' || version === '4' || version === '5' || version === '6' || version === '7' || version === '8' || version === '9' || version === '10' || version === '11') {
+    if (migrationIndex(version) !== -1) {
       const db = new Database(databasePath)
       try {
         db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`)
@@ -894,13 +893,13 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   }
 
   // 会话模型落账：有行即就地更新，没行即建行（同改名那支的 upsert 姿势）。
-  const upsertModel = db.query<never, [string, number, string, string | null]>(
-    `INSERT INTO ${SESSIONS_TABLE} (id, at, model, model_provider) VALUES (?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET model=excluded.model, model_provider=excluded.model_provider`,
+  const upsertModel = db.query<never, [string, number, string, string | null, ModelChoice | null]>(
+    `INSERT INTO ${SESSIONS_TABLE} (id, at, model, model_provider, model_choice) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET model=excluded.model, model_provider=excluded.model_provider, model_choice=excluded.model_choice`,
   )
-  function setSessionModel(session: SessionId, model: string, provider: string | undefined): void {
+  function setSessionModel(session: SessionId, model: string, provider: string | undefined, choice?: ModelChoice): void {
     assertSessionId(session)
-    upsertModel.run(session, Date.now(), model, provider ?? null)
+    upsertModel.run(session, Date.now(), model, provider ?? null, choice ?? null)
   }
 
   const selectSessionPlan = db.query<{ plan: string | null }, [string]>(
@@ -987,6 +986,16 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     },
     listRecentWorkspaces,
     latestSession,
+    latestInputFailure(session) {
+      // 失败前已经入队的后续消息即使执行成功，也不代表用户已处理这次失败。
+      const rows = db.query<{ reason: string }, [string]>(`
+        SELECT DISTINCT reason FROM inputs
+        WHERE session=?1 AND reason IS NOT NULL AND (
+          state='pending' OR (state IN ('failed','rejected') AND COALESCE(failed_at, at) >=
+            (SELECT COALESCE(MAX(at),0) FROM inputs WHERE session=?1 AND state IN ('consumed','included')))
+        )`).all(session)
+      return rows.map(row => row.reason).join('\n') || undefined
+    },
     decisionHistory,
     hasSession,
     resolveSession,

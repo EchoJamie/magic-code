@@ -454,9 +454,10 @@ export type SessionSummary = {
   readonly id: SessionId
   readonly title?: string
   readonly at: Timestamp
-  /** 会话最近真实用过的模型（`model.call.start` 落账）——缺席＝这条会话还没跑过轮次。 */
+  /** 会话选定的模型组合。多个档位可映射到同一型号。 */
   readonly model?: string
   readonly modelProvider?: string
+  readonly modelChoice?: import('../shared/model.ts').ModelChoice
   /** 跨节点来源标识。 */
   readonly origin?: import('../shared/cluster.ts').WorkOrigin
   /**

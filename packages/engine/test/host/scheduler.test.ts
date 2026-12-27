@@ -208,8 +208,6 @@ function makeHarness(
     liveOf: (session: string) => [...executors].find(e => e.run.ended === undefined && e.run.session === session),
     bindEnvironment: () => {},
     deliver: () => {},
-    saveRuns: () => {},
-    pushRuns: () => {},
     publishBackground: () => {},
     reconcileNotice: () => undefined,
     clearTurnNotice: () => {},
@@ -254,6 +252,9 @@ function makeHarness(
   ctx.sessions = sessions
 
   installProjection(ctx)
+  // 调度夹具直接读投影，不启动终端推送和落盘定时器。
+  ctx.pushRuns = () => {}
+  ctx.saveRuns = () => {}
   installKeepAlive(ctx)
   installLifecycle(ctx)
 

@@ -21,7 +21,7 @@ export function initInputSchema(db: Database): void {
     session TEXT NOT NULL, ref TEXT NOT NULL, body TEXT NOT NULL, purpose TEXT NOT NULL,
     at INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL DEFAULT 'pending', entry INTEGER, turn INTEGER, reason TEXT,
-    failed_from TEXT, rejected_kind TEXT,
+    failed_from TEXT, failed_at INTEGER, rejected_kind TEXT,
     PRIMARY KEY(session,ref)
   );
   CREATE INDEX IF NOT EXISTS inputs_by_session_state ON inputs (session, state);`)
@@ -103,8 +103,8 @@ export function createInputRecords(
     },
     /** pending → rejected（已受理后拒：closing/archived）。回执 (session,ref) 由调用方发。 */
     rejectPending(ref, reason, kind) {
-      return db.query("UPDATE inputs SET state='rejected',reason=?,rejected_kind=?,revision=revision+1 WHERE session=? AND ref=? AND state='pending'")
-        .run(reason, kind, session, ref).changes === 1
+      return db.query("UPDATE inputs SET state='rejected',failed_at=?,reason=?,rejected_kind=?,revision=revision+1 WHERE session=? AND ref=? AND state='pending'")
+        .run(Date.now(), reason, kind, session, ref).changes === 1
     },
     /** pending → executing（仅在执行准入通过后推进状态，revision 乐观锁防并发重复出队）。 */
     dequeue(ref, revision) {
@@ -147,12 +147,12 @@ export function createInputRecords(
     },
     /** pending/executing → failed；`failedFrom` 记失败前状态（`retry` 按 `failedFrom` 区分文案）。 */
     fail(ref, reason) {
-      db.query("UPDATE inputs SET state='failed',failed_from=state,reason=?,revision=revision+1 WHERE session=? AND ref=? AND state IN ('pending','executing')")
-        .run(reason, session, ref)
+      db.query("UPDATE inputs SET state='failed',failed_from=state,failed_at=?,reason=?,revision=revision+1 WHERE session=? AND ref=? AND state IN ('pending','executing')")
+        .run(Date.now(), reason, session, ref)
     },
     /** failed/rejected → pending（用户重试/重发）；清 `failedFrom` 与 `reason`。 */
     retry(ref, revision) {
-      return db.query("UPDATE inputs SET state='pending',failed_from=NULL,reason=NULL,revision=revision+1 WHERE session=? AND ref=? AND revision=? AND state IN ('failed','rejected')")
+      return db.query("UPDATE inputs SET state='pending',failed_from=NULL,failed_at=NULL,reason=NULL,revision=revision+1 WHERE session=? AND ref=? AND revision=? AND state IN ('failed','rejected')")
         .run(session, ref, revision).changes === 1
     },
     included(entries) {
