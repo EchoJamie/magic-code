@@ -417,7 +417,6 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     if (ctx.storeClosed) return
     revision++
     ctx.native.changed()
-    if (action === 'faulted') ctx.mobilePush?.('schedule', scheduleId, ctx.cluster.getSelfNodeId())
     sendToLocalClients('schedule.changed', {
       ...(requestId === undefined ? {} : { requestId }),
       action,
@@ -585,12 +584,14 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       ...(isOnceNonManual ? { nextStatus: 'completed' as const, nextRunAt: null } : {}),
     })
     if (result !== undefined) {
-      if (result.schedule?.status === 'faulted') {
+      if (result.becameFaulted) {
         broadcastChanged('faulted', active.scheduleId, result.schedule, undefined, error ?? '连续失败 3 次已自动暂停')
       } else if (isOnceNonManual && result.schedule !== undefined) {
         broadcastChanged('completed', active.scheduleId, result.schedule)
       }
-      if (result.run.outcome === 'succeeded' && result.run.inboxStatus === 'unread') {
+      if (result.run.outcome === 'failed') {
+        ctx.mobilePush?.(result.becameFaulted ? 'faulted' : 'failed', result.run.id, ctx.cluster.getSelfNodeId())
+      } else if (result.run.outcome === 'succeeded' && result.run.inboxStatus === 'unread') {
         ctx.mobilePush?.('report', result.run.id, ctx.cluster.getSelfNodeId())
       }
       broadcastInboxChanged(result.run)
@@ -779,6 +780,13 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     broadcastInboxChanged(run, undefined, reason)
   }
 
+  function faultSchedule(id: string, at: number, reason: string): void {
+    const updated = store.schedules.setStatus(id, 'faulted', null, at)
+    if (updated === undefined) return
+    broadcastChanged('faulted', id, updated, undefined, reason)
+    ctx.mobilePush?.('schedule', id, ctx.cluster.getSelfNodeId())
+  }
+
   function reconcileDue(at: number): void {
     if (stopped || ctx.storeClosed) return
     const activeSchedules = store.schedules.list({ status: 'active' })
@@ -791,9 +799,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
             const updated = store.schedules.update({ id: schedule.id, nextRunAt, now: at })
             if (updated !== undefined) broadcastChanged('updated', schedule.id, updated)
           } catch (error) {
-            const message = error instanceof Error ? error.message : String(error)
-            const updated = store.schedules.setStatus(schedule.id, 'faulted', null, at)
-            if (updated !== undefined) broadcastChanged('faulted', schedule.id, updated, undefined, message)
+            faultSchedule(schedule.id, at, error instanceof Error ? error.message : String(error))
           }
         }
         continue
@@ -814,9 +820,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
           periodicJitterMs,
         })
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        const updated = store.schedules.setStatus(schedule.id, 'faulted', null, at)
-        if (updated !== undefined) broadcastChanged('faulted', schedule.id, updated, undefined, message)
+        faultSchedule(schedule.id, at, error instanceof Error ? error.message : String(error))
         continue
       }
       if (decision.kind === 'idle') {
@@ -827,10 +831,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
         continue
       }
       if (decision.kind === 'uncomputable') {
-        const updated = store.schedules.setStatus(schedule.id, 'faulted', null, at)
-        if (updated !== undefined) {
-          broadcastChanged('faulted', schedule.id, updated, undefined, decision.reason)
-        }
+        faultSchedule(schedule.id, at, decision.reason)
         continue
       }
       if (decision.kind === 'expired') {
@@ -841,9 +842,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       try {
         workspaceKey = normalizeScheduleWorkspace(schedule.workspace)
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        const updated = store.schedules.setStatus(schedule.id, 'faulted', null, at)
-        if (updated !== undefined) broadcastChanged('faulted', schedule.id, updated, undefined, message)
+        faultSchedule(schedule.id, at, error instanceof Error ? error.message : String(error))
         continue
       }
       if (schedule.trigger.kind === 'once') {

@@ -255,6 +255,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     native: {
       hasDesktopObserver: false,
       changed: () => {},
+      pushToPeers: () => {},
       acceptCompanion: () => uninitialized('native.acceptCompanion'),
       acceptClusterObserver: () => uninitialized('native.acceptClusterObserver'),
       close: () => {},
@@ -821,7 +822,10 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     set closeConfigWatch(value) { state.flags.closeConfigWatch = value },
     cluster,
     router,
-    mobilePush,
+    mobilePush(kind, id, nodeId) {
+      mobilePush?.(kind, id, nodeId)
+      lateHooks.native.pushToPeers({ t: 'cluster.push', kind, id })
+    },
     remoteWorks,
     get gateway() { return lateHooks.gateway },
     set gateway(value) { lateHooks.gateway = value },

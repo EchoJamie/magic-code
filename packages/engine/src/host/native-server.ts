@@ -1,4 +1,4 @@
-import type { CompanionRPC, CompanionResult, ScheduleSummary } from '@magic/protocol'
+import type { ClusterPush, CompanionRPC, CompanionResult, ScheduleSummary } from '@magic/protocol'
 import {
   memoryWorkspace,
   readNotes,
@@ -213,6 +213,9 @@ export function createNativeServer(options: NativeServerOptions) {
   return {
     changed,
     get hasDesktopObserver() { return desktopObservers > 0 },
+    pushToPeers(message: ClusterPush): void {
+      for (const link of clusterObservers) link.send(message)
+    },
     acceptCompanion(link: Link): void {
       observe(link, 'all')
       link.onMessage(message => this.receive(link, message))

@@ -44,6 +44,10 @@ export function wireOf(line: string): Wire | undefined {
     if (t === 'cmd' && (typeof one.cmd !== 'object' || one.cmd === null || typeof (one.cmd as { type?: unknown }).type !== 'string')) return undefined
     if (t === 'read' && (!Array.isArray(one.ids) || !one.ids.every((id) => typeof id === 'string'))) return undefined
     if (t === 'cluster.read') return Object.keys(one).length === 1 ? (one as Wire) : undefined
+    if (t === 'cluster.push') {
+      return typeof one.id === 'string' && (one.kind === 'session' || one.kind === 'report' || one.kind === 'failed' || one.kind === 'faulted' || one.kind === 'schedule')
+        ? one as Wire : undefined
+    }
     if (t === 'cluster.action') {
       return typeof one.requestId === 'string' && decodeClusterAction(one.action) !== undefined ? (one as Wire) : undefined
     }

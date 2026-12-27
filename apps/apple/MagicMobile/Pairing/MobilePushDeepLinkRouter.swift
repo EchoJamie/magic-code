@@ -25,7 +25,7 @@ import UserNotifications
 
     func enable(store: CompanionStore) async {
         do {
-            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
             await sync(store: store)
         } catch { self.error = error.localizedDescription }
     }

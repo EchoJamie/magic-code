@@ -133,6 +133,7 @@ export type ScheduleStore = {
   finishRun(input: FinishRunInput): {
     readonly run: ScheduleRunRecord
     readonly schedule: ScheduleRecord | undefined
+    readonly becameFaulted: boolean
   } | undefined
   getRun(runId: string): ScheduleRunRecord | undefined
   getRunBySession(sessionId: SessionId): ScheduleRunRecord | undefined
@@ -605,6 +606,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
           return {
             run: runOfRow(existingRun),
             schedule: existingSchedule === null ? undefined : scheduleOfRow(existingSchedule),
+            becameFaulted: false,
           }
         }
 
@@ -632,6 +634,7 @@ export function createScheduleStore(db: Database): ScheduleStore {
         return {
           run: runOfRow(selectRunById.get(input.runId)!),
           schedule: updatedSchedule,
+          becameFaulted: scheduleRow?.status !== 'faulted' && updatedSchedule?.status === 'faulted',
         }
       }).immediate()
     },

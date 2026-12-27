@@ -167,7 +167,7 @@ export function installNotices(ctx: ManagerContext): void {
       detail: normalizedDetail,
     }
     if (!store.attention.put(notice)) return
-    if (kind === 'needs-you') ctx.mobilePush?.('session', root, ctx.cluster.getSelfNodeId())
+    if (notice.fact.startsWith('question:')) ctx.mobilePush?.('session', root, ctx.cluster.getSelfNodeId())
     for (const conn of ctx.terminalClients(root)) conn.link.send({ t: 'notice', notice })
     ctx.native.changed()
   }

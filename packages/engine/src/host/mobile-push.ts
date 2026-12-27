@@ -2,16 +2,26 @@ import { sign } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { connect, type ClientHttp2Session } from 'node:http2'
 import { join, resolve } from 'node:path'
-import type { MagicHome } from '@magic/protocol'
+import type { ClusterPush, MagicHome } from '@magic/protocol'
 import { loadNetworkFile } from '../state/index.ts'
 
 type APNs = { keyId: string; teamId: string; keyPath: string; topic: string; sandbox?: boolean }
+type PushKind = ClusterPush['kind']
 type PushConfig = { apns?: APNs; bark?: string; reports?: boolean }
-export type MobilePush = (kind: 'session' | 'report' | 'schedule', id: string, nodeId?: string) => void
+export type MobilePush = (kind: PushKind, id: string, nodeId?: string) => void
+
+const alerts = {
+  session: { route: 'session', key: 'PUSH_APPROVAL', title: '需要你确认' },
+  report: { route: 'report', key: 'PUSH_REPORT', title: '新战报' },
+  failed: { route: 'report', key: 'PUSH_FAILED', title: '计划执行失败' },
+  faulted: { route: 'report', key: 'PUSH_FAULT', title: '计划已熔断' },
+  schedule: { route: 'schedule', key: 'PUSH_FAULT', title: '计划已熔断' },
+}
 
 const encode = (object: object) => Buffer.from(JSON.stringify(object)).toString('base64url')
 
-function sendAPNs(session: ClientHttp2Session, topic: string, bearer: string, token: string, url: string, urgent: boolean) {
+function sendAPNs(session: ClientHttp2Session, topic: string, bearer: string, token: string, url: string, kind: PushKind) {
+  const urgent = kind !== 'report'
   return new Promise<void>((resolve, reject) => {
     const request = session.request({
       ':method': 'POST', ':path': '/3/device/' + encodeURIComponent(token),
@@ -26,7 +36,7 @@ function sendAPNs(session: ClientHttp2Session, topic: string, bearer: string, to
     request.end(JSON.stringify({
       url,
       aps: {
-        alert: { title: 'Magic Code', 'loc-key': url.startsWith('magiccode://session/') ? 'PUSH_APPROVAL' : urgent ? 'PUSH_FAULT' : 'PUSH_REPORT' },
+        alert: { title: 'Magic Code', 'loc-key': alerts[kind].key },
         'interruption-level': urgent ? 'time-sensitive' : 'passive',
         ...(urgent ? { sound: 'default' } : {}),
       },
@@ -48,7 +58,7 @@ export function createMobilePush(
   // Apple 限制同一密钥的令牌更新频率，沿用同一个令牌 50 分钟。
   let issued = 0
   let bearer = ''
-  async function apple(apns: APNs, url: string, urgent: boolean) {
+  async function apple(apns: APNs, url: string, kind: PushKind) {
     const loaded = loadNetworkFile(magic)
     if (!loaded.ok) throw new Error(loaded.error)
     const tokens = loaded.network.companions?.flatMap(device => device.apnsToken || []) ?? []
@@ -62,7 +72,7 @@ export function createMobilePush(
     }
     const session = open(apns.sandbox ? 'https://api.sandbox.push.apple.com' : 'https://api.push.apple.com')
     session.on('error', () => failure('APNs'))
-    try { await Promise.all(tokens.map(token => sendAPNs(session, apns.topic, bearer, token, url, urgent))) }
+    try { await Promise.all(tokens.map(token => sendAPNs(session, apns.topic, bearer, token, url, kind))) }
     finally { session.close() }
   }
 
@@ -77,11 +87,9 @@ export function createMobilePush(
   return (kind, id, nodeId) => {
     const urgent = kind !== 'report'
     if (!urgent && !config.reports) return
-    const url = 'magiccode://' + kind + '/' + encodeURIComponent(id) + (nodeId ? '?node=' + encodeURIComponent(nodeId) : '')
-    if (config.apns) void apple(config.apns, url, urgent).catch(() => failure('APNs'))
-    if (config.bark) {
-      const title = { session: '需要你确认', report: '新战报', schedule: '计划已熔断' }[kind]
-      void bark(config.bark, title, url, urgent).catch(() => failure('Bark'))
-    }
+    const { route, title } = alerts[kind]
+    const url = 'magiccode://' + route + '/' + encodeURIComponent(id) + (nodeId ? '?node=' + encodeURIComponent(nodeId) : '')
+    if (config.apns) void apple(config.apns, url, kind).catch(() => failure('APNs'))
+    if (config.bark) void bark(config.bark, title, url, urgent).catch(() => failure('Bark'))
   }
 }

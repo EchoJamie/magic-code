@@ -18,6 +18,23 @@
         }
       }
     },
+    "PUSH_FAILED": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schedule failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "计划执行失败"
+          }
+        }
+      }
+    },
     "PUSH_FAULT": {
       "extractionState": "manual",
       "localizations": {

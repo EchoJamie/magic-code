@@ -330,6 +330,21 @@ describe('Manager scheduler (Layer 1)', () => {
     expect(result.skills).toBeDefined()
   }))
 
+  test('目标等待输入保留提醒，只有待答问题触发审批推送', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    installNotices(h.ctx)
+    await h.ready()
+    const pushes: string[] = []
+    h.ctx.mobilePush = (_, id) => pushes.push(id)
+    store.createSession('goal', h.now())
+    h.ctx.notify('goal', 'needs-you', 'goal:needs-you:1')
+    expect(store.attention.list()[0]?.kind).toBe('needs-you')
+    expect(pushes).toEqual([])
+    h.advance(1)
+    h.ctx.notify('goal', 'needs-you', 'question:approval')
+    expect(pushes).toEqual(['goal'])
+  }))
+
   test('跨端暂停空闲计划也改变伴侣摘要', () => withTempDir(({ dir, ws, store }) => {
     const h = makeHarness(dir, ws, store)
     const plan = h.scheduler.create({ title: '周报', workspace: ws, prompt: '汇总', trigger: { kind: 'interval', everyMs: 60_000 } })
@@ -521,6 +536,22 @@ describe('Manager scheduler (Layer 1)', () => {
     expect(h.sessions.canArchive(h.launched[0]!.run.sessionId)).toBe(true)
   }))
 
+  test('单次任务失败后计划完成，紧急提醒直达该次战报', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    const pushes: string[][] = []
+    h.ctx.mobilePush = (kind, id, nodeId) => pushes.push([kind, id, nodeId!])
+    await h.ready()
+    const plan = h.scheduler.create({ title: '单次', workspace: ws, prompt: '检查构建', trigger: { kind: 'once', runAt: h.now() + 1_000 } })
+    h.advance(1_000)
+    h.timers.fireNext()
+    const run = h.launched[0]!.run
+    const executor = [...h.executors].find(e => e.run.session === run.sessionId)!
+    h.ctx.onEvent(executor, { id: 1, at: h.now(), turn: 1, session: run.sessionId, kind: 'turn.end', data: { reason: 'error' } })
+    await h.scheduler.flush()
+    expect(store.schedules.get(plan.id)?.status).toBe('completed')
+    expect(pushes).toEqual([['failed', run.id, 'node-1']])
+  }))
+
   test('连续失败 3 次自动熔断 faulted，成功清零，且下次触发注入 4 行上次运行摘要', () => withTempDir(async ({ dir, ws, store }) => {
     const h = makeHarness(dir, ws, store)
     const pushes: string[][] = []
@@ -568,7 +599,12 @@ describe('Manager scheduler (Layer 1)', () => {
 
     const faulted = store.schedules.get(s.id)!
     expect(faulted.status).toBe('faulted')
-    expect(pushes).toEqual([['report', h.launched[0]!.run.id, 'node-1'], ['schedule', s.id, 'node-1']])
+    expect(pushes).toEqual([
+      ['report', h.launched[0]!.run.id, 'node-1'],
+      ['failed', h.launched[1]!.run.id, 'node-1'],
+      ['failed', h.launched[2]!.run.id, 'node-1'],
+      ['faulted', h.launched[3]!.run.id, 'node-1'],
+    ])
     expect(scheduleSummary(h.ctx, 'local').faultedCount).toBe(1)
     expect(faulted.consecutiveFailures).toBe(3)
     expect(faulted.nextRunAt).toBeNull()
@@ -576,6 +612,15 @@ describe('Manager scheduler (Layer 1)', () => {
       const ev = m.event as { kind?: string; data?: { action?: string } } | undefined
       return ev?.kind === 'schedule.changed' && ev.data?.action === 'faulted'
     })).toBe(true)
+
+    // 熔断期间允许手动试跑，成功只推送战报。
+    expect(h.scheduler.runNow(s.id).ok).toBe(true)
+    const retry = h.launched.at(-1)!.run
+    const executor = [...h.executors].find(e => e.run.session === retry.sessionId)!
+    h.ctx.onEvent(executor, { id: 1, at: h.now(), turn: 1, session: retry.sessionId, kind: 'turn.end', data: { reason: 'settled' } })
+    await h.scheduler.flush()
+    expect(pushes.slice(4)).toEqual([['report', retry.id, 'node-1']])
+    expect(store.schedules.get(s.id)?.status).toBe('faulted')
 
     // 显式恢复清零计数并重新挂表
     const resumed = h.scheduler.resume(s.id)!
@@ -1212,6 +1257,8 @@ describe('Manager scheduler (Layer 1)', () => {
   test('不可计算 cron 触发器在 reconcileDue 中转 faulted 而非按 once 过期完成', () => withTempDir(async ({ dir, ws, store }) => {
     const h = makeHarness(dir, ws, store)
     const base = h.now()
+    const pushes: string[][] = []
+    h.ctx.mobilePush = (kind, id, nodeId) => pushes.push([kind, id, nodeId!])
     // 2 月 30 日在任意年份均不存在，computeNextRunAt / evaluateTriggerRecovery 判为 uncomputable
     const s = store.schedules.create({
       id: 'cron-bad',
@@ -1228,6 +1275,7 @@ describe('Manager scheduler (Layer 1)', () => {
 
     const updated = store.schedules.get(s.id)!
     expect(updated.status).toBe('faulted')
+    expect(pushes).toEqual([['schedule', s.id, 'node-1']])
     expect(updated.nextRunAt).toBeNull()
     expect(store.schedules.listRuns({ scheduleId: s.id })).toHaveLength(0)
   }))
