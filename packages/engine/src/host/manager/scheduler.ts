@@ -1147,11 +1147,6 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     if (session === null) {
       return { ok: false, reason: '执行身份尚未绑定会话，无法发起定时任务变更确认' }
     }
-    const watchers = connections.watching(executor)
-    if (watchers.length === 0) {
-      return { ok: false, cancelled: true, reason: '当前没有在线窗口可供确认定时任务变更，未执行任何修改' }
-    }
-
     const existing = request.action === 'create' ? undefined : store.schedules.get(request.id)
     if (request.action !== 'create' && existing === undefined) {
       return { ok: false, reason: `未找到定时任务：${request.id}` }
@@ -1231,7 +1226,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
         question,
         resolve: onAnswer,
       })
-      for (const conn of watchers) {
+      for (const conn of connections.watching(executor)) {
         conn.link.send({ t: 'question.request', question })
       }
       ctx.notify(session, 'needs-you', `question:${requestId}`, `等待确认定时任务：${question.title}`, { session }, now())

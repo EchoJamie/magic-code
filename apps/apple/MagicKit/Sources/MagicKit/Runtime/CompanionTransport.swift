@@ -118,7 +118,7 @@ final class CompanionTransport: Sendable {
         switch channel {
         case let .local(socket, record):
             socket.start(queue: .global(qos: .userInitiated))
-            try await send(.hello(.init(protocol: NATIVE_PROTOCOL, version: record.version, source: record.source, base: record.base)))
+            try await send(.hello(.init(answersQuestions: true, protocol: NATIVE_PROTOCOL, version: record.version, source: record.source, base: record.base)))
             var lines = JSONLines()
             while !Task.isCancelled {
                 let bytes: Data = try await withCheckedThrowingContinuation { result in

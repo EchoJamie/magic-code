@@ -1,5 +1,21 @@
 import SwiftUI
 
+public extension AttentionItem {
+    func showsInlineDetail(alongside question: QuestionRequest?) -> Bool {
+        if case .choiceInput(let prompt) = question, fact == "question:\(prompt.requestId)" { return false }
+        return source?.entry == nil && (unread || kind == .failed)
+    }
+}
+
+extension CompanionStore {
+    public func answer(_ value: QuestionAnswer, nodeId: String?) async throws {
+        guard let identity else { throw URLError(.notConnectedToInternet) }
+        let response = try await call(.nativeQuestionAnswer(.init(request: UUID().uuidString,
+            serviceInstance: identity.serviceInstance, nodeId: nodeId, answer: value)))
+        if case .nativeActionResult(let result) = response, let error = result.error { throw CompanionFailure(error) }
+    }
+}
+
 public struct ApprovalView: View {
     let work: NativeWork
     let store: CompanionStore
@@ -18,18 +34,15 @@ public struct ApprovalView: View {
     }
 
     private func answer(_ value: QuestionAnswer) {
-        guard let identity = store.identity else { return }
         #if os(macOS)
         password = ""
         #endif
         Task {
             do {
-                let response = try await store.call(.nativeQuestionAnswer(.init(request: UUID().uuidString,
-                    serviceInstance: identity.serviceInstance, nodeId: work.origin?.nodeId, answer: value)))
-                if case .nativeActionResult(let result) = response {
-                    failure = result.error
-                    if result.ok { text = ""; adjusting = false }
-                }
+                try await store.answer(value, nodeId: work.origin?.nodeId)
+                failure = nil
+                text = ""
+                adjusting = false
             } catch { failure = error.localizedDescription }
         }
     }
@@ -39,12 +52,13 @@ public struct ApprovalView: View {
         InlineApprovalWidget(work: work, adjusting: $adjusting, text: $text, failure: failure, answer: answer)
         #else
         VStack(alignment: .leading, spacing: 6) {
+            if let origin = work.origin, origin.isRemote || store.isRemote {
+                Text(origin.nodeName).font(.caption).foregroundStyle(style.muted)
+            }
             switch work.pendingQuestion {
             case .choiceInput(let question):
                 Label(question.title, systemImage: "diamond.fill").fontWeight(.medium).foregroundStyle(style.warn)
-                ForEach(question.summary.indices, id: \.self) { i in
-                    Text(question.summary[i]).foregroundStyle(style.muted).lineLimit(3)
-                }
+                details(question.summary.joined(separator: "\n")).foregroundStyle(style.muted)
                 if adjusting {
                     TextField(lang("附言调整", "Adjust instructions"), text: $text, axis: .vertical).lineLimit(1...4)
                     HStack {
@@ -64,7 +78,7 @@ public struct ApprovalView: View {
                     }
                 }
             case .secretAuth(let question):
-                Text(question.command).lineLimit(2)
+                details(question.command)
                 if !store.isRemote && work.origin?.isRemote != true {
                     SecureField(lang("密码", "Password"), text: $password)
                     HStack {
@@ -85,4 +99,14 @@ public struct ApprovalView: View {
             }
         #endif
     }
+
+    #if os(macOS)
+    private func details(_ text: String) -> some View {
+        let content = Text(text).textSelection(.enabled)
+        return ViewThatFits(in: .vertical) {
+            content.fixedSize(horizontal: false, vertical: true)
+            ScrollView { content.frame(maxWidth: .infinity, alignment: .leading) }
+        }
+    }
+    #endif
 }

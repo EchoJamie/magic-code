@@ -480,7 +480,7 @@ export function installLifecycle(ctx: ManagerContext): void {
         if (questionRequests.has(question.requestId)) return
         questionRequests.set(question.requestId, { kind: 'secret-auth', executor, question })
         const watchers = connections.watching(executor)
-        if (watchers.length === 0) {
+        if (watchers.length === 0 && !ctx.native.hasDesktopObserver) {
           ctx.cancelQuestion(question.requestId, executor)
           return
         }

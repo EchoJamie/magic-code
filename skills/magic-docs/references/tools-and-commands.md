@@ -39,7 +39,7 @@
 | `board` | 全员可读发；`tasks` 写仅限协调者 | `action: "post" \| "read" \| "tasks"`：`post`（`content` 支持 `@name`/`@coordinator`/`@all` 唤醒与 `#seq` 引用）；`read`（`since?` 增量读取并附带任务快照）；`tasks`（`op: "create" \| "update" \| "clear"`, `tasks` / `task` 维护轻量无审批 DAG） |
 | `background` | 仅协调者 | `action: "wait" \| "stop"`：`wait` 传入 `ids` 非空去重数组让出当前轮次直到任一目标变化；`stop` 传入 `id` 停止本会话后台命令或脱钩的后台工具任务（`exec` / `web_fetch` / `web_search` / `mcp__*` 统一使用 `bg-N` 编号、`/ps` 面板与完成通知） |
 | `worktree` | 协调者全动作；Worker 仅 `list` | **始终静态注册**（非 Git 目录或多仓父目录亦可调用）。`action: "list" \| "create" \| "switch" \| "leave" \| "remove"`，按动作搭配 `repo?`、`branch?`、`base?`、`alias?`、`createBranch?`、`target?`、`force?`、`forceExternal?` |
-| `schedule` | 仅主会话／协调者；无人值守定时会话内只读 | 受控单工具定时任务委派：`action: "list" \| "inspect" \| "create" \| "update" \| "pause" \| "resume" \| "delete"`，搭配 `id?`、`title?`、`workspace?`、`prompt?`、`trigger?`（`once` / `interval` / `cron` + IANA 时区）。`list`/`inspect` 只读；所有写操作必须先经终端显式确认卡（标题/工作区/频率与下次触发时间/任务内容）由用户确认后才生效，取消零副作用；定时触发的无人值守会话内禁止写操作（防递归自调度），且交互式鉴权（如 `sudo` 密码）快速失败并写入收件箱报告 |
+| `schedule` | 仅主会话／协调者；无人值守定时会话内只读 | 受控单工具定时任务委派：`action: "list" \| "inspect" \| "create" \| "update" \| "pause" \| "resume" \| "delete"`，搭配 `id?`、`title?`、`workspace?`、`prompt?`、`trigger?`（`once` / `interval` / `cron` + IANA 时区）。`list`/`inspect` 只读；写操作须由用户在终端或原生客户端的确认卡上核对标题、工作区、频率、下次触发时间及任务内容并批准后才生效。关闭终端后可在伴侣或接回的会话中继续确认，取消不产生变更；定时触发的无人值守会话内禁止写操作（防递归自调度），且交互式鉴权（如 `sudo` 密码）快速失败并写入收件箱报告 |
 
 ## 2. 权限与安全策略（默认放行 + 硬禁止清单）
 

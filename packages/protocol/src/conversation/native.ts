@@ -207,7 +207,7 @@ export type NativeRequest =
   | { readonly t: 'native.sessions'; readonly request: string; readonly nodeId?: ClusterNodeId; readonly archived?: boolean; readonly workspace?: readonly string[]; readonly search?: string }
   | { readonly t: 'native.history'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly after?: number; readonly source?: AttentionItem['source'] }
   | { readonly t: 'native.session.manage'; readonly request: string; readonly serviceInstance: string; readonly items: readonly SessionManagement[] }
-  | { readonly t: 'hello'; readonly role: 'observer'; readonly protocol: number; readonly version: string; readonly source: string; readonly base: string }
+  | { readonly t: 'hello'; readonly role: 'observer'; readonly answersQuestions?: true; readonly protocol: number; readonly version: string; readonly source: string; readonly base: string }
   | { readonly t: 'native.engine.stop'; readonly request: string; readonly identity: ServiceIdentity; readonly idleOnly?: boolean }
   | { readonly t: 'native.refresh' }
   | { readonly t: 'native.runtime.read'; readonly request: string }

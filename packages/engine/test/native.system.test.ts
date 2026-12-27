@@ -634,7 +634,7 @@ describe('needs-you 兼容、并发治理同步与终端在场态', () => {
     const observer = linkOf<NativeResponse>(await Bun.connect({ unix: paths.socket, socket: socketHandlers() }) as never)
     const responses: NativeResponse[] = []
     observer.onMessage((m) => responses.push(m))
-    observer.send({ t: 'hello', role: 'observer', ...manager.identity })
+    observer.send({ t: 'hello', role: 'observer', answersQuestions: true, ...manager.identity })
     await waitUntil(() => responses.some((m) => m.t === 'native.welcome'), 'native.welcome')
 
     const client = (await connectManager(paths.socket, { session: 's-main' }))!
@@ -697,6 +697,33 @@ describe('needs-you 兼容、并发治理同步与终端在场态', () => {
       },
     }
   }
+
+  test('仅本机原生窗口在线时可答复认证，最后一个窗口断开即取消', async () => {
+    const f = await setupSyncHarness()
+    try {
+      f.client.close()
+      await waitUntil(() => f.manager.clients() === 0, '终端已离开')
+      const ask = async (requestId: string) => {
+        f.launch.link.send({ t: 'question.request', question: { kind: 'secret-auth', requestId, command: 'sudo echo ok' } })
+        await waitUntil(() => f.latestWork()?.pendingQuestion?.requestId === requestId ||
+          f.launch.received.some(m => m.t === 'question.answer' && m.answer.requestId === requestId), '认证请求已处理')
+        expect(f.latestWork()?.pendingQuestion?.requestId).toBe(requestId)
+      }
+      await ask('desktop')
+      f.observer.send({
+        t: 'native.question.answer', request: 'answer', serviceInstance: f.manager.identity.serviceInstance,
+        answer: { kind: 'secret-auth', requestId: 'desktop', secret: 'test-secret' },
+      })
+      await waitUntil(() => f.launch.received.some(m => m.t === 'question.answer' && m.answer.kind === 'secret-auth' &&
+        m.answer.secret === 'test-secret'), '本机原生窗口答复')
+      await ask('disconnect')
+      f.observer.close()
+      await waitUntil(() => f.launch.received.some(m => m.t === 'question.answer' && m.answer.kind === 'secret-auth' &&
+        m.answer.requestId === 'disconnect' && m.answer.cancelled), '最后一个窗口断开取消待答认证')
+    } finally {
+      await f.cleanup()
+    }
+  })
 
   test('secret-auth 直答零泄漏与防重答、/goal 双向同步、needs-you 跨轮保持与 legacy reconcile', async () => {
     const f = await setupSyncHarness()
@@ -831,7 +858,7 @@ describe('needs-you 兼容、并发治理同步与终端在场态', () => {
     const responses: NativeResponse[] = []
     const subscribe = () => {
       observer.onMessage((message) => responses.push(message))
-      observer.send({ t: 'hello', role: 'observer', ...manager.identity })
+      observer.send({ t: 'hello', role: 'observer', answersQuestions: true, ...manager.identity })
     }
     subscribe()
     let request = 0

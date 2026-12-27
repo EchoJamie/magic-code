@@ -255,6 +255,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       reconnect: () => uninitialized('runtime.reconnect'),
     },
     native: {
+      hasDesktopObserver: false,
       changed: () => {},
       acceptCompanion: () => uninitialized('native.acceptCompanion'),
       acceptClusterObserver: () => uninitialized('native.acceptClusterObserver'),

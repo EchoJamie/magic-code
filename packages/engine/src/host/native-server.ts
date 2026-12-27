@@ -121,6 +121,8 @@ export type NativeServerOptions = {
 export function createNativeServer(options: NativeServerOptions) {
   const localObservers = new Set<Link>()
   const clusterObservers = new Set<Link>()
+  // 同样订阅全量投影的只读客户端和 WSS 伴侣不能代答本机密码。
+  let desktopObservers = 0
   let revision = 0
   let pending: Promise<void> | undefined
   let localDirty = false
@@ -210,6 +212,7 @@ export function createNativeServer(options: NativeServerOptions) {
 
   return {
     changed,
+    get hasDesktopObserver() { return desktopObservers > 0 },
     acceptCompanion(link: Link): void {
       observe(link, 'all')
       link.onMessage(message => this.receive(link, message))
@@ -224,7 +227,7 @@ export function createNativeServer(options: NativeServerOptions) {
       clusterObservers.clear()
       stops.clear()
     },
-    receive(link: Link, raw: Wire): boolean {
+    receive(link: Link, raw: Wire, onDesktopClose?: () => void): boolean {
       if (raw.t === 'hello' && raw.role === 'observer') {
         if (localObservers.has(link)) return true
         const identity = options.identity
@@ -234,6 +237,13 @@ export function createNativeServer(options: NativeServerOptions) {
           return true
         }
         observe(link, 'all')
+        if (raw.answersQuestions) {
+          desktopObservers++
+          link.onClose(() => {
+            desktopObservers--
+            onDesktopClose?.()
+          })
+        }
         return true
       }
       if (!localObservers.has(link)) return false

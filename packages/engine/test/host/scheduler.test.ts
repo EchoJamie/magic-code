@@ -682,7 +682,13 @@ describe('Manager scheduler (Layer 1)', () => {
       trigger,
     })
     const q2 = sent.find(m => m.t === 'question.request')?.question as Extract<QuestionRequest, { kind: 'choice-input' }>
-    h.ctx.answerQuestion(conn, {
+    h.ctx.dropConnection(conn.id)
+    const next = makeClient(2, 'main-1')
+    const resumed = { ...next.conn, target: executor }
+    h.clients.set(2, resumed)
+    h.ctx.replayQuestions(resumed, 'main-1', executor)
+    expect(next.sent).toContainEqual({ t: 'question.request', question: q2 })
+    h.ctx.answerQuestion(resumed, {
       t: 'question.answer',
       answer: { kind: 'choice-input', requestId: q2.requestId, action: 'approve' } satisfies QuestionAnswer,
     })
@@ -703,10 +709,10 @@ describe('Manager scheduler (Layer 1)', () => {
       inboxStatus: 'unread',
     })
     expect(store.schedules.countUnread()).toBe(1)
-    sent.length = 0
+    next.sent.length = 0
     expect(h.scheduler.remove(createdId, 'del-req')).toBe(true)
     expect(store.schedules.countUnread()).toBe(0)
-    expect(sent.some(m => {
+    expect(next.sent.some(m => {
       const ev = m.event as { kind?: string; data?: { unreadCount?: number; schedules?: unknown[] } } | undefined
       return ev?.kind === 'schedule.catalog' && ev.data?.unreadCount === 0 && ev.data?.schedules?.length === 0
     })).toBe(true)

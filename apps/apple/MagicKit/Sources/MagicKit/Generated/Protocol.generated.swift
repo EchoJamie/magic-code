@@ -1329,12 +1329,14 @@ public enum CompanionRequestHelloRole: String, CaseIterable, Codable, Hashable, 
 
 public struct CompanionRequestHello: Codable, Hashable, Sendable {
     public var role: CompanionRequestHelloRole
+    public var answersQuestions: Bool?
     public var `protocol`: Double
     public var version: String
     public var source: String
     public var base: String
-    public init(role: CompanionRequestHelloRole = .observer, `protocol`: Double, version: String, source: String, base: String) {
+    public init(role: CompanionRequestHelloRole = .observer, answersQuestions: Bool? = nil, `protocol`: Double, version: String, source: String, base: String) {
         self.role = role
+        self.answersQuestions = answersQuestions
         self.`protocol` = `protocol`
         self.version = version
         self.source = source

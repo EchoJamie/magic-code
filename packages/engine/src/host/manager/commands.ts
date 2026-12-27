@@ -144,6 +144,16 @@ export function installCommands(ctx: ManagerContext): void {
     void ctx.runStops.escalateStop(executor)
   }
 
+  // 计划确认可由伴侣或接回会话的终端继续处理，密码请求随最后一个可答复的窗口离开而取消。
+  function cancelUnwatchedAuth(): void {
+    if (ctx.native.hasDesktopObserver) return
+    for (const [requestId, pending] of questionRequests) {
+      if (pending.kind === 'secret-auth' && connections.watching(pending.executor).length === 0) {
+        cancelQuestion(requestId, pending.executor)
+      }
+    }
+  }
+
   function detachForSwitch(conn: ClientConn): void {
     const prevTarget = conn.target
     if (prevTarget !== undefined && isUnusedPrewarm(prevTarget)) {
@@ -157,11 +167,7 @@ export function installCommands(ctx: ManagerContext): void {
       }
     }
     connections.detachSelection(conn)
-    for (const [requestId, pending] of questionRequests) {
-      if (connections.watching(pending.executor).length === 0) {
-        cancelQuestion(requestId, pending.executor)
-      }
-    }
+    cancelUnwatchedAuth()
   }
 
   async function switchLocalTarget(
@@ -542,7 +548,7 @@ export function installCommands(ctx: ManagerContext): void {
         if (greeted) { link.close(); return }
         greeted = true
       }
-      if (!isRemotePeer && ctx.native.receive(link, message)) return
+      if (!isRemotePeer && ctx.native.receive(link, message, cancelUnwatchedAuth)) return
       if (message.t === 'hello' && message.role === 'observer') {
         if (isRemotePeer) link.close()
         return
@@ -1336,18 +1342,13 @@ export function installCommands(ctx: ManagerContext): void {
     )
   }
 
-  /** 一个窗口走了：收掉再没人看着的 secret-auth 请求。 */
   function dropConnection(id: number): void {
     ctx.gateway?.unregisterLocalConn(id)
     connections.dropClient(id)
     for (const [key, owner] of collaborationInputs) {
       if (owner.conn.id === id) collaborationInputs.delete(key)
     }
-    for (const [requestId, pending] of questionRequests) {
-      if (connections.watching(pending.executor).length === 0) {
-        cancelQuestion(requestId, pending.executor)
-      }
-    }
+    cancelUnwatchedAuth()
   }
 
   /** 统一 question 答复路由：secret-auth 直转执行者；choice-input 交由对应请求回调落定。 */
