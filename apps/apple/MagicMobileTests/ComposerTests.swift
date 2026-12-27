@@ -74,6 +74,31 @@ final class ComposerTests: XCTestCase {
         XCTAssertEqual(request.input.text, draft.text)
         XCTAssertNil(request.input.annotations)
     }
+
+    func testApprovalKeepsFollowUpControlsOnTheCurrentTurn() {
+        let draft = MobileDraft()
+        let store = CompanionStore()
+        var work = NativeWork(session: "chat", title: "Review", workspace: ["/app"], state: .waiting,
+                              since: 1, gen: 1, affected: true, archived: false, canArchive: false, terminalOpen: false)
+        func composer() -> MobileComposer {
+            MobileComposer(store: store, draft: draft, session: work.session, nodeId: nil,
+                          workspace: work.workspace, work: work, report: nil, onSubmitted: { _, _ in })
+        }
+        XCTAssertFalse(composer().running)
+        work.pendingQuestion = .choiceInput(.init(requestId: "ask", session: work.session, title: "Review",
+            summary: [], approveLabel: "Approve", feedbackLabel: "Adjust"))
+        XCTAssertTrue(composer().running)
+        let approval = AttentionItem(id: "ack", session: work.session, kind: .needsYou, at: 0,
+                                     unread: true, deliveredTo: [], fact: "question:ask")
+        XCTAssertFalse(approval.showsInlineDetail(alongside: work.pendingQuestion))
+        XCTAssertTrue(approval.showsInlineDetail(alongside: nil))
+        work.pendingQuestion = nil
+        work.state = .running
+        XCTAssertTrue(composer().running)
+        work.state = .idle
+        XCTAssertFalse(composer().running)
+    }
+
     func testRunningSessionUsesInsertAndOmitsRemovedAttachments() {
         let draft = MobileDraft()
         draft.text = "换个方向"

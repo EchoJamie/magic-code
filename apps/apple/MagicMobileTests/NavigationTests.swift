@@ -69,14 +69,35 @@ import XCTest
         XCTAssertEqual(model.report, item)
     }
 
+    func testReselectingWorkspaceKeepsTheOpenReportAndDraft() {
+        let model = MobileModel()
+        let item = CompanionReport(id: "run", scheduleId: "plan", sessionId: "thread",
+            scheduledFor: 0, startedAt: 0, endedAt: 1, outcome: .succeeded, summary: nil, error: nil,
+            inboxStatus: .unread, promotedAt: nil, nodeId: "mini", nodeName: "mini", title: "Nightly", workspace: "/src")
+        model.show(item)
+        model.draft.text = "继续"
+        model.present(.workspace)
+        model.newSession(in: .init(path: "/src", label: "src", source: .recent, nodeId: "mini", nodeName: "mini"), keepInput: true)
+        XCTAssertNil(model.sheet)
+        XCTAssertEqual(model.report, item)
+        XCTAssertEqual(model.draft.text, "继续")
+        model.newSession(in: .init(path: "/other", label: "other", source: .recent, nodeId: "mini", nodeName: "mini"), keepInput: true)
+        XCTAssertNil(model.report)
+        XCTAssertEqual(model.draft.text, "继续")
+    }
+
     func testChoosingWorkspaceKeepsUnsentTextAndTierAndDropsForeignFiles() {
         let model = MobileModel()
+        model.newSession(in: .init(path: "/a", label: "a", source: .recent, nodeId: "first", nodeName: "first"))
+        let original = model.draft
         model.draft.text = "Read the report"
         model.draft.tier = .spell
         model.draft.attachments = [.capability(.goal), .file(.init(path: "/a/b", display: "b", kind: .file, external: false))]
         let space = CompanionWorkspace(path: "/src", label: "src", source: .recent, nodeId: "mini", nodeName: "mini")
         model.newSession(in: space, keepInput: true)
         XCTAssertEqual(model.node, "mini")
+        model.submitted(DesktopTarget("old", nodeId: "first"), draft: original, accepted: true)
+        XCTAssertNil(model.session)
         XCTAssertEqual(model.roots, ["/src"])
         XCTAssertEqual(model.draft.text, "Read the report")
         XCTAssertEqual(model.draft.tier, .spell)
@@ -120,9 +141,28 @@ import XCTest
         XCTAssertEqual(model.report, item)
         XCTAssertEqual(model.title, item.title)
         XCTAssertEqual(model.roots, ["/src"])
-        model.open(DesktopTarget("thread", nodeId: "mini"))
+        let previousJump = model.streamJump
+        model.submitted(DesktopTarget("thread", nodeId: "mini"), draft: model.draft, accepted: true)
+        XCTAssertGreaterThan(model.streamJump, previousJump)
         XCTAssertNil(model.report)
         XCTAssertEqual(model.session?.id, item.sessionId)
+    }
+
+    func testRejectedFirstMessageRetriesInTheCreatedSession() {
+        let model = MobileModel()
+        let draft = model.draft
+        draft.text = "Review"
+        let key = DesktopTarget("created", nodeId: "mini")
+        model.submitted(key, draft: draft, accepted: false)
+        XCTAssertEqual(model.session, key)
+        XCTAssertEqual(model.draft.text, "Review")
+        guard case .companionSessionSubmit(let next) = model.draft.submission(session: model.session?.id,
+            nodeId: model.node, workspace: "", running: false, lang: .en) else { return XCTFail() }
+        XCTAssertEqual(next.session, key.id)
+        model.drawer = true
+        model.submitted(key, draft: draft, accepted: true)
+        XCTAssertTrue(model.draft.text.isEmpty)
+        XCTAssertTrue(model.drawer)
     }
 
     func testConversationGroupingPrefersActiveThenCalendarDay() {

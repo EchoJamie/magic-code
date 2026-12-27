@@ -51,8 +51,10 @@ struct MobileConversationView: View {
                     let draft = model.draft
                     let node = model.node
                     MobileComposer(store: model.store, draft: draft, session: model.session?.id, nodeId: node, workspace: model.roots,
-                                   work: model.work, report: model.report) { id in
-                        if model.draft === draft { model.open(.init(id, nodeId: node)) }
+                                   work: model.work, report: model.report, sessionTier: model.row?.modelChoice) { id, accepted in
+                        let newConversation = model.session == nil || model.report != nil
+                        model.submitted(.init(id, nodeId: node), draft: draft, accepted: accepted)
+                        if !wide && newConversation { Task { await model.store.refreshSessions() } }
                     }.id(ObjectIdentifier(draft))
                 }
             }.background(style.bg)

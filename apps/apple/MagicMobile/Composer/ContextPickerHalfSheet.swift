@@ -6,58 +6,15 @@ struct ContextPickerHalfSheet: View {
     let draft: MobileDraft
     let nodeId: String?
     let workspace: String?
-    @Environment(\.magicLanguage) private var lang
     let session: String?
 
+    @Environment(\.magicLanguage) private var lang
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.magicStyle) private var style
     @State private var query = ""
     @State private var files = [PathCatalogRow]()
     @State private var skills = [SkillCatalogRow]()
     @State private var note: String?
-
-    var body: some View {
-        MobileContextPicker(draft: draft, files: files, skills: skills, query: $query,
-                            note: note, compact: session.map { id in { compact(id) } })
-            .task(id: query) {
-                guard let workspace else { note = lang("请先选择工作区", "Select a workspace first"); return }
-                do {
-                    let response = try await store.rpc(.companionPathsList(.init(request: UUID().uuidString,
-                        nodeId: nodeId, query: query, workspace: workspace, session: session)))
-                    files = response.paths?.rows ?? []
-                    note = response.paths?.note
-                } catch { if !Task.isCancelled { note = error.localizedDescription } }
-            }
-            .task {
-                guard let workspace else { return }
-                do {
-                    let response = try await store.rpc(.companionSkillsList(.init(request: UUID().uuidString,
-                        nodeId: nodeId, workspace: workspace, session: session)))
-                    skills = response.skills?.skills ?? []
-                    if let message = response.skills?.note { note = message }
-                } catch { if !Task.isCancelled { note = error.localizedDescription } }
-            }
-    }
-
-    private func compact(_ id: String) {
-        Task {
-            do {
-                _ = try await store.rpc(.companionCompact(.init(request: UUID().uuidString, nodeId: nodeId, session: id)))
-                dismiss()
-            } catch { note = error.localizedDescription }
-        }
-    }
-}
-
-struct MobileContextPicker: View {
-    let draft: MobileDraft
-    let files: [PathCatalogRow]
-    let skills: [SkillCatalogRow]
-    @Binding var query: String
-    var note: String?
-    var compact: (() -> Void)?
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.magicLanguage) private var lang
-    @Environment(\.magicStyle) private var style
     @State private var capabilities = false
 
     var body: some View {
@@ -79,6 +36,21 @@ struct MobileContextPicker: View {
         .font(.system(size: 12, weight: .medium)).buttonStyle(.plain)
         .foregroundStyle(style.primary).background(style.bg)
         .presentationBackground(style.bg)
+        .task(id: capabilities ? nil : query) {
+            guard let workspace else { note = lang("请先选择工作区", "Select a workspace first"); return }
+            note = nil
+            let id = UUID().uuidString
+            let request: CompanionRequest = capabilities
+                ? .companionSkillsList(.init(request: id, nodeId: nodeId, workspace: workspace, session: session))
+                : .companionPathsList(.init(request: id, nodeId: nodeId, query: query, workspace: workspace, session: session))
+            do {
+                let response = try await store.rpc(request)
+                try Task.checkCancellation()
+                files = response.paths?.rows ?? []
+                skills = response.skills?.skills ?? []
+                note = response.paths?.note ?? response.skills?.note
+            } catch { if !Task.isCancelled { note = error.localizedDescription } }
+        }
     }
 
     private var fileList: some View {
@@ -126,7 +98,7 @@ struct MobileContextPicker: View {
         ScrollView {
             LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 10) {
                 ForEach(MobileCapability.allCases, id: \.self) { mode in
-                    if mode != .compact || compact != nil {
+                    if mode != .compact || session != nil {
                         card(.capability(mode), detail: mode.detail(lang))
                     }
                 }
@@ -137,10 +109,7 @@ struct MobileContextPicker: View {
 
     private func card(_ item: MobileAttachment, detail: String) -> some View {
         let active = draft.attachments.contains(item)
-        return Button {
-            if item == .capability(.compact) { compact?() }
-            else { draft.toggle(item) }
-        } label: {
+        return Button { draft.toggle(item) } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Image(systemName: item.icon).font(.system(size: 15))

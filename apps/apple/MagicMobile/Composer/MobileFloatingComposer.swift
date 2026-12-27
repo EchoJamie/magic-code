@@ -9,7 +9,8 @@ struct MobileComposer: View {
     let workspace: [String]
     let work: NativeWork?
     let report: CompanionReport?
-    let onSubmitted: (String) -> Void
+    var sessionTier: ModelChoice?
+    let onSubmitted: (String, Bool) -> Void
 
     @Environment(\.magicLanguage) private var lang
     @Environment(\.magicStyle) private var style
@@ -17,15 +18,17 @@ struct MobileComposer: View {
     @FocusState private var focused: Bool
     @State private var contextPicker = false
     @State private var tierPicker = false
-    @State private var current: ModelChoice?
+    @State private var selectedTier: ModelChoice?
+    private var current: ModelChoice? { (session == nil ? draft.tier : nil) ?? selectedTier ?? sessionTier }
     @State private var sending = false
     @State private var dictating = false
     @State private var problem: String?
 
-    private var running: Bool { work?.state == .running && report == nil }
+    var running: Bool {
+        report == nil && (work?.state == .running || work?.state == .waiting && work?.pendingQuestion != nil)
+    }
     private var canSend: Bool {
-        !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-            draft.attachments.contains { $0 != .capability(.goal) }
+        draft.hasMessage || draft.attachments.contains(.capability(.compact))
     }
 
     private var placeholder: String {
@@ -66,16 +69,16 @@ struct MobileComposer: View {
         }
         .sheet(isPresented: $tierPicker) {
             ModelTierHalfSheet(store: store, nodeId: nodeId, session: session, selection: Binding(
-                get: { draft.tier ?? current },
-                set: { if session == nil { draft.tier = $0 } else { current = $0 } }))
+                get: { current },
+                set: { if session == nil { draft.tier = $0 } else { selectedTier = $0 } }))
                 .presentationDetents([.medium]).presentationDragIndicator(.visible)
         }
-        .task(id: [store.identity?.serviceInstance, nodeId, session]) {
-            current = nil
-            guard store.connected else { return }
+        .task(id: [store.identity?.serviceInstance, nodeId, session, sessionTier?.rawValue]) {
+            selectedTier = nil
+            guard current == nil, store.connected else { return }
             do {
                 let models = try await store.rpc(.companionModelList(.init(request: UUID().uuidString, nodeId: nodeId, session: session)))
-                if !Task.isCancelled { current = models.models?.current?.choice }
+                if !Task.isCancelled { selectedTier = models.models?.current?.choice }
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
         .task(id: dictating) {
@@ -115,7 +118,7 @@ struct MobileComposer: View {
             .accessibilityLabel(lang("添加文件或能力", "Attach files or capabilities"))
             Button { tierPicker = true } label: {
                 HStack(spacing: 4) {
-                    Text((draft.tier ?? current)?.rawValue.capitalized ?? lang("默认", "Default"))
+                    Text((current)?.rawValue.capitalized ?? lang("默认", "Default"))
                     Image(systemName: "chevron.down").font(.system(size: 11))
                 }.font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 10).frame(height: 28).background(style.bg, in: Capsule())
@@ -172,18 +175,24 @@ struct MobileComposer: View {
             problem = lang("请先选择工作区", "Select a workspace first.")
             return
         }
-        let request = draft.submission(session: session, nodeId: nodeId, workspace: workspace.first ?? "", running: running, lang: lang)
+        let compact = draft.attachments.contains(.capability(.compact))
+        let request = draft.hasMessage
+            ? draft.submission(session: session, nodeId: nodeId, workspace: workspace.first ?? "", running: running, lang: lang)
+            : nil
         sending = true
         problem = nil
         Task {
             defer { sending = false }
             do {
+                if compact, let session {
+                    _ = try await store.rpc(.companionCompact(.init(request: UUID().uuidString, nodeId: nodeId, session: session)))
+                    draft.attachments.removeAll { $0 == .capability(.compact) }
+                }
+                guard let request else { return }
                 let result = try await store.rpc(request)
                 guard let id = result.session else { throw URLError(.badServerResponse) }
-                draft.text = ""
-                draft.attachments = []
-                draft.insert = false
-                onSubmitted(id)
+                problem = result.error
+                onSubmitted(id, result.error == nil)
             } catch { problem = error.localizedDescription }
         }
     }

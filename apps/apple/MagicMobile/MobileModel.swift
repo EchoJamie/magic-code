@@ -110,12 +110,35 @@ enum Artifact: Identifiable {
         linkedReport = nil
     }
 
+    func submitted(_ key: DesktopTarget, draft: MobileDraft, accepted: Bool) {
+        guard self.draft === draft else { return }
+        if session == nil {
+            session = key
+            workspace = nil
+            draft.tier = nil
+        }
+        guard accepted else { return }
+        if openedReport != nil {
+            openedReport = nil
+            streamJump += 1
+        }
+        draft.text = ""
+        draft.attachments = []
+        draft.insert = false
+    }
+
     func newSession(in space: CompanionWorkspace?, keepInput: Bool = false) {
+        if keepInput, space?.nodeId == node, space?.path == roots.first {
+            sheet = nil
+            return
+        }
+        let next = MobileDraft()
+        if keepInput { next.text = draft.text }
         if keepInput, session == nil {
-            if space?.nodeId != workspace?.nodeId || space?.path != workspace?.path {
-                draft.attachments.removeAll { if case .capability = $0 { return false }; return true }
-            }
-        } else { draft = MobileDraft() }
+            next.tier = draft.tier
+            next.attachments = draft.attachments.filter { if case .capability = $0 { return true }; return false }
+        }
+        draft = next
         inspected = nil
         session = nil
         openedReport = nil
