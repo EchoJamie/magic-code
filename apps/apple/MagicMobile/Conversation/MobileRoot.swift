@@ -10,22 +10,25 @@ struct MobileRoot: View {
     var body: some View {
         GeometryReader { proxy in
             let wide = sizeClass == .regular && proxy.size.width >= 768
-            let inspect = wide && model.artifact != nil
             Group {
                 if wide {
-                    let collapse = inspect && proxy.size.width < 250 + 320 + 380
-                    NavigationSplitView(columnVisibility: .constant(collapse ? .detailOnly : .all)) {
+                    NavigationSplitView(columnVisibility: .constant(.all)) {
                         MobileNavigationDrawer(model: model)
+                            .id(model.invite?.nodeId)
                             .navigationSplitViewColumnWidth(min: 250, ideal: 260, max: 280)
                             .toolbar(.hidden, for: .navigationBar)
                     } detail: {
-                        HStack(spacing: 0) {
-                            MobileConversationView(model: model, wide: true)
-                            if let artifact = model.artifact {
-                                style.hairline.frame(width: 0.5)
-                                inspector(artifact)
-                                    .frame(width: min(460, max(380, proxy.size.width * 0.33)))
-                            }
+                        GeometryReader { detail in
+                            let sideBySide = detail.size.width >= 320 + 380
+                            let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                            layout {
+                                MobileConversationView(model: model, wide: true)
+                                if let artifact = model.artifact {
+                                    style.hairline.frame(width: sideBySide ? 0.5 : nil, height: sideBySide ? nil : 0.5)
+                                    inspector(artifact)
+                                        .frame(width: sideBySide ? min(460, max(380, proxy.size.width * 0.33)) : nil)
+                                }
+                            }.frame(maxWidth: .infinity, maxHeight: .infinity)
                         }.background(style.bg).toolbar(.hidden, for: .navigationBar)
                     }.navigationSplitViewStyle(.balanced)
                 } else {
@@ -39,6 +42,9 @@ struct MobileRoot: View {
                                 .frame(width: 300).transition(.move(edge: .leading))
                         }
                     }
+                    .projectionTask(model.store, live: false, query: model.store.projection?.directoryNodes) {
+                        if !model.drawer { await model.store.refreshSessions() }
+                    }
                     .animation(.easeOut(duration: 0.2), value: model.drawer)
                     .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
                         let dx = value.translation.width
@@ -48,9 +54,9 @@ struct MobileRoot: View {
                 }
             }
             .onChange(of: wide) { _, value in if value { model.drawer = false } }
-            .sheet(item: Binding(get: { inspect ? nil : model.artifact }, set: { model.artifact = $0 })) { artifact in
+            .sheet(item: Binding(get: { wide ? nil : model.artifact }, set: { model.artifact = $0 })) { artifact in
                 inspector(artifact).presentationDragIndicator(.visible)
-                    .presentationDetents(isLog(artifact) ? [.medium, .large] : [.large])
+                    .presentationDetents([.medium, .large])
                     .presentationBackground(style.bg)
             }
         }
@@ -74,17 +80,16 @@ struct MobileRoot: View {
                 .safeAreaInset(edge: .bottom) { MobileNotice(model: model) }
             }.presentationBackground(style.bg)
         }
-        .onChange(of: model.store.sessions, initial: true) { _, _ in model.selectInitialSession() }
-        .task(id: model.store.connected ? model.linkedReport : nil) {
+        .onChange(of: model.store.sessions.first?.key, initial: true) { _, first in model.selectInitialSession(first) }
+        .task(id: model.linkedReport.map { ScheduleHistory.Query(target: $0, store: model.store) }) {
             if let key = model.linkedReport, model.store.connected { await model.resolveReport(key, language: lang) }
         }
-        .task(id: model.store.connected ? model.session : nil) { if model.store.connected { await model.inspect() } }
-        .task(id: model.drawer) { if model.drawer { await model.store.refreshDirectory() } }
-    }
-
-    private func isLog(_ item: Artifact) -> Bool {
-        if case .log = item { return true }
-        return false
+        .task(id: ScheduleHistory.Query(store: model.store)) {
+            if let key = model.report?.key, model.store.connected { await model.resolveReport(key, language: lang) }
+        }
+        .task(id: model.session.flatMap { model.store.connected && model.work(for: $0) == nil ? $0 : nil }) {
+            if model.store.connected { await model.inspect() }
+        }
     }
 
     @ViewBuilder private func inspector(_ item: Artifact) -> some View {
@@ -110,8 +115,8 @@ struct MobileNotice: View {
             HStack {
                 Text(error).foregroundStyle(style.danger).textSelection(.enabled)
                 Spacer()
-                if model.invite != nil && !model.store.connected {
-                    Button(lang("重新连接", "Reconnect")) { model.reconnect() }
+                if let invite = model.invite, !model.store.connected {
+                    Button(lang("重新连接", "Reconnect")) { model.store.connect(invite: invite) }
                 } else {
                     Button(lang("关闭", "Close")) { model.store.error = nil }
                 }
@@ -146,6 +151,6 @@ private struct WorkspaceSheet: View {
                 ContentUnavailableView(lang("暂无工作区", "No workspaces"), systemImage: "folder")
             }
         }
-        .navigationTitle(lang("在工作区新建对话", "New Chat in Workspace"))
+        .navigationTitle(lang("选择工作区", "Choose Workspace"))
     }
 }

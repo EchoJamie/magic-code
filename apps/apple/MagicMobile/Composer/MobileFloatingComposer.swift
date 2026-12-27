@@ -183,9 +183,7 @@ struct MobileComposer: View {
                 draft.text = ""
                 draft.attachments = []
                 draft.insert = false
-                if report != nil { store.refreshInbox() }
                 onSubmitted(id)
-                if session == nil || report != nil { await store.refreshDirectory() }
             } catch { problem = error.localizedDescription }
         }
     }

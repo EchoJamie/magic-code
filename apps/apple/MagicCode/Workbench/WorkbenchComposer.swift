@@ -74,7 +74,6 @@ struct WorkbenchComposer: View {
                 if report, let session = response.session, state.page == .inbox, state.terminal?.session == target {
                     state.showSession(session, nodeId: target.nodeId)
                 }
-                if report { model.store.refreshInbox() }
             } catch { model.store.error = error.localizedDescription }
         }
     }
@@ -117,7 +116,6 @@ struct NewSessionSheet: View {
                 guard let session = result.session else { throw URLError(.badServerResponse) }
                 state.showSession(session, nodeId: workspace.nodeId)
                 state.composing = false
-                Task { await store.refreshDirectory() }
             } catch { failure = error.localizedDescription }
         }
     }

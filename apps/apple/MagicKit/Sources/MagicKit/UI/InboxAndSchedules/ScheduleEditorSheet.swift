@@ -88,8 +88,11 @@ public struct ScheduleEditorSheet: View {
         let command: ScheduleCommand
         if let editing {
             // Updating the trigger reschedules the next run and removes queued triggers.
-            command = .scheduleUpdate(.init(id: editing.id, title: title, workspace: workspace.id,
-                                            prompt: prompt, trigger: trigger == editing.trigger ? nil : trigger))
+            command = .scheduleUpdate(.init(id: editing.id,
+                title: title == editing.title ? nil : title,
+                workspace: workspace.id == editing.workspace ? nil : workspace.id,
+                prompt: prompt == editing.prompt ? nil : prompt,
+                trigger: trigger == editing.trigger ? nil : trigger))
         } else {
             command = .scheduleCreate(.init(title: title, workspace: workspace.id, prompt: prompt, trigger: trigger))
         }
@@ -100,7 +103,6 @@ public struct ScheduleEditorSheet: View {
                 _ = try await store.rpc(.companionSchedule(.init(
                     request: UUID().uuidString, nodeId: workspace.nodeId, command: command)))
                 dismiss()
-                await store.refresh()
             } catch { failure = error.localizedDescription }
         }
     }

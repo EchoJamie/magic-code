@@ -4,18 +4,19 @@ import SwiftUI
 struct MobileNavigationDrawer: View {
     let model: MobileModel
     @State private var query = ""
-    @State private var matches = [NativeSession]()
 
     var body: some View {
-        DrawerContent(query: $query, rows: query.isEmpty ? model.store.sessions : matches,
-                      selected: model.session, count: model.unreadCount, faulted: model.hasFault,
-                      branch: { model.work(for: $0)?.git }, select: { model.open($0) }, show: model.present)
-            .task(id: query) {
-                guard !query.isEmpty else { return }
+        DrawerContent(query: $query, rows: query.isEmpty ? model.store.sessions : model.searchResults,
+                      selected: model.session, count: model.unreadCount, urgent: !model.pending.isEmpty,
+                      faulted: model.hasFault, select: { model.open($0) }, show: model.present)
+            .onDisappear { model.searchResults = [] }
+            .onChange(of: query) { model.searchResults = [] }
+            .projectionTask(model.store, query: query) {
+                guard !query.isEmpty else { await model.store.refreshSessions(); return }
                 do {
                     let response = try await model.store.call(.nativeSessions(.init(request: UUID().uuidString, search: query)))
                     if case .nativeSessionsResult(let page) = response, !Task.isCancelled {
-                        matches = page.sessions ?? []
+                        model.searchResults = page.sessions ?? []
                         if let error = page.error { model.store.error = error }
                     }
                 } catch { if !Task.isCancelled { model.store.error = error.localizedDescription } }
@@ -28,8 +29,8 @@ struct DrawerContent: View {
     let rows: [NativeSession]
     let selected: DesktopTarget?
     let count: Int
+    let urgent: Bool
     let faulted: Bool
-    let branch: (DesktopTarget) -> NativeGitContext?
     let select: (DesktopTarget) -> Void
     let show: (MobileSheet) -> Void
     @Environment(\.magicStyle) private var style
@@ -67,8 +68,8 @@ struct DrawerContent: View {
             VStack(spacing: 0) {
                 item(.inbox, lang("收件箱", "Inbox"), "tray") {
                     if count > 0 {
-                        Text("\(count)").font(.system(size: 12, weight: .semibold)).foregroundStyle(style.warn)
-                            .padding(.horizontal, 6).frame(height: 18).background(style.warn.opacity(0.12), in: Capsule())
+                        Text("\(count)").font(.system(size: 12, weight: .semibold)).foregroundStyle(urgent ? style.warn : style.secondary)
+                            .padding(.horizontal, 6).frame(height: 18).background(urgent ? style.warn.opacity(0.12) : style.badge, in: Capsule())
                     }
                 }
                 item(.schedules, lang("定时计划", "Schedules"), "calendar") {
@@ -118,10 +119,10 @@ struct DrawerContent: View {
     private func conversation(_ row: NativeSession, active: Bool) -> some View {
         Button { select(row.key) } label: {
             HStack(spacing: 6) {
-                Circle().fill(active ? style.brand : .clear).frame(width: 6, height: 6)
+                Circle().fill(row.state == .waiting ? style.warn : active ? style.brand : .clear).frame(width: 6, height: 6)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(row.title ?? row.recentInput ?? row.id)
+                        Text(row.title ?? row.recentInput ?? lang("未命名会话", "Untitled Session"))
                         Spacer()
                         Text(Date(timeIntervalSince1970: row.at / 1000), format: .relative(presentation: .numeric, unitsStyle: .narrow))
                             .font(.system(size: 11)).foregroundStyle(style.muted).fixedSize()
@@ -129,7 +130,7 @@ struct DrawerContent: View {
                     HStack(spacing: 5) {
                         let folder = row.workspace?.first.map { URL(fileURLWithPath: $0).lastPathComponent }
                         Text([folder, row.origin?.isRemote == true ? row.origin?.nodeName : nil].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(style.muted)
-                        if let git = branch(row.key), let name = git.branch ?? git.shortSha {
+                        if let git = row.git, let name = git.branch ?? git.shortSha {
                             Text((git.isWorktree ? "⑂ " : "⎇ ") + name).foregroundStyle(style.purple)
                         }
                     }.font(.system(size: 12))

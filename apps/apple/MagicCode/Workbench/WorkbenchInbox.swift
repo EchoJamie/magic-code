@@ -5,28 +5,41 @@ struct WorkbenchInbox: View {
     let model: AppModel
     @Environment(\.magicLanguage) private var lang
     @Environment(\.magicStyle) private var style
+    @State private var reportAtTop = true
+    @State private var reportGit: NativeGitContext?
     @State private var scope = Scope.all
     @State private var undo: CompanionReport?
     @State private var saving = false
     @State private var question: DesktopTarget?
+    @State private var linkedReport: CompanionReport?
 
     private enum Scope { case all, local, remote }
     private var store: CompanionStore { model.store }
     private var state: WorkbenchState { model.workbench }
+    private var status: ScheduleInboxStatus { state.archived ? .archived : .unread }
     private var reports: [CompanionReport] {
-        store.reports.filter { matches($0.nodeId) && $0.inboxStatus == (state.archived ? .archived : .unread) }
+        store.reports.filter { matches($0.nodeId) && $0.inboxStatus == status }
     }
-    private var urgent: [NativeWork] { store.pending.filter { matches(key($0).nodeId) } }
+    private var urgent: [NativeWork] { store.needsAttention.filter { matches(key($0).nodeId) } }
     private var visible: [NativeWork] { state.archived ? [] : urgent }
-    private var unread: Int { store.reports.count { matches($0.nodeId) && $0.inboxStatus == .unread } }
-    private var archived: Int { store.reports.count { matches($0.nodeId) && $0.inboxStatus == .archived } }
+    private var unread: Int {
+        let count = scope == .all ? store.unreadCount : store.reports.count { matches($0.nodeId) && $0.inboxStatus == .unread }
+        return count + urgent.count
+    }
+    private var archived: String {
+        String(store.reports.count { matches($0.nodeId) && $0.inboxStatus == .archived }) + (store.nextReports[.archived] == nil ? "" : "+")
+    }
+    private var missingReport: DesktopTarget? {
+        state.report.flatMap { target in store.reports.contains { key($0) == target } ? nil : target }
+    }
     private var selected: CompanionReport? {
-        if visible.contains(where: { key($0) == question }) { return nil }
-        return reports.first { key($0) == state.report } ?? reports.first
+        guard question == nil else { return nil }
+        if let report = reports.first(where: { state.report == nil || key($0) == state.report }) { return report }
+        return linkedReport.flatMap { key($0) == state.report && $0.inboxStatus == status ? $0 : nil }
     }
     private var activeWork: NativeWork? {
-        guard selected == nil else { return nil }
-        return visible.first { key($0) == question } ?? visible.first
+        guard state.report == nil, selected == nil else { return nil }
+        return visible.first { question == nil || key($0) == question }
     }
     private var target: DesktopTarget? {
         if let selected { return DesktopTarget(selected.sessionId, nodeId: selected.nodeId) }
@@ -60,11 +73,25 @@ struct WorkbenchInbox: View {
         .onChange(of: target, initial: true) { _, value in
             state.terminal = value.map { ($0, selected.map { [$0.workspace] } ?? activeWork?.workspace ?? []) }
         }
+        .onChange(of: visible.map(key)) { _, items in
+            if let question, !items.contains(question) { self.question = nil }
+        }
         .onChange(of: state.report, initial: true) { _, report in
             if let report {
                 question = nil
                 if !matches(report.nodeId) { scope = .all }
             }
+        }
+        .task(id: ScheduleHistory.Query(target: missingReport, store: store)) {
+            guard let target = missingReport else { linkedReport = nil; return }
+            guard store.canAccessReport(nodeId: target.nodeId) else { return }
+            do {
+                let result = try await store.rpc(.companionReport(.init(request: UUID().uuidString,
+                    nodeId: target.nodeId, runId: target.id)))
+                try Task.checkCancellation()
+                linkedReport = result.report
+                linkedReport?.nodeId = target.nodeId
+            } catch { if !Task.isCancelled { store.error = error.localizedDescription } }
         }
         .background(InboxKeyboard(handle: handleKey))
         .overlay(alignment: .bottom) {
@@ -84,15 +111,15 @@ struct WorkbenchInbox: View {
     }
 
     private var catalog: some View {
-        @Bindable var state = state
         return VStack(spacing: 0) {
             HStack(spacing: 6) {
-                let count = unread + urgent.count
-                DesktopTabs([(false, lang("未读 (\(count))", "Unread (\(count))")),
-                             (true, lang("已归档 (\(archived))", "Archived (\(archived))"))], selection: $state.archived)
+                DesktopTabs([(false, lang("未读 (\(unread))", "Unread (\(unread))")),
+                             (true, lang("已归档 (\(archived))", "Archived (\(archived))"))], selection: Binding(get: { state.archived }, set: selectFolder))
                     .help(lang("切换筛选 · F", "Switch filter · F"))
                 Spacer(minLength: 0)
                 Button {
+                    state.report = nil
+                    question = nil
                     scope = scope == .all ? .local : scope == .local ? .remote : .all
                 } label: {
                     HStack(spacing: 4) {
@@ -129,6 +156,9 @@ struct WorkbenchInbox: View {
                                              status: report.outcome, unread: report.inboxStatus == .unread)
                             }.buttonStyle(.plain).id(key(report))
                         }
+                        if let next = store.nextReports[status] {
+                            Color.clear.frame(height: 1).task(id: next) { await store.moreReports(status) }
+                        }
                     }
                 }.onChange(of: selected.map(key) ?? activeWork.map(key)) { _, id in
                     if let id { proxy.scrollTo(id) }
@@ -155,6 +185,12 @@ struct WorkbenchInbox: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         reportHeader(selected)
+                            .task(id: store.identity?.serviceInstance) {
+                                reportGit = nil
+                                if store.canAccessReport(nodeId: target.nodeId) {
+                                    reportGit = try? await store.inspect(target)?.git
+                                }
+                            }
                         if let message = selected.error {
                             Text(message).foregroundStyle(style.danger).textSelection(.enabled)
                         }
@@ -170,9 +206,12 @@ struct WorkbenchInbox: View {
                         if let summary = selected.summary {
                             Text(summary).font(.system(size: 14)).lineSpacing(4).textSelection(.enabled)
                         }
-                        DesktopTranscriptView(store: store, session: target, mode: .report)
+                        DesktopTranscriptView(store: store, session: target, mode: .report, reportAtTop: reportAtTop)
                     }.frame(maxWidth: 680, alignment: .leading).padding(.horizontal, 28).padding(.vertical, 20)
                 }
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top <= 0
+                } action: { _, reached in reportAtTop = reached }
                 HStack(spacing: 10) {
                     if !state.archived { archiveButton(selected, toolbar: false) }
                     WorkbenchComposer(model: model, target: target, report: true)
@@ -190,7 +229,8 @@ struct WorkbenchInbox: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(28)
             }.id(key(work))
         } else {
-            Text(lang("暂无战报", "No reports")).foregroundStyle(style.muted)
+            Text(state.report == nil && question == nil ? lang("暂无战报", "No reports") : lang("所选事项不可用", "Selected item unavailable"))
+                .foregroundStyle(style.muted)
         }
     }
 
@@ -200,8 +240,8 @@ struct WorkbenchInbox: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Text(folder(report))
-                    if let target, let branch = store.work(target)?.git?.branch {
-                        Text("⎇ \(branch)").foregroundStyle(style.purple)
+                    if let git = reportGit, let name = git.branch ?? git.shortSha {
+                        Text((git.isWorktree ? "⑂ " : "⎇ ") + name).foregroundStyle(style.purple)
                     }
                     Text(Date(timeIntervalSince1970: report.scheduledFor / 1000), format: .dateTime.month().day().hour().minute())
                     if let end = report.endedAt {
@@ -237,8 +277,6 @@ struct WorkbenchInbox: View {
         let base = model.base
         saving = true
         let selection = key(report)
-        let next = WorkbenchState.afterArchive(selection, in: reports.map(key))
-        let previous = state.report
         Task {
             defer { saving = false }
             do {
@@ -253,12 +291,20 @@ struct WorkbenchInbox: View {
                     undo = nil
                     state.showReport(report.id, nodeId: selection.nodeId)
                 } else {
-                    if state.report == previous && question == nil { state.report = next }
+                    if selected.map(key) == selection {
+                        state.report = WorkbenchState.afterArchive(selection, in: reports.map(key))
+                    }
                     undo = report
                 }
-                store.refreshInbox()
             } catch { store.error = error.localizedDescription }
         }
+    }
+
+    private func selectFolder(_ archived: Bool) {
+        guard state.archived != archived else { return }
+        state.archived = archived
+        state.report = nil
+        question = nil
     }
 
     private func handleKey(_ key: String) -> Bool {
@@ -266,7 +312,7 @@ struct WorkbenchInbox: View {
         case "⌘z":
             guard let undo else { return false }
             archive(undo, restore: true)
-        case "f": state.archived.toggle()
+        case "f": selectFolder(!state.archived)
         case "e":
             guard let selected, !state.archived else { return false }
             archive(selected)

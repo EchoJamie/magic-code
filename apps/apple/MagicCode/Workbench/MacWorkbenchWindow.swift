@@ -54,14 +54,20 @@ final class WorkbenchState {
 }
 
 extension CompanionStore {
-    var pending: [NativeWork] {
-        projection?.works.filter {
-            $0.pendingQuestion != nil || $0.currentNotice?.kind == .needsYou && $0.currentNotice?.unread == true
-        } ?? []
+    var unreadCount: Int {
+        guard let summary = projection?.scheduleSummary else { return reports.count { $0.inboxStatus == .unread } }
+        let cached = isRemote ? reports.count { $0.nodeId == nil && $0.inboxStatus == .unread } : 0
+        return Int(summary.unreadCount) + cached
     }
 
     func target(_ id: String, nodeId: String?) -> DesktopTarget {
         DesktopTarget(id, nodeId: isRemote ? nodeId ?? identity?.nodeId : nodeId == identity?.nodeId ? nil : nodeId)
+    }
+
+    func inspect(_ target: DesktopTarget) async throws -> NativeWork? {
+        let reply = try await call(.nativeInspect(.init(request: UUID().uuidString, session: target.id, nodeId: target.nodeId)))
+        if case .nativeInspected(let result) = reply { return result.work }
+        return nil
     }
 
     func work(_ key: DesktopTarget) -> NativeWork? {
@@ -75,7 +81,7 @@ struct MacWorkbenchWindow: View {
     @Environment(\.magicStyle) private var style
     private var store: CompanionStore { model.store }
     private var state: WorkbenchState { model.workbench }
-    private var unread: Int { store.reports.count { $0.inboxStatus == .unread } + store.pending.count }
+    private var unread: Int { store.unreadCount + store.needsAttention.count }
 
     var body: some View {
         @Bindable var state = state
@@ -123,11 +129,8 @@ struct MacWorkbenchWindow: View {
                 model?.openTerminal(key.id, nodeId: key.nodeId, workspace: roots)
             }
         }
-        .task(id: [store.identity?.serviceInstance, state.page == .sessions ? store.projection?.revision.description : nil]) {
-            await store.refreshDirectory()
-        }
-        .onChange(of: state.page) { _, page in
-            if page == .schedules { store.refreshInbox() }
+        .projectionTask(store, live: false) {
+            if state.page != .sessions { await store.refreshSessions() }
         }
         .sheet(isPresented: $state.composing) { NewSessionSheet(store: store, state: state) }
     }
@@ -142,7 +145,7 @@ struct MacWorkbenchWindow: View {
             VStack(spacing: 2) {
                 nav(.inbox, "tray", lang("收件箱", "Inbox")) {
                     if unread > 0 {
-                        let urgent = !store.pending.isEmpty
+                        let urgent = !store.needsAttention.isEmpty
                         Text("\(unread)").foregroundStyle(urgent ? style.warn : style.muted)
                             .padding(.horizontal, 6).padding(.vertical, 1)
                             .background(urgent ? style.warn.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 4))

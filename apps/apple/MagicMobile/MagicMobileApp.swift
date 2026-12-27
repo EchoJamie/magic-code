@@ -25,9 +25,9 @@ import MagicKit
                     if scenePhase == .active && model.store.connected { await push.sync(store: model.store) }
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active, model.invite != nil {
+                    if phase == .active, let invite = model.invite {
                         if model.store.connected { Task { await model.store.refresh() } }
-                        else { model.reconnect() }
+                        else { model.store.connect(invite: invite) }
                     }
                 }
                 .onChange(of: push.url, initial: true) { _, url in

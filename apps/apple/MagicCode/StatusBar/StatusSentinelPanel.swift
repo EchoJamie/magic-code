@@ -169,7 +169,6 @@ struct StatusSentinelPanel: View {
         Task {
             do {
                 _ = try await model.store.rpc(.companionSchedule(.init(request: UUID().uuidString, nodeId: node, command: command)))
-                model.store.refreshInbox()
             } catch { model.store.error = error.localizedDescription }
         }
     }

@@ -228,6 +228,11 @@ describe('Swift 伴侣传输', () => {
       store.anchorSessionWorkspace('report', [workspace])
       store.schedules.create({ id: 'daily', title: '日报', workspace, prompt: 'p', now: 1, status: 'paused', trigger: { kind: 'interval', everyMs: 86400000 }, nextRunAt: null })
       store.schedules.recordTerminalRun({ id: 'run', scheduleId: 'daily', sessionId: 'report', scheduledFor: 1, at: 2, outcome: 'succeeded', summary: '完成' })
+      store.schedules.create({ id: 'hourly', title: '巡检', workspace, prompt: 'p', now: 3, status: 'paused', trigger: { kind: 'interval', everyMs: 3600000 }, nextRunAt: null })
+      for (let n = 0; n < 201; n++) {
+        store.schedules.recordTerminalRun({ id: 'hour-' + n, scheduleId: 'hourly', sessionId: 'check-' + n,
+          scheduledFor: 3 + n, at: 4 + n, outcome: 'succeeded', inboxStatus: 'archived' })
+      }
       const port = reservePort()
       const { launcher, spawns } = createControllableLauncher({
         consume: (session, ref, text) => store.serviceFor(session).inputs.consume(ref, 0, { kind: 'user', at: Date.now(), content: { text } })!,

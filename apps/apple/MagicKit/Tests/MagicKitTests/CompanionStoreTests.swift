@@ -82,6 +82,13 @@ import Vision
     }
 }
 
+@Test func scheduleHistoryUsesClientLanguage() {
+    #expect(ScheduleRunOutcome.failed.title(.zhHans) == "运行失败")
+    #expect(ScheduleRunOutcome.interrupted.title(.en) == "Interrupted")
+    #expect(ScheduleInboxStatus.promoted.title(.zhHans) == "已转正")
+    #expect(ScheduleInboxStatus.archived.title(.en) == "Archived")
+}
+
 @Test @MainActor func offlineInboxKeepsReadContentScopedToDataDirectoryAndNode() {
     let store = CompanionStore()
     let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

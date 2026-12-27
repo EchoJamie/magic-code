@@ -63,9 +63,17 @@ import Foundation
 
     @MainActor static func mobileConversation(_ store: CompanionStore, nodeId: String) async throws {
         await store.refresh()
-        guard let workspace = store.workspaces.first?.path, let report = store.reports.first else {
+        guard let workspace = store.workspaces.first?.path, let report = store.reports.first(where: { $0.inboxStatus == .unread }) else {
             throw CompanionFailure("工作区或战报缺失")
         }
+        guard store.schedules.first(where: { $0.id == "daily" })?.recent?.count == 1,
+              store.nextReports[.archived] != nil else { throw CompanionFailure("计划近况或归档分页缺失") }
+        await store.moreReports(.archived)
+        guard store.reports.last(where: { $0.inboxStatus == .archived })?.id == "hour-0" else {
+            throw CompanionFailure("未能续读最早的战报")
+        }
+        await store.refresh()
+        guard store.reports.count == 202 else { throw CompanionFailure("刷新时丢失已载入的战报") }
         let files = try await store.rpc(.companionPathsList(.init(request: "paths", nodeId: nodeId, query: "guard", workspace: workspace)))
         let skills = try await store.rpc(.companionSkillsList(.init(request: "skills", nodeId: nodeId, workspace: workspace)))
         guard let file = files.paths?.rows.first, let skill = skills.skills?.skills.first else {

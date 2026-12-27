@@ -9,8 +9,9 @@ struct MobileConversationView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            MobileHeader(title: model.report?.title ?? model.work?.title ?? model.row?.title ?? lang("新对话", "New Chat"),
-                         location: model.location, wide: wide, attention: model.unreadCount > 0 || model.hasFault,
+            MobileHeader(title: model.title ?? (model.session == nil ? lang("新对话", "New Chat") : lang("未命名会话", "Untitled Session")),
+                         location: model.location, wide: wide,
+                         attention: model.hasFault || !model.pending.isEmpty ? style.warn : model.unreadCount > 0 ? style.brand : nil,
                          openDrawer: { model.drawer = true }, choose: choose, create: create)
             style.hairline.frame(height: 0.5)
             Group {
@@ -70,7 +71,7 @@ struct MobileHeader: View {
     let title: String
     let location: String
     let wide: Bool
-    let attention: Bool
+    let attention: Color?
     let openDrawer: () -> Void
     let choose: () -> Void
     let create: () -> Void
@@ -85,7 +86,7 @@ struct MobileHeader: View {
                     Image(systemName: "line.3.horizontal").frame(width: 36, height: 36)
                         .background(style.elevated, in: Circle())
                         .overlay(alignment: .topTrailing) {
-                            if attention { Circle().fill(style.warn).frame(width: 6, height: 6).padding(5) }
+                            if let attention { Circle().fill(attention).frame(width: 6, height: 6).padding(5) }
                         }
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.accessibilityLabel(lang("导航", "Navigation"))

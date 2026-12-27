@@ -8,44 +8,19 @@ struct MobileSchedules: View {
     @State private var showEditor = false
     @State private var editing: CompanionSchedule?
     @State private var deleting: CompanionSchedule?
-    @State private var runs = [CompanionReport]()
+    @State private var history = ScheduleHistory()
 
     var body: some View {
-        List {
-            ForEach(model.store.schedules, id: \.key) { plan in
-                DisclosureGroup(isExpanded: Binding(
-                    get: { model.schedule == plan.key },
-                    set: { model.schedule = $0 ? plan.key : nil }
-                )) {
-                    controls(plan)
-                    if plan.status == .faulted {
-                        Text(plan.lastRunSummary ?? lang("连续失败，计划已熔断", "Paused after repeated failures"))
-                            .foregroundStyle(style.danger)
-                    }
-                    Text(plan.prompt).foregroundStyle(style.secondary).textSelection(.enabled)
-                    ForEach(runs.filter { $0.scheduleId == plan.id && $0.nodeId == plan.nodeId }, id: \.key) { run in
-                        Button { model.show(run) } label: {
-                            HStack {
-                                Image(systemName: run.outcome == .succeeded ? "checkmark" : run.outcome == .running ? "clock" : "exclamationmark")
-                                    .foregroundStyle(run.outcome == .failed ? style.danger : style.secondary)
-                                Text(Date(timeIntervalSince1970: run.startedAt / 1000), style: .date)
-                                Text(Date(timeIntervalSince1970: run.startedAt / 1000), style: .time)
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption)
-                            }
-                        }.buttonStyle(.plain)
-                    }
-                } label: {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(plan.title).font(.system(size: 15, weight: .medium))
-                        Text(model.store.workspaceLabel(plan.workspace, nodeId: plan.nodeId, name: plan.nodeName))
-                            .font(.caption).foregroundStyle(style.muted)
-                        HStack {
-                            Text(label(plan.status)).foregroundStyle(plan.status == .faulted ? style.danger : style.secondary)
-                            if let next = plan.nextRunAt { Text(Date(timeIntervalSince1970: next / 1000), style: .relative) }
-                        }.font(.caption)
-                    }
+        let selected = model.store.schedules.first { $0.key == model.schedule }
+        ScrollViewReader { proxy in
+            List {
+                ForEach(model.store.schedules, id: \.key) { plan in
+                    planRow(plan).id(plan.key)
+                    if model.schedule == plan.key { details(plan) }
                 }
+            }
+            .onChange(of: selected?.key, initial: true) { _, key in
+                if let key { proxy.scrollTo(key, anchor: .top) }
             }
         }
         .listStyle(.plain)
@@ -61,18 +36,45 @@ struct MobileSchedules: View {
             }
         }
         .sheet(isPresented: $showEditor) { ScheduleEditorSheet(store: model.store, editing: editing) }
-        .task(id: model.store.connected ? model.schedule : nil) {
-            runs = []
-            guard let key = model.schedule, model.store.connected else { return }
-            do {
-                let result = try await model.store.rpc(.companionSchedule(.init(request: UUID().uuidString,
-                    nodeId: key.nodeId, command: .scheduleRuns(.init(scheduleId: key.id)))))
-                if !Task.isCancelled { runs = result.runs ?? [] }
-            } catch { if !Task.isCancelled { model.store.error = error.localizedDescription } }
-        }
+        .task(id: ScheduleHistory.Query(store: model.store)) { await model.store.refreshSchedules() }
+        .task(id: ScheduleHistory.Query(selected, model.store)) { await history.read(model.store, plan: selected) }
         .confirmationDialog(lang("删除计划？", "Delete schedule?"), isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { plan in
             Button(lang("删除", "Delete"), role: .destructive) { perform(plan, .scheduleDelete(.init(id: plan.id))) }
+        }
+    }
+
+    private func planRow(_ plan: CompanionSchedule) -> some View {
+        let expanded = model.schedule == plan.key
+        let faulted = plan.status == .faulted
+        return VStack(alignment: .leading, spacing: 5) {
+            Button { model.schedule = expanded ? nil : plan.key } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Text(model.store.workspaceLabel(plan.workspace, nodeId: plan.nodeId, name: plan.nodeName))
+                            .foregroundStyle(style.muted)
+                        Spacer()
+                        Text(label(plan.status) + (faulted && plan.consecutiveFailures > 0 ? " (×\(Int(plan.consecutiveFailures)))" : ""))
+                            .foregroundStyle(faulted ? style.danger : plan.status == .active ? style.ok : style.secondary)
+                    }.font(.caption)
+                    HStack {
+                        Text(plan.title).font(.system(size: 15, weight: .semibold))
+                        Spacer()
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption).foregroundStyle(style.muted)
+                    }
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            HStack {
+                Text(plan.cadence(lang)).foregroundStyle(style.muted)
+                Spacer()
+                let active = plan.status == .active
+                Button(active ? lang("暂停", "Pause") : lang("恢复", "Resume")) {
+                    perform(plan, active ? .schedulePause(.init(id: plan.id)) : .scheduleResume(.init(id: plan.id)))
+                }
+                .buttonStyle(.plain).foregroundStyle(faulted ? style.onAccent : style.primary)
+                .padding(.horizontal, 12).frame(height: 28)
+                .background(faulted ? style.brand : style.elevated, in: .rect(cornerRadius: 8))
+            }.font(.caption)
         }
     }
 
@@ -85,13 +87,9 @@ struct MobileSchedules: View {
         }
     }
 
-    private func controls(_ plan: CompanionSchedule) -> some View {
+    @ViewBuilder private func details(_ plan: CompanionSchedule) -> some View {
         HStack {
-            if plan.status == .active {
-                Button(lang("暂停", "Pause")) { perform(plan, .schedulePause(.init(id: plan.id))) }
-            } else if plan.status != .completed {
-                Button(lang("恢复计划", "Resume")) { perform(plan, .scheduleResume(.init(id: plan.id))) }
-            }
+            if let next = plan.nextRunAt { Text(Date(timeIntervalSince1970: next / 1000), style: .relative).font(.caption) }
             Spacer()
             Button(lang("立即运行", "Run Now")) { perform(plan, .scheduleRunNow(.init(id: plan.id))) }
             Spacer()
@@ -100,13 +98,32 @@ struct MobileSchedules: View {
                 Button(lang("删除", "Delete"), role: .destructive) { deleting = plan }
             } label: { Image(systemName: "ellipsis") }
         }.buttonStyle(.borderless)
+        if plan.status == .faulted {
+            Text(plan.consecutiveFailures > 0 ? plan.lastRunSummary ?? plan.faultReason(lang) : plan.faultReason(lang))
+                .foregroundStyle(style.danger)
+        }
+        Text(plan.prompt).foregroundStyle(style.secondary).textSelection(.enabled)
+        ForEach(history.rows.filter { $0.scheduleId == plan.id && $0.nodeId == plan.nodeId }, id: \.key) { run in
+            Button { model.show(run) } label: {
+                HStack {
+                    Image(systemName: run.outcome == .succeeded ? "checkmark" : run.outcome == .running ? "clock" : "exclamationmark")
+                        .foregroundStyle(run.outcome == .failed ? style.danger : style.secondary)
+                    Text(Date(timeIntervalSince1970: run.startedAt / 1000), style: .date)
+                    Text(Date(timeIntervalSince1970: run.startedAt / 1000), style: .time)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption)
+                }
+            }.buttonStyle(.plain)
+        }
+        if let next = history.next {
+            Color.clear.frame(height: 1).task(id: next) { await history.read(model.store, plan: plan, after: next) }
+        }
     }
 
     private func perform(_ plan: CompanionSchedule, _ command: ScheduleCommand) {
         Task {
             do {
                 _ = try await model.store.rpc(.companionSchedule(.init(request: UUID().uuidString, nodeId: plan.nodeId, command: command)))
-                model.store.refreshInbox()
             } catch { model.store.error = error.localizedDescription }
         }
     }

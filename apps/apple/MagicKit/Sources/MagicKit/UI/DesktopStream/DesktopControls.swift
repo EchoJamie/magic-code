@@ -95,6 +95,9 @@ public struct WorkspacePicker: View {
                 }
             }
         }
+        #if os(macOS)
+        .task(id: store.projection?.directoryNodes) { await store.refreshWorkspaces(nodeId: editing?.nodeId) }
+        #endif
     }
 }
 

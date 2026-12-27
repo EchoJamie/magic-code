@@ -2,6 +2,15 @@ import MagicKit
 import XCTest
 
 @MainActor final class NavigationTests: XCTestCase {
+    func testConversationTitleTracksTheMatchingDrawerRow() {
+        let model = MobileModel()
+        model.open(DesktopTarget("same", nodeId: nil))
+        var row = NativeSession(archived: false, canArchive: true, terminalOpen: false, id: "same", at: 0, state: .idle)
+        row.title = "Renamed"
+        model.searchResults = [row]
+        XCTAssertEqual(model.title, "Renamed")
+    }
+
     func testLinksKeepEngineAndSelectTheExactDestination() throws {
         let model = MobileModel()
         for kind in ["session", "report", "schedule"] {
@@ -9,7 +18,9 @@ import XCTest
             model.route(link)
             let target = DesktopTarget("same-id", nodeId: "mini")
             switch kind {
-            case "session": XCTAssertEqual(model.session, target)
+            case "session":
+                XCTAssertEqual(model.session, target)
+                XCTAssertNil(model.title)
             case "report":
                 XCTAssertEqual(model.linkedReport, target)
                 XCTAssertEqual(model.session, target)
@@ -34,6 +45,28 @@ import XCTest
         XCTAssertEqual(model.session, DesktopTarget("chat", nodeId: "mini"))
         XCTAssertNil(model.sheet)
         XCTAssertEqual(model.draft.text, "Draft")
+    }
+
+    func testFailedReportLinkTakesPriorityOverTheInitialConversationAndReopensTheRun() throws {
+        let model = MobileModel()
+        let item = CompanionReport(id: "failed-run", scheduleId: "plan", sessionId: "thread",
+            scheduledFor: 0, startedAt: 0, endedAt: 1, outcome: .failed, summary: nil, error: "Failed",
+            inboxStatus: .unread, promotedAt: nil, nodeId: "mini", nodeName: "mini", title: "Nightly", workspace: "/src")
+        let link = try XCTUnwrap(MobileLink(URL(string: "magiccode://report/failed-run?node=mini")!))
+        model.route(link)
+        model.selectInitialSession(.init("unrelated", nodeId: "mini"))
+        XCTAssertNil(model.session)
+        XCTAssertEqual(model.linkedReport, item.key)
+        model.show(item)
+        XCTAssertEqual(model.report, item)
+        XCTAssertEqual(model.session, DesktopTarget("thread", nodeId: "mini"))
+        XCTAssertNil(model.schedule)
+
+        let previous = model.streamJump
+        model.route(link)
+        XCTAssertNotEqual(model.streamJump, previous)
+        XCTAssertNil(model.linkedReport)
+        XCTAssertEqual(model.report, item)
     }
 
     func testChoosingWorkspaceKeepsUnsentTextAndTierAndDropsForeignFiles() {
@@ -73,6 +106,7 @@ import XCTest
         model.draft.text = "Draft"
         model.changePairing(nil)
         XCTAssertNil(model.session)
+        XCTAssertNil(model.title)
         XCTAssertTrue(model.draft.text.isEmpty)
         XCTAssertFalse(model.store.connected)
     }
@@ -84,6 +118,7 @@ import XCTest
             inboxStatus: .archived, promotedAt: nil, nodeId: "mini", nodeName: "mini", title: "Nightly", workspace: "/src")
         model.show(item)
         XCTAssertEqual(model.report, item)
+        XCTAssertEqual(model.title, item.title)
         XCTAssertEqual(model.roots, ["/src"])
         model.open(DesktopTarget("thread", nodeId: "mini"))
         XCTAssertNil(model.report)

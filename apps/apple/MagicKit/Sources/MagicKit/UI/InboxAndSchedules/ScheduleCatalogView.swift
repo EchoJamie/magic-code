@@ -1,5 +1,65 @@
-#if os(macOS)
 import SwiftUI
+
+@MainActor @Observable public final class ScheduleHistory {
+    public struct Query: Equatable {
+        let target: DesktopTarget?
+        let summary: ScheduleSummary?
+        let nodes: Set<String>?
+
+        @MainActor public init(target: DesktopTarget? = nil, store: CompanionStore) {
+            self.target = target
+            nodes = store.projection?.directoryNodes
+            summary = store.projection?.scheduleSummary
+        }
+
+        @MainActor public init(_ plan: CompanionSchedule?, _ store: CompanionStore) {
+            self.init(target: plan.map { DesktopTarget($0.id, nodeId: $0.nodeId) }, store: store)
+        }
+    }
+
+    public private(set) var rows: [CompanionReport] = []
+    public private(set) var next: CompanionRunCursor?
+
+    public init() {}
+
+    public func read(_ store: CompanionStore, plan: CompanionSchedule? = nil,
+                     status: ScheduleInboxStatus? = nil, after: CompanionRunCursor? = nil) async {
+        if status == nil && (rows.first?.scheduleId != plan?.id || rows.first?.nodeId != plan?.nodeId) {
+            rows = []
+            next = nil
+        }
+        guard store.connected, plan != nil || status != nil else { return }
+        do {
+            let result = try await store.scheduleRuns(plan: plan, status: status, after: after, preserving: after == nil ? rows.count : 0)
+            try Task.checkCancellation()
+            if let note = result.note { store.error = note }
+            if let after {
+                guard after == next else { return }
+                rows.append(contentsOf: result.runs ?? [])
+            } else {
+                rows = result.runs ?? []
+            }
+            next = result.nextRun
+        } catch { if !Task.isCancelled { store.error = error.localizedDescription } }
+    }
+}
+
+extension CompanionSchedule {
+    public func faultReason(_ lang: MagicLanguage) -> String {
+        let n = Int(consecutiveFailures)
+        return n == 0 ? lang("等待手动恢复", "Resume manually") : lang("连续失败 \(n) 次", "\(n) consecutive failures")
+    }
+
+    public func cadence(_ lang: MagicLanguage) -> String {
+        switch trigger {
+        case .cron(let value): "\(value.expr) · \(value.timezone)"
+        case .interval(let value): lang("每 \((value.everyMs / 60_000).formatted()) 分钟", "Every \((value.everyMs / 60_000).formatted()) min")
+        case .once(let value): Date(timeIntervalSince1970: value.runAt / 1000).formatted(date: .numeric, time: .shortened)
+        }
+    }
+}
+
+#if os(macOS)
 
 public struct ScheduleCatalogView: View {
     let store: CompanionStore
@@ -10,7 +70,7 @@ public struct ScheduleCatalogView: View {
     @State private var editing: CompanionSchedule?
     @State private var editor = false
     @State private var deleting = false
-    @State private var runs: [CompanionReport] = []
+    @State private var historyRows = ScheduleHistory()
     @State private var failure: String?
     @State private var busy = false
 
@@ -21,7 +81,7 @@ public struct ScheduleCatalogView: View {
     }
 
     private var current: CompanionSchedule? {
-        store.schedules.first { $0.target == selected } ?? store.schedules.first
+        store.schedules.first { selected == nil || $0.target == selected }
     }
 
     public var body: some View {
@@ -54,22 +114,15 @@ public struct ScheduleCatalogView: View {
                     if let current {
                         history(current)
                     } else {
-                        Text(lang("暂无计划", "No schedules")).foregroundStyle(style.muted).padding()
+                        Text(selected == nil ? lang("暂无计划", "No schedules") : lang("所选计划不可用", "Selected schedule unavailable"))
+                            .foregroundStyle(style.muted).padding()
                     }
                     if let failure { Text(failure).foregroundStyle(style.danger).padding().textSelection(.enabled) }
                 }
             }
         }
         .sheet(isPresented: $editor) { ScheduleEditorSheet(store: store, editing: editing) }
-        .task(id: store.projection?.revision) {
-            guard store.connected else { return }
-            do {
-                let result = try await store.rpc(.companionSchedule(.init(
-                    request: UUID().uuidString, command: .scheduleRuns(.init()))))
-                runs = result.runs ?? []
-                if let note = result.note { failure = note }
-            } catch { if !Task.isCancelled { failure = error.localizedDescription } }
-        }
+        .task(id: ScheduleHistory.Query(current, store)) { await historyRows.read(store, plan: current) }
     }
 
     private func scheduleRow(_ row: CompanionSchedule) -> some View {
@@ -77,7 +130,7 @@ public struct ScheduleCatalogView: View {
         case .active: ("circle.fill", style.ok, lang("启用", "Active"))
         case .paused: ("circle.lefthalf.filled", style.warn, lang("暂停", "Paused"))
         case .completed: ("checkmark", style.muted, lang("已完成", "Completed"))
-        case .faulted: ("exclamationmark", style.danger, lang("熔断", "Faulted") + " (\(Int(row.consecutiveFailures))×)")
+        case .faulted: ("exclamationmark", style.danger, lang("熔断", "Faulted") + (row.consecutiveFailures > 0 ? " (\(Int(row.consecutiveFailures))×)" : ""))
         }
         return Button { selected = row.target } label: {
             HStack {
@@ -85,12 +138,12 @@ public struct ScheduleCatalogView: View {
                     Text(row.title).font(.system(size: 13, weight: .medium))
                     Text(store.workspaceLabel(row.workspace, nodeId: row.nodeId, name: row.nodeName)).foregroundStyle(style.muted)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                Text(cadence(row)).frame(width: 150, alignment: .leading)
+                Text(row.cadence(lang)).frame(width: 150, alignment: .leading)
                 Label(status.2, systemImage: status.0).foregroundStyle(status.1).frame(width: 100, alignment: .leading)
                 Text(row.nextRunAt.map(date) ?? "—").frame(width: 128, alignment: .leading)
                 HStack(spacing: 4) {
-                    ForEach(historyRuns(row).prefix(5), id: \.id) { run in
-                        Circle().fill(color(run)).frame(width: 7, height: 7).help(date(run.startedAt))
+                    ForEach(Array((row.recent ?? []).enumerated()), id: \.offset) { _, run in
+                        Circle().fill(color(run.outcome)).frame(width: 7, height: 7).help(date(run.startedAt))
                     }
                 }.frame(width: 62)
             }
@@ -99,22 +152,18 @@ public struct ScheduleCatalogView: View {
         }.buttonStyle(.plain)
     }
 
-    private func historyRuns(_ row: CompanionSchedule) -> [CompanionReport] {
-        runs.filter { $0.nodeId == row.nodeId && $0.scheduleId == row.id }
-    }
-
     private func history(_ row: CompanionSchedule) -> some View {
-        let records = historyRuns(row)
-        return VStack(alignment: .leading, spacing: 12) {
+        let records = historyRows.rows.filter { $0.nodeId == row.nodeId && $0.scheduleId == row.id }
+        return LazyVStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(row.title + lang(" · 运行历史", " · Run History")).font(.system(size: 15, weight: .semibold))
-                    Text("\(row.workspace) · \(cadence(row))").foregroundStyle(style.muted).textSelection(.enabled)
+                    Text("\(row.workspace) · \(row.cadence(lang))").foregroundStyle(style.muted).textSelection(.enabled)
                 }
                 Spacer()
                 if row.status == .active {
                     Button(lang("暂停", "Pause"), systemImage: "pause") { perform(row, .schedulePause(.init(id: row.id))) }
-                } else if row.status != .completed {
+                } else {
                     Button(lang("恢复计划", "Resume Schedule"), systemImage: "arrow.counterclockwise") {
                         perform(row, .scheduleResume(.init(id: row.id)))
                     }
@@ -132,10 +181,9 @@ public struct ScheduleCatalogView: View {
             Text(row.prompt).textSelection(.enabled).foregroundStyle(style.secondary)
             if row.status == .faulted {
                 VStack(alignment: .leading, spacing: 6) {
-                    let n = Int(row.consecutiveFailures)
-                    Text(lang("连续失败 \(n) 次，计划已熔断", "Circuit breaker tripped after \(n) consecutive failures"))
+                    Text(lang("已熔断", "Faulted") + " · " + row.faultReason(lang))
                         .fontWeight(.semibold).foregroundStyle(style.danger)
-                    if let message = records.first?.error ?? row.lastRunSummary { Text(message).textSelection(.enabled) }
+                    if row.consecutiveFailures > 0, let message = records.first?.error ?? row.lastRunSummary { Text(message).textSelection(.enabled) }
                 }
                 .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(style.danger.opacity(0.08))
                 .overlay(alignment: .leading) { style.danger.frame(width: 3) }
@@ -143,15 +191,18 @@ public struct ScheduleCatalogView: View {
             ForEach(records, id: \.id) { run in
                 Button { open(run) } label: {
                     HStack {
-                        Circle().fill(color(run)).frame(width: 7, height: 7)
+                        Circle().fill(color(run.outcome)).frame(width: 7, height: 7)
                         Text(date(run.startedAt)).foregroundStyle(style.muted)
-                        Text(run.error ?? run.summary ?? run.outcome.rawValue).lineLimit(2)
+                        Text(run.error ?? run.summary ?? run.outcome.title(lang)).lineLimit(2)
                         Spacer()
-                        Text(run.inboxStatus.rawValue)
+                        Text(run.inboxStatus.title(lang))
                         if let end = run.endedAt { Text(String(format: "%.1fs", (end - run.startedAt) / 1000)) }
                         Image(systemName: "chevron.right")
                     }.frame(minHeight: 32).desktopRule(style.hairline).contentShape(Rectangle())
                 }.buttonStyle(.plain)
+            }
+            if let next = historyRows.next {
+                Color.clear.frame(height: 1).task(id: next) { await historyRows.read(store, plan: row, after: next) }
             }
         }.padding(20)
     }
@@ -160,16 +211,8 @@ public struct ScheduleCatalogView: View {
         Date(timeIntervalSince1970: ms / 1000).formatted(date: .numeric, time: .shortened)
     }
 
-    private func cadence(_ row: CompanionSchedule) -> String {
-        switch row.trigger {
-        case .cron(let value): "\(value.expr) · \(value.timezone)"
-        case .interval(let value): lang("每 \(value.everyMs / 60000) 分钟", "Every \(value.everyMs / 60000) min")
-        case .once(let value): date(value.runAt)
-        }
-    }
-
-    private func color(_ run: CompanionReport) -> Color {
-        switch run.outcome {
+    private func color(_ outcome: ScheduleRunOutcome) -> Color {
+        switch outcome {
         case .succeeded: style.ok
         case .failed: style.danger
         case .interrupted: style.warn
@@ -184,8 +227,29 @@ public struct ScheduleCatalogView: View {
             do {
                 _ = try await store.rpc(.companionSchedule(.init(request: UUID().uuidString, nodeId: row.nodeId, command: command)))
                 failure = nil
-                await store.refresh()
+                if case .scheduleDelete = command, selected == row.target { selected = nil }
             } catch { failure = error.localizedDescription }
+        }
+    }
+}
+
+extension ScheduleRunOutcome {
+    func title(_ lang: MagicLanguage) -> String {
+        switch self {
+        case .succeeded: lang("已完成", "Succeeded")
+        case .failed: lang("运行失败", "Failed")
+        case .running: lang("进行中", "Running")
+        case .interrupted: lang("已中断", "Interrupted")
+        }
+    }
+}
+
+extension ScheduleInboxStatus {
+    func title(_ lang: MagicLanguage) -> String {
+        switch self {
+        case .unread: lang("未读", "Unread")
+        case .archived: lang("已归档", "Archived")
+        case .promoted: lang("已转正", "Promoted")
         }
     }
 }

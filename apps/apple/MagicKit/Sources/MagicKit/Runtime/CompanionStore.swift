@@ -26,7 +26,6 @@ public final class CompanionStore {
     public private(set) var identity: ServiceIdentity?
     public private(set) var projection: NativeProjection?
     public private(set) var sessions: [NativeSession] = []
-    public private(set) var reports: [CompanionReport] = []
     public private(set) var schedules: [CompanionSchedule] = []
     public private(set) var workspaces: [CompanionWorkspace] = []
     public private(set) var isRemote = false
@@ -35,17 +34,26 @@ public final class CompanionStore {
 
     @ObservationIgnored public var onDisconnect: (() -> Void)?
     @ObservationIgnored public var onProjection: ((NativeProjection) -> Void)?
-    @ObservationIgnored public var onSchedules: (([CompanionSchedule]) -> Void)?
     @ObservationIgnored private var transport: CompanionTransport?
-    @ObservationIgnored private var cacheSource: String?
+    public private(set) var cacheSource: String?
     @ObservationIgnored private var welcome: CheckedContinuation<Void, Error>?
     @ObservationIgnored private var handshake: Task<Void, Never>?
-    @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var pending: [String: CheckedContinuation<CompanionResponse, Error>] = [:]
+
+    public var needsAttention: [NativeWork] {
+        projection?.works.filter {
+            $0.pendingQuestion != nil || $0.currentNotice?.kind == .needsYou && $0.currentNotice?.unread == true
+        } ?? []
+    }
 
     public init() {}
 
     #if os(macOS)
+    public private(set) var reports: [CompanionReport] = []
+    public private(set) var nextReports: [ScheduleInboxStatus: CompanionRunCursor] = [:]
+    @ObservationIgnored public var onSchedules: (([CompanionSchedule]) -> Void)?
+    @ObservationIgnored private var refreshing: Task<Void, Never>?
+    @ObservationIgnored public var onSourceChange: (() -> Void)?
     @ObservationIgnored private var local: LocalEngine?
     @ObservationIgnored private var localBase: String?
     @ObservationIgnored private var localNode: String?
@@ -65,8 +73,8 @@ public final class CompanionStore {
     }
 
     // 本机统一用 nil 寻址；即使两台机器分配了相同的 session / run ID 也不能混用。
-    func replaceReports(_ rows: [CompanionReport], localNode: String?, directNode: String?) {
-        var merged = directNode == nil ? [] : reports.filter { $0.nodeId == nil }
+    func replaceReports(_ rows: [CompanionReport], localNode: String?, directNode: String?, append: Bool = false) {
+        var merged = append ? reports : reports.filter { directNode != nil && $0.nodeId == nil }
         for var row in rows {
             if let directNode {
                 if let localNode, row.nodeId == localNode { continue }
@@ -160,10 +168,10 @@ public final class CompanionStore {
         sessions = []
         schedules = []
         #if os(macOS)
+        nextReports = [:]
+        onSourceChange?()
         reports.removeAll { $0.nodeId != nil }
         viewedReports = viewedReports.filter { $0.key.nodeId == nil }
-        #else
-        reports = []
         #endif
         workspaces = []
         cacheSource = source
@@ -200,8 +208,10 @@ public final class CompanionStore {
         welcome?.resume(throwing: CancellationError())
         welcome = nil
         handshake?.cancel()
+        #if os(macOS)
         refreshing?.cancel()
         refreshing = nil
+        #endif
         transport?.close()
         transport = nil
         identity = nil
@@ -328,35 +338,60 @@ public final class CompanionStore {
     private func update(_ value: NativeProjection) {
         // 首次启用监听或签发邀请时，运行中的 Engine 才会生成节点身份。
         if let nodeId = value.cluster?.nodeId, identity?.nodeId != nodeId { identity?.nodeId = nodeId }
-        let reload = projection == nil || projection?.scheduleSummary != value.scheduleSummary || projection?.cluster != value.cluster
+        let previous = projection
+        let sourceChanged = previous?.directoryNodes != value.directoryNodes
         projection = value
         onProjection?(value)
-        if reload {
-            #if os(macOS)
-            refreshInbox()
-            #else
-            Task { await refresh() }
-            #endif
-        }
+        #if os(macOS)
+        if sourceChanged || previous?.scheduleSummary != value.scheduleSummary { refreshInbox() }
+        #else
+        if sourceChanged { Task { await refreshWorkspaces() } }
+        #endif
     }
 
     public func refresh() async {
+        #if os(macOS)
         refreshInbox()
-        await refreshDirectory()
+        #endif
+        async let directory: Void = refreshSessions()
+        await refreshWorkspaces()
+        await directory
+        #if os(macOS)
         await refreshing?.value
+        #endif
     }
 
-    public func refreshDirectory() async {
+    #if os(iOS)
+    public func refreshSchedules() async {
+        guard connected else { return }
+        do {
+            let result = try await rpc(.companionSchedule(.init(request: UUID().uuidString, command: .scheduleList(.init()))))
+            try Task.checkCancellation()
+            schedules = result.schedules ?? []
+            if let note = result.note { error = note }
+        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+    }
+    #endif
+
+    public func refreshSessions() async {
         guard let transport, connected else { return }
         do {
-            async let directory = call(.nativeSessions(.init(request: UUID().uuidString)))
-            async let workspace = rpc(.companionWorkspaceList(.init(request: UUID().uuidString)))
-            let (page, roots) = try await (directory, workspace)
+            let page = try await call(.nativeSessions(.init(request: UUID().uuidString)))
             guard !Task.isCancelled, self.transport === transport else { return }
             if case .nativeSessionsResult(let result) = page {
                 if let rows = result.sessions { sessions = rows }
                 if let failure = result.error { error = failure }
             }
+        } catch {
+            if !Task.isCancelled && self.transport === transport { self.error = error.localizedDescription }
+        }
+    }
+
+    func refreshWorkspaces(nodeId: String? = nil) async {
+        guard let transport, connected else { return }
+        do {
+            let roots = try await rpc(.companionWorkspaceList(.init(request: UUID().uuidString, nodeId: nodeId)))
+            guard !Task.isCancelled, self.transport === transport else { return }
             workspaces = roots.workspaces ?? []
             if let note = roots.note { error = note }
         } catch {
@@ -364,25 +399,24 @@ public final class CompanionStore {
         }
     }
 
-    public func refreshInbox() {
+    #if os(macOS)
+    private func refreshInbox() {
         guard let transport, connected else { return }
         refreshing?.cancel()
         refreshing = Task {
             do {
-                async let catalog = schedule(.scheduleList(.init()))
-                async let unread = schedule(.scheduleRuns(.init(inboxStatus: .unread)))
-                async let archived = schedule(.scheduleRuns(.init(inboxStatus: .archived)))
+                async let catalog = rpc(.companionSchedule(.init(request: UUID().uuidString, command: .scheduleList(.init()))))
+                async let unread = refreshReports(.unread)
+                async let archived = refreshReports(.archived)
                 let (plans, inbox, archive) = try await (catalog, unread, archived)
                 guard !Task.isCancelled, self.transport === transport else { return }
                 schedules = plans.schedules ?? []
-                onSchedules?(schedules)
+                nextReports[.unread] = inbox.nextRun
+                nextReports[.archived] = archive.nextRun
                 let rows = (inbox.runs ?? []) + (archive.runs ?? [])
-                #if os(macOS)
                 if !isRemote { localNode = identity?.nodeId }
                 replaceReports(rows, localNode: localNode, directNode: isRemote ? identity?.nodeId : nil)
-                #else
-                reports = rows.sorted { $0.startedAt > $1.startedAt }
-                #endif
+                onSchedules?(schedules)
                 if let note = [plans, inbox, archive].compactMap(\.note).first { error = note }
             } catch {
                 if !Task.isCancelled && self.transport === transport { self.error = error.localizedDescription }
@@ -390,9 +424,44 @@ public final class CompanionStore {
         }
     }
 
-    private func schedule(_ command: ScheduleCommand) async throws -> CompanionResult {
-        try await rpc(.companionSchedule(.init(request: UUID().uuidString, command: command)))
+    private func refreshReports(_ status: ScheduleInboxStatus) async throws -> CompanionResult {
+        let count = reports.count { $0.inboxStatus == status && canAccessReport(nodeId: $0.nodeId) }
+        return try await scheduleRuns(status: status, preserving: count)
     }
+    #endif
+
+    // 刷新仅重读已浏览的范围，滚动到底部时再取一页。
+    func scheduleRuns(plan: CompanionSchedule? = nil, status: ScheduleInboxStatus? = nil,
+                      after: CompanionRunCursor? = nil, preserving count: Int = 0) async throws -> CompanionResult {
+        var query = CompanionRequestCompanionSchedule(request: UUID().uuidString, nodeId: plan?.nodeId,
+            command: .scheduleRuns(.init(scheduleId: plan?.id, inboxStatus: status)), after: after)
+        var result = try await rpc(.companionSchedule(query))
+        while let next = result.nextRun, (result.runs?.count ?? 0) < count {
+            query.request = UUID().uuidString
+            query.after = next
+            let page = try await rpc(.companionSchedule(query))
+            result.runs?.append(contentsOf: page.runs ?? [])
+            result.nextRun = page.nextRun
+            result.note = result.note ?? page.note
+        }
+        return result
+    }
+
+    #if os(macOS)
+    public func moreReports(_ status: ScheduleInboxStatus) async {
+        await refreshing?.value
+        guard let cursor = nextReports[status], connected else { return }
+        do {
+            let page = try await scheduleRuns(status: status, after: cursor)
+            guard !Task.isCancelled, cursor == nextReports[status] else { return }
+            nextReports[status] = page.nextRun
+            replaceReports(page.runs ?? [], localNode: localNode, directNode: isRemote ? identity?.nodeId : nil, append: true)
+            if let note = page.note { error = note }
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+    #endif
 
     isolated deinit { transport?.close() }
 }
