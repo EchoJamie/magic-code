@@ -437,7 +437,7 @@ export function createNativeServer(options: NativeServerOptions) {
             }
             void (options.localWorks ? options.localWorks() : options.works()).then(works => {
               if (closed) return
-              const valid = new Set(works.filter(work => !work.archived && !work.terminalOpen && work.currentNotice?.unread).map(work => work.currentNotice!.id))
+              const valid = new Set(works.filter(work => !work.archived && work.currentNotice?.unread).map(work => work.currentNotice!.id))
               options.store.attention.markDelivered(idsOf(message.ids).filter(id => valid.has(id)), receiver)
               changed()
             }).catch(() => { if (!closed) changed() })

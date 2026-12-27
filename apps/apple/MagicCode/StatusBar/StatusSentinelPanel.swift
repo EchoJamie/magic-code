@@ -113,7 +113,7 @@ struct StatusSentinelPanel: View {
 
     private var inbox: some View {
         Group {
-            heading(lang("收件箱待阅", "INBOX UNREAD"), model.unread.count)
+            heading(lang("收件箱待阅", "INBOX UNREAD"), model.unreadCount)
             ForEach(model.unread.prefix(3), id: \.self) { report in
                 HStack(spacing: 7) {
                     Circle().fill(style.brand).frame(width: 6, height: 6)

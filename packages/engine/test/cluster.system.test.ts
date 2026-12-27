@@ -1294,6 +1294,8 @@ describe('Manager ClusterService 装配、NativeServer 集群桥接与跨节点�
 
     obsA.send({ t: 'native.delivered', serviceInstance: obsA.welcome.identity.serviceInstance, nodeId: nodeBId, receiver: 'app-a', ids: [remoteWork.currentNotice!.id] })
     await waitUntil(() => obsB.latestProjection().works.find((w) => w.session === 'remote-s1')?.currentNotice?.deliveredTo.includes('app-a'), 'delivered across terminalOpen')
+    obsB.send({ t: 'native.delivered', serviceInstance: obsB.welcome.identity.serviceInstance, receiver: 'app-b', ids: [remoteWork.currentNotice!.id] })
+    await waitUntil(() => obsB.latestProjection().works.find(w => w.session === 'remote-s1')?.currentNotice?.deliveredTo.includes('app-b'), '关闭终端静默后仍记录本机投递')
 
     obsA.send({ t: 'native.sessions', request: 'ns-1' })
     const nsRes = await waitUntil(() => obsA.received.find((m): m is Extract<NativeResponse, { t: 'native.sessions.result' }> => m.t === 'native.sessions.result' && m.request === 'ns-1'), 'native.sessions')

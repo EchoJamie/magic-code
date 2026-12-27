@@ -67,14 +67,15 @@ enum AppAppearance: String, CaseIterable {
             } catch { integrationNote = error.localizedDescription }
         }
     }
-    var routineBadgeEnabled: Bool {
-        didSet { defaults.set(routineBadgeEnabled, forKey: "routineBadgeEnabled"); updateBadge() }
+    var routineNotificationsEnabled: Bool {
+        didSet {
+            defaults.set(routineNotificationsEnabled, forKey: "routineNotificationsEnabled")
+            notifications?.routinePreference = routineNotificationsEnabled
+            if routineNotificationsEnabled && canChangeNotifications { Task { _ = await notifications?.enableExplicitly() } }
+        }
     }
     var suppressWhenTerminalOpen: Bool {
-        didSet {
-            defaults.set(suppressWhenTerminalOpen, forKey: "suppressWhenTerminalOpen")
-            notifications?.suppressWhenTerminalOpen = suppressWhenTerminalOpen
-        }
+        didSet { defaults.set(suppressWhenTerminalOpen, forKey: "suppressWhenTerminalOpen") }
     }
     var notificationsEnabled: Bool {
         didSet {
@@ -98,7 +99,7 @@ enum AppAppearance: String, CaseIterable {
         theme = MagicTheme(rawValue: prefs.string(forKey: "appTheme") ?? "") ?? .obsidian
         preferredTerminal = PreferredTerminal(rawValue: prefs.string(forKey: "preferredTerminal") ?? "") ?? .auto
         openMode = TerminalOpenMode(rawValue: prefs.string(forKey: "terminalOpenMode") ?? "") ?? .newTab
-        routineBadgeEnabled = prefs.object(forKey: "routineBadgeEnabled") as? Bool ?? true
+        routineNotificationsEnabled = prefs.bool(forKey: "routineNotificationsEnabled")
         suppressWhenTerminalOpen = prefs.object(forKey: "suppressWhenTerminalOpen") as? Bool ?? true
         notificationsEnabled = prefs.object(forKey: "notificationsEnabled") as? Bool ?? true
         #if DEBUG
@@ -138,6 +139,7 @@ enum AppAppearance: String, CaseIterable {
         defaults.set(receiver, forKey: "notificationReceiverId")
         notifications.receiverId = receiver
         notifications.preference = notificationsEnabled
+        notifications.routinePreference = routineNotificationsEnabled
         notifications.maySend = { [weak self] in self?.canChangeNotifications == true }
         notifications.language = language
         notifications.openSchedule = { [weak self] id, node in
@@ -147,10 +149,19 @@ enum AppAppearance: String, CaseIterable {
             workbench.showSchedules()
             openWorkbench()
         }
+        notifications.openReport = { [weak self] id, node in
+            guard let self else { return }
+            returnToSentinel()
+            workbench.showReport(id, nodeId: sentinel.target(id, nodeId: node).nodeId)
+            openWorkbench()
+        }
         sentinel.onSchedules = { [weak self] plans in
             self?.notifications?.observeSchedules(plans)
         }
-        notifications.suppressWhenTerminalOpen = suppressWhenTerminalOpen
+        notifications.suppressWhenTerminalOpen = { [weak self] in
+            guard let self else { return false }
+            return suppressWhenTerminalOpen && !sentinel.isRemote
+        }
         notifications.failure = { [weak self] message in self?.integrationNote = message }
         notifications.openRoute = { [weak self] route in
             guard let self else { return }
@@ -183,8 +194,7 @@ enum AppAppearance: String, CaseIterable {
 
     private func updateBadge() {
         if isValidation { return }
-        let unread = Int(sentinel.projection?.scheduleSummary?.unreadCount ?? 0)
-        NSApp.dockTile.badgeLabel = routineBadgeEnabled && unread > 0 ? String(unread) : nil
+        NSApp.dockTile.badgeLabel = unreadCount > 0 ? String(unreadCount) : nil
     }
 
     private func observe(_ snapshot: NativeProjection) {

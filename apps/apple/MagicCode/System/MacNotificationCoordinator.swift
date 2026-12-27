@@ -34,6 +34,17 @@ struct NoticeDelivery: Equatable {
         body = notice.detail?.isEmpty == false ? notice.detail! : work.statusText
         route = NoticeRoute(nodeId: routeNodeId, base: identity.base, serviceInstance: identity.serviceInstance, session: work.session, notice: notice)
     }
+
+    func request() throws -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.subtitle = subtitle
+        content.body = body
+        if route.notice.kind == .needsYou || route.notice.kind == .failed { content.interruptionLevel = .timeSensitive }
+        content.categoryIdentifier = "MAGIC_WORK"
+        content.userInfo = ["route": String(decoding: try JSONEncoder().encode(route), as: UTF8.self)]
+        return UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+    }
 }
 
 @MainActor final class NotificationCoordinator: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
@@ -42,7 +53,9 @@ struct NoticeDelivery: Equatable {
     var maySend: () -> Bool = { true }
     var language = MagicLanguage.system
     var openSchedule: ((String, String?) -> Void)?
-    var suppressWhenTerminalOpen = true
+    var openReport: ((String, String?) -> Void)?
+    var routinePreference = false
+    var suppressWhenTerminalOpen: () -> Bool = { true }
     var receiverId: String = "local"
     var deliveredForKey: ((String, String?, [String]) -> Void)?
     var openRoute: ((NoticeRoute) -> Void)?
@@ -50,8 +63,9 @@ struct NoticeDelivery: Equatable {
     #if DEBUG
     var deliveryAudit: ((NoticeDelivery) -> Bool)?
     #endif
-    private var faults: Set<String>?
-    private let sendFault: (String, CompanionSchedule, MagicLanguage) async throws -> Void
+    private var scheduleNotices: Set<String>?
+    private var lastReport: [String: Double] = [:]
+    private let sendSchedule: (UNNotificationRequest) async throws -> Void
     private var seen = Set<String>()
     private var pending: [WorkKey: NativeWork] = [:]
     private var current: [WorkKey: NativeWork] = [:]
@@ -77,24 +91,8 @@ struct NoticeDelivery: Equatable {
         sleepForCoalescing = { try await Task.sleep(for: $0) }
         statusProvider = { await center.notificationSettings().authorizationStatus }
         requester = { try await center.requestAuthorization(options: [.alert, .sound, .badge]) }
-        sendFault = { id, plan, lang in
-            let content = UNMutableNotificationContent()
-            content.title = plan.title
-            content.subtitle = lang("计划已熔断", "Schedule paused after repeated failures")
-            content.body = plan.lastRunSummary ?? plan.nodeName
-            content.interruptionLevel = .timeSensitive
-            content.userInfo = ["schedule": plan.id]
-            content.userInfo["node"] = plan.nodeId
-            try await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
-        }
-        sendDelivery = { delivery in
-            let content = UNMutableNotificationContent()
-            content.title = delivery.title; content.subtitle = delivery.subtitle; content.body = delivery.body
-            content.interruptionLevel = .timeSensitive
-            content.categoryIdentifier = "MAGIC_WORK"
-            content.userInfo = ["route": String(decoding: try JSONEncoder().encode(delivery.route), as: UTF8.self)]
-            try await center.add(UNNotificationRequest(identifier: delivery.identifier, content: content, trigger: nil))
-        }
+        sendSchedule = { try await center.add($0) }
+        sendDelivery = { try await center.add($0.request()) }
         removeFromCenter = { ids in
             center.removePendingNotificationRequests(withIdentifiers: ids)
             center.removeDeliveredNotifications(withIdentifiers: ids)
@@ -109,13 +107,13 @@ struct NoticeDelivery: Equatable {
     }
     // Collector used by native tests; it cannot reach the system notification center.
     init(send: @escaping (NoticeDelivery) async throws -> Void,
-         fault: @escaping (String, CompanionSchedule, MagicLanguage) async throws -> Void = { _, _, _ in },
+         schedule: @escaping (UNNotificationRequest) async throws -> Void = { _ in },
          status: @escaping () async -> UNAuthorizationStatus = { .authorized },
          request: @escaping () async throws -> Bool = { false },
          remove: @escaping ([String]) -> Void = { _ in },
          coalescingDelay: Duration = .seconds(2),
          sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
-        center = nil; sendDelivery = send; sendFault = fault; removeFromCenter = remove
+        center = nil; sendDelivery = send; sendSchedule = schedule; removeFromCenter = remove
         self.coalescingDelay = coalescingDelay
         self.sleepForCoalescing = sleep
         statusProvider = status; requester = request; super.init()
@@ -161,9 +159,10 @@ struct NoticeDelivery: Equatable {
     }
     var currentWorksByKey: (([WorkKey]) async -> [NativeWork])?
     /// 投递门 = **我们想提醒**（偏好）**且**系统允许。两个条件各归各的主，谁也冒充不了谁。
-    private var deliverable: Bool {
-        maySend() && preference && (authorizationStatus == .authorized || authorizationStatus == .provisional)
+    private var authorized: Bool {
+        maySend() && (authorizationStatus == .authorized || authorizationStatus == .provisional)
     }
+    private var deliverable: Bool { preference && authorized }
     /// 偏好开、系统还没问过：候选先攒着，**第一次真要提醒时**再就地请求（不是首次启动）。
     private var awaitingRequest: Bool { maySend() && preference && authorizationStatus == .notDetermined }
     func enableExplicitly() async -> Bool {
@@ -191,53 +190,91 @@ struct NoticeDelivery: Equatable {
         }
     }
     func observeSchedules(_ plans: [CompanionSchedule]) {
-        func key(_ plan: CompanionSchedule) -> String { "schedule:\(plan.nodeId ?? nodeId ?? "local"):\(plan.id)" }
-        let failed = plans.filter { $0.status == .faulted }
-        let current = Set(failed.map(key))
-        let previous = faults
-        faults = current
+        func node(_ id: String?) -> String { id == nodeId ? "local" : id ?? "local" }
+        func faultKey(_ plan: CompanionSchedule) -> String { "schedule:\(node(plan.nodeId)):\(plan.id)" }
+        let faulted = plans.filter { $0.status == .faulted }
+        // 每个计划自带最近运行，通知不依赖收件箱正在浏览的页。
+        let recent = plans.flatMap { plan in
+            (plan.recent ?? []).map { (plan, $0, "report:\(node(plan.nodeId)):\($0.id)") }
+        }
+        let unread = recent.filter { _, run, _ in
+            run.inboxStatus == .unread && (run.outcome == .succeeded || run.outcome == .failed)
+        }
+        let previous = scheduleNotices
+        let current = Set(faulted.map(faultKey) + unread.map { $0.2 })
+        scheduleNotices = current
+        let watermark = lastReport
+        lastReport = ["local": watermark["local"] ?? 0]
+        for plan in plans {
+            let key = node(plan.nodeId)
+            lastReport[key] = max(lastReport[key] ?? 0, plan.lastRunAt ?? 0)
+        }
         guard let previous, previous != current else { return }
-        removeDelivery(Array(previous.subtracting(current)))
-        guard deliverable || awaitingRequest else { return }
-        for plan in failed where !previous.contains(key(plan)) {
-            let id = key(plan)
-            Task {
-                if awaitingRequest { _ = await enableExplicitly() }
-                guard deliverable, faults?.contains(id) == true else { return }
-                do { try await sendFault(id, plan, language) }
-                catch { failure?(error.localizedDescription) }
-            }
+        // 熔断跟随当前计划，战报移出最近列表则不能推断用户已处理。
+        let handled = Set(recent.compactMap { $0.1.inboxStatus == .unread ? nil : $0.2 })
+        removeDelivery(previous.subtracting(current).filter { $0.hasPrefix("schedule:") || handled.contains($0) })
+        for plan in faulted where watermark[node(plan.nodeId)] != nil && !previous.contains(faultKey(plan)) {
+            let content = UNMutableNotificationContent()
+            content.title = plan.title
+            content.subtitle = language("计划已熔断", "Schedule paused after repeated failures")
+            content.body = plan.lastRunSummary ?? plan.nodeName
+            content.interruptionLevel = .timeSensitive
+            content.userInfo = ["schedule": plan.id]
+            content.userInfo["node"] = plan.nodeId
+            notifySchedule(faultKey(plan), content)
+        }
+        for (plan, run, key) in unread {
+            guard let last = watermark[node(plan.nodeId)], let end = run.endedAt, end > last else { continue }
+            let failed = run.outcome == .failed
+            if failed && plan.status == .faulted && !previous.contains(faultKey(plan)) && plan.lastRunAt == end { continue }
+            let content = UNMutableNotificationContent()
+            content.title = plan.title
+            content.subtitle = failed ? language("计划执行失败", "Schedule failed") : language("计划已完成", "Schedule completed")
+            content.body = end == plan.lastRunAt ? plan.lastRunSummary ?? plan.nodeName : plan.nodeName
+            if failed { content.interruptionLevel = .timeSensitive }
+            content.userInfo = ["report": run.id]
+            content.userInfo["node"] = plan.nodeId
+            notifySchedule(key, content, routine: !failed)
         }
     }
 
-    func updateNodeId(_ nodeId: String?) {
-        self.nodeId = nodeId
+    private func notifySchedule(_ id: String, _ content: UNNotificationContent, routine: Bool = false) {
+        func enabled() -> Bool { routine ? routinePreference : preference }
+        guard enabled() else { return }
+        Task {
+            if authorizationStatus == .notDetermined { _ = await enableExplicitly() }
+            guard authorized, enabled(), scheduleNotices?.contains(id) == true else { return }
+            do { try await sendSchedule(UNNotificationRequest(identifier: id, content: content, trigger: nil)) }
+            catch { failure?(error.localizedDescription) }
+        }
     }
-    func prepare(nodeId: String? = nil, base: String) {
-        let base = URL(fileURLWithPath: base).resolvingSymlinksInPath().path
-        guard self.nodeId != nodeId || self.base != base else { return }
-        disconnect(); self.nodeId = nodeId; self.base = base; seen = []
-    }
+
     func disconnect() {
         timer?.cancel(); timer = nil; timerToken = nil; pending = [:]; current = [:]; serviceInstance = nil
-        removeDelivery(displayed.values.map(\.identifier) + Array(faults ?? []))
+        removeDelivery(displayed.values.map(\.identifier) + Array(scheduleNotices ?? []))
         displayed = [:]
-        faults = nil
+        scheduleNotices = nil
+        lastReport = [:]
     }
     func beginConnection(_ projection: NativeProjection, identity: ServiceIdentity) {
-        disconnect(); prepare(nodeId: identity.nodeId, base: identity.base)
+        disconnect()
+        nodeId = identity.nodeId
+        base = URL(fileURLWithPath: identity.base).resolvingSymlinksInPath().path
         serviceInstance = identity.serviceInstance
         current = Dictionary(projection.works.map { ($0.routingKey, $0) }, uniquingKeysWith: { _, last in last })
         seen = Set(projection.works.compactMap { work in work.currentNotice.map { seenKey(for: work, noticeId: $0.id) } })
     }
+    private func silenced(_ work: NativeWork) -> Bool {
+        work.terminalOpen && !work.isRemote && suppressWhenTerminalOpen()
+    }
     private func visibleReason(_ work: NativeWork) -> AttentionItem? {
-        guard !work.archived, (!suppressWhenTerminalOpen || work.isRemote || !work.terminalOpen), let notice = work.currentNotice, notice.unread else { return nil }
+        guard !work.archived, !silenced(work), let notice = work.currentNotice, notice.unread else { return nil }
         return notice
     }
     func observe(_ projection: NativeProjection, identity: ServiceIdentity) {
         guard projection.serviceInstance == identity.serviceInstance else { return }
         guard serviceInstance == identity.serviceInstance else { beginConnection(projection, identity: identity); return }
-        if self.nodeId != identity.nodeId { updateNodeId(identity.nodeId) }
+        nodeId = identity.nodeId
         current = Dictionary(projection.works.map { ($0.routingKey, $0) }, uniquingKeysWith: { _, last in last })
         for (key, shown) in displayed where current[key].flatMap(visibleReason)?.id != shown.source {
             removeDelivery([shown.identifier]); displayed.removeValue(forKey: key)
@@ -247,8 +284,7 @@ struct NoticeDelivery: Equatable {
             guard let notice = work.currentNotice else { continue }
             let markKey = seenKey(for: work, noticeId: notice.id)
             if notice.deliveredTo.contains(receiverId) || !notice.unread || work.archived { seen.insert(markKey); continue }
-            // A bound local TUI suppresses delivery; remote works must still notify on the Entry Mac even if the Worker has a terminal open.
-            if suppressWhenTerminalOpen && !work.isRemote && work.terminalOpen { continue }
+            if silenced(work) { continue }
             guard seen.insert(markKey).inserted, deliverable || awaitingRequest else { continue }
             pending[work.routingKey] = work
         }
@@ -330,6 +366,7 @@ struct NoticeDelivery: Equatable {
             if response.actionIdentifier != UNNotificationDismissActionIdentifier {
                 if let route = Self.decodeRoute(info) { self.openRoute?(route) }
                 else if let id = info["schedule"] as? String { self.openSchedule?(id, info["node"] as? String) }
+                else if let id = info["report"] as? String { self.openReport?(id, info["node"] as? String) }
             }
             completionHandler()
         }
@@ -352,8 +389,7 @@ extension NativeWork {
     var isRemote: Bool { origin?.isRemote == true }
     var remoteNodeId: String? { origin?.isRemote == true ? origin?.nodeId : nil }
     var remoteNodeName: String? { origin?.isRemote == true ? origin?.nodeName : nil }
-    var workKey: WorkKey { WorkKey(work: self) }
-    var routingKey: WorkKey { workKey }
+    var routingKey: WorkKey { WorkKey(work: self) }
     var project: String { workspace.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "未选项目" }
     var statusText: String {
         if let action, !action.isEmpty { return action }

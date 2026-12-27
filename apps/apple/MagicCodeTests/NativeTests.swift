@@ -290,14 +290,15 @@ final class NativeTests: XCTestCase {
         let b = NoticeDelivery(work: try reasonWork(second), notice: second, identity: testIdentity)
         XCTAssertEqual(a.identifier, b.identifier); XCTAssertNotEqual(a.route.notice.id, b.route.notice.id)
         XCTAssertEqual(a.body, first.detail); XCTAssertEqual(a.route.notice.source, first.source)
-        let info: [AnyHashable: Any] = ["route": String(decoding: try JSONEncoder().encode(a.route), as: UTF8.self)]
-        XCTAssertEqual(NotificationCoordinator.decodeRoute(info), a.route)
+        XCTAssertEqual(NotificationCoordinator.decodeRoute(try a.request().content.userInfo), a.route)
         let content = "第一行\n  " + String(repeating: "中文 e\u{301} ", count: 100) + "\n末尾关键说明"
         for kind in [NoticeKind.done, .needsYou, .failed] {
             let notice = AttentionItem(id: "long", session: "one", kind: kind, at: 1, detail: content,
                 source: first.source, unread: true, deliveredTo: [], fact: "long")
             let delivery = NoticeDelivery(work: try reasonWork(notice), notice: notice, identity: testIdentity)
-            XCTAssertEqual(delivery.body, content, "系统负责布局，通知载荷不提前固定截断或压平文本")
+            let payload = try delivery.request().content
+            XCTAssertEqual(payload.body, content, "系统负责布局，通知载荷不提前固定截断或压平文本")
+            XCTAssertEqual(payload.interruptionLevel, kind == .done ? UNMutableNotificationContent().interruptionLevel : .timeSensitive)
         }
     }
     func testNotificationIdentifierDistinguishesNodesWithIdenticalBaseAndSession() throws {
@@ -400,6 +401,18 @@ final class NativeTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(2100)); XCTAssertEqual(deliveries.count, 1)
         port.disconnect()
     }
+    @MainActor func testTerminalDoesNotSuppressDeliveryWhenSilencingIsOff() async throws {
+        var receipts = [String]()
+        let port = NotificationCoordinator(send: { _ in }, coalescingDelay: .zero)
+        port.suppressWhenTerminalOpen = { false }
+        port.deliveredForKey = { _, _, ids in receipts += ids }
+        await port.refreshAuthorization()
+        port.beginConnection(NativeProjection(serviceInstance: testIdentity.serviceInstance, revision: 1, accepting: true, works: []), identity: testIdentity)
+        let bound = try reasonWork(reason("bound"), terminalOpen: true)
+        port.observe(NativeProjection(serviceInstance: testIdentity.serviceInstance, revision: 2, accepting: true, works: [bound]), identity: testIdentity)
+        try await eventually({ receipts == ["bound"] })
+        port.disconnect()
+    }
     @MainActor func testDeliveryAcceptedAfterTerminalReturnIsWithdrawnWithoutReceipt() async throws {
         var pending: CheckedContinuation<Void, Never>?, removed: [String] = [], receipts: [String] = []
         let port = NotificationCoordinator(send: { _ in await withCheckedContinuation { pending = $0 } }, remove: { removed += $0 })
@@ -473,31 +486,132 @@ extension NativeTests {
         XCTAssertEqual(MagicBrandMark().path(in: bounds).boundingRect, bounds)
     }
 
-    @MainActor func testScheduleAlertOnlyForNewFaults() async {
-        let plan = CompanionSchedule(id: "sync", title: "Sync", workspace: "/tmp", prompt: "Sync",
+    @MainActor func testScheduleAlertOnlyForNewFaults() async throws {
+        var plan = CompanionSchedule(id: "sync", title: "Sync", workspace: "/tmp", prompt: "Sync",
             trigger: .interval(.init(everyMs: 3600000)), status: .faulted, consecutiveFailures: 3, nextRunAt: nil,
             lastRunAt: 1, lastRunOutcome: .failed, lastRunSummary: "Exit 1", createdAt: 0, updatedAt: 1, nodeId: "mini", nodeName: "mini")
         var sent = [String]()
         var removed = [String]()
-        let port = NotificationCoordinator(send: { _ in }, fault: { id, _, _ in sent.append(id) },
+        let port = NotificationCoordinator(send: { _ in }, schedule: { sent.append($0.identifier) },
                                            remove: { removed += $0 })
         await port.refreshAuthorization()
         port.observeSchedules([plan])
         port.observeSchedules([])
+        port.observeSchedules([plan])
+        await Task.yield()
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertEqual(removed, ["schedule:mini:sync"])
+        plan.status = .active
+        port.observeSchedules([plan])
         port.preference = false
+        plan.status = .faulted
         port.observeSchedules([plan])
         port.preference = true
         port.observeSchedules([plan])
         await Task.yield()
         XCTAssertTrue(sent.isEmpty)
-        port.observeSchedules([])
+        plan.status = .active
+        port.observeSchedules([plan])
+        plan.status = .faulted
         port.observeSchedules([plan])
         port.observeSchedules([plan])
-        await Task.yield()
+        try await eventually { sent.count == 1 }
         XCTAssertEqual(sent, ["schedule:mini:sync"])
         removed.removeAll()
-        port.observeSchedules([])
+        plan.status = .active
+        port.observeSchedules([plan])
         XCTAssertEqual(removed, sent)
+    }
+
+    @MainActor func testFailedRunsAlertOnceAndRouteToReportUnlessFaulted() async throws {
+        var sent = [UNNotificationRequest]()
+        var removed = [String]()
+        let port = NotificationCoordinator(send: { _ in }, schedule: { sent.append($0) }, remove: { removed += $0 })
+        await port.refreshAuthorization()
+        port.observeSchedules([])
+        var plan = CompanionSchedule(id: "sync", title: "Sync", workspace: "/tmp", prompt: "Sync",
+            trigger: .interval(.init(everyMs: 3600000)), status: .active, consecutiveFailures: 1, nextRunAt: nil,
+            lastRunAt: 10, lastRunOutcome: .failed, lastRunSummary: "Exit 1", createdAt: 0, updatedAt: 10, nodeName: "local")
+        plan.recent = [.init(id: "first", startedAt: 9, endedAt: 10, outcome: .failed, inboxStatus: .unread)]
+        port.observeSchedules([plan])
+        try await eventually { sent.count == 1 }
+        XCTAssertEqual(sent[0].content.userInfo["report"] as? String, "first")
+        XCTAssertEqual(sent[0].content.body, "Exit 1")
+
+        var once = plan
+        once.trigger = .once(.init(runAt: 18))
+        once.nodeId = "mini"
+        once.nodeName = "mini"
+        once.recent = []
+        once.lastRunAt = nil
+        port.observeSchedules([plan, once])
+        once.status = .completed
+        once.lastRunAt = 20
+        plan.status = .faulted
+        plan.consecutiveFailures = 3
+        plan.lastRunAt = 20
+        let next = CompanionScheduleRecent(id: "next", startedAt: 19, endedAt: 20, outcome: .failed, inboxStatus: .unread)
+        plan.recent?.insert(next, at: 0)
+        once.recent = [next]
+        port.observeSchedules([plan, once])
+        port.observeSchedules([plan, once])
+        try await eventually { sent.count == 3 }
+        XCTAssertEqual(sent.map(\.identifier).sorted(), ["report:local:first", "report:mini:next", "schedule:local:sync"])
+        XCTAssertTrue(sent.allSatisfy { $0.content.interruptionLevel == .timeSensitive })
+        let content = try XCTUnwrap(sent.first { $0.identifier == "report:mini:next" }?.content)
+        XCTAssertEqual(content.userInfo["report"] as? String, "next")
+        XCTAssertEqual(content.userInfo["node"] as? String, "mini")
+        plan.lastRunAt = 30
+        plan.recent?.insert(.init(id: "retry", startedAt: 29, endedAt: 30, outcome: .failed, inboxStatus: .unread), at: 0)
+        port.observeSchedules([plan, once])
+        try await eventually { sent.count == 4 }
+        XCTAssertEqual(sent.last?.identifier, "report:local:retry")
+
+        once.recent?[0].inboxStatus = .promoted
+        plan.status = .active
+        plan.consecutiveFailures = 0
+        plan.lastRunAt = 40
+        plan.lastRunOutcome = .succeeded
+        plan.recent = (36...40).reversed().map { end in
+            .init(id: "run-\(end)", startedAt: Double(end - 1), endedAt: Double(end), outcome: .succeeded, inboxStatus: .unread)
+        }
+        port.observeSchedules([plan, once])
+        XCTAssertEqual(removed.sorted(), ["report:mini:next", "schedule:local:sync"])
+    }
+
+    @MainActor func testCompletedReportOptInAndNodeRouting() async throws {
+        func plan(_ id: String, _ node: String, _ end: Double) -> CompanionSchedule {
+            CompanionSchedule(id: "daily", title: "Audit", workspace: "/tmp", prompt: "Audit",
+                trigger: .interval(.init(everyMs: 3600000)), status: .active, consecutiveFailures: 0, nextRunAt: nil,
+                lastRunAt: end, lastRunOutcome: .succeeded, lastRunSummary: nil, createdAt: 0, updatedAt: end,
+                nodeId: node, nodeName: node,
+                recent: [.init(id: id, startedAt: end - 1, endedAt: end, outcome: .succeeded, inboxStatus: .unread)])
+        }
+        var sent = [UNNotificationRequest]()
+        var removed = [String]()
+        let port = NotificationCoordinator(send: { _ in }, schedule: { sent.append($0) }, remove: { removed += $0 })
+        await port.refreshAuthorization()
+        port.observeSchedules([])
+        let initial = plan("initial", "mini", 100)
+        port.observeSchedules([initial])
+        port.observeSchedules([plan("quiet", "mini", 101)])
+        await Task.yield()
+        XCTAssertTrue(sent.isEmpty)
+        port.preference = false
+        port.routinePreference = true
+        port.observeSchedules([initial, plan("offline", "studio", 5)])
+        var plans = [plan("next", "mini", 110), plan("next", "studio", 10)]
+        port.observeSchedules(plans)
+        port.observeSchedules(plans)
+        try await eventually { sent.count == 2 }
+        XCTAssertEqual(sent.map(\.identifier).sorted(), ["report:mini:next", "report:studio:next"])
+        let content = try XCTUnwrap(sent.first { $0.identifier == "report:studio:next" }?.content)
+        XCTAssertNotEqual(content.interruptionLevel, .timeSensitive)
+        XCTAssertEqual(content.userInfo["report"] as? String, "next")
+        XCTAssertEqual(content.userInfo["node"] as? String, "studio")
+        plans[1].recent?[0].inboxStatus = .archived
+        port.observeSchedules(plans)
+        XCTAssertEqual(removed.last, "report:studio:next")
     }
 
     @MainActor func testScheduledImpactAndNativeFrames() async throws {

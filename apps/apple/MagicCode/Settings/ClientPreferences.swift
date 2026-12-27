@@ -58,13 +58,13 @@ struct GeneralPreferences: View {
         }
 
         SettingGroup {
-            SettingRow(lang("需要答复与计划熔断", "Needs You & Faulted Schedules"),
+            SettingRow(lang("需要答复、计划失败与熔断", "Needs You & Schedule Failures"),
                        lang("立即发送系统通知", "Deliver immediate system banners")) {
                 Toggle(lang("系统通知", "System Notifications"), isOn: $model.notificationsEnabled)
             }
             SettingRow(lang("常规完成报告", "Routine Completed Reports"),
-                       lang("仅显示未读标记", "Quiet unread badge only")) {
-                Toggle(lang("未读标记", "Unread Badge"), isOn: $model.routineBadgeEnabled)
+                       lang("计划成功时发送系统通知", "Notify when a schedule succeeds")) {
+                Toggle(lang("完成通知", "Completion Notifications"), isOn: $model.routineNotificationsEnabled)
             }
         }
         HStack {
