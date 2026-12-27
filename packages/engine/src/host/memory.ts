@@ -1,7 +1,6 @@
-import type { EventDataOf, MemorySourceRead, SessionReferenceList } from '@magic/protocol'
-import { createMaterialReader, readSessionCatalog } from '@magic/agent-core'
+import type { EventDataOf, MemorySourceRead, NoteReadQuery, NoteState, SessionReferenceList } from '@magic/protocol'
+import { createMaterialReader, createWorkingNotes, readSessionCatalog } from '@magic/agent-core'
 import type { RecordsStore } from '../data/index.ts'
-import { createWorkingNotes } from '@magic/agent-core'
 import { dirname } from 'node:path'
 
 export async function memoryWorkspace(store: RecordsStore, session: string | undefined, fallback: readonly string[]): Promise<readonly string[]> {
@@ -11,27 +10,44 @@ export async function memoryWorkspace(store: RecordsStore, session: string | und
   return metadata.workspace ?? []
 }
 
-/** TUI 与原生详情共用记录读面；不装配 Agent，也不改变会话归档或提醒状态。 */
-export async function readMemory(store: RecordsStore, session: string | undefined, workspace: readonly string[] = [], query: import('@magic/protocol').NoteReadQuery = {}): Promise<Omit<EventDataOf['memory.state'], 'requestId'>> {
-  if (session === undefined) return { workspace }
-  if (!store.hasSession(session)) throw new Error('会话已不可读取')
-  const metadata = (await store.listSessions({ ids: [session] }))[0]
-  if ((query.from ?? 1) > 1 && query.cursor === undefined) throw new Error('续读缺少原读取身份；请从头重新读取')
-  const notes = await createWorkingNotes(dirname(store.paths.database), session).read(query)
-  const references: NonNullable<EventDataOf['memory.state']['references']>[number][] = []
+type Reference = NonNullable<EventDataOf['memory.state']['references']>[number]
+
+function acceptedReferences(store: RecordsStore, session: string) {
+  const references: Omit<Reference, 'sources'>[] = []
   for (const input of store.serviceFor(session).inputs.list()) {
     if (input.state !== 'consumed' && input.state !== 'included') continue
     for (const ref of input.input.refs ?? []) {
       if (ref.kind !== 'session' || ref.through === undefined) continue
-      const entries = await store.readEntriesBack(ref.source, ref.through + 1, 12)
-      references.push({ inputRef: input.ref, title: ref.marker, source: ref.source, through: ref.through,
-        sources: entries.filter(entry => entry.kind !== 'tool-call').map(entry => ({ session: ref.source, entry: entry.id })) })
+      references.push({ inputRef: input.ref, title: ref.marker, source: ref.source, through: ref.through })
     }
   }
-  if (notes.page) {
-    const links = notes.page.links.map(link => link.kind !== 'source' || link.source.session === session || references.some(ref => ref.source === link.source.session && link.source.entry <= ref.through)
-      ? link : { kind: 'unavailable' as const, label: link.label, target: `${link.source.session}#${link.source.entry}`, reason: '该来源不在当前会话或已受理固定引用范围内' })
-    return { session, workspace: metadata?.workspace ?? workspace, notes: { ...notes, page: { ...notes.page, links } }, references }
+  return references
+}
+
+export async function readNotes(store: RecordsStore, session: string, query: NoteReadQuery, references?: Omit<Reference, 'sources'>[]): Promise<NoteState> {
+  if (!store.hasSession(session)) throw new Error('会话已不可读取')
+  if ((query.from ?? 1) > 1 && query.cursor === undefined) throw new Error('续读缺少原读取身份；请从头重新读取')
+  const notes = await createWorkingNotes(dirname(store.paths.database), session).read(query)
+  if (!notes.page) return notes
+  const links = notes.page.links.map(link => {
+    if (link.kind !== 'source' || link.source.session === session) return link
+    references ??= acceptedReferences(store, session)
+    return references.some(ref => ref.source === link.source.session && link.source.entry <= ref.through)
+      ? link : { kind: 'unavailable' as const, label: link.label, target: `${link.source.session}#${link.source.entry}`, reason: '该来源不在当前会话或已受理固定引用范围内' }
+  })
+  return { ...notes, page: { ...notes.page, links } }
+}
+
+/** 只有终端的引用目录需要列出已受理会话中的记录。 */
+export async function readMemory(store: RecordsStore, session: string | undefined, workspace: readonly string[] = [], query: NoteReadQuery = {}): Promise<Omit<EventDataOf['memory.state'], 'requestId'>> {
+  if (session === undefined) return { workspace }
+  const metadata = (await store.listSessions({ ids: [session] }))[0]
+  const accepted = acceptedReferences(store, session)
+  const notes = await readNotes(store, session, query, accepted)
+  const references: Reference[] = []
+  for (const ref of accepted) {
+    const entries = await store.readEntriesBack(ref.source, ref.through + 1, 12)
+    references.push({ ...ref, sources: entries.filter(entry => entry.kind !== 'tool-call').map(entry => ({ session: ref.source, entry: entry.id })) })
   }
   return { session, workspace: metadata?.workspace ?? workspace, notes, references }
 }

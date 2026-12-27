@@ -1,7 +1,7 @@
 import type { CompanionRPC, CompanionResult, ScheduleSummary } from '@magic/protocol'
 import {
   memoryWorkspace,
-  readMemory,
+  readNotes,
   readMemorySource,
 } from './memory.ts'
 import { readSessionDisplayHistory } from '@magic/agent-core'
@@ -40,8 +40,7 @@ export async function readNativeMemory(
     const workspace = await memoryWorkspace(store, message.session, [])
     const records = store.forWorkspace(workspace)
     if (message.t === 'native.memory.source') return { material: await readMemorySource(records, message) }
-    const data = await readMemory(records, message.session, workspace, message)
-    return { notes: data.notes }
+    return { notes: await readNotes(records, message.session, message) }
   } catch (error) {
     return { error: String(error) }
   }

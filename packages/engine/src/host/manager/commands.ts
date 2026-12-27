@@ -16,7 +16,7 @@ import { controlLink } from '../control-plane.ts'
 import { createCachedLoginEnvironment } from '../login-environment.ts'
 import { createWorkEnvironment } from '../../state/work-environment.ts'
 import { linkOf, type Link } from '../wire.ts'
-import { memoryWorkspace, readMemory } from '../memory.ts'
+import { memoryWorkspace, readNotes } from '../memory.ts'
 import { query as observe, workspaceOf } from '../../state/observation.ts'
 import { refresh } from '../facts.ts'
 import { resolveGitObserver } from '../../coding-defaults.ts'
@@ -688,8 +688,8 @@ export function installCommands(ctx: ManagerContext): void {
           for (const ref of input.refs ?? []) {
             if (ref.kind !== 'note') continue
             if (ref.session !== target || target == null) throw new Error('纠正对象与发送目标不一致；请回到原目标交代')
-            const latest = await readMemory(store, target, [], { path: ref.source })
-            if (!latest.notes?.page) throw new Error('所选笔记已不可读取；草稿保留，请重新查看')
+            const latest = await readNotes(store, target, { path: ref.source })
+            if (!latest.page) throw new Error('所选笔记已不可读取；草稿保留，请重新查看')
           }
           const existing = target == null || input.ref === undefined ? undefined : store.serviceFor(target).inputs.get(input.ref)
           const atCapacity = existing === undefined && target != null

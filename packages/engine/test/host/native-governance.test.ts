@@ -1,9 +1,12 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { NativeWork, QuestionAnswer, ServiceIdentity, Wire } from '@magic/protocol'
 import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/protocol'
+import { createWorkingNotes } from '@magic/agent-core'
+import { readMemory } from '../../src/host/memory.ts'
+import { readNativeMemory } from '../../src/host/native-server.ts'
 import { createRecordsStore, prepareRecordsDir } from '../../src/data/index.ts'
 import { createNativeServer, enrichNativeWork, mergeCollaborationNative, captureCollaborationNative, type Link } from '../../src/index.ts'
 
@@ -49,6 +52,30 @@ function fakeLink(): { sent: Wire[]; link: Link; trigger: (msg: Wire) => void } 
     },
   }
 }
+
+test('原生笔记只解析显式来源，终端引用目录仍按已受理范围列出记录', async () => {
+  const { store, base, cleanup } = makeTempStore()
+  try {
+    const entry = store.serviceFor('origin').appendEntry({ kind: 'user', at: 1, content: { text: '原文' } })
+    const { inputs } = store.serviceFor('current')
+    inputs.accept({ ref: 'r', text: '@上次', refs: [{ kind: 'session', source: 'origin', through: entry, at: 0, marker: '@上次' }] }, 2)
+    inputs.consume('r', 0, { kind: 'user', at: 3, content: { text: '@上次' } })
+    const { directory } = createWorkingNotes(base, 'current')
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, 'MEMORY.md'), '[原文](origin#' + entry + ') [越界](origin#' + (entry + 1) + ')')
+    const native = await readNativeMemory({
+      ...store,
+      forWorkspace: workspace => ({
+        ...store.forWorkspace(workspace),
+        readEntriesBack() { throw new Error('不应预读引用会话') },
+      }),
+    }, { t: 'native.memory', request: 'open', session: 'current' })
+    expect(native.error).toBeUndefined()
+    expect(native.notes?.page?.links.map(link => link.kind)).toEqual(['source', 'unavailable'])
+    const tui = await readMemory(store, 'current')
+    expect(tui.references?.[0]?.sources).toEqual([{ session: 'origin', entry }])
+  } finally { cleanup() }
+})
 
 test('enrichNativeWork 完整挂载 board / members / goal / plan / queuedInputs / pendingQuestion', async () => {
   const { store, cleanup } = makeTempStore()

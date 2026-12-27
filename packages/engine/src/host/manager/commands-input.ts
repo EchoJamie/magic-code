@@ -3,7 +3,7 @@ import type { ClientConn } from '../connections.ts'
 import type { Command, InputSubmit } from '@magic/protocol'
 import { PENDING_INPUT_LIMIT, pendingViews } from '@magic/protocol'
 import { bindSessionReferences, materializeInputImages } from '@magic/agent-core'
-import { readMemory } from '../memory.ts'
+import { readNotes } from '../memory.ts'
 
 export function acceptSessionInput(ctx: ManagerContext, target: string | { session: string; workspace?: string }, command: InputSubmit) {
   const { store, now } = ctx
@@ -59,7 +59,7 @@ export function installInputCommands(ctx: ManagerContext): {
         for (const ref of input.refs ?? []) {
           if (ref.kind !== 'note') continue
           if (ref.session !== session) throw new Error('纠正对象与发送目标不一致')
-          if (!(await readMemory(store, session, [], { path: ref.source })).notes?.page) throw new Error('所选笔记已不可读取；原稿保留')
+          if (!(await readNotes(store, session, { path: ref.source })).page) throw new Error('所选笔记已不可读取；原稿保留')
         }
         if (input.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {
           const materialized = await materializeInputImages(input, store.blobs)
