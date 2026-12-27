@@ -6,7 +6,7 @@ import { looksLikeDiff } from '../../boards/conversation/diff.ts'
 import { quietRowHidden, type LogRow } from '../../view.ts'
 import { clip } from '../composer/TextEditor.tsx'
 import { durationLabel, nonEmptyOutputOf } from './helpers.ts'
-import { parseUnifiedDiff } from '../content/adapters/diff.ts'
+import { parseUnifiedDiff } from '@magic/content'
 import { DiffView } from '../content/DiffView.tsx'
 
 const KEY_ARGS: Readonly<Record<string, readonly string[]>> = {

@@ -43,16 +43,17 @@ App 可执行文件同样接受这些参数。显式参数保存当前实例 `co
 
 ## 仓库结构
 
-Bun workspaces 采用 **5 包 + 2 TS App + 原生客户端 + `test/faux`**：
+Bun workspaces 采用 **6 包 + 2 TS App + 原生客户端 + `test/faux`**：
 
 包间只经**协议契约**交互——纯 Wire 编解码、配置 Schema 与共享值类型落在 `packages/protocol/`（`@magic/protocol`，零业务、零 I/O、零运行时依赖）。
-依赖方向按 `test/scaffold.test.ts` 的单向 DAG：`@magic/agent-core` 与 `@magic/tui` 各自仅依赖 `@magic/protocol`；`@magic/coding` 与 `@magic/engine` 依赖 `@magic/protocol` 与 `@magic/agent-core`（`@magic/engine` 严禁依赖 `@magic/coding` 或 `@magic/tui`）；`@magic/engine-app` 组合 `@magic/coding` 注入 `@magic/engine`；`@magic/cli` 生产面仅依赖 `@magic/protocol` 与 `@magic/tui`；`test/faux` 为非域测试替身。越界由 `bun run check:imports` 拦截。
+包间依赖按 `test/scaffold.test.ts` 的单向 DAG 组织。`@magic/agent-core` 仅依赖 `@magic/protocol`。`@magic/coding` 与 `@magic/engine` 依赖 `@magic/protocol` 与 `@magic/agent-core`。`@magic/tui` 与 `@magic/engine` 共享 `@magic/protocol` 和独立的 `@magic/content` 解析器。`@magic/engine` 严禁依赖 `@magic/coding` 或 `@magic/tui`，由 `@magic/engine-app` 组合注入 `@magic/coding`。`@magic/cli` 生产面仅依赖 `@magic/protocol` 与 `@magic/tui`。`test/faux` 为非域测试替身。越界由 `bun run check:imports` 拦截。
 
 | 包 | 职责 |
 | --- | --- |
 | `apps/cli` | 极薄 CLI 入口、终端重连与 `magic` 命令（生产面仅 `@magic/protocol` + `@magic/tui`） |
 | `apps/engine` | `@magic/engine-app`：Engine 进程入口、`magic-engine` CLI、组件安装与 `doctor`（装配 `@magic/coding`） |
 | `apps/macos` | SwiftUI/AppKit 客户端、状态栏、通知、Terminal 与设置 |
+| `packages/content` | `@magic/content`：Markdown AST、语法着色与词级 Diff 解析 |
 | `packages/protocol` | `@magic/protocol`：跨端 Wire 编解码、配置/偏好 Schema 与共享值类型；零 I/O、零运行时依赖 |
 | `packages/agent-core` | `@magic/agent-core`：通用 Agent 底座——模型适配、MCP 接入、对话循环、工具运行时、记忆笔记与协作编排 |
 | `packages/coding` | `@magic/coding`：编程域扩展——文件/搜索/命令/worktree/后台工具、沙箱、权限闸门与规约材料 |
@@ -219,7 +220,7 @@ Magic 支持连接**你自己配置**的本地 stdio 与远端 Streamable HTTP M
 - **规则入口**：提交、合并与版本线见 `rules/分支维护与研发流程.md`；两层测试分层、夹具与门禁细则见 `rules/TESTING.md`。
 - **提交门禁**：`.githooks/pre-commit` 执行 `check:commit`（typecheck + `check:imports` + `test:fast`），校验对象是暂存内容；经 `bun install` 的 prepare 装配 `core.hooksPath`。
 - **合并门禁**：`bun run check` 跑 typecheck、`check:imports` 与层 1 + 层 2 全部 TS 测试（`test`）；原生、协议或打包改动加 `bun run check:macos`；发布前 `bun run check:all`（发布仅在用户明确要求时）。
-- **架构与测试红线**：`bun run check:imports` 调用 `test/scaffold.test.ts`，守护 5 包 + 2 TS App + `test/faux` 单向 DAG、`@magic/protocol` 零业务/零 I/O/零运行依赖、`bun:sqlite` 与 `blobs/` 写权归属 `packages/engine/src/data/`、两层测试红线（禁 `*.integration.test.*` 与双后缀、层 1 禁真实子进程/网络/PTY/`Bun.sleep`、层 2 E2E 总场景 `<= 15`），以及 `.bin/magic` 与 Bun 版本一致性。
+- **架构与测试红线**：`bun run check:imports` 调用 `test/scaffold.test.ts`，守护 6 包 + 2 TS App + `test/faux` 单向 DAG、`@magic/protocol` 零业务/零 I/O/零运行依赖、`bun:sqlite` 与 `blobs/` 写权归属 `packages/engine/src/data/`、两层测试红线（禁 `*.integration.test.*` 与双后缀、层 1 禁真实子进程/网络/PTY/`Bun.sleep`、层 2 E2E 总场景 `<= 15`），以及 `.bin/magic` 与 Bun 版本一致性。
 - **覆盖范围**：仓库级守护在 `test/`，包级测试在 `packages/*/test/` 与 `apps/*/test/`；`playground/` 是试跑区，不参与（见 `bunfig.toml`）。
 - **规范正本**：包内职责、拆分判据与测试价值的设计正本在 Obsidian「Magic」的 `Magic Code/现状/latest/架构与边界.md`（与 `管理办法.md`、`rules/`）。
 

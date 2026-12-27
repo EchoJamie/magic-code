@@ -163,6 +163,8 @@ export function installProjection(ctx: ManagerContext): void {
   async function localNativeWorks(): Promise<readonly NativeWork[]> {
     const metadata = await store.listSessions({ archived: false })
     const hiddenScheduleSessions = new Set(store.schedules.unpromotedScheduleSessionIds())
+    const scheduled = new Map(store.schedules.running().filter(run => hiddenScheduleSessions.has(run.sessionId)).map(run => [run.sessionId, run]))
+    for (const id of scheduled.keys()) hiddenScheduleSessions.delete(id)
     const allGroups = captureCollaborationNative(store.collaboration, metadata.filter(s => !hiddenScheduleSessions.has(s.id)).map(session => session.id))
     for (const notice of store.attention.list()) ctx.reconcileNotice(notice.session)
     const runs = rows()
@@ -172,6 +174,7 @@ export function installProjection(ctx: ManagerContext): void {
       ...mergeCollaborationNative([], allGroups).filter(work => work.affected).map(work => work.session),
       ...store.attention.list({ unread: true }).map(notice => notice.session),
       ...pendingQuestions.keys(),
+      ...scheduled.keys(),
       ...[...clients.values()].flatMap(conn => conn.link.closed || conn.selectedSession === null ? [] : [conn.selectedSession]),
     ])].filter(session => !hiddenScheduleSessions.has(session))
     const snapshot = captureCollaborationNative(store.collaboration, candidates)
@@ -205,6 +208,7 @@ export function installProjection(ctx: ManagerContext): void {
     const affected = await (options.lifecycle?.affected() ?? Promise.resolve([]))
     const merged = mergeCollaborationNative(works, snapshot).map(work => {
       const q = pendingQuestions.get(work.session)
+      const schedule = scheduled.get(work.session)
       const baseCanArchive = canArchive(work.session)
       return {
         ...work,
@@ -212,6 +216,7 @@ export function installProjection(ctx: ManagerContext): void {
         canArchive: q !== undefined ? false : baseCanArchive,
         terminalOpen: terminalClients(work.session).length > 0,
         gen: generations.get(work.session) ?? null,
+        ...(schedule ? { currentNotice: undefined, scheduleId: schedule.scheduleId, state: 'running' as const, canArchive: false, since: schedule.startedAt, affected: true } : {}),
         ...(q === undefined ? {} : { state: 'waiting' as const, action: q.action, affected: true }),
       }
     }).filter(work => !work.archived && (work.affected || work.terminalOpen || work.currentNotice?.unread))

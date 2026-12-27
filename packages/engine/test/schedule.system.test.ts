@@ -32,6 +32,7 @@ import {
   type ExecutorSpawn,
   type ExecutorSpawned,
 } from '../src/index.ts'
+import { connectRawObserver } from './support/cluster.ts'
 import { connectManager, localLinks, waitUntil } from './support/runtime.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -65,6 +66,7 @@ function makeSandbox(label: string): {
     },
     models: {
       cantrip: { provider: 'local', model: 'm-fast' },
+      spell: { provider: 'local', model: 'm-big' },
     },
   }, null, 2), 'utf8')
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
@@ -271,6 +273,44 @@ describe('Schedule & Inbox system integration (Layer 2)', () => {
       'promoted and surfaced in session.state',
     )
     expect(spawns.length).toBeGreaterThanOrEqual(1)
+  })
+
+  test('伴侣无状态发送按会话寻址，首条回复转正且新工作使用选定工作区', async () => {
+    const { magic, ws } = makeSandbox('mobile')
+    const store = createRecordsStore({ dataDir: magic.base, workspace: [ws] })
+    store.createSession('report', 1)
+    store.anchorSessionWorkspace('report', [ws])
+    store.schedules.create({ id: 'daily', title: '日报', workspace: ws, prompt: 'p', now: 1, status: 'paused', trigger: { kind: 'interval', everyMs: 86400000 }, nextRunAt: null })
+    store.schedules.recordTerminalRun({ id: 'r', scheduleId: 'daily', sessionId: 'report', scheduledFor: 1, at: 2, outcome: 'succeeded', summary: '完成' })
+    cleanups.push(() => store.close())
+    const { launcher, spawns } = createFakeLauncher({})
+    const started = await startManager({ paths: runPathsOf(magic, tmpdir()), launch: launcher, magic })
+    if (started.role !== 'manager') throw new Error('expected manager')
+    const { manager } = started
+    cleanups.push(async () => { manager.stop('test-done'); await manager.waitUntilExit() })
+    const client = await connectRawObserver(cleanups, manager, magic.base)
+    const rpc = async (message: import('@magic/protocol').CompanionRPC) => {
+      client.send(message)
+      const result = await waitUntil(() => client.received.find((m): m is import('@magic/protocol').CompanionResult =>
+        m.t === 'companion.result' && m.request === message.request), message.t)
+      expect(result.error).toBeUndefined()
+      return result
+    }
+    expect(client.latestProjection().scheduleSummary?.unreadCount).toBe(1)
+    await rpc({ t: 'companion.model.switch', session: 'report', request: 'switch', model: { choice: 'spell' } })
+    const catalog = await rpc({ t: 'companion.model.list', session: 'report', request: 'list' })
+    expect(catalog.models?.current).toMatchObject({ choice: 'spell', model: 'm-big' })
+    const reply = await rpc({ t: 'companion.session.submit', request: 'reply', session: 'report', input: { text: '继续' } })
+    expect(reply.session).toBe('report')
+    expect(store.schedules.getRun('r')?.inboxStatus).toBe('promoted')
+    await waitUntil(() => client.latestProjection().scheduleSummary?.unreadCount === 0, '移出 Inbox')
+    const created = await rpc({ t: 'companion.session.create', request: 'create', workspace: ws, input: { text: '新需求' } })
+    expect(store.readSessionSummary(created.session!)?.workspace).toEqual([ws])
+    await rpc({ t: 'companion.session.submit', request: 'insert', session: 'report', input: { text: '补充', insert: true } })
+    const original = spawns.find(s => s.request.session === 'report')!
+    await waitUntil(() => original.received.some(m => m.t === 'cmd' && m.cmd.type === 'input.submit' && m.cmd.insert), '插入原会话')
+    await rpc({ t: 'companion.turn.interrupt', request: 'stop', session: 'report' })
+    expect(original.received.some(m => m.t === 'cmd' && m.cmd.type === 'turn.interrupt')).toBe(true)
   })
 
   test('对话委派 schedule.request 确认卡：取消零副作用，确认后持久生效，无人值守期 secret-auth 立即拒答', async () => {

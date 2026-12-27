@@ -56,6 +56,7 @@ const CLUSTER_RPC_ERROR_CODES: readonly ClusterRpcErrorCode[] = [
 ]
 
 const CLUSTER_RPC_METHODS: readonly ClusterRpcMethod[] = [
+  'companion',
   'workspace.list',
   'workspace.validate',
   'session.resolve',
@@ -229,9 +230,16 @@ export function isClusterPeerRecord(v: unknown): v is ClusterPeerRecord {
   return true
 }
 
+function validCompanions(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(
+    item => isObject(item) && typeof item.id === 'string' && typeof item.name === 'string',
+  ))
+}
+
 export function decodeClusterNetworkFile(v: unknown): ClusterNetworkFile | undefined {
   if (!isObject(v)) return undefined
-  if (!hasOnlyKeys(v, ['version', 'identity', 'listen', 'peers'])) return undefined
+  if (!hasOnlyKeys(v, ['version', 'identity', 'listen', 'peers', 'companions'])) return undefined
+  if (!validCompanions(v.companions)) return undefined
   if (v['version'] !== NETWORK_FILE_VERSION) return undefined
   if (v['identity'] !== undefined && !isClusterIdentityRecord(v['identity'])) return undefined
   if (!isClusterListenConfig(v['listen'])) return undefined
@@ -597,6 +605,10 @@ export function decodeClusterAction(v: unknown): ClusterAction | undefined {
   if (!isObject(v) || typeof v['type'] !== 'string') return undefined
 
   switch (v['type']) {
+    case 'companion.issue':
+      return typeof v.name === 'string' && typeof v.endpoint === 'string' ? v as ClusterAction : undefined
+    case 'companion.revoke':
+      return typeof v.id === 'string' ? v as ClusterAction : undefined
     case 'listen.set':
       return hasOnlyKeys(v, ['type', 'enabled', 'host', 'port']) &&
         typeof v['enabled'] === 'boolean' &&
@@ -679,8 +691,9 @@ export function isClusterPeerStatus(v: unknown): v is ClusterPeerStatus {
 
 export function isClusterProjection(v: unknown): v is ClusterProjection {
   if (!isObject(v)) return false
-  if (!hasOnlyKeys(v, ['nodeId', 'listen', 'listening', 'listenError', 'peers'])) return false
+  if (!hasOnlyKeys(v, ['nodeId', 'listen', 'listening', 'listenError', 'peers', 'companions'])) return false
   return (
+    validCompanions(v.companions) &&
     (v['nodeId'] === undefined || isClusterNodeId(v['nodeId'])) &&
     isClusterListenConfig(v['listen']) &&
     typeof v['listening'] === 'boolean' &&

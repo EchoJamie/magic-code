@@ -442,6 +442,42 @@ describe('会话归档门禁、状态收敛与在途通知生命周期', () => {
     expect(h.spawns.length).toBe(spawnsBefore)
   })
 
+  test('伴侣从最近历史向上续读，跨页配对工具调用与大输出，不启动执行者', async () => {
+    const h = await setupHarness('rich')
+    const session = 'rich-report'
+    h.store.createSession(session, 1)
+    const svc = h.store.serviceFor(session)
+    const blob = await h.store.blobs.put('对话记录中的工具输出')
+    svc.appendEntry({ kind: 'user', content: { text: '检查' }, at: 1 })
+    for (let i = 0; i < 26; i++) {
+      svc.appendEntry({ kind: 'tool-call', content: { text: '' }, at: i + 2, payload: { id: String(i), name: 'read', args: { path: i + '.ts' } } })
+    }
+    for (let i = 0; i < 26; i++) {
+      svc.appendEntry({ kind: 'tool-result', content: { text: '完成' }, at: i + 28, payload: { call: String(i), ok: true, output: { blob } } })
+    }
+    for (let i = 0; i < 49; i++) svc.appendEntry({ kind: 'assistant', at: i + 54, content: { text: '# 结论 ' + i } })
+    const obs = await h.openObserver()
+    async function history(request: string, before?: number) {
+      obs.send({ t: 'companion.history', session, request, before })
+      const response = await waitUntil(
+        () => obs.received.find(m => m.t === 'companion.result' && m.request === request),
+        '伴侣历史 ' + request,
+      )
+      if (response.t !== 'companion.result' || !response.rich) throw Error(JSON.stringify(response))
+      return response
+    }
+    const last = await history('最新')
+    expect(last.rich?.at(-1)?.blocks).toMatchObject([{ kind: 'heading', spans: [{ text: '结论 48' }] }])
+    expect(last.before).toBeDefined()
+    const first = await history('前页', last.before)
+    const rows = [...first.rich!, ...last.rich!]
+    expect(rows).toHaveLength(51)
+    expect(rows[1]?.activity?.steps).toHaveLength(26)
+    expect(rows[1]?.activity?.steps.every(s => s.name === 'read' && s.output === '对话记录中的工具输出')).toBe(true)
+    expect(first.before).toBeUndefined()
+    expect(h.spawns).toHaveLength(0)
+  })
+
   test('协作组根会话原子归档与子会话共享未读清空', async () => {
     const h = await setupHarness('collab')
     seedSession(h.store, 'coord', { title: '协调主会话', at: 1_000 })

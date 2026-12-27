@@ -131,3 +131,11 @@ test('ServiceIdentity.nodeId 与 native.delivered.receiver 可选字段校验', 
     },
   })).toBeUndefined()
 })
+
+test('战报只能由真实回复转正', () => {
+  const request = { t: 'companion.session.submit', request: 'r', session: 'report' }
+  expect(decodeNativeMessage({ ...request, input: { text: '  ' } })).toBeUndefined()
+  expect(decodeNativeMessage({ t: 'companion.schedule', request: 'r', command: {
+    type: 'schedule.inbox.setStatus', runId: 'run', status: 'promoted',
+  } })).toBeUndefined()
+})

@@ -1,3 +1,4 @@
+import { localCompanion, scheduleSummary } from '../../src/host/manager/companion.ts'
 import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -514,6 +515,7 @@ describe('Manager scheduler (Layer 1)', () => {
 
     const faulted = store.schedules.get(s.id)!
     expect(faulted.status).toBe('faulted')
+    expect(scheduleSummary(h.ctx, 'local').faultedCount).toBe(1)
     expect(faulted.consecutiveFailures).toBe(3)
     expect(faulted.nextRunAt).toBeNull()
     expect(sent.some(m => {
@@ -934,6 +936,22 @@ describe('Manager scheduler (Layer 1)', () => {
     await h.ctx.onCommand(conn, null, { type: 'input.submit', text: 'reply 1', origin: 'user' })
     expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
 
+    h.ctx.workerEnvironment = () => ({})
+    const submit = () => localCompanion(h.ctx, { t: 'companion.session.submit', request: 'reply', session: run.sessionId, input: { text: '继续' } })
+    const live = h.ctx.liveOf
+    const retiring = live(run.sessionId)!
+    retiring.run.stopping = true
+    const exit = Promise.withResolvers<string>()
+    Object.assign(retiring, { spawned: { onExit: (listener: (reason: string) => void) => exit.promise.then(listener) } })
+    const reply = submit()
+    expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
+    h.ctx.liveOf = () => undefined
+    exit.resolve('done')
+    await expect(reply).rejects.toThrow('无法启动执行进程')
+    retiring.run.stopping = false
+    expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
+    h.ctx.liveOf = live
+
     // 2. 待办队列已满（100 条）→ acceptInput 拒绝且不晋升
     const liveExec = [...h.executors].find(e => e.run.session === run.sessionId)!
     ;(conn as { target?: Executor }).target = liveExec
@@ -942,6 +960,7 @@ describe('Manager scheduler (Layer 1)', () => {
       inputs.accept({ ref: `fill-${i}`, text: `t-${i}`, origin: 'user' }, h.now())
     }
     await h.ctx.onCommand(conn, null, { type: 'input.submit', text: 'overflow', origin: 'user' })
+    expect((await submit()).error).toBe('待办已满')
     expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
   }))
 
@@ -1008,7 +1027,7 @@ describe('Manager scheduler (Layer 1)', () => {
     await h.ctx.notifyStop(ex1.run, { id: 1, at: h.now(), turn: 1, session: run1.sessionId, kind: 'turn.end', data: { reason: 'error', continues: false } } as unknown as KernelEvent)
     expect(store.attention.list()).toHaveLength(0)
 
-    // 即使库内已有残留 attention 行，localNativeWorks / @session / history.read / welcome 亦过滤未晋升会话
+    // 伴侣计入停机影响，既有残留通知不随运行态一起暴露。
     store.attention.put({
       id: 'attn-stale-1',
       session: run1.sessionId,
@@ -1021,7 +1040,10 @@ describe('Manager scheduler (Layer 1)', () => {
     const refs = await readReferenceSessions(store, { type: 'session.references', requestId: 'ref-1', query: '' })
     expect(refs.rows.map(x => x.id)).toEqual(['normal-ref'])
     const works = await h.ctx.nativeWorks()
-    expect(works.map(w => w.session)).not.toContain(run1.sessionId)
+    const active = works.find(w => w.session === run1.sessionId)
+    expect(active).toMatchObject({ affected: true, state: 'running', scheduleId: s1.id, canArchive: false })
+    expect(active?.currentNotice).toBeUndefined()
+    expect(scheduleSummary(h.ctx, 'local')).toMatchObject({ runningCount: 1, unreadCount: 0 })
     ;(conn as { selectedSession: string | null }).selectedSession = run1.sessionId
     sent.length = 0
     await readCmd.readHistory(conn, run1.sessionId)

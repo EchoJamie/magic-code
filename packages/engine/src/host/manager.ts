@@ -1,3 +1,4 @@
+import { companion, scheduleSummary } from './manager/companion.ts'
 import {
   CONFIG_FILE_NAME,
   NATIVE_PROTOCOL,
@@ -254,6 +255,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
     native: {
       changed: () => {},
+      acceptCompanion: () => uninitialized('native.acceptCompanion'),
       acceptClusterObserver: () => uninitialized('native.acceptClusterObserver'),
       close: () => {},
       receive: () => false,
@@ -693,6 +695,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   const cluster = createClusterService({
     magic: options.magic,
+    acceptCompanion: link => lateHooks.native.acceptCompanion(link),
     name: nodeName,
     softwareVersion: SOFTWARE_FULL_VERSION,
     dataLocation: normalizeDataDir(options.magic.base),
@@ -1493,6 +1496,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   }
 
   ctx.native = createNativeServer({
+    companion: message => companion(ctx, message),
+    scheduleSummary: scope => scheduleSummary(ctx, scope),
     configuration: () => ctx.configuration,
     evidencePaths: state.evidencePaths,
     cluster: () => cluster.getProjection(),

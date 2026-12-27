@@ -203,6 +203,8 @@ export type RecordsStoreOptions = {
  * 会话实例经 `serviceFor` 取（条目写入的会话来处，见文件头注）。
  */
 export type RecordsStore = {
+  /** 受理和收件箱晋升在同一事务内提交。 */
+  commitInput(write: () => void): void
   /** 注意事项与记录共库；读取不标读，确认只作用于具体事项 id。 */
   readonly attention: AttentionStore
   readonly collaboration: CollaborationRecords
@@ -936,6 +938,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
 
   return {
     paths: { database: databasePath, blobs: blobsDir },
+    commitInput: write => db.transaction(write).immediate(),
     goal: createGoalRecords(db),
     worktrees,
     schedules,

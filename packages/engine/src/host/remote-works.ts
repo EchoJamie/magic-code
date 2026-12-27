@@ -14,6 +14,7 @@
 import type {
   ClusterNodeId,
   NativeResponse,
+  ScheduleSummary,
   NativeWork,
   QuestionRequest,
   WorkOrigin,
@@ -26,6 +27,7 @@ import type { Link } from './wire.ts'
 const OBSERVER_RETRY_BACKOFF_MS: readonly number[] = [200, 500, 1_000, 2_000, 4_000]
 
 export type RemoteWorksAggregator = {
+  summaries(): readonly ScheduleSummary[]
   getRemoteWorks(): readonly NativeWork[]
   getPeerServiceInstance(nodeId: ClusterNodeId): string | undefined
   close(): void
@@ -43,6 +45,7 @@ export function createRemoteWorksAggregator(options: {
     readonly nodeName: string
     serviceInstance?: string
     dataLocation: string
+    summary?: ScheduleSummary
     works: readonly NativeWork[]
   }
 
@@ -175,6 +178,7 @@ export function createRemoteWorksAggregator(options: {
             nodeName: peerInfo?.label ?? peerInfo?.name ?? cache.nodeName,
             serviceInstance: msg.identity.serviceInstance,
             dataLocation: cache.dataLocation,
+            summary: msg.projection.scheduleSummary,
             works: [],
           }
           updatedCache.works = stampWorks(nodeId, updatedCache, msg.projection.works)
@@ -188,6 +192,7 @@ export function createRemoteWorksAggregator(options: {
             nodeName: peerInfo?.label ?? peerInfo?.name ?? cache.nodeName,
             serviceInstance: cache.serviceInstance ?? msg.projection.serviceInstance,
             dataLocation: peerInfo?.summary?.dataLocation ?? cache.dataLocation,
+            summary: msg.projection.scheduleSummary,
             works: [],
           }
           updatedCache.works = stampWorks(nodeId, updatedCache, msg.projection.works)
@@ -236,6 +241,7 @@ export function createRemoteWorksAggregator(options: {
   }
 
   return {
+    summaries: () => [...byPeer.values()].flatMap(peer => peer.summary ?? []),
     getRemoteWorks() {
       if (closed || byPeer.size === 0) return []
       const all: NativeWork[] = []

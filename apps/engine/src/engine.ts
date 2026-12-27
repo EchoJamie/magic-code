@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { homedir } from 'node:os'
-import { NATIVE_PROTOCOL, SOFTWARE_BUILD, SOFTWARE_VERSION, formatSoftwareVersion, type ServiceIdentity } from '@magic/protocol'
+import { decodeNativeMessage, NATIVE_PROTOCOL, SOFTWARE_BUILD, SOFTWARE_VERSION, formatSoftwareVersion, type ServiceIdentity } from '@magic/protocol'
 import { controlService, FALLBACK_WORKSPACE_ISOLATION, type CodingInjection, type ServiceAction } from '@magic/engine'
 
 async function createAppCodingInjection(): Promise<CodingInjection> {
@@ -76,12 +76,23 @@ export async function engineMain(argv: readonly string[]): Promise<number> {
     const { runInsightsCommand } = await import('./insights.ts')
     return await runInsightsCommand(argv.slice(1))
   }
+  if (argv[0] === 'settings') {
+    const { companionSettings, resolveClusterMagicHome } = await import('@magic/engine')
+    const home = argv.indexOf('--home'), parent = argv.indexOf('--parent')
+    if (!argv.includes('--stdin') || home < 0 || !argv[home + 1]) throw new Error('用法：magic-engine settings --home <目录> [--parent <目录>] [--preferences] --stdin')
+    const magic = resolveClusterMagicHome({ home: argv[home + 1], parent: parent < 0 ? undefined : argv[parent + 1] })
+    const message = decodeNativeMessage(await new Response(Bun.stdin.stream()).json())
+    if (message?.t !== 'companion.settings.read' && message?.t !== 'companion.settings.apply' && message?.t !== 'companion.settings.search') throw new Error('设置请求无效')
+    const result = await companionSettings(magic, message, process.env, await createAppCodingInjection(), argv.includes('--preferences'))
+    console.log(JSON.stringify({ t: 'companion.result', request: message.request, ...result }))
+    return result.error ? 1 : 0
+  }
   if (argv[0] === 'cluster') {
     const { runClusterCommand } = await import('./cluster.ts')
     return await runClusterCommand(argv.slice(1))
   }
   if (argv[0] !== 'service' || !['status', 'start', 'stop', 'switch', 'remove'].includes(argv[1] ?? '')) {
-    console.error('用法：magic-engine install --payload <目录> --profile engine|terminal|app | uninstall --component engine|cli | serve … | doctor … | insights … | cluster … | service status|start|stop|switch|remove [--home <路径>] [--parent <路径>]')
+    console.error('用法：magic-engine install --payload <目录> --profile engine|terminal|app | uninstall --component engine|cli | serve … | doctor … | insights … | settings --home <目录> --stdin | cluster … | service status|start|stop|switch|remove [--home <路径>] [--parent <路径>]')
     return 1
   }
   const fields: Record<string, string> = {}

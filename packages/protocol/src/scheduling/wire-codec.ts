@@ -26,7 +26,7 @@ export function wireOf(line: string): Wire | undefined {
     const one = parsed as Record<string, unknown>
     const t = one.t
     if (typeof t !== 'string') return undefined
-    if (t.startsWith('native.') || one.role === 'observer') return decodeNativeMessage(one) as Wire | undefined
+    if (t.startsWith('native.') || t.startsWith('companion.') || one.role === 'observer') return decodeNativeMessage(one) as Wire | undefined
     if (t === 'hello') {
       if (
         one.role !== 'client' ||

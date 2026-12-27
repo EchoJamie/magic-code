@@ -1,15 +1,29 @@
-/**
- * **输入账**——输入受理（事务性发件箱的落账）与 input.manage 各支
- * （账本迁移与立即消费/重试）的分治件。从 `commands.ts` 搬移（acceptInput 保持原逻辑；
- * input.manage 补齐 retry/consume 两支的 engine 路由）；依赖同走
- * `ManagerContext`（与 `installCommands` 同形）。
- */
 import type { ManagerContext } from './context.ts'
 import type { ClientConn } from '../connections.ts'
-import type { Command } from '@magic/protocol'
+import type { Command, InputSubmit } from '@magic/protocol'
 import { PENDING_INPUT_LIMIT, pendingViews } from '@magic/protocol'
 import { bindSessionReferences, materializeInputImages } from '@magic/agent-core'
 import { readMemory } from '../memory.ts'
+
+export function acceptSessionInput(ctx: ManagerContext, target: string | { session: string; workspace?: string }, command: InputSubmit) {
+  const { store, now } = ctx
+  const session = typeof target === 'string' ? target : target.session
+  const ref = command.ref ?? crypto.randomUUID()
+  const records = store.serviceFor(session)
+  if (typeof target === 'string' && records.inputs.list().filter(one => one.state === 'pending').length >= PENDING_INPUT_LIMIT) {
+    records.inputs.reject({ ...command, ref }, '待办已满', now(), 'capacity')
+    return { session, ref, reason: '待办已满' }
+  }
+  store.commitInput(() => {
+    if (typeof target !== 'string') {
+      store.createSession(session, now())
+      if (target.workspace) store.anchorSessionWorkspace(session, [target.workspace])
+    }
+    records.inputs.accept({ ...command, ref }, now())
+    if (typeof target === 'string') ctx.scheduler?.promoteIfNeeded(session, command.origin, command.local)
+  })
+  return { command: { ...command, ref }, session }
+}
 
 export function installInputCommands(ctx: ManagerContext): {
   /**
@@ -23,21 +37,11 @@ export function installInputCommands(ctx: ManagerContext): {
   const { now, store } = ctx
 
   function acceptInput(conn: ClientConn, command: Extract<Command, { readonly type: 'input.submit' }>): { readonly command: Command; readonly session: string } | undefined {
-    const existing = conn.selectedSession
-    const session = existing ?? crypto.randomUUID()
-    const records = store.serviceFor(session)
-    if (existing !== null && records.inputs.list().filter(one => one.state === 'pending').length >= PENDING_INPUT_LIMIT) {
-      const ref = command.ref ?? crypto.randomUUID()
-      records.inputs.reject({ ...command, ref }, '待办已满', now(), 'capacity')
-      conn.link.send({ t: 'ev', gen: null, event: { id: 0, at: now(), turn: null, session, kind: 'input.settled', data: { ok: false, ref, reason: '待办已满', rejectedKind: 'capacity' } } })
-      return undefined
-    }
-    if (existing === null) store.createSession(session, now())
-    const ref = command.ref ?? crypto.randomUUID()
-    records.inputs.accept({ ...command, ref }, now())
-    // 仅在容量校验与持久受理均成功后才执行不可逆晋升，避免失败提交把未晋升报告误推出收件箱。
-    if (existing !== null) ctx.scheduler?.promoteIfNeeded(session, command.origin, command.local)
-    return { command: { ...command, ref }, session }
+    const result = acceptSessionInput(ctx, conn.selectedSession ?? { session: crypto.randomUUID() }, command)
+    if (result.command) return result
+    const { session, ref, reason } = result
+    conn.link.send({ t: 'ev', gen: null, event: { id: 0, at: now(), turn: null, session, kind: 'input.settled', data: { ok: false, ref, reason, rejectedKind: 'capacity' } } })
+    return undefined
   }
 
   async function handleInputManage(conn: ClientConn, command: Extract<Command, { readonly type: 'input.manage' }>): Promise<boolean> {

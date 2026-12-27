@@ -25,9 +25,8 @@ import { formatWholeSeconds, Spinner, spinnerFrameAt } from '../src/ui/primitive
 import { TabBar } from '../src/ui/primitives/TabBar.tsx'
 import { Toast } from '../src/ui/primitives/Toast.tsx'
 import { Viewport } from '../src/ui/primitives/Viewport.tsx'
-import { computeReplacementDiff, parseUnifiedDiff } from '../src/ui/content/adapters/diff.ts'
-import { highlightCode, roleColor } from '../src/ui/content/adapters/highlight.ts'
-import { parseMarkdown } from '../src/ui/content/adapters/marked.ts'
+import { computeReplacementDiff, parseUnifiedDiff, highlightCode, parseMarkdown } from '@magic/content'
+import { roleColor } from '../src/ui/content/adapters/highlight.ts'
 import { CodeBlock } from '../src/ui/content/CodeBlock.tsx'
 import { DiffView } from '../src/ui/content/DiffView.tsx'
 import { MarkdownView } from '../src/ui/content/MarkdownView.tsx'
@@ -321,6 +320,7 @@ describe('T1 Content adapters, renderers, and WorkGraphView', () => {
     expect(tsLines[0]?.some((tok) => tok.role === 'number')).toBe(true)
     expect(tsLines[0]?.some((tok) => tok.role === 'comment')).toBe(true)
 
+    expect(highlightCode('{"x":1}', 'json')[0]?.[0]).toEqual({ text: '{', role: 'operator' })
     const theme = resolveTheme()
     expect(roleColor('keyword', theme)).toBe(theme.accent.purple)
 

@@ -16,6 +16,7 @@ import type {
   ChoiceInputQuestion,
   EventDataOf,
   ScheduleChangedAction,
+  ScheduleCommand,
   ScheduleInboxStatus,
   ScheduleRecord,
   ScheduleRunFinalOutcome,
@@ -412,6 +413,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     note?: string,
   ): void {
     if (ctx.storeClosed) return
+    ctx.native.changed()
     sendToLocalClients('schedule.changed', {
       ...(requestId === undefined ? {} : { requestId }),
       action,
@@ -423,6 +425,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
 
   function broadcastInboxChanged(run: ScheduleRunRecord, requestId?: string, note?: string): void {
     if (ctx.storeClosed) return
+    ctx.native.changed()
     sendToLocalClients('schedule.inbox.changed', {
       ...(requestId === undefined ? {} : { requestId }),
       run,
@@ -904,7 +907,6 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       if (conn.link.closed || ctx.gateway?.isRemoteTargeted(conn.id)) continue
       void ctx.catalog(conn)
     }
-    ctx.native.changed()
     return true
   }
 
@@ -1385,4 +1387,28 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     },
     dispose,
   }
+}
+
+export function mutateSchedule(
+  scheduler: ManagerScheduler,
+  command: Exclude<ScheduleCommand, { type: 'schedule.list' | 'schedule.runs' }>,
+): string | undefined {
+  const { requestId } = command
+  switch (command.type) {
+    case 'schedule.create':
+      scheduler.create(command, requestId)
+      return
+    case 'schedule.runNow': {
+      const result = scheduler.runNow(command.id, requestId)
+      return result.ok ? undefined : result.note
+    }
+    case 'schedule.inbox.setStatus':
+      return scheduler.setInboxStatus(command.runId, command.status, requestId) ? undefined : `未找到运行记录：${command.runId}`
+    case 'schedule.update': if (scheduler.update(command, requestId)) return; break
+    case 'schedule.pause': if (scheduler.pause(command.id, requestId)) return; break
+    case 'schedule.resume': if (scheduler.resume(command.id, requestId)) return; break
+    case 'schedule.delete': if (scheduler.remove(command.id, requestId)) return; break
+    default: throw new Error('未知定时任务操作')
+  }
+  return `未找到定时任务：${command.id}`
 }

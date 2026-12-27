@@ -14,6 +14,7 @@ import type {
   CollaborationRecords,
 } from '@magic/agent-core'
 import type { RecordsStore } from '../data/index.ts'
+import { boardDiagram } from './rich-diagram.ts'
 
 export type CollaborationNativeGroup = {
   readonly collabId: CollaborationId
@@ -124,6 +125,7 @@ function projectBoardData(
 
   return {
     collabId,
+    diagram: boardDiagram(tasks),
     tasks,
     messages,
   }

@@ -135,7 +135,11 @@ export function computeReplacementDiff(
   return buildDiffModel(raw)
 }
 
-const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
+const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/m
+
+export function hasUnifiedHunk(text: string): boolean {
+  return HUNK_HEADER.test(text)
+}
 
 /**
  * Parse unified diff text (e.g. `git diff`) with real hunk line numbers and word emphasis.

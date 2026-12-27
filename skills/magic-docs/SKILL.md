@@ -17,7 +17,7 @@ disable-model-invocation: false
 | `references/mcp.md` | `config.json` 中 `mcp.servers` 配置、`stdio` 与 Streamable HTTP 接入差异、工具命名与权限边界、`/mcp` 与连不上/工具缺失排查 |
 | `references/skills.md` | 5 级发现优先级、同名去重规则、`disable-model-invocation` 双路径展开与隐藏、frontmatter 与尺寸上限、21 个保留命令冲突、加载失败排查 |
 | `references/roles-and-config.md` | 全局 `<magicBase>/config.json` 与 `preferences.json`、仓库规约（`AGENTS.md` / `.magic/rules`）与 `agentRoles` 配置字段、`agent({ action: "spawn", role })` 解析规则 |
-| `references/models-and-cluster.md` | 供应商认证与环境变量、`cantrip`/`spell`/`arcane` 档位与独立 `reasoning`、`/model` 与 `/effort`、Engine `launchd` 服务与日志诊断、MBP <-> Mac mini 跨节点配对与 `/target` |
+| `references/models-and-cluster.md` | 供应商认证与环境变量、`cantrip`/`spell`/`arcane` 档位与独立 `reasoning`、`/model` 与 `/effort`、Engine `launchd` 服务与日志诊断、MBP <-> Mac mini 跨节点配对、伴侣设备授权与 `/target` |
 | `references/tools-and-commands.md` | 17 个内置工具（含 `schedule` 受控定时任务委派、`background`、`worktree`、协作 `agent`/`board` 等）参数与权限边界、默认放行与 `trash`/`sudo` 规则、21 个 TUI 命令（含 `/goal` 与 `/schedule` 收件箱/定时任务双视图）、快捷键与 CLI 参数 |
 
 ## 核心路径与数据落点约定
@@ -34,5 +34,7 @@ disable-model-invocation: false
 ## 高频自检与诊断入口
 
 - **离线配置与技能体检**：`magic doctor`（只读检查 `config.json`、工作区根、项目规约与技能发现，不连接模型或 MCP）。
+- **原生伴侣**：工作区与会话决定目标节点。收件箱聚合在线节点的待阅与已归档战报，预览不会改状态，首次回复转为普通会话。未结束的定时任务计入运行和停机影响。
+- **停机配置**：本机可用 `magic-engine settings --home <用户目录> --stdin` 读写节点配置，标准输入传 `companion.settings.read` 或带原始 `stamp` 的 `companion.settings.apply` JSON。客户端偏好仅用本机 `--preferences`，凭据不放在命令行。远端设置需要目标引擎在线。
 - **Engine 服务启停**：`magic engine status` / `magic engine start` / `magic engine stop`。
 - **终端内状态与排障命令**：`/status`（会话与工作区）、`/mcp`（外部工具连接与拒收原因）、`/skills`（可见与可触发技能）、`/cluster status`（集群监听与对端链路）、`/target status`（当前工作节点与工作区）。

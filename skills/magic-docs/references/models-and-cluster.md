@@ -69,6 +69,12 @@ Magic Engine 是独立于 TUI 与 macOS App 的常驻宿主进程：退出终端
      `printf '%s' '<邀请码>' | ~/Library/Application\ Support/Magic\ Code/components/magic-engine cluster add --stdin --endpoint 100.64.0.12:47471 --label mac-mini`
 3. **验证连通性**：运行 `/cluster status` 或 `magic-engine cluster status`（调用上述组件路径），确认对端状态为 `在线`（`online`）。
 
+### 原生伴侣设备配对
+
+在目标 Mac 上启用集群监听，为每台设备分别运行 `magic-engine cluster issue-companion --endpoint <设备可达的主机:端口> --label <设备名>`。输出的 `invite` 包含接入地址、节点 SPKI 指纹和该设备专属的 `companion` 令牌，请仅交给配对设备。客户端通过同端口的 `/magic/companion` 建立 WSS 连接，远程密码认证须回到本机处理。
+
+`magic-engine cluster status` 列出 `cluster.companions` 的名称与 ID。使用 `magic-engine cluster revoke-companion <id>` 可单独断开并撤销该设备，其他连接不受影响。`/cluster reset-pairing` 会同时清除全部伴侣配对。
+
 ### 切换目标节点与远端工作区（`/target` 与 `--node`）
 
 - **终端内热切换**：

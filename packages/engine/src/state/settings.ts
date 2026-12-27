@@ -49,13 +49,12 @@ export function createSettings(context: SettingsContext) {
     }
     return info
   }
-  async function read(): Promise<Omit<SettingsSnapshot, 'preview'>> {
+  async function read(includePreferences = true): Promise<Omit<SettingsSnapshot, 'preview'>> {
     const stamp = configStamp(configPath)
-    const preferencesStamp = configStamp(preferencesPath)
+    const preferencesStamp = includePreferences ? configStamp(preferencesPath) : undefined
     const loaded = loadConfig({ magic: context.magic, path: configPath })
-    const loadedPrefs = loadPreferences({ magic: context.magic, path: preferencesPath })
     const config = loaded.config
-    const prefs = loadedPrefs.preferences
+    const prefs = includePreferences ? loadPreferences({ magic: context.magic, path: preferencesPath }).preferences : undefined
     const providers = Object.fromEntries(Object.entries(config.providers).map(([id, { apiKey, ...entry }]) => [id, {
       ...entry, keyConfigured: entry.auth !== 'none' && !!apiKey?.trim(), keySource: entry.auth === 'none' ? 'none' : apiKey?.trim() ? 'config' : context.environment[apiKeyEnvVarOf(id)]?.trim() ? 'env' : 'missing',
     }]))
@@ -68,15 +67,17 @@ export function createSettings(context: SettingsContext) {
       ...diagnosticsOf(config),
       providers, models: config.models ?? {}, web: config.web ?? {}, agentRoles: raw.agentRoles ?? {},
       defaultTier: config.defaultTier ?? 'cantrip',
-      inputMode: prefs.inputMode ?? 'queue',
-      turnDuration: prefs.turnDuration ?? 'elapsed',
-      experimental: prefs.experimental ?? {},
-      ...(prefs.voice === undefined ? {} : { voice: publicVoiceConfig(prefs.voice, context.environment) }),
       mcp: { servers }, rules: raw.rules ?? {}, skills: raw.skills ?? {},
       ...(raw.workspaceRoots === undefined ? {} : { workspaceRoots: raw.workspaceRoots }),
-      statusLine: prefs.statusLine ?? { cells: ['session', 'branch', 'model', 'context'], color: true },
-      motion: prefs.motion ?? {},
-      theme: prefs.theme ?? {},
+      ...(prefs && {
+        inputMode: prefs.inputMode ?? 'queue',
+        turnDuration: prefs.turnDuration ?? 'elapsed',
+        experimental: prefs.experimental ?? {},
+        ...(prefs.voice === undefined ? {} : { voice: publicVoiceConfig(prefs.voice, context.environment) }),
+        statusLine: prefs.statusLine ?? { cells: ['session', 'branch', 'model', 'context'], color: true },
+        motion: prefs.motion ?? {},
+        theme: prefs.theme ?? {},
+      }),
     }
     const sources = ['rules.sources', 'rules.linkSources', 'skills.sources'].flatMap(source => {
       const [section, key] = source.split('.') as [string, string]
@@ -89,12 +90,12 @@ export function createSettings(context: SettingsContext) {
       })
     })
     const currentInfo = modelInfo(loaded)
-    if (Object.keys(config.providers).length) await currentInfo.refreshMetadata()
+    if (includePreferences && Object.keys(config.providers).length) await currentInfo.refreshMetadata()
     const reader = await readModelCatalog(loaded, context.magic, undefined, undefined, context.now ?? Date.now, currentInfo)
     const catalog = providerCatalog({ ...reader, env: context.environment }).entries
-    if (configStamp(configPath) !== stamp || configStamp(preferencesPath) !== preferencesStamp) throw new Error('配置在读取期间已改变，请重新读取')
+    if (configStamp(configPath) !== stamp || (includePreferences && configStamp(preferencesPath) !== preferencesStamp)) throw new Error('配置在读取期间已改变，请重新读取')
     return {
-      configPath, preferencesPath, base: context.magic.base, stamp, preferencesStamp, configuration, catalog,
+      configPath, base: context.magic.base, stamp, ...(includePreferences && { preferencesPath, preferencesStamp }), configuration, catalog,
       vendors: vendorCatalog(), sources,
     }
   }
@@ -106,16 +107,11 @@ export function createSettings(context: SettingsContext) {
       return '已保存；运行中的入口随后采用，离线入口下次启动采用' + (outcome.note ? '；' + outcome.note : '')
     }
     if (configStamp(configPath) !== stamp) throw new Error('配置已被修改，请重新读取后再保存；输入已保留')
-    const loaded = loadConfig({ magic: context.magic, path: configPath })
     if (action.type === 'diagnostics.set') {
       const { type, source, ...change } = action
       await saveDiagnostics(context.magic, change, stamp)
       return '诊断设置已保存；运行中的入口随后采用，离线入口下次启动采用'
     }
-    const currentInfo = modelInfo(loaded)
-    // 网页配置的保存与浏览不触发任何模型侧请求；其余设置沿用原有缓存预热。
-    if (action.type !== 'web.configure') await currentInfo.warmup()
-    const snapshots = Object.entries(loaded.config.providers).map(([provider, config]) => ({ provider, config, snapshot: currentInfo.peek(provider).snapshot }))
     // 角色保存只判结构与明显冲突（档位是否配置、地址／协议能否解析），
     // 对话与思考能力都留给创建成员或真实请求时解析。形制（字段、枚举、类型）
     // 由下方 `parseConfig` 校验；这里只多守一条——写了 model 就要指明档位。
@@ -168,8 +164,10 @@ export function createSettings(context: SettingsContext) {
       case 'model.defaultTier': outcome = await saveDefaultTier({ path: configPath, expectedStamp: stamp, tier: action.tier }); break
       case 'web.configure': outcome = await configureWeb({ ...input, provider: action.provider }); break
       case 'model.refresh': {
-        const providers = loaded.config.providers
-        if (!providers[action.provider]) throw new Error('连接已不存在，请重新读取')
+        const loaded = loadConfig({ magic: context.magic, path: configPath })
+        if (!loaded.config.providers[action.provider]) throw new Error('连接已不存在，请重新读取')
+        const currentInfo = modelInfo(loaded)
+        await currentInfo.warmup()
         const result = await currentInfo.refresh(action.provider)
         const metadataFailure = currentInfo.describe(action.provider, []).metadata?.failure
         if (result.failure || metadataFailure) throw new Error([result.failure?.reason, metadataFailure].filter(Boolean).join('；'))
@@ -212,22 +210,7 @@ export function createSettings(context: SettingsContext) {
       }
     }
     if (!outcome.ok) throw new Error(outcome.reason)
-    let cacheNote = ''
-    try {
-    const reloaded = loadConfig({ magic: context.magic, path: configPath })
-    const modelCache = createFileModelInfoCache(context.magic.base)
-    for (const { provider, config, snapshot } of snapshots) {
-      if (snapshot !== undefined && !connectionScopeChanged(config, reloaded.config.providers[provider])) {
-        const after = reloaded.config.providers[provider]
-        const resolved = after === undefined ? undefined : resolveConnection({ providerId: provider, config: after, env: context.environment })
-        const access = cacheAccessFor({ vendor: resolved?.config.vendor, baseURL: resolved?.baseURL, protocol: resolved?.config.protocol })
-        if (configStamp(configPath) !== reloaded.stamp) throw new Error('配置在读取期间已改变，请重新刷新列表')
-        await modelCache.replace(snapshot, access)
-      }
-    }
-    modelInfo(reloaded)
-    } catch (error) { cacheNote = `；模型缓存未能更新：${error instanceof Error ? error.message : String(error)}` }
-    if (action.type.startsWith('model.') || action.type.startsWith('provider.')) return '已保存；之后解析模型配置时采用，已有 Agent 的选择保留' + cacheNote
+    if (action.type.startsWith('model.') || action.type.startsWith('provider.')) return '已保存；之后解析模型配置时采用，已有 Agent 的选择保留'
     if (action.type.startsWith('role.')) return '已保存；后续创建采用，已有成员保留'
     if (action.type === 'web.configure') return '已保存；下一次工具调用采用，已有工作保持原配置'
     if (action.type === 'mcp.save' || action.type === 'mcp.remove') return '已保存；运行中的会话将自动热加载，下一轮模型请求采用'

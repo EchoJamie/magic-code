@@ -38,12 +38,7 @@ type Sessions = ReturnType<typeof import('../session-management.ts').createSessi
 type Compactions = ReturnType<typeof import('../compact.ts').createCompactController>
 type Control = ReturnType<typeof import('../executor-control.ts').createExecutorControl>
 type Collaboration = ReturnType<typeof import('../work-coordination.ts').createManagedCollaboration>
-type Native = {
-  changed(scope?: 'all' | 'local-only'): void
-  acceptClusterObserver(link: import('../wire.ts').Link): void
-  close(): void
-  receive(link: import('../wire.ts').Link, raw: import('@magic/protocol').Wire): boolean
-}
+type Native = ReturnType<typeof import('../native-server.ts').createNativeServer>
 type RunStops = ReturnType<typeof import('../stopping.ts').createRunStops>
 type Store = ReturnType<typeof import('../../data/index.ts').createRecordsStore>
 type Cluster = ReturnType<typeof import('../cluster.ts').createClusterService>

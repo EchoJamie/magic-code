@@ -27,7 +27,7 @@ import { isSqliteBusyError } from '../data/schema.ts'
 import type { RecordsStore } from '../data/index.ts'
 import { loadConfig, type LoadedConfig } from '../state/index.ts'
 import { resolveModelChoice, validateSelection } from '../state/agent-models.ts'
-import { modelCatalog, providerCatalog, providerRemovedNote, type ModelCatalogReader } from '../state/observation.ts'
+import { modelCatalog, tierForModel, providerCatalog, providerRemovedNote, type ModelCatalogReader } from '../state/observation.ts'
 import { createModelConfiguration } from './agent-assembly/model-configuration.ts'
 import type { AgentSession } from './agent-assembly/session.ts'
 
@@ -119,10 +119,7 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
       ? (() => {
           const provider = sessionSummary.modelProvider
           const model = sessionSummary.model
-          const matchedTier = (['cantrip', 'spell', 'arcane'] as const).find(tier => {
-            const ref = modelSource.configured?.[tier]
-            return ref !== undefined && ref.provider === provider && ref.model === model
-          })
+          const matchedTier = tierForModel(modelSource.configured, provider, model)
           return {
             choice: matchedTier ?? modelSource.defaultTier ?? ('cantrip' as ModelChoice),
             provider,

@@ -71,7 +71,7 @@ Magic Code 测试采用**两层体系 + 层外设施自测**：层 1 为高速�
 | `bun run test:harness` | 层外测试替身与驱动设施自测（不进默认 `test` / `check`） |
 | `bun run test` | 层 1 + 层 2 全部产品回归（`fast + system + e2e`，不含 `harness`） |
 | `bun run check:commit` | 当前工作区的类型检查、导入与红线检查、层 1 快速回归 |
-| `bun run check:imports` | 5 包 + 2 TS App + `test/faux` 单向 DAG、`@magic/protocol` 纯净性、写入边界与两层测试红线守护（`test/scaffold.test.ts`）；不跑其他测试 |
+| `bun run check:imports` | 6 包 + 2 TS App + `test/faux` 单向 DAG、`@magic/protocol` 纯净性、写入边界与两层测试红线守护（`test/scaffold.test.ts`），并比对 MagicKit 生成协议。协议变更后执行 `bun scripts/codegen-swift-protocol.ts` 更新生成文件 |
 | Git pre-commit | **暂存快照**的依赖安装与 `check:commit`，不是工作区的重复检查 |
 | `bun run check` | 类型检查、导入与红线检查、层 1 + 层 2 全部 TypeScript 测试 |
 | `bun run check:macos` | 重建包、原生测试与 `probe.py` 打包组件检查 |

@@ -6,6 +6,7 @@
 
 export const CLUSTER_PROTOCOL = 'magic-cluster.v1' as const
 export const CLUSTER_PATH = '/magic/cluster' as const
+export const COMPANION_PATH = '/magic/companion' as const
 export const CLUSTER_DEFAULT_HOST = '0.0.0.0' as const
 export const CLUSTER_DEFAULT_PORT = 47471
 export const NETWORK_FILE_NAME = 'network.json' as const
@@ -53,6 +54,7 @@ export type ClusterRpcErrorCode =
   | 'INTERNAL'
 
 export type ClusterRpcMethod =
+  | 'companion'
   | 'workspace.list'
   | 'workspace.validate'
   | 'session.resolve'
@@ -103,6 +105,21 @@ export type ClusterNetworkFile = {
   readonly identity?: ClusterIdentityRecord
   readonly listen: ClusterListenConfig
   readonly peers: Readonly<Record<ClusterNodeId, ClusterPeerRecord>>
+  readonly companions?: readonly CompanionDevice[]
+}
+
+/** 仅在生成二维码时返回。nodeId 即 TLS 证书 SPKI 的 SHA-256 指纹。 */
+export type CompanionInvite = {
+  readonly role: 'companion'
+  readonly nodeId: ClusterNodeId
+  readonly endpoint: string
+  readonly token: string
+}
+
+/** id 是随机令牌的 SHA-256 摘要，服务端不保留令牌本身。 */
+export type CompanionDevice = {
+  readonly id: string
+  readonly name: string
 }
 
 export type ClusterInvite = {
@@ -148,6 +165,7 @@ export type ClusterProjection = {
   readonly listening: boolean
   readonly listenError?: string
   readonly peers: readonly ClusterPeerStatus[]
+  readonly companions?: readonly CompanionDevice[]
 }
 
 export type ClusterErrorCode =
@@ -266,6 +284,8 @@ export type ClusterWireMessage =
     }
 
 export type ClusterAction =
+  | { readonly type: 'companion.issue'; readonly name: string; readonly endpoint: string }
+  | { readonly type: 'companion.revoke'; readonly id: string }
   | {
       readonly type: 'listen.set'
       readonly enabled: boolean

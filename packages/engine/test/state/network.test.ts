@@ -24,6 +24,7 @@ import {
   signClusterHandshake,
   stateRevisionPathOf,
   updateClusterPeerEndpoint,
+  updateCompanionPairing,
   verifyClusterCertificate,
   verifyClusterHandshake,
 } from '../../src/state/index.ts'
@@ -41,6 +42,23 @@ afterEach(() => {
     const dir = temps.pop()!
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('伴侣配对绑定证书指纹，磁盘仅留设备摘要，重置配对同时清除伴侣', async () => {
+  const magic = makeTempMagic('companion')
+  const endpoint = 'mini.local:47471'
+  const result = await updateCompanionPairing(magic, { type: 'companion.issue', name: 'iPhone', endpoint })
+  if (!result.ok || !result.encodedInvite) throw new Error('未生成配对信息')
+  const invite = JSON.parse(result.encodedInvite)
+  const loaded = loadNetworkFile(magic)
+  if (!loaded.ok) throw new Error(loaded.error)
+  const identity = loaded.network.identity!
+  const key = new X509Certificate(identity.certificate).publicKey.export({ type: 'spki', format: 'der' })
+  expect(invite).toEqual({ role: 'companion', endpoint, nodeId: clusterNodeIdOf(key), token: expect.any(String) })
+  expect(JSON.stringify(loaded.network)).not.toContain(invite.token)
+  expect(decodeClusterInvite(result.encodedInvite)).toBeUndefined()
+  const reset = await resetClusterPairing(magic)
+  expect(reset.ok && reset.network.companions).toEqual([])
 })
 
 describe('cluster-codec 校验', () => {

@@ -103,6 +103,7 @@ export type ScheduleListQuery = {
 }
 
 export type ScheduleRunsQuery = {
+  readonly finished?: boolean
   readonly scheduleId?: string
   readonly inboxStatus?: ScheduleInboxStatus
   readonly limit?: number
@@ -135,6 +136,7 @@ export type ScheduleStore = {
   getRun(runId: string): ScheduleRunRecord | undefined
   getRunBySession(sessionId: SessionId): ScheduleRunRecord | undefined
   listRuns(query?: ScheduleRunsQuery): readonly ScheduleRunRecord[]
+  running(): readonly ScheduleRunRecord[]
   countUnread(): number
   setInboxStatus(
     runId: string,
@@ -643,8 +645,10 @@ export function createScheduleStore(db: Database): ScheduleStore {
       return row === null ? undefined : runOfRow(row)
     },
 
+    running: () => selectRunningRuns.all().map(runOfRow),
+
     listRuns(query = {}) {
-      const clauses: string[] = []
+      const clauses: string[] = query.finished ? ["outcome != 'running'"] : []
       const params: (string | number)[] = []
       if (query.scheduleId !== undefined) {
         clauses.push('schedule_id = ?')

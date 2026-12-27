@@ -110,6 +110,13 @@ export function modelCatalogRows(reader: ModelCatalogReader): readonly ModelCata
   })
 }
 
+export function tierForModel(models: MagicConfig['models'], provider: string, model: string) {
+  return (['cantrip', 'spell', 'arcane'] as const).find(tier => {
+    const ref = models?.[tier]
+    return ref?.provider === provider && ref.model === model
+  })
+}
+
 export function modelCatalog(reader: ModelCatalogReader, configuredModels?: NonNullable<MagicConfig['models']>): EventDataOf['model.catalog'] {
   const current = reader.current
   const budget = current === undefined ? undefined : reader.inputBudget(current.provider, current.model)
@@ -184,7 +191,7 @@ export async function query(command: Command, context: ObservationContext): Prom
     // **会话事实优先**：`sessions.model` 是这条会话最近一次真实调用的落账（真源是
     // 「真跑过的那一次」，与状态行哲学同一条）——resume 后管理者的自答据此报**会话真实
     // 模型**（状态栏开屏即正确），而非连接级/配置级档位。protocol/endpoint 按记录的
-    // 供应商现解析；档位沿用现算值（记录不存档位——档位是选择路径，不是会话事实）。
+    // 供应商现解析；档位按与恢复会话相同的映射匹配。
     const saved = context.session == null
       ? undefined
       : (await context.store.listSessions({ ids: [context.session] }))[0]
@@ -202,7 +209,7 @@ export async function query(command: Command, context: ObservationContext): Prom
             endpoint: resolved.baseURL,
             provider: saved.modelProvider,
             model: saved.model,
-            choice: data.current?.choice ?? loaded.config.defaultTier ?? 'spell',
+            choice: tierForModel(loaded.config.models, saved.modelProvider, saved.model) ?? data.current?.choice ?? loaded.config.defaultTier ?? 'spell',
             ...(data.current?.reasoning === undefined ? {} : { reasoning: data.current.reasoning }),
           },
         })

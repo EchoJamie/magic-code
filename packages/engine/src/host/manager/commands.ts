@@ -1,3 +1,4 @@
+import { mutateSchedule } from './scheduler.ts'
 import {
   CONFIG_FILE_NAME,
   PENDING_INPUT_LIMIT,
@@ -941,60 +942,10 @@ export function installCommands(ctx: ManagerContext): void {
         return
       }
       try {
-        if (command.type === 'schedule.create') {
-          scheduler.create({
-            title: command.title,
-            workspace: command.workspace,
-            prompt: command.prompt,
-            trigger: command.trigger,
-          }, command.requestId)
-        } else if (command.type === 'schedule.update') {
-          const updated = scheduler.update({
-            id: command.id,
-            ...(command.title === undefined ? {} : { title: command.title }),
-            ...(command.workspace === undefined ? {} : { workspace: command.workspace }),
-            ...(command.prompt === undefined ? {} : { prompt: command.prompt }),
-            ...(command.trigger === undefined ? {} : { trigger: command.trigger }),
-          }, command.requestId)
-          if (updated === undefined) {
-            const note = `未找到定时任务：${command.id}`
-            conn.link.send({ t: 'line', text: note })
-            scheduler.broadcastCatalog(conn, command.requestId, note)
-          }
-        } else if (command.type === 'schedule.pause') {
-          const updated = scheduler.pause(command.id, command.requestId)
-          if (updated === undefined) {
-            const note = `未找到定时任务：${command.id}`
-            conn.link.send({ t: 'line', text: note })
-            scheduler.broadcastCatalog(conn, command.requestId, note)
-          }
-        } else if (command.type === 'schedule.resume') {
-          const updated = scheduler.resume(command.id, command.requestId)
-          if (updated === undefined) {
-            const note = `未找到定时任务：${command.id}`
-            conn.link.send({ t: 'line', text: note })
-            scheduler.broadcastCatalog(conn, command.requestId, note)
-          }
-        } else if (command.type === 'schedule.delete') {
-          const removed = scheduler.remove(command.id, command.requestId)
-          if (!removed) {
-            const note = `未找到定时任务：${command.id}`
-            conn.link.send({ t: 'line', text: note })
-            scheduler.broadcastCatalog(conn, command.requestId, note)
-          }
-        } else if (command.type === 'schedule.runNow') {
-          const result = scheduler.runNow(command.id, command.requestId)
-          if (!result.ok && result.note !== undefined) {
-            conn.link.send({ t: 'line', text: result.note })
-            scheduler.broadcastCatalog(conn, command.requestId, result.note)
-          }
-        } else {
-          const updated = scheduler.setInboxStatus(command.runId, command.status, command.requestId)
-          if (updated === undefined) {
-            const note = `未找到运行记录：${command.runId}`
-            conn.link.send({ t: 'line', text: note })
-            scheduler.broadcastCatalog(conn, command.requestId, note)
-          }
+        const note = mutateSchedule(scheduler, command)
+        if (note) {
+          conn.link.send({ t: 'line', text: note })
+          scheduler.broadcastCatalog(conn, command.requestId, note)
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)

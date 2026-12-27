@@ -34,6 +34,8 @@ import {
   NETWORK_FILE_NAME,
   NETWORK_FILE_VERSION,
   parseClusterEndpoint,
+  type ClusterAction,
+  type CompanionInvite,
   type ClusterIdentityRecord,
   type ClusterInvite,
   type ClusterListenConfig,
@@ -714,7 +716,38 @@ export function buildOfflineClusterProjection(loaded: LoadedNetworkState): Clust
     listen: loaded.network.listen,
     listening: false,
     peers,
+    companions: loaded.network.companions,
   }
+}
+
+export function companionDeviceId(token: string): string {
+  return createHash('sha256').update(token).digest('hex')
+}
+
+export async function updateCompanionPairing(
+  magic: MagicHome,
+  action: Extract<ClusterAction, { type: 'companion.issue' | 'companion.revoke' }>,
+): Promise<NetworkOutcome<{ readonly encodedInvite?: string }>> {
+  return withNetworkLock<{ encodedInvite?: string }>(magic, path => {
+    const loaded = readNetworkLocked(path)
+    if (!loaded.ok) return loaded
+    const { network, stamp } = loaded
+    const devices = network.companions ?? []
+    if (action.type === 'companion.revoke') {
+      const companions = devices.filter(device => device.id !== action.id)
+      const written = writeNetworkLocked(path, { ...network, companions }, stamp)
+      return written.ok ? { ok: true } : written
+    }
+
+    const address = parseClusterEndpoint(action.endpoint)
+    if (!address) return { ok: false, code: 'INVALID_INPUT', error: '请填写设备可达的接入地址（主机:端口）' }
+    const { nodeId, identity } = loaded.nodeId === undefined ? generateClusterIdentity() : { nodeId: loaded.nodeId, identity: network.identity }
+    const token = randomBytes(32).toString('base64url')
+    const invite: CompanionInvite = { role: 'companion', nodeId, endpoint: address.endpoint, token }
+    const companions = [...devices, { id: companionDeviceId(token), name: action.name }]
+    const written = writeNetworkLocked(path, { ...network, identity, companions }, stamp)
+    return written.ok ? { ok: true, encodedInvite: JSON.stringify(invite) } : written
+  })
 }
 
 export async function ensureClusterIdentity(
@@ -1211,6 +1244,7 @@ export async function resetClusterPairing(
       ...loaded.network,
       identity,
       peers: nextPeers,
+      companions: [],
     }
     const written = writeNetworkLocked(path, next, loaded.stamp)
     if (!written.ok) return written

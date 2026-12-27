@@ -357,7 +357,9 @@ describe('集群线协议、离线投影容错、无头注入与依赖守卫', (
     const pkgJson = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>
     }
-    expect(Object.keys(pkgJson.dependencies ?? {}).sort()).toEqual(['@magic/agent-core', '@magic/protocol', 'undici'])
+    expect(Object.keys(pkgJson.dependencies ?? {}).sort()).toEqual([
+      '@dagrejs/dagre', '@magic/agent-core', '@magic/content', '@magic/protocol', 'mermaid-glyph', 'undici',
+    ])
 
     const walkTs = (dir: string): string[] => {
       const files: string[] = []

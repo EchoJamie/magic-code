@@ -1,3 +1,4 @@
+import { localCompanion } from './manager/companion.ts'
 /**
  * Worker 侧集群入站桥接器。
  *
@@ -8,6 +9,7 @@
 
 import {
   CONTROL_DIRECTORY_LIMIT,
+  decodeNativeMessage, type CompanionRPC,
   type AttentionItem,
   type ClusterNodeId,
   type MemorySource,
@@ -86,6 +88,12 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
   }
 
   const unsubs: (() => void)[] = [
+    ctx.router.registerRpcHandler('companion', (_peer, params) => {
+      const message = decodeNativeMessage(params)
+      if (!message?.t.startsWith('companion.') || message.t === 'companion.result') throw new ClusterRpcError('INVALID_PARAMS', '伴侣请求无效')
+      return localCompanion(ctx, message as CompanionRPC)
+    }),
+
     ctx.router.registerRpcHandler('workspace.list', () => ({
       workspaces: listNodeWorkspaces(ctx.options.magic, ctx.store),
     })),
@@ -290,6 +298,7 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
       if (!isPlainObject(raw) || typeof raw['requestId'] !== 'string' || (raw['kind'] !== 'secret-auth' && raw['kind'] !== 'choice-input')) {
         throw new ClusterRpcError('INVALID_PARAMS', '非法的 question.answer 参数')
       }
+      if (raw.kind === 'secret-auth') return { ok: false, error: '请在引擎所在的 Mac 上完成认证' }
       try {
         return await ctx.answerNativeQuestion(raw as QuestionAnswer)
       } catch {

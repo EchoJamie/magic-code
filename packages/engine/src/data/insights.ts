@@ -500,7 +500,7 @@ function readFullEntryText(
   return { text: row.content_text ?? '', blobTruncatedBytes: 0, sourceLabel: 'content_text' }
 }
 
-function summarizeToolArgs(name: string, args: Record<string, unknown> | undefined): string {
+export function summarizeToolArgs(name: string, args: Readonly<Record<string, unknown>> | undefined): string {
   if (args === undefined) return ''
   const str = (key: string): string | undefined => {
     const value = args[key]

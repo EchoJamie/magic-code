@@ -1,3 +1,4 @@
+import type { CompanionRPC, CompanionResult, ScheduleSummary } from '@magic/protocol'
 import {
   memoryWorkspace,
   readMemory,
@@ -91,6 +92,8 @@ export async function readNativeHistory(
 }
 
 export type NativeServerOptions = {
+  readonly companion?: (message: CompanionRPC) => Promise<Omit<CompanionResult, 'request' | 't'>>
+  readonly scheduleSummary?: (scope: 'all' | 'local') => ScheduleSummary
   readonly record?: (level: 'debug' | 'warn', event: string, request: string) => void
   readonly identity: ServiceIdentity
   readonly store: RecordsStore
@@ -138,6 +141,7 @@ export function createNativeServer(options: NativeServerOptions) {
       revision: ++revision,
       accepting: options.accepting(),
       works: await readWorks(),
+      scheduleSummary: options.scheduleSummary?.(scope),
       ...(options.configuration ? { configuration: options.configuration() } : {}),
       ...(options.evidencePaths ? { evidencePaths: options.evidencePaths() } : {}),
       ...(scope === 'all' && options.cluster ? { cluster: options.cluster() } : {}),
@@ -188,21 +192,31 @@ export function createNativeServer(options: NativeServerOptions) {
   const idsOf = (ids: readonly string[]) => ids.filter((id) => typeof id === 'string')
   const isRemoteNode = (nodeId: ClusterNodeId | undefined): nodeId is ClusterNodeId =>
     nodeId !== undefined && nodeId !== options.identity.nodeId
+  const observe = (link: Link, scope: 'local' | 'all'): void => {
+    if (closed) { link.close(); return }
+    const observers = scope === 'local' ? clusterObservers : localObservers
+    observers.add(link)
+    link.onClose(() => {
+      observers.delete(link)
+      runtimeRequests.delete(link)
+      for (const stop of stops.values()) stop.links.delete(link)
+    })
+    void snapshot(scope).then(projection => {
+      if (!link.closed) link.send({ t: 'native.welcome', identity: options.identity, projection })
+    }).catch(() => {
+      link.send({ t: 'native.error', reason: '无法读取工作记录' })
+      link.close()
+    })
+  }
 
   return {
     changed,
+    acceptCompanion(link: Link): void {
+      observe(link, 'all')
+      link.onMessage(message => this.receive(link, message))
+    },
     acceptClusterObserver(link: Link): void {
-      if (closed) { link.close(); return }
-      clusterObservers.add(link)
-      link.onClose(() => {
-        clusterObservers.delete(link)
-      })
-      void snapshot('local').then((projection) => {
-        if (!link.closed) link.send({ t: 'native.welcome', identity: options.identity, projection })
-      }).catch(() => {
-        link.send({ t: 'native.error', reason: '无法读取工作记录' })
-        link.close()
-      })
+      observe(link, 'local')
     },
     close(): void {
       closed = true
@@ -220,18 +234,17 @@ export function createNativeServer(options: NativeServerOptions) {
           link.close()
           return true
         }
-        localObservers.add(link)
-        link.onClose(() => {
-          localObservers.delete(link); runtimeRequests.delete(link)
-          for (const stop of stops.values()) stop.links.delete(link)
-        })
-        void snapshot('all').then((projection) => {
-          if (!link.closed) link.send({ t: 'native.welcome', identity, projection })
-        }).catch(() => { link.send({ t: 'native.error', reason: '无法读取工作记录' }); link.close() })
+        observe(link, 'all')
         return true
       }
       if (!localObservers.has(link)) return false
       const message = raw as NativeRequest
+      if (message.t.startsWith('companion.') && options.companion) {
+        const rpc = message as CompanionRPC
+        const reply = (result: Omit<CompanionResult, 'request' | 't'>) => link.send({ ...result, t: 'companion.result', request: rpc.request })
+        void options.companion(rpc).then(reply, error => reply({ error: error instanceof Error ? error.message : String(error) }))
+        return true
+      }
       switch (message.t) {
         case 'native.engine.stop': {
           const failed = (error: string): NativeResponse => ({ t: 'native.engine.result', request: message.request, phase: 'failed', error })
@@ -581,6 +594,7 @@ export function createNativeServer(options: NativeServerOptions) {
           if (isRemoteNode(message.nodeId)) {
             if (!options.remote) { reply({ ok: false, error: '当前服务不支持跨节点交互' }); break }
             if (message.t === 'native.question.answer') {
+              if (message.answer.kind === 'secret-auth') { reply({ ok: false, error: '请在引擎所在的 Mac 上完成认证' }); break }
               void options.remote.answerQuestion(message.nodeId, message.answer).then(reply, () => reply({ ok: false, error: '处理远端挂起问题失败' }))
               break
             }
