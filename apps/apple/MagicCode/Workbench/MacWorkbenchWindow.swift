@@ -110,7 +110,7 @@ struct MacWorkbenchWindow: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if state.page != .engines {
+                if model.terminalLaunchNotice != nil || state.page != .engines {
                     VStack(spacing: 0) {
                         if let message = model.terminalLaunchNotice ?? store.error {
                             HStack {
@@ -252,13 +252,12 @@ struct WorkbenchHeader<Actions: View>: View {
 
 struct TerminalButton: View {
     let model: AppModel
-    @Environment(\.magicLanguage) private var lang
 
     var body: some View {
         Button(action: model.workbench.openTerminal) {
             HStack(spacing: 6) {
                 Image(systemName: "terminal")
-                Text(lang("用 \(model.terminalName) 打开", "Open in \(model.terminalName)"))
+                Text(model.terminalActionTitle)
                 WorkbenchKey(label: "⌘O")
             }
         }.buttonStyle(DesktopButtonStyle()).disabled(model.workbench.terminal == nil)

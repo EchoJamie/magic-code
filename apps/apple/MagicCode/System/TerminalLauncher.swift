@@ -20,14 +20,14 @@ enum PreferredTerminal: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    var title: String {
+    func title(_ lang: MagicLanguage) -> String {
         switch self {
-        case .auto: return "自动检测"
+        case .auto: return lang("自动检测", "Automatic")
         case .ghostty: return "Ghostty"
         case .terminal: return "Terminal.app"
         case .iterm2: return "iTerm2"
         case .warp: return "Warp"
-        case .copyOnly: return "仅复制命令"
+        case .copyOnly: return lang("仅复制命令", "Copy Command Only")
         }
     }
 
@@ -38,13 +38,6 @@ enum PreferredTerminal: String, CaseIterable, Codable, Sendable {
 enum TerminalOpenMode: String, CaseIterable, Codable, Sendable {
     case newTab
     case newWindow
-
-    var title: String {
-        switch self {
-        case .newTab: return "新建标签页"
-        case .newWindow: return "新建窗口"
-        }
-    }
 }
 
 enum TerminalLaunchStatus: Equatable, Sendable {
@@ -66,15 +59,8 @@ struct TerminalLaunchOutcome: Equatable, Sendable {
     }
 }
 
-enum TerminalLauncherError: LocalizedError, Equatable {
+enum TerminalLauncherError: Error, Equatable {
     case invalidAppleScriptCharacter
-
-    var errorDescription: String? {
-        switch self {
-        case .invalidAppleScriptCharacter:
-            return "路径或会话标识包含不支持的控制字符，已转为复制接回命令。"
-        }
-    }
 }
 
 struct TerminalLauncher {
@@ -249,6 +235,7 @@ struct TerminalLauncher {
     @MainActor
     static func launch(
         preferred: PreferredTerminal,
+        target: PreferredTerminal,
         openMode: TerminalOpenMode,
         workspace: URL,
         customMagicHome: URL?,
@@ -259,12 +246,12 @@ struct TerminalLauncher {
         copyText: (String) -> Void
     ) async -> TerminalLaunchOutcome {
         let copied = TerminalCommand.copyCommand(session: session, nodeId: nodeId)
-        let target = resolveTerminal(preferred: preferred)
         guard target != .copyOnly else {
             copyText(copied)
             let message: String
             if preferred != .copyOnly, preferred != .auto {
-                message = lang("未检测到 \(preferred.title)，已复制接回命令", "\(preferred.title) not found. Resume command copied.")
+                let name = preferred.title(lang)
+                message = lang("未检测到 \(name)，已复制接回命令", "\(name) not found. Resume command copied.")
             } else {
                 message = lang("已复制接回命令：\(copied)", "Resume command copied: \(copied)")
             }
@@ -306,13 +293,14 @@ struct TerminalLauncher {
             )
         }
 
+        let name = target.title(lang)
         guard let appURL = applicationURL(for: target) else {
             copyText(copied)
             return TerminalLaunchOutcome(
                 terminal: .copyOnly,
-                status: .fallbackCopied(reason: "未检测到 \(target.title)", needsAutomationPermission: false),
+                status: .fallbackCopied(reason: "未检测到 \(name)", needsAutomationPermission: false),
                 copiedCommand: copied,
-                message: lang("未检测到 \(target.title)，已复制接回命令", "\(target.title) not found. Resume command copied.")
+                message: lang("未检测到 \(name)，已复制接回命令", "\(name) not found. Resume command copied.")
             )
         }
 
@@ -356,11 +344,13 @@ struct TerminalLauncher {
             }
         } catch {
             copyText(copied)
+            let message = lang("路径或会话标识包含不支持的控制字符，已转为复制接回命令。",
+                               "The path or session ID contains unsupported control characters. Resume command copied.")
             return TerminalLaunchOutcome(
                 terminal: target,
-                status: .fallbackCopied(reason: error.localizedDescription, needsAutomationPermission: false),
+                status: .fallbackCopied(reason: message, needsAutomationPermission: false),
                 copiedCommand: copied,
-                message: error.localizedDescription
+                message: message
             )
         }
 
@@ -373,7 +363,7 @@ struct TerminalLauncher {
                     terminal: target,
                     status: .launched(target),
                     copiedCommand: copied,
-                    message: lang("已在 \(target.title) 中接回会话", "Session resumed in \(target.title)")
+                    message: lang("已向 \(name) 发送接回命令", "Sent resume command to \(name)")
                 )
             }
             let errorNumber = (errorInfo?[NSAppleScript.errorNumber] as? NSNumber)?.intValue
@@ -383,8 +373,8 @@ struct TerminalLauncher {
             let needsPermission = errorNumber == -1743 || errorNumber == -1744
             copyText(copied)
             let message = needsPermission
-                ? lang("请在「系统设置 › 隐私与安全性 › 自动化」允许控制 \(target.title)；已复制接回命令", "Allow control of \(target.title) in System Settings › Privacy & Security › Automation. Resume command copied.")
-                : lang("打开 \(target.title) 失败（\(brief)），已复制接回命令", "Could not open \(target.title) (\(brief)). Resume command copied.")
+                ? lang("请在「系统设置 › 隐私与安全性 › 自动化」允许控制 \(name)；已复制接回命令", "Allow control of \(name) in System Settings › Privacy & Security › Automation. Resume command copied.")
+                : lang("打开 \(name) 失败（\(brief)），已复制接回命令", "Could not open \(name) (\(brief)). Resume command copied.")
             return TerminalLaunchOutcome(
                 terminal: target,
                 status: .fallbackCopied(reason: brief, needsAutomationPermission: needsPermission),
@@ -398,11 +388,11 @@ struct TerminalLauncher {
             terminal: target,
             status: .fallbackCopied(reason: "无法编译 AppleScript", needsAutomationPermission: false),
             copiedCommand: copied,
-            message: lang("无法启动 \(target.title)，已复制接回命令", "Could not launch \(target.title). Resume command copied.")
+            message: lang("无法启动 \(name)，已复制接回命令", "Could not launch \(name). Resume command copied.")
         )
     }
 
-    /// Always reuses a single host terminal process (D3: never `createsNewApplicationInstance = true`).
+    /// Always reuse a single host terminal process.
     @MainActor
     private static func activateSingleInstance(appURL: URL) async -> Bool {
         let config = NSWorkspace.OpenConfiguration()

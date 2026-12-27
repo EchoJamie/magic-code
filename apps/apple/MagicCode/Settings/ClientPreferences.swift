@@ -43,11 +43,11 @@ struct GeneralPreferences: View {
             }
             SettingRow(lang("首选接回终端（⌘O）", "Preferred Terminal (⌘O)")) {
                 Picker(lang("首选终端", "Preferred Terminal"), selection: $model.preferredTerminal) {
-                    Text(lang("自动检测", "Automatic")).tag(PreferredTerminal.auto)
+                    Text(PreferredTerminal.auto.title(lang)).tag(PreferredTerminal.auto)
                     ForEach(PreferredTerminal.concreteTerminals, id: \.self) { terminal in
-                        Text(terminal.title).tag(terminal)
+                        Text(terminal.title(lang)).tag(terminal)
                     }
-                    Text(lang("仅复制命令", "Copy Command Only")).tag(PreferredTerminal.copyOnly)
+                    Text(PreferredTerminal.copyOnly.title(lang)).tag(PreferredTerminal.copyOnly)
                 }.fixedSize().accessibilityIdentifier("settings-preferred-terminal")
                 Picker(lang("打开方式", "Open Mode"), selection: $model.openMode) {
                     Text(lang("新建标签页", "New Tab")).tag(TerminalOpenMode.newTab)

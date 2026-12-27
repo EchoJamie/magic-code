@@ -50,7 +50,11 @@ enum AppAppearance: String, CaseIterable {
     var theme: MagicTheme { didSet { defaults.set(theme.rawValue, forKey: "appTheme") } }
     var preferredTerminal: PreferredTerminal { didSet { defaults.set(preferredTerminal.rawValue, forKey: "preferredTerminal") } }
     var openMode: TerminalOpenMode { didSet { defaults.set(openMode.rawValue, forKey: "terminalOpenMode") } }
-    var terminalName: String { TerminalLauncher.resolveTerminal(preferred: preferredTerminal).title }
+    var terminalActionTitle: String {
+        let target = TerminalLauncher.resolveTerminal(preferred: preferredTerminal)
+        let name = target.title(language)
+        return target == .copyOnly ? name : language("用 \(name) 打开", "Open in \(name)")
+    }
     var canChangeLogin: Bool { !isValidation || validationAllows("login") }
     var canChangeNotifications: Bool { !isValidation || validationAllows("notifications") }
     var launchAtLogin: Bool {
@@ -354,8 +358,25 @@ enum AppAppearance: String, CaseIterable {
 
     func openTerminal(_ sessionId: String, nodeId: String?, workspace: [String]) {
         Task {
+            let preferred = preferredTerminal
+            let target = TerminalLauncher.resolveTerminal(preferred: preferred)
+            if let nodeId, target != .copyOnly, store.isRemote || sentinel.isRemote {
+                do {
+                    let (cluster, _) = try await sentinel.localCluster()
+                    guard cluster.peers.contains(where: { $0.nodeId == nodeId }) else {
+                        terminalLaunchNotice = language("终端接回需要集群配对。请在引擎中添加此节点的集群邀请。",
+                                                        "To resume in Terminal, add this node’s cluster invite in Engines.")
+                        workbench.showEngines()
+                        openWorkbench()
+                        return
+                    }
+                } catch {
+                    terminalLaunchNotice = error.localizedDescription
+                    return
+                }
+            }
             let parent = base.deletingLastPathComponent()
-            let outcome = await TerminalLauncher.launch(preferred: preferredTerminal, openMode: openMode,
+            let outcome = await TerminalLauncher.launch(preferred: preferred, target: target, openMode: openMode,
                 workspace: workspace.first.map { URL(fileURLWithPath: $0) } ?? userHome,
                 customMagicHome: parent.path == userHome.path ? nil : parent,
                 executable: try? ComponentInstallation.cli(userHome), session: sessionId, nodeId: nodeId, lang: language) { text in

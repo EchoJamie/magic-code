@@ -117,6 +117,17 @@ final class NativeTests: XCTestCase {
         while !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), "没有观察到所需事实", file: file, line: line)
     }
+    @MainActor func testTerminalTitlesFollowClientLanguage() throws {
+        let model = AppModel(validationRoot: try temp())
+        model.preferredTerminal = .copyOnly
+        model.language = .en
+        XCTAssertEqual(PreferredTerminal.auto.title(model.language), "Automatic")
+        XCTAssertEqual(model.terminalActionTitle, "Copy Command Only")
+        model.language = .zhHans
+        XCTAssertEqual(PreferredTerminal.auto.title(model.language), "自动检测")
+        XCTAssertEqual(model.terminalActionTitle, "仅复制命令")
+    }
+
     @MainActor func testTerminalLauncherScriptsEscapingAndPreferences() async throws {
         XCTAssertEqual(
             try TerminalLauncher.appleScriptString("/tmp/中文 \"引号\" \\ 反斜杠"),
