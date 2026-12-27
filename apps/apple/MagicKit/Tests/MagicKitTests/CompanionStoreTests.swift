@@ -66,14 +66,14 @@ import Vision
         let encoded = try #require(first.1)
         let invite = try JSONDecoder().decode(CompanionInvite.self, from: Data(encoded.utf8))
         #expect(invite.nodeId == first.0.nodeId)
-        let image = ImageRenderer(content: PairingQRCodeView(invite: invite).frame(width: 340))
+        let image = ImageRenderer(content: PairingQRCodeView(encoded: encoded).frame(width: 340))
         image.scale = 2
         let rendered = try #require(image.cgImage)
         var request = DetectBarcodesRequest()
         request.symbologies = [.qr]
         let codes = try await request.perform(on: rendered)
         let decoded = try #require(codes.first?.payloadString)
-        #expect(try JSONDecoder().decode(CompanionInvite.self, from: Data(decoded.utf8)) == invite)
+        #expect(decoded == encoded)
 
         let phone = try #require(first.0.companions?.first)
         _ = try await store.localCluster(.companionIssue(.init(name: "Tablet", endpoint: endpoint)))

@@ -104,6 +104,25 @@ public final class CompanionStore {
     }
     #endif
 
+    public func pair(_ invite: CompanionInvite) async throws {
+        try await pair(invite, save: PairingKeychain.save)
+    }
+
+    func pair(_ invite: CompanionInvite, save: (CompanionInvite) throws -> Void) async throws {
+        let link = try CompanionTransport(invite: invite)
+        do {
+            let timeout = handshakeTimeout(link)
+            defer { timeout.cancel() }
+            let welcome = try await link.openInvite()
+            try Task.checkCancellation()
+            try save(invite)
+            connect(link, source: invite.nodeId, remote: true, established: welcome)
+        } catch {
+            link.close()
+            throw error
+        }
+    }
+
     public func connect(invite: CompanionInvite) {
         do { connect(try CompanionTransport(invite: invite), source: invite.nodeId, remote: true) }
         catch { self.error = error.localizedDescription }
@@ -132,15 +151,24 @@ public final class CompanionStore {
         cacheSource = source
     }
 
-    private func connect(_ link: CompanionTransport, source: String, remote: Bool) {
+    private func handshakeTimeout(_ link: CompanionTransport) -> Task<Void, Never> {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            if self?.transport === link { self?.lost(link, URLError(.timedOut)) }
+            else { link.close() }
+        }
+    }
+
+    private func connect(_ link: CompanionTransport, source: String, remote: Bool, established: CompanionResponseNativeWelcome? = nil) {
         disconnect()
         selectSource(source)
         transport = link
         isRemote = remote
-        handshake = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
-            guard !Task.isCancelled else { return }
-            self?.lost(link, URLError(.timedOut))
+        if let established {
+            accept(established)
+        } else {
+            handshake = handshakeTimeout(link)
         }
         Task { [weak self] in
             do {
@@ -173,20 +201,21 @@ public final class CompanionStore {
         onDisconnect?()
     }
 
+    private func accept(_ welcome: CompanionResponseNativeWelcome) {
+        handshake?.cancel()
+        error = nil
+        identity = welcome.identity
+        self.welcome?.resume()
+        self.welcome = nil
+        update(welcome.projection)
+    }
+
     private func receive(_ message: CompanionResponse, from link: CompanionTransport) {
         guard transport === link else { return }
         switch message {
         case .nativeWelcome(let welcome):
-            guard link.matches(welcome.identity), welcome.projection.serviceInstance == welcome.identity.serviceInstance else {
-                lost(link, CompanionFailure(MagicLanguage.system("引擎身份或协议不匹配", "Engine identity or protocol mismatch")))
-                return
-            }
-            handshake?.cancel()
-            error = nil
-            identity = welcome.identity
-            self.welcome?.resume()
-            self.welcome = nil
-            update(welcome.projection)
+            do { try link.check(welcome); accept(welcome) }
+            catch { lost(link, error) }
         case .nativeProjection(let value):
             guard value.projection.serviceInstance == identity?.serviceInstance,
                   value.projection.revision > (projection?.revision ?? -1) else { return }

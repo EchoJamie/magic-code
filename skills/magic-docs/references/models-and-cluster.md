@@ -77,7 +77,7 @@ Magic Engine 是独立于 TUI 与 macOS App 的常驻宿主进程：退出终端
 
 ### 移动端连接与提醒
 
-在 Mac 的「引擎」页选择「配对设备」，填写手机经局域网或 Tailscale 可访问的地址。在 iPhone 或 iPad 的「设置 → 引擎与配对」扫码。Bonjour 服务名为 `_magiccode._tcp`。邀请中的设备令牌保存到系统钥匙串，连接时核对目标节点公钥。删除本地配对后，可在签发端撤销对应设备。
+在 Mac 的「引擎」页选择「配对设备」，填写手机经局域网或 Tailscale 可访问的地址。在 iPhone 或 iPad 的「设置 → 引擎与配对」扫码。Bonjour 服务名为 `_magiccode._tcp`。核对节点公钥、连接成功后才将设备令牌保存到系统钥匙串。更换配对失败时保留原配对。删除本地配对后，可在签发端撤销对应设备。
 
 可选的锁屏提醒由常在线的 Engine 发送。在该节点 `<magicBase>/push.json` 配置所用通道并重启 Engine。以下为开发签名设备的 APNs 示例。
 

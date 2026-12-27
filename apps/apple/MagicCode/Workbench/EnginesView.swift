@@ -293,8 +293,8 @@ private struct EngineEditor: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(title).font(.system(size: 14, weight: .semibold))
             if let issued {
-                if case .device = mode, let invite = try? JSONDecoder().decode(CompanionInvite.self, from: Data(issued.utf8)) {
-                    PairingQRCodeView(invite: invite)
+                if case .device = mode {
+                    PairingQRCodeView(encoded: issued)
                 } else {
                     Text(lang("集群邀请包含连接凭据，仅分享给信任的节点。", "This invite contains credentials. Share it only with trusted peers."))
                 }

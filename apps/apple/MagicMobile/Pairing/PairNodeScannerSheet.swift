@@ -12,6 +12,7 @@ struct MobilePairingSection: View {
     @Environment(\.magicStyle) private var style
     @Environment(\.openURL) private var openURL
     @State private var scanning = false
+    @State private var pairing: CompanionInvite?
     @State private var failure: String?
 
     var body: some View {
@@ -61,15 +62,18 @@ struct MobilePairingSection: View {
                 }
             }
         }
+        .disabled(pairing != nil)
         .sheet(isPresented: $scanning) {
-            PairNodeScannerSheet { code in
-                do {
-                    try PairingKeychain.save(code)
-                    invite = code
-                    store.connect(invite: code)
-                    failure = nil
-                } catch { failure = error.localizedDescription }
-            }
+            PairNodeScannerSheet { pairing = $0 }
+        }
+        .task(id: pairing) {
+            guard let code = pairing else { return }
+            defer { pairing = nil }
+            do {
+                try await store.pair(code)
+                invite = code
+                failure = nil
+            } catch { failure = error.localizedDescription }
         }
     }
 }

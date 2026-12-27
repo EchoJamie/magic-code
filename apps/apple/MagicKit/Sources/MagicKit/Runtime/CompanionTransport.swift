@@ -63,7 +63,7 @@ final class CompanionTransport: Sendable {
         channel = .local(NWConnection(to: .unix(path: record.socket), using: .tcp), record)
     }
 
-    static func endpoint(_ invite: CompanionInvite) throws -> URL {
+    private static func endpoint(_ invite: CompanionInvite) throws -> URL {
         guard let url = URL(string: "wss://\(invite.endpoint)\(COMPANION_PATH)"),
               url.host != nil, url.user == nil, url.password == nil,
               invite.nodeId.utf8.count == 64, invite.nodeId.allSatisfy(\.isHexDigit),
@@ -79,7 +79,13 @@ final class CompanionTransport: Sendable {
         channel = .remote(session, session.webSocketTask(with: request), invite.nodeId)
     }
 
-    func matches(_ identity: ServiceIdentity) -> Bool {
+    func check(_ welcome: CompanionResponseNativeWelcome) throws {
+        guard matches(welcome.identity), welcome.projection.serviceInstance == welcome.identity.serviceInstance else {
+            throw CompanionFailure(MagicLanguage.system("引擎身份或协议不匹配", "Engine identity or protocol mismatch"))
+        }
+    }
+
+    private func matches(_ identity: ServiceIdentity) -> Bool {
         guard identity.protocol == NATIVE_PROTOCOL else { return false }
         switch channel {
         case let .local(_, record):
@@ -112,6 +118,26 @@ final class CompanionTransport: Sendable {
         }
     }
 
+    private func read(_ socket: URLSessionWebSocketTask) async throws -> Data {
+        switch try await socket.receive() {
+        case .data(let bytes): return bytes
+        case .string(let text): return Data(text.utf8)
+        @unknown default: throw URLError(.badServerResponse)
+        }
+    }
+
+    func openInvite() async throws -> CompanionResponseNativeWelcome {
+        guard case .remote(_, let socket, _) = channel else { throw URLError(.unsupportedURL) }
+        socket.resume()
+        switch try JSONDecoder().decode(CompanionResponse.self, from: await read(socket)) {
+        case .nativeWelcome(let welcome):
+            try check(welcome)
+            return welcome
+        case .nativeError(let error): throw CompanionFailure(error.reason)
+        default: throw URLError(.badServerResponse)
+        }
+    }
+
     @concurrent
     func listen(_ receive: @MainActor @Sendable (CompanionResponse) -> Void) async throws {
         let decoder = JSONDecoder()
@@ -134,14 +160,9 @@ final class CompanionTransport: Sendable {
                 }
             }
         case .remote(_, let socket, _):
-            socket.resume()
+            if socket.state == .suspended { socket.resume() }
             while !Task.isCancelled {
-                let data: Data
-                switch try await socket.receive() {
-                case .data(let bytes): data = bytes
-                case .string(let text): data = Data(text.utf8)
-                @unknown default: continue
-                }
+                let data = try await read(socket)
                 if let message = try? decoder.decode(CompanionResponse.self, from: data) { await receive(message) }
             }
         }

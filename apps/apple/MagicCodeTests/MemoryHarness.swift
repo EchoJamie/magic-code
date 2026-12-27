@@ -24,12 +24,15 @@ import Foundation
         var invite = try JSONDecoder().decode(CompanionInvite.self, from: FileHandle.standardInput.readDataToEndOfFile())
         let store = CompanionStore()
         defer { store.disconnect() }
-        let (events, state) = AsyncStream<Void>.makeStream()
-        store.onProjection = { _ in state.yield(()) }
-        store.onDisconnect = { state.finish() }
-        store.connect(invite: invite)
-        var iterator = events.makeAsyncIterator()
-        guard await iterator.next() != nil, store.isRemote else { throw CompanionFailure(store.error ?? "配对失败") }
+        var saved: CompanionInvite?
+        try await store.pair(invite) { saved = $0 }
+        guard saved == invite, store.isRemote else { throw CompanionFailure("配对失败") }
+        var rejected = invite
+        rejected.token = "invalid-device"
+        do {
+            try await store.pair(rejected) { saved = $0 }
+        } catch {}
+        guard saved == invite, store.connected else { throw CompanionFailure("更换失败后原配对应保持在线") }
         guard !store.canAccessReport(nodeId: nil), store.canAccessReport(nodeId: invite.nodeId) else {
             throw CompanionFailure("直连远端时本机战报必须保持离线")
         }

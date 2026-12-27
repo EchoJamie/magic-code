@@ -51,6 +51,7 @@ async function compileHarness(root: string) {
     'Generated/Protocol.generated',
     'Runtime/Localization',
     'Runtime/CompanionTransport',
+    'Runtime/PairingKeychain',
     'Runtime/CompanionStore',
   ].map((name) => `apps/apple/MagicKit/Sources/MagicKit/${name}.swift`)
   const build = Bun.spawn(
