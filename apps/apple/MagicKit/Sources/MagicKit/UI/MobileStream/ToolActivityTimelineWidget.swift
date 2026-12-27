@@ -2,31 +2,37 @@
 import SwiftUI
 
 struct ThinkingDisclosurePill: View {
-    let summary: String
+    let summary: String?
     let duration: Double?
     @State private var expanded = false
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
 
     private var title: String {
+        if summary == nil { return lang("正在思考…", "Thinking…") }
         guard let duration else { return lang("思考过程", "Thought") }
         let value = String(format: "%.1fs", duration / 1000)
         return lang("思考了 \(value)", "Thought for \(value)")
     }
 
+    private var pill: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "brain").foregroundStyle(style.muted)
+            Text(title)
+            if summary != nil {
+                Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 11, weight: .medium))
+            }
+        }
+        .font(.system(size: 12.5, weight: .medium)).foregroundStyle(style.secondary)
+        .padding(.horizontal, 10).frame(height: 28).background(style.badge, in: Capsule())
+        .overlay(Capsule().strokeBorder(style.hairline, lineWidth: 0.5))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button { expanded.toggle() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "brain").foregroundStyle(style.muted)
-                    Text(title)
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.system(size: 11, weight: .medium))
-                }
-                .font(.system(size: 12.5, weight: .medium)).foregroundStyle(style.secondary)
-                .padding(.horizontal, 10).frame(height: 28).background(style.badge, in: Capsule())
-                .overlay(Capsule().strokeBorder(style.hairline, lineWidth: 0.5))
-            }
-            if expanded {
+            if summary == nil { pill }
+            else { Button { expanded.toggle() } label: { pill } }
+            if expanded, let summary {
                 Text(summary).textSelection(.enabled).font(.system(size: 14)).lineSpacing(3)
                     .foregroundStyle(style.secondary).padding(.leading, 12)
                     .overlay(alignment: .leading) { Capsule().fill(style.hairline).frame(width: 2) }
@@ -38,7 +44,7 @@ struct ThinkingDisclosurePill: View {
 
 struct ToolActivityTimelineWidget: View {
     let activity: RichActivity
-    let onLog: ((RichStep) -> Void)?
+    let onLog: (RichStep) -> Void
     @State private var expanded = false
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
@@ -47,8 +53,8 @@ struct ToolActivityTimelineWidget: View {
         var parts = [String]()
         let count = Int(activity.inspections)
         let tests = Int(activity.tests)
-        if count > 0 { parts.append(lang("已探查 \(count) 个文件", count == 1 ? "Explored 1 file" : "Explored \(count) files")) }
-        if tests > 0 { parts.append(lang("运行 \(tests) 项测试", tests == 1 ? "Ran 1 test" : "Ran \(tests) tests")) }
+        if count > 0 { parts.append(lang("探查 \(count) 次", count == 1 ? "1 inspection" : "\(count) inspections")) }
+        if tests > 0 { parts.append(lang("测试命令 \(tests) 条", tests == 1 ? "1 test command" : "\(tests) test commands")) }
         if parts.isEmpty, let first = activity.steps.first { return first.detail.isEmpty ? first.name : first.detail }
         return parts.joined(separator: " · ")
     }
@@ -77,8 +83,9 @@ struct ToolActivityTimelineWidget: View {
                 style.hairline.frame(height: 0.5)
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(activity.steps, id: \.id) { step in
+                        let showLog = step.output != nil && (activity.inspections == 0 || step.name == "exec" || step.ok == false)
                         Button {
-                            onLog?(step)
+                            onLog(step)
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: symbol(step)).frame(width: 16, height: 16)
@@ -88,12 +95,12 @@ struct ToolActivityTimelineWidget: View {
                                 Spacer(minLength: 0)
                                 if step.notExecuted == true {
                                     Text(lang("未执行", "Not executed")).foregroundStyle(style.muted)
-                                } else if step.output != nil {
+                                } else if showLog {
                                     Text(lang("查看输出", "Output")).foregroundStyle(style.brand)
                                     Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(style.brand)
                                 }
                             }.font(.system(size: 13.5)).contentShape(Rectangle())
-                        }
+                        }.disabled(!showLog)
                     }
                 }
                 .background(alignment: .leading) { style.edge.frame(width: 1).padding(.leading, 7.5).padding(.vertical, 8) }

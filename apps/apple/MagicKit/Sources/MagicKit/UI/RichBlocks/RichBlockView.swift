@@ -13,14 +13,6 @@ extension MagicStyle {
                 run.backgroundColor = badge
             }
             if let href = span.href { run.link = URL(string: href) }
-            if let evidence = span.evidenceRef {
-                var link = URLComponents()
-                link.scheme = "magic-evidence"
-                link.host = "source"
-                link.queryItems = [.init(name: "session", value: evidence.sessionId), .init(name: "entry", value: String(Int(evidence.entryId)))]
-                run.link = link.url
-                run.backgroundColor = badge
-            }
             if span.code == true || run.link != nil { run.foregroundColor = ref }
             result += run
         }
@@ -42,12 +34,10 @@ extension MagicStyle {
 public struct RichBlockView: View {
     @Environment(\.magicStyle) private var style
     private let blocks: [RichBlock]
-    private let onEvidence: ((EntryReference) -> Void)?
     private let onPatch: ((FilePatch) -> Void)?
-    public init(blocks: [RichBlock], onEvidence: ((EntryReference) -> Void)? = nil, onPatch: ((FilePatch) -> Void)? = nil) {
+    public init(blocks: [RichBlock], onPatch: ((FilePatch) -> Void)? = nil) {
         self.onPatch = onPatch
         self.blocks = blocks
-        self.onEvidence = onEvidence
     }
 
     // 连续的正文共用一个 Text，保证跨段落选择与复制。
@@ -118,15 +108,6 @@ public struct RichBlockView: View {
             }
         }
         .frame(maxWidth: 680, alignment: .leading)
-        .environment(\.openURL, OpenURLAction { url in
-            guard url.scheme == "magic-evidence" else { return .systemAction }
-            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-            if let session = items?.first(where: { $0.name == "session" })?.value,
-               let entry = items?.first(where: { $0.name == "entry" })?.value.flatMap(Double.init) {
-                onEvidence?(.init(sessionId: session, entryId: entry))
-            }
-            return .handled
-        })
     }
 }
 

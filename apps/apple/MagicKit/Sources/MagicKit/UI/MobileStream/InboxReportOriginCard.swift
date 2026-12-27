@@ -4,7 +4,7 @@ import SwiftUI
 struct InboxReportOriginCard: View {
     let store: CompanionStore
     let report: CompanionReport
-    let onArchive: (() -> Void)?
+    let onArchive: (CompanionReport) -> Void
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
     @State private var failure: String?
@@ -18,13 +18,8 @@ struct InboxReportOriginCard: View {
         }
     }
 
-    private var faulted: Bool {
-        store.schedules.contains {
-            $0.id == report.scheduleId && $0.nodeId == report.nodeId && $0.status == .faulted
-        }
-    }
-
     var body: some View {
+        let faulted = report.faulted == true
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: "clock").foregroundStyle(style.brand)
@@ -46,8 +41,8 @@ struct InboxReportOriginCard: View {
                             Text(lang("在下方回复即可继续对话", "Reply below to continue as live chat")).foregroundStyle(style.muted)
                         }
                         Spacer()
-                        if report.inboxStatus == .unread, let onArchive {
-                            Button(action: onArchive) {
+                        if report.inboxStatus == .unread {
+                            Button { onArchive(report) } label: {
                                 Label(lang("归档", "Archive"), systemImage: "archivebox")
                                     .padding(.horizontal, 10).frame(height: 32).background(style.bg, in: .rect(cornerRadius: 8))
                             }
@@ -75,7 +70,6 @@ struct InboxReportOriginCard: View {
                 _ = try await store.rpc(.companionSchedule(.init(request: UUID().uuidString, nodeId: report.nodeId,
                     command: .scheduleResume(.init(id: report.scheduleId)))))
                 failure = nil
-                store.refreshInbox()
             } catch { failure = error.localizedDescription }
         }
     }

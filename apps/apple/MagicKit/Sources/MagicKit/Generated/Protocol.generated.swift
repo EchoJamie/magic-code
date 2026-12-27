@@ -2362,15 +2362,6 @@ public enum RichEntryKind: String, CaseIterable, Codable, Hashable, Sendable {
     case activity = "activity"
 }
 
-public struct EntryReference: Codable, Hashable, Sendable {
-    public var sessionId: String
-    public var entryId: Double
-    public init(sessionId: String, entryId: Double) {
-        self.sessionId = sessionId
-        self.entryId = entryId
-    }
-}
-
 public struct RichSpan: Codable, Hashable, Sendable {
     public var text: String
     public var bold: Bool?
@@ -2378,15 +2369,13 @@ public struct RichSpan: Codable, Hashable, Sendable {
     public var strike: Bool?
     public var code: Bool?
     public var href: String?
-    public var evidenceRef: EntryReference?
-    public init(text: String, bold: Bool? = nil, italic: Bool? = nil, strike: Bool? = nil, code: Bool? = nil, href: String? = nil, evidenceRef: EntryReference? = nil) {
+    public init(text: String, bold: Bool? = nil, italic: Bool? = nil, strike: Bool? = nil, code: Bool? = nil, href: String? = nil) {
         self.text = text
         self.bold = bold
         self.italic = italic
         self.strike = strike
         self.code = code
         self.href = href
-        self.evidenceRef = evidenceRef
     }
 }
 
@@ -2485,11 +2474,13 @@ public struct FilePatch: Codable, Hashable, Sendable {
     public var path: String?
     public var added: Double?
     public var removed: Double?
+    public var truncated: Bool?
     public var lines: [RichDiffLine]
-    public init(path: String? = nil, added: Double? = nil, removed: Double? = nil, lines: [RichDiffLine]) {
+    public init(path: String? = nil, added: Double? = nil, removed: Double? = nil, truncated: Bool? = nil, lines: [RichDiffLine]) {
         self.path = path
         self.added = added
         self.removed = removed
+        self.truncated = truncated
         self.lines = lines
     }
 }
@@ -2509,15 +2500,13 @@ public struct RichBlockTable: Codable, Hashable, Sendable {
 }
 
 public struct RichNode: Codable, Hashable, Sendable {
-    public var id: String
     public var label: String
     public var shape: String
     public var x: Double
     public var y: Double
     public var width: Double
     public var height: Double
-    public init(id: String, label: String, shape: String, x: Double, y: Double, width: Double, height: Double) {
-        self.id = id
+    public init(label: String, shape: String, x: Double, y: Double, width: Double, height: Double) {
         self.label = label
         self.shape = shape
         self.x = x
@@ -2543,17 +2532,13 @@ public enum RichEdgeStyle: String, CaseIterable, Codable, Hashable, Sendable {
 }
 
 public struct RichEdge: Codable, Hashable, Sendable {
-    public var source: String
-    public var target: String
     public var points: [RichPoint]
     public var label: String?
     public var labelAt: RichPoint?
     public var style: RichEdgeStyle
     public var hasArrowStart: Bool
     public var hasArrowEnd: Bool
-    public init(source: String, target: String, points: [RichPoint], label: String? = nil, labelAt: RichPoint? = nil, style: RichEdgeStyle, hasArrowStart: Bool, hasArrowEnd: Bool) {
-        self.source = source
-        self.target = target
+    public init(points: [RichPoint], label: String? = nil, labelAt: RichPoint? = nil, style: RichEdgeStyle, hasArrowStart: Bool, hasArrowEnd: Bool) {
         self.points = points
         self.label = label
         self.labelAt = labelAt
@@ -2644,37 +2629,29 @@ public enum RichBlock: Codable, Hashable, Sendable {
 
 public struct RichRef: Codable, Hashable, Sendable {
     public var kind: String
-    public var source: String
     public var label: String
-    public init(kind: String, source: String, label: String) {
+    public init(kind: String, label: String) {
         self.kind = kind
-        self.source = source
         self.label = label
     }
 }
 
 public struct RichStep: Codable, Hashable, Sendable {
     public var id: Double
-    public var call: String?
     public var name: String
     public var detail: String
-    public var resultId: Double?
     public var ok: Bool?
     public var notExecuted: Bool?
     public var elapsedMs: Double?
     public var output: String?
-    public var patch: FilePatch?
-    public init(id: Double, call: String? = nil, name: String, detail: String, resultId: Double? = nil, ok: Bool? = nil, notExecuted: Bool? = nil, elapsedMs: Double? = nil, output: String? = nil, patch: FilePatch? = nil) {
+    public init(id: Double, name: String, detail: String, ok: Bool? = nil, notExecuted: Bool? = nil, elapsedMs: Double? = nil, output: String? = nil) {
         self.id = id
-        self.call = call
         self.name = name
         self.detail = detail
-        self.resultId = resultId
         self.ok = ok
         self.notExecuted = notExecuted
         self.elapsedMs = elapsedMs
         self.output = output
-        self.patch = patch
     }
 }
 
@@ -2695,7 +2672,6 @@ public struct RichActivity: Codable, Hashable, Sendable {
 
 public struct RichEntry: Codable, Hashable, Sendable {
     public var id: Double
-    public var at: Double
     public var kind: RichEntryKind
     public var blocks: [RichBlock]
     public var reasoning: String?
@@ -2703,9 +2679,8 @@ public struct RichEntry: Codable, Hashable, Sendable {
     public var refs: [RichRef]?
     public var sender: String?
     public var activity: RichActivity?
-    public init(id: Double, at: Double, kind: RichEntryKind, blocks: [RichBlock], reasoning: String? = nil, reasoningMs: Double? = nil, refs: [RichRef]? = nil, sender: String? = nil, activity: RichActivity? = nil) {
+    public init(id: Double, kind: RichEntryKind, blocks: [RichBlock], reasoning: String? = nil, reasoningMs: Double? = nil, refs: [RichRef]? = nil, sender: String? = nil, activity: RichActivity? = nil) {
         self.id = id
-        self.at = at
         self.kind = kind
         self.blocks = blocks
         self.reasoning = reasoning

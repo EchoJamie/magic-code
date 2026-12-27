@@ -1,7 +1,6 @@
 import { isTurnTimingEvent, type TurnTimingEvent } from '@magic/protocol'
 import type {
   BlobRef,
-  Content,
   Entry,
   EntryRange,
   EventDataOf,
@@ -55,7 +54,7 @@ import type {
  *   都是这一条事件；外壳据 `active` 变化决定是否重开一屏。**不做的事**不报（切到当前
  *   会话＝无事，一个事件都不发——「没切」就没什么可说的）。
  */
-import { noticeOf } from './context.ts'
+import { noticeOf, rawTextOf } from './context.ts'
 import type { ConversationSession, RebuildReport } from './service.ts'
 
 /** 默认标题的字符上限——「首条消息摘要」的**实现级常量**（措辞可调，见回报备案）。 */
@@ -648,14 +647,19 @@ export async function readSessionCatalog(records: SessionRecordsFace, limit = TI
 }
 
 /** 显式历史阅读展开记录正文和完整工具输出，不改变模型装配的有界读取。 */
-export async function* readSessionDisplayHistory(records:Pick<SessionRecordsFace,'readEntries'|'blobs'>,session:SessionId,range?:EntryRange):AsyncIterable<Entry> {
-  const text=async(content:Content)=>'text' in content?content:{text:new TextDecoder().decode(await records.blobs.get(content.blob))}
-  for await(const entry of records.readEntries(session,range)) {
-    const content=await text(entry.content)
-    if (entry.kind==='tool-result') {
-      yield {...entry,content,payload:{...entry.payload,output:await text(entry.payload.output)}}
-    } else {
-      yield {...entry,content}
-    }
+export async function expandDisplayEntry(records: Pick<SessionRecordsFace, 'blobs'>, entry: Entry): Promise<Entry> {
+  if ('blob' in entry.content) entry = { ...entry, content: { text: await rawTextOf(entry.content, records) } }
+  if (entry.kind === 'tool-result' && 'blob' in entry.payload.output) {
+    const output = { text: await rawTextOf(entry.payload.output, records) }
+    return { ...entry, payload: { ...entry.payload, output } }
   }
+  return entry
+}
+
+export async function* readSessionDisplayHistory(
+  records: Pick<SessionRecordsFace, 'readEntries' | 'blobs'>,
+  session: SessionId,
+  range?: EntryRange,
+): AsyncIterable<Entry> {
+  for await (const entry of records.readEntries(session, range)) yield expandDisplayEntry(records, entry)
 }

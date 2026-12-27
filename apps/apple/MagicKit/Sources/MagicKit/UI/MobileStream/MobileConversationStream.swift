@@ -3,38 +3,32 @@ import SwiftUI
 
 public struct MobileConversationStream: View {
     let store: CompanionStore
-    let session: String?
+    let session: String
     let nodeId: String?
     let work: NativeWork?
     let report: CompanionReport?
-    let entry: Double?
+    let jump: Int
     let onPatch: (FilePatch) -> Void
-    let onEvidence: (EntryReference) -> Void
-    let onLog: ((RichStep) -> Void)?
-    let onArchive: (() -> Void)?
+    let onLog: (RichStep) -> Void
+    let onArchive: (CompanionReport) -> Void
 
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
     @State private var history = TranscriptHistory()
     @State private var atEnd = true
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isEnabled) private var enabled
 
-    private struct ReadKey: Equatable {
-        let engine: String?
-        let revision: Double?
-        let entry: Double?
-    }
-
-    public init(store: CompanionStore, session: String?, nodeId: String?, work: NativeWork?, report: CompanionReport?,
-                entry: Double?, onPatch: @escaping (FilePatch) -> Void, onEvidence: @escaping (EntryReference) -> Void,
-                onLog: ((RichStep) -> Void)? = nil, onArchive: (() -> Void)? = nil) {
+    public init(store: CompanionStore, session: String, nodeId: String?, work: NativeWork?, report: CompanionReport?,
+                jump: Int, onPatch: @escaping (FilePatch) -> Void,
+                onLog: @escaping (RichStep) -> Void, onArchive: @escaping (CompanionReport) -> Void) {
         self.store = store
         self.session = session
         self.nodeId = nodeId
         self.work = work
         self.report = report
-        self.entry = entry
+        self.jump = jump
         self.onPatch = onPatch
-        self.onEvidence = onEvidence
         self.onLog = onLog
         self.onArchive = onArchive
     }
@@ -46,13 +40,15 @@ public struct MobileConversationStream: View {
                     Text(failure).foregroundStyle(style.danger)
                     Button(lang("重试", "Retry")) { Task { await read() } }
                 }.padding(12)
+            } else if let note = history.note {
+                Text(note).foregroundStyle(style.danger).textSelection(.enabled).padding(10)
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    if history.loaded || work?.pendingQuestion != nil || report != nil {
+                    if history.loaded || work?.thinking == true || work?.pendingQuestion != nil || report != nil {
                         MobileConversationContent(store: store, rows: history.rows, work: work, report: report,
-                            onPatch: onPatch, onEvidence: onEvidence, onLog: onLog, onArchive: onArchive,
-                            anchor: history.anchor, before: history.failure == nil ? history.before : nil,
+                            onPatch: onPatch, onLog: onLog, onArchive: onArchive,
+                            before: history.failure == nil ? history.before : nil,
                             onEarlier: { await read(older: $0) })
                         Color.clear.frame(height: 1).id("end")
                     }
@@ -63,70 +59,65 @@ public struct MobileConversationStream: View {
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.visibleRect.maxY >= geometry.contentSize.height - 1
                 } action: { _, pinned in atEnd = pinned }
-                .onChange(of: history.anchor) { _, target in
-                    if let target { proxy.scrollTo(target, anchor: .center) }
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top <= 0
+                } action: { _, reached in
+                    if report != nil, reached, let before = history.before { Task { await read(older: before) } }
+                }
+                .onChange(of: jump) { _, _ in
+                    if report != nil { proxy.scrollTo("report", anchor: .top) }
+                    else { proxy.scrollTo("end", anchor: .bottom) }
                 }
                 .onChange(of: history.rows.last?.id) { previous, _ in
-                    if report == nil, history.anchor == nil, previous == nil || atEnd {
+                    if report == nil, previous == nil || atEnd {
                         proxy.scrollTo("end", anchor: .bottom)
                     }
                 }
                 .onChange(of: work?.pendingQuestion) { _, value in
                     if value != nil && atEnd { proxy.scrollTo("end", anchor: .bottom) }
                 }
+                .onChange(of: work?.thinking) { _, value in
+                    if value == true && atEnd { proxy.scrollTo("end", anchor: .bottom) }
+                }
             }
         }
         .background(style.bg)
-        .task(id: ReadKey(engine: store.identity?.serviceInstance, revision: report == nil ? store.projection?.revision : nil, entry: entry)) {
+        .onChange(of: enabled && phase == .active && atEnd ? history.unreadNoticeID(work?.currentNotice) : nil, initial: true) { _, id in
+            if let id, let identity = store.identity {
+                store.send(.nativeRead(.init(serviceInstance: identity.serviceInstance, nodeId: nodeId, ids: [id])))
+            }
+        }
+        .projectionTask(store, live: report == nil) {
             await read()
         }
     }
 
     private func read(older: Double? = nil) async {
-        guard let session, store.connected else { return }
-        await history.read(store: store, session: session, nodeId: nodeId, entry: entry, older: older, language: lang)
+        guard store.connected else { return }
+        await history.read(store: store, session: session, nodeId: nodeId, older: older)
     }
 }
 
-public struct MobileConversationContent: View {
+private struct MobileConversationContent: View {
     let store: CompanionStore
     let rows: [RichEntry]
     let work: NativeWork?
     let report: CompanionReport?
     let onPatch: (FilePatch) -> Void
-    let onEvidence: (EntryReference) -> Void
-    let onLog: ((RichStep) -> Void)?
-    let onArchive: (() -> Void)?
-    let anchor: Double?
+    let onLog: (RichStep) -> Void
+    let onArchive: (CompanionReport) -> Void
     let before: Double?
-    let onEarlier: ((Double) async -> Void)?
+    let onEarlier: (Double) async -> Void
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
 
-    public init(store: CompanionStore, rows: [RichEntry], work: NativeWork?, report: CompanionReport?,
-                onPatch: @escaping (FilePatch) -> Void, onEvidence: @escaping (EntryReference) -> Void,
-                onLog: ((RichStep) -> Void)? = nil, onArchive: (() -> Void)? = nil, anchor: Double? = nil,
-                before: Double? = nil, onEarlier: ((Double) async -> Void)? = nil) {
-        self.store = store
-        self.rows = rows
-        self.work = work
-        self.report = report
-        self.onPatch = onPatch
-        self.onEvidence = onEvidence
-        self.onLog = onLog
-        self.onArchive = onArchive
-        self.anchor = anchor
-        self.before = before
-        self.onEarlier = onEarlier
-    }
-
-    public var body: some View {
+    var body: some View {
         LazyVStack(alignment: .leading, spacing: 10) {
             if let report {
-                InboxReportOriginCard(store: store, report: report, onArchive: onArchive)
+                InboxReportOriginCard(store: store, report: report, onArchive: onArchive).id("report")
             }
-            if let before {
-                Color.clear.frame(height: 1).task(id: before) { await onEarlier?(before) }
+            if report == nil, let before {
+                Color.clear.frame(height: 1).task(id: before) { await onEarlier(before) }
             }
             ForEach(rows, id: \.id) { row in
                 VStack(alignment: .leading, spacing: 10) {
@@ -138,36 +129,27 @@ public struct MobileConversationContent: View {
                         }
                         if let activity = row.activity {
                             ToolActivityTimelineWidget(activity: activity, onLog: onLog)
-                            ForEach(activity.steps, id: \.id) { step in
-                                if let patch = step.patch { FilePatchCard(patch: patch, onPatch: onPatch) }
-                            }
                         }
                         if let heading = heading(row) {
                             Text(heading).font(.system(size: 13.5, weight: .medium)).foregroundStyle(style.muted)
                         }
                         if !row.blocks.isEmpty {
-                            RichBlockView(blocks: row.blocks, onEvidence: onEvidence, onPatch: onPatch)
+                            RichBlockView(blocks: row.blocks, onPatch: onPatch)
                         }
                     }
                 }
-                .background(row.id == anchor && row.kind != .user ? style.ref.opacity(0.12) : .clear)
-                .background {
-                    if let work, let notice = work.currentNotice, notice.unread,
-                       let source = notice.source?.entry, row.includes(source) {
-                        ReadOnScreen(store: store, work: work, id: notice.id)
-                    }
-                }
-                .id(row.id)
             }
             if let work {
+                if work.thinking == true {
+                    ThinkingDisclosurePill(summary: nil, duration: nil)
+                }
                 AgentProgressWidget(work: work)
                 if work.pendingQuestion != nil {
                     ApprovalView(work: work, store: store).id(work.pendingQuestion)
                 }
-                if let notice = work.currentNotice, notice.unread, notice.source?.entry == nil,
+                if let notice = work.currentNotice, notice.showsInlineDetail(alongside: work.pendingQuestion),
                    let detail = notice.detail ?? work.reason {
                     Text(detail).foregroundStyle(style.secondary)
-                        .background(ReadOnScreen(store: store, work: work, id: notice.id))
                 }
             }
         }
@@ -189,25 +171,6 @@ public struct MobileConversationContent: View {
     }
 }
 
-private struct ReadOnScreen: View {
-    let store: CompanionStore
-    let work: NativeWork
-    let id: String
-    @Environment(\.scenePhase) private var phase
-    @Environment(\.isEnabled) private var enabled
-    @State private var visible = false
-
-    var body: some View {
-        Color.clear.onScrollVisibilityChange { visible = $0 }
-            .onChange(of: visible && enabled && phase == .active ? id : nil) { _, notice in
-                if let notice, let identity = store.identity {
-                    store.send(.nativeRead(.init(serviceInstance: identity.serviceInstance,
-                                                 nodeId: work.origin?.nodeId, ids: [notice])))
-                }
-            }
-    }
-}
-
 private struct UserMessageBubble: View {
     let row: RichEntry
     @Environment(\.magicStyle) private var style
@@ -221,7 +184,7 @@ private struct UserMessageBubble: View {
                         ForEach(refs.indices, id: \.self) { index in
                             let ref = refs[index]
                             HStack(spacing: 6) {
-                                Image(systemName: ref.kind == "skill" ? "target" : "doc.text")
+                                Image(systemName: ref.kind == "capability" ? "target" : ref.kind == "skill" ? "slider.horizontal.3" : "doc.text")
                                     .foregroundStyle(style.brand)
                                 Text(ref.label).foregroundStyle(style.secondary)
                             }

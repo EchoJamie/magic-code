@@ -115,15 +115,14 @@ struct WorkbenchSessions: View {
                         } else {
                             let source = state.source
                             let history = DesktopTarget(source?.session ?? key.id, nodeId: key.nodeId)
-                            let notice = source == nil || source == work?.currentNotice?.source ? work?.currentNotice : nil
-                            if let notice, notice.unread, notice.source?.entry == nil, let work {
+                            let notice = source == nil || source?.session == work?.currentNotice?.source?.session ? work?.currentNotice : nil
+                            if let notice, let work, notice.showsInlineDetail(alongside: work.pendingQuestion) {
                                 Text(notice.detail ?? work.statusText).textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(12).background(style.elevated)
-                                    .background(NoticeReadMarker(store: store, work: work))
                             }
-                            DesktopTranscriptView(store: store, session: history, entry: source?.entry, notice: notice,
-                                                  onEvidence: evidence).id(source)
+                            DesktopTranscriptView(store: store, session: history, noticeEntry: source?.entry, notice: notice)
+                                .id(source)
                         }
                         Spacer(minLength: 0)
                         if let work, work.pendingQuestion != nil {
@@ -141,16 +140,11 @@ struct WorkbenchSessions: View {
                     .id(key)
                 }
                 if inspecting, let work {
-                    SwarmInspector(store: store, work: work, member: activeMember, debug: model.debugMode,
-                                   onEvidence: evidence).frame(maxWidth: narrow ? .infinity : 300)
+                    SwarmInspector(store: store, work: work, member: activeMember, debug: model.debugMode)
+                        .frame(maxWidth: narrow ? .infinity : 300)
                 }
             }
         }
-    }
-
-    private func evidence(_ entry: EntryReference) {
-        state.showSession(entry.sessionId, nodeId: target?.nodeId, source: .init(session: entry.sessionId, entry: entry.entryId))
-        swarm = false
     }
 
     private func sessionHeader(_ target: DesktopTarget) -> some View {
@@ -388,17 +382,4 @@ private struct SessionFilter: Equatable {
     var roots: [String] = []
     var node: String?
     var queriesEngine: Bool { archived || !search.isEmpty || !roots.isEmpty }
-}
-
-private struct NoticeReadMarker: View {
-    let store: CompanionStore
-    let work: NativeWork?
-    @Environment(\.controlActiveState) private var active
-
-    var body: some View {
-        Color.clear.onChange(of: active == .key ? work?.currentNotice?.id : nil, initial: true) { _, id in
-            guard let id, let work, work.currentNotice?.unread == true, let identity = store.identity else { return }
-            store.send(.nativeRead(.init(serviceInstance: identity.serviceInstance, nodeId: work.origin?.nodeId, ids: [id])))
-        }
-    }
 }

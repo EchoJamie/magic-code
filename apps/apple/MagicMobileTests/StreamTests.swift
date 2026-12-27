@@ -4,20 +4,27 @@ import XCTest
 final class StreamTests: XCTestCase {
     @MainActor func testLatestPageUpdatesToolGroupWithoutLosingEarlierMessages() {
         let history = TranscriptHistory()
-        let request = RichEntry(id: 5, at: 100, kind: .user, blocks: [])
+        let request = RichEntry(id: 5, kind: .user, blocks: [])
         let call = RichStep(id: 6, name: "read", detail: "Main.swift")
-        var activity = RichEntry(id: 6, at: 101, kind: .activity, blocks: [],
+        var activity = RichEntry(id: 6, kind: .activity, blocks: [],
                                  activity: .init(steps: [call], inspections: 1, tests: 0, failed: false))
         history.mergeLatest([request, activity], before: 5)
-        activity.activity?.steps[0].resultId = 8
-        activity.activity?.steps.append(.init(id: 7, name: "grep", detail: "body", resultId: 9))
+        activity.activity?.steps[0].ok = true
+        activity.activity?.steps.append(.init(id: 7, name: "grep", detail: "body"))
         history.mergeLatest([activity], before: 6)
         XCTAssertEqual(history.rows, [request, activity])
         XCTAssertEqual(history.before, 5)
-        for entry: Double in [6, 7, 8, 9] {
-            XCTAssertEqual(history.rows.first { $0.includes(entry) }?.id, 6)
-        }
-        XCTAssertNil(history.rows.first { $0.includes(10) })
+    }
+
+    @MainActor func testCompletionIsReadWhenItsReplyArrives() {
+        let history = TranscriptHistory()
+        history.loaded = true
+        history.rows = [RichEntry(id: 5, kind: .user, blocks: [])]
+        let notice = AttentionItem(id: "done", session: "chat", kind: .done, at: 1,
+                                   source: .init(session: "chat", entry: 6), unread: true, deliveredTo: [], fact: "6")
+        XCTAssertNil(history.unreadNoticeID(notice))
+        history.rows.append(RichEntry(id: 6, kind: .assistant, blocks: []))
+        XCTAssertEqual(history.unreadNoticeID(notice), "done")
     }
 
     func testPatchPreviewStartsAtTheFirstEditAndKeepsTheOriginalLineNumbers() {

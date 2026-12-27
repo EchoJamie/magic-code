@@ -115,6 +115,10 @@ public struct UnifiedAndSplitDiffView: View {
     public var body: some View {
         VStack(spacing: 0) {
             if showHeader { header }
+            if patch.truncated == true {
+                Text(lang("变更过大，仅显示部分内容", "Large diff · Showing a partial preview"))
+                    .font(.caption).foregroundStyle(style.muted).padding(8)
+            }
             #if os(iOS)
             if !showHeader && !compact {
                 Picker("Diff", selection: $split) {

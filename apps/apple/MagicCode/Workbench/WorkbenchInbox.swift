@@ -170,11 +170,7 @@ struct WorkbenchInbox: View {
                         if let summary = selected.summary {
                             Text(summary).font(.system(size: 14)).lineSpacing(4).textSelection(.enabled)
                         }
-                        DesktopTranscriptView(store: store, session: target, mode: .report) { ref in
-                            guard store.canAccessReport(nodeId: target.nodeId) else { return }
-                            state.showSession(ref.sessionId, nodeId: target.nodeId,
-                                              source: .init(session: ref.sessionId, entry: ref.entryId))
-                        }
+                        DesktopTranscriptView(store: store, session: target, mode: .report)
                     }.frame(maxWidth: 680, alignment: .leading).padding(.horizontal, 28).padding(.vertical, 20)
                 }
                 HStack(spacing: 10) {

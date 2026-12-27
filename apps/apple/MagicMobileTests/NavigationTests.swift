@@ -22,6 +22,20 @@ import XCTest
         XCTAssertNil(MobileLink(URL(string: "magiccode://other/1")!))
     }
 
+    func testApprovalLinkRepositionsTheSameConversationWithoutDroppingTheDraft() throws {
+        let model = MobileModel()
+        let link = try XCTUnwrap(MobileLink(URL(string: "magiccode://session/chat?node=mini")!))
+        model.route(link)
+        model.draft.text = "Draft"
+        model.present(.inbox)
+        let previous = model.streamJump
+        model.route(link)
+        XCTAssertNotEqual(model.streamJump, previous)
+        XCTAssertEqual(model.session, DesktopTarget("chat", nodeId: "mini"))
+        XCTAssertNil(model.sheet)
+        XCTAssertEqual(model.draft.text, "Draft")
+    }
+
     func testChoosingWorkspaceKeepsUnsentTextAndTierAndDropsForeignFiles() {
         let model = MobileModel()
         model.draft.text = "Read the report"
@@ -55,11 +69,10 @@ import XCTest
     func testRemovingPairingClearsConversationAndDraft() {
         let model = MobileModel()
         model.invite = CompanionInvite(nodeId: "node", endpoint: "localhost", token: "fake")
-        model.open(.init("chat", nodeId: "node"), entry: 2)
+        model.open(.init("chat", nodeId: "node"))
         model.draft.text = "Draft"
         model.changePairing(nil)
         XCTAssertNil(model.session)
-        XCTAssertNil(model.entry)
         XCTAssertTrue(model.draft.text.isEmpty)
         XCTAssertFalse(model.store.connected)
     }

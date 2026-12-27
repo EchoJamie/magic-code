@@ -178,18 +178,15 @@ public struct SwarmInspector: View {
     let work: NativeWork
     let member: NativeMember?
     let debug: Bool
-    let onEvidence: (EntryReference) -> Void
     @State private var tab = 0
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
 
-    public init(store: CompanionStore, work: NativeWork, member: NativeMember?, debug: Bool,
-                onEvidence: @escaping (EntryReference) -> Void) {
+    public init(store: CompanionStore, work: NativeWork, member: NativeMember?, debug: Bool) {
         self.store = store
         self.work = work
         self.member = member
         self.debug = debug
-        self.onEvidence = onEvidence
     }
 
     private var session: DesktopTarget {
@@ -222,8 +219,7 @@ public struct SwarmInspector: View {
             if tab == 2 {
                 ScrollView { metadata.padding(12) }
             } else {
-                DesktopTranscriptView(store: store, session: session, mode: tab == 0 ? .trace : .diffs,
-                                      onEvidence: onEvidence).id(session)
+                DesktopTranscriptView(store: store, session: session, mode: tab == 0 ? .trace : .diffs).id(session)
             }
             Spacer(minLength: 0)
         }

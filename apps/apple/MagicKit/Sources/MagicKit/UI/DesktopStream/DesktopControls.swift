@@ -1,16 +1,5 @@
 import SwiftUI
 
-/// Session, report and schedule IDs are only unique within their source node.
-public struct DesktopTarget: Hashable, Sendable {
-    public let id: String
-    public let nodeId: String?
-
-    public init(_ id: String, nodeId: String?) {
-        self.id = id
-        self.nodeId = nodeId
-    }
-}
-
 extension CompanionStore {
     public func workspaceLabel(_ path: String?, nodeId: String?, name: String?) -> String {
         let folder = path.map { URL(fileURLWithPath: $0).lastPathComponent }

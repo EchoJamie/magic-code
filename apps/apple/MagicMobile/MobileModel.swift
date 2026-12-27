@@ -59,7 +59,7 @@ enum Artifact: Identifiable {
         return store.reports.first { $0.key == openedReport.key } ?? openedReport
     }
     var workspace: CompanionWorkspace?
-    var entry: Double?
+    private(set) var streamJump = 0
     var schedule: DesktopTarget?
     var undo: CompanionReport?
     var linkedReport: DesktopTarget?
@@ -105,7 +105,7 @@ enum Artifact: Identifiable {
         sheet = page
     }
 
-    func open(_ key: DesktopTarget, report: CompanionReport? = nil, entry: Double? = nil) {
+    func open(_ key: DesktopTarget, report: CompanionReport? = nil) {
         drawer = false
         sheet = nil
         artifact = nil
@@ -113,7 +113,6 @@ enum Artifact: Identifiable {
         session = key
         workspace = nil
         openedReport = report
-        self.entry = entry
         linkedReport = nil
     }
 
@@ -126,7 +125,6 @@ enum Artifact: Identifiable {
         inspected = nil
         session = nil
         openedReport = nil
-        entry = nil
         linkedReport = nil
         artifact = nil
         sheet = nil
@@ -148,11 +146,14 @@ enum Artifact: Identifiable {
     func show(_ item: CompanionReport) {
         let key = DesktopTarget(item.sessionId, nodeId: item.nodeId)
         open(key, report: item.inboxStatus == .promoted || item.outcome == .running ? nil : item)
+        streamJump += 1
     }
 
     func route(_ link: MobileLink) {
         switch link {
-        case .session(let key): open(key)
+        case .session(let key):
+            open(key)
+            streamJump += 1
         case .report(let key):
             if let report = store.reports.first(where: { $0.key == key }) { show(report) }
             else { linkedReport = key }

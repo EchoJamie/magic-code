@@ -1,6 +1,26 @@
 import Foundation
 import Observation
 
+/// Session, report and schedule IDs are only unique within their source node.
+public struct DesktopTarget: Hashable, Sendable {
+    public let id: String
+    public let nodeId: String?
+
+    public init(_ id: String, nodeId: String?) {
+        self.id = id
+        self.nodeId = nodeId
+    }
+}
+
+extension NativeProjection {
+    public var directoryNodes: Set<String> {
+        guard let cluster else { return [] }
+        var nodes = Set(cluster.peers.filter { $0.state == .online }.map(\.nodeId))
+        if let id = cluster.nodeId { nodes.insert(id) }
+        return nodes
+    }
+}
+
 @Observable @MainActor
 public final class CompanionStore {
     public private(set) var identity: ServiceIdentity?
@@ -29,7 +49,7 @@ public final class CompanionStore {
     @ObservationIgnored private var local: LocalEngine?
     @ObservationIgnored private var localBase: String?
     @ObservationIgnored private var localNode: String?
-    @ObservationIgnored var viewedReports: [String?: [String: [RichEntry]]] = [:]
+    @ObservationIgnored var viewedReports: [DesktopTarget: [RichEntry]] = [:]
 
     public func canAccessReport(nodeId: String?) -> Bool {
         connected && (!isRemote || nodeId != nil)
@@ -57,10 +77,8 @@ public final class CompanionStore {
             merged.append(row)
         }
         reports = merged.sorted { $0.startedAt > $1.startedAt }
-        let visible = Dictionary(grouping: merged, by: \.nodeId).mapValues { Set($0.map(\.sessionId)) }
-        for node in viewedReports.keys {
-            viewedReports[node] = viewedReports[node]?.filter { visible[node]?.contains($0.key) == true }
-        }
+        let visible = Set(merged.map { DesktopTarget($0.sessionId, nodeId: $0.nodeId) })
+        viewedReports = viewedReports.filter { visible.contains($0.key) }
     }
 
     public func configureLocal(executable: URL, home: URL, parent: URL? = nil) {
@@ -143,7 +161,7 @@ public final class CompanionStore {
         schedules = []
         #if os(macOS)
         reports.removeAll { $0.nodeId != nil }
-        viewedReports = viewedReports.filter { $0.key == nil }
+        viewedReports = viewedReports.filter { $0.key.nodeId == nil }
         #else
         reports = []
         #endif

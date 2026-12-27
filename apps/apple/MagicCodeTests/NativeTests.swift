@@ -532,10 +532,10 @@ extension NativeTests {
         let rows = [["Test Suite", "Assertions", "Elapsed", "Outcome"], ["MagicKitAuthTests", "84 / 84", "0.62 s", "Passed"], ["SPKIPinningTransportTests", "64 / 64", "0.85 s", "Passed"]]
         let text = "Rotated expiring companion bearer validation in KeychainTokenStore and tightened clock-skew tolerance from 300s to 60s. All 148 authorization and SPKI pinning unit tests passed on Mac mini."
         let history: [RichEntry] = [
-            .init(id: 1, at: now, kind: .assistant, blocks: [.prose(.init(spans: [.init(text: text)])), .table(.init(rows: rows.map { $0.map { [.init(text: $0)] } }))]),
-            .init(id: 2, at: now, kind: .activity, blocks: [], activity: .init(steps: [
+            .init(id: 1, kind: .assistant, blocks: [.prose(.init(spans: [.init(text: text)])), .table(.init(rows: rows.map { $0.map { [.init(text: $0)] } }))]),
+            .init(id: 2, kind: .activity, blocks: [.diff(.init(patch: patch))], activity: .init(steps: [
                 .init(id: 2, name: "read", detail: "TokenStore", ok: true),
-                .init(id: 3, name: "edit", detail: "KeychainTokenStore", ok: true, patch: patch)
+                .init(id: 3, name: "edit", detail: "KeychainTokenStore", ok: true)
             ], inspections: 6, tests: 2, elapsedMs: 1400, failed: false))
         ]
         func json(_ value: some Encodable) throws -> Any { try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) }

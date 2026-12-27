@@ -34,7 +34,7 @@ struct FilePatchCard: View {
                     }.font(.system(size: 12, design: .monospaced)).padding(.horizontal, 8).padding(.vertical, 3)
                         .background(style.bg, in: .rect(cornerRadius: 6))
                     HStack(spacing: 3) {
-                        Text(lang("查看变更", "View Diff"))
+                        Text(patch.truncated == true ? lang("预览变更", "Preview Diff") : lang("查看变更", "View Diff"))
                         Image(systemName: "chevron.right")
                     }.font(.system(size: 12.5, weight: .medium)).foregroundStyle(style.brand).fixedSize()
                 }.padding(.horizontal, 12).padding(.vertical, 10)

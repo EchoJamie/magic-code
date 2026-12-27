@@ -22,7 +22,15 @@ struct MobileConversationView: View {
                             model.present(.settings)
                         }.buttonStyle(.bordered)
                     }
-                } else if model.session == nil {
+                } else if let session = model.session {
+                    MobileConversationStream(store: model.store, session: session.id, nodeId: model.node,
+                        work: model.work, report: model.report, jump: model.streamJump,
+                        onPatch: { model.artifact = .patch($0) },
+                        onLog: { model.artifact = .log($0) },
+                        onArchive: { model.archive($0) })
+                        .id(session)
+                        .disabled(model.drawer || model.sheet != nil || (!wide && model.artifact != nil))
+                } else {
                     VStack(spacing: 12) {
                         MagicBrandMark().fill(style.brand).frame(width: 20, height: 18)
                             .frame(width: 44, height: 44).background(style.elevated, in: .rect(cornerRadius: 16))
@@ -30,15 +38,6 @@ struct MobileConversationView: View {
                         Button(model.location.isEmpty ? lang("选择工作区", "Choose workspace") : model.location, action: choose)
                             .font(.system(size: 13)).foregroundStyle(style.muted)
                     }
-                } else {
-                    MobileConversationStream(store: model.store, session: model.session?.id, nodeId: model.node,
-                        work: model.work, report: model.report, entry: model.entry,
-                        onPatch: { model.artifact = .patch($0) },
-                        onEvidence: { ref in model.open(.init(ref.sessionId, nodeId: model.node), entry: ref.entryId) },
-                        onLog: { model.artifact = .log($0) },
-                        onArchive: model.report.map { item in { model.archive(item) } })
-                        .id(model.session)
-                        .disabled(model.drawer || model.sheet != nil)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

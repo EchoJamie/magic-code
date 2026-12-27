@@ -95,19 +95,20 @@ import Vision
     remote.summary = "remote"
     remote.startedAt = 3
     store.replaceReports([local, remote], localNode: "mac", directNode: nil)
-    let body = RichEntry(id: 1, at: 1, kind: .assistant, blocks: [.prose(.init(spans: [.init(text: "local report")]))])
-    store.viewedReports[nil] = [local.sessionId: [body]]
+    let body = RichEntry(id: 1, kind: .assistant, blocks: [.prose(.init(spans: [.init(text: "local report")]))])
+    let key = DesktopTarget(local.sessionId, nodeId: nil)
+    store.viewedReports[key] = [body]
     store.disconnect()
     store.configureLocal(executable: executable, home: home, parent: home)
     store.replaceReports([remote, local], localNode: "mac", directNode: "mini")
     #expect(store.reports.map(\.nodeId) == ["mini", nil])
     #expect(store.reports.map(\.summary) == ["remote", "local"])
-    #expect(store.viewedReports[nil]?[local.sessionId] == [body])
-    #expect(store.viewedReports["mini"]?[remote.sessionId] == nil)
+    #expect(store.viewedReports[key] == [body])
+    #expect(store.viewedReports[DesktopTarget(remote.sessionId, nodeId: "mini")] == nil)
     local.inboxStatus = .archived
     store.replaceReports([local], localNode: "mac", directNode: nil)
     #expect(store.reports.map(\.inboxStatus) == [.archived])
-    #expect(store.viewedReports[nil]?[local.sessionId] == [body])
+    #expect(store.viewedReports[key] == [body])
     store.configureLocal(executable: executable, home: home, parent: home.appending(path: "other"))
     #expect(store.reports.isEmpty)
     #expect(store.viewedReports.isEmpty)

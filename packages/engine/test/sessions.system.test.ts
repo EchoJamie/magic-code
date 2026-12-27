@@ -475,6 +475,20 @@ describe('会话归档门禁、状态收敛与在途通知生命周期', () => {
     expect(rows[1]?.activity?.steps).toHaveLength(26)
     expect(rows[1]?.activity?.steps.every(s => s.name === 'read' && s.output === '对话记录中的工具输出')).toBe(true)
     expect(first.before).toBeUndefined()
+
+    const large = 'a'.repeat(600 * 1024)
+    svc.appendEntry({ kind: 'user', at: 103, content: { text: large } })
+    const block = (await history('长消息')).rich?.at(-1)?.blocks[0]
+    expect(block?.kind === 'prose' && block.spans[0]?.text.length).toBe(large.length)
+    svc.appendEntry({ kind: 'user', at: 104, content: { text: large + large } })
+    const preview = (await history('超帧')).rich?.at(-1)?.blocks[0]
+    expect(preview?.kind === 'prose' && preview.spans[0]?.text).toContain('已截断')
+    svc.appendEntry({ kind: 'assistant', at: 105, content: { text: '结论' }, payload: {
+      reasoning: large, reasoningState: {
+        protocol: 'responses', endpoint: 'https://example.test/v1', provider: 'local', model: 'm', items: [{ opaque: large }],
+      },
+    } })
+    expect((await history('推理摘要')).rich?.at(-1)?.reasoning?.length).toBe(large.length)
     expect(h.spawns).toHaveLength(0)
   })
 

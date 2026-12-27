@@ -7,21 +7,23 @@ public struct DesktopTranscriptView: View {
     let store: CompanionStore
     let session: DesktopTarget
     let mode: Mode
-    let entry: Double?
+    let reportAtTop: Bool
+    let noticeEntry: Double?
     let notice: AttentionItem?
-    let onEvidence: (EntryReference) -> Void
+    @Environment(\.controlActiveState) private var active
+    @State private var atEnd = false
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
     @State private var history = TranscriptHistory()
 
-    public init(store: CompanionStore, session: DesktopTarget, mode: Mode = .transcript,
-                entry: Double? = nil, notice: AttentionItem? = nil, onEvidence: @escaping (EntryReference) -> Void) {
+    public init(store: CompanionStore, session: DesktopTarget, mode: Mode = .transcript, reportAtTop: Bool = false,
+                noticeEntry: Double? = nil, notice: AttentionItem? = nil) {
         self.store = store
         self.session = session
         self.mode = mode
-        self.entry = entry
+        self.reportAtTop = reportAtTop
+        self.noticeEntry = noticeEntry
         self.notice = notice
-        self.onEvidence = onEvidence
     }
 
     private var trace: Bool { mode == .trace || mode == .diffs }
@@ -33,9 +35,15 @@ public struct DesktopTranscriptView: View {
                     Text(failure).foregroundStyle(style.danger).textSelection(.enabled)
                     Button(lang("重试", "Retry")) { Task { await read() } }
                 }.padding(10)
+            } else if let note = history.note {
+                Text(note).foregroundStyle(style.danger).textSelection(.enabled).padding(10)
             }
             if history.loaded {
-                if mode == .report { stream }
+                if mode == .report {
+                    stream.onChange(of: reportAtTop) { _, reached in
+                        if reached, let before = history.before { Task { await read(older: before) } }
+                    }
+                }
                 else {
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -43,8 +51,11 @@ public struct DesktopTranscriptView: View {
                         }
                         .defaultScrollAnchor(.bottom, for: .initialOffset)
                         .defaultScrollAnchor(.top, for: .alignment)
-                        .onChange(of: history.anchor, initial: true) { _, target in
-                            if let target { proxy.scrollTo(target, anchor: .center) }
+                        .onScrollGeometryChange(for: Bool.self) { geometry in
+                            geometry.visibleRect.maxY >= geometry.contentSize.height - 1
+                        } action: { _, pinned in atEnd = pinned }
+                        .onAppear {
+                            if let noticeEntry { proxy.scrollTo(noticeEntry, anchor: .center) }
                         }
                     }
                 }
@@ -52,28 +63,30 @@ public struct DesktopTranscriptView: View {
                 ProgressView().controlSize(.small).padding()
             }
         }
-        .task(id: mode == .report ? store.identity?.serviceInstance : store.projection?.revision.description) {
+        .onChange(of: active == .key && atEnd ? history.unreadNoticeID(notice) : nil) { _, id in
+            if let id, let identity = store.identity {
+                store.send(.nativeRead(.init(serviceInstance: identity.serviceInstance, nodeId: session.nodeId, ids: [id])))
+            }
+        }
+        .projectionTask(store, live: mode != .report) {
             await read()
         }
     }
 
     private var stream: some View {
         LazyVStack(alignment: .leading, spacing: trace ? 0 : 14) {
-            if let before = history.before, history.failure == nil {
+            if mode != .report, let before = history.before, history.failure == nil {
                 Color.clear.frame(height: 1)
                     .task(id: before) { await read(older: before) }
             }
             ForEach(history.rows, id: \.id) { row in
                 Group {
                     if trace {
-                        ForEach(row.activity?.steps ?? [], id: \.id) { step in
-                            if mode == .trace {
+                        if mode == .trace {
+                            ForEach(row.activity?.steps ?? [], id: \.id) { step in
                                 ToolStepView(step: step).padding(12).desktopRule(style.hairline)
-                            } else if let patch = step.patch {
-                                UnifiedAndSplitDiffView(patch: patch).padding(8)
                             }
-                        }
-                        if mode == .diffs {
+                        } else {
                             ForEach(row.blocks.indices, id: \.self) { index in
                                 if case .diff(let diff) = row.blocks[index] {
                                     UnifiedAndSplitDiffView(patch: diff.patch).padding(8)
@@ -81,13 +94,7 @@ public struct DesktopTranscriptView: View {
                             }
                         }
                     } else {
-                        DesktopEntryView(row: row, highlight: row.id == history.anchor, onEvidence: onEvidence)
-                            .background {
-                                if let notice, notice.unread, let entry = notice.source?.entry,
-                                   row.includes(entry) {
-                                    NoticeVisibility(store: store, session: session, notice: notice)
-                                }
-                            }
+                        DesktopEntryView(row: row, highlight: row.id == noticeEntry)
                     }
                 }
                 .id(row.id)
@@ -103,44 +110,22 @@ public struct DesktopTranscriptView: View {
 
     private func read(older: Double? = nil) async {
         if mode == .report, !store.canAccessReport(nodeId: session.nodeId) {
-            history.rows = store.viewedReports[session.nodeId]?[session.id] ?? []
+            history.rows = store.viewedReports[session] ?? []
             history.loaded = true
             history.before = nil
             history.failure = nil
             return
         }
-        await history.read(store: store, session: session.id, nodeId: session.nodeId, entry: entry, older: older, language: lang)
+        await history.read(store: store, session: session.id, nodeId: session.nodeId, older: older)
         if mode == .report, history.loaded {
-            store.viewedReports[session.nodeId, default: [:]][session.id] = history.rows
+            store.viewedReports[session] = history.rows
         }
-    }
-}
-
-private struct NoticeVisibility: View {
-    let store: CompanionStore
-    let session: DesktopTarget
-    let notice: AttentionItem
-    @Environment(\.controlActiveState) private var active
-    @State private var visible = false
-
-    var body: some View {
-        Color.clear
-            .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-            .onChange(of: visible && active == .key ? notice.id : nil) { _, id in
-                guard let id, let identity = store.identity,
-                      session.id == notice.session || session.id == notice.source?.session,
-                      store.projection?.works.contains(where: {
-                          $0.currentNotice == notice && ($0.origin?.nodeId ?? identity.nodeId) == (session.nodeId ?? identity.nodeId)
-                      }) == true else { return }
-                store.send(.nativeRead(.init(serviceInstance: identity.serviceInstance, nodeId: session.nodeId, ids: [id])))
-            }
     }
 }
 
 private struct DesktopEntryView: View {
     let row: RichEntry
     let highlight: Bool
-    let onEvidence: (EntryReference) -> Void
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
     @State private var thought = false
@@ -162,9 +147,7 @@ private struct DesktopEntryView: View {
                         .padding(.leading, 10).overlay(alignment: .leading) { style.edge.frame(width: 1) }
                 }
             }
-            if let activity = row.activity {
-                activityView(activity)
-            } else if row.kind == .user {
+            if row.kind == .user {
                 HStack(alignment: .top, spacing: 8) {
                     Text("❯").foregroundStyle(style.brand).font(.system(size: 14))
                     VStack(alignment: .leading) {
@@ -174,20 +157,21 @@ private struct DesktopEntryView: View {
                                     ForEach(refs.indices, id: \.self) { i in
                                         let ref = refs[i]
                                         Text((ref.kind == "skill" ? "/" : "@") + ref.label)
-                                            .foregroundStyle(style.ref).help(ref.source)
+                                            .foregroundStyle(style.ref)
                                             .padding(4).background(style.badge, in: RoundedRectangle(cornerRadius: 4))
                                     }
                                 }
                             }
                         }
-                        RichBlockView(blocks: row.blocks, onEvidence: onEvidence)
+                        RichBlockView(blocks: row.blocks)
                     }
                 }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(style.user)
             } else {
+                if let activity = row.activity { activityView(activity) }
                 if let heading {
                     Text(heading).fontWeight(.medium).foregroundStyle(style.muted)
                 }
-                RichBlockView(blocks: row.blocks, onEvidence: onEvidence)
+                if !row.blocks.isEmpty { RichBlockView(blocks: row.blocks) }
             }
         }
         .buttonStyle(.plain)
@@ -233,7 +217,6 @@ private struct DesktopEntryView: View {
         }
         ForEach(activity.steps, id: \.id) { step in
             if !grouped || steps { ToolStepView(step: step) }
-            if let patch = step.patch { UnifiedAndSplitDiffView(patch: patch) }
         }
     }
 }

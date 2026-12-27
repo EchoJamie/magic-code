@@ -21,12 +21,12 @@ function diagram(nodes: MermaidNode[], edges: MermaidEdge[], direction: Directio
   return {
     width: graph.graph().width!,
     height: graph.graph().height!,
-    nodes: nodes.map(node => {
-      const { x, y, width, height } = graph.node(node.id)
+    nodes: nodes.map(({ id, ...node }) => {
+      const { x, y, width, height } = graph.node(id)
       return { ...node, x: x!, y: y!, width, height }
     }),
-    edges: edges.map((edge, index) => {
-      const { x, y, points } = graph.edge(edge.source, edge.target, String(index))
+    edges: edges.map(({ source, target, ...edge }, index) => {
+      const { x, y, points } = graph.edge(source, target, String(index))
       return { ...edge, points: points!, ...(edge.label ? { labelAt: { x: x!, y: y! } } : {}) }
     }),
   }

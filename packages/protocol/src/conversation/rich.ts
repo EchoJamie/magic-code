@@ -1,6 +1,3 @@
-import type { EntryReference } from './work-coordination.ts'
-
-/** 连续排版使用的样式片段。证据定位保留在原文位置，不在客户端重扫 Markdown。 */
 export type RichSpan = {
   readonly text: string
   readonly bold?: boolean
@@ -8,7 +5,6 @@ export type RichSpan = {
   readonly strike?: boolean
   readonly code?: boolean
   readonly href?: string
-  readonly evidenceRef?: EntryReference
 }
 
 export type RichToken = {
@@ -31,13 +27,13 @@ export type FilePatch = {
   /** 整写只有新内容，没有原文件时不推测增删统计。 */
   readonly added?: number
   readonly removed?: number
+  readonly truncated?: boolean
   readonly lines: readonly RichDiffLine[]
 }
 
 export type RichPoint = { readonly x: number; readonly y: number }
 
 export type RichNode = {
-  readonly id: string
   readonly label: string
   readonly shape: string
   readonly x: number
@@ -47,8 +43,6 @@ export type RichNode = {
 }
 
 export type RichEdge = {
-  readonly source: string
-  readonly target: string
   readonly points: readonly RichPoint[]
   readonly label?: string
   readonly labelAt?: RichPoint
@@ -78,15 +72,12 @@ export type RichBlock =
 
 export type RichStep = {
   readonly id: number
-  readonly call?: string
   readonly name: string
   readonly detail: string
-  readonly resultId?: number
   readonly ok?: boolean
   readonly notExecuted?: boolean
   readonly elapsedMs?: number
   readonly output?: string
-  readonly patch?: FilePatch
 }
 
 export type RichActivity = {
@@ -99,13 +90,11 @@ export type RichActivity = {
 
 export type RichRef = {
   readonly kind: string
-  readonly source: string
   readonly label: string
 }
 
 export type RichEntry = {
   readonly id: number
-  readonly at: number
   readonly kind: 'user' | 'assistant' | 'notice' | 'handoff' | 'local' | 'agent-message' | 'summary' | 'activity'
   readonly blocks: readonly RichBlock[]
   readonly reasoning?: string

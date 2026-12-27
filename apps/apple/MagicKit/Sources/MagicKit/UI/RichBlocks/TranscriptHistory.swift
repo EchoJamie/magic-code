@@ -1,50 +1,36 @@
 import Foundation
 import Observation
 
-extension RichEntry {
-    func includes(_ entry: Double) -> Bool {
-        id == entry || activity?.steps.contains { $0.id == entry || $0.resultId == entry } == true
-    }
-}
-
 @MainActor @Observable
 final class TranscriptHistory {
     var rows: [RichEntry] = []
     var before: Double?
     var failure: String?
+    var note: String?
     var loaded = false
-    var anchor: Double?
 
-    // 一个工具组可能同时承载调用、结果和多条可跳转证据。只对指定证据向前追页。
-    func read(store: CompanionStore, session: String, nodeId: String?, entry: Double?, older: Double?,
-              language: MagicLanguage) async {
+    func unreadNoticeID(_ notice: AttentionItem?) -> String? {
+        guard loaded, let notice, notice.unread else { return nil }
+        if let entry = notice.source?.entry, (rows.last?.id ?? 0) < entry { return nil }
+        return notice.id
+    }
+
+    func read(store: CompanionStore, session: String, nodeId: String?, older: Double?) async {
         do {
-            var cursor = older
-            var batch: [RichEntry] = []
-            var match: Double?
-            let target = older == nil ? entry : nil
-            repeat {
-                let result = try await store.rpc(.companionHistory(.init(
-                    request: UUID().uuidString, nodeId: nodeId, session: session, before: cursor)))
-                try Task.checkCancellation()
-                let entries = result.rich ?? []
-                batch.insert(contentsOf: entries, at: 0)
-                cursor = result.before
-                guard let target else { break }
-                match = entries.first { $0.includes(target) }?.id
-                if match == nil { match = rows.first { $0.includes(target) }?.id }
-                guard match == nil, let cursor, cursor > target else { break }
-            } while true
+            let result = try await store.rpc(.companionHistory(.init(
+                request: UUID().uuidString, nodeId: nodeId, session: session, before: older)))
+            try Task.checkCancellation()
+            let batch = result.rich ?? []
             if let older {
                 guard before == older else { return }
                 rows.insert(contentsOf: batch, at: 0)
-                before = cursor
+                before = result.before
             } else {
-                mergeLatest(batch, before: cursor)
-                anchor = match
+                note = result.note
+                mergeLatest(batch, before: result.before)
             }
             loaded = true
-            failure = entry != nil && anchor == nil ? language("找不到引用的记录", "Referenced entry unavailable") : nil
+            failure = nil
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }
         }

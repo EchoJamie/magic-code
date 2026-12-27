@@ -1,8 +1,8 @@
 import {
-  computeReplacementDiff, hasUnifiedHunk, highlightCode, parseUnifiedDiff,
+  computeReplacementDiff, hasUnifiedHunk, highlightCode, parseUnifiedDiff, parseUnifiedFiles,
   type DiffLine, type DiffModel,
 } from '@magic/content'
-import type { FilePatch, RichDiffLine, RichToken, ToolCallPayload } from '@magic/protocol'
+import type { FilePatch, RichBlock, RichDiffLine, RichToken, ToolCallPayload, ToolResultPayload } from '@magic/protocol'
 
 /** 在词级变更边界切分语法 Token，客户端直接按片段设置前景色与背景色。 */
 function coloredLine(line: DiffLine, tokens: readonly RichToken[]): RichToken[] {
@@ -48,22 +48,24 @@ function filePatch(models: DiffModel[], path?: string): FilePatch {
   return { path, lines, added, removed }
 }
 
-export function unifiedPatch(text: string): FilePatch {
-  const path = /^\+\+\+ (?:b\/)?([^\n\t]+)/m.exec(text)?.[1]
-  return filePatch([parseUnifiedDiff(text)], path)
+export function unifiedDiffs(text: string): RichBlock[] {
+  return parseUnifiedFiles(text).map(({ model, path }) => ({ kind: 'diff', patch: filePatch([model], path) }))
 }
 
-export function toolPatch({ name, args }: ToolCallPayload, output: string): FilePatch | undefined {
+export function toolDiffs({ name, args }: ToolCallPayload, output: string, editPatch: ToolResultPayload['editPatch']): RichBlock[] {
   if (name === 'edit') {
-    const edits = (args.edits ?? [args]) as readonly { old: string; new: string }[]
-    return filePatch(edits.map(edit => computeReplacementDiff(edit.old, edit.new)), args.path as string)
+    if (editPatch === '') return []
+    // 旧历史只有调用参数，无法确定完整文件中的绝对行号。
+    const models = editPatch === undefined
+      ? ((args.edits ?? [args]) as readonly { old: string; new: string }[]).map(edit => computeReplacementDiff(edit.old, edit.new))
+      : [parseUnifiedDiff(editPatch)]
+    return [{ kind: 'diff', patch: filePatch(models, args.path as string) }]
   }
   if (name === 'write') {
     const path = args.path as string
     const content = args.content as string
     const syntax = highlightCode(content, path.split('.').pop()!)
-    return { path, lines: syntax.map((tokens, row) => ({ kind: 'context', row, newLine: row + 1, tokens })) }
+    return [{ kind: 'diff', patch: { path, lines: syntax.map((tokens, row) => ({ kind: 'context', row, newLine: row + 1, tokens })) } }]
   }
-  if (name === 'exec' && hasUnifiedHunk(output)) return unifiedPatch(output)
-  return undefined
+  return name === 'exec' && hasUnifiedHunk(output) ? unifiedDiffs(output) : []
 }
