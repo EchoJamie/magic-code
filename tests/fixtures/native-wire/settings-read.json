@@ -1,10 +1,8 @@
 {
-  "family": "SettingsRequest",
+  "family": "NativeRequest",
   "valid": true,
   "message": {
-    "request": "settings-one",
-    "base": "/tmp/synthetic",
-    "configPath": "/tmp/synthetic/config.json",
-    "home": "/tmp/synthetic"
+    "t": "companion.settings.read",
+    "request": "settings-one"
   }
 }

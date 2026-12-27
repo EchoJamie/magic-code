@@ -26,7 +26,6 @@ enum AppAppearance: String, CaseIterable {
     var engineReady: Bool { phase == .ready }
     var canChangeData: Bool { localImpact.isEmpty && phase != .stopping }
     var debugMode = false
-    var evidencePaths: [String] { store.projection?.evidencePaths ?? [] }
     var logDirectory: String { base.appendingPathComponent("logs").path }
     var logProblem: String?
     var integrationNote: String?

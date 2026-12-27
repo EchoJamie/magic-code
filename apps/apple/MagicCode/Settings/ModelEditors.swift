@@ -39,7 +39,7 @@ struct ModelPreferences: View {
                     }
                 }.padding(3).background(style.bg, in: RoundedRectangle(cornerRadius: 6))
             }
-            if let id = selectedProvider {
+            if let tier, case .string(let id) = config["models"][tier.rawValue]["provider"], providers.contains(id) {
                 let entry = config["providers"][id]
                 let source = entry["keySource"].textValue
                 let name = entry["name"].textValue
@@ -52,7 +52,11 @@ struct ModelPreferences: View {
                         }.foregroundStyle(source == "missing" ? style.warn : style.ok)
                     }.buttonStyle(.plain).help(lang("编辑连接", "Edit Provider"))
                 }
-            } else {
+            } else if let tier, !providers.isEmpty {
+                SettingRow(tier.rawValue.capitalized, lang("尚未绑定供应商", "No provider assigned")) {
+                    Button(lang("配置映射…", "Configure Mapping…")) { choice = tier }
+                }
+            } else if providers.isEmpty && form.result?.error == nil {
                 SettingRow(lang("供应商", "Providers"), lang("尚未添加连接", "No providers configured")) {
                     Button(lang("添加连接…", "Add Provider…")) { providerID = "" }
                 }
@@ -86,10 +90,12 @@ struct ModelPreferences: View {
                 }
                 ForEach(ModelChoice.allCases, id: \.self) { value in
                     let entry = config["models"][value.rawValue]
-                    SettingRow(value.rawValue.capitalized, entry == .null ? lang("未配置", "Not configured") :
+                    let unreadable = form.result?.error != nil
+                    let empty = unreadable ? lang("无法读取", "Unavailable") : lang("未配置", "Not configured")
+                    SettingRow(value.rawValue.capitalized, entry == .null ? empty :
                         "\(entry["provider"].textValue) · \(entry["model"].textValue)") {
-                        Button(lang("编辑…", "Edit…")) { choice = value }
-                        if entry != .null {
+                        if !unreadable { Button(lang("编辑…", "Edit…")) { choice = value } }
+                        if entry != .null || unreadable {
                             RemoveSetting(name: value.rawValue, action: .modelClear(.init(choice: value.rawValue)))
                         }
                     }
@@ -106,14 +112,6 @@ struct ModelPreferences: View {
         .sheet(isPresented: presented($specifications)) {
             if let specifications { SpecificationEditor(provider: specifications, snapshot: snapshot) }
         }
-    }
-
-    private var selectedProvider: String? {
-        if let tier {
-            let id = config["models"][tier.rawValue]["provider"].textValue
-            if providers.contains(id) { return id }
-        }
-        return providers.first
     }
 
     private func credential(_ source: String) -> String {
@@ -199,9 +197,8 @@ private struct ProviderEditor: View {
                     ForEach(ProviderAuth.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
                 }
             }
-            if vendor == nil || draft.baseURL?.isEmpty == false {
-                TextField(lang("服务基础地址", "Base URL"), text: $draft.baseURL.orEmpty)
-            }
+            TextField(vendor == nil ? lang("服务基础地址", "Base URL") : lang("服务基础地址（可选）", "Base URL (optional)"),
+                      text: $draft.baseURL.orEmpty)
             Picker(lang("接入协议", "Protocol"), selection: Binding(
                 get: { draft.protocol ?? nil }, set: { draft.protocol = .some($0) }
             )) {
@@ -240,7 +237,7 @@ private struct MappingEditor: View {
         let entry = config["models"][choice.rawValue]
         let provider = entry == .null ? config["providers"].fields.keys.sorted().first ?? "" : entry["provider"].textValue
         _draft = State(initialValue: .init(choice: choice, provider: provider, model: entry["model"].textValue,
-                                          initialize: config["models"].fields.isEmpty))
+                                          initialize: config["models"].fields.isEmpty ? true : nil))
     }
 
     var body: some View {
@@ -249,9 +246,9 @@ private struct MappingEditor: View {
                 ForEach(JSONValue.object(snapshot.configuration)["providers"].fields.keys.sorted(), id: \.self) { Text($0) }
             }
             ModelField(snapshot: snapshot, provider: draft.provider, modelID: $draft.model)
-            Toggle(lang("用此型号补齐空缺档位", "Fill unconfigured tiers with this model"), isOn: Binding(
-                get: { draft.initialize == true }, set: { draft.initialize = $0 }
-            ))
+            if let initialize = Binding($draft.initialize) {
+                Toggle(lang("用此型号补齐空缺档位", "Fill unconfigured tiers with this model"), isOn: initialize)
+            }
         }
     }
 }

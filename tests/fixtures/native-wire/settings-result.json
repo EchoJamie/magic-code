@@ -1,10 +1,10 @@
 {
-  "family": "SettingsResult",
+  "family": "NativeResponse",
   "valid": true,
   "message": {
+    "t": "companion.result",
     "request": "settings-one",
     "snapshot": {
-      "preview": {},
       "configPath": "/tmp/synthetic/config.json",
       "base": "/tmp/synthetic",
       "stamp": null,
@@ -13,9 +13,6 @@
       "vendors": [],
       "sources": []
     },
-    "note": "已保存",
-    "base": "/tmp/synthetic",
-    "configPath": "/tmp/synthetic/config.json",
-    "saved": true
+    "note": "已保存"
   }
 }

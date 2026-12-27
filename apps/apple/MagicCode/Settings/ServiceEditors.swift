@@ -91,24 +91,31 @@ private struct McpEditor: View {
     let entry: JSONValue
     @State private var name: String
     @State private var http: Bool
-    @State private var endpoint: String
+    @State private var command: String
+    @State private var url: String
     @State private var args: [String]
-    @State private var secrets: [Secret]
+    @State private var env: [Secret]
+    @State private var headers: [Secret]
+
+    private var secrets: Binding<[Secret]> { http ? $headers : $env }
 
     init(name: String, entry: JSONValue) {
         self.entry = entry
         let isHTTP = entry["url"] != .null
         _name = State(initialValue: name)
         _http = State(initialValue: isHTTP)
-        _endpoint = State(initialValue: entry[isHTTP ? "url" : "command"].textValue)
+        _command = State(initialValue: entry["command"].textValue)
+        _url = State(initialValue: entry["url"].textValue)
         _args = State(initialValue: entry["args"].items.map(\.textValue))
-        _secrets = State(initialValue: entry["secretNames"].items.map { Secret(name: $0.textValue, existing: true) })
+        let names = entry["secretNames"].items.map { Secret(name: $0.textValue, existing: true) }
+        _env = State(initialValue: isHTTP ? [] : names)
+        _headers = State(initialValue: isHTTP ? names : [])
     }
 
     private func save() -> SettingsAction {
-        let server = http ? McpServerConfig.mcpHttpConfig(.init(url: endpoint)) : .mcpStdioConfig(.init(command: endpoint, args: args))
+        let server = http ? McpServerConfig.mcpHttpConfig(.init(url: url)) : .mcpStdioConfig(.init(command: command, args: args))
         var updates: [String: String?] = [:]
-        for secret in secrets {
+        for secret in secrets.wrappedValue {
             if secret.remove { updates[secret.name] = .some(nil) }
             else if !secret.value.isEmpty || !secret.existing { updates[secret.name] = secret.value }
         }
@@ -121,8 +128,12 @@ private struct McpEditor: View {
             Picker(lang("传输方式", "Transport"), selection: $http) {
                 Text("stdio").tag(false)
                 Text("HTTP").tag(true)
-            }.pickerStyle(.segmented).disabled(entry != .null)
-            TextField(http ? "URL" : lang("命令", "Command"), text: $endpoint)
+            }.pickerStyle(.segmented)
+            if http != (entry["url"] != .null), !entry["secretNames"].items.isEmpty {
+                Text(lang("保存后将移除原传输方式的凭据。", "Saving removes credentials for the previous transport."))
+                    .foregroundStyle(.secondary)
+            }
+            TextField(http ? "URL" : lang("命令", "Command"), text: http ? $url : $command)
             if !http {
                 ForEach(args.indices, id: \.self) { index in
                     HStack {
@@ -133,7 +144,7 @@ private struct McpEditor: View {
                 Button(lang("添加参数", "Add Argument")) { args.append("") }
             }
             Text(http ? lang("请求头", "Headers") : lang("环境变量", "Environment Variables"))
-            ForEach($secrets) { $secret in
+            ForEach(secrets) { $secret in
                 HStack {
                     TextField(lang("名称", "Name"), text: $secret.name).disabled(secret.existing)
                     SecureField(secret.existing ? lang("留空保留", "Leave blank to keep") : lang("值", "Value"), text: $secret.value)
@@ -141,11 +152,11 @@ private struct McpEditor: View {
                     if secret.existing {
                         Toggle(lang("清除", "Clear"), isOn: $secret.remove).toggleStyle(.checkbox)
                     } else {
-                        Button(lang("移除", "Remove")) { secrets.removeAll { $0.id == secret.id } }
+                        Button(lang("移除", "Remove")) { secrets.wrappedValue.removeAll { $0.id == secret.id } }
                     }
                 }
             }
-            Button(lang("添加字段", "Add Field")) { secrets.append(Secret(name: "")) }
+            Button(lang("添加字段", "Add Field")) { secrets.wrappedValue.append(Secret(name: "")) }
         }
     }
 }
@@ -362,11 +373,6 @@ struct DataPreferences: View {
             if form.nodeID == nil {
                 SettingRow(lang("本机日志", "Local Logs"), model.logProblem ?? model.logDirectory) {
                     Button(lang("打开", "Open")) { NSWorkspace.shared.open(URL(fileURLWithPath: model.logDirectory)) }
-                }
-                ForEach(model.evidencePaths, id: \.self) { path in
-                    SettingRow(lang("证据目录", "Evidence Directory"), path) {
-                        Button(lang("打开", "Open")) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
-                    }
                 }
             }
         }

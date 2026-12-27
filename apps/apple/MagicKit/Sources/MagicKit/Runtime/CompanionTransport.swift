@@ -190,8 +190,7 @@ struct LocalEngine {
         if preferences { arguments.append("--preferences") }
         // 配置损坏时退出码为 1，响应仍含修复所需的路径和版本戳。
         let (_, data) = try await EngineCommand.run(executable, arguments, input: JSONEncoder().encode(request))
-        guard case .companionResult(let result) = try JSONDecoder().decode(CompanionResponse.self, from: data),
-              result.request == request.request else { throw URLError(.badServerResponse) }
+        guard case .companionResult(let result) = try JSONDecoder().decode(CompanionResponse.self, from: data) else { throw URLError(.badServerResponse) }
         return result
     }
 

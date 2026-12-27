@@ -1,4 +1,4 @@
-import { diagnosticsOf, publicVoiceConfig, type MagicHome } from '@magic/protocol'
+import { diagnosticsOf, type MagicHome } from '@magic/protocol'
 import { saveDiagnostics } from './diagnostics.ts'
 /** 原生设置的应用动作；复用配置解析、保存、缓存和授权，不装配工作。 */
 import { readFileSync, realpathSync, statSync } from 'node:fs'
@@ -10,7 +10,7 @@ import { resolveWorkspaceFactory, type CodingOrInjection } from '../coding-defau
 import type { FetchLike, ModelInfoService } from '@magic/agent-core'
 import { createModelInfoService, resolveConnection, selectModel, vendorCatalog } from '@magic/agent-core'
 import { searchModelsDev as searchModelsDevCatalog } from '@magic/agent-core'
-import { loadConfig, loadPreferences, parseConfig, webReferenceProblem, type LoadedConfig } from './index.ts'
+import { loadConfig, parseConfig, webReferenceProblem, type LoadedConfig } from './index.ts'
 import { editConfigFile, saveProvider, removeProvider, configureModel, saveDefaultTier, configureWeb, setPreferences } from './index.ts'
 import { createFileModelInfoCache } from './model-cache.ts'
 import { createModelsDevResource } from './models-dev-resource.ts'
@@ -49,12 +49,9 @@ export function createSettings(context: SettingsContext) {
     }
     return info
   }
-  async function read(includePreferences = true): Promise<Omit<SettingsSnapshot, 'preview'>> {
-    const stamp = configStamp(configPath)
-    const preferencesStamp = includePreferences ? configStamp(preferencesPath) : undefined
+  async function read(): Promise<SettingsSnapshot> {
     const loaded = loadConfig({ magic: context.magic, path: configPath })
-    const config = loaded.config
-    const prefs = includePreferences ? loadPreferences({ magic: context.magic, path: preferencesPath }).preferences : undefined
+    const { config, stamp = null } = loaded
     const providers = Object.fromEntries(Object.entries(config.providers).map(([id, { apiKey, ...entry }]) => [id, {
       ...entry, keyConfigured: entry.auth !== 'none' && !!apiKey?.trim(), keySource: entry.auth === 'none' ? 'none' : apiKey?.trim() ? 'config' : context.environment[apiKeyEnvVarOf(id)]?.trim() ? 'env' : 'missing',
     }]))
@@ -69,15 +66,6 @@ export function createSettings(context: SettingsContext) {
       defaultTier: config.defaultTier ?? 'cantrip',
       mcp: { servers }, rules: raw.rules ?? {}, skills: raw.skills ?? {},
       ...(raw.workspaceRoots === undefined ? {} : { workspaceRoots: raw.workspaceRoots }),
-      ...(prefs && {
-        inputMode: prefs.inputMode ?? 'queue',
-        turnDuration: prefs.turnDuration ?? 'elapsed',
-        experimental: prefs.experimental ?? {},
-        ...(prefs.voice === undefined ? {} : { voice: publicVoiceConfig(prefs.voice, context.environment) }),
-        statusLine: prefs.statusLine ?? { cells: ['session', 'branch', 'model', 'context'], color: true },
-        motion: prefs.motion ?? {},
-        theme: prefs.theme ?? {},
-      }),
     }
     const sources = ['rules.sources', 'rules.linkSources', 'skills.sources'].flatMap(source => {
       const [section, key] = source.split('.') as [string, string]
@@ -90,12 +78,11 @@ export function createSettings(context: SettingsContext) {
       })
     })
     const currentInfo = modelInfo(loaded)
-    if (includePreferences && Object.keys(config.providers).length) await currentInfo.refreshMetadata()
     const reader = await readModelCatalog(loaded, context.magic, undefined, undefined, context.now ?? Date.now, currentInfo)
     const catalog = providerCatalog({ ...reader, env: context.environment }).entries
-    if (configStamp(configPath) !== stamp || (includePreferences && configStamp(preferencesPath) !== preferencesStamp)) throw new Error('配置在读取期间已改变，请重新读取')
+    if (configStamp(configPath) !== stamp) throw new Error('配置在读取期间已改变，请重新读取')
     return {
-      configPath, base: context.magic.base, stamp, ...(includePreferences && { preferencesPath, preferencesStamp }), configuration, catalog,
+      configPath, base: context.magic.base, stamp, configuration, catalog,
       vendors: vendorCatalog(), sources,
     }
   }

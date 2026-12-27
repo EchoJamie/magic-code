@@ -12,6 +12,30 @@ extension JSONValue {
     }
 }
 
+extension MagicLanguage {
+    func settingsNote(_ note: String) -> String {
+        if chinese { return note }
+        return note.components(separatedBy: "；").map { message in
+            switch message {
+            case "已保存": "Saved."
+            case "诊断设置已保存": "Diagnostics settings saved."
+            case "运行中的入口随后采用，离线入口下次启动采用": "Running clients will update shortly. Offline clients update on next launch."
+            case "服务地址已变更，已清除旧 API Key": "The service address changed. The previous API key was cleared."
+            case "模型列表与 Models.dev 资料已刷新": "Model list and Models.dev metadata refreshed."
+            case "Models.dev 资料已刷新": "Models.dev metadata refreshed."
+            case "未发起模型调用": "No model call was made."
+            case "之后解析模型配置时采用，已有 Agent 的选择保留": "Existing agents keep their selections. New selections use the updated configuration."
+            case "后续创建采用，已有成员保留": "Changes apply to new members."
+            case "下一次工具调用采用，已有工作保持原配置": "Changes apply on the next tool call. Current work keeps its settings."
+            case "运行中的会话将自动热加载，下一轮模型请求采用": "Running sessions reload automatically before the next model request."
+            case "运行中的会话将自动热加载，下一轮请求或 /skills 采用": "Running sessions reload automatically on the next request or /skills."
+            case "下次装配时采用，已有工作保持原配置": "New sessions use these settings. Existing work keeps its configuration."
+            default: message
+            }
+        }.joined(separator: " ")
+    }
+}
+
 @MainActor @Observable final class SettingsForm {
     let store: CompanionStore
     let nodeID: String?
@@ -19,7 +43,6 @@ extension JSONValue {
     private(set) var result: CompanionResult?
     private(set) var busy = false
     var problem: String?
-    var notice: String?
 
     init(store: CompanionStore, nodeID: String?, localPreferences: Bool) {
         self.store = store
@@ -45,7 +68,6 @@ extension JSONValue {
             // 解析失败也可能携带可修复快照。写冲突时保留原指纹，避免草稿覆盖并发修改。
             if action == nil || response.error == nil { result = response }
             problem = response.error
-            notice = response.note
             return response.error == nil
         } catch {
             problem = error.localizedDescription
@@ -96,8 +118,8 @@ struct SettingsContent: View {
             }
             if let problem = form.problem {
                 Text(problem).foregroundStyle(style.danger).textSelection(.enabled)
-            } else if let notice = form.notice {
-                Label(lang(notice, "Saved. Changes apply when the engine next reads this setting."), systemImage: "checkmark")
+            } else if let notice = form.result?.note {
+                Label(lang.settingsNote(notice), systemImage: "checkmark")
                     .foregroundStyle(style.ok)
             }
             VStack(alignment: .leading, spacing: 16) {

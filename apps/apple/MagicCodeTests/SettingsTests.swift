@@ -2,6 +2,15 @@ import MagicKit
 import XCTest
 
 extension NativeTests {
+    func testSettingsRefreshKeepsTheActualOutcomeAndAdditionalDetails() {
+        let note = "Models.dev 资料已刷新；未发起模型调用；demo"
+        XCTAssertEqual(MagicLanguage.zhHans.settingsNote(note), note)
+        let english = MagicLanguage.en.settingsNote(note)
+        XCTAssertTrue(english.contains("refreshed"))
+        XCTAssertFalse(english.contains("Saved"))
+        XCTAssertTrue(english.contains("demo"))
+    }
+
     @MainActor func testOfflineSettingsProtectDraftAndKeepPreferencesLocal() async throws {
         let home = try temp()
         let base = home.appendingPathComponent(".magic")
@@ -21,6 +30,8 @@ extension NativeTests {
         XCTAssertNotNil(remote.problem)
         XCTAssertNil(remote.result?.snapshot)
 
+        await preferences.submit(.prefsSet(.init(voiceConfig: .init(openai: .init(model: " ")))))
+        XCTAssertTrue(preferences.problem?.contains("voice.openai.model") == true)
         let voice = VoiceConfigPatchOpenai(baseURL: "https://voice.invalid/v1", model: "asr", apiKey: "FAKE_VOICE_KEY")
         await preferences.submit(.prefsSet(.init(voiceConfig: .init(backend: .openai, openai: voice), voice: true)))
         XCTAssertEqual(preferences.result?.preferences?.experimental?.voice, true)
@@ -69,5 +80,14 @@ extension NativeTests {
         XCTAssertEqual(form.result?.snapshot?.configuration["defaultTier"], .string("spell"))
         let preserved = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))
         XCTAssertEqual(preserved["keep"], .number(1))
+
+        try Data(#"{"models":{"spell":{"provider":"missing","model":"m"}},"keep":1}"#.utf8).write(to: file)
+        await form.submit()
+        XCTAssertNotNil(form.result?.error)
+        await form.submit(.modelClear(.init(choice: "spell")))
+        XCTAssertNil(form.problem)
+        let repaired = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))
+        XCTAssertEqual(repaired["models"]["spell"], .null)
+        XCTAssertEqual(repaired["keep"], .number(1))
     }
 }

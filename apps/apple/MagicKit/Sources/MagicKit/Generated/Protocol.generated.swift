@@ -1964,37 +1964,28 @@ public struct SettingsSnapshotSources: Codable, Hashable, Sendable {
 }
 
 public struct SettingsSnapshot: Codable, Hashable, Sendable {
-    public var preview: [String: JSONValue]
     public var configPath: String
-    public var preferencesPath: String?
     public var base: String
     public var stamp: String?
-    public var preferencesStamp: String??
     public var configuration: [String: JSONValue]
     public var catalog: [JSONValue]
     public var vendors: [JSONValue]
     public var sources: [SettingsSnapshotSources]
-    public init(preview: [String: JSONValue], configPath: String, preferencesPath: String? = nil, base: String, stamp: String?, preferencesStamp: String?? = nil, configuration: [String: JSONValue], catalog: [JSONValue], vendors: [JSONValue], sources: [SettingsSnapshotSources]) {
-        self.preview = preview
+    public init(configPath: String, base: String, stamp: String?, configuration: [String: JSONValue], catalog: [JSONValue], vendors: [JSONValue], sources: [SettingsSnapshotSources]) {
         self.configPath = configPath
-        self.preferencesPath = preferencesPath
         self.base = base
         self.stamp = stamp
-        self.preferencesStamp = preferencesStamp
         self.configuration = configuration
         self.catalog = catalog
         self.vendors = vendors
         self.sources = sources
     }
-    private enum CodingKeys: String, CodingKey { case preview, configPath, preferencesPath, base, stamp, preferencesStamp, configuration, catalog, vendors, sources }
+    private enum CodingKeys: String, CodingKey { case configPath, base, stamp, configuration, catalog, vendors, sources }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.preview = try c.decode([String: JSONValue].self, forKey: .preview)
         self.configPath = try c.decode(String.self, forKey: .configPath)
-        self.preferencesPath = try c.decodeIfPresent(String.self, forKey: .preferencesPath)
         self.base = try c.decode(String.self, forKey: .base)
         self.stamp = try c.decode(String?.self, forKey: .stamp)
-        self.preferencesStamp = c.contains(.preferencesStamp) ? .some(try c.decode(String?.self, forKey: .preferencesStamp)) : nil
         self.configuration = try c.decode([String: JSONValue].self, forKey: .configuration)
         self.catalog = try c.decode([JSONValue].self, forKey: .catalog)
         self.vendors = try c.decode([JSONValue].self, forKey: .vendors)
@@ -2002,12 +1993,9 @@ public struct SettingsSnapshot: Codable, Hashable, Sendable {
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(self.preview, forKey: .preview)
         try c.encode(self.configPath, forKey: .configPath)
-        try c.encodeIfPresent(self.preferencesPath, forKey: .preferencesPath)
         try c.encode(self.base, forKey: .base)
         try c.encode(self.stamp, forKey: .stamp)
-        try c.encodeIfPresent(self.preferencesStamp, forKey: .preferencesStamp)
         try c.encode(self.configuration, forKey: .configuration)
         try c.encode(self.catalog, forKey: .catalog)
         try c.encode(self.vendors, forKey: .vendors)

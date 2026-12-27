@@ -51,7 +51,7 @@ private func roundTrip<T: Codable>(_ type: T.Type, _ json: String) throws -> T {
     let response = try roundTrip(CompanionResponse.self, """
     {"t":"companion.result","request":"r4","snapshot":{
       "configPath":"/sandbox/config.json","base":"/sandbox","stamp":null,
-      "configuration":{"providers":{"demo":{"enabled":true}}},"preview":{},"catalog":[],"vendors":[],"sources":[]},
+      "configuration":{"providers":{"demo":{"enabled":true}}},"catalog":[],"vendors":[],"sources":[]},
      "rich":[{"id":4,"at":1,"kind":"assistant","blocks":[{"kind":"rule"},
        {"kind":"table","rows":[[[{"text":"OK","bold":true}]]]}]}]}
     """)

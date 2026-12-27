@@ -16,6 +16,7 @@ import {
   assemble,
   configStamp,
   createRecordsStore,
+  createModelsDevResource,
   createSettings,
   editConfigFile,
   linkOf,
@@ -64,8 +65,7 @@ function setupSettings() {
     config,
     settings,
     apply: async (action: SettingsAction) => {
-      const snap = await settings.read()
-      return settings.apply(action, action.type === 'prefs.set' ? (snap.preferencesStamp ?? null) : snap.stamp)
+      return settings.apply(action, configStamp(action.type === 'prefs.set' ? join(magic.base, 'preferences.json') : config))
     },
   }
 }
@@ -377,7 +377,7 @@ describe('停机设置、Manager 与协作消费联调', () => {
             expect(result.snapshot).toBeUndefined()
             expect(result.preferences).toEqual(sanitizePreferences(expected, env))
           } else {
-            const read = await settings.read(false)
+            const read = await settings.read()
             expect(result.snapshot?.configuration).toEqual(read.configuration)
             expect(result.snapshot?.catalog).toEqual(read.catalog)
             expect(result.preferences).toBeUndefined()
@@ -580,14 +580,11 @@ describe('停机设置、Manager 与协作消费联调', () => {
     {
       const g = nativeGround()
       const id = 'MiniMax-M3.1-Flash'
-      const settings = createSettings({
-        magic: { base: g.base, home: g.home },
-        environment: {},
-        fetch: async (input) => {
-          expect(String(input)).toBe('https://models.dev/api.json')
-          return Response.json(nativeModelsDevCatalog)
-        },
-      })
+      const fetchCatalog: SettingsContext['fetch'] = async (input) => {
+        expect(String(input)).toBe('https://models.dev/api.json')
+        return Response.json(nativeModelsDevCatalog)
+      }
+      const settings = createSettings({ magic: g, environment: {}, fetch: fetchCatalog })
       try {
         writeFileSync(
           g.configPath,
@@ -599,7 +596,7 @@ describe('停机设置、Manager 与协作消费联调', () => {
             models: { spell: { provider: 'official', model: id } },
           }),
         )
-        await settings.read()
+        await createModelsDevResource(g.base, fetchCatalog).refresh()
         const native = await runOfflineSettings(g)
         const row = native.snapshot!.catalog[0] as ModelCatalogRow
         expect(row.modelInfo?.[id]?.limits).toEqual({ maxContextTokens: 1_000_000, maxOutputTokens: 512_000 })
