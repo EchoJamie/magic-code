@@ -24,7 +24,7 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" xcodebuild \
+xcodebuild \
   -project apps/apple/MagicCode.xcodeproj -scheme MagicCode -configuration Debug \
   -derivedDataPath "$OUTPUT/DerivedData" -destination 'platform=macOS,arch=arm64' \
   -parallel-testing-enabled NO -resultBundlePath "$TEMP/NativeTests.xcresult" test CODE_SIGNING_ALLOWED=NO \

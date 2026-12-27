@@ -197,15 +197,12 @@ final class NativeTests: XCTestCase {
         return window
     }
 
-    @MainActor private func assertFrameRender(_ window: NSWindow, name: String, offscreen: Bool = true) async throws {
+    @MainActor private func assertFrameRender(_ window: NSWindow, name: String) async throws {
         let view = try XCTUnwrap(window.contentView)
-        // 离屏托管视图先同步平台控件；真实有标题窗口保留位置与可见生命周期。
-        if offscreen {
-            window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
-            window.orderBack(nil)
-            XCTAssertLessThan(window.frame.maxX, 0, "验收窗口不得移到用户桌面")
-        } else { XCTAssertTrue(window.isVisible) }
-        defer { if offscreen { window.orderOut(nil) } }
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        window.orderBack(nil)
+        XCTAssertLessThan(window.frame.maxX, 0, "验收窗口不得移到用户桌面")
+        defer { window.orderOut(nil) }
         try await Task.sleep(for: .milliseconds(350))
         view.layoutSubtreeIfNeeded(); view.displayIfNeeded()
         let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
@@ -214,7 +211,6 @@ final class NativeTests: XCTestCase {
         XCTAssertGreaterThan(png.count, 2000, name)
         let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
         attachment.name = name
-        attachment.lifetime = .keepAlways
         add(attachment)
     }
 
@@ -230,19 +226,6 @@ final class NativeTests: XCTestCase {
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = titled; window.isReleasedWhenClosed = false
         return window
-    }
-
-    // XCTest 不运行 NSApplication.run；等待真实焦点/关闭事件时需要分发 AppKit 事件并完成一轮布局。
-    @MainActor private func appKitEventually(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let deadline = Date().addingTimeInterval(5)
-        repeat {
-            while let event = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) {
-                NSApp.sendEvent(event)
-            }
-            NSApp.updateWindows()
-            try await Task.sleep(for: .milliseconds(10))
-        } while !condition() && Date() < deadline
-        XCTAssertTrue(condition(), "没有观察到所需 AppKit 状态", file: file, line: line)
     }
 
     /// 长期窗口在前台存在 ⇒ `.regular`（Dock 有图标、Cmd+Tab 切得到）；全部关掉 ⇒ 回 `.accessory`。
