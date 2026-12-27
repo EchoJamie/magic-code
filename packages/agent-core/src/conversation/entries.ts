@@ -66,6 +66,7 @@ function turnField(log: EntryLog): { turn?: TurnId } {
  * 本域没见过）。落账只用到这两样，中间的形态差由本类型吸收——**不编造链引用**。
  */
 export type ToolOutcome = {
+  readonly editPatch?: ToolResult['editPatch']
   readonly ok: boolean
   /** 面向模型的文本——条目正文（重放时逐字复原模型看到的那份）。 */
   readonly text: string
@@ -128,6 +129,7 @@ export function toolOutcomeOf(result: ToolResult): ToolOutcome {
     ...(result.skill === undefined ? {} : { skill: result.skill }),
     // 计划载荷同理——⚠️ 判 `undefined`（不在场）而非真假：`null` 是**清空**
     ...(result.plan === undefined ? {} : { plan: result.plan }),
+    ...(result.editPatch === undefined ? {} : { editPatch: result.editPatch }),
     // 读到哪儿了——同一条过手姿势
     ...(result.read === undefined ? {} : { read: result.read }),
     // 这一轮停在这儿——同一条（判 `true`：这一位是**声明**，不是可假的值）
@@ -265,6 +267,7 @@ export function appendToolResultEntry(log: EntryLog, outcome: ToolOutcome): Reco
       output: outcome.content,
       ...(outcome.skill === undefined ? {} : { skill: outcome.skill }),
       ...(outcome.plan === undefined ? {} : { plan: outcome.plan }),
+      ...(outcome.editPatch === undefined ? {} : { editPatch: outcome.editPatch }),
       ...(outcome.background === undefined ? {} : { background: outcome.background }),
       ...(outcome.notExecuted === undefined ? {} : { notExecuted: outcome.notExecuted }),
       ...(outcome.cwd === undefined ? {} : { cwd: outcome.cwd }),

@@ -330,6 +330,7 @@ describe('edit —— 唯一定位 · 失配即报', () => {
 
     expect(result.ok).toBe(true)
     expect(result.output).toBe('已替换 1 处（/work/proj/a.ts）')
+    expect(result.editPatch).toBe('@@ -2,1 +2,1 @@\n-const b = 2\n+const b = 22\n')
     expect(sandbox.writes).toEqual([
       { path: '/work/proj/a.ts', data: { text: 'const a = 1\nconst b = 22\nconst c = 3\n' } },
     ])
@@ -598,6 +599,7 @@ describe('edit —— 唯一定位 · 失配即报', () => {
 
     expect(result.ok).toBe(true)
     expect(result.output).toBe('已替换 3 处（/work/proj/a.ts）')
+    expect(result.editPatch).toBe('@@ -1,3 +1,1 @@\n-alpha\n-beta\n-gamma\n+HEAD($&)\n')
     expect(sandbox.writes).toEqual([
       { path: '/work/proj/a.ts', data: { text: 'HEAD($&)\n' } },
     ])
@@ -701,6 +703,7 @@ describe('edit —— 唯一定位 · 失配即报', () => {
       },
       edit: async () => {
         singleEditCalls += 1
+        return 1
       },
     }
 
@@ -728,6 +731,7 @@ describe('edit —— 唯一定位 · 失配即报', () => {
       {},
     )
     expect(okSingle.ok).toBe(true)
+    expect(okSingle.editPatch).toContain('@@ -1,1 +1,1 @@')
     expect(singleEditCalls).toBe(1)
   })
 

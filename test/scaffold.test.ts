@@ -23,7 +23,7 @@ const PACKAGE_TABLE: Record<string, readonly string[]> = {
   '@magic/protocol': [],
   '@magic/content': [],
   '@magic/agent-core': ['@magic/protocol'],
-  '@magic/coding': ['@magic/protocol', '@magic/agent-core'],
+  '@magic/coding': ['@magic/protocol', '@magic/agent-core', '@magic/content'],
   '@magic/engine': ['@magic/protocol', '@magic/agent-core', '@magic/content'],
   '@magic/tui': ['@magic/protocol', '@magic/content'],
   '@magic/engine-app': ['@magic/protocol', '@magic/agent-core', '@magic/coding', '@magic/engine'],

@@ -52,7 +52,7 @@ test('readTarget / editTarget / writeTarget 遵循完整读取回执与并发控
   await notes.writeTarget!(notes.resolve(path)!, { text: '开头\n' + 'a'.repeat(40000) + '\n末尾' })
 
   await expect(notes.writeTarget!(notes.resolve(path)!, { text: '未读覆盖' })).rejects.toThrow('完整读取')
-  await notes.editTarget!(notes.resolve(path)!, '末尾', '新末尾')
+  expect(await notes.editTarget!(notes.resolve(path)!, '末尾', '新末尾')).toBe(3)
   expect((await readFile(path, 'utf8')).endsWith('新末尾')).toBe(true)
 
   await notes.readTarget!(notes.resolve(path)!, { lines: 1 })

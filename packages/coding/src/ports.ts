@@ -78,7 +78,7 @@ export interface Sandbox {
   exec(cmd: string, opts: ExecOptions): Promise<ExecResult>
   read(path: string, opts?: { maxBytes?: number; from?: number; lines?: number }): Promise<ReadResult>
   write(path: string, data: WriteData, opts?: { expectedContent?: string }): Promise<void>
-  edit?(path: string, old: string, replacement: string): Promise<void>
+  edit?(path: string, old: string, replacement: string): Promise<number>
   list(path: string): Promise<readonly ListEntry[]>
   match(pattern: string, opts: MatchOptions): Promise<readonly MatchHit[]>
 }

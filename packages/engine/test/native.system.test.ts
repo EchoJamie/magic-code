@@ -357,6 +357,7 @@ describe('Native 记忆读取、分页与大历史传输预算', () => {
       const paths = runPathsOf(magic, tmpdir())
       const store = createRecordsStore({ dataDir: magic.base, workspace: [root] })
       const huge = 'x'.repeat(9 * 1024 * 1024)
+      const editOutput = { text: '已编辑'.repeat(10_000) }
       for (const session of ['big-native', 'meta', 'plan'] as const) {
         store.setSessionTitle(session, session, 1)
         const svc = store.serviceFor(session)
@@ -374,6 +375,8 @@ describe('Native 记忆读取、分页与大历史传输预算', () => {
             kind: 'input.local',
             data: { text: 'x'.repeat(5 * 1024 * 1024), refs: [], ref: 'big-local' },
           })
+          svc.appendEntry({ kind: 'tool-result', at: 2, content: { text: '已编辑' },
+            payload: { call: 'edit', ok: true, output: editOutput, editPatch: huge.slice(0, CONTROL_FRAME_BUDGET_BYTES) } })
           svc.appendEntry({ kind: 'assistant', content: { text: '完成' }, at: 3 })
         } else {
           const plan = {
@@ -449,9 +452,13 @@ describe('Native 记忆读取、分页与大历史传输预算', () => {
               )!
               expect('inputs' in done.data).toBe(false)
               const entries = events.flatMap((e) => (e.kind === 'session.history' ? e.data.entries : []))
-              expect(entries).toHaveLength(3)
+              expect(entries).toHaveLength(4)
               const local = entries.find((e) => e.kind === 'user' && (e.payload as { local?: boolean } | undefined)?.local)
               expect(local?.content).toMatchObject({ text: expect.stringContaining('记录过大，显示已截断') })
+              // 原生 Diff 不参与终端历史的字节预算，工具输出仍须完整下发。
+              const result = entries.find(e => e.kind === 'tool-result')
+              expect(result?.payload).not.toHaveProperty('editPatch')
+              expect(result?.payload).toEqual({ call: 'edit', ok: true, output: editOutput })
             },
           ],
         ] as const) {

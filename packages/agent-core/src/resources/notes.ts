@@ -289,6 +289,7 @@ export function createWorkingNotes(dataDir: string, session: string, pageLimit =
         current.text,
         opts?.signal,
       )
+      return current.text.slice(0, start).split('\n').length
     },
   }
   return notes

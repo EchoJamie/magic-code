@@ -1,4 +1,4 @@
-import { diffLines, diffWordsWithSpace } from 'diff'
+import { diffLines, diffWordsWithSpace, formatPatch, OMIT_HEADERS, parsePatch, structuredPatch } from 'diff'
 
 export type DiffSpan = {
   readonly text: string
@@ -22,6 +22,16 @@ export type DiffModel = {
 }
 
 const DEFAULT_CONTEXT = 3
+
+/** 只记录最终改动的行，笔记端口以被替换的片段及其起始行提供内容。 */
+export function editPatch(before: string, after: string, startLine = 1): string {
+  const patch = structuredPatch('', '', before, after, undefined, undefined, { context: 0 })
+  for (const hunk of patch.hunks) {
+    hunk.oldStart += startLine - 1
+    hunk.newStart += startLine - 1
+  }
+  return patch.hunks.length ? formatPatch(patch, OMIT_HEADERS) : ''
+}
 
 function splitLinesPreservingBody(text: string): readonly string[] {
   if (text === '') return []
@@ -135,75 +145,67 @@ export function computeReplacementDiff(
   return buildDiffModel(raw)
 }
 
-const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/m
+const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/m
 
 export function hasUnifiedHunk(text: string): boolean {
   return HUNK_HEADER.test(text)
 }
 
-/**
- * Parse unified diff text (e.g. `git diff`) with real hunk line numbers and word emphasis.
- */
-export function parseUnifiedDiff(rawText: string): DiffModel {
-  if (rawText === '') return { lines: [], added: 0, removed: 0 }
+function fileHeader(line: Omit<DiffLine, 'spans'>, i: number, rows: Omit<DiffLine, 'spans'>[]) {
+  return line.kind === 'meta' && line.text.startsWith('--- ') && rows[i + 1]?.text.startsWith('+++ ')
+}
 
-  type RawEntry = {
-    readonly kind: DiffLineKind
-    readonly text: string
-    readonly oldLine: number | null
-    readonly newLine: number | null
-  }
+/** 从文件头开始切片，跳过命令回执。裸 hunk 保留为无路径的变更。 */
+export function parseUnifiedFiles(text: string) {
+  const entries = unifiedEntries(text)
+  const git = /^diff --git /m.test(text)
+  const starts: number[] = []
+  entries.forEach((line, i) => {
+    if (git ? line.kind === 'meta' && line.text.startsWith('diff --git ') : fileHeader(line, i, entries)) starts.push(i)
+  })
+  if (!starts.length) starts.push(0)
+  return starts.map((start, i) => {
+    const file = entries.slice(start, starts[i + 1])
+    // 仅用 diff 解码文件头中的 Git 转义路径，正文允许含未写完的 hunk。
+    const index = file.findIndex(fileHeader)
+    const info = index >= 0 ? parsePatch(file[index]!.text + '\n' + file[index + 1]!.text)[0] : undefined
+    const path = info?.newFileName === '/dev/null' ? info.oldFileName?.replace(/^a\//, '') : info?.newFileName?.replace(/^b\//, '')
+    return { path, model: buildDiffModel(file) }
+  })
+}
 
-  const entries: RawEntry[] = []
-  let oldLine = 0
-  let newLine = 0
-  let inHunk = false
+export function parseUnifiedDiff(text: string): DiffModel {
+  return buildDiffModel(unifiedEntries(text))
+}
 
-  for (const line of splitLinesPreservingBody(rawText)) {
-    const hunkMatch = HUNK_HEADER.exec(line)
-    if (hunkMatch !== null) {
-      inHunk = true
-      oldLine = Number.parseInt(hunkMatch[1] ?? '1', 10)
-      newLine = Number.parseInt(hunkMatch[2] ?? '1', 10)
+function unifiedEntries(text: string) {
+  const entries: Omit<DiffLine, 'spans'>[] = []
+  let oldLine = 0, newLine = 0, oldEnd = 0, newEnd = 0
+  for (const line of splitLinesPreservingBody(text)) {
+    const header = HUNK_HEADER.exec(line)
+    if (header) {
+      oldLine = Number(header[1])
+      newLine = Number(header[3])
+      oldEnd = oldLine + Number(header[2] ?? 1)
+      newEnd = newLine + Number(header[4] ?? 1)
       entries.push({ kind: 'hunk', text: line, oldLine: null, newLine: null })
       continue
     }
 
-    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff ') || line.startsWith('index ') || line.startsWith('\\')) {
+    // hunk 范围内的 --- 与 +++ 是代码行，消耗完两侧行数后才可能是文件头。
+    const inHunk = oldLine < oldEnd || newLine < newEnd
+    const kind = line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : line[0] === ' ' ? 'context' : 'meta'
+    if (kind === 'meta' || (!inHunk && (line.startsWith('+++') || line.startsWith('---')))) {
       entries.push({ kind: 'meta', text: line, oldLine: null, newLine: null })
-      continue
-    }
-
-    if (line.startsWith('+')) {
-      entries.push({ kind: 'add', text: line.slice(1), oldLine: null, newLine: inHunk ? newLine : null })
-      if (inHunk) newLine += 1
-      continue
-    }
-
-    if (line.startsWith('-')) {
-      entries.push({ kind: 'del', text: line.slice(1), oldLine: inHunk ? oldLine : null, newLine: null })
-      if (inHunk) oldLine += 1
-      continue
-    }
-
-    if (line.startsWith(' ')) {
+    } else {
       entries.push({
-        kind: 'context',
-        text: line.slice(1),
-        oldLine: inHunk ? oldLine : null,
-        newLine: inHunk ? newLine : null,
+        kind, text: line.slice(1),
+        oldLine: inHunk && kind !== 'add' ? oldLine++ : null,
+        newLine: inHunk && kind !== 'del' ? newLine++ : null,
       })
-      if (inHunk) {
-        oldLine += 1
-        newLine += 1
-      }
-      continue
     }
-
-    entries.push({ kind: 'meta', text: line, oldLine: null, newLine: null })
   }
-
-  return buildDiffModel(entries)
+  return entries
 }
 
 function buildDiffModel(

@@ -27,6 +27,7 @@ export type ToolRunContext = {
 }
 
 export type ToolRunResult = {
+  readonly editPatch?: string
   readonly ok: boolean
   readonly output: string
   readonly cwd?: string

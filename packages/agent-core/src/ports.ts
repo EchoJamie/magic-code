@@ -389,7 +389,7 @@ export interface WorkingNotes {
   checkTarget?(target: ResolvedPath): Promise<void>
   readTarget?(target: ResolvedPath, opts?: { readonly from?: number; readonly lines?: number; readonly pageLimit?: number }): Promise<ReadResult>
   writeTarget?(target: ResolvedPath, data: WriteData, opts?: { readonly expectedContent?: string; readonly signal?: AbortSignal }): Promise<void>
-  editTarget?(target: ResolvedPath, old: string, replacement: string, opts?: { readonly signal?: AbortSignal }): Promise<void>
+  editTarget?(target: ResolvedPath, old: string, replacement: string, opts?: { readonly signal?: AbortSignal }): Promise<number>
 }
 
 export interface ProjectRules {

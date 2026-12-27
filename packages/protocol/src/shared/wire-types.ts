@@ -323,6 +323,7 @@ export type ToolCall = {
 }
 
 export type ToolResult = {
+  readonly editPatch?: string
   readonly ok: boolean
   readonly output: string
   readonly content: Content

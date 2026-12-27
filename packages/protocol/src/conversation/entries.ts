@@ -105,6 +105,8 @@ export type PlanSnapshot = {
  * 不带 `call` 引用（同上）。
  */
 export type ToolResultPayload = {
+  /** 本次文件编辑的净变更，使用不含文件头与上下文的 Unified Diff。 */
+  readonly editPatch?: string
   readonly background?: import('../shared/wire-types.ts').BackgroundWait | import('../shared/wire-types.ts').BackgroundFinish
   readonly ok: boolean
   /** 内联或 blob 引用。 */
