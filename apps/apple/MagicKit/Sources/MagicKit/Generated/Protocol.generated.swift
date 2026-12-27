@@ -1,5 +1,7 @@
 // 由 bun scripts/codegen-swift-protocol.ts 从 @magic/protocol 生成。
 
+let WIRE_MESSAGE_BUDGET_BYTES = 8388608
+
 public let NATIVE_PROTOCOL: Double = 5
 public let COMPANION_PATH = "/magic/companion"
 

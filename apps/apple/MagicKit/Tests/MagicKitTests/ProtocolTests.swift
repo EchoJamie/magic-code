@@ -1,5 +1,5 @@
 import Foundation
-import MagicKit
+@testable import MagicKit
 import Testing
 
 /// 从线上 JSON 形状进出；Swift 自身往返不能发现多套一层关联值或丢失 null。
@@ -80,4 +80,12 @@ private func roundTrip<T: Codable>(_ type: T.Type, _ json: String) throws -> T {
     #expect(action == .mcpSave(.init(
         name: "demo", server: .mcpHttpConfig(.init(url: "https://example.test/mcp")), secrets: ["Authorization": nil]
     )))
+}
+
+@Test func oversizedLineDoesNotDiscardFollowingFrames() {
+    var lines = JSONLines()
+    #expect(lines.append(Data(repeating: 65, count: WIRE_MESSAGE_BUDGET_BYTES)).isEmpty)
+    #expect(lines.append(Data("overflow".utf8)).isEmpty)
+    #expect(lines.append(Data("tail\nfirst\nsec".utf8)) == [Data("first".utf8)])
+    #expect(lines.append(Data("ond\n".utf8)) == [Data("second".utf8)])
 }

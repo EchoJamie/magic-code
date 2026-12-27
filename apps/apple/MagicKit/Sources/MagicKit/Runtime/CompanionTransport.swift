@@ -34,6 +34,24 @@ private final class PinnedNode: NSObject, URLSessionTaskDelegate {
     }
 }
 
+struct JSONLines {
+    // nil 表示本行已超限，等到换行后再读下一条，其他请求仍共用此连接。
+    private var partial: Data? = Data()
+
+    mutating func append(_ bytes: Data) -> [Data] {
+        var frames: [Data] = []
+        for part in bytes.split(separator: 10, omittingEmptySubsequences: false) {
+            partial?.append(part)
+            if let line = partial, line.count > WIRE_MESSAGE_BUDGET_BYTES { partial = nil }
+            if part.endIndex < bytes.endIndex {
+                if let line = partial { frames.append(line) }
+                partial = Data()
+            }
+        }
+        return frames
+    }
+}
+
 final class CompanionTransport: Sendable {
     private enum Channel: Sendable {
         case local(NWConnection, HostDiscovery)
@@ -101,7 +119,7 @@ final class CompanionTransport: Sendable {
         case let .local(socket, record):
             socket.start(queue: .global(qos: .userInitiated))
             try await send(.hello(.init(protocol: NATIVE_PROTOCOL, version: record.version, source: record.source, base: record.base)))
-            var buffer = Data()
+            var lines = JSONLines()
             while !Task.isCancelled {
                 let bytes: Data = try await withCheckedThrowingContinuation { result in
                     socket.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, error in
@@ -110,14 +128,10 @@ final class CompanionTransport: Sendable {
                     }
                 }
                 guard !bytes.isEmpty else { return }
-                buffer.append(bytes)
-                while let end = buffer.firstIndex(of: 10) {
-                    let line = buffer[..<end]
-                    buffer.removeSubrange(...end)
+                for line in lines.append(bytes) {
                     // 共享观察通道可能收到新版 Engine 扩展的消息，跳过未知帧。
                     if let message = try? decoder.decode(CompanionResponse.self, from: line) { await receive(message) }
                 }
-                guard buffer.count <= 8 * 1024 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
             }
         case .remote(_, let socket, _):
             socket.resume()

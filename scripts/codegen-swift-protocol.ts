@@ -5,7 +5,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import ts from 'typescript'
-import { COMPANION_PATH, NATIVE_PROTOCOL } from '../packages/protocol/src/index.ts'
+import { COMPANION_PATH, NATIVE_PROTOCOL, WIRE_MESSAGE_BUDGET_BYTES } from '../packages/protocol/src/index.ts'
 
 const entry = resolve(import.meta.dir, '../packages/protocol/src/index.ts')
 const output = resolve(import.meta.dir, '../apps/apple/MagicKit/Sources/MagicKit/Generated/Protocol.generated.swift')
@@ -171,6 +171,7 @@ for (const name of ['CompanionRequest', 'CompanionResponse', 'HostDiscovery', 'C
 
 const source = [
   '// 由 bun scripts/codegen-swift-protocol.ts 从 @magic/protocol 生成。',
+  'let WIRE_MESSAGE_BUDGET_BYTES = ' + WIRE_MESSAGE_BUDGET_BYTES,
   'public let NATIVE_PROTOCOL: Double = ' + NATIVE_PROTOCOL + '\npublic let COMPANION_PATH = ' + JSON.stringify(COMPANION_PATH),
   ...declarations.values(),
 ].join('\n\n') + '\n'
