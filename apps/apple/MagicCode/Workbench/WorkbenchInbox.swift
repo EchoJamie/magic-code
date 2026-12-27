@@ -1,0 +1,313 @@
+import MagicKit
+import SwiftUI
+
+struct WorkbenchInbox: View {
+    let model: AppModel
+    @Environment(\.magicLanguage) private var lang
+    @Environment(\.magicStyle) private var style
+    @State private var scope = Scope.all
+    @State private var undo: CompanionReport?
+    @State private var saving = false
+    @State private var question: DesktopTarget?
+
+    private enum Scope { case all, local, remote }
+    private var store: CompanionStore { model.store }
+    private var state: WorkbenchState { model.workbench }
+    private var reports: [CompanionReport] {
+        store.reports.filter { matches($0.nodeId) && $0.inboxStatus == (state.archived ? .archived : .unread) }
+    }
+    private var urgent: [NativeWork] { store.pending.filter { matches(key($0).nodeId) } }
+    private var visible: [NativeWork] { state.archived ? [] : urgent }
+    private var unread: Int { store.reports.count { matches($0.nodeId) && $0.inboxStatus == .unread } }
+    private var archived: Int { store.reports.count { matches($0.nodeId) && $0.inboxStatus == .archived } }
+    private var selected: CompanionReport? {
+        if visible.contains(where: { key($0) == question }) { return nil }
+        return reports.first { key($0) == state.report } ?? reports.first
+    }
+    private var activeWork: NativeWork? {
+        guard selected == nil else { return nil }
+        return visible.first { key($0) == question } ?? visible.first
+    }
+    private var target: DesktopTarget? {
+        if let selected { return DesktopTarget(selected.sessionId, nodeId: selected.nodeId) }
+        return activeWork.map(key)
+    }
+
+    private func matches(_ node: String?) -> Bool {
+        let remote = node != nil
+        return scope == .all || (scope == .remote) == remote
+    }
+
+    private func key(_ row: CompanionReport) -> DesktopTarget { DesktopTarget(row.id, nodeId: row.nodeId) }
+    private func folder(_ row: CompanionReport) -> String {
+        let path = URL(fileURLWithPath: row.workspace).lastPathComponent
+        return row.nodeId == nil ? path : path + " · " + row.nodeName
+    }
+    private func key(_ work: NativeWork) -> DesktopTarget { store.target(work.session, nodeId: work.origin?.nodeId) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            let subtitle = urgent.isEmpty ? "" : lang("\(urgent.count) 项待拍板 · ", "\(urgent.count) Needs You · ")
+            WorkbenchHeader(model: model, title: lang("收件箱", "Inbox"), subtitle: subtitle + lang("\(unread) 未读", "\(unread) unread")) {
+                if let selected, !state.archived { archiveButton(selected, toolbar: true) }
+                TerminalButton(model: model)
+            }
+            HStack(spacing: 0) {
+                catalog.frame(width: 310).desktopRule(style.hairline, edge: .trailing)
+                reader.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onChange(of: target, initial: true) { _, value in
+            state.terminal = value.map { ($0, selected.map { [$0.workspace] } ?? activeWork?.workspace ?? []) }
+        }
+        .onChange(of: state.report, initial: true) { _, report in
+            if let report {
+                question = nil
+                if !matches(report.nodeId) { scope = .all }
+            }
+        }
+        .background(InboxKeyboard(handle: handleKey))
+        .overlay(alignment: .bottom) {
+            if let undo {
+                HStack {
+                    Text(lang("已归档“\(undo.title)”", "Archived “\(undo.title)”")).lineLimit(1)
+                    Button(lang("撤销  ⌘Z", "Undo  ⌘Z")) { archive(undo, restore: true) }
+                        .buttonStyle(.plain).foregroundStyle(style.brand)
+                }
+                .padding(10).background(style.badge, in: RoundedRectangle(cornerRadius: 8)).padding(.bottom, 60)
+                .task(id: undo) {
+                    try? await Task.sleep(for: .seconds(4))
+                    if !Task.isCancelled { self.undo = nil }
+                }
+            }
+        }
+    }
+
+    private var catalog: some View {
+        @Bindable var state = state
+        return VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                let count = unread + urgent.count
+                DesktopTabs([(false, lang("未读 (\(count))", "Unread (\(count))")),
+                             (true, lang("已归档 (\(archived))", "Archived (\(archived))"))], selection: $state.archived)
+                    .help(lang("切换筛选 · F", "Switch filter · F"))
+                Spacer(minLength: 0)
+                Button {
+                    scope = scope == .all ? .local : scope == .local ? .remote : .all
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                        Text(scope == .all ? "J/K · E" : scope == .local ? lang("本机", "Local") : lang("远端", "Remote"))
+                    }.lineLimit(1).foregroundStyle(style.muted)
+                }.buttonStyle(.plain).help(lang("全部 / 本机 / 远端", "All / Local / Remote"))
+            }.padding(.horizontal, 12).frame(height: 40).desktopRule(style.hairline)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        if !visible.isEmpty {
+                            section(lang("待拍板", "NEEDS YOU"), count: visible.count, color: style.warn)
+                            ForEach(visible, id: \.self) { work in
+                                Button {
+                                    question = key(work)
+                                    state.report = nil
+                                } label: {
+                                    InboxRowView(title: title(work),
+                                                 subtitle: store.workspaceLabel(work.workspace.first, nodeId: work.origin?.nodeId, name: work.origin?.nodeName),
+                                                 at: work.since, selected: activeWork == work, status: nil, unread: true)
+                                }.buttonStyle(.plain).id(key(work))
+                            }
+                        }
+                        section(lang("战报", "REPORTS"), count: reports.count, color: style.muted)
+                        ForEach(reports, id: \.self) { report in
+                            Button {
+                                question = nil
+                                state.report = key(report)
+                            } label: {
+                                InboxRowView(title: report.title,
+                                             subtitle: [folder(report), report.error ?? report.summary].compactMap { $0 }.joined(separator: " · "),
+                                             at: report.endedAt ?? report.startedAt, selected: report == selected,
+                                             status: report.outcome, unread: report.inboxStatus == .unread)
+                            }.buttonStyle(.plain).id(key(report))
+                        }
+                    }
+                }.onChange(of: selected.map(key) ?? activeWork.map(key)) { _, id in
+                    if let id { proxy.scrollTo(id) }
+                }
+            }
+        }
+    }
+
+    private func section(_ title: String, count: Int, color: Color) -> some View {
+        Text("\(title) · \(count)").font(.system(size: 11, weight: .semibold)).tracking(1)
+            .foregroundStyle(color).padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 28).background(style.elevated).desktopRule(style.hairline)
+    }
+
+    private func title(_ work: NativeWork) -> String {
+        if case .choiceInput(let question) = work.pendingQuestion { return question.title }
+        return work.title
+    }
+
+    @ViewBuilder
+    private var reader: some View {
+        if let selected, let target {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        reportHeader(selected)
+                        if let message = selected.error {
+                            Text(message).foregroundStyle(style.danger).textSelection(.enabled)
+                        }
+                        if let fault = store.schedules.first(where: {
+                            $0.status == .faulted && $0.id == selected.scheduleId
+                                && store.target($0.id, nodeId: $0.nodeId).nodeId == selected.nodeId
+                        }) {
+                            Button(lang("计划已熔断，查看和恢复", "Review and recover schedule")) {
+                                state.schedule = DesktopTarget(fault.id, nodeId: fault.nodeId)
+                                state.showSchedules()
+                            }.foregroundStyle(style.danger)
+                        }
+                        if let summary = selected.summary {
+                            Text(summary).font(.system(size: 14)).lineSpacing(4).textSelection(.enabled)
+                        }
+                        DesktopTranscriptView(store: store, session: target, mode: .report) { ref in
+                            guard store.canAccessReport(nodeId: target.nodeId) else { return }
+                            state.showSession(ref.sessionId, nodeId: target.nodeId,
+                                              source: .init(session: ref.sessionId, entry: ref.entryId))
+                        }
+                    }.frame(maxWidth: 680, alignment: .leading).padding(.horizontal, 28).padding(.vertical, 20)
+                }
+                HStack(spacing: 10) {
+                    if !state.archived { archiveButton(selected, toolbar: false) }
+                    WorkbenchComposer(model: model, target: target, report: true)
+                }.padding(.horizontal, 20).frame(height: 52).background(style.sidebar).desktopRule(style.hairline, edge: .top)
+            }.id(target)
+        } else if let work = activeWork {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(title(work)).font(.system(size: 17, weight: .semibold))
+                    if work.pendingQuestion != nil { ApprovalView(work: work, store: store) }
+                    else if let detail = work.currentNotice?.detail { Text(detail).textSelection(.enabled) }
+                    Button(lang("打开会话", "Open Session")) {
+                        state.showSession(work.session, nodeId: work.origin?.nodeId, source: work.currentNotice?.source)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(28)
+            }.id(key(work))
+        } else {
+            Text(lang("暂无战报", "No reports")).foregroundStyle(style.muted)
+        }
+    }
+
+    private func reportHeader(_ report: CompanionReport) -> some View {
+        let failed = report.outcome != .succeeded
+        return HStack {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(folder(report))
+                    if let target, let branch = store.work(target)?.git?.branch {
+                        Text("⎇ \(branch)").foregroundStyle(style.purple)
+                    }
+                    Text(Date(timeIntervalSince1970: report.scheduledFor / 1000), format: .dateTime.month().day().hour().minute())
+                    if let end = report.endedAt {
+                        let duration = Int((end - report.startedAt) / 1000)
+                        Text(lang("耗时", "Duration") + " \(duration / 60)m \(duration % 60)s")
+                    }
+                }.lineLimit(1).foregroundStyle(style.muted)
+                Text(report.title).font(.system(size: 17, weight: .semibold)).tracking(-0.2).textSelection(.enabled)
+            }
+            Spacer()
+            if !store.canAccessReport(nodeId: report.nodeId) {
+                Text(lang("离线缓存", "Cached")).foregroundStyle(style.muted)
+            }
+            Text(failed ? lang("运行失败", "Failed") : lang("只读战报", "Read-only report"))
+                .font(.system(size: 11, design: .monospaced)).foregroundStyle(failed ? style.danger : style.muted)
+                .padding(.horizontal, 8).padding(.vertical, 3).background(style.badge, in: RoundedRectangle(cornerRadius: 4))
+        }.padding(.bottom, 14).desktopRule(style.hairline)
+    }
+
+    private func archiveButton(_ report: CompanionReport, toolbar: Bool) -> some View {
+        Button { archive(report) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: toolbar ? "archivebox" : "checkmark")
+                Text(report.nodeId == nil && !store.canAccessReport(nodeId: nil)
+                     ? lang("启动并归档", "Start & Archive") : lang("归档", "Archive"))
+                WorkbenchKey(label: "E")
+            }
+        }.buttonStyle(DesktopButtonStyle(height: toolbar ? 28 : 32)).disabled(saving || report.nodeId != nil && !store.connected)
+    }
+
+    private func archive(_ report: CompanionReport, restore: Bool = false) {
+        guard !saving, report.nodeId == nil || store.connected else { return }
+        let base = model.base
+        saving = true
+        let selection = key(report)
+        let next = WorkbenchState.afterArchive(selection, in: reports.map(key))
+        let previous = state.report
+        Task {
+            defer { saving = false }
+            do {
+                if report.nodeId == nil && !store.canAccessReport(nodeId: nil) {
+                    try await model.startForReport()
+                }
+                guard model.base == base else { return }
+                _ = try await store.rpc(.companionSchedule(.init(
+                    request: UUID().uuidString, nodeId: report.nodeId,
+                    command: .scheduleInboxSetStatus(.init(runId: report.id, status: restore ? .unread : .archived)))))
+                if restore {
+                    undo = nil
+                    state.showReport(report.id, nodeId: selection.nodeId)
+                } else {
+                    if state.report == previous && question == nil { state.report = next }
+                    undo = report
+                }
+                store.refreshInbox()
+            } catch { store.error = error.localizedDescription }
+        }
+    }
+
+    private func handleKey(_ key: String) -> Bool {
+        switch key {
+        case "⌘z":
+            guard let undo else { return false }
+            archive(undo, restore: true)
+        case "f": state.archived.toggle()
+        case "e":
+            guard let selected, !state.archived else { return false }
+            archive(selected)
+        case "j", "k":
+            let keys = visible.map(self.key) + reports.map(self.key)
+            guard let current = selected.map(self.key) ?? activeWork.map(self.key),
+                  let index = keys.firstIndex(of: current) else { return false }
+            let next = min(keys.count - 1, max(0, index + (key == "j" ? 1 : -1)))
+            question = next < visible.count ? keys[next] : nil
+            state.report = question == nil ? keys[next] : nil
+        default: return false
+        }
+        return true
+    }
+}
+
+/// Plain-letter shortcuts must not consume text input, IME composition, or the editor’s own undo.
+private struct InboxKeyboard: NSViewRepresentable {
+    let handle: (String) -> Bool
+
+    final class Anchor: NSView {
+        var monitor: Any?
+        var handle: ((String) -> Bool)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            guard let window else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
+                guard let window, window.isKeyWindow, event.window === window,
+                      !(window.firstResponder is NSTextView), let key = event.charactersIgnoringModifiers else { return event }
+                let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+                guard flags.isEmpty || flags == .command && key == "z" else { return event }
+                return self?.handle?(flags.isEmpty ? key : "⌘z") == true ? nil : event
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) { view.handle = handle }
+}

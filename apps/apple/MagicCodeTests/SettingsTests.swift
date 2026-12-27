@@ -1,0 +1,73 @@
+import MagicKit
+import XCTest
+
+extension NativeTests {
+    @MainActor func testOfflineSettingsProtectDraftAndKeepPreferencesLocal() async throws {
+        let home = try temp()
+        let base = home.appendingPathComponent(".magic")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let store = CompanionStore()
+        store.configureLocal(executable: helperApp.appendingPathComponent("Contents/Helpers/magic-engine"), home: home)
+        let settings = SettingsForm(store: store, nodeID: nil, localPreferences: false)
+        let preferences = SettingsForm(store: store, nodeID: nil, localPreferences: true)
+        let remote = SettingsForm(store: store, nodeID: "remote", localPreferences: false)
+
+        await settings.submit()
+        await preferences.submit()
+        XCTAssertNotNil(settings.result?.snapshot)
+        XCTAssertNotNil(preferences.result?.preferences)
+        XCTAssertNil(preferences.result?.snapshot)
+        await remote.submit()
+        XCTAssertNotNil(remote.problem)
+        XCTAssertNil(remote.result?.snapshot)
+
+        let voice = VoiceConfigPatchOpenai(baseURL: "https://voice.invalid/v1", model: "asr", apiKey: "FAKE_VOICE_KEY")
+        await preferences.submit(.prefsSet(.init(voiceConfig: .init(backend: .openai, openai: voice), voice: true)))
+        XCTAssertEqual(preferences.result?.preferences?.experimental?.voice, true)
+        XCTAssertEqual(preferences.result?.preferences?.voice?.openai.keySource, .config)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(preferences.result), as: UTF8.self).contains("FAKE_VOICE_KEY"))
+        await preferences.submit(.prefsSet(.init(voiceConfig: .init(openai: .init(apiKey: .some(nil))))))
+        XCTAssertNotEqual(preferences.result?.preferences?.voice?.openai.keySource, .config)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: base.appendingPathComponent("config.json").path))
+
+        await settings.submit(.providerSave(.init(protocol: .responses, provider: "demo", baseURL: "https://demo.invalid/v1", apiKey: "FAKE_KEY")))
+        let snapshot = try XCTUnwrap(settings.result?.snapshot)
+        XCTAssertEqual(JSONValue.object(snapshot.configuration)["providers"]["demo"]["keyConfigured"], .bool(true))
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).contains("FAKE_KEY"))
+        await settings.submit(.modelConfigure(.init(choice: .spell, provider: "demo", model: "unlisted", initialize: true)))
+        XCTAssertNil(settings.problem)
+        let config = try XCTUnwrap(settings.result?.snapshot)
+        let choices = JSONValue.object(config.configuration)["models"]
+        for tier in ModelChoice.allCases {
+            XCTAssertEqual(choices[tier.rawValue]["model"], .string("unlisted"))
+        }
+        let concurrent = Data(#"{"defaultTier":"arcane"}"#.utf8)
+        try concurrent.write(to: URL(fileURLWithPath: config.configPath))
+        await settings.submit(.modelDefaultTier(.init(tier: .cantrip)))
+        XCTAssertNotNil(settings.problem)
+        XCTAssertEqual(settings.result?.snapshot?.stamp, config.stamp)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: config.configPath)), concurrent)
+        await settings.submit()
+        XCTAssertNil(settings.problem)
+        XCTAssertEqual(settings.result?.snapshot?.configuration["defaultTier"], .string("arcane"))
+    }
+
+    @MainActor func testOfflineRepairUsesStampOfInvalidConfiguration() async throws {
+        let home = try temp()
+        let base = home.appendingPathComponent(".magic")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let file = base.appendingPathComponent("config.json")
+        try Data(#"{"defaultTier":"invalid","keep":1}"#.utf8).write(to: file)
+        let store = CompanionStore()
+        store.configureLocal(executable: helperApp.appendingPathComponent("Contents/Helpers/magic-engine"), home: home)
+        let form = SettingsForm(store: store, nodeID: nil, localPreferences: false)
+        await form.submit()
+        XCTAssertNotNil(form.problem)
+        XCTAssertNotNil(form.result?.snapshot?.stamp)
+        await form.submit(.modelDefaultTier(.init(tier: .spell)))
+        XCTAssertNil(form.problem)
+        XCTAssertEqual(form.result?.snapshot?.configuration["defaultTier"], .string("spell"))
+        let preserved = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: file))
+        XCTAssertEqual(preserved["keep"], .number(1))
+    }
+}

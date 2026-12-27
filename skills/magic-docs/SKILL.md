@@ -34,7 +34,7 @@ disable-model-invocation: false
 ## 高频自检与诊断入口
 
 - **离线配置与技能体检**：`magic doctor`（只读检查 `config.json`、工作区根、项目规约与技能发现，不连接模型或 MCP）。
-- **原生伴侣**：工作区与会话决定目标节点。收件箱聚合在线节点的待阅与已归档战报，预览不会改状态，首次回复转为普通会话。未结束的定时任务计入运行和停机影响。
+- **原生伴侣**：工作区与会话决定目标节点。macOS 工作台通过 ⌘1 至 ⌘4 打开收件箱、会话、定时计划和引擎。收件箱使用 J/K 预览、E 归档、4 秒内 ⌘Z 撤销，⌘O 在首选终端接回。收件箱聚合在线节点的待阅与已归档战报，预览不会改状态，首次回复转为普通会话。未结束的定时任务计入运行和停机影响。
 - **停机配置**：本机可用 `magic-engine settings --home <用户目录> --stdin` 读写节点配置，标准输入传 `companion.settings.read` 或带原始 `stamp` 的 `companion.settings.apply` JSON。客户端偏好仅用本机 `--preferences`，凭据不放在命令行。远端设置需要目标引擎在线。
 - **Engine 服务启停**：`magic engine status` / `magic engine start` / `magic engine stop`。
 - **终端内状态与排障命令**：`/status`（会话与工作区）、`/mcp`（外部工具连接与拒收原因）、`/skills`（可见与可触发技能）、`/cluster status`（集群监听与对端链路）、`/target status`（当前工作节点与工作区）。

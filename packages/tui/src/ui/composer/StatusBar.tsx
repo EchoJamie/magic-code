@@ -290,11 +290,7 @@ export function StatusBar({
   )
 }
 
-/**
- * Cross-platform macOS settings preview generator (design spec D1 / I6):
- * Keeps the exact wire shape expected by `apps/macos/MagicCode/Runtime/NativeSettings.swift`
- * and `packages/tui/test/tui-main-zones.test.tsx`.
- */
+/** 与终端状态行使用相同布局的设置预览。 */
 export function statusLinePreview(
   config: { readonly cells: readonly StatusLineCell[]; readonly color?: boolean },
   columns: number,

@@ -18,7 +18,7 @@ if [[ "$PROFILE" == terminal ]]; then
     "$ROOT/packages/tui/voice/Hotkey.swift" -o "$VOICE_OUT/magic-voice.bin" \
     -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker "$ROOT/packages/tui/voice/Info.plist"
   codesign --force --options runtime --timestamp=none --sign "${MAGIC_SIGN_IDENTITY:-Apple Development: echojamieee@outlook.com (9JHY98AJMC)}" \
-    --entitlements apps/macos/MagicCode/Resources/Voice.entitlements "$VOICE_OUT/magic-voice.bin"
+    --entitlements apps/apple/MagicCode/Resources/Voice.entitlements "$VOICE_OUT/magic-voice.bin"
   codesign --verify --strict --verbose=2 "$VOICE_OUT/magic-voice.bin"
 fi
 COMPONENTS=(engine)
@@ -28,6 +28,6 @@ for COMPONENT in "${COMPONENTS[@]}"; do
   if [[ -f "$FILE" ]] && lsof -t "$FILE" >/dev/null 2>&1; then echo "组件正在使用：$FILE" >&2; exit 1; fi
   bun scripts/macos/build-components.mjs "$COMPONENT" "$FILE"
   codesign --force --options runtime --timestamp=none --sign "${MAGIC_SIGN_IDENTITY:-Apple Development: echojamieee@outlook.com (9JHY98AJMC)}" \
-    --entitlements apps/macos/MagicCode/Resources/Helper.entitlements "$FILE"
+    --entitlements apps/apple/MagicCode/Resources/Helper.entitlements "$FILE"
   codesign --verify --strict --verbose=2 "$FILE"
 done

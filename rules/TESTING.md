@@ -44,7 +44,7 @@ Magic Code 测试采用**两层体系 + 层外设施自测**：层 1 为高速�
 | 层 2 · 系统边界 | `<功能>.system.test.ts(x)` | 包级与应用级真实 OS 物理边界：真实子进程、Socket、HTTP/SSE、PTY、MCP 外部进程、进程组回收、文件锁与生命周期验证 |
 | 层 2 · 黄金端到端 | `<功能>.e2e.test.ts(x)` | 从真实 CLI、Engine、PTY 等入口执行产品黄金流程，验证跨进程接线与用户行为；**全仓 `*.e2e.test.*` 的 `test()` 总场景数 `<= 15`** |
 | 层外 · 夹具与设施 | `<功能>.harness.test.ts(x)` 或 `test/faux/test/*.harness.test.ts` | 测试替身包与 PTY/模型驱动设施自身的验证；由 `bun run test:harness` 单独执行，不进入默认 `bun run test` / `bun run check` |
-| macOS 原生验证 | 沿用 `apps/macos/` 现有测试与 `scripts/macos/` 入口 | Swift/AppKit、原生协议、编译组件和打包检查，见 [macOS 说明](../apps/macos/README.md) |
+| macOS 原生验证 | 沿用 `apps/apple/` 现有测试与 `scripts/macos/` 入口 | Swift/AppKit、原生协议、编译组件和打包检查，见 [macOS 说明](../apps/apple/README.md) |
 | 辅助检查 | `apps/cli/scripts/verify/<功能>.ts` 或 `packages/<包>/scripts/verify/<功能>.ts` | 人工查看画面、交互录制、专项诊断；不由 `bun test` 自动运行 |
 | 性能测量 | `apps/cli/scripts/bench-*.ts` 或 `packages/<包>/scripts/bench-*.ts` | 启动、首 token、渲染等测量；与正确性回归分开 |
 

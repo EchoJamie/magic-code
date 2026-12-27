@@ -3,7 +3,7 @@
  * Swift 记忆与来源分页、大记录裁剪、needs-you/notice 协调、并发治理同步、会话在场态与读写安全。
  */
 
-import { describe, expect, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -27,6 +27,7 @@ import {
   type Wire,
 } from '@magic/protocol'
 import {
+  connectClusterObserver,
   createNativeServer,
   createRecordsStore,
   linkOf,
@@ -39,19 +40,67 @@ import {
   type Link,
   type Manager,
 } from '../src/index.ts'
-import { connectManager, localLinks, waitUntil, type ManagerClient } from './support/runtime.ts'
+import { createTempMagic, runCleanups, startNode, type CleanupStack } from './support/cluster.ts'
+import { connectManager, localLinks, reservePort, waitUntil, type ManagerClient } from './support/runtime.ts'
 
-describe('Native 记忆读取、分页与大历史传输预算', () => {
+async function compileHarness(root: string) {
+  const repository = resolve(import.meta.dir, '../../..')
+  const binary = join(root, 'companion-test')
+  const files = [
+    'JSONValue',
+    'Generated/Protocol.generated',
+    'Runtime/Localization',
+    'Runtime/CompanionTransport',
+    'Runtime/CompanionStore',
+  ].map((name) => `apps/apple/MagicKit/Sources/MagicKit/${name}.swift`)
+  const build = Bun.spawn(
+    [
+      '/usr/bin/xcrun',
+      'swiftc',
+      '-module-cache-path',
+      join(root, 'swift-cache'),
+      '-swift-version', '6',
+      '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macosx26.0`,
+      '-parse-as-library',
+      ...files,
+      'apps/apple/MagicCodeTests/MemoryHarness.swift',
+      '-o',
+      binary,
+    ],
+    {
+      cwd: repository,
+      env: { ...process.env, DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer' },
+      stdout: 'ignore',
+      stderr: 'pipe',
+    },
+  )
+  const timer = setTimeout(() => build.kill(), 50_000)
+  try {
+    const [code, error] = await Promise.all([build.exited, new Response(build.stderr).text()])
+    if (code !== 0) throw new Error(`原生联调编译失败：${error}`)
+    return binary
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+describe('Swift 伴侣传输', () => {
+  let root: string
+  let binary: string
+  beforeAll(async () => {
+    root = mkdtempSync('/tmp/magic-swift-')
+    binary = await compileHarness(root)
+  }, 60_000)
+  afterAll(() => rmSync(root, { recursive: true, force: true }))
+
   test('Swift 编译联调：真实 Manager + UDS 读取工作笔记与原文分页且不触发 Agent', async () => {
     const root = mkdtempSync('/tmp/magic-mn-')
-    const repository = resolve(import.meta.dir, '../../..')
     const home = join(root, 'home')
     const base = join(root, 'data')
     const workspace = join(root, 'project')
     for (const dir of [home, base, workspace]) mkdirSync(dir)
     writeFileSync(join(base, 'config.json'), JSON.stringify({ workspaces: [workspace] }))
     const paths = runPathsOf({ home, base }, '/tmp')
-    const binary = join(root, 'memory-test')
     let manager: Manager | undefined
     let child: ReturnType<typeof Bun.spawn> | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -59,44 +108,6 @@ describe('Native 记忆读取、分页与大历史传输预算', () => {
     let launches = 0
 
     try {
-      const files = [
-        'SettingsWire',
-        'SettingsFile',
-        'SettingsValidation',
-        'SettingsModels',
-        'NativeSettings',
-        'NativeWire',
-        'Diagnostics',
-        'PrivateFiles',
-        'ObserverConnection',
-      ].map((name) => `apps/macos/MagicCode/Runtime/${name}.swift`)
-      const build = Bun.spawn(
-        [
-          '/usr/bin/xcrun',
-          'swiftc',
-          '-module-cache-path',
-          join(root, 'swift-cache'),
-          '-parse-as-library',
-          ...files,
-          'apps/macos/MagicCodeTests/MemoryHarness.swift',
-          '-o',
-          binary,
-        ],
-        {
-          cwd: repository,
-          env: { ...process.env, DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer' },
-          stdout: 'ignore',
-          stderr: 'pipe',
-        },
-      )
-      child = build
-      timer = setTimeout(() => build.kill(), 240_000)
-      const [buildCode, buildError] = await Promise.all([build.exited, new Response(build.stderr).text()])
-      clearTimeout(timer)
-      timer = undefined
-      child = undefined
-      if (buildCode !== 0) throw new Error(`原生记忆测试编译失败：${buildError}`)
-
       store = createRecordsStore({ dataDir: base, workspace: [workspace] })
       const records = store.serviceFor('native-memory')
       const original = '中文来源与逐页边界。'.repeat(2000) + '原文末尾'
@@ -124,14 +135,17 @@ describe('Native 记忆读取、分页与大历史传输预算', () => {
       manager = started.manager
       const native = Bun.spawn([binary], {
         stdin: new Blob([
-          JSON.stringify({ socket: paths.socket, identity: manager.identity, session: 'native-memory', path: 'MEMORY.md' }),
+          JSON.stringify({
+            record: { ...manager.identity, socket: paths.socket, state: 'ready', lifecycle: manager.identity.serviceInstance },
+            session: 'native-memory', path: 'MEMORY.md',
+          }),
         ]),
         stdout: 'pipe',
         stderr: 'pipe',
         env: { HOME: home },
       })
       child = native
-      timer = setTimeout(() => native.kill(), 120_000)
+      timer = setTimeout(() => native.kill(), 20_000)
       const errors = new Response(native.stderr).text()
       const reader = native.stdout.getReader()
       const decoder = new TextDecoder()
@@ -195,6 +209,33 @@ describe('Native 记忆读取、分页与大历史传输预算', () => {
     }
   }, 80_000)
 
+  test('Swift WSS 配对直连校验节点公钥并读取目标节点设置', async () => {
+    const cleanups: CleanupStack = []
+    try {
+      const magic = createTempMagic(cleanups, 'swift', 'wss')
+      const port = reservePort()
+      await startNode(cleanups, magic, { nodeName: 'mini', listenPort: port })
+      const observer = await connectClusterObserver(magic)
+      if (!observer) throw new Error('未接入本机控制面')
+      cleanups.push(() => observer.close())
+      const result = await observer.applyAction({ type: 'companion.issue', name: 'Mac', endpoint: `127.0.0.1:${port}` })
+      if (!result.encodedInvite) throw new Error('设备配对失败')
+      const child = Bun.spawn([binary, 'wss'], {
+        env: { HOME: magic.home }, stdin: new Blob([result.encodedInvite]), stdout: 'pipe', stderr: 'pipe',
+        timeout: 20_000,
+      })
+      const [code, output, error] = await Promise.all([
+        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      ])
+      expect(code, error).toBe(0)
+      expect(JSON.parse(output).snapshot.base).toBe(magic.base)
+    } finally {
+      await runCleanups(cleanups)
+    }
+  }, 80_000)
+})
+
+describe('Native 记忆读取、分页与大历史传输预算', () => {
   test('只读记忆查询及跨会话错投拒收均不拉起执行者，大历史与 plan.read 按协议分批或全量交付', async () => {
     {
       const root = mkdtempSync(join(tmpdir(), 'magic-mem-ro-'))
