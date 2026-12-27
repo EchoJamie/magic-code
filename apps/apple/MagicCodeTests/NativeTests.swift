@@ -549,6 +549,12 @@ extension NativeTests {
         XCTAssertEqual(model.mark, .attention)
         XCTAssertEqual(model.localImpact.map(\.session), ["coordinator", "ask", "daily"])
         XCTAssertEqual(model.active.map(\.session), ["coordinator", "daily"])
+        await model.connectDirect { XCTAssertFalse($0 === model.sentinel) }
+        XCTAssertFalse(model.store === model.sentinel)
+        XCTAssertEqual(model.localImpact.map(\.session), ["coordinator", "ask", "daily"])
+        XCTAssertEqual(model.mark, .attention)
+        model.connectLocal()
+        XCTAssertTrue(model.store === model.sentinel)
         let size = NSSize(width: 1120, height: 720)
         for dark in [true, false] {
             let window = try await hostView(MacWorkbenchWindow(model: model).magicAppearance(theme: .obsidian, language: .en)
@@ -556,10 +562,10 @@ extension NativeTests {
                 size: size, appearance: dark ? .darkAqua : .aqua)
             try await assertFrameRender(window, name: dark ? "Inbox-Dark" : "Inbox-Light")
         }
-        model.workbench.showSession("coordinator")
+        model.workbench.showSession(DesktopTarget("coordinator", nodeId: nil))
+        model.workbench.inspector = true
         let sessions = try await hostView(MacWorkbenchWindow(model: model).magicAppearance(theme: .obsidian, language: .en)
             .environment(\.colorScheme, .dark).frame(width: 1120, height: 720), size: size, appearance: .darkAqua)
-        model.workbench.inspector = true
         try await assertFrameRender(sessions, name: "Swarm")
         let panel = try await hostView(StatusSentinelPanel(model: model).magicAppearance(theme: .obsidian, language: .en)
             .environment(\.colorScheme, .dark), size: NSSize(width: 336, height: 440), appearance: .darkAqua)

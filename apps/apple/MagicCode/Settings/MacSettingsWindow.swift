@@ -23,9 +23,8 @@ struct MacSettingsWindow: View {
     @AppStorage("settingsCategory") private var page = SettingsPage.general
     @State private var nodeID: String?
 
-    private var localOnline: Bool { model.store.connected && !model.store.isRemote }
     private var editingOffline: Bool {
-        page != .general && page != .notifications && nodeID == nil && !localOnline
+        page != .general && page != .notifications && nodeID == nil && model.phase.offersStart
     }
 
     var body: some View {
@@ -50,6 +49,7 @@ struct MacSettingsWindow: View {
                             target
                             SettingsContent(model: model, page: page, nodeID: nodeID)
                                 .id(nodeID)
+                                .id(ObjectIdentifier(nodeID == nil ? model.sentinel : model.store))
                         }
                     }
                     .frame(maxWidth: 500, alignment: .leading)
@@ -79,15 +79,18 @@ struct MacSettingsWindow: View {
             Spacer()
             style.hairline.frame(height: 0.5).padding(.bottom, 6)
             HStack(spacing: 6) {
-                dot(localOnline)
+                dot(model.engineReady)
                 Text(lang("本机", "This Mac")).foregroundStyle(style.secondary)
                 Spacer()
-                if model.phase == .starting || model.phase == .stopping {
+                switch model.phase {
+                case .starting, .stopping:
                     ProgressView().controlSize(.mini)
-                } else if localOnline {
-                    Button(lang("停止", "Stop")) { model.stop() }
-                } else if !editingOffline {
-                    Button(lang("启动", "Start")) { model.startEngine() }
+                case .ready:
+                    Button(lang("停止", "Stop"), action: model.stop)
+                case .unreachable:
+                    Button(lang("重新连接", "Reconnect"), action: model.connectLocal)
+                case .stopped, .fault:
+                    if !editingOffline { Button(lang("启动", "Start"), action: model.startEngine) }
                 }
             }
             .buttonStyle(.plain).foregroundStyle(style.brand)
@@ -148,7 +151,7 @@ struct MacSettingsWindow: View {
                     Spacer()
                     ScrollView(.horizontal) {
                         HStack(spacing: 0) {
-                            targetButton(nil, localOnline ? lang("本机", "This Mac") : lang("本机（离线）", "This Mac (Offline)"), online: localOnline)
+                            targetButton(nil, model.phase.offersStart ? lang("本机（离线）", "This Mac (Offline)") : lang("本机", "This Mac"), online: model.engineReady)
                             if store.isRemote, let id = store.identity?.nodeId {
                                 targetButton(id, id, online: store.connected)
                             }
@@ -164,7 +167,7 @@ struct MacSettingsWindow: View {
             if case .fault(let reason) = model.phase, nodeID == nil {
                 Text(reason).foregroundStyle(style.danger).textSelection(.enabled)
             }
-            if editingOffline && model.phase != .starting && model.phase != .stopping {
+            if editingOffline {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(model.phase == .stopped ?

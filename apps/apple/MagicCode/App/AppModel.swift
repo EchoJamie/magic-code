@@ -12,7 +12,18 @@ enum AppAppearance: String, CaseIterable {
         case starting, ready, stopping, stopped, unreachable, fault(String)
     }
 
-    let store = CompanionStore()
+    let sentinel = CompanionStore()
+    // 本机在线时，工作台直连不接管哨兵的 UDS 订阅。
+    private var direct: CompanionStore? {
+        didSet {
+            oldValue?.disconnect()
+            workbench.clearSession()
+            workbench.report = nil
+            workbench.schedule = nil
+            workbench.terminal = nil
+        }
+    }
+    var store: CompanionStore { direct ?? sentinel }
     let workbench = WorkbenchState()
     let userHome: URL
     let appURL: URL
@@ -92,16 +103,17 @@ enum AppAppearance: String, CaseIterable {
         let systemTest = false
         #endif
         notifications = validationRoot == nil || systemTest ? NotificationCoordinator() : nil
-        store.configureLocal(executable: appURL.appendingPathComponent("Contents/Helpers/magic-engine"), home: home)
+        sentinel.configureLocal(executable: appURL.appendingPathComponent("Contents/Helpers/magic-engine"), home: home)
         configureNotifications()
         #if DEBUG
         if systemTest { setupValidation() }
         #endif
-        store.onProjection = { [weak self] projection in self?.observe(projection) }
-        store.onDisconnect = { [weak self] in
+        sentinel.onSourceChange = workbench.clearSession
+        sentinel.onProjection = { [weak self] projection in self?.observe(projection) }
+        sentinel.onDisconnect = { [weak self] in
             guard let self else { return }
             notifications?.disconnect()
-            if !store.isRemote && phase == .ready { control("status") }
+            if !sentinel.isRemote && phase == .ready { control("status") }
         }
     }
 
@@ -126,21 +138,23 @@ enum AppAppearance: String, CaseIterable {
         notifications.language = language
         notifications.openSchedule = { [weak self] id, node in
             guard let self else { return }
+            returnToSentinel()
             workbench.schedule = DesktopTarget(id, nodeId: node)
             workbench.showSchedules()
             openWorkbench()
         }
-        store.onSchedules = { [weak self] plans in
+        sentinel.onSchedules = { [weak self] plans in
             self?.notifications?.observeSchedules(plans)
         }
         notifications.suppressWhenTerminalOpen = suppressWhenTerminalOpen
         notifications.failure = { [weak self] message in self?.integrationNote = message }
         notifications.openRoute = { [weak self] route in
             guard let self else { return }
-            if route.base == store.identity?.base {
-                workbench.showSession(route.session, nodeId: route.nodeId == store.identity?.nodeId ? nil : route.nodeId, source: route.notice.source)
+            returnToSentinel()
+            if route.base == sentinel.identity?.base {
+                workbench.showSession(sentinel.target(route.session, nodeId: route.nodeId), source: route.notice.source)
             } else {
-                store.error = language("通知来自另一个数据目录", "Notification belongs to another data directory")
+                sentinel.error = language("通知来自另一个数据目录", "Notification belongs to another data directory")
             }
             openWorkbench()
         }
@@ -148,14 +162,14 @@ enum AppAppearance: String, CaseIterable {
             guard let self else { return [] }
             var result = [NativeWork]()
             for key in keys {
-                if case .nativeInspected(let response) = try? await store.call(.nativeInspect(.init(request: UUID().uuidString, session: key.session, nodeId: key.nodeId))),
+                if case .nativeInspected(let response) = try? await sentinel.call(.nativeInspect(.init(request: UUID().uuidString, session: key.session, nodeId: key.nodeId))),
                    let work = response.work { result.append(work) }
             }
             return result
         }
         notifications.deliveredForKey = { [weak self] receiver, node, ids in
-            guard let self, let identity = store.identity else { return }
-            store.send(.nativeDelivered(.init(serviceInstance: identity.serviceInstance, nodeId: node, receiver: receiver, ids: ids)))
+            guard let self, let identity = sentinel.identity else { return }
+            sentinel.send(.nativeDelivered(.init(serviceInstance: identity.serviceInstance, nodeId: node, receiver: receiver, ids: ids)))
         }
     }
 
@@ -165,29 +179,30 @@ enum AppAppearance: String, CaseIterable {
 
     private func updateBadge() {
         if isValidation { return }
-        let unread = Int(store.projection?.scheduleSummary?.unreadCount ?? 0)
+        let unread = Int(sentinel.projection?.scheduleSummary?.unreadCount ?? 0)
         NSApp.dockTile.badgeLabel = routineBadgeEnabled && unread > 0 ? String(unread) : nil
     }
 
     private func observe(_ snapshot: NativeProjection) {
-        guard let identity = store.identity else { return }
+        guard let identity = sentinel.identity else { return }
         let fresh = notifications?.serviceInstance != identity.serviceInstance
         notifications?.observe(snapshot, identity: identity)
         if fresh { Task { await notifications?.reconcile() } }
         updateBadge()
     }
 
-    var works: [NativeWork] { store.projection?.works ?? [] }
-    var localImpact: [NativeWork] { store.isRemote ? [] : works.filter { !$0.isRemote && $0.affected } }
+    var works: [NativeWork] { sentinel.projection?.works ?? [] }
+    var localImpact: [NativeWork] { sentinel.isRemote ? [] : works.filter { !$0.isRemote && $0.affected } }
     var active: [NativeWork] { works.filter { $0.state == .running || $0.state == .stopping } }
     var urgent: [NativeWork] { works.filter { $0.pendingQuestion != nil || $0.currentNotice?.kind == .needsYou || $0.state == .waiting } }
-    var faults: [CompanionSchedule] { store.schedules.filter { $0.status == .faulted } }
-    var unread: [CompanionReport] { store.reports.filter { $0.inboxStatus == .unread } }
+    var faults: [CompanionSchedule] { sentinel.schedules.filter { $0.status == .faulted } }
+    var unread: [CompanionReport] { sentinel.reports.filter { $0.inboxStatus == .unread } }
+    var unreadCount: Int { sentinel.unreadCount }
     var mark: MenuMark {
         if case .fault = phase { return .attention }
-        if phase == .unreachable || !urgent.isEmpty || works.contains(where: { $0.goal?.verdicts.last?.cause == .needsYou && $0.goal?.status == .paused }) || (store.projection?.scheduleSummary?.faultedCount ?? 0) > 0 ||
-            store.projection?.cluster?.peers.contains(where: { $0.state == .attention }) == true { return .attention }
-        return active.isEmpty && (store.projection?.scheduleSummary?.runningCount ?? 0) == 0 ? .idle : .active
+        if phase == .unreachable || !urgent.isEmpty || works.contains(where: { $0.goal?.verdicts.last?.cause == .needsYou && $0.goal?.status == .paused }) || (sentinel.projection?.scheduleSummary?.faultedCount ?? 0) > 0 ||
+            sentinel.projection?.cluster?.peers.contains(where: { $0.state == .attention }) == true { return .attention }
+        return active.isEmpty && (sentinel.projection?.scheduleSummary?.runningCount ?? 0) == 0 ? .idle : .active
     }
 
     func start() {
@@ -195,12 +210,29 @@ enum AppAppearance: String, CaseIterable {
         control(CommandLine.arguments.contains("--settings") ? "status" : "start", install: true)
         Task { await notifications?.refreshAuthorization() }
     }
-    func connectLocal() { control("status") }
+    func returnToSentinel() {
+        if direct != nil { direct = nil }
+    }
 
-    func connectRemote() {
+    func connectLocal() {
+        if direct != nil { returnToSentinel() }
+        else { control("status") }
+    }
+
+    func connectDirect(_ connect: (CompanionStore) async throws -> Void) async rethrows {
+        if sentinel.connected && !sentinel.isRemote {
+            let remote = CompanionStore()
+            try await connect(remote)
+            direct = remote
+        } else {
+            try await connect(sentinel)
+        }
+    }
+
+    func connectRemote() async {
         guard !isValidation else { return }
         do {
-            if let invite = try PairingKeychain.load() { store.connect(invite: invite) }
+            if let invite = try PairingKeychain.load() { await connectDirect { $0.connect(invite: invite) } }
         } catch { store.error = error.localizedDescription }
     }
 
@@ -208,7 +240,7 @@ enum AppAppearance: String, CaseIterable {
     func startForReport() async throws {
         control("start")
         await serviceTask?.value
-        if !store.connected || store.isRemote {
+        if !sentinel.connected || sentinel.isRemote {
             if case .fault(let message) = phase { throw WireError.invalid(message) }
             throw URLError(.notConnectedToInternet)
         }
@@ -217,7 +249,6 @@ enum AppAppearance: String, CaseIterable {
     func startEngine() { control("start") }
     func changeBase(_ base: URL?) { control("switch", parent: base ?? userHome) }
     func stop() {
-        if store.isRemote { connectLocal(); return }
         if localImpact.isEmpty { control("stop"); return }
         let alert = NSAlert()
         alert.messageText = language("停止本机引擎？", "Stop the local engine?")
@@ -240,53 +271,51 @@ enum AppAppearance: String, CaseIterable {
                 if action == "start" { phase = .starting }
                 if action == "stop" || action == "switch" { phase = .stopping }
                 var result = try await EngineControl.run(engine: engine, action: action, home: userHome, parent: parent,
-                                                         expected: phase == .stopping && !store.isRemote ? store.identity : nil)
+                                                         expected: phase == .stopping && !sentinel.isRemote ? sentinel.identity : nil)
                 for _ in 0..<60 {
                     if result.state != "starting" && result.state != "stopping" { break }
                     try await Task.sleep(for: .milliseconds(500))
                     result = try await EngineControl.run(engine: engine, action: "status", home: userHome)
                 }
                 try Task.checkCancellation()
+                if action == "switch" || result.state != "ready" { returnToSentinel() }
                 if let path = result.base, path != base.path {
                     base = URL(fileURLWithPath: path)
                     workbench.drafts.removeAll()
                     workbench.terminal = nil
-                    workbench.session = nil
-                    workbench.source = nil
                     workbench.report = nil
                     workbench.schedule = nil
                 }
-                store.configureLocal(executable: appURL.appendingPathComponent("Contents/Helpers/magic-engine"), home: userHome,
+                sentinel.configureLocal(executable: appURL.appendingPathComponent("Contents/Helpers/magic-engine"), home: userHome,
                                      parent: base.deletingLastPathComponent())
                 if result.state == "ready", let record = result.record {
                     if let error = result.error { integrationNote = error }
-                    if store.identity?.serviceInstance != record.serviceInstance { try await store.connectAndWait(record: record) }
+                    if sentinel.identity?.serviceInstance != record.serviceInstance { try await sentinel.connectAndWait(record: record) }
                     phase = .ready
                 } else {
-                    if !store.isRemote { store.disconnect() }
+                    if !sentinel.isRemote { sentinel.disconnect() }
                     if result.state == "stopped" {
                         phase = .stopped
-                        if !store.isRemote { connectRemote() }
-                    }
-                    else if ["unreachable", "starting", "stopping"].contains(result.state) { phase = .unreachable }
+                    } else if ["unreachable", "starting", "stopping"].contains(result.state) { phase = .unreachable }
                     else { phase = .fault(result.error ?? result.state) }
+                    if !sentinel.isRemote && (result.state == "stopped" || result.state == "failed") { await connectRemote() }
                 }
                 if install || action == "switch" { await loadDiagnostics() }
             } catch {
-                if !Task.isCancelled && !(error is CancellationError) { phase = .fault(error.localizedDescription); connectRemote() }
+                if !Task.isCancelled && !(error is CancellationError) { phase = .fault(error.localizedDescription); await connectRemote() }
             }
         }
     }
 
     private func loadDiagnostics() async {
         do {
-            var result = try await store.rpc(.companionSettingsRead(.init(request: UUID().uuidString)))
+            var result = try await sentinel.rpc(.companionSettingsRead(.init(request: UUID().uuidString)))
             if !diagnosticsArguments.isEmpty, let snapshot = result.snapshot {
                 let args = diagnosticsArguments
                 diagnosticsArguments = []
                 let level = args.firstIndex(of: "--log-level").flatMap { SettingsActionDiagnosticsSetLogLevel(rawValue: args[$0 + 1]) }
                 let change = SettingsActionDiagnosticsSet(source: .app, debugMode: args.contains("--debug") ? true : args.contains("--no-debug") ? false : nil, logLevel: level)
-                result = try await store.rpc(.companionSettingsApply(.init(request: UUID().uuidString, action: .diagnosticsSet(change), stamp: snapshot.stamp)))
+                result = try await sentinel.rpc(.companionSettingsApply(.init(request: UUID().uuidString, action: .diagnosticsSet(change), stamp: snapshot.stamp)))
             }
             if let snapshot = result.snapshot { applyDiagnostics(snapshot) }
             fileLog.write(.info, "app.started")
@@ -339,7 +368,8 @@ enum AppAppearance: String, CaseIterable {
 
     func close() async {
         serviceTask?.cancel()
-        store.disconnect()
+        direct?.disconnect()
+        sentinel.disconnect()
         notifications?.disconnect()
         await withCheckedContinuation { continuation in fileLog.close { continuation.resume() } }
     }

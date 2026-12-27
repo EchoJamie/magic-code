@@ -26,7 +26,7 @@ public enum PairingKeychain {
         return try JSONDecoder().decode(CompanionInvite.self, from: data)
     }
 
-    public static func save(_ invite: CompanionInvite) throws {
+    static func save(_ invite: CompanionInvite) throws {
         let data = try JSONEncoder().encode(invite)
         var attributes = query
         attributes[kSecValueData as String] = data

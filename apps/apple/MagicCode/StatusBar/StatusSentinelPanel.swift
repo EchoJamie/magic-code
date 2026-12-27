@@ -14,7 +14,7 @@ struct StatusSentinelPanel: View {
             line
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let error = model.store.error {
+                    if let error = model.sentinel.error {
                         Text(error).foregroundStyle(style.danger).padding(10)
                     }
                     if case .fault(let error) = model.phase { Text(error).foregroundStyle(style.danger).padding(10) }
@@ -49,7 +49,7 @@ struct StatusSentinelPanel: View {
                 Circle().fill(style.ok).frame(width: 6, height: 6)
                 Text(lang("运行中", "Running")).foregroundStyle(style.ok)
                 Spacer()
-                Button(model.store.isRemote ? lang("返回本机", "Local") : lang("停止", "Stop")) { model.stop() }.buttonStyle(.plain).padding(.horizontal, 8).frame(height: 24).overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(style.hairline, lineWidth: 0.5))
+                Button(lang("停止", "Stop")) { model.stop() }.buttonStyle(.plain).padding(.horizontal, 8).frame(height: 24).overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(style.hairline, lineWidth: 0.5))
             case .starting, .stopping:
                 Text(model.phase == .starting ? lang("启动中", "Starting") : lang("停止中", "Stopping")).foregroundStyle(style.muted)
                 Spacer()
@@ -77,9 +77,9 @@ struct StatusSentinelPanel: View {
             heading(lang("需要你拍板", "NEEDS YOU"), count, tint: style.warn)
             ForEach(model.urgent, id: \.routingKey) { work in
                 if work.pendingQuestion != nil {
-                    ApprovalView(work: work, store: model.store).padding(.horizontal, 12).padding(.bottom, 8)
+                    ApprovalView(work: work, store: model.sentinel).padding(.horizontal, 12).padding(.bottom, 8)
                 } else {
-                    Button(work.title) { open(work) }.padding(.horizontal, 12).padding(.bottom, 8)
+                    workButton(work).padding(.horizontal, 12).padding(.bottom, 8)
                 }
                 line
             }
@@ -91,11 +91,15 @@ struct StatusSentinelPanel: View {
                         Spacer()
                         Text(lang("已熔断", "Faulted")).foregroundStyle(style.danger)
                     }
+                    let node = model.sentinel.workspaceLabel(nil, nodeId: plan.nodeId, name: plan.nodeName)
+                    Text((node.isEmpty ? "" : node + " · ") + plan.faultReason(lang))
+                        .font(.caption).foregroundStyle(style.muted)
                     HStack {
                         Button(lang("恢复计划", "Resume Schedule")) {
                             update(.scheduleResume(.init(id: plan.id)), node: plan.nodeId)
                         }.buttonStyle(.plain).padding(.horizontal, 8).frame(height: 24).overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(style.hairline, lineWidth: 0.5))
                         Button(lang("查看记录", "View Log")) {
+                            model.returnToSentinel()
                             model.workbench.schedule = DesktopTarget(plan.id, nodeId: plan.nodeId)
                             model.workbench.showSchedules()
                             model.openWorkbench()
@@ -114,6 +118,7 @@ struct StatusSentinelPanel: View {
                 HStack(spacing: 7) {
                     Circle().fill(style.brand).frame(width: 6, height: 6)
                     Button {
+                        model.returnToSentinel()
                         model.workbench.showReport(report.id, nodeId: report.nodeId)
                         model.openWorkbench()
                     } label: {
@@ -125,7 +130,7 @@ struct StatusSentinelPanel: View {
                             Spacer()
                         }.contentShape(Rectangle())
                     }
-                    if hovering == report && model.store.canAccessReport(nodeId: report.nodeId) {
+                    if hovering == report && model.sentinel.canAccessReport(nodeId: report.nodeId) {
                         Button { update(.scheduleInboxSetStatus(.init(runId: report.id, status: .archived)), node: report.nodeId) } label: {
                             Image(systemName: "checkmark").frame(width: 28, height: 24)
                         }.accessibilityLabel(lang("归档", "Archive"))
@@ -146,11 +151,10 @@ struct StatusSentinelPanel: View {
                 HStack(spacing: 7) {
                     if model.active.first == work { MagicProgressArc() }
                     else { Circle().stroke(style.brand, lineWidth: 1).frame(width: 12, height: 12) }
-                    Button(work.title) { open(work) }.lineLimit(1)
-                    if let name = work.remoteNodeName { Text("· " + name).foregroundStyle(style.muted) }
+                    workButton(work).lineLimit(1)
                     Spacer()
                     Button {
-                        let target = model.store.target(work.session, nodeId: work.origin?.nodeId)
+                        let target = model.sentinel.target(work.session, nodeId: work.origin?.nodeId)
                         model.openTerminal(target.id, nodeId: target.nodeId, workspace: work.workspace)
                     } label: { Image(systemName: "terminal") }.accessibilityLabel(lang("终端", "Terminal"))
                     Text(Date(timeIntervalSince1970: work.since / 1000), style: .timer)
@@ -160,16 +164,28 @@ struct StatusSentinelPanel: View {
         }
     }
 
+    private func workButton(_ work: NativeWork) -> some View {
+        Button { open(work) } label: {
+            HStack(spacing: 4) {
+                Text(work.title).lineLimit(1)
+                if let origin = work.origin, origin.isRemote || model.sentinel.isRemote {
+                    Text("· " + origin.nodeName).foregroundStyle(style.muted)
+                }
+            }
+        }
+    }
+
     private func open(_ work: NativeWork) {
-        model.workbench.showSession(work.session, nodeId: work.remoteNodeId)
+        model.returnToSentinel()
+        model.workbench.showSession(model.sentinel.target(work.session, nodeId: work.origin?.nodeId))
         model.openWorkbench()
     }
 
     private func update(_ command: ScheduleCommand, node: String?) {
         Task {
             do {
-                _ = try await model.store.rpc(.companionSchedule(.init(request: UUID().uuidString, nodeId: node, command: command)))
-            } catch { model.store.error = error.localizedDescription }
+                _ = try await model.sentinel.rpc(.companionSchedule(.init(request: UUID().uuidString, nodeId: node, command: command)))
+            } catch { model.sentinel.error = error.localizedDescription }
         }
     }
 }

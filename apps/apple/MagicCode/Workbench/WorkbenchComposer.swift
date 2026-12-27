@@ -72,7 +72,8 @@ struct WorkbenchComposer: View {
                     input: .init(insert: running && insert, text: text))))
                 if state.drafts[target] == text { state.drafts.removeValue(forKey: target) }
                 if report, let session = response.session, state.page == .inbox, state.terminal?.session == target {
-                    state.showSession(session, nodeId: target.nodeId)
+                    state.report = nil
+                    state.showSession(DesktopTarget(session, nodeId: target.nodeId))
                 }
             } catch { model.store.error = error.localizedDescription }
         }
@@ -114,7 +115,12 @@ struct NewSessionSheet: View {
                 let result = try await store.rpc(.companionSessionCreate(.init(request: UUID().uuidString,
                     nodeId: workspace.nodeId, workspace: workspace.id, input: .init(text: text))))
                 guard let session = result.session else { throw URLError(.badServerResponse) }
-                state.showSession(session, nodeId: workspace.nodeId)
+                let target = store.target(session, nodeId: workspace.nodeId)
+                if let error = result.error {
+                    state.drafts[target] = text
+                    store.error = error
+                }
+                state.showSession(target)
                 state.composing = false
             } catch { failure = error.localizedDescription }
         }

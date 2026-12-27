@@ -2,6 +2,14 @@ import MagicKit
 import XCTest
 
 extension NativeTests {
+    @MainActor func testEngineStartIsOfferedOnlyWhenStoppedOrFailed() {
+        for phase in [AppModel.Phase.ready, .starting, .stopping, .unreachable] {
+            XCTAssertFalse(phase.offersStart)
+        }
+        XCTAssertTrue(AppModel.Phase.stopped.offersStart)
+        XCTAssertTrue(AppModel.Phase.fault("failed").offersStart)
+    }
+
     func testSettingsRefreshKeepsTheActualOutcomeAndAdditionalDetails() {
         let note = "Models.dev 资料已刷新；未发起模型调用；demo"
         XCTAssertEqual(MagicLanguage.zhHans.settingsNote(note), note)

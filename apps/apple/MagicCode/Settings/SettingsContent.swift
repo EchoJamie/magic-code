@@ -90,7 +90,7 @@ struct SettingsContent: View {
     init(model: AppModel, page: SettingsPage, nodeID: String?) {
         self.model = model
         self.page = page
-        _form = State(initialValue: SettingsForm(store: model.store, nodeID: nodeID, localPreferences: page == .notifications))
+        _form = State(initialValue: SettingsForm(store: nodeID == nil ? model.sentinel : model.store, nodeID: nodeID, localPreferences: page == .notifications))
     }
 
     private var heading: String {

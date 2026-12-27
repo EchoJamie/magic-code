@@ -15,8 +15,7 @@ struct EnginesView: View {
     @State private var doctor: JSONValue?
 
     private var store: CompanionStore { model.store }
-    private var online: Bool { store.connected && !store.isRemote }
-    private var cluster: ClusterProjection? { online ? store.projection?.cluster : offline }
+    private var cluster: ClusterProjection? { model.engineReady ? model.sentinel.projection?.cluster : offline }
     private var phase: String {
         switch model.phase {
         case .ready: lang("已就绪", "Ready")
@@ -52,7 +51,7 @@ struct EnginesView: View {
                     }
                     if let cluster {
                         section(lang("集群节点", "Cluster Peers") + " (magic-cluster.v1)") {
-                            EngineNodeListView(cluster: cluster, works: online ? model.works : [], online: online,
+                            EngineNodeListView(cluster: cluster, works: model.works, online: model.engineReady,
                                                edit: { editor = .peer($0) }, perform: perform)
                             HStack {
                                 Button(lang("添加节点…", "Add Peer…")) { editor = .add }
@@ -74,14 +73,14 @@ struct EnginesView: View {
             }
         }
         .disabled(busy)
-        .task(id: online) {
+        .task(id: model.engineReady) {
             if !model.isValidation {
                 do { endpoint = try PairingKeychain.load()?.endpoint }
                 catch { failure = error.localizedDescription }
             }
-            if !online {
+            if !model.engineReady {
                 offline = nil
-                do { offline = try await store.localCluster().0 }
+                do { offline = try await model.sentinel.localCluster().0 }
                 catch { if !Task.isCancelled { failure = error.localizedDescription } }
             }
         }
@@ -100,14 +99,13 @@ struct EnginesView: View {
         }
         .sheet(item: $editor) { mode in
             EngineEditor(mode: mode, cluster: cluster, replacing: endpoint != nil) { action in
-                let result = try await store.localCluster(action)
-                if !online { offline = result.0 }
+                let result = try await model.sentinel.localCluster(action)
+                if !model.engineReady { offline = result.0 }
                 failure = nil
                 return result.1
             } connect: { invite in
-                try PairingKeychain.save(invite)
+                try await model.connectDirect { try await $0.pair(invite) }
                 endpoint = invite.endpoint
-                store.connect(invite: invite)
             }
         }
     }
@@ -127,13 +125,13 @@ struct EnginesView: View {
                 .frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 4) {
                 Text(lang("本机", "This Mac") + " · Magic Engine").font(.system(size: 14, weight: .semibold))
-                let version = online ? store.identity.map { " · v\($0.version) · UDS v\(Int($0.protocol))" } ?? "" : ""
+                let version = model.engineReady ? model.sentinel.identity.map { " · v\($0.version) · UDS v\(Int($0.protocol))" } ?? "" : ""
                 Text(phase + version + " · " + model.base.path).fontDesign(.monospaced).foregroundStyle(style.muted)
                     .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             }
             Spacer()
             if model.engineReady {
-                if online { Button(lang("停止引擎", "Stop Engine"), action: model.stop) }
+                if !store.isRemote { Button(lang("停止引擎", "Stop Engine"), action: model.stop) }
                 else { Button(lang("返回本机", "Return to This Mac"), action: model.connectLocal) }
             } else if model.phase != .starting && model.phase != .stopping {
                 Button(lang("启动引擎", "Start Engine"), action: model.startEngine)
@@ -142,7 +140,7 @@ struct EnginesView: View {
         HStack(spacing: 16) {
             Text("CLI  " + model.cliDirectory + "/magic").lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             Spacer()
-            if online {
+            if model.engineReady {
                 Text(lang("本机活跃工作 \(model.localImpact.count)", "Active local work \(model.localImpact.count)"))
             }
             if let cluster {
@@ -198,7 +196,7 @@ struct EnginesView: View {
             Spacer()
             if endpoint != nil {
                 if store.isRemote && store.connected { Text(lang("已直连", "Connected")).foregroundStyle(style.ok) }
-                else { Button(lang("直连", "Connect"), action: model.connectRemote) }
+                else { Button(lang("直连", "Connect")) { Task { await model.connectRemote() } } }
                 Button(lang("忘记…", "Forget…")) { forgetting = true }
                     .confirmationDialog(lang("删除本机保存的直连凭据？", "Remove this connection from Keychain?"),
                                         isPresented: $forgetting, titleVisibility: .visible) {
@@ -245,8 +243,8 @@ struct EnginesView: View {
         Task {
             defer { busy = false }
             do {
-                let result = try await store.localCluster(action)
-                if !online { offline = result.0 }
+                let result = try await model.sentinel.localCluster(action)
+                if !model.engineReady { offline = result.0 }
                 failure = nil
             } catch { failure = error.localizedDescription }
         }
@@ -263,7 +261,7 @@ private struct EngineEditor: View {
     let cluster: ClusterProjection?
     let replacing: Bool
     let submit: (ClusterAction) async throws -> String?
-    let connect: (CompanionInvite) throws -> Void
+    let connect: (CompanionInvite) async throws -> Void
     @Environment(\.magicLanguage) private var lang
     @Environment(\.magicStyle) private var style
     @Environment(\.dismiss) private var dismiss
@@ -365,16 +363,23 @@ private struct EngineEditor: View {
     }
 
     private func save() {
+        busy = true
+        Task {
+            defer { busy = false }
+            do { try await apply() }
+            catch { failure = error.localizedDescription }
+        }
+    }
+
+    private func apply() async throws {
         let endpoint = address.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let action: ClusterAction
         switch mode {
         case .direct:
-            do {
-                let invite = try JSONDecoder().decode(CompanionInvite.self, from: Data(code.utf8))
-                try connect(invite)
-                dismiss()
-            } catch { failure = error.localizedDescription }
+            let invite = try JSONDecoder().decode(CompanionInvite.self, from: Data(code.utf8))
+            try await connect(invite)
+            dismiss()
             return
         case .listen:
             guard let value = UInt16(port), value > 0 else { failure = lang("端口范围为 1–65535", "Use a port from 1 to 65535"); return }
@@ -386,13 +391,7 @@ private struct EngineEditor: View {
         case .add: action = .inviteImport(.init(invite: .string(code), endpoint: endpoint.isEmpty ? nil : endpoint, label: label.isEmpty ? nil : label))
         case .peer(let peer): action = .peerEndpoint(.init(nodeId: peer.nodeId, endpoint: endpoint, label: label))
         }
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                issued = try await submit(action)
-                if issued == nil { dismiss() }
-            } catch { failure = error.localizedDescription }
-        }
+        issued = try await submit(action)
+        if issued == nil { dismiss() }
     }
 }

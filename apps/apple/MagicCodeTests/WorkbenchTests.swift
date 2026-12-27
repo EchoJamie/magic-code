@@ -2,7 +2,7 @@ import MagicKit
 import XCTest
 
 extension NativeTests {
-    @MainActor func testDeepLinkKeepsNodeAndEvidenceWithoutReusingPreviousTerminalTarget() {
+    @MainActor func testNotificationKeepsNodeAndSourceWithoutReusingPreviousTerminalTarget() {
         let state = WorkbenchState()
         let local = DesktopTarget("shared", nodeId: nil)
         let remote = DesktopTarget("shared", nodeId: "mini")
@@ -12,7 +12,7 @@ extension NativeTests {
         var opened: [DesktopTarget] = []
         state.launch = { key, _ in opened.append(key) }
         let source = AttentionItemSource(session: "worker", entry: 24)
-        state.showSession("shared", nodeId: "mini", source: source)
+        state.showSession(remote, source: source)
         state.openTerminal()
         XCTAssertTrue(opened.isEmpty)
         XCTAssertEqual(state.page, .sessions)
@@ -21,11 +21,22 @@ extension NativeTests {
         XCTAssertEqual(state.drafts[remote], "remote edits")
         state.terminal = (remote, ["/workspace"])
         state.openTerminal()
-        state.showSession("shared")
+        state.showSession(local)
         state.openTerminal()
         XCTAssertNil(state.source)
         XCTAssertEqual(state.drafts[local], "local edits")
         XCTAssertEqual(opened, [remote])
+        state.terminal = (local, ["/local"])
+        state.clearSession()
+        XCTAssertNil(state.session)
+        XCTAssertNil(state.terminal)
+        XCTAssertEqual(state.drafts[local], "local edits")
+        XCTAssertEqual(state.drafts[remote], "remote edits")
+        state.showReport("run")
+        state.terminal = (local, ["/local"])
+        state.clearSession()
+        state.openTerminal()
+        XCTAssertEqual(opened, [remote, local])
     }
 
     @MainActor func testArchiveAdvancesWithinVisibleNodeQualifiedListAndReportsReopenUnread() {

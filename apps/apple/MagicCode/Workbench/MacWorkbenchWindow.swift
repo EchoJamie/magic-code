@@ -26,8 +26,13 @@ final class WorkbenchState {
     func toggleInspector() { inspector.toggle() }
     func createSession() { showSessions(); composing = true }
 
-    func showSession(_ sessionId: String, nodeId: String? = nil, source: AttentionItemSource? = nil) {
-        let target = DesktopTarget(sessionId, nodeId: nodeId)
+    func clearSession() {
+        session = nil
+        source = nil
+        if page == .sessions { terminal = nil }
+    }
+
+    func showSession(_ target: DesktopTarget, source: AttentionItemSource? = nil) {
         if terminal?.session != target { terminal = nil }
         session = target
         self.source = source
@@ -90,11 +95,11 @@ struct MacWorkbenchWindow: View {
             VStack(spacing: 0) {
                 switch state.page {
                 case .inbox: WorkbenchInbox(model: model).id(model.base)
-                case .sessions: WorkbenchSessions(model: model)
+                case .sessions: WorkbenchSessions(model: model).id(store.cacheSource)
                 case .schedules:
                     ScheduleCatalogView(store: store, selected: $state.schedule) { run in
                         if run.inboxStatus == .promoted || run.outcome == .running {
-                            state.showSession(run.sessionId, nodeId: run.nodeId)
+                            state.showSession(store.target(run.sessionId, nodeId: run.nodeId))
                         } else {
                             state.showReport(run.id, nodeId: store.target(run.id, nodeId: run.nodeId).nodeId)
                             state.archived = run.inboxStatus == .archived
@@ -117,7 +122,7 @@ struct MacWorkbenchWindow: View {
                                 }
                             }.padding(10).background(style.elevated)
                         }
-                        if !model.engineReady && state.page == .schedules { EngineStartBar(model: model) }
+                        if state.page == .schedules { EngineStartBar(model: model) }
                     }
                 }
             }
@@ -195,18 +200,34 @@ struct MacWorkbenchWindow: View {
     }
 }
 
+extension AppModel.Phase {
+    var offersStart: Bool {
+        switch self {
+        case .stopped, .fault: true
+        case .starting, .ready, .stopping, .unreachable: false
+        }
+    }
+}
+
 struct EngineStartBar: View {
     let model: AppModel
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
 
     var body: some View {
-        HStack {
-            Circle().stroke(style.subtle).frame(width: 6, height: 6)
-            Text(lang("本机引擎已停止，仍可查看缓存或修改设置。", "Local Engine stopped. Cached Inbox and Settings remain available."))
-            Spacer()
-            Button(lang("启动", "Start"), action: model.startEngine).buttonStyle(.borderedProminent)
-        }.padding(.horizontal, 16).frame(height: 32).background(style.elevated).desktopRule(style.hairline)
+        if model.phase.offersStart {
+            HStack {
+                Circle().stroke(style.subtle).frame(width: 6, height: 6)
+                if case .fault(let reason) = model.phase {
+                    Text(lang("本机引擎启动失败", "Local Engine failed to start") + " · " + reason)
+                        .lineLimit(1).help(reason)
+                } else {
+                    Text(lang("本机引擎已停止，仍可查看缓存或修改设置。", "Local Engine stopped. Cached Inbox and Settings remain available."))
+                }
+                Spacer()
+                Button(lang("启动", "Start"), action: model.startEngine).buttonStyle(.borderedProminent)
+            }.padding(.horizontal, 16).frame(height: 32).background(style.elevated).desktopRule(style.hairline)
+        }
     }
 }
 
@@ -225,7 +246,7 @@ struct WorkbenchHeader<Actions: View>: View {
             Spacer(minLength: 0)
             actions
         }.padding(.horizontal, 16).frame(height: 40).background(style.sidebar).desktopRule(style.hairline)
-        if !model.engineReady && model.workbench.page != .engines { EngineStartBar(model: model) }
+        if model.workbench.page != .engines { EngineStartBar(model: model) }
     }
 }
 

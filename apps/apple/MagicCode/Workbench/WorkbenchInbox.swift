@@ -224,7 +224,7 @@ struct WorkbenchInbox: View {
                     if work.pendingQuestion != nil { ApprovalView(work: work, store: store) }
                     else if let detail = work.currentNotice?.detail { Text(detail).textSelection(.enabled) }
                     Button(lang("打开会话", "Open Session")) {
-                        state.showSession(work.session, nodeId: work.origin?.nodeId, source: work.currentNotice?.source)
+                        state.showSession(key(work), source: work.currentNotice?.source)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(28)
             }.id(key(work))

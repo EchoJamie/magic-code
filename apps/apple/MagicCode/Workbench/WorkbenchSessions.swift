@@ -12,7 +12,7 @@ struct WorkbenchSessions: View {
     @State private var inspected: NativeWork?
     @State private var catalog = SessionFilter()
     @State private var results: [NativeSession] = []
-    @State private var rename: String?
+    @State private var rename: (target: DesktopTarget, title: String)?
     @State private var goalTarget: DesktopTarget?
     @State private var goalText = ""
     @State private var searching = false
@@ -25,15 +25,13 @@ struct WorkbenchSessions: View {
         let list = catalog.queriesEngine ? results : store.sessions
         return list.filter { row in
             if catalog.active && ![.waiting, .running, .stopping].contains(row.state) { return false }
-            if let node = catalog.node, (key(row).nodeId ?? "") != node { return false }
             return true
         }
     }
-    private var target: DesktopTarget? {
-        if let requested = state.session { return store.target(requested.id, nodeId: requested.nodeId) }
-        return rows.first.map(key)
+    private var target: DesktopTarget? { state.session ?? rows.first.map(key) }
+    private var selected: NativeSession? {
+        rows.first { key($0) == target } ?? store.sessions.first { key($0) == target }
     }
-    private var selected: NativeSession? { rows.first { key($0) == target } }
     private var work: NativeWork? {
         guard let target else { return nil }
         return store.work(target) ?? inspected.flatMap { store.target($0.session, nodeId: $0.origin?.nodeId) == target ? $0 : nil }
@@ -50,10 +48,10 @@ struct WorkbenchSessions: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            let running = store.sessions.count { $0.state == .running }
-            let n = store.sessions.count
+            let running = rows.count { $0.state == .running }
+            let n = rows.count
             WorkbenchHeader(model: model, title: lang("会话", "Sessions"),
-                            subtitle: lang("\(running) 进行中 · 共 \(n) 项", "\(running) running · \(n) total")) {
+                            subtitle: lang("\(running) 进行中 · 显示 \(n) 项", "\(running) running · \(n) shown")) {
                 if notes != nil {
                     Button("MEMORY.md") { showingNotes = true }.buttonStyle(DesktopButtonStyle())
                 }
@@ -81,10 +79,13 @@ struct WorkbenchSessions: View {
             state.terminal = selected?.archived == true ? nil : value.map { ($0, selected?.workspace ?? work?.workspace ?? []) }
         }
         .onChange(of: state.source) { _, source in if source != nil { swarm = false } }
+        .onChange(of: swarm) { _, value in if !value { state.inspector = false } }
         .onChange(of: state.inspector) { _, value in if value && hasSwarm { swarm = true } }
-        .onChange(of: catalog) { _, _ in state.session = nil; state.source = nil; selection = [] }
-        .task(id: catalog) { await filter() }
-        .task(id: target) { await inspect() }
+        .onChange(of: catalog) { _, _ in results = []; state.session = nil; state.source = nil; selection = [] }
+        .projectionTask(store, query: catalog) { await refresh() }
+        .task(id: target.flatMap { store.connected && store.work($0) == nil ? [$0, selected.map(key)] : nil }) {
+            await inspect()
+        }
         .task(id: memoryKey) { await readNotes() }
         .sheet(isPresented: $showingNotes) {
             if let target = memoryKey, let notes { MemoryReader(store: store, target: target, root: notes) }
@@ -94,7 +95,7 @@ struct WorkbenchSessions: View {
         ), presenting: goalTarget) { key in
             TextField(lang("目标", "Goal"), text: $goalText)
             Button(lang("取消", "Cancel"), role: .cancel) {}
-            Button(lang("设置", "Set")) { store.goal(.set, target: key, text: goalText) }
+            Button(lang("设置", "Set")) { goal(.set, for: key, text: goalText) }
                 .disabled(goalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
@@ -108,7 +109,7 @@ struct WorkbenchSessions: View {
                     VStack(spacing: 0) {
                         sessionHeader(key)
                         if let work {
-                            GoalAndPlanBars(store: store, target: key, work: work)
+                            GoalAndPlanBars(update: { goal($0, for: key) }, work: work)
                         }
                         if let work, swarm && hasSwarm {
                             SwarmExecutionTreeView(work: work, selected: $member, inspector: $state.inspector)
@@ -151,12 +152,12 @@ struct WorkbenchSessions: View {
         let row = selected
         let work = work
         let location = work?.origin ?? row?.origin
-        let title = work?.title ?? row?.title ?? target.id
+        let title = row?.title ?? work?.title ?? lang("未命名会话", "Untitled Session")
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(store.workspaceLabel(work?.workspace.first ?? row?.workspace?.first, nodeId: location?.nodeId, name: location?.nodeName))
                     .foregroundStyle(style.secondary)
-                if let git = work?.git, let name = git.branch ?? git.shortSha {
+                if let git = work?.git ?? row?.git, let name = git.branch ?? git.shortSha {
                     Text((git.isWorktree ? "⑂ " : "⎇ ") + name).foregroundStyle(style.purple)
                 }
                 if let model = row?.model { Text(model).foregroundStyle(style.muted) }
@@ -167,9 +168,9 @@ struct WorkbenchSessions: View {
                 }
             }.lineLimit(1)
             HStack {
-                if rename != nil {
-                    TextField(lang("会话标题", "Session title"), text: Binding(get: { rename ?? "" }, set: { rename = $0 }))
-                        .onSubmit { manage([target], action: .rename, title: rename) }
+                if rename?.target == target {
+                    TextField(lang("会话标题", "Session title"), text: Binding(get: { rename?.title ?? "" }, set: { rename?.title = $0 }))
+                        .onSubmit { manage([target], action: .rename, title: rename?.title) }
                         .onExitCommand { rename = nil }
                 } else {
                     Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1).help(title)
@@ -198,19 +199,21 @@ struct WorkbenchSessions: View {
                     Divider()
                     Picker(lang("工作区", "Workspace"), selection: $catalog.roots) {
                         Text(lang("全部", "All")).tag([String]())
-                        ForEach(Set(store.sessions.compactMap(\.workspace)).sorted { $0.lexicographicallyPrecedes($1) }, id: \.self) { roots in
+                        ForEach(Set((store.sessions + results).compactMap(\.workspace)).sorted { $0.lexicographicallyPrecedes($1) }, id: \.self) { roots in
                             Text(roots.joined(separator: " · ")).tag(roots)
                         }
                     }
                     Picker(lang("节点", "Node"), selection: $catalog.node) {
                         Text(lang("全部", "All")).tag(String?.none)
-                        Text(lang("本机", "Local")).tag("")
+                        if let node = store.identity?.nodeId {
+                            Text(store.isRemote ? lang("当前入口", "Connected engine") : lang("本机", "Local")).tag(Optional(node))
+                        }
                         ForEach(store.projection?.cluster?.peers ?? [], id: \.nodeId) { peer in
                             Text(peer.name).tag(peer.nodeId)
                         }
                     }
                     Divider()
-                    Button(lang("刷新", "Refresh")) { Task { await store.refresh(); await filter() } }
+                    Button(lang("刷新", "Refresh")) { Task { await refresh() } }
                 } label: {
                     Text(catalog.archived ? lang("已归档", "Archived") : catalog.active ? lang("进行中", "Running") : lang("活跃与最近", "Active & Recent"))
                 }
@@ -257,20 +260,20 @@ struct WorkbenchSessions: View {
             } else {
                 selection = []
                 rename = nil
-                state.showSession(row.id, nodeId: id.nodeId)
+                state.showSession(id)
             }
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Circle().fill(active || row.state == .waiting ? tint : .clear)
                         .overlay(Circle().strokeBorder(tint)).frame(width: 6, height: 6)
-                    Text(row.title ?? work?.title ?? row.id).fontWeight(.medium)
+                    Text(row.title ?? work?.title ?? lang("未命名会话", "Untitled Session")).fontWeight(.medium)
                     Spacer(minLength: 0)
                     Text(Date(timeIntervalSince1970: row.at / 1000), format: .relative(presentation: .numeric, unitsStyle: .narrow))
                         .foregroundStyle(style.muted).fixedSize()
                 }
                 HStack(spacing: 5) {
-                    if let git = work?.git, let name = git.branch ?? git.shortSha {
+                    if let git = work?.git ?? row.git, let name = git.branch ?? git.shortSha {
                         Text((git.isWorktree ? "⑂ " : "⎇ ") + name).foregroundStyle(style.purple)
                     }
                     Text(store.workspaceLabel(row.workspace?.first, nodeId: row.origin?.nodeId, name: row.origin?.nodeName))
@@ -288,14 +291,14 @@ struct WorkbenchSessions: View {
             if let work = store.work(id), work.affected, let gen = work.gen {
                 Button(lang("停止整组工作…", "Stop Entire Group…"), role: .destructive) { stop(work, gen: gen) }
             }
-            if let goal = store.work(id)?.goal, goal.status != .done {
-                Button(lang("停止目标", "Stop Goal")) { store.goal(.stop, target: id) }
+            if let goal = (id == target ? work : store.work(id))?.goal, goal.status != .done {
+                Button(lang("停止目标", "Stop Goal")) { self.goal(.stop, for: id) }
             } else {
                 Button(lang("设置目标…", "Set Goal…")) { goalText = ""; goalTarget = id }
             }
             Button(lang("重命名…", "Rename…")) {
-                state.showSession(row.id, nodeId: id.nodeId)
-                rename = row.title ?? ""
+                state.showSession(id)
+                rename = (id, row.title ?? "")
             }
             Button(lang("复制接回命令", "Copy Resume Command")) {
                 NSPasteboard.general.clearContents()
@@ -305,6 +308,18 @@ struct WorkbenchSessions: View {
         Button(row.archived ? lang("恢复", "Restore") : lang("归档", "Archive")) {
             manage([id], action: row.archived ? .restore : .archive)
         }.disabled(!row.archived && !row.canArchive)
+    }
+
+    private func goal(_ action: CompanionRequestNativeGoalToggleAction, for key: DesktopTarget, text: String? = nil) {
+        guard let identity = store.identity else { return }
+        Task {
+            do {
+                let response = try await store.call(.nativeGoalToggle(.init(request: UUID().uuidString,
+                    serviceInstance: identity.serviceInstance, session: key.id, nodeId: key.nodeId, action: action, text: text)))
+                if case .nativeActionResult(let result) = response, !result.ok { store.error = result.error ?? result.note }
+                else if key == target { await inspect() }
+            } catch { store.error = error.localizedDescription }
+        }
     }
 
     private func stop(_ work: NativeWork, gen: Double) {
@@ -337,18 +352,17 @@ struct WorkbenchSessions: View {
                 if let error = result.results.compactMap(\.error).first { store.error = error }
                 let done = result.results.filter(\.ok).map { store.target($0.session, nodeId: $0.nodeId) }
                 selection.subtract(done)
-                if action == .rename { if !done.isEmpty { rename = nil } }
-                else if let target, done.contains(target) { state.session = nil; state.source = nil }
-                await store.refresh()
-                await filter()
+                if action == .rename { if let id = rename?.target, done.contains(id) { rename = nil } }
+                else if let target, done.contains(target) { state.clearSession() }
             } catch { store.error = error.localizedDescription }
         }
     }
 
-    private func filter() async {
-        guard catalog.queriesEngine else { results = []; return }
+    private func refresh() async {
+        guard catalog.queriesEngine else { await store.refreshSessions(); return }
+        guard store.connected else { return }
         do {
-            let request = CompanionRequestNativeSessions(request: UUID().uuidString, archived: catalog.archived,
+            let request = CompanionRequestNativeSessions(request: UUID().uuidString, nodeId: catalog.node, archived: catalog.archived,
                 workspace: catalog.roots.isEmpty ? nil : catalog.roots, search: catalog.search.isEmpty ? nil : catalog.search)
             guard case .nativeSessionsResult(let response) = try await store.call(.nativeSessions(request)) else { throw URLError(.badServerResponse) }
             if let error = response.error { store.error = error }
@@ -359,8 +373,7 @@ struct WorkbenchSessions: View {
     private func inspect() async {
         guard let target, store.work(target) == nil, store.connected else { return }
         do {
-            let reply = try await store.call(.nativeInspect(.init(request: UUID().uuidString, session: target.id, nodeId: target.nodeId)))
-            if case .nativeInspected(let result) = reply { inspected = result.work }
+            inspected = try await store.inspect(target)
         } catch { if !Task.isCancelled { store.error = error.localizedDescription } }
     }
 
@@ -370,7 +383,7 @@ struct WorkbenchSessions: View {
         do {
             let reply = try await store.call(.nativeMemory(.init(request: UUID().uuidString, session: target.id, nodeId: target.nodeId)))
             if case .nativeMemoryResult(let result) = reply, let note = result.notes,
-               !note.files.isEmpty || note.page?.text.isEmpty == false { notes = note }
+               note.page?.text.isEmpty == false || note.files.contains(where: { $0 != note.path }) { notes = note }
         } catch { if !Task.isCancelled { store.error = error.localizedDescription } }
     }
 }
@@ -381,5 +394,5 @@ private struct SessionFilter: Equatable {
     var search = ""
     var roots: [String] = []
     var node: String?
-    var queriesEngine: Bool { archived || !search.isEmpty || !roots.isEmpty }
+    var queriesEngine: Bool { node != nil || archived || !search.isEmpty || !roots.isEmpty }
 }

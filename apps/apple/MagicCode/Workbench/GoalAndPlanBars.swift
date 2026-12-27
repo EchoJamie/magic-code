@@ -1,22 +1,8 @@
 import MagicKit
 import SwiftUI
 
-extension CompanionStore {
-    func goal(_ action: CompanionRequestNativeGoalToggleAction, target: DesktopTarget, text: String? = nil) {
-        guard let identity else { return }
-        Task {
-            do {
-                let response = try await call(.nativeGoalToggle(.init(request: UUID().uuidString,
-                    serviceInstance: identity.serviceInstance, session: target.id, nodeId: target.nodeId, action: action, text: text)))
-                if case .nativeActionResult(let result) = response, !result.ok { self.error = result.error ?? result.note }
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-}
-
 struct GoalAndPlanBars: View {
-    let store: CompanionStore
-    let target: DesktopTarget
+    let update: (CompanionRequestNativeGoalToggleAction) -> Void
     let work: NativeWork
     @Environment(\.magicLanguage) private var lang
     @Environment(\.magicStyle) private var style
@@ -39,7 +25,7 @@ struct GoalAndPlanBars: View {
                     .popover(isPresented: $verdicts) { verdictHistory(goal) }
                 if goal.status != .done {
                     Button(goal.status == .active ? lang("暂停", "Pause") : lang("继续", "Resume")) {
-                        store.goal(goal.status == .active ? .pause : .resume, target: target)
+                        update(goal.status == .active ? .pause : .resume)
                     }
                 }
             }
