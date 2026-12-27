@@ -18,9 +18,9 @@ const location = (ctx: ManagerContext): CompanionLocation => ({
   nodeId: ctx.cluster.getSelfNodeId(), nodeName: ctx.nodeName,
 })
 
-function report(ctx: ManagerContext, run: ScheduleRunRecord): CompanionReport {
-  const schedule = ctx.store.schedules.get(run.scheduleId)!
-  return { ...run, ...location(ctx), title: schedule.title, workspace: schedule.workspace }
+function report(ctx: ManagerContext, run: ScheduleRunRecord, schedule = ctx.store.schedules.get(run.scheduleId)!): CompanionReport {
+  const workspace = ctx.store.readSessionSummary(run.sessionId)?.workspace?.[0] ?? schedule.workspace
+  return { ...run, ...location(ctx), title: schedule.title, workspace, ...(schedule.status === 'faulted' && { faulted: true }) }
 }
 
 export function scheduleSummary(ctx: ManagerContext, scope: 'all' | 'local'): ScheduleSummary {
@@ -28,19 +28,27 @@ export function scheduleSummary(ctx: ManagerContext, scope: 'all' | 'local'): Sc
   const running = schedules.running()
   const [last] = schedules.listRuns({ inboxStatus: 'unread', finished: true, limit: 1 })
   let latest = last && report(ctx, last)
+  let revision = ctx.scheduler!.revision
   let runningCount = running.filter(run => run.inboxStatus !== 'promoted').length
   let unreadCount = schedules.countUnread() - running.filter(run => run.inboxStatus === 'unread').length
   let faultedCount = schedules.list({ status: 'faulted' }).length
   if (scope === 'all') for (const peer of ctx.remoteWorks.summaries()) {
+    revision += peer.revision
     runningCount += peer.runningCount
     unreadCount += peer.unreadCount
     faultedCount += peer.faultedCount
     if (peer.latest && (!latest || peer.latest.startedAt > latest.startedAt)) latest = peer.latest
   }
-  return { runningCount, unreadCount, faultedCount, latest }
+  return { revision, runningCount, unreadCount, faultedCount, latest }
 }
 
 type Result = Omit<CompanionResult, 't' | 'request'>
+
+function runPage(runs: CompanionReport[], more: boolean): Result {
+  const last = runs.at(-1)
+  if (!last || !more) return { runs }
+  return { runs, nextRun: { startedAt: last.startedAt, id: last.id, nodeId: last.nodeId } }
+}
 
 /** 节点本地执行；集群入站请求到这里为止，不能再扇出。 */
 export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Promise<Result> {
@@ -54,14 +62,25 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
       return companionSettings(magic, msg, environment(), coding)
     case 'companion.workspace.list':
       return { workspaces: listNodeWorkspaces(magic, store).map(row => ({ ...row, ...location(ctx) })) }
+    case 'companion.report': {
+      const run = store.schedules.getRun(msg.runId)
+      return run ? { report: report(ctx, run) } : {}
+    }
     case 'companion.schedule': {
       const command = msg.command
       if (command.type === 'schedule.list') {
-        return { schedules: scheduler!.list(command).map(row => ({ ...row, ...location(ctx) })) }
+        return { schedules: scheduler!.list(command).map(row => ({
+          ...row, ...location(ctx),
+          recent: store.schedules.listRuns({ scheduleId: row.id, limit: 5 }).map(({ id, startedAt, endedAt, outcome, inboxStatus }) => ({ id, startedAt, endedAt, outcome, inboxStatus })),
+        })) }
       }
       if (command.type === 'schedule.runs') {
-        const runs = store.schedules.listRuns({ ...command, finished: command.inboxStatus !== undefined, limit: command.limit ?? CONTROL_DIRECTORY_LIMIT })
-        return { runs: runs.map(row => report(ctx, row)) }
+        const limit = command.limit ?? CONTROL_DIRECTORY_LIMIT
+        // 同一时间、同一运行 ID 在不同节点也可出现，按节点顺序越过上一页的末行。
+        const after = msg.after && { ...msg.after, includeId: (ctx.cluster.getSelfNodeId() ?? '') > (msg.after.nodeId ?? '') }
+        const runs = store.schedules.listRuns({ ...command, after, finished: command.inboxStatus !== undefined, limit: limit + 1 })
+        const plan = command.scheduleId && runs.length ? store.schedules.get(command.scheduleId) : undefined
+        return runPage(runs.slice(0, limit).map(row => report(ctx, row, plan)), runs.length > limit)
       }
       return { error: mutateSchedule(scheduler!, command) }
     }
@@ -146,13 +165,17 @@ export async function companion(ctx: ManagerContext, message: CompanionRPC): Pro
     return response.ok ? response.result : { error: response.error }
   }
   if (message.nodeId) return message.nodeId === ctx.cluster.getSelfNodeId() ? localCompanion(ctx, message) : remote(message.nodeId)
-  const aggregate = message.t === 'companion.workspace.list' || (message.t === 'companion.schedule'
-    && (message.command.type === 'schedule.list' || message.command.type === 'schedule.runs'))
-  if (!aggregate) return localCompanion(ctx, message)
+  if (message.t !== 'companion.workspace.list' && message.t !== 'companion.schedule') return localCompanion(ctx, message)
+  const command = message.t === 'companion.schedule' ? message.command : undefined
+  if (command && command.type !== 'schedule.list' && command.type !== 'schedule.runs') return localCompanion(ctx, message)
   const peers = ctx.cluster.getProjection().peers.filter(peer => peer.state === 'online')
   const pages = await Promise.all([localCompanion(ctx, message), ...peers.map(peer => remote(peer.nodeId))])
   const note = pages.flatMap(page => page.error ?? []).join(' · ') || undefined
-  if (message.t === 'companion.workspace.list') return { note, workspaces: pages.flatMap(page => page.workspaces ?? []) }
-  if (message.command.type === 'schedule.list') return { note, schedules: pages.flatMap(page => page.schedules ?? []) }
-  return { note, runs: pages.flatMap(page => page.runs ?? []).sort((a, b) => b.startedAt - a.startedAt) }
+  if (!command) return { note, workspaces: pages.flatMap(page => page.workspaces ?? []) }
+  if (command.type === 'schedule.list') return { note, schedules: pages.flatMap(page => page.schedules ?? []) }
+  const compare = (a: string, b: string) => a === b ? 0 : a < b ? -1 : 1
+  const runs = pages.flatMap(page => page.runs ?? []).sort((a, b) =>
+    b.startedAt - a.startedAt || compare(a.id, b.id) || compare(a.nodeId ?? '', b.nodeId ?? ''))
+  const limit = command.limit ?? CONTROL_DIRECTORY_LIMIT
+  return { note, ...runPage(runs.slice(0, limit), runs.length > limit || pages.some(page => page.nextRun)) }
 }

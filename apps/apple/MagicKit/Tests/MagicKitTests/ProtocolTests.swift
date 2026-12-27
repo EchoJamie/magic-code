@@ -63,7 +63,7 @@ private func roundTrip<T: Codable>(_ type: T.Type, _ json: String) throws -> T {
 @Test func scheduledWorkProjection() throws {
     let response = try roundTrip(CompanionResponse.self, """
     {"t":"native.projection","projection":{"serviceInstance":"engine","revision":1,"accepting":true,
-     "scheduleSummary":{"runningCount":1,"unreadCount":2,"faultedCount":1},
+     "scheduleSummary":{"revision":1,"runningCount":1,"unreadCount":2,"faultedCount":1},
      "works":[{"session":"report","title":"检查","workspace":["/src"],
                "state":"running","since":1,"gen":null,"affected":true,
                "archived":false,"canArchive":false,"terminalOpen":false}]}}

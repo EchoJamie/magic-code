@@ -542,7 +542,7 @@ extension NativeTests {
         let (model, _) = try controlledModel(options: [
             "protocol": NATIVE_PROTOCOL, "reports": try json(reports), "schedules": try json([plan]),
             "works": try json([swarm, question, scheduled]), "history": ["audit": try json(history), "transport-spki": try json(history)],
-            "summary": try json(ScheduleSummary(runningCount: 1, unreadCount: 3, faultedCount: 1))
+            "summary": try json(ScheduleSummary(revision: 1, runningCount: 1, unreadCount: 3, faultedCount: 1))
         ])
         model.start()
         try await eventually { model.store.connected && model.unread.count == 3 }

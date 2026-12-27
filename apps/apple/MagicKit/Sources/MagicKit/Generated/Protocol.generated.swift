@@ -953,14 +953,38 @@ public enum ScheduleCommand: Codable, Hashable, Sendable {
     }
 }
 
+public struct CompanionRunCursor: Codable, Hashable, Sendable {
+    public var startedAt: Double
+    public var id: String
+    public var nodeId: String?
+    public init(startedAt: Double, id: String, nodeId: String? = nil) {
+        self.startedAt = startedAt
+        self.id = id
+        self.nodeId = nodeId
+    }
+}
+
 public struct CompanionRequestCompanionSchedule: Codable, Hashable, Sendable {
     public var request: String
     public var nodeId: String?
     public var command: ScheduleCommand
-    public init(request: String, nodeId: String? = nil, command: ScheduleCommand) {
+    public var after: CompanionRunCursor?
+    public init(request: String, nodeId: String? = nil, command: ScheduleCommand, after: CompanionRunCursor? = nil) {
         self.request = request
         self.nodeId = nodeId
         self.command = command
+        self.after = after
+    }
+}
+
+public struct CompanionRequestCompanionReport: Codable, Hashable, Sendable {
+    public var request: String
+    public var nodeId: String?
+    public var runId: String
+    public init(request: String, nodeId: String? = nil, runId: String) {
+        self.request = request
+        self.nodeId = nodeId
+        self.runId = runId
     }
 }
 
@@ -1757,6 +1781,7 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
     case companionSettingsSearch(CompanionRequestCompanionSettingsSearch)
     case companionWorkspaceList(CompanionRequestCompanionWorkspaceList)
     case companionSchedule(CompanionRequestCompanionSchedule)
+    case companionReport(CompanionRequestCompanionReport)
     case companionHistory(CompanionRequestCompanionHistory)
     case companionSessionSubmit(CompanionRequestCompanionSessionSubmit)
     case companionSessionCreate(CompanionRequestCompanionSessionCreate)
@@ -1792,6 +1817,7 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
         case "companion.settings.search": self = .companionSettingsSearch(try CompanionRequestCompanionSettingsSearch(from: decoder))
         case "companion.workspace.list": self = .companionWorkspaceList(try CompanionRequestCompanionWorkspaceList(from: decoder))
         case "companion.schedule": self = .companionSchedule(try CompanionRequestCompanionSchedule(from: decoder))
+        case "companion.report": self = .companionReport(try CompanionRequestCompanionReport(from: decoder))
         case "companion.history": self = .companionHistory(try CompanionRequestCompanionHistory(from: decoder))
         case "companion.session.submit": self = .companionSessionSubmit(try CompanionRequestCompanionSessionSubmit(from: decoder))
         case "companion.session.create": self = .companionSessionCreate(try CompanionRequestCompanionSessionCreate(from: decoder))
@@ -1840,6 +1866,9 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
             try payload.encode(to: encoder)
         case .companionSchedule(let payload):
             try c.encode("companion.schedule", forKey: .t)
+            try payload.encode(to: encoder)
+        case .companionReport(let payload):
+            try c.encode("companion.report", forKey: .t)
             try payload.encode(to: encoder)
         case .companionHistory(let payload):
             try c.encode("companion.history", forKey: .t)
@@ -1925,6 +1954,7 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
         case .companionSettingsSearch(let payload): payload.request
         case .companionWorkspaceList(let payload): payload.request
         case .companionSchedule(let payload): payload.request
+        case .companionReport(let payload): payload.request
         case .companionHistory(let payload): payload.request
         case .companionSessionSubmit(let payload): payload.request
         case .companionSessionCreate(let payload): payload.request
@@ -2110,6 +2140,45 @@ public enum ScheduleRunFinalOutcome: String, CaseIterable, Codable, Hashable, Se
     case interrupted = "interrupted"
 }
 
+public enum ScheduleRunOutcome: String, CaseIterable, Codable, Hashable, Sendable {
+    case running = "running"
+    case succeeded = "succeeded"
+    case failed = "failed"
+    case interrupted = "interrupted"
+}
+
+public struct CompanionScheduleRecent: Codable, Hashable, Sendable {
+    public var id: String
+    public var startedAt: Double
+    public var endedAt: Double?
+    public var outcome: ScheduleRunOutcome
+    public var inboxStatus: ScheduleInboxStatus
+    public init(id: String, startedAt: Double, endedAt: Double?, outcome: ScheduleRunOutcome, inboxStatus: ScheduleInboxStatus) {
+        self.id = id
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.outcome = outcome
+        self.inboxStatus = inboxStatus
+    }
+    private enum CodingKeys: String, CodingKey { case id, startedAt, endedAt, outcome, inboxStatus }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.startedAt = try c.decode(Double.self, forKey: .startedAt)
+        self.endedAt = try c.decode(Double?.self, forKey: .endedAt)
+        self.outcome = try c.decode(ScheduleRunOutcome.self, forKey: .outcome)
+        self.inboxStatus = try c.decode(ScheduleInboxStatus.self, forKey: .inboxStatus)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(self.id, forKey: .id)
+        try c.encode(self.startedAt, forKey: .startedAt)
+        try c.encode(self.endedAt, forKey: .endedAt)
+        try c.encode(self.outcome, forKey: .outcome)
+        try c.encode(self.inboxStatus, forKey: .inboxStatus)
+    }
+}
+
 public struct CompanionSchedule: Codable, Hashable, Sendable {
     public var id: String
     public var title: String
@@ -2126,7 +2195,8 @@ public struct CompanionSchedule: Codable, Hashable, Sendable {
     public var updatedAt: Double
     public var nodeId: String?
     public var nodeName: String
-    public init(id: String, title: String, workspace: String, prompt: String, trigger: ScheduleTrigger, status: ScheduleStatus, consecutiveFailures: Double, nextRunAt: Double?, lastRunAt: Double?, lastRunOutcome: ScheduleRunFinalOutcome?, lastRunSummary: String?, createdAt: Double, updatedAt: Double, nodeId: String? = nil, nodeName: String) {
+    public var recent: [CompanionScheduleRecent]?
+    public init(id: String, title: String, workspace: String, prompt: String, trigger: ScheduleTrigger, status: ScheduleStatus, consecutiveFailures: Double, nextRunAt: Double?, lastRunAt: Double?, lastRunOutcome: ScheduleRunFinalOutcome?, lastRunSummary: String?, createdAt: Double, updatedAt: Double, nodeId: String? = nil, nodeName: String, recent: [CompanionScheduleRecent]? = nil) {
         self.id = id
         self.title = title
         self.workspace = workspace
@@ -2142,8 +2212,9 @@ public struct CompanionSchedule: Codable, Hashable, Sendable {
         self.updatedAt = updatedAt
         self.nodeId = nodeId
         self.nodeName = nodeName
+        self.recent = recent
     }
-    private enum CodingKeys: String, CodingKey { case id, title, workspace, prompt, trigger, status, consecutiveFailures, nextRunAt, lastRunAt, lastRunOutcome, lastRunSummary, createdAt, updatedAt, nodeId, nodeName }
+    private enum CodingKeys: String, CodingKey { case id, title, workspace, prompt, trigger, status, consecutiveFailures, nextRunAt, lastRunAt, lastRunOutcome, lastRunSummary, createdAt, updatedAt, nodeId, nodeName, recent }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decode(String.self, forKey: .id)
@@ -2161,6 +2232,7 @@ public struct CompanionSchedule: Codable, Hashable, Sendable {
         self.updatedAt = try c.decode(Double.self, forKey: .updatedAt)
         self.nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
         self.nodeName = try c.decode(String.self, forKey: .nodeName)
+        self.recent = try c.decodeIfPresent([CompanionScheduleRecent].self, forKey: .recent)
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -2179,14 +2251,8 @@ public struct CompanionSchedule: Codable, Hashable, Sendable {
         try c.encode(self.updatedAt, forKey: .updatedAt)
         try c.encodeIfPresent(self.nodeId, forKey: .nodeId)
         try c.encode(self.nodeName, forKey: .nodeName)
+        try c.encodeIfPresent(self.recent, forKey: .recent)
     }
-}
-
-public enum ScheduleRunOutcome: String, CaseIterable, Codable, Hashable, Sendable {
-    case running = "running"
-    case succeeded = "succeeded"
-    case failed = "failed"
-    case interrupted = "interrupted"
 }
 
 public struct CompanionReport: Codable, Hashable, Sendable {
@@ -2205,7 +2271,8 @@ public struct CompanionReport: Codable, Hashable, Sendable {
     public var nodeName: String
     public var title: String
     public var workspace: String
-    public init(id: String, scheduleId: String, sessionId: String, scheduledFor: Double, startedAt: Double, endedAt: Double?, outcome: ScheduleRunOutcome, summary: String?, error: String?, inboxStatus: ScheduleInboxStatus, promotedAt: Double?, nodeId: String? = nil, nodeName: String, title: String, workspace: String) {
+    public var faulted: Bool?
+    public init(id: String, scheduleId: String, sessionId: String, scheduledFor: Double, startedAt: Double, endedAt: Double?, outcome: ScheduleRunOutcome, summary: String?, error: String?, inboxStatus: ScheduleInboxStatus, promotedAt: Double?, nodeId: String? = nil, nodeName: String, title: String, workspace: String, faulted: Bool? = nil) {
         self.id = id
         self.scheduleId = scheduleId
         self.sessionId = sessionId
@@ -2221,8 +2288,9 @@ public struct CompanionReport: Codable, Hashable, Sendable {
         self.nodeName = nodeName
         self.title = title
         self.workspace = workspace
+        self.faulted = faulted
     }
-    private enum CodingKeys: String, CodingKey { case id, scheduleId, sessionId, scheduledFor, startedAt, endedAt, outcome, summary, error, inboxStatus, promotedAt, nodeId, nodeName, title, workspace }
+    private enum CodingKeys: String, CodingKey { case id, scheduleId, sessionId, scheduledFor, startedAt, endedAt, outcome, summary, error, inboxStatus, promotedAt, nodeId, nodeName, title, workspace, faulted }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decode(String.self, forKey: .id)
@@ -2240,6 +2308,7 @@ public struct CompanionReport: Codable, Hashable, Sendable {
         self.nodeName = try c.decode(String.self, forKey: .nodeName)
         self.title = try c.decode(String.self, forKey: .title)
         self.workspace = try c.decode(String.self, forKey: .workspace)
+        self.faulted = try c.decodeIfPresent(Bool.self, forKey: .faulted)
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -2258,6 +2327,7 @@ public struct CompanionReport: Codable, Hashable, Sendable {
         try c.encode(self.nodeName, forKey: .nodeName)
         try c.encode(self.title, forKey: .title)
         try c.encode(self.workspace, forKey: .workspace)
+        try c.encodeIfPresent(self.faulted, forKey: .faulted)
     }
 }
 
@@ -2911,13 +2981,15 @@ public struct CompanionResult: Codable, Hashable, Sendable {
     public var workspaces: [CompanionWorkspace]?
     public var schedules: [CompanionSchedule]?
     public var runs: [CompanionReport]?
+    public var nextRun: CompanionRunCursor?
+    public var report: CompanionReport?
     public var session: String?
     public var rich: [RichEntry]?
     public var before: Double?
     public var paths: CompanionResultPaths?
     public var skills: CompanionResultSkills?
     public var models: CompanionResultModels?
-    public init(request: String, error: String? = nil, note: String? = nil, snapshot: SettingsSnapshot? = nil, preferences: PublicPreferences? = nil, preferencesStamp: String?? = nil, matches: [JSONValue]? = nil, workspaces: [CompanionWorkspace]? = nil, schedules: [CompanionSchedule]? = nil, runs: [CompanionReport]? = nil, session: String? = nil, rich: [RichEntry]? = nil, before: Double? = nil, paths: CompanionResultPaths? = nil, skills: CompanionResultSkills? = nil, models: CompanionResultModels? = nil) {
+    public init(request: String, error: String? = nil, note: String? = nil, snapshot: SettingsSnapshot? = nil, preferences: PublicPreferences? = nil, preferencesStamp: String?? = nil, matches: [JSONValue]? = nil, workspaces: [CompanionWorkspace]? = nil, schedules: [CompanionSchedule]? = nil, runs: [CompanionReport]? = nil, nextRun: CompanionRunCursor? = nil, report: CompanionReport? = nil, session: String? = nil, rich: [RichEntry]? = nil, before: Double? = nil, paths: CompanionResultPaths? = nil, skills: CompanionResultSkills? = nil, models: CompanionResultModels? = nil) {
         self.request = request
         self.error = error
         self.note = note
@@ -2928,6 +3000,8 @@ public struct CompanionResult: Codable, Hashable, Sendable {
         self.workspaces = workspaces
         self.schedules = schedules
         self.runs = runs
+        self.nextRun = nextRun
+        self.report = report
         self.session = session
         self.rich = rich
         self.before = before
@@ -2935,7 +3009,7 @@ public struct CompanionResult: Codable, Hashable, Sendable {
         self.skills = skills
         self.models = models
     }
-    private enum CodingKeys: String, CodingKey { case request, error, note, snapshot, preferences, preferencesStamp, matches, workspaces, schedules, runs, session, rich, before, paths, skills, models }
+    private enum CodingKeys: String, CodingKey { case request, error, note, snapshot, preferences, preferencesStamp, matches, workspaces, schedules, runs, nextRun, report, session, rich, before, paths, skills, models }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.request = try c.decode(String.self, forKey: .request)
@@ -2948,6 +3022,8 @@ public struct CompanionResult: Codable, Hashable, Sendable {
         self.workspaces = try c.decodeIfPresent([CompanionWorkspace].self, forKey: .workspaces)
         self.schedules = try c.decodeIfPresent([CompanionSchedule].self, forKey: .schedules)
         self.runs = try c.decodeIfPresent([CompanionReport].self, forKey: .runs)
+        self.nextRun = try c.decodeIfPresent(CompanionRunCursor.self, forKey: .nextRun)
+        self.report = try c.decodeIfPresent(CompanionReport.self, forKey: .report)
         self.session = try c.decodeIfPresent(String.self, forKey: .session)
         self.rich = try c.decodeIfPresent([RichEntry].self, forKey: .rich)
         self.before = try c.decodeIfPresent(Double.self, forKey: .before)
@@ -2967,6 +3043,8 @@ public struct CompanionResult: Codable, Hashable, Sendable {
         try c.encodeIfPresent(self.workspaces, forKey: .workspaces)
         try c.encodeIfPresent(self.schedules, forKey: .schedules)
         try c.encodeIfPresent(self.runs, forKey: .runs)
+        try c.encodeIfPresent(self.nextRun, forKey: .nextRun)
+        try c.encodeIfPresent(self.report, forKey: .report)
         try c.encodeIfPresent(self.session, forKey: .session)
         try c.encodeIfPresent(self.rich, forKey: .rich)
         try c.encodeIfPresent(self.before, forKey: .before)
@@ -3677,11 +3755,13 @@ public struct NativeWork: Codable, Hashable, Sendable {
 }
 
 public struct ScheduleSummary: Codable, Hashable, Sendable {
+    public var revision: Double
     public var runningCount: Double
     public var unreadCount: Double
     public var faultedCount: Double
     public var latest: CompanionReport?
-    public init(runningCount: Double, unreadCount: Double, faultedCount: Double, latest: CompanionReport? = nil) {
+    public init(revision: Double, runningCount: Double, unreadCount: Double, faultedCount: Double, latest: CompanionReport? = nil) {
+        self.revision = revision
         self.runningCount = runningCount
         self.unreadCount = unreadCount
         self.faultedCount = faultedCount

@@ -154,6 +154,13 @@ test('已配对伴侣按工作区隐式路由，跨节点汇总计划与战报�
 
   const unread = await request({ t: 'companion.schedule', request: 'unread', command: { type: 'schedule.runs', inboxStatus: 'unread' } })
   expect(unread.runs?.map(r => r.nodeId).sort()).toEqual([nodeA, nodeB].sort())
+  // 两份战报的启动时间和 ID 都相同，跨页边界仍要保留两个节点的记录。
+  const one = { type: 'schedule.runs', inboxStatus: 'unread', limit: 1 } as const
+  const first = await request({ t: 'companion.schedule', request: 'first', command: one })
+  expect(first.runs).toHaveLength(1)
+  const second = await request({ t: 'companion.schedule', request: 'second', command: one, after: first.nextRun })
+  expect(second.nextRun).toBeUndefined()
+  expect([...first.runs!, ...second.runs!]).toEqual([...unread.runs!])
   await request({
     t: 'companion.schedule', request: 'archive', nodeId: nodeB,
     command: { type: 'schedule.inbox.setStatus', runId: 'report', status: 'archived' },

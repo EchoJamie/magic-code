@@ -103,6 +103,7 @@ export type ScheduleListQuery = {
 }
 
 export type ScheduleRunsQuery = {
+  readonly after?: { readonly startedAt: number; readonly id: string; readonly includeId: boolean }
   readonly finished?: boolean
   readonly scheduleId?: string
   readonly inboxStatus?: ScheduleInboxStatus
@@ -650,6 +651,11 @@ export function createScheduleStore(db: Database): ScheduleStore {
     listRuns(query = {}) {
       const clauses: string[] = query.finished ? ["outcome != 'running'"] : []
       const params: (string | number)[] = []
+      if (query.after) {
+        const { startedAt, id, includeId } = query.after
+        clauses.push(`(started_at < ? OR (started_at = ? AND id ${includeId ? '>=' : '>'} ?))`)
+        params.push(startedAt, startedAt, id)
+      }
       if (query.scheduleId !== undefined) {
         clauses.push('schedule_id = ?')
         params.push(query.scheduleId)

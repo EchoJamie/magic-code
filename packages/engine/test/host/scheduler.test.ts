@@ -330,6 +330,25 @@ describe('Manager scheduler (Layer 1)', () => {
     expect(result.skills).toBeDefined()
   }))
 
+  test('跨端暂停空闲计划也改变伴侣摘要', () => withTempDir(({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    const plan = h.scheduler.create({ title: '周报', workspace: ws, prompt: '汇总', trigger: { kind: 'interval', everyMs: 60_000 } })
+    const before = scheduleSummary(h.ctx, 'local')
+    h.scheduler.pause(plan.id)
+    expect(scheduleSummary(h.ctx, 'local')).not.toEqual(before)
+  }))
+
+  test('计划换工程后，战报仍指向该次执行的工程', () => withTempDir(async ({ dir, ws, store }) => {
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+    const plan = h.scheduler.create({ title: '周报', workspace: ws, prompt: '汇总', trigger: { kind: 'interval', everyMs: 60_000 } })
+    h.scheduler.runNow(plan.id)
+    const run = h.launched[0]!.run
+    h.scheduler.update({ id: plan.id, workspace: dir })
+    const result = await localCompanion(h.ctx, { t: 'companion.report', request: 'report', runId: run.id })
+    expect(result.report?.workspace).toBe(ws)
+  }))
+
   test('单定时器按 24h 分片防 32 位溢出并逐跳收敛到目标时刻', () => withTempDir(async ({ dir, ws, store }) => {
     const h = makeHarness(dir, ws, store)
     await h.ready()

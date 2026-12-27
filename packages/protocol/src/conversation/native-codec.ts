@@ -130,6 +130,9 @@ export function decodeNativeMessage(value: unknown): NativeRequest | NativeRespo
     case 'companion.settings.apply':
       valid = string(value.request) && settingsAction(value.action) && (value.stamp === null || string(value.stamp))
       break
+    case 'companion.report':
+      valid = string(value.request) && string(value.runId)
+      break
     case 'companion.schedule':
       valid = string(value.request) && object(value.command) && string(value.command.type) &&
         (value.command.type !== 'schedule.inbox.setStatus' || value.command.status === 'unread' || value.command.status === 'archived')

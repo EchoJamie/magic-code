@@ -133,6 +133,7 @@ type ActiveScheduleRun = {
 }
 
 export type ManagerScheduler = {
+  readonly revision: number
   readonly timerTargetAt: () => number | null
   readonly hasActiveTimer: () => boolean
   readonly isScheduleTurn: (executor: Executor) => boolean
@@ -341,6 +342,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
 
   let timer: TimerHandle | undefined
   let timerTarget: number | null = null
+  let revision = 0
   let ready = false
   let stopped = false
 
@@ -413,6 +415,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     note?: string,
   ): void {
     if (ctx.storeClosed) return
+    revision++
     ctx.native.changed()
     if (action === 'faulted') ctx.mobilePush?.('schedule', scheduleId, ctx.cluster.getSelfNodeId())
     sendToLocalClients('schedule.changed', {
@@ -426,6 +429,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
 
   function broadcastInboxChanged(run: ScheduleRunRecord, requestId?: string, note?: string): void {
     if (ctx.storeClosed) return
+    revision++
     ctx.native.changed()
     sendToLocalClients('schedule.inbox.changed', {
       ...(requestId === undefined ? {} : { requestId }),
@@ -1357,6 +1361,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
 
   return {
     timerTargetAt: () => timerTarget,
+    get revision() { return revision },
     hasActiveTimer: () => timer !== undefined,
     isScheduleTurn,
     isScheduleSessionRunning,

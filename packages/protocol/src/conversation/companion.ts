@@ -10,13 +10,18 @@ import type { ScheduleCommand, ScheduleRecord, ScheduleRunRecord } from './sched
 /** 节点未启用集群时没有公钥身份，缺省即连接本机。 */
 export type CompanionLocation = { readonly nodeId?: string; readonly nodeName: string }
 export type CompanionWorkspace = WorkspaceCandidate & CompanionLocation
-export type CompanionSchedule = ScheduleRecord & CompanionLocation
+export type CompanionSchedule = ScheduleRecord & CompanionLocation & {
+  readonly recent?: readonly Pick<ScheduleRunRecord, 'id' | 'startedAt' | 'endedAt' | 'outcome' | 'inboxStatus'>[]
+}
+export type CompanionRunCursor = { readonly startedAt: number; readonly id: string; readonly nodeId?: string }
 export type CompanionReport = ScheduleRunRecord & CompanionLocation & {
   readonly title: string
   readonly workspace: string
+  readonly faulted?: boolean
 }
 
 export type ScheduleSummary = {
+  readonly revision: number
   readonly runningCount: number
   readonly unreadCount: number
   readonly faultedCount: number
@@ -35,7 +40,8 @@ export type CompanionSettings = Target & (
 
 export type CompanionRPC = CompanionSettings | (Target & (
   | { readonly t: 'companion.workspace.list' }
-  | { readonly t: 'companion.schedule'; readonly command: ScheduleCommand }
+  | { readonly t: 'companion.schedule'; readonly command: ScheduleCommand; readonly after?: CompanionRunCursor }
+  | { readonly t: 'companion.report'; readonly runId: string }
   | { readonly t: 'companion.history'; readonly session: string; readonly before?: number }
   | { readonly t: 'companion.session.submit'; readonly session: string; readonly input: CompanionInput }
   | { readonly t: 'companion.session.create'; readonly workspace: string; readonly input: CompanionInput }
@@ -59,6 +65,8 @@ export type CompanionResult = {
   readonly workspaces?: readonly CompanionWorkspace[]
   readonly schedules?: readonly CompanionSchedule[]
   readonly runs?: readonly CompanionReport[]
+  readonly nextRun?: CompanionRunCursor
+  readonly report?: CompanionReport
   readonly session?: string
   readonly rich?: readonly RichEntry[]
   readonly before?: number
