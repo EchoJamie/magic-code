@@ -14,7 +14,7 @@ import {
 } from '@magic/protocol'
 import { acquireFileLock } from './file-lock.ts'
 import { configStamp } from './fingerprint.ts'
-import type { SaveOutcome } from './save.ts'
+type SaveOutcome = { readonly ok: true; readonly note?: string } | { readonly ok: false; readonly reason: string }
 
 export { parsePreferences, type LoadedPreferences }
 
@@ -26,7 +26,7 @@ export type LoadPreferencesOptions = {
 }
 
 type Edit =
-  | { readonly ok: true; readonly raw: Record<string, unknown> }
+  | { readonly ok: true; readonly raw: Record<string, unknown>; readonly note?: string }
   | { readonly ok: false; readonly reason: string }
 
 export type EditPreferencesInput = {
@@ -266,7 +266,7 @@ function editLocked(input: EditPreferencesInput, lockedTarget: string): SaveOutc
     return { ok: false, reason: `写不进偏好文件（${reason}）` }
   }
 
-  return { ok: true }
+  return edited.note ? { ok: true, note: edited.note } : { ok: true }
 }
 
 export async function setPreferences(input: {
@@ -276,18 +276,11 @@ export async function setPreferences(input: {
   readonly request: PreferencesPatch
 }): Promise<SaveOutcome> {
   // 加锁前先做只读预检，避免无效补丁、过期指纹或损坏文件替悬空符号链接创建目标父目录。
-  const patchCheck = applyPreferencesPatch({}, input.request, input.path)
-  if (!patchCheck.ok) return { ok: false, reason: patchCheck.reason }
   if (input.expectedStamp !== undefined && configStamp(input.path) !== input.expectedStamp) {
     return { ok: false, reason: '配置已被修改，请重新读取后再保存；未提交输入已保留' }
   }
   const preRead = readRaw(input.path)
   if (!preRead.ok) return { ok: false, reason: preRead.reason }
-  try {
-    parsePreferences(preRead.raw, input.path)
-  } catch (error) {
-    return { ok: false, reason: error instanceof Error ? error.message : '偏好文件损坏，请先修复后再修改' }
-  }
   const prePatched = applyPreferencesPatch(preRead.raw, input.request, input.path)
   if (!prePatched.ok) return { ok: false, reason: prePatched.reason }
   try {
@@ -299,19 +292,7 @@ export async function setPreferences(input: {
   return editPreferencesFile({
     path: input.path,
     ...(input.expectedStamp === undefined ? {} : { expectedStamp: input.expectedStamp }),
-    validate(raw) {
-      parsePreferences(raw, input.path)
-      input.validate?.(raw)
-    },
-    update(raw) {
-      try {
-        parsePreferences(raw, input.path)
-      } catch (error) {
-        return { ok: false, reason: error instanceof Error ? error.message : '偏好文件损坏，请先修复后再修改' }
-      }
-      const patched = applyPreferencesPatch(raw, input.request, input.path)
-      if (!patched.ok) return { ok: false, reason: patched.reason }
-      return { ok: true, raw: patched.raw }
-    },
+    ...(input.validate === undefined ? {} : { validate: input.validate }),
+    update: raw => applyPreferencesPatch(raw, input.request, input.path),
   })
 }

@@ -3170,6 +3170,75 @@ extension NativeTests {
         XCTAssertEqual(unreadModel.configurationStatus, "本机配置读取失败，无法确认采用状态", "本地快照读取失败时不得误报为正在读取或已采用")
     }
 
+    func testVoicePreferencesKeepSecretsOutOfDraftsAndSnapshots() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("magic-asr-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let settings = try NativeSettings(request: .object([
+            "request": .string("voice"), "home": .string(base.path), "base": .string(base.path),
+            "configPath": .string(base.appendingPathComponent("config.json").path)
+        ]), metadata: .object([:]), environment: ["MAGIC_VOICE_API_KEY": "env-sentinel"])
+        func save(_ form: SettingsValue) async throws -> String {
+            try await settings.apply(voiceFormAction(form), stamp: settings.read().preferencesStamp)
+        }
+        var form = voiceFormValue(.null)
+        form.put("backend", .string("openai"))
+        form.put("baseURL", .string(" HTTPS://ASR.EXAMPLE:443/api/ "))
+        form.put("model", .string(" multilingual "))
+        form.put("timeoutMs", .string("1000"))
+        form.put("apiKey", .string("file-sentinel"))
+        _ = try await save(form)
+        form.put("model", .string(" "))
+        do {
+            _ = try await save(form)
+            XCTFail("无效模型不应覆盖已保存的配置")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("voice.openai.model"))
+        }
+        let snapshot = try settings.read()
+        let json = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+        XCTAssertFalse(json.contains("sentinel"))
+        form = voiceFormValue(snapshot.configuration["voice"])
+        XCTAssertEqual(form["keySource"].text, "config")
+        XCTAssertEqual(form["baseURL"].text, "https://asr.example/api")
+        XCTAssertEqual(form["model"].text, "multilingual")
+        XCTAssertEqual(form["timeoutMs"].text, "1000")
+        XCTAssertNil(voiceFormAction(form)["voiceConfig"]["openai"].object["apiKey"])
+        form.put("backend", .string("system"))
+        _ = try await save(form)
+        XCTAssertEqual(try settings.read().configuration["voice"]["openai"]["keySource"].text, "config")
+        form.put("backend", .string("openai"))
+        form.put("timeoutMs", .string(""))
+        form.put("baseURL", .string("http://localhost:5000/v1"))
+        let note = try await save(form)
+        XCTAssertTrue(note.contains("已清除旧 API Key"))
+        let updated = try settings.read().configuration["voice"]["openai"]
+        XCTAssertEqual(updated["keySource"].text, "env")
+        XCTAssertNil(updated.object["timeoutMs"])
+        XCTAssertNil(try SettingsFile.read(settings.preferencesPath)["voice"]["openai"].object["apiKey"])
+        form.put("apiKey", .string("replacement"))
+        _ = try await save(form)
+        form.put("clearKey", .bool(true))
+        XCTAssertEqual(voiceFormAction(form)["voiceConfig"]["openai"].object["apiKey"], .null)
+        _ = try await save(form)
+        XCTAssertNil(try SettingsFile.read(settings.preferencesPath)["voice"]["openai"].object["apiKey"])
+    }
+
+    func testVoiceValidationRejectsDamagedInactiveServiceWithoutDisclosingCredentials() throws {
+        for (key, value) in [
+            ("baseURL", SettingsValue.string("https://sentinel@asr.invalid")),
+            ("baseURL", .string("https://asr.invalid?sentinel")), ("model", .string(" ")),
+            ("apiKey", .string("sentinel\n")), ("apiKey", .string("密钥")), ("language", .bool(true)),
+            ("timeoutMs", .number(999)), ("timeoutMs", .number(1000.1)), ("timeoutMs", .number(300001))
+        ] {
+            let config = SettingsValue.object(["backend": .string("system"), "openai": .object([key: value])])
+            XCTAssertThrowsError(try SettingsValidation.preferences(.object(["voice": config]))) {
+                XCTAssertFalse($0.localizedDescription.contains("sentinel"))
+            }
+        }
+        XCTAssertThrowsError(try SettingsValidation.preferences(.object(["voice": .object(["backend": .string("openai")])])))
+    }
+
     func testPreferencesValidationProjectionAndSymlinkPreservation() async throws {
         // 1) statusLine.cells 去重校验
         XCTAssertThrowsError(try SettingsValidation.preferences(.object([

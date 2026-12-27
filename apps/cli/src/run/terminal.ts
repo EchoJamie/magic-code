@@ -10,6 +10,7 @@ import {
   CLUSTER_DEFAULT_HOST,
   CLUSTER_DEFAULT_PORT,
   mcpNoticesOf,
+  publicVoiceConfig,
   resumeLineText,
   type ClusterNodeId,
   type ClusterProjection,
@@ -175,6 +176,7 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
     turnDuration: prefs.turnDuration ?? 'elapsed',
     inputMode: prefs.inputMode ?? 'queue',
     voiceEnabled: prefs.experimental?.voice === true,
+    voiceConfig: publicVoiceConfig(prefs.voice, process.env),
     ...(preferencesStore === undefined ? {} : { preferences: preferencesStore }),
     detached: (listener) => client.onDetached(listener),
     ...(inputs.reopen === undefined ? {} : { reopen: inputs.reopen }),
@@ -212,7 +214,18 @@ export async function terminalOptions(inputs: TerminalInputs): Promise<RunTuiOpt
       answer: (answer) => client.answerQuestion(answer),
     },
     voice: {
-      start: (handlers) => startVoice(handlers, { directory: join(inputs.magic.base, 'voice') }),
+      start: (handlers) => {
+        // 每次采音前固定本次地址和凭据，避免热更新期间把音频交给另一台服务。
+        const current = preferencesStore?.read()
+        if (current && !current.ok) {
+          handlers.onError('asr', '无法读取语音设置：' + current.error)
+          return { stop() {}, cancel() {} }
+        }
+        return startVoice(handlers, {
+          directory: join(inputs.magic.base, 'voice'),
+          config: (current?.preferences ?? prefs).voice,
+        })
+      },
       listen: (onTap) => startVoiceHotkey(onTap, { directory: join(inputs.magic.base, 'voice') }),
     },
     ...(effectiveSession === undefined ? {} : { openingSession: effectiveSession }),

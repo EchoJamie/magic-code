@@ -99,6 +99,7 @@ describe('magic-engine doctor 诊断入口', () => {
     expect(report.preferences.values).toEqual({
       theme: { preset: 'crisp-obsidian', mode: 'dark' },
       experimental: { voice: true },
+      voice: { backend: 'system', openai: { keyConfigured: true, keySource: 'config' } },
     })
     expect(report.workspace.roots.length).toBe(1)
 

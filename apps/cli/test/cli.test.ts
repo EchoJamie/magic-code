@@ -304,6 +304,7 @@ describe('CLI 层 1：terminalOptions 与 terminalConnection 消费契约', () =
           theme: { preset: 'deep-ink', mode: 'dark' },
           turnDuration: 'active',
           experimental: { voice: true },
+          voice: { backend: 'openai', openai: { baseURL: 'http://localhost:8060/v1', model: 'test', apiKey: 'voice-secret' } },
         }),
       )
       const client = stubClient({
@@ -326,6 +327,9 @@ describe('CLI 层 1：terminalOptions 与 terminalConnection 消费契约', () =
       expect(opts.themeMode).toBe('dark')
       expect(opts.turnDuration).toBe('active')
       expect(opts.voiceEnabled).toBe(true)
+      expect(opts.voiceConfig).toEqual({ backend: 'openai', openai: {
+        baseURL: 'http://localhost:8060/v1', model: 'test', keyConfigured: true, keySource: 'config',
+      } })
       expect(opts.contextWindow).toBe(128_000)
       expect(opts.modelChoice).toBe('spell')
       expect(opts.receipts?.join('\n')).toContain('项目规约里有 2 条没能加载')

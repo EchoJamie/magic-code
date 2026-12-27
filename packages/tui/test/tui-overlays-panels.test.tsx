@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToString } from 'ink'
 import { createElement as h } from 'react'
+import { createVoiceEditor } from '../src/boards/settings/voice-config.ts'
 import { dockHeightOf } from '../src/components/app.ts'
 import { resolveActiveOverlay } from '../src/store/overlaySlice.ts'
 import { ThemeProvider } from '../src/theme/context.tsx'
@@ -62,6 +63,7 @@ describe('T4 · exhaustive overlay resolution (zero legacy-picker)', () => {
     'background-detail',
     'collaboration-records',
     'config',
+    'voice-config',
     'statusline',
     'session',
     'session-actions',
@@ -87,7 +89,7 @@ describe('T4 · exhaustive overlay resolution (zero legacy-picker)', () => {
     'schedule-runs',
   ]
 
-  test('all 34 Picker.source values map directly to typed non-legacy descriptors', () => {
+  test('all Picker.source values map directly to typed non-legacy descriptors', () => {
     for (const source of ALL_SOURCES) {
       const view = viewWithPicker({ source, rows: SAMPLE_ROWS, selected: 0, filter: source === 'paths' ? '' : undefined })
       const resolved = resolveActiveOverlay(view)
@@ -102,7 +104,7 @@ describe('T4 · exhaustive overlay resolution (zero legacy-picker)', () => {
   })
 })
 
-describe('T4 · all 13 mid-tier inline panels render border-free with height parity across 100 and 60 columns', () => {
+describe('T4 · all mid-tier inline panels render border-free with height parity across 100 and 60 columns', () => {
   test('QuestionOverlay renders clean summary without legacy WorkGraphView and matches height budget', () => {
     const question: Extract<QuestionPrompt, { readonly kind: 'choice-input' }> = {
       kind: 'choice-input',
@@ -161,6 +163,11 @@ describe('T4 · all 13 mid-tier inline panels render border-free with height par
           hint: 'Use Enter to open',
         }),
         needle: 'Settings',
+      },
+      {
+        name: 'Voice settings',
+        view: viewWithPicker(createVoiceEditor().picker(createView(), 3)),
+        needle: '转写后端',
       },
       {
         name: 'StatusLineOverlay',

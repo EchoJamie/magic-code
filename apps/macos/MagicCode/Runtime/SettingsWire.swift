@@ -150,6 +150,10 @@ extension SettingsValue {
         case "prefs.set":
             if let style = v["motionStyle"], !["starburst", "dots", "breathe", "off"].contains(style.text) { return false }
             if let voice = v["voice"], voice != .bool(true) && voice != .bool(false) { return false }
+            if let config = v["voiceConfig"] {
+                guard config.isObject else { return false }
+                if let service = config.object["openai"], !service.isObject { return false }
+            }
             if let duration = v["turnDuration"], !["elapsed", "active"].contains(duration.text) { return false }
             if let inputMode = v["inputMode"], !["queue", "insert"].contains(inputMode.text) { return false }
             if let theme = v["theme"] {

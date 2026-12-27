@@ -235,6 +235,7 @@ typealias AppSettingsPage = GeneralSettingsPage
 
 struct GeneralSettingsPage: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var drafts: SettingsDrafts
     @State private var upgrading = false
     @State private var cliDraft = ""
     @State private var pathCopied = false
@@ -388,6 +389,10 @@ struct GeneralSettingsPage: View {
                         }
                         .disabled(model.settingsBusy)
                     }
+                    let voice = snapshot.configuration["voice"]
+                    let key = "voice-config-" + snapshot.base
+                    VoicePreferencesEditor(model: model, drafts: drafts, key: key,
+                        draft: drafts.draft(key, voiceFormValue(voice), stamp: snapshot.preferencesStamp))
                 }
                 .id("experimental")
             }
@@ -401,6 +406,81 @@ struct GeneralSettingsPage: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("此次明确替换 CLI 和 Engine。Engine 将先停止并完成工作资源收尾；配置和记录保留，升级后需要明确启动 Engine。")
+        }
+    }
+}
+
+func voiceFormValue(_ voice: SettingsValue) -> SettingsValue {
+    let service = voice["openai"]
+    return .object([
+        "backend": voice.object["backend"] ?? .string("system"),
+        "baseURL": .string(service["baseURL"].text), "model": .string(service["model"].text),
+        "language": .string(service["language"].text),
+        "timeoutMs": .string(service["timeoutMs"].number.map { String(Int($0)) } ?? ""),
+        "keySource": service["keySource"]
+    ])
+}
+
+func voiceFormAction(_ form: SettingsValue) -> SettingsValue {
+    var config: SettingsValue = .object(["backend": form["backend"]])
+    if form["backend"].text == "openai" {
+        let timeout = form["timeoutMs"].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var service: SettingsValue = .object([
+            "baseURL": form["baseURL"], "model": form["model"], "language": form["language"],
+            "timeoutMs": timeout.isEmpty ? .null : .number(Double(Int(timeout) ?? 0))
+        ])
+        if form["clearKey"].flag { service.put("apiKey", .null) }
+        else if !form["apiKey"].text.isEmpty { service.put("apiKey", form["apiKey"]) }
+        config.put("openai", service)
+    }
+    return .object(["type": .string("prefs.set"), "voiceConfig": config])
+}
+
+private struct VoicePreferencesEditor: View {
+    @ObservedObject var model: AppModel
+    let drafts: SettingsDrafts
+    let key: String
+    @ObservedObject var draft: SettingsDraft
+
+    private func label(_ zh: String, _ en: String) -> String { L10n.t(zh, en, language: model.language) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker(label("语音转写", "Transcription"), selection: draft.field("backend")) {
+                Text(label("系统端侧", "On device")).tag("system")
+                Text(label("OpenAI 兼容服务", "OpenAI-compatible service")).tag("openai")
+            }
+            if draft.value["backend"].text == "openai" {
+                Text(label("录音将发送至下方服务。请填写包含版本路径的基础地址，例如 https://api.openai.com/v1。",
+                           "Audio goes to this service. Include the version path, e.g. https://api.openai.com/v1."))
+                    .font(.caption).foregroundStyle(.secondary)
+                SettingText(title: label("服务基础地址", "Base URL"), value: draft.field("baseURL"))
+                SettingText(title: label("转写模型", "Model"), value: draft.field("model"))
+                if draft.value["keySource"].text == "config" {
+                    Toggle(label("清除文件中的 API Key", "Clear saved API key"), isOn: draft.flag("clearKey"))
+                    Text(label("留空保留已保存的密钥。修改地址后，原密钥会自动清除。",
+                               "Leave blank to keep the saved key. Changing the address clears it."))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if draft.value["keySource"].text == "env" {
+                    Text(label("伴侣面板检测到环境变量 MAGIC_VOICE_API_KEY。", "The companion detected MAGIC_VOICE_API_KEY."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                SecureField(label("新 API Key（可选）", "New API key (optional)"), text: draft.field("apiKey"))
+                    .textFieldStyle(.roundedBorder).disabled(draft.value["clearKey"].flag)
+                    .accessibilityIdentifier("settings-voice-key")
+                Text(label("未保存密钥时，CLI 使用 MAGIC_VOICE_API_KEY，未设置则不鉴权。.zshrc 中的变量仅对终端命令生效。",
+                           "Without a saved key, the CLI uses MAGIC_VOICE_API_KEY or no authentication. Variables from .zshrc only apply in the terminal."))
+                    .font(.caption).foregroundStyle(.secondary)
+                SettingText(title: label("语言（留空自动检测）", "Language (blank for auto-detect)"), value: draft.field("language"))
+                SettingText(title: label("超时毫秒数（1000–300000，默认 30000）", "Timeout in ms (1000–300000, default 30000)"), value: draft.field("timeoutMs"))
+            }
+        }
+        .disabled(model.settingsBusy)
+        if draft.dirty {
+            DraftFooter(model: model, draft: draft, key: key,
+                boundary: label("保存后下次录音生效。切回系统端侧将保留已保存的服务配置。",
+                                "Applies to the next recording. On-device mode keeps saved service settings."),
+                cancel: { drafts.discard(key) },
+                action: { voiceFormAction(draft.value) }, isPreferences: true)
         }
     }
 }

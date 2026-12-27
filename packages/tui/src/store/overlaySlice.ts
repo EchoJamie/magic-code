@@ -33,6 +33,7 @@ export type OverlayDescriptor =
   | { readonly kind: 'ps'; readonly picker: Picker }
   | { readonly kind: 'schedule'; readonly picker: Picker }
   | { readonly kind: 'config'; readonly picker: Picker }
+  | { readonly kind: 'voice-config'; readonly picker: Picker }
   | { readonly kind: 'statusline'; readonly picker: Picker }
   | { readonly kind: 'resume'; readonly picker: Picker }
   | { readonly kind: 'paths-info'; readonly picker: Picker }
@@ -97,7 +98,8 @@ export function resolveActiveOverlay(view: ShellView): OverlayDescriptor | null 
       case 'schedule-runs':
         return { kind: 'schedule', picker }
       case 'config':
-        return { kind: 'config', picker }
+      case 'voice-config':
+        return { kind: picker.source, picker }
       case 'statusline':
         return { kind: 'statusline', picker }
       case 'session':

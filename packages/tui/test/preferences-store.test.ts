@@ -79,6 +79,24 @@ describe('createPreferencesStore 层 1 读写与原子保存', () => {
     }
   })
 
+  test('启用已保存的转写服务只需切换后端，换址清除文件密钥并在回执提示', async () => {
+    const g = setup()
+    try {
+      const store = createPreferencesStore({ magicBase: g.base })
+      const openai = { baseURL: 'https://asr.invalid/v1', model: 'asr', apiKey: 'test-voice-secret' }
+      await store.update({ voiceConfig: { openai } })
+      const switched = await store.update({ voice: true, voiceConfig: { backend: 'openai' } })
+      expect(switched).toMatchObject({ ok: true, preferences: { voice: { backend: 'openai', openai } } })
+      const changed = await store.update({ voiceConfig: { openai: { baseURL: 'http://localhost:8000/v1' } } })
+      expect(changed.ok).toBe(true)
+      expect(changed.note).toContain('已清除旧 API Key')
+      expect(changed.note).not.toContain(openai.apiKey)
+      expect(readFileSync(g.path, 'utf8')).not.toContain(openai.apiKey)
+    } finally {
+      g.close()
+    }
+  })
+
   test('并发快速 update 在进程内串行执行，不丢失任何字段', async () => {
     const g = setup()
     try {

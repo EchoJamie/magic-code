@@ -66,7 +66,7 @@
 | `/skills [关键词]` | 浏览或筛选可用技能，选中后插入草稿 |
 | `/mcp [服务器\|reconnect <服务器>]` | 查看 MCP 服务器与工具状态，或显式重连指定服务器 |
 | `/web` | 选择网页查询与搜索使用的 DeepSeek 官方连接 |
-| `/config` | 打开设置面板（模型与连接、外部工具、网页服务、状态行、动效图标、本轮耗时口径、输入方式、数据目录与工作区根、主题、明暗、实验性语音输入） |
+| `/config` | 打开设置面板（模型与连接、外部工具、网页服务、状态行、动效图标、本轮耗时口径、输入方式、数据目录与工作区根、主题、明暗、实验性语音输入）。语音行按 Space 开关，按 Enter 配置系统端侧或 OpenAI 兼容转写服务 |
 | `/cluster [子命令]` | 管理引擎集群互联（`status`/`enable`/`disable`/`port`/`export`/`add`/`edit`/`pause`/`resume`/`remove`/`reconnect`/`reset-pairing`） |
 | `/target [节点\|local] [路径]` | 查看或切换工作节点与工作区（`/target status` 查当前目标；`/target local` 回本机） |
 | `/resume` | 浏览/搜索普通与已归档会话（`Tab` 切工作区，`Shift+Tab` 切普通/归档，`Ctrl+G` 管理） |

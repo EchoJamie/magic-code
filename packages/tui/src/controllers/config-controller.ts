@@ -11,10 +11,12 @@ import {
   statusLineRows,
   type ConfigPaths,
 } from '../boards/settings/config.ts'
+import { createVoiceEditor } from '../boards/settings/voice-config.ts'
+import type { createPrompt } from '../prompt.ts'
 import { CONFIG_READINGS } from '../shell-commands.ts'
 import { STATUSLINE_TITLE } from '../shell-status.ts'
 import { isOverlayRoute } from '../store/overlaySlice.ts'
-import type { ShellView, ToastState } from '../view.ts'
+import type { PickerRow, ShellView, ToastState } from '../view.ts'
 import { isTargetOffline, openPicker, picked } from '../view.ts'
 
 export { CONFIG_SPACE_TOGGLES }
@@ -33,7 +35,7 @@ export type ConfigControllerDeps = {
   readonly getView: () => ShellView
   readonly commit: (next: ShellView) => void
   readonly send: (command: Command) => void
-  readonly updatePreferences: (patch: PreferencesUpdateInput) => void
+  readonly updatePreferences: (patch: PreferencesUpdateInput, done?: (error?: string) => void) => void
   readonly showToast: (message: string, tone?: ToastState['tone']) => void
   readonly enterLayer: () => void
   readonly setWaiting: (next: 'session' | 'mcp' | 'web' | 'skills' | 'config' | null) => void
@@ -49,6 +51,7 @@ export type ConfigControllerDeps = {
  * Space/Enter toggles, and drill-down routing for settings screens.
  */
 export function createConfigController(deps: ConfigControllerDeps) {
+  let voiceEditor: ReturnType<typeof createVoiceEditor> | undefined
   let configQuery = ''
   let needsEngineRefresh = false
   let skipModelListOnRestore = false
@@ -76,6 +79,7 @@ export function createConfigController(deps: ConfigControllerDeps) {
     themeMode: targetView.themeMode,
     spinnerStyle: targetView.spinnerStyle,
     voice: targetView.voiceEnabled,
+    voiceConfig: targetView.voiceConfig,
     turnDuration: targetView.turnDuration,
     inputMode: targetView.inputMode,
     engineUnavailable: engineUnavailableOf(targetView),
@@ -102,6 +106,9 @@ export function createConfigController(deps: ConfigControllerDeps) {
   }
 
   const refreshedConfigView = (view: ShellView): ShellView => {
+    if (voiceEditor && view.dock.kind === 'picker' && view.dock.picker.source === 'voice-config') {
+      return openPicker(view, voiceEditor.picker(view, view.dock.picker.selected))
+    }
     if (!isOverlayRoute(view.dock, 'config')) return view
     const held = picked(view)?.value
     const rows = configRows(configInput(view))
@@ -160,6 +167,34 @@ export function createConfigController(deps: ConfigControllerDeps) {
 
   const toggleVoiceInput = (): void => {
     deps.updatePreferences((currentView) => ({ voice: !currentView.voiceEnabled }))
+  }
+
+  const showVoiceEditor = (selected: number, error?: string): void => {
+    const view = deps.getView()
+    if (!voiceEditor) return
+    deps.commit(openPicker(view, voiceEditor.picker(view, selected, error)))
+  }
+
+  const selectVoiceRow = (row: PickerRow, prompt: ReturnType<typeof createPrompt>, popLayer: () => void): void => {
+    const view = deps.getView()
+    if (!voiceEditor || voiceEditor.saving || view.dock.kind !== 'picker') return
+    if (row.value === 'save') {
+      const editor = voiceEditor
+      const selected = view.dock.picker.selected
+      editor.saving = true
+      deps.updatePreferences(editor.patch(), (error) => {
+        editor.saving = false
+        // 保存期间可按 Esc 退出，回执只操作发起保存的表单。
+        if (editor !== voiceEditor || !isOverlayRoute(deps.getView().dock, 'voice-config')) return
+        if (error !== undefined) showVoiceEditor(selected, error)
+        else popLayer()
+      })
+      return
+    }
+    const ask = voiceEditor.edit(view, row.value, popLayer)
+    if (!ask) return showVoiceEditor(view.dock.picker.selected)
+    deps.enterLayer()
+    prompt.open(ask)
   }
 
   const cycleTheme = (): void => {
@@ -244,7 +279,9 @@ export function createConfigController(deps: ConfigControllerDeps) {
       return
     }
     if (value === 'voice') {
-      toggleVoiceInput()
+      voiceEditor = createVoiceEditor()
+      deps.enterLayer()
+      showVoiceEditor(0)
       return
     }
     if (value === 'mcp') {
@@ -326,6 +363,9 @@ export function createConfigController(deps: ConfigControllerDeps) {
     openStatusLinePicker,
     toggleStatusLine,
     toggleVoiceInput,
+    showVoiceEditor,
+    selectVoiceRow,
+    clearVoiceEditor: () => { voiceEditor = undefined },
     cycleTheme,
     selectConfigRow,
   }

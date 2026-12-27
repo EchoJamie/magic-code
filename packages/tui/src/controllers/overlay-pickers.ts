@@ -415,6 +415,10 @@ export function createOverlayPickers(deps: OverlayPickersDeps) {
           deps.getConfigCtl().selectConfigRow(row.value)
           return NONE
         },
+        'voice-config': () => {
+          deps.getConfigCtl().selectVoiceRow(row, deps.getPrompt(), deps.popLayer)
+          return NONE
+        },
         statusline: () => {
           deps.getConfigCtl().toggleStatusLine(row.value)
           return NONE

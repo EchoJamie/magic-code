@@ -1,4 +1,4 @@
-import { diagnosticsOf, type MagicHome } from '@magic/protocol'
+import { diagnosticsOf, publicVoiceConfig, type MagicHome } from '@magic/protocol'
 import { saveDiagnostics } from './diagnostics.ts'
 /** 原生设置的应用动作；复用配置解析、保存、缓存和授权，不装配工作。 */
 import { readFileSync, realpathSync, statSync } from 'node:fs'
@@ -71,6 +71,7 @@ export function createSettings(context: SettingsContext) {
       inputMode: prefs.inputMode ?? 'queue',
       turnDuration: prefs.turnDuration ?? 'elapsed',
       experimental: prefs.experimental ?? {},
+      ...(prefs.voice === undefined ? {} : { voice: publicVoiceConfig(prefs.voice, context.environment) }),
       mcp: { servers }, rules: raw.rules ?? {}, skills: raw.skills ?? {},
       ...(raw.workspaceRoots === undefined ? {} : { workspaceRoots: raw.workspaceRoots }),
       statusLine: prefs.statusLine ?? { cells: ['session', 'branch', 'model', 'context'], color: true },
@@ -102,7 +103,7 @@ export function createSettings(context: SettingsContext) {
       if (configStamp(preferencesPath) !== stamp) throw new Error('配置已被修改，请重新读取后再保存；输入已保留')
       const outcome = await setPreferences({ path: preferencesPath, expectedStamp: stamp, request: action })
       if (!outcome.ok) throw new Error(outcome.reason)
-      return '已保存；运行中的入口随后采用，离线入口下次启动采用'
+      return '已保存；运行中的入口随后采用，离线入口下次启动采用' + (outcome.note ? '；' + outcome.note : '')
     }
     if (configStamp(configPath) !== stamp) throw new Error('配置已被修改，请重新读取后再保存；输入已保留')
     const loaded = loadConfig({ magic: context.magic, path: configPath })

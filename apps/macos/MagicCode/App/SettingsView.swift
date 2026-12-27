@@ -29,7 +29,7 @@ struct SettingsSearchItem: Identifiable {
         .init(id: "notifications", category: "general", title: "登录与通知", words: "开机启动 提醒 系统设置"),
         .init(id: "terminal-launcher", category: "general", title: "终端接回方式", words: "Ghostty Terminal iTerm2 Warp tab window automation"),
         .init(id: "cli", category: "general", title: "magic 终端命令", words: "安装 升级 CLI magic PATH"),
-        .init(id: "experimental", category: "general", title: "输入与实验性功能", words: "inputMode queue insert voice 右 Option 语音"),
+        .init(id: "experimental", category: "general", title: "输入与实验性功能", words: "inputMode queue insert voice 右 Option 语音 转写 ASR OpenAI Whisper MAGIC_VOICE_API_KEY"),
         .init(id: "configuredModels", category: "models", title: "默认开局档位与任务模型", words: "defaultTier Cantrip Spell Arcane 型号 映射"),
         .init(id: "providers", category: "models", title: "服务连接与模型规格", words: "密钥 API key DeepSeek MiniMax GLM 智谱 Models.dev"),
         .init(id: "web", category: "tools", title: "网页查询与搜索", words: "web search fetch DeepSeek Cantrip"),
@@ -164,7 +164,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var categoryPage: some View {
         if category.id == "general" {
-            GeneralSettingsPage(model: model)
+            GeneralSettingsPage(model: model, drafts: drafts)
         } else if category.id == "cluster" {
             ClusterSettingsPage(model: model)
         } else if let snapshot = model.settingsSnapshot {

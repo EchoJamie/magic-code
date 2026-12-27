@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { SessionId, StopScope } from '@magic/protocol'
 import { createTaskExitController } from '../src/controllers/task-exit-controller.ts'
+import type { VoiceHandlers } from '../src/voice.ts'
 import { createVoiceController } from '../src/controllers/voice-controller.ts'
 import { createView, openPicker, type ShellView } from '../src/view.ts'
 
@@ -156,9 +157,7 @@ describe('controllers/voice-controller', () => {
   test('ignores late onFinal callbacks after Escape cancellation', () => {
     let view = createView({ draft: 'hello ' } as never)
     view = { ...view, draft: 'hello ', caret: 6 }
-    let captureHandlers:
-      | { readonly onFinal: (text: string) => void; readonly onError: (code: string, message?: string) => void }
-      | undefined
+    let captureHandlers: VoiceHandlers | undefined
     let cancelled = 0
 
     const voice = createVoiceController({
@@ -183,12 +182,54 @@ describe('controllers/voice-controller', () => {
 
     voice.toggleVoice()
     expect(view.voice?.state).toBe('recording')
-    expect(voice.cancelIfRecording()).toBe(true)
+    captureHandlers?.onTranscribing?.()
+    expect(view.voice?.state).toBe('transcribing')
+    expect(voice.cancelIfActive()).toBe(true)
     expect(cancelled).toBe(1)
     expect(view.voice).toBeNull()
 
     // Late callback from cancelled recording must be discarded
     captureHandlers?.onFinal('ghost text')
     expect(view.draft).toBe('hello ')
+  })
+
+  test('密码和表单中不启动录音，同步失败后可重试，转写原文与引用位置一致', () => {
+    let view: ShellView = {
+      ...createView(), draft: '@a[图片]', caret: 0,
+      refs: [
+        { kind: 'file', source: '/repo/a', marker: '@a', start: 0, end: 2 },
+        { kind: 'image', source: 'clipboard', label: '图片', name: 'x.png', mime: 'image/png', marker: '[图片]', start: 2, end: 6 },
+      ],
+    }
+    const initial = view
+    const text = ' 测试 ASR 🎙️！\n'
+    let attempts = 0
+    const voice = createVoiceController({
+      getView: () => view, commit: next => { view = next }, noteResult: from => from,
+      voice: {
+        listen: () => () => {},
+        start(handlers) {
+          if (++attempts === 1) handlers.onError('asr', '服务未配置')
+          else {
+            handlers.onFinal(text)
+            handlers.onFinal('重复回调')
+          }
+          return { stop() {}, cancel() {} }
+        },
+      },
+    })
+    view = { ...initial, dock: { kind: 'prompt', prompt: { label: 'API Key', display: '', caret: 0, placeholder: '' } } }
+    voice.toggleVoice()
+    view = { ...initial, question: { kind: 'secret-auth', requestId: 'request', command: 'sudo id', masked: 0 } }
+    voice.toggleVoice()
+    expect(attempts).toBe(0)
+    view = initial
+    voice.toggleVoice()
+    expect(view.voice).toBeNull()
+    voice.toggleVoice()
+    expect(view.draft).toBe(text + initial.draft)
+    expect(view.caret).toBe(text.length)
+    for (const ref of view.refs) expect(view.draft.slice(ref.start, ref.end)).toBe(ref.marker)
+    expect(view.voice).toBeNull()
   })
 })

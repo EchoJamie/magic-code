@@ -9,6 +9,7 @@ import {
   SOFTWARE_VERSION,
   formatSoftwareVersion,
   parseDiagnosticsArgs,
+  publicVoiceConfig,
   type ClusterNodeId,
   type ClusterProjection,
   type DiagnosticsChange,
@@ -413,6 +414,7 @@ export async function runClusterStandalone(argv: readonly string[]): Promise<num
       themeMode: prefs.theme?.mode,
       spinnerStyle: prefs.motion?.style ?? 'starburst',
       voiceEnabled: prefs.experimental?.voice === true,
+      voiceConfig: publicVoiceConfig(prefs.voice, process.env),
       turnDuration: prefs.turnDuration,
       inputMode: prefs.inputMode ?? 'queue',
       receipts: [

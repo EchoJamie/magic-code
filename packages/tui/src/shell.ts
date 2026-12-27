@@ -2,6 +2,7 @@ import { appendFileSync } from 'node:fs'
 import {
   applyPreferencesPatch,
   formatPreferencesPatchSummary,
+  publicVoiceConfig,
   type Command,
   type ControlTransport,
   type SessionId,
@@ -16,7 +17,7 @@ import { runSummary } from './boards/records/sessions.ts'
 import { replaceWith } from './components/inline.ts'
 import { createClusterController } from './controllers/cluster-controller.ts'
 import { createComposerController } from './controllers/composer-controller.ts'
-import { createConfigController, type PreferencesUpdateInput } from './controllers/config-controller.ts'
+import { createConfigController, type ConfigControllerDeps } from './controllers/config-controller.ts'
 import { createEventRouter } from './controllers/event-router.ts'
 import { createMediaController } from './controllers/media-controller.ts'
 import { createOverlayController } from './controllers/overlay-controller.ts'
@@ -31,7 +32,7 @@ import { createTaskExitController } from './controllers/task-exit-controller.ts'
 import { createVoiceController } from './controllers/voice-controller.ts'
 import { createWorkPanelController } from './controllers/work-panel-controller.ts'
 import type { ShellKey } from './input.ts'
-import type { PreferencesPort } from './preferences-store.ts'
+import type { PreferencesPort, PreferencesUpdateResult } from './preferences-store.ts'
 import { createPrompt } from './prompt.ts'
 import { createSlashRouter } from './shell-commands.ts'
 import { createConnectionControl } from './shell-connection.ts'
@@ -94,6 +95,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
           themeMode: options.themeMode,
           spinnerStyle: options.spinnerStyle,
           voiceEnabled: options.voiceEnabled,
+          voiceConfig: options.voiceConfig,
           turnDuration: options.turnDuration,
           inputMode: options.inputMode,
           workspace: workspaceLabelOf(
@@ -328,7 +330,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     const current = view
     const held = isOverlayRoute(current.dock, 'statusline')
       ? 'statusline'
-      : isOverlayRoute(current.dock, 'config')
+      : isOverlayRoute(current.dock, 'config', 'voice-config')
         ? 'config'
         : null
     const nextInputMode = prefs.inputMode ?? 'queue'
@@ -344,6 +346,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
       themeMode: nextThemeMode,
       spinnerStyle: prefs.motion?.style ?? 'starburst',
       voiceEnabled: prefs.experimental?.voice === true,
+      voiceConfig: publicVoiceConfig(prefs.voice, process.env),
       turnDuration: prefs.turnDuration ?? 'elapsed',
       inputMode: nextInputMode,
     }
@@ -359,6 +362,7 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     submission.setInputMode(nextInputMode)
   }
 
+  let inMemoryVoice: UserPreferences['voice'] = options.voiceConfig
   const currentPreferencesSnapshot = (): UserPreferences => ({
     ...(view.statusLine === undefined ? {} : { statusLine: view.statusLine }),
     theme: {
@@ -368,114 +372,66 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     ...(view.spinnerStyle === 'starburst' ? {} : { motion: { style: view.spinnerStyle } }),
     ...(view.turnDuration === 'elapsed' ? {} : { turnDuration: view.turnDuration }),
     ...(view.inputMode === 'queue' ? {} : { inputMode: view.inputMode }),
+    ...(inMemoryVoice ? { voice: inMemoryVoice } : {}),
     ...(view.voiceEnabled ? { experimental: { voice: true } } : {}),
   })
 
   let prefsWatchGeneration = 0
-  let preferenceMutationInFlight = false
-  const pendingPreferenceUpdates: PreferencesUpdateInput[] = []
+  const pendingPreferenceUpdates: Parameters<ConfigControllerDeps['updatePreferences']>[] = []
 
-  const drainPreferenceQueue = (): void => {
-    const store = options.preferences
-    if (store === undefined || disposed) {
-      pendingPreferenceUpdates.length = 0
-      preferenceMutationInFlight = false
-      return
-    }
-    const next = pendingPreferenceUpdates.shift()
-    if (next === undefined) {
-      preferenceMutationInFlight = false
-      return
-    }
-    preferenceMutationInFlight = true
-    const genAtStart = prefsWatchGeneration
-    let summary = '偏好'
-    let explicitThemeMode = false
-    let pending: ReturnType<PreferencesPort['update']>
-    try {
-      const patch = typeof next === 'function' ? next(view) : next
-      explicitThemeMode = patch.theme?.mode !== undefined
-      summary = formatPreferencesPatchSummary(patch) || '偏好'
-      pending = store.update(patch)
-    } catch (error: unknown) {
-      if (disposed) {
-        pendingPreferenceUpdates.length = 0
-        preferenceMutationInFlight = false
-        return
+  const drainPreferenceQueue = async (store: PreferencesPort): Promise<void> => {
+    // 队首保留到保存完成，连续切换按上一笔生效后的视图计算。
+    while (pendingPreferenceUpdates.length) {
+      const [input, done] = pendingPreferenceUpdates[0]!
+      const genAtStart = prefsWatchGeneration
+      let summary = '偏好'
+      let result: PreferencesUpdateResult | undefined
+      let failure: string | undefined
+      try {
+        const patch = typeof input === 'function' ? input(view) : input
+        summary = formatPreferencesPatchSummary(patch) || '偏好'
+        result = await store.update(patch)
+        if (disposed) return
+        if (!result.ok) failure = result.reason
+        const explicitThemeMode = result.ok && patch.theme?.mode !== undefined
+        if (prefsWatchGeneration !== genAtStart) {
+          const latest = store.read()
+          if (latest.ok) applyPreferencesToView(latest.preferences, result.note, explicitThemeMode)
+          else commit(appendReceipt(view, `${result.note}；但重新读取偏好文件失败：${latest.error}`))
+        } else if (result.preferences !== undefined) {
+          applyPreferencesToView(result.preferences, result.note, explicitThemeMode)
+        } else {
+          commit(appendReceipt(view, result.note))
+        }
+      } catch (error) {
+        if (disposed) return
+        const reason = error instanceof Error ? error.message : String(error)
+        if (!result) failure = reason
+        commit(appendReceipt(view, `${summary}${result ? '状态同步失败' : '没改成'}——${reason}`))
       }
-      const reason = error instanceof Error ? error.message : String(error)
-      try { commit(appendReceipt(view, `${summary}没改成——${reason}`)) } catch {}
-      drainPreferenceQueue()
-      return
+      done?.(failure)
+      pendingPreferenceUpdates.shift()
     }
-    void pending.then(
-      (result) => {
-        try {
-          if (disposed) return
-          if (prefsWatchGeneration !== genAtStart) {
-            const latest = store.read()
-            if (latest.ok) {
-              applyPreferencesToView(latest.preferences, result.note, result.ok && explicitThemeMode)
-            } else {
-              commit(appendReceipt(view, `${result.note}；但重新读取偏好文件失败：${latest.error}`))
-            }
-          } else if (result.ok) {
-            applyPreferencesToView(result.preferences, result.note, explicitThemeMode)
-          } else if (result.preferences !== undefined) {
-            applyPreferencesToView(result.preferences, result.note, false)
-          } else {
-            commit(appendReceipt(view, result.note))
-          }
-        } catch (error: unknown) {
-          if (!disposed) {
-            const reason = error instanceof Error ? error.message : String(error)
-            try { commit(appendReceipt(view, `${summary}状态同步失败——${reason}`)) } catch {}
-          }
-        } finally {
-          if (disposed) {
-            pendingPreferenceUpdates.length = 0
-            preferenceMutationInFlight = false
-          } else {
-            drainPreferenceQueue()
-          }
-        }
-      },
-      (error: unknown) => {
-        try {
-          if (disposed) return
-          const reason = error instanceof Error ? error.message : String(error)
-          commit(appendReceipt(view, `${summary}没改成——${reason}`))
-        } catch {
-          // 保持队列推进，避免单次异常阻断后续偏好更新
-        } finally {
-          if (disposed) {
-            pendingPreferenceUpdates.length = 0
-            preferenceMutationInFlight = false
-          } else {
-            drainPreferenceQueue()
-          }
-        }
-      },
-    )
   }
 
-  const updatePreferences = (patchOrFn: PreferencesUpdateInput): void => {
+  const updatePreferences: ConfigControllerDeps['updatePreferences'] = (input, done) => {
     if (disposed) return
     if (options.preferences !== undefined) {
-      pendingPreferenceUpdates.push(patchOrFn)
-      if (!preferenceMutationInFlight) drainPreferenceQueue()
+      pendingPreferenceUpdates.push([input, done])
+      if (pendingPreferenceUpdates.length === 1) void drainPreferenceQueue(options.preferences)
       return
     }
-    const patch = typeof patchOrFn === 'function' ? patchOrFn(view) : patchOrFn
+    const patch = typeof input === 'function' ? input(view) : input
     const raw = currentPreferencesSnapshot() as Record<string, unknown>
     const applied = applyPreferencesPatch(raw, patch, 'preferences.json')
+    const summary = formatPreferencesPatchSummary(patch) || '偏好'
     if (applied.ok) {
-      const summary = formatPreferencesPatchSummary(patch) || '偏好'
+      inMemoryVoice = applied.preferences.voice
       applyPreferencesToView(applied.preferences, `已更新：${summary}`, patch.theme?.mode !== undefined)
     } else {
-      const summary = formatPreferencesPatchSummary(patch) || '偏好'
       commit(appendReceipt(view, `${summary}没改成——${applied.reason}`))
     }
+    done?.(applied.ok ? undefined : applied.reason)
   }
 
   const configCtl = createConfigController({
@@ -891,7 +847,10 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
 
   const key = (input: ShellKey): ShellEffect => {
     targetSync.clearPassiveResetOnKey()
-    if (process.env['MAGIC_STDIN_TRACE'] !== undefined) {
+    if (disposed) return NONE
+    if (input.kind === 'escape' && voice.cancelIfActive()) return NONE
+    if (input.kind === 'voice') return voice.toggleVoice()
+    if (process.env['MAGIC_STDIN_TRACE'] !== undefined && view.dock.kind !== 'prompt' && view.question?.kind !== 'secret-auth') {
       try {
         appendFileSync(
           process.env['MAGIC_STDIN_TRACE'],
@@ -910,9 +869,6 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     if (choiceEffect !== undefined) return choiceEffect
 
     if (input.kind !== 'up' && input.kind !== 'down') composer.clearVerticalColumn()
-    if (disposed) return NONE
-    if (input.kind === 'voice') return voice.toggleVoice()
-    if (input.kind === 'escape' && voice.cancelIfRecording()) return NONE
 
     if (input.kind === 'ctrl+r') {
       sessionActions.clearManagementPending()
@@ -1172,7 +1128,6 @@ export function createShell(transport: ControlTransport, options: ShellOptions):
     dispose: () => {
       disposed = true
       pendingPreferenceUpdates.length = 0
-      preferenceMutationInFlight = false
       connection.cancelPendingResume()
       models.dispose()
       prompt.clear()
