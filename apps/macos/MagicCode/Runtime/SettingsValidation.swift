@@ -139,7 +139,7 @@ enum SettingsValidation {
         if let level = raw.object["logLevel"] { try require(["error", "warn", "info", "debug", "trace"].contains(level.text), "logLevel") }
     }
     /// 个人／界面偏好文件的形制校验（`<magic.base>/preferences.json`）。
-    static func preferences(_ raw: SettingsValue) throws {
+    @discardableResult static func preferences(_ raw: SettingsValue) throws -> SettingsValue {
         try object(raw, "偏好配置根")
         if let status = raw.object["statusLine"] {
             try object(status, "statusLine")
@@ -163,6 +163,51 @@ enum SettingsValidation {
             try object(experimental, "experimental")
             if let voice = experimental.object["voice"] { try require(voice.isBool, "experimental.voice") }
         }
+        guard let voice = raw.object["voice"] else { return raw }
+        var normalized = raw
+        normalized.put("voice", try normalizeVoice(voice))
+        return normalized
+    }
+    static let voiceFields = ["baseURL", "model", "language", "apiKey", "timeoutMs"]
+
+    private static func normalizeVoice(_ voice: SettingsValue) throws -> SettingsValue {
+        try object(voice, "voice")
+        if let backend = voice.object["backend"] {
+            try require(["system", "openai"].contains(backend.text), "voice.backend")
+        }
+        var result = voice
+        if var service = voice.object["openai"] {
+            try object(service, "voice.openai")
+            for key in voiceFields {
+                guard let field = service.object[key] else { continue }
+                let name = "voice.openai." + key
+                if key == "timeoutMs" {
+                    try positive(field, name)
+                    try require((1000...300000).contains(field.number ?? 0), name)
+                    continue
+                }
+                try require(field.isText, name)
+                if key == "apiKey" {
+                    try require(field.text.utf8.allSatisfy { (33...126).contains($0) }, name)
+                }
+                let value = field.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if value.isEmpty {
+                    try require(key == "language" || key == "apiKey", name)
+                    service.put(key, nil)
+                } else if key == "baseURL" {
+                    guard let url = URL(string: value) else { throw WireError.invalid("服务地址无效") }
+                    service.put(key, .string(try SettingsModels.normalizeBaseURL(url.standardized.absoluteString)))
+                } else {
+                    service.put(key, .string(value))
+                }
+            }
+            result.put("openai", service)
+        }
+        if voice["backend"].text == "openai" {
+            try text(result["openai"]["baseURL"], "voice.openai.baseURL")
+            try text(result["openai"]["model"], "voice.openai.model")
+        }
+        return result
     }
     /// 保存时的网页引用校验——与 `@magic/engine` 的 `webReferenceProblem` 同一条尺子。
     static func webReference(_ raw: SettingsValue) throws {

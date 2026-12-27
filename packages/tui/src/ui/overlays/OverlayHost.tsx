@@ -83,6 +83,7 @@ export function overlayHeightOf(
       return clusterOverlayHeight(active.picker, columns, rows)
     case 'target':
       return targetOverlayHeight(active.picker, columns, rows)
+    case 'voice-config':
     case 'model-manager':
       return modelManagerOverlayHeight(active.picker, columns, rows)
     case 'mcp':
@@ -177,6 +178,7 @@ export function OverlayHost({
     case 'target':
       return <TargetOverlay picker={active.picker} columns={columns} rows={rows} />
 
+    case 'voice-config':
     case 'model-manager':
       return <ModelManagerOverlay picker={active.picker} columns={columns} rows={rows} />
 

@@ -31,6 +31,7 @@ import type {
   StatusLineConfig,
   UsedSkill,
   VendorInfo,
+  VoicePublicConfig,
   WorkContextSnapshot,
   WorkspaceCandidate,
 } from '@magic/protocol'
@@ -211,6 +212,7 @@ export type Picker = {
     | 'model-reasoning'
     | 'models-dev'
     | 'config'
+    | 'voice-config'
     | 'task'
     | 'status'
     | 'statusline'
@@ -435,6 +437,7 @@ export type ShellView = {
   readonly turnDuration: 'elapsed' | 'active'
   readonly inputMode: InputMode
   readonly voiceEnabled: boolean
+  readonly voiceConfig?: VoicePublicConfig | undefined
   readonly workspace: string | null
   readonly gitState: GitStateEventData | null
   readonly targetContext?: WorkContextSnapshot | undefined
@@ -449,6 +452,7 @@ export type CreateViewInput = {
   readonly turnDuration?: 'elapsed' | 'active' | undefined
   readonly inputMode?: InputMode | undefined
   readonly voiceEnabled?: boolean | undefined
+  readonly voiceConfig?: VoicePublicConfig | undefined
   readonly workspace?: string | null | undefined
   readonly gitState?: GitStateEventData | null | undefined
   readonly targetContext?: WorkContextSnapshot | undefined
@@ -513,6 +517,7 @@ export function createView(input: CreateViewInput = {}): ShellView {
     turnDuration: input.turnDuration ?? 'elapsed',
     inputMode: input.inputMode ?? 'queue',
     voiceEnabled: input.voiceEnabled === true,
+    voiceConfig: input.voiceConfig,
     workspace: input.workspace ?? null,
     gitState: input.gitState ?? null,
     targetContext: input.targetContext,

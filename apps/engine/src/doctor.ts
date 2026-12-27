@@ -32,7 +32,7 @@ import {
   type MagicHome,
   type McpServerConfig,
   type ModelChoice,
-  type UserPreferences,
+  type PublicPreferences,
   type RulesProblem,
   type SkillOrigin,
   type SkillProblem,
@@ -97,7 +97,7 @@ export type DoctorReport = {
     readonly ok: boolean
     readonly path: string
     readonly exists: boolean
-    readonly values: UserPreferences
+    readonly values: PublicPreferences
     readonly error?: string | undefined
   }
   readonly workspace: {
@@ -453,13 +453,13 @@ export async function runDoctorDiagnostic(
   let prefsOk = true
   let prefsPath = join(magic.base, PREFERENCES_FILE_NAME)
   let prefsExists = false
-  let prefsValues: UserPreferences = {}
+  let prefsValues: PublicPreferences = {}
   let prefsError: string | undefined
   try {
     const loadedPrefs = loadPreferences({ magic })
     prefsPath = loadedPrefs.path
     prefsExists = loadedPrefs.stamp !== null
-    prefsValues = sanitizePreferences(loadedPrefs.preferences)
+    prefsValues = sanitizePreferences(loadedPrefs.preferences, env)
   } catch (error) {
     prefsOk = false
     prefsError = error instanceof Error ? error.message : String(error)

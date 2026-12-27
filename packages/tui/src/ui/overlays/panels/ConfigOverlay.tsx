@@ -29,7 +29,8 @@ const HINTS: readonly KeyHintItem[] = [
 ]
 
 function actionCueFor(value: string, filtering: boolean): string | undefined {
-  return !filtering && CONFIG_SPACE_TOGGLES.has(value) ? 'Space' : undefined
+  if (filtering || !CONFIG_SPACE_TOGGLES.has(value)) return undefined
+  return value === 'voice' ? 'Space 开关' : 'Space'
 }
 
 function configItemsOf(picker: Picker): readonly SelectListItem<string>[] {

@@ -1,4 +1,4 @@
-import type { EventDataOf, InputMode, ModelCatalogRow, ModelRef, SpinnerStyle, StatusLineCell, StatusLineConfig } from '@magic/protocol'
+import type { EventDataOf, InputMode, ModelCatalogRow, ModelRef, SpinnerStyle, StatusLineCell, StatusLineConfig, VoicePublicConfig } from '@magic/protocol'
 import { THEME_PRESETS, type ThemeMode, type ThemePreset } from '../../theme/tokens.ts'
 import type { PickerRow } from '../../view.ts'
 import type { McpCatalog } from '../capabilities/mcp.ts'
@@ -183,6 +183,7 @@ export function configRows(input: {
   readonly inputMode?: InputMode
   /** 实验性 · 语音输入开着没有（`view.voiceEnabled`）——缺省＝关。 */
   readonly voice?: boolean
+  readonly voiceConfig?: VoicePublicConfig | undefined
   /** 未连接会话或远端离线时的状态说明；传入后引擎项如实标示不可用状态，不误报「还没接入」或「Enter 进入」。 */
   readonly engineUnavailable?: string | undefined
 
@@ -198,8 +199,9 @@ export function configRows(input: {
     motion: SPINNER_STYLE_LABELS[input.spinnerStyle],
     theme: THEME_PRESETS[input.themePreset ?? 'crisp-obsidian'].label,
     mode: THEME_MODE_LABELS[input.themeMode ?? 'auto'],
-    // 实验性那一项：值 ＋ 边界（不写边界，用户会以为哪儿都能用）
-    voice: input.voice ? '已开 · 仅 Ghostty' : '已关 · 仅 Ghostty',
+    voice: !input.voice ? '已关 · 仅 Ghostty' : input.voiceConfig?.backend === 'openai'
+      ? `已开 · OpenAI (${new URL(input.voiceConfig.openai.baseURL!).host})`
+      : '已开 · 系统端侧',
     turnDuration: input.turnDuration === 'active' ? '扣除等待用户' : '完整经过时间',
     inputMode: input.inputMode === 'insert' ? '插队（Alt+Enter 排队）' : '排队（Alt+Enter 插队）',
   }
@@ -213,6 +215,7 @@ export function configRows(input: {
       const displayValue = hasEngineReading[key] ? values[key] : ''
       return displayValue === '' ? input.engineUnavailable : `${displayValue} · ${input.engineUnavailable}`
     }
+    if (key === 'voice') return `${values.voice} · Enter 配置`
     const action = CONFIG_SPACE_TOGGLES.has(key) ? 'Enter 切换' : key === 'paths' ? 'Enter 查看路径' : 'Enter 进入'
     return values[key] === '' ? action : `${values[key]} · ${action}`
   }

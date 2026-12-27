@@ -222,26 +222,148 @@ describe('状态行与本机偏好 · 入口走 /config', () => {
     expect(rowsOf(stage).find((row) => row.label.trim() === '明暗')?.meta).toBe('Auto · Enter 切换')
   })
 
-  test('「语音输入」：缺省关，按一下本地落盘不发 `prefs.set`；完成后变「已开 · 仅 Ghostty」', async () => {
+  test('「语音输入」空筛选 Space 直接修改本机开关，显示后端', async () => {
     const { stage, prefs } = openConfig()
 
     expect(stage.shell.getView().voiceEnabled).toBe(false)
-    expect(rowsOf(stage).find((row) => row.value === 'voice')?.meta).toBe('已关 · 仅 Ghostty · Enter 切换')
+    expect(rowsOf(stage).find((row) => row.value === 'voice')?.meta).toBe('已关 · 仅 Ghostty · Enter 配置')
 
-    enter(stage, '语音输入')
+    stage.press({ kind: 'up' })
+    stage.press({ kind: 'char', char: ' ' })
     expect(prefs.patches.at(-1)).toEqual({ voice: true })
     expect(hasPrefsSetCommand(stage)).toBe(false)
     await flush()
 
     expect(stage.shell.getView().voiceEnabled).toBe(true)
-    expect(rowsOf(stage).find((row) => row.value === 'voice')?.meta).toBe('已开 · 仅 Ghostty · Enter 切换')
+    expect(rowsOf(stage).find((row) => row.value === 'voice')?.meta).toBe('已开 · 系统端侧 · Enter 配置')
     expect(stage.shell.getView().dock.kind).toBe('picker')
 
-    enter(stage, '语音输入')
+    stage.press({ kind: 'char', char: ' ' })
     await flush()
     expect(prefs.patches.at(-1)).toEqual({ voice: false })
     expect(stage.shell.getView().voiceEnabled).toBe(false)
     expect(hasPrefsSetCommand(stage)).toBe(false)
+  })
+
+  test('语音表单编辑后确认保存，密钥只入本机补丁，返回时刷新筛选结果和服务摘要', async () => {
+    const { stage, prefs } = openConfig()
+    const before = stage.commands().length
+    stage.type('语音')
+    enter(stage, '语音输入')
+    expect(stage.shell.getView().dock).toMatchObject({ kind: 'picker', picker: { source: 'voice-config' } })
+    enter(stage, '语音输入')
+    enter(stage, '转写后端')
+    const fill = (name: string, text: string) => {
+      enter(stage, name)
+      stage.press({ kind: 'paste', text })
+      stage.press({ kind: 'enter' })
+    }
+    fill('服务地址', 'https://asr.invalid:8000/v1/')
+    fill('模型', 'private-whisper')
+    fill('语言', 'zh')
+    fill('超时（毫秒）', '20000')
+    enter(stage, 'API Key')
+    const key = 'fake-voice-key'
+    stage.press({ kind: 'paste', text: key })
+    expect(stage.shell.getView().dock).toMatchObject({ kind: 'prompt', prompt: { display: '•'.repeat(key.length) } })
+    stage.press({ kind: 'enter' })
+    expect(JSON.stringify(stage.shell.getView())).not.toContain(key)
+    expect(rowsOf(stage).find(row => row.value === 'apiKey')?.meta).toBe('已输入新密钥')
+    expect(prefs.patches).toHaveLength(0)
+    enter(stage, '保存')
+    await prefs.idle()
+    expect(prefs.patches).toEqual([{
+      voice: true,
+      voiceConfig: {
+        backend: 'openai',
+        openai: { baseURL: 'https://asr.invalid:8000/v1/', model: 'private-whisper', language: 'zh', timeoutMs: 20000, apiKey: key },
+      },
+    }])
+    expect(rowsOf(stage)).toHaveLength(1)
+    expect(rowsOf(stage)[0]?.meta).toBe('已开 · OpenAI (asr.invalid:8000) · Enter 配置')
+    expect(JSON.stringify(stage.shell.getView())).not.toContain(key)
+    enter(stage, '语音输入')
+    expect(rowsOf(stage).find(row => row.value === 'apiKey')?.meta).toBe('已配置 · 本机')
+    enter(stage, '转写后端')
+    enter(stage, '保存')
+    await prefs.idle()
+    expect(stage.shell.getView().voiceConfig).toMatchObject({ backend: 'system', openai: { model: 'private-whisper', keySource: 'config' } })
+    expect(rowsOf(stage)[0]?.meta).toContain('已开 · 系统端侧')
+    expect(stage.commands().length).toBe(before)
+  })
+
+  test('语音保存失败保留输入和错误提示，修正后用实际保存结果返回上层', async () => {
+    const { stage, prefs } = openConfig()
+    enter(stage, '语音输入')
+    enter(stage, '转写后端')
+    enter(stage, '模型')
+    stage.type('local')
+    stage.press({ kind: 'enter' })
+    enter(stage, '保存')
+    await prefs.idle()
+    expect(prefs.patches).toHaveLength(1)
+    expect(stage.shell.getView().dock).toMatchObject({ picker: { source: 'voice-config', hint: expect.stringContaining('baseURL') } })
+    expect(rowsOf(stage).find(row => row.value === 'model')?.meta).toBe('local')
+    enter(stage, '服务地址')
+    stage.type('https://asr.invalid/v1')
+    stage.press({ kind: 'enter' })
+    prefs.failNext('写入失败')
+    enter(stage, '保存')
+    await prefs.idle()
+    expect(stage.shell.getView().dock).toMatchObject({ picker: { source: 'voice-config', hint: expect.stringContaining('写入失败') } })
+    enter(stage, '保存')
+    await prefs.idle()
+    expect(stage.shell.getView().dock).toMatchObject({ picker: { source: 'config' } })
+    expect(stage.shell.getView().voiceConfig?.openai).toMatchObject({ baseURL: 'https://asr.invalid/v1', model: 'local' })
+  })
+
+  test('等待保存时退出并重开语音设置，旧回执不关闭新表单', async () => {
+    const { stage, prefs } = openConfig()
+    enter(stage, '语音输入')
+    enter(stage, '语音输入')
+    enter(stage, '保存')
+    stage.press({ kind: 'enter' })
+    stage.press({ kind: 'escape' })
+    enter(stage, '语音输入')
+    await prefs.idle()
+    expect(prefs.patches).toHaveLength(1)
+    expect(stage.shell.getView().dock).toMatchObject({ picker: { source: 'voice-config' } })
+    expect(stage.shell.getView().voiceEnabled).toBe(true)
+  })
+
+  test('语音面板热更新未编辑字段，保留用户草稿，保存后不覆盖外部修改', async () => {
+    const { stage, prefs } = openConfig()
+    enter(stage, '语音输入')
+    enter(stage, '语言')
+    stage.type('zh')
+    stage.press({ kind: 'enter' })
+    prefs.emitWatch({ voice: { backend: 'openai', openai: {
+      baseURL: 'https://asr.invalid/v1', model: 'updated', apiKey: 'mock-external-secret',
+    } } })
+    expect(rowsOf(stage).find(row => row.value === 'language')?.meta).toBe('zh')
+    expect(rowsOf(stage).find(row => row.value === 'model')?.meta).toBe('updated')
+    expect(JSON.stringify(stage.shell.getView())).not.toContain('mock-external-secret')
+    enter(stage, '保存')
+    await prefs.idle()
+    expect(prefs.patches).toEqual([{ voiceConfig: { openai: { language: 'zh' } } }])
+    expect(stage.shell.getView().voiceConfig?.openai).toMatchObject({ language: 'zh', model: 'updated', keySource: 'config' })
+  })
+
+  test('语音表单 Esc 不保存，重新打开不保留密钥草稿，空密钥确认明确清除', async () => {
+    const { stage, prefs } = openConfig()
+    enter(stage, '语音输入')
+    enter(stage, 'API Key')
+    stage.type('draft-secret')
+    stage.press({ kind: 'enter' })
+    stage.press({ kind: 'escape' })
+    expect(prefs.patches).toHaveLength(0)
+    enter(stage, '语音输入')
+    expect(rowsOf(stage).find(row => row.value === 'apiKey')?.meta).not.toBe('已输入新密钥')
+    enter(stage, 'API Key')
+    stage.press({ kind: 'enter' })
+    enter(stage, '保存')
+    await prefs.idle()
+    expect(prefs.patches).toEqual([{ voiceConfig: { openai: { apiKey: null } } }])
   })
 
   test('选定「状态行」⇒ 进它自己那一屏：六格 ＋ 上色开关；锚不在这张表里', () => {

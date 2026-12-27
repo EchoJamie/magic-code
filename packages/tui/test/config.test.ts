@@ -463,10 +463,10 @@ describe('`/config` · 那一格写什么（纯函数）', () => {
     const voice = configRows(base).find((row) => row.value === 'voice')
     expect(voice?.group).toBe('实验性功能')
     expect(voice?.label.trim()).toBe('语音输入')
-    expect(voice?.meta).toBe('已关 · 仅 Ghostty · Enter 切换')
+    expect(voice?.meta).toBe('已关 · 仅 Ghostty · Enter 配置')
 
     const on = configRows({ ...base, voice: true }).find((row) => row.value === 'voice')
-    expect(on?.meta).toBe('已开 · 仅 Ghostty · Enter 切换')
+    expect(on?.meta).toBe('已开 · 系统端侧 · Enter 配置')
     // 常态那几项**不带组头**（分组只属于实验性那一栏）
     expect(configRows(base).filter((row) => row.group === '实验性功能')).toHaveLength(1)
   })

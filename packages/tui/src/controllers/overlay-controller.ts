@@ -46,10 +46,7 @@ export type Layer = {
   readonly dock: ShellView['dock']
   readonly model: ModelNavigation
   readonly asking: Ask | null
-  readonly draft: string
-  readonly caret: number
-  readonly refs: readonly DraftRef[]
-  readonly inputPurpose: ShellView['inputPurpose']
+  readonly composer?: Pick<ShellView, 'draft' | 'caret' | 'refs' | 'inputPurpose'>
 }
 
 export type OverlayControllerDeps = {
@@ -94,22 +91,20 @@ export function createOverlayController(deps: OverlayControllerDeps) {
   let turn: { readonly kind: PageTurn; readonly label: string | null } | null = null
   let sudoPassword = ''
 
-  const layerNow = (): Layer => {
-    const view = deps.getView()
+  const layerNow = (captureDraft = true): Layer => {
+    const { dock, draft, caret, refs, inputPurpose } = deps.getView()
     return {
-      dock: view.dock,
+      dock,
       model: deps.getModels().snapshot(),
       asking: deps.getPrompt().snapshot(),
-      draft: view.draft,
-      caret: view.caret,
-      refs: view.refs,
-      inputPurpose: view.inputPurpose,
+      ...(captureDraft ? { composer: { draft, caret, refs, inputPurpose } } : {}),
     }
   }
 
   const enterLayer = (): void => {
     if (deps.getView().dock.kind === 'input') return
-    layers = [...layers, layerNow()]
+    // 普通面板共享输入框，退层时不能用旧草稿覆盖异步返回的转写。
+    layers = [...layers, layerNow(deps.hasEditingPending())]
   }
 
   const pushLayer = (layer: Layer): void => {
@@ -119,13 +114,7 @@ export function createOverlayController(deps: OverlayControllerDeps) {
   const restoreLayer = (layer: Layer): void => {
     deps.getModels().restore(layer.model)
     deps.getPrompt().restore(layer.asking)
-    const view = {
-      ...deps.getView(),
-      draft: layer.draft,
-      caret: layer.caret,
-      refs: layer.refs,
-      inputPurpose: layer.inputPurpose,
-    }
+    const view = { ...deps.getView(), ...layer.composer }
     deps.setView(view)
     if (layer.dock.kind === 'input') {
       deps.commit({ ...view, dock: layer.dock })
@@ -134,6 +123,10 @@ export function createOverlayController(deps: OverlayControllerDeps) {
     if (layer.dock.kind === 'picker') {
       const restoredPicker = layer.dock.picker
       const restoredRoute = activeOverlayRoute(layer.dock)
+      if (restoredRoute === 'voice-config') {
+        deps.getConfigCtl().showVoiceEditor(restoredPicker.selected)
+        return
+      }
       if (restoredRoute === 'config') {
         deps.setView(openPicker(view, restoredPicker))
         deps.getConfigCtl().refreshConfigOnRestore()
@@ -173,6 +166,7 @@ export function createOverlayController(deps: OverlayControllerDeps) {
   }
 
   const collapseToInput = (): void => {
+    deps.getConfigCtl().clearVoiceEditor()
     layers = []
     collapseDock()
   }
@@ -183,6 +177,7 @@ export function createOverlayController(deps: OverlayControllerDeps) {
       reading.set(view.dock.picker.reader.key, view.dock.picker.reader.top)
     }
     const below = layers.at(-1)
+    if (isOverlayRoute(view.dock, 'voice-config')) deps.getConfigCtl().clearVoiceEditor()
     if (below === undefined) {
       collapseDock()
       return
@@ -475,7 +470,9 @@ export function createOverlayController(deps: OverlayControllerDeps) {
       }
       if (route === 'config' && input.kind === 'char' && input.char === ' ' && query === '') {
         const selectedVal = picked(view)?.value
-        if (selectedVal !== undefined && CONFIG_SPACE_TOGGLES.has(selectedVal)) {
+        if (selectedVal === 'voice') {
+          deps.getConfigCtl().toggleVoiceInput()
+        } else if (selectedVal !== undefined && CONFIG_SPACE_TOGGLES.has(selectedVal)) {
           deps.getConfigCtl().selectConfigRow(selectedVal)
         }
         return NONE
@@ -703,6 +700,7 @@ export function createOverlayController(deps: OverlayControllerDeps) {
       deps.getModels().clearTarget()
     },
     resetForTargetSwitch: (): void => {
+      deps.getConfigCtl().clearVoiceEditor()
       sudoPassword = ''
       waiting = null
       configPending.clear()

@@ -19,6 +19,8 @@
  * （与取件层同一条纪律）。
  */
 
+import { normalizeBaseURL } from '@magic/protocol'
+export { normalizeBaseURL } from '@magic/protocol'
 import type { JSONValue } from 'ai'
 import type {
   ModelInfo,
@@ -296,14 +298,6 @@ export const PROTOCOLS = [
   { id: 'messages', label: 'Anthropic Messages' },
   { id: 'chat-completions', label: 'Chat Completions' },
 ] as const
-
-/** 连接保存与调用来源共用的地址规则；保留基础路径，仅移除末尾斜杠。 */
-export function normalizeBaseURL(base: string): string {
-  const endpoint = new URL(base)
-  // href 同时覆盖空查询/片段分隔符（URL.search/hash 对单独的 ?/# 返回空串）。
-  if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.href.includes('?') || endpoint.href.includes('#')) throw new Error('基础地址须为无凭据、查询参数和片段的 HTTP/HTTPS URL')
-  return endpoint.href.replace(/\/+$/, '')
-}
 
 /**
  * 官方适配的**协议固定优先级**——官方还没给出该型号的提示时按它兜底。

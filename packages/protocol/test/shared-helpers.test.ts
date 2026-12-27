@@ -13,6 +13,7 @@ import {
   messageBudgetOf,
   parseDiagnosticsArgs,
   parsePreferences,
+  resolveVoiceApiKey,
   resumeLineText,
   sanitizePreferences,
   settingsAction,
@@ -171,6 +172,7 @@ describe('protocol 迁入共享零 I/O 纯函数', () => {
       turnDuration: 'active',
       inputMode: 'insert',
       experimental: { voice: true },
+      voice: { backend: 'system', openai: { keyConfigured: true, keySource: 'config' } },
     })
     expect(JSON.stringify(sanitized)).not.toContain('SENTINEL')
     expect(sanitizePreferences(null as never)).toEqual({})
@@ -182,6 +184,44 @@ describe('protocol 迁入共享零 I/O 纯函数', () => {
       inputMode: 'fast',
       experimental: { voice: 'true' },
     } as never)).toEqual({})
+  })
+
+  test('系统端侧仍校验保留的服务配置，启用 OpenAI 时要求地址和模型', () => {
+    for (const openai of [
+      null, 'local', { model: ' ' }, { language: 1 }, { apiKey: 'sentinel\n' }, { apiKey: 'sentinel密钥' },
+      ...['file:///tmp', 'https://user:sentinel@example.com', 'http://localhost?', 'https://example.com/#'].map(baseURL => ({ baseURL })),
+      ...[999, 300001, 1500.5, '1000', Infinity].map(timeoutMs => ({ timeoutMs })),
+    ]) {
+      expect(() => parsePreferences({ voice: { backend: 'system', openai } }, '')).toThrow(ConfigError)
+      expect(settingsAction({ type: 'prefs.set', voiceConfig: { openai } })).toBe(false)
+      expect(JSON.stringify(applyPreferencesPatch({}, { voiceConfig: { openai } } as never, ''))).not.toContain('sentinel')
+    }
+    for (const voice of [{ backend: 'other' }, { backend: 'openai' }, { backend: 'openai', openai: { model: 'test' } }]) {
+      expect(() => parsePreferences({ voice }, '')).toThrow(ConfigError)
+    }
+    expect(settingsAction({ type: 'prefs.set', voiceConfig: { backend: 'openai', openai: { apiKey: null } } })).toBe(true)
+  })
+
+  test('转写地址归一化、清除与凭据来源一致，切回默认值移除空段', () => {
+    const env = { MAGIC_VOICE_API_KEY: 'env-key' }
+    const openai = { baseURL: 'https://example.com/v1/', apiKey: 'file-key', model: ' asr ', language: 'zh', timeoutMs: 300000 }
+    const raw = { voice: { backend: 'openai', openai } }
+    const same = applyPreferencesPatch(raw, { voiceConfig: { backend: 'system', openai: {
+      baseURL: 'https://example.com/v1', timeoutMs: null, language: '',
+    } } }, '')
+    if (!same.ok) throw new Error(same.reason)
+    expect(same.raw.voice).toEqual({ backend: 'system', openai: { baseURL: 'https://example.com/v1', model: 'asr', apiKey: 'file-key' } })
+    expect(resolveVoiceApiKey(same.preferences.voice?.openai, env)).toBe('file-key')
+    const replaced = applyPreferencesPatch(raw, { voiceConfig: { openai: { baseURL: 'https://new.test', apiKey: 'new-key' } } }, '')
+    expect(replaced).toMatchObject({ ok: true, preferences: { voice: { openai: { apiKey: 'new-key' } } } })
+    const cleared = applyPreferencesPatch(same.raw, { voiceConfig: { openai: { baseURL: null, model: null } } }, '')
+    expect(cleared).toMatchObject({ ok: true, raw: {} })
+    if (!cleared.ok) throw new Error(cleared.reason)
+    expect(cleared.raw).not.toHaveProperty('voice')
+    expect(cleared.note).toContain('已清除旧 API Key')
+    expect(resolveVoiceApiKey(undefined, env)).toBe('env-key')
+    expect(sanitizePreferences({ voice: { backend: 'system' } }, env).voice?.openai).toEqual({ keyConfigured: true, keySource: 'env' })
+    expect(resolveVoiceApiKey(undefined, {})).toBeUndefined()
   })
 
   test('wireOf / frameKindOf / messageBudgetOf 编解码与预算计算', () => {

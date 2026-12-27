@@ -960,18 +960,9 @@ export function createPreferencesStore(input: {
 
   const updateUnlocked = async (patch: PreferencesPatch): Promise<PreferencesUpdateResult> => {
     const summary = formatPreferencesPatchSummary(patch) || '偏好'
-    const patchCheck = applyPreferencesPatch({}, patch, path)
-    if (!patchCheck.ok) return failureResult(summary, patchCheck.reason)
-
     // 加锁前先做只读预检，避免损坏文件在只读目录误报锁错误或替悬空符号链接建父目录。
     const preRead = readRawObject(path)
     if (!preRead.ok) return failureResult(summary, preRead.reason)
-    try {
-      parsePreferences(preRead.raw, path)
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : '偏好文件损坏，请先修复后再修改'
-      return failureResult(summary, reason)
-    }
     const prePatched = applyPreferencesPatch(preRead.raw, patch, path)
     if (!prePatched.ok) return failureResult(summary, prePatched.reason)
 
@@ -1023,82 +1014,73 @@ export function createPreferencesStore(input: {
       if (!raw.ok) {
         failureReason = raw.reason
       } else {
-        let existingValid = true
-        try {
-          parsePreferences(raw.raw, path)
-        } catch (error) {
-          failureReason = error instanceof Error ? error.message : '偏好文件损坏，请先修复后再修改'
-          existingValid = false
-        }
-        if (existingValid) {
-          const patched = applyPreferencesPatch(raw.raw, patch, path)
-          if (!patched.ok) {
-            failureReason = patched.reason
-          } else {
-            let tempStat: { readonly dev: bigint; readonly ino: bigint; readonly mtimeNs: bigint; readonly size: bigint } | undefined
+        const patched = applyPreferencesPatch(raw.raw, patch, path)
+        if (!patched.ok) {
+          failureReason = patched.reason
+        } else {
+          let tempStat: { readonly dev: bigint; readonly ino: bigint; readonly mtimeNs: bigint; readonly size: bigint } | undefined
+          try {
+            mkdirSync(dirname(lockedTarget), { recursive: true, mode: 0o700 })
+            const temp = `${lockedTarget}.tmp-${process.pid}-${randomUUID()}`
             try {
-              mkdirSync(dirname(lockedTarget), { recursive: true, mode: 0o700 })
-              const temp = `${lockedTarget}.tmp-${process.pid}-${randomUUID()}`
-              try {
-                writeFileSync(temp, `${JSON.stringify(patched.raw, null, 2)}\n`, {
-                  encoding: 'utf8',
-                  mode: 0o600,
-                  flag: 'wx',
-                })
-                tempStat = statSync(temp, { bigint: true })
-                if (!sameTarget() || preferencesStamp(lockedTarget) !== preStamp) {
-                  try { rmSync(temp, { force: true }) } catch {}
-                  failureReason = '偏好文件已被外部修改，请重试保存'
-                } else {
-                  renameSync(temp, lockedTarget)
-                }
-              } catch (error) {
+              writeFileSync(temp, `${JSON.stringify(patched.raw, null, 2)}\n`, {
+                encoding: 'utf8',
+                mode: 0o600,
+                flag: 'wx',
+              })
+              tempStat = statSync(temp, { bigint: true })
+              if (!sameTarget() || preferencesStamp(lockedTarget) !== preStamp) {
                 try { rmSync(temp, { force: true }) } catch {}
-                throw error
+                failureReason = '偏好文件已被外部修改，请重试保存'
+              } else {
+                renameSync(temp, lockedTarget)
               }
             } catch (error) {
-              const reason = error instanceof Error ? error.message : String(error)
-              failureReason = `写不进偏好文件（${reason}）`
+              try { rmSync(temp, { force: true }) } catch {}
+              throw error
             }
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error)
+            failureReason = `写不进偏好文件（${reason}）`
+          }
 
-            if (failureReason === undefined && tempStat !== undefined) {
-              // 释放锁前按 (dev, ino, mtimeNs, size) 全量复核；不一致或路径重定向时不污染 lastObservedStamp，也不抑制外部指纹。
-              let stamp: string | undefined
-              try {
-                const realAfter = realpathSync(lockedTarget)
-                const afterStat = statSync(realAfter, { bigint: true })
-                if (
-                  afterStat.dev === tempStat.dev &&
-                  afterStat.ino === tempStat.ino &&
-                  afterStat.mtimeNs === tempStat.mtimeNs &&
-                  afterStat.size === tempStat.size
-                ) {
-                  stamp = `${realAfter}:${afterStat.dev}:${afterStat.ino}:${afterStat.mtimeNs}:${afterStat.ctimeNs}:${afterStat.size}`
-                  if (sameTarget()) {
-                    recordSelfTransition(stamp, preStamp)
-                    if (
-                      lastObservedStamp === undefined ||
-                      lastObservedStamp === preStamp ||
-                      isPureSelfTransition(lastObservedStamp, stamp)
-                    ) {
-                      lastObservedStamp = stamp
-                    }
-                    for (const sub of subscribers) {
-                      if (!sub.closed && (sub.lastStamp === preStamp || isPureSelfTransition(sub.lastStamp, stamp))) {
-                        sub.lastStamp = stamp
-                      }
+          if (failureReason === undefined && tempStat !== undefined) {
+            // 释放锁前按 (dev, ino, mtimeNs, size) 全量复核；不一致或路径重定向时不污染 lastObservedStamp，也不抑制外部指纹。
+            let stamp: string | undefined
+            try {
+              const realAfter = realpathSync(lockedTarget)
+              const afterStat = statSync(realAfter, { bigint: true })
+              if (
+                afterStat.dev === tempStat.dev &&
+                afterStat.ino === tempStat.ino &&
+                afterStat.mtimeNs === tempStat.mtimeNs &&
+                afterStat.size === tempStat.size
+              ) {
+                stamp = `${realAfter}:${afterStat.dev}:${afterStat.ino}:${afterStat.mtimeNs}:${afterStat.ctimeNs}:${afterStat.size}`
+                if (sameTarget()) {
+                  recordSelfTransition(stamp, preStamp)
+                  if (
+                    lastObservedStamp === undefined ||
+                    lastObservedStamp === preStamp ||
+                    isPureSelfTransition(lastObservedStamp, stamp)
+                  ) {
+                    lastObservedStamp = stamp
+                  }
+                  for (const sub of subscribers) {
+                    if (!sub.closed && (sub.lastStamp === preStamp || isPureSelfTransition(sub.lastStamp, stamp))) {
+                      sub.lastStamp = stamp
                     }
                   }
                 }
-              } catch {
-                stamp = undefined
               }
-              savedResult = {
-                ok: true,
-                preferences: patched.preferences,
-                stamp,
-                note: `已更新：${summary}`,
-              }
+            } catch {
+              stamp = undefined
+            }
+            savedResult = {
+              ok: true,
+              preferences: patched.preferences,
+              stamp,
+              note: `已更新：${summary}${patched.note ? '；' + patched.note : ''}`,
             }
           }
         }

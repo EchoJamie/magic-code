@@ -311,7 +311,7 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
     {
       const g = nativeGround()
       const prefsPath = join(g.base, 'preferences.json')
-      const env = { MAGIC_LOCAL_API_KEY: 'ENV_SECRET_SENTINEL' }
+      const env = { MAGIC_LOCAL_API_KEY: 'ENV_SECRET_SENTINEL', MAGIC_VOICE_API_KEY: 'VOICE_ENV_SECRET_SENTINEL' }
       const settings = createSettings({
         magic: { base: g.base, home: g.home },
         environment: env,
@@ -336,6 +336,14 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
         { type: 'sources.set', source: 'rules.sources', paths: ['~/规则', '/tmp/来源'] },
         { type: 'workspace.set', roots: [g.home] },
         { type: 'prefs.set', statusLine: { cells: ['workspace', 'model'], color: false }, motionStyle: 'off', theme: { preset: 'warm-carbon' } },
+        { type: 'prefs.set', voice: true, voiceConfig: { backend: 'openai', openai: {
+          baseURL: 'http://localhost:8010/test/../v1/', model: ' test ', apiKey: 'VOICE_SECRET_SENTINEL', timeoutMs: 1000, language: ' zh ',
+        } } },
+        { type: 'prefs.set', voiceConfig: { backend: 'system', openai: { language: null, timeoutMs: null } } },
+        { type: 'prefs.set', voiceConfig: { backend: 'openai' } },
+        { type: 'prefs.set', voiceConfig: { openai: { baseURL: 'http://localhost:8011/v1' } } },
+        { type: 'prefs.set', voiceConfig: { openai: { apiKey: 'VOICE_SECRET_SENTINEL' } } },
+        { type: 'prefs.set', voiceConfig: { openai: { apiKey: null } } },
         { type: 'prefs.set', theme: { mode: 'light' } },
         { type: 'prefs.set', theme: { preset: 'crisp-obsidian' } },
         { type: 'diagnostics.set', debugMode: true, logLevel: 'trace' },
@@ -365,10 +373,11 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
             expect(expectedNote).toContain('下次装配')
             expect(result.note).toBe(expectedNote)
           }
+          if (action.type === 'prefs.set' && action.voiceConfig) expect(result.note).toBe(expectedNote)
           expect(JSON.parse(readFileSync(targetPath, 'utf8'))).toEqual(expected)
           expect(result.snapshot?.configuration).toEqual((await settings.read()).configuration)
           expect(result.snapshot?.catalog).toEqual((await settings.read()).catalog)
-          expect(JSON.stringify(result)).not.toMatch(/(?:KEY|ENV|MCP)_SECRET_SENTINEL/)
+          expect(JSON.stringify(result)).not.toMatch(/(?:KEY|ENV|MCP|VOICE)_SECRET_SENTINEL/)
           expect(statSync(targetPath).mode & 0o777).toBe(0o600)
         }
         for (const action of [

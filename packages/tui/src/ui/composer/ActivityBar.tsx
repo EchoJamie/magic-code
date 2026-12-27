@@ -77,6 +77,7 @@ export function ActivityBar({ view, columns, now = null, hideHints = false }: Ac
           label={voice.state === 'recording' ? 'Recording voice…' : 'Transcribing…'}
           now={now}
         />
+        {hideHints ? null : <KeyHints items={[{ key: 'Esc', label: 'cancel' }]} />}
       </Box>
     )
   }

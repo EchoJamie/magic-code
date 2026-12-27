@@ -7,7 +7,7 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 | 作用域 | 文件位置 | 存放内容 |
 | --- | --- | --- |
 | Engine / 实例全局配置 | `<magicBase>/config.json`（默认 `~/.magic/config.json`） | `providers`、`models`、`defaultTier`、`web`、`workspaceRoots`、`rules`、`skills`、`mcp`、`agentRoles`、`debugMode`、`logLevel` |
-| 客户端界面偏好 | `<magicBase>/preferences.json` | `statusLine`、`theme`、`motion`、`turnDuration`、`inputMode`、`experimental.voice`（跨节点连接时留在入口本机） |
+| 客户端界面偏好 | `<magicBase>/preferences.json` | `statusLine`、`theme`、`motion`、`turnDuration`、`inputMode`、`experimental.voice`、`voice`（跨节点连接时留在入口本机） |
 | 仓库内项目级规约 | `<workspace>/AGENTS.md`（回退 `CLAUDE.md`）、`.magic/rules/*.md`（覆盖同名 `.claude/rules/*.md`） | 始终生效的项目约束与路径限定规则（可通过 frontmatter `paths:` 限定命中路径） |
 | 仓库内项目级技能 | `<workspace>/.magic/skills/`、`<workspace>/.agents/skills/` | 优先级高于用户目录的按需专项技能 |
 
@@ -34,10 +34,33 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 
 | 生效时机 | 覆盖配置项 | 说明 |
 | --- | --- | --- |
-| **客户端本机自治热同步（不经 Engine / RunWire）** | `preferences.json`（`statusLine`、`theme`、`motion`、`turnDuration`、`inputMode`、`experimental.voice`） | TUI（含 `/config` 直接切换 `输入方式`）与 macOS 伴侣面板均在入口本机以 `0o600` 原子替换与文件锁直接读写 `preferences.json`；TUI 通过父目录 `fs.watch` 在多窗口间与伴侣面板修改后实时刷新；macOS 伴侣面板在打开设置页或切回窗口时自动重读。启动时若文件损坏，TUI 降级为默认偏好并显性告警，且 `/config` 写盘会拒写以防覆盖原文件 |
+| **客户端本机自治热同步（不经 Engine / RunWire）** | `preferences.json`（`statusLine`、`theme`、`motion`、`turnDuration`、`inputMode`、`experimental.voice`、`voice`） | TUI（含 `/config` 直接切换 `输入方式`）与 macOS 伴侣面板均在入口本机以 `0o600` 原子替换与文件锁直接读写 `preferences.json`；TUI 通过父目录 `fs.watch` 在多窗口间与伴侣面板修改后实时刷新；macOS 伴侣面板在打开设置页或切回窗口时自动重读。启动时若文件损坏，TUI 降级为默认偏好并显性告警，且 `/config` 写盘会拒写以防覆盖原文件 |
 | **Engine 实时热加载（无需重启 Engine）** | `mcp`、`providers`、`models`、`defaultTier`、`web`、`rules`（`sources` / `linkSources`）、`skills`（`sources`）、`network`（`network.json`）、`debugMode` / `logLevel` | `mcp.servers` 按服务器增量连接/重连/释放（未变更条目不断开），变更在下一轮模型请求生效（不打断单次流式请求工具表）；`rules.sources` / `rules.linkSources` 与 `skills.sources` 在下一轮请求、`/skills` 与 `/` 补全立即生效；`models` 与 `defaultTier` 变更保留已运行会话/Agent 当前锁定的模型，对新会话、后续 `/model` 切档及 `cantrip` 辅助调用生效；`providers.<id>.modelOverrides` 在下一次模型请求生效；空白窗口与活会话 `/mcp` 和日志等级实时刷新 |
 | **新会话 / 新派生 Worker 生效** | `workspaceRoots`、`agentRoles` | 不改写已运行会话已锚定的工作区根，也不篡改已运行 Worker 的角色提示词与工具边界；新开启的会话或新派生的 Worker 采用最新配置 |
 | **需要重启 Engine** | 切换 `<magicBase>` 数据目录、二进制升级 | 仅此两类变更需要重启 Engine，常规配置编辑无需重启 |
+
+### 语音输入与独立转写服务
+
+在 Ghostty 中打开 `/config`，选中「语音输入」，按 Space 开关，按 Enter 编辑并保存。也可在 macOS 伴侣的通用设置中配置。轻点右 ⌥ 开始录音，停顿或再次轻点结束。录音和转写过程中按 Esc 可取消。转写结果原样插入草稿，由你确认后发送。
+
+`preferences.json` 中的 `experimental.voice` 默认关闭。`voice.backend` 默认使用 `system`，由 macOS 本机识别。要将录音交给自选服务，可在现有偏好中合并以下字段，替换示例地址和模型名。
+
+```json
+{
+  "experimental": { "voice": true },
+  "voice": {
+    "backend": "openai",
+    "openai": {
+      "baseURL": "http://127.0.0.1:8080/v1",
+      "model": "whisper-1"
+    }
+  }
+}
+```
+
+- 入口终端需要输入监控和麦克风权限。使用 `openai` 时无需系统听写授权。录音结束后，入口设备直接向 `<baseURL>/audio/transcriptions` 上传 WAV。服务需自行提供，填写最终地址，不跟随重定向。
+- `baseURL` 和 `model` 在 `openai` 模式下必填。地址仅支持 HTTP 或 HTTPS，不能包含凭据、查询或片段。可选 `language` 留空由服务识别，`timeoutMs` 默认 30000，范围 1000–300000 毫秒。
+- 需要鉴权时，优先使用 `voice.openai.apiKey`，其次读取启动 CLI 的环境变量 `MAGIC_VOICE_API_KEY`，两者都未设置时不发鉴权头。切回 `system` 会保留服务配置。在设置中更换地址且未填写新密钥时，已保存的密钥会清除，环境变量仍会生效。
 
 ## 3. `agentRoles` 角色配置规范
 

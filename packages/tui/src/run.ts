@@ -140,6 +140,7 @@ export type RunTuiOptions = {
   readonly voice?: ShellOptions['voice'] | undefined
   /** **实验性 · 语音输入开着没有**——缺省关，随本机 `preferences.json` 热同步。 */
   readonly voiceEnabled?: boolean | undefined
+  readonly voiceConfig?: ShellOptions['voiceConfig']
   readonly pasteClipboardImage?: ShellOptions['pasteClipboardImage'] | undefined
   readonly saveExportedImage?: ShellOptions['saveExportedImage'] | undefined
   readonly cluster?: import('./view.ts').ClusterPort | undefined
@@ -197,6 +198,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     openingSession: options.openingSession,
     voice: options.voice,
     voiceEnabled: options.voiceEnabled,
+    voiceConfig: options.voiceConfig,
     pasteClipboardImage: options.pasteClipboardImage,
     saveExportedImage: options.saveExportedImage,
     cluster: options.cluster,

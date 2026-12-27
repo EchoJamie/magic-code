@@ -54,6 +54,9 @@ final class SettingsModels {
             address = vendor["endpoints"][region.text][protocolID].text
         }
         guard !address.isEmpty else { return "" }
+        return try Self.normalizeBaseURL(address)
+    }
+    static func normalizeBaseURL(_ address: String) throws -> String {
         guard let url = URLComponents(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               url.host?.isEmpty == false, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else {
             throw WireError.invalid("基础地址须为无凭据、查询参数和片段的 HTTP/HTTPS URL")

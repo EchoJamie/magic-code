@@ -20,9 +20,9 @@ final class NativeSettings {
         let stamp = SettingsFile.stamp(path)
         let (raw, rawExisted) = try SettingsFile.readChecked(path)
         let preferencesStamp = SettingsFile.stamp(preferencesPath)
-        let (prefs, prefsExisted) = try SettingsFile.readChecked(preferencesPath)
+        let (preferences, prefsExisted) = try SettingsFile.readChecked(preferencesPath)
         try SettingsValidation.config(raw)
-        try SettingsValidation.preferences(prefs)
+        let prefs = try SettingsValidation.preferences(preferences)
         for config in raw["providers"].object.values { _ = try models.endpoint(config) }
         var providers: [String: SettingsValue] = [:]
         for (id, config) in raw["providers"].object {
@@ -60,6 +60,18 @@ final class NativeSettings {
         configuration["motion"] = .object(projectedMotion)
         configuration["theme"] = .object(projectedTheme)
         configuration["experimental"] = .object(projectedExperimental)
+        if let voice = prefs.object["voice"] {
+            let service = voice["openai"]
+            var fields = service.object.filter { ["baseURL", "model", "language", "timeoutMs"].contains($0.key) }
+            let hasEnv = models.environment["MAGIC_VOICE_API_KEY"]?.isEmpty == false
+            let source = service["apiKey"].nonempty ? "config" : (hasEnv ? "env" : "none")
+            fields["keySource"] = .string(source)
+            fields["keyConfigured"] = .bool(source != "none")
+            configuration["voice"] = .object([
+                "backend": voice.object["backend"] ?? .string("system"),
+                "openai": .object(fields)
+            ])
+        }
         configuration["models"] = migratedModels(raw.object["models"])
         configuration["web"] = raw.object["web"] ?? .object([:])
         configuration["workspaceRoots"] = raw.object["workspaceRoots"]
@@ -99,14 +111,26 @@ final class NativeSettings {
         }
         if type == "prefs.set" {
             guard SettingsFile.stamp(preferencesPath) == stamp else { throw WireError.invalid("配置已被修改，请重新读取后再保存；输入已保留") }
-            let prefs = try SettingsFile.read(preferencesPath); try SettingsValidation.preferences(prefs)
+            var clearedKey = false
             try SettingsFile.edit(preferencesPath, expected: stamp) { current in
-                try SettingsValidation.preferences(current)
-                let next = try self.editedPreferences(current, action: action)
-                try SettingsValidation.preferences(next)
+                let prefs = try SettingsValidation.preferences(current)
+                let edited = try self.editedPreferences(current, action: action)
+                var next = try SettingsValidation.preferences(edited)
+                guard let patch = action.object["voiceConfig"] else { return edited }
+
+                var voice = next["voice"], service = voice["openai"]
+                let before = prefs["voice"]["openai"]
+                // 只比较归一化后的地址，换址时不能把旧密钥带给新服务。
+                if before["baseURL"] != service["baseURL"], patch["openai"].object["apiKey"]?.nonempty != true {
+                    clearedKey = before["apiKey"].nonempty
+                    service.put("apiKey", nil)
+                }
+                voice.put("openai", service.object.isEmpty ? nil : service)
+                let isDefault = voice["backend"].text != "openai" && voice.object.keys.allSatisfy { $0 == "backend" }
+                next.put("voice", isDefault ? nil : voice)
                 return next
             }
-            return "已保存；运行中的入口随后采用，离线入口下次启动采用"
+            return "已保存；运行中的入口随后采用，离线入口下次启动采用" + (clearedKey ? "；服务地址已变更，已清除旧 API Key" : "")
         }
         guard SettingsFile.stamp(path) == stamp else { throw WireError.invalid("配置已被修改，请重新读取后再保存；输入已保留") }
         let raw = try SettingsFile.read(path); try SettingsValidation.config(raw)
@@ -208,6 +232,16 @@ final class NativeSettings {
             if voice.flag { experimental["voice"] = .bool(true) }
             else { experimental.removeValue(forKey: "voice") }
             next.put("experimental", experimental.isEmpty ? nil : .object(experimental))
+        }
+        if let patch = action.object["voiceConfig"] {
+            var voice = raw["voice"], service = voice["openai"]
+            if let backend = patch.object["backend"] { voice.put("backend", backend) }
+            let updates = patch["openai"].object
+            for key in SettingsValidation.voiceFields {
+                if let value = updates[key] { service.put(key, value == .null ? nil : value) }
+            }
+            voice.put("openai", service.object.isEmpty ? nil : service)
+            next.put("voice", voice)
         }
         return next
     }
