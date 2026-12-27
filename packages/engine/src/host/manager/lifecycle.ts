@@ -52,7 +52,7 @@ export function installLifecycle(ctx: ManagerContext): void {
     run({ input: { event } }) {
       if (event.kind !== 'model.call.start') return
       // 会话模型落账：resume 后管理者的 model.list 自答据此报会话真实模型，而非配置级档位。
-      store.setSessionModel(event.session, event.data.model, event.data.provider)
+      store.setSessionModel(event.session, event.data.model, event.data.provider, event.data.choice)
     },
   })
 

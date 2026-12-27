@@ -13,6 +13,7 @@ import {
   assemble,
   configureModel,
   createAgentModels,
+  createRecordsStore,
   loadConfig,
   resolveModelChoice,
   type Assembly,
@@ -119,6 +120,7 @@ function makeSelectionStage(config: Record<string, unknown>) {
     workspace,
     configPath,
     assemble(options: {
+      readonly session?: string
       readonly modelFetch?: typeof globalThis.fetch
       readonly modelGateway?: (stamper: EventStamper) => ModelGateway
       readonly context?: Record<string, unknown>
@@ -126,6 +128,7 @@ function makeSelectionStage(config: Record<string, unknown>) {
       const { modelFetch, modelGateway, context } = options
       return assemble({
         cwd: workspace,
+        session: options.session,
         config: loadConfig({ path: configPath, magic: magicAt(root) }),
         magic: magicAt(root),
         prompt: { platform: 'darwin', date: '2026-09-18' },
@@ -633,6 +636,10 @@ describe('运行时切换与读数契约', () => {
         expect(switched).toHaveLength(2)
         expect(switched[0]?.data.ok).toBe(true)
         expect(switched[1]?.data.ok).toBe(false)
+        const resumed = land.assemble({ session: switched[0]!.session, modelFetch: fetch })
+        try {
+          expect(resumed.models?.current()).toMatchObject({ choice: 'spell', provider: 'beta', model: 'beta-1' })
+        } finally { resumed.close() }
         expect(events.map((event) => event.kind)).not.toContain('error')
         expect(assembly.models?.current()).toEqual({
           choice: 'spell',
@@ -645,6 +652,58 @@ describe('运行时切换与读数契约', () => {
         land.dispose()
       }
     }
+  })
+
+  test('伴侣定向切档保存活跃会话的选择，保留 /model 设置的开局档位', async () => {
+    const land = switchStage()
+    const { fetch } = splitEndpoint({ alpha: '甲', beta: '乙' })
+    const assembly = land.assemble({ modelFetch: fetch })
+    const handle = attachShell(assembly.shell)
+    try {
+      await handle.submit('起个头')
+      const initial = assembly.models!.current()!
+      handle.send({ type: 'model.switch', choice: 'spell' })
+      expect(assembly.models?.current()?.choice).toBe('spell')
+      expect(assembly.applyModel({ ...initial, choice: 'arcane' }).ok).toBe(true)
+      expect(assembly.records.readSessionSummary(assembly.session!)).toMatchObject({
+        modelChoice: 'arcane', modelProvider: 'alpha', model: 'alpha-1',
+      })
+
+      // 配置写入按序执行，等后续保存完成再读盘。
+      const saved = handle.until(event => event.kind === 'model.catalog' && event.data.saved === true)
+      handle.send({ type: 'model.configure', choice: 'cantrip', provider: 'alpha', model: 'alpha-1' })
+      await saved
+      expect(loadConfig({ path: land.configPath, magic: magicAt(land.root) }).config.defaultTier).toBe('spell')
+    } finally {
+      handle.dispose()
+      assembly.close()
+      land.dispose()
+    }
+  })
+
+  test.each([
+    ['spell', 'beta', 'beta-1'],
+    ['arcane', 'alpha', 'alpha-1'],
+  ] as const)('空战报先切档再回复，首条实际请求沿用已选档位 %s 与型号', async (choice, provider, model) => {
+    const land = switchStage()
+    const { fetch, seen } = splitEndpoint({ alpha: '甲', beta: '乙' })
+    try {
+      const store = createRecordsStore({ dataDir: magicAt(land.root).base, workspace: [land.workspace] })
+      try {
+        store.createSession('report', 1)
+        store.setSessionModel('report', model, provider, choice)
+      } finally { store.close() }
+      const assembly = land.assemble({ session: 'report', modelFetch: fetch })
+      const handle = attachShell(assembly.shell)
+      try {
+        await handle.submit('继续')
+        expect(seen[0]?.model).toBe(model)
+        expect(eventsOfKind(handle.events, 'model.call.start')[0]?.data.choice).toBe(choice)
+      } finally {
+        handle.dispose()
+        assembly.close()
+      }
+    } finally { land.dispose() }
   })
 
   test('窗口总量分母随声明有无呈现、model.list 全量读面不落库且空会话不落账', async () => {

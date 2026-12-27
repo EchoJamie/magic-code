@@ -669,8 +669,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
     configureExecutor: async (session, model) => {
       const live = lateHooks.liveOf(session)
-      if (live === undefined) return undefined
-      await control.configure(live, model)
+      if (live === undefined) store.setSessionModel(session, model.model, model.provider, model.choice)
+      else await control.configure(live, model)
       return model
     },
     stopExecutor: async (session) => {

@@ -30,7 +30,7 @@
   - `level`：指定模型声明的推理档位（如 `low`、`medium`、`high` 等，仅接受该模型声明的合法值）。
   - `budget`：指定 `budgetTokens` 正整数预算。
 - **常用入口**：
-  - `/model`：切换档位，或进入 `/model connect`（接入新连接）、`/model manage`（管理连接与三档映射）、`/model refresh [连接ID]`（刷新远端模型列表与 Models.dev 资料）。在协作成员会话视图中只修改该成员。
+  - `/model`：切换档位，或进入 `/model connect`（接入新连接）、`/model manage`（管理连接与三档映射）、`/model refresh [连接ID]`（刷新远端模型列表与 Models.dev 资料）。在协作成员会话视图中只修改该成员。多个档位共用同一型号时，重新打开会话仍显示上次选择的档位。
   - `/effort [参数]`：打开思考等级选择器或直接设置思考等级。
   - `magic --model <cantrip|spell|arcane>`：命令行指定启动档位。
 

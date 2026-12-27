@@ -480,15 +480,9 @@ describe('installKeepAlive 钩子化', () => {
 describe('installLifecycle 与 installStopping 钩子化', () => {
   test('RunRecord 核心事实与 onKernelEvent 先于 connections.publish；background.state 走钩子链且不广播 raw 事件', () => withTempStore(({ dir, store }) => {
     store.createSession('s1', 100)
-    const setModelSpy: Array<{ session: string; model: string; provider: string | undefined }> = []
-    const origSetSessionModel = store.setSessionModel.bind(store)
-    store.setSessionModel = (session, model, provider) => {
-      setModelSpy.push({ session, model, provider })
-      origSetSessionModel(session, model, provider)
-    }
     const publishedSnapshots: Array<{
       kind: string
-      modelsWritten: number
+      modelChoice?: string
       stopEntry?: number
       noticeCleared: boolean
     }> = []
@@ -498,7 +492,7 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
       onPublish: (executor, event) => {
         publishedSnapshots.push({
           kind: event.kind,
-          modelsWritten: setModelSpy.length,
+          modelChoice: store.readSessionSummary(event.session)?.modelChoice,
           stopEntry: stopContent.get(executor.run)?.entry,
           noticeCleared: events.includes('notice.clear'),
         })
@@ -544,8 +538,8 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
     expect(publishedSnapshots[1]?.stopEntry).toBe(42)
 
     // model.call.start：store.setSessionModel 在 publish 之前已完成
-    ctx.onEvent(executor, { id: 3, at: 1_003, turn: 1, session: 's1', kind: 'model.call.start', data: { model: 'm-new', provider: 'p-new' } } as unknown as KernelEvent)
-    expect(publishedSnapshots[2]?.modelsWritten).toBe(1)
+    ctx.onEvent(executor, { id: 3, at: 1_003, turn: 1, session: 's1', kind: 'model.call.start', data: { model: 'm-new', provider: 'p-new', choice: 'spell' } } as unknown as KernelEvent)
+    expect(publishedSnapshots[2]?.modelChoice).toBe('spell')
 
     ctx.onEvent(executor, { id: 4, at: 1_004, turn: 1, session: 's1', kind: 'turn.end', data: { reason: 'settled', continues: false } } as unknown as KernelEvent)
     expect(observations[3]).toEqual({ kind: 'turn.end', turnActive: false, lastTurn: 'settled' })

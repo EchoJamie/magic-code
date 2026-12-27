@@ -97,9 +97,11 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
       const choice = await resolveManagedModel({ magic, environment: environment(), model: msg.model })
       const live = ctx.liveOf(msg.session)
       if (live) await ctx.control.configure(live, choice)
-      const member = store.collaboration.getMemberBySession(msg.session)
-      if (member) store.collaboration.updateMemberModel(member.collabId, member.name, choice, ctx.now())
-      store.setSessionModel(msg.session, choice.model, choice.provider)
+      else {
+        const member = store.collaboration.getMemberBySession(msg.session)
+        if (member) store.collaboration.updateMemberModel(member.collabId, member.name, choice, ctx.now())
+        store.setSessionModel(msg.session, choice.model, choice.provider, choice.choice)
+      }
       ctx.native.changed()
       return { session: msg.session }
     }
