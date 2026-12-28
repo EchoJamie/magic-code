@@ -26,7 +26,7 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 | `skills` | 对象 | `{ "sources"?: string[] }` 补充技能目录（优先级最低） |
 | `mcp` | 对象 | `{ "servers": { ... } }` 外部 MCP 工具配置 |
 | `agentRoles` | 对象 | 多智能体 Worker 角色模板，供 `agent({ action: "spawn", role })` 使用 |
-| `debugMode` / `logLevel` | 布尔 / 枚举 | 调试窗口开关与日志等级（`error` / `warn` / `info` / `debug` / `trace`） |
+| `debugMode` / `logLevel` | 布尔 / 枚举 | 调试模式（Mac 会话检查器「信息」页可显示诊断路径）与日志等级（`error` / `warn` / `info` / `debug` / `trace`） |
 
 ### 配置热加载与生效时机
 
@@ -34,7 +34,7 @@ Magic Code 区分“实例配置”“客户端偏好”与“仓库内项目材
 
 | 生效时机 | 覆盖配置项 | 说明 |
 | --- | --- | --- |
-| **客户端本机自治热同步（不经 Engine / RunWire）** | `preferences.json`（`statusLine`、`theme`、`motion`、`turnDuration`、`inputMode`、`experimental.voice`、`voice`） | TUI（含 `/config` 直接切换 `输入方式`）与 macOS 伴侣面板均在入口本机以 `0o600` 原子替换与文件锁直接读写 `preferences.json`；TUI 通过父目录 `fs.watch` 在多窗口间与伴侣面板修改后实时刷新；macOS 伴侣面板在打开设置页或切回窗口时自动重读。启动时若文件损坏，TUI 降级为默认偏好并显性告警，且 `/config` 写盘会拒写以防覆盖原文件 |
+| **本机终端偏好（独立于目标节点）** | `preferences.json`（`statusLine`、`theme`、`motion`、`turnDuration`、`inputMode`、`experimental.voice`、`voice`） | TUI 在本机读写偏好，用文件锁和原子替换保存，通过父目录 `fs.watch` 在多窗口间同步。Mac 设置窗口通过随包的 `magic-engine settings --home <用户目录> --preferences --stdin` 读写同一份偏好，无需启动常驻引擎。在设置页按 ⌘R 可重新读取。启动时若文件损坏，TUI 降级为默认偏好并显性告警，且 `/config` 写盘会拒写以防覆盖原文件 |
 | **Engine 实时热加载（无需重启 Engine）** | `mcp`、`providers`、`models`、`defaultTier`、`web`、`rules`（`sources` / `linkSources`）、`skills`（`sources`）、`network`（`network.json`）、`debugMode` / `logLevel` | `mcp.servers` 按服务器增量连接/重连/释放（未变更条目不断开），变更在下一轮模型请求生效（不打断单次流式请求工具表）；`rules.sources` / `rules.linkSources` 与 `skills.sources` 在下一轮请求、`/skills` 与 `/` 补全立即生效；`models` 与 `defaultTier` 变更保留已运行会话/Agent 当前锁定的模型，对新会话、后续 `/model` 切档及 `cantrip` 辅助调用生效；`providers.<id>.modelOverrides` 在下一次模型请求生效；空白窗口与活会话 `/mcp` 和日志等级实时刷新 |
 | **新会话 / 新派生 Worker 生效** | `workspaceRoots`、`agentRoles` | 不改写已运行会话已锚定的工作区根，也不篡改已运行 Worker 的角色提示词与工具边界；新开启的会话或新派生的 Worker 采用最新配置 |
 | **需要重启 Engine** | 切换 `<magicBase>` 数据目录、二进制升级 | 仅此两类变更需要重启 Engine，常规配置编辑无需重启 |

@@ -48,7 +48,7 @@ enum ComponentInstallation {
     }
     static func cli(_ home: URL) throws -> URL {
         guard let path = try read(home).cli, FileManager.default.isExecutableFile(atPath: path) else {
-            throw WireError.invalid("缺少终端组件，请在设置 → App → 管理命令中修复安装")
+            throw WireError.invalid("缺少终端组件，请在设置 → 通用中点击「安装或修复」")
         }
         return URL(fileURLWithPath: path).resolvingSymlinksInPath()
     }
