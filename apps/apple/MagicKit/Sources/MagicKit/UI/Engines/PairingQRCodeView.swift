@@ -24,13 +24,14 @@ public struct PairingQRCodeView: View {
                     .frame(maxWidth: .infinity)
                     .accessibilityLabel(lang("设备配对二维码", "Device pairing QR code"))
                 VStack(alignment: .leading, spacing: 5) {
+                    Text(lang("授权 ID · \(invite.shortDeviceId)", "Grant ID · \(invite.shortDeviceId)"))
                     Text("SPKI SHA-256").foregroundStyle(style.muted)
                     Text(invite.nodeId).foregroundStyle(style.brand).fixedSize(horizontal: false, vertical: true)
                     Text("wss://\(invite.endpoint)").foregroundStyle(style.secondary)
                 }
                 .font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                Text(lang("邀请已生效。请仅向要授权的设备展示，可在设备列表单独吊销。",
-                          "This invite is active. Show it only to the intended device. Revoke access from the device list."))
+                Text(lang("仅向要授权的设备展示。可在设备列表单独吊销该授权。",
+                          "Show this code only to the intended device. You can revoke access from the device list."))
                     .foregroundStyle(style.muted).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(lang("无法显示设备配对二维码", "Could not display the pairing QR code")).foregroundStyle(style.danger)

@@ -1,5 +1,13 @@
 import SwiftUI
 
+extension ClusterPeerStatus {
+    public func errorMessage(_ lang: MagicLanguage) -> String? {
+        guard lastError == "PROTOCOL_ERROR" else { return lastError }
+        return lang("节点通信协议校验失败，请在 Mac 上重新验证并连接。",
+                    "The node failed the protocol check. Re-verify and connect on your Mac.")
+    }
+}
+
 public struct EngineNodeListView: View {
     private let cluster: ClusterProjection
     private let works: [NativeWork]
@@ -27,7 +35,7 @@ public struct EngineNodeListView: View {
             ForEach(cluster.peers, id: \.nodeId) { peer in
                 if peer.nodeId != cluster.peers.first?.nodeId { style.hairline.frame(height: 0.5) }
                 peerRow(peer)
-                if let error = peer.lastError {
+                if let error = peer.errorMessage(lang) {
                     Text(error).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 8)
                         .foregroundStyle(style.warn).background(style.warn.opacity(0.08))

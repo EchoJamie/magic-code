@@ -25,8 +25,15 @@ public struct InboxRowView: View {
             HStack(spacing: 5) {
                 if let status {
                     Circle().fill(unread ? style.brand : .clear).frame(width: 6, height: 6)
-                    Image(systemName: status == .succeeded ? "checkmark" : "exclamationmark")
-                        .font(.system(size: 10, weight: .medium)).foregroundStyle(status == .succeeded ? style.ok : style.danger)
+                    let symbol = switch status {
+                    case .succeeded: "checkmark"
+                    case .failed: "exclamationmark"
+                    case .interrupted: "stop.fill"
+                    case .running: "clock"
+                    }
+                    Image(systemName: symbol)
+                        .font(.system(size: 10, weight: .medium)).foregroundStyle(status.color(style))
+                        .accessibilityLabel(status.title(lang))
                 } else {
                     Image(systemName: "diamond.fill").font(.system(size: 8)).foregroundStyle(style.warn)
                 }

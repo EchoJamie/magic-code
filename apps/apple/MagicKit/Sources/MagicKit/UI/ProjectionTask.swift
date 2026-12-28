@@ -20,3 +20,22 @@ public extension View {
         }
     }
 }
+
+/// 聚合读取部分失败只影响相应目录，不改变本机引擎的运行状态。
+public struct PartialResultsButton: View {
+    @Environment(\.magicLanguage) private var lang
+    private let note: String
+    private let retry: @MainActor () async -> Void
+
+    public init(_ note: String, retry: @escaping @MainActor () async -> Void) {
+        self.note = note
+        self.retry = retry
+    }
+
+    public var body: some View {
+        Button(lang("部分节点未能加载，重试", "Some nodes didn’t load. Retry"), systemImage: "arrow.clockwise") {
+            Task { await retry() }
+        }
+        .font(.caption).help(note).accessibilityHint(note)
+    }
+}

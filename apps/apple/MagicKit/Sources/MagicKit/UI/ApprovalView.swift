@@ -21,12 +21,18 @@ public struct ApprovalView: View {
     let store: CompanionStore
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
-    @State private var adjusting = false
-    @State private var text = ""
+    // nil 显示审批选项，空串表示刚刚开始写附言。认证输入只在当前视图内保留。
+    private var feedback: Binding<String?> {
+        guard case .choiceInput(let question) = work.pendingQuestion else { return .constant(nil) }
+        let key = question.feedbackKey, drafts = store.feedback
+        return Binding(get: { drafts.entries[key] }, set: { drafts.entries[key] = $0 })
+    }
     #if os(macOS)
     @State private var password = ""
+    @FocusState private var editingFeedback: Bool
     #endif
-    @State private var failure: String?
+    @State private var failure = TransientNotice()
+    @State private var answering = false
 
     public init(work: NativeWork, store: CompanionStore) {
         self.work = work
@@ -37,19 +43,31 @@ public struct ApprovalView: View {
         #if os(macOS)
         password = ""
         #endif
+        answering = true
+        failure.clear()
         Task {
+            defer { answering = false }
             do {
                 try await store.answer(value, nodeId: work.origin?.nodeId)
-                failure = nil
-                text = ""
-                adjusting = false
-            } catch { failure = error.localizedDescription }
+                feedback.wrappedValue = nil
+            } catch { failure.show(error.localizedDescription, isError: true) }
         }
     }
 
     public var body: some View {
+        prompt.disabled(answering)
+            .onChange(of: work.pendingQuestion) {
+                failure.clear()
+                #if os(macOS)
+                password = ""
+                #endif
+            }
+            .onChange(of: feedback.wrappedValue != nil) { failure.clear() }
+    }
+
+    private var prompt: some View {
         #if os(iOS)
-        InlineApprovalWidget(work: work, adjusting: $adjusting, text: $text, failure: failure, answer: answer)
+        InlineApprovalWidget(work: work, feedback: feedback, failure: failure.text, answer: answer)
         #else
         VStack(alignment: .leading, spacing: 6) {
             if let origin = work.origin, origin.isRemote || store.isRemote {
@@ -59,20 +77,21 @@ public struct ApprovalView: View {
             case .choiceInput(let question):
                 Label(question.title, systemImage: "diamond.fill").fontWeight(.medium).foregroundStyle(style.warn)
                 details(question.summary.joined(separator: "\n")).foregroundStyle(style.muted)
-                if adjusting {
-                    TextField(lang("附言调整", "Adjust instructions"), text: $text, axis: .vertical).lineLimit(1...4)
+                if let text = Binding(feedback) {
+                    TextField(lang("附言调整", "Adjust instructions"), text: text, axis: .vertical).lineLimit(1...4)
+                        .focused($editingFeedback)
                     HStack {
-                        Button(lang("提交调整", "Apply changes")) {
-                            answer(.choiceInput(.feedback(.init(requestId: question.requestId, text: text))))
-                        }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button(lang("取消", "Cancel")) { adjusting = false; text = "" }
+                        Button(lang("发送反馈", "Send Feedback")) {
+                            answer(.choiceInput(.feedback(.init(requestId: question.requestId, text: text.wrappedValue))))
+                        }.disabled(text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button(lang("返回", "Back")) { feedback.wrappedValue = nil }
                     }
                 } else {
                     HStack {
                         Button(lang("批准", "Approve")) { answer(.choiceInput(.approve(.init(requestId: question.requestId)))) }
                             .buttonStyle(.plain).padding(.horizontal, 10).frame(height: 24)
                             .background(style.brand, in: .rect(cornerRadius: 5)).foregroundStyle(style.onAccent)
-                        Button(lang("调整…", "Adjust…")) { adjusting = true }
+                        Button(lang("附言调整…", "Modify with Feedback")) { feedback.wrappedValue = ""; editingFeedback = true }
                             .buttonStyle(.plain).padding(.horizontal, 10).frame(height: 24)
                             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(style.hairline, lineWidth: 0.5))
                     }
@@ -89,14 +108,8 @@ public struct ApprovalView: View {
                 } else { Text(lang("请在本机授权", "Authorize on the host Mac")) }
             case nil: EmptyView()
             }
-            if let failure { Text(failure).foregroundStyle(style.danger) }
+            if let failure = failure.text { Text(failure).foregroundStyle(style.danger) }
         }.font(.system(size: 12)).onDisappear { password = "" }
-            .onChange(of: work.pendingQuestion) { _, _ in
-                password = ""
-                text = ""
-                failure = nil
-                adjusting = false
-            }
         #endif
     }
 

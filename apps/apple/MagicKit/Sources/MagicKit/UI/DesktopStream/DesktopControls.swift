@@ -96,8 +96,16 @@ public struct WorkspacePicker: View {
             }
         }
         #if os(macOS)
-        .task(id: store.projection?.directoryNodes) { await store.refreshWorkspaces(nodeId: editing?.nodeId) }
+        .onChange(of: store.cacheSource) {
+            if editing == nil { selection = nil }
+        }
+        .task(id: store.projection?.directoryNodes) { await store.refreshWorkspaces() }
+        #else
+        .task { await store.refreshWorkspaces() }
         #endif
+        if let note = store.workspaceNote {
+            PartialResultsButton(note) { await store.refreshWorkspaces() }
+        }
     }
 }
 

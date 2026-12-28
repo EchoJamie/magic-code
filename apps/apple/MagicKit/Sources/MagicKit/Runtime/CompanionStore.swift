@@ -21,6 +21,33 @@ extension NativeProjection {
     }
 }
 
+extension NativeWork {
+    public var acceptsFollowUp: Bool {
+        // 小组状态汇总所有成员，输入区的插入与停止只作用于协调者。
+        if let coordinator = members?.first(where: { $0.session == session }) {
+            return coordinator.state == .running
+        }
+        return state == .running || state == .waiting && pendingQuestion != nil
+    }
+}
+
+extension ChoiceInputQuestion {
+    var feedbackKey: DesktopTarget { DesktopTarget(requestId, nodeId: nodeId) }
+}
+
+// 本机引擎启停时，同一远端的审批会在菜单栏连接和工作台直连之间转移。
+@Observable @MainActor
+final class ApprovalDrafts {
+    var entries: [DesktopTarget: String] = [:]
+    private var source: String?
+    var hasText: Bool { entries.values.contains { !$0.isEmpty } }
+
+    func select(_ source: String?) {
+        if self.source != source { entries.removeAll() }
+        self.source = source
+    }
+}
+
 @Observable @MainActor
 public final class CompanionStore {
     public private(set) var identity: ServiceIdentity?
@@ -28,13 +55,35 @@ public final class CompanionStore {
     public private(set) var sessions: [NativeSession] = []
     public private(set) var schedules: [CompanionSchedule] = []
     public private(set) var workspaces: [CompanionWorkspace] = []
+    public private(set) var workspaceNote: String?
+    public private(set) var scheduleNote: String?
     public private(set) var isRemote = false
     public var connected: Bool { identity != nil }
-    public var error: String?
+    private let pairedDrafts: ApprovalDrafts
+    #if os(macOS)
+    private let localDrafts = ApprovalDrafts()
+    var feedback: ApprovalDrafts { isRemote ? pairedDrafts : localDrafts }
+    public var hasPairedFeedbackDraft: Bool { pairedDrafts.hasText }
+    public var hasLocalFeedbackDraft: Bool { localDrafts.hasText }
+    public var hasFeedbackDraft: Bool { localDrafts.hasText || pairedDrafts.hasText }
+    #else
+    var feedback: ApprovalDrafts { pairedDrafts }
+    public var hasFeedbackDraft: Bool { pairedDrafts.hasText }
+    #endif
+    public let notice = TransientNotice()
+    public var error: String? {
+        get { notice.isError ? notice.text : nil }
+        set {
+            if let newValue { notice.show(newValue, isError: true) }
+            else { notice.clear() }
+        }
+    }
 
     @ObservationIgnored public var onDisconnect: (() -> Void)?
     @ObservationIgnored public var onProjection: ((NativeProjection) -> Void)?
-    @ObservationIgnored private var transport: CompanionTransport?
+    private var transport: CompanionTransport?
+    public var connecting: Bool { transport != nil && !connected }
+    public private(set) var pairingRejected = false
     public private(set) var cacheSource: String?
     @ObservationIgnored private var welcome: CheckedContinuation<Void, Error>?
     @ObservationIgnored private var handshake: Task<Void, Never>?
@@ -46,12 +95,19 @@ public final class CompanionStore {
         } ?? []
     }
 
-    public init() {}
+    public init() { pairedDrafts = ApprovalDrafts() }
 
     #if os(macOS)
+    public init(directFrom sentinel: CompanionStore) {
+        pairedDrafts = sentinel.pairedDrafts
+        isReadingReports = sentinel.isReadingReports
+    }
+
     public private(set) var reports: [CompanionReport] = []
+    public private(set) var reportNotes: [ScheduleInboxStatus: String] = [:]
     public private(set) var nextReports: [ScheduleInboxStatus: CompanionRunCursor] = [:]
     @ObservationIgnored public var onSchedules: (([CompanionSchedule]) -> Void)?
+    @ObservationIgnored public var isReadingReports: ((CompanionStore, ScheduleInboxStatus) -> Bool)?
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored public var onSourceChange: (() -> Void)?
     @ObservationIgnored private var local: LocalEngine?
@@ -65,6 +121,7 @@ public final class CompanionStore {
 
     private func selectLocal(_ base: String) {
         guard localBase != base else { return }
+        localDrafts.select(base)
         if !isRemote { selectSource(base) }
         localBase = base
         localNode = nil
@@ -142,6 +199,9 @@ public final class CompanionStore {
             let welcome = try await link.openInvite()
             try Task.checkCancellation()
             try save(invite)
+            #if os(iOS)
+            if identity?.nodeId != invite.nodeId { unregisterPush() }
+            #endif
             connect(link, source: invite.nodeId, remote: true, established: welcome)
         } catch {
             link.close()
@@ -155,20 +215,41 @@ public final class CompanionStore {
     }
 
     #if os(iOS)
+    // 解绑立即生效。推送注销只发给即将关闭的旧连接，不等待它返回后再改当前配对。
+    private func unregisterPush() {
+        guard connected, let previous = transport else { return }
+        transport = nil
+        Task {
+            try? await previous.send(.companionPushRegister(.init(request: UUID().uuidString)))
+            previous.close()
+        }
+    }
+    #endif
+
     public func forgetPairing() {
+        pairedDrafts.select(nil)
+        #if os(iOS)
+        unregisterPush()
+        #else
+        if !isRemote { return }
+        #endif
         disconnect()
         selectSource(nil)
         error = nil
     }
-    #endif
 
-    private func selectSource(_ source: String?) {
+    func selectSource(_ source: String?, remote: Bool = false) {
+        isRemote = remote
+        if remote { pairedDrafts.select(source) }
         // 切换入口保留本机战报；直连机器的目录和会话不跨入口复用。
         guard source != cacheSource else { return }
         sessions = []
         schedules = []
+        scheduleNote = nil
+        workspaceNote = nil
         #if os(macOS)
         nextReports = [:]
+        reportNotes = [:]
         onSourceChange?()
         reports.removeAll { $0.nodeId != nil }
         viewedReports = viewedReports.filter { $0.key.nodeId == nil }
@@ -188,9 +269,9 @@ public final class CompanionStore {
 
     private func connect(_ link: CompanionTransport, source: String, remote: Bool, established: CompanionResponseNativeWelcome? = nil) {
         disconnect()
-        selectSource(source)
+        notice.clear()
+        selectSource(source, remote: remote)
         transport = link
-        isRemote = remote
         if let established {
             accept(established)
         } else {
@@ -214,6 +295,7 @@ public final class CompanionStore {
         #endif
         transport?.close()
         transport = nil
+        pairingRejected = false
         identity = nil
         projection = nil
         for waiter in pending.values { waiter.resume(throwing: URLError(.networkConnectionLost)) }
@@ -225,7 +307,8 @@ public final class CompanionStore {
         welcome?.resume(throwing: failure)
         welcome = nil
         disconnect()
-        error = failure.localizedDescription
+        pairingRejected = (failure as? URLError)?.code == .userAuthenticationRequired
+        if !pairingRejected { error = failure.localizedDescription }
         onDisconnect?()
     }
 
@@ -341,12 +424,26 @@ public final class CompanionStore {
         let previous = projection
         let sourceChanged = previous?.directoryNodes != value.directoryNodes
         projection = value
+        if !feedback.entries.isEmpty { reconcileFeedback(with: value) }
         onProjection?(value)
         #if os(macOS)
         if sourceChanged || previous?.scheduleSummary != value.scheduleSummary { refreshInbox() }
         #else
         if sourceChanged { Task { await refreshWorkspaces() } }
         #endif
+    }
+
+    func reconcileFeedback(with projection: NativeProjection) {
+        feedback.entries = feedback.entries.filter { key, text in
+            if projection.works.contains(where: { work in
+                guard case .choiceInput(let question) = work.pendingQuestion else { return false }
+                return question.feedbackKey == key
+            }) { return true }
+            // 对端重新上线早于它的工作列表抵达。此时还不知道审批是否已经结束。
+            guard !text.isEmpty, let node = key.nodeId,
+                  projection.cluster?.peers.contains(where: { $0.nodeId == node && $0.paired }) == true else { return false }
+            return !projection.works.contains { $0.origin?.nodeId == node }
+        }
     }
 
     public func refresh() async {
@@ -361,17 +458,18 @@ public final class CompanionStore {
         #endif
     }
 
-    #if os(iOS)
     public func refreshSchedules() async {
         guard connected else { return }
         do {
             let result = try await rpc(.companionSchedule(.init(request: UUID().uuidString, command: .scheduleList(.init()))))
             try Task.checkCancellation()
             schedules = result.schedules ?? []
-            if let note = result.note { error = note }
+            scheduleNote = result.note
+            #if os(macOS)
+            onSchedules?(schedules)
+            #endif
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
-    #endif
 
     public func refreshSessions() async {
         guard let transport, connected else { return }
@@ -387,44 +485,45 @@ public final class CompanionStore {
         }
     }
 
-    func refreshWorkspaces(nodeId: String? = nil) async {
+    public func refreshWorkspaces() async {
         guard let transport, connected else { return }
         do {
-            let roots = try await rpc(.companionWorkspaceList(.init(request: UUID().uuidString, nodeId: nodeId)))
+            let roots = try await rpc(.companionWorkspaceList(.init(request: UUID().uuidString)))
             guard !Task.isCancelled, self.transport === transport else { return }
             workspaces = roots.workspaces ?? []
-            if let note = roots.note { error = note }
+            workspaceNote = roots.note
         } catch {
-            if !Task.isCancelled && self.transport === transport { self.error = error.localizedDescription }
+            if !Task.isCancelled && self.transport === transport { workspaceNote = error.localizedDescription }
         }
     }
 
     #if os(macOS)
-    private func refreshInbox() {
+    public func refreshInbox() {
         guard let transport, connected else { return }
         refreshing?.cancel()
         refreshing = Task {
+            async let catalog: Void = refreshSchedules()
             do {
-                async let catalog = rpc(.companionSchedule(.init(request: UUID().uuidString, command: .scheduleList(.init()))))
                 async let unread = refreshReports(.unread)
                 async let archived = refreshReports(.archived)
-                let (plans, inbox, archive) = try await (catalog, unread, archived)
+                let (inbox, archive) = try await (unread, archived)
                 guard !Task.isCancelled, self.transport === transport else { return }
-                schedules = plans.schedules ?? []
+                reportNotes[.unread] = inbox.note
+                reportNotes[.archived] = archive.note
                 nextReports[.unread] = inbox.nextRun
                 nextReports[.archived] = archive.nextRun
                 let rows = (inbox.runs ?? []) + (archive.runs ?? [])
                 if !isRemote { localNode = identity?.nodeId }
                 replaceReports(rows, localNode: localNode, directNode: isRemote ? identity?.nodeId : nil)
-                onSchedules?(schedules)
-                if let note = [plans, inbox, archive].compactMap(\.note).first { error = note }
             } catch {
                 if !Task.isCancelled && self.transport === transport { self.error = error.localizedDescription }
             }
+            await catalog
         }
     }
 
     private func refreshReports(_ status: ScheduleInboxStatus) async throws -> CompanionResult {
+        if isReadingReports?(self, status) == false { return try await scheduleRuns(status: status) }
         let count = reports.count { $0.inboxStatus == status && canAccessReport(nodeId: $0.nodeId) }
         return try await scheduleRuns(status: status, preserving: count)
     }
@@ -455,8 +554,8 @@ public final class CompanionStore {
             let page = try await scheduleRuns(status: status, after: cursor)
             guard !Task.isCancelled, cursor == nextReports[status] else { return }
             nextReports[status] = page.nextRun
+            reportNotes[status] = page.note
             replaceReports(page.runs ?? [], localNode: localNode, directNode: isRemote ? identity?.nodeId : nil, append: true)
-            if let note = page.note { error = note }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }

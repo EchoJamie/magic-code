@@ -5,6 +5,24 @@ import SwiftUI
 import Testing
 import Vision
 
+@Test @MainActor func approvalDraftFollowsThePairedNodeBetweenConnections() {
+    let sentinel = CompanionStore()
+    let key = DesktopTarget("question", nodeId: "mini")
+    sentinel.selectSource("/local")
+    sentinel.feedback.entries[key] = "Local"
+    let direct = CompanionStore(directFrom: sentinel)
+    direct.selectSource("mini", remote: true)
+    #expect(direct.feedback.entries[key] == nil)
+    direct.feedback.entries[key] = "Remote"
+    sentinel.selectSource("mini", remote: true)
+    #expect(sentinel.feedback.entries[key] == "Remote")
+    sentinel.selectSource("/local")
+    #expect(sentinel.feedback.entries[key] == "Local")
+    sentinel.forgetPairing()
+    #expect(direct.feedback.entries[key] == nil)
+    #expect(sentinel.feedback.entries[key] == "Local")
+}
+
 @MainActor private func withEngine(_ verify: (CompanionStore, URL) async throws -> Void) async throws {
     let files = FileManager.default
     let home = files.temporaryDirectory.appending(path: UUID().uuidString)
@@ -59,6 +77,15 @@ import Vision
     }
 }
 
+@Test func peerProtocolFailureIsLocalizedAndOtherDetailsArePreserved() {
+    var peer = ClusterPeerStatus(nodeId: "mini", name: "Mini", paired: true, state: .attention,
+                                 enabled: true, lastError: "PROTOCOL_ERROR")
+    #expect(peer.errorMessage(.zhHans)?.contains("协议校验失败") == true)
+    #expect(peer.errorMessage(.en)?.contains("protocol check") == true)
+    peer.lastError = "Connection reset"
+    #expect(peer.errorMessage(.zhHans) == "Connection reset")
+}
+
 @Test @MainActor func deviceQRCodeAndIndependentRevocation() async throws {
     try await withEngine { store, _ in
         let endpoint = "127.0.0.1:47471"
@@ -76,10 +103,48 @@ import Vision
         #expect(decoded == encoded)
 
         let phone = try #require(first.0.companions?.first)
+        #expect(invite.deviceId == phone.id)
         _ = try await store.localCluster(.companionIssue(.init(name: "Tablet", endpoint: endpoint)))
         let result = try await store.localCluster(.companionRevoke(.init(id: phone.id)))
         #expect(result.0.companions?.map(\.name) == ["Tablet"])
     }
+}
+
+@Test @MainActor func feedbackIsReplacedAndExpiresEvenWhenTheViewIsClosed() async throws {
+    let store = CompanionStore()
+    store.error = "Failed"
+    #expect(store.notice.isError)
+    store.notice.show("Sent")
+    #expect(store.error == nil)
+    #expect(!store.notice.isError)
+    try await Task.sleep(for: .seconds(1))
+    store.notice.show("Sent")
+    try await Task.sleep(for: .milliseconds(2500))
+    #expect(store.notice.text == "Sent")
+    try await Task.sleep(for: .seconds(1))
+    #expect(store.notice.text == nil)
+    store.error = "Failed"
+    store.notice.clear()
+    #expect(store.error == nil)
+}
+
+@Test func onlyExpiredSingleRunNeedsReschedulingBeforeResume() {
+    var plan = CompanionSchedule(id: "plan", title: "Once", workspace: "/tmp", prompt: "Report",
+        trigger: .once(.init(runAt: 0)), status: .completed, consecutiveFailures: 0, nextRunAt: nil,
+        lastRunAt: nil, lastRunOutcome: nil, lastRunSummary: nil, createdAt: 0, updatedAt: 0, nodeName: "Mac")
+    #expect(plan.needsNewTime)
+    #expect(plan.statusTitle(.zhHans) == "已完成")
+    plan.trigger = .once(.init(runAt: Date.distantFuture.timeIntervalSince1970 * 1000))
+    #expect(!plan.needsNewTime)
+    #expect(plan.statusTitle(.zhHans) == "待恢复")
+    plan.status = .paused
+    #expect(plan.statusTitle(.en) == "Paused")
+    plan.status = .active
+    #expect(plan.statusTitle(.zhHans) == "已启用")
+    plan.status = .completed
+    plan.trigger = .interval(.init(everyMs: 60_000))
+    #expect(!plan.needsNewTime)
+    #expect(plan.statusTitle(.en) == "On hold")
 }
 
 @Test func scheduleHistoryUsesClientLanguage() {
