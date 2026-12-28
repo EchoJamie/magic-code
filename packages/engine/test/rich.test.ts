@@ -151,6 +151,57 @@ test('并行工具批次跨越多页时，复用倒序读到的正文和结果�
   }
 })
 
+test('协作消息和当场拒绝的工具穿插在同批调用中，翻页后结果仍属于原调用', async () => {
+  const dataDir = tempDir()
+  const store = createRecordsStore({ dataDir, workspace: [dataDir] })
+  try {
+    const records = store.serviceFor('mixed')
+    const call = (id: string) => records.appendEntry({ kind: 'tool-call', at: 1, content: { text: '' },
+      payload: { id, name: 'read', args: { path: id } } })
+    const result = (call: string) => records.appendEntry({ kind: 'tool-result', at: 2, content: { text: '' },
+      payload: { call, ok: call !== 'b', output: { text: '结果 ' + call } } })
+    call('a')
+    store.collaboration.ensureCoordinator({ collabId: 'mixed', sessionId: 'mixed', at: 1 })
+    store.collaboration.registerWorker({ collabId: 'mixed', name: 'worker', sessionId: 'child', workspaceMode: 'inherit', readonly: false, at: 1 })
+    store.collaboration.postMessage({ collabId: 'mixed', sender: 'worker', content: '@coordinator 请暂停', at: 1 })
+    store.collaboration.consumeBoard('mixed', { at: 1 })
+    call('b')
+    result('b')
+    call('c')
+    result('a')
+    result('c')
+    for (let i = 0; i < 44; i++) records.appendEntry({ kind: 'user', at: 3 + i, content: { text: '继续' } })
+    const page = await readRichHistory(store, 'mixed')
+    const older = page.before ? await readRichHistory(store, 'mixed', page.before) : { rich: [] }
+    const rows = [...older.rich, ...page.rich]
+    expect(rows.filter(row => row.kind === 'agent-message')).toHaveLength(1)
+    expect(rows.flatMap(row => row.activity?.steps.map(step => [step.detail, step.output]) ?? []))
+      .toEqual([['a', '结果 a'], ['b', '结果 b'], ['c', '结果 c']])
+  } finally {
+    store.close()
+    removeDir(dataDir)
+  }
+})
+
+test('大量并行读取共用一条预览预算，结果均可在帧内查看', async () => {
+  const dataDir = tempDir()
+  const store = createRecordsStore({ dataDir, workspace: [dataDir] })
+  try {
+    const records = store.serviceFor('reads')
+    const calls = Array.from({ length: 64 }, (_, i) => String(i))
+    for (const id of calls) records.appendEntry({ kind: 'tool-call', at: 1, content: { text: '' },
+      payload: { id, name: 'read', args: { path: id } } })
+    for (const call of calls) records.appendEntry({ kind: 'tool-result', at: 2, content: { text: '' },
+      payload: { call, ok: true, output: { text: call + '\n结果'.repeat(3000) } } })
+    const page = await readRichHistory(store, 'reads')
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(CONTROL_FRAME_BUDGET_BYTES)
+    expect(page.rich[0]?.activity?.steps.map(step => step.output?.split('\n')[0])).toEqual(calls)
+  } finally {
+    store.close()
+    removeDir(dataDir)
+  }
+})
+
 test('同批并行变更按帧分开时，向前翻页仍能按调用取回各自的结果和 Diff', async () => {
   const dataDir = tempDir()
   const store = createRecordsStore({ dataDir, workspace: [dataDir] })

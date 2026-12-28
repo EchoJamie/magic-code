@@ -10,8 +10,9 @@ import { clipTextBytes, fitEntryToWire, wireBytesOf } from './wire-view.ts'
 /** 单个高亮块或工具组也可能超出一帧。沿用历史预览预算，保留同一条记录的正文或步骤。 */
 function preview(row: RichEntry, entry: Entry): RichEntry {
   if (row.activity) {
+    const perStep = HISTORY_ENTRY_PREVIEW_BYTES / row.activity.steps.length
     const steps = row.activity.steps.map(step => ({
-      ...step, output: step.output && clipTextBytes(step.output, HISTORY_ENTRY_PREVIEW_BYTES),
+      ...step, output: step.output && clipTextBytes(step.output, perStep),
     }))
     const available = CONTROL_FRAME_BUDGET_BYTES - CONTROL_RESERVE_BYTES - wireBytesOf(steps)
     const blocks = row.blocks.map(block => {
@@ -27,8 +28,17 @@ function preview(row: RichEntry, entry: Entry): RichEntry {
   return { ...row, blocks: [{ kind: 'prose', spans: [{ text }] }] }
 }
 
-function sameBatch(previous: Entry, next: Entry) {
-  return next.kind === 'tool-result' || previous.kind === 'tool-call' && next.kind === 'tool-call'
+// 同批调用之间可能插入协作消息或被拒绝的工具结果。倒序找最早没有跨页配对的切点。
+function pageStart(entries: readonly Entry[]) {
+  let results = 0
+  let start = 0
+  for (let i = entries.length - 1; i > 0; i--) {
+    const entry = entries[i]!
+    if (entry.kind === 'tool-result') results++
+    if (entry.kind === 'tool-call' && results) results--
+    if (!results && !(entry.kind === 'tool-call' && entries[i - 1]!.kind === 'tool-call')) start = i
+  }
+  return start
 }
 
 export async function readRichHistory(store: RecordsStore, session: string, before?: number) {
@@ -38,7 +48,7 @@ export async function readRichHistory(store: RecordsStore, session: string, befo
   // 同一批调用占满整页时，仅补读更早的记录，直到找到批次起点。
   let cursor: number | undefined
   while (entries.length > size) {
-    const start = entries.findIndex((entry, i) => i > 0 && !sameBatch(entries[i - 1]!, entry))
+    const start = pageStart(entries)
     if (start > 0) {
       entries.splice(0, start)
       cursor = entries[0]!.id
@@ -48,12 +58,21 @@ export async function readRichHistory(store: RecordsStore, session: string, befo
     entries.unshift(...older)
     if (older.length < size) break
   }
-  // 帧预算可能将并行调用分到两页。游标限定展示的调用，结果需补到同批结束。
-  if (before !== undefined && entries.at(-1)!.kind === 'tool-call') {
-    // 显式指定上界使记录库逐块读取，省略时会先装载整个会话后缀。
-    for await (const entry of store.readEntries(session, { from: before, to: Number.MAX_SAFE_INTEGER })) {
-      if (!sameBatch(entries.at(-1)!, entry)) break
-      entries.push(entry)
+  // 帧预算也可能在一批调用中间截断。只补读本页尚未配齐的结果，展示仍以游标为界。
+  if (before !== undefined) {
+    let pending = 0
+    for (const entry of entries) {
+      if (entry.kind === 'tool-call') pending++
+      if (entry.kind === 'tool-result') pending--
+    }
+    if (pending > 0) {
+      for await (const entry of store.readEntries(session, { from: before, to: Number.MAX_SAFE_INTEGER })) {
+        if (entry.kind === 'tool-call') pending++
+        else if (entry.kind === 'tool-result') pending--
+        else if (entry.kind !== 'agent-message') break
+        entries.push(entry)
+        if (!pending) break
+      }
     }
   }
   const budget = CONTROL_FRAME_BUDGET_BYTES - CONTROL_RESERVE_BYTES
