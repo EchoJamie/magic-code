@@ -268,6 +268,38 @@ final class NativeTests: XCTestCase {
         return nil
     }
 
+    @MainActor func testWorkbenchTitleBarZoom() async throws {
+        let (model, _) = try controlledModel(options: ["protocol": NATIVE_PROTOCOL])
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 560),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.contentView = NSHostingView(rootView: MacWorkbenchWindow(model: model)
+            .magicAppearance(theme: .obsidian, language: .zhHans))
+        window.center()
+        window.orderBack(nil)
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let original = window.frame
+        let available = try XCTUnwrap(window.screen).visibleFrame
+        func doubleClick(x: CGFloat, fromTop: CGFloat) throws {
+            let point = NSPoint(x: x, y: window.frame.height - fromTop)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 2, pressure: 1))
+                window.sendEvent(event)
+            }
+        }
+        try doubleClick(x: 540, fromTop: 20)
+        try await eventually { window.frame.size == available.size }
+        XCTAssertFalse(window.styleMask.contains(.fullScreen))
+        try doubleClick(x: 100, fromTop: 30)
+        try await eventually { window.frame == original }
+    }
+
     @MainActor func testWorkbenchKeepsTranscriptPositionAcrossResize() async throws {
         let session = NativeWork(session: "resize", title: "窗口缩放", workspace: ["/tmp/magic-code"],
             state: .idle, since: 0, gen: 1, affected: false, archived: false, canArchive: true, terminalOpen: false)

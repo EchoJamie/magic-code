@@ -34,7 +34,7 @@ struct MacSettingsWindow: View {
                 Text(lang("Magic Code 设置", "Magic Code Settings")).fontWeight(.semibold).padding(.leading, 20)
                 Spacer()
             }
-            .frame(height: 36).background(style.sidebar)
+            .frame(height: 36).background(DesktopTitleBar()).background(style.sidebar)
             style.hairline.frame(height: 0.5)
             HStack(spacing: 0) {
                 sidebar.frame(width: 190).background(style.sidebar)

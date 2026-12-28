@@ -9,6 +9,23 @@ extension CompanionStore {
 }
 
 #if os(macOS)
+public struct DesktopTitleBar: NSViewRepresentable {
+    public init() {}
+
+    public func makeNSView(context: Context) -> NSView { DragArea() }
+    public func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class DragArea: NSView {
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                window?.performZoom(nil)
+            } else {
+                window?.performDrag(with: event)
+            }
+        }
+    }
+}
+
 public struct DesktopButtonStyle: ButtonStyle {
     @Environment(\.magicStyle) private var style
     @Environment(\.isEnabled) private var enabled

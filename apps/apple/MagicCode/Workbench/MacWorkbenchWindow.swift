@@ -233,7 +233,7 @@ struct MacWorkbenchWindow: View {
                 Spacer()
                 MagicBrandMark().fill(style.brand).frame(width: 13, height: 12)
                 Text("Magic").foregroundStyle(style.muted)
-            }.padding(.horizontal, 14).frame(height: 40).desktopRule(style.hairline)
+            }.padding(.horizontal, 14).frame(height: 40).background(DesktopTitleBar()).desktopRule(style.hairline)
             VStack(spacing: 2) {
                 nav(.inbox, "tray", lang("收件箱", "Inbox")) {
                     if unread > 0 {
@@ -332,7 +332,7 @@ struct WorkbenchHeader<Actions: View>: View {
             Text(subtitle).foregroundStyle(style.muted).lineLimit(1)
             Spacer(minLength: 0)
             actions
-        }.padding(.horizontal, 16).frame(height: 40).background(style.sidebar).desktopRule(style.hairline)
+        }.padding(.horizontal, 16).frame(height: 40).background(DesktopTitleBar()).background(style.sidebar).desktopRule(style.hairline)
         if model.workbench.page != .engines { EngineStartBar(model: model) }
     }
 }

@@ -144,7 +144,7 @@ public struct ScheduleCatalogView: View {
                     editor = true
                 }.buttonStyle(DesktopButtonStyle())
             }
-            .padding(.horizontal, 16).frame(height: 40).background(style.sidebar).desktopRule(style.hairline)
+            .padding(.horizontal, 16).frame(height: 40).background(DesktopTitleBar()).background(style.sidebar).desktopRule(style.hairline)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     HStack {
