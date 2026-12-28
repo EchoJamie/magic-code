@@ -5,6 +5,8 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import ts from 'typescript'
+import { statusLinePreview } from '../packages/tui/src/components/status.ts'
+import { STATUS_LINE_DEFAULT } from '../packages/tui/src/boards/settings/config.ts'
 import { COMPANION_PATH, NATIVE_PROTOCOL, WIRE_MESSAGE_BUDGET_BYTES } from '../packages/protocol/src/index.ts'
 
 const entry = resolve(import.meta.dir, '../packages/protocol/src/index.ts')
@@ -175,8 +177,28 @@ const source = [
   'public let NATIVE_PROTOCOL: Double = ' + NATIVE_PROTOCOL + '\npublic let COMPANION_PATH = ' + JSON.stringify(COMPANION_PATH),
   ...declarations.values(),
 ].join('\n\n') + '\n'
-if (process.argv.includes('--check')) {
-  if (readFileSync(output, 'utf8') !== source) throw new Error('Swift 协议已漂移，请运行 bun scripts/codegen-swift-protocol.ts')
-} else {
-  writeFileSync(output, source)
+const sample = statusLinePreview()
+const preview = lines([
+  '// 由 bun scripts/codegen-swift-protocol.ts 从 TUI 生成。',
+  'import MagicKit',
+  '',
+  'enum TerminalStatusSample {',
+  '    static let defaults: [StatusLineCell] = [' + STATUS_LINE_DEFAULT.map(c => '.' + c).join(', ') + ']',
+  '    static let heading = ' + JSON.stringify(sample.heading),
+  '    static let columns = ' + sample.columns,
+  '    static let cells: [(kind: StatusLineCell, text: String, columns: Int)] = [',
+  ...sample.cells.map(c => '        (.' + c.kind + ', ' + JSON.stringify(c.text) + ', ' + c.columns + '),'),
+  '    ]',
+  '}',
+  '',
+])
+for (const [path, content] of [
+  [output, source],
+  [resolve(import.meta.dir, '../apps/apple/MagicCode/Settings/TerminalStatusSample.generated.swift'), preview],
+] as const) {
+  if (process.argv.includes('--check')) {
+    if (readFileSync(path, 'utf8') !== content) throw new Error(path + ' 已漂移，请运行 bun scripts/codegen-swift-protocol.ts')
+  } else {
+    writeFileSync(path, content)
+  }
 }
