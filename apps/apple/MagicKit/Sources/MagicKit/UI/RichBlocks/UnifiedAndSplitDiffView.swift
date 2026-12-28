@@ -1,5 +1,20 @@
 import SwiftUI
 
+extension FilePatch {
+    var copyText: String {
+        lines.map { line in
+            let prefix = switch line.kind {
+            case .add: "+"
+            case .del: "-"
+            // 整文件写入也使用 context 行，只有差异块需要还原行首标记。
+            case .context where added != nil: " "
+            default: ""
+            }
+            return prefix + line.tokens.map(\.text).joined()
+        }.joined(separator: "\n")
+    }
+}
+
 public struct UnifiedAndSplitDiffView: View {
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
@@ -45,12 +60,8 @@ public struct UnifiedAndSplitDiffView: View {
                     }
             }
             #endif
-            CopyCode {
-                patch.lines.map { line in
-                    (line.kind == .add ? "+" : line.kind == .del ? "-" : "") + line.tokens.map(\.text).joined()
-                }.joined(separator: "\n")
-            }.foregroundStyle(style.muted)
-        }.padding(.horizontal, 10).frame(height: 32).background(style.elevated)
+            CopyCode { patch.copyText }.foregroundStyle(style.muted)
+        }.padding(.horizontal, 10).frame(minHeight: 32).background(style.elevated)
     }
 
     @ViewBuilder private func cell(_ line: RichDiffLine, number: Double?) -> some View {
@@ -102,13 +113,21 @@ public struct UnifiedAndSplitDiffView: View {
                     }.frame(minHeight: 18)
                 }
             }
+        } else if wrap {
+            LazyVStack(alignment: .leading, spacing: 0) { unifiedLines }
         } else {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(patch.lines.indices, id: \.self) { index in
-                    let line = patch.lines[index]
-                    cell(line, number: compact ? line.newLine ?? line.oldLine : line.newLine)
-                }
+            // 横向滚动需要整段的实际宽度，首行可能很短。
+            ScrollView(.horizontal) {
+                VStack(alignment: .leading, spacing: 0) { unifiedLines }
+                    .frame(minWidth: width, alignment: .leading)
             }
+        }
+    }
+
+    private var unifiedLines: some View {
+        ForEach(patch.lines.indices, id: \.self) { index in
+            let line = patch.lines[index]
+            cell(line, number: compact ? line.newLine ?? line.oldLine : line.newLine)
         }
     }
 
@@ -127,8 +146,7 @@ public struct UnifiedAndSplitDiffView: View {
                 }.pickerStyle(.segmented).padding(8)
             }
             #endif
-            if wrap || sideBySide { rows }
-            else { ScrollView(.horizontal) { rows.frame(minWidth: width, alignment: .leading) } }
+            rows
         }
         .font(.system(size: 12, design: .monospaced))
         .background(style.bg)

@@ -63,11 +63,14 @@ struct DiagramCanvasView: View {
         .richInspector(isPresented: $inspecting) {
             VStack {
                 HStack {
-                    Button("−") { scale /= 1.2 }
-                    Button(scale.formatted(.percent.precision(.fractionLength(0)))) { scale = 1 }
-                    Button("+") { scale *= 1.2 }
+                    Button { scale /= 1.2 } label: { Text("−").inspectorControl() }
+                        .accessibilityLabel(lang("缩小", "Zoom out"))
+                    Button { scale = 1 } label: { Text(scale.formatted(.percent.precision(.fractionLength(0)))).inspectorControl() }
+                        .accessibilityHint(lang("还原缩放", "Reset zoom"))
+                    Button { scale *= 1.2 } label: { Text("+").inspectorControl() }
+                        .accessibilityLabel(lang("放大", "Zoom in"))
                     Spacer()
-                    Button(lang("关闭", "Close")) { inspecting = false }
+                    Button { inspecting = false } label: { Text(lang("关闭", "Close")).inspectorControl() }
                 }.padding()
                 ScrollView([.horizontal, .vertical]) {
                     graph().frame(width: diagram.width * scale * zoom, height: diagram.height * scale * zoom).padding()

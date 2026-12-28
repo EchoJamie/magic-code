@@ -57,7 +57,7 @@ struct FilePatchCard: View {
 
 public struct MobileDiffInspector: View {
     let patch: FilePatch
-    let onLine: (RichDiffLine) -> Void
+    let onLine: ((RichDiffLine) -> Void)?
     let onClose: () -> Void
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
@@ -65,7 +65,7 @@ public struct MobileDiffInspector: View {
     @State private var expanded = false
     @Environment(\.horizontalSizeClass) private var sizeClass
 
-    public init(patch: FilePatch, onLine: @escaping (RichDiffLine) -> Void, onClose: @escaping () -> Void) {
+    public init(patch: FilePatch, onLine: ((RichDiffLine) -> Void)?, onClose: @escaping () -> Void) {
         self.patch = patch
         self.onLine = onLine
         self.onClose = onClose
@@ -77,26 +77,30 @@ public struct MobileDiffInspector: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(((patch.path ?? "Diff") as NSString).lastPathComponent)
                         .font(.system(size: 13, weight: .semibold, design: .monospaced)).lineLimit(1).truncationMode(.middle)
-                    Text(lang("轻点代码行即可引用", "Tap any line to attach as context chip"))
+                    Text(onLine == nil ? lang("正在发送…", "Sending…") : lang("轻点代码行即可引用", "Tap a line to quote it"))
                         .font(.system(size: 12.5)).foregroundStyle(style.muted)
                 }
                 Spacer(minLength: 0)
+                CopyCode { patch.copyText }.labelStyle(.iconOnly)
                 if sizeClass == .regular {
                     Button { expanded = true } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        Image(systemName: "arrow.up.left.and.arrow.down.right").inspectorControl()
                     }.accessibilityLabel(lang("展开对比", "Expand Diff"))
                 }
                 Button { wrap.toggle() } label: {
                     Text(lang("折行", "Wrap")).foregroundStyle(wrap ? style.brand : style.secondary)
                         .padding(.horizontal, 9).frame(height: 30)
                         .background(wrap ? style.selected : style.elevated, in: .rect(cornerRadius: 8))
+                        .inspectorControl()
                 }
+                .accessibilityAddTraits(wrap ? .isSelected : [])
                 Button(action: onClose) {
                     Text(lang("关闭", "Close")).padding(.horizontal, 10).frame(height: 30)
                         .background(style.elevated, in: .rect(cornerRadius: 8))
+                        .inspectorControl()
                 }
             }.font(.system(size: 13, weight: .medium)).buttonStyle(.plain)
-                .padding(.horizontal, 16).padding(.vertical, 14)
+                .padding(.horizontal, 16).padding(.vertical, 7)
             style.hairline.frame(height: 0.5)
             ScrollView {
                 UnifiedAndSplitDiffView(patch: patch, wrap: wrap, showHeader: false, onLine: onLine)
@@ -105,12 +109,11 @@ public struct MobileDiffInspector: View {
         .foregroundStyle(style.primary).background(style.bg)
         .fullScreenCover(isPresented: $expanded) {
             VStack {
-                Button(lang("关闭", "Close")) { expanded = false }
+                Button { expanded = false } label: { Text(lang("关闭", "Close")).inspectorControl() }
                 ScrollView {
-                    UnifiedAndSplitDiffView(patch: patch, wrap: wrap) { line in
-                        expanded = false
-                        onLine(line)
-                    }
+                    UnifiedAndSplitDiffView(patch: patch, wrap: wrap, onLine: onLine.map { attach in
+                        { line in expanded = false; attach(line) }
+                    })
                 }
             }.background(style.bg)
         }

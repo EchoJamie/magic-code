@@ -113,18 +113,23 @@ public struct RichBlockView: View {
 
 struct CopyCode: View {
     @Environment(\.magicLanguage) private var lang
+    @State private var confirmation = TransientNotice()
     var text: () -> String
 
     var body: some View {
         Button {
             #if os(macOS)
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text(), forType: .string)
+            guard NSPasteboard.general.setString(text(), forType: .string) else { return }
             #else
             UIPasteboard.general.string = text()
             #endif
+            confirmation.show(lang("已复制", "Copied"))
         } label: {
-            Label(lang("复制", "Copy"), systemImage: "doc.on.doc")
+            ZStack {
+                Label(lang("已复制", "Copied"), systemImage: "checkmark").hidden()
+                Label(confirmation.text ?? lang("复制", "Copy"), systemImage: confirmation.text == nil ? "doc.on.doc" : "checkmark")
+            }.fixedSize().inspectorControl()
         }.buttonStyle(.plain)
     }
 }
@@ -138,11 +143,11 @@ private struct CodeView: View {
                 Text(code.language)
                 Spacer()
                 CopyCode { code.lines.map { $0.map(\.text).joined() }.joined(separator: "\n") }
-            }.font(.system(size: 12)).padding(8).background(style.elevated)
+            }.font(.system(size: 12)).padding(.horizontal, 8).frame(minHeight: 32).background(style.elevated)
             ScrollView(.horizontal) {
-                Text(code.lines.map { style.code($0) }.reduce(into: AttributedString()) { result, line in
-                    if !result.characters.isEmpty { result += AttributedString("\n") }
-                    result += line
+                Text(code.lines.enumerated().reduce(into: AttributedString()) { result, item in
+                    if item.offset > 0 { result += AttributedString("\n") }
+                    result += style.code(item.element)
                 }).font(.system(size: 12, design: .monospaced)).lineSpacing(3).textSelection(.enabled).padding(10)
             }
         }.background(style.bg).clipShape(.rect(cornerRadius: 8))
@@ -156,13 +161,25 @@ private struct NativeTableGridView: View {
     @State private var inspecting = false
     let rows: [[[RichSpan]]]
 
+    // 横向滚动时 Grid 按理想尺寸排版，测量和放置文字必须使用相同的换行宽度。
+    private struct Cell: Layout {
+        let textProposal = ProposedViewSize(width: 210, height: nil)
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            subviews[0].sizeThatFits(textProposal)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews[0].place(at: bounds.origin, proposal: textProposal)
+        }
+    }
+
     var grid: some View {
-        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+        Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 8) {
             ForEach(rows.indices, id: \.self) { i in
                 GridRow {
                     ForEach(rows[i].indices, id: \.self) { j in
-                        Text(style.inline(rows[i][j])).frame(maxWidth: 210, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Cell { Text(style.inline(rows[i][j])) }
                     }
                 }.foregroundStyle(i == 0 ? style.muted : style.secondary)
                 style.hairline.frame(height: 0.5).gridCellUnsizedAxes(.horizontal)
@@ -171,15 +188,16 @@ private struct NativeTableGridView: View {
     }
 
     var body: some View {
-        ScrollView(.horizontal) { grid.padding(.trailing, 30) }
-            .overlay(alignment: .topTrailing) {
-                Button { inspecting = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                    .buttonStyle(.plain).foregroundStyle(style.muted).padding(4).background(style.bg)
-                    .accessibilityLabel(lang("展开表格", "Expand table"))
-            }
+        HStack(alignment: .top, spacing: 4) {
+            ScrollView(.horizontal) { grid }
+            Button { inspecting = true } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right").padding(4).inspectorControl()
+            }.buttonStyle(.plain).foregroundStyle(style.muted).accessibilityLabel(lang("展开表格", "Expand table"))
+        }
             .richInspector(isPresented: $inspecting) {
                 VStack {
-                    Button(lang("关闭", "Close")) { inspecting = false }.frame(maxWidth: .infinity, alignment: .trailing)
+                    Button { inspecting = false } label: { Text(lang("关闭", "Close")).inspectorControl() }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                     ScrollView([.vertical, .horizontal]) { grid }
                 }.padding().foregroundStyle(style.primary).background(style.bg)
                 #if os(macOS)
@@ -190,6 +208,14 @@ private struct NativeTableGridView: View {
 }
 
 extension View {
+    func inspectorControl() -> some View {
+        #if os(iOS)
+        frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        #else
+        self
+        #endif
+    }
+
     func richInspector<Content: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) -> some View {
         #if os(iOS)
         fullScreenCover(isPresented: isPresented, content: content)
