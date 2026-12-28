@@ -14,6 +14,7 @@ struct ContextPickerHalfSheet: View {
     @State private var query = ""
     @State private var files = [PathCatalogRow]()
     @State private var skills = [SkillCatalogRow]()
+    @State private var loading = true
     @State private var note: String?
     @State private var capabilities = false
 
@@ -25,10 +26,12 @@ struct ContextPickerHalfSheet: View {
                     Text(lang("能力与技能", "Capabilities & Skills")).tag(true)
                 }.pickerStyle(.segmented)
                 Spacer(minLength: 0)
-                Button(lang("关闭", "Close")) { dismiss() }
-                    .padding(.horizontal, 10).frame(height: 28)
-                    .background(style.elevated, in: RoundedRectangle(cornerRadius: 8))
-            }.padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 10)
+                Button { dismiss() } label: {
+                    Text(lang("关闭", "Close")).padding(.horizontal, 10).frame(height: 28)
+                        .background(style.elevated, in: RoundedRectangle(cornerRadius: 8))
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+            }.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 2)
             style.hairline.frame(height: 0.5)
             if let note { Text(note).foregroundStyle(style.muted).padding(10) }
             if capabilities { skillGrid } else { fileList }
@@ -37,8 +40,12 @@ struct ContextPickerHalfSheet: View {
         .foregroundStyle(style.primary).background(style.bg)
         .presentationBackground(style.bg)
         .task(id: capabilities ? nil : query) {
-            guard let workspace else { note = lang("请先选择工作区", "Select a workspace first"); return }
+            files = []
+            skills = []
             note = nil
+            loading = true
+            defer { if !Task.isCancelled { loading = false } }
+            guard let workspace else { note = lang("请先选择工作区", "Select a workspace first"); return }
             let id = UUID().uuidString
             let request: CompanionRequest = capabilities
                 ? .companionSkillsList(.init(request: id, nodeId: nodeId, workspace: workspace, session: session))
@@ -57,7 +64,8 @@ struct ContextPickerHalfSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(style.muted)
-                TextField(lang("搜索远端工作区文件…", "Search remote workspace files…"), text: $query)
+                let placeholder = lang("搜索远端工作区文件…", "Search remote workspace files…")
+                TextField(placeholder, text: $query, prompt: Text(placeholder).foregroundStyle(style.muted))
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
             }
             .padding(.horizontal, 10).frame(height: 32)
@@ -91,6 +99,13 @@ struct ContextPickerHalfSheet: View {
                     }
                 }
             }.scrollDismissesKeyboard(.interactively)
+                .overlay {
+                    if loading { ProgressView() }
+                    else if files.isEmpty && note == nil {
+                        Text(query.isEmpty ? lang("暂无文件", "No files") : lang("没有匹配的文件", "No matching files"))
+                            .foregroundStyle(style.muted)
+                    }
+                }
         }
     }
 

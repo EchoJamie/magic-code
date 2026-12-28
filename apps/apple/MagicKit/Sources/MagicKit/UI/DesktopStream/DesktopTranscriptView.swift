@@ -11,7 +11,9 @@ public struct DesktopTranscriptView: View {
     let noticeEntry: Double?
     let notice: AttentionItem?
     @Environment(\.controlActiveState) private var active
+    @State private var atTop = false
     @State private var atEnd = false
+    @State private var position = ScrollPosition(edge: .bottom)
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
     @State private var history = TranscriptHistory()
@@ -30,36 +32,39 @@ public struct DesktopTranscriptView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            if let failure = history.failure {
-                HStack {
-                    Text(failure).foregroundStyle(style.danger).textSelection(.enabled)
-                    Button(lang("重试", "Retry")) { Task { await read() } }
-                }.padding(10)
-            } else if let note = history.note {
-                Text(note).foregroundStyle(style.danger).textSelection(.enabled).padding(10)
-            }
             if history.loaded {
                 if mode == .report {
                     stream.onChange(of: reportAtTop) { _, reached in
-                        if reached, let before = history.before { Task { await read(older: before) } }
+                        if reached, history.failure == nil, let before = history.before { Task { await read(older: before) } }
                     }
-                }
-                else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            stream
-                        }
-                        .defaultScrollAnchor(.bottom, for: .initialOffset)
-                        .defaultScrollAnchor(.top, for: .alignment)
-                        .onScrollGeometryChange(for: Bool.self) { geometry in
-                            geometry.visibleRect.maxY >= geometry.contentSize.height - 1
-                        } action: { _, pinned in atEnd = pinned }
-                        .onAppear {
-                            if let noticeEntry { proxy.scrollTo(noticeEntry, anchor: .center) }
+                } else {
+                    ScrollView {
+                        stream.scrollTargetLayout()
+                    }
+                    .scrollPosition($position, anchor: .top)
+                    .defaultScrollAnchor(.bottom)
+                    .defaultScrollAnchor(.top, for: .alignment)
+                    .overlay(alignment: .bottomTrailing) {
+                        if !atEnd && !trace {
+                            LatestMessageButton { position.scrollTo(edge: .bottom) }
                         }
                     }
+                    .onChange(of: history.rows.last) { [atEnd] in
+                        if atEnd && !trace { position.scrollTo(edge: .bottom) }
+                    }
+                    .onGeometryChange(for: CGSize.self, of: { $0.size }) { [atEnd] _ in
+                        if atEnd { position.scrollTo(edge: .bottom) }
+                    }
+                    .onScrollGeometryChange(for: Bool.self) { geometry in
+                        geometry.visibleRect.maxY >= geometry.contentSize.height - 1
+                    } action: { _, pinned in atEnd = pinned }
+                    .onAppear {
+                        if let noticeEntry { position.scrollTo(id: noticeEntry, anchor: .center) }
+                    }
                 }
-            } else if history.failure == nil {
+            } else if history.failure != nil {
+                retry
+            } else {
                 ProgressView().controlSize(.small).padding()
             }
         }
@@ -73,11 +78,26 @@ public struct DesktopTranscriptView: View {
         }
     }
 
+    @ViewBuilder private var retry: some View {
+        if let failure = history.failure {
+            HStack {
+                Text(failure.message).foregroundStyle(style.danger).textSelection(.enabled)
+                Button(lang("重试", "Retry")) { Task { await read(older: failure.before) } }
+            }.padding(10)
+        }
+    }
+
     private var stream: some View {
-        LazyVStack(alignment: .leading, spacing: trace ? 0 : 14) {
-            if mode != .report, let before = history.before, history.failure == nil {
+        // 窗口缩放时，可选文本反复换行会让懒列表在估算行高和校正滚动位置之间循环。
+        VStack(alignment: .leading, spacing: trace ? 0 : 14) {
+            if history.failure?.before != nil {
+                retry
+            } else if mode != .report, let before = history.before {
                 Color.clear.frame(height: 1)
-                    .task(id: before) { await read(older: before) }
+                    .onScrollVisibilityChange { atTop = $0 }
+                    .task(id: atTop ? before : nil) {
+                        if atTop { await read(older: before) }
+                    }
             }
             ForEach(history.rows, id: \.id) { row in
                 Group {
@@ -99,7 +119,11 @@ public struct DesktopTranscriptView: View {
                 }
                 .id(row.id)
             }
-            if history.rows.isEmpty && mode != .report {
+            if let failure = history.failure, failure.before == nil {
+                retry
+            } else if let note = history.note, !trace {
+                Text(note).foregroundStyle(style.secondary).textSelection(.enabled)
+            } else if history.rows.isEmpty && mode != .report {
                 Text(lang("暂无记录", "No history")).foregroundStyle(style.muted).padding()
             }
         }
@@ -116,7 +140,11 @@ public struct DesktopTranscriptView: View {
             history.failure = nil
             return
         }
+        let first = history.rows.first?.id
         await history.read(store: store, session: session.id, nodeId: session.nodeId, older: older)
+        if let older, let first, history.before != older, mode != .report {
+            position.scrollTo(id: first, anchor: .top)
+        }
         if mode == .report, history.loaded {
             store.viewedReports[session] = history.rows
         }

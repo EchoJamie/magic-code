@@ -95,6 +95,12 @@ import NIOSSL
         _ = try await store.rpc(draft.submission(session: id, nodeId: nodeId, workspace: workspace, running: true, lang: .zhHans))
         draft.text = "展开细节"
         _ = try await store.rpc(draft.submission(session: report.sessionId, nodeId: nodeId, workspace: workspace, running: false, lang: .zhHans))
+        await TranscriptHistory().read(store: store, session: report.sessionId, nodeId: nodeId, older: nil) {
+            draft.selectedTier = $0
+        }
+        guard draft.modelChoice(session: report.sessionId, tier: .cantrip) == .arcane else {
+            throw CompanionFailure("会话当前档位未覆盖旧目录值")
+        }
     }
 
     @MainActor static func run() async throws {

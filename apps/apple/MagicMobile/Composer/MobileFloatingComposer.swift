@@ -2,33 +2,40 @@ import SwiftUI
 import MagicKit
 
 struct MobileComposer: View {
+    enum Panel: Identifiable {
+        case context, tier
+        var id: Self { self }
+    }
+
     let store: CompanionStore
     @Bindable var draft: MobileDraft
+    @Binding var focused: Bool
+    @Binding var panel: Panel?
     let session: String?
     let nodeId: String?
     let workspace: [String]
     let work: NativeWork?
     let report: CompanionReport?
     var sessionTier: ModelChoice?
+    let chooseWorkspace: () -> Void
     let onSubmitted: (String, Bool) -> Void
 
     @Environment(\.magicLanguage) private var lang
     @Environment(\.magicStyle) private var style
     @Environment(\.scenePhase) private var phase
-    @FocusState private var focused: Bool
-    @State private var contextPicker = false
-    @State private var tierPicker = false
-    @State private var selectedTier: ModelChoice?
-    private var current: ModelChoice? { (session == nil ? draft.tier : nil) ?? selectedTier ?? sessionTier }
-    @State private var sending = false
-    @State private var dictating = false
-    @State private var problem: String?
+    @Environment(\.isEnabled) private var enabled
+    @State private var keyboardVisible = false
+    @State private var press: Date?
+    @GestureState private var touching = false
+    @State private var cancelling = false
 
-    var running: Bool {
-        report == nil && (work?.state == .running || work?.state == .waiting && work?.pendingQuestion != nil)
-    }
+    private var listening: Bool { draft.dictation?.listening == true }
+    private var typing: Bool { focused && keyboardVisible }
+
+    private var running: Bool { report == nil && work?.acceptsFollowUp == true }
+    private var needsWorkspace: Bool { session == nil && workspace.isEmpty }
     private var canSend: Bool {
-        draft.hasMessage || draft.attachments.contains(.capability(.compact))
+        !needsWorkspace && store.connected && draft.switchingTier == nil && (draft.hasMessage || draft.attachments.contains(.capability(.compact)))
     }
 
     private var placeholder: String {
@@ -41,53 +48,67 @@ struct MobileComposer: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            if let problem {
-                Text(problem).font(.system(size: 12)).foregroundStyle(style.danger)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if running, let work { activity(work) }
+            if listening, press != nil {
+                Text(cancelling ? lang("松开取消 · 滑回继续", "Release to cancel · Slide back to resume")
+                                : lang("上滑取消本段", "Slide up to cancel"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(cancelling ? style.danger : style.muted)
+            } else if !listening, running, let work { activity(work) }
             VStack(alignment: .leading, spacing: 0) {
-                if !draft.attachments.isEmpty { chips }
-                TextField(placeholder, text: $draft.text, axis: .vertical)
-                    .lineLimit(1...5).font(.system(size: 15))
-                    .focused($focused).disabled(dictating)
-                    .padding(.horizontal, 12).padding(.top, 10)
-                controls
+                if !draft.attachments.isEmpty { chips.disabled(listening) }
+                DraftEditor(draft: draft, focused: $focused)
+                    .simultaneousGesture(TapGesture().onEnded { draft.dictation = nil })
+                    .overlay(alignment: .topLeading) {
+                        if draft.text.isEmpty && !listening {
+                            Text(placeholder).font(.system(size: 15)).foregroundStyle(style.muted)
+                                .padding(.top, 11).allowsHitTesting(false)
+                        }
+                    }
+                    .padding(.horizontal, 15)
+                controls.padding(4)
             }
-            .padding(.bottom, 2)
-            .background(style.elevated, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(focused || dictating ? style.edge : style.hairline, lineWidth: 0.5))
-            .disabled(sending)
+            .background(style.elevated, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(focused || listening ? style.edge : style.hairline, lineWidth: 0.5))
+            .disabled(draft.sending)
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background(style.bg)
-        .sheet(isPresented: $contextPicker) {
-            ContextPickerHalfSheet(store: store, draft: draft, nodeId: nodeId, workspace: workspace.first, session: session)
-                .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $tierPicker) {
-            ModelTierHalfSheet(store: store, nodeId: nodeId, session: session, selection: Binding(
-                get: { current },
-                set: { if session == nil { draft.tier = $0 } else { selectedTier = $0 } }))
-                .presentationDetents([.medium]).presentationDragIndicator(.visible)
+        .sheet(item: $panel) { item in
+            switch item {
+            case .context:
+                ContextPickerHalfSheet(store: store, draft: draft, nodeId: nodeId, workspace: workspace.first, session: session)
+                    .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+            case .tier:
+                ModelTierHalfSheet(selection: draft.modelChoice(session: session, tier: sessionTier), choose: chooseTier)
+                    .presentationDetents([.medium]).presentationDragIndicator(.visible)
+            }
         }
         .task(id: [store.identity?.serviceInstance, nodeId, session, sessionTier?.rawValue]) {
-            selectedTier = nil
-            guard current == nil, store.connected else { return }
+            guard store.connected, let session, sessionTier == nil else { return }
+            let selected = draft.selectedTier
             do {
                 let models = try await store.rpc(.companionModelList(.init(request: UUID().uuidString, nodeId: nodeId, session: session)))
-                if !Task.isCancelled { selectedTier = models.models?.current?.choice }
-            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+                if !Task.isCancelled, draft.selectedTier == selected { draft.selectedTier = models.models?.current?.choice }
+            } catch { if !Task.isCancelled { store.error = error.localizedDescription } }
         }
-        .task(id: dictating) {
-            guard dictating else { return }
-            do { try await MobileDictation.transcribe(into: draft, language: lang) }
-            catch { if !Task.isCancelled { problem = error.localizedDescription } }
-            if !Task.isCancelled { dictating = false }
+        .task(id: draft.dictation.map(ObjectIdentifier.init)) { [recording = draft.dictation] in
+            guard let recording else { return }
+            do { try await recording.transcribe(into: draft, language: lang) }
+            catch { if draft.dictation === recording { store.error = error.localizedDescription } }
+            if draft.dictation === recording { draft.dictation = nil }
         }
-        .onChange(of: phase) { _, phase in if phase == .background { dictating = false } }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
+        .onChange(of: phase) { _, phase in if phase == .background { draft.dictation = nil } }
+        .onChange(of: enabled) { _, enabled in
+            if !enabled {
+                draft.dictation = nil
+                focused = false
+            }
+        }
+        .onDisappear { draft.dictation = nil }
     }
 
     private var chips: some View {
@@ -102,46 +123,97 @@ struct MobileComposer: View {
                         }
                         .font(.system(size: 12, weight: .medium)).padding(.horizontal, 9).frame(height: 24)
                         .background(style.bg, in: Capsule())
+                        .frame(height: 44).contentShape(Rectangle())
                     }.accessibilityLabel(lang("移除", "Remove") + " " + item.label(lang))
                 }
             }.padding(.horizontal, 12)
-        }.scrollIndicators(.hidden).padding(.top, 10)
+        }.scrollIndicators(.hidden)
     }
 
     private var controls: some View {
-        HStack(spacing: 0) {
-            Button { contextPicker = true } label: {
-                Image(systemName: "plus").font(.system(size: 14, weight: .medium))
-                    .frame(width: 28, height: 28).background(style.bg, in: Circle())
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
+        HStack(spacing: 4) {
+            if listening {
+                Button { draft.cancelDictation() } label: {
+                    Image(systemName: "xmark").foregroundStyle(style.danger)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel(lang("取消本段听写", "Discard dictation")).opacity(press == nil ? 1 : 0)
+            } else {
+                Button {
+                    if needsWorkspace { chooseWorkspace() }
+                    else { panel = .context }
+                } label: {
+                    Image(systemName: "plus").font(.system(size: 16, weight: .medium))
+                        .frame(width: 32, height: 32).background(style.badge, in: Circle())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel(needsWorkspace ? lang("选择工作区", "Choose workspace") : lang("添加文件或能力", "Attach files or capabilities"))
             }
-            .accessibilityLabel(lang("添加文件或能力", "Attach files or capabilities"))
-            Button { tierPicker = true } label: {
-                HStack(spacing: 4) {
-                    Text((current)?.rawValue.capitalized ?? lang("默认", "Default"))
-                    Image(systemName: "chevron.down").font(.system(size: 11))
-                }.font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 10).frame(height: 28).background(style.bg, in: Capsule())
-                    .frame(height: 44).contentShape(Rectangle())
+            voice
+            if listening {
+                Group {
+                    if let started = draft.dictation?.started {
+                        Text(started, style: .timer).font(.system(size: 12)).monospacedDigit()
+                    } else { ProgressView().controlSize(.small) }
+                }.frame(width: 44, height: 44)
+            } else {
+                Button(action: submit) {
+                    Group {
+                        if draft.sending { ProgressView().tint(style.onAccent).controlSize(.small) }
+                        else { Image(systemName: "arrow.up").font(.system(size: 18, weight: .bold)) }
+                    }.foregroundStyle(canSend || draft.sending ? style.onAccent : style.muted)
+                    .frame(width: 36, height: 36).background(canSend || draft.sending ? style.brand : style.badge, in: Circle())
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.disabled(!canSend).accessibilityLabel(lang("发送", "Send"))
             }
-            Spacer()
-            Button {
-                focused = false
-                problem = nil
-                dictating.toggle()
-            } label: {
-                Image(systemName: dictating ? "stop.circle.fill" : "mic")
-                    .font(.system(size: dictating ? 20 : 15, weight: .medium))
-                    .foregroundStyle(dictating ? style.brand : style.muted)
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.accessibilityLabel(dictating ? lang("停止听写", "Stop dictating") : lang("语音听写", "Dictate"))
-            Button(action: submit) {
-                Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(style.onAccent)
-                    .frame(width: 32, height: 32).background(canSend ? style.brand : style.subtle, in: Circle())
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.disabled(!canSend).accessibilityLabel(lang("发送", "Send"))
-        }.padding(.horizontal, 4).foregroundStyle(style.secondary)
+        }.foregroundStyle(style.secondary)
+    }
+
+    private var voice: some View {
+        ZStack {
+            if let recording = draft.dictation, recording.listening {
+                VoiceWaveform(recording: recording).padding(.horizontal, 14)
+            } else if typing {
+                Image(systemName: "waveform").font(.system(size: 19, weight: .medium))
+            } else {
+                Label(lang("按住说话", "Hold to talk"), systemImage: "waveform")
+                    .font(.system(size: 15, weight: .semibold))
+            }
+        }
+        .frame(maxWidth: .infinity).frame(height: 42)
+        .foregroundStyle(listening ? style.onAccent : style.brand)
+        .background(listening ? (cancelling ? style.danger : style.brand) : style.selected, in: Capsule())
+        .frame(height: 46).contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($touching) { _, state, _ in state = true }
+            .onChanged { value in
+                if press == nil && !listening {
+                    press = value.time
+                    draft.beginDictation()
+                }
+                cancelling = press != nil && value.translation.height <= -74
+            }
+            .onEnded { value in
+                defer { press = nil; cancelling = false }
+                if cancelling { draft.cancelDictation(); return }
+                if let press, value.time.timeIntervalSince(press) < 0.24 { return }
+                endVoice()
+            })
+        .onChange(of: touching) { _, down in
+            if !down, press != nil {
+                draft.cancelDictation()
+                press = nil
+                cancelling = false
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(listening ? lang("结束听写", "Stop dictating") : lang("按住说话，或轻点免手持", "Hold to talk or tap to dictate"))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { if listening { endVoice() } else { draft.beginDictation() } }
+    }
+
+    private func endVoice() {
+        if let recording = draft.dictation, recording.started != nil { recording.finish() }
+        else { draft.dictation = nil }
     }
 
     private func activity(_ work: NativeWork) -> some View {
@@ -151,38 +223,59 @@ struct MobileComposer: View {
                 .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             Text(Date(timeIntervalSince1970: work.since / 1000), style: .timer)
                 .monospacedDigit().fixedSize().foregroundStyle(style.muted)
-            Button(draft.insert ? lang("插入", "Insert") : lang("排队", "Queue")) { draft.insert.toggle() }
-                .foregroundStyle(draft.insert ? style.brand : style.secondary)
-                .padding(.horizontal, 8).frame(height: 22).background(style.bg, in: RoundedRectangle(cornerRadius: 6))
-            Button(lang("停止", "Stop")) {
+            Button { draft.insert.toggle() } label: {
+                Text(draft.insert ? lang("插入", "Insert") : lang("排队", "Queue"))
+                    .foregroundStyle(draft.insert ? style.brand : style.secondary)
+                    .padding(.horizontal, 8).frame(height: 22).background(style.bg, in: RoundedRectangle(cornerRadius: 6))
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            Button {
                 Task {
                     do {
                         _ = try await store.rpc(.companionTurnInterrupt(.init(request: UUID().uuidString,
                             nodeId: nodeId, session: work.session)))
-                    } catch { problem = error.localizedDescription }
+                    } catch { store.error = error.localizedDescription }
                 }
-            }.foregroundStyle(style.danger).padding(.horizontal, 8).frame(height: 22)
-                .background(style.danger.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+            } label: {
+                Text(lang("停止", "Stop")).foregroundStyle(style.danger)
+                    .padding(.horizontal, 8).frame(height: 22)
+                    .background(style.danger.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
         }.font(.system(size: 12, weight: .medium)).foregroundStyle(style.secondary)
             .padding(.horizontal, 10).frame(height: 36)
             .background(style.elevated, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(style.hairline, lineWidth: 0.5))
     }
 
-    private func submit() {
-        dictating = false
-        guard session != nil || !workspace.isEmpty else {
-            problem = lang("请先选择工作区", "Select a workspace first.")
+    private func chooseTier(_ choice: ModelChoice) {
+        panel = nil
+        guard let session else {
+            draft.tier = choice
             return
         }
+        draft.switchingTier = choice
+        Task {
+            defer { draft.switchingTier = nil }
+            do {
+                _ = try await store.rpc(.companionModelSwitch(.init(request: UUID().uuidString,
+                    nodeId: nodeId, session: session, model: .init(choice: choice))))
+                draft.selectedTier = choice
+            } catch { store.error = error.localizedDescription }
+        }
+    }
+
+    private func submit() {
+        focused = false
+        draft.dictation = nil
         let compact = draft.attachments.contains(.capability(.compact))
         let request = draft.hasMessage
             ? draft.submission(session: session, nodeId: nodeId, workspace: workspace.first ?? "", running: running, lang: lang)
             : nil
-        sending = true
-        problem = nil
+        draft.sending = true
+        store.notice.clear()
         Task {
-            defer { sending = false }
+            defer { draft.sending = false }
             do {
                 if compact, let session {
                     _ = try await store.rpc(.companionCompact(.init(request: UUID().uuidString, nodeId: nodeId, session: session)))
@@ -191,9 +284,26 @@ struct MobileComposer: View {
                 guard let request else { return }
                 let result = try await store.rpc(request)
                 guard let id = result.session else { throw URLError(.badServerResponse) }
-                problem = result.error
+                if let error = result.error { store.error = error }
                 onSubmitted(id, result.error == nil)
-            } catch { problem = error.localizedDescription }
+            } catch { store.error = error.localizedDescription }
         }
+    }
+}
+
+private struct VoiceWaveform: View {
+    let recording: MobileDictation
+
+    var body: some View {
+        let levels = recording.levels
+        Canvas { context, size in
+            let step = size.width / CGFloat(levels.count)
+            for (index, level) in levels.enumerated() {
+                let height = 3 + 23 * CGFloat(level)
+                let bar = CGRect(x: step * (CGFloat(index) + 0.25), y: (size.height - height) / 2,
+                                 width: step / 2, height: height)
+                context.fill(Path(roundedRect: bar, cornerRadius: step / 4), with: .foreground)
+            }
+        }.frame(maxWidth: 280)
     }
 }

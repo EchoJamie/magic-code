@@ -29,6 +29,10 @@ extension CompanionSchedule {
     var key: DesktopTarget { DesktopTarget(id, nodeId: nodeId) }
 }
 
+private extension CompanionWorkspace {
+    var draftKey: DesktopTarget { DesktopTarget(path, nodeId: nodeId) }
+}
+
 enum MobileSheet: String, Identifiable {
     case settings, inbox, schedules, workspace
     var id: String { rawValue }
@@ -45,12 +49,32 @@ enum Artifact: Identifiable {
 }
 
 @Observable @MainActor final class MobileModel {
+    enum Pairing: Equatable {
+        case confirm(CompanionInvite)
+        case connecting(CompanionInvite)
+        case failed(CompanionInvite)
+        case rejected
+    }
+
     let store = CompanionStore()
     var invite: CompanionInvite?
+    var pairing: Pairing?
     var sheet: MobileSheet?
     var drawer = false
+    var collapsedProjects = Set<DesktopTarget>()
     var artifact: Artifact?
     var draft = MobileDraft()
+    private var drafts: [DesktopTarget: MobileDraft] = [:]
+    // nil 对应选择工作区前输入的草稿。
+    private var unsent: [DesktopTarget?: MobileDraft] = [:]
+    var hasDraft: Bool { !draft.isEmpty || drafts.values.contains { !$0.isEmpty } || !unsent.isEmpty || store.hasFeedbackDraft }
+    var hasUnassignedDraft: Bool { unsent[nil] != nil }
+
+    func workspaceDraft(in space: CompanionWorkspace) -> MobileDraft? {
+        if workspace?.draftKey == space.draftKey { return draft.isEmpty ? nil : draft }
+        return unsent[space.draftKey]
+    }
+
     var session: DesktopTarget?
     private var openedReport: CompanionReport?
     var report: CompanionReport? {
@@ -66,10 +90,11 @@ enum Artifact: Identifiable {
     private var expiry: Task<Void, Never>?
 
     var searchResults = [NativeSession]()
+    private var selectedResult: NativeSession?
     var row: NativeSession? {
-        searchResults.first { $0.key == session } ?? store.sessions.first { $0.key == session }
+        searchResults.first { $0.key == session } ?? selectedResult ?? store.sessions.first { $0.key == session }
     }
-    var title: String? { report?.title ?? row?.title ?? work?.title ?? row?.recentInput }
+    func title(_ lang: MagicLanguage) -> String? { report?.title ?? row?.displayTitle(lang) ?? work?.title }
     var work: NativeWork? {
         guard let session else { return nil }
         return work(for: session) ?? inspected
@@ -95,50 +120,99 @@ enum Artifact: Identifiable {
     var unreadCount: Int { Int(store.projection?.scheduleSummary?.unreadCount ?? 0) + pending.count }
 
     func present(_ page: MobileSheet) {
+        linkedReport = nil
         drawer = false
         sheet = page
+    }
+
+    private func saveDraft() {
+        guard !draft.isEmpty || draft.switchingTier != nil else { return }
+        if let session { drafts[session] = draft }
+        else { unsent[workspace?.draftKey] = draft }
     }
 
     func open(_ key: DesktopTarget, report: CompanionReport? = nil) {
         drawer = false
         sheet = nil
         artifact = nil
-        if key != session { draft = MobileDraft(); inspected = nil }
+        if key != session {
+            saveDraft()
+            draft = drafts.removeValue(forKey: key) ?? MobileDraft()
+            inspected = nil
+            selectedResult = nil
+        }
+        if let result = searchResults.first(where: { $0.key == key }) { selectedResult = result }
         session = key
+        if let row { collapsedProjects.remove(row.projectKey) }
         workspace = nil
         openedReport = report
         linkedReport = nil
     }
 
     func submitted(_ key: DesktopTarget, draft: MobileDraft, accepted: Bool) {
-        guard self.draft === draft else { return }
+        if self.draft !== draft {
+            if let entry = unsent.first(where: { $0.value === draft }) {
+                if !accepted {
+                    // 新会话可能先于首条消息回执出现在侧栏。已有后续草稿时，首条原文仍留在工作区。
+                    if session == key || drafts[key] != nil { return }
+                    draft.tier = nil
+                    drafts[key] = draft
+                }
+                unsent[entry.key] = nil
+            } else if accepted, drafts[key] === draft { drafts[key] = nil }
+            return
+        }
         if session == nil {
             session = key
+            if let workspace { collapsedProjects.remove(workspace.draftKey) }
             workspace = nil
             draft.tier = nil
         }
         guard accepted else { return }
-        if openedReport != nil {
-            openedReport = nil
-            streamJump += 1
-        }
+        openedReport = nil
+        streamJump += 1
         draft.text = ""
         draft.attachments = []
         draft.insert = false
     }
 
+    func isCurrent(_ space: CompanionWorkspace?) -> Bool {
+        space?.nodeId == node && space?.path == roots.first
+    }
+
+    func startNewChat() {
+        guard session != nil, let path = roots.first, !path.isEmpty else { present(.workspace); return }
+        if let current = store.workspaces.first(where: { isCurrent($0) }) {
+            newSession(in: current)
+        } else if let name = report?.nodeName ?? work?.origin?.nodeName ?? row?.origin?.nodeName {
+            // 最近工作区列表有数量上限，也可能尚未包含刚从终端打开的项目。
+            newSession(in: .init(path: path, label: URL(fileURLWithPath: path).lastPathComponent,
+                                 source: .recent, nodeId: node, nodeName: name))
+        } else { present(.workspace) }
+    }
+
     func newSession(in space: CompanionWorkspace?, keepInput: Bool = false) {
-        if keepInput, space?.nodeId == node, space?.path == roots.first {
+        let saved = unsent.removeValue(forKey: space?.draftKey)
+        if keepInput, saved == nil, isCurrent(space) {
             sheet = nil
             return
         }
-        let next = MobileDraft()
-        if keepInput { next.text = draft.text }
-        if keepInput, session == nil {
-            next.tier = draft.tier
-            next.attachments = draft.attachments.filter { if case .capability = $0 { return true }; return false }
+        // 首次指定工作区时直接带入输入。若目标已有草稿，原输入仍可单独恢复。
+        if session != nil || saved != nil || (keepInput && workspace != nil) { saveDraft() }
+        if let saved {
+            draft = saved
+        } else {
+            let next = MobileDraft()
+            if keepInput && !draft.sending {
+                next.text = draft.text
+                if session == nil {
+                    next.tier = draft.tier
+                    next.attachments = draft.attachments.filter { if case .capability = $0 { return true }; return false }
+                }
+            }
+            draft = next
         }
-        draft = next
+        selectedResult = nil
         inspected = nil
         session = nil
         openedReport = nil
@@ -149,9 +223,18 @@ enum Artifact: Identifiable {
         workspace = space
     }
 
+    func beginPairing(_ code: CompanionInvite) {
+        pairing = invite?.nodeId != code.nodeId && hasDraft ? .confirm(code) : .connecting(code)
+    }
+
     func changePairing(_ code: CompanionInvite?) {
+        pairing = nil
         if invite?.nodeId != code?.nodeId {
+            unsent.removeAll()
             newSession(in: nil)
+            drafts.removeAll()
+            searchResults = []
+            collapsedProjects.removeAll()
             schedule = nil
             expiry?.cancel()
             undo = nil
@@ -176,14 +259,17 @@ enum Artifact: Identifiable {
             else { linkedReport = key }
         case .schedule(let key):
             schedule = key
-            linkedReport = nil
             present(.schedules)
         }
     }
 
-    func selectInitialSession(_ first: DesktopTarget?) {
-        if linkedReport == nil, workspace == nil, session == nil, draft.text.isEmpty, draft.attachments.isEmpty, draft.tier == nil {
-            session = first
+    func updateDirectory(_ rows: [NativeSession], composing: Bool = false) {
+        if let selectedResult, rows.contains(where: { $0.key == selectedResult.key }) {
+            self.selectedResult = nil
+        }
+        if linkedReport == nil, workspace == nil, session == nil, sheet != .workspace,
+           draft.isEmpty, draft.dictation == nil, !composing {
+            session = rows.first?.key
         }
     }
 
@@ -201,7 +287,11 @@ enum Artifact: Identifiable {
             if let item = result.report {
                 show(item)
             } else { store.error = language("找不到这份战报", "Report not found") }
-        } catch { if !Task.isCancelled { store.error = error.localizedDescription } }
+        } catch {
+            if Task.isCancelled { return }
+            if linkedReport == key { linkedReport = nil }
+            store.error = error.localizedDescription
+        }
     }
 
     func inspect() async {

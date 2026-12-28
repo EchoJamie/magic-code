@@ -7,16 +7,6 @@ struct InboxReportOriginCard: View {
     let onArchive: (CompanionReport) -> Void
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
-    @State private var failure: String?
-
-    private var status: (String, Color) {
-        switch report.outcome {
-        case .succeeded: (lang("已完成", "Succeeded"), style.ok)
-        case .failed: (lang("运行失败", "Failed"), style.danger)
-        case .running: (lang("进行中", "Running"), style.brand)
-        case .interrupted: (lang("已中断", "Interrupted"), style.muted)
-        }
-    }
 
     var body: some View {
         let faulted = report.faulted == true
@@ -25,7 +15,7 @@ struct InboxReportOriginCard: View {
                 Image(systemName: "clock").foregroundStyle(style.brand)
                 Text(report.title).font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Text(status.0).foregroundStyle(status.1).fixedSize()
+                Text(report.outcome.title(lang)).foregroundStyle(report.outcome.color(style)).fixedSize()
             }.padding(.horizontal, 14).padding(.vertical, 10)
             style.hairline.frame(height: 0.5)
             VStack(alignment: .leading, spacing: 6) {
@@ -49,7 +39,6 @@ struct InboxReportOriginCard: View {
                         }
                     }.padding(.top, 6)
                 }
-                if let failure { Text(failure).foregroundStyle(style.danger) }
             }.padding(.horizontal, 14).padding(.vertical, 10)
         }.font(.system(size: 12.5)).agentCard(style)
     }
@@ -69,8 +58,7 @@ struct InboxReportOriginCard: View {
             do {
                 _ = try await store.rpc(.companionSchedule(.init(request: UUID().uuidString, nodeId: report.nodeId,
                     command: .scheduleResume(.init(id: report.scheduleId)))))
-                failure = nil
-            } catch { failure = error.localizedDescription }
+            } catch { store.error = error.localizedDescription }
         }
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct AgentProgressWidget: View {
     let work: NativeWork
+    let reveal: () -> Void
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
     @State private var expanded = false
@@ -90,6 +91,7 @@ struct AgentProgressWidget: View {
                     }
                 }
             }.font(.system(size: 12.5)).padding(12).agentCard(style)
+                .onChange(of: expanded) { _, open in if open { reveal() } }
         }
     }
 

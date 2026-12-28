@@ -20,7 +20,7 @@ struct MobileSettingsSheet: View {
 
     var body: some View {
         List {
-            MobilePairingSection(store: model.store, invite: Binding(get: { model.invite }, set: { model.changePairing($0) }))
+            if model.invite != nil { MobilePairingSection(model: model) }
             Section {
                 Picker(language("界面语言", "Language"), selection: $language) {
                     ForEach(MagicLanguage.allCases, id: \.self) { Text($0.title).tag($0) }

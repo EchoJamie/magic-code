@@ -62,11 +62,74 @@ enum MobileAttachment: Hashable {
 }
 
 @MainActor @Observable
+final class MobileDictation {
+    let original: String
+    let range: NSRange
+    var started: Date?
+    var levels = Array(repeating: Float.zero, count: 46)
+    var endAudio: (() -> Void)?
+    var listening: Bool { started == nil || endAudio != nil }
+
+    init(_ text: String, selection: NSRange) {
+        original = text
+        range = selection
+    }
+
+    // 松手只结束采音，识别器仍需消费最后一段声音。
+    func finish() {
+        endAudio?()
+        endAudio = nil
+    }
+}
+
+@MainActor @Observable
 final class MobileDraft {
-    var text = ""
+    private var content = ""
+    var selection = NSRange()
+    var dictation: MobileDictation?
+    var text: String {
+        get { content }
+        set {
+            edit(newValue, selection: NSRange(location: newValue.utf16.count, length: 0))
+        }
+    }
+
+    func edit(_ text: String, selection: NSRange) {
+        dictation = nil
+        content = text
+        self.selection = selection
+    }
+
+    @discardableResult
+    func beginDictation() -> MobileDictation {
+        let recording = MobileDictation(content, selection: selection)
+        dictation = recording
+        return recording
+    }
+
+    func transcribe(_ result: String, from recording: MobileDictation) {
+        guard recording === dictation else { return }
+        content = (recording.original as NSString).replacingCharacters(in: recording.range, with: result)
+        selection = NSRange(location: recording.range.location + result.utf16.count, length: 0)
+    }
+
+    func cancelDictation() {
+        if let dictation {
+            edit(dictation.original, selection: dictation.range)
+        }
+    }
+
+    func modelChoice(session: String?, tier sessionTier: ModelChoice?) -> ModelChoice? {
+        session == nil ? tier : selectedTier ?? sessionTier
+    }
+
     var attachments: [MobileAttachment] = []
     var tier: ModelChoice?
+    var selectedTier: ModelChoice?
+    var switchingTier: ModelChoice?
     var insert = false
+    var sending = false
+    var isEmpty: Bool { text.isEmpty && attachments.isEmpty && tier == nil }
 
     func attach(patch: FilePatch, line: RichDiffLine) {
         let reference = MobileAttachment.line(path: patch.path ?? "Diff",

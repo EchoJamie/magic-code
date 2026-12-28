@@ -9,6 +9,7 @@
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
     <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>MagicPushEntitlements</key><string>$(CODE_SIGN_ENTITLEMENTS:file)</string>
     <key>CFBundleURLTypes</key>
     <array><dict><key>CFBundleURLSchemes</key><array><string>magiccode</string></array></dict></array>
     <key>UILaunchScreen</key><dict/>

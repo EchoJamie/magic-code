@@ -3,8 +3,8 @@ import UIKit
 import UserNotifications
 
 @MainActor final class MobilePushDeepLinkRouter: NSObject, UIApplicationDelegate, ObservableObject, UNUserNotificationCenterDelegate {
+    let supportsPush = (Bundle.main.object(forInfoDictionaryKey: "MagicPushEntitlements") as? String)?.isEmpty == false
     @Published var url: URL?
-    @Published var error: String?
     @Published private(set) var authorization: UNAuthorizationStatus = .notDetermined
     private weak var store: CompanionStore?
 
@@ -14,6 +14,7 @@ import UserNotifications
     }
 
     func sync(store: CompanionStore) async {
+        guard supportsPush else { return }
         self.store = store
         authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         if authorization == .authorized || authorization == .provisional {
@@ -27,7 +28,7 @@ import UserNotifications
         do {
             _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
             await sync(store: store)
-        } catch { self.error = error.localizedDescription }
+        } catch { store.error = error.localizedDescription }
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
@@ -35,15 +36,14 @@ import UserNotifications
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError failure: Error) {
-        error = failure.localizedDescription
+        store?.error = failure.localizedDescription
     }
 
     private func register(_ token: String?) async {
         guard let store, store.connected else { return }
         do {
             _ = try await store.rpc(.companionPushRegister(.init(request: UUID().uuidString, token: token)))
-            error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch { store.error = error.localizedDescription }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

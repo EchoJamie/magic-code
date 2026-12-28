@@ -225,6 +225,7 @@ describe('Swift 伴侣传输', () => {
       }
       store.createSession('report', 1)
       store.anchorSessionWorkspace('report', [workspace])
+      store.setSessionModel('report', 'test-model', 'local', 'arcane')
       store.schedules.create({ id: 'daily', title: '日报', workspace, prompt: 'p', now: 1, status: 'paused', trigger: { kind: 'interval', everyMs: 86400000 }, nextRunAt: null })
       store.schedules.recordTerminalRun({ id: 'run', scheduleId: 'daily', sessionId: 'report', scheduledFor: 1, at: 2, outcome: 'succeeded', summary: '完成' })
       store.schedules.create({ id: 'hourly', title: '巡检', workspace, prompt: 'p', now: 3, status: 'paused', trigger: { kind: 'interval', everyMs: 3600000 }, nextRunAt: null })

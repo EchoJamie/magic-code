@@ -21,13 +21,13 @@ import MagicKit
                         if let invite = model.invite { model.store.connect(invite: invite) }
                     } catch { model.store.error = error.localizedDescription }
                 }
-                .task(id: scenePhase == .active ? model.store.identity?.serviceInstance : nil) {
+                .task(id: scenePhase == .active && model.store.connected ? model.invite : nil) {
                     if scenePhase == .active && model.store.connected { await push.sync(store: model.store) }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active, let invite = model.invite {
                         if model.store.connected { Task { await model.store.refresh() } }
-                        else { model.store.connect(invite: invite) }
+                        else if !model.store.pairingRejected && !model.store.connecting { model.store.connect(invite: invite) }
                     }
                 }
                 .onChange(of: push.url, initial: true) { _, url in

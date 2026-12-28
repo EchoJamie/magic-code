@@ -2,30 +2,45 @@ import MagicKit
 import SwiftUI
 
 struct MobileNavigationDrawer: View {
-    let model: MobileModel
+    @Bindable var model: MobileModel
     @State private var query = ""
+    @State private var search = DrawerContent.Search.ready
 
     var body: some View {
-        DrawerContent(query: $query, rows: query.isEmpty ? model.store.sessions : model.searchResults,
+        DrawerContent(query: $query, collapsed: $model.collapsedProjects, search: search,
+                      rows: query.isEmpty ? model.store.sessions : model.searchResults,
                       selected: model.session, count: model.unreadCount, urgent: !model.pending.isEmpty,
                       faulted: model.hasFault, select: { model.open($0) }, show: model.present)
             .onDisappear { model.searchResults = [] }
-            .onChange(of: query) { model.searchResults = [] }
+            .onChange(of: query) {
+                model.searchResults = []
+                search = query.isEmpty ? .ready : .loading
+            }
             .projectionTask(model.store, query: query) {
                 guard !query.isEmpty else { await model.store.refreshSessions(); return }
                 do {
                     let response = try await model.store.call(.nativeSessions(.init(request: UUID().uuidString, search: query)))
                     if case .nativeSessionsResult(let page) = response, !Task.isCancelled {
                         model.searchResults = page.sessions ?? []
+                        search = page.error == nil ? .ready : .failed
                         if let error = page.error { model.store.error = error }
                     }
-                } catch { if !Task.isCancelled { model.store.error = error.localizedDescription } }
+                } catch {
+                    if !Task.isCancelled {
+                        search = .failed
+                        model.store.error = error.localizedDescription
+                    }
+                }
             }
     }
 }
 
 struct DrawerContent: View {
+    enum Search { case loading, ready, failed }
+
     @Binding var query: String
+    @Binding var collapsed: Set<DesktopTarget>
+    let search: Search
     let rows: [NativeSession]
     let selected: DesktopTarget?
     let count: Int
@@ -36,30 +51,19 @@ struct DrawerContent: View {
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
 
-    enum Bucket: CaseIterable {
-        case running, today, earlier
-
-        static func group(_ session: NativeSession) -> Bucket {
-            if [.running, .waiting, .stopping].contains(session.state) { return .running }
-            return Calendar.current.isDateInToday(Date(timeIntervalSince1970: session.at / 1000)) ? .today : .earlier
-        }
-    }
-
-    private func section(_ bucket: Bucket) -> String {
-        switch bucket {
-        case .running: lang("正在运行", "Active Now")
-        case .today: lang("今天", "Today")
-        case .earlier: lang("更早", "Earlier")
-        }
-    }
-
     var body: some View {
-        let groups = Dictionary(grouping: rows, by: Bucket.group)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(style.muted)
-                TextField(lang("搜索对话…", "Search conversations…"), text: $query)
+                let prompt = lang("搜索对话…", "Search conversations…")
+                TextField(prompt, text: $query, prompt: Text(prompt).foregroundStyle(style.muted))
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(style.muted)
+                            .frame(width: 32, height: 44).contentShape(Rectangle())
+                    }.accessibilityLabel(lang("清除搜索", "Clear search"))
+                }
             }.font(.system(size: 13)).padding(.horizontal, 10).frame(height: 32)
                 .background(style.elevated, in: .rect(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(style.hairline, lineWidth: 0.5))
@@ -78,18 +82,21 @@ struct DrawerContent: View {
             }.padding(.vertical, 5)
             divider
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(Bucket.allCases, id: \.self) { bucket in
-                        if let entries = groups[bucket] {
-                            Text(section(bucket)).foregroundStyle(style.muted)
-                                .font(.system(size: 13, weight: .medium)).padding(.leading, 10).padding(.top, 9)
-                            ForEach(entries, id: \.key) { row in
-                                conversation(row, active: bucket == .running)
-                            }
-                        }
+                SessionProjectList(projects: SessionProject.groups(rows, lang: lang), collapsed: $collapsed, searching: !query.isEmpty) { project in
+                    ForEach(project.sessions, id: \.key) { row in
+                        conversation(row, in: project)
                     }
                 }.padding(.horizontal, 8)
             }.scrollDismissesKeyboard(.interactively)
+                .overlay {
+                    if !query.isEmpty && rows.isEmpty {
+                        switch search {
+                        case .loading: ProgressView()
+                        case .failed: Text(lang("搜索暂不可用", "Search unavailable")).foregroundStyle(style.muted)
+                        case .ready: Text(lang("没有匹配的对话", "No matching conversations")).foregroundStyle(style.muted)
+                        }
+                    }
+                }
             divider
             item(.settings, lang("设置", "Settings"), "gearshape") {
                 Image(systemName: "chevron.right").foregroundStyle(style.muted)
@@ -116,26 +123,21 @@ struct DrawerContent: View {
         }
     }
 
-    private func conversation(_ row: NativeSession, active: Bool) -> some View {
+    private func conversation(_ row: NativeSession, in project: SessionProject) -> some View {
         Button { select(row.key) } label: {
             HStack(spacing: 6) {
-                Circle().fill(row.state == .waiting ? style.warn : active ? style.brand : .clear).frame(width: 6, height: 6)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(row.title ?? row.recentInput ?? lang("未命名会话", "Untitled Session"))
-                        Spacer()
-                        Text(Date(timeIntervalSince1970: row.at / 1000), format: .relative(presentation: .numeric, unitsStyle: .narrow))
-                            .font(.system(size: 11)).foregroundStyle(style.muted).fixedSize()
+                Circle().fill(row.state == .waiting ? style.warn : row.active ? style.brand : .clear)
+                    .frame(width: 6, height: 6).frame(width: 10)
+                VStack(alignment: .leading, spacing: 2) {
+                    if project.branch == nil, let branch = row.branchLabel {
+                        Text(branch).font(.system(size: 11)).foregroundStyle(style.purple).truncationMode(.middle)
                     }
-                    HStack(spacing: 5) {
-                        let folder = row.workspace?.first.map { URL(fileURLWithPath: $0).lastPathComponent }
-                        Text([folder, row.origin?.isRemote == true ? row.origin?.nodeName : nil].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(style.muted)
-                        if let git = row.git, let name = git.branch ?? git.shortSha {
-                            Text((git.isWorktree ? "⑂ " : "⎇ ") + name).foregroundStyle(style.purple)
-                        }
-                    }.font(.system(size: 12))
+                    Text(row.displayTitle(lang))
                 }
-            }.lineLimit(1).padding(.horizontal, 8).frame(height: 54)
+                Spacer(minLength: 0)
+                Text(Date(timeIntervalSince1970: row.at / 1000), format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                    .font(.system(size: 11)).foregroundStyle(style.muted).fixedSize()
+            }.lineLimit(1).padding(.leading, 16).padding(.trailing, 8).frame(height: 44)
                 .background(row.key == selected ? style.selected : .clear, in: .rect(cornerRadius: 10))
                 .contentShape(Rectangle())
         }

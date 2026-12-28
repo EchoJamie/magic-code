@@ -8,6 +8,7 @@ public struct MobileConversationStream: View {
     let work: NativeWork?
     let report: CompanionReport?
     let jump: Int
+    let onModelChoice: (ModelChoice) -> Void
     let onPatch: (FilePatch) -> Void
     let onLog: (RichStep) -> Void
     let onArchive: (CompanionReport) -> Void
@@ -15,12 +16,13 @@ public struct MobileConversationStream: View {
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
     @State private var history = TranscriptHistory()
+    @State private var displayed: (String, Double)?
     @State private var atEnd = true
     @Environment(\.scenePhase) private var phase
     @Environment(\.isEnabled) private var enabled
 
     public init(store: CompanionStore, session: String, nodeId: String?, work: NativeWork?, report: CompanionReport?,
-                jump: Int, onPatch: @escaping (FilePatch) -> Void,
+                jump: Int, onModelChoice: @escaping (ModelChoice) -> Void, onPatch: @escaping (FilePatch) -> Void,
                 onLog: @escaping (RichStep) -> Void, onArchive: @escaping (CompanionReport) -> Void) {
         self.store = store
         self.session = session
@@ -28,47 +30,65 @@ public struct MobileConversationStream: View {
         self.work = work
         self.report = report
         self.jump = jump
+        self.onModelChoice = onModelChoice
         self.onPatch = onPatch
         self.onLog = onLog
         self.onArchive = onArchive
     }
 
+    @ViewBuilder private var retry: some View {
+        if let failure = history.failure {
+            HStack {
+                Text(failure.message).foregroundStyle(style.danger)
+                Button { Task { await read(older: failure.before) } } label: {
+                    Text(lang("重试", "Retry")).inspectorControl()
+                }
+            }.padding(12)
+        }
+    }
+
     public var body: some View {
+        let visible = enabled && phase == .active
         VStack(spacing: 0) {
-            if let failure = history.failure {
-                HStack {
-                    Text(failure).foregroundStyle(style.danger)
-                    Button(lang("重试", "Retry")) { Task { await read() } }
-                }.padding(12)
-            } else if let note = history.note {
-                Text(note).foregroundStyle(style.danger).textSelection(.enabled).padding(10)
-            }
             ScrollViewReader { proxy in
+                let hasContent = history.loaded || work?.thinking == true || work?.pendingQuestion != nil || report != nil
                 ScrollView {
-                    if history.loaded || work?.thinking == true || work?.pendingQuestion != nil || report != nil {
-                        MobileConversationContent(store: store, rows: history.rows, work: work, report: report,
+                    if history.failure?.before != nil { retry }
+                    if hasContent {
+                        MobileConversationContent(store: store, history: history, work: work, report: report,
                             onPatch: onPatch, onLog: onLog, onArchive: onArchive,
-                            before: history.failure == nil ? history.before : nil,
-                            onEarlier: { await read(older: $0) })
-                        Color.clear.frame(height: 1).id("end")
+                            onEarlier: visible ? { await read(older: $0) } : nil,
+                            revealProgress: { proxy.scrollTo("progress") })
                     }
+                    if history.failure?.before == nil { retry }
+                    Color.clear.frame(height: 1).id("end")
                 }
                 .defaultScrollAnchor(report == nil ? .bottom : .top, for: .initialOffset)
                 .defaultScrollAnchor(.top, for: .alignment)
                 .scrollDismissesKeyboard(.interactively)
+                .overlay {
+                    if !hasContent && history.failure == nil && store.connected {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !atEnd && report == nil {
+                        LatestMessageButton { proxy.scrollTo("end", anchor: .bottom) }
+                    }
+                }
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.visibleRect.maxY >= geometry.contentSize.height - 1
                 } action: { _, pinned in atEnd = pinned }
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.contentOffset.y + geometry.contentInsets.top <= 0
                 } action: { _, reached in
-                    if report != nil, reached, let before = history.before { Task { await read(older: before) } }
+                    if visible, report != nil, reached, history.failure == nil, let before = history.before { Task { await read(older: before) } }
                 }
                 .onChange(of: jump) { _, _ in
                     if report != nil { proxy.scrollTo("report", anchor: .top) }
                     else { proxy.scrollTo("end", anchor: .bottom) }
                 }
-                .onChange(of: history.rows.last?.id) { previous, _ in
+                .onChange(of: history.rows.last) { previous, _ in
                     if report == nil, previous == nil || atEnd {
                         proxy.scrollTo("end", anchor: .bottom)
                     }
@@ -82,32 +102,37 @@ public struct MobileConversationStream: View {
             }
         }
         .background(style.bg)
-        .onChange(of: enabled && phase == .active && atEnd ? history.unreadNoticeID(work?.currentNotice) : nil, initial: true) { _, id in
+        .onChange(of: visible && atEnd ? history.unreadNoticeID(work?.currentNotice) : nil, initial: true) { _, id in
             if let id, let identity = store.identity {
                 store.send(.nativeRead(.init(serviceInstance: identity.serviceInstance, nodeId: nodeId, ids: [id])))
             }
         }
-        .projectionTask(store, live: report == nil) {
+        .projectionTask(store, live: report == nil, query: visible) {
+            guard visible, let projection = store.projection else { return }
+            // 收起抽屉或面板时，仅补读遮挡期间发生的变化。
+            let current = (projection.serviceInstance, projection.revision)
+            if let displayed, displayed == current { return }
             await read()
+            if !Task.isCancelled { displayed = current }
         }
     }
 
     private func read(older: Double? = nil) async {
         guard store.connected else { return }
-        await history.read(store: store, session: session, nodeId: nodeId, older: older)
+        await history.read(store: store, session: session, nodeId: nodeId, older: older, onModelChoice: onModelChoice)
     }
 }
 
 private struct MobileConversationContent: View {
     let store: CompanionStore
-    let rows: [RichEntry]
+    let history: TranscriptHistory
     let work: NativeWork?
     let report: CompanionReport?
     let onPatch: (FilePatch) -> Void
     let onLog: (RichStep) -> Void
     let onArchive: (CompanionReport) -> Void
-    let before: Double?
-    let onEarlier: (Double) async -> Void
+    let onEarlier: ((Double) async -> Void)?
+    let revealProgress: () -> Void
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
 
@@ -116,10 +141,10 @@ private struct MobileConversationContent: View {
             if let report {
                 InboxReportOriginCard(store: store, report: report, onArchive: onArchive).id("report")
             }
-            if report == nil, let before {
+            if let onEarlier, report == nil, history.failure == nil, let before = history.before {
                 Color.clear.frame(height: 1).task(id: before) { await onEarlier(before) }
             }
-            ForEach(rows, id: \.id) { row in
+            ForEach(history.rows, id: \.id) { row in
                 VStack(alignment: .leading, spacing: 10) {
                     if row.kind == .user {
                         UserMessageBubble(row: row).padding(.bottom, 4)
@@ -139,11 +164,14 @@ private struct MobileConversationContent: View {
                     }
                 }
             }
+            if let note = history.note {
+                Text(note).foregroundStyle(style.secondary).textSelection(.enabled)
+            }
             if let work {
                 if work.thinking == true {
                     ThinkingDisclosurePill(summary: nil, duration: nil)
                 }
-                AgentProgressWidget(work: work)
+                AgentProgressWidget(work: work, reveal: revealProgress).id("progress")
                 if work.pendingQuestion != nil {
                     ApprovalView(work: work, store: store).id(work.pendingQuestion)
                 }

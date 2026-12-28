@@ -5,6 +5,7 @@ struct ThinkingDisclosurePill: View {
     let summary: String?
     let duration: Double?
     @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
 
@@ -31,7 +32,11 @@ struct ThinkingDisclosurePill: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if summary == nil { pill }
-            else { Button { expanded.toggle() } label: { pill } }
+            else {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { expanded.toggle() }
+                } label: { pill.contentShape(Rectangle().inset(by: -8)) }
+            }
             if expanded, let summary {
                 Text(summary).textSelection(.enabled).font(.system(size: 14)).lineSpacing(3)
                     .foregroundStyle(style.secondary).padding(.leading, 12)
@@ -81,9 +86,9 @@ struct ToolActivityTimelineWidget: View {
             }
             if expanded {
                 style.hairline.frame(height: 0.5)
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(activity.steps, id: \.id) { step in
-                        let showLog = step.output != nil && (activity.inspections == 0 || step.name == "exec" || step.ok == false)
+                        let showLog = step.output?.isEmpty == false
                         Button {
                             onLog(step)
                         } label: {
@@ -99,12 +104,12 @@ struct ToolActivityTimelineWidget: View {
                                     Text(lang("查看输出", "Output")).foregroundStyle(style.brand)
                                     Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(style.brand)
                                 }
-                            }.font(.system(size: 13.5)).contentShape(Rectangle())
+                            }.font(.system(size: 13.5)).frame(minHeight: showLog ? 44 : 28).contentShape(Rectangle())
                         }.disabled(!showLog)
                     }
                 }
                 .background(alignment: .leading) { style.edge.frame(width: 1).padding(.leading, 7.5).padding(.vertical, 8) }
-                .padding(.horizontal, 12).padding(.vertical, 10)
+                .padding(.horizontal, 12).padding(.vertical, 5)
             }
         }
         .agentCard(style)
@@ -141,12 +146,16 @@ public struct MobileLogInspector: View {
                 Text(lang("步骤输出", "Step Output")).font(.system(size: 18, weight: .semibold))
                 Spacer()
                 if let output = step.output { CopyCode { output } }
-                Button(lang("关闭", "Close"), action: onClose)
+                Button(action: onClose) { Text(lang("关闭", "Close")).inspectorControl() }
             }.font(.system(size: 14, weight: .medium))
-            Text(step.detail.isEmpty ? step.name : step.detail).foregroundStyle(style.secondary).textSelection(.enabled)
-            ScrollView([.vertical, .horizontal]) {
-                Text(step.output ?? "").foregroundStyle(step.ok == false ? style.danger : style.primary)
-                    .lineSpacing(3).textSelection(.enabled)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(step.detail.isEmpty ? step.name : step.detail).foregroundStyle(style.secondary).textSelection(.enabled)
+                    ScrollView(.horizontal) {
+                        Text(step.output ?? "").foregroundStyle(step.ok == false ? style.danger : style.primary)
+                            .lineSpacing(3).textSelection(.enabled)
+                    }
+                }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .font(.system(size: 12, design: .monospaced)).foregroundStyle(style.primary)
