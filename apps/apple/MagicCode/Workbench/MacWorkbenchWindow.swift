@@ -10,12 +10,34 @@ final class WorkbenchState {
     }
     var report: DesktopTarget?
     var archived = false
-    var session: DesktopTarget?
+    var savingReport: DesktopTarget?
+    var filter = SessionFilter() {
+        didSet { if oldValue != filter { selection = [] } }
+    }
+    var collapsedProjects = Set<DesktopTarget>()
+    var selection: Set<DesktopTarget> = [] {
+        didSet {
+            source = nil
+            if page == .sessions && terminal?.session != session { terminal = nil }
+        }
+    }
+    var session: DesktopTarget? { selection.count == 1 ? selection.first : nil }
     var source: AttentionItemSource?
+    var memberSource: AttentionItemSource? {
+        guard page == .sessions, let session, let source, source.session != session.id else { return nil }
+        return source
+    }
     var schedule: DesktopTarget?
     var inspector = false
-    var composing = false
+    var hasSwarm = false
+    var composing = false {
+        didSet { if !composing { newSessionText = "" } }
+    }
+    var newSessionText = ""
+    var hasDrafts: Bool { !newSessionText.isEmpty || drafts.values.contains { !$0.isEmpty } }
+    var hasLocalDrafts: Bool { !newSessionText.isEmpty || drafts.contains { $0.key.nodeId == nil && !$0.value.isEmpty } }
     var drafts: [DesktopTarget: String] = [:]
+    var sending: Set<DesktopTarget> = []
     var terminal: (session: DesktopTarget, roots: [String])?
     @ObservationIgnored var launch: ((DesktopTarget, [String]) -> Void)?
 
@@ -26,23 +48,81 @@ final class WorkbenchState {
     func toggleInspector() { inspector.toggle() }
     func createSession() { showSessions(); composing = true }
 
+    func beginSubmission(to target: DesktopTarget) -> String? {
+        guard let text = drafts[target], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              sending.insert(target).inserted else { return nil }
+        return text
+    }
+
+    func acceptSubmission(to target: DesktopTarget, text: String, from member: AttentionItemSource?) {
+        if drafts[target] == text { drafts.removeValue(forKey: target) }
+        if let member, session == target, memberSource == member { source = nil }
+    }
+
     func clearSession() {
-        session = nil
-        source = nil
-        if page == .sessions { terminal = nil }
+        filter = SessionFilter()
+        collapsedProjects.removeAll()
+        selection = []
+    }
+
+    func changeLocalBase() {
+        composing = false
+        drafts = drafts.filter { $0.key.nodeId != nil }
+        terminal = nil
+        report = nil
+        schedule = nil
+    }
+
+    func visibleSessions(in projects: [SessionProject]) -> [NativeSession] {
+        projects.filter { !filter.search.isEmpty || !collapsedProjects.contains($0.id) }.flatMap(\.sessions)
+    }
+
+    func select(_ target: DesktopTarget, extending: Bool = false) {
+        if !extending { selection = [target] }
+        else if selection.count > 1 && selection.contains(target) { selection.remove(target) }
+        else { selection.insert(target) }
+    }
+
+    func retainVisibleSelection(in keys: [DesktopTarget]) {
+        // 通知直达的会话可能不在默认目录的最近一页。
+        if filter != SessionFilter() || selection.count > 1 {
+            selection.formIntersection(keys)
+        }
     }
 
     func showSession(_ target: DesktopTarget, source: AttentionItemSource? = nil) {
-        if terminal?.session != target { terminal = nil }
-        session = target
-        self.source = source
         showSessions()
+        filter = SessionFilter()
+        select(target)
+        self.source = source
     }
 
     func showReport(_ runId: String, nodeId: String? = nil) {
         report = DesktopTarget(runId, nodeId: nodeId)
         archived = false
         showInbox()
+    }
+
+    func restoreReportSelection(replacing previous: DesktopTarget?, fromArchive: Bool) {
+        guard let savingReport, page == .inbox, archived == fromArchive, report == previous else { return }
+        showReport(savingReport.id, nodeId: savingReport.nodeId)
+    }
+
+    func updateReportSelection(in current: [DesktopTarget], replacing previous: [DesktopTarget] = [], moved: DesktopTarget? = nil) {
+        guard let report else {
+            self.report = current.first
+            return
+        }
+        // 分页和暂时离线也会让战报离开当前列表。只有确认移到了另一目录，才替用户换项。
+        guard report == moved else { return }
+        // 自己恢复的战报可能先出现在未读投影中，不能抢先选中相邻项。
+        if archived, report == savingReport {
+            archived = false
+            return
+        }
+        let remaining = Set(current)
+        let neighbors = previous.filter { $0 == report || remaining.contains($0) }
+        self.report = Self.afterArchive(report, in: neighbors) ?? current.first
     }
 
     static func afterArchive(_ selected: DesktopTarget, in reports: [DesktopTarget]) -> DesktopTarget? {
@@ -59,6 +139,12 @@ final class WorkbenchState {
 }
 
 extension CompanionStore {
+    var runningSessionCount: Int {
+        guard let projection else { return 0 }
+        // 未转正的计划运行会计入停机影响，但不在会话目录中。
+        return projection.works.count { $0.state == .running } - Int(projection.scheduleSummary?.runningCount ?? 0)
+    }
+
     var unreadCount: Int {
         guard let summary = projection?.scheduleSummary else { return reports.count { $0.inboxStatus == .unread } }
         let cached = isRemote ? reports.count { $0.nodeId == nil && $0.inboxStatus == .unread } : 0
@@ -69,14 +155,21 @@ extension CompanionStore {
         DesktopTarget(id, nodeId: isRemote ? nodeId ?? identity?.nodeId : nodeId == identity?.nodeId ? nil : nodeId)
     }
 
+    func target(_ id: String, origin: WorkOrigin?) -> DesktopTarget {
+        // 断线时仍可浏览缓存目录，本机条目的标识不依赖在线握手。
+        let node = isRemote || origin?.isRemote == true ? origin?.nodeId : nil
+        return target(id, nodeId: node)
+    }
+
     func inspect(_ target: DesktopTarget) async throws -> NativeWork? {
         let reply = try await call(.nativeInspect(.init(request: UUID().uuidString, session: target.id, nodeId: target.nodeId)))
-        if case .nativeInspected(let result) = reply { return result.work }
-        return nil
+        guard case .nativeInspected(let result) = reply else { throw URLError(.badServerResponse) }
+        if let error = result.error { throw WireError.invalid(error) }
+        return result.work
     }
 
     func work(_ key: DesktopTarget) -> NativeWork? {
-        projection?.works.first { target($0.session, nodeId: $0.origin?.nodeId) == key }
+        projection?.works.first { target($0.session, origin: $0.origin) == key }
     }
 }
 
@@ -110,32 +203,26 @@ struct MacWorkbenchWindow: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if model.terminalLaunchNotice != nil || state.page != .engines {
-                    VStack(spacing: 0) {
-                        if let message = model.terminalLaunchNotice ?? store.error {
-                            HStack {
-                                Text(message).foregroundStyle(style.danger).textSelection(.enabled)
-                                Spacer()
-                                Button(lang("关闭", "Close")) {
-                                    if model.terminalLaunchNotice != nil { model.terminalLaunchNotice = nil }
-                                    else { store.error = nil }
-                                }
-                            }.padding(10).background(style.elevated)
-                        }
-                        if state.page == .schedules { EngineStartBar(model: model) }
-                    }
+                if state.page == .schedules { EngineStartBar(model: model) }
+            }
+            .overlay(alignment: .top) {
+                if let message = store.notice.text {
+                    Text(message)
+                        .foregroundStyle(store.notice.isError ? style.danger : style.primary)
+                        .padding(10)
+                        .background(style.badge, in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.horizontal, 16).padding(.top, 48).allowsHitTesting(false)
                 }
             }
+            .animation(.easeOut(duration: 0.16), value: store.notice.text)
         }
         .font(.system(size: 12)).background(style.bg)
         .ignoresSafeArea(.container, edges: .top)
         .onAppear {
             state.launch = { [weak model] key, roots in
-                model?.openTerminal(key.id, nodeId: key.nodeId, workspace: roots)
+                guard let model else { return }
+                model.openTerminal(key.id, nodeId: key.nodeId, workspace: roots, notice: model.store.notice)
             }
-        }
-        .projectionTask(store, live: false) {
-            if state.page != .sessions { await store.refreshSessions() }
         }
         .sheet(isPresented: $state.composing) { NewSessionSheet(store: store, state: state) }
     }
@@ -157,7 +244,7 @@ struct MacWorkbenchWindow: View {
                     }
                 }
                 nav(.sessions, "bubble.left", lang("会话", "Sessions")) {
-                    let active = store.sessions.count { $0.state == .running }
+                    let active = store.runningSessionCount
                     if active > 0 { Text("\(active)").foregroundStyle(style.muted) }
                 }
                 nav(.schedules, "clock", lang("定时计划", "Schedules")) {
@@ -165,7 +252,7 @@ struct MacWorkbenchWindow: View {
                         Circle().fill(style.danger).frame(width: 6, height: 6)
                     }
                 }
-                nav(.engines, "server.rack", lang("引擎与节点", "Engines")) {
+                nav(.engines, "server.rack", lang.enginesTitle) {
                     if model.engineReady { Circle().fill(style.ok).frame(width: 6, height: 6) }
                     else { Circle().stroke(style.subtle).frame(width: 6, height: 6) }
                 }
@@ -252,6 +339,7 @@ struct WorkbenchHeader<Actions: View>: View {
 
 struct TerminalButton: View {
     let model: AppModel
+    @Environment(\.magicLanguage) private var lang
 
     var body: some View {
         Button(action: model.workbench.openTerminal) {
@@ -261,6 +349,7 @@ struct TerminalButton: View {
                 WorkbenchKey(label: "⌘O")
             }
         }.buttonStyle(DesktopButtonStyle()).disabled(model.workbench.terminal == nil)
+            .help(model.terminalActionTitle + lang(" · ⌘ + 字母 O", " · ⌘ + letter O"))
     }
 }
 

@@ -19,15 +19,53 @@ extension NativeTests {
         XCTAssertTrue(english.contains("demo"))
     }
 
+    func testSettingsEditorDistinguishesAddFromEdit() {
+        let item = JSONValue.object(["demo": .object([:])])
+        let config: [String: JSONValue] = ["providers": item, "agentRoles": item, "mcp": .object(["servers": item])]
+        let changes: [SettingsAction] = [
+            .providerSave(.init(provider: "demo")),
+            .roleSave(.init(id: "demo", role: .init(name: "Demo", instructions: "Test"))),
+            .mcpSave(.init(name: "demo", server: .mcpStdioConfig(.init(command: "demo")), secrets: [:])),
+        ]
+        for change in changes {
+            XCTAssertNotNil(change.editorIssue(creating: true, configuration: config, lang: .en))
+            XCTAssertNil(change.editorIssue(creating: false, configuration: config, lang: .en))
+            XCTAssertNil(change.editorIssue(creating: true, configuration: [:], lang: .en))
+        }
+    }
+
+    func testSettingsEditorRequiresWireFieldsButAllowsUnlistedModelsAndEmptyRootList() {
+        let incomplete: [SettingsAction] = [
+            .providerSave(.init(provider: "  ")),
+            .modelConfigure(.init(choice: .spell, provider: "demo", model: "")),
+            .modelOverride(.init(provider: "demo", model: "", override: nil)),
+            .roleSave(.init(id: "", role: .init(name: "Demo", instructions: "Test"))),
+            .mcpSave(.init(name: "demo", server: .mcpStdioConfig(.init(command: "")), secrets: [:])),
+            .mcpSave(.init(name: "demo", server: .mcpHttpConfig(.init(url: "")), secrets: [:])),
+            .sourcesSet(.init(source: .rulesSources, paths: [""])),
+            .workspaceSet(.init(roots: ["/tmp", " "])),
+        ]
+        for change in incomplete {
+            XCTAssertNotNil(change.editorIssue(creating: true, configuration: [:], lang: .en))
+        }
+        let allowed: [SettingsAction] = [
+            .modelConfigure(.init(choice: .spell, provider: "demo", model: "unlisted")),
+            .workspaceSet(.init(roots: [])),
+        ]
+        for change in allowed {
+            XCTAssertNil(change.editorIssue(creating: false, configuration: [:], lang: .en))
+        }
+    }
+
     @MainActor func testOfflineSettingsProtectDraftAndKeepPreferencesLocal() async throws {
         let home = try temp()
         let base = home.appendingPathComponent(".magic")
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         let store = CompanionStore()
         store.configureLocal(executable: helperApp.appendingPathComponent("Contents/Helpers/magic-engine"), home: home)
-        let settings = SettingsForm(store: store, nodeID: nil, localPreferences: false)
-        let preferences = SettingsForm(store: store, nodeID: nil, localPreferences: true)
-        let remote = SettingsForm(store: store, nodeID: "remote", localPreferences: false)
+        let settings = SettingsForm(store: store, nodeID: nil, localPreferences: false, notice: .init())
+        let preferences = SettingsForm(store: store, nodeID: nil, localPreferences: true, notice: .init())
+        let remote = SettingsForm(store: store, nodeID: "remote", localPreferences: false, notice: .init())
 
         await settings.submit()
         await preferences.submit()
@@ -49,13 +87,19 @@ extension NativeTests {
         XCTAssertNotEqual(preferences.result?.preferences?.voice?.openai.keySource, .config)
         XCTAssertFalse(FileManager.default.fileExists(atPath: base.appendingPathComponent("config.json").path))
 
+        settings.selectedTier = .spell
         await settings.submit(.providerSave(.init(protocol: .responses, provider: "demo", baseURL: "https://demo.invalid/v1", apiKey: "FAKE_KEY")))
+        XCTAssertEqual(settings.selectedTier, .spell)
         let snapshot = try XCTUnwrap(settings.result?.snapshot)
         XCTAssertEqual(JSONValue.object(snapshot.configuration)["providers"]["demo"]["keyConfigured"], .bool(true))
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self).contains("FAKE_KEY"))
         await settings.submit(.modelConfigure(.init(choice: .spell, provider: "demo", model: "unlisted", initialize: true)))
         XCTAssertNil(settings.problem)
+        XCTAssertEqual(settings.selectedTier, .spell)
+        await settings.submit(.modelDefaultTier(.init(tier: try XCTUnwrap(settings.selectedTier))))
+        XCTAssertNil(settings.selectedTier)
         let config = try XCTUnwrap(settings.result?.snapshot)
+        XCTAssertEqual(config.configuration["defaultTier"], .string("spell"))
         let choices = JSONValue.object(config.configuration)["models"]
         for tier in ModelChoice.allCases {
             XCTAssertEqual(choices[tier.rawValue]["model"], .string("unlisted"))
@@ -66,7 +110,9 @@ extension NativeTests {
         XCTAssertNotNil(settings.problem)
         XCTAssertEqual(settings.result?.snapshot?.stamp, config.stamp)
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: config.configPath)), concurrent)
+        settings.selectedTier = .cantrip
         await settings.submit()
+        XCTAssertNil(settings.selectedTier)
         XCTAssertNil(settings.problem)
         XCTAssertEqual(settings.result?.snapshot?.configuration["defaultTier"], .string("arcane"))
     }
@@ -79,7 +125,7 @@ extension NativeTests {
         try Data(#"{"defaultTier":"invalid","keep":1}"#.utf8).write(to: file)
         let store = CompanionStore()
         store.configureLocal(executable: helperApp.appendingPathComponent("Contents/Helpers/magic-engine"), home: home)
-        let form = SettingsForm(store: store, nodeID: nil, localPreferences: false)
+        let form = SettingsForm(store: store, nodeID: nil, localPreferences: false, notice: .init())
         await form.submit()
         XCTAssertNotNil(form.problem)
         XCTAssertNotNil(form.result?.snapshot?.stamp)

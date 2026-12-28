@@ -57,6 +57,16 @@ struct MacSettingsWindow: View {
                 }
                 .id(page)
                 .id(model.base)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if let text = model.integrationNote.text {
+                        Text(text).textSelection(.enabled)
+                            .foregroundStyle(model.integrationNote.isError ? style.danger : style.primary)
+                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(style.elevated)
+                    }
+                }
+                .onChange(of: page) { model.integrationNote.clear() }
+                .onChange(of: nodeID) { model.integrationNote.clear() }
             }
         }
         .overlay(alignment: .leading) { style.hairline.frame(width: 0.5).offset(x: 189.5) }
@@ -88,7 +98,7 @@ struct MacSettingsWindow: View {
                 case .ready:
                     Button(lang("停止", "Stop"), action: model.stop)
                 case .unreachable:
-                    Button(lang("重新连接", "Reconnect"), action: model.connectLocal)
+                    Button(lang("重新连接", "Reconnect")) { Task { await model.connectLocal() } }
                 case .stopped, .fault:
                     if !editingOffline { Button(lang("启动", "Start"), action: model.startEngine) }
                 }

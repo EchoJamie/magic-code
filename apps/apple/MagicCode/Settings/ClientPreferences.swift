@@ -1,5 +1,6 @@
 import MagicKit
 import SwiftUI
+import UserNotifications
 
 struct GeneralPreferences: View {
     @Bindable var model: AppModel
@@ -9,6 +10,7 @@ struct GeneralPreferences: View {
     @State private var upgrading = false
 
     var body: some View {
+        let target = TerminalLauncher.resolveTerminal(preferred: model.preferredTerminal)
         VStack(alignment: .leading, spacing: 12) {
             Text(lang("通用（本机客户端）", "General (Client Preferences)")).settingHeading()
             SettingGroup {
@@ -41,7 +43,8 @@ struct GeneralPreferences: View {
                        lang("在菜单栏后台启动", "Starts quietly in the menu bar")) {
                 Toggle(lang("登录时启动", "Launch at Login"), isOn: $model.launchAtLogin)
             }
-            SettingRow(lang("首选接回终端（⌘O）", "Preferred Terminal (⌘O)")) {
+            SettingRow(lang("接回终端（⌘ + 字母 O）", "Terminal (⌘ + letter O)"),
+                       target == model.preferredTerminal ? nil : lang("当前使用", "Currently using") + " · " + target.title(lang)) {
                 Picker(lang("首选终端", "Preferred Terminal"), selection: $model.preferredTerminal) {
                     Text(PreferredTerminal.auto.title(lang)).tag(PreferredTerminal.auto)
                     ForEach(PreferredTerminal.concreteTerminals, id: \.self) { terminal in
@@ -49,24 +52,17 @@ struct GeneralPreferences: View {
                     }
                     Text(PreferredTerminal.copyOnly.title(lang)).tag(PreferredTerminal.copyOnly)
                 }.fixedSize().accessibilityIdentifier("settings-preferred-terminal")
-                Picker(lang("打开方式", "Open Mode"), selection: $model.openMode) {
-                    Text(lang("新建标签页", "New Tab")).tag(TerminalOpenMode.newTab)
-                    Text(lang("新建窗口", "New Window")).tag(TerminalOpenMode.newWindow)
-                }.fixedSize().disabled(model.preferredTerminal == .copyOnly)
-                    .accessibilityIdentifier("settings-terminal-open-mode")
+                if target == .terminal {
+                    Text(lang("新建窗口", "New Window")).foregroundStyle(style.secondary)
+                } else if target != .copyOnly {
+                    Picker(lang("打开方式", "Open Mode"), selection: $model.openMode) {
+                        Text(lang("新建标签页", "New Tab")).tag(TerminalOpenMode.newTab)
+                        Text(lang("新建窗口", "New Window")).tag(TerminalOpenMode.newWindow)
+                    }.fixedSize().accessibilityIdentifier("settings-terminal-open-mode")
+                }
             }
         }
 
-        SettingGroup {
-            SettingRow(lang("需要答复、计划失败与熔断", "Needs You & Schedule Failures"),
-                       lang("立即发送系统通知", "Deliver immediate system banners")) {
-                Toggle(lang("系统通知", "System Notifications"), isOn: $model.notificationsEnabled)
-            }
-            SettingRow(lang("常规完成报告", "Routine Completed Reports"),
-                       lang("计划成功时发送系统通知", "Notify when a schedule succeeds")) {
-                Toggle(lang("完成通知", "Completion Notifications"), isOn: $model.routineNotificationsEnabled)
-            }
-        }
         HStack {
             Text(lang("版本", "Version"))
             Spacer()
@@ -76,7 +72,6 @@ struct GeneralPreferences: View {
                 .fontDesign(.monospaced).textSelection(.enabled)
         }.foregroundStyle(style.muted).padding(.horizontal, 4)
 
-        if let note = model.integrationNote { Text(note).textSelection(.enabled) }
         SettingGroup {
             SettingRow(lang("终端自动化权限", "Terminal Automation")) {
                 Button(lang("打开系统设置", "Open System Settings")) { TerminalLauncher.openAutomationPrivacySettings() }
@@ -92,7 +87,9 @@ struct GeneralPreferences: View {
                     Button(lang("升级 CLI 与引擎…", "Upgrade CLI & Engine…")) { upgrading = true }
                     Button(lang("复制 PATH 配置", "Copy PATH Setup")) {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString("export PATH=\(TerminalCommand.quote(cliPath)):\"$PATH\"", forType: .string)
+                        let copied = NSPasteboard.general.setString("export PATH=\(TerminalCommand.quote(cliPath)):\"$PATH\"", forType: .string)
+                        model.integrationNote.show(copied ? lang("已复制 PATH 配置", "PATH setup copied") : lang("复制失败", "Copy failed"),
+                                                   isError: !copied)
                     }
                 }.disabled(cliPath.isEmpty)
             }.padding(14).controlSize(.small)
@@ -114,15 +111,45 @@ struct NotificationPreferences: View {
     var body: some View {
         Text(lang("通知与快捷键", "Notifications & Keyboard Shortcuts")).settingHeading()
         SettingGroup {
-            SettingRow(lang("终端已打开时静默", "Suppress Alerts for Open Terminal Sessions")) {
-                Toggle(lang("终端静默", "Suppress Alerts"), isOn: $model.suppressWhenTerminalOpen)
+            if let notifications = model.notifications {
+                NotificationPermissionRow(notifications: notifications, open: model.openNotificationSettings)
             }
-            SettingRow(lang("系统通知权限", "Notification Permissions")) {
-                Button(lang("打开系统设置", "Open System Settings")) { model.openNotificationSettings() }
+            SettingRow(lang("会话提醒与计划异常", "Session Alerts & Schedule Failures")) {
+                Toggle(lang("会话提醒与计划异常", "Session Alerts & Schedule Failures"), isOn: $model.notificationsEnabled)
             }
-            SettingRow(lang("显示菜单栏面板", "Summon Sentinel Popover")) {
+            SettingRow(lang("计划成功时通知", "Notify When a Schedule Succeeds")) {
+                Toggle(lang("计划成功时通知", "Notify When a Schedule Succeeds"), isOn: $model.routineNotificationsEnabled)
+            }
+            SettingRow(lang("静默已在本机终端打开的会话", "Mute Sessions Open in a Local Terminal")) {
+                Toggle(lang("终端静默", "Mute Terminal Sessions"), isOn: $model.suppressWhenTerminalOpen)
+            }
+        }
+        SettingGroup {
+            SettingRow(lang("显示菜单栏面板", "Show Menu Bar Panel")) {
                 Text("⌥⌘M").fontDesign(.monospaced)
             }
+        }
+    }
+}
+
+private struct NotificationPermissionRow: View {
+    @ObservedObject var notifications: NotificationCoordinator
+    @Environment(\.magicLanguage) private var lang
+    let open: () -> Void
+
+    private var status: String {
+        switch notifications.authorizationStatus {
+        case .authorized: lang("系统已允许", "Allowed")
+        case .provisional: lang("仅送达通知中心，不弹出横幅", "Delivered quietly to Notification Center")
+        case .ephemeral: lang("系统临时允许", "Temporarily allowed")
+        case .denied: lang("系统已关闭通知，请在系统设置中允许", "Blocked by macOS. Allow notifications in System Settings.")
+        default: lang("尚未申请权限", "Permission not yet requested")
+        }
+    }
+
+    var body: some View {
+        SettingRow(lang("系统通知权限", "Notification Permissions"), status) {
+            Button(lang("打开系统设置", "Open System Settings"), action: open)
         }
     }
 }
@@ -184,7 +211,7 @@ struct TerminalPreferences: View {
         }
         .sheet(isPresented: $editingVoice) { VoiceEditor(voice: prefs.voice) }
         .sheet(isPresented: $editingStatus) {
-            StatusEditor(line: prefs.statusLine ?? .init(cells: [.session, .branch, .model, .context]))
+            StatusEditor(line: prefs.statusLine ?? .init(cells: TerminalStatusSample.defaults))
         }
     }
 }
@@ -239,10 +266,31 @@ private struct VoiceEditor: View {
     }
 }
 
+extension TerminalStatusSample {
+    static func visible(_ fields: [StatusLineCell], width: Int) -> [(kind: StatusLineCell, text: String, columns: Int)] {
+        var budget = width - columns
+        var kept = cells.filter { fields.contains($0.kind) }
+        for cell in kept { budget -= cell.columns }
+        while budget < 0 { budget += kept.removeFirst().columns }
+        return fields.compactMap { field in kept.first { $0.kind == field } }
+    }
+}
+
 private struct StatusEditor: View {
     @Environment(\.magicLanguage) private var lang
     @Environment(\.magicStyle) private var style
     @State var line: StatusLineConfig
+    @State private var columns = 80
+
+    private func tint(_ cell: StatusLineCell) -> Color {
+        switch cell {
+        case .session: style.secondary
+        case .branch: style.purple
+        case .model: style.brand
+        case .reasoning, .workspace: style.muted
+        case .context: style.ref
+        }
+    }
 
     private func label(_ cell: StatusLineCell) -> String {
         switch cell {
@@ -257,8 +305,15 @@ private struct StatusEditor: View {
 
     var body: some View {
         SettingsEditor(title: lang("终端状态行", "Terminal Status Line"), action: { .prefsSet(.init(statusLine: line)) }) {
-            Text(line.cells.map(label).joined(separator: " · "))
-                .fontDesign(.monospaced).foregroundStyle(line.color == false ? style.primary : style.brand)
+            Stepper(lang("左侧预览 · \(columns) 列", "Left preview · \(columns) columns"), value: $columns, in: 30...80, step: 10)
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    Text(TerminalStatusSample.heading).foregroundStyle(line.color == false ? style.primary : style.brand)
+                    ForEach(TerminalStatusSample.visible(line.cells, width: columns), id: \.kind) { cell in
+                        Text(cell.text).foregroundStyle(line.color == false ? style.primary : tint(cell.kind))
+                    }
+                }.fontDesign(.monospaced).fixedSize()
+            }
             Toggle(lang("状态行上色", "Color Status Line"), isOn: Binding(get: { line.color ?? true }, set: { line.color = $0 }))
             ForEach(line.cells + StatusLineCell.allCases.filter { !line.cells.contains($0) }, id: \.self) { cell in
                 HStack {

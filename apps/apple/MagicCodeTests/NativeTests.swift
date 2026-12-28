@@ -5,6 +5,13 @@ import SwiftUI
 import UserNotifications
 
 final class NativeTests: XCTestCase {
+    func testTerminalPreviewKeepsCustomOrderWhenDroppingLowerPriorityFields() {
+        let fields: [StatusLineCell] = [.workspace, .model, .branch, .session]
+        XCTAssertEqual(TerminalStatusSample.visible(fields, width: 80).map(\.kind), fields)
+        XCTAssertEqual(TerminalStatusSample.visible(fields, width: 40).map(\.kind), [.model, .branch, .session])
+        XCTAssertTrue(TerminalStatusSample.visible([], width: 40).isEmpty)
+    }
+
     func testDiagnosticsArgumentsAndWireAreIndependentOfBuildMode() throws {
         XCTAssertEqual(try Diagnostics.arguments(["--debug", "--log-level", "trace"]), ["--debug", "--log-level", "trace"])
         XCTAssertThrowsError(try Diagnostics.arguments(["--debug", "--no-debug"]))
@@ -110,12 +117,33 @@ final class NativeTests: XCTestCase {
         let cli = home.appendingPathComponent("components/magic-cli")
         try PrivateFiles.write(Data("#!/bin/sh\nexit 0\n".utf8), to: cli, mode: 0o700)
         let components = InstalledComponents(engine: engine.path, cli: cli.path, command: nil)
-        try PrivateFiles.write(JSONEncoder().encode(components), to: ComponentInstallation.directory(home).appendingPathComponent("components.json"))
+        try PrivateFiles.write(JSONEncoder().encode(components), to: ComponentInstallation.registry(home))
     }
     @MainActor private func eventually(_ condition: () -> Bool, seconds: Double = 5, file: StaticString = #filePath, line: UInt = #line) async throws {
         let deadline = Date().addingTimeInterval(seconds)
         while !condition() && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(condition(), "没有观察到所需事实", file: file, line: line)
+    }
+    @MainActor func testAppUpdateConnectsToRegisteredEngineWithoutInstalling() async throws {
+        let (model, _) = try controlledModel(options: ["protocol": NATIVE_PROTOCOL, "version": "0.2.0"])
+        let installer = model.appURL.appendingPathComponent("Contents/Helpers/magic-engine")
+        try PrivateFiles.write(Data("#!/bin/sh\nexit 1\n".utf8), to: installer, mode: 0o700)
+        model.start()
+        try await eventually { model.phase != .starting }
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertTrue(model.store.connected)
+        await model.close()
+    }
+    @MainActor func testEngineOnlyInstallCanConnectEvenWhenCLISetupFails() async throws {
+        let (model, home) = try controlledModel(options: ["protocol": NATIVE_PROTOCOL])
+        let engineOnly = InstalledComponents(engine: try ComponentInstallation.read(home).engine, cli: nil, command: nil)
+        try PrivateFiles.write(JSONEncoder().encode(engineOnly), to: ComponentInstallation.registry(home))
+        let installer = model.appURL.appendingPathComponent("Contents/Helpers/magic-engine")
+        try PrivateFiles.write(Data("#!/bin/sh\necho '{\"error\":\"CLI unavailable\"}'\nexit 1\n".utf8), to: installer, mode: 0o700)
+        model.start()
+        try await eventually { model.engineReady && model.integrationNote.text == "CLI unavailable" }
+        XCTAssertTrue(model.store.connected)
+        await model.close()
     }
     @MainActor func testTerminalTitlesFollowClientLanguage() throws {
         let model = AppModel(validationRoot: try temp())
@@ -126,6 +154,16 @@ final class NativeTests: XCTestCase {
         model.language = .zhHans
         XCTAssertEqual(PreferredTerminal.auto.title(model.language), "自动检测")
         XCTAssertEqual(model.terminalActionTitle, "仅复制命令")
+    }
+
+    @MainActor func testCopyOnlyKeepsTheCommandOnTheClipboardAndFeedbackBrief() async {
+        var clipboard = ""
+        let result = await TerminalLauncher.launch(preferred: .copyOnly, target: .copyOnly, openMode: .newTab,
+            workspace: URL(fileURLWithPath: "/tmp"), customMagicHome: nil, session: "thread", lang: .zhHans) {
+                clipboard = $0
+            }
+        XCTAssertEqual(clipboard, TerminalCommand.copyCommand(session: "thread", nodeId: nil))
+        XCTAssertEqual(result, .copied("已复制接回命令"))
     }
 
     @MainActor func testTerminalLauncherScriptsEscapingAndPreferences() async throws {
@@ -188,6 +226,123 @@ final class NativeTests: XCTestCase {
         XCTAssertEqual(warpWindow?.path, "/new_window")
 
     }
+    private func json(_ value: some Encodable) throws -> Any {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+    }
+
+    @MainActor func testChangingLocalBaseKeepsRemoteDrafts() {
+        let state = WorkbenchState()
+        let local = DesktopTarget("one", nodeId: nil)
+        let remote = DesktopTarget("one", nodeId: "peer")
+        state.drafts = [local: "本机", remote: "对端"]
+        state.createSession()
+        state.newSessionText = "新会话"
+        XCTAssertTrue(state.hasLocalDrafts)
+        state.changeLocalBase()
+        XCTAssertEqual(state.drafts, [remote: "对端"])
+        XCTAssertFalse(state.hasLocalDrafts)
+        XCTAssertTrue(state.hasDrafts)
+    }
+
+    @MainActor func testSentinelKeepsUnreadResultsAndIdleTerminalsAccessible() async throws {
+        let finished = try reasonWork(reason(session: "finished"))
+        var failure = reason(session: "failed")
+        failure.kind = .failed
+        var terminal = try reasonWork(reason(session: "terminal"), terminalOpen: true)
+        terminal.currentNotice = nil
+        let (model, _) = try controlledModel(options: [
+            "protocol": NATIVE_PROTOCOL, "works": try json([finished, reasonWork(failure, terminalOpen: true), terminal])
+        ])
+        model.start()
+        try await eventually { model.works.count == 3 }
+        XCTAssertEqual(model.unreadResults.map(\.session), ["finished", "failed"])
+        XCTAssertEqual(model.idleTerminals.map(\.session), ["terminal"])
+        await model.close()
+    }
+
+    @MainActor private func scrollView(_ view: NSView, matching matches: (NSScrollView) -> Bool = { _ in true }) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, matches(scroll) { return scroll }
+        for child in view.subviews {
+            if let scroll = scrollView(child, matching: matches) { return scroll }
+        }
+        return nil
+    }
+
+    @MainActor func testWorkbenchKeepsTranscriptPositionAcrossResize() async throws {
+        let session = NativeWork(session: "resize", title: "窗口缩放", workspace: ["/tmp/magic-code"],
+            state: .idle, since: 0, gen: 1, affected: false, archived: false, canArchive: true, terminalOpen: false)
+        let history = (1...32).map { index -> RichEntry in
+            let id = Double(index)
+            if index.isMultiple(of: 2) {
+                let text = String(repeating: "检查工作台窗口大小改变后的会话布局。", count: 5 + index % 9)
+                return .init(id: id, kind: .assistant, blocks: [.prose(.init(spans: [.init(text: text)]))])
+            }
+            let output = (1...(index % 12 + 2)).map { "Test case \($0) passed" }.joined(separator: "\n")
+            let step = RichStep(id: id, name: "exec", detail: "bun test", ok: true, output: output)
+            return .init(id: id, kind: .activity, blocks: [], activity: .init(steps: [step], inspections: 0, tests: 0, failed: false))
+        }
+        var other = session
+        other.session = "other"
+        other.workspace = ["/tmp/other"]
+        let (model, _) = try controlledModel(options: [
+            "protocol": NATIVE_PROTOCOL, "works": try json([session, other]), "history": [session.session: try json(history)]
+        ])
+        model.start()
+        try await eventually { model.store.connected }
+        model.workbench.showSession(DesktopTarget(session.session, nodeId: nil))
+        let window = offscreenWindow(titled: "工作台")
+        defer { window.close() }
+        let initial = NSSize(width: 1120, height: 720)
+        window.setContentSize(initial)
+        let host = NSHostingView(rootView: MacWorkbenchWindow(model: model).magicAppearance(theme: .obsidian, language: .zhHans))
+        window.contentView = host
+        window.orderBack(nil)
+        let enlarged = NSSize(width: 1680, height: 1020)
+        try await eventually { self.scrollView(host) { $0.bounds.width > initial.width / 2 } != nil }
+        let scroll = try XCTUnwrap(scrollView(host) { $0.bounds.width > initial.width / 2 })
+        let document = try XCTUnwrap(scroll.documentView)
+        func atBottom() -> Bool {
+            let visible = scroll.documentVisibleRect
+            return abs(document.bounds.maxY - visible.maxY) <= 1
+        }
+        try await eventually { document.bounds.height > 2 * scroll.bounds.height && atBottom() }
+        for size in [enlarged, initial] {
+            let width = scroll.bounds.width
+            window.setContentSize(size)
+            try await eventually { scroll.bounds.width != width && atBottom() }
+        }
+
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.documentVisibleRect.minY - 2 * scroll.bounds.height))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await eventually { !atBottom() }
+        let width = scroll.bounds.width
+        model.workbench.collapsedProjects.insert(DesktopTarget(other.workspace[0], nodeId: nil))
+        window.setFrame(NSRect(origin: window.frame.origin, size: enlarged), display: true, animate: true)
+        try await eventually { scroll.bounds.width > width }
+        XCTAssertFalse(atBottom())
+        await model.close()
+    }
+
+    @MainActor func testFilePreviewCanScrollToLaterLongLines() async throws {
+        let patch = FilePatch(path: "Notes.md", lines: [
+            .init(kind: .context, row: 0, newLine: 1, tokens: [.init(text: "# Notes", role: .plain)]),
+            .init(kind: .context, row: 1, newLine: 2, tokens: [.init(text: String(repeating: "long ", count: 40), role: .plain)])
+        ])
+        let window = offscreenWindow(titled: "Notes.md")
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 480, height: 180))
+        let host = NSHostingView(rootView: UnifiedAndSplitDiffView(patch: patch).frame(width: 480, height: 180))
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(scrollView(host))
+        let document = try XCTUnwrap(scroll.documentView)
+        try await eventually { document.bounds.width > scroll.documentVisibleRect.width }
+        document.scrollToVisible(NSRect(x: document.bounds.maxX - 1, y: 0, width: 1, height: 1))
+        XCTAssertGreaterThan(scroll.documentVisibleRect.minX, 0)
+        XCTAssertEqual(scroll.documentVisibleRect.maxX, document.bounds.maxX, accuracy: 1)
+    }
+
     @MainActor private func hostView<V: View>(_ content: V, size: NSSize, appearance: NSAppearance.Name) async throws -> NSWindow {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: appearance); window.isReleasedWhenClosed = false
@@ -228,28 +383,32 @@ final class NativeTests: XCTestCase {
         return window
     }
 
-    /// 长期窗口在前台存在 ⇒ `.regular`（Dock 有图标、Cmd+Tab 切得到）；全部关掉 ⇒ 回 `.accessory`。
-    /// 策略没变就不该再调一次——重复结算不是一次切换。
-    @MainActor func testLongLivedWindowDrivesActivationPolicyBothWays() async throws {
+    @MainActor func testLongLivedWindowsKeepDockAccessUntilTheLastClose() {
         _ = NSApplication.shared
-        let policy = LongLivedWindows(observing: false), spy = PolicySpy(); spy.install(policy)
-        let window = offscreenWindow(titled: "设置")
-        defer { window.orderOut(nil) }
-        policy.register(window)
-        XCTAssertTrue(spy.log.isEmpty, "只登记还不算「在前台存在」")
-        window.orderBack(nil)
-        policy.settle()
-        XCTAssertEqual(spy.log, [.regular], "长期窗口出现 ⇒ Dock 图标与 Cmd+Tab")
-        policy.settle(); policy.settle()
-        XCTAssertEqual(spy.log.count, 1, "策略已经对了就不再切（幂等）")
-        window.close()
-        policy.settle()
-        XCTAssertEqual(spy.log, [.regular, .accessory], "长期窗口全部关掉 ⇒ 回菜单栏形态")
+        let policy = LongLivedWindows(), spy = PolicySpy(); spy.install(policy)
+        let settings = offscreenWindow(titled: "设置"), workbench = offscreenWindow(titled: "工作台")
+        policy.show(settings)
+        XCTAssertEqual(spy.log, [.regular])
+        settings.orderOut(nil)
+        XCTAssertTrue(policy.hasUnminimizedWindow, "暂时不可见时仍可通过 Dock 返回")
+        policy.show(settings)
+        policy.show(workbench)
+        policy.show(settings)
+        XCTAssertEqual(policy.presentCount, 2)
+        workbench.performClose(nil)
+        XCTAssertEqual(policy.presentCount, 1)
+        XCTAssertEqual(spy.log, [.regular])
+        settings.performClose(nil)
+        XCTAssertFalse(policy.hasUnminimizedWindow)
         XCTAssertEqual(policy.presentCount, 0)
+        XCTAssertEqual(spy.log, [.regular, .accessory])
+        policy.show(workbench)
+        workbench.close()
+        XCTAssertEqual(spy.log, [.regular, .accessory, .regular, .accessory])
     }
     @MainActor func testUnregisteredTransientWindowLeavesPolicyAlone() async throws {
         _ = NSApplication.shared
-        let policy = LongLivedWindows(observing: false), spy = PolicySpy(); spy.install(policy)
+        let policy = LongLivedWindows(), spy = PolicySpy(); spy.install(policy)
         let panel = offscreenWindow(titled: "菜单栏面板")
         defer { panel.orderOut(nil) }
         panel.orderBack(nil)
@@ -646,7 +805,6 @@ extension NativeTests {
                 .init(id: 3, name: "edit", detail: "KeychainTokenStore", ok: true)
             ], inspections: 6, tests: 2, elapsedMs: 1400, failed: false))
         ]
-        func json(_ value: some Encodable) throws -> Any { try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) }
         let (model, _) = try controlledModel(options: [
             "protocol": NATIVE_PROTOCOL, "reports": try json(reports), "schedules": try json([plan]),
             "works": try json([swarm, question, scheduled]), "history": ["audit": try json(history), "transport-spki": try json(history)],
@@ -657,11 +815,13 @@ extension NativeTests {
         XCTAssertEqual(model.mark, .attention)
         XCTAssertEqual(model.localImpact.map(\.session), ["coordinator", "ask", "daily"])
         XCTAssertEqual(model.active.map(\.session), ["coordinator", "daily"])
+        XCTAssertEqual(model.store.runningSessionCount, 1)
+        XCTAssertTrue(question.acceptsFollowUp)
         await model.connectDirect { XCTAssertFalse($0 === model.sentinel) }
         XCTAssertFalse(model.store === model.sentinel)
         XCTAssertEqual(model.localImpact.map(\.session), ["coordinator", "ask", "daily"])
         XCTAssertEqual(model.mark, .attention)
-        model.connectLocal()
+        await model.connectLocal()
         XCTAssertTrue(model.store === model.sentinel)
         let size = NSSize(width: 1120, height: 720)
         for dark in [true, false] {

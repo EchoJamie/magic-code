@@ -9,7 +9,6 @@ struct WorkbenchInbox: View {
     @State private var reportGit: NativeGitContext?
     @State private var scope = Scope.all
     @State private var undo: CompanionReport?
-    @State private var saving = false
     @State private var question: DesktopTarget?
     @State private var linkedReport: CompanionReport?
 
@@ -32,14 +31,18 @@ struct WorkbenchInbox: View {
     private var missingReport: DesktopTarget? {
         state.report.flatMap { target in store.reports.contains { key($0) == target } ? nil : target }
     }
+    private var initialItem: DesktopTarget? {
+        guard state.report == nil, question == nil else { return nil }
+        return reports.first.map(key) ?? visible.first.map(key)
+    }
     private var selected: CompanionReport? {
-        guard question == nil else { return nil }
-        if let report = reports.first(where: { state.report == nil || key($0) == state.report }) { return report }
-        return linkedReport.flatMap { key($0) == state.report && $0.inboxStatus == status ? $0 : nil }
+        guard let report = state.report else { return nil }
+        if let row = reports.first(where: { key($0) == report }) { return row }
+        return linkedReport.flatMap { key($0) == report && $0.inboxStatus == status ? $0 : nil }
     }
     private var activeWork: NativeWork? {
-        guard state.report == nil, selected == nil else { return nil }
-        return visible.first { question == nil || key($0) == question }
+        guard state.report == nil, let question else { return nil }
+        return visible.first { key($0) == question }
     }
     private var target: DesktopTarget? {
         if let selected { return DesktopTarget(selected.sessionId, nodeId: selected.nodeId) }
@@ -56,13 +59,13 @@ struct WorkbenchInbox: View {
         let path = URL(fileURLWithPath: row.workspace).lastPathComponent
         return row.nodeId == nil ? path : path + " · " + row.nodeName
     }
-    private func key(_ work: NativeWork) -> DesktopTarget { store.target(work.session, nodeId: work.origin?.nodeId) }
+    private func key(_ work: NativeWork) -> DesktopTarget { store.target(work.session, origin: work.origin) }
 
     var body: some View {
         VStack(spacing: 0) {
             let subtitle = urgent.isEmpty ? "" : lang("\(urgent.count) 项待拍板 · ", "\(urgent.count) Needs You · ")
             WorkbenchHeader(model: model, title: lang("收件箱", "Inbox"), subtitle: subtitle + lang("\(unread) 未读", "\(unread) unread")) {
-                if let selected, !state.archived { archiveButton(selected, toolbar: true) }
+                if let selected { archiveButton(selected) }
                 TerminalButton(model: model)
             }
             HStack(spacing: 0) {
@@ -75,6 +78,17 @@ struct WorkbenchInbox: View {
         }
         .onChange(of: visible.map(key)) { _, items in
             if let question, !items.contains(question) { self.question = nil }
+        }
+        .onChange(of: initialItem, initial: true) { _, first in
+            guard let first else { return }
+            if reports.isEmpty { question = first }
+            else { state.updateReportSelection(in: reports.map(key)) }
+        }
+        .onChange(of: store.reports, initial: true) { previous, current in
+            guard let report = state.report,
+                  current.contains(where: { key($0) == report && $0.inboxStatus != status }) else { return }
+            let oldKeys = previous.filter { matches($0.nodeId) && $0.inboxStatus == status }.map(key)
+            state.updateReportSelection(in: reports.map(key), replacing: oldKeys, moved: report)
         }
         .onChange(of: state.report, initial: true) { _, report in
             if let report {
@@ -91,6 +105,9 @@ struct WorkbenchInbox: View {
                 try Task.checkCancellation()
                 linkedReport = result.report
                 linkedReport?.nodeId = target.nodeId
+                if let linkedReport, linkedReport.inboxStatus != status {
+                    state.updateReportSelection(in: reports.map(key), moved: target)
+                }
             } catch { if !Task.isCancelled { store.error = error.localizedDescription } }
         }
         .background(InboxKeyboard(handle: handleKey))
@@ -115,7 +132,7 @@ struct WorkbenchInbox: View {
             HStack(spacing: 6) {
                 DesktopTabs([(false, lang("未读 (\(unread))", "Unread (\(unread))")),
                              (true, lang("已归档 (\(archived))", "Archived (\(archived))"))], selection: Binding(get: { state.archived }, set: selectFolder))
-                    .help(lang("切换筛选 · F", "Switch filter · F"))
+                    .help(lang("F 切换未读与已归档 · J 下一项 · K 上一项", "F switches between Unread and Archived · J next · K previous"))
                 Spacer(minLength: 0)
                 Button {
                     state.report = nil
@@ -124,10 +141,13 @@ struct WorkbenchInbox: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "slider.horizontal.3")
-                        Text(scope == .all ? "J/K · E" : scope == .local ? lang("本机", "Local") : lang("远端", "Remote"))
+                        Text(scope == .all ? lang("全部", "All") : scope == .local ? lang("本机", "Local") : lang("远端", "Remote"))
                     }.lineLimit(1).foregroundStyle(style.muted)
                 }.buttonStyle(.plain).help(lang("全部 / 本机 / 远端", "All / Local / Remote"))
             }.padding(.horizontal, 12).frame(height: 40).desktopRule(style.hairline)
+            if let note = store.reportNotes[status] {
+                PartialResultsButton(note) { store.refreshInbox() }.padding(8)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -192,7 +212,7 @@ struct WorkbenchInbox: View {
                                 }
                             }
                         if let message = selected.error {
-                            Text(message).foregroundStyle(style.danger).textSelection(.enabled)
+                            Text(message).foregroundStyle(selected.outcome.color(style)).textSelection(.enabled)
                         }
                         if let fault = store.schedules.first(where: {
                             $0.status == .faulted && $0.id == selected.scheduleId
@@ -203,7 +223,7 @@ struct WorkbenchInbox: View {
                                 state.showSchedules()
                             }.foregroundStyle(style.danger)
                         }
-                        if let summary = selected.summary {
+                        if let summary = selected.summary, summary != selected.error {
                             Text(summary).font(.system(size: 14)).lineSpacing(4).textSelection(.enabled)
                         }
                         DesktopTranscriptView(store: store, session: target, mode: .report, reportAtTop: reportAtTop)
@@ -212,10 +232,8 @@ struct WorkbenchInbox: View {
                 .onScrollGeometryChange(for: Bool.self) { geometry in
                     geometry.contentOffset.y + geometry.contentInsets.top <= 0
                 } action: { _, reached in reportAtTop = reached }
-                HStack(spacing: 10) {
-                    if !state.archived { archiveButton(selected, toolbar: false) }
-                    WorkbenchComposer(model: model, target: target, report: true)
-                }.padding(.horizontal, 20).frame(height: 52).background(style.sidebar).desktopRule(style.hairline, edge: .top)
+                WorkbenchComposer(model: model, target: target, report: true)
+                    .padding(.horizontal, 20).frame(height: 52).background(style.sidebar).desktopRule(style.hairline, edge: .top)
             }.id(target)
         } else if let work = activeWork {
             ScrollView {
@@ -235,8 +253,7 @@ struct WorkbenchInbox: View {
     }
 
     private func reportHeader(_ report: CompanionReport) -> some View {
-        let failed = report.outcome != .succeeded
-        return HStack {
+        HStack {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     Text(folder(report))
@@ -255,30 +272,37 @@ struct WorkbenchInbox: View {
             if !store.canAccessReport(nodeId: report.nodeId) {
                 Text(lang("离线缓存", "Cached")).foregroundStyle(style.muted)
             }
-            Text(failed ? lang("运行失败", "Failed") : lang("只读战报", "Read-only report"))
-                .font(.system(size: 11, design: .monospaced)).foregroundStyle(failed ? style.danger : style.muted)
+            Text(report.outcome.title(lang))
+                .font(.system(size: 11, design: .monospaced)).foregroundStyle(report.outcome.color(style))
                 .padding(.horizontal, 8).padding(.vertical, 3).background(style.badge, in: RoundedRectangle(cornerRadius: 4))
         }.padding(.bottom, 14).desktopRule(style.hairline)
     }
 
-    private func archiveButton(_ report: CompanionReport, toolbar: Bool) -> some View {
-        Button { archive(report) } label: {
+    private func archiveButton(_ report: CompanionReport) -> some View {
+        let restore = state.archived
+        let start = report.nodeId == nil && !store.canAccessReport(nodeId: nil)
+        return Button { archive(report, restore: restore) } label: {
             HStack(spacing: 6) {
-                Image(systemName: toolbar ? "archivebox" : "checkmark")
-                Text(report.nodeId == nil && !store.canAccessReport(nodeId: nil)
-                     ? lang("启动并归档", "Start & Archive") : lang("归档", "Archive"))
-                WorkbenchKey(label: "E")
+                if restore {
+                    Image(systemName: "tray.and.arrow.up")
+                    Text(start ? lang("启动并恢复未读", "Start & Mark Unread") : lang("恢复未读", "Mark Unread"))
+                } else {
+                    Image(systemName: "archivebox")
+                    Text(start ? lang("启动并归档", "Start & Archive") : lang("归档", "Archive"))
+                    WorkbenchKey(label: "E")
+                }
             }
-        }.buttonStyle(DesktopButtonStyle(height: toolbar ? 28 : 32)).disabled(saving || report.nodeId != nil && !store.connected)
+        }.buttonStyle(DesktopButtonStyle()).disabled(state.savingReport != nil || report.nodeId != nil && !store.connected)
     }
 
     private func archive(_ report: CompanionReport, restore: Bool = false) {
-        guard !saving, report.nodeId == nil || store.connected else { return }
+        guard state.savingReport == nil, report.nodeId == nil || store.connected else { return }
         let base = model.base
-        saving = true
         let selection = key(report)
+        let previous = (report: state.report, archived: state.archived, question: question, scope: scope)
+        state.savingReport = selection
         Task {
-            defer { saving = false }
+            defer { state.savingReport = nil }
             do {
                 if report.nodeId == nil && !store.canAccessReport(nodeId: nil) {
                     try await model.startForReport()
@@ -289,7 +313,9 @@ struct WorkbenchInbox: View {
                     command: .scheduleInboxSetStatus(.init(runId: report.id, status: restore ? .unread : .archived)))))
                 if restore {
                     undo = nil
-                    state.showReport(report.id, nodeId: selection.nodeId)
+                    if question == previous.question, scope == previous.scope {
+                        state.restoreReportSelection(replacing: previous.report, fromArchive: previous.archived)
+                    }
                 } else {
                     if selected.map(key) == selection {
                         state.report = WorkbenchState.afterArchive(selection, in: reports.map(key))

@@ -81,6 +81,7 @@ struct MemoryReader: View {
     }
 
     private func fetch(_ request: CompanionRequest) {
+        failure = nil
         busy = true
         Task {
             defer { busy = false }

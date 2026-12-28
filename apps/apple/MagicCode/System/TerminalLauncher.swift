@@ -40,23 +40,10 @@ enum TerminalOpenMode: String, CaseIterable, Codable, Sendable {
     case newWindow
 }
 
-enum TerminalLaunchStatus: Equatable, Sendable {
-    case launched(PreferredTerminal)
-    case warpOpenedAndCopied
-    case copiedOnly
-    case fallbackCopied(reason: String, needsAutomationPermission: Bool)
-}
-
-struct TerminalLaunchOutcome: Equatable, Sendable {
-    let terminal: PreferredTerminal
-    let status: TerminalLaunchStatus
-    let copiedCommand: String
-    let message: String
-
-    var needsAutomationPermission: Bool {
-        if case .fallbackCopied(_, let needs) = status { return needs }
-        return false
-    }
+enum TerminalLaunchOutcome: Equatable, Sendable {
+    case launched
+    case copied(String)
+    case fallbackCopied(String)
 }
 
 enum TerminalLauncherError: Error, Equatable {
@@ -253,14 +240,9 @@ struct TerminalLauncher {
                 let name = preferred.title(lang)
                 message = lang("未检测到 \(name)，已复制接回命令", "\(name) not found. Resume command copied.")
             } else {
-                message = lang("已复制接回命令：\(copied)", "Resume command copied: \(copied)")
+                message = lang("已复制接回命令", "Resume command copied")
             }
-            return TerminalLaunchOutcome(
-                terminal: .copyOnly,
-                status: .copiedOnly,
-                copiedCommand: copied,
-                message: message
-            )
+            return .copied(message)
         }
 
         if target == .warp {
@@ -268,40 +250,20 @@ struct TerminalLauncher {
             let localWarpPath = nodeId == nil ? workspace : FileManager.default.homeDirectoryForCurrentUser
             guard let appURL = applicationURL(for: .warp),
                   let url = warpURL(workspace: localWarpPath, openMode: openMode) else {
-                return TerminalLaunchOutcome(
-                    terminal: .copyOnly,
-                    status: .fallbackCopied(reason: "无法构造 Warp 打开链接", needsAutomationPermission: false),
-                    copiedCommand: copied,
-                    message: lang("无法直接打开 Warp，已复制接回命令", "Could not open Warp directly. Resume command copied.")
-                )
+                return .fallbackCopied(lang("无法直接打开 Warp，已复制接回命令", "Could not open Warp directly. Resume command copied."))
             }
             let activated = await activateSingleInstance(appURL: appURL)
             let opened = activated && NSWorkspace.shared.open(url)
             if opened {
-                return TerminalLaunchOutcome(
-                    terminal: .warp,
-                    status: .warpOpenedAndCopied,
-                    copiedCommand: copied,
-                    message: lang("已在 Warp 打开目录，已复制接回命令，按 ⌘V 运行", "Opened the directory in Warp. Paste the resume command with ⌘V.")
-                )
+                return .copied(lang("已复制接回命令，请在 Warp 按 ⌘V 粘贴", "Opened the directory in Warp. Paste the resume command with ⌘V."))
             }
-            return TerminalLaunchOutcome(
-                terminal: .warp,
-                status: .fallbackCopied(reason: "Warp 打开失败", needsAutomationPermission: false),
-                copiedCommand: copied,
-                message: lang("Warp 打开失败，已复制接回命令", "Could not open Warp. Resume command copied.")
-            )
+            return .fallbackCopied(lang("Warp 打开失败，已复制接回命令", "Could not open Warp. Resume command copied."))
         }
 
         let name = target.title(lang)
         guard let appURL = applicationURL(for: target) else {
             copyText(copied)
-            return TerminalLaunchOutcome(
-                terminal: .copyOnly,
-                status: .fallbackCopied(reason: "未检测到 \(name)", needsAutomationPermission: false),
-                copiedCommand: copied,
-                message: lang("未检测到 \(name)，已复制接回命令", "\(name) not found. Resume command copied.")
-            )
+            return .fallbackCopied(lang("未检测到 \(name)，已复制接回命令", "\(name) not found. Resume command copied."))
         }
 
         let script: String
@@ -335,23 +297,13 @@ struct TerminalLauncher {
                 )
             case .auto, .warp, .copyOnly:
                 copyText(copied)
-                return TerminalLaunchOutcome(
-                    terminal: .copyOnly,
-                    status: .copiedOnly,
-                    copiedCommand: copied,
-                    message: lang("已复制接回命令：\(copied)", "Resume command copied: \(copied)")
-                )
+                return .copied(lang("已复制接回命令", "Resume command copied"))
             }
         } catch {
             copyText(copied)
             let message = lang("路径或会话标识包含不支持的控制字符，已转为复制接回命令。",
                                "The path or session ID contains unsupported control characters. Resume command copied.")
-            return TerminalLaunchOutcome(
-                terminal: target,
-                status: .fallbackCopied(reason: message, needsAutomationPermission: false),
-                copiedCommand: copied,
-                message: message
-            )
+            return .fallbackCopied(message)
         }
 
         _ = await activateSingleInstance(appURL: appURL)
@@ -359,12 +311,7 @@ struct TerminalLauncher {
             var errorInfo: NSDictionary?
             appleScript.executeAndReturnError(&errorInfo)
             if errorInfo == nil {
-                return TerminalLaunchOutcome(
-                    terminal: target,
-                    status: .launched(target),
-                    copiedCommand: copied,
-                    message: lang("已向 \(name) 发送接回命令", "Sent resume command to \(name)")
-                )
+                return .launched
             }
             let errorNumber = (errorInfo?[NSAppleScript.errorNumber] as? NSNumber)?.intValue
             let brief = (errorInfo?[NSAppleScript.errorBriefMessage] as? String)
@@ -375,21 +322,11 @@ struct TerminalLauncher {
             let message = needsPermission
                 ? lang("请在「系统设置 › 隐私与安全性 › 自动化」允许控制 \(name)；已复制接回命令", "Allow control of \(name) in System Settings › Privacy & Security › Automation. Resume command copied.")
                 : lang("打开 \(name) 失败（\(brief)），已复制接回命令", "Could not open \(name) (\(brief)). Resume command copied.")
-            return TerminalLaunchOutcome(
-                terminal: target,
-                status: .fallbackCopied(reason: brief, needsAutomationPermission: needsPermission),
-                copiedCommand: copied,
-                message: message
-            )
+            return .fallbackCopied(message)
         }
 
         copyText(copied)
-        return TerminalLaunchOutcome(
-            terminal: target,
-            status: .fallbackCopied(reason: "无法编译 AppleScript", needsAutomationPermission: false),
-            copiedCommand: copied,
-            message: lang("无法启动 \(name)，已复制接回命令", "Could not launch \(name). Resume command copied.")
-        )
+        return .fallbackCopied(lang("无法启动 \(name)，已复制接回命令", "Could not launch \(name). Resume command copied."))
     }
 
     /// Always reuse a single host terminal process.

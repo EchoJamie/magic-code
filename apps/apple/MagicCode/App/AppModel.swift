@@ -39,12 +39,11 @@ enum AppAppearance: String, CaseIterable {
     var debugMode = false
     var logDirectory: String { base.appendingPathComponent("logs").path }
     var logProblem: String?
-    var integrationNote: String?
-    var terminalLaunchNotice: String?
+    let integrationNote = TransientNotice()
     var showMainWindow: (() -> Void)?
     var showSettingsWindow: (() -> Void)?
     var diagnosticsArguments: [String] = []
-    var cliDirectory: String
+    var cliDirectory: String { didSet { defaults.set(cliDirectory, forKey: "cliDirectory") } }
     var appearance: AppAppearance { didSet { defaults.set(appearance.rawValue, forKey: "appAppearance"); updateAppearance() } }
     var language: MagicLanguage { didSet { defaults.set(language.rawValue, forKey: "appLanguage"); notifications?.language = language } }
     var theme: MagicTheme { didSet { defaults.set(theme.rawValue, forKey: "appTheme") } }
@@ -52,8 +51,9 @@ enum AppAppearance: String, CaseIterable {
     var openMode: TerminalOpenMode { didSet { defaults.set(openMode.rawValue, forKey: "terminalOpenMode") } }
     var terminalActionTitle: String {
         let target = TerminalLauncher.resolveTerminal(preferred: preferredTerminal)
+        if target == .warp { return language("打开 Warp 并复制命令", "Open Warp and Copy Command") }
         let name = target.title(language)
-        return target == .copyOnly ? name : language("用 \(name) 打开", "Open in \(name)")
+        return target == .copyOnly ? name : language("在 \(name) 中接回", "Resume in \(name)")
     }
     var canChangeLogin: Bool { !isValidation || validationAllows("login") }
     var canChangeNotifications: Bool { !isValidation || validationAllows("notifications") }
@@ -63,8 +63,8 @@ enum AppAppearance: String, CaseIterable {
             guard canChangeLogin else { return }
             do {
                 if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-                integrationNote = language("登录设置已更新", "Login settings updated")
-            } catch { integrationNote = error.localizedDescription }
+                integrationNote.show(language("登录设置已更新", "Login settings updated"))
+            } catch { integrationNote.show(error.localizedDescription, isError: true) }
         }
     }
     var routineNotificationsEnabled: Bool {
@@ -114,6 +114,10 @@ enum AppAppearance: String, CaseIterable {
         if systemTest { setupValidation() }
         #endif
         sentinel.onSourceChange = workbench.clearSession
+        sentinel.isReadingReports = { [weak self] source, status in
+            guard let self, store === source, workbench.page == .inbox, LongLivedWindows.shared.workbenchOpen else { return false }
+            return status == (workbench.archived ? .archived : .unread)
+        }
         sentinel.onProjection = { [weak self] projection in self?.observe(projection) }
         sentinel.onDisconnect = { [weak self] in
             guard let self else { return }
@@ -133,6 +137,30 @@ enum AppAppearance: String, CaseIterable {
     func openSettings() { showSettingsWindow?() }
     func openWorkbench() { showMainWindow?() }
 
+    // 通知和菜单栏都能切换工作台的节点；先让当前表单完成，避免切页销毁输入。
+    func openFromSentinel(_ route: @escaping (WorkbenchState) -> Void) {
+        Task {
+            await LongLivedWindows.shared.finishEditing(in: "workbench")
+            await returnToSentinel()
+            route(workbench)
+            openWorkbench()
+        }
+    }
+
+    func confirmDiscardingDrafts(title: String, action: String, switchingBase: Bool = false) -> Bool {
+        let hasDrafts = switchingBase ? workbench.hasLocalDrafts || sentinel.hasLocalFeedbackDraft
+                                     : workbench.hasDrafts || sentinel.hasFeedbackDraft
+        guard hasDrafts else { return true }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = switchingBase
+            ? language("将丢弃本机草稿及当前目录下的审批附言。远端会话的消息草稿会保留。", "Local drafts and approval notes in this directory will be discarded. Remote message drafts will be kept.")
+            : language("本机和远端会话中尚未发送的内容将丢失。", "Unsent drafts in local and remote sessions will be lost.")
+        alert.addButton(withTitle: language("取消", "Cancel"))
+        alert.addButton(withTitle: action)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
     private func configureNotifications() {
         guard let notifications else { return }
         let receiver = defaults.string(forKey: "notificationReceiverId") ?? "macos:\(UUID().uuidString)"
@@ -143,17 +171,18 @@ enum AppAppearance: String, CaseIterable {
         notifications.maySend = { [weak self] in self?.canChangeNotifications == true }
         notifications.language = language
         notifications.openSchedule = { [weak self] id, node in
-            guard let self else { return }
-            returnToSentinel()
-            workbench.schedule = DesktopTarget(id, nodeId: node)
-            workbench.showSchedules()
-            openWorkbench()
+            self?.openFromSentinel {
+                $0.schedule = DesktopTarget(id, nodeId: node)
+                $0.showSchedules()
+            }
         }
         notifications.openReport = { [weak self] id, node in
             guard let self else { return }
-            returnToSentinel()
-            workbench.showReport(id, nodeId: sentinel.target(id, nodeId: node).nodeId)
-            openWorkbench()
+            openFromSentinel { state in
+                let key = self.sentinel.target(id, nodeId: node)
+                state.showReport(id, nodeId: key.nodeId)
+                state.archived = self.sentinel.reports.first { $0.id == id && $0.nodeId == key.nodeId }?.inboxStatus == .archived
+            }
         }
         sentinel.onSchedules = { [weak self] plans in
             self?.notifications?.observeSchedules(plans)
@@ -162,16 +191,16 @@ enum AppAppearance: String, CaseIterable {
             guard let self else { return false }
             return suppressWhenTerminalOpen && !sentinel.isRemote
         }
-        notifications.failure = { [weak self] message in self?.integrationNote = message }
+        notifications.failure = { [weak self] message in self?.integrationNote.show(message, isError: true) }
         notifications.openRoute = { [weak self] route in
             guard let self else { return }
-            returnToSentinel()
-            if route.base == sentinel.identity?.base {
-                workbench.showSession(sentinel.target(route.session, nodeId: route.nodeId), source: route.notice.source)
-            } else {
-                sentinel.error = language("通知来自另一个数据目录", "Notification belongs to another data directory")
+            openFromSentinel { workbench in
+                if route.base == self.sentinel.identity?.base {
+                    workbench.showSession(self.sentinel.target(route.session, nodeId: route.nodeId), source: route.notice.source)
+                } else {
+                    self.sentinel.error = self.language("通知来自另一个数据目录", "Notification belongs to another data directory")
+                }
             }
-            openWorkbench()
         }
         notifications.currentWorksByKey = { [weak self] keys in
             guard let self else { return [] }
@@ -208,6 +237,12 @@ enum AppAppearance: String, CaseIterable {
     var works: [NativeWork] { sentinel.projection?.works ?? [] }
     var localImpact: [NativeWork] { sentinel.isRemote ? [] : works.filter { !$0.isRemote && $0.affected } }
     var active: [NativeWork] { works.filter { $0.state == .running || $0.state == .stopping } }
+    var unreadResults: [NativeWork] {
+        works.filter { $0.currentNotice?.unread == true && ($0.currentNotice?.kind == .done || $0.currentNotice?.kind == .failed) }
+    }
+    var idleTerminals: [NativeWork] {
+        works.filter { $0.terminalOpen && $0.state == .idle && $0.currentNotice?.unread != true }
+    }
     var urgent: [NativeWork] { works.filter { $0.pendingQuestion != nil || $0.currentNotice?.kind == .needsYou || $0.state == .waiting } }
     var faults: [CompanionSchedule] { sentinel.schedules.filter { $0.status == .faulted } }
     var unread: [CompanionReport] { sentinel.reports.filter { $0.inboxStatus == .unread } }
@@ -221,21 +256,33 @@ enum AppAppearance: String, CaseIterable {
 
     func start() {
         updateAppearance()
-        control(CommandLine.arguments.contains("--settings") ? "status" : "start", install: true)
+        control(CommandLine.arguments.contains("--settings") ? "status" : "start", startup: true)
         Task { await notifications?.refreshAuthorization() }
     }
-    func returnToSentinel() {
-        if direct != nil { direct = nil }
+    private func returnToSentinel() async {
+        guard direct != nil else { return }
+        await LongLivedWindows.shared.finishRemoteSettings()
+        direct = nil
     }
 
-    func connectLocal() {
-        if direct != nil { returnToSentinel() }
+    func connectLocal() async {
+        if direct != nil { await returnToSentinel() }
         else { control("status") }
     }
 
+    func forgetRemote() async throws {
+        if store.isRemote { await LongLivedWindows.shared.finishRemoteSettings() }
+        try PairingKeychain.remove()
+        if direct != nil { direct = nil }
+        let wasRemote = sentinel.isRemote
+        sentinel.forgetPairing()
+        if wasRemote { control("status") }
+    }
+
     func connectDirect(_ connect: (CompanionStore) async throws -> Void) async rethrows {
+        await LongLivedWindows.shared.finishRemoteSettings()
         if sentinel.connected && !sentinel.isRemote {
-            let remote = CompanionStore()
+            let remote = CompanionStore(directFrom: sentinel)
             try await connect(remote)
             direct = remote
         } else {
@@ -261,7 +308,7 @@ enum AppAppearance: String, CaseIterable {
     }
 
     func startEngine() { control("start") }
-    func changeBase(_ base: URL?) { control("switch", parent: base ?? userHome) }
+    func changeBase(_ base: URL) { control("switch", parent: base) }
     func stop() {
         if localImpact.isEmpty { control("stop"); return }
         let alert = NSAlert()
@@ -272,16 +319,26 @@ enum AppAppearance: String, CaseIterable {
         if alert.runModal() == .alertSecondButtonReturn { control("stop") }
     }
 
-    private func control(_ action: String, parent: URL? = nil, install: Bool = false) {
+    private func control(_ action: String, parent: URL? = nil, startup: Bool = false) {
         serviceTask?.cancel()
         serviceTask = Task {
             do {
-                if install && FileManager.default.isExecutableFile(atPath: appURL.appendingPathComponent("Contents/Helpers/magic-engine").path) {
-                    let installed = try await ComponentInstallation.install(app: appURL, home: userHome, legacyParent: defaults.string(forKey: "baseDirectory"))
-                    if let command = installed.command { cliDirectory = URL(fileURLWithPath: command).deletingLastPathComponent().path }
+                let components: InstalledComponents
+                if startup && !FileManager.default.fileExists(atPath: ComponentInstallation.registry(userHome).path) {
+                    components = try await ComponentInstallation.install(app: appURL, home: userHome, legacyParent: defaults.string(forKey: "baseDirectory"))
                     defaults.removeObject(forKey: "baseDirectory")
+                } else {
+                    components = try ComponentInstallation.read(userHome)
                 }
-                let engine = try ComponentInstallation.engine(userHome)
+                let engine = try components.engineURL
+                if startup {
+                    if let command = components.command {
+                        cliDirectory = URL(fileURLWithPath: command).deletingLastPathComponent().path
+                    } else if components.cli == nil && defaults.string(forKey: "cliDirectory") == nil {
+                        // 仅装过 Engine 时独立补齐终端入口，不阻塞连接，也不重装用户已移除的 CLI。
+                        installCLI()
+                    }
+                }
                 if action == "start" { phase = .starting }
                 if action == "stop" || action == "switch" { phase = .stopping }
                 var result = try await EngineControl.run(engine: engine, action: action, home: userHome, parent: parent,
@@ -292,18 +349,15 @@ enum AppAppearance: String, CaseIterable {
                     result = try await EngineControl.run(engine: engine, action: "status", home: userHome)
                 }
                 try Task.checkCancellation()
-                if action == "switch" || result.state != "ready" { returnToSentinel() }
+                if action == "switch" || result.state != "ready" { await returnToSentinel() }
                 if let path = result.base, path != base.path {
                     base = URL(fileURLWithPath: path)
-                    workbench.drafts.removeAll()
-                    workbench.terminal = nil
-                    workbench.report = nil
-                    workbench.schedule = nil
+                    workbench.changeLocalBase()
                 }
                 sentinel.configureLocal(executable: appURL.appendingPathComponent("Contents/Helpers/magic-engine"), home: userHome,
                                      parent: base.deletingLastPathComponent())
                 if result.state == "ready", let record = result.record {
-                    if let error = result.error { integrationNote = error }
+                    if let error = result.error { integrationNote.show(error, isError: true) }
                     if sentinel.identity?.serviceInstance != record.serviceInstance { try await sentinel.connectAndWait(record: record) }
                     phase = .ready
                 } else {
@@ -314,7 +368,7 @@ enum AppAppearance: String, CaseIterable {
                     else { phase = .fault(result.error ?? result.state) }
                     if !sentinel.isRemote && (result.state == "stopped" || result.state == "failed") { await connectRemote() }
                 }
-                if install || action == "switch" { await loadDiagnostics() }
+                if startup || action == "switch" { await loadDiagnostics() }
             } catch {
                 if !Task.isCancelled && !(error is CancellationError) { phase = .fault(error.localizedDescription); await connectRemote() }
             }
@@ -333,8 +387,8 @@ enum AppAppearance: String, CaseIterable {
             }
             if let snapshot = result.snapshot { applyDiagnostics(snapshot) }
             fileLog.write(.info, "app.started")
-            integrationNote = result.error
-        } catch { integrationNote = error.localizedDescription }
+            if let error = result.error { integrationNote.show(error, isError: true) }
+        } catch { integrationNote.show(error.localizedDescription, isError: true) }
     }
 
     func applyDiagnostics(_ snapshot: SettingsSnapshot) {
@@ -350,11 +404,10 @@ enum AppAppearance: String, CaseIterable {
                 let result = try await ComponentInstallation.install(app: appURL, home: userHome, bin: directory ?? cliDirectory, upgrade: upgrade)
                 if let command = result.command {
                     cliDirectory = URL(fileURLWithPath: command).deletingLastPathComponent().path
-                    defaults.set(cliDirectory, forKey: "cliDirectory")
-                    integrationNote = language("安装完成 ", "Installed ") + command
+                    integrationNote.show(language("安装完成 ", "Installed ") + command)
                 }
                 if upgrade { control("status") }
-            } catch { integrationNote = error.localizedDescription }
+            } catch { integrationNote.show(error.localizedDescription, isError: true) }
         }
     }
 
@@ -363,10 +416,10 @@ enum AppAppearance: String, CaseIterable {
         do {
             if [.enabled, .requiresApproval].contains(SMAppService.mainApp.status) { try SMAppService.mainApp.unregister() }
             NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
-        } catch { integrationNote = error.localizedDescription }
+        } catch { integrationNote.show(error.localizedDescription, isError: true) }
     }
 
-    func openTerminal(_ sessionId: String, nodeId: String?, workspace: [String]) {
+    func openTerminal(_ sessionId: String, nodeId: String?, workspace: [String], notice: TransientNotice) {
         Task {
             let preferred = preferredTerminal
             let target = TerminalLauncher.resolveTerminal(preferred: preferred)
@@ -374,14 +427,14 @@ enum AppAppearance: String, CaseIterable {
                 do {
                     let (cluster, _) = try await sentinel.localCluster()
                     guard cluster.peers.contains(where: { $0.nodeId == nodeId }) else {
-                        terminalLaunchNotice = language("终端接回需要集群配对。请在引擎中添加此节点的集群邀请。",
-                                                        "To resume in Terminal, add this node’s cluster invite in Engines.")
+                        store.error = language("终端接回需要集群配对。请在引擎中添加此节点的集群邀请。",
+                                               "To resume in Terminal, add this node’s cluster invite in Engines.")
                         workbench.showEngines()
                         openWorkbench()
                         return
                     }
                 } catch {
-                    terminalLaunchNotice = error.localizedDescription
+                    notice.show(error.localizedDescription, isError: true)
                     return
                 }
             }
@@ -393,7 +446,11 @@ enum AppAppearance: String, CaseIterable {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
                 }
-            terminalLaunchNotice = outcome.message
+            switch outcome {
+            case .launched: break
+            case .copied(let message): notice.show(message)
+            case .fallbackCopied(let message): notice.show(message, isError: true)
+            }
         }
     }
 

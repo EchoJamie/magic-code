@@ -40,20 +40,24 @@ extension MagicLanguage {
     let store: CompanionStore
     let nodeID: String?
     let localPreferences: Bool
+    private let notice: TransientNotice
     private(set) var result: CompanionResult?
     private(set) var busy = false
     var problem: String?
+    var selectedTier: ModelChoice?
 
-    init(store: CompanionStore, nodeID: String?, localPreferences: Bool) {
+    init(store: CompanionStore, nodeID: String?, localPreferences: Bool, notice: TransientNotice) {
         self.store = store
         self.nodeID = nodeID
         self.localPreferences = localPreferences
+        self.notice = notice
     }
 
     @discardableResult
     func submit(_ action: SettingsAction? = nil) async -> Bool {
         guard !busy else { return false }
         busy = true
+        problem = nil
         defer { busy = false }
         let request = UUID().uuidString
         let message: CompanionRequest
@@ -66,7 +70,12 @@ extension MagicLanguage {
         do {
             let response = try await store.rpc(message, preferences: localPreferences)
             // 解析失败也可能携带可修复快照。写冲突时保留原指纹，避免草稿覆盖并发修改。
-            if action == nil || response.error == nil { result = response }
+            if response.error == nil || (action == nil && response.snapshot != nil) {
+                if action == nil || response.snapshot?.configuration["defaultTier"] != result?.snapshot?.configuration["defaultTier"] {
+                    selectedTier = nil
+                }
+                result = response
+            }
             problem = response.error
             return response.error == nil
         } catch {
@@ -75,8 +84,12 @@ extension MagicLanguage {
         }
     }
 
-    func apply(_ action: SettingsAction) {
-        Task { await submit(action) }
+    func apply(_ action: SettingsAction? = nil) {
+        notice.clear()
+        Task {
+            await submit(action)
+            if let problem, result != nil, result?.error != problem { notice.show(problem, isError: true) }
+        }
     }
 }
 
@@ -90,7 +103,8 @@ struct SettingsContent: View {
     init(model: AppModel, page: SettingsPage, nodeID: String?) {
         self.model = model
         self.page = page
-        _form = State(initialValue: SettingsForm(store: nodeID == nil ? model.sentinel : model.store, nodeID: nodeID, localPreferences: page == .notifications))
+        _form = State(initialValue: SettingsForm(store: nodeID == nil ? model.sentinel : model.store, nodeID: nodeID,
+                                                localPreferences: page == .notifications, notice: model.integrationNote))
     }
 
     private var heading: String {
@@ -111,16 +125,13 @@ struct SettingsContent: View {
                 Spacer()
                 if form.busy { ProgressView().controlSize(.small) }
                 else {
-                    Button { Task { await form.submit() } } label: { Image(systemName: "arrow.clockwise") }
+                    Button { form.apply() } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(.plain).foregroundStyle(style.muted)
                         .help(lang("重新读取", "Reload")).keyboardShortcut("r")
                 }
             }
-            if let problem = form.problem {
+            if let problem = form.result?.error ?? (form.result == nil ? form.problem : nil) {
                 Text(problem).foregroundStyle(style.danger).textSelection(.enabled)
-            } else if let notice = form.result?.note {
-                Label(lang.settingsNote(notice), systemImage: "checkmark")
-                    .foregroundStyle(style.ok)
             }
             VStack(alignment: .leading, spacing: 16) {
                 if let prefs = form.result?.preferences {
@@ -140,6 +151,9 @@ struct SettingsContent: View {
             .disabled(form.busy)
         }
         .task(id: model.base) { await form.submit() }
+        .onChange(of: form.result?.request) {
+            if let note = form.result?.note { model.integrationNote.show(lang.settingsNote(note)) }
+        }
     }
 
     private var targetName: String {
@@ -155,10 +169,13 @@ struct SettingsEditor<Content: View>: View {
     @Environment(\.magicLanguage) private var lang
     @Environment(\.dismiss) private var dismiss
     let title: String
+    var creating = false
     let action: () -> SettingsAction
     @ViewBuilder var content: Content
 
     var body: some View {
+        let change = action()
+        let issue = change.editorIssue(creating: creating, configuration: form.result?.snapshot?.configuration ?? [:], lang: lang)
         VStack(alignment: .leading, spacing: 14) {
             Text(title).settingHeading()
             ScrollView {
@@ -166,21 +183,68 @@ struct SettingsEditor<Content: View>: View {
                     content
                 }.padding(4).frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let problem = form.problem {
+            if let issue {
+                Text(issue).foregroundStyle(style.secondary)
+            } else if let problem = form.problem {
                 Text(problem).foregroundStyle(style.danger).textSelection(.enabled)
             }
             HStack {
                 if form.busy { ProgressView().controlSize(.small) }
+                if form.problem != nil {
+                    Button(lang("放弃修改并重新读取", "Discard Changes and Reload"), role: .destructive) {
+                        dismiss()
+                        form.apply()
+                    }.disabled(form.busy)
+                }
                 Spacer()
                 Button(lang("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(lang("保存", "Save")) {
-                    let change = action()
                     Task { if await form.submit(change) { dismiss() } }
-                }.keyboardShortcut("s").disabled(form.busy)
+                }.keyboardShortcut("s").disabled(form.busy || issue != nil)
             }
         }
+        .onAppear {
+            form.problem = nil
+            LongLivedWindows.shared.editingRemoteSettings = form.nodeID != nil
+        }
+        .onDisappear { LongLivedWindows.shared.editingRemoteSettings = false }
+        .onChange(of: change) { form.problem = nil }
         .padding(20).frame(width: 490, height: 456)
         .background(style.bg)
+    }
+}
+
+extension SettingsAction {
+    // 只在表单提示无法编码成有效请求的空项，以及“添加”会覆盖的已有条目。
+    func editorIssue(creating: Bool, configuration: [String: JSONValue], lang: MagicLanguage) -> String? {
+        func blank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let config = JSONValue.object(configuration)
+        switch self {
+        case .providerSave(let item):
+            if blank(item.provider) { return lang("请输入连接 ID", "Enter a provider ID") }
+            if creating && config["providers"][item.provider] != .null { return lang("该连接已存在，请在列表中编辑", "This provider already exists. Edit it in the list.") }
+        case .roleSave(let item):
+            if blank(item.id) { return lang("请输入角色 ID", "Enter a role ID") }
+            if creating && config["agentRoles"][item.id] != .null { return lang("该角色已存在，请在列表中编辑", "This role already exists. Edit it in the list.") }
+        case .mcpSave(let item):
+            if blank(item.name) { return lang("请输入服务名", "Enter a server name") }
+            if creating && config["mcp"]["servers"][item.name] != .null { return lang("该服务已存在，请在列表中编辑", "This server already exists. Edit it in the list.") }
+            switch item.server {
+            case .mcpStdioConfig(let server) where blank(server.command): return lang("请输入命令", "Enter a command")
+            case .mcpHttpConfig(let server) where blank(server.url): return lang("请输入 URL", "Enter a URL")
+            default: break
+            }
+        case .modelConfigure(let item):
+            if blank(item.provider) { return lang("请先添加服务连接", "Add a provider first") }
+            if blank(item.model) { return lang("请输入型号", "Enter a model ID") }
+        case .modelOverride(let item) where blank(item.model): return lang("请输入型号", "Enter a model ID")
+        case .sourcesSet(let item) where item.paths.contains(where: blank):
+            return lang("请填写或移除空路径", "Fill in or remove empty paths")
+        case .workspaceSet(let item) where item.roots?.contains(where: blank) == true:
+            return lang("请填写或移除空路径", "Fill in or remove empty paths")
+        default: break
+        }
+        return nil
     }
 }
 

@@ -69,12 +69,16 @@ struct ToolPreferences: View {
     }
 
     private func readRuntime(_ request: CompanionRequest = .nativeRuntimeRead(.init(request: UUID().uuidString))) async {
+        runtimeProblem = nil
         do {
             if case .nativeRuntimeResult(let response) = try await form.store.call(request) {
                 runtimeProblem = response.error
-                if response.error == nil { runtime = response }
+                runtime = response.error == nil ? response : nil
             }
-        } catch { runtimeProblem = error.localizedDescription }
+        } catch {
+            runtime = nil
+            runtimeProblem = error.localizedDescription
+        }
     }
 }
 
@@ -123,7 +127,7 @@ private struct McpEditor: View {
     }
 
     var body: some View {
-        SettingsEditor(title: lang("MCP 服务器", "MCP Server"), action: save) {
+        SettingsEditor(title: lang("MCP 服务器", "MCP Server"), creating: entry == .null, action: save) {
             TextField(lang("服务名", "Name"), text: $name).disabled(entry != .null)
             Picker(lang("传输方式", "Transport"), selection: $http) {
                 Text("stdio").tag(false)
@@ -216,74 +220,77 @@ private struct RoleEditor: View {
     @Environment(\.magicLanguage) private var lang
     @State private var id: String
     @State private var role: AgentRoleConfig
-    @State private var choice: ModelChoice?
-    @State private var reasoning: String
-    @State private var level = ""
-    @State private var budget = 0.0
+    @State private var restrictTools: Bool
 
     init(id: String, entry: JSONValue, snapshot: SettingsSnapshot) {
         self.snapshot = snapshot
         existing = entry != .null
         _id = State(initialValue: id)
-        _role = State(initialValue: entry.decoded(AgentRoleConfig.self) ?? .init(name: "", instructions: ""))
-        _choice = State(initialValue: ModelChoice(rawValue: entry["model"]["choice"].textValue))
-        let value = entry["model"]["reasoning"]
-        _reasoning = State(initialValue: value["mode"].textValue)
-        _level = State(initialValue: value["level"].textValue)
-        _budget = State(initialValue: value["budgetTokens"].decoded(Double.self) ?? 0)
+        let role = entry.decoded(AgentRoleConfig.self) ?? .init(name: "", instructions: "")
+        _role = State(initialValue: role)
+        _restrictTools = State(initialValue: role.tools != nil)
     }
 
     private func save() -> SettingsAction {
         var next = role
-        let mode: ReasoningSetting? = switch reasoning {
-        case "off": .off
-        case "default": .default
-        case "level": .level(.init(level: level))
-        case "budget": .budget(.init(budgetTokens: budget))
-        default: nil
-        }
-        next.model = choice.map { ModelSwitchRequest(choice: $0, reasoning: mode) }
+        next.tools = restrictTools ? role.tools ?? [] : nil
         return .roleSave(.init(id: id, role: next))
     }
 
     var body: some View {
-        SettingsEditor(title: lang("角色模板", "Role Template"), action: save) {
+        SettingsEditor(title: lang("角色模板", "Role Template"), creating: !existing, action: save) {
             TextField(lang("角色 ID", "Role ID"), text: $id).disabled(existing)
             TextField(lang("角色名", "Role Name"), text: $role.name)
             TextField(lang("角色职责", "Instructions"), text: $role.instructions, axis: .vertical).lineLimit(3...8)
             list(lang("指导文件", "Guidance files"), $role.guidanceFiles)
             list(lang("技能", "Skills"), $role.skills)
-            Toggle(lang("只允许指定工具（留空禁用全部工具）", "Restrict tools (empty disables all)"), isOn: Binding(
-                get: { role.tools != nil }, set: { role.tools = $0 ? [] : nil }
-            ))
-            if role.tools != nil { list(lang("工具", "Tools"), $role.tools, keepEmpty: true) }
-            Picker(lang("模型档位", "Model Tier"), selection: $choice) {
+            Toggle(lang("只允许指定工具（留空禁用全部工具）", "Restrict tools (empty disables all)"), isOn: $restrictTools)
+            if restrictTools { list(lang("工具", "Tools"), $role.tools) }
+            Picker(lang("模型档位", "Model Tier"), selection: Binding(
+                get: { role.model?.choice },
+                set: { choice in role.model = choice.map { ModelSwitchRequest(choice: $0, reasoning: role.model?.reasoning) } }
+            )) {
                 Text(lang("继承", "Inherit")).tag(nil as ModelChoice?)
                 ForEach(ModelChoice.allCases, id: \.self) { tier in
                     Text(tier.rawValue.capitalized).tag(Optional(tier))
                 }
             }
-            if let choice {
+            if let choice = role.model?.choice {
                 let mapping = JSONValue.object(snapshot.configuration)["models"][choice.rawValue]
                 Text(mapping == .null ? lang("此档位尚未配置，仍可保存角色。", "Tier not configured. You can still save this role.") :
                         "\(mapping["provider"].textValue) · \(mapping["model"].textValue)")
-                Picker(lang("思考方式", "Reasoning"), selection: $reasoning) {
-                    Text(lang("继承", "Inherit")).tag("")
-                    Text(lang("模型默认", "Model Default")).tag("default")
-                    Text(lang("关闭", "Off")).tag("off")
-                    Text(lang("指定档位", "Level")).tag("level")
-                    Text(lang("指定预算", "Budget")).tag("budget")
-                }
-                if reasoning == "level" { TextField(lang("思考档位", "Level"), text: $level) }
-                if reasoning == "budget" { TextField(lang("预算", "Budget"), value: $budget, format: .number.grouping(.never)) }
+            } else if role.model != nil {
+                Text(lang("此角色已有独立思考设置。请选择模型档位，或清除设置以完全继承。", "Choose a tier for this role’s reasoning settings, or clear them to inherit both."))
+                Button(lang("清除独立设置", "Clear overrides")) { role.model = nil }
+            }
+            if let model = Binding($role.model) {
+                reasoningEditor(model.reasoning)
             }
         }
     }
 
-    private func list(_ label: String, _ items: Binding<[String]?>, keepEmpty: Bool = false) -> some View {
+    @ViewBuilder private func reasoningEditor(_ setting: Binding<ReasoningSetting?>) -> some View {
+        let level = Binding<String>(
+            get: { if case .level(let value) = setting.wrappedValue { return value.level }; return "" },
+            set: { setting.wrappedValue = .level(.init(level: $0)) })
+        let budget = Binding<Double>(
+            get: { if case .budget(let value) = setting.wrappedValue { return value.budgetTokens }; return 0 },
+            set: { setting.wrappedValue = .budget(.init(budgetTokens: $0)) })
+        Picker(lang("思考方式", "Reasoning"), selection: setting) {
+            Text(lang("继承", "Inherit")).tag(nil as ReasoningSetting?)
+            Text(lang("模型默认", "Model Default")).tag(ReasoningSetting.default)
+            Text(lang("关闭", "Off")).tag(ReasoningSetting.off)
+            Text(lang("指定档位", "Level")).tag(ReasoningSetting.level(.init(level: level.wrappedValue)))
+            Text(lang("指定预算", "Budget")).tag(ReasoningSetting.budget(.init(budgetTokens: budget.wrappedValue)))
+        }
+        if case .level = setting.wrappedValue { TextField(lang("思考档位", "Level"), text: level) }
+        if case .budget = setting.wrappedValue { TextField(lang("预算", "Budget"), value: budget, format: .number.grouping(.never)) }
+    }
+
+    private func list(_ label: String, _ items: Binding<[String]?>) -> some View {
         TextField(label + lang("（每行一项）", " (one per line)"), text: Binding(
             get: { items.wrappedValue?.joined(separator: "\n") ?? "" },
-            set: { items.wrappedValue = $0.isEmpty ? (keepEmpty ? [] : nil) : $0.components(separatedBy: "\n") }
+            set: { items.wrappedValue = $0.isEmpty ? nil : $0.components(separatedBy: "\n") }
         ), axis: .vertical)
     }
 }
@@ -328,6 +335,13 @@ struct DataPreferences: View {
 
     private var config: JSONValue { .object(snapshot.configuration) }
 
+    private func switchDirectory(to parent: URL) {
+        guard parent.standardizedFileURL.path != model.base.deletingLastPathComponent().path else { return }
+        guard model.confirmDiscardingDrafts(title: lang("切换数据目录并丢弃草稿？", "Switch data directory and discard drafts?"),
+                                            action: lang("丢弃并切换", "Discard and Switch"), switchingBase: true) else { return }
+        model.changeBase(parent)
+    }
+
     var body: some View {
         SettingGroup {
             SettingRow(lang("配置文件", "Configuration File"), snapshot.configPath) {
@@ -340,8 +354,8 @@ struct DataPreferences: View {
             if form.nodeID == nil {
                 SettingRow(lang("数据目录", "Data Directory"),
                            lang("选择 .magic 的上级目录，原位置数据不会移动。", "Choose the parent of .magic. Existing data stays in place.")) {
-                    Button(lang("选择…", "Choose…")) { chooseSettingsDirectory { model.changeBase($0) } }
-                    Button(lang("使用默认位置", "Use Default")) { model.changeBase(nil) }
+                    Button(lang("选择…", "Choose…")) { chooseSettingsDirectory(switchDirectory) }
+                    Button(lang("使用默认位置", "Use Default")) { switchDirectory(to: model.userHome) }
                 }.disabled(!model.canChangeData)
             }
             SettingRow(lang("工作区根目录", "Workspace Roots"), config["workspaceRoots"].items.map(\.textValue).joined(separator: "\n")) {
@@ -380,7 +394,6 @@ struct DataPreferences: View {
             if form.nodeID == nil { model.applyDiagnostics(snapshot) }
         }
         if form.nodeID == nil {
-            if let note = model.integrationNote { Text(note).textSelection(.enabled) }
             Button(lang("移除系统集成并退出…", "Remove System Integration & Quit…"), role: .destructive) { removing = true }
                 .accessibilityIdentifier("remove-integration")
                 .confirmationDialog(lang("移除登录项并退出？", "Remove the login item and quit?"), isPresented: $removing, titleVisibility: .visible) {

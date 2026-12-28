@@ -27,21 +27,24 @@ struct InstalledComponents: Codable {
     let engine: String
     let cli: String?
     let command: String?
+
+    var engineURL: URL {
+        get throws {
+            guard FileManager.default.isExecutableFile(atPath: engine) else { throw WireError.invalid("缺少 Engine，请在设置中修复组件安装") }
+            return URL(fileURLWithPath: engine).resolvingSymlinksInPath()
+        }
+    }
 }
 enum ComponentInstallation {
     static func directory(_ home: URL) -> URL { home.appendingPathComponent("Library/Application Support/Magic Code") }
+    static func registry(_ home: URL) -> URL { directory(home).appendingPathComponent("components.json") }
     static func read(_ home: URL) throws -> InstalledComponents {
-        let file = directory(home).appendingPathComponent("components.json")
+        let file = registry(home)
         guard let value = try? JSONDecoder().decode(InstalledComponents.self, from: Data(contentsOf: file)),
               value.engine.hasPrefix("/"), value.cli.map({ $0.hasPrefix("/") }) ?? true, value.command.map({ $0.hasPrefix("/") }) ?? true else {
             throw WireError.invalid("组件未安装或登记无效，请在设置中修复组件安装")
         }
         return value
-    }
-    static func engine(_ home: URL) throws -> URL {
-        let path = try read(home).engine
-        guard FileManager.default.isExecutableFile(atPath: path) else { throw WireError.invalid("缺少 Engine，请在设置中修复组件安装") }
-        return URL(fileURLWithPath: path).resolvingSymlinksInPath()
     }
     static func cli(_ home: URL) throws -> URL {
         guard let path = try read(home).cli, FileManager.default.isExecutableFile(atPath: path) else {

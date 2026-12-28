@@ -9,7 +9,6 @@ struct WorkbenchComposer: View {
     @Environment(\.magicStyle) private var style
     @Environment(\.magicLanguage) private var lang
     @State private var insert = false
-    @State private var busy = false
     @FocusState private var focused: Bool
 
     private var needsStart: Bool {
@@ -29,13 +28,15 @@ struct WorkbenchComposer: View {
                 DesktopTabs([(false, lang("排队", "Queue")), (true, lang("插入", "Insert"))], selection: $insert)
             }
             HStack(spacing: 8) {
-                Text("❯").foregroundStyle(style.brand)
+                Text(state.memberSource == nil ? "❯" : lang("发给协调者", "To coordinator"))
+                    .foregroundStyle(style.brand).fixedSize()
                 TextField(hint, text: Binding(get: { state.drafts[target] ?? "" }, set: { state.drafts[target] = $0 }))
                     .textFieldStyle(.plain).focused($focused)
                     .onSubmit(submit).onExitCommand { focused = false }
                 if report {
                     Button(needsStart ? lang("启动并回复", "Start & Reply") : lang("↵ 转正", "↵ Promote"), action: submit)
                         .buttonStyle(.plain).foregroundStyle(style.muted).fixedSize()
+                        .disabled(state.sending.contains(target) || !model.store.connected && !needsStart)
                 }
             }
             .padding(.horizontal, 10).frame(height: 32)
@@ -53,24 +54,26 @@ struct WorkbenchComposer: View {
                 .buttonStyle(.plain).foregroundStyle(style.danger)
                 .padding(.horizontal, 10).frame(height: 32)
                 .background(style.danger.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                .disabled(!model.store.connected)
             }
-        }.disabled(busy || !model.store.connected && !needsStart)
+        }
     }
 
     private func submit() {
         let state = model.workbench
-        guard !busy, let text = state.drafts[target], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard model.store.connected || needsStart, let text = state.beginSubmission(to: target) else { return }
         let base = model.base
-        busy = true
+        let member = state.memberSource
+        model.store.notice.clear()
         Task {
-            defer { busy = false }
+            defer { state.sending.remove(target) }
             do {
                 if needsStart { try await model.startForReport() }
                 guard model.base == base else { return }
                 let response = try await model.store.rpc(.companionSessionSubmit(.init(
                     request: UUID().uuidString, nodeId: target.nodeId, session: target.id,
                     input: .init(insert: running && insert, text: text))))
-                if state.drafts[target] == text { state.drafts.removeValue(forKey: target) }
+                state.acceptSubmission(to: target, text: text, from: member)
                 if report, let session = response.session, state.page == .inbox, state.terminal?.session == target {
                     state.report = nil
                     state.showSession(DesktopTarget(session, nodeId: target.nodeId))
@@ -82,9 +85,8 @@ struct WorkbenchComposer: View {
 
 struct NewSessionSheet: View {
     let store: CompanionStore
-    let state: WorkbenchState
+    @Bindable var state: WorkbenchState
     @State private var workspace: DesktopTarget?
-    @State private var text = ""
     @State private var busy = false
     @State private var failure: String?
     @Environment(\.magicLanguage) private var lang
@@ -92,22 +94,26 @@ struct NewSessionSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            Text(lang("新建委托", "New Delegation")).font(.system(size: 17, weight: .semibold))
+            Text(lang("新建会话", "New Session")).font(.system(size: 17, weight: .semibold))
             WorkspacePicker(store: store, selection: $workspace)
-            TextField(lang("描述任务…", "Describe the task…"), text: $text, axis: .vertical).lineLimit(4...10)
+            TextField(lang("描述任务…", "Describe the task…"), text: $state.newSessionText, axis: .vertical).lineLimit(4...10)
             if let failure { Text(failure).foregroundStyle(style.danger).textSelection(.enabled) }
             HStack {
                 Spacer()
                 Button(lang("取消", "Cancel")) { state.composing = false }.keyboardShortcut(.cancelAction)
                 Button(lang("提交", "Submit")) { create() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(workspace == nil || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(workspace == nil || state.newSessionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }.padding(22).frame(width: 500).background(style.bg).disabled(busy)
+            .onChange(of: state.newSessionText) { failure = nil }
+            .onChange(of: workspace) { failure = nil }
     }
 
     private func create() {
         guard let workspace else { return }
+        let text = state.newSessionText
+        failure = nil
         busy = true
         Task {
             defer { busy = false }

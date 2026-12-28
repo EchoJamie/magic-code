@@ -13,8 +13,7 @@ struct ModelPreferences: View {
 
     private var config: JSONValue { .object(snapshot.configuration) }
     private var providers: [String] { config["providers"].fields.keys.sorted() }
-    @State private var selectedTier: ModelChoice?
-    private var tier: ModelChoice? { selectedTier ?? ModelChoice(rawValue: config["defaultTier"].textValue) }
+    private var tier: ModelChoice? { form.selectedTier ?? ModelChoice(rawValue: config["defaultTier"].textValue) }
     private var route: String {
         if form.nodeID != nil {
             return (form.store.isRemote ? "WSS" : lang("远端", "Remote")) + " · companion.settings.apply"
@@ -29,7 +28,7 @@ struct ModelPreferences: View {
                        lang("新会话与未指定档位的定时计划", "Initial capability tier for new sessions & schedules")) {
                 HStack(spacing: 0) {
                     ForEach(ModelChoice.allCases, id: \.self) { value in
-                        Button { selectedTier = value } label: {
+                        Button { form.selectedTier = value } label: {
                             Text(value.rawValue.capitalized)
                                 .foregroundStyle(tier == value ? style.brand : style.muted)
                                 .padding(.horizontal, 10).frame(height: 24)
@@ -63,9 +62,7 @@ struct ModelPreferences: View {
             }
             SettingRow(lang("写入路径", "Transport Write Path"), route, mono: true) {
                 if let tier {
-                    Button {
-                        Task { if await form.submit(.modelDefaultTier(.init(tier: tier))) { selectedTier = nil } }
-                    } label: {
+                    Button { form.apply(.modelDefaultTier(.init(tier: tier))) } label: {
                         Text(lang("校验并保存", "Verify & Save")).padding(.horizontal, 11).frame(height: 28)
                             .background(style.bg, in: RoundedRectangle(cornerRadius: 6))
                             .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(style.hairline, lineWidth: 0.5) }
@@ -167,7 +164,7 @@ private struct ProviderEditor: View {
     }
 
     var body: some View {
-        SettingsEditor(title: lang("服务连接", "Provider"), action: save) {
+        SettingsEditor(title: lang("服务连接", "Provider"), creating: id.isEmpty, action: save) {
             TextField(lang("连接 ID", "Provider ID"), text: $draft.provider).disabled(!id.isEmpty)
             TextField(lang("显示名称", "Display Name"), text: $draft.name.orEmpty)
             Picker(lang("供应商", "Vendor"), selection: $draft.vendor.orEmpty) {
@@ -350,8 +347,11 @@ private struct SpecificationEditor: View {
         VStack(alignment: .leading) {
             HStack {
                 TextField(lang("检索本地 Models.dev 目录", "Search local Models.dev catalog"), text: $search)
+                    .onChange(of: search) { matches = []; searchNote = nil }
                 Button(lang("检索", "Search")) {
                     let query = search
+                    matches = []
+                    searchNote = nil
                     Task {
                         do {
                             let result = try await form.store.rpc(.companionSettingsSearch(.init(
@@ -359,7 +359,7 @@ private struct SpecificationEditor: View {
                             guard search == query else { return }
                             matches = result.matches ?? []
                             searchNote = result.error ?? result.note
-                        } catch { searchNote = error.localizedDescription }
+                        } catch { if search == query { searchNote = error.localizedDescription } }
                     }
                 }.disabled(search.isEmpty)
             }
@@ -368,6 +368,7 @@ private struct SpecificationEditor: View {
                 Button(lang("填入", "Use") + " · " + match["provider"].textValue + " / " + match["model"].textValue) {
                     populate(match, fromCatalog: true)
                     matches.removeAll()
+                    searchNote = nil
                 }
             }
         }

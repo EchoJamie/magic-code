@@ -40,39 +40,75 @@ import MagicKit
     }
 }
 
+private enum MagicCommand: String {
+    case settings = ",", newSession = "n", resume = "o", sentinel = "m", workbench = "0"
+    case inbox = "1", sessions = "2", schedules = "3", engines = "4", inspector = "i"
+
+    var option: Bool { self == .sentinel || self == .inspector }
+
+    @MainActor func title(_ model: AppModel) -> String {
+        let lang = model.language
+        switch self {
+        case .settings: return lang("设置…", "Settings…")
+        case .newSession: return lang("新建会话", "New Session")
+        case .resume: return model.terminalActionTitle
+        case .sentinel: return lang("显示菜单栏面板", "Show Menu Bar Panel")
+        case .workbench: return lang("打开工作台（数字 0）", "Open Workbench (zero)")
+        case .inbox: return lang("收件箱", "Inbox")
+        case .sessions: return lang("会话", "Sessions")
+        case .schedules: return lang("定时计划", "Schedules")
+        case .engines: return lang.enginesTitle
+        case .inspector: return lang("检查器", "Inspector")
+        }
+    }
+
+    @MainActor func perform(_ model: AppModel) {
+        switch self {
+        case .settings: return model.openSettings()
+        case .resume: return model.workbench.openTerminal()
+        case .inspector: return model.workbench.toggleInspector()
+        case .sentinel:
+            func statusButton(in view: NSView) -> NSStatusBarButton? {
+                if let button = view as? NSStatusBarButton { return button }
+                return view.subviews.lazy.compactMap { statusButton(in: $0) }.first
+            }
+            NSApp.windows.lazy.compactMap(\.contentView).compactMap { statusButton(in: $0) }.first?.performClick(nil)
+            return
+        case .newSession: model.workbench.createSession()
+        case .inbox: model.workbench.showInbox()
+        case .sessions: model.workbench.showSessions()
+        case .schedules: model.workbench.showSchedules()
+        case .engines: model.workbench.showEngines()
+        case .workbench: break
+        }
+        model.openWorkbench()
+    }
+}
+
 @MainActor struct MagicCommands: Commands {
     let model: AppModel
-    var lang: MagicLanguage { model.language }
+
+    private func item(_ command: MagicCommand) -> some View {
+        Button(command.title(model)) { command.perform(model) }
+            .keyboardShortcut(KeyEquivalent(Character(command.rawValue)), modifiers: command.option ? [.option, .command] : .command)
+    }
+
     var body: some Commands {
-        CommandGroup(replacing: .appSettings) {
-            Button(lang("设置…", "Settings…")) { model.openSettings() }.keyboardShortcut(",")
-        }
-        CommandGroup(replacing: .newItem) {
-            Button(lang("新会话", "New Session")) {
-                model.workbench.createSession()
-                model.openWorkbench()
-            }.keyboardShortcut("n")
-            Button(lang("在终端打开", "Open in Terminal")) { model.workbench.openTerminal() }.keyboardShortcut("o")
-        }
-        CommandMenu(lang("工作台", "Workbench")) {
-            Button(lang("显示菜单栏面板", "Summon Sentinel Popover")) {
-                func statusButton(in view: NSView) -> NSStatusBarButton? {
-                    if let button = view as? NSStatusBarButton { return button }
-                    return view.subviews.lazy.compactMap { statusButton(in: $0) }.first
-                }
-                NSApp.windows.lazy.compactMap(\.contentView).compactMap { statusButton(in: $0) }.first?.performClick(nil)
-            }.keyboardShortcut("m", modifiers: [.option, .command])
-            Button(lang("打开工作台", "Open Workbench")) { model.openWorkbench() }.keyboardShortcut("0")
-            Button(lang("收件箱", "Inbox")) { model.workbench.showInbox(); model.openWorkbench() }.keyboardShortcut("1")
-            Button(lang("会话", "Sessions")) { model.workbench.showSessions(); model.openWorkbench() }.keyboardShortcut("2")
-            Button(lang("定时计划", "Schedules")) { model.workbench.showSchedules(); model.openWorkbench() }.keyboardShortcut("3")
-            Button(lang("引擎", "Engines")) { model.workbench.showEngines(); model.openWorkbench() }.keyboardShortcut("4")
-            Button(lang("检查器", "Inspector")) { model.workbench.toggleInspector() }.keyboardShortcut("i", modifiers: [.option, .command])
+        CommandGroup(replacing: .appSettings) { item(.settings) }
+        CommandGroup(replacing: .newItem) { item(.newSession); item(.resume) }
+        CommandMenu(model.language("工作台", "Workbench")) {
+            item(.sentinel)
+            item(.workbench)
+            item(.inbox)
+            item(.sessions)
+            item(.schedules)
+            item(.engines)
+            item(.inspector)
         }
     }
 }
 
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     static var model: AppModel?
     private var windows = [String: NSWindow]()
     private var wake: NSObjectProtocol?
@@ -80,6 +116,21 @@ import MagicKit
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let model = Self.model else { return }
         LongLivedWindows.shared.settle()
+        // 菜单栏场景并不持有独立的 NSWindow。让 AppKit 在分发快捷键时按当前窗口校验命令。
+        for item in NSApp.mainMenu?.items.flatMap({ $0.submenu?.items ?? [] }) ?? [] {
+            guard let command = MagicCommand(rawValue: item.keyEquivalent),
+                  item.keyEquivalentModifierMask == (command.option ? [.option, .command] : .command) else { continue }
+            item.target = self
+            item.action = #selector(performCommand)
+            if command == .workbench {
+                let menu = item.menu
+                Task {
+                    for await lang in Observations({ model.language }) {
+                        menu?.title = lang("工作台", "Workbench")
+                    }
+                }
+            }
+        }
         model.showMainWindow = { [weak self, weak model] in
             guard let model else { return }
             self?.show(model, settings: false) { MacWorkbenchWindow(model: model) }
@@ -148,6 +199,7 @@ import MagicKit
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                   backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
+            window.identifier = NSUserInterfaceItemIdentifier(key)
             window.title = "Magic Code"
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
@@ -157,13 +209,26 @@ import MagicKit
             window.setContentSize(size)
             window.center()
             windows[key] = window
-            LongLivedWindows.shared.register(window)
         }
-        let window = windows[key]!
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-        LongLivedWindows.shared.settle()
+        LongLivedWindows.shared.show(windows[key]!)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @objc private func performCommand(_ item: NSMenuItem) {
+        if let model = Self.model { MagicCommand(rawValue: item.keyEquivalent)?.perform(model) }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard let model = Self.model, let command = MagicCommand(rawValue: item.keyEquivalent) else { return false }
+        item.title = command.title(model)
+        let state = model.workbench
+        let window = windows["workbench"]
+        switch command {
+        case .resume: return window?.isKeyWindow == true && state.terminal != nil
+        case .inspector: return window?.isKeyWindow == true && state.page == .sessions && state.hasSwarm
+        case .newSession, .inbox, .sessions, .schedules, .engines: return window?.attachedSheet == nil
+        default: return true
+        }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -171,13 +236,21 @@ import MagicKit
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let model = Self.model,
+           !model.confirmDiscardingDrafts(title: model.language("退出并丢弃草稿？", "Quit and discard drafts?"),
+                                          action: model.language("丢弃并退出", "Discard and Quit")) { return .terminateCancel }
         Task { await Self.model?.close(); sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        Self.model?.openWorkbench()
+        // 保留前台窗口和编辑表单的顺序。只有全部最小化时才挑选要还原的窗口。
+        if LongLivedWindows.shared.hasUnminimizedWindow {
+            sender.unhide(nil)
+        } else if windows["settings"]?.isMiniaturized == true, windows["workbench"]?.isMiniaturized != true {
+            Self.model?.openSettings()
+        } else { Self.model?.openWorkbench() }
         return true
     }
 }

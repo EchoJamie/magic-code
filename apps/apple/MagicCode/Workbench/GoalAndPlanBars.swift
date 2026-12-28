@@ -4,6 +4,7 @@ import SwiftUI
 struct GoalAndPlanBars: View {
     let update: (CompanionRequestNativeGoalToggleAction) -> Void
     let work: NativeWork
+    let connected: Bool
     @Environment(\.magicLanguage) private var lang
     @Environment(\.magicStyle) private var style
     @State private var verdicts = false
@@ -23,10 +24,10 @@ struct GoalAndPlanBars: View {
                 }
                 Button(lang("裁定", "Verdicts") + " (\(goal.verdicts.count))") { verdicts.toggle() }
                     .popover(isPresented: $verdicts) { verdictHistory(goal) }
-                if goal.status != .done {
+                if !work.archived && goal.status != .done {
                     Button(goal.status == .active ? lang("暂停", "Pause") : lang("继续", "Resume")) {
                         update(goal.status == .active ? .pause : .resume)
-                    }
+                    }.disabled(!connected)
                 }
             }
             .buttonStyle(DesktopButtonStyle(height: 22)).padding(.horizontal, 12)

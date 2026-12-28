@@ -35,7 +35,7 @@ extension AppModel {
                              "ids": delivery.ids, "at": Date().timeIntervalSince1970])
                 try PrivateFiles.write(JSONSerialization.data(withJSONObject: rows), to: auditFile)
                 return true
-            } catch { integrationNote = error.localizedDescription; return false }
+            } catch { integrationNote.show(error.localizedDescription, isError: true); return false }
         }
     }
 
@@ -64,7 +64,7 @@ extension AppModel {
             case "restore-notifications" where canChangeNotifications:
                 notificationsEnabled = false
                 do { notifications.removeNotifications(identifiers: try auditRequests().compactMap { $0["identifier"] as? String }) }
-                catch { integrationNote = error.localizedDescription }
+                catch { integrationNote.show(error.localizedDescription, isError: true) }
             default: break
             }
         }
@@ -79,7 +79,7 @@ extension AppModel {
             "loginStatus": SMAppService.mainApp.status.rawValue, "loginWritesAllowed": canChangeLogin,
             "notificationAuthorization": notifications.authorization, "notificationWritesAllowed": canChangeNotifications,
             "notificationAuthorizationStatus": notifications.authorizationStatus.rawValue, "notificationPreference": notificationsEnabled,
-            "actionMessage": integrationNote ?? store.error ?? "", "appActive": NSApp.isActive,
+            "actionMessage": integrationNote.text ?? store.error ?? "", "appActive": NSApp.isActive,
             "activationPolicy": policy, "presentWindows": windows.presentCount, "activationPolicyChanges": changes
         ]
         try? PrivateFiles.write(JSONSerialization.data(withJSONObject: state), to: userHome.appendingPathComponent("system-state.json"))
