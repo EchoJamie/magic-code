@@ -32,6 +32,7 @@ import {
   type ManagerClient,
 } from './support/runtime.ts'
 import { magicAt } from './support/faux-stage.ts'
+import { connectRawObserver, runCleanups, type CleanupStack } from './support/cluster.ts'
 
 const requestText = (call: { readonly body: Record<string, unknown> } | undefined) => JSON.stringify(call?.body['messages'])
 
@@ -41,6 +42,111 @@ const SPAWN_MEMBER = {
 }
 
 describe('协作 Host 唤起、关窗常驻、成员输入隔离与模型切换', () => {
+  test('伴侣排队的监督输入经终端改文、停止和明确继续后，以消费正文启动监督', async () => {
+    const held = Promise.withResolvers<void>()
+    const f = await collaborationEngineRuntime('companion-goal', async call => {
+      if (call.index === 0) await held.promise
+      return { text: '本次处理结束' }
+    })
+    const cleanups: CleanupStack = [f.close]
+    try {
+      f.client.send({ type: 'input.submit', text: '先处理上一项' })
+      await f.wait('首轮在途', () => f.requests().length === 1)
+      const session = f.session()!
+      const inputs = f.store.serviceFor(session).inputs
+      const observer = await connectRawObserver(cleanups, f.manager, f.dataDir)
+      observer.send({ t: 'companion.session.submit', session, request: 'queued', input: { text: '原目标', goal: true } })
+      const row = await waitUntil(() => inputs.list().find(one => one.state === 'pending'), '监督输入排队')
+      f.client.send({ type: 'input.manage', action: 'edit', ref: row.ref, revision: row.revision, input: { text: '最终目标' } })
+      await f.wait('修改生效', () => inputs.get(row.ref)?.input.text === '最终目标')
+      f.client.send({ type: 'turn.interrupt' })
+      await f.wait('挂起待办', () => !!inputs.get(row.ref)?.reason && f.manager.runs().some(run => run.state === 'idle'))
+      expect(f.store.goal.getGoal(session)).toBeNull()
+      held.resolve()
+      f.client.send({ type: 'input.manage', action: 'consume', ref: row.ref, revision: inputs.get(row.ref)!.revision })
+      await f.wait('终端收到修改后的目标', () => f.events.some(e => e.kind === 'goal.changed' && e.data.goal?.text === '最终目标'))
+      expect(f.store.goal.getGoal(session)?.text).toBe('最终目标')
+    } finally {
+      held.resolve()
+      await runCleanups(cleanups)
+    }
+  })
+
+  test('整组停止后，伴侣接续入口只恢复协调者', async () => {
+    const f = await collaborationEngineRuntime('companion-resume', call =>
+      call.model === 'entry-model' && call.index === 0 ? SPAWN_MEMBER : { text: '本次处理结束' })
+    const cleanups: CleanupStack = [f.close]
+    try {
+      f.client.send({ type: 'input.submit', text: '分出一项检查。' })
+      await f.wait('成员完成', () => f.members().length === 2 && f.manager.runs().every(run => run.state === 'idle'))
+      const session = f.collaboration()!.collabId
+      f.client.send({ type: 'collaboration.stop' })
+      await f.wait('整组停止', () => !f.manager.executors().length && f.members().every(m => m.state === 'stopped'))
+      const observer = await connectRawObserver(cleanups, f.manager, f.dataDir)
+      observer.send({ t: 'companion.session.submit', session, request: 'resume', input: { text: '继续核对收尾。' } })
+      const reply = await waitUntil(() => observer.received.find(m => m.t === 'companion.result' && m.request === 'resume'), '接续回执')
+      expect(reply).not.toHaveProperty('error')
+      await f.wait('协调者接续', () => requestText(f.requests().at(-1)).includes('继续核对收尾'))
+      expect(f.members().find(m => m.name === 'worker-a')?.state).toBe('stopped')
+    } finally { await runCleanups(cleanups) }
+  })
+
+  test('整组停止后，终端继续伴侣挂起的待办只恢复协调者和指定输入', async () => {
+    const held = Promise.withResolvers<void>()
+    const f = await collaborationEngineRuntime('consume-stopped', async call => {
+      if (call.model === 'entry-model' && call.index === 0) return SPAWN_MEMBER
+      if (call.model === 'entry-model' && call.index === 2) await held.promise
+      return { text: '本次处理结束' }
+    })
+    const cleanups: CleanupStack = [f.close]
+    try {
+      f.client.send({ type: 'input.submit', text: '分出一项检查。' })
+      await f.wait('成员完成', () => f.members().length === 2 && f.manager.runs().every(run => run.state === 'idle'))
+      const session = f.collaboration()!.collabId
+      const inputs = f.store.serviceFor(session).inputs
+      f.client.send({ type: 'input.submit', text: '先处理上一项' })
+      await f.wait('协调者在途', () => f.requests().length === 3)
+      const observer = await connectRawObserver(cleanups, f.manager, f.dataDir)
+      for (const text of ['暂不继续', '继续核对收尾']) {
+        observer.send({ t: 'companion.session.submit', session, request: text, input: { text } })
+      }
+      await f.wait('两条输入排队', () => inputs.list().filter(row => row.state === 'pending').length === 2)
+      f.client.send({ type: 'turn.interrupt' })
+      await f.wait('两条待办挂起', () => inputs.list().filter(row => row.state === 'pending' && row.reason).length === 2 &&
+        f.manager.runs().every(run => run.state === 'idle'))
+      held.resolve()
+      f.client.send({ type: 'collaboration.stop' })
+      await f.wait('整组停止', () => !f.manager.executors().length && f.members().every(m => m.state === 'stopped'))
+      const row = inputs.list().find(one => one.input.text === '继续核对收尾')!
+      f.client.send({ type: 'input.manage', action: 'consume', ref: row.ref, revision: row.revision })
+      await f.wait('协调者消费指定的待办', () => requestText(f.requests().at(-1)).includes('继续核对收尾'))
+      expect(inputs.list().find(one => one.input.text === '暂不继续')?.state).toBe('pending')
+      expect(f.members().find(m => m.name === 'worker-a')?.state).toBe('stopped')
+    } finally {
+      held.resolve()
+      await runCleanups(cleanups)
+    }
+  })
+
+  test('整组停止后，终端定向重试只恢复指定成员', async () => {
+    const f = await collaborationEngineRuntime('retry-stopped', call =>
+      call.model === 'entry-model' && call.index === 0 ? SPAWN_MEMBER : { text: '本次处理结束' })
+    try {
+      f.client.send({ type: 'input.submit', text: '分出一项检查。' })
+      await f.wait('成员完成', () => f.members().length === 2 && f.manager.runs().every(run => run.state === 'idle'))
+      const session = f.collaboration()!.collabId
+      const member = f.members().find(m => m.name === 'worker-a')!
+      const inputs = f.store.serviceFor(member.sessionId).inputs
+      const row = inputs.reject({ ref: 'retry', text: '仅由成员重试' }, '待办已满', Date.now(), 'capacity')
+      f.client.send({ type: 'collaboration.stop' })
+      await f.wait('整组停止', () => !f.manager.executors().length && f.members().every(m => m.state === 'stopped'))
+      f.client.send({ type: 'input.manage', action: 'retry', member: member.name, ref: row.ref, revision: row.revision })
+      await f.wait('成员收到重试', () => requestText(f.requests('member-model').at(-1)).includes('仅由成员重试'))
+      expect(f.members().find(m => m.name === 'coordinator')?.state).toBe('stopped')
+      expect(f.session()).toBe(session)
+    } finally { await f.close() }
+  })
+
   for (const kind of ['checkpoint', 'done', 'unmentioned'] as const) {
     test(`入口让出后成员发帖 ${kind} 的 @mention 唤起语义`, async () => {
       const memberReply = Promise.withResolvers<void>()

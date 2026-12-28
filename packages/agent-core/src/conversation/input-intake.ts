@@ -23,6 +23,7 @@ import { entryLogOf } from './loop-runtime.ts'
 export function isMergeableTextInput(input: UserInput): boolean {
   return (
     input.insert !== true &&
+    !input.goal &&
     input.notice === undefined &&
     input.background === undefined &&
     input.purpose !== 'next' &&

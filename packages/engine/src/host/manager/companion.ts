@@ -10,7 +10,7 @@ import { readRichHistory } from '../rich-history.ts'
 import { ARCHIVED_NOTE } from '../session-management.ts'
 import { listNodeWorkspaces, validateTargetWorkspace } from '../work-context.ts'
 import { requestCompaction } from './commands.ts'
-import { acceptSessionInput, broadcastGoal } from './commands-input.ts'
+import { acceptSessionInput, watchInputConsumption } from './commands-input.ts'
 import { mutateSchedule } from './scheduler.ts'
 import type { ManagerContext } from './context.ts'
 
@@ -90,7 +90,7 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
       const latest = store.latestEvent(msg.session, ['compact.state', 'message.user'])
       const compact = latest?.kind === 'compact.state' ? latest.data.reason : undefined
       const note = [store.latestInputFailure(msg.session), compact].filter(Boolean).join('\n')
-      return { ...page, note: note || undefined }
+      return { ...page, note: note || undefined, modelChoice: store.readSessionSummary(msg.session)?.modelChoice }
     }
     case 'companion.paths.list':
     case 'companion.skills.list':
@@ -146,38 +146,24 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
         if (sessions.isArchived(msg.session)) throw new Error(ARCHIVED_NOTE)
         workspace = meta.workspace?.[0]
       }
-      const { text, refs, annotations, model, insert } = msg.input
+      const { text, refs, annotations, model, insert, goal } = msg.input
       const session = existing ?? crypto.randomUUID()
       // 伴侣首选档位随会话保存，不能作为终端 /model 指令改写节点默认值。
       const selection = existing === null && model ? await resolveManagedModel({ magic, environment: environment(), model }) : undefined
-      const target = ctx.liveOf(session) ?? ctx.spawn({
-        session, explicit: existing !== null, cwd: workspace ?? magic.home, explicitWorkspace: workspace, environment: environment(),
-      })
+      const member = existing ? store.collaboration.getMemberBySession(existing) : undefined
+      const target = ctx.liveOf(session) ?? (member
+        ? await ctx.startMember(member, environment())
+        : ctx.spawn({ session, explicit: existing !== null, cwd: workspace ?? magic.home, explicitWorkspace: workspace, environment: environment() }))
       if (!target) throw new Error('无法启动执行进程')
       const queued = target.run.busy || target.run.turnActive || scheduler?.isScheduleSessionRunning(session)
-      const report = existing && scheduler?.isScheduleTurn(target)
       const result = acceptSessionInput(ctx, existing ?? { session, workspace, model: selection }, {
         type: 'input.submit', text, origin: 'user',
-        ...(refs && { refs }), ...(annotations && { annotations }), ...(insert && { insert }),
+        ...(refs && { refs }), ...(annotations && { annotations }), ...(insert && { insert }), ...(goal && { goal }),
       }, 'consume')
       if (!result.command) return { error: result.reason }
+      if (member) ctx.collaboration.resumeMember(member, ctx.now())
       const receipt = queued ? undefined : Promise.withResolvers<string | undefined>()
-      if (receipt || report || msg.input.goal) {
-        const { ref } = result.command
-        const pending = target.companionInputs ??= new Map<string, (error?: string) => void>()
-        pending.set(ref, error => {
-          pending.delete(ref)
-          if (error === undefined) {
-            if (report) scheduler!.broadcastPromotion(store.schedules.getRunBySession(session)!)
-            if (msg.input.goal) {
-              const at = ctx.now()
-              store.goal.setGoal(session, { text: text.trim(), setAt: at })
-              broadcastGoal(ctx, session, at)
-            }
-          }
-          receipt?.resolve(error)
-        })
-      }
+      watchInputConsumption(ctx, target, session, result.command.ref, receipt?.resolve)
       for (const client of ctx.connections.clients.values()) {
         if (client.selectedSession === session && !client.target) ctx.connections.bind(client, target)
       }

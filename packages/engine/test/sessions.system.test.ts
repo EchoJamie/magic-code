@@ -274,6 +274,27 @@ function seedSession(store: ReturnType<typeof createRecordsStore>, session: stri
 }
 
 describe('会话归档门禁、状态收敛与在途通知生命周期', () => {
+  test('空闲探测只更新终端，真实会话变更仍推送给原生客户端', async () => {
+    const h = await setupHarness('idle-probe')
+    const session = 'probe-session'
+    seedSession(h.store, session)
+    h.store.serviceFor(session).inputs.accept({ text: '待处理', ref: 'queued' }, Date.now())
+    const terminal = await h.connect({ session })
+    let revision = 0
+    terminal.onRuns((_, value) => { revision = value })
+    await waitUntil(() => revision >= 2, 'terminal runs')
+    const observer = await h.openObserver()
+    expect(observer.received.some(message => message.t === 'native.welcome' &&
+      message.projection.works.some(work => work.session === session && work.queuedInputs === 1))).toBe(true)
+    const start = revision
+    await waitUntil(() => revision >= start + 2, 'idle probes')
+    expect(observer.received.some(message => message.t === 'native.projection')).toBe(false)
+
+    terminal.send({ type: 'input.manage', action: 'withdraw', ref: 'queued', revision: 0 })
+    await waitUntil(() => observer.received.some(message => message.t === 'native.projection' &&
+      message.projection.works.some(work => work.session === session && !work.queuedInputs)), 'queue drained')
+  })
+
   test('运行中拒绝归档；停稳后归档禁用输入与改名，恢复解冻且历史可读', async () => {
     const h = await setupHarness('guard')
     seedSession(h.store, 's-guard', { title: '原始会话' })

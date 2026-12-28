@@ -77,6 +77,8 @@ export type TurnOrigin = 'user' | 'goal' | 'schedule' | 'background' | 'collabor
 
 export type UserInput = {
   readonly annotations?: readonly InputAnnotation[]
+  /** 消费本条输入时，以最终正文设定监督目标。 */
+  readonly goal?: true
   readonly purpose?: InputPurpose
   readonly local?: true
   readonly origin?: TurnOrigin

@@ -281,7 +281,7 @@ export function installLifecycle(ctx: ManagerContext): void {
     })
   }
 
-  async function startMember(member: CollabMember): Promise<void> {
+  async function startMember(member: CollabMember, environment?: Readonly<Record<string, string>>): Promise<Executor> {
     if (ctx.stopped) throw new Error('后台服务正在退出')
     if (isArchived(member.sessionId)) throw new Error(ARCHIVED_NOTE)
     let existing = ctx.liveOf(member.sessionId)
@@ -304,14 +304,14 @@ export function installLifecycle(ctx: ManagerContext): void {
       ?? metas.find(s => s.id === rootSession)?.workspace?.[0]
       ?? ''
     const executor = existing ?? ctx.spawn({
-      session: member.sessionId, explicit: true,
-      cwd,
+      session: member.sessionId, explicit: true, cwd,
+      ...(environment && { environment }),
       ...(activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot }),
     })
     if (executor === undefined) throw new Error('无法启动成员执行者')
     for (const conn of clients.values()) if (conn.selectedSession === member.sessionId && conn.target !== executor) connections.bind(conn, executor)
-    if (executor.run.ready) return
-    return control.waitUntilReady(executor)
+    if (!executor.run.ready) await control.waitUntilReady(executor)
+    return executor
   }
 
   async function cancelMembers(sessions: readonly string[]): Promise<void> {
@@ -674,6 +674,7 @@ export function installLifecycle(ctx: ManagerContext): void {
       if (what !== undefined) run.progress = { at, what }
     }
 
+    const previousState = run.state
     refresh(run, at)
 
     // 先运行 onKernelEvent 内置投影（会话模型、MCP 目录、stopContent 与通知清理），
@@ -687,7 +688,8 @@ export function installLifecycle(ctx: ManagerContext): void {
     connections.publish(executor, event)
 
     ctx.saveRuns()
-    ctx.pushRuns()
+    // 轮次结束后可立即退出，不能让终端在合并窗口内仍按运行中处理。
+    ctx.pushRuns(previousState !== 'idle' && run.state === 'idle')
   }
 
   function retire(executor: Executor, reason: string): void {

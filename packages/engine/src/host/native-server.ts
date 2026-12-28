@@ -16,7 +16,6 @@ import type { Link } from './wire.ts'
 export type NativeRemoteRouter = {
   memory(nodeId: ClusterNodeId, msg: Extract<NativeRequest, { t: 'native.memory' | 'native.memory.source' }>): Promise<Omit<Extract<NativeResponse, { t: 'native.memory.result' }>, 't' | 'request' | 'serviceInstance' | 'session'>>
   sessions(nodeId: ClusterNodeId, query: { readonly archived?: boolean; readonly workspace?: readonly string[]; readonly search?: string }): Promise<{ readonly sessions?: readonly NativeSession[]; readonly total?: number; readonly truncated?: true; readonly error?: string }>
-  sessionsAll(query: { readonly archived?: boolean; readonly workspace?: readonly string[]; readonly search?: string }): Promise<readonly NativeSession[]>
   history(nodeId: ClusterNodeId, msg: Extract<NativeRequest, { t: 'native.history' }>): Promise<Omit<Extract<NativeResponse, { t: 'native.history.result' }>, 't' | 'request' | 'serviceInstance' | 'session'>>
   manage(nodeId: ClusterNodeId, items: readonly SessionManagement[]): Promise<readonly SessionManagementResult[]>
   inspect(nodeId: ClusterNodeId, session: string): Promise<{ readonly work?: NativeWork; readonly error?: string }>

@@ -19,7 +19,7 @@ import {
 } from '@magic/protocol'
 import { configStamp, loadConfig, loadNetworkFile, watchConfig, watchNetwork } from '../state/index.ts'
 import { query as observe } from '../state/observation.ts'
-import { createRecordsStore, prepareRecordsDir } from '../data/index.ts'
+import { canAutoConsume, createRecordsStore, prepareRecordsDir } from '../data/index.ts'
 import { FALLBACK_WORKSPACE_ISOLATION } from '../coding-defaults.ts'
 import { resolveManagedModel } from '../state/agent-models.ts'
 import { ARCHIVED_NOTE, createSessionManagement } from './session-management.ts'
@@ -654,6 +654,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       const durable = { ...input, ref: input.ref ?? crypto.randomUUID() }
       const rejectWith = (reason: string, kind: 'capacity' | 'closing' | 'archived'): never => {
         records.inputs.reject(durable, reason, now(), kind)
+        lateHooks.pushRuns()
         const error = new Error(reason) as Error & { rejectedKind?: 'capacity' | 'closing' | 'archived' }
         error.rejectedKind = kind
         throw error
@@ -688,7 +689,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       for (const conn of clients.values()) void lateHooks.publishCollaboration(conn)
       for (const executor of executors) {
         const session = executor.run.session
-        if (session !== null && !sessions.isArchived(session) && store.serviceFor(session).inputs.list().some(one => one.state === 'pending' && one.purpose === 'next')) {
+        if (session !== null && !sessions.isArchived(session) && store.serviceFor(session).inputs.list().some(one => canAutoConsume(one) && one.purpose === 'next')) {
           send(executor, { t: 'collaboration.wake' })
         }
       }
@@ -736,7 +737,8 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   const probe = setInterval(() => {
     lateHooks.keepAliveSweep()
     lateHooks.releaseEnvironments()
-    lateHooks.pushRuns()
+    // 终端定时刷新运行时长，原生客户端仅在内容变化时重读会话。
+    if (ctx.pushTimer === undefined) publishTerminalRuns()
   }, probeIntervalMs)
   probe.unref?.()
 
@@ -1130,7 +1132,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
   })
 
-  installProjection(ctx)
+  const publishTerminalRuns = installProjection(ctx)
   installPlacement(ctx)
   installKeepAlive(ctx)
   installNotices(ctx)
@@ -1340,28 +1342,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
           : { sessions: res.result.sessions.map((session) => stampPeerOrigin(session, peerNodeId)) }),
       }
     },
-    async sessionsAll(query) {
-      const online = cluster.getProjection().peers.filter((peer) => peer.state === 'online')
-      if (online.length === 0) return []
-      const results = await Promise.allSettled(
-        online.map(async (peer) => ({
-          nodeId: peer.nodeId,
-          res: await router.callRpc<{ readonly sessions?: readonly NativeSession[] }>(
-            peer.nodeId,
-            'native.sessions',
-            query as Record<string, unknown>,
-          ),
-        })),
-      )
-      const combined: NativeSession[] = []
-      for (const entry of results) {
-        if (entry.status !== 'fulfilled' || !entry.value.res.ok) continue
-        for (const session of entry.value.res.result.sessions ?? []) {
-          combined.push(stampPeerOrigin(session, entry.value.nodeId))
-        }
-      }
-      return combined
-    },
     async history(peerNodeId, msg) {
       const res = await router.callRpc<Awaited<ReturnType<NativeRemoteRouter['history']>>>(
         peerNodeId,
@@ -1487,7 +1467,10 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     record: (level, event, request) => diagnosticLog.write(level, event, { ...identity, request }),
     works: () => ctx.nativeWorks(),
     localWorks: () => ctx.localNativeWorks(),
-    sessions: query => nativeSessionPage(ctx, query, query.nodeId ? undefined : nativeRemote.sessionsAll(query)),
+    sessions: query => {
+      const peers = query.nodeId ? [] : cluster.getProjection().peers.filter(peer => peer.state === 'online')
+      return nativeSessionPage(ctx, query, peers.map(peer => nativeRemote.sessions(peer.nodeId, query)))
+    },
     manage: sessions.manageSession,
     remote: nativeRemote,
     inspect: ctx.inspectWork,
@@ -1585,7 +1568,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       const session = executor.run.session
       if (session === null || sessions.isArchived(session)) continue
       const records = store.serviceFor(session)
-      const hasPending = records.inputs.list().some(one => one.state === 'pending')
+      const hasPending = records.inputs.list().some(canAutoConsume)
       const lastWake = executor.lastWakeAt
       if (hasPending && !executor.run.busy && (lastWake === undefined || now() - lastWake >= WAKE_COOLDOWN_MS)) {
         executor.lastWakeAt = now()

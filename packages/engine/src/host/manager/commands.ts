@@ -624,7 +624,7 @@ export function installCommands(ctx: ManagerContext): void {
           if (client.remotePeer === undefined && message.environment !== undefined) {
             connections.updateEnvironment(client, message.environment)
           }
-          void ctx.onCommand(client, message.gen, message.cmd)
+          await ctx.onCommand(client, message.gen, message.cmd)
         }
         if (message.t === 'stop') ctx.stopRun(client, message.session, message.scope)
         if (message.t === 'stop.confirm') ctx.confirmStop(client, message.session)
@@ -673,6 +673,7 @@ export function installCommands(ctx: ManagerContext): void {
           // **拒收落账**：不经 pending 直接落 rejected 行，原稿留账可 retry；回执 (session,ref)。
           const ref = command.ref ?? crypto.randomUUID()
           store.serviceFor(session).inputs.reject(stripInputImageData({ ...command, ref }), ARCHIVED_NOTE, now(), 'archived')
+          ctx.pushRuns()
           conn.link.send({ t: 'ev', gen: null, event: { id: 0, at: now(), turn: null, session, kind: 'input.settled', data: { ok: false, ref, reason: ARCHIVED_NOTE, rejectedKind: 'archived' } } })
         } else {
           conn.link.send({ t: 'ev', gen: null, event: { id: 0, at: now(), turn: null, session, kind: 'input.settled', data: { ok: false, ref: input.ref, reason: ARCHIVED_NOTE } } })

@@ -2980,11 +2980,12 @@ public struct CompanionResult: Codable, Hashable, Sendable {
     public var report: CompanionReport?
     public var session: String?
     public var rich: [RichEntry]?
+    public var modelChoice: ModelChoice?
     public var before: Double?
     public var paths: CompanionResultPaths?
     public var skills: CompanionResultSkills?
     public var models: CompanionResultModels?
-    public init(request: String, error: String? = nil, note: String? = nil, snapshot: SettingsSnapshot? = nil, preferences: PublicPreferences? = nil, preferencesStamp: String?? = nil, matches: [JSONValue]? = nil, workspaces: [CompanionWorkspace]? = nil, schedules: [CompanionSchedule]? = nil, runs: [CompanionReport]? = nil, nextRun: CompanionRunCursor? = nil, report: CompanionReport? = nil, session: String? = nil, rich: [RichEntry]? = nil, before: Double? = nil, paths: CompanionResultPaths? = nil, skills: CompanionResultSkills? = nil, models: CompanionResultModels? = nil) {
+    public init(request: String, error: String? = nil, note: String? = nil, snapshot: SettingsSnapshot? = nil, preferences: PublicPreferences? = nil, preferencesStamp: String?? = nil, matches: [JSONValue]? = nil, workspaces: [CompanionWorkspace]? = nil, schedules: [CompanionSchedule]? = nil, runs: [CompanionReport]? = nil, nextRun: CompanionRunCursor? = nil, report: CompanionReport? = nil, session: String? = nil, rich: [RichEntry]? = nil, modelChoice: ModelChoice? = nil, before: Double? = nil, paths: CompanionResultPaths? = nil, skills: CompanionResultSkills? = nil, models: CompanionResultModels? = nil) {
         self.request = request
         self.error = error
         self.note = note
@@ -2999,12 +3000,13 @@ public struct CompanionResult: Codable, Hashable, Sendable {
         self.report = report
         self.session = session
         self.rich = rich
+        self.modelChoice = modelChoice
         self.before = before
         self.paths = paths
         self.skills = skills
         self.models = models
     }
-    private enum CodingKeys: String, CodingKey { case request, error, note, snapshot, preferences, preferencesStamp, matches, workspaces, schedules, runs, nextRun, report, session, rich, before, paths, skills, models }
+    private enum CodingKeys: String, CodingKey { case request, error, note, snapshot, preferences, preferencesStamp, matches, workspaces, schedules, runs, nextRun, report, session, rich, modelChoice, before, paths, skills, models }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.request = try c.decode(String.self, forKey: .request)
@@ -3021,6 +3023,7 @@ public struct CompanionResult: Codable, Hashable, Sendable {
         self.report = try c.decodeIfPresent(CompanionReport.self, forKey: .report)
         self.session = try c.decodeIfPresent(String.self, forKey: .session)
         self.rich = try c.decodeIfPresent([RichEntry].self, forKey: .rich)
+        self.modelChoice = try c.decodeIfPresent(ModelChoice.self, forKey: .modelChoice)
         self.before = try c.decodeIfPresent(Double.self, forKey: .before)
         self.paths = try c.decodeIfPresent(CompanionResultPaths.self, forKey: .paths)
         self.skills = try c.decodeIfPresent(CompanionResultSkills.self, forKey: .skills)
@@ -3042,6 +3045,7 @@ public struct CompanionResult: Codable, Hashable, Sendable {
         try c.encodeIfPresent(self.report, forKey: .report)
         try c.encodeIfPresent(self.session, forKey: .session)
         try c.encodeIfPresent(self.rich, forKey: .rich)
+        try c.encodeIfPresent(self.modelChoice, forKey: .modelChoice)
         try c.encodeIfPresent(self.before, forKey: .before)
         try c.encodeIfPresent(self.paths, forKey: .paths)
         try c.encodeIfPresent(self.skills, forKey: .skills)

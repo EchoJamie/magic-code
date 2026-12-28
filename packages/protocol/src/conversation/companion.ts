@@ -1,5 +1,6 @@
 import type { PublicPreferences } from '../shared/preferences.ts'
 import type { WorkspaceCandidate } from '../shared/cluster.ts'
+import type { ModelChoice } from '../shared/model.ts'
 import type { SettingsAction, SettingsSnapshot } from '../shared/settings.ts'
 import type { ModelSwitchRequest, UserInput } from './control.ts'
 import type { EventDataOf } from './events.ts'
@@ -69,6 +70,7 @@ export type CompanionResult = {
   readonly report?: CompanionReport
   readonly session?: string
   readonly rich?: readonly RichEntry[]
+  readonly modelChoice?: ModelChoice
   readonly before?: number
   readonly paths?: EventDataOf['paths.catalog']
   readonly skills?: EventDataOf['skills.catalog']

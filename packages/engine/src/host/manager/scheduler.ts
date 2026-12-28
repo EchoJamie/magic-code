@@ -29,6 +29,7 @@ import {
   DEFAULT_PERIODIC_JITTER_MS,
   DEFAULT_SCHEDULE_FAULT_THRESHOLD,
   MAX_TIMER_CHUNK_MS,
+  canAutoConsume,
   computeNextRunAt,
   evaluateTriggerRecovery,
   formatScheduleCadence,
@@ -598,7 +599,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       broadcastInboxChanged(result.run)
     }
     const queuedReply = store.serviceFor(active.sessionId).inputs.list().some(row =>
-      row.input.origin === 'user' && (row.state === 'pending' || row.state === 'executing'))
+      row.input.origin === 'user' && (canAutoConsume(row) || row.state === 'executing'))
     if (result?.run.inboxStatus !== 'promoted' && !queuedReply) stopExecutorIfUnwatched(active.executor, '定时任务执行完毕')
     drainQueues()
     rearm()

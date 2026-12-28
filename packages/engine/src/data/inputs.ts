@@ -2,6 +2,11 @@ import type { Database } from 'bun:sqlite'
 import type { NewEntry, RecordId, StoredInput, UserInput } from '@magic/protocol'
 import type { InputRecords } from '@magic/agent-core'
 
+// 中断时挂起的输入仍在 pending 列表里，须等用户明确继续。
+export function canAutoConsume(row: StoredInput): boolean {
+  return row.state === 'pending' && row.reason === undefined
+}
+
 type InputRow = {
   ref: string
   body: string
@@ -91,6 +96,8 @@ export function createInputRecords(
         ...input,
         ref,
         purpose: prev?.purpose ?? 'current',
+        ...(prev?.input.origin && { origin: prev.input.origin }),
+        ...(prev?.input.goal && { goal: true }),
         ...(insert === undefined ? {} : { insert }),
       }
       return db.query("UPDATE inputs SET body=?,revision=revision+1 WHERE session=? AND ref=? AND revision=? AND state='pending'")

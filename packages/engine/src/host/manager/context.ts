@@ -265,7 +265,7 @@ export type ManagerContext = {
   // —— 停止与运行事实 ——
   releaseEnvironments(): void
   environmentFor(session: string): import('../../state/work-environment.ts').WorkEnvironment | undefined
-  startMember(member: CollabMember): Promise<void>
+  startMember(member: CollabMember, environment?: Readonly<Record<string, string>>): Promise<Executor>
   cancelMembers(sessions: readonly string[]): Promise<void>
 
   // —— 投影 ——

@@ -10,6 +10,7 @@ import type { StoredRun } from '../facts.ts'
 import type { QuestionRequest, RunRow } from '@magic/protocol'
 import type { NativeSession, NativeWork } from '@magic/protocol'
 import type { ClientConn } from '../connections.ts'
+import type { NativeRemoteRouter } from '../native-server.ts'
 import { writeRuns } from '../run-store.ts'
 import { localWorkOriginOf } from '../work-context.ts'
 import { RUNS_PUSH_MS, RUNS_SAVE_MS, type ManagerContext, type NativeSessionsQuery } from './context.ts'
@@ -24,7 +25,7 @@ import { RUNS_PUSH_MS, RUNS_SAVE_MS, type ManagerContext, type NativeSessionsQue
 const RUNS_VIEW_LIMIT = 200
 
 /** 运行事实与会话目录——同一份数据既推给窗口也落盘。 */
-export function installProjection(ctx: ManagerContext): void {
+export function installProjection(ctx: ManagerContext): () => void {
   const { options, paths, now, store, executors, lastRuns, connections, sessions, diagnosticLog, identity } = ctx
   const { clients } = connections
   const { workRoot, isArchived, canArchive } = sessions
@@ -88,14 +89,16 @@ export function installProjection(ctx: ManagerContext): void {
     }
 
     ctx.native.changed()
-    for (const conn of clients.values()) {
-      if (!ctx.gateway?.isRemoteTargeted(conn.id)) ctx.publishBackground(conn)
-    }
+    publishTerminalRuns()
+  }
+
+  function publishTerminalRuns(): void {
+    const terminals = [...clients.values()].filter(conn => !ctx.gateway?.isRemoteTargeted(conn.id))
+    if (!terminals.length) return
+    for (const conn of terminals) ctx.publishBackground(conn)
     const payload = runsView()
     const revision = nextRevision()
-    for (const conn of clients.values()) {
-      if (!ctx.gateway?.isRemoteTargeted(conn.id)) conn.link.send({ t: 'runs', revision, rows: payload })
-    }
+    for (const conn of terminals) conn.link.send({ t: 'runs', revision, rows: payload })
   }
 
   function saveRuns(immediate = false): void {
@@ -297,18 +300,27 @@ export function installProjection(ctx: ManagerContext): void {
   ctx.localNativeWorks = localNativeWorks
   ctx.nativeWorks = nativeWorks
   ctx.nativeSessions = nativeSessions
+  return publishTerminalRuns
 }
 
 /** 终端目录不需要分支名。聚合分页后只读取本机返回行，远端已在所属节点读取。 */
-export async function nativeSessionPage(ctx: ManagerContext, query: NativeSessionsQuery, peers?: Promise<readonly NativeSession[]>) {
-  const [local, remote] = await Promise.all([ctx.nativeSessions(query), peers])
+export async function nativeSessionPage(ctx: ManagerContext, query: NativeSessionsQuery, peers: readonly ReturnType<NativeRemoteRouter['sessions']>[] = []) {
+  const [local, pages] = await Promise.all([ctx.nativeSessions(query), Promise.allSettled(peers)])
+  const available = pages.flatMap(page => page.status === 'fulfilled' ? [page.value] : [])
+  const remote = available.flatMap(page => page.sessions ?? [])
+  const total = available.reduce((sum, page) => sum + (page.total ?? page.sessions?.length ?? 0), local.length)
+  const partial = query.search && pages.some(page => page.status === 'rejected' || page.value.error)
   const priority = (s: NativeSession) => query.archived ? 0 : Number(s.terminalOpen || !s.canArchive || s.state !== 'idle')
-  const rows = remote?.length
+  const rows = remote.length
     ? [...local, ...remote].sort((a, b) => priority(b) - priority(a) || b.at - a.at || a.id.localeCompare(b.id))
     : local
   const readGit = resolveGitObserver(ctx.options.coding).readContext
   const sessions = rows.slice(0, CONTROL_DIRECTORY_LIMIT).map(row => row.origin?.isRemote ? row : {
     ...row, git: sessionGit(ctx.store, row.id, row.workspace ?? [], readGit, ctx.liveOf(row.id)?.run),
   })
-  return { sessions, ...(rows.length > sessions.length ? { total: rows.length, truncated: true as const } : {}) }
+  return {
+    sessions,
+    ...(partial ? { error: '部分节点未能完成搜索' } : {}),
+    ...(total > sessions.length ? { total, truncated: true as const } : {}),
+  }
 }

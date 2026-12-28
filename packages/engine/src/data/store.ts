@@ -425,6 +425,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   const attention = createAttentionStore(db)
   const runs = createRunRecords(db)
   const schedules = createScheduleStore(db)
+  const goal = createGoalRecords(db)
   const worktrees = createWorktreeStore(db)
 
   // —— 引擎受理首条输入时的建行/锚定口（workspace 留 NULL，由执行者 assembled 一次性锚定）——
@@ -947,7 +948,7 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
   return {
     paths: { database: databasePath, blobs: blobsDir },
     commitInput: write => db.transaction(write).immediate(),
-    goal: createGoalRecords(db),
+    goal,
     worktrees,
     schedules,
     attention,
@@ -959,8 +960,9 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
       return {
         coverage: createCoverageRecords(db, session, entry => appendEntry(session, entry), { nextId: () => ids.next(), appendEvent: event => appendEvent(session, event) }),
         inputs: createInputRecords(db, session, (entry, input) => {
-          // 伴侣回复的材料在执行者侧读取，首条正文与战报转正共用消费事务。
+          // 战报转正与监督目标随实际消费的正文一起提交。
           if (input.origin === 'user' && !input.local) schedules.promoteSessionRun(session, entry.at)
+          if (input.goal) goal.setGoal(session, { text: input.text.trim(), setAt: entry.at })
           return appendEntry(session, entry)
         }, at => ensureSession.run(session, at, workspaceColumn)),
         collaboration,
