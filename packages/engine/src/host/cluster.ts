@@ -1738,7 +1738,6 @@ export function createClusterService(options: ClusterServiceOptions): ClusterSer
           maxPayloadLength: CLUSTER_BUSINESS_MAX_FRAME_BYTES,
           backpressureLimit: CLUSTER_MAX_SEND_BACKLOG_BYTES,
           closeOnBackpressureLimit: false,
-          sendPings: false,
           drain(ws) {
             inboundWrappers.get(ws.data.connId)?.drain()
           },

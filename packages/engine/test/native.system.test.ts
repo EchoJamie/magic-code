@@ -4,7 +4,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createWorkingNotes, PREVIEW_LIMIT } from '@magic/agent-core'
@@ -40,36 +40,28 @@ import {
   type Link,
   type Manager,
 } from '../src/index.ts'
+import { defaultClusterNetworkFile, networkFilePathOf } from '../src/state/index.ts'
+import { legacyEd25519 } from './support/legacy-node.ts'
 import { createControllableLauncher, createTempMagic, runCleanups, type CleanupStack } from './support/cluster.ts'
 import { connectManager, localLinks, reservePort, waitUntil, type ManagerClient } from './support/runtime.ts'
 
 async function compileHarness(root: string) {
   const repository = resolve(import.meta.dir, '../../..')
-  const binary = join(root, 'companion-test')
-  const files = [
-    'JSONValue',
-    'Generated/Protocol.generated',
-    'Runtime/Localization',
-    'Runtime/CompanionTransport',
-    'Runtime/PairingKeychain',
-    'Runtime/CompanionStore',
-  ].map((name) => `apps/apple/MagicKit/Sources/MagicKit/${name}.swift`)
+  const apple = join(repository, 'apps/apple')
+  const scratch = join(repository, '.artifacts/macos/MemoryHarness')
+  // 通过 SwiftPM 链接 App 使用的 MagicKit 和 TLS 依赖。
+  symlinkSync(join(apple, 'MagicCodeTests/MemoryHarness.swift'), join(root, 'MemoryHarness.swift'))
+  symlinkSync(join(apple, 'MagicMobile/Composer/MobileDraft.swift'), join(root, 'MobileDraft.swift'))
+  writeFileSync(join(root, 'Package.swift'), `// swift-tools-version: 6.2
+import PackageDescription
+let package = Package(
+    name: "MemoryHarness", platforms: [.macOS(.v26)],
+    dependencies: [.package(path: ${JSON.stringify(join(apple, 'MagicKit'))})],
+    targets: [.executableTarget(name: "MemoryHarness", dependencies: ["MagicKit"], path: ".")]
+)
+`)
   const build = Bun.spawn(
-    [
-      '/usr/bin/xcrun',
-      'swiftc',
-      '-module-cache-path',
-      join(root, 'swift-cache'),
-      '-swift-version', '6',
-      '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macosx26.0`,
-      '-parse-as-library',
-      '-module-name', 'MagicKit',
-      ...files,
-      'apps/apple/MagicMobile/Composer/MobileDraft.swift',
-      'apps/apple/MagicCodeTests/MemoryHarness.swift',
-      '-o',
-      binary,
-    ],
+    ['/usr/bin/xcrun', 'swift', 'build', '--package-path', root, '--scratch-path', scratch],
     {
       cwd: repository,
       env: { ...process.env, DEVELOPER_DIR: '/Applications/Xcode.app/Contents/Developer' },
@@ -77,11 +69,11 @@ async function compileHarness(root: string) {
       stderr: 'pipe',
     },
   )
-  const timer = setTimeout(() => build.kill(), 50_000)
+  const timer = setTimeout(() => build.kill(), 270_000)
   try {
     const [code, error] = await Promise.all([build.exited, new Response(build.stderr).text()])
     if (code !== 0) throw new Error(`原生联调编译失败：${error}`)
-    return binary
+    return join(scratch, 'debug/MemoryHarness')
   } finally {
     clearTimeout(timer)
   }
@@ -93,7 +85,7 @@ describe('Swift 伴侣传输', () => {
   beforeAll(async () => {
     root = mkdtempSync('/tmp/magic-swift-')
     binary = await compileHarness(root)
-  }, 60_000)
+  }, 300_000)
   afterAll(() => rmSync(root, { recursive: true, force: true }))
 
   test('Swift 编译联调：真实 Manager + UDS 读取工作笔记与原文分页且不触发 Agent', async () => {
@@ -212,7 +204,7 @@ describe('Swift 伴侣传输', () => {
     }
   }, 80_000)
 
-  test('Swift WSS 钉扎直连读取节点设置，移动端选取远端文件与技能、新建多轮对话并回复战报', async () => {
+  test.each(['P-256', 'Ed25519'])('Swift WSS %s 钉扎直连读取节点设置，移动端选取远端文件与技能、新建多轮对话并回复战报', async (algorithm) => {
     const cleanups: CleanupStack = []
     try {
       const magic = createTempMagic(cleanups, 'swift', 'wss')
@@ -224,6 +216,13 @@ describe('Swift 伴侣传输', () => {
       const store = createRecordsStore({ dataDir: magic.base, workspace: [workspace] })
       cleanups.push(() => store.close())
       writeFileSync(join(magic.base, 'config.json'), JSON.stringify({ workspaceRoots: [workspace] }))
+      if (algorithm === 'Ed25519') {
+        const { publicKey, privateKey, certificate } = legacyEd25519
+        writeFileSync(networkFilePathOf(magic), JSON.stringify({
+          ...defaultClusterNetworkFile(),
+          identity: { publicKey, privateKey, certificate, accessKey: Buffer.alloc(32, 1).toString('base64url') },
+        }))
+      }
       store.createSession('report', 1)
       store.anchorSessionWorkspace('report', [workspace])
       store.schedules.create({ id: 'daily', title: '日报', workspace, prompt: 'p', now: 1, status: 'paused', trigger: { kind: 'interval', everyMs: 86400000 }, nextRunAt: null })
@@ -255,8 +254,10 @@ describe('Swift 伴侣传输', () => {
       if (!observer) throw new Error('未接入本机控制面')
       cleanups.push(() => observer.close())
       await observer.applyAction({ type: 'listen.set', enabled: true, host: '127.0.0.1', port })
-      const result = await observer.applyAction({ type: 'companion.issue', name: 'Mac', endpoint: `127.0.0.1:${port}` })
+      const host = algorithm === 'Ed25519' ? 'localhost' : '127.0.0.1'
+      const result = await observer.applyAction({ type: 'companion.issue', name: 'Mac', endpoint: `${host}:${port}` })
       if (!result.encodedInvite) throw new Error('设备配对失败')
+      if (algorithm === 'Ed25519') expect(JSON.parse(result.encodedInvite).nodeId).toBe(legacyEd25519.nodeId)
       const child = Bun.spawn([binary, 'wss'], {
         env: { HOME: magic.home }, stdin: new Blob([result.encodedInvite]), stdout: 'pipe', stderr: 'pipe',
         timeout: 20_000,

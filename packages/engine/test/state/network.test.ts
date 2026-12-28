@@ -28,6 +28,7 @@ import {
   verifyClusterCertificate,
   verifyClusterHandshake,
 } from '../../src/state/index.ts'
+import { legacyEd25519 } from '../support/legacy-node.ts'
 
 const temps: string[] = []
 
@@ -232,28 +233,6 @@ describe('ECDSA P-256 身份、X.509 DER 证书与握手摘要签名', () => {
     const alice = generateClusterIdentity()
     expect(verifyClusterCertificate(alice.identity.certificate, unsupportedPubB64u, unsupportedNodeId).ok).toBe(false)
 
-    // 合成历史 Ed25519 节点身份（固定时间戳测试夹具），确保升级迁移前已有配置仍可校验与握手。
-    const legacyEd25519 = {
-      nowMs: 1_797_270_000_000,
-      nodeId: 'c1484ceb4d14958e18b11cc7f3d0a1ed59399842e64bd65be9904bfcada0d2e1',
-      publicKey: 'MCowBQYDK2VwAyEA8eDSRcI5MMV8ywATDy0KPG6APE7fUeKKHKj5SDqIoJ0',
-      privateKey: 'MC4CAQAwBQYDK2VwBCIEILeZ-_1Euy1kZcLLU75eGIlgyWhx_Yov47ugl0U34Jd5',
-      certificate: [
-        '-----BEGIN CERTIFICATE-----',
-        'MIIB6TCCAZugAwIBAgIBATAFBgMrZXAwXDFaMFgGA1UEAwxRbi1jMTQ4NGNlYjRk',
-        'MTQ5NThlMThiMTFjYzdmM2QwYTFlZC41OTM5OTg0MmU2NGJkNjViZTk5MDRiZmNh',
-        'ZGEwZDJlMS5tYWdpYy5pbnZhbGlkMB4XDTI2MTIxNDE3MzUwMFoXDTM2MTIxMTE3',
-        'NDAwMFowXDFaMFgGA1UEAwxRbi1jMTQ4NGNlYjRkMTQ5NThlMThiMTFjYzdmM2Qw',
-        'YTFlZC41OTM5OTg0MmU2NGJkNjViZTk5MDRiZmNhZGEwZDJlMS5tYWdpYy5pbnZh',
-        'bGlkMCowBQYDK2VwAyEA8eDSRcI5MMV8ywATDy0KPG6APE7fUeKKHKj5SDqIoJ2j',
-        'gYEwfzAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBhjBcBgNVHREEVTBT',
-        'glFuLWMxNDg0Y2ViNGQxNDk1OGUxOGIxMWNjN2YzZDBhMWVkLjU5Mzk5ODQyZTY0',
-        'YmQ2NWJlOTkwNGJmY2FkYTBkMmUxLm1hZ2ljLmludmFsaWQwBQYDK2VwA0EADNIl',
-        'esuWgDvqTHGRsWL2jPnwyWO3dU5bPAPSS6mhDvwsgtqQh6aeu1I63B1M6vqyFb4C',
-        'PN2i4ZLw7iMgq4kPAw==',
-        '-----END CERTIFICATE-----',
-      ].join('\n'),
-    }
     expect(clusterNodeIdOfPublicKeyB64u(legacyEd25519.publicKey)).toBe(legacyEd25519.nodeId)
     expect(privateKeyPemOf(legacyEd25519.privateKey)).toContain('BEGIN PRIVATE KEY')
     expect(

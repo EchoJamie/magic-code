@@ -1,37 +1,9 @@
-import CryptoKit
 import Foundation
 import Network
-import Security
 
 struct CompanionFailure: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
-}
-
-/// 节点用自签证书，配对时确认的是 SHA-256(SPKI)，而不是整张证书或裸 EC 点。
-private final class PinnedNode: NSObject, URLSessionTaskDelegate {
-    let nodeId: String
-
-    init(_ nodeId: String) { self.nodeId = nodeId }
-
-    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard let trust = challenge.protectionSpace.serverTrust,
-              let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
-              let key = SecCertificateCopyKey(leaf),
-              let point = SecKeyCopyExternalRepresentation(key, nil) as Data?,
-              let publicKey = try? P256.Signing.PublicKey(x963Representation: point),
-              SHA256.hash(data: publicKey.derRepresentation).map({ String(format: "%02x", $0) }).joined() == nodeId else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
-        }
-        completionHandler(.useCredential, URLCredential(trust: trust))
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
 }
 
 struct JSONLines {
@@ -55,7 +27,7 @@ struct JSONLines {
 final class CompanionTransport: Sendable {
     private enum Channel: Sendable {
         case local(NWConnection, HostDiscovery)
-        case remote(URLSession, URLSessionWebSocketTask, String)
+        case remote(NodeSocket, String)
     }
     private let channel: Channel
 
@@ -63,20 +35,8 @@ final class CompanionTransport: Sendable {
         channel = .local(NWConnection(to: .unix(path: record.socket), using: .tcp), record)
     }
 
-    private static func endpoint(_ invite: CompanionInvite) throws -> URL {
-        guard let url = URL(string: "wss://\(invite.endpoint)\(COMPANION_PATH)"),
-              url.host != nil, url.user == nil, url.password == nil,
-              invite.nodeId.utf8.count == 64, invite.nodeId.allSatisfy(\.isHexDigit),
-              !invite.token.isEmpty, !invite.token.contains(where: \.isWhitespace),
-              url.path == COMPANION_PATH, url.query == nil, url.fragment == nil else { throw URLError(.badURL) }
-        return url
-    }
-
     init(invite: CompanionInvite) throws {
-        var request = URLRequest(url: try Self.endpoint(invite))
-        request.setValue("Bearer \(invite.token)", forHTTPHeaderField: "Authorization")
-        let session = URLSession(configuration: .ephemeral, delegate: PinnedNode(invite.nodeId), delegateQueue: nil)
-        channel = .remote(session, session.webSocketTask(with: request), invite.nodeId)
+        channel = .remote(try NodeSocket(invite), invite.nodeId)
     }
 
     func check(_ welcome: CompanionResponseNativeWelcome) throws {
@@ -91,7 +51,7 @@ final class CompanionTransport: Sendable {
         case let .local(_, record):
             return record.source == identity.source && record.base == identity.base &&
                 record.serviceInstance == identity.serviceInstance
-        case let .remote(_, _, nodeId):
+        case let .remote(_, nodeId):
             return identity.nodeId == nodeId
         }
     }
@@ -99,7 +59,7 @@ final class CompanionTransport: Sendable {
     func close() {
         switch channel {
         case .local(let socket, _): socket.cancel()
-        case .remote(let session, _, _): session.invalidateAndCancel()
+        case .remote(let socket, _): socket.close()
         }
     }
 
@@ -113,23 +73,16 @@ final class CompanionTransport: Sendable {
                     if let error { result.resume(throwing: error) } else { result.resume() }
                 })
             }
-        case .remote(_, let webSocket, _):
-            try await webSocket.send(.string(String(decoding: data, as: UTF8.self)))
-        }
-    }
-
-    private func read(_ socket: URLSessionWebSocketTask) async throws -> Data {
-        switch try await socket.receive() {
-        case .data(let bytes): return bytes
-        case .string(let text): return Data(text.utf8)
-        @unknown default: throw URLError(.badServerResponse)
+        case .remote(let socket, _):
+            try await socket.send(data)
         }
     }
 
     func openInvite() async throws -> CompanionResponseNativeWelcome {
-        guard case .remote(_, let socket, _) = channel else { throw URLError(.unsupportedURL) }
-        socket.resume()
-        switch try JSONDecoder().decode(CompanionResponse.self, from: await read(socket)) {
+        guard case .remote(let socket, _) = channel else { throw URLError(.unsupportedURL) }
+        var messages = socket.messages.makeAsyncIterator()
+        guard let data = try await messages.next() else { throw URLError(.networkConnectionLost) }
+        switch try JSONDecoder().decode(CompanionResponse.self, from: data) {
         case .nativeWelcome(let welcome):
             try check(welcome)
             return welcome
@@ -159,10 +112,8 @@ final class CompanionTransport: Sendable {
                     if let message = try? decoder.decode(CompanionResponse.self, from: line) { await receive(message) }
                 }
             }
-        case .remote(_, let socket, _):
-            if socket.state == .suspended { socket.resume() }
-            while !Task.isCancelled {
-                let data = try await read(socket)
+        case .remote(let socket, _):
+            for try await data in socket.messages {
                 if let message = try? decoder.decode(CompanionResponse.self, from: data) { await receive(message) }
             }
         }

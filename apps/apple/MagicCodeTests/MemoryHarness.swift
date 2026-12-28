@@ -1,4 +1,6 @@
 import Foundation
+import NIOSSL
+@testable import MagicKit
 
 /// 真实控制面读取笔记，来源分页游标取自 Swift 解码结果。
 @main struct MemoryHarness {
@@ -31,7 +33,8 @@ import Foundation
         rejected.token = "invalid-device"
         do {
             try await store.pair(rejected) { saved = $0 }
-        } catch {}
+            throw CompanionFailure("未获授权的设备不应完成配对")
+        } catch let error as URLError where error.code == .userAuthenticationRequired {}
         guard saved == invite, store.connected else { throw CompanionFailure("更换失败后原配对应保持在线") }
         guard !store.canAccessReport(nodeId: nil), store.canAccessReport(nodeId: invite.nodeId) else {
             throw CompanionFailure("直连远端时本机战报必须保持离线")
@@ -55,10 +58,12 @@ import Foundation
         invite.nodeId = String(repeating: "0", count: 64)
         let wrong = try CompanionTransport(invite: invite)
         defer { wrong.close() }
-        var received = false
-        do { try await wrong.listen { _ in received = true; wrong.close() } }
-        catch { if !received { FileHandle.standardOutput.write(try JSONEncoder().encode(value)); return } }
-        throw CompanionFailure("错误指纹通过握手")
+        do {
+            _ = try await wrong.openInvite()
+            throw CompanionFailure("错误指纹通过握手")
+        } catch NIOSSLError.handshakeFailed {
+            FileHandle.standardOutput.write(try JSONEncoder().encode(value))
+        }
     }
 
     @MainActor static func mobileConversation(_ store: CompanionStore, nodeId: String) async throws {
