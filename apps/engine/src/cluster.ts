@@ -8,7 +8,7 @@ import {
 } from '@magic/engine'
 
 const CLUSTER_USAGE =
-  '用法：magic-engine cluster <status|enable|disable|port|export|add|edit|pause|resume|remove|reconnect|reset-pairing> [选项]'
+  '用法：magic-engine cluster <status|enable|disable|port|export|add|edit|pause|resume|remove|reconnect|reset-pairing|issue-companion|revoke-companion> [选项]'
 
 async function readStdinText(): Promise<string> {
   if (process.stdin.isTTY === true) {
@@ -113,6 +113,19 @@ export async function runClusterCommand(
 
     let action: ClusterAction
     switch (parsed.subcommand) {
+      case 'issue-companion': {
+        const endpoint = parsed.flags['--endpoint']
+        const name = parsed.flags['--label']
+        if (!endpoint || !name) throw new Error('用法：magic-engine cluster issue-companion --endpoint <host:port> --label <name>')
+        action = { type: 'companion.issue', endpoint, name }
+        break
+      }
+      case 'revoke-companion': {
+        const id = parsed.positionals[0]
+        if (!id) throw new Error('用法：magic-engine cluster revoke-companion <id>')
+        action = { type: 'companion.revoke', id }
+        break
+      }
       case 'enable': {
         if (parsed.positionals.length > 0) throw new Error('enable 不接受位置参数')
         const host = parsed.flags['--host']

@@ -52,7 +52,7 @@ export function installLifecycle(ctx: ManagerContext): void {
     run({ input: { event } }) {
       if (event.kind !== 'model.call.start') return
       // 会话模型落账：resume 后管理者的 model.list 自答据此报会话真实模型，而非配置级档位。
-      store.setSessionModel(event.session, event.data.model, event.data.provider)
+      store.setSessionModel(event.session, event.data.model, event.data.provider, event.data.choice)
     },
   })
 
@@ -281,7 +281,7 @@ export function installLifecycle(ctx: ManagerContext): void {
     })
   }
 
-  async function startMember(member: CollabMember): Promise<void> {
+  async function startMember(member: CollabMember, environment?: Readonly<Record<string, string>>): Promise<Executor> {
     if (ctx.stopped) throw new Error('后台服务正在退出')
     if (isArchived(member.sessionId)) throw new Error(ARCHIVED_NOTE)
     let existing = ctx.liveOf(member.sessionId)
@@ -304,14 +304,14 @@ export function installLifecycle(ctx: ManagerContext): void {
       ?? metas.find(s => s.id === rootSession)?.workspace?.[0]
       ?? ''
     const executor = existing ?? ctx.spawn({
-      session: member.sessionId, explicit: true,
-      cwd,
+      session: member.sessionId, explicit: true, cwd,
+      ...(environment && { environment }),
       ...(activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot }),
     })
     if (executor === undefined) throw new Error('无法启动成员执行者')
     for (const conn of clients.values()) if (conn.selectedSession === member.sessionId && conn.target !== executor) connections.bind(conn, executor)
-    if (executor.run.ready) return
-    return control.waitUntilReady(executor)
+    if (!executor.run.ready) await control.waitUntilReady(executor)
+    return executor
   }
 
   async function cancelMembers(sessions: readonly string[]): Promise<void> {
@@ -357,6 +357,7 @@ export function installLifecycle(ctx: ManagerContext): void {
         // rejected（「已受理后拒」语义）。只认执行者自己绑定会话的输入，不跨会话拒。
         if (message.session !== executor.run.session) return
         store.serviceFor(message.session).inputs.rejectPending(message.ref, message.reason, message.kind)
+        executor.companionInputs?.get(message.ref)?.(message.reason)
         const owner = collaborationInputs.get(message.ref)
         if (owner !== undefined && owner.target === message.session) collaborationInputs.delete(message.ref)
         ctx.pushRuns()
@@ -480,7 +481,7 @@ export function installLifecycle(ctx: ManagerContext): void {
         if (questionRequests.has(question.requestId)) return
         questionRequests.set(question.requestId, { kind: 'secret-auth', executor, question })
         const watchers = connections.watching(executor)
-        if (watchers.length === 0) {
+        if (watchers.length === 0 && !ctx.native.hasDesktopObserver) {
           ctx.cancelQuestion(question.requestId, executor)
           return
         }
@@ -583,7 +584,11 @@ export function installLifecycle(ctx: ManagerContext): void {
       bgCtx.runFinalliesSync()
       return
     }
+    if (event.kind === 'message.user') {
+      for (const ref of event.data.refs ?? []) executor.companionInputs?.get(ref)?.()
+    }
     if (event.kind === 'input.settled' && event.data.ref !== undefined) {
+      if (!event.data.ok) executor.companionInputs?.get(event.data.ref)?.(event.data.reason ?? '输入未被接收')
       const owner = collaborationInputs.get(event.data.ref)
       if (owner !== undefined) {
         if (event.data.stage !== 'accepted') collaborationInputs.delete(event.data.ref)
@@ -630,7 +635,15 @@ export function installLifecycle(ctx: ManagerContext): void {
         stopGenerations.set(run, ctx.nextStopGeneration++)
         run.turnActive = true
         break
+      case 'model.delta':
+        run.thinking = event.data.channel === 'thinking'
+        break
+      case 'model.call.end':
+      case 'model.error':
+        run.thinking = false
+        break
       case 'turn.end':
+        run.thinking = false
         run.turnActive = false
         run.lastTurn = event.data.reason
         run.lastTurnAt = event.at
@@ -661,6 +674,7 @@ export function installLifecycle(ctx: ManagerContext): void {
       if (what !== undefined) run.progress = { at, what }
     }
 
+    const previousState = run.state
     refresh(run, at)
 
     // 先运行 onKernelEvent 内置投影（会话模型、MCP 目录、stopContent 与通知清理），
@@ -674,7 +688,8 @@ export function installLifecycle(ctx: ManagerContext): void {
     connections.publish(executor, event)
 
     ctx.saveRuns()
-    ctx.pushRuns()
+    // 轮次结束后可立即退出，不能让终端在合并窗口内仍按运行中处理。
+    ctx.pushRuns(previousState !== 'idle' && run.state === 'idle')
   }
 
   function retire(executor: Executor, reason: string): void {
@@ -693,6 +708,7 @@ export function installLifecycle(ctx: ManagerContext): void {
         }
       })
     }
+    for (const settle of executor.companionInputs?.values() ?? []) settle(reason)
     control.retire(executor, reason)
 
     const at = now()

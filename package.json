@@ -19,7 +19,7 @@
     "test:system": "bun scripts/test-layer.ts system",
     "test:e2e": "bun scripts/test-layer.ts e2e",
     "test:harness": "bun scripts/test-layer.ts harness",
-    "check:imports": "bun scripts/import-guard.ts",
+    "check:imports": "bun scripts/import-guard.ts && bun scripts/codegen-swift-protocol.ts --check",
     "check:commit": "bun run typecheck && bun run check:imports && bun run test:fast",
     "check": "bun run typecheck && bun run check:imports && bun run test",
     "build:macos": "bash scripts/macos/build.sh",

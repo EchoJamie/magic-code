@@ -1,5 +1,5 @@
 /**
- * 设置真生效系统边界：HTTP 列表刷新与定制协议、TS/Swift 原生编辑一致性与锁互斥、
+ * 设置真生效系统边界：HTTP 列表刷新与定制协议、停机编辑与在线编辑一致性与锁互斥、
  * Models.dev/代理一致、MCP 设置冷热消费，以及配置修改对在运行协作与执行者模型隔离。
  */
 
@@ -9,12 +9,14 @@ import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import { attachShell, createFauxGateway } from '@magic/faux'
+import { sanitizePreferences } from '@magic/protocol'
 import type { KernelEvent, ModelCatalogRow, NativeResponse, SettingsAction, SettingsSnapshot } from '@magic/protocol'
 import {
   acquireFileLock,
   assemble,
   configStamp,
   createRecordsStore,
+  createModelsDevResource,
   createSettings,
   editConfigFile,
   linkOf,
@@ -25,8 +27,9 @@ import {
   type SettingsContext,
 } from '../src/index.ts'
 import { setPreferences } from '../src/state/preferences.ts'
+import { createWorkEnvironment } from '../src/state/work-environment.ts'
 import { magicAt, removeDir, tempDir, validConfig, writeConfig } from './support/faux-stage.ts'
-import { holdNativeSettingsLock, nativeModelsDevCatalog, runNativeSettings } from './support/native-settings.ts'
+import { nativeModelsDevCatalog, runOfflineSettings } from './support/native-settings.ts'
 import { collaborationEngineRuntime, connectManager, waitUntil } from './support/runtime.ts'
 
 const cleanups: (() => void)[] = []
@@ -62,8 +65,7 @@ function setupSettings() {
     config,
     settings,
     apply: async (action: SettingsAction) => {
-      const snap = await settings.read()
-      return settings.apply(action, action.type === 'prefs.set' ? (snap.preferencesStamp ?? null) : snap.stamp)
+      return settings.apply(action, configStamp(action.type === 'prefs.set' ? join(magic.base, 'preferences.json') : config))
     },
   }
 }
@@ -73,7 +75,7 @@ function nativeGround() {
   const base = join(home, '.magic')
   const configPath = join(base, 'config.json')
   mkdirSync(base)
-  return { home, base, configPath, request: crypto.randomUUID(), close: () => rmSync(home, { recursive: true, force: true }) }
+  return { home, base, configPath, close: () => rmSync(home, { recursive: true, force: true }) }
 }
 
 describe('模型刷新设置与 MCP 消费分离', () => {
@@ -251,8 +253,8 @@ describe('模型刷新设置与 MCP 消费分离', () => {
   }, 20_000)
 })
 
-describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
-  test('Swift 原生 prefs 保存与冲突拒收，不向 Engine 广播偏好事件且不创建 Agent；多动作 TS/Swift 编辑与锁互斥一致', async () => {
+describe('停机设置、Manager 与协作消费联调', () => {
+  test('本机偏好保存与冲突拒收，不向 Engine 广播偏好事件且不创建 Agent；多动作在线与离线编辑与锁互斥一致', async () => {
     {
       const g = nativeGround()
       const prefsPath = join(g.base, 'preferences.json')
@@ -273,31 +275,28 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
       const events: KernelEvent[] = []
       client.onEvent((e) => events.push(e))
       const request = (action?: SettingsAction, stamp?: string | null) =>
-        runNativeSettings({ request: crypto.randomUUID(), home: g.home, base: g.base, configPath: g.configPath, ...(action ? { action, stamp } : {}) }, {})
+        runOfflineSettings({ home: g.home, preferences: true, ...(action ? { action, stamp } : {}) })
       try {
-        const before = (await request()).snapshot!
+        const before = await request()
         const saved = await request(
           { type: 'prefs.set', statusLine: { cells: ['workspace', 'session'], color: false }, motionStyle: 'off' },
           before.preferencesStamp ?? null,
         )
-        expect(saved.saved).toBe(true)
+        expect(saved.error).toBeUndefined()
         const content = readFileSync(prefsPath, 'utf8')
         expect(JSON.parse(content)).toMatchObject({
           statusLine: { cells: ['workspace', 'session'], color: false },
           motion: { style: 'off' },
         })
         const conflict = await request({ type: 'prefs.set', motionStyle: 'starburst' }, before.preferencesStamp ?? null)
-        expect(conflict.saved).toBe(false)
         expect(conflict.error).toContain('修改')
         expect(readFileSync(prefsPath, 'utf8')).toBe(content)
 
-        await Bun.sleep(80)
         expect(events.filter((e) => e.kind !== 'git.state')).toEqual([])
-        expect((await request()).snapshot!.configuration.motion).toEqual({ style: 'off' })
+        expect((await request()).preferences!.motion).toEqual({ style: 'off' })
 
         writeFileSync(prefsPath, JSON.stringify({ ...JSON.parse(readFileSync(prefsPath, 'utf8')), statusLine: { cells: ['model', 'context'] } }))
-        expect((await request()).snapshot!.configuration.statusLine).toEqual({ cells: ['model', 'context'] })
-        await Bun.sleep(80)
+        expect((await request()).preferences!.statusLine).toEqual({ cells: ['model', 'context'] })
         expect(events.filter((e) => e.kind !== 'git.state')).toEqual([])
         expect(manager.executors()).toEqual([])
       } finally {
@@ -363,9 +362,8 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
           const expectedNote = await settings.apply(action, configStamp(targetPath))
           const expected = JSON.parse(readFileSync(targetPath, 'utf8'))
           writeFileSync(targetPath, before)
-          const result = await runNativeSettings({ ...g, action, stamp: configStamp(targetPath) }, env)
+          const result = await runOfflineSettings({ ...g, action, stamp: configStamp(targetPath) }, env)
           expect(result.error).toBeUndefined()
-          expect(result.saved).toBe(true)
           if (action.type === 'mcp.save' || action.type === 'mcp.remove' || action.type === 'sources.set') {
             expect(expectedNote).toContain('自动热加载')
             expect(result.note).toBe(expectedNote)
@@ -375,8 +373,15 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
           }
           if (action.type === 'prefs.set' && action.voiceConfig) expect(result.note).toBe(expectedNote)
           expect(JSON.parse(readFileSync(targetPath, 'utf8'))).toEqual(expected)
-          expect(result.snapshot?.configuration).toEqual((await settings.read()).configuration)
-          expect(result.snapshot?.catalog).toEqual((await settings.read()).catalog)
+          if (action.type === 'prefs.set') {
+            expect(result.snapshot).toBeUndefined()
+            expect(result.preferences).toEqual(sanitizePreferences(expected, env))
+          } else {
+            const read = await settings.read()
+            expect(result.snapshot?.configuration).toEqual(read.configuration)
+            expect(result.snapshot?.catalog).toEqual(read.catalog)
+            expect(result.preferences).toBeUndefined()
+          }
           expect(JSON.stringify(result)).not.toMatch(/(?:KEY|ENV|MCP|VOICE)_SECRET_SENTINEL/)
           expect(statSync(targetPath).mode & 0o777).toBe(0o600)
         }
@@ -388,8 +393,7 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
           const before = readFileSync(g.configPath, 'utf8')
           const stamp = configStamp(g.configPath)
           await expect(settings.apply(action, stamp)).rejects.toThrow()
-          const result = await runNativeSettings({ ...g, action, stamp }, env)
-          expect(result.saved).toBe(false)
+          const result = await runOfflineSettings({ ...g, action, stamp }, env)
           expect(result.error).toBeDefined()
           expect(readFileSync(g.configPath, 'utf8')).toBe(before)
           expect(JSON.stringify(result)).not.toContain('KEY_SECRET_SENTINEL')
@@ -405,26 +409,18 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
       writeFileSync(g.configPath, '{}')
       symlinkSync(g.base, alias, 'dir')
       try {
-        const req = { ...g, configPath: join(alias, 'config.json') }
+        const req = { home: g.home }
         const stamp = configStamp(g.configPath)
-        expect((await runNativeSettings(req)).snapshot?.stamp).toBe(stamp)
-        const held = await acquireFileLock(g.configPath)
+        expect((await runOfflineSettings(req)).snapshot?.stamp).toBe(stamp)
+        const held = await acquireFileLock(join(alias, 'config.json'))
         try {
-          const blocked = await runNativeSettings({ ...req, stamp, action: { type: 'diagnostics.set', debugMode: true } })
-          expect(blocked.saved).toBe(false)
+          const blocked = await runOfflineSettings({ ...req, stamp, action: { type: 'diagnostics.set', debugMode: true } })
           expect(blocked.error).toContain('正在写入')
         } finally {
           held.release()
         }
-        const release = await holdNativeSettingsLock(req)
-        try {
-          const blocked = await editConfigFile({ path: g.configPath, expectedStamp: stamp, update: (raw) => ({ ok: true, raw: { ...raw, debugMode: true } }) })
-          expect(blocked.ok).toBe(false)
-          expect(readFileSync(g.configPath, 'utf8')).toBe('{}')
-        } finally {
-          await release()
-        }
-        expect((await runNativeSettings({ ...req, stamp, action: { type: 'diagnostics.set', debugMode: true } })).saved).toBe(true)
+        expect(readFileSync(g.configPath, 'utf8')).toBe('{}')
+        expect((await runOfflineSettings({ ...req, stamp, action: { type: 'diagnostics.set', debugMode: true } })).error).toBeUndefined()
         expect((await editConfigFile({ path: g.configPath, expectedStamp: stamp, update: (raw) => ({ ok: true, raw: { ...raw, debugMode: false } }) })).ok).toBe(false)
       } finally {
         g.close()
@@ -457,26 +453,25 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
       })
       try {
         for (const query of ['glm', 'flash', 'qwen', 'nothing-here']) {
-          const native = await runNativeSettings({ ...g, modelsDevSearch: { query } })
+          const native = await runOfflineSettings({ ...g, query })
           const ts = await settings.searchModelsDev(query)
-          expect(native.modelsDev?.matches).toEqual(ts.matches)
-          expect(native.modelsDev?.note ?? undefined).toBe(ts.note)
+          expect(native.matches).toEqual(ts.matches)
+          expect(native.note ?? undefined).toBe(ts.note)
         }
         rmSync(join(g.base, 'cache', 'models.dev.json'))
-        const missing = await runNativeSettings({ ...g, modelsDevSearch: { query: 'glm' } })
-        expect(missing.modelsDev?.note).toContain('尚未获取 Models.dev 资料')
+        const missing = await runOfflineSettings({ ...g, query: 'glm' })
+        expect(missing.note).toContain('尚未获取 Models.dev 资料')
 
         const prefsPath = join(g.base, 'preferences.json')
-        await expect(runNativeSettings({ ...g, configPath: join(g.home, 'other.json') }, {})).rejects.toThrow('配置路径')
         writeFileSync(g.configPath, '{ broken')
-        const bad = await runNativeSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'diagnostics.set', debugMode: true } }, {})
-        expect(bad.saved).toBe(false)
+        const bad = await runOfflineSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'diagnostics.set', debugMode: true } }, {})
+        expect(bad.error).toBeDefined()
         writeFileSync(g.configPath, '{}')
-        const read = await runNativeSettings(g, {})
+        const read = await runOfflineSettings(g, {})
         writeFileSync(g.configPath, '{"debugMode":true}')
-        expect((await runNativeSettings({ ...g, stamp: read.snapshot!.stamp, action: { type: 'diagnostics.set', debugMode: false } }, {})).saved).toBe(false)
+        expect((await runOfflineSettings({ ...g, stamp: read.snapshot!.stamp, action: { type: 'diagnostics.set', debugMode: false } }, {})).error).toBeDefined()
         writeFileSync(prefsPath, '{ broken-prefs')
-        expect((await runNativeSettings({ ...g, stamp: configStamp(prefsPath), action: { type: 'prefs.set', motionStyle: 'off' } }, {})).saved).toBe(false)
+        expect((await runOfflineSettings({ ...g, stamp: configStamp(prefsPath), action: { type: 'prefs.set', motionStyle: 'off' } }, {})).error).toBeDefined()
       } finally {
         g.close()
       }
@@ -505,22 +500,24 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
       })
       const row = (snap: Pick<SettingsSnapshot, 'catalog'>) => snap.catalog[0] as ModelCatalogRow
       const native = (action?: SettingsAction) =>
-        runNativeSettings({
+        runOfflineSettings({
           ...g,
           ...(action ? { action, stamp: action.type === 'prefs.set' ? configStamp(join(g.base, 'preferences.json')) : configStamp(g.configPath) } : {}),
         })
       try {
         writeFileSync(g.configPath, JSON.stringify({ providers: { official: { vendor: 'deepseek', baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: 'FIRST_SECRET' } } }))
-        const refreshed = await native({ type: 'model.refresh', provider: 'official' })
+        const refresh = () => settings.apply({ type: 'model.refresh', provider: 'official' }, configStamp(g.configPath))
+        await refresh()
+        const refreshed = await native()
         expect(row(refreshed.snapshot!).cache?.snapshot?.models[0]?.limits?.maxContextTokens).toBe(64000)
         expect(row(await settings.read()).cache).toEqual(row(refreshed.snapshot!).cache)
 
         hold = new Promise<void>((r) => {
           release = r
         })
-        const late = native({ type: 'model.refresh', provider: 'official' })
+        const late = refresh()
         await waitUntil(() => requests.length === 2, 'second refresh in flight')
-        expect((await native({ type: 'provider.save', provider: 'official', apiKey: 'SECOND_SECRET' })).saved).toBe(true)
+        expect((await native({ type: 'provider.save', provider: 'official', apiKey: 'SECOND_SECRET' })).error).toBeUndefined()
         release!()
         await late
         hold = undefined
@@ -553,16 +550,25 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
       })
       await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve))
       const address = proxy.address() as { port: number }
-      const refresh = (baseURL: string, environment: Record<string, string>) => {
+      const refresh = async (baseURL: string, environment: Record<string, string>) => {
         writeFileSync(g.configPath, JSON.stringify({ providers: { official: { vendor: 'deepseek', baseURL, apiKey: 'LOCAL_ONLY' } } }))
-        return runNativeSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'model.refresh', provider: 'official' } }, environment)
+        const network = createWorkEnvironment(environment)
+        try {
+          const settings = createSettings({
+            magic: g, environment,
+            fetch: (input, init) => String(input) === 'https://models.dev/api.json' ? Promise.resolve(Response.json(nativeModelsDevCatalog)) : network.fetch(input, init),
+          })
+          return await settings.apply({ type: 'model.refresh', provider: 'official' }, configStamp(g.configPath))
+        } finally {
+          await network.close()
+        }
       }
       try {
-        expect((await refresh('http://native-models.invalid/v1', { http_proxy: `http://127.0.0.1:${address.port}`, NO_PROXY: '127.0.0.1' })).error).toBeUndefined()
+        await refresh('http://native-models.invalid/v1', { http_proxy: `http://127.0.0.1:${address.port}`, NO_PROXY: '127.0.0.1' })
         expect(tunnels).toEqual(['native-models.invalid:80'])
-        expect((await refresh(`http://127.0.0.1:${model.port}/v1`, { HTTP_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1' })).error).toBeUndefined()
+        await refresh(`http://127.0.0.1:${model.port}/v1`, { HTTP_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1' })
         expect(tunnels).toHaveLength(1)
-        expect((await refresh('http://native-models.invalid/v1', { ALL_PROXY: 'http://127.0.0.1:1' })).error).toContain('模型列表刷新失败')
+        await expect(refresh('http://native-models.invalid/v1', { ALL_PROXY: 'http://127.0.0.1:1' })).rejects.toThrow()
       } finally {
         proxy.closeAllConnections()
         await new Promise<void>((resolve) => proxy.close(() => resolve()))
@@ -574,13 +580,11 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
     {
       const g = nativeGround()
       const id = 'MiniMax-M3.1-Flash'
-      const settings = createSettings({
-        magic: { base: g.base, home: g.home },
-        environment: {},
-        fetch: async () => {
-          throw new Error('新鲜资料应直接读文件')
-        },
-      })
+      const fetchCatalog: SettingsContext['fetch'] = async (input) => {
+        expect(String(input)).toBe('https://models.dev/api.json')
+        return Response.json(nativeModelsDevCatalog)
+      }
+      const settings = createSettings({ magic: g, environment: {}, fetch: fetchCatalog })
       try {
         writeFileSync(
           g.configPath,
@@ -589,10 +593,11 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
               official: { vendor: 'minimax', modelOverrides: { [`${id}-Preview`]: {} } },
               private: { baseURL: 'https://private.invalid/v1', modelOverrides: { [id]: {} } },
             },
-            models: { default: { provider: 'official', model: id } },
+            models: { spell: { provider: 'official', model: id } },
           }),
         )
-        const native = await runNativeSettings(g)
+        await createModelsDevResource(g.base, fetchCatalog).refresh()
+        const native = await runOfflineSettings(g)
         const row = native.snapshot!.catalog[0] as ModelCatalogRow
         expect(row.modelInfo?.[id]?.limits).toEqual({ maxContextTokens: 1_000_000, maxOutputTokens: 512_000 })
         expect(row.effectiveReasoning?.[id]).toEqual({ levels: ['low', 'medium', 'high', 'xhigh', 'max'] })
@@ -605,13 +610,12 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
         const cached = JSON.parse(readFileSync(file, 'utf8'))
         cached.data['minimax-cn'].models[id].limit.output = 500_000
         writeFileSync(file, JSON.stringify(cached))
-        expect(((await runNativeSettings(g)).snapshot!.catalog[0] as ModelCatalogRow).modelInfo?.[id]?.limits?.maxOutputTokens).toBe(500_000)
+        expect(((await runOfflineSettings(g)).snapshot!.catalog[0] as ModelCatalogRow).modelInfo?.[id]?.limits?.maxOutputTokens).toBe(500_000)
 
-        const saved = await runNativeSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'model.configure', provider: 'official', model: 'unlisted-model', choice: 'cantrip' } })
-        expect(saved.saved).toBe(true)
-        const blocked = await runNativeSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'model.refresh', provider: 'private' } })
-        expect(blocked.error).toContain('认证')
-        expect(((await runNativeSettings(g)).snapshot!.catalog[0] as ModelCatalogRow).modelInfo?.[id]?.limits?.maxOutputTokens).toBe(512_000)
+        const saved = await runOfflineSettings({ ...g, stamp: configStamp(g.configPath), action: { type: 'model.configure', provider: 'official', model: 'unlisted-model', choice: 'cantrip' } })
+        expect(saved.error).toBeUndefined()
+        await expect(settings.apply({ type: 'model.refresh', provider: 'private' }, configStamp(g.configPath))).rejects.toThrow()
+        expect(((await runOfflineSettings(g)).snapshot!.catalog[0] as ModelCatalogRow).modelInfo?.[id]?.limits?.maxOutputTokens).toBe(512_000)
         expect(statSync(file).mode & 0o777).toBe(0o600)
       } finally {
         g.close()
@@ -653,14 +657,12 @@ describe('Swift 原生设置↔TS、Manager 与协作消费联调', () => {
     let preferencesStamp: string | null = null
     async function request(action?: SettingsAction) {
       const targetStamp = action?.type === 'prefs.set' ? preferencesStamp : stamp
-      const result = await runNativeSettings(
-        { request: crypto.randomUUID(), home: f.root, base: identity.base, configPath: join(identity.base, 'config.json'), ...(action ? { stamp: targetStamp, action } : {}) },
+      const result = await runOfflineSettings(
+        { home: f.root, ...(action ? { stamp: targetStamp, action } : {}) },
         {},
       )
-      if (result.snapshot) {
-        stamp = result.snapshot.stamp
-        preferencesStamp = result.snapshot.preferencesStamp ?? null
-      }
+      if (result.snapshot) stamp = result.snapshot.stamp
+      if (result.preferences) preferencesStamp = result.preferencesStamp ?? null
       return result
     }
     try {

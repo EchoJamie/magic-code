@@ -1,15 +1,13 @@
 {
-  "family": "SettingsRequest",
+  "family": "NativeRequest",
   "valid": false,
   "message": {
+    "t": "companion.settings.apply",
     "request": "settings-one",
     "stamp": null,
     "action": {
       "type": "execute",
       "command": "synthetic"
-    },
-    "base": "/tmp/synthetic",
-    "configPath": "/tmp/synthetic/config.json",
-    "home": "/tmp/synthetic"
+    }
   }
 }

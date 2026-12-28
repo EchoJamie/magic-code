@@ -1,7 +1,8 @@
 {
-  "family": "SettingsRequest",
+  "family": "NativeRequest",
   "valid": false,
   "message": {
+    "t": "companion.settings.apply",
     "request": "settings-invalid-default",
     "stamp": null,
     "action": {
@@ -9,9 +10,6 @@
       "choice": "default",
       "provider": "local",
       "model": "deepseek-chat"
-    },
-    "base": "/tmp/synthetic",
-    "configPath": "/tmp/synthetic/config.json",
-    "home": "/tmp/synthetic"
+    }
   }
 }

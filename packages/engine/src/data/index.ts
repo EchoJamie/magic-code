@@ -24,6 +24,7 @@
  * 不出去的：库表形态 · SQL · id 预留水位 · 引用格式（`BlobRef` 对消费者不透明）。
  */
 
+export { canAutoConsume } from './inputs.ts'
 export { createRecordsStore, prepareRecordsDir, readSessionSummary, DATABASE_FILE } from './store.ts'
 export { SCHEMA_VERSION } from './schema.ts'
 export type { RecordsStore, RecordsStoreOptions } from './store.ts'

@@ -2,7 +2,7 @@ import { Box, Text } from 'ink'
 import stringWidth from 'string-width'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
-import { parseMarkdown, type MdBlock, type MdInline } from './adapters/marked.ts'
+import { parseMarkdown, type MdBlock, type MdInline } from '@magic/content'
 import { CodeBlock } from './CodeBlock.tsx'
 import { MermaidView } from './MermaidView.tsx'
 

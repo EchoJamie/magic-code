@@ -13,7 +13,6 @@ import type {
 import type {
   CollaborationRecords,
 } from '@magic/agent-core'
-import type { RecordsStore } from '../data/index.ts'
 
 export type CollaborationNativeGroup = {
   readonly collabId: CollaborationId
@@ -127,18 +126,6 @@ function projectBoardData(
     tasks,
     messages,
   }
-}
-
-export function buildBoardNative(
-  store: RecordsStore,
-  group: CollaborationNativeGroup,
-): NativeBoard | undefined {
-  const rawTasks = store.collaboration.listTasks(group.collabId)
-  const rawMessages = store.collaboration.readMessages(group.collabId)
-  if (rawTasks.length === 0 && rawMessages.length === 0 && group.members.length <= 1) {
-    return undefined
-  }
-  return projectBoardData(group.collabId, rawTasks, rawMessages)
 }
 
 function projectMember(member: CollabMember, work?: NativeWork): NativeMember {

@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { settingsRequest, settingsResult } from '../src/shared/settings-codec.ts'
 import { decodeHostDiscovery, decodeNativeMessage } from '../src/conversation/native-codec.ts'
 
 const directory = new URL('../../../tests/fixtures/native-wire/', import.meta.url).pathname
@@ -13,8 +12,7 @@ const RETIRED_ATTACHED_FIXTURES = new Set([
 for (const file of readdirSync(directory).filter((name) => name.endsWith('.json') && !RETIRED_ATTACHED_FIXTURES.has(name))) {
   test(`TS/Swift 共享契约 ${file}`, () => {
     const fixture = JSON.parse(readFileSync(join(directory, file), 'utf8')) as { family: string; valid: boolean; message: unknown }
-    const settingsValid = fixture.family === 'SettingsRequest' ? settingsRequest(fixture.message) : fixture.family === 'SettingsResult' ? settingsResult(fixture.message) : undefined
-    const value = settingsValid !== undefined ? (settingsValid ? fixture.message : undefined) : fixture.family === 'HostDiscovery' ? decodeHostDiscovery(fixture.message) : decodeNativeMessage(fixture.message)
+    const value = fixture.family === 'HostDiscovery' ? decodeHostDiscovery(fixture.message) : decodeNativeMessage(fixture.message)
     expect(value !== undefined).toBe(fixture.valid)
     if (fixture.valid) expect(JSON.parse(JSON.stringify(value))).toEqual(fixture.message)
   })
@@ -30,7 +28,7 @@ test('旧 dataDir 协议与已撤除的 data.set 动作不再解码', () => {
   const hello = { t: 'hello', role: 'observer', protocol: 1, version: '0.1.0', source: '/helper', dataDir: '/old' }
   expect(decodeNativeMessage(hello)).toBeUndefined()
   expect(decodeHostDiscovery({ ...hello, hostInstance: 'host', serviceInstance: 'service', socket: '/s', app: '/app' })).toBeUndefined()
-  expect(decodeNativeMessage({ t: 'native.settings.apply', request: 'r', serviceInstance: 's', base: '/profile/.magic', stamp: null, action: { type: 'data.set', directory: '/other' } })).toBeUndefined()
+  expect(decodeNativeMessage({ t: 'companion.settings.apply', request: 'r', stamp: null, action: { type: 'data.set', directory: '/other' } })).toBeUndefined()
 })
 
 test('阶段 2 治理请求与工作图派生态非法载荷拒绝解码', () => {
@@ -130,4 +128,12 @@ test('ServiceIdentity.nodeId 与 native.delivered.receiver 可选字段校验', 
       configuration: { stamp: 'cfg-1', preferencesStamp: 'pref-1' },
     },
   })).toBeUndefined()
+})
+
+test('战报只能由真实回复转正', () => {
+  const request = { t: 'companion.session.submit', request: 'r', session: 'report' }
+  expect(decodeNativeMessage({ ...request, input: { text: '  ' } })).toBeUndefined()
+  expect(decodeNativeMessage({ t: 'companion.schedule', request: 'r', command: {
+    type: 'schedule.inbox.setStatus', runId: 'run', status: 'promoted',
+  } })).toBeUndefined()
 })

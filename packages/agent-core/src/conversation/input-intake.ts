@@ -23,12 +23,14 @@ import { entryLogOf } from './loop-runtime.ts'
 export function isMergeableTextInput(input: UserInput): boolean {
   return (
     input.insert !== true &&
+    !input.goal &&
     input.notice === undefined &&
     input.background === undefined &&
     input.purpose !== 'next' &&
     resolveTurnOrigin(input) === 'user' &&
     input.originId === undefined &&
     input.text.trim() !== '' &&
+    !input.annotations?.length &&
     (input.refs === undefined || input.refs.length === 0)
   )
 }
@@ -203,6 +205,7 @@ export async function prepareInput(
         ...(extras.length === 0 ? {} : { extras }),
         admit: () => runtime.collaboration?.admit(),
         refs: delivery.refs,
+        annotations: input.annotations,
         ...(input.notice === true ? { notice: true as const } : {}),
         ...(input.background === undefined ? {} : { background: input.background }),
       })

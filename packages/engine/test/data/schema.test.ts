@@ -229,7 +229,7 @@ describe('判据 4 · schema（结构 · 重开续写）', () => {
       } finally { again.close() }
     } finally { removeDataDir(dir) }
   })
-  test('新库包含 schema v12 的记录、执行、Board 协作、worktree 与定时任务表，并写入当前 schema_version', () => {
+  test('新库包含当前版本 的记录、执行、Board 协作、worktree 与定时任务表，并写入当前 schema_version', () => {
     const dir = tempDataDir()
     try {
       const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
@@ -425,6 +425,8 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
             VALUES ('n-delivered', '${SESSION}', 'done', '10', ${T0 + 1}, '已投递旧提醒', NULL, 1, 1);
           INSERT INTO attention_items (id, session, kind, fact, at, detail, source, unread, delivered)
             VALUES ('n-pending', 'other-session', 'needs-you', '20', ${T0 + 2}, '未投递旧提醒', NULL, 1, 0);
+          ALTER TABLE sessions DROP COLUMN model_choice;
+          ALTER TABLE inputs DROP COLUMN failed_at;
           UPDATE records_meta SET value = '8' WHERE key = 'schema_version';
         `)
       } finally { v8.close() }
@@ -470,6 +472,8 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           );
           INSERT INTO goal_state (session, text, set_at) VALUES ('${SESSION}', '完成端到端重构', ${T0});
           ALTER TABLE sessions DROP COLUMN plan;
+          ALTER TABLE sessions DROP COLUMN model_choice;
+          ALTER TABLE inputs DROP COLUMN failed_at;
           UPDATE records_meta SET value = '9' WHERE key = 'schema_version';
         `)
       } finally { v9.close() }
@@ -477,7 +481,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
       prepareRecordsDir(dir)
       const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
-        expect(SCHEMA_VERSION).toBe('12')
+        expect(SCHEMA_VERSION).toBe('14')
         expect(migrated.readPlan(SESSION)).toEqual({ entry: null, plan: null })
         const plan = { goal: '第一阶段', steps: [{ text: '迁移完成', status: 'completed' as const }], notes: 'ok' }
         migrated.serviceFor(SESSION).writePlan(SESSION, { entry: 7, plan })
@@ -556,6 +560,8 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
           INSERT INTO ledgers VALUES ('c1', '${SESSION}', '{"state":"open"}', ${T0});
           INSERT INTO entries (id, session, turn_id, kind, content_kind, content_text, payload, at, source)
           VALUES (999, '${SESSION}', ${turnId}, 'agent-message', 'text', '', '{"messageId":1,"collaborationId":"c1","senderId":"a1"}', ${T0 + 5}, 'worker-old');
+          ALTER TABLE sessions DROP COLUMN model_choice;
+          ALTER TABLE inputs DROP COLUMN failed_at;
           UPDATE records_meta SET value = '10' WHERE key = 'schema_version';
         `)
       } finally { v10.close() }
@@ -591,39 +597,44 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
     } finally { removeDataDir(dir) }
   })
 
-  test('v11 库经 prepareRecordsDir + createRecordsStore 原地无损迁移至 v12：保留既有数据并建齐 schedules / schedule_runs 与索引', async () => {
+  test.each(['11', '12', '13'])('v%s 库原地升级保留会话模型、正文、定时计划表与索引', async version => {
     const dir = tempDataDir()
     try {
       const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       const service = store.serviceFor(SESSION)
       const turnId = service.allocateTurn(T0)
-      const entryId = service.appendEntry({ kind: 'user', turn: turnId, content: { text: 'v11 原有消息' }, at: T0 })
+      const entryId = service.appendEntry({ kind: 'user', turn: turnId, content: { text: '原有消息' }, at: T0 })
       service.endTurn(turnId, 'completed', T0 + 5)
-      store.setSessionTitle(SESSION, 'v11 会话', T0)
+      store.setSessionTitle(SESSION, '历史会话', T0)
+      store.setSessionModel(SESSION, 'test-model', 'provider')
       store.goal.setGoal(SESSION, { text: '保持不变的目标', setAt: T0 })
       store.close()
 
-      const v11 = new Database(databasePathOf(dir))
+      const previous = new Database(databasePathOf(dir))
       try {
-        v11.exec(`
-          DROP TABLE schedule_runs;
-          DROP TABLE schedules;
-          UPDATE records_meta SET value = '11' WHERE key = 'schema_version';
-        `)
-      } finally { v11.close() }
+        if (version === '11') previous.exec('DROP TABLE schedule_runs; DROP TABLE schedules;')
+        if (version !== '13') previous.exec('ALTER TABLE sessions DROP COLUMN model_choice')
+        previous.exec('ALTER TABLE inputs DROP COLUMN failed_at')
+        previous.query("UPDATE records_meta SET value = ? WHERE key = 'schema_version'").run(version)
+      } finally { previous.close() }
 
       prepareRecordsDir(dir)
       const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
         const entries = await Array.fromAsync(migrated.readEntries(SESSION))
         expect(entries.map((e) => e.id)).toEqual([entryId])
-        expect(entries[0]?.content).toEqual({ text: 'v11 原有消息' })
+        expect(entries[0]?.content).toEqual({ text: '原有消息' })
         expect(migrated.goal.getGoal(SESSION)?.text).toBe('保持不变的目标')
         expect(migrated.schedules.list()).toEqual([])
+        const summary = migrated.readSessionSummary(SESSION)
+        expect(summary).toMatchObject({ model: 'test-model', modelProvider: 'provider' })
+        expect(summary?.modelChoice).toBeUndefined()
+        migrated.setSessionModel(SESSION, 'test-model', 'provider', 'spell')
+        expect(migrated.readSessionSummary(SESSION)?.modelChoice).toBe('spell')
 
         const db = new Database(databasePathOf(dir), { readonly: true })
         try {
-          expect(db.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()?.value).toBe('12')
+          expect(db.query<{ value: string }, []>("SELECT value FROM records_meta WHERE key='schema_version'").get()?.value).toBe(SCHEMA_VERSION)
           const schedIndexes = db
             .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='schedules'")
             .all()

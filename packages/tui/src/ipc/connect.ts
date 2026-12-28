@@ -559,6 +559,10 @@ function parentOfMagic(magic: MagicHome): string {
 
 function offlineClusterArgs(action: ClusterAction): { readonly args: readonly string[]; readonly stdin?: string } {
   switch (action.type) {
+    case 'companion.issue':
+      return { args: ['issue-companion', '--endpoint', action.endpoint, '--label', action.name] }
+    case 'companion.revoke':
+      return { args: ['revoke-companion', action.id] }
     case 'listen.set':
       return {
         args: [

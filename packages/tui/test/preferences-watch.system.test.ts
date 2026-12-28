@@ -760,7 +760,10 @@ describe('preferences.json 热监听与跨进程锁', () => {
 
       const beforeReturn = errors.length
       retargetTo(fileA)
-      await waitUntil(() => errors.length > beforeReturn, '再次切回失败目录 dirA 时因旧状态已清理而重新上报错误', 1_000)
+      // 新订阅触发一次同步探测。只有旧退避已清除，原订阅才会再次收到同一目录的错误。
+      const stopProbe = store.watch?.(() => {})
+      stopProbe?.()
+      expect(errors.length).toBeGreaterThan(beforeReturn)
 
       chmodSync(dirA, 0o700)
       const tempA = `${fileA}.tmp`
@@ -923,6 +926,9 @@ describe('preferences.json 热监听与跨进程锁', () => {
       symlinkSync(targetFile, g2.path)
 
       const store = createPreferencesStore({ magicBase: g2.base, watchDebounceMs: 15, watchPollMs: 0 })
+      // 在读取与订阅之间写入，让首轮检查在 stop1 赋值后触发，不依赖系统监听的首个事件。
+      expect(store.read().ok).toBe(true)
+      writeFileSync(targetFile, '{}', { mode: 0o600 })
       const seen1: UserPreferences[] = []
       const seen2: UserPreferences[] = []
       const errors2: string[] = []
@@ -940,9 +946,6 @@ describe('preferences.json 热监听与跨进程锁', () => {
         },
       )
       chmodSync(targetDir, 0o000)
-      const swap = join(g2.base, 'reentrant-swap')
-      symlinkSync(targetFile, swap)
-      renameSync(swap, g2.path)
       await waitUntil(() => reentered, '触发 onError 重入 stop1()+watch()', 1_000)
       expect(errors2.length).toBe(1)
 

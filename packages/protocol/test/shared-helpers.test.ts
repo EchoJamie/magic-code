@@ -193,9 +193,16 @@ describe('protocol 迁入共享零 I/O 纯函数', () => {
       ...[999, 300001, 1500.5, '1000', Infinity].map(timeoutMs => ({ timeoutMs })),
     ]) {
       expect(() => parsePreferences({ voice: { backend: 'system', openai } }, '')).toThrow(ConfigError)
-      expect(settingsAction({ type: 'prefs.set', voiceConfig: { openai } })).toBe(false)
-      expect(JSON.stringify(applyPreferencesPatch({}, { voiceConfig: { openai } } as never, ''))).not.toContain('sentinel')
+      const result = applyPreferencesPatch({}, { voiceConfig: { openai } } as never, '')
+      expect(result.ok).toBe(false)
+      expect(JSON.stringify(result)).not.toContain('sentinel')
     }
+    for (const openai of [null, 'local', { language: 1 }, { timeoutMs: '1000' }]) {
+      expect(settingsAction({ type: 'prefs.set', voiceConfig: { openai } })).toBe(false)
+    }
+    const blank = { voiceConfig: { openai: { model: ' ' } } }
+    expect(settingsAction({ type: 'prefs.set', ...blank })).toBe(true)
+    expect(applyPreferencesPatch({}, blank, '')).toMatchObject({ ok: false, reason: expect.stringContaining('voice.openai.model') })
     for (const voice of [{ backend: 'other' }, { backend: 'openai' }, { backend: 'openai', openai: { model: 'test' } }]) {
       expect(() => parsePreferences({ voice }, '')).toThrow(ConfigError)
     }

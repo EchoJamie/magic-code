@@ -1,9 +1,12 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { NativeWork, QuestionAnswer, ServiceIdentity, Wire } from '@magic/protocol'
 import { NATIVE_PROTOCOL, SOFTWARE_VERSION } from '@magic/protocol'
+import { createWorkingNotes } from '@magic/agent-core'
+import { readMemory } from '../../src/host/memory.ts'
+import { readNativeMemory } from '../../src/host/native-server.ts'
 import { createRecordsStore, prepareRecordsDir } from '../../src/data/index.ts'
 import { createNativeServer, enrichNativeWork, mergeCollaborationNative, captureCollaborationNative, type Link } from '../../src/index.ts'
 
@@ -49,6 +52,30 @@ function fakeLink(): { sent: Wire[]; link: Link; trigger: (msg: Wire) => void } 
     },
   }
 }
+
+test('原生笔记只解析显式来源，终端引用目录仍按已受理范围列出记录', async () => {
+  const { store, base, cleanup } = makeTempStore()
+  try {
+    const entry = store.serviceFor('origin').appendEntry({ kind: 'user', at: 1, content: { text: '原文' } })
+    const { inputs } = store.serviceFor('current')
+    inputs.accept({ ref: 'r', text: '@上次', refs: [{ kind: 'session', source: 'origin', through: entry, at: 0, marker: '@上次' }] }, 2)
+    inputs.consume('r', 0, { kind: 'user', at: 3, content: { text: '@上次' } })
+    const { directory } = createWorkingNotes(base, 'current')
+    mkdirSync(directory, { recursive: true })
+    writeFileSync(join(directory, 'MEMORY.md'), '[原文](origin#' + entry + ') [越界](origin#' + (entry + 1) + ')')
+    const native = await readNativeMemory({
+      ...store,
+      forWorkspace: workspace => ({
+        ...store.forWorkspace(workspace),
+        readEntriesBack() { throw new Error('不应预读引用会话') },
+      }),
+    }, { t: 'native.memory', request: 'open', session: 'current' })
+    expect(native.error).toBeUndefined()
+    expect(native.notes?.page?.links.map(link => link.kind)).toEqual(['source', 'unavailable'])
+    const tui = await readMemory(store, 'current')
+    expect(tui.references?.[0]?.sources).toEqual([{ session: 'origin', entry }])
+  } finally { cleanup() }
+})
 
 test('enrichNativeWork 完整挂载 board / members / goal / plan / queuedInputs / pendingQuestion', async () => {
   const { store, cleanup } = makeTempStore()
@@ -111,6 +138,9 @@ test('enrichNativeWork 完整挂载 board / members / goal / plan / queuedInputs
       at: 135,
     })
 
+    const worker = store.serviceFor(workerSession)
+    worker.endTurn(worker.allocateTurn(115), 'completed', 120)
+    worker.allocateTurn(130)
     const baseWork: NativeWork = {
       session: root, title: '主会话', workspace: ['/tmp/ws'], state: 'waiting', since: 100, gen: 1,
       affected: true, archived: false, canArchive: false, terminalOpen: false,
@@ -130,6 +160,8 @@ test('enrichNativeWork 完整挂载 board / members / goal / plan / queuedInputs
     expect(enriched.plan?.steps).toHaveLength(2)
     expect(enriched.queuedInputs).toBe(1)
     expect(enriched.pendingQuestion).toEqual({ kind: 'secret-auth', requestId: 'q-sudo', command: 'sudo ls' })
+    expect(merged.board?.diagram).toBeUndefined()
+    expect(enriched.board?.diagram?.edges).toHaveLength(1)
     expect(enriched.board?.tasks).toHaveLength(2)
     expect(enriched.board?.tasks[1]?.blocked).toBe(true)
     expect(enriched.board?.messages).toHaveLength(2)
@@ -139,6 +171,8 @@ test('enrichNativeWork 完整挂载 board / members / goal / plan / queuedInputs
     expect(alice?.workspaceMode).toBe('worktree')
     expect(alice?.worktreePath).toBe('/tmp/ws-alice')
     expect(alice?.taskId).toBe('t1')
+    expect(alice?.elapsedMs).toBe(5)
+    expect(alice?.activeSince).toBe(130)
   } finally {
     cleanup()
   }
@@ -158,7 +192,7 @@ test('createNativeServer 秘文隔离：native.question.answer 不写日志不�
       accepting: () => true,
       inspect: async () => undefined,
       works: async () => [],
-      sessions: async () => [],
+      sessions: async () => ({ sessions: [] }),
       manage: item => ({ ...item, ok: true }),
       stop: () => {},
       record: (level, event, req) => records.push(`${level}:${event}:${req}`),
@@ -224,7 +258,7 @@ test('createNativeServer 落定后摘除 runtimeRequests，允许同 id 发起�
       accepting: () => true,
       inspect: async () => undefined,
       works: async () => [],
-      sessions: async () => [],
+      sessions: async () => ({ sessions: [] }),
       manage: item => ({ ...item, ok: true }),
       stop: () => {},
       runtime: {
@@ -294,7 +328,7 @@ test('createNativeServer changed() 在 flush 收尾微任务窗口内再次置�
       accepting: () => true,
       inspect: async () => undefined,
       works: async () => [],
-      sessions: async () => [],
+      sessions: async () => ({ sessions: [] }),
       manage: item => ({ ...item, ok: true }),
       stop: () => {},
     })

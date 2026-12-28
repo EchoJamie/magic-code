@@ -23,11 +23,10 @@ import {
   type ModelSwitchResult,
 } from '@magic/agent-core'
 import type { CodingOrInjection } from '../coding-defaults.ts'
-import { isSqliteBusyError } from '../data/schema.ts'
 import type { RecordsStore } from '../data/index.ts'
 import { loadConfig, type LoadedConfig } from '../state/index.ts'
 import { resolveModelChoice, validateSelection } from '../state/agent-models.ts'
-import { modelCatalog, providerCatalog, providerRemovedNote, type ModelCatalogReader } from '../state/observation.ts'
+import { modelCatalog, tierForModel, providerCatalog, providerRemovedNote, type ModelCatalogReader } from '../state/observation.ts'
 import { createModelConfiguration } from './agent-assembly/model-configuration.ts'
 import type { AgentSession } from './agent-assembly/session.ts'
 
@@ -106,32 +105,14 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   let initialModels: ModelRegistry | undefined
   const modelsOf = (): ModelRegistry | undefined => deps.chain() === undefined ? initialModels : deps.chain()!.models
   if (deps.modelGateway === undefined) {
-    const resumed = deps.startup !== undefined && recordsStore.hasEntries(deps.startup)
-    const sessionSummary = resumed ? (() => {
-      try {
-        return recordsStore.readSessionSummary(deps.startup!)
-      } catch (error) {
-        if (isSqliteBusyError(error)) throw error
-        return undefined
-      }
-    })() : undefined
-    const resumedFromSession = sessionSummary?.model !== undefined && sessionSummary.modelProvider !== undefined
-      ? (() => {
-          const provider = sessionSummary.modelProvider
-          const model = sessionSummary.model
-          const matchedTier = (['cantrip', 'spell', 'arcane'] as const).find(tier => {
-            const ref = modelSource.configured?.[tier]
-            return ref !== undefined && ref.provider === provider && ref.model === model
-          })
-          return {
-            choice: matchedTier ?? modelSource.defaultTier ?? ('cantrip' as ModelChoice),
-            provider,
-            model,
-          }
-        })()
-      : undefined
-    const savedSelection = savedAgent?.model ?? resumedFromSession
-    if (resumed && savedAgent === undefined && savedSelection === undefined) {
+    // 尚无对话条目的战报也可以在首次回复前选定模型。
+    const { startup } = deps
+    const summary = startup === undefined ? undefined : recordsStore.readSessionSummary(startup)
+    const { model, modelProvider: provider, modelChoice } = summary ?? {}
+    const savedSelection = savedAgent?.model ?? (provider !== undefined && model !== undefined
+      ? { choice: modelChoice ?? tierForModel(modelSource.configured, provider, model, modelSource.defaultTier), provider, model }
+      : undefined)
+    if (savedSelection === undefined && savedAgent === undefined && startup !== undefined && recordsStore.hasEntries(startup)) {
       throw new Error('该工作缺少已保存的模型组合，无法按历史接回——请在 /config · 模型与连接 配置模型档位，/model 切到档位后继续；历史记录已保留')
     }
     const initial = savedSelection === undefined
@@ -158,9 +139,10 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     return { ok: true }
   }
 
-  const commitModel = (checked: ModelSwitchResult): ModelSwitchResult => {
+  const commitModel = (checked: ModelSwitchResult, defaultTier?: ModelChoice): ModelSwitchResult => {
     const models = modelsOf()
     const session = deps.chain()
+    let identity: CollabMember | undefined
     let result: ModelSwitchResult
     if (session === undefined) {
       if (models === undefined) result = { ok: false, reason: NO_REGISTRY }
@@ -180,10 +162,12 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     } else {
       try {
         const candidate = modelSource.registry(checked.selection, session.stamper)
-        const identity = recordsStore.collaboration.getMemberBySession(session.session)
+        identity = recordsStore.collaboration.getMemberBySession(session.session)
         if (identity !== undefined) {
           recordsStore.collaboration.updateMemberModel(identity.collabId, identity.name, checked.selection, now())
         }
+        const { model, provider, choice } = checked.selection
+        recordsStore.setSessionModel(session.session, model, provider, choice)
         session.models = candidate
         result = checked
       } catch (error) {
@@ -216,10 +200,9 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
     sink.emit(forwardStamper.stamp('model.switched', switchedData))
 
     if (result.ok) {
-      const currentMember = recordsStore.collaboration.getMemberBySession(session.session)
-      if (result.selection.choice !== undefined && (currentMember === undefined || currentMember.name === 'coordinator')) {
+      if (defaultTier !== undefined && (identity === undefined || identity.name === 'coordinator')) {
         const recordMiss = forwardStamper.stamp('error', { message: '模型已切换，但开局档位记录未写回（配置可能被并发修改）；下次切档会再试' })
-        void modelSource.persistDefaultTier(result.selection.choice).then(ok => {
+        void modelSource.persistDefaultTier(defaultTier).then(ok => {
           if (!ok) { try { sink.emit(recordMiss) } catch { /* 迟到通知无处可去 */ } }
         }).catch(() => {
           try { sink.emit(recordMiss) } catch { /* 同上 */ }
@@ -243,7 +226,7 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
           config: request,
           modelInfoOf: modelSource.knownModel,
         })
-    return commitModel(checked)
+    return commitModel(checked, request.choice)
   }
 
   const applyModel = (selection: AgentModelConfig): ModelSwitchResult =>

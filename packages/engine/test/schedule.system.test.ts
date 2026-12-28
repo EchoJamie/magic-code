@@ -32,7 +32,8 @@ import {
   type ExecutorSpawn,
   type ExecutorSpawned,
 } from '../src/index.ts'
-import { connectManager, localLinks, waitUntil } from './support/runtime.ts'
+import { connectRawObserver } from './support/cluster.ts'
+import { collaborationEngineRuntime, connectManager, localLinks, waitUntil } from './support/runtime.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 
@@ -59,12 +60,12 @@ function makeSandbox(label: string): {
   writeFileSync(join(magic.base, CONFIG_FILE_NAME), JSON.stringify({
     dataDir: magic.base,
     workspaceRoots: [realpathSync(ws)],
-    defaultTier: 'cantrip',
     providers: {
       local: { protocol: 'chat-completions', baseURL: 'https://example.invalid/v1', auth: 'none' },
     },
     models: {
-      cantrip: { provider: 'local', model: 'm-fast' },
+      cantrip: { provider: 'local', model: 'm-big' },
+      spell: { provider: 'local', model: 'm-big' },
     },
   }, null, 2), 'utf8')
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
@@ -79,7 +80,7 @@ type FakeExec = {
 }
 
 function createFakeLauncher(opts: {
-  readonly onInput?: (exec: FakeExec, text: string, origin?: string) => void
+  readonly onInput?: (exec: FakeExec, text: string, origin?: string, ref?: string) => void
 }): { readonly launcher: ExecutorLauncher; readonly spawns: FakeExec[] } {
   const spawns: FakeExec[] = []
   const launcher: ExecutorLauncher = {
@@ -108,7 +109,7 @@ function createFakeLauncher(opts: {
           return
         }
         if (msg.t === 'cmd' && msg.cmd.type === 'input.submit') {
-          opts.onInput?.(fake, msg.cmd.text, msg.cmd.origin)
+          opts.onInput?.(fake, msg.cmd.text, msg.cmd.origin, msg.cmd.ref)
           return
         }
         if (msg.t === 'bye') {
@@ -271,6 +272,144 @@ describe('Schedule & Inbox system integration (Layer 2)', () => {
       'promoted and surfaced in session.state',
     )
     expect(spawns.length).toBeGreaterThanOrEqual(1)
+  })
+
+  function seedReport(store: ReturnType<typeof createRecordsStore>, ws: string) {
+    store.createSession('report', 1)
+    store.anchorSessionWorkspace('report', [ws])
+    store.schedules.create({ id: 'daily', title: '日报', workspace: ws, prompt: 'p', now: 1, status: 'paused', trigger: { kind: 'interval', everyMs: 86400000 }, nextRunAt: null })
+    store.schedules.recordTerminalRun({ id: 'r', scheduleId: 'daily', sessionId: 'report', scheduledFor: 1, at: 2, outcome: 'succeeded', summary: '完成' })
+  }
+
+  test('伴侣新会话重发保留首选档位，不改写节点默认档位', async () => {
+    const runtime = await collaborationEngineRuntime('new', () => ({ text: '完成' }))
+    cleanups.push(() => runtime.close())
+    const { manager, magic, workspace, store } = runtime
+    const client = await connectRawObserver(cleanups, manager, magic.base)
+    client.send({
+      t: 'companion.session.create', request: 'new', workspace,
+      input: { text: '/gone', model: { choice: 'spell' }, refs: [{ kind: 'skill', name: 'gone', marker: '/gone', at: 0, source: join(workspace, 'gone') }] },
+    })
+    const refused = await waitUntil(() => client.received.find(m => m.t === 'companion.result' && m.request === 'new'), '新会话拒收')
+    expect(refused).toMatchObject({ error: expect.stringContaining('gone'), session: expect.any(String) })
+    const session = store.latestSession()!
+    expect(refused).toMatchObject({ session })
+    client.send({ t: 'companion.session.submit', request: 'retry', session, input: { text: '继续' } })
+    const reply = await waitUntil(() => client.received.find(m => m.t === 'companion.result' && m.request === 'retry'), '原会话重发')
+    expect(reply).toMatchObject({ session })
+    expect(store.serviceFor(session).inputs.list().at(-1)?.entry).toBeDefined()
+    await runtime.wait('按所选档位发起首轮请求', () => runtime.calls.some(call => call.kind === 'agent'))
+    expect(runtime.calls.find(call => call.kind === 'agent')?.model).toBe('member-model')
+    expect((await Bun.file(join(magic.base, CONFIG_FILE_NAME)).json()).defaultTier).toBeUndefined()
+  })
+
+  test('战报首条回复等执行者收齐材料，拒收保留原战报，重发后正文入账并转正', async () => {
+    const runtime = await collaborationEngineRuntime('report', () => ({ text: '完成' }))
+    cleanups.push(() => runtime.close())
+    const { manager, magic, store, workspace } = runtime
+    seedReport(store, workspace)
+    const client = await connectRawObserver(cleanups, manager, magic.base)
+    client.send({
+      t: 'companion.session.submit', request: 'missing', session: 'report',
+      input: { text: '/gone', refs: [{ kind: 'skill', name: 'gone', marker: '/gone', at: 0, source: join(workspace, 'gone') }] },
+    })
+    const refused = await waitUntil(() => client.received.find(m => m.t === 'companion.result' && m.request === 'missing'), '材料拒收')
+    expect(refused).toMatchObject({ error: expect.stringContaining('gone') })
+    expect(store.schedules.getRun('r')?.inboxStatus).toBe('unread')
+    expect(runtime.calls).toBeEmpty()
+    client.send({ t: 'companion.history', request: 'failed', session: 'report' })
+    const failed = await waitUntil(() => client.received.find(m => m.t === 'companion.result' && m.request === 'failed'), '拒收原因')
+    expect(failed).toMatchObject({ note: expect.stringContaining('gone') })
+    client.send({ t: 'companion.session.submit', request: 'retry', session: 'report', input: { text: '继续' } })
+    const reply = await waitUntil(() => client.received.find(m => m.t === 'companion.result' && m.request === 'retry'), '正文入账')
+    expect(reply).toMatchObject({ session: 'report' })
+    expect(store.serviceFor('report').inputs.list().at(-1)?.entry).toBeDefined()
+    expect(store.schedules.getRun('r')?.inboxStatus).toBe('promoted')
+    client.send({ t: 'companion.history', request: 'delivered', session: 'report' })
+    const latest = await waitUntil(() => client.received.find(m => m.t === 'companion.result' && m.request === 'delivered'), '重发后历史')
+    expect(latest).not.toHaveProperty('note')
+  })
+
+  test('伴侣无状态发送按会话寻址，首条回复转正且无需终端即可确认计划变更', async () => {
+    const { magic, ws } = makeSandbox('mobile')
+    const store = createRecordsStore({ dataDir: magic.base, workspace: [ws] })
+    seedReport(store, ws)
+    store.schedules.recordTerminalRun({ id: 'new', scheduleId: 'daily', sessionId: 'later', scheduledFor: 3, at: 4, outcome: 'succeeded', inboxStatus: 'archived' })
+    store.schedules.setStatus('daily', 'faulted', null, 5)
+    cleanups.push(() => store.close())
+    const { launcher, spawns } = createFakeLauncher({
+      onInput(exec, text, _, ref) {
+        const session = exec.request.session!
+        const entry = store.serviceFor(session).inputs.consume(ref!, 0, { kind: 'user', at: 4, content: { text } })!
+        const event = { id: store.serviceFor(session).nextId(), at: 4, session, turn: null, kind: 'message.user' as const, data: { entry, refs: [ref!] } }
+        store.appendEvent(event)
+        exec.executorLink.send({ t: 'ev', event })
+      },
+    })
+    const started = await startManager({ paths: runPathsOf(magic, tmpdir()), launch: launcher, magic })
+    if (started.role !== 'manager') throw new Error('expected manager')
+    const { manager } = started
+    cleanups.push(async () => { manager.stop('test-done'); await manager.waitUntilExit() })
+    const client = await connectRawObserver(cleanups, manager, magic.base)
+    const rpc = async (message: import('@magic/protocol').CompanionRPC) => {
+      client.send(message)
+      const result = await waitUntil(() => client.received.find((m): m is import('@magic/protocol').CompanionResult =>
+        m.t === 'companion.result' && m.request === message.request), message.t)
+      expect(result.error).toBeUndefined()
+      return result
+    }
+    expect(client.latestProjection().scheduleSummary?.unreadCount).toBe(1)
+    const latest = await rpc({ t: 'companion.schedule', request: 'latest', command: { type: 'schedule.runs', scheduleId: 'daily', limit: 1 } })
+    expect(latest.runs).toMatchObject([{ id: 'new', faulted: true }])
+    expect(latest.nextRun?.id).toBe('new')
+    const linked = await rpc({ t: 'companion.report', request: 'linked', runId: 'r' })
+    expect(linked.report).toMatchObject({ sessionId: 'report', inboxStatus: 'unread', title: '日报', faulted: true })
+    await rpc({ t: 'companion.compact', request: 'empty', session: 'report' })
+    await waitUntil(() => {
+      const event = store.latestEvent('report', ['compact.state'])
+      return event?.kind === 'compact.state' && event.data.state === 'no-material'
+    }, '空战报压缩结束')
+    expect((await rpc({ t: 'companion.history', request: 'empty-history', session: 'report' })).note).toContain('没有可压缩材料')
+    store.setSessionModel('report', 'previous-model', 'local')
+    const previous = await rpc({ t: 'companion.model.list', session: 'report', request: 'previous' })
+    expect(previous.models?.current).toMatchObject({ choice: 'cantrip', provider: 'local', model: 'previous-model' })
+    await rpc({ t: 'companion.model.switch', session: 'report', request: 'switch', model: { choice: 'spell' } })
+    const catalog = await rpc({ t: 'companion.model.list', session: 'report', request: 'list' })
+    expect(catalog.models?.current).toMatchObject({ choice: 'spell', model: 'm-big' })
+    const reply = await rpc({ t: 'companion.session.submit', request: 'reply', session: 'report', input: { text: '继续' } })
+    expect(reply.session).toBe('report')
+    const continued = await rpc({ t: 'companion.history', request: 'continued', session: 'report' })
+    expect(continued.note).toBeUndefined()
+    expect(continued.modelChoice).toBe('spell')
+    expect(store.schedules.getRun('r')?.inboxStatus).toBe('promoted')
+    await waitUntil(() => client.latestProjection().scheduleSummary?.unreadCount === 0, '移出 Inbox')
+    client.send({ t: 'native.sessions', request: 'search-workspace', search: ws.toUpperCase() })
+    const found = await waitUntil(() => client.received.find(m => m.t === 'native.sessions.result' && m.request === 'search-workspace'), '按工作区搜索会话')
+    expect(found).toMatchObject({ sessions: [expect.objectContaining({ id: 'report' })] })
+    const created = await rpc({ t: 'companion.session.create', request: 'create', workspace: ws, input: { text: '新需求', goal: true } })
+    expect(store.goal.getGoal(created.session!)?.text).toBe('新需求')
+    await rpc({ t: 'companion.compact', request: 'compact', session: created.session! })
+    const events = await Array.fromAsync(store.serviceFor(created.session!).readEvents(created.session!))
+    expect(events.some(e => e.kind === 'compact.state' && e.data.requestId === 'compact' && e.data.accepted)).toBe(true)
+    expect(store.readSessionSummary(created.session!)?.workspace).toEqual([ws])
+    await rpc({ t: 'companion.session.submit', request: 'insert', session: 'report', input: { text: '补充', insert: true } })
+    const original = spawns.find(s => s.request.session === 'report')!
+    await waitUntil(() => original.received.some(m => m.t === 'cmd' && m.cmd.type === 'input.submit' && m.cmd.insert), '插入原会话')
+    original.executorLink.send({ t: 'schedule.request', requestId: 'enable', request: { action: 'resume', id: 'daily' } })
+    const pending = await waitUntil(() => client.latestProjection().works.find(w => w.session === 'report')?.pendingQuestion,
+      '仅伴侣在线时仍收到定时任务确认卡')
+    expect(pending.kind).toBe('choice-input')
+    expect(store.schedules.get('daily')?.status).toBe('faulted')
+    client.send({
+      t: 'native.question.answer', request: 'approve', serviceInstance: client.welcome.identity.serviceInstance,
+      answer: { kind: 'choice-input', requestId: pending.requestId, action: 'approve' },
+    })
+    await waitUntil(() => original.received.some(m => m.t === 'schedule.reply' && m.requestId === 'enable' && m.reply.ok),
+      '伴侣确认后执行者收到变更结果')
+    expect(store.schedules.get('daily')?.status).toBe('active')
+    expect((await rpc({ t: 'companion.report', request: 'resumed', runId: 'r' })).report?.faulted).toBeUndefined()
+    await rpc({ t: 'companion.turn.interrupt', request: 'stop', session: 'report' })
+    expect(original.received.some(m => m.t === 'cmd' && m.cmd.type === 'turn.interrupt')).toBe(true)
   })
 
   test('对话委派 schedule.request 确认卡：取消零副作用，确认后持久生效，无人值守期 secret-auth 立即拒答', async () => {

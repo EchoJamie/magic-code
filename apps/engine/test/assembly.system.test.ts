@@ -21,6 +21,28 @@ async function until(probe: () => boolean, what: string, timeoutMs = 10_000): Pr
 }
 
 describe('顺序纪律与扇出落库', () => {
+  test('执行者补投只消费可运行输入，挂起的监督仍等待明确继续', async () => {
+    const stage = makeStage()
+    const assembly = stage.assemble({ turns: [{ text: '开始' }, { text: '完成' }] })
+    const shell = attachShell(assembly.shell)
+    try {
+      await shell.submit('开始')
+      const session = assembly.session!
+      const inputs = assembly.records.serviceFor(session).inputs
+      inputs.accept({ text: '挂起目标', ref: 'held', goal: true }, 1)
+      inputs.hold('held', '未执行，等待明确继续')
+      inputs.accept({ text: '下一条', ref: 'ready' }, 2)
+      await assembly.consumeLedgerInputs()
+      await until(() => inputs.get('ready')?.entry !== undefined && !assembly.hasPendingInput(), '补投完成')
+      expect(inputs.get('held')?.state).toBe('pending')
+      expect(assembly.records.goal.getGoal(session)).toBeNull()
+    } finally {
+      shell.dispose()
+      assembly.close()
+      stage.dispose()
+    }
+  })
+
   test('未订阅时丢弃推送但照常落库；装配后立即可收 input.settled；控制广播全量而库只存持久类', async () => {
     const s1 = makeStage()
     try {

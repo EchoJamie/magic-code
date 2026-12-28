@@ -388,5 +388,9 @@ export type ManagerToExecutor =
   | { readonly t: 'question.answer'; readonly answer: SecretAuthAnswer }
   | { readonly t: 'bye'; readonly why: string }
 
+/** 仅沿集群观察流转发本节点新产生的提醒，来源由接收端按连接标记。 */
+export type ClusterPush = { readonly t: 'cluster.push'; readonly kind: 'session' | 'report' | 'failed' | 'faulted' | 'schedule'; readonly id: string }
+
 /** 线上消息的总表——判别收窄用得到它。 */
 export type Wire = ClientToManager | ManagerToClient | ExecutorToManager | ManagerToExecutor | NativeRequest | NativeResponse
+  | ClusterPush

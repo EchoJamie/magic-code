@@ -10,7 +10,6 @@ import { clip } from './TextEditor.tsx'
 import { KeyHints, type KeyHintItem } from '../primitives/KeyHints.tsx'
 
 const CELL_GAP = 3
-const PREVIEW_SEPARATOR = ' '.repeat(CELL_GAP)
 
 export type StatusBarProps = {
   readonly status: ShellStatus
@@ -75,8 +74,7 @@ function buildCells(
   for (const kind of cells) {
     if (kind === 'session') {
       const value = status.session ?? 'New session'
-      // **不在这里截**——会话名多长由预算说了算（`degradeLeftCells`）：窗口宽就全显示，
-      // 挤了才按超长格裁短（曾经硬截 20 列，宽窗口右边全空也照样「…」，U 反馈）。
+      // 会话名按整行剩余预算裁剪。
       if (value !== '') out.push({ kind, text: value, color: theme.text.secondary })
     } else if (kind === 'model') {
       if (status.model !== null && status.model !== '') {
@@ -194,7 +192,7 @@ function degradeLeftCells(
 }
 
 /**
- * Calm semantic status bar (design spec D7 / I2 / Scenario 1–3 & 8):
+ * Terminal status bar:
  * - Zero `·` separators; uses Flexbox `gap={3}` for breathing room.
  * - Semantic colors (state anchor, `accent.brand` model, `accent.purple` branch,
  *   context escalation ≥75% warn & ≥90% danger).
@@ -290,20 +288,9 @@ export function StatusBar({
   )
 }
 
-/**
- * Cross-platform macOS settings preview generator (design spec D1 / I6):
- * Keeps the exact wire shape expected by `apps/macos/MagicCode/Runtime/NativeSettings.swift`
- * and `packages/tui/test/tui-main-zones.test.tsx`.
- */
-export function statusLinePreview(
-  config: { readonly cells: readonly StatusLineCell[]; readonly color?: boolean },
-  columns: number,
-  reduced: boolean,
-) {
+/** 提供给 Mac 设置页的固定样例。字段按窄屏时的舍弃顺序排列，宽度包含格间距。 */
+export function statusLinePreview() {
   const theme = resolveTheme({ mode: 'dark', preset: 'crisp-obsidian' })
-  const colorOn = config.color !== false
-  const tint = (value: string | undefined): string | null => (colorOn && value !== undefined ? value : null)
-
   const status: ShellStatus = {
     state: 'working',
     amount: null,
@@ -316,32 +303,11 @@ export function statusLinePreview(
   }
 
   const anchor = stateAnchorOf('working', theme)
-  const stateWidth = stringWidth(`${anchor.mark} ${anchor.label}`)
-  const available = columns - 2 - stateWidth
-  const built = buildCells(status, config.cells, '/示例/项目', '⎇ main', theme)
-  const degraded = degradeLeftCells(built, available, PREVIEW_SEPARATOR.length)
-
-  const cellSegments = degraded.map((cell) => ({
-    text: `${PREVIEW_SEPARATOR}${cell.text}`,
-    color: tint(cell.color),
-  }))
-
-  const segments = [
-    { text: anchor.mark, dynamic: true },
-    { text: ` ${anchor.label}`, color: tint(anchor.color) },
-    ...cellSegments,
-  ]
-
-  const text = segments.map((s) => s.text).join('')
-  const staticColor = tint(anchor.color)
-  const colors = Array.from({ length: 10 }, () => (reduced ? staticColor : staticColor))
-
+  const heading = anchor.mark + ' ' + anchor.label
+  const cells = buildCells(status, CELL_DROP_PRIORITY, '/示例/项目', '⎇ main', theme)
+  const gap = ' '.repeat(CELL_GAP)
   return {
-    text,
-    columns,
-    segments,
-    colors,
-    separator: PREVIEW_SEPARATOR,
-    fixed: '',
+    heading, columns: stringWidth(heading) + 2,
+    cells: cells.map(({ kind, text }) => ({ kind, text: gap + text, columns: CELL_GAP + stringWidth(text) })),
   }
 }

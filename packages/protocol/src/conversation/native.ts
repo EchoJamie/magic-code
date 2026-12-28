@@ -91,6 +91,8 @@ export type NativeMember = {
   readonly session: string
   readonly name: string
   readonly state: RunState
+  readonly elapsedMs?: number
+  readonly activeSince?: number
   readonly role?: string
   readonly collabState?: CollabMemberState
   readonly workspaceMode?: CollabWorkspaceMode
@@ -122,6 +124,7 @@ export type NativeBoardMessage = {
 }
 
 export type NativeBoard = {
+  readonly diagram?: import('./rich.ts').RichDiagram
   readonly collabId: string
   readonly tasks: readonly NativeBoardTask[]
   readonly messages: readonly NativeBoardMessage[]
@@ -155,6 +158,7 @@ export type NativeGitContext = {
 
 /** 服务生成完整投影；UI 只按身份呈现，不从事件重建领域状态。 */
 export type NativeWork = {
+  readonly thinking?: boolean
   /** 缺席表示运行快照无效，不能以零代替。 */
   readonly background?: number
   readonly session: string
@@ -186,23 +190,26 @@ export type NativeProjection = {
   readonly revision: number
   readonly accepting: boolean
   readonly works: readonly NativeWork[]
+  readonly scheduleSummary?: import('./companion.ts').ScheduleSummary
   readonly configuration?: { readonly stamp: string | null; readonly error?: string }
   /** 证据目录（仅路径不含正文）——设置页「复制路径/Finder 打开」的取材；缺省＝没有这一摊。 */
   readonly evidencePaths?: readonly string[]
   readonly cluster?: ClusterProjection
 }
 
-export type NativeSession = SessionSummary & { readonly background?: number; readonly state: RunState; readonly canArchive: boolean; readonly terminalOpen: boolean; readonly reason?: string }
+export type NativeSession = SessionSummary & { readonly git?: NativeGitContext; readonly background?: number; readonly state: RunState; readonly canArchive: boolean; readonly terminalOpen: boolean; readonly reason?: string }
 export type SessionManagement = { readonly session: string; readonly action: 'archive' | 'restore' | 'rename'; readonly title?: string; readonly nodeId?: ClusterNodeId }
 export type SessionManagementResult = SessionManagement & { readonly ok: boolean; readonly archived?: boolean; readonly error?: string }
 
 export type NativeRequest =
+  | { readonly t: 'companion.push.register'; readonly request: string; readonly token?: string }
+  | import('./companion.ts').CompanionRPC
   | ({ readonly t: 'native.memory'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId } & import('./notes.ts').NoteReadQuery)
   | ({ readonly t: 'native.memory.source'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId } & Omit<import('./control.ts').MemorySourceRead, 'type' | 'requestId' | 'session'>)
   | { readonly t: 'native.sessions'; readonly request: string; readonly nodeId?: ClusterNodeId; readonly archived?: boolean; readonly workspace?: readonly string[]; readonly search?: string }
   | { readonly t: 'native.history'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly after?: number; readonly source?: AttentionItem['source'] }
   | { readonly t: 'native.session.manage'; readonly request: string; readonly serviceInstance: string; readonly items: readonly SessionManagement[] }
-  | { readonly t: 'hello'; readonly role: 'observer'; readonly protocol: number; readonly version: string; readonly source: string; readonly base: string }
+  | { readonly t: 'hello'; readonly role: 'observer'; readonly answersQuestions?: true; readonly protocol: number; readonly version: string; readonly source: string; readonly base: string }
   | { readonly t: 'native.engine.stop'; readonly request: string; readonly identity: ServiceIdentity; readonly idleOnly?: boolean }
   | { readonly t: 'native.refresh' }
   | { readonly t: 'native.runtime.read'; readonly request: string }
@@ -216,6 +223,7 @@ export type NativeRequest =
   | { readonly t: 'native.cluster.action'; readonly request: string; readonly serviceInstance: string; readonly action: ClusterAction }
 
 export type NativeResponse =
+  | import('./companion.ts').CompanionResult
   | { readonly t: 'native.memory.result'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly notes?: import('./notes.ts').NoteState; readonly material?: import('./memory.ts').MaterialPage; readonly error?: string }
   | { readonly t: 'native.sessions.result'; readonly request: string; readonly serviceInstance: string; readonly sessions?: readonly NativeSession[]; readonly total?: number; readonly truncated?: true; readonly error?: string }
   | { readonly t: 'native.history.result'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly entries?: readonly Entry[]; readonly events?: readonly KernelEvent[]; readonly next?: number; readonly done: boolean; readonly truncated?: true; readonly error?: string }

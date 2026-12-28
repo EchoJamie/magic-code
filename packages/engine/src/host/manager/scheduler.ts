@@ -16,6 +16,7 @@ import type {
   ChoiceInputQuestion,
   EventDataOf,
   ScheduleChangedAction,
+  ScheduleCommand,
   ScheduleInboxStatus,
   ScheduleRecord,
   ScheduleRunFinalOutcome,
@@ -28,6 +29,7 @@ import {
   DEFAULT_PERIODIC_JITTER_MS,
   DEFAULT_SCHEDULE_FAULT_THRESHOLD,
   MAX_TIMER_CHUNK_MS,
+  canAutoConsume,
   computeNextRunAt,
   evaluateTriggerRecovery,
   formatScheduleCadence,
@@ -132,10 +134,12 @@ type ActiveScheduleRun = {
 }
 
 export type ManagerScheduler = {
+  readonly revision: number
   readonly timerTargetAt: () => number | null
   readonly hasActiveTimer: () => boolean
   readonly isScheduleTurn: (executor: Executor) => boolean
   readonly isScheduleSessionRunning: (sessionId: string) => boolean
+  readonly broadcastPromotion: (run: ScheduleRunRecord) => void
   readonly promoteIfNeeded: (sessionId: string, origin?: TurnOrigin, local?: boolean) => boolean
   readonly list: (query?: { readonly workspace?: string }) => readonly ScheduleRecord[]
   readonly runs: (query?: {
@@ -340,6 +344,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
 
   let timer: TimerHandle | undefined
   let timerTarget: number | null = null
+  let revision = 0
   let ready = false
   let stopped = false
 
@@ -412,6 +417,8 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     note?: string,
   ): void {
     if (ctx.storeClosed) return
+    revision++
+    ctx.native.changed()
     sendToLocalClients('schedule.changed', {
       ...(requestId === undefined ? {} : { requestId }),
       action,
@@ -423,6 +430,8 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
 
   function broadcastInboxChanged(run: ScheduleRunRecord, requestId?: string, note?: string): void {
     if (ctx.storeClosed) return
+    revision++
+    ctx.native.changed()
     sendToLocalClients('schedule.inbox.changed', {
       ...(requestId === undefined ? {} : { requestId }),
       run,
@@ -577,14 +586,21 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       ...(isOnceNonManual ? { nextStatus: 'completed' as const, nextRunAt: null } : {}),
     })
     if (result !== undefined) {
-      if (result.schedule?.status === 'faulted') {
+      if (result.becameFaulted) {
         broadcastChanged('faulted', active.scheduleId, result.schedule, undefined, error ?? '连续失败 3 次已自动暂停')
       } else if (isOnceNonManual && result.schedule !== undefined) {
         broadcastChanged('completed', active.scheduleId, result.schedule)
       }
+      if (result.run.outcome === 'failed') {
+        ctx.mobilePush?.(result.becameFaulted ? 'faulted' : 'failed', result.run.id, ctx.cluster.getSelfNodeId())
+      } else if (result.run.outcome === 'succeeded' && result.run.inboxStatus === 'unread') {
+        ctx.mobilePush?.('report', result.run.id, ctx.cluster.getSelfNodeId())
+      }
       broadcastInboxChanged(result.run)
     }
-    stopExecutorIfUnwatched(active.executor, '定时任务执行完毕')
+    const queuedReply = store.serviceFor(active.sessionId).inputs.list().some(row =>
+      row.input.origin === 'user' && (canAutoConsume(row) || row.state === 'executing'))
+    if (result?.run.inboxStatus !== 'promoted' && !queuedReply) stopExecutorIfUnwatched(active.executor, '定时任务执行完毕')
     drainQueues()
     rearm()
   }
@@ -768,6 +784,13 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     broadcastInboxChanged(run, undefined, reason)
   }
 
+  function faultSchedule(id: string, at: number, reason: string): void {
+    const updated = store.schedules.setStatus(id, 'faulted', null, at)
+    if (updated === undefined) return
+    broadcastChanged('faulted', id, updated, undefined, reason)
+    ctx.mobilePush?.('schedule', id, ctx.cluster.getSelfNodeId())
+  }
+
   function reconcileDue(at: number): void {
     if (stopped || ctx.storeClosed) return
     const activeSchedules = store.schedules.list({ status: 'active' })
@@ -780,9 +803,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
             const updated = store.schedules.update({ id: schedule.id, nextRunAt, now: at })
             if (updated !== undefined) broadcastChanged('updated', schedule.id, updated)
           } catch (error) {
-            const message = error instanceof Error ? error.message : String(error)
-            const updated = store.schedules.setStatus(schedule.id, 'faulted', null, at)
-            if (updated !== undefined) broadcastChanged('faulted', schedule.id, updated, undefined, message)
+            faultSchedule(schedule.id, at, error instanceof Error ? error.message : String(error))
           }
         }
         continue
@@ -803,9 +824,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
           periodicJitterMs,
         })
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        const updated = store.schedules.setStatus(schedule.id, 'faulted', null, at)
-        if (updated !== undefined) broadcastChanged('faulted', schedule.id, updated, undefined, message)
+        faultSchedule(schedule.id, at, error instanceof Error ? error.message : String(error))
         continue
       }
       if (decision.kind === 'idle') {
@@ -816,10 +835,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
         continue
       }
       if (decision.kind === 'uncomputable') {
-        const updated = store.schedules.setStatus(schedule.id, 'faulted', null, at)
-        if (updated !== undefined) {
-          broadcastChanged('faulted', schedule.id, updated, undefined, decision.reason)
-        }
+        faultSchedule(schedule.id, at, decision.reason)
         continue
       }
       if (decision.kind === 'expired') {
@@ -830,9 +846,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
       try {
         workspaceKey = normalizeScheduleWorkspace(schedule.workspace)
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        const updated = store.schedules.setStatus(schedule.id, 'faulted', null, at)
-        if (updated !== undefined) broadcastChanged('faulted', schedule.id, updated, undefined, message)
+        faultSchedule(schedule.id, at, error instanceof Error ? error.message : String(error))
         continue
       }
       if (schedule.trigger.kind === 'once') {
@@ -899,13 +913,16 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     if (ctx.storeClosed) return false
     const result = store.schedules.promoteSessionRun(sessionId, now())
     if (!result.promoted || result.run === undefined) return false
-    broadcastInboxChanged(result.run)
+    broadcastPromotion(result.run)
+    return true
+  }
+
+  function broadcastPromotion(run: ScheduleRunRecord) {
+    broadcastInboxChanged(run)
     for (const conn of clients.values()) {
       if (conn.link.closed || ctx.gateway?.isRemoteTargeted(conn.id)) continue
       void ctx.catalog(conn)
     }
-    ctx.native.changed()
-    return true
   }
 
   function create(
@@ -1141,11 +1158,6 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     if (session === null) {
       return { ok: false, reason: '执行身份尚未绑定会话，无法发起定时任务变更确认' }
     }
-    const watchers = connections.watching(executor)
-    if (watchers.length === 0) {
-      return { ok: false, cancelled: true, reason: '当前没有在线窗口可供确认定时任务变更，未执行任何修改' }
-    }
-
     const existing = request.action === 'create' ? undefined : store.schedules.get(request.id)
     if (request.action !== 'create' && existing === undefined) {
       return { ok: false, reason: `未找到定时任务：${request.id}` }
@@ -1225,7 +1237,7 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
         question,
         resolve: onAnswer,
       })
-      for (const conn of watchers) {
+      for (const conn of connections.watching(executor)) {
         conn.link.send({ t: 'question.request', question })
       }
       ctx.notify(session, 'needs-you', `question:${requestId}`, `等待确认定时任务：${question.title}`, { session }, now())
@@ -1356,10 +1368,12 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
 
   return {
     timerTargetAt: () => timerTarget,
+    get revision() { return revision },
     hasActiveTimer: () => timer !== undefined,
     isScheduleTurn,
     isScheduleSessionRunning,
     promoteIfNeeded,
+    broadcastPromotion,
     list: (query) => store.schedules.list(
       query?.workspace === undefined ? undefined : { workspace: normalizeScheduleWorkspace(query.workspace) },
     ),
@@ -1385,4 +1399,28 @@ export function installScheduler(ctx: ManagerContext, options: SchedulerOptions 
     },
     dispose,
   }
+}
+
+export function mutateSchedule(
+  scheduler: ManagerScheduler,
+  command: Exclude<ScheduleCommand, { type: 'schedule.list' | 'schedule.runs' }>,
+): string | undefined {
+  const { requestId } = command
+  switch (command.type) {
+    case 'schedule.create':
+      scheduler.create(command, requestId)
+      return
+    case 'schedule.runNow': {
+      const result = scheduler.runNow(command.id, requestId)
+      return result.ok ? undefined : result.note
+    }
+    case 'schedule.inbox.setStatus':
+      return scheduler.setInboxStatus(command.runId, command.status, requestId) ? undefined : `未找到运行记录：${command.runId}`
+    case 'schedule.update': if (scheduler.update(command, requestId)) return; break
+    case 'schedule.pause': if (scheduler.pause(command.id, requestId)) return; break
+    case 'schedule.resume': if (scheduler.resume(command.id, requestId)) return; break
+    case 'schedule.delete': if (scheduler.remove(command.id, requestId)) return; break
+    default: throw new Error('未知定时任务操作')
+  }
+  return `未找到定时任务：${command.id}`
 }

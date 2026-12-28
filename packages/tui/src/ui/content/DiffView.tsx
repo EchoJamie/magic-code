@@ -1,6 +1,6 @@
 import { Box, Text } from 'ink'
 import { useTheme } from '../../theme/context.tsx'
-import { computeReplacementDiff, parseUnifiedDiff, type DiffLine, type DiffModel } from './adapters/diff.ts'
+import { computeReplacementDiff, parseUnifiedDiff, type DiffLine, type DiffModel } from '@magic/content'
 
 export type DiffViewProps = {
   readonly model?: DiffModel | undefined

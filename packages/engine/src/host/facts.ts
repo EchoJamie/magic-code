@@ -101,6 +101,7 @@ export type RunRecord = {
   ready: boolean
   /** 手里有活吗——`agent.state` 那一格（与执行者收缩用**同一个判据**）。 */
   busy: boolean
+  thinking?: boolean
   /** 执行者的后台快照；列表与数量从同一来源派生。 */
   backgroundView?: import('@magic/protocol').BackgroundView
   /** 这一轮开着（`turn.start` 之后、`turn.end` 之前）。 */

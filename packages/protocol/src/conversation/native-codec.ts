@@ -1,3 +1,4 @@
+import { settingsAction } from '../shared/settings-codec.ts'
 import type { HostDiscovery, NativeRequest, NativeResponse } from './native.ts'
 import { decodeClusterAction, isClusterNodeId, isClusterProjection, isWorkOrigin } from '../shared/cluster-codec.ts'
 
@@ -36,6 +37,7 @@ function attention(v: unknown): boolean {
 function member(v: unknown): boolean {
   return object(v) && string(v.session) && string(v.name) &&
     RUN_STATES.includes(String(v.state)) &&
+    optional(v.elapsedMs, number) && optional(v.activeSince, number) &&
     optional(v.role, string) &&
     optional(v.collabState, s => COLLAB_STATES.includes(String(s))) &&
     optional(v.workspaceMode, m => WORKSPACE_MODES.includes(String(m))) &&
@@ -125,6 +127,32 @@ export function decodeNativeMessage(value: unknown): NativeRequest | NativeRespo
   if (!object(value)) return undefined
   let valid = false
   switch (value.t) {
+    case 'companion.settings.apply':
+      valid = string(value.request) && settingsAction(value.action) && (value.stamp === null || string(value.stamp))
+      break
+    case 'companion.report':
+      valid = string(value.request) && string(value.runId)
+      break
+    case 'companion.schedule':
+      valid = string(value.request) && object(value.command) && string(value.command.type) &&
+        (value.command.type !== 'schedule.inbox.setStatus' || value.command.status === 'unread' || value.command.status === 'archived')
+      break
+    case 'companion.session.create': case 'companion.session.submit':
+      valid = string(value.request) && string(value.t === 'companion.session.create' ? value.workspace : value.session) && object(value.input) && string(value.input.text) &&
+        (value.input.text.trim() !== '' || (Array.isArray(value.input.refs) && value.input.refs.length > 0))
+      break
+    case 'companion.push.register':
+      valid = string(value.request) && (value.token === undefined || string(value.token))
+      break
+    case 'companion.compact': case 'companion.history': case 'companion.turn.interrupt': case 'companion.model.switch':
+      valid = string(value.request) && string(value.session)
+      break
+    case 'companion.paths.list': case 'companion.skills.list':
+      valid = string(value.request) && string(value.workspace)
+      break
+    case 'companion.model.list': case 'companion.settings.read': case 'companion.settings.search': case 'companion.workspace.list': case 'companion.result':
+      valid = string(value.request)
+      break
     case 'hello': valid = value.role === 'observer' && integer(value.protocol) && string(value.version) && string(value.source) && string(value.base); break
     case 'native.runtime.read': valid = string(value.request); break
     case 'native.runtime.reconnect': valid = string(value.request) && string(value.serviceInstance) && string(value.session) && optional(value.nodeId, isClusterNodeId) && integer(value.gen) && string(value.name); break

@@ -1,15 +1,52 @@
-/**
- * **输入账**——输入受理（事务性发件箱的落账）与 input.manage 各支
- * （账本迁移与立即消费/重试）的分治件。从 `commands.ts` 搬移（acceptInput 保持原逻辑；
- * input.manage 补齐 retry/consume 两支的 engine 路由）；依赖同走
- * `ManagerContext`（与 `installCommands` 同形）。
- */
 import type { ManagerContext } from './context.ts'
+import type { Executor } from '../executor-control.ts'
 import type { ClientConn } from '../connections.ts'
-import type { Command } from '@magic/protocol'
+import type { AgentModelConfig, Command, InputSubmit } from '@magic/protocol'
 import { PENDING_INPUT_LIMIT, pendingViews } from '@magic/protocol'
 import { bindSessionReferences, materializeInputImages } from '@magic/agent-core'
-import { readMemory } from '../memory.ts'
+import { readNotes } from '../memory.ts'
+
+export function broadcastGoal(ctx: ManagerContext, session: string, at: number, goal = ctx.store.goal.getGoal(session), sender?: ClientConn) {
+  const message = { t: 'ev', gen: null, event: { id: 0, turn: null, at, session, kind: 'goal.changed', data: { goal } } } as const
+  if (sender && !sender.link.closed) sender.link.send(message)
+  for (const conn of ctx.connections.clients.values()) {
+    if (conn !== sender && !conn.link.closed && conn.selectedSession === session) conn.link.send(message)
+  }
+}
+
+export function acceptSessionInput(ctx: ManagerContext, target: string | { session: string; workspace?: string; model?: AgentModelConfig }, command: InputSubmit, promoteAt: 'accept' | 'consume' = 'accept') {
+  const { store, now } = ctx
+  const session = typeof target === 'string' ? target : target.session
+  const ref = command.ref ?? crypto.randomUUID()
+  const records = store.serviceFor(session)
+  if (typeof target === 'string' && records.inputs.list().filter(one => one.state === 'pending').length >= PENDING_INPUT_LIMIT) {
+    records.inputs.reject({ ...command, ref }, '待办已满', now(), 'capacity')
+    ctx.pushRuns()
+    return { session, ref, reason: '待办已满' }
+  }
+  store.commitInput(() => {
+    if (typeof target !== 'string') {
+      store.createSession(session, now())
+      if (target.workspace) store.anchorSessionWorkspace(session, [target.workspace])
+      if (target.model) store.setSessionModel(session, target.model.model, target.model.provider, target.model.choice)
+    }
+    records.inputs.accept({ ...command, ref }, now())
+    if (typeof target === 'string' && promoteAt === 'accept') ctx.scheduler?.promoteIfNeeded(session, command.origin, command.local)
+  })
+  return { command: { ...command, ref }, session }
+}
+
+// 战报转正随实际消费广播，终端继续或重试时也走同一条路径。
+export function watchInputConsumption(ctx: ManagerContext, target: Executor, session: string, ref: string, resolve?: (error?: string) => void) {
+  const report = ctx.scheduler?.isScheduleTurn(target) ? ctx.scheduler : undefined
+  if ((!resolve && !report) || target.companionInputs?.has(ref)) return
+  const pending = target.companionInputs ??= new Map<string, (error?: string) => void>()
+  pending.set(ref, error => {
+    pending.delete(ref)
+    if (error === undefined && report) report.broadcastPromotion(ctx.store.schedules.getRunBySession(session)!)
+    resolve?.(error)
+  })
+}
 
 export function installInputCommands(ctx: ManagerContext): {
   /**
@@ -23,21 +60,11 @@ export function installInputCommands(ctx: ManagerContext): {
   const { now, store } = ctx
 
   function acceptInput(conn: ClientConn, command: Extract<Command, { readonly type: 'input.submit' }>): { readonly command: Command; readonly session: string } | undefined {
-    const existing = conn.selectedSession
-    const session = existing ?? crypto.randomUUID()
-    const records = store.serviceFor(session)
-    if (existing !== null && records.inputs.list().filter(one => one.state === 'pending').length >= PENDING_INPUT_LIMIT) {
-      const ref = command.ref ?? crypto.randomUUID()
-      records.inputs.reject({ ...command, ref }, '待办已满', now(), 'capacity')
-      conn.link.send({ t: 'ev', gen: null, event: { id: 0, at: now(), turn: null, session, kind: 'input.settled', data: { ok: false, ref, reason: '待办已满', rejectedKind: 'capacity' } } })
-      return undefined
-    }
-    if (existing === null) store.createSession(session, now())
-    const ref = command.ref ?? crypto.randomUUID()
-    records.inputs.accept({ ...command, ref }, now())
-    // 仅在容量校验与持久受理均成功后才执行不可逆晋升，避免失败提交把未晋升报告误推出收件箱。
-    if (existing !== null) ctx.scheduler?.promoteIfNeeded(session, command.origin, command.local)
-    return { command: { ...command, ref }, session }
+    const result = acceptSessionInput(ctx, conn.selectedSession ?? { session: crypto.randomUUID() }, command)
+    if (result.command) return result
+    const { session, ref, reason } = result
+    conn.link.send({ t: 'ev', gen: null, event: { id: 0, at: now(), turn: null, session, kind: 'input.settled', data: { ok: false, ref, reason, rejectedKind: 'capacity' } } })
+    return undefined
   }
 
   async function handleInputManage(conn: ClientConn, command: Extract<Command, { readonly type: 'input.manage' }>): Promise<boolean> {
@@ -55,7 +82,7 @@ export function installInputCommands(ctx: ManagerContext): {
         for (const ref of input.refs ?? []) {
           if (ref.kind !== 'note') continue
           if (ref.session !== session) throw new Error('纠正对象与发送目标不一致')
-          if (!(await readMemory(store, session, [], { path: ref.source })).notes?.page) throw new Error('所选笔记已不可读取；原稿保留')
+          if (!(await readNotes(store, session, { path: ref.source })).page) throw new Error('所选笔记已不可读取；原稿保留')
         }
         if (input.refs?.some(ref => ref.kind === 'image' && (ref.data !== undefined || ref.blob === undefined))) {
           const materialized = await materializeInputImages(input, store.blobs)
@@ -67,49 +94,47 @@ export function installInputCommands(ctx: ManagerContext): {
     }
     if (command.action === 'withdraw' && inputs.withdraw(command.ref, command.revision)) {
       withdrawnRefs = [command.ref]
+      ctx.liveOf(session)?.companionInputs?.get(command.ref)?.('输入已撤回')
+      ctx.pushRuns()
     }
-    // **立即消费**（consume，continue 为旧名同语义）与 **重试**（retry，failed/rejected→pending
-    // 后重新送达）。两者的送达路径与 continue 相同。
     if (command.action === 'continue' || command.action === 'consume' || command.action === 'retry') {
       const row = inputs.get(command.ref)
-      let shouldDeliver = false
-      if (command.action === 'retry') {
-        if (row === undefined || row.revision !== command.revision) note = '输入已消费或已改变，未重试'
-        else if (row.state !== 'failed' && row.state !== 'rejected') note = '只有失败或被拒的输入才能重试——待办里的直接点「立即消费」'
-        else if (!inputs.retry(command.ref, row.revision)) note = '输入已消费或已改变，未重试'
-        else {
-          shouldDeliver = true
-          note = row.state === 'failed'
-            ? (row.failedFrom === 'executing' ? '已重试——它可能已执行过一部分，重新送达' : '已重试，重新送达')
-            : '已重新受理，重新送达'
-        }
-      } else if (row?.state !== 'pending' || row.revision !== command.revision) {
-        note = '输入已消费或已改变，未继续'
+      const retry = command.action === 'retry'
+      const stale = retry ? '输入已消费或已改变，未重试' : '输入已消费或已改变，未继续'
+      if (!row || row.revision !== command.revision || (!retry && row.state !== 'pending')) {
+        note = stale
+      } else if (retry && row.state !== 'failed' && row.state !== 'rejected') {
+        note = '只有失败或被拒的输入才能重试——待办里的直接点「立即消费」'
       } else {
-        shouldDeliver = true
-      }
-      // 送达（retry 成功与 consume/continue 同路）：有活执行器直送，否则起一代。
-      if (shouldDeliver) {
-        const fresh = inputs.get(command.ref)
-        if (fresh === undefined || fresh.state !== 'pending') note = '输入已消费或已改变，未继续'
-        else {
-          const env = conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
-            ? conn.localEnvironment
-            : conn.environment
-          const meta = member === undefined ? undefined : (await store.listSessions({ ids: [session] }))[0]
-          const executor = ctx.liveOf(session) ?? ctx.spawn({
-            session,
-            explicit: true,
-            cwd: meta?.workspace?.[0] ?? conn.cwd,
-            ...(member === undefined && conn.explicitWorkspace !== undefined ? { explicitWorkspace: conn.explicitWorkspace } : {}),
-            environment: env,
+        const environment = conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
+          ? conn.localEnvironment
+          : conn.environment
+        const target = member ?? work?.self
+        let executor = ctx.liveOf(session)
+        // 成员就绪时会自动扫描待办，重试行要等启动完成才能转回 pending。
+        if (target && (!executor || executor.run.stopping)) executor = await ctx.startMember(target, environment)
+        const retried = retry && inputs.retry(row.ref, row.revision)
+        const fresh = inputs.get(row.ref)
+        if (fresh?.state !== 'pending' || (retry ? !retried : fresh.revision !== command.revision)) {
+          note = stale
+        } else {
+          if (retried) {
+            ctx.pushRuns()
+            note = row.state === 'failed'
+              ? (row.failedFrom === 'executing' ? '已重试——它可能已执行过一部分，重新送达' : '已重试，重新送达')
+              : '已重新受理，重新送达'
+          }
+          executor ??= ctx.spawn({
+            session, explicit: true, cwd: conn.cwd, environment,
+            ...(conn.explicitWorkspace !== undefined ? { explicitWorkspace: conn.explicitWorkspace } : {}),
           })
           if (executor === undefined) note = '当前执行者不可用，输入保留在待办'
           else {
-            if (member === undefined) ctx.connections.bind(conn, executor)
-            else ctx.collaborationInputs.set(fresh.ref, { conn, session: origin!, target: session, ref: fresh.ref })
-            // retry 回待办后与 consume 同路送达（执行者按 pending 立即消费）。
-            ctx.deliver(executor, { ...command, ref: fresh.ref, revision: fresh.revision, action: 'consume' } as Extract<Command, { readonly type: 'input.manage' }>)
+            if (target) ctx.collaboration.resumeMember(target, now())
+            if (member !== undefined) ctx.collaborationInputs.set(fresh.ref, { conn, session: origin!, target: session, ref: fresh.ref })
+            else if (conn.target !== executor && conn.selectedSession === session) ctx.connections.bind(conn, executor)
+            if (fresh.input.origin === 'user' && !fresh.input.local) watchInputConsumption(ctx, executor, session, fresh.ref)
+            ctx.deliver(executor, { ...command, revision: fresh.revision, action: 'consume' })
           }
         }
       }

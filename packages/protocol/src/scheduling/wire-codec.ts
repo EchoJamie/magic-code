@@ -26,7 +26,7 @@ export function wireOf(line: string): Wire | undefined {
     const one = parsed as Record<string, unknown>
     const t = one.t
     if (typeof t !== 'string') return undefined
-    if (t.startsWith('native.') || one.role === 'observer') return decodeNativeMessage(one) as Wire | undefined
+    if (t.startsWith('native.') || t.startsWith('companion.') || one.role === 'observer') return decodeNativeMessage(one) as Wire | undefined
     if (t === 'hello') {
       if (
         one.role !== 'client' ||
@@ -44,6 +44,10 @@ export function wireOf(line: string): Wire | undefined {
     if (t === 'cmd' && (typeof one.cmd !== 'object' || one.cmd === null || typeof (one.cmd as { type?: unknown }).type !== 'string')) return undefined
     if (t === 'read' && (!Array.isArray(one.ids) || !one.ids.every((id) => typeof id === 'string'))) return undefined
     if (t === 'cluster.read') return Object.keys(one).length === 1 ? (one as Wire) : undefined
+    if (t === 'cluster.push') {
+      return typeof one.id === 'string' && (one.kind === 'session' || one.kind === 'report' || one.kind === 'failed' || one.kind === 'faulted' || one.kind === 'schedule')
+        ? one as Wire : undefined
+    }
     if (t === 'cluster.action') {
       return typeof one.requestId === 'string' && decodeClusterAction(one.action) !== undefined ? (one as Wire) : undefined
     }

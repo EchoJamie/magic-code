@@ -53,7 +53,7 @@ import {
   normalizeCodingInjection,
   type CodingOrInjection,
 } from '../coding-defaults.ts'
-import { createRecordsStore, type RecordsStore } from '../data/index.ts'
+import { canAutoConsume, createRecordsStore, type RecordsStore } from '../data/index.ts'
 import { configStamp as configStampOf, loadConfig, type LoadedConfig } from '../state/index.ts'
 import { createInProcessTransportPair } from '../transport/index.ts'
 import { createActions, type SessionPorts } from '../actions/index.ts'
@@ -865,12 +865,12 @@ export function assemble(options: AssembleOptions): Assembly {
       target.service.setGoal(request)
     },
     hasPendingInput: () => [...chains.values()].some(one => one.service.busy()),
-    hasPendingLedgerInput: () => [...chains.values()].some(one => one.records.inputs.list().some(row => row.state === 'pending')),
+    hasPendingLedgerInput: () => [...chains.values()].some(one => one.records.inputs.list().some(canAutoConsume)),
     wakeCollaboration: () => { if (chain === undefined) { pendingWake = true; return } chain.service.wake() },
     consumeLedgerInputs: async () => {
       const activeChain = chain
       if (activeChain === undefined) { pendingWake = true; return }
-      const pending = activeChain.records.inputs.list().filter(row => row.state === 'pending' && row.entry === undefined)
+      const pending = activeChain.records.inputs.list().filter(canAutoConsume)
       if (pending.length === 0) { activeChain.service.wake(); return }
       for (const row of pending) {
         conversation.submit(row.input)

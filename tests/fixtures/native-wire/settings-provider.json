@@ -1,7 +1,8 @@
 {
-  "family": "SettingsRequest",
+  "family": "NativeRequest",
   "valid": true,
   "message": {
+    "t": "companion.settings.apply",
     "request": "settings-one",
     "stamp": null,
     "action": {
@@ -9,9 +10,6 @@
       "provider": "one",
       "vendor": "deepseek",
       "apiKey": "synthetic-new-input"
-    },
-    "base": "/tmp/synthetic",
-    "configPath": "/tmp/synthetic/config.json",
-    "home": "/tmp/synthetic"
+    }
   }
 }

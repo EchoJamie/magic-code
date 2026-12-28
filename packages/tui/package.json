@@ -9,11 +9,9 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@magic/content": "workspace:*",
     "@magic/protocol": "workspace:*",
-    "diff": "^9.0.0",
     "ink": "^7.1.1",
-    "lowlight": "^3.3.0",
-    "marked": "^18.4.0",
     "mermaid-glyph": "^0.1.0",
     "react": "^19.0.0",
     "string-width": "^8.2.0",

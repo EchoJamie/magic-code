@@ -68,6 +68,7 @@ describe('exec 的 sudo 认证', () => {
 
     expect(deps.sandbox.execs).toEqual([])
     expect(outcome.output).toContain('已取消 sudo 认证')
+    expect(outcome.output).not.toContain('打开终端')
     expect(outcome.output).toContain('命令未执行')
   })
 

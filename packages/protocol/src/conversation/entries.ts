@@ -105,6 +105,8 @@ export type PlanSnapshot = {
  * 不带 `call` 引用（同上）。
  */
 export type ToolResultPayload = {
+  /** 本次文件编辑的净变更，使用不含文件头与上下文的 Unified Diff。 */
+  readonly editPatch?: string
   readonly background?: import('../shared/wire-types.ts').BackgroundWait | import('../shared/wire-types.ts').BackgroundFinish
   readonly ok: boolean
   /** 内联或 blob 引用。 */
@@ -165,6 +167,14 @@ export type UsedSkill = {
    * 现推就是编。存下来的是一条**当时为真**的事实，与 `GrantRow.describe` 同法
    * （措辞由内核一处产出，外壳照印）。
    */
+  readonly label: string
+}
+
+// 正文已包含能力提示或所选代码行，无需重新读取文件。范围沿用 InputRef 的 UTF-16 下标。
+export type InputAnnotation = {
+  readonly at: number
+  readonly length: number
+  readonly kind: 'capability' | 'line'
   readonly label: string
 }
 
@@ -332,6 +342,7 @@ export type InputRefPlace = {
  *   **不编一个 `at: 0` 出来**（那是替旧输入伪造原插入点，设计明写不许）。
  */
 export type UserPayload = {
+  readonly annotations?: readonly InputAnnotation[]
   readonly inputRefs?: readonly import('./control.ts').InputRef[]
   readonly local?: true
   readonly refs?: readonly InputRefEntry[]
@@ -370,11 +381,12 @@ export type UserPayload = {
  * ⚠️ 它是**这一家这一个模型**的私有协议内容：换供应商时由适配决定带不带
  * （设计：「不转发给其它供应商」）。
  *
- * reasoning 保存思考文本；reasoningState 保存来源及供应商要求的回传数据。
+ * reasoning 保存思考文本，reasoningMs 记录展示用耗时，reasoningState 保存供应商回传数据。
  * 旧的仅含 reasoning 的记录继续可读；无思考时可仅保存本次请求提供的知识身份。
  */
 export type AssistantPayload = {
   readonly reasoning: string
+  readonly reasoningMs?: number
   readonly reasoningState?: ReasoningState
 }
 
@@ -451,9 +463,10 @@ export type SessionSummary = {
   readonly id: SessionId
   readonly title?: string
   readonly at: Timestamp
-  /** 会话最近真实用过的模型（`model.call.start` 落账）——缺席＝这条会话还没跑过轮次。 */
+  /** 会话选定的模型组合。多个档位可映射到同一型号。 */
   readonly model?: string
   readonly modelProvider?: string
+  readonly modelChoice?: import('../shared/model.ts').ModelChoice
   /** 跨节点来源标识。 */
   readonly origin?: import('../shared/cluster.ts').WorkOrigin
   /**

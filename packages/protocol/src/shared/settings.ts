@@ -1,5 +1,5 @@
 import type { DiagnosticsChange } from './diagnostics.ts'
-import type { AgentRoleConfig, StatusLineConfig } from './config.ts'
+import type { AgentRoleConfig } from './config.ts'
 import type { PreferencesPatch } from './preferences.ts'
 import type { ProviderSaveRequest, ModelConfigureRequest } from '../conversation/control.ts'
 import type { McpServerConfig } from './mcp.ts'
@@ -27,17 +27,11 @@ export type SettingsAction =
 
 /** configuration 仅包含已知可编辑字段，凭据值绝不返回。 */
 export type SettingsSnapshot = {
-  readonly preview: Readonly<Record<string, unknown>>
   readonly configPath: string
-  readonly preferencesPath?: string
   readonly base: string
   readonly stamp: string | null
-  readonly preferencesStamp?: string | null
   readonly configuration: Readonly<Record<string, unknown>>
   readonly catalog: readonly unknown[]
   readonly vendors: readonly unknown[]
   readonly sources: readonly { readonly source: string; readonly path: string; readonly resolved: string; readonly problem?: string }[]
-
 }
-
-export type SettingsPreview = { readonly statusLine: StatusLineConfig; readonly columns: number; readonly reducedMotion: boolean }

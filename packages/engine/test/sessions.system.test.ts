@@ -274,6 +274,27 @@ function seedSession(store: ReturnType<typeof createRecordsStore>, session: stri
 }
 
 describe('会话归档门禁、状态收敛与在途通知生命周期', () => {
+  test('空闲探测只更新终端，真实会话变更仍推送给原生客户端', async () => {
+    const h = await setupHarness('idle-probe')
+    const session = 'probe-session'
+    seedSession(h.store, session)
+    h.store.serviceFor(session).inputs.accept({ text: '待处理', ref: 'queued' }, Date.now())
+    const terminal = await h.connect({ session })
+    let revision = 0
+    terminal.onRuns((_, value) => { revision = value })
+    await waitUntil(() => revision >= 2, 'terminal runs')
+    const observer = await h.openObserver()
+    expect(observer.received.some(message => message.t === 'native.welcome' &&
+      message.projection.works.some(work => work.session === session && work.queuedInputs === 1))).toBe(true)
+    const start = revision
+    await waitUntil(() => revision >= start + 2, 'idle probes')
+    expect(observer.received.some(message => message.t === 'native.projection')).toBe(false)
+
+    terminal.send({ type: 'input.manage', action: 'withdraw', ref: 'queued', revision: 0 })
+    await waitUntil(() => observer.received.some(message => message.t === 'native.projection' &&
+      message.projection.works.some(work => work.session === session && !work.queuedInputs)), 'queue drained')
+  })
+
   test('运行中拒绝归档；停稳后归档禁用输入与改名，恢复解冻且历史可读', async () => {
     const h = await setupHarness('guard')
     seedSession(h.store, 's-guard', { title: '原始会话' })
@@ -440,6 +461,56 @@ describe('会话归档门禁、状态收敛与在途通知生命周期', () => {
     if (res.t !== 'native.history.result') throw new Error('bad type')
     expect(res.entries?.some((e) => e.content && 'text' in e.content && e.content.text === complexText)).toBe(true)
     expect(h.spawns.length).toBe(spawnsBefore)
+  })
+
+  test('伴侣从最近历史向上续读，跨页配对工具调用与大输出，不启动执行者', async () => {
+    const h = await setupHarness('rich')
+    const session = 'rich-report'
+    h.store.createSession(session, 1)
+    const svc = h.store.serviceFor(session)
+    const blob = await h.store.blobs.put('对话记录中的工具输出')
+    svc.appendEntry({ kind: 'user', content: { text: '检查' }, at: 1 })
+    for (let i = 0; i < 26; i++) {
+      svc.appendEntry({ kind: 'tool-call', content: { text: '' }, at: i + 2, payload: { id: String(i), name: 'read', args: { path: i + '.ts' } } })
+    }
+    for (let i = 0; i < 26; i++) {
+      svc.appendEntry({ kind: 'tool-result', content: { text: '完成' }, at: i + 28, payload: { call: String(i), ok: true, output: { blob } } })
+    }
+    for (let i = 0; i < 49; i++) svc.appendEntry({ kind: 'assistant', at: i + 54, content: { text: '# 结论 ' + i } })
+    const obs = await h.openObserver()
+    async function history(request: string, before?: number) {
+      obs.send({ t: 'companion.history', session, request, before })
+      const response = await waitUntil(
+        () => obs.received.find(m => m.t === 'companion.result' && m.request === request),
+        '伴侣历史 ' + request,
+      )
+      if (response.t !== 'companion.result' || !response.rich) throw Error(JSON.stringify(response))
+      return response
+    }
+    const last = await history('最新')
+    expect(last.rich?.at(-1)?.blocks).toMatchObject([{ kind: 'heading', spans: [{ text: '结论 48' }] }])
+    expect(last.before).toBeDefined()
+    const first = await history('前页', last.before)
+    const rows = [...first.rich!, ...last.rich!]
+    expect(rows).toHaveLength(51)
+    expect(rows[1]?.activity?.steps).toHaveLength(26)
+    expect(rows[1]?.activity?.steps.every(s => s.name === 'read' && s.output === '对话记录中的工具输出')).toBe(true)
+    expect(first.before).toBeUndefined()
+
+    const large = 'a'.repeat(600 * 1024)
+    svc.appendEntry({ kind: 'user', at: 103, content: { text: large } })
+    const block = (await history('长消息')).rich?.at(-1)?.blocks[0]
+    expect(block?.kind === 'prose' && block.spans[0]?.text.length).toBe(large.length)
+    svc.appendEntry({ kind: 'user', at: 104, content: { text: large + large } })
+    const preview = (await history('超帧')).rich?.at(-1)?.blocks[0]
+    expect(preview?.kind === 'prose' && preview.spans[0]?.text).toContain('已截断')
+    svc.appendEntry({ kind: 'assistant', at: 105, content: { text: '结论' }, payload: {
+      reasoning: large, reasoningState: {
+        protocol: 'responses', endpoint: 'https://example.test/v1', provider: 'local', model: 'm', items: [{ opaque: large }],
+      },
+    } })
+    expect((await history('推理摘要')).rich?.at(-1)?.reasoning?.length).toBe(large.length)
+    expect(h.spawns).toHaveLength(0)
   })
 
   test('协作组根会话原子归档与子会话共享未读清空', async () => {

@@ -1,6 +1,7 @@
 import { Box, Text } from 'ink'
 import { useTheme } from '../../theme/context.tsx'
-import { highlightCode, roleColor } from './adapters/highlight.ts'
+import { highlightCode } from '@magic/content'
+import { roleColor } from './adapters/highlight.ts'
 
 export type CodeBlockProps = {
   readonly code: string

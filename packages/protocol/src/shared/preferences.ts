@@ -119,13 +119,13 @@ export function resolveVoiceApiKey(openai: VoiceOpenAIConfig | undefined, env: V
   return checkedKey(openai?.apiKey, '') ?? checkedKey(env[VOICE_API_KEY_ENV], VOICE_API_KEY_ENV)
 }
 
-function asVoice(value: unknown, path: string, partial = false) {
+function asVoice(value: unknown, path: string) {
   const { backend, openai } = asObject(value, path, 'voice')
   if (backend !== undefined && backend !== 'system' && backend !== 'openai') {
     throw new ConfigError(path, 'voice.backend 须是 system / openai')
   }
   const raw = openai === undefined ? {} : asObject(openai, path, 'voice.openai')
-  const required = !partial && backend === 'openai'
+  const required = backend === 'openai'
   const field = (name: 'baseURL' | 'model' | 'language') => {
     const v = raw[name]
     if (v === undefined && (!required || name === 'language')) return undefined
@@ -188,16 +188,6 @@ function patchVoice(raw: Record<string, unknown>, patch: unknown, path: string, 
   if (!voice.openai && Object.keys(voice).every(k => k === 'backend')) delete raw.voice
   else raw.voice = voice
   return { voice: raw.voice === undefined ? undefined : normalized, cleared }
-}
-
-export function validVoiceConfigPatch(value: unknown): boolean {
-  try {
-    const patch = asObject(value, '', 'voiceConfig')
-    const service = patch.openai === undefined ? {} : asObject(patch.openai, '', 'voiceConfig.openai')
-    const openai = Object.fromEntries(Object.entries(service).filter(([, v]) => v !== null))
-    asVoice({ backend: patch.backend, openai }, '', true)
-    return true
-  } catch { return false }
 }
 
 /** 仅投影已知的公开字段，环境密钥只显示来源。 */
