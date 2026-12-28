@@ -969,9 +969,10 @@ describe('版本一致性', () => {
     expect(swVersion).toBe(root.version)
     expect(swBuild).toBe('')
 
-    const pbx = readFileSync(join(ROOT, 'apps/apple/MagicCode.xcodeproj/project.pbxproj'), 'utf8')
-    const marketingVersions = [...pbx.matchAll(/MARKETING_VERSION = "([^"]+)";/g)].map((m) => m[1])
-    expect(marketingVersions.length).toBeGreaterThan(0)
-    expect(new Set(marketingVersions)).toEqual(new Set([root.version]))
+    for (const project of ['MagicCode', 'MagicMobile']) {
+      const pbx = readFileSync(join(ROOT, 'apps/apple', project + '.xcodeproj/project.pbxproj'), 'utf8')
+      const versions = [...pbx.matchAll(/MARKETING_VERSION = "?([^";]+)"?;/g)].map((m) => m[1])
+      expect(new Set(versions)).toEqual(new Set([root.version]))
+    }
   })
 })

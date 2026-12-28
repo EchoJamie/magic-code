@@ -44,7 +44,8 @@ Magic Code 测试采用**两层体系 + 层外设施自测**：层 1 为高速�
 | 层 2 · 系统边界 | `<功能>.system.test.ts(x)` | 包级与应用级真实 OS 物理边界：真实子进程、Socket、HTTP/SSE、PTY、MCP 外部进程、进程组回收、文件锁与生命周期验证 |
 | 层 2 · 黄金端到端 | `<功能>.e2e.test.ts(x)` | 从真实 CLI、Engine、PTY 等入口执行产品黄金流程，验证跨进程接线与用户行为；**全仓 `*.e2e.test.*` 的 `test()` 总场景数 `<= 15`** |
 | 层外 · 夹具与设施 | `<功能>.harness.test.ts(x)` 或 `test/faux/test/*.harness.test.ts` | 测试替身包与 PTY/模型驱动设施自身的验证；由 `bun run test:harness` 单独执行，不进入默认 `bun run test` / `bun run check` |
-| macOS 原生验证 | 沿用 `apps/apple/` 现有测试与 `scripts/macos/` 入口 | Swift/AppKit、原生协议、编译组件和打包检查，见 [macOS 说明](../apps/apple/README.md) |
+| macOS 原生验证 | `apps/apple/MagicKit/Tests/`、`apps/apple/MagicCodeTests/` 与 `scripts/macos/` | Swift/AppKit、原生协议、编译组件和打包检查，见 [原生客户端说明](../apps/apple/README.md) |
+| iOS／iPadOS 原生验证 | `apps/apple/MagicMobileTests/` 与 `scripts/ios/check.sh` | 使用 iPhone 和 iPad 模拟器构建并测试，同一工程的真机签名和安装见[移动端说明](../apps/apple/README.md#ios--ipados-26) |
 | 辅助检查 | `apps/cli/scripts/verify/<功能>.ts` 或 `packages/<包>/scripts/verify/<功能>.ts` | 人工查看画面、交互录制、专项诊断；不由 `bun test` 自动运行 |
 | 性能测量 | `apps/cli/scripts/bench-*.ts` 或 `packages/<包>/scripts/bench-*.ts` | 启动、首 token、渲染等测量；与正确性回归分开 |
 
@@ -71,15 +72,16 @@ Magic Code 测试采用**两层体系 + 层外设施自测**：层 1 为高速�
 | `bun run test:harness` | 层外测试替身与驱动设施自测（不进默认 `test` / `check`） |
 | `bun run test` | 层 1 + 层 2 全部产品回归（`fast + system + e2e`，不含 `harness`） |
 | `bun run check:commit` | 当前工作区的类型检查、导入与红线检查、层 1 快速回归 |
-| `bun run check:imports` | 6 包 + 2 TS App + `test/faux` 单向 DAG、`@magic/protocol` 纯净性、写入边界与两层测试红线守护（`test/scaffold.test.ts`），并比对 MagicKit 生成协议。协议变更后执行 `bun scripts/codegen-swift-protocol.ts` 更新生成文件 |
+| `bun run check:imports` | 6 包 + 2 TS App + `test/faux` 单向 DAG、`@magic/protocol` 纯净性、写入边界与两层测试红线守护（`test/scaffold.test.ts`），并比对 MagicKit 生成协议与 macOS 终端状态样例。两者变更后执行 `bun scripts/codegen-swift-protocol.ts` 更新生成文件 |
 | Git pre-commit | **暂存快照**的依赖安装与 `check:commit`，不是工作区的重复检查 |
 | `bun run check` | 类型检查、导入与红线检查、层 1 + 层 2 全部 TypeScript 测试 |
 | `bun run check:macos` | 重建包、原生测试与 `probe.py` 打包组件检查 |
-| `bun run check:all` | TypeScript 与 macOS 两侧完整检查 |
+| `bun run check:ios` | 自动选取可用的 iPhone 和 iPad 模拟器，依次构建并测试 MagicMobile |
+| `bun run check:all` | 依次运行 `check`、`check:macos` 和 `check:ios` |
 
 测试经由 [scripts/test-layer.ts](../scripts/test-layer.ts) 收集后以**文件级并行 worker** 运行（`--parallel`）；`check` / `check:commit` 经由同一入口继承。**默认预算按层给**：层 1（`test:fast`）使用 bun 缺省 5s（进程内用例够用）；`system` / `e2e` / `harness` 与全量 `test` 使用 `--timeout=60000`——真实进程（引擎、PTY、Git）的启动风暴不进断言窗口，步级等待自负责归因。每次运行的结果由 [test-record.sh](../scripts/test-record.sh) 双份落盘到 `.artifacts/test-results/`：结构化 JUnit（含失败消息与堆栈）与全文日志，`last-<套件>.*` 固定名指向最近一次，滚动保留 30 份。**失败定位先读结果文件**（事后可查，不依赖重跑）；这些文件在忽略目录内，不进提交。
 
-开发时先运行与改动有关的用例，必要检查通过后再扩大范围。代码合并前运行完整 TypeScript 回归；原生、协议或打包变更还须完成相应 macOS 检查。PR 工作流保留完整 TypeScript 与 macOS 检查。仅修改文档时检查内容、链接和差异，不重复执行无关的全量测试。
+开发时先运行与改动有关的用例，必要检查通过后再扩大范围。代码合并前运行完整 TypeScript 回归；原生与打包变更还须完成对应平台检查，MagicKit 和共享原生协议改动需要同时验证 macOS、iPhone 与 iPad。PR 的 CI 执行 TypeScript、MagicKit 测试、Mac 测试目标编译与 iPhone／iPad 模拟器测试。完整的 Mac 签名与原生测试在本地或手动 [Build](../.github/workflows/build.yml) 中执行。仅修改文档时检查内容、链接和差异，不重复执行无关的全量测试。
 
 pre-commit 从 Git 暂存区生成独立快照，执行 `bun install --offline --frozen-lockfile --ignore-scripts`，再运行快速门禁。快照中的 workspace 依赖指向快照本身；链接工作区 `node_modules` 会让未暂存的修复掩盖暂存版本的错误。[门禁回归](../test/pre-commit.system.test.ts) 验证这条隔离边界。
 

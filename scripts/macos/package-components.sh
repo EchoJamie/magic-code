@@ -6,8 +6,7 @@ bash "$ROOT/scripts/check-bun-version.sh"
 PROFILE="${1:-terminal}"
 [[ "$PROFILE" == engine || "$PROFILE" == terminal ]] || { echo '用法：package-components.sh engine|terminal' >&2; exit 1; }
 OUTPUT="$ROOT/.artifacts/macos"
-VERSION="$(python3 -c 'import json; print(json.load(open("package.json"))["version"])')"
-BUILD="${MAGIC_BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
+source "$ROOT/scripts/apple/version.sh"
 mkdir -p "$OUTPUT"
 TEMP="$(mktemp -d "$OUTPUT/components.XXXXXX")"
 trap 'rm -rf "$TEMP"' EXIT

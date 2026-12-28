@@ -3,11 +3,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 OUTPUT="$ROOT/.artifacts/macos"
-mkdir -p "$OUTPUT"
+if [[ $# == 0 ]]; then exec bash scripts/macos/build.sh --check; fi
+export TEST_RUNNER_MAGIC_NATIVE_TEST_APP="$1"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 swift test --package-path apps/apple/MagicKit --scratch-path "$OUTPUT/MagicKit"
-# Native contract and true Process tests require the signed component payloads.
-if [[ ! -x "$OUTPUT/Magic Code.app/Contents/Helpers/magic-engine" ]]; then bash scripts/macos/build.sh; fi
 TEMP="$(mktemp -d "$OUTPUT/native-check.XXXXXX")"
 LEAK_SNAP="$TEMP/leak-before.json"
 python3 -B scripts/macos/verify.py --snapshot "$LEAK_SNAP" --scope "$ROOT"
