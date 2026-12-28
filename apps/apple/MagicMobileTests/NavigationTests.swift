@@ -2,6 +2,14 @@
 import XCTest
 
 @MainActor final class NavigationTests: XCTestCase {
+    func testPushRegistrationCanRecoverAfterAPNsFailure() {
+        let router = MobilePushDeepLinkRouter()
+        router.receiveToken(nil)
+        XCTAssertTrue(router.registrationFailed)
+        router.receiveToken(Data([0x0f, 0xfa]))
+        XCTAssertFalse(router.registrationFailed)
+    }
+
     func testInitialDirectoryDoesNotRetargetTheFocusedEmptyComposer() {
         let model = MobileModel()
         let row = NativeSession(archived: false, canArchive: true, terminalOpen: false,

@@ -126,11 +126,14 @@ struct MobilePairingSection: View {
             scanButton
             pairingStatus
             if store.connected {
-                if !push.supportsPush {
-                    LabeledContent(lang("锁屏通知", "Lock Screen Alerts"),
-                                   value: lang("当前签名不支持推送", "Push unavailable in this build"))
-                } else if push.authorization == .notDetermined {
+                if push.authorization == .notDetermined {
                     Button(lang("启用锁屏通知", "Enable Lock Screen Alerts")) { Task { await push.enable(store: store) } }
+                } else if push.registrationFailed && push.authorization != .denied {
+                    Button { Task { await push.sync(store: store) } } label: {
+                        LabeledContent(lang("锁屏通知注册失败", "Lock Screen Registration Failed")) {
+                            Text(lang("重试", "Retry"))
+                        }
+                    }
                 } else {
                     Button {
                         openURL(URL(string: UIApplication.openNotificationSettingsURLString)!)

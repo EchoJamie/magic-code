@@ -3,9 +3,9 @@ import UIKit
 import UserNotifications
 
 @MainActor final class MobilePushDeepLinkRouter: NSObject, UIApplicationDelegate, ObservableObject, UNUserNotificationCenterDelegate {
-    let supportsPush = (Bundle.main.object(forInfoDictionaryKey: "MagicPushEntitlements") as? String)?.isEmpty == false
     @Published var url: URL?
     @Published private(set) var authorization: UNAuthorizationStatus = .notDetermined
+    @Published private(set) var registrationFailed = false
     private weak var store: CompanionStore?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
@@ -14,9 +14,9 @@ import UserNotifications
     }
 
     func sync(store: CompanionStore) async {
-        guard supportsPush else { return }
         self.store = store
         authorization = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        registrationFailed = false
         if authorization == .authorized || authorization == .provisional {
             UIApplication.shared.registerForRemoteNotifications()
         } else if authorization == .denied {
@@ -32,18 +32,28 @@ import UserNotifications
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
-        Task { await register(token.map { String(format: "%02x", $0) }.joined()) }
+        receiveToken(token)
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError failure: Error) {
-        store?.error = failure.localizedDescription
+        receiveToken(nil)
+    }
+
+    func receiveToken(_ token: Data?) {
+        registrationFailed = token == nil
+        if let token {
+            Task { await register(token.map { String(format: "%02x", $0) }.joined()) }
+        }
     }
 
     private func register(_ token: String?) async {
         guard let store, store.connected else { return }
         do {
             _ = try await store.rpc(.companionPushRegister(.init(request: UUID().uuidString, token: token)))
-        } catch { store.error = error.localizedDescription }
+        } catch {
+            if token != nil { registrationFailed = true }
+            else { store.error = error.localizedDescription }
+        }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
