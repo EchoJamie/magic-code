@@ -7,11 +7,11 @@
 打开 `apps/apple/MagicMobile.xcodeproj` 并选择 `MagicMobile`。可用以下命令分别在两类模拟器执行构建与测试。
 
 ```sh
-xcodebuild -project apps/apple/MagicMobile.xcodeproj -scheme MagicMobile -destination 'platform=iOS Simulator,name=iPhone 16' test
+xcodebuild -project apps/apple/MagicMobile.xcodeproj -scheme MagicMobile -destination 'platform=iOS Simulator,name=iPhone 17e' test
 xcodebuild -project apps/apple/MagicMobile.xcodeproj -scheme MagicMobile -destination 'platform=iOS Simulator,name=iPad Pro 13-inch (M5)' test
 ```
 
-真机签名需选择开发团队，启用推送通知和时效性通知，确保 Bundle ID 与 APNs topic 一致。扫码和推送配置见[设备配对](../../skills/magic-docs/references/models-and-cluster.md#原生伴侣设备配对)。
+真机签名需选择开发团队。使用 APNs 时启用推送通知和时效性通知，确保 Bundle ID 与 APNs topic 一致。个人团队构建时，在临时工程副本中移除 MagicMobile 目标 Debug 和 Release 的 `CODE_SIGN_ENTITLEMENTS` 设置，保持仓库工程不变。应用据此停用系统推送入口，指定空权限文件仍会显示该入口。扫码和推送配置见[设备配对](../../skills/magic-docs/references/models-and-cluster.md#原生伴侣设备配对)。
 
 ## macOS App
 
@@ -35,7 +35,9 @@ bash scripts/macos/verify.sh
 
 ## 安装与组件归属
 
-`bun run build:terminal` 生成 `.artifacts/macos/magic-terminal-0.3.0-<YYYYMMDDHHMM>-arm64.tar.gz`（CLI＋Engine），`bun run build:engine` 生成 `.artifacts/macos/magic-engine-0.3.0-<YYYYMMDDHHMM>-arm64.tar.gz`（仅 Engine）。解包后运行 `./install.sh`；可用 `--bin <绝对路径>` 指定 `magic` 链接目录。安装本身不启动服务。App 完整安装在首次打开时通过相同安装入口配齐三者；设置中的“修复组件安装”补齐缺项。
+`bun run build:terminal` 生成 `.artifacts/macos/magic-terminal-0.3.0-<YYYYMMDDHHMM>-arm64.tar.gz`（CLI＋Engine），`bun run build:engine` 生成 `.artifacts/macos/magic-engine-0.3.0-<YYYYMMDDHHMM>-arm64.tar.gz`（仅 Engine）。解包后运行 `./install.sh`，可用 `--bin <绝对路径>` 指定 `magic` 链接目录。安装本身不启动服务。
+
+首次打开 App 时，尚未安装组件的设备会安装 CLI 与 Engine。已有独立 Engine 的设备直接连接，首次补装 CLI 失败也可继续使用工作台。更新 App 不会更换已安装的组件。需要补齐缺项时，在「设置 → App」点「安装或修复」。
 
 用户级安装登记位于 `~/Library/Application Support/Magic Code/components.json`，默认组件位于同目录的 `components/`，默认命令为 `~/.local/bin/magic`。`engine.json` 保存默认数据父目录，runtime 目录保存可重建的发现与 launchd 定义。服务标签由规范化用户根生成，客户端的 `HOME` 或 App bundle 身份不改变它。
 
@@ -59,7 +61,7 @@ bash scripts/macos/verify.sh
 
 菜单栏面板支持待拍板问题、熔断恢复、战报归档与终端接回。停止本机引擎时，确认清单包括正在运行的定时任务。退出 App 后已受理的工作继续执行。
 
-工作台默认进入收件箱。⌘1 到 ⌘4 依次切换收件箱、会话、定时计划和引擎。J/K 预览战报，E 归档，4 秒内可用 ⌘Z 撤销。首次回复将战报转为会话，⌘O 在首选终端接回。⌘, 打开独立设置窗。工作台或设置窗可见时显示 Dock 图标，关闭最后一个窗口后回到菜单栏。
+⌘0（数字零）打开工作台，默认进入收件箱。⌘1 到 ⌘4 依次切换收件箱、会话、定时计划和引擎。J/K 预览战报，E 归档，4 秒内可用 ⌘Z 撤销。首次回复将战报转为会话，⌘O（字母 O）按首选终端设置接回选中的会话或复制命令。⌘, 打开独立设置窗。工作台或设置窗打开期间保留 Dock 图标，隐藏或最小化后仍可返回。关闭最后一个窗口后回到菜单栏。
 
 设置区分本机客户端与目标节点引擎。本机通过 UDS 连接，远端可经集群转发或凭伴侣邀请直连 WSS。停机时，本机引擎配置使用随包的 `magic-engine settings --stdin`，本机终端偏好使用同一短进程的 `--preferences` 通道。配置解析、版本检查和文件锁由 TS 设置服务统一处理。
 

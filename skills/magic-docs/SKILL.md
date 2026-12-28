@@ -29,13 +29,13 @@ disable-model-invocation: false
   - `skills/`：用户级 Magic 原生技能目录（随 `<magicBase>` 移动）。
   - `logs/`：Engine 管理者与执行者 JSONL 诊断日志（单文件上限 10 MiB，目录保留目标 100 MiB）。
 - **外部兼容用户技能目录**：`~/.agents/skills/` 固定位于系统 `$HOME` 下，不随 `MAGIC_HOME` 迁移。
-- **App 与服务元数据目录**（macOS）：`~/Library/Application Support/Magic Code/` 保存独立安装的 `components/`、`components.json`、`engine.json`（默认数据父目录）及 `runtime/`（`host.json` 与 `engine.plist`）。
+- **App 与服务元数据目录**（macOS）：`~/Library/Application Support/Magic Code/` 保存独立安装的 `components/`、`components.json`、`engine.json`（默认数据父目录）及 `runtime/`（`host.json` 与 `engine.plist`）。更新 App 后直接连接已登记的 Engine。协议相同即可互通，无需同步升级构建号。
 
 ## 高频自检与诊断入口
 
 - **离线配置与技能体检**：`magic doctor`（只读检查 `config.json`、工作区根、项目规约与技能发现，不连接模型或 MCP）。
 - **原生伴侣**：工作区与会话决定目标节点。macOS 工作台通过 ⌘1 至 ⌘4 打开收件箱、会话、定时计划和引擎。收件箱使用 J/K 预览、E 归档、4 秒内 ⌘Z 撤销，⌘O 在首选终端接回。收件箱聚合在线节点的待阅与已归档战报，预览不会改状态，首次回复转为普通会话。未结束的定时任务计入运行和停机影响。
-- **iPhone 与 iPad**：从设置扫码连接，在对话顶栏选工作区，点「+」添加远端文件、技能或能力。点文件变更进入对比，轻点代码行可将引用带回输入框。抽屉可搜索对话、查看定时计划或左滑归档战报，4 秒内可撤销。移动端使用系统听写。
+- **iPhone 与 iPad**：从设置扫码连接，在对话顶栏选工作区和模型能力，点「+」添加远端文件、技能或能力。点文件变更进入对比，轻点代码行可将引用带回输入框。抽屉可搜索对话、查看定时计划或左滑归档战报，4 秒内可撤销。键盘展开时也能按住中间的声波键听写，在光标处插入文字或替换选区。松手结束，上滑后松手恢复原文和选区。也可轻点开始，再点结束。听写只写入草稿，确认后点发送。
 - **停机配置**：本机可用 `magic-engine settings --home <用户目录> --stdin` 读写节点配置，标准输入传 `companion.settings.read` 或带原始 `stamp` 的 `companion.settings.apply` JSON。客户端偏好仅用本机 `--preferences`，凭据不放在命令行。远端设置需要目标引擎在线。
 - **Engine 服务启停**：`magic engine status` / `magic engine start` / `magic engine stop`。
 - **终端内状态与排障命令**：`/status`（会话与工作区）、`/mcp`（外部工具连接与拒收原因）、`/skills`（可见与可触发技能）、`/cluster status`（集群监听与对端链路）、`/target status`（当前工作节点与工作区）。
