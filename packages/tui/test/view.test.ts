@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, test } from 'bun:test'
-import type { Entry } from '@magic/protocol'
+import type { Entry, PendingInputView } from '@magic/protocol'
 import {
   HINT_IDLE,
   HINT_WORKING,
@@ -467,6 +467,84 @@ describe('队列条与并入上屏', () => {
     ])
 
     expect(onScreen(view)).toEqual([])
+  })
+})
+
+describe('监听端上屏（他端提交的用户输入）', () => {
+  /** 账本视图的一行——`input.pending` 扇出来的那个形状（受理态缺 `entry`）。 */
+  const pending = (ref: string, text: string, extra: Partial<PendingInputView> = {}): PendingInputView => ({
+    ref,
+    input: { text },
+    purpose: 'current',
+    at: 1,
+    revision: 0,
+    state: 'pending',
+    ...extra,
+  })
+
+  const userRows = (view: ShellView) => view.rows.filter((row) => row.kind === 'user')
+
+  test('本端没有排队行、refs 命中账本视图 ⇒ 按 ref 取回正文上屏', () => {
+    const view = reduce(
+      { ...createView(), pendingInputs: [pending('r-remote', '把日志调成 debug')] },
+      event('message.user', { entry: 7, refs: ['r-remote'] }),
+    )
+
+    expect(userRows(view)).toHaveLength(1)
+    expect(userRows(view)[0]).toMatchObject({
+      kind: 'user',
+      key: 'user.7',
+      text: '把日志调成 debug',
+      entry: 7,
+      echoed: false,
+    })
+  })
+
+  test('事件没带 refs（旧内核）⇒ 改按条目号配对', () => {
+    const view = reduce(
+      { ...createView(), pendingInputs: [pending('r-remote', '按条目号找我', { state: 'consumed', entry: 9 })] },
+      event('message.user', { entry: 9 }),
+    )
+
+    expect(userRows(view)).toHaveLength(1)
+    expect(userRows(view)[0]).toMatchObject({ text: '按条目号找我', entry: 9 })
+  })
+
+  test('同一条目重复投递 ⇒ 只上一行（不重复铺）', () => {
+    const base = { ...createView(), pendingInputs: [pending('r-remote', '别铺两遍')] }
+    const once = reduce(base, event('message.user', { entry: 8, refs: ['r-remote'] }))
+    const twice = reduce(once, event('message.user', { entry: 8, refs: ['r-remote'] }))
+
+    expect(userRows(twice)).toHaveLength(1)
+  })
+
+  test('本端排队行优先——自己说的那句照原路走，不串到远端正文上', () => {
+    const view = reduce(
+      {
+        ...createView(),
+        queued: [{ ref: 'r-local', text: '我自己说的' }],
+        pendingInputs: [pending('r-local', '不该用这条')],
+      },
+      event('message.user', { entry: 5, refs: ['r-local'] }),
+    )
+
+    expect(userRows(view)[0]).toMatchObject({ text: '我自己说的', inputRef: 'r-local' })
+    expect(view.queued).toEqual([])
+  })
+
+  test('账本视图里也没有 ⇒ 仍不编一行', () => {
+    const view = reduce(createView(), event('message.user', { entry: 7, refs: ['r-unknown'] }))
+
+    expect(onScreen(view)).toEqual([])
+  })
+
+  test('内核自己的 `notice` 投递不算用户说的话', () => {
+    const view = reduce(
+      { ...createView(), pendingInputs: [pending('r-notice', '后台命令跑完了', { input: { text: '后台命令跑完了', notice: true } })] },
+      event('message.user', { entry: 6, refs: ['r-notice'] }),
+    )
+
+    expect(userRows(view)).toHaveLength(0)
   })
 })
 
