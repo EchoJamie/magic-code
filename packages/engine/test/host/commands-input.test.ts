@@ -4,7 +4,9 @@ import { makeFauxRecords } from '@magic/faux'
 import type { ClientToManager, Command, KernelEvent } from '@magic/protocol'
 import type { Link, Wire } from '../../src/index.ts'
 import type { ClientConn } from '../../src/host/connections.ts'
+import { createClientConnections } from '../../src/host/connections.ts'
 import type { Executor } from '../../src/host/executor-control.ts'
+import { newRunRecord, refresh } from '../../src/host/facts.ts'
 import { installInputCommands } from '../../src/host/manager/commands-input.ts'
 import type { ManagerContext } from '../../src/host/manager/context.ts'
 
@@ -238,4 +240,56 @@ test('continue 与 consume 覆盖正常送达（无 note）、状态冲突与执
   await noExec.handleInputManage(noExec.conn, { type: 'input.manage', action: 'consume', ref: 'c2', revision: 0 })
   expect(noExec.pendingEvents().at(-1)?.data.note).toBe('当前执行者不可用，输入保留在待办')
   expect(noExec.delivered).toEqual([])
+})
+
+test('input.manage consume 唤醒空闲会话时同步绑定同会话空闲监听者并遵守只读语义', async () => {
+  const records = makeFauxRecords()
+  records.inputs.accept({ text: '继续执行待办', ref: 'c-wake' }, 1)
+  const connections = createClientConnections(() => {})
+  const mkLink = (): Link<ClientToManager> => ({
+    send: () => true,
+    onMessage() {},
+    onClose() {},
+    close() {},
+    get closed() { return false },
+  })
+  const writer = connections.create({ link: mkLink(), cwd: '/w', switch: undefined, selectedSession: 's-1', source: 'tui-a' })
+  const watcher = connections.create({ link: mkLink(), cwd: '/w', switch: undefined, selectedSession: 's-1', source: 'tui-b' })
+  connections.accept(writer)
+  connections.accept(watcher)
+
+  const run = newRunRecord({ gen: 1, session: 's-1', startedAt: 1, explicit: true })
+  refresh(run, 1)
+  const spawned = {
+    gen: 1,
+    executionId: 'exec-wake',
+    run,
+    exited: false,
+    link: { send: () => true, onMessage() {}, onClose() {}, close() {}, get closed() { return false } },
+  } as unknown as Executor
+
+  const ctx = {
+    now: () => 100,
+    pushRuns: () => {},
+    store: {
+      serviceFor: () => records,
+      collaboration: { collabForSession: () => undefined, listMembers: () => [] },
+      blobs: records.blobs,
+    },
+    liveOf: () => undefined,
+    spawn: () => spawned,
+    connections,
+    collaborationInputs: new Map(),
+    deliver: () => {},
+    stopped: false,
+  } as unknown as ManagerContext
+
+  const { handleInputManage } = installInputCommands(ctx)
+  await handleInputManage(writer, { type: 'input.manage', action: 'consume', ref: 'c-wake', revision: 0 })
+
+  expect(writer.target).toBe(spawned)
+  expect(spawned.writerConn).toBe(writer.id)
+  expect(writer.readonlyObserver).toBeUndefined()
+  expect(watcher.target).toBe(spawned)
+  expect(watcher.readonlyObserver).toBe(true)
 })

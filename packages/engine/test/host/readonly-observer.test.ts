@@ -11,6 +11,7 @@ import { createClientConnections, type ClientConn } from '../../src/host/connect
 import type { Executor } from '../../src/host/executor-control.ts'
 import { createEngineHooks } from '../../src/host/manager/hooks.ts'
 import { installCommands } from '../../src/host/manager/commands.ts'
+import { bindIdleWatchers } from '../../src/host/manager/commands-input.ts'
 import type { ManagerContext } from '../../src/host/manager/context.ts'
 
 function fakeLink(): { readonly sent: Wire[]; readonly link: Link<ClientToManager> } {
@@ -244,6 +245,50 @@ test('空闲会话被另一端 TUI 或 /goal 唤醒时，同会话空闲监听�
     expect(execGoal.writerConn).toBe(goalWatcher1.id)
     expect(goalWatcher1.readonlyObserver).toBeUndefined()
     expect(goalWatcher2.readonlyObserver).toBe(true)
+
+    // 3) dispatchAcceptedSubmit 等待 existingLive.ready 期间执行者转入 stopping：
+    //    绝不绑定连接/空闲监听者，也不向正在停止的执行者投递命令。
+    store.createSession('s-stopping', 100)
+    const dyingExec = fakeExecutor(nextGen++, 's-stopping')
+    dyingExec.run.ready = false
+    executors.add(dyingExec)
+    const stopTrigger = makeClient('tui-stop-trigger', 's-other')
+    const stopWatcher = makeClient('tui-stop-watcher', 's-stopping')
+    const deliveredBefore = delivered.length
+    ctx.control.waitUntilReady = async (executor: Executor) => {
+      executor.run.stopping = true
+    }
+    await ctx.onCommand(stopTrigger, null, { type: 'goal.set', session: 's-stopping', text: '不应投递给正在停止的执行者' })
+    expect(stopWatcher.target).toBeUndefined()
+    expect(stopTrigger.target).toBeUndefined()
+    expect(delivered.length).toBe(deliveredBefore)
+
+    // 4) bindIdleWatchers 入口防线：对 stopping / exited / ended / readonlyWake / 会话不匹配一律静默拒绝绑定
+    store.createSession('s-guard', 100)
+    const guardWatcher = makeClient('tui-guard', 's-guard')
+    const wrongSessionExec = fakeExecutor(nextGen++, 's-other')
+    bindIdleWatchers(ctx, 's-guard', wrongSessionExec)
+    expect(guardWatcher.target).toBeUndefined()
+
+    const readonlyBtwExec = fakeExecutor(nextGen++, 's-guard')
+    ;(readonlyBtwExec as { readonlyWake?: boolean }).readonlyWake = true
+    bindIdleWatchers(ctx, 's-guard', readonlyBtwExec)
+    expect(guardWatcher.target).toBeUndefined()
+
+    const stoppingExec = fakeExecutor(nextGen++, 's-guard')
+    stoppingExec.run.stopping = true
+    bindIdleWatchers(ctx, 's-guard', stoppingExec)
+    expect(guardWatcher.target).toBeUndefined()
+
+    const endedExec = fakeExecutor(nextGen++, 's-guard')
+    endedExec.run.ended = { at: 2_000, reason: 'idle' } as never
+    bindIdleWatchers(ctx, 's-guard', endedExec)
+    expect(guardWatcher.target).toBeUndefined()
+
+    const exitedExec = fakeExecutor(nextGen++, 's-guard')
+    ;(exitedExec as { exited: boolean }).exited = true
+    bindIdleWatchers(ctx, 's-guard', exitedExec)
+    expect(guardWatcher.target).toBeUndefined()
   } finally {
     store.close()
     rmSync(dir, { recursive: true, force: true })

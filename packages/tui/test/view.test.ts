@@ -721,6 +721,107 @@ describe('监听端上屏（他端提交的用户输入）', () => {
     )
     expect(userRows(afterRebuiltPending)).toEqual([])
     expect(afterRebuiltPending.settled.filter((r) => r.kind === 'user')).toHaveLength(1)
+
+    // 5) 跨会话 input.pending 在纯 reduce() 中被过滤，不污染 pendingInputs 也不触发补全
+    const s1Waiting = reduce(
+      { ...createView(), sessionId: 's1' },
+      event('message.user', { entry: 25, refs: ['r-25'] }, { session: 's1' }),
+    )
+    const afterOtherSession = reduce(
+      s1Waiting,
+      event('input.pending', { inputs: [pending('r-25', '他会话数据', { state: 'consumed', entry: 25 })] }, { session: 's2' }),
+    )
+    expect(afterOtherSession).toBe(s1Waiting)
+  })
+
+  test('turn.end 之后迟到 input.pending 按原锚点插回 settled 并递增 page（含部分混合行原地更新与多轮排序）', () => {
+    // 1) Turn 1 已定局 -> Turn 2 先到 message.user(30) + assistant + turn.end -> Turn 3 开始 -> Turn 2 迟到 input.pending
+    let view = createView()
+    view = reduce(view, event('session.state', { active: 's1', sessions: [{ id: 's1', at: 1, archived: false }] }, { session: 's1' }), { turn: 'new' })
+    view = { ...view, queued: [{ ref: 'r-t1', text: '第一轮问题' }] }
+    view = reduce(view, event('message.user', { entry: 10, refs: ['r-t1'] }, { session: 's1' }))
+    view = reduce(view, event('model.delta', { channel: 'text', text: '第一轮回答' }, { session: 's1' }))
+    view = reduce(view, event('turn.end', { reason: 'settled' }, { session: 's1' }))
+    const pageBeforeTurn2 = view.page
+
+    // Turn 2: message.user 先到（无 pendingInputs），随后流式回答并定局
+    view = reduce(view, event('message.user', { entry: 20, refs: ['r-t2'] }, { session: 's1' }))
+    view = reduce(view, event('model.delta', { channel: 'text', text: '第二轮回答' }, { session: 's1' }))
+    view = reduce(view, event('turn.end', { reason: 'settled' }, { session: 's1' }))
+
+    // Turn 3 已在 live rows 中开始
+    view = { ...view, queued: [{ ref: 'r-t3', text: '第三轮问题' }] }
+    view = reduce(view, event('message.user', { entry: 30, refs: ['r-t3'] }, { session: 's1' }))
+    expect(view.page).toBe(pageBeforeTurn2)
+
+    // Turn 2 的 input.pending 迟到：插入到 settled 中第一轮与第二轮回答之间，递增 page，不污染 Turn 3 rows
+    const afterLateT2 = reduce(
+      view,
+      event('input.pending', { inputs: [pending('r-t2', '第二轮问题', { state: 'consumed', entry: 20 })] }, { session: 's1' }),
+    )
+    expect(afterLateT2.page).toBe(pageBeforeTurn2 + 1)
+    expect(afterLateT2.settled.map((r) => (r.kind === 'user' || r.kind === 'assistant' ? `${r.kind}:${r.text}` : r.kind))).toEqual([
+      'banner',
+      'user:第一轮问题',
+      'assistant:第一轮回答',
+      'user:第二轮问题',
+      'assistant:第二轮回答',
+    ])
+    expect(afterLateT2.rows.map((r) => (r.kind === 'user' ? r.text : r.kind))).toEqual(['第三轮问题'])
+
+    // 2) 空屏（settled 为空）先到 message.user + model.delta + turn.end，再迟到 input.pending ⇒ 插到 settled[0] 并递增 page
+    let emptyStart = reduce(createView(), event('message.user', { entry: 40, refs: ['r-40'] }))
+    emptyStart = reduce(emptyStart, event('model.delta', { channel: 'text', text: '首轮回答' }))
+    emptyStart = reduce(emptyStart, event('turn.end', { reason: 'settled' }))
+    const pageBeforeEmpty = emptyStart.page
+    const emptyFilled = reduce(
+      emptyStart,
+      event('input.pending', { inputs: [pending('r-40', '首轮问题', { state: 'consumed', entry: 40 })] }),
+    )
+    expect(emptyFilled.page).toBe(pageBeforeEmpty + 1)
+    expect(emptyFilled.rows).toEqual([])
+    expect(emptyFilled.settled.map((r) => (r.kind === 'user' || r.kind === 'assistant' ? `${r.kind}:${r.text}` : r.kind))).toEqual([
+      'user:首轮问题',
+      'assistant:首轮回答',
+    ])
+
+    // 3) 活轮内补全（settled 末行即锚点，尚未 turn.end）⇒ 插入 rows[0] 且不无谓递增 page
+    let liveTurn = reduce(
+      createView(),
+      event('session.state', { active: 's1', sessions: [{ id: 's1', at: 1, archived: false }] }, { session: 's1' }),
+      { turn: 'new' },
+    )
+    const livePage = liveTurn.page
+    liveTurn = reduce(liveTurn, event('message.user', { entry: 41, refs: ['r-41'] }, { session: 's1' }))
+    liveTurn = reduce(liveTurn, event('model.delta', { channel: 'text', text: '活轮回答' }, { session: 's1' }))
+    const liveFilled = reduce(
+      liveTurn,
+      event('input.pending', { inputs: [pending('r-41', '活轮问题', { state: 'consumed', entry: 41 })] }, { session: 's1' }),
+    )
+    expect(liveFilled.page).toBe(livePage)
+    expect(liveFilled.rows.map((r) => (r.kind === 'user' || r.kind === 'assistant' ? `${r.kind}:${r.text}` : r.kind))).toEqual([
+      'user:活轮问题',
+      'assistant:活轮回答',
+    ])
+
+    // 4) 部分混合行先定局到 settled，随后迟到 input.pending 原地更新 settled 并递增 page
+    let partialSettled = reduce(
+      { ...createView(), queued: [{ ref: 'r-p-loc', text: '本端先落' }] },
+      event('message.user', { entry: 42, refs: ['r-p-loc', 'r-p-rem'] }),
+    )
+    partialSettled = reduce(partialSettled, event('turn.end', { reason: 'settled' }))
+    const pageBeforePatch = partialSettled.page
+    const patched = reduce(
+      partialSettled,
+      event('input.pending', { inputs: [pending('r-p-rem', '远端补齐', { state: 'consumed', entry: 42 })] }),
+    )
+    expect(patched.page).toBe(pageBeforePatch + 1)
+    expect(patched.settled.filter((r) => r.kind === 'user')).toHaveLength(1)
+    expect(patched.settled.find((r) => r.kind === 'user')).toMatchObject({
+      entry: 42,
+      text: '本端先落\n\n远端补齐',
+      inputRef: 'r-p-loc',
+    })
   })
 })
 

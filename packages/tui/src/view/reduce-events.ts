@@ -295,6 +295,7 @@ export function reduce(
         : appendReceipt(view, `本次没读：${event.data.markers.join(' · ')}`)
 
     case 'input.pending': {
+      if (view.sessionId !== null && event.session !== '' && event.session !== view.sessionId) return view
       const withdrawn = new Set(event.data.withdrawnRefs ?? [])
       const remainingQueued = withdrawn.size === 0 ? view.queued : view.queued.filter((one) => !withdrawn.has(one.ref))
       const nextView = backfillUnresolvedUserMessages(
@@ -749,7 +750,7 @@ function promoteQueued(view: ShellView, entry: RecordId, refs?: readonly string[
  */
 function promoteWatched(view: ShellView, entry: RecordId, orderedRefs: readonly string[]): ShellView {
   if (hasShownUserEntry(view, entry)) return view
-  const anchorKey = view.rows[view.rows.length - 1]?.key
+  const anchorKey = view.rows[view.rows.length - 1]?.key ?? view.settled[view.settled.length - 1]?.key
 
   if (orderedRefs.length === 0) {
     const matched = view.pendingInputs.filter((one) => one.entry === entry)
@@ -847,6 +848,7 @@ export function backfillUnresolvedUserMessages(
   const remaining: UnresolvedUserMessage[] = []
   const anchorRemap = new Map<string | undefined, string>()
   let changed = false
+  let settledMutated = false
 
   const isShown = (entry: RecordId): boolean =>
     rows.some((one) => one.kind === 'user' && one.entry === entry) ||
@@ -854,14 +856,37 @@ export function backfillUnresolvedUserMessages(
 
   const insertRow = (anchorKey: string | undefined, row: LogRow): void => {
     const effectiveAnchor = anchorRemap.has(anchorKey) ? anchorRemap.get(anchorKey) : anchorKey
-    let insertAt: number
     if (effectiveAnchor === undefined) {
-      insertAt = 0
-    } else {
-      const idx = rows.findIndex((one) => one.key === effectiveAnchor)
-      insertAt = idx === -1 ? rows.length : idx + 1
+      if (settled.length > 0) {
+        settled = [row, ...settled]
+        settledMutated = true
+      } else {
+        rows = [row, ...rows]
+      }
+      anchorRemap.set(anchorKey, row.key)
+      return
     }
-    rows = [...rows.slice(0, insertAt), row, ...rows.slice(insertAt)]
+
+    const rowIdx = rows.findIndex((one) => one.key === effectiveAnchor)
+    if (rowIdx !== -1) {
+      rows = [...rows.slice(0, rowIdx + 1), row, ...rows.slice(rowIdx + 1)]
+      anchorRemap.set(anchorKey, row.key)
+      return
+    }
+
+    const settledIdx = settled.findIndex((one) => one.key === effectiveAnchor)
+    if (settledIdx !== -1) {
+      if (settledIdx === settled.length - 1) {
+        rows = [row, ...rows]
+      } else {
+        settled = [...settled.slice(0, settledIdx + 1), row, ...settled.slice(settledIdx + 1)]
+        settledMutated = true
+      }
+      anchorRemap.set(anchorKey, row.key)
+      return
+    }
+
+    rows = [...rows, row]
     anchorRemap.set(anchorKey, row.key)
   }
 
@@ -885,6 +910,7 @@ export function backfillUnresolvedUserMessages(
     const nextSettled = settled.map(update)
     if (patched) {
       settled = nextSettled
+      settledMutated = true
       return true
     }
     return false
@@ -1008,6 +1034,7 @@ export function backfillUnresolvedUserMessages(
     ...view,
     rows,
     settled,
+    ...(settledMutated ? { page: view.page + 1 } : {}),
     unresolvedUserMessages: remaining,
   }
 }

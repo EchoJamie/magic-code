@@ -6,6 +6,41 @@ import { PENDING_INPUT_LIMIT, pendingViews } from '@magic/protocol'
 import { bindSessionReferences, materializeInputImages } from '@magic/agent-core'
 import { readNotes } from '../memory.ts'
 
+/**
+ * 新/活执行者就位后，把同会话上尚未绑定执行者的空闲本地客户端一并绑定（写者先行绑定，
+ * 其余监听者由 `connections.bind` 自动落入只读观察，确保实时收到本轮事件）。
+ */
+export function bindIdleWatchers(
+  ctx: ManagerContext,
+  session: string,
+  executor: Executor,
+  exclude?: ClientConn,
+): void {
+  const clients = ctx.connections?.clients
+  if (
+    clients === undefined ||
+    ctx.stopped ||
+    executor.exited ||
+    executor.run?.stopping ||
+    executor.run?.ended !== undefined ||
+    executor.readonlyWake === true ||
+    executor.run?.session !== session
+  ) {
+    return
+  }
+  for (const client of clients.values()) {
+    if (
+      client !== exclude &&
+      !client.link.closed &&
+      ctx.gateway?.isRemoteTargeted(client.id) !== true &&
+      client.selectedSession === session &&
+      !client.target
+    ) {
+      ctx.connections.bind(client, executor)
+    }
+  }
+}
+
 export function broadcastGoal(ctx: ManagerContext, session: string, at: number, goal = ctx.store.goal.getGoal(session), sender?: ClientConn) {
   const message = { t: 'ev', gen: null, event: { id: 0, turn: null, at, session, kind: 'goal.changed', data: { goal } } } as const
   if (sender && !sender.link.closed) sender.link.send(message)
@@ -133,6 +168,7 @@ export function installInputCommands(ctx: ManagerContext): {
             if (target) ctx.collaboration.resumeMember(target, now())
             if (member !== undefined) ctx.collaborationInputs.set(fresh.ref, { conn, session: origin!, target: session, ref: fresh.ref })
             else if (conn.target !== executor && conn.selectedSession === session) ctx.connections.bind(conn, executor)
+            bindIdleWatchers(ctx, session, executor, member === undefined ? conn : undefined)
             if (fresh.input.origin === 'user' && !fresh.input.local) watchInputConsumption(ctx, executor, session, fresh.ref)
             ctx.deliver(executor, { ...command, revision: fresh.revision, action: 'consume' })
           }

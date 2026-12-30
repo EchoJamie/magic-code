@@ -34,7 +34,7 @@ import {
   resolveConnection,
   stripInputImageData,
 } from '@magic/agent-core'
-import { broadcastGoal as sendGoal, installInputCommands } from './commands-input.ts'
+import { bindIdleWatchers, broadcastGoal as sendGoal, installInputCommands } from './commands-input.ts'
 import type { Socket } from 'bun'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import { installReadCommands, READONLY_COMMANDS, welcomeNotices } from './commands-read.ts'
@@ -1408,7 +1408,7 @@ export function installCommands(ctx: ManagerContext): void {
           return
         }
         connections.bind(conn, existing)
-        bindIdleWatchers(session, existing, conn)
+        bindIdleWatchers(ctx, session, existing, conn)
         const accepted = command.type === 'input.submit' ? inputCommands.acceptInput(conn, command) : { command, session }
         if (accepted === undefined) return
         ctx.deliver(existing, accepted.command)
@@ -1444,7 +1444,7 @@ export function installCommands(ctx: ManagerContext): void {
         return
       }
       connections.bind(conn, spawned)
-      bindIdleWatchers(session, spawned, conn)
+      bindIdleWatchers(ctx, session, spawned, conn)
       const accepted = command.type === 'input.submit' ? inputCommands.acceptInput(conn, command) : { command, session }
       if (accepted === undefined) return
       ctx.deliver(spawned, accepted.command)
@@ -1471,40 +1471,22 @@ export function installCommands(ctx: ManagerContext): void {
     ctx.deliver(target, command)
   }
 
-  /**
-   * 新/活执行者就位后，把同会话上尚未绑定执行者的空闲连接一并绑定（写者先行绑定，
-   * 其余监听者由 `connections.bind` 自动落入只读观察，确保实时收到本轮事件）。
-   */
-  function bindIdleWatchers(session: string, executor: Executor, exclude?: ClientConn): void {
-    for (const client of clients.values()) {
-      if (
-        client !== exclude &&
-        !client.link.closed &&
-        ctx.gateway?.isRemoteTargeted(client.id) !== true &&
-        client.selectedSession === session &&
-        !client.target
-      ) {
-        connections.bind(client, executor)
-      }
-    }
-  }
-
   async function dispatchAcceptedSubmit(
     conn: ClientConn,
     accepted: { readonly command: Command; readonly session: string },
     bindToConn: boolean,
   ): Promise<void> {
     if (conn.target?.run.session === accepted.session && !conn.target.run.stopping) {
-      bindIdleWatchers(accepted.session, conn.target, conn)
+      bindIdleWatchers(ctx, accepted.session, conn.target, conn)
       ctx.deliver(conn.target, accepted.command)
       return
     }
     const existingLive = ctx.liveOf(accepted.session)
     if (existingLive !== undefined && !existingLive.run.stopping && (!bindToConn || conn.target === undefined)) {
       if (!existingLive.run.ready) await ctx.control.waitUntilReady(existingLive).catch(() => undefined)
-      if (ctx.stopped || existingLive.exited || existingLive.run.ended !== undefined) return
+      if (ctx.stopped || existingLive.exited || existingLive.run.stopping || existingLive.run.ended !== undefined) return
       if (bindToConn && !conn.link.closed && conn.selectedSession === accepted.session) connections.bind(conn, existingLive)
-      bindIdleWatchers(accepted.session, existingLive, conn)
+      bindIdleWatchers(ctx, accepted.session, existingLive, conn)
       ctx.deliver(existingLive, accepted.command)
       return
     }
@@ -1586,7 +1568,7 @@ export function installCommands(ctx: ManagerContext): void {
       return
     }
     if (!detached) connections.bind(conn, spawned)
-    bindIdleWatchers(accepted.session, spawned, conn)
+    bindIdleWatchers(ctx, accepted.session, spawned, conn)
     ctx.deliver(spawned, accepted.command)
     ctx.deliver(spawned, { type: 'session.list' })
   }

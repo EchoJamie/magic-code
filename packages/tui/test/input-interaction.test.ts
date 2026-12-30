@@ -751,6 +751,149 @@ test('监听端迟到 input.pending 补全（含超长截断提示）、混合�
  expect(s.shell.getView().queued).toEqual([])
 })
 
+test('历史重建期间实时到达的未补全 message.user 保留至重建后由迟到 input.pending 补全，已入历史条目不重复铺行', () => {
+ const s = createStage()
+ s.feed([event('session.state', { active: 's-live', sessions: [{ archived: false, id: 's-live', at: 1 }] }, { session: 's-live' })])
+
+ // 历史读包到达前，新一轮 live message.user(50) 与 model.delta 已先到达
+ s.feed([
+  event('message.user', { entry: 50, refs: ['r-50'] }, { session: 's-live' }),
+  event('model.delta', { channel: 'text', text: '正在回答 50' }, { session: 's-live' }),
+ ])
+ expect(s.shell.getView().unresolvedUserMessages).toHaveLength(1)
+
+ // session.history(done:true) 只包含旧条目 1..2（不含 50）：重建应保留 entry=50 的未补全登记与 live 回复
+ s.feed([
+  event('session.history', {
+   session: 's-live',
+   done: true,
+   entries: [
+    { id: 1, kind: 'user', at: 10, content: { text: '历史问题 1' } },
+    { id: 2, kind: 'assistant', at: 11, content: { text: '历史回答 2' } },
+   ],
+  }, { session: 's-live' }),
+ ])
+ expect(s.shell.getView().unresolvedUserMessages.map(one => one.entry)).toEqual([50])
+ expect(s.shell.getView().rows.map(r => r.kind)).toEqual(['assistant'])
+
+ // 迟到 input.pending 到达后：user.50 补全在历史之后、live assistant 之前
+ const r50 = { ref: 'r-50', input: { text: '最新实时问题 50' }, purpose: 'current' as const, at: 50, revision: 1, state: 'consumed' as const, entry: 50 }
+ s.feed([event('input.pending', { inputs: pendingViews([r50]) }, { session: 's-live' })])
+ expect(s.shell.getView().settled.filter(r => r.kind === 'user').map(r => r.text)).toEqual(['历史问题 1'])
+ expect(s.shell.getView().rows.map(r => (r.kind === 'user' || r.kind === 'assistant' ? `${r.kind}:${r.text}` : r.kind))).toEqual([
+  'user:最新实时问题 50',
+  'assistant:正在回答 50',
+ ])
+ expect(s.shell.getView().unresolvedUserMessages).toEqual([])
+
+ // 若 session.history 已包含该条目，重建应清掉其未补全登记，后续 input.pending 不重复铺行
+ s.feed([event('message.user', { entry: 60, refs: ['r-60'] }, { session: 's-live' })])
+ expect(s.shell.getView().unresolvedUserMessages.map(one => one.entry)).toEqual([60])
+ s.feed([
+  event('session.history', {
+   session: 's-live',
+   done: true,
+   entries: [
+    { id: 1, kind: 'user', at: 10, content: { text: '历史问题 1' } },
+    { id: 50, kind: 'user', at: 50, content: { text: '最新实时问题 50' } },
+    { id: 60, kind: 'user', at: 60, content: { text: '历史里完整的 60' } },
+   ],
+  }, { session: 's-live' }),
+ ])
+ expect(s.shell.getView().unresolvedUserMessages).toEqual([])
+ const r60 = { ref: 'r-60', input: { text: '历史里完整的 60' }, purpose: 'current' as const, at: 60, revision: 1, state: 'consumed' as const, entry: 60 }
+ s.feed([event('input.pending', { inputs: pendingViews([r60]) }, { session: 's-live' })])
+ expect(s.shell.getView().rows.filter(r => r.kind === 'user')).toHaveLength(0)
+ expect(s.shell.getView().settled.filter(r => r.kind === 'user' && r.entry === 60)).toHaveLength(1)
+})
+
+test('event-router 在 inputMember 指向协作成员时仍为主会话迟到 input.pending 补全且不串入成员输入', () => {
+ let view: ShellView = {
+  ...createView(),
+  sessionId: 's-coord',
+  inputMember: 'worker-1',
+  collaboration: {
+   collabId: 'c1',
+   originSession: 's-coord',
+   status: 'running',
+   members: [
+    { member: { name: 'coordinator', sessionId: 's-coord', state: 'running' }, pending: 0 },
+    { member: { name: 'worker-1', sessionId: 's-w1', state: 'running' }, pending: 0 },
+   ],
+  } as unknown as NonNullable<ShellView['collaboration']>,
+  pendingInputs: [
+   { ref: 'w-pending', input: { text: '给 worker 的待办', ref: 'w-pending' }, purpose: 'current', at: 1, state: 'pending', revision: 0 },
+  ],
+  unresolvedUserMessages: [{ entry: 70, refs: ['r-coord-70'] }],
+ }
+ const router = createEventRouter({
+  isDisposed: () => false,
+  isConnected: () => true,
+  isReopening: () => false,
+  getView: () => view,
+  commit: (next) => { view = next },
+  showToast: () => {},
+  noteResult: (from) => from,
+  accumulateHistory: () => {},
+  memory: { receive: () => false } as never,
+  directory: { open: () => {}, refresh: () => {} } as never,
+  models: { receive: () => {} } as never,
+  workPanel: { syncBackgroundEvent: () => {}, appendCollaborationMessages: () => {}, syncCollaborationEvent: () => {} } as never,
+  pathsSkills: { refreshPaths: () => {}, receiveSessionReferences: () => {}, identifyPicked: () => {} } as never,
+  scheduleCtl: { handleEvent: () => {} } as never,
+  sessionActions: { handleSessionChanged: () => {}, handleSessionManaged: () => {}, handleHistoryPreview: () => false, nameOfSession: (id: string) => id } as never,
+  taskExit: { onSessionState: () => {}, onTurnEndWithoutSession: () => {} } as never,
+  composer: {
+   isLastSubmitLocal: () => false,
+   settleDraft: () => {},
+   lastSubmitRef: () => null,
+   reconcilePendingInputs: () => {},
+   saveWorkContextBeforeSwitch: () => {},
+   prunePendingRecalls: () => {},
+   restoreWorkContextAfterSwitch: () => {},
+   withCompletion: (v: ShellView) => v,
+  } as never,
+  submission: { handleCompactDraftEvent: () => {}, matchBatchReply: () => {}, handleInputSettled: () => {} } as never,
+  media: { handleImageExported: async () => {} } as never,
+  overlay: {
+   getWaiting: () => null,
+   setWaiting: () => {},
+   getTurn: () => null,
+   clearTurn: () => {},
+   getCollaborationQuery: () => null,
+   setCollaborationQuery: () => {},
+   onTurnEndClearSecret: () => {},
+   resolveConfigPending: () => {},
+   onSessionSwitchedCleanup: () => {},
+   onSkillsCatalog: () => {},
+   onMcpCatalog: () => {},
+   onWebState: () => {},
+   onWorktreeCatalog: () => {},
+  } as never,
+  overlayPickers: { showCompactions: () => {}, openPendingInputs: () => {}, refreshWebPicker: () => {} } as never,
+  targetSync: { advanceStartup: () => {} } as never,
+ })
+
+ // 成员会话 s-w1 的 input.pending 绝不补全主会话 s-coord 的 unresolvedUserMessages
+ router(event('input.pending', {
+  inputs: [
+   { ref: 'w-pending', input: { text: '给 worker 的待办', ref: 'w-pending' }, purpose: 'current', at: 1, state: 'pending', revision: 0 },
+   { ref: 'r-coord-70', input: { text: '错误串入', ref: 'r-coord-70' }, purpose: 'current', at: 2, state: 'consumed', revision: 1, entry: 70 },
+  ],
+ }, { session: 's-w1' }))
+ expect(view.rows.filter(r => r.kind === 'user')).toEqual([])
+ expect(view.unresolvedUserMessages).toHaveLength(1)
+
+ // 主会话 s-coord 的 input.pending 即使当前 inputMember 指向 worker-1，仍补全主会话用户行且保留 worker pendingInputs
+ router(event('input.pending', {
+  inputs: [{ ref: 'r-coord-70', input: { text: '主会话迟到正文', ref: 'r-coord-70' }, purpose: 'current', at: 3, state: 'consumed', revision: 1, entry: 70 }],
+ }, { session: 's-coord' }))
+ expect(view.rows.filter(r => r.kind === 'user')).toHaveLength(1)
+ expect(view.rows.find(r => r.kind === 'user')).toMatchObject({ entry: 70, text: '主会话迟到正文' })
+ expect(view.unresolvedUserMessages).toEqual([])
+ expect(view.pendingInputs.map(one => one.ref)).toEqual(['w-pending', 'r-coord-70'])
+})
+
 test('协作列表取消只退真实层，不重复压栈，原稿光标保持',()=>{
  const s=collaborationStage();s.text('整体完整草稿');s.shell.key({kind:'left'});const original=s.shell.getView()
  s.key('tab');let dock=s.shell.getView().dock
