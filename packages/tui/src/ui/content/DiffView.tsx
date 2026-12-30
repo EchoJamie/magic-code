@@ -1,4 +1,5 @@
 import { Box, Text } from 'ink'
+import { wrapColumn, wrapSpansColumn } from '../../components/column-wrap.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { computeReplacementDiff, parseUnifiedDiff, type DiffLine, type DiffModel } from '@magic/content'
 
@@ -90,11 +91,25 @@ function DiffRowView({
   const theme = useTheme()
 
   if (line.kind === 'hunk') {
-    return <Text color={theme.accent.ref}>{line.text}</Text>
+    const wrapped = rowWidth === undefined ? [line.text] : wrapColumn(line.text, rowWidth)
+    return (
+      <>
+        {wrapped.map((part, idx) => (
+          <Text key={idx} color={theme.accent.ref}>{part}</Text>
+        ))}
+      </>
+    )
   }
 
   if (line.kind === 'meta') {
-    return <Text color={theme.text.subtle}>{line.text}</Text>
+    const wrapped = rowWidth === undefined ? [line.text] : wrapColumn(line.text, rowWidth)
+    return (
+      <>
+        {wrapped.map((part, idx) => (
+          <Text key={idx} color={theme.text.subtle}>{part}</Text>
+        ))}
+      </>
+    )
   }
 
   const lineNo = line.newLine ?? line.oldLine
@@ -119,26 +134,41 @@ function DiffRowView({
       ? theme.semantic.danger
       : theme.text.subtle
   const textColor = line.kind === 'context' ? theme.text.muted : theme.text.primary
+  const gutterWidth = (lineNoWidth > 0 ? lineNoWidth + 1 : 0) + 2
+  const spanRows = rowWidth === undefined
+    ? [line.spans]
+    : wrapSpansColumn(line.spans, Math.max(1, rowWidth - gutterWidth), gutterWidth)
+  const continuationGutter = ' '.repeat(gutterWidth)
 
   return (
-    // `width` 一给，Ink 的背景 fill 就铺满整行（含行尾空白）——红绿底不再止步于文本末端。
-    <Box flexDirection="row" backgroundColor={rowBg} width={rowWidth} flexShrink={0}>
-      {lineNoWidth > 0 ? (
-        <Text color={theme.text.subtle} backgroundColor={rowBg}>{`${numText} `}</Text>
-      ) : null}
-      <Text color={signColor} backgroundColor={rowBg}>{`${sign} `}</Text>
-      <Text backgroundColor={rowBg}>
-        {line.spans.map((span, idx) => (
-          <Text
-            key={idx}
-            color={textColor}
-            backgroundColor={span.emphasized ? (strongBg ?? rowBg) : rowBg}
-            bold={span.emphasized && !theme.colorEnabled}
-          >
-            {span.text}
+    <>
+      {spanRows.map((spans, rowIdx) => (
+        // `width` 一给，Ink 的背景 fill 就铺满整行（含行尾空白）——红绿底不再止步于文本末端。
+        <Box key={rowIdx} flexDirection="row" backgroundColor={rowBg} width={rowWidth} flexShrink={0}>
+          {rowIdx === 0 ? (
+            <>
+              {lineNoWidth > 0 ? (
+                <Text color={theme.text.subtle} backgroundColor={rowBg}>{`${numText} `}</Text>
+              ) : null}
+              <Text color={signColor} backgroundColor={rowBg}>{`${sign} `}</Text>
+            </>
+          ) : (
+            <Text color={theme.text.subtle} backgroundColor={rowBg}>{continuationGutter}</Text>
+          )}
+          <Text backgroundColor={rowBg}>
+            {spans.map((span, idx) => (
+              <Text
+                key={idx}
+                color={textColor}
+                backgroundColor={span.emphasized ? (strongBg ?? rowBg) : rowBg}
+                bold={span.emphasized && !theme.colorEnabled}
+              >
+                {span.text}
+              </Text>
+            ))}
           </Text>
-        ))}
-      </Text>
-    </Box>
+        </Box>
+      ))}
+    </>
   )
 }

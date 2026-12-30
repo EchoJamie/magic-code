@@ -1,11 +1,9 @@
 import { Box, Text, measureElement, useCursor } from 'ink'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
-import stringWidth from 'string-width'
-import wrapAnsi from 'wrap-ansi'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
-import { expandTabs } from '../../components/lines.ts'
+import { displayWidth, expandTabs, wrap } from '../../components/lines.ts'
 import type { DraftRef } from '../../components/inline.ts'
 import { Badge } from '../primitives/Badge.tsx'
 
@@ -33,12 +31,16 @@ function contentWidthOf(columns: number): number {
   return Math.max(1, columns - 2 * PAD)
 }
 
+function displaySourceOf(text: string): string {
+  return expandTabs(text.normalize(), 0, widthOf)
+}
+
 function wrapVisual(text: string, width: number): readonly string[] {
-  return wrapAnsi(text, width, { trim: false, hard: true }).split('\n')
+  return wrap(displaySourceOf(text), width)
 }
 
 function widthOf(text: string): number {
-  return stringWidth(text)
+  return displayWidth(text)
 }
 
 export function inkWidth(text: string): number {
@@ -46,7 +48,7 @@ export function inkWidth(text: string): number {
 }
 
 /**
- * Truncate text to `width` using `string-width` (same ruler as Ink & `wrap-ansi`).
+ * Truncate text to `width` using the shared `displayWidth` ruler.
  */
 export function clip(text: string, width: number): string {
   if (width <= 0) return ''
@@ -80,9 +82,9 @@ export type ComposerLayout = {
 }
 
 /**
- * Pure visual-line layout & true-cursor coordinate calculator (Section 6.3).
- * Uses `expandTabs` + `.normalize()` + `wrap-ansi` + `string-width` so CJK IME,
- * ZWJ emojis, Tabs, and wrapped multiline drafts align identically with Ink.
+ * Pure visual-line layout & true-cursor coordinate calculator.
+ * Uses `.normalize()` + `expandTabs` + column `wrap` + `displayWidth` so CJK IME,
+ * ZWJ emojis, tabs, ref spans, and wrapped multiline drafts share one geometry ruler.
  */
 export function composerLayout(
   draft: string,
@@ -117,7 +119,7 @@ export function composerLayout(
       const spans = refSpansOf(source, wrapped, refs, lineStart, prefix.length)
 
       if (index === caretLine) {
-        const offset = widthOf(expandTabs((prefix + line.slice(0, caretInLine)).normalize(), 0, widthOf))
+        const offset = widthOf(displaySourceOf(prefix + line.slice(0, caretInLine)))
         let used = 0
         wrapped.forEach((row, rowAt) => {
           const size = widthOf(row)
@@ -228,8 +230,8 @@ function refSpansOf(
   const none = (): readonly undefined[] => wrapped.map(() => undefined)
   if (refs.length === 0) return none()
 
-  const body = source.normalize()
-  const normalizedAt = (at: number): number => source.slice(0, at).normalize().length
+  const body = displaySourceOf(source)
+  const displayAt = (at: number): number => displaySourceOf(source.slice(0, at)).length
 
   const spans: { readonly start: number; readonly end: number }[] = []
   for (const ref of refs) {
@@ -237,8 +239,8 @@ function refSpansOf(
     const end = headLength + ref.end - lineStart
     if (end <= headLength || start >= source.length) continue
 
-    const from = normalizedAt(Math.max(headLength, Math.min(start, source.length)))
-    const to = normalizedAt(Math.max(headLength, Math.min(end, source.length)))
+    const from = displayAt(Math.max(headLength, Math.min(start, source.length)))
+    const to = displayAt(Math.max(headLength, Math.min(end, source.length)))
     if (to > from) spans.push({ start: from, end: to })
   }
 

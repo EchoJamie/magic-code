@@ -3,6 +3,7 @@ import stringWidth from 'string-width'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
 import { looksLikeDiff } from '../../boards/conversation/diff.ts'
+import { wrapColumn } from '../../components/column-wrap.ts'
 import { quietRowHidden, type LogRow } from '../../view.ts'
 import { clip } from '../composer/TextEditor.tsx'
 import { durationLabel, nonEmptyOutputOf } from './helpers.ts'
@@ -179,9 +180,11 @@ export function ToolCallBlock({ row, columns, expanded = false, lost = false }: 
           </Box>
           {expanded && outputLines.length > 0 ? (
             <Box flexDirection="column" paddingLeft={5}>
-              {outputLines.map((line, idx) => (
-                <Text key={idx} color={theme.text.secondary}>{line}</Text>
-              ))}
+              {outputLines.flatMap((line, idx) =>
+                wrapColumn(line, Math.max(1, columns - 7)).map((part, partIdx) => (
+                  <Text key={`${idx}:${partIdx}`} color={theme.text.secondary}>{part}</Text>
+                )),
+              )}
             </Box>
           ) : null}
         </Box>

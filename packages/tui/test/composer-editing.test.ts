@@ -12,12 +12,10 @@
  * 故判据一律读 `Frame.screen.cursor`（`record()` 录真字节 → VT 模型读回，
  * **不用 pty**），不读视图、也不读某一格的反显（输入行不再画那格）。
  *
- * ## 折行那条钉得最死
+ * ## 折行与宽度口径
  *
- * Ink 的文字折行是**词界**折行（`wrap-ansi`，`trim:false` / `hard:true`），
- * 与仓里按宽度硬切的 `wrap()` **不是一回事**——预查里的反例：40 列 ·
- * `z`×30 ＋ ` abcdefghij`，硬切会把 `abcdefghij` 拦腰截断，而屏上是**整词落到下一行**
- * （真 PTY 实测）。⇒ 「按宽度取模算列号」必错，下面那条用例就是拿这个反例钉的。
+ * 输入行与记录区统一按列宽折行（`lines.ts` 的 `wrap` + `displayWidth`），在 NFC 规范化
+ * 与 Tab 展开后的同一显示坐标上计算视觉行与插入点列号，避免空格前过早折行或光标漂移。
  */
 
 import { describe, expect, test } from 'bun:test'

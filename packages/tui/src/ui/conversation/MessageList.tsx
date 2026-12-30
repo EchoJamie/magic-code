@@ -2,6 +2,7 @@ import { Box, Static, Text } from 'ink'
 import type { ReactElement } from 'react'
 import { useTheme } from '../../theme/context.tsx'
 import { roundSummary } from '../../boards/conversation/round.ts'
+import { wrapColumn } from '../../components/column-wrap.ts'
 import { branchLabelOf, type LogRow, type ShellView } from '../../view.ts'
 import { needsSpacer, rowDrawn, spacerEnd, spacerWalk } from '../../components/log.ts'
 import { AssistantMessage } from './AssistantMessage.tsx'
@@ -230,11 +231,14 @@ function RowBody({
     case 'output': {
       const lines = row.lines.filter((line) => line.trim() !== '')
       if (lines.length === 0) return null
+      const contentWidth = Math.max(1, columns - 2)
       return (
         <Box flexDirection="column" paddingLeft={2}>
-          {lines.map((line, idx) => (
-            <Text key={idx} color={theme.text.secondary}>{line}</Text>
-          ))}
+          {lines.flatMap((line, idx) =>
+            wrapColumn(line, contentWidth).map((part, partIdx) => (
+              <Text key={`${idx}:${partIdx}`} color={theme.text.secondary}>{part}</Text>
+            )),
+          )}
         </Box>
       )
     }
