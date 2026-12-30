@@ -358,14 +358,22 @@ export function reduce(
     case 'exec.background.done':
       return appendReceipt(view, backgroundDoneText(event.data))
 
-    case 'model.error':
+    case 'model.error': {
+      const provider = event.data.provider?.trim() || undefined
+      const model = event.data.model?.trim() || undefined
+      const target = provider && model ? `${provider}/${model}` : (model ?? provider)
+      const head =
+        target === undefined
+          ? `模型错误（${tierLabel(event.data.tier)}）`
+          : `模型错误（${tierLabel(event.data.tier)} · ${target}）`
       return patchStatus(
-        appendReceipt(view, `模型错误（${tierLabel(event.data.tier)}）：${event.data.message}`, {
+        appendReceipt(view, `${head}：${event.data.message}`, {
           session: event.session,
           event: event.id,
         }),
         { state: 'error', amount: null, hint: HINT_IDLE },
       )
+    }
     case 'error':
       return patchStatus(
         appendReceipt(view, `内核异常：${event.data.message}`, { session: event.session, event: event.id }),

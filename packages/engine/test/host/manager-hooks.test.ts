@@ -617,6 +617,24 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
     expect(collabFailed).toEqual([{ session: 's1', reason: 'boom' }])
     ctx.onEvent(executor, { id: 5, at: 104, turn: 1, session: 's1', kind: 'turn.end', data: { reason: 'error', continues: false } } as unknown as KernelEvent)
     expect(collabFailed).toEqual([{ session: 's1', reason: 'boom' }])
+
+    // 退避耗尽后的瞬时 model.error 同样保留分档、供应商/型号与摘要，且随后的 turn.end(error) 不重复上报
+    ctx.onEvent(executor, { id: 6, at: 105, turn: 2, session: 's1', kind: 'turn.start', data: {} } as unknown as KernelEvent)
+    ctx.onEvent(executor, {
+      id: 7,
+      at: 106,
+      turn: 2,
+      session: 's1',
+      kind: 'model.error',
+      data: { tier: 'transient', provider: 'cantrip', model: 'qwen-plus', message: 'HTTP 404（404 Not Found）：上游返回了 HTML 错误页' },
+    } as unknown as KernelEvent)
+    expect(collabFailed).toHaveLength(2)
+    expect(collabFailed[1]).toEqual({
+      session: 's1',
+      reason: '模型错误（瞬时 · cantrip/qwen-plus）：HTTP 404（404 Not Found）：上游返回了 HTML 错误页',
+    })
+    ctx.onEvent(executor, { id: 8, at: 107, turn: 2, session: 's1', kind: 'turn.end', data: { reason: 'error', continues: false } } as unknown as KernelEvent)
+    expect(collabFailed).toHaveLength(2)
   }))
 
   test('onExecutorReady 与 onExecutorRetired 触发且包含崩溃通知与取消在途 MCP 调用；onEngineStopping 按序收尾', async () => withTempStore(async ({ dir, store }) => {

@@ -185,4 +185,49 @@ import Vision
     #expect(store.reports.isEmpty)
     #expect(store.viewedReports.isEmpty)
 }
+
+@Test @MainActor func failedNoticeMarksReadOnceLoadedAndStaysInlineWithoutEntry() {
+    let history = TranscriptHistory()
+    let unreadFailed = AttentionItem(
+        id: "worker:failed:1",
+        session: "root",
+        kind: .failed,
+        at: 1,
+        detail: "verifier：HTTP 404",
+        source: .init(session: "worker"),
+        unread: true,
+        deliveredTo: [],
+        fact: "worker@1"
+    )
+    let readFailed = AttentionItem(
+        id: unreadFailed.id,
+        session: unreadFailed.session,
+        kind: .failed,
+        at: 1,
+        detail: unreadFailed.detail,
+        source: unreadFailed.source,
+        unread: false,
+        deliveredTo: [],
+        fact: unreadFailed.fact
+    )
+    let readDone = AttentionItem(
+        id: "root:done:2",
+        session: "root",
+        kind: .done,
+        at: 2,
+        detail: "done",
+        source: .init(session: "root"),
+        unread: false,
+        deliveredTo: [],
+        fact: "2"
+    )
+
+    #expect(history.unreadNoticeID(unreadFailed) == nil)
+    history.loaded = true
+    #expect(history.unreadNoticeID(unreadFailed) == "worker:failed:1")
+    #expect(history.unreadNoticeID(readFailed) == nil)
+    #expect(unreadFailed.showsInlineDetail(alongside: nil))
+    #expect(readFailed.showsInlineDetail(alongside: nil))
+    #expect(!readDone.showsInlineDetail(alongside: nil))
+}
 #endif

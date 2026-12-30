@@ -140,12 +140,11 @@ struct WorkbenchSessions: View {
                             let source = state.source
                             let history = DesktopTarget(source?.session ?? key.id, nodeId: key.nodeId)
                             let notice = source == nil || source?.session == work?.currentNotice?.source?.session ? work?.currentNotice : nil
-                            if let notice, let work, notice.showsInlineDetail(alongside: work.pendingQuestion) {
-                                Text(notice.detail ?? work.statusText).textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(12).background(style.elevated)
+                            let noticeDetail = notice.flatMap { current in
+                                work.flatMap { current.showsInlineDetail(alongside: $0.pendingQuestion) ? (current.detail ?? $0.statusText) : nil }
                             }
-                            DesktopTranscriptView(store: store, session: history, noticeEntry: source?.entry, notice: notice)
+                            DesktopTranscriptView(store: store, session: history, noticeEntry: source?.entry,
+                                                  notice: notice, noticeDetail: noticeDetail)
                                 .id(source)
                         }
                         Spacer(minLength: 0)

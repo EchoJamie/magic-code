@@ -1,5 +1,6 @@
 import type {
   CollabMember,
+  EventDataOf,
   KernelEvent,
   StopPhase,
   StopScope,
@@ -24,6 +25,15 @@ import { installStopping } from './lifecycle-stopping.ts'
 import type { ManagerContext } from './context.ts'
 
 const COLLABORATION_STOP_VERSIONS_LIMIT = 500
+
+function formatModelErrorReason(data: EventDataOf['model.error']): string {
+  const tier = data.tier === 'transient' ? '瞬时' : data.tier === 'context-limit' ? '超限' : '终态'
+  const provider = data.provider?.trim() || undefined
+  const model = data.model?.trim() || undefined
+  const target = provider && model ? `${provider}/${model}` : (model ?? provider)
+  const head = target === undefined ? `模型错误（${tier}）` : `模型错误（${tier} · ${target}）`
+  return `${head}：${data.message}`
+}
 
 /** 执行者交接、停止等待与最终收摊。 */
 export function installLifecycle(ctx: ManagerContext): void {
@@ -89,9 +99,8 @@ export function installLifecycle(ctx: ManagerContext): void {
             stopContent.set(run, { ...stopContent.get(run), event: event.id, error: event.data.message })
             break
           case 'model.error':
-            if (event.data.tier !== 'transient') {
-              stopContent.set(run, { ...stopContent.get(run), event: event.id, error: event.data.message })
-            }
+            // `model.error` 只在退避耗尽或不可重试时发出，瞬时档同样保留完整错误摘要。
+            stopContent.set(run, { ...stopContent.get(run), event: event.id, error: formatModelErrorReason(event.data) })
             break
           case 'turn.end':
             stopContent.set(run, { ...stopContent.get(run), stop: event })
@@ -151,11 +160,13 @@ export function installLifecycle(ctx: ManagerContext): void {
         if (
           (event.kind === 'turn.end' && event.data.reason === 'error' && stopContent.get(run)?.error === undefined)
           || event.kind === 'error'
-          || (event.kind === 'model.error' && event.data.tier !== 'transient')
+          || event.kind === 'model.error'
         ) {
-          const reason = event.kind === 'error' || event.kind === 'model.error'
+          const reason = event.kind === 'error'
             ? event.data.message
-            : '成员本轮执行失败，请检查状态'
+            : event.kind === 'model.error'
+              ? formatModelErrorReason(event.data)
+              : '成员本轮执行失败，请检查状态'
           void collaboration.failed(event.session!, reason).catch(error => options.log?.(`成员失败状态尚未记录：${String(error)}`))
         }
         if (['agent.state', 'turn.start', 'turn.end', 'tool.decision', 'message.assistant', 'message.user', 'model.usage'].includes(event.kind)) {
