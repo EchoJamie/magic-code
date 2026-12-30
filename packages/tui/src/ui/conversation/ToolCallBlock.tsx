@@ -50,7 +50,7 @@ const GRAPHEMES = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 function clipMiddle(text: string, maxWidth: number): string {
   if (maxWidth <= 0) return ''
   const flat = text.replace(/\s+/g, ' ')
-  if (displayWidth(flat) <= maxWidth) return text
+  if (displayWidth(flat) <= maxWidth) return flat
   const ellipsisWidth = charWidth('…')
   if (maxWidth <= ellipsisWidth + 2) return truncate(flat, maxWidth)
   const chars = Array.from(GRAPHEMES.segment(flat), (part) => part.segment)
@@ -140,7 +140,7 @@ export function ToolCallBlock({ row, columns, expanded = false, lost = false }: 
         ? theme.semantic.danger
         : theme.semantic.warn
 
-  const argText = extractKeyArgs(row)
+  const argText = extractKeyArgs(row).replace(/[\r\n\t]+/g, ' ')
   // 头部行前缀：paddingLeft(2) + "● "(2) + name + "()"(2) = 6 + displayWidth(name)
   const maxArgLen = Math.max(0, columns - 6 - displayWidth(row.name))
   const displayArg = maxArgLen === 0

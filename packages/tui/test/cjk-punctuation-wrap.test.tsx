@@ -443,6 +443,35 @@ describe('TUI 正文与记录区组件渲染在 CJK 模糊标点下零溢出且�
       expect(displayWidth(line)).toBeLessThanOrEqual(15)
       expect(stringWidth(line)).toBeLessThanOrEqual(15)
     }
+
+    // 多空格与 Tab 的失败摘要及参数不把未折叠空白透传给 Ink 造成二次截断或制表位溢出
+    const spacedFailRow: Extract<LogRow, { readonly kind: 'tool' }> = {
+      kind: 'tool',
+      key: 'tool-space-tab',
+      call: 3,
+      name: 'exec',
+      argsText: '',
+      args: { command: 'echo\t\t\t“你好”' },
+      state: 'failed',
+      output: ['错误：a        b        c\t\td        e'],
+      elapsedMs: 4,
+      startedAt: 0,
+    }
+    for (const columns of [30, 40]) {
+      const rendered = renderNoColor(h(ToolCallBlock, { row: spacedFailRow, columns }), columns)
+      for (const line of rendered) {
+        expect(line).not.toContain('\t')
+        expect(displayWidth(line)).toBeLessThanOrEqual(columns)
+        expect(stringWidth(line)).toBeLessThanOrEqual(columns)
+      }
+    }
+    const logSpacedFail = rowLines(spacedFailRow, { columns: 30, expanded: false })
+    expect(logSpacedFail).toHaveLength(2)
+    for (const line of logSpacedFail) {
+      const text = line.segments.map((s) => s.text).join('')
+      expect(text).not.toContain('\t')
+      expect(displayWidth(text)).toBeLessThanOrEqual(30)
+    }
   })
 
   test('深色真彩模式下 UserMessage、LogRowView 与 TranscriptScreen 满行底色不溢出 CJK 终端宽度', () => {

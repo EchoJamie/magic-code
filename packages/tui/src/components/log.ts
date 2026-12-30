@@ -1448,7 +1448,7 @@ function failedLineOf(output: readonly string[]): string { return nonEmptyLines(
 function truncateMid(text: string, width: number): string {
   if (width <= 0) return ''
   const flat = text.replace(/\s+/g, ' ')
-  if (displayWidth(flat) <= width) return text
+  if (displayWidth(flat) <= width) return flat
   const ellipsisWidth = charWidth('…')
   if (width <= ellipsisWidth) return truncate(flat, width)
   const pieces = Array.from(LOG_GRAPHEMES.segment(flat), (one) => one.segment)
