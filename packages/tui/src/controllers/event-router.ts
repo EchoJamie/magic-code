@@ -7,6 +7,7 @@ import type { createSessionPicker } from '../boards/records/session-picker.ts'
 import { isOverlayRoute } from '../store/overlaySlice.ts'
 import {
   appendReceipt,
+  backfillUnresolvedUserMessages,
   hydrateQueuedFromPending,
   patchStatus,
   pendingInputNotice,
@@ -169,7 +170,13 @@ export function createEventRouter(deps: EventRouterDeps) {
         view.inputMember === undefined
           ? view.sessionId
           : view.collaboration?.members.find((one) => one.member.sessionId === view.inputMember || one.member.name === view.inputMember)?.member.sessionId
-      if (target != null && event.session !== target) return
+      if (target != null && event.session !== target) {
+        if (view.sessionId !== null && event.session === view.sessionId && view.unresolvedUserMessages.length > 0) {
+          const backfilled = backfillUnresolvedUserMessages(view, event.data.inputs)
+          if (backfilled !== view) deps.commit(backfilled)
+        }
+        return
+      }
       const shown = new Set(
         [...view.settled, ...view.rows]
           .filter((row): row is Extract<LogRow, { kind: 'user' }> => row.kind === 'user' && row.entry !== undefined)
@@ -184,7 +191,15 @@ export function createEventRouter(deps: EventRouterDeps) {
           ? view.queued
           : view.queued.filter((one) => !doneRefs.has(one.ref) && !withdrawnRefs.has(one.ref))
       const queued = hydrateQueuedFromPending(filteredQueued, event.data.inputs)
-      deps.commit({ ...view, pendingInputs: event.data.inputs, queued })
+      const baseView = { ...view, pendingInputs: event.data.inputs, queued }
+      const matchesViewedSession =
+        view.inputMember === undefined
+          ? view.sessionId === null || event.session === view.sessionId
+          : view.sessionId !== null && event.session === view.sessionId
+      const nextView = matchesViewedSession
+        ? backfillUnresolvedUserMessages(baseView, event.data.inputs)
+        : baseView
+      deps.commit(nextView)
       deps.composer.reconcilePendingInputs(event, view)
       if (isOverlayRoute(deps.getView().dock, 'input-pending')) deps.overlayPickers.openPendingInputs()
       const notice = event.data.note === undefined ? null : pendingInputNotice(event.data.note)

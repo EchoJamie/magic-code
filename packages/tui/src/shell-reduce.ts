@@ -138,9 +138,24 @@ export function createHistoryAccumulator(host: HistoryHost): {
       ...(data.usage.contextWindow === undefined ? {} : { window: data.usage.contextWindow }),
     })
     const queued = consumedRefs.size === 0 ? withUsage.queued : withUsage.queued.filter(one => !consumedRefs.has(one.ref))
+    const liveRowKeys = new Set(liveRows.map(row => row.key))
+    const rebuiltLastSettledKey = rebuilt.settled[rebuilt.settled.length - 1]?.key
+    // 历史重建期间实时到达且尚未落入本批历史条目的未补全 message.user 需延续下来，
+    // 并将指向旧屏的锚点重映射到重建后 settled 末尾，避免迟到 input.pending 丢失或插到历史之前。
+    const liveUnresolved = current.sessionId !== data.session
+      ? []
+      : current.unresolvedUserMessages
+          .filter(one => !entryIds.has(one.entry))
+          .map(one => {
+            if (one.partial === true) return one
+            if (one.anchorKey !== undefined && liveRowKeys.has(one.anchorKey)) return one
+            const { anchorKey: _old, ...rest } = one
+            return rebuiltLastSettledKey === undefined ? rest : { ...rest, anchorKey: rebuiltLastSettledKey }
+          })
     host.commit({
       ...withUsage,
       queued,
+      unresolvedUserMessages: liveUnresolved,
       ...(data.truncated === true ? { flash: '记录过长，已显示部分内容' } : {}),
     })
     rebuildFor = null

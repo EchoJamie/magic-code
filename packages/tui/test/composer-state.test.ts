@@ -415,4 +415,48 @@ describe('controllers/composer-controller lifecycle', () => {
     )
     expect(getView().draft).toBe('')
   })
+
+  test('restoreWorkContextAfterSwitch clears stale pendingInputs and unresolvedUserMessages on session switch', () => {
+    const { controller, getView } = setup()
+    const stalePending = [
+      { ref: 'p-old', input: { text: 'old-session', ref: 'p-old' }, purpose: 'current' as const, at: 1, state: 'pending' as const, revision: 0 },
+    ]
+    const staleUnresolved = [{ entry: 7, refs: ['p-old'] }]
+
+    // 1) 从 s1 切换到 s2（以及从空白被动切入 s1）：清空 pendingInputs 与 unresolvedUserMessages
+    const priorS1: ShellView = {
+      ...createView(),
+      sessionId: 's1',
+      pendingInputs: stalePending,
+      unresolvedUserMessages: staleUnresolved,
+    }
+    controller.draft({ ...priorS1, sessionId: 's2' })
+    controller.restoreWorkContextAfterSwitch('s1', 's2', priorS1, null)
+    expect(getView().pendingInputs).toEqual([])
+    expect(getView().unresolvedUserMessages).toEqual([])
+
+    const priorBlank: ShellView = {
+      ...createView(),
+      sessionId: null,
+      pendingInputs: stalePending,
+      unresolvedUserMessages: staleUnresolved,
+    }
+    controller.draft({ ...priorBlank, sessionId: 's3' })
+    controller.restoreWorkContextAfterSwitch(null, 's3', priorBlank, null)
+    expect(getView().pendingInputs).toEqual([])
+    expect(getView().unresolvedUserMessages).toEqual([])
+
+    // 2) 空白页首条提交建新会话（createdFromBlank）：保留刚落到新会话的 pendingInputs
+    const blankSubmitView: ShellView = {
+      ...createView(),
+      sessionId: null,
+      queued: [{ ref: 'q-new', text: 'first message' }],
+      pendingInputs: [
+        { ref: 'q-new', input: { text: 'first message', ref: 'q-new' }, purpose: 'current', at: 2, state: 'pending', revision: 0 },
+      ],
+    }
+    controller.draft({ ...blankSubmitView, sessionId: 's-new' })
+    controller.restoreWorkContextAfterSwitch(null, 's-new', blankSubmitView, null)
+    expect(getView().pendingInputs.map((one) => one.ref)).toEqual(['q-new'])
+  })
 })

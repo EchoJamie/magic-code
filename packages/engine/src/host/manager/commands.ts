@@ -34,7 +34,7 @@ import {
   resolveConnection,
   stripInputImageData,
 } from '@magic/agent-core'
-import { broadcastGoal as sendGoal, installInputCommands } from './commands-input.ts'
+import { bindIdleWatchers, broadcastGoal as sendGoal, installInputCommands } from './commands-input.ts'
 import type { Socket } from 'bun'
 import { sendToExecutor as send, type Executor } from '../executor-control.ts'
 import { installReadCommands, READONLY_COMMANDS, welcomeNotices } from './commands-read.ts'
@@ -1407,6 +1407,7 @@ export function installCommands(ctx: ManagerContext): void {
           return
         }
         connections.bind(conn, existing)
+        bindIdleWatchers(ctx, session, existing, conn)
         const accepted = command.type === 'input.submit' ? inputCommands.acceptInput(conn, command) : { command, session }
         if (accepted === undefined) return
         ctx.deliver(existing, accepted.command)
@@ -1442,6 +1443,7 @@ export function installCommands(ctx: ManagerContext): void {
         return
       }
       connections.bind(conn, spawned)
+      bindIdleWatchers(ctx, session, spawned, conn)
       const accepted = command.type === 'input.submit' ? inputCommands.acceptInput(conn, command) : { command, session }
       if (accepted === undefined) return
       ctx.deliver(spawned, accepted.command)
@@ -1481,14 +1483,16 @@ export function installCommands(ctx: ManagerContext): void {
     bindToConn: boolean,
   ): Promise<void> {
     if (conn.target?.run.session === accepted.session && !conn.target.run.stopping) {
+      bindIdleWatchers(ctx, accepted.session, conn.target, conn)
       ctx.deliver(conn.target, accepted.command)
       return
     }
     const existingLive = ctx.liveOf(accepted.session)
     if (existingLive !== undefined && !existingLive.run.stopping && (!bindToConn || conn.target === undefined)) {
       if (!existingLive.run.ready) await ctx.control.waitUntilReady(existingLive).catch(() => undefined)
-      if (ctx.stopped || existingLive.exited || existingLive.run.ended !== undefined) return
+      if (ctx.stopped || existingLive.exited || existingLive.run.stopping || existingLive.run.ended !== undefined) return
       if (bindToConn && !conn.link.closed && conn.selectedSession === accepted.session) connections.bind(conn, existingLive)
+      bindIdleWatchers(ctx, accepted.session, existingLive, conn)
       ctx.deliver(existingLive, accepted.command)
       return
     }
@@ -1570,6 +1574,7 @@ export function installCommands(ctx: ManagerContext): void {
       return
     }
     if (!detached) connections.bind(conn, spawned)
+    bindIdleWatchers(ctx, accepted.session, spawned, conn)
     ctx.deliver(spawned, accepted.command)
     ctx.deliver(spawned, { type: 'session.list' })
   }
