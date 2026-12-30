@@ -13,10 +13,8 @@ import type {
   SessionId,
 } from '@magic/protocol'
 import { sanitizeForDisplay } from '@magic/protocol'
-import stringWidth from 'string-width'
+import { truncate } from '../../components/lines.ts'
 import { SYMBOLS } from '../../theme/tokens.ts'
-
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 /** Convert newlines/tabs to spaces BEFORE `sanitizeForDisplay` so control chars never become literal `·`. */
 export function cleanSingleLine(text: string): string {
@@ -30,19 +28,7 @@ export function cleanPreservingIndent(text: string): string {
 
 /** Clip text by display width using grapheme clusters without collapsing repeated spaces/indentation. */
 export function clipPreserveIndent(text: string, maxCols: number): string {
-  const safeMax = Math.max(1, maxCols)
-  if (stringWidth(text) <= safeMax) return text
-  if (safeMax === 1) return '…'
-  const limit = safeMax - 1
-  let width = 0
-  let out = ''
-  for (const { segment } of GRAPHEME_SEGMENTER.segment(text)) {
-    const segW = stringWidth(segment)
-    if (width + segW > limit) break
-    out += segment
-    width += segW
-  }
-  return `${out}…`
+  return truncate(text, Math.max(1, maxCols))
 }
 
 export type PsTabId = 'collaboration' | 'collaboration-board' | 'background'

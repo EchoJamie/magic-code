@@ -1,6 +1,6 @@
 import { Box, Text } from 'ink'
-import wrapAnsi from 'wrap-ansi'
 import type { UsedSkill } from '@magic/protocol'
+import { wrap } from '../../components/lines.ts'
 import type { UserImage } from '../../view.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
@@ -24,12 +24,8 @@ export function UserMessage({ text, columns, images, skills }: UserMessageProps)
   const trimmed = text.replace(/^\n+|\n+$/g, '')
   if (trimmed === '' && (images === undefined || images.length === 0)) return null
 
-  const contentWidth = Math.max(8, safeColumns - 4)
-  const visualLines: string[] = []
-  for (const rawLine of trimmed.split('\n')) {
-    const wrapped = wrapAnsi(rawLine, contentWidth, { trim: false, hard: true }).split('\n')
-    for (const part of wrapped) visualLines.push(part)
-  }
+  const contentWidth = Math.max(1, safeColumns - 4)
+  const visualLines = wrap(trimmed, contentWidth)
 
   return (
     <Box

@@ -1,10 +1,10 @@
 import stringWidth from 'string-width'
 import { THEME_PRESETS } from '../theme/tokens.ts'
 /**
- * 显示小工具（缺陷轮 II 重画）——外壳自持显示组件的公共部件。
+ * 显示小工具——外壳自持显示组件的公共部件。
  *
- * 三件：**宽度**（CJK 算 2——折行与截断都靠它）· **折行 / 截断 / 补齐**（记录区的视口
- * 预算与状态行的两段排版都要自己算：铺满窗口之后**行数是我们的账**）· **一行短的时长**。
+ * 三件：**宽度**（CJK 与东亚模糊正文标点算 2——折行与截断都靠它）· **折行 / 截断 / 补齐**
+ * （记录区的视口预算与状态行的两段排版都要自己算：铺满窗口之后**行数是我们的账**）· **一行短的时长**。
  *
  * 为什么自己算折行：终端也会折，但那样**视口预算就数不准**（记录区只渲染视口内的行，
  * 数错一行就少一行）。宽度自己算、行自己折，Ink 拿到的就是不折的确定行。
@@ -33,21 +33,80 @@ export const PALETTE = {
 const CHAR_WIDTH_CACHE_LIMIT = 4096
 const charWidthCache = new Map<string, number>()
 
-/** 按单个字素计算显示列宽：可打印 ASCII 直返 1，其余字素走有界缓存后回退 `stringWidth`。 */
-function charWidth(char: string): number {
+/**
+ * Unicode East Asian Ambiguous (`EAW=A`) 中日韩正文标点：
+ * `string-width` 缺省按窄字符（1 列）计，而 CJK 终端/字体常按双宽（2 列）绘制，
+ * 导致行尾溢出被终端贴边强折、破坏行高账目与留残影。
+ * 刻意排除框线（`─`/`│`/`┌` 等）、几何与状态记号（`●`/`○`/`▸`/`❯`/`·`/`•`/`×` 等）、
+ * 块字符、箭头与希腊/数学符号，确保 UI 边框与状态栏维持 1 列不缩水。
+ */
+function isCjkAmbiguousPunctuation(code: number): boolean {
+  if (code < 0x2013 || code > 0x203b) return false
+  return (
+    (code >= 0x2013 && code <= 0x2015) || // – — ―
+    code === 0x2018 || // ‘
+    code === 0x2019 || // ’
+    code === 0x201c || // “
+    code === 0x201d || // ”
+    code === 0x2025 || // ‥
+    code === 0x2026 || // …
+    code === 0x203b    // ※
+  )
+}
+
+const CJK_AMBIGUOUS_PUNCTUATION_RE = /[\u2013-\u2015\u2018\u2019\u201c\u201d\u2025\u2026\u203b]/
+const ANSI_ESCAPE_RE =
+  /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><~]/g
+
+/**
+ * 按单个字素计算显示列宽：可打印 ASCII 直返 1，CJK 模糊正文标点按 2 列计，
+ * 其余字素走有界缓存后回退 `stringWidth`（UI 框线与记号保持 1 列）。
+ */
+export function charWidth(char: string): number {
   if (char.length === 1) {
     const code = char.charCodeAt(0)
     if (code >= 0x20 && code <= 0x7e) return 1
+    if (isCjkAmbiguousPunctuation(code)) return 2
   }
   const cached = charWidthCache.get(char)
   if (cached !== undefined) return cached
-  const width = stringWidth(char)
+  const width = CJK_AMBIGUOUS_PUNCTUATION_RE.test(char)
+    ? stringWidth(char, { ambiguousIsNarrow: false })
+    : stringWidth(char)
   if (charWidthCache.size < CHAR_WIDTH_CACHE_LIMIT) charWidthCache.set(char, width)
   return width
 }
 
-/** 与 Ink 同源，按完整字素计算列宽。 */
-export function displayWidth(text: string): number { return stringWidth(text) }
+/** 与 `charWidth` 同源，按完整字素计算列宽（自动忽略 ANSI 转义序列）。 */
+export function displayWidth(text: string): number {
+  if (text.length === 0) return 0
+  if (!CJK_AMBIGUOUS_PUNCTUATION_RE.test(text)) return stringWidth(text)
+  const plain =
+    text.includes('\u001b') || text.includes('\u009b')
+      ? text.replace(ANSI_ESCAPE_RE, '')
+      : text
+  if (plain.length === 0) return 0
+  if (!CJK_AMBIGUOUS_PUNCTUATION_RE.test(plain)) return stringWidth(plain)
+  let width = 0
+  for (const { segment } of GRAPHEMES.segment(plain)) {
+    width += charWidth(segment)
+  }
+  return width
+}
+
+/**
+ * 将期望的视觉列宽（`displayWidth` 口径）换算成 Ink Flexbox 容器的 `width`：
+ * Ink 内部按 `string-width`（东亚模糊标点算 1 列）补白对齐；扣除行内文本的额外 CJK 宽度后，
+ * `justifyContent="space-between"` 既不会把右栏挤出 CJK 终端右边界，也不会在窄宽终端下溢出。
+ */
+export function inkWidthBudget(targetWidth: number, ...texts: readonly string[]): number {
+  let extra = 0
+  for (const text of texts) {
+    if (text === '' || !CJK_AMBIGUOUS_PUNCTUATION_RE.test(text)) continue
+    extra += Math.max(0, displayWidth(text) - stringWidth(text))
+  }
+  return Math.max(1, targetWidth - extra)
+}
 
 /**
  * **一张制表位几列**——终端把 `\t` 渲染成「走到下一个 8 列的整数倍」的那一段空白
@@ -152,21 +211,147 @@ export function wrap(text: string, width: number, followingWidth = width): reado
   return lines
 }
 
-/** 截断到宽度（超了加 `…`）——状态行的窄窗口降级用。 */
+/** 截断到宽度（超了加 `…`，并按 `charWidth('…')` 预留宽度，确保结果总宽不超过 `width`）。 */
 export function truncate(text: string, width: number): string {
   if (width <= 0) return ''
   if (displayWidth(text) <= width) return text
 
+  const ellipsis = '…'
+  const ellipsisWidth = charWidth(ellipsis)
+  if (width < ellipsisWidth) {
+    let kept = ''
+    let used = 0
+    for (const { segment: char } of GRAPHEMES.segment(text)) {
+      const size = charWidth(char)
+      if (used + size > width) break
+      kept += char
+      used += size
+    }
+    return kept
+  }
+
   let kept = ''
   let used = 0
-  for (const {segment:char} of GRAPHEMES.segment(text)) {
+  for (const { segment: char } of GRAPHEMES.segment(text)) {
     const size = charWidth(char)
-    if (used + size > width - 1) break
+    if (used + size > width - ellipsisWidth) break
     kept += char
     used += size
   }
 
-  return `${kept}…`
+  return `${kept}${ellipsis}`
+}
+
+export type StyledPiece<S> = {
+  readonly text: string
+  readonly style: S
+}
+
+/**
+ * 按显示列宽折行并保留样式段（展开 Tab、按字素切分、合并相邻同样式字素）。
+ * 预折后的每一行均满足 `stringWidth(line) <= displayWidth(line) <= width`，
+ * 因此 Ink 不会二次折行，CJK 终端也不会因模糊标点双宽而溢出。
+ */
+export function wrapStyled<S>(
+  pieces: readonly StyledPiece<S>[],
+  width: number,
+  sameStyle: (a: S, b: S) => boolean = Object.is,
+): readonly (readonly StyledPiece<S>[])[] {
+  if (pieces.length === 0) return [[]]
+  if (width <= 0) return [pieces]
+
+  const lines: StyledPiece<S>[][] = []
+  let current: { text: string; readonly style: S }[] = []
+  let used = 0
+
+  const flush = (): void => {
+    lines.push(current)
+    current = []
+    used = 0
+  }
+
+  const append = (char: string, style: S): void => {
+    const last = current[current.length - 1]
+    if (last !== undefined && sameStyle(last.style, style)) {
+      last.text += char
+    } else {
+      current.push({ text: char, style })
+    }
+  }
+
+  const pushGrapheme = (char: string, size: number, style: S): void => {
+    if (used + size > width && used > 0) {
+      flush()
+    }
+    append(char, style)
+    used += size
+  }
+
+  for (const piece of pieces) {
+    if (piece.text === '') continue
+    const parts = piece.text.split('\n')
+    for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
+      if (partIndex > 0) flush()
+      const part = parts[partIndex]!
+      for (const { segment: char } of GRAPHEMES.segment(part)) {
+        if (char === '\t') {
+          const spaces = tabWidth(used)
+          for (let i = 0; i < spaces; i += 1) pushGrapheme(' ', 1, piece.style)
+        } else {
+          pushGrapheme(char, charWidth(char), piece.style)
+        }
+      }
+    }
+  }
+
+  lines.push(current)
+  return lines
+}
+
+/**
+ * 按显示列宽截断样式段（超宽时末尾追加 `…` 并计入其自身宽度，确保不超出 `width`）。
+ */
+export function truncateStyled<S>(
+  pieces: readonly StyledPiece<S>[],
+  width: number,
+  ellipsisStyle: S,
+  sameStyle: (a: S, b: S) => boolean = Object.is,
+): readonly StyledPiece<S>[] {
+  if (width <= 0 || pieces.length === 0) return []
+
+  const totalWidth = pieces.reduce((sum, piece) => sum + displayWidth(piece.text), 0)
+  if (totalWidth <= width) return pieces
+
+  const ellipsis = '…'
+  const ellipsisWidth = charWidth(ellipsis)
+  const budget = width < ellipsisWidth ? width : width - ellipsisWidth
+
+  const out: { text: string; readonly style: S }[] = []
+  let used = 0
+
+  const append = (char: string, style: S): void => {
+    const last = out[out.length - 1]
+    if (last !== undefined && sameStyle(last.style, style)) {
+      last.text += char
+    } else {
+      out.push({ text: char, style })
+    }
+  }
+
+  outer: for (const piece of pieces) {
+    for (const { segment: char } of GRAPHEMES.segment(piece.text)) {
+      const size = charWidth(char)
+      if (used + size > budget) break outer
+      append(char, piece.style)
+      used += size
+    }
+  }
+
+  if (width >= ellipsisWidth) {
+    append(ellipsis, ellipsisStyle)
+  }
+
+  return out
 }
 
 /** 毫秒 → 人读（`0.6s` / `800ms`）。 */

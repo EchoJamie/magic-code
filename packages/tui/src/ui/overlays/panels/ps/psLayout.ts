@@ -4,7 +4,12 @@
  * Every layout calculator is strictly independent of `picker.selected` and `confirmStop`
  * so `↑↓` navigation and inline `x` confirmation never jump panel height.
  */
-import { wrap } from '../../../../components/lines.ts'
+import { truncate, wrap } from '../../../../components/lines.ts'
+
+/** 折叠空白为单空格后按显示列宽截断（与 `displayWidth` 同源）。 */
+export function clipPsCell(text: string, width: number): string {
+  return truncate(text.replace(/\s+/g, ' '), width)
+}
 import type { Picker, ShellView } from '../../../../view.ts'
 import {
   buildBoardMessages,

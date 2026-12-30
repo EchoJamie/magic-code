@@ -1,10 +1,9 @@
 import { Box, Text } from 'ink'
-import stringWidth from 'string-width'
+import { charWidth, displayWidth, truncate } from '../../components/lines.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
 import { looksLikeDiff } from '../../boards/conversation/diff.ts'
 import { quietRowHidden, type LogRow } from '../../view.ts'
-import { clip } from '../composer/TextEditor.tsx'
 import { durationLabel, nonEmptyOutputOf } from './helpers.ts'
 import { parseUnifiedDiff } from '@magic/content'
 import { DiffView } from '../content/DiffView.tsx'
@@ -46,17 +45,20 @@ function extractKeyArgs(row: Extract<LogRow, { readonly kind: 'tool' }>): string
   return picked.join('  ')
 }
 
+const GRAPHEMES = new Intl.Segmenter('zh', { granularity: 'grapheme' })
+
 function clipMiddle(text: string, maxWidth: number): string {
-  if (maxWidth <= 3 || stringWidth(text) <= maxWidth) return text
-  const chars = Array.from(text)
-  const budget = maxWidth - 1
+  const ellipsisWidth = charWidth('…')
+  if (maxWidth <= ellipsisWidth + 2 || displayWidth(text) <= maxWidth) return text
+  const chars = Array.from(GRAPHEMES.segment(text), (part) => part.segment)
+  const budget = maxWidth - ellipsisWidth
   const tailBudget = Math.max(4, Math.floor(budget * 0.45))
   const headBudget = Math.max(4, budget - tailBudget)
 
   let head = ''
   let headW = 0
   for (const ch of chars) {
-    const w = stringWidth(ch)
+    const w = charWidth(ch)
     if (headW + w > headBudget) break
     head += ch
     headW += w
@@ -66,7 +68,7 @@ function clipMiddle(text: string, maxWidth: number): string {
   let tailW = 0
   for (let i = chars.length - 1; i >= 0; i -= 1) {
     const ch = chars[i]!
-    const w = stringWidth(ch)
+    const w = charWidth(ch)
     if (tailW + w > tailBudget) break
     tail = ch + tail
     tailW += w
@@ -131,8 +133,9 @@ export function ToolCallBlock({ row, columns, expanded = false, lost = false }: 
         : theme.semantic.warn
 
   const argText = extractKeyArgs(row)
-  const maxArgLen = Math.max(10, columns - 10 - stringWidth(row.name))
-  const displayArg = stringWidth(argText) > maxArgLen ? clip(argText, maxArgLen) : argText
+  const maxArgLen = Math.max(10, columns - 10 - displayWidth(row.name))
+  const flatArg = argText.replace(/\s+/g, ' ')
+  const displayArg = displayWidth(flatArg) > maxArgLen ? truncate(flatArg, maxArgLen) : argText
 
   const editOld = row.name === 'edit' && row.state === 'ok' && typeof row.args?.['old'] === 'string' ? row.args['old'] : null
   const editNew = row.name === 'edit' && row.state === 'ok' && typeof row.args?.['new'] === 'string' ? row.args['new'] : null

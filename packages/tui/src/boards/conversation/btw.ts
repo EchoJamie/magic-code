@@ -18,7 +18,7 @@ import {
   stepRightOver,
   type DraftRef,
 } from '../../components/inline.ts'
-import { displayWidth } from '../../components/lines.ts'
+import { displayWidth, truncate } from '../../components/lines.ts'
 import type { LogLine } from '../../components/log.ts'
 import { opensPathAt, verticalCaretMove } from '../../store/composerSlice.ts'
 import { SYMBOLS, type ThemeTokens } from '../../theme/tokens.ts'
@@ -1599,7 +1599,7 @@ function clipLogSegments(line: LogLine, columns: number): LogLine['segments'] {
       clipped.push(piece)
       remaining -= w
     } else {
-      const truncated = clip(piece.text, remaining)
+      const truncated = truncate(piece.text, remaining)
       if (truncated !== '') {
         clipped.push({ ...piece, text: truncated })
       }

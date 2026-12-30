@@ -1,6 +1,6 @@
 import { Box, Text } from 'ink'
 import { renderMermaidGlyph, type GlyphToken } from 'mermaid-glyph'
-import stringWidth from 'string-width'
+import { displayWidth } from '../../components/lines.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { CodeBlock } from './CodeBlock.tsx'
 
@@ -30,7 +30,7 @@ export function MermaidView({ source, width = 76, indent = 2 }: MermaidViewProps
     }
 
     for (const line of result.lines) {
-      if (stringWidth(line.text) > contentWidth) {
+      if (displayWidth(line.text) > contentWidth) {
         return <CodeBlock code={source} lang="mermaid" indent={indent} />
       }
     }

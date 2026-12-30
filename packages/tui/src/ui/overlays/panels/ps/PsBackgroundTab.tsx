@@ -1,14 +1,14 @@
 import { Box, Text } from 'ink'
-import stringWidth from 'string-width'
+import { displayWidth, inkWidthBudget } from '../../../../components/lines.ts'
 import { useTheme } from '../../../../theme/context.tsx'
 import { SYMBOLS } from '../../../../theme/tokens.ts'
 import type { Picker, ShellView } from '../../../../view.ts'
 import { backgroundStateLabel, backgroundToolTag, isBackgroundTool } from '../../../../boards/conversation/background.ts'
 import { cleanSingleLine, clipPreserveIndent } from '../../../../boards/conversation/work-graph-model.ts'
-import { clip } from '../../../composer/TextEditor.tsx'
 import { selectWindowOf } from '../../../primitives/SelectList.tsx'
 import {
   backgroundDetailLayoutOf,
+  clipPsCell as clipCell,
   type BackgroundLayout,
 } from './psLayout.ts'
 
@@ -27,9 +27,9 @@ export function PsBackgroundTab({ picker, view, layout }: PsBackgroundTabProps) 
     return (
       <Box flexDirection="column" width={contentWidth}>
         {unknownBannerRows > 0 ? (
-          <Text color={theme.semantic.warn}>{clip(`${SYMBOLS.warn} 状态待确认，保留最近已知命令`, contentWidth)}</Text>
+          <Text color={theme.semantic.warn}>{clipCell(`${SYMBOLS.warn} 状态待确认，保留最近已知命令`, contentWidth)}</Text>
         ) : null}
-        <Text color={theme.text.muted}>{clip('当前无运行中的后台命令', contentWidth)}</Text>
+        <Text color={theme.text.muted}>{clipCell('当前无运行中的后台命令', contentWidth)}</Text>
       </Box>
     )
   }
@@ -50,7 +50,7 @@ export function PsBackgroundTab({ picker, view, layout }: PsBackgroundTabProps) 
   return (
     <Box flexDirection="column" width={contentWidth}>
       {unknownBannerRows > 0 ? (
-        <Text color={theme.semantic.warn}>{clip(`${SYMBOLS.warn} 状态待确认，保留最近已知命令`, contentWidth)}</Text>
+        <Text color={theme.semantic.warn}>{clipCell(`${SYMBOLS.warn} 状态待确认，保留最近已知命令`, contentWidth)}</Text>
       ) : null}
 
       <Box flexDirection="column" height={listHeight} width={contentWidth}>
@@ -65,18 +65,24 @@ export function PsBackgroundTab({ picker, view, layout }: PsBackgroundTabProps) 
           const ownerText = cmd.member ? `@${cmd.member}` : '主会话'
           const stateText = backgroundStateLabel(cmd)
           const rawToolTag = backgroundToolTag(cmd)
-          const toolTag = rawToolTag !== undefined ? clip(rawToolTag, contentWidth >= 90 ? 24 : 16) : undefined
+          const toolTag = rawToolTag !== undefined ? clipCell(rawToolTag, contentWidth >= 90 ? 24 : 16) : undefined
           const ownerPart = contentWidth >= 78 ? `${ownerText}  ` : ''
           const showToolTag = toolTag !== undefined
             && contentWidth >= 60
-            && stringWidth(`${toolTag}  ${cmd.id}  ${ownerPart}${stateText}`) <= contentWidth - 14
+            && displayWidth(`${toolTag}  ${cmd.id}  ${ownerPart}${stateText}`) <= contentWidth - 14
           const rightText = `${showToolTag ? `${toolTag}  ` : ''}${cmd.id}  ${ownerPart}${stateText}`
-          const rightCols = stringWidth(rightText)
+          const rightCols = displayWidth(rightText)
           const cmdBudget = Math.max(4, contentWidth - 4 - rightCols - 2)
-          const cmdText = clip(cleanSingleLine(cmd.command), cmdBudget)
+          const cmdText = clipCell(cleanSingleLine(cmd.command), cmdBudget)
 
           return (
-            <Box key={`${cmd.execution}:${cmd.session}:${cmd.id}`} flexDirection="row" justifyContent="space-between" width={contentWidth} backgroundColor={rowBg}>
+            <Box
+              key={`${cmd.execution}:${cmd.session}:${cmd.id}`}
+              flexDirection="row"
+              justifyContent="space-between"
+              width={inkWidthBudget(contentWidth, cmdText, rightText)}
+              backgroundColor={rowBg}
+            >
               <Box flexDirection="row" flexShrink={0}>
                 <Text color={isSelected ? theme.accent.brand : theme.text.subtle} bold={isSelected} inverse={rowInverse} backgroundColor={rowBg}>
                   {`${cursorChar} `}
@@ -118,7 +124,7 @@ export function PsBackgroundTab({ picker, view, layout }: PsBackgroundTabProps) 
           <Box width={contentWidth}>
             <Text>{'  '}</Text>
             <Text color={theme.semantic.warn} bold>
-              {clip(`${SYMBOLS.warn} 停止${confirmStop.isTool ? '后台工具' : '后台命令'} ${confirmStop.id}？（${confirmStop.isTool ? '终止后不可恢复' : '进程终止后不可恢复'}）`, Math.max(4, contentWidth - 2))}
+              {clipCell(`${SYMBOLS.warn} 停止${confirmStop.isTool ? '后台工具' : '后台命令'} ${confirmStop.id}？（${confirmStop.isTool ? '终止后不可恢复' : '进程终止后不可恢复'}）`, Math.max(4, contentWidth - 2))}
             </Text>
           </Box>
           <Box width={contentWidth}>
@@ -131,19 +137,24 @@ export function PsBackgroundTab({ picker, view, layout }: PsBackgroundTabProps) 
         </Box>
       ) : (
         <Box flexDirection="column" height={2} width={contentWidth}>
-          <Box flexDirection="row" justifyContent="space-between" width={contentWidth}>
-            <Box flexDirection="row" flexShrink={0}>
-              <Text>{'  '}</Text>
-              <Text color={theme.text.muted}>
-                {clip(detailLine1Raw, Math.max(4, contentWidth - 2 - (counter ? stringWidth(counter) + 2 : 0)))}
-              </Text>
-            </Box>
-            {counter !== undefined ? <Text color={theme.text.subtle}>{counter}</Text> : null}
-          </Box>
+          {(() => {
+            const detailLine1 = clipCell(detailLine1Raw, Math.max(4, contentWidth - 2 - (counter ? displayWidth(counter) + 2 : 0)))
+            return (
+              <Box flexDirection="row" justifyContent="space-between" width={inkWidthBudget(contentWidth, detailLine1, counter ?? '')}>
+                <Box flexDirection="row" flexShrink={0}>
+                  <Text>{'  '}</Text>
+                  <Text color={theme.text.muted}>
+                    {detailLine1}
+                  </Text>
+                </Box>
+                {counter !== undefined ? <Text color={theme.text.subtle}>{counter}</Text> : null}
+              </Box>
+            )
+          })()}
           <Box width={contentWidth}>
             <Text>{'  '}</Text>
             <Text color={theme.text.secondary}>
-              {clip(detailLine2Raw, Math.max(4, contentWidth - 2))}
+              {clipCell(detailLine2Raw, Math.max(4, contentWidth - 2))}
             </Text>
           </Box>
         </Box>
@@ -196,15 +207,22 @@ export function PsBackgroundDetail({
           const rowInverse = isSelected && theme.selectedInverse
           const isDanger = row.tone === 'danger'
           const rightText = row.meta
-          const labelBudget = Math.max(4, contentWidth - 2 - (rightText ? stringWidth(rightText) + 2 : 0))
+          const labelBudget = Math.max(4, contentWidth - 2 - (rightText ? displayWidth(rightText) + 2 : 0))
+          const labelText = clipCell(row.label, labelBudget)
           return (
-            <Box key={row.value} flexDirection="row" justifyContent="space-between" width={contentWidth} backgroundColor={rowBg}>
+            <Box
+              key={row.value}
+              flexDirection="row"
+              justifyContent="space-between"
+              width={inkWidthBudget(contentWidth, labelText, rightText)}
+              backgroundColor={rowBg}
+            >
               <Box flexDirection="row" flexShrink={0}>
                 <Text color={isSelected ? theme.accent.brand : theme.text.subtle} bold={isSelected} inverse={rowInverse} backgroundColor={rowBg}>
                   {`${isSelected ? SYMBOLS.cursor : ' '} `}
                 </Text>
                 <Text color={isDanger ? theme.semantic.danger : isSelected ? theme.text.primary : theme.text.secondary} bold={isSelected} inverse={rowInverse} backgroundColor={rowBg}>
-                  {clip(row.label, labelBudget)}
+                  {labelText}
                 </Text>
               </Box>
               {rightText !== '' ? (
