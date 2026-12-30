@@ -611,7 +611,8 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
     assertEntryShape(entry) // 硬闸在取号之前——不合形态的条目连号都不吃
     // 独立条目先取号；协作收件引用在同一受理事务内取号，均沿唯一数据库水位。
     const id = ids.next()
-    writeEntry(session, entry, id)
+    // 使用 BEGIN IMMEDIATE 获取写锁，避免在 WAL 模式下先 SELECT 再 INSERT 触发跳过 busy_timeout 的 SQLITE_BUSY。
+    writeEntry.immediate(session, entry, id)
     return id
   }
 
@@ -623,7 +624,8 @@ export function createRecordsStore(options: RecordsStoreOptions): RecordsStore {
           `信封由产出方按会话实例铸（技术方案 · 领域划分 · 信封的归属），跨会话串线此处即拒`,
       )
     }
-    writeEvent(event)
+    // NON_CREATING_EVENT_KINDS 先 SELECT 校验会话存在再 INSERT；必须 BEGIN IMMEDIATE 才能遵守 busy_timeout。
+    writeEvent.immediate(event)
   }
 
   function allocateTurn(session: SessionId, at: Timestamp, after?: TurnId): TurnId {
