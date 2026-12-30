@@ -9,6 +9,8 @@ import {
   type ModelRequest,
 } from '@magic/agent-core'
 import { createSideForkManager, MAX_BTW_FORKS_PER_SESSION } from '../../src/conversation/side-fork.ts'
+import { assembleContext } from '../../src/conversation/context.ts'
+import { createRulesDelivery } from '../../src/conversation/rules.ts'
 import { DEFAULT_TEST_SESSION, drainStream, makeTestStamper } from '../support/faux/index.ts'
 import { makeLoopRuntime, makeStage } from './support/harness.ts'
 
@@ -1041,5 +1043,274 @@ describe('side-fork 内存态多轮只读旁路引擎', () => {
         }
       }
     }
+  })
+
+  test('审计回归：blob 归属与图像校验、RulesDelivery 只读隔离、Turn2 同步占槽、异常流中止判定、@session 范围校验、context 协议区分与无工具能力回退', async () => {
+    const validBytes = Buffer.from(VALID_PNG_BASE64, 'base64')
+    const blobMap = new Map<string, Uint8Array>([
+      ['a'.repeat(64), validBytes],
+      ['b'.repeat(64), Buffer.from('NOT_AN_IMAGE_SECRET')],
+    ])
+    const stage = makeStage({
+      recordsOptions: {
+        blobs: {
+          put: async () => {
+            throw new Error('must not write blobs')
+          },
+          get: async (id: string) => {
+            const found = blobMap.get(id)
+            if (found === undefined) throw new Error('missing')
+            return found
+          },
+        },
+      },
+    } as never)
+    // Inject custom blob store via direct override on stage.records if makeStage ignores recordsOptions
+    Object.defineProperty(stage.records, 'blobs', {
+      value: {
+        put: async () => {
+          throw new Error('must not write blobs')
+        },
+        get: async (id: string) => {
+          const found = blobMap.get(id)
+          if (found === undefined) throw new Error('missing')
+          return found
+        },
+      },
+      configurable: true,
+    })
+
+    let llmCalls = 0
+    const fakeGateway: ModelGateway = {
+      stream(req) {
+        llmCalls += 1
+        const wantsAbort = req.messages.some(
+          (m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('PARTIAL_ABORT'),
+        )
+        const rejectTools = req.messages.some(
+          (m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('NO_TOOLS_MODEL'),
+        )
+        const stamper = makeTestStamper()
+        const events = (async function* (): AsyncGenerator<KernelEvent> {
+          yield stamper.stamp('model.call.start', {
+            model: 'm-audit',
+            provider: 'local',
+            protocol: 'chat-completions',
+            endpoint: 'http://127.0.0.1/v1',
+          })
+          if (rejectTools && (req.tools?.length ?? 0) > 0) {
+            yield stamper.stamp('model.error', {
+              tier: 'terminal',
+              message: '模型「m-audit」不支持工具调用',
+            })
+            return
+          }
+          yield stamper.stamp('model.delta', { channel: 'text', text: wantsAbort ? '半截答案' : 'OK' })
+        })()
+        return {
+          events,
+          result: Promise.resolve(
+            wantsAbort
+              ? { complete: false, aborted: true, finishReason: undefined, toolCalls: undefined, attempts: 1 }
+              : rejectTools && (req.tools?.length ?? 0) > 0
+                ? { complete: false, finishReason: 'error', toolCalls: undefined, attempts: 1 }
+                : { complete: true, finishReason: 'stop', toolCalls: undefined, attempts: 1 },
+          ),
+        }
+      },
+    }
+
+    // 1. RulesDelivery.peekPrompt 不改写 deliveredNow
+    let ruleVersion = 'V1'
+    const rules = createRulesDelivery({
+      load: async () => ({
+        documents: [
+          {
+            kind: 'agents' as const,
+            path: '/ws/AGENTS.md',
+            root: '/ws',
+            scope: null,
+            name: 'AGENTS.md',
+            paths: [],
+            text: ruleVersion,
+          },
+        ],
+        problems: [],
+        truncated: false,
+      }),
+    })
+    await rules.promptFor('base')
+    ruleVersion = 'V2'
+    const peeked = await rules.peekPrompt!('base')
+    expect(peeked).toContain('V2')
+    const check = await rules.preflight([{ id: 'tc1', name: 'edit', args: { path: '/ws/a.ts' } }])
+    expect(check.kind).toBe('review')
+
+    const runtime = makeLoopRuntime(stage, { gateway: fakeGateway })
+    ;(runtime as { rules?: unknown }).rules = rules
+    const manager = createSideForkManager({
+      session: DEFAULT_TEST_SESSION,
+      runtime,
+      gateway: () => fakeGateway,
+      records: stage.records,
+      tools: () => TOOLS,
+      acceptsImages: () => true,
+      now: () => 50_000,
+    })
+
+    // 2. ref.blob 拒绝跨会话/未引用 blob 与非图片伪造 blob
+    const badOwn: EventDataOf['btw.state'][] = []
+    await manager.ask({
+      forkId: 'f-blob-1',
+      requestId: 'rb1',
+      text: 'Image#1 check',
+      refs: [{ kind: 'image', at: 0, marker: 'Image#1', source: 's', label: 'x', name: 'x.png', mime: 'image/png', blob: 'a'.repeat(64) }],
+      onState: (s) => badOwn.push(s),
+    })
+    expect(badOwn.at(-1)).toMatchObject({ state: 'failed', beforeFirstToken: true })
+    expect(badOwn.at(-1)?.reason).toContain('找不到图片')
+
+    stage.records.appendEntry({
+      kind: 'user',
+      content: { text: 'seed non-image blob' },
+      payload: {
+        refs: [{ kind: 'image', at: 0, marker: 'Image#1', source: 's', label: 'bad', name: 'bad.png', mime: 'text/plain', blob: 'b'.repeat(64) }],
+      } as never,
+      at: 10,
+    })
+    const badMime: EventDataOf['btw.state'][] = []
+    await manager.ask({
+      forkId: 'f-blob-2',
+      requestId: 'rb2',
+      text: 'Image#1 check',
+      refs: [{ kind: 'image', at: 0, marker: 'Image#1', source: 's', label: 'bad', name: 'bad.png', mime: 'text/plain', blob: 'b'.repeat(64) }],
+      onState: (s) => badMime.push(s),
+    })
+    expect(badMime.at(-1)).toMatchObject({ state: 'failed', beforeFirstToken: true })
+
+    // 3. 预填非法 through / 不存在会话的 @session 引用必须在首字前拒止
+    const badSession: EventDataOf['btw.state'][] = []
+    await manager.ask({
+      forkId: 'f-sess-bad',
+      requestId: 'rs-bad',
+      text: '@missing',
+      refs: [{ kind: 'session', at: 0, marker: '@missing', source: 'no-such-session', through: 10 }],
+      onState: (s) => badSession.push(s),
+    })
+    expect(badSession.at(-1)).toMatchObject({ state: 'failed', beforeFirstToken: true })
+
+    const badThrough: EventDataOf['btw.state'][] = []
+    await manager.ask({
+      forkId: 'f-sess-range',
+      requestId: 'rs-range',
+      text: '@self',
+      refs: [{ kind: 'session', at: 0, marker: '@self', source: DEFAULT_TEST_SESSION, through: 999999 }],
+      onState: (s) => badThrough.push(s),
+    })
+    expect(badThrough.at(-1)).toMatchObject({ state: 'failed', beforeFirstToken: true })
+
+    // 4. capabilities.tools === false 本地拒止时自动无工具重试并成功
+    const noToolsStates: EventDataOf['btw.state'][] = []
+    await manager.ask({
+      forkId: 'f-no-tools',
+      requestId: 'r-nt-1',
+      text: 'NO_TOOLS_MODEL hello',
+      onState: (s) => noToolsStates.push(s),
+    })
+    expect(noToolsStates.at(-1)?.state).toBe('completed')
+
+    // 5. Turn 2 发起后同步立即 cancel()（不等待微任务）必须在 0 LLM 调用下直接取消
+    const callsBeforeT2 = llmCalls
+    const t2States: EventDataOf['btw.state'][] = []
+    const t2Promise = manager.ask({
+      forkId: 'f-no-tools',
+      requestId: 'r-nt-2',
+      text: 'will cancel immediately',
+      onState: (s) => t2States.push(s),
+    })
+    manager.cancel('f-no-tools', 'r-nt-2')
+    await t2Promise
+    expect(llmCalls).toBe(callsBeforeT2)
+    expect(t2States.at(-1)).toMatchObject({ state: 'cancelled', beforeFirstToken: true })
+
+    // 6. 已有部分正文时遭遇上游静默 abort，不得误报 completed
+    const abortStates: EventDataOf['btw.state'][] = []
+    await manager.ask({
+      forkId: 'f-abort-mid',
+      requestId: 'r-am-1',
+      text: 'PARTIAL_ABORT',
+      onState: (s) => abortStates.push(s),
+    })
+    expect(abortStates.at(-1)).toMatchObject({ state: 'failed', beforeFirstToken: false })
+
+    // 7. context.ts：Anthropic 部分工具批次保留 reasoningState；OpenAI responses 只读悬空多推理前导剥离
+    const anthStage = makeStage()
+    anthStage.records.appendEntry({
+      kind: 'assistant',
+      content: { text: '' },
+      payload: {
+        reasoning: 'signed thinking',
+        reasoningState: {
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-6',
+          protocol: 'messages',
+          endpoint: 'https://api.anthropic.com/v1',
+          items: [{ type: 'thinking', thinking: 'signed thinking', signature: 'sig-1' }],
+        },
+      },
+      at: 1,
+    })
+    anthStage.records.appendEntry({
+      kind: 'tool-call',
+      content: { text: '' },
+      payload: { id: 'tc_a1', name: 'read', args: { path: 'a.ts' } },
+      at: 2,
+    })
+    anthStage.records.appendEntry({
+      kind: 'tool-call',
+      content: { text: '' },
+      payload: { id: 'tc_a2', name: 'exec', args: { command: 'ls' } },
+      at: 3,
+    })
+    anthStage.records.appendEntry({
+      kind: 'tool-result',
+      content: { text: 'ok' },
+      payload: { call: 'tc_a1', ok: true, output: { text: 'ok' } },
+      at: 4,
+    })
+    const anthMsgs = await assembleContext({
+      records: anthStage.records,
+      session: DEFAULT_TEST_SESSION,
+      systemPrompt: 'sys',
+      advancePrune: false,
+    })
+    expect(anthMsgs.find((m) => m.role === 'assistant')?.reasoningState?.protocol).toBe('messages')
+
+    const oaiStage = makeStage()
+    oaiStage.records.appendEntry({
+      kind: 'assistant',
+      content: { text: 'preamble' },
+      payload: {
+        reasoning: 'r1+r2',
+        reasoningState: {
+          provider: 'openai',
+          model: 'gpt-5',
+          protocol: 'responses',
+          endpoint: 'https://api.openai.com/v1',
+          items: [
+            { type: 'reasoning', id: 'rs_1', encrypted_content: 'e1', summary: [] },
+            { type: 'reasoning', id: 'rs_2', encrypted_content: 'e2', summary: [] },
+          ],
+        },
+      },
+      at: 1,
+    })
+    const oaiMsgs = await assembleContext({
+      records: oaiStage.records,
+      session: DEFAULT_TEST_SESSION,
+      systemPrompt: 'sys',
+      advancePrune: false,
+    })
+    expect(oaiMsgs.find((m) => m.role === 'assistant')?.reasoningState).toBeUndefined()
   })
 })

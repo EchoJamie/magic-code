@@ -930,13 +930,15 @@ describe('Manager scheduler (Layer 1)', () => {
     ;(conn as { selectedSession: string | null }).selectedSession = run.sessionId
 
     // 1. 无活执行者且 spawn 返回 undefined → 不晋升
+    const liveExec = [...h.executors].find(e => e.run.session === run.sessionId)!
+    h.executors.delete(liveExec)
     ;(conn as { target?: Executor }).target = undefined
     ;(h.ctx as { spawn: ManagerContext['spawn'] }).spawn = () => undefined
     await h.ctx.onCommand(conn, null, { type: 'input.submit', text: 'reply 1', origin: 'user' })
     expect(store.schedules.getRun(run.id)?.inboxStatus).toBe('unread')
 
     // 2. 待办队列已满（100 条）→ acceptInput 拒绝且不晋升
-    const liveExec = [...h.executors].find(e => e.run.session === run.sessionId)!
+    h.executors.add(liveExec)
     ;(conn as { target?: Executor }).target = liveExec
     const inputs = store.serviceFor(run.sessionId).inputs
     for (let i = 0; i < 100; i += 1) {

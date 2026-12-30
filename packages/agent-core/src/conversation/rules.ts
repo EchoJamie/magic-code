@@ -79,6 +79,8 @@ type PreflightResult =
 export type RulesDelivery = {
   /** 一次模型调用前：把当前作用域（＋被钉住的目标）的规约接上，并替换「最近送达」那一本账。 */
   readonly promptFor: (base: string, signal?: AbortSignal) => Promise<string>
+  /** 只读读取当前作用域规约并格式化，不改写 `deliveredNow` 账本（供旁路只读快问复用）。 */
+  readonly peekPrompt?: (base: string, signal?: AbortSignal) => Promise<string>
   /**
    * 一批工具执行前：这一批能不能动手。
    *
@@ -174,6 +176,11 @@ export function createRulesDelivery(
       // 填进去的就是**马上要递上去的那一份材料**（同一个 `load` 的产物，不是另算的一串号）。
       deliveredNow = load.documents
 
+      return formatRules(base, load)
+    },
+
+    peekPrompt: async (base: string, signal?: AbortSignal): Promise<string> => {
+      const load = await rules.load(requestedTargets(), signal)
       return formatRules(base, load)
     },
 

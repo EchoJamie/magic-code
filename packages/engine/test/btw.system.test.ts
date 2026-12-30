@@ -2860,4 +2860,286 @@ setInterval(() => {}, 10000);
       '断链后仍通知被保留的 F1-keep 终止',
     )
   }, 30_000)
+
+  test('分离保活执行器接续提交无 spawn.duplicate、Cluster 重复 requestId 与跨会话复用不复活幽灵、冷 /worktree leave 退役旧旁路及多根观察保留副根', async () => {
+    // 1. 分离活执行器（writerConn === undefined）：窗口 A 断开后窗口 B 提交 input.submit 不撞 spawn.duplicate
+    const llmServer = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (req.method === 'GET' && url.pathname.endsWith('/models')) {
+          return Response.json({ object: 'list', data: [] })
+        }
+        const body = (await req.json()) as Record<string, unknown>
+        const model = String(body['model'] ?? 'm-main')
+        if (isTitleCall(body)) return sseResponse(model, ['标题'])
+        return sseResponse(model, ['答复完成'])
+      },
+    })
+    cleanups.push(() => llmServer.stop(true))
+
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'magic-btw-sys-r7-')))
+    const home = join(root, 'home')
+    const ws1 = join(root, 'ws1')
+    const ws2 = join(root, 'ws2')
+    const wtDir = join(root, 'wt-active')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(ws1, { recursive: true })
+    mkdirSync(ws2, { recursive: true })
+    mkdirSync(wtDir, { recursive: true })
+    writeFileSync(join(ws2, 'secondary-root-file.txt'), 'SUB_ROOT_OK', 'utf8')
+    const realWs1 = realpathSync(ws1)
+    const realWs2 = realpathSync(ws2)
+    const realWtDir = realpathSync(wtDir)
+    const magic = resolveMagicHome({ MAGIC_HOME: undefined }, home)
+    mkdirSync(magic.base, { recursive: true })
+    writeFileSync(
+      join(magic.base, CONFIG_FILE_NAME),
+      JSON.stringify({
+        dataDir: magic.base,
+        workspaceRoots: [realWs1, realWs2],
+        providers: {
+          local: {
+            protocol: 'chat-completions',
+            baseURL: `http://127.0.0.1:${llmServer.port}/v1`,
+            apiKey: 'sk-test-local',
+          },
+        },
+        models: {
+          default: { provider: 'local', model: 'm-main' },
+          cantrip: { provider: 'local', model: 'm-fast' },
+          spell: { provider: 'local', model: 'm-main' },
+          arcane: { provider: 'local', model: 'm-main' },
+        },
+      }),
+      'utf8',
+    )
+
+    // 预置多根会话 + 活跃 worktree，校验冷 observation 保留副根目录 ws2
+    const seedStore = createRecordsStore({ dataDir: magic.base, workspace: [realWs1, realWs2] })
+    try {
+      seedStore.createSession('s-multi-wt', 1000)
+      seedStore.anchorSessionWorkspace('s-multi-wt', [realWs1, realWs2])
+      const proj = seedStore.worktrees.ensureProject({ id: 'p-r7', primaryRoot: realWs1, name: 'ws1', now: 1000 })
+      const wt = seedStore.worktrees.upsertWorktree({
+        id: 'wt-r7',
+        projectId: proj.id,
+        repoCommonDir: join(realWs1, '.git'),
+        repoName: 'ws1',
+        alias: 'wt-r7',
+        path: realWtDir,
+        branch: 'feat/r7',
+        managed: true,
+        ownerWorkRoot: 's-multi-wt',
+        createdAt: 1000,
+        updatedAt: 1000,
+        state: 'active',
+      })
+      seedStore.worktrees.setSessionActiveWorktree('s-multi-wt', wt.id)
+    } finally {
+      seedStore.close()
+    }
+
+    const paths = runPathsOf(magic, tmpdir())
+    const started = await startManager({
+      paths,
+      magic,
+      launch: createRealExecutorLauncher({}),
+      coding: {
+        materialsProvider: {
+          create: ({ workspace }) => ({
+            candidates: async () => ({
+              rows: workspace.roots().map((r) => ({
+                path: r,
+                display: r,
+                kind: 'directory' as const,
+                external: false,
+              })),
+            }),
+            load: async () => ({ ok: true as const, materials: [] }),
+          }),
+        },
+      },
+      clusterTimings: FAST_TIMINGS,
+      stopGraceMs: 120,
+      stopKillMs: 120,
+      probeIntervalMs: 25,
+      keepAliveMs: 2_000,
+    })
+    if (started.role !== 'manager') throw new Error(`expected manager, got ${started.role}`)
+    const localClients: ManagerClient[] = []
+    cleanups.push(async () => {
+      for (const c of localClients) c.close()
+      started.manager.stop('test done')
+      await started.manager.waitUntilExit()
+      rmSync(paths.dir, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true })
+    })
+
+    const obsClient = await connectManager(paths.socket, { cwd: realWs1, session: 's-multi-wt' })
+    expect(obsClient).toBeDefined()
+    if (obsClient === undefined) return
+    localClients.push(obsClient)
+    const obsEvs: KernelEvent[] = []
+    obsClient.onEvent((ev) => obsEvs.push(ev))
+    obsClient.send({ type: 'paths.list', query: join(realWs2, 'secondary-root-file.txt') })
+    await waitUntil(
+      () => obsEvs.some((e) => e.kind === 'paths.catalog'),
+      '收到多根冷观察 paths.catalog',
+    )
+    const pathCat = obsEvs.find((e): e is Extract<KernelEvent, { kind: 'paths.catalog' }> => e.kind === 'paths.catalog')!
+    expect(pathCat.data.rows.map((r) => r.path)).toEqual([realWtDir, realWs1, realWs2])
+    obsClient.close()
+
+    const winA = await connectManager(paths.socket, { cwd: realWs1 })
+    expect(winA).toBeDefined()
+    if (winA === undefined) return
+    localClients.push(winA)
+    const evsA: KernelEvent[] = []
+    let detachedSession = ''
+    winA.onTarget((s) => {
+      if (s) detachedSession = s
+    })
+    winA.onEvent((e) => {
+      evsA.push(e)
+      if (e.session && detachedSession === '') detachedSession = e.session
+    })
+    winA.send({ type: 'input.submit', ref: 'a-1', text: '建立会话', purpose: 'current' })
+    await waitUntil(() => detachedSession !== '' && evsA.some((e) => e.kind === 'turn.end'), 'winA 首轮完成')
+    winA.close()
+    await new Promise((r) => setTimeout(r, 80))
+    expect(started.manager.executors().some((e) => e.session === detachedSession)).toBe(true)
+
+    const winB = await connectManager(paths.socket, { cwd: realWs1, session: detachedSession })
+    expect(winB).toBeDefined()
+    if (winB === undefined) return
+    localClients.push(winB)
+    const evsB: KernelEvent[] = []
+    const linesB: string[] = []
+    winB.onEvent((e) => evsB.push(e))
+    winB.onLine((l) => linesB.push(l))
+    winB.send({ type: 'input.submit', ref: 'b-1', text: '接续主输入', purpose: 'current' })
+    await waitUntil(
+      () =>
+        evsB.some((e) => e.kind === 'input.settled' && e.data.ref === 'b-1' && e.data.ok === true) &&
+        evsB.some((e) => e.kind === 'turn.end'),
+      'winB 成功接续分离保活执行器',
+    )
+    expect(linesB.some((l) => l.includes('无法启动执行进程'))).toBe(false)
+
+    // 2. Cluster：重复 requestId 拒止不破坏在途 Fork；跨会话复用 post-bindFork 失败不复活死 S1 幽灵
+    const clusterCleanups: CleanupStack = []
+    cleanups.push(() => runCleanups(clusterCleanups))
+    const magicEntry = createTempMagic(clusterCleanups, 'btw-r7c', 'entry')
+    const magicWorker = createTempMagic(clusterCleanups, 'btw-r7c', 'worker')
+    const wsEntry = join(magicEntry.home, 'ws-entry')
+    const wsWorker = join(magicWorker.home, 'ws-worker')
+    mkdirSync(wsEntry, { recursive: true })
+    mkdirSync(wsWorker, { recursive: true })
+    mkdirSync(magicEntry.base, { recursive: true })
+    mkdirSync(magicWorker.base, { recursive: true })
+    for (const [m, w] of [
+      [magicEntry, wsEntry],
+      [magicWorker, wsWorker],
+    ] as const) {
+      writeFileSync(join(m.base, CONFIG_FILE_NAME), JSON.stringify({ dataDir: m.base, workspaceRoots: [w], providers: {} }), 'utf8')
+    }
+    const wStore = createRecordsStore({ dataDir: magicWorker.base, workspace: [wsWorker] })
+    try {
+      for (const sid of ['w7-s1', 'w7-s2']) {
+        wStore.createSession(sid, 1000)
+        wStore.anchorSessionWorkspace(sid, [wsWorker])
+      }
+    } finally {
+      wStore.close()
+    }
+    const portWorker = await reservePort()
+    const entryNode = await startNode(clusterCleanups, magicEntry, { nodeName: 'EntryR7', timings: FAST_TIMINGS })
+    const workerNode = await startNode(clusterCleanups, magicWorker, {
+      nodeName: 'WorkerR7',
+      listenPort: portWorker,
+      timings: FAST_TIMINGS,
+    })
+    const { nodeB } = await pairTwoNodes(clusterCleanups, entryNode, workerNode, `127.0.0.1:${portWorker}`, 'WorkerR7')
+    const entrySocket = runPathsOf(magicEntry, '/tmp').socket
+
+    const client = await connectRawClient(clusterCleanups, entrySocket)
+    client.send({
+      t: 'hello',
+      role: 'client',
+      protocol: NATIVE_PROTOCOL,
+      version: SOFTWARE_VERSION,
+      source: softwareSource(),
+      cwd: wsWorker,
+      workspace: wsWorker,
+      nodeId: nodeB,
+      session: 'w7-s1',
+    })
+    await waitUntil(() => client.received.some((m) => m.t === 'welcome'), 'r7 cluster welcome')
+
+    client.send({ t: 'cmd', gen: null, cmd: { type: 'btw.ask', session: 'w7-s1', forkId: 'F-r7', requestId: 'req-dup', text: 'first' } })
+    await waitUntil(() => workerNode.spawns.some((s) => s.received.some((m) => m.t === 'btw.ask' && m.forkId === 'F-r7')), 'F-r7 on worker')
+    const spawnS1 = workerNode.spawns.find((s) => s.received.some((m) => m.t === 'btw.ask' && m.forkId === 'F-r7'))!
+    client.send({ t: 'cmd', gen: null, cmd: { type: 'btw.ask', session: 'w7-s1', forkId: 'F-r7', requestId: 'req-dup', text: 'dup' } })
+    await waitUntil(
+      () =>
+        client.received.some(
+          (m) =>
+            m.t === 'ev' &&
+            m.event.kind === 'btw.state' &&
+            m.event.data.requestId === 'req-dup' &&
+            m.event.data.state === 'failed',
+        ),
+      '重复 requestId 被 Entry 即时拒止',
+    )
+    spawnS1.emit({ t: 'btw.state', payload: { forkId: 'F-r7', requestId: 'req-dup', state: 'streaming', delta: 'still alive' } })
+    spawnS1.emit({ t: 'btw.state', payload: { forkId: 'F-r7', requestId: 'req-dup', state: 'completed' } })
+    await waitUntil(
+      () =>
+        client.received.some(
+          (m) =>
+            m.t === 'ev' &&
+            m.event.kind === 'btw.state' &&
+            m.event.data.requestId === 'req-dup' &&
+            m.event.data.state === 'completed',
+        ),
+      '原始在途请求正常完成',
+    )
+
+    // 跨会话复用 F-r7：Worker bindFork 销毁 w7-s1 发 forkTerminated，随后 w7-s2 首字前失败，不得复活 w7-s1 幽灵
+    client.send({ t: 'cmd', gen: null, cmd: { type: 'btw.ask', session: 'w7-s2', forkId: 'F-r7', requestId: 'req-s2', text: 'move' } })
+    await waitUntil(
+      () =>
+        client.received.some(
+          (m) =>
+            m.t === 'ev' &&
+            m.event.kind === 'btw.state' &&
+            m.event.session === 'w7-s1' &&
+            m.event.data.forkId === 'F-r7' &&
+            m.event.data.forkTerminated === true,
+        ),
+      'Worker 通知旧 w7-s1 分支已回收',
+    )
+    const spawnS2 = workerNode.spawns.find((s) => s.received.some((m) => m.t === 'btw.ask' && m.requestId === 'req-s2'))!
+    spawnS2.emit({ t: 'btw.state', payload: { forkId: 'F-r7', requestId: 'req-s2', state: 'failed', beforeFirstToken: true, reason: 'bad' } })
+    await waitUntil(
+      () =>
+        client.received.some(
+          (m) =>
+            m.t === 'ev' &&
+            m.event.kind === 'btw.state' &&
+            m.event.data.requestId === 'req-s2' &&
+            m.event.data.state === 'failed',
+        ),
+      'w7-s2 首字前失败',
+    )
+    const beforeSwitch = client.received.length
+    client.send({ t: 'target.switch', requestId: 'sw-r7-local', workspace: wsEntry })
+    await waitUntil(() => client.received.some((m) => m.t === 'target.switched' && m.requestId === 'sw-r7-local'), 'sw-r7-local done')
+    const ghostAfterSwitch = client.received
+      .slice(beforeSwitch)
+      .filter((m) => m.t === 'ev' && m.event.kind === 'btw.state' && m.event.data.forkTerminated === true)
+    expect(ghostAfterSwitch).toEqual([])
+  }, 30_000)
 })

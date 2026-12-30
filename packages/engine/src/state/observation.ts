@@ -236,9 +236,12 @@ export async function query(command: Command, context: ObservationContext): Prom
     context.session == null
       ? undefined
       : (await context.store.listSessions()).find((row) => row.id === context.session)?.workspace
+  const primaryRoots = saved ?? workspaceOf(loaded, context.cwd, context.explicitWorkspace, context.coding).roots()
   const workspace =
     activeWorktreeRoot !== undefined
-      ? resolveWorkspaceFactory(context.coding).create({ roots: [activeWorktreeRoot] })
+      ? resolveWorkspaceFactory(context.coding).create({
+          roots: [activeWorktreeRoot, ...primaryRoots.filter((r) => r !== activeWorktreeRoot)],
+        })
       : saved === undefined
         ? workspaceOf(loaded, context.cwd, context.explicitWorkspace, context.coding)
         : resolveWorkspaceFactory(context.coding).create({ roots: saved })

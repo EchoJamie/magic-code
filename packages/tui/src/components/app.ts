@@ -409,7 +409,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
 
   const opening = useRef<ShellView['dock'] | null>(null)
   const openScreen = (): void => {
-    if (opening.current !== null) return
+    if (opening.current !== null || inScreen.current) return
     opening.current = shell.getView().dock
     inScreen.current = true
 
@@ -448,7 +448,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
           if (!interrupted) shell.key({ kind: 'escape' })
         }
       }
-    }).finally(() => {
+    }).catch(() => {}).finally(() => {
       inScreen.current = false
       if (!interrupted) opening.current = null
       const dock = shell.getView().dock
@@ -487,6 +487,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
   const btwAbortRef = useRef<AbortController | null>(null)
   const btwSyncClosingRef = useRef(false)
   const reopenBtwAfterCloseRef = useRef(false)
+  const openScreenAfterCloseRef = useRef(false)
 
   const isBtwActive = (): boolean =>
     inScreen.current && btwAbortRef.current !== null && !btwSyncClosingRef.current && shell.getBtw() !== null
@@ -621,17 +622,23 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
       } finally {
         if (shell.getBtw()?.forkId === openedForkId) shell.closeBtw()
       }
-    }).finally(() => {
+    }).catch(() => {}).finally(() => {
       if (btwAbortRef.current === abortScreen) btwAbortRef.current = null
       btwSyncClosingRef.current = false
       onSuspendChange?.(null)
       inScreen.current = false
       if (reopenBtwAfterCloseRef.current && shell.getBtw() !== null) {
         reopenBtwAfterCloseRef.current = false
+        openScreenAfterCloseRef.current = false
         openBtwScreen()
         return
       }
       reopenBtwAfterCloseRef.current = false
+      if (openScreenAfterCloseRef.current) {
+        openScreenAfterCloseRef.current = false
+        openScreen()
+        return
+      }
       if (!abortScreen.signal.aborted) {
         presentNotice(shell.getView())
       }
@@ -649,6 +656,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
     const effect = shell.key(key.kind === 'up' || key.kind === 'down' ? { ...key, columns: stdout.columns ?? columns } : key)
     if (effect.exit) exit()
     if (effect.btw === true) {
+      openScreenAfterCloseRef.current = false
       if (inScreen.current) {
         btwSyncClosingRef.current = false
         reopenBtwAfterCloseRef.current = true
@@ -656,7 +664,12 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
         openBtwScreen()
       }
     } else if (effect.screen === true) {
-      openScreen()
+      if (inScreen.current) {
+        reopenBtwAfterCloseRef.current = false
+        openScreenAfterCloseRef.current = true
+      } else {
+        openScreen()
+      }
     }
   }
 
@@ -664,7 +677,25 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onS
     const btwKeys = parseBtwKeys(tail)
     for (const btwKey of btwKeys) {
       if (isBtwActive()) {
-        dispatchBtwKeyFromCoalescedChunk(btwKey)
+        if (btwKey.kind === 'text' && shell.getBtw()?.mode === 'browse') {
+          const chars = [...btwKey.text]
+          for (let idx = 0; idx < chars.length; idx += 1) {
+            if (isBtwActive()) {
+              if (shell.getBtw()?.mode === 'compose') {
+                dispatchBtwKeyFromCoalescedChunk({ kind: 'text', text: chars.slice(idx).join('') })
+                break
+              }
+              dispatchBtwKeyFromCoalescedChunk({ kind: 'text', text: chars[idx]! })
+            } else if (!isOtherAltActive()) {
+              feed({ kind: 'paste', text: chars.slice(idx).join('') })
+              break
+            } else {
+              break
+            }
+          }
+        } else {
+          dispatchBtwKeyFromCoalescedChunk(btwKey)
+        }
       } else if (!isOtherAltActive()) {
         for (const shellKey of btwKeyToMainShellKeys(btwKey)) {
           feed(shellKey)

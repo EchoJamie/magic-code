@@ -382,8 +382,7 @@ export function createBtwController(deps: BtwControllerDeps) {
           deps.isDisposed() ||
           current === null ||
           current.forkId !== activeForkId ||
-          current.terminated === true ||
-          activeInFlightBtwTurn(current) !== undefined
+          current.terminated === true
         ) {
           return
         }

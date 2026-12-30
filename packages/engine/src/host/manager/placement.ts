@@ -94,10 +94,14 @@ export function installPlacement(ctx: ManagerContext): void {
         }
       }
       const desiredSwitchKey = JSON.stringify(input.switch ?? null)
+      const desiredWorktreeKey = input.activeWorktreeRoot ?? ''
       const duplicate = [...executors].find(
         one =>
           Boolean(one.readonlyWake) === wantReadonly &&
-          (!wantReadonly || (!one.run.stopping && (one.readonlySwitchKey ?? 'null') === desiredSwitchKey)) &&
+          (!wantReadonly ||
+            (!one.run.stopping &&
+              (one.readonlySwitchKey ?? 'null') === desiredSwitchKey &&
+              (one.readonlyWorktreeKey ?? '') === desiredWorktreeKey)) &&
           one.run.session === input.session &&
           one.run.ended === undefined &&
           !one.exited,
@@ -177,6 +181,7 @@ export function installPlacement(ctx: ManagerContext): void {
         ? {
             readonlyWake: true as const,
             readonlySwitchKey: JSON.stringify(input.switch ?? null),
+            readonlyWorktreeKey: input.activeWorktreeRoot ?? '',
           }
         : {}),
       diagnostic: (level, event, data) => diagnosticLog.write(level, event, { ...identity, run: String(gen), ...(data ?? {}) }),

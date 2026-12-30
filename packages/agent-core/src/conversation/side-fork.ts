@@ -7,8 +7,10 @@ import {
   IMAGE_TOTAL_MAX_BYTES,
   decodeBase64Strict,
   validateImageBytes,
+  type BlobRef,
   type EventDataOf,
   type InputRef,
+  type InputRefEntry,
   type Material,
   type MaterialRequest,
   type ModelErrorTier,
@@ -49,6 +51,29 @@ export const BTW_TURN_TIMEOUT_MS = 90_000
 const FOLD_BTW_TOOL_CHARS = 8_000
 const LIVE_STREAM_TAIL_LIMIT = 1_500
 const LIVE_TOOL_TAIL_LIMIT = 500
+
+async function sessionOwnsImageBlob(
+  records: Pick<RecordsService, 'readEntries'>,
+  session: SessionId,
+  blob: BlobRef,
+): Promise<boolean> {
+  for await (const entry of records.readEntries(session)) {
+    const payload = entry.payload as
+      | { readonly refs?: readonly InputRefEntry[]; readonly inputRefs?: readonly InputRef[] }
+      | undefined
+    if (payload === undefined) continue
+    if (Array.isArray(payload.refs) && payload.refs.some((ref) => ref.kind === 'image' && ref.blob === blob)) {
+      return true
+    }
+    if (
+      Array.isArray(payload.inputRefs) &&
+      payload.inputRefs.some((ref) => ref.kind === 'image' && ref.blob === blob)
+    ) {
+      return true
+    }
+  }
+  return false
+}
 
 export type MainLiveSnapshot = {
   /** 主循环当前是否有活跃轮次在跑。 */
@@ -422,7 +447,16 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
         return { ok: false, reason: `图片「${ref.name}」缺少字节或记录引用（此刻一份都没送出去）。` }
       }
       try {
+        const owned = await sessionOwnsImageBlob(deps.records, deps.session, ref.blob)
+        if (!owned) {
+          return {
+            ok: false,
+            reason: `当前会话记录里找不到图片「${ref.name}」（可能属于其他会话或记录已不可达），拒绝读取。`,
+          }
+        }
         const bytes = await deps.records.blobs.get(ref.blob)
+        const checked = validateImageBytes(bytes, `图片「${ref.name}」`)
+        if (!checked.ok) return { ok: false, reason: checked.reason }
         totalImageBytes += bytes.length
         if (totalImageBytes > IMAGE_TOTAL_MAX_BYTES) {
           return {
@@ -430,7 +464,7 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
             reason: `这一条带的图片太多了（合计已过 ${Math.round(IMAGE_TOTAL_MAX_BYTES / 1024 / 1024)} MiB）——去掉几张再发（此刻一份都没送出去）。`,
           }
         }
-        decodedImages.set(i, { bytes, mime: ref.mime })
+        decodedImages.set(i, { bytes, mime: checked.mime })
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error)
         return { ok: false, reason: `图片「${ref.name}」读取失败（${detail}）。` }
@@ -584,7 +618,7 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
     if (existing !== undefined) return existing
 
     evictIfAtCapacity(forkId)
-    const staticSystem = await buildStaticSystemPrompt(deps.runtime, signal)
+    const staticSystem = await buildStaticSystemPrompt(deps.runtime, signal, { readOnly: true })
     if (signal.aborted || initializing.get(forkId)?.turn !== activeTurn) {
       throw new Error('旁路视窗在初始化阶段已中止')
     }
@@ -737,25 +771,33 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
     timeoutTimer?.unref?.()
 
     let fork: SideFork | undefined
-    if (existing === undefined) {
-      initializing.set(forkId, { startedAt: deps.now(), turn: activeTurn })
-    }
-    try {
-      fork = await ensureFork(forkId, controller.signal, activeTurn)
-      if (fork.active !== undefined && fork.active !== activeTurn) {
-        request.onState({
-          forkId,
-          requestId,
-          state: 'failed',
-          beforeFirstToken: true,
-          reason: '上一轮旁路快问仍在生成中，请等待完成或按 Esc 停止后再追问',
-        })
-        return
-      }
+    if (existing !== undefined) {
+      fork = existing
       fork.active = activeTurn
       fork.onEvicted = request.onState
       fork.lastActiveAt = deps.now()
       clearIdleTimer(fork)
+    } else {
+      initializing.set(forkId, { startedAt: deps.now(), turn: activeTurn })
+    }
+    try {
+      if (fork === undefined) {
+        fork = await ensureFork(forkId, controller.signal, activeTurn)
+        if (fork.active !== undefined && fork.active !== activeTurn) {
+          request.onState({
+            forkId,
+            requestId,
+            state: 'failed',
+            beforeFirstToken: true,
+            reason: '上一轮旁路快问仍在生成中，请等待完成或按 Esc 停止后再追问',
+          })
+          return
+        }
+        fork.active = activeTurn
+        fork.onEvicted = request.onState
+        fork.lastActiveAt = deps.now()
+        clearIdleTimer(fork)
+      }
 
       const settlePreStreamAbort = (): boolean => {
         if (!controller.signal.aborted && forks.get(forkId) === fork) return false
@@ -904,17 +946,29 @@ export function createSideForkManager(deps: SideForkDeps): SideForkManager {
           toolCalls: undefined,
         }))
 
+        const unsupportedToolsFailure =
+          failure !== undefined && failure.message.includes('不支持工具调用')
         if (
           !controller.signal.aborted &&
-          failure === undefined &&
           text.trim() === '' &&
           !retriedWithoutTools &&
           activeTools !== undefined &&
-          (result.finishReason === 'tool-calls' || (result.toolCalls?.length ?? 0) > 0)
+          (unsupportedToolsFailure ||
+            (failure === undefined &&
+              (result.finishReason === 'tool-calls' || (result.toolCalls?.length ?? 0) > 0)))
         ) {
           retriedWithoutTools = true
           activeTools = undefined
           continue
+        }
+
+        const streamAborted = (result as { readonly aborted?: boolean }).aborted === true
+        const streamIncomplete = result.complete === false || result.finishReason === 'error' || streamAborted
+        if (!controller.signal.aborted && failure === undefined && streamIncomplete) {
+          failure = {
+            tier: 'transient',
+            message: streamAborted ? '上游模型流意外中断' : '上游模型流未正常结束',
+          }
         }
 
         const identity = {

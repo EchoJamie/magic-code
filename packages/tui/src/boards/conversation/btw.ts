@@ -87,6 +87,7 @@ export type BtwSessionState = {
   readonly pathPicker: BtwPathPicker | null
   readonly skillCompletion: BtwSkillCompletion | null
   readonly note: string | null
+  readonly cancelRequestedId?: string | null | undefined
   readonly terminated?: boolean | undefined
 }
 
@@ -299,17 +300,17 @@ export type MainTaskPill = {
 }
 
 export function mainTaskPillOf(mainView: ShellView, isConnected: boolean): MainTaskPill {
+  if (!isConnected || mainView.status.state === 'lost') {
+    return {
+      text: `${SYMBOLS.fail} Engine 连接已断开`,
+      tone: 'danger',
+    }
+  }
   if (mainView.question != null) {
     return {
       text: `${SYMBOLS.warn} 主任务等待确认（按 Esc 返回处理）`,
       tone: 'warn',
       bold: true,
-    }
-  }
-  if (!isConnected || mainView.status.state === 'lost') {
-    return {
-      text: `${SYMBOLS.fail} Engine 连接已断开`,
-      tone: 'danger',
     }
   }
   if (isTargetOffline(mainView)) {
@@ -351,6 +352,7 @@ export function reduceBtwEvent(
 ): BtwSessionState {
   const data = event.data
   if (data.forkId !== state.forkId) return state
+  if (state.terminated === true) return state
   if (data.requestId === '' && data.state === 'failed') {
     return terminateBtwSession(
       state,
@@ -369,6 +371,15 @@ export function reduceBtwEvent(
   }
 
   const target = state.turns[turnIndex]!
+  if (target.status === 'completed' || target.status === 'cancelled' || target.status === 'failed') {
+    if (data.forkTerminated === true) {
+      return terminateBtwSession(
+        state,
+        data.reason ?? state.note ?? '当前旁路视窗已结束（按 Esc 返回主界面）',
+      )
+    }
+    return state
+  }
   const nextModel = data.model ?? state.model
 
   let updated: BtwTurn = target
@@ -395,6 +406,9 @@ export function reduceBtwEvent(
       if (nextState.note === '正在停止当前生成…') {
         nextState = { ...nextState, note: null }
       }
+      if (nextState.cancelRequestedId === data.requestId) {
+        nextState = { ...nextState, cancelRequestedId: null }
+      }
       break
     case 'cancelled':
       updated = {
@@ -403,7 +417,11 @@ export function reduceBtwEvent(
         ...(data.reason === undefined ? {} : { reason: data.reason }),
         ...(data.model === undefined ? {} : { model: data.model }),
       }
-      nextState = { ...nextState, note: null }
+      nextState = {
+        ...nextState,
+        note: null,
+        ...(nextState.cancelRequestedId === data.requestId ? { cancelRequestedId: null } : {}),
+      }
       break
     case 'failed': {
       const beforeFirstToken = data.beforeFirstToken === true || target.answerText === ''
@@ -414,7 +432,11 @@ export function reduceBtwEvent(
         beforeFirstToken,
         ...(data.model === undefined ? {} : { model: data.model }),
       }
-      nextState = { ...nextState, note: null }
+      nextState = {
+        ...nextState,
+        note: null,
+        ...(nextState.cancelRequestedId === data.requestId ? { cancelRequestedId: null } : {}),
+      }
       if (beforeFirstToken && nextState.draft === '' && nextState.refs.length === 0) {
         nextState = {
           ...nextState,
@@ -774,13 +796,14 @@ function syncPopupsAfterEdit(
     } else {
       const query = draft.slice(start + 1, caret)
       if (query !== pathPicker.query || caret !== pathPicker.anchor.end) {
+        const queryChanged = query !== pathPicker.query
         pathPicker = {
           ...pathPicker,
           anchor: { start, end: caret },
           query,
-          pending: query !== pathPicker.query ? true : pathPicker.pending,
+          ...(queryChanged ? { candidates: [], selected: 0, pending: true } : {}),
         }
-        if (query !== prev.pathPicker?.query) {
+        if (queryChanged) {
           effects.push({ type: 'queryPaths', query })
         }
       }
@@ -981,11 +1004,11 @@ export function stepBtwKey(
       case 'ctrl+c': {
         const inFlight = activeInFlightBtwTurn(state)
         if (inFlight !== undefined) {
-          if (state.note === '正在停止当前生成…') {
+          if (state.cancelRequestedId === inFlight.requestId || state.note === '正在停止当前生成…') {
             return { state, effects: [{ type: 'close' }] }
           }
           return {
-            state: { ...state, note: '正在停止当前生成…' },
+            state: { ...state, cancelRequestedId: inFlight.requestId, note: '正在停止当前生成…' },
             effects: [{ type: 'cancel', requestId: inFlight.requestId }],
           }
         }
@@ -1008,7 +1031,15 @@ export function stepBtwKey(
           const next = applyBrowseSingleChar(current, chars[idx]!, ctx)
           current = next.state
           effects.push(...next.effects)
-          if (effects.some((e) => e.type === 'close') || current.mode === 'compose') break
+          if (effects.some((e) => e.type === 'close')) break
+          if (current.mode === 'compose') {
+            if (idx + 1 < chars.length) {
+              const rest = stepBtwKey(current, { kind: 'text', text: chars.slice(idx + 1).join('') }, ctx)
+              current = rest.state
+              effects.push(...rest.effects)
+            }
+            break
+          }
         }
         return { state: current, effects }
       }

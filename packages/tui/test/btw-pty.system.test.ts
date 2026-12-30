@@ -420,6 +420,27 @@ if (process.env['MAGIC_BTW_PTY_CHILD'] === '1') {
             expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'input.submit')).toBe(false)
           },
         },
+        {
+          label: '单块 /btw hi\\rq/btw second\\r 关闭旧分叉并重开提交 second',
+          busy: true,
+          payload: '/btw hi\rq/btw second\r',
+          check: (_rawOut, records) => {
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.ask' && r.cmd.text === 'hi')).toBe(true)
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.close')).toBe(true)
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.ask' && r.cmd.text === 'second')).toBe(true)
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'input.submit')).toBe(false)
+          },
+        },
+        {
+          label: '单块关闭 /btw 后紧接 Ctrl+O 延迟切屏不崩不报 already suspended',
+          busy: true,
+          payload: '/btw\r\u001b[27u\x0f',
+          check: (rawOut, records) => {
+            expect(records.some((r) => r.kind === 'cmd' && r.cmd?.type === 'btw.close')).toBe(true)
+            expect((rawOut.match(/\u001b\[\?1049h/g) ?? []).length).toBeGreaterThanOrEqual(2)
+            expect(rawOut).not.toContain('already suspended')
+          },
+        },
       ]
 
       for (const item of cases) {

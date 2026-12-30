@@ -30,6 +30,7 @@ export type Executor = {
   /** 冷会话只读旁路快问专用唤醒进程：不入主运行账本，不响应主任务绑定与待办消费。 */
   readonly readonlyWake?: true | undefined
   readonly readonlySwitchKey?: string | undefined
+  readonly readonlyWorktreeKey?: string | undefined
 }
 
 /**
@@ -53,8 +54,8 @@ export type Executor = {
  */
 const pendingCommands = new WeakMap<Executor, ManagerToExecutor[]>()
 
-export function sendToExecutor(executor: Executor, message: ManagerToExecutor): void {
-  if (executor.run.ended !== undefined) return
+export function sendToExecutor(executor: Executor, message: ManagerToExecutor): boolean {
+  if (executor.run.ended !== undefined) return false
   if (!executor.run.ready && message.t !== 'snapshot' && message.t !== 'worktree.reply' && message.t !== 'bye') {
     // **普通命令帧按执行者排队**：无账本的命令（history.read / git.refresh 等）
     // ready 前送达不再静默丢弃——ready 时刻原序补发；执行者退出/收代时清空。
@@ -65,17 +66,25 @@ export function sendToExecutor(executor: Executor, message: ManagerToExecutor): 
         pendingCommands.set(executor, frames)
       }
       frames.push(message)
+      return true
     }
-    return
+    return false
   }
   if (!executor.link.send(message)) {
     executor.diagnostic('warn', message.t === 'collaboration.wake' ? 'wake.write-fail' : 'send.write-fail',
       { gen: executor.gen, session: executor.run.session, kind: message.t })
+    return false
   }
+  return true
 }
 
 /** 执行者协议的待确认请求；回执必须来自原对象，不能跨代完成。 */
-export function createExecutorControl(onStartupTimeout: (executor: Executor) => void) {
+export function createExecutorControl(
+  onStartupTimeout: (executor: Executor) => void,
+  options?: {
+    readonly onBtwSendFailed?: (executor: Executor, frame: Extract<ManagerToExecutor, { t: 'btw.ask' }>) => void
+  },
+) {
   const compactions = new Map<string, { executor: Executor; started: () => void; resolve: (state: import('@magic/protocol').CompactState) => void; reject: (error: Error) => void }>()
   /** ready 闸门前送达会被丢弃的压缩请求——按代排队，ready 时刻补发。 */
   const pendingCompacts = new Map<number, { request: { requestId: string; focus?: string }; signal: AbortSignal; started: () => void }[]>()
@@ -279,7 +288,10 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
     },
     waitUntilReady,
     btwAsk(executor: Executor, frame: Extract<ManagerToExecutor, { t: 'btw.ask' }>): void {
-      if (executor.run.ended !== undefined) return
+      if (executor.run.ended !== undefined) {
+        options?.onBtwSendFailed?.(executor, frame)
+        return
+      }
       if (!executor.run.ready) {
         let queue = pendingBtws.get(executor)
         if (queue === undefined) {
@@ -289,7 +301,9 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
         queue.push(frame)
         return
       }
-      sendToExecutor(executor, frame)
+      if (!sendToExecutor(executor, frame)) {
+        options?.onBtwSendFailed?.(executor, frame)
+      }
     },
     btwCancel(executor: Executor, frame: Extract<ManagerToExecutor, { t: 'btw.cancel' }>): boolean {
       const queue = pendingBtws.get(executor)
@@ -406,7 +420,11 @@ export function createExecutorControl(onStartupTimeout: (executor: Executor) => 
       const queuedBtws = pendingBtws.get(executor)
       if (queuedBtws !== undefined) {
         pendingBtws.delete(executor)
-        for (const frame of queuedBtws) sendToExecutor(executor, frame)
+        for (const frame of queuedBtws) {
+          if (!sendToExecutor(executor, frame)) {
+            options?.onBtwSendFailed?.(executor, frame)
+          }
+        }
       }
     },
     synced(executor: Executor, message: Extract<ExecutorToManager, { t: 'settings.synced' }>): void {

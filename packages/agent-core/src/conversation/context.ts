@@ -247,15 +247,23 @@ export async function assembleContext(
         })
       }
 
-      // 仅在整轮工具调用全部闭合（无在途未配对调用）时回传推理载荷，防止 OpenAI responses（store: false）
-      // 在未闭合工具被剥离时遗留孤立加密 reasoning 项或连续裸 reasoning 项触发 HTTP 400；
-      // 已完成历史轮次完整保留推理项以维持 Prompt Cache 前缀一致。
+      const reasoning = reasoningPayloadOf(entry)
       const hasIncompleteToolCalls = toolCalls.length < callsInRound.length
+      const isAnthropicPartialBatch =
+        reasoning?.reasoningState?.protocol === 'messages' && toolCalls.length > 0
+      const isResponsesDanglingPreamble =
+        input.advancePrune === false &&
+        reasoning?.reasoningState?.protocol === 'responses' &&
+        index === lastAssistantIndex &&
+        callsInRound.length === 0 &&
+        (reasoning.reasoningState.items?.length ?? 0) > 1
+      const dropReasoning =
+        (hasIncompleteToolCalls && !isAnthropicPartialBatch) || isResponsesDanglingPreamble
       messages.push({
         role: 'assistant',
         content: await rawTextOf(entry.content, input.records),
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
-        ...(hasIncompleteToolCalls ? {} : (reasoningPayloadOf(entry) ?? {})),
+        ...(dropReasoning ? {} : (reasoning ?? {})),
       })
       messages.push(...toolMessages)
       index = cursor

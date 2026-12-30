@@ -723,20 +723,24 @@ export async function runBtwScreen(host: BtwScreenHost): Promise<void> {
     }
   }
 
-  stdout.write(ENTER_ALT + ENABLE_PASTE + ENABLE_KITTY)
-  raw(true)
-  stdin.resume()
-  stdin.on('data', onData)
-  for (const ev of ['end', 'close', 'error'] as const) stdin.on(ev, onStreamEnd)
-  host.signal?.addEventListener('abort', onStreamEnd, { once: true })
-  stdout.on('resize', nudge)
-  unsubscribe = shell.subscribe(nudge)
-
-  if (stdin.readableEnded === true || stdin.destroyed === true || host.signal?.aborted === true) {
-    closing = true
-  }
-
   try {
+    try {
+      stdout.write(ENTER_ALT + ENABLE_PASTE + ENABLE_KITTY)
+      raw(true)
+    } catch {
+      return
+    }
+    stdin.resume()
+    stdin.on('data', onData)
+    for (const ev of ['end', 'close', 'error'] as const) stdin.on(ev, onStreamEnd)
+    host.signal?.addEventListener('abort', onStreamEnd, { once: true })
+    stdout.on('resize', nudge)
+    unsubscribe = shell.subscribe(nudge)
+
+    if (stdin.readableEnded === true || stdin.destroyed === true || host.signal?.aborted === true) {
+      closing = true
+    }
+
     for (;;) {
       dirty = false
       if (shell.getBtw() === null) break
@@ -774,7 +778,12 @@ export async function runBtwScreen(host: BtwScreenHost): Promise<void> {
         screenRows,
         theme,
       })
-      stdout.write(frame.ansi)
+      try {
+        stdout.write(frame.ansi)
+      } catch {
+        closing = true
+        break
+      }
 
       if (dirty || queued.length > 0) continue
 

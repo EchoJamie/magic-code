@@ -4,6 +4,8 @@ import { PassThrough } from 'node:stream'
 import type { PreparedClipboardImage } from '@magic/protocol'
 import {
   createBtwSessionState,
+  mainTaskPillOf,
+  reduceBtwEvent,
   renderBtwFrame,
   sanitizeBtwMultilineText,
   stepBtwKey,
@@ -1343,6 +1345,169 @@ describe('/btw 旁路只读快问（动态入口显隐 · 前置拦截 · 多轮
     await Promise.resolve()
     expect(shell.getBtw()?.terminated).toBe(true)
     expect(shell.getBtw()?.note).toBe(termNote)
+
+    shell.dispose()
+  })
+
+  test('终态防复活、@查询清空旧候选、浏览态 i 后缀续传、EIO 建屏清理、复制失败报错与断连状态优先级', async () => {
+    // 1. reduceBtwEvent 拒绝在 terminated 后或已终态轮次上复活状态并保留终止提示
+    const baseState = createBtwSessionState({
+      session: TEST_SESSION,
+      forkId: 'f-term-guard',
+      initialTurn: {
+        requestId: 'r-g1',
+        questionText: 'Q',
+        images: [],
+        skills: [],
+        submittedDraft: { text: 'Q', refs: [] },
+        status: 'failed',
+        reason: '已中止',
+        answerText: 'partial',
+      },
+    })
+    const terminatedState = { ...baseState, terminated: true, note: '主界面已切换会话，当前旁路分支已停止（按 Esc 返回）' }
+    expect(
+      reduceBtwEvent(terminatedState, event('btw.state', { forkId: 'f-term-guard', requestId: 'r-g1', state: 'streaming', delta: 'late' })),
+    ).toBe(terminatedState)
+    expect(
+      reduceBtwEvent(terminatedState, event('btw.state', { forkId: 'f-term-guard', requestId: 'r-g1', state: 'cancelled' })),
+    ).toBe(terminatedState)
+    expect(
+      reduceBtwEvent(baseState, event('btw.state', { forkId: 'f-term-guard', requestId: 'r-g1', state: 'streaming', delta: 'late' })),
+    ).toBe(baseState)
+
+    // 2. syncPopupsAfterEdit 在 @ 查询词变化时清空旧 candidates，使立即 Enter 命中 pending 守卫
+    const withStaleCandidates = {
+      ...createBtwSessionState({ session: TEST_SESSION, forkId: 'f-stale-cand' }),
+      draft: '@',
+      caret: 1,
+      pathPicker: {
+        anchor: { start: 0, end: 1 },
+        query: '',
+        selected: 0,
+        pending: false,
+        candidates: [{ id: 'c1', kind: 'file' as const, display: 'README.md', source: 'README.md', meta: 'file' }],
+      },
+    }
+    const typedZ = stepBtwKey(withStaleCandidates, { kind: 'text', text: 'z' }, {
+      columns: 80,
+      screenRows: 24,
+      skills: [],
+      reservedCommands: new Set(['/btw']),
+    })
+    expect(typedZ.state.pathPicker?.query).toBe('z')
+    expect(typedZ.state.pathPicker?.pending).toBe(true)
+    expect(typedZ.state.pathPicker?.candidates).toEqual([])
+    const pressedEnter = stepBtwKey(typedZ.state, { kind: 'enter' }, {
+      columns: 80,
+      screenRows: 24,
+      skills: [],
+      reservedCommands: new Set(['/btw']),
+    })
+    expect(pressedEnter.state.draft).toBe('@z')
+    expect(pressedEnter.state.note).toContain('正在读取路径候选')
+
+    // 3. 浏览态单块 text 'ihello' 切入 compose 并保留后续文本 'hello'
+    const browseReady = {
+      ...baseState,
+      turns: [{ ...baseState.turns[0]!, status: 'completed' as const }],
+      mode: 'browse' as const,
+    }
+    const entered = stepBtwKey(browseReady, { kind: 'text', text: 'ihello' }, {
+      columns: 80,
+      screenRows: 24,
+      skills: [],
+      reservedCommands: new Set(['/btw']),
+    })
+    expect(entered.state.mode).toBe('compose')
+    expect(entered.state.draft).toBe('hello')
+
+    // 4. 双按 Esc 在 copyText 解析覆盖 note 后仍凭 cancelRequestedId 强制关闭
+    const inFlight = {
+      ...baseState,
+      turns: [{ ...baseState.turns[0]!, status: 'streaming' as const }],
+      mode: 'browse' as const,
+    }
+    const firstEsc = stepBtwKey(inFlight, { kind: 'escape' }, {
+      columns: 80,
+      screenRows: 24,
+      skills: [],
+      reservedCommands: new Set(['/btw']),
+    })
+    expect(firstEsc.state.cancelRequestedId).toBe('r-g1')
+    expect(firstEsc.effects).toEqual([{ type: 'cancel', requestId: 'r-g1' }])
+    const noteOverwritten = { ...firstEsc.state, note: '✓ 已复制最新回答' }
+    const secondEsc = stepBtwKey(noteOverwritten, { kind: 'escape' }, {
+      columns: 80,
+      screenRows: 24,
+      skills: [],
+      reservedCommands: new Set(['/btw']),
+    })
+    expect(secondEsc.effects).toEqual([{ type: 'close' }])
+
+    // 5. runBtwScreen 在 ENTER_ALT / 帧写入抛 EIO 时安全退出不泄漏信号监听
+    const spy = createSpyTransport()
+    let rejectCopy: ((err: Error) => void) | null = null
+    const shell = createShell(spy.transport, {
+      magicBase: '/tmp/magic-btw-r7',
+      copyText: () =>
+        new Promise<void>((_res, rej) => {
+          rejectCopy = rej
+        }),
+    })
+    activateSession(spy)
+    typeText(shell, '/btw')
+    shell.key({ kind: 'enter' })
+    const beforeListeners = process.listenerCount('SIGTERM')
+    const fakeStdin = Object.assign(new PassThrough(), {
+      isTTY: true,
+      setRawMode: () => fakeStdin,
+    }) as unknown as NodeJS.ReadStream
+    const throwingStdout = Object.assign(new EventEmitter(), {
+      columns: 80,
+      rows: 24,
+      write: () => {
+        throw new Error('EIO: broken tty')
+      },
+    }) as unknown as NodeJS.WriteStream
+    await expect(
+      runBtwScreen({ stdin: fakeStdin, stdout: throwingStdout, shell, columns: () => 80, rows: () => 24 }),
+    ).resolves.toBeUndefined()
+    expect(process.listenerCount('SIGTERM')).toBe(beforeListeners)
+
+    // 6. mainTaskPillOf 在断连后残留 choice-input question 时优先显示断连
+    const disconnectedWithQuestion = {
+      ...shell.getView(),
+      status: { ...shell.getView().status, state: 'lost' as const },
+      question: {
+        kind: 'choice-input' as const,
+        requestId: 'q1',
+        title: '确认',
+        prompt: '继续？',
+        options: [],
+      },
+    }
+    expect(mainTaskPillOf(disconnectedWithQuestion as never, false).text).toContain('Engine 连接已断开')
+
+    // 7. 在途流式期间 handleCopy 失败仍展示错误提示；同会话 session.state archived:true 立即终止旁路
+    typeText(shell, '/btw 流式复制报错校验')
+    shell.key({ kind: 'enter' })
+    const ask = [...spy.commands].reverse().find((c) => c.type === 'btw.ask')
+    if (ask?.type !== 'btw.ask') return
+    spy.emit(event('btw.state', { forkId: ask.forkId, requestId: ask.requestId, state: 'streaming', delta: '已有部分文字' }))
+    shell.btwKey({ kind: 'text', text: 'y' }, { columns: 80, screenRows: 24 })
+    rejectCopy!(new Error('pbcopy failed'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(shell.getBtw()?.note).toContain('复制失败')
+
+    spy.emit(
+      event('session.state', {
+        active: TEST_SESSION,
+        sessions: [{ id: TEST_SESSION, title: '主任务重构', archived: true, at: 1_700_000_000_001 }],
+      }),
+    )
+    expect(shell.getBtw()?.terminated).toBe(true)
 
     shell.dispose()
   })

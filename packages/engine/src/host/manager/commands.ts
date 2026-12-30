@@ -208,11 +208,32 @@ export function installCommands(ctx: ManagerContext): void {
     return { ok: true, context }
   }
 
+  function resolveActiveWorktreeRoot(session: string): string | undefined {
+    const rootSession = workRoot(session)
+    const member = store.collaboration.getMemberBySession(session)
+    const wtSession = member?.workspaceMode === 'worktree' ? session : rootSession
+    const wtId = store.worktrees.getSessionActiveWorktree(wtSession)
+    const activeWt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
+    if (activeWt !== undefined && activeWt.state === 'active' && existsSync(activeWt.path)) {
+      return activeWt.path
+    }
+    if (
+      member?.workspaceMode === 'worktree' &&
+      member.worktreePath !== undefined &&
+      existsSync(member.worktreePath)
+    ) {
+      return member.worktreePath
+    }
+    return undefined
+  }
+
   function findReadonlyBtwExecutor(
     session: string,
     switchReq: import('@magic/protocol').ModelSwitchRequest | undefined,
+    activeWorktreeRoot: string | undefined,
   ): Executor | undefined {
     const desiredKey = JSON.stringify(switchReq ?? null)
+    const desiredWorktreeKey = activeWorktreeRoot ?? ''
     for (const one of ctx.executors) {
       if (
         one.readonlyWake === true &&
@@ -221,10 +242,15 @@ export function installCommands(ctx: ManagerContext): void {
         !one.run.stopping &&
         !one.exited
       ) {
-        if ((one.readonlySwitchKey ?? 'null') === desiredKey) return one
+        if (
+          (one.readonlySwitchKey ?? 'null') === desiredKey &&
+          (one.readonlyWorktreeKey ?? '') === desiredWorktreeKey
+        ) {
+          return one
+        }
         if (ctx.btw?.hasActiveForks(one) !== true) {
           one.run.stopping = true
-          send(one, { t: 'bye', why: '只读旁路模型选择变更，旧空闲实例让位' })
+          send(one, { t: 'bye', why: '只读旁路上下文（模型或工作树）变更，旧空闲实例让位' })
           void ctx.runStops?.escalateStop(one)
         }
       }
@@ -811,6 +837,7 @@ export function installCommands(ctx: ManagerContext): void {
           },
         })
         if (res.ok) {
+          retireIdleReadonlyBtwExecutors(sid)
           const git = resolveGitObserver(options.coding).readContext(primaryRoot)
           conn.link.send({
             t: 'ev', gen: null, event: {
@@ -899,10 +926,11 @@ export function installCommands(ctx: ManagerContext): void {
           ? existingRoute.executor
           : undefined
 
+      const activeWorktreeRoot = resolveActiveWorktreeRoot(command.session)
       let executor =
         routeExecutor ??
         ctx.liveOf(command.session) ??
-        findReadonlyBtwExecutor(command.session, conn.switch)
+        findReadonlyBtwExecutor(command.session, conn.switch, activeWorktreeRoot)
       const previous = lastRuns.get(command.session)
       if (
         executor?.run.stopping ||
@@ -919,13 +947,27 @@ export function installCommands(ctx: ManagerContext): void {
         const capturedSelectedSession = conn.selectedSession
         const capturedTargetSwitchRev = connections.targetSwitchRevision(conn)
         const capturedSwitch = conn.switch
-        const wakeToken = ctx.btw?.beginPendingWake({
+        const wakeResult = ctx.btw?.beginPendingWake({
           forkId: command.forkId,
           connId: conn.id,
           session: command.session,
           requestId: command.requestId,
         })
-        const workspace = await memoryWorkspace(store, command.session, [])
+        if (wakeResult !== undefined && !wakeResult.ok) {
+          failBtw(wakeResult.reason)
+          return
+        }
+        const wakeToken = wakeResult?.token
+        let workspace: readonly string[]
+        try {
+          workspace = await memoryWorkspace(store, command.session, [])
+        } catch (error) {
+          const validOnErr = wakeToken === undefined || ctx.btw?.consumePendingWake(command.forkId, wakeToken) === true
+          if (validOnErr && !conn.link.closed) {
+            failBtw(`读取会话工作区失败：${error instanceof Error ? error.message : String(error)}`)
+          }
+          return
+        }
         const stillValidWake = wakeToken === undefined || ctx.btw?.consumePendingWake(command.forkId, wakeToken) === true
         const targetChanged =
           (connections.selectionRevision(conn) !== capturedSelectionRev &&
@@ -942,22 +984,21 @@ export function installCommands(ctx: ManagerContext): void {
           failBtw('当前会话已归档，请先恢复会话后再使用 /btw')
           return
         }
-        const rootSession = workRoot(command.session)
-        const member = store.collaboration.getMemberBySession(command.session)
-        const wtSession = member?.workspaceMode === 'worktree' ? command.session : rootSession
-        const wtId = store.worktrees.getSessionActiveWorktree(wtSession)
-        const activeWt = wtId === null ? undefined : store.worktrees.getWorktree(wtId)
-        const activeWorktreeRoot =
-          activeWt !== undefined && activeWt.state === 'active' && existsSync(activeWt.path)
-            ? activeWt.path
-            : member?.workspaceMode === 'worktree' &&
-                member.worktreePath !== undefined &&
-                existsSync(member.worktreePath)
-              ? member.worktreePath
-              : undefined
+        const postLive = ctx.liveOf(command.session)
+        const postPrev = lastRuns.get(command.session)
+        if (
+          postLive?.run.stopping ||
+          (postLive === undefined &&
+            postPrev !== undefined &&
+            (postPrev.ended === undefined || postPrev.reclaimPending || postPrev.reclaimNote !== undefined))
+        ) {
+          failBtw('该会话上一次执行正在收尾中，请稍后重试')
+          return
+        }
+        const resolvedWorktreeRoot = resolveActiveWorktreeRoot(command.session)
         executor =
-          ctx.liveOf(command.session) ??
-          findReadonlyBtwExecutor(command.session, capturedSwitch) ??
+          postLive ??
+          findReadonlyBtwExecutor(command.session, capturedSwitch, resolvedWorktreeRoot) ??
           ctx.spawn({
             session: command.session,
             explicit: false,
@@ -967,14 +1008,14 @@ export function installCommands(ctx: ManagerContext): void {
               ? { explicitWorkspace: conn.explicitWorkspace }
               : {}),
             ...(capturedSwitch === undefined ? {} : { switch: capturedSwitch }),
-            ...(activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot }),
+            ...(resolvedWorktreeRoot === undefined ? {} : { activeWorktreeRoot: resolvedWorktreeRoot }),
             environment:
               conn.remotePeer === undefined && Object.keys(conn.environment).length === 0
                 ? conn.localEnvironment
                 : conn.environment,
           }) ??
           ctx.liveOf(command.session) ??
-          findReadonlyBtwExecutor(command.session, capturedSwitch)
+          findReadonlyBtwExecutor(command.session, capturedSwitch, resolvedWorktreeRoot)
         if (executor === undefined) {
           failBtw('无法启动执行进程以处理旁路快问')
           return
@@ -1426,7 +1467,7 @@ export function installCommands(ctx: ManagerContext): void {
       // 观察类命令在上面 `history.read` / `session.list` 那两处已经返回，到不了这儿。
       const session = conn.selectedSession
       const existing = ctx.liveOf(session)
-      if (existing !== undefined && existing.writerConn !== undefined) {
+      if (existing !== undefined) {
         if (existing.run.stopping) {
           conn.link.send({
             t: 'line',
@@ -1436,7 +1477,7 @@ export function installCommands(ctx: ManagerContext): void {
           })
           return
         }
-        if (existing.writerConn !== conn.id) {
+        if (existing.writerConn !== undefined && existing.writerConn !== conn.id) {
           connections.bind(conn, existing)
           if (command.type === 'input.submit' || command.type === 'collaboration.input') {
             const occupant = clients.get(existing.writerConn)

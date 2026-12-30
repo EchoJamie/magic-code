@@ -760,7 +760,15 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
             btwData.forkTerminated === true ||
             (btwData.requestId === '' && btwData.state === 'failed')
           ) {
-            state.openBtwForks.delete(btwData.forkId)
+            if (
+              fork.previous !== undefined &&
+              msg.event.session === fork.previous.session &&
+              fork.session !== msg.event.session
+            ) {
+              fork.previous = undefined
+            } else {
+              state.openBtwForks.delete(btwData.forkId)
+            }
           } else if (droppedUncommittedFirstTurn) {
             if (fork.previous !== undefined) {
               state.openBtwForks.set(btwData.forkId, {
@@ -1639,6 +1647,24 @@ export function createClusterGateway(ctx: ClusterGatewayContext, options?: Clust
       }
 
       if (message.t === 'cmd') {
+        if (message.cmd.type === 'btw.ask') {
+          const existing = state.openBtwForks.get(message.cmd.forkId)
+          if (
+            existing !== undefined &&
+            existing.activeRequestId !== undefined &&
+            existing.activeRequestId === message.cmd.requestId
+          ) {
+            emitRemoteBtwFailed(
+              conn,
+              message.cmd.session,
+              message.cmd.forkId,
+              message.cmd.requestId,
+              true,
+              '当前旁路视窗上一轮回答仍在生成中，请先按 Esc 停止后再追问',
+            )
+            return true
+          }
+        }
         // Entry → Worker 绝不透传本机 environment 或 prefs.set。
         const ok = state.streamLink.send({ t: 'cmd', gen: message.gen, cmd: message.cmd } as unknown as Wire)
         if (!ok) {

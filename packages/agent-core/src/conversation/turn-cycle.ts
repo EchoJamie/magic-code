@@ -100,7 +100,10 @@ function ensureBatchHooks(runtime: LoopRuntime): AgentHookRegistry {
 
 // ══ 提示词材料链 ════════════════════════════════════════════════════════
 
-async function withRules(runtime: LoopRuntime, signal?: AbortSignal): Promise<string> {
+async function withRules(runtime: LoopRuntime, signal?: AbortSignal, readOnly = false): Promise<string> {
+  if (readOnly && runtime.rules?.peekPrompt !== undefined) {
+    return await runtime.rules.peekPrompt(runtime.systemPrompt, signal)
+  }
   return (await runtime.rules?.promptFor(runtime.systemPrompt, signal)) ?? runtime.systemPrompt
 }
 
@@ -191,8 +194,9 @@ export async function beforeTurn(runtime: LoopRuntime, signal: AbortSignal): Pro
 export async function buildStaticSystemPrompt(
   runtime: LoopRuntime,
   signal?: AbortSignal,
+  options?: { readonly readOnly?: boolean },
 ): Promise<string> {
-  return await withSkills(runtime, await withRules(runtime, signal), signal)
+  return await withSkills(runtime, await withRules(runtime, signal, options?.readOnly === true), signal)
 }
 
 /**

@@ -288,8 +288,10 @@ describe('Engine 旁路快问路由、流式节流与冷唤醒排队', () => {
       session: 'worker-sub-2',
       requestId: 'rw-2',
     })
+    expect(wakeToken.ok).toBe(true)
+    if (!wakeToken.ok) return
     btw.dropSession('collab-root', '协作主会话已归档')
-    expect(btw.consumePendingWake('f-wake', wakeToken)).toBe(false)
+    expect(btw.consumePendingWake('f-wake', wakeToken.token)).toBe(false)
     expect(closedOnExec).toContainEqual({ session: 'worker-sub-1', forkId: 'f-worker' })
     expect(delivered.get(4)?.at(-1)?.data).toMatchObject({
       forkId: 'f-worker',
@@ -312,8 +314,10 @@ describe('Engine 旁路快问路由、流式节流与冷唤醒排队', () => {
       session: 's-cold-2',
       requestId: 'rc-1',
     })
+    expect(cancelToken.ok).toBe(true)
+    if (!cancelToken.ok) return
     expect(btw.cancelPendingWake(6, 'f-cancel-wake', 'rc-1')).toBe(true)
-    expect(btw.consumePendingWake('f-cancel-wake', cancelToken)).toBe(false)
+    expect(btw.consumePendingWake('f-cancel-wake', cancelToken.token)).toBe(false)
     expect(delivered.get(6)?.at(-1)?.data).toMatchObject({
       forkId: 'f-cancel-wake',
       requestId: 'rc-1',
@@ -483,11 +487,13 @@ describe('Engine 旁路快问路由、流式节流与冷唤醒排队', () => {
     clock = 300
     expect(btw.bindFork({ forkId: 'f3', connId: 3, session: 's-other', executor: exec2, requestId: 'r3' })).toEqual({ ok: true })
     const wakeTok = btw.beginPendingWake({ forkId: 'f4', connId: 3, session: 's-lru', requestId: 'r4' })
+    expect(wakeTok.ok).toBe(true)
+    if (!wakeTok.ok) return
     expect(btw.getForConn(3, 'f3')?.forkId).toBe('f3')
     expect(closedOnExec).toEqual([])
 
     // 3. s-lru 容量已满（2 个在途）时 bindFork(f4) 被拒，不得提前关停 conn 3 的 f3
-    expect(btw.consumePendingWake('f4', wakeTok)).toBe(true)
+    expect(btw.consumePendingWake('f4', wakeTok.token)).toBe(true)
     const rejected = btw.bindFork({ forkId: 'f4', connId: 3, session: 's-lru', executor: exec1, requestId: 'r4' })
     expect(rejected.ok).toBe(false)
     expect(btw.getForConn(3, 'f3')?.forkId).toBe('f3')
@@ -512,6 +518,92 @@ describe('Engine 旁路快问路由、流式节流与冷唤醒排队', () => {
       requestId: 'r3',
       state: 'failed',
       forkTerminated: true,
+      beforeFirstToken: true,
+    })
+  })
+
+  test('重复同 requestId 不销毁在途 Fork、pendingWake 防跨连接劫持且发失败回滚路线并释放保活', () => {
+    const delivered = new Map<number, Extract<KernelEvent, { kind: 'btw.state' }>[]>()
+    const closedOnExec: string[] = []
+    const btw = createBtwController({
+      now: () => 1000,
+      sendToClient: (connId, event) => {
+        const list = delivered.get(connId) ?? []
+        list.push(event)
+        delivered.set(connId, list)
+      },
+      closeOnExecutor: (_exec, session, forkId) => {
+        closedOnExec.push(`${session}:${forkId}`)
+      },
+    })
+
+    const { executor: exec1 } = fakeExecutor(1, 's-1')
+    const { executor: exec2 } = fakeExecutor(2, 's-2')
+
+    // 1. 同一 forkId + 同一 requestId 在途重入必须拒绝，且不得删除运行中路由
+    expect(btw.bindFork({ forkId: 'f-dup', connId: 1, session: 's-1', executor: exec1, requestId: 'r-dup' })).toEqual({ ok: true })
+    expect(btw.bindFork({ forkId: 'f-dup', connId: 1, session: 's-1', executor: exec1, requestId: 'r-dup' }).ok).toBe(false)
+    expect(btw.getForConn(1, 'f-dup')?.activeRequestId).toBe('r-dup')
+    expect(btw.hasActiveForks(exec1)).toBe(true)
+
+    // 2. pendingWake 跨连接撞 forkId 拒止且不破坏原连接排队；bindFork 亦不删除他连接 pendingWake
+    const wA = btw.beginPendingWake({ forkId: 'f-wake-own', connId: 2, session: 's-2', requestId: 'rw-a' })
+    expect(wA.ok).toBe(true)
+    if (!wA.ok) return
+    expect(btw.beginPendingWake({ forkId: 'f-wake-own', connId: 3, session: 's-2', requestId: 'rw-b' }).ok).toBe(false)
+    expect(btw.bindFork({ forkId: 'f-wake-own', connId: 3, session: 's-2', executor: exec2, requestId: 'rw-b' }).ok).toBe(false)
+    expect(btw.consumePendingWake('f-wake-own', wA.token)).toBe(true)
+
+    // 3. 同连接连续发起 pendingWake 时，为被覆盖的旧排队请求发送终态 failed
+    const wFirst = btw.beginPendingWake({ forkId: 'f-old-w', connId: 4, session: 's-1', requestId: 'ro-1' })
+    expect(wFirst.ok).toBe(true)
+    const wSecond = btw.beginPendingWake({ forkId: 'f-new-w', connId: 4, session: 's-1', requestId: 'ro-2' })
+    expect(wSecond.ok).toBe(true)
+    expect(delivered.get(4)?.at(-1)?.data).toMatchObject({
+      forkId: 'f-old-w',
+      requestId: 'ro-1',
+      state: 'failed',
+      beforeFirstToken: true,
+      forkTerminated: true,
+    })
+
+    // 4. 跨会话复用 forkId 仍受 MAX_BTW_FORKS_PER_SESSION 约束，且切换成功时通知旧会话 forkTerminated
+    expect(btw.bindFork({ forkId: 'f-cap-2', connId: 5, session: 's-1', executor: exec1, requestId: 'rc-2' })).toEqual({ ok: true })
+    expect(btw.bindFork({ forkId: 'f-reuse-s2', connId: 6, session: 's-2', executor: exec2, requestId: 'rs-2' })).toEqual({ ok: true })
+    btw.deliverState(exec2, { forkId: 'f-reuse-s2', requestId: 'rs-2', state: 'completed' })
+    expect(btw.bindFork({ forkId: 'f-reuse-s2', connId: 6, session: 's-1', executor: exec1, requestId: 'rs-to-s1' }).ok).toBe(false)
+    btw.deliverState(exec1, { forkId: 'f-cap-2', requestId: 'rc-2', state: 'completed' })
+    expect(btw.bindFork({ forkId: 'f-reuse-s2', connId: 6, session: 's-1', executor: exec1, requestId: 'rs-to-s1' })).toEqual({ ok: true })
+    expect(closedOnExec).toContain('s-2:f-reuse-s2')
+    expect(delivered.get(6)?.some((e) => e.session === 's-2' && e.data.forkId === 'f-reuse-s2' && e.data.forkTerminated === true)).toBe(true)
+
+    // 5. executor-control 发送失败触发 onBtwSendFailed，释放路由与保活锁
+    const failedCalls: string[] = []
+    const control = createExecutorControl(() => {}, {
+      onBtwSendFailed: (exec, frame) => {
+        failedCalls.push(`${frame.forkId}:${frame.requestId}`)
+        btw.deliverState(exec, {
+          forkId: frame.forkId,
+          requestId: frame.requestId,
+          state: 'failed',
+          beforeFirstToken: true,
+          reason: '写通道失败',
+        })
+      },
+    })
+    const { executor: brokenExec } = fakeExecutor(9, 's-broken', false)
+    brokenExec.link.send = () => false
+    expect(btw.bindFork({ forkId: 'f-broken', connId: 7, session: 's-broken', executor: brokenExec, requestId: 'rb-1' })).toEqual({ ok: true })
+    control.btwAsk(brokenExec, { t: 'btw.ask', session: 's-broken', forkId: 'f-broken', requestId: 'rb-1', text: 'q' })
+    expect(btw.hasActiveForks(brokenExec)).toBe(true)
+    brokenExec.run.ready = true
+    control.ready(brokenExec)
+    expect(failedCalls).toEqual(['f-broken:rb-1'])
+    expect(btw.hasActiveForks(brokenExec)).toBe(false)
+    expect(delivered.get(7)?.at(-1)?.data).toMatchObject({
+      forkId: 'f-broken',
+      requestId: 'rb-1',
+      state: 'failed',
       beforeFirstToken: true,
     })
   })

@@ -556,11 +556,24 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
   })
 
-  const control = createExecutorControl(executor => {
-    executor.run.stopping = true
-    send(executor, { t: 'bye', why: '成员启动超时' })
-    void lateHooks.runStops.escalateStop(executor)
-  })
+  const control = createExecutorControl(
+    executor => {
+      executor.run.stopping = true
+      send(executor, { t: 'bye', why: '成员启动超时' })
+      void lateHooks.runStops.escalateStop(executor)
+    },
+    {
+      onBtwSendFailed: (executor, frame) => {
+        btw.deliverState(executor, {
+          forkId: frame.forkId,
+          requestId: frame.requestId,
+          state: 'failed',
+          beforeFirstToken: true,
+          reason: '控制通道发送至执行进程失败，请稍后重试',
+        })
+      },
+    },
+  )
 
   const btw = createBtwController({
     now,

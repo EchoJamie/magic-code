@@ -329,7 +329,7 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
       closePending = true
       const suspended = activeSuspend
       suspended.abort()
-      void suspended.done.finally(() => {
+      void suspended.done.catch(() => {}).finally(() => {
         if (unmounted) return
         unmounted = true
         applyVoice(false)
