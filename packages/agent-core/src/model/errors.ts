@@ -240,9 +240,14 @@ function readTagName(lower: string, start: number): string {
   return lower.slice(begin, idx)
 }
 
+/** 严格 1:1 保持 UTF-16 索引对齐的 ASCII 小写转换（避免 `İ` 等字符在 `.toLowerCase()` 展开导致切片错位）。 */
+function asciiLower(text: string): string {
+  return text.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32))
+}
+
 /** 线性时间（O(N)）剥离 HTML 注释、script/style 块与标签（含未闭合残片），避免正则回溯。 */
 function stripHtmlMarkup(text: string): string {
-  const lower = text.toLowerCase()
+  const lower = asciiLower(text)
   const out: string[] = []
   let i = 0
 
@@ -311,7 +316,7 @@ function sanitizeHtmlFragment(fragment: string, maxLength: number, secret?: stri
   // 先替换明文显式 secret（防含 `<...>` 的密钥被标签剥离破坏），再线性剥标签与解码实体，
   // 最后在截断前做完整脱敏（显式 secret + 通用令牌），避免通用正则过早改写尾部而漏掉实体编码的显式密钥。
   const withoutTags = stripHtmlMarkup(redactExplicitSecret(fragment, secret))
-  const decoded = stripHtmlMarkup(decodeHtmlEntities(withoutTags))
+  const decoded = stripHtmlMarkup(redactExplicitSecret(decodeHtmlEntities(withoutTags), secret))
   const normalized = decoded.replace(/\s+/g, ' ').trim()
   if (normalized.length === 0) return undefined
   const redacted = redactSecrets(normalized, secret).trim()
@@ -322,7 +327,7 @@ function sanitizeHtmlFragment(fragment: string, maxLength: number, secret?: stri
 
 /** 线性时间（O(N)）提取首个含非空明文的 `<tag>...</tag>` 内容。 */
 function extractTagText(html: string, tag: 'title' | 'h1', secret?: string | undefined): string | undefined {
-  const lower = html.toLowerCase()
+  const lower = asciiLower(html)
   const openNeedle = `<${tag}`
   const closeNeedle = `</${tag}`
   let pos = 0

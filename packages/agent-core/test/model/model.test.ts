@@ -921,19 +921,43 @@ describe('错误分档', () => {
       expect(out).toContain('***')
     }
 
-    // 含尖括号的显式 secret 在标签剥离前先脱敏
+    // 含尖括号的显式 secret（含原始尖括号与 HTML 实体编码 `&lt;...&gt;`）均在标签剥离前先脱敏
     const angleSecret = 'abc<def>ghi-secret-1234'
-    const angleOut = describeModelError(
+    for (const body of [
+      `<title>${'A'.repeat(110)}${angleSecret}</title>`,
+      `<title>Error abc&lt;def&gt;ghi-secret-1234</title>`,
+      `<title>${'A'.repeat(110)}abc&lt;def&gt;ghi-secret-1234</title>`,
+    ]) {
+      const angleOut = describeModelError(
+        apiError({ statusCode: 404, responseHeaders: { 'content-type': 'text/html' }, responseBody: body }),
+        angleSecret,
+      )
+      expect(angleOut).not.toContain('abc')
+      expect(angleOut).not.toContain('ghi-secret')
+      expect(angleOut).toContain('***')
+    }
+
+    // 非 ASCII 大小写会展开 UTF-16 长度的字符（如 `İ`）不会导致提取切片或 `<script>` 剥离错位
+    const turkishTitle = describeModelError(
       apiError({
         statusCode: 404,
         responseHeaders: { 'content-type': 'text/html' },
-        responseBody: `<title>${'A'.repeat(110)}${angleSecret}</title>`,
+        responseBody: `<html><!-- ${'İ'.repeat(20)} --><head><title>404 Not Found</title></head><body><h1>SECRET_BODY</h1></body></html>`,
       }),
-      angleSecret,
     )
-    expect(angleOut).not.toContain('abc')
-    expect(angleOut).not.toContain('ghi-secret')
-    expect(angleOut).toContain('***')
+    expect(turkishTitle).toContain('404 Not Found')
+    expect(turkishTitle).not.toContain('SECRET_BODY')
+    expect(turkishTitle).not.toContain('>')
+
+    const turkishScript = describeModelError(
+      apiError({
+        statusCode: 404,
+        responseHeaders: { 'content-type': 'text/html' },
+        responseBody: `<html><head><title>${'İ'.repeat(10)}<script>alert(1)</script>404</title></head></html>`,
+      }),
+    )
+    expect(turkishScript).toContain(`${'İ'.repeat(10)} 404`)
+    expect(turkishScript).not.toContain('alert(1)')
   })
 
   test('大体积畸形重复未闭合 HTML 标签走线性扫描，无二次回溯卡顿', () => {
