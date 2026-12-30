@@ -137,10 +137,6 @@ export function createControlHub(onError?: (error: unknown) => void): ControlHub
         // 外部服务器的一屏（读侧）——**原样转手**给**装配**（那一束连接是它编排的，
         // 同 `model.list` 之于注册表）。本域不认识 MCP，答复走事件（`mcp.catalog`，不落库）。
         return target.onMcpList()
-      case 'mcp.reconnect':
-        // 显式重连——同一条路（连接归装配）。**不在这里判服务器名认不认得**：
-        // 名字是配置里的身份，只有装配那份配置说了算（同 `grants.revoke` 的缺省之例）。
-        return target.onMcpReconnect(command.server)
       case 'model.refresh':
         // 显式刷新模型信息——**原样转手**给**装配**（模型信息缓存与在途获取在它那一层，
         // 同 `model.list` 之于注册表）。缺省那条连接由装配按「当下选中」解释，本域不猜。

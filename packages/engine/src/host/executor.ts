@@ -549,29 +549,24 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       }
 
       case 'settings.inspect':
-        link.send({ t: 'settings.synced', request: message.request, mcp: assembly.mcpServers() }); return
+        link.send({ t: 'settings.synced', request: message.request }); return
       case 'diagnostics.sync':
-        if (!validDiagnosticsChange(message.value)) { link.send({ t: 'settings.synced', request: message.request, error: '诊断设置无效', mcp: assembly.mcpServers() }); return }
+        if (!validDiagnosticsChange(message.value)) { link.send({ t: 'settings.synced', request: message.request, error: '诊断设置无效' }); return }
         diagnosticLog?.setLevel(message.value.logLevel)
         diagnosticLog?.write('info', 'diagnostics.applied', { request: message.request })
-        if (diagnosticLog) trackOperation(diagnosticLog.flush().then(() => link.send({ t: 'settings.synced', request: message.request, ...(diagnosticLog?.problem ? { error: diagnosticLog.problem } : {}), mcp: assembly.mcpServers() })))
+        if (diagnosticLog) trackOperation(diagnosticLog.flush().then(() => link.send({ t: 'settings.synced', request: message.request, ...(diagnosticLog?.problem ? { error: diagnosticLog.problem } : {}) })))
         return
       case 'settings.sync':
         if (closing) return
         trackOperation(
           assembly.refreshSettings()
             .then(() => {
-              if (!closing) link.send({ t: 'settings.synced', request: message.request, mcp: assembly.mcpServers() })
+              if (!closing) link.send({ t: 'settings.synced', request: message.request })
             })
             .catch(() => {
-              if (!closing) link.send({ t: 'settings.synced', request: message.request, error: '无法受理当前设置，请重新读取', mcp: assembly.mcpServers() })
+              if (!closing) link.send({ t: 'settings.synced', request: message.request, error: '无法受理当前设置，请重新读取' })
             }),
         )
-        return
-      case 'settings.reconnect':
-        if (closing) return
-        trackOperation(assembly.reconnectMcp(message.server).then(note => link.send({ t: 'settings.synced', request: message.request, note, mcp: assembly.mcpServers() }))
-          .catch(() => link.send({ t: 'settings.synced', request: message.request, error: '重连失败', mcp: assembly.mcpServers() })))
         return
       case 'collaboration.configure':
         if (closing) return

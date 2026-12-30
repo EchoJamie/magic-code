@@ -381,7 +381,7 @@ export function installCommands(ctx: ManagerContext): void {
           const diagnostics = await saveDiagnostics(options.magic, message.diagnostics, configStamp(configPath))
           diagnosticLog.setLevel(diagnostics.logLevel)
           const liveExecutors = [...ctx.executors].filter(executor => !executor.exited && !executor.run.stopping)
-          await Promise.all(liveExecutors.map(executor => control.settings(executor, undefined, false, diagnostics)))
+          await Promise.all(liveExecutors.map(executor => control.settings(executor, false, diagnostics)))
           if (link.closed) return
         } catch (error) {
           sendWelcomeRefusal(link, `诊断配置保存失败：${error instanceof Error ? error.message : String(error)}`)

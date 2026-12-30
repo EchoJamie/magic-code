@@ -135,7 +135,6 @@ export type Assembly = {
   tidyMemory(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>
   setGoal(session: string, request: { action: 'set'; text: string } | { action: 'pause' | 'resume' | 'stop' }): void
   refreshSettings(): Promise<void>
-  reconnectMcp(server: string): Promise<string>
   hasPendingInput(): boolean
   hasPendingLedgerInput(): boolean
   wakeCollaboration(): void
@@ -708,12 +707,6 @@ export function assemble(options: AssembleOptions): Assembly {
     sink.emit(requireActiveStamper().stamp('mcp.catalog', mcpCatalogOf(note)))
   }
 
-  const reconnectMcp = async (server: string): Promise<string> => {
-    const connection = await mcp.reconnect(server)
-    if (connection === undefined) return `没有配这一台：「${server}」——配置里 mcp.servers 的条目名才是身份`
-    return connection.state.status === 'available' ? `已重连「${server}」` : `重连没成：「${server}」`
-  }
-
   const readRules = async (targets: readonly string[] = []): Promise<RulesLoad> => (await (chain?.roleRules ?? projectRules).load(targets))
   const readSkills = async (): Promise<SkillCatalog> => (await skills.discover())
 
@@ -783,7 +776,6 @@ export function assemble(options: AssembleOptions): Assembly {
     onPathIdentify: (path, external) => identifyPath(path, external),
     onImageExport: (blob, name, mime, session) => conversation.exportImage(blob, name, mime, session),
     onMcpList: () => listMcp(),
-    onMcpReconnect: async (server) => { const note = await reconnectMcp(server); await listMcp(note) },
     onGitRefresh: () => emitGitStateForConnection(true),
     onWorktreeList: async (requestId) => {
       const primaryRoot = workspace.defaultRoot()
@@ -876,7 +868,6 @@ export function assemble(options: AssembleOptions): Assembly {
 
   return {
     refreshSettings,
-    reconnectMcp,
     compact: (session, request, signal, started) => {
       const target = chains.get(session)
       if (target === undefined) return Promise.resolve({ requestId: request.requestId, state: 'failed', reason: '目标会话未装配，未执行压缩' })

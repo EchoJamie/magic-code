@@ -145,6 +145,7 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
   let shuttingDown = false
   let lastBroadcastBlankSig = ''
   let lastSnapshotSig = ''
+  let initialReady = Object.keys(initial.servers).length === 0
 
   const inFlightCalls = new Map<string, { readonly executor: Executor; readonly controller: AbortController }>()
 
@@ -188,7 +189,7 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
 
   const pushSnapshotTo = (executor: Executor): void => {
     if (shuttingDown || !isLiveExecutor(executor)) return
-    executor.link.send({ t: 'mcp.sync', servers: snapshot() })
+    executor.link.send({ t: 'mcp.sync', servers: snapshot(), ready: initialReady })
   }
 
   const broadcastUpdate = (): void => {
@@ -199,12 +200,12 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
     ctx.probed = nextProbed
 
     const snap = snapshot()
-    const nextSnapSig = JSON.stringify(snap)
+    const nextSnapSig = JSON.stringify({ ready: initialReady, servers: snap })
     if (nextSnapSig !== lastSnapshotSig) {
       lastSnapshotSig = nextSnapSig
       for (const executor of executors) {
         if (isLiveExecutor(executor)) {
-          executor.link.send({ t: 'mcp.sync', servers: snap })
+          executor.link.send({ t: 'mcp.sync', servers: snap, ready: initialReady })
         }
       }
     }
@@ -271,19 +272,25 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
   if (initialHasServers) {
     servers = createServersInstance(initial.servers)
     readyPromise = servers.ready().then(
-      () => { broadcastUpdate() },
-      () => { broadcastUpdate() },
+      () => {
+        initialReady = true
+        broadcastUpdate()
+      },
+      () => {
+        initialReady = true
+        broadcastUpdate()
+      },
     )
     // 先行落盘初始 connecting/idle 读数。
     ctx.mcpCatalog = catalog()
     ctx.probed = probed()
     lastBroadcastBlankSig = JSON.stringify(ctx.mcpCatalog)
-    lastSnapshotSig = JSON.stringify(snapshot())
+    lastSnapshotSig = JSON.stringify({ ready: initialReady, servers: snapshot() })
   } else {
     ctx.mcpCatalog = []
     ctx.probed = []
     lastBroadcastBlankSig = '[]'
-    lastSnapshotSig = '[]'
+    lastSnapshotSig = JSON.stringify({ ready: initialReady, servers: [] })
   }
 
   const sync = async (
@@ -303,12 +310,18 @@ export function installMcpHost(ctx: ManagerContext, initial: InitialMcpHostConfi
 
     if (servers === undefined) {
       if (Object.keys(nextServers).length === 0) {
+        initialReady = true
         broadcastUpdate()
         return
       }
+      initialReady = false
       servers = createServersInstance(nextServers)
       readyPromise = servers.ready()
-      await readyPromise
+      try {
+        await readyPromise
+      } finally {
+        initialReady = true
+      }
       broadcastUpdate()
       return
     }

@@ -82,6 +82,23 @@ private func roundTrip<T: Codable>(_ type: T.Type, _ json: String) throws -> T {
     )))
 }
 
+@Test func runtimeResultUsesEngineLevelMcpCatalog() throws {
+    let response = try roundTrip(CompanionResponse.self, """
+    {"t":"native.runtime.result","request":"r5","serviceInstance":"engine","canChangeData":true,
+     "mcp":[
+       {"server":"docs","transport":"http","state":{"status":"available"},"tools":["search"],"rejected":[]},
+       {"server":"locked","transport":"stdio","state":{"status":"unavailable","reason":"找不到可执行文件"},
+        "tools":[],"rejected":[{"tool":"bad tool","reason":"名称不合规"}]}
+     ]}
+    """)
+    guard case let .nativeRuntimeResult(result) = response else { Issue.record("缺少运行态应答"); return }
+    #expect(result.canChangeData == true)
+    #expect(result.mcp?.count == 2)
+    #expect(result.mcp?.first?.state == .available)
+    #expect(result.mcp?.last?.state == .unavailable(.init(reason: "找不到可执行文件")))
+    #expect(result.mcp?.last?.rejected == [.init(tool: "bad tool", reason: "名称不合规")])
+}
+
 @Test func oversizedLineDoesNotDiscardFollowingFrames() {
     var lines = JSONLines()
     #expect(lines.append(Data(repeating: 65, count: WIRE_MESSAGE_BUDGET_BYTES)).isEmpty)

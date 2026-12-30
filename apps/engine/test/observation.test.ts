@@ -201,7 +201,7 @@ describe('无执行者的真实只读目录', () => {
     writeFileSync(join(g.base, 'config.json'), '{broken')
     for (const command of [
       { type: 'session.list' }, { type: 'history.read' }, { type: 'model.switch', choice: 'cantrip' },
-      { type: 'mcp.reconnect', server: 'real' }, { type: 'input.submit', text: '明确输入' },
+      { type: 'input.submit', text: '明确输入' },
     ] satisfies Command[]) expect(await query(command, g.context)).toBeUndefined()
     await expect(query({ type: 'model.list' }, g.context)).rejects.toThrow('config.json')
     expect(await g.store.listSessions()).toEqual([])

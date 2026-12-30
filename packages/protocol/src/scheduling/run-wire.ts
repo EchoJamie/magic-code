@@ -1,7 +1,6 @@
 import type { ClusterAction, ClusterNodeId, ClusterProjection, WorkOrigin, WorkspaceCandidate } from '../shared/cluster.ts'
 import type { ModelChoice } from '../shared/model.ts'
 import type { Diagnostics, DiagnosticsChange } from '../shared/diagnostics.ts'
-import type { McpCatalogRow } from '../conversation/events.ts'
 import type { AgentModelConfig } from '../conversation/work-coordination.ts'
 import type { CollaborationReply, CollaborationRequest } from '../conversation/work-coordination-control.ts'
 import type { NativeRequest, NativeResponse, ServiceIdentity } from '../conversation/native.ts'
@@ -277,7 +276,7 @@ export type ExecutorToManager =
   | { readonly t: 'compact.started'; readonly requestId: string }
   | { readonly t: 'compact.result'; readonly requestId: string; readonly state: import('../conversation/control.ts').CompactState }
   | { readonly t: 'memory.tidy.result'; readonly requestId: string; readonly state: import('../conversation/events.ts').EventDataOf['memory.tidy.state'] }
-  | { readonly t: 'settings.synced'; readonly request: string; readonly note?: string; readonly error?: string; readonly mcp: readonly McpCatalogRow[] }
+  | { readonly t: 'settings.synced'; readonly request: string; readonly note?: string; readonly error?: string }
   | { readonly t: 'collaboration.request'; readonly requestId: string; readonly request: CollaborationRequest }
   | { readonly t: 'collaboration.changed' }
   | { readonly t: 'collaboration.configured'; readonly requestId: string; readonly result: { readonly ok: true } | { readonly ok: false; readonly reason: string } }
@@ -386,12 +385,11 @@ export type ManagerToExecutor =
   | { readonly t: 'settings.inspect'; readonly request: string }
   | { readonly t: 'diagnostics.sync'; readonly request: string; readonly value: Diagnostics }
   | { readonly t: 'settings.sync'; readonly request: string }
-  | { readonly t: 'settings.reconnect'; readonly request: string; readonly server: string }
   | { readonly t: 'collaboration.reply'; readonly requestId: string; readonly reply: CollaborationReply }
   | { readonly t: 'worktree.reply'; readonly requestId: string; readonly reply: import('../worktree/types.ts').WorktreeOperationReply }
   | { readonly t: 'schedule.reply'; readonly requestId: string; readonly reply: ScheduleExecutorReply }
   /** Engine 主进程推送的 MCP 服务器完整快照（绕过 ready 门直接送达）。 */
-  | { readonly t: 'mcp.sync'; readonly servers: readonly import('../shared/mcp.ts').McpServerSnapshot[] }
+  | { readonly t: 'mcp.sync'; readonly servers: readonly import('../shared/mcp.ts').McpServerSnapshot[]; readonly ready: boolean }
   /** Engine 主进程回传的 MCP 代理调用结果（绕过 ready 门直接送达）。 */
   | { readonly t: 'mcp.result'; readonly requestId: string; readonly outcome: import('../shared/mcp.ts').McpCallOutcome }
   | { readonly t: 'collaboration.wake' }

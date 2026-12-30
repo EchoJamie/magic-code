@@ -220,42 +220,28 @@ describe('`/mcp <服务器>` · 那一台的明细', () => {
   })
 })
 
-describe('`/mcp reconnect <服务器>` · 显式重连', () => {
-  test('发的是 `mcp.reconnect`；答复那一句留成回执，读数照新的一份铺', () => {
-    const app = live()
-    app.type('/mcp reconnect remote')
-    app.press(ENTER)
-
-    expect(app.spy.commands).toEqual([{ type: 'skills.list' }, {"local":true,ref:expect.any(String),"refs":[],"text":"/mcp reconnect remote","type":"input.submit"}, { type: 'mcp.reconnect', server: 'remote' }])
-
-    // 重连的答复：新读数 ＋ 一句结果
-    app.spy.emit(
-      event('mcp.catalog', {
-        servers: [server({ tools: ['echo', 'snapshot', 'late'] })],
-        note: '已重连「remote」',
-      }),
-    )
-
-    // 抽屉照着新的那一份铺（这一台点名开的就是明细那一屏）
-    expect(app.picker()?.rows.map((row) => row.label)).toEqual(['echo', 'snapshot', 'late'])
-    expect(app.said()).toContain('已重连「remote」')
-  })
-
-  test('`reconnect-db` 这种**合法服务器名**不当成重连指令（按完整命令词认）', () => {
-    const app = live()
-    open(app, { servers: [server({ server: 'reconnect-db', tools: ['echo'] })] }, '/mcp reconnect-db')
-
-    expect(app.spy.commands).toEqual([{ type: 'skills.list' }, {"local":true,ref:expect.any(String),"refs":[],"text":"/mcp reconnect-db","type":"input.submit"}, { type: 'mcp.list' }])
-    expect(app.picker()?.rows.map((row) => row.label)).toEqual(['echo']) // 开的是它的明细
-  })
-
-  test('没说要重连哪一台：回一句用法，不发命令', () => {
+describe('`/mcp` 只读参数查询', () => {
+  test('`/mcp reconnect` 与 `/mcp reconnect-db` 均按普通服务器名只读查询', () => {
     const app = live()
     app.type('/mcp reconnect')
     app.press(ENTER)
 
-    expect(app.spy.commands).toEqual([{ type: 'skills.list' }, {"local":true,ref:expect.any(String),"refs":[],"text":"/mcp reconnect","type":"input.submit"}])
-    expect(app.view().toast?.message).toContain('/mcp reconnect <名字>')
+    expect(app.spy.commands).toEqual([{ type: 'skills.list' }, { local: true, ref: expect.any(String), refs: [], text: '/mcp reconnect', type: 'input.submit' }, { type: 'mcp.list' }])
+    app.spy.emit(event('mcp.catalog', { servers: [server({ server: 'reconnect', tools: ['ping'] })] }))
+    expect(app.picker()?.rows.map((row) => row.label)).toEqual(['ping'])
+
+    const app2 = live()
+    open(app2, { servers: [server({ server: 'reconnect-db', tools: ['echo'] })] }, '/mcp reconnect-db')
+    expect(app2.spy.commands).toEqual([{ type: 'skills.list' }, { local: true, ref: expect.any(String), refs: [], text: '/mcp reconnect-db', type: 'input.submit' }, { type: 'mcp.list' }])
+    expect(app2.picker()?.rows.map((row) => row.label)).toEqual(['echo'])
+  })
+
+  test('`/mcp reconnect remote` 不再拆成重连子命令，而是按服务器名走 `mcp.list`', () => {
+    const app = live()
+    app.type('/mcp reconnect remote')
+    app.press(ENTER)
+
+    expect(app.spy.commands).toEqual([{ type: 'skills.list' }, { local: true, ref: expect.any(String), refs: [], text: '/mcp reconnect remote', type: 'input.submit' }, { type: 'mcp.list' }])
   })
 })
 

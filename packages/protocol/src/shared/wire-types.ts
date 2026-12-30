@@ -472,7 +472,6 @@ export type CommandRoutes = {
   onPathIdentify(path: string, external?: true): void
   onImageExport(blob: BlobRef, name: string, mime: string, session?: SessionId): void
   onMcpList(): void
-  onMcpReconnect(server: string): void
   onWebList(): void
   onWebConfigure(provider: string | null): void
 }

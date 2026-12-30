@@ -252,7 +252,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
     runtime: {
       read: () => uninitialized('runtime.read'),
-      reconnect: () => uninitialized('runtime.reconnect'),
     },
     native: {
       hasDesktopObserver: false,
@@ -991,21 +990,11 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     read: async () => {
       await ctx.mcpHost.syncFromDiskIfChanged()
       await ctx.mcpHost.ready()
-      const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping)
-      const hostServers = ctx.mcpHost.catalog()
+      ctx.mcpHost.refreshIfStale()
       return {
         canChangeData: !(await ctx.localNativeWorks()).some(work => work.affected) && executors.size === 0,
-        mcp: current.flatMap(executor => executor.run.session === null ? [] : [{
-          session: executor.run.session,
-          gen: ctx.workStopGeneration(executor.run.session),
-          servers: hostServers,
-        }]),
+        mcp: ctx.mcpHost.catalog(),
       }
-    },
-    reconnect: async () => {
-      await ctx.mcpHost.syncFromDiskIfChanged()
-      ctx.mcpHost.refreshIfStale()
-      return 'MCP 连接由 Engine 自动管理'
     },
   }
 
@@ -1272,14 +1261,6 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       )
       return res.ok ? res.result : { ok: false, error: res.error }
     },
-    async runtimeReconnect(peerNodeId, input) {
-      const res = await router.callRpc<Awaited<ReturnType<NonNullable<NativeRemoteRouter['runtimeReconnect']>>>>(
-        peerNodeId,
-        'native.runtime.reconnect',
-        input as Record<string, unknown>,
-      )
-      return res.ok ? res.result : { error: res.error }
-    },
   }
 
   ctx.native = createNativeServer({
@@ -1352,7 +1333,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     const syncTasks: Promise<unknown>[] = [mcpSyncTask]
     for (const executor of current) {
       syncTasks.push(
-        control.settings(executor, undefined, false, diagnostics).catch(error => {
+        control.settings(executor, false, diagnostics).catch(error => {
           if (ctx.stopped || executor.exited || executor.run.stopping || executor.run.ended !== undefined) return
           if (applySeq !== configApplySeq) return
           diagnosticLog.write('warn', 'configuration.diagnostics.sync-failed', { ...identity, run: String(executor.gen) })

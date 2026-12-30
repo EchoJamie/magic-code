@@ -141,7 +141,6 @@ describe('insert yield system integration (Layer 2)', () => {
           }, { once: true })
         }),
         close: async () => {},
-        reconnect: async () => {},
       }
       const [mcpTool] = defineMcpTools(mcpConn)
 
@@ -419,7 +418,6 @@ describe('insert yield system integration (Layer 2)', () => {
           opts?.signal?.addEventListener('abort', () => reject(new Error('mcp aborted')), { once: true })
         }),
         close: async () => {},
-        reconnect: async () => {},
       }
       const [mcpTool] = defineMcpTools(mcpConn)
 

@@ -320,20 +320,6 @@ export function installClusterBridge(ctx: ManagerContext): () => void {
 
     ctx.router.registerRpcHandler('native.runtime.read', () => ctx.runtime.read()),
 
-    ctx.router.registerRpcHandler('native.runtime.reconnect', async (_peer, params) => {
-      if (ctx.stopped || !ctx.available) {
-        throw new ClusterRpcError('UNSUPPORTED', '远端 Engine 正在退出')
-      }
-      const session = requireString(params, 'session')
-      const gen = params['gen']
-      const name = requireString(params, 'name')
-      if (typeof gen !== 'number' || !Number.isInteger(gen)) {
-        throw new ClusterRpcError('INVALID_PARAMS', '非法的 gen 参数')
-      }
-      const note = await ctx.runtime.reconnect(session, gen, name)
-      return { ...await ctx.runtime.read(), note }
-    }),
-
     ctx.router.registerStreamHandler('client', (peerNodeId, _streamId, link) => {
       if (ctx.stopped || !ctx.available) {
         return { ok: false, code: 'UNSUPPORTED', error: '远端 Engine 正在退出，暂不可接入' }

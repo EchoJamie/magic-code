@@ -1423,23 +1423,6 @@ public struct CompanionRequestNativeRuntimeRead: Codable, Hashable, Sendable {
     }
 }
 
-public struct CompanionRequestNativeRuntimeReconnect: Codable, Hashable, Sendable {
-    public var request: String
-    public var serviceInstance: String
-    public var session: String
-    public var nodeId: String?
-    public var gen: Double
-    public var name: String
-    public init(request: String, serviceInstance: String, session: String, nodeId: String? = nil, gen: Double, name: String) {
-        self.request = request
-        self.serviceInstance = serviceInstance
-        self.session = session
-        self.nodeId = nodeId
-        self.gen = gen
-        self.name = name
-    }
-}
-
 public struct CompanionRequestNativeInspect: Codable, Hashable, Sendable {
     public var request: String
     public var session: String
@@ -1819,7 +1802,6 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
     case nativeEngineStop(CompanionRequestNativeEngineStop)
     case nativeRefresh
     case nativeRuntimeRead(CompanionRequestNativeRuntimeRead)
-    case nativeRuntimeReconnect(CompanionRequestNativeRuntimeReconnect)
     case nativeInspect(CompanionRequestNativeInspect)
     case nativeStop(CompanionRequestNativeStop)
     case nativeRead(CompanionRequestNativeRead)
@@ -1855,7 +1837,6 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
         case "native.engine.stop": self = .nativeEngineStop(try CompanionRequestNativeEngineStop(from: decoder))
         case "native.refresh": self = .nativeRefresh
         case "native.runtime.read": self = .nativeRuntimeRead(try CompanionRequestNativeRuntimeRead(from: decoder))
-        case "native.runtime.reconnect": self = .nativeRuntimeReconnect(try CompanionRequestNativeRuntimeReconnect(from: decoder))
         case "native.inspect": self = .nativeInspect(try CompanionRequestNativeInspect(from: decoder))
         case "native.stop": self = .nativeStop(try CompanionRequestNativeStop(from: decoder))
         case "native.read": self = .nativeRead(try CompanionRequestNativeRead(from: decoder))
@@ -1940,9 +1921,6 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
         case .nativeRuntimeRead(let payload):
             try c.encode("native.runtime.read", forKey: .t)
             try payload.encode(to: encoder)
-        case .nativeRuntimeReconnect(let payload):
-            try c.encode("native.runtime.reconnect", forKey: .t)
-            try payload.encode(to: encoder)
         case .nativeInspect(let payload):
             try c.encode("native.inspect", forKey: .t)
             try payload.encode(to: encoder)
@@ -1992,7 +1970,6 @@ public enum CompanionRequest: Codable, Hashable, Sendable {
         case .nativeEngineStop(let payload): payload.request
         case .nativeRefresh: nil
         case .nativeRuntimeRead(let payload): payload.request
-        case .nativeRuntimeReconnect(let payload): payload.request
         case .nativeInspect(let payload): payload.request
         case .nativeStop(let payload): payload.request
         case .nativeRead: nil
@@ -3949,38 +3926,82 @@ public struct CompanionResponseNativeStopped: Codable, Hashable, Sendable {
     }
 }
 
-public struct CompanionResponseNativeRuntimeResultMcp: Codable, Hashable, Sendable {
-    public var session: String
-    public var gen: Double?
-    public var servers: [JSONValue]
-    public init(session: String, gen: Double?, servers: [JSONValue]) {
-        self.session = session
-        self.gen = gen
-        self.servers = servers
+public enum McpCatalogRowTransport: String, CaseIterable, Codable, Hashable, Sendable {
+    case stdio = "stdio"
+    case http = "http"
+}
+
+public struct McpCatalogRowStateUnavailable: Codable, Hashable, Sendable {
+    public var reason: String
+    public init(reason: String) {
+        self.reason = reason
     }
-    private enum CodingKeys: String, CodingKey { case session, gen, servers }
+}
+
+public enum McpCatalogRowState: Codable, Hashable, Sendable {
+    case idle
+    case connecting
+    case available
+    case unavailable(McpCatalogRowStateUnavailable)
+    private enum Tag: String, CodingKey { case status }
     public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.session = try c.decode(String.self, forKey: .session)
-        self.gen = try c.decode(Double?.self, forKey: .gen)
-        self.servers = try c.decode([JSONValue].self, forKey: .servers)
+        let c = try decoder.container(keyedBy: Tag.self)
+        switch try c.decode(String.self, forKey: .status) {
+        case "idle": self = .idle
+        case "connecting": self = .connecting
+        case "available": self = .available
+        case "unavailable": self = .unavailable(try McpCatalogRowStateUnavailable(from: decoder))
+        default: throw DecodingError.dataCorruptedError(forKey: .status, in: c, debugDescription: "McpCatalogRowState")
+        }
     }
     public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(self.session, forKey: .session)
-        try c.encode(self.gen, forKey: .gen)
-        try c.encode(self.servers, forKey: .servers)
+        var c = encoder.container(keyedBy: Tag.self)
+        switch self {
+        case .idle:
+            try c.encode("idle", forKey: .status)
+        case .connecting:
+            try c.encode("connecting", forKey: .status)
+        case .available:
+            try c.encode("available", forKey: .status)
+        case .unavailable(let payload):
+            try c.encode("unavailable", forKey: .status)
+            try payload.encode(to: encoder)
+        }
+    }
+}
+
+public struct McpCatalogRowRejected: Codable, Hashable, Sendable {
+    public var tool: String
+    public var reason: String
+    public init(tool: String, reason: String) {
+        self.tool = tool
+        self.reason = reason
+    }
+}
+
+public struct McpCatalogRow: Codable, Hashable, Sendable {
+    public var server: String
+    public var transport: McpCatalogRowTransport
+    public var state: McpCatalogRowState
+    public var tools: [String]
+    public var rejected: [McpCatalogRowRejected]
+    public init(server: String, transport: McpCatalogRowTransport, state: McpCatalogRowState, tools: [String], rejected: [McpCatalogRowRejected]) {
+        self.server = server
+        self.transport = transport
+        self.state = state
+        self.tools = tools
+        self.rejected = rejected
     }
 }
 
 public struct CompanionResponseNativeRuntimeResult: Codable, Hashable, Sendable {
     public var request: String
     public var serviceInstance: String
-    public var mcp: [CompanionResponseNativeRuntimeResultMcp]?
+    public var mcp: [McpCatalogRow]?
     public var canChangeData: Bool?
     public var error: String?
     public var note: String?
-    public init(request: String, serviceInstance: String, mcp: [CompanionResponseNativeRuntimeResultMcp]? = nil, canChangeData: Bool? = nil, error: String? = nil, note: String? = nil) {
+    public init(request: String, serviceInstance: String, mcp: [McpCatalogRow]? = nil, canChangeData: Bool? = nil, error: String? = nil, note: String? = nil) {
         self.request = request
         self.serviceInstance = serviceInstance
         self.mcp = mcp

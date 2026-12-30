@@ -49,8 +49,7 @@ import { createStdioConnection } from './stdio.ts'
  * 一束连接——**生命周期的那三件**（起手 / 等落定 / 释放）。
  *
  * 「应用层管理连接生命周期」落在这一处：装配造它、等它、收它；工具域只看见
- * `connections` 里那几条端口。**查询与管理**（`/mcp` 那一屏、显式重连）也接在这一束上
- * ——状态在每条连接的 `state` 里、重连是它自己的 `reconnect()`，不必另造一本账。
+ * `connections` 里那几条端口。查询（`/mcp`）也接在这一束上——状态在每条连接的 `state` 里，不必另造一本账。
  */
 export type McpServers = {
   /** 按配置顺序（键序）——**身份就是这里的顺序与名字**。 */
@@ -62,13 +61,6 @@ export type McpServers = {
    * 失败的那几条落成 `unavailable`（报缘由，**不拖垮内置工具**）。
    */
   ready(): Promise<void>
-  /**
-   * 显式重连一台（`/mcp reconnect <服务器>`）——**放掉旧的、重走一趟起手与发现**。
-   *
-   * 交回**那一条连接**（`undefined` ＝ 没有这一台）——调用方读它的 `state` 给回执：
-   * 「找到了这一台」不等于「连上了」（要认证的对端照样落成不可用）。
-   */
-  reconnect(server: string): Promise<McpConnection | undefined>
   /** 非阻塞按需保鲜所有连接（离线退避到期自动重连、活跃且超 TTL 异步刷新目录）。 */
   refreshIfStale(): void
   /**
@@ -350,13 +342,6 @@ export function createMcpServers(options: McpServersOptions): McpServers {
     },
     ready: async () => {
       await Promise.all(starting)
-    },
-    reconnect: async (server) => {
-      const found = entries.get(server)?.connection
-      if (found === undefined) return undefined
-
-      await found.reconnect()
-      return found
     },
     refreshIfStale: () => {
       for (const entry of entries.values()) {

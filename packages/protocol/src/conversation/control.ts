@@ -366,21 +366,6 @@ export type PathIdentify = {
 export type McpList = { readonly type: 'mcp.list' }
 
 /**
- * `mcp.reconnect`——**显式重连一台外部服务器**。
- *
- * 与 `grants.revoke` 同一个姿势：**不是读面**，而是一次用户动作（`/mcp reconnect <服务器>`）；
- * 答复照走 `mcp.catalog`——重连之后那一屏要能立刻说清新的状态与工具表。
- *
- * **不重放业务调用**：重做的只有连接与发现。认不出的服务器名不当作错误（清单照给，
- * 缘由写在答复的 `note` 上）。
- */
-export type McpReconnect = {
-  readonly type: 'mcp.reconnect'
-  /** 重连哪一台——配置里的条目名（**身份**）。 */
-  readonly server: string
-}
-
-/**
  * **导出原图**——把记录里那张图的字节取回客户端，由客户端落盘并给出本地路径。
  *
  * 答复走事件（`image.exported`，**不落库**）：工作侧按会话归属校验后回传 base64 字节，客户端本地写盘。
@@ -505,7 +490,6 @@ export type Command = import('./background.ts').BackgroundCommandRequest
   | PathList
   | PathIdentify
   | McpList
-  | McpReconnect
   | ImageExport
   | GitRefresh
   | WorktreeList

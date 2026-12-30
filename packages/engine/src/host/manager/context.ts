@@ -162,9 +162,8 @@ export type NativeSessionsQuery = {
 type ManagerRuntime = {
   read(): Promise<{
     canChangeData: boolean
-    mcp: { session: string; gen: number | null; servers: readonly McpCatalogRow[] }[]
+    mcp: readonly McpCatalogRow[]
   }>
-  reconnect(session: string, gen: number, name: string): Promise<string>
 }
 
 /** 一摊运行的全部可变状态与跨模块助手；模块只通过这一份对象读写。 */

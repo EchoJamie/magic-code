@@ -24,7 +24,6 @@ export type NativeRemoteRouter = {
   delivered(nodeId: ClusterNodeId, receiver: string, ids: readonly string[]): Promise<void>
   answerQuestion(nodeId: ClusterNodeId, answer: QuestionAnswer): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   toggleGoal(nodeId: ClusterNodeId, input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }): Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
-  runtimeReconnect?(nodeId: ClusterNodeId, input: { readonly session: string; readonly gen: number; readonly name: string }): Promise<{ readonly mcp?: readonly { readonly session: string; readonly gen: number | null; readonly servers: readonly unknown[] }[]; readonly canChangeData?: boolean; readonly note?: string; readonly error?: string }>
 }
 
 export async function readNativeMemory(
@@ -107,7 +106,7 @@ export type NativeServerOptions = {
   readonly evidencePaths?: () => readonly string[]
   readonly engineStop?: (request: string, idleOnly: boolean) => Promise<void>
   readonly stop: (session: string, gen: number, report: (phase: StopPhase, note?: string) => void) => void
-  readonly runtime?: { read(): Promise<Pick<Extract<NativeResponse, { t: 'native.runtime.result' }>, 'mcp' | 'canChangeData'>>; reconnect(session: string, gen: number, name: string): Promise<string> }
+  readonly runtime?: { read(): Promise<Pick<Extract<NativeResponse, { t: 'native.runtime.result' }>, 'mcp' | 'canChangeData'>> }
   readonly answerQuestion?: (answer: QuestionAnswer) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   readonly toggleGoal?: (input: { readonly session: string; readonly action: 'set' | 'pause' | 'resume' | 'stop'; readonly text?: string }) => Promise<{ readonly ok: boolean; readonly note?: string; readonly error?: string }>
   readonly cluster?: () => ClusterProjection
@@ -284,10 +283,10 @@ export function createNativeServer(options: NativeServerOptions) {
           void result.finally(() => { engineStops.delete(message.request) })
           break
         }
-        case 'native.runtime.read': case 'native.runtime.reconnect': {
+        case 'native.runtime.read': {
           const target = { t: 'native.runtime.result' as const, request: message.request, serviceInstance: options.identity.serviceInstance }
           const failure = (error: string): NativeResponse => ({ ...target, error })
-          if (closed || !options.accepting() || (message.t === 'native.runtime.reconnect' && message.serviceInstance !== options.identity.serviceInstance)) {
+          if (closed || !options.accepting()) {
             link.send(failure('Engine 已重启或正在停止，请刷新状态')); break
           }
           const owned = runtimeRequests.get(link) ?? new Map<string, { signature: string; result: Promise<NativeResponse> }>()
@@ -301,18 +300,8 @@ export function createNativeServer(options: NativeServerOptions) {
           }
           const result = (async (): Promise<NativeResponse> => {
             try {
-              if (message.t === 'native.runtime.reconnect' && isRemoteNode(message.nodeId)) {
-                if (!options.remote?.runtimeReconnect) return failure('当前服务不支持跨节点重连')
-                const remote = await options.remote.runtimeReconnect(message.nodeId, {
-                  session: message.session,
-                  gen: message.gen,
-                  name: message.name,
-                })
-                return { ...target, ...remote }
-              }
               if (!options.runtime) return failure('运行状态不可用')
-              const note = message.t === 'native.runtime.reconnect' ? await options.runtime.reconnect(message.session, message.gen, message.name) : undefined
-              return { ...target, ...await options.runtime.read(), ...(note === undefined ? {} : { note }) }
+              return { ...target, ...await options.runtime.read() }
             } catch (error) { return failure(error instanceof Error ? error.message : String(error)) }
           })()
           owned.set(message.request, { signature, result })

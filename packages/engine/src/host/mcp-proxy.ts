@@ -113,15 +113,12 @@ export function createProxyMcpServers(options: ProxyMcpServersOptions): ProxyMcp
           })
         },
         close: async () => {},
-        reconnect: async () => {
-          link.send({ t: 'mcp.refresh' })
-        },
       },
     }
     return entry
   }
 
-  const applySync = (snapshots: readonly McpServerSnapshot[]): void => {
+  const applySync = (snapshots: readonly McpServerSnapshot[], ready: boolean): void => {
     if (closed) return
     const nextConnections: McpConnection[] = []
     const seen = new Set<string>()
@@ -145,13 +142,13 @@ export function createProxyMcpServers(options: ProxyMcpServersOptions): ProxyMcp
       if (!seen.has(name)) entries.delete(name)
     }
     connections = nextConnections
-    settleInitial()
+    if (ready) settleInitial()
     onChange?.()
   }
 
   link.onMessage((message) => {
     if (message.t === 'mcp.sync') {
-      applySync(message.servers)
+      applySync(message.servers, message.ready)
       return
     }
     if (message.t === 'mcp.result') {
@@ -197,12 +194,6 @@ export function createProxyMcpServers(options: ProxyMcpServersOptions): ProxyMcp
         }
       })()
       return readyPromise
-    },
-    reconnect: async (server) => {
-      const found = entries.get(server)?.connection
-      if (found === undefined) return undefined
-      link.send({ t: 'mcp.refresh' })
-      return found
     },
     refreshIfStale: () => {
       if (closed) return

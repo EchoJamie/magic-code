@@ -1,7 +1,7 @@
 /**
  * Engine 装配层 MCP 系统边界（stdio + Streamable HTTP）：
  * 发现→审批→调用→落账→回填、名字违规与重名隔离、_ 前缀合法调用、spawnboom 进程组清理、
- * 单服故障隔离、超时/断连/取消、崩溃不重放、mcp.list / mcp.reconnect 与停机清理脱敏。
+ * 单服故障隔离、超时/断连/取消、崩溃不重放、mcp.list 与停机清理脱敏。
  */
 
 import { afterEach, describe, expect, test } from 'bun:test'
@@ -25,6 +25,7 @@ import {
   type ExecutorSpawn,
   type ExecutorSpawned,
 } from '../src/index.ts'
+import { createProxyMcpServers } from '../src/host/mcp-proxy.ts'
 import { eventsOfKind, magicAt, readDatabase, validConfig, writeConfig } from './support/faux-stage.ts'
 import { connectManager, localLinks, waitUntil } from './support/runtime.ts'
 
@@ -379,23 +380,6 @@ describe('Streamable HTTP 共存、查询脱敏、显式重连与停机清理', 
       expect(callsOf(http.log, 'echo').map((c) => (c.args as Record<string, unknown>)['text'])).toEqual(['走 http'])
       expect(JSON.stringify(stage.lastRequests())).not.toContain(sentinel)
       expect(JSON.stringify(shell.events)).not.toContain(sentinel)
-
-      const reconEvents: KernelEvent[] = []
-      const notedCatalogs = () => eventsOfKind(reconEvents, 'mcp.catalog').filter((e) => e.data.note !== undefined)
-      const off = assembly.shell.subscribe((e) => reconEvents.push(e))
-      assembly.shell.send({ type: 'mcp.reconnect', server: 'remote' })
-      await until(() => notedCatalogs().length >= 1, 'reconnect ok')
-      expect(notedCatalogs()[0]?.data.note).toContain('已重连')
-      expect(callsOf(http.log, 'echo')).toHaveLength(1)
-
-      assembly.shell.send({ type: 'mcp.reconnect', server: 'locked' })
-      await until(() => notedCatalogs().length >= 2, 'reconnect failed')
-      expect(notedCatalogs()[1]?.data.note).toContain('重连没成')
-
-      assembly.shell.send({ type: 'mcp.reconnect', server: '没这一台' })
-      await until(() => notedCatalogs().length >= 3, 'reconnect unknown')
-      expect(notedCatalogs()[2]?.data.note).toContain('没有配这一台')
-      off()
 
       await assembly.shutdown()
       const httpEvents = readFileSync(http.log, 'utf8')
@@ -858,10 +842,8 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
         'native runtime read',
       )
       expect(
-        rtResult.mcp?.some((entry) =>
-          entry.servers.map((s) => (s as { readonly server?: string }).server).join(',') === 'beta',
-        ),
-      ).toBe(true)
+        rtResult.mcp?.map((s) => s.server),
+      ).toEqual(['beta'])
 
       // ⑤ 新连接的空白客户端 welcome.mcp（ctx.probed）与原生 projection 均已同步为最新配置（不再冻结在启动态）
       const latestProjection = await waitUntil(
@@ -953,7 +935,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
             return
           }
           if (msg.t === 'diagnostics.sync' || msg.t === 'settings.inspect') {
-            agentLink.send({ t: 'settings.synced', request: msg.request, mcp: [] })
+            agentLink.send({ t: 'settings.synced', request: msg.request })
             return
           }
           if (msg.t === 'bye') exit('主动收尾')
@@ -1246,16 +1228,13 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
               return
             }
             if (msg.t === 'diagnostics.sync') {
-              agentLink.send({ t: 'settings.synced', request: msg.request, mcp: [] })
+              agentLink.send({ t: 'settings.synced', request: msg.request })
               return
             }
             if (msg.t === 'settings.sync') {
               agentLink.send({
                 t: 'settings.synced',
                 request: msg.request,
-                mcp: [
-                  { server: 'alpha', transport: 'http', state: { status: 'available' }, tools: ['new_tool_v2'], rejected: [] },
-                ],
               })
               return
             }
@@ -1607,7 +1586,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
             return
           }
           if (msg.t === 'settings.inspect' || msg.t === 'diagnostics.sync') {
-            agentLink.send({ t: 'settings.synced', request: msg.request, mcp: currentServers })
+            agentLink.send({ t: 'settings.synced', request: msg.request })
             return
           }
           if (msg.t === 'settings.sync') {
@@ -1615,7 +1594,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
               request: msg.request,
               reply(nextServers) {
                 currentServers = nextServers
-                agentLink.send({ t: 'settings.synced', request: msg.request, mcp: currentServers })
+                agentLink.send({ t: 'settings.synced', request: msg.request })
               },
             })
             return
@@ -1759,10 +1738,8 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
       )
       const rtAfterBeta = await readRuntime()
       expect(
-        rtAfterBeta.mcp?.some((entry) =>
-          entry.servers.map((s) => (s as { readonly server?: string }).server).join(',') === 'beta',
-        ),
-      ).toBe(true)
+        rtAfterBeta.mcp?.map((s) => s.server),
+      ).toEqual(['beta'])
 
       // ② 连续两次修改（gamma -> delta）期间：watchConfig 不被前一次挂起的 settings.sync 阻塞，且旧 seq 完成不误推过期 stamp
       nativeMessages.length = 0
@@ -1810,10 +1787,8 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
       )
       const rtAfterDelta = await readRuntime()
       expect(
-        rtAfterDelta.mcp?.some((entry) =>
-          entry.servers.map((s) => (s as { readonly server?: string }).server).join(',') === 'delta',
-        ),
-      ).toBe(true)
+        rtAfterDelta.mcp?.map((s) => s.server),
+      ).toEqual(['delta'])
     } finally {
       nativeLink.close()
       client.close()
@@ -2072,4 +2047,110 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
       await until(() => !alive(sharedPid!), 'Engine 停机后共享 stdio 进程已回收')
     }
   }, 25_000)
+
+  test('mcp.sync ready 屏障：慢 MCP 发现未完成前 proxyMcp.ready() 保持挂起，发现落定后收到 ready:true 才放行', async () => {
+    const dir = scrapDir()
+    const workspace = scrapDir()
+    const magic = magicAt(dir)
+    const configPath = join(magic.base, 'config.json')
+    mkdirSync(magic.base, { recursive: true })
+    writeFileSync(configPath, JSON.stringify(validConfig({
+      dataDir: magic.base,
+      mcp: { servers: { slow: { url: 'https://mcp.slow.test/rpc' } } },
+    })))
+
+    let releaseInit!: () => void
+    let initStarted!: () => void
+    const initStartedPromise = new Promise<void>((resolve) => { initStarted = resolve })
+    const initGate = new Promise<void>((resolve) => { releaseInit = resolve })
+    const mcpFetch = async (_input: string | URL, init?: RequestInit): Promise<Response> => {
+      const method = init?.method ?? 'POST'
+      if (method === 'DELETE') return new Response(null, { status: 204 })
+      if (method === 'GET') return new Response(null, { status: 405 })
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { id?: number | string; method?: string }
+      if (body.method === 'initialize') {
+        initStarted()
+        await initGate
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'slow', version: '1.0' } },
+        }), { status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': 'slow-1' } })
+      }
+      if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+      if (body.method === 'tools/list') {
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: { tools: [{ name: 'delayed_tool', inputSchema: { type: 'object', properties: {} } }] },
+        }), { status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': 'slow-1' } })
+      }
+      return new Response(null, { status: 204 })
+    }
+
+    const receivedSyncs: { ready: boolean; tools: string[] }[] = []
+    let proxyReadyResolved = false
+    let proxyRef: ReturnType<typeof createProxyMcpServers> | undefined
+    const launcher: ExecutorLauncher = {
+      spawn(): ExecutorSpawned {
+        const [managerSide, executorSide] = localLinks<ExecutorToManager, ManagerToExecutor>()
+        const proxy = createProxyMcpServers({ link: executorSide, initialSyncTimeoutMs: 5_000 })
+        proxyRef = proxy
+        executorSide.onMessage((msg) => {
+          if (msg.t === 'mcp.sync') {
+            receivedSyncs.push({
+              ready: msg.ready,
+              tools: msg.servers.flatMap((s) => s.tools.map((t) => t.name)),
+            })
+          } else if (msg.t === 'snapshot') {
+            executorSide.send({ t: 'snapshot', seq: msg.seq, snapshot: { watermark: 0, turnOpen: false, tools: [] } })
+          } else if (msg.t === 'bye') {
+            executorSide.close()
+          }
+        })
+        void proxy.ready().then(() => { proxyReadyResolved = true })
+        return {
+          link: managerSide,
+          onExit(listener) { managerSide.onClose(() => listener('closed')) },
+          cancel: () => managerSide.close(),
+          kill: () => managerSide.close(),
+        }
+      },
+    }
+
+    const started = await startManager({
+      paths: runPathsOf(magic, tmpdir()),
+      magic,
+      launch: launcher,
+      mcpFetch: mcpFetch as typeof globalThis.fetch,
+      mcpConnectTimeoutMs: 5_000,
+    })
+    if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
+    const manager = started.manager
+    const client = await connectManager(manager.socketPath, {
+      cwd: workspace,
+      expectedIdentity: manager.identity,
+      environment: process.env,
+    })
+    if (!client) throw new Error('客户端连接失败')
+    try {
+      await initStartedPromise
+      client.send({ type: 'input.submit', text: '等待慢 MCP 就绪' })
+      await waitUntil(() => receivedSyncs.length >= 1, 'initial mcp.sync received')
+      expect(receivedSyncs[0]?.ready).toBe(false)
+      await new Promise((r) => setTimeout(r, 80))
+      expect(proxyReadyResolved).toBe(false)
+
+      releaseInit()
+      await waitUntil(() => proxyReadyResolved, 'proxyMcp.ready() resolves after ready:true')
+      expect(receivedSyncs.some((s) => s.ready && s.tools.includes('delayed_tool'))).toBe(true)
+      expect(proxyRef?.connections[0]?.tools().map((t) => t.name)).toEqual(['delayed_tool'])
+    } finally {
+      releaseInit()
+      await proxyRef?.shutdown()
+      client.close()
+      manager.stop('mcp.sync ready 屏障测试收尾')
+      await manager.waitUntilExit()
+    }
+  }, 15_000)
 })

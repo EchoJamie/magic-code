@@ -380,18 +380,6 @@ export function createSlashRouter(host: SlashHost): (
     }
 
     if (word === '/mcp') {
-      // ⚠️ 按**完整命令词**认（`reconnect` / `reconnect <名字>`）：服务器名可以长成
-      // `reconnect-db` 那样，`startsWith('reconnect')` 会把 `/mcp reconnect-db` 误当重连指令
-      if (arg === 'reconnect' || arg.startsWith('reconnect ')) {
-        const who = arg.slice('reconnect'.length).trim()
-        if (who === '') return only({ ...cleared, toast: { message: '要重连哪一台？/mcp reconnect <名字>', tone: 'warn' as const } })
-
-          host.models.cancelOpen()
-        host.setWaiting('mcp')
-        host.setMcpServer(who)
-        return only({ ...cleared, loading: { command: '/mcp', label: `Reconnecting ${who}…` } }, { type: 'mcp.reconnect', server: who })
-      }
-
       host.models.cancelOpen()
       host.setWaiting('mcp')
       host.setMcpServer(arg)

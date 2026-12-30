@@ -270,9 +270,6 @@ test('createNativeServer 落定后摘除 runtimeRequests，允许同 id 发起�
           }
           return { canChangeData: true, mcp: [] }
         },
-        async reconnect(_session, _gen, name) {
-          return `reconnected:${name}`
-        },
       },
     })
 
@@ -284,11 +281,9 @@ test('createNativeServer 落定后摘除 runtimeRequests，允许同 id 发起�
 
     server.receive(link, { t: 'native.runtime.read', request: 'rt-1' })
     await firstStarted
-    // 在途窗口内同 id 不同签名仍应拒绝
-    server.receive(link, {
-      t: 'native.runtime.reconnect', request: 'rt-1', serviceInstance: identity.serviceInstance, session: 's1', gen: 1, name: 'm1',
-    })
-    expect(sent.some(m => m.t === 'native.runtime.result' && m.request === 'rt-1' && m.error === '请求标识已用于另一动作')).toBe(true)
+    // 在途窗口内同 id 同签名重放不会二次触发 runtime.read()
+    server.receive(link, { t: 'native.runtime.read', request: 'rt-1' })
+    expect(readCount).toBe(1)
 
     releaseFirst()
     // 等待原请求落定与 finally 摘除
@@ -298,16 +293,15 @@ test('createNativeServer 落定后摘除 runtimeRequests，允许同 id 发起�
     await Promise.resolve()
     await Promise.resolve()
 
-    // 落定后同名 id 可用于另一动作（说明 runtimeRequests 已摘除）
-    server.receive(link, {
-      t: 'native.runtime.reconnect', request: 'rt-1', serviceInstance: identity.serviceInstance, session: 's1', gen: 1, name: 'm1',
-    })
+    // 落定后同名 id 可再次触发新读数（说明 runtimeRequests 已摘除）
+    server.receive(link, { t: 'native.runtime.read', request: 'rt-1' })
     await Promise.resolve()
     await Promise.resolve()
     await Promise.resolve()
     await Promise.resolve()
 
-    expect(sent.some(m => m.t === 'native.runtime.result' && m.request === 'rt-1' && m.note === 'reconnected:m1')).toBe(true)
+    expect(readCount).toBe(2)
+    expect(sent.filter(m => m.t === 'native.runtime.result' && m.request === 'rt-1')).toHaveLength(3)
     server.close()
   } finally {
     cleanup()

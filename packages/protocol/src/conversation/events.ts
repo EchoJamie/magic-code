@@ -173,7 +173,7 @@ export type EventKind =
   | 'paths.identified'
   // 控制 · 输入——**导出原图那一下的答复**：`image.export` 的答复；**不落库**
   | 'image.exported'
-  // 控制 · 外部工具——**外部服务器的一屏**：`mcp.list` / `mcp.reconnect` 的答复；**不落库**
+  // 控制 · 外部工具——**外部服务器的一屏**：`mcp.list` 的答复；**不落库**
   | 'mcp.catalog'
   // 控制 · 网页服务——**`web.list` / `web.configure` 的答复**；**不落库**
   | 'web.state'
@@ -844,8 +844,8 @@ export type EventDataOf = {
     readonly note?: string
   }
   // 控制 · 供应商——**管理面的读侧答复**：`provider.list` 的答复，以及
-  // `provider.save` / `provider.remove` 之后的回话（照 `mcp.reconnect` 之于 `mcp.catalog`
-  // 的姿势——动作的**结果**就是那一屏的新状态，不另立一条「保存成功」）。
+  // `provider.save` / `provider.remove` 之后的回话（动作的**结果**就是那一屏的新状态，
+  // 不另立一条「保存成功」）。
   // **不落库**：与 `model.catalog` 同一条——它是**读出来的**（配置本来就在盘上）。
   'provider.catalog': {
     readonly saved?: boolean
@@ -1003,11 +1003,10 @@ export type EventDataOf = {
     /** **没导成**——一句给人看的话。与 `data` 互斥。 */
     readonly problem?: string
   }
-  // 控制 · 外部工具——**外部服务器的一屏**。`mcp.list` / `mcp.reconnect` 的答复。
+  // 控制 · 外部工具——**外部服务器的一屏**。`mcp.list` 的答复。
   // **不落库**：同 `model.catalog` / `grants.catalog` / `skills.catalog`——它是**读出来的**
   // （状态挂在连接上、工具表是发现的结果），落库＝把同一份读数存 N 遍；且 `/mcp` 是
-  // **反复看**的动作（连接断了就再看一次），每按一下留一笔「问过」只会污染观测。
-  // 重连这个**动作**本身也不落库：它不产生任何外部效果，是「再看一眼」而不是「做过什么」。
+  // **反复看**的动作，每按一下留一笔「问过」只会污染观测。
   'mcp.catalog': {
     /**
      * 配了哪几台、各是什么状态——**次序即配置里的键序**（身份就是顺序与名字）。

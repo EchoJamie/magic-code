@@ -90,7 +90,6 @@ describe('backgroundable label sanitization', () => {
       ],
       call: async () => ({ kind: 'result', ok: true, parts: [] }),
       close: async () => {},
-      reconnect: async () => {},
     }
     const [tool] = defineMcpTools(conn)
     expect(tool!.backgroundable?.detachOnInsert).toBe(true)
@@ -548,7 +547,6 @@ describe('dispatch.ts async tool detach state machine', () => {
         return { kind: 'result', ok: true, parts: [{ kind: 'text', text: 'mcp-fg' }] }
       },
       close: async () => {},
-      reconnect: async () => {},
     })
 
     const runtime = createToolRuntime({

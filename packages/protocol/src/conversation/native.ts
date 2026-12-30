@@ -1,6 +1,6 @@
 import type { ClusterAction, ClusterNodeId, ClusterProjection, WorkOrigin } from '../shared/cluster.ts'
 import type { GoalStatus, GoalVerdict } from './goal.ts'
-import type { KernelEvent } from './events.ts'
+import type { KernelEvent, McpCatalogRow } from './events.ts'
 import type { Entry, PlanStep, SessionSummary } from './entries.ts'
 import type { QuestionAnswer, QuestionRequest } from './question.ts'
 import type { RunNotice, RunState, StopPhase } from './runs.ts'
@@ -213,7 +213,6 @@ export type NativeRequest =
   | { readonly t: 'native.engine.stop'; readonly request: string; readonly identity: ServiceIdentity; readonly idleOnly?: boolean }
   | { readonly t: 'native.refresh' }
   | { readonly t: 'native.runtime.read'; readonly request: string }
-  | { readonly t: 'native.runtime.reconnect'; readonly request: string; readonly serviceInstance: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly gen: number; readonly name: string }
   | { readonly t: 'native.inspect'; readonly request: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly notice?: string }
   | { readonly t: 'native.stop'; readonly request: string; readonly serviceInstance: string; readonly targetServiceInstance?: string; readonly session: string; readonly nodeId?: ClusterNodeId; readonly gen: number }
   | { readonly t: 'native.read'; readonly serviceInstance: string; readonly nodeId?: ClusterNodeId; readonly ids: readonly string[] }
@@ -232,7 +231,7 @@ export type NativeResponse =
   | { readonly t: 'native.projection'; readonly projection: NativeProjection }
   | { readonly t: 'native.inspected'; readonly request: string; readonly work?: NativeWork; readonly error?: string }
   | { readonly t: 'native.stopped'; readonly request: string; readonly session: string; readonly phase: StopPhase; readonly note?: string }
-  | { readonly t: 'native.runtime.result'; readonly request: string; readonly serviceInstance: string; readonly mcp?: readonly { readonly session: string; readonly gen: number | null; readonly servers: readonly unknown[] }[]; readonly canChangeData?: boolean; readonly error?: string; readonly note?: string }
+  | { readonly t: 'native.runtime.result'; readonly request: string; readonly serviceInstance: string; readonly mcp?: readonly McpCatalogRow[]; readonly canChangeData?: boolean; readonly error?: string; readonly note?: string }
   | { readonly t: 'native.engine.result'; readonly request: string; readonly phase: 'accepted' | 'done' | 'failed'; readonly error?: string }
   | { readonly t: 'native.action.result'; readonly request: string; readonly serviceInstance: string; readonly ok: boolean; readonly note?: string; readonly error?: string }
   | { readonly t: 'native.cluster.result'; readonly request: string; readonly serviceInstance: string; readonly ok: boolean; readonly projection: ClusterProjection; readonly encodedInvite?: string; readonly nodeId?: string; readonly error?: string }

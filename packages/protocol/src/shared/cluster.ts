@@ -70,7 +70,6 @@ export type ClusterRpcMethod =
   | 'native.question.answer'
   | 'native.goal.toggle'
   | 'native.runtime.read'
-  | 'native.runtime.reconnect'
 
 export type ClusterListenConfig = {
   readonly enabled: boolean

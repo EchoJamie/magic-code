@@ -267,7 +267,6 @@ describe('stdio 传输', () => {
     expect(missing.tools()).toEqual([])
     expect((await missing.call('echo', { text: 'x' })).kind === 'failed').toBe(true)
     expect((await missing.call('echo', { text: 'x' }) as { failure?: string }).failure).toBe('not-sent')
-    await missing.reconnect()
     expect(missing.state.status).toBe('unavailable')
     await missing.close()
 
@@ -348,27 +347,27 @@ describe('stdio 传输', () => {
     await conn3.connection.close()
   })
 
-  test('显式重连重新启动进程并保持崩溃未完成的调用不自动重放', async () => {
-    const dir1 = tempDir()
-    const { connection: c1, log: l1 } = await connectStdio({}, { dir: dir1 })
-    await c1.call('echo', { text: '第一趟' })
-    const firstPid = callsOf(l1)[0]?.pid as number
-    await c1.reconnect()
-    expect(c1.state.status).toBe('available')
-    await c1.call('echo', { text: '第二趟' })
-    const pids = callsOf(l1).map((call) => call.pid)
-    expect(pids).toHaveLength(2)
-    expect(pids[1]).not.toBe(firstPid)
-    await c1.close()
-
-    const dir2 = tempDir()
-    const { connection: c2, log: l2 } = await connectStdio({}, { dir: dir2 })
-    expect(await c2.call('boom', {})).toMatchObject({ kind: 'failed', failure: 'unreachable' })
-    await waitState(c2, 'unavailable')
-    await c2.reconnect()
-    expect(c2.state.status).toBe('available')
-    expect(callsOf(l2).map((call) => call.tool)).toEqual(['boom'])
-    await c2.close()
+  test('stdio 崩溃后下一次调用自动拉起新进程，且不自动重放崩掉的那次调用', async () => {
+    const dir = tempDir()
+    const { connection, log } = await connectStdio({}, { dir })
+    expect(await connection.call('echo', { text: '第一趟' })).toEqual({
+      kind: 'result',
+      ok: true,
+      parts: [{ kind: 'text', text: '第一趟' }],
+    })
+    const firstPid = callsOf(log)[0]?.pid as number
+    expect(await connection.call('boom', {})).toMatchObject({ kind: 'failed', failure: 'unreachable' })
+    await waitState(connection, 'unavailable')
+    expect(await connection.call('echo', { text: '第二趟' })).toEqual({
+      kind: 'result',
+      ok: true,
+      parts: [{ kind: 'text', text: '第二趟' }],
+    })
+    expect(connection.state.status).toBe('available')
+    const calls = callsOf(log)
+    expect(calls.map((call) => call.tool)).toEqual(['echo', 'boom', 'echo'])
+    expect(calls[2]?.pid).not.toBe(firstPid)
+    await connection.close()
   })
 
   test('对端不合规响应不外泄原文，名字校验、重名拒绝、下划线允许与 schema 校验完备', async () => {
@@ -430,9 +429,6 @@ describe('stdio 传输', () => {
       expect(broken!.unavailable).toContain('无法编译')
       expect(broken!.validate({})).toContain('无法编译')
       expect(callsOf(schema.log)).toEqual([])
-      const before = echo
-      await schema.connection.reconnect()
-      expect(schema.connection.tools()[0]).not.toBe(before)
       expect(schema.connection.tools()[0]!.validate({})).toContain('text')
     } finally {
       await schema.connection.close()
@@ -663,21 +659,33 @@ describe('Streamable HTTP 传输', () => {
 })
 
 describe('生命周期并发与退出竞态', () => {
-  test('HTTP 与 stdio 并发重连只走一趟，无会话与进程泄漏', async () => {
+  test('HTTP 与 stdio 断线后的并发自动恢复单飞合一，无会话与进程泄漏', async () => {
     const httpSrv = await serveHttp('ok', undefined, { delayMs: 250 })
     const httpConn = await connectHttp({ url: httpSrv.url }, { connectTimeoutMs: 6_000 })
-    await Promise.all([httpConn.reconnect(), httpConn.reconnect()])
+    expect(await httpConn.call('drop', {})).toMatchObject({ kind: 'failed', failure: 'unreachable' })
+    await waitState(httpConn, 'unavailable')
+    const httpRecovered = await Promise.all([
+      httpConn.call('echo', { text: 'a' }),
+      httpConn.call('echo', { text: 'b' }),
+    ])
+    expect(httpRecovered.every((outcome) => outcome.kind === 'result' && outcome.ok)).toBe(true)
     expect(httpConn.state.status).toBe('available')
     await httpConn.close()
     const tally = sessionTally(httpSrv.log)
-    expect(tally.opened).toBe(tally.closed)
+    expect(tally).toEqual({ opened: 2, closed: 1 })
 
     const { connection: stdioConn, log: stdioLog } = await connectStdio({}, {
       mode: 'descendants',
       delayMs: 200,
       connectTimeoutMs: 8_000,
     })
-    await Promise.all([stdioConn.reconnect(), stdioConn.reconnect()])
+    expect(await stdioConn.call('boom', {})).toMatchObject({ kind: 'failed', failure: 'unreachable' })
+    await waitState(stdioConn, 'unavailable')
+    const stdioRecovered = await Promise.all([
+      stdioConn.call('echo', { text: 'a' }),
+      stdioConn.call('echo', { text: 'b' }),
+    ])
+    expect(stdioRecovered.every((outcome) => outcome.kind === 'result' && outcome.ok)).toBe(true)
     expect(stdioConn.state.status).toBe('available')
     await stdioConn.close()
     const children = childPids(stdioLog)
@@ -688,18 +696,23 @@ describe('生命周期并发与退出竞态', () => {
     }
   })
 
-  test('重连在途或起手在途时退出不写回可用且不超发会话', async () => {
-    const reconnectSrv = await serveHttp('ok', undefined, { delayMs: 300 })
-    const c1 = await connectHttp({ url: reconnectSrv.url }, { connectTimeoutMs: 6_000 })
-    const reconnecting = c1.reconnect()
+  test('自动恢复在途或起手在途时退出不写回可用且不超发会话', async () => {
+    const recoverSrv = await serveHttp('ok', undefined, { delayMs: 300 })
+    const c1 = await connectHttp({ url: recoverSrv.url }, { connectTimeoutMs: 6_000 })
+    expect(await c1.call('drop', {})).toMatchObject({ kind: 'failed', failure: 'unreachable' })
+    await waitState(c1, 'unavailable')
+    const recovering = c1.call('echo', { text: 'after-drop' })
     await waitMs(100)
     await c1.close()
-    await reconnecting
+    const recoveredOutcome = await recovering
     await waitMs(400)
-    expect(c1.state).toEqual({ status: 'unavailable', reason: '连接已释放' })
+    expect(recoveredOutcome.kind).toBe('failed')
+    expect(c1.state.status).toBe('unavailable')
     expect(c1.tools()).toEqual([])
-    const t1 = sessionTally(reconnectSrv.log)
-    expect(t1.opened).toBe(t1.closed)
+    expect(await c1.call('echo', { text: 'after-close' })).toMatchObject({ kind: 'failed', failure: 'not-sent' })
+    const t1 = sessionTally(recoverSrv.log)
+    expect(t1.opened).toBe(2)
+    expect(t1.closed).toBeLessThanOrEqual(1)
 
     const startSrv = await serveHttp('ok', undefined, { delayMs: 300 })
     const c2 = createHttpConnection({ server: 'x', config: { url: startSrv.url }, connectTimeoutMs: 6_000 })

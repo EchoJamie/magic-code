@@ -12,7 +12,6 @@ export type McpOverlayProps = {
 
 const HINTS: readonly KeyHintItem[] = [
   { key: '↑↓', label: 'select' },
-  { key: 'Enter', label: 'open / reconnect' },
   { key: 'Esc', label: 'back' },
 ]
 

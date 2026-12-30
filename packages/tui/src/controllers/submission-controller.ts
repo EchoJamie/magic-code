@@ -337,7 +337,6 @@ export function createSubmissionController<LayerSnapshot>(deps: SubmissionContro
             'provider.list': 'provider.catalog',
             'skills.list': 'skills.catalog',
             'mcp.list': 'mcp.catalog',
-            'mcp.reconnect': 'mcp.catalog',
           }
           const replies = new Set(
             commands.flatMap((command) => (replyOf[command.type] === undefined ? [] : [replyOf[command.type]!])),

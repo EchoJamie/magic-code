@@ -15,6 +15,7 @@ import {
   SOFTWARE_VERSION,
   TRANSIENT_EVENT_KINDS,
   apiKeyEnvVarOf,
+  decodeNativeMessage,
   expandHome,
   formatSoftwareVersion,
   isValidMcpToolName,
@@ -346,7 +347,6 @@ export function routesCarryModelSwitch(): void {
     onPathIdentify: () => undefined,
     onImageExport: () => undefined,
     onMcpList: () => undefined,
-    onMcpReconnect: () => undefined,
     onWebList: () => undefined,
     onWebConfigure: () => undefined,
   }
@@ -643,5 +643,63 @@ describe('软件版本解析与格式化', () => {
     expect(SOFTWARE_FULL_VERSION).toBe(
       formatSoftwareVersion({ version: SOFTWARE_VERSION, build: SOFTWARE_BUILD }, 'semver'),
     )
+  })
+})
+
+describe('原生运行态 MCP 契约编解码', () => {
+  test('拒绝已退场的 native.runtime.reconnect 并校验 Engine 级 McpCatalogRow', () => {
+    expect(
+      decodeNativeMessage({
+        t: 'native.runtime.reconnect',
+        request: 'r1',
+        serviceInstance: 'eng-1',
+        session: 's1',
+        gen: 1,
+        name: 'docs',
+      }),
+    ).toBeUndefined()
+
+    expect(
+      decodeNativeMessage({
+        t: 'native.runtime.result',
+        request: 'r2',
+        serviceInstance: 'eng-1',
+        canChangeData: true,
+        mcp: [
+          {
+            server: 'docs',
+            transport: 'http',
+            state: { status: 'available' },
+            tools: ['search'],
+            rejected: [],
+          },
+          {
+            server: 'broken',
+            transport: 'stdio',
+            state: { status: 'unavailable', reason: '找不到可执行文件' },
+            tools: [],
+            rejected: [{ tool: 'bad tool', reason: '名称不合规' }],
+          },
+        ],
+      }),
+    ).toBeDefined()
+
+    expect(
+      decodeNativeMessage({
+        t: 'native.runtime.result',
+        request: 'r3',
+        serviceInstance: 'eng-1',
+        mcp: [{ session: 's1', gen: 1, servers: [] }],
+      }),
+    ).toBeUndefined()
+
+    expect(
+      decodeNativeMessage({
+        t: 'native.runtime.result',
+        request: 'r4',
+        serviceInstance: 'eng-1',
+        mcp: [{ server: 'docs', transport: 'http', state: { status: 'unavailable' }, tools: [], rejected: [] }],
+      }),
+    ).toBeUndefined()
   })
 })

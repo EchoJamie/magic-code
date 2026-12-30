@@ -178,16 +178,12 @@ export function createConnection(options: ConnectionOptions): Connection {
 
   /** **收尾那一个 promise**（复入 close 共享它——见 `release`）。 */
   let closing: Promise<void> | undefined
-  /** **在途那一趟显式重连**（并发合一：谁调都拿同一趟）。 */
-  let reconnecting: Promise<void> | undefined
   /** **在途那一趟自动建连/恢复/唤醒**（并发合一）。 */
   let connectingFlight: Promise<void> | undefined
   /** **在途那一趟空闲回收**（避免 `shutdown()` 与并发 `call()` 或 `close()` 竞态）。 */
   let parkingFlight: Promise<void> | undefined
   /** **在途那一趟原地 `tools/list` 刷新**（并发合一）。 */
   let refreshFlight: Promise<void> | undefined
-  /** 有人要关了几次——重连收尾期间又被关过，就不再连回去。 */
-  let closeCalls = 0
 
   /**
    * 起手的**第几趟**——重连、空闲回收与显式释放都会让它 +1。
@@ -243,7 +239,6 @@ export function createConnection(options: ConnectionOptions): Connection {
       || inFlightCalls > 0
       || client === undefined
       || connectingFlight !== undefined
-      || reconnecting !== undefined
       || parkingFlight !== undefined
     ) {
       return
@@ -393,7 +388,6 @@ export function createConnection(options: ConnectionOptions): Connection {
   /** 单飞确保传输就绪（合并起手、空闲唤醒与自动恢复）。 */
   function ensureConnected(): Promise<void> {
     if (released) return Promise.resolve()
-    if (reconnecting !== undefined) return reconnecting
     if (connectingFlight !== undefined) return connectingFlight
     const flight = (async () => {
       if (parkingFlight !== undefined) await parkingFlight
@@ -438,7 +432,7 @@ export function createConnection(options: ConnectionOptions): Connection {
   }
 
   function refreshIfStale(): void {
-    if (released || hardError || connectingFlight !== undefined || reconnecting !== undefined || refreshFlight !== undefined) {
+    if (released || hardError || connectingFlight !== undefined || refreshFlight !== undefined) {
       return
     }
     if (recoveryNeeded) {
@@ -463,43 +457,9 @@ export function createConnection(options: ConnectionOptions): Connection {
   }
 
   /**
-   * 显式重连——**放掉旧的、再走一趟起手与发现**（不重放任何一次业务调用）。
-   * 并发合一：同一刻来两次只走一趟。
-   */
-  function reconnect(): Promise<void> {
-    reconnecting ??= reconnectOnce().finally(() => {
-      reconnecting = undefined
-    })
-    return reconnecting
-  }
-
-  async function reconnectOnce(): Promise<void> {
-    const asked = closeCalls
-    await release()
-
-    // 收尾期间又有人要关（例如程序正在退出）：不再连回去。
-    if (closeCalls !== asked + 1) return
-
-    closing = undefined
-    releasing = false
-    released = false
-    parked = false
-    recoveryNeeded = false
-    hardError = false
-    consecutiveFailures = 0
-    nextRetryAt = 0
-    discovered = []
-    rejected = []
-    state = { status: 'connecting' }
-    notifyChange()
-    await attempt()
-  }
-
-  /**
    * 释放（幂等）——复入共享同一个 `closing`：先收干净，再说已释放。
    */
   function release(): Promise<void> {
-    closeCalls += 1
     released = true
     disarmIdleTimer()
     closing ??= releaseOnce()
@@ -543,7 +503,6 @@ export function createConnection(options: ConnectionOptions): Connection {
 
   return {
     start,
-    reconnect,
     refreshIfStale,
     server: options.server,
     transport: options.driver.kind,
@@ -572,9 +531,7 @@ export function createConnection(options: ConnectionOptions): Connection {
       }
 
       if (client === undefined) {
-        if (reconnecting !== undefined) {
-          await reconnecting
-        } else if (connectingFlight !== undefined) {
+        if (connectingFlight !== undefined) {
           await connectingFlight
         } else if (parked) {
           await ensureConnected()
