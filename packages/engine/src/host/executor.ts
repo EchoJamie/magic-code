@@ -268,10 +268,12 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
 
   // **登记**（`hello`）在装配之后发：工作区整组根是装配才算得出来的
   // （配置里的 `workspaceRoots` 或启动目录，判断归执行域）——登记里要它。
+  const currentModel = assembly.models?.current()
   link.send({
     t: 'assembled',
     session: options.session,
     workspace: assembly.workspaceRoots,
+    ...(currentModel === undefined ? {} : { model: currentModel }),
   })
 
   /**

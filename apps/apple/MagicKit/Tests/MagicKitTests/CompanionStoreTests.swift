@@ -154,6 +154,24 @@ import Vision
     #expect(ScheduleInboxStatus.archived.title(.en) == "Archived")
 }
 
+@Test func scheduleModelProtocolPreservesOmissionAndFormatsReportLabel() throws {
+    let update = ScheduleUpdateCommand(id: "plan-1", title: "Renamed")
+    let encoded = try JSONEncoder().encode(update)
+    let json = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+    #expect(json?["model"] == nil)
+
+    let report = CompanionReport(id: "run-1", scheduleId: "plan-1", sessionId: "sess-1",
+        scheduledFor: 1, startedAt: 1, endedAt: 2, outcome: .succeeded, summary: "ok", error: nil,
+        inboxStatus: .unread, promotedAt: nil, modelChoice: .spell, modelProvider: "main", modelName: "deepseek-v4-pro",
+        nodeName: "Mac", title: "Audit", workspace: "/app")
+    #expect(report.modelLabel == "Spell · deepseek-v4-pro")
+
+    let plainReport = CompanionReport(id: "run-2", scheduleId: "plan-1", sessionId: "sess-2",
+        scheduledFor: 1, startedAt: 1, endedAt: 2, outcome: .succeeded, summary: "ok", error: nil,
+        inboxStatus: .unread, promotedAt: nil, nodeName: "Mac", title: "Audit", workspace: "/app")
+    #expect(plainReport.modelLabel == nil)
+}
+
 @Test @MainActor func offlineInboxKeepsReadContentScopedToDataDirectoryAndNode() {
     let store = CompanionStore()
     let home = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

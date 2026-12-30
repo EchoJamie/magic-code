@@ -7,6 +7,7 @@ import {
   PENDING_INPUT_LIMIT,
   SOFTWARE_FULL_VERSION,
   diagnosticsOf,
+  type AgentModelConfig,
   type ClusterNodeId,
   type McpCatalogRow,
   type McpProbeRow,
@@ -17,8 +18,9 @@ import {
   type StopPhase,
   type WorkOrigin,
 } from '@magic/protocol'
+import { resolveConnection } from '@magic/agent-core'
 import { configStamp, loadConfig, loadNetworkFile, watchConfig, watchNetwork } from '../state/index.ts'
-import { query as observe } from '../state/observation.ts'
+import { query as observe, tierForModel } from '../state/observation.ts'
 import { canAutoConsume, createRecordsStore, prepareRecordsDir } from '../data/index.ts'
 import { FALLBACK_WORKSPACE_ISOLATION } from '../coding-defaults.ts'
 import { resolveManagedModel } from '../state/agent-models.ts'
@@ -589,6 +591,50 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
   })
 
+  const readSessionEffectiveModel = (session: string): AgentModelConfig | undefined => {
+    const liveModel = lateHooks.liveOf(session)?.run.model
+    if (liveModel !== undefined) return liveModel
+    if (state.flags.storeClosed) return undefined
+    const member = store.collaboration.getMemberBySession(session)
+    const summary = store.readSessionSummary(session)
+    if (summary?.model !== undefined && summary.modelProvider !== undefined) {
+      try {
+        const loaded = loadConfig({ magic: options.magic })
+        const providerConfig = loaded.config.providers[summary.modelProvider]
+        if (providerConfig !== undefined) {
+          const resolved = resolveConnection({
+            providerId: summary.modelProvider,
+            config: providerConfig,
+            env: lateHooks.environmentFor(session)?.env ?? {},
+          })
+          const choice = summary.modelChoice ?? tierForModel(
+            loaded.config.models,
+            summary.modelProvider,
+            summary.model,
+            loaded.config.defaultTier,
+          )
+          const reasoning = member?.model !== undefined
+            && member.model.choice === choice
+            && member.model.provider === summary.modelProvider
+            && member.model.model === summary.model
+            ? member.model.reasoning
+            : undefined
+          return {
+            choice,
+            provider: summary.modelProvider,
+            model: summary.model,
+            protocol: resolved.config.protocol ?? 'responses',
+            endpoint: resolved.baseURL,
+            ...(reasoning === undefined ? {} : { reasoning }),
+          }
+        }
+      } catch {
+        // 配置暂时不可读时回退成员持久模型。
+      }
+    }
+    return member?.model
+  }
+
   const collaboration = createManagedCollaboration({
     store,
     now,
@@ -603,15 +649,17 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       }
       return id
     },
+    currentSessionModel: readSessionEffectiveModel,
     resolveModel: async ({ session, defaults, role, roleName, config }) => {
       const loaded = loadConfig({ magic: options.magic })
       const resolvedRoleName = roleName ?? (role === undefined
         ? undefined
         : Object.entries(loaded.config?.agentRoles ?? {}).find(([, v]) => JSON.stringify(v) === JSON.stringify(role))?.[0])
+      const effectiveDefaults = readSessionEffectiveModel(session) ?? defaults
       return resolveManagedModel({
         magic: options.magic,
         environment: lateHooks.environmentFor(session)?.env ?? {},
-        ...(defaults === undefined ? {} : { defaults }),
+        ...(effectiveDefaults === undefined ? {} : { defaults: effectiveDefaults }),
         ...(resolvedRoleName === undefined ? {} : { role: resolvedRoleName }),
         ...(config === undefined ? {} : { model: config }),
       })
@@ -836,6 +884,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     questionRequests: state.questionRequests,
     control,
     collaboration,
+    sessionEffectiveModel: readSessionEffectiveModel,
     get worktree() { return lateHooks.worktree },
     set worktree(value) { lateHooks.worktree = value },
 

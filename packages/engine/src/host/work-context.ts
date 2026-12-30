@@ -32,7 +32,7 @@ import {
   resolveWorkspaceFactory,
   type CodingOrInjection,
 } from '../coding-defaults.ts'
-import { loadConfig } from '../state/index.ts'
+import { effectiveDefaultTier, loadConfig } from '../state/index.ts'
 import { resolveModelChoice } from '../state/agent-models.ts'
 import { cacheAccessFor } from '../state/cache-access.ts'
 import { createFileModelInfoCache } from '../state/model-cache.ts'
@@ -199,7 +199,7 @@ export async function buildWorkContextSnapshot(input: {
     const loaded = loadConfig({ magic: input.magic })
     workspace = workspaceOf(loaded, input.cwd, input.explicitWorkspace, codingInjection).roots()
 
-    const defaultTier = loaded.config.defaultTier ?? 'spell'
+    const defaultTier = effectiveDefaultTier(loaded.config.defaultTier, loaded.config.models)
     const offlineFetch = (async () => {
       throw new Error('工作上下文快照不联网')
     }) as unknown as Parameters<typeof createModelsDevResource>[1]

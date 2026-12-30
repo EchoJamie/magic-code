@@ -25,6 +25,7 @@ export type ManagedCollaborationHost = {
   readonly now: () => Timestamp
   readonly loadConfig: (session: SessionId) => Promise<MagicConfig | undefined>
   readonly newSession: (input: { readonly originSession: SessionId; readonly at: Timestamp }) => Promise<SessionId>
+  readonly currentSessionModel?: (session: SessionId) => AgentModelConfig | undefined | Promise<AgentModelConfig | undefined>
   readonly resolveModel: (input: {
     readonly session: SessionId
     readonly defaults?: AgentModelConfig
@@ -104,6 +105,7 @@ export function createManagedCollaboration(host: ManagedCollaborationHost) {
     records,
     loadConfig: host.loadConfig,
     newSession: host.newSession,
+    ...(host.currentSessionModel === undefined ? {} : { currentSessionModel: host.currentSessionModel }),
     resolveModel: host.resolveModel,
     ...(host.createWorktree === undefined ? {} : { createWorktree: host.createWorktree }),
     ...(host.removeWorktree === undefined ? {} : { removeWorktree: host.removeWorktree }),

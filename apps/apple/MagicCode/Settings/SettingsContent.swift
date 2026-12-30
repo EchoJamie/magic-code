@@ -71,7 +71,8 @@ extension MagicLanguage {
             let response = try await store.rpc(message, preferences: localPreferences)
             // 解析失败也可能携带可修复快照。写冲突时保留原指纹，避免草稿覆盖并发修改。
             if response.error == nil || (action == nil && response.snapshot != nil) {
-                if action == nil || response.snapshot?.configuration["defaultTier"] != result?.snapshot?.configuration["defaultTier"] {
+                let savedDefaultTier: Bool = if case .modelDefaultTier = action { true } else { false }
+                if action == nil || savedDefaultTier || response.snapshot?.configuration["defaultTier"] != result?.snapshot?.configuration["defaultTier"] {
                     selectedTier = nil
                 }
                 result = response

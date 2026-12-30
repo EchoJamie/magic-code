@@ -282,13 +282,13 @@ describe('Schedule & Inbox system integration (Layer 2)', () => {
   }
 
   test('伴侣新会话重发保留首选档位，不改写节点默认档位', async () => {
-    const runtime = await collaborationEngineRuntime('new', () => ({ text: '完成' }))
+    const runtime = await collaborationEngineRuntime('new', () => ({ text: '完成' }), { defaultTier: null })
     cleanups.push(() => runtime.close())
     const { manager, magic, workspace, store } = runtime
     const client = await connectRawObserver(cleanups, manager, magic.base)
     client.send({
       t: 'companion.session.create', request: 'new', workspace,
-      input: { text: '/gone', model: { choice: 'spell' }, refs: [{ kind: 'skill', name: 'gone', marker: '/gone', at: 0, source: join(workspace, 'gone') }] },
+      input: { text: '/gone', model: { choice: 'arcane' }, refs: [{ kind: 'skill', name: 'gone', marker: '/gone', at: 0, source: join(workspace, 'gone') }] },
     })
     const refused = await waitUntil(() => client.received.find(m => m.t === 'companion.result' && m.request === 'new'), '新会话拒收')
     expect(refused).toMatchObject({ error: expect.stringContaining('gone'), session: expect.any(String) })
@@ -299,7 +299,7 @@ describe('Schedule & Inbox system integration (Layer 2)', () => {
     expect(reply).toMatchObject({ session })
     expect(store.serviceFor(session).inputs.list().at(-1)?.entry).toBeDefined()
     await runtime.wait('按所选档位发起首轮请求', () => runtime.calls.some(call => call.kind === 'agent'))
-    expect(runtime.calls.find(call => call.kind === 'agent')?.model).toBe('member-model')
+    expect(runtime.calls.find(call => call.kind === 'agent')?.model).toBe('descendant-model')
     expect((await Bun.file(join(magic.base, CONFIG_FILE_NAME)).json()).defaultTier).toBeUndefined()
   })
 
@@ -372,7 +372,7 @@ describe('Schedule & Inbox system integration (Layer 2)', () => {
     expect((await rpc({ t: 'companion.history', request: 'empty-history', session: 'report' })).note).toContain('没有可压缩材料')
     store.setSessionModel('report', 'previous-model', 'local')
     const previous = await rpc({ t: 'companion.model.list', session: 'report', request: 'previous' })
-    expect(previous.models?.current).toMatchObject({ choice: 'cantrip', provider: 'local', model: 'previous-model' })
+    expect(previous.models?.current).toMatchObject({ choice: 'spell', provider: 'local', model: 'previous-model' })
     await rpc({ t: 'companion.model.switch', session: 'report', request: 'switch', model: { choice: 'spell' } })
     const catalog = await rpc({ t: 'companion.model.list', session: 'report', request: 'list' })
     expect(catalog.models?.current).toMatchObject({ choice: 'spell', model: 'm-big' })

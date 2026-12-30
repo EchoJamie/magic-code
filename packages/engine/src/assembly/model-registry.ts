@@ -24,7 +24,7 @@ import {
 } from '@magic/agent-core'
 import type { CodingOrInjection } from '../coding-defaults.ts'
 import type { RecordsStore } from '../data/index.ts'
-import { loadConfig, type LoadedConfig } from '../state/index.ts'
+import { effectiveDefaultTier, loadConfig, type LoadedConfig } from '../state/index.ts'
 import { resolveModelChoice, validateSelection } from '../state/agent-models.ts'
 import { modelCatalog, tierForModel, providerCatalog, providerRemovedNote, type ModelCatalogReader } from '../state/observation.ts'
 import { createModelConfiguration } from './agent-assembly/model-configuration.ts'
@@ -314,7 +314,7 @@ export function createModelDomain(deps: ModelDomainDeps): ModelDomain {
   }
 
   const refreshModels = async (provider?: string): Promise<void> => {
-    const target = provider ?? modelsOf()?.current()?.provider ?? modelSource.configured?.[modelSource.defaultTier ?? 'cantrip']?.provider
+    const target = provider ?? modelsOf()?.current()?.provider ?? modelSource.configured?.[effectiveDefaultTier(modelSource.defaultTier, modelSource.configured)]?.provider
     if (target === undefined) {
       await listModels('还没有可刷新的连接——先接入一个供应商')
       return

@@ -274,6 +274,7 @@ export async function collaborationEngineRuntime(
     readonly keepAliveMs?: number
     readonly root?: string
     readonly launch?: ExecutorLauncher
+    readonly defaultTier?: import('@magic/protocol').ModelChoice | null
   } = {},
 ) {
   const root = realpathSync(options.root ?? mkdtempSync(join(tmpdir(), `magic-eng-rt-${name}-`)))
@@ -354,6 +355,7 @@ export async function collaborationEngineRuntime(
   writeFileSync(join(base, 'config.json'), JSON.stringify({
     dataDir: base,
     workspaceRoots: [workspace],
+    ...(options.defaultTier === null ? {} : { defaultTier: options.defaultTier ?? 'cantrip' }),
     models: {
       default: { provider: 'controlled', model: 'entry-model' },
       cantrip: { provider: 'controlled', model: 'entry-model' },

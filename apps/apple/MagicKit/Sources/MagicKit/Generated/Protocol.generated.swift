@@ -815,12 +815,14 @@ public struct ScheduleCreateCommand: Codable, Hashable, Sendable {
     public var workspace: String
     public var prompt: String
     public var trigger: ScheduleTrigger
-    public init(requestId: String? = nil, title: String, workspace: String, prompt: String, trigger: ScheduleTrigger) {
+    public var model: ModelSwitchRequest?
+    public init(requestId: String? = nil, title: String, workspace: String, prompt: String, trigger: ScheduleTrigger, model: ModelSwitchRequest? = nil) {
         self.requestId = requestId
         self.title = title
         self.workspace = workspace
         self.prompt = prompt
         self.trigger = trigger
+        self.model = model
     }
 }
 
@@ -831,13 +833,15 @@ public struct ScheduleUpdateCommand: Codable, Hashable, Sendable {
     public var workspace: String?
     public var prompt: String?
     public var trigger: ScheduleTrigger?
-    public init(requestId: String? = nil, id: String, title: String? = nil, workspace: String? = nil, prompt: String? = nil, trigger: ScheduleTrigger? = nil) {
+    public var model: ModelSwitchRequest?
+    public init(requestId: String? = nil, id: String, title: String? = nil, workspace: String? = nil, prompt: String? = nil, trigger: ScheduleTrigger? = nil, model: ModelSwitchRequest? = nil) {
         self.requestId = requestId
         self.id = id
         self.title = title
         self.workspace = workspace
         self.prompt = prompt
         self.trigger = trigger
+        self.model = model
     }
 }
 
@@ -2205,6 +2209,7 @@ public struct CompanionSchedule: Codable, Hashable, Sendable {
     public var workspace: String
     public var prompt: String
     public var trigger: ScheduleTrigger
+    public var model: ModelSwitchRequest?
     public var status: ScheduleStatus
     public var consecutiveFailures: Double
     public var nextRunAt: Double?
@@ -2216,12 +2221,13 @@ public struct CompanionSchedule: Codable, Hashable, Sendable {
     public var nodeId: String?
     public var nodeName: String
     public var recent: [CompanionScheduleRecent]?
-    public init(id: String, title: String, workspace: String, prompt: String, trigger: ScheduleTrigger, status: ScheduleStatus, consecutiveFailures: Double, nextRunAt: Double?, lastRunAt: Double?, lastRunOutcome: ScheduleRunFinalOutcome?, lastRunSummary: String?, createdAt: Double, updatedAt: Double, nodeId: String? = nil, nodeName: String, recent: [CompanionScheduleRecent]? = nil) {
+    public init(id: String, title: String, workspace: String, prompt: String, trigger: ScheduleTrigger, model: ModelSwitchRequest? = nil, status: ScheduleStatus, consecutiveFailures: Double, nextRunAt: Double?, lastRunAt: Double?, lastRunOutcome: ScheduleRunFinalOutcome?, lastRunSummary: String?, createdAt: Double, updatedAt: Double, nodeId: String? = nil, nodeName: String, recent: [CompanionScheduleRecent]? = nil) {
         self.id = id
         self.title = title
         self.workspace = workspace
         self.prompt = prompt
         self.trigger = trigger
+        self.model = model
         self.status = status
         self.consecutiveFailures = consecutiveFailures
         self.nextRunAt = nextRunAt
@@ -2234,7 +2240,7 @@ public struct CompanionSchedule: Codable, Hashable, Sendable {
         self.nodeName = nodeName
         self.recent = recent
     }
-    private enum CodingKeys: String, CodingKey { case id, title, workspace, prompt, trigger, status, consecutiveFailures, nextRunAt, lastRunAt, lastRunOutcome, lastRunSummary, createdAt, updatedAt, nodeId, nodeName, recent }
+    private enum CodingKeys: String, CodingKey { case id, title, workspace, prompt, trigger, model, status, consecutiveFailures, nextRunAt, lastRunAt, lastRunOutcome, lastRunSummary, createdAt, updatedAt, nodeId, nodeName, recent }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decode(String.self, forKey: .id)
@@ -2242,6 +2248,7 @@ public struct CompanionSchedule: Codable, Hashable, Sendable {
         self.workspace = try c.decode(String.self, forKey: .workspace)
         self.prompt = try c.decode(String.self, forKey: .prompt)
         self.trigger = try c.decode(ScheduleTrigger.self, forKey: .trigger)
+        self.model = try c.decodeIfPresent(ModelSwitchRequest.self, forKey: .model)
         self.status = try c.decode(ScheduleStatus.self, forKey: .status)
         self.consecutiveFailures = try c.decode(Double.self, forKey: .consecutiveFailures)
         self.nextRunAt = try c.decode(Double?.self, forKey: .nextRunAt)
@@ -2261,6 +2268,7 @@ public struct CompanionSchedule: Codable, Hashable, Sendable {
         try c.encode(self.workspace, forKey: .workspace)
         try c.encode(self.prompt, forKey: .prompt)
         try c.encode(self.trigger, forKey: .trigger)
+        try c.encodeIfPresent(self.model, forKey: .model)
         try c.encode(self.status, forKey: .status)
         try c.encode(self.consecutiveFailures, forKey: .consecutiveFailures)
         try c.encode(self.nextRunAt, forKey: .nextRunAt)
@@ -2287,12 +2295,15 @@ public struct CompanionReport: Codable, Hashable, Sendable {
     public var error: String?
     public var inboxStatus: ScheduleInboxStatus
     public var promotedAt: Double?
+    public var modelChoice: ModelChoice?
+    public var modelProvider: String?
+    public var modelName: String?
     public var nodeId: String?
     public var nodeName: String
     public var title: String
     public var workspace: String
     public var faulted: Bool?
-    public init(id: String, scheduleId: String, sessionId: String, scheduledFor: Double, startedAt: Double, endedAt: Double?, outcome: ScheduleRunOutcome, summary: String?, error: String?, inboxStatus: ScheduleInboxStatus, promotedAt: Double?, nodeId: String? = nil, nodeName: String, title: String, workspace: String, faulted: Bool? = nil) {
+    public init(id: String, scheduleId: String, sessionId: String, scheduledFor: Double, startedAt: Double, endedAt: Double?, outcome: ScheduleRunOutcome, summary: String?, error: String?, inboxStatus: ScheduleInboxStatus, promotedAt: Double?, modelChoice: ModelChoice? = nil, modelProvider: String? = nil, modelName: String? = nil, nodeId: String? = nil, nodeName: String, title: String, workspace: String, faulted: Bool? = nil) {
         self.id = id
         self.scheduleId = scheduleId
         self.sessionId = sessionId
@@ -2304,13 +2315,16 @@ public struct CompanionReport: Codable, Hashable, Sendable {
         self.error = error
         self.inboxStatus = inboxStatus
         self.promotedAt = promotedAt
+        self.modelChoice = modelChoice
+        self.modelProvider = modelProvider
+        self.modelName = modelName
         self.nodeId = nodeId
         self.nodeName = nodeName
         self.title = title
         self.workspace = workspace
         self.faulted = faulted
     }
-    private enum CodingKeys: String, CodingKey { case id, scheduleId, sessionId, scheduledFor, startedAt, endedAt, outcome, summary, error, inboxStatus, promotedAt, nodeId, nodeName, title, workspace, faulted }
+    private enum CodingKeys: String, CodingKey { case id, scheduleId, sessionId, scheduledFor, startedAt, endedAt, outcome, summary, error, inboxStatus, promotedAt, modelChoice, modelProvider, modelName, nodeId, nodeName, title, workspace, faulted }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decode(String.self, forKey: .id)
@@ -2324,6 +2338,9 @@ public struct CompanionReport: Codable, Hashable, Sendable {
         self.error = try c.decode(String?.self, forKey: .error)
         self.inboxStatus = try c.decode(ScheduleInboxStatus.self, forKey: .inboxStatus)
         self.promotedAt = try c.decode(Double?.self, forKey: .promotedAt)
+        self.modelChoice = try c.decodeIfPresent(ModelChoice.self, forKey: .modelChoice)
+        self.modelProvider = try c.decodeIfPresent(String.self, forKey: .modelProvider)
+        self.modelName = try c.decodeIfPresent(String.self, forKey: .modelName)
         self.nodeId = try c.decodeIfPresent(String.self, forKey: .nodeId)
         self.nodeName = try c.decode(String.self, forKey: .nodeName)
         self.title = try c.decode(String.self, forKey: .title)
@@ -2343,6 +2360,9 @@ public struct CompanionReport: Codable, Hashable, Sendable {
         try c.encode(self.error, forKey: .error)
         try c.encode(self.inboxStatus, forKey: .inboxStatus)
         try c.encode(self.promotedAt, forKey: .promotedAt)
+        try c.encodeIfPresent(self.modelChoice, forKey: .modelChoice)
+        try c.encodeIfPresent(self.modelProvider, forKey: .modelProvider)
+        try c.encodeIfPresent(self.modelName, forKey: .modelName)
         try c.encodeIfPresent(self.nodeId, forKey: .nodeId)
         try c.encode(self.nodeName, forKey: .nodeName)
         try c.encode(self.title, forKey: .title)

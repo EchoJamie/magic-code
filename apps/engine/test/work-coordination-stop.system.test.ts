@@ -131,6 +131,7 @@ async function stopRuntime(
     JSON.stringify({
       dataDir: magic.base,
       workspaceRoots: [workspace],
+      defaultTier: 'cantrip',
       models: {
         default: { provider: 'controlled', model: 'entry-model' },
         cantrip: { provider: 'controlled', model: 'entry-model' },

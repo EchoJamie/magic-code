@@ -684,4 +684,88 @@ describe('协作 Native 投影与宿主中断恢复', () => {
       }
     })
   }
+
+  test('ensureActor 与 agent(spawn) 遵循 spawn.model > role.model > 协调者当前活模型 > defaultTier > spell 兜底，且协调者切模后自动刷新继承', async () => {
+    const dir = tempDir('magic-collab-model-inherit-')
+    const magic = magicAt(dir)
+    mkdirSync(magic.base, { recursive: true })
+    const providers = {
+      p: { protocol: 'chat-completions' as const, baseURL: 'https://models.example/v1', apiKey: 'test-key' },
+    }
+    const config = {
+      providers,
+      models: {
+        cantrip: { provider: 'p', model: 'm-cantrip' },
+        spell: { provider: 'p', model: 'm-spell' },
+        arcane: { provider: 'p', model: 'm-arcane' },
+      },
+      agentRoles: {
+        reviewer: {
+          name: '审查者',
+          instructions: '审查代码',
+          model: { choice: 'cantrip' as const },
+        },
+      },
+    }
+    writeFileSync(join(magic.base, 'config.json'), JSON.stringify(config))
+    const store = createRecordsStore({ dataDir: magic.base, workspace: [dir] })
+    const { resolveManagedModel } = await import('../../src/state/agent-models.ts')
+    let liveCoordinatorModel: import('@magic/protocol').AgentModelConfig | undefined = {
+      protocol: 'chat-completions',
+      endpoint: 'https://models.example/v1',
+      choice: 'arcane',
+      provider: 'p',
+      model: 'm-arcane',
+    }
+    let seq = 0
+    const actions = createCollaborationActions({
+      records: store.collaboration,
+      now: Date.now,
+      loadConfig: async () => config,
+      newSession: async () => `w-sess-${++seq}`,
+      currentSessionModel: () => liveCoordinatorModel,
+      resolveModel: async ({ defaults, roleName, config: modelReq }) =>
+        resolveManagedModel({
+          magic,
+          environment: {},
+          ...(defaults === undefined ? {} : { defaults }),
+          ...(roleName === undefined ? {} : { role: roleName }),
+          ...(modelReq === undefined ? {} : { model: modelReq }),
+        }),
+      start: () => undefined,
+      wake: () => undefined,
+      configure: async (_m, next) => next,
+      stopMember: async () => undefined,
+    })
+    try {
+      store.createSession('coord', 1)
+      // 1. 首次 spawn 省略 model → ensureActor 读取主会话活模型 (arcane)，worker 继承 arcane
+      await actions.handle('coord', { domain: 'agent', action: 'spawn', name: 'w-inherit', brief: '继承协调者当前模型' })
+      expect(store.collaboration.getMember('coord', 'coordinator')?.model).toMatchObject({ choice: 'arcane', model: 'm-arcane' })
+      expect(store.collaboration.getMember('coord', 'w-inherit')?.model).toMatchObject({ choice: 'arcane', model: 'm-arcane' })
+
+      // 2. 传入 role 且省略 spawn.model → role.model (cantrip) 优先于协调者活模型 (arcane)
+      await actions.handle('coord', { domain: 'agent', action: 'spawn', name: 'w-role', role: 'reviewer', brief: '按角色模型' })
+      expect(store.collaboration.getMember('coord', 'w-role')?.model).toMatchObject({ choice: 'cantrip', model: 'm-cantrip' })
+
+      // 3. 同时传 role 与显式 spawn.model → spawn.model (spell) 优先于 role.model (cantrip)
+      await actions.handle('coord', { domain: 'agent', action: 'spawn', name: 'w-explicit', role: 'reviewer', model: { choice: 'spell' }, brief: '显式覆盖角色' })
+      expect(store.collaboration.getMember('coord', 'w-explicit')?.model).toMatchObject({ choice: 'spell', model: 'm-spell' })
+
+      // 4. 协调者后续切到 spell 后再次 spawn 省略 model → 自动刷新 coordinator 记录并让新 worker 继承 spell
+      liveCoordinatorModel = {
+        protocol: 'chat-completions',
+        endpoint: 'https://models.example/v1',
+        choice: 'spell',
+        provider: 'p',
+        model: 'm-spell',
+      }
+      await actions.handle('coord', { domain: 'agent', action: 'spawn', name: 'w-after-switch', brief: '切模后再派生' })
+      expect(store.collaboration.getMember('coord', 'coordinator')?.model).toMatchObject({ choice: 'spell', model: 'm-spell' })
+      expect(store.collaboration.getMember('coord', 'w-after-switch')?.model).toMatchObject({ choice: 'spell', model: 'm-spell' })
+    } finally {
+      store.close()
+      removeDir(dir)
+    }
+  })
 })

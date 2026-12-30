@@ -251,9 +251,9 @@ export type MagicConfig = {
     readonly arcane?: ModelRef
   }
   /**
-   * **开局档位记录**（2026-11-22 裁定）——/model 每次切档都更新这条记录；
+   * **开局档位记录**——/model 每次切档都更新这条记录；
    * 新会话与未指定档位的工作落在它指向的档上（省掉每次开局调档）。
-   * 缺省＝`cantrip`（最低档）。
+   * 缺省按统一兜底解析（优先 `spell`，其次 `arcane`、`cantrip`）。
    */
   readonly defaultTier?: 'cantrip' | 'spell' | 'arcane'
   readonly providers: Readonly<Record<string, ProviderConfig>>

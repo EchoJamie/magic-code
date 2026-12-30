@@ -3,7 +3,7 @@ import { apiKeyEnvVarOf, type MagicConfig } from '@magic/protocol'
 import type { AgentModelConfig, AgentRoleConfig, MagicHome, ModelSwitchRequest, ProviderConfig } from '@magic/protocol'
 import { createModelInfoService, createModelRegistry, createModelGateway, modelSpecOf, resolveConnection, resolveApiKey, selectModel } from '@magic/agent-core'
 import type { ModelRegistry, ModelRegistryOptions, ModelSelection, ModelSwitchResult } from '@magic/agent-core'
-import { loadConfig } from './index.ts'
+import { effectiveDefaultTier, loadConfig } from './index.ts'
 import type { ModelChoice } from '@magic/protocol'
 import { cacheAccessFor } from './cache-access.ts'
 import { createFileModelInfoCache } from './model-cache.ts'
@@ -13,7 +13,7 @@ import { createModelsDevResource } from './models-dev-resource.ts'
 export function resolveModelChoice(input: {
   readonly providers: Readonly<Record<string, ProviderConfig>>
   readonly configuredModels?: NonNullable<MagicConfig['models']>
-  /** 开局档位记录（config 的 defaultTier）——新会话与未指定档位的工作落在它指向的档。缺省＝cantrip。 */
+  /** 开局档位记录（config 的 defaultTier）——新会话与未指定档位的工作落在它指向的档。缺省走统一兜底（spell → arcane → cantrip）。 */
   readonly defaultTier?: ModelChoice
   readonly defaults?: AgentModelConfig
   readonly newAgent?: boolean
@@ -45,8 +45,8 @@ export function resolveModelChoice(input: {
     else return { ok: false, reason: '当前还没有模型；请先在 /model 选择模型档位' }
   }
   if (selection === undefined) {
-    // 未指定档位 ⇒ 落在**开局档位记录**指向的档（缺省 cantrip）——新会话从上次的地方继续。
-    const choice = input.defaultTier ?? 'cantrip'
+    // 未指定档位 ⇒ 落在开局档位记录指向的档（缺省走统一兜底：spell → arcane → cantrip）。
+    const choice = effectiveDefaultTier(input.defaultTier, input.configuredModels)
     const mapping = input.configuredModels?.[choice]
     if (mapping === undefined) return { ok: false, reason: `${labelOf(choice)} 尚未配置；请在 /config · 模型与连接 中设置` }
     selection = { choice, ...mapping }
@@ -75,6 +75,32 @@ export function validateSelection(input: { readonly models: ModelRegistry; reado
   return resolveModelChoice({ ...input, defaults: input.models.current() })
 }
 
+/** 同步离线预检配置与缓存（不联网）；供调度器启动与异步入口共用。 */
+export function resolveManagedModelSync(input: {
+  readonly magic: MagicHome
+  readonly environment: Readonly<Record<string, string>>
+  readonly defaults?: AgentModelConfig
+  readonly role?: string
+  readonly model?: ModelSwitchRequest
+  /** 默认 true；调用方仅需解析映射与思考能力时可设为 false 跳过密钥校验。 */
+  readonly requireApiKey?: boolean
+}): AgentModelConfig {
+  const { loaded, info } = managedModelContextSync(input.magic, input.environment)
+  const role = input.role === undefined ? undefined : loaded.config.agentRoles?.[input.role]
+  if (input.role !== undefined && (!Object.hasOwn(loaded.config.agentRoles ?? {}, input.role) || role === undefined)) throw new Error(`未知角色「${input.role}」`)
+  const resolved = resolveModelChoice({
+    providers: loaded.config.providers, configuredModels: loaded.config.models,
+    defaultTier: loaded.config.defaultTier,
+    newAgent: true, defaults: input.defaults, role: role?.model, config: input.model,
+    modelInfoOf: (provider, model) => info.model(provider, model),
+  })
+  if (!resolved.ok) throw new Error(resolved.reason)
+  if (input.requireApiKey !== false) {
+    resolveApiKey({ providerId: resolved.selection.provider, config: loaded.config.providers[resolved.selection.provider]!, env: input.environment, configPath: loaded.path })
+  }
+  return resolved.selection
+}
+
 /** manager 预检只读配置与匹配接入身份的缓存，不联网。 */
 export async function resolveManagedModel(input: {
   readonly magic: MagicHome
@@ -83,20 +109,10 @@ export async function resolveManagedModel(input: {
   readonly role?: string
   readonly model?: ModelSwitchRequest
 }): Promise<AgentModelConfig> {
-  const { loaded, info } = await managedModelContext(input.magic, input.environment)
-  const role = input.role === undefined ? undefined : loaded.config.agentRoles?.[input.role]
-  if (input.role !== undefined && (!Object.hasOwn(loaded.config.agentRoles ?? {}, input.role) || role === undefined)) throw new Error(`未知角色「${input.role}」`)
-  const resolved = resolveModelChoice({
-    providers: loaded.config.providers, configuredModels: loaded.config.models,
-    newAgent: true, defaults: input.defaults, role: role?.model, config: input.model,
-    modelInfoOf: (provider, model) => info.model(provider, model),
-  })
-  if (!resolved.ok) throw new Error(resolved.reason)
-  resolveApiKey({ providerId: resolved.selection.provider, config: loaded.config.providers[resolved.selection.provider]!, env: input.environment, configPath: loaded.path })
-  return resolved.selection
+  return resolveManagedModelSync(input)
 }
 
-async function managedModelContext(magic: MagicHome, environment: Readonly<Record<string, string>>) {
+function managedModelContextSync(magic: MagicHome, environment: Readonly<Record<string, string>>) {
   const loaded = loadConfig({ magic })
   const info = createModelInfoService({
     connections: () => Object.entries(loaded.config.providers).map(([providerId, config]) => {
@@ -107,13 +123,13 @@ async function managedModelContext(magic: MagicHome, environment: Readonly<Recor
     metadata: createModelsDevResource(magic.base, async () => { throw new Error('配置预检不允许联网') }),
     fetch: async () => { throw new Error('配置预检不允许联网') },
   })
-  await info.warmup()
+  info.warmup()
   return { loaded, info }
 }
 
 /** 协调者只读已配置的档位及已知能力；不发分类或模型请求。 */
 export async function managedModelChoices(magic: MagicHome, environment: Readonly<Record<string, string>>) {
-  const { loaded, info } = await managedModelContext(magic, environment)
+  const { loaded, info } = managedModelContextSync(magic, environment)
   return (['cantrip', 'spell', 'arcane'] as const).map(choice => {
     const mapping = loaded.config.models?.[choice]
     if (mapping === undefined) return { choice, configured: false }
@@ -139,7 +155,7 @@ export function bindModelChoice(input: {
     mapping === undefined ? undefined : input.options.apiKeys?.[mapping.provider], mapping === undefined ? undefined : (input.options.env ?? process.env)[apiKeyEnvVarOf(mapping.provider)]])).digest('hex')
   try {
     const resolved = resolveModelChoice({ ...input.options, configuredModels: input.configuredModels,
-      config: { ...input.request, reasoning: { mode: 'default' } } })
+      config: { ...input.request, choice: input.request.choice ?? 'cantrip', reasoning: { mode: 'default' } } })
     if (!resolved.ok) return { failure: resolved.reason, identity }
     const off = selectModel(input.options, { ...resolved.selection, reasoning: { mode: 'off' } })
     const chosen = off.ok ? off.selection : resolved.selection

@@ -1347,4 +1347,169 @@ describe('Manager scheduler (Layer 1)', () => {
     expect(updated.nextRunAt).toBeNull()
     expect(store.schedules.listRuns({ scheduleId: s.id })).toHaveLength(0)
   }))
+
+  test('方案 A 模型语义：工具创建省略 model 继承调用方活模型并显式展示确认卡与落盘，直建省略存空按 defaultTier 动态解析，运行记录审计实际模型', () => withTempDir(async ({ dir, ws, store }) => {
+    const { writeFileSync } = require('node:fs') as typeof import('node:fs')
+    const writeCfg = (defaultTier?: 'cantrip' | 'spell' | 'arcane') => {
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({
+        providers: {
+          main: {
+            protocol: 'chat-completions',
+            baseURL: 'https://models.example/v1',
+            auth: 'none',
+            modelOverrides: {
+              'm-arcane': { reasoningSupport: { levels: ['low', 'high'], disable: true } },
+            },
+          },
+        },
+        models: {
+          cantrip: { provider: 'main', model: 'm-cantrip' },
+          spell: { provider: 'main', model: 'm-spell' },
+          arcane: { provider: 'main', model: 'm-arcane' },
+        },
+        ...(defaultTier === undefined ? {} : { defaultTier }),
+      }))
+    }
+    writeCfg()
+
+    const h = makeHarness(dir, ws, store)
+    await h.ready()
+
+    store.createSession('caller-1', h.now())
+    const { executor } = makeExecutor(5, 'caller-1', {
+      workspace: [ws],
+      model: {
+        choice: 'arcane',
+        provider: 'main',
+        model: 'm-arcane',
+        protocol: 'chat-completions',
+        endpoint: 'https://models.example/v1',
+        reasoning: { mode: 'level', level: 'high' },
+      },
+    })
+    h.executors.add(executor)
+    const { conn, sent } = makeClient(1, 'caller-1')
+    ;(conn as { target?: Executor }).target = executor
+    h.clients.set(1, conn)
+
+    const trigger: ScheduleTrigger = { kind: 'interval', everyMs: 60_000 }
+
+    // 1. schedule(create) 工具省略 model → 继承调用方当前会话模型（Arcane + reasoning high），确认卡显式标出并持久化
+    const inheritPromise = h.scheduler.handleExecutorMutation(executor, {
+      action: 'create',
+      title: '继承当前会话模型',
+      workspace: ws,
+      prompt: '检查性能',
+      trigger,
+    })
+    const qInherit = sent.find(m => m.t === 'question.request')?.question as Extract<QuestionRequest, { kind: 'choice-input' }>
+    expect(qInherit.summary.join('\n')).toContain('模型：Arcane · 思考 high（继承当前会话）')
+    h.ctx.answerQuestion(conn, { t: 'question.answer', answer: { kind: 'choice-input', requestId: qInherit.requestId, action: 'approve' } })
+    const inheritRes = await inheritPromise
+    expect(inheritRes.ok).toBe(true)
+    const inheritedSched = inheritRes.ok ? inheritRes.schedule! : undefined
+    expect(inheritedSched?.model).toEqual({ choice: 'arcane', reasoning: { mode: 'level', level: 'high' } })
+
+    // 触发运行：解析 arcane，写入 session model 与 schedule_runs 审计列，并传递 resolvedModel（含 reasoning）
+    expect(h.scheduler.runNow(inheritedSched!.id).ok).toBe(true)
+    const launch1 = h.launched.at(-1)!
+    expect(launch1.resolvedModel).toMatchObject({ choice: 'arcane', provider: 'main', model: 'm-arcane', reasoning: { mode: 'level', level: 'high' } })
+    expect(store.readSessionSummary(launch1.run.sessionId)).toMatchObject({ modelChoice: 'arcane', modelProvider: 'main', model: 'm-arcane' })
+    expect(store.schedules.getRun(launch1.run.id)).toMatchObject({
+      modelChoice: 'arcane',
+      modelProvider: 'main',
+      modelName: 'm-arcane',
+    })
+
+    // 2. schedule(create) 工具显式传 model → 确认卡标出「显式指定」并持久化
+    sent.length = 0
+    const explicitPromise = h.scheduler.handleExecutorMutation(executor, {
+      action: 'create',
+      title: '显式轻量巡检',
+      workspace: ws,
+      prompt: '检查心跳',
+      trigger,
+      model: { choice: 'cantrip' },
+    })
+    const qExplicit = sent.find(m => m.t === 'question.request')?.question as Extract<QuestionRequest, { kind: 'choice-input' }>
+    expect(qExplicit.summary.join('\n')).toContain('模型：Cantrip（显式指定）')
+    h.ctx.answerQuestion(conn, { t: 'question.answer', answer: { kind: 'choice-input', requestId: qExplicit.requestId, action: 'approve' } })
+    const explicitRes = await explicitPromise
+    expect(explicitRes.ok && explicitRes.schedule?.model).toEqual({ choice: 'cantrip' })
+
+    // 3. update 省略 model 保留原配置（确认卡标「未变更」）；update 传新 model 覆盖（确认卡标「显式指定」）
+    sent.length = 0
+    const keepPromise = h.scheduler.handleExecutorMutation(executor, {
+      action: 'update',
+      id: inheritedSched!.id,
+      title: '继承当前会话模型 v2',
+    })
+    const qKeep = sent.find(m => m.t === 'question.request')?.question as Extract<QuestionRequest, { kind: 'choice-input' }>
+    expect(qKeep.summary.join('\n')).toContain('模型：Arcane · 思考 high（未变更）')
+    h.ctx.answerQuestion(conn, { t: 'question.answer', answer: { kind: 'choice-input', requestId: qKeep.requestId, action: 'approve' } })
+    const keepRes = await keepPromise
+    expect(keepRes.ok && keepRes.schedule?.model).toEqual({ choice: 'arcane', reasoning: { mode: 'level', level: 'high' } })
+
+    // 直接命令 update 省略 model（模拟 Apple ScheduleEditorSheet 保存）同样保留原 model
+    const directUpdated = h.scheduler.update({ id: inheritedSched!.id, title: '编辑后标题' })
+    expect(directUpdated?.model).toEqual({ choice: 'arcane', reasoning: { mode: 'level', level: 'high' } })
+
+    sent.length = 0
+    const changePromise = h.scheduler.handleExecutorMutation(executor, {
+      action: 'update',
+      id: inheritedSched!.id,
+      model: { choice: 'spell' },
+    })
+    const qChange = sent.find(m => m.t === 'question.request')?.question as Extract<QuestionRequest, { kind: 'choice-input' }>
+    expect(qChange.summary.join('\n')).toContain('模型：Spell（显式指定）')
+    h.ctx.answerQuestion(conn, { t: 'question.answer', answer: { kind: 'choice-input', requestId: qChange.requestId, action: 'approve' } })
+    const changeRes = await changePromise
+    expect(changeRes.ok && changeRes.schedule?.model).toEqual({ choice: 'spell' })
+
+    // 4. 直接控制面 / Apple UI 创建省略 model → 存空，运行期按 config.defaultTier（未设兜底 spell）动态解析
+    const directSched = h.scheduler.create({
+      title: 'UI 直接创建',
+      workspace: ws,
+      prompt: '检查汇总',
+      trigger,
+    })
+    expect(directSched.model).toBeUndefined()
+    expect(h.scheduler.runNow(directSched.id).ok).toBe(true)
+    const launchDefault = h.launched.at(-1)!
+    // 结束前一个同工作区运行以推进队列
+    h.hooks.runSync('onKernelEvent', {
+      sessionId: launch1.run.sessionId,
+      input: {
+        executor: h.ctx.liveOf(launch1.run.sessionId)!,
+        event: { id: 1, session: launch1.run.sessionId, turn: 1, at: h.now() + 10, kind: 'turn.end', data: { reason: 'settled' } },
+      },
+    })
+    const launchedDirect = h.launched.find(l => l.schedule.id === directSched.id)!
+    expect(launchedDirect.resolvedModel).toMatchObject({ choice: 'spell', provider: 'main', model: 'm-spell' })
+    expect(store.schedules.getRun(launchedDirect.run.id)).toMatchObject({
+      modelChoice: 'spell',
+      modelProvider: 'main',
+      modelName: 'm-spell',
+    })
+    expect(launchDefault).toBeDefined()
+
+    // 切换全局 defaultTier 为 arcane 后，再次运行无 model 计划动态采用 arcane
+    h.hooks.runSync('onKernelEvent', {
+      sessionId: launchedDirect.run.sessionId,
+      input: {
+        executor: h.ctx.liveOf(launchedDirect.run.sessionId)!,
+        event: { id: 2, session: launchedDirect.run.sessionId, turn: 1, at: h.now() + 20, kind: 'turn.end', data: { reason: 'settled' } },
+      },
+    })
+    writeCfg('arcane')
+    expect(h.scheduler.runNow(directSched.id).ok).toBe(true)
+    const launchedAfterConfigChange = h.launched.at(-1)!
+    expect(launchedAfterConfigChange.schedule.id).toBe(directSched.id)
+    expect(launchedAfterConfigChange.resolvedModel).toMatchObject({ choice: 'arcane', provider: 'main', model: 'm-arcane' })
+    expect(store.schedules.getRun(launchedAfterConfigChange.run.id)).toMatchObject({
+      modelChoice: 'arcane',
+      modelProvider: 'main',
+      modelName: 'm-arcane',
+    })
+  }))
 })

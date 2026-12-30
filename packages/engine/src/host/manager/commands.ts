@@ -1522,6 +1522,10 @@ export function installCommands(ctx: ManagerContext): void {
         && isUnusedPrewarm(warm)
         && !(detachedAfterWait && conn.target === warm)
       ) {
+        const carriedModel = accepted.command.type === 'input.submit' ? accepted.command.model : undefined
+        if (carriedModel !== undefined) {
+          ctx.deliver(warm, { type: 'model.switch', ...carriedModel })
+        }
         ctx.deliver(warm, { type: 'session.open', session: accepted.session })
         ctx.deliver(warm, accepted.command)
         ctx.deliver(warm, { type: 'session.list' })

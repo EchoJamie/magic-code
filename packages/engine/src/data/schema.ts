@@ -9,19 +9,19 @@
  *   由 `initSchema` 原地 `ALTER` 补齐、用户数据原样保留；「备份移走」只留给无法安全补齐的旧库。
  *   不识别的版本直接拒绝，不猜、不双读。
  *
- * 当前主要表结构（`schema_version = 14`）：
+ * 当前主要表结构（`schema_version = 15`）：
  * - `sessions` / `turns` / `steps` / `entries` / `events`：会话、轮次、步骤、条目与事件日志；
  * - `projects` / `worktrees`：项目级与 worktree 状态及占用仲裁；
  * - `inputs` / `attention_items` / `attention_deliveries`：待提交输入队列、未读提醒与投递记录；
- * - `records_meta`：`schema_version = 14`、`next_id`；
+ * - `records_meta`：`schema_version = 15`、`next_id`；
  * - `runs` / `run_journal`：执行状态（含阻塞三列）与恢复索引；
  * - `goal_state` / `goal_verdicts`：`/goal` 外部监工状态与判决轨迹；
  * - `collab_members` / `board_messages` / `board_tasks`：协作名册、消息板与任务板；
- * - `schedules` / `schedule_runs`：定时任务定义、运行历史与收件箱隔离状态。
+ * - `schedules` / `schedule_runs`：定时任务定义（含可选模型配置）、运行历史（含实际模型审计列）与收件箱隔离状态。
  */
 import type { Database } from 'bun:sqlite'
 
-export const SCHEMA_VERSION = '14'
+export const SCHEMA_VERSION = '15'
 
 export const SESSIONS_TABLE = 'sessions'
 export const PROJECTS_TABLE = 'projects'
@@ -307,13 +307,14 @@ CREATE TABLE IF NOT EXISTS ${BOARD_TASKS_TABLE} (
   PRIMARY KEY (collab_id, id)
 );
 
--- 定时任务与收件箱（schema v12）：调度定义独立于会话，运行记录与隔离会话 1:1 绑定。
+-- 定时任务与收件箱：调度定义独立于会话，运行记录与隔离会话 1:1 绑定。
 CREATE TABLE IF NOT EXISTS ${SCHEDULES_TABLE} (
   id                   TEXT    PRIMARY KEY,
   title                TEXT    NOT NULL,
   workspace            TEXT    NOT NULL,
   prompt               TEXT    NOT NULL,
   trigger_json         TEXT    NOT NULL,
+  model_json           TEXT,
   status               TEXT    NOT NULL CHECK (status IN ('active', 'paused', 'completed', 'faulted')),
   consecutive_failures INTEGER NOT NULL DEFAULT 0,
   next_run_at          INTEGER,
@@ -327,17 +328,20 @@ CREATE INDEX IF NOT EXISTS schedules_by_status_next_run ON ${SCHEDULES_TABLE} (s
 CREATE INDEX IF NOT EXISTS schedules_by_workspace_status ON ${SCHEDULES_TABLE} (workspace, status);
 
 CREATE TABLE IF NOT EXISTS ${SCHEDULE_RUNS_TABLE} (
-  id            TEXT    PRIMARY KEY,
-  schedule_id   TEXT    NOT NULL,
-  session_id    TEXT    NOT NULL UNIQUE,
-  scheduled_for INTEGER NOT NULL,
-  started_at    INTEGER NOT NULL,
-  ended_at      INTEGER,
-  outcome       TEXT    NOT NULL CHECK (outcome IN ('running', 'succeeded', 'failed', 'interrupted')),
-  summary       TEXT,
-  error         TEXT,
-  inbox_status  TEXT    NOT NULL DEFAULT 'unread' CHECK (inbox_status IN ('unread', 'archived', 'promoted')),
-  promoted_at   INTEGER
+  id             TEXT    PRIMARY KEY,
+  schedule_id    TEXT    NOT NULL,
+  session_id     TEXT    NOT NULL UNIQUE,
+  scheduled_for  INTEGER NOT NULL,
+  started_at     INTEGER NOT NULL,
+  ended_at       INTEGER,
+  outcome        TEXT    NOT NULL CHECK (outcome IN ('running', 'succeeded', 'failed', 'interrupted')),
+  summary        TEXT,
+  error          TEXT,
+  inbox_status   TEXT    NOT NULL DEFAULT 'unread' CHECK (inbox_status IN ('unread', 'archived', 'promoted')),
+  promoted_at    INTEGER,
+  model_choice   TEXT,
+  model_provider TEXT,
+  model_name     TEXT
 );
 CREATE INDEX IF NOT EXISTS schedule_runs_by_inbox_started ON ${SCHEDULE_RUNS_TABLE} (inbox_status, started_at DESC);
 CREATE INDEX IF NOT EXISTS schedule_runs_by_schedule_started ON ${SCHEDULE_RUNS_TABLE} (schedule_id, started_at DESC);
@@ -503,7 +507,35 @@ function migrateV12toV13(db: Database): void {
 }
 
 function migrateV13toV14(db: Database): void {
-  db.exec('ALTER TABLE inputs ADD COLUMN failed_at INTEGER')
+  const inputCols = new Set(
+    db.query<{ name: string }, []>(`PRAGMA table_info(${INPUTS_TABLE})`).all().map(row => row.name),
+  )
+  if (!inputCols.has('failed_at')) {
+    db.exec('ALTER TABLE inputs ADD COLUMN failed_at INTEGER')
+  }
+  db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run('14', SCHEMA_VERSION_KEY)
+}
+
+function migrateV14toV15(db: Database): void {
+  const tables = new Set(
+    db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name),
+  )
+  if (tables.has(SCHEDULES_TABLE)) {
+    const scheduleCols = new Set(
+      db.query<{ name: string }, []>(`PRAGMA table_info(${SCHEDULES_TABLE})`).all().map(row => row.name),
+    )
+    if (!scheduleCols.has('model_json')) {
+      db.exec(`ALTER TABLE ${SCHEDULES_TABLE} ADD COLUMN model_json TEXT`)
+    }
+  }
+  if (tables.has(SCHEDULE_RUNS_TABLE)) {
+    const runCols = new Set(
+      db.query<{ name: string }, []>(`PRAGMA table_info(${SCHEDULE_RUNS_TABLE})`).all().map(row => row.name),
+    )
+    if (!runCols.has('model_choice')) db.exec(`ALTER TABLE ${SCHEDULE_RUNS_TABLE} ADD COLUMN model_choice TEXT`)
+    if (!runCols.has('model_provider')) db.exec(`ALTER TABLE ${SCHEDULE_RUNS_TABLE} ADD COLUMN model_provider TEXT`)
+    if (!runCols.has('model_name')) db.exec(`ALTER TABLE ${SCHEDULE_RUNS_TABLE} ADD COLUMN model_name TEXT`)
+  }
   db.query(`UPDATE ${META_TABLE} SET value = ? WHERE key = ?`).run(SCHEMA_VERSION, SCHEMA_VERSION_KEY)
 }
 
@@ -511,7 +543,7 @@ function migrateV13toV14(db: Database): void {
 const migrations = [
   ['3', migrateV3toV4], ['4', migrateV4toV5], ['5', migrateV5toV6], ['6', migrateV6toV7],
   ['7', migrateV7toV8], ['8', migrateV8toV9], ['9', migrateV9toV10], ['10', migrateV10toV11],
-  ['11', migrateV11toV12], ['12', migrateV12toV13], ['13', migrateV13toV14],
+  ['11', migrateV11toV12], ['12', migrateV12toV13], ['13', migrateV13toV14], ['14', migrateV14toV15],
 ] as const
 
 export function migrationIndex(version: string | undefined): number {
@@ -536,7 +568,7 @@ export function initSchema(db: Database, databasePath: string): void {
     if (meta?.value !== SCHEMA_VERSION) {
       const start = migrationIndex(meta?.value)
       if (start === -1) {
-        throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3..v13 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
+        throw new Error(`记录库结构不符：需要 schema ${SCHEMA_VERSION}（v3..v14 可原地迁移，请先经 engine 启动引导）；不自动重建：${databasePath}`)
       }
       for (const [, migrate] of migrations.slice(start)) migrate(db)
     }
@@ -555,8 +587,8 @@ export function initSchema(db: Database, databasePath: string): void {
     assertColumns(db, COLLAB_MEMBERS_TABLE, ['collab_id', 'name', 'session_id', 'role', 'state', 'workspace_mode', 'worktree_path', 'model_json', 'readonly', 'task_id', 'read_seq', 'last_post_seq', 'last_error', 'updated_at'], databasePath)
     assertColumns(db, BOARD_MESSAGES_TABLE, ['collab_id', 'seq', 'sender', 'content', 'mentions_json', 'created_at'], databasePath)
     assertColumns(db, BOARD_TASKS_TABLE, ['id', 'collab_id', 'title', 'depends_on_json', 'owner', 'status', 'note', 'updated_at'], databasePath)
-    assertColumns(db, SCHEDULES_TABLE, ['id', 'title', 'workspace', 'prompt', 'trigger_json', 'status', 'consecutive_failures', 'next_run_at', 'last_run_at', 'last_run_outcome', 'last_run_summary', 'created_at', 'updated_at'], databasePath)
-    assertColumns(db, SCHEDULE_RUNS_TABLE, ['id', 'schedule_id', 'session_id', 'scheduled_for', 'started_at', 'ended_at', 'outcome', 'summary', 'error', 'inbox_status', 'promoted_at'], databasePath)
+    assertColumns(db, SCHEDULES_TABLE, ['id', 'title', 'workspace', 'prompt', 'trigger_json', 'model_json', 'status', 'consecutive_failures', 'next_run_at', 'last_run_at', 'last_run_outcome', 'last_run_summary', 'created_at', 'updated_at'], databasePath)
+    assertColumns(db, SCHEDULE_RUNS_TABLE, ['id', 'schedule_id', 'session_id', 'scheduled_for', 'started_at', 'ended_at', 'outcome', 'summary', 'error', 'inbox_status', 'promoted_at', 'model_choice', 'model_provider', 'model_name'], databasePath)
   }).immediate()
 }
 

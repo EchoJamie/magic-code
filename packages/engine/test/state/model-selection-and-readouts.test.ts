@@ -11,10 +11,16 @@ import type { AgentModelConfig, KernelEvent, MagicConfig, ModelSwitchRequest } f
 import { attachShell, createFauxGateway, makeTestStamper, runShellScript } from '@magic/faux'
 import {
   assemble,
+  bindModelChoice,
   configureModel,
   createAgentModels,
   createRecordsStore,
+  createSettings,
+  describeConfig,
+  effectiveDefaultTier,
+  fallbackTier,
   loadConfig,
+  resolveManagedModel,
   resolveModelChoice,
   type Assembly,
 } from '../../src/index.ts'
@@ -160,7 +166,7 @@ describe('统一模型配置与执行选择', () => {
       const first = JSON.parse(readFileSync(path, 'utf8'))
       const seeded = { provider: 'main', model: 'deepseek-flash' }
       expect(first.models).toEqual({ cantrip: seeded, spell: seeded, arcane: configuredModels.arcane })
-      expect(first.defaultTier).toBe('cantrip')
+      expect(first.defaultTier).toBe('spell')
 
       expect(await configureModel({ path, request: { choice: 'cantrip', provider: 'aux', model: 'other' } })).toEqual({
         ok: true,
@@ -269,7 +275,7 @@ describe('统一模型配置与执行选择', () => {
   test('出站来自配置、编辑映射保留当前成员、内联接续简报与超限失败或取消回滚', async () => {
     {
       const wire = endpoint()
-      const stage = makeSelectionStage({ providers, models: configuredModels })
+      const stage = makeSelectionStage({ providers, models: configuredModels, defaultTier: 'cantrip' })
       const assembly = stage.assemble({ modelFetch: wire.fetch })
       const shell = attachShell(assembly.shell)
       try {
@@ -306,7 +312,7 @@ describe('统一模型配置与执行选择', () => {
 
     {
       const wire = endpoint()
-      const stage = makeSelectionStage({ providers, models: configuredModels })
+      const stage = makeSelectionStage({ providers, models: configuredModels, defaultTier: 'cantrip' })
       const assembly = stage.assemble({
         modelFetch: wire.fetch,
         context: { nearTokens: 0, compactAtTokens: 1, compactAtFraction: 0.000001 },
@@ -472,6 +478,7 @@ function splitEndpoint(replies: { readonly alpha: string; readonly beta: string 
 
 function switchStage() {
   return makeSelectionStage({
+    defaultTier: 'cantrip',
     models: {
       cantrip: { provider: 'alpha', model: 'alpha-1' },
       spell: { provider: 'beta', model: 'beta-1' },
@@ -814,6 +821,108 @@ describe('运行时切换与读数契约', () => {
       } finally {
         land.dispose()
       }
+    }
+  })
+
+  test('统一全局兜底档位为 spell（单档配置按 spell → arcane → cantrip 回退），resolveManagedModel 遵循 defaultTier，内务调用保持 cantrip', async () => {
+    expect(fallbackTier(undefined)).toBe('spell')
+    expect(fallbackTier({})).toBe('spell')
+    expect(fallbackTier({ cantrip: configuredModels.cantrip, spell: configuredModels.spell, arcane: configuredModels.arcane })).toBe('spell')
+    expect(fallbackTier({ cantrip: configuredModels.cantrip, arcane: configuredModels.arcane })).toBe('arcane')
+    expect(fallbackTier({ cantrip: configuredModels.cantrip })).toBe('cantrip')
+    expect(effectiveDefaultTier('cantrip', configuredModels)).toBe('cantrip')
+    expect(effectiveDefaultTier(undefined, configuredModels)).toBe('spell')
+
+    // 未指定 defaultTier 且三档齐全 → 选 spell
+    expect(resolveModelChoice({ providers, configuredModels })).toEqual({
+      ok: true,
+      selection: {
+        choice: 'spell',
+        ...configuredModels.spell,
+        protocol: 'chat-completions',
+        endpoint: providers.main.baseURL,
+      },
+    })
+    // 仅配置 cantrip 单档 → 不因缺少 spell 报错，自动回退 cantrip
+    expect(resolveModelChoice({ providers, configuredModels: { cantrip: configuredModels.cantrip } })).toEqual({
+      ok: true,
+      selection: {
+        choice: 'cantrip',
+        ...configuredModels.cantrip,
+        protocol: 'chat-completions',
+        endpoint: providers.aux.baseURL,
+      },
+    })
+    // 仅配置 arcane 单档 → 回退 arcane
+    expect(resolveModelChoice({ providers, configuredModels: { arcane: configuredModels.arcane } })).toEqual({
+      ok: true,
+      selection: {
+        choice: 'arcane',
+        ...configuredModels.arcane,
+        protocol: 'chat-completions',
+        endpoint: providers.main.baseURL,
+      },
+    })
+    // 三档全空 → 提示 Spell 尚未配置
+    expect(resolveModelChoice({ providers, configuredModels: {} })).toEqual({
+      ok: false,
+      reason: 'Spell 尚未配置；请在 /config · 模型与连接 中设置',
+    })
+
+    const root = tempDir('magic-default-tier-')
+    try {
+      const magic = magicAt(root)
+      mkdirSync(magic.base, { recursive: true })
+      const configPath = writeConfig(magic.base, { providers, models: configuredModels })
+      const loaded = loadConfig({ path: configPath, magic })
+      expect(loaded.providerId).toBe('main')
+      expect(describeConfig(loaded)).toContain('deepseek-v4-pro')
+      const settings = createSettings({
+        magic,
+        environment: {},
+        fetch: async () => { throw new Error('不应联网') },
+      })
+      expect((await settings.read()).configuration.defaultTier).toBe('spell')
+
+      // resolveManagedModel 在未传 defaults/model 时按统一兜底解析为 spell
+      expect(await resolveManagedModel({ magic, environment: {} })).toMatchObject({
+        choice: 'spell',
+        provider: 'main',
+        model: 'deepseek-v4-pro',
+      })
+
+      // 显式 defaultTier=arcane 时 resolveManagedModel 遵循 defaultTier
+      writeConfig(magic.base, { providers, models: configuredModels, defaultTier: 'arcane' })
+      expect(await resolveManagedModel({ magic, environment: {} })).toMatchObject({
+        choice: 'arcane',
+        provider: 'main',
+        model: 'deepseek-flash',
+      })
+
+      // 单档仅配置 cantrip 时 resolveManagedModel 与 settings.read 均无缝回退 cantrip
+      writeConfig(magic.base, { providers, models: { cantrip: configuredModels.cantrip } })
+      expect((await settings.read()).configuration.defaultTier).toBe('cantrip')
+      expect(await resolveManagedModel({ magic, environment: {} })).toMatchObject({
+        choice: 'cantrip',
+        provider: 'aux',
+        model: 'deepseek-flash',
+      })
+
+      // 内务轻量调用（bindModelChoice）省略 choice 时仍显式走 cantrip
+      const housekeeping = bindModelChoice({
+        configuredModels,
+        request: {},
+        options: { providers, stamper: makeTestStamper(), env: {} },
+      })
+      expect('gateway' in housekeeping).toBe(true)
+      const missingCantrip = bindModelChoice({
+        configuredModels: { spell: configuredModels.spell },
+        request: {},
+        options: { providers, stamper: makeTestStamper(), env: {} },
+      })
+      expect('failure' in missingCantrip && missingCantrip.failure).toContain('Cantrip')
+    } finally {
+      removeDir(root)
     }
   })
 })

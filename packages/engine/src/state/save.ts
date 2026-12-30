@@ -19,10 +19,12 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { configStamp } from './fingerprint.ts'
+import { fallbackTier } from './default-tier.ts'
 import { acquireFileLock } from './file-lock.ts'
 import { contentHashOf, readStateRevision, stateRevisionPathOf, writeStateRevision, type StateRevision } from './state-revision.ts'
 import { notifyState } from './subscribe.ts'
 import type {
+  MagicConfig,
   ModelChoice,
   ModelConfigureRequest,
   ProviderSaveRequest,
@@ -259,9 +261,11 @@ export async function configureModel(input: {
       const mapping = { provider, model }
       configuredModels[choice] = mapping
       if (initialize === true) {
-        // 首次落地：三档缺的用这条补齐，开局档位记录指向最低档（Cantrip）。
+        // 首次落地：三档缺的用这条补齐，开局档位记录走统一兜底（Spell）。
         for (const tier of ['cantrip', 'spell', 'arcane']) if (!Object.hasOwn(configuredModels, tier)) configuredModels[tier] = mapping
-        if (typeof raw['defaultTier'] !== 'string' || !['cantrip', 'spell', 'arcane'].includes(raw['defaultTier'])) (raw as Record<string, unknown>)['defaultTier'] = 'cantrip'
+        if (typeof raw['defaultTier'] !== 'string' || !['cantrip', 'spell', 'arcane'].includes(raw['defaultTier'])) {
+          (raw as Record<string, unknown>)['defaultTier'] = fallbackTier(configuredModels as MagicConfig['models'])
+        }
       }
       return { ok: true, raw: { ...raw, models: configuredModels } }
     },

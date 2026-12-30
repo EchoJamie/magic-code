@@ -1,4 +1,5 @@
 export * from './config.ts'
+export * from './default-tier.ts'
 export * from './preferences.ts'
 export * from './save.ts'
 export * from './watch.ts'

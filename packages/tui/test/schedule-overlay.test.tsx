@@ -10,6 +10,7 @@ import { createElement as h } from 'react'
 import {
   formatScheduleCadence,
   formatScheduleTime,
+  buildScheduleInboxPicker,
   buildScheduleListPicker,
   buildScheduleRunsPicker,
 } from '../src/boards/records/schedule.ts'
@@ -236,6 +237,34 @@ describe('boards/records/schedule pure helpers', () => {
     expect(formatScheduleCadence({ kind: 'cron', expr: '0 9 * * 1-5', timezone: 'Asia/Shanghai' })).toBe(
       'Cron 0 9 * * 1-5 (Asia/Shanghai)',
     )
+  })
+
+  test('schedule list and inbox details display configured model and run audit model cleanly', () => {
+    const withModel: ScheduleRecord = {
+      ...SCHEDULES[0]!,
+      model: { choice: 'arcane', reasoning: { mode: 'level', level: 'high' } },
+    }
+    const listPicker = buildScheduleListPicker({
+      schedules: [withModel, SCHEDULES[1]!],
+      unreadCount: 1,
+    })
+    expect(listPicker.rows[0]?.detail?.join('\n')).toContain('模型：Arcane · high')
+    expect(listPicker.rows[1]?.detail?.join('\n')).toContain('模型：跟随默认档位')
+
+    const auditedRun: ScheduleRunRecord = {
+      ...UNREAD_RUN,
+      modelChoice: 'spell',
+      modelProvider: 'main',
+      modelName: 'deepseek-v4-pro',
+    }
+    const inboxPicker = buildScheduleInboxPicker({
+      runs: [auditedRun, ARCHIVED_RUN],
+      schedules: SCHEDULES,
+      filter: 'unread',
+      unreadCount: 1,
+    })
+    expect(inboxPicker.rows[0]?.detail?.join('\n')).toContain('模型：Spell · deepseek-v4-pro')
+    expect(inboxPicker.rows[1]?.detail?.join('\n')).not.toContain('模型：')
   })
 })
 

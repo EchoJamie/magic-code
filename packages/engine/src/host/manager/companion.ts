@@ -120,10 +120,18 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
     }
     case 'companion.model.switch': {
       if (!store.hasSession(msg.session)) throw new Error('会话不存在')
-      const choice = await resolveManagedModel({ magic, environment: environment(), model: msg.model })
+      const currentModel = ctx.sessionEffectiveModel?.(msg.session)
+      const choice = await resolveManagedModel({
+        magic,
+        environment: environment(),
+        ...(currentModel === undefined ? {} : { defaults: currentModel }),
+        model: msg.model,
+      })
       const live = ctx.liveOf(msg.session)
-      if (live) await ctx.control.configure(live, choice)
-      else {
+      if (live) {
+        await ctx.control.configure(live, choice)
+        live.run.model = choice
+      } else {
         const member = store.collaboration.getMemberBySession(msg.session)
         if (member) store.collaboration.updateMemberModel(member.collabId, member.name, choice, ctx.now())
         store.setSessionModel(msg.session, choice.model, choice.provider, choice.choice)

@@ -401,8 +401,8 @@ describe('连接级模型发现、缓存复用与参数收敛', () => {
       const vendor = fakeVendor()
       const configPath = writeConfig(land.root, {
         models: {
-          cantrip: { provider: 'ds', model: 'm' },
-          spell: { provider: 'other', model: 'm' },
+          cantrip: { provider: 'other', model: 'm' },
+          spell: { provider: 'ds', model: 'm' },
           arcane: { provider: 'other', model: 'm' },
         },
         providers: {

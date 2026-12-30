@@ -59,7 +59,7 @@ test('首次保存播种三档并记开局档位；保存成功回执后才应�
   expect(stage.commands().at(-1)).toEqual({ type: 'model.configure', choice: 'cantrip', ...pair, initialize: true })
   expect(stage.commands().some(one => one.type === 'model.switch')).toBe(false)
   stage.feed([event('model.catalog', { entries, configuredModels, note: '已保存 Cantrip', saved: true })])
-  expect(stage.commands().at(-1)).toEqual({ type: 'model.switch', choice: 'cantrip' })
+  expect(stage.commands().at(-1)).toEqual({ type: 'model.switch', choice: 'spell' })
   const failed = settings(false); pick(failed, 'edit:cantrip'); failed.press({ kind: 'enter' })
   failed.feed([event('model.catalog', { entries, configuredModels: {}, note: '配置保存失败' })])
   expect(failed.commands().some(one => one.type === 'model.switch')).toBe(false)
@@ -155,7 +155,7 @@ test.each([false, true])('原映射页同步保存只关闭原页，仅首次初
     expect(stage.shell.getView().dock.kind).toBe('input')
     expect(stage.shell.getView().configuredModels).toEqual(configuredModels)
     expect(stage.commands().filter(command => command.type === 'model.switch')).toEqual(configured ? [] : [
-      { type: 'model.switch', choice: 'cantrip' },
+      { type: 'model.switch', choice: 'spell' },
     ])
   } finally {
     replying.mockRestore()

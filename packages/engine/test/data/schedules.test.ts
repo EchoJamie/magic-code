@@ -76,6 +76,68 @@ describe('ScheduleStore · CRUD、到期查询与视图共享', () => {
       removeDataDir(dir)
     }
   })
+
+  test('schedule.model 创建/保留/更新与 schedule_runs 模型审计字段持久化', () => {
+    const dir = tempDataDir()
+    const store = createRecordsStore({ dataDir: dir, workspace: WORKSPACE })
+    try {
+      const noModel = store.schedules.create({
+        id: 's-default',
+        title: '默认档位任务',
+        workspace: '/repo/alpha',
+        prompt: '巡检',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        nextRunAt: T0 + 60_000,
+        now: T0,
+      })
+      expect(noModel.model).toBeUndefined()
+
+      const pinned = store.schedules.create({
+        id: 's-pinned',
+        title: '指定模型任务',
+        workspace: '/repo/alpha',
+        prompt: '深度分析',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        model: { choice: 'arcane', reasoning: { mode: 'level', level: 'high' } },
+        nextRunAt: T0 + 60_000,
+        now: T0,
+      })
+      expect(pinned.model).toEqual({ choice: 'arcane', reasoning: { mode: 'level', level: 'high' } })
+
+      // update 省略 model 时保留原配置
+      const titleOnly = store.schedules.update({ id: 's-pinned', title: '深度分析 v2', now: T0 + 1 })
+      expect(titleOnly?.model).toEqual({ choice: 'arcane', reasoning: { mode: 'level', level: 'high' } })
+
+      // update 显式传新 model 时覆盖
+      const modelChanged = store.schedules.update({ id: 's-pinned', model: { choice: 'spell' }, now: T0 + 2 })
+      expect(modelChanged?.model).toEqual({ choice: 'spell' })
+
+      store.createSession('sess-audit', T0 + 3)
+      const started = store.schedules.recordRunStart({
+        id: 'run-audit',
+        scheduleId: 's-pinned',
+        sessionId: 'sess-audit',
+        scheduledFor: T0 + 3,
+        startedAt: T0 + 3,
+        modelChoice: 'spell',
+        modelProvider: 'main',
+        modelName: 'deepseek-v4-pro',
+      })
+      expect(started).toMatchObject({
+        modelChoice: 'spell',
+        modelProvider: 'main',
+        modelName: 'deepseek-v4-pro',
+      })
+      expect(store.schedules.getRun('run-audit')).toMatchObject({
+        modelChoice: 'spell',
+        modelProvider: 'main',
+        modelName: 'deepseek-v4-pro',
+      })
+    } finally {
+      store.close()
+      removeDataDir(dir)
+    }
+  })
 })
 
 describe('ScheduleStore · 运行生命周期、熔断与恢复', () => {

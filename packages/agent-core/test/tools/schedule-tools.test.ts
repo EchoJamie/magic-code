@@ -156,6 +156,64 @@ describe('defineScheduleTool', () => {
     })
   })
 
+  test('create/update 支持可选 model 参数，并校验非法字段；list/inspect 展示模型与运行审计信息', async () => {
+    const scheduleWithModel: ScheduleRecord = {
+      ...SAMPLE_SCHEDULE,
+      model: { choice: 'arcane', reasoning: { mode: 'level', level: 'high' } },
+    }
+    const runWithAudit: ScheduleRunRecord = {
+      ...SAMPLE_RUN,
+      modelChoice: 'arcane',
+      modelProvider: 'ds',
+      modelName: 'deepseek-reasoner',
+    }
+    const mutations: ScheduleToolMutation[] = []
+    const tool = defineScheduleTool({
+      list: () => [scheduleWithModel],
+      inspect: () => ({ schedule: scheduleWithModel, runs: [runWithAudit] }),
+      mutate: async (req) => {
+        mutations.push(req)
+        return { ok: true, schedule: scheduleWithModel }
+      },
+    }, { defaultWorkspace: '/repo/default' })
+
+    const createParsed = tool.prepare({
+      action: 'create',
+      title: '深度周报',
+      prompt: '总结风险',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      model: { choice: 'arcane', reasoning: { mode: 'level', level: 'high' } },
+    })
+    await tool.run(createParsed, CTX)
+    expect(mutations[0]).toEqual({
+      action: 'create',
+      title: '深度周报',
+      workspace: '/repo/default',
+      prompt: '总结风险',
+      trigger: { kind: 'interval', everyMs: 60_000 },
+      model: { choice: 'arcane', reasoning: { mode: 'level', level: 'high' } },
+    })
+
+    // update 仅传 model 合法
+    const updateParsed = tool.prepare({
+      action: 'update',
+      id: 'sched-1',
+      model: { choice: 'spell' },
+    })
+    expect(updateParsed).toEqual({ action: 'update', id: 'sched-1', model: { choice: 'spell' } })
+
+    // 校验非法 model 参数
+    expect(() => tool.prepare({ action: 'update', id: 'sched-1', model: {} })).toThrow(/至少需指定/)
+    expect(() => tool.prepare({ action: 'update', id: 'sched-1', model: { choice: 'invalid' } })).toThrow(/cantrip \/ spell \/ arcane/)
+    expect(() => tool.prepare({ action: 'update', id: 'sched-1', model: { choice: 'spell', extra: 1 } })).toThrow(/不支持的参数键/)
+
+    // list / inspect 展示配置模型与运行实际模型
+    const listRes = await tool.run(tool.prepare({ action: 'list' }), CTX)
+    expect(listRes.output).toContain('model=arcane:reasoning=high')
+    const inspectRes = await tool.run(tool.prepare({ action: 'inspect', id: 'sched-1' }), CTX)
+    expect(inspectRes.output).toContain('model=arcane:ds/deepseek-reasoner')
+  })
+
   test('writable=false 时标为只读并拒绝全部写操作', () => {
     const { host } = makeHost()
     const tool = defineScheduleTool(host, { writable: false })

@@ -867,7 +867,7 @@ export function createModelSettings(ui: {
         } else if (!visible) {
           refreshModelPicker(event.data.note ?? '')
         }
-        if (start && event.data.saved === true && !ui.chooseInWindow({ choice: 'cantrip' })) send({ type: 'model.switch', choice: 'cantrip' })
+        if (start && event.data.saved === true && !ui.chooseInWindow({ choice: 'spell' })) send({ type: 'model.switch', choice: 'spell' })
         if (event.data.note !== undefined) receipt(event.data.note)
       } else if (intent === 'model') {
         openModelPicker(event.data.note ?? '')

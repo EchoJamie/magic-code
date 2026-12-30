@@ -66,6 +66,8 @@ export type RunRecord = {
   readonly readonlyWake?: true | undefined
   /** 工作区整组根（执行者报的；还没报＝空数组）。 */
   workspace: readonly string[]
+  /** 执行者当前实际生效的模型选择（由 `assembled` / `model.switched` / `model.call.start` 维护，不落盘）。 */
+  model?: import('@magic/protocol').AgentModelConfig | undefined
   /** 最近一次按需观测到的 Git 摘要（由 `git.state` 事件同步）。 */
   git?: import('@magic/protocol').NativeGitContext | null | undefined
   /** 进程号——**仅作诊断与重启核对**，一个界面都不印它（设计：「不把 PID 常驻」）。 */

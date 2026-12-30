@@ -482,7 +482,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
       prepareRecordsDir(dir)
       const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
       try {
-        expect(SCHEMA_VERSION).toBe('14')
+        expect(SCHEMA_VERSION).toBe('15')
         expect(migrated.readPlan(SESSION)).toEqual({ entry: null, plan: null })
         const plan = { goal: '第一阶段', steps: [{ text: '迁移完成', status: 'completed' as const }], notes: 'ok' }
         migrated.serviceFor(SESSION).writePlan(SESSION, { entry: 7, plan })
@@ -598,7 +598,7 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
     } finally { removeDataDir(dir) }
   })
 
-  test.each(['11', '12', '13'])('v%s 库原地升级保留会话模型、正文、定时计划表与索引', async version => {
+  test.each(['11', '12', '13', '14'])('v%s 库原地升级保留会话模型、正文、定时计划表与索引', async version => {
     const dir = tempDataDir()
     try {
       const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
@@ -614,8 +614,14 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
       const previous = new Database(databasePathOf(dir))
       try {
         if (version === '11') previous.exec('DROP TABLE schedule_runs; DROP TABLE schedules;')
-        if (version !== '13') previous.exec('ALTER TABLE sessions DROP COLUMN model_choice')
-        previous.exec('ALTER TABLE inputs DROP COLUMN failed_at')
+        else {
+          previous.exec('ALTER TABLE schedules DROP COLUMN model_json')
+          previous.exec('ALTER TABLE schedule_runs DROP COLUMN model_choice')
+          previous.exec('ALTER TABLE schedule_runs DROP COLUMN model_provider')
+          previous.exec('ALTER TABLE schedule_runs DROP COLUMN model_name')
+        }
+        if (version !== '13' && version !== '14') previous.exec('ALTER TABLE sessions DROP COLUMN model_choice')
+        if (version !== '14') previous.exec('ALTER TABLE inputs DROP COLUMN failed_at')
         previous.query("UPDATE records_meta SET value = ? WHERE key = 'schema_version'").run(version)
       } finally { previous.close() }
 
@@ -655,6 +661,79 @@ describe('判据 6 · 数据落点（`~` 展开归配置加载器）', () => {
               .some((idx) => idx.unique === 1 && idx.origin === 'u'),
           ).toBe(true)
         } finally { db.close() }
+      } finally { migrated.close() }
+    } finally { removeDataDir(dir) }
+  })
+
+  test('v14 库经 prepareRecordsDir + createRecordsStore 原地升级至 v15：保留既有定时任务与运行行并支持写入模型与审计列', () => {
+    const dir = tempDataDir()
+    try {
+      const store = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      store.schedules.create({
+        id: 'legacy-sched',
+        title: '旧定时任务',
+        workspace: ROOTS[0]!,
+        prompt: '检查状态',
+        trigger: { kind: 'interval', everyMs: 60_000 },
+        nextRunAt: T0 + 60_000,
+        now: T0,
+      })
+      store.createSession('legacy-run-sess', T0)
+      store.schedules.recordRunStart({
+        id: 'legacy-run',
+        scheduleId: 'legacy-sched',
+        sessionId: 'legacy-run-sess',
+        scheduledFor: T0,
+        startedAt: T0 + 1,
+      })
+      store.close()
+
+      const v14 = new Database(databasePathOf(dir))
+      try {
+        v14.exec(`
+          ALTER TABLE schedules DROP COLUMN model_json;
+          ALTER TABLE schedule_runs DROP COLUMN model_choice;
+          ALTER TABLE schedule_runs DROP COLUMN model_provider;
+          ALTER TABLE schedule_runs DROP COLUMN model_name;
+          UPDATE records_meta SET value = '14' WHERE key = 'schema_version';
+        `)
+      } finally { v14.close() }
+
+      prepareRecordsDir(dir)
+      const migrated = createRecordsStore({ dataDir: dir, workspace: ROOTS })
+      try {
+        const legacy = migrated.schedules.get('legacy-sched')
+        expect(legacy).toMatchObject({ id: 'legacy-sched', title: '旧定时任务' })
+        expect(legacy?.model).toBeUndefined()
+        const legacyRun = migrated.schedules.getRun('legacy-run')
+        expect(legacyRun?.id).toBe('legacy-run')
+        expect(legacyRun?.modelChoice).toBeUndefined()
+        expect(legacyRun?.modelProvider).toBeUndefined()
+        expect(legacyRun?.modelName).toBeUndefined()
+
+        const updated = migrated.schedules.update({
+          id: 'legacy-sched',
+          model: { choice: 'arcane', reasoning: { mode: 'level', level: 'high' } },
+          now: T0 + 10,
+        })
+        expect(updated?.model).toEqual({ choice: 'arcane', reasoning: { mode: 'level', level: 'high' } })
+
+        migrated.createSession('v15-run-sess', T0 + 20)
+        const v15Run = migrated.schedules.recordRunStart({
+          id: 'v15-run',
+          scheduleId: 'legacy-sched',
+          sessionId: 'v15-run-sess',
+          scheduledFor: T0 + 20,
+          startedAt: T0 + 21,
+          modelChoice: 'arcane',
+          modelProvider: 'ds',
+          modelName: 'deepseek-reasoner',
+        })
+        expect(v15Run).toMatchObject({
+          modelChoice: 'arcane',
+          modelProvider: 'ds',
+          modelName: 'deepseek-reasoner',
+        })
       } finally { migrated.close() }
     } finally { removeDataDir(dir) }
   })

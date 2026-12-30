@@ -359,7 +359,7 @@ describe('协议与配置热更新组合规则', () => {
       await shell.submit('第三句')
       expect(seen.at(-1)).toBe('http://localhost:9001/new/responses')
       expect(assembly.models?.current()?.endpoint).toBe('http://localhost:9001/new')
-      expect(assembly.models?.current()).toMatchObject({ choice: 'cantrip', provider: 'local', model: 'raw' })
+      expect(assembly.models?.current()).toMatchObject({ choice: 'spell', provider: 'local', model: 'raw' })
     } finally { shell.dispose(); assembly.close(); stage.dispose() }
   })
 })

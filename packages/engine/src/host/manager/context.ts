@@ -224,6 +224,8 @@ export type ManagerContext = {
   control: Control
   collaboration: Collaboration
   worktree: import('@magic/agent-core').WorkspaceIsolation
+  /** 读取会话当前实际生效的模型（活执行者优先，其次会话摘要与成员记录）。 */
+  sessionEffectiveModel?: (session: string) => import('@magic/protocol').AgentModelConfig | undefined
   /** 定时任务调度器与收件箱协调件（`scheduler.ts` 装配）。 */
   scheduler?: import('./scheduler.ts').ManagerScheduler
 
