@@ -420,6 +420,7 @@ export {
   MCP_CONNECT_TIMEOUT_MS,
   MCP_IDLE_TIMEOUT_MS,
 }
+export { compileMcpTool, reconcileMcpTools } from './connection.ts'
 export { createHttpConnection } from './http.ts'
 export { createStdioConnection } from './stdio.ts'
 export type { HttpConnection, HttpConnectionOptions } from './http.ts'

@@ -17,6 +17,7 @@ import { normalizeCodingInjection, type CodingOrInjection } from '../coding-defa
 import { createSudoAuth } from './sudo-auth.ts'
 import { readLoginEnvironment } from './login-environment.ts'
 import { assemble, type Assembly } from '../assembly/index.ts'
+import { createProxyMcpServers, type ProxyMcpServers } from './mcp-proxy.ts'
 import { loadConfig } from '../state/index.ts'
 import {
   isProgress,
@@ -157,9 +158,11 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
 
   let diagnosticLog: DiagnosticLog | undefined
   let ownedNetwork: WorkEnvironment | undefined
+  let proxyMcp: ProxyMcpServers | undefined
   let assembly: Assembly
   try {
     const network = options.network ?? (ownedNetwork = createWorkEnvironment(environment))
+    proxyMcp = createProxyMcpServers({ link, signal })
     const magic = options.magic
     let config = loadConfig({ magic })
     diagnosticLog = new DiagnosticLog('executor', options.magic.base, diagnosticsOf(config.config).logLevel)
@@ -182,6 +185,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     assembly = assemble({
       executionId: options.executionId,
       records: options.records, ledger: options.ledger, environment, network: { ...network, env: environment }, signal,
+      mcp: proxyMcp,
       prompt: { shell: login.shell },
       collaborationChanged: () => { link.send({ t: 'collaboration.changed' }) },
       collaboration: (_session, request) => new Promise(resolve => {
@@ -236,10 +240,12 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     link.send({ t: 'done', why: `装配没成：${reason}` })
     link.close()
     diagnosticLog?.write('error', 'executor.failed')
+    await proxyMcp?.shutdown().catch(() => undefined)
     await ownedNetwork?.close().catch(() => undefined)
     await diagnosticLog?.close()
     return { kind: 'failed', reason }
   }
+  proxyMcp?.setOnChange(() => assembly.emitMcpCatalogIfChanged?.())
 
   /**
    * **开局的换模型请求**——落地在**登记之前、收命令之前**（「开局选中在放开输入之前
@@ -471,6 +477,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
     } finally {
       off()
       try { assembly.close() } catch { /* 仍须继续释放诊断日志与控制连接 */ }
+      await proxyMcp?.shutdown().catch(() => undefined)
       await ownedNetwork?.close().catch(() => undefined)
       diagnosticLog?.write('info', 'executor.stopped')
       await diagnosticLog?.close().catch(() => undefined)

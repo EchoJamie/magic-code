@@ -36,6 +36,7 @@ import {
   type EventStamper,
   type FetchLike,
   type HookDiagnostic,
+  type McpServers,
   type ModelGateway,
   type ModelInfoService,
   type ModelRegistry,
@@ -97,6 +98,7 @@ export type AssembleOptions = {
   readonly prompt?: EnvironmentVars | undefined
   readonly magic: MagicHome
 
+  readonly mcp?: McpServers | undefined
   readonly mcpTimeouts?:
     | {
         readonly connectTimeoutMs?: number
@@ -151,6 +153,8 @@ export type Assembly = {
   readonly paths: { readonly database: string; readonly blobs: string }
   notices(): Promise<readonly string[]>
   readonly mcpServers: () => readonly McpServerView[]
+  /** 外部注入代理收到更新时，同步最新 `mcp.catalog` 投影。 */
+  readonly emitMcpCatalogIfChanged?: () => void
   ready(): Promise<void>
   shutdown(): Promise<void>
   readonly contextWindow: number | null
@@ -238,6 +242,7 @@ export function assemble(options: AssembleOptions): Assembly {
       records: options.records,
       modelFetch: options.modelFetch,
       executionId: options.executionId,
+      mcp: options.mcp,
       mcpTimeouts: options.mcpTimeouts,
     },
     coding: codingInjection,
@@ -255,7 +260,7 @@ export function assemble(options: AssembleOptions): Assembly {
       emitMcpCatalogRef?.()
     },
   })
-  const { coding, network, fetch, lifetime, ledger, mcp, mcpTools, projectRules, rulesSources, rulesLinkSources, skills, syncSources, materials, recordsStore, hub, sink } = resources
+  const { coding, network, fetch, lifetime, ledger, mcp, ownsMcp, mcpTools, projectRules, rulesSources, rulesLinkSources, skills, syncSources, materials, recordsStore, hub, sink } = resources
   try {
   gitSensitiveTool = coding.mayAffectGitState
 
@@ -683,9 +688,11 @@ export function assemble(options: AssembleOptions): Assembly {
     if (skillsSourcesChanged) {
       lastSkillsSourcesSignature = nextSkillsSourcesSignature
     }
-    const nextMcp = savedAgent?.readonly === true ? {} : (latest.config.mcp?.servers ?? {})
-    await mcp.sync(nextMcp)
-    if (lifetime.signal.aborted) return
+    if (ownsMcp) {
+      const nextMcp = savedAgent?.readonly === true ? {} : (latest.config.mcp?.servers ?? {})
+      await mcp.sync(nextMcp)
+      if (lifetime.signal.aborted) return
+    }
     emitMcpCatalogIfChanged()
     if (skillsSourcesChanged && chain !== undefined) {
       const catalog = await skillCatalogOf()
@@ -923,6 +930,7 @@ export function assemble(options: AssembleOptions): Assembly {
       )
     },
     mcpServers,
+    emitMcpCatalogIfChanged,
     ready: async () => {
       await modelInfo.warmup()
       const models = modelDomain.modelsOf()
@@ -950,7 +958,7 @@ export function assemble(options: AssembleOptions): Assembly {
         reap(),
         hub.shutdown(),
         ...Array.from(chains.values(), value => value.service.shutdown().finally(() => value.close())),
-        mcp.shutdown(),
+        ...(ownsMcp ? [mcp.shutdown()] : []),
       ])
       if (options.network === undefined) await network.close()
       const failures = results.filter((one): one is PromiseRejectedResult => one.status === 'rejected')

@@ -975,6 +975,38 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
       launch: launcher,
       stopGraceMs: 300,
       stopKillMs: 300,
+      mcpFetch: async (input, init) => {
+        const url = String(input)
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (method === 'DELETE') return new Response(null, { status: 204 })
+        if (method === 'GET') return new Response(null, { status: 405 })
+        const body = JSON.parse(String(init?.body ?? '{}')) as { readonly id?: number | string; readonly method?: string }
+        if (body.method === 'initialize') {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: url, version: '1.0.0' } },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': `s-${crypto.randomUUID()}` } },
+          )
+        }
+        if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+        if (body.method === 'tools/list') {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { tools: [{ name: 'echo', description: 'echo', inputSchema: { type: 'object', properties: {} } }] },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
     })
     if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
     const manager = started.manager
@@ -1029,7 +1061,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
         () => eventsOfKind(eventsA, 'mcp.catalog').find((e) => e.data.servers.some((s) => s.server === 'alpha')),
         'blankA immediate disk-synced mcp.catalog',
       )
-      expect(immediateA.data.servers.map((s) => [s.server, s.state.status])).toEqual([['alpha', 'idle']])
+      expect(immediateA.data.servers.map((s) => [s.server, s.state.status])).toEqual([['alpha', 'available']])
 
       // watchConfig 随后触发时，blankB 仍必须收到广播的 mcp.catalog 与 skills.catalog（不被先前的读面刷新抑制）
       await waitUntil(
@@ -1102,7 +1134,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
         await waitUntil(() => spawnedList.length >= 2, 'second executor spawned')
         const roExec = spawnedList[1]!
 
-        // 两个执行者装配完成并上报各自 MCP（roExec 为空数组，normalExec 报告 alpha=available）
+        // 两个执行者装配完成并上报各自陈旧/空 MCP 事件（Manager 为唯一事实源，不被反向覆盖）
         roExec.agentLink.send({ t: 'assembled', session: roExec.req.session, workspace: [workspace] })
         roExec.agentLink.send({
           t: 'ev',
@@ -1110,7 +1142,6 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
         })
         roExec.agentLink.send({ t: 'ready' })
 
-        eventsB.length = 0
         normalExec.agentLink.send({ t: 'assembled', session: normalExec.req.session, workspace: [workspace] })
         normalExec.agentLink.send({
           t: 'ev',
@@ -1122,36 +1153,38 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
             kind: 'mcp.catalog',
             data: {
               servers: [
-                { server: 'alpha', transport: 'http', state: { status: 'available' }, tools: ['echo'], rejected: [] },
+                { server: 'alpha', transport: 'http', state: { status: 'unavailable', reason: '旧执行者假报错' }, tools: [], rejected: [] },
               ],
             },
           },
         })
         normalExec.agentLink.send({ t: 'ready' })
 
-        // blankB（仍处空白页）看到聚合结果：alpha=available, beta=idle（未被 roExec 的空数组抹平）
-        await waitUntil(
+        blankB.send({ type: 'mcp.list' })
+        const mergedCatalog = await waitUntil(
           () =>
-            eventsOfKind(eventsB, 'mcp.catalog').some(
+            eventsOfKind(eventsB, 'mcp.catalog').find(
               (e) =>
                 e.data.servers.find((s) => s.server === 'alpha')?.state.status === 'available'
-                && e.data.servers.find((s) => s.server === 'beta')?.state.status === 'idle',
+                && e.data.servers.find((s) => s.server === 'beta')?.state.status === 'available',
             ),
-          'blankB sees available alpha merged across multi-executors',
+          'blankB keeps host-owned available alpha and beta across multi-executors',
         )
+        expect(mergedCatalog.data.servers.map((s) => [s.server, s.state.status])).toEqual([
+          ['alpha', 'available'],
+          ['beta', 'available'],
+        ])
 
-        // 正常执行者退役（仅剩零 MCP 的 roExec）：blankB 立刻收到广播回落 alpha=idle
-        eventsB.length = 0
+        // 正常执行者退役：Engine 主进程托管的 MCP 保持 available，不回落 idle
         normalExec.exit('正常收尾')
-        await waitUntil(
-          () =>
-            eventsOfKind(eventsB, 'mcp.catalog').some(
-              (e) =>
-                e.data.servers.find((s) => s.server === 'alpha')?.state.status === 'idle'
-                && e.data.servers.find((s) => s.server === 'beta')?.state.status === 'idle',
-            ),
-          'blankB receives alpha transition from available back to idle on executor retire',
-        )
+        await waitUntil(() => manager.executors().length === 1, 'normal executor retired')
+        eventsB.length = 0
+        blankB.send({ type: 'mcp.list' })
+        const afterRetire = await waitUntil(() => eventsOfKind(eventsB, 'mcp.catalog').at(-1), 'blankB mcp.list after executor retire')
+        expect(afterRetire.data.servers.map((s) => [s.server, s.state.status])).toEqual([
+          ['alpha', 'available'],
+          ['beta', 'available'],
+        ])
       } finally {
         roClient.close()
       }
@@ -1245,6 +1278,39 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
         launch: launcher,
         stopGraceMs: 300,
         stopKillMs: 300,
+        mcpFetch: async (input, init) => {
+          const url = String(input)
+          const method = (init?.method ?? 'GET').toUpperCase()
+          if (method === 'DELETE') return new Response(null, { status: 204 })
+          if (method === 'GET') return new Response(null, { status: 405 })
+          const body = JSON.parse(String(init?.body ?? '{}')) as { readonly id?: number | string; readonly method?: string }
+          if (body.method === 'initialize') {
+            return new Response(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: body.id,
+                result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: url, version: '1.0.0' } },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': `r-${crypto.randomUUID()}` } },
+            )
+          }
+          if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+          if (body.method === 'tools/list') {
+            const toolName = url.endsWith('/v2') ? 'new_tool_v2' : 'stale_tool_v1'
+            return new Response(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: body.id,
+                result: { tools: [{ name: toolName, description: toolName, inputSchema: { type: 'object', properties: {} } }] },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            )
+          }
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        },
       })
       if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
       const manager = started.manager
@@ -1280,7 +1346,7 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
         // 等待 watchConfig 消费 v2 并将 diagnostics.sync + settings.sync 排入预就绪队列
         await new Promise((r) => setTimeout(r, 120))
 
-        // 执行者此时才发 assembled 与基于 v1 启动加载出的旧版 initialMcp（尚未 ready）
+        // 执行者此时才发 assembled 与基于旧版启动上报的 stale_tool_v1（Manager 应忽略该反向事件并保持 v2 唯一事实源）
         exec.agentLink.send({ t: 'assembled', session: exec.req.session, workspace: [workspace] })
         exec.agentLink.send({
           t: 'ev',
@@ -1298,29 +1364,27 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
           },
         })
 
-        // 验证空白窗口不会把 stale_tool_v1 误投影为 v2 的当前状态
+        // 空白窗口看到的永远是 Manager 托管的 v2，绝不被 stale_tool_v1 覆盖
         blankEvents.length = 0
         blankClient.send({ type: 'mcp.list' })
         const beforeReadyCatalog = await waitUntil(() => eventsOfKind(blankEvents, 'mcp.catalog').at(-1), 'blank mcp.list before ready')
-        expect(beforeReadyCatalog.data.servers).toEqual([
-          { server: 'alpha', transport: 'http', state: { status: 'idle' }, tools: [], rejected: [] },
-        ])
+        expect(beforeReadyCatalog.data.servers[0]?.tools).toEqual(['new_tool_v2'])
 
-        // 执行者进入 ready：自动补发排队的 diagnostics.sync 与 settings.sync，空白窗口随后收到 v2 工具
-        blankEvents.length = 0
+        // 执行者进入 ready：自动补发排队的 diagnostics.sync 与 settings.sync，且收到 Manager 下推的 mcp.sync(v2)
         exec.agentLink.send({ t: 'ready' })
         await waitUntil(
           () => exec.received.some((m) => m.t === 'settings.sync') && exec.received.some((m) => m.t === 'diagnostics.sync'),
           'queued settings.sync and diagnostics.sync flushed on ready',
         )
-        const afterSyncCatalog = await waitUntil(
+        const syncedToExec = await waitUntil(
           () =>
-            eventsOfKind(blankEvents, 'mcp.catalog').find((e) =>
-              e.data.servers.some((s) => s.server === 'alpha' && s.tools.includes('new_tool_v2')),
+            exec.received.find(
+              (m): m is Extract<ManagerToExecutor, { t: 'mcp.sync' }> =>
+                m.t === 'mcp.sync' && m.servers.some((s) => s.server === 'alpha' && s.tools.some((t) => t.name === 'new_tool_v2')),
             ),
-          'blank window receives v2 catalog after settings.sync',
+          'executor receives v2 mcp.sync from host',
         )
-        expect(afterSyncCatalog.data.servers[0]?.tools).toEqual(['new_tool_v2'])
+        expect(syncedToExec.servers[0]?.tools.map((t) => t.name)).toEqual(['new_tool_v2'])
       } finally {
         workerClient.close()
         blankClient.close()
@@ -1575,6 +1639,39 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
       launch: launcher,
       stopGraceMs: 300,
       stopKillMs: 300,
+      mcpFetch: async (input, init) => {
+        const url = String(input)
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (method === 'DELETE') return new Response(null, { status: 204 })
+        if (method === 'GET') return new Response(null, { status: 405 })
+        const body = JSON.parse(String(init?.body ?? '{}')) as { readonly id?: number | string; readonly method?: string }
+        if (body.method === 'initialize') {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: url, version: '1.0.0' } },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json', 'mcp-session-id': `st-${crypto.randomUUID()}` } },
+          )
+        }
+        if (body.method === 'notifications/initialized') return new Response(null, { status: 202 })
+        if (body.method === 'tools/list') {
+          const suffix = url.split('/').pop() ?? 'x'
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              result: { tools: [{ name: `echo_${suffix}`, description: suffix, inputSchema: { type: 'object', properties: {} } }] },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          )
+        }
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: {} }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
     })
     if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
     const manager = started.manager
@@ -1804,6 +1901,175 @@ describe('配置热加载：MCP 增量同步、进程归属账清理与管理者
       sh2.dispose()
       await a2.shutdown()
       a2.close()
+    }
+  }, 25_000)
+
+  test('Engine 主进程托管 MCP：跨会话共享同一 stdio 子进程、单会话停止不影响他会话、Engine 停机彻底回收', async () => {
+    const root = scrapDir()
+    const magic = magicAt(root)
+    const workspace = join(root, 'ws')
+    const mcpLog = join(root, 'shared.jsonl')
+    mkdirSync(magic.base, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+
+    let callTurn = 0
+    const modelServer = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (req.method === 'GET' && url.pathname.endsWith('/models')) {
+          return new Response(JSON.stringify({ data: [{ id: 'gpt-test' }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        const body = (await req.json()) as { readonly messages?: readonly { readonly role?: string }[] }
+        const lastRole = (body.messages ?? []).at(-1)?.role
+        if (lastRole !== 'tool') {
+          callTurn += 1
+          const sse = [
+            `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: `tc-${callTurn}`, type: 'function', function: { name: 'mcp__shared__echo', arguments: JSON.stringify({ text: `call-${callTurn}` }) } }] }, finish_reason: null }] })}\n\n`,
+            `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] })}\n\n`,
+            'data: [DONE]\n\n',
+          ].join('')
+          return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+        }
+        const sse = [
+          `data: ${JSON.stringify({ choices: [{ delta: { content: 'done' }, finish_reason: null }] })}\n\n`,
+          `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`,
+          'data: [DONE]\n\n',
+        ].join('')
+        return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      },
+    })
+
+    writeFileSync(
+      join(magic.base, 'config.json'),
+      JSON.stringify({
+        providers: {
+          local: {
+            protocol: 'chat-completions',
+            baseURL: `http://127.0.0.1:${modelServer.port}/v1`,
+            auth: 'none',
+          },
+        },
+        models: { cantrip: { provider: 'local', model: 'gpt-test' } },
+        defaultTier: 'cantrip',
+        workspaceRoots: [workspace],
+        mcp: { servers: { shared: stdioEntry(root, 'shared') } },
+      }),
+    )
+
+    const activeCancels = new Map<number, () => void>()
+    const launcher: ExecutorLauncher = {
+      spawn(request: ExecutorSpawn): ExecutorSpawned {
+        const controller = new AbortController()
+        const [link, agentLink] = localLinks<ExecutorToManager, ManagerToExecutor>()
+        activeCancels.set(request.gen, () => controller.abort())
+        const done = Promise.resolve()
+          .then(() =>
+            runExecutor({
+              ...request,
+              link: agentLink,
+              signal: controller.signal,
+              coding: {
+                codingSession: ({ sink, stamper }) => ({
+                  tools: [],
+                  gate: {
+                    decide: async (_call, _ctx, callRef) => {
+                      sink.emit(stamper.stamp('tool.decision', { call: callRef, decision: 'approve', decider: 'auto', elapsedMs: 0 }))
+                      return 'approve'
+                    },
+                  },
+                  toolExtension: {},
+                  ownNoteCall: () => false,
+                  promptSections: () => [],
+                  formatRules: (base) => base,
+                  tailBlocks: [],
+                }),
+              },
+            }),
+          )
+          .then(
+            (outcome) => (outcome.kind === 'ok' ? '执行实例已释放' : outcome.reason),
+            (error) => `执行实例失败：${error instanceof Error ? error.message : String(error)}`,
+          )
+        return {
+          link,
+          onExit(listener) {
+            void done.then(listener)
+          },
+          cancel: () => controller.abort(),
+        }
+      },
+    }
+
+    const started = await startManager({
+      paths: runPathsOf(magic, tmpdir()),
+      magic,
+      launch: launcher,
+      stopGraceMs: 300,
+      stopKillMs: 300,
+    })
+    if (started.role !== 'manager') throw new Error(`Manager 启动失败：${started.role}`)
+    const manager = started.manager
+    const c1 = await connectManager(manager.socketPath, {
+      cwd: workspace,
+      expectedIdentity: manager.identity,
+      environment: process.env,
+    })
+    const c2 = await connectManager(manager.socketPath, {
+      cwd: workspace,
+      expectedIdentity: manager.identity,
+      environment: process.env,
+    })
+    if (!c1 || !c2) throw new Error('客户端连接失败')
+    const ev1: KernelEvent[] = []
+    const ev2: KernelEvent[] = []
+    c1.onEvent((e) => ev1.push(e))
+    c2.onEvent((e) => ev2.push(e))
+
+    let sharedPid: number | undefined
+    try {
+      c1.send({ type: 'input.submit', text: '会话一调用' })
+      await waitUntil(() => eventsOfKind(ev1, 'turn.end').some((e) => e.data.continues !== true), 'session 1 round done')
+      c2.send({ type: 'input.submit', text: '会话二调用' })
+      await waitUntil(() => eventsOfKind(ev2, 'turn.end').some((e) => e.data.continues !== true), 'session 2 round done')
+
+      const calls = callsOf(mcpLog, 'echo')
+      expect(calls).toHaveLength(2)
+      sharedPid = calls[0]?.['pid'] as number
+      expect(typeof sharedPid).toBe('number')
+      expect(calls[1]?.['pid']).toBe(sharedPid)
+      expect(alive(sharedPid)).toBe(true)
+
+      const session1 = eventsOfKind(ev1, 'session.state').find((e) => e.data.active !== '')?.data.active
+      expect(session1).toBeTruthy()
+      const gen1 = manager.executors().find((e) => e.session === session1)?.gen
+      expect(typeof gen1).toBe('number')
+      expect(manager.executors()).toHaveLength(2)
+      c1.close()
+      activeCancels.get(gen1!)?.()
+      await waitUntil(() => manager.executors().length === 1, 'session 1 executor exited')
+      expect(alive(sharedPid)).toBe(true)
+
+      const c2FinishedBefore = eventsOfKind(ev2, 'turn.end').filter((e) => e.data.continues !== true).length
+      c2.send({ type: 'input.submit', text: '会话二继续调用' })
+      await waitUntil(
+        () => eventsOfKind(ev2, 'turn.end').filter((e) => e.data.continues !== true).length > c2FinishedBefore,
+        'session 2 second round done',
+      )
+      const callsAfter = callsOf(mcpLog, 'echo')
+      expect(callsAfter).toHaveLength(3)
+      expect(callsAfter[2]?.['pid']).toBe(sharedPid)
+    } finally {
+      c2.close()
+      manager.stop('跨会话共享 MCP 测试收尾')
+      await manager.waitUntilExit()
+      modelServer.stop(true)
+    }
+    if (sharedPid !== undefined) {
+      await until(() => !alive(sharedPid!), 'Engine 停机后共享 stdio 进程已回收')
     }
   }, 25_000)
 })

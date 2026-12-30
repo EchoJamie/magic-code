@@ -360,6 +360,19 @@ export type ExecutorToManager =
   | { readonly t: 'worktree.request'; readonly requestId: string; readonly request: import('../worktree/types.ts').WorktreeOperation }
   /** 受控 `schedule` 工具写请求（交由 Manager 弹确认卡并单写者落库）。 */
   | { readonly t: 'schedule.request'; readonly requestId: string; readonly request: ScheduleExecutorRequest }
+  /** 代理调用 Engine 主进程托管的 MCP 工具。 */
+  | {
+      readonly t: 'mcp.call'
+      readonly requestId: string
+      readonly server: string
+      readonly tool: string
+      readonly args: Readonly<Record<string, unknown>>
+      readonly timeoutMs?: number
+    }
+  /** 取消在途 MCP 代理调用。 */
+  | { readonly t: 'mcp.cancel'; readonly requestId: string }
+  /** 请求 Engine 主进程回发最新 MCP 快照并按需触发非阻塞保鲜。 */
+  | { readonly t: 'mcp.refresh' }
 
 /** 管理者 → 执行者。 */
 export type ManagerToExecutor =
@@ -377,6 +390,10 @@ export type ManagerToExecutor =
   | { readonly t: 'collaboration.reply'; readonly requestId: string; readonly reply: CollaborationReply }
   | { readonly t: 'worktree.reply'; readonly requestId: string; readonly reply: import('../worktree/types.ts').WorktreeOperationReply }
   | { readonly t: 'schedule.reply'; readonly requestId: string; readonly reply: ScheduleExecutorReply }
+  /** Engine 主进程推送的 MCP 服务器完整快照（绕过 ready 门直接送达）。 */
+  | { readonly t: 'mcp.sync'; readonly servers: readonly import('../shared/mcp.ts').McpServerSnapshot[] }
+  /** Engine 主进程回传的 MCP 代理调用结果（绕过 ready 门直接送达）。 */
+  | { readonly t: 'mcp.result'; readonly requestId: string; readonly outcome: import('../shared/mcp.ts').McpCallOutcome }
   | { readonly t: 'collaboration.wake' }
   | { readonly t: 'collaboration.configure'; readonly requestId: string; readonly model: AgentModelConfig }
   /** 引擎已受理 inputs 队列的消费唤醒信号（正文留在账本）。 */

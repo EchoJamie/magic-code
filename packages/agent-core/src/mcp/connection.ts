@@ -22,6 +22,7 @@ import type {
   McpCallOutcome,
   McpConnectionState,
   McpPart,
+  McpToolDescriptor,
   McpToolInfo,
   McpToolRejection,
 } from '@magic/protocol'
@@ -349,7 +350,7 @@ export function createConnection(options: ConnectionOptions): Connection {
         return
       }
 
-      const reconciled = reconcileTools(discovered, screened.tools)
+      const reconciled = reconcileMcpTools(discovered, screened.tools)
       client = connecting
       discovered = reconciled.tools
       rejected = screened.rejected
@@ -421,7 +422,7 @@ export function createConnection(options: ConnectionOptions): Connection {
         const found = await discover(connecting, connectTimeoutMs)
         const screened = screen(found)
         if (released || expectedGen !== generation || client !== connecting) return
-        const reconciled = reconcileTools(discovered, screened.tools)
+        const reconciled = reconcileMcpTools(discovered, screened.tools)
         discovered = reconciled.tools
         rejected = screened.rejected
         lastDiscoveredAt = now()
@@ -800,7 +801,7 @@ function toolFingerprint(tool: McpToolInfo): string {
  * 合并新旧工具表：同名且契约指纹完全一致的工具沿用旧对象引用，避免自动重连/TTL 刷新后
  * `defineMcpTools` 误拒同轮次已绑定闭包；契约实质变更的工具换用新对象，保留拒发保护。
  */
-function reconcileTools(
+export function reconcileMcpTools(
   previous: readonly McpToolInfo[],
   incoming: readonly McpToolInfo[],
 ): { readonly tools: readonly McpToolInfo[]; readonly changed: boolean } {
@@ -824,6 +825,30 @@ function reconcileTools(
   return { tools: changed ? next : previous, changed }
 }
 
+/** 将可序列化工具描述编译为带本地纯校验闭包的 `McpToolInfo`（每件独立编译避免 `$id` 冲突）。 */
+export function compileMcpTool(raw: McpToolDescriptor): McpToolInfo {
+  const parameters = asSchema(raw.parameters)
+  let validate: McpToolInfo['validate']
+  let unavailable: string | undefined
+  try {
+    const check = new AjvJsonSchemaValidator().getValidator(parameters)
+    validate = args => {
+      const result = check(args)
+      return result.valid ? undefined : `参数错误：${result.errorMessage}`
+    }
+  } catch (error) {
+    unavailable = `工具参数 schema 无法编译：${reasonOf(error)}`
+    validate = () => unavailable
+  }
+  return {
+    name: raw.name,
+    ...(raw.description === undefined ? {} : { description: raw.description }),
+    parameters,
+    validate,
+    ...(unavailable === undefined ? {} : { unavailable }),
+  }
+}
+
 /** 发现的结果 → 契约里的那几件（SDK 的形状到此为止，不外传）。 */
 function toolsOf(listed: readonly { name: string; description?: string; inputSchema?: unknown }[]): readonly McpToolInfo[] {
   const tools: McpToolInfo[] = []
@@ -832,25 +857,11 @@ function toolsOf(listed: readonly { name: string; description?: string; inputSch
     if (typeof tool.name !== 'string' || tool.name.trim() === '') continue
 
     const description = typeof tool.description === 'string' ? tool.description : undefined
-    const parameters = asSchema(tool.inputSchema)
-    let validate: McpToolInfo['validate']
-    let unavailable: string | undefined
-    try {
-      // 每件注册独立编译，外部 $id 不跨工具或连接共享；SDK 默认不转换类型、补值或删字段。
-      const check = new AjvJsonSchemaValidator().getValidator(parameters)
-      validate = args => {
-        const result = check(args)
-        return result.valid ? undefined : `参数错误：${result.errorMessage}`
-      }
-    } catch (error) {
-      unavailable = `工具参数 schema 无法编译：${reasonOf(error)}`
-      validate = () => unavailable
-    }
-    tools.push({
+    tools.push(compileMcpTool({
       name: tool.name,
       ...(description === undefined ? {} : { description }),
-      parameters, validate, ...(unavailable === undefined ? {} : { unavailable }),
-    })
+      parameters: asSchema(tool.inputSchema),
+    }))
   }
 
   return tools

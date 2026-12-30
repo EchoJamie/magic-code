@@ -202,9 +202,20 @@ function makeLifecycleCtx(options: {
       options.onNotify?.(session, kind, fact, detail)
     },
     notifyStop: async () => { events.push('notifyStop') },
-    refreshMcpProjection: () => {
-      events.push('mcp.refresh')
-      options.onRefreshMcp?.()
+    mcpHost: {
+      snapshot: () => [],
+      catalog: () => [],
+      probed: () => [],
+      ready: async () => {},
+      refreshIfStale: () => {},
+      sync: async () => {},
+      syncFromDiskIfChanged: async () => {},
+      handleExecutorCall: () => {},
+      handleExecutorCancel: () => {},
+      handleExecutorRefresh: () => {},
+      cancelExecutorCalls: () => { events.push('mcp.cancelCalls') },
+      pushSnapshotTo: () => {},
+      shutdown: async () => { events.push('mcp.shutdown') },
     },
     afterEnd: (run: RunRecord) => {
       events.push('afterEnd')
@@ -566,7 +577,7 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
     expect(sentToOwner).toHaveLength(2)
   }))
 
-  test('manager.notices (-100) 先于 manager.collaboration (0) 运行，避免重复上报协作失败；model.call.start 与 mcp.catalog 正常落账', async () => withTempStore(async ({ dir, store }) => {
+  test('manager.notices (-100) 先于 manager.collaboration (0) 运行，避免重复上报协作失败；model.call.start 正常落账且不再反向覆盖 mcp.catalog', async () => withTempStore(async ({ dir, store }) => {
     store.createSession('s1', 100)
     store.collaboration.ensureCoordinator({
       collabId: 's1',
@@ -604,8 +615,8 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
       kind: 'mcp.catalog',
       data: { servers: [] },
     } as unknown as KernelEvent)
-    expect(events).toContain('control.observe')
-    expect(events).toContain('mcp.refresh')
+    expect(events).not.toContain('control.observe')
+    expect(events).not.toContain('mcp.refresh')
 
     // error 先写入 stopContent.error（manager.notices -100），随后的 turn.end(error) 不应再次触发协作兜底 failed
     ctx.onEvent(executor, { id: 3, at: 102, turn: 1, session: 's1', kind: 'turn.start', data: {} } as unknown as KernelEvent)
@@ -615,7 +626,7 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
     expect(collabFailed).toEqual([{ session: 's1', reason: 'boom' }])
   }))
 
-  test('onExecutorReady 与 onExecutorRetired 触发且包含崩溃通知与 MCP 刷新；onEngineStopping 按序收尾', async () => withTempStore(async ({ dir, store }) => {
+  test('onExecutorReady 与 onExecutorRetired 触发且包含崩溃通知与取消在途 MCP 调用；onEngineStopping 按序收尾', async () => withTempStore(async ({ dir, store }) => {
     store.createSession('s1', 100)
     const calls: string[] = []
     const { ctx, hooks, executors, events } = makeLifecycleCtx({
@@ -654,11 +665,12 @@ describe('installLifecycle 与 installStopping 钩子化', () => {
 
     ctx.retire(executor, 'unexpected exit')
     expect(calls).toContain('retired:7:crashed:unexpected exit')
-    expect(events).toContain('mcp.refresh')
+    expect(events).toContain('mcp.cancelCalls')
     expect(events.some(e => e.startsWith('notify:failed:7@'))).toBe(true)
-    expect(events.indexOf('mcp.refresh')).toBeLessThan(events.indexOf('afterEnd'))
+    expect(events.indexOf('mcp.cancelCalls')).toBeLessThan(events.indexOf('afterEnd'))
 
     await ctx.shutdown('test-exit')
+    expect(events).toContain('mcp.shutdown')
     expect(calls.slice(-3)).toEqual(['compactions.close', 'lifecycle.shutdown', 'stopping:test-exit'])
   }))
 

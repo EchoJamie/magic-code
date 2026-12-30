@@ -96,8 +96,7 @@ export function installPlacement(ctx: ManagerContext): void {
       ctx.saveRuns(true)
       ctx.pushRuns()
     })
-    ctx.syncMcpCatalogFromDisk?.()
-    const spawnMcpVersion = ctx.currentMcpVersion?.()
+    void ctx.mcpHost.syncFromDiskIfChanged()
     let spawned: ExecutorSpawned
     try {
       spawned = options.launch.spawn({
@@ -138,7 +137,7 @@ export function installPlacement(ctx: ManagerContext): void {
 
     environments.set(root ?? executionId, network)
     executors.add(executor)
-    ctx.markExecutorMcpVersion?.(executor, spawnMcpVersion)
+    ctx.mcpHost.pushSnapshotTo(executor)
     let failing = false
     const failed = (error: unknown) => {
       if (failing) return

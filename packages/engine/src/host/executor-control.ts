@@ -54,7 +54,7 @@ const pendingCommands = new WeakMap<Executor, ManagerToExecutor[]>()
 
 export function sendToExecutor(executor: Executor, message: ManagerToExecutor): void {
   if (executor.run.ended !== undefined) return
-  if (!executor.run.ready && message.t !== 'snapshot' && message.t !== 'worktree.reply' && message.t !== 'bye') {
+  if (!executor.run.ready && message.t !== 'snapshot' && message.t !== 'worktree.reply' && message.t !== 'bye' && message.t !== 'mcp.sync' && message.t !== 'mcp.result') {
     // **普通命令帧按执行者排队**：无账本的命令（history.read / git.refresh 等）
     // ready 前送达不再静默丢弃——ready 时刻原序补发；执行者退出/收代时清空。
     if (message.t === 'cmd') {
