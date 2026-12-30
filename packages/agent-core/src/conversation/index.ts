@@ -38,6 +38,7 @@ export type { SessionHost, SessionHostDeps, SessionInstance } from './sessions.t
 
 export { createConversationSession } from './service.ts'
 export type { ConversationDeps, ConversationSession, RebuildReport } from './service.ts'
+export type { BtwAskRequest, MainLiveSnapshot } from './side-fork.ts'
 
 /**
  * **计划与历史的只读面**——契约端口 `PlanReader` 的落地（按会话绑定）。

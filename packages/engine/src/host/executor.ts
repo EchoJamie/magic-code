@@ -3,6 +3,7 @@ import { diagnosticsOf, validDiagnosticsChange } from '@magic/protocol'
 import { DiagnosticLog } from './diagnostic-log.ts'
 import type { RecordsStore } from '../data/index.ts'
 import type { ProcessLedger } from '@magic/agent-core'
+import { createBtwStreamSender } from './btw.ts'
 
 import type {
   CollaborationReply,
@@ -91,6 +92,8 @@ export type ExecutorOptions = {
   readonly log?: ((line: string) => void) | undefined
   /** 启动期继承挂载的工作树路径（DAG 成员或委派任务从主会话继承）。 */
   readonly activeWorktreeRoot?: string | undefined
+  /** 冷会话只读旁路唤醒：禁止恢复落库事件、模型落盘与待办消费。 */
+  readonly readonlyWake?: true | undefined
   /** 可选编码域扩展（`@magic/coding` 的 `createCodingExtension()` 或细粒度覆盖）。 */
   readonly coding?: CodingOrInjection | undefined
 }
@@ -219,6 +222,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         }
       }),
       ...(options.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: options.activeWorktreeRoot }),
+      ...(options.readonlyWake === true ? { readonlyWake: true as const } : {}),
       ...(options.coding === undefined ? {} : { coding: options.coding }),
       onHookDiagnostic: (diagnostic) => {
         diagnosticLog?.write(diagnostic.level, diagnostic.code, {
@@ -434,6 +438,8 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
 
   /** 收摊只走一遍——断开来一次、`bye` 来一次，两条路汇到这儿。 */
   const inFlight = new Set<Promise<void>>()
+  /** 旁路快问在途集合：单次旁路异常绝不触发执行者整机退出，收尾时经 assembly.shutdown() 统一中止并等待落定。 */
+  const btwInFlight = new Set<Promise<void>>()
   function trackOperation(operation: Promise<unknown>): void {
     const pending = operation.then(() => {}, error => {
       link.send({ t: 'done', why: `操作失败：${error instanceof Error ? error.message : String(error)}` })
@@ -463,7 +469,7 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
 
     try {
       const ledgerClosed = options.ledger.close?.()
-      await Promise.all([assembly.shutdown(), ledgerClosed, initialization.catch(() => undefined), ...inFlight])
+      await Promise.all([assembly.shutdown(), ledgerClosed, initialization.catch(() => undefined), ...inFlight, ...btwInFlight])
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       diagnosticLog?.write('warn', 'executor.shutdown.error', { reason: reason.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 120) })
@@ -525,6 +531,88 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
         return
       }
       case 'compact.cancel': compactControllers.get(message.requestId)?.abort(); return
+      case 'btw.ask': {
+        const targetSession = message.session ?? assembly.session
+        if (closing || targetSession === undefined) {
+          link.send({
+            t: 'btw.state',
+            payload: {
+              forkId: message.forkId,
+              requestId: message.requestId,
+              state: 'failed',
+              beforeFirstToken: true,
+              reason: '会话执行实例已关闭或尚未绑定会话',
+            },
+          })
+          return
+        }
+        const snap = snapshotNow()
+        const safeStreamTail = (() => {
+          if (snap.text === undefined || snap.text === '') return undefined
+          let start = Math.max(0, snap.text.length - 1_504)
+          if (start > 0) {
+            const first = snap.text.charCodeAt(start)
+            if (first >= 0xdc00 && first <= 0xdfff) start += 1
+          }
+          return snap.text.slice(start)
+        })()
+        const sender = createBtwStreamSender({
+          forkId: message.forkId,
+          requestId: message.requestId,
+          emit: (payload) => {
+            link.send({ t: 'btw.state', payload })
+          },
+        })
+        const flight = assembly
+          .askBtw(targetSession, {
+            forkId: message.forkId,
+            requestId: message.requestId,
+            text: message.text,
+            ...(message.refs === undefined ? {} : { refs: message.refs }),
+            liveSnapshot: {
+              turnOpen: snap.turnOpen,
+              ...(safeStreamTail === undefined ? {} : { streamingTextTail: safeStreamTail }),
+              ...(snap.tools.length === 0
+                ? {}
+                : {
+                    runningTools: snap.tools.map((tool) => ({
+                      name: tool.name,
+                      ...(tool.output.length === 0 ? {} : { tail: tool.output.slice(-3).join('\n') }),
+                    })),
+                  }),
+            },
+            onState: sender.onState,
+          })
+          .catch((error: unknown) => {
+            sender.onState({
+              forkId: message.forkId,
+              requestId: message.requestId,
+              state: 'failed',
+              beforeFirstToken: true,
+              reason: error instanceof Error ? error.message : String(error),
+            })
+          })
+          .finally(() => {
+            sender.flush()
+            btwInFlight.delete(flight)
+          })
+        btwInFlight.add(flight)
+        return
+      }
+      case 'btw.cancel': {
+        const targetSession = message.session ?? assembly.session
+        if (targetSession !== undefined) {
+          assembly.cancelBtw(targetSession, message.forkId, message.requestId)
+        }
+        return
+      }
+      case 'btw.close': {
+        const targetSession = message.session ?? assembly.session
+        if (targetSession !== undefined) {
+          assembly.closeBtw(targetSession, message.forkId)
+        }
+        return
+      }
       case 'memory.tidy': {
         if (tidyControllers.has(message.request.requestId)) return
         const session = assembly.session
@@ -637,8 +725,10 @@ export async function runExecutor(options: ExecutorOptions): Promise<ExecutorOut
       })
       await assembly.boot()
       if (closing) return
-      assembly.shell.send({ type: 'background.list' })
-      if (options.session !== null) assembly.shell.send({ type: 'git.refresh' })
+      if (options.readonlyWake !== true) {
+        assembly.shell.send({ type: 'background.list' })
+        if (options.session !== null) assembly.shell.send({ type: 'git.refresh' })
+      }
       const initialMcp = assembly.mcpServers()
       if (initialMcp.length > 0) {
         link.send({

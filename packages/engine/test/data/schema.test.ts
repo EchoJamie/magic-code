@@ -144,6 +144,7 @@ describe('判据 3 · 不落库清单', () => {
 
     expect([...TRANSIENT_EVENT_KINDS].sort()).toEqual([
       'background.state',
+      'btw.state',
       'collaboration.view',
       'exec.background.done',
       'git.state',

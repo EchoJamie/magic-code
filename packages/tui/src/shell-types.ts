@@ -11,20 +11,25 @@ import type {
   PreparedClipboardImage,
   SavedImage,
 } from '@magic/protocol'
+import type { BtwKey, BtwSessionState } from './boards/conversation/btw.ts'
 import type { ShellKey } from './input.ts'
 import type { SessionTitleTab } from './session-title-tab.ts'
 import type { ShellView, UserImage } from './view.ts'
 
 export const EXIT_ARM_MS = 1_000
 
-export type ShellEffect = { readonly exit: boolean; readonly screen?: boolean }
+export type ShellEffect = { readonly exit: boolean; readonly screen?: boolean; readonly btw?: boolean }
 
 export const NONE: ShellEffect = { exit: false }
 export const EXIT: ShellEffect = { exit: true }
 export const OPEN_SCREEN: ShellEffect = { exit: false, screen: true }
+export const OPEN_BTW_SCREEN: ShellEffect = { exit: false, btw: true }
 
 export type Shell = {
   getView(): ShellView
+  getBtw(): BtwSessionState | null
+  btwKey(key: BtwKey, viewport: { readonly columns: number; readonly screenRows: number }): 'stay' | 'close'
+  closeBtw(): void
   exitNote(): string | null
   subscribe(listener: () => void): () => void
   key(key: ShellKey): ShellEffect

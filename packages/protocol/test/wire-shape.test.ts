@@ -2,8 +2,14 @@
  * 帧协议契约测试——锁帧形状与新协作域请求结构。
  */
 import { expect, test } from 'bun:test'
-import { NATIVE_PROTOCOL } from '../src/conversation/native.ts'
-import type { ExecutorToManager, ManagerToExecutor } from '../src/scheduling/run-wire.ts'
+import {
+  NATIVE_PROTOCOL,
+  TRANSIENT_EVENT_KINDS,
+  WIRE_IMAGE_MESSAGE_BUDGET_BYTES,
+  WIRE_MESSAGE_BUDGET_BYTES,
+  messageBudgetOf,
+} from '../src/index.ts'
+import type { ClientToManager, ExecutorToManager, ManagerToExecutor } from '../src/scheduling/run-wire.ts'
 
 test('collaboration.input 帧仅携带唤醒信号：无正文也不带 legacy shared 字段', () => {
   const signal: ManagerToExecutor = { t: 'collaboration.input' }
@@ -123,4 +129,57 @@ test('后台运行/终态/变化载荷兼容旧 command 与 async tool（kind/to
   expect(toolChangeFinish.kind).toBe('tool')
   expect('state' in toolChangeUnconfirmed && toolChangeUnconfirmed.state).toBe('unconfirmed')
   expect(doneEvent.exit).toBeNull()
+})
+
+test('btw.state 列入瞬时事件且携带内联图片 base64 的 btw.ask 在客户端与执行者双跳放宽帧预算', () => {
+  expect(TRANSIENT_EVENT_KINDS).toContain('btw.state')
+
+  const bigBase64 = 'A'.repeat(2 * 1024 * 1024)
+  const imageRef = {
+    kind: 'image' as const,
+    at: 3,
+    marker: 'Image#1',
+    source: 'clipboard:1',
+    label: '剪贴板图片',
+    name: 'Image#1.png',
+    mime: 'image/png',
+    data: bigBase64,
+  }
+
+  const clientAsk: ClientToManager = {
+    t: 'cmd',
+    gen: 1,
+    cmd: {
+      type: 'btw.ask',
+      forkId: 'fork-1',
+      requestId: 'req-1',
+      session: 's-1',
+      text: '看图 Image#1',
+      refs: [imageRef],
+    },
+  }
+  const execAsk: ManagerToExecutor = {
+    t: 'btw.ask',
+    session: 's-1',
+    forkId: 'fork-1',
+    requestId: 'req-1',
+    text: '看图 Image#1',
+    refs: [imageRef],
+  }
+  const plainAsk: ClientToManager = {
+    t: 'cmd',
+    gen: 1,
+    cmd: {
+      type: 'btw.ask',
+      forkId: 'fork-1',
+      requestId: 'req-2',
+      session: 's-1',
+      text: '纯文本快问',
+    },
+  }
+
+  expect(messageBudgetOf(clientAsk)).toBeGreaterThan(WIRE_MESSAGE_BUDGET_BYTES)
+  expect(messageBudgetOf(clientAsk)).toBeLessThanOrEqual(WIRE_IMAGE_MESSAGE_BUDGET_BYTES)
+  expect(messageBudgetOf(execAsk)).toBe(messageBudgetOf(clientAsk))
+  expect(messageBudgetOf(plainAsk)).toBe(WIRE_MESSAGE_BUDGET_BYTES)
 })

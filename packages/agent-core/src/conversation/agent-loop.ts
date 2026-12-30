@@ -318,6 +318,7 @@ async function runTurn(
             reasoning: thinking,
             ...(reasoningMs > 0 ? { reasoningMs } : {}),
             ...(result.reasoningState === undefined ? {} : { reasoningState: result.reasoningState }),
+            ...(calls.length > 0 ? { hasToolCalls: true as const } : {}),
           },
         )
     if (assistantId !== undefined) {

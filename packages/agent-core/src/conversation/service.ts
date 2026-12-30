@@ -84,6 +84,7 @@ import { createRefDelivery } from './refs.ts'
 import { createRulesDelivery, needsReviewText, overflowText } from './rules.ts'
 import { createSkillsDelivery } from './skills.ts'
 import { createSessionTitleService } from './session-title.ts'
+import { createSideForkManager, type BtwAskRequest } from './side-fork.ts'
 import { buildStaticSystemPrompt, renderPlanBlock } from './turn-cycle.ts'
 import { collaborationPrompt } from './work-coordination.ts'
 
@@ -227,6 +228,10 @@ export type ConversationSession = {
   busy(): boolean
   /** 插入式消息让出探测与订阅（纯只读交集判据，异常安全）。 */
   readonly insertWake: WaitYieldTrigger
+  /** 内存态只读旁路快问（不进入主队列、不改变 busy()、零持久化写入）。 */
+  askBtw(request: BtwAskRequest): Promise<void>
+  cancelBtw(forkId: string, requestId?: string): void
+  closeBtw(forkId: string): void
 }
 
 /** 重建的回报（域内形态，不进契约）——认下了什么，如实说回来。 */
@@ -519,6 +524,20 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
   }
 
   const closeState = deps.closeState ?? { dispatched: false, flight: undefined }
+  const sideForks = createSideForkManager({
+    session: deps.session,
+    runtime,
+    gateway: () => deps.continuationGateway ?? deps.gateway,
+    records: deps.records,
+    tools: () => runtime.tools.definitions(),
+    materials: deps.materials,
+    skills: deps.skills,
+    notes: deps.notes,
+    collaboration: deps.collaboration,
+    acceptsImages: deps.acceptsImages,
+    capacity: deps.capacity,
+    now: deps.now ?? Date.now,
+  })
   const runCloseOnce = (): Promise<void> | undefined => {
     if (closeState.dispatched) return closeState.flight
     closeState.dispatched = true
@@ -1011,6 +1030,7 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
 
     async shutdown() {
       state.closed = true
+      sideForks.closeAll()
       compactPending?.controller.abort()
       state.current?.abort()
       holdQueued()
@@ -1025,6 +1045,25 @@ export function createConversationSession(deps: ConversationDeps): ConversationS
 
     busy: () => state.running || pending.length > 0 || compactPending !== undefined,
     insertWake,
+    askBtw(request) {
+      if (state.closed) {
+        request.onState({
+          forkId: request.forkId,
+          requestId: request.requestId,
+          state: 'failed',
+          beforeFirstToken: true,
+          reason: '会话执行实例已关闭',
+        })
+        return Promise.resolve()
+      }
+      return sideForks.ask(request)
+    },
+    cancelBtw(forkId, requestId) {
+      sideForks.cancel(forkId, requestId)
+    },
+    closeBtw(forkId) {
+      sideForks.close(forkId)
+    },
 
     /**
      * 重建（恢复 ⑤）——**认下应用层算好的两件**，其余什么都不做。

@@ -3,6 +3,7 @@ import wrapAnsi from 'wrap-ansi'
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement, RefObject } from 'react'
 import { useSyncExternalStore } from 'react'
+import type { BtwKey } from '../boards/conversation/btw.ts'
 import { roundDuration, durationText } from '../boards/conversation/round.ts'
 import { planBlockOf, planBudgetOf } from '../boards/conversation/plan.ts'
 import type { PlanBlock } from '../boards/conversation/plan.ts'
@@ -11,6 +12,7 @@ import { statusLineCellsOf, statusLineColorOf } from '../boards/settings/config.
 import { toShellKeys, type ShellKey } from '../input.ts'
 export { toShellKeys } from '../input.ts'
 import { PULSE_MS } from '../motion.ts'
+import { runBtwScreen, parseBtwKeys } from '../btw-screen.ts'
 import { runScreen } from '../screen.ts'
 import type { Shell } from '../shell.ts'
 import { createShellStore, useShellSlice } from '../store/shellStore.ts'
@@ -27,8 +29,9 @@ import { PlanBar } from '../ui/conversation/PlanBar.tsx'
 import { Viewport } from '../ui/primitives/Viewport.tsx'
 import type { LogRow, ShellView } from '../view.ts'
 import {
-  COMMANDS,
   argHintOf,
+  canUseBtw,
+  commandsForView,
   isTargetOffline,
   presentedNoticeOf,
 } from '../view.ts'
@@ -145,7 +148,7 @@ export function AppView({
           hideCollabStrip: isPsOverlay,
           hideActivityHints: overlayActive,
           hideStatusHints: isPsOverlay || suppressBusyEsc,
-          commandSpecs: COMMANDS,
+          commandSpecs: commandsForView(view),
         }),
       ),
     ),
@@ -267,7 +270,7 @@ function dockContentHeightOf(view: ShellView, columns: number, rows: number): nu
 
   const imageStrip = view.refs.some((ref) => ref.kind === 'image') ? 1 : 0
   return (
-    draftHeight(view.draft, view.caret, columns, maxDraftLines(rows), argHintOf(view.draft)) +
+    draftHeight(view.draft, view.caret, columns, maxDraftLines(rows), argHintOf(view.draft, commandsForView(view))) +
     imageStrip +
     (view.inputPurpose === 'next' ? 1 : 0)
   )
@@ -304,12 +307,18 @@ function flipBytes(rows: number): string {
 
 // —— 活壳 ——
 
+export type ActiveTerminalSuspend = {
+  readonly done: Promise<void>
+  readonly abort: () => void
+}
+
 export type TuiAppProps = {
   readonly shell: Shell
   readonly theme?: ThemeTokens | undefined
   readonly detectedAppearance?: 'dark' | 'light' | undefined
   readonly noColorEnv?: boolean | undefined
   readonly home?: string | undefined
+  readonly onSuspendChange?: ((active: ActiveTerminalSuspend | null) => void) | undefined
 }
 
 const TICK_MS = 200
@@ -361,7 +370,7 @@ function useFlipOnNewPage(shell: Shell, rows: number, inScreen: RefObject<boolea
   }, [shell, write, inScreen])
 }
 
-export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: TuiAppProps) {
+export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home, onSuspendChange }: TuiAppProps) {
   const store = useMemo(() => createShellStore(shell), [shell])
   const overlaySlice = useShellSlice(store, selectOverlaySlice, overlaySliceEqual)
   const statusSlice = useShellSlice(store, selectStatusSlice, statusSliceEqual)
@@ -393,6 +402,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
   const now = useLiveClock(panelRunning || pulsing)
 
   const inScreen = useRef(false)
+  const tearingDownRef = useRef(false)
   const presented = useRef(new Set<string>())
   const presentNotice = (shown: ShellView): (() => void) | undefined => {
     if (inScreen.current) return
@@ -413,7 +423,7 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
 
   const opening = useRef<ShellView['dock'] | null>(null)
   const openScreen = (): void => {
-    if (opening.current !== null) return
+    if (tearingDownRef.current || opening.current !== null || inScreen.current) return
     opening.current = shell.getView().dock
     inScreen.current = true
 
@@ -452,9 +462,10 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
           if (!interrupted) shell.key({ kind: 'escape' })
         }
       }
-    }).finally(() => {
+    }).catch(() => {}).finally(() => {
       inScreen.current = false
       if (!interrupted) opening.current = null
+      if (tearingDownRef.current) return
       const dock = shell.getView().dock
       if (dock.kind === 'picker' && dock.picker.reader !== undefined) openScreen()
       else presentNotice(shell.getView())
@@ -481,13 +492,316 @@ export function TuiApp({ shell, theme, detectedAppearance, noColorEnv, home }: T
     return () => clearTimeout(timer)
   }, [view.leaving, exit])
 
+  const resolvedThemeRef = useRef(resolvedTheme)
+  resolvedThemeRef.current = resolvedTheme
+  const columnsRef = useRef(columns)
+  columnsRef.current = columns
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
+
+  const btwAbortRef = useRef<AbortController | null>(null)
+  const btwSyncClosingRef = useRef(false)
+  const reopenBtwAfterCloseRef = useRef(false)
+  const openScreenAfterCloseRef = useRef(false)
+
+  const isBtwActive = (): boolean =>
+    inScreen.current && btwAbortRef.current !== null && !btwSyncClosingRef.current && shell.getBtw() !== null
+
+  const isOtherAltActive = (): boolean => inScreen.current && btwAbortRef.current === null
+
+  const mapShellKeyToBtwKey = (key: ShellKey): BtwKey | null => {
+    switch (key.kind) {
+      case 'char':
+        return { kind: 'text', text: key.char }
+      case 'paste':
+        return { kind: 'paste', text: key.text }
+      case 'enter':
+      case 'alt+enter':
+        return { kind: 'enter' }
+      case 'newline':
+        return { kind: 'newline' }
+      case 'tab':
+        return { kind: 'tab' }
+      case 'backspace':
+        return { kind: 'backspace' }
+      case 'delete':
+        return { kind: 'delete' }
+      case 'left':
+        return { kind: 'left' }
+      case 'right':
+        return { kind: 'right' }
+      case 'lineStart':
+        return { kind: 'home' }
+      case 'lineEnd':
+        return { kind: 'end' }
+      case 'up':
+        return { kind: 'up' }
+      case 'down':
+        return { kind: 'down' }
+      case 'escape':
+        return { kind: 'escape' }
+      case 'ctrl+p':
+        return { kind: 'ctrl+p' }
+      case 'ctrl+n':
+        return { kind: 'ctrl+n' }
+      case 'ctrl+c':
+        return { kind: 'ctrl+c' }
+      case 'ctrl+o':
+        return { kind: 'ctrl+o' }
+      case 'ctrl+v':
+        return { kind: 'ctrl+v' }
+      default:
+        return null
+    }
+  }
+
+  const btwKeyToMainShellKeys = (key: BtwKey): readonly ShellKey[] => {
+    switch (key.kind) {
+      case 'text':
+        return [...key.text].map((char) => ({ kind: 'char' as const, char }))
+      case 'paste':
+        return [{ kind: 'paste', text: key.text }]
+      case 'enter':
+        return [{ kind: 'enter' }]
+      case 'newline':
+        return [{ kind: 'newline' }]
+      case 'tab':
+        return [{ kind: 'tab' }]
+      case 'backspace':
+        return [{ kind: 'backspace' }]
+      case 'delete':
+        return [{ kind: 'delete' }]
+      case 'escape':
+        return [{ kind: 'escape' }]
+      case 'left':
+        return [{ kind: 'left' }]
+      case 'right':
+        return [{ kind: 'right' }]
+      case 'up':
+        return [{ kind: 'up' }]
+      case 'down':
+        return [{ kind: 'down' }]
+      case 'home':
+      case 'ctrl+a':
+        return [{ kind: 'lineStart' }]
+      case 'end':
+      case 'ctrl+e':
+        return [{ kind: 'lineEnd' }]
+      case 'ctrl+c':
+        return [{ kind: 'ctrl+c' }]
+      case 'ctrl+o':
+        return [{ kind: 'ctrl+o' }]
+      case 'ctrl+p':
+        return [{ kind: 'ctrl+p' }]
+      case 'ctrl+n':
+        return [{ kind: 'ctrl+n' }]
+      case 'ctrl+v':
+        return [{ kind: 'ctrl+v' }]
+      default:
+        return []
+    }
+  }
+
+  const dispatchBtwKeyFromCoalescedChunk = (btwKey: BtwKey): void => {
+    if (shell.getBtw() === null) return
+    const outcome = shell.btwKey(btwKey, {
+      columns: Math.max(1, stdout.columns ?? columnsRef.current),
+      screenRows: Math.max(1, stdout.rows ?? rowsRef.current),
+    })
+    if (outcome === 'close') {
+      shell.closeBtw()
+      btwSyncClosingRef.current = true
+      reopenBtwAfterCloseRef.current = false
+      btwAbortRef.current?.abort()
+    }
+  }
+
+  const openBtwScreen = (): void => {
+    const openedForkId = shell.getBtw()?.forkId
+    if (tearingDownRef.current || inScreen.current || openedForkId === undefined) return
+    inScreen.current = true
+    btwSyncClosingRef.current = false
+    const abortScreen = new AbortController()
+    btwAbortRef.current = abortScreen
+    const done = suspendTerminal(async () => {
+      try {
+        await runBtwScreen({
+          stdin,
+          stdout,
+          shell,
+          columns: () => stdout.columns ?? columnsRef.current,
+          rows: () => stdout.rows ?? rowsRef.current,
+          theme: () => resolvedThemeRef.current,
+          signal: abortScreen.signal,
+        })
+      } finally {
+        if (shell.getBtw()?.forkId === openedForkId) shell.closeBtw()
+      }
+    }).catch(() => {}).finally(() => {
+      if (btwAbortRef.current === abortScreen) btwAbortRef.current = null
+      btwSyncClosingRef.current = false
+      onSuspendChange?.(null)
+      inScreen.current = false
+      if (tearingDownRef.current) {
+        reopenBtwAfterCloseRef.current = false
+        openScreenAfterCloseRef.current = false
+        return
+      }
+      if (reopenBtwAfterCloseRef.current && shell.getBtw() !== null) {
+        reopenBtwAfterCloseRef.current = false
+        openScreenAfterCloseRef.current = false
+        openBtwScreen()
+        return
+      }
+      reopenBtwAfterCloseRef.current = false
+      if (openScreenAfterCloseRef.current) {
+        openScreenAfterCloseRef.current = false
+        openScreen()
+        return
+      }
+      if (!abortScreen.signal.aborted) {
+        presentNotice(shell.getView())
+      }
+    })
+    onSuspendChange?.({
+      done,
+      abort: () => {
+        tearingDownRef.current = true
+        reopenBtwAfterCloseRef.current = false
+        openScreenAfterCloseRef.current = false
+        abortScreen.abort()
+      },
+    })
+  }
+
   const feed = (key: ShellKey): void => {
+    if (isBtwActive()) {
+      const mappedBtw = mapShellKeyToBtwKey(key)
+      if (mappedBtw !== null) dispatchBtwKeyFromCoalescedChunk(mappedBtw)
+      return
+    }
+    if (isOtherAltActive()) return
     const effect = shell.key(key.kind === 'up' || key.kind === 'down' ? { ...key, columns: stdout.columns ?? columns } : key)
     if (effect.exit) exit()
-    if (effect.screen === true) openScreen()
+    if (effect.btw === true) {
+      if (tearingDownRef.current) return
+      openScreenAfterCloseRef.current = false
+      if (inScreen.current) {
+        btwSyncClosingRef.current = false
+        reopenBtwAfterCloseRef.current = true
+      } else {
+        openBtwScreen()
+      }
+    } else if (effect.screen === true) {
+      if (tearingDownRef.current) return
+      if (inScreen.current) {
+        reopenBtwAfterCloseRef.current = false
+        openScreenAfterCloseRef.current = true
+      } else {
+        openScreen()
+      }
+    }
+  }
+
+  const dispatchCoalescedTail = (tail: string): void => {
+    const btwKeys = parseBtwKeys(tail)
+    for (const btwKey of btwKeys) {
+      if (isBtwActive()) {
+        if (btwKey.kind === 'text' && shell.getBtw()?.mode === 'browse') {
+          const chars = [...btwKey.text]
+          for (let idx = 0; idx < chars.length; idx += 1) {
+            if (isBtwActive()) {
+              if (shell.getBtw()?.mode === 'compose') {
+                dispatchBtwKeyFromCoalescedChunk({ kind: 'text', text: chars.slice(idx).join('') })
+                break
+              }
+              dispatchBtwKeyFromCoalescedChunk({ kind: 'text', text: chars[idx]! })
+            } else if (!isOtherAltActive()) {
+              feed({ kind: 'paste', text: chars.slice(idx).join('') })
+              break
+            } else {
+              break
+            }
+          }
+        } else {
+          dispatchBtwKeyFromCoalescedChunk(btwKey)
+        }
+      } else if (!isOtherAltActive()) {
+        for (const shellKey of btwKeyToMainShellKeys(btwKey)) {
+          feed(shellKey)
+        }
+      }
+    }
   }
 
   useInput((input, key) => {
+    if (isOtherAltActive()) return
+    if (isBtwActive()) {
+      const extKey = key as { readonly home?: boolean; readonly end?: boolean }
+      if (key.pageUp === true || key.pageDown === true) {
+        dispatchBtwKeyFromCoalescedChunk({ kind: key.pageUp ? 'pageUp' : 'pageDown' })
+        return
+      }
+      if (extKey.home === true) {
+        dispatchBtwKeyFromCoalescedChunk({ kind: 'home' })
+        return
+      }
+      if (extKey.end === true) {
+        dispatchBtwKeyFromCoalescedChunk({ kind: 'end' })
+        return
+      }
+      if (key.ctrl === true && (input === 'u' || input === 'd' || input === 'k' || input === 'a' || input === 'e')) {
+        dispatchBtwKeyFromCoalescedChunk({ kind: `ctrl+${input}` as 'ctrl+u' | 'ctrl+d' | 'ctrl+k' | 'ctrl+a' | 'ctrl+e' })
+        return
+      }
+      if (
+        !key.ctrl &&
+        !key.meta &&
+        !key.escape &&
+        !key.return &&
+        !key.backspace &&
+        !key.delete &&
+        !key.tab &&
+        !key.upArrow &&
+        !key.downArrow &&
+        !key.leftArrow &&
+        !key.rightArrow &&
+        input.length > 0
+      ) {
+        dispatchCoalescedTail(input)
+        return
+      }
+      for (const mapped of toShellKeys(input, key)) {
+        if (isBtwActive()) {
+          const mappedBtw = mapShellKeyToBtwKey(mapped)
+          if (mappedBtw !== null) dispatchBtwKeyFromCoalescedChunk(mappedBtw)
+        } else if (!isOtherAltActive()) {
+          feed(mapped)
+        }
+      }
+      return
+    }
+    if (!key.ctrl && !key.meta && !key.return && !key.escape && input.includes('\r')) {
+      const curView = shell.getView()
+      if (curView.dock.kind === 'input' && canUseBtw(curView)) {
+        const firstCr = input.indexOf('\r')
+        const beforeCr = input.slice(0, firstCr)
+        if (!beforeCr.includes('\n')) {
+          const candidate =
+            curView.draft.slice(0, curView.caret) + beforeCr + curView.draft.slice(curView.caret)
+          if (/^\s*\/btw(?:\s+|$)/u.test(candidate)) {
+            if (beforeCr.length > 0) feed({ kind: 'paste', text: beforeCr })
+            feed({ kind: 'enter' })
+            let tail = input.slice(firstCr + 1)
+            if (tail.startsWith('\n')) tail = tail.slice(1)
+            if (tail.length > 0 && isBtwActive()) {
+              dispatchCoalescedTail(tail)
+            }
+            return
+          }
+        }
+      }
+    }
     if (view.dock.kind === 'picker' && view.dock.picker.reader !== undefined
       && (key.upArrow || key.downArrow || key.pageUp || key.pageDown)) {
       const reader = inlineReaderLayout(view.dock.picker.reader, columns, rows)

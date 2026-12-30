@@ -159,7 +159,10 @@ export type ModelStream = {
 }
 
 export interface ModelGateway {
-  stream(request: ModelRequest, opts: { readonly signal?: AbortSignal; readonly backoffWake?: WaitYieldTrigger }): ModelStream
+  stream(
+    request: ModelRequest,
+    opts: { readonly signal?: AbortSignal; readonly backoffWake?: WaitYieldTrigger; readonly stamper?: EventStamper },
+  ): ModelStream
 }
 
 export interface ModelInfoCache {

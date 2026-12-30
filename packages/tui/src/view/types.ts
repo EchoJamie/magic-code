@@ -265,6 +265,7 @@ export type CommandSpec = {
 export const COMMANDS: readonly CommandSpec[] = [
   { name: '/connect', summary: '重连当前会话并刷新，保留草稿' },
   { name: '/clear', summary: '新建会话并清屏，保留历史记录' },
+  { name: '/btw', summary: '打开独立旁路只读快问视窗（不打断当前任务、退出即焚）', argHint: '[问题 · 支持 @文件 与贴图]' },
   { name: '/goal', summary: '设定全局目标（外部观测监工；pause 暂停 / stop 解除）', argHint: '[<condition> | pause | stop]' },
   { name: '/ps', summary: '查看协作、看板与后台命令' },
   { name: '/schedule', summary: '查看收件箱报告与管理定时任务' },

@@ -3,7 +3,7 @@ import { render } from 'ink-testing-library'
 import type { PlanNote } from '@magic/protocol'
 import { ThemeProvider } from '../src/theme/context.tsx'
 import { MAGIC_WORDMARK, resolveTheme } from '../src/theme/tokens.ts'
-import { COMMANDS, createView, reduce } from '../src/view.ts'
+import { COMMANDS, commandsForView, createView, reduce } from '../src/view.ts'
 import { createShell } from '../src/shell.ts'
 import { WelcomeHeader } from '../src/ui/conversation/WelcomeHeader.tsx'
 import { UserMessage } from '../src/ui/conversation/UserMessage.tsx'
@@ -288,13 +288,15 @@ describe('T2 main-screen zones and invariants', () => {
     const shell = createShell(createSpyTransport().transport, { magicBase: '/tmp/magic-test-home' })
     shell.key({ kind: 'char', char: '/' })
     const snap = shell.getView()
-    expect(snap.completion?.candidates.length).toBe(COMMANDS.length)
+    const visibleCount = commandsForView(snap).length
+    expect(visibleCount).toBe(COMMANDS.length - 1)
+    expect(snap.completion?.candidates.length).toBe(visibleCount)
 
     const rootMenu = renderDark(
       <CompletionMenu completion={snap.completion} draft={snap.draft} columns={80} />,
     )
     assertCleanGeometry(rootMenu.plainText)
-    expect(rootMenu.plainText).toContain(`1/${COMMANDS.length}`)
+    expect(rootMenu.plainText).toContain(`1/${visibleCount}`)
     expect(rootMenu.plainText).toContain('browse all')
 
     // Arrow down navigates across the full list (past old 6-item cap)
@@ -307,14 +309,14 @@ describe('T2 main-screen zones and invariants', () => {
     const scrolledMenu = renderDark(
       <CompletionMenu completion={scrolled.completion} draft={scrolled.draft} columns={80} />,
     )
-    expect(scrolledMenu.plainText).toContain(`9/${COMMANDS.length}`)
+    expect(scrolledMenu.plainText).toContain(`9/${visibleCount}`)
 
     // Dynamic filtering narrows the list
     shell.key({ kind: 'char', char: 'm' })
     shell.key({ kind: 'char', char: 'o' })
     const filtered = shell.getView()
     expect(filtered.completion?.candidates.some((c) => c.name === '/model')).toBe(true)
-    expect(filtered.completion?.candidates.length).toBeLessThan(COMMANDS.length)
+    expect(filtered.completion?.candidates.length).toBeLessThan(visibleCount)
     shell.dispose()
 
     const pathsMenu = renderDark(

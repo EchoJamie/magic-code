@@ -16,6 +16,7 @@ import type {
   ReasoningSetting,
 } from '@magic/protocol'
 import type {
+  EventStamper,
   ModelGateway as ModelGatewayPort,
   ModelRequest,
   ModelResult,
@@ -85,6 +86,8 @@ export type ModelStreamOptions = {
   readonly maxOutputTokens?: number
   /** 未定局瞬时退避窗提前唤醒触发器（仅主循环在上限内传入）。 */
   readonly backoffWake?: WaitYieldTrigger | undefined
+  /** 单次调用覆盖信封铸造器（供纯内存只读旁路调用隔离序列号与轮次状态，不触碰数据库）。 */
+  readonly stamper?: EventStamper | undefined
 }
 
 /**

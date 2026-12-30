@@ -50,6 +50,7 @@ export function installKeepAlive(ctx: ManagerContext): void {
     tier: 'builtin',
     order: -200,
     run({ input: { executor } }) {
+      if (executor.readonlyWake) return { action: 'continue' }
       const { session } = executor.run
       // 摘要落库期间执行者仍持责任，不能按空闲回收。
       return session !== null && ctx.compactions.active(session)
@@ -59,10 +60,23 @@ export function installKeepAlive(ctx: ManagerContext): void {
   })
 
   hooks.register('isExecutorActive', {
+    id: 'keepalive.btw',
+    tier: 'builtin',
+    order: -150,
+    run({ input: { executor } }) {
+      // 用户正打开旁路快问视窗期间保留执行进程与内存分支，关窗或断连后再进入常规保活计时。
+      return ctx.btw?.hasActiveForks(executor) === true
+        ? { action: 'stop', status: 'handled', reason: 'btw-active' }
+        : { action: 'continue' }
+    },
+  })
+
+  hooks.register('isExecutorActive', {
     id: 'keepalive.pending-inputs',
     tier: 'builtin',
     order: -100,
     run({ input: { executor } }) {
+      if (executor.readonlyWake) return { action: 'continue' }
       const { session } = executor.run
       if (session === null) return { action: 'continue' }
       const rows = store.serviceFor(session).inputs.list()
@@ -87,6 +101,7 @@ export function installKeepAlive(ctx: ManagerContext): void {
 
   /** 这一代的组键：协作工作归到工作根（主会话），成员与主会话同组；无会话的按执行者自认。 */
   function groupKey(executor: Executor): string {
+    if (executor.readonlyWake) return `readonly:${executor.executionId}`
     const session = executor.run.session
     if (session === null) return `fresh:${executor.executionId}`
     const work = store.collaboration.collabForSession(session)

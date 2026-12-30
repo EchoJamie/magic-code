@@ -40,6 +40,7 @@ export type ConnectionHost = {
   readonly clearManagementPending?: () => boolean
   readonly clearSessionWait?: () => void
   readonly onModelsOffline?: () => void
+  readonly onBtwOffline?: (why?: string) => void
   readonly refreshConfigIfOpen?: () => void
   readonly refreshConfigView?: (view: ShellView) => ShellView
   readonly markConfigDisconnected?: () => void
@@ -256,6 +257,7 @@ export function createConnectionControl(host: ConnectionHost): {
     if (host.refreshConfigView !== undefined) next = host.refreshConfigView(next)
     host.commit(next)
     host.onModelsOffline?.()
+    host.onBtwOffline?.(why)
     if (host.refreshConfigView === undefined) {
       if (host.onConfigDisconnected !== undefined) host.onConfigDisconnected()
       else host.refreshConfigIfOpen?.()

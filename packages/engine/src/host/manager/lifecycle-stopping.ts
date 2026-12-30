@@ -72,6 +72,17 @@ export function installStopping(ctx: ManagerContext): {
   }
 
   hooks.register('onEngineStopping', {
+    id: 'engine.btw-close',
+    tier: 'builtin',
+    order: -250,
+    run: ({ input }) =>
+      runBuiltinStoppingTask('engine.btw-close', input, () => {
+        ctx.btw?.closeAll()
+        return undefined
+      }),
+  })
+
+  hooks.register('onEngineStopping', {
     id: 'engine.compactions-close',
     tier: 'builtin',
     order: -200,
@@ -90,9 +101,14 @@ export function installStopping(ctx: ManagerContext): {
     deliver: (executor, command) => ctx.deliver(executor, command),
     // reportStop 的挂载在本安装之后——按值绑定会在构造期拿到 undefined，延迟转发。
     reportStop: (id, session, scope, phase, note) => ctx.reportStop(id, session, scope, phase, note),
-    changed: (immediate = false) => { ctx.saveRuns(immediate); ctx.pushRuns() },
+    changed: (immediate = false, run) => {
+      if (run?.readonlyWake === true) return
+      ctx.saveRuns(immediate)
+      ctx.pushRuns()
+    },
     log: options.log,
     onSettled(run, note) {
+      if (run.readonlyWake === true) return
       if (note === undefined && run.ended !== undefined && !run.reclaimPending && run.reclaimNote === undefined &&
         run.session !== null && run.executionId !== undefined && !ctx.storeClosed && !ctx.settledRuns.has(run)) {
         void ctx.collaboration.executorExited(run.session, run.executionId, run.ended.why, run.ended.kind)
@@ -107,8 +123,10 @@ export function installStopping(ctx: ManagerContext): {
     executor.run.stopping = true
     refresh(executor.run, now())
     options.log?.(`第 ${executor.gen} 代受理了停止：${why}`)
-    ctx.saveRuns()
-    ctx.pushRuns()
+    if (!executor.readonlyWake) {
+      ctx.saveRuns()
+      ctx.pushRuns()
+    }
   }
 
   function afterEnd(run: RunRecord): void {

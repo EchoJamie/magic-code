@@ -32,6 +32,7 @@ import {
   reapOwned,
   selectModel,
   type AgentHookRegistry,
+  type BtwAskRequest,
   type ContextPolicy,
   type EventStamper,
   type FetchLike,
@@ -107,6 +108,8 @@ export type AssembleOptions = {
   readonly worktreeArbitrator?: WorktreeArbitrator | undefined
   readonly scheduleMutate?: ((request: ScheduleExecutorRequest) => Promise<ScheduleExecutorReply>) | undefined
   readonly activeWorktreeRoot?: string | undefined
+  /** 冷会话只读旁路唤醒模式：严格禁止任何 SQLite 持久事件/序列号/模型配置落盘。 */
+  readonly readonlyWake?: true | undefined
   readonly onHookDiagnostic?: ((diagnostic: HookDiagnostic) => void) | undefined
   readonly registerSessionHooks?:
     | ((hooks: AgentHookRegistry, context: { readonly session: SessionId }) => void)
@@ -125,6 +128,9 @@ export type Assembly = {
   compact(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal, started: () => void): Promise<CompactState>
   tidyMemory(session: string, request: { requestId: string; focus?: string }, signal: AbortSignal): Promise<EventDataOf['memory.tidy.state']>
   setGoal(session: string, request: { action: 'set'; text: string } | { action: 'pause' | 'resume' | 'stop' }): void
+  askBtw(session: string, request: BtwAskRequest): Promise<void>
+  cancelBtw(session: string, forkId: string, requestId?: string): void
+  closeBtw(session: string, forkId: string): void
   refreshSettings(): Promise<void>
   reconnectMcp(server: string): Promise<string>
   hasPendingInput(): boolean
@@ -225,6 +231,7 @@ export function assemble(options: AssembleOptions): Assembly {
       modelFetch: options.modelFetch,
       executionId: options.executionId,
       mcpTimeouts: options.mcpTimeouts,
+      ...(options.readonlyWake === true ? { readonlyWake: true as const } : {}),
     },
     coding: codingInjection,
     magic,
@@ -371,6 +378,7 @@ export function assemble(options: AssembleOptions): Assembly {
     modelGateway: options.modelGateway,
     startup,
     savedAgent,
+    ...(options.readonlyWake === true ? { readonlyWake: true as const } : {}),
   })
   const modelInfo = modelDomain.info
 
@@ -500,6 +508,7 @@ export function assemble(options: AssembleOptions): Assembly {
       materials,
       mcpTools,
       goal: recordsStore.goal,
+      ...(options.readonlyWake === true ? { readonlyWake: true as const } : {}),
       onBackgroundChanged: (view) => {
         backgroundViews.set(session, view)
       },
@@ -526,7 +535,9 @@ export function assemble(options: AssembleOptions): Assembly {
     chain = opened
     lastGitKey = undefined
     if (pendingWake) { pendingWake = false; opened.service.wake() }
-    sink.emit(opened.stamper.stamp('background.state', opened.backgroundView()))
+    if (options.readonlyWake !== true) {
+      sink.emit(opened.stamper.stamp('background.state', opened.backgroundView()))
+    }
     return opened
   }
 
@@ -576,14 +587,22 @@ export function assemble(options: AssembleOptions): Assembly {
     if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
   }
 
+  const stampTransient = <K extends EventKind>(kind: K, data: EventDataOf[K]): KernelEvent =>
+    ({
+      id: 0,
+      session: conversation.active() ?? chain?.session ?? '',
+      turn: null,
+      at: now(),
+      kind,
+      data,
+    }) as KernelEvent
+
   const listSkills = async (): Promise<void> => {
-    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
-    sink.emit(requireActiveStamper().stamp('skills.catalog', await skillCatalogOf()))
+    sink.emit(stampTransient('skills.catalog', await skillCatalogOf()))
   }
 
   const listPaths = async (query: string): Promise<void> => {
-    if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
-    sink.emit(requireActiveStamper().stamp('paths.catalog', await pathsCatalog(materials, query)))
+    sink.emit(stampTransient('paths.catalog', await pathsCatalog(materials, query)))
   }
 
   const identifyPath = async (path: string, external?: true): Promise<void> => {
@@ -644,7 +663,7 @@ export function assemble(options: AssembleOptions): Assembly {
     if (nextSignature === lastMcpSignature) return
     lastMcpSignature = nextSignature
     if (chain !== undefined) {
-      sink.emit(chain.stamper.stamp('mcp.catalog', mcpCatalog(servers)))
+      sink.emit(stampTransient('mcp.catalog', mcpCatalog(servers)))
     }
   }
 
@@ -671,14 +690,14 @@ export function assemble(options: AssembleOptions): Assembly {
     if (skillsSourcesChanged && chain !== undefined) {
       const catalog = await skillCatalogOf()
       if (!lifetime.signal.aborted && chain !== undefined) {
-        sink.emit(chain.stamper.stamp('skills.catalog', catalog))
+        sink.emit(stampTransient('skills.catalog', catalog))
       }
     }
   }
 
   const listMcp = async (note?: string): Promise<void> => {
     if (conversation.active() === undefined) await conversation.handle({ type: 'session.new' })
-    sink.emit(requireActiveStamper().stamp('mcp.catalog', mcpCatalogOf(note)))
+    sink.emit(stampTransient('mcp.catalog', mcpCatalogOf(note)))
   }
 
   const reconnectMcp = async (server: string): Promise<string> => {
@@ -864,6 +883,26 @@ export function assemble(options: AssembleOptions): Assembly {
       if (target === undefined) return
       target.service.setGoal(request)
     },
+    askBtw: (session, request) => {
+      const target = chains.get(session)
+      if (target === undefined) {
+        request.onState({
+          forkId: request.forkId,
+          requestId: request.requestId,
+          state: 'failed',
+          beforeFirstToken: true,
+          reason: '目标会话尚未在当前执行进程中装配',
+        })
+        return Promise.resolve()
+      }
+      return target.askBtw(request)
+    },
+    cancelBtw: (session, forkId, requestId) => {
+      chains.get(session)?.cancelBtw(forkId, requestId)
+    },
+    closeBtw: (session, forkId) => {
+      chains.get(session)?.closeBtw(forkId)
+    },
     hasPendingInput: () => [...chains.values()].some(one => one.service.busy()),
     hasPendingLedgerInput: () => [...chains.values()].some(one => one.records.inputs.list().some(canAutoConsume)),
     wakeCollaboration: () => { if (chain === undefined) { pendingWake = true; return } chain.service.wake() },
@@ -941,6 +980,7 @@ export function assemble(options: AssembleOptions): Assembly {
     },
     workspaceRoots: workspace.roots(),
     boot: async () => {
+      if (options.readonlyWake === true) return
       let fallbackNotice: string | undefined
       if (startup !== undefined && options.activeWorktreeRoot === undefined) {
         const primaryRoot = workspace.defaultRoot()

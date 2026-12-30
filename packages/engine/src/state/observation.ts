@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import type { MagicConfig, RulesProblem } from '@magic/protocol'
 import type { McpConnection } from '@magic/agent-core'
 /** 常驻核心的只读控制面：只取配置、目录、缓存和记录，不装配执行者或连接外部服务。 */
@@ -157,7 +158,8 @@ export type ObservationContext = {
   readonly cwd: string
   /** 显式指定的目标工作区路径（`--workspace` / `/target <path>`），优先于 `config.workspaceRoots`。 */
   readonly explicitWorkspace?: string
-  readonly store: Pick<RecordsStore, 'readEntries' | 'blobs' | 'listSessions'>
+  readonly store: Pick<RecordsStore, 'readEntries' | 'blobs' | 'listSessions'> &
+    Partial<Pick<RecordsStore, 'collaboration' | 'worktrees'>>
   readonly session?: string | null
   /** 无执行者时保存的明确模型选择；缺省读配置默认，不构造注册表。 */
   readonly selection?: ModelSelectionRef
@@ -215,11 +217,38 @@ export async function query(command: Command, context: ObservationContext): Prom
     return stamp('model.catalog', { ...data, stamp: loaded.stamp })
   }
 
-  // 观察已选会话时沿用记录归属；空白窗口使用当前工作区配置（显式指定路径优先于 workspaceRoots）。
-  const saved = context.session == null ? undefined : (await context.store.listSessions({ ids: [context.session] }))[0]?.workspace
-  const workspace = saved === undefined
-    ? workspaceOf(loaded, context.cwd, context.explicitWorkspace, context.coding)
-    : resolveWorkspaceFactory(context.coding).create({ roots: saved })
+  // 观察已选会话时沿用记录归属（若会话或协作成员挂载了活跃 Git Worktree，优先对齐活跃工作树根）；
+  // 空白窗口使用当前工作区配置（显式指定路径优先于 workspaceRoots）。
+  let activeWorktreeRoot: string | undefined
+  if (context.session != null) {
+    const member = context.store.collaboration?.getMemberBySession(context.session)
+    const wtSession =
+      member?.workspaceMode === 'worktree' ? context.session : (member?.collabId ?? context.session)
+    const wtId = context.store.worktrees?.getSessionActiveWorktree(wtSession) ?? null
+    const activeWt = wtId === null ? undefined : context.store.worktrees?.getWorktree(wtId)
+    if (activeWt !== undefined && activeWt.state === 'active' && existsSync(activeWt.path)) {
+      activeWorktreeRoot = activeWt.path
+    } else if (
+      member?.workspaceMode === 'worktree' &&
+      member.worktreePath !== undefined &&
+      existsSync(member.worktreePath)
+    ) {
+      activeWorktreeRoot = member.worktreePath
+    }
+  }
+  const saved =
+    context.session == null
+      ? undefined
+      : (await context.store.listSessions({ ids: [context.session] }))[0]?.workspace
+  const primaryRoots = saved ?? workspaceOf(loaded, context.cwd, context.explicitWorkspace, context.coding).roots()
+  const workspace =
+    activeWorktreeRoot !== undefined
+      ? resolveWorkspaceFactory(context.coding).create({
+          roots: [activeWorktreeRoot, ...primaryRoots.filter((r) => r !== activeWorktreeRoot)],
+        })
+      : saved === undefined
+        ? workspaceOf(loaded, context.cwd, context.explicitWorkspace, context.coding)
+        : resolveWorkspaceFactory(context.coding).create({ roots: saved })
   if (command.type === 'skills.list') return stamp('skills.catalog', skillsCatalog((await createSkills({
     roots: () => workspace.roots(), magicBase: context.magic.base, home: context.magic.home,
     sources: loaded.config.skills?.sources ?? [],

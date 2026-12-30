@@ -9,6 +9,7 @@ import { resolveManagedModel } from '../../state/agent-models.ts'
 import { readRichHistory } from '../rich-history.ts'
 import { ARCHIVED_NOTE } from '../session-management.ts'
 import { listNodeWorkspaces, validateTargetWorkspace } from '../work-context.ts'
+import { sendToExecutor } from '../executor-control.ts'
 import { requestCompaction } from './commands.ts'
 import { acceptSessionInput, watchInputConsumption } from './commands-input.ts'
 import { mutateSchedule } from './scheduler.ts'
@@ -126,6 +127,20 @@ export async function localCompanion(ctx: ManagerContext, msg: CompanionRPC): Pr
         const member = store.collaboration.getMemberBySession(msg.session)
         if (member) store.collaboration.updateMemberModel(member.collabId, member.name, choice, ctx.now())
         store.setSessionModel(msg.session, choice.model, choice.provider, choice.choice)
+        for (const one of ctx.executors) {
+          if (
+            one.readonlyWake === true &&
+            one.run.session === msg.session &&
+            one.run.ended === undefined &&
+            !one.run.stopping &&
+            !one.exited &&
+            ctx.btw?.hasActiveForks(one) !== true
+          ) {
+            one.run.stopping = true
+            sendToExecutor(one, { t: 'bye', why: '会话模型已变更，旧空闲只读旁路实例让位' })
+            void ctx.runStops?.escalateStop(one)
+          }
+        }
       }
       ctx.native.changed()
       return { session: msg.session }

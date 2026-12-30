@@ -69,6 +69,7 @@ export const READONLY_COMMANDS = new Set([
   'paths.list', 'paths.identify', 'image.export', 'mcp.list',
   'memory.read', 'memory.source', 'collaboration.read', 'compact.query', 'git.refresh', 'worktree.list',
   'schedule.list', 'schedule.runs',
+  'btw.ask', 'btw.cancel', 'btw.close',
 ])
 
 export function installReadCommands(ctx: ManagerContext): {

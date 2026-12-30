@@ -258,42 +258,54 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     }
   }
   let unsubscribeVoice: (() => void) | undefined
+  let activeSuspend: import('./components/app.ts').ActiveTerminalSuspend | null = null
   let app: ReturnType<typeof render>
   try {
     applyVoice(shell.getView().voiceEnabled)
     // 屏上那一格变了就跟着起停——**同一个读数**，不另存一份「我记得开着」
     unsubscribeVoice = shell.subscribe(() => applyVoice(shell.getView().voiceEnabled))
-    app = render(h(TuiApp, { shell, detectedAppearance: detected, noColorEnv, home: options.home }), {
-      stdin,
-      stdout,
-      // ⚠️ **不接管整屏**（第 21 轮 · 渲染模型＝内联）：内容写进终端主缓冲 ⇒
-      // 滚轮滚终端自己的 scrollback ✓ · 原生拖选复制 ✓ ——两个都免费。
-      // 代价（用户已认下）：输入框不钉底、resize 不重排已滚出的历史、退出后内容留在终端。
-      // 也不捕获鼠标（Ink 默认不捕获；`usePaste` 开的是 bracketed paste `?2004h`，
-      // 那是**粘贴**不是鼠标上报——拖选照旧可用）。
-      alternateScreen: false,
-      // Ctrl+C 由外壳判（空闲＝按两次退出 / 有在途工作＝开三选——见 `shell.ts`）
-      exitOnCtrlC: false,
-      // **键盘协议**（差距 4）——`shift+回车` 要**分得出来**，只能靠它。
-      //
-      // 由头：裸终端里 `shift+回车` 与 `回车` 常常发的是同一个 `\r`，外壳**无从分辨**；
-      // kitty 键盘协议（Ghostty / kitty / WezTerm 等）让它报成独立的 `CSI 13;2u`。
-      // 要的旗标只一样：`disambiguateEscapeCodes`（带修饰的键不再与裸键同形）。
-      //
-      // ⚠️ 取 `enabled`（**不取 `auto`**）——理由是**实测**的：`auto` 那条路要在开工那一下
-      //    发 `CSI ? u` 问终端、**200ms 内**收到应答才开，而那一跳正落在启动最吵的时候
-      //    （pty 里真跑过：应答被终端的回显吃掉、协议没开起来，`shift+回车` 当场与 `回车` 同形）。
-      //     `enabled` 是无条件推一把（`CSI > 1 u`）：支持的终端照办，**不支持的终端按规范忽略
-      //     未知 CSI**——退化成今天的样子（`shift+回车` ＝ `回车`），不会更坏。退出时 Ink 弹回。
-      // ⚠️ **不要加 `reportEventTypes`**（撞过一次）：开了它，终端会把**松键**也报上来，
-      //    而松键那一串照样带着正文（`CSI 97;1:3u` → `text: 'a'`），Ink 的 `useInput` 认不出
-      //    「这是松手」——于是**每按一个字都落两遍**（按下一次、松手一次）。
-      //    要的只是「裸修饰键按下了」，那一条 `reportAllKeysAsEscapeCodes` 就够了。
-      // ⚠️ **不要加 reportAllKeysAsEscapeCodes / reportEventTypes**（撞过两次）：
-      //    前者让终端把输入法组字时的按键也送进来（空格不再选候选），后者把松键也当按键。
-      //    语音键不走终端编码——由本机只读监听（`CGEvent` listen-only）取得，见 `voice.ts`。
-      kittyKeyboard: { mode: 'enabled', flags: ['disambiguateEscapeCodes'] },
-    })
+    app = render(
+      h(TuiApp, {
+        shell,
+        detectedAppearance: detected,
+        noColorEnv,
+        home: options.home,
+        onSuspendChange: (next) => {
+          activeSuspend = next
+        },
+      }),
+      {
+        stdin,
+        stdout,
+        // ⚠️ **不接管整屏**（第 21 轮 · 渲染模型＝内联）：内容写进终端主缓冲 ⇒
+        // 滚轮滚终端自己的 scrollback ✓ · 原生拖选复制 ✓ ——两个都免费。
+        // 代价（用户已认下）：输入框不钉底、resize 不重排已滚出的历史、退出后内容留在终端。
+        // 也不捕获鼠标（Ink 默认不捕获；`usePaste` 开的是 bracketed paste `?2004h`，
+        // 那是**粘贴**不是鼠标上报——拖选照旧可用）。
+        alternateScreen: false,
+        // Ctrl+C 由外壳判（空闲＝按两次退出 / 有在途工作＝开三选——见 `shell.ts`）
+        exitOnCtrlC: false,
+        // **键盘协议**（差距 4）——`shift+回车` 要**分得出来**，只能靠它。
+        //
+        // 由头：裸终端里 `shift+回车` 与 `回车` 常常发的是同一个 `\r`，外壳**无从分辨**；
+        // kitty 键盘协议（Ghostty / kitty / WezTerm 等）让它报成独立的 `CSI 13;2u`。
+        // 要的旗标只一样：`disambiguateEscapeCodes`（带修饰的键不再与裸键同形）。
+        //
+        // ⚠️ 取 `enabled`（**不取 `auto`**）——理由是**实测**的：`auto` 那条路要在开工那一下
+        //    发 `CSI ? u` 问终端、**200ms 内**收到应答才开，而那一跳正落在启动最吵的时候
+        //    （pty 里真跑过：应答被终端的回显吃掉、协议没开起来，`shift+回车` 当场与 `回车` 同形）。
+        //     `enabled` 是无条件推一把（`CSI > 1 u`）：支持的终端照办，**不支持的终端按规范忽略
+        //     未知 CSI**——退化成今天的样子（`shift+回车` ＝ `回车`），不会更坏。退出时 Ink 弹回。
+        // ⚠️ **不要加 `reportEventTypes`**（撞过一次）：开了它，终端会把**松键**也报上来，
+        //    而松键那一串照样带着正文（`CSI 97;1:3u` → `text: 'a'`），Ink 的 `useInput` 认不出
+        //    「这是松手」——于是**每按一个字都落两遍**（按下一次、松手一次）。
+        //    要的只是「裸修饰键按下了」，那一条 `reportAllKeysAsEscapeCodes` 就够了。
+        // ⚠️ **不要加 reportAllKeysAsEscapeCodes / reportEventTypes**（撞过两次）：
+        //    前者让终端把输入法组字时的按键也送进来（空格不再选候选），后者把松键也当按键。
+        //    语音键不走终端编码——由本机只读监听（`CGEvent` listen-only）取得，见 `voice.ts`。
+        kittyKeyboard: { mode: 'enabled', flags: ['disambiguateEscapeCodes'] },
+      },
+    )
   } catch (error) {
     unsubscribeVoice?.()
     applyVoice(false)
@@ -324,11 +336,25 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
   // ⚠️ **`unmounted` 那道闸不能省**：`end` 与 `close` 前后脚（实测 1ms 内），信号还可能再来
   //    一下——`app.unmount()` 只该走一次（重入会让 Ink 抛「已经卸载」一类的话，把真因盖掉）。
   let unmounted = false
+  let closePending = false
   let terminalGone = false
 
-  /** 真收摊——**只走一遍**（`unmounted` 守门）。 */
+  /** 真收摊——**只走一遍**（`unmounted` 守门）；备用屏挂起期间先收退备用屏、待 `endSuspend` 恢复对称后再 `unmount`，避免 Ink 在已卸载态执行 `resumeInput()` 泄漏 `?2004h` 与 raw stdin 监听器。 */
   const closeOut = (): void => {
     if (unmounted) return
+    if (activeSuspend !== null) {
+      if (closePending) return
+      closePending = true
+      const suspended = activeSuspend
+      suspended.abort()
+      void suspended.done.catch(() => {}).finally(() => {
+        if (unmounted) return
+        unmounted = true
+        applyVoice(false)
+        app.unmount()
+      })
+      return
+    }
     unmounted = true
     applyVoice(false)
     app.unmount()
@@ -347,20 +373,22 @@ export async function runTui(options: RunTuiOptions): Promise<TuiHandle> {
     closeOut()
   }
 
+  const EXIT_SIGNALS = ['SIGHUP', 'SIGTERM', 'SIGINT'] as const
+
   /** 把这一组监听摘掉——**两条出口共用这一份清单**（正常收尾 / `boot` 抛错）。 */
   const unhook = (): void => {
     // 语音那一跳收尾：监听器停掉、焦点模式复原——**两条出口共用这一处**
     unsubscribeVoice()
     applyVoice(false)
     for (const event of ['end', 'close', 'error'] as const) stdin.off(event, onTerminalGone)
-    for (const signal of ['SIGHUP', 'SIGTERM'] as const) process.off(signal, onTerminalGone)
+    for (const signal of EXIT_SIGNALS) process.off(signal, onTerminalGone)
   }
 
   for (const event of ['end', 'close', 'error'] as const) stdin.on(event, onTerminalGone)
-  // 退出信号同一条收尾（`SIGHUP`：真终端关窗那一路；`SIGTERM`：外部收摊那一路）。
+  // 退出信号同一条收尾（`SIGHUP`：真终端关窗那一路；`SIGTERM`：外部收摊那一路；`SIGINT`：避免与备用屏信号监听和 signal-exit 互锁挂死）。
   // ⚠️ 挂了处理器之后信号本身**不再杀进程**——所以必须真走到 `unmount`，
   //    否则就成了「按下不动」（`ui.ts serve` 那处踩过同一个坑）。
-  for (const signal of ['SIGHUP', 'SIGTERM'] as const) process.on(signal, onTerminalGone)
+  for (const signal of EXIT_SIGNALS) process.on(signal, onTerminalGone)
 
   // **已经结束了的，也算数**：`end` / `close` 派发过了就不再重来——终端在监听装上之前
   // 就断了（起手那一段，或恢复跑到一半）的话，上面那些监听一个都不会响。故补一道

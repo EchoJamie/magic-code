@@ -168,13 +168,14 @@ export function createModelRegistry(options: ModelRegistryOptions): ModelRegistr
     },
 
     stream(request: ModelRequest, streamOptions?: ModelStreamOptions): ModelStream {
+      const effectiveStamper = streamOptions?.stamper ?? stamper
       const current = active
-      if (current === undefined) return errorStream(stamper, '', '还没有有效模型选择——请在 /config · 模型与连接 配置模型档位，/model 切到档位')
+      if (current === undefined) return errorStream(effectiveStamper, '', '还没有有效模型选择——请在 /config · 模型与连接 配置模型档位，/model 切到档位')
       // 每一次请求边界都按当前配置重新解析来源；旧记录里的 protocol／endpoint 只作诊断。
       const providers = providersNow()
       const checked = selectModel({ providers, modelInfoOf: options.modelInfoOf }, current.selection)
       const built = checked.ok ? activate(checked.selection, providers) : checked
-      if (!built.ok) return errorStream(stamper, current.selection.model, `按当前配置无法组装模型请求：${built.reason}`)
+      if (!built.ok) return errorStream(effectiveStamper, current.selection.model, `按当前配置无法组装模型请求：${built.reason}`)
       // 这一刻定下的来源跟着这一趟走完；下一次请求再看当时配置。
       const chosen = built.active
       active = chosen

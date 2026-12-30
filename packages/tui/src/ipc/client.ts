@@ -143,7 +143,8 @@ function establishesWork(cmd: Command): boolean {
   return (
     (cmd.type === 'input.submit' && cmd.local !== true) ||
     (cmd.type === 'collaboration.input' && cmd.input.local !== true) ||
-    (cmd.type === 'input.manage' && (cmd.action === 'continue' || cmd.action === 'consume' || cmd.action === 'retry'))
+    (cmd.type === 'input.manage' && (cmd.action === 'continue' || cmd.action === 'consume' || cmd.action === 'retry')) ||
+    cmd.type === 'btw.ask'
   )
 }
 
@@ -624,12 +625,57 @@ export async function connectManager(
     },
     send: (cmd) => {
       const remote = latestWorkContext?.origin.isRemote === true
-      link.send({
+      const sent = link.send({
         t: 'cmd',
         gen,
         cmd,
         ...(!remote && options.environment !== undefined && establishesWork(cmd) ? { environment } : {}),
       })
+      if (!sent && cmd.type === 'btw.ask') {
+        const failureEvent: KernelEvent = {
+          id: 0,
+          turn: null,
+          at: Date.now(),
+          session: cmd.session,
+          kind: 'btw.state',
+          data: {
+            forkId: cmd.forkId,
+            requestId: cmd.requestId,
+            state: 'failed',
+            beforeFirstToken: true,
+            reason: '控制通道发送失败（消息含环境开销超出帧上限或连接背压），原提问已保留',
+          },
+        }
+        queueMicrotask(() => {
+          if (eventsReady) {
+            for (const listener of [...eventListeners]) listener(failureEvent, gen)
+          } else {
+            pendingEvents.push({ event: failureEvent, gen })
+          }
+        })
+      } else if (!sent && (cmd.type === 'input.submit' || cmd.type === 'collaboration.input')) {
+        const input = cmd.type === 'input.submit' ? cmd : cmd.input
+        const failureEvent: KernelEvent = {
+          id: 0,
+          turn: null,
+          at: Date.now(),
+          session: target ?? '',
+          kind: 'input.settled',
+          data: {
+            ok: false,
+            ...(input.ref === undefined ? {} : { ref: input.ref }),
+            keepDraft: true,
+            reason: '控制通道发送失败（消息含环境开销超出帧上限或连接背压），原稿已保留',
+          },
+        }
+        queueMicrotask(() => {
+          if (eventsReady) {
+            for (const listener of [...eventListeners]) listener(failureEvent, gen)
+          } else {
+            pendingEvents.push({ event: failureEvent, gen })
+          }
+        })
+      }
     },
     stop: (session, scope) => {
       link.send({ t: 'stop', session, scope })

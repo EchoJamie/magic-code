@@ -149,6 +149,7 @@ export function readDatabase(databasePath: string) {
     events: db.query<{ id: number; session: string; turn: number | null; at: number; kind: string; data: string }, []>(
       'SELECT id, session, turn_id AS turn, at, kind, data FROM events ORDER BY id',
     ).all(),
+    meta: db.query<{ key: string; value: string }, []>('SELECT key, value FROM records_meta ORDER BY key').all(),
     close: () => db.close(),
   }
 }

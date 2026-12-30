@@ -388,6 +388,8 @@ export type AssistantPayload = {
   readonly reasoning: string
   readonly reasoningMs?: number
   readonly reasoningState?: ReasoningState
+  /** 助手这一轮是否发起了工具调用（用于在 `tool-call` 尚未落账前识别悬空推理前导）。 */
+  readonly hasToolCalls?: true
 }
 
 /** 仅回传给同一连接、同一模型；details 原样存储，不参与正文显示。 */

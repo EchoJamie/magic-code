@@ -6,6 +6,7 @@ import {
   HINT_IDLE,
   HINT_WORKING,
   activeWordOf,
+  commandsForView,
   draftRefsFromWire,
   escapeHintOf,
   matchCommands,
@@ -70,7 +71,12 @@ export function computeCompletion(next: ShellView, browsingHistory: boolean): Sh
   if (next.dock.kind !== 'input' || browsingHistory) return { ...next, completion: null }
 
   const at = activeWordOf(next.draft, next.caret)
-  const found = matchCommands(at?.word ?? '', next.skills?.skills ?? [], at?.atStart ?? true)
+  const found = matchCommands(
+    at?.word ?? '',
+    next.skills?.skills ?? [],
+    at?.atStart ?? true,
+    commandsForView(next),
+  )
   const candidates = found
 
   // 光标正停在已绑定引用末尾时不重复推荐，避免吞掉紧随其后的回车提交。
@@ -175,8 +181,9 @@ export function adoptImageNumbers(imageNames: Map<string, number>, refs: readonl
   for (const ref of refs) {
     if (ref.kind !== 'image') continue
     const n = imageIndexOf(ref.marker)
-    const key = ref.blob ?? ref.fingerprint
-    if (n === undefined || key === undefined || imageNames.has(key)) continue
+    if (n === undefined) continue
+    const key = ref.blob ?? ref.fingerprint ?? `__marker_${n}`
+    if (imageNames.has(key)) continue
     imageNames.set(key, n)
   }
 }

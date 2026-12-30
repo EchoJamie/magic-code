@@ -70,7 +70,7 @@ export type { ModelGatewayOptions } from './model/gateway.ts'
 export { createPageDistiller } from './model/distill.ts'
 export type { PageDistillerOptions } from './model/distill.ts'
 export type { FetchLike } from './model/ai-sdk.ts'
-export { MAX_COMPLETION_TOKENS } from './model/ai-sdk.ts'
+export { BTW_INSTRUCTION_MARKER, MAX_COMPLETION_TOKENS } from './model/ai-sdk.ts'
 export { createModelRegistry, effectiveReasoningSupportOf, selectModel } from './model/index.ts'
 export type {
   ModelRegistry,
@@ -211,10 +211,12 @@ export {
   summarize,
 } from './conversation/index.ts'
 export type {
+  BtwAskRequest,
   CollaborationBoundary,
   ContextPolicy,
   ConversationDeps,
   ConversationSession,
+  MainLiveSnapshot,
   PromptBlock,
   PromptSection,
   PromptVars,

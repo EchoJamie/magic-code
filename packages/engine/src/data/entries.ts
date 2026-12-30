@@ -247,9 +247,10 @@ function isPlanStepStatus(value: unknown): boolean {
 /** 思考协议数据。 */
 function isAssistantPayload(payload: unknown): payload is AssistantPayload {
   if (!isRecord(payload)) return false
-  if (Object.keys(payload).some((key) => !['reasoning', 'reasoningMs', 'reasoningState'].includes(key))) return false
+  if (Object.keys(payload).some((key) => !['reasoning', 'reasoningMs', 'reasoningState', 'hasToolCalls'].includes(key))) return false
   if (typeof payload['reasoning'] !== 'string') return false
   if (payload['reasoningMs'] !== undefined && typeof payload['reasoningMs'] !== 'number') return false
+  if (payload['hasToolCalls'] !== undefined && payload['hasToolCalls'] !== true) return false
   const state = payload['reasoningState']
   if (state === undefined) return true // 旧记录
   if (!isRecord(state) || Object.keys(state).some(key => !['provider', 'model', 'protocol', 'endpoint', 'details', 'items'].includes(key))) return false

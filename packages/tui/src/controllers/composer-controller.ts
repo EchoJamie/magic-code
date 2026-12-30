@@ -25,7 +25,7 @@ import {
   verticalCaretMove,
   type PendingRecallEntry,
 } from '../store/composerSlice.ts'
-import { COMMANDS, activeWordOf, draftRefsFromWire, isTargetOffline, type PageTurn, type ShellView } from '../view.ts'
+import { activeWordOf, commandsForView, draftRefsFromWire, isTargetOffline, type PageTurn, type ShellView } from '../view.ts'
 import type { LastSubmit } from './submission-controller.ts'
 
 export type InputContext = {
@@ -244,7 +244,7 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
     const word = activeWordOf(view.draft, view.caret)
     if (row === undefined || word === undefined) return
 
-    if (COMMANDS.some((command) => command.name === row.name)) {
+    if (commandsForView(view).some((command) => command.name === row.name)) {
       deps.commit(applyCompletionCommand(view, historyAt !== -1))
       return
     }
@@ -570,8 +570,9 @@ export function createComposerController<LayerSnapshot>(deps: ComposerController
       const view = deps.getView()
       const bare = view.draft.trim()
       const pickedRow = view.completion?.candidates[view.completion.selected]
-      const isCommand = pickedRow !== undefined && COMMANDS.some((command) => command.name === pickedRow.name)
-      const bareCommand = COMMANDS.some((command) => command.name === bare)
+      const visibleCommands = commandsForView(view)
+      const isCommand = pickedRow !== undefined && visibleCommands.some((command) => command.name === pickedRow.name)
+      const bareCommand = visibleCommands.some((command) => command.name === bare)
       if (bare === '/' && isCommand && pickedRow !== undefined) {
         const argRequiredOrDestructive = new Set(['/rename', '/goal', '/compact', '/clear', '/exit'])
         if (!argRequiredOrDestructive.has(pickedRow.name)) {

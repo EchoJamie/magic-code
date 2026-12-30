@@ -57,6 +57,7 @@ export type TargetSyncControllerDeps = {
   readonly clearWorkPanelPositions: () => void
   readonly resetScheduleForTargetSwitch: () => void
   readonly refreshScheduleIfOpen: () => void
+  readonly onBtwOffline?: ((reason: string) => void) | undefined
   readonly refreshConfigIfOpen: () => void
   readonly refreshConfigView?: (view: ShellView) => ShellView
   readonly markConfigDisconnected?: () => void
@@ -357,8 +358,15 @@ export function createTargetSyncController(deps: TargetSyncControllerDeps) {
       if (goingOffline && deps.onConfigDisconnected !== undefined) deps.onConfigDisconnected()
       else if (!(willReconnect && deps.onConfigReconnected !== undefined)) deps.refreshConfigIfOpen()
     }
-    // 先 commit 离线视图，再重绘 model-editor，避免被旧视图覆盖回「正在保存…」。
-    if (goingOffline) deps.getModels().onTargetOffline()
+    // 先 commit 离线视图，再重绘 model-editor 与 /btw 旁路状态，避免被旧视图覆盖回「正在保存…」。
+    if (goingOffline) {
+      deps.getModels().onTargetOffline()
+      const reason =
+        status.state === 'reconnecting'
+          ? `远端节点 ${status.nodeName} 断线重连中`
+          : `远端节点 ${status.nodeName} 已离线`
+      deps.onBtwOffline?.(reason)
+    }
     if (willReconnect) {
       const latest = deps.getView()
       deps.send({ type: 'session.list' })

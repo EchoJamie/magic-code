@@ -15,6 +15,7 @@ import {
   type ShellView,
   type ToastState,
 } from '../view.ts'
+import type { createBtwController } from './btw-controller.ts'
 import type { createComposerController } from './composer-controller.ts'
 import type { createMediaController } from './media-controller.ts'
 import type { createOverlayController } from './overlay-controller.ts'
@@ -46,6 +47,7 @@ export type EventRouterDeps = {
   readonly scheduleCtl: ReturnType<typeof createScheduleController>
   readonly sessionActions: ReturnType<typeof createSessionActionsController>
   readonly taskExit: ReturnType<typeof createTaskExitController>
+  readonly btw?: ReturnType<typeof createBtwController> | undefined
   readonly composer: ReturnType<typeof createComposerController<import('./overlay-controller.ts').Layer>>
   readonly submission: ReturnType<typeof createSubmissionController<import('./overlay-controller.ts').Layer>>
   readonly media: ReturnType<typeof createMediaController>
@@ -67,6 +69,11 @@ export function createEventRouter(deps: EventRouterDeps) {
           'web.state',
         ].includes(event.kind))
     ) {
+      return
+    }
+
+    if (event.kind === 'btw.state') {
+      deps.btw?.receiveEvent(event)
       return
     }
 
@@ -140,6 +147,7 @@ export function createEventRouter(deps: EventRouterDeps) {
     }
     if (event.kind === 'session.changed') {
       deps.commit(reduce(deps.getView(), event))
+      deps.btw?.onSessionChanged(deps.getView(), event.data)
       deps.sessionActions.handleSessionChanged(event)
       return
     }
@@ -279,6 +287,9 @@ export function createEventRouter(deps: EventRouterDeps) {
           prior,
           deps.overlay.getTurn()?.kind ?? null,
         )
+        deps.btw?.onSessionSwitched(deps.getView())
+      } else if (!prior.archived && deps.getView().archived && before !== null) {
+        deps.btw?.onSessionSwitched(deps.getView())
       }
       if (deps.overlay.getWaiting() === 'session') {
         deps.overlay.setWaiting(null)
@@ -317,11 +328,19 @@ export function createEventRouter(deps: EventRouterDeps) {
       deps.overlayPickers.refreshWebPicker()
     }
     if (event.kind === 'skills.catalog') {
+      deps.btw?.onSkillsCatalog(event.data)
       deps.commit(deps.composer.withCompletion(deps.getView()))
       deps.overlay.onSkillsCatalog()
     }
-    if (event.kind === 'paths.catalog') deps.pathsSkills.refreshPaths()
-    if (event.kind === 'session.references') deps.pathsSkills.receiveSessionReferences(event.data)
+    if (event.kind === 'paths.catalog') {
+      deps.btw?.onPathsCatalog(event.data)
+      deps.pathsSkills.refreshPaths()
+    }
+    if (event.kind === 'session.references') {
+      if (deps.btw?.onSessionReferences(event.data) !== true) {
+        deps.pathsSkills.receiveSessionReferences(event.data)
+      }
+    }
     if (event.kind === 'paths.identified') deps.pathsSkills.identifyPicked(event.data)
     if (event.kind === 'image.exported') void deps.media.handleImageExported(event.data)
     if (event.kind === 'input.settled') {

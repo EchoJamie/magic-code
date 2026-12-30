@@ -12,7 +12,9 @@ export function installNotices(ctx: ManagerContext): void {
   function backgroundView(session: string): BackgroundView {
     const root = workRoot(session)
     const current = new Map([...lastRuns.values()].map(run => [run.session ?? run.executionId, run]))
-    for (const executor of executors) current.set(executor.run.session ?? executor.executionId, executor.run)
+    for (const executor of executors) {
+      if (!executor.readonlyWake) current.set(executor.run.session ?? executor.executionId, executor.run)
+    }
     const runs = [...current.values()].filter(run => run.session !== null && workRoot(run.session) === root
       && (run.ended === undefined || run.reclaimPending || run.reclaimNote !== undefined))
     const commands = runs.flatMap(run => (run.backgroundView?.commands ?? []).filter(command => command.execution === run.executionId && command.session === run.session).map(command => {

@@ -49,8 +49,8 @@ export function installLifecycle(ctx: ManagerContext): void {
     id: 'manager.session-model',
     tier: 'builtin',
     order: -200,
-    run({ input: { event } }) {
-      if (event.kind !== 'model.call.start') return
+    run({ input: { executor, event } }) {
+      if (executor.readonlyWake || event.kind !== 'model.call.start') return
       // 会话模型落账：resume 后管理者的 model.list 自答据此报会话真实模型，而非配置级档位。
       store.setSessionModel(event.session, event.data.model, event.data.provider, event.data.choice)
     },
@@ -61,7 +61,7 @@ export function installLifecycle(ctx: ManagerContext): void {
     tier: 'builtin',
     order: -200,
     run({ input: { executor, event } }) {
-      if (event.kind !== 'mcp.catalog') return
+      if (executor.readonlyWake || event.kind !== 'mcp.catalog') return
       control.observe(executor, event.data.servers)
       ctx.refreshMcpProjection?.(true)
       ctx.native.changed()
@@ -303,6 +303,22 @@ export function installLifecycle(ctx: ManagerContext): void {
     const cwd = metas.find(s => s.id === member.sessionId)?.workspace?.[0]
       ?? metas.find(s => s.id === rootSession)?.workspace?.[0]
       ?? ''
+    if (existing === undefined) {
+      for (const one of executors) {
+        if (
+          one.readonlyWake &&
+          one.run.session === member.sessionId &&
+          one.run.ended === undefined &&
+          !one.run.stopping &&
+          !one.exited &&
+          !(ctx.btw?.hasActiveForks(one) ?? false)
+        ) {
+          one.run.stopping = true
+          send(one, { t: 'bye', why: '成员主会话已恢复执行，回收空闲只读旁路进程' })
+          void ctx.runStops.escalateStop(one)
+        }
+      }
+    }
     const executor = existing ?? ctx.spawn({
       session: member.sessionId, explicit: true, cwd,
       ...(environment && { environment }),
@@ -344,6 +360,7 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'compact.started': control.compactStarted(executor, message.requestId); return
       case 'compact.result': control.compactResult(executor, message.requestId, message.state); return
       case 'memory.tidy.result': control.tidyResult(executor, message.requestId, message.state); return
+      case 'btw.state': ctx.btw?.deliverState(executor, message.payload); return
       case 'collaboration.request': {
         const session = executor.run.session
         if (session === null) { send(executor, { t: 'collaboration.reply', requestId: message.requestId, reply: { ok: false, reason: '执行身份尚未绑定' } }); return }
@@ -373,8 +390,10 @@ export function installLifecycle(ctx: ManagerContext): void {
         // 子进程账本的自报——管理者照登记收（崩溃后的收回依据就是这份）。
         executor.run.owned = [...message.owned]
         refresh(executor.run, now())
-        ctx.saveRuns()
-        ctx.pushRuns()
+        if (!executor.readonlyWake) {
+          ctx.saveRuns()
+          ctx.pushRuns()
+        }
         return
       case 'assembled':
         if (executor.run.stopping) {
@@ -383,15 +402,19 @@ export function installLifecycle(ctx: ManagerContext): void {
         }
         if (message.session !== null && store.hasSession(message.session)) {
           executor.run.session = message.session
-          // 引擎受理首条输入建的会话行 workspace 留 NULL——执行者报出实际根后一次性锚定。
-          if (message.workspace.length > 0) store.anchorSessionWorkspace(message.session, message.workspace)
+          // 引擎受理首条输入建的会话行 workspace 留 NULL——执行者报出实际根后一次性锚定（只读旁路唤醒绝不写库）。
+          if (!executor.readonlyWake && message.workspace.length > 0) {
+            store.anchorSessionWorkspace(message.session, message.workspace)
+          }
         }
         executor.run.workspace = message.workspace
         executor.run.everConnected = true
         executor.run.connected = true
         refresh(executor.run, now())
-        ctx.saveRuns(true)
-        ctx.pushRuns()
+        if (!executor.readonlyWake) {
+          ctx.saveRuns(true)
+          ctx.pushRuns()
+        }
         return
       case 'ready': {
         if (executor.run.stopping) {
@@ -408,11 +431,13 @@ export function installLifecycle(ctx: ManagerContext): void {
         // 故在这儿清）——`busy` 不动：它说的是**内核**手上有活没有，与本跳无关
         executor.run.action = undefined
         refresh(executor.run, now())
-        // ready 后补发消费信号（不依赖帧缓冲）——账本为真源，执行者从账上捞待办。
-        executor.lastWakeAt = now()
-        send(executor, { t: 'collaboration.wake' })
-        ctx.saveRuns()
-        ctx.pushRuns()
+        if (!executor.readonlyWake) {
+          // ready 后补发消费信号（不依赖帧缓冲）——账本为真源，执行者从账上捞待办。
+          executor.lastWakeAt = now()
+          send(executor, { t: 'collaboration.wake' })
+          ctx.saveRuns()
+          ctx.pushRuns()
+        }
         const readyCtx = hooks.runSync('onExecutorReady', {
           ...(executor.run.session === null ? {} : { sessionId: executor.run.session }),
           input: { executor },
@@ -432,8 +457,10 @@ export function installLifecycle(ctx: ManagerContext): void {
       case 'settings.synced': {
         diagnosticLog.write(message.error ? 'warn' : 'debug', 'settings.ack', { ...identity, request: message.request, run: String(executor.gen) })
         control.synced(executor, message)
-        ctx.refreshMcpProjection?.(true)
-        ctx.native.changed()
+        if (!executor.readonlyWake) {
+          ctx.refreshMcpProjection?.(true)
+          ctx.native.changed()
+        }
         return
       }
       case 'heartbeat':
@@ -573,6 +600,7 @@ export function installLifecycle(ctx: ManagerContext): void {
     // 已核销的执行者的**迟到事件只留诊断**：行上的在途格（busy/turnActive）属于活者，
     // 不因迟到帧翻回「在跑」——投递异步化后，close 前入队的帧会在核销后一拍才到。
     if (executor.run.ended !== undefined) return
+    if (executor.readonlyWake) return
     if (event.kind === 'background.state') {
       executor.run.backgroundView = event.data
       refresh(executor.run, now())
@@ -687,9 +715,11 @@ export function installLifecycle(ctx: ManagerContext): void {
 
     connections.publish(executor, event)
 
-    ctx.saveRuns()
-    // 轮次结束后可立即退出，不能让终端在合并窗口内仍按运行中处理。
-    ctx.pushRuns(previousState !== 'idle' && run.state === 'idle')
+    if (!executor.readonlyWake) {
+      ctx.saveRuns()
+      // 轮次结束后可立即退出，不能让终端在合并窗口内仍按运行中处理。
+      ctx.pushRuns(previousState !== 'idle' && run.state === 'idle')
+    }
   }
 
   function retire(executor: Executor, reason: string): void {
@@ -699,17 +729,20 @@ export function installLifecycle(ctx: ManagerContext): void {
     for (const [requestId, request] of questionRequests) {
       if (request.executor === executor) ctx.cancelQuestion(requestId, executor)
     }
-    for (const [key, owner] of collaborationInputs) if (owner.target === executor.run.session) {
-      collaborationInputs.delete(key)
-      owner.conn.link.send({
-        t: 'ev', gen: owner.conn.target?.gen ?? null, event: {
-          kind: 'input.settled', data: { ok: false, ...(owner.ref === undefined ? {} : { ref: owner.ref }), reason: '输入目标已退出，未确认接收；原稿保留' },
-          session: owner.session, id: store.serviceFor(owner.session).nextId(), at: now(), turn: null,
-        }
-      })
+    if (!executor.readonlyWake) {
+      for (const [key, owner] of collaborationInputs) if (owner.target === executor.run.session) {
+        collaborationInputs.delete(key)
+        owner.conn.link.send({
+          t: 'ev', gen: owner.conn.target?.gen ?? null, event: {
+            kind: 'input.settled', data: { ok: false, ...(owner.ref === undefined ? {} : { ref: owner.ref }), reason: '输入目标已退出，未确认接收；原稿保留' },
+            session: owner.session, id: store.serviceFor(owner.session).nextId(), at: now(), turn: null,
+          }
+        })
+      }
     }
     for (const settle of executor.companionInputs?.values() ?? []) settle(reason)
     control.retire(executor, reason)
+    ctx.btw?.executorRetired(executor, reason)
 
     const at = now()
     const kind = executor.run.stopping
@@ -732,23 +765,30 @@ export function installLifecycle(ctx: ManagerContext): void {
 
     executors.delete(executor)
 
-    // **留一条「最近一次运行」**——列表上「当前/最近状态」那一格要它
-    lastRuns.set(executor.run.session ?? executor.executionId, executor.run)
+    if (!executor.readonlyWake) {
+      // **留一条「最近一次运行」**——列表上「当前/最近状态」那一格要它
+      lastRuns.set(executor.run.session ?? executor.executionId, executor.run)
+    }
 
     connections.detach(executor, reason)
     executor.link.close()
 
     options.log?.(`回收执行进程 #${executor.gen}（${reason}）`)
-    ctx.saveRuns()
+    if (!executor.readonlyWake) {
+      ctx.saveRuns()
+      ctx.pushRuns(true)
+    }
 
-    ctx.pushRuns(true)
+    if (!executor.readonlyWake) {
+      const retiredCtx = hooks.runSync('onExecutorRetired', {
+        ...(executor.run.session === null ? {} : { sessionId: executor.run.session }),
+        input: { executor, reason, kind },
+      })
+      retiredCtx.runFinalliesSync()
+    }
 
-    const retiredCtx = hooks.runSync('onExecutorRetired', {
-      ...(executor.run.session === null ? {} : { sessionId: executor.run.session }),
-      input: { executor, reason, kind },
-    })
-    retiredCtx.runFinalliesSync()
-
+    // 即使只读旁路实例也必须经 afterEnd -> reclaimRun 回收其拥有的任何自有子进程（如 stdio MCP），
+    // 同时由 run.readonlyWake 屏障确保绝不写 runs 表或触发协作退场回调。
     ctx.afterEnd(executor.run)
   }
 

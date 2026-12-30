@@ -38,6 +38,7 @@ export function installProjection(ctx: ManagerContext): () => void {
       ctx.storeClosed ? true : store.hasSession(session)
 
     for (const executor of executors) {
+      if (executor.readonlyWake) continue
       const session = executor.run.session
       if (session === null || !known(session)) continue
       live.add(session)
@@ -125,6 +126,7 @@ export function installProjection(ctx: ManagerContext): () => void {
       if (one !== undefined) (run.ended === undefined || run.reclaimPending || run.reclaimNote !== undefined ? outstanding : history).push(one)
     }
     for (const executor of executors) {
+      if (executor.readonlyWake) continue
       const one = storedRunOf(executor.run)
       if (one !== undefined) outstanding.push(one)
     }

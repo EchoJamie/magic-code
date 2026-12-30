@@ -475,8 +475,39 @@ export type GitRefresh = { readonly type: 'git.refresh' }
 export type WorktreeList = { readonly type: 'worktree.list'; readonly requestId?: string }
 export type WorktreeLeave = { readonly type: 'worktree.leave'; readonly session?: SessionId }
 
+export type BtwAsk = {
+  readonly type: 'btw.ask'
+  /** 一次备用屏旁路视窗的唯一标识；同一视窗内多轮追问复用同一 forkId。 */
+  readonly forkId: string
+  /** 单轮提问配对键；用于流式增量归属、单轮取消与失败草稿退回。 */
+  readonly requestId: string
+  /** 目标会话 ID（主视图为主会话 ID，协作子视图为当前聚焦成员 sessionId）。 */
+  readonly session: SessionId
+  /** 已剥离 `/btw` 前缀后的问题正文。 */
+  readonly text: string
+  /** 随问题附带的有序引用（文件/目录/技能/历史会话/笔记/图片 base64 或既有记录图片），下标相对于剥离后的 text。 */
+  readonly refs?: readonly InputRef[]
+}
+
+export type BtwCancel = {
+  readonly type: 'btw.cancel'
+  readonly forkId: string
+  /** 指定时仅取消匹配的在途轮次；缺省取消该 forkId 当前在途轮次，保留已完成的内存分支供继续阅读或追问。 */
+  readonly requestId?: string
+  readonly session: SessionId
+}
+
+export type BtwClose = {
+  readonly type: 'btw.close'
+  readonly forkId: string
+  readonly session: SessionId
+}
+
+export type BtwCommand = BtwAsk | BtwCancel | BtwClose
+
 export type Command = import('./background.ts').BackgroundCommandRequest
   | CollaborationCommand
+  | BtwCommand
   | InputSubmit
   | InputManage
   | TurnInterrupt

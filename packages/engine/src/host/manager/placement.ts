@@ -35,7 +35,7 @@ export function installPlacement(ctx: ManagerContext): void {
 
   function liveOf(session: string): Executor | undefined {
     for (const one of executors) {
-      if (one.run.ended === undefined && one.run.session === session) return one
+      if (!one.readonlyWake && one.run.ended === undefined && one.run.session === session) return one
     }
     return undefined
   }
@@ -76,16 +76,56 @@ export function installPlacement(ctx: ManagerContext): void {
     // 旧代遗留待办；旧代核销照常异步完成）。把「已退出未核销」也拦下会导致新代被误拒
     // （这条已受理的输入永远无人消费——对账器只扫活执行者集合）。
     if (input.session !== null) {
-      const duplicate = [...executors].find(one => one.run.session === input.session
-        && one.run.ended === undefined && !one.exited)
+      const wantReadonly = input.readonlyWake === true
+      if (!wantReadonly) {
+        for (const one of executors) {
+          if (
+            one.readonlyWake === true &&
+            one.run.session === input.session &&
+            one.run.ended === undefined &&
+            !one.run.stopping &&
+            !one.exited &&
+            ctx.btw?.hasActiveForks(one) !== true
+          ) {
+            one.run.stopping = true
+            send(one, { t: 'bye', why: '主会话已启动，空闲只读旁路实例让位' })
+            void ctx.runStops?.escalateStop(one)
+          }
+        }
+      }
+      const desiredSwitchKey = JSON.stringify(input.switch ?? null)
+      const desiredWorktreeKey = input.activeWorktreeRoot ?? ''
+      const duplicate = [...executors].find(
+        one =>
+          Boolean(one.readonlyWake) === wantReadonly &&
+          (!wantReadonly ||
+            (!one.run.stopping &&
+              (one.readonlySwitchKey ?? 'null') === desiredSwitchKey &&
+              (one.readonlyWorktreeKey ?? '') === desiredWorktreeKey)) &&
+          one.run.session === input.session &&
+          one.run.ended === undefined &&
+          !one.exited,
+      )
       if (duplicate !== undefined) {
         diagnosticLog.write('warn', 'spawn.duplicate', { ...identity, session: input.session, run: String(duplicate.gen) })
         return undefined
       }
     }
+    const wantReadonly = input.readonlyWake === true
     const root = input.session === null ? undefined : workRoot(input.session)
     let network: import('../../state/work-environment.ts').WorkEnvironment
-    try { network = (root === undefined ? undefined : environments.get(root)) ?? createWorkEnvironment(input.environment ?? {}) }
+    try {
+      if (wantReadonly) {
+        const providedEnv = input.environment ?? {}
+        const effectiveEnv =
+          Object.keys(providedEnv).length > 0
+            ? providedEnv
+            : (root === undefined ? undefined : environments.get(root)?.env) ?? {}
+        network = createWorkEnvironment(effectiveEnv)
+      } else {
+        network = (root === undefined ? undefined : environments.get(root)) ?? createWorkEnvironment(input.environment ?? {})
+      }
+    }
     catch (error) { options.log?.(`工作网络配置不可用：${String(error)}`); return undefined }
     const gen = ctx.nextGen
     ctx.nextGen += 1
@@ -93,8 +133,10 @@ export function installPlacement(ctx: ManagerContext): void {
     const ledger = createProcessLedger(owned => {
       executor.run.owned = owned
       refresh(executor.run, now())
-      ctx.saveRuns(true)
-      ctx.pushRuns()
+      if (!executor.readonlyWake) {
+        ctx.saveRuns(true)
+        ctx.pushRuns()
+      }
     })
     ctx.syncMcpCatalogFromDisk?.()
     const spawnMcpVersion = ctx.currentMcpVersion?.()
@@ -107,6 +149,7 @@ export function installPlacement(ctx: ManagerContext): void {
         ...(input.explicitWorkspace === undefined ? {} : { explicitWorkspace: input.explicitWorkspace }),
         ...(input.switch === undefined ? {} : { switch: input.switch }),
         ...(input.activeWorktreeRoot === undefined ? {} : { activeWorktreeRoot: input.activeWorktreeRoot }),
+        ...(input.readonlyWake === true ? { readonlyWake: true as const } : {}),
       })
     } catch (error) {
       options.log?.(`装配 Agent 不成：${String(error)}`)
@@ -129,14 +172,23 @@ export function installPlacement(ctx: ManagerContext): void {
         session: input.session,
         startedAt: now(),
         explicit: input.explicit,
+        ...(wantReadonly ? { readonlyWake: true as const } : {}),
       }),
       spawned,
       exited: false,
       link,
+      ...(input.readonlyWake === true
+        ? {
+            readonlyWake: true as const,
+            readonlySwitchKey: JSON.stringify(input.switch ?? null),
+            readonlyWorktreeKey: input.activeWorktreeRoot ?? '',
+          }
+        : {}),
       diagnostic: (level, event, data) => diagnosticLog.write(level, event, { ...identity, run: String(gen), ...(data ?? {}) }),
     }
 
-    environments.set(root ?? executionId, network)
+    // 只读旁路唤醒绝不占用或污染工作根 `environments.set(root, ...)`，防止空/旁观者环境覆写后续真实写者的环境变量。
+    environments.set(wantReadonly ? executionId : (root ?? executionId), network)
     executors.add(executor)
     ctx.markExecutorMcpVersion?.(executor, spawnMcpVersion)
     let failing = false
@@ -162,8 +214,10 @@ export function installPlacement(ctx: ManagerContext): void {
 
     diagnosticLog.write('info', 'executor.started', { ...identity, run: String(gen), ...(input.session === null ? {} : { session: input.session }) })
     options.log?.(`起了执行者 第 ${gen} 代 会话=${input.session ?? '（还没开张）'}`)
-    try { ctx.saveRuns(true) } catch (error) { failed(error); return undefined }
-    ctx.pushRuns()
+    if (!executor.readonlyWake) {
+      try { ctx.saveRuns(true) } catch (error) { failed(error); return undefined }
+      ctx.pushRuns()
+    }
     return executor
   }
 
@@ -173,6 +227,13 @@ export function installPlacement(ctx: ManagerContext): void {
     if (!store.hasSession(session)) {
       conn.link.send({ t: 'line', text: '该会话已不可达，未切换当前工作。' })
       return
+    }
+    const activeBtwSession = ctx.btw?.forkSessionOfConn(conn.id)
+    if (
+      (conn.selectedSession !== null && conn.selectedSession !== session) ||
+      (activeBtwSession !== undefined && activeBtwSession !== session)
+    ) {
+      ctx.btw?.dropConn(conn.id)
     }
     const live = liveOf(session)
     if (live !== undefined) {

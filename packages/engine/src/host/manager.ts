@@ -33,6 +33,7 @@ import { ensureRunDir, normalizeDataDir, tightenSocket } from '../state/paths.ts
 import { DiagnosticLog } from './diagnostic-log.ts'
 import { createClientConnections } from './connections.ts'
 import { createExecutorControl, sendToExecutor as send, type Executor } from './executor-control.ts'
+import { createBtwController } from './btw.ts'
 import { createCompactController } from './compact.ts'
 import { createManagedCollaboration } from './work-coordination.ts'
 import { captureCollaborationNative, mergeCollaborationNative } from './work-coordination-native.ts'
@@ -535,6 +536,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     tier: 'builtin',
     order: -50,
     run({ input: { session } }) {
+      btw.dropSession(session, '会话已归档，旁路视窗已关闭')
       for (const executor of executors) {
         if (executor.run.session !== null && sessions.workRoot(executor.run.session) === session) {
           state.stopContent.delete(executor.run)
@@ -554,10 +556,37 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     },
   })
 
-  const control = createExecutorControl(executor => {
-    executor.run.stopping = true
-    send(executor, { t: 'bye', why: '成员启动超时' })
-    void lateHooks.runStops.escalateStop(executor)
+  const control = createExecutorControl(
+    executor => {
+      executor.run.stopping = true
+      send(executor, { t: 'bye', why: '成员启动超时' })
+      void lateHooks.runStops.escalateStop(executor)
+    },
+    {
+      onBtwSendFailed: (executor, frame) => {
+        btw.deliverState(executor, {
+          forkId: frame.forkId,
+          requestId: frame.requestId,
+          state: 'failed',
+          beforeFirstToken: true,
+          reason: '控制通道发送至执行进程失败，请稍后重试',
+        })
+      },
+    },
+  )
+
+  const btw = createBtwController({
+    now,
+    workRoot: (session) => sessions.workRoot(session),
+    sendToClient: (connId, event) => {
+      const target = clients.get(connId)
+      if (target !== undefined && !target.link.closed) {
+        target.link.send({ t: 'ev', gen: null, event })
+      }
+    },
+    closeOnExecutor: (executor, session, forkId) => {
+      control.btwClose(executor, { t: 'btw.close', session, forkId })
+    },
   })
 
   const collaboration = createManagedCollaboration({
@@ -624,7 +653,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     memberRun: session => lateHooks.rows().find(r => r.session === session),
     hasLiveRun: session => {
       for (const one of executors) {
-        if (one.run.ended === undefined && one.run.session === session) return true
+        if (!one.readonlyWake && one.run.ended === undefined && one.run.session === session) return true
       }
       return false
     },
@@ -671,6 +700,24 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       send(live, { t: 'collaboration.input' })
     },
     configureExecutor: async (session, model) => {
+      for (const one of executors) {
+        if (
+          one.readonlyWake === true &&
+          (one.readonlySwitchKey ?? 'null') === 'null' &&
+          one.run.session === session &&
+          one.run.ended === undefined &&
+          !one.run.stopping &&
+          !one.exited
+        ) {
+          if (one.run.ready || btw.hasActiveForks(one)) {
+            await control.configure(one, model).catch(() => undefined)
+          } else {
+            one.run.stopping = true
+            send(one, { t: 'bye', why: '成员模型已切换，回收尚未就绪的旧只读旁路实例' })
+            void lateHooks.runStops.escalateStop(one)
+          }
+        }
+      }
       const live = lateHooks.liveOf(session)
       if (live === undefined) store.setSessionModel(session, model.model, model.provider, model.choice)
       else await control.configure(live, model)
@@ -688,6 +735,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       lateHooks.native.changed()
       for (const conn of clients.values()) void lateHooks.publishCollaboration(conn)
       for (const executor of executors) {
+        if (executor.readonlyWake) continue
         const session = executor.run.session
         if (session !== null && !sessions.isArchived(session) && store.serviceFor(session).inputs.list().some(one => canAutoConsume(one) && one.purpose === 'next')) {
           send(executor, { t: 'collaboration.wake' })
@@ -782,6 +830,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
     closingEnvironments: state.closingEnvironments,
     sessions,
     compactions,
+    btw,
 
     collaborationInputs: state.collaborationInputs,
     questionRequests: state.questionRequests,
@@ -982,7 +1031,11 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
 
   const computeMcpCatalog = (): readonly McpCatalogRow[] => {
     const liveExecutors = [...executors].filter(
-      executor => !executor.exited && !executor.run.stopping && executor.run.ended === undefined,
+      executor =>
+        !executor.readonlyWake &&
+        !executor.exited &&
+        !executor.run.stopping &&
+        executor.run.ended === undefined,
     )
     return Object.entries(configuredMcp).map(([serverName, config]) => {
       const transport: McpCatalogRow['transport'] = 'url' in config ? 'http' : 'stdio'
@@ -1143,11 +1196,16 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   ctx.runtime = {
     read: async () => {
       syncMcpCatalogFromDisk()
-      const current = [...executors].filter(executor => !executor.exited && !executor.run.stopping)
+      const current = [...executors].filter(
+        executor => !executor.readonlyWake && !executor.exited && !executor.run.stopping,
+      )
       await Promise.all(current.map(executor => control.settings(executor, undefined, true)))
       refreshMcpProjection(false)
+      const hasBusyExecutor = [...executors].some(
+        one => !one.readonlyWake || ctx.btw?.hasActiveForks(one) === true,
+      )
       return {
-        canChangeData: !(await ctx.localNativeWorks()).some(work => work.affected) && executors.size === 0,
+        canChangeData: !(await ctx.localNativeWorks()).some(work => work.affected) && !hasBusyExecutor,
         mcp: current.flatMap(executor => executor.run.session === null ? [] : [{
           session: executor.run.session,
           gen: ctx.workStopGeneration(executor.run.session),
@@ -1452,7 +1510,13 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
       if (idleOnly) {
         const list = await store.listSessions()
         const groups = captureCollaborationNative(store.collaboration, list.map(session => session.id))
-        const working = [...executors].some(one => one.run.session !== null || one.run.busy || one.run.turnActive)
+        const working = [...executors].some(
+          one =>
+            (!one.readonlyWake && one.run.session !== null) ||
+            one.run.busy ||
+            one.run.turnActive ||
+            ctx.btw?.hasActiveForks(one) === true,
+        )
         if (working || [...lastRuns.values()].some(run => run.owned.length > 0 || run.ended === undefined) || mergeCollaborationNative([], groups).some(work => work.affected)) {
           throw new Error('仍有未结束的工作任务或资源，不能切换数据目录')
         }
@@ -1564,7 +1628,7 @@ async function bindManager(options: ManagerOptions, now: () => number): Promise<
   const reconcileTimer = setInterval(() => {
     if (ctx.stopped || ctx.storeClosed) return
     for (const executor of executors) {
-      if (executor.run.ended !== undefined || !executor.run.ready) continue
+      if (executor.readonlyWake || executor.run.ended !== undefined || !executor.run.ready) continue
       const session = executor.run.session
       if (session === null || sessions.isArchived(session)) continue
       const records = store.serviceFor(session)

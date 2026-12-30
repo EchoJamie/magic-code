@@ -346,7 +346,7 @@ export function createModelGateway(options: ModelGatewayOptions): ModelGateway {
           secret: apiKey,
           // 通道协议——官方适配保证分离，兼容接入按显式声明
           traits: spec.traits,
-          stamper: options.stamper,
+          stamper: streamOptions?.stamper ?? options.stamper,
         },
       )
 

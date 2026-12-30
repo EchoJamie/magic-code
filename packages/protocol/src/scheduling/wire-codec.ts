@@ -160,31 +160,40 @@ export function frameKindOf(message: Wire): string {
   return (kind === undefined ? t : `${t}:${kind}`).slice(0, 48)
 }
 
+function imageBudgetForRefs(refs: unknown): number | undefined {
+  if (!Array.isArray(refs)) return undefined
+  let imageDataBytes = 0
+  for (const ref of refs) {
+    if (typeof ref === 'object' && ref !== null && (ref as { kind?: unknown }).kind === 'image') {
+      const data = (ref as { data?: unknown }).data
+      if (typeof data === 'string') imageDataBytes += data.length
+    }
+  }
+  return imageDataBytes > 0
+    ? Math.min(WIRE_IMAGE_MESSAGE_BUDGET_BYTES, WIRE_MESSAGE_BUDGET_BYTES + imageDataBytes)
+    : undefined
+}
+
 /** 计算单条控制帧的字节预算，仅对携带图片数据的大输入放宽至图片帧上限。 */
 export function messageBudgetOf(message: Wire | undefined): number {
   if (message === undefined) return WIRE_MESSAGE_BUDGET_BYTES
   const record = message as Record<string, unknown>
+  if (record.t === 'btw.ask') {
+    return imageBudgetForRefs(record.refs) ?? WIRE_MESSAGE_BUDGET_BYTES
+  }
   if (record.t === 'cmd' && typeof record.cmd === 'object' && record.cmd !== null) {
     const cmd = record.cmd as Record<string, unknown>
     const input =
-      cmd.type === 'input.submit'
+      cmd.type === 'input.submit' || cmd.type === 'btw.ask'
         ? cmd
         : cmd.type === 'collaboration.input' && typeof cmd.input === 'object' && cmd.input !== null
           ? (cmd.input as Record<string, unknown>)
           : cmd.type === 'input.manage' && cmd.action === 'edit' && typeof cmd.input === 'object' && cmd.input !== null
             ? (cmd.input as Record<string, unknown>)
             : undefined
-    if (input !== undefined && Array.isArray(input.refs)) {
-      let imageDataBytes = 0
-      for (const ref of input.refs) {
-        if (typeof ref === 'object' && ref !== null && (ref as { kind?: unknown }).kind === 'image') {
-          const data = (ref as { data?: unknown }).data
-          if (typeof data === 'string') imageDataBytes += data.length
-        }
-      }
-      if (imageDataBytes > 0) {
-        return Math.min(WIRE_IMAGE_MESSAGE_BUDGET_BYTES, WIRE_MESSAGE_BUDGET_BYTES + imageDataBytes)
-      }
+    if (input !== undefined) {
+      const budget = imageBudgetForRefs(input.refs)
+      if (budget !== undefined) return budget
     }
   }
   return WIRE_MESSAGE_BUDGET_BYTES

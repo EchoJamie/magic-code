@@ -36,6 +36,7 @@ import type { EngineHookRegistry } from './hooks.ts'
 type Connections = ReturnType<typeof import('../connections.ts').createClientConnections>
 type Sessions = ReturnType<typeof import('../session-management.ts').createSessionManagement>
 type Compactions = ReturnType<typeof import('../compact.ts').createCompactController>
+type Btw = import('../btw.ts').BtwController
 type Control = ReturnType<typeof import('../executor-control.ts').createExecutorControl>
 type Collaboration = ReturnType<typeof import('../work-coordination.ts').createManagedCollaboration>
 type Native = ReturnType<typeof import('../native-server.ts').createNativeServer>
@@ -139,6 +140,8 @@ export type SpawnInput = {
   readonly explicitWorkspace?: string | undefined
   readonly switch?: import('@magic/protocol').ModelSwitchRequest | undefined
   readonly activeWorktreeRoot?: string | undefined
+  /** 冷会话只读旁路唤醒进程：完全隔离于主会话运行表、持久化落库与写位绑定。 */
+  readonly readonlyWake?: true | undefined
 }
 
 export type NativeSessionsQuery = {
@@ -204,6 +207,7 @@ export type ManagerContext = {
   closingEnvironments: Set<Promise<void>>
   sessions: Sessions
   compactions: Compactions
+  btw?: Btw
 
   // —— 协作与执行者控制 ——
   collaborationInputs: Map<string, { conn: ClientConn; session: string; target: string; ref?: string }>

@@ -50,6 +50,7 @@ export type SharedResourcesDeps = {
     readonly mcpTimeouts?:
       | { readonly connectTimeoutMs?: number; readonly callTimeoutMs?: number }
       | undefined
+    readonly readonlyWake?: true | undefined
   }
   readonly coding?: CodingOrInjection | undefined
   readonly magic: MagicHome
@@ -222,7 +223,9 @@ export function createSharedResources(deps: SharedResourcesDeps): SharedResource
   const sink: EventSink = {
     emit(event) {
       hub.emit(event)
-      if (event.session !== '' && !TRANSIENT.has(event.kind)) recordsStore.appendEvent(event)
+      if (!options.readonlyWake && event.session !== '' && !TRANSIENT.has(event.kind)) {
+        recordsStore.appendEvent(event)
+      }
       if (event.kind !== 'git.state') deps.onAfterEmit?.(event)
     },
   }
