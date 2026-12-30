@@ -56,7 +56,7 @@ function isCjkAmbiguousPunctuation(code: number): boolean {
 
 const CJK_AMBIGUOUS_PUNCTUATION_RE = /[\u2013-\u2015\u2018\u2019\u201c\u201d\u2025\u2026\u203b]/
 const ANSI_ESCAPE_RE =
-  /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><~]/g
+  /(?:\u001b\]|\u009d)[^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)|[\u001b\u009b][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g
 
 /**
  * 按单个字素计算显示列宽：可打印 ASCII 直返 1，CJK 模糊正文标点按 2 列计，
@@ -82,7 +82,7 @@ export function displayWidth(text: string): number {
   if (text.length === 0) return 0
   if (!CJK_AMBIGUOUS_PUNCTUATION_RE.test(text)) return stringWidth(text)
   const plain =
-    text.includes('\u001b') || text.includes('\u009b')
+    text.includes('\u001b') || text.includes('\u009b') || text.includes('\u009d')
       ? text.replace(ANSI_ESCAPE_RE, '')
       : text
   if (plain.length === 0) return 0
@@ -309,7 +309,7 @@ export function wrapStyled<S>(
 }
 
 /**
- * 按显示列宽截断样式段（超宽时末尾追加 `…` 并计入其自身宽度，确保不超出 `width`）。
+ * 按显示列宽截断样式段（先按制表位展开 Tab，超宽时末尾追加 `…` 并计入其自身宽度，确保不超出 `width`）。
  */
 export function truncateStyled<S>(
   pieces: readonly StyledPiece<S>[],
@@ -319,8 +319,14 @@ export function truncateStyled<S>(
 ): readonly StyledPiece<S>[] {
   if (width <= 0 || pieces.length === 0) return []
 
-  const totalWidth = pieces.reduce((sum, piece) => sum + displayWidth(piece.text), 0)
-  if (totalWidth <= width) return pieces
+  const expanded: StyledPiece<S>[] = []
+  let totalWidth = 0
+  for (const piece of pieces) {
+    const text = piece.text.includes('\t') ? expandTabs(piece.text, totalWidth) : piece.text
+    expanded.push({ text, style: piece.style })
+    totalWidth += displayWidth(text)
+  }
+  if (totalWidth <= width) return expanded
 
   const ellipsis = '…'
   const ellipsisWidth = charWidth(ellipsis)
@@ -338,7 +344,7 @@ export function truncateStyled<S>(
     }
   }
 
-  outer: for (const piece of pieces) {
+  outer: for (const piece of expanded) {
     for (const { segment: char } of GRAPHEMES.segment(piece.text)) {
       const size = charWidth(char)
       if (used + size > budget) break outer

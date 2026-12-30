@@ -1,5 +1,4 @@
 import { roundSummary } from '../boards/conversation/round.ts'
-import { clip, inkWidth } from './composer.ts'
 /**
  * 记录区——**内联渲染**下的纯日志。
  *
@@ -34,7 +33,22 @@ import { MARKS } from '../boards/conversation/marks.ts'
 import { breathColor, breathOf } from '../motion.ts'
 import type { LogRow } from '../view.ts'
 import { INTERRUPTED_TEXT, nonEmptyLines, quietRowHidden, textOfLines } from '../view.ts'
-import { PALETTE, displayWidth, durationLabel, expandTabs, wrap } from './lines.ts'
+import {
+  PALETTE,
+  charWidth,
+  displayWidth,
+  durationLabel,
+  expandTabs,
+  inkWidthBudget,
+  truncate,
+  wrap,
+} from './lines.ts'
+
+const LOG_GRAPHEMES = new Intl.Segmenter('zh', { granularity: 'grapheme' })
+
+function truncateInline(text: string, width: number): string {
+  return truncate(text.replace(/\s+/g, ' '), width)
+}
 
 /** 一行里的一段（同段一个颜色）。 */
 export type Segment = {
@@ -159,7 +173,11 @@ export function LogRowView({
         ? h(Text, { key: line.key }, ...children)
         : h(
             Box,
-            { key: line.key, width: '100%', backgroundColor: line.background },
+            {
+              key: line.key,
+              width: inkWidthBudget(columns, ...line.segments.map((piece) => piece.text)),
+              backgroundColor: line.background,
+            },
             h(Text, {}, ...children),
           )
     }),
@@ -826,7 +844,7 @@ function rowBody(
     case 'thinking': {
       const lines = textOfLines(trimBlank(row.text))
       if (!lines.some(line => line.trim() !== '')) return []
-      const body = expanded ? lines : [clip(lines.find(line => line.trim() !== '') ?? '', Math.max(0, columns - 2))]
+      const body = expanded ? lines : [truncateInline(lines.find(line => line.trim() !== '') ?? '', Math.max(0, columns - 2))]
       return body.flatMap((line, at) => wrap(line, Math.max(1, columns - 2)).map((text, part) => ({
         key: `r:t:${at}:${part}`,
         segments: [seg(`${MARKS.card} ${text}`, PALETTE.faint)],
@@ -962,7 +980,7 @@ function toolLines(
   const rawVerdict = verdictOf(row, expanded)
   const prefix = `${INDENT}${row.elapsedMs === null ? '' : `${durationLabel(row.elapsedMs)} · `}`
   const room = Math.max(0, columns - displayWidth(prefix))
-  const verdict = { ...rawVerdict, text: row.state === 'failed' ? truncateMid(rawVerdict.text, room) : clip(rawVerdict.text, room) }
+  const verdict = { ...rawVerdict, text: row.state === 'failed' ? truncateMid(rawVerdict.text, room) : truncateInline(rawVerdict.text, room) }
 
   // **耗时 · 摘要**那一行（**不带符号**：状态位已经上了头一行的行尾）——
   // 缩进一级 ＋ 弱色（设计那张表「工具结果 / 多行正文」那一格）。
@@ -1376,7 +1394,7 @@ function firstLineOf(output: readonly string[]): string | null {
   return line === undefined ? null : line
 }
 
-function truncateLine(text: string, width: number): string { return clip(text, width) }
+function truncateLine(text: string, width: number): string { return truncateInline(text, width) }
 function failedLineOf(output: readonly string[]): string { return nonEmptyLines(output)[0] ?? '失败' }
 
 /**
@@ -1428,14 +1446,23 @@ function failedLineOf(output: readonly string[]): string { return nonEmptyLines(
  *   预算各随各的格。
  */
 function truncateMid(text: string, width: number): string {
-  if (inkWidth(text) <= width) return text
-  const pieces = [...new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(text)].map(one => one.segment)
-  let tail = '', used = 0
-  for (const piece of pieces.slice().reverse()) {
-    if (used + inkWidth(piece) > Math.min(26, Math.floor((width - 1) / 2))) break
-    tail = piece + tail; used += inkWidth(piece)
+  if (width <= 0) return ''
+  const flat = text.replace(/\s+/g, ' ')
+  if (displayWidth(flat) <= width) return text
+  const ellipsisWidth = charWidth('…')
+  if (width <= ellipsisWidth) return truncate(flat, width)
+  const pieces = Array.from(LOG_GRAPHEMES.segment(flat), (one) => one.segment)
+  const tailLimit = Math.min(26, Math.floor((width - ellipsisWidth) / 2))
+  let tail = ''
+  let used = 0
+  for (let i = pieces.length - 1; i >= 0; i -= 1) {
+    const piece = pieces[i]!
+    const w = charWidth(piece)
+    if (used + w > tailLimit) break
+    tail = piece + tail
+    used += w
   }
-  return clip(text, width - used) + tail
+  return truncate(flat, width - used) + tail
 }
 
 /**

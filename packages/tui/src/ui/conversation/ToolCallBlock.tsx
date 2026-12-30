@@ -1,5 +1,5 @@
 import { Box, Text } from 'ink'
-import { charWidth, displayWidth, truncate } from '../../components/lines.ts'
+import { charWidth, displayWidth, truncate, wrap } from '../../components/lines.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
 import { looksLikeDiff } from '../../boards/conversation/diff.ts'
@@ -48,12 +48,15 @@ function extractKeyArgs(row: Extract<LogRow, { readonly kind: 'tool' }>): string
 const GRAPHEMES = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 
 function clipMiddle(text: string, maxWidth: number): string {
+  if (maxWidth <= 0) return ''
+  const flat = text.replace(/\s+/g, ' ')
+  if (displayWidth(flat) <= maxWidth) return text
   const ellipsisWidth = charWidth('…')
-  if (maxWidth <= ellipsisWidth + 2 || displayWidth(text) <= maxWidth) return text
-  const chars = Array.from(GRAPHEMES.segment(text), (part) => part.segment)
+  if (maxWidth <= ellipsisWidth + 2) return truncate(flat, maxWidth)
+  const chars = Array.from(GRAPHEMES.segment(flat), (part) => part.segment)
   const budget = maxWidth - ellipsisWidth
-  const tailBudget = Math.max(4, Math.floor(budget * 0.45))
-  const headBudget = Math.max(4, budget - tailBudget)
+  const tailBudget = Math.floor(budget * 0.45)
+  const headBudget = budget - tailBudget
 
   let head = ''
   let headW = 0
@@ -77,34 +80,39 @@ function clipMiddle(text: string, maxWidth: number): string {
   return `${head}…${tail}`
 }
 
+function clipSingleLine(text: string, maxWidth: number): string {
+  const flat = text.replace(/\s+/g, ' ')
+  return displayWidth(flat) > maxWidth ? truncate(flat, maxWidth) : flat
+}
+
 function summarizeToolResult(row: Extract<LogRow, { readonly kind: 'tool' }>, maxWidth: number, expanded: boolean): string {
-  if (row.state === 'rejected') return nonEmptyOutputOf(row.output)[0] ?? 'Rejected'
-  if (row.state === 'unexecuted') return nonEmptyOutputOf(row.output)[0] ?? 'Not executed'
-  if (row.state === 'interrupted') return 'Stopped — result unconfirmed'
+  if (row.state === 'rejected') return clipSingleLine(nonEmptyOutputOf(row.output)[0] ?? 'Rejected', maxWidth)
+  if (row.state === 'unexecuted') return clipSingleLine(nonEmptyOutputOf(row.output)[0] ?? 'Not executed', maxWidth)
+  if (row.state === 'interrupted') return clipSingleLine('Stopped — result unconfirmed', maxWidth)
   if (row.state === 'failed') {
     const raw = nonEmptyOutputOf(row.output)[0] ?? 'Failed'
-    return expanded ? raw : clipMiddle(raw, maxWidth)
+    return expanded ? clipSingleLine(raw, maxWidth) : clipMiddle(raw, maxWidth)
   }
 
   const lines = nonEmptyOutputOf(row.output)
   const timing = row.elapsedMs !== null ? ` (${durationLabel(row.elapsedMs)})` : ''
   const tailLine = lines[lines.length - 1]?.trim() ?? ''
-  if (/^\[已转后台\s.*\]$/.test(tailLine)) return `${tailLine}${timing}`
+  if (/^\[已转后台\s.*\]$/.test(tailLine)) return clipSingleLine(`${tailLine}${timing}`, maxWidth)
   if (row.bulk === true) {
-    return lines.length === 0 ? `Large output${timing}` : `${lines.length} lines${timing}`
+    return clipSingleLine(lines.length === 0 ? `Large output${timing}` : `${lines.length} lines${timing}`, maxWidth)
   }
-  if (lines.length === 0) return `Done${timing}`
+  if (lines.length === 0) return clipSingleLine(`Done${timing}`, maxWidth)
   if (row.name !== 'edit' && looksLikeDiff(lines)) {
     const parsed = parseUnifiedDiff(lines.join('\n'))
-    return `+${parsed.added} −${parsed.removed}${timing}`
+    return clipSingleLine(`+${parsed.added} −${parsed.removed}${timing}`, maxWidth)
   }
-  if (row.name === 'read' || row.name === 'skill') return `${lines.length} lines${timing}`
+  if (row.name === 'read' || row.name === 'skill') return clipSingleLine(`${lines.length} lines${timing}`, maxWidth)
   if (row.name === 'ls' || row.name === 'grep' || row.name === 'glob') {
     const last = lines[lines.length - 1] ?? ''
-    if (/^\[[^\]]*\]$/.test(last.trim())) return `${last}${timing}`
-    return `${lines.length} items${timing}`
+    if (/^\[[^\]]*\]$/.test(last.trim())) return clipSingleLine(`${last}${timing}`, maxWidth)
+    return clipSingleLine(`${lines.length} items${timing}`, maxWidth)
   }
-  return `${lines[lines.length - 1]}${timing}`
+  return clipSingleLine(`${lines[lines.length - 1]}${timing}`, maxWidth)
 }
 
 export type ToolCallBlockProps = {
@@ -133,18 +141,24 @@ export function ToolCallBlock({ row, columns, expanded = false, lost = false }: 
         : theme.semantic.warn
 
   const argText = extractKeyArgs(row)
-  const maxArgLen = Math.max(10, columns - 10 - displayWidth(row.name))
-  const flatArg = argText.replace(/\s+/g, ' ')
-  const displayArg = displayWidth(flatArg) > maxArgLen ? truncate(flatArg, maxArgLen) : argText
+  // 头部行前缀：paddingLeft(2) + "● "(2) + name + "()"(2) = 6 + displayWidth(name)
+  const maxArgLen = Math.max(0, columns - 6 - displayWidth(row.name))
+  const displayArg = maxArgLen === 0
+    ? ''
+    : displayWidth(argText) > maxArgLen
+      ? truncate(argText.replace(/\s+/g, ' '), maxArgLen)
+      : argText
 
   const editOld = row.name === 'edit' && row.state === 'ok' && typeof row.args?.['old'] === 'string' ? row.args['old'] : null
   const editNew = row.name === 'edit' && row.state === 'ok' && typeof row.args?.['new'] === 'string' ? row.args['new'] : null
   const outputLines = nonEmptyOutputOf(row.output)
   const hasUnifiedDiff = outputLines.length > 0 && looksLikeDiff(outputLines)
+  const summaryBudget = Math.max(1, columns - 7)
+  const expandedOutputWidth = Math.max(1, columns - 7)
 
   const summary = running
-    ? (lost ? 'Status unknown' : 'Running…')
-    : summarizeToolResult(row, Math.max(16, columns - 9), expanded)
+    ? clipSingleLine(lost ? 'Status unknown' : 'Running…', summaryBudget)
+    : summarizeToolResult(row, summaryBudget, expanded)
 
   return (
     <Box flexDirection="column" paddingLeft={2}>
@@ -182,9 +196,13 @@ export function ToolCallBlock({ row, columns, expanded = false, lost = false }: 
           </Box>
           {expanded && outputLines.length > 0 ? (
             <Box flexDirection="column" paddingLeft={5}>
-              {outputLines.map((line, idx) => (
-                <Text key={idx} color={theme.text.secondary}>{line}</Text>
-              ))}
+              {outputLines.flatMap((line, idx) =>
+                wrap(line, expandedOutputWidth).map((part, partIdx) => (
+                  <Text key={`${idx}:${partIdx}`} color={theme.text.secondary}>
+                    {part === '' ? ' ' : part}
+                  </Text>
+                )),
+              )}
             </Box>
           ) : null}
         </Box>

@@ -1,5 +1,5 @@
 import { Box, Text } from 'ink'
-import { displayWidth, inkWidthBudget, truncateStyled, wrapStyled, type StyledPiece } from '../../components/lines.ts'
+import { displayWidth, expandTabs, inkWidthBudget, truncateStyled, wrapStyled, type StyledPiece } from '../../components/lines.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS, type ThemeTokens } from '../../theme/tokens.ts'
 import { parseMarkdown, type MdBlock, type MdInline } from '@magic/content'
@@ -168,7 +168,7 @@ function BlockView({ block, width }: { readonly block: MdBlock; readonly width: 
       if (block.mermaid) {
         return <MermaidView source={block.code} width={width} />
       }
-      return <CodeBlock code={block.code} lang={block.lang} />
+      return <CodeBlock code={block.code} lang={block.lang} width={width} />
     }
 
     case 'blockquote': {
@@ -259,8 +259,8 @@ function TableView({
 
   const colGap = 2
   const naturalWidths = Array.from({ length: colCount }, (_, colIdx) => {
-    const headerW = displayWidth(inlinePlainText(block.header[colIdx] ?? []))
-    const rowMax = Math.max(0, ...block.rows.map((row) => displayWidth(inlinePlainText(row[colIdx] ?? []))))
+    const headerW = displayWidth(expandTabs(inlinePlainText(block.header[colIdx] ?? [])))
+    const rowMax = Math.max(0, ...block.rows.map((row) => displayWidth(expandTabs(inlinePlainText(row[colIdx] ?? [])))))
     return Math.max(3, headerW, rowMax)
   })
 

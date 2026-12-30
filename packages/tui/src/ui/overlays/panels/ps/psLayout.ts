@@ -5,17 +5,17 @@
  * so `↑↓` navigation and inline `x` confirmation never jump panel height.
  */
 import { truncate, wrap } from '../../../../components/lines.ts'
-
-/** 折叠空白为单空格后按显示列宽截断（与 `displayWidth` 同源）。 */
-export function clipPsCell(text: string, width: number): string {
-  return truncate(text.replace(/\s+/g, ' '), width)
-}
 import type { Picker, ShellView } from '../../../../view.ts'
 import {
   buildBoardMessages,
   buildCollabModel,
   type BoardBodyLine,
 } from '../../../../boards/conversation/work-graph-model.ts'
+
+/** 折叠空白为单空格后按显示列宽截断（与 `displayWidth` 同源）。 */
+export function clipPsCell(text: string, width: number): string {
+  return truncate(text.replace(/\s+/g, ' '), width)
+}
 
 export const PS_MAX_CONTENT_WIDTH = 116
 

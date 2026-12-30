@@ -26,12 +26,12 @@ export function MermaidView({ source, width = 76, indent = 2 }: MermaidViewProps
     })
 
     if (result.status !== 'ok' || result.lines.length === 0) {
-      return <CodeBlock code={source} lang="mermaid" indent={indent} />
+      return <CodeBlock code={source} lang="mermaid" indent={indent} width={width} />
     }
 
     for (const line of result.lines) {
       if (displayWidth(line.text) > contentWidth) {
-        return <CodeBlock code={source} lang="mermaid" indent={indent} />
+        return <CodeBlock code={source} lang="mermaid" indent={indent} width={width} />
       }
     }
 
@@ -61,6 +61,6 @@ export function MermaidView({ source, width = 76, indent = 2 }: MermaidViewProps
       </Box>
     )
   } catch {
-    return <CodeBlock code={source} lang="mermaid" indent={indent} />
+    return <CodeBlock code={source} lang="mermaid" indent={indent} width={width} />
   }
 }

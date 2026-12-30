@@ -1,6 +1,6 @@
 import { Box, Text } from 'ink'
 import type { UsedSkill } from '@magic/protocol'
-import { wrap } from '../../components/lines.ts'
+import { inkWidthBudget, wrap } from '../../components/lines.ts'
 import type { UserImage } from '../../view.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
@@ -28,14 +28,15 @@ export function UserMessage({ text, columns, images, skills }: UserMessageProps)
   const visualLines = wrap(trimmed, contentWidth)
 
   return (
-    <Box
-      flexDirection="column"
-      width={safeColumns}
-      backgroundColor={theme.surface.user}
-      paddingX={1}
-    >
+    <Box flexDirection="column">
       {visualLines.map((line, idx) => (
-        <Box key={idx} flexDirection="row" backgroundColor={theme.surface.user}>
+        <Box
+          key={idx}
+          flexDirection="row"
+          width={inkWidthBudget(safeColumns, line)}
+          backgroundColor={theme.surface.user}
+          paddingX={1}
+        >
           <Box width={2} flexShrink={0}>
             <Text color={theme.accent.brand} bold backgroundColor={theme.surface.user}>
               {idx === 0 ? `${SYMBOLS.cursor} ` : '  '}
@@ -47,7 +48,19 @@ export function UserMessage({ text, columns, images, skills }: UserMessageProps)
         </Box>
       ))}
       {(images !== undefined && images.length > 0) || (skills !== undefined && skills.length > 0) ? (
-        <Box flexDirection="row" gap={1} paddingLeft={2} flexWrap="wrap">
+        <Box
+          flexDirection="row"
+          gap={1}
+          width={inkWidthBudget(
+            safeColumns,
+            ...(images?.map((img) => img.marker) ?? []),
+            ...(skills?.map((skill) => `/${skill.name}`) ?? []),
+          )}
+          backgroundColor={theme.surface.user}
+          paddingLeft={3}
+          paddingRight={1}
+          flexWrap="wrap"
+        >
           {images?.map((img) => (
             <Badge key={img.marker} label={img.marker} tone="brand" />
           ))}

@@ -1,4 +1,5 @@
 import { Box, Text } from 'ink'
+import { inkWidthBudget, wrap, wrapStyled } from '../../components/lines.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { computeReplacementDiff, parseUnifiedDiff, type DiffLine, type DiffModel } from '@magic/content'
 
@@ -68,7 +69,7 @@ export function DiffView({
           key={index}
           line={line}
           lineNoWidth={lineNoWidth}
-          rowWidth={columns === undefined ? undefined : Math.max(8, columns - indent)}
+          rowWidth={columns === undefined ? undefined : Math.max(1, columns - indent)}
         />
       ))}
       {hiddenCount > 0 ? (
@@ -90,11 +91,29 @@ function DiffRowView({
   const theme = useTheme()
 
   if (line.kind === 'hunk') {
-    return <Text color={theme.accent.ref}>{line.text}</Text>
+    const wrapped = rowWidth === undefined ? [line.text] : wrap(line.text, rowWidth)
+    return wrapped.length === 1 ? (
+      <Text color={theme.accent.ref}>{wrapped[0] === '' ? ' ' : wrapped[0]}</Text>
+    ) : (
+      <Box flexDirection="column">
+        {wrapped.map((part, idx) => (
+          <Text key={idx} color={theme.accent.ref}>{part === '' ? ' ' : part}</Text>
+        ))}
+      </Box>
+    )
   }
 
   if (line.kind === 'meta') {
-    return <Text color={theme.text.subtle}>{line.text}</Text>
+    const wrapped = rowWidth === undefined ? [line.text] : wrap(line.text, rowWidth)
+    return wrapped.length === 1 ? (
+      <Text color={theme.text.subtle}>{wrapped[0] === '' ? ' ' : wrapped[0]}</Text>
+    ) : (
+      <Box flexDirection="column">
+        {wrapped.map((part, idx) => (
+          <Text key={idx} color={theme.text.subtle}>{part === '' ? ' ' : part}</Text>
+        ))}
+      </Box>
+    )
   }
 
   const lineNo = line.newLine ?? line.oldLine
@@ -120,25 +139,55 @@ function DiffRowView({
       : theme.text.subtle
   const textColor = line.kind === 'context' ? theme.text.muted : theme.text.primary
 
+  const prefixWidth = (lineNoWidth > 0 ? lineNoWidth + 1 : 0) + 2
+  const styledPieces = line.spans.map((span) => ({ text: span.text, style: span.emphasized }))
+  const wrappedLines = rowWidth === undefined
+    ? [styledPieces]
+    : wrapStyled(styledPieces, Math.max(1, rowWidth - prefixWidth))
+  const contPrefix = ' '.repeat(prefixWidth)
+
+  const renderVisualLine = (pieces: readonly { readonly text: string; readonly style: boolean }[], idx: number) => {
+    const visualWidth = rowWidth === undefined
+      ? undefined
+      : inkWidthBudget(rowWidth, ...pieces.map((piece) => piece.text))
+    return (
+      // `width` 按 `inkWidthBudget` 扣减 CJK 模糊标点增量：深浅色满行背景不挤破 CJK 终端边界。
+      <Box key={idx} flexDirection="row" backgroundColor={rowBg} width={visualWidth} flexShrink={0}>
+        {idx === 0 ? (
+          <>
+            {lineNoWidth > 0 ? (
+              <Text color={theme.text.subtle} backgroundColor={rowBg}>{`${numText} `}</Text>
+            ) : null}
+            <Text color={signColor} backgroundColor={rowBg}>{`${sign} `}</Text>
+          </>
+        ) : (
+          <Text color={theme.text.subtle} backgroundColor={rowBg}>{contPrefix}</Text>
+        )}
+        <Text backgroundColor={rowBg}>
+          {pieces.length === 0
+            ? ' '
+            : pieces.map((piece, pIdx) => (
+                <Text
+                  key={pIdx}
+                  color={textColor}
+                  backgroundColor={piece.style ? (strongBg ?? rowBg) : rowBg}
+                  bold={piece.style && !theme.colorEnabled}
+                >
+                  {piece.text}
+                </Text>
+              ))}
+        </Text>
+      </Box>
+    )
+  }
+
+  if (wrappedLines.length === 1) {
+    return renderVisualLine(wrappedLines[0]!, 0)
+  }
+
   return (
-    // `width` 一给，Ink 的背景 fill 就铺满整行（含行尾空白）——红绿底不再止步于文本末端。
-    <Box flexDirection="row" backgroundColor={rowBg} width={rowWidth} flexShrink={0}>
-      {lineNoWidth > 0 ? (
-        <Text color={theme.text.subtle} backgroundColor={rowBg}>{`${numText} `}</Text>
-      ) : null}
-      <Text color={signColor} backgroundColor={rowBg}>{`${sign} `}</Text>
-      <Text backgroundColor={rowBg}>
-        {line.spans.map((span, idx) => (
-          <Text
-            key={idx}
-            color={textColor}
-            backgroundColor={span.emphasized ? (strongBg ?? rowBg) : rowBg}
-            bold={span.emphasized && !theme.colorEnabled}
-          >
-            {span.text}
-          </Text>
-        ))}
-      </Text>
+    <Box flexDirection="column">
+      {wrappedLines.map(renderVisualLine)}
     </Box>
   )
 }

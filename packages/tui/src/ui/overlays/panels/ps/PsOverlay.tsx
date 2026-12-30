@@ -293,9 +293,15 @@ export function PsOverlay({ picker, view, columns, rows }: PsOverlayProps) {
       ? <PsBackgroundTab picker={picker} view={view} layout={backgroundLayoutOf(view, columns, rows)} />
       : <PsCollabTab picker={picker} layout={collabLayoutOf(view, columns, rows)} />
 
+  const tabBarWidth = inkWidthBudget(
+    outerWidth,
+    ...tabs.map((tab) => (tab.count !== undefined ? ` ${tab.label} (${tab.count}) ` : ` ${tab.label} `)),
+    ...summaryParts.map((part) => part.text),
+  )
+
   return (
     <Box flexDirection="column" width={outerWidth} gap={compact ? 0 : 1}>
-      <TabBar tabs={tabs} activeId={activeTab} rightSlot={rightSlot} />
+      <TabBar tabs={tabs} activeId={activeTab} rightSlot={rightSlot} width={tabBarWidth} />
       <Box paddingX={1}>{body}</Box>
       <Box paddingX={1}>
         <KeyHints items={hints} maxWidth={contentWidth} />
