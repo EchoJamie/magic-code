@@ -4,7 +4,7 @@
  * zero layout shift, and context-sensitive KeyHints.
  */
 import { Box, Text } from 'ink'
-import stringWidth from 'string-width'
+import { displayWidth, inkWidthBudget } from '../../../../components/lines.ts'
 import { useTheme } from '../../../../theme/context.tsx'
 import { SYMBOLS } from '../../../../theme/tokens.ts'
 import type { Picker, ShellView } from '../../../../view.ts'
@@ -16,7 +16,6 @@ import {
   isWorkerStoppable,
   type PsTabId,
 } from '../../../../boards/conversation/work-graph-model.ts'
-import { clip } from '../../../composer/TextEditor.tsx'
 import { KeyHints, type KeyHintItem } from '../../../primitives/KeyHints.tsx'
 import { TabBar, type TabItem } from '../../../primitives/TabBar.tsx'
 import { PsBackgroundDetail, PsBackgroundTab } from './PsBackgroundTab.tsx'
@@ -25,6 +24,7 @@ import { PsCollabTab } from './PsCollabTab.tsx'
 import {
   backgroundLayoutOf,
   boardLayoutOf,
+  clipPsCell as clipCell,
   collabLayoutOf,
   psBoardPreviewMaxLines,
   psBudgetOf,
@@ -70,7 +70,7 @@ function buildRightSummary(
     let used = 0
     for (const part of parts) {
       const gap = fitted.length > 0 ? 2 : 0
-      const w = stringWidth(part.text)
+      const w = displayWidth(part.text)
       if (used + gap + w > rightBudget) break
       used += gap + w
       fitted.push(part)
@@ -82,21 +82,21 @@ function buildRightSummary(
     const filter = picker.ps?.boardFilter ?? 'all'
     const board = buildBoardMessages(view.collaboration, filter)
     if (filter === 'key') {
-      const text = clip(`仅关键 (${board.filtered}/${board.total})`, rightBudget)
+      const text = clipCell(`仅关键 (${board.filtered}/${board.total})`, rightBudget)
       return [{ text, tone: 'brand' as const }]
     }
     const text = contentWidth >= 84 ? '全部消息  按最新排序' : '全部'
-    return stringWidth(text) <= rightBudget ? [{ text, tone: 'muted' as const }] : []
+    return displayWidth(text) <= rightBudget ? [{ text, tone: 'muted' as const }] : []
   }
 
   if (view.background?.unknown) {
     const text = '状态待确认'
-    return stringWidth(text) <= rightBudget ? [{ text, tone: 'warn' as const }] : []
+    return displayWidth(text) <= rightBudget ? [{ text, tone: 'warn' as const }] : []
   }
   const bgCount = view.background?.commands.length ?? 0
   if (bgCount === 0) return []
   const text = `${bgCount} 条运行中`
-  return stringWidth(text) <= rightBudget ? [{ text, tone: 'muted' as const }] : []
+  return displayWidth(text) <= rightBudget ? [{ text, tone: 'muted' as const }] : []
 }
 
 function buildHints(picker: Picker, view: ShellView, contentWidth: number): readonly KeyHintItem[] {
@@ -204,7 +204,7 @@ function fitPsHints(
 ): readonly KeyHintItem[] {
   if (items.length <= 1) return items
   const widthOf = (item: KeyHintItem) =>
-    stringWidth(item.key) + (item.label === '' ? 0 : 1 + stringWidth(item.label))
+    displayWidth(item.key) + (item.label === '' ? 0 : 1 + displayWidth(item.label))
   const tail = items.at(-1)!
   const tailWidth = widthOf(tail)
   if (tailWidth > maxWidth) return []
@@ -230,12 +230,13 @@ export function PsOverlay({ picker, view, columns, rows }: PsOverlayProps) {
 
   if (picker.source === 'background-detail') {
     const rawStatus = cleanSingleLine(picker.hint ?? '')
-    const statusText = rawStatus === '' ? '' : clip(rawStatus, Math.max(4, Math.floor(contentWidth * 0.55)))
-    const titleMax = Math.max(4, contentWidth - (statusText !== '' ? stringWidth(statusText) + 2 : 0))
+    const statusText = rawStatus === '' ? '' : clipCell(rawStatus, Math.max(4, Math.floor(contentWidth * 0.55)))
+    const titleMax = Math.max(4, contentWidth - (statusText !== '' ? displayWidth(statusText) + 2 : 0))
+    const titleText = clipCell(picker.title ?? '后台命令', titleMax)
     return (
       <Box flexDirection="column" width={outerWidth} gap={compact ? 0 : 1}>
-        <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={outerWidth}>
-          <Text bold color={theme.text.primary}>{clip(picker.title ?? '后台命令', titleMax)}</Text>
+        <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={inkWidthBudget(outerWidth, titleText, statusText)}>
+          <Text bold color={theme.text.primary}>{titleText}</Text>
           {statusText !== '' ? (
             <Text color={theme.text.muted}>{statusText}</Text>
           ) : null}
@@ -264,7 +265,7 @@ export function PsOverlay({ picker, view, columns, rows }: PsOverlayProps) {
   }))
   const tabsWidth = tabs.reduce((sum, tab) => {
     const label = tab.count !== undefined ? `${tab.label} (${tab.count})` : tab.label
-    return sum + stringWidth(` ${label} `)
+    return sum + displayWidth(` ${label} `)
   }, 0) + Math.max(0, tabs.length - 1) * 2
 
   const summaryParts = buildRightSummary(activeTab, picker, view, contentWidth, tabsWidth)
@@ -292,9 +293,15 @@ export function PsOverlay({ picker, view, columns, rows }: PsOverlayProps) {
       ? <PsBackgroundTab picker={picker} view={view} layout={backgroundLayoutOf(view, columns, rows)} />
       : <PsCollabTab picker={picker} layout={collabLayoutOf(view, columns, rows)} />
 
+  const tabBarWidth = inkWidthBudget(
+    outerWidth,
+    ...tabs.map((tab) => (tab.count !== undefined ? ` ${tab.label} (${tab.count}) ` : ` ${tab.label} `)),
+    ...summaryParts.map((part) => part.text),
+  )
+
   return (
     <Box flexDirection="column" width={outerWidth} gap={compact ? 0 : 1}>
-      <TabBar tabs={tabs} activeId={activeTab} rightSlot={rightSlot} />
+      <TabBar tabs={tabs} activeId={activeTab} rightSlot={rightSlot} width={tabBarWidth} />
       <Box paddingX={1}>{body}</Box>
       <Box paddingX={1}>
         <KeyHints items={hints} maxWidth={contentWidth} />

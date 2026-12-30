@@ -1,4 +1,5 @@
 import { Box, Text } from 'ink'
+import { wrap } from '../../components/lines.ts'
 import { useTheme } from '../../theme/context.tsx'
 import { SYMBOLS } from '../../theme/tokens.ts'
 import type { LogRow } from '../../view.ts'
@@ -8,6 +9,7 @@ export type ThinkingBlockProps = {
   readonly expanded?: boolean | undefined
   readonly now?: number | null | undefined
   readonly lost?: boolean | undefined
+  readonly columns?: number | undefined
 }
 
 function formatThoughtDuration(ms: number): string {
@@ -19,7 +21,7 @@ function formatThoughtDuration(ms: number): string {
  * Reasoning block: flowing state shows `∴ Thinking…`, settled state collapses to
  * `∴ Thought 2.4s`, and expanded mode (Ctrl+O) reveals full lines with `│` margin.
  */
-export function ThinkingBlock({ row, expanded = false, now = null, lost = false }: ThinkingBlockProps) {
+export function ThinkingBlock({ row, expanded = false, now = null, lost = false, columns }: ThinkingBlockProps) {
   const theme = useTheme()
   if (row.text.trim() === '') return null
 
@@ -37,9 +39,13 @@ export function ThinkingBlock({ row, expanded = false, now = null, lost = false 
       ? 'Thought'
       : `Thought ${formatThoughtDuration(elapsedMs)}`
 
-  const bodyLines = expanded
+  const rawBodyLines = expanded
     ? row.text.replace(/^\n+|\n+$/g, '').split('\n')
     : []
+  const bodyWidth = columns === undefined ? undefined : Math.max(1, columns - 4)
+  const bodyLines = bodyWidth === undefined
+    ? rawBodyLines
+    : rawBodyLines.flatMap((line) => (line === '' ? [''] : wrap(line, bodyWidth)))
 
   return (
     <Box flexDirection="column" paddingLeft={2}>

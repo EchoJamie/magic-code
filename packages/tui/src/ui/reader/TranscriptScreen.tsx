@@ -1,12 +1,11 @@
 import { sanitizeForDisplay } from '@magic/protocol'
 import { Box, Text, renderToString } from 'ink'
 import type { ScreenLayout, ScreenState } from '../../boards/conversation/transcript.ts'
-import { displayWidth } from '../../components/lines.ts'
+import { displayWidth, inkWidthBudget, truncate } from '../../components/lines.ts'
 import { rowLines, type LogLine } from '../../components/log.ts'
 import { ThemeProvider, useTheme } from '../../theme/context.tsx'
 import { resolveTheme, type ThemeMode, type ThemePreset } from '../../theme/tokens.ts'
 import type { Picker } from '../../view.ts'
-import { clip } from '../composer/TextEditor.tsx'
 import { Badge } from '../primitives/Badge.tsx'
 import { Divider } from '../primitives/Divider.tsx'
 import { KeyHints, type KeyHintItem } from '../primitives/KeyHints.tsx'
@@ -57,12 +56,14 @@ function renderLineSegments(
     )
   }
 
-  const textWidth = line.segments.reduce((acc, piece) => acc + displayWidth(piece.text), 0)
+  const plainParts = line.segments.map((piece) => piece.text)
+  const textWidth = plainParts.reduce((acc, part) => acc + displayWidth(part), 0)
   const pad = line.background !== undefined ? Math.max(0, columns - textWidth) : 0
   const bg = !lit && line.background !== undefined && colorEnabled ? userSurface : undefined
+  const boxWidth = inkWidthBudget(columns, ...plainParts)
 
   return (
-    <Box width={columns} backgroundColor={bg}>
+    <Box width={boxWidth} backgroundColor={bg}>
       <Text inverse={lit} wrap="truncate-end">
         {line.segments.map((piece, idx) => (
           <Text
@@ -109,12 +110,12 @@ export function TranscriptScreen({
     : layout.materials.find((one) => one.line === state.picked)
 
   const headerTitle = title !== undefined && title !== ''
-    ? `Transcript  ${clip(sanitizeForDisplay(title), Math.max(4, innerWidth - rangeLabel.length - 14))}`
+    ? `Transcript  ${truncate(sanitizeForDisplay(title).replace(/\s+/g, ' '), Math.max(4, innerWidth - displayWidth(rangeLabel) - 14))}`
     : 'Transcript'
 
   return (
     <Box flexDirection="column" width={safeCols}>
-      <Box flexDirection="row" justifyContent="space-between" paddingX={1}>
+      <Box flexDirection="row" justifyContent="space-between" paddingX={1} width={inkWidthBudget(safeCols, headerTitle, rangeLabel)}>
         <Text bold color={theme.text.primary} wrap="truncate-end">
           {headerTitle}
         </Text>
@@ -266,11 +267,16 @@ export function InlineTranscriptReader({
     ? '0 / 0'
     : `${layout.top + 1}–${Math.min(layout.total, layout.top + layout.lines.length)} / ${layout.total}`
 
+  const inlineTitle = truncate(
+    sanitizeForDisplay(reader.title).replace(/\s+/g, ' '),
+    Math.max(4, innerWidth - displayWidth(range) - 2),
+  )
+
   return (
     <Box flexDirection="column" width={safeCols} paddingX={1}>
-      <Box flexDirection="row" justifyContent="space-between">
+      <Box flexDirection="row" justifyContent="space-between" width={inkWidthBudget(innerWidth, inlineTitle, range)}>
         <Text color={theme.text.primary} bold wrap="truncate-end">
-          {clip(sanitizeForDisplay(reader.title), Math.max(4, innerWidth - range.length - 2))}
+          {inlineTitle}
         </Text>
         <Box flexShrink={0}>
           <Text color={theme.text.muted}>{range}</Text>

@@ -1,9 +1,8 @@
 import { Box, Text } from 'ink'
-import stringWidth from 'string-width'
+import { displayWidth, inkWidthBudget } from '../../../../components/lines.ts'
 import { useTheme } from '../../../../theme/context.tsx'
 import { SYMBOLS, type ThemeTokens } from '../../../../theme/tokens.ts'
 import type { Picker } from '../../../../view.ts'
-import { clip } from '../../../composer/TextEditor.tsx'
 import {
   clipPreserveIndent,
   formatClockTime,
@@ -12,7 +11,7 @@ import {
   type BoardBadgeTone,
 } from '../../../../boards/conversation/work-graph-model.ts'
 import { selectWindowOf } from '../../../primitives/SelectList.tsx'
-import { boardPreviewWindowFromLayout, type BoardLayout } from './psLayout.ts'
+import { boardPreviewWindowFromLayout, clipPsCell as clipCell, type BoardLayout } from './psLayout.ts'
 
 export type PsBoardTabProps = {
   readonly picker: Picker
@@ -72,7 +71,7 @@ export function PsBoardTab({ picker, layout, nowMs }: PsBoardTabProps) {
       : '看板暂无协作消息'
     return (
       <Box width={contentWidth}>
-        <Text color={theme.text.muted}>{clip(emptyText, contentWidth)}</Text>
+        <Text color={theme.text.muted}>{clipCell(emptyText, contentWidth)}</Text>
       </Box>
     )
   }
@@ -84,8 +83,8 @@ export function PsBoardTab({ picker, layout, nowMs }: PsBoardTabProps) {
   const hasSurface = theme.surface.badge !== undefined
   const referenceNow = nowMs ?? Math.max(...board.items.map((m) => m.createdAt), Date.now())
 
-  const seqColWidth = Math.max(3, ...visible.map((m) => stringWidth(`#${m.seq}`)))
-  const senderColWidth = Math.min(14, Math.max(4, ...visible.map((m) => stringWidth(`@${m.sender}`))))
+  const seqColWidth = Math.max(3, ...visible.map((m) => displayWidth(`#${m.seq}`)))
+  const senderColWidth = Math.min(14, Math.max(4, ...visible.map((m) => displayWidth(`@${m.sender}`))))
   const showMentions = contentWidth >= 92
   const mentionColWidth = showMentions
     ? Math.min(
@@ -93,7 +92,7 @@ export function PsBoardTab({ picker, layout, nowMs }: PsBoardTabProps) {
         Math.max(
           0,
           ...visible.map((m) =>
-            m.mentions.length > 0 ? stringWidth(`→ @${m.mentions[0]}${m.mentions.length > 1 ? '+' : ''}`) : 0,
+            m.mentions.length > 0 ? displayWidth(`→ @${m.mentions[0]}${m.mentions.length > 1 ? '+' : ''}`) : 0,
           ),
         ),
       )
@@ -112,7 +111,7 @@ export function PsBoardTab({ picker, layout, nowMs }: PsBoardTabProps) {
     : ''
   const headerBadge = selected.badge !== undefined ? `  ${hasSurface ? selected.badge : `[${selected.badge}]`}` : ''
   const headerLeftRaw = `#${selected.seq}  @${selected.sender}${headerMentions}${headerBadge}  ${formatClockTime(selected.createdAt)}`
-  const headerLeft = clip(headerLeftRaw, Math.max(4, contentWidth - 2 - stringWidth(rangeText) - 2))
+  const headerLeft = clipCell(headerLeftRaw, Math.max(4, contentWidth - 2 - displayWidth(rangeText) - 2))
 
   return (
     <Box flexDirection="column" width={contentWidth}>
@@ -125,24 +124,24 @@ export function PsBoardTab({ picker, layout, nowMs }: PsBoardTabProps) {
           const cursorChar = isSelected ? SYMBOLS.cursor : ' '
 
           const seqText = `#${msg.seq}`
-          const seqPad = ' '.repeat(Math.max(0, seqColWidth - stringWidth(seqText)))
+          const seqPad = ' '.repeat(Math.max(0, seqColWidth - displayWidth(seqText)))
 
           const badgeText = msg.badge !== undefined
             ? (hasSurface ? ` ${msg.badge} ` : `[${msg.badge}]`)
             : ''
           const badgePad = hasAnyBadge
-            ? ' '.repeat(Math.max(0, badgeColWidth - stringWidth(badgeText)))
+            ? ' '.repeat(Math.max(0, badgeColWidth - displayWidth(badgeText)))
             : ''
 
-          const senderText = clip(`@${msg.sender}`, senderColWidth)
-          const senderPad = ' '.repeat(Math.max(0, senderColWidth - stringWidth(senderText)))
+          const senderText = clipCell(`@${msg.sender}`, senderColWidth)
+          const senderPad = ' '.repeat(Math.max(0, senderColWidth - displayWidth(senderText)))
 
           const mentionRaw = showMentions && msg.mentions.length > 0
             ? `→ @${msg.mentions[0]}${msg.mentions.length > 1 ? '+' : ''}`
             : ''
-          const mentionText = showMentions && mentionColWidth > 0 ? clip(mentionRaw, mentionColWidth) : ''
+          const mentionText = showMentions && mentionColWidth > 0 ? clipCell(mentionRaw, mentionColWidth) : ''
           const mentionPad = showMentions && mentionColWidth > 0
-            ? ' '.repeat(Math.max(0, mentionColWidth - stringWidth(mentionText)))
+            ? ' '.repeat(Math.max(0, mentionColWidth - displayWidth(mentionText)))
             : ''
 
           const timeText = formatRelativeTime(msg.createdAt, referenceNow)
@@ -151,12 +150,18 @@ export function PsBoardTab({ picker, layout, nowMs }: PsBoardTabProps) {
             + (hasAnyBadge ? badgeColWidth + 1 : 0)
             + senderColWidth + 1
             + (mentionColWidth > 0 ? mentionColWidth + 2 : 1)
-          const timeCols = stringWidth(timeText)
+          const timeCols = displayWidth(timeText)
           const summaryBudget = Math.max(4, contentWidth - prefixCols - timeCols - 2)
-          const summaryText = clip(msg.summary, summaryBudget)
+          const summaryText = clipCell(msg.summary, summaryBudget)
 
           return (
-            <Box key={`bm:${msg.seq}`} flexDirection="row" justifyContent="space-between" width={contentWidth} backgroundColor={rowBg}>
+            <Box
+              key={`bm:${msg.seq}`}
+              flexDirection="row"
+              justifyContent="space-between"
+              width={inkWidthBudget(contentWidth, senderText, mentionText, summaryText, timeText)}
+              backgroundColor={rowBg}
+            >
               <Box flexDirection="row" flexShrink={0}>
                 <Text color={isSelected ? theme.accent.brand : theme.text.subtle} bold={isSelected} inverse={rowInverse} backgroundColor={rowBg}>
                   {`${cursorChar} `}
@@ -203,7 +208,7 @@ export function PsBoardTab({ picker, layout, nowMs }: PsBoardTabProps) {
       {previewGap > 0 ? <Text>{' '}</Text> : null}
 
       <Box flexDirection="column" height={previewHeight} width={contentWidth}>
-        <Box flexDirection="row" justifyContent="space-between" width={contentWidth}>
+        <Box flexDirection="row" justifyContent="space-between" width={inkWidthBudget(contentWidth, headerLeft, rangeText)}>
           <Box flexDirection="row" flexShrink={0}>
             <Text>{'  '}</Text>
             <InlineBoardText text={headerLeft} baseColor={theme.text.muted} />

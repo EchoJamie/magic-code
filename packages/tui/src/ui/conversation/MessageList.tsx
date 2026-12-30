@@ -4,6 +4,7 @@ import { useTheme } from '../../theme/context.tsx'
 import { roundSummary } from '../../boards/conversation/round.ts'
 import { branchLabelOf, type LogRow, type ShellView } from '../../view.ts'
 import { needsSpacer, rowDrawn, spacerEnd, spacerWalk } from '../../components/log.ts'
+import { wrap } from '../../components/lines.ts'
 import { AssistantMessage } from './AssistantMessage.tsx'
 import { ThinkingBlock } from './ThinkingBlock.tsx'
 import { ToolCallBlock, ToolGroupBlock } from './ToolCallBlock.tsx'
@@ -209,7 +210,7 @@ function RowBody({
       return <AssistantMessage text={row.text} columns={columns} />
 
     case 'thinking':
-      return <ThinkingBlock row={row} expanded={expanded} now={now} lost={lost} />
+      return <ThinkingBlock row={row} columns={columns} expanded={expanded} now={now} lost={lost} />
 
     case 'tool':
       return <ToolCallBlock row={row} columns={columns} expanded={expanded} lost={lost} />
@@ -220,9 +221,12 @@ function RowBody({
     case 'round': {
       const summary = roundSummary(row.timing, view.turnDuration)
       if (summary === null) return null
+      const wrapped = wrap(summary, Math.max(1, columns - 2))
       return (
-        <Box paddingLeft={2}>
-          <Text color={theme.text.muted}>{summary}</Text>
+        <Box flexDirection="column" paddingLeft={2}>
+          {wrapped.map((line, idx) => (
+            <Text key={idx} color={theme.text.muted}>{line === '' ? ' ' : line}</Text>
+          ))}
         </Box>
       )
     }
@@ -230,10 +234,12 @@ function RowBody({
     case 'output': {
       const lines = row.lines.filter((line) => line.trim() !== '')
       if (lines.length === 0) return null
+      const bodyWidth = Math.max(1, columns - 2)
+      const wrapped = lines.flatMap((line) => wrap(line, bodyWidth))
       return (
         <Box flexDirection="column" paddingLeft={2}>
-          {lines.map((line, idx) => (
-            <Text key={idx} color={theme.text.secondary}>{line}</Text>
+          {wrapped.map((line, idx) => (
+            <Text key={idx} color={theme.text.secondary}>{line === '' ? ' ' : line}</Text>
           ))}
         </Box>
       )
@@ -245,9 +251,12 @@ function RowBody({
         : row.tone === 'info'
           ? theme.accent.brand
           : theme.text.muted
+      const wrapped = wrap(row.text, Math.max(1, columns - 2))
       return (
-        <Box paddingLeft={2}>
-          <Text color={color} bold={row.tone !== undefined}>{row.text}</Text>
+        <Box flexDirection="column" paddingLeft={2}>
+          {wrapped.map((line, idx) => (
+            <Text key={idx} color={color} bold={row.tone !== undefined}>{line === '' ? ' ' : line}</Text>
+          ))}
         </Box>
       )
     }

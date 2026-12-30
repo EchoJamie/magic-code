@@ -15,7 +15,7 @@ export function AssistantMessage({ text, columns }: AssistantMessageProps) {
 
   return (
     <Box flexDirection="column" paddingLeft={2}>
-      <MarkdownView source={trimmed} width={Math.max(20, columns - 2)} />
+      <MarkdownView source={trimmed} width={Math.max(1, columns - 2)} />
     </Box>
   )
 }
